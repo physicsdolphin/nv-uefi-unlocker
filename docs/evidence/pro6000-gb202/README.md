@@ -39,6 +39,18 @@ professional parts; ...)` ——措辞限缩版（不再说 GB20x family shape�
 FBPA_TRIM 每卡差（0xee/0xff vs 0xdd/0x11/0x0f/0xf0/0x11）、CANARY_B 每卡随机
 （0xe82f043c vs 0x84472f5d）——与 A6000 的每卡 binning 图谱一致。
 
+## CANARY_B（SW_SCRATCH[0x21]）写者定谳（#237，JeusChrit 调用方排查，2026-11-28）
+
+open-gpu-kernel-modules 全查（blackwell/gb100、gb102、gb20b 的 dev_bus.h /
+dev_bus_zb.h / dev_bus_addendum.h，gpuWrite/ReadPBusScratch 与
+NV_PBUS_ZB_SW_SCRATCH 全调用方）：**host 驱动从不定义或触碰 index 0x21**
+（只用 0,1,2,12,15,16,28,30,52,54,0x37,0x3D,0x3E,0x3F；GB100/GB20B 的
+ZB 基式 = 0x400+i*4，base 0x1000）→ GB202 0x1484 的每卡随机值出自
+**芯片内固件**（FSP / GSP-FMC / GSP-RM / VBIOS devinit）。推论：
+0x1480/0x1484 这对 canary 槽在 GB20x 上不再是干净的 host-vs-driver
+判读面——本目录两条捕获的 `other` 分桶仅作观察记录；reset-canary 语义
+（#164/#165）仍只在 Ampere/Ada 有效。
+
 ## nvidia-smi BAR=128GB 与 ssdiag BAR0=16TiB 矛盾问题 + BAR4-7 编号来源
 
 **不矛盾——两个输出在测不同的东西**：
