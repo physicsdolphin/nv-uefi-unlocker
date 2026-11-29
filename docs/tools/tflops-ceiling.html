@@ -125,7 +125,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
       stock:"显示出厂现值",mob:"含笔记本",cmp:"比较模式",r50:"含参考行",pd:"专业卡/数据中心",log:"对数刻度",
       lg:["出厂（钳制）","9/10/16 系（不可解锁）","20 系","30 系","30/40 系 / 解锁后上限","参考行（50 系 / 专业卡 / 数据中心）"],
       na:"不支持",lap:"笔记本",kBadge:"矿卡",pro:"专业卡",dc:"数据中心",soc:"SoC",gen:"系",naPath:"：该代无此精度路径",
-      same:"：解锁前后同为 ",sameEnd:" TFLOPS",selPrefix:"：已选中，按解锁后 ",selMid:" TFLOPS 排位（出厂第",selEnd:"）",
+      same:"：解锁前后同为 ",sameEnd:" TFLOPS",selPrefix:"：已选中，按解锁后 ",selMid:" TFLOPS 排第",selRank:"（出厂第",selEnd:"）",
       unselPrefix:"：未选中，按出厂 ",unselEnd:" TFLOPS 排位",stockPrefix:"：出厂 ",unlockCap:", 解锁后理论上限 ",tfEnd:" TFLOPS",
       jrA:"出厂第",jrB:" → 现第",peak:"该精度最高 ",peakNone:"该精度无可用型号",
       notes:{f:"FP32 走 CUDA 核，出厂即全速，解锁不改变它。",
@@ -155,7 +155,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
       stock:"Show as-shipped",mob:"Include laptops",cmp:"Comparison mode",r50:"Include reference rows",pd:"Pro & datacenter",log:"Log scale",
       lg:["As-shipped (clamped)","9/10/16 series (no unlock)","RTX 20","RTX 30","RTX 30/40 / post-unlock ceiling","Reference (RTX 50 / pro / datacenter)"],
       na:"n/a",lap:"laptop",kBadge:"mining card",pro:"pro card",dc:"datacenter",soc:"SoC",gen:"xx",naPath:": no such path on this generation",
-      same:": "+"same before and after unlock, ",sameEnd:" TFLOPS",selPrefix:": selected, ranked by post-unlock ",selMid:" TFLOPS (as-shipped rank ",selEnd:")",
+      same:": "+"same before and after unlock, ",sameEnd:" TFLOPS",selPrefix:": selected, ranked by post-unlock ",selMid:" TFLOPS at rank ",selRank:" (as-shipped rank ",selEnd:")",
       unselPrefix:": not selected, ranked by as-shipped ",unselEnd:" TFLOPS",stockPrefix:": as-shipped ",unlockCap:", theoretical post-unlock ceiling ",tfEnd:" TFLOPS",
       jrA:"as-shipped #",jrB:" → now #",peak:"fastest for this precision: ",peakNone:"no model offers this precision",
       notes:{f:"FP32 runs on the CUDA cores; it is full speed as shipped and unlock does not change it.",
@@ -199,7 +199,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
   var cmp=pc0.c||false;
   var showRef=!(pc0.r50===false);
   var showPd=!(pc0.pd===false);
-  var sel={};
+  var sel={},navName=null;
   (pc0.l||[]).forEach(function(n){sel[n]=true;});
   cmpEl.checked=cmp;r50El.checked=showRef;pdEl.checked=showPd;
   var logScale=!(pc0.ls===false);logEl.checked=logScale;
@@ -241,6 +241,14 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
     else sup.sort(function(a,b){return b.max-a.max;});
     var rest=items.filter(function(i){return i.max===null;}).sort(function(a,b){return full(b.c)-full(a.c);});
     var list=sup.concat(rest);
+    var rove=null;
+    if(cmp){
+      var eligible=list.filter(function(i){return i.max!==null;});
+      if(focusName&&eligible.some(function(i){return i.c.n===focusName;}))rove=focusName;
+      else if(navName&&eligible.some(function(i){return i.c.n===navName;}))rove=navName;
+      else if(eligible.length)rove=eligible[0].c.n;
+      navName=rove;
+    }
 
     var focusRow;
     rowsEl.innerHTML="";
@@ -258,13 +266,13 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
       }else if(!tab.t){
         desc=c.n+t().same+full(c)+t().sameEnd;
       }else if(cmp){
-        desc=c.n+(isSel?(t().selPrefix+fmt(it.max)+t().selMid+stockRank[c.n]+t().selEnd)
+        desc=c.n+(isSel?(t().selPrefix+fmt(it.max)+t().selMid+(n+1)+t().selRank+stockRank[c.n]+t().selEnd)
                         :(t().unselPrefix+fmt(it.lo)+t().unselEnd));
       }else{
         desc=c.n+t().stockPrefix+fmt(it.lo)+t().unlockCap+fmt(it.max)+t().tfEnd;
       }
       li.setAttribute("aria-label",desc);
-      if(cmp&&it.max!==null){li.setAttribute("role","button");li.setAttribute("tabindex","0");}
+      if(cmp&&it.max!==null){li.setAttribute("role","button");li.setAttribute("tabindex",c.n===rove?"0":"-1");}
       var ov=(it.max!==null&&(isSel||(!cmp&&show))&&it.lo!==it.max);
       var pctFull=it.max===null?0:pw((cmp&&!isSel)?it.lo:it.max,maxV);
       var pctLo=ov?pw(it.lo,maxV):0;
@@ -342,12 +350,38 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
     if(!cmp)return;
     var li=ev.target.closest(".rw");
     if(!li||li.classList.contains("na"))return;
-    toggleRow(li);
+    toggleRow(li,true);
   });
-  rowsEl.addEventListener("keydown",function(ev){
-    if(!cmp||(ev.key!=="Enter"&&ev.key!==" "))return;
+  rowsEl.addEventListener("focusin",function(ev){
+    if(!cmp)return;
     var li=ev.target.closest?ev.target.closest(".rw"):null;
     if(!li||li.classList.contains("na"))return;
+    var nm=li.getAttribute("data-n");
+    if(!nm)return;
+    navName=nm;
+    [].forEach.call(rowsEl.querySelectorAll(".rw:not(.na)"),function(r){
+      r.setAttribute("tabindex",r===li?"0":"-1");
+    });
+  });
+  rowsEl.addEventListener("keydown",function(ev){
+    if(!cmp)return;
+    var li=ev.target.closest?ev.target.closest(".rw"):null;
+    if(!li||li.classList.contains("na"))return;
+    if(ev.key==="ArrowDown"||ev.key==="ArrowUp"||ev.key==="Home"||ev.key==="End"){
+      ev.preventDefault();
+      var rows=[].slice.call(rowsEl.querySelectorAll(".rw:not(.na)"));
+      var ix=rows.indexOf(li);
+      if(ix<0)return;
+      var next=ev.key==="Home"?0:ev.key==="End"?rows.length-1:
+        ev.key==="ArrowDown"?Math.min(ix+1,rows.length-1):Math.max(ix-1,0);
+      if(next===ix)return;
+      rows.forEach(function(r){r.setAttribute("tabindex","-1");});
+      rows[next].setAttribute("tabindex","0");
+      navName=rows[next].getAttribute("data-n");
+      rows[next].focus();
+      return;
+    }
+    if(ev.key!=="Enter"&&ev.key!==" ")return;
     ev.preventDefault();
     if(ev.repeat)return;
     toggleRow(li,true);
