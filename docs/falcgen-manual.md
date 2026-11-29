@@ -154,11 +154,13 @@ falcgen dis TU102_sec_plain.bin --base 0x100 --crypt --all-offsets > tu102-allof
 ### 4.2 `scan` — gadget 扫描
 
 ```bash
-falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]
+falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...] [--dump <file>]
 ```
 
 前向行走分类（每偏移 ≤N 条，未知字节容忍），产出候选表；
-`--check` 对指定 VA 报 HIT/miss 及其原语标签。
+`--check` 对指定 VA 报 HIT/miss 及其原语标签；`--dump` 全量落盘
+（每候选一行：va、len、标签、**全路径**——普查形状分析的输入，
+2026-11-30 穷举普查用，25–27k 候选/die × 五 die）。
 
 ```bash
 falcgen scan TU102_sec_plain.bin --base 0x100 --crypt \
@@ -171,6 +173,26 @@ falcgen scan TU102_sec_plain.bin --base 0x100 --crypt \
 
 标签语义：`LCall`（长调用=链汇聚点）、`DmemStore/DmemLoad/DmemImm`（DMEM 访问）、
 `ParkSelf`（自旋=park 候选）、`LBra`。**新 die 的 gadget 族由此找回**（不抄钉值表）。
+
+### 4.2b `composite` — 复合 gadget 走链（lcall 截断闭合）
+
+```bash
+falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>] [--check <va>,...]
+```
+
+普查找在首个 lcall 处截断候选路径，"mpop → lcall(写叶子) → 叶子 ret 入
+下一帧" 的复合 gadget 因此不可见。本命令按 interp 的精确调用 ABI（lcall
+push 返回址 / ret pop / mpopaddret imm+帧槽直读）跟随调用（深度 ≤N），
+对每个字节偏移核算**净帧成本**（入口帧槽到下一帧槽的 sp 推进），报告
+「寄存器间址 I/O 写 + 帧槽返回」复合。`--check` 单 VA 调试（打印 end 类别
+/成本/sp 操作数/全路径）。
+
+**五 die 判决（2026-11-30，穷举普查配套）**：变量操作数写复合 = **0**；
+唯一 ret-frame 命中 = AD102 服务邮箱门铃族（cost=8，固定立即数
+0xd400/0x100000/0x80000，27 个为同一序列的 mid-entry 重叠解码）——
+无法携带解锁写。真实写 gadget 全部 canary 守护（0x6140/0x5f50 比对），
+静态路径在墙前终止——墙后只有 interp 动态执行可判（payload 均匀 canary
+让比对通过，这正是 stock 链的用法）。
 
 ### 4.3 `lst-compare` — envydis 对拍（oracle）
 
@@ -185,7 +207,7 @@ falcgen lst-compare <plain.bin> <envydis.lst> --base 0
 
 ```bash
 falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] \
-            [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]
+            [--sig-hex XX..] [--sig-file <payload.bin>] [--break <pc>] [--no-stop-after-dma]
 ```
 
 | 参数 | 默认 | 说明 |
@@ -193,13 +215,21 @@ falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] \
 | `--steps` | 20,000,000 | 步预算 |
 | `--sig-len` | 0x10 | 种子进 meta+0x50（stock=0x10；payload 模式=0xFA00） |
 | `--sig-hex` | 0xaa 填充 | 签名缓冲内容（hex 字节流） |
+| `--sig-file` | — | 签名缓冲从文件读（64000B payload 超命令行上限；synth --out 产物直接可喂） |
 | `--trace` | 关 | 全指令 trace（stdout，量大——重定向后 grep） |
 | `--break` | — | 执行到 PC 前停（帧链抓取点） |
 | `--no-stop-after-dma` | 关 | 关闭"首个触栈签名 DMA 后快照"的默认停车（继续跑到 halt/断点） |
 
+**输入形态注意**：run 的输入 = NS 桩 + 解密 SEC 的**拼接镜像**
+（`image[:sec_off] + <DIE>_sec_plain.bin`；interp 从 pc=0 的 NS 桩起步，
+`lcall 0x100` 进 SEC 入口）。直接喂 sec_plain 刻段会把 VA 0x100 对到段中段。
+
 **内置环境模型**（全部从 booter 自身代码逆向，改动需 trace 实证）：
 
-- WprMeta 种子于 DMEM 0x400（TU102 11-GiB 自洽布局；meta 校验链 0x89/0x8a/0x91… 依赖它）
+- WprMeta 种子于 DMEM 0x400（TU102 11-GiB 自洽布局；meta 校验链 0x89/0x8a/0x91… 依赖它）；
+  种子快照进 `meta_page`——**TU102 流程的 meta 回读走 XDMA（xdld dst=0x400）**，
+  非签名页 XDMA 装载默认传零曾把种子清成 0 → 0x89 magic 失败
+  （2026-11-30 修复：dst=0x400 装载交付 meta_page）
 - 服务邮箱（IO 0xd000-0xd500）：0xd000=就绪位 0x1c0000、0xd100=提交、0xd200=写载荷、
   0xd400=门铃/ack、0xd500=响应值（per-id 种子在 `seed_meta_sig_len`）
 - PRI 读服务（0xf27）：IO 0x1c100=行选、0x1c000=触发（f1 读/f2 写）、0x1c200=行数据

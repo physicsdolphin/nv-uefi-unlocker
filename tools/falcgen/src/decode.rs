@@ -54,6 +54,10 @@ pub struct Insn {
     pub unk_form: bool,
     /// Bytes within `oplen` that no atom claimed.
     pub unknown: Vec<u8>,
+    /// Trailing names with no operand to attach to (e.g. the flag token of
+    /// `xbit dst, $flags, z` — envytools falcon.c tabfl): lost modifiers,
+    /// preserved so the interpreter can read the flag selection.
+    pub suffix: Vec<String>,
 }
 
 impl Insn {
@@ -138,6 +142,10 @@ impl Insn {
                 s.push(' ');
                 s.push_str(&render_expr(e));
             }
+        }
+        for m in &self.suffix {
+            s.push(' ');
+            s.push_str(m);
         }
         s
     }
@@ -424,6 +432,9 @@ pub fn decode_one(buf: &[u8], off: usize, base: u64, var: Variant) -> Insn {
         unk_form = true;
         oplen = 1; // opunit
     }
+    // leftover modifiers never closed by an operand = the trailing token
+    // (xbit's flag selector); keep them for render + the interpreter
+    let suffix: Vec<String> = mods.iter().map(|(s, _)| s.clone()).collect();
     let eof = off + oplen > buf.len();
     // Unknown bits: claimed = a & !m, reported per byte within oplen.
     let unclaimed = a & !st.m;
@@ -442,6 +453,7 @@ pub fn decode_one(buf: &[u8], off: usize, base: u64, var: Variant) -> Insn {
         eof,
         unk_form,
         unknown,
+        suffix,
     }
 }
 

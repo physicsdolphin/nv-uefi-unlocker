@@ -4,6 +4,7 @@
 //! the ROP gadget scanner; G1/G2 add stack-geometry derivation and
 //! payload synthesis (see docs/first-principles-payload-generator.md).
 
+pub mod compo;
 pub mod decode;
 pub mod interp;
 pub mod isa;

@@ -1,10 +1,10 @@
-use falcgen::{decode, isa, scan};
+use falcgen::{compo, decode, isa, scan};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         Some("synth") => cmd_synth(&args[1..]),
         Some("dis") => cmd_dis(&args[1..]),
         Some("scan") => cmd_scan(&args[1..]),
+        Some("composite") => cmd_composite(&args[1..]),
         Some("lst-compare") => cmd_lst_compare(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
         _ => usage(),
@@ -367,6 +368,86 @@ fn cmd_scan(args: &[String]) {
     }
 }
 
+/// Composite gadget walk (census lcall-truncation closure): re-walk every
+/// byte offset following calls with the interpreter's exact ABI, reporting
+/// the composites that perform a register-indirect I/O write and end in a
+/// frame-slot return, with their net frame cost.
+fn cmd_composite(args: &[String]) {
+    let mut file = None;
+    let mut base = None;
+    let mut crypt = false;
+    let mut fuc4 = false;
+    let mut max_depth = 4usize;
+    let mut dump: Option<String> = None;
+    let mut check: Vec<u64> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--base" => base = Some(parse_num(it.next().expect("--base value"))),
+            "--crypt" => crypt = true,
+            "--fuc4" => fuc4 = true,
+            "--max-depth" => max_depth = parse_num(it.next().expect("--max-depth value")) as usize,
+            "--dump" => dump = Some(it.next().expect("--dump path").to_string()),
+            "--check" => {
+                for s in it.next().expect("--check list").split(',') {
+                    check.push(parse_num(s));
+                }
+            }
+            _ => file = Some(a.clone()),
+        }
+    }
+    let buf = read_file(file.expect("input file"));
+    let base = base.expect("--base required");
+    let var = variant(fuc4, crypt);
+    println!("composite walk: max-depth {max_depth}");
+    for va in &check {
+        match compo::walk_composite(&buf, base, var, *va, max_depth, 500) {
+            Some(c) => println!(
+                "  check {va:#07x}: end={} cost={} steps={} sp_ops={:?} io={:?}\n    path: {}",
+                c.end, c.cost, c.steps, c.sp_ops, c.io_forms, c.path
+            ),
+            None => println!("  check {va:#07x}: no walk"),
+        }
+    }
+    let mut results: Vec<compo::Composite> = Vec::new();
+    for off in 0..buf.len() {
+        let entry = base + off as u64;
+        if let Some(c) = compo::walk_composite(&buf, base, var, entry, max_depth, 500) {
+            if !c.io_forms.is_empty() && c.end == "ret-frame" {
+                results.push(c);
+            }
+        }
+    }
+    results.sort_by_key(|c| (c.cost, c.entry_va));
+    println!(
+        "io-write ret-frame composites: {} (of {} offsets)",
+        results.len(),
+        buf.len()
+    );
+    let mut buckets: BTreeMap<i64, usize> = BTreeMap::new();
+    for c in &results {
+        *buckets.entry(c.cost).or_default() += 1;
+    }
+    for (cost, n) in &buckets {
+        println!("  cost {cost:>5}: {n} composites");
+    }
+    if let Some(path) = dump {
+        use std::io::Write as _;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&path).expect("create dump"));
+        for c in &results {
+            let io = c.io_forms.join(" ; ");
+            let ops: Vec<String> = c.sp_ops.iter().map(|k| format!("{k:#x}")).collect();
+            writeln!(
+                f,
+                "{:#07x} cost={} steps={} sp_ops=[{}] io=[{}] {} | {}",
+                c.entry_va, c.cost, c.steps, ops.join(","), io, c.path, c.end
+            )
+            .expect("write dump");
+        }
+        println!("dumped to {path}");
+    }
+}
+
 /// Compare our linear decode against an envydis lst (offset, length,
 /// mnemonic only). The reference lst addresses file offsets directly; our
 /// base is added to positions, so pass --base 0 for lst comparison.
@@ -430,6 +511,7 @@ fn cmd_run(args: &[String]) {
     let mut steps = 20_000_000u64;
     let mut sig_len = 0x10u32;
     let mut sig_hex = String::new();
+    let mut sig_file: Option<String> = None;
     let mut brk: Option<u32> = None;
     let mut no_stop_after_dma = false;
     let mut it = args.iter();
@@ -440,6 +522,7 @@ fn cmd_run(args: &[String]) {
             "--steps" => steps = parse_num(it.next().expect("--steps value")),
             "--sig-len" => sig_len = parse_num(it.next().expect("--sig-len value")) as u32,
             "--sig-hex" => sig_hex = it.next().expect("--sig-hex value").to_string(),
+            "--sig-file" => sig_file = Some(it.next().expect("--sig-file value").to_string()),
             "--break" => brk = Some(parse_num(it.next().expect("--break value")) as u32),
             "--no-stop-after-dma" => no_stop_after_dma = true,
             _ => file = Some(a.clone()),
@@ -452,7 +535,11 @@ fn cmd_run(args: &[String]) {
     ip.break_pc = brk;
     ip.stop_after_dma = !no_stop_after_dma;
     ip.seed_meta_sig_len(sig_len);
-    if !sig_hex.is_empty() {
+    if let Some(path) = sig_file {
+        // payload from file (64000-byte payloads exceed the command-line
+        // limit; the file is a synth --out product or hand-crafted probe)
+        ip.host_buffers.push(read_file(path));
+    } else if !sig_hex.is_empty() {
         let bytes: Vec<u8> = (0..sig_hex.len() / 2)
             .map(|i| u8::from_str_radix(&sig_hex[i * 2..i * 2 + 2], 16).unwrap())
             .collect();
