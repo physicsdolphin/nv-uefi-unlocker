@@ -31,7 +31,21 @@
 - FEAT 簇 PL0 全 badf（锁定态预期）；`SM_ISSUE_RATE_MODIFIER = badf1201`
   （BADF_VARIANT 变体码）。
 
-## 待办
+## attempt3（stock 基线）：**UNLOCK 成功**，歧义定谳
 
-stock 载荷（b0ec9029，已恢复至 H 盘）基线一轮——三种结果分别指向
-台架回归 / 采样器盲区（假说 B）/ pivot 特异（假说 A→B 混合）。
+- **采样器假阴性实锤**：stock 成功日志的 BOOTER-DIRECT 三行与 pivot 两发
+  逐字相同（dma_landed=false sanitized_only=true）——loader 自注 '#14/#90
+  field-proven false negatives'；假说 A（pre-DMA 停滞）作废；
+- stock 正常终态 = **halted, mailbox0=0x0 + EXPC=0x100 EXCAUSE=0x9
+  (INV_INS)**——keychain 已载 'INV_INS@0x100 自毁终态是 TU 代际行为'；
+  成功流根本不抵达 b6c 的 park；
+- **pivot 两发不 halt 的根因 = 我加的 park 载具帧**（0x7EA4 自循环永不
+  停机）——布局 bug 非机理壁垒；
+- 附带：POST-BOOT 确认 stock 两写全落（PLM=0xffffffff + WPR2_HI=0x0），
+  selector 由 loader 补写（TU10x 形态）。
+
+## L2（修复版）：stock 终端重定位
+
+body 末帧后接 **token 载具帧**（r0=0、pc=stock token 0xCBD——stock 末帧
+同形）+ **尾块 0x70 字节副本**（级联数据 sp 相对、可重定位）——终端流与
+stock 逐字节同构，自毁停机路径保持。byte b2eeed9f。
