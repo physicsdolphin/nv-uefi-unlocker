@@ -81,29 +81,38 @@ interp ABI（trace 实证）：`mpopaddret $rN imm` ≡ 恢复 rN..r0（各 4 �
 5. **步进纪律**：body 帧间 helper 调用的 sp 波动 ≤0x200 已计；帧间不再需要
    0x18 对齐约束以外的守卫。
 
-## 5. 结论与门控（2026-11-30 实机后更新：**TU102 pivot 关闭**）
+## 5. 结论与门控（2026-11-30 attempt5 后**全面反转：TU102 pivot 开启**）
 
-**实机判决（4 发，TU106 台架，docs/evidence/tu106-1f07/pivot-attempts/）**：
-split-1 / L1(split-2) / L2(stock 终端重定位) 三发 + stock 基线。三发 pivot
-同签名失败——walk 死在 jump 层；stock 基线解锁成功且 BOOTER-DIRECT 采样
-逐字相同（dma_landed=false = #14/#90 已证假阴性，采样器不可作判据）；
-pivot 正确失败模式（无 halt）由 park 载具误设引发（已修为 stock 终端
-重定位，仍超时）。
+**实机判决（6 发，TU106 台架，docs/evidence/tu106-1f07/pivot-attempts/）**：
+attempt5（L3 = CMP50 stockflow 架构逐字复刻，byte 0c65b775）**UNLOCK**——
+halted mbox0=0、SS0/SS1 由载荷写落、relock 尾、Windows 正常链入、owner
+ssdiag verdict UNLOCKED + canary intact。
 
-**根因定谳（离线复核 + 实机互证）**：两发 pivot gadget（0x83da/0x4f21）
-均为 **mid-entry 非指令边界**，而 stock 已证 gadget 集全部 canonical 边界
-——mid-entry 对齐下 silicon 解码与 envydis 表不一致（或 prod 字节不同），
-**mid-entry gadget 不迁移 prod**。canonical 边界约束下的补查：
-canonical 大 \|imm\| mpopaddret = 0、canonical 负 imm mpopadd 族 = 0、
-canonical 净负成本 ret-frame 复合 = 0、mov \$sp 类仅死端区、
-add \$sp ret 形 = 0——**TU102 sp 下移无 canonical 载具，pivot 关闭**。
+**三发失败的真根因（attempt5 互证定谳）**：**0xC000 硬件栈下溢边界**
+（CMP50 注释明载）——attempts 1-2 的落点 0xBE8C/0xBEA4 全在界下 → 硬件
+陷阱 → 永不 halt。据此：
+- ~~"mid-entry gadget 不迁移"~~ **撤销**：attempt5 的 pivot gadget
+  0x64EC（mov \$sp \$r6）本身就是 mid-entry，实机执行正确——mid-entry
+  对齐可迁移；"canonical 边界约束"降级为相关性非因果（失败的 gadget
+  恰好既 mid-entry 又落点违界，两变量混杂）；
+- ~~"TU102 pivot 关闭"~~ **反转开启**：pivot 经 CMP50 双 gadget 组合
+  （pop-7 0x5FF 载 r6 + mid-entry 0x64EC mov \$sp）实机成立，落点全控
+  （r6=任意 ≥ 0xC100）；
+- mpopaddret 大 imm 单 gadget pivot：机理健全但 TU102 census 候选的
+  落点全在界下（0xBE8C/0x926A）→ 经该类仍关闭；双 gadget 组合为
+  实证路径。
 
-- 2/1/4 维持为 Turing 终局容量（stock 文法的 sp 单调向上是硬属性）；
-- synth --pivot 保留（工具链资产；canonical-gadget 约束已可离线编码：
-  pivot gadget 必须 canonical 边界 + 大 \|imm\|——TU102 无解即工具给出
-  硬拒）；
-- GA102（36 个大 imm 候选）的 canonicality 未查，需求低位；
-- 该判决不改变唯一剩余理论路径（pivot 另一套 ROP 架构/FLR 多发，研究档）
+**容量（attempt5 trace 定谳）**：次级栈管线每写单元 = 0x2C 字节
+（VALUE → token[0xCBD] → ADDR → form-args[0x1F89] → writer[0x10AA] →
+预存 VALUE_{k+1}），次级栈 [0xC100, 0xFF30] 容量 ≈ **360 写/包**
+（stock 2 写的 180 倍）。写机理 = 熔丝窗间接 PRI 路径
+（FUSEADDR/FUSEDATA/FUSECTRL 0x800000f2 写命令）。
+
+- synth --gate cmp50：**金标级生成器**（0c65b775 逐字节，FIELD-PROVEN）；
+- 参数化编译器（任意写链 → 次级栈帧序）：gadget 语义表 + 每写帧序
+  全解（见 evidence README），实现为收尾件；
+- WPR2 HI 清 + WPR2 LO 恢复 stock 冷值（CMP50 链内置）——对 16 系
+  交棒（#246/#280 的 WPR2 态问题）是直接相关的潜力方向。
 
 方法学注记：本轮全部结论由 census/composite/编码审计产出——同一工具链此前
 判定"普查+复合=零变量操作数写复合"（stock 文法内 2/1/4 的依据）；pivot 的
