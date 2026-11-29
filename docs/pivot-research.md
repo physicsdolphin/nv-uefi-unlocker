@@ -127,3 +127,38 @@ ssdiag verdict UNLOCKED + canary intact。
 判定"普查+复合=零变量操作数写复合"（stock 文法内 2/1/4 的依据）；pivot 的
 发现恰好展示了那条判定的边界：**stock 文法内无解 ≠ 无解**，sp 改写类在
 mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 pivot 语义审计。
+
+## GA10x / AD10x 移植可行性（2026-11-30，pitch 栅格定谳后）
+
+TU102 上 pivot = stockflow 文法 + pitch 栅格拼接，实机定谳 328 写全火
+（attempt9/10）。移植到 30/40 系的四个前提逐 die 审视：
+
+| 前提 | TU102（现役） | GA10x（30 系） | AD10x（40 系） |
+|---|---|---|---|
+| 溢出原语（签名 DMA 长度无界） | ✓ | ✓（V67 链同洞，ga102/ad102 金标即证） | ✓（同） |
+| 明文可查（census 输入） | ✓（TU=#6 族 key 已破） | ✓（GA=#37 族 key 已破） | ✓（明文已在库） |
+| pop-many gadget（mpop 宽 pop） | ✓ 0x5FF | 未普查（scan 工具现成，明文可得） | 未普查（ada-port gadget 集 0x21b2/0x33fc/0x256f/0x7a02 = walk 形，无 sp-重定形记载） |
+| `mov $sp $rN`（栈重定） | ✓ 0x64EC | 未普查 | 未普查 |
+| 次级栈净空区 | DMEM C100-FF10（stockflow 参照锚定） | 需查 GA102 booter 低位存活集（canary 0x6140 同址、meta 工作区不同布局） | 同左 |
+| 参照工件 | CMP50 stockflow patch（159 词全解） | 无 stockflow 参照——V67 链是固定帧形，文法需第一性重推 | 无 |
+| 现行写数需求 | — | 1 写（PLM flip）+ host SS×2 | 4 写（bar1-64g 四写链） |
+
+**结论分层**：
+
+1. **可行性 = 中**。两条硬前提（溢出原语、明文输入）对 30/40 系都成立；
+   ISA 同族（fuc5）；census→composite→合成→回放→实机阶梯全部可复用。
+   缺口 = 每 die 一次 gadget 普查（pop-many + mov-sp 组合存在性）+
+   文法重推（窗口形状/步进/gadget 序列逐 booter 构建不同——TU102 的
+   159 词表是现场工件复刻得来的捷径，GA/AD 没有对应工件，要走
+   第一性原理推导）。
+2. **收益 = 低到中**。GA10x 现行 1 写 + host 补写已闭环，328 写买到的是
+   单载荷完整事务（PLM+SS+Gen2 策略+标记同包，去掉 host 补写依赖）与
+   研究探针（L2/TPC 域一次引导普查），不是解锁必需；AD10x 的 bar1-64g
+   四写 + CYA/CFG 同包化是**真收益**（现在分载荷/分引导）。
+3. **成本 = 每 die 数周级**（census 1-2 天、文法重推+回放 3-5 天、实机
+   阶梯 1 轮）。
+4. **优先级建议**：若立项，先 **TU11x**（同为 Turing 文法族、判别价值
+   最高——#246/#280 的 legacy 格 + WPR2 态方向；TU116 booter 几何不同
+   但 census/文法工作与 GA/AD 同量级）→ AD102（bar1 同包化收益）→
+   GA102（收益最薄）。CMP50 教训适用：每 die 的约束下界（栈下溢边界
+   类注释）必须先从该 die 的参照材料里找，不要在缺下界的模型下判死。

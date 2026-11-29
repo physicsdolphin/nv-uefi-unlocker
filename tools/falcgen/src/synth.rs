@@ -203,7 +203,7 @@ pub fn synth(writes: &[(u32, u32)], geo: &Geometry) -> Vec<u8> {
     p
 }
 
-/// fill + scratch + live frame — shared by synth() and synth_pivot().
+/// fill + scratch + live frame — shared by the per-family stock chains.
 fn fill_scratch_and_live(put: &mut dyn FnMut(u32, u32), geo: &Geometry, w0: (u32, u32)) {
     // (the caller pre-filled the image; only the scratch + live frame here)
     put(0x1700, geo.scratch_1700);
@@ -212,157 +212,6 @@ fn fill_scratch_and_live(put: &mut dyn FnMut(u32, u32), geo: &Geometry, w0: (u32
     put(lf + 8, w0.1);
     put(lf + 0xC, w0.0);
     put(lf + 0x14, geo.gad_write);
-}
-
-/// Pivot chain plan (Turing frame grammar, docs/pivot-research.md §3).
-///
-/// The stock grammar's 2-write window bound comes from the walk living
-/// entirely between live_frame and tail_base. The pivot relocates the walk
-/// into the DMA-covered payload body: the LAST window frame's gadget slot
-/// points at an `mpopaddret $rN BIGIMM` gadget instead of the teardown —
-/// its pops clobber r0..rN (so the first body write's operands MUST be
-/// re-provided by body frame 0), sp jumps into the body, and the body
-/// frames use the stock shape consumed by a small-imm body epilogue.
-pub struct PivotPlan {
-    /// writes[0..split] stay in the window frames (>= 1; < writes.len())
-    pub split: usize,
-    /// the sp-rewriting gadget at the last window frame's pc slot
-    pub pivot_gadget: u32,
-    /// its register count (pop width = 4 * (regs)) and signed sp offset
-    pub pivot_regs: u32,
-    pub pivot_imm: i32,
-    /// the small-imm epilogue that consumes each body frame
-    pub body_epilogue: u32,
-    pub body_regs: u32,
-    pub body_imm: i32,
-}
-
-impl PivotPlan {
-    /// TU102 census gadgets (2026-11-30, first-insn entries):
-    /// pivot = 0x083da `mpopaddret $r8 -0x4100` (bytes fb 83 00 bf),
-    /// body epilogue = 0x00b99 `mpopaddret $r3 0x4` (11 sites, stock
-    /// frame shape: stride 0x18, pc slot at base+0x14).
-    pub fn tu102_default(split: usize) -> Self {
-        PivotPlan {
-            split,
-            pivot_gadget: 0x0008_3DA,
-            pivot_regs: 8,
-            pivot_imm: -0x4100,
-            body_epilogue: 0x0000_B99,
-            body_regs: 3,
-            body_imm: 4,
-        }
-    }
-}
-
-/// Body frame geometry derived from the plan + family geometry.
-struct BodyLayout {
-    landing: u32,
-    base: u32,
-    stride: u32,
-}
-
-fn read_word(p: &[u8], dmem: u32) -> u32 {
-    let off = (dmem - 0x600) as usize;
-    u32::from_le_bytes(p[off..off + 4].try_into().unwrap())
-}
-
-fn body_layout(geo: &Geometry, plan: &PivotPlan, writes: &[(u32, u32)]) -> BodyLayout {
-    assert!(plan.split >= 1, "pivot split must be >= 1 (live frame is a write)");
-    assert!(
-        plan.split < writes.len(),
-        "pivot split must leave at least one write for the body (split {} of {})",
-        plan.split,
-        writes.len()
-    );
-    // the pivot gadget executes with sp = the frame AFTER the last window
-    // frame (every gadget inherits sp = its frame base + stride)
-    let sp_at_pivot = geo.chain_base + (plan.split as u32 - 1) * geo.stride + geo.stride;
-    let landing = (sp_at_pivot as i64 + 4 * (plan.pivot_regs as i64 + 1) + plan.pivot_imm as i64)
-        as u32;
-    let base = landing + 4;
-    let stride = (4 * (plan.body_regs as i64 + 1) + plan.body_imm as i64 + 4) as u32;
-    // body frames + token carrier + the relocated tail copy (0x70 bytes)
-    // must stay inside the DMA-covered body, clear of the window/tail and
-    // the known live low-DMEM areas
-    let end = base + ((writes.len() - plan.split) as u32 + 1) * stride + 0x70;
-    assert!(
-        landing >= 0x1800 && end <= 0xFF30,
-        "body frames [{base:#x}..{end:#x}) outside the usable body 0x1800..0xFF30 - \
-         pick a different pivot gadget/split",
-        base = base,
-        end = end
-    );
-    BodyLayout { landing, base, stride }
-}
-
-/// Synthesize the pivot payload: the stock window shape for writes[..split]
-/// (live frame + chain frames, last pc slot = the pivot gadget), body
-/// frames for writes[split..] laid at the landing, then the STOCK terminal:
-/// a token-carrier frame (r0 slot = 0, pc slot = the stock token gadget)
-/// followed by a copy of the stock tail block at the token's sp - the
-/// cascade is sp-relative data, so the stock teardown/token/tail terminal
-/// replays verbatim from the body.
-///
-/// (Field lesson, attempts 1-2: the previous revision ended the body in a
-/// park carrier - the park gadget's stream is NOT the stock terminal; the
-/// stock walk terminates via the token+tail flow into the INV_INS@0x100
-/// self-destruct halt, and a park self-loop simply never halts. Both
-/// attempts timed out with the halt poll for exactly that reason; the
-/// stock baseline (attempt 3) unlocked with the sampler's dma_landed=false
-/// verdict identical to both failures - the sampler is a documented
-/// false-negative, not a stall indicator.)
-pub fn synth_pivot(writes: &[(u32, u32)], geo: &Geometry, plan: &PivotPlan) -> Vec<u8> {
-    let body = body_layout(geo, plan, writes);
-    // reuse the stock window shape for writes[..split]: synth() puts the
-    // live frame, the chain frames, the tail block and the token patch —
-    // the token patch is overwritten below with the pivot gadget.
-    let mut p = synth(&writes[..plan.split], geo);
-    // snapshot the stock tail words BEFORE the put closure captures p
-    // mutably - the relocated terminal replays this copy sp-relative
-    let mut tail_words = [0u32; 0x70 / 4];
-    for (k, w) in tail_words.iter_mut().enumerate() {
-        *w = read_word(&p, geo.tail_base + k as u32 * 4);
-    }
-    let mut put = |dmem: u32, v: u32| {
-        let off = (dmem - geo.copy_base) as usize;
-        assert!(off + 4 <= geo.payload_size, "put {dmem:#x} outside the image");
-        p[off..off + 4].copy_from_slice(&v.to_le_bytes());
-    };
-
-    // last window frame: pc slot = pivot gadget (replaces the token patch);
-    // its operand slots stay fill - the pivot pops clobber r0..rN anyway,
-    // the first body write's operands come from body frame 0
-    let exit_frame = geo.chain_base + (plan.split as u32 - 1) * geo.stride;
-    put(exit_frame + 0x14, plan.pivot_gadget);
-
-    // landing slot -> the body epilogue (consumes body frame 0 with its
-    // operand slots; the pivot landed with sp = landing + 4)
-    put(body.landing, plan.body_epilogue);
-
-    // body frames: frame i carries writes[split + i]'s operands and
-    // gad_write
-    for (i, w) in writes[plan.split..].iter().enumerate() {
-        let b = body.base + (i as u32) * body.stride;
-        put(b, geo.guard);
-        put(b + 8, w.1);
-        put(b + 0xC, w.0);
-        put(b + 0x14, geo.gad_write);
-    }
-    // the stock terminal, relocated: a token-carrier frame in the stock
-    // last-frame shape ([C] = 0, pc slot = the token gadget) plus a copy
-    // of the stock tail block at the token's sp - the cascade consumes it
-    // sp-relative and the flow terminates exactly as the stock walk does
-    let token_frame = body.base + ((writes.len() - plan.split) as u32) * body.stride;
-    put(token_frame, geo.guard);
-    put(token_frame + 0xC, 0);
-    put(token_frame + 0x14, geo.gad_token);
-    let tail_copy = token_frame + geo.stride;
-    for (k, v) in tail_words.iter().enumerate() {
-        put(tail_copy + k as u32 * 4, *v);
-    }
-
-    p
 }
 
 /// The GA-line/Ada payloads use a different frame grammar (the GA-line
@@ -474,7 +323,7 @@ pub fn synth_ad102(writes: &[(u32, u32)], marker: u32) -> Vec<u8> {
 /// loads r6, then mov $sp $r6 at 0x64EC), SS1, FEAT relock, XP3G PLM0 open +
 /// 3 policy writes, WPR2 HI/LO, SEC2 unprotect x2 - the pivot architecture's
 /// proof payload.
-pub const CMP50_STOCKFLOW_WORDS: [(u32, u32); 159] = [
+pub const PIVOT_STOCKFLOW_WORDS: [(u32, u32); 159] = [
     (0x00000, 0x00020001),
     (0x00880, 0x00000344),
     (0x00884, 0x00000001),
@@ -640,7 +489,7 @@ pub const CMP50_STOCKFLOW_WORDS: [(u32, u32); 159] = [
 /// 10 field-proven positions in the golden layout (sig offsets). The user's
 /// writes fill these in order; unused slots become no-op writes to the PBUS
 /// software scratch (0x1480 <- 0xCBD) - a harmless software register.
-pub const CMP50_SECONDARY_SLOTS: [(u32, u32); 10] = [
+pub const PIVOT_SECONDARY_SLOTS: [(u32, u32); 10] = [
     (0x00BB20, 0x00BB38), (0x00BB4C, 0x00BB68), (0x00BB7C, 0x00BB98),
     (0x00BBAC, 0x00BBC8), (0x00BBDC, 0x00BBF8), (0x00BC0C, 0x00BC28),
     (0x00BC3C, 0x00BC58), (0x00BC6C, 0x00BC88), (0x00BC9C, 0x00BCB8),
@@ -653,7 +502,7 @@ pub const CMP50_SECONDARY_SLOTS: [(u32, u32); 10] = [
 /// slots - the walk reads the same words in two roles (replay-decoded
 /// grammar, pivot-attempts README). [+0x10..+0x18] are the addr-frame pop
 /// slots, [+0x28/+0x2C] the write-frame r2/r1 slots.
-pub const CMP50_UNIT_TEMPLATE: [(u32, u32); 12] = [
+pub const PIVOT_UNIT_TEMPLATE: [(u32, u32); 12] = [
     (0x00, 0), // VALUE (patched per write)
     (0x04, 0xCBD), // value-frame pad / token-loop filler
     (0x08, 0x10AA), // write-frame pc (0x10AA writer)
@@ -671,16 +520,16 @@ pub const CMP50_UNIT_TEMPLATE: [(u32, u32); 12] = [
 /// NOT 0xBD00: the stock layout's last pitch ends at V10+0x34, and the
 /// end-of-chain block only starts at V10+0x30 - the off-by-4 phase shift
 /// was the >10 splice failure mode (pc took a value word).
-pub const CMP50_PITCH_V11: u32 = 0xBCFC;
+pub const PIVOT_PITCH_V11: u32 = 0xBCFC;
 /// The stock end-of-chain block [start, end): last write-frame r0slot/pad/
 /// pc (V10+0x30/+0x34/+0x38), the 0x5FF pop7 tail-pc word, the pop7 frame,
 /// the 0xD27 bootstrap pc into the booter's real epilogue and the park
 /// words. Moved wholesale when the chain extends past the 10 stock slots.
-pub const CMP50_END_BLOCK: (u32, u32) = (0xBCFC, 0xBD70);
+pub const PIVOT_END_BLOCK: (u32, u32) = (0xBCFC, 0xBD70);
 /// Secondary-chain capacity: pitches V11..V_N with the moved end block
 /// still clear of the primary window at 0xF910: V_N + 0x30 + 0x74 <=
 /// 0xF910 => 0x30*(N-11) <= 0x3B70 => N <= 328.
-pub const CMP50_MAX_WRITES: usize = 328;
+pub const PIVOT_MAX_WRITES: usize = 328;
 
 /// The CMP50 architecture with a parameterized secondary write chain: the
 /// golden prologue/window verbatim (FEAT PLM open + SS0 arm fixed as the
@@ -695,26 +544,26 @@ pub const CMP50_MAX_WRITES: usize = 328;
 /// relocated below the primary window; the interp chain-replay verifies
 /// the splice end-to-end (write order + cleanup + park identical to the
 /// golden walk). Byte-identical to the field-proven layout for <=10.
-pub fn synth_cmp50_writes(writes: &[(u32, u32)]) -> Vec<u8> {
+pub fn synth_pivot_writes(writes: &[(u32, u32)]) -> Vec<u8> {
     assert!(
-        writes.len() <= CMP50_MAX_WRITES,
+        writes.len() <= PIVOT_MAX_WRITES,
         "cmp50 secondary capacity is {} writes (10 stock slots + extended pitches below the 0xF910 window)",
-        CMP50_MAX_WRITES
+        PIVOT_MAX_WRITES
     );
-    let mut p = synth_cmp50();
+    let mut p = synth_pivot();
     let noop: (u32, u32) = (0x0000_1480, 0x0000_0CBD);
     let mut word = |p: &mut Vec<u8>, off: u32, v: u32| {
         let o = off as usize;
         assert!(o + 4 <= V67_SIZE, "cmp50 word {off:#x} outside the image");
         p[o..o + 4].copy_from_slice(&v.to_le_bytes());
     };
-    for (i, slot) in CMP50_SECONDARY_SLOTS.iter().enumerate() {
+    for (i, slot) in PIVOT_SECONDARY_SLOTS.iter().enumerate() {
         let (addr, value) = writes.get(i).copied().unwrap_or(noop);
         for (off, v) in [(slot.0, value), (slot.1, addr)] {
             word(&mut p, off, v);
         }
     }
-    if writes.len() <= CMP50_SECONDARY_SLOTS.len() {
+    if writes.len() <= PIVOT_SECONDARY_SLOTS.len() {
         return p;
     }
     // Extend: move the end-of-chain block up first (copy_within is a
@@ -724,12 +573,12 @@ pub fn synth_cmp50_writes(writes: &[(u32, u32)]) -> Vec<u8> {
     // three words).
     let n = writes.len() as u32;
     let delta = 0x30 * (n - 10);
-    let (b0, b1) = (CMP50_END_BLOCK.0 as usize, CMP50_END_BLOCK.1 as usize);
+    let (b0, b1) = (PIVOT_END_BLOCK.0 as usize, PIVOT_END_BLOCK.1 as usize);
     p.copy_within(b0..b1, b0 + delta as usize);
     for k in 11..=n {
-        let v = CMP50_PITCH_V11 + 0x30 * (k - 11);
+        let v = PIVOT_PITCH_V11 + 0x30 * (k - 11);
         let (addr, value) = writes[(k - 1) as usize];
-        for (off, tv) in CMP50_UNIT_TEMPLATE {
+        for (off, tv) in PIVOT_UNIT_TEMPLATE {
             let wv = match off {
                 0x00 => value,
                 0x1C => addr,
@@ -747,7 +596,7 @@ pub fn synth_cmp50_writes(writes: &[(u32, u32)]) -> Vec<u8> {
 /// (0xC0DE0001-5 @0x1488-0x1498) - and deliberately NO FEAT relock tail:
 /// the door-open form both driver stacks accepted on the TU106 bench.
 /// The FEAT PLM open + SS0 arm ride in the fixed window prefix.
-pub const CMP50_TENW_NOCLOSE: [(u32, u32); 10] = [
+pub const PIVOT_TENW_NOCLOSE: [(u32, u32); 10] = [
     (0x40966C, 0x0000_0008),
     (0x1FA828, 0x0000_0000),
     (0x1FA824, 0x1FFF_FE00),
@@ -760,8 +609,8 @@ pub const CMP50_TENW_NOCLOSE: [(u32, u32); 10] = [
     (0x001498, 0xC0DE_0005),
 ];
 
-pub fn synth_cmp50_10w_noclose() -> Vec<u8> {
-    synth_cmp50_writes(&CMP50_TENW_NOCLOSE)
+pub fn synth_pivot_10w_noclose() -> Vec<u8> {
+    synth_pivot_writes(&PIVOT_TENW_NOCLOSE)
 }
 
 /// The depth-validator chain: the field-proven no-close prefix rides slots
@@ -775,20 +624,20 @@ pub fn synth_cmp50_10w_noclose() -> Vec<u8> {
 /// the death position modulo 2*period (CRT). Values are pure cargo data
 /// (the walk never executes them), so any u32 pattern is safe; the same-
 /// address repeat is field-proven (the stock chain writes 0x8403c4 twice).
-pub fn cmp50_cycle_writes(
+pub fn pivot_cycle_writes(
     count: usize,
     period: u32,
     phase: u32,
     base: u32,
     target: u32,
 ) -> Vec<(u32, u32)> {
-    assert!((11..=CMP50_MAX_WRITES).contains(&count), "cycle count {count} outside 11..={CMP50_MAX_WRITES}");
+    assert!((11..=PIVOT_MAX_WRITES).contains(&count), "cycle count {count} outside 11..={PIVOT_MAX_WRITES}");
     assert!(period >= 2, "cycle period must be >= 2 (distinguishable deaths)");
     assert!(
         base.checked_add(period - 1).is_some(),
         "cycle value range overflows u32"
     );
-    let mut w = CMP50_TENW_NOCLOSE.to_vec();
+    let mut w = PIVOT_TENW_NOCLOSE.to_vec();
     for j in 0..(count - 10) {
         w.push((target, base.wrapping_add((j as u32 + phase) % period)));
     }
@@ -796,7 +645,7 @@ pub fn cmp50_cycle_writes(
 }
 
 /// The value the safe register must read back after a full traversal.
-pub fn cmp50_cycle_expected(count: usize, period: u32, phase: u32, base: u32) -> u32 {
+pub fn pivot_cycle_expected(count: usize, period: u32, phase: u32, base: u32) -> u32 {
     base.wrapping_add((count as u32 - 11 + phase) % period)
 }
 
@@ -807,8 +656,8 @@ pub fn cmp50_cycle_expected(count: usize, period: u32, phase: u32, base: u32) ->
 /// (0x409664 <- 0x11000, 0x40966c <- 0x1), the FEAT PLM relocks (0xffffff8f
 /// at the relock slot), WPR2 stays down. Isolates WPR placement from
 /// selector state.
-pub fn synth_cmp50_zero_ss() -> Vec<u8> {
-    let mut p = synth_cmp50();
+pub fn synth_pivot_zero_ss() -> Vec<u8> {
+    let mut p = synth_pivot();
     for (off, v) in [(0xF988u32, 0x0001_1000u32), (0xBB20u32, 1u32)] {
         let o = off as usize;
         p[o..o + 4].copy_from_slice(&v.to_le_bytes());
@@ -817,14 +666,14 @@ pub fn synth_cmp50_zero_ss() -> Vec<u8> {
 }
 
 /// The field-proven CMP50 stockflow payload, byte-for-byte (fill 0xCBD +
-/// CMP50_STOCKFLOW_WORDS). sha256 0c65b775... = the bytes that unlocked the
+/// PIVOT_STOCKFLOW_WORDS). sha256 0c65b775... = the bytes that unlocked the
 /// TU106 bench in pivot attempt 5.
-pub fn synth_cmp50() -> Vec<u8> {
+pub fn synth_pivot() -> Vec<u8> {
     let mut p = vec![0u8; V67_SIZE];
     for chunk in p.chunks_exact_mut(4) {
         chunk.copy_from_slice(&0xCBDu32.to_le_bytes());
     }
-    for (off, v) in CMP50_STOCKFLOW_WORDS {
+    for (off, v) in PIVOT_STOCKFLOW_WORDS {
         let o = off as usize;
         assert!(o + 4 <= V67_SIZE, "cmp50 word {off:#x} outside the image");
         p[o..o + 4].copy_from_slice(&v.to_le_bytes());
@@ -1015,70 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn pivot_layout_split1_matches_the_frame_arithmetic() {
-        // docs/pivot-research.md section 3: window keeps write #0, the exit
-        // frame's pc slot carries the pivot gadget, the body re-provides
-        // write #1's operands (the pivot pops clobber r0..rN), and the body
-        // ends in the STOCK terminal relocated: token-carrier frame + tail
-        // copy (field lesson attempts 1-2: a park carrier never halts).
-        let writes = vec![(0x0040_9650u32, 0xffff_ffffu32), (0x001f_a828u32, 0u32)];
-        let geo = Geometry::tu102();
-        let plan = PivotPlan::tu102_default(1);
-        let p = synth_pivot(&writes, &geo, &plan);
-        let word = |dmem: u32| -> u32 {
-            let off = (dmem - 0x600) as usize;
-            u32::from_le_bytes(p[off..off + 4].try_into().unwrap())
-        };
-        // window: live frame unchanged (write #0 + the stock gadget)...
-        assert_eq!(word(0xFF38), 0x6140); // guard
-        assert_eq!(word(0xFF40), 0xffff_ffff); // w0 value
-        assert_eq!(word(0xFF44), 0x0040_9650); // w0 addr
-        assert_eq!(word(0xFF4C), 0x10B9); // stock write gadget
-        // ...frame0 keeps its shape but its pc slot = the pivot gadget
-        assert_eq!(word(0xFF50), 0x6140);
-        assert_eq!(word(0xFF64), 0x0008_3DA); // pivot (token replaced)
-        // landing: sp at pivot 0xFF68 + 36 pops - 0x4100 = 0xBE8C
-        assert_eq!(word(0xBE8C), 0x0000_B99); // body epilogue
-        // body frame 0 re-provides write #1's operands
-        assert_eq!(word(0xBE90), 0x6140); // guard
-        assert_eq!(word(0xBE98), 0); // w1 value
-        assert_eq!(word(0xBE9C), 0x001f_a828); // w1 addr
-        assert_eq!(word(0xBEA4), 0x10B9); // write gadget
-        // token carrier in the stock last-frame shape, then the tail copy
-        assert_eq!(word(0xBEA8), 0x6140); // guard
-        assert_eq!(word(0xBEB4), 0); // r0 slot zero (stock last-frame form)
-        assert_eq!(word(0xBEBc), 0x0000_CBD); // stock token gadget
-        // tail copy at the token's sp (0xBEC0), byte-equal to the stock tail
-        assert_eq!(word(0xBEC0), 1); // b00
-        assert_eq!(word(0xBEC8), 0x8E18); // b08
-        assert_eq!(word(0xBF2C), 0x7EA4); // b6c
-        // the stock tail block at 0xFF80 also stays (pivot pops' sources)
-        assert_eq!(word(0xFF80), 1);
-        assert_eq!(word(0xFF8C), 0);
-    }
-
-    #[test]
-    #[should_panic(expected = "pivot split must be >= 1")]
-    fn pivot_rejects_split_zero() {
-        let _ = synth_pivot(
-            &[(0x409650, 0xffff_ffff), (0x1fa828, 0)],
-            &Geometry::tu102(),
-            &PivotPlan::tu102_default(0),
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "at least one write for the body")]
-    fn pivot_rejects_split_all_writes() {
-        let _ = synth_pivot(
-            &[(0x409650, 0xffff_ffff)],
-            &Geometry::tu102(),
-            &PivotPlan::tu102_default(1),
-        );
-    }
-
-    #[test]
-    fn cmp50_golden_writes_reproduce_the_field_proven_payload() {
+    fn pivot_golden_writes_reproduce_the_field_proven_payload() {
         // the golden's own 10 secondary writes through the parameterized
         // path must reproduce the field-proven bytes exactly.
         let writes: Vec<(u32, u32)> = [
@@ -1096,7 +882,7 @@ mod tests {
         .iter()
         .copied()
         .collect();
-        let p = synth_cmp50_writes(&writes);
+        let p = synth_pivot_writes(&writes);
         assert_eq!(p.len(), V67_SIZE);
         assert_eq!(
             sha256_hex(&p),
@@ -1105,12 +891,12 @@ mod tests {
     }
 
     #[test]
-    fn cmp50_shorter_chain_fills_noop_scratch_writes() {
+    fn pivot_shorter_chain_fills_noop_scratch_writes() {
         // fewer writes: the unused secondary slots become no-op writes to
         // the PBUS software scratch (0x1480 <- 0xCBD) - harmless by
         // construction (the loader's own canary register).
         let writes = vec![(0x40966Cu32, 8u32)];
-        let p = synth_cmp50_writes(&writes);
+        let p = synth_pivot_writes(&writes);
         let word = |off: usize| -> u32 {
             u32::from_le_bytes(p[off..off + 4].try_into().unwrap())
         };
@@ -1123,13 +909,13 @@ mod tests {
     }
 
     #[test]
-    fn cmp50_accepts_an_eleven_write_chain_on_the_pitch_grid() {
+    fn pivot_accepts_an_eleven_write_chain_on_the_pitch_grid() {
         // the >10 splice: pitch V11 lands at V10+0x30 = 0xBCFC (NOT 0xBD00 -
         // the off-by-4 phase shift was the first splice failure mode: the pc
         // consumed the value word), the end-of-chain block moves +0x30, and
         // W10's entry pc (0x10AA @0xBD04) survives as pitch V11's [+0x08].
         let writes = vec![(0x1480u32, 0u32); 11]; // (addr=0x1480, value=0)
-        let p = synth_cmp50_writes(&writes);
+        let p = synth_pivot_writes(&writes);
         assert_eq!(p.len(), V67_SIZE);
         let word = |off: usize| -> u32 {
             u32::from_le_bytes(p[off..off + 4].try_into().unwrap())
@@ -1149,16 +935,16 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "capacity is 328")]
-    fn cmp50_rejects_chains_past_the_window_bound() {
-        let writes = vec![(0x1480u32, 0u32); CMP50_MAX_WRITES + 1];
-        let _ = synth_cmp50_writes(&writes);
+    fn pivot_rejects_chains_past_the_window_bound() {
+        let writes = vec![(0x1480u32, 0u32); PIVOT_MAX_WRITES + 1];
+        let _ = synth_pivot_writes(&writes);
     }
 
     #[test]
-    fn cmp50_cycle_chain_encodes_the_depth_residue() {
+    fn pivot_cycle_chain_encodes_the_depth_residue() {
         // 150 writes: the proven prefix + 140 cycle writes at period 32;
         // the expected final readback is the residue of the LAST write
-        let w = cmp50_cycle_writes(150, 32, 0, 0xC0DE_1000, 0x1480);
+        let w = pivot_cycle_writes(150, 32, 0, 0xC0DE_1000, 0x1480);
         assert_eq!(w.len(), 150);
         // prefix verbatim
         assert_eq!(w[0], (0x40966C, 8));
@@ -1167,28 +953,28 @@ mod tests {
         assert_eq!(w[10], (0x1480, 0xC0DE_1000));
         assert_eq!(w[42], (0x1480, 0xC0DE_1000)); // j=32 -> residue 0
         assert_eq!(w[149], (0x1480, 0xC0DE_100B)); // j=139 -> 139 mod 32 = 11
-        assert_eq!(cmp50_cycle_expected(150, 32, 0, 0xC0DE_1000), 0xC0DE_100B);
+        assert_eq!(pivot_cycle_expected(150, 32, 0, 0xC0DE_1000), 0xC0DE_100B);
         // a phase shift slides the residue: phase 16 -> final residue
         // (139+16) mod 32 = 27
         assert_eq!(
-            cmp50_cycle_expected(150, 32, 16, 0xC0DE_1000),
+            pivot_cycle_expected(150, 32, 16, 0xC0DE_1000),
             0xC0DE_101B
         );
     }
 
     #[test]
     #[should_panic(expected = "outside 11..=")]
-    fn cmp50_cycle_rejects_sub_prefix_counts() {
-        let _ = cmp50_cycle_writes(10, 32, 0, 0xC0DE_1000, 0x1480);
+    fn pivot_cycle_rejects_sub_prefix_counts() {
+        let _ = pivot_cycle_writes(10, 32, 0, 0xC0DE_1000, 0x1480);
     }
 
     #[test]
-    fn cmp50_10w_noclose_reproduces_the_field_artifact() {
+    fn pivot_10w_noclose_reproduces_the_field_artifact() {
         // sha256 2036fd08... = the H: payload that passed BOTH driver stacks
         // on the TU106 bench (attempt7 GSP-ON, attempt8 legacy GSP-OFF,
         // docs/evidence/tu106-1f07/pivot-attempts/) - the no-close form,
         // pinned as a generator golden.
-        let p = synth_cmp50_10w_noclose();
+        let p = synth_pivot_10w_noclose();
         assert_eq!(p.len(), V67_SIZE);
         assert_eq!(
             sha256_hex(&p),
@@ -1197,12 +983,12 @@ mod tests {
     }
 
     #[test]
-    fn cmp50_reproduces_the_field_proven_payload() {
+    fn pivot_reproduces_the_field_proven_payload() {
         // sha256 0c65b775... = the bytes that unlocked the TU106 bench in
         // pivot attempt 5 (docs/evidence/tu106-1f07/pivot-attempts/
         // attempt5-l3-cmp50-SUCCESS.log) - the pivot architecture's proof
         // payload, pinned as a generator golden.
-        let p = synth_cmp50();
+        let p = synth_pivot();
         assert_eq!(p.len(), V67_SIZE);
         assert_eq!(sha256_hex(&p), "0c65b775219e08b9b6851e77cfa603d4d2f971e8d778942382dbd94fa57f770b");
     }
@@ -1217,10 +1003,11 @@ mod tests {
         assert_eq!(synth(&preset_ss("tu11x").unwrap(), &Geometry::tu11x()).len(), V67_SIZE);
         assert_eq!(synth_ga102(&preset_ss("ga102").unwrap()).len(), V67_SIZE);
         assert_eq!(synth_ad102(&preset_ss("ad102").unwrap(), MARKER_AD102).len(), V67_SIZE);
-        assert_eq!(synth_cmp50().len(), V67_SIZE);
+        assert_eq!(synth_pivot().len(), V67_SIZE);
         let (w, _) = preset_bar1(64).unwrap();
         assert_eq!(synth_ad102(&w, MARKER_AD102_BAR1).len(), V67_SIZE);
-        assert_eq!(synth_pivot(&preset_ss("tu102").unwrap(), &geo, &PivotPlan::tu102_default(1)).len(), V67_SIZE);
+        assert_eq!(synth_pivot().len(), V67_SIZE);
+        assert_eq!(synth_pivot_10w_noclose().len(), V67_SIZE);
     }
 
     #[test]

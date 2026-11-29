@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate cmp50 [--writes ...] | --gate cmp50-10w | --gate cmp50-zero | --gate cmp50-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-zero | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -56,8 +56,6 @@ fn cmd_synth(args: &[String]) {
     let mut golden: Option<String> = None;
     let mut out: Option<String> = None;
     let mut family = "tu102".to_string();
-    let mut pivot = false;
-    let mut pivot_split = 1usize;
     let mut cycle_count: Option<usize> = None;
     let mut cycle_period = 32u32;
     let mut cycle_phase = 0u32;
@@ -91,11 +89,6 @@ fn cmd_synth(args: &[String]) {
             }
             "--golden" => golden = Some(it.next().expect("--golden value").to_string()),
             "--out" => out = Some(it.next().expect("--out value").to_string()),
-            "--pivot" => pivot = true,
-            "--pivot-split" => {
-                pivot = true;
-                pivot_split = parse_num(it.next().expect("--pivot-split value")) as usize;
-            }
             "--family" => family = it.next().expect("--family value").to_string(),
             other => {
                 eprintln!("falcgen synth: unknown argument '{other}'");
@@ -110,44 +103,44 @@ fn cmd_synth(args: &[String]) {
         );
         std::process::exit(2);
     }
-    if gate.is_some() && writes_s.is_some() && gate.as_deref() != Some("cmp50") {
-        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate cmp50, whose secondary slots the writes parameterize)");
+    if gate.is_some() && writes_s.is_some() && gate.as_deref() != Some("pivot") {
+        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize)");
         std::process::exit(2);
     }
 
     // Resolve the write chain: a named gate preset or the raw --writes list.
     // `proven` tracks the evidence level reported in the manifest: presets
     // reproduce pinned tables; a raw chain is novel until hardware-proven.
-    let mut proven = gate.is_some() && !pivot;
+    let mut proven = gate.is_some();
     let gate_desc: String;
     let writes: Vec<(u32, u32)> = match gate.as_deref() {
         Some("ss") => {
             gate_desc = "ss (stock per-family unlock chain)".to_string();
             falcgen::synth::preset_ss(&family).expect("ss preset exists for every family")
         }
-        Some("cmp50-zero") => {
+        Some("pivot-zero") => {
             if family != "tu102" {
-                eprintln!("falcgen synth: --gate cmp50-zero is tu102-only");
+                eprintln!("falcgen synth: --gate pivot-zero is tu102-only");
                 std::process::exit(2);
             }
-            gate_desc = "cmp50-zero (ZERO-SS placement isolator: the CMP50 chain with the selectors restored to factory - PLM relock + WPR2 down, no SS arm)".to_string();
+            gate_desc = "pivot-zero (ZERO-SS placement isolator: the pivot chain with the selectors restored to factory - PLM relock + WPR2 down, no SS arm)".to_string();
             Vec::new()
         }
-        Some("cmp50-10w") => {
+        Some("pivot-10w") => {
             if family != "tu102" {
-                eprintln!("falcgen synth: --gate cmp50-10w is tu102-only (the field-proven no-close chain)");
+                eprintln!("falcgen synth: --gate pivot-10w is tu102-only (the field-proven no-close chain)");
                 std::process::exit(2);
             }
-            gate_desc = "cmp50-10w (FIELD-PROVEN 10-write NO-CLOSE chain: SS1 arm + WPR2 HI clear/LO restore-cold + SEC2 unprotect x2 + five SW_SCRATCH depth markers, NO relock tail; the bytes both driver stacks accepted on the TU106 bench 2026-11-30, sha 2036fd08)".to_string();
-            falcgen::synth::CMP50_TENW_NOCLOSE.to_vec()
+            gate_desc = "pivot-10w (FIELD-PROVEN 10-write NO-CLOSE chain: SS1 arm + WPR2 HI clear/LO restore-cold + SEC2 unprotect x2 + five SW_SCRATCH depth markers, NO relock tail; the bytes both driver stacks accepted on the TU106 bench 2026-11-30, sha 2036fd08)".to_string();
+            falcgen::synth::PIVOT_TENW_NOCLOSE.to_vec()
         }
-        Some("cmp50-cycle") => {
+        Some("pivot-cycle") => {
             if family != "tu102" {
-                eprintln!("falcgen synth: --gate cmp50-cycle is tu102-only (the depth validator rides the cmp50 pitch grid)");
+                eprintln!("falcgen synth: --gate pivot-cycle is tu102-only (the depth validator rides the pivot pitch grid)");
                 std::process::exit(2);
             }
             let n = cycle_count.unwrap_or_else(|| {
-                eprintln!("falcgen synth: --gate cmp50-cycle requires --cycle-count <N> (11..=328; replay-proven band <=150)");
+                eprintln!("falcgen synth: --gate pivot-cycle requires --cycle-count <N> (11..=328; FIELD-proven to the 328 geometric bound, attempt10)");
                 std::process::exit(2);
             });
             if cycle_period < 2 {
@@ -155,20 +148,20 @@ fn cmd_synth(args: &[String]) {
                 std::process::exit(2);
             }
             gate_desc = format!(
-                "cmp50-cycle (DEPTH VALIDATOR: {n} writes - the field-proven no-close prefix in slots 1-10, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize)",
+                "pivot-cycle (DEPTH VALIDATOR: {n} writes - the field-proven no-close prefix in slots 1-10, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize)",
                 n - 10,
-                falcgen::synth::cmp50_cycle_expected(n, cycle_period, cycle_phase, cycle_base),
+                falcgen::synth::pivot_cycle_expected(n, cycle_period, cycle_phase, cycle_base),
                 half = cycle_period / 2,
             );
-            falcgen::synth::cmp50_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
+            falcgen::synth::pivot_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
         }
-        Some("cmp50") => {
+        Some("pivot") => {
             if family != "tu102" {
-                eprintln!("falcgen synth: --gate cmp50 is tu102-only (the field-proven stockflow construction)");
+                eprintln!("falcgen synth: --gate pivot is tu102-only (the field-proven stockflow construction; other dies need their own census + grammar work, see docs/pivot-research.md)");
                 std::process::exit(2);
             }
-            gate_desc = "cmp50 (FIELD-PROVEN stockflow pivot chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, ~12 writes incl. XP3G + SEC2 unprotect + relock tail; unlocked the TU106 bench 2026-11-30)".to_string();
-            // --writes (when given) parameterizes the secondary-stack slots
+            gate_desc = "pivot (FIELD-PROVEN stockflow multi-write chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, pitch grid to 328 writes; unlocked the TU106 bench 2026-11-30, depth-150/328 both completed on silicon)".to_string();
+            // --writes (when given) parameterizes the secondary-stack pitches
             match writes_s {
                 Some(s) => s
                     .split(',')
@@ -213,7 +206,7 @@ fn cmd_synth(args: &[String]) {
             w
         }
         Some(other) => {
-            eprintln!("falcgen synth: unknown gate '{other}' (ss|bar1)");
+            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-10w|pivot-zero|pivot-cycle|bar1)");
             std::process::exit(2);
         }
         None => {
@@ -248,33 +241,18 @@ fn cmd_synth(args: &[String]) {
         (None, _) => 0,
     };
 
-    if writes.is_empty() && !matches!(gate.as_deref(), Some("cmp50") | Some("cmp50-zero")) {
+    if writes.is_empty() && !matches!(gate.as_deref(), Some("pivot") | Some("pivot-zero")) {
         eprintln!("falcgen synth: the write chain must not be empty");
         std::process::exit(2);
     }
     let budget = falcgen::synth::write_budget(&family);
-    if pivot && family != "tu102" {
-        eprintln!(
-            "falcgen synth: --pivot is tu102-only (the TU102 census gadget 0x83da mpopaddret $r8 -0x4100 + body epilogue 0xb99 mpopaddret $r3 0x4; other dies need their own survey - docs/pivot-research.md)"
-        );
-        std::process::exit(2);
-    }
-    if pivot && (pivot_split < 1 || pivot_split >= writes.len()) {
-        eprintln!(
-            "falcgen synth: --pivot-split must be in 1..{} (the live frame is always a write; the body needs at least one)",
-            writes.len()
-        );
-        std::process::exit(2);
-    }
-    if !pivot
-        && !matches!(
-            gate.as_deref(),
-            Some("cmp50") | Some("cmp50-10w") | Some("cmp50-cycle")
-        )
-        && writes.len() > budget
+    if !matches!(
+        gate.as_deref(),
+        Some("pivot") | Some("pivot-10w") | Some("pivot-cycle")
+    ) && writes.len() > budget
     {
         eprintln!(
-            "falcgen synth: {} writes exceed the {family} budget of {budget}\nper-family frame budget (chain frames between chain_base and tail_base / put-list capacity):\n{}\na larger chain needs frame relocation (pivot, cmp50hx stockflow style) — see docs/gate-inventory.md",
+            "falcgen synth: {} writes exceed the {family} budget of {budget}\nper-family frame budget (chain frames between chain_base and tail_base / put-list capacity):\n{}\na larger chain needs frame relocation (the pivot pitch grid, tu102 field-proven to 328) — see docs/gate-inventory.md",
             writes.len(),
             falcgen::synth::budget_table()
         );
@@ -283,23 +261,17 @@ fn cmd_synth(args: &[String]) {
 
     let geo = falcgen::synth::Geometry::tu102();
     let payload = match family.as_str() {
-        "tu102" if gate.as_deref() == Some("cmp50-zero") => falcgen::synth::synth_cmp50_zero_ss(),
-        "tu102" if gate.as_deref() == Some("cmp50-10w") => {
-            falcgen::synth::synth_cmp50_10w_noclose()
+        "tu102" if gate.as_deref() == Some("pivot-zero") => falcgen::synth::synth_pivot_zero_ss(),
+        "tu102" if gate.as_deref() == Some("pivot-10w") => falcgen::synth::synth_pivot_10w_noclose(),
+        "tu102" if gate.as_deref() == Some("pivot-cycle") => {
+            falcgen::synth::synth_pivot_writes(&writes)
         }
-        "tu102" if gate.as_deref() == Some("cmp50-cycle") => {
-            falcgen::synth::synth_cmp50_writes(&writes)
-        }
-        "tu102" if gate.as_deref() == Some("cmp50") => {
+        "tu102" if gate.as_deref() == Some("pivot") => {
             if writes.is_empty() {
-                falcgen::synth::synth_cmp50()
+                falcgen::synth::synth_pivot()
             } else {
-                falcgen::synth::synth_cmp50_writes(&writes)
+                falcgen::synth::synth_pivot_writes(&writes)
             }
-        }
-        "tu102" if pivot => {
-            let plan = falcgen::synth::PivotPlan::tu102_default(pivot_split);
-            falcgen::synth::synth_pivot(&writes, &geo, &plan)
         }
         "tu102" => falcgen::synth::synth(&writes, &geo),
         "tu11x" => falcgen::synth::synth(&writes, &falcgen::synth::Geometry::tu11x()),
@@ -311,16 +283,7 @@ fn cmd_synth(args: &[String]) {
     println!("payload: {} bytes, sha256 {}", payload.len(), got);
     if let Some(path) = out {
         std::fs::write(&path, &payload).expect("write payload");
-        let pivot_desc = if pivot {
-            let plan = falcgen::synth::PivotPlan::tu102_default(pivot_split);
-            let body = format!("{:#x}", 0xFF68u32 + 4 * (plan.pivot_regs + 1) + plan.pivot_imm as u32 + 4);
-            Some(format!(
-                "split {pivot_split}: writes[..{pivot_split}] in window, rest at body base {body} (pivot 0x83da mpopaddret $r8 -0x4100, body epilogue 0xb99 mpopaddret $r3 0x4) - UNPROVEN: gadget VAs from the debug plaintext survey, no field artifact backs them (docs/pivot-research.md)"
-            ))
-        } else {
-            None
-        };
-        let manifest = manifest_text(&family, &gate_desc, &writes, marker, proven, &got, pivot_desc.as_deref());
+        let manifest = manifest_text(&family, &gate_desc, &writes, marker, proven, &got);
         let manifest_path = format!("{path}.manifest.txt");
         std::fs::write(&manifest_path, &manifest).expect("write manifest");
         println!("manifest: {manifest_path}");
@@ -366,7 +329,6 @@ fn manifest_text(
     marker: u32,
     proven: bool,
     sha: &str,
-    pivot_desc: Option<&str>,
 ) -> String {
     let wl = writes
         .iter()
@@ -382,20 +344,13 @@ fn manifest_text(
         m.push_str(&format!("  marker:  {marker:#x}\n"));
     }
     m.push_str(&format!("  sha256:  {sha}\n"));
-    if let Some(pd) = pivot_desc {
-        m.push_str(&format!("  pivot:   {pd}\n"));
-    }
     if family == "tu102" && writes.len() > 10 {
         let level = if writes.len() <= 328 {
-            if writes.len() <= 150 {
-                "FIELD-PROVEN (attempt9: depth-150 completed; CANARY-PRE carried the final cycle value)"
-            } else {
-                "FIELD-PROVEN (attempt10: depth-328 completed, CANARY-PRE a=0xc0de101d = the last cycle value - silicon has no write-count wall; the INTERP still stalls past ~pitch 30, a known model gap documented in tests/chain_replay.rs)"
-            }
+            "FIELD-PROVEN (attempt10: depth-328 completed, CANARY-PRE a=0xc0de101d = the last cycle value - silicon has no write-count wall; 328 is the geometric bound, the pitch grid must end below the primary window at 0xF910; the INTERP still stalls past ~pitch 30, a known model gap documented in tests/chain_replay.rs)"
         } else {
-            "UNPROVEN: past the 328-pitch geometric bound (the pitch grid must end below the primary window at 0xF910) - exceeding it needs the secondary-base re-pivot, a separate design step"
+            "UNPROVEN: past the 328-pitch geometric bound - exceeding it needs the secondary-base re-pivot, a separate design step (docs/pivot-research.md)"
         };
-        m.push_str(&format!("  extension: {} writes on the pitch grid beyond the 10 stock slots - {level}\n", writes.len() - 10));
+        m.push_str(&format!("  extension: {} writes on the pitch grid - {level}\n", writes.len().saturating_sub(10)));
     }
     m.push_str("  preconditions:\n");
     m.push_str("    - cold FEAT PLM write-enable nibble [7:4] must read 8 (0 = professional template: the payload write cannot latch, issue #237)\n");

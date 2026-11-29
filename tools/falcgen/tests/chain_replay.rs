@@ -16,7 +16,7 @@
 //! exhausted).
 
 use falcgen::interp::Interp;
-use falcgen::synth::{synth_cmp50_10w_noclose, synth_cmp50_writes, CMP50_TENW_NOCLOSE};
+use falcgen::synth::{synth_pivot_10w_noclose, synth_pivot_writes, PIVOT_TENW_NOCLOSE};
 use std::path::PathBuf;
 
 const WALK_PC: u32 = 0xCC8;
@@ -103,10 +103,10 @@ fn golden_chain(w: &[(u32, u32)]) -> Vec<(u32, u32)> {
 #[ignore = "2M-step interpreter walk: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored"]
 fn ten_write_field_chain_walks_in_order() {
     let Some(dir) = sec_dir() else { return };
-    let payload = synth_cmp50_10w_noclose();
+    let payload = synth_pivot_10w_noclose();
     let (decoded, raw, verdict) = replay_walk(&dir, payload, 2_000_000);
     eprintln!("walk: {verdict}");
-    assert_walk_shape(&golden_chain(&CMP50_TENW_NOCLOSE), &decoded, &raw);
+    assert_walk_shape(&golden_chain(&PIVOT_TENW_NOCLOSE), &decoded, &raw);
 }
 
 #[test]
@@ -122,9 +122,9 @@ fn replay_proven_capacity_is_one_fifty_writes() {
     // FALSIFIED - it routed writers into the error continuation). The
     // generator admits 328 geometrically and the field has seen the top.
     for n in [11usize, 13, 30, 60, 100, 150] {
-        let mut w = CMP50_TENW_NOCLOSE.to_vec();
+        let mut w = PIVOT_TENW_NOCLOSE.to_vec();
         w.extend(std::iter::repeat_n((0x1480, 0xCBD), n - 10));
-        let payload = synth_cmp50_writes(&w);
+        let payload = synth_pivot_writes(&w);
         let (decoded, _raw, verdict) = replay_walk(&dir, payload, 40_000);
         assert_eq!(
             decoded.len(),
@@ -141,7 +141,7 @@ fn extended_chains_walk_in_order_past_the_stock_slots() {
     // 13 writes: the stock 10 + 3 door-open writes past the stock slots
     // (the PLM-open class - GFW / fuse WDATA / XVE-B - the door-form
     // discriminator chain).
-    let mut w13 = CMP50_TENW_NOCLOSE.to_vec();
+    let mut w13 = PIVOT_TENW_NOCLOSE.to_vec();
     w13.extend_from_slice(&[
         (0x118128, 0xffff_ffff),
         (0x210F4, 0xffff_ffff),
@@ -149,10 +149,10 @@ fn extended_chains_walk_in_order_past_the_stock_slots() {
     ]);
     // 150 writes: the replay-proven capacity bound (the 13w case already
     // covers the splice; this pins the documented experimental ceiling)
-    let mut wmax = CMP50_TENW_NOCLOSE.to_vec();
+    let mut wmax = PIVOT_TENW_NOCLOSE.to_vec();
     wmax.extend(std::iter::repeat_n((0x1480, 0xCBD), 140));
     for (tag, w) in [("13w", w13), ("328w", wmax)] {
-        let payload = synth_cmp50_writes(&w);
+        let payload = synth_pivot_writes(&w);
         assert_eq!(payload.len(), 64000, "{tag}: size drift");
         let (decoded, raw, verdict) = replay_walk(&dir, payload, 2_000_000);
         eprintln!("{tag} walk: {verdict}");
