@@ -92,5 +92,19 @@ Gen2 门，OVR0/VAL0/PLM0）+ SEC2 解保护 + relock 尾——在 2070 上为
 首次活体测试这些门；两 booter blob 字节不同（57%，不同构建）但
 0x64EC gadget 流与 gadget 词表（8/8 canonical 或同流）跨构建一致。
 
+## attempt6（stock differential，归因定谳 2026-11-30）
+
+stock 载荷（b0ec9029）解锁后同一 findstr PLM 巡检 vs attempt5 后巡检
+**逐位对照**：FUSECTRL/FUSEOPT_PLM（0x8200f8/fc + 镜像 0x210f8/fc）
+OPEN + PL0-write bit4=1、FUSEWDATA 0x8f closed、XP3G PLM0 OPEN——**两轮
+完全相同**。结论：**所有 OPEN 位均为 stock 解锁常规残留**；CMP50 链的
+SEC2 解保护写（0x8403c4 ×2）不留任何 PLM 痕迹；**烧写门（FUSEWDATA
+0x8f）两种流程下都关着**——熔丝烧写仍只有 VFI 一条路，安全边界未变。
+CMP50 架构的价值在结构层（pivot+次级栈 ~660 写容量 + relock-at-end
+驱动接受度），不在寄存器残差。唯一差异 = FEAT_PLM 本身：stock
+0xffffffff（门开保持）vs CMP50 0xffffff8f（relock 尾）——两者都是
+driver 接受的合法解锁形（SS 锁存 + readout 全速）。
+归档：attempt6-stock-differential.log（完整成功日志）+ 本 README。
+
 attempt3 stock 基线附带：dma_landed=false 采样器假阴性在成功流同样出现
 （#14/#90 类），POST-BOOT 确认 stock 两写全落 + selector 由 loader 补写。
