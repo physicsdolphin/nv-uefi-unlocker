@@ -365,6 +365,15 @@ impl Interp {
                     .map(|(_, v)| *v)
                     .unwrap_or(0);
             }
+            // NOTE (2026-11-30, attempt10 field calibration): the real
+            // writer helper's readback checks are NOT the discriminator
+            // behind the interp's high-pitch writer stalls - modeling
+            // I[0x1c000] as a badf-shaped status (the physically-plausible
+            // guess) routed writers into the helper's error continuation
+            // (mailbox-loop at 0x1000) and killed the chain entirely, while
+            // real silicon fires every pitch to the geometric bound. The
+            // stall lives in the unmodeled depth of the writer body; the
+            // field bound (328, CANARY-PRE a=0xc0de101d) is the authority.
             _ => {}
         }
         for (a, v) in &self.io_reads {

@@ -386,10 +386,14 @@ fn manifest_text(
         m.push_str(&format!("  pivot:   {pd}\n"));
     }
     if family == "tu102" && writes.len() > 10 {
-        let level = if writes.len() <= 150 {
-            "replay-proven (interp chain-replay: every write decodes in order + stock cleanup + park)"
+        let level = if writes.len() <= 328 {
+            if writes.len() <= 150 {
+                "FIELD-PROVEN (attempt9: depth-150 completed; CANARY-PRE carried the final cycle value)"
+            } else {
+                "FIELD-PROVEN (attempt10: depth-328 completed, CANARY-PRE a=0xc0de101d = the last cycle value - silicon has no write-count wall; the INTERP still stalls past ~pitch 30, a known model gap documented in tests/chain_replay.rs)"
+            }
         } else {
-            "GEOMETRY-ONLY: the pitch grid fits but >150 pitches climb into the booter's high-DMEM territory where the walk starts skipping writes (interp readback-model rough zone AND unknown real-hardware territory)"
+            "UNPROVEN: past the 328-pitch geometric bound (the pitch grid must end below the primary window at 0xF910) - exceeding it needs the secondary-base re-pivot, a separate design step"
         };
         m.push_str(&format!("  extension: {} writes on the pitch grid beyond the 10 stock slots - {level}\n", writes.len() - 10));
     }

@@ -237,3 +237,24 @@ loader 换 small-WPR 默认构建）后一发：
 归档：attempt9-depth150-SUCCESS.log。**容量阶梯现状：10（attempt7/8）→
 150（attempt9）实机全绿**；150-328 区间待同仪器的阶梯推进（200/250/328
 三发即可把 interp 丢写区切开）。
+
+## attempt10（depth-328 满容量链，2026-11-30）：**328 写真硅全火——几何界即硬件界**
+
+`cmp50-cycle --cycle-count 328`（4d241f72）一发到位：
+
+- **CANARY-PRE: a=0xc0de101d**（loader.log 第 465 行）= 全 traversal 期望值
+  （317 mod 32 = 29）——**318 个扩展 pitch 全部走完，末写精确落位**；实机
+  没有写数墙，attempt9 的 150 只是 interp 模型边界不是硬件边界；
+- UNLOCKED + 标记链完好 + 干净交棒；banner 同时验证了 build.rs 日期修复
+  （`built Mon 2026-11-30 07:03:50`）；
+- **反向校准第一轮（负结果，如实记录）**：把 interp 的 I[0x1c000]/I[0x9100]
+  建模为 badf 形状态字（"physically plausible" 猜测）→ writer 全数进错误
+  续延（0x1000 mailbox 循环 9089 条）→ 猜测被实机证伪——高位丢写与熔丝
+  读回模型无关，缺口在 writer body 的未建模深度（已撤回并在 interp 留注）；
+  模拟器对齐该区间需要 writer body 逐指令深化，实机权威边界已钉：**328 =
+  布局几何上限（pitch 区须止于 0xF910 窗口下界），非硬件上限**；
+- 超越 328 的路径已识别：**次级栈基址重定点**（窗口词 0xF9C8 的 0xC100 →
+  更低基址）——候选基址 payload 0x8000（DMEM 0x8600，IMEM 拷贝顶之上）给
+  出 span ≈0x7910 ≈ **~1000 写**；前置 = booter 低位 DMEM 存活集研究
+  （canary 0x6140 / meta 工作区不可撞）+ 同仪器阶梯。属下一设计步。
+归档：attempt10-depth328-SUCCESS.log。

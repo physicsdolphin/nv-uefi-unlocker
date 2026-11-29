@@ -114,13 +114,13 @@ fn ten_write_field_chain_walks_in_order() {
 fn replay_proven_capacity_is_one_fifty_writes() {
     let Some(dir) = sec_dir() else { return };
     // every chain up to 150 writes fires ALL of its writes through the
-    // fuse-window (replay-proven capacity). Beyond ~150 pitches the walk
-    // sp climbs into the booter's high-DMEM territory (0xE000+) where the
-    // writer's readback checks start skipping writes - an interp-model
-    // rough zone (the fuse-status readback is modeled as the last command
-    // word, not a live status register) AND unknown real-hardware
-    // territory (the booter keeps live structures up there). The
-    // generator admits 328 geometrically; only <=150 is replay-proven.
+    // fuse-window (interp capacity). Beyond ~pitch 30 the interp's writer
+    // stalls (a model gap in the writer body - the 2026-11-30 attempt10
+    // field round PROVED silicon fires every pitch to the 328 geometric
+    // bound, CANARY-PRE a=0xc0de101d, so this ceiling is an interp
+    // limitation, not hardware; a badf-shaped readback model was tried and
+    // FALSIFIED - it routed writers into the error continuation). The
+    // generator admits 328 geometrically and the field has seen the top.
     for n in [11usize, 13, 30, 60, 100, 150] {
         let mut w = CMP50_TENW_NOCLOSE.to_vec();
         w.extend(std::iter::repeat_n((0x1480, 0xCBD), n - 10));
