@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate cmp50 [--writes ...] | --gate cmp50-10w | --gate cmp50-zero | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate cmp50 [--writes ...] | --gate cmp50-10w | --gate cmp50-zero | --gate cmp50-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -58,6 +58,11 @@ fn cmd_synth(args: &[String]) {
     let mut family = "tu102".to_string();
     let mut pivot = false;
     let mut pivot_split = 1usize;
+    let mut cycle_count: Option<usize> = None;
+    let mut cycle_period = 32u32;
+    let mut cycle_phase = 0u32;
+    let mut cycle_base = 0xC0DE_1000u32;
+    let mut cycle_target = 0x1480u32;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -65,6 +70,21 @@ fn cmd_synth(args: &[String]) {
             "--gate" => gate = Some(it.next().expect("--gate value").to_string()),
             "--bar1-size" => {
                 bar1_size = Some(parse_gib(it.next().expect("--bar1-size value")))
+            }
+            "--cycle-count" => {
+                cycle_count = Some(parse_num(it.next().expect("--cycle-count value")) as usize)
+            }
+            "--cycle-period" => {
+                cycle_period = parse_num(it.next().expect("--cycle-period value")) as u32
+            }
+            "--cycle-phase" => {
+                cycle_phase = parse_num(it.next().expect("--cycle-phase value")) as u32
+            }
+            "--cycle-base" => {
+                cycle_base = parse_num(it.next().expect("--cycle-base value")) as u32
+            }
+            "--cycle-target" => {
+                cycle_target = parse_num(it.next().expect("--cycle-target value")) as u32
             }
             "--marker" => {
                 marker_arg = Some(parse_num(it.next().expect("--marker value")) as u32)
@@ -120,6 +140,27 @@ fn cmd_synth(args: &[String]) {
             }
             gate_desc = "cmp50-10w (FIELD-PROVEN 10-write NO-CLOSE chain: SS1 arm + WPR2 HI clear/LO restore-cold + SEC2 unprotect x2 + five SW_SCRATCH depth markers, NO relock tail; the bytes both driver stacks accepted on the TU106 bench 2026-11-30, sha 2036fd08)".to_string();
             falcgen::synth::CMP50_TENW_NOCLOSE.to_vec()
+        }
+        Some("cmp50-cycle") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate cmp50-cycle is tu102-only (the depth validator rides the cmp50 pitch grid)");
+                std::process::exit(2);
+            }
+            let n = cycle_count.unwrap_or_else(|| {
+                eprintln!("falcgen synth: --gate cmp50-cycle requires --cycle-count <N> (11..=328; replay-proven band <=150)");
+                std::process::exit(2);
+            });
+            if cycle_period < 2 {
+                eprintln!("falcgen synth: --cycle-period must be >= 2 (a period-2 death only narrows the position to odd/even)");
+                std::process::exit(2);
+            }
+            gate_desc = format!(
+                "cmp50-cycle (DEPTH VALIDATOR: {n} writes - the field-proven no-close prefix in slots 1-10, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize)",
+                n - 10,
+                falcgen::synth::cmp50_cycle_expected(n, cycle_period, cycle_phase, cycle_base),
+                half = cycle_period / 2,
+            );
+            falcgen::synth::cmp50_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
         }
         Some("cmp50") => {
             if family != "tu102" {
@@ -226,7 +267,10 @@ fn cmd_synth(args: &[String]) {
         std::process::exit(2);
     }
     if !pivot
-        && !matches!(gate.as_deref(), Some("cmp50") | Some("cmp50-10w"))
+        && !matches!(
+            gate.as_deref(),
+            Some("cmp50") | Some("cmp50-10w") | Some("cmp50-cycle")
+        )
         && writes.len() > budget
     {
         eprintln!(
@@ -242,6 +286,9 @@ fn cmd_synth(args: &[String]) {
         "tu102" if gate.as_deref() == Some("cmp50-zero") => falcgen::synth::synth_cmp50_zero_ss(),
         "tu102" if gate.as_deref() == Some("cmp50-10w") => {
             falcgen::synth::synth_cmp50_10w_noclose()
+        }
+        "tu102" if gate.as_deref() == Some("cmp50-cycle") => {
+            falcgen::synth::synth_cmp50_writes(&writes)
         }
         "tu102" if gate.as_deref() == Some("cmp50") => {
             if writes.is_empty() {

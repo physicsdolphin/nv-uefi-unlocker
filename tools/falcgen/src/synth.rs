@@ -764,6 +764,42 @@ pub fn synth_cmp50_10w_noclose() -> Vec<u8> {
     synth_cmp50_writes(&CMP50_TENW_NOCLOSE)
 }
 
+/// The depth-validator chain: the field-proven no-close prefix rides slots
+/// 1-10 verbatim, then `count`-10 cycle writes to ONE known-safe register
+/// (default the PBUS software scratch 0x1480 - the loader's own canary
+/// register, stateless and host-readback-proven) alternating through
+/// `period` distinct values `base + ((j + phase) mod period)`. The final
+/// readback encodes how deep the walk got: full traversal = base +
+/// ((count-10-1 + phase) mod period); a mid-chain death leaves the residue
+/// of the last successful write - two runs at phases 0 and period/2 give
+/// the death position modulo 2*period (CRT). Values are pure cargo data
+/// (the walk never executes them), so any u32 pattern is safe; the same-
+/// address repeat is field-proven (the stock chain writes 0x8403c4 twice).
+pub fn cmp50_cycle_writes(
+    count: usize,
+    period: u32,
+    phase: u32,
+    base: u32,
+    target: u32,
+) -> Vec<(u32, u32)> {
+    assert!((11..=CMP50_MAX_WRITES).contains(&count), "cycle count {count} outside 11..={CMP50_MAX_WRITES}");
+    assert!(period >= 2, "cycle period must be >= 2 (distinguishable deaths)");
+    assert!(
+        base.checked_add(period - 1).is_some(),
+        "cycle value range overflows u32"
+    );
+    let mut w = CMP50_TENW_NOCLOSE.to_vec();
+    for j in 0..(count - 10) {
+        w.push((target, base.wrapping_add((j as u32 + phase) % period)));
+    }
+    w
+}
+
+/// The value the safe register must read back after a full traversal.
+pub fn cmp50_cycle_expected(count: usize, period: u32, phase: u32, base: u32) -> u32 {
+    base.wrapping_add((count as u32 - 11 + phase) % period)
+}
+
 /// The CMP50 ZERO-SS variant (the Step-1 placement isolator for the
 /// small-WPR + legacy experiments, docs/turing-cpu-rm-gsp-off-2026-11-30.md
 /// Step 1): the golden chain with the SS arms restored to FACTORY values -
@@ -1116,6 +1152,34 @@ mod tests {
     fn cmp50_rejects_chains_past_the_window_bound() {
         let writes = vec![(0x1480u32, 0u32); CMP50_MAX_WRITES + 1];
         let _ = synth_cmp50_writes(&writes);
+    }
+
+    #[test]
+    fn cmp50_cycle_chain_encodes_the_depth_residue() {
+        // 150 writes: the proven prefix + 140 cycle writes at period 32;
+        // the expected final readback is the residue of the LAST write
+        let w = cmp50_cycle_writes(150, 32, 0, 0xC0DE_1000, 0x1480);
+        assert_eq!(w.len(), 150);
+        // prefix verbatim
+        assert_eq!(w[0], (0x40966C, 8));
+        assert_eq!(w[9], (0x1498, 0xC0DE_0005));
+        // the cycle: j=0..140, value = 0xC0DE1000 + (j mod 32)
+        assert_eq!(w[10], (0x1480, 0xC0DE_1000));
+        assert_eq!(w[42], (0x1480, 0xC0DE_1000)); // j=32 -> residue 0
+        assert_eq!(w[149], (0x1480, 0xC0DE_100B)); // j=139 -> 139 mod 32 = 11
+        assert_eq!(cmp50_cycle_expected(150, 32, 0, 0xC0DE_1000), 0xC0DE_100B);
+        // a phase shift slides the residue: phase 16 -> final residue
+        // (139+16) mod 32 = 27
+        assert_eq!(
+            cmp50_cycle_expected(150, 32, 16, 0xC0DE_1000),
+            0xC0DE_101B
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "outside 11..=")]
+    fn cmp50_cycle_rejects_sub_prefix_counts() {
+        let _ = cmp50_cycle_writes(10, 32, 0, 0xC0DE_1000, 0x1480);
     }
 
     #[test]
