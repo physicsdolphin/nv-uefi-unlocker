@@ -158,3 +158,60 @@ driver 接受的合法解锁形（SS 锁存 + readout 全速）。
 
 attempt3 stock 基线附带：dma_landed=false 采样器假阴性在成功流同样出现
 （#14/#90 类），POST-BOOT 确认 stock 两写全落 + selector 由 loader 补写。
+
+## attempt7（small-WPR + 10 写不关门链，GSP-ON）：**一次成功——Cyridd 放置假设在本台架成立**
+
+Cyridd 配方落进 loader（`\tx-small-wpr.txt` marker：heap 960 KiB / WPR start =
+heap −1 MiB / 非 WPR = WPR −1 MiB；layout 与 meta 双分支同参数，commit 9e21561）
++ 载荷换参数化编译器的 **10 写不关门链**（`v67-tu10x-four-plm.bin` 2036fd08：
+SS1 / WPR2 HI 清 / LO 恢复 stock 冷值 / SEC2 解保护 ×2 / 五枚 SW_SCRATCH 深度
+标记 0xC0DE0001-5 @0x1488-0x1498；**无 relock 尾**，FEAT 开+SS0 走固定窗口）：
+
+- booter **接受 960 KiB heap meta**（无 0x91/0x1c 拒绝）——"我们的 booter 构建
+  是否吃小堆"一次排除；
+- 全 10 写执行，UNLOCKED，Windows 链回；GSP-ON 交棒照常活；
+- layout/meta 两行日志 1 MiB 报告偏移（登记 follow-up，流程无碍）。
+归档：attempt7-smallwpr-10write-GSPON-SUCCESS.log（7b09dd8）。
+
+## attempt8（同载荷 × legacy 交棒，2026-11-30）：**一次成功——CPU-RM（GSP OFF）全盘接受**
+
+同载荷同配置，Windows 侧 `EnableGpuFirmware=0`（LEGACY，驱动 621.01）+ 完整重启：
+
+- `nvidia-smi`：**GSP Firmware Version = N/A**——legacy CPU-RM 真接管；
+- FEAT_PLM=0xffffffff OPEN / SS0=0x88888888 / READOUT=0 全速 / SS1=0x8——
+  **不关门终态跨 legacy init 存活，驱动 init 未改写任何 override**；无 Code 43、
+  无 TDR；CANARY intact；WPR2_LO=0x1ffffe00 / HI=0 = stock 同形末态；
+- **算力端到端**：FP16 GEMM 8192³（cublasLt 13.4）best 57.82 / 稳态 57.48
+  TFLOPS = TU106 满速张量带（候选扫描 6 档全 45+，峰值即理论带）——解锁在
+  legacy RM 下全链有效；
+- ssdiag 的 "Turing+LEGACY 解锁 WILL TDR" 静态 ADVISORY 在本形态被实机证伪
+  （该 advisory 对默认大 WPR 流仍正确——attempt8 只豁免 small-WPR 车道，
+  字符串已补注）。
+
+**判决对齐**：#246 的"relock 尾 = 唯一已证 Turing 交棒形"收窄为 TU11x/GSP-RM
+专属——TU106 上 GSP-ON（attempt7）与 legacy（attempt8）两种驱动栈都接受不关
+门形。归因注记：相对旧 legacy 失败（开门×legacy Code 43 / 回锁×legacy TDR
+风暴，均大 WPR），本轮同时更换了 WPR 几何与载荷代（2 写 V67 → 10 写 CMP50
+架构）——放置假设未被单变量隔离（Step-1 ZERO 对照未跑），复合有效是定谳、
+单变量归因留白；台架带 UHD 630 iGPU，显示链是否由 2070 承担未见日志。
+归档：attempt8-smallwpr-10write-LEGACY-SUCCESS.log（完整 ssdiag 巡检）。
+
+## >10 写：pitch 栅格拼接落地（falcgen，2026-11-30 离线）
+
+链回放（interp --dmem-file/--start-pc/--start-sp）逐帧解码出完整走链语法，
+>10 写拼接两处硬约束：
+
+- **pitch 续接点是 `V10+0x30 = 0xBCFC`，不是 0xBD00**——差 4 字节相位即死
+  （首拼把 value 词喂给了 pc 槽，"pc ran off the image at <value>"）；
+- **尾块必须从 BCFC 整体上移**（含 W_末 r0slot/pad/pc 三词 + pop7 帧 +
+  0xD27 真码 bootstrap + park），新 pitch 以 12 词模板
+  `[V,CBD,10AA,CBD,0,0,0,A,CBD,1F89,0,0]` 逐 0x30 续写，末 pitch 恰好
+  顶住尾块首三词（走链词位双重身份全部对齐）。
+
+实证容量：**≤150 写全链全火**（11/13/30/60/100/150 全数解码 + stock 清理 +
+park 同金标）；150-328 几何可放但走链 sp 爬进 booter 高位 DMEM（E000+）后
+writer 开始跳写——interp 熔丝读回模型粗糙区与真机高位区未知域双重未定，
+manifest 按写数打印 proven 级别。首发生成：**13 写门砸链**
+`v67-tu10x-cmp50-doors13.bin`（d9359dce）= 实证 10 写 + GFW_PLM 0x118128 /
+FUSEWDATA_PLM 0x210f4 / XVE_B_PLM 0x88ab4 ←0xffffffff——"驱动拒绝与门形态
+无关"推论的判别载荷（见 gate-inventory 行 7）。

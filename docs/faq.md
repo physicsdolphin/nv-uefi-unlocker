@@ -149,7 +149,9 @@ U盘根\
 
 ## Turing 为什么要先启用 GSP？
 
-Turing 的 Windows 驱动需要 GSP-RM 模式才能正常接管解锁状态。legacy 初始化可能导致 TDR / Code 43。管理员 PowerShell 中执行与安装方式对应的一条命令：
+**2026-11-30 更新（rc11 起）**：GSP 前置已随 small-WPR 默认化**降级为推荐项而非硬前置**——WPR 几何改为 Cyridd 40HX 小堆配方（960 KiB heap）后，TU106 台架上 **legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）与 GSP-ON 两种驱动栈都一次接受了解锁终态**（不关门链 + small-WPR，attempt7/8：无 Code 43/TDR，FEAT 门开终态跨 legacy init 存活，FP16 GEMM 57.5 TFLOPS 满速带端到端）。此前"legacy 初始化 TDR/Code 43"的实测矩阵全部产生于大 WPR 几何——拒绝是**大堆放置**的经验现象，与门形态无关。保留项：40HX/CMP 无显示口，legacy 在显示卡上的显示初始化路径仍需逐机确认；`EnableGpuFirmware=1` 仍是经过最多实机验证的默认路径，回归对照用 `\tx-big-wpr.txt`（或 tx.ini `wpr = big`）恢复 driver-exact 大堆。
+
+GSP-ON 路径（推荐，验证面最宽）——管理员 PowerShell：
 
 ```powershell
 .\enable-turing-unlock.ps1

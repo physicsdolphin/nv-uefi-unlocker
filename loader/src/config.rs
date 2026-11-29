@@ -139,7 +139,7 @@ fn read_marker(path: &str) -> Option<Vec<u8>> {
 /// Parse `\tx.ini` and conflict-check it against the marker files. Must be
 /// the first config call of the boot; silent by design (pre-logger).
 pub fn init() {
-    let (resolved, refusals, warnings, present) = match read_ini() {
+    let (resolved, mut refusals, warnings, present) = match read_ini() {
         IniRead::Absent => (None, Vec::new(), Vec::new(), false),
         IniRead::Failed(why) => (None, alloc::vec![why], Vec::new(), true),
         IniRead::Content(raw) => match txini::parse(&raw) {
@@ -153,6 +153,15 @@ pub fn init() {
             }
         },
     };
+    // marker-vs-marker ambiguity (outside the ini conflict machinery): the
+    // two WPR geometry arms are mutually exclusive - small is the Turing
+    // default override, big is the escape hatch; both on one stick is a
+    // config error, not a precedence question.
+    if probe(FlagArm::SmallWpr.marker()) && probe(FlagArm::BigWpr.marker()) {
+        refusals.push(format!(
+            "\\tx-small-wpr.txt and \\tx-big-wpr.txt both present - the WPR geometry arms are mutually exclusive; remove one of the two"
+        ));
+    }
     // Safety: single-threaded boot services; init runs before all readers.
     unsafe {
         *STATE.0.get() = Some(State {
@@ -299,6 +308,7 @@ pub enum FlagArm {
     RebarThenTx,
     NoAssetCache,
     SmallWpr,
+    BigWpr,
 }
 
 impl FlagArm {
@@ -318,6 +328,7 @@ impl FlagArm {
             Self::RebarThenTx => "\\tx-rebar-then-tx.txt",
             Self::NoAssetCache => "\\tx-no-asset-cache.txt",
             Self::SmallWpr => "\\tx-small-wpr.txt",
+            Self::BigWpr => "\\tx-big-wpr.txt",
         }
     }
 
@@ -336,9 +347,10 @@ impl FlagArm {
             Self::RebarGop => r.rebar_gop,
             Self::RebarThenTx => r.rebar_then_tx,
             Self::NoAssetCache => r.no_asset_cache,
-            // marker-only experiment arm (docs/turing-cpu-rm-gsp-off-2026-11-30.md):
-            // no ini key - the marker file is the sole activation surface.
-            Self::SmallWpr => false,
+            // the wpr ini key fights BOTH markers (txini::markers_for), so
+            // from_ini here can never contradict a marker on the stick.
+            Self::SmallWpr => matches!(r.wpr, Some(txini::Wpr::Small)),
+            Self::BigWpr => matches!(r.wpr, Some(txini::Wpr::Big)),
         }
     }
 }
@@ -348,6 +360,23 @@ impl FlagArm {
 /// fall-through probe can never contradict an ini value.
 pub fn flag(arm: FlagArm) -> bool {
     ini().is_some_and(|r| arm.from_ini(r)) || probe(arm.marker())
+}
+
+/// The effective WPR-geometry decision, folded with the family: small-WPR
+/// is the TURING DEFAULT since attempt7/8 (2026-11-30 - the Cyridd CPU-RM
+/// placement recipe, docs/turing-cpu-rm-gsp-off-2026-11-30.md; both driver
+/// stacks accepted it on the TU106 bench); GA10x/AD10x keep the driver-
+/// exact big heap. Explicit arms: `\tx-small-wpr.txt` / `wpr = small`
+/// force small on ANY family; `\tx-big-wpr.txt` / `wpr = big` restore the
+/// big heap on Turing. Both explicit arms set = refused boot (ambiguous).
+pub fn small_wpr_effective(turing: bool) -> bool {
+    if flag(FlagArm::BigWpr) {
+        return false;
+    }
+    if flag(FlagArm::SmallWpr) {
+        return true;
+    }
+    turing
 }
 
 // ---------------------------------------------------------------------------

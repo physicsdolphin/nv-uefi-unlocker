@@ -293,14 +293,25 @@ tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表。
 生成器（fill=0xCBD + 159 词显式表，金标钉 0c65b775）——**实机已证**
 （2026-11-30 TU106 台架解锁，attempt5）。链内容：FEAT 开 → SS0 → pivot
 （pop-r0-r6 载 r6=0xC100 → 0x64EC mov $sp $r6）→ 次级栈 0xC100（SS1/
-relock/XP3G×4/WPR2/SEC2 解保护 ~9 写）→ INV_INS 自毁停机。**容量 ~12
-写/包**（stock 窗口 2 写的 6 倍），relock 尾 = 驱动看到 stock PLM（交棒
-接受度解）；XP3G 策略写含 CMP Gen2 门活写；终态 PLM=0x8f + SS 锁存 =
-合法解锁形（loader verdict unlock=true）。
-**参数化（--gate cmp50 + --writes A=V,...，≤10）**：任意次级写链经
-CMP50 帧模板编译（未用槽 = PBUS SW_SCRATCH 0x1480 no-op 写填充）；
-金标 10 写回归逐字节验证（0c65b775）。WPR2 HI 清 + LO 恢复 stock 冷值
-为槽位原生对——TU11x 交棒方向（#246/#280）可直接组合。
+relock/XP3G×4/WPR2/SEC2 解保护 ~9 写）→ INV_INS 自毁停机。relock 尾 =
+驱动看到 stock PLM（交棒接受度解）；XP3G 策略写含 CMP Gen2 门活写；终态
+PLM=0x8f + SS 锁存 = 合法解锁形（loader verdict unlock=true）。
+**--gate cmp50-10w（tu102 专属，FIELD-PROVEN，2026-11-30）**：**10 写不
+关门链**预设——SS1 / WPR2 HI 清 + LO 恢复 stock 冷值 / SEC2 解保护 ×2 /
+五枚 SW_SCRATCH 深度标记 0xC0DE0001-5（0x1488-0x1498），**无 relock 尾**
+（FEAT 开 + SS0 在固定窗口）。逐字节钉 2036fd08 = attempt7（GSP-ON）与
+attempt8（legacy GSP-OFF）两驱动栈都接受的 H: 实机载荷。
+**参数化（--gate cmp50 + --writes A=V,...）**：任意写链经 CMP50 帧模板
+编译（未用槽 = PBUS SW_SCRATCH 0x1480 no-op 写填充）；≤10 写与金标逐字节
+一致（0c65b775）；**>10 写走 pitch 栅格拼接**（2026-11-30 interp 链回放
+解码出完整走链语法后落地）——续接点 = V10+0x30 = 0xBCFC（非 0xBD00，差
+4 字节相位即死），12 词模板 [V,CBD,10AA,CBD,0,0,0,A,CBD,1F89,0,0] 每
+0x30 续写，尾块（W_末 r0/pad/pc + pop7 帧 + 0xD27 真码 bootstrap + park）
+整体上移；几何容量 **328 写**（0xF910 窗口下界），**回放实证容量 150 写**
+（11/13/30/60/100/150 全数解码 + stock 清理同金标；150-328 = interp 读回
+模型粗糙区 + 真机高位 DMEM 未知域，manifest 按写数打印 proven 级别）。
+WPR2 HI 清 + LO 恢复 stock 冷值为槽位原生对——TU11x 交棒方向（#246/#280）
+可直接组合。
 **--pivot（tu102 专属，设计档 UNPROVEN）**：exit 帧槽位换 pivot gadget
 （0x083da `mpopaddret $r8 -0x4100`），body 帧落 0xBE90（body epilogue
 0x00b99 `mpopaddret $r3 0x4`），末帧 park。`--pivot-split N` 控制窗口写数

@@ -1987,7 +1987,7 @@ fn inventory_advisories(gpus: &[Gpu], inv: &InventorySummary) {
             println!(
                 "{}",
                 yellow(
-                    "ADVISORY: Turing adapter in LEGACY driver mode - unlocking it WILL TDR (Code 43 / watchdog storm); run tools/windows/enable-turing-unlock.ps1 and fully RESTART first (a hibernate resume does not apply it)"
+                    "ADVISORY: Turing adapter in LEGACY driver mode - the big-WPR geometry historically TDRs here (Code 43 / watchdog storm); run tools/windows/enable-turing-unlock.ps1 and fully RESTART first (a hibernate resume does not apply it); rc11+ ships small-WPR as the Turing default, legacy-accepted on the TU106 bench 2026-11-30 (attempt8)"
                 )
             );
         }

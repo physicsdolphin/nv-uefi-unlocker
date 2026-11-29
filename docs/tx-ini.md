@@ -97,6 +97,7 @@ profile 专用）。
 | `flush_lines` | 0..=4096 | `tx-flush-lines.txt` | ini 严格 |
 | `rebar` | `read` / `scan` / `<target>/<advertise>`（如 `11/9`；**恒斜杠形，0=该侧不写，`0/0`=整臂跳过**；裸 `11`/半斜杠拒跑） | `tx-rebar.txt`、`tx-rebar-read.txt`、`tx-rebar-scan.txt` | ini 严格（target 0..=19，advertise 0..=15）。**SBR 内建**：所有 rebar 臂自动先跑纪律窗 SBR（XVE 页 reset-gated，无 SBR=硬死锁），`sbr_gpu` 臂已随内建化退役 |
 | `rebar_route` | `mmio` / `ecam` | `tx-rebar-ecam.txt` | — |
+| `wpr` | `small` / `big` | `tx-small-wpr.txt`、`tx-big-wpr.txt` | ini 严格（枚举两值；与本表两 marker 任一同设 = 拒）。**语义（2026-11-30 起）**：small-WPR（960 KiB heap，Cyridd 40HX 配方）是 **Turing 默认**——attempt7/8 两驱动栈实机接受（GSP-ON + legacy GSP-OFF，TU106 台架）；`wpr = big` / `\tx-big-wpr.txt` 恢复 driver-exact 大堆（TU11x 判别或回归对照用）；`wpr = small` / `\tx-small-wpr.txt` 在 GA/AD 上强制小堆（无实证，实验臂）。两 marker 同时在盘 = 拒跑（loader init 二义检查，ini 机制之外） |
 
 ### 列表臂
 

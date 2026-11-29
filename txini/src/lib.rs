@@ -189,6 +189,18 @@ pub enum Reconnect {
     Off,
 }
 
+/// WPR-geometry family (replaces `\tx-small-wpr.txt`; `\tx-big-wpr.txt` is
+/// the explicit big-heap escape hatch now that small-WPR is the Turing
+/// default). The loader folds this with the family: small is the Turing
+/// default (the Cyridd CPU-RM placement recipe), big everywhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wpr {
+    /// 960 KiB heap, WPR start 1 MiB below the image (Cyridd 40HX recipe).
+    Small,
+    /// The driver-exact heap formula (88/105 MiB per FB size).
+    Big,
+}
+
 /// Agitate surgery-element ablation ladder (D#297: the USB4-eGPU form
 /// hangs under the zero-write surgery; bridge BME was falsified as the
 /// wedge by the reporter's own rc7 round, so the ladder peels the
@@ -271,6 +283,8 @@ pub struct Resolved {
     pub rebar_gop: bool,
     pub rebar_then_tx: bool,
     pub no_asset_cache: bool,
+    /// `Some` = armed; the WPR-geometry family (small/big).
+    pub wpr: Option<Wpr>,
     // single-value arms
     /// `Some` = armed; the value is the countdown in seconds (0..=30).
     pub i_know: Option<u64>,
@@ -322,6 +336,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_gop" => &["\\tx-rebar-gop.txt"],
         "rebar_then_tx" => &["\\tx-rebar-then-tx.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
+        "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
         "ignore_key" => &["\\tx-ignore-key.txt"],
         "input_reset" => &["\\input-reset.txt"],
         "gop_hide" => &["\\tx-gop-hide.txt"],
@@ -500,6 +515,12 @@ pub fn resolve(
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs).unwrap_or(false),
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
+            "wpr" => {
+                r.wpr = enum_value(e, &["small", "big"], &mut errs).map(|s| match s {
+                    "big" => Wpr::Big,
+                    _ => Wpr::Small,
+                });
+            }
             "i_know_what_i_am_doing" => {
                 // Bare key (or `key =`) = armed with the default countdown;
                 // otherwise a strict 0..=30 (the marker parser clamps, the
@@ -807,6 +828,35 @@ mod tests {
         let errs = resolve(&es, &mut set, &mut w).expect_err("both");
         assert!(errs.iter().any(|e| e.contains("both set the same arm")));
         assert!(errs.iter().any(|e| e.contains("off"))); // enum error lists the allowed set
+    }
+
+    // ---- resolver: the wpr geometry family ----------------------------
+
+    #[test]
+    fn wpr_key_resolves_both_values() {
+        assert_eq!(resolve_ok("wpr = small").wpr, Some(Wpr::Small));
+        assert_eq!(resolve_ok("wpr = big").wpr, Some(Wpr::Big));
+        // enum-key convention: the bare form is a refusal (same as
+        // `reconnect` without a value) - spell the geometry explicitly
+        assert!(!resolve_err("wpr").is_empty());
+        assert!(!resolve_err("wpr = medium").is_empty());
+    }
+
+    #[test]
+    fn wpr_key_fights_both_geometry_markers() {
+        // the ini key governs BOTH marker files - either combination is a
+        // refusal (the marker-vs-marker pair itself is refused in the
+        // loader's init, outside the ini machinery)
+        let es = entries("wpr = small\n");
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-big-wpr.txt";
+        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+        assert!(errs[0].contains("\\tx-big-wpr.txt"));
+        let es = entries("wpr = big\n");
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-small-wpr.txt";
+        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+        assert!(errs[0].contains("\\tx-small-wpr.txt"));
     }
 
     // ---- resolver: lists and unknowns ---------------------------------

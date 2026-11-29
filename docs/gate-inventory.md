@@ -257,22 +257,32 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    AD/GA100 明文在库）——这是"不是工程缺口"的硬边界。
 6. **熔丝总开关**：OPT_FEATURE_FUSES_OVERRIDE_DISABLE（0x8203f0）=0 是解锁域存在
    前提（GB20x 亦为 0=未关，唯一墙是特权级）。
-7. **OS 侧接受度（2026-11-23 更新，实验进行中）**：驱动模式×交棒形态矩阵
-   （TU10x=TU106 台架+TU102 实机；TU11x 每格 n=1，结论按实验阶段处理）——
-   开门×GSP：活/解锁保留（keep-open bench + #12/#103/#125/#240），TU11x 未测=
-   **当前先验最高格**；回锁×GSP：活/SS 完好时保留（#99 家族），TU11x Code 43
-   （#280，TU116 21c4）；开门×legacy：Code 43（TU106 台架两载具代一致），TU11x
-   同形（#286，TU117 1f83：启用驱动→Code 43、开机绑定→疑似 TDR 挂死，
-   621.24/617.42 双代同果）；回锁门关×legacy：TDR 风暴洗回厂（TU106 台架），
-   TU11x 疑似同域待确认。→ **GSP 模式对开门/回锁两种交棒都接受（TU10x 全部
-   存活记录在 GSP 侧），拒绝是 legacy 驱动专属行为**；#286 关键观察=Code 43 后
-   解锁态不丢（legacy init 早期拒绝继续而非洗状态，工作假设）；
-   `EnableGpuFirmware=1` = Turing 全族 GSP 硬前置。零写负控：TU117 replay 死
-   签名域（`mailbox0=0x0b`）不可作负控——用 agitate-only（#286 已用对）。
-   谱系：#246（open 形拒）→ #280（relock 形也拒 → 形态无关）→ sticky 位勘误
-   （relock 写值本就是 `0xffffff8f`，0xef 为写后读回=硅 sticky，PLM 位非写值
-   可控轴，"全厂回锁 knob"提案撤销）→ #286（legacy 格两 die 同形填充）。
-   GA10x = PLM-flip verdict；Ada = marker/HALT。manifest 按 family 打印对应提示。
+7. **OS 侧接受度（2026-11-30 修订：WPR 几何=第三轴，实测定谳）**：驱动模式×
+   交棒形态矩阵（TU10x=TU106 台架+TU102 实机；TU11x 每格 n=1，结论按实验阶段
+   处理）——开门×GSP：活/解锁保留（keep-open bench + #12/#103/#125/#240 +
+   attempt7 小 WPR），TU11x 未测=**当前先验最高格**；回锁×GSP：活/SS 完好时
+   保留（#99 家族），TU11x Code 43（#280，TU116 21c4）；开门×legacy：**大
+   WPR=Code 43（TU106 台架两载具代一致）/ 小 WPR=接受（attempt8，2026-11-30：
+   TU106 2070，legacy 621.01，`GSP Firmware=N/A`，不关门终态跨 init 存活 +
+   FP16 57.48 TFLOPS 端到端）**；TU11x 同形于大 WPR（#286，TU117 1f83：
+   启用驱动→Code 43、开机绑定→疑似 TDR 挂死，621.24/617.42 双代同果）；
+   回锁门关×legacy：大 WPR=TDR 风暴洗回厂（TU106 台架）/ 小 WPR=Cyridd 40HX
+   接受形（回锁）；TU11x 疑似同域待确认。→ **legacy 拒绝不是 Turing 固有
+   属性，是大 WPR 几何下的经验现象**（[turing-cpu-rm-gsp-off](turing-cpu-rm-gsp-off-2026-11-30.md)
+   §9 实测定谳；small-WPR 已落 loader 的 Turing 默认）；#286 关键观察=Code 43
+   后解锁态不丢（legacy init 早期拒绝继续而非洗状态，工作假设）。零写负控：
+   TU117 replay 死签名域（`mailbox0=0x0b`）不可作负控——用 agitate-only
+   （#286 已用对）。谱系：#246（open 形拒）→ #280（relock 形也拒 → 形态
+   无关）→ sticky 位勘误（relock 写值本就是 `0xffffff8f`，0xef 为写后读回=
+   硅 sticky，PLM 位非写值可控轴，"全厂回锁 knob"提案撤销）→ #286（legacy 格
+   两 die 同形填充）→ **attempt7/8（几何轴反转定谳 + "relock 尾=唯一已证
+   Turing 交棒形"收窄为 TU11x/GSP-RM 专属）**。**派生推论（owner，
+   2026-11-30，待判别）**：专业卡跨代门变化 + 几何反转共同指向"驱动拒绝的
+   形态很可能从来与门无关——任何单纯门形态都不会导致驱动拒绝"；判别载荷 =
+   13 写门砸链 `v67-tu10x-cmp50-doors13.bin`（d9359dce，实证 10 写 + GFW
+   0x118128 / FUSEWDATA 0x210f4 / XVE_B 0x88ab4 ←0xffffffff，interp 链回放
+   全绿），实机一轮定谳。GA10x = PLM-flip verdict；Ada = marker/HALT。
+   manifest 按 family 打印对应提示。
 8. **逐芯片几何**：booter 尺寸/gadget 地址/签名段名逐族不同——跨族移植=重抽取重审计
    （宪法 §9.1）；falcgen 把"新 die 边际成本"降到一把 debug key + 一条命令，但
    **不降低审计义务**。

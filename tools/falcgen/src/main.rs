@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate cmp50 | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate cmp50 [--writes ...] | --gate cmp50-10w | --gate cmp50-zero | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -113,6 +113,14 @@ fn cmd_synth(args: &[String]) {
             gate_desc = "cmp50-zero (ZERO-SS placement isolator: the CMP50 chain with the selectors restored to factory - PLM relock + WPR2 down, no SS arm)".to_string();
             Vec::new()
         }
+        Some("cmp50-10w") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate cmp50-10w is tu102-only (the field-proven no-close chain)");
+                std::process::exit(2);
+            }
+            gate_desc = "cmp50-10w (FIELD-PROVEN 10-write NO-CLOSE chain: SS1 arm + WPR2 HI clear/LO restore-cold + SEC2 unprotect x2 + five SW_SCRATCH depth markers, NO relock tail; the bytes both driver stacks accepted on the TU106 bench 2026-11-30, sha 2036fd08)".to_string();
+            falcgen::synth::CMP50_TENW_NOCLOSE.to_vec()
+        }
         Some("cmp50") => {
             if family != "tu102" {
                 eprintln!("falcgen synth: --gate cmp50 is tu102-only (the field-proven stockflow construction)");
@@ -217,7 +225,10 @@ fn cmd_synth(args: &[String]) {
         );
         std::process::exit(2);
     }
-    if !pivot && gate.as_deref() != Some("cmp50") && writes.len() > budget {
+    if !pivot
+        && !matches!(gate.as_deref(), Some("cmp50") | Some("cmp50-10w"))
+        && writes.len() > budget
+    {
         eprintln!(
             "falcgen synth: {} writes exceed the {family} budget of {budget}\nper-family frame budget (chain frames between chain_base and tail_base / put-list capacity):\n{}\na larger chain needs frame relocation (pivot, cmp50hx stockflow style) — see docs/gate-inventory.md",
             writes.len(),
@@ -229,6 +240,9 @@ fn cmd_synth(args: &[String]) {
     let geo = falcgen::synth::Geometry::tu102();
     let payload = match family.as_str() {
         "tu102" if gate.as_deref() == Some("cmp50-zero") => falcgen::synth::synth_cmp50_zero_ss(),
+        "tu102" if gate.as_deref() == Some("cmp50-10w") => {
+            falcgen::synth::synth_cmp50_10w_noclose()
+        }
         "tu102" if gate.as_deref() == Some("cmp50") => {
             if writes.is_empty() {
                 falcgen::synth::synth_cmp50()
@@ -323,6 +337,14 @@ fn manifest_text(
     m.push_str(&format!("  sha256:  {sha}\n"));
     if let Some(pd) = pivot_desc {
         m.push_str(&format!("  pivot:   {pd}\n"));
+    }
+    if family == "tu102" && writes.len() > 10 {
+        let level = if writes.len() <= 150 {
+            "replay-proven (interp chain-replay: every write decodes in order + stock cleanup + park)"
+        } else {
+            "GEOMETRY-ONLY: the pitch grid fits but >150 pitches climb into the booter's high-DMEM territory where the walk starts skipping writes (interp readback-model rough zone AND unknown real-hardware territory)"
+        };
+        m.push_str(&format!("  extension: {} writes on the pitch grid beyond the 10 stock slots - {level}\n", writes.len() - 10));
     }
     m.push_str("  preconditions:\n");
     m.push_str("    - cold FEAT PLM write-enable nibble [7:4] must read 8 (0 = professional template: the payload write cannot latch, issue #237)\n");

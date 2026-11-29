@@ -1,8 +1,8 @@
 # Turing 无 GSP（CPU-RM）交棒考察——Cyridd/cmpunlocker 路径与我们的差距（2026-11-30）
 
 > 对象：`reference/cmpunlocker`（HEAD `09a07a0`，2026-11-29；`/reference/` 已 gitignore，不入库）
-> 关联：[faq.md#turing](faq.md#turing) · [gate-inventory.md](gate-inventory.md) §7 · [evidence/tu106-1f07/pivot-attempts](../docs/evidence/tu106-1f07/pivot-attempts/README.md)
-> 约束：本文只做考察与方案评估，未做任何实机写入；所有写操作仍走 M3/M4 门控与用户显式确认。
+> 关联：[faq.md#turing](faq.md#turing) · [gate-inventory.md](gate-inventory.md) §3 行7 · [evidence/tu106-1f07/pivot-attempts](evidence/tu106-1f07/pivot-attempts/README.md)
+> 约束：正文为考察与方案评估（写作时未含写入）；**§9 为同日后续实机轮（attempt7/8）的定谳附注**，small-WPR 已落为 loader 的 Turing 默认。
 
 ## 0. 一句话结论
 
@@ -127,10 +127,10 @@ WprMeta: off=0x1f8500000 size=0x6900000 wpr_start=0x1f8400000
 
 | | 大 WPR | 小 WPR |
 |---|---|---|
-| 门开 | 我们：Code 43 | 未测 |
+| 门开 | 我们：Code 43 | **我们（attempt8）：接受**（TU106 2070，legacy 621.01，不关门链） |
 | 回锁 | 我们：TDR 风暴 | **Cyridd：接受** |
 
-所以“legacy 拒绝”不是 Turing 的固有属性，而是**大 WPR 下的经验现象**。这也是 `tools/falcgen/src/main.rs:322` 把“TU11x legacy-driver lane”称为 open discriminator 的原因：TU11x 在 GSP-RM 下开门/回锁都拒（#246/#280），legacy 是尚未排除的另一条轴。
+所以“legacy 拒绝”不是 Turing 的固有属性，而是**大 WPR 下的经验现象**（§9 实测定谳）。这也是 `tools/falcgen/src/main.rs:322` 把“TU11x legacy-driver lane”称为 open discriminator 的原因：TU11x 在 GSP-RM 下开门/回锁都拒（#246/#280），legacy 是尚未排除的另一条轴。
 
 ### 3.4 为什么小堆能改变 legacy 的接受度（机制假设）
 
@@ -232,8 +232,37 @@ Cyridd 的报告把原因定位在“旧 WPR 覆盖了原厂 CPU-RM ACR 的代�
 ## 8. 结论
 
 - **机制上**：Cyridd 的 40HX 是“Turing 无 GSP 可被 OS 接受”的**首个双 OS、可复现证据**；核心变量是临时 WPR 堆放置（`0x1fe000000`），不是 PLM 值、不是 FLR、不是可见寄存器清理。
-- **对我们**：RTX 2070 与 40HX 同 die、同 8 GiB、同 FEAT/SEC2 族；我们的 cmp50 载荷已经产出 Cyridd 接受形的寄存器终态；我们的 WPR 几何正是他定义的“旧大堆”。**差距收敛为一个可测试的开关：small-WPR profile**。
+- **对我们**：RTX 2070 与 40HX 同 die、同 8 GiB、同 FEAT/SEC2 族；我们的 cmp50 载荷已经产出 Cyridd 接受形的寄存器终态；我们的 WPR 几何正是他定义的“旧大堆”。**差距收敛为一个可测试的开关：small-WPR profile**（§9：已实测闭合，并落为 Turing 默认）。
 - **建议**：先做 Step 0（零写）确认 2070 + 目标驱动的 CPU-RM 可用；再做 Step 1（小堆 + ZERO）验证放置假设；只有 Step 1 绿才做 Step 2（小堆 + FULL）。不要把“Turing 必须 GSP”当成永久结论，也不要在没有 2070 显示/功耗数据前把它当成已替代方案。
+
+## 9. 实测定谳（2026-11-30，attempt7/8）：small-WPR 在 TU106 2070 成立，两驱动栈都接受
+
+§5 的阶梯实际执行比设计更陡（Step 0/1 的隔离轮被跳过，直接复合）：
+
+| 轮 | 配置 | 结果 |
+|---|---|---|
+| attempt7 | small-WPR + 10 写不关门链，GSP-ON | **一次成功**：booter 吃 960 KiB meta，UNLOCKED，交棒活（7b09dd8） |
+| attempt8 | 同上 × `EnableGpuFirmware=0`（legacy 621.01） | **一次成功**：`GSP Firmware=N/A`，门开终态跨 legacy init 存活（FEAT OPEN + SS live + READOUT 全速 + CANARY intact），无 Code 43/TDR；FP16 GEMM 57.48 TFLOPS = 满速带，算力端到端 |
+
+- §3.3 的 2×2 表补格：**小 WPR × 门开 × legacy = 接受**（TU106 台架）；大 WPR
+  两格的 Code 43 / TDR 风暴维持原判——**拒绝是大 WPR 几何下的经验现象**，
+  §0 的预判成立；
+- "Turing 必须 GSP"正式降级：TU106 上两条驱动栈都接受 payload 解锁终态；
+  Cyridd 40HX（回锁形）→ 本台架（不关门形）跨两代载荷一致；loader 的
+  small-WPR 已落为 **Turing 默认**（`small_wpr_effective`，GA/AD 保持大堆；
+  `\tx-big-wpr.txt` / `wpr = big` 为显式回退，两几何臂同设 = 拒跑）；
+- **归因留白（诚实注记）**：相对旧 legacy 失败（大 WPR + 2 写 V67 载荷），
+  本轮同时更换了 WPR 几何与载荷代——ZERO 隔离轮（Step 1）未跑，"放置是主
+  变量"在本台架上未被单变量证实，复合有效是定谳；显示链确认（台架有 UHD
+  630 iGPU）与功耗/睡眠巡检未做——legacy 日常化前仍是前置；
+- **派生推论（owner，2026-11-30）**：专业卡跨代门变化 + 本轮几何反转共同
+  指向"**驱动拒绝的形态很可能从来与门无关——任何单纯门形态都不会导致驱动
+  拒绝**"。判别载荷已生成：13 写门砸链（`v67-tu10x-cmp50-doors13.bin`
+  d9359dce）= 实证 10 写 + GFW_PLM 0x118128 / FUSEWDATA_PLM 0x210f4 /
+  XVE_B_PLM 0x88ab4 ←0xffffffff，interp 链回放全绿（15 写按序 + 清理 +
+  park 同金标）；待实机一轮定谳；
+- TU11x×legacy 判别格（Step 3）仍开放：TU116 无 cmp50 文法，先做帧预算/文法
+  审计，不能直接改 family 字符串。
 
 ---
 

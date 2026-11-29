@@ -76,6 +76,15 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   （mirabarukaso）：Titan RTX Windows 内核例试验（同目标的另一条路）。
 - **[gpuunlock](https://github.com/miounet11/gpuunlock)**（miounet11）：
   4090/4070 Ti SUPER 合并发行版。
+- **[cmpunlocker](https://github.com/Cyridd/cmpunlocker)**（**Cyridd**）：
+  **Turing 无 GSP（CPU-RM）路径的首个双 OS、可复现实证**——CMP 40HX 8 GiB 上
+  Windows/Linux 专有驱动的 CPU-RM 都接受解锁终态，修复变量=临时 Booter WPR
+  堆放置（960 KiB 小堆把 WPR 起址抬到原生 ACR 落点之外），并系统排除了
+  FLR/可见寄存器清理/签名恢复等替代解释（WINDOWS_CPU_RM_HISTORY 对照表 +
+  CPU_RM_SMALL_WPR 报告）。本仓库 2026-11-30 的 small-WPR 默认化
+  （attempt7/8 两驱动栈实机接受）直接以该几何为先验；`wpr = big` /
+  `\tx-big-wpr.txt` 是对这份先验的显式回退口。只使用其公开几何事实与实验
+  结果，未复制其代码/载荷（混合许可，MIT + GPL-2.0 + 第三方 fork）。
 
 ## 3b. 解锁后性能研究（软件栈适配）
 
