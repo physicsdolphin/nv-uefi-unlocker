@@ -66,6 +66,21 @@ booter 自己的指令（ROP 只是重排调用序）。
   | ga102 | **1 写** | 19 词 put-list 模板容量 |
   | ad102 | **4 写** | 25 词 put-list 模板容量（bar1-64g 现役即 4 写） |
 
+  **这些是走链饱和的物理界，不是模板人为容量**（2026-11-30 复核，synth 几何 +
+  interp 实证活帧链）：sp 线性 ret-chain 从活帧到 park 的每个槽位都已被占用或
+  有必需角色（canary/mutex/marker/返回址），fill 词落进走链 = 自循环挂死。逐族
+  判定：① Turing n 条写恰需 n 个 0x18 链帧槽（n−1 操作数帧 + 1 exit 帧），窗口
+  恰容 2；② GA102 写块 4 槽（v/g/a/g @FF48/FF50/FF60/FF68），到级联（FF74 起）
+  之间只有 pop-through 数据槽、没有新 gadget 槽可插——插入第二条写需要改变 sp
+  前进量的新 gadget；③ AD102 走链 FF48..FFFC 46 槽饱和，块间空隙各仅 2 槽且同为
+  pop-through，5 槽写块无处安放。
+  **升级路径全部是 gadget 形状问题，scan 一次定谳**（扫描器 mid-entry 全覆盖 +
+  `MmioWrite` tag 已具备）：更紧帧形写 gadget（Turing 0x18→0x10 → 3 写、→0xC →
+  4 写）；写+teardown 复合 gadget（exit 帧双用 → Turing 3 写）；单 gadget
+  pop-pop-write（GA102 的 3 槽数据 run 恰容 3 词块 → 2 写）。现役四 gadget 族
+  （0x10B9/0x7C43、0xD44/0x1FCE、0x21B2/0x33FC/0x256F/0x7A02）即 TU102 明文普查
+  结果；GA/Ada 明文的穷举普查待跑（资产离线可复现）。
+
 - **主机侧补写不占预算**：FEAT PLM 开后的 SS0/SS1 写、XP3G 开后的 7 项策略写都由
   主机/EFI 完成——"一包载荷砸门数"与"端到端解锁门数"是两个口径。
 - **突破路径两条，均为研究档（未实现）**：
