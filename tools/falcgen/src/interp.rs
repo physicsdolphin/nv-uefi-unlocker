@@ -51,6 +51,10 @@ pub struct Interp {
     /// dst 0x400); non-signature XDMA loads transfer zeros by default,
     /// which zeroed the seed and tripped the 0x89 magic check.
     pub meta_page: Vec<u8>,
+    /// bytes dropped by out-of-DMEM XDMA destinations (range-guarded in
+    /// wr8) — surfaced in the run summary so silent truncation becomes
+    /// visible
+    pub xdma_dropped: u64,
     pub halted: bool,
     pub exit_reason: String,
     pub steps: u64,
@@ -107,6 +111,7 @@ impl Interp {
             dma_copies: Vec::new(),
             host_buffers: Vec::new(),
             meta_page: Vec::new(),
+            xdma_dropped: 0,
             halted: false,
             exit_reason: String::new(),
             steps: 0,
@@ -242,17 +247,13 @@ impl Interp {
         // 0xb75: id = 0x8e04 + stage*0x70): the low byte is the entry
         // count — must be 1..0xfe (0x00/0xff report status 0x1a at 0xc04).
         self.param_values.push((0x8e04, 1));
-        // TU102 (610.43.03) flow queries a wider id set than the GA-line
-        // seeding above; the doorbell trace (2026-11-30 composite round)
-        // showed 0x8e08/0x8e14/0x8e18 and their 0x18xxx sibling ids going
-        // unanswered (0xd500 → 0) until the flow exited with code 0x1 —
-        // the enable-field checks want 1 per the GetParam contract.
-        self.param_values.push((0x8e08, 1));
-        self.param_values.push((0x8e14, 1));
-        self.param_values.push((0x8e18, 1));
-        self.param_values.push((0x18e04, 1));
-        self.param_values.push((0x18e14, 1));
-        self.param_values.push((0x18e18, 1));
+        // NOTE (2026-11-30 deep-flow round): the TU102 flow consumes the
+        // 0x8e04 response (constant 1) in the expected-values comparator
+        // and exits with status 1 there — the real secure service returns
+        // meta-derived per-entry values, not constants. Extra constant
+        // seeds for the sibling ids were tried and proven dead (step count
+        // bit-identical); removed. Advancing past this exit needs
+        // meta-derived response modeling, not more constants.
 
         // The loader-provided boot descriptor at DMEM 0x200 (the NS stub
         // snapshots mailboxes there; "any non-zero skips the default fill").
@@ -949,7 +950,16 @@ impl Interp {
                             let b = host.get((off + k as u32) as usize).copied().unwrap_or(0);
                             self.wr8((dst + k as u32) as usize, b as u32);
                         }
-                        self.dma_copies.push(DmaCopy { dst, len: 0x100 });
+                        if dst + 0x100 <= DMEM_SIZE as u32 {
+                            self.dma_copies.push(DmaCopy { dst, len: 0x100 });
+                        } else {
+                            // outside the modeled DMEM (the TU102 RM staging
+                            // window, xdbase-derived 0xdf8xx): the writes are
+                            // dropped by wr8's range guard — count them so
+                            // the run summary shows the drop instead of
+                            // hiding it
+                            self.xdma_dropped += 0x100;
+                        }
                     }
                     if sig_page && *is_load && dst + 0x100 > 0xff00 {
                         touched_stack = true;

@@ -288,6 +288,11 @@ fn cmd_dis(args: &[String]) {
     let mut crypt = false;
     let mut fuc4 = false;
     let mut all = false;
+    // --from <va> [--count N]: decode sequentially from an exact VA (the
+    // linear sweep from 0 desyncs in regions with embedded data; trace pcs
+    // are the authoritative anchors)
+    let mut from: Option<u64> = None;
+    let mut count = 64usize;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -295,12 +300,31 @@ fn cmd_dis(args: &[String]) {
             "--crypt" => crypt = true,
             "--fuc4" => fuc4 = true,
             "--all-offsets" => all = true,
+            "--from" => from = Some(parse_num(it.next().expect("--from value"))),
+            "--count" => count = parse_num(it.next().expect("--count value")) as usize,
             _ => file = Some(a.clone()),
         }
     }
     let buf = read_file(file.expect("input file"));
     let var = variant(fuc4, crypt);
-    if all {
+    if let Some(va) = from {
+        let mut pos = va;
+        for _ in 0..count {
+            let Some(off) = pos.checked_sub(base) else { break };
+            let off = off as usize;
+            if off >= buf.len() {
+                break;
+            }
+            let insn = decode::decode_one(&buf, off, base, var);
+            if insn.is_unknown() {
+                println!("{:06x} n={} {} [unknown: {}]", insn.pos, insn.oplen, insn.render(),
+                    insn.unknown.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            } else {
+                println!("{:06x} n={} {}", insn.pos, insn.oplen, insn.render());
+            }
+            pos += insn.oplen.max(1) as u64;
+        }
+    } else if all {
         for off in 0..buf.len() {
             let insn = decode::decode_one(&buf, off, base, var);
             println!("{off:06x} {}: {}", insn.oplen, insn.render());
@@ -548,7 +572,10 @@ fn cmd_run(args: &[String]) {
         ip.host_buffers.push(vec![0xaau8; 0x1000]);
     }
     ip.run(&buf, base);
-    println!("halted={} reason={} steps={} last_dma_sp={:?}", ip.halted, ip.exit_reason, ip.steps, ip.last_dma_sp);
+    println!(
+        "halted={} reason={} steps={} last_dma_sp={:?} xdma_dropped={:#x}",
+        ip.halted, ip.exit_reason, ip.steps, ip.last_dma_sp, ip.xdma_dropped
+    );
     println!("dma copies: {:?}", ip.dma_copies.iter().map(|d| (d.dst, d.len)).collect::<Vec<_>>());
     if let Some(sp) = ip.last_dma_sp {
         println!("stack dump (sp={sp:#x}):");

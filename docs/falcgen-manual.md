@@ -233,9 +233,21 @@ falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] \
 - 服务邮箱（IO 0xd000-0xd500）：0xd000=就绪位 0x1c0000、0xd100=提交、0xd200=写载荷、
   0xd400=门铃/ack、0xd500=响应值（per-id 种子在 `seed_meta_sig_len`）
 - PRI 读服务（0xf27）：IO 0x1c100=行选、0x1c000=触发（f1 读/f2 写）、0x1c200=行数据
+- PTIMER（I[0xb00]/[0xc00]）：按步数单调时钟——冻结 0 曾让描述符遍历的超时环死锁
+  （2026-11-30 修复）
 - fuse 行表（0xa00 状态、0x21434/0x118128/0x118234/0x20800/4、0x1fa81c-28 WPR2/FRTS 活值…）
 - XDMA：$xdbase 页基址 + xdld/xdst 0x100B 块 + xdwait 完成；快照 = sig-page（xdbase=6）
-  且触及 0xff00+
+  且触及 0xff00+；**越出模型 DMEM 的目标窗（TU102 RM 装载的 xdbase 派生 0xdf8xx）
+  按 `xdma_dropped` 计数并打印在 run 摘要**——静默丢弃改为可见
+
+**TU102 深流程边界（2026-11-30 定谳）**：meta 校验全过（0x89 消失）→ RM 装载
+13.8M 步 → **预期值阶段退出，状态 1**——0xd500 响应被 `0x7b6d` 比对器与
+meta 派生期望值对账，常数种子过不去；推进需要按 meta 派生每 id 响应
+（有界后续）。`tests/replay.rs`（env 门控 `FALCGEN_SEC_DIR`，`#[ignore]`，
+release 下 `cargo test --release --test replay -- --ignored` 显式跑）把这条
+包络钉成回归：>1M 步 + 出口状态 1 双断言。sig-DMA 触栈快照（认证几何包络）
+在 TU102 上暂不触发——装载窗在模型 DMEM 外，见 `xdma_dropped`；GA 线流程
+不受影响。
 
 **输出**：`halted/reason/steps` + DMA 副本表 + 栈尾 dump（非零词，带 canary/imem-range 标注）
 或 IO 写尾表。

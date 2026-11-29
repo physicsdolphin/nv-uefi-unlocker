@@ -91,12 +91,17 @@ booter 自己的指令（ROP 只是重排调用序）。
   但 census 无任何调用者向其馈送寄存器——用它组链需要额外的 pop→reg 装载
   gadget，复合成本 ≈ 现役 6 词块，无净赢。TU102/TU116/GA102/GA100 的 I/O 写
   全部藏在 lcall/lbra 之后（ret 终结写叶子 = 0），Turing 0x18 帧契约与 GA
-  单写模板在可见面上无替代。**残余盲区 = lcall 截断**：scan 在首个调用处
-  终止路径，"mpop → lcall(写叶子) → 叶子 ret 入下一帧" 的复合 gadget 需
-  call-graph 级搜索（调用方-被调方拼接 + interp 全流验证）——归入 pivot 同级
-  研究档，非单次 scan 可判。明文再生 + census 方法：解密明文由 pinned
-  610.43.03 bindata + 公开 debug key（钥匙链 §2/§7 公式，KAT 双对自验）离线
-  再生，全流程零实机接触。
+  单写模板在可见面上无替代。**残余盲区已闭合（2026-11-30 `falcgen composite`）**：
+  按 interp 精确调用 ABI（lcall push / ret pop / mpopaddret imm+帧槽直读）
+  跟随调用、逐偏移核算净帧成本——五 die **变量操作数写复合 = 0**；唯一
+  ret-frame 命中 = AD102 服务邮箱门铃族（cost=8，固定立即数
+  0xd400/0x100000/0x80000，27 个为同一序列 mid-entry 重叠解码），无法携带
+  解锁写。真实写 gadget 全部 **canary 守护**（0x6140/0x5f50 比对）——静态
+  路径在墙前终止，墙后只有 interp 动态执行可判（payload 均匀 canary 让比对
+  通过，即 stock 链的用法）。预算结论维持 **TU 2 / GA102 1 / AD102 4**；
+  提升只剩 pivot 重排与 FLR 间隔多发两条研究档。明文再生 + census 方法：
+  解密明文由 pinned 610.43.03 bindata + 公开 debug key（钥匙链 §2/§7 公式，
+  KAT 双对自验）离线再生，全流程零实机接触。
 
 - **主机侧补写不占预算**：FEAT PLM 开后的 SS0/SS1 写、XP3G 开后的 7 项策略写都由
   主机/EFI 完成——"一包载荷砸门数"与"端到端解锁门数"是两个口径。
