@@ -855,6 +855,16 @@ ssdiag discovers BAR0 from the OS and accepts no manually supplied physical base
 
 To verify the host card's unlock state, probe on the **host**: the upstream gpu-unlock verification path or `tools/diag-unlock.py` on a Linux host; ssdiag on bare-metal Windows. Nothing read inside the guest constitutes host evidence.
 
+## What are the VM-specific pitfalls in a QEMU/OVMF + VFIO whole-card passthrough guest?
+
+**Whole-card (PF) passthrough is a valid VM shape** (precedent: [#135](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/135); a GA102 ES `2205` re-check under QEMU/OVMF is in [evidence/vm-vfio-qemu-ga102-2205/report.md](evidence/vm-vfio-qemu-ga102-2205/report.md)). vGPU / SR-IOV VF windows are not, see the previous section. Three guest-side pitfalls are worth knowing up front:
+
+- **Never `SIGKILL` QEMU during boot or during the transaction.** An interrupted boot drops the guest into WinRE, and a WinRE WinPE image usually has **no `virtio-blk` driver** - `diskpart -> list vol` enumerates only the CD-ROM, so `Startup Repair` / `chkdsk /f` / `bootrec` / `bcdboot` **cannot succeed** (they cannot see the system disk). It looks like a dead install but the disk is simply not enumerated. The correct recovery is to **detach the unlock volume and boot the normal configuration** (24-26 s in our run). If you ever do need to repair boot inside WinRE, **attach the system disk as IDE/SATA** (WinPE ships an AHCI driver), then switch back to `virtio-blk`.
+- **QMP `sendkey` is unavailable without a keyboard device.** With `-nodefaults` plus `usb-tablet` there is no `sendkey` in `query-commands` (calling it returns `CommandNotFound`). Two workable paths: (1) add `-device usb-kbd` and drive `input-send-event` with qcodes (`{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"spc"}}}` in a down/up pair; repeating is safe, the first press releases the gate); or (2) use the armed marker with its 5 s countdown, which needs no keyboard at all.
+- **Do the D3 hardening before QEMU starts.** The unlock is a volatile override that D3cold erases: set `vfio_pci.disable_idle_d3=1`, and for the GPU/audio functions `d3cold_allowed=0` plus `power/control=on`. The host-side `NVreg_DynamicPowerManagement` does not apply to a card bound to `vfio-pci`.
+
+Also note: under `-display gtk`, `screendump` captures the OVMF/loader text console directly, so you can confirm the gate state without waiting for the guest to boot.
+
 <a id="pmxdrv"></a>
 
 ## The pmxdrv.sys security model and trade-off (required disclosure)
