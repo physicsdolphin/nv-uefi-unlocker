@@ -97,7 +97,7 @@ done
 - 与 [#109](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/109)（GA102 **20 GB 魔改**卡在 Z390P 被
   GSP devinit 把 SS0/SS1 打回厂值）对照：本机同样 20 GB 形态，但 `nvidia-smi` 报
   `GSP Firmware Version: N/A`、`EnableGpuFirmware` 未设（legacy 模式），**未见 devinit 回锁**——
-  与「30 系不应开 Turing 的 GSP 注册表开关」的既有口径同向。
+  与「30 系无需 Turing 的 GSP 注册表前置；开了也无害」的既有口径同向（[#224](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/224)）。
 - 与 [#135](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/135)（Proxmox VE 9 / OVMF VFIO 的 `2216`）
   同为**整卡直通**形态；本次另一个差别是载具为 **VM 里的 raw 磁盘镜像**而非物理 U 盘。
 
