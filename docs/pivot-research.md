@@ -156,6 +156,31 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
   token pc 槽位必须显式写 0xd44，卫哨 cargo 语义需按 0x19c 重新标定；
 - GA102 全流程回放（booter 流）未及 ROP 即退（45k 步、256B 签名 DMA、
   mailbox 0xf）——GA 线 meta 校验建模欠深，链回放（直入走链）不受影响；
+- **走链 cycle 解码（trace 实证，pc=0xd44 sp=0xff3c 入口）**：帧形与 TU102
+  同构（$r3 形 r0@sp+0xC pc@sp+0x14 步 0x18；$r2 形 r0@sp+8 pc@sp+0x10 步
+  0x14）。write-k 的 writer 入口 sp = Wsp_k；writer-tail pop（sp 回退到
+  Wsp_k-0x14）读 r0←[Wsp_k-0x08]=**V_{k+1} 槽**、pc←[Wsp_k+0x00]=**路由
+  槽**（金标 = 0x84c8 canary-save → 拆除级联）。多写拼接点：
+  [Wsp-0x08]=V_{k+1}、[Wsp+0x00]=**0xd44（token 重入）** → token pop
+  r0←[Wsp+0x10]=A_{k+1}、pc←[Wsp+0x18]=0x1fce → form-args 尾 pc←
+  [Wsp+0x28]=0x1101 = writer_{k+1}，**GA102 步距 = Wsp 相对 0x2C**。
+  金标标定全对齐：V1@Wsp-0x0C（F948）、A1@Wsp+0x10（F960）、form-pc@
+  Wsp-0x04（F97C=0x1101）、路由@Wsp（F980=0x84c8）；
+- **pivot 原语缺口（诚实边界）**：GA/AD 的唯一 `mov $sp $r9` 候选（0x124）
+  续流是未解码数据（疑似 all-offsets 假阳性）；`add $sp $r0` 四 die 皆有
+  但续流为 booter 早期初始化真码（0x91008900 = falcon 配置——中断风险）。
+  **大 N（328 级）pivot 需候选语境验证（composite walk-depth + 实机），
+  超出静态普查能定谳的范围**；
+- **务实车道（即刻可做）**：小 N 多写走**窗口内延展**——write-1 之后走链
+  向上爬过拆除级联区（FFA4-FFFC，payload F9A4-F9EC ≈ 0x48 字节 ≈ 2-6 写），
+  无需 pivot 原语；GA102 实际用例（PLM+SS+Gen2 策略）<10 写即可覆盖；
+  终止条件需替换级联（0x81ee 路径保留或 INV_INS 式自毁）；
+- GA102 全流程回放（booter 流）未及 ROP 即退（45k 步、256B 签名 DMA、
+  mailbox 0xf）——GA 线 meta 校验建模欠深，链回放（直入走链）不受影响；
+- **synth_pivot_ga102 的实现材料齐备**：12 词模板换地址（token 0xd44 显式 /
+  writer 0x1101 / form 0x1fce / fill 0x19c）+ GA 清理尾块提取 + 入口
+  pc=0xd44 sp=0xff3c 回放验证；次级栈基址/净空区沿用同仪器实机定。
+
 - **synth_pivot_ga102 的实现材料齐备**：12 词模板换地址（token 0xd44 显式 /
   writer 0x1101 / form 0x1fce / fill 0x19c）+ GA 清理尾块提取 + 入口
   pc=0xd44 sp=0xff3c 回放验证；次级栈基址/净空区沿用同仪器实机定。
