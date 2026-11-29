@@ -584,6 +584,13 @@ fn cmd_run(args: &[String]) {
     let mut sig_file: Option<String> = None;
     let mut brk: Option<u32> = None;
     let mut no_stop_after_dma = false;
+    // chain-replay overrides: start mid-flow with a preloaded DMEM (the
+    // CMP50-grammar derivation drives these - run the payload's walk
+    // directly instead of the booter's own flow)
+    let mut dmem_file: Option<String> = None;
+    let mut dmem_at = 0x600u32;
+    let mut start_pc: Option<u32> = None;
+    let mut start_sp: Option<u32> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -595,11 +602,42 @@ fn cmd_run(args: &[String]) {
             "--sig-file" => sig_file = Some(it.next().expect("--sig-file value").to_string()),
             "--break" => brk = Some(parse_num(it.next().expect("--break value")) as u32),
             "--no-stop-after-dma" => no_stop_after_dma = true,
+            "--dmem-file" => dmem_file = Some(it.next().expect("--dmem-file value").to_string()),
+            "--dmem-at" => dmem_at = parse_num(it.next().expect("--dmem-at value")) as u32,
+            "--start-pc" => start_pc = Some(parse_num(it.next().expect("--start-pc value")) as u32),
+            "--start-sp" => start_sp = Some(parse_num(it.next().expect("--start-sp value")) as u32),
             _ => file = Some(a.clone()),
         }
     }
     let buf = read_file(file.expect("input file"));
     let mut ip = falcgen::interp::Interp::new();
+    ip.max_steps = steps;
+    ip.trace = trace;
+    ip.break_pc = brk;
+    ip.stop_after_dma = !no_stop_after_dma;
+    if let Some(path) = &dmem_file {
+        let bytes = read_file(path.clone());
+        let at = dmem_at as usize;
+        assert!(at + bytes.len() <= ip.dmem.len(), "dmem-file overruns DMEM");
+        ip.dmem[at..at + bytes.len()].copy_from_slice(&bytes);
+        if let Some(pc) = start_pc {
+            ip.pc = pc;
+        }
+        if let Some(sp) = start_sp {
+            ip.sp = sp;
+        }
+        // the seed/meta flow did not run - no host_buffers, no meta
+        ip.run(&buf, base);
+        let writes = ip.io_writes.len();
+        println!(
+            "chain replay: halted={} reason={} steps={} io_writes={} xdma_dropped={:#x}",
+            ip.halted, ip.exit_reason, ip.steps, writes, ip.xdma_dropped
+        );
+        for (a, v) in &ip.io_writes {
+            println!("  io[{a:#010x}] = {v:#010x}");
+        }
+        return;
+    }
     ip.max_steps = steps;
     ip.trace = trace;
     ip.break_pc = brk;
