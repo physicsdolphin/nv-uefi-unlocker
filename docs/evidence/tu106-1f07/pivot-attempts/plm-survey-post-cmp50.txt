@@ -1,0 +1,29 @@
+--- PLM survey post-CMP50-boot (Windows ssdiag, findstr PLM; owner capture 2026-11-30) ---
+  GFW_PLM                0x00118128= 0xffffff8f
+  MMU_PLM                0x001fa7c8= 0xbadf5040 [PRIV_VIOLATION]
+  turing 0x4096xx      PLM       0x00409650= 0xffffff8f (closed (stock))
+  0x823xxx amp/ada/gb  PLM       0x00823804= 0xbadf5040 (closed (non-standard))
+  ada 4-write     WPR_PLM                0x001fa7c4= 0xbadf5040 (closed (non-standard))
+  ada 4-write     WPR_CFG_PLM            0x001fa7cc= 0xbadf5040 (closed (non-standard))
+  ada 4-write     FBPA_PLM               0x009a0148= 0xffffffcf (closed (non-standard))
+  ad1x 64g-bar1   AD1X_XVE_PLM           0x00088ff4= 0xbadf5040 (closed (non-standard))
+  XVE_B_PLM          0x00088ab4= 0xffffff8f (closed (stock))
+  XVE_D0_PLM         0x00088fe8= 0xbadf5040 (closed (non-standard))
+  XVE_D4_PLM         0x00088fec= 0xbadf5040 (closed (non-standard))
+  XVE_D8_PLM         0x00088ff0= 0xbadf5040 (closed (non-standard))
+  XVE_C_PLM          0x00088ff8= 0xbadf5040 (closed (non-standard))
+  XP3G_PLM0          0x0008e1b0= 0xffffffff (OPEN)
+  XP3G_PLM4          0x0008e1b4= 0xbadf5040 [PRIV_VIOLATION]
+  XP3G_PLM8          0x0008e1b8= 0xbadf5040 [PRIV_VIOLATION]
+  XP3G_PLMC          0x0008e1bc= 0xbadf5040 [PRIV_VIOLATION]
+--- PLM survey (cmp170hx 26-register union) ---
+  fusectl    FUSEWDATA_PLM              0x008200f4= 0xffffff8f (closed (stock))
+  fusectl    FUSECTRL_PLM               0x008200f8= 0xffffffff (OPEN)
+  fusectl    FUSEOPT_PLM                0x008200fc= 0xffffffff (OPEN)
+  fusectl    RING_RESET_PLM             0x001200a0= 0xffffff8f (closed (stock))
+  PLM_PL0_WE 0x008200f8 = 0xffffffff bit4=1 (FUSECTRL_PLM bit4; 1=host-level writes enabled)
+  PLM_PL2_WE 0x00823b24 = 0xbadf5040 bit6=? (VBIOS app08 gate)
+  PLM_PL2_WE 0x00823b28 = 0xbadf5040 bit6=? (VBIOS app08 gate)
+  fusectl    FUSEWDATA_PLM              0x000210f4= 0xffffff8f (closed (stock))
+  fusectl    FUSECTRL_PLM               0x000210f8= 0xffffffff (OPEN)
+  fusectl    FUSEOPT_PLM                0x000210fc= 0xffffffff (OPEN)
