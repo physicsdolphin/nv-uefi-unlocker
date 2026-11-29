@@ -111,6 +111,15 @@ ssdiag verdict UNLOCKED + canary intact。
 - synth --gate cmp50：**金标级生成器**（0c65b775 逐字节，FIELD-PROVEN）；
 - 参数化编译器（任意写链 → 次级栈帧序）：gadget 语义表 + 每写帧序
   全解（见 evidence README），实现为收尾件；
+### 判决史与教训（方法论存档）
+
+探索方向自始正确（mpopaddret 族 = walk 引擎；大 imm pivot 机理成立）；
+错的是**缺约束下界**：0xC000 栈下溢边界仅存在于 CMP50 补丁注释
+（envytools/公开文档均无载），三发失败在缺该变量的模型下无法与
+"gadget 不迁移"区分——判决"关闭"为过度收敛。CMP50 路径的贡献 =
+(a) 边界文档化 (b) 合法落点活体证明 (c) 双 gadget 组合绕过单 gadget
+落点限制。教训：负结果判决必须枚举"未知约束"类假设并保持路径可重开。
+
 - WPR2 HI 清 + WPR2 LO 恢复 stock 冷值（CMP50 链内置）——对 16 系
   交棒（#246/#280 的 WPR2 态问题）是直接相关的潜力方向。
 

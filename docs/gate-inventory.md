@@ -106,14 +106,16 @@ booter 自己的指令（ROP 只是重排调用序）。
 - **主机侧补写不占预算**：FEAT PLM 开后的 SS0/SS1 写、XP3G 开后的 7 项策略写都由
   主机/EFI 完成——"一包载荷砸门数"与"端到端解锁门数"是两个口径。
 - **突破路径两条**：
-  1. **pivot 重排**：~~设计已落地~~ → **实机证伪关闭（2026-11-30，4 发，[pivot-research.md](pivot-research.md) §5 + evidence/tu106-1f07/pivot-attempts/）**：
-     设计的 mid-entry 大 \|imm\| mpopaddret gadget **不迁移 prod**（3 发实机
-     walk 死于 jump 层 + stock 基线互证）；离线复核定谳 **canonical 边界约束**：
-     stock 已证 gadget 全为 canonical 边界，两发 pivot gadget 全为 mid-entry，
-     且 canonical 大 \|imm\| / 负 imm mpopaddret、canonical 净负成本复合
-     **全部为 0**——TU102 sp 下移无 canonical 载具，pivot 关闭，2/1/4 为
-     Turing 终局。GA102 36 个大 imm 候选的 canonicality 未查（需求低位）；
-     synth --pivot 工具链保留（含 canonical 约束可离线硬拒）。
+  1. **pivot 重排**：~~实机证伪关闭~~ → **判决反转：实机验证开启（2026-11-30，6 发，[pivot-research.md](pivot-research.md) §5 + evidence/tu106-1f07/pivot-attempts/）**：
+     attempt5（CMP50 stockflow 架构逐字复刻，byte 0c65b775）**UNLOCK**——
+     pivot（pop-7 载 r6=0xC100 → mid-entry 0x64EC mov \$sp \$r6）+ 次级栈
+     0xC100 全链实机成立，容量 **~360 写/包**（0x2C/写，stock 2 写的 180 倍）。
+     三发失败的真根因 = **0xC000 硬件栈下溢边界**（CMP50 注记）：落点
+     0xBE8C/0xBEA4 违界 → 硬件陷阱；~~"mid-entry 不迁移"~~撤销（0x64EC
+     本身 mid-entry 实机执行正确）；~~"canonical 边界约束"~~降级为相关性。
+     mpopaddret 大 imm 单 gadget 路径：census 候选落点全在界下 → 该子类
+     关闭；双 gadget 组合（CMP50）为实证路径。relock 尾 = 驱动接受度解。
+     synth --gate cmp50 金标级生成器已入库（0c65b775）。
   2. **FLR 间隔多发**：门开在 AON 岛、FLR 打不回去（OQ#13 实测），FLR 又清 WPR2/
      复位冷态（bar1 报告）——原理上"一发一扇门、FLR、再发"可绕开单包预算。但
      **AD102 双发第二发超时有实测反例**（bar1 报告："早期重复 Booter 方案在第二次
