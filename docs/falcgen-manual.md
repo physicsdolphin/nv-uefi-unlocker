@@ -288,7 +288,14 @@ falcgen synth [--family tu102|tu11x|ga102|ad102]
 
 **写数预算（机械边界）**：链帧必须落在 chain_base 与 tail_base 之间（Turing
 文法 (0xff80-0xff50)/0x18=2），GA/Ada put-list 模板容量即上限——
-tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表；第三写（如 CMP Gen2
+tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表。
+**（tu102 专属，设计档 UNPROVEN）**：exit 帧槽位换 pivot gadget
+（0x083da `mpopaddret $r8 -0x4100`），body 帧落 0xBE90（body epilogue
+0x00b99 `mpopaddret $r3 0x4`），末帧 park。`--pivot-split N` 控制窗口写数
+（默认 1）。**pops 清 r0..rN → 首个 body 写的操作数由 body 帧 0 重供**。
+gadget VA 来自 debug 明文普查（docs/pivot-research.md §3），**无实机工件
+背书**——manifest 强制 UNPROVEN。tu11x/TU116 无大 \|imm\| 候选（爬梯/
+wrap 未证），GA 线需 put-list 解释器审计——均未实现。第三写（如 CMP Gen2
 的 XP3G 0x8e1b0）在 Turing 上进不去，突破需 pivot 重排（cmp50hx stockflow 式，
 逐 gadget 重审计）。"`--gate ss`" 是与金标对拍的验收面；"`--writes`" 是通用
 逃生口（产物标 unproven）。

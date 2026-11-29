@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -56,6 +56,8 @@ fn cmd_synth(args: &[String]) {
     let mut golden: Option<String> = None;
     let mut out: Option<String> = None;
     let mut family = "tu102".to_string();
+    let mut pivot = false;
+    let mut pivot_split = 1usize;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -69,6 +71,11 @@ fn cmd_synth(args: &[String]) {
             }
             "--golden" => golden = Some(it.next().expect("--golden value").to_string()),
             "--out" => out = Some(it.next().expect("--out value").to_string()),
+            "--pivot" => pivot = true,
+            "--pivot-split" => {
+                pivot = true;
+                pivot_split = parse_num(it.next().expect("--pivot-split value")) as usize;
+            }
             "--family" => family = it.next().expect("--family value").to_string(),
             other => {
                 eprintln!("falcgen synth: unknown argument '{other}'");
@@ -91,7 +98,7 @@ fn cmd_synth(args: &[String]) {
     // Resolve the write chain: a named gate preset or the raw --writes list.
     // `proven` tracks the evidence level reported in the manifest: presets
     // reproduce pinned tables; a raw chain is novel until hardware-proven.
-    let mut proven = gate.is_some();
+    let mut proven = gate.is_some() && !pivot;
     let gate_desc: String;
     let writes: Vec<(u32, u32)> = match gate.as_deref() {
         Some("ss") => {
@@ -165,7 +172,20 @@ fn cmd_synth(args: &[String]) {
         std::process::exit(2);
     }
     let budget = falcgen::synth::write_budget(&family);
-    if writes.len() > budget {
+    if pivot && family != "tu102" {
+        eprintln!(
+            "falcgen synth: --pivot is tu102-only (the TU102 census gadget 0x83da mpopaddret $r8 -0x4100 + body epilogue 0xb99 mpopaddret $r3 0x4; other dies need their own survey - docs/pivot-research.md)"
+        );
+        std::process::exit(2);
+    }
+    if pivot && (pivot_split < 1 || pivot_split >= writes.len()) {
+        eprintln!(
+            "falcgen synth: --pivot-split must be in 1..{} (the live frame is always a write; the body needs at least one)",
+            writes.len()
+        );
+        std::process::exit(2);
+    }
+    if !pivot && writes.len() > budget {
         eprintln!(
             "falcgen synth: {} writes exceed the {family} budget of {budget}\nper-family frame budget (chain frames between chain_base and tail_base / put-list capacity):\n{}\na larger chain needs frame relocation (pivot, cmp50hx stockflow style) — see docs/gate-inventory.md",
             writes.len(),
@@ -176,6 +196,10 @@ fn cmd_synth(args: &[String]) {
 
     let geo = falcgen::synth::Geometry::tu102();
     let payload = match family.as_str() {
+        "tu102" if pivot => {
+            let plan = falcgen::synth::PivotPlan::tu102_default(pivot_split);
+            falcgen::synth::synth_pivot(&writes, &geo, &plan)
+        }
         "tu102" => falcgen::synth::synth(&writes, &geo),
         "tu11x" => falcgen::synth::synth(&writes, &falcgen::synth::Geometry::tu11x()),
         "ga102" => falcgen::synth::synth_ga102(&writes),
@@ -186,7 +210,16 @@ fn cmd_synth(args: &[String]) {
     println!("payload: {} bytes, sha256 {}", payload.len(), got);
     if let Some(path) = out {
         std::fs::write(&path, &payload).expect("write payload");
-        let manifest = manifest_text(&family, &gate_desc, &writes, marker, proven, &got);
+        let pivot_desc = if pivot {
+            let plan = falcgen::synth::PivotPlan::tu102_default(pivot_split);
+            let body = format!("{:#x}", 0xFF68u32 + 4 * (plan.pivot_regs + 1) + plan.pivot_imm as u32 + 4);
+            Some(format!(
+                "split {pivot_split}: writes[..{pivot_split}] in window, rest at body base {body} (pivot 0x83da mpopaddret $r8 -0x4100, body epilogue 0xb99 mpopaddret $r3 0x4) - UNPROVEN: gadget VAs from the debug plaintext survey, no field artifact backs them (docs/pivot-research.md)"
+            ))
+        } else {
+            None
+        };
+        let manifest = manifest_text(&family, &gate_desc, &writes, marker, proven, &got, pivot_desc.as_deref());
         let manifest_path = format!("{path}.manifest.txt");
         std::fs::write(&manifest_path, &manifest).expect("write manifest");
         println!("manifest: {manifest_path}");
@@ -232,6 +265,7 @@ fn manifest_text(
     marker: u32,
     proven: bool,
     sha: &str,
+    pivot_desc: Option<&str>,
 ) -> String {
     let wl = writes
         .iter()
@@ -247,6 +281,9 @@ fn manifest_text(
         m.push_str(&format!("  marker:  {marker:#x}\n"));
     }
     m.push_str(&format!("  sha256:  {sha}\n"));
+    if let Some(pd) = pivot_desc {
+        m.push_str(&format!("  pivot:   {pd}\n"));
+    }
     m.push_str("  preconditions:\n");
     m.push_str("    - cold FEAT PLM write-enable nibble [7:4] must read 8 (0 = professional template: the payload write cannot latch, issue #237)\n");
     match (family, gate_desc.starts_with("bar1")) {
