@@ -130,6 +130,31 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 
 ## GA10x / AD10x 移植可行性（2026-11-30，pitch 栅格定谳后）
 
+### 90HX 考察（2026-11-30，本地 cmp90hx-unlock clone + 网搜）
+
+90HX（GA102）生态的载荷类型盘点——回答"有没有不同类型的载荷"：
+
+1. **bendy2 V67**（github.com/bendy2/cmp90hx，580.159.03 实证）：GA102 单写
+   ROP 的源头。96 词窗口表（0xf948=PLM 值 / 0xf960=FEAT 地址 / 0x81ee 终结符），
+   fill=0x19c——结构与本项目 synth_ga102 金标逐位一致。
+2. **pearlfortune/cmpunlocker v0.1.28 90hx-stockflow**（610.x）：同一张表
+   （gadget 按 610.x 移位）+ **驱动侧 15 发实验补丁系列**（probe0/rejoin1-15/
+   two-stage-booter/early-plm-handoff）。"stockflow" 是其驱动补丁流程命名，
+   **不是多写载荷**——全部 20 次 PutU32 均为同一 V67 表。
+3. **无多写类型**：网搜 + 全树 PutU32 搜索均未发现第二类载荷。
+
+对 GA102 pivot 移植的意义（缺口收窄）：
+
+- **walk gadget 角色可锚定**：0xd44（写器形）/0x1fce（推进形，三现）/
+  0x84c8×2+0x8e18 / 0xd52 / 0x81ee（终结）——与普查的 popper 0x860、
+  mov-sp 0x124 合并，GA102 文法推导有了骨架；
+- **GADGET_ANALYSIS 的 580→610 gadget 移位表** = "文法逐 booter 构建不同"
+  的又一实证——所有 per-die 文法必须钉 booter 版本（本项目钉 610.43.03 资产
+  即天然对齐 pearlfortune 的 610.x 分支）；
+- 剩余工作不变：census 语境验证 + 窗口文法重推 + 次级栈净空区（实机仪器就绪）；
+- 附带收益信号：90HX 农场实测 Gen2 +12% decode（Reddit r/LocalLLM）——
+  GA102 pivot+Gen2 同包的收益方向被第三方数据支持。
+
 TU102 上 pivot = stockflow 文法 + pitch 栅格拼接，实机定谳 328 写全火
 （attempt9/10）。移植到 30/40 系的四个前提逐 die 审视：
 
@@ -141,7 +166,7 @@ TU102 上 pivot = stockflow 文法 + pitch 栅格拼接，实机定谳 328 写�
 | `mov $sp $rN`（栈重定） | ✓ 0x64EC（$r6 直连） | ✓ 0x124，仅 $r9 形 | ✓ 0x124，仅 $r9 形 |
 | r9 装载路径（$r9 形 mov-sp 的前置） | —（不需） | ✓ `mov b32 $r9 $r10` @0xee1 等（r10 由 token gadget 装载） | ✓ 同（多处） |
 | 次级栈净空区 | DMEM C100-FF10（stockflow 参照锚定） | 需查 GA102 booter 低位存活集（canary 0x6140 同址、meta 工作区不同布局） | 同左 |
-| 参照工件 | CMP50 stockflow patch（159 词全解） | 无 stockflow 参照——V67 链是固定帧形，文法需第一性重推 | 无 |
+| 参照工件 | CMP50 stockflow patch（159 词全解） | **有（2026-11-30 考察更正）**：bendy2 V67（580.159.03 实证）+ pearlfortune cmpunlocker 90hx-stockflow（610.x，96 词表与本项目 ga102 金标 2a0aa1f8 逐位一致——金标即此谱系产物）；均为单写 V67，非多写类型 | 无 |
 | 现行写数需求 | — | 1 写（PLM flip）+ host SS×2 | 4 写（bar1-64g 四写链） |
 
 **结论分层**：

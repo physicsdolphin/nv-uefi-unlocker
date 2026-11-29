@@ -258,3 +258,20 @@ loader 换 small-WPR 默认构建）后一发：
   出 span ≈0x7910 ≈ **~1000 写**；前置 = booter 低位 DMEM 存活集研究
   （canary 0x6140 / meta 工作区不可撞）+ 同仪器阶梯。属下一设计步。
 归档：attempt10-depth328-SUCCESS.log。
+
+## attempt11（doors-13 门砸链，2026-11-30）：**三写全落 + 交棒照收——门形态推论第二枚实钉**
+
+`v67-tu10x-cmp50-doors13.bin`（d9359dce = 实证 10 写 + GFW 0x118128 /
+FUSEWDATA 0x210f4 / XVE_B 0x88ab4 ←0xffffffff）一发：
+
+- ssdiag：**GFW_PLM 0xffffffff OPEN**（stock 0xffffff8f → 被 payload 砸开）、
+  **XVE_B_PLM 0xffffffff OPEN**、**FUSEWDATA_PLM（Turing 库 0x210f4）
+  0xffffffff OPEN**——三条扩展门写全部落位；FEAT OPEN + 交棒照常接受
+  （UNLOCKED + canary intact）——**"驱动拒绝与门形态无关"推论第二枚实钉**；
+- **新数据点（OQ#13 镜像族）**：FUSEWDATA_PLM 镜像三列跑后 =
+  `0x820f4=0xffffff8f / 0x00010000 / 0x210f4=0xffffffff`——0x820f4 与
+  0x210f4 **是两个独立活库**（镜像探测的"不同明文值=两个活库"判据首次
+  有了写后对照：写 Turing 库只开该库，0x820 库原样）；
+- CANARY-PRE a=0x00000000：冷启动后 SW_SCRATCH 归零（前轮 loader canary
+  被清）——scratch 非跨冷启动载体，符合"每引导重放"模型。
+归档：attempt11-doors13-SUCCESS.log。
