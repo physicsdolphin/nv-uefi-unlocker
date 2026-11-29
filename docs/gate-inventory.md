@@ -105,9 +105,15 @@ booter 自己的指令（ROP 只是重排调用序）。
 
 - **主机侧补写不占预算**：FEAT PLM 开后的 SS0/SS1 写、XP3G 开后的 7 项策略写都由
   主机/EFI 完成——"一包载荷砸门数"与"端到端解锁门数"是两个口径。
-- **突破路径两条，均为研究档（未实现）**：
-  1. **pivot 重排**：cmp50hx stockflow 式，帧挪 0xBB00 区 + stack-safe pivot——另一套
-     ROP 结构，逐 gadget 重审计（宪法 §9.1），数周级。
+- **突破路径两条**：
+  1. **pivot 重排**：~~研究档~~ → **设计已落地（2026-11-30，[pivot-research.md](pivot-research.md)）**：
+     普查推翻"sp 改写 gadget 缺失"的预判——`mpopaddret $rN` 大 \|imm\| ret 形式
+     就是现成的单指令帧终结 pivot（TU102 有 -0x6d3a、GA102 有 -0x4e00 等，
+     IMM16SOFF ±0x8000 编码背书，负跳不依赖未证的 sp wrap）。TU102 单跳设计
+     就绪：exit 槽位换 pivot 帧，落点 ≈0x9252，body 容量 ~660 写帧，helper
+     栈垫 0x200 规则 + canary 均匀性论证不变；**prod 迁移性未证**（新 VA 无实机
+     背书，实机单发=门控验收）。TU116 需爬梯/wrap（次就绪）；GA 线需审计
+     put-list 解释器槽角色（开放）。synth `--pivot` 为下一步工具工作。
   2. **FLR 间隔多发**：门开在 AON 岛、FLR 打不回去（OQ#13 实测），FLR 又清 WPR2/
      复位冷态（bar1 报告）——原理上"一发一扇门、FLR、再发"可绕开单包预算。但
      **AD102 双发第二发超时有实测反例**（bar1 报告："早期重复 Booter 方案在第二次
