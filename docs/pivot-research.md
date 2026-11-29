@@ -166,6 +166,40 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
   [Wsp+0x28]=0x1101 = writer_{k+1}，**GA102 步距 = Wsp 相对 0x2C**。
   金标标定全对齐：V1@Wsp-0x0C（F948）、A1@Wsp+0x10（F960）、form-pc@
   Wsp-0x04（F97C=0x1101）、路由@Wsp（F980=0x84c8）；
+- **值通道结构缺口（2-write 迭代实证，e48a20d9 → 4946dabf）**：首版拼接
+  （V2@Wsp-0x08 / route@Wsp=0xd44 / A2@Wsp+0x10 / form-pc@Wsp+0x18=0x1101）
+  回放结果 = write-2 的**地址正确（0x1480 ✓）、值错误（0x00000000）**——
+  trace 定位：token 的 r10←r0 读的是 writer-tail cargo 槽 [Wsp-0x08]，而该槽
+  被 writer 自己的入口 `mpush $r3`（推 r0..r3 至 [Wsp-0x14..-0x08]）覆盖
+  ——**writer-tail cargo 槽是自毁槽，不能载 V**。根因 = GA102 writer 缺少
+  TU102 的 `r11←r0` 自交付（TU102 writer body 把入口 cargo（=V_{k+1}）
+  直接搬进 r11，尾 pop 后 token 只需送 A）；
+- **两条闭合候选（下一迭代）**：(a) **宽 popper `mpopaddret $r11 -0x31`
+  @0x4c4d**——一帧同时交付 r10=A / r11=V / pc=writer，周期无需 token/
+  form-args（imm 为负 0x31：sp 步距 = 14×4-0x31 = 7，非 4 对齐——帧位需按
+  3 字节偏移摆放，回放可验）；(b) `mov b32 $r10 $r0` mover 簇（0x7d2-0x80f
+  五连）——需逐一验续流是否 walk-compatible；
+- GA102 走链 cycle 解码（trace 实证，pc=0xd44 sp=0xff3c 入口）：帧形与
+  TU102 同构（$r3 形 r0@sp+0xC pc@sp+0x14 步 0x18；$r2 形 r0@sp+8
+  pc@sp+0x10 步 0x14）。write-k 的 writer 入口 sp = Wsp_k；writer-tail
+  pop（sp 回退到 Wsp_k-0x14）读 r0←[Wsp_k-0x08]、pc←[Wsp_k+0x00]
+  （金标 = 0x84c8 canary-save → 拆除级联）。金标标定全对齐：V1@Wsp-0x0C
+  （F948）、A1@Wsp+0x10（F960）、form-pc@Wsp-0x04（F97C=0x1101）、
+  route@Wsp（F980=0x84c8）；
+- **务实车道（即刻可做）**：小 N 多写走**窗口内延展**——write-1 之后走链
+  向上爬过拆除级联区（FFA4-FFFC，payload F9A4-F9EC ≈ 0x48 字节 ≈ 2-6 写），
+  无需 pivot 原语；GA102 实际用例（PLM+SS+Gen2 策略）<10 写即可覆盖；
+  终止条件需替换级联（0x81ee 路径保留或 INV_INS 式自毁）；
+- **pivot 原语缺口（诚实边界）**：GA/AD 的唯一 `mov $sp $r9` 候选（0x124）
+  续流是未解码数据（疑似 all-offsets 假阳性）；`add $sp $r0` 四 die 皆有
+  但续流为 booter 早期初始化真码（0x91008900 = falcon 配置——中断风险）。
+  **大 N（328 级）pivot 需候选语境验证（composite walk-depth + 实机），
+  超出静态普查能定谳的范围**；
+- GA102 全流程回放（booter 流）未及 ROP 即退（45k 步、256B 签名 DMA、
+  mailbox 0xf）——GA 线 meta 校验建模欠深，链回放（直入走链）不受影响；
+- **synth_pivot_ga102 的实现材料齐备**：入口 pc=0xd44 sp=0xff3c 回放验证
+  就绪；余件 = 值通道闭合（候选 a/b 之一）+ GA 清理尾块提取。
+
 - **pivot 原语缺口（诚实边界）**：GA/AD 的唯一 `mov $sp $r9` 候选（0x124）
   续流是未解码数据（疑似 all-offsets 假阳性）；`add $sp $r0` 四 die 皆有
   但续流为 booter 早期初始化真码（0x91008900 = falcon 配置——中断风险）。
