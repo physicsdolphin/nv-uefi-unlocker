@@ -4265,6 +4265,45 @@ fn l2_pack_fbp(nibs: &[u32]) -> Vec<u32> {
         .collect()
 }
 
+/// #237 round 12 (JeusChrit, `MemorySystem +0x940`): the per-FBP slot
+/// nibbles are NOT `LTC[2f+1]<<4 | LTC[2f]` - a single active-LTC index K
+/// walks the FBPs and advances only on ENABLED bits of `LTC_FBP[fbp]`
+/// (0x820d70+4f); a disabled slot contributes nibble 0xf and consumes no
+/// LTC. The 4050L half-FBP capture (LTC_FBP=[0x02,0x00,0x03,0x03,0x03,0x03],
+/// LTC[0..2] clean) predicts 0xf0/0x00/0xff/... - matching cand=eff where
+/// the old fixed-index form printed `pred=0x00 !=pack(0xf0)` and `n/a` on
+/// absent FBPs. `None` per FBP when an enabled slot's LTC read is badf (or
+/// LTC_FBP itself is unreadable).
+fn l2_pred_fbps(ltc_fbp: &[u32; 6], ltc_nibble: &dyn Fn(u32) -> Option<u32>) -> [Option<u32>; 6] {
+    let mut k = 0u32;
+    let mut out = [None; 6];
+    for (f, &fbp) in ltc_fbp.iter().enumerate() {
+        if badf_bucket(fbp).is_some() {
+            continue;
+        }
+        let mut nibs = [0xfu32; 2];
+        let mut ok = true;
+        for j in 0..2u32 {
+            if (fbp >> j) & 1 == 0 {
+                match ltc_nibble(k) {
+                    Some(n) => {
+                        nibs[j as usize] = n;
+                        k += 1;
+                    }
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if ok {
+            out[f] = Some(l2_pack_fbp(&nibs)[0]);
+        }
+    }
+    out
+}
+
 /// Turing mirror probe (open-questions #13 Turing arm + reading-notes §10).
 /// TU104 field data (#187) put the option-status bank at 0x021xxx
 /// (-0x7FF000 from the GA10x/GA100 layout) and derived the controller words
@@ -4895,32 +4934,40 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         // #237 round 4: the per-FBP L2 arrays on Ada + the packing identity.
         // cand 0x821200+4f = OPT_ROP_L2_DISABLE_FBP (stage-1 fuse), sw
         // 0x822080+4f = CTRL_OPT_ROP_L2_FBP (RPR 37-42, OBJFUSE +0x228), eff
-        // 0x822900+4f = STATUS_OPT_ROP_L2_FBP (OBJFUSE +0x270); pred =
-        // (LTC[2f+1]<<4)|LTC[2f] from the LTS_L2SLICE face below - the 4090
+        // 0x822900+4f = STATUS_OPT_ROP_L2_FBP (OBJFUSE +0x270); the 4090
         // capture predicts 0x81/0x42/0x24/0x18/0x81/0x42 for cand+eff.
-        println!("  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred=(LTC[2f+1]<<4)|LTC[2f])");
+        // Round-12 pred (JeusChrit, MemorySystem +0x940): a single active-LTC
+        // index K walks the FBPs and advances only on ENABLED bits of
+        // LTC_FBP[fbp] (0x820d70+4f); a disabled slot contributes nibble 0xf
+        // and consumes no LTC - the 4050L half-FBP capture predicts 0xf0
+        // where the old fixed-index form printed !=pack(0xf0).
+        let mut ltc_fbp = [0u32; 6];
+        for (f, w) in ltc_fbp.iter_mut().enumerate() {
+            *w = rd(GA100_LTC_FBP_STATUS_BASE + f as u32 * 4);
+        }
+        let preds = l2_pred_fbps(&ltc_fbp, &|k| {
+            let v = rd(LTS_LTC0_SLICE + k * LTS_LTC_STRIDE);
+            if badf_bucket(v).is_none() { Some(lts_disable_nibble(v)) } else { None }
+        });
+        println!("  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred = active-LTC walk over LTC_FBP enable bits, disabled slot nibble 0xf)");
         for f in 0..6u32 {
             let (c, s, e) = (
                 rd(AD10X_L2_CAND_FBP + f * 4),
                 rd(AD10X_L2_SW_FBP + f * 4),
                 rd(AD10X_L2_EFF_FBP + f * 4),
             );
-            let (lo, hi) = (
-                rd(LTS_LTC0_SLICE + (2 * f) * LTS_LTC_STRIDE),
-                rd(LTS_LTC0_SLICE + (2 * f + 1) * LTS_LTC_STRIDE),
-            );
-            let (pred_s, marks) = if badf_bucket(lo).is_none() && badf_bucket(hi).is_none() {
-                let p = l2_pack_fbp(&[lts_disable_nibble(lo), lts_disable_nibble(hi)])[0];
-                let mut m = String::new();
-                for (nm, w) in [("cand", c), ("eff", e)] {
-                    if badf_bucket(w).is_none() {
-                        let tag = if w == p { "pack".to_string() } else { format!("!=pack({p:#04x})") };
-                        m.push_str(&format!(" {nm}={tag}"));
+            let (pred_s, marks) = match preds[f as usize] {
+                Some(p) => {
+                    let mut m = String::new();
+                    for (nm, w) in [("cand", c), ("eff", e)] {
+                        if badf_bucket(w).is_none() {
+                            let tag = if w == p { "pack".to_string() } else { format!("!=pack({p:#04x})") };
+                            m.push_str(&format!(" {nm}={tag}"));
+                        }
                     }
+                    (format!("{p:#04x}"), m)
                 }
-                (format!("{p:#04x}"), m)
-            } else {
-                ("n/a".to_string(), String::new())
+                None => ("n/a".to_string(), String::new()),
             };
             println!(
                 "    FBP[{f}] {} cand={} sw={} eff={} pred={pred_s}{marks}",
@@ -4930,6 +4977,15 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 cell_val(e)
             );
         }
+        // Round 12 (4050L capture): per-FBP slice-defect array immediately
+        // after the 0x821200 DISABLE_FBP words - 4050L FBP0 reads 0x20 (bit 5
+        // = slice 1 inside the half-FBP dead-LTC nibble bits[7:4]=0xf0);
+        // L2-clean parts (4090/4080/4070S/4060L) read all-zero.
+        print!("  L2_DEF_FBP 0x821220+4f (per-FBP slice-defect):");
+        for f in 0..8u32 {
+            print!(" {}", cell_val(rd(0x0082_1220 + f * 4)));
+        }
+        println!();
         // #237 round 6: OBJFUSE +0x248 companion words (0x557bd4 dispatch on
         // fbp) - swept so cut-L2 captures classify them (all 0 on the AD103
         // reference; nonzero on the 4090/3060 would make them the DEF-array
@@ -7089,6 +7145,35 @@ mod tests {
         assert_eq!(l2_pack_fbp(&nibs), vec![0x81, 0x42, 0x24, 0x18, 0x81, 0x42]);
         // and the single-pair form used by the live print face
         assert_eq!(l2_pack_fbp(&[lts_disable_nibble(0x0444), lts_disable_nibble(0x2044)])[0], 0x81);
+        // round 12: the full-die shape survives the active-LTC walk unchanged
+        // (all LTC_FBP bits enabled -> K walks 0..11 in order)
+        let nib = |k: u32| -> Option<u32> { Some(lts_disable_nibble(raw[k as usize])) };
+        assert_eq!(
+            l2_pred_fbps(&[0u32; 6], &nib),
+            [Some(0x81), Some(0x42), Some(0x24), Some(0x18), Some(0x81), Some(0x42)]
+        );
+    }
+
+    #[test]
+    fn l2_pred_walk_matches_4050l_half_fbp_capture() {
+        // #237 round 12 (RTX 4050 Laptop AD107 28e1, 96-bit/24MiB half-FBP):
+        // LTC_FBP=[0x02,0x00,0x03,0x03,0x03,0x03] (FBP0 upper LTC wafer-dead,
+        // FBPs 2-5 absent), LTCNT=3 all 4/4 slices -> the walk predicts
+        // 0xf0/0x00/0xff matching cand=eff; the old LTC[2f+1]<<4|LTC[2f]
+        // form printed pred=0x00 !=pack(0xf0) on FBP0 and n/a on absent FBPs.
+        let ltc_fbp = [0x02u32, 0x00, 0x03, 0x03, 0x03, 0x03];
+        let nib = |k: u32| -> Option<u32> { if k < 3 { Some(0) } else { None } };
+        let p = l2_pred_fbps(&ltc_fbp, &nib);
+        assert_eq!(p[0], Some(0xf0), "FBP0 slot1 disabled -> nibble 0xf, no LTC consumed");
+        assert_eq!(p[1], Some(0x00), "FBP1 slots consume LTC[1]/LTC[2]");
+        assert_eq!(p[2], Some(0xff), "absent FBP (both bits set) -> 0xff, no LTC consumed");
+        assert_eq!(p[5], Some(0xff));
+        // an enabled slot pointing at a badf/overflow LTC degrades that FBP
+        // to n/a without poisoning the walk's earlier entries
+        let nib2 = |k: u32| -> Option<u32> { if k < 2 { Some(0) } else { None } };
+        let p2 = l2_pred_fbps(&[0u32, 0u32, 0, 0, 0, 0], &nib2);
+        assert_eq!(p2[0], Some(0x00));
+        assert_eq!(p2[1], None);
     }
 
     #[test]
@@ -7242,16 +7327,19 @@ mod tests {
     }
 
     #[test]
-    fn fuserows_latch_failure_aborts_before_cmd_read() {
+    fn fuserows_latch_failure_aborts_after_row0_fake_pass() {
         let mut m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
         m.latch_broken = true;
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
         let (rows, complete) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
         assert!(!complete);
-        assert!(rows.is_empty());
-        // Exactly one row-select attempt + one restore, zero CMD_READs.
-        assert_eq!(m.cmd_read_writes(), 0);
+        // 0.8.17 contract: row 0 is read despite the vacuous latch check
+        // (resting-0 makes the readback 0==0 regardless), one CMD_READ fires
+        // for it, then the row-1 latch failure aborts with the gathered
+        // prefix (exactly row 0) returned for the print.
+        assert_eq!(rows.len(), 1);
+        assert_eq!(m.cmd_read_writes(), 1);
         let writes = m.writes.borrow();
         assert_eq!(writes[0], (fuse_addr(FUSE_BASE_GA100_LAYOUT), 0));
         assert_eq!(*writes.last().unwrap(), (fuse_addr(FUSE_BASE_GA100_LAYOUT), 8));

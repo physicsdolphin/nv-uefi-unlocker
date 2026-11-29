@@ -409,6 +409,35 @@ def l2_pack_fbp(nibs):
     return [(nibs[2 * f + 1] << 4) | nibs[2 * f] for f in range(len(nibs) // 2)]
 
 
+def l2_pred_fbps(ltc_fbp, ltc_nibble):
+    """#237 round 12 (JeusChrit, MemorySystem +0x940): the per-FBP slot
+    nibbles are NOT LTC[2f+1]<<4 | LTC[2f] - a single active-LTC index K
+    walks the FBPs and advances only on ENABLED bits of LTC_FBP[fbp]
+    (0x820d70+4f); a disabled slot contributes nibble 0xf and consumes no
+    LTC. The 4050L half-FBP capture (LTC_FBP=[0x02,0x00,0x03,0x03,0x03,0x03],
+    LTC[0..2] clean) predicts 0xf0/0x00/0xff/... - matching cand=eff where
+    the old fixed-index form printed pred=0x00 !=pack(0xf0). None per FBP
+    when an enabled slot's LTC read is badf (or LTC_FBP itself unreadable)."""
+    k = 0
+    out = [None] * 6
+    for f, fbp in enumerate(ltc_fbp):
+        if badf_bucket(fbp) is not None:
+            continue
+        nibs = [0xF, 0xF]
+        ok = True
+        for j in range(2):
+            if (fbp >> j) & 1 == 0:
+                n = ltc_nibble(k)
+                if n is None:
+                    ok = False
+                    break
+                nibs[j] = n
+                k += 1
+        if ok:
+            out[f] = l2_pack_fbp(nibs)[0]
+    return out
+
+
 def iff_decode(v):
     """IFF_RECORD (0x820050) row range: START[9:0], inclusive LAST[25:16].
 
@@ -1220,18 +1249,27 @@ def report(bar, tag="", devpath=None):
     # #237 round 4: the per-FBP L2 arrays on Ada + the packing identity.
     # cand 0x821200+4f = OPT_ROP_L2_DISABLE_FBP (stage-1 fuse), sw
     # 0x822080+4f = CTRL_OPT_ROP_L2_FBP (RPR 37-42, OBJFUSE +0x228), eff
-    # 0x822900+4f = STATUS_OPT_ROP_L2_FBP (OBJFUSE +0x270); pred =
-    # (LTC[2f+1]<<4)|LTC[2f] from the LTS_L2SLICE face below - the 4090
+    # 0x822900+4f = STATUS_OPT_ROP_L2_FBP (OBJFUSE +0x270); the 4090
     # capture predicts 0x81/0x42/0x24/0x18/0x81/0x42 for cand+eff.
-    print("  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred=(LTC[2f+1]<<4)|LTC[2f])")
+    # Round-12 pred (JeusChrit, MemorySystem +0x940): a single active-LTC
+    # index K walks the FBPs and advances only on ENABLED bits of
+    # LTC_FBP[fbp] (0x820d70+4f); a disabled slot contributes nibble 0xf
+    # and consumes no LTC - the 4050L half-FBP capture predicts 0xf0 where
+    # the old fixed-index form printed !=pack(0xf0).
+    ltc_fbp = [bar.rd(GA100_ROP_L2_STATUS_BASE + 4 * f) for f in range(6)]
+
+    def _ltc_nibble(k):
+        v = bar.rd(LTS_LTC0_SLICE + k * LTS_LTC_STRIDE)
+        return None if badf_bucket(v) is not None else lts_disable_nibble(v)
+
+    preds = l2_pred_fbps(ltc_fbp, _ltc_nibble)
+    print("  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred = active-LTC walk over LTC_FBP enable bits, disabled slot nibble 0xf)")
     for f in range(6):
         c = bar.rd(AD10X_L2_CAND_FBP + 4 * f)
         s = bar.rd(AD10X_L2_SW_FBP + 4 * f)
         e = bar.rd(AD10X_L2_EFF_FBP + 4 * f)
-        lo = bar.rd(LTS_LTC0_SLICE + (2 * f) * LTS_LTC_STRIDE)
-        hi = bar.rd(LTS_LTC0_SLICE + (2 * f + 1) * LTS_LTC_STRIDE)
-        if badf_bucket(lo) is None and badf_bucket(hi) is None:
-            pr = l2_pack_fbp([lts_disable_nibble(lo), lts_disable_nibble(hi)])[0]
+        pr = preds[f]
+        if pr is not None:
             marks = ""
             for nm, w in (("cand", c), ("eff", e)):
                 if badf_bucket(w) is None:
@@ -1241,6 +1279,12 @@ def report(bar, tag="", devpath=None):
         else:
             pred_s, marks = "n/a", ""
         print(f"    FBP[{f}] {AD10X_L2_CAND_FBP + 4 * f:#010x} cand={c:#010x} sw={s:#010x} eff={e:#010x} pred={pred_s}{marks}")
+    # Round 12 (4050L capture): per-FBP slice-defect array immediately after
+    # the 0x821200 DISABLE_FBP words - 4050L FBP0 reads 0x20 (bit 5 = slice 1
+    # inside the half-FBP dead-LTC nibble bits[7:4]=0xf0); L2-clean parts
+    # (4090/4080/4070S/4060L) read all-zero.
+    defs = [bar.rd(0x0082_1220 + 4 * f) for f in range(8)]
+    print("  L2_DEF_FBP 0x821220+4f (per-FBP slice-defect): " + " ".join(f"{v:#010x}" for v in defs))
     # #237 round 6: OBJFUSE +0x248 companion words (0x557bd4 dispatch on
     # fbp) - nonzero on the 4090/3060 would make them the DEF-array
     # candidate that round 4 failed to find at the DEF window.
