@@ -852,6 +852,16 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 
 要验证宿主卡的解锁状态，探测点在**宿主**：Linux 宿主跑上游 gpu-unlock 的验证路径或 `tools/diag-unlock.py`；Windows 裸机跑 ssdiag。guest 里读出什么都不构成宿主证据。
 
+## 在 QEMU/OVMF + VFIO 整卡直通的虚拟机里跑，有哪些 VM 专属坑？
+
+**整卡直通（PF）是有效的 VM 形态**（[#135](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/135) 先例；GA102 ES `2205` 在 QEMU/OVMF 下的复核见 [evidence/vm-vfio-qemu-ga102-2205/report.md](evidence/vm-vfio-qemu-ga102-2205/report.md)）。vGPU / SR-IOV VF 窗不算有效形态，见上一节。VM 里另有三条坑值得先说：
+
+- **不要在引导或事务过程中对 QEMU 发 `SIGKILL`。** 引导被打断后客户机会进 WinRE，而 **WinRE 的 WinPE 镜像里通常没有 `virtio-blk` 驱动**——`diskpart → list vol` 只枚举到一个 CD-ROM，于是 `自动修复` / `chkdsk /f` / `bootrec` / `bcdboot` **全部必然失败**（它们摸不到系统盘），看起来像"系统坏了"，其实是盘没被枚举。正确恢复动作是**摘掉解锁盘、用原配置正常启动**（实测 24–26 秒进系统）；将来确需在 WinRE 里修引导，必须**临时把系统盘以 IDE/SATA 形态挂载**（WinPE 自带 AHCI 驱动），修完再换回 `virtio-blk`。
+- **没有键盘设备时 QMP `sendkey` 不可用。** `-nodefaults` + `usb-tablet` 这类组合下 `query-commands` 里没有 `sendkey`（直接调用回 `CommandNotFound`）。两条可行路径：① 加 `-device usb-kbd`，再用 `input-send-event` 发 qcode（`{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"spc"}}}` 成对下发；连按多次安全，首个即放行）；② 改用武装模式（armed marker）5 秒倒计时，完全不需要键盘。
+- **D3 硬化要在起 QEMU 之前做。** 解锁是易失覆盖，D3cold 会抹掉它：`vfio_pci.disable_idle_d3=1`，并对 GPU/音频功能设 `d3cold_allowed=0`、`power/control=on`。宿主侧的 `NVreg_DynamicPowerManagement` 对绑在 `vfio-pci` 上的卡不适用。
+
+另外：`screendump` 在 `-display gtk` 下能直接取到 OVMF/loader 的文本控制台，确认闸门状态不必等客户机起来。
+
 <a id="pmxdrv"></a>
 
 ## pmxdrv.sys 的安全模型与权衡（必读披露）

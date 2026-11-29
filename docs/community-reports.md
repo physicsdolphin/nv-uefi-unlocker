@@ -205,6 +205,10 @@ B 站评论区（2026-11-03 追评，X99 平台组） | **RTX 3060 12G** 2504，
 
 [cmp170hx](https://github.com/Consensus-Protocol/cmp170hx) 的 Thunderbolt 3 eGPU 记录为 `Booter Load 0x15`，Oculink 路径可用。这是上游工具的互连观察，不等同于本 EFI 工具在所有 Oculink 平台上的验证。
 
+### GA102 ES `2205`（3080 Ti 20GB）· QEMU/OVMF + VFIO 整卡直通 VM 首点
+
+来源：[evidence/vm-vfio-qemu-ga102-2205/report.md](evidence/vm-vfio-qemu-ga102-2205/report.md)（无 issue）。官方 v2.1.11、`-Family ga102`，客户机 Windows 11 25H2 26200.7462 + 驱动 580.97，卡为 `10de:2205`（SUBSYS `151E10DE`，VBIOS `94.02.5a.00.02`）。EFI 全链通过并链回 `bootmgfw`（`Boot0004` 短格式 HD 身份匹配、无 Code 12），系统内 `ssdiag` 判 `VERDICT [ampere]: UNLOCKED`（PLM `0xffffffff`、SS0/SS1 `0x88888888`/`0x8`、READOUT_1 `0`、canary cleared+live），且**熬过 4 次虚拟机停止/启动与客户机重启**（每次 loader 报 `EALREADY`）。**`2205` 是矩阵取消 SKU（ES：3080 Ti 20GB）的首个实机点**；同为 20 GB 形态但与 [#109](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/109) 相反——本机 `GSP Firmware: N/A`、`EnableGpuFirmware` 未设（legacy 模式），未见 devinit 回锁。**无性能 A/B**（客户机内无 Python/torch），按读回层级收录，不声称倍数。运维增量：VM 特有的三条坑（引导中 kill → WinRE 结构性无法修复、无键盘时 QMP 确认键、D3 硬化时机）已并入 [FAQ](faq.md) 的对应小节。
+
 ## 社区免 U 盘工具记录（非官方，不背书）
 
 §1.4 对项目交付物绝对（决策记录见 [#73](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/73)）：本项目不收录常驻引导项 installer，也不提供官方教程。以下社区方案仅作存在性记录——非官方、不背书、不承诺兼容；常驻启动项的风险模型（每次上电自动重放固件事务、chain-load 前失败即黑屏且需恢复介质或固件菜单）由使用者自担：
