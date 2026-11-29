@@ -72,5 +72,25 @@ TU102 sp 下移全路径穷举（canonical 边界约束下）：
 帧重定位在此 die 无 canonical 载具。2/1/4 为 Turing 终局容量。
 GA102（36 个大 imm 候选）同约束待查 canonicality，需求低位。
 
+## attempt5（L3）：CMP50 stockflow 架构逐字复刻（2026-11-30）
+
+挖开 reference/cmp50hx-unlock 的 01-cmp50-stockflow.patch 发现**真正的
+第二套架构**（此前 gate-inventory 的出处模糊）：driver 侧合成签名
+fill=0xCBD（token 作填充）+ 269 词 PutU32 构造表三块——窗口帧
+（0xF9xx：FEAT+SS0）+ **stack-safe pivot**（0xF9C4 pop-r0-r6 载
+r6=0xC100 → 0xF9E8 `mov $sp $r6` @0x64EC）+ **次级栈 DMEM 0xC100**
+（sig 0xBB00 区：SS1/relock/XP3G×4/WPR2/SEC2 解保护全链 156 词）。
+
+**关键硬件事实（CMP50 注释）**：Booter Load 强制 **0xC000 硬件栈下溢
+边界**——attempts 1-2 的落点 0xBE8C/0xBEA4 全在界下，三发失败的真根因
+= 落点违界而非 gadget 不迁移；'mid-entry 不迁移'判据降级为未定（被
+underflow 混杂）。
+
+L3 = CMP50 构造逐字复刻（269 词全解析，宏+camelCase 局部变量已解，
+byte 9ea14179，15 槽核验过）。**风险注记**：链含 XP3G 策略写（CMP
+Gen2 门，OVR0/VAL0/PLM0）+ SEC2 解保护 + relock 尾——在 2070 上为
+首次活体测试这些门；两 booter blob 字节不同（57%，不同构建）但
+0x64EC gadget 流与 gadget 词表（8/8 canonical 或同流）跨构建一致。
+
 attempt3 stock 基线附带：dma_landed=false 采样器假阴性在成功流同样出现
 （#14/#90 类），POST-BOOT 确认 stock 两写全落 + selector 由 loader 补写。
