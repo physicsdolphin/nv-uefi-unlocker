@@ -12,6 +12,11 @@ fn main() {
     fs::write(out.join("build_ts.txt"), &ts).unwrap();
     println!("cargo:rustc-env=BUILD_TS={ts}");
     println!("cargo:rerun-if-changed=build.rs");
+    // source-only rebuilds must refresh the timestamp too: with build.rs
+    // alone as the trigger, BUILD_TS froze at the last full rebuild and the
+    // banner lied about binary age (the 2026-11-30 depth-150 bench log
+    // carried a 2026-11-28 banner over fresh code - attempt9).
+    println!("cargo:rerun-if-changed=src");
 }
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

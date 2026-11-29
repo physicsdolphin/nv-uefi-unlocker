@@ -215,3 +215,25 @@ manifest 按写数打印 proven 级别。首发生成：**13 写门砸链**
 `v67-tu10x-cmp50-doors13.bin`（d9359dce）= 实证 10 写 + GFW_PLM 0x118128 /
 FUSEWDATA_PLM 0x210f4 / XVE_B_PLM 0x88ab4 ←0xffffffff——"驱动拒绝与门形态
 无关"推论的判别载荷（见 gate-inventory 行 7）。
+
+## attempt9（depth-150 深度验证链，2026-11-30）：**150 写实机定谳——一次成功**
+
+owner 提出的仪器化验证：同一安全寄存器循环写、大周期值编码深度（P=32）。
+`cmp50-cycle --cycle-count 150`（5ab833dd）= 实证 10 写前缀 + 140 次
+`0x1480 ← 0xC0DE1000+(j mod 32)`，H 盘 ini 化（`wpr = small` 进 tx.ini，
+loader 换 small-WPR 默认构建）后一发：
+
+- **loader.log 自带见证**（第 462 行）：`CANARY-PRE: a=0xc0de100b (as found
+  before any write)`——loader 武装自家 canary **之前**从 0x1480 读到的正是
+  深度链末写值 = **150 写全部走完，末写精确落位**；走链 + 拼接 + 尾块重定位
+  在真硅上全链正确；
+- 0x1480 恰是 loader canary 寄存器（SW_SCRATCH 块）——CANARY-PRE 天然是
+  每轮自带的深度见证行，诊断仪与 boot 自证合一；
+- POST-GOP：FEAT OPEN + SS live + READOUT 全速 + CANARY intact；UNLOCKED；
+  **owner 报告休眠恢复成功**（恢复后标记链仍读回 C0DE0001-5）；
+- 附带发现：banner 的 build 日期停在 11-28（build.rs `rerun-if-changed` 只
+  钉自身、源码改动不刷新 BUILD_TS——自败设计，已修为 `rerun-if-changed=src`）；
+  layout 行 tag（"(Turing default, Cyridd recipe)"）才是新代码的真标记。
+归档：attempt9-depth150-SUCCESS.log。**容量阶梯现状：10（attempt7/8）→
+150（attempt9）实机全绿**；150-328 区间待同仪器的阶梯推进（200/250/328
+三发即可把 interp 丢写区切开）。
