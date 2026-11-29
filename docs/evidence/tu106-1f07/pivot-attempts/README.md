@@ -44,8 +44,33 @@
 - 附带：POST-BOOT 确认 stock 两写全落（PLM=0xffffffff + WPR2_HI=0x0），
   selector 由 loader 补写（TU10x 形态）。
 
-## L2（修复版）：stock 终端重定位
+## L2（修复版，attempt4）：**同签名超时——pivot 判决关闭**
 
-body 末帧后接 **token 载具帧**（r0=0、pc=stock token 0xCBD——stock 末帧
-同形）+ **尾块 0x70 字节副本**（级联数据 sp 相对、可重定位）——终端流与
-stock 逐字节同构，自毁停机路径保持。byte b2eeed9f。
+token 载具 + 尾块副本（stock 终端逐字节重定位）依然 5s 无 halt、
+wpr2_hi=0x1bfe00 未清。三发三落点全灭 → 死点收敛到 jump 层本身。
+
+## 定谳：canonical 边界约束（2026-11-30 离线复核 + 4 发实机）
+
+stock 已证 gadget 集（0x10B9/0x7C43/0xCBD/0x7EA4/0xb99）**全部 canonical
+指令边界**；两发 pivot gadget（0x83da、0x4f21）**全部 mid-entry 非边界**。
+mid-entry 对齐下 silicon 解码 ≠ envydis 表（mask 0x7ff 忽略 bit11-15，
+硅可能用作真字段），或 prod 字节该处不同——无论哪个子因，
+**mid-entry gadget 不迁移**。
+
+TU102 sp 下移全路径穷举（canonical 边界约束下）：
+
+| 路径 | 结果 |
+|---|---|
+| mid-entry 大 imm mpopaddret | **实机证伪**（3 发） |
+| canonical 大 \|imm\| mpopaddret | 0 个存在 |
+| canonical 负 imm mpopadd 族 | 0 个存在 |
+| canonical 净负成本 ret-frame 复合 | 0 个存在 |
+| `mov \$sp \$rN` | 仅死端区且源寄存器不可控 |
+| `add \$sp \$rN` ret 形 | 0 个存在 |
+
+**TU102 pivot 关闭。** Turing 走链的 sp 单调向上是该文法的硬属性——
+帧重定位在此 die 无 canonical 载具。2/1/4 为 Turing 终局容量。
+GA102（36 个大 imm 候选）同约束待查 canonicality，需求低位。
+
+attempt3 stock 基线附带：dma_landed=false 采样器假阴性在成功流同样出现
+（#14/#90 类），POST-BOOT 确认 stock 两写全落 + selector 由 loader 补写。
