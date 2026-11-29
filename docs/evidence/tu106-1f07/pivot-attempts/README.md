@@ -92,6 +92,44 @@ Gen2 门，OVR0/VAL0/PLM0）+ SEC2 解保护 + relock 尾——在 2070 上为
 首次活体测试这些门；两 booter blob 字节不同（57%，不同构建）但
 0x64EC gadget 流与 gadget 词表（8/8 canonical 或同流）跨构建一致。
 
+## 链回放：CMP50 编舞完整解码（interp --dmem-file/--start-pc/--start-sp）
+
+interp 新增链回放面：--dmem-file（载荷预载 DMEM 0x600..）+
+--start-pc/--start-sp（walk 起点 pc=0xcc8 sp=0xf950——首个
+mpopaddret $r3 0x4 帧基 0xF938 的 pop 后态）。回放 TU102_run.bin +
+CMP50 载荷 2M 步：**12 条目标写全部按序解码**（FEAT 开 / SS0 / SS1 /
+relock / XP3G PLM0+策略×3 / WPR2 HI / SEC2 解保护 / WPR2 LO / SEC2
+二次）。
+
+**机理发现：特权写走熔丝窗间接 PRI 路径**——FUSEADDR(0x1c100)=目标
+PRI 地址、FUSEDATA(0x1c200)=值、FUSECTRL(0x1c000)=0x800000f2 写命令
+（keychain GA100 注记 f1 读/f2 写印证）。booter 的特权写从不直接
+iowr PLM 保护寄存器——全部经熔丝窗间接写（这解释了 FUSECTRL PLM 开
+为何是解锁残留：写路径本身就需要它）。
+
+### 写原语语义（dis 定谳，参数化编译器前置全部齐备）
+
+- **0x10AA writer**（写触发）：输入 **r10=addr, r11=value**；流内
+  canary 存取 + lcall 0x1064（写 helper=熔丝窗序列）+ 写后读回，
+  尾接自己的帧消费。
+- **0x1F89 form-args**（编组+帧消费）：r11←r10、r10←r0（shuffle：
+  r10=addr、r11=value 就位），canary check，然后**自己的
+  mpopaddret $r2 0x4 消费下一帧（pc 在帧基+0x10，stride 0x14）**。
+- **0xCBD token**：r10←r0（值→r10）+ 尾部消费（$r3 0x4 形：pc 在
+  +0x14，stride 0x18）。
+- **0x5FF pop-r0-r6**：mpopaddret $r6 0x4——7 寄存器恢复（pivot 载
+  r6=次级栈址用），pc 在 +0x1C，stride 0x20。
+- **0x7D34**：尾帧（退格+停机路径）。
+
+### 每写帧序（FEAT/SS0 对照解出）
+
+  帧V: r0槽=VALUE, pc=0xCBD(token: r10←VALUE)
+  帧A: r0槽=ADDR,  pc=0x1F89(shuffle: r10←ADDR, r11←VALUE)
+  帧W: pc=0x10AA(writer: [r10]←r11 经熔丝窗) —— 写落
+  三帧跨步非均匀（0x18/0x14 交替，取决于中间消费形）；金标逐字节
+  对照可提取精确 stride 序列。参数化编译器 = gadget 语义表 +
+  walk 调度器（gadget sp/pc 槽位语义已全解，实现为收尾件）。
+
 ## attempt6（stock differential，归因定谳 2026-11-30）
 
 stock 载荷（b0ec9029）解锁后同一 findstr PLM 巡检 vs attempt5 后巡检
