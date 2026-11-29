@@ -649,22 +649,6 @@ pub fn pivot_cycle_expected(count: usize, period: u32, phase: u32, base: u32) ->
     base.wrapping_add((count as u32 - 11 + phase) % period)
 }
 
-/// The CMP50 ZERO-SS variant (the Step-1 placement isolator for the
-/// small-WPR + legacy experiments, docs/turing-cpu-rm-gsp-off-2026-11-30.md
-/// Step 1): the golden chain with the SS arms restored to FACTORY values -
-/// the walk executes identically but the selectors end at factory
-/// (0x409664 <- 0x11000, 0x40966c <- 0x1), the FEAT PLM relocks (0xffffff8f
-/// at the relock slot), WPR2 stays down. Isolates WPR placement from
-/// selector state.
-pub fn synth_pivot_zero_ss() -> Vec<u8> {
-    let mut p = synth_pivot();
-    for (off, v) in [(0xF988u32, 0x0001_1000u32), (0xBB20u32, 1u32)] {
-        let o = off as usize;
-        p[o..o + 4].copy_from_slice(&v.to_le_bytes());
-    }
-    p
-}
-
 /// The field-proven CMP50 stockflow payload, byte-for-byte (fill 0xCBD +
 /// PIVOT_STOCKFLOW_WORDS). sha256 0c65b775... = the bytes that unlocked the
 /// TU106 bench in pivot attempt 5.

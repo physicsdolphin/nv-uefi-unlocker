@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-zero | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -118,14 +118,6 @@ fn cmd_synth(args: &[String]) {
             gate_desc = "ss (stock per-family unlock chain)".to_string();
             falcgen::synth::preset_ss(&family).expect("ss preset exists for every family")
         }
-        Some("pivot-zero") => {
-            if family != "tu102" {
-                eprintln!("falcgen synth: --gate pivot-zero is tu102-only");
-                std::process::exit(2);
-            }
-            gate_desc = "pivot-zero (ZERO-SS placement isolator: the pivot chain with the selectors restored to factory - PLM relock + WPR2 down, no SS arm)".to_string();
-            Vec::new()
-        }
         Some("pivot-10w") => {
             if family != "tu102" {
                 eprintln!("falcgen synth: --gate pivot-10w is tu102-only (the field-proven no-close chain)");
@@ -206,7 +198,7 @@ fn cmd_synth(args: &[String]) {
             w
         }
         Some(other) => {
-            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-10w|pivot-zero|pivot-cycle|bar1)");
+            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-10w|pivot-cycle|bar1)");
             std::process::exit(2);
         }
         None => {
@@ -241,7 +233,7 @@ fn cmd_synth(args: &[String]) {
         (None, _) => 0,
     };
 
-    if writes.is_empty() && !matches!(gate.as_deref(), Some("pivot") | Some("pivot-zero")) {
+    if writes.is_empty() && gate.as_deref() != Some("pivot") {
         eprintln!("falcgen synth: the write chain must not be empty");
         std::process::exit(2);
     }
@@ -261,7 +253,6 @@ fn cmd_synth(args: &[String]) {
 
     let geo = falcgen::synth::Geometry::tu102();
     let payload = match family.as_str() {
-        "tu102" if gate.as_deref() == Some("pivot-zero") => falcgen::synth::synth_pivot_zero_ss(),
         "tu102" if gate.as_deref() == Some("pivot-10w") => falcgen::synth::synth_pivot_10w_noclose(),
         "tu102" if gate.as_deref() == Some("pivot-cycle") => {
             falcgen::synth::synth_pivot_writes(&writes)

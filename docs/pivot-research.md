@@ -137,20 +137,25 @@ TU102 上 pivot = stockflow 文法 + pitch 栅格拼接，实机定谳 328 写�
 |---|---|---|---|
 | 溢出原语（签名 DMA 长度无界） | ✓ | ✓（V67 链同洞，ga102/ad102 金标即证） | ✓（同） |
 | 明文可查（census 输入） | ✓（TU=#6 族 key 已破） | ✓（GA=#37 族 key 已破） | ✓（明文已在库） |
-| pop-many gadget（mpop 宽 pop） | ✓ 0x5FF | 未普查（scan 工具现成，明文可得） | 未普查（ada-port gadget 集 0x21b2/0x33fc/0x256f/0x7a02 = walk 形，无 sp-重定形记载） |
-| `mov $sp $rN`（栈重定） | ✓ 0x64EC | 未普查 | 未普查 |
+| pop-many gadget（mpop 宽 pop） | ✓ 0x5FF `mpopaddret $r6 0x4` | ✓ 0x860 同形（+$r8 popper 0x7a1） | ✓ 0x1939 `mpopaddret $r7 0x10`（+$r6 0x1e02 等） |
+| `mov $sp $rN`（栈重定） | ✓ 0x64EC（$r6 直连） | ✓ 0x124，仅 $r9 形 | ✓ 0x124，仅 $r9 形 |
+| r9 装载路径（$r9 形 mov-sp 的前置） | —（不需） | ✓ `mov b32 $r9 $r10` @0xee1 等（r10 由 token gadget 装载） | ✓ 同（多处） |
 | 次级栈净空区 | DMEM C100-FF10（stockflow 参照锚定） | 需查 GA102 booter 低位存活集（canary 0x6140 同址、meta 工作区不同布局） | 同左 |
 | 参照工件 | CMP50 stockflow patch（159 词全解） | 无 stockflow 参照——V67 链是固定帧形，文法需第一性重推 | 无 |
 | 现行写数需求 | — | 1 写（PLM flip）+ host SS×2 | 4 写（bar1-64g 四写链） |
 
 **结论分层**：
 
-1. **可行性 = 中**。两条硬前提（溢出原语、明文输入）对 30/40 系都成立；
-   ISA 同族（fuc5）；census→composite→合成→回放→实机阶梯全部可复用。
-   缺口 = 每 die 一次 gadget 普查（pop-many + mov-sp 组合存在性）+
+1. **可行性 = 高（2026-11-30 普查升级）**。普查（all-offsets dis，四 die
+   同日完成）：GA102/AD102/TU116 三 die 的 pop-many 与 mov-sp 双原语俱在，
+   且 r9 形 mov-sp 的装载路径闭合（popper 载 r0..r8 → token 载 r10 →
+   `mov b32 $r9 $r10` → `mov $sp $r9`）——pivot 序言比 TU102
+   多一帧，模板机制可直接吃。TU116 的 `mpopaddret $r6 0x4` 甚至与
+   TU102 同址（0x5FF，booter 代码布局同源）。剩余缺口收敛为：
+   census 候选的语境验证（composite walk-depth，TU102 五模普查同一工序）+
    文法重推（窗口形状/步进/gadget 序列逐 booter 构建不同——TU102 的
    159 词表是现场工件复刻得来的捷径，GA/AD 没有对应工件，要走
-   第一性原理推导）。
+   第一性原理推导）+ 每 die 次级栈净空区定位（实机仪器就绪）。
 2. **收益 = 低到中**。GA10x 现行 1 写 + host 补写已闭环，328 写买到的是
    单载荷完整事务（PLM+SS+Gen2 策略+标记同包，去掉 host 补写依赖）与
    研究探针（L2/TPC 域一次引导普查），不是解锁必需；AD10x 的 bar1-64g
