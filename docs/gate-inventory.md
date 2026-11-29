@@ -79,7 +79,24 @@ booter 自己的指令（ROP 只是重排调用序）。
   4 写）；写+teardown 复合 gadget（exit 帧双用 → Turing 3 写）；单 gadget
   pop-pop-write（GA102 的 3 槽数据 run 恰容 3 词块 → 2 写）。现役四 gadget 族
   （0x10B9/0x7C43、0xD44/0x1FCE、0x21B2/0x33FC/0x256F/0x7A02）即 TU102 明文普查
-  结果；GA/Ada 明文的穷举普查待跑（资产离线可复现）。
+  结果。
+
+  **穷举普查已跑（2026-11-30，五 die 明文 × 全字节偏移 mid-entry，`scan --dump`
+  全路径落盘，25–27k 候选/die）**：判据=「pop/帧操作数来源 → 寄存器间址 I/O 写
+  → pop-return」的帧 gadget 契约。**可见面上零命中**——五 die 共 1546 个
+  MmioWrite 现场写候选（AD102 418 / GA102 296 / TU102 253 / TU116 284 /
+  GA100 299），其中 ret 终结的 109 个全部在 AD102，且无一从栈帧取操作数
+  （prov 全空=可见路径无 `ld D[$sp+..]`/mpop 族）；**pop 族与可见 I/O 写共现
+  = 0**。最干净的 ret 叶子 = AD102 `0x1192: iowrs I[$r9] $r15; ret`（2 条），
+  但 census 无任何调用者向其馈送寄存器——用它组链需要额外的 pop→reg 装载
+  gadget，复合成本 ≈ 现役 6 词块，无净赢。TU102/TU116/GA102/GA100 的 I/O 写
+  全部藏在 lcall/lbra 之后（ret 终结写叶子 = 0），Turing 0x18 帧契约与 GA
+  单写模板在可见面上无替代。**残余盲区 = lcall 截断**：scan 在首个调用处
+  终止路径，"mpop → lcall(写叶子) → 叶子 ret 入下一帧" 的复合 gadget 需
+  call-graph 级搜索（调用方-被调方拼接 + interp 全流验证）——归入 pivot 同级
+  研究档，非单次 scan 可判。明文再生 + census 方法：解密明文由 pinned
+  610.43.03 bindata + 公开 debug key（钥匙链 §2/§7 公式，KAT 双对自验）离线
+  再生，全流程零实机接触。
 
 - **主机侧补写不占预算**：FEAT PLM 开后的 SS0/SS1 写、XP3G 开后的 7 项策略写都由
   主机/EFI 完成——"一包载荷砸门数"与"端到端解锁门数"是两个口径。

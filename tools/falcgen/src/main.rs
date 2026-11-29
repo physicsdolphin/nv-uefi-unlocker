@@ -322,12 +322,14 @@ fn cmd_scan(args: &[String]) {
     let mut crypt = false;
     let mut fuc4 = false;
     let mut check: Vec<u64> = Vec::new();
+    let mut dump: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--base" => base = Some(parse_num(it.next().expect("--base value"))),
             "--crypt" => crypt = true,
             "--fuc4" => fuc4 = true,
+            "--dump" => dump = Some(it.next().expect("--dump path").to_string()),
             "--check" => {
                 for s in it.next().expect("--check list").split(',') {
                     check.push(parse_num(s));
@@ -340,6 +342,18 @@ fn cmd_scan(args: &[String]) {
     let base = base.expect("--base required");
     let map: BTreeMap<u64, scan::Candidate> = scan::scan(&buf, base, variant(fuc4, crypt));
     println!("candidates: {}", map.len());
+    if let Some(path) = dump {
+        // Exhaustive census dump (one line per candidate; the mid-entry scan
+        // is by construction every byte offset): va, len, tags, text.
+        use std::io::Write as _;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&path).expect("create dump"));
+        for (va, c) in map.iter() {
+            let tags: Vec<String> = c.tags.iter().map(|t| format!("{t:?}")).collect();
+            let text = c.path.replace(['\n', '\r'], " | ");
+            writeln!(f, "{va:#07x} {} [{}] {}", c.len, tags.join(","), text).expect("write dump");
+        }
+        println!("dumped to {path}");
+    }
     if !check.is_empty() {
         for (va, found) in scan::check_sites(&map, &check) {
             match found {

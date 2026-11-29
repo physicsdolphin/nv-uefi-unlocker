@@ -29,13 +29,18 @@ pub struct Candidate {
     pub va: u64,
     pub len: usize,
     pub text: String,
+    /// The full decoded path from this entry to the terminator (rendered
+    /// instructions joined by " | ") — the census shape-analysis input;
+    /// `text` stays the first-instruction render for display.
+    pub path: String,
     pub tags: Vec<Tag>,
 }
 
 const MAX_INSNS: usize = 24;
 
-fn path_tags(entry_va: u64, buf: &[u8], off: usize, base: u64, var: Variant) -> Option<Vec<Tag>> {
+fn path_tags(entry_va: u64, buf: &[u8], off: usize, base: u64, var: Variant) -> Option<(Vec<Tag>, String)> {
     let mut tags: Vec<Tag> = Vec::new();
+    let mut path: Vec<String> = Vec::new();
     let mut p = off;
     for _ in 0..MAX_INSNS {
         if p >= buf.len() {
@@ -51,6 +56,7 @@ fn path_tags(entry_va: u64, buf: &[u8], off: usize, base: u64, var: Variant) -> 
             p += insn.oplen.max(1);
             continue;
         }
+        path.push(insn.render());
         match insn.name.as_str() {
             "iowr" | "iowrs" => tags.push(Tag::MmioWrite),
             "st" => tags.push(Tag::DmemStore),
@@ -81,7 +87,7 @@ fn path_tags(entry_va: u64, buf: &[u8], off: usize, base: u64, var: Variant) -> 
         if insn.endmark()
             || matches!(insn.name.as_str(), "ret" | "iret" | "exit" | "mpopret" | "mpopaddret" | "lcall" | "lbra")
         {
-            return Some(tags);
+            return Some((tags, path.join(" | ")));
         }
         p += insn.oplen;
     }
@@ -93,7 +99,7 @@ fn path_tags(entry_va: u64, buf: &[u8], off: usize, base: u64, var: Variant) -> 
 pub fn scan(buf: &[u8], base: u64, var: Variant) -> BTreeMap<u64, Candidate> {
     let mut out = BTreeMap::new();
     for off in 0..buf.len() {
-        let Some(mut tags) = path_tags(base + off as u64, buf, off, base, var) else {
+        let Some((mut tags, path)) = path_tags(base + off as u64, buf, off, base, var) else {
             continue;
         };
         tags.sort();
@@ -104,7 +110,13 @@ pub fn scan(buf: &[u8], base: u64, var: Variant) -> BTreeMap<u64, Candidate> {
         let insn = decode_one(buf, off, base, var);
         out.insert(
             base + off as u64,
-            Candidate { va: base + off as u64, len: insn.oplen, text: insn.render(), tags },
+            Candidate {
+                va: base + off as u64,
+                len: insn.oplen,
+                text: insn.render(),
+                path,
+                tags,
+            },
         );
     }
     out
