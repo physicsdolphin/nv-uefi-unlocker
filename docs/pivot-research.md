@@ -130,6 +130,36 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 
 ## GA10x / AD10x 移植可行性（2026-11-30，pitch 栅格定谳后）
 
+### GA102 文法解码（2026-11-30，bendy2 V67 金标 × interp 链回放）
+
+90HX 参照工件 + 普查 + 链回放三合一，GA102 走链文法当轮解出——**与 TU102
+完全同构**（同一 fuc5 帧机制，gadget 地址不同）：
+
+| 角色 | TU102 | GA102 | AD102 |
+|---|---|---|---|
+| token（`mov $r10 $r0`+卫哨循环） | 0xCBD | **0xd44** | 未逐点 dis |
+| form-args（`$r11←$r10; $r10←$r0`） | 0x1F89 | **0x1fce** | 未逐点 dis |
+| writer（`add $sp -4; mpush; canary`+熔丝窗） | 0x10AA（尾 0x10ff mpopaddret） | **0x1101**（尾 **0x1156 mpopaddret ✓ 多写成立**；熔丝窗 0x111e-0x1135；canary 0x6140） | **0x256f**（canary **0x5F50**；熔丝窗 0x258c） |
+| popper | 0x5FF `$r6 0x4` | 0x860 `$r6 0x4` | 0x1939 `$r7 0x10` |
+| mov-sp | 0x64EC `$r6` | 0x124 `$r9`（+mover `mov b32 $r9 $r10` @0xee1） | 0x124 `$r9` |
+| fill | 0xCBD（=token，双关） | **0x19c（≠任何 gadget——token pc 须显式写）** | 0x19c（同） |
+| 清理尾 | d100=0x8e18 等 | d100=0x18e18 / d400 / 9100 / 5800 | 待 |
+| 链回放入口 | pc=0xcc8 sp=0xf950 | **pc=0xd44 sp=0xff3c（已点火 ✓）** | 待 |
+
+- 链回放实测（GA102 金标 2a0aa1f8 × GA102_run.bin）：pc=0xd44 sp=0xff3c →
+  **PLM 写全解码**（熔丝窗 `0x1c100=0x823804 / 0x1c200=0xffffffff /
+  0x1c000=0x800000f2`）+ GA 线清理尾（d100=0x18e18/d400/9100/5800）；
+- **多写结构判据成立**：GA102 writer 尾 `mpopaddret $r3 0x4` @0x1156 =
+  TU102 0x10ff 同形——每个写后走链继续弹帧；
+- **fill 差异是模板翻译的关键**：TU102 的 fill=0xCBD 恰是 token gadget
+  （双关词位）；GA102 的 fill=0x19c（自旋指令）≠任何 gadget——GA102 模板的
+  token pc 槽位必须显式写 0xd44，卫哨 cargo 语义需按 0x19c 重新标定；
+- GA102 全流程回放（booter 流）未及 ROP 即退（45k 步、256B 签名 DMA、
+  mailbox 0xf）——GA 线 meta 校验建模欠深，链回放（直入走链）不受影响；
+- **synth_pivot_ga102 的实现材料齐备**：12 词模板换地址（token 0xd44 显式 /
+  writer 0x1101 / form 0x1fce / fill 0x19c）+ GA 清理尾块提取 + 入口
+  pc=0xd44 sp=0xff3c 回放验证；次级栈基址/净空区沿用同仪器实机定。
+
 ### 90HX 考察（2026-11-30，本地 cmp90hx-unlock clone + 网搜）
 
 90HX（GA102）生态的载荷类型盘点——回答"有没有不同类型的载荷"：
