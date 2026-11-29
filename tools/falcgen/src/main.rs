@@ -105,13 +105,37 @@ fn cmd_synth(args: &[String]) {
             gate_desc = "ss (stock per-family unlock chain)".to_string();
             falcgen::synth::preset_ss(&family).expect("ss preset exists for every family")
         }
+        Some("cmp50-zero") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate cmp50-zero is tu102-only");
+                std::process::exit(2);
+            }
+            gate_desc = "cmp50-zero (ZERO-SS placement isolator: the CMP50 chain with the selectors restored to factory - PLM relock + WPR2 down, no SS arm)".to_string();
+            Vec::new()
+        }
         Some("cmp50") => {
             if family != "tu102" {
                 eprintln!("falcgen synth: --gate cmp50 is tu102-only (the field-proven stockflow construction)");
                 std::process::exit(2);
             }
             gate_desc = "cmp50 (FIELD-PROVEN stockflow pivot chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, ~12 writes incl. XP3G + SEC2 unprotect + relock tail; unlocked the TU106 bench 2026-11-30)".to_string();
-            Vec::new()
+            // --writes (when given) parameterizes the secondary-stack slots
+            match writes_s {
+                Some(s) => s
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|w| {
+                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
+                        (
+                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
+                                .expect("addr"),
+                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
+                                .unwrap_or(0),
+                        )
+                    })
+                    .collect(),
+                None => Vec::new(),
+            }
         }
         Some("bar1") => {
             if family != "ad102" {
@@ -175,7 +199,7 @@ fn cmd_synth(args: &[String]) {
         (None, _) => 0,
     };
 
-    if writes.is_empty() && gate.as_deref() != Some("cmp50") {
+    if writes.is_empty() && !matches!(gate.as_deref(), Some("cmp50") | Some("cmp50-zero")) {
         eprintln!("falcgen synth: the write chain must not be empty");
         std::process::exit(2);
     }
@@ -204,7 +228,14 @@ fn cmd_synth(args: &[String]) {
 
     let geo = falcgen::synth::Geometry::tu102();
     let payload = match family.as_str() {
-        "tu102" if gate.as_deref() == Some("cmp50") => falcgen::synth::synth_cmp50(),
+        "tu102" if gate.as_deref() == Some("cmp50-zero") => falcgen::synth::synth_cmp50_zero_ss(),
+        "tu102" if gate.as_deref() == Some("cmp50") => {
+            if writes.is_empty() {
+                falcgen::synth::synth_cmp50()
+            } else {
+                falcgen::synth::synth_cmp50_writes(&writes)
+            }
+        }
         "tu102" if pivot => {
             let plan = falcgen::synth::PivotPlan::tu102_default(pivot_split);
             falcgen::synth::synth_pivot(&writes, &geo, &plan)

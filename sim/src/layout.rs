@@ -189,6 +189,41 @@ mod tests {
 
     /// The 8 register scenarios from C main(), inputs verbatim.
     #[test]
+    fn small_wpr_recipe_keeps_acr_landing_outside() {
+        // the Cyridd 40HX small-WPR recipe (960 KiB heap request): the WPR
+        // start must stay above the native CPU-RM ACR landing prior
+        // (0x1fdf97000 on 8GiB TU106, Linux-measured) - the placement
+        // hypothesis under test on the bench
+        // (docs/turing-cpu-rm-gsp-off-2026-11-30.md).
+        let mut inp = LayoutIn {
+            usable_fb: 8 * 1024 * 1024 * 1024u64 >> 0,
+            vga_base: 0,
+            mmu_lock_valid: false,
+            mmu_lock_low: 0,
+            frts_size: 1 << 20,
+            boot_size: 0x6000,
+            image_size: 0xFE6DD8, // our TU10x fwimage span
+            nonwpr_size: 1 << 20,
+            heap_request: 0xF0000, // 960 KiB (Windows recipe)
+        };
+        inp.usable_fb = 8 * 1024 * 1024 * 1024;
+        inp.vga_base = inp.usable_fb - (1 << 20);
+        let mut out = LayoutOut::default();
+        gpu_unlock_layout(&inp, &mut out).unwrap();
+        // the ACR landing prior stays below the WPR start
+        const ACR_LANDING_PRIOR: u64 = 0x1FDF_9700 << 4; // 0x1fdf97000
+        assert!(
+            out.wpr_start > ACR_LANDING_PRIOR,
+            "wpr_start {:#x} covers the ACR landing {:#x}",
+            out.wpr_start,
+            ACR_LANDING_PRIOR
+        );
+        // and the image fits inside the WPR without touching FRTS
+        assert!(out.gsp_offset >= out.wpr_start);
+        assert!(out.gsp_offset + inp.image_size <= out.frts_offset);
+    }
+
+    #[test]
     fn sc0_default_pramin_fallback() {
         let r = case(24 * 1024, 0, 1, 0xfffffff0, 0);
         invariants(&r);

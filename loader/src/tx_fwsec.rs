@@ -502,9 +502,25 @@ pub fn layout_from_registers(
     let frts = wpr_end - (1 << 20);
     let boot = (frts - boot_size) & !4095u64;
     let gsp = (boot - image_size) & !(64 * 1024 - 1);
-    let heap_off = (gsp - (88 << 20)) & !(1024 * 1024 - 1);
+    // Heap placement: default = the driver's 88 MiB request (the Cyridd
+    // 'old big heap'); 	x-small-wpr.txt switches to the Cyridd 40HX
+    // small-WPR recipe (960 KiB heap below the image, WPR start 1 MiB
+    // below, non-WPR heap 1 MiB below that) - places the native CPU-RM ACR
+    // landing (0x1fdf97000 prior on 8GiB TU106) outside the WPR
+    // (docs/turing-cpu-rm-gsp-off-2026-11-30.md). Both formulas share the
+    // same shape; only the heap size differs.
+    let (heap_request, heap_tag) = if crate::config::flag(crate::config::FlagArm::SmallWpr) {
+        (0xF000u64, "small-WPR 960 KiB (Cyridd 40HX recipe)")
+    } else {
+        (88 << 20, "driver-exact 88 MiB")
+    };
+    let heap_off = (gsp - heap_request) & !(1024 * 1024 - 1);
     let wpr_start = heap_off - (1 << 20);
     let nonwpr_start = wpr_start - (1 << 20);
+    info!(
+        "layout heap: {} request={heap_request:#x} heap_off={heap_off:#x} wpr_start={wpr_start:#x} nonwpr={nonwpr_start:#x} (ACR landing prior 0x1fdf97000)",
+        heap_tag
+    );
     if nonwpr_start >= usable_fb
         || wpr_end > usable_fb
         || wpr_start >= wpr_end

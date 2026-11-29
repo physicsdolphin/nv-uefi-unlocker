@@ -298,6 +298,7 @@ pub enum FlagArm {
     RebarGop,
     RebarThenTx,
     NoAssetCache,
+    SmallWpr,
 }
 
 impl FlagArm {
@@ -316,6 +317,7 @@ impl FlagArm {
             Self::RebarGop => "\\tx-rebar-gop.txt",
             Self::RebarThenTx => "\\tx-rebar-then-tx.txt",
             Self::NoAssetCache => "\\tx-no-asset-cache.txt",
+            Self::SmallWpr => "\\tx-small-wpr.txt",
         }
     }
 
@@ -334,6 +336,9 @@ impl FlagArm {
             Self::RebarGop => r.rebar_gop,
             Self::RebarThenTx => r.rebar_then_tx,
             Self::NoAssetCache => r.no_asset_cache,
+            // marker-only experiment arm (docs/turing-cpu-rm-gsp-off-2026-11-30.md):
+            // no ini key - the marker file is the sole activation surface.
+            Self::SmallWpr => false,
         }
     }
 }

@@ -296,3 +296,10 @@ tu102-22g-uefi-unlock 6ee61bd(10-25)、turing-unlock 417f333(10-26)、turing-unl
 1. **理论先行，产品滞后 3 个月**：06-26 论文 → 07-31 矿卡闭环 → 10 月消费级爆发；机制（canary/ROP/PLM）全程未变，变的只是载具（kmod→GRUB→UEFI USB→内核驱动）与工程化（守卫/白名单/日志/兼容上报）。
 2. **算力解锁与 PCIe/容量解锁是两棵树**：同源于 Pry 论文，但速率钳（消费级 tensor）、容量钳（170HX 显存）、链路钳（矿卡 Gen2）由不同 PLM/熔丝域把守（cmp90hx XP3G、ga100-fuse-re 分别证实 Gen3 与容量是另一堵墙）；跨树移植不成立（本报告 §2.2 XP3G 行）。
 3. **分发模式在分岔**：源码+钉输入自建（我方/上游/Kohak）、二进制直发（TOTORONG/craftingmod/X-WIDE 整合包）、社区流水线（impacifist LOCAL profile）——三者合规与安全姿态差异极大，上游 FAQ 已公开警告来路不明的 Windows 安装包。
+
+## §8 2026-11-30 增补：QuixiAI/nvdriver（AI 代理工程）
+
+- 新增克隆 `reference/nvdriver`（521 MB，HEAD `ca94124`，40 commits，2026-11-23→11-29）；详 [nvdriver-survey-2026-11-30](nvdriver-survey-2026-11-30.md)。
+- 定位：Linux 侧 `nvidia_rs.ko` 替换驱动（post-boot；唯一真机证据为 8×V100-SXM2-32GB），不做 pre-driver FWSEC/booter/PLM 事务，与我们的攻击面正交。
+- 可用：580.178.04 软件门 REA（P2P 50 项表/品牌位/arch cutoff/vGPU 白名单）、ACR/SEC2 first-open 逆向笔记、真实 V100 BAR0 转录。
+- 不可用：Ada SS0/SS1/PLM 地址（`0x419a00/0x419a04/0x118040`）与 AD107M 实采（`0x82381c/0x823820/0x823804`）不符；CMP“全解锁”在代码里仅为 PCI ID 准入；无顶层 LICENSE 且含抽取的 NVIDIA ucode 片段——**零代码/固件引入**，只作二线线索。

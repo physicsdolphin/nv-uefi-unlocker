@@ -342,6 +342,12 @@ pub fn wpr_meta_pack(
     // bit-for-bit: heapOffset = 0x1f7900000.
     let (nonwpr_off, nonwpr_size, wpr_start, heap_off, heap_size, flags) = if crate::tx::family_is_turing(family) {
         const MB: u64 = 1024 * 1024;
+        // 	x-small-wpr.txt: the Cyridd 40HX small-WPR recipe (960 KiB heap
+        // below the image, WPR start 1 MiB below, non-WPR heap 1 MiB below
+        // that). MUST match layout_from_registers' small-WPR branch - the
+        // booter validates the meta against the layout the FWSEC stage
+        // published. Places the native CPU-RM ACR landing outside the WPR
+        // (docs/turing-cpu-rm-gsp-off-2026-11-30.md).
         // TU10x driver formula (RM 615.71.09 source, issue #57): heap =
         // 8 MiB (BASE_RM) + align_1MiB(96 KiB x GiB) + 96 MiB (CLIENT),
         // osCarveout = 0 on TU102/TU106. Reproduces every hardware-verified
@@ -356,7 +362,20 @@ pub fn wpr_meta_pack(
         info!(
             "WprMeta tu10x driver-exact heap: off={ho:#x} size={hs:#x} wpr_start={ws:#x} flags=0x1 (deploy marker: driver formula vs 40HX dmesg 0x1f7900000+0x6900000)"
         );
-        (ws - MB, MB, ws, ho, hs, 0x1u64) // CLOCK_BOOST flag from the live dump
+        if crate::config::flag(crate::config::FlagArm::SmallWpr) {
+            // small-WPR meta: heap 960 KiB below the image, WPR start 1 MiB
+            // below the heap, non-WPR heap 1 MiB below that. Same shape as
+            // the layout branch; the driver-exact heap size is NOT used.
+            let sho = (layout.gsp_offset - 0xF0000) & !(MB - 1);
+            let sws = sho - MB;
+            let snw = sws - MB;
+            info!(
+                "WprMeta small-WPR: heap_off={sho:#x} wpr_start={sws:#x} nonwpr_off={snw:#x} (overrides the driver-exact geometry; ACR landing prior 0x1fdf97000)"
+            );
+            (snw - MB, 0xF0000, sws, sho, 0xF0000, 0x1u64)
+        } else {
+            (ws - MB, MB, ws, ho, hs, 0x1u64) // CLOCK_BOOST flag from the live dump
+        }
     } else {
         (
             layout.nonwpr_start,
