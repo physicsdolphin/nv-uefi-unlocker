@@ -56,6 +56,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
 #gpu-ceiling .ft code{font-size:11px}
 #gpu-ceiling .rw.sel{background:var(--muted);box-shadow:inset 3px 0 0 var(--foreground)}
 #gpu-ceiling .rw.sel .nm{font-weight:600}
+#gpu-ceiling .rw:focus{outline:2px solid var(--foreground);outline-offset:-2px}
 #gpu-ceiling .jr{font-size:11px;color:var(--foreground);border:1px solid var(--border);border-radius:3px;padding:0 3px;margin-left:5px;font-variant-numeric:tabular-nums;vertical-align:1px}
 #gpu-ceiling.cmp .rw:not(.na){cursor:pointer}
 #gpu-ceiling .sw.dis{opacity:.45}
@@ -348,6 +349,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
     var li=ev.target.closest?ev.target.closest(".rw"):null;
     if(!li||li.classList.contains("na"))return;
     ev.preventDefault();
+    if(ev.repeat)return;
     toggleRow(li,true);
   });
   document.addEventListener("zcode:set_globals",function(e){
