@@ -636,6 +636,43 @@ pub const CMP50_STOCKFLOW_WORDS: [(u32, u32); 159] = [
     (0x0F9E8, 0x000064EC),
 ];
 
+/// The CMP50 secondary-stack write slots: (value_off, addr_off) pairs - the
+/// 10 field-proven positions in the golden layout (sig offsets). The user's
+/// writes fill these in order; unused slots become no-op writes to the PBUS
+/// software scratch (0x1480 <- 0xCBD) - a harmless software register.
+pub const CMP50_SECONDARY_SLOTS: [(u32, u32); 10] = [
+    (0x00BB20, 0x00BB38), (0x00BB4C, 0x00BB68), (0x00BB7C, 0x00BB98),
+    (0x00BBAC, 0x00BBC8), (0x00BBDC, 0x00BBF8), (0x00BC0C, 0x00BC28),
+    (0x00BC3C, 0x00BC58), (0x00BC6C, 0x00BC88), (0x00BC9C, 0x00BCB8),
+    (0x00BCCC, 0x00BCE8),
+];
+
+/// The CMP50 architecture with a parameterized secondary write chain: the
+/// golden prologue/window verbatim (FEAT PLM open + SS0 arm fixed as the
+/// unlock prefix), the user's (addr, value) writes in the 10 field-proven
+/// secondary slots (unused slots = no-op PBUS scratch writes), the golden
+/// cleanup tail verbatim. The WPR2 HI-clear + LO-restore-cold pair is
+/// slot-native here - directly relevant to the TU11x handoff question
+/// (#246/#280).
+pub fn synth_cmp50_writes(writes: &[(u32, u32)]) -> Vec<u8> {
+    assert!(
+        writes.len() <= CMP50_SECONDARY_SLOTS.len(),
+        "cmp50 secondary capacity is {} writes (the field-proven layout)",
+        CMP50_SECONDARY_SLOTS.len()
+    );
+    let mut p = synth_cmp50();
+    let noop: (u32, u32) = (0x0000_1480, 0x0000_0CBD);
+    for (i, slot) in CMP50_SECONDARY_SLOTS.iter().enumerate() {
+        let (addr, value) = writes.get(i).copied().unwrap_or(noop);
+        for (off, v) in [(slot.0, value), (slot.1, addr)] {
+            let o = off as usize;
+            assert!(o + 4 <= V67_SIZE);
+            p[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    p
+}
+
 /// The field-proven CMP50 stockflow payload, byte-for-byte (fill 0xCBD +
 /// CMP50_STOCKFLOW_WORDS). sha256 0c65b775... = the bytes that unlocked the
 /// TU106 bench in pivot attempt 5.
@@ -895,6 +932,58 @@ mod tests {
             &Geometry::tu102(),
             &PivotPlan::tu102_default(1),
         );
+    }
+
+    #[test]
+    fn cmp50_golden_writes_reproduce_the_field_proven_payload() {
+        // the golden's own 10 secondary writes through the parameterized
+        // path must reproduce the field-proven bytes exactly.
+        let writes: Vec<(u32, u32)> = [
+            (0x40966Cu32, 8u32),
+            (0x409650, 0xffff_ff8f),
+            (0x8e1b0, 0xffff_ffff),
+            (0x8e110, 1),
+            (0x8e12c, 0x20_0000),
+            (0x8e11c, 4),
+            (0x1fa828, 0),
+            (0x8403c4, 0xff),
+            (0x1fa824, 0x1ffffe00),
+            (0x8403c4, 0xff),
+        ]
+        .iter()
+        .copied()
+        .collect();
+        let p = synth_cmp50_writes(&writes);
+        assert_eq!(p.len(), V67_SIZE);
+        assert_eq!(
+            sha256_hex(&p),
+            "0c65b775219e08b9b6851e77cfa603d4d2f971e8d778942382dbd94fa57f770b"
+        );
+    }
+
+    #[test]
+    fn cmp50_shorter_chain_fills_noop_scratch_writes() {
+        // fewer writes: the unused secondary slots become no-op writes to
+        // the PBUS software scratch (0x1480 <- 0xCBD) - harmless by
+        // construction (the loader's own canary register).
+        let writes = vec![(0x40966Cu32, 8u32)];
+        let p = synth_cmp50_writes(&writes);
+        let word = |off: usize| -> u32 {
+            u32::from_le_bytes(p[off..off + 4].try_into().unwrap())
+        };
+        // slot 0 carries the user write
+        assert_eq!(word(0xBB20), 8);
+        assert_eq!(word(0xBB38), 0x40966C);
+        // slot 1 carries the no-op filler
+        assert_eq!(word(0xBB4C), 0xCBD);
+        assert_eq!(word(0xBB68), 0x1480);
+    }
+
+    #[test]
+    #[should_panic(expected = "capacity is 10")]
+    fn cmp50_rejects_more_than_ten_secondary_writes() {
+        let writes = vec![(0x1480u32, 0u32); 11];
+        let _ = synth_cmp50_writes(&writes);
     }
 
     #[test]

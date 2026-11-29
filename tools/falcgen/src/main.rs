@@ -90,8 +90,8 @@ fn cmd_synth(args: &[String]) {
         );
         std::process::exit(2);
     }
-    if gate.is_some() && writes_s.is_some() {
-        eprintln!("falcgen synth: --gate and --writes are mutually exclusive");
+    if gate.is_some() && writes_s.is_some() && gate.as_deref() != Some("cmp50") {
+        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate cmp50, whose secondary slots the writes parameterize)");
         std::process::exit(2);
     }
 

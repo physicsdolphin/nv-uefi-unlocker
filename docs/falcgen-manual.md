@@ -297,6 +297,10 @@ relock/XP3G×4/WPR2/SEC2 解保护 ~9 写）→ INV_INS 自毁停机。**容量 
 写/包**（stock 窗口 2 写的 6 倍），relock 尾 = 驱动看到 stock PLM（交棒
 接受度解）；XP3G 策略写含 CMP Gen2 门活写；终态 PLM=0x8f + SS 锁存 =
 合法解锁形（loader verdict unlock=true）。
+**参数化（--gate cmp50 + --writes A=V,...，≤10）**：任意次级写链经
+CMP50 帧模板编译（未用槽 = PBUS SW_SCRATCH 0x1480 no-op 写填充）；
+金标 10 写回归逐字节验证（0c65b775）。WPR2 HI 清 + LO 恢复 stock 冷值
+为槽位原生对——TU11x 交棒方向（#246/#280）可直接组合。
 **--pivot（tu102 专属，设计档 UNPROVEN）**：exit 帧槽位换 pivot gadget
 （0x083da `mpopaddret $r8 -0x4100`），body 帧落 0xBE90（body epilogue
 0x00b99 `mpopaddret $r3 0x4`），末帧 park。`--pivot-split N` 控制窗口写数
