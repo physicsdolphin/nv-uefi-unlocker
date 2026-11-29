@@ -121,6 +121,18 @@ iowr PLM 保护寄存器——全部经熔丝窗间接写（这解释了 FUSECTR
   r6=次级栈址用），pc 在 +0x1C，stride 0x20。
 - **0x7D34**：尾帧（退格+停机路径）。
 
+### 次级栈管线（attempt5 trace 实证，逐帧消费序）
+
+pivot 落 sp=0xC100 → 0x64EC 续流 `add $sp 0x4; ret` → [0xC104]=0x5FF
+(pop-r0-r6, CMP50 BB04 预放 ✓) → 弹 r0=sig BB20=VALUE、pc=sig BB28=0xCBD
+(token: r10←VALUE) → 尾 0xCC8 弹 r0=sig BB38=ADDR、pc=sig BB3C=0x1F89
+(form-args: r10←ADDR, r11←VALUE) → 内部 mpopaddret $r2 0x4 弹
+r0=sig BB4C=VALUE_{k+1} 预存、pc=sig BB50=0x10AA (writer: [ADDR]←VALUE 落)
+→ writer 尾部 $r3 0x4 回到流程 → 下一写。
+
+**每写单元 = 0x2C 字节**（VALUE_k → VALUE_{k+1}）；CMP50 布局次级栈
+[sig 0xBB00, 0xF930] 容量 ≈ **360 写/包**（stock 2 写的 180 倍）。
+
 ### 每写帧序（FEAT/SS0 对照解出）
 
   帧V: r0槽=VALUE, pc=0xCBD(token: r10←VALUE)
