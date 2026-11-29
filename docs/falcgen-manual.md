@@ -289,6 +289,14 @@ falcgen synth [--family tu102|tu11x|ga102|ad102]
 **写数预算（机械边界）**：链帧必须落在 chain_base 与 tail_base 之间（Turing
 文法 (0xff80-0xff50)/0x18=2），GA/Ada put-list 模板容量即上限——
 tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表。
+**--gate cmp50（tu102 专属，FIELD-PROVEN）**：CMP50 stockflow 架构逐字
+生成器（fill=0xCBD + 159 词显式表，金标钉 0c65b775）——**实机已证**
+（2026-11-30 TU106 台架解锁，attempt5）。链内容：FEAT 开 → SS0 → pivot
+（pop-r0-r6 载 r6=0xC100 → 0x64EC mov $sp $r6）→ 次级栈 0xC100（SS1/
+relock/XP3G×4/WPR2/SEC2 解保护 ~9 写）→ INV_INS 自毁停机。**容量 ~12
+写/包**（stock 窗口 2 写的 6 倍），relock 尾 = 驱动看到 stock PLM（交棒
+接受度解）；XP3G 策略写含 CMP Gen2 门活写；终态 PLM=0x8f + SS 锁存 =
+合法解锁形（loader verdict unlock=true）。
 **--pivot（tu102 专属，设计档 UNPROVEN）**：exit 帧槽位换 pivot gadget
 （0x083da `mpopaddret $r8 -0x4100`），body 帧落 0xBE90（body epilogue
 0x00b99 `mpopaddret $r3 0x4`），末帧 park。`--pivot-split N` 控制窗口写数

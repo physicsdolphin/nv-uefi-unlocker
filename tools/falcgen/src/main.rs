@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] [--pivot [--pivot-split N]] (--writes <addr>=<val>,... | --gate ss | --gate cmp50 | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -105,6 +105,14 @@ fn cmd_synth(args: &[String]) {
             gate_desc = "ss (stock per-family unlock chain)".to_string();
             falcgen::synth::preset_ss(&family).expect("ss preset exists for every family")
         }
+        Some("cmp50") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate cmp50 is tu102-only (the field-proven stockflow construction)");
+                std::process::exit(2);
+            }
+            gate_desc = "cmp50 (FIELD-PROVEN stockflow pivot chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, ~12 writes incl. XP3G + SEC2 unprotect + relock tail; unlocked the TU106 bench 2026-11-30)".to_string();
+            Vec::new()
+        }
         Some("bar1") => {
             if family != "ad102" {
                 eprintln!("falcgen synth: the bar1 gate is AD102-only (the CYA/CFG SEC2 construction has no other-family evidence)");
@@ -167,7 +175,7 @@ fn cmd_synth(args: &[String]) {
         (None, _) => 0,
     };
 
-    if writes.is_empty() {
+    if writes.is_empty() && gate.as_deref() != Some("cmp50") {
         eprintln!("falcgen synth: the write chain must not be empty");
         std::process::exit(2);
     }
@@ -185,7 +193,7 @@ fn cmd_synth(args: &[String]) {
         );
         std::process::exit(2);
     }
-    if !pivot && writes.len() > budget {
+    if !pivot && gate.as_deref() != Some("cmp50") && writes.len() > budget {
         eprintln!(
             "falcgen synth: {} writes exceed the {family} budget of {budget}\nper-family frame budget (chain frames between chain_base and tail_base / put-list capacity):\n{}\na larger chain needs frame relocation (pivot, cmp50hx stockflow style) — see docs/gate-inventory.md",
             writes.len(),
@@ -196,6 +204,7 @@ fn cmd_synth(args: &[String]) {
 
     let geo = falcgen::synth::Geometry::tu102();
     let payload = match family.as_str() {
+        "tu102" if gate.as_deref() == Some("cmp50") => falcgen::synth::synth_cmp50(),
         "tu102" if pivot => {
             let plan = falcgen::synth::PivotPlan::tu102_default(pivot_split);
             falcgen::synth::synth_pivot(&writes, &geo, &plan)

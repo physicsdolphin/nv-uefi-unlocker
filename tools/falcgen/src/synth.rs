@@ -464,6 +464,194 @@ pub fn synth_ad102(writes: &[(u32, u32)], marker: u32) -> Vec<u8> {
 }
 
 /// All supported families (single source for CLI validation and tests).
+/// The CMP50 stockflow construction, recovered from their GPL-2.0 driver
+/// patch (reference/cmp50hx-unlock, 01-cmp50-stockflow.patch) and FIELD-PROVEN
+/// on the TU106 bench 2026-11-30 (docs/evidence/tu106-1f07/pivot-attempts/
+/// attempt5-l3-cmp50-SUCCESS.log): fill = 0xCBD (the token gadget as filler -
+/// every unplaced slot decodes to benign executable code), then this table of
+/// explicit words. The chain performs ~12 MMIO writes in one payload: FEAT
+/// PLM open, SS0, pivot to the secondary stack at DMEM 0xC100 (pop-r0-r6
+/// loads r6, then mov $sp $r6 at 0x64EC), SS1, FEAT relock, XP3G PLM0 open +
+/// 3 policy writes, WPR2 HI/LO, SEC2 unprotect x2 - the pivot architecture's
+/// proof payload.
+pub const CMP50_STOCKFLOW_WORDS: [(u32, u32); 159] = [
+    (0x00000, 0x00020001),
+    (0x00880, 0x00000344),
+    (0x00884, 0x00000001),
+    (0x01100, 0x0000000F),
+    (0x0BB04, 0x000005FF),
+    (0x0BB08, 0x0000FF3C),
+    (0x0BB0C, 0x00000000),
+    (0x0BB10, 0x00000000),
+    (0x0BB14, 0x00000000),
+    (0x0BB18, 0x00000000),
+    (0x0BB1C, 0x00000000),
+    (0x0BB20, 0x00000008),
+    (0x0BB2C, 0x00000000),
+    (0x0BB30, 0x00000000),
+    (0x0BB34, 0x00000000),
+    (0x0BB38, 0x0040966C),
+    (0x0BB40, 0x00001F89),
+    (0x0BB44, 0x00000000),
+    (0x0BB48, 0x00000000),
+    (0x0BB4C, 0xFFFFFF8F),
+    (0x0BB54, 0x000010AA),
+    (0x0BB5C, 0x00000000),
+    (0x0BB60, 0x00000000),
+    (0x0BB64, 0x00000000),
+    (0x0BB68, 0x00409650),
+    (0x0BB70, 0x00001F89),
+    (0x0BB74, 0x00000000),
+    (0x0BB78, 0x00000000),
+    (0x0BB7C, 0xFFFFFFFF),
+    (0x0BB84, 0x000010AA),
+    (0x0BB8C, 0x00000000),
+    (0x0BB90, 0x00000000),
+    (0x0BB94, 0x00000000),
+    (0x0BB98, 0x0008E1B0),
+    (0x0BBA0, 0x00001F89),
+    (0x0BBA4, 0x00000000),
+    (0x0BBA8, 0x00000000),
+    (0x0BBAC, 0x00000001),
+    (0x0BBB4, 0x000010AA),
+    (0x0BBBC, 0x00000000),
+    (0x0BBC0, 0x00000000),
+    (0x0BBC4, 0x00000000),
+    (0x0BBC8, 0x0008E110),
+    (0x0BBD0, 0x00001F89),
+    (0x0BBD4, 0x00000000),
+    (0x0BBD8, 0x00000000),
+    (0x0BBDC, 0x00200000),
+    (0x0BBE4, 0x000010AA),
+    (0x0BBEC, 0x00000000),
+    (0x0BBF0, 0x00000000),
+    (0x0BBF4, 0x00000000),
+    (0x0BBF8, 0x0008E12C),
+    (0x0BC00, 0x00001F89),
+    (0x0BC04, 0x00000000),
+    (0x0BC08, 0x00000000),
+    (0x0BC0C, 0x00000004),
+    (0x0BC14, 0x000010AA),
+    (0x0BC1C, 0x00000000),
+    (0x0BC20, 0x00000000),
+    (0x0BC24, 0x00000000),
+    (0x0BC28, 0x0008E11C),
+    (0x0BC30, 0x00001F89),
+    (0x0BC34, 0x00000000),
+    (0x0BC38, 0x00000000),
+    (0x0BC3C, 0x00000000),
+    (0x0BC44, 0x000010AA),
+    (0x0BC4C, 0x00000000),
+    (0x0BC50, 0x00000000),
+    (0x0BC54, 0x00000000),
+    (0x0BC58, 0x001FA828),
+    (0x0BC60, 0x00001F89),
+    (0x0BC64, 0x00000000),
+    (0x0BC68, 0x00000000),
+    (0x0BC6C, 0x000000FF),
+    (0x0BC74, 0x000010AA),
+    (0x0BC7C, 0x00000000),
+    (0x0BC80, 0x00000000),
+    (0x0BC84, 0x00000000),
+    (0x0BC88, 0x008403C4),
+    (0x0BC90, 0x00001F89),
+    (0x0BC94, 0x00000000),
+    (0x0BC98, 0x00000000),
+    (0x0BC9C, 0x1FFFFE00),
+    (0x0BCA4, 0x000010AA),
+    (0x0BCAC, 0x00000000),
+    (0x0BCB0, 0x00000000),
+    (0x0BCB4, 0x00000000),
+    (0x0BCB8, 0x001FA824),
+    (0x0BCC0, 0x00001F89),
+    (0x0BCC4, 0x00000000),
+    (0x0BCC8, 0x00000000),
+    (0x0BCCC, 0x000000FF),
+    (0x0BCD4, 0x000010AA),
+    (0x0BCDC, 0x00000000),
+    (0x0BCE0, 0x00000000),
+    (0x0BCE4, 0x00000000),
+    (0x0BCE8, 0x008403C4),
+    (0x0BCF0, 0x00001F89),
+    (0x0BCF4, 0x00000000),
+    (0x0BCF8, 0x00000000),
+    (0x0BCFC, 0x00000000),
+    (0x0BD04, 0x000010AA),
+    (0x0BD08, 0x000005FF),
+    (0x0BD0C, 0x00000000),
+    (0x0BD10, 0x00000000),
+    (0x0BD14, 0x00000000),
+    (0x0BD18, 0x00008E18),
+    (0x0BD1C, 0x000000C2),
+    (0x0BD20, 0x00000000),
+    (0x0BD24, 0x00000000),
+    (0x0BD2C, 0x00000D27),
+    (0x0BD30, 0x00000000),
+    (0x0BD34, 0x00000000),
+    (0x0BD38, 0x00000000),
+    (0x0BD3C, 0x00000000),
+    (0x0BD40, 0x00000000),
+    (0x0BD44, 0x00000000),
+    (0x0BD48, 0x00000000),
+    (0x0BD54, 0x00000000),
+    (0x0BD58, 0x00000000),
+    (0x0BD5C, 0x00000000),
+    (0x0BD60, 0x00000000),
+    (0x0BD68, 0x00001CDD),
+    (0x0BD6C, 0x00007C43),
+    (0x0F910, 0x00003988),
+    (0x0F940, 0x00001D62),
+    (0x0F944, 0x00000000),
+    (0x0F94C, 0x00000CC8),
+    (0x0F950, 0x00000000),
+    (0x0F954, 0x00000000),
+    (0x0F958, 0x00000000),
+    (0x0F95C, 0xFFFFFFFF),
+    (0x0F968, 0x00000000),
+    (0x0F96C, 0x00000000),
+    (0x0F970, 0x00000000),
+    (0x0F974, 0x00409650),
+    (0x0F97C, 0x00001F89),
+    (0x0F980, 0x00000000),
+    (0x0F984, 0x00000000),
+    (0x0F988, 0x88888888),
+    (0x0F990, 0x000010AA),
+    (0x0F998, 0x00007D34),
+    (0x0F99C, 0x00000000),
+    (0x0F9A0, 0x00000000),
+    (0x0F9A4, 0x00409664),
+    (0x0F9AC, 0x00001F89),
+    (0x0F9B0, 0x00000000),
+    (0x0F9B4, 0x00000000),
+    (0x0F9B8, 0x00000000),
+    (0x0F9C0, 0x000010AA),
+    (0x0F9C4, 0x000005FF),
+    (0x0F9C8, 0x0000C100),
+    (0x0F9CC, 0x00000000),
+    (0x0F9D0, 0x00000000),
+    (0x0F9D4, 0x00000000),
+    (0x0F9D8, 0x00000000),
+    (0x0F9DC, 0x00000000),
+    (0x0F9E0, 0x00000000),
+    (0x0F9E8, 0x000064EC),
+];
+
+/// The field-proven CMP50 stockflow payload, byte-for-byte (fill 0xCBD +
+/// CMP50_STOCKFLOW_WORDS). sha256 0c65b775... = the bytes that unlocked the
+/// TU106 bench in pivot attempt 5.
+pub fn synth_cmp50() -> Vec<u8> {
+    let mut p = vec![0u8; V67_SIZE];
+    for chunk in p.chunks_exact_mut(4) {
+        chunk.copy_from_slice(&0xCBDu32.to_le_bytes());
+    }
+    for (off, v) in CMP50_STOCKFLOW_WORDS {
+        let o = off as usize;
+        assert!(o + 4 <= V67_SIZE, "cmp50 word {off:#x} outside the image");
+        p[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    p
+}
+
 pub const FAMILIES: [&str; 4] = ["tu102", "tu11x", "ga102", "ad102"];
 
 /// Stock AD102 mailbox marker (the Ada four-write payload verdict).
@@ -707,6 +895,33 @@ mod tests {
             &Geometry::tu102(),
             &PivotPlan::tu102_default(1),
         );
+    }
+
+    #[test]
+    fn cmp50_reproduces_the_field_proven_payload() {
+        // sha256 0c65b775... = the bytes that unlocked the TU106 bench in
+        // pivot attempt 5 (docs/evidence/tu106-1f07/pivot-attempts/
+        // attempt5-l3-cmp50-SUCCESS.log) - the pivot architecture's proof
+        // payload, pinned as a generator golden.
+        let p = synth_cmp50();
+        assert_eq!(p.len(), V67_SIZE);
+        assert_eq!(sha256_hex(&p), "0c65b775219e08b9b6851e77cfa603d4d2f971e8d778942382dbd94fa57f770b");
+    }
+
+    #[test]
+    fn every_preset_emits_exactly_v67_size() {
+        // the field lesson from the 256000-byte generator bug (attempt-5
+        // staging): the loader's size gate (EInval) is the backstop, the
+        // generator must never need it.
+        let geo = Geometry::tu102();
+        assert_eq!(synth(&preset_ss("tu102").unwrap(), &geo).len(), V67_SIZE);
+        assert_eq!(synth(&preset_ss("tu11x").unwrap(), &Geometry::tu11x()).len(), V67_SIZE);
+        assert_eq!(synth_ga102(&preset_ss("ga102").unwrap()).len(), V67_SIZE);
+        assert_eq!(synth_ad102(&preset_ss("ad102").unwrap(), MARKER_AD102).len(), V67_SIZE);
+        assert_eq!(synth_cmp50().len(), V67_SIZE);
+        let (w, _) = preset_bar1(64).unwrap();
+        assert_eq!(synth_ad102(&w, MARKER_AD102_BAR1).len(), V67_SIZE);
+        assert_eq!(synth_pivot(&preset_ss("tu102").unwrap(), &geo, &PivotPlan::tu102_default(1)).len(), V67_SIZE);
     }
 
     #[test]
