@@ -207,6 +207,21 @@ travis 成功的额外信息：证明 C-load 成功**不需要** PTIMER 与 host
 
 **残留类汇总（2026-11-05 更新）**：A=FWSEC 死 / 高位 staging 死（staging 带：TB 型已由 v2.1.8 低位默认覆盖；#89 VRAM 型待 FWSEC-VRAM 载具落地；**#156/#191 的 ≥4GiB meta 型已由 `\tx-low-staging.txt` 覆盖并两平台实证**，平台因子见开放问题 #17）；B=签名/验证域码 0x0B/0x11（#57/#82；**TU 明文 RE 已定案**——key 族 #6 破解后 TU102 全量反汇编：0x0B=终判 32B 哈希比较失败（PSS 尾，0x37dd）、0x11=期望值表 id、0x91=WPR 窗口 1MiB 几何校验（0x2995），见 keychain §7）；C=0x0+sanitize 误读（文案已修）；D=Windows 侧重编程（#82 实测 GSP 615.78/驱动 617.42 init 重编程 FEAT；成功例均 ≥621/620）；E=Windows 病态疑硬件（#90）。另：#91（Catnip202X）提议 DMEM 内 WprMeta 全字段 dump 与成功机 A/B——可由 v2.1.8 的 BOOTER-AUDIT 框架扩展实现。
 
+## #75 外部现场与 610.43.03 构建精确地址（2026-12-01 增补）
+
+**触发**：[xrip/cmp50hx-unlock#75](https://github.com/xrip/cmp50hx-unlock/issues/75)——stock 内核驱动路径（V525 stockflow `INPLACE_STOCK_BOOTER_COMMIT`）在两次全绿解锁后确定性 `Booter failed with non-zero error code: 0xb`，IMEM0 读回全零，跨 ≥6 次断电、stock 原版驱动、裸机同败。**这是 B 类终值（0x0B）在 stock 驱动路径上的首个外部目击**（我方四例 #57/#82/ProxVZ/#286 全部在自家 loader 的 staged booter 点火路径）。
+
+**610.43.03 构建的 0xb 精确产生链**（#75 轮提取：熵 6.916、sec=[0x100,0x8500) 33792B、sha256 `27e7d893…`；与 keychain §7 的 ogkm 615.78.08 构建（0x37dd/0x7c93，熵 6.943）**同语义不同址**，构建区分规则见 keychain §7 构建注记）：
+
+- `0x381e ld $r10 D[$sp+0x48]`（期望指针出栈）→ `0x3821 mov $r11 0x5a00`（计算侧 PSS 缓冲）→ `0x3825 mov $r12 0x20` → `0x3827 lcall 0x7bc0`（32B XOR/OR 逐字节比较器；挂全局 canary 0x6140，canary 破坏路径=`0x7ba6` 写 mailbox 0x47 自旋=该构建 __stack_chk_fail）→ 不等落 **`0x382f mov $r1 0xb`**；`$r1` 携带终码入 exit（exit 前再 re-check `$sp+0xa8` 槽 vs 全局 canary）。
+- 约 15 处 PSS 标签/结构检查分支（0x3054 区五连、0x355e–0x36d5、0x3715/0x3723/0x372a 等）全部汇入 0x382f——0xb=PSS 标签或终哈希任一内容检查失败。
+- 签名块 DMA：`0x3218 mov $r10 0x5200` 起，0x100 字节进 DMEM 0x5200。
+- 干扰项：`0x3001 mov $r10 0xb` 是 GetParam id 实参，非状态码（grep 计数必须排除）。
+
+**现场取证新规则（首例适用=#75）**：mailbox0 的 booter 终码只有 booter 自己的指令写得出 ⇒ **"代码执行过"是硬判据**；同一 capture 里 ICD 读回损坏（`pc_cmd=0`、`pc=sp=0x5a44` 同值）时 **IMEM0 全零不可作"ucode 未加载"证据**——反事实：IMEM 真全零的取指应落 INV_INS 异常而非干净写 mailbox。tracepc 注：`0x1d06`=mpopaddret（尾声出帧，610.43.03 构建；与出错返回路径自洽）、`0x3e31` 非指令边界（`0x3e30`=`mov $r9 0x310` 第二字节）；prod 段无公开 key，0x3e31 语义公开材料答不了。
+
+**#75 与我方记录的分界**：0xb 机制同域（meta/WPR2 校验已过、签名内容域死）但病因组合无先例——①"两次全绿后确定性劣化"与本矩阵"同机跨版本必败/必成"定性矛盾；②SS0 断电 3 日不丢、WPR2 上电即 `0x20000000` 残留：我方全部归档冷入口采样无一例外 `WPR2=0:0x1ffffe00`+出厂 SS0（易失模型，#300 实测 S3 15h 即丢）；③FLR 后 MMIO 死/裸机早期 init 掉总线=卡侧劣化形状（E 类先例 #90）。判读：卡侧劣化为因、0xb 为果；嫌疑序=stock 签名页 DMA 静默送零（报告方 `signature=0x11cc00000` >4GiB，正落 A 类高位带族 #74/#156/#191）→ stockflow 补丁 `pStockSignatureData` 生命周期 → 硬件层。判别器=0xb 后任何 scrub 前 dump SEC2 DMEM 0x5200/0x5a00（全零=签名 DMA 未送达；有数据=期望值域内容错）+ 低位带（<4GiB）签名单变量轮。
+
 ## 维护结论（2026-11-01 定案版）
 
 - **0x91 竞态根因已源码级闭环并修复**（keychain §6.5：booter 将描述符与活 WPR2 寄存器重建比对、64 位差值须恰 1 MiB；v2.1.8 默认等 FWSEC HALT+scratch0e 门控）。#62 已实证转绿。

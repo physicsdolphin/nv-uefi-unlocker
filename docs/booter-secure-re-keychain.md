@@ -66,6 +66,8 @@ HF TOTORONG/AD103_win_unlocker 与本地克隆逐字节同版，无隐藏明文/
 
 **TU102 明文验证链**：首指令 `89 fc ff 00`（=cmp170hx 记载的 `mov $r9 0xfffc`）；熵 6.943；零块 5 块↔密文标记 5 次自洽；TU116 同 key（首指令同、熵 6.937、零块 6）。
 
+**构建注记（2026-12-01，xrip/cmp50hx-unlock#75 考察轮补；重要）**：本节地址表=**ogkm 615.78.08 构建**（reference/ 现检出；2026-12-01 用 reference bindata 重放解密复核：sec=[0x100,0x8700) 34304B、熵 6.943、sha256 `aea8b2d7…`，与本节原记录的熵/尺寸逐位自洽）。**另有 610.43.03 钉版谱系构建**（2026-11-30 #75 轮独立提取）：sec=[0x100,0x8500) 33792B、熵 6.916、sha256 `27e7d893…`，同语义但地址逐构建漂移——0x0b 产生点=**0x382f**（`0x381e ld $r10 D[$sp+0x48]` → `0x3821 mov $r11 0x5a00` → `0x3825 mov $r12 0x20` → `0x3827 lcall 0x7bc0` 32B XOR/OR 比较器 → 不等 `0x382f mov $r1 0xb`；约 15 处 PSS 标签检查分支汇入 0x382f；签名 DMA @`0x3218`→DMEM 0x5200；比较器与全部失败路径挂全局 canary 0x6140，canary 破坏走 `0x7ba6`=写 mailbox 0x47 自旋=该构建的 __stack_chk_fail；干扰项：`0x3001 mov $r10 0xb`=GetParam id 实参非状态码）。**规则：两构建语义同构、地址不可互套——拿地址对 booter 现场/日志前必须先定构建**（场产 prod 段无公开 key，debug 构建地址引用一律带上方方法学 caveat）。另：ogkm 615.78.08 起 generated bindata 改为 NvU64 ULL 字打包（每字面量 8B LE），按 NvU8 字节正则写的旧抽取脚本会解析出 len=0，重放需按 `<Q` 解包后再 inflate。
+
 **TU102 语义图（文件地址；真=文件+0x100；与 GA 同构）**：
 
 | 结构 | TU102 文件偏移 | GA102 对照 |
