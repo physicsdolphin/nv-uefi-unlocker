@@ -1657,8 +1657,17 @@ pub fn run_transaction(
         // Xid and no reset.
         info!("TX-tu10x: FLR skipped (Turing FEAT PLM does not survive FLR - the unlock ships as-is; booter sanitize was the cleanup)");
     } else if crate::tx::probe_file("\\tx-no-flr.txt") {
-        // \tx-no-flr.txt (issue #242 ablation diagnostic): hand the unlocked
-        // Ada/GA10x device to the OS WITHOUT the FLR. The unlock itself is
+        // \tx-no-flr.txt: hand the unlocked Ada/GA10x device to the OS
+        // WITHOUT the FLR. Per-family semantics settled 2026-12-01: Turing
+        // skips the FLR unconditionally in the branch above (the FEAT PLM
+        // does not survive an FLR there, so this marker is meaningless on
+        // a 20-series stick); GA10x must FLR (B7: no-FLR is architecturally
+        // unreachable - a fired heavy-secure SEC2 can only be stopped by
+        // FLR or power loss - so on ga10x this marker is forensics/ablation
+        // only and the handoff fails); Ada takes both (without the FLR the
+        // Windows driver FLRs the function itself during init and the AON
+        // unlock survives that driver-initiated reset, #99 field record).
+        // Origin: issue #242 ablation. The unlock itself is
         // already in and read back above; on these families the AON island
         // holds it across any reset, so the FLR here is state cleanup, not
         // part of the unlock - upstream wording: FLR "disposes of the old

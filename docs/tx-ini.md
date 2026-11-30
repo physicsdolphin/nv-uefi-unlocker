@@ -117,6 +117,13 @@ profile 专用）。
 这些只在 evidence 指引里点名出现；写成 ini 键会得到 unknown-key 警告。
 零字节文件本身就是"你得知道它存在才能设"的使用门槛，保留。
 
+`tx-no-flr.txt` 三系语义（2026-12-01 定谳）：20 系**必须不 FLR**（Turing
+FEAT PLM 不活过 FLR，loader 对 Turing 无条件跳过——此 marker 在 20 系盘
+无效果也无需放）；30 系**必须 FLR**（B7：no-FLR 架构性不可达——已发射的
+heavy-secure SEC2 只能被 FLR 或断电停止，ga10x 上仅取证/消融用，交棒会
+失败）；40 系**均可**（不 FLR 时 Windows 驱动 init 自行 FLR 该 function
+救回，#99：AON 解锁活过驱动发起的 FLR）。
+
 ## 示例
 
 最小武装盘：
