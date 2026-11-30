@@ -55,6 +55,18 @@
 
 ## 三、falcgen 0.1.0 → 0.3.0（payload 生成器，rc8 首次随版）
 
+> **这是一台"写链进、payload 出"的全自动攻击面生成器。**
+> 输入一行任意 `地址=值` 写链，输出可直接点火的 64000 字节 boot 载荷——帧文法、
+> gadget 地址、canary 纪律、逐 die 帧预算全部由生成器自动解决，人只写政策。
+> **对任何 PL0~3 任意层级可写的目标，理论上都能生成对应 payload**——无论 PLM
+> 门把主机写挡在哪一层：落笔路径是签名固件自己在 heavy-secure 层内经熔丝窗写
+> 入，PLM 免疫、任意地址落点（3060 台架八类地址全落实证：0x1480/0x1fa824/28/
+> 0x8203f0/0x820040/0x8200fc）。
+> **一次引导攻打大量目标**：20 系单包至 **328 写**、30 系 **59 写**、40 系 **6 写**
+> + 门开后宿主侧补写无限量——一次点火 = 整条链，不用循环多次引导。
+> 下面的四系 × 三模式矩阵逐格实跑验证，FIELD 状态逐格如实标注——宣传语背后
+> 每一格都有硅证据或如实标注的空格。
+
 - **0.1.0**（项目内 G0-G3）：位置无关 fuc5 解码器（五 die envydis 逐条零分歧）+ gadget 扫描器 + 窄解释器（booter 服务协议端到端解码；sig_size 之谜收口 = stock 签名恰 0x1000）+ synth 帧文法引擎（TU102/GA102/AD102 三金标逐字节复现；TU116 = 首个全第一性原理 die）+ gate 预设（ss/bar1 2^n）+ 逐 die 帧预算机械拒绝 + manifest 侧车 + 操作手册。
 - **0.2.0**（rc8）：FUC4 变体（gp102 SEC2 明文 oracle 逐位验证；OQ#20 关闭——Pascal 车道输入就位）。
 - **0.3.0**（本版）：composite 走链普查；链回放 harness（`--dmem-file/--start-pc/--start-sp`）；**pivot 参数化编译器**（CMP50 stockflow 任意写链，容量 328 = 几何界即硬件界，TU106 硅证）；pivot-cycle 深度仪（tu102/ga102）；**six 直入文法四族**；ga102 base-pivot 59；restore 门（46 写冷值还原）；dive 门（FIELD-FAILED 已挂 deprecated）；`--all-offsets`/`scan --dump` 五 die 穷举普查；`--marker` 结构性守卫；逐 die 预算表。
