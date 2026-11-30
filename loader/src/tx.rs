@@ -1659,6 +1659,44 @@ pub fn run_transaction(
         info!(
             "NO-FLR: WPR2={wpr_lo:#x}/{wpr_hi:#x} (left live) SS0={ss0_rb:#x} SS1={ss1_rb:#x}"
         );
+        // Host-side falcon cleanup, synthesizing the FLR's falcon-cleanup
+        // effect without the FLR itself. The payload cannot clear its own
+        // falcon remnants (the SEC2 fuse window cannot reach its own
+        // engine block - the B3/B5/B6 mailbox clears and ENG_RESET pulses
+        // never landed, bench-verified), so the host does it: ENG_RESET
+        // assert/deassert on both falcons + explicit mailbox clears. The
+        // GSP stays on the light path (it is FWSEC-halted already, only
+        // the mailbox/exci residue to clear); the SEC2 gets the full
+        // reset (the booter IMEM/DMEM/stage-code remnant is the big one).
+        // The AON unlock is untouched by all of this.
+        info!("NO-FLR cleanup: host-side ENG_RESET SEC2+GSP + mailbox clears (synthesize the FLR falcon cleanup)");
+        let eng = gpu.read32(crate::tx::eng::GSP + 0x3c0)?;
+        gpu.write32(crate::tx::eng::GSP + 0x3c0, eng | 1);
+        for _ in 0..10 {
+            let _ = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::GSP + 0x3c0) as u64);
+        }
+        gpu.write32(crate::tx::eng::GSP + 0x3c0, eng & !1u32);
+        for _ in 0..10 {
+            let _ = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::GSP + 0x3c0) as u64);
+        }
+        gpu.write32(crate::tx::eng::GSP + 0x40, 0);
+        gpu.write32(crate::tx::eng::GSP + 0x44, 0);
+        let eng = gpu.read32(crate::tx::eng::SEC2 + 0x3c0)?;
+        gpu.write32(crate::tx::eng::SEC2 + 0x3c0, eng | 1);
+        for _ in 0..10 {
+            let _ = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x3c0) as u64);
+        }
+        gpu.write32(crate::tx::eng::SEC2 + 0x3c0, eng & !1u32);
+        for _ in 0..10 {
+            let _ = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x3c0) as u64);
+        }
+        gpu.write32(crate::tx::eng::SEC2 + 0x40, 0);
+        gpu.write32(crate::tx::eng::SEC2 + 0x44, 0);
+        let (sec2_rb, mbox_rb) = (
+            gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x100) as u64),
+            gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x40) as u64),
+        );
+        info!("NO-FLR cleanup done: SEC2 CPUCTL={sec2_rb:#x} MBOX0={mbox_rb:#x} (want 0x10/0x0)");
     } else {
         let flr_expect_unlock = payload_mode && booter_ok;
         tb::flr_phase(gpu, assets.family, flr_expect_unlock)?;
