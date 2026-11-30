@@ -1,0 +1,34 @@
+no-FLR on GA10x legacy: CLOSED - architecturally unreachable (2026-11-30)
+
+Six boots (attempts 12-15 + the B/C no-FLR rounds), five synthesized
+handoff states, every one Code 43. The final datum closes the chain:
+
+  NO-FLR cleanup done: SEC2 CPUCTL=0x10 MBOX0=0x15 (want 0x10/0x0)
+
+The host CPUCTL write lands (the 0x10 final write sticks) but the
+MBOX0 clear is re-written to 0x15 within microseconds: the fired SEC2
+core keeps running its stage-code loop. The full chain:
+
+  1. payload-side mailbox clears   - the SEC2 fuse window cannot reach
+                                     its own engine block (0x840xxx)
+  2. payload-side ENG_RESET        - same + the walk risk
+  3. host ENG_RESET pulses         - the RESET register block is PLM
+                                     0xffffffff (all-locked) AND the
+                                     reset-ready never asserts (HW bug
+                                     3419321 tolerated every boot)
+  4. host CPUCTL <- 0 (halt)       - a fired heavy-secure falcon ignores
+                                     the CPUCTL START clear (bit writes
+                                     latch; the core keeps running)
+  5. the running firmware          - re-writes the stage mailbox faster
+                                     than any clear can stick
+  6. every synthesizable state     - the legacy 610.88 driver Code-43s
+
+ARCHITECTURAL VERDICT: a fired heavy-secure SEC2 is only stoppable by
+the FLR (PCIe-level reset, below every PLM) or power. That is WHY the
+GA10x lane design includes the FLR - it is the cleanup the payload
+cannot perform from inside. The legacy driver accepts the post-FLR
+handoff (B1-B4 4/4 green, unlock=true) so no-FLR has no requirement
+side either.
+
+PRODUCTION: the FLR mode is the only mode. \tx-no-flr.txt remains
+in-tree as a forensic/ablation instrument only.
