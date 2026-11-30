@@ -39,18 +39,18 @@
 
 ### rc10 → 2.2.0（台架季增量）
 - **失败面双修复**（a87e613）：①宪法 §9.5 补全——booter-wait HALT 轮询超时沿 `?` 直传绕过恢复块，两个 fire 分支补 restore-on-propagate；②失败路径 native-GOP 重建——失败 unwind（紧急 FLR 之后）此前静默跳过重建块，现在补跑同款 `gop_native::recover`（reconnect=off 臂最优先；重建内部失败即原样交棒 bootmgfw）。这是 CSM 类失败 boot 的唯一安全恢复（generic ConnectController 在 CSM 挂死，#107），也是"暗交棒后内屏亮度锁 100%"类（G614JV 实测）的修复路径。EBUSY 拒绝路径保持暗交棒（刻意）。诚实边界：两项都在失败路径，成功 boot 代码路径不相交（行为零变化）；失败 boot silicon A/B 待 G614JV 下一轮。
-- **small-WPR 成为 Turing 默认**（960 KiB heap，Cyridd 40HX 配方；attempt7/8 两驱动栈实机接受）；`wpr = big` 保留 TU11x 判别/回归对照。
+- **small-WPR 成为 Turing 默认**（960 KiB heap，[Cyridd cmpunlocker](https://github.com/Cyridd/cmpunlocker) 40HX CPU-RM 配方——原始资料；与它的差距考察 = [docs/turing-cpu-rm-gsp-off-2026-11-30.md](https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/docs/turing-cpu-rm-gsp-off-2026-11-30.md)；attempt7/8 两驱动栈实机接受）。**理论上 Turing 不再需要强制 GSP 模式**：此前 "legacy 初始化 TDR/Code 43" 的实测矩阵全部产生于大 WPR 几何——拒绝是**大堆放置**的经验现象，与门形态无关；小 WPR 下 legacy（`EnableGpuFirmware=0`）与 GSP-ON 两种驱动栈都一次接受解锁终态。**我们的发现：13 写 + 小 WPR 全绿——驱动不会因 PLM 门状态拒绝卡**（attempt11 doors-13 门砸链：三个门写全落 + 交棒照收，门形态推论第二枚实钉）。`wpr = big` 保留 TU11x 判别/回归对照。
 - native-GOP 重建目标从未拥有 console 子设备时跳过（#261，无害空试降噪）。
 - diag feature profile：手术 + 观测者编入，payload 编译期排除（#279）。
 - PR #161（社区）：SAMPLE 身份门 + STOP 选择旋钮 + BridgeMaster 修复（STOP 随 rc8 大扫除退役，身份门保留）。
 
-## 二、rebar 转正（rc8 引入 → 本版转正，D#293）
+## 二、rebar 转正（rc8 引入 → 本版转正，[D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)）
 
 **Turing rebar + 解锁一枪双雕 boot 转正为受支持特性**（免 BIOS 改、每次引导重放、无常驻 DXE；公告与实测 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)）。
 
 - **机制**：`rebar = <target>/<advertise>`（恒斜杠形，0=该侧不写）在 claim+SBR 窗口内经 XVE 镜像写 0x610（advertise）+ 0xBC0（select）——NV_30_DXE 模板移植，地址同一性实证（config 0x610 == BAR0 0x88610）；ECAM 直写备选路由（RSDP→XSDT→MCFG）。**SBR 内建**所有 rebar 臂（XVE 页 reset-gated，无 SBR = 硬死锁，实测）。TU106 台架全链：**SS 解锁 + BAR1 32G 同 boot 双收益**（VERDICT UNLOCKED + canary intact + 32G live）。
-- **21 轮台架的机制知识**（归档于 D#293 + evidence）：四边界安全域（select ≥4096M Code 43 / select ≠ 厂值 256M / advertise ≤32G / advertise 越域 = 分配腐坏）；Code 12 因果链闭合（根口 A167 57.7G 残窗假阳性排除，预算规则 = placement demand 跟 advertise 走）；CPU-render fallback 判据 = "原厂未改 BAR 布局"（仅厂值 256M 保留）；GSP 模式与 legacy 同 Code 12 族；rebar_then_tx 合并交付路径（第二次 SBR 会把写好的对重锁回去——实测教训）。
-- **休眠（S4）如实注明**：维护者自己的台架（ASUS Z170-A + QTJ1 + 2070，主板原生不支持 rebar）上测得 rebar 态 S4 恢复挂死（Kernel-Power 41，n≈2 100%）；**社区实证（D#293，OmoriRay：RTX 2080 Ti / Z790M / Win11 26200 / 621.40 / GSP 620.73.04，rc8）双解锁 → S4 → 唤醒回桌面成功**，含最严格的格子（休眠前双解锁 → 恢复启动再次双解锁，EFI 日志 unlock=true + canary=intact）。两侧对照后，挂死倾向为该台架特有边缘情况（嫌疑变量：原生不支持 rebar 的老平台 + 改装 CPU），非 rebar 特性本身——持续观察，新样本欢迎报到 D#293。
+- **21 轮台架的机制知识**（归档于 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293) + evidence）：四边界安全域（select ≥4096M Code 43 / select ≠ 厂值 256M / advertise ≤32G / advertise 越域 = 分配腐坏）；Code 12 因果链闭合（根口 A167 57.7G 残窗假阳性排除，预算规则 = placement demand 跟 advertise 走）；CPU-render fallback 判据 = "原厂未改 BAR 布局"（仅厂值 256M 保留）；GSP 模式与 legacy 同 Code 12 族；rebar_then_tx 合并交付路径（第二次 SBR 会把写好的对重锁回去——实测教训）。
+- **休眠（S4）如实注明**：维护者自己的台架（ASUS Z170-A + QTJ1 + 2070，主板原生不支持 rebar）上测得 rebar 态 S4 恢复挂死（Kernel-Power 41，n≈2 100%）；**社区实证（D#293，OmoriRay：RTX 2080 Ti / Z790M / Win11 26200 / 621.40 / GSP 620.73.04，rc8）双解锁 → S4 → 唤醒回桌面成功**，含最严格的格子（休眠前双解锁 → 恢复启动再次双解锁，EFI 日志 unlock=true + canary=intact）。两侧对照后，挂死倾向为该台架特有边缘情况（嫌疑变量：原生不支持 rebar 的老平台 + 改装 CPU），非 rebar 特性本身——持续观察，新样本欢迎报到 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)。
 - **四族覆盖面**：代码全开（无族门控，MMIO/ECAM 双路由）；实证 = TU106；寄存器面四族在位（0x88bbc 冷读：TU106/GA106/AD106 多机/AD107）；GA/AD 写侧零轮次（30/40 系有官方 ReBAR，该对 = 标准 capability 控制面，预判兼容性不差于 Turing，未经硅证前按未验证对待）。AD10x 超表值尺寸（4090 64G 类）不走此路——CYA/CFG 内部解码必须 SEC2 载荷（falcgen `--gate bar1`）。
 
 ## 三、falcgen 0.1.0 → 0.3.0（payload 生成器，rc8 首次随版）
