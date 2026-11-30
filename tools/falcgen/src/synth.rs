@@ -1136,6 +1136,13 @@ pub fn preset_restore_ga102() -> Vec<(u32, u32)> {
     vec![
         (0x8238_04, 0xffff_ffff), // the unlock: FEAT PLM flip (kept open)
         (0x1480, 0xc0de_00f1),    // restore-chain witness (CANARY-PRE reads it)
+        // ---- the no-FLR blocker teardown FIRST (write it while the fuse
+        // window's path is pristine: the B2/B6 pair proved WPR2 writes
+        // stick early; in the 46-write chain with the restores BEFORE the
+        // teardown, the WPR2 pair was the only miss - the MMU_LOCK /
+        // fuse-space restores in between are the suspected interferers) ----
+        (0x1fa8_28, 0x0000_0000), // WPR2 HI clear (disable first)
+        (0x1fa8_24, 0x1fff_fe00), // WPR2 LO restore-cold
         // ---- the B1 SAMPLE cold values (10de:2504, stable across boots) ----
         (0x1181_28, 0x0000_8b8f), // GFW_PLM
         (0x1182_34, 0x0000_03ff), // GFW_SCRATCH
@@ -1179,9 +1186,6 @@ pub fn preset_restore_ga102() -> Vec<(u32, u32)> {
         (0x8238_28, 0x0000_0000), // FEAT row
         (0x8238_2c, 0x0000_0008), // FEAT row
         (0x823b_00, 0x0000_4b8f), // FEAT PL2 gate (cold)
-        // ---- the no-FLR blocker teardown: WPR2 -> the GA106 cold values ----
-        (0x1fa8_28, 0x0000_0000), // WPR2 HI clear (disable first)
-        (0x1fa8_24, 0x1fff_fe00), // WPR2 LO restore-cold
     ]
 }
 
