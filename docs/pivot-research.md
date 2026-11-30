@@ -305,6 +305,46 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 - 附带收益信号：90HX 农场实测 Gen2 +12% decode（Reddit r/LocalLLM）——
   GA102 pivot+Gen2 同包的收益方向被第三方数据支持。
 
+### recipes.c 六写链验证（2026-11-30 深夜，解释器回放定谳）
+
+Zagitta gpu-unlock `kernel/gpu_unlock/recipes.c` 的 Petri Krohn 六写链
+（本考察早前"无多写类型"结论的**更正**：多写类型存在，在 kmod 谱系，
+不在 Windows cmpunlocker 谱系——两个生态的载荷类型并不互通）。对钉版
+610.x 同构建 booter（image_size 60416 / patch_loc 0x8a10 与本项目资产
+逐位同源）解释器回放：
+
+- **ga102_v67 = 真**。六写全按链序穿过熔丝窗
+  （FUSEADDR=addr / FUSEDATA=val / FUSECTRL=0x800000f2），走链以
+  `reason=exit` 干净收尾（含 stock d100/d400 cleanup 两轮）。回归钉
+  `tests/recipes6_probe.rs`（六写全序 + 无 0x47 毒标记 + exit 终态）。
+- **机制**（比本项目 V67 文法更省的第三种 GA10x 文法）：
+  ① 入口 = stock 签名尾声 `mpopaddret $r3 0x4` @ sp=0xFF3C——弹
+  r3←0x6140（canary 指针）/r1←V1/r0←A1/pc←[0xFF50]=0x1110，落
+  sp=0xFF54（本构建该尾声 = 0x1156 族；recipes 发布地址 0x686 在本
+  构建不解码，疑为 Petri 构建标签差异）；
+  ② 写体 = stock writer **中体重入 @0x1110**（`mov $r11 0x800000f1`
+  起——跳过 prologue 与 0x1fce 参数洗牌，A/V 走 r0/r1 寄存器直递）；
+  ③ 链 = 尾 0x1156 弹 r3..r0 + pc（步距 0x18），**弹出的 r0/r1 即
+  下一写的 A/V**——自交付链，无需 popper/token/form 三件套；
+  ④ canary = 均匀性攻法的自然形：r3→0x6140，r9 == [r3]（填充常量
+  级）；⑤ 容量恰 6（0xFF54+6×0x18=0xFFE4，第 7 帧需 0x1000C 越顶）；
+  ⑥ 清理 = 0x576b（SE/CSB 握手）→0x84c8（r10←r0=3）→0xd52→0x81ee。
+- **AD102 移植（fwmap 版）= 按发布即坏**。入口 0x1e02 在本构建是
+  $r6 形 popper（pc@[sp+0x20]）——"帧布局不变"的假设不成立，走链
+  pc 落进 plant 值词、第 2 步 0 解码死（回归钉同样入
+  recipes6_probe：断言其保持死态）。AD102 六写需从 0x256F/0x25C4
+  writer 本体重新推导（中体重入点 + 入口尾声 + 偏移三件都要重配）。
+- **对本项目车道的影响**：GA10x in-window 容量改写——`synth_ga102`
+  文法（popper/token/form 链）= 2 写，recipes 文法（中体直入）=
+  **6 写**；>6 仍走基座 pivot 车道（bisect 钉 59）。TU102 六写版
+  （0x10b9 入口 + 0x7ea4 干净交棒尾）与本项目 10 写 no-close 链
+  并存：kmod 批量语义（写表按 6 一组、末项重复填满）值得在
+  loader 侧对比验证。
+- **"驱动不接受"的定位**：载荷机制回放为真 → 拒收不在 payload。
+  attempt11 门形态判据（门态不门控驱动接受）+ Turing 小 WPR 实证
+  指向接受侧=驱动车道/WPR 几何/写表内容，30 系台架（I 盘
+  depth59/3w 件）正是回答它的实证路径。
+
 TU102 上 pivot = stockflow 文法 + pitch 栅格拼接，实机定谳 328 写全火
 （attempt9/10）。移植到 30/40 系的四个前提逐 die 审视：
 
