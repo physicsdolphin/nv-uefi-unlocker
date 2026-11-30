@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate restore (ga102, 46-write max-restore) | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate restore (ga102, 46-write max-restore) | --gate bar1 --bar1-size <GiB> | --gate dive [--dive-hops N] (ad102 zero-write walk probe)) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -57,6 +57,7 @@ fn cmd_synth(args: &[String]) {
     let mut out: Option<String> = None;
     let mut family = "tu102".to_string();
     let mut cycle_count: Option<usize> = None;
+    let mut dive_hops: Option<usize> = None;
     let mut cycle_period = 32u32;
     let mut cycle_phase = 0u32;
     let mut cycle_base = 0xC0DE_1000u32;
@@ -71,6 +72,9 @@ fn cmd_synth(args: &[String]) {
             }
             "--cycle-count" => {
                 cycle_count = Some(parse_num(it.next().expect("--cycle-count value")) as usize)
+            }
+            "--dive-hops" => {
+                dive_hops = Some(parse_num(it.next().expect("--dive-hops value")) as usize)
             }
             "--cycle-period" => {
                 cycle_period = parse_num(it.next().expect("--cycle-period value")) as u32
@@ -274,8 +278,20 @@ fn cmd_synth(args: &[String]) {
             );
             w
         }
+        Some("dive") => {
+            if family != "ad102" {
+                eprintln!("falcgen synth: the dive gate is AD102-only (the -0x57 popper ladder exists only in the AD102 booter census)");
+                std::process::exit(2);
+            }
+            let hops = dive_hops.unwrap_or(457);
+            let land = 0xFF59u32 - 0x23 * (hops as u32 - 1);
+            gate_desc = format!(
+                "dive (zero-write walk-health probe: {hops} ladder hops, final landing {land:#06x}; FIELD-UNPROVEN - replay-green, bench pending; the marker in mailbox 0 with zero PRI writes is the pass readback)"
+            );
+            Vec::new()
+        }
         Some(other) => {
-            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-10w|pivot-cycle|bar1)");
+            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-10w|pivot-cycle|bar1|dive)");
             std::process::exit(2);
         }
         None => {
@@ -310,14 +326,19 @@ fn cmd_synth(args: &[String]) {
         (None, _) => 0,
     };
 
-    if writes.is_empty() && gate.as_deref() != Some("pivot") {
+    if writes.is_empty() && !matches!(gate.as_deref(), Some("pivot") | Some("dive")) {
         eprintln!("falcgen synth: the write chain must not be empty");
         std::process::exit(2);
     }
     let budget = falcgen::synth::write_budget(&family);
     if !matches!(
         gate.as_deref(),
-        Some("pivot") | Some("pivot-10w") | Some("pivot-cycle") | Some("six") | Some("restore")
+        Some("pivot")
+            | Some("pivot-10w")
+            | Some("pivot-cycle")
+            | Some("six")
+            | Some("restore")
+            | Some("dive")
     ) && writes.len() > budget
     {
         eprintln!(
@@ -358,6 +379,9 @@ fn cmd_synth(args: &[String]) {
         }
         "tu102" | "ga102" | "ad102" if gate.as_deref() == Some("six") => {
             falcgen::synth::synth_six(family.as_str(), &writes)
+        }
+        "ad102" if gate.as_deref() == Some("dive") => {
+            falcgen::synth::synth_ad102_dive(dive_hops.unwrap_or(457))
         }
         "tu102" => falcgen::synth::synth(&writes, &geo),
         "tu11x" => falcgen::synth::synth(&writes, &falcgen::synth::Geometry::tu11x()),

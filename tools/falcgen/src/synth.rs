@@ -656,6 +656,82 @@ pub fn synth_six(family: &str, writes: &[(u32, u32)]) -> Vec<u8> {
     }
 }
 
+/// AD102 zero-write walk-health probe (`--gate dive`, 2026-11-30). The
+/// entry window matches the FIELD-PROVEN four-write shape (entry token
+/// 0x33FC @sp=0xFF40, V-popper 0x21B2, A1@0xFF60), but the token's route
+/// word @0xFF7C is hijacked to the unique negative-imm popper
+/// `mpopaddret $r11 -0x57` @0xCD5 BEFORE any PRI write fires: the walk
+/// then descends a planted ladder of 0xCD5 landings (net stride -0x23 per
+/// hop, byte phase cycling through all mod-4 classes - each landing is an
+/// explicit byte-level plant, the fill stays the stock 0x19C so a
+/// divergent pc parks in the observable spin instead of running away),
+/// terminates on a token (the final hop's r0 pop carries the stock
+/// mailbox marker into it), publishes through 0x31B5 (I[0x1000]) and
+/// exits through 0x771E (the stock DMEM scrub + clean exit). Readback
+/// contract: the marker in SEC2 mailbox 0 with zero fuse-window triplets
+/// = the overflow DMA, the ROP entry, the ladder mechanics AND the -0x57
+/// stride all work on silicon; the ladder depth is the per-die
+/// stack-underflow bound instrument (the CMP50 lesson: each die's
+/// constraint floor must be measured, not assumed).
+/// FIELD-UNPROVEN: replay-green only; the unaligned pc fetches (every
+/// landing with phase 1/2/3 mod 4) and the -0x57 semantics themselves are
+/// bench questions by construction.
+pub fn synth_ad102_dive(dive_hops: usize) -> Vec<u8> {
+    assert!(
+        dive_hops >= 2,
+        "the dive needs at least two hops (the completion must clear the entry window)"
+    );
+    const FLOOR: u32 = 0xC100; // the TU102 CMP50 stack-underflow prior
+    let first_landing: u32 = 0xFF59; // S_1=0xFF80 -> L_1 = 0xFF80-0x27
+    let last_landing = first_landing - 0x23 * (dive_hops as u32 - 1);
+    assert!(
+        last_landing >= FLOOR,
+        "dive_hops {dive_hops} lands at {last_landing:#x}, below the {FLOOR:#x} underflow prior"
+    );
+    let mut p = vec![0u8; V67_SIZE];
+    let fill = AD_FILL.to_le_bytes();
+    for w in p.chunks_exact_mut(4) {
+        w.copy_from_slice(&fill);
+    }
+    // byte-level plant (landings cycle through all mod-4 phases)
+    let mut put_word = |dmem: u32, v: u32| {
+        let off = (dmem - 0x600) as usize;
+        assert!(off + 4 <= V67_SIZE, "dive word {dmem:#x} outside the image");
+        p[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    // entry window (the four-write shape, write-1 never fires)
+    put_word(0xFF48, AD_FILL); // V1 slot: never consumed as a value
+    put_word(0xFF50, 0x21B2); // entry route: the V-popper
+    put_word(0xFF60, AD_FILL); // A1 slot: never consumed as a value
+    put_word(0xFF68, 0x33FC); // popper route: the token
+    put_word(0xFF7C, 0xCD5); // token route: HIJACK - dive before write-1
+    // the ladder: explicit landings, stock fill everywhere else
+    for k in 0..dive_hops as u32 {
+        put_word(first_landing - 0x23 * k, 0xCD5);
+    }
+    // completion: the final hop's 12-register pop resets r9 to the fill
+    // word while r15 keeps its entry value - the canary pair is unequal,
+    // so the form gadget 0x7A02 must run first (it reloads r15 from the
+    // frame word at L_f+8 and r9 from D[0x5f50]; both are the fill
+    // constant, so the check passes with no entry-state assumption).
+    // Chain: hop r0 pop (L_f+0x53) -> form `mov $r10 $r0` = marker;
+    // form routes straight to 0x31B5 (r11 <- r10, publish I[0x1000],
+    // its canary save clobbers the form route word at L_f+0xc AFTER
+    // consumption - benign) and 0x31B5's tail (pc <- its own entry-sp
+    // word) lands the 0x771E clean exit. The completion spans 20 bytes
+    // (L_f..L_f+0x14), under the 0x23 hop stride, so it never corrupts
+    // the previous landing word; min hops = 2 keeps it clear of the
+    // entry-window live words.
+    put_word(last_landing, 0x7A02); // final landing: the form
+    put_word(last_landing + 8, AD_FILL); // the form's canary word (the
+    // landing phases are unaligned mod 4, so the phase-shifted fill
+    // reads as garbage - plant the exact canary constant)
+    put_word(last_landing + 0xC, 0x31B5); // form route: the publisher
+    put_word(last_landing + 0x10, 0x771E); // publisher tail: clean exit
+    put_word(last_landing + 0x53, MARKER_AD102); // the hop's r0 delivery
+    p
+}
+
 /// All supported families (single source for CLI validation and tests).
 /// The CMP50 stockflow construction, recovered from their GPL-2.0 driver
 /// patch (reference/cmp50hx-unlock, 01-cmp50-stockflow.patch) and FIELD-PROVEN

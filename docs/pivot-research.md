@@ -444,3 +444,101 @@ TU102 上 pivot = stockflow 文法 + pitch 栅格拼接，实机定谳 328 写�
    但 census/文法工作与 GA/AD 同量级）→ AD102（bar1 同包化收益）→
    GA102（收益最薄）。CMP50 教训适用：每 die 的约束下界（栈下溢边界
    类注释）必须先从该 die 的参照材料里找，不要在缺下界的模型下判死。
+
+## AD102 pivot 重考察收案：四墙结构证明 + 零写 dive 探针（2026-11-30，40 系台架就位触发）
+
+40 系实验环境到位，AD102 pivot 从"设计稿不立项"状态重开。本轮用
+`nv-uefi-re` 明文 + interp 全轨迹回放把设计空间走完，结论：**AD102
+pivot 维持关闭，但从"原语缺失"升级为四条独立的结构性死墙**；考察
+副产品 = 一个可实机的零写走链健康探针（`--gate dive`）。
+
+### 0. 前提复核（census 重跑）
+
+- `mpopaddret` 全 imm 域（all-offsets 去重）：负 imm 唯一 =
+  `mpopaddret $r11 -0x57` @0xCD5（另有字节级同型副本 @0xBD5，同 imm
+  无增益）；其余全正向（$r3/$r1/$r0 0x4 族 + $r8 0x8-0xc8 族）。
+  大 |imm|（IMM16SOFF ±0x8000 编码）= 0——GA102 的 -0x1344 单跳在
+  AD102 不存在。
+- `mov $sp $rN` 全镜像唯一 @0x124（sec_plain 0x24）：真指令边界
+  （`mov $r9 0x10000; mov $sp $r9`——booter 早期 init 的栈顶初始化），
+  但续流 0x27..0x6A 是 0x44 字节数据表（全 `???` 未定义编码）——
+  进入即死，假阳性判定维持。
+- `add $sp $rN` = 0；`ld $r15 D[$sp+X]` 命中全为 crypto 数据读（旧判）。
+
+### 1. cycle 文法全轨迹钉死（trace 实证，四写链 pc/sp 全程）
+
+入口 pc=0x33FC sp=0xFF40：token（$r2 形 pop：r0 槽=V@[T+8]、route@[T+0x10]）
+→ popper 0x21B2（r10←r0=V；canary r15←[sp+0x10]；pop r3..r0，A 走 r0@[W+0x20]；
+route@[W+0x18]）→ token（r11←r10=V，r10←r0=A）→ writer 0x256F @X+0x20
+（写 FuseWindow←(r10,r11)；mpush 存 r0=V_{k+1}；canary save @[E-4]；
+尾 0x25C4 pop r0=V_{k+1} 还原；pc←[E]=form route）→ form 0x7A02 @X+0x10
+（canary r15←[sp+4]；r10←r0=V 还原值；pop r0←[X+0x10]=A；route@[X+0x18]）
+→ token → writer……**cycle pitch 0x24，槽位表**（X=A 槽）：
+A@[X] / form-canary@[X+4] / 0x33FC@[X+8] / V_{k+1}@[X+0x14] /
+0x256F@[X+0x1C] / 0x7A02@[X+0x20]（= writer 入口 sp 词 = 尾 route，
+"尾 route = 入口 sp 词"对所有 gadget 成立）。补全段：writer-4 尾 →
+form @FFF0 → 0x31B5 @FFFC（canary save @[E-4]=[FFF8] 覆盖 form route
+词——已消费，良性；r11←r10=marker；publish I[0x1000]；尾 pop pc←[E]
+=0x771E）→ DMEM 全擦 + exit。
+
+### 2. 四墙（每条独立致死于多写拓扑）
+
+梯子机制（trace 验证）：`mpopaddret $r11 -0x57` ≡ pop r11..r0（12 字，
+r9/r15 不可及）→ sp += 0x30-0x57 → **pc←[sp-0x27]**（落点词）；净步距
+-0x23，落点序列 L_k = L_1 - 0x23(k-1)，mod 4 相位循环 1→0→3→2。
+
+1. **gcd(35,36)=1 扫频墙**（杀 form/token/writer-landing + 栅格）：
+   落点步距 35 与 cycle 节距 36 互素 → 多跳梯子的落点扫遍全部 36 个
+   字节类；致命类（V 槽字节、三条 route 词）不可全避。实测逐拓扑：
+   form-landing 死于 m=1（落点恒在 cycle-1 字节 31 = writer-route MSB
+   + form-route 低 3 字节 → form-route 被迫 = 0x?000_0cd5 → 唯一解
+   0xCD5 再臂 → pitch-5 相移 → A 值被迫 ≈0x000702xx）；token-landing
+   死于 m=2（V 槽低字节被迫 0xd5/0x0c）；writer-landing 死于 j=3
+   （token-route MSB 字节类）。
+2. **helper 陈旧性墙**（杀 writer-chain pitch-0x1B 自传播）：writer
+   gadget 每次调用的 0x2529→lcall 0x7b0c 链在 [E-0x20] 留陈旧返回址
+   0x253a（bytes 3a 25 00 00），与下一跳落点 [E-0x1F] 的字节 0..2 重叠
+   → 落点被迫 = 0x00000025/fill 变体 = 无效 pc。fill 常量无论取何值
+   都无法同时满足 canary 均匀性与落点字节（0x256F-fill 修落点 MSB 但
+   byte0 仍 25/6f 错位）。
+3. **mov-sp 假阳性墙**（旧判维持）：唯一 `mov $sp $r9` 续流为数据表。
+4. **对齐替代缺席墙**（旧判维持）：$r15 形 popper 0、ld $r15 恢复形 0。
+
+GA102 为何活着：它的 -0x1344 popper 是**单跳且全对齐**（-0x1344 ≡ 0
+mod 4，落点 0xE674 ≡ 0），落点只有一个、无扫频；AD102 的唯一负跳
+-0x57 ≡ 1（mod 4）强迫多跳且相位漂移——两 die 的差异 = "有没有大
+|imm| 单跳原语"，这就是普查表那格的全部含义。
+
+### 3. 副产品：零写 dive 探针（`--gate dive`，FIELD-UNPROVEN 待实机）
+
+考察中发现的 fill=0xCD5 自传播性（每个 fill 词都是合法落点）不可用于
+栅格（墙 1），但给出了台架仪器：**入口复刻四写形状（FIELD-PROVEN 的
+dispatch 契约），token route 劫持 0xCD5，在任何 PRI 写之前下沉 N 跳**
+（显式落点种值，fill 保持 0x19C——发散 pc 落在可观察自旋而非野跑），
+终点 form-介导补全（hop 的 r0 pop 交付 marker → form 修 r15/r9 canary
+对 → 0x31B5 publish I[0x1000] → 0x771E 全擦退出）。
+
+**判据 = mailbox 0 收到 0x67b00001 且零 fuse-window 三联** = 签名 DMA
+溢出、ROP 入口、-0x57 步距、非对齐 pc 取指全部硅上成立；跳数即
+stack-underflow 下界仪器（CMP50 教训：每 die 下界必须实测）。实现
+`synth_ad102_dive(hops)` + chain_replay 回归（hops=2/8/40/100/457 全绿：
+exit 干净 + 零 PRI 写 + marker 发布；457 跳落点恰 0xC100 = TU102 先验
+下界）。三个回放期修复入档：hop 的 12 寄存器 pop 会覆 r9（r15 不可及）
+→ canary 对失衡 → form 必须先行；form 的 canary 词 [L_f+8] 处于非对齐
+相位（读值 ≠ fill）→ 显式种对齐常量；0x31B5 尾弹 pc←[自身入口 sp 词]
+（stock trace FFFC 实证）。min hops=2（completion 不得覆盖入口窗口活词）。
+
+### 4. 40 系台架包（.ad10x-bench/，未点火，门控照旧）
+
+| 件 | sha256 前缀 | 角色 |
+|---|---|---|
+| v67-ad102-four-plm.bin | 44c36b2d | 生产件：逐字节复现金标（SS 解锁四写链） |
+| v67-ad102-six-witness.bin | 5341363d | 容量验证件：六写判别式（0x1480/0x1484/0x1488 递增值） |
+| v67-ad102-dive40.bin | b55947f5 | 首发安全探针：40 跳（落点 0xF33B，浅）零 PRI 写 |
+| v67-ad102-dive457.bin | e25f6da0 | 下界探针：457 跳（落点 0xC100 = TU102 先验） |
+
+台架序列：① ssdiag 冷采样 + 身份钉死（PCI vendor:device + ROM hash）；
+② dive40（零写，最安全首发——只验证攻击面不碰任何门）；③ four-plm
+（生产解锁）；④ six-witness（容量上界实测）；⑤ dive457（下界测定，
+可选）。首秀前注意：40 系新机 = 新 GOP/新 ACPI 路径，loader 载具问题
+（GOP 断连/交棒）与 payload 无关，首用 tx 载具按 H/I 盘同流程。

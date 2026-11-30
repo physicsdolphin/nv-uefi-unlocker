@@ -376,3 +376,54 @@ fn ad102_four_write_chain_walks_in_order() {
         );
     }
 }
+
+// ---- AD102 dive probe (2026-11-30, the 40-series bench instrument) ----
+// Zero-write walk-health probe: the four-write entry shape with the
+// token's route hijacked to the unique negative-imm popper
+// `mpopaddret $r11 -0x57` @0xCD5 BEFORE any PRI write; a planted ladder
+// of explicit 0xCD5 landings descends at the -0x23 net stride (byte
+// phases cycle all mod-4 classes), then a form-mediated completion
+// publishes the stock marker through 0x31B5 and exits via 0x771E.
+// Pass readback: marker in mailbox 0, ZERO fuse-window triplets. The
+// hop count parameterizes the per-die stack-underflow bound instrument.
+#[test]
+#[ignore = "dive walk: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored --nocapture ad102_dive"]
+fn ad102_dive_probe_replays_zero_write() {
+    let Some(dir) = sec_dir() else { return };
+    for hops in [2usize, 8, 40, 100, 457] {
+        let payload = falcgen::synth::synth_ad102_dive(hops);
+        assert_eq!(payload.len(), 64000);
+        let img = std::fs::read(dir.join("AD102_image_dbg.bin")).expect("AD102_image_dbg.bin");
+        let secseg = std::fs::read(dir.join("AD102_sec_plain.bin")).expect("AD102_sec_plain.bin");
+        let mut booter = img[..0x100].to_vec();
+        booter.extend_from_slice(&secseg);
+        let mut ip = Interp::new();
+        ip.max_steps = 200_000;
+        ip.stop_after_dma = false;
+        ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+        ip.pc = AD102_ENTRY_PC;
+        ip.sp = AD102_ENTRY_SP;
+        ip.run(&booter, 0);
+        assert_eq!(
+            ip.exit_reason, "exit",
+            "dive hops={hops}: dirty exit ({})",
+            ip.exit_reason
+        );
+        let iw = ip.io_writes.clone();
+        let mut i = 0;
+        let mut triplets = 0;
+        while i + 2 < iw.len() {
+            if iw[i].0 == 0x1C100 && iw[i + 1].0 == 0x1C200 && iw[i + 2].0 == 0x1C000 {
+                triplets += 1;
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        assert_eq!(triplets, 0, "dive hops={hops}: the probe must not write PRI");
+        assert!(
+            iw.contains(&(0x1000, falcgen::synth::MARKER_AD102)),
+            "dive hops={hops}: marker not published"
+        );
+    }
+}
