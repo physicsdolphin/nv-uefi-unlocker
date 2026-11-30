@@ -14,7 +14,7 @@
 - #99 handoff-relock fix; GOP ordering default-on; maker one-key install.
 
 ### rc4 — Diagnostic handoff and the Turing verdict
-- `\tx-no-flr.txt`: marker-gated FLR-skip handoff (#242 ablation vehicle; later ruled architecturally unreachable on the 3060 bench (B7) and demoted to **forensics-only**).
+- `\tx-no-flr.txt`: marker-gated FLR-skip handoff (#242 ablation vehicle). **Per-family semantics settled**: 20-series **must NOT FLR** — the Turing FEAT PLM does not survive an FLR (it relocks to 0xffffff8f after; 13th fire evidence), and the loader's Turing lane skips FLR unconditionally (the booter sanitize 0xdead5ec2 is the cleanup — the cmp50hx chain shape). 30-series **must FLR** — B7 ruled no-FLR architecturally unreachable (a fired heavy-secure SEC2 can only be stopped by FLR or power loss). 40-series **both work** — without the FLR, the Windows driver FLRs the function itself during init and rescues the card (#99 field record: the AON unlock survives that driver-initiated FLR).
 - stop-on-failure safety add-on (retired in the rc8 sweep); Turing legacy four-quadrant verdict (both gate states die on the non-GSP path).
 
 ### rc5 — Handoff blind-spot observers

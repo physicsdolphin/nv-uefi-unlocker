@@ -14,7 +14,7 @@
 - #99 交棒重锁修复；GOP 顺序默认开；maker 一键安装。
 
 ### rc4 —— 诊断交棒与 Turing 定谳
-- `\tx-no-flr.txt`：marker 门控 FLR 跳过交棒（#242 消融载具；后经 3060 台架 B7 定谳 no-FLR 架构性不可达，转**取证限定**）。
+- `\tx-no-flr.txt`：marker 门控 FLR 跳过交棒（#242 消融载具）。**三系语义定谳**：20 系**必须不 FLR**——Turing FEAT PLM 不活过 FLR（FLR 后回锁 0xffffff8f，13th fire 实证），loader 的 Turing 车道无条件跳过 FLR（booter sanitize 0xdead5ec2 收尾 = cmp50hx 链形）；30 系**必须 FLR**——B7 定谳 no-FLR 架构性不可达（已发射的 heavy-secure SEC2 只能被 FLR 或断电停止）；40 系**均可**——不 FLR 时 Windows 驱动 init 会自行 FLR 该 function 把卡救回（#99 field record：AON 解锁活过那次驱动发起的 FLR）。
 - stop-on-failure 安全附加件（后随 rc8 大扫除退役）；Turing 传统模式四象限定谳（非 GSP 路径两态全灭）。
 
 ### rc5 —— 交接盲区观测三件套
