@@ -948,6 +948,30 @@ so no transaction was attempted and nothing was written"
                 bm.release();
                 info!("TX: bridge BME restored after the failure FLR");
             }
+            // Native-GOP rebuild on the failure path too (the 2026-11-30
+            // operator question "emergency stop then no native-gop
+            // recovery?"): the rebuild block inside tx runs only on the
+            // success handoff, so every failure boot before this change
+            // walked a dark handoff - on MUX laptops the measured cost is
+            // the 100%-brightness lock (ad107-28e0/brightness-gop-skip-
+            // OBSERVATION.md), and on CSM boards the rebuild IS the only
+            // CSM-safe recovery (the generic ConnectController hangs,
+            // #107 - never called here). The card is post-emergency-FLR =
+            // the fresh-reset state GOP init expects, so this is the
+            // native-like ordering. The rebuild's own axiom bounds it:
+            // any internal failure keeps boot state and bootmgfw
+            // self-establishes; `reconnect = off` still wins. The claim's
+            // gop_seen/attrs context is gone here, so a hybrid-display
+            // box pays the ~2s no-child attempt (issue #261: harmless
+            // SUCCESS-without-child) - accepted over leaving the class
+            // unrecovered. The EBUSY refusal path stays dark on purpose:
+            // no FLR, no MMIO write, the display engine never left the
+            // boot-GOP state.
+            if !config::reconnect_off() {
+                if let Err(e) = crate::gop_native::recover(g.handle, &pci, None) {
+                    info!("TX-FAIL: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+                }
+            }
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }

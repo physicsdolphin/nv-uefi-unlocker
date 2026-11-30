@@ -560,3 +560,53 @@ loader 的 unlock=false = 预期非事件（判别式载荷不含 PLM flip）。
 可读（同 GA106 反 TU106）。冷基线全记录入 evidence README
 （FEAT_READOUT_1=0x00410080 非零 = 出厂限速在位，解锁目标成立）。
 本机 BAR1 已被固件开到 8G 支持上限（size_idx 13），bar1 车道无增益。待补打：dive40/457（走链健康 + 下界测定；-0x57 语义与非对齐 pc 取指的硅上判决）。附带归档：native GOP 跳过后内屏亮度卡 100%（brightness-gop-skip-OBSERVATION.md，对照 B 站联想卡 0%，handoff craft 车道首条 MUX 笔记本代价实测）。
+
+### 6. dive 双发判决：对齐墙（第五墙，硅执行级）+ 深度仪器失效（2026-11-30 深夜，docs/evidence/ad107-28e0/dive-verdict-FIRSTHOP-DEAD.md）
+
+dive40（落点 0xF33B）与 dive457（落点 0xC100）**同型同点死亡**：HALT
+轮询 5s 超时、`CPUCTL=0x00000000`（无 HALT 标志的故障停机）、
+`MAILBOX0=0x35a57000`（WprMeta 原封 = marker 从未发布）、
+**`EXCI=0x00acd59c`**。两发死在同一点 = 第一跳，457 跳从未出场。
+
+定谳（EXCI 指纹）：对齐掩蔽假设下硅从 [0xFF58] 取 pc = 字节
+[9c,d5,0c,00] = 0x000CD59C——与 EXCI 低三字节逐位族匹配（byte2 差
+flag 位）；wild pc 越出 IMEM → 取指故障 → 故障停机。替代解释
+（imm 无符号误解码 → 相位读 fill 0x00019C00 类）与指纹不匹配，排除。
+**本硅 falcon 从 DMEM 取 pc 按 4 字节对齐掩蔽——步距奇数（-0x27）的
+唯一负跳原语，落点天生非对齐，硅上连一跳都执行不了。**
+
+- **第五墙（对齐墙）**：在四条设计墙之前生效——AD102 族 pivot 关闭
+  升级为五墙终局（四设计 + 一硅执行）。ROP 设计规则新增：帧链 pc 词
+  必须 4 对齐（四 die 所有 FIELD-PROVEN 链全部对齐链 = 这不是巧合）。
+- **深度下界仪器 = 原语级失效**：40 跳浅版同死，下界测定在本原语下
+  不可达（对齐落点的下降原语不存在）。CMP50 教训的"缺下界"问题在
+  Ada 保持未知且已知不可用梯子测。
+- **安全模型成立**：两发失败零 PRI 写（mailbox 未动、门全冷），FLR
+  干净收尾，Windows 正常链入。
+- per-family 残余：GA100/TU102 等的取指对齐行为未实测（同架构预期
+  同掩蔽）。
+- 附带发现（已修）：超时 unwind 缺 `stock signature restored`（宪法
+  §9.5 在 HALT-wait 分支未执行）——tx_booter.rs:710 `?` 直传绕过
+  tx.rs 恢复块；两 fire 分支已补 restore-on-propagate。
+- 附带修复（失败 handoff 重建，见 §7）。
+
+### 7. 失败 handoff 补 native-GOP 重建（2026-11-30 深夜，操作员两问触发的行为修正）
+
+**问**：紧急停机后缺 native-gop 恢复走暗交棒是刻意设计吗？CSM 用户走到紧急停机不恢复会出问题吧？
+
+**判读**：半刻意。NVIDIA 重连跳过 = 有据设计（三失败形态 #105/#55/R7000
+实证族 + 公理"错误重连不如不连"）；但失败 unwind 提前 return 绕过了
+native-GOP 重建块——**重建是 merge 后的默认行为，失败 boot 静默不跑**
+= 实现缺口非设计决定。代价已实测：G614JV 的 100% 亮度锁死正是失败
+boot（six-witness EIO）。CSM 上更尖锐：**重建本来就是 CSM 类的唯一
+安全恢复**（generic ConnectController 在 CSM 挂死，#107）——失败路径
+跳过它 = CSM 失败 boot 全盲（BiosVideo 断开 + FLR 清场 + 零恢复），
+而 CSM/矿卡受众恰是研究载荷失败率最高的人群。
+
+**修复**（main.rs 失败处理器，紧急 FLR **之后**——卡是全新重置态 =
+GOP init 的 native 级初始化面）：失败路径补跑同款 `gop_native::recover`
+（`reconnect = off` 臂仍最优先；重建自身公理兜底：内部失败即保持 boot
+原样交给 bootmgfw）。claim 的 gop_seen/attrs 上下文在失败路径已不可
+得 → 混合接屏机型付 ~2s 的 no-child 空试（#261：无害 SUCCESS-without-
+child）。EBUSY 拒绝路径保持暗交棒（刻意：无 FLR、无 MMIO 写、显示
+引擎从未离开 boot-GOP 态）。§9.5 签名恢复缺口同批已修（上节）。

@@ -678,9 +678,18 @@ pub fn synth_six(family: &str, writes: &[(u32, u32)]) -> Vec<u8> {
 /// stride all work on silicon; the ladder depth is the per-die
 /// stack-underflow bound instrument (the CMP50 lesson: each die's
 /// constraint floor must be measured, not assumed).
-/// FIELD-UNPROVEN: replay-green only; the unaligned pc fetches (every
-/// landing with phase 1/2/3 mod 4) and the -0x57 semantics themselves are
-/// bench questions by construction.
+/// FIELD-FAILED on AD107 silicon (2026-11-30, dive40+dive457 byte-identical
+/// deaths at the FIRST hop): the falcon pc fetch from DMEM masks the low 2
+/// bits - the landing word at L=0xFF59 (all 1/2/3 mod-4 phases are forced
+/// by the odd -0x27 stride) reads phase-shifted bytes, EXCI latched
+/// 0x00acd59c ~= the [FF58] misread 0x000CD59C, and the core died in a
+/// fault stop (CPUCTL=0, no HALT flag) before any PRI write. The ladder
+/// cannot execute even one hop; the depth-bound instrument is primitive-
+/// dead on this family, and the pivot closure gains a fifth wall (the
+/// alignment wall) upstream of the four design walls. Kept for future
+/// booter builds / other families whose fetch-alignment semantics may
+/// differ (untested there).
+#[deprecated(note = "FIELD-FAILED on AD107: the falcon pc fetch from DMEM is 4-byte aligned; odd-stride landings misread - see docs/evidence/ad107-28e0/dive-verdict-FIRSTHOP-DEAD.md")]
 pub fn synth_ad102_dive(dive_hops: usize) -> Vec<u8> {
     assert!(
         dive_hops >= 2,

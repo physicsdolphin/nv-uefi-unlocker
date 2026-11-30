@@ -1322,7 +1322,19 @@ pub fn run_transaction(
         // CTL-bit7, 3s quiet window, the #17/#62 matrix arm - was retired
         // 2026-11-25 with its marker; the field-proven default fire is the
         // only path.)
-        tb::booter_fire_direct(gpu, &hdr, booter_view, meta_dma.dev)?;
+        if let Err(e) = tb::booter_fire_direct(gpu, &hdr, booter_view, meta_dma.dev) {
+            // Constitution §9.5: never leave a V67-published meta page
+            // behind. The fire's internal polls (HALT/PLM wait) unwind
+            // THROUGH here on timeout - restore before propagating (the
+            // booter_ok block below only covers non-propagating paths;
+            // first observed on the AD107 dive40/457 shots 2026-11-30,
+            // docs/evidence/ad107-28e0/dive-verdict-FIRSTHOP-DEAD.md).
+            let meta = unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
+            tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            info!("TX: stock signature restored (booter-wait unwind)");
+            return Err(e);
+        }
     } else {
         // Canonical wait split (unlock_610.c falcon_hs): the GA102 V67's
         // tail is the fill self-loop - the booter never halts and writes no
@@ -1335,7 +1347,15 @@ pub fn run_transaction(
         } else {
             tb::BooterWait::Halt
         };
-        tb::booter_fire(gpu, &hdr, booter_view, meta_dma.dev, wait)?;
+        if let Err(e) = tb::booter_fire(gpu, &hdr, booter_view, meta_dma.dev, wait) {
+            // Constitution §9.5 on the propagated-timeout path (see the
+            // turing branch above for the full note).
+            let meta = unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
+            tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            info!("TX: stock signature restored (booter-wait unwind)");
+            return Err(e);
+        }
     }
     info!("TX: booter fired");
 
