@@ -172,18 +172,26 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
   teardown 收尾。`synth_ga102_writes` 已实现（capacity 2，in-window；
   writes[0] 结构性固定为 PLM flip），CLI `--family ga102 --gate pivot`
   已接线（无 writes = 金标 2a0aa1f8 ✓）；
-- **AD102 文法全闭环（synth_ad102 put-list + writer dis + trace 三源对齐，
-  2026-11-30）**：token **0x33FC**、form-args **0x7A02**、writer **0x256F**
-  （尾 **0x25C4** `mpopaddret $r3 0x4`；canary **0x5F50**；body =
-  `r0←r10 / r1←r11` 保存形——**无 r11←r0 自交付**，与 GA102 同，cycle 必经
-  popper+token+form 四件套）；V 交付 popper = **0x21B2**（$r3 形，写 1 的
+- **AD102 文法全闭环（synth_ad102 put-list + writer dis + trace 三源对齐 +
+  chain_replay 回归钉死，2026-11-30）**：token **0x33FC**、form-args **0x7A02**、
+  writer **0x256F**（尾 **0x25C4** `mpopaddret $r3 0x4`；canary **0x5F50**；
+  body = `r0←r10 / r1←r11` 保存形——**无 r11←r0 自交付**，与 GA102 同，cycle
+  必经 popper+token+form 四件套）；V 交付 popper = **0x21B2**（$r3 形，写 1 的
   V1 交付）；**cycle pitch = 0x24**（W 帧 FF6C→FF90→FFB4→FFD8，四写占满
   FF48-FFFC，payload 顶恰满）——**in-window 容量 = 恰好 4（全用，零余量）；
   >4 写 = 次级栈基址重定点**（候选基址 payload 0x8000 → span ≈0x7940 ≈
   **~830 写** @0x24 步距），与 GA102 的 >2 写共用同一设计步（mov-sp 原语
   语境验证 + 低位 DMEM 存活集研究）。AD102 writer body 逐指令表已入档
   （add sp/mpush/canary 0x5F50/保存形/三连 lcall 0x7acc 熔丝窗/校验/
-  0x25C4 尾）；
+  0x25C4 尾）。**四写链回放测试已钉**（chain_replay ad102：四写全序 +
+  熔丝窗三联精确匹配，同 TU102/GA102 车道回归）；
+- **AD102 基址 pivot 深度普查（2026-11-30）**：`mpopaddret $r8` 族 7 位点
+  （imm 0x8-0xc8，全正向）+ `mpopaddret $r11 -0x57` @0xcd5（唯一负 imm，
+  步距 -0x23 = 35B/hop——到 EC48 级落点需 ~86 跳，梯子/栅格内存冲突，
+  不可行）；`mov $sp $r9` @0x124 续流未解码（同 GA102 假阳性模式）；
+  **AD102 大负 imm popper = 缺失**，基址重定位原语 = 设计步阻塞项。
+  四写链已覆盖 cf3566d0（bar1-64g 八卡工件）= 实际用例完备，>4 = 研究
+  车道不立项；
 - **AD102 cycle 同轮解出（trace，pc=0x33fc sp=0xff40 入口）**：四写全解码
   （WPR_CFG/FBPA/WPR/FEAT 熔丝窗 + marker 0x67b00001 + 收尾 0xf100）。
   cycle = writer(0x256f，尾 0x25c4) → **`mpopaddret $r0 0x4` @0x7a1b**
