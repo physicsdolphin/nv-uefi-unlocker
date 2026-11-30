@@ -527,7 +527,12 @@ pub fn six_pad(writes: &[(u32, u32)]) -> [(u32, u32); SIX_MAX_WRITES] {
 /// Fill = 0x4a7 (the stock golden's canary constant; the TU body's
 /// check reads [r3=0x6140] = the fill and compares the saved r9, which
 /// mirrors the fill at dispatch).
-pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
+/// Shared TU10x six-write body: the v3 $r2 dispatch contract, with the
+/// clean-handoff exit gadget as the only per-die parameter. TU102 exits
+/// through 0x7EA4 (constructs the cleanup argument r10=3 internally);
+/// TU116's twin 0x7E9A takes it from the stack word [sp+8] instead
+/// (`exit_arg` plants it at payload 0xF9F8).
+fn synth_six_tu10x(writes: &[(u32, u32)], exit_pc: u32, exit_arg: Option<u32>) -> Vec<u8> {
     let writes = six_pad(writes);
     let mut p = vec![0u8; V67_SIZE];
     let fill = 0x4A7u32.to_le_bytes();
@@ -536,7 +541,7 @@ pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
     }
     let mut put = |off: u32, v: u32| {
         let o = off as usize;
-        assert!(o + 4 <= V67_SIZE, "six-tu102 word {off:#x} outside the image");
+        assert!(o + 4 <= V67_SIZE, "six-tu10x word {off:#x} outside the image");
         p[o..o + 4].copy_from_slice(&v.to_le_bytes());
     };
     put(0x1100, 7);
@@ -558,7 +563,12 @@ pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
     put(0xF9DC, 0x1F89); // frame 6: ret -> shuffle + $r2 pop
     // frame 7 @FFE0 ($r2 shape: 3 regs popped, sp+=4, pc read at +0x10):
     // pc -> the clean handoff exit
-    put(0xF9F0, 0x7EA4); // -> r0<-r10=1, r10=3, lcall 0xccb (the golden's exit)
+    put(0xF9F0, exit_pc);
+    if let Some(v) = exit_arg {
+        // the TU116 exit tail (0x7eaa) reads its cleanup argument from
+        // [sp+8] = DMEM 0xFFF8 (TU102 constructs r10=3 internally)
+        put(0xF9F8, v);
+    }
     // slots: write-1 rides the entry pop (r1@FF44=V1, r0@FF48=A1), frames
     // 1..5 carry writes 2..6 in their popped r1/r0 slots (+8/+0xC)
     for k in 1..6usize {
@@ -567,6 +577,40 @@ pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
         put(base + 0xC, writes[k].0); // r0 = A_{k+1}
     }
     p
+}
+
+/// TU102 six-write chain, v3 dispatch contract (2026-11-30 bench).
+/// THE REAL DISPATCH POP = $r2-FORM AT sp=0xFF40 (r2←[FF40], r1←[FF44],
+/// r0←[FF48], pc←[FF4C], stride 0x10): proven by the stockflow 10w
+/// (today-green) whose entry frame sits at FF40/FF4C, and by attempts
+/// 12/13 - the FF38-$r3 layout fired write-1 into a garbage fuse row
+/// (PLM stayed closed) then spun in the 0x6521 SE/CSB handshake. The
+/// small-WPR meta shifts the booter's dispatch stack by 8 bytes vs the
+/// big-WPR era the stock golden (b0ec9029) was proven in.
+/// Completion = the golden's own proven cascade shape: frame-6 carries
+/// r0=1 and routes to 0x1f89 (the shuffle: r10←r0, then its canary
+/// check passes with the uniform fill, then the $r2 pop at 0x1f96) →
+/// frame-7 @0xffe0 routes to 0x7ea4 (r0←r10=1, r10=3, lcall 0xccb) -
+/// the exact pre-0x7ea4 register state the stock golden constructs.
+/// Fill = 0x4a7 (the stock golden's canary constant; the TU body's
+/// check reads [r3=0x6140] = the fill and compares the saved r9, which
+/// mirrors the fill at dispatch).
+pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
+    synth_six_tu10x(writes, 0x7EA4, None)
+}
+
+/// TU11x (TU116) six-write chain: the TU102 v3 dispatch contract with the
+/// exit swapped to the TU116 twin. Shape-verified on TU116_sec_plain
+/// (2026-11-30): body 0x10b9 / shuffle 0x1f89 / cleanup entry 0x1bdc (=
+/// TU102 0xccb) / writer tail 0x10ff all decode instruction-identical;
+/// 0x7ea4 decodes as unrelated code (the same one-word divergence the
+/// pinned TU11x golden carries in its park slot: 0x7e9a). The TU116 exit
+/// (0x7e9a: r0←r10; lbra 0x7eaa) reads the cleanup argument from the
+/// stack word [sp+8] instead of constructing r10=3 - planted as 3.
+/// Replay-pinned on TU116_image_dbg[..0x100]+sec_plain
+/// (tests/recipes6_probe.rs). FIELD-UNPROVEN: no TU11x silicon round yet.
+pub fn synth_six_tu11x(writes: &[(u32, u32)]) -> Vec<u8> {
+    synth_six_tu10x(writes, 0x7E9A, Some(3))
 }
 
 /// GA102 six-write chain (fill 0x19c, entry = the $r3 epilogue 0x1156
@@ -655,6 +699,7 @@ pub fn synth_six_ad102(writes: &[(u32, u32)]) -> Vec<u8> {
 pub fn synth_six(family: &str, writes: &[(u32, u32)]) -> Vec<u8> {
     match family {
         "tu102" => synth_six_tu102(writes),
+        "tu11x" => synth_six_tu11x(writes),
         "ga102" => synth_six_ga102(writes),
         "ad102" => synth_six_ad102(writes),
         other => panic!("six-write grammar is not defined for family '{other}'"),
@@ -1185,6 +1230,9 @@ pub fn budget_table() -> String {
     t.push_str("\n    --gate six    1..=6 writes (free-form A/V, repeat-last padded; 6/6 delivered, canary a=0xc0de00a5 b=0xc0de00a4)");
     t.push_str("\n    --gate pivot-cycle 3..=59 (the depth validator: single-target mod-32 witness)");
     t.push_str("\n    >59 writes on ga102 = a second-base-pivot design step (not built)");
+    t.push_str("\n  tu11x gate lanes:");
+    t.push_str("\n    --gate six    1..=6 writes (replay-green on TU116 plaintext, FIELD-UNPROVEN - no TU11x silicon round yet)");
+    t.push_str("\n    pivot         census-closed: no mov-sp carrier (stockflow impossible), no big-imm hop, every negative-imm net stride odd (-0x27/-1/+15) - docs/pivot-research.md");
     t
 }
 

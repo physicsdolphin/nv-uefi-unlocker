@@ -304,8 +304,8 @@ fn ad102_published_port_stays_dead() {
 
 // ---- synth-path pins: the shipped generator's bytes must replay green
 // too (the probe payloads above are hand-built reproductions; these call
-// the production synth_six_* functions - including the TU102 fill being
-// the bench-proven 0xCBD rather than the upstream 0x4a7). ----
+// the production synth_six_* functions - the TU102 variant is the v3
+// dispatch contract, fill 0x4a7 with r9 mirroring the fill at dispatch). ----
 
 #[test]
 #[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
@@ -343,6 +343,42 @@ fn synth_six_tu102_replays_green() {
     let ip = run_six_regs("TU102_run.bin", None, payload, 0x10B9, 0xFF50, 0x4A7, w[0].0, w[0].1, 2_000_000);
     assert_eq!(ip.exit_reason, "exit", "reason={}", ip.exit_reason);
     assert_eq!(fold(&ip.io_writes), w.to_vec());
+}
+
+#[test]
+#[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_six_tu11x_replays_green() {
+    // TU116: the TU102 v3 dispatch contract with the exit twin 0x7e9a
+    // (cleanup argument read from the planted stack word [sp+8]=3).
+    // The booter image = TU116_image_dbg[..0x100] + TU116_sec_plain.bin
+    // (the same splice recipe byte-verified on TU102: run == img[:0x100]+sec).
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+        (0x1FA824, 0x1FFF_FE00),
+        (0x1488, 0xC0DE_0001),
+    ];
+    let payload = falcgen::synth::synth_six_tu11x(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six_regs(
+        "TU116_image_dbg.bin",
+        Some("TU116_sec_plain.bin"),
+        payload,
+        0x10B9,
+        0xFF50,
+        0x4A7,
+        w[0].0,
+        w[0].1,
+        2_000_000,
+    );
+    eprintln!(
+        "recipes6-tu11x: halted={} reason={} steps={} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.io_writes.len()
+    );
+    assert_eq!(ip.exit_reason, "exit", "reason={}", ip.exit_reason);
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "recipes6-tu11x: six writes in chain order");
 }
 
 #[test]

@@ -610,3 +610,36 @@ GOP init 的 native 级初始化面）：失败路径补跑同款 `gop_native::r
 得 → 混合接屏机型付 ~2s 的 no-child 空试（#261：无害 SUCCESS-without-
 child）。EBUSY 拒绝路径保持暗交棒（刻意：无 FLR、无 MMIO 写、显示
 引擎从未离开 boot-GOP 态）。§9.5 签名恢复缺口同批已修（上节）。
+
+### 8. TU116 pivot census 定谳：四路关闭，？ = 0（2026-11-30 深夜，16 系台架卡就位触发）
+
+16 系实验卡就位，TU116 pivot 按 AD102 同工序普查 + 算术定界。结论：
+**无需实机探针即关闭**，`--gate pivot` 对 tu11x 硬拒：
+
+| 路 | TU116 census 事实（all-offsets 全偏移去重） | 判决 |
+|---|---|---|
+| `mov $sp` 载具（TU10x stockflow 的唯一搬运原语） | **0 处**（TU102 有 9 处） | 死——FIELD-PROVEN 的 CMP50 架构在 TU116 无载具 |
+| 大 \|imm\| 单跳（GA102 -0x1344 类，IMM16SOFF ±0x8000） | **0 处**（最大 \|imm\| = +0x88） | 死 |
+| 负 imm 梯子（下行） | 仅 3 例：`$r11 -0x57` 净 -0x27（≡1 mod 4）@0x6e9a、`$r11 -0x31` 净 **-1**（≡3）×3、`$r11 -0x21` 净 +15（≡3，实为上行） | 死——全部奇净步距。对齐墙类（AD107 硅证 pc 取指 4 字节掩蔽；TU116 未实测，同核预期同掩蔽）；且净 -1 = gcd(1,0x18)=1 **全字节扫频**，即使取指容忍非对齐也独立致死 |
+| 对齐正步距 + sp wrap 上行 | 全部对齐（净 +8..+0xAC），但跨 0x10000 的落点必落在非控区 [0x000,0x600)——单跳清空该区需净步距 ≥ 0x604，普查最大仅 0xAC；wrap 语义本身未证 | 死——**无需先证 wrap：即使良性 wrap，梯子也到不了控制区**（DMA 覆盖 0x600..0x10000，落进非控区即取指死亡） |
+
+per-family 残余同 AD102 判决口径：对齐掩蔽 = falcon 核微架构行为，非
+Ada 特有——AD107 只是首个硅上实测点（dive 探针存在的理由恰是 AD10x
+只有奇步距负跳原语）；TU102/GA102 的 FIELD-PROVEN pivot 从未触题，
+因为它们的搬运原语天然对齐（mov $sp r6=0xC100 / -0x1344 ≡ 0 mod 4）。
+四 die 所有 FIELD-PROVEN 链的帧链 pc 词无一例外 4 对齐。
+
+**副产品 = TU116 six（recipes 直入文法）落地**：TU102 v3 派发契约逐
+gadget 形状核对（body 0x10b9 / shuffle 0x1f89 / 清理入口 0x1bdc =
+TU102 0xccb 同形 / writer 尾 0x10ff 同形——TU10x 金标只差 park 一词的
+结论成立到 six 全链）；唯一真分叉 = exit：TU116 的 0x7ea4 是无关码
+（`mov $r1 -0x70; ???`），0x7e9a 才是双胞胎（`r0←r10; lbra 0x7eaa`，
+其尾 `r10←[sp+8]; lcall 0x1bdc` 从栈词取完成常量而非内部构造
+r10=3）——synth_six_tu11x = v3 契约 + exit 0x7e9a + 种 3 @payload
+0xF9F8。replay probe（TU116_image_dbg[..0x100]+sec_plain 拼接，
+配方字节级验证自 TU102 run == img[:0x100]+sec）：**1519 步 exit 干净、
+六写全序**，四族 8 probe 全绿。FIELD-UNPROVEN：16 系硅上零轮次。
+
+16 系矩阵：**传统 2 写**（c79208ac 金标）/ **six 6 写**（replay 绿，
+台架待首秀——判别式先行，同 AD107 惯例；#246/#280 交棒 caveat 是
+SS 门链的头号观察点，six-witness 零门写不受影响）/ **pivot 0**。

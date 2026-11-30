@@ -177,7 +177,7 @@ fn cmd_synth(args: &[String]) {
                     gate_desc = "pivot (GA102 base-pivot lane, FIELD-PROVEN on GA106 2026-11-30: the bendy2/90HX-stockflow chain + the -0x1344 popper pivot to the secondary grid @0xE074; capacity 59; attempt B6 depth59 delivered 59/59 with WITNESS 0xc0de2019 = the exact full-traversal value - the landing-height question closed; the B2/B4 canary zeros were the post-walk erase race, not non-delivery)".to_string();
                 }
                 other => {
-                    eprintln!("falcgen synth: --gate pivot is not available for family '{other}' yet (tu102 field-proven to 328, ga102 in-window to 2; ad102 grammar decode in progress - docs/pivot-research.md)");
+                    eprintln!("falcgen synth: --gate pivot is not available for family '{other}' (tu102 field-proven to 328; ga102 to 59; tu11x census-closed: no mov-sp carrier, no big-imm hop, every negative-imm net stride odd - docs/pivot-research.md; ad102 five walls incl. the silicon alignment wall)");
                     std::process::exit(2);
                 }
             }
@@ -200,8 +200,8 @@ fn cmd_synth(args: &[String]) {
             }
         }
         Some("six") => {
-            if !matches!(family.as_str(), "tu102" | "ga102" | "ad102") {
-                eprintln!("falcgen synth: --gate six is tu102|ga102|ad102-only (the recipes.c direct-entry grammar)");
+            if !matches!(family.as_str(), "tu102" | "tu11x" | "ga102" | "ad102") {
+                eprintln!("falcgen synth: --gate six is tu102|tu11x|ga102|ad102-only (the recipes.c direct-entry grammar)");
                 std::process::exit(2);
             }
             let six_writes = match writes_s {
@@ -219,7 +219,7 @@ fn cmd_synth(args: &[String]) {
                     })
                     .collect::<Vec<(u32, u32)>>(),
                 None => {
-                    falcgen::synth::preset_ss(&family).expect("ss preset exists for tu102|ga102|ad102")
+                    falcgen::synth::preset_ss(&family).expect("ss preset exists for tu102|tu11x|ga102|ad102")
                 }
             };
             if six_writes.is_empty() || six_writes.len() > falcgen::synth::SIX_MAX_WRITES {
@@ -232,10 +232,11 @@ fn cmd_synth(args: &[String]) {
             }
             gate_desc = match family.as_str() {
                 "tu102" => "six tu102 (recipes.c direct-entry grammar - FIELD-FAILED on the TU106 bench attempts 12-14: the small-WPR meta surface needs adaptation the published chain lacks; the stockflow --gate pivot carries 6 writes field-proven 2026-11-30 attempt14 - use that for real work; the six-recipes-ctrl control-word experiment pending)".to_string(),
+                "tu11x" => "six tu11x (recipes.c direct-entry grammar on the TU102 v3 dispatch contract, exit swapped to the TU116 twin 0x7e9a: body 0x10b9 / shuffle 0x1f89 / cleanup 0x1bdc / writer tail 0x10ff all shape-verified on TU116_sec_plain 2026-11-30; the TU116 exit reads its cleanup argument from the planted stack word [sp+8]=3; capacity exactly 6, padded by repeating the last entry; FIELD-UNPROVEN - replay-green on TU116_image_dbg+sec_plain, no TU11x silicon round yet)".to_string(),
                 "ga102" => "six ga102 (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; FIELD-PROVEN on GA106 2026-11-30 - canary-pre a=0xc0de00a5 b=0xc0de00a4 = 6/6 delivered, attempt B5; the loader's canary registers are the witness registers 0x1480/0x1484)".to_string(),
                 _ => "six ad102 (AD10x cycle grammar at pitch 0x24: token 0x33FC / V-popper 0x21B2 / form 0x7A02 / writer 0x256F tail 0x25C4, canary 0x5F50; capacity exactly 6; FIELD-PROVEN on AD107 10de:28e0 (G614JV 4060L) 2026-11-30 first shot - SEC2 mailbox0=0x67b00001 = full six-write walk + marker publish + clean exit, and pre-FLR WITNESS 0x1480/0x1484/0x1488 = 0xc0de0103/04/05 = the delivered chain tail; docs/evidence/ad107-28e0/; family-portable: the assets and grammar are the AD102 extraction, the die is AD107)".to_string(),
             };
-            proven = family != "tu102";
+            proven = !matches!(family.as_str(), "tu102" | "tu11x");
             six_writes
         }
         Some("restore") => {
@@ -316,7 +317,11 @@ fn cmd_synth(args: &[String]) {
     // families' verdicts are PLM-flip / readback-only. The bar1 gate
     // defaults to its own marker (0x67b00004, the eight-card artifact).
     let marker = match (marker_arg, family.as_str()) {
-        (Some(m), "ad102") => m,
+        (Some(m), "ad102") if !matches!(gate.as_deref(), Some("six") | Some("dive")) => m,
+        (Some(_), "ad102") => {
+            eprintln!("falcgen synth: --marker does not apply to --gate six/dive (their completion markers are structural: six publishes the stock 0x67b00001, dive is zero-write)");
+            std::process::exit(2);
+        }
         (Some(_), _) => {
             eprintln!("falcgen synth: --marker only applies to ad102 (the only payload with a mailbox marker)");
             std::process::exit(2);
@@ -377,7 +382,7 @@ fn cmd_synth(args: &[String]) {
                 falcgen::synth::synth_ga102_pivot(&writes)
             }
         }
-        "tu102" | "ga102" | "ad102" if gate.as_deref() == Some("six") => {
+        "tu102" | "tu11x" | "ga102" | "ad102" if gate.as_deref() == Some("six") => {
             falcgen::synth::synth_six(family.as_str(), &writes)
         }
         "ad102" if gate.as_deref() == Some("dive") => {
