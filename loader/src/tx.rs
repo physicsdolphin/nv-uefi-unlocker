@@ -222,12 +222,17 @@ pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_
     // the HWCFG2 bit12 wait above is a NO-OP on TU10x - field-measured on a
     // TU104, right after the reset DMACTL reads 0x7 (IMEM/DMEM scrub still
     // running) while bit12 already reads 0, and DMACTL & 0x6 clears ~20 us
-    // later. A loader written mid-scrub never halts - our #74 "SEC2 poll
-    // timeout reg=0x8400100" shape. The kernel's kflcnWaitForResetToFinish_
-    // TU102 polls the DMACTL scrub bits instead; poll both (belt and
-    // braces). Tolerated timeout so GA10x behavior is unchanged even if a
-    // wedge reports stuck bits.
-    if let Err(e) = gpu.poll_us(base + 0x110, 0x6, 0, 1_000, false) {
+    // later. A loader written mid-scrub never halts - reproduced on the
+    // TU106 bench 2026-12-01 (first six-direct round: NS stub + sanitize
+    // progressed, payload never landed, 5s CPUCTL-halt timeout, with an
+    // EARLIER revision of this fix polling the WRONG register 0x110 =
+    // DMATRFBASE and therefore passing instantly = inert). The kernel's
+    // kflcnWaitForResetToFinish_TU102 polls the DMACTL scrub bits instead
+    // (DMACTL = base + 0x10c; bits 1:2 = IMEM/DMEM scrubbing, bit 0 =
+    // DMA_RESET stays out of the mask); poll both (belt and braces).
+    // Tolerated timeout so GA10x behavior is unchanged even if a wedge
+    // reports stuck bits.
+    if let Err(e) = gpu.poll_us(base + 0x10c, 0x6, 0, 1_000, false) {
         match e {
             TxError::ETimeout { tolerated: true } => {
                 info!(
