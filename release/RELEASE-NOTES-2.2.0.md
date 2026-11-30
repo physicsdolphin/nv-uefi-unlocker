@@ -122,6 +122,7 @@
 
 ## 九、已知问题与边界
 
+- **交接 EBS 阶段挂死（极少数特殊机型）**：少量特定机型用户报告事务读回全绿后在交接 ExitBootServices 阶段挂死（[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)/[#239](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/239)/[#242](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/242)/[#251](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/251) 联想簇等；#242 的零写 A/B——超时轮双 OS 正常引导、确认轮挂死——把嫌疑收窄到"解锁态 + FLR 后设备态 × 该机固件/EC"）。**目前多轮消融尚未直接确定真实差异**（消融阶梯、D#297 模型推翻、EBS watch 等均已入档）。**此类用户请暂时使用 v2.1.5 版本**——多名用户报告 2.1.5 版本在这类特殊机型上不会出问题。不会造成任何损坏（易失覆盖 + 全复原 + 短按电源恢复）。
 - S4 休眠：rebar 态挂死倾向为维护者台架特有（见 §二如实注明）；纯 SS 解锁休眠不受影响。
 - TU11x legacy 交棒两态全灭 + GSP-RM 拒 PLM-open（#246/#280）——16 系 OS 侧接受度 = 头号观察点；six-witness 判别式不受影响。
 - EBUSY 拒绝路径保持暗交棒（刻意设计：无 FLR、无 MMIO 写、显示引擎未离开 boot-GOP 态）。
