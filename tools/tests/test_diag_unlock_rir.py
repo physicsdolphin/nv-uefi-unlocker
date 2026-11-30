@@ -114,17 +114,18 @@ class RirReadTests(unittest.TestCase):
         main[3] = 1 << 5
         # slot 1 (row 0 low half): en=1, data=1, abs bit 3*32+5 = 101
         rec = (101 << 2) | (1 << 1) | 1
+        main_map = dict(enumerate(main))
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            self.mod._rir_report(0, main, [(0, rec)])
+            self.mod._rir_report(main_map, [(0, rec)])
         out = buf.getvalue()
         self.assertIn("target bit matches", out)
         self.assertIn("active slots: 1/16", out)
 
-        main[3] = 0
+        main_map[3] = 0
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            self.mod._rir_report(0, main, [(0, rec)])
+            self.mod._rir_report(main_map, [(0, rec)])
         self.assertIn("TARGET BIT MISMATCH", buf.getvalue())
 
 

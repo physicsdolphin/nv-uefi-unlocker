@@ -35,7 +35,12 @@ DEBUGCTRL/FUSEADDR restored and read-back verified; no programming command)
 and decodes the 16 x 16-bit slots with the target-bit check against the
 captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
-gone by owner decision - the latch/restore checks are the guard.
+gone by owner decision - the latch/restore checks are the guard. The whole
+FUSE DECODE section is mirrored too (0.8.20 layer): FF/IFF grammar, 11-bit
+packing with the per-card device-id self-check, last-writer overlay, run
+auto-selection, GA100 Kate fields, FBP disable/defective masks and the IFF
+op stream. The Python output was byte-identical to the Rust decoder on all
+eight archived captures (GA100 x2, A6000 x4, GA106 3060, AD107 4060L).
 
 Why this exists (issue #6): the EFI unlock's volatile state is only useful if
 it survives into the OS. This tool answers, from inside the running system:
@@ -1586,21 +1591,648 @@ def fuse_rir_read(bar, base=FUSE_BASE_GA100_LAYOUT):
     return out
 
 
-def _rir_report(first, rows, rir):
+# --- fuse_decode parity: structural decode of captured rows (ssdiag 0.8.21) ---
+# Port of tools/ssdiag/fuse_decode.rs (GPL-2.0-only), same plain-text output
+# with the ANSI colour layer removed.  Pure decode of already-captured rows;
+# no MMIO, no writes.  Die strings: "ga100" / "ga10x" / "ada" / "turing" /
+# "other".
+DATA_11BIT_MASK = 0xC007
+
+
+def _hx32v(v):
+    return f"0x{v:08x}"
+
+
+def _offh(v):
+    return f"0x{v:08x}"
+
+
+def _rowh(r):
+    return f"0x{r:03x}"
+
+
+def _hxv(v, width):
+    return f"0x{v:0{width}x}"
+
+
+def _badf_bucket(v):
+    """PRI garbage taxonomy (ssdiag badf_bucket): privilege vs undecoded vs
+    physically-absent.  Returning None means the word is a normal value."""
+    if (v >> 16) != 0xBADF:
+        return None
+    if v == 0xBADF5040:
+        return "PRIV_VIOLATION"
+    if v == 0xBADF1100:
+        return "UNDECODED"
+    if (v & 0xFF00) == 0x2000:
+        return "FLOORSWEPT"
+    return "BADF"
+
+
+def _iff_range(v):
+    """IFF_RECORD START[9:0] / LAST[25:16]; badf/all-ones/zero unreadable."""
+    if v == 0 or v == 0xFFFF_FFFF or (v & 0xFFFF0000) == 0xBADF0000:
+        return None
+    start = v & 0x3FF
+    last = (v >> 16) & 0x3FF
+    return (start, last) if 0x60 <= start <= last < 0x400 else None
+
+
+def _family_contrast(die):
+    if die not in ("ga100", "ga10x", "ada"):
+        return
+    print("  family contrast (cross-capture): GA100 FPF 0x060..0x0dd + FF from 0x0de + 16-bit data + 512-row domain + IFF 0x1e7; GA10x FPF 0x060..0x0ee + FF from 0x0ef + 11-bit data + 576-row domain + IFF 0x206/0x21e; GA100 and GA10x are not interchangeable")
+
+
+def _region_coverage(m, name, a, b):
+    if a > b:
+        return
+    total = b - a + 1
+    have = sum(1 for r in range(a, b + 1) if r in m)
+    badf = sum(1 for r in range(a, b + 1) if r in m and _badf_bucket(m[r]))
+    nz = sum(1 for r in range(a, b + 1) if r in m and m[r] != 0 and not _badf_bucket(m[r]))
+    coverage = "complete" if have == total else ("missing" if have == 0 else "partial")
+    badf_note = f", {badf} badf" if badf > 0 else ""
+    print(f"  region {name:<9} {_rowh(a)}..{_rowh(b)}: {have}/{total} captured ({coverage}), {nz} nonzero{badf_note}")
+
+
+def _pair_stats(m, end):
+    """PRI/RED pairing over the regular/FPF rows only (Kate: 0..221)."""
+    max_row = min(end, max(m) if m else 0)
+    first_even = next((r for r in range(0, max_row + 1) if r % 2 == 0 and r in m), 0)
+    prefix = 0
+    r = first_even
+    while r in m and (r + 1) in m:
+        a, b = m[r], m[r + 1]
+        if _badf_bucket(a) or _badf_bucket(b) or a != b:
+            break
+        prefix += 1
+        r += 2
+    equal = total = mismatch_count = 0
+    mismatches = []
+    r = first_even
+    while r < max_row:
+        if r in m and (r + 1) in m:
+            a, b = m[r], m[r + 1]
+            if not _badf_bucket(a) and not _badf_bucket(b):
+                total += 1
+                if a == b:
+                    equal += 1
+                else:
+                    mismatch_count += 1
+                    if len(mismatches) < 24:
+                        mismatches.append((r, a, b))
+        r += 2
+    return {
+        "start": first_even,
+        "prefix": prefix,
+        "equal": equal,
+        "total": total,
+        "mismatch_count": mismatch_count,
+        "mismatches": mismatches,
+    }
+
+
+def _pair_report(m, end):
+    s = _pair_stats(m, end)
+    print(f"  PRI/RED within {_rowh(0)}..{_rowh(end)}: from row {_rowh(s['start'])}, prefix {s['prefix']} equal pairs, {s['equal']}/{s['total']} equal overall, {s['mismatch_count']} mismatched pair(s)")
+    for (r, a, b) in s["mismatches"][:8]:
+        x = a ^ b
+        bits = ",".join(str(bit) for bit in range(32) if x & (1 << bit))
+        print(f"    pair {_rowh(r)}/{_rowh(r + 1)}: {_hx32v(a)} vs {_hx32v(b)} xor {_hx32v(x)} bits {bits}")
+    if s["mismatch_count"] > 8:
+        print(f"    ... {s['mismatch_count'] - 8} more mismatched pair(s)")
+
+
+def _fpf_report(m, start, end, is_ga100):
+    badf = [(r, m[r]) for r in range(start, end + 1) if r in m and _badf_bucket(m[r])]
+    rows = [(r, m[r]) for r in range(start, end + 1) if r in m and m[r] != 0 and not _badf_bucket(m[r])]
+    if not rows and not badf:
+        print(f"  FPF: no nonzero rows in {_rowh(start)}..{_rowh(end)}")
+        return
+    if badf:
+        print(f"  FPF: {len(badf)} badf row(s) in {_rowh(start)}..{_rowh(end)} - excluded from field groups")
+        badf.sort(key=lambda x: x[0])
+        for (r, v) in badf[:8]:
+            print(f"    row {_rowh(r)} = {_hx32v(v)} [{_badf_bucket(v) or 'BADF'}]")
+        if len(badf) > 8:
+            print(f"    ... {len(badf) - 8} more badf row(s)")
+    if not rows:
+        return
+    rows.sort(key=lambda x: -x[0])  # back-to-front priority
+    semantics = ("SBFE=1 permits FPF burns only; not append-overridable"
+                 if is_ga100 else
+                 "SBFE/override semantics are GA100-derived and unverified on this die")
+    print(f"  FPF: {len(rows)} nonzero row(s) in {_rowh(start)}..{_rowh(end)}; priority is back-to-front (highest row first); {semantics}")
+    for (r, v) in rows[:16]:
+        print(f"    row {_rowh(r)} = {_hx32v(v)}  hi16={_hxv(v >> 16, 4)} lo16={_hxv(v & 0xFFFF, 4)}")
+    if len(rows) > 16:
+        print(f"    ... {len(rows) - 16} more FPF row(s)")
+    # Structural key groups only: a 16-bit half that repeats is a field id
+    # candidate; the highest row wins under back-to-front priority.
+    for label, half in (("hi16", True), ("lo16", False)):
+        groups = {}
+        for (r, v) in rows:
+            k = (v >> 16) if half else (v & 0xFFFF)
+            groups.setdefault(k, []).append(r)
+        shown = 0
+        for k in sorted(groups):
+            rs = groups[k]
+            if len(rs) < 2:
+                continue
+            if shown >= 6:
+                print(f"    {label} groups: ...")
+                break
+            shown += 1
+            rs = sorted(rs, reverse=True)
+            cells = ",".join(_rowh(r) for r in rs[:8])
+            tail = f", {len(rs) - 8} more" if len(rs) > 8 else ""
+            print(f"    {label} {_hxv(k, 4)}: rows {cells}{tail} (highest {_rowh(rs[0])} would win)")
+    print("    (row->option names need the vendor dev_fuse table; public header has no row map)")
+
+
+def _ff_scan(m, start, end):
+    """Appendable-FF records: chain=[4:0], type=bit5, index=[15:6],
+    data=[31:16]; last writer wins per (chain,index)."""
+    records = []
+    type1 = []
+    badf = []
+    seen = {}
+    overlay = {}
+    for r in range(start, end + 1):
+        if r not in m:
+            continue
+        w = m[r]
+        if w == 0:
+            continue
+        if _badf_bucket(w):
+            badf.append((r, w))
+            continue
+        chain = w & 0x1F
+        kind = (w >> 5) & 1
+        index = (w >> 6) & 0x3FF
+        data = w >> 16
+        if kind == 1:
+            type1.append(r)
+        else:
+            key = (chain, index)
+            seen.setdefault(key, []).append(r)
+            overlay[key] = (data, r)  # last writer wins
+        records.append({"row": r, "chain": chain, "kind": kind, "index": index, "data": data})
+    dups = [(k, rs) for k, rs in seen.items() if len(rs) > 1]
+    return {"records": records, "type1": type1, "badf": badf, "dups": dups, "overlay": overlay}
+
+
+def _print_ff_badf(s, mx):
+    if not s["badf"]:
+        return
+    print(f"    {len(s['badf'])} badf row(s) excluded from FF decode:")
+    for (r, v) in s["badf"][:mx]:
+        print(f"      row {_rowh(r)} = {_hx32v(v)} [{_badf_bucket(v) or 'BADF'}]")
+    if len(s["badf"]) > mx:
+        print(f"      ... {len(s['badf']) - mx} more badf row(s)")
+
+
+def _ff_data_signature(s, mask):
+    """(type=0 record count, (row,data) reserved-bit violations)."""
+    total = 0
+    viol = []
+    for rec in s["records"]:
+        if rec["kind"] != 0:
+            continue
+        total += 1
+        if rec["data"] & mask != 0:
+            viol.append((rec["row"], rec["data"]))
+    return total, viol
+
+
+def _ff_report(m, s, start, end, window, die, complete, run, others, devid):
+    if not s["records"] and not s["badf"]:
+        print(f"  FF: no nonzero rows in {_rowh(start)}..{_rowh(end)}")
+        return
+    type1 = "0" if not s["type1"] else str(len(s["type1"]))
+    dups = "0" if not s["dups"] else str(len(s["dups"]))
+    print(f"  FF: {len(s['records'])} record(s), {type1} type=1 (IFF) record(s), {dups} duplicate (chain,index) key(s)")
+    if (start, end) != window or others:
+        print(f"    region: {_rowh(start)}..{_rowh(end)} auto-selected as the 11-bit-valid run (window {_rowh(window[0])}..{_rowh(window[1])}; {end - start + 1} row(s))")
+        for (a, b, score) in others[:6]:
+            print(f"      other run {_rowh(a)}..{_rowh(b)}: {b - a + 1} row(s), {score} 11-bit-valid record(s) - not decoded as FF")
+        if len(others) > 6:
+            print(f"      ... {len(others) - 6} more nonzero run(s)")
+    if run is not None:
+        used = run - start + 1
+        if run < window[1] and m.get(run + 1) == 0:
+            zero_note = f"first all-zero row {_rowh(run + 1)}"
+        elif run < window[1]:
+            zero_note = f"row {_rowh(run + 1)} is uncaptured/absent"
+        else:
+            zero_note = "run reaches the FF window end"
+        print(f"    used run {_rowh(start)}..{_rowh(run)}: {used} contiguous nonzero row(s), {zero_note}; window extends to {_rowh(window[1])}")
+    else:
+        print(f"    note: first row {_rowh(start)} is zero or uncaptured - no FF run on this capture")
+    _print_ff_badf(s, 8)
+    if die == "ga100":
+        _ff_body_ga100(s, start, end, complete)
+    elif die in ("ga10x", "ada"):
+        _ff_body_11bit(s, die, devid)
+    else:
+        print("    note: appendable-FF grammar not applied on this die (Turing's IFF starts at row 0xb1 in our captures; unknown dies have no basis)")
+        _print_records(s, 6)
+
+
+def _ff_body_ga100(s, start, end, complete):
+    """GA100: full 16-bit data, Kate chain-bit map, rows 0xde..0x1e6 budget."""
+    budget = 0x1E6 - 0xDE + 1
+    if start == 0xDE and end == 0x1E6:
+        if not complete:
+            print(f"    capture is partial in this window; not counted: free count needs a complete {_rowh(start)}..{_rowh(end)} read")
+        else:
+            used = len(s["records"])
+            highest = s["records"][-1]["row"] if s["records"] else start
+            free = max(0, budget - used)
+            print(f"    budget: {used}/{budget} rows used, {free} free ({_rowh(start)}..{_rowh(end)}; appendable, last writer wins); highest record row {_rowh(highest)}, {max(0, end - highest)} row(s) above it")
+    else:
+        print(f"    window {_rowh(start)}..{_rowh(end)} is {end - start + 1} row(s) of the 265-row FF budget ({_rowh(0xDE)}..{_rowh(0x1E6)}); free count needs a full window")
+    total, viol = _ff_data_signature(s, DATA_11BIT_MASK)
+    note = "unexpected on GA100" if not viol else "expected: GA100 does not use the 11-bit packing"
+    print(f"    data field: full 16-bit (GA100/Turing grammar); {len(viol)}/{total} type=0 record(s) would violate the GA10x 11-bit signature - {note}")
+    _print_type1(s)
+    _print_overrides(s, 8)
+    _print_records(s, 12)
+    _kate_fields(s["overlay"])
+    anchors = []
+    for key, name in (((1, 8), "GPC"), ((1, 19), "FBP"), ((2, 37), "DEVIDA"), ((2, 38), "DEVIDB")):
+        hit = s["overlay"].get(key)
+        if hit is not None:
+            anchors.append(f"{name} chain{_hxv(key[0], 1)}/idx{_hxv(key[1], 3)}@row{_rowh(hit[1])}")
+    if anchors:
+        print(f"    anchor records: {', '.join(anchors)}")
+
+
+def _ff_body_11bit(s, die, devid):
+    """GA10x/Ada: 11-bit signature, no Kate map, index*11 bitmap hypothesis."""
+    total, viol = _ff_data_signature(s, DATA_11BIT_MASK)
+    claim = ("11-bit data signature" if die == "ga10x" else
+             "11-bit data signature (Ada: outside the 30-series claim, fit is an observation)")
+    if not viol:
+        print(f"    {claim} ((data & 0xc007) == 0): {total}/{total} type=0 record(s) pass - data[15:14] and data[2:0] are reserved zero")
+    else:
+        rows = " ".join(f"{_rowh(r)}={_hxv(d, 4)}" for (r, d) in viol)
+        print(f"    {claim} ((data & 0xc007) == 0): {len(viol)}/{total} violation(s): {rows}")
+        print("      note: a violation is not a valid 11-bit record and is excluded from the bitmap; near the window head it usually means this card's FPF tail extends into the window (A6000 quad-1: FPF-like rows through 0xf5)")
+    _print_chains(s)
+    _print_type1(s)
+    _print_overrides(s, 8)
+    _print_records(s, 8)
+    bm, skipped = _ff_bitmap(s["overlay"], DATA_11BIT_MASK)
+    if bm:
+        print("  FF bitmap (hypothesis: zero-filled index gaps): chunk=data[13:3] placed at bit index*11; the device-id self-check below is the per-card control (the id must appear contiguously), while the full field map still needs a same-die differential")
+        for chain in sorted(bm):
+            _print_bitmap(chain, bm[chain])
+        if skipped > 0:
+            print(f"    note: {skipped} overlay key(s) skipped (reserved-bit violations cannot enter a 11-bit bitmap)")
+        if devid is not None:
+            _print_devid_check(bm, devid)
+    if die == "ga10x":
+        print("    note: the Kate GA100 chain-bit map is not applied here: bit positions are die-specific and GA100/GA10x must not be mixed")
+    elif die == "ada":
+        print("    note: Ada's FPF extends past the GA10x 0x0ee boundary; the FF pool is the auto-selected run and the 11-bit packing bitmap is an observation, not a portable map")
+
+
+def _print_chains(s):
+    counts = {}
+    for rec in s["records"]:
+        if rec["kind"] == 0:
+            counts[rec["chain"]] = counts.get(rec["chain"], 0) + 1
+    text = ", ".join(f"chain{c}={counts[c]}" for c in sorted(counts))
+    print(f"    chains (type=0 record counts): {text}")
+
+
+def _print_type1(s):
+    if s["type1"]:
+        print(f"    type=1 records at {','.join(_rowh(r) for r in s['type1'])}: routed to IFF semantics, excluded from the FF overlay")
+
+
+def _print_overrides(s, mx):
+    if not s["dups"]:
+        return
+    print("    last-writer-wins overrides:")
+    for (key, rows) in s["dups"][:mx]:
+        data, row = s["overlay"][key]
+        print(f"      chain{_hxv(key[0], 1)}/idx{_hxv(key[1], 3)}: rows {','.join(_rowh(r) for r in rows)} -> effective data {_hxv(data, 4)} (row {_rowh(row)})")
+    if len(s["dups"]) > mx:
+        print(f"      ... {len(s['dups']) - mx} more overridden key(s)")
+
+
+def _print_records(s, mx):
+    for rec in s["records"][:mx]:
+        print(f"    row {_rowh(rec['row'])}: chain {_hxv(rec['chain'], 1)} type {_hxv(rec['kind'], 1)} index {_hxv(rec['index'], 3)} data {_hxv(rec['data'], 4)}")
+    if len(s["records"]) > mx:
+        print(f"    ... {len(s['records']) - mx} more record(s)")
+
+
+def _ff_runs(m, lo, hi):
+    out = []
+    cur = None
+    for r in range(lo, hi + 1):
+        if r in m and m[r] != 0:
+            cur = ((cur[0] if cur else r), r)
+        elif cur is not None:
+            out.append(cur)
+            cur = None
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
+def _ff_run_score(m, lo, hi):
+    return sum(1 for r in range(lo, hi + 1)
+               if r in m and m[r] != 0 and (m[r] >> 5) & 1 == 0 and (m[r] >> 16) & DATA_11BIT_MASK == 0)
+
+
+def _ff_used_run(m, start, end):
+    last = None
+    for r in range(start, end + 1):
+        if r in m and m[r] != 0:
+            last = r
+        else:
+            break
+    return last
+
+
+class _FfBitmap:
+    """One chain's assembled appendable-FF bitmap."""
+
+    __slots__ = ("bits", "chunks", "max_index", "gaps", "entries")
+
+    def __init__(self, bits, chunks, max_index, gaps, entries):
+        self.bits = bits
+        self.chunks = chunks
+        self.max_index = max_index
+        self.gaps = gaps
+        self.entries = entries
+
+    def words(self):
+        v = [0] * ((len(self.bits) + 31) // 32)
+        for i, b in enumerate(self.bits):
+            if b:
+                v[i // 32] |= 1 << (i % 32)
+        return v
+
+    def find16(self, value):
+        """Every offset where `value` appears as 16 consecutive LSB-first
+        bits (the device-id positive control)."""
+        target = value & 0xFFFF
+        out = []
+        acc = 0
+        for i, b in enumerate(self.bits):
+            acc = (acc >> 1) | ((1 if b else 0) << 15)
+            if i >= 15 and acc == target:
+                out.append(i - 15)
+        return out
+
+
+def _ff_bitmap(overlay, require):
+    """chunk=data[13:3] placed at bit index*11, zero-filled gaps; reserved-bit
+    violating records are skipped when `require` is set."""
+    chunk_w = 11
+    per_chain = {}
+    skipped = 0
+    for (chain, index), (data, _row) in overlay.items():
+        if require is not None and data & require != 0:
+            skipped += 1
+            continue
+        per_chain.setdefault(chain, []).append((index, (data >> 3) & 0x7FF))
+    out = {}
+    for chain, chunks in per_chain.items():
+        chunks.sort(key=lambda x: x[0])
+        max_index = chunks[-1][0] if chunks else 0
+        bits = [0] * ((max_index + 1) * chunk_w)
+        gaps = 0
+        cursor = 0
+        entries = []
+        for (index, chunk) in chunks:
+            if index > cursor:
+                gaps += index - cursor
+            cursor = index + 1
+            entries.append((index, chunk))
+            for b in range(chunk_w):
+                if chunk & (1 << b):
+                    pos = index * chunk_w + b
+                    if pos < len(bits):
+                        bits[pos] = 1
+        out[chain] = _FfBitmap(bits, len(chunks), max_index, gaps, entries)
+    return out, skipped
+
+
+def _print_devid_check(bm, devid):
+    hits = []
+    bits = 0
+    for chain in sorted(bm):
+        m = bm[chain]
+        bits += len(m.bits)
+        for off in m.find16(devid):
+            hits.append((chain, off))
+    chance = max(0, bits - 15) / 65536.0
+    detail = ", ".join(f"chain{c} bit {o}" for (c, o) in hits)
+    if not hits:
+        print(f"    device-id self-check: {_hxv(devid, 4)} not found in {bits} assembled bit(s) (chance baseline ~{chance:.3f}); absence is weak - it does not disprove the packing, the id may live outside this pool or die map")
+    else:
+        tail = ("multiple hits need a same-die card set to separate a real field from coincidence"
+                if len(hits) > 1 else "same-die cards should land on the same offset")
+        print(f"    device-id self-check: {_hxv(devid, 4)} at {detail} in {bits} assembled bit(s) (chance baseline ~{chance:.3f}); {tail}")
+
+
+def _print_bitmap(chain, m):
+    print(f"    chain {_hxv(chain, 1)}: {m.chunks} chunk(s), index 0..{_hxv(m.max_index, 3)}, {m.gaps} gap(s), {len(m.bits)} bits")
+    word_count = (len(m.bits) + 31) // 32
+    sparse = m.chunks <= 16 or word_count > 8 * m.chunks
+    if sparse:
+        text = " ".join(f"idx{_hxv(i, 3)}={_hxv(c << 3, 4)}" for (i, c) in m.entries[:16])
+        print(f"      sparse chunk list (value = chunk<<3): {text}")
+        if len(m.entries) > 16:
+            print(f"        ... {len(m.entries) - 16} more chunk(s)")
+        return
+    words = m.words()
+    last = max((i for i, w in enumerate(words) if w != 0), default=0)
+    i = 0
+    while i <= last:
+        if words[i] == 0:
+            s = i
+            while i <= last and words[i] == 0:
+                i += 1
+            if i - s >= 2:
+                print(f"      +{s:04x}..+{i - 1:04x}: all zero ({i - s} word(s))")
+            else:
+                print(f"      +{s:04x}: 00000000")
+        else:
+            s = i
+            while i <= last and words[i] != 0:
+                i += 1
+            for k in range(0, i - s, 8):
+                group = words[s + k : min(s + k + 8, i)]
+                text = " ".join(f"{w:08x}" for w in group)
+                print(f"      +{s + k:04x}: {text}")
+
+
+def _chain_field(overlay, chain, lo, length):
+    """Extract `length` bits from chain bit `lo` (LSB-first) out of the
+    last-writer overlay; an unwritten 16-bit block reads as zero.  Returns
+    (value, distinct-missing-block count) so callers can mark `*`."""
+    v = 0
+    missing = set()
+    for i in range(length):
+        bit = lo + i
+        off, sh = divmod(bit, 16)
+        hit = overlay.get((chain, off))
+        if hit is not None:
+            v |= ((hit[0] >> sh) & 1) << i
+        else:
+            missing.add(off)
+    return v, len(missing)
+
+
+def _field_text(overlay, chain, lo, length, width):
+    v, miss = _chain_field(overlay, chain, lo, length)
+    return _hxv(v, width) + ("*" if miss > 0 else "")
+
+
+def _kate_fields(overlay):
+    """Kate/Ga100VFI public chain-bit map (A100 glitching write-up positions,
+    not a vendor-header row table). `*` = block never written by an FF record,
+    read as zero."""
+    if not overlay:
+        return
+    print("  Kate FF chain-bit fields (last-writer overlay; * = block not written, read as 0):")
+    for (name, lo, length, width) in (
+        ("OPT_FBIO_DISABLE", 83, 24, 6),
+        ("OPT_FBPA_DISABLE", 107, 24, 6),
+        ("OPT_GPC_DISABLE", 131, 8, 2),
+        ("OPT_PES_DISABLE", 251, 24, 6),
+        ("OPT_FBP_DISABLE", 307, 12, 3),
+        ("OPT_ROP_L2_DISABLE", 319, 24, 6),
+        ("OPT_NVLINK_DISABLE", 368, 3, 1),
+        ("OPT_SYS_PIPE_DISABLE", 372, 8, 2),
+    ):
+        hi = lo + length - 1
+        print(f"    chain1 {name:<20} [{hi}:{lo}] = {_field_text(overlay, 1, lo, length, width)}")
+    tpc = [_field_text(overlay, 1, 187 + 8 * i, 8, 2) for i in range(8)]
+    print(f"    chain1 {'OPT_TPC_GPCn_DISABLE':<20} [187+8n..194+8n] = {' '.join(tpc)} (n=0..7)")
+    for (name, lo) in (("OPT_PCIE_DEVIDA", 593), ("OPT_PCIE_DEVIDB", 609)):
+        hi = lo + 15
+        print(f"    chain2 {name:<20} [{hi}:{lo}] = {_field_text(overlay, 2, lo, 16, 4)}")
+    bit_at = lambda off, sh: ((overlay[(2, off)][0] >> sh) & 1) if (2, off) in overlay else None
+    bits = [
+        ("MAGIC_D[25] (block47 bit3)", bit_at(47, 3)),
+        ("BOOT_GEN23_DISABLE (block49 bit6)", bit_at(49, 6)),
+        ("BOOT_GEN3_DISABLE (block49 bit7)", bit_at(49, 7)),
+    ]
+    present = [f"{name}={_hxv(b, 1)}" for (name, b) in bits if b is not None]
+    if present:
+        print(f"    chain2 PCIe: {'; '.join(present)}")
+    if (2, 39) in overlay:
+        d = overlay[(2, 39)][0]
+        print(f"    chain2 OPT_DISABLE_GEN3_SPEED: block39={_hxv(d, 4)} bit1={_hxv((d >> 1) & 1, 1)} bit9={_hxv((d >> 9) & 1, 1)} (source unresolved: bit 1 or 9)")
+
+
+def _hard_anchors(m):
+    if 0 in m and 1 in m:
+        r0, r1 = m[0], m[1]
+        if _badf_bucket(r0) or _badf_bucket(r1):
+            print(f"  control row0/row1: {_hx32v(r0)} / {_hx32v(r1)} [badf] - bit decode skipped")
+        else:
+            copies = "PRI/RED copies equal" if r0 == r1 else "PRI/RED differ - inspect"
+            print(f"  control row0/row1: {_hx32v(r0)}/{_hx32v(r1)} ({copies})")
+            print(f"    fuse0: row0={r0 & 1} (OPT_ENABLE_FUSE_PROGRAM primary), row1={r1 & 1} (redundant); fuse1: row0={(r0 >> 1) & 1}, row1={(r1 >> 1) & 1} (DISABLE_FUSE_PROGRAM candidate, not proven from public headers)")
+            print("    note: caution: VFI Goldilocks leaves these raw rows unchanged and zeroes the 17 derived security aliases; raw rows alone cannot prove the glitch state")
+    if 18 in m and 19 in m:
+        a, b = m[18], m[19]
+        if _badf_bucket(a) or _badf_bucket(b):
+            print(f"  row18/row19: {_hx32v(a)} / {_hx32v(b)} [badf] - RIR comparison skipped")
+        elif a != b:
+            print(f"  row18/row19 differ: {_hx32v(a)} vs {_hx32v(b)} xor {_hx32v(a ^ b)} (RIR substitution candidate)")
+
+
+def _family_diff_note(m, die):
+    def cell(r):
+        if r not in m:
+            return "uncaptured"
+        v = m[r]
+        return "badf" if _badf_bucket(v) else _hx32v(v)
+
+    detail = ("nonzero on Turing captures (device-unique), zero on every GA100/GA10x/Ada capture - 20-series PKC candidate per peer claim, name unverified"
+              if die == "turing" else
+              "zero here, matching every GA100/GA10x/Ada capture; these rows are nonzero only on Turing (20-series) captures")
+    print(f"  family differential (PKC candidate): row 0x05a/0x05b here = {cell(0x5A)} / {cell(0x5B)}; {detail}")
+    print("  KFuse: outside this capture: separate fuse block behind its own PLM, not covered by this main-array row readout (peer claim, not independently read here)")
+
+
+def _bit_list(v):
+    return ",".join(str(bit) for bit in range(32) if v & (1 << bit))
+
+
+def _fbp_compare(m, overlay):
+    """Kate's double-mask lesson: OPT_FBP_DISABLE is the floorsweep mask (FF,
+    append-overridable); OPT_FBP_DEFECTIVE is the hard-fuse defect mask
+    (rows 26/27).  Disable-only bits are the 64 GB append target."""
+    def26 = def27 = None
+    for r in (26, 27):
+        v = m.get(r)
+        if v is None:
+            continue
+        b = _badf_bucket(v)
+        if b:
+            print(f"  hard row {r}: {_hx32v(v)} [{b}] - defective mask skipped")
+            continue
+        f = (v >> 16) & 0xFFF
+        print(f"  hard row {r}: {_hx32v(v)} -> OPT_FBP_DEFECTIVE[11:0] = {_hxv(f, 3)}")
+        if r == 26:
+            def26 = f
+        else:
+            def27 = f
+    if def26 is not None and def27 is not None:
+        if def26 == def27:
+            defective = def26
+        else:
+            print(f"    hard rows 26/27 disagree on OPT_FBP_DEFECTIVE: {_hxv(def26, 3)} vs {_hxv(def27, 3)} (PRI/RED mismatch - comparison skipped)")
+            defective = None
+    else:
+        defective = def26 if def26 is not None else def27
+    disable = None
+    if overlay is not None and (1, 19) in overlay:
+        disable = (overlay[(1, 19)][0] >> 3) & 0xFFF
+    if disable is not None and defective is not None:
+        only_dis = disable & ~defective & 0xFFF
+        only_def = defective & ~disable & 0xFFF
+        print(f"  FBP masks: OPT_FBP_DISABLE={_hxv(disable, 3)} (FF) vs OPT_FBP_DEFECTIVE={_hxv(defective, 3)} (hard): disable-only={_bit_list(only_dis) if only_dis else '0'} defective-only={_bit_list(only_def) if only_def else '0'}")
+        if only_def:
+            print(f"    WARNING: defective-only FBP bit(s) {_bit_list(only_def)} are not disabled - mask/row decode inconsistent")
+        if only_dis:
+            print(f"    disable-only FBP bit(s) {_bit_list(only_dis)} = floorsweep candidates, not physical defects (Kate 8GB: {_hxv(0x852, 3)} vs {_hxv(0x840, 3)}, clearing {_hxv(0x012, 3)} leaves 10/12 FBPs)")
+        else:
+            print("    masks identical - no disable-only FBP")
+    elif disable is not None:
+        print(f"  FBP masks: OPT_FBP_DISABLE={_hxv(disable, 3)} (FF); OPT_FBP_DEFECTIVE not captured")
+    elif defective is not None:
+        why = "no chain1/off19 FF record" if overlay is not None else "no FF overlay"
+        print(f"  FBP masks: OPT_FBP_DEFECTIVE={_hxv(defective, 3)} (hard); OPT_FBP_DISABLE not decoded ({why})")
+
+
+def _rir_report(m, rir):
     """16 x 16-bit slot decode of the 8-row macro (ssdiag 0.8.21 parity).
 
-    Slot n (1-based) is the low/uhigh half of row (n-1)//2; rec bit0 = enable,
-    bit1 = data, bits[15:2] = absolute fuse bit address. An enabled slot is
+    Slot n (1-based) is the low/high half of row (n-1)//2; rec bit0 = enable,
+    bit1 = data, bits[15:2] = absolute fuse bit address.  An enabled slot is
     checked against the captured row map (target row, bit abs%32) - a
     mismatch names either a live repair substitution or a bad read, never a
-    silent pass.
-    """
+    silent pass."""
     by_row = dict(rir)
-    rowmap = {first + i: v for i, v in enumerate(rows)}
     print(f"  RIR: {len(by_row)} row(s) captured; 16 x 16-bit slots (1-based, matching ga100-fuse-re)")
-    for r, w in sorted(by_row.items()):
-        if w & 0xFFFF0000 == 0xBADF0000:
-            print(f"    row {r:#x} = {w:#010x} [PRI error] - slots skipped")
+    for r in sorted(by_row):
+        w = by_row[r]
+        b = _badf_bucket(w)
+        if b:
+            print(f"    row {_rowh(r)} = {_hx32v(w)} [{b}] - slots skipped")
     active = 0
     for slot in range(16):
         r = slot // 2
@@ -1608,29 +2240,219 @@ def _rir_report(first, rows, rir):
         if r not in by_row:
             continue
         w = by_row[r]
-        if w & 0xFFFF0000 == 0xBADF0000:
+        if _badf_bucket(w):
             continue
         rec = (w & 0xFFFF) if slot % 2 == 0 else (w >> 16)
         if rec == 0 or rec == 0xFFFF:
-            state = "empty" if rec == 0 else "spent/empty"
-            print(f"    slot {n:2} row {r:#x} {rec:#06x}: {state}")
+            print(f"    slot {n:2} row {_rowh(r)} {_hxv(rec, 4)}: {'empty' if rec == 0 else 'spent/empty'}")
             continue
         en = rec & 1
         data = (rec >> 1) & 1
         abs_bit = (rec >> 2) & 0x3FFF
         tr, tb = abs_bit // 32, abs_bit % 32
         if en == 0:
-            print(f"    slot {n:2} row {r:#x} {rec:#06x}: disabled (en=0, abs bit {abs_bit})")
+            print(f"    slot {n:2} row {_rowh(r)} {_hxv(rec, 4)}: disabled (en=0, abs bit {abs_bit})")
             continue
         active += 1
-        if tr not in rowmap:
+        if tr not in m:
             note = "target row not captured"
-        elif (rowmap[tr] >> tb) & 1 == data:
+        elif (m[tr] >> tb) & 1 == data:
             note = "target bit matches"
         else:
             note = "TARGET BIT MISMATCH"
-        print(f"    slot {n:2} row {r:#x} {rec:#06x}: en=1 data={data} abs={abs_bit} -> row {tr:#x} bit {tb} ({note})")
+        print(f"    slot {n:2} row {_rowh(r)} {_hxv(rec, 4)}: en=1 data={data} abs={abs_bit} -> row {_rowh(tr)} bit {tb} ({note})")
     print(f"    active slots: {active}/16")
+
+
+def _iff_tag_text(addr):
+    tag = {0x0000E224: "PLM/PRI candidate", 0x00021068: "PLM/PRI candidate",
+           0x00118FEC: "PLM/PRI candidate", 0x00118FFC: "PLM/PRI candidate",
+           0x0011839C: "GC6_AON", 0x001183A0: "GC6_AON",
+           0x0008C2C0: "CYA_0_DISG2"}.get(addr)
+    return f" ({tag})" if tag else ""
+
+
+def _iff_report(m, start, last):
+    words = [m.get(r, 0) for r in range(start, last + 1)]
+    i = 0
+    n_w = n_r = padding = badf = missing = 0
+    head_hole = False
+    unknown = 0
+    ops = []
+
+    def operand(row, w):
+        nonlocal missing, badf
+        if row not in m:
+            missing += 1
+            return "<uncaptured>"
+        if _badf_bucket(w):
+            badf += 1
+            return "<badf>"
+        return _hx32v(w)
+
+    while i < len(words):
+        if (start + i) not in m:
+            missing += 1
+            head_hole = True
+            i += 1
+            continue
+        w = words[i]
+        if w == 0 or w == 0xFFFF_FFFF:
+            padding += 1
+            i += 1
+            continue
+        if _badf_bucket(w):
+            badf += 1
+            head_hole = True
+            i += 1
+            continue
+        op = w & 0x3F
+        if op == 0x3D and i + 1 < len(words):
+            addr = (w & 0xFFFFFFC0) >> 4
+            n_w += 1
+            v = operand(start + i + 1, words[i + 1])
+            if len(ops) < 16:
+                ops.append(f"WRITE {_offh(addr)} <- {v}{_iff_tag_text(addr)}")
+            i += 2
+        elif op == 0x3C and i + 2 < len(words):
+            addr = (w & 0xFFFFFFC0) >> 4
+            n_r += 1
+            a = operand(start + i + 1, words[i + 1])
+            b = operand(start + i + 2, words[i + 2])
+            if len(ops) < 16:
+                ops.append(f"RMW   {_offh(addr)} & {a} | {b}{_iff_tag_text(addr)}")
+            i += 3
+        else:
+            unknown += 1
+            i += 1
+    badf_s = f" + {badf} badf" if badf > 0 else ""
+    missing_s = f" + {missing} uncaptured" if missing > 0 else ""
+    print(f"  IFF: {n_w} WRITE_IMM + {n_r} RMW + {padding} padding + {unknown} unknown word(s){badf_s}{missing_s} over rows {_rowh(start)}..{_rowh(last)}")
+    if head_hole:
+        print("    note: an unreadable/uncaptured op head may break alignment; later ops are positional only")
+    for op in ops:
+        print(f"    {op}")
+    if n_w + n_r > len(ops):
+        print(f"    ... {n_w + n_r - len(ops)} more op(s)")
+
+
+def fuse_report(m, iff_word, die, rir=None, devid=None):
+    """Structural decode of one captured row set (ssdiag 0.8.21 report()).
+    `m` is {absolute row: value}; pure output, no MMIO."""
+    if not m:
+        print("--- FUSE DECODE: no rows captured (range empty or capture aborted) ---")
+        return
+    max_row = max(m)
+    iff_read = _iff_range(iff_word)
+    iff = iff_read
+    if iff is None and die == "turing" and max_row >= 0xB1:
+        iff = (0xB1, min(0xFF, max_row))
+    iff_start = iff[0] if iff else 0
+    is_ga100 = die == "ga100"
+
+    print("--- FUSE DECODE (structural; unknown semantics stay unknown) ---")
+    if iff_read is not None:
+        print(f"  IFF_RECORD {iff_word:#010x}: rows {_rowh(iff_read[0])}..{_rowh(iff_read[1])} (readable)")
+    elif iff is not None:
+        print(f"  IFF_RECORD {iff_word:#010x}: unreadable; using the TU106/TU117 capture hint rows {_rowh(iff[0])}..{_rowh(iff[1])} (boundary unverified on this die)")
+    else:
+        print(f"  IFF_RECORD {iff_word:#010x}: unreadable/absent - region boundary unknown")
+
+    pre_iff_end = iff_start - 1 if iff_start > 0x60 else 0xDD
+    if die == "ga100":
+        fpf_start, fpf_end = 0x60, 0xDD
+    elif die in ("ga10x", "ada"):
+        fpf_start, fpf_end = 0x60, 0xEE
+    elif die == "turing":
+        fpf_start, fpf_end = 0x60, max(0x60, min(pre_iff_end, 0xDD))
+    else:
+        fpf_start, fpf_end = 0x60, max(0x60, min(pre_iff_end, 0xEE))
+
+    if is_ga100:
+        if iff is not None:
+            ff_start, ff_end = 0xDE, max(0xDE, iff[0] - 1)
+        else:
+            ff_start, ff_end = 1, 0
+    else:
+        s = fpf_end + 1
+        if iff is not None and iff[0] > s:
+            ff_start, ff_end = s, iff[0] - 1
+        elif iff is not None:
+            ff_start, ff_end = 1, 0
+        elif die == "turing":
+            ff_start, ff_end = 1, 0
+        else:
+            ff_start, ff_end = s, max_row
+
+    die_label = {
+        "ga100": "GA100",
+        "ga10x": "GA10x",
+        "ada": "Ada",
+        "turing": "Turing (no GA100 FF window)",
+        "other": "other/unknown (GA100 FF grammar disabled)",
+    }[die]
+    ff_label = "FF" if die in ("ga100", "ga10x", "ada") else ("post-FPF" if die == "turing" else "post-FPF (grammar disabled)")
+    ff_note = f"{ff_label} {_rowh(ff_start)}..{_rowh(ff_end)}" if ff_start <= ff_end else "no post-FPF window"
+    print(f"  die gate: {die_label} (FPF {_rowh(fpf_start)}..{_rowh(fpf_end)}; {ff_note})")
+    _family_contrast(die)
+
+    _region_coverage(m, "regular", 0x00, 0x5F)
+    _region_coverage(m, "FPF", fpf_start, fpf_end)
+    if ff_start <= ff_end:
+        _region_coverage(m, ff_label, ff_start, ff_end)
+    if iff is not None:
+        _region_coverage(m, "IFF", iff[0], iff[1])
+
+    _pair_report(m, fpf_end)
+    if die == "turing":
+        print(f"  FPF note: unverified: Turing's exact FPF end is not established; {_rowh(fpf_start)}..{_rowh(fpf_end)} is shown as the pre-IFF region")
+    elif die != "ga100":
+        print(f"  FPF note: hypothesis: the GA10x/Ada {_rowh(fpf_start)}..{_rowh(fpf_end)} split is the peer/Kate-consistent hypothesis, not a public-header fact")
+    _fpf_report(m, fpf_start, fpf_end, is_ga100)
+
+    if die in ("ga10x", "ada"):
+        runs = _ff_runs(m, ff_start, ff_end)
+        best = None
+        for rr in runs:
+            score = _ff_run_score(m, rr[0], rr[1])
+            if score > 0 and (best is None or score > best[1]):
+                best = (rr, score)
+        if best is not None:
+            scan_range = best[0]
+            others = [(a, b, _ff_run_score(m, a, b)) for (a, b) in runs if (a, b) != scan_range]
+        else:
+            scan_range = (1, 0)
+            others = [(a, b, _ff_run_score(m, a, b)) for (a, b) in runs]
+    else:
+        scan_range = (ff_start, ff_end)
+        others = []
+
+    ff = _ff_scan(m, scan_range[0], scan_range[1]) if scan_range[0] <= scan_range[1] else None
+    if ff is not None:
+        ff_complete = all(r in m for r in range(scan_range[0], scan_range[1] + 1))
+        ff_run = _ff_used_run(m, scan_range[0], scan_range[1])
+        _ff_report(m, ff, scan_range[0], scan_range[1], (ff_start, ff_end), die,
+                   ff_complete, ff_run, others, devid)
+    elif die in ("ga10x", "ada"):
+        print(f"  FF: note: no nonzero run with a valid 11-bit signature in {_rowh(ff_start)}..{_rowh(ff_end)} (FF absent or capture incomplete)")
+    elif is_ga100:
+        if iff_read is None:
+            print("  FF: IFF_RECORD unreadable - FF end unknown, decode skipped (no guessed boundary)")
+        else:
+            print(f"  FF: IFF_RECORD readable but starts at {_rowh(iff_read[0])} (first FF row is {_rowh(0xDE)}); no FF window")
+    else:
+        print("  FF: no post-FPF window on this die/layout (IFF begins at or before the FPF end)")
+
+    _hard_anchors(m)
+    _family_diff_note(m, die)
+    if is_ga100:
+        _fbp_compare(m, ff["overlay"] if ff is not None else None)
+    if rir is not None:
+        _rir_report(m, rir)
+    else:
+        print("  RIR: not read (default-on since 0.8.21; --no-rir opts out, and an aborted row dump skips it)")
+    if iff is not None:
+        _iff_report(m, iff[0], iff[1])
 
 
 def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
@@ -1648,13 +2470,13 @@ def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
     err = _fuse_guard_ok(bar, base, crc_readable)
     if err:
         print(f"  FUSEROWS ABORT: {err} - no writes performed")
-        return False
+        return False, False, 0, []
     if not crc_readable:
         print(f"  FUSEROWS DEGRADED: CRC_STATUS {crc_word:#010x} unreadable at this base (Turing: undecoded/PLM-blocked at PL0) - proceeding WITHOUT the CRC guard; latch verification, two passes and address restore remain active")
     saved = bar.rd(fuse_addr(base))
     if saved & 0xFFFF0000 == 0xBADF0000 or saved == 0xFFFF_FFFF:
         print(f"  FUSEROWS ABORT: FUSEADDR {saved:#010x} unreadable - no writes performed")
-        return False
+        return False, False, 0, []
     # IFF first (issue #237 round 9, ported from ssdiag 0.8.15): the per-die
     # decoded bound is the sane pre-check for the resting FUSEADDR - a
     # hardcoded GA100 512-row cap aborted Ada's 832-row domain (A6000 GA102:
@@ -1666,7 +2488,7 @@ def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
         _, last = iff_decode(iff)
         if saved > last:
             print(f"  FUSEROWS ABORT: FUSEADDR {saved} outside the IFF domain 0..{last} - no writes performed")
-            return False
+            return False, False, 0, []
         if rng == "all":
             first, last_row = 0, last
         else:
@@ -1681,14 +2503,14 @@ def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
         # No IFF on this die: domain unverified; explicit range mandatory.
         if saved >= FUSE_MAX_ROWS:
             print(f"  FUSEROWS ABORT: FUSEADDR {saved} outside the {FUSE_MAX_ROWS}-row address cap (IFF unreadable, no per-die bound) - no writes performed")
-            return False
+            return False, False, 0, []
         if rng == "all" or rng is None:
             print(f"  FUSEROWS ABORT: IFF_RECORD {iff:#010x} unreadable and no explicit range given - pass --fuserows=A-B (capped at {FUSE_MAX_ROWS} rows); no writes performed")
-            return False
+            return False, False, 0, []
         ra, rb = rng
         if rb >= FUSE_MAX_ROWS:
             print(f"  FUSEROWS ABORT: range {ra:#x}-{rb:#x} exceeds the {FUSE_MAX_ROWS}-row address cap")
-            return False
+            return False, False, 0, []
         print(f"  FUSEROWS DEGRADED: IFF_RECORD {iff:#010x} unreadable - row domain UNVERIFIED, dumping the requested {ra:#x}..{rb:#x}; out-of-domain rows read junk, not harm")
         first, last_row = ra, rb
     print(f"  domain: rows {first}..{last_row} (IFF_RECORD {iff:#010x}, saved FUSEADDR {saved}) - two passes")
@@ -2284,17 +3106,33 @@ def main():
             # means no second write class in the same session (constitution
             # #2, no same-session retry after a STOP/anomaly).
             if args.no_rir:
-                pass
+                rir = None
             elif not complete:
                 print("  RIR SKIPPED: row dump did not complete - no second write class after an abort")
+                rir = None
             elif not passes_match:
                 print("  RIR SKIPPED: row-dump passes disagreed - controller/read path unreliable")
+                rir = None
             else:
                 rir = fuse_rir_read(bar, base)
                 if rir is None:
                     rc = 1
-                else:
-                    _rir_report(first, rows, rir)
+            # ssdiag 0.8.21 parity: full structural decode of the capture
+            # (regions/FPF/FF grammar/bitmap/device-id self-check/Kate map
+            # on GA100/FBP masks/IFF ops/RIR slots). Pure output.
+            die_id = (bar.rd(0x0) >> 20) & 0xFFF
+            if fam == "ampere":
+                fdie = "ga100" if die_id == 0x170 else "ga10x"
+            elif fam == "ada":
+                fdie = "ada"
+            elif fam == "turing":
+                fdie = "turing"
+            else:
+                fdie = "other"
+            devid_s = _read(os.path.join(devpath, "device")) if devpath else ""
+            devid = int(devid_s, 16) if devid_s.startswith("0x") else None
+            fuse_report({first + i: v for i, v in enumerate(rows)},
+                        bar.rd(fuse_iff(base)), fdie, rir, devid)
         if args.prom_bit:
             dump_prom_bit(bar)
     for devpath, drv in reversed(_FORCE_DIAG_UNBOUND):

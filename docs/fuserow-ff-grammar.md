@@ -177,6 +177,13 @@ RIR 读取的默认可达性，不改解码规则）：
    两遍不一致时跳过（同会话不加第二次写类）。不再按 die 门控——几何仍是
    GA100 验证的，其他 die 靠 latch/还原检查兜底。Linux 端 `diag-unlock.py`
    同步同一行为。
+10. **Linux 全量同步（同日）**：0.8.20 的整段 FUSE DECODE 已原样移植进
+    `diag-unlock.py`（FF/IFF 文法、11 位装配与 device-id 自检、后写胜、run
+    自动选择、GA100 Kate 图、FBP 掩码、IFF op 流）。八份归档逐字节比对
+    Rust 解码器输出全部零差异：GA100 两卡（含 RIR 槽）、A6000 四卡、
+    GA106 3060、AD107 4060L。新增 9 条离线单测（bit5 类型位、后写胜、
+    11 位装配的 bit 531 device-id 命中、保留位跳过、跨块字段、GA100
+    两卡 Kate 锚点），Python 侧共 19 条全绿。
 
 ## 五、仍开放
 
