@@ -77,6 +77,10 @@
 
 ## 四、ssdiag 0.7.1 → 0.8.21
 
+> **ssdiag 与 falcgen 是同一攻击面的两端**：falcgen 在预驱动窗口"写"（payload 合成），ssdiag 在系统内"**到处乱读 + 到处乱写**"——`--target-offset/--value` 任意写（写 + 读回验证）、`--read-offset A/A-B` 任意读，同一批寄存器面即时验证；解锁态的系统内重放（`--reapply`）一条命令完成。
+> **机制研究里程碑：我们研究出 `0x88899888` 就能让 Turing 的 FP16（fp32acc）和 FP32 降低回半速**——SS0 八个 4 位字段全开覆盖使能、其中两个字段置半速码（9 = bit3 使能 + rate 1），单值复现出厂限速形态：解锁态的字段级可控性由此实证。
+> **在这两条路径上，理论上 Turing 只打开 SS0 就满速**（SS1 与这两条路径无关）。
+
 - **0.7.x 后半**：输出工程化（badf 着色无色台兼容、全行偏移列、多列重构）；G614JV 全字典首采（首个 Ada 全量样）；GB206 TPC CTRL 行；SLPIEX/RAM 布局取证；#237 拆解轮（12-GPC 阵列、Ada RECONFIG/ROP 面、时钟 trim、override 对、PLM 位、GB20x PES 首解）。
 - **0.8.0-0.8.3**：VBS 安全 PCI tier 门（ECAM 拒探，0x1EA，#244；SDEV+VBS 依据；缺 VBS 值 fail-closed）；RTD3 policy 行 + `disable-rtd3.ps1`；IFF_RECORD 行域 + MAGIC_D 双位面。
 - **0.8.4-0.8.6**：FBPA_TRIM 改名（#237 round5 DEF 窗闭合）；TPC face 语义勘误（五 die 公式验证）；SM_OVR 区扫 + OBJFUSE_248 面 + bank A 重标。

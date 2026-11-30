@@ -77,6 +77,10 @@
 
 ## 4. ssdiag 0.7.1 → 0.8.21
 
+> **ssdiag and falcgen are the two ends of the same attack surface**: falcgen "writes" in the pre-driver window (payload synthesis); ssdiag "**reads anywhere and writes anywhere**" in-OS — `--target-offset/--value` arbitrary writes (write + readback verification), `--read-offset A/A-B` arbitrary reads over the same register faces with instant verification, and the in-OS replay of an unlocked state (`--reapply`) in one command.
+> **Mechanism-research milestone: we found that `0x88899888` alone drops Turing FP16 (fp32acc) and FP32 back to half speed** — all eight 4-bit SS0 fields override-enabled with two fields set to the half-rate code (9 = enable bit + rate 1): a single value reproducing the factory cap shape — field-level controllability of the unlocked state, proven.
+> **On those two paths, Turing in theory reaches full speed with SS0 alone** (SS1 is irrelevant to them).
+
 - **Late 0.7.x**: output engineering (badf coloring that survives colorless consoles, offset columns everywhere, multi-column refactor); the G614JV full-dictionary first sample (the first complete Ada capture); GB206 TPC CTRL row; SLPIEX/RAM layout forensics; the #237 disassembly round (12-GPC arrays, Ada RECONFIG/ROP faces, clock trims, override pairs, PLM bits, the first GB20x PES decode).
 - **0.8.0-0.8.3**: the VBS secure-PCI tier gate (ECAM probes refused, 0x1EA, #244; grounded in SDEV+VBS; fail-closed when the VBS value is absent); the RTD3 policy line + `disable-rtd3.ps1`; IFF_RECORD row ranges + MAGIC_D dual-bit faces.
 - **0.8.4-0.8.6**: FBPA_TRIM rename (#237 round-5 DEF-window closure); TPC face-semantics erratum (formula verified on five dies); the SM_OVR sweep + OBJFUSE_248 face + bank-A relabel.
