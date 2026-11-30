@@ -141,6 +141,22 @@ fn run_six(
     r9: u32,
     steps: u64,
 ) -> Interp {
+    run_six_regs(image_file, sec_file, payload, pc, sp, r9, 0, 0, steps)
+}
+
+/// Variant with r0/r1 seeded (the v3 TU102 contract replays from a
+/// post-entry-pop state: the body entered with r0=A1/r1=V1 already in).
+fn run_six_regs(
+    image_file: &str,
+    sec_file: Option<&str>,
+    payload: Vec<u8>,
+    pc: u32,
+    sp: u32,
+    r9: u32,
+    r0: u32,
+    r1: u32,
+    steps: u64,
+) -> Interp {
     let dir = PathBuf::from(std::env::var("FALCGEN_SEC_DIR").expect("FALCGEN_SEC_DIR"));
     let booter = match sec_file {
         // GA/AD: the NS stub 0x100 + the decrypted SEC segment
@@ -161,6 +177,9 @@ fn run_six(
         ip.trace = true;
     }
     ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+    ip.regs[0] = r0;
+    ip.regs[1] = r1;
+    ip.regs[3] = 0x6140; // the body's canary check dereferences [r3]
     ip.regs[9] = r9; // the stock flow leaves r9 = the canary at dispatch
     ip.pc = pc;
     ip.sp = sp;
@@ -319,8 +338,9 @@ fn synth_six_tu102_replays_green() {
     ];
     let payload = falcgen::synth::synth_six_tu102(&w);
     assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
-    // fill 0x4a7: the stock golden's canary constant rides r9 at dispatch
-    let ip = run_six("TU102_run.bin", None, payload, 0x10FF, 0xFF38, 0x4A7, 2_000_000);
+    // v3 contract replay: post-entry-pop state - the body entered with
+    // r0=A1/r1=V1, sp at frame 1 (0xff50), r9 = the fill constant 0x4a7
+    let ip = run_six_regs("TU102_run.bin", None, payload, 0x10B9, 0xFF50, 0x4A7, w[0].0, w[0].1, 2_000_000);
     assert_eq!(ip.exit_reason, "exit", "reason={}", ip.exit_reason);
     assert_eq!(fold(&ip.io_writes), w.to_vec());
 }
