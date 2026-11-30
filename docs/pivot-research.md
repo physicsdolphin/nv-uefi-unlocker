@@ -172,6 +172,18 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
   teardown 收尾。`synth_ga102_writes` 已实现（capacity 2，in-window；
   writes[0] 结构性固定为 PLM flip），CLI `--family ga102 --gate pivot`
   已接线（无 writes = 金标 2a0aa1f8 ✓）；
+- **AD102 文法全闭环（synth_ad102 put-list + writer dis + trace 三源对齐，
+  2026-11-30）**：token **0x33FC**、form-args **0x7A02**、writer **0x256F**
+  （尾 **0x25C4** `mpopaddret $r3 0x4`；canary **0x5F50**；body =
+  `r0←r10 / r1←r11` 保存形——**无 r11←r0 自交付**，与 GA102 同，cycle 必经
+  popper+token+form 四件套）；V 交付 popper = **0x21B2**（$r3 形，写 1 的
+  V1 交付）；**cycle pitch = 0x24**（W 帧 FF6C→FF90→FFB4→FFD8，四写占满
+  FF48-FFFC，payload 顶恰满）——**in-window 容量 = 恰好 4（全用，零余量）；
+  >4 写 = 次级栈基址重定点**（候选基址 payload 0x8000 → span ≈0x7940 ≈
+  **~830 写** @0x24 步距），与 GA102 的 >2 写共用同一设计步（mov-sp 原语
+  语境验证 + 低位 DMEM 存活集研究）。AD102 writer body 逐指令表已入档
+  （add sp/mpush/canary 0x5F50/保存形/三连 lcall 0x7acc 熔丝窗/校验/
+  0x25C4 尾）；
 - **AD102 cycle 同轮解出（trace，pc=0x33fc sp=0xff40 入口）**：四写全解码
   （WPR_CFG/FBPA/WPR/FEAT 熔丝窗 + marker 0x67b00001 + 收尾 0xf100）。
   cycle = writer(0x256f，尾 0x25c4) → **`mpopaddret $r0 0x4` @0x7a1b**
