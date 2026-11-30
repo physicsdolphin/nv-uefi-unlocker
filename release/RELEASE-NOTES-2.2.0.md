@@ -6,8 +6,10 @@
 
 ## 一、loader（BOOTX64.EFI）：2.1.11 → 2.2.0 逐版清单
 
-### rc1/rc2 —— STAGING-FALLBACK（#74/#156/#191）
-- GSP 暂存带宽不足的机器自动降级重试梯（LOW-band fallback），重试载具修复（FLR + FWSEC 重点火）。FWSEC-FALLBACK（rc5 归档进同一族）：FBIF→sysmem 口径签名触发一次 marker-free VRAM 暂存重试（#89/#275）。
+### rc1/rc2 —— 两条全自动 fallback：FWSEC 级 + booter 级（针对不同流水级的机器特异性失效）
+- **FWSEC 级（FWSEC-FALLBACK，[#89](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/89)/[#275](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/275)；rc5 并入自动族）**：失效发生在链最早的一级——FWSEC 点火（GSP 上建立 WPR2 的第一阶段）。触发指纹 = WPR2-never + 空窗残影 `0x1ffffe00/0` + `CPUCTL=0` + EXCI 低 16 位 `0x3ff`，含义 = **该机的 GSP Falcon FBIF→sysmem 孔径不送达**；动作 = 免 marker 单次函数级 FLR + BME 重臂 + **改走 VRAM staging** 重点火 FWSEC。
+- **booter 级（STAGING-FALLBACK，[#74](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/74)/[#156](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/156)/[#191](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/191)）**：失效发生在后面的 booter 装载级——SEC2 从 ≥4GiB HIGH 带读宿主 DMA 的 WPR meta。触发 = 死于 `0x89`（第二次 magic 比对失败）且宿主侧 meta magic 完好 = **写已落盘、读未送达**（够不着的 HIGH 暂存带）；动作 = 单次**函数级 FLR + FWSEC 重点火 + 改走 LOW 带**重暂存再点火——rc2 修复重试载具：朴素的同轮 LOW 重试被 1e93 现场证伪（首轮 booter 跑完后引擎复位交不还 FBIF 写面，确定性 EIO），正确载具必须先 FLR 冷引擎。`0x91`（反向 sub-4GB 读锁，#16）与宿主 magic 损坏不触发；触发点上 PLM 从未开、零 payload 写，FLR 无状态可毁。
+- 两条梯共性：**单次重试、无循环**，重试再败走原失败路径；手动 marker 三件套 2026-11-25 退役（自动梯覆盖全部失败类）。
 
 ### rc3 —— #146 交棒诊断
 - **winload 静态 1024 项描述符池定谳**：交接内存映射 >950 描述符即硬 WARNING（0xc000009a 的真因），per-type 描述符直方图；#146 首个解决数据点（1047 死 → 668 开机）与 FFc→FHc BIOS 轮收口。
