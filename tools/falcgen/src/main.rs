@@ -127,25 +127,42 @@ fn cmd_synth(args: &[String]) {
             falcgen::synth::PIVOT_TENW_NOCLOSE.to_vec()
         }
         Some("pivot-cycle") => {
-            if family != "tu102" {
-                eprintln!("falcgen synth: --gate pivot-cycle is tu102-only (the depth validator rides the pivot pitch grid)");
+            if family != "tu102" && family != "ga102" {
+                eprintln!("falcgen synth: --gate pivot-cycle is tu102|ga102-only (the depth validator rides each family's pivot pitch grid)");
                 std::process::exit(2);
             }
             let n = cycle_count.unwrap_or_else(|| {
-                eprintln!("falcgen synth: --gate pivot-cycle requires --cycle-count <N> (11..=328; FIELD-proven to the 328 geometric bound, attempt10)");
+                if family == "ga102" {
+                    eprintln!("falcgen synth: --gate pivot-cycle requires --cycle-count <N> (3..=59 for ga102; FIELD-UNPROVEN - the landing height vs the stack-underflow guard is the open question)");
+                } else {
+                    eprintln!("falcgen synth: --gate pivot-cycle requires --cycle-count <N> (11..=328; FIELD-proven to the 328 geometric bound, attempt10)");
+                }
                 std::process::exit(2);
             });
             if cycle_period < 2 {
                 eprintln!("falcgen synth: --cycle-period must be >= 2 (a period-2 death only narrows the position to odd/even)");
                 std::process::exit(2);
             }
-            gate_desc = format!(
-                "pivot-cycle (DEPTH VALIDATOR: {n} writes - the field-proven no-close prefix in slots 1-10, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize)",
-                n - 10,
-                falcgen::synth::pivot_cycle_expected(n, cycle_period, cycle_phase, cycle_base),
-                half = cycle_period / 2,
-            );
-            falcgen::synth::pivot_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
+            gate_desc = if family == "ga102" {
+                format!(
+                    "pivot-cycle ga102 (DEPTH VALIDATOR on the base-pivot grid: {n} writes - the PLM flip in-window, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize); FIELD-UNPROVEN)",
+                    n - 1,
+                    falcgen::synth::ga102_pivot_cycle_expected(n, cycle_period, cycle_phase, cycle_base),
+                    half = cycle_period / 2,
+                )
+            } else {
+                format!(
+                    "pivot-cycle (DEPTH VALIDATOR: {n} writes - the field-proven no-close prefix in slots 1-10, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize)",
+                    n - 10,
+                    falcgen::synth::pivot_cycle_expected(n, cycle_period, cycle_phase, cycle_base),
+                    half = cycle_period / 2,
+                )
+            };
+            if family == "ga102" {
+                falcgen::synth::ga102_pivot_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
+            } else {
+                falcgen::synth::pivot_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
+            }
         }
         Some("pivot") => {
             match family.as_str() {
@@ -153,7 +170,7 @@ fn cmd_synth(args: &[String]) {
                     gate_desc = "pivot (FIELD-PROVEN stockflow multi-write chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, pitch grid to 328 writes; unlocked the TU106 bench 2026-11-30, depth-150/328 both completed on silicon)".to_string();
                 }
                 "ga102" => {
-                    gate_desc = "pivot (GA102 base-pivot lane: the bendy2/90HX-stockflow chain + the -0x1344 popper pivot to the secondary grid @0xE074; capacity 75, replay-verified 3-write; field status UNPROVEN - the landing height vs the GA102 stack-underflow guard is the open question)".to_string();
+                    gate_desc = "pivot (GA102 base-pivot lane: the bendy2/90HX-stockflow chain + the -0x1344 popper pivot to the secondary grid @0xE074; capacity 59 (interp-proven bisect), replay-verified 3-write + depth-59; field status UNPROVEN - the landing height vs the GA102 stack-underflow guard is the open question)".to_string();
                 }
                 other => {
                     eprintln!("falcgen synth: --gate pivot is not available for family '{other}' yet (tu102 field-proven to 328, ga102 in-window to 2; ad102 grammar decode in progress - docs/pivot-research.md)");
@@ -270,6 +287,9 @@ fn cmd_synth(args: &[String]) {
             } else {
                 falcgen::synth::synth_pivot_writes(&writes)
             }
+        }
+        "ga102" if gate.as_deref() == Some("pivot-cycle") => {
+            falcgen::synth::synth_ga102_pivot(&writes)
         }
         "ga102" if gate.as_deref() == Some("pivot") => {
             if writes.is_empty() {

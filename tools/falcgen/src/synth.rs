@@ -328,14 +328,15 @@ pub fn synth_ga102_writes(writes: &[(u32, u32)]) -> Vec<u8> {
 /// writer cycle as the in-window lane, anchored at the popper route slot)
 /// then walks upward toward the window, delivering writes[1..].
 ///
-/// Interp replay-verified for 3 writes; the pitch grid extends to 75
-/// (74 secondary pitches under the 0xF938 window start). FIELD-UNPROVEN:
+/// Interp replay-verified for 3 writes and for the full 59-write
+/// capacity (the bisect pin). FIELD-UNPROVEN:
 /// the landing height vs the GA102 stack-underflow guard (TU102 prior:
 /// ~0xC000) is the open question - the depth instrument answers it.
 pub fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
     assert!(
-        (2..=75).contains(&writes.len()),
-        "ga102 base-pivot capacity is 2..=75 writes (writes[0] in-window + 74 secondary pitches)"
+        (2..=GA102_PIVOT_MAX_WRITES).contains(&writes.len()),
+        "ga102 base-pivot capacity is 2..={GA102_PIVOT_MAX_WRITES} writes (writes[0] in-window + {} secondary pitches; interp-proven, see the const doc)",
+        GA102_PIVOT_MAX_WRITES - 1
     );
     assert!(
         writes[0] == (0x823804, 0xffff_ffff),
@@ -354,7 +355,8 @@ pub fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
     put(0xF980, 0x699E); // route -> mpopaddret $r0 -0x1344
     put(0xF984, writes[1].1); // pivot pop r0 = V2
     put(0xE644, 0xD44); // pivot pop pc = token (at the landing EC48)
-    // landing (sp = DMEM EC48 = payload E048): the token's pop reads
+    // landing (sp = DMEM EC48 = payload E648, the +0x600 copy mapping): the
+    // token's pop reads
     // r0 <- [EC54] = A2 and pc <- [EC5C] = form-args; the form tail then
     // routes to writer-2 (entry sp = EC74 = payload E074).
     put(0xE654, writes[1].0); // token r0 = A2
@@ -402,11 +404,12 @@ pub fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
 /// @0x699e (census hit). The pivot pop reads r0 <- [Wsp+4] (the value V2
 /// rides into r10 via the token at the landing), pc <- [Wsp+0x10] (the
 /// landing route = the token 0xd44), and sp -= 0x133C, landing the walk at
-/// DMEM 0xEC48 (payload 0xE048) - in the free-fill region, ABOVE the
+/// DMEM 0xEC48 (payload 0xE648 - the +0x600 copy mapping; the old
+/// "payload E048" label was a stale -0xC00 note) - in the free-fill region, ABOVE the
 /// 0xC000-class stack-underflow prior. The secondary pitch grid (the same
 /// 21-word 0x54 cycle as the in-window lane) then walks upward toward the
 /// window, delivering writes[1..] through the same
-/// popper/token/form-args/writer cycle. Capacity ~75 total writes (write-1
+/// popper/token/form-args/writer cycle. Capacity 59 total writes (write-1
 /// in-window + ~74 secondary pitches under the 0xF938 window start).
 /// FIELD-UNPROVEN: the landing height vs the GA102 stack-underflow guard
 /// (TU102 prior: ~0xC000) is the open question - the depth instrument
@@ -797,6 +800,48 @@ pub fn pivot_cycle_writes(
 /// The value the safe register must read back after a full traversal.
 pub fn pivot_cycle_expected(count: usize, period: u32, phase: u32, base: u32) -> u32 {
     base.wrapping_add((count as u32 - 11 + phase) % period)
+}
+
+/// GA102 base-pivot capacity: writes[0] (the PLM flip, in-window) + up to
+/// 58 secondary pitches. Interp-proven 2026-11-30 (capacity bisect): 59
+/// walks fully green (grid + cleanup + park); 60 dies at write[0] — unit
+/// 59's tail word (payload 0xF980) clobbers the writer-1 splice route at
+/// 0xF978; 62 panics the image bound. The earlier "capacity 75" claim was
+/// a unit-count miscalculation and is retracted.
+pub const GA102_PIVOT_MAX_WRITES: usize = 59;
+
+/// GA102 depth validator: the PLM flip prefix (the write also unlocks the
+/// card, so the instrument doubles as a real payload) + `count - 1` cycle
+/// writes to the safe register riding the base-pivot secondary grid. Same
+/// value grammar as the tu102 validator, base default 0xC0DE_2000 (the
+/// +0x1000 offset keeps GA102 witness readbacks distinguishable from the
+/// TU106 bench's 0xC0DE_1000-class residues in a shared ssdiag log).
+pub fn ga102_pivot_cycle_writes(
+    count: usize,
+    period: u32,
+    phase: u32,
+    base: u32,
+    target: u32,
+) -> Vec<(u32, u32)> {
+    assert!(
+        (3..=GA102_PIVOT_MAX_WRITES).contains(&count),
+        "cycle count {count} outside 3..={GA102_PIVOT_MAX_WRITES} (PLM flip + >=2 secondary pitches)"
+    );
+    assert!(period >= 2, "cycle period must be >= 2 (distinguishable deaths)");
+    assert!(
+        base.checked_add(period - 1).is_some(),
+        "cycle value range overflows u32"
+    );
+    let mut w = vec![(0x823804, 0xffff_ffff)];
+    for j in 0..(count - 1) {
+        w.push((target, base.wrapping_add((j as u32 + phase) % period)));
+    }
+    w
+}
+
+/// The value the GA102 safe register must read back after a full traversal.
+pub fn ga102_pivot_cycle_expected(count: usize, period: u32, phase: u32, base: u32) -> u32 {
+    base.wrapping_add((count as u32 - 2 + phase) % period)
 }
 
 /// The field-proven CMP50 stockflow payload, byte-for-byte (fill 0xCBD +

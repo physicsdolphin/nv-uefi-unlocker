@@ -235,6 +235,78 @@ fn ga102_base_pivot_walks_in_order() {
     assert_eq!(tail, &GA102_CLEANUP, "ga102 cleanup missing or reordered");
 }
 
+#[test]
+#[ignore = "GA102 walk: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored --nocapture ga102cycle"]
+fn ga102_pivot_cycle_depth20_walks_in_order() {
+    let Some(dir) = sec_dir() else { return };
+    // the depth validator at 20: PLM flip in-window + 19 cycle writes to
+    // the safe register riding the 0x54-pitch secondary grid (interp may
+    // stall below the 59-write capacity - its writer-model gap, documented on
+    // the tu102 lane; this pins ORDER + GRAMMAR, not the silicon bound).
+    let w = falcgen::synth::ga102_pivot_cycle_writes(20, 32, 0, 0xC0DE_2000, 0x1480);
+    assert_eq!(w.len(), 20);
+    let payload = synth_ga102_pivot(&w);
+    let (decoded, raw, verdict) = ga102_replay(&dir, payload, 400_000);
+    eprintln!("ga102 cycle20 walk: {verdict}");
+    assert_eq!(
+        decoded.len(),
+        w.len(),
+        "ga102 cycle20 decoded write count mismatch: {:?}",
+        decoded
+    );
+    for (i, (ea, ev)) in w.iter().enumerate() {
+        assert_eq!(
+            (decoded[i].0, decoded[i].1),
+            (*ea, *ev),
+            "ga102 cycle20 write #{i} decoded wrong"
+        );
+    }
+    // full traversal residue: 0xC0DE2000 + ((20-2) mod 32) = 0xC0DE2012
+    assert_eq!(
+        decoded.last(),
+        Some(&(0x1480, falcgen::synth::ga102_pivot_cycle_expected(20, 32, 0, 0xC0DE_2000))),
+        "ga102 cycle20 final witness wrong"
+    );
+    let tail = &raw[raw.len() - GA102_CLEANUP.len()..];
+    assert_eq!(tail, &GA102_CLEANUP, "ga102 cleanup missing or reordered");
+}
+
+#[test]
+#[ignore = "capacity bisect pin: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored --nocapture ga102cap"]
+fn ga102_base_pivot_capacity_is_fifty_nine() {
+    let Some(dir) = sec_dir() else { return };
+    // The capacity pin (2026-11-30 bisect): 59 writes walk fully green -
+    // grid + stock cleanup + park; 60 dies at write[0] (unit 59's tail
+    // word at payload 0xF980 clobbers the writer-1 splice route at 0xF978,
+    // a sharp 0-decoded signature); 62 would panic the image bound.
+    let walk_n = |n: usize| -> (usize, bool, String) {
+        let mut w = vec![(0x823804u32, 0xffff_ffffu32)];
+        for j in 0..(n - 1) {
+            w.push((0x1480, 0xC0DE_2000u32.wrapping_add(j as u32)));
+        }
+        let payload = synth_ga102_pivot(&w);
+        let (decoded, raw, verdict) = ga102_replay(&dir, payload, 3_000_000);
+        let tail_ok = raw.len() >= GA102_CLEANUP.len()
+            && raw[raw.len() - 2..] == GA102_CLEANUP;
+        (decoded.len(), tail_ok, verdict)
+    };
+    let (d59, t59, v59) = walk_n(59);
+    eprintln!("ga102 cap-59 walk: {v59}");
+    assert_eq!(d59, 59, "cap-59: walk stopped firing");
+    assert!(t59, "cap-59: cleanup tail missing");
+    // 60 and above: the generator refuses (the walk itself died 0-decoded
+    // in the 2026-11-30 bisect - unit 59 clobbers the splice before the
+    // first write fires - but the generator never emits such a payload).
+    let over = std::panic::catch_unwind(|| {
+        let mut w = vec![(0x823804u32, 0xffff_ffffu32)];
+        for j in 0..59 {
+            w.push((0x1480, 0xC0DE_2000u32.wrapping_add(j as u32)));
+        }
+        synth_ga102_pivot(&w)
+    });
+    assert!(over.is_err(), "cap-60: generator must refuse past capacity");
+}
+
 // ---- AD102 four-write chain (2026-11-30) -----------------------------
 // The AD102 walk grammar: entry pc=0x33fc sp=0xff40; the token gadget
 // 0x33FC (r10<-r0 + the fill-guard loop, fill 0x19C), the V-popper
