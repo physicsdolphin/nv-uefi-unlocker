@@ -230,12 +230,12 @@ fn cmd_synth(args: &[String]) {
                 );
                 std::process::exit(2);
             }
-            proven = false;
-            gate_desc = if family == "tu102" {
-                "six tu102 (recipes.c direct-entry grammar - FIELD-FAILED on the TU106 bench attempts 12-14: the small-WPR meta surface needs adaptation the published chain lacks; the stockflow --gate pivot carries 6 writes field-proven 2026-11-30 attempt14 - use that for real work; the six-recipes-ctrl control-word experiment pending)".to_string()
-            } else {
-                "six ga102 (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; FIELD-PROVEN on GA106 2026-11-30 - canary-pre a=0xc0de00a5 b=0xc0de00a4 = 6/6 delivered, attempt B5; the loader's canary registers are the witness registers 0x1480/0x1484)".to_string()
+            gate_desc = match family.as_str() {
+                "tu102" => "six tu102 (recipes.c direct-entry grammar - FIELD-FAILED on the TU106 bench attempts 12-14: the small-WPR meta surface needs adaptation the published chain lacks; the stockflow --gate pivot carries 6 writes field-proven 2026-11-30 attempt14 - use that for real work; the six-recipes-ctrl control-word experiment pending)".to_string(),
+                "ga102" => "six ga102 (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; FIELD-PROVEN on GA106 2026-11-30 - canary-pre a=0xc0de00a5 b=0xc0de00a4 = 6/6 delivered, attempt B5; the loader's canary registers are the witness registers 0x1480/0x1484)".to_string(),
+                _ => "six ad102 (AD10x cycle grammar at pitch 0x24: token 0x33FC / V-popper 0x21B2 / form 0x7A02 / writer 0x256F tail 0x25C4, canary 0x5F50; capacity exactly 6; FIELD-PROVEN on AD106 10de:28e0 2026-11-30 first shot - SEC2 mailbox0=0x67b00001 = full six-write walk + marker publish + clean exit, and pre-FLR WITNESS 0x1480/0x1484/0x1488 = 0xc0de0103/04/05 = the delivered chain tail; docs/evidence/ad106-28e0/; family-portable: the assets and grammar are the AD102 extraction, the die is AD106)".to_string(),
             };
+            proven = family != "tu102";
             six_writes
         }
         Some("restore") => {

@@ -542,3 +542,21 @@ exit 干净 + 零 PRI 写 + marker 发布；457 跳落点恰 0xC100 = TU102 先�
 （生产解锁）；④ six-witness（容量上界实测）；⑤ dive457（下界测定，
 可选）。首秀前注意：40 系新机 = 新 GOP/新 ACPI 路径，loader 载具问题
 （GOP 断连/交棒）与 payload 无关，首用 tx 载具按 H/I 盘同流程。
+
+### 5. 40 系首发判读（2026-11-30 晚，AD106 10de:28e0，docs/evidence/ad106-28e0/）
+
+用户在 4060 Ti 级新台架（**AD106 die**，chip-id 0x197000a1）直接点燃
+six-witness 判别式链：**三证全中**——SEC2 mbox0=0x67b00001（stock
+marker = 六写全序 + 发布 + 干净退出）、pre-FLR WITNESS
+0x1480/0x1484/0x1488 = 0xc0de0103/04/05（写 4-6 落地且 PL0 可读）、
+failure-path unwind 干净（签名复原 + emergency FLR + 正常链入 Windows）。
+loader 的 unlock=false = 预期非事件（判别式载荷不含 PLM flip）。
+
+两个超出新判据的收获：① **AD10x = family-portable 实证**——AD102 抽取
+资产 + AD102 文法 synth 在 AD106 die 全链绿（scrub → FWSEC small-WPR
+→ WPR2 verified → booter fired → 六写 → marker），宪法 §9.1 的逐芯片
+几何在 Ada 家族内以 family 粒度成立；② **六写车道 FIELD-PROVEN**
+（Ada 首例硅证据，此前仅 GA102 有）。witness 块 0x1480 族 AD106 PL0
+可读（同 GA106 反 TU106）。冷基线全记录入 evidence README
+（FEAT_READOUT_1=0x00410080 非零 = 出厂限速在位，解锁目标成立）。
+dive40/457 与 four-plm 真解锁件待补打。
