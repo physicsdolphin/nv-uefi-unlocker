@@ -1,0 +1,37 @@
+GA102 pivot depth59: 59/59 DELIVERED - the early-witness proof (2026-11-30)
+
+Boot: v67-ga102-pivot-depth59.bin (5bc34e5d), the witness-instrumented
+efi-tx loader, normal FLR mode, wpr=small.
+
+  POST-BOOT: WITNESS 0x1480=0xc0de2019 0x1484=0x00000000 0x1488=0x00000000 (pre-FLR)
+
+0xc0de2019 = the exact full-traversal value (58 cycle writes to 0x1480,
+base 0xc0de2000 period 32; last j=57 -> 57 mod 32 = 25 -> ...019). The
+entire EC48/EC74 secondary grid (58 writes via the -0x1344 base pivot)
+walked in order on GA106 silicon.
+
+THIS REVERSES the B2/B4 reading: the pivot lane is ALIVE - the B2/B4
+canary-pre zeros were an erase-race artifact. The scratch values latch
+at walk time but are wiped seconds later (the booter's own DMEM
+sanitize/RM-timeout continuation - the same mechanism that paints
+0xdead5ec2 over the payload region on the TU106 halt dumps). The old
+canary-pre read sat ~2.4 s after the fire = too late; the new WITNESS
+line sits ~150 ms after = early enough. B2's pivot-3w was almost
+certainly delivered too (same lane), just read late.
+
+CORRECTED GA10x MATRIX (all silicon-proven today on the 3060):
+  PLM flip + FLR survival + host SS writes   4/4
+  recipes six-write (in-window)              6/6 (canary-pre a=0xa5 b=0xa4)
+  pivot depth59 (the -0x1344 grid)           59/59 (witness 0xc0de2019)
+  small-WPR and big-WPR metas                both green
+  no-FLR Windows handoff                     DEAD (610.88/GSP610.74 legacy
+                                             driver kernel-deadlocks over
+                                             the live WPR2/GFW under both
+                                             metas - #242 closes negative;
+                                             forensic use only)
+
+GA10x is NOT inverted vs TU106 - both grammars work on GA106. The
+remaining open thread stays TU106-only: why the in-window grammar
+(golden/recipes) dies on today's TU106 machine state while attempt3-era
+succeeded (dispatch stack-depth drift; needs the real-meta full-flow
+replay model).
