@@ -790,6 +790,37 @@ fn t_no_flr_ada_ablation() {
     assert!(!report.flr_done, "no_flr must report the FLR as skipped");
 }
 
+/// Turing scrub race (PR #294 borrow): with the DMACTL scrub window
+/// present, the fixed loader's poll consumes it and the boot carries.
+#[test]
+fn t45_dmactl_scrub_window_fixed_loader_carries() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx =
+        Transaction::new(&mut gpu, Faults { dma_scrub_window: true, ..Default::default() });
+    let report = tx.run().expect("the DMACTL poll must consume the scrub window");
+    assert!(report.unwind_clean && report.selectors_written);
+    assert!(
+        tx.log().iter().any(|l| l.contains("DMACTL scrub window consumed")),
+        "the poll line must be on the log"
+    );
+}
+
+/// The pre-fix loader (HWCFG2-only wait) writes mid-scrub: the never-halt
+/// corruption - pinned as the "#74 SEC2 poll timeout 0x8400100" causal
+/// shape. The poll skip is the ablation arm, not a loader option.
+#[test]
+fn t46_dmactl_scrub_window_skip_never_halts() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx = Transaction::new(
+        &mut gpu,
+        Faults { dma_scrub_window: true, skip_dmactl_poll: true, ..Default::default() },
+    );
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "booter");
+    assert!(err.reason.contains("mid-scrub"), "{err:?}");
+    assert!(err.reason.contains("0x8400100"), "{err:?}");
+}
+
 #[test]
 fn t44_fwsec_only_handoff_residue_bracket() {
     // Loader analog of \tx-fwsec-only.txt (issue #286 residue bracket,

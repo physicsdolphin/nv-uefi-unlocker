@@ -218,6 +218,25 @@ pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_
     }
     // Scrub wait (must complete).
     gpu.poll_us(base + 0xf4, 1 << 12, 0, 1_000_000, true)?;
+    // Turing scrub wait (gpu-unlock PR #294, silicon 10/10 vs 3/10 before):
+    // the HWCFG2 bit12 wait above is a NO-OP on TU10x - field-measured on a
+    // TU104, right after the reset DMACTL reads 0x7 (IMEM/DMEM scrub still
+    // running) while bit12 already reads 0, and DMACTL & 0x6 clears ~20 us
+    // later. A loader written mid-scrub never halts - our #74 "SEC2 poll
+    // timeout reg=0x8400100" shape. The kernel's kflcnWaitForResetToFinish_
+    // TU102 polls the DMACTL scrub bits instead; poll both (belt and
+    // braces). Tolerated timeout so GA10x behavior is unchanged even if a
+    // wedge reports stuck bits.
+    if let Err(e) = gpu.poll_us(base + 0x110, 0x6, 0, 1_000, false) {
+        match e {
+            TxError::ETimeout { tolerated: true } => {
+                info!(
+                    "Falcon DMACTL scrub poll timed out (tolerated): base={base:#x} - continuing (the HWCFG2 wait governs GA10x)"
+                );
+            }
+            other => return Err(other),
+        }
+    }
     let hwcfg = gpu.read32(base + 0xf4)?;
     if hwcfg & (1 << 10) != 0 {
         if !switch_to_falcon {

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate restore (ga102, 46-write max-restore) | --gate bar1 --bar1-size <GiB> | --gate dive [--dive-hops N] (ad102 zero-write walk probe)) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate six-direct [--writes ...] (tu102: v3 FF40 dispatch + the 3.0.0-beta plain-ret exit hop) | --gate restore (ga102, 46-write max-restore) | --gate bar1 --bar1-size <GiB> | --gate dive [--dive-hops N] (ad102 zero-write walk probe)) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -199,6 +199,41 @@ fn cmd_synth(args: &[String]) {
                 None => Vec::new(),
             }
         }
+        Some("six-direct") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate six-direct is tu102-only (the merged v3-dispatch + plain-ret-hop variant)");
+                std::process::exit(2);
+            }
+            let six_writes = match writes_s {
+                Some(s) => s
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|w| {
+                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
+                        (
+                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
+                                .expect("addr"),
+                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
+                                .unwrap_or(0),
+                        )
+                    })
+                    .collect::<Vec<(u32, u32)>>(),
+                None => {
+                    falcgen::synth::preset_ss("tu102").expect("ss preset exists for tu102")
+                }
+            };
+            if six_writes.is_empty() || six_writes.len() > falcgen::synth::SIX_MAX_WRITES {
+                eprintln!(
+                    "falcgen synth: --gate six-direct takes 1..={} writes (got {})",
+                    falcgen::synth::SIX_MAX_WRITES,
+                    six_writes.len()
+                );
+                std::process::exit(2);
+            }
+            gate_desc = "six-direct tu102 (MERGED repair 2026-12-01: the v3 $r2@FF40 dispatch contract - silicon-anchored by the green stockflow 10w, fixing the FF38 small-WPR shift that field-failed attempts 12-14 - with the gpu-unlock 3.0.0-beta plain-ret exit hop swapped in: frame-6 pc = 0x802F plain ret, planted word @0xF9E0 = 0x7EA4, sp lands 0xFFE4; both public TU102 six-write derivations contribute one half each; FIELD-UNPROVEN - interp-seeded walk at the 0x1F96 $r2 popper only (tests/recipes6_probe.rs), bench pending)".to_string();
+            proven = false;
+            six_writes
+        }
         Some("six") => {
             if !matches!(family.as_str(), "tu102" | "tu11x" | "ga102" | "ad102") {
                 eprintln!("falcgen synth: --gate six is tu102|tu11x|ga102|ad102-only (the recipes.c direct-entry grammar)");
@@ -384,6 +419,9 @@ fn cmd_synth(args: &[String]) {
         }
         "tu102" | "tu11x" | "ga102" | "ad102" if gate.as_deref() == Some("six") => {
             falcgen::synth::synth_six(family.as_str(), &writes)
+        }
+        "tu102" if gate.as_deref() == Some("six-direct") => {
+            falcgen::synth::synth_six_tu102_direct(&writes)
         }
         "ad102" if gate.as_deref() == Some("dive") => {
             falcgen::synth::synth_ad102_dive(dive_hops.unwrap_or(457))

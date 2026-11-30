@@ -78,6 +78,19 @@ pub struct Faults {
     /// once with VRAM staging, which is exactly the aperture that still
     /// works.
     pub sysmem_aperture_dead: bool,
+    /// Turing scrub race (gpu-unlock PR #294; silicon 10/10 vs 3/10
+    /// before): after a falcon engine reset the IMEM/DMEM scrub keeps
+    /// running while HWCFG2 bit12 already reads 0 on TU10x - a loader
+    /// that skips the DMACTL scrub poll writes the ucode mid-scrub and
+    /// the engine never halts (our #74 "SEC2 poll timeout
+    /// reg=0x8400100" shape). The fixed falcon_reset polls
+    /// DMACTL & 0x6 == 0 (kflcnWaitForResetToFinish_TU102) and consumes
+    /// the window before the first ucode write.
+    pub dma_scrub_window: bool,
+    /// Ablation arm for the window above: models the PRE-FIX loader
+    /// (HWCFG2-only wait) so the causal pair is testable - window
+    /// present + poll skipped = the never-halt corruption.
+    pub skip_dmactl_poll: bool,
 }
 
 /// Payload return-path shape (canonical falcon_hs `wait_plm` split).
@@ -482,6 +495,23 @@ impl<'a> Transaction<'a> {
         self.gpu.write(regs::SEC2_RESET, 0);
         if self.gpu.read(regs::SEC2_RESET) & 1 != 0 {
             return Err(PhaseError::new("booter", "reset never de-asserted"));
+        }
+        // Falcon DMACTL scrub window (PR #294 borrow): on TU10x the
+        // HWCFG2 bit12 wait is a no-op while the IMEM/DMEM scrub still
+        // runs; the fixed falcon_reset polls DMACTL & 0x6 == 0 and
+        // consumes the window before the first ucode write. Window
+        // present + poll skipped = ucode written mid-scrub = the engine
+        // never halts (the "#74 SEC2 poll timeout" shape). falcon_reset
+        // covers both the GSP (FWSEC) and the SEC2 (booter) resets; the
+        // SEC2 fire is modeled here - the shape the field recorded.
+        if self.faults.dma_scrub_window {
+            if self.faults.skip_dmactl_poll {
+                return Err(PhaseError::new(
+                    "booter",
+                    "SEC2 poll timeout reg=0x8400100: ucode written mid-scrub (DMACTL & 0x6 poll skipped; HWCFG2 bit12 is a TU10x no-op) - the engine never halts",
+                ));
+            }
+            self.note("DMACTL scrub window consumed (PR #294 poll) - first ucode write proceeds post-scrub");
         }
         // Fire. Replay uses the stock-booter behavior (Halt mode: SEC2
         // halts, nothing else written) - Full mode would model the payload

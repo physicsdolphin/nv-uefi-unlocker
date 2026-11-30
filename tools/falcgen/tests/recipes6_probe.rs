@@ -398,3 +398,43 @@ fn synth_six_ad102_replays_green() {
     assert_eq!(ip.exit_reason, "exit");
     assert_eq!(fold(&ip.io_writes), w.to_vec());
 }
+
+/// MERGED candidate (2026-12-01): the v3 $r2@FF40 dispatch contract
+/// (silicon-anchored by the green stockflow 10w) with the gpu-unlock
+/// 3.0.0-beta plain-ret exit hop swapped in (frame 6 pc = 0x802F plain
+/// ret; planted word @0xF9E0 = 0x7EA4; sp lands 0xFFE4). Seeded
+/// POST-ENTRY-POP at the write body: r0/r1 carry writes[0], sp = 0xFF50
+/// (the entry frame @FF40 consumed, stride 0x10), r3/r9 per the body
+/// contract. PASS = six writes in chain order via the fuse-window
+/// triplets + the merged hop delivering the clean HS exit.
+#[test]
+#[ignore = "seeded interp walk - run explicitly: cargo test --release --test recipes6_probe tu102_six_direct -- --ignored --nocapture"]
+fn tu102_six_direct_walks_at_ff40() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x1480, 0xC0DE_0001),
+        (0x1484, 0xC0DE_0002),
+        (0x1480, 0xC0DE_0003),
+        (0x1484, 0xC0DE_0004),
+    ];
+    let ip = run_six_regs(
+        "TU102_run.bin",
+        None,
+        falcgen::synth::synth_six_tu102_direct(&w),
+        0x10B9,
+        0xFF50,
+        0x4A7,
+        w[0].0,
+        w[0].1,
+        2_000_000,
+    );
+    eprintln!(
+        "six-direct walk: halted={} reason={} steps={} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.sp, ip.io_writes.len()
+    );
+    let decoded = fold(&ip.io_writes);
+    eprintln!("  decoded ({}): {:?}", decoded.len(), decoded);
+    assert_eq!(decoded, w.to_vec(), "six-direct: six writes in chain order");
+    assert_eq!(ip.exit_reason, "exit", "six-direct must end in the clean HS exit");
+}

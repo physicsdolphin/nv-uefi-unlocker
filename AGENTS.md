@@ -130,7 +130,7 @@ Rust 重写 `extract_boot_assets`（gsp_ga10x.bin ELF 段抽取：`.fwimage`/`.f
 上电 devinit（PMU，VBIOS 脚本）→ GFW_BOOT 就绪 → 驱动从 VBIOS PROM 取 FWSEC 以 heavy-secure 点火在 GSP（建立 WPR2）→ 驱动送签名 Booter 到 SEC2（邮箱传 WPR 元数据 DMA 地址）→ SEC2 验签加载 GSP-RM → RM 与主机建 RPC。**解锁攻击发生在"驱动送 Booter"一步**：用扩大的签名 DMA 覆盖 SEC2 DMEM 栈，让签名映像自己的指令（ROP gadget）替我们写 PLM。
 
 ### 7.2 Falcon 界面速查（各引擎 Falcon 通用）
-CPUCTL +0x100（bit0 启动、bit4 HALT、bit6 别名启动路径）、邮箱 +0x40/+0x44、boot base +0x104、IMEM/DMEM DMA +0x110–0x128（256 字节块，cmd `6<<8`）、FBIF transcfg（bit7 物理模式）、引擎复位 +0x3c0（10 周期传播）、HWCFG2 +0xf4（bit12 scrub 等待、bit31 预复位等待——HW bug 3419321）、RISC-V 切换 BCR +0x668。哈佛架构：IMEM 不可写→ROP 只能重排不能注入。envydis 目标 `fuc5` 解码 SEC2 booter（GA102 11,153 条/AD102 10,384 条实测连贯）；**IDA 没有 Falcon 处理器模块，别浪费时间为它配置 IDA**（x64/RV64 才是 IDA 领地）。
+CPUCTL +0x100（bit0 启动、bit4 HALT、bit6 别名启动路径）、邮箱 +0x40/+0x44、boot base +0x104、IMEM/DMEM DMA +0x110–0x128（256 字节块，cmd `6<<8`）、FBIF transcfg（bit7 物理模式）、引擎复位 +0x3c0（10 周期传播）、HWCFG2 +0xf4（bit12 scrub 等待、bit31 预复位等待——HW bug 3419321；**Turing 上 bit12 是空操作**：实测复位后 DMACTL=0x7 仍在 scrub 而 bit12 已读 0，须轮询 DMACTL(+0x110) & 0x6 == 0（=内核 kflcnWaitForResetToFinish_TU102；gpu-unlock PR #294 硅片 10/10 vs 3/10——本仓 loader falcon_reset 已双等）、RISC-V 切换 BCR +0x668。哈佛架构：IMEM 不可写→ROP 只能重排不能注入。envydis 目标 `fuc5` 解码 SEC2 booter（GA102 11,153 条/AD102 10,384 条实测连贯）；**IDA 没有 Falcon 处理器模块，别浪费时间为它配置 IDA**（x64/RV64 才是 IDA 领地）。
 
 ### 7.3 VBIOS → FWSEC 链路（已在 NVOC 侧实测，TU106）
 BIT 头 `FF B8 "BIT\0"`+校验和（size@+8/stride@+9/tokens@+10）→ token 0x70 v2 → ucode 表（ver=1/hdr=6/stride=6/条目 6B{app,target,desc_off}）→ 描述符。**指针需加 adjust=ext−base**（TU106=0x11600）。app ID：0x01=PRE_OS、0x05=FIRMWARE_SEC_LIC、0x08=LS_UDE、**0x45=FWSEC_DBG / 0x85=FWSEC_PROD**（驱动按 debug 模式二选一；TU106 双轨几何逐位相同）。描述符三版（vDesc 头：bit0=有头、bit2=加密位、[15:8]=版本、[31:16]=长）：

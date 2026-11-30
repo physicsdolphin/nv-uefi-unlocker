@@ -532,7 +532,29 @@ pub fn six_pad(writes: &[(u32, u32)]) -> [(u32, u32); SIX_MAX_WRITES] {
 /// through 0x7EA4 (constructs the cleanup argument r10=3 internally);
 /// TU116's twin 0x7E9A takes it from the stack word [sp+8] instead
 /// (`exit_arg` plants it at payload 0xF9F8).
-fn synth_six_tu10x(writes: &[(u32, u32)], exit_pc: u32, exit_arg: Option<u32>) -> Vec<u8> {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SixExit {
+    /// The stockflow-proven cascade: frame 6 carries r0 = 1 and routes
+    /// through the 0x1f89 shuffle into the $r2 pop at 0x1f96, whose frame
+    /// 7 supplies the exit pc (the exact pre-0x7ea4 register state the
+    /// stock golden constructs).
+    Cascade,
+    /// The gpu-unlock 3.0.0-beta merge: frame 6's pc is a PLAIN RET
+    /// (0x802F - verified `ret` in the pinned 610.43.03 TU102 build) and
+    /// the planted word at payload 0xF9E0 is the exit pc; the ret pops it
+    /// with sp landing 0xFFE4 (Zagitta's "sp=0xffe4"). Drops the 0x1f89
+    /// shuffle-cascade assumption entirely - one less gadget-contract
+    /// dependency, at the cost of trusting 0x7ea4's self-constructed
+    /// cleanup argument (r10 = 3 built internally on TU102).
+    PlainRetHop,
+}
+
+fn synth_six_tu10x(
+    writes: &[(u32, u32)],
+    exit_pc: u32,
+    exit_arg: Option<u32>,
+    exit: SixExit,
+) -> Vec<u8> {
     let writes = six_pad(writes);
     let mut p = vec![0u8; V67_SIZE];
     let fill = 0x4A7u32.to_le_bytes();
@@ -556,18 +578,29 @@ fn synth_six_tu10x(writes: &[(u32, u32)], exit_pc: u32, exit_arg: Option<u32>) -
         put(base, 0x6140); // frame k: r3 (the body's canary-check pointer)
         put(base + 0x14, 0x10B9); // frame k: ret -> write body
     }
-    // frame 6 @FFC8: r0 = 1, pc -> the 0x1f89 shuffle (r10<-r0) whose
-    // continuation pops frame 7 in the $r2 shape
-    put(0xF9C8, 0x6140); // frame 6: r3
-    put(0xF9D4, 1); // frame 6: r0 = 1 (the completion argument)
-    put(0xF9DC, 0x1F89); // frame 6: ret -> shuffle + $r2 pop
-    // frame 7 @FFE0 ($r2 shape: 3 regs popped, sp+=4, pc read at +0x10):
-    // pc -> the clean handoff exit
-    put(0xF9F0, exit_pc);
-    if let Some(v) = exit_arg {
-        // the TU116 exit tail (0x7eaa) reads its cleanup argument from
-        // [sp+8] = DMEM 0xFFF8 (TU102 constructs r10=3 internally)
-        put(0xF9F8, v);
+    put(0xF9C8, 0x6140); // frame 6: r3 (the body's canary-check pointer)
+    match exit {
+        SixExit::Cascade => {
+            // frame 6: r0 = 1, pc -> the 0x1f89 shuffle (r10<-r0) whose
+            // continuation pops frame 7 in the $r2 shape
+            put(0xF9D4, 1); // frame 6: r0 = 1 (the completion argument)
+            put(0xF9DC, 0x1F89); // frame 6: ret -> shuffle + $r2 pop
+            // frame 7 @FFE0 ($r2 shape: 3 regs popped, sp+=4, pc read at
+            // +0x10): pc -> the clean handoff exit
+            put(0xF9F0, exit_pc);
+            if let Some(v) = exit_arg {
+                // the TU116 exit tail (0x7eaa) reads its cleanup argument
+                // from [sp+8] = DMEM 0xFFF8 (TU102 constructs r10=3
+                // internally)
+                put(0xF9F8, v);
+            }
+        }
+        SixExit::PlainRetHop => {
+            // frame 6's r1/r0 slots stay fill (unused by the hop): pc ->
+            // plain ret, then the planted word @F9E0 is the exit pc
+            put(0xF9DC, 0x802F); // frame 6: ret -> plain ret
+            put(0xF9E0, exit_pc); // plain-ret pc source: the exit gadget
+        }
     }
     // slots: write-1 rides the entry pop (r1@FF44=V1, r0@FF48=A1), frames
     // 1..5 carry writes 2..6 in their popped r1/r0 slots (+8/+0xC)
@@ -596,7 +629,18 @@ fn synth_six_tu10x(writes: &[(u32, u32)], exit_pc: u32, exit_arg: Option<u32>) -
 /// check reads [r3=0x6140] = the fill and compares the saved r9, which
 /// mirrors the fill at dispatch).
 pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
-    synth_six_tu10x(writes, 0x7EA4, None)
+    synth_six_tu10x(writes, 0x7EA4, None, SixExit::Cascade)
+}
+
+/// TU102 six-write chain, MERGED exit (2026-12-01): the v3 $r2@FF40
+/// dispatch contract (silicon-anchored by the green stockflow 10w) with
+/// the gpu-unlock 3.0.0-beta plain-ret exit hop swapped in - the two
+/// public TU102 six-write derivations (ours FIELD-FAILED at the FF38
+/// dispatch, theirs unreleased-on-branch) contribute one half each.
+/// FIELD-UNPROVEN: interp-seeded walk only (tests/recipes6_probe.rs),
+/// bench pending.
+pub fn synth_six_tu102_direct(writes: &[(u32, u32)]) -> Vec<u8> {
+    synth_six_tu10x(writes, 0x7EA4, None, SixExit::PlainRetHop)
 }
 
 /// TU11x (TU116) six-write chain: the TU102 v3 dispatch contract with the
@@ -610,7 +654,7 @@ pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
 /// Replay-pinned on TU116_image_dbg[..0x100]+sec_plain
 /// (tests/recipes6_probe.rs). FIELD-UNPROVEN: no TU11x silicon round yet.
 pub fn synth_six_tu11x(writes: &[(u32, u32)]) -> Vec<u8> {
-    synth_six_tu10x(writes, 0x7E9A, Some(3))
+    synth_six_tu10x(writes, 0x7E9A, Some(3), SixExit::Cascade)
 }
 
 /// GA102 six-write chain (fill 0x19c, entry = the $r3 epilogue 0x1156
