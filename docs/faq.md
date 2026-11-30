@@ -632,6 +632,10 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
 
 **这一段是本节唯一被本项目实测过的命令**（OpenSSL 4.0.3，产出 `Key Usage: Digital Signature` + `Extended Key Usage: Code Signing` + DER 导出）。后面所有涉及 `sbsign`、`objcopy`、`sbverify`、`efi-updatevar`、`sbctl` 的步骤，以及任何固件操作，**都没有被执行过**，是按工具语义写的。
 
+### 第 0 步的自动化：制证脚本（2026-12-01）
+
+`release/make-secureboot-cert.ps1` / `.sh` 把第 0 步打包成一条命令：生成**单机**代码签名证书（RSA3072、10 年、`CN=NVUU-SB-<主机名>-<日期>`）、导出 BIOS db 追加用的 DER `.cer`、可选同步签名 `BOOTX64.EFI`（PowerShell 走 `signtool`，bash 走 `sbsign`；两者输出在 README/脚本内打印追加步骤全文）。Windows 机器**不再需要 WSL**：PowerShell 5.1 即可（`New-SelfSignedCertificate` + `signtool`，本地已实测签名链路）。两个脚本均实测跑通（bash 版在 Git-Bash 需 `MSYS_NO_PATHCONV=1` 防 `-subj` 路径改写 + `cygpath` 归一化输出路径给 Windows 原生 openssl——已内置）。信任模型是**每机一张**：`.cer` 只信任本机这张证书签过的东西，`.pfx/.key` 不跨机复用、签完即可删；每次换 loader 二进制都要重签（签名逐字节覆盖；`*.bin` 资产不参与 PE 校验无需签）。sbat 注记：rc6+ 构建带 `.sbat` 节，自签 CA 进 db 不受 sbat 影响，除非 OEM 的 dbx/sbat 规则点名它。脚本打印的 db 追加步骤与下文路线 A 一致；**路线 A 本身仍未被本项目复现**（见下节）。
+
 ### 路线 A：把证书签进主板 db（二手报告，本项目未复现）
 
 依据只有一份二手反馈（[#145](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/145) 引用的用户说法），没有日志、没有主板型号；下面每条命令本项目都未执行。是否值得走，先看上一节「最坏结果」一栏。

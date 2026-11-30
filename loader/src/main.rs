@@ -19,6 +19,7 @@ mod gop;
 mod keywait;
 mod logging;
 mod pci;
+mod preflight;
 #[cfg(feature = "diag")]
 mod revive;
 mod sample;
@@ -223,6 +224,10 @@ fn main() -> Status {
             }
         });
     }
+    // Preflight (pre-confirm, pure UEFI services - zero hardware touch):
+    // CSM presence via EFI_LEGACY_BIOS_PROTOCOL. Borrowed UX from
+    // universal-gpu-unlock's live menu checks; see preflight.rs.
+    preflight::csm_line();
     let confirmed = if let Some(secs) = config::armed() {
         info!(
             "CONFIRM: armed mode (i_know_what_i_am_doing, marker or tx.ini) - {secs}s countdown auto-runs, ANY key aborts"
@@ -265,6 +270,10 @@ fn main() -> Status {
             gop::enumerate_gop();
         }
     }
+
+    // ReBAR verdict (borrowed UX): the cap details already printed per GPU
+    // during enumerate (describe_nvidia); state the non-prerequisite once.
+    preflight::rebar_note(!gpus.is_empty());
 
     // Phase: SAMPLE (M1: read-only cold-state register sweep). Bug fix:
     // this used to always run gpus.first(), ignoring tx-select-bdf.txt - on
