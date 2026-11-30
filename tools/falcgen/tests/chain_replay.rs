@@ -16,7 +16,7 @@
 //! exhausted).
 
 use falcgen::interp::Interp;
-use falcgen::synth::{synth_pivot_10w_noclose, synth_pivot_writes, PIVOT_TENW_NOCLOSE};
+use falcgen::synth::{synth_ga102_pivot, synth_pivot_10w_noclose, synth_pivot_writes, PIVOT_TENW_NOCLOSE};
 use std::path::PathBuf;
 
 const WALK_PC: u32 = 0xCC8;
@@ -158,4 +158,79 @@ fn extended_chains_walk_in_order_past_the_stock_slots() {
         eprintln!("{tag} walk: {verdict}");
         assert_walk_shape(&golden_chain(&w), &decoded, &raw);
     }
+}
+
+// ---- GA102 base-pivot lane (2026-11-30) -----------------------------
+// The GA102 walk grammar: entry pc=0xd44 sp=0xff3c; the token gadget
+// 0xd44 (r10<-r0 + the fill-guard loop), form-args 0x1fce, writer 0x1101
+// (tail mpopaddret $r3 0x4 @0x1156), the V-delivery popper 0x860, canary
+// 0x6140, cleanup d100/d400 (GA-line consts), park. The base-pivot splice
+// (writer-1 tail route -> the -0x1344 popper, landing EC48, the 0x54
+// pitch units) replay-verified 2026-11-30.
+
+const GA102_ENTRY_PC: u32 = 0xD44;
+const GA102_ENTRY_SP: u32 = 0xFF3C;
+const GA102_CLEANUP: [(u32, u32); 2] = [(0xD100, 0x18E0C), (0xD400, 0x100000)];
+
+/// GA102 chain replay: fold the fuse-window triplets into logical writes.
+fn ga102_replay(sec: &PathBuf, payload: Vec<u8>, steps: u64) -> (Vec<(u32, u32)>, Vec<(u32, u32)>, String) {
+    // the GA102 run image = spliced in-memory (the NS stub 0x100 + the
+    // decrypted SEC segment - the same shape as the TU102 deep-flow test)
+    let img = std::fs::read(sec.join("GA102_image_dbg.bin")).expect("GA102_image_dbg.bin");
+    let secseg = std::fs::read(sec.join("GA102_sec_plain.bin")).expect("GA102_sec_plain.bin");
+    let mut booter = img[..0x100].to_vec();
+    booter.extend_from_slice(&secseg);
+    let mut ip = Interp::new();
+    ip.max_steps = steps;
+    ip.stop_after_dma = false;
+    ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+    ip.pc = GA102_ENTRY_PC;
+    ip.sp = GA102_ENTRY_SP;
+    ip.run(&booter, 0);
+    let verdict = format!("halted={} reason={} steps={}", ip.halted, ip.exit_reason, ip.steps);
+    let mut out = Vec::new();
+    let iw = ip.io_writes.clone();
+    let mut i = 0;
+    while i + 2 < iw.len() {
+        if iw[i].0 == 0x1C100 && iw[i + 1].0 == 0x1C200 && iw[i + 2].0 == 0x1C000 {
+            out.push((iw[i].1, iw[i + 1].1));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    (out, iw, verdict)
+}
+
+#[test]
+#[ignore = "GA102 walk: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored --nocapture ga102"]
+fn ga102_base_pivot_walks_in_order() {
+    let Some(dir) = sec_dir() else { return };
+    // 3 writes: the PLM flip (in-window) + two scratch writes delivered at
+    // the secondary base via the -0x1344 pivot popper.
+    let w = vec![
+        (0x823804u32, 0xffff_ffffu32),
+        (0x1480, 0xC0DE0001),
+        (0x1484, 0xC0DE0002),
+    ];
+    let payload = synth_ga102_pivot(&w);
+    let (decoded, raw, verdict) = ga102_replay(&dir, payload, 40_000);
+    eprintln!("ga102 pivot walk: {verdict}");
+    assert_eq!(
+        decoded.len(),
+        w.len(),
+        "ga102 decoded write count mismatch: {:?}",
+        decoded
+    );
+    // the writes decode in chain order; writes[0] = the PLM flip itself
+    for (i, (ea, ev)) in w.iter().enumerate() {
+        assert_eq!(
+            (decoded[i].0, decoded[i].1),
+            (*ea, *ev),
+            "ga102 write #{i} decoded wrong"
+        );
+    }
+    // the GA-line cleanup tail
+    let tail = &raw[raw.len() - GA102_CLEANUP.len()..];
+    assert_eq!(tail, &GA102_CLEANUP, "ga102 cleanup missing or reordered");
 }

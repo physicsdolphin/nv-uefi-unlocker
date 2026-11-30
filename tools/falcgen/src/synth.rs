@@ -276,7 +276,7 @@ pub fn synth_ga102(writes: &[(u32, u32)]) -> Vec<u8> {
 pub fn synth_ga102_writes(writes: &[(u32, u32)]) -> Vec<u8> {
     assert!(
         (1..=2).contains(&writes.len()),
-        "ga102 pivot capacity is 2 writes (in-window lane)"
+        "ga102 in-window capacity is 2 writes (3+ uses the base-pivot lane)"
     );
     assert!(
         writes[0] == (0x823804, 0xffff_ffff),
@@ -317,6 +317,100 @@ pub fn synth_ga102_writes(writes: &[(u32, u32)]) -> Vec<u8> {
     p
 }
 
+/// The GA102 base-pivot lane (2026-11-30, replay-verified 3 writes): the
+/// writer-1 tail route points at the large-negative-imm popper
+/// `mpopaddret $r0 -0x1344` @0x699e (census hit). The pivot pop reads
+/// r0 <- [Wsp+4] (V2 rides into r10 via the token at the landing),
+/// pc <- [Wsp+0x10] (the landing route = the token 0xd44), and
+/// sp -> Wsp+0xC-0x1344 = DMEM 0xEC48 - the landing, in the free-fill
+/// region, ABOVE the 0xC000-class stack-underflow prior. The secondary
+/// pitch grid (21-word units @ 0x54, the same popper/token/form-args/
+/// writer cycle as the in-window lane, anchored at the popper route slot)
+/// then walks upward toward the window, delivering writes[1..].
+///
+/// Interp replay-verified for 3 writes; the pitch grid extends to 75
+/// (74 secondary pitches under the 0xF938 window start). FIELD-UNPROVEN:
+/// the landing height vs the GA102 stack-underflow guard (TU102 prior:
+/// ~0xC000) is the open question - the depth instrument answers it.
+pub fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
+    assert!(
+        (2..=75).contains(&writes.len()),
+        "ga102 base-pivot capacity is 2..=75 writes (writes[0] in-window + 74 secondary pitches)"
+    );
+    assert!(
+        writes[0] == (0x823804, 0xffff_ffff),
+        "ga102 pivot writes[0] must be the PLM flip 0x823804=0xffffffff (the window words carry it structurally)"
+    );
+    let mut p = synth_ga102(&writes[..1]);
+    let mut put = |off: u32, v: u32| {
+        let o = off as usize;
+        assert!(o + 4 <= V67_SIZE, "ga102 pivot word {off:#x} outside the image");
+        p[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    // writer-1 tail splice: route -> the -0x1344 pivot popper; the pivot
+    // pop's r0 slot [Wsp+4] carries V2; its pc slot [Wsp+0x10] routes to
+    // the token at the landing.
+    put(0xF978, 0); // writer-tail cargo (dead)
+    put(0xF980, 0x699E); // route -> mpopaddret $r0 -0x1344
+    put(0xF984, writes[1].1); // pivot pop r0 = V2
+    put(0xE644, 0xD44); // pivot pop pc = token (at the landing EC48)
+    // landing (sp = DMEM EC48 = payload E048): the token's pop reads
+    // r0 <- [EC54] = A2 and pc <- [EC5C] = form-args; the form tail then
+    // routes to writer-2 (entry sp = EC74 = payload E074).
+    put(0xE654, writes[1].0); // token r0 = A2
+    put(0xE65C, 0x1FCE); // token pc = form-args
+    put(0xE670, 0x1101); // form pc = writer-2
+    put(0xE674, 0x860); // writer-2 route = popper (mid-chain)
+    // mid-chain units: writer-k's tail route = the popper (delivering V/A
+    // for write-{k+1}) until the last writer, whose route = the teardown.
+    // Each unit: route word, popper frame (r6..r1 zeros, r0 = V, pad,
+    // pc = token), token frame (r3..r1 zeros, r0 = A, pad, pc = form),
+    // form frame (r2/r1/r0/pad zeros, pc = the next writer), pitch 0x54.
+    for k in 2..=writes.len() {
+        let rk = 0xE674u64 + 0x54 * (k as u64 - 2);
+        let is_last_writer = k == writes.len();
+        put(rk as u32, if is_last_writer { 0xD52 } else { 0x860 });
+        if is_last_writer {
+            continue;
+        }
+        put((rk + 4) as u32, 0); // popper r6
+        put((rk + 8) as u32, 0); // popper r5
+        put((rk + 0xC) as u32, 0); // popper r4
+        put((rk + 0x10) as u32, 0); // popper r3
+        put((rk + 0x14) as u32, 0); // popper r2
+        put((rk + 0x18) as u32, 0); // popper r1
+        put((rk + 0x1C) as u32, writes[k].1); // popper r0 = V_{k+1}
+        put((rk + 0x20) as u32, 0); // popper pad
+        put((rk + 0x24) as u32, 0xD44); // popper pc -> token
+        put((rk + 0x28) as u32, 0); // token r3
+        put((rk + 0x2C) as u32, 0); // token r2
+        put((rk + 0x30) as u32, 0); // token r1
+        put((rk + 0x34) as u32, writes[k].0); // token r0 = A_{k+1}
+        put((rk + 0x38) as u32, 0); // token pad
+        put((rk + 0x3C) as u32, 0x1FCE); // token pc -> form-args
+        put((rk + 0x40) as u32, 0); // form r2
+        put((rk + 0x44) as u32, 0); // form r1
+        put((rk + 0x48) as u32, 0); // form r0
+        put((rk + 0x4C) as u32, 0); // form pad
+        put((rk + 0x50) as u32, 0x1101); // form pc -> writer_{k+1}
+    }
+    p
+}
+
+/// The GA102 base-pivot lane (2026-11-30 design): the writer-1 tail route
+/// points at the large-negative-imm popper `mpopaddret $r0 -0x1344`
+/// @0x699e (census hit). The pivot pop reads r0 <- [Wsp+4] (the value V2
+/// rides into r10 via the token at the landing), pc <- [Wsp+0x10] (the
+/// landing route = the token 0xd44), and sp -= 0x133C, landing the walk at
+/// DMEM 0xEC48 (payload 0xE048) - in the free-fill region, ABOVE the
+/// 0xC000-class stack-underflow prior. The secondary pitch grid (the same
+/// 21-word 0x54 cycle as the in-window lane) then walks upward toward the
+/// window, delivering writes[1..] through the same
+/// popper/token/form-args/writer cycle. Capacity ~75 total writes (write-1
+/// in-window + ~74 secondary pitches under the 0xF938 window start).
+/// FIELD-UNPROVEN: the landing height vs the GA102 stack-underflow guard
+/// (TU102 prior: ~0xC000) is the open question - the depth instrument
+/// answers it (pivot payloads at both landing heights).
 /// AD102: the four-PLM chain ((0x1fa7cc, 0xfffff0ff), (0x9a0148, 0xffffffff),
 /// (0x1fa7c4, 0xffffffff), (0x823804, 0xffffffff)), mailbox `marker`,
 /// the 0x31b5/0x771e close-out pair. With the stock marker (0x67b00001)
