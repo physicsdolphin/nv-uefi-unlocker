@@ -307,9 +307,10 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 
 ### recipes.c 六写链验证（2026-11-30 深夜，解释器回放定谳）
 
-#### TU102 台架实测轮（attempt12-14，2026-11-30）
+#### TU102 台架实测轮（attempt12-15，2026-11-30；meta 键控理论证伪）
 
-recipes 六写的 TU102 上硅三连败 + stockflow 六写一击即中——环境敏感性定谳：
+recipes 六写的 TU102 上硅四连败 + stockflow 六写一击即中，随后 meta
+键控假设被决定性实验证伪。最终幸存的分界线：
 
 - **attempt12/13**（FF38-$r3 契约，fill 0xcbd/0x4a7 两版）：逐字节同型失败——
   mbox0=0x31 @sample0、签名 DMA 观测不到、SEC2 永不 HALT（5s 超时）、
@@ -317,20 +318,25 @@ recipes 六写的 TU102 上硅三连败 + stockflow 六写一击即中——环�
 - **attempt14**（stockflow 文法 6 写，3b39384c）：一击全绿——halted
   mbox0=0、PLM=0xffffffff、SS0/SS1 live、CANARY intact、免 FLR、原生
   GOP 重建后 unlock intact。
-- **差分定界（进行中）**：stockflow 独有的**低区控制词**
-  （payload[0x0]=0x00020001 @DMEM 0x600、0x880=0x344、0x884=0x1、
-  0x1100=0xF）= 头号嫌疑——booter 在签名阶段读 DMEM 0x600 控制字，
-  我们的 fill = 非法命令。注意金标（0x600=fill）在大 WPR 时代成功过
-  ⟹ 0x600 控制字 = **small-WPR meta 面专属需求**（Cyridd 生态 =
-  small-WPR = stockflow 原生环境）。EXP 验证件
-  v67-tu10x-six-recipes-ctrl.bin（bbc2b8fb = recipes v3 + 4 控制词）
-  已上盘待测。次级嫌疑 = 派发几何（FF38-$r3 vs FF40-$r2/small-WPR）。
-- **结论**：recipes 六写按发布原样不能直接进本 loader 环境（kmod 环境
-  产物 = 另一个参数面），需要环境适配（缺项 EXP-D2 定界）；TU102 实用
-  侧 = stockflow 全覆盖（6/10/328 写全部今日实证），--gate six tu102
-  挂 FIELD-FAILED 警示。30/40 系**不能外推**：ga102 recipes = kmod
-  生产级真卡验证（其环境），ga102 车道默认大 WPR 更接近经典流，I 盘
-  实测裁决；若同型失败再按同法差分 GA102 环境缺项。
+- **attempt15（meta 键控理论证伪）**：控制词 EXP-D2（recipes + 4 低区
+  控制词，bbc2b8fb）同型失败 → 控制词理论出局；金标 b0ec9029 +
+  driver-exact 大 WPR meta（layout 88 MiB driver-exact 确认部署）=
+  **同型死亡** → 键控假设出局；且 10w stockflow 在大 WPR 下 = 绿。
+  **幸存分界线 = 是否 pivot 逃离窗口**：今日所有活载荷（10w/6w
+  stockflow，两 meta 下）写 1 后立即 pivot 到 C100 空区；所有死载荷
+  （金标/recipes×3，两 meta 下）在 FF50-FFFC 窗口内向上爬。解读 =
+  本机 booter 派发点的活栈比窗口内帧假设的深，上爬帧的路由字与活栈
+  碰撞 → 野跑 → 自旋；pivot 载荷躲开碰撞区。与 attempt3 时代（同一
+  金标窗口内成功）的差异 = 派发栈深漂移，嫌疑 = loader 版本演进
+  （#198 preload 路径移除后 SEC2 DMEM 初态不同）/booter 分支——定界
+  需"真 meta 全流程 replay 建模"（已知缺口）。
+- **结论**：TU102 实用侧 = stockflow 全覆盖且全今日实证（6 写
+  attempt14 / 10 写 / 328 深度），**--gate six tu102 与金标文法的
+  窗口内上爬在本机当日不可用**（FIELD-FAILED 警示已挂）；recipes
+  缺项定界 = 深挖车道（真 meta 全流程建模）。30/40 系**不能外推**
+  任何方向：ga102 recipes = kmod 生产级验证（其环境），但 GA102
+  金标 2a0aa1f8 同为窗口内文法——I 盘首秀若同型失败，GA10x 车道
+  也需 pivot 化，这是 I 盘头号观察点。
 
 ### recipes.c 六写链验证（2026-11-30 深夜，解释器回放定谳）
 
