@@ -1031,7 +1031,8 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
     let wit0 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1480);
     let wit1 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1484);
     let wit2 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1488);
-    info!("POST-BOOT: WITNESS 0x1480={wit0:#010x} 0x1484={wit1:#010x} 0x1488={wit2:#010x} (pre-FLR)");
+    let wit3 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_148c);
+    info!("POST-BOOT: WITNESS 0x1480={wit0:#010x} 0x1484={wit1:#010x} 0x1488={wit2:#010x} 0x148c={wit3:#010x} (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)");
     if !payload_mode {
         if mbox0 != 0 {
             info!("POST-BOOT: booter status {mbox0:#x} (nonzero = failed)");
