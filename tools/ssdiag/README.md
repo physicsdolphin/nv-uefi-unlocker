@@ -75,18 +75,55 @@ and re-verified at startup, fail-closed) is **bundled in the exe**. On run:
 Elevation is required for the deploy path (`OpenSCManager`); borrowing an
 already-running driver works unelevated only if the device ACL allows it.
 
+### ThrottleStop fallback (`--features throttlestop`)
+
+pmxdrv's `DriverEntry` returns win32 31 on some machines. A separate, opt-in
+build swaps the whole physical-memory transport to a **bundled**,
+SHA-256-pinned `ThrottleStop.sys` (TechPowerUp 3.0.0.0, 50,216 bytes, SHA-256
+`16f83f056177c4ec24c7e99d01ca9d9d6713bd0497eeedb777a3ffefa99c97f0`). The
+model is the same as the default build's bundled pmxdrv: the binary is
+self-contained, the image is re-hashed at startup and refused on any
+size/hash drift (the IOCTL ABI is version-specific). The pinned build carries
+CVE-2025-7771 (arbitrary physical read/write, exploited in the wild), which is
+why it stays an opt-in artifact outside the default build.
+
+Usage is identical to the default binary - the executable selects the
+transport; there are no selector or driver-path flags:
+
+```text
+target/ssdiag-ts.exe --select 1F07 --read-offset 0
+```
+
+It deploys the embedded driver under **its own service name `SSDIAG_TS`**
+(demand-start, temp copy `%TEMP%\ssdiag-throttlestop-<pid>.sys`), tries
+`\\.\SSDIAG_TS` and then `\\.\ThrottleStop`, and stops+deletes the service and
+removes the copy on every exit path. It needs elevation like the pmxdrv path.
+`--safeboot-arm` stages the whitelist entry for `SSDIAG_TS` in this build, so
+the Safe Mode workflow is unchanged.
+
+Every access is a bounded physical-address IOCTL (`0x80006498` read,
+`0x8000649C` write); there is no mapping, so register dumps work but are much
+slower than pmxdrv - `--prom-bit` (262,144 dword reads for 1 MiB) is the
+extreme case. Default runs remain read-only; the write modes are the same
+explicit, read-back-verified ones described above. Some blocklists/EDR
+products may refuse this driver (win32 1275) even when pmxdrv loads; that
+failure is reported, not retried.
+
 ## Platform gates (preflight)
 
 Before any deploy, the tool prints three platform gates (also via
 `ssdiag --dry-run`, which loads nothing):
 
-- **Secure Boot** — the gate that actually refuses this driver. The pinned
-  `pmxdrv.sys` is Intel/COMODO cross-signed (leaf cert issued 2018-10-24, no
-  Microsoft root), so on a Secure Boot-ON machine it fits none of the
-  [DSE cross-signing carve-outs](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-)
-  (exemptions: OS upgraded from Windows <= 1607, Secure Boot off, or a
-  signing cert issued before 2015-07-29) and the load is expected to be
-  refused.
+- **Secure Boot** — informational, not a refusal. The pinned `pmxdrv.sys` is
+  Intel/COMODO cross-signed (leaf cert issued 2018-10-24, no Microsoft root),
+  and under the older reading of DSE it fit none of the cross-signing
+  carve-outs, so loads were expected to be refused. Field reports disprove
+  that as a blanket rule: the driver has loaded with Secure Boot ON on
+  multiple machines (bailu974 2026-11-09; D#307 2026-11-28 with SB+HVCI+
+  blocklist on; an SR-IOV VF guest 2026-11-10). The tool prints a "may not
+  load, just try" warning and lets the load decide; the pass criterion is the
+  trailing `driver service removed` plus non-badf MMIO reads, not the SB
+  state. The one pre-deploy hard refusal is the tier-2/SDEV gate below.
 - **Vulnerable-driver blocklist / core isolation (HVCI)** — informational:
   the pinned hash is **not** on the current Microsoft blocklist (verified
   2026-11 against both the OS-delivered `driversipolicy.p7b` and the fuller
@@ -118,7 +155,18 @@ BAR0 is discovered from the OS for each GPU. Manually supplied physical bases ar
 
 ```text
 cargo build --release        # run from tools/ssdiag on a Windows MSVC host
+cargo build --release --features throttlestop --target-dir target/ts
+                             # separate ThrottleStop-enabled binary
+powershell -ExecutionPolicy Bypass -File build-ts.ps1
+                             # same, copied to target/ssdiag-ts.exe
 ```
+
+The default binary has no ThrottleStop code at all (`#[cfg(feature =
+"throttlestop")]`); the feature build is a different executable and does not
+change the default artifact. The feature is off by default because the
+fallback driver carries an active CVE; it is bundled and hash-pinned in that
+build exactly like pmxdrv is in the default build, and the two binaries share
+one command line.
 
 ## Caveats
 

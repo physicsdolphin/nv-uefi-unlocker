@@ -1,1 +1,4 @@
 /target
+# WinRing0 is still excluded for binary-distribution hygiene; ThrottleStop.sys
+# is bundled in the opt-in feature build (same model as pmxdrv.sys).
+WinRing0*.sys

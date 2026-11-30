@@ -1,9 +1,9 @@
 [package]
 name = "ssdiag"
-version = "0.8.21"
+version = "0.8.22"
 edition = "2021"
 license = "GPL-2.0-only"
-description = "In-OS NVIDIA FEAT-cluster (PLM/SS0/SS1) reader / re-applier over the pmxdrv physical-memory transport"
+description = "In-OS NVIDIA FEAT-cluster (PLM/SS0/SS1) reader / re-applier over a signed kernel physical-memory transport (pmxdrv; opt-in ThrottleStop build)"
 
 # Detached from the repo-root workspace on purpose (standalone host tool).
 [workspace]
@@ -14,6 +14,12 @@ path = "main.rs"
 
 [dependencies]
 sha2 = "0.10"
+
+[features]
+# Opt-in drop-in build whose physical-memory transport is a bundled,
+# SHA-256-pinned ThrottleStop.sys (same model as pmxdrv.sys). Its CVE stays out
+# of default builds; invocation is identical - the binary selects the transport.
+throttlestop = []
 
 [profile.release]
 opt-level = "z"

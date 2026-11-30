@@ -1,3 +1,8 @@
+//! ssdiag v0.8.22 (2026-12-01): an opt-in `--features throttlestop` build
+//! replaces the physical-memory transport with a bundled, SHA-256-pinned
+//! ThrottleStop.sys (one bounded IOCTL per dword). It is invoked exactly like
+//! the default pmxdrv build - no extra flags; the driver is still loaded only
+//! for the probe and stopped+deleted on every exit path.
 //! ssdiag v0.8.21 (2026-11-30): the RIR macro read becomes default-on with
 //! --fuserows (owner decision, no die gate): 8 rows via DEBUGCTRL.RWL, 16
 //! slots decoded, DEBUGCTRL/FUSEADDR restored+verified; --no-rir opts out,
@@ -270,13 +275,32 @@ mod fuse_decode;
 
 /// In-tree copy of nvoc `core/src/kmd/pmxdrv.sys` (Intel 2019 Authenticode
 /// build). Pinned hash must equal nvoc's `PMXDRV_SYS_SHA256`; startup
-/// verifies and fails closed on any mismatch.
+/// verifies and fails closed on any mismatch. Compiled out of the opt-in
+/// ThrottleStop build, which carries its own pinned image instead.
+#[cfg(not(feature = "throttlestop"))]
 const PMXDRV_SYS: &[u8] = include_bytes!("pmxdrv.sys");
+#[cfg(not(feature = "throttlestop"))]
 const PMXDRV_SYS_SHA256: &str =
     "b1a8ee1222eea5f199028d90b9b77c2acf46d6d84a9e125403b2888c6f681c72";
 
 const SERVICE_NAME: &str = "SSDIAG_PMXDRV";
+#[cfg(not(feature = "throttlestop"))]
 const TEMP_SYS: &str = "ssdiag-pmxdrv.sys";
+
+/// One line of the runtime help: which driver this binary carries. The two
+/// builds share one command line, so only this paragraph differs.
+#[cfg(feature = "throttlestop")]
+const DRIVER_HELP: &str =
+    "ThrottleStop.sys embedded (TechPowerUp 3.0.0.0, hash-pinned; CVE-2025-7771),
+    deployed as its own service on demand and stopped+deleted on every exit
+    path. The command line is identical to the default pmxdrv build - the
+    executable selects the transport; no selector flags exist.";
+#[cfg(not(feature = "throttlestop"))]
+const DRIVER_HELP: &str =
+    "pmxdrv.sys embedded (Intel-signed, hash-pinned), deployed as its own service
+    on demand and stopped+deleted on every exit path. A separate --features
+    throttlestop build bundles ThrottleStop.sys as a drop-in transport instead,
+    with the same command line.";
 
 // ---------------------------------------------------------------- win32
 
@@ -2065,6 +2089,7 @@ const SERVICE_DEMAND_START: u32 = 3;
 const SERVICE_ERROR_NORMAL: u32 = 0;
 const SERVICE_CONTROL_STOP: u32 = 1;
 const SERVICE_STOPPED: u32 = 1;
+#[cfg(not(feature = "throttlestop"))]
 const ERROR_NOT_SAFEBOOT_SERVICE: u32 = 1084;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
@@ -2447,7 +2472,7 @@ impl PmxDrv {
         Ok(())
     }
 
-    fn map_physical(&self, pa: u64, pages: u32) -> Result<u64, String> {
+    fn map_va(&self, pa: u64, pages: u32) -> Result<u64, String> {
         let mut request = [0u8; 24];
         request[0..4].copy_from_slice(&REQ_LEN.to_le_bytes());
         request[4..12].copy_from_slice(&pa.to_le_bytes());
@@ -2466,11 +2491,26 @@ impl PmxDrv {
         Ok(va)
     }
 
-    fn unmap_physical(&self, va: u64) {
+    fn unmap_va(&self, va: u64) {
         let mut request = [0u8; 24];
         request[0..4].copy_from_slice(&REQ_LEN.to_le_bytes());
         request[16..24].copy_from_slice(&va.to_le_bytes());
         let _ = self.forward(IOCTL_UNMAP_PHYS, &mut request);
+    }
+}
+
+impl Phys for PmxDrv {
+    fn map_physical<'a>(&'a self, pa: u64, pages: u32) -> Result<PhysWindow<'a>, String> {
+        let va = self.map_va(pa, pages)?;
+        Ok(PhysWindow {
+            base: pa,
+            len: (pages as u64) << 12,
+            backend: WindowBackend::Mapped { va, drv: self },
+        })
+    }
+
+    fn transport_name(&self) -> &'static str {
+        "pmxdrv"
     }
 }
 
@@ -2480,6 +2520,85 @@ impl Drop for PmxDrv {
             win::CloseHandle(self.handle);
         }
     }
+}
+
+// ---------------------------------------------------------------- transport surface
+
+/// One physical window, read/written as dwords. The probe code never sees a
+/// raw VA: the pmxdrv backend maps once (the original behaviour), while the
+/// ThrottleStop backend has no mapping and turns every access into a bounded
+/// physical-address IOCTL. Out-of-window accesses answer all-ones (reads) or
+/// are ignored (writes), preserving the probe's old last-resort guard.
+struct PhysWindow<'a> {
+    // Only the ThrottleStop backend needs the physical base (the mapped
+    // backend already carries a VA); keep it for both so a window always
+    // describes the physical range it was asked for.
+    #[allow(dead_code)]
+    base: u64,
+    len: u64,
+    backend: WindowBackend<'a>,
+}
+
+enum WindowBackend<'a> {
+    Mapped { va: u64, drv: &'a PmxDrv },
+    #[cfg(feature = "throttlestop")]
+    ThrottleStop { drv: &'a ts::ThrottleStop },
+}
+
+impl PhysWindow<'_> {
+    #[inline]
+    fn in_range(&self, off: u32) -> bool {
+        (off as u64)
+            .checked_add(4)
+            .map_or(false, |end| end <= self.len)
+    }
+
+    #[inline]
+    fn read32(&self, off: u32) -> u32 {
+        if !self.in_range(off) {
+            return 0xFFFF_FFFF;
+        }
+        match &self.backend {
+            WindowBackend::Mapped { va, .. } => unsafe {
+                ((*va + off as u64) as *const u32).read_volatile()
+            },
+            #[cfg(feature = "throttlestop")]
+            WindowBackend::ThrottleStop { drv } => drv.read32(self.base + off as u64),
+        }
+    }
+
+    #[inline]
+    fn write32(&self, off: u32, val: u32) {
+        if !self.in_range(off) {
+            return;
+        }
+        match &self.backend {
+            WindowBackend::Mapped { va, .. } => unsafe {
+                ((*va + off as u64) as *mut u32).write_volatile(val)
+            },
+            #[cfg(feature = "throttlestop")]
+            WindowBackend::ThrottleStop { drv } => drv.write32(self.base + off as u64, val),
+        }
+    }
+}
+
+impl Drop for PhysWindow<'_> {
+    fn drop(&mut self) {
+        match &self.backend {
+            WindowBackend::Mapped { va, drv } => drv.unmap_va(*va),
+            #[cfg(feature = "throttlestop")]
+            // No mapping to release: each ThrottleStop access was a
+            // self-contained IOCTL.
+            WindowBackend::ThrottleStop { .. } => {}
+        }
+    }
+}
+
+/// The probe needs exactly one operation from a transport: claim a physical
+/// window. The returned object owns the unmap for the mapped backend.
+trait Phys {
+    fn map_physical<'a>(&'a self, pa: u64, pages: u32) -> Result<PhysWindow<'a>, String>;
+    fn transport_name(&self) -> &'static str;
 }
 
 // ---------------------------------------------------------------- driver lifecycle
@@ -2502,6 +2621,7 @@ fn service_stop_and_wait(svc: win::Handle) -> Result<(), String> {
 
 /// The embedded payload's pinned-hash gate, shared by the deploy path and the
 /// safe-mode staging (both refuse to touch anything on a mismatch).
+#[cfg(not(feature = "throttlestop"))]
 fn verify_embedded_hash() -> Result<(), String> {
     let mut h = Sha256::new();
     h.update(PMXDRV_SYS);
@@ -2519,6 +2639,7 @@ fn verify_embedded_hash() -> Result<(), String> {
 /// processes racing one fixed Temp path made the loser fail with os error 32
 /// while the winner's service held the file; a per-pid name lets concurrent
 /// invocations coexist and each cleanup remove only its own copy).
+#[cfg(not(feature = "throttlestop"))]
 fn deploy_driver() -> Result<(), String> {
     verify_embedded_hash()?;
 
@@ -2672,36 +2793,46 @@ unsafe extern "system" fn console_ctrl(_event: u32) -> i32 {
 /// Own-the-service cleanup: stop + delete + remove the temp .sys (retry a
 /// short while - the kernel releases the image mapping with a small delay).
 fn cleanup_driver() {
-    unsafe {
-        let mgr = win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE);
-        if mgr.is_null() {
-            return;
+    // The ThrottleStop build owns a different service name and temp file; its
+    // cleanup is a no-op unless this process actually touched it.
+    #[cfg(feature = "throttlestop")]
+    ts::cleanup();
+    // pmxdrv cleanup exists only in the build that can deploy pmxdrv: in the
+    // ThrottleStop build the service is never created and the temp file never
+    // exists, so this would only add a 2 s retry loop to every exit.
+    #[cfg(not(feature = "throttlestop"))]
+    {
+        unsafe {
+            let mgr = win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE);
+            if !mgr.is_null() {
+                let name_w = wide(SERVICE_NAME);
+                let svc = win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
+                if !svc.is_null() {
+                    let _ = service_stop_and_wait(svc);
+                    win::DeleteService(svc);
+                    win::CloseServiceHandle(svc);
+                }
+                win::CloseServiceHandle(mgr);
+            }
         }
-        let name_w = wide(SERVICE_NAME);
-        let svc = win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
-        if !svc.is_null() {
-            let _ = service_stop_and_wait(svc);
-            win::DeleteService(svc);
-            win::CloseServiceHandle(svc);
+        let sys_path = std::env::temp_dir().join(format!("ssdiag-pmxdrv-{}.sys", std::process::id()));
+        // 50 ms grain over the same 2 s worst-case budget - the kernel releases
+        // the image mapping with a small delay after the stop, and the coarse
+        // 200 ms steps used to pay that delay in multiples
+        for _ in 0..40 {
+            if std::fs::remove_file(&sys_path).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        win::CloseServiceHandle(mgr);
+        // Best-effort sweep of the legacy fixed name (pre-0.8.14 builds left it
+        // behind when a racing invocation died before cleanup).
+        let _ = std::fs::remove_file(std::env::temp_dir().join(TEMP_SYS));
     }
-    let sys_path = std::env::temp_dir().join(format!("ssdiag-pmxdrv-{}.sys", std::process::id()));
-    // 50 ms grain over the same 2 s worst-case budget - the kernel releases
-    // the image mapping with a small delay after the stop, and the coarse
-    // 200 ms steps used to pay that delay in multiples
-    for _ in 0..40 {
-        if std::fs::remove_file(&sys_path).is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    // Best-effort sweep of the legacy fixed name (pre-0.8.14 builds left it
-    // behind when a racing invocation died before cleanup).
-    let _ = std::fs::remove_file(std::env::temp_dir().join(TEMP_SYS));
 }
 
-fn ensure_driver() -> Result<PmxDrv, String> {
+#[cfg(not(feature = "throttlestop"))]
+fn ensure_pmx() -> Result<PmxDrv, String> {
     // Tier-2 refusal sits before the borrow path too: an already-running
     // PMXDRV-class driver would take the same ECAM read into the same
     // bugcheck, so borrowing is no safer than deploying here.
@@ -2727,6 +2858,342 @@ fn ensure_driver() -> Result<PmxDrv, String> {
     PmxDrv::try_open().ok_or_else(|| "service started but \\\\.\\PMXDRV never appeared".into())
 }
 
+// ---------------------------------------------------------------- ThrottleStop fallback
+//
+// A second physical-memory transport, compiled only with
+// `--features throttlestop`. pmxdrv's DriverEntry returns win32 31 on some
+// machines; this path keeps the read-only probe alive there with a different
+// signed driver. The pin is the exact TechPowerUp 3.0.0.0 build used by the
+// cmp50hx tool (CVE-2025-7771) - the IOCTL ABI is version-specific, so any
+// other file is refused.
+//
+// Deployment model mirrors pmxdrv: the pinned driver is bundled inside the
+// feature build, SHA-256 re-verified at startup, extracted under our own
+// `SSDIAG_TS` service (demand-start), and stopped+deleted with the temp copy
+// removed on every exit path. There is no transport flag and no driver-path
+// flag - this build is the ThrottleStop drop-in for the default pmxdrv build.
+// The driver exposes arbitrary physical R/W, so the PhysWindow wrapper bounds
+// every access to the discovered BAR/ECAM range; the default probe stays
+// read-only.
+#[cfg(feature = "throttlestop")]
+mod ts {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub const SERVICE_NAME: &str = "SSDIAG_TS";
+    pub const SYS_SHA256: &str =
+        "16f83f056177c4ec24c7e99d01ca9d9d6713bd0497eeedb777a3ffefa99c97f0";
+    pub const SYS_SIZE: usize = 50_216;
+    /// Bundled copy; the feature build is self-contained like the pmxdrv path.
+    const SYS_IMAGE: &[u8] = include_bytes!("ThrottleStop.sys");
+    const IOCTL_READ: u32 = 0x8000_6498;
+    const IOCTL_WRITE: u32 = 0x8000_649C;
+    const DEVICE_PATHS: [&str; 2] = [r"\\.\SSDIAG_TS", r"\\.\ThrottleStop"];
+
+    static TOUCHED: AtomicBool = AtomicBool::new(false);
+    static IO_ERROR_REPORTED: AtomicBool = AtomicBool::new(false);
+
+    pub struct ThrottleStop {
+        handle: win::Handle,
+    }
+
+    impl ThrottleStop {
+        #[inline]
+        pub(super) fn read32(&self, pa: u64) -> u32 {
+            match read_phys(self.handle, pa) {
+                Ok(v) => v,
+                Err(e) => {
+                    io_error("read", pa, &e);
+                    0xFFFF_FFFF
+                }
+            }
+        }
+
+        #[inline]
+        pub(super) fn write32(&self, pa: u64, val: u32) {
+            if let Err(e) = write_phys(self.handle, pa, val) {
+                io_error("write", pa, &e);
+            }
+        }
+    }
+
+    impl Phys for ThrottleStop {
+        fn map_physical<'a>(&'a self, pa: u64, pages: u32) -> Result<PhysWindow<'a>, String> {
+            if pages == 0 {
+                return Err("zero-page physical window".into());
+            }
+            Ok(PhysWindow {
+                base: pa,
+                len: (pages as u64) << 12,
+                backend: WindowBackend::ThrottleStop { drv: self },
+            })
+        }
+
+        fn transport_name(&self) -> &'static str {
+            "ThrottleStop"
+        }
+    }
+
+    impl Drop for ThrottleStop {
+        fn drop(&mut self) {
+            unsafe {
+                win::CloseHandle(self.handle);
+            }
+        }
+    }
+
+    fn io_error(op: &str, pa: u64, e: &str) {
+        if !IO_ERROR_REPORTED.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "ThrottleStop {op} at {pa:#x} failed ({e}) - later failures suppressed; affected reads/writes are invalid"
+            );
+        }
+    }
+
+    fn read_phys(handle: win::Handle, pa: u64) -> Result<u32, String> {
+        let input = pa.to_le_bytes();
+        let mut out = [0u8; 4];
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            win::DeviceIoControl(
+                handle,
+                IOCTL_READ,
+                input.as_ptr().cast(),
+                input.len() as u32,
+                out.as_mut_ptr().cast(),
+                out.len() as u32,
+                &mut returned,
+                ptr::null(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!("DeviceIoControl failed (win32 {})", last_err()));
+        }
+        if returned < 4 {
+            return Err(format!("short read ({returned} bytes)"));
+        }
+        Ok(u32::from_le_bytes(out))
+    }
+
+    fn write_phys(handle: win::Handle, pa: u64, val: u32) -> Result<(), String> {
+        let mut input = [0u8; 12];
+        input[..8].copy_from_slice(&pa.to_le_bytes());
+        input[8..].copy_from_slice(&val.to_le_bytes());
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            win::DeviceIoControl(
+                handle,
+                IOCTL_WRITE,
+                input.as_ptr().cast(),
+                input.len() as u32,
+                ptr::null_mut(),
+                0,
+                &mut returned,
+                ptr::null(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!("DeviceIoControl failed (win32 {})", last_err()));
+        }
+        Ok(())
+    }
+
+    fn temp_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("ssdiag-throttlestop-{}.sys", std::process::id()))
+    }
+
+    fn verify_image(bytes: &[u8], source: &str) -> Result<(), String> {
+        if bytes.len() != SYS_SIZE {
+            return Err(format!(
+                "{source} is {} bytes, pinned build is {SYS_SIZE} - version/ABI drift, refusing",
+                bytes.len()
+            ));
+        }
+        let mut h = Sha256::new();
+        h.update(bytes);
+        let got = format!("{:x}", h.finalize());
+        if got != SYS_SHA256 {
+            return Err(format!(
+                "{source} SHA-256 {got} != pinned {SYS_SHA256} - refusing to load"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Embedded by default, exactly like pmxdrv: no path flag, hash-gated at
+    /// startup, extracted to %TEMP% only for the probe.
+    fn load_embedded() -> Result<&'static [u8], String> {
+        verify_image(SYS_IMAGE, "embedded ThrottleStop.sys")?;
+        Ok(SYS_IMAGE)
+    }
+
+    unsafe fn stop_delete(name: &str) {
+        let mgr = win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE);
+        if mgr.is_null() {
+            return;
+        }
+        let name_w = wide(name);
+        let svc = win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
+        if !svc.is_null() {
+            let _ = service_stop_and_wait(svc);
+            win::DeleteService(svc);
+            win::CloseServiceHandle(svc);
+        }
+        win::CloseServiceHandle(mgr);
+    }
+
+    /// Stop+delete our service (if any) and remove this process's temp copy.
+    /// Called before a deploy (stale leftovers) and from the shared cleanup.
+    pub fn cleanup() {
+        if !TOUCHED.load(Ordering::Relaxed) {
+            return;
+        }
+        unsafe {
+            stop_delete(SERVICE_NAME);
+        }
+        // Give the SCM a beat to finish the delete before CreateService may
+        // reuse the name; the kernel also releases the image mapping lazily.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let sys_path = temp_path();
+        for _ in 0..40 {
+            if std::fs::remove_file(&sys_path).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn deploy(bytes: &[u8]) -> Result<(), String> {
+        let sys_path = temp_path();
+        std::fs::write(&sys_path, bytes)
+            .map_err(|e| format!("extract to {} failed: {e}", sys_path.display()))?;
+        let readback =
+            std::fs::read(&sys_path).map_err(|e| format!("re-read failed: {e}"))?;
+        if readback != bytes {
+            return Err("extract re-read mismatch (partial write?)".into());
+        }
+        let abs = if sys_path.is_absolute() {
+            sys_path
+        } else {
+            std::env::current_dir().unwrap().join(&sys_path)
+        };
+        let path_w = wide(format!(r"\??\{}", abs.to_string_lossy()).as_str());
+        let name_w = wide(SERVICE_NAME);
+
+        unsafe {
+            let mgr =
+                win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE);
+            if mgr.is_null() {
+                return Err(format!(
+                    "OpenSCManager failed (admin required): win32 {}",
+                    last_err()
+                ));
+            }
+            let svc = win::CreateServiceW(
+                mgr,
+                name_w.as_ptr(),
+                name_w.as_ptr(),
+                SERVICE_ALL_ACCESS,
+                SERVICE_KERNEL_DRIVER,
+                SERVICE_DEMAND_START,
+                SERVICE_ERROR_NORMAL,
+                path_w.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+            );
+            if svc.is_null() {
+                let err = last_err();
+                win::CloseServiceHandle(mgr);
+                return Err(format!("ThrottleStop CreateService failed: win32 {err}"));
+            }
+            if win::StartServiceW(svc, 0, ptr::null()) == 0 {
+                let err = last_err();
+                win::DeleteService(svc);
+                win::CloseServiceHandle(svc);
+                win::CloseServiceHandle(mgr);
+                return Err(match err {
+                    577 => "ThrottleStop StartService failed: win32 577 (ERROR_INVALID_IMAGE_HASH) - signature rejected by policy".to_string(),
+                    1275 => "ThrottleStop StartService failed: win32 1275 (driver blocked) - Microsoft vulnerable-driver blocklist or EDR policy".to_string(),
+                    1084 => "ThrottleStop StartService failed: win32 1084 (safe mode) - the fallback is not staged for Safe Mode; run it from normal mode".to_string(),
+                    _ => format!("ThrottleStop StartService failed: win32 {err}"),
+                });
+            }
+            win::CloseServiceHandle(svc);
+            win::CloseServiceHandle(mgr);
+        }
+        Ok(())
+    }
+
+    fn open_device() -> Result<win::Handle, String> {
+        let mut errors = Vec::new();
+        for path in DEVICE_PATHS {
+            let w = wide(path);
+            let h = unsafe {
+                win::CreateFileW(
+                    w.as_ptr(),
+                    GENERIC_RW,
+                    3,
+                    ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null(),
+                )
+            };
+            if h as isize != -1 {
+                return Ok(h);
+            }
+            errors.push(format!("{path}: win32 {}", last_err()));
+        }
+        Err(format!(
+            "ThrottleStop service started but no device opened ({})",
+            errors.join("; ")
+        ))
+    }
+
+    pub fn ensure() -> Result<ThrottleStop, String> {
+        let bytes = load_embedded()?;
+        println!(
+            "ThrottleStop driver: embedded ({} B, SHA-256 pinned)",
+            bytes.len()
+        );
+        // Arm cleanup before the first SCM touch: a failure between here and
+        // the open still leaves no service/temp copy behind. The parent flag
+        // makes main() run the shared cleanup on every early return too.
+        TOUCHED.store(true, Ordering::Relaxed);
+        DRIVER_TOUCHED.store(true, std::sync::atomic::Ordering::Relaxed);
+        cleanup();
+        deploy(bytes)?;
+        let handle = open_device()?;
+        println!("ThrottleStop transport ready - one physical-address IOCTL per dword (no mapping)");
+        Ok(ThrottleStop { handle })
+    }
+}
+
+// ---------------------------------------------------------------- transport selection
+
+/// One transport per build, exactly like the pmxdrv-only binary: the default
+/// build deploys the embedded pmxdrv, the `throttlestop` feature build deploys
+/// the embedded ThrottleStop copy. No selector flags.
+fn ensure_driver() -> Result<Box<dyn Phys>, String> {
+    // Tier-2 refusal sits before every transport: an already-running kernel
+    // mapping of the same ECAM would take the same read into the same
+    // bugcheck, so the fallback is no safer than pmxdrv here.
+    if secure_pci_armed() {
+        return Err(SECURE_PCI_REFUSAL.to_string());
+    }
+    #[cfg(feature = "throttlestop")]
+    {
+        ts::ensure().map(|d| Box::new(d) as Box<dyn Phys>)
+    }
+    #[cfg(not(feature = "throttlestop"))]
+    {
+        ensure_pmx().map(|d| Box::new(d) as Box<dyn Phys>)
+    }
+}
+
 // ---------------------------------------------------------------- safe mode staging
 
 /// Safe mode starts only what is whitelisted under
@@ -2741,6 +3208,25 @@ fn ensure_driver() -> Result<PmxDrv, String> {
 const SAFEBOOT_BASE: &str = r"SYSTEM\CurrentControlSet\Control\SafeBoot";
 const SAFEBOOT_MODES: [&str; 2] = ["Minimal", "Network"];
 
+/// The driver service this build deploys. The SafeBoot whitelist is keyed by
+/// that exact name, so the feature build stages `SSDIAG_TS` and the default
+/// build stages `SSDIAG_PMXDRV` - both are invoked with the same `--safeboot-arm`.
+#[cfg(feature = "throttlestop")]
+const ACTIVE_SERVICE_NAME: &str = ts::SERVICE_NAME;
+#[cfg(not(feature = "throttlestop"))]
+const ACTIVE_SERVICE_NAME: &str = SERVICE_NAME;
+
+/// Every service name this tool has ever used; disarm cleans all of them so a
+/// machine armed with the other build is not left with residue.
+fn known_service_names() -> Vec<&'static str> {
+    let mut names = vec![ACTIVE_SERVICE_NAME];
+    #[cfg(feature = "throttlestop")]
+    names.push(SERVICE_NAME);
+    #[cfg(not(feature = "throttlestop"))]
+    names.push("SSDIAG_TS");
+    names
+}
+
 /// Legacy (0.6.11) staged copy home - arm no longer writes there; only the
 /// disarm path (and a cleanup sweep in arm) still look, so a state armed by
 /// an older build gets fully removed instead of outliving its purpose.
@@ -2752,14 +3238,25 @@ fn armed_sys_path() -> std::path::PathBuf {
 }
 
 fn safeboot_key_path(mode: &str) -> String {
-    format!(r"{SAFEBOOT_BASE}\{mode}\{SERVICE_NAME}")
+    format!(r"{SAFEBOOT_BASE}\{mode}\{ACTIVE_SERVICE_NAME}")
 }
 
-/// True when the Minimal whitelist entry reads back as "Service".
+fn safeboot_key_path_for(mode: &str, name: &str) -> String {
+    format!(r"{SAFEBOOT_BASE}\{mode}\{name}")
+}
+
+/// True when the Minimal whitelist entry for any known service reads back as
+/// "Service".
 fn safeboot_armed() -> bool {
-    reg_value_string(HKEY_LOCAL_MACHINE, &safeboot_key_path("Minimal"), ptr::null())
+    known_service_names().iter().any(|name| {
+        reg_value_string(
+            HKEY_LOCAL_MACHINE,
+            &safeboot_key_path_for("Minimal", name),
+            ptr::null(),
+        )
         .map(|v| v == "Service")
         .unwrap_or(false)
+    })
 }
 
 /// One string value via RegGetValueW; value name NULL reads the default.
@@ -2822,15 +3319,17 @@ fn stage_safeboot_key(mode: &str) -> Result<(), String> {
 }
 
 fn remove_safeboot_keys() -> Result<(), String> {
-    for mode in SAFEBOOT_MODES {
-        let path = safeboot_key_path(mode);
-        let sub_w = wide(&path);
-        let cr = unsafe { reg::RegDeleteTreeW(HKEY_LOCAL_MACHINE, sub_w.as_ptr()) };
-        if cr != 0 && cr != ERROR_FILE_NOT_FOUND as i32 && cr != ERROR_PATH_NOT_FOUND as i32 {
-            return Err(format!("RegDeleteTree {path} failed: win32 {cr}"));
-        }
-        if reg_value_string(HKEY_LOCAL_MACHINE, &path, ptr::null()).is_some() {
-            return Err(format!("{path} still readable after delete"));
+    for name in known_service_names() {
+        for mode in SAFEBOOT_MODES {
+            let path = safeboot_key_path_for(mode, name);
+            let sub_w = wide(&path);
+            let cr = unsafe { reg::RegDeleteTreeW(HKEY_LOCAL_MACHINE, sub_w.as_ptr()) };
+            if cr != 0 && cr != ERROR_FILE_NOT_FOUND as i32 && cr != ERROR_PATH_NOT_FOUND as i32 {
+                return Err(format!("RegDeleteTree {path} failed: win32 {cr}"));
+            }
+            if reg_value_string(HKEY_LOCAL_MACHINE, &path, ptr::null()).is_some() {
+                return Err(format!("{path} still readable after delete"));
+            }
         }
     }
     Ok(())
@@ -2891,7 +3390,7 @@ fn safeboot_arm() -> i32 {
     // proof round: the exact path a safe-mode run takes (temp extract ->
     // create service -> start -> device), so the user does not spend a
     // safe-mode boot on a vehicle this machine would refuse anyway
-    println!("proof round: deploy -> start -> \\\\.\\PMXDRV (temp layout; removed on exit)");
+    println!("proof round: deploy -> start -> the {ACTIVE_SERVICE_NAME} device (temp layout; removed on exit)");
     let mut start_ok = true;
     match ensure_driver() {
         Ok(_) => println!("proof: driver started and the device opened (vehicle works on this machine)"),
@@ -2937,27 +3436,33 @@ fn safeboot_disarm() -> i32 {
             eprintln!("OpenSCManager failed (admin required): win32 {}", last_err());
             return 2;
         }
-        let name_w = wide(SERVICE_NAME);
-        let svc = win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
-        if !svc.is_null() {
-            let _ = service_stop_and_wait(svc);
-            win::DeleteService(svc);
-            win::CloseServiceHandle(svc);
-            std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut deleted: Vec<&'static str> = Vec::new();
+        for name in known_service_names() {
+            let name_w = wide(name);
+            let svc = win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
+            if !svc.is_null() {
+                let _ = service_stop_and_wait(svc);
+                win::DeleteService(svc);
+                win::CloseServiceHandle(svc);
+                deleted.push(name);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
         }
         win::CloseServiceHandle(mgr);
-        let gone = win::OpenServiceW(
-            win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE),
-            name_w.as_ptr(),
-            SERVICE_ALL_ACCESS,
-        );
-        // read back through a fresh handle: the service must now not open
-        if !gone.is_null() {
-            eprintln!("service still opens after DeleteService - disarm incomplete");
-            win::CloseServiceHandle(gone);
-            rc = 1;
-        } else {
-            println!("service: SSDIAG_PMXDRV removed (readback: no longer opens)");
+        // read back through fresh handles: each deleted service must now not open
+        for name in deleted {
+            let name_w = wide(name);
+            let probe_mgr =
+                win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE);
+            let gone = win::OpenServiceW(probe_mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
+            if !gone.is_null() {
+                eprintln!("service {name} still opens after DeleteService - disarm incomplete");
+                win::CloseServiceHandle(gone);
+                rc = 1;
+            } else {
+                println!("service: {name} removed (readback: no longer opens)");
+            }
+            win::CloseServiceHandle(probe_mgr);
         }
     }
     let sys_path = armed_sys_path();
@@ -3333,7 +3838,7 @@ fn mcfg_base_for(bus: u32) -> Option<u64> {
 /// the verdict). Corrupts at most 8 bytes of driver-managed VRAM for
 /// microseconds (restore-verified); a TDR during the window is the same
 /// recovery as any GPU fault (disable-enable / reboot).
-fn bar1_scan_write(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
+fn bar1_scan_write(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
     let Some(did) = dev_id_from(instance) else {
         println!("BAR1-SCAN-W: no DEV_ in DeviceID - skipped");
         return;
@@ -3347,44 +3852,40 @@ fn bar1_scan_write(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
         return;
     };
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
-    let va = match drv.map_physical(ecam, 1) {
-        Ok(va) => va,
+    let win = match drv.map_physical(ecam, 1) {
+        Ok(win) => win,
         Err(e) => {
             println!("BAR1-SCAN-W: ECAM map failed ({e}) - skipped");
             return;
         }
     };
-    let base = va as *const u8;
-    let rd = |off: u32| unsafe { (base.add(off as usize) as *const u32).read_volatile() };
+    let rd = |off: u32| win.read32(off);
     let idword = rd(0);
     if (idword & 0xffff) != 0x10de || ((idword >> 16) & 0xffff) != did as u32 {
         println!("BAR1-SCAN-W: ECAM page mismatch - skipped");
-        drv.unmap_physical(va);
         return;
     }
     let lo = rd(0x14);
     let hi = rd(0x18);
     let ctl = rd(0xbc0);
     let idx = (ctl >> 8) & 0x3f;
-    drv.unmap_physical(va);
+    drop(win);
     let bar1 = (((hi as u64) << 32) | (lo as u64 & 0xffff_fff0)) & !0xf;
     println!("BAR1-SCAN-W: BAR1 base {bar1:#x}, aperture {} MiB (size_idx {idx}) - LIVE-GPU write-differentiate, 4 points x (read/flip/readback/restore/confirm)", 1u64 << idx);
     let points_mib: [u64; 4] = [1024, 8192, 16384, 31744];
     let mut flipped: Vec<(u64, u32)> = Vec::new();
     for &mib in &points_mib {
         let probe_pa = bar1 + (mib << 20) + 0x800;
-        let Ok(pva) = drv.map_physical(probe_pa, 1) else {
+        let Ok(pwin) = drv.map_physical(probe_pa, 1) else {
             println!("BAR1-SCAN-W: +{mib:5} MiB: map failed");
             continue;
         };
-        let p = pva as *mut u32;
-        let orig = unsafe { p.read_volatile() };
+        let orig = pwin.read32(0);
         let flip = !orig;
-        unsafe { p.write_volatile(flip) };
-        let rb = unsafe { p.read_volatile() };
-        unsafe { p.write_volatile(orig) };
-        let back = unsafe { p.read_volatile() };
-        drv.unmap_physical(pva);
+        pwin.write32(0, flip);
+        let rb = pwin.read32(0);
+        pwin.write32(0, orig);
+        let back = pwin.read32(0);
         let stuck = rb == flip;
         let restored = back == orig;
         println!(
@@ -3409,7 +3910,7 @@ fn bar1_scan_write(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
     }
 }
 
-fn bar1_scan_probe(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
+fn bar1_scan_probe(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
     let Some(did) = dev_id_from(instance) else {
         println!("BAR1-SCAN: no DEV_ in DeviceID - skipped");
         return;
@@ -3423,20 +3924,18 @@ fn bar1_scan_probe(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
         return;
     };
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
-    let va = match drv.map_physical(ecam, 1) {
-        Ok(va) => va,
+    let win = match drv.map_physical(ecam, 1) {
+        Ok(win) => win,
         Err(e) => {
             println!("BAR1-SCAN: ECAM map failed ({e}) - skipped");
             return;
         }
     };
-    let base = va as *const u8;
-    let rd = |off: u32| unsafe { (base.add(off as usize) as *const u32).read_volatile() };
+    let rd = |off: u32| win.read32(off);
     let idword = rd(0);
     let (vid, cdid) = (idword & 0xffff, (idword >> 16) & 0xffff);
     if vid != 0x10de || cdid != did as u32 {
         println!("BAR1-SCAN: ECAM page reads {vid:04x}:{cdid:04x}, expected 10de:{did:04X} - skipped");
-        drv.unmap_physical(va);
         return;
     }
     let ctl = rd(0xbc0);
@@ -3448,7 +3947,7 @@ fn bar1_scan_probe(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
     println!("BAR1-SCAN: config 0x610 override = {:#010x} (cleared by driver init if not 0x?c80)", rd(0x610));
     let lo = rd(0x14);
     let hi = rd(0x18);
-    drv.unmap_physical(va);
+    drop(win);
     let bar1 = (((hi as u64) << 32) | (lo as u64 & 0xffff_fff0)) & !0xf;
     println!("BAR1-SCAN: BAR1 base = {bar1:#x} (cfg 0x14={lo:#010x} 0x18={hi:#010x})");
     if bar1 == 0 {
@@ -3461,18 +3960,16 @@ fn bar1_scan_probe(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
     println!("BAR1-SCAN: content samples below are NON-AUTHORITATIVE for decode: all-ff may be unwritten VRAM (ff content), and reads beyond the aperture may alias (address bits truncated, aperture repeats) or return non-ff abort data. The control 0xbc0 readback above is the authoritative aperture.");
     for &mib in &offs_mib {
         let probe_pa = bar1 + (mib << 20);
-        let Ok(pva) = drv.map_physical(probe_pa, 1) else {
+        let Ok(pwin) = drv.map_physical(probe_pa, 1) else {
             println!("BAR1-SCAN: +{mib:5} MiB: map failed");
             continue;
         };
-        let p = pva as *const u32;
         let mut ff = 0usize;
         for i in 0..16 {
-            if unsafe { p.add(i).read_volatile() } == 0xffff_ffff {
+            if pwin.read32(i * 4) == 0xffff_ffff {
                 ff += 1;
             }
         }
-        drv.unmap_physical(pva);
         let in_aperture = mib < aperture_mib;
         let zone = if in_aperture { "inside" } else { "beyond" };
         let verdict = if ff == 16 { "content=ff (unwritten VRAM or undecoded - ambiguous)" } else if ff == 0 { "content non-ff (aliasing/abort data possible beyond aperture - not decode proof)" } else { "mixed content" };
@@ -3491,7 +3988,7 @@ fn bar1_scan_probe(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
 /// loader's corrected decode (eb2bff5): {CAP, CTRL} pairs at +4/+8, count in
 /// first CTRL[7:5], per-pair CTRL[2:0] index / CTRL[12:8] size (1 MiB << n),
 /// CAP = supported-sizes bitmap (raw bit n = 2^n MB).
-fn print_config_rebar(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) {
+fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
     let Some(did) = dev_id_from(instance) else {
         println!("config-space ReBAR: no DEV_ in DeviceID - skipped");
         return;
@@ -3507,22 +4004,20 @@ fn print_config_rebar(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>
         return;
     };
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
-    let va = match drv.map_physical(ecam, 1) {
-        Ok(va) => va,
+    let win = match drv.map_physical(ecam, 1) {
+        Ok(win) => win,
         Err(e) => {
             println!("config-space ReBAR: ECAM map failed ({e}) - skipped");
             return;
         }
     };
-    let base = va as *const u8;
-    let rd = |off: u32| unsafe { (base.add(off as usize) as *const u32).read_volatile() };
+    let rd = |off: u32| win.read32(off);
     let idword = rd(0);
     let (vid, cdid) = (idword & 0xffff, (idword >> 16) & 0xffff);
     if vid != 0x10de || cdid != did as u32 {
         println!(
             "config-space ReBAR: ECAM page reads {vid:04x}:{cdid:04x}, expected 10de:{did:04X} - bdf mismatch, skipped"
         );
-        drv.unmap_physical(va);
         return;
     }
     let mut off: u32 = 0x100;
@@ -3667,7 +4162,7 @@ LnkCap max {} x{mlw}{} | LnkSta {} x{nlw}{downgrade} | LnkCap2 [{speeds}] | LnkC
     } else {
         println!("config-space link caps: no PCIe capability (0x10) found in the chain - skipped");
     }
-    drv.unmap_physical(va);
+    drop(win);
 }
 
 /// PCIe speed nibble -> human name (LnkCap[3:0] / LnkSta[3:0] / LnkCtl2[3:0]
@@ -3701,19 +4196,17 @@ fn cm_device_id(devinst: u32) -> Option<String> {
 /// PMCSR of one function as (raw, PowerState) - None when the config page is
 /// unreadable or the chain carries no PM capability. `did` of None skips the
 /// DeviceID check (bridges: the vendor ID alone identifies a real function).
-fn read_pmcsr(drv: &PmxDrv, (bus, dev, func): (u32, u32, u32), did: Option<u16>) -> Option<(u32, u32)> {
+fn read_pmcsr(drv: &dyn Phys, (bus, dev, func): (u32, u32, u32), did: Option<u16>) -> Option<(u32, u32)> {
     let mcfg = mcfg_base_for(bus)?;
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
-    let va = drv.map_physical(ecam, 1).ok()?;
-    let base = va as *const u8;
-    let rd = |off: u32| unsafe { (base.add(off as usize) as *const u32).read_volatile() };
+    let win = drv.map_physical(ecam, 1).ok()?;
+    let rd = |off: u32| win.read32(off);
     let idw = rd(0);
     let real = match did {
         Some(d) => idw & 0xffff == 0x10de && (idw >> 16) as u16 == d,
         None => (idw & 0xffff) != 0xffff && (idw & 0xffff) != 0,
     };
     if !real {
-        drv.unmap_physical(va);
         return None;
     }
     let mut p = (rd(0x34) & 0xfc) as u32;
@@ -3735,7 +4228,6 @@ fn read_pmcsr(drv: &PmxDrv, (bus, dev, func): (u32, u32, u32), did: Option<u16>)
         }
         p = (hdr >> 8) & 0xfc;
     }
-    drv.unmap_physical(va);
     out
 }
 
@@ -3755,7 +4247,7 @@ fn dstate(s: u32) -> &'static str {
 /// costs the unlock with no register write at all - and the same path is a
 /// candidate for a card "vanishing" (#165). The PowerState bits [1:0] are
 /// R/W, but nothing here writes them.
-fn print_power_state(drv: &PmxDrv, devinst: u32, instance: &str, bdf: Option<(u32, u32, u32)>) {
+fn print_power_state(drv: &dyn Phys, devinst: u32, instance: &str, bdf: Option<(u32, u32, u32)>) {
     let card = match (dev_id_from(instance), bdf) {
         (Some(did), Some(bdf)) => read_pmcsr(drv, bdf, Some(did)),
         _ => None,
@@ -6172,12 +6664,12 @@ quirk); FEAT verdict where the cluster is mapped (Turing/Ampere/Ada/
 Blackwell). Blackwell GB20x maps to the same 0x823xxx bank, but only for
 reads: there is no GB20x SEC2 booter, so no transaction runs on it.
 
-DRIVER: pmxdrv.sys embedded (Intel-signed, hash-pinned), deployed as its
-own service on demand and stopped+deleted on every exit path.
+DRIVER: {driver}
 
 COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain,
 SSDIAG_COLOR=force pins on.",
-                    ver = env!("CARGO_PKG_VERSION")
+                    ver = env!("CARGO_PKG_VERSION"),
+                    driver = DRIVER_HELP
                 );
                 std::process::exit(0);
             }
@@ -6339,6 +6831,7 @@ SSDIAG_COLOR=force pins on.",
         }
     };
     stage("driver ready");
+    println!("transport: {}", drv.transport_name());
 
     println!("{ } NVIDIA GPU function(s) discovered", gpus.len());
     if !pokes.is_empty() && gpus.len() > 1 && select.is_none() {
@@ -6359,7 +6852,7 @@ SSDIAG_COLOR=force pins on.",
         // issue #37): the decode is still programmed, so read BAR0 straight
         // from config space instead of giving up on the card.
         if g.ranges.is_empty() {
-            match bar0_from_config(&drv, &g.id, g.bdf) {
+            match bar0_from_config(drv.as_ref(), &g.id, g.bdf) {
                 Some(r) => {
                     println!("ranges: none in PnP - BAR0 recovered from config space");
                     g.ranges.push(r);
@@ -6373,16 +6866,16 @@ SSDIAG_COLOR=force pins on.",
         }
         // works even for a parked card (config space answers regardless of
         // D0/MEM decode) - hence before the BAR0 walk, not after
-        print_config_rebar(&drv, &g.id, g.bdf);
+        print_config_rebar(drv.as_ref(), &g.id, g.bdf);
         if bar1_scan {
-            bar1_scan_probe(&drv, &g.id, g.bdf);
+            bar1_scan_probe(drv.as_ref(), &g.id, g.bdf);
         }
         if bar1_scan_write_flag {
-            bar1_scan_write(&drv, &g.id, g.bdf);
+            bar1_scan_write(drv.as_ref(), &g.id, g.bdf);
         }
-        print_power_state(&drv, g.devinst, &g.id, g.bdf);
+        print_power_state(drv.as_ref(), g.devinst, &g.id, g.bdf);
         print_rtd3_key(&g.id, g.devinst);
-        let mut picked = walk_candidates(&drv, g);
+        let mut picked = walk_candidates(drv.as_ref(), g);
         // degenerate reads (GC6/GCOFF park, D3, MEM decode off) -> one NVAPI
         // driver-mediated wake, then a single re-walk
         if picked.as_ref().map_or(true, |(_, _, b)| *b == 0 || *b == 0xFFFF_FFFF) {
@@ -6391,9 +6884,9 @@ SSDIAG_COLOR=force pins on.",
                 Ok(_) => println!("NVAPI GC6 wake: all GPUs already D0"),
                 Err(e) => println!("NVAPI wake unavailable: {e}"),
             }
-            picked = walk_candidates(&drv, g);
+            picked = walk_candidates(drv.as_ref(), g);
         }
-        let Some((bar0, va, boot0)) = picked else {
+        let Some((bar0, win, boot0)) = picked else {
             println!("no candidate range decoded as an NVIDIA PMC - card skipped");
             rc = 1;
             continue;
@@ -6401,7 +6894,6 @@ SSDIAG_COLOR=force pins on.",
         println!("BAR0: {}", hxaddr(bar0));
 
         if boot0 == 0xFFFF_FFFF || boot0 == 0 {
-            drv.unmap_physical(va);
             println!(
                 "BAR0 reads {} - still degenerate after GC6 wake attempt: device D3 / MEM decode off / driver unbound; nothing to diagnose",
                 red(if boot0 == 0 { "all zeros" } else { "all ones" })
@@ -6410,7 +6902,6 @@ SSDIAG_COLOR=force pins on.",
             continue;
         }
 
-        let base = va as *const u8;
         // Host-side last-resort net: every table offset lives inside the
         // 16 MiB BAR0 aperture (PAGES=4096 in walk_candidates), so anything
         // at or past that bound is an arithmetic bug upstream - e.g. a
@@ -6420,18 +6911,8 @@ SSDIAG_COLOR=force pins on.",
         // Answer all-ones instead of touching the bus: a data point, not a
         // stalled host. The same net guards wr - an out-of-aperture write
         // would corrupt foreign physical pages.
-        let rd = |off: u32| unsafe {
-            if off >= 0x0100_0000 {
-                0xFFFF_FFFF
-            } else {
-                (base.add(off as usize) as *const u32).read_volatile()
-            }
-        };
-        let wr = |off: u32, v: u32| unsafe {
-            if off < 0x0100_0000 {
-                (base.add(off as usize) as *mut u32).write_volatile(v)
-            }
-        };
+        let rd = |off: u32| win.read32(off);
+        let wr = |off: u32, v: u32| win.write32(off, v);
 
         // SR-IOV VF shape (geforce-sriov / vfio-pci guests): the window serves
         // a synthetic chipset id on BOOT0 and hard-wired zeros on every other
@@ -6459,7 +6940,6 @@ SSDIAG_COLOR=force pins on.",
             if prom_bit {
                 dump_prom_bit(&rd);
             }
-            drv.unmap_physical(va);
             rc = 1;
             continue;
         };
@@ -6472,7 +6952,6 @@ SSDIAG_COLOR=force pins on.",
             if prom_bit {
                 dump_prom_bit(&rd);
             }
-            drv.unmap_physical(va);
             continue;
         }
         let get = |name: &str| regs.iter().find(|(n, _)| *n == name).unwrap().1;
@@ -6633,7 +7112,6 @@ SSDIAG_COLOR=force pins on.",
         if prom_bit {
             dump_prom_bit(&rd);
         }
-        drv.unmap_physical(va);
     }
     stage("probe complete");
     rc
@@ -7129,31 +7607,27 @@ fn dump_prom_bit(rd: &dyn Fn(u32) -> u32) {
 /// space via ECAM and size it with the standard all-ones probe (restored
 /// immediately). Only reached for a known bdf and never on the normal path.
 /// Capped at 16 MiB - that is all `walk_candidates` maps anyway.
-fn bar0_from_config(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) -> Option<(u64, u64)> {
+fn bar0_from_config(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) -> Option<(u64, u64)> {
     let did = dev_id_from(instance)?;
     let (bus, dev, func) = bdf?;
     let mcfg = mcfg_base_for(bus)?;
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
-    let va = drv.map_physical(ecam, 1).ok()?;
-    let p = va as *const u8;
-    let rd = |off: u32| unsafe { (p.add(off as usize) as *const u32).read_volatile() };
-    let wr = |off: u32, v: u32| unsafe { (p.add(off as usize) as *mut u32).write_volatile(v) };
+    let win = drv.map_physical(ecam, 1).ok()?;
+    let rd = |off: u32| win.read32(off);
+    let wr = |off: u32, v: u32| win.write32(off, v);
     let idw = rd(0);
     if idw & 0xffff != 0x10de || (idw >> 16) as u16 != did {
-        drv.unmap_physical(va);
         return None;
     }
     let lo = rd(0x10);
     let is64 = (lo >> 1) & 0x3 == 0x2;
     let hi = if is64 { rd(0x14) } else { 0 };
     if lo == 0 || lo == 0xFFFF_FFFF || lo & 0x1 != 0 {
-        drv.unmap_physical(va);
         return None; // unassigned or not a memory BAR
     }
     wr(0x10, 0xFFFF_FFFF);
     let mask = rd(0x10);
     wr(0x10, lo);
-    drv.unmap_physical(va);
     if mask == 0 || mask == 0xFFFF_FFFF {
         return None;
     }
@@ -7166,43 +7640,36 @@ fn bar0_from_config(drv: &PmxDrv, instance: &str, bdf: Option<(u32, u32, u32)>) 
     Some((base, base + size - 1))
 }
 
-fn walk_candidates(drv: &PmxDrv, g: &Gpu) -> Option<(u64, u64, u32)> {
-    let mut picked: Option<(u64, u64, u32)> = None; // (bar0, va, boot0)
+fn walk_candidates<'a>(drv: &'a dyn Phys, g: &Gpu) -> Option<(u64, PhysWindow<'a>, u32)> {
+    let mut picked: Option<(u64, PhysWindow<'a>, u32)> = None; // (bar0, window, boot0)
     for bar0 in g.bar0_candidates() {
         const PAGES: u32 = 4096; // 16 MiB BAR0
-        let va = match drv.map_physical(bar0, PAGES) {
+        let win = match drv.map_physical(bar0, PAGES) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("map BAR0@{bar0:#x} failed: {e}");
                 continue;
             }
         };
-        let boot0 = unsafe { ((va as *const u8).add(0) as *const u32).read_volatile() };
+        let boot0 = win.read32(0);
         if boot0 == 0xFFFF_FFFF || boot0 == 0 {
             if picked.is_none() {
-                picked = Some((bar0, va, boot0));
-            } else {
-                drv.unmap_physical(va);
+                picked = Some((bar0, win, boot0));
             }
             continue;
         }
         match family_of(boot0) {
             Some(_) => {
-                if let Some((_, old_va, _)) = picked {
-                    drv.unmap_physical(old_va);
-                }
-                picked = Some((bar0, va, boot0));
+                picked = Some((bar0, win, boot0));
                 break;
             }
             None => {
-                if let Some((_, old_va, old_b)) = picked {
-                    if old_b != 0 && old_b != 0xFFFF_FFFF {
-                        drv.unmap_physical(va);
+                if let Some((_, _, old_b)) = &picked {
+                    if *old_b != 0 && *old_b != 0xFFFF_FFFF {
                         continue;
                     }
-                    drv.unmap_physical(old_va);
                 }
-                picked = Some((bar0, va, boot0));
+                picked = Some((bar0, win, boot0));
             }
         }
     }
