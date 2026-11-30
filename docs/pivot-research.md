@@ -307,6 +307,30 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 
 ### recipes.c 六写链验证（2026-11-30 深夜，解释器回放定谳）
 
+#### GA10x no-FLR 车道关闭（attempt B 系列 + B7，2026-11-30）
+
+3060 台架在解锁全绿（B1-B4 四发全通，`unlock=true`）之后，围绕
+no-FLR 交棒做了六发差分实验（六写/restore v1-v4），全部 Code 43，
+最终 **B7 定谳：no-FLR 在 GA10x legacy 驱动上架构性不可达**：
+
+- 修复尝试链：载荷内 mailbox 清 → 载荷内 ENG_RESET → host ENG_RESET
+  脉冲 → host CPUCTL halt —— 逐层全部失效。
+- **最终判据（B7）**：`cleanup done: SEC2 CPUCTL=0x10 MBOX0=0x15`——
+  CPUCTL 写落了但清 START 停不掉已发射的 heavy-secure 核心；ENG_RESET
+  被 RESET 块 PLM 全锁（0xffffffff）+ ready 永不置位（HW bug 3419321）；
+  运行中的固件以微秒级重写 mailbox 阶段码。
+- **架构结论**：已发射的 heavy-secure SEC2 只能被 FLR（PCIe 层复位，
+  低于一切 PLM）或断电停止。GA10x 车道的 FLR = 必需品。legacy 驱动
+  接受 FLR 后的交棒态（B1-B4 4/4 + 解锁全绿），no-FLR 无需求侧。
+- **多头收获**：(a) GA106 PL0 全可读（FEAT sweep 13/13，对比 TU106
+  全 badf）；(b) small-WPR meta 在 ga102 可用（WPR2 verified 全链绿）；
+  (c) 熔丝窗写 = PLM 免疫、任意地址落点实证（0x1480/0x1fa824/28/
+  0x8203f0/0x820040/0x8200fc 全部落）；(d) 见证仪器化（loader 的
+  pre-FLR `POST-BOOT: WITNESS` 行）+ 判别式六写（A1..A5 递增值 =
+  走深签名）——B5 canary 6/6、B6 WITNESS 59/59 两个铁证由此而来。
+- **生产**：ga102 车道 = FLR 模式 + 任意写车道（pivot ≤59 / six ≤6）。
+  `	x-no-flr.txt` = 取证限定。30 系台架转入解锁应用验证阶段。
+
 #### TU102 台架实测轮（attempt12-15，2026-11-30；meta 键控理论证伪）
 
 recipes 六写的 TU102 上硅四连败 + stockflow 六写一击即中，随后 meta
