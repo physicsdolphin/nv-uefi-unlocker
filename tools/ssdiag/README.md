@@ -88,10 +88,12 @@ CVE-2025-7771 (arbitrary physical read/write, exploited in the wild), which is
 why it stays an opt-in artifact outside the default build.
 
 Usage is identical to the default binary - the executable selects the
-transport; there are no selector or driver-path flags:
+transport; there are no selector or driver-path flags. It is built with the
+normal cargo command plus the feature:
 
 ```text
-target/ssdiag-ts.exe --select 1F07 --read-offset 0
+cargo build --release --features throttlestop
+target/release/ssdiag.exe --select 1F07 --read-offset 0
 ```
 
 It deploys the embedded driver under **its own service name `SSDIAG_TS`**
@@ -155,10 +157,8 @@ BAR0 is discovered from the OS for each GPU. Manually supplied physical bases ar
 
 ```text
 cargo build --release        # run from tools/ssdiag on a Windows MSVC host
-cargo build --release --features throttlestop --target-dir target/ts
-                             # separate ThrottleStop-enabled binary
-powershell -ExecutionPolicy Bypass -File build-ts.ps1
-                             # same, copied to target/ssdiag-ts.exe
+cargo build --release --features throttlestop
+                             # same artifact name, ThrottleStop transport
 ```
 
 The default binary has no ThrottleStop code at all (`#[cfg(feature =
