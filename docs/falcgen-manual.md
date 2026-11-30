@@ -288,7 +288,29 @@ falcgen synth [--family tu102|tu11x|ga102|ad102]
 
 **写数预算（机械边界）**：链帧必须落在 chain_base 与 tail_base 之间（Turing
 文法 (0xff80-0xff50)/0x18=2），GA/Ada put-list 模板容量即上限——
-tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表。
+tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表（含各族 gate 车道）。
+
+**--gate pivot / six / pivot-cycle（ga102 车道，FIELD-PROVEN）**：GA106
+台架 2026-11-30 B1-B6 全硅证（3060 10de:2504）：
+
+| 车道 | 命令 | 容量 | 现场 |
+|---|---|---|---|
+| 金标单写 | `--family ga102 --writes 0x823804=0xffffffff` | 1 | kmod 生产谱系（2a0aa1f8） |
+| 窗内双写拼接 | `--gate pivot --writes`（恰 2 条，writes[0] 固定 PLM flip） | 2 | 回放绿 |
+| **基座 pivot** | `--gate pivot --writes`（3..=59 条） | **59** | **B6：depth59 59/59（WITNESS 0xc0de2019 满走值精确命中）** |
+| **recipes 六写** | `--gate six --writes`（1..=6 条全自由 A/V，不足重复末项） | **6** | **B5：canary a=0xc0de00a5 b=0xc0de00a4 = 6/6** |
+| 深度仪 | `--gate pivot-cycle --cycle-count N`（3..=59） | 单目标 mod-32 见证 | B6 满走精确命中 |
+
+- 六写 free-form（任意 offset/值）；pivot 车道 writes[0] 结构性固定 PLM flip、
+  writes[1..] 自由。
+- **见证寄存器 = 0x1480/0x1484**（与 loader 的 canary 寄存器同址——`CANARY-PRE`
+  行与新 EFI 的 `POST-BOOT: WITNESS (pre-FLR)` 行都读它）。必须在 FLR 前读：
+  scratch 会在 walk 后数秒内被 booter 自身清理擦除（B2/B4 的零 = 读晚 2.4s 的
+  擦除竞态伪影，非未投递）。
+- 59 上限 = EC48/EC74 网格到窗口的几何边界；更多写 = 二次基座 pivot 设计步（未建）。
+- 3060（10de:2504）上 PLM 过 FLR 存活（AON），宿主侧 SS0/SS1 补写（loader 内建）
+  即完成解锁；no-FLR 模式 = legacy 驱动死锁（610.88/GSP610.74），仅取证用
+  （\tx-no-flr.txt）。
 **--gate pivot（tu102 专属，FIELD-PROVEN）**：CMP50 stockflow 架构逐字
 生成器（fill=0xCBD + 159 词显式表，金标钉 0c65b775）——**实机已证**
 （2026-11-30 TU106 台架解锁，attempt5）。链内容：FEAT 开 → SS0 → pivot
