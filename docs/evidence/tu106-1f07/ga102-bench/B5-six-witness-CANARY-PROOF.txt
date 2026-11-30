@@ -1,0 +1,30 @@
+GA102 recipes six-write: 6/6 DELIVERED - the canary-pre proof (2026-11-30)
+
+Boot: v67-ga102-six-witness.bin (47e48359) on the 3060 work machine,
+no-FLR mode (\tx-no-flr.txt), wpr=small. Loader = the witness-instrumented
+efi-tx build.
+
+The loader's canary registers ARE 0x1480/0x1484 (the same scratch the
+multi-write witness plants into - the TU106 attempts read this same line
+as the fill constant 0xcbd). CANARY-PRE = read AFTER the payload walk:
+
+  CANARY-PRE: a=0xc0de00a5 b=0xc0de00a4 (as found before any write)
+
+a = A5 = the last 0x1480 plant (slot 6), b = A4 = the last 0x1484 plant
+(slot 5) - the alternating-slot final values of the full A1..A5 walk.
+
+VERDICT: the recipes six-write grammar delivers 6/6 writes in order on
+GA106 silicon. FIELD-PROVEN.
+
+Cross-read (the same line in B2/B4): CANARY-PRE a=0x0 b=0x0 - the
+base-pivot lane (pivot-3w / depth59, the -0x1344 pivot + the EC48/EC74
+grid) delivers NOTHING on GA106 silicon despite replay-green. GA10x is
+INVERTED vs TU106: in-window walks live, the pivot lane dead. No
+pivot-ization needed for GA10x - the recipes native grammar is the
+working lane (which explains its kmod production pedigree).
+
+Also in this boot: small-WPR on ga102 works end-to-end (WPR2 verified,
+PLM flipped, no-FLR handoff), and the no-FLR Windows handoff on the
+610.88/GSP610.74 legacy driver = kernel deadlock (black screen, no nv
+event log, RDP stuck configuring) under both WPR sizes - the #242
+ablation closes NEGATIVE on GA10x legacy: production keeps the FLR.
