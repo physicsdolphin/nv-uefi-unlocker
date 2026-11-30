@@ -252,6 +252,8 @@
 use sha2::{Digest, Sha256};
 use std::ptr;
 
+mod fuse_decode;
+
 // ---------------------------------------------------------------- embedded driver
 
 /// In-tree copy of nvoc `core/src/kmd/pmxdrv.sys` (Intel 2019 Authenticode
@@ -4639,6 +4641,9 @@ fn decode_ss(v: u32, width: u32) -> String {
 }
 
 fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
+    // PMC_BOOT_0 (BAR0 offset 0) gates the GA100-only read-only verdicts.
+    let die_id = (rd(0) >> 20) & 0xfff;
+    let mut ga100_probe: Vec<(&str, u32)> = Vec::new();
     println!("--- core/debug block ---");
     for (name, off) in CORE_ROWS {
         let v = rd(off);
@@ -4836,6 +4841,9 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     ] {
         for (name, off) in regs {
             let v = rd(*off);
+            if die_id == 0x170 && (label == "fusectl" || label == "sec-alias") {
+                ga100_probe.push((*name, v));
+            }
             let note = if name.ends_with("PLM") {
                 format!("{}", paint_plm(v))
             } else {
@@ -4862,6 +4870,9 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             };
             println!("  {label:<10} {name:<26} {}= {}{note}{ada_note}", off_h(*off), hx32(v));
         }
+    }
+    if fam == "ampere" && die_id == 0x170 {
+        goldilocks_verdict(&ga100_probe);
     }
     // STATUS_OPT arrays, 8 dwords per line, badf-bucketed inline (GA100_SM
     // bank idiom). The whole block is the per-die existence answer.
@@ -5289,6 +5300,106 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     println!("  GR_TOPO_409604 {} = {} (byte3 GPC-slots {b3} / byte0 active-GPC {b0}; anchors 06030005/08040003/08040006)", off_h(0x0040_9604), hx32(gr));
 }
 
+/// GA100VFI's Goldilocks success criterion as a read-only conjunction over
+/// the words dump_debug already probes.  This states the glitch-state
+/// signature, not an unlock recipe: a met conjunction still needs readback
+/// after any write, and a stock card is expected to fail most checks.
+fn goldilocks_verdict(vals: &[(&str, u32)]) -> usize {
+    let get = |name: &str| {
+        vals.iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, v)| v)
+    };
+    let hx = |v: Option<u32>| match v {
+        Some(v) => format!("{v:#010x}"),
+        None => "not captured".to_string(),
+    };
+    let mut nonzero = Vec::new();
+    let mut missing = Vec::new();
+    for (name, _) in &GA100_SEC_ALIAS_ROWS[..17] {
+        match get(name) {
+            Some(0) => {}
+            Some(v) => nonzero.push(format!("{name}={v:#010x}")),
+            None => missing.push(*name),
+        }
+    }
+    let aliases_ok = nonzero.is_empty() && missing.is_empty();
+    let aliases_detail = if !missing.is_empty() {
+        format!("not captured: {}", missing.join(","))
+    } else if !nonzero.is_empty() {
+        format!("nonzero: {}", nonzero.join(" "))
+    } else {
+        "all 17 read 0".to_string()
+    };
+    let plms = ["FUSEWDATA_PLM", "FUSECTRL_PLM", "FUSEOPT_PLM"];
+    let plm_ok = plms
+        .iter()
+        .all(|n| get(n).is_some_and(|v| decode_plm(v) == "OPEN"));
+    let plm_detail = plms
+        .iter()
+        .map(|n| format!("{n}={}", hx(get(n))))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let checks: [(&str, bool, String); 9] = [
+        (
+            "17 row0/1-derived aliases all zero",
+            aliases_ok,
+            aliases_detail,
+        ),
+        (
+            "FUSECTRL = IDLE (0xe0040000)",
+            get("FUSECTRL") == Some(0xe004_0000),
+            hx(get("FUSECTRL")),
+        ),
+        (
+            "CRC_STATUS = 0x55",
+            get("CRC_STATUS") == Some(0x55),
+            hx(get("CRC_STATUS")),
+        ),
+        (
+            "DSOV = 0",
+            get("DISABLE_SW_OVR_STAT") == Some(0),
+            hx(get("DISABLE_SW_OVR_STAT")),
+        ),
+        (
+            "SBFE = 0",
+            get("SECURED_BURN_FEAT_EN") == Some(0),
+            hx(get("SECURED_BURN_FEAT_EN")),
+        ),
+        (
+            "EFP = 1",
+            get("ENABLE_FUSE_PROG_STAT") == Some(1),
+            hx(get("ENABLE_FUSE_PROG_STAT")),
+        ),
+        (
+            "EN_SW_OVERRIDE = 1",
+            get("EN_SW_OVERRIDE") == Some(1),
+            hx(get("EN_SW_OVERRIDE")),
+        ),
+        ("three fuse PLMs OPEN", plm_ok, plm_detail),
+        (
+            "SECURE_FUSE_WDATA_WR_SECURE = 0",
+            get("SECURE_FUSE_WDATA_WR_SEC") == Some(0),
+            hx(get("SECURE_FUSE_WDATA_WR_SEC")),
+        ),
+    ];
+    let met = checks.iter().filter(|(_, ok, _)| *ok).count();
+    println!(
+        "  GOLDILOCKS read-only conjunction (GA100VFI signature): {met}/{} checks",
+        checks.len()
+    );
+    for (label, ok, detail) in &checks {
+        println!(
+            "    [{}] {label} ({detail})",
+            if *ok { green("ok") } else { red("--") }
+        );
+    }
+    println!(
+        "    note: this is the VFI glitch-state signature, not a write recipe; readback remains the only success criterion"
+    );
+    met
+}
+
 // ---------------------------------------------------------------- stage timing
 
 // Cumulative stage timing, the loader's issue#38 `[+ms]` convention: each
@@ -5447,7 +5558,7 @@ fn fuse_row_dump(
     wr: &dyn Fn(u32, u32),
     range: Option<(u32, u32)>,
     base: u32,
-) -> (Vec<(u32, u32)>, bool) {
+) -> (Vec<(u32, u32)>, bool, bool) {
     println!("--- FUSE ROW DUMP (WRITE MODE) - writes: FUSEADDR row numbers + FUSECTRL CMD_READ only; no programming command; address restored after ---");
     println!("  protocol: ga100-ff-tools read_rows (two passes, latch checks); a bound kernel driver is a concurrency risk - pass mismatches mark rows unreliable");
     println!("  controller base: {base:#010x} (block-relative registers)");
@@ -5458,7 +5569,7 @@ fn fuse_row_dump(
     let crc_readable = !(crc_word & 0xffff0000 == 0xbadf0000 || crc_word == 0xFFFF_FFFF);
     if let Err(e) = fuse_guard_ok(rd, base, crc_readable) {
         println!("  {} {e} - no writes performed", red("FUSEROWS ABORT:"));
-        return (Vec::new(), false);
+        return (Vec::new(), false, false);
     }
     if !crc_readable {
         println!(
@@ -5469,7 +5580,7 @@ fn fuse_row_dump(
     let saved = rd(fuse_addr(base));
     if saved & 0xffff0000 == 0xbadf0000 || saved == 0xFFFF_FFFF {
         println!("  {} FUSEADDR {saved:#010x} unreadable - no writes performed", red("FUSEROWS ABORT:"));
-        return (Vec::new(), false);
+        return (Vec::new(), false, false);
     }
     // IFF first: the per-die decoded bound is the sane pre-check for the
     // resting FUSEADDR - a hardcoded 512-row cap aborted Ada's 832-row
@@ -5483,7 +5594,7 @@ fn fuse_row_dump(
                 "  {} FUSEADDR {saved} outside the IFF domain 0..{last} - controller not in the expected state, no writes performed",
                 red("FUSEROWS ABORT:")
             );
-            return (Vec::new(), false);
+            return (Vec::new(), false, false);
         }
         match range {
             None => (0, last),
@@ -5512,15 +5623,15 @@ fn fuse_row_dump(
                 "  {} FUSEADDR {saved} outside the {FUSE_MAX_ROWS}-row address cap (IFF unreadable, no per-die bound) - controller not in the expected state, no writes performed",
                 red("FUSEROWS ABORT:")
             );
-            return (Vec::new(), false);
+            return (Vec::new(), false, false);
         }
         let Some((a, b)) = range else {
             println!("  {} IFF_RECORD {iff:#010x} unreadable and no explicit range given - pass --fuserows=A-B (capped at {FUSE_MAX_ROWS} rows); no writes performed", red("FUSEROWS ABORT:"));
-            return (Vec::new(), false);
+            return (Vec::new(), false, false);
         };
         if b >= FUSE_MAX_ROWS {
             println!("  {} range {a:#x}-{b:#x} exceeds the {FUSE_MAX_ROWS}-row address cap", red("FUSEROWS ABORT:"));
-            return (Vec::new(), false);
+            return (Vec::new(), false, false);
         }
         println!(
             "  {}: IFF_RECORD {iff:#010x} unreadable - row domain UNVERIFIED, dumping the requested {a:#x}..{b:#x}; out-of-domain rows read junk, not harm",
@@ -5609,6 +5720,7 @@ fn fuse_row_dump(
             );
         }
     }
+    let passes_match = complete && mismatches.is_empty();
     for (i, &v) in passes[0].iter().enumerate() {
         // IFF op-grammar annotation (issue #237 round 10): the pool words are
         // an op stream - op = w & 0x3f (0x3d = 2-word WRITE_IMM, 0x3c =
@@ -5617,15 +5729,15 @@ fn fuse_row_dump(
         // its role in the current op. Verified across five dies (AD102
         // reporter decode + AD107/GA106/TU106/TU117 archives): the CYA_0_DISG2
         // RMW is bit-identical on three, the PLM writes group per generation.
-        // One open rule: pool-boundary prologue words (AD107 0x2ff) - such
-        // heads print as bare words with no annotation.
+        // A partial --fuserows range can start mid-op; the walker resyncs at
+        // op heads, so a truncated first op prints bare until the next head.
         let ann = iff_op_annotate(&passes[0], i, v);
         match ann {
             Some(a) => println!("FUSEROW {:#x} = {}   {}", first + i as u32, hx32(v), a),
             None => println!("FUSEROW {:#x} = {}", first + i as u32, hx32(v)),
         }
     }
-    (passes[0].iter().enumerate().map(|(i, &v)| (first + i as u32, v)).collect(), complete)
+    (passes[0].iter().enumerate().map(|(i, &v)| (first + i as u32, v)).collect(), complete, passes_match)
 }
 
 /// Role of row `i` (value `v`) in the sequential IFF op stream `rows`.
@@ -5671,8 +5783,10 @@ fn iff_op_annotate(rows: &[u32], i: usize, v: u32) -> Option<String> {
     // decode claim.
     let tag = if op == 0x3d {
         match addr {
-            // PLM writes: the value operand is a classic permission word
-            0x0000e224 | 0x00021068 | 0x00118fec | 0x00118ffc => " (PLM)",
+            // PLM-class writes: the value operand is a classic permission
+            // word.  0x21068 is a PRI register-file address per
+            // docs/plm-and-rate-decode.md, so keep the tag a candidate.
+            0x0000e224 | 0x00021068 | 0x00118fec | 0x00118ffc => " (PRI/PLM candidate)",
             // GC6_AON pair, always <- 0 in the observed pools
             0x0011839c | 0x001183a0 => " (GC6_AON)",
             _ => "",
@@ -5685,6 +5799,106 @@ fn iff_op_annotate(rows: &[u32], i: usize, v: u32) -> Option<String> {
         }
     };
     Some(format!("[{} {:#010x}{}]", if op == 0x3d { "WRITE_IMM" } else { "RMW" }, addr, tag))
+}
+
+/// RIR-macro read (--rir, WRITE MODE, same class as --fuserows).
+///
+/// Ported from ga100-fuse-re/tools/fuse_rir_dump.py: set DEBUGCTRL.RWL
+/// (bit1) to route the fuse controller at the 8-row RIR macro, issue
+/// CMD_READ at FUSEADDR 0..7, then clear RWL and restore FUSEADDR.  The
+/// write set is FUSECTRL (cancel/CMD_READ), FUSEADDR (0..7, latch-checked),
+/// and DEBUGCTRL.RWL - no programming command, no FUSEWDATA write.
+///
+/// Validation is GA100-only: the 8x32-bit / 16x16-bit macro and the
+/// [15:2]=absolute bit address layout are verified on GA100 captures.
+/// Other dies may use a different macro geometry; the caller gates them.
+/// Leaving RWL set can wedge the controller, so every exit path restores
+/// DEBUGCTRL and FUSEADDR, and success is only returned after both
+/// read-backs match the saved values.
+fn fuse_rir_read(
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    base: u32,
+) -> Result<Vec<(u32, u32)>, String> {
+    println!("--- RIR MACRO READ (WRITE MODE) - writes: FUSECTRL, FUSEADDR 0..7, DEBUGCTRL.RWL; no programming command ---");
+    let crc_word = rd(fuse_crc(base));
+    let crc_readable = !(crc_word & 0xffff_0000 == 0xbadf_0000 || crc_word == 0xFFFF_FFFF);
+    fuse_guard_ok(rd, base, crc_readable)?;
+    let dc0 = rd(fuse_debug(base));
+    let addr0 = rd(fuse_addr(base));
+    if addr0 & 0xffff_0000 == 0xbadf_0000 || addr0 == 0xFFFF_FFFF {
+        return Err(format!("FUSEADDR {addr0:#010x} unreadable - no RIR read performed"));
+    }
+    if addr0 >= FUSE_MAX_ROWS {
+        return Err(format!(
+            "FUSEADDR {addr0} outside the {FUSE_MAX_ROWS}-row address cap - controller not in the expected state"
+        ));
+    }
+    if dc0 & 0x2 != 0 {
+        // fuse_guard_ok already refuses unknown debug values, but keep the
+        // explicit check: RWL set at entry means someone left the RIR gate on.
+        return Err(format!(
+            "DEBUGCTRL {dc0:#010x} already has RWL set - refusing to stack a second RIR gate"
+        ));
+    }
+
+    struct Restore<'a> {
+        wr: &'a dyn Fn(u32, u32),
+        base: u32,
+        dc0: u32,
+        addr0: u32,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            (self.wr)(fuse_debug(self.base), self.dc0);
+            (self.wr)(fuse_addr(self.base), self.addr0);
+        }
+    }
+
+    let mut out = Vec::with_capacity(8);
+    {
+        let _restore = Restore { wr, base, dc0, addr0 };
+        // Cancel any stale command, then route reads to the RIR macro.
+        wr(fuse_ctrl(base), 0);
+        fuse_wait_idle(rd, base)?;
+        wr(fuse_debug(base), dc0 | 0x2);
+        let latched = rd(fuse_debug(base));
+        if latched & 0x2 == 0 {
+            return Err(format!(
+                "DEBUGCTRL.RWL did not latch (reads {latched:#010x}) - RIR dump unavailable"
+            ));
+        }
+        for row in 0..8u32 {
+            wr(fuse_addr(base), row);
+            if rd(fuse_addr(base)) != row {
+                return Err(format!("FUSEADDR {row} did not latch during RIR read"));
+            }
+            wr(fuse_ctrl(base), FUSE_CMD_READ);
+            fuse_wait_idle(rd, base)?;
+            let v = rd(fuse_data(base));
+            if v & 0xffff_0000 == 0xbadf_0000 {
+                return Err(format!(
+                    "FUSEDATA row {row} reads {v:#010x} (PRI error) during RIR read"
+                ));
+            }
+            out.push((row, v)); // all-ones is a legal spent record
+        }
+    } // Restore::drop rewrites DEBUGCTRL and FUSEADDR
+
+    let dc1 = rd(fuse_debug(base));
+    if dc1 != dc0 {
+        return Err(format!(
+            "DEBUGCTRL did not restore: {dc0:#010x} -> {dc1:#010x} (RWL clear?)"
+        ));
+    }
+    let addr1 = rd(fuse_addr(base));
+    if addr1 != addr0 {
+        return Err(format!(
+            "FUSEADDR did not restore: {addr0:#010x} -> {addr1:#010x}"
+        ));
+    }
+    println!("  RIR OK: 8 rows read, DEBUGCTRL/FUSEADDR restored and verified");
+    Ok(out)
 }
 
 fn validate_prom_bit_flags(prom_bit: bool, reapply: bool, fuserows: bool, has_pokes: bool) -> Result<(), &'static str> {
@@ -5708,6 +5922,8 @@ fn run() -> i32 {
     let mut sb_disarm = false;
     let mut fuserows: Option<Option<(u32, u32)>> = None;
     let mut fuse_base: Option<u32> = None;
+    let mut rir = false;
+    let mut rir_force = false;
     let mut select: Option<String> = None;
     let mut args = std::env::args().skip(1);
     if std::env::var_os("SSDIAG_TIMING").is_some() {
@@ -5803,6 +6019,8 @@ fn run() -> i32 {
                 }
             }
             "--fuserows" => fuserows = Some(None),
+            "--rir" => rir = true,
+            "--rir-force" => rir_force = true,
             other if other.starts_with("--fuserows=") => {
                 let spec = &other["--fuserows=".len()..];
                 match parse_row_range(spec) {
@@ -5874,6 +6092,12 @@ OPTIONS:
                    Turing runs degraded: CRC_STATUS unreadable at PL0 (CRC
                    guard off, announced) and IFF unreadable (explicit
                    --fuserows=A-B required, capped at 512 rows)
+  --rir            WRITE MODE (same class as --fuserows): read the 8-row
+                   RIR repair macro via DEBUGCTRL.RWL and decode the 16
+                   slots; requires --fuserows. Saves/restores DEBUGCTRL and
+                   FUSEADDR, verifies both. GA100-validated only
+  --rir-force      allow --rir on a non-GA100 die (unverified geometry -
+                   can wedge the fuse controller; have a recovery plan)
   --select <s>     only cards whose DeviceID contains <s> (multi-GPU)
   --safeboot-arm   stage the probe driver for Safe Mode: hash-checked copy
                    to %ProgramData%, persistent service, and SafeBoot
@@ -5962,6 +6186,14 @@ SSDIAG_COLOR=force pins on.",
     }
     if poke_off.is_some() {
         eprintln!("--target-offset without a following --value (each offset needs exactly one value)");
+        return 2;
+    }
+    if rir && fuserows.is_none() {
+        eprintln!("--rir requires --fuserows: the RIR read shares the fuse controller with the row dump");
+        return 2;
+    }
+    if rir_force && !rir {
+        eprintln!("--rir-force only modifies --rir");
         return 2;
     }
     read_offsets.sort_unstable();
@@ -6336,10 +6568,56 @@ SSDIAG_COLOR=force pins on.",
             // exactly to probe the second base).
             let base = fuse_base
                 .unwrap_or(if fam_name == "turing" { FUSE_BASE_TURING } else { FUSE_BASE_GA100_LAYOUT });
-            let (_rows, complete) = fuse_row_dump(&rd, &wr, range, base);
+            let die_id = (boot0 >> 20) & 0xfff;
+            let die = match fam_name {
+                "ampere" if die_id == 0x170 => fuse_decode::Die::Ga100,
+                "ampere" => fuse_decode::Die::Ga10x,
+                "ada" => fuse_decode::Die::Ada,
+                "turing" => fuse_decode::Die::Turing,
+                _ => fuse_decode::Die::Other,
+            };
+            let (rows, complete, passes_match) = fuse_row_dump(&rd, &wr, range, base);
             if !complete {
                 rc = 1;
             }
+            // RIR shares the fuse controller with the row dump.  An aborted
+            // dump or disagreeing passes means the controller/read path is
+            // not trustworthy: no second write class in the same session
+            // (constitution #2, no same-session retry after a STOP/anomaly).
+            let rir_rows = if rir {
+                if !complete {
+                    println!("{} row dump did not complete - RIR read SKIPPED (no second write class after an abort)", red("RIR SKIPPED:"));
+                    None
+                } else if !passes_match {
+                    println!("{} row-dump passes disagreed - RIR read SKIPPED (controller/read path unreliable)", red("RIR SKIPPED:"));
+                    None
+                } else if die != fuse_decode::Die::Ga100 && !rir_force {
+                    println!(
+                        "{} RIR geometry is GA100-validated only (die {die_id:#05x}) - pass --rir-force to override",
+                        red("RIR REFUSED:")
+                    );
+                    rc = 1;
+                    None
+                } else {
+                    match fuse_rir_read(&rd, &wr, base) {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            println!("{} {e}", red("RIR ABORT:"));
+                            rc = 1;
+                            None
+                        }
+                    }
+                }
+            } else {
+                None
+            };
+            let iff = rd(fuse_iff(base));
+            fuse_decode::report(&fuse_decode::Input {
+                rows: &rows,
+                iff,
+                die,
+                rir: rir_rows.as_deref(),
+            });
         }
         if prom_bit {
             dump_prom_bit(&rd);
@@ -7291,8 +7569,9 @@ mod tests {
         let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1); // domain 0..=9, saved addr 8
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
+        let (rows, complete, passes_match) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
         assert!(complete);
+        assert!(passes_match);
         assert_eq!(rows.len(), 10);
         assert_eq!(rows[3], (3, 0xAA00_0000 ^ 3));
         assert_eq!(m.cmd_read_writes(), 20); // 10 rows x 2 passes
@@ -7306,7 +7585,7 @@ mod tests {
         let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 0, 0x33f, 1);
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, Some((0x2ff, 0x303)), FUSE_BASE_GA100_LAYOUT);
+        let (rows, complete, _) = fuse_row_dump(&rd, &wr, Some((0x2ff, 0x303)), FUSE_BASE_GA100_LAYOUT);
         assert!(complete);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].0, 0x2ff);
@@ -7320,7 +7599,7 @@ mod tests {
         m.mem.borrow_mut().insert(fuse_crc(FUSE_BASE_GA100_LAYOUT), 0x54); // guard breaks
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
+        let (rows, complete, _) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
         assert!(!complete);
         assert!(rows.is_empty());
         assert_eq!(m.writes.borrow().len(), 0, "no write may precede the guards");
@@ -7332,7 +7611,7 @@ mod tests {
         m.latch_broken = true;
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
+        let (rows, complete, _) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
         assert!(!complete);
         // 0.8.17 contract: row 0 is read despite the vacuous latch check
         // (resting-0 makes the readback 0==0 regardless), one CMD_READ fires
@@ -7366,7 +7645,7 @@ mod tests {
         m.mem.borrow_mut().insert(fuse_debug(FUSE_BASE_GA100_LAYOUT), 0x0040_0000);
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
+        let (rows, complete, _) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
         assert!(complete);
         assert_eq!(rows.len(), 10);
     }
@@ -7377,7 +7656,7 @@ mod tests {
         m.mem.borrow_mut().insert(fuse_debug(FUSE_BASE_GA100_LAYOUT), 0x1); // not 0, not the Ada constant
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
+        let (rows, complete, _) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
         assert!(!complete);
         assert!(rows.is_empty());
         assert_eq!(m.writes.borrow().len(), 0);
@@ -7393,7 +7672,7 @@ mod tests {
         m.mem.borrow_mut().insert(fuse_iff(FUSE_BASE_TURING), 0xbadf_5040);
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, Some((0, 3)), FUSE_BASE_TURING);
+        let (rows, complete, _) = fuse_row_dump(&rd, &wr, Some((0, 3)), FUSE_BASE_TURING);
         assert!(complete);
         assert_eq!(rows.len(), 4);
         assert_eq!(m.cmd_read_writes(), 8); // 4 rows x 2 passes
@@ -7407,10 +7686,160 @@ mod tests {
         m.mem.borrow_mut().insert(fuse_iff(FUSE_BASE_TURING), 0xbadf_5040);
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
-        let (rows, complete) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_TURING);
+        let (rows, complete, _) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_TURING);
         assert!(!complete);
         assert!(rows.is_empty());
         assert_eq!(m.writes.borrow().len(), 0, "no range, no writes");
+    }
+
+    /// RIR-specific write-discipline oracle: the only permitted writes are
+    /// FUSEADDR (0..7 + restore), FUSECTRL 0/CMD_READ, and DEBUGCTRL with
+    /// only RWL (bit1) toggled.  FUSEDATA is read-only.
+    struct RirMock {
+        base: u32,
+        mem: std::cell::RefCell<std::collections::HashMap<u32, u32>>,
+        writes: std::cell::RefCell<Vec<(u32, u32)>>,
+        busy: std::cell::RefCell<u32>,
+        data: [u32; 8],
+        latch_broken: bool,
+    }
+    impl RirMock {
+        fn new(base: u32, saved_addr: u32, data: [u32; 8]) -> Self {
+            let mut mem = std::collections::HashMap::new();
+            mem.insert(fuse_ctrl(base), 4 << 16); // idle
+            mem.insert(fuse_addr(base), saved_addr);
+            mem.insert(fuse_debug(base), 0);
+            mem.insert(fuse_crc(base), 0x55);
+            mem.insert(fuse_iff(base), (0x1ff << 16) | 0);
+            Self {
+                base,
+                mem: std::cell::RefCell::new(mem),
+                writes: std::cell::RefCell::new(Vec::new()),
+                busy: std::cell::RefCell::new(0),
+                data,
+                latch_broken: false,
+            }
+        }
+        fn addr(&self) -> u32 {
+            *self.mem.borrow().get(&fuse_addr(self.base)).unwrap_or(&0)
+        }
+        fn rd(&self, off: u32) -> u32 {
+            if off == fuse_ctrl(self.base) {
+                let mut b = self.busy.borrow_mut();
+                if *b > 0 {
+                    *b -= 1;
+                    return FUSE_CMD_READ; // busy: state 0, cmd 1
+                }
+                return 4 << 16;
+            }
+            if off == fuse_data(self.base) {
+                return self
+                    .data
+                    .get(self.addr() as usize)
+                    .copied()
+                    .unwrap_or(0xdead_beef);
+            }
+            *self.mem.borrow().get(&off).unwrap_or(&0)
+        }
+        fn wr(&self, off: u32, v: u32) {
+            self.writes.borrow_mut().push((off, v));
+            let allowed = if off == fuse_addr(self.base) {
+                true
+            } else if off == fuse_ctrl(self.base) {
+                v == 0 || v == FUSE_CMD_READ
+            } else if off == fuse_debug(self.base) {
+                // only RWL (bit1) may differ from the saved value
+                (v & !0x2) == 0 || (v & !0x2) == 0x0040_0000
+            } else {
+                false
+            };
+            assert!(
+                allowed,
+                "RIR mock refuses write beyond address/CMD_READ/RWL: ({off:#x}, {v:#x})"
+            );
+            if off == fuse_ctrl(self.base) {
+                if v == FUSE_CMD_READ {
+                    *self.busy.borrow_mut() = 1;
+                }
+                return;
+            }
+            if off == fuse_addr(self.base) && self.latch_broken {
+                return;
+            }
+            self.mem.borrow_mut().insert(off, v);
+        }
+    }
+
+    #[test]
+    fn rir_read_decodes_and_restores() {
+        let base = FUSE_BASE_GA100_LAYOUT;
+        let mut data = [0xffff_ffffu32; 8];
+        data[7] = 0xffff_0923; // row7 low half = the live slot; row18 bit8
+        let m = RirMock::new(base, 8, data);
+        let rd = |off: u32| m.rd(off);
+        let wr = |off: u32, v: u32| m.wr(off, v);
+        let rows = fuse_rir_read(&rd, &wr, base).expect("RIR read should succeed");
+        assert_eq!(rows.len(), 8);
+        assert_eq!(rows[7], (7, 0xffff_0923));
+        assert_eq!(m.addr(), 8, "FUSEADDR restored");
+        assert_eq!(
+            *m.mem.borrow().get(&fuse_debug(base)).unwrap(),
+            0,
+            "DEBUGCTRL.RWL cleared"
+        );
+        let writes = m.writes.borrow();
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|&&(o, v)| o == fuse_ctrl(base) && v == FUSE_CMD_READ)
+                .count(),
+            8
+        );
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|&&(o, v)| o == fuse_ctrl(base) && v == 0)
+                .count(),
+            1
+        );
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|&&(o, _v)| o == fuse_debug(base))
+                .count(),
+            2,
+            "one RWL set, one restore"
+        );
+        // Drop order: DEBUGCTRL restore, then FUSEADDR restore.
+        assert_eq!(writes[writes.len() - 2], (fuse_debug(base), 0));
+        assert_eq!(writes[writes.len() - 1], (fuse_addr(base), 8));
+    }
+
+    #[test]
+    fn rir_guard_failure_performs_zero_writes() {
+        let base = FUSE_BASE_GA100_LAYOUT;
+        let m = RirMock::new(base, 8, [0; 8]);
+        m.mem.borrow_mut().insert(fuse_debug(base), 1); // unknown debug state
+        let rd = |off: u32| m.rd(off);
+        let wr = |off: u32, v: u32| m.wr(off, v);
+        let err = fuse_rir_read(&rd, &wr, base).unwrap_err();
+        assert!(err.contains("not a known-normal"), "{err}");
+        assert_eq!(m.writes.borrow().len(), 0, "no write may precede the guard");
+    }
+
+    #[test]
+    fn rir_latch_failure_restores_rwl_gate() {
+        let base = FUSE_BASE_GA100_LAYOUT;
+        let mut m = RirMock::new(base, 8, [0; 8]);
+        m.latch_broken = true;
+        let rd = |off: u32| m.rd(off);
+        let wr = |off: u32, v: u32| m.wr(off, v);
+        let err = fuse_rir_read(&rd, &wr, base).unwrap_err();
+        assert!(err.contains("did not latch"), "{err}");
+        // The drop guard clears RWL even on the error path; the address
+        // write is also ignored by this mock, so the saved 8 stays put.
+        assert_eq!(*m.mem.borrow().get(&fuse_debug(base)).unwrap(), 0);
+        assert_eq!(m.addr(), 8);
     }
 
     fn write_le16(buf: &mut [u8], off: usize, v: u16) {
@@ -7628,5 +8057,35 @@ mod tests {
         write_bit(&mut bad_cksum, 0x40, 0x80);
         bad_cksum[0x40 + 11] ^= 0x01; // corrupt checksum
         assert_eq!(parse_prom_bit(&bad_cksum), Err(PromBitError::NoBitHeader));
+    }
+
+    #[test]
+    fn goldilocks_conjunction_detects_the_glitch_signature() {
+        let mut vals: Vec<(&str, u32)> = GA100_SEC_ALIAS_ROWS[..17]
+            .iter()
+            .map(|(name, _)| (*name, 0))
+            .collect();
+        vals.extend([
+            ("FUSECTRL", 0xe004_0000),
+            ("CRC_STATUS", 0x55),
+            ("DISABLE_SW_OVR_STAT", 0),
+            ("ENABLE_FUSE_PROG_STAT", 1),
+            ("EN_SW_OVERRIDE", 1),
+            ("FUSEWDATA_PLM", 0xffff_ffff),
+            ("FUSECTRL_PLM", 0xffff_ffff),
+            ("FUSEOPT_PLM", 0xffff_ffff),
+            ("SECURE_FUSE_WDATA_WR_SEC", 0),
+        ]);
+        assert_eq!(goldilocks_verdict(&vals), 9);
+        // Stock card: SBFE=1, DSOV=1, fuse PLMs closed.
+        for (name, v) in vals.iter_mut() {
+            match *name {
+                "SECURED_BURN_FEAT_EN" => *v = 1,
+                "DISABLE_SW_OVR_STAT" => *v = 1,
+                "FUSEWDATA_PLM" | "FUSECTRL_PLM" | "FUSEOPT_PLM" => *v = 0xffff_ff8f,
+                _ => {}
+            }
+        }
+        assert!(goldilocks_verdict(&vals) < 9);
     }
 }
