@@ -230,7 +230,7 @@ fn cmd_synth(args: &[String]) {
                 );
                 std::process::exit(2);
             }
-            gate_desc = "six-direct tu102 (MERGED repair 2026-12-01: the v3 $r2@FF40 dispatch contract - silicon-anchored by the green stockflow 10w, fixing the FF38 small-WPR shift that field-failed attempts 12-14 - with the gpu-unlock 3.0.0-beta plain-ret exit hop swapped in: frame-6 pc = 0x802F plain ret, planted word @0xF9E0 = 0x7EA4, sp lands 0xFFE4; both public TU102 six-write derivations contribute one half each; FIELD-UNPROVEN - interp-seeded walk at the 0x1F96 $r2 popper only (tests/recipes6_probe.rs), bench pending)".to_string();
+            gate_desc = "six-direct tu102 (MERGED repair 2026-12-01: the v3 $r2@FF40 dispatch contract - silicon-anchored by the green stockflow 10w, fixing the FF38 small-WPR shift that field-failed attempts 12-14 - with the gpu-unlock 3.0.0-beta plain-ret exit hop swapped in: frame-6 pc = 0x802F plain ret, planted word @0xF9E0 = 0x7EA4, sp lands 0xFFE4; both public TU102 six-write derivations contribute one half each; FIELD-FALSIFIED on the TU106 bench same day, rounds #1/#2: zero-write evidence (POST/HANDOFF PLM stayed 0xffffff8f/badf) + never-halt, docs/evidence/tu106-six-direct-falsified-1201/; combined with attempts 12-14 (FF38 engaged write-1 into a garbage fuse row then spun at 0x6521), BOTH public TU102 six-write bases are falsified - the direct-entry dispatch contract on the small-WPR surface is neither FF38-$r3 nor FF40-$r2+plain-ret-hop, A/V slot alignment unsolved; the pivot grammar (10w/328, field-proven) remains the only working TU102 chain; kept for the pending six-recipes-ctrl control-word probe only)".to_string();
             proven = false;
             six_writes
         }
