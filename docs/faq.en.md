@@ -253,6 +253,25 @@ A third case is worth knowing beyond the rule: **the unlock is alive and the wor
 
 **A reproducible decomposition ([#281](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/281), 2026-11-22)**: on one machine with the same seed for ComfyUI SDXL+LoRA, substituting the four end-to-end ratios into `r = 1/[(1−f)+f/1.86]` yields **compute shares of 44.6% (img2img 976×1248)/49.1%/52.3%/80.8% (txt2img+hires)** and a **fixed per-image overhead of 12.8-15.3 s** (VAE, text encode, staging, roughly resolution-independent). That explains why light workloads cap around 1.2-1.3x while heavy ones approach the GEMM ceiling; the same batch's 9 image pairs are pixel-identical (max\|d\|=0), so only speed changes, not results. **The 16 GB-host offload trap** belongs here too: ComfyUI's dynamic-VRAM default keeps the model in system RAM, and when memory is tight every prompt re-reads ~5 GB - 340/750/793 s single images (sampling itself still only 40-52 s; the 750 s case sat in VAE decode for 11 minutes), and forcing `--highvram` restores a stable 46 s. This is the shape most easily misread as "the unlock did not take".
 
+<a id="quant"></a>
+
+### Quantised LLM / vision-model inference barely moves (Q4_K_M, llama.cpp)
+
+That is expected - the unlock did not fail. The unlock only restores the **tensor-core × FP32-accumulate** GEMM path (FP16/BF16/TF32·acc from factory half rate to full rate); the int8 datapaths that quantised inference usually takes (dp4a / MMQ / IMMA) are already at full rate and are outside the gate.
+
+[#301](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/301) is a complete sample: an RTX 3060 Laptop 12 GB (GA106M, `10de:2520`) running Qwen3-VL-4B-Instruct `Q4_K_M` on llama.cpp, 3 concurrent slots at 8K each; two 6-hour gallery queues, image throughput +1.94%, prefill +3.51%, decode +2.13%. For this pipeline the expected delta is close to zero to begin with; the same window also changed RTD3, so the small difference is more likely power management than the unlock.
+
+The criterion is **the kernel's accumulator, not the quantisation name**:
+
+- Q4_K_M decode (batch ≤ 8) → MMVQ, `dp4a` int8; prefill (batch > 8) → MMQ, int8 MMA;
+- the vision tower runs F16 through cuBLAS, but llama.cpp's default compute type for F16 is `CUBLAS_COMPUTE_16F` (FP16 accumulate, already full rate); flash-attn is half2 accumulate as well.
+
+So apart from a few F32acc operators, this chain has no GEMM the unlock can accelerate. "Q4A16" does not exist in GGUF; the corresponding format is AWQ/GPTQ **W4A16**, and whether it benefits depends on the kernel: llama.cpp's W4A16 is still int8/dp4a (or F16acc after forcing cuBLAS) → outside the gate; vLLM uses **Marlin** for AWQ/GPTQ/compressed-tensors W4A16 on Ampere (`mma.sync … f32.f16.f16.f32`, FP32 accumulate) → inside the gate. To verify a 4-bit gain, use vLLM + Marlin (e.g. `cyankiwi/Qwen3-VL-4B-Instruct-AWQ-4bit`, vision tower kept in BF16): the GEMM part of prefill at most ~2× (the whole prefill ~1.3-1.6×), decode unchanged, roughly +5-10% end-to-end given that decode dominates the time. Do not expect a doubling - unlocked Marlin only returns to FP16 full rate, and on GA10x the INT8 tensor peak is already 2× the FP16 peak.
+
+For gallery throughput the bigger lever is usually **concurrent slots within the total KV budget**: llama.cpp slots are bounded by the total `-c`, and 8K/slot on 12 GB allows about 5-6 slots; with real requests around 1.6K tokens, dropping per-slot context to 2-4K raises that to 8-12, so the weights are read once per step and the amortisation actually materialises. KV cache q8_0 halves the KV read volume.
+
+For A/B, boot twice with the unlock as the only difference (the unlock is volatile per boot) and do not fold RTD3 into the same window; first confirm the gate is really open on the same boot with a cuBLAS FP16→FP32acc GEMM control (expect ~1.8×; the two 3060 12 GB entries in the matrix - GA106 desktop and `2520` - show 1.80-1.86× on FP16/BF16 with INT8 essentially flat), then put "GEMM responds, Q4_K_M does not" side by side.
+
 <a id="relock"></a>
 
 ## Why does an unlocked card get locked again once it reaches the OS?

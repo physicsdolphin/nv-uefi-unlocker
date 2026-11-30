@@ -255,6 +255,25 @@ sudo update-initramfs -u
 
 **一个可复算的分解（[#281](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/281)，2026-11-22）**：ComfyUI SDXL+LoRA 同机同种子，把四个工作负载的端到端比值代回 `r = 1/[(1−f)+f/1.86]`，解出**计算占比 44.6%（img2img 976×1248）/49.1%/52.3%/80.8%（txt2img+hires）**，以及**每图固定开销 12.8–15.3 s**（VAE、文本编码、搬运，基本与分辨率无关）。这解释了轻负载为何封顶 ~1.2–1.3×、重负载才接近 GEMM 上限；同批 9 对图像逐像素相同（max\|d\|=0）说明只改速度不改结果。**16 GB 主机的 offload 陷阱**也一并记下：ComfyUI 动态显存默认把模型放系统内存，内存紧张时每个提示重读 ~5 GB——340/750/793 s 单图（采样本身仍只有 40–52 s，750 s 一例卡在 VAE decode 11 分钟），强制 `--highvram` 回到稳定 46 s。这是最容易误判"解锁没生效"的形状。
 
+<a id="quant"></a>
+
+### 量化 LLM / 视觉模型推理几乎不涨？（Q4_K_M、llama.cpp）
+
+正常，不是解锁没生效。解锁只还原「张量核 × FP32 累加」这一条 GEMM 路径（FP16/BF16/TF32·acc 出厂半速 → 全速）；量化推理常走的 int8 数据通路（dp4a / MMQ / IMMA）出厂就是全速，不在门内。
+
+[#301](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/301) 是一个完整样本：RTX 3060 Laptop 12 GB（GA106M，`10de:2520`）跑 Qwen3-VL-4B-Instruct `Q4_K_M` + llama.cpp，3 路并发、8K/槽；解锁前后各 6 小时图库队列，图片吞吐 +1.94%、prefill +3.51%、decode +2.13%。对这条流水线，预期增量本来就接近 0；同窗口还改了 RTD3，这点差异更可能来自电源管理而非解锁。
+
+判据是 **kernel 的累加器，不是量化名**：
+
+- Q4_K_M decode（batch ≤ 8）→ MMVQ，`dp4a` int8；prefill（batch > 8）→ MMQ，int8 MMA；
+- 视觉塔 F16 → cuBLAS，但 llama.cpp 的 F16 默认 compute type 是 `CUBLAS_COMPUTE_16F`（FP16 累加，本来就全速）；flash-attn 同为 half2 累加。
+
+所以这条链上除了极少量 F32acc 算子，没有可加速的 GEMM。「Q4A16」在 GGUF 里不存在，对应 AWQ/GPTQ 的 **W4A16**：llama.cpp 的 W4A16 仍是 int8/dp4a（或强制 cuBLAS 后的 F16acc）→ 不解锁；vLLM 在 Ampere 上给 AWQ/GPTQ/compressed-tensors W4A16 用的是 **Marlin**（`mma.sync … f32.f16.f16.f32`，FP32 累加）→ 在门内。想验证 4-bit 上的收益，用 vLLM + Marlin（如 `cyankiwi/Qwen3-VL-4B-Instruct-AWQ-4bit`，视觉塔保持 BF16）：prefill 的 GEMM 部分最多 ~2×（整段 prefill 约 1.3–1.6×），decode 不变，按解码占大头的时长结构端到端约 +5–10%。别期待翻倍——解锁后的 Marlin 只是回到 FP16 全速，GA10x 上 INT8 张量峰值本来就是 FP16 的 2×。
+
+对图库吞吐，比解锁更大的杠杆通常是**总 KV 预算内的并发槽位**：llama.cpp 的槽位受 `-c` 总量限制，8K/槽在 12 GB 上大约 5–6 槽；实际请求只有 ~1.6K token 时把每槽上下文降到 2–4K，槽位可上到 8–12，权重每步只读一次，摊薄收益才兑现。KV cache q8_0 可把 KV 读量减半。
+
+做 A/B 时两次引导只差解锁（解锁每引导易失），不要把 RTD3 混进同一窗口；先用同引导的 cuBLAS FP16→FP32acc GEMM 对照确认门确实开了（预期 ~1.8×；同矩阵两张 3060 12 GB——GA106 桌面与 `2520`——FP16/BF16 为 1.80–1.86×，INT8 基本不变），再把「GEMM 响应、Q4_K_M 不响应」并置。
+
 <a id="relock"></a>
 
 ## 为什么解锁过的卡一进系统又被锁回去？
