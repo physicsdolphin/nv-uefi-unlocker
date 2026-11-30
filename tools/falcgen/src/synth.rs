@@ -1195,6 +1195,10 @@ pub fn preset_restore_ga102() -> Vec<(u32, u32)> {
         // and MBOX=0). THE SEC2 PULSE MUST BE THE ABSOLUTE LAST WRITE:
         // the SEC2 is the executor and the pulse kills the walk. The
         // ENG_RESET bit self-clears (the AUTH-SCAN reads it as 0).
+        (0x8400_40, 0x0000_0000), // SEC2 MBOX0 clear (the 0x15 stage remnant)
+        (0x8400_44, 0x0000_0000), // SEC2 MBOX1 clear
+        (0x1100_40, 0x0000_0000), // GSP MBOX0 clear
+        (0x1100_44, 0x0000_0000), // GSP MBOX1 clear
         (0x1103_c0, 0x0000_0001), // GSP ENG_RESET pulse (clears the FWSEC image)
         (0x8403_c0, 0x0000_0001), // SEC2 ENG_RESET pulse (clears the booter; THE FINAL ACT)
     ]
