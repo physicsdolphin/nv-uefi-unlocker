@@ -1012,6 +1012,18 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
     let mbox0 = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x40) as u64);
     let wpr_hi = gpu.pci.bar_read_u32(gpu.bar, 0x001f_a828);
     info!("POST-BOOT: SEC2 MAILBOX0={mbox0:#010x} WPR2_HI={wpr_hi:#x}");
+    // The multi-write witness registers (the pivot-lane depth markers on
+    // 0x1480/0x1484 and the tu102-style 0x1488): read them HERE, before the
+    // success-path FLR wipes the volatile scratch (the GA102 lane FLRs
+    // after the stock-signature restore, so a post-Windows ssdiag never
+    // sees these). GA106 semantics of 0x1480 are unverified (borrowed from
+    // the Turing PBUS layout), so the values log raw: the planted witness
+    // constant = the walk reached that slot; a mid-walk residue or 0/badf
+    // = the depth it died at.
+    let wit0 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1480);
+    let wit1 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1484);
+    let wit2 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1488);
+    info!("POST-BOOT: WITNESS 0x1480={wit0:#010x} 0x1484={wit1:#010x} 0x1488={wit2:#010x} (pre-FLR)");
     if !payload_mode {
         if mbox0 != 0 {
             info!("POST-BOOT: booter status {mbox0:#x} (nonzero = failed)");
