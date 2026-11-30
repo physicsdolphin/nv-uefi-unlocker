@@ -1,0 +1,22 @@
+Negative control: max-restore + FLR = normal in-system SS unlock (2026-11-30)
+
+Boot: the maximal-restore chain (44 cold-sample restores relocking
+GFW/XVE/WPR/FBPA/XP3G/FUSE_SS/FEAT-row doors back to their closed
+masks) with the FLR ENABLED (no tx-no-flr.txt), wpr=small.
+
+Result per the operator: the system comes up with the normal in-system
+SS unlock (SS0=0x88888888 SS1=0x8 live, the driver working).
+
+This is the isolation control for the whole campaign:
+
+  the in-system SS unlock = the FEAT_PLM flip (payload, heavy-secure,
+  AON across FLR) + the loader's host-side SS writes through the opened
+  gate. NOTHING else matters:
+
+  - the 44 door relocks do not disturb it (no interference)
+  - the FLR does not undo it (AON survival, re-confirmed)
+  - no-FLR alone = the sole Code-43 cause (4/4 with the FLR green)
+
+Mechanistic map is now closed: one gate (FEAT_PLM) + two selector
+writes (SS0/SS1, host-side through the gate) = the entire GA10x
+unlock surface, coexisting with a maximal state restoration.
