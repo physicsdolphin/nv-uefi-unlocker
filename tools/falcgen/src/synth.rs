@@ -261,6 +261,62 @@ pub fn synth_ga102(writes: &[(u32, u32)]) -> Vec<u8> {
     p
 }
 
+/// GA102 pivot splice: the bendy2/90HX-stockflow single-write chain
+/// extended to 2 writes through the teardown cascade (the in-window lane;
+/// the GA102 pitch cycle is writer(0x1101) -> popper(0x860 delivers V via
+/// r0) -> token(0xd44 moves V to r10, pops A) -> form-args(0x1fce sets
+/// r11=V/r10=A) -> writer(0x1101), 0x50-byte Wsp pitch, replay-verified
+/// 2026-11-30: both writes decode through the fuse window + teardown).
+/// The writer-tail cargo slot ([Wsp-0x08]) is self-clobbered by the
+/// writer's entry mpush, so V rides the popper's r0 slot instead.
+/// writes[0] must be the field-proven PLM flip (0x823804 <- 0xffffffff -
+/// the window words carry it structurally); writes[1] is free. Capacity
+/// = 2 (the pitch ends at 0xF9E8; a second pitch overflows the payload
+/// top - more needs the secondary-base pivot, a separate design step).
+pub fn synth_ga102_writes(writes: &[(u32, u32)]) -> Vec<u8> {
+    assert!(
+        (1..=2).contains(&writes.len()),
+        "ga102 pivot capacity is 2 writes (in-window lane)"
+    );
+    assert!(
+        writes[0] == (0x823804, 0xffff_ffff),
+        "ga102 pivot writes[0] must be the PLM flip 0x823804=0xffffffff (the window words carry it structurally)"
+    );
+    let mut p = synth_ga102(&writes[..1]);
+    let mut put = |off: u32, v: u32| {
+        let o = off as usize;
+        assert!(o + 4 <= V67_SIZE);
+        p[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    if writes.len() == 2 {
+        let (a2, v2) = writes[1];
+        put(0xF978, 0); // writer-tail cargo slot (self-clobbered, dead)
+        put(0xF980, 0x860); // writer-1 tail route -> popper
+        put(0xF984, 0); // popper r6
+        put(0xF988, 0); // popper r5
+        put(0xF98C, 0); // popper r4
+        put(0xF990, 0); // popper r3
+        put(0xF994, 0); // popper r2
+        put(0xF998, 0); // popper r1
+        put(0xF99C, v2); // popper r0 = V2 (the value delivery)
+        put(0xF9A0, 0); // popper pad
+        put(0xF9A4, 0xD44); // popper pc -> token
+        put(0xF9A8, 0); // token r3
+        put(0xF9AC, 0); // token r2
+        put(0xF9B0, 0); // token r1
+        put(0xF9B4, a2); // token r0 = A2 (the addr delivery)
+        put(0xF9B8, 0); // token pad
+        put(0xF9BC, 0x1FCE); // token pc -> form-args
+        put(0xF9C0, 0); // form r2
+        put(0xF9C4, 0); // form r1
+        put(0xF9C8, 0); // form r0 cargo
+        put(0xF9CC, 0); // form pad
+        put(0xF9D0, 0x1101); // form pc -> writer-2
+        put(0xF9D4, 0xD52); // writer-2 tail route -> teardown
+    }
+    p
+}
+
 /// AD102: the four-PLM chain ((0x1fa7cc, 0xfffff0ff), (0x9a0148, 0xffffffff),
 /// (0x1fa7c4, 0xffffffff), (0x823804, 0xffffffff)), mailbox `marker`,
 /// the 0x31b5/0x771e close-out pair. With the stock marker (0x67b00001)

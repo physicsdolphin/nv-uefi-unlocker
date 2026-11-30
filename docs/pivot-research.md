@@ -166,6 +166,20 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
   [Wsp+0x28]=0x1101 = writer_{k+1}，**GA102 步距 = Wsp 相对 0x2C**。
   金标标定全对齐：V1@Wsp-0x0C（F948）、A1@Wsp+0x10（F960）、form-pc@
   Wsp-0x04（F97C=0x1101）、路由@Wsp（F980=0x84c8）；
+- **GA102 双写回放全绿 + synth 落地（2026-11-30）**：popper 交付版拼接
+  （V2@popper-r0 槽 [Wsp+0x1C]，绕开自毁 cargo 槽）回放 = write-1
+  （0x823804←0xffffffff 熔丝窗）+ write-2（0x1480←0xC0DE0001 全值正确）+
+  teardown 收尾。`synth_ga102_writes` 已实现（capacity 2，in-window；
+  writes[0] 结构性固定为 PLM flip），CLI `--family ga102 --gate pivot`
+  已接线（无 writes = 金标 2a0aa1f8 ✓）；
+- **AD102 cycle 同轮解出（trace，pc=0x33fc sp=0xff40 入口）**：四写全解码
+  （WPR_CFG/FBPA/WPR/FEAT 熔丝窗 + marker 0x67b00001 + 收尾 0xf100）。
+  cycle = writer(0x256f，尾 0x25c4) → **`mpopaddret $r0 0x4` @0x7a1b**
+  （$r0 形极简 V 交付 popper——比 GA102 的 $r6 popper 更省）→
+  token(0x33fc) → form(0x7a02) → writer(0x256f)；**Wsp 步距 0x24**。
+  AD102 in-window 延展容量 ≈ 1-2 写（四写链已占 FF40-FFFC 的 4 个 pitch），
+  bar1-64g 的 CYA/CFG 补写恰好落在容量内；余件 = 写 5+ 的 route 重植
+  迭代（同 GA102 方法）；
 - **值通道结构缺口（2-write 迭代实证，e48a20d9 → 4946dabf）**：首版拼接
   （V2@Wsp-0x08 / route@Wsp=0xd44 / A2@Wsp+0x10 / form-pc@Wsp+0x18=0x1101）
   回放结果 = write-2 的**地址正确（0x1480 ✓）、值错误（0x00000000）**——

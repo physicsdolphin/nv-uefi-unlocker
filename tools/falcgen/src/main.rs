@@ -148,11 +148,18 @@ fn cmd_synth(args: &[String]) {
             falcgen::synth::pivot_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
         }
         Some("pivot") => {
-            if family != "tu102" {
-                eprintln!("falcgen synth: --gate pivot is tu102-only (the field-proven stockflow construction; other dies need their own census + grammar work, see docs/pivot-research.md)");
-                std::process::exit(2);
+            match family.as_str() {
+                "tu102" => {
+                    gate_desc = "pivot (FIELD-PROVEN stockflow multi-write chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, pitch grid to 328 writes; unlocked the TU106 bench 2026-11-30, depth-150/328 both completed on silicon)".to_string();
+                }
+                "ga102" => {
+                    gate_desc = "pivot (GA102 in-window lane, capacity 2: the bendy2/90HX-stockflow single-write chain extended through the teardown cascade via the 0x860 popper delivery; replay-verified 2026-11-30, field status UNPROVEN)".to_string();
+                }
+                other => {
+                    eprintln!("falcgen synth: --gate pivot is not available for family '{other}' yet (tu102 field-proven to 328, ga102 in-window to 2; ad102 grammar decode in progress - docs/pivot-research.md)");
+                    std::process::exit(2);
+                }
             }
-            gate_desc = "pivot (FIELD-PROVEN stockflow multi-write chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, pitch grid to 328 writes; unlocked the TU106 bench 2026-11-30, depth-150/328 both completed on silicon)".to_string();
             // --writes (when given) parameterizes the secondary-stack pitches
             match writes_s {
                 Some(s) => s
@@ -262,6 +269,13 @@ fn cmd_synth(args: &[String]) {
                 falcgen::synth::synth_pivot()
             } else {
                 falcgen::synth::synth_pivot_writes(&writes)
+            }
+        }
+        "ga102" if gate.as_deref() == Some("pivot") => {
+            if writes.is_empty() {
+                falcgen::synth::synth_ga102(&[(0x823804, 0xffff_ffff)])
+            } else {
+                falcgen::synth::synth_ga102_writes(&writes)
             }
         }
         "tu102" => falcgen::synth::synth(&writes, &geo),
