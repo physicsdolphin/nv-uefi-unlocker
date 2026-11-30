@@ -8,10 +8,35 @@
 //!             prints that priority order but does not invent option names:
 //!             the row->option table lives in the vendor dev_fuse header,
 //!             which is not in the public open-gpu-kernel-modules tree.
-//!   FF        0x0de..IFF_START-1 (GA100 only in our evidence)
-//!             Appendable records, last (chain,offset) writer wins.
+//!   FF        GA100 0x0de..IFF_START-1; GA10x 0x0ef..IFF_START-1,
+//!             Ada auto-selected (0x142..0x1c2 in the AD107 capture)
+//!             Appendable records, last (chain,index) writer wins.
 //!             chain=word[4:0], type=word[5] (0=FF, 1=IFF),
-//!             offset=word[15:6], data=word[31:16].
+//!             index=word[15:6], data=word[31:16].
+//!             Data width is die-gated: GA10x packs 11 bits at data[13:3]
+//!             (data[15:14] and data[2:0] reserved zero, i.e.
+//!             (data & 0xc007)==0 - observed on 72/72 GA106 and 3/4 GA102
+//!             records); GA100 and Turing use the full 16-bit field
+//!             (60/71 GA100 records violate the 11-bit signature).  Ada's
+//!             real pool fits the same 11-bit signature 128/129 once the
+//!             boundary is selected correctly (see below).
+//!             The 0xef start is a 30-series prior, not a law: one A6000
+//!             capture carries FPF-like rows at 0xef..0xf5 (the usual FPF tail
+//!             pair sits at 0xf4/0xf5), so the tool reports the observed
+//!             contiguous run and flags reserved-bit violations near the head
+//!             as possible extended FPF tail instead of silently misreading.
+//!             On Ada the prior fails outright: the 2026-11-30 AD107 capture
+//!             has FPF filler through 0x113 and the real FF pool at
+//!             0x142..0x1c2 (128/129 records pass the 11-bit signature, one
+//!             outlier).  On non-GA10x dies the tool therefore auto-selects
+//!             the contiguous run with the most 11-bit-valid records and
+//!             reports the other runs as undecoded FPF/interstitial rows.
+//!             The packing order has a per-card control: the PCI device id
+//!             must appear as a contiguous 16-bit window in the 11-bit
+//!             stream (GA102 0x2230 at bit 531 on all four A6000 captures;
+//!             GA106 0x2504 and AD107 0x28e0 likewise), while 16-bit word
+//!             packing breaks it across the reserved-bit gaps.  The report
+//!             prints this self-check whenever the PCI id is known.
 //!   IFF       IFF_RECORD START..LAST
 //!             op=word[5:0] (0x3d=2-word WRITE_IMM, 0x3c=3-word RMW),
 //!             address=(word & 0xffffffc0) >> 4.
@@ -29,7 +54,7 @@ use std::collections::BTreeMap;
 
 use crate::{badf_bucket, green, hx32, off_h, paint, red, yellow};
 
-/// (chain, block) -> (data, row) after last-writer-wins.
+/// (chain, index) -> (data, row) after last-writer-wins.
 type ChainOverlay = BTreeMap<(u32, u32), (u32, u32)>;
 
 /// Compact row/offset coordinate in the ssdiag gutter colors (bright-cyan
@@ -82,6 +107,10 @@ pub struct Input<'a> {
     pub die: Die,
     /// Optional 8-row RIR macro dump (row 0..7), only when `--rir` ran.
     pub rir: Option<&'a [(u32, u32)]>,
+    /// PCI device id (e.g. 0x2504).  A falsifiable handle for the packing
+    /// hypothesis: if the FF payload stream is the hardware bit order, the
+    /// card's own device id must appear in the assembled bitmap.
+    pub devid: Option<u16>,
 }
 
 /// Structural decode report.  Pure output; no MMIO.
@@ -163,13 +192,13 @@ pub fn report(input: &Input<'_>) {
         Die::Turing => "Turing (no GA100 FF window)",
         Die::Other => "other/unknown (GA100 FF grammar disabled)",
     };
+    let ff_label = match input.die {
+        Die::Ga100 | Die::Ga10x | Die::Ada => "FF",
+        Die::Other => "post-FPF (grammar disabled)",
+        Die::Turing => "post-FPF",
+    };
     let ff_note = if ff_start <= ff_end {
-        format!(
-            "{} {}..{}",
-            if is_ga100 { "FF" } else { "post-FPF/other" },
-            row_h(ff_start),
-            row_h(ff_end)
-        )
+        format!("{} {}..{}", ff_label, row_h(ff_start), row_h(ff_end))
     } else {
         yellow("no post-FPF window")
     };
@@ -178,16 +207,12 @@ pub fn report(input: &Input<'_>) {
         row_h(fpf_start),
         row_h(fpf_end)
     );
+    family_contrast(input.die);
 
     region_coverage(&map, "regular", 0x00, 0x5f);
     region_coverage(&map, "FPF", fpf_start, fpf_end);
     if ff_start <= ff_end {
-        region_coverage(
-            &map,
-            if is_ga100 { "FF" } else { "post-FPF" },
-            ff_start,
-            ff_end,
-        );
+        region_coverage(&map, ff_label, ff_start, ff_end);
     }
     if let Some((a, b)) = iff {
         region_coverage(&map, "IFF", a, b);
@@ -210,10 +235,60 @@ pub fn report(input: &Input<'_>) {
         );
     }
     fpf_report(&map, fpf_start, fpf_end, is_ga100);
-    let ff = (ff_start <= ff_end).then(|| ff_scan(&map, ff_start, ff_end));
+    // GA10x: the peer's 0xef rule picks the run start; Ada's FPF is longer, so
+    // select the contiguous run with the most 11-bit-valid records instead.
+    let (scan_range, ff_others) = match input.die {
+        Die::Ga10x | Die::Ada => {
+            let runs = ff_runs(&map, ff_start, ff_end);
+            let mut best: Option<((u32, u32), usize)> = None;
+            for r in runs.iter().copied() {
+                let score = ff_run_score(&map, r.0, r.1);
+                if score > 0 && best.is_none_or(|(_, s)| score > s) {
+                    best = Some((r, score));
+                }
+            }
+            match best {
+                Some((r, _)) => {
+                    let others = runs
+                        .into_iter()
+                        .filter(|&x| x != r)
+                        .map(|(a, b)| (a, b, ff_run_score(&map, a, b)))
+                        .collect();
+                    (r, others)
+                }
+                None => (
+                    (1, 0),
+                    runs.into_iter()
+                        .map(|(a, b)| (a, b, ff_run_score(&map, a, b)))
+                        .collect(),
+                ),
+            }
+        }
+        _ => ((ff_start, ff_end), Vec::new()),
+    };
+    let ff = (scan_range.0 <= scan_range.1).then(|| ff_scan(&map, scan_range.0, scan_range.1));
     if let Some(s) = &ff {
-        let ff_complete = (ff_start..=ff_end).all(|r| map.contains_key(&r));
-        ff_report(s, ff_start, ff_end, is_ga100, ff_complete);
+        let ff_complete = (scan_range.0..=scan_range.1).all(|r| map.contains_key(&r));
+        let ff_run = ff_used_run(&map, scan_range.0, scan_range.1);
+        ff_report(
+            &map,
+            s,
+            scan_range.0,
+            scan_range.1,
+            (ff_start, ff_end),
+            input.die,
+            ff_complete,
+            ff_run,
+            &ff_others,
+            input.devid,
+        );
+    } else if matches!(input.die, Die::Ga10x | Die::Ada) {
+        println!(
+            "  FF: {} no nonzero run with a valid 11-bit signature in {}..{} (FF absent or capture incomplete)",
+            yellow("note:"),
+            row_h(ff_start),
+            row_h(ff_end)
+        );
     } else if is_ga100 {
         match iff_read {
             None => println!(
@@ -235,6 +310,7 @@ pub fn report(input: &Input<'_>) {
         );
     }
     hard_anchors(&map);
+    family_diff_note(&map, input.die);
     if is_ga100 {
         fbp_compare(&map, ff.as_ref().map(|s| &s.overlay));
     }
@@ -509,7 +585,7 @@ struct FfRecord {
     row: u32,
     chain: u32,
     kind: u32, // bit5: 0 = FF, 1 = IFF-type record
-    offset: u32,
+    index: u32,
     data: u32,
 }
 
@@ -536,21 +612,21 @@ fn ff_scan(map: &BTreeMap<u32, u32>, start: u32, end: u32) -> FfScan {
             badf.push((r, w));
             continue;
         }
-        // Kate/Ga100VFI: [4:0]=chain, bit5=FF/IFF type, [15:6]=block,
+        // Kate/Ga100VFI: [4:0]=chain, bit5=FF/IFF type, [15:6]=index,
         // [31:16]=data.  The old 6-bit chain folded the type bit into the
         // chain number; that is equivalent only while bit5=0.
         let chain = w & 0x1f;
         let kind = (w >> 5) & 1;
-        let offset = (w >> 6) & 0x3ff;
+        let index = (w >> 6) & 0x3ff;
         let data = w >> 16;
         if kind == 1 {
             type1.push(r);
         } else {
-            let key = (chain, offset);
+            let key = (chain, index);
             seen.entry(key).or_default().push(r);
             overlay.insert(key, (data, r)); // last writer wins
         }
-        records.push(FfRecord { row: r, chain, kind, offset, data });
+        records.push(FfRecord { row: r, chain, kind, index, data });
     }
     let dups = seen
         .into_iter()
@@ -579,22 +655,26 @@ fn print_ff_badf(s: &FfScan, max: usize) {
     }
 }
 
-fn ff_report(s: &FfScan, start: u32, end: u32, is_ga100: bool, complete: bool) {
+/// Reserved bits of the GA10x FF record data field: 11 valid bits sit at
+/// data[13:3], so a valid record has `data & 0xc007 == 0`.  GA100/Turing use
+/// the full 16-bit field; the same test there is a family contrast, not an
+/// error.
+const DATA_11BIT_MASK: u32 = 0xc007;
+
+fn ff_report(
+    map: &BTreeMap<u32, u32>,
+    s: &FfScan,
+    start: u32,
+    end: u32,
+    window: (u32, u32),
+    die: Die,
+    complete: bool,
+    run: Option<u32>,
+    others: &[(u32, u32, usize)],
+    devid: Option<u16>,
+) {
     if s.records.is_empty() && s.badf.is_empty() {
         println!("  FF: no nonzero rows in {}..{}", row_h(start), row_h(end));
-        return;
-    }
-    if !is_ga100 {
-        println!(
-            "  FF: {} readable nonzero word(s) in {}..{}; {} GA100 appendable-FF grammar NOT applied on this die (type=1 row(s): {}, duplicate keys: {} - shape alone is not evidence here)",
-            s.records.len(),
-            row_h(start),
-            row_h(end),
-            yellow("note:"),
-            s.type1.len(),
-            s.dups.len()
-        );
-        print_ff_badf(s, 4);
         return;
     }
     let type1 = if s.type1.is_empty() {
@@ -608,9 +688,72 @@ fn ff_report(s: &FfScan, start: u32, end: u32, is_ga100: bool, complete: bool) {
         yellow(&s.dups.len().to_string())
     };
     println!(
-        "  FF: {} record(s), {type1} type=1 (IFF) record(s), {dups} duplicate (chain,offset) key(s)",
+        "  FF: {} record(s), {type1} type=1 (IFF) record(s), {dups} duplicate (chain,index) key(s)",
         s.records.len()
     );
+    if (start, end) != window || !others.is_empty() {
+        println!(
+            "    region: {}..{} auto-selected as the 11-bit-valid run (window {}..{}; {} row(s))",
+            row_h(start),
+            row_h(end),
+            row_h(window.0),
+            row_h(window.1),
+            end - start + 1
+        );
+        for &(a, b, score) in others.iter().take(6) {
+            println!(
+                "      other run {}..{}: {} row(s), {score} 11-bit-valid record(s) - {}",
+                row_h(a),
+                row_h(b),
+                b - a + 1,
+                yellow("not decoded as FF")
+            );
+        }
+        if others.len() > 6 {
+            println!(
+                "      ... {}",
+                yellow(&format!("{} more nonzero run(s)", others.len() - 6))
+            );
+        }
+    }
+    if let Some(last) = run {
+        let used = last - start + 1;
+        let zero_note = if last < window.1 && map.get(&(last + 1)) == Some(&0) {
+            format!("first all-zero row {}", row_h(last + 1))
+        } else if last < window.1 {
+            format!("row {} is uncaptured/absent", row_h(last + 1))
+        } else {
+            "run reaches the FF window end".to_string()
+        };
+        println!(
+            "    used run {}..{}: {used} contiguous nonzero row(s), {zero_note}; window extends to {}",
+            row_h(start),
+            row_h(last),
+            row_h(window.1)
+        );
+    } else {
+        println!(
+            "    {} first row {} is zero or uncaptured - no FF run on this capture",
+            yellow("note:"),
+            row_h(start)
+        );
+    }
+    print_ff_badf(s, 8);
+    match die {
+        Die::Ga100 => ff_body_ga100(s, start, end, complete),
+        Die::Ga10x | Die::Ada => ff_body_11bit(s, die, devid),
+        Die::Turing | Die::Other => {
+            println!(
+                "    {} appendable-FF grammar not applied on this die (Turing's IFF starts at row 0xb1 in our captures; unknown dies have no basis)",
+                yellow("note:")
+            );
+            print_records(s, 6);
+        }
+    }
+}
+
+/// GA100 body: full 16-bit data, Kate chain-bit map, rows 222..486 budget.
+fn ff_body_ga100(s: &FfScan, start: u32, end: u32, complete: bool) {
     // Kate/Ga100VFI FF budget: rows 222..486 = 265 appendable rows.
     const FF_BUDGET_ROWS: u32 = 0x1e6 - 0xde + 1;
     if start == 0xde && end == 0x1e6 {
@@ -644,47 +787,20 @@ fn ff_report(s: &FfScan, start: u32, end: u32, is_ga100: bool, complete: bool) {
             row_h(0x1e6)
         );
     }
-    print_ff_badf(s, 8);
-    if !s.type1.is_empty() {
-        println!(
-            "    type=1 records at {}: {}",
-            s.type1.iter().map(|r| row_h(*r)).collect::<Vec<_>>().join(","),
-            red("routed to IFF semantics, excluded from the FF chain overlay")
-        );
-    }
-    for (key, rows) in s.dups.iter().take(8) {
-        let (data, row) = s.overlay[key];
-        println!(
-            "    override chain{}/off{}: rows {} -> effective data {} (row {})",
-            hxw(key.0, 1),
-            hxw(key.1, 3),
-            rows.iter().map(|r| row_h(*r)).collect::<Vec<_>>().join(","),
-            hxv(data, 4),
-            row_h(row)
-        );
-    }
-    if s.dups.len() > 8 {
-        println!(
-            "    ... {}",
-            yellow(&format!("{} more overridden key(s)", s.dups.len() - 8))
-        );
-    }
-    for rec in s.records.iter().take(12) {
-        println!(
-            "    row {}: chain {} type {} offset {} data {}",
-            row_h(rec.row),
-            hxv(rec.chain, 1),
-            hxv(rec.kind, 1),
-            hxv(rec.offset, 3),
-            hxv(rec.data, 4)
-        );
-    }
-    if s.records.len() > 12 {
-        println!(
-            "    ... {}",
-            yellow(&format!("{} more record(s)", s.records.len() - 12))
-        );
-    }
+    let (total, viol) = ff_data_signature(s, DATA_11BIT_MASK);
+    println!(
+        "    data field: full 16-bit (GA100/Turing grammar); {}/{} type=0 record(s) would violate the GA10x 11-bit signature - {}",
+        viol.len(),
+        total,
+        if viol.is_empty() {
+            green("unexpected on GA100")
+        } else {
+            yellow("expected: GA100 does not use the 11-bit packing")
+        }
+    );
+    print_type1(s);
+    print_overrides(s, 8);
+    print_records(s, 12);
     kate_fields(&s.overlay);
     // Record provenance only.  Field values are printed by kate_fields():
     // DEVIDA/B start at chain bit 593/609, i.e. one bit into block 37/38,
@@ -699,7 +815,7 @@ fn ff_report(s: &FfScan, start: u32, end: u32, is_ga100: bool, complete: bool) {
     .filter_map(|&(key, name)| {
         s.overlay.get(&key).map(|&(_, row)| {
             format!(
-                "{name} chain{}/off{}@row{}",
+                "{name} chain{}/idx{}@row{}",
                 hxw(key.0, 1),
                 hxw(key.1, 3),
                 row_h(row)
@@ -709,6 +825,403 @@ fn ff_report(s: &FfScan, start: u32, end: u32, is_ga100: bool, complete: bool) {
     .collect();
     if !anchors.is_empty() {
         println!("    anchor records: {}", anchors.join(", "));
+    }
+}
+
+/// GA10x/Ada body: 11-bit data signature, no Kate map, bitmap hypothesis.
+/// GA10x follows the 30-series claim directly; the Ada fit is an observation
+/// on the auto-selected pool (the claim does not cover Ada, and its FPF tail
+/// extends past the GA10x 0xee boundary).
+fn ff_body_11bit(s: &FfScan, die: Die, devid: Option<u16>) {
+    let (total, viol) = ff_data_signature(s, DATA_11BIT_MASK);
+    let claim = if die == Die::Ga10x {
+        "11-bit data signature"
+    } else {
+        "11-bit data signature (Ada: outside the 30-series claim, fit is an observation)"
+    };
+    if viol.is_empty() {
+        println!(
+            "    {claim} ({}): {}/{} type=0 record(s) pass - data[15:14] and data[2:0] are reserved zero",
+            yellow("(data & 0xc007) == 0"),
+            green(&total.to_string()),
+            total
+        );
+    } else {
+        let rows = viol
+            .iter()
+            .map(|&(r, d)| format!("{}={}", row_h(r), hxv(d, 4)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!(
+            "    {claim} ({}): {}/{} violation(s): {rows}",
+            yellow("(data & 0xc007) == 0"),
+            red(&viol.len().to_string()),
+            total
+        );
+        println!(
+            "      {} a violation is not a valid 11-bit record and is excluded from the bitmap; near the window head it usually means this card's FPF tail extends into the window (A6000 quad-1: FPF-like rows through 0xf5)",
+            yellow("note:")
+        );
+    }
+    print_chains(s);
+    print_type1(s);
+    print_overrides(s, 8);
+    print_records(s, 8);
+    let (bm, skipped) = ff_bitmap(&s.overlay, Some(DATA_11BIT_MASK));
+    if !bm.is_empty() {
+        println!(
+            "  FF bitmap ({} zero-filled index gaps): chunk=data[13:3] placed at bit index*11; the device-id self-check below is the per-card control (the id must appear contiguously), while the full field map still needs a same-die differential",
+            yellow("hypothesis:")
+        );
+        for (&chain, m) in &bm {
+            print_bitmap(chain, m);
+        }
+        if skipped > 0 {
+            println!(
+                "    {} {skipped} overlay key(s) skipped (reserved-bit violations cannot enter a 11-bit bitmap)",
+                yellow("note:")
+            );
+        }
+        if let Some(id) = devid {
+            print_devid_check(&bm, id);
+        }
+    }
+    match die {
+        Die::Ga10x => println!(
+            "    {} the Kate GA100 chain-bit map is not applied here: bit positions are die-specific and GA100/GA10x must not be mixed",
+            yellow("note:")
+        ),
+        Die::Ada => println!(
+            "    {} Ada's FPF extends past the GA10x 0x0ee boundary; the FF pool is the auto-selected run and the 11-bit packing bitmap is an observation, not a portable map",
+            yellow("note:")
+        ),
+        _ => {}
+    }
+}
+
+/// 11-bit GA10x data-field signature: `mask` names the reserved bits.
+/// Returns (type=0 record count, (row,data) violations).
+fn ff_data_signature(s: &FfScan, mask: u32) -> (usize, Vec<(u32, u32)>) {
+    let mut total = 0usize;
+    let mut viol = Vec::new();
+    for rec in s.records.iter().filter(|r| r.kind == 0) {
+        total += 1;
+        if rec.data & mask != 0 {
+            viol.push((rec.row, rec.data));
+        }
+    }
+    (total, viol)
+}
+
+fn print_chains(s: &FfScan) {
+    let mut counts: BTreeMap<u32, u32> = BTreeMap::new();
+    for rec in s.records.iter().filter(|r| r.kind == 0) {
+        *counts.entry(rec.chain).or_default() += 1;
+    }
+    let text = counts
+        .iter()
+        .map(|(&c, &n)| format!("chain{c}={n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("    chains (type=0 record counts): {text}");
+}
+
+fn print_type1(s: &FfScan) {
+    if !s.type1.is_empty() {
+        println!(
+            "    type=1 records at {}: {}",
+            s.type1.iter().map(|r| row_h(*r)).collect::<Vec<_>>().join(","),
+            red("routed to IFF semantics, excluded from the FF overlay")
+        );
+    }
+}
+
+fn print_overrides(s: &FfScan, max: usize) {
+    if s.dups.is_empty() {
+        return;
+    }
+    println!("    last-writer-wins overrides:");
+    for (key, rows) in s.dups.iter().take(max) {
+        let (data, row) = s.overlay[key];
+        println!(
+            "      chain{}/idx{}: rows {} -> effective data {} (row {})",
+            hxv(key.0, 1),
+            hxv(key.1, 3),
+            rows.iter().map(|r| row_h(*r)).collect::<Vec<_>>().join(","),
+            hxv(data, 4),
+            row_h(row)
+        );
+    }
+    if s.dups.len() > max {
+        println!(
+            "      ... {}",
+            yellow(&format!("{} more overridden key(s)", s.dups.len() - max))
+        );
+    }
+}
+
+fn print_records(s: &FfScan, max: usize) {
+    for rec in s.records.iter().take(max) {
+        println!(
+            "    row {}: chain {} type {} index {} data {}",
+            row_h(rec.row),
+            hxv(rec.chain, 1),
+            hxv(rec.kind, 1),
+            hxv(rec.index, 3),
+            hxv(rec.data, 4)
+        );
+    }
+    if s.records.len() > max {
+        println!(
+            "    ... {}",
+            yellow(&format!("{} more record(s)", s.records.len() - max))
+        );
+    }
+}
+
+/// Contiguous nonzero runs inside `lo..=hi`.
+fn ff_runs(map: &BTreeMap<u32, u32>, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(u32, u32)> = None;
+    for r in lo..=hi {
+        if map.get(&r).is_some_and(|&w| w != 0) {
+            cur = Some((cur.map_or(r, |c| c.0), r));
+        } else if let Some(c) = cur.take() {
+            out.push(c);
+        }
+    }
+    if let Some(c) = cur {
+        out.push(c);
+    }
+    out
+}
+
+/// Number of type=0 records in a run whose data field satisfies the GA10x
+/// 11-bit signature.  Used to pick the real FF pool on dies whose FPF tail
+/// runs past the 30-series 0xef boundary (Ada).
+fn ff_run_score(map: &BTreeMap<u32, u32>, lo: u32, hi: u32) -> usize {
+    (lo..=hi)
+        .filter_map(|r| map.get(&r))
+        .filter(|&&w| {
+            w != 0 && (w >> 5) & 1 == 0 && (w >> 16) & DATA_11BIT_MASK == 0
+        })
+        .count()
+}
+
+/// Last row of the contiguous nonzero run starting at `start`.  A zero or
+/// uncaptured row ends the run; a badf row is burned but unreadable, so it
+/// keeps the run alive and is quarantined separately.  None means the first
+/// row is already zero/uncaptured.
+fn ff_used_run(map: &BTreeMap<u32, u32>, start: u32, end: u32) -> Option<u32> {
+    let mut last = None;
+    for r in start..=end {
+        match map.get(&r) {
+            Some(&w) if w != 0 => last = Some(r),
+            _ => break,
+        }
+    }
+    last
+}
+
+/// One chain's assembled appendable-FF bitmap.
+struct FfBitmap {
+    bits: Vec<u8>,
+    chunks: u32,
+    max_index: u32,
+    gaps: u32,
+    /// (index, 11-bit chunk), sorted by index.
+    entries: Vec<(u32, u32)>,
+}
+
+impl FfBitmap {
+    #[cfg(test)]
+    fn bit(&self, i: usize) -> bool {
+        self.bits.get(i).is_some_and(|&b| b != 0)
+    }
+
+    fn words(&self) -> Vec<u32> {
+        let mut v = vec![0u32; self.bits.len().div_ceil(32)];
+        for (i, &b) in self.bits.iter().enumerate() {
+            if b != 0 {
+                v[i / 32] |= 1 << (i % 32);
+            }
+        }
+        v
+    }
+
+    /// Every offset where `v` appears as 16 consecutive LSB-first bits.
+    fn find16(&self, v: u16) -> Vec<u32> {
+        let target = v as u32;
+        let mut out = Vec::new();
+        let mut acc = 0u32; // 16-bit sliding window; oldest bit at bit 0
+        for (i, &b) in self.bits.iter().enumerate() {
+            acc = (acc >> 1) | (((b != 0) as u32) << 15);
+            if i >= 15 && acc == target {
+                out.push((i - 15) as u32);
+            }
+        }
+        out
+    }
+}
+
+/// Peer (JeusChrit) GA10x packing hypothesis: the 11 data bits [13:3] of the
+/// record at `index` are placed at bit `index * 11`; gaps read as zero.  This
+/// is a search handle, not a proven map - the falsifiable test is a cross-card
+/// match of the assembled bitmap against a live shadow register (TPC_GPC,
+/// PES_GPC, LTC_FBP, ...).  With `require` set, records carrying reserved-bit
+/// violations are skipped so an extended FPF tail cannot corrupt the bitmap;
+/// the skipped count is returned.
+fn ff_bitmap(
+    overlay: &ChainOverlay,
+    require: Option<u32>,
+) -> (BTreeMap<u32, FfBitmap>, usize) {
+    const CHUNK: u32 = 11;
+    let mut per_chain: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+    let mut skipped = 0usize;
+    for (&(chain, index), &(data, _)) in overlay {
+        if require.is_some_and(|mask| data & mask != 0) {
+            skipped += 1;
+            continue;
+        }
+        per_chain
+            .entry(chain)
+            .or_default()
+            .push((index, (data >> 3) & 0x7ff));
+    }
+    let mut out = BTreeMap::new();
+    for (chain, mut chunks) in per_chain {
+        chunks.sort_unstable_by_key(|&(i, _)| i);
+        let max_index = chunks.last().map(|&(i, _)| i).unwrap_or(0);
+        let mut bm = FfBitmap {
+            bits: vec![0; ((max_index + 1) * CHUNK) as usize],
+            chunks: chunks.len() as u32,
+            max_index,
+            gaps: 0,
+            entries: Vec::with_capacity(chunks.len()),
+        };
+        let mut cursor = 0u32;
+        for (index, chunk) in chunks {
+            if index > cursor {
+                bm.gaps += index - cursor;
+            }
+            cursor = index + 1;
+            bm.entries.push((index, chunk));
+            for b in 0..CHUNK {
+                if chunk & (1 << b) != 0 {
+                    if let Some(slot) = bm.bits.get_mut((index * CHUNK + b) as usize) {
+                        *slot = 1;
+                    }
+                }
+            }
+        }
+        out.insert(chain, bm);
+    }
+    (out, skipped)
+}
+
+/// Falsifiable handle for the packing hypothesis: the card's own device id as
+/// 16 consecutive bits in the assembled payload stream.  Positive controls:
+/// GA100's full-width packing puts 0x20c2 at chain2 bits 593/609 (Kate map);
+/// on GA102 the 11-bit packing puts 0x2230 at chain2 bit 531 on all four
+/// A6000 captures, because chain2 idx0x30/0x31 carry 0x0c00/0x0110 (payload
+/// 0x180/0x022 concatenate to the two id bytes).  The chance baseline treats
+/// bits as iid, so zero-filled index gaps make it optimistic.
+fn print_devid_check(bm: &BTreeMap<u32, FfBitmap>, devid: u16) {
+    let mut hits: Vec<(u32, u32)> = Vec::new();
+    let mut bits = 0usize;
+    for (&chain, m) in bm {
+        bits += m.bits.len();
+        for off in m.find16(devid) {
+            hits.push((chain, off));
+        }
+    }
+    let chance = bits.saturating_sub(15) as f64 / 65536.0;
+    let detail = hits
+        .iter()
+        .map(|&(c, o)| format!("chain{c} bit {o}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if hits.is_empty() {
+        println!(
+            "    device-id self-check: {} not found in {bits} assembled bit(s) (chance baseline ~{chance:.3}); {}",
+            hxv(devid as u32, 4),
+            yellow("absence is weak - it does not disprove the packing, the id may live outside this pool or die map")
+        );
+    } else {
+        let tail = if hits.len() > 1 {
+            yellow("multiple hits need a same-die card set to separate a real field from coincidence")
+        } else {
+            green("same-die cards should land on the same offset")
+        };
+        println!(
+            "    device-id self-check: {} at {detail} in {bits} assembled bit(s) (chance baseline ~{chance:.3}); {tail}",
+            hxv(devid as u32, 4)
+        );
+    }
+}
+
+fn print_bitmap(chain: u32, m: &FfBitmap) {
+    println!(
+        "    chain {}: {} chunk(s), index 0..{}, {} gap(s), {} bits",
+        hxv(chain, 1),
+        m.chunks,
+        hxv(m.max_index, 3),
+        if m.gaps == 0 {
+            green("0")
+        } else {
+            yellow(&m.gaps.to_string())
+        },
+        m.bits.len()
+    );
+    // A sparse chain (few chunks, huge index span) is more readable as a
+    // chunk list; a dense chain prints assembled words with zero runs folded.
+    let word_count = m.bits.len().div_ceil(32);
+    let sparse = m.chunks <= 16 || word_count > 8 * m.chunks as usize;
+    if sparse {
+        let text = m
+            .entries
+            .iter()
+            .take(16)
+            .map(|&(i, c)| format!("idx{}={}", hxv(i, 3), hxv(c << 3, 4)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!("      sparse chunk list (value = chunk<<3): {text}");
+        if m.entries.len() > 16 {
+            println!(
+                "        ... {}",
+                yellow(&format!("{} more chunk(s)", m.entries.len() - 16))
+            );
+        }
+        return;
+    }
+    let words = m.words();
+    let last = words.iter().rposition(|&w| w != 0).unwrap_or(0);
+    let mut i = 0;
+    while i <= last {
+        if words[i] == 0 {
+            let s = i;
+            while i <= last && words[i] == 0 {
+                i += 1;
+            }
+            if i - s >= 2 {
+                println!("      +{:04x}..+{:04x}: all zero ({} word(s))", s, i - 1, i - s);
+            } else {
+                println!("      +{:04x}: 00000000", s);
+            }
+        } else {
+            let s = i;
+            while i <= last && words[i] != 0 {
+                i += 1;
+            }
+            for (k, group) in words[s..i].chunks(8).enumerate() {
+                let text = group
+                    .iter()
+                    .map(|w| format!("{w:08x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!("      +{:04x}: {text}", s + k * 8);
+            }
+        }
     }
 }
 
@@ -877,6 +1390,47 @@ fn hard_anchors(map: &BTreeMap<u32, u32>) {
             );
         }
     }
+}
+
+/// Observed family boundaries (cross-capture, 2026-11-30): the GA100 and
+/// GA10x appendable-FF grammars differ in region start, data width, row
+/// domain and IFF start, so constants do not port between families.
+fn family_contrast(die: Die) {
+    if !matches!(die, Die::Ga100 | Die::Ga10x | Die::Ada) {
+        return;
+    }
+    println!(
+        "  family contrast (cross-capture): GA100 FPF 0x060..0x0dd + FF from 0x0de + 16-bit data + 512-row domain + IFF 0x1e7; GA10x FPF 0x060..0x0ee + FF from 0x0ef + 11-bit data + 576-row domain + IFF 0x206/0x21e; {}",
+        yellow("GA100 and GA10x are not interchangeable")
+    );
+}
+
+/// Peer claims under test: "20-series fuse rows carry PKC, 30-series are all
+/// zero" and "KFuse is a separate block".  Rows 0x05a/0x05b are the only
+/// regular-region rows nonzero on both Turing captures (device-unique values)
+/// and zero on every GA100/GA10x/Ada capture we hold, so they are the standing
+/// PKC candidates; the semantic name stays unverified.  KFuse sits behind its
+/// own PLM in a separate block and is not covered by this main-array readout.
+fn family_diff_note(map: &BTreeMap<u32, u32>, die: Die) {
+    let cell = |r: u32| match map.get(&r) {
+        Some(&v) if badf_bucket(v).is_some() => red("badf"),
+        Some(&v) => hx32(v),
+        None => yellow("uncaptured"),
+    };
+    let detail = if die == Die::Turing {
+        yellow("nonzero on Turing captures (device-unique), zero on every GA100/GA10x/Ada capture - 20-series PKC candidate per peer claim, name unverified")
+    } else {
+        green("zero here, matching every GA100/GA10x/Ada capture; these rows are nonzero only on Turing (20-series) captures")
+    };
+    println!(
+        "  family differential (PKC candidate): row 0x05a/0x05b here = {} / {}; {detail}",
+        cell(0x5a),
+        cell(0x5b)
+    );
+    println!(
+        "  KFuse: {} separate fuse block behind its own PLM, not covered by this main-array row readout (peer claim, not independently read here)",
+        yellow("outside this capture:")
+    );
 }
 
 fn bit_list(v: u32) -> String {
@@ -1392,5 +1946,148 @@ mod tests {
     fn region_boundaries_follow_die_gate() {
         assert_eq!((0x60u32, 0xddu32), (0x60, 0xdd)); // GA100 FPF
         assert_eq!((0x60u32, 0xeeu32), (0x60, 0xee)); // GA10x hypothesis
+        assert_eq!(0xdeu32, 0xdd + 1); // GA100 FF start
+        assert_eq!(0xefu32, 0xee + 1); // GA10x/Ada FF start
+    }
+
+    #[test]
+    fn ff_used_run_stops_at_first_zero_but_tolerates_badf() {
+        let m = map(&[
+            (0xef, 0x1000_00c2),
+            (0xf0, 0xbadf_5040), // burned but unreadable: does not end the run
+            (0xf1, 0x2000_0142),
+            (0xf2, 0),
+        ]);
+        assert_eq!(ff_used_run(&m, 0xef, 0xf5), Some(0xf1));
+        // An uncaptured row ends the run: we cannot vouch for the gap.
+        let m = map(&[(0xef, 0x1000_00c2), (0xf1, 0x2000_0142)]);
+        assert_eq!(ff_used_run(&m, 0xef, 0xf5), Some(0xef));
+        assert_eq!(ff_used_run(&map(&[(0xef, 0)]), 0xef, 0xf5), None);
+    }
+
+    #[test]
+    fn ga10x_11bit_signature_flags_reserved_bits() {
+        let w = |data: u32| (data << 16) | 0xc2; // chain 2, type 0
+        let m = map(&[
+            (0xef, w(0x1f8)),  // reserved bits clear: valid
+            (0xf0, w(0x2001)), // bit 13 + bit 0: violation
+            (0xf1, w(0x8000)), // bit 15: violation
+            (0xf2, w(0x0007)), // low three: violation
+        ]);
+        let s = ff_scan(&m, 0xef, 0xf2);
+        let (total, viol) = ff_data_signature(&s, DATA_11BIT_MASK);
+        assert_eq!(total, 4);
+        assert_eq!(viol, vec![(0xf0, 0x2001), (0xf1, 0x8000), (0xf2, 0x0007)]);
+        // GA100 full-width example: data 0xec10 (row 0xde card0) sets
+        // bits 15..14, i.e. it is a valid 16-bit value and a 11-bit violation.
+        let m = map(&[(0xde, (0xec10u32 << 16) | 0x04c1)]);
+        let s = ff_scan(&m, 0xde, 0xde);
+        assert_eq!(ff_data_signature(&s, DATA_11BIT_MASK).1, vec![(0xde, 0xec10)]);
+    }
+
+    #[test]
+    fn ff_bitmap_places_11bit_chunks_at_index_times_11() {
+        // data[13:3] = data >> 3.  0x3f8 -> chunk 0x7f (bits 0..6 of chunk 0);
+        // 0x078 -> chunk 0x0f (bits 0..3 of chunk 1, i.e. absolute 11..14).
+        let ov: ChainOverlay = [
+            ((1u32, 0u32), (0x03f8u32, 0xefu32)),
+            ((1, 1), (0x0078, 0xf0)),
+        ]
+        .into_iter()
+        .collect();
+        let (bm, skipped) = ff_bitmap(&ov, Some(DATA_11BIT_MASK));
+        assert_eq!(skipped, 0);
+        let m = &bm[&1];
+        assert_eq!((m.chunks, m.max_index, m.gaps), (2, 1, 0));
+        assert_eq!(m.bits.len(), 22);
+        assert!(m.bit(0) && m.bit(6) && !m.bit(7) && !m.bit(10));
+        assert!(m.bit(11) && m.bit(14) && !m.bit(15));
+    }
+
+    #[test]
+    fn ff_bitmap_skips_reserved_bit_violations() {
+        let ov: ChainOverlay = [
+            ((1u32, 0u32), (0x01f8u32, 0xefu32)),
+            ((1, 1), (0x2001, 0xf0)), // not a valid GA10x record
+        ]
+        .into_iter()
+        .collect();
+        let (bm, skipped) = ff_bitmap(&ov, Some(DATA_11BIT_MASK));
+        assert_eq!(skipped, 1);
+        assert_eq!(bm[&1].chunks, 1);
+        assert_eq!(bm[&1].max_index, 0);
+    }
+
+    #[test]
+    fn ga102_quad_device_id_sits_at_bit_531() {
+        // A6000 quad (4/4 cards): chain2 idx0x30 = 0x0c00, idx0x31 = 0x0110.
+        // 0x0c00 >> 3 = 0x180 and 0x0110 >> 3 = 0x022; placed at index*11,
+        // the 16-bit window at bit 531 reads 0x2230, the SKU's PCI device id.
+        let ov: ChainOverlay = [
+            ((2u32, 0x30u32), (0x0c00u32, 0x121u32)),
+            ((2, 0x31), (0x0110, 0x122)),
+        ]
+        .into_iter()
+        .collect();
+        let (bm, skipped) = ff_bitmap(&ov, Some(DATA_11BIT_MASK));
+        assert_eq!(skipped, 0);
+        assert_eq!(bm[&2].find16(0x2230), vec![531]);
+        assert!(bm[&2].find16(0x2231).is_empty());
+    }
+
+    #[test]
+    fn find16_respects_lsb_first_and_bitmap_length() {
+        // An 11-bit bitmap cannot hold a 16-bit window.
+        let ov: ChainOverlay = [((1u32, 0u32), (0x0008u32, 0xefu32))]
+            .into_iter()
+            .collect();
+        let (bm, _) = ff_bitmap(&ov, Some(DATA_11BIT_MASK));
+        assert!(bm[&1].find16(1).is_empty());
+        // data 0x0040 -> chunk bit 3 at index 1 -> absolute bit 14, so the
+        // window starting at bit 11 reads 0x0008 (LSB-first, not 0x8000).
+        // The index-4 zero record only extends the bitmap to 55 bits.
+        let ov: ChainOverlay = [
+            ((1u32, 1u32), (0x0040u32, 0xefu32)),
+            ((1, 4), (0x0000, 0xf0)),
+        ]
+        .into_iter()
+        .collect();
+        let (bm, _) = ff_bitmap(&ov, Some(DATA_11BIT_MASK));
+        assert_eq!(bm[&1].find16(0x0008), vec![11]);
+        assert_eq!(bm[&1].find16(0x0001), vec![14]); // same bit, window at its own offset
+    }
+
+    #[test]
+    fn ff_region_selection_prefers_the_11bit_valid_run() {
+        // Ada-style capture: FPF filler runs come first, the real FF pool
+        // later.  Only the third run carries 11-bit-valid records.
+        let mut v = Vec::new();
+        for r in 0xef..=0xf3u32 {
+            v.push((r, 0x0001_0001)); // FPF filler, data bit0 set
+        }
+        for r in 0x100..=0x102u32 {
+            v.push((r, 0x0101_0101)); // second filler run
+        }
+        for (i, r) in (0x120..=0x12au32).enumerate() {
+            v.push((r, (0x01f8u32 << 16) | ((i as u32) << 6) | 1));
+        }
+        let m = map(&v);
+        let runs = ff_runs(&m, 0xef, 0x1c0);
+        assert_eq!(runs, vec![(0xef, 0xf3), (0x100, 0x102), (0x120, 0x12a)]);
+        let scores: Vec<usize> = runs
+            .iter()
+            .map(|&(a, b)| ff_run_score(&m, a, b))
+            .collect();
+        assert_eq!(scores, vec![0, 0, 11]);
+    }
+
+    #[test]
+    fn ga102_card3_real_capture_is_last_writer_wins() {
+        // A6000 quad-3: chain2/index7 written at row 0x120 (data 0x0040) and
+        // again at 0x124 (data 0x0020); the later row wins.
+        let m = map(&[(0x120, 0x0040_01c2), (0x124, 0x0020_01c2)]);
+        let s = ff_scan(&m, 0x120, 0x124);
+        assert_eq!(s.dups, vec![((2, 7), vec![0x120, 0x124])]);
+        assert_eq!(s.overlay[&(2, 7)], (0x0020, 0x124));
     }
 }

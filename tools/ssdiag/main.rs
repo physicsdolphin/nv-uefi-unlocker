@@ -1,3 +1,11 @@
+//! ssdiag v0.8.20 (2026-11-30): the --fuserows FUSE DECODE layers for the
+//! appendable-FF pool - bit5 type split, last-writer-wins overlay, GA10x
+//! 11-bit data signature ((data & 0xc007)==0), GA100 16-bit contrast, FF-run
+//! detection (the 30-series 0xef rule, with Ada's real pool auto-selected at
+//! 0x142 because its FPF extends past 0xee), the index*11 bitmap hypothesis
+//! with a device-id self-check (the card's own PCI id must appear in the
+//! packed stream) and the 0x05a/0x05b PKC-candidate note. Read-only decode;
+//! see docs/fuserow-ff-grammar.md.
 //! ssdiag v0.8.12 - in-OS NVIDIA register diagnosis + separate-lock re-apply.
 //! v0.8.12 adds --bar1-scan (READ-ONLY): config control 0xBC0 (the hardware
 //! aperture the device decodes) + a 0xff-saturation boundary scan across the
@@ -6617,6 +6625,7 @@ SSDIAG_COLOR=force pins on.",
                 iff,
                 die,
                 rir: rir_rows.as_deref(),
+                devid: dev_id_from(&g.id),
             });
         }
         if prom_bit {

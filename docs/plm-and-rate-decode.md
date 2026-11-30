@@ -84,4 +84,5 @@ VFI 穿透 PLM，改的也只是译码后的寄存器；**阵列里的 OTP 位�
 - 冷值与在案地址：[cold-values.md](cold-values.md)
 - PLM 写域实验（closed PLM 11 点拒写/plm 写域四格矩阵）：[gate-inventory.md](gate-inventory.md) §边界 9
 - IFF op 文法与五卡解码：[evidence/fuserow-iff-grammar/README.md](evidence/fuserow-iff-grammar/README.md)
+- FF 记录文法、11 位数据与区域边界（十卡六 die）：[fuserow-ff-grammar.md](fuserow-ff-grammar.md)
 - 回锁值方差与门开默认：[faq.md #relock](faq.md)
