@@ -1669,18 +1669,16 @@ pub fn run_transaction(
         // the mailbox/exci residue to clear); the SEC2 gets the full
         // reset (the booter IMEM/DMEM/stage-code remnant is the big one).
         // The AON unlock is untouched by all of this.
-        info!("NO-FLR cleanup: host-side ENG_RESET SEC2+GSP + mailbox clears (synthesize the FLR falcon cleanup)");
-        let eng = gpu.read32(crate::tx::eng::GSP + 0x3c0)?;
-        gpu.write32(crate::tx::eng::GSP + 0x3c0, eng | 1);
-        for _ in 0..10 {
-            let _ = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::GSP + 0x3c0) as u64);
-        }
-        gpu.write32(crate::tx::eng::GSP + 0x3c0, eng & !1u32);
-        for _ in 0..10 {
-            let _ = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::GSP + 0x3c0) as u64);
-        }
-        gpu.write32(crate::tx::eng::GSP + 0x40, 0);
-        gpu.write32(crate::tx::eng::GSP + 0x44, 0);
+        info!("NO-FLR cleanup: host-side SEC2 halt + ENG_RESET + mailbox clears (synthesize the FLR falcon cleanup)");
+        // THE MISSING STEP from the last round: the SEC2 core was still
+        // RUNNING its stage-code loop - it re-wrote MBOX0=0x15 within
+        // microseconds of every mailbox clear, and the ENG_RESET bit0
+        // never stopped it (the pre-reset poll has timed out on this
+        // state all along - HW bug 3419321 - so the reset-ready never
+        // asserts). The host CAN write SEC2_CPUCTL (the fire-path
+        // write-probe proved it), so halt the core FIRST, then the
+        // mailbox clears have no re-writer left.
+        gpu.write32(crate::tx::eng::SEC2 + 0x100, 0x0000_0000); // CPUCTL: clear START, halt the SEC2
         let eng = gpu.read32(crate::tx::eng::SEC2 + 0x3c0)?;
         gpu.write32(crate::tx::eng::SEC2 + 0x3c0, eng | 1);
         for _ in 0..10 {
@@ -1692,6 +1690,11 @@ pub fn run_transaction(
         }
         gpu.write32(crate::tx::eng::SEC2 + 0x40, 0);
         gpu.write32(crate::tx::eng::SEC2 + 0x44, 0);
+        gpu.write32(crate::tx::eng::SEC2 + 0x100, 0x0000_0010); // CPUCTL back to the cold idle shape
+        // GSP: the light path - it is FWSEC-halted already (CPUCTL=0x10),
+        // only the mailbox/exci residue to clear.
+        gpu.write32(crate::tx::eng::GSP + 0x40, 0);
+        gpu.write32(crate::tx::eng::GSP + 0x44, 0);
         let (sec2_rb, mbox_rb) = (
             gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x100) as u64),
             gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x40) as u64),
