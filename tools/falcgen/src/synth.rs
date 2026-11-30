@@ -1186,6 +1186,17 @@ pub fn preset_restore_ga102() -> Vec<(u32, u32)> {
         (0x8238_28, 0x0000_0000), // FEAT row
         (0x8238_2c, 0x0000_0008), // FEAT row
         (0x823b_00, 0x0000_4b8f), // FEAT PL2 gate (cold)
+        // ---- the falcon reset tail: synthesize the FLR's falcon cleanup ----
+        // the legacy driver's StartDevice chokes on the SEC2/GSP remnants
+        // (SEC2_MBOX0=0x15, the booter IMEM/DMEM, the FWSEC image) - the
+        // ENG_RESET pulses clear IMEM/DMEM/mailboxes/halt state, leaving
+        // both falcons fresh (the post-FLR shape the driver accepts: the
+        // AUTH-POST reads after the loader's own resets show CPUCTL=0x10
+        // and MBOX=0). THE SEC2 PULSE MUST BE THE ABSOLUTE LAST WRITE:
+        // the SEC2 is the executor and the pulse kills the walk. The
+        // ENG_RESET bit self-clears (the AUTH-SCAN reads it as 0).
+        (0x1103_c0, 0x0000_0001), // GSP ENG_RESET pulse (clears the FWSEC image)
+        (0x8403_c0, 0x0000_0001), // SEC2 ENG_RESET pulse (clears the booter; THE FINAL ACT)
     ]
 }
 
