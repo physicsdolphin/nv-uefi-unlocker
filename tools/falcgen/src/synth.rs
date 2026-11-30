@@ -1118,6 +1118,73 @@ pub fn preset_ss(family: &str) -> Option<Vec<(u32, u32)>> {
     }
 }
 
+/// Gate preset "restore-ga102": the maximal-restore chain for the no-FLR
+/// handoff experiment (the 3060 bench, 2026-11-30). Restores every
+/// PL0-readable register the loader SAMPLEs back to its cold value,
+/// EXCEPT the unlock triad (FEAT_PLM/SS0/SS1 stay at the unlock values)
+/// and the dynamic/read-only registers (0x823808/0x823824 vary per boot;
+/// FEAT_READOUT_0/1 are mirrors; FUSE_VER is OTP; the link-training regs
+/// vary). The cold values = the bench card's own B1 SAMPLE (10de:2504);
+/// other cards regenerate from their own sample output. The fuse-window
+/// path is PLM-immune (the flip proved it), so the restores land
+/// regardless of door state - the door-smashing is structural, not a
+/// step. WPR2 teardown = the tail (the no-FLR blocker: the legacy
+/// driver rejects a preexisting WPR2 with STATUS_INSUFFICIENT_RESOURCES).
+/// One witness write after the PLM flip marks the chain in CANARY-PRE.
+/// 46 writes <= the 59-write base-pivot budget.
+pub fn preset_restore_ga102() -> Vec<(u32, u32)> {
+    vec![
+        (0x8238_04, 0xffff_ffff), // the unlock: FEAT PLM flip (kept open)
+        (0x1480, 0xc0de_00f1),    // restore-chain witness (CANARY-PRE reads it)
+        // ---- the B1 SAMPLE cold values (10de:2504, stable across boots) ----
+        (0x1181_28, 0x0000_8b8f), // GFW_PLM
+        (0x1182_34, 0x0000_03ff), // GFW_SCRATCH
+        (0x1180_fc, 0x2010_11bf), // PGC6_BSI_SCRATCH15 (handoff state)
+        (0x1fa7_c8, 0x0045_cb8f), // MMU_PLM
+        (0x1fa8_2c, 0x0010_0000), // MMU_LOCK_LO
+        (0x1fa8_30, 0x02ef_fff0), // MMU_LOCK_HI
+        (0x8203_f0, 0x0000_0000), // FUSE_OPT_FEAT_OVR_DISABLE
+        (0x8200_40, 0x0000_0001), // FUSE_EN_SW_OVERRIDE
+        (0x8200_fc, 0xffff_ffff), // FUSE_SS_PLM
+        (0x8203_8c, 0x0000_0001), // SECURE_FEAT_OVR_QUADRO_WR
+        (0x8202_24, 0x0000_0000), // FUSE_SS_DP
+        (0x8205_9c, 0x0000_0000), // FUSE_SS_FFMA
+        (0x8207_d4, 0x0000_0000), // FUSE_SS_FMLA16
+        (0x8207_d8, 0x0000_0001), // FUSE_SS_FMLA32
+        (0x8207_dc, 0x0000_0000), // FUSE_SS_IMLA0
+        (0x8207_e0, 0x0000_0000), // FUSE_SS_IMLA1
+        (0x8207_e4, 0x0000_0000), // FUSE_SS_IMLA2
+        (0x8207_e8, 0x0000_0000), // FUSE_SS_IMLA3
+        (0x8207_ec, 0x0000_0001), // FUSE_SS_IMLA4
+        (0x8238_00, 0xffff_ff8f), // FEAT row0
+        (0x8238_0c, 0x0088_8888), // FEAT_OVR_ECC
+        (0x8238_10, 0x002a_aaaa), // FEAT_OVR_ECC_1
+        (0x5042_04, 0x0000_0005), // SM_ISSUE_RATE_MODIFIER
+        (0x8872_4, 0x0000_0028),  // CYA
+        (0x88dc_c, 0x8000_0008),  // CFG
+        (0x88ff_4, 0xffff_ff8f),  // XVE_PLM
+        (0x88bb_c, 0x0007_fc00),  // BAR1_CAP_MIRROR
+        (0x1fa7_c4, 0x0004_cb8f), // WPR_PLM
+        (0x1fa7_cc, 0x0004_cb8f), // WPRCFG_PLM
+        (0x9a01_48, 0xffff_ff0f), // FBPA_PLM
+        (0x8e1b_0, 0xffff_ff8f),  // XP3G PLM0
+        (0x8e1b_c, 0xffff_ffcf),  // XP3G PLMC
+        (0x8e11_0, 0x0000_0000),  // XP3G OVR0
+        (0x8e12_0, 0x0000_0000),  // XP3G VAL0
+        (0x8841_c, 0x2036_0500),  // LNK MISC_1
+        (0x8861_0, 0x0000_1001),  // LNK VSEC_HIER
+        (0x8872_c, 0x0000_0000),  // LNK LTSSM_KICK
+        (0x8c04_0, 0x8000_5800),  // LNK LINK_CONFIG_0
+        (0x8c2c_0, 0x0000_0001),  // LNK CYA_DISG2
+        (0x8238_28, 0x0000_0000), // FEAT row
+        (0x8238_2c, 0x0000_0008), // FEAT row
+        (0x823b_00, 0x0000_4b8f), // FEAT PL2 gate (cold)
+        // ---- the no-FLR blocker teardown: WPR2 -> the GA106 cold values ----
+        (0x1fa8_28, 0x0000_0000), // WPR2 HI clear (disable first)
+        (0x1fa8_24, 0x1fff_fe00), // WPR2 LO restore-cold
+    ]
+}
+
 /// Gate preset "bar1": the AD102 BAR1-size construction (gpu-unlock-bar1).
 /// The size field is the 64MiB<<i table, cross-checked on three stock
 /// readbacks: TU106 CFG 0x02 = 256MiB (i=2), AD102 stock CFG 0x9 = 32GiB

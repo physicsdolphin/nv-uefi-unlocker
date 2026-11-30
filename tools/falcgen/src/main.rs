@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate restore (ga102, 46-write max-restore) | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -234,6 +234,20 @@ fn cmd_synth(args: &[String]) {
             };
             six_writes
         }
+        Some("restore") => {
+            if family != "ga102" {
+                eprintln!("falcgen synth: --gate restore is ga102-only (the cold-value table is the 10de:2504 B1 sample - other cards regenerate from their own SAMPLE output)");
+                std::process::exit(2);
+            }
+            if writes_s.is_some() {
+                eprintln!("falcgen synth: --gate restore takes no --writes (the chain is the curated cold-restore preset)");
+                std::process::exit(2);
+            }
+            let restore_writes = falcgen::synth::preset_restore_ga102();
+            proven = false;
+            gate_desc = "restore-ga102 (the maximal-restore chain for the no-FLR handoff: 44 cold-sample restores from the bench card's own B1 SAMPLE - every PL0-readable register except the unlock triad (FEAT_PLM/SS0/SS1) and the dynamic/ro regs - plus the WPR2 teardown tail (HI clear + LO restore-cold, the GA106 cold values) and one 0x1480 chain witness; the fuse-window path is PLM-immune so door state cannot block the restores; FIELD-UNPROVEN - this is the experiment)".to_string();
+            restore_writes
+        }
         Some("bar1") => {
             if family != "ad102" {
                 eprintln!("falcgen synth: the bar1 gate is AD102-only (the CYA/CFG SEC2 construction has no other-family evidence)");
@@ -303,7 +317,7 @@ fn cmd_synth(args: &[String]) {
     let budget = falcgen::synth::write_budget(&family);
     if !matches!(
         gate.as_deref(),
-        Some("pivot") | Some("pivot-10w") | Some("pivot-cycle") | Some("six")
+        Some("pivot") | Some("pivot-10w") | Some("pivot-cycle") | Some("six") | Some("restore")
     ) && writes.len() > budget
     {
         eprintln!(
@@ -328,6 +342,9 @@ fn cmd_synth(args: &[String]) {
             }
         }
         "ga102" if gate.as_deref() == Some("pivot-cycle") => {
+            falcgen::synth::synth_ga102_pivot(&writes)
+        }
+        "ga102" if gate.as_deref() == Some("restore") => {
             falcgen::synth::synth_ga102_pivot(&writes)
         }
         "ga102" if gate.as_deref() == Some("pivot") => {
