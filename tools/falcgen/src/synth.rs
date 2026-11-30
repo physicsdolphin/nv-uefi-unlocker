@@ -482,10 +482,10 @@ pub fn synth_ad102(writes: &[(u32, u32)], marker: u32) -> Vec<u8> {
 // per write, no popper/token/form gadgets. In-window capacity exactly
 // 6 (frame 7 would need 0x1000c > DMEM top). FIELD-PROVEN on silicon
 // for ga102 (GA106 attempt B5: 6/6 delivered, canary-pre readback) and
-// ad102 (AD106 10de:28e0 first shot 2026-11-30: mailbox0=0x67b00001 =
+// ad102 (AD107 10de:28e0 G614JV 4060L first shot 2026-11-30: mailbox0=0x67b00001 =
 // full six-write walk + marker publish + clean exit, pre-FLR WITNESS
-// 0x1480/0x1484/0x1488 = 0xc0de0103/04/05; docs/evidence/ad106-28e0/) -
-// the AD10x chain is family-portable (AD102 assets + grammar, AD106
+// 0x1480/0x1484/0x1488 = 0xc0de0103/04/05; docs/evidence/ad107-28e0/) -
+// the AD10x chain is family-portable (AD102 assets + grammar, AD107
 // die). FIELD-FAILED on tu102 (attempts 12-14, small-WPR meta surface);
 // the per-family entry epilogue addresses below are this build's
 // (recipes.c's published 0x686 does not decode here).

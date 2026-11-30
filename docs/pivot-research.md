@@ -543,20 +543,20 @@ exit 干净 + 零 PRI 写 + marker 发布；457 跳落点恰 0xC100 = TU102 先�
 可选）。首秀前注意：40 系新机 = 新 GOP/新 ACPI 路径，loader 载具问题
 （GOP 断连/交棒）与 payload 无关，首用 tx 载具按 H/I 盘同流程。
 
-### 5. 40 系首发判读（2026-11-30 晚，AD106 10de:28e0，docs/evidence/ad106-28e0/）
+### 5. 40 系首发判读（2026-11-30 晚，AD107 10de:28e0 = G614JV + 4060L，docs/evidence/ad107-28e0/）
 
-用户在 4060 Ti 级新台架（**AD106 die**，chip-id 0x197000a1）直接点燃
+用户在 G614JV 笔记本台架（MUX 独显直连，**AD107 die**，chip-id 0x197000a1；4060L）直接点燃
 six-witness 判别式链：**三证全中**——SEC2 mbox0=0x67b00001（stock
 marker = 六写全序 + 发布 + 干净退出）、pre-FLR WITNESS
 0x1480/0x1484/0x1488 = 0xc0de0103/04/05（写 4-6 落地且 PL0 可读）、
 failure-path unwind 干净（签名复原 + emergency FLR + 正常链入 Windows）。
 loader 的 unlock=false = 预期非事件（判别式载荷不含 PLM flip）。
 
-两个超出新判据的收获：① **AD10x = family-portable 实证**——AD102 抽取
+判决前置修正：真解锁（four-plm）此前已在 AD106 die 三台硅上成立（ad106-asus-z790 unlock1/2/3、ad106-4060ti-desktop、ad106-2805-nuc13，plm_open=true），无需重试——本首发补的是 **AD107 die 域宽**。两个超出新判据的收获：① **AD10x = family-portable 实证**——AD102 抽取
 资产 + AD102 文法 synth 在 AD106 die 全链绿（scrub → FWSEC small-WPR
 → WPR2 verified → booter fired → 六写 → marker），宪法 §9.1 的逐芯片
 几何在 Ada 家族内以 family 粒度成立；② **六写车道 FIELD-PROVEN**
 （Ada 首例硅证据，此前仅 GA102 有）。witness 块 0x1480 族 AD106 PL0
 可读（同 GA106 反 TU106）。冷基线全记录入 evidence README
 （FEAT_READOUT_1=0x00410080 非零 = 出厂限速在位，解锁目标成立）。
-dive40/457 与 four-plm 真解锁件待补打。
+本机 BAR1 已被固件开到 8G 支持上限（size_idx 13），bar1 车道无增益。待补打：dive40/457（走链健康 + 下界测定；-0x57 语义与非对齐 pc 取指的硅上判决）。附带归档：native GOP 跳过后内屏亮度卡 100%（brightness-gop-skip-OBSERVATION.md，对照 B 站联想卡 0%，handoff craft 车道首条 MUX 笔记本代价实测）。
