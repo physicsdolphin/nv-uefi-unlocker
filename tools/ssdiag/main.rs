@@ -1,3 +1,7 @@
+//! ssdiag v0.8.21 (2026-11-30): the RIR macro read becomes default-on with
+//! --fuserows (owner decision, no die gate): 8 rows via DEBUGCTRL.RWL, 16
+//! slots decoded, DEBUGCTRL/FUSEADDR restored+verified; --no-rir opts out,
+//! an aborted/disagreeing row dump still skips the second write class.
 //! ssdiag v0.8.20 (2026-11-30): the --fuserows FUSE DECODE layers for the
 //! appendable-FF pool - bit5 type split, last-writer-wins overlay, GA10x
 //! 11-bit data signature ((data & 0xc007)==0), GA100 16-bit contrast, FF-run
@@ -5819,7 +5823,9 @@ fn iff_op_annotate(rows: &[u32], i: usize, v: u32) -> Option<String> {
 ///
 /// Validation is GA100-only: the 8x32-bit / 16x16-bit macro and the
 /// [15:2]=absolute bit address layout are verified on GA100 captures.
-/// Other dies may use a different macro geometry; the caller gates them.
+/// Other dies share the fuse-controller IP; since 0.8.21 the read runs
+/// default-on for every die (owner decision, no gate), guarded by the
+/// latch/read-back checks below rather than by a die whitelist.
 /// Leaving RWL set can wedge the controller, so every exit path restores
 /// DEBUGCTRL and FUSEADDR, and success is only returned after both
 /// read-backs match the saved values.
@@ -5930,8 +5936,10 @@ fn run() -> i32 {
     let mut sb_disarm = false;
     let mut fuserows: Option<Option<(u32, u32)>> = None;
     let mut fuse_base: Option<u32> = None;
-    let mut rir = false;
-    let mut rir_force = false;
+    // 0.8.21: the RIR macro read is default-on with --fuserows (owner
+    // decision 2026-11-30 - "no gate").  --no-rir opts out; the old
+    // --rir/--rir-force spellings remain accepted for existing scripts.
+    let mut rir = true;
     let mut select: Option<String> = None;
     let mut args = std::env::args().skip(1);
     if std::env::var_os("SSDIAG_TIMING").is_some() {
@@ -6027,8 +6035,9 @@ fn run() -> i32 {
                 }
             }
             "--fuserows" => fuserows = Some(None),
-            "--rir" => rir = true,
-            "--rir-force" => rir_force = true,
+            // No-ops kept for old invocations: RIR is now default-on.
+            "--rir" | "--rir-force" => {}
+            "--no-rir" => rir = false,
             other if other.starts_with("--fuserows=") => {
                 let spec = &other["--fuserows=".len()..];
                 match parse_row_range(spec) {
@@ -6100,12 +6109,15 @@ OPTIONS:
                    Turing runs degraded: CRC_STATUS unreadable at PL0 (CRC
                    guard off, announced) and IFF unreadable (explicit
                    --fuserows=A-B required, capped at 512 rows)
-  --rir            WRITE MODE (same class as --fuserows): read the 8-row
-                   RIR repair macro via DEBUGCTRL.RWL and decode the 16
-                   slots; requires --fuserows. Saves/restores DEBUGCTRL and
-                   FUSEADDR, verifies both. GA100-validated only
-  --rir-force      allow --rir on a non-GA100 die (unverified geometry -
-                   can wedge the fuse controller; have a recovery plan)
+  --rir            default-on since 0.8.21 (kept as a no-op spelling):
+                   the 8-row RIR repair macro is read automatically with
+                   --fuserows via DEBUGCTRL.RWL, then the 16 slots decoded.
+                   Saves/restores DEBUGCTRL and FUSEADDR, verifies both;
+                   skipped after an aborted/disagreeing row dump
+  --no-rir         opt out of the default RIR read (keeps --fuserows purely
+                   on the row-dump write set)
+  --rir-force      no-op since 0.8.21 (the die gate was removed by owner
+                   decision; latch/restore checks still guard every row)
   --select <s>     only cards whose DeviceID contains <s> (multi-GPU)
   --safeboot-arm   stage the probe driver for Safe Mode: hash-checked copy
                    to %ProgramData%, persistent service, and SafeBoot
@@ -6196,14 +6208,8 @@ SSDIAG_COLOR=force pins on.",
         eprintln!("--target-offset without a following --value (each offset needs exactly one value)");
         return 2;
     }
-    if rir && fuserows.is_none() {
-        eprintln!("--rir requires --fuserows: the RIR read shares the fuse controller with the row dump");
-        return 2;
-    }
-    if rir_force && !rir {
-        eprintln!("--rir-force only modifies --rir");
-        return 2;
-    }
+    // RIR is default-on and only ever runs inside the --fuserows path, so a
+    // plain read-only invocation never touches the fuse controller.
     read_offsets.sort_unstable();
     read_offsets.dedup();
 
@@ -6599,14 +6605,10 @@ SSDIAG_COLOR=force pins on.",
                 } else if !passes_match {
                     println!("{} row-dump passes disagreed - RIR read SKIPPED (controller/read path unreliable)", red("RIR SKIPPED:"));
                     None
-                } else if die != fuse_decode::Die::Ga100 && !rir_force {
-                    println!(
-                        "{} RIR geometry is GA100-validated only (die {die_id:#05x}) - pass --rir-force to override",
-                        red("RIR REFUSED:")
-                    );
-                    rc = 1;
-                    None
                 } else {
+                    // Default-on on every die (0.8.21).  Geometry is
+                    // GA100-validated; the shared fuse-controller IP and the
+                    // latch/restore checks carry the other dies.
                     match fuse_rir_read(&rd, &wr, base) {
                         Ok(v) => Some(v),
                         Err(e) => {

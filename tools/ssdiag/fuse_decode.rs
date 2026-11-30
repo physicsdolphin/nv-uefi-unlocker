@@ -318,7 +318,7 @@ pub fn report(input: &Input<'_>) {
         rir_report(&map, rir);
     } else {
         println!(
-            "  RIR: {} (pass --rir to read/decode the 8-row macro)",
+            "  RIR: {} (default-on since 0.8.21; --no-rir opts out, and an aborted row dump skips it)",
             yellow("not read")
         );
     }

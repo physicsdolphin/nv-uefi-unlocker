@@ -29,6 +29,14 @@ whole dictionary again at -0x7FF000 where the real option bank lives
 (open-questions #13) plus the GR-topology 0x409604 anchor. BAR0 rd/wr carry
 the out-of-aperture guard (offsets >= 16 MiB read all-ones / drop writes).
 
+ssdiag 0.8.21 parity (2026-11-30): `--fuserows` now also reads the 8-row
+RIR repair macro by default (DEBUGCTRL.RWL route, FUSEADDR 0..7 + CMD_READ,
+DEBUGCTRL/FUSEADDR restored and read-back verified; no programming command)
+and decodes the 16 x 16-bit slots with the target-bit check against the
+captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
+skips the RIR read (no second write class after an abort). The die gate is
+gone by owner decision - the latch/restore checks are the guard.
+
 Why this exists (issue #6): the EFI unlock's volatile state is only useful if
 it survives into the OS. This tool answers, from inside the running system:
   - did the SS override values persist?           (unlock state)
@@ -1503,6 +1511,128 @@ def _fuse_wait_idle(bar, base):
     return "controller never returned to idle within the spin limit"
 
 
+def fuse_rir_read(bar, base=FUSE_BASE_GA100_LAYOUT):
+    """8-row RIR repair-macro read (ssdiag 0.8.21 parity, WRITE MODE).
+
+    Same write set as the row dump plus DEBUGCTRL.RWL: FUSECTRL
+    cancel/CMD_READ, FUSEADDR 0..7 (latch-checked), DEBUGCTRL bit1; no
+    programming command, no FUSEWDATA write. Leaving RWL set can wedge the
+    controller, so every exit path restores DEBUGCTRL and FUSEADDR, and
+    success is only reported after both read-backs match the saved values.
+    Geometry is GA100-validated; other dies share the fuse-controller IP and
+    run default-on (owner decision), guarded by the latch/restore checks.
+    Returns [(row, value)] or None.
+    """
+    print("--- RIR MACRO READ (WRITE MODE) - writes: FUSECTRL, FUSEADDR 0..7, DEBUGCTRL.RWL; no programming command ---")
+    crc_word = bar.rd(fuse_crc(base))
+    crc_readable = not (crc_word & 0xFFFF0000 == 0xBADF0000 or crc_word == 0xFFFF_FFFF)
+    err = _fuse_guard_ok(bar, base, crc_readable)
+    if err:
+        print(f"  RIR ABORT: {err} - no RIR read performed")
+        return None
+    dc0 = bar.rd(fuse_debug(base))
+    addr0 = bar.rd(fuse_addr(base))
+    if addr0 & 0xFFFF0000 == 0xBADF0000 or addr0 == 0xFFFF_FFFF:
+        print(f"  RIR ABORT: FUSEADDR {addr0:#010x} unreadable - no RIR read performed")
+        return None
+    if addr0 >= FUSE_MAX_ROWS:
+        print(f"  RIR ABORT: FUSEADDR {addr0} outside the {FUSE_MAX_ROWS}-row address cap - controller not in the expected state")
+        return None
+    if dc0 & 0x2:
+        # fuse_guard_ok already refuses unknown debug values; keep the
+        # explicit check: RWL set at entry means someone left the RIR gate on.
+        print(f"  RIR ABORT: DEBUGCTRL {dc0:#010x} already has RWL set - refusing to stack a second RIR gate")
+        return None
+    out = []
+    try:
+        # Cancel any stale command, then route reads to the RIR macro.
+        bar.wr(fuse_ctrl(base), 0)
+        err = _fuse_wait_idle(bar, base)
+        if err:
+            print(f"  RIR ABORT: {err}")
+            return None
+        bar.wr(fuse_debug(base), dc0 | 0x2)
+        latched = bar.rd(fuse_debug(base))
+        if not latched & 0x2:
+            print(f"  RIR ABORT: DEBUGCTRL.RWL did not latch (reads {latched:#010x}) - RIR dump unavailable")
+            return None
+        for row in range(8):
+            bar.wr(fuse_addr(base), row)
+            if bar.rd(fuse_addr(base)) != row:
+                print(f"  RIR ABORT: FUSEADDR {row} did not latch during RIR read")
+                return None
+            bar.wr(fuse_ctrl(base), FUSE_CMD_READ)
+            err = _fuse_wait_idle(bar, base)
+            if err:
+                print(f"  RIR ABORT: {err}")
+                return None
+            v = bar.rd(fuse_data(base))
+            if v & 0xFFFF0000 == 0xBADF0000:
+                print(f"  RIR ABORT: FUSEDATA row {row} reads {v:#010x} (PRI error) during RIR read")
+                return None
+            out.append((row, v))  # all-ones is a legal spent record
+    finally:
+        bar.wr(fuse_debug(base), dc0)
+        bar.wr(fuse_addr(base), addr0)
+    dc1 = bar.rd(fuse_debug(base))
+    if dc1 != dc0:
+        print(f"  RIR ABORT: DEBUGCTRL did not restore: {dc0:#010x} -> {dc1:#010x} (RWL clear?)")
+        return None
+    addr1 = bar.rd(fuse_addr(base))
+    if addr1 != addr0:
+        print(f"  RIR ABORT: FUSEADDR did not restore: {addr0:#010x} -> {addr1:#010x}")
+        return None
+    print("  RIR OK: 8 rows read, DEBUGCTRL/FUSEADDR restored and verified")
+    return out
+
+
+def _rir_report(first, rows, rir):
+    """16 x 16-bit slot decode of the 8-row macro (ssdiag 0.8.21 parity).
+
+    Slot n (1-based) is the low/uhigh half of row (n-1)//2; rec bit0 = enable,
+    bit1 = data, bits[15:2] = absolute fuse bit address. An enabled slot is
+    checked against the captured row map (target row, bit abs%32) - a
+    mismatch names either a live repair substitution or a bad read, never a
+    silent pass.
+    """
+    by_row = dict(rir)
+    rowmap = {first + i: v for i, v in enumerate(rows)}
+    print(f"  RIR: {len(by_row)} row(s) captured; 16 x 16-bit slots (1-based, matching ga100-fuse-re)")
+    for r, w in sorted(by_row.items()):
+        if w & 0xFFFF0000 == 0xBADF0000:
+            print(f"    row {r:#x} = {w:#010x} [PRI error] - slots skipped")
+    active = 0
+    for slot in range(16):
+        r = slot // 2
+        n = slot + 1
+        if r not in by_row:
+            continue
+        w = by_row[r]
+        if w & 0xFFFF0000 == 0xBADF0000:
+            continue
+        rec = (w & 0xFFFF) if slot % 2 == 0 else (w >> 16)
+        if rec == 0 or rec == 0xFFFF:
+            state = "empty" if rec == 0 else "spent/empty"
+            print(f"    slot {n:2} row {r:#x} {rec:#06x}: {state}")
+            continue
+        en = rec & 1
+        data = (rec >> 1) & 1
+        abs_bit = (rec >> 2) & 0x3FFF
+        tr, tb = abs_bit // 32, abs_bit % 32
+        if en == 0:
+            print(f"    slot {n:2} row {r:#x} {rec:#06x}: disabled (en=0, abs bit {abs_bit})")
+            continue
+        active += 1
+        if tr not in rowmap:
+            note = "target row not captured"
+        elif (rowmap[tr] >> tb) & 1 == data:
+            note = "target bit matches"
+        else:
+            note = "TARGET BIT MISMATCH"
+        print(f"    slot {n:2} row {r:#x} {rec:#06x}: en=1 data={data} abs={abs_bit} -> row {tr:#x} bit {tb} ({note})")
+    print(f"    active slots: {active}/16")
+
+
 def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
     """Physical fuse-row capture, ported from ga100-ff-tools read_rows.
 
@@ -1620,7 +1750,7 @@ def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
             print(f"FUSEROW {first + i:#x} = {v:#010x}   {ann}")
         else:
             print(f"FUSEROW {first + i:#x} = {v:#010x}")
-    return complete
+    return complete, not mismatches, first, passes[0]
 
 
 def _iff_op_annotate(rows: list, i: int, v: int):
@@ -1993,7 +2123,11 @@ def main():
                     help="WRITE MODE: physical fuse-row capture (ga100-ff-tools read_rows"
                          " protocol: FUSEADDR row select + FUSECTRL CMD_READ only, guarded,"
                          " two passes, address restored). Range A-B hex/decimal;"
-                         " default = whole IFF domain")
+                         " default = whole IFF domain. Also reads the 8-row RIR macro"
+                         " by default (DEBUGCTRL.RWL, restored+verified)")
+    ap.add_argument("--no-rir", action="store_true",
+                    help="opt out of the default RIR macro read - keeps --fuserows to"
+                         " the row-dump write set only (ssdiag 0.8.21 parity)")
     ap.add_argument("--target-offset", dest="target_offsets", action="append", default=None,
                     metavar="HEX",
                     help="ARBITRARY WRITE MODE, repeatable ordered pairs with --value: "
@@ -2142,8 +2276,25 @@ def main():
                 base = int(args.fusebase, 16) if args.fusebase.lower().startswith("0x") else int(args.fusebase, 16)
             if base is None:
                 base = FUSE_BASE_TURING if fam == "turing" else FUSE_BASE_GA100_LAYOUT
-            if not fuse_row_dump(bar, fuserows, base):
+            complete, passes_match, first, rows = fuse_row_dump(bar, fuserows, base)
+            if not complete:
                 rc = 1
+            # RIR is default-on (ssdiag 0.8.21 parity). The row dump shares
+            # the controller with it: an aborted dump or disagreeing passes
+            # means no second write class in the same session (constitution
+            # #2, no same-session retry after a STOP/anomaly).
+            if args.no_rir:
+                pass
+            elif not complete:
+                print("  RIR SKIPPED: row dump did not complete - no second write class after an abort")
+            elif not passes_match:
+                print("  RIR SKIPPED: row-dump passes disagreed - controller/read path unreliable")
+            else:
+                rir = fuse_rir_read(bar, base)
+                if rir is None:
+                    rc = 1
+                else:
+                    _rir_report(first, rows, rir)
         if args.prom_bit:
             dump_prom_bit(bar)
     for devpath, drv in reversed(_FORCE_DIAG_UNBOUND):

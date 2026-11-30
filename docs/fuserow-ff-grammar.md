@@ -103,6 +103,42 @@ device id（16 位）必须作为连续 16 位窗口出现在其中。
 表也没有公开来源。ssdiag 0.8.20 因此把 device-id 自检做成**每卡可复跑的把柄**
 （§四.8），而不是内置映射表。
 
+### 2.7 GA100 Kate 图全字段复验（2026-11-30，两卡逐字段）
+
+公开行名表搜索结论先摆明：官方 `open-gpu-kernel-modules` 公开了 tu102/ga100/
+gh100 等 `dev_fuse.h`，但**没有 ga102/ad102 的 `dev_fuse.h`**；GA100 那份公开头
+也只有 FPF 微码版本、NVDEC disable、GSP debug 几条宏，**没有 floorsweep 行名**。
+现在能逐字段对照的 GA100 图来自社区公开的 `cmp170hx-ffcalc/optionmap.py`
+（Kate 谱系），本仓用它做全量预测，再用两卡归档验证：
+
+| 字段 | Kate 位（chain, bit） | card0 0x20c2（8G Hynix） | card1 0x2082（10G Samsung） | 判词 |
+|---|---|---|---|---|
+| FBIO_DISABLE | c1, 83, w24 | `0xc0330c` | `0x000c30` | 与 FINDINGS.md 逐卡记录一致 |
+| FBPA_DISABLE | c1, 107, w24 | `0xc0330c` | `0x000c30` | 同上 |
+| GPC_DISABLE | c1, 131, w8 | `0x23` | `0x23` | 同 compute 配置 |
+| TPC_GPC0..7_DISABLE | c1, 187+8i, w8 | `ff,ff,01,00,00,ff,01,01` | 完全相同 | 见缺位说明 |
+| PES_DISABLE | c1, 251, w24 | `0x03803f` | `0x03803f` | 缺 3 位 |
+| FBP_DISABLE | c1, 307, w12 | `0x852` | `0x024` | 同 die、不同显存配置 |
+| ROP_L2_DISABLE | c1, 319, w24 | `0xc0330c` | `0x000c30` | card1 缺 7 位 |
+| NVLINK_DISABLE | c1, 368, w3 | `0x7` | `0x7` | — |
+| SYS_PIPE_DISABLE | c1, 372, w8 | `0xfe` | `0xfe` | — |
+| PCIE_DEVIDA / DEVIDB | c2, 593/609, w16 | `0x20c2 / 0x20c2` | `0x2082 / 0x20c2` | PCI id 自证 |
+| GEN3 bits / MAGIC[25] / BOOT_GEN | c2, 625/633/755/790/791 | 全 1 | 全 1 | — |
+| FBP_DEFECTIVE（硬行 26/27） | 物理行 | `0x840` | `0x024` | 与 FBP_DISABLE 的差集自洽 |
+
+缺位说明（FF 池是稀疏叠加，未写到的 16 位块按 0 填充，只能当**下界**）：
+
+- TPC_GPC2 缺 3 位、GPC3 缺 8 位、GPC4 缺 5 位、PES 缺 3 位，两卡位置相同
+  → 缺的是同一批稀疏块，不是单卡读坏。已捕获的 27 个 disabled TPC 是下界；
+  补上缺位后可达 29，正好落回 CMP 170HX 的 70 SM（64−35=29 disabled）。
+- card1 的 FBIO/FBPA 只捕获到低 12 位（`0x000c30`），FINDINGS.md 的记录就是
+  这个值（不是 `0xc0300c` 的截断错误）；ROP 另有 7 位未捕获，值相同。
+- 两卡的 GPC/TPC 掩码逐位相同、FBP 掩码与硬行不同——这正是“同一 70 SM
+  compute die、两种显存配置（8G/10G）”的指纹，反过来证明这些位不是噪声。
+- 结论：**GA100 图上每个有记录的字段都复验通过**；缺位全部可解释。该图仍
+  不能外推到 GA10x/Ada（§三），公开侧也没有 GA10x/Ada 行名表——同 die 差分
+  仍是唯一干净路径。
+
 
 ## 三、GA100 vs GA10x 对照（不可混用的量化）
 
@@ -115,9 +151,10 @@ device id（16 位）必须作为连续 16 位窗口出现在其中。
 | IFF 起点 | 0x1e7 | 0x206 / 0x21e | 0x2ff |
 | Kate chain-bit 图 | 适用 | **不适用**（位置逐 die） | 不适用 |
 
-## 四、ssdiag 0.8.20 的落地
+## 四、ssdiag 0.8.20/0.8.21 的落地
 
-`--fuserows` 的 `FUSE DECODE` 段新增（仍然只读、只解码已捕获数据）：
+`--fuserows` 的 `FUSE DECODE` 段新增（仍然只读、只解码已捕获数据；0.8.21 只改
+RIR 读取的默认可达性，不改解码规则）：
 
 1. **FF 文法全 die 启用**（GA100/GA10x/Ada；Turing/未知 die 仍关闭）；
 2. **FF run 检测**：连续非零段的起止、首个全零行、窗口长度；
@@ -134,15 +171,22 @@ device id（16 位）必须作为连续 16 位窗口出现在其中。
    打印命中位、总位数与随机基线；命中是装配正确的阳性信号，零命中只作弱提示
    （id 可能不在本池/本 die 图内）。`--fuserows` 一次运行即可同时拿到活体
    寄存器与熔丝行，自检结果随该次运行落盘。
+9. **RIR 宏默认读（0.8.21）**：`--fuserows` 完成后自动走 DEBUGCTRL.RWL 读
+   8 行 RIR 宏并解码 16 个 16 位槽；写集仅 FUSECTRL、FUSEADDR 0..7、
+   DEBUGCTRL.RWL，退出路径还原并读回校验。`--no-rir` 退出；行转储中止或
+   两遍不一致时跳过（同会话不加第二次写类）。不再按 die 门控——几何仍是
+   GA100 验证的，其他 die 靠 latch/还原检查兜底。Linux 端 `diag-unlock.py`
+   同步同一行为。
 
 ## 五、仍开放
 
-- **逐 die 行名表**：装配位序已由 device-id 阳性对照钉住（§2.6），但每个 index
-  对应哪个选项（TPC_GPC/PES_GPC/LTC_FBP…）仍无公开来源。下一步二选一：
-  (a) 找到公开的 GA10x/Ada 行名表（非泄露材料），按表预测位置再在本仓十卡归档
-  上复验；(b) 同 die 不同 floorsweep 的两张卡做位图差分，把差异位与活体
-  `TPC_GPC/PES_GPC/LTC_FBP` 对齐。现有 `four-die-079` 与 fuserows 不是同一次
-  运行，同卡同次配对只能做相关、不能做预测。
+- **逐 die 行名表**：装配位序已由 device-id 阳性对照钉住（§2.6），GA100 的
+  社区图也已全字段复验（§2.7），但每个 index 对应哪个选项（TPC_GPC/PES_GPC/
+  LTC_FBP…）在 GA10x/Ada 上仍无公开来源——官方树没有 ga102/ad102 的
+  `dev_fuse.h`。下一步只剩同 die 不同 floorsweep 的两张卡做位图差分，把差异位
+  与活体 `TPC_GPC/PES_GPC/LTC_FBP` 对齐（同一次 `--fuserows` 运行已同时包含
+  活体寄存器段与熔丝行段，存完整 stdout 即可）。现有 `four-die-079` 与
+  fuserows 不是同一次运行，同卡同次配对只能做相关、不能做预测。
 - Ada 真池 `0x148` 离群：`0x4580b781` 的 data=0x4580 置了 bit14，是唯一违反
   11 位签名的记录（16 位记录、非 FF 字、还是索引域另有含义，未定）。
 - PKC 行语义：`0x05a/0x05b` 的值逐卡唯一，但公开材料没有行名表；只能叫候选。
