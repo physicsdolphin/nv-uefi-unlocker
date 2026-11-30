@@ -234,3 +234,73 @@ fn ga102_base_pivot_walks_in_order() {
     let tail = &raw[raw.len() - GA102_CLEANUP.len()..];
     assert_eq!(tail, &GA102_CLEANUP, "ga102 cleanup missing or reordered");
 }
+
+// ---- AD102 four-write chain (2026-11-30) -----------------------------
+// The AD102 walk grammar: entry pc=0x33fc sp=0xff40; the token gadget
+// 0x33FC (r10<-r0 + the fill-guard loop, fill 0x19C), the V-popper
+// 0x21B2 ($r3 form, entry+11), form-args 0x7A02, writer 0x256F (tail
+// 0x25C4 mpopaddret $r3 0x4, canary 0x5F50), cleanup d100/d400 (GA-line
+// consts). The stock four-write chain fills FF48-FFFC exactly - the
+// in-window capacity is exactly 4 with zero slack (pivot-research.md).
+
+const AD102_ENTRY_PC: u32 = 0x33FC;
+const AD102_ENTRY_SP: u32 = 0xFF40;
+const AD102_CLEANUP: [(u32, u32); 2] = [(0xD100, 0x8E18), (0xD400, 0x100000)];
+
+/// AD102 chain replay: fold the fuse-window triplets into logical writes.
+fn ad102_replay(sec: &PathBuf, payload: Vec<u8>, steps: u64) -> Vec<(u32, u32)> {
+    // the AD102 run image = spliced in-memory (the NS stub + the decrypted
+    // SEC segment, the same shape as the GA102 splice)
+    let img = std::fs::read(sec.join("AD102_image_dbg.bin")).expect("AD102_image_dbg.bin");
+    let secseg = std::fs::read(sec.join("AD102_sec_plain.bin")).expect("AD102_sec_plain.bin");
+    let mut booter = img[..0x100].to_vec();
+    booter.extend_from_slice(&secseg);
+    let mut ip = Interp::new();
+    ip.max_steps = steps;
+    ip.stop_after_dma = false;
+    ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+    ip.pc = AD102_ENTRY_PC;
+    ip.sp = AD102_ENTRY_SP;
+    ip.run(&booter, 0);
+    let mut out = Vec::new();
+    let iw = ip.io_writes.clone();
+    let mut i = 0;
+    while i + 2 < iw.len() {
+        if iw[i].0 == 0x1C100 && iw[i + 1].0 == 0x1C200 && iw[i + 2].0 == 0x1C000 {
+            out.push((iw[i].1, iw[i + 1].1));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore = "AD102 walk: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored --nocapture ad102"]
+fn ad102_four_write_chain_walks_in_order() {
+    let Some(dir) = sec_dir() else { return };
+    // the stock four-write chain (the bar1-64g write list)
+    let w = vec![
+        (0x1fa7ccu32, 0xffff_f0ffu32),
+        (0x9a0148, 0xffff_ffff),
+        (0x1fa7c4, 0xffff_ffff),
+        (0x823804, 0xffff_ffff),
+    ];
+    let payload = falcgen::synth::synth_ad102(&w, 0x67B0_0001);
+    assert_eq!(payload.len(), 64000);
+    let decoded = ad102_replay(&dir, payload, 20_000);
+    assert_eq!(
+        decoded.len(),
+        w.len(),
+        "ad102 decoded write count mismatch: {:?}",
+        decoded
+    );
+    for (i, (ea, ev)) in w.iter().enumerate() {
+        assert_eq!(
+            (decoded[i].0, decoded[i].1),
+            (*ea, *ev),
+            "ad102 write #{i} decoded wrong"
+        );
+    }
+}
