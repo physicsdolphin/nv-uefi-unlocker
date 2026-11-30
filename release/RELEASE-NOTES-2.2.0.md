@@ -138,3 +138,9 @@
 
 - 从 2.1.x：换 `EFI/BOOT/BOOTX64.EFI` 即可；旧 marker 盘全兼容；建议迁移到 `\tx.ini`（ini+marker 双设会拒绝引导并列明冲突）。从 2.1.11 前的老盘：先跑新 maker 重建（zip 布局已修正，#142）。
 - 制盘：`make-usbroot.ps1 -Family all`（20/30/40 全族）或按需 `-Family 30,40`；NVIDIA 固件不随包分发，制盘时从钉 hash 公共包再生。
+
+---
+
+## 附录（2026-12-01）：Secure Boot 制证工具
+
+`tools/make-secureboot-cert.ps1` / `.sh`（已作为 v2.2.0 资产附加，校验和追加进 `SHA256SUMS.2.2.0`）：一条命令生成**单机**代码签名证书、导出 db 追加用的 DER `.cer`、可选同步签名 `BOOTX64.EFI` 并打印追加步骤全文。制证/签名链路本地实测（PowerShell 5.1 原生 + Git-Bash）；固件 db 追加操作仍未复现。详见 FAQ #secureboot「第 0 步的自动化」小节。

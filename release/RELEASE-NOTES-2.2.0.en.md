@@ -138,3 +138,9 @@ New documents: tx-ini.md (the ini spec + retirement tables), plm-and-rate-decode
 
 - From 2.1.x: swap `EFI/BOOT/BOOTX64.EFI`; old marker sticks are fully compatible; migrating to `\tx.ini` is recommended (an arm set in both ini and marker refuses to boot and lists the conflict). From pre-2.1.11 sticks: rebuild with the new maker first (the zip layout was fixed, #142).
 - Stick building: `make-usbroot.ps1 -Family all` (all three families) or `-Family 30,40` as needed; NVIDIA firmware is not distributed — regenerate from the pinned public packages at build time.
+
+---
+
+## Addendum (2026-12-01): Secure Boot certificate kit
+
+`tools/make-secureboot-cert.ps1` / `.sh` (attached as v2.2.0 assets, checksums appended to `SHA256SUMS.2.2.0`): one command generates a per-machine code-signing certificate, exports the DER `.cer` for db enrollment, optionally signs `BOOTX64.EFI` in the same step, and prints the walkthrough. The certificate/signing chain was exercised locally (PowerShell 5.1 native + Git-Bash); the firmware db-append itself remains unreproduced. See FAQ #secureboot, "Step 0 automation".
