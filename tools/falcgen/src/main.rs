@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate bar1 --bar1-size <GiB>) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -103,8 +103,8 @@ fn cmd_synth(args: &[String]) {
         );
         std::process::exit(2);
     }
-    if gate.is_some() && writes_s.is_some() && gate.as_deref() != Some("pivot") {
-        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize)");
+    if gate.is_some() && writes_s.is_some() && !matches!(gate.as_deref(), Some("pivot") | Some("six")) {
+        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize, and --gate six, whose frame slots the writes fill)");
         std::process::exit(2);
     }
 
@@ -195,6 +195,41 @@ fn cmd_synth(args: &[String]) {
                 None => Vec::new(),
             }
         }
+        Some("six") => {
+            if !matches!(family.as_str(), "tu102" | "ga102" | "ad102") {
+                eprintln!("falcgen synth: --gate six is tu102|ga102|ad102-only (the recipes.c direct-entry grammar)");
+                std::process::exit(2);
+            }
+            let six_writes = match writes_s {
+                Some(s) => s
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|w| {
+                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
+                        (
+                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
+                                .expect("addr"),
+                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
+                                .unwrap_or(0),
+                        )
+                    })
+                    .collect::<Vec<(u32, u32)>>(),
+                None => {
+                    falcgen::synth::preset_ss(&family).expect("ss preset exists for tu102|ga102|ad102")
+                }
+            };
+            if six_writes.is_empty() || six_writes.len() > falcgen::synth::SIX_MAX_WRITES {
+                eprintln!(
+                    "falcgen synth: --gate six takes 1..={} writes (got {}; shorter chains pad by repeating the last entry - the kmod batching semantic)",
+                    falcgen::synth::SIX_MAX_WRITES,
+                    six_writes.len()
+                );
+                std::process::exit(2);
+            }
+            proven = false;
+            gate_desc = "six (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; replay-verified 2026-11-30 on the pinned 610.x assets - tests/recipes6_probe.rs - FIELD-UNPROVEN)".to_string();
+            six_writes
+        }
         Some("bar1") => {
             if family != "ad102" {
                 eprintln!("falcgen synth: the bar1 gate is AD102-only (the CYA/CFG SEC2 construction has no other-family evidence)");
@@ -264,7 +299,7 @@ fn cmd_synth(args: &[String]) {
     let budget = falcgen::synth::write_budget(&family);
     if !matches!(
         gate.as_deref(),
-        Some("pivot") | Some("pivot-10w") | Some("pivot-cycle")
+        Some("pivot") | Some("pivot-10w") | Some("pivot-cycle") | Some("six")
     ) && writes.len() > budget
     {
         eprintln!(
@@ -299,6 +334,9 @@ fn cmd_synth(args: &[String]) {
             } else {
                 falcgen::synth::synth_ga102_pivot(&writes)
             }
+        }
+        "tu102" | "ga102" | "ad102" if gate.as_deref() == Some("six") => {
+            falcgen::synth::synth_six(family.as_str(), &writes)
         }
         "tu102" => falcgen::synth::synth(&writes, &geo),
         "tu11x" => falcgen::synth::synth(&writes, &falcgen::synth::Geometry::tu11x()),
