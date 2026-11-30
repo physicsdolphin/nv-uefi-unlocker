@@ -1,5 +1,10 @@
 # falcgen — first-principles V67 payload generator · [中文](README.md)
 
+> **This is a fully-automatic attack-surface generator: write chain in, payload out.** Feed it one line of arbitrary `addr=value` pairs; it emits a bootable 64000-byte payload — frame grammar, gadget addresses, canary discipline and per-die frame budgets are all resolved by the generator; the human only writes policy.
+> **Any target writable at ANY privilege level PL0–3 is theoretically generatable** — no matter which layer the PLM gate blocks host writes at: the write path is the signed firmware itself writing from inside heavy-secure through the fuse window — PLM-immune with arbitrary-address landing (eight address classes proven landed on the GA106 bench: 0x1480/0x1fa824/28/0x8203f0/0x820040/0x8200fc).
+> **One boot attacks many targets**: up to **328 writes** per payload on the 20-series, **59** on the 30-series, **6** on the 40-series, plus unlimited host-side follow-up writes once the door is open — one shot = the whole chain, no loop-the-boot cycles.
+> The four-family × three-mode matrix is executed cell by cell with per-cell FIELD labels: see [the manual §4.5](../../docs/falcgen-manual.md).
+
 A position-independent fuc5 decoder + narrow interpreter + gadget scanner +
 **payload synthesizer**: it consumes only a decrypted booter plaintext,
 derives the stack geometry automatically, and synthesizes a byte-verifiable

@@ -55,22 +55,10 @@
 
 ## 3. falcgen 0.1.0 → 0.3.0 (payload generator, first shipped at rc8)
 
-> **This is a fully-automatic attack-surface generator: write chain in, payload out.**
-> Feed it one line of arbitrary `addr=value` pairs; it emits a bootable 64000-byte
-> payload — frame grammar, gadget addresses, canary discipline and per-die frame
-> budgets are all resolved by the generator; the human only writes policy.
-> **Any target writable at ANY privilege level PL0–3 is theoretically generatable** —
-> no matter which layer the PLM gate blocks host writes at: the write path is the
-> signed firmware itself writing from inside heavy-secure through the fuse window —
-> PLM-immune with arbitrary-address landing (eight address classes proven landed on
-> the GA106 bench: 0x1480/0x1fa824/28/0x8203f0/0x820040/0x8200fc).
-> **One boot attacks many targets**: up to **328 writes** per payload on the
-> 20-series, **59** on the 30-series, **6** on the 40-series, plus unlimited
-> host-side follow-up writes once the door is open — one shot = the whole chain,
-> no loop-the-boot cycles.
-> The four-family × three-mode matrix below is executed cell by cell, FIELD status
-> labeled per cell — every cell behind the proclamation carries silicon evidence or
-> an honest label.
+> **This is a fully-automatic attack-surface generator: write chain in, payload out.** Feed it one line of arbitrary `addr=value` pairs; it emits a bootable 64000-byte payload — frame grammar, gadget addresses, canary discipline and per-die frame budgets are all resolved by the generator; the human only writes policy.
+> **Any target writable at ANY privilege level PL0–3 is theoretically generatable** — no matter which layer the PLM gate blocks host writes at: the write path is the signed firmware itself writing from inside heavy-secure through the fuse window — PLM-immune with arbitrary-address landing (eight address classes proven landed on the GA106 bench: 0x1480/0x1fa824/28/0x8203f0/0x820040/0x8200fc).
+> **One boot attacks many targets**: up to **328 writes** per payload on the 20-series, **59** on the 30-series, **6** on the 40-series, plus unlimited host-side follow-up writes once the door is open — one shot = the whole chain, no loop-the-boot cycles.
+> The four-family × three-mode matrix below is executed cell by cell, FIELD status labeled per cell — every cell behind the proclamation carries silicon evidence or an honest label.
 
 - **0.1.0** (in-project G0–G3): position-independent fuc5 decoder (five dies, zero disagreements vs envydis) + gadget scanner + narrow interpreter (booter service protocol decoded end-to-end; the sig_size mystery closed = stock signature exactly 0x1000) + the synth frame-grammar engine (TU102/GA102/AD102 goldens reproduced byte-for-byte; TU116 = the first fully first-principles die) + gate presets (ss / bar1 2^n) + per-die frame-budget mechanical refusal + manifest sidecars + the manual.
 - **0.2.0** (rc8): the FUC4 variant (bit-verified against the gp102 SEC2 plaintext oracle; OQ#20 closed — the Pascal lane has its input).

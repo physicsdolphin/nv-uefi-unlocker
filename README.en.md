@@ -247,6 +247,11 @@ Then copy to the USB stick using the layout above. [Read-only diagnosis, tests a
 
 ## falcgen: the first-principles payload generator (development tool)
 
+> **This is a fully-automatic attack-surface generator: write chain in, payload out.** Feed it one line of arbitrary `addr=value` pairs; it emits a bootable 64000-byte payload — frame grammar, gadget addresses, canary discipline and per-die frame budgets are all resolved by the generator; the human only writes policy.
+> **Any target writable at ANY privilege level PL0–3 is theoretically generatable** — no matter which layer the PLM gate blocks host writes at: the write path is the signed firmware itself writing from inside heavy-secure through the fuse window — PLM-immune with arbitrary-address landing (eight address classes proven landed on the GA106 bench: 0x1480/0x1fa824/28/0x8203f0/0x820040/0x8200fc).
+> **One boot attacks many targets**: up to **328 writes** per payload on the 20-series, **59** on the 30-series, **6** on the 40-series, plus unlimited host-side follow-up writes once the door is open — one shot = the whole chain, no loop-the-boot cycles.
+> The four-family × three-mode matrix is executed cell by cell with per-cell FIELD labels: see [falcgen-manual §4.5](docs/falcgen-manual.md) — every cell behind the proclamation carries silicon evidence or an honest label.
+
 [tools/falcgen](tools/falcgen/README.en.md) is this repo's research/generation
 toolchain for unlock payloads: a position-independent fuc5 decoder + narrow
 interpreter + gadget scanner + payload synthesizer — it consumes only a
