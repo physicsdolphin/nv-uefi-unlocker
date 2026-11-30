@@ -227,7 +227,11 @@ fn cmd_synth(args: &[String]) {
                 std::process::exit(2);
             }
             proven = false;
-            gate_desc = "six (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; replay-verified 2026-11-30 on the pinned 610.x assets - tests/recipes6_probe.rs - FIELD-UNPROVEN)".to_string();
+            gate_desc = if family == "tu102" {
+                "six tu102 (recipes.c direct-entry grammar - FIELD-FAILED on the TU106 bench attempts 12-14: the small-WPR meta surface needs adaptation the published chain lacks; the stockflow --gate pivot carries 6 writes field-proven 2026-11-30 attempt14 - use that for real work; the six-recipes-ctrl control-word experiment pending)".to_string()
+            } else {
+                "six (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; replay-verified 2026-11-30 on the pinned 610.x assets - tests/recipes6_probe.rs - FIELD-UNPROVEN)".to_string()
+            };
             six_writes
         }
         Some("bar1") => {

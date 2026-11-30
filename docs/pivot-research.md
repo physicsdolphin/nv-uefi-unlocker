@@ -307,6 +307,33 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 
 ### recipes.c 六写链验证（2026-11-30 深夜，解释器回放定谳）
 
+#### TU102 台架实测轮（attempt12-14，2026-11-30）
+
+recipes 六写的 TU102 上硅三连败 + stockflow 六写一击即中——环境敏感性定谳：
+
+- **attempt12/13**（FF38-$r3 契约，fill 0xcbd/0x4a7 两版）：逐字节同型失败——
+  mbox0=0x31 @sample0、签名 DMA 观测不到、SEC2 永不 HALT（5s 超时）、
+  PLM 关闭（写 1 未发射）。两版 fill 同败 ⟹ fill 非变量。
+- **attempt14**（stockflow 文法 6 写，3b39384c）：一击全绿——halted
+  mbox0=0、PLM=0xffffffff、SS0/SS1 live、CANARY intact、免 FLR、原生
+  GOP 重建后 unlock intact。
+- **差分定界（进行中）**：stockflow 独有的**低区控制词**
+  （payload[0x0]=0x00020001 @DMEM 0x600、0x880=0x344、0x884=0x1、
+  0x1100=0xF）= 头号嫌疑——booter 在签名阶段读 DMEM 0x600 控制字，
+  我们的 fill = 非法命令。注意金标（0x600=fill）在大 WPR 时代成功过
+  ⟹ 0x600 控制字 = **small-WPR meta 面专属需求**（Cyridd 生态 =
+  small-WPR = stockflow 原生环境）。EXP 验证件
+  v67-tu10x-six-recipes-ctrl.bin（bbc2b8fb = recipes v3 + 4 控制词）
+  已上盘待测。次级嫌疑 = 派发几何（FF38-$r3 vs FF40-$r2/small-WPR）。
+- **结论**：recipes 六写按发布原样不能直接进本 loader 环境（kmod 环境
+  产物 = 另一个参数面），需要环境适配（缺项 EXP-D2 定界）；TU102 实用
+  侧 = stockflow 全覆盖（6/10/328 写全部今日实证），--gate six tu102
+  挂 FIELD-FAILED 警示。30/40 系**不能外推**：ga102 recipes = kmod
+  生产级真卡验证（其环境），ga102 车道默认大 WPR 更接近经典流，I 盘
+  实测裁决；若同型失败再按同法差分 GA102 环境缺项。
+
+### recipes.c 六写链验证（2026-11-30 深夜，解释器回放定谳）
+
 Zagitta gpu-unlock `kernel/gpu_unlock/recipes.c` 的 Petri Krohn 六写链
 （本考察早前"无多写类型"结论的**更正**：多写类型存在，在 kmod 谱系，
 不在 Windows cmpunlocker 谱系——两个生态的载荷类型并不互通）。对钉版
