@@ -133,7 +133,7 @@ fn cmd_synth(args: &[String]) {
             }
             let n = cycle_count.unwrap_or_else(|| {
                 if family == "ga102" {
-                    eprintln!("falcgen synth: --gate pivot-cycle requires --cycle-count <N> (3..=59 for ga102; FIELD-UNPROVEN - the landing height vs the stack-underflow guard is the open question)");
+                    eprintln!("falcgen synth: --gate pivot-cycle requires --cycle-count <N> (3..=59 for ga102; FIELD-PROVEN - depth59 delivered 59/59 on GA106, WITNESS 0xc0de2019 = the exact full-traversal value)");
                 } else {
                     eprintln!("falcgen synth: --gate pivot-cycle requires --cycle-count <N> (11..=328; FIELD-proven to the 328 geometric bound, attempt10)");
                 }
@@ -145,7 +145,7 @@ fn cmd_synth(args: &[String]) {
             }
             gate_desc = if family == "ga102" {
                 format!(
-                    "pivot-cycle ga102 (DEPTH VALIDATOR on the base-pivot grid: {n} writes - the PLM flip in-window, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize); FIELD-UNPROVEN)",
+                    "pivot-cycle ga102 (DEPTH VALIDATOR on the base-pivot grid: {n} writes - the PLM flip in-window, then {} cycle writes to 0x{cycle_target:x} <- 0x{cycle_base:x}+((j+{cycle_phase}) mod {cycle_period}); full traversal reads back 0x{:x}, a mid-chain death leaves the last-write residue (re-run at --cycle-phase {half} to CRT-localize); FIELD-PROVEN - attempt B6: depth59 delivered 59/59, WITNESS 0xc0de2019)",
                     n - 1,
                     falcgen::synth::ga102_pivot_cycle_expected(n, cycle_period, cycle_phase, cycle_base),
                     half = cycle_period / 2,
@@ -170,7 +170,7 @@ fn cmd_synth(args: &[String]) {
                     gate_desc = "pivot (FIELD-PROVEN stockflow multi-write chain: fill=0xCBD, pop-r0-r6 pivot to the 0xC100 secondary stack, pitch grid to 328 writes; unlocked the TU106 bench 2026-11-30, depth-150/328 both completed on silicon)".to_string();
                 }
                 "ga102" => {
-                    gate_desc = "pivot (GA102 base-pivot lane: the bendy2/90HX-stockflow chain + the -0x1344 popper pivot to the secondary grid @0xE074; capacity 59 (interp-proven bisect), replay-verified 3-write + depth-59; field status UNPROVEN - the landing height vs the GA102 stack-underflow guard is the open question)".to_string();
+                    gate_desc = "pivot (GA102 base-pivot lane, FIELD-PROVEN on GA106 2026-11-30: the bendy2/90HX-stockflow chain + the -0x1344 popper pivot to the secondary grid @0xE074; capacity 59; attempt B6 depth59 delivered 59/59 with WITNESS 0xc0de2019 = the exact full-traversal value - the landing-height question closed; the B2/B4 canary zeros were the post-walk erase race, not non-delivery)".to_string();
                 }
                 other => {
                     eprintln!("falcgen synth: --gate pivot is not available for family '{other}' yet (tu102 field-proven to 328, ga102 in-window to 2; ad102 grammar decode in progress - docs/pivot-research.md)");
@@ -230,7 +230,7 @@ fn cmd_synth(args: &[String]) {
             gate_desc = if family == "tu102" {
                 "six tu102 (recipes.c direct-entry grammar - FIELD-FAILED on the TU106 bench attempts 12-14: the small-WPR meta surface needs adaptation the published chain lacks; the stockflow --gate pivot carries 6 writes field-proven 2026-11-30 attempt14 - use that for real work; the six-recipes-ctrl control-word experiment pending)".to_string()
             } else {
-                "six (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; replay-verified 2026-11-30 on the pinned 610.x assets - tests/recipes6_probe.rs - FIELD-UNPROVEN)".to_string()
+                "six ga102 (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; FIELD-PROVEN on GA106 2026-11-30 - canary-pre a=0xc0de00a5 b=0xc0de00a4 = 6/6 delivered, attempt B5; the loader's canary registers are the witness registers 0x1480/0x1484)".to_string()
             };
             six_writes
         }

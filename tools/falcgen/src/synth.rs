@@ -328,10 +328,13 @@ pub fn synth_ga102_writes(writes: &[(u32, u32)]) -> Vec<u8> {
 /// writer cycle as the in-window lane, anchored at the popper route slot)
 /// then walks upward toward the window, delivering writes[1..].
 ///
-/// Interp replay-verified for 3 writes and for the full 59-write
-/// capacity (the bisect pin). FIELD-UNPROVEN:
-/// the landing height vs the GA102 stack-underflow guard (TU102 prior:
-/// ~0xC000) is the open question - the depth instrument answers it.
+/// Replay-verified for 3 writes and for the full 59-write capacity
+/// (the bisect pin). FIELD-PROVEN on GA106 2026-11-30 (attempt B6):
+/// depth59 delivered 59/59 - the loader's pre-FLR WITNESS read caught
+/// 0xc0de2019, the exact full-traversal value. The landing-height
+/// question is closed (the grid walks green at both the EC48/EC74
+/// landing and the B2/B4 boots; the canary zeros there = the post-walk
+/// erase race, not non-delivery).
 pub fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
     assert!(
         (2..=GA102_PIVOT_MAX_WRITES).contains(&writes.len()),
@@ -1069,22 +1072,30 @@ pub fn write_budget(family: &str) -> usize {
             let g = Geometry::tu102();
             ((g.tail_base - g.chain_base) / g.stride) as usize
         }
-        "ga102" => 1, // the 19-word put-list carries exactly one write
+        "ga102" => 1, // the plain path = the golden put-list; multi-write = the gate lanes (see budget_table)
         "ad102" => 4, // the 25-word put-list carries exactly four writes
         _ => 0,
     }
 }
 
-/// Human-readable per-die budget table (printed on budget refusal).
+/// Human-readable per-die budget table (printed on budget refusal). The
+/// ga102 gate lanes are all FIELD-PROVEN on the 3060 bench 2026-11-30
+/// (attempts B1-B6, docs/evidence/tu106-1f07/ga102-bench/).
 pub fn budget_table() -> String {
-    FAMILIES
+    let mut t = FAMILIES
         .iter()
         .map(|f| {
             let n = write_budget(f);
-            format!("  {f}: {} {}", n, if n == 1 { "write" } else { "writes" })
+            format!("  {f}: {} {} (plain --writes)", n, if n == 1 { "write" } else { "writes" })
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    t.push_str("\n  ga102 gate lanes (FIELD-PROVEN, GA106 bench 2026-11-30):");
+    t.push_str("\n    --gate pivot  2..=59 writes (writes[0] = the PLM flip fixed; 2 = the in-window splice, 3+ = the base-pivot grid; 59/59 delivered, WITNESS 0xc0de2019)");
+    t.push_str("\n    --gate six    1..=6 writes (free-form A/V, repeat-last padded; 6/6 delivered, canary a=0xc0de00a5 b=0xc0de00a4)");
+    t.push_str("\n    --gate pivot-cycle 3..=59 (the depth validator: single-target mod-32 witness)");
+    t.push_str("\n    >59 writes on ga102 = a second-base-pivot design step (not built)");
+    t
 }
 
 /// Gate preset "ss": the stock per-family unlock write chains. Each list
