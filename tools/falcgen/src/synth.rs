@@ -629,7 +629,56 @@ fn synth_six_tu10x(
 /// check reads [r3=0x6140] = the fill and compares the saved r9, which
 /// mirrors the fill at dispatch).
 pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
-    synth_six_tu10x(writes, 0x7EA4, None, SixExit::Cascade)
+    synth_six_tu102_r3(writes)
+}
+
+/// TU102 six-write chain, recipes.c FF38-$r3 dispatch contract (2026-12-02
+/// correction, supersedes the FF40-$r2 base): the silicon dispatch pop is
+/// the stock $r3-form at sp=0xFF38 — r3 @+0, r1/V @+8, r0/A @+C, pc @+0x14.
+/// Evidence: attempt12 (sixwrite) GREEN on the bench-day build and
+/// attempt14 (six-stockflow) GREEN with CANARY-PRE a=0xcbd walk evidence
+/// (the raw logs contradict the old "12-14 all failed" narrative); the
+/// 2026-12-01 FF40-$r2 planting was FALSIFIED (rounds #1/#2 zero-write +
+/// never-halt) and round #4's fixed sampler caught the death mechanism:
+/// mbox0=0x47 at sample 2 = the canary-fail spin (the __stack_chk_fail
+/// gadget writes 0x47 then self-loops — the FF40 entry leaves r3 = fill
+/// instead of 0x6140, so the first canary check fails and nothing halts).
+/// Ported verbatim from tests/recipes6_probe.rs synth_recipes_tu102
+/// (interp-green end to end). Write-1's A/V live IN the entry frame.
+pub fn synth_six_tu102_r3(writes: &[(u32, u32)]) -> Vec<u8> {
+    let writes = six_pad(writes);
+    let mut p = vec![0u8; V67_SIZE];
+    let fill = 0x4A7u32.to_le_bytes();
+    for w in p.chunks_exact_mut(4) {
+        w.copy_from_slice(&fill);
+    }
+    let mut put = |off: u32, v: u32| {
+        let o = off as usize;
+        assert!(o + 4 <= V67_SIZE, "six-r3 word {off:#x} outside the image");
+        p[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    put(0x1100, 7);
+    put(0xF938, 0x6140); // entry r3 = canary pointer (the $r3 dispatch pop)
+    put(0xF940, writes[0].1); // entry r1 = V1
+    put(0xF944, writes[0].0); // entry r0 = A1
+    put(0xF94C, 0x10B9); // entry pc -> write body
+    for k in 0..5u32 {
+        let base = 0xF950 + 0x18 * k;
+        put(base, 0x6140); // frame k: r3
+        put(base + 0x14, 0x10B9); // frame k: pc -> write body
+    }
+    put(0xF9C8, 0x6140); // frame 6: r3
+    put(0xF9D4, 3); // frame 6: r0 = 3 (the 0xccb cleanup argument)
+    put(0xF9DC, 0x6521); // frame 6: ret -> SE/CSB handshake
+    put(0xF9E0, 0x7F27); // cleanup gadget
+    put(0xF9EC, 0x0CCB); // cleanup: final pass
+    put(0xF9F0, 0x7EA4); // HS clean handoff exit
+    for k in 1..6usize {
+        let base = 0xF950 + 0x18 * (k as u32 - 1);
+        put(base + 8, writes[k].1); // r1 = V_{k+1}
+        put(base + 0xC, writes[k].0); // r0 = A_{k+1}
+    }
+    p
 }
 
 /// TU102 six-write chain, MERGED exit (2026-12-01): the v3 $r2@FF40
