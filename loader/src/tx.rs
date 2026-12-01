@@ -1353,6 +1353,24 @@ pub fn run_transaction(
             // booter_ok block below only covers non-propagating paths;
             // first observed on the AD107 dive40/457 shots 2026-11-30,
             // docs/evidence/ad107-28e0/dive-verdict-FIRSTHOP-DEAD.md).
+            // Failure-path WITNESS dump (2026-12-02, round #5 lesson): the
+            // success path reads 0x1480-0x148c only after a halt, but a
+            // walk that completes its writes and then spins in the
+            // completion cascade (the FF38 0x6521 SE/CSB shape - no mailbox
+            // write, no halt) dies HERE, and the failure FLR wipes the
+            // scratch. Read the multi-write witness registers BEFORE the
+            // unwind: planted 0xC0DE00xx values = the walk reached that
+            // slot (the A/V slot map), 0/badf = it never got there.
+            let wit = [
+                gpu.pci.bar_read_u32(gpu.bar, 0x0000_1480),
+                gpu.pci.bar_read_u32(gpu.bar, 0x0000_1484),
+                gpu.pci.bar_read_u32(gpu.bar, 0x0000_1488),
+                gpu.pci.bar_read_u32(gpu.bar, 0x0000_148c),
+            ];
+            info!(
+                "BOOTER-FAIL-WITNESS: 0x1480={:#010x} 0x1484={:#010x} 0x1488={:#010x} 0x148c={:#010x} (pre-FLR, pre-restore - the walk's slot map on the failure path)",
+                wit[0], wit[1], wit[2], wit[3]
+            );
             let meta = unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
             tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
