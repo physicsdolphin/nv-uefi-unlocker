@@ -1748,7 +1748,7 @@ def _fpf_report(m, start, end, is_ga100):
             cells = ",".join(_rowh(r) for r in rs[:8])
             tail = f", {len(rs) - 8} more" if len(rs) > 8 else ""
             print(f"    {label} {_hxv(k, 4)}: rows {cells}{tail} (highest {_rowh(rs[0])} would win)")
-    print("    (row->option names need the vendor dev_fuse table; public header has no row map)")
+    print("    (row->option names need the vendor fuse table; public header has no row map)")
 
 
 def _ff_scan(m, start, end):
