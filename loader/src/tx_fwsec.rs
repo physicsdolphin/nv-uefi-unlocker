@@ -507,10 +507,12 @@ pub fn layout_from_registers(
     // the image, WPR start 1 MiB below, non-WPR heap 1 MiB below that -
     // places the native CPU-RM ACR landing (0x1fdf97000 prior on 8GiB
     // TU106) outside the WPR, docs/turing-cpu-rm-gsp-off-2026-11-30.md;
-    // both driver stacks accepted it on the TU106 bench). GA10x/AD10x keep
-    // the driver-exact big heap. 	x-big-wpr.txt / wpr = big restores the
-    // big heap on Turing; 	x-small-wpr.txt / wpr = small forces small
-    // elsewhere. Both formulas share the same shape; only the heap size
+    // attempt8 accepted it in-system under the legacy stack, while attempt7's
+    // GSP-ON run was handoff-only - 2026-12-02 correction; the first in-system
+    // small-WPR x GSP test was rejected, see docs/evidence/tu106-six-plm-m3-1202/).
+    // GA10x/AD10x keep the driver-exact big heap. 	x-big-wpr.txt / wpr = big
+    // restores the big heap on Turing; 	x-small-wpr.txt / wpr = small forces
+    // small elsewhere. Both formulas share the same shape; only the heap size
     // differs.
     let (heap_request, heap_tag) =
         if crate::config::small_wpr_effective(crate::tx::family_is_turing(family)) {

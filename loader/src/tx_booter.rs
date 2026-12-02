@@ -348,7 +348,10 @@ pub fn wpr_meta_pack(
         // layout_from_registers' small-WPR branch - the booter validates
         // the meta against the layout the FWSEC stage published. Places
         // the native CPU-RM ACR landing outside the WPR
-        // (docs/turing-cpu-rm-gsp-off-2026-11-30.md). 	x-big-wpr.txt /
+        // (docs/turing-cpu-rm-gsp-off-2026-11-30.md). attempt8 accepted it
+        // in-system under legacy; attempt7's GSP-ON run was handoff-only and
+        // the first in-system small-WPR x GSP test was rejected (2026-12-02,
+        // docs/evidence/tu106-six-plm-m3-1202/). 	x-big-wpr.txt /
         // wpr = big restores the driver-exact heap.
         // TU10x driver formula (RM 615.71.09 source, issue #57): heap =
         // 8 MiB (BASE_RM) + align_1MiB(96 KiB x GiB) + 96 MiB (CLIENT),
@@ -1185,6 +1188,21 @@ pub fn verify_execution_tu10x(gpu: &TxGpu, payload_mode: bool, meta: &[u8]) -> R
     let mbox0 = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x40) as u64);
     let wpr_hi = gpu.pci.bar_read_u32(gpu.bar, 0x001f_a828);
     info!("POST-BOOT: SEC2 MAILBOX0={mbox0:#010x} WPR2_HI={wpr_hi:#x}");
+    // Success-path WITNESS (2026-12-02, rounds #7/#8 lesson): the GA/Ada
+    // verify_execution path reads 0x1480-0x148c here, but this Turing
+    // function never did - so the six-write stocktail chain's new terminal
+    // (0x1CDD publishes mbox0=0, the 0x7C43..0x7D34 ladder halts) produced
+    // no marker readback and both rounds were unjudgeable on silicon. The
+    // halt path does not reach the BOOTER-FAIL-WITNESS in tx.rs (that one
+    // lives on the fire-timeout unwind), so read the markers HERE, before
+    // the verdict's failure FLR wipes the volatile scratch: planted
+    // 0xC0DE00xx values = the walk reached that slot with the right
+    // alignment; 0/badf = it never got there.
+    let wit0 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1480);
+    let wit1 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1484);
+    let wit2 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1488);
+    let wit3 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_148c);
+    info!("POST-BOOT: WITNESS-TU10X 0x1480={wit0:#010x} 0x1484={wit1:#010x} 0x1488={wit2:#010x} 0x148c={wit3:#010x} (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)");
     if !payload_mode {
         // Turing BOOT_DIRECT: mailbox0/1 keep the meta INPUT (the address we
         // passed), not a status - the sixth fire proved mbox0 == meta dev

@@ -793,10 +793,28 @@ so no transaction was attempted and nothing was written"
         info!("TX: assets missing for family '{family}' (booter_load_*/gsp_boot_*/fwimage_*/fwsignature_*) - skipping");
         return CardOutcome::NotAttempted;
     };
-    if v67.is_none() {
-        info!("TX: NO V67 file - chain-replay mode (no unlock writes)");
+    if let Some(v) = &v67 {
+        // Payload identity in the log (2026-12-02): neither the round #6 nor
+        // the round #7 log named which V67 bytes actually ran (round #6's
+        // "mbox live sample" wording even came from an older loader build),
+        // so a payload/deploy mix-up could not be ruled out after the fact.
+        // Byte-wise FNV-1a 32 (0x811c9dc5 / 0x01000193), recomputable
+        // host-side:
+        //   python -c "h=0x811c9dc5
+        //   for b in open('f','rb').read(): h=((h^b)*0x1000193)&0xffffffff
+        //   print(hex(h))"
+        let mut h: u32 = 0x811c_9dc5;
+        for &b in v.iter() {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+        info!(
+            "TX: V67 present - unlock mode (family-specific write chain), payload {} bytes fnv1a32={:#010x}",
+            v.len(),
+            h
+        );
     } else {
-        info!("TX: V67 present - unlock mode (family-specific write chain)");
+        info!("TX: NO V67 file - chain-replay mode (no unlock writes)");
     }
     if tx::family_is_turing(family) && bl.is_none() {
         info!("TX: {} missing \\sec2_bl_{}.bin (WITH_LOADER FWSEC needs the generic falcon BL) - skipping", family, family);

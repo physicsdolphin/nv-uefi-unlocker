@@ -364,9 +364,11 @@ pub fn flag(arm: FlagArm) -> bool {
 
 /// The effective WPR-geometry decision, folded with the family: small-WPR
 /// is the TURING DEFAULT since attempt7/8 (2026-11-30 - the Cyridd CPU-RM
-/// placement recipe, docs/turing-cpu-rm-gsp-off-2026-11-30.md; both driver
-/// stacks accepted it on the TU106 bench); GA10x/AD10x keep the driver-
-/// exact big heap. Explicit arms: `\tx-small-wpr.txt` / `wpr = small`
+/// placement recipe, docs/turing-cpu-rm-gsp-off-2026-11-30.md; attempt8
+/// accepted it in-system under the legacy stack, attempt7's GSP-ON run was
+/// handoff-only - 2026-12-02 correction; the first in-system small-WPR x GSP
+/// test was rejected, docs/evidence/tu106-six-plm-m3-1202/); GA10x/AD10x keep
+/// the driver-exact big heap. Explicit arms: `\tx-small-wpr.txt` / `wpr = small`
 /// force small on ANY family; `\tx-big-wpr.txt` / `wpr = big` restore the
 /// big heap on Turing. Both explicit arms set = refused boot (ambiguous).
 pub fn small_wpr_effective(turing: bool) -> bool {
