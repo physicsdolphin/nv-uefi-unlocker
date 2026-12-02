@@ -171,7 +171,12 @@ SS1 / WPR2 HI 清 / LO 恢复 stock 冷值 / SEC2 解保护 ×2 / 五枚 SW_SCRA
   是否吃小堆"一次排除；
 - 全 10 写执行，UNLOCKED，Windows 链回；GSP-ON 交棒照常活；
 - layout/meta 两行日志 1 MiB 报告偏移（登记 follow-up，流程无碍）。
-归档：attempt7-smallwpr-10write-GSPON-SUCCESS.log（7b09dd8）。
+- **2026-12-02 证据级别勘误**：本行"GSP-ON 交棒照常活"仅为 **loader 交棒级**
+  证据（日志到 HANDOFF-OUT 为止），**没有系统内 ssdiag**；不可作为"small-WPR
+  在 GSP 下被接受"的系统内证明。系统内已验证的 GSP 接受全是大 WPR（issue278
+  等）；small-WPR×GSP 的首个系统内测试（六写真写集）于 2026-12-02 拒收，见
+  [tu106-six-plm-m3-1202](../../tu106-six-plm-m3-1202/report.md)。
+- 归档：attempt7-smallwpr-10write-GSPON-SUCCESS.log（7b09dd8）。
 
 ## attempt8（同载荷 × legacy 交棒，2026-11-30）：**一次成功——CPU-RM（GSP OFF）全盘接受**
 
@@ -189,8 +194,9 @@ SS1 / WPR2 HI 清 / LO 恢复 stock 冷值 / SEC2 解保护 ×2 / 五枚 SW_SCRA
   字符串已补注）。
 
 **判决对齐**：#246 的"relock 尾 = 唯一已证 Turing 交棒形"收窄为 TU11x/GSP-RM
-专属——TU106 上 GSP-ON（attempt7）与 legacy（attempt8）两种驱动栈都接受不关
-门形。归因注记：相对旧 legacy 失败（开门×legacy Code 43 / 回锁×legacy TDR
+专属——TU106 上 **legacy（attempt8）系统内接受**不关门形；GSP-ON（attempt7）
+只有交棒级证据（2026-12-02 勘误，见 attempt7 节），其系统内接受未被验证。
+归因注记：相对旧 legacy 失败（开门×legacy Code 43 / 回锁×legacy TDR
 风暴，均大 WPR），本轮同时更换了 WPR 几何与载荷代（2 写 V67 → 10 写 CMP50
 架构）——放置假设未被单变量隔离（Step-1 ZERO 对照未跑），复合有效是定谳、
 单变量归因留白；台架带 UHD 630 iGPU，显示链是否由 2070 承担未见日志。

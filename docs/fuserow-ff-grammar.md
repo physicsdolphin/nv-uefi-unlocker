@@ -1,7 +1,7 @@
 # fuserow appendable-FF 记录文法：十卡六 die 复验（2026-11-30）
 
 > 对端（JeusChrit/B 站）给出的一组**可证伪先验**，本仓用自有归档逐条检验。
-> 全程未接触任何泄露的 `dev_bus.h` / `dev_fuse.h` 或其 JSON 派生：所有数字来自
+> 全程未接触任何泄露的 NVIDIA 内部寄存器头文件或其 JSON 派生：所有数字来自
 > `docs/evidence/` 里的物理行捕获与 `reference/ga100-fuse-re` 的公开产物。
 > 姊妹篇（IFF op 流）：[evidence/fuserow-iff-grammar/README.md](evidence/fuserow-iff-grammar/README.md)。
 
@@ -106,7 +106,7 @@ device id（16 位）必须作为连续 16 位窗口出现在其中。
 ### 2.7 GA100 Kate 图全字段复验（2026-11-30，两卡逐字段）
 
 公开行名表搜索结论先摆明：官方 `open-gpu-kernel-modules` 公开了 tu102/ga100/
-gh100 等 `dev_fuse.h`，但**没有 ga102/ad102 的 `dev_fuse.h`**；GA100 那份公开头
+gh100 等寄存器头，但**没有 ga102/ad102 的公开行名表**；GA100 那份公开头
 也只有 FPF 微码版本、NVDEC disable、GSP debug 几条宏，**没有 floorsweep 行名**。
 现在能逐字段对照的 GA100 图来自社区公开的 `cmp170hx-ffcalc/optionmap.py`
 （Kate 谱系），本仓用它做全量预测，再用两卡归档验证：
@@ -189,8 +189,8 @@ RIR 读取的默认可达性，不改解码规则）：
 
 - **逐 die 行名表**：装配位序已由 device-id 阳性对照钉住（§2.6），GA100 的
   社区图也已全字段复验（§2.7），但每个 index 对应哪个选项（TPC_GPC/PES_GPC/
-  LTC_FBP…）在 GA10x/Ada 上仍无公开来源——官方树没有 ga102/ad102 的
-  `dev_fuse.h`。下一步只剩同 die 不同 floorsweep 的两张卡做位图差分，把差异位
+  LTC_FBP…）在 GA10x/Ada 上仍无公开来源——官方树没有 ga102/ad102 的行名表。
+  下一步只剩同 die 不同 floorsweep 的两张卡做位图差分，把差异位
   与活体 `TPC_GPC/PES_GPC/LTC_FBP` 对齐（同一次 `--fuserows` 运行已同时包含
   活体寄存器段与熔丝行段，存完整 stdout 即可）。现有 `four-die-079` 与
   fuserows 不是同一次运行，同卡同次配对只能做相关、不能做预测。
@@ -200,3 +200,50 @@ RIR 读取的默认可达性，不改解码规则）：
 - KFuse：需要独立于主阵列的读取路径与 PLM 评估，不在 `--fuserows` 范围；
   公开资料里的 `KFUSE_CTL` 读取会触发 SFK load（有副作用），不能当普通读。
 
+
+## 六、2026-12-03 增补：90hx-vfi（GA102）的 clean-room 吸收
+
+调研对象：[aubrey3281/90hx-vfi](https://github.com/aubrey3281/90hx-vfi)（MIT；
+例外物为 `vendor/hwref` 下的 NVIDIA 机密寄存器头与 MSI boardview）。该仓是
+CMP 90HX（GA102）的 VFI 熔丝点火研究，**未解锁、未烧丝**，goldilocks 窗口从未
+命中，因此其程序性结论零验证；可迁移的只有只读测量。本节记录 0.8.23 吸收了
+什么、以及为什么仍未越过本文开头的 clean-room 线。
+
+- **未使用**：该仓 `scripts/ga102_ff_field_map.json` 自述 authority 为
+  “NVIDIA internal SDK driver tree (leaked material)”；其字段位置/名称一律未
+  导入、未转抄。`vendor/hwref/**` 下的机密头文件同样未读入代码。
+- **已吸收（可在原始扫描数据上独立复现）**：
+  1. **GA10x 阵列尾段**：GA102 实测 768 行（0x000..0x2ff），`0x240..0x2ff`
+     逐卡稳定、`0x300+` 读 0。0.8.23 的 `--fuserows` 在 GA10x 默认全域采集时
+     追加 0x240..0x33f 的只读复读；稳定性只按 0..0x2ff 判定，0x300+ 单列
+     spot-check，避免越界杂读压掉 RIR。GA106 是否同构**未验证**——下一次
+     3060 实跑即回答。
+  2. **PDI_0/PDI_1 (0x820344/48)** 作为逐卡 64 位身份；`--fuserows` 输出
+     `FINGERPRINT PDI=… rows_sha256=…`，摘要定义为
+     `ssdiag-fuserows-v1\0` + 逐行 LE(row,value)（0x000..0x2ff）。
+  3. **VFI 判据分层**：窗口 4 门（DSOV bit0、CRC bits[7:4]==5、仅
+     PLM_FUSECTRL==0xffffffff、FUSECTRL idle）与烧写就绪分开（14 条
+     1-bit 别名 + PRIVKEY 3-bit + SBFE，共 16 条行0/1 派生别名；
+     另加 WDATA_WR_SECURE bit0）。GA10x 的
+     SBFE 在 0x820314、无 IST_DEBUG_FA——GA100 的 17 别名表不可套用。
+     15 条别名地址取自该仓 MIT 分类脚本的只读表（其注释称这些是 OTP
+     row0/row1 的派生影子），未从该机密头文件或字段表 JSON 转抄。
+     0.8.23 仍为只读合取，不构成写配方。
+  4. **FF 行预算**：池内已用行/记录 + 池末到 IFF 的空闲行；仅当 IFF 起点
+     确为 0x206 时提示 `0x201..0x205` 为编码器保留（观察，不强制）。
+  5. **备用 32-bit 切分**：7-bit chain（含 w[31:30]）+ type w[5] + 13-bit
+     block + 11-bit data，仅在本文法命中保留位时打印对照，不进入位图/字段图。
+  6. **PLM 写方向单向**：该仓对 GA102 `PLM_FUSEWDATA` 的实测语义是写 1
+     清使能位、写回原值不恢复，同一上电周期只有 `PEX_RST`/冷启动复位
+     （host 写 `0xffffffff` 读回 `0xfffffe8e`：bits 0/8 清、保护位不动）。
+     本仓 FEAT_OVR_PLM 的对应现象是反方向 sticky（TU106 台架 relock 后
+     `0xffffffef`，bits 5:6 开了写 0 不回）。两者的共同判据是方向：
+     **写不能恢复本卡冷值，只有断电重启能**。0.8.23 的 PLM 行据此打印
+     对 `0xffffff8f` 的差，并注明必须与本卡冷值对照、差不是“某位被写过”
+     的判决。
+- **仍未做**：GA10x 逐 index 字段名表。上表 JSON 被污染，不能作为来源；
+  本文 §五 的同 die 差分路线不变。0.8.23 新增 `--fuse-json` 与
+  `--fuse-window` 正是为这条路提供可归档的同次运行数据（活体影子掩码 +
+  熔丝行 + 全窗寄存器在同一份输出里）。
+- **安全边界**：吸收的全部是读；该仓的 `ff_burn_probe.py`（FUSEWDATA 烧写）
+  不移植、不加 flag。宪法 §1 的“读回是唯一判据”不受影响。

@@ -150,7 +150,9 @@ U盘根\
 
 ## Turing 为什么要先启用 GSP？
 
-**2026-11-30 更新（rc11 起）**：GSP 前置已随 small-WPR 默认化**降级为推荐项而非硬前置**——WPR 几何改为 Cyridd 40HX 小堆配方（960 KiB heap）后，TU106 台架上 **legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）与 GSP-ON 两种驱动栈都一次接受了解锁终态**（不关门链 + small-WPR，attempt7/8：无 Code 43/TDR，FEAT 门开终态跨 legacy init 存活，FP16 GEMM 57.5 TFLOPS 满速带端到端）。此前"legacy 初始化 TDR/Code 43"的实测矩阵全部产生于大 WPR 几何——拒绝是**大堆放置**的经验现象，与门形态无关。保留项：40HX/CMP 无显示口，legacy 在显示卡上的显示初始化路径仍需逐机确认；`EnableGpuFirmware=1` 仍是经过最多实机验证的默认路径，回归对照用 `\tx-big-wpr.txt`（或 tx.ini `wpr = big`）恢复 driver-exact 大堆。
+**2026-11-30 更新（rc11 起）**：GSP 前置已随 small-WPR 默认化**降级为推荐项而非硬前置**——WPR 几何改为 Cyridd 40HX 小堆配方（960 KiB heap）后，TU106 台架上 legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）接受了解锁终态（**attempt8：系统内验证**，不关门链 + small-WPR，无 Code 43/TDR，FEAT 门开终态跨 legacy init 存活，FP16 GEMM 57.5 TFLOPS 满速带端到端）。此前"legacy 初始化 TDR/Code 43"的实测矩阵全部产生于大 WPR 几何——拒绝是**大堆放置**的经验现象，与门形态无关。保留项：40HX/CMP 无显示口，legacy 在显示卡上的显示初始化路径仍需逐机确认；`EnableGpuFirmware=1` 仍是经过最多实机验证的默认路径，回归对照用 `\tx-big-wpr.txt`（或 tx.ini `wpr = big`）恢复 driver-exact 大堆。
+
+**2026-12-02 勘误（证据级别 + 新反例）**：旧稿"GSP-ON 与 legacy 都一次接受"里的 GSP 一半**只有交棒级证据**——attempt7 的 GSP-ON + small-WPR 记录是"Windows 链回；GSP-ON 交棒照常活"，没有系统内 ssdiag；系统内已验证的 GSP 接受全部是**大 WPR**（issue278：2060 12GB `1f03`，621.24，`WprMeta off=0x2f8400000`，系统内 `VERDICT UNLOCKED`；以及 #12/#103/#125/#240 的大-WPR 台面）。同日 TU106 台架首次把 **small-WPR + GSP-ON** 送进系统（六写 stocktail 真写集）：loader 全绿（六写读回 + mbox0=0 + HALT），Windows 拒收 → 级联 TDR → FEAT 洗回厂（[evidence](evidence/tu106-six-plm-m3-1202/report.md)）。当前无法区分是 **small-WPR×GSP** 还是**六写载荷终端**（其 stocktail 跳过了 0xD27 PRI 清理，正是 round #9 报告预警的“真写后驱动接管异常”嫌疑）——**同日 B 轮判别已闭合**：同一 GSP+small 栈、仅把载荷换回 field-proven 10 写 pivot 链（`2036fd08…`，完整 `0xD27` 清理 + INV_INS 收尾）→ Windows 接受（[round-b 日志](evidence/tu106-six-plm-m3-1202/round-b-10w-gsp-small-GREEN.log)）。**B' 轮（pivot-6w-nofill `f7cd0778`，同六写实写集 + pivot 完整 `0xD27` 终端）随后系统内绿**（[round-b' 日志](evidence/tu106-six-plm-m3-1202/round-b-prime-pivot-6w-nofill-GREEN.log)）——写集无罪、`0xD27` 终端被 GSP 接受，嫌疑收敛到六写 stocktail 的终端。修复候选 `--gate six-stackpivot` 已生成（FF38 派发逐字节保留、第六写搬二次栈、补全 `0xD27` 四笔清理；interp 全绿，FIELD-UNPROVEN，待门控单变量轮）。实践指引：GSP 台架可用 small-WPR，但六写 stocktail 真写集在修复轮定谳前暂勿用于 GSP；判别闭合前先用已验证 10 写 pivot 载荷。
 
 GSP-ON 路径（推荐，验证面最宽）——管理员 PowerShell：
 
@@ -313,7 +315,7 @@ WPR2 是旁证：本次引导里唯一由 booter 自己写过的寄存器（暂�
 
 两点方法学限制（都会导致假结论，先看再跑实验）：
 
-- **安全模式配对有两条失效路**：① MUXless 机器 dGPU 停泊时 BAR0 读不到，`ssdiag` 无从取数——安全模式只能证明"驱动没参与"，不能给出读回（Catnip 在 [#126](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/126) 指出）；② 即使 BAR0 读得到，`ssdiag` 的 pmxdrv 载具在安全模式里 `StartService` 会撞 `win32 1084`（`ERROR_NOT_SAFEBOOT_SERVICE`）——未列入 `SafeBoot\Minimal` 白名单的内核驱动在安全模式一律不可启动（#37 Victus 实测；SCM 与内核加载器两层都查这道名单）。②有现成解法且**零攻击面**：正常模式提权跑 `ssdiag --safeboot-arm` 只预置两个白名单键（检查按服务名匹配，不落 .sys 不建服务；自带临时布局验证轮），安全模式内驱动照现行模式抽出、退出即删；事后 `--safeboot-disarm` 删键。①无解，该情形转 [Linux live 读回法](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/82)。
+- **安全模式配对有两条失效路**：① MUXless 机器 dGPU 停泊时 PnP 不记 BAR0 窗口，旧版 `ssdiag` 会在 BAR0 门槛处直接丢掉这个 devnode（[#314](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/314) 第 5 轮）；0.8.22 起完整运行会在载具起来后先按 config space 恢复 BAR0、再过门槛（`--dry-run` 仍只报告，不加载载具）。若设备在 D3cold/rail-off 下连 config space 都不答，恢复仍失败——安全模式只能证明“驱动没参与”，不能给出读回（Catnip 在 [#126](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/126) 指出）；该情形转 [Linux live 读回法](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/82)。② 即使 BAR0 读得到，`ssdiag` 的 pmxdrv 载具在安全模式里 `StartService` 会撞 `win32 1084`（`ERROR_NOT_SAFEBOOT_SERVICE`）——未列入 `SafeBoot\Minimal` 白名单的内核驱动在安全模式一律不可启动（#37 Victus 实测；SCM 与内核加载器两层都查这道名单）。②有现成解法且**零攻击面**：正常模式提权跑 `ssdiag --safeboot-arm` 只预置两个白名单键（检查按服务名匹配，不落 .sys 不建服务；自带临时布局验证轮），安全模式内驱动照现行模式抽出、退出即删；事后 `--safeboot-disarm` 删键。
 - **`WPR2_HI` 单独不能用**：driver 自己的 FWSEC 会在下一个 boot 重新建窗，值本来就变，只有和 `wpr2_lo` 成对、且与本次交棒值逐位对照才有意义。
 
 ### 机制盘点：谁能让它回厂

@@ -257,10 +257,31 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    AD/GA100 明文在库）——这是"不是工程缺口"的硬边界。
 6. **熔丝总开关**：OPT_FEATURE_FUSES_OVERRIDE_DISABLE（0x8203f0）=0 是解锁域存在
    前提（GB20x 亦为 0=未关，唯一墙是特权级）。
-7. **OS 侧接受度（2026-11-30 修订：WPR 几何=第三轴，实测定谳）**：驱动模式×
+7. **OS 侧接受度（2026-12-02 修订：小-WPR×GSP 经 B/B' 轮接受；六写 stocktail 载荷是反例变量）**：驱动模式×
    交棒形态矩阵（TU10x=TU106 台架+TU102 实机；TU11x 每格 n=1，结论按实验阶段
-   处理）——开门×GSP：活/解锁保留（keep-open bench + #12/#103/#125/#240 +
-   attempt7 小 WPR），TU11x 未测=**当前先验最高格**；回锁×GSP：活/SS 完好时
+   处理）——开门×GSP：活/解锁保留（keep-open bench + #12/#103/#125/#240，**均
+   为大 WPR**）；**attempt7 的 GSP+小 WPR 仅为 loader 交棒级证据（无系统内
+   ssdiag），不再作为本格支撑**；**2026-12-02 首个系统内小-WPR×GSP 反例**：
+   TU106 台架，六写 stocktail 真写集，loader 全绿（六写读回 + mbox0=0 + HALT）
+   但 Windows 拒收 → 级联 TDR → FEAT 洗回厂；**同日 B 轮判别闭合**：同栈换
+   field-proven 10 写 pivot 载荷（完整 `0xD27` 清理 + INV_INS）→ Windows 接受，
+   **small-WPR×GSP 几何排除**，反例变量=六写载荷终端（跳过 `0xD27` PRI 清理，
+   首要嫌疑）；**B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿**——同写集 + pivot
+   完整 `0xD27` 终端被接受，嫌疑收敛到六写终端；修复候选 `six-stackpivot`
+   （FF38 派发逐字节不变 + 二次栈第六写 + 完整 `0xD27` 清理，interp 绿）待
+   owner 门控单变量轮（[evidence](evidence/tu106-six-plm-m3-1202/report.md)）；
+   **`--gate four`（2026-12-02）给出不依赖 pivot 的 4 写范式**：N-stop 六写法停在
+   第 4 写，终端改用各族自带 stock handoff（tu102 = 0x802F→0x7EA4 金标终端，
+   tu11x = 0x1F89→0x7E9A 双胞胎，ad102 = 0x7A02→0x31B5→0x771E Ada marker 终端）；
+   4 执行时终端帧在 DMEM 0xFF98（Ada 为 0xFF9C）、余量 0x4C/0x3C/0x40；
+   interp 三族绿（4 写 + 清理/marker + exit），16 系研究载荷（`--gate ss` 的 2 写只够
+   解锁）；**TU102 台架 FIELD-RED 2026-12-02**：四写全落（FEAT_PLM=0xffffffff +
+   0x1480/0x1484/0x1488 三 witness）但 0x7EA4 的 0xCCB selector-3 读回与仍被
+   booter 持有的 service slot 不符（mbox0=0x35），`0xD27` 四笔 release 未执行 →
+   Windows GSP 拒收；金标终端自带 token 前缀，不可单独移植；interp 已修
+   （0x8E0C..=0x8E18 未释放时读非零、write-type release 清零），四写回放改为
+   field-consistent 0x35；tu11x/ad102 仍未上硅，FIELD-UNPROVEN；
+   TU11x 未测；回锁×GSP：活/SS 完好时
    保留（#99 家族），TU11x Code 43（#280，TU116 21c4）；开门×legacy：**大
    WPR=Code 43（TU106 台架两载具代一致）/ 小 WPR=接受（attempt8，2026-11-30：
    TU106 2070，legacy 621.01，`GSP Firmware=N/A`，不关门终态跨 init 存活 +
@@ -300,6 +321,16 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    0x3ff）+ GR_TOPO 0x409604 host 写拒（可读不可写）——写域四格矩阵闭合：PLM
    寄存器 closed=拒/open=部分 sticky（0xef erratum）；普通寄存器 open 门后=粘/
    closed 门后=拒。
+10. **PLM 写方向单向（2026-12-03 增补）**：PLM 的使能位不是普通 RW——GA102
+    台架的 `PLM_FUSEWDATA` 写 `0xffffffff` 读回 `0xfffffe8e`（bits 0/8 清，
+    保护位不动），写回原值不恢复；FEAT_OVR_PLM 则是反方向 sticky（bits 5:6
+    开了写 0 不回，门清单 §3.7 的 0xef erratum）。共同判据：**同一上电周期
+    内写不能恢复本卡冷值，只有冷启动/PEX_RST 能**。推论：①"回锁"不能靠再写
+    stock 值实现，任何 PLM 写在本次上电内都是单向门；②冷值表必须逐块逐卡
+    记录出厂形态——`0xffffff8f` 与 `0xfffffffc`（bits 1:0 清）在本仓
+    2860/AD102/AD103/A6000 读档中都是出厂值，不能互判为"被动过"；③ssdiag
+    0.8.23 的 PLM 行只打印与 `0xffffff8f` 的差并注明对照本卡冷值，差不是
+    判决。出处见 [fuserow-ff-grammar](fuserow-ff-grammar.md) §六-6。
 
 ## 4. falcgen 工具面（本轮落地）
 

@@ -235,7 +235,7 @@ Cyridd 的报告把原因定位在“旧 WPR 覆盖了原厂 CPU-RM ACR 的代�
 - **对我们**：RTX 2070 与 40HX 同 die、同 8 GiB、同 FEAT/SEC2 族；我们的 cmp50 载荷已经产出 Cyridd 接受形的寄存器终态；我们的 WPR 几何正是他定义的“旧大堆”。**差距收敛为一个可测试的开关：small-WPR profile**（§9：已实测闭合，并落为 Turing 默认）。
 - **建议**：先做 Step 0（零写）确认 2070 + 目标驱动的 CPU-RM 可用；再做 Step 1（小堆 + ZERO）验证放置假设；只有 Step 1 绿才做 Step 2（小堆 + FULL）。不要把“Turing 必须 GSP”当成永久结论，也不要在没有 2070 显示/功耗数据前把它当成已替代方案。
 
-## 9. 实测定谳（2026-11-30，attempt7/8）：small-WPR 在 TU106 2070 成立，两驱动栈都接受
+## 9. 实测定谳（2026-11-30，attempt7/8）：small-WPR 在 TU106 2070 成立；legacy 系统内接受，GSP 交棒级 → 2026-12-02 系统内补绿（B 轮）
 
 §5 的阶梯实际执行比设计更陡（Step 0/1 的隔离轮被跳过，直接复合）：
 
@@ -247,7 +247,17 @@ Cyridd 的报告把原因定位在“旧 WPR 覆盖了原厂 CPU-RM ACR 的代�
 - §3.3 的 2×2 表补格：**小 WPR × 门开 × legacy = 接受**（TU106 台架）；大 WPR
   两格的 Code 43 / TDR 风暴维持原判——**拒绝是大 WPR 几何下的经验现象**，
   §0 的预判成立；
-- "Turing 必须 GSP"正式降级：TU106 上两条驱动栈都接受 payload 解锁终态；
+- "Turing 必须 GSP"正式降级：**attempt8（legacy）为系统内接受**；attempt7 的
+  GSP-ON 只有 **loader 交棒级**证据（日志到 HANDOFF-OUT 为止，无系统内 ssdiag，
+  2026-12-02 勘误），不能算系统内接受。2026-12-02 首次把 small-WPR + GSP-ON
+  送进系统（六写 stocktail 真写集）：loader 全绿但 Windows 拒收 → 级联 TDR →
+  FEAT 洗回厂（[evidence](evidence/tu106-six-plm-m3-1202/report.md)）；同栈
+  B 轮换回 field-proven 10 写 pivot 载荷（完整 `0xD27` 清理）→ Windows 接受，
+  **small-WPR×GSP 几何排除**，拒收变量=六写载荷终端；**B' 轮（pivot-6w-nofill
+  `f7cd0778`，同写集 + pivot `0xD27` 终端）系统内绿**——写集与 `0xD27` 终端
+  均被接受；修复候选 `six-stackpivot`（FF38 派发不变 + 二次栈第六写 + 完整
+  `0xD27` 清理，interp 绿）待门控单变量轮。实践：GSP 台架可用 small-WPR +
+  已验证载荷，六写 stocktail 真写集在修复轮定谳前暂勿用于 GSP；
   Cyridd 40HX（回锁形）→ 本台架（不关门形）跨两代载荷一致；loader 的
   small-WPR 已落为 **Turing 默认**（`small_wpr_effective`，GA/AD 保持大堆；
   `\tx-big-wpr.txt` / `wpr = big` 为显式回退，两几何臂同设 = 拒跑）；

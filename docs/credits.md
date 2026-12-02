@@ -82,9 +82,14 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   堆放置（960 KiB 小堆把 WPR 起址抬到原生 ACR 落点之外），并系统排除了
   FLR/可见寄存器清理/签名恢复等替代解释（WINDOWS_CPU_RM_HISTORY 对照表 +
   CPU_RM_SMALL_WPR 报告）。本仓库 2026-11-30 的 small-WPR 默认化
-  （attempt7/8 两驱动栈实机接受）直接以该几何为先验；`wpr = big` /
-  `\tx-big-wpr.txt` 是对这份先验的显式回退口。只使用其公开几何事实与实验
-  结果，未复制其代码/载荷（混合许可，MIT + GPL-2.0 + 第三方 fork）。
+  （attempt8 legacy 系统内接受；attempt7 GSP 仅交棒级，2026-12-02 勘误）直接以
+  该几何为先验；`wpr = big` / `\tx-big-wpr.txt` 是对这份先验的显式回退口。
+  2026-12-02 的 small-WPR×GSP 首次系统内测试拒收后，同日 B 轮同栈换 field-proven
+  10 写 pivot 载荷即被接受——**几何成立，拒收变量是六写 stocktail 载荷终端**；
+  B' 轮（pivot-6w-nofill `f7cd0778`，同写集 + pivot `0xD27` 终端）随后系统内绿，
+  修复候选 `six-stackpivot`（FF38 派发不变 + 完整 `0xD27` 清理）待门控单变量轮
+  （见 [evidence](evidence/tu106-six-plm-m3-1202/report.md)）。只使用其
+  公开几何事实与实验结果，未复制其代码/载荷（混合许可，MIT + GPL-2.0 + 第三方 fork）。
 
 ## 3b. 解锁后性能研究（软件栈适配）
 
@@ -120,6 +125,14 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
 - **[ga100-ff-tools](https://github.com/kprinssu/ga100-ff-tools)**（kprinssu）：GA100 FF
   capture/plan/simulate 工具链（52 寄存器表=我方 GA100 词典的独立第二源；IFF_RECORD
   0x820050 解码线索）。
+- **[90hx-vfi](https://github.com/aubrey3281/90hx-vfi)**（aubrey3281，MIT；例外物
+  `vendor/hwref` 下的 NVIDIA 机密寄存器头与 MSI boardview 未使用）：GA102
+  CMP 90HX 的只读熔丝/VFI 实测（768 行阵列布局、FF 记录区/保留行、goldilocks
+  窗口/烧写就绪判据、PDI 指纹）。该仓**未解锁、未烧丝**，程序性结论零验证。其
+  `ga102_ff_field_map.json` 自述为泄露 SDK 的派生，本项目**未导入**；ssdiag
+  0.8.23 只吸收原始扫描数据可独立复现的事实（尾段 0x240..0x2ff、11-bit 记录
+  形状、窗口/烧写就绪分层），并把这些事实的出处与边界写进
+  [fuserow-ff-grammar](fuserow-ff-grammar.md) §六。
 - **[pico-ga100vfi](https://github.com/dalzyu/pico-ga100vfi)**（dalzyu）·
   **[rp2040-glitch-tool](https://github.com/JosiahWhite/rp2040-glitch-tool)**
   （JosiahWhite）：GA100 电压故障注入的 RP2040/RP2350 工具线（I2C-only 四线方案与
