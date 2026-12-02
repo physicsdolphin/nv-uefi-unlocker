@@ -60,3 +60,9 @@ romcore/testdata/
 /.patches/
 /.upstream-pr/
 /.idea/
+
+# local bench packs / loader test personas (conversation-local scratch, never
+# project artifacts; payloads/logs stay local, evidence archives live under
+# docs/evidence/)
+/.ad10x-bench/
+/.ini-test-personas/
