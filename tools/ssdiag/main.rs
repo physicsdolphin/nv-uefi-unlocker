@@ -6735,9 +6735,21 @@ fn fuse_rir_read(
     if addr0 & 0xffff_0000 == 0xbadf_0000 || addr0 == 0xFFFF_FFFF {
         return Err(format!("FUSEADDR {addr0:#010x} unreadable - no RIR read performed"));
     }
-    if addr0 >= FUSE_MAX_ROWS {
+    // The resting FUSEADDR bound follows the per-die IFF domain when the
+    // record is readable. The GA100 fallback (512) aborted the default RIR
+    // read on the live GA106 (2026-12-03): Windows left FUSEADDR at the IFF
+    // end 0x23f=575, which is inside the GA10x 576-row domain but outside
+    // the GA100 cap. Same rule as the row dump's pre-check.
+    let iff = rd(fuse_iff(base));
+    let iff_readable = !(iff & 0xffff_0000 == 0xbadf_0000 || iff == 0xFFFF_FFFF);
+    let (cap, cap_src) = if iff_readable {
+        (iff_decode(iff).1 + 1, "IFF domain")
+    } else {
+        (FUSE_MAX_ROWS, "GA100 fallback")
+    };
+    if addr0 >= cap {
         return Err(format!(
-            "FUSEADDR {addr0} outside the {FUSE_MAX_ROWS}-row address cap - controller not in the expected state"
+            "FUSEADDR {addr0} outside the {cap}-row address cap ({cap_src}) - controller not in the expected state"
         ));
     }
     if dc0 & 0x2 != 0 {
@@ -9090,6 +9102,31 @@ mod tests {
         // Drop order: DEBUGCTRL restore, then FUSEADDR restore.
         assert_eq!(writes[writes.len() - 2], (fuse_debug(base), 0));
         assert_eq!(writes[writes.len() - 1], (fuse_addr(base), 8));
+    }
+
+    #[test]
+    fn rir_accepts_ga10x_iff_end_address() {
+        // Live GA106 2026-12-03: the driver rested FUSEADDR at the IFF end
+        // 575 (0x23f). The GA100 fallback cap (512) aborted the default RIR
+        // read even though 575 is a legal row in the GA10x 576-row domain.
+        let base = FUSE_BASE_GA100_LAYOUT;
+        let m = RirMock::new(base, 575, [0x1234_5678; 8]);
+        m.mem.borrow_mut().insert(fuse_iff(base), 0x023f_021e);
+        let rd = |off: u32| m.rd(off);
+        let wr = |off: u32, v: u32| m.wr(off, v);
+        let rows =
+            fuse_rir_read(&rd, &wr, base).expect("GA10x IFF-end FUSEADDR must not abort RIR");
+        assert_eq!(rows.len(), 8);
+        assert_eq!(m.addr(), 575, "FUSEADDR restored");
+
+        // One past the decoded domain still aborts (the guard is not gone).
+        let m2 = RirMock::new(base, 576, [0; 8]);
+        m2.mem.borrow_mut().insert(fuse_iff(base), 0x023f_021e);
+        let rd2 = |off: u32| m2.rd(off);
+        let wr2 = |off: u32, v: u32| m2.wr(off, v);
+        let err = fuse_rir_read(&rd2, &wr2, base).unwrap_err();
+        assert!(err.contains("576-row address cap"), "{err}");
+        assert_eq!(m2.writes.borrow().len(), 0);
     }
 
     #[test]

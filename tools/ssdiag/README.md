@@ -64,6 +64,11 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   and burn readiness (read-only, never a write recipe), PTOP topology counts,
   a fuse-domain SM line, and the FF append budget (pool rows vs free rows;
   claims the 0x201..0x205 reserve only when IFF starts at 0x206).
+  Live GA106 (2026-12-03) confirmed the tail shape (0x240..0x2ff 192/192
+  nonzero, 0x300..0x33f 0/64); its IFF starts at 0x21e, so the reserve hint
+  correctly stays off. The default RIR read now derives its resting-FUSEADDR
+  cap from the readable IFF domain (GA106 rests at 0x23f=575; the old
+  GA100 512 fallback aborted there).
   `--fuse-window` sweeps the whole 0x820000..0x825fff aperture; `--fuse-json`
   writes one schema object per card for offline differential work. The GA10x
   window/readiness offsets come from a public GA102 bench line's read-only
