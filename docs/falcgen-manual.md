@@ -63,15 +63,16 @@ falcgen 是一个**离线研究工具**（Rust，workspace 成员 `tools/falcgen
             payload 字节（SHA 对拍 golden）
 ```
 
-### 模块清单（约 3200 行，全部零依赖）
+### 模块清单（约 6400 行，全部零依赖）
 
 | 模块 | 行数 | 内容 | 验证 |
 |---|---|---|---|
 | `isa.rs` | 709 | envydis/falcon.c 18 表逐条转写（~380 条目）+ 变体门控（FUC5 = fuc3op+fuc4op+fuc5p；CRYPT 显式开启）+ 条件码表 | 与 envydis 助记符逐条一致 |
 | `decode.rs` | — | core-dis.c 引擎语义：`decode_one`（任意字节偏移可入——中项 gadget 天然支持）、`decode_linear`、`parse_lst` | 5 die 54,670 条零分歧 + 360 非规范偏移对拍 |
 | `scan.rs` | 119 | 前向行走 gadget 分类（LCall/DmemStore/DmemLoad/DmemImm/ParkSelf/LBra），未知字节容忍 | 已知代码入口 17/17 |
-| `interp.rs` | 1086 | 窄 fuc5 解释器：寄存器/栈/DMEM/IO/DMA/crypt 桩 + **环境模型**（服务邮箱 0xd000-0xd500、PRI 读服务 0xf27、fuse 行写、XDMA $xdbase+xdld/xdst/xdwait） | 15.8M 步真实流程；活帧链全实证 |
-| `synth.rs` | 291 | 帧文法引擎：TU102 帧循环语法（Geometry 参数化）+ GA102/AD102 put-list 模板 | 三家 golden 逐字节 |
+| `interp.rs` | 1243 | 窄 fuc5 解释器：寄存器/栈/DMEM/IO/DMA/crypt 桩 + **环境模型**（服务邮箱 0xd000-0xd500、PRI 读服务 0xf27、fuse 行写、XDMA $xdbase+xdld/xdst/xdwait）+ **全量 trace**（r0–r15/flags/preds 逐步 + DMEM/IO delta + 共享 sink） | 15.8M 步真实流程；活帧链全实证 |
+| `sim.rs` | 80 | `sim` 命令的族映射 + payload 语法自动识别（fill 众数字 + 派发字 → 入口契约，与钉死 harness 逐位一致） | 8 条无资产单测 + 2 条 env 门控 walk |
+| `synth.rs` | 2154 | 帧文法引擎：TU102 帧循环语法（Geometry 参数化）+ GA102/AD102 put-list 模板 + six/four/pivot/dive 各道 | 三家 golden 逐字节 |
 
 ### 关键逆向结论（设计依据，细节见调研底稿）
 
@@ -269,6 +270,77 @@ falcgen run TU102_sec_plain.bin --base 0x100 --steps 50000000 --break 0x39bb
 0x1d 描述符块头、0xb 使能位、0x47 canary-mismatch park。**trace 是唯一裁判**——
 状态码只指认"哪个检查"，`--trace` 才给"为什么"。
 
+### 4.4b `sim` — 全执行流程打印（四族，按架构选）
+
+```bash
+falcgen sim --sim <16|20|30|40> --payload <file> [--sec-dir <dir>] [--full-flow] \
+            [--steps N] [--out <file>] [--break <pc>] [--no-imem] [--no-dmem-dump] \
+            [--start-pc <hex>] [--start-sp <hex>] [--r0/--r1/--r3/--r9 <hex>]
+```
+
+`run` 的封装升级版：按**架构系列号**自动选族、加载资产、识别 payload 语法、
+打印**整个 falcon 执行流程**——静态 IMEM 反汇编 + 初始 DMEM + 逐步
+（汇编 + r0–r15 全 16 寄存器 + sp + flags + preds + 每条 DMEM 写 / IO 读写 delta）
++ 最终 DMEM + 解码后的 PRI 写链。`--sim` 映射：16→tu11x、20→tu102、30→ga102、
+40→ad102（也收族名/ die 名 tu106/ga106/ad107）。资产从 `--sec-dir` 或
+`FALCGEN_SEC_DIR` 读（TU102_run.bin；其余族 image_dbg[..0x100]+sec_plain 拼接）。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--payload` | 必填 | synth --out 产物（64000B）；语法自动识别 |
+| `--full-flow` | 关 | 走 SEC 入口全流程道（见下）；默认走链式 replay 道 |
+| `--steps` | replay 5M / full-flow 50M | 步预算 |
+| `--out` | stdout | trace 落文件（量大：6 写链 ~5 万行，328 写/全流程 ~百万行） |
+| `--no-imem` / `--no-dmem-dump` | 关 | 跳过静态 IMEM 反汇编 / 全量 DMEM hex dump（只留 trace+摘要） |
+| `--start-pc/--start-sp/--r0/--r1/--r3/--r9` | 自动 | 覆盖检测到的入口契约（异形 probe 用） |
+
+**两条道**：
+
+- **链式 replay（默认）**：payload 预载 DMEM 0x600，从该语法的劫持入口直接跑
+  ROP 链到 halt。入口契约由 `src/sim.rs::detect_lane` 从 payload 自身字节识别
+  （fill 众数字 + 派发字），与钉死测试 harness 逐位一致：
+  - tu102：fill 0xCBD→pivot（pc 0xCC8/sp 0xF950）；fill 0x4A7 且 [0xF938]=0x6140
+    →six FF38-$r3（pc 0x10B9/sp 0xFF50，r0/r1 从入口帧 0xF944/0xF940 读）；
+    否则 six FF40-$r2（r0/r1 从 0xF948/0xF944 读）。four 同 FF38。
+  - tu11x：six/four 均 FF40-$r2（pc 0x10B9/sp 0xFF50）。
+  - ga102：[0xF950]=0x1110→six（pc 0x1156/sp 0xFF3C）；否则 token/pivot（pc 0xD44/sp 0xFF3C）。
+  - ad102：[0xF950]=0x257E→six/four（pc 0x25C4/sp 0xFF3C）；否则 token/pivot/dive（pc 0x33FC/sp 0xFF40）。
+  四族六写链 + pivot/token 道**实测全绿**（见下验证）。
+- **`--full-flow`**：从 SEC 入口 VA 0x100 起步，用 TU102 meta/fuse/邮箱种子，
+  payload 经签名 DMA 交付，跑原厂 booter 流进劫持。**TU102 边界如实报告**：
+  13.8M 步后 expected-values 阶段 `reason=exit`、mbox0=0x1（常数响应过不去
+  meta 派生对账，见 §4.4 深流程边界）——payload 劫持在此模型下不 engage，
+  trace 里的 triplet 是 booter 自身熔丝写而非载荷链。GA/AD/TU116 无全流程种子，
+  同种子跑会在各自首个 meta/fuse 检查处停，trace 指认边界。推进过 expected-values
+  需要 meta 派生响应建模（有界后续，非本命令范围）。
+
+**IMEM 说明**：falcon 哈佛架构 IMEM 运行期只读、永不改——故开头 dump 一次
+（全静态反汇编），不存在"逐步 IMEM 状态"。逐步变化的是 DMEM（写 delta）与寄存器。
+
+**pivot 容量验证（2026-12-03，sim 实测）**：
+
+| 模式 | 硅片 | interp sim | 判读 |
+|---|---|---|---|
+| GA102（30 系）59 写 pivot-cycle | 59/59（GA106 attempt B6，WITNESS 0xc0de2019） | **59/59 全绿** + cleanup 尾部，末写 0xc0de101d（base 0xC0DE_1000 的完整遍历残值） | interp 复现硅片容量 |
+| TU102（20 系）328 写 pivot-cycle | 328/328（attempt10，CANARY-PRE 0xc0de101d） | **~29 写后终止**（一个 cycle 周期）；pivot-cycle 20→22/22 绿 | interp writer-body 模型缺口（~pitch 30 stall，文档既有）；均匀 0xCBD 值的 plain pivot 道钉死 150（chain_replay），cycle 值模式更早暴露缺口 |
+| AD102（40 系）pivot | 无 | 无 pivot 道 | census 封闭：无 mov-sp 载体、五道墙（含硅片对齐墙）；**59 写容量属 GA10X 非 AD10X** |
+
+**结论**：sim 是 interp 的忠实窗口——它如实暴露模型既有上限（TU102 writer 深度、
+全流程 expected-values），不掩盖、不伪造绿。生成器几何上 admit 328、硅片已证；
+interp 复现到其模型容量为止。`tests/sim_lane.rs` 把 lane 检测（无资产单测 8 条）
+与检测道 walk（env 门控 2 条）钉成回归。
+
+```bash
+# 20 系六写链全执行流程（落文件）
+falcgen synth --family tu102 --gate six-stocktail --out p.bin
+falcgen sim --sim 20 --payload p.bin --out trace.txt
+# 30 系 59 写 pivot 验证
+falcgen synth --family ga102 --gate pivot-cycle --cycle-count 59 --out ga59.bin
+falcgen sim --sim 30 --payload ga59.bin --no-imem --no-dmem-dump --steps 3000000
+# TU102 全流程（SEC 入口→expected-values 边界，~1.7 分钟）
+falcgen sim --sim 20 --payload p.bin --full-flow --no-imem --no-dmem-dump --out ff.txt
+```
+
 ### 4.5 `synth` — payload 合成
 
 ```bash
@@ -305,10 +377,10 @@ tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表（含各族 g
 
 | 系 | 家族（文法） | 传统模式 | recipes 六写 `--gate six` | pivot `--gate pivot` |
 |---|---|---|---|---|
-| 20 系 | tu102（TU10x） | **2 写**；b0ec9029 金标（attempt3 时代 FIELD-PROVEN；attempt12-15 时代窗口文法对本机派发栈深漂移敏感，台架现役推荐 pivot） | **6 写，实机未验证成功**（v3 $r2 派发契约；attempt12-14 上硅四连败，FIELD-FAILED 警示已挂——实机用 pivot） | **2..=328 写，FIELD-PROVEN**（CMP50 stockflow attempt5/9/10/14；固定窗口前缀 FEAT+SS0，用户写链填次级槽/pitch 栅格） |
-| 16 系 | tu11x（TU116/117） | **2 写**；c79208ac 金标 | **6 写，replay 全绿 / FIELD-UNPROVEN**（TU102 v3 契约 + TU116 exit 双胞胎 0x7e9a + 栈词种 3；**16 系台架卡已就位待首秀**） | **0：census 四路关闭**——无 `mov $sp` 载具（stockflow 不可行）、无大 \|imm\| 单跳、负 imm 全奇净步距（-0x27/-1/+15，对齐墙类）、对齐正步距最大 +0xAC 跨不过 0x000-0x600 非控区（wrap 语义未证亦无需证） |
+| 20 系 | tu102（TU10x） | **2 写**；b0ec9029 金标（attempt3 时代 FIELD-PROVEN；attempt12-15 时代窗口文法对本机派发栈深漂移敏感，台架现役推荐 pivot） | **6 写：FF38-$r3 + stockflow 终端（`--gate six-stocktail`）FIELD-GREEN 2026-12-02**（round #9 硅片：WITNESS 终值对 `0x1488=0xc0de0003` + mbox0=0 + HALT）；**真 PLM/SS 写集 2026-12-02 loader-GREEN（六写读回 + HALT）但 Windows GSP 拒收**（级联 TDR 洗回厂）；同日 B 轮同栈换 10 写 pivot 载荷被接受 → **small×GSP 几何排除，六写终端是变量**；B' 轮（pivot-6w-nofill `f7cd0778`，完整 `0xD27` 收尾）**系统内绿** → 写集与 `0xD27` 终端均被接受。**修复候选 `--gate six-stackpivot`**：FF38 派发逐字节保留，第六写搬 CMP50 二次栈（DMEM 0xC100），端块补全 `0xD27` 四笔 PRI 清理 + `0x1CDD`/`0x7C43` 阶梯；interp 全绿（`recipes6_probe::synth_six_tu102_stackpivot_replays_green`），**FIELD-UNPROVEN，待 owner 门控单变量轮**；[evidence](evidence/tu106-six-plm-m3-1202/report.md)；旧 `--gate six` 的 0x6521 级联仍 FIELD-FAILED，勿用；**4 写范式 `--gate four`（2026-12-02）**：N-stop 六写法停在第 4 写 + b0ec9029 金标自带终端（0x802F plain ret → 0x7EA4 = 0xCCB PRI 清理 → 0x1CDD → 0x7C43；无 pivot/无倒跳/无二次栈），**FIELD-RED 2026-12-02**（四写全落，但 0xCCB selector-3 读回对 held service slot 不符 → mbox0=0x35、0xD27 release 未跑 → Windows GSP 拒收；interp 已修：held 0x8E0C..=0x8E18 读非零、write-type release 清零，回放=0x35） | **2..=328 写，FIELD-PROVEN**（CMP50 stockflow attempt5/9/10/14；固定窗口前缀 FEAT+SS0，用户写链填次级槽/pitch 栅格） |
+| 16 系 | tu11x（TU116/117） | **2 写**；c79208ac 金标 | **6 写，replay 全绿 / FIELD-UNPROVEN**（TU102 v3 契约 + TU116 exit 双胞胎 0x7e9a + 栈词种 3；**16 系台架卡已就位待首秀**；**4 写范式 `--gate four`（2026-12-02）**：N-stop 六写法 1..=4 + TU116 自带 stock 终端（0x1F89 shuffle → 0x7E9A/0x7EAA 清理 → exit，即六写 Cascade 终端下移两帧），无 pivot/无倒跳（16 系本来也没有），interp 绿（4 写 + cleanup ack + reason=exit），FIELD-UNPROVEN；**这是 16 系研究载荷**——`--gate ss` 的 2 写只够解锁） | **0：census 四路关闭**——无 `mov $sp` 载具（stockflow 不可行）、无大 \|imm\| 单跳、负 imm 全奇净步距（-0x27/-1/+15，对齐墙类）、对齐正步距最大 +0xAC 跨不过 0x000-0x600 非控区（wrap 语义未证亦无需证） |
 | 30 系 | ga102（GA 线） | **1 写**；2a0aa1f8 金标，任意 A/V | **6 写，FIELD-PROVEN**（GA106 B5：canary-pre 6/6） | **2..=59 写，FIELD-PROVEN**（GA106 B6：depth59 59/59 满走精确命中；writes[0] 结构性固定 = PLM flip，writes[1..] 自由） |
-| 40 系 | ad102（Ada） | **恰 4 写**；44c36b2d 金标（AD106 三台硅 + family 粒度；bar1 预设同容量） | **6 写，FIELD-PROVEN**（AD107 G614JV 首发三证全中；0x256F 系直入文法逐构建重推导——recipes 原版移植按发布即坏，probe 钉死） | **0：五墙终局**（设计四墙 + 硅对齐墙 EXCI=0x00acd59c，docs/pivot-research.md §6） |
+| 40 系 | ad102（Ada） | **恰 4 写**；44c36b2d 金标（AD106 三台硅 + family 粒度；bar1 预设同容量） | **6 写，FIELD-PROVEN**（AD107 G614JV 首发三证全中；0x256F 系直入文法逐构建重推导——recipes 原版移植按发布即坏，probe 钉死）；**4 写范式 `--gate four`（2026-12-02）**：N-stop 六写法 1..=4 + Ada 自带 stock 终端（0x7A02 marker gadget → 0x31B5 发布 0x67b00001 → 0x771E exit；终端帧 DMEM 0xFF9C），无 pivot（40 系本来也没有），interp 绿（4 写 + marker + reason=exit），FIELD-UNPROVEN | **0：五墙终局**（设计四墙 + 硅对齐墙 EXCI=0x00acd59c，docs/pivot-research.md §6） |
 
 矩阵命令（写链一律自由 A/V；六写 1..=6 条不足重复末项 = kmod 批量语义）：
 
@@ -323,7 +395,12 @@ falcgen synth --family ad102 --writes 0x1fa7cc=0xfffff0ff,0x9a0148=0xffffffff,0x
 falcgen synth --family tu11x --gate six --writes 0x409650=0xffffffff,0x409664=0x88888888,0x40966c=0x8,0x1fa828=0x0,0x1fa824=0x1ffffe00,0x1488=0xc0de0001  # 16 系：待台架首秀
 falcgen synth --family ga102 --gate six --writes ...   # 30 系：B5 实证
 falcgen synth --family ad102 --gate six --writes ...   # 40 系：G614JV 实证（stock marker 0x67b00001 结构性）
-falcgen synth --family tu102 --gate six --writes ...   # 20 系：FIELD-FAILED，勿上实机
+falcgen synth --family tu102 --gate six-stocktail --writes 0x409650=0xffffffff,0x409664=0x88888888,0x40966c=0x8,0x1fa828=0x0,0x1fa824=0x1ffffe00,0x1488=0xc0de0001  # 20 系 M3 解锁写集（几何/尾块 round #9 FIELD-GREEN；真写集 2026-12-02 loader-GREEN，Windows GSP 拒收；B/B' 定谳=载荷终端，六写 stocktail 暂勿用于 GSP）
+falcgen synth --family tu102 --gate six-stackpivot --writes 0x409650=0xffffffff,0x409664=0x88888888,0x40966c=0x8,0x1fa828=0x0,0x1fa824=0x1ffffe00,0x1488=0xc0de0001  # 20 系六写终端修复候选：FF38 派发不变 + 二次栈第六写 + 完整 0xD27 清理；interp 绿，FIELD-UNPROVEN
+falcgen synth --family tu102 --gate four   # 4 写范式（默认 door+SS0+SS1+WPR2_HI）+ b0ec9029 金标终端 0x7EA4；no pivot；FIELD-RED 2026-12-02（mbox0=0x35 = held service slot 读回不符，0xD27 未跑，GSP 拒收；interp 已按 held 模型回放 0x35）
+falcgen synth --family tu11x --gate four   # 16 系 4 写范式：N-stop 六写 + TU116 stock 终端 0x1F89/0x7E9A；no pivot/倒跳，interp 绿，FIELD-UNPROVEN
+falcgen synth --family ad102 --gate four   # 40 系 4 写范式（默认 = bar1 四写链）+ Ada stock 终端 0x7A02/0x31B5/0x771E；no pivot，interp 绿，FIELD-UNPROVEN
+falcgen synth --family tu102 --gate six --writes ...   # 20 系旧级联：FIELD-FAILED，勿上实机
 
 # pivot 任意写
 falcgen synth --family tu102 --gate pivot --writes A=V,...                  # 2..=328
@@ -355,7 +432,8 @@ r6=0xC100 → 0x64EC mov $sp $r6）→ 次级栈（SS1/relock/XP3G×4/WPR2/SEC2
 解保护）→ INV_INS 自毁停机。relock 尾 = 驱动看到 stock PLM（交棒接受度
 解）；终态 PLM=0x8f + SS 锁存 = 合法解锁形。pivot-10w = **10 写不关门链**
 预设（SS1 / WPR2 HI 清 + LO 恢复冷值 / SEC2 解保护×2 / 五枚 SW_SCRATCH
-标记，无 relock 尾；2036fd08 = attempt7/8 两驱动栈都接受的 H 载荷）。
+标记，无 relock 尾；2036fd08 = attempt7/8 的 H 载荷——**attempt8 legacy 系统内接受；
+attempt7 GSP 仅交棒级证据（无系统内 ssdiag），2026-12-02 勘误**）。
 参数化：≤10 写与金标逐字节一致；**>10 走 pitch 栅格拼接**（续接点
 V10+0x30=0xBCFC，非 0xBD00，差 4 字节相位即死；12 词模板每 0x30 续写，
 尾块整体上移；几何容量 328 = 0xF910 窗口下界；回放实证 150 写，150-328

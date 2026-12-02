@@ -1,10 +1,14 @@
 use falcgen::{compo, decode, isa, scan};
+use falcgen::sim::{detect_lane, family_of, SimLane};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::io::{BufWriter, Write};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate six-direct [--writes ...] (tu102: v3 FF40 dispatch + the 3.0.0-beta plain-ret exit hop) | --gate restore (ga102, 46-write max-restore) | --gate bar1 --bar1-size <GiB> | --gate dive [--dive-hops N] (ad102 zero-write walk probe)) [--marker <hex>] [--golden <file>] [--out <file>]"
+        "usage: falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]\n       falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...]\n       falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>]\n       falcgen lst-compare <file> <reference.lst> --base <va>\n       falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] [--sig-hex XX..] [--break <pc>] [--no-stop-after-dma]\n       falcgen sim --sim <16|20|30|40> --payload <file> [--sec-dir <dir>] [--full-flow] [--steps N] [--out <file>] [--break <pc>] [--start-pc <hex>] [--start-sp <hex>] [--r0 <hex>] [--r1 <hex>] [--r3 <hex>] [--r9 <hex>] [--no-imem] [--no-dmem-dump]\n       falcgen synth [--family tu102|tu11x|ga102|ad102] (--writes <addr>=<val>,... | --gate ss | --gate pivot [--writes ...] | --gate pivot-10w | --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] | --gate six [--writes <addr>=<val>,... (1..=6)] | --gate six-stocktail [--writes ...] (tu102: FF38 six-write + the stockflow terminal) | --gate six-stackpivot [--writes ...] (tu102: FF38 five-write + CMP50 secondary write-6 + the full pivot terminal incl. 0xD27 cleanup + 0x1CDD/0x7C43) | --gate four [--writes ... (1..=4)] (tu102|tu11x|ad102: N-stop six-grammar + the family's own stock handoff terminal - the no-pivot 4-write paradigm for the 16/40-series) | --gate six-direct [--writes ...] (tu102: v3 FF40 dispatch + the 3.0.0-beta plain-ret exit hop) | --gate restore (ga102, 46-write max-restore) | --gate bar1 --bar1-size <GiB> | --gate dive [--dive-hops N] (ad102 zero-write walk probe)) [--marker <hex>] [--golden <file>] [--out <file>]"
     );
     std::process::exit(2);
 }
@@ -34,6 +38,7 @@ fn main() -> ExitCode {
         Some("composite") => cmd_composite(&args[1..]),
         Some("lst-compare") => cmd_lst_compare(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
+        Some("sim") => cmd_sim(&args[1..]),
         _ => usage(),
     }
     ExitCode::SUCCESS
@@ -107,8 +112,15 @@ fn cmd_synth(args: &[String]) {
         );
         std::process::exit(2);
     }
-    if gate.is_some() && writes_s.is_some() && !matches!(gate.as_deref(), Some("pivot") | Some("six")) {
-        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize, and --gate six, whose frame slots the writes fill)");
+    if gate.is_some()
+        && writes_s.is_some()
+        && !matches!(
+            gate.as_deref(),
+            Some("pivot") | Some("six") | Some("six-stocktail") | Some("six-stackpivot")
+            | Some("four")
+        )
+    {
+        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize, and --gate six/six-stocktail/six-stackpivot/four, whose frame slots the writes fill)");
         std::process::exit(2);
     }
 
@@ -127,7 +139,7 @@ fn cmd_synth(args: &[String]) {
                 eprintln!("falcgen synth: --gate pivot-10w is tu102-only (the field-proven no-close chain)");
                 std::process::exit(2);
             }
-            gate_desc = "pivot-10w (FIELD-PROVEN 10-write NO-CLOSE chain: SS1 arm + WPR2 HI clear/LO restore-cold + SEC2 unprotect x2 + five SW_SCRATCH depth markers, NO relock tail; the bytes both driver stacks accepted on the TU106 bench 2026-11-30, sha 2036fd08)".to_string();
+            gate_desc = "pivot-10w (FIELD-PROVEN 10-write NO-CLOSE chain: SS1 arm + WPR2 HI clear/LO restore-cold + SEC2 unprotect x2 + five SW_SCRATCH depth markers, NO relock tail; the bytes the legacy stack accepted in-system on the TU106 bench 2026-11-30, sha 2036fd08 - attempt7's GSP-ON run was handoff-only, 2026-12-02 correction)".to_string();
             falcgen::synth::PIVOT_TENW_NOCLOSE.to_vec()
         }
         Some("pivot-cycle") => {
@@ -274,6 +286,116 @@ fn cmd_synth(args: &[String]) {
             proven = !matches!(family.as_str(), "tu102" | "tu11x");
             six_writes
         }
+        Some("six-stocktail") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate six-stocktail is tu102-only (the FF38 contract + the CMP50 stockflow terminal)");
+                std::process::exit(2);
+            }
+            let six_writes = match writes_s {
+                Some(s) => s
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|w| {
+                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
+                        (
+                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
+                                .expect("addr"),
+                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
+                                .unwrap_or(0),
+                        )
+                    })
+                    .collect::<Vec<(u32, u32)>>(),
+                None => falcgen::synth::preset_ss("tu102").expect("ss preset exists"),
+            };
+            if six_writes.is_empty() || six_writes.len() > falcgen::synth::SIX_MAX_WRITES {
+                eprintln!(
+                    "falcgen synth: --gate six-stocktail takes 1..={} writes (got {})",
+                    falcgen::synth::SIX_MAX_WRITES,
+                    six_writes.len()
+                );
+                std::process::exit(2);
+            }
+            gate_desc = "six-stocktail tu102 (FF38-$r3 six-write chain + the CMP50 stockflow FIELD-PROVEN terminal: frame-6 -> 0x1CDD mailbox publisher (mbox0 <- r10 = 0, the loader's halt witness) -> planted 0xF9E0 = 0x7C43 terminal ladder (poll 0x9100/0x10100, writes 0x10100=0x101, clears the regfile, reaches `exit` @0x7D34 = CPUCTL HALT - exactly what the loader BooterWait::Halt wants); replaces round #6's 0x6521 SE/CSB cascade; only 10 tail bytes differ from the round-6 FF38 payload (0xF9D4..0xF9F1) - writes/body/frames identical, single-variable isolation; the pivot's upstream 0x5FF/0xD27 links do NOT fit (their pc slot lands at DMEM 0x10000, one word past top); round #6 FAIL-WITNESS: 0x1488=0xc0de0003 0x148c=0xc0de0033 = all six writes landed in order (cascade tail); round #9 FIELD-GREEN 2026-12-02: WITNESS-TU10X shows the same final pair with mbox0=0 + core halted - the grafted 0x7C43 ladder reached exit @0x7D34 (ctrl marker write set, TU106 bench); interp green (recipes6_probe::synth_six_tu102_stocktail_replays_green))".to_string();
+            proven = true;
+            six_writes
+        }
+        Some("six-stackpivot") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate six-stackpivot is tu102-only (the FF38 contract + the CMP50 secondary stack + the full pivot terminal)");
+                std::process::exit(2);
+            }
+            let six_writes = match writes_s {
+                Some(s) => s
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|w| {
+                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
+                        (
+                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
+                                .expect("addr"),
+                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
+                                .unwrap_or(0),
+                        )
+                    })
+                    .collect::<Vec<(u32, u32)>>(),
+                None => falcgen::synth::preset_ss("tu102").expect("ss preset exists"),
+            };
+            if six_writes.is_empty() || six_writes.len() > falcgen::synth::SIX_MAX_WRITES {
+                eprintln!(
+                    "falcgen synth: --gate six-stackpivot takes 1..={} writes (got {})",
+                    falcgen::synth::SIX_MAX_WRITES,
+                    six_writes.len()
+                );
+                std::process::exit(2);
+            }
+            gate_desc = "six-stackpivot tu102 (FF38-$r3 six-write dispatch + the FULL FIELD-PROVEN pivot terminal - the stocktail repair: writes 1..5 ride the FF38 frames, write 5's tail links pc [0xFFC4]=0x5FF at sp=0xFFC8 (the field-proven pivot link), the 0x5FF pop7 frame carries r6=0xC100 and pc=0x64EC, 0x64EC pivots sp to the CMP50 secondary stack, canary-checks [0xC100] vs [0x6140], and re-enters the stock slot grammar for write 6 (0x5FF -> 0xCBD token -> 0x1F89 form -> 0x10AA writer); the end block then runs the pivot terminal verbatim: stock tail -> 0x5FF -> 0xD27 PRI cleanup (D200=0/D100=0x8E18/D200=0xC2/D100=0x8E08 - the four service-mailbox writes the 8-word in-window budget could never fit) -> 0xCBD token -> 0x1CDD publisher (mbox0=0) -> 0x7C43 terminal ladder -> `exit` @0x7D34 = CPUCTL HALT; write order preserved 1..6; interp green (recipes6_probe::synth_six_tu102_stackpivot_replays_green); FIELD-UNPROVEN - the M3 terminal repair for the six-write real write set)".to_string();
+            proven = false;
+            six_writes
+        }
+        Some("four") => {
+            if !matches!(family.as_str(), "tu102" | "tu11x" | "ad102") {
+                eprintln!("falcgen synth: --gate four is tu102|tu11x|ad102-only (the N-stop six-grammar + the family's own stock handoff terminal; the 16/40-series have neither a pivot carrier nor a reverse jump)");
+                std::process::exit(2);
+            }
+            let four_writes = match writes_s {
+                Some(s) => s
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|w| {
+                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
+                        (
+                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
+                                .expect("addr"),
+                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
+                                .unwrap_or(0),
+                        )
+                    })
+                    .collect::<Vec<(u32, u32)>>(),
+                None => {
+                    if family == "ad102" {
+                        falcgen::synth::preset_ss("ad102").expect("ss preset exists for ad102")
+                    } else {
+                        falcgen::synth::preset_four(&family)
+                            .expect("four preset exists for tu102|tu11x")
+                    }
+                }
+            };
+            if four_writes.is_empty() || four_writes.len() > falcgen::synth::FOUR_MAX_WRITES {
+                eprintln!(
+                    "falcgen synth: --gate four takes 1..={} writes (got {})",
+                    falcgen::synth::FOUR_MAX_WRITES,
+                    four_writes.len()
+                );
+                std::process::exit(2);
+            }
+            gate_desc = match family.as_str() {
+                "tu102" => "four tu102 (N-stop six-grammar: 1..=4 FF38-$r3 writes, then the pinned golden b0ec9029's own stock handoff terminal in-window - write N's tail pc = 0x802F plain ret, the ret pops 0x7EA4 = 0xCCB selector-3 PRI cleanup -> 0x1CDD mailbox publish -> 0x7C43 park -> `exit` @0x7D34; no stack pivot, no reverse jump, no secondary stack; N=4 terminal frame at DMEM 0xFF98, terminal entry sp=0xFFB4 (0x4C headroom); FIELD-RED 2026-12-02 (bench witness 3b0efd47...): the four writes land but the 0xCCB selector-3 readback mismatches the HELD service slot (mbox0=0x35) and the 0xD27 release never runs - the 0x7EA4 terminal needs the golden's token prefix; interp updated to model the held 0x8E0C..=0x8E18 slots and now replays the field-consistent 0x35, not the old false-green 0x1A; not usable as a stock-ending 4-write)".to_string(),
+                "tu11x" => "four tu11x (N-stop six-grammar: 1..=4 v3 $r2@FF40 writes, then the TU116 stock handoff twin translated two 0x18 frames down - write N's frame carries r0=1/pc=0x1F89 (shuffle r10<-r0), the shuffle's $r2 pc = 0x7E9A, cleanup argument 3; 0x7E9A/0x7EAA runs the TU116 cleanup and reaches the TU116 exit; no pivot, no reverse jump - the 16-series census has neither; N=4 terminal frame at 0xFF98, exit sp=0xFFC4 (0x3C headroom); interp green on TU116_image_dbg+sec_plain with 4 writes + cleanup ack + reason=exit; FIELD-UNPROVEN - replay-green only, no TU11x silicon round yet; this is the 16-series research vehicle: the plain ss gate only carries 2 writes)".to_string(),
+                _ => "four ad102 (N-stop six-grammar: 1..=4 v3 Ada writes, then the stock marker terminal translated two 0x18 frames down - write N's frame carries r0=0x67B00001/pc=0x7A02, the gadget publishes I[0x1000]=marker via 0x31B5 and exits through 0x771E; no pivot (Ada's five-wall census has no carrier); N=4 terminal frame at DMEM 0xFF9C, exit sp=0xFFC4 (0x3C headroom); interp green on AD102_image_dbg+sec_plain with the native four-write Ada chain + mbox0=0x67B00001 + reason=exit; FIELD-UNPROVEN as a four-write payload - the six-write form is FIELD-PROVEN on AD107 G614JV, the native four-write mode is the separate 44c36b2d grammar)".to_string(),
+            };
+            proven = false;
+            four_writes
+        }
         Some("restore") => {
             if family != "ga102" {
                 eprintln!("falcgen synth: --gate restore is ga102-only (the cold-value table is the 10de:2504 B1 sample - other cards regenerate from their own SAMPLE output)");
@@ -327,7 +449,7 @@ fn cmd_synth(args: &[String]) {
             Vec::new()
         }
         Some(other) => {
-            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-10w|pivot-cycle|bar1|dive)");
+            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-10w|pivot-cycle|six|six-stocktail|six-stackpivot|four|six-direct|restore|bar1|dive)");
             std::process::exit(2);
         }
         None => {
@@ -377,6 +499,9 @@ fn cmd_synth(args: &[String]) {
             | Some("pivot-10w")
             | Some("pivot-cycle")
             | Some("six")
+            | Some("six-stocktail")
+            | Some("six-stackpivot")
+            | Some("four")
             | Some("restore")
             | Some("dive")
     ) && writes.len() > budget
@@ -419,6 +544,21 @@ fn cmd_synth(args: &[String]) {
         }
         "tu102" | "tu11x" | "ga102" | "ad102" if gate.as_deref() == Some("six") => {
             falcgen::synth::synth_six(family.as_str(), &writes)
+        }
+        "tu102" if gate.as_deref() == Some("six-stocktail") => {
+            falcgen::synth::synth_six_tu102_r3_stocktail(&writes)
+        }
+        "tu102" if gate.as_deref() == Some("six-stackpivot") => {
+            falcgen::synth::synth_six_tu102_r3_stackpivot(&writes)
+        }
+        "tu102" if gate.as_deref() == Some("four") => {
+            falcgen::synth::synth_four_tu102_r3_golden(&writes)
+        }
+        "tu11x" if gate.as_deref() == Some("four") => {
+            falcgen::synth::synth_four_tu11x(&writes)
+        }
+        "ad102" if gate.as_deref() == Some("four") => {
+            falcgen::synth::synth_four_ad102(&writes)
         }
         "tu102" if gate.as_deref() == Some("six-direct") => {
             falcgen::synth::synth_six_tu102_direct(&writes)
@@ -897,5 +1037,235 @@ fn cmd_run(args: &[String]) {
             }
             a += 4;
         }
+    }
+}
+
+/// Full static IMEM listing (the falcon's Harvard IMEM is read-only at
+/// runtime - it never changes, so it is dumped once, not per step).
+fn dump_imem(w: &mut dyn Write, buf: &[u8]) {
+    for insn in decode::decode_linear(buf, 0, isa::FUC5_CRYPT) {
+        if insn.is_unknown() {
+            let _ = writeln!(w, "{:06x} n={} {} [unknown: {}]", insn.pos, insn.oplen, insn.render(),
+                insn.unknown.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        } else {
+            let _ = writeln!(w, "{:06x} n={} {}", insn.pos, insn.oplen, insn.render());
+        }
+    }
+}
+
+/// Full DMEM hex dump (16 bytes/line, offset + hex + ASCII).
+fn dump_dmem(w: &mut dyn Write, dmem: &[u8]) {
+    for (i, chunk) in dmem.chunks(16).enumerate() {
+        let hex = chunk.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+        let ascii = chunk.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect::<String>();
+        let _ = writeln!(w, "{:06x}  {:<47}  |{ascii}|", i * 16, hex);
+    }
+}
+
+/// Fold the fuse-window IO triplets (FUSEADDR 0x1c100 / FUSEDATA 0x1c200 /
+/// FUSECTRL 0x1c000) into logical PRI writes, in chain order.
+fn fold_writes(iw: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 2 < iw.len() {
+        if iw[i].0 == 0x1C100 && iw[i + 1].0 == 0x1C200 && iw[i + 2].0 == 0x1C000 {
+            out.push((iw[i].1, iw[i + 1].1));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `falcgen sim --sim <16|20|30|40> --payload <file>`: run the family's
+/// decrypted booter against a payload and print the WHOLE falcon execution
+/// - static IMEM listing, initial DMEM, per-step assembly + all 16 GPRs +
+/// flags + preds + every DMEM write / IO read-write delta, then the final
+/// DMEM and the decoded PRI write chain. Two lanes:
+///   * chain-replay (default): the payload is preloaded at DMEM 0x600 and
+///     execution starts at the detected grammar's hijack entry - the
+///     complete payload walk from entry to halt (green on all four families).
+///   * --full-flow: execution starts at the SEC entry (VA 0x100) with the
+///     TU102 meta/fuse/mailbox seed and the payload delivered through the
+///     signature DMA - the stock booter flow into the hijack. The TU102
+///     model's documented boundary (expected-values status=1) and the
+///     other families' unseeded flow are reported honestly, not hidden.
+fn cmd_sim(args: &[String]) {
+    let mut sim: Option<String> = None;
+    let mut payload_path: Option<String> = None;
+    let mut sec_dir: Option<String> = None;
+    let mut steps: Option<u64> = None;
+    let mut out: Option<String> = None;
+    let mut brk: Option<u32> = None;
+    let mut full_flow = false;
+    let mut no_imem = false;
+    let mut no_dmem_dump = false;
+    let mut start_pc: Option<u32> = None;
+    let mut start_sp: Option<u32> = None;
+    let mut o_r0: Option<u32> = None;
+    let mut o_r1: Option<u32> = None;
+    let mut o_r3: Option<u32> = None;
+    let mut o_r9: Option<u32> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--sim" => sim = Some(it.next().expect("--sim value").to_string()),
+            "--payload" => payload_path = Some(it.next().expect("--payload value").to_string()),
+            "--sec-dir" => sec_dir = Some(it.next().expect("--sec-dir value").to_string()),
+            "--steps" => steps = Some(parse_num(it.next().expect("--steps value"))),
+            "--out" => out = Some(it.next().expect("--out value").to_string()),
+            "--break" => brk = Some(parse_num(it.next().expect("--break value")) as u32),
+            "--full-flow" => full_flow = true,
+            "--no-imem" => no_imem = true,
+            "--no-dmem-dump" => no_dmem_dump = true,
+            "--start-pc" => start_pc = Some(parse_num(it.next().expect("--start-pc value")) as u32),
+            "--start-sp" => start_sp = Some(parse_num(it.next().expect("--start-sp value")) as u32),
+            "--r0" => o_r0 = Some(parse_num(it.next().expect("--r0 value")) as u32),
+            "--r1" => o_r1 = Some(parse_num(it.next().expect("--r1 value")) as u32),
+            "--r3" => o_r3 = Some(parse_num(it.next().expect("--r3 value")) as u32),
+            "--r9" => o_r9 = Some(parse_num(it.next().expect("--r9 value")) as u32),
+            other => {
+                eprintln!("falcgen sim: unknown argument '{other}'");
+                std::process::exit(2);
+            }
+        }
+    }
+    let sim = sim.unwrap_or_else(|| {
+        eprintln!("falcgen sim: --sim <16|20|30|40> required");
+        std::process::exit(2);
+    });
+    let family = family_of(&sim).unwrap_or_else(|| {
+        eprintln!("falcgen sim: unknown --sim '{sim}' (16|20|30|40 or tu11x|tu102|ga102|ad102)");
+        std::process::exit(2);
+    });
+    let payload_path = payload_path.unwrap_or_else(|| {
+        eprintln!("falcgen sim: --payload <file> required");
+        std::process::exit(2);
+    });
+    let payload = read_file(payload_path.clone());
+    let dir = sec_dir
+        .or_else(|| std::env::var("FALCGEN_SEC_DIR").ok())
+        .unwrap_or_else(|| {
+            eprintln!("falcgen sim: --sec-dir <dir> or FALCGEN_SEC_DIR required (the decrypted booter assets; never in git)");
+            std::process::exit(2);
+        });
+    let dir = std::path::PathBuf::from(dir);
+    let splice = |img: &str, sec: &str| -> Vec<u8> {
+        let i = read_file(dir.join(img).to_string_lossy().into_owned());
+        let s = read_file(dir.join(sec).to_string_lossy().into_owned());
+        assert!(i.len() > 0x100, "{img} too short for the NS stub");
+        let mut b = i[..0x100].to_vec();
+        b.extend_from_slice(&s);
+        b
+    };
+    let (booter, booter_path) = match family {
+        "tu102" => (read_file(dir.join("TU102_run.bin").to_string_lossy().into_owned()), "TU102_run.bin"),
+        "tu11x" => (splice("TU116_image_dbg.bin", "TU116_sec_plain.bin"), "TU116_image_dbg[..0x100]+TU116_sec_plain"),
+        "ga102" => (splice("GA102_image_dbg.bin", "GA102_sec_plain.bin"), "GA102_image_dbg[..0x100]+GA102_sec_plain"),
+        "ad102" => (splice("AD102_image_dbg.bin", "AD102_sec_plain.bin"), "AD102_image_dbg[..0x100]+AD102_sec_plain"),
+        _ => unreachable!(),
+    };
+
+    // The trace sink: a file (--out) or stdout, shared with the interpreter.
+    let sink: Rc<RefCell<dyn Write>> = match &out {
+        Some(path) => Rc::new(RefCell::new(BufWriter::new(
+            std::fs::File::create(path).unwrap_or_else(|e| {
+                eprintln!("falcgen sim: cannot create {path}: {e}");
+                std::process::exit(1);
+            }),
+        ))),
+        None => Rc::new(RefCell::new(BufWriter::new(std::io::stdout()))),
+    };
+
+    let mut ip = falcgen::interp::Interp::new();
+    ip.trace = true;
+    ip.trace_mem = true;
+    ip.break_pc = brk;
+    ip.stop_after_dma = false;
+    ip.out = Some(sink.clone());
+
+    let lane;
+    let mode;
+    if full_flow {
+        mode = "full-flow (SEC entry 0x100, TU102 meta/fuse/mailbox seed, payload via signature DMA)";
+        ip.max_steps = steps.unwrap_or(50_000_000);
+        ip.seed_meta_sig_len(payload.len() as u32);
+        ip.host_buffers.push(payload.clone());
+        if let Some(pc) = start_pc { ip.pc = pc; }
+        if let Some(sp) = start_sp { ip.sp = sp; }
+        lane = SimLane { name: "SEC entry", pc: ip.pc, sp: ip.sp, r0: 0, r1: 0, r3: 0, r9: 0 };
+    } else {
+        if payload.len() < 0xFA00 {
+            eprintln!("falcgen sim: chain-replay needs a 64000-byte (0xFA00) payload for grammar detection (got {}); use --full-flow or `run` for other shapes", payload.len());
+            std::process::exit(2);
+        }
+        let det = detect_lane(family, &payload);
+        lane = SimLane {
+            name: det.name,
+            pc: start_pc.unwrap_or(det.pc),
+            sp: start_sp.unwrap_or(det.sp),
+            r0: o_r0.unwrap_or(det.r0),
+            r1: o_r1.unwrap_or(det.r1),
+            r3: o_r3.unwrap_or(det.r3),
+            r9: o_r9.unwrap_or(det.r9),
+        };
+        mode = "chain-replay (payload preloaded at DMEM 0x600, start at the hijack entry)";
+        ip.max_steps = steps.unwrap_or(5_000_000);
+        ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+        ip.pc = lane.pc;
+        ip.sp = lane.sp;
+        ip.regs[0] = lane.r0;
+        ip.regs[1] = lane.r1;
+        ip.regs[3] = lane.r3;
+        ip.regs[9] = lane.r9;
+    }
+
+    {
+        let mut w = sink.borrow_mut();
+        let _ = writeln!(w, "=== falcgen sim ===");
+        let _ = writeln!(w, "family:  {family} (--sim {sim})");
+        let _ = writeln!(w, "mode:    {mode}");
+        let _ = writeln!(w, "lane:    {}", lane.name);
+        let _ = writeln!(w, "booter:  {booter_path} ({} bytes, sha256 {})", booter.len(), falcgen::synth::sha256_hex(&booter));
+        let _ = writeln!(w, "payload: {payload_path} ({} bytes, sha256 {})", payload.len(), falcgen::synth::sha256_hex(&payload));
+        let _ = writeln!(w, "entry:   pc={:#06x} sp={:#06x} r0={:#010x} r1={:#010x} r3={:#010x} r9={:#010x}", lane.pc, lane.sp, lane.r0, lane.r1, lane.r3, lane.r9);
+        let _ = writeln!(w, "steps:   budget {}", ip.max_steps);
+        if !no_imem {
+            let _ = writeln!(w, "\n--- IMEM (static, {} bytes; Harvard read-only, dumped once) ---", booter.len());
+            dump_imem(&mut *w, &booter);
+        }
+        if !no_dmem_dump {
+            let _ = writeln!(w, "\n--- initial DMEM ({} bytes) ---", ip.dmem.len());
+            dump_dmem(&mut *w, &ip.dmem);
+        }
+        let _ = writeln!(w, "\n--- execution trace (step / pc / asm / r0-r15 / sp / flags / preds; [dmem]/[io-wr]/[io-rd]/[xdma] deltas) ---");
+    }
+
+    ip.run(&booter, 0);
+
+    {
+        let mut w = sink.borrow_mut();
+        let _ = writeln!(w, "\n--- halt ---");
+        let _ = writeln!(w, "halted={} reason={} steps={} pc={:#06x} sp={:#06x} xdma_dropped={:#x}",
+            ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.xdma_dropped);
+        let _ = writeln!(w, "dma copies: {:?}", ip.dma_copies.iter().map(|d| (d.dst, d.len)).collect::<Vec<_>>());
+        if !no_dmem_dump {
+            let _ = writeln!(w, "\n--- final DMEM ({} bytes) ---", ip.dmem.len());
+            dump_dmem(&mut *w, &ip.dmem);
+        }
+        let decoded = fold_writes(&ip.io_writes);
+        let _ = writeln!(w, "\n--- decoded PRI writes (fuse-window triplets folded, chain order): {} ---", decoded.len());
+        for (i, (a, v)) in decoded.iter().enumerate() {
+            let _ = writeln!(w, "  #{i}: [{a:#010x}] <- {v:#010x}");
+        }
+        let _ = writeln!(w, "\n--- raw IO writes: {} total ---", ip.io_writes.len());
+        for (a, v) in &ip.io_writes {
+            let _ = writeln!(w, "  I[{a:#010x}] <- {v:#010x}");
+        }
+        let _ = w.flush();
+    }
+    if let Some(path) = &out {
+        eprintln!("falcgen sim: trace written to {path}");
     }
 }

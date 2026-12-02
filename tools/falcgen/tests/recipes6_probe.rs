@@ -345,6 +345,498 @@ fn synth_six_tu102_replays_green() {
     assert_eq!(fold(&ip.io_writes), w.to_vec());
 }
 
+/// The pivot-graft variant (2026-12-02): the FF38 six-write chain with
+/// frame 6 routed into the CMP50 stockflow's PROVEN terminal pair
+/// (0x1CDD mailbox publish -> 0x7C43 terminal ladder) instead of the
+/// 0x6521 SE/CSB cascade that spun on silicon in round #6. Interp
+/// acceptance mirrors chain_replay's stock-tail shape: six writes in
+/// chain order, then mbox0 = 0 (the loader's halt witness) and the
+/// 0x10100 = 0x101 marker.
+///
+/// Terminal mapping: 0x7C43 is the stock 0x7c43..0x7d34 ladder - it
+/// polls the 0x9100/0x10100 handshake, clears the register file and
+/// reaches `exit` at 0x7D34 (CPUCTL HALT, exactly what the loader's
+/// Turing BooterWait::Halt wants). The interpreter only stubs I/O
+/// reads, so the handshake never completes there and the walk stops in
+/// the ladder's self-loop (pc 0x7c43..0x7c8b); on silicon the same walk
+/// proceeds to the HALT. The test therefore asserts the ladder entry,
+/// not an interp `exit`.
+#[test]
+#[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_six_tu102_stocktail_replays_green() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+        (0x1FA824, 0x1FFF_FE00),
+        (0x1488, 0xC0DE_0001),
+    ];
+    let payload = falcgen::synth::synth_six_tu102_r3_stocktail(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    // same post-entry-pop replay state as the cascade variant
+    let ip = run_six_regs("TU102_run.bin", None, payload, 0x10B9, 0xFF50, 0x4A7, w[0].0, w[0].1, 2_000_000);
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "six writes, chain order");
+    // The stock tail owns payload 0xF9E0..0xF9FC (DMEM 0xFFE0..0xFFFC):
+    // [0xFFE0] = 0x7C43 is 0x1CDD's return pc; nothing may be read above
+    // DMEM top.
+    assert!(
+        !ip.io_writes.iter().any(|&(a, v)| a == 0x1000 && v == 0x47),
+        "the 0x7ba6 canary-fail path must not fire"
+    );
+    let tail: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0x1000 || a == 0x10100)
+        .collect();
+    assert_eq!(
+        tail,
+        vec![(0x1000, 0), (0x10100, 0x101)],
+        "stock terminal: mailbox 0 = 0 then the park marker"
+    );
+    assert!(
+        (0x7C43..=0x7D34).contains(&ip.pc),
+        "must enter the stock 0x7c43 terminal ladder, pc={:#x} reason={}",
+        ip.pc,
+        ip.exit_reason
+    );
+    // The ladder self-loops in the interp (stubbed I/O handshake); it must
+    // not have wandered back into the booter or spun at 0x6521.
+    assert_eq!(
+        ip.exit_reason, "step budget exhausted",
+        "interp stops inside the stock handshake loop, not elsewhere"
+    );
+}
+
+/// The plain-ret hop grafted on the FF38-$r3 base (2026-12-02): frame 6
+/// routes to the stock `ret` @0x802F and the planted word @0xF9E0 is
+/// 0x7EA4 - the stock handoff terminal (0xCCB selector-3 PRI cleanup ->
+/// 0x1CDD mailbox publish -> 0x7C43 park). This is the terminal the
+/// pinned golden b0ec9029 uses (its tail enters 0x7EA4 at sp=0xFFF0,
+/// [sp+0xF] = the fill high byte = 0); here the entry is sp=0xFFE4 and
+/// the same [sp+0xF] byte comes from the planted 0xFFF0 word.
+#[test]
+#[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_six_tu102_hop_replays_green() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+        (0x1FA824, 0x1FFF_FE00),
+        (0x1488, 0xC0DE_0001),
+    ];
+    let payload = falcgen::synth::synth_six_tu102_r3_hop(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six_regs("TU102_run.bin", None, payload, 0x10B9, 0xFF50, 0x4A7, w[0].0, w[0].1, 2_000_000);
+    eprintln!(
+        "recipes6-hop: halted={} reason={} steps={} pc={:#x} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.io_writes.len()
+    );
+    for (a, v) in &ip.io_writes {
+        eprintln!("  io[{a:#x}] = {v:#x}");
+    }
+    let mut six = fold(&ip.io_writes);
+    six.truncate(6);
+    assert_eq!(six, w.to_vec(), "six writes, chain order");
+}
+
+#[test]
+#[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_six_tu102_stackpivot_replays_green() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+        (0x1FA824, 0x1FFF_FE00),
+        (0x1488, 0xC0DE_0001),
+    ];
+    let payload = falcgen::synth::synth_six_tu102_r3_stackpivot(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six_regs("TU102_run.bin", None, payload, 0x10B9, 0xFF50, 0x4A7, w[0].0, w[0].1, 2_000_000);
+    eprintln!(
+        "recipes6-stackpivot: halted={} reason={} steps={} pc={:#x} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.io_writes.len()
+    );
+    for (a, v) in &ip.io_writes {
+        eprintln!("  io[{a:#x}] = {v:#x}");
+    }
+    // 1. The six recipe writes, in chain order (writes 1..5 in-window,
+    //    write 6 through the secondary CMP50 unit).
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "six writes, chain order");
+    // 2. The 0xD27 PRI cleanup - the reason this variant exists.
+    let service: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0xD200 || a == 0xD100)
+        .collect();
+    assert_eq!(
+        service,
+        vec![
+            (0xD200, 0),
+            (0xD100, 0x8E18),
+            (0xD200, 0xC2),
+            (0xD100, 0x8E08),
+        ],
+        "0xD27's two 0xB9C service writes (PRI cleanup)"
+    );
+    // 3. The proven terminal pair: mbox0 = 0, then the park marker.
+    let tail: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0x1000 || a == 0x10100)
+        .collect();
+    assert_eq!(
+        tail,
+        vec![(0x1000, 0), (0x10100, 0x101)],
+        "publisher + park terminal"
+    );
+    assert!(
+        !ip.io_writes.iter().any(|&(a, v)| a == 0x1000 && v == 0x47),
+        "the 0x7ba6 canary-fail path must not fire"
+    );
+    assert!(
+        (0x7C43..=0x7D34).contains(&ip.pc),
+        "must enter the stock 0x7c43 terminal ladder, pc={:#x} reason={}",
+        ip.pc,
+        ip.exit_reason
+    );
+    assert_eq!(
+        ip.exit_reason, "step budget exhausted",
+        "interp stops inside the park handshake loop"
+    );
+}
+
+/// Pin the six-stackpivot payload for the M3 write set (TU106 six-PLM
+/// recipe). Payloads never enter git; the digest pins the layout so any
+/// drift in the secondary-stack block or the frame-5 link is caught
+/// without the booter fixture. Mirrors the bench artifact
+/// `.tu-bench/v67-tu102-six-stackpivot-plm.bin`.
+#[test]
+fn six_stackpivot_m3_payload_digest_is_pinned() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+        (0x1FA824, 0x1FFF_FE00),
+        (0x1488, 0xC0DE_0001),
+    ];
+    let payload = falcgen::synth::synth_six_tu102_r3_stackpivot(&w);
+    assert_eq!(
+        falcgen::synth::sha256_hex(&payload),
+        "d662cc05926ae3133152a63bdd462053655361525894b6c0396dfb9fa9bd47e4"
+    );
+}
+
+/// The 4-write paradigm on TU102 (2026-12-02): the N-stop six-grammar
+/// stopped after four writes with the pinned golden b0ec9029's own stock
+/// handoff terminal (0x802F plain ret -> 0x7EA4). This is the no-pivot
+/// reference for the 16/40-series design: four writes, then the golden's
+/// selector-3 PRI cleanup.
+///
+/// FIELD-RED 2026-12-02 (TU106 1f07, payload sha256 3b0efd47...): all
+/// four writes landed (FEAT_PLM=0xffffffff + the three WITNESS markers)
+/// but the cleanup's readback compare mismatched: mbox0=0x35 and the
+/// 0xD27 release writes never ran. The golden's token prefix (which
+/// releases/quiesces the held service slot) is part of that handoff;
+/// the 0x7EA4 terminal alone is not transplantable. The interpreter now
+/// models the held ACR/PRI slots (service ids 0x8E0C..0x8E18 read
+/// nonzero until a write-type call releases them), so this replay
+/// reports the field-consistent 0x35 instead of the old false-green
+/// 0x1A.
+#[test]
+#[ignore = "four-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_four_tu102_golden_stock_tail_hits_held_service() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+    ];
+    let payload = falcgen::synth::synth_four_tu102_r3_golden(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six_regs(
+        "TU102_run.bin",
+        None,
+        payload,
+        0x10B9,
+        0xFF50,
+        0x4A7,
+        w[0].0,
+        w[0].1,
+        2_000_000,
+    );
+    eprintln!(
+        "four-tu102: halted={} reason={} steps={} pc={:#x} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.io_writes.len()
+    );
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "four writes, chain order");
+    // The golden terminal's PRI cleanup reaches the selector-3 read
+    // (0x8E18); the held slot answers nonzero, the compare against the
+    // planted 0x00 fails, and the 0xD27 release writes (D200=0 /
+    // D100=0x8E18 and D200=0xC2 / D100=0x8E08) never execute.
+    let svc: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0xD100 || a == 0xD200 || a == 0xD400)
+        .collect();
+    assert_eq!(
+        svc,
+        vec![
+            (0xD100, 0x18E18),
+            (0xD400, 0x100000),
+            (0xD100, 0x18E04),
+            (0xD400, 0x100000),
+        ],
+        "selector-3 read + the 0x1BDC formatter query; no release writes"
+    );
+    assert!(
+        !svc.contains(&(0xD200, 0x0)) && !svc.contains(&(0xD100, 0x8E18)),
+        "the held selector-3 slot must NOT be released after the mismatch"
+    );
+    assert_eq!(
+        ip.io_writes
+            .iter()
+            .copied()
+            .filter(|&(a, _)| a == 0x1000)
+            .collect::<Vec<_>>(),
+        vec![(0x1000, 0x35)],
+        "field-consistent mailbox publish (the 0xCCB readback mismatch)"
+    );
+    assert!(
+        !ip.io_writes.iter().any(|&(a, v)| a == 0x1000 && v == 0x47),
+        "the 0x7ba6 canary-fail path must not fire"
+    );
+    assert_eq!(ip.exit_reason, "exit", "the failure path exits at 0x7EE4");
+}
+
+/// The 4-write paradigm on TU116 (2026-12-02): the N-stop six-grammar
+/// stopped after four writes with the TU116 stock handoff twin (the
+/// six-write Cascade's 0x1F89 -> 0x7E9A terminal translated two 0x18
+/// frames down). The 16-series has neither a stack-pivot carrier nor a
+/// reverse jump, and this construction needs neither.
+#[test]
+#[ignore = "four-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_four_tu11x_replays_green() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+    ];
+    let payload = falcgen::synth::synth_four_tu11x(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six_regs(
+        "TU116_image_dbg.bin",
+        Some("TU116_sec_plain.bin"),
+        payload,
+        0x10B9,
+        0xFF50,
+        0x4A7,
+        w[0].0,
+        w[0].1,
+        2_000_000,
+    );
+    eprintln!(
+        "four-tu11x: halted={} reason={} steps={} pc={:#x} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.io_writes.len()
+    );
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "four writes, chain order");
+    let svc: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0xD100 || a == 0xD200 || a == 0xD400)
+        .collect();
+    assert_eq!(
+        svc,
+        vec![(0xD100, 0x18E04), (0xD400, 0x100000)],
+        "TU116 stock terminal cleanup"
+    );
+    assert_eq!(
+        ip.io_writes
+            .iter()
+            .copied()
+            .filter(|&(a, _)| a == 0x1000)
+            .collect::<Vec<_>>(),
+        vec![(0x1000, 1)],
+        "TU116 mailbox witness"
+    );
+    assert!(
+        !ip.io_writes.iter().any(|&(a, v)| a == 0x1000 && v == 0x47),
+        "the 0x7ba6 canary-fail path must not fire"
+    );
+    assert_eq!(ip.exit_reason, "exit", "the TU116 stock terminal halts cleanly");
+}
+
+/// The 4-write paradigm on AD102 (2026-12-02): the N-stop six-grammar
+/// stopped after four writes with the Ada stock handoff terminal
+/// (0x7A02 -> 0x31B5 -> 0x771E, marker 0x67B00001). The 40-series has no
+/// reverse jump and no pivot ending either; the terminal frame sits at
+/// DMEM 0xFF9C (the Ada sequence starts at 0xFF54, two 0x18 frames up
+/// from the TU layout) with 0x40 of headroom (the last planted word at
+/// 0xFFC0; the exit sp reads 0xFFC4).
+#[test]
+#[ignore = "four-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_four_ad102_replays_green() {
+    let w = [
+        (0x1FA7CCu32, 0xFFFF_F0FFu32),
+        (0x9A0148, 0xFFFF_FFFF),
+        (0x1FA7C4, 0xFFFF_FFFF),
+        (0x823804, 0xFFFF_FFFF),
+    ];
+    let payload = falcgen::synth::synth_four_ad102(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six(
+        "AD102_image_dbg.bin",
+        Some("AD102_sec_plain.bin"),
+        payload,
+        0x25C4,
+        0xFF3C,
+        0x19C,
+        2_000_000,
+    );
+    eprintln!(
+        "four-ad102: halted={} reason={} steps={} pc={:#x} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.io_writes.len()
+    );
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "four writes, chain order");
+    assert_eq!(
+        ip.io_writes
+            .iter()
+            .copied()
+            .filter(|&(a, _)| a == 0x1000)
+            .collect::<Vec<_>>(),
+        vec![(0x1000, 0x67B0_0001)],
+        "Ada stock terminal marker publish"
+    );
+    assert!(
+        !ip.io_writes.iter().any(|&(a, v)| a == 0x1000 && v == 0x47),
+        "the canary-fail path must not fire"
+    );
+    assert_eq!(ip.exit_reason, "exit", "the Ada stock terminal halts cleanly");
+}
+
+/// The exact TU106 bench curl (2026-12-02): one FEAT PLM door write plus
+/// three ascending WITNESS markers on the PBUS scratch block. On silicon
+/// the loader's pre-FLR `POST-BOOT: WITNESS-TU10X` line read
+/// 0x1480/0x1484/0x1488 = 0xc0de0001/2/3 and FEAT_PLM=0xffffffff - all
+/// four writes accounted for - but the stock 0x7EA4 terminal then hit
+/// the held selector-3 service slot (mbox0=0x35, D27 release skipped).
+/// This test keeps the field payload identity and asserts the
+/// field-consistent 0x35 end state (the write-landing half stays green;
+/// the stock handoff half is red by construction).
+#[test]
+#[ignore = "four-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_four_tu10x_bench_witness_hits_held_service() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x1480, 0xC0DE_0001),
+        (0x1484, 0xC0DE_0002),
+        (0x1488, 0xC0DE_0003),
+    ];
+    let payload = falcgen::synth::synth_four_tu102_r3_golden(&w);
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six_regs(
+        "TU102_run.bin",
+        None,
+        payload,
+        0x10B9,
+        0xFF50,
+        0x4A7,
+        w[0].0,
+        w[0].1,
+        2_000_000,
+    );
+    eprintln!(
+        "four-tu10x-witness: halted={} reason={} steps={} pc={:#x} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.io_writes.len()
+    );
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "door + three markers, chain order");
+    let svc: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0xD100 || a == 0xD200 || a == 0xD400)
+        .collect();
+    assert_eq!(
+        svc,
+        vec![
+            (0xD100, 0x18E18),
+            (0xD400, 0x100000),
+            (0xD100, 0x18E04),
+            (0xD400, 0x100000),
+        ],
+        "selector-3 read + the 0x1BDC formatter query; no release writes"
+    );
+    assert!(
+        !svc.contains(&(0xD200, 0x0)) && !svc.contains(&(0xD100, 0x8E18)),
+        "the held selector-3 slot must NOT be released after the mismatch"
+    );
+    assert_eq!(
+        ip.io_writes
+            .iter()
+            .copied()
+            .filter(|&(a, _)| a == 0x1000)
+            .collect::<Vec<_>>(),
+        vec![(0x1000, 0x35)],
+        "field-consistent mailbox publish (the 0xCCB readback mismatch)"
+    );
+    assert!(
+        !ip.io_writes.iter().any(|&(a, v)| a == 0x1000 && v == 0x47),
+        "the 0x7ba6 canary-fail path must not fire"
+    );
+    assert_eq!(ip.exit_reason, "exit", "the failure path exits at 0x7EE4");
+}
+
+/// Payload digests: pin the N-stop layout for the 4-write research set
+/// (door + SS0 + SS1 + WPR2_HI) on both families. Payloads never enter
+/// git; the digest catches drift without the booter fixture.
+#[test]
+fn four_payload_digests_are_pinned() {
+    let w = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x409664, 0x8888_8888),
+        (0x40966C, 0x8),
+        (0x1FA828, 0x0),
+    ];
+    assert_eq!(
+        falcgen::synth::sha256_hex(&falcgen::synth::synth_four_tu102_r3_golden(&w)),
+        "3ba1c84150b9715bd0ec14ec40df7ca83eb253623e8671425aa9c9b443774fe5"
+    );
+    assert_eq!(
+        falcgen::synth::sha256_hex(&falcgen::synth::synth_four_tu11x(&w)),
+        "21a047328f5d45c04ee65b7091ccb5970e9dcafd97d6ab4c57023cf215862075"
+    );
+    let w_ad = [
+        (0x1FA7CCu32, 0xFFFF_F0FFu32),
+        (0x9A0148, 0xFFFF_FFFF),
+        (0x1FA7C4, 0xFFFF_FFFF),
+        (0x823804, 0xFFFF_FFFF),
+    ];
+    assert_eq!(
+        falcgen::synth::sha256_hex(&falcgen::synth::synth_four_ad102(&w_ad)),
+        "bc28cf805308e0cb82ec303e384394414206894e06912f92e4d76fdf7e2b71a6"
+    );
+    // The TU106 bench witness curl (door + 0x1480/0x1484/0x1488 markers).
+    let w_wit = [
+        (0x409650u32, 0xffff_ffffu32),
+        (0x1480, 0xC0DE_0001),
+        (0x1484, 0xC0DE_0002),
+        (0x1488, 0xC0DE_0003),
+    ];
+    assert_eq!(
+        falcgen::synth::sha256_hex(&falcgen::synth::synth_four_tu102_r3_golden(&w_wit)),
+        "3b0efd477fb91e48a1d92ba028ebe17a5e53564dfd1406126ff846ee48cb3de6"
+    );
+}
+
 #[test]
 #[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
 fn synth_six_tu11x_replays_green() {

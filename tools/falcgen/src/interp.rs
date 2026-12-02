@@ -16,6 +16,9 @@
 
 use crate::decode::{decode_one, Expr, Insn, Special};
 use crate::isa::FUC5_CRYPT;
+use std::cell::RefCell;
+use std::io::Write;
+use std::rc::Rc;
 
 pub const DMEM_SIZE: usize = 0x10000;
 pub const SEC_ENTRY: u64 = 0x100;
@@ -94,6 +97,15 @@ pub struct Interp {
     pub fuse_write: Option<(u32, u32)>,
     /// optional execution breakpoint (stop before executing this PC)
     pub break_pc: Option<u32>,
+    /// full-trace sink (the `sim` command): when set, trace/dmem/io lines
+    /// are written here instead of stdout. Shared with the CLI so the
+    /// header / IMEM / DMEM dumps interleave with the execution trace.
+    pub out: Option<Rc<RefCell<dyn Write>>>,
+    /// log every DMEM write and IO read/write with step/pc (full trace)
+    pub trace_mem: bool,
+    /// suppress per-byte DMEM deltas while an XDMA chunk copies (one
+    /// summary line per chunk instead of 256)
+    in_dma: bool,
 }
 
 impl Interp {
@@ -130,6 +142,18 @@ impl Interp {
             xd_pending: Vec::new(),
             fuse_write: None,
             break_pc: None,
+            out: None,
+            trace_mem: false,
+            in_dma: false,
+        }
+    }
+
+    /// Route a trace line to the shared sink (sim) or stdout (tests).
+    fn emit(&mut self, s: &str) {
+        if let Some(o) = &self.out {
+            let _ = writeln!(o.borrow_mut(), "{s}");
+        } else {
+            println!("{s}");
         }
     }
 
@@ -311,7 +335,8 @@ impl Interp {
 
     fn wr_width(&mut self, a: usize, v: u32, w: u8) {
         if self.trace && self.watch_canary && a == 0x6140 {
-            println!("    [canary-watch] step {} D[0x6140] <- {v:#x} at pc={:#x}", self.steps, self.pc);
+            let line = format!("    [canary-watch] step {} D[0x6140] <- {v:#x} at pc={:#x}", self.steps, self.pc);
+            self.emit(&line);
         }
         let n = match w {
             1 => 1,
@@ -321,6 +346,13 @@ impl Interp {
         if a + n <= self.dmem.len() {
             let bytes = v.to_le_bytes();
             self.dmem[a..a + n].copy_from_slice(&bytes[..n]);
+            if self.trace_mem && self.steps > 0 && !self.in_dma {
+                let line = format!("    [dmem] step {} pc={:#06x} D[{:#06x}] <- {:#010x} (b{})", self.steps, self.pc, a, v, n * 8);
+                self.emit(&line);
+            }
+        } else if self.trace_mem && self.steps > 0 && !self.in_dma {
+            let line = format!("    [dmem-drop] step {} pc={:#06x} D[{:#06x}] <- {:#010x} OUT-OF-RANGE", self.steps, self.pc, a, v);
+            self.emit(&line);
         }
     }
 
@@ -349,12 +381,30 @@ impl Interp {
             0xd000 => return 0x1c0000,
             0xd400 => return self.param_pending as u32,
             0xd500 => {
-                return self
+                if let Some((_, v)) = self
                     .param_values
                     .iter()
                     .find(|(id, _)| *id == self.param_id)
-                    .map(|(_, v)| *v)
-                    .unwrap_or(0);
+                {
+                    return *v;
+                }
+                // ACR/PRI mutex slots (selectors 0..3 -> service ids
+                // 0x8E0C/0x8E10/0x8E14/0x8E18) are HELD by the booter
+                // with a nonzero token until a write-type call releases
+                // them. 2026-12-02 TU106 field run: the four-write
+                // payload entered the stock 0xCCB selector-3 cleanup
+                // without the golden's token prefix; the readback was
+                // compared against the planted 0x00 and mismatched
+                // (mbox0=0x35), so the D27 release writes never ran.
+                // The interp's old "unknown id -> 0" default made that
+                // construction false-green (mbox0=0x1A). The exact
+                // silicon token byte is unknown; only "nonzero = still
+                // held" is modeled, and a write-type call to the id
+                // (param_values above) clears it to the released value.
+                if matches!(self.param_id, 0x8E0C | 0x8E10 | 0x8E14 | 0x8E18) {
+                    return 0x1;
+                }
+                return 0;
             }
             // fuse row data: the row selected by the last 0x1c100 write
             0x1c200 => {
@@ -516,7 +566,10 @@ impl Interp {
         let insn = decode_one(buf, off, base, FUC5_CRYPT);
         let next = self.pc + insn.oplen as u32;
         if self.trace {
-            println!("[{:>8}] {:06x} {}  [r0={:#x} r2={:#x} r9={:#x} r10={:#x} r12={:#x} r13={:#x} r14={:#x} sp={:#x}]", self.steps, self.pc, insn.render(), self.regs[0], self.regs[2], self.regs[9], self.regs[10], self.regs[12], self.regs[13], self.regs[14], self.sp);
+            let regs = self.regs.iter().enumerate().map(|(i, v)| format!("r{i}={v:#010x}")).collect::<Vec<_>>().join(" ");
+            let preds = self.preds.iter().enumerate().filter(|(_, p)| **p).map(|(i, _)| format!("p{i}")).collect::<Vec<_>>().join(",");
+            let line = format!("[{:>8}] {:06x} {}  [{regs} sp={:#010x} flags={:#x} preds={preds}]", self.steps, self.pc, insn.render(), self.sp, self.flags);
+            self.emit(&line);
         }
         let name = insn.name.as_str();
         let ops = &insn.operands;
@@ -715,6 +768,10 @@ impl Interp {
                         let a = self.eval(inner);
                         let v = src.as_ref().map(|e| self.eval(e)).unwrap_or(0);
                         self.io_writes.push((a, v));
+                        if self.trace_mem && self.steps > 0 {
+                            let line = format!("    [io-wr] step {} pc={:#06x} I[{:#08x}] <- {:#010x}", self.steps, self.pc, a, v);
+                            self.emit(&line);
+                        }
                         if a == 0xd100 {
                             self.param_id = v & 0xffff;
                             if v & 0x10000 != 0 {
@@ -756,7 +813,8 @@ impl Interp {
                             self.fuse_write = Some((self.fuse_row, v));
                         }
                         if (DMA_IO_LO..=DMA_IO_HI).contains(&a) && self.trace {
-                            println!("    dma-reg write {a:#x} <- {v:#x}");
+                            let line = format!("    dma-reg write {a:#x} <- {v:#x}");
+                            self.emit(&line);
                         }
                     }
                 }
@@ -766,6 +824,10 @@ impl Interp {
                     if let Expr::Mem { inner, .. } = &m {
                         let a = self.eval(inner);
                         let v = self.io_read(a);
+                        if self.trace_mem && self.steps > 0 {
+                            let line = format!("    [io-rd] step {} pc={:#06x} I[{:#08x}] -> {:#010x}", self.steps, self.pc, a, v);
+                            self.emit(&line);
+                        }
                         self.set_reg(&d, v);
                     }
                 }
@@ -955,9 +1017,15 @@ impl Interp {
                         } else {
                             Vec::new()
                         };
+                        self.in_dma = true;
                         for k in 0..0x100usize {
                             let b = host.get((off + k as u32) as usize).copied().unwrap_or(0);
                             self.wr8((dst + k as u32) as usize, b as u32);
+                        }
+                        self.in_dma = false;
+                        if self.trace_mem && self.steps > 0 {
+                            let line = format!("    [xdma] step {} pc={:#06x} DMEM[{:#06x}..{:#06x}] <- host {} bytes", self.steps, self.pc, dst, dst + 0x100, host.len());
+                            self.emit(&line);
                         }
                         if dst + 0x100 <= DMEM_SIZE as u32 {
                             self.dma_copies.push(DmaCopy { dst, len: 0x100 });
