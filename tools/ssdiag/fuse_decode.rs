@@ -6,7 +6,7 @@
 //!             Field-Programmable Fuses: burnable while SBFE=1; the vendor
 //!             reads them back-to-front (highest row first).  This module
 //!             prints that priority order but does not invent option names:
-//!             the row->option table lives in the vendor dev_fuse header,
+//!             the row->option table lives in the vendor fuse header,
 //!             which is not in the public open-gpu-kernel-modules tree.
 //!   FF        GA100 0x0de..IFF_START-1; GA10x 0x0ef..IFF_START-1,
 //!             Ada auto-selected (0x142..0x1c2 in the AD107 capture)
@@ -282,6 +282,21 @@ pub fn report(input: &Input<'_>) {
             &ff_others,
             input.devid,
         );
+        // Appendable-FF row budget: pool rows in use vs the free rows up to
+        // IFF START. Read-only accounting; ssdiag has no burn path and this
+        // line must never be read as a write plan.
+        if matches!(input.die, Die::Ga10x | Die::Ada) {
+            if let Some(iffr) = iff {
+                ff_budget_line(
+                    &map,
+                    scan_range.0,
+                    scan_range.1,
+                    iffr,
+                    input.die,
+                    s.overlay.len(),
+                );
+            }
+        }
     } else if matches!(input.die, Die::Ga10x | Die::Ada) {
         println!(
             "  FF: {} no nonzero run with a valid 11-bit signature in {}..{} (FF absent or capture incomplete)",
@@ -577,7 +592,7 @@ fn fpf_report(map: &BTreeMap<u32, u32>, start: u32, end: u32, is_ga100: bool) {
     }
     println!(
         "    ({})",
-        yellow("row->option names need the vendor dev_fuse table; public header has no row map")
+        yellow("row->option names need the vendor fuse table; public header has no row map")
     );
 }
 
@@ -660,6 +675,19 @@ fn print_ff_badf(s: &FfScan, max: usize) {
 /// the full 16-bit field; the same test there is a family contrast, not an
 /// error.
 const DATA_11BIT_MASK: u32 = 0xc007;
+
+/// Alternate 32-bit split used only as a cross-check when our GA10x record
+/// grammar hits reserved-bit violations: chain = w[31:30]:w[4:0] (7 bit),
+/// type = w[5] (unchanged from our grammar), block = w[18:6] (13 bit),
+/// data = w[29:19] (11 bit). Together those fields consume every bit, so
+/// this view has no violation state; it is a hypothesis to compare word
+/// shapes, never a second decoder feeding the map.
+fn alt_split(w: u32) -> (u32, u32, u32) {
+    let chain = (((w >> 30) & 0x3) << 5) | (w & 0x1f);
+    let block = (w >> 6) & 0x1fff;
+    let data = (w >> 19) & 0x7ff;
+    (chain, block, data)
+}
 
 fn ff_report(
     map: &BTreeMap<u32, u32>,
@@ -828,6 +856,128 @@ fn ff_body_ga100(s: &FfScan, start: u32, end: u32, complete: bool) {
     }
 }
 
+/// Read-only FF budget arithmetic. `pool_*` is the contiguous run the
+/// decoder selected; `free_*` is the row span between the pool end and IFF
+/// START (exclusive). `reserve` is the GA10x last-five-rows-before-IFF
+/// encoder reserve, reported only when the layout matches the GA102
+/// observation (IFF START 0x206). No enforcement: nothing here writes.
+#[derive(Debug, PartialEq, Eq)]
+struct FfBudget {
+    pool_start: u32,
+    pool_end: u32,
+    pool_rows: u32,
+    used_rows: u32,
+    records: usize,
+    free_start: u32,
+    free_end: u32,
+    free_rows: u32,
+    occupied_free: usize,
+    reserve: Option<(u32, u32)>,
+}
+
+fn ff_budget_for(
+    map: &BTreeMap<u32, u32>,
+    pool_start: u32,
+    pool_end: u32,
+    iff_start: u32,
+    die: Die,
+    records: usize,
+) -> Option<FfBudget> {
+    if pool_start > pool_end {
+        return None;
+    }
+    let used_rows = (pool_start..=pool_end)
+        .filter(|r| map.get(r).is_some_and(|&v| v != 0))
+        .count() as u32;
+    let free_start = pool_end + 1;
+    let free_end = iff_start.saturating_sub(1);
+    if free_start > free_end {
+        return Some(FfBudget {
+            pool_start,
+            pool_end,
+            pool_rows: pool_end - pool_start + 1,
+            used_rows,
+            records,
+            free_start,
+            free_end,
+            free_rows: 0,
+            occupied_free: 0,
+            reserve: None,
+        });
+    }
+    let free_rows = free_end - free_start + 1;
+    let occupied_free = (free_start..=free_end)
+        .filter(|r| map.get(r).is_some_and(|&v| v != 0))
+        .count();
+    // GA102 observation (MIT scan doc): rows 0x201..0x205 precede the
+    // 0x206 IFF and must stay free (the encoder needs 5 spare rows). Only
+    // claim it when the IFF boundary actually matches that layout.
+    let reserve = (die == Die::Ga10x && iff_start == 0x206 && free_rows >= 5)
+        .then(|| (free_end - 4, free_end));
+    Some(FfBudget {
+        pool_start,
+        pool_end,
+        pool_rows: pool_end - pool_start + 1,
+        used_rows,
+        records,
+        free_start,
+        free_end,
+        free_rows,
+        occupied_free,
+        reserve,
+    })
+}
+
+fn ff_budget_line(
+    map: &BTreeMap<u32, u32>,
+    pool_start: u32,
+    pool_end: u32,
+    iff: (u32, u32),
+    die: Die,
+    records: usize,
+) {
+    let Some(b) = ff_budget_for(map, pool_start, pool_end, iff.0, die, records) else {
+        return;
+    };
+    let free = if b.free_rows == 0 {
+        format!(
+            "no append space before IFF {} (pool reaches the boundary)",
+            row_h(iff.0)
+        )
+    } else {
+        let mut s = format!(
+            "free {} row(s) {}..{} ({} occupied)",
+            b.free_rows,
+            row_h(b.free_start),
+            row_h(b.free_end),
+            b.occupied_free
+        );
+        if let Some((a, z)) = b.reserve {
+            s.push_str(&format!(
+                "; last 5 rows {}..{} are the pre-IFF encoder reserve (keep free)",
+                row_h(a),
+                row_h(z)
+            ));
+        }
+        s
+    };
+    println!(
+        "  FF budget: {} record(s) use {}/{} pool row(s) {}..{}; {}",
+        b.records,
+        b.used_rows,
+        b.pool_rows,
+        row_h(b.pool_start),
+        row_h(b.pool_end),
+        free
+    );
+    if b.occupied_free > 0 {
+        println!(
+            "    {} rows in the append span are nonzero - the selected pool may not be the only FF run (budget is observational)",
+            yellow("note:")
+        );
+    }
+}
+
 /// GA10x/Ada body: 11-bit data signature, no Kate map, bitmap hypothesis.
 /// GA10x follows the 30-series claim directly; the Ada fit is an observation
 /// on the auto-selected pool (the claim does not cover Ada, and its FPF tail
@@ -862,6 +1012,33 @@ fn ff_body_11bit(s: &FfScan, die: Die, devid: Option<u16>) {
             "      {} a violation is not a valid 11-bit record and is excluded from the bitmap; near the window head it usually means this card's FPF tail extends into the window (A6000 quad-1: FPF-like rows through 0xf5)",
             yellow("note:")
         );
+        // Independent cross-check, not a replacement grammar: an alternate
+        // 32-bit split (7-bit chain incl. w[31:30], 13-bit block, 11-bit
+        // data) has no reserved bits at all. Printing it on the same words
+        // shows whether the reserved-bit shape is a packing artifact or a
+        // genuinely different field layout. The bitmap/map stays on ours.
+        let alt: Vec<String> = viol
+            .iter()
+            .take(3)
+            .filter_map(|&(r, _)| {
+                let rec = s.records.iter().find(|x| x.row == r)?;
+                let w = (rec.data << 16) | (rec.index << 6) | (rec.kind << 5) | rec.chain;
+                let (chain, block, data) = alt_split(w);
+                Some(format!(
+                    "{}: chain{} block{} data{}",
+                    row_h(r),
+                    hxw(chain, 2),
+                    hxw(block, 4),
+                    hxv(data, 3)
+                ))
+            })
+            .collect();
+        if !alt.is_empty() {
+            println!(
+                "      alt 13-bit-block split (cross-check only, not applied to the map): {}",
+                alt.join("; ")
+            );
+        }
     }
     print_chains(s);
     print_type1(s);
@@ -2089,5 +2266,59 @@ mod tests {
         let s = ff_scan(&m, 0x120, 0x124);
         assert_eq!(s.dups, vec![((2, 7), vec![0x120, 0x124])]);
         assert_eq!(s.overlay[&(2, 7)], (0x0020, 0x124));
+    }
+
+    #[test]
+    fn ff_budget_reports_ga102_reserve_and_free_span() {
+        // GA102 shape: selected pool ends at 0x14c, IFF starts at 0x206.
+        let mut v = Vec::new();
+        for r in 0xef..=0x14cu32 {
+            v.push((r, 0x0001_0001));
+        }
+        let m = map(&v);
+        let b = ff_budget_for(&m, 0xef, 0x14c, 0x206, Die::Ga10x, 32).unwrap();
+        assert_eq!(b.pool_rows, 0x14c - 0xef + 1);
+        assert_eq!(b.used_rows, b.pool_rows);
+        assert_eq!((b.free_start, b.free_end, b.free_rows), (0x14d, 0x205, 0xb9));
+        assert_eq!(b.occupied_free, 0);
+        assert_eq!(b.reserve, Some((0x201, 0x205)));
+        // The reserve is a GA10x/0x206 observation only.
+        let ada = ff_budget_for(&m, 0xef, 0x14c, 0x1c3, Die::Ada, 32).unwrap();
+        assert_eq!(ada.reserve, None);
+        // A pool touching the IFF boundary has no append span.
+        let full = ff_budget_for(&m, 0xef, 0x205, 0x206, Die::Ga10x, 32).unwrap();
+        assert_eq!(full.free_rows, 0);
+        assert_eq!(full.reserve, None);
+    }
+
+    #[test]
+    fn ff_budget_counts_occupied_append_rows() {
+        let mut v = Vec::new();
+        for r in 0xef..=0x14cu32 {
+            v.push((r, 0x0001_0001));
+        }
+        v.push((0x150, 0x0002_0041)); // something already lives past the pool
+        let m = map(&v);
+        let b = ff_budget_for(&m, 0xef, 0x14c, 0x206, Die::Ga10x, 32).unwrap();
+        assert_eq!(b.occupied_free, 1);
+    }
+
+    #[test]
+    fn alt_split_consumes_every_bit() {
+        // Record w = 0xe004_0001: our split sees chain1/kind0/index0/
+        // data0xe004 (violates the 11-bit mask), the alt split re-forms the
+        // top two bits into the 7-bit chain and reads an 11-bit data field.
+        let (chain, block, data) = alt_split(0xe004_0001);
+        assert_eq!(chain, 0x60 | 1); // w[31:30]=3 -> 0x60, low chain=1
+        assert_eq!(block, (0xe004_0001u32 >> 6) & 0x1fff);
+        assert_eq!(data, (0xe004_0001u32 >> 19) & 0x7ff);
+        // Every bit is consumed once the shared type bit (w[5]) is included:
+        // reconstruct and compare.
+        for w in [0u32, 1, 0xffff_ffff, 0xdead_beef, 0x0040_01c2] {
+            let (c, b, d) = alt_split(w);
+            let back =
+                ((c & 0x60) << 25) | (w & 0x20) | (c & 0x1f) | (b << 6) | (d << 19);
+            assert_eq!(back, w);
+        }
     }
 }

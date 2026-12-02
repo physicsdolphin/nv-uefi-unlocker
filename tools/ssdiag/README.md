@@ -56,6 +56,21 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` masks, and the raw OPT/DEFECT banks.
   A verdict says whether the fused-off TPCs sit on GPCs without a defect bit
   (override candidates; the write path itself is out of scope).
+- fuse/array evidence (0.8.23, clean-room from public MIT bench data): PDI_0/
+  PDI_1, a `FINGERPRINT PDI=... rows_sha256=...` line from `--fuserows`
+  (digest defined over rows 0x000..0x2ff), the GA10x array tail
+  0x240..0x2ff plus a 0x300+ spot check (report-only; stability is judged
+  through 0x2ff), a die-aware GA10x VFI conjunction split into window gates
+  and burn readiness (read-only, never a write recipe), PTOP topology counts,
+  a fuse-domain SM line, and the FF append budget (pool rows vs free rows;
+  claims the 0x201..0x205 reserve only when IFF starts at 0x206).
+  `--fuse-window` sweeps the whole 0x820000..0x825fff aperture; `--fuse-json`
+  writes one schema object per card for offline differential work. The GA10x
+  window/readiness offsets come from a public GA102 bench line's read-only
+  scans (single hardware line) and are printed as bench-derived, unvalidated
+  on the local die; the leaked NVIDIA header and its JSON derivatives were
+  not imported, and no fuse field map is asserted (same-die differential is
+  still the open item).
 
 Architecture identification covers Maxwell through Rubin; the FEAT unlock verdict is available for the mapped Turing/Ampere/Ada/Blackwell families (Blackwell read-only: `--reapply` correctly refuses because the PLM only opens from PL3 firmware). Output uses colored addresses and verdicts on a console; pipes or `NO_COLOR` select plain text. Parked GPUs can be woken through NVAPI GC6Control.
 
@@ -146,12 +161,15 @@ ssdiag                              # dump every NVIDIA display GPU (auto-discov
 ssdiag --inventory                  # unelevated hardware block + family verdict + advisories, exit
 ssdiag --dry-run                    # print platform gates + discovered cards, load nothing
 ssdiag --prom-bit                   # read-only VBIOS PROM (BAR0+0x300000) BIT / ucode table metadata
+ssdiag --fuserows                   # guarded fuse-row capture (+GA10x tail, fingerprint)
+ssdiag --fuserows --fuse-window --fuse-json fuse.json
+                                    # + full 0x820000..0x825fff sweep, archived per card
 ssdiag --reapply                    # + SS0=0x88888888 SS1=0x8 per card where the gate is open
 ssdiag --target-offset 0x409664 --value 0x88888888   # arbitrary write + readback (works with the driver failed; see help)
 ssdiag --select 1F07                # narrow to functions whose DeviceID matches
 ```
 
-BAR0 is discovered from the OS for each GPU. Manually supplied physical bases are not accepted; the mapping can differ between EFI, Windows and subsequent boots.
+BAR0 is discovered from the OS for each GPU. Manually supplied physical bases are not accepted; the mapping can differ between EFI, Windows and subsequent boots. An unstarted/parked card may have no PnP BAR0-class window; a full run retries BAR0 from config space after the transport is up, before the BAR0 gate. `--dry-run` reports that case but cannot recover (no transport).
 
 ## Build
 

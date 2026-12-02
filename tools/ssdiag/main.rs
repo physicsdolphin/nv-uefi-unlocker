@@ -1,8 +1,23 @@
+//! ssdiag v0.8.23 (2026-12-03): GA10x fuse/array coverage derived from the
+//! 90hx-vfi MIT bench artifacts, implemented clean-room (the leaked vendor
+//! register header and its JSON derivatives were not used). Read-only additions:
+//! --fuse-window sweeps 0x820000..0x825fff; --fuse-json writes a per-card
+//! schema for offline differential work; PDI_0/PDI_1 plus a defined row
+//! digest pin card identity; the VFI conjunction gains a GA10x profile
+//! (window vs burn-readiness split, bit-masked aliases, CRC bits[7:4], only
+//! PLM_FUSECTRL as a window gate); PTOP topology and a fuse-domain SM line
+//! are printed. The existing --fuserows write class now also reads the
+//! GA10x array tail 0x240..0x2ff (report-only, never programmed) and
+//! spot-checks 0x300+. Decode side: append-budget line, PLM stock variant /
+//! cold-baseline diff, alternate word split on reserved-bit violations.
 //! ssdiag v0.8.22 (2026-12-01): an opt-in `--features throttlestop` build
 //! replaces the physical-memory transport with a bundled, SHA-256-pinned
 //! ThrottleStop.sys (one bounded IOCTL per dword). It is invoked exactly like
 //! the default pmxdrv build - no extra flags; the driver is still loaded only
-//! for the probe and stopped+deleted on every exit path.
+//! for the probe and stopped+deleted on every exit path. Also in v0.8.22:
+//! config-space BAR0 recovery now runs after the transport is up and before
+//! the >=16 MiB gate, so an unstarted/parked card is not discarded before the
+//! probe written for it can run (#314 round 5).
 //! ssdiag v0.8.21 (2026-11-30): the RIR macro read becomes default-on with
 //! --fuserows (owner decision, no die gate): 8 rows via DEBUGCTRL.RWL, 16
 //! slots decoded, DEBUGCTRL/FUSEADDR restored+verified; --no-rir opts out,
@@ -4165,6 +4180,47 @@ LnkCap max {} x{mlw}{} | LnkSta {} x{nlw}{downgrade} | LnkCap2 [{speeds}] | LnkC
     drop(win);
 }
 
+/// Read-only XVE reset-control witness at PCI config 0x700. The GA102 bench
+/// samples read 0xFFE with bit17=0 (hot reset and fundamental reset
+/// decoupled) and bit17 not writable through config space. This is an
+/// observation line only: ssdiag never writes config space here.
+fn print_xve_reset_ctrl(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
+    let Some(did) = dev_id_from(instance) else {
+        return;
+    };
+    let Some((bus, dev, func)) = bdf else {
+        return;
+    };
+    let Some(mcfg) = mcfg_base_for(bus) else {
+        return;
+    };
+    let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
+    let Ok(win) = drv.map_physical(ecam, 1) else {
+        return;
+    };
+    let rd = |off: u32| win.read32(off);
+    let idw = rd(0);
+    if idw & 0xffff != 0x10de || (idw >> 16) as u16 != did {
+        println!("XVE-RESET (config 0x700): ECAM page is not this function - skipped");
+        return;
+    }
+    let v = rd(0x700);
+    if v == 0xFFFF_FFFF || v == 0 {
+        println!("XVE-RESET (config 0x700): = {} (no XVE reset-control window)", hx32(v));
+        return;
+    }
+    println!(
+        "XVE-RESET (config 0x700): = {} bit17={} ({})",
+        hx32(v),
+        (v >> 17) & 1,
+        if (v >> 17) & 1 == 0 {
+            "hot/fundamental reset decoupled (bench sample; read-only witness)"
+        } else {
+            "coupling bit set"
+        }
+    );
+}
+
 /// PCIe speed nibble -> human name (LnkCap[3:0] / LnkSta[3:0] / LnkCtl2[3:0]
 /// share the encoding; LnkCap2 uses bit n = Gen n).
 fn gen_name(g: u32) -> String {
@@ -5016,6 +5072,11 @@ fn decode_plm(v: u32) -> &'static str {
     match v {
         0xFFFF_FFFF => "OPEN",
         0xFFFF_FF8F => "closed (stock)",
+        // Our own archived read dumps (2860, AD102, AD103, A6000 quad) show
+        // the 0x8200d4/0xe8/0xec/0xf0 PLMs shipping at this value - bits 0-1
+        // clear, the rest set. It is a shipped state, not a fault signature,
+        // hence its own name instead of the generic diff branch.
+        0xFFFF_FFFC => "closed (stock variant)",
         0xFFFF_FB8F => "closed (PL3-only writes)",
         0xFFFF_FFEF => "closed (relock+drift)",
         _ => "closed (non-standard)",
@@ -5029,7 +5090,23 @@ fn paint_plm(v: u32) -> String {
     match decode_plm(v) {
         "OPEN" => format!(" ({})", green("OPEN")),
         "closed (stock)" => format!(" ({})", decode_plm(v)),
-        other => format!(" ({})", red(other)),
+        "closed (stock variant)" => format!(" ({})", decode_plm(v)),
+        other => {
+            // Show the diff against the most common cold word, but do not
+            // read it as "this bit was cleared by a write": shipped PLM
+            // forms differ per block (0xfffffffc on the blocks above is a
+            // shipped state, named above). What does hold
+            // across the observed PLMs is direction: a write cannot restore
+            // the cold baseline (RW1C enable bits on PLM_FUSEWDATA-class
+            // blocks; sticky-open bits on FEAT_OVR_PLM) - only a rail cycle
+            // does. Hence "compare against this card's cold baseline".
+            let set_vs_stock = v & !0xFFFF_FF8F;
+            let cleared_vs_stock = !v & 0xFFFF_FF8F;
+            format!(
+                " ({}; vs 0xffffff8f +{set_vs_stock:#x} -{cleared_vs_stock:#x} [not a verdict: compare with this card's cold baseline; a write cannot put it back, only a rail cycle])",
+                red(other)
+            )
+        }
     }
 }
 
@@ -5179,6 +5256,50 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         if s1 & 0x0080_0000 != 0 { 1 } else { 2 },
         s0 >> 31
     );
+    if fam == "ampere" || fam == "ada" || fam.starts_with("blackwell") {
+        // PTOP topology counters (read-only). These gate die identity:
+        // GA102 reads 7 GPC x 6 TPC, while GA100 and the smaller GA10x dies
+        // differ, so a field map must never be applied without this line.
+        let (gpc, tpc) = (rd(0x0002_2430), rd(0x0002_2434));
+        let (fbp, fbpa) = (rd(0x0002_2438), rd(0x0002_243C));
+        let topo_field = |v: u32| match badf_bucket(v) {
+            Some(b) => format!("{} [{}]", hx32(v), red(b)),
+            None => v.to_string(),
+        };
+        println!(
+            "  PTOP topology (0x22430/34/38/3c) GPC={} TPC/GPC={} FBP={} FBPA={}",
+            topo_field(gpc),
+            topo_field(tpc),
+            topo_field(fbp),
+            topo_field(fbpa)
+        );
+        if gpc == 7 && tpc == 6 {
+            println!("    topology: GA102-class (7 GPC x 6 TPC)");
+        }
+        // PDI_0/PDI_1: 64-bit per-card identity, only where the GA100-layout
+        // fuse block actually answers. Nothing here keys off the value.
+        let fctl = rd(0x0082_0000);
+        if reg_readable(fctl) {
+            let (lo, hi) = (rd(0x0082_0344), rd(0x0082_0348));
+            println!(
+                "  PDI (0x820344/48)      = {}/{} -> {:#018x}",
+                hx32(lo),
+                hx32(hi),
+                ((hi as u64) << 32) | lo as u64
+            );
+        }
+        // GA10x power-state fuse register: GA100 reads badf/absent, GA102
+        // reads 0x10 (wall-power bench observation). Raw value only.
+        let ps18 = rd(0x0011_802C);
+        println!(
+            "  FUSEPS18_CTRL          {}= {}",
+            off_h(0x0011_802C),
+            match badf_bucket(ps18) {
+                Some(b) => format!("{} [{}]", hx32(ps18), red(b)),
+                None => hx32(ps18),
+            }
+        );
+    }
     println!("--- FEAT cluster (all mapped families, cross-visibility) ---");
     let blackwell = fam.starts_with("blackwell");
     for (label, regs) in [
@@ -5377,6 +5498,10 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     }
     if fam == "ampere" && die_id == 0x170 {
         goldilocks_verdict(&ga100_probe);
+    } else if fam == "ampere" {
+        // GA10x (0xb7xx BOOT_0 die ids): the GA100 conjunction is the wrong
+        // table here (different alias set, CRC nibble, PLM expectations).
+        goldilocks_verdict_ga10x(rd);
     }
     // STATUS_OPT arrays, 8 dwords per line, badf-bucketed inline (GA100_SM
     // bank idiom). The whole block is the per-die existence answer.
@@ -5401,6 +5526,39 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 print!(" {}", cell_val(rd(base + i * 4)));
             }
             println!();
+        }
+    }
+    if fam == "ampere" {
+        // Fuse-domain capability summary (read-only). STATUS bit SET = TPC
+        // fused OFF (v0.8.5), SM = 2 x enabled TPC on Ampere. This is what
+        // the fuses allow, NOT an SS-unlock effect: the segmentation lock
+        // never adds SMs, so the delta is informational only.
+        let (gpc, tpc) = (rd(0x0002_2430), rd(0x0002_2434));
+        let sane = gpc >= 1 && gpc <= 16 && tpc >= 1 && tpc <= 32;
+        if sane {
+            let mask = if tpc == 32 { u32::MAX } else { (1u32 << tpc) - 1 };
+            let mut off = 0u32;
+            let mut readable = true;
+            for g in 0..gpc {
+                let m = rd(GA100_TPC_STATUS_BASE + g * 4);
+                if !reg_readable(m) {
+                    readable = false;
+                    break;
+                }
+                off += (m & mask).count_ones();
+            }
+            if readable {
+                let total_tpc = gpc * tpc;
+                let enabled_tpc = total_tpc.saturating_sub(off);
+                println!(
+                    "  CAPABILITY (fuse-domain): SM enabled={} die-full={} delta={} [{} TPC on, {} off; STATUS bit set = TPC fused off; SS unlock does not add SMs]",
+                    enabled_tpc * 2,
+                    total_tpc * 2,
+                    (total_tpc - enabled_tpc) * 2,
+                    enabled_tpc,
+                    off
+                );
+            }
         }
     }
     println!("  --- i237 disassembly round (595.44.15-sourced; read-only) ---");
@@ -5904,6 +6062,148 @@ fn goldilocks_verdict(vals: &[(&str, u32)]) -> usize {
     met
 }
 
+/// GA10x VFI conjunction constants (read-only). Offsets are measurements
+/// cross-confirmed on five GA102 cards by the 90hx-vfi scan artifacts (MIT);
+/// names reuse the ssdiag vocabulary. They are NOT the GA100 table: on
+/// GA10x SECURED_BURN_FEAT_EN lives at 0x820314 (GA100: 0x821108) and
+/// IST_DEBUG_FA 0x820158 does not exist, so applying the 17-row GA100 list
+/// to a GA10x die would false-fail on ROP_DISABLE and a missing word.
+/// PRIVKEY_ACC_DIS is a 3-bit field; the other aliases are 1-bit enables.
+const GA10X_ALIAS_ROWS: [(&str, u32, u32); 15] = [
+    ("DEBUG_FEAT_SW_OVR_EN", 0x0082_0148, 0x1),
+    ("PRIV_SEC_EN", 0x0082_0434, 0x1),
+    ("SECURE_PRI_SRC_ISO_EN", 0x0082_0410, 0x1),
+    ("PRIVKEY_ACC_DIS", 0x0082_0324, 0x7),
+    ("SFK_ACC_DIS", 0x0082_05A8, 0x1),
+    ("SECURE_PMU_DEBUG_DIS", 0x0082_0640, 0x1),
+    ("SECURE_SECENG_DEBUG_DIS", 0x0082_063C, 0x1),
+    ("SECURE_NVDEC_DEBUG_DIS", 0x0082_0644, 0x1),
+    ("SECURE_MINION_DEBUG_DIS", 0x0082_06FC, 0x1),
+    ("SECURE_GSP_DEBUG_DIS", 0x0082_074C, 0x1),
+    ("HDCP_RAM_ACCESS_DIS", 0x0082_07F4, 0x1),
+    ("DEBUG_SW_OVR_EN", 0x0082_0E20, 0x1),
+    ("XV2CLK_RETIME_DIS", 0x0082_1064, 0x1),
+    ("SECURE_FUSE_RESENSE_DIS", 0x0082_1058, 0x1),
+    ("SECURE_XUSB_DEBUG_DIS", 0x0082_0B98, 0x1),
+];
+const GA10X_SBFE: u32 = 0x0082_0314;
+const GA10X_WDATA_WR_SECURE: u32 = 0x0082_048C;
+
+struct GateCheck {
+    label: &'static str,
+    ok: bool,
+    detail: String,
+}
+
+/// A badf/undecoded word is never "zero": it carries no permission answer.
+fn reg_readable(v: u32) -> bool {
+    v & 0xffff_0000 != 0xbadf_0000 && v != 0xFFFF_FFFF
+}
+
+/// Window half of the GA10x conjunction: the four hard gates a glitch must
+/// reach. DSOV is bit0-only; CRC is the bits[7:4] nibble (0x55 and 0x4555
+/// both pass); only PLM_FUSECTRL is required open - FUSEWDATA_PLM ships
+/// closed (0xffffff8f) on GA102 and is NOT a window gate.
+fn ga10x_window_checks(dsov: u32, crc: u32, ctrl: u32, plm: u32) -> [GateCheck; 4] {
+    [
+        GateCheck {
+            label: "DSOV bit0 == 0",
+            ok: reg_readable(dsov) && dsov & 1 == 0,
+            detail: format!("{dsov:#010x} bit0={}", dsov & 1),
+        },
+        GateCheck {
+            label: "CRC_STATUS bits[7:4] == 5",
+            ok: reg_readable(crc) && (crc >> 4) & 0xF == 5,
+            detail: format!("{crc:#010x} H0={:#x}", (crc >> 4) & 0xF),
+        },
+        GateCheck {
+            label: "PLM_FUSECTRL == 0xffffffff",
+            ok: plm == 0xFFFF_FFFF,
+            detail: format!("{plm:#010x}"),
+        },
+        GateCheck {
+            label: "FUSECTRL idle (state=4, cmd=0)",
+            ok: reg_readable(ctrl) && (ctrl >> 16) & 31 == 4 && ctrl & 3 == 0,
+            detail: format!(
+                "{ctrl:#010x} state={} cmd={}",
+                (ctrl >> 16) & 31,
+                ctrl & 3
+            ),
+        },
+    ]
+}
+
+/// Burn-readiness half: every alias bit-masked to zero, WDATA_WR_SECURE and
+/// SBFE bit0 zero. Meaningful only once the window is met; a badf alias is
+/// reported as unknown, never as "clear".
+fn ga10x_burn_checks(aliases: &[(&'static str, u32, u32)], wdata: u32, sbfe: u32) -> Vec<GateCheck> {
+    let mut out = Vec::with_capacity(aliases.len() + 2);
+    for &(name, v, mask) in aliases {
+        let ok = reg_readable(v) && v & mask == 0;
+        out.push(GateCheck {
+            label: "row0/1 security alias clear",
+            ok,
+            detail: format!("{name}={v:#010x} mask={mask:#x}"),
+        });
+    }
+    out.push(GateCheck {
+        label: "WDATA_WR_SECURE bit0 == 0",
+        ok: reg_readable(wdata) && wdata & 1 == 0,
+        detail: format!("{wdata:#010x} bit0={}", wdata & 1),
+    });
+    out.push(GateCheck {
+        label: "SBFE bit0 == 0",
+        ok: reg_readable(sbfe) && sbfe & 1 == 0,
+        detail: format!("{sbfe:#010x} bit0={}", sbfe & 1),
+    });
+    out
+}
+
+fn goldilocks_verdict_ga10x(rd: &dyn Fn(u32) -> u32) -> usize {
+    let dsov = rd(0x0082_0084);
+    let crc = rd(0x0082_0070);
+    let ctrl = rd(0x0082_0000);
+    let plm = rd(0x0082_00F8);
+    let wdata = rd(GA10X_WDATA_WR_SECURE);
+    let sbfe = rd(GA10X_SBFE);
+    let alias_vals: Vec<(&'static str, u32, u32)> = GA10X_ALIAS_ROWS
+        .iter()
+        .map(|&(name, off, mask)| (name, rd(off), mask))
+        .collect();
+    let window = ga10x_window_checks(dsov, crc, ctrl, plm);
+    let burn = ga10x_burn_checks(&alias_vals, wdata, sbfe);
+    let wmet = window.iter().filter(|c| c.ok).count();
+    let bmet = burn.iter().filter(|c| c.ok).count();
+    println!(
+        "  GOLDILOCKS GA10x profile (window {wmet}/{}): read-only, GA102 bench-derived, unvalidated on this die",
+        window.len()
+    );
+    for c in &window {
+        println!(
+            "    [{}] {} ({})",
+            if c.ok { green("ok") } else { red("--") },
+            c.label,
+            c.detail
+        );
+    }
+    println!(
+        "    burn readiness: {bmet}/{} (only meaningful once the window is met)",
+        burn.len()
+    );
+    for c in &burn {
+        println!(
+            "    [{}] {} ({})",
+            if c.ok { green("ok") } else { red("--") },
+            c.label,
+            c.detail
+        );
+    }
+    println!(
+        "    note: offsets from a GA102 stock bench line (read-only, single line); this is the VFI glitch-state signature, not a write recipe - readback remains the only success criterion"
+    );
+    wmet
+}
+
 // ---------------------------------------------------------------- stage timing
 
 // Cumulative stage timing, the loader's issue#38 `[+ms]` convention: each
@@ -6063,6 +6363,24 @@ fn fuse_row_dump(
     range: Option<(u32, u32)>,
     base: u32,
 ) -> (Vec<(u32, u32)>, bool, bool) {
+    fuse_row_dump_ext(rd, wr, range, base, None)
+}
+
+/// `fuse_row_dump` plus an optional read-only array-tail extension: when
+/// `tail_end` is set and no explicit range was requested, the same guarded
+/// two-pass pass continues past the IFF boundary. GA10x bench data (MIT scan
+/// artifacts, 5 GA102 cards) reports a 768-row array: rows 0x240..0x2FF are
+/// stable per-card material and 0x300+ reads zero. The extension is
+/// observation only - rows are read, never programmed - and stability for
+/// `passes_match` is judged on the 0..0x2FF array; the 0x300+ spot check is
+/// reported separately so unstable pad reads cannot suppress the RIR step.
+fn fuse_row_dump_ext(
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    range: Option<(u32, u32)>,
+    base: u32,
+    tail_end: Option<u32>,
+) -> (Vec<(u32, u32)>, bool, bool) {
     println!("--- FUSE ROW DUMP (WRITE MODE) - writes: FUSEADDR row numbers + FUSECTRL CMD_READ only; no programming command; address restored after ---");
     println!("  protocol: ga100-ff-tools read_rows (two passes, latch checks); a bound kernel driver is a concurrency risk - pass mismatches mark rows unreliable");
     println!("  controller base: {base:#010x} (block-relative registers)");
@@ -6143,14 +6461,28 @@ fn fuse_row_dump(
         );
         (a, b)
     };
+    // Array-tail extension (GA10x only; caller gates it). An explicit range
+    // always wins - never append rows the user did not ask for.
+    let appended = match (tail_end, range) {
+        (Some(t), None) if t > last_row => Some((last_row + 1, t)),
+        _ => None,
+    };
+    let read_last = appended.map_or(last_row, |(_, t)| t);
+    let tail_note = appended
+        .map(|(a, b)| {
+            format!(
+                "; array-tail extension {a:#x}..{b:#x} appended (read-only, stability judged through 0x2ff)"
+            )
+        })
+        .unwrap_or_default();
     println!(
-        "  domain: rows {first}..{last_row} (IFF {}{saved_note}) - two passes",
+        "  domain: rows {first}..{last_row} (IFF {}{saved_note}) - two passes{tail_note}",
         hx32(iff),
         saved_note = format!(", saved FUSEADDR {saved}")
     );
     let mut passes: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
     'passes: for (p, buf) in passes.iter_mut().enumerate() {
-        for row in first..=last_row {
+        for row in first..=read_last {
             if let Err(e) = fuse_guard_ok(rd, base, crc_readable) {
                 fail = Some(format!("pass {} row {row}: {e}", p + 1));
                 break 'passes;
@@ -6202,10 +6534,36 @@ fn fuse_row_dump(
         (None, true) => println!("  {} both passes complete, address restored", green("FUSEROWS OK:")),
         _ => {}
     }
+    // Post-dump controller state: this path only ever wrote FUSEADDR and
+    // CMD_READ, so a non-idle controller here is a protocol anomaly worth
+    // seeing explicitly (informational; the restore line remains the hard
+    // gate for `complete`).
+    let ctrl_after = rd(fuse_ctrl(base));
+    let ctrl_idle = reg_readable(ctrl_after) && (ctrl_after >> 16) & 31 == 4 && ctrl_after & 3 == 0;
+    println!(
+        "  post-dump FUSECTRL = {} ({}){}",
+        hx32(ctrl_after),
+        if ctrl_idle { green("idle") } else { red("NOT IDLE") },
+        if restored { ", FUSEADDR restored" } else { ", FUSEADDR NOT restored" }
+    );
+    // Stability is judged on the real array (0..0x2ff) when the tail extension
+    // ran; a noisy out-of-array pad must not suppress RIR or fail the dump.
+    let core_len = if appended.is_some() {
+        ((0x2ffu32.saturating_sub(first) + 1) as usize).min(passes[0].len())
+    } else {
+        passes[0].len()
+    };
     let mismatches: Vec<usize> = if complete {
-        (0..passes[0].len()).filter(|&i| passes[0][i] != passes[1][i]).collect()
+        (0..core_len).filter(|&i| passes[0][i] != passes[1][i]).collect()
     } else {
         Vec::new()
+    };
+    let tail_diff = if complete && appended.is_some() {
+        (core_len..passes[0].len())
+            .filter(|&i| passes[0][i] != passes[1][i])
+            .count()
+    } else {
+        0
     };
     if complete && mismatches.is_empty() {
         println!("  two passes match ({} rows)", passes[0].len());
@@ -6225,6 +6583,48 @@ fn fuse_row_dump(
         }
     }
     let passes_match = complete && mismatches.is_empty();
+    if let (true, Some((tail_start, tail_stop))) = (complete, appended) {
+        // GA10x array-tail observation (MIT scan artifacts, 5 GA102 cards):
+        // 0x240..0x2ff is stable per-card material, 0x300+ reads zero. Both
+        // lines are reported as measured; neither is a law for this die.
+        let count_nonzero = |lo: u32, hi: u32| -> (usize, u32) {
+            let a = lo.saturating_sub(first) as usize;
+            let b = ((hi.saturating_sub(first)) as usize + 1).min(passes[0].len());
+            if a >= b {
+                return (0, 0);
+            }
+            (
+                passes[0][a..b].iter().filter(|&&v| v != 0).count(),
+                (b - a) as u32,
+            )
+        };
+        if tail_start <= 0x2ff {
+            let hi = tail_stop.min(0x2ff);
+            let (nz, n) = count_nonzero(tail_start, hi);
+            println!(
+                "  FUSE_TAIL rows {tail_start:#x}..{hi:#x}: nonzero={nz}/{n} ({})",
+                if nz == 0 { "all zero" } else { "per-card material present" }
+            );
+        }
+        if tail_stop >= 0x300 {
+            let lo = tail_start.max(0x300);
+            let (nz, n) = count_nonzero(lo, tail_stop);
+            println!(
+                "  FUSE_TAIL_END rows {lo:#x}..{tail_stop:#x}: nonzero={nz}/{n}{}",
+                if nz == 0 {
+                    " (matches the 0x300+ reads-zero bench observation)"
+                } else {
+                    " (unexpected vs the 0x300+ reads-zero bench observation)"
+                }
+            );
+        }
+        if tail_diff > 0 {
+            println!(
+                "  {} {tail_diff} out-of-array row(s) differ between passes - pad reads unstable, core dump unaffected",
+                red("TAIL MISMATCH:")
+            );
+        }
+    }
     for (i, &v) in passes[0].iter().enumerate() {
         // IFF op-grammar annotation (issue #237 round 10): the pool words are
         // an op stream - op = w & 0x3f (0x3d = 2-word WRITE_IMM, 0x3c =
@@ -6428,6 +6828,8 @@ fn run() -> i32 {
     let mut sb_disarm = false;
     let mut fuserows: Option<Option<(u32, u32)>> = None;
     let mut fuse_base: Option<u32> = None;
+    let mut fuse_window = false;
+    let mut fuse_json: Option<String> = None;
     // 0.8.21: the RIR macro read is default-on with --fuserows (owner
     // decision 2026-11-30 - "no gate").  --no-rir opts out; the old
     // --rir/--rir-force spellings remain accepted for existing scripts.
@@ -6527,6 +6929,26 @@ fn run() -> i32 {
                 }
             }
             "--fuserows" => fuserows = Some(None),
+            "--fuse-window" => fuse_window = true,
+            "--fuse-json" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--fuse-json requires an output path, e.g. --fuse-json card.json");
+                    std::process::exit(2);
+                });
+                if v.is_empty() {
+                    eprintln!("--fuse-json path must not be empty");
+                    std::process::exit(2);
+                }
+                fuse_json = Some(v);
+            }
+            other if other.starts_with("--fuse-json=") => {
+                let v = &other["--fuse-json=".len()..];
+                if v.is_empty() {
+                    eprintln!("--fuse-json path must not be empty");
+                    std::process::exit(2);
+                }
+                fuse_json = Some(v.to_string());
+            }
             // No-ops kept for old invocations: RIR is now default-on.
             "--rir" | "--rir-force" => {}
             "--no-rir" => rir = false,
@@ -6549,6 +6971,7 @@ fn run() -> i32 {
 
 USAGE:
   ssdiag [--reapply] [--prom-bit] [--target-offset A --value V ...] [--select <substr>] [--safeboot-arm|--safeboot-disarm]
+  ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
 
 OPTIONS:
   --reapply        per card with an OPEN FEAT gate: write SS0=0x88888888
@@ -6610,6 +7033,14 @@ OPTIONS:
                    on the row-dump write set)
   --rir-force      no-op since 0.8.21 (the die gate was removed by owner
                    decision; latch/restore checks still guard every row)
+  --fuse-window    READ-ONLY: sweep 0x820000..0x825fff and print contiguous
+                   nonzero runs (the full fuse/FEAT aperture net for words
+                   the named tables do not know). Badf words are kept and
+                   bucket-counted; zero gaps are represented by run headers
+  --fuse-json <p>  write one JSON object per selected card (schema
+                   nvuu-ssdiag-fuse/1: die, device id, PDI, row hash, rows,
+                   optional window sweep). Multi-GPU runs insert -gpuN
+                   before the extension. Raw rows may be device-unique
   --select <s>     only cards whose DeviceID contains <s> (multi-GPU)
   --safeboot-arm   stage the probe driver for Safe Mode: hash-checked copy
                    to %ProgramData%, persistent service, and SafeBoot
@@ -6802,15 +7233,24 @@ SSDIAG_COLOR=force pins on.",
         }
     }
 
-    // only functions with a BAR0-class window (companion audio/USB-C are small)
-    gpus.retain(|g| !g.bar0_candidates().is_empty());
-    if gpus.is_empty() {
-        eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
-        return 2;
-    }
-    stage(&format!("discovery: {} card(s)", gpus.len()));
-
+    // A function with no BAR0-class window is not dropped yet: an unstarted
+    // device can have no PnP log config at all (safe mode, issue #37), and
+    // bar0_from_config() needs the transport. Keep it through ensure_driver(),
+    // recover, then gate. --dry-run cannot load the transport, so it still
+    // gates up front and says what a real run would attempt.
+    let no_bar0 = gpus.iter().filter(|g| g.bar0_candidates().is_empty()).count();
     if dry {
+        if no_bar0 > 0 {
+            eprintln!(
+                "DRY-RUN: {no_bar0} NVIDIA function(s) have no PnP BAR0-class window; a real run will try config-space recovery after loading the transport"
+            );
+        }
+        gpus.retain(|g| !g.bar0_candidates().is_empty());
+        if gpus.is_empty() {
+            eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
+            return 2;
+        }
+        stage(&format!("discovery: {} card(s)", gpus.len()));
         for g in &gpus {
             println!("DRY-RUN card: {} ({} range(s), bdf {:?})", g.id, g.ranges.len(), g.bdf);
         }
@@ -6833,6 +7273,22 @@ SSDIAG_COLOR=force pins on.",
     stage("driver ready");
     println!("transport: {}", drv.transport_name());
 
+    // The transport is up: recover BAR0 for functions PnP left without a
+    // BAR0-class window, THEN apply the gate. The ECAM probe needs the
+    // transport, so the old up-front gate discarded exactly the devnodes this
+    // recovery was written for (#314 round 5).
+    let dropped = recover_bar0_and_gate(&mut gpus, |g| {
+        bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
+        for id in &dropped {
+            eprintln!("  {id}: no BAR0-class range after config-space recovery");
+        }
+        return 2;
+    }
+    stage(&format!("discovery: {} card(s)", gpus.len()));
+
     println!("{ } NVIDIA GPU function(s) discovered", gpus.len());
     if !pokes.is_empty() && gpus.len() > 1 && select.is_none() {
         eprintln!(
@@ -6848,18 +7304,8 @@ SSDIAG_COLOR=force pins on.",
             println!();
         }
         println!("===== GPU {}/{}: {} =====", i + 1, total, g.id);
-        // An unstarted device can have no PnP log config at all (safe mode,
-        // issue #37): the decode is still programmed, so read BAR0 straight
-        // from config space instead of giving up on the card.
-        if g.ranges.is_empty() {
-            match bar0_from_config(drv.as_ref(), &g.id, g.bdf) {
-                Some(r) => {
-                    println!("ranges: none in PnP - BAR0 recovered from config space");
-                    g.ranges.push(r);
-                }
-                None => println!("ranges: none in PnP and config-space recovery failed"),
-            }
-        }
+        // BAR0 recovery for empty-range devnodes already ran above, before
+        // the gate; every card here has at least one candidate.
         println!("ranges:");
         for (a, b) in &g.ranges {
             println!("  {}-{} ({} MiB)", hxaddr(*a), hxaddr(*b), (b - a + 1) >> 20);
@@ -6867,6 +7313,7 @@ SSDIAG_COLOR=force pins on.",
         // works even for a parked card (config space answers regardless of
         // D0/MEM decode) - hence before the BAR0 walk, not after
         print_config_rebar(drv.as_ref(), &g.id, g.bdf);
+        print_xve_reset_ctrl(drv.as_ref(), &g.id, g.bdf);
         if bar1_scan {
             bar1_scan_probe(drv.as_ref(), &g.id, g.bdf);
         }
@@ -6951,6 +7398,9 @@ SSDIAG_COLOR=force pins on.",
             );
             if prom_bit {
                 dump_prom_bit(&rd);
+            }
+            if fuse_window {
+                dump_fuse_window(&rd, fam_name);
             }
             continue;
         }
@@ -7053,6 +7503,21 @@ SSDIAG_COLOR=force pins on.",
                 println!("read {:#x} = {}", off, hx32(rd(off)));
             }
         }
+        // Per-card fuse capture outputs, filled by --fuserows and shared with
+        // --fuse-json. Empty when the row path did not run.
+        let mut fuse_rows: Vec<(u32, u32)> = Vec::new();
+        let mut fuse_hash: Option<String> = None;
+        let mut fuse_scope: &'static str = "partial";
+        let fuse_block =
+            fam_name == "ampere" || fam_name == "ada" || fam_name.starts_with("blackwell");
+        // PDI_0/PDI_1: 64-bit per-card identity. Read once per card (2 MMIO
+        // reads) so a JSON-only run still carries it; the die gate keeps
+        // Turing's 0x21000 block away from these offsets.
+        let mut fuse_pdi: Option<u64> = None;
+        if fuse_block && reg_readable(rd(0x0082_0000)) {
+            let (lo, hi) = (rd(0x0082_0344), rd(0x0082_0348));
+            fuse_pdi = Some(((hi as u64) << 32) | lo as u64);
+        }
         if let Some(range) = fuserows {
             // 0.8.8: the fuse-controller block moved between generations -
             // Turing carries it at 0x21000 (envytools pfuse), GA10x+ at
@@ -7069,7 +7534,21 @@ SSDIAG_COLOR=force pins on.",
                 "turing" => fuse_decode::Die::Turing,
                 _ => fuse_decode::Die::Other,
             };
-            let (rows, complete, passes_match) = fuse_row_dump(&rd, &wr, range, base);
+            // GA10x array-tail extension: the 0x240..0x2ff material and the
+            // 0x300+ zero check are observations from a GA102 bench scan
+            // (MIT scan doc, single card), not a law for every GA10x die. Only
+            // the default whole-domain capture gets it; an explicit range
+            // stays exactly what the user asked for.
+            let tail_end = if die == fuse_decode::Die::Ga10x && range.is_none() {
+                Some(0x33f)
+            } else {
+                None
+            };
+            let (rows, complete, passes_match) = if tail_end.is_some() {
+                fuse_row_dump_ext(&rd, &wr, range, base, tail_end)
+            } else {
+                fuse_row_dump(&rd, &wr, range, base)
+            };
             if !complete {
                 rc = 1;
             }
@@ -7101,16 +7580,91 @@ SSDIAG_COLOR=force pins on.",
                 None
             };
             let iff = rd(fuse_iff(base));
+            // Decode only the IFF-bounded domain: the appended tail is
+            // array material and must not enter FF run selection.
+            let report_rows: Vec<(u32, u32)> = if tail_end.is_some() {
+                let iff_ok = !(iff & 0xffff_0000 == 0xbadf_0000) && iff != 0xFFFF_FFFF;
+                if iff_ok {
+                    let last = iff_decode(iff).1;
+                    rows.iter().copied().filter(|&(r, _)| r <= last).collect()
+                } else {
+                    rows.clone()
+                }
+            } else {
+                Vec::new()
+            };
+            let rows_for_report: &[(u32, u32)] =
+                if tail_end.is_some() { &report_rows } else { &rows };
             fuse_decode::report(&fuse_decode::Input {
-                rows: &rows,
+                rows: rows_for_report,
                 iff,
                 die,
                 rir: rir_rows.as_deref(),
                 devid: dev_id_from(&g.id),
             });
+            // Deterministic per-card row digest: "ssdiag-fuserows-v1\0" +
+            // LE(row,value) for every captured row through 0x2ff. The tail
+            // spot check (0x300+) is deliberately excluded; AON/per-card
+            // rows are included because comparing them is the point.
+            if complete && passes_match {
+                let mut h = Sha256::new();
+                h.update(b"ssdiag-fuserows-v1\0");
+                let mut n = 0usize;
+                for &(r, v) in &rows {
+                    if r > 0x2FF {
+                        continue;
+                    }
+                    h.update(r.to_le_bytes());
+                    h.update(v.to_le_bytes());
+                    n += 1;
+                }
+                let digest = format!("{:x}", h.finalize());
+                fuse_scope = if range.is_none() { "full" } else { "partial" };
+                println!(
+                    "  FINGERPRINT PDI={} rows_sha256={digest} scope={fuse_scope} rows={n}",
+                    fuse_pdi
+                        .map(|p| format!("{p:#018x}"))
+                        .unwrap_or_else(|| "unreadable".to_string())
+                );
+                fuse_hash = Some(digest);
+            }
+            fuse_rows = rows;
         }
         if prom_bit {
             dump_prom_bit(&rd);
+        }
+        let mut window_hits: Vec<(u32, u32)> = Vec::new();
+        if fuse_window {
+            window_hits = dump_fuse_window(&rd, fam_name);
+        }
+        if let Some(path) = fuse_json.as_deref() {
+            let die_label = match fam_name {
+                "ampere" if (boot0 >> 20) & 0xfff == 0x170 => "ga100",
+                "ampere" => "ga10x",
+                "ada" => "ada",
+                "turing" => "turing",
+                other => other,
+            };
+            match write_fuse_json(
+                path,
+                i,
+                total,
+                &FuseJson {
+                    die: die_label,
+                    device_id: dev_id_from(&g.id),
+                    pdi: fuse_pdi,
+                    rows: &fuse_rows,
+                    rows_sha256: fuse_hash.as_deref(),
+                    scope: fuse_scope,
+                    window: &window_hits,
+                },
+            ) {
+                Ok(()) => {}
+                Err(e) => {
+                    eprintln!("FUSE JSON: {path}: {e}");
+                    rc = 1;
+                }
+            }
         }
     }
     stage("probe complete");
@@ -7482,6 +8036,12 @@ fn dump_prom_bit(rd: &dyn Fn(u32) -> u32) {
         let off = PROM_BASE + (i as u32) * 4;
         rom[i * 4..i * 4 + 4].copy_from_slice(&rd(off).to_le_bytes());
     }
+    // Fingerprint of the 1 MiB PROM aperture (not the whole flash part): the
+    // buffer is already here, so the hash is free. Pairs with PDI and the
+    // fuse-row hash for per-card identity pinning (constitution §5).
+    let mut h = Sha256::new();
+    h.update(&rom);
+    println!("PROM_APERTURE_SHA256 = {:x}", h.finalize());
     match parse_prom_bit(&rom) {
         Err(PromBitError::Unreadable(reason)) => {
             println!("PROM unreadable: {reason} (device parked / no ROM shadow)");
@@ -7599,14 +8159,174 @@ fn dump_prom_bit(rd: &dyn Fn(u32) -> u32) {
     println!("--- END PROM BIT ---");
 }
 
+/// Read-only sweep of the whole 0x820000..0x825fff fuse/FEAT aperture. The
+/// 90hx-vfi GA102 scan artifacts carry this full non-zero window (5400
+/// words on one sample); it is the discovery net for words the named
+/// tables do not know yet. Prints contiguous nonzero runs only; zero words
+/// are represented by the gap between run headers. badf words are values
+/// here, with a bucket summary at the end.
+fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
+    const BASE: u32 = 0x0082_0000;
+    const END: u32 = 0x0082_5FFC;
+    const WORDS: usize = ((END - BASE) / 4 + 1) as usize;
+    println!("\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{:#010x} ---", END + 3);
+    if !(fam == "ampere" || fam == "ada" || fam.starts_with("blackwell")) {
+        println!("  skipped: the 0x820000 fuse/FEAT aperture is not mapped on this family");
+        return Vec::new();
+    }
+    let probe = rd(BASE);
+    if !reg_readable(probe) {
+        println!(
+            "  skipped: {BASE:#010x} reads {} (fuse window absent or blanked on this card)",
+            hx32(probe)
+        );
+        return Vec::new();
+    }
+    let mut hits: Vec<(u32, u32)> = Vec::new();
+    let mut priv_n = 0usize;
+    let mut undec = 0usize;
+    let mut swept = 0usize;
+    let mut other = 0usize;
+    for off in (BASE..=END).step_by(4) {
+        let v = rd(off);
+        if v == 0 {
+            continue;
+        }
+        hits.push((off, v));
+        match badf_bucket(v) {
+            Some("PRIV_VIOLATION") => priv_n += 1,
+            Some("UNDECODED") => undec += 1,
+            Some("FLOORSWEPT") => swept += 1,
+            Some(_) => other += 1,
+            None => {}
+        }
+    }
+    let mut i = 0usize;
+    while i < hits.len() {
+        let run_start = i;
+        let mut j = i + 1;
+        while j < hits.len() && hits[j].0 == hits[j - 1].0 + 4 {
+            j += 1;
+        }
+        let run = &hits[run_start..j];
+        println!(
+            "  WIN {}..{} ({} nonzero word(s))",
+            off_h(run[0].0),
+            off_h(run[run.len() - 1].0),
+            run.len()
+        );
+        for chunk in run.chunks(8) {
+            print!("    {}", off_h(chunk[0].0));
+            for &(_, v) in chunk {
+                print!(" {}", cell_val(v));
+            }
+            println!();
+        }
+        i = j;
+    }
+    println!(
+        "  summary: {}/{} nonzero; badf buckets: priv={priv_n} undecoded={undec} floorswept={swept} other={other}",
+        hits.len(),
+        WORDS
+    );
+    hits
+}
+
+struct FuseJson<'a> {
+    die: &'a str,
+    device_id: Option<u16>,
+    pdi: Option<u64>,
+    rows: &'a [(u32, u32)],
+    rows_sha256: Option<&'a str>,
+    scope: &'a str,
+    window: &'a [(u32, u32)],
+}
+
+/// One JSON object per card, for offline differential work. Raw rows are
+/// device-unique material: the note says so, and no automatic upload exists.
+fn write_fuse_json(
+    base_path: &str,
+    gpu_index: usize,
+    total: usize,
+    data: &FuseJson<'_>,
+) -> std::io::Result<()> {
+    let path = if total <= 1 {
+        base_path.to_string()
+    } else {
+        match base_path.rfind('.') {
+            Some(p) if p > 0 => format!(
+                "{}-gpu{}{}",
+                &base_path[..p],
+                gpu_index + 1,
+                &base_path[p..]
+            ),
+            _ => format!("{base_path}-gpu{}", gpu_index + 1),
+        }
+    };
+    let mut s = String::new();
+    s.push_str("{\n");
+    s.push_str("  \"schema\": \"nvuu-ssdiag-fuse/1\",\n");
+    s.push_str(&format!(
+        "  \"tool\": \"ssdiag\",\n  \"version\": \"{}\",\n  \"gpu_index\": {},\n",
+        env!("CARGO_PKG_VERSION"),
+        gpu_index
+    ));
+    s.push_str(&format!("  \"die\": \"{}\",\n", data.die));
+    match data.device_id {
+        Some(d) => s.push_str(&format!("  \"device_id\": \"{d:#06x}\",\n")),
+        None => s.push_str("  \"device_id\": null,\n"),
+    }
+    match data.pdi {
+        Some(p) => s.push_str(&format!("  \"pdi\": \"{p:#018x}\",\n")),
+        None => s.push_str("  \"pdi\": null,\n"),
+    }
+    match data.rows_sha256 {
+        Some(h) => s.push_str(&format!("  \"rows_sha256\": \"{h}\",\n")),
+        None => s.push_str("  \"rows_sha256\": null,\n"),
+    }
+    s.push_str(&format!("  \"rows_scope\": \"{}\",\n", data.scope));
+    s.push_str("  \"note\": \"raw row values may be device-unique; share the hash/PDI alone if unsure\",\n");
+    s.push_str("  \"rows\": [");
+    for (i, (row, val)) in data.rows.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            "\n    {{\"row\": \"{row:#05x}\", \"value\": \"{val:#010x}\"}}"
+        ));
+    }
+    if !data.rows.is_empty() {
+        s.push_str("\n  ");
+    }
+    s.push_str("],\n");
+    s.push_str("  \"window\": [");
+    for (i, (off, val)) in data.window.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            "\n    {{\"offset\": \"{off:#010x}\", \"value\": \"{val:#010x}\"}}"
+        ));
+    }
+    if !data.window.is_empty() {
+        s.push_str("\n  ");
+    }
+    s.push_str("]\n}\n");
+    std::fs::write(&path, s)?;
+    println!("FUSE JSON: wrote {} ({} rows, {} window words)", path, data.rows.len(), data.window.len());
+    Ok(())
+}
+
 /// Walk the card's BAR0 candidates smallest-size first; the PMC sanity read
 /// arbitrates. A non-degenerate BOOT_0 on an unknown die still wins as a
 /// fallback (diagnosis-only) - the die table must not veto a card. A
 /// degenerate pick (all-0/all-1) is remembered only as a last resort.
 /// BAR0 for a device PnP handed us no log config for: read it from config
 /// space via ECAM and size it with the standard all-ones probe (restored
-/// immediately). Only reached for a known bdf and never on the normal path.
-/// Capped at 16 MiB - that is all `walk_candidates` maps anyway.
+/// immediately). Reached for a known bdf only; the full run calls it after
+/// the transport is up, before the BAR0 gate, for every function PnP left
+/// without a BAR0-class window. Capped at 16 MiB - that is all
+/// `walk_candidates` maps anyway.
 fn bar0_from_config(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) -> Option<(u64, u64)> {
     let did = dev_id_from(instance)?;
     let (bus, dev, func) = bdf?;
@@ -7638,6 +8358,47 @@ fn bar0_from_config(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>
         return None;
     }
     Some((base, base + size - 1))
+}
+
+/// Recover BAR0 from config space for every function PnP left without a
+/// BAR0-class window, then drop the ones still without one. The recovery
+/// callback is the transport-dependent ECAM probe; keeping it a parameter
+/// lets the ordering (recover, then gate) be tested without a driver.
+/// Returns the IDs dropped by the gate.
+fn recover_bar0_and_gate<F>(gpus: &mut Vec<Gpu>, mut recover: F) -> Vec<String>
+where
+    F: FnMut(&Gpu) -> Option<(u64, u64)>,
+{
+    for g in gpus.iter_mut() {
+        if !g.bar0_candidates().is_empty() {
+            continue;
+        }
+        match recover(g) {
+            Some(r) => {
+                println!(
+                    "{}: no PnP BAR0-class window - recovered from config space: {}-{} ({} MiB)",
+                    g.id,
+                    hxaddr(r.0),
+                    hxaddr(r.1),
+                    (r.1 - r.0 + 1) >> 20
+                );
+                g.ranges.push(r);
+            }
+            None => println!(
+                "{}: no PnP BAR0-class window and config-space recovery failed",
+                g.id
+            ),
+        }
+    }
+    let mut dropped = Vec::new();
+    gpus.retain(|g| {
+        let keep = !g.bar0_candidates().is_empty();
+        if !keep {
+            dropped.push(g.id.clone());
+        }
+        keep
+    });
+    dropped
 }
 
 fn walk_candidates<'a>(drv: &'a dyn Phys, g: &Gpu) -> Option<(u64, PhysWindow<'a>, u32)> {
@@ -7679,6 +8440,44 @@ fn walk_candidates<'a>(drv: &'a dyn Phys, g: &Gpu) -> Option<(u64, PhysWindow<'a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar0_recovery_runs_before_the_gate() {
+        fn gpu(id: &str, ranges: Vec<(u64, u64)>) -> Gpu {
+            Gpu {
+                id: id.into(),
+                ranges,
+                bdf: Some((1, 0, 0)),
+                devinst: 0,
+            }
+        }
+        let empty_id = "PCI\\VEN_10DE&DEV_25E2&SUBSYS_382D17AA";
+        let small_id = "PCI\\VEN_10DE&DEV_25A2&SUBSYS_00000000";
+        let full_id = "PCI\\VEN_10DE&DEV_2504&SUBSYS_00000000";
+        let mut gpus = vec![
+            // parked/unstarted: no PnP range at all -> recovery must run
+            gpu(empty_id, vec![]),
+            // a PnP range exists but is not BAR0-class -> recovery must run
+            gpu(small_id, vec![(0x1000_0000, 0x1000_ffff)]),
+            // already BAR0-class -> recovery must NOT run
+            gpu(full_id, vec![(0x2000_0000, 0x20ff_ffff)]),
+        ];
+        let mut seen = Vec::new();
+        let dropped = recover_bar0_and_gate(&mut gpus, |g| {
+            seen.push(g.id.clone());
+            if g.id == empty_id {
+                Some((0x3000_0000, 0x30ff_ffff))
+            } else {
+                None
+            }
+        });
+        assert_eq!(seen, vec![empty_id.to_string(), small_id.to_string()]);
+        assert_eq!(gpus.len(), 2);
+        assert_eq!(gpus[0].id, empty_id);
+        assert_eq!(gpus[0].bar0_candidates(), vec![0x3000_0000]);
+        assert_eq!(gpus[1].id, full_id);
+        assert_eq!(dropped, vec![small_id.to_string()]);
+    }
 
     #[test]
     fn secure_pci_gate_matrix() {
@@ -8565,5 +9364,91 @@ mod tests {
             }
         }
         assert!(goldilocks_verdict(&vals) < 9);
+    }
+
+    #[test]
+    fn ga10x_window_accepts_bench_crc_and_plm_shape() {
+        // GA102 stock bench values: DSOV=1 fails, CRC 0x4555 passes the
+        // bits[7:4]==5 gate, FUSECTRL/PLM are benign.
+        let c = ga10x_window_checks(1, 0x4555, 0xe004_0000, 0xffff_ffff);
+        assert_eq!(
+            c.iter().map(|c| c.ok).collect::<Vec<_>>(),
+            vec![false, true, true, true]
+        );
+        // The window shape: DSOV bit0 clear + CRC nibble 5.
+        let c = ga10x_window_checks(0, 0x55, 0xe004_0000, 0xffff_ffff);
+        assert!(c.iter().all(|c| c.ok));
+        // badf is unreadable, never a pass (0xbadf5040 has bit0 clear).
+        let c = ga10x_window_checks(0xbadf_5040, 0xbadf_5040, 0xbadf_5040, 0xbadf_5040);
+        assert!(c.iter().all(|c| !c.ok));
+    }
+
+    #[test]
+    fn ga10x_burn_masks_width_and_badf() {
+        let zero: Vec<(&'static str, u32, u32)> =
+            GA10X_ALIAS_ROWS.iter().map(|&(n, _, m)| (n, 0, m)).collect();
+        assert!(ga10x_burn_checks(&zero, 0, 0).iter().all(|c| c.ok));
+        let mut v = zero.clone();
+        let i = v
+            .iter()
+            .position(|(n, _, _)| *n == "PRIVKEY_ACC_DIS")
+            .unwrap();
+        // 3-bit field: bit3 is outside the mask and still clears the gate.
+        v[i].1 = 0x8;
+        assert!(ga10x_burn_checks(&v, 0, 0).iter().all(|c| c.ok));
+        v[i].1 = 0x2;
+        assert!(!ga10x_burn_checks(&v, 0, 0).iter().all(|c| c.ok));
+        // badf is unknown, not clear.
+        v[i].1 = 0xbadf_5040;
+        assert!(!ga10x_burn_checks(&v, 0, 0).iter().all(|c| c.ok));
+        // WDATA_WR_SECURE and SBFE are dedicated bit0 gates.
+        assert!(!ga10x_burn_checks(&zero, 1, 0).iter().all(|c| c.ok));
+        assert!(!ga10x_burn_checks(&zero, 0, 1).iter().all(|c| c.ok));
+    }
+
+    #[test]
+    fn plm_stock_variant_and_cold_baseline_diff() {
+        assert_eq!(decode_plm(0xffff_fffc), "closed (stock variant)");
+        // GA102 bench shape: a host write of 0xffffffff to a PLM enable
+        // register reads back 0xfffffe8e (bits 0 and 8 cleared, the
+        // protection bits unchanged). The diff is shown, no bit semantics
+        // invented; the note points at the card's own cold baseline.
+        let s = paint_plm(0xffff_fe8e);
+        assert!(s.contains("vs 0xffffff8f +0x0 -0x101"), "{s}");
+        assert!(s.contains("cold baseline"), "{s}");
+    }
+
+    #[test]
+    fn fuserows_tail_extension_reads_past_iff() {
+        let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 0, 0x23f, 1);
+        let rd = |off: u32| m.rd(off);
+        let wr = |off: u32, v: u32| m.wr(off, v);
+        let (rows, complete, passes_match) =
+            fuse_row_dump_ext(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT, Some(0x33f));
+        assert!(complete);
+        assert!(passes_match);
+        assert_eq!(rows.len(), 0x340);
+        assert_eq!(rows[0x240].0, 0x240);
+        assert_eq!(rows[0x33f].0, 0x33f);
+        assert_eq!(m.cmd_read_writes(), 0x340 * 2);
+        assert_eq!(
+            *m.mem
+                .borrow()
+                .get(&fuse_addr(FUSE_BASE_GA100_LAYOUT))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn fuserows_explicit_range_is_never_extended() {
+        let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 0, 0x23f, 1);
+        let rd = |off: u32| m.rd(off);
+        let wr = |off: u32, v: u32| m.wr(off, v);
+        let (rows, complete, _) =
+            fuse_row_dump_ext(&rd, &wr, Some((0x10, 0x12)), FUSE_BASE_GA100_LAYOUT, Some(0x33f));
+        assert!(complete);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(m.cmd_read_writes(), 6);
     }
 }
