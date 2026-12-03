@@ -92,6 +92,15 @@ pub struct Interp {
     /// replays green here yet never HALTs on TU11x silicon. Empty = the
     /// legacy instant-response behavior (all goldens unchanged).
     pub stall_ids: Vec<u32>,
+    /// Stall the doorbell for read-type submits AFTER the Nth one (1-based).
+    /// Models the #286 finding that the common tail-cascade service reads are
+    /// answered in BOOT_DIRECT but the stock-completion release path's extra
+    /// reads (D66/CCB/D27: 10 reads vs the park terminal's 4) starve - the
+    /// park terminal halts, the completion terminal spins at the 0xbe8
+    /// doorbell poll. u32::MAX (default) = never stall by count.
+    pub stall_reads_after: u32,
+    /// count of read-type submits seen so far (drives stall_reads_after)
+    pub read_submits: u32,
     /// set while a stalled read-type query is outstanding
     pub param_stalled: bool,
     /// PTIMER (IO 0xb00/0xc00) value frozen at the moment the stall began,
@@ -151,6 +160,8 @@ impl Interp {
             param_id: 0,
             param_values: Vec::new(),
             stall_ids: Vec::new(),
+            stall_reads_after: u32::MAX,
+            read_submits: 0,
             param_stalled: false,
             stall_clock: 0,
             fuse_row: 0,
@@ -802,7 +813,9 @@ impl Interp {
                             self.param_id = v & 0xffff;
                             if v & 0x10000 != 0 {
                                 self.param_pending = true;
-                                self.param_stalled = self.stall_ids.contains(&(v & 0xffff));
+                                self.read_submits += 1;
+                                self.param_stalled = self.stall_ids.contains(&(v & 0xffff))
+                                    || self.read_submits > self.stall_reads_after;
                                 if self.param_stalled {
                                     self.stall_clock = self.steps;
                                 }

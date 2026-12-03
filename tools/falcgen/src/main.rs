@@ -1224,6 +1224,7 @@ fn cmd_sim(args: &[String]) {
     let mut o_r9: Option<u32> = None;
     let mut params: Vec<(u32, u32)> = Vec::new();
     let mut stalls: Vec<u32> = Vec::new();
+    let mut stall_reads_after: Option<u32> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1256,6 +1257,12 @@ fn cmd_sim(args: &[String]) {
                 // its doorbell, so the booter's response poll spins forever -
                 // the "external ACK never arrives in BOOT_DIRECT" model.
                 stalls.push(parse_num(it.next().expect("--stall <id>")) as u32);
+            }
+            "--stall-reads-after" => {
+                // issue #286: stall read-type service submits AFTER the Nth -
+                // models the common tail-cascade reads being answered while
+                // the stock-completion release path's extra reads starve.
+                stall_reads_after = Some(parse_num(it.next().expect("--stall-reads-after <n>")) as u32);
             }
             other => {
                 eprintln!("falcgen sim: unknown argument '{other}'");
@@ -1328,6 +1335,12 @@ fn cmd_sim(args: &[String]) {
         eprintln!(
             "falcgen sim: service STALL armed for id(s) {:?} - a read-type submit on these never posts its doorbell (the booter's response poll spins; PTIMER frozen so no timeout rescue)",
             stalls
+        );
+    }
+    if let Some(n) = stall_reads_after {
+        ip.stall_reads_after = n;
+        eprintln!(
+            "falcgen sim: read-type service submits AFTER the {n}th never post their doorbell (models the stock-completion release path starving while the common cascade reads are answered)"
         );
     }
 
