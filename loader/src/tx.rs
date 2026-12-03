@@ -77,6 +77,14 @@ pub enum TxError {
     EClaimUnreadable,
     /// Warm (non-D0) entry: aborted before any GPU write, nothing to undo.
     EWarm,
+    /// The booter wedged on a starved read-type service doorbell (issue #286:
+    /// the stock-completion terminal's D66/CCB release reads have no responder
+    /// in BOOT_DIRECT) but the pre-FLR readback shows the payload's PLM write
+    /// landed - and the sel-3 release rides ahead of the wedged read. Operator
+    /// opted in via \tx-tolerate-spin.txt: skip the emergency FLR so the unlock
+    /// + release survive into the OS. The wedged booter is left for the driver
+    /// to reset (it re-runs its own FWSEC anyway).
+    ESpinTolerated,
 }
 
 pub fn inaccessible(value: u32) -> bool {
@@ -1401,6 +1409,22 @@ pub fn run_transaction(
             tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
             info!("TX: stock signature restored (booter-wait unwind)");
+            // \tx-tolerate-spin.txt (issue #286 tail fix). The stock-completion
+            // terminal performs the sel-3 service release BEFORE it wedges on a
+            // starved read-type doorbell poll (sim --stall-reads-after: release
+            // write at step ~1088, spin at read #5; silicon answers >=4 reads
+            // per the park terminal, so the release lands first). If the pre-FLR
+            // readback shows the payload's PLM write landed, tolerate the spin:
+            // write the SS selectors under the now-open gate and hand off
+            // WITHOUT the emergency FLR that would wipe the unlock + release.
+            // Opt-in + gated; the wedged booter is left for the OS driver to
+            // reset (it re-runs its own FWSEC, rebuilding WPR2).
+            if plm_rb == 0xffff_ffff && probe_file("\\tx-tolerate-spin.txt") {
+                let _ = tb::write_selector(gpu, "SS0", tb::TU10X_FEAT_SS0, tb::SS0_UNLOCK);
+                let _ = tb::write_selector(gpu, "SS1", tb::TU10X_FEAT_SS1, tb::SS1_UNLOCK);
+                info!("TX: booter spin TOLERATED (\\tx-tolerate-spin.txt + FEAT PLM open at the pre-FLR readback) - SS selectors written under the open gate; handing off WITHOUT the emergency FLR so the unlock + sel-3 release survive");
+                return Err(TxError::ESpinTolerated);
+            }
             return Err(e);
         }
     } else {

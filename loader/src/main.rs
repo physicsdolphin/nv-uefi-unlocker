@@ -948,6 +948,27 @@ so no transaction was attempted and nothing was written"
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }
+        // The booter wedged on a starved read-type service doorbell, but the
+        // payload's PLM write + the sel-3 release landed first (issue #286 tail
+        // fix, \tx-tolerate-spin.txt). NO emergency FLR - it would wipe exactly
+        // the unlock + release we are trying to hand to the OS. The booter sits
+        // in a doorbell poll (no DMA in flight), so releasing BME is safe; the
+        // OS driver resets SEC2 and re-runs its own FWSEC. Console rebuild as
+        // on the failure path (the transaction disconnected GOP).
+        Err(tx::TxError::ESpinTolerated) => {
+            info!("TX: booter spin tolerated (\\tx-tolerate-spin.txt) - skipping the emergency FLR so the unlock + sel-3 service release survive into the OS; the wedged booter is left for the driver to reset");
+            if let Some(bm) = bridge_master.as_mut() {
+                bm.release();
+                info!("TX: bridge BME restored (tolerated-spin handoff, no FLR)");
+            }
+            if !config::reconnect_off() {
+                if let Err(e) = crate::gop_native::recover(g.handle, &pci, None) {
+                    info!("TX-TOLERATE: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+                }
+            }
+            tx::handoff_out(&pci);
+            CardOutcome::Attempted
+        }
         // Generic/hard failure: the field-proven path, now unconditional
         // (the opt-in \tx-stop-on-failure.txt STOP variant was retired
         // 2026-11-25 - zero field uptake across its lifetime): run
