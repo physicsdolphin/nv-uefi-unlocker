@@ -1,6 +1,6 @@
 //! The `sim` command's per-family / per-grammar replay entry contract.
 //!
-//! `falcgen sim --sim <16|20|30|40> --payload <file>` runs the family's
+//! `falcgen sim --family <16|20|30|40> --payload <file>` runs the family's
 //! decrypted booter against a payload and prints the whole falcon
 //! execution (static IMEM, initial/final DMEM, per-step asm + all 16 GPRs
 //! + flags + preds + every DMEM/IO delta). The grammar is detected from
@@ -68,10 +68,10 @@ pub fn detect_lane(family: &str, p: &[u8]) -> SimLane {
     }
 }
 
-/// Map a `--sim` selector (series number or family name) to the canonical
-/// family key used by the synth / asset loaders.
-pub fn family_of(sim: &str) -> Option<&'static str> {
-    match sim.to_ascii_lowercase().as_str() {
+/// Map a `--family` selector (series number or family name) to the
+/// canonical family key used by the synth / asset loaders.
+pub fn family_of(family: &str) -> Option<&'static str> {
+    match family.to_ascii_lowercase().as_str() {
         "16" | "tu11x" | "tu116" => Some("tu11x"),
         "20" | "tu102" | "tu106" => Some("tu102"),
         "30" | "ga102" | "ga106" | "ga100" => Some("ga102"),

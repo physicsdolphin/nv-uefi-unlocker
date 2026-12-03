@@ -176,7 +176,9 @@ mbox0=0、halt 终端）逐项兑现。收尾任务完成。
 几何排除，拒收变量锁定为六写载荷终端（首要嫌疑=`0xD27` PRI 清理）。本报告的
 FIELD-GREEN 范围仍限于 ctrl marker 写集；真写集待 pivot-6w 定谳
 （[B 轮记录](../tu106-six-plm-m3-1202/report.md)）。**B' 轮（pivot-6w-nofill）
-随后系统内绿，写集与 `0xD27` 终端均被接受；修复候选 six-stackpivot 见下节。**
+随后系统内绿，写集与 `0xD27` 终端均被接受；修复候选 six-stackpivot 见下节。
+2026-12-03 更新：six-stackpivot 单变量轮已跑绿（Windows GSP 接受，H2 定谳；
+[report](../tu106-six-stackpivot-1203/report.md)）。**
 
 ## 修复候选：`six-stackpivot`——FF38 派发保留 + 完整 pivot 终端（2026-12-02）
 
@@ -197,7 +199,7 @@ FIELD-GREEN 范围仍限于 ctrl marker 写集；真写集待 pivot-6w 定谳
 
 | 项 | 值 |
 |---|---|
-| 生成 | `falcgen synth --family tu102 --gate six-stackpivot --writes …` |
+| 生成 | `falcgen synth --family tu102 --gate six --writes …`（2026-12-03 起该嫁接版即 `--gate six`，无单独 flag） |
 | 载荷（M3 真写集） | `.tu-bench/v67-tu102-six-stackpivot-plm.bin`（仓外） |
 | sha256 | `d662cc05926ae3133152a63bdd462053655361525894b6c0396dfb9fa9bd47e4` |
 | fnv1a32 | `0x9138a29d` |

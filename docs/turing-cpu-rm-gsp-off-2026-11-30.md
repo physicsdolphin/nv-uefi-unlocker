@@ -255,9 +255,10 @@ Cyridd 的报告把原因定位在“旧 WPR 覆盖了原厂 CPU-RM ACR 的代�
   B 轮换回 field-proven 10 写 pivot 载荷（完整 `0xD27` 清理）→ Windows 接受，
   **small-WPR×GSP 几何排除**，拒收变量=六写载荷终端；**B' 轮（pivot-6w-nofill
   `f7cd0778`，同写集 + pivot `0xD27` 终端）系统内绿**——写集与 `0xD27` 终端
-  均被接受；修复候选 `six-stackpivot`（FF38 派发不变 + 二次栈第六写 + 完整
-  `0xD27` 清理，interp 绿）待门控单变量轮。实践：GSP 台架可用 small-WPR +
-  已验证载荷，六写 stocktail 真写集在修复轮定谳前暂勿用于 GSP；
+  均被接受；**B''-stackpivot 单变量轮 2026-12-03 系统内绿**（`six-stackpivot`：
+  FF38 派发不变 + 二次栈第六写 + 完整 `0xD27` 清理）——**H2 定谳**。实践：GSP
+  台架可用 small-WPR + `--gate six`（=stackpivot）；六写 stocktail 终端降为
+  历史对照，勿用；
   Cyridd 40HX（回锁形）→ 本台架（不关门形）跨两代载荷一致；loader 的
   small-WPR 已落为 **Turing 默认**（`small_wpr_effective`，GA/AD 保持大堆；
   `\tx-big-wpr.txt` / `wpr = big` 为显式回退，两几何臂同设 = 拒跑）；

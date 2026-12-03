@@ -267,10 +267,18 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    field-proven 10 写 pivot 载荷（完整 `0xD27` 清理 + INV_INS）→ Windows 接受，
    **small-WPR×GSP 几何排除**，反例变量=六写载荷终端（跳过 `0xD27` PRI 清理，
    首要嫌疑）；**B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿**——同写集 + pivot
-   完整 `0xD27` 终端被接受，嫌疑收敛到六写终端；修复候选 `six-stackpivot`
-   （FF38 派发逐字节不变 + 二次栈第六写 + 完整 `0xD27` 清理，interp 绿）待
-   owner 门控单变量轮（[evidence](evidence/tu106-six-plm-m3-1202/report.md)）；
-   **`--gate four`（2026-12-02）给出不依赖 pivot 的 4 写范式**：N-stop 六写法停在
+   完整 `0xD27` 终端被接受，嫌疑收敛到六写终端；**B''-stackpivot 单变量轮
+   2026-12-03 系统内绿**（`six-stackpivot`：FF38 派发逐字节不变 + 二次栈第六写 +
+   完整 `0xD27` 清理；与失败轮仅 68 字节之差）——**H2 定谳：stocktail 缺 `0xD27`
+   PRI 清理是唯一根因**；`--gate six`（tu102）自 2026-12-03 默认输出 stackpivot
+   （[evidence](evidence/tu106-six-stackpivot-1203/report.md)）；**同一"终端必须
+   完整"原则已应用到 TU11x**：`--gate six`（tu11x）自 2026-12-03 起继承 TU116 自带
+   stock 完成块 `0x7E62`（块首 `lcall 0xD66` 自降栈 → 原生 `0x8E04`/`0x8E18`/`0x8E08`
+   释放 → `0xCCB` 成功直落 `0xD27` → `0x1CDD` → `0x7EC6 exit`），interp 绿（7,337 步
+   / 78 IO，`falcgen sim --family 16 --param 0x8e04=1` 复现），**INTERP-ONLY 待硅**；旧
+   Cascade（frame 6→`0x7E9A` 尾巴）= TU116 版 stocktail，退役
+   （[分析](six-terminal-inheritance-2026-12-03.md)）；
+   **`--gate four`（2026-12-02，CLI 已退役：无实用价值）给出不依赖 pivot 的 4 写范式**：N-stop 六写法停在
    第 4 写，终端改用各族自带 stock handoff（tu102 = 0x802F→0x7EA4 金标终端，
    tu11x = 0x1F89→0x7E9A 双胞胎，ad102 = 0x7A02→0x31B5→0x771E Ada marker 终端）；
    4 执行时终端帧在 DMEM 0xFF98（Ada 为 0xFF9C）、余量 0x4C/0x3C/0x40；

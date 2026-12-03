@@ -450,7 +450,7 @@ TU102 上 pivot = stockflow 文法 + pitch 栅格拼接，实机定谳 328 写�
 40 系实验环境到位，AD102 pivot 从"设计稿不立项"状态重开。本轮用
 `nv-uefi-re` 明文 + interp 全轨迹回放把设计空间走完，结论：**AD102
 pivot 维持关闭，但从"原语缺失"升级为四条独立的结构性死墙**；考察
-副产品 = 一个可实机的零写走链健康探针（`--gate dive`）。
+副产品 = 一个可实机的零写走链健康探针（`--gate dive`；CLI 已退役——AD 指令不对齐，尝试无效，结论保留为考察记录）。
 
 ### 0. 前提复核（census 重跑）
 
@@ -509,7 +509,7 @@ mod 4，落点 0xE674 ≡ 0），落点只有一个、无扫频；AD102 的唯�
 -0x57 ≡ 1（mod 4）强迫多跳且相位漂移——两 die 的差异 = "有没有大
 |imm| 单跳原语"，这就是普查表那格的全部含义。
 
-### 3. 副产品：零写 dive 探针（`--gate dive`，FIELD-UNPROVEN 待实机）
+### 3. 副产品：零写 dive 探针（`--gate dive`，CLI 已退役，FIELD-UNPROVEN 待实机）
 
 考察中发现的 fill=0xCD5 自传播性（每个 fill 词都是合法落点）不可用于
 栅格（墙 1），但给出了台架仪器：**入口复刻四写形状（FIELD-PROVEN 的
@@ -632,13 +632,18 @@ Ada 特有——AD107 只是首个硅上实测点（dive 探针存在的理由�
 **副产品 = TU116 six（recipes 直入文法）落地**：TU102 v3 派发契约逐
 gadget 形状核对（body 0x10b9 / shuffle 0x1f89 / 清理入口 0x1bdc =
 TU102 0xccb 同形 / writer 尾 0x10ff 同形——TU10x 金标只差 park 一词的
-结论成立到 six 全链）；唯一真分叉 = exit：TU116 的 0x7ea4 是无关码
-（`mov $r1 -0x70; ???`），0x7e9a 才是双胞胎（`r0←r10; lbra 0x7eaa`，
-其尾 `r10←[sp+8]; lcall 0x1bdc` 从栈词取完成常量而非内部构造
-r10=3）——synth_six_tu11x = v3 契约 + exit 0x7e9a + 种 3 @payload
-0xF9F8。replay probe（TU116_image_dbg[..0x100]+sec_plain 拼接，
-配方字节级验证自 TU102 run == img[:0x100]+sec）：**1519 步 exit 干净、
-六写全序**，四族 8 probe 全绿。FIELD-UNPROVEN：16 系硅上零轮次。
+结论成立到 six 全链）；唯一真分叉 = 完成段：TU116 的 0x7ea4 是无关码
+（`mov $r1 -0x70; ???`），0x7e9a 是 TU102 park 的双胞胎（`r0←r10; lbra 0x7eaa`）
+但它是 TU116 版 stocktail（跳过 `0xD66`/`0xCCB`/`0xD27` 整段释放）。**2026-12-03
+起 synth_six_tu11x 改继承 TU116 stock 完成块 `0x7E62`**：frame 6 pc 落 `0x7E62`，
+块首 `lcall 0xD66` 把 sp 自降到 `0xFFDC`（D66 的 0x24 帧在 DMEM 顶内闭合），
+随后原生 `0x8E04`/`0x8E18`/`0x8E08` 释放 → `0xCCB` 成功直落 `0xD27` →
+`0x1BDC` → `0x1CDD` → `0x7EC6 exit`；旧 Cascade（exit `0x7e9a` + 种 3
+@0xF9F8）退役。replay probe（TU116_image_dbg[..0x100]+sec_plain 拼接，
+配方字节级验证自 TU102 run == img[:0x100]+sec）：**7,337 步 exit 干净、
+六写全序、78 IO**（chain-replay 须 seed `0x8e04=1`，`falcgen sim --family 16
+--param 0x8e04=1` 复现），四族 8 probe 全绿。FIELD-UNPROVEN：16 系硅上零轮次；
+[分析](six-terminal-inheritance-2026-12-03.md)。
 
 16 系矩阵：**传统 2 写**（c79208ac 金标）/ **six 6 写**（replay 绿，
 台架待首秀——判别式先行，同 AD107 惯例；#246/#280 交棒 caveat 是

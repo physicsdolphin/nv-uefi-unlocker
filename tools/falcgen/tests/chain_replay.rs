@@ -388,6 +388,7 @@ fn ad102_four_write_chain_walks_in_order() {
 // hop count parameterizes the per-die stack-underflow bound instrument.
 #[test]
 #[ignore = "dive walk: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored --nocapture ad102_dive"]
+#[allow(deprecated)] // pins the FIELD-FAILED dive probe's replay behavior on purpose
 fn ad102_dive_probe_replays_zero_write() {
     let Some(dir) = sec_dir() else { return };
     for hops in [2usize, 8, 40, 100, 457] {

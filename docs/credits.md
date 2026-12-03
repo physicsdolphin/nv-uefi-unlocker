@@ -87,8 +87,8 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   2026-12-02 的 small-WPR×GSP 首次系统内测试拒收后，同日 B 轮同栈换 field-proven
   10 写 pivot 载荷即被接受——**几何成立，拒收变量是六写 stocktail 载荷终端**；
   B' 轮（pivot-6w-nofill `f7cd0778`，同写集 + pivot `0xD27` 终端）随后系统内绿，
-  修复候选 `six-stackpivot`（FF38 派发不变 + 完整 `0xD27` 清理）待门控单变量轮
-  （见 [evidence](evidence/tu106-six-plm-m3-1202/report.md)）。只使用其
+  B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`：FF38 派发不变 +
+  完整 `0xD27` 清理；**H2 定谳**，见 [evidence](evidence/tu106-six-stackpivot-1203/report.md)）。只使用其
   公开几何事实与实验结果，未复制其代码/载荷（混合许可，MIT + GPL-2.0 + 第三方 fork）。
 
 ## 3b. 解锁后性能研究（软件栈适配）

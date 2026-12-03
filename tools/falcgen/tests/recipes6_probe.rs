@@ -326,8 +326,12 @@ fn synth_six_ga102_replays_green() {
 }
 
 #[test]
-#[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
-fn synth_six_tu102_replays_green() {
+fn synth_six_tu102_defaults_to_stackpivot() {
+    // 2026-12-03: the TU102 six-write payload IS the stackpivot
+    // construction - the only six-write terminal the Windows GSP accepted
+    // on the TU106 bench (docs/evidence/tu106-six-stackpivot-1203/).
+    // The old 0x6521 cascade (synth_six_tu102_r3) is retired; this pins
+    // the default contract without needing the secure-dir assets.
     let w = [
         (0x409650u32, 0xffff_ffffu32),
         (0x409664, 0x8888_8888),
@@ -336,13 +340,10 @@ fn synth_six_tu102_replays_green() {
         (0x1FA824, 0x1FFF_FE00),
         (0x1488, 0xC0DE_0001),
     ];
-    let payload = falcgen::synth::synth_six_tu102(&w);
-    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
-    // v3 contract replay: post-entry-pop state - the body entered with
-    // r0=A1/r1=V1, sp at frame 1 (0xff50), r9 = the fill constant 0x4a7
-    let ip = run_six_regs("TU102_run.bin", None, payload, 0x10B9, 0xFF50, 0x4A7, w[0].0, w[0].1, 2_000_000);
-    assert_eq!(ip.exit_reason, "exit", "reason={}", ip.exit_reason);
-    assert_eq!(fold(&ip.io_writes), w.to_vec());
+    let sp = falcgen::synth::synth_six_tu102_r3_stackpivot(&w);
+    assert_eq!(sp.len(), falcgen::synth::V67_SIZE);
+    assert_eq!(falcgen::synth::synth_six_tu102(&w), sp, "synth_six_tu102 must emit the stackpivot");
+    assert_eq!(falcgen::synth::synth_six("tu102", &w), sp, "synth_six(tu102) must emit the stackpivot");
 }
 
 /// The pivot-graft variant (2026-12-02): the FF38 six-write chain with
@@ -840,10 +841,17 @@ fn four_payload_digests_are_pinned() {
 #[test]
 #[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
 fn synth_six_tu11x_replays_green() {
-    // TU116: the TU102 v3 dispatch contract with the exit twin 0x7e9a
-    // (cleanup argument read from the planted stack word [sp+8]=3).
-    // The booter image = TU116_image_dbg[..0x100] + TU116_sec_plain.bin
-    // (the same splice recipe byte-verified on TU102: run == img[:0x100]+sec).
+    // TU116: the TU102 v3 dispatch contract with the TERMINAL swapped to
+    // the booter's own completion block at 0x7e62 (2026-12-03). The block
+    // starts with `r10 = 3; r11 = sp+0xf; lcall 0xd66`; the lcall lowers
+    // sp by 4 so D66's 0x24-byte frame fits under the DMEM top, then the
+    // stock protocol runs 0x8e04/0x8e14/0x8e18/0x8e08, the 0xccb
+    // selector/D27 fall-through, 0x1bdc and 0x1cdd to `exit`.
+    //
+    // The chain-replay lane does not run seed_full_flow, so the 0x8e04
+    // secure-service table header must be seeded here (1 = one entry, the
+    // same constant the full-flow lane uses); without it D66 rejects the
+    // read with status 0x1a and the interp exits before the release.
     let w = [
         (0x409650u32, 0xffff_ffffu32),
         (0x409664, 0x8888_8888),
@@ -854,23 +862,72 @@ fn synth_six_tu11x_replays_green() {
     ];
     let payload = falcgen::synth::synth_six_tu11x(&w);
     assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
-    let ip = run_six_regs(
-        "TU116_image_dbg.bin",
-        Some("TU116_sec_plain.bin"),
-        payload,
-        0x10B9,
-        0xFF50,
-        0x4A7,
-        w[0].0,
-        w[0].1,
-        2_000_000,
-    );
+    let dir = PathBuf::from(std::env::var("FALCGEN_SEC_DIR").expect("FALCGEN_SEC_DIR"));
+    let img = std::fs::read(dir.join("TU116_image_dbg.bin")).unwrap();
+    let sec = std::fs::read(dir.join("TU116_sec_plain.bin")).unwrap();
+    let mut booter = img[..0x100].to_vec();
+    booter.extend_from_slice(&sec);
+    let mut ip = Interp::new();
+    ip.max_steps = 2_000_000;
+    ip.stop_after_dma = false;
+    ip.trace = std::env::var("FALCGEN_TRACE").is_ok();
+    ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+    ip.regs[0] = w[0].0; // entry: r0 = A1 (post-entry-pop contract)
+    ip.regs[1] = w[0].1; // entry: r1 = V1
+    ip.regs[3] = 0x6140; // the body's canary check dereferences [r3]
+    ip.regs[9] = 0x4A7; // the stock flow leaves r9 = the canary at dispatch
+    ip.pc = 0x10B9;
+    ip.sp = 0xFF50;
+    ip.param_values.push((0x8E04, 1));
+    ip.run(&booter, 0);
     eprintln!(
         "recipes6-tu11x: halted={} reason={} steps={} io_w={}",
         ip.halted, ip.exit_reason, ip.steps, ip.io_writes.len()
     );
+    if std::env::var("FALCGEN_IO_DUMP").is_ok() {
+        for (a, v) in &ip.io_writes {
+            eprintln!("  io_w 0x{a:06x} = 0x{v:08x}");
+        }
+    }
+    // The FF38 chain owns the first 18 raw writes (six fuse-window
+    // triplets); the stock completion's service traffic follows.
+    let chain_end = ip
+        .io_writes
+        .iter()
+        .position(|(a, _)| *a == 0xD100)
+        .expect("stock completion issued no service traffic");
+    assert_eq!(chain_end, 18, "six triplets before the terminal");
+    assert_eq!(
+        fold(&ip.io_writes[..chain_end]),
+        w.to_vec(),
+        "recipes6-tu11x: six writes in chain order"
+    );
+    // The native release sequence: table header read, slot 0x8e18
+    // release, and the 0x8e08 value write (the same addresses the TU102
+    // pivot's D27 graft owns).
+    assert!(
+        ip.io_writes.contains(&(0xD100, 0x18E04)),
+        "0x8e04 table-header read missing"
+    );
+    assert!(
+        ip.io_writes.contains(&(0xD100, 0x8E18)),
+        "0x8e18 PRI release missing"
+    );
+    assert!(
+        ip.io_writes.contains(&(0xD100, 0x8E08)),
+        "0x8e08 release write missing"
+    );
     assert_eq!(ip.exit_reason, "exit", "reason={}", ip.exit_reason);
-    assert_eq!(fold(&ip.io_writes), w.to_vec(), "recipes6-tu11x: six writes in chain order");
+    // The completion's own mailbox status (the loader's TU10x verdict
+    // does not gate on it: SS0/SS1 or PLM-open decide there).
+    let mbox0 = ip
+        .io_writes
+        .iter()
+        .rev()
+        .find(|(a, _)| *a == 0x1000)
+        .map(|(_, v)| *v)
+        .expect("no mbox0 publish");
+    assert_eq!(mbox0, 5, "stock completion status");
 }
 
 #[test]

@@ -10,9 +10,10 @@
 > 级联 TDR 后 FEAT 洗回厂。B 轮（同 GSP+small 栈，仅换回 field-proven 10 写 pivot
 > 载荷 `2036fd08…`）绿——small-WPR×GSP 几何被排除，问题在六写载荷本身。B' 轮
 > （pivot-6w-nofill `f7cd0778…`，pivot 完整 `0xD27` 收尾）系统内绿——写集与 pivot
-> 终端被接受；首要嫌疑收敛=六写 stocktail 跳过的 `0xD27` PRI 清理。修复候选已生成：
-> `six-stackpivot`（sha256 `d662cc05…`，FF38 派发逐字节保留、仅换终端，`0xD27`
-> 四笔清理补全，interp 全绿），待 owner 确认后布台单变量定谳（见 §5.1/§5.2/§6）。**
+> 终端被接受；首要嫌疑收敛=六写 stocktail 跳过的 `0xD27` PRI 清理。**B''-stackpivot
+> 单变量轮已跑（2026-12-03）：绿**——`six-stackpivot`（sha256 `d662cc05…`，
+> FF38 派发逐字节保留、仅换终端，`0xD27` 四笔清理补全）被 Windows GSP 接受，
+> H2 定谳（[report](../tu106-six-stackpivot-1203/report.md)）。**
 
 ## 1. 载荷身份与配置
 
@@ -168,7 +169,7 @@ pivot 文法 + 完整 `0xD27` 清理 + `0x81ee` INV_INS 收尾）。owner 报告
 |---|---|---|---|---|
 | B | 10 写 no-close（`2036fd08`，fnv1a32 `0xd825ffc4`） | small | GSP | **已跑（2026-12-02）：绿 → H1 排除** |
 | B' | pivot-6w-nofill（sha256 `bb4fa334…`，fnv1a32 `0xf7cd0778`） | small | GSP | **已跑（2026-12-02）：绿 → 写集/pivot 终端被接受；H2 保留为首要嫌疑，但文法变量未切** |
-| **B'-stackpivot（下一步）** | six-stackpivot（sha256 `d662cc05…`，fnv1a32 `0x9138a29d`）：**FF38 六写派发逐字节不变**（写段/body/帧阵 1–4 与 M3 载荷相同），只把 frame-5 尾链改为 `0x5FF`→`0x64EC` 二次栈（DMEM 0xC100）交付第六写，随后完整 pivot 终端（`0xD27` 四笔 PRI 清理 + `0x1CDD` 发布 + `0x7C43..0x7D34` 阶梯）；与 M3 载荷共 68 字节差异，全部在 `0xF9B8..0xF9E9` 与 `0xBB04..0xBBBC` | small | GSP | **绿 ⇒ 六写 stocktail 的终端是唯一根因（H2 定谳，FF38 派发可保留）；红 ⇒ FF38 派发本身（或第六写二次栈交付）有问题，需回到文法层** |
+| **B''-stackpivot（已跑 2026-12-03）** | six-stackpivot（sha256 `d662cc05…`，fnv1a32 `0x9138a29d`）：**FF38 六写派发逐字节不变**（写段/body/帧阵 1–4 与 M3 载荷相同），只把 frame-5 尾链改为 `0x5FF`→`0x64EC` 二次栈（DMEM 0xC100）交付第六写，随后完整 pivot 终端（`0xD27` 四笔 PRI 清理 + `0x1CDD` 发布 + `0x7C43..0x7D34` 阶梯）；与 M3 载荷共 68 字节差异，全部在 `0xF9B8..0xF9E9` 与 `0xBB04..0xBBBC` | small | GSP | **绿（2026-12-03，[report](tu106-six-stackpivot-1203/report.md)）⇒ H2 定谳：六写 stocktail 的终端（缺 `0xD27` PRI 释放）是唯一根因，FF38 派发可保留** |
 | C（正控，可选） | 2 写（`b0ec9029` 金标）+ host SS | big | GSP | 预期绿（复现 issue278 形）；红 ⇒ 台架/驱动版本已变 |
 | A（范围界定） | 六写 stocktail（M3 载荷 `3d64f892…`） | small | legacy（`EnableGpuFirmware=0`） | 绿 ⇒ 六写只坏 GSP 的 SEC2 路径；红 ⇒ 载荷在 legacy 也坏 |
 
@@ -195,7 +196,7 @@ TDR 后不同会话重试（先断电）。每轮记录：驱动版本、`nvidia
 | `round-b-10w-gsp-small-GREEN.log`（469 行，B 轮；尾部 HANDOFF-PCI 截断） | `5ccba588334687434029dd249741d6e19b93562ecd9076d8c8b7a3e4840385b6` |
 | `round-b-prime-pivot-6w-nofill-GREEN.log`（466 行，B' 轮；尾部 HANDOFF-PCI 截断） | `dbc0e575c39e53dfcc81fd0a3b64bf629b2b895861cbb73fed6d4ac11ce775e0` |
 | 载荷 `.tu-bench/v67-tu102-six-stocktail-plm.bin`（仓外，M3 失败轮） | `3d64f89240eed77f632af2994453a8ae3c4647e3e9a44e93abf1ac08dd161c86` |
-| 载荷 `.tu-bench/v67-tu102-six-stackpivot-plm.bin`（仓外，B'-stackpivot 候选：FF38 派发 + 完整 pivot 终端，fnv1a32 `0x9138a29d`） | `d662cc05926ae3133152a63bdd462053655361525894b6c0396dfb9fa9bd47e4` |
+| 载荷 `.tu-bench/v67-tu102-six-stackpivot-plm.bin`（仓外，B''-stackpivot 已跑绿 2026-12-03：FF38 派发 + 完整 pivot 终端，fnv1a32 `0x9138a29d`） | `d662cc05926ae3133152a63bdd462053655361525894b6c0396dfb9fa9bd47e4` |
 | 载荷 `.tu-bench/v67-tu10x-pivot-6w.bin`（仓外，B' 备选：4 实写 + 6×fill） | `5820c16bff568976fc07d7aabac0c2dc6fefd8a77d086c98e2280c14978625f1` |
 | 载荷 `.tu-bench/v67-tu10x-pivot-6w-nofill.bin`（仓外，B' 已跑绿：4 实写 + 6×marker 幂等重复，fnv1a32 `0xf7cd0778`） | `bb4fa33412ade390cbf30d6203a50ced05ce6d7cebe27f9ccf270e911a5534e8` |
 | 载荷 `.tu-bench/v67-tu10x-pivot-8w.bin`（仓外，B'' 备：六写 + SEC2 解保护 ×2 + 3 markers） | `3602c4546ea4133f3728db42d83da988a1317cf9c5309a5554aa51411fbeec19` |

@@ -609,6 +609,29 @@ pub enum SixExit {
     /// writes 1..5 in-window, write 6 (the marker in the real recipe) in
     /// the secondary unit.
     StackPivot,
+    /// TU116 stock-completion inheritance (2026-12-03): after write 6,
+    /// jump to the booter's own completion block at 0x7E62 instead of a
+    /// hand-built terminal. That block is `r10 = 3; r11 = sp + 0xF;
+    /// lcall 0xD66` - the lcall lowers sp by 4, so D66's 0x24-byte frame
+    /// (entry 0xFFDC: canary 0xFFD8, return pc 0xFFDC) fits below the
+    /// DMEM top, and the block then runs 0x14CE, 0x7EE6, the 0xCCB
+    /// selector (whose success path falls THROUGH into 0xD27 - the same
+    /// 0x8E18/0x8E08 release the TU102 pivot grafts), 0x1BDC (register
+    /// restore via 0x10AA) and 0x1CDD (mailbox publish) before halting.
+    ///
+    /// Why TU116 can inherit where TU102 could not: TU102's equivalent
+    /// completion owns no call at its entry (frame 6 leaves exactly 8
+    /// words and 0xD27's pc slot needs sp+0x20), while TU116's 0x7E62
+    /// entry itself performs the descent. This is the GA102/AD102
+    /// pattern (return into the family's stock completion) reached via
+    /// the booter's own call, not a graft.
+    ///
+    /// Interp: the chain-replay lane must seed the 0x8E04 service table
+    /// header (value 1) or D66 rejects the read with status 0x1A; seeded,
+    /// the whole completion runs (7,337 steps) to `exit`. mbox0 = 5 is
+    /// the completion's own status and is NOT gated by the loader's
+    /// TU10x verdict (SS0/SS1 or PLM-open decide there).
+    StockCompletion,
 }
 
 fn synth_six_tu10x(
@@ -669,6 +692,13 @@ fn synth_six_tu10x(
         SixExit::StackPivot => {
             unreachable!("StackPivot is the TU102 FF38 contract only");
         }
+        SixExit::StockCompletion => {
+            // TU116's own completion block (see SixExit::StockCompletion).
+            // Frame 6's pop lands sp = 0xFFE0 and pc = 0x7E62; everything
+            // after that is the booter's stock sequence, including the
+            // lcall 0xD66 descent that makes the frame fit.
+            put(0xF9DC, 0x7E62);
+        }
     }
     // slots: write-1 rides the entry pop (r1@FF44=V1, r0@FF48=A1), frames
     // 1..5 carry writes 2..6 in their popped r1/r0 slots (+8/+0xC)
@@ -680,24 +710,17 @@ fn synth_six_tu10x(
     p
 }
 
-/// TU102 six-write chain, v3 dispatch contract (2026-11-30 bench).
-/// THE REAL DISPATCH POP = $r2-FORM AT sp=0xFF40 (r2←[FF40], r1←[FF44],
-/// r0←[FF48], pc←[FF4C], stride 0x10): proven by the stockflow 10w
-/// (today-green) whose entry frame sits at FF40/FF4C, and by attempts
-/// 12/13 - the FF38-$r3 layout fired write-1 into a garbage fuse row
-/// (PLM stayed closed) then spun in the 0x6521 SE/CSB handshake. The
-/// small-WPR meta shifts the booter's dispatch stack by 8 bytes vs the
-/// big-WPR era the stock golden (b0ec9029) was proven in.
-/// Completion = the golden's own proven cascade shape: frame-6 carries
-/// r0=1 and routes to 0x1f89 (the shuffle: r10←r0, then its canary
-/// check passes with the uniform fill, then the $r2 pop at 0x1f96) →
-/// frame-7 @0xffe0 routes to 0x7ea4 (r0←r10=1, r10=3, lcall 0xccb) -
-/// the exact pre-0x7ea4 register state the stock golden constructs.
-/// Fill = 0x4a7 (the stock golden's canary constant; the TU body's
-/// check reads [r3=0x6140] = the fill and compares the saved r9, which
-/// mirrors the fill at dispatch).
+/// The TU102 six-write payload, DEFAULT since 2026-12-03: the
+/// six-stackpivot construction (FF38 six-write dispatch + the full pivot
+/// terminal with the 0xD27 PRI cleanup). Field result: the TU106 bench
+/// accepted the six-write unlock state into Windows with this terminal,
+/// while the byte-identical six writes with the stocktail terminal were
+/// GSP-rejected (docs/evidence/tu106-six-stackpivot-1203/report.md).
+/// The old 0x6521 SE/CSB cascade (`synth_six_tu102_r3`) is retired
+/// (small-WPR dispatch shift, attempts 12-14 FIELD-FAILED); the
+/// stocktail variant stays for the historical control only.
 pub fn synth_six_tu102(writes: &[(u32, u32)]) -> Vec<u8> {
-    synth_six_tu102_r3(writes)
+    synth_six_tu102_r3_stackpivot(writes)
 }
 
 /// TU102 six-write chain, recipes.c FF38-$r3 dispatch contract (2026-12-02
@@ -735,17 +758,22 @@ pub fn synth_six_tu102_r3_stocktail(writes: &[(u32, u32)]) -> Vec<u8> {
     synth_six_tu102_r3_exit(writes, SixExit::StockTail)
 }
 
-/// TU102 FF38 six-write chain with the FULL pivot terminal (2026-12-02,
-/// after the B' round proved the skipped 0xD27 PRI cleanup is the variable
-/// behind the Windows GSP rejection): writes 1..5 on the field-green FF38
+/// TU102 FF38 six-write chain with the FULL pivot terminal (2026-12-02;
+/// FIELD-GREEN 2026-12-03): writes 1..5 on the field-green FF38
 /// contract, then the pivot's own 0x5FF/0x64EC stack pivot onto the CMP50
 /// secondary stack at DMEM 0xC100, where write 6 is delivered by the stock
 /// slot grammar and the terminal runs VERBATIM: 0x5FF -> 0xD27 (both 0xB9C
 /// service writes) -> 0xCBD -> 0x1CDD (mbox0 = 0) -> 0x7C43 park. Unlike
 /// StockTail the cleanup is complete; unlike the plain pivot the FF38
-/// chain (five in-window writes) is retained. Interp-green 2026-12-02
-/// (six writes in chain order + the four service writes + mbox0 = 0 +
-/// the 0x101 park marker).
+/// chain (five in-window writes) is retained.
+///
+/// Field verdict (TU106 1f07, payload d662cc05..., 2026-12-03): six
+/// writes read back exactly (FEAT_PLM/SS0/SS1/WPR2/0x1488), mbox0 = 0,
+/// core halted, WPR2 left canonical, Windows GSP ACCEPTED the state.
+/// The stocktail control (same dispatch, same six write bytes, 68-byte
+/// payload diff confined to the terminal) was rejected -> the 0xD27 PRI
+/// release is the variable. Interp pinned by
+/// recipes6_probe::synth_six_tu102_stackpivot_replays_green.
 pub fn synth_six_tu102_r3_stackpivot(writes: &[(u32, u32)]) -> Vec<u8> {
     synth_six_tu102_r3_exit(writes, SixExit::StackPivot)
 }
@@ -1074,6 +1102,9 @@ fn synth_six_tu102_r3_exit(writes: &[(u32, u32)], exit: SixExit) -> Vec<u8> {
             put(0xBBB8, 0x1CDD); // [0xC1B8] token pc -> publisher
             put(0xBBBC, 0x7C43); // [0xC1BC] publisher return pc -> park
         }
+        SixExit::StockCompletion => {
+            unreachable!("StockCompletion is the TU116 FF38 contract only");
+        }
     }
     // In-window A/V slots: writes 2..k ride the five 0x18-stride frames.
     // StackPivot keeps only four of them (write 6 moves to the secondary
@@ -1099,17 +1130,21 @@ pub fn synth_six_tu102_direct(writes: &[(u32, u32)]) -> Vec<u8> {
 }
 
 /// TU11x (TU116) six-write chain: the TU102 v3 dispatch contract with the
-/// exit swapped to the TU116 twin. Shape-verified on TU116_sec_plain
-/// (2026-11-30): body 0x10b9 / shuffle 0x1f89 / cleanup entry 0x1bdc (=
-/// TU102 0xccb) / writer tail 0x10ff all decode instruction-identical;
-/// 0x7ea4 decodes as unrelated code (the same one-word divergence the
-/// pinned TU11x golden carries in its park slot: 0x7e9a). The TU116 exit
-/// (0x7e9a: r0←r10; lbra 0x7eaa) reads the cleanup argument from the
-/// stack word [sp+8] instead of constructing r10=3 - planted as 3.
-/// Replay-pinned on TU116_image_dbg[..0x100]+sec_plain
-/// (tests/recipes6_probe.rs). FIELD-UNPROVEN: no TU11x silicon round yet.
+/// terminal swapped to the TU116 stock completion block (2026-12-03).
+/// Shape-verified on TU116_sec_plain (2026-11-30): body 0x10b9 / shuffle
+/// 0x1f89 / cleanup entry 0x1bdc (= TU102 0xccb) / writer tail 0x10ff all
+/// decode instruction-identical. The previous Cascade terminal jumped to
+/// the exit twin 0x7e9a directly, skipping the stock PRI/service release;
+/// the new terminal enters the booter's own completion at 0x7e62, whose
+/// `lcall 0xd66` supplies the stack descent (the one thing TU116 has and
+/// the FF38 tail lacks), then runs the native 0x8E04/0x8E14/0x8E18/0x8E08
+/// service sequence, the 0xccb selector/D27 fall-through, the 0x1bdc
+/// register restore and the 0x1cdd mailbox publish to `exit`.
+/// Replay-pinned on TU116_image_dbg[..0x100]+sec_plain with the 0x8e04
+/// service header seeded (tests/recipes6_probe.rs). FIELD-UNPROVEN: no
+/// TU11x silicon round yet.
 pub fn synth_six_tu11x(writes: &[(u32, u32)]) -> Vec<u8> {
-    synth_six_tu10x(writes, 0x7E9A, Some(3), SixExit::Cascade)
+    synth_six_tu10x(writes, 0x7E62, None, SixExit::StockCompletion)
 }
 
 /// GA102 six-write chain (fill 0x19c, entry = the $r3 epilogue 0x1156
@@ -1530,7 +1565,7 @@ pub fn synth_pivot_writes(writes: &[(u32, u32)]) -> Vec<u8> {
     );
     let mut p = synth_pivot();
     let noop: (u32, u32) = (0x0000_1480, 0x0000_0CBD);
-    let mut word = |p: &mut Vec<u8>, off: u32, v: u32| {
+    let word = |p: &mut Vec<u8>, off: u32, v: u32| {
         let o = off as usize;
         assert!(o + 4 <= V67_SIZE, "cmp50 word {off:#x} outside the image");
         p[o..o + 4].copy_from_slice(&v.to_le_bytes());

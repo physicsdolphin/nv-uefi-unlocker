@@ -2160,6 +2160,85 @@ fn paint(code: &str, s: &str) -> String {
     }
 }
 
+/// The --help renderer: section headers cyan, option names yellow, the
+/// `ssdiag` command green. A no-op when color is off, so piped help stays
+/// byte-clean. Operates line by line on the help literal below.
+fn help_render(text: &str) -> String {
+    if !COLOR_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(pos) = header_colon(trimmed) {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(indent);
+            out.push_str(&paint("1;36", &trimmed[..pos]));
+            out.push_str(&trimmed[pos..]);
+        } else if let Some(rest) = line.strip_prefix("  ") {
+            let end = rest.find(' ').unwrap_or(rest.len());
+            let tok = &rest[..end];
+            if tok.starts_with("--") {
+                out.push_str("  ");
+                out.push_str(&paint("33", tok));
+                out.push_str(&color_flags(&rest[end..]));
+            } else if tok == "ssdiag" {
+                out.push_str("  ");
+                out.push_str(&paint("1;32", tok));
+                out.push_str(&color_flags(&rest[end..]));
+            } else {
+                out.push_str(&color_flags(line));
+            }
+        } else if let Some(rest) = line.strip_prefix("ssdiag ") {
+            out.push_str(&paint("1;32", "ssdiag"));
+            out.push(' ');
+            out.push_str(&color_flags(rest));
+        } else {
+            out.push_str(&color_flags(line));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// End index (exclusive, colon included) of an ALL-CAPS section header
+/// like `USAGE:` / `WHAT IT DOES:` / `COLORS:`.
+fn header_colon(t: &str) -> Option<usize> {
+    let pos = t.find(':')?;
+    let head = &t[..pos];
+    let mut chars = head.chars();
+    let first = chars.next()?;
+    let rest_ok = chars.all(|c| {
+        c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ' || c == '-' || c == '/'
+    });
+    (first.is_ascii_uppercase() && rest_ok).then_some(pos + 1)
+}
+
+/// Color `--flag` occurrences inside an otherwise plain fragment yellow.
+fn color_flags(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut i = 0;
+    while i < s.len() {
+        if b[i] == b'-'
+            && i + 2 < b.len()
+            && b[i + 1] == b'-'
+            && b[i + 2].is_ascii_lowercase()
+        {
+            let start = i;
+            i += 2;
+            while i < s.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'-') {
+                i += 1;
+            }
+            out.push_str(&paint("33", &s[start..i]));
+        } else {
+            out.push_str(&s[i..i + 1]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Multi-column cell value: badf reads colored red when ANSI is on, and
 /// '!' replaces the '0x' prefix when it is not - a redirected/piped run or
 /// a console without VT still shows the bucket at a glance, and the cell
@@ -6978,141 +7057,124 @@ fn run() -> i32 {
             "--safeboot-disarm" => sb_disarm = true,
             "--timing" => TIMING.store(true, std::sync::atomic::Ordering::Relaxed),
             "--help" | "-h" => {
-                println!(
-                    "ssdiag {ver} - in-OS NVIDIA register diagnosis + separate-lock re-apply
+                print!(
+                    "{}",
+                    help_render(&format!(
+                        r#"ssdiag {ver} - in-OS NVIDIA register diagnosis + separate-lock re-apply
 
 USAGE:
-  ssdiag [--reapply] [--prom-bit] [--target-offset A --value V ...] [--select <substr>] [--safeboot-arm|--safeboot-disarm]
+  ssdiag [--reapply] [--prom-bit] [--target-offset A --value V ...] [--select <substr>]
+         [--safeboot-arm|--safeboot-disarm]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
 
 OPTIONS:
-  --reapply        per card with an OPEN FEAT gate: write SS0=0x88888888
-                   SS1=0x8 and verify by read-back (separate-lock method -
-                   restores an unlock the driver re-derived, no reboot)
-  --prom-bit       READ-ONLY per card: read BAR0+0x300000 (1 MiB NV_PROM)
-                   and walk PCI ROM headers -> BIT -> token 0x70 v2 ucode
-                   table; prints structural metadata only (app/target IDs,
-                   descriptor version/size/enc bit2, stored_size, empty/OOB
-                   counts; no firmware byte dumps). Runs on ANY NVIDIA-class
-                   die (the PROM walk does not depend on the FEAT cluster,
-                   so it also fires on unknown/unmapped-family dies).
-                   Cannot be combined with --reapply, --target-offset/--value,
+  --reapply        per card with an OPEN FEAT gate: write SS0=0x88888888, SS1=0x8 and verify by
+                   read-back (separate-lock method - restores an unlock the driver re-derived,
+                   no reboot)
+  --prom-bit       READ-ONLY per card: read BAR0+0x300000 (1 MiB NV_PROM) and walk PCI ROM
+                   headers -> BIT -> token 0x70 v2 ucode table; prints structural metadata only
+                   (app/target IDs, descriptor version/size/enc bit2, stored_size, empty/OOB
+                   counts; no firmware byte dumps). Runs on ANY NVIDIA-class die (the PROM walk
+                   does not depend on the FEAT cluster, so it also fires on unknown/unmapped-
+                   family dies). Cannot be combined with --reapply, --target-offset/--value,
                    or --fuserows
-  --target-offset A --value V   ARBITRARY WRITE MODE, repeatable pairs
-                   (executed in order, per selected card): write V to
-                   BAR0 offset A, read back and print. Works while the
-                   NVIDIA driver is failed/unbound - the pmxdrv transport
-                   is independent of nvlddmkm. A wrong offset can hang the
-                   box (recovery = hard reset; the unlock state survives
-                   reboots, rail-off clears it). On multi-GPU boxes pass
-                   --select or the writes hit every card
-  --read-offset A  READ-ONLY probe, repeatable: read BAR0 offset A and
-                   print. Range form A-B also accepted (inclusive,
-                   32-bit word step, cap 512, e.g. 0x8e110-0x8e140).
-                   Same transport/risks class as --target-offset
-                   minus the write (reads at parked/gated offsets return
-                   badf poison, never hangs)
-  --bar1-scan      READ-ONLY: measure the real usable BAR1 - config control
-                   0xBC0 (hardware aperture) vs the 0xff-saturation boundary
-                   of the decoded region (16 dwords read at 15 offsets from
-                   256 MiB to 31 GiB through mapped BAR1 windows). Answers
-                   whether the hardware aperture matches what the driver
-                   believes, after loader-side ReBAR writes + hibernate
-                   resumes
-  --bar1-scan-write LIVE-GPU write-differentiate (corrupts <=16 bytes of
-                   driver VRAM for microseconds, restore-verified): flips
-                   one dword at 4 offsets (+1G/+8G/+16G/+31G, page-middles)
-                   and compares the flipped values across points - distinct
-                   values = independent decoded storage, shared value =
+  --target-offset A --value V
+                   ARBITRARY WRITE MODE, repeatable pairs (executed in order, per selected card):
+                   write V to BAR0 offset A, read back and print. Works while the NVIDIA driver
+                   is failed/unbound - the pmxdrv transport is independent of nvlddmkm. A wrong
+                   offset can hang the box (recovery = hard reset; the unlock state survives
+                   reboots, rail-off clears it). On multi-GPU boxes pass --select or the writes
+                   hit every card
+  --read-offset A  READ-ONLY probe, repeatable: read BAR0 offset A and print. Range form A-B
+                   also accepted (inclusive, 32-bit word step, cap 512, e.g. 0x8e110-0x8e140).
+                   Same transport/risks class as --target-offset minus the write (reads at
+                   parked/gated offsets return badf poison, never hangs)
+  --bar1-scan      READ-ONLY: measure the real usable BAR1 - config control 0xBC0 (hardware
+                   aperture) vs the 0xff-saturation boundary of the decoded region (16 dwords
+                   read at 15 offsets from 256 MiB to 31 GiB through mapped BAR1 windows).
+                   Answers whether the hardware aperture matches what the driver believes,
+                   after loader-side ReBAR writes + hibernate resumes
+  --bar1-scan-write LIVE-GPU write-differentiate (corrupts <=16 bytes of driver VRAM for
+                   microseconds, restore-verified): flips one dword at 4 offsets
+                   (+1G/+8G/+16G/+31G, page-middles) and compares the flipped values across
+                   points - distinct values = independent decoded storage, shared value =
                    aliased window. Recovery on fault = disable-enable/reboot
-  --fuserows[=A-B] WRITE MODE per card: physical fuse-row capture via the
-                   guarded ga100-ff-tools read_rows protocol (FUSEADDR row
-                   select + FUSECTRL CMD_READ only, latch checks, two
-                   passes, original address restored+verified). Range A-B
-                   accepts hex/decimal; default = whole IFF row domain.
-                   Guard failures abort with zero writes (#237 round 6)
-  --fusebase <hex> controller block base override (default: family-auto -
-                   Turing 0x21000, GA10x+/Ada 0x820000; same block layout).
-                   Turing runs degraded: CRC_STATUS unreadable at PL0 (CRC
-                   guard off, announced) and IFF unreadable (explicit
+  --fuserows[=A-B] WRITE MODE per card: physical fuse-row capture via the guarded ga100-ff-tools
+                   read_rows protocol (FUSEADDR row select + FUSECTRL CMD_READ only, latch
+                   checks, two passes, original address restored+verified). Range A-B accepts
+                   hex/decimal; default = whole IFF row domain. Guard failures abort with zero
+                   writes (#237 round 6)
+  --fusebase <hex> controller block base override (default: family-auto - Turing 0x21000,
+                   GA10x+/Ada 0x820000; same block layout). Turing runs degraded: CRC_STATUS
+                   unreadable at PL0 (CRC guard off, announced) and IFF unreadable (explicit
                    --fuserows=A-B required, capped at 512 rows)
-  --rir            default-on since 0.8.21 (kept as a no-op spelling):
-                   the 8-row RIR repair macro is read automatically with
-                   --fuserows via DEBUGCTRL.RWL, then the 16 slots decoded.
-                   Saves/restores DEBUGCTRL and FUSEADDR, verifies both;
-                   skipped after an aborted/disagreeing row dump
-  --no-rir         opt out of the default RIR read (keeps --fuserows purely
-                   on the row-dump write set)
-  --rir-force      no-op since 0.8.21 (the die gate was removed by owner
-                   decision; latch/restore checks still guard every row)
-  --fuse-window    READ-ONLY: sweep 0x820000..0x825fff and print contiguous
-                   nonzero runs (the full fuse/FEAT aperture net for words
-                   the named tables do not know). Badf words are kept and
-                   bucket-counted; zero gaps are represented by run headers
-  --fuse-json <p>  write one JSON object per selected card (schema
-                   nvuu-ssdiag-fuse/1: die, device id, PDI, row hash, rows,
-                   optional window sweep). Multi-GPU runs insert -gpuN
-                   before the extension. Raw rows may be device-unique
+  --rir            default-on since 0.8.21 (kept as a no-op spelling): the 8-row RIR repair
+                   macro is read automatically with --fuserows via DEBUGCTRL.RWL, then the 16
+                   slots decoded. Saves/restores DEBUGCTRL and FUSEADDR, verifies both; skipped
+                   after an aborted/disagreeing row dump
+  --no-rir         opt out of the default RIR read (keeps --fuserows purely on the row-dump
+                   write set)
+  --rir-force      no-op since 0.8.21 (the die gate was removed by owner decision; latch/restore
+                   checks still guard every row)
+  --fuse-window    READ-ONLY: sweep 0x820000..0x825fff and print contiguous nonzero runs (the
+                   full fuse/FEAT aperture net for words the named tables do not know). Badf
+                   words are kept and bucket-counted; zero gaps are represented by run headers
+  --fuse-json <p>  write one JSON object per selected card (schema nvuu-ssdiag-fuse/1: die,
+                   device id, PDI, row hash, rows, optional window sweep). Multi-GPU runs insert
+                   -gpuN before the extension. Raw rows may be device-unique
   --select <s>     only cards whose DeviceID contains <s> (multi-GPU)
-  --safeboot-arm   stage the probe driver for Safe Mode: hash-checked copy
-                   to %ProgramData%, persistent service, and SafeBoot
-                   Minimal+Network whitelist entries (elevated, NORMAL mode;
-                   includes a start/stop proof round). Undo: --safeboot-disarm
-  --safeboot-disarm  remove that staging completely (SafeBoot keys, service,
-                   persistent copy) - run elevated in NORMAL mode
+  --safeboot-arm   stage the probe driver for Safe Mode: hash-checked copy to %ProgramData%,
+                   persistent service, and SafeBoot Minimal+Network whitelist entries (elevated,
+                   NORMAL mode; includes a start/stop proof round). Undo: --safeboot-disarm
+  --safeboot-disarm  remove that staging completely (SafeBoot keys, service, persistent copy) -
+                   run elevated in NORMAL mode
   --dry-run        print the platform gates + discovered cards, load nothing
-  --inventory      print the unelevated read-only hardware inventory block
-                   (OS, CPU, board, BIOS, chassis, RAM slots/speeds, disks
-                   and partitions, other PCI devices, per-GPU driver /
-                   VBIOS / family verdict + advisories) and exit - the
-                   block the issue templates ask for; no admin, no driver,
-                   no writes. Works without an NVIDIA GPU too: the block
-                   then carries the system facts alone (GPU: none)
+  --inventory      print the unelevated read-only hardware inventory block (OS, CPU, board,
+                   BIOS, chassis, RAM slots/speeds, disks and partitions, other PCI devices,
+                   per-GPU driver / VBIOS / family verdict + advisories) and exit - the block
+                   the issue templates ask for; no admin, no driver, no writes. Works without
+                   an NVIDIA GPU too: the block then carries the system facts alone (GPU: none)
   --help           this text
 
 WHAT IT DOES:
-  1. discovers every NVIDIA Display-class GPU and its MMIO ranges from the
-     OS itself (assignments change every boot - stale addresses are refused)
-  2. wakes GC6/GCOFF-parked GPUs via the driver's own NVAPI GC6Control
-     (on demand: only when a card reads degenerate)
+  1. discovers every NVIDIA Display-class GPU and its MMIO ranges from the OS itself
+     (assignments change every boot - stale addresses are refused)
+  2. wakes GC6/GCOFF-parked GPUs via the driver's own NVAPI GC6Control (on demand: only when a
+     card reads degenerate)
   3. per-GPU register dump, badf-bucketed and colored:
-       - core/debug block: PMC_BOOT_0, PSTRAPS (decoded BAR1/BAR0/BAR3
-         sizes), FB_SIZE_MIB, GFW PLM/scratch, BSI_SCRATCH15, VGA
-         workspace, WPR2 lo/hi, MMU PLM + lock window, GSP/SEC2 CPUCTL +
-         mailboxes + EXCI, fuse rows
-       - FEAT clusters of all mapped families (Turing 0x4096xx incl.
-         READOUT, Ampere/Ada/Blackwell 0x823xxx). On Blackwell the block
-         reads fine but the transaction cannot run: the fuse selectors,
-         override master switch and the non-contiguous READOUT_1 fields
-         are printed with the Blackwell rate-law caveat (issue #168)
-       - Ada four-write targets (WPR/WPR_CFG/FBPA PLMs), AD10x 64G-BAR1
-         line (CYA/CFG/XVE/BAR1 cap), 26-register PLM survey, Ampere FEAT
-         sweep
-       - pcie/gen2 probe union (field round 3): XVE link block + policy
-         registers (0x8808x/0x8841c/0x886xx/0x8872c/0x8c040/0x8c1c0/
-         0x8c2c0), XVE PLMs, XP3G override block + PLMs, fuse/OPT wall
-         (OPT_GEN23/GEN3/MAGIC, OPT_GPC_DISABLE), GA100 PR#55 SM banks,
-         AD102 L2 mask layer - read-only existence evidence per die
-       - config-space link caps: LnkCap/LnkSta/LnkCap2/LnkCtl2 decoded
-         (LnkSta is the only trustworthy link-speed criterion)
-       - POWER: card and upstream root-port PMCSR / D-state - the
-         register-side witness of the platform _PR3/_OFF rail path
-       - POWER: RTD3 policy - the per-adapter EnableRuntimePowerManagement
-         driver-key DWORD (0 = the driver will not park this card)
-  4. unlock verdict: FEAT SS0/SS1 == 0x88888888/0x8 => UNLOCKED
-     (field-proven to persist in Windows on the Turing relock chain)
+       - core/debug block: PMC_BOOT_0, PSTRAPS (decoded BAR1/BAR0/BAR3 sizes), FB_SIZE_MIB,
+         GFW PLM/scratch, BSI_SCRATCH15, VGA workspace, WPR2 lo/hi, MMU PLM + lock window,
+         GSP/SEC2 CPUCTL + mailboxes + EXCI, fuse rows
+       - FEAT clusters of all mapped families (Turing 0x4096xx incl. READOUT, Ampere/Ada/
+         Blackwell 0x823xxx). On Blackwell the block reads fine but the transaction cannot
+         run: the fuse selectors, override master switch and the non-contiguous READOUT_1
+         fields are printed with the Blackwell rate-law caveat (issue #168)
+       - Ada four-write targets (WPR/WPR_CFG/FBPA PLMs), AD10x 64G-BAR1 line (CYA/CFG/XVE/
+         BAR1 cap), 26-register PLM survey, Ampere FEAT sweep
+       - pcie/gen2 probe union (field round 3): XVE link block + policy registers
+         (0x8808x/0x8841c/0x886xx/0x8872c/0x8c040/0x8c1c0/0x8c2c0), XVE PLMs, XP3G override
+         block + PLMs, fuse/OPT wall (OPT_GEN23/GEN3/MAGIC, OPT_GPC_DISABLE), GA100 PR#55 SM
+         banks, AD102 L2 mask layer - read-only existence evidence per die
+       - config-space link caps: LnkCap/LnkSta/LnkCap2/LnkCtl2 decoded (LnkSta is the only
+         trustworthy link-speed criterion)
+       - POWER: card and upstream root-port PMCSR / D-state - the register-side witness of the
+         platform _PR3/_OFF rail path
+       - POWER: RTD3 policy - the per-adapter EnableRuntimePowerManagement driver-key DWORD
+         (0 = the driver will not park this card)
+  4. unlock verdict: FEAT SS0/SS1 == 0x88888888/0x8 => UNLOCKED (field-proven to persist in
+     Windows on the Turing relock chain)
 
-FAMILIES: maxwell..rubin recognized (incl. the GA10x 0xb7xx00a1 BOOT_0
-quirk); FEAT verdict where the cluster is mapped (Turing/Ampere/Ada/
-Blackwell). Blackwell GB20x maps to the same 0x823xxx bank, but only for
-reads: there is no GB20x SEC2 booter, so no transaction runs on it.
+FAMILIES: maxwell..rubin recognized (incl. the GA10x 0xb7xx00a1 BOOT_0 quirk); FEAT verdict
+where the cluster is mapped (Turing/Ampere/Ada/Blackwell). Blackwell GB20x maps to the same
+0x823xxx bank, but only for reads: there is no GB20x SEC2 booter, so no transaction runs on it.
 
 DRIVER: {driver}
 
-COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain,
-SSDIAG_COLOR=force pins on.",
-                    ver = env!("CARGO_PKG_VERSION"),
-                    driver = DRIVER_HELP
+COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLOR=force pins on.
+"#,
+                        ver = env!("CARGO_PKG_VERSION"),
+                        driver = DRIVER_HELP
+                    ))
                 );
                 std::process::exit(0);
             }
