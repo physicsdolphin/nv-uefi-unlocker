@@ -1371,6 +1371,32 @@ pub fn run_transaction(
                 "BOOTER-FAIL-WITNESS: 0x1480={:#010x} 0x1484={:#010x} 0x1488={:#010x} 0x148c={:#010x} (pre-FLR, pre-restore - the walk's slot map on the failure path)",
                 wit[0], wit[1], wit[2], wit[3]
             );
+            // ss-policy-target readback (issue #286). The six-write witness
+            // above only covers the 0x1480-0x148c scratch slots; the ss gate
+            // payload's own targets decide the one question the post-FLR
+            // handoff CANNOT answer - "write 1 landed, then the terminal
+            // stalled in the service release" (plm=0xffffffff here) vs "the
+            // chain never fired write 1" (plm=0xffffff8f here). The emergency
+            // FLR below wipes FEAT (AON-uncertain on TU11x) and the host-side
+            // SS0/SS1 selector write only runs after a halt, so this pre-FLR,
+            // pre-restore snapshot is the only window. Read-only; no behavior
+            // change to the unwind itself.
+            let ss_wit = [
+                ("plm", 0x0040_9650u64),
+                ("ss0", 0x0040_9664),
+                ("ss1", 0x0040_966c),
+                ("wpr2_hi", 0x001f_a828),
+            ];
+            let (plm_rb, ss0_rb, ss1_rb, wpr2hi_rb) = (
+                gpu.pci.bar_read_u32(gpu.bar, ss_wit[0].1),
+                gpu.pci.bar_read_u32(gpu.bar, ss_wit[1].1),
+                gpu.pci.bar_read_u32(gpu.bar, ss_wit[2].1),
+                gpu.pci.bar_read_u32(gpu.bar, ss_wit[3].1),
+            );
+            info!(
+                "BOOTER-FAIL-WITNESS(ss): {}={:#010x} {}={:#010x} {}={:#010x} {}={:#010x} (pre-FLR - plm=0xffffffff => write 1 landed before the stall; plm=0xffffff8f => the chain never fired)",
+                ss_wit[0].0, plm_rb, ss_wit[1].0, ss0_rb, ss_wit[2].0, ss1_rb, ss_wit[3].0, wpr2hi_rb
+            );
             let meta = unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
             tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);

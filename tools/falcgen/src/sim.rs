@@ -49,7 +49,18 @@ pub fn detect_lane(family: &str, p: &[u8]) -> SimLane {
                 SimLane { name: "six FF40-$r2 (post-entry-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF948), r1: w(0xF944), r3: 0x6140, r9: 0x4A7 }
             }
         }
-        "tu11x" => SimLane { name: "six/four FF40-$r2 (post-entry-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF948), r1: w(0xF944), r3: 0x6140, r9: 0x4A7 },
+        "tu11x" => {
+            if w(0xF938) == 0x6140 {
+                // V67 fill-sled grammar (the ss golden): the live frame sits
+                // at DMEM 0xFF38 (guard @0xF938), so write-1's V/A ride
+                // 0xF940/0xF944 - NOT the six/four 0xF944/0xF948 entry slots.
+                // Post-live-frame-pop: sp advances one 0x18 stride to 0xFF50.
+                SimLane { name: "V67 fill-sled (post-live-frame-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF944), r1: w(0xF940), r3: 0x6140, r9: 0x4A7 }
+            } else {
+                // six/four FF40-$r2 dispatch: V1@F944 A1@F948, 0xF938 = fill
+                SimLane { name: "six/four FF40-$r2 (post-entry-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF948), r1: w(0xF944), r3: 0x6140, r9: 0x4A7 }
+            }
+        }
         "ga102" => {
             if w(0xF950) == 0x1110 {
                 SimLane { name: "six ($r3 epilogue 0x1156)", pc: 0x1156, sp: 0xFF3C, r0: 0, r1: 0, r3: 0x6140, r9: 0x19C }

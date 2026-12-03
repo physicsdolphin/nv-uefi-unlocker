@@ -251,6 +251,19 @@ fn help_text(p: &Paint) -> String {
     ));
     l("                      chain-replay lane needs it when a terminal reads the");
     l("                      service table, e.g. TU11x six: --param 0x8e04=1.");
+    l(&opt(
+        "--stall <id>",
+        "Make a read-type service query never post its doorbell",
+    ));
+    l("                      (repeatable): the booter's response poll spins forever,");
+    l("                      PTIMER frozen so no timeout rescues it. Models the");
+    l("                      'external ACK never arrives in BOOT_DIRECT' stall behind");
+    l("                      issue #286 (TU11x 0x7e62 terminal never HALTs on silicon");
+    l("                      yet replays green). NOTE: the D27 release ids");
+    l("                      (0x8e04/0x8e14/0x8e18) are queried by BOTH the park and");
+    l("                      the completion terminal, so one --stall reproduces the");
+    l("                      spin shape but is not completion-specific (the completion");
+    l("                      terminal's extra release pass + 0x8e18 write are).");
     l(&opt("--no-imem", "Skip the static IMEM listing."));
     l(&opt("--no-dmem-dump", "Skip the full DMEM dump."));
     l("");
@@ -1210,6 +1223,7 @@ fn cmd_sim(args: &[String]) {
     let mut o_r3: Option<u32> = None;
     let mut o_r9: Option<u32> = None;
     let mut params: Vec<(u32, u32)> = Vec::new();
+    let mut stalls: Vec<u32> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1236,6 +1250,12 @@ fn cmd_sim(args: &[String]) {
                     .split_once('=')
                     .unwrap_or_else(|| panic!("--param needs <id>=<value>, got '{spec}'"));
                 params.push((parse_num(id) as u32, parse_num(val) as u32));
+            }
+            "--stall" => {
+                // issue #286: make a read-type service query (id) never post
+                // its doorbell, so the booter's response poll spins forever -
+                // the "external ACK never arrives in BOOT_DIRECT" model.
+                stalls.push(parse_num(it.next().expect("--stall <id>")) as u32);
             }
             other => {
                 eprintln!("falcgen sim: unknown argument '{other}'");
@@ -1302,6 +1322,13 @@ fn cmd_sim(args: &[String]) {
     // its 0x8e04 table-header read) need an explicit seed.
     for (id, val) in &params {
         ip.param_values.push((*id, *val));
+    }
+    if !stalls.is_empty() {
+        ip.stall_ids = stalls.clone();
+        eprintln!(
+            "falcgen sim: service STALL armed for id(s) {:?} - a read-type submit on these never posts its doorbell (the booter's response poll spins; PTIMER frozen so no timeout rescue)",
+            stalls
+        );
     }
 
     let lane;
