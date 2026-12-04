@@ -87,6 +87,34 @@ Blackwell 的码→速率律不同：
 
 [#283](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/283) 在 Framework Laptop 16（RTX 5070 Laptop，`10de:2d58`，SUBSYS `000ef111`，VBIOS `98.06.3e.00.0a`，驱动 596.49，36 SM/18 TPC）上给出只读复核：`PMC_BOOT_0=0x1b6000a1`、`FEAT_OVR_PLM=0xfffffb8f`、`FEAT_READOUT_1=0x00c36180`、`FUSE_SS_FMLA32=3` / `IMLA1/2/4=3` 与桌面 GB206 逐字相同；出厂 `FEAT_SS0=0x04675077` / `FEAT_SS1=0x00043000`（enable 位全清）。时钟归一化 HMMA 实测 `993.01` vs `510.63 FLOP/SM/cycle`（**0.514×**），与 §1.2 的"selector 3 约半速"一致。2026-11-23 追加的 `--prom-bit` 全量只读轮（零写、临时驱动无残留）把同一 FEAT/fuse/PLM 块与 GB202、GB203M、GB205、桌面 GB206 逐字节对齐，并把 OQ #19 的 GB206 L2 预测闭合为 **4 LTC × 4/4 切片 × 2 MiB = 32 MiB**（驱动 `L2_CACHE_SIZE = 33,554,432 B`）；该轮在 Secure Boot + HVCI + VulnerableDriverBlocklist 全开下完成。无 EFI/事务。
 
+### 1.4 2026-12-03 三卡批次：GB203M（5080M）与 GB205（5070）
+
+[#237 评论](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/237#issuecomment-7395924852)
+带来两份新的 50 系只读样本（同批另有 GA106M 3060M）；原始 dump 与完整判读见
+[证据档案](evidence/issue237-0821-batch/README.md)。两卡关键值：
+
+| 行 | GB203M（5080M，`2c59`） | GB205（5070，`2f04`） |
+|---|---|---|
+| `PMC_BOOT_0` | `0x1b3000a1` | `0x1b5000a1` |
+| `GR_TOPO` | `0x08040006`（6 活 GPC） | `0x06030005`（5 活 GPC） |
+| `TPC_GPC` | `0xff, 0xc1×6, 0xff×5` | `0xe1, 0xe0×4, 0xff×7` |
+| `LTCNT` / 切片 | 8 / LTC0–7 3/4 | 6 / LTC0–5 4/4 |
+| `L2_FBP` eff | `0x12×4, 0xff×2` | `0x00×3, 0xff×3` |
+| L2 计 | 8×3×2 = **48 MiB** | 6×4×2 = **48 MiB** |
+| `IFF_RECORD` | `0x0459043b` | 同 |
+| `FEAT_OVR_PLM` | `0xfffffb8f` | 同 |
+| `FEAT_READOUT_1` | `0x00c36180` | 同 |
+
+- 两卡 `FUSE_SS_FMLA32=3`、`IMLA1/2/4=3`、其余 SS 0；`FUSE_FEAT_OVR_DIS=0`、
+  `FUSE_EN_SW_OVERRIDE=0`；`FUSECTRL_PLM=0xfffffb8f`（bit4=0）、`0x823b24/28`
+  的 app08 门 bit6=1/0；`GA100_SM_OVR_RGN` 32 字全 0 岛仍在。
+- **`0x0459043b` 的 IFF 行域按 12 位字段是 `0x43b..0x459`（1083..1113）**，
+  0.8.21 的 10 位掩码打印成 `59..89`；本条只登记读数，解码修正待办。
+- `0x821200+4f` 两卡同为 `0x1,0,0,0x3` 而 eff 不同 → 该词在 GB20x 不再是
+  `OPT_ROP_L2_DISABLE_FBP`（工具的 `cand=!=pack` 已标出）。
+- 5070 在 **Secure Boot ON + Secure Launch PROVISIONED** 下读出全量 BAR0，
+  再次支持"SB 开启也可能加载"的既有口径。
+
 ## 2. 真正的断点：引导链少了 SEC2 这一段
 
 Blackwell 的 reset→GSP-RM 链（本代公开内核文档与 nova-core 同述）：
