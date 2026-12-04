@@ -61,6 +61,13 @@ romcore/testdata/
 /.upstream-pr/
 /.idea/
 
+# discussion drafts/replies + session extracts - same class as /.issue* above:
+# conversation-local scratch, never project artifacts. Durable evidence is
+# archived under docs/evidence/ instead.
+/.d[0-9]*
+/.discussions*
+/.sess-*
+
 # local bench packs / loader test personas (conversation-local scratch, never
 # project artifacts; payloads/logs stay local, evidence archives live under
 # docs/evidence/)
