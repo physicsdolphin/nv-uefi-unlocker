@@ -10,8 +10,11 @@ Lenovo SR658H V2 / SB off。两卡同型（SUBSYS 204E:10de）。
   READOUT_1 全速——**pro 线 Blackwell 与 A6000（GA102）一样不额外锁 FEAT 门**（门是代际收紧非 SKU 行为）；
 - `SM_ISSUE_RATE_MODIFIER` 两卡 7 vs 5（**每卡 binning 新面**）；`SECURE_FEAT_OVR_QUADRO_WR=2` 两卡同；
 - `FBPA_PLM = 0x80842bcf`（高位还带 trim 数据的混合形）；
-- IFF_RECORD `0x04590434`：START=52 LAST=89（**GB202 行域 90 行**，Ada 832/Ampere 576 的
-  又一 per-die 域数据点；FUSEADDR rest=0 与 LAST 不等=首例 `!=FUSE_ADDR`）；
+- IFF_RECORD `0x04590434`：按 12 位字段 START=0x434 / LAST=0x459（**rows 1076..1113，
+  GB202 行域 1,114 行、IFF 池 38 行**，Ada 832/Ampere 576 的又一 per-die 域数据点；
+  FUSEADDR rest=0 与 LAST 不等=首例 `!=FUSE_ADDR`）。当时 0.8.18 的 10 位掩码把它
+  印成 `START=52 LAST=89`（"90 行"），0.8.24 起修正；本目录两份原始 dump 保留工具
+  当时的原输出，不重写。
 
 ## fuserow 拒读根因（不是 bug，是硬件门）
 

@@ -68,7 +68,9 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   nonzero, 0x300..0x33f 0/64); its IFF starts at 0x21e, so the reserve hint
   correctly stays off. The default RIR read now derives its resting-FUSEADDR
   cap from the readable IFF domain (GA106 rests at 0x23f=575; the old
-  GA100 512 fallback aborted there).
+  GA100 512 fallback aborted there). 0.8.24 widens the IFF field decode to
+  12 bits: GB20x parts carry 1,114-row domains (0x0459043b = rows
+  1083..1113), which the old 10-bit mask printed as rows 59..89.
   `--fuse-window` sweeps the whole 0x820000..0x825fff aperture; on Turing
   (TU10x/TU11x) the same sweep follows the live `-0x7FF000` bank
   (0x21000..0x26ffc) instead of skipping the family, and the shifted

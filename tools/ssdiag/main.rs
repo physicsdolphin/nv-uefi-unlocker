@@ -2259,14 +2259,15 @@ fn trim_decode(v: u32) -> (i32, i32) {
     (temp, volt)
 }
 
-/// IFF_RECORD (0x820050) row-range decode per the ga100-ff-tools map,
-/// widened to 10-bit fields: START [9:0], inclusive LAST [25:16].
-/// ff-tools documents [8:0]/[24:16] for the 512-row GA100 (LAST <= 511
-/// fits 9 bits); our consumer captures need the 10-bit width - GA106/GA102
-/// read LAST=575 and AD107 LAST=831, and FUSE_ADDR agrees exactly with
-/// the 10-bit LAST on all three (0x23f/0x23f/0x33f), pinning the width.
+/// IFF_RECORD (0x820050) row-range decode per the ga100-ff-tools map.
+/// ff-tools documents 9-bit fields [8:0]/[24:16] for the 512-row GA100;
+/// consumer dies widen them. 10-bit covered GA106/GA102 (LAST 575) and
+/// AD107 (LAST 831); GB20x needs 12-bit - GB202/GB203M/GB205 read
+/// 0x04590434/0x0459043b, i.e. START [11:0] = 0x434/0x43b and inclusive
+/// LAST [27:16] = 0x459 (1076/1083..1113). Mask 0xfff on both halves on
+/// every die: the narrower masks only ever truncated a wider field.
 fn iff_decode(v: u32) -> (u32, u32) {
-    (v & 0x3ff, (v >> 16) & 0x3ff)
+    (v & 0xfff, (v >> 16) & 0xfff)
 }
 
 /// Offset column for `name = value` rows, house style: yellow 0x + cyan
@@ -4861,7 +4862,7 @@ const LTS_BROADCAST: u32 = 0x0017_E02C;
 /// exactly this byte; GH100/GB20x (0x4ac6ec) read 0x822900+4*fbp directly.
 /// sw/eff sit +0x880 apart - the Page-2 rule (same as per-GPC ROP
 /// 0x822000 -> 0x822880). GA100 dict's 0x8202c4/0x8205e8 moved on Ada.
-const AD10X_L2_CAND_FBP: u32 = 0x0082_1200; // OPT_ROP_L2_DISABLE_FBP[0..5] (stage-1 fuse)
+const AD10X_L2_CAND_FBP: u32 = 0x0082_1200; // OPT_ROP_L2_DISABLE_FBP[0..5] (stage-1 fuse; GB20x caveat below)
 const AD10X_L2_SW_FBP: u32 = 0x0082_2080; // CTRL_OPT_ROP_L2_FBP[0..5] (RPR 37-42, OBJFUSE +0x228)
 const AD10X_L2_EFF_FBP: u32 = 0x0082_2900; // STATUS_OPT_ROP_L2_FBP[0..5] (OBJFUSE +0x270)
 /// Round-5 solve (was mislabeled the OPT_ROP_L2_DEFECTIVE_FBP hunt): the
@@ -5688,6 +5689,10 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         // 0x822080+4f = CTRL_OPT_ROP_L2_FBP (RPR 37-42, OBJFUSE +0x228), eff
         // 0x822900+4f = STATUS_OPT_ROP_L2_FBP (OBJFUSE +0x270); the 4090
         // capture predicts 0x81/0x42/0x24/0x18/0x81/0x42 for cand+eff.
+        // GB20x caveat (2026-12-03): GB203M and GB205 read the same
+        // cand 0x1/0/0/0x3 while their eff maps differ (0x12x4 vs 0x00x3),
+        // so on Blackwell the word is NOT the L2 disable map - keep it raw
+        // and let eff/pred carry the identity.
         // Round-12 pred (JeusChrit, MemorySystem +0x940): a single active-LTC
         // index K walks the FBPs and advances only on ENABLED bits of
         // LTC_FBP[fbp] (0x820d70+4f); a disabled slot contributes nibble 0xf
@@ -5701,7 +5706,12 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             let v = rd(LTS_LTC0_SLICE + k * LTS_LTC_STRIDE);
             if badf_bucket(v).is_none() { Some(lts_disable_nibble(v)) } else { None }
         });
-        println!("  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred = active-LTC walk over LTC_FBP enable bits, disabled slot nibble 0xf)");
+        let cand_note = if fam.starts_with("blackwell") {
+            "cand 0x821200+4f (not the L2 disable map on GB20x; eff is authoritative)"
+        } else {
+            "cand 0x821200+4f"
+        };
+        println!("  L2_FBP (fbp=0..5; {cand_note} / sw 0x822080+4f / eff 0x822900+4f; pred = active-LTC walk over LTC_FBP enable bits, disabled slot nibble 0xf)");
         for f in 0..6u32 {
             let (c, s, e) = (
                 rd(AD10X_L2_CAND_FBP + f * 4),
@@ -5837,11 +5847,12 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     }
     println!("  --- ga100-ff-tools cross round (kprinssu map; read-only) ---");
     {
-        // IFF_RECORD (0x820050): writable current FF execution range,
-        // START [8:0] / inclusive LAST [24:16] (GA100 domain 222..511).
-        // Consumer dies extend: our captures decode LAST=575 (GA106/GA102)
-        // and LAST=831 (AD107), with FUSE_ADDR agreeing exactly - the row
-        // address space is per-die configured (reading-notes 6l).
+        // IFF_RECORD (0x820050): writable current FF execution range.
+        // GA100 uses 9-bit fields (START [8:0], inclusive LAST [24:16],
+        // domain 222..511); consumer dies widen them. Our captures decode
+        // LAST=575 (GA106/GA102), 831 (AD107) and 1113 (GB202/GB203M/GB205:
+        // 0x04590434/0x0459043b) - the row space is per-die configured
+        // (reading-notes 6l). The decode masks 12 bits on both halves.
         let iff = rd(0x0082_0050);
         match badf_bucket(iff) {
             Some(b) => println!(
@@ -8792,16 +8803,20 @@ mod tests {
 
     #[test]
     fn iff_decode_matches_real_captures() {
-        // 10-bit fields (START[9:0]/LAST[25:16]) against our own stock
+        // 12-bit fields (START[11:0]/LAST[27:16]) against our own stock
         // captures: GA106/GA102 read 0x023f021e (rows 0..575 = 576 rows,
-        // beyond GA100's 512) and AD107 reads 0x033f02ff (0x33f = 831, so
-        // rows 0..831 = 832 rows). FUSE_ADDR agrees with LAST on all three
-        // (0x23f/0x23f/0x33f) - the 9-bit ff-tools GA100 reading would give
-        // (30,63), refuted.
+        // beyond GA100's 512), AD107 reads 0x033f02ff (0x33f = 831, so
+        // rows 0..831 = 832 rows), and GB202/GB203M/GB205 read
+        // 0x04590434/0x0459043b (0x434/0x43b..0x459 = 1076/1083..1113,
+        // a 1,114-row domain). The old 10-bit mask printed the GB20x
+        // captures as 52/59..89 (issue #237, 2026-12-03).
         assert_eq!(iff_decode(0x023f_021e), (0x21e, 0x23f));
         assert_eq!(iff_decode(0x023f_021e), (542, 575));
         assert_eq!(iff_decode(0x033f_02ff), (0x2ff, 0x33f));
         assert_eq!(iff_decode(0x033f_02ff), (767, 831));
+        assert_eq!(iff_decode(0x0459_043b), (0x43b, 0x459));
+        assert_eq!(iff_decode(0x0459_043b), (1083, 1113));
+        assert_eq!(iff_decode(0x0459_0434), (0x434, 0x459));
         // a GA100-domain word stays inside the 222..511 window
         let (s, l) = iff_decode(0x0000_0122_00de);
         assert!(s <= l);

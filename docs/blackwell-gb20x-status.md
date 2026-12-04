@@ -109,7 +109,7 @@ Blackwell 的码→速率律不同：
   `FUSE_EN_SW_OVERRIDE=0`；`FUSECTRL_PLM=0xfffffb8f`（bit4=0）、`0x823b24/28`
   的 app08 门 bit6=1/0；`GA100_SM_OVR_RGN` 32 字全 0 岛仍在。
 - **`0x0459043b` 的 IFF 行域按 12 位字段是 `0x43b..0x459`（1083..1113）**，
-  0.8.21 的 10 位掩码打印成 `59..89`；本条只登记读数，解码修正待办。
+  0.8.21 的 10 位掩码打印成 `59..89`；0.8.24 已修正（本条保留批次当时的读数）。
 - `0x821200+4f` 两卡同为 `0x1,0,0,0x3` 而 eff 不同 → 该词在 GB20x 不再是
   `OPT_ROP_L2_DISABLE_FBP`（工具的 `cand=!=pack` 已标出）。
 - 5070 在 **Secure Boot ON + Secure Launch PROVISIONED** 下读出全量 BAR0，
