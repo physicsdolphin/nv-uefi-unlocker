@@ -69,8 +69,13 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   correctly stays off. The default RIR read now derives its resting-FUSEADDR
   cap from the readable IFF domain (GA106 rests at 0x23f=575; the old
   GA100 512 fallback aborted there).
-  `--fuse-window` sweeps the whole 0x820000..0x825fff aperture; `--fuse-json`
-  writes one schema object per card for offline differential work. The GA10x
+  `--fuse-window` sweeps the whole 0x820000..0x825fff aperture; on Turing
+  (TU10x/TU11x) the same sweep follows the live `-0x7FF000` bank
+  (0x21000..0x26ffc) instead of skipping the family, and the shifted
+  `FEATURE_FUSES_OVERRIDE_DISABLE` (0x213f0) is printed explicitly so a
+  zero cannot vanish from the nonzero-only run output; `--fuse-json`
+  writes one schema object per card (now with `window_base`) for offline
+  differential work. The GA10x
   window/readiness offsets come from a public GA102 bench line's read-only
   scans (single hardware line) and are printed as bench-derived, unvalidated
   on the local die; the leaked NVIDIA header and its JSON derivatives were

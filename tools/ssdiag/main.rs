@@ -6001,6 +6001,27 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 println!("  {label:<10} {name:<26} {}= {}{note}", off_h(*off - 0x7FF_000), hx32(v));
             }
         }
+        // The GA100 dictionaries above omit FEATURE_FUSES_OVERRIDE_DISABLE
+        // (0x8203f0): the flat section probes that address as a PRIV row on
+        // the 0x820 surface. On Turing the live copy is the shifted 0x213f0,
+        // and a zero there is exactly the answer we want (the override
+        // domain exists) - read it explicitly, because the nonzero-only
+        // window sweep would silently drop a zero.
+        {
+            let off = 0x0082_03F0u32;
+            let v = t(off);
+            let note = match badf_bucket(v) {
+                Some(b) => format!(" [{}]", red(b)),
+                None => String::new(),
+            };
+            println!(
+                "  {:<10} {:<26} {}= {}{note}",
+                "opt-dis",
+                "FEATURE_FUSES_OVERRIDE_DISABLE",
+                off_h(off - 0x7FF_000),
+                hx32(v)
+            );
+        }
         for (label, base, count) in [
             ("PES_GPC", GA100_PES_STATUS_BASE, 12u32),
             ("LTC_FBP", GA100_LTC_FBP_STATUS_BASE, 16u32),
@@ -7730,6 +7751,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                     rows: &fuse_rows,
                     rows_sha256: fuse_hash.as_deref(),
                     scope: fuse_scope,
+                    window_base: fuse_window_base(fam_name),
                     window: &window_hits,
                 },
             ) {
@@ -8239,19 +8261,45 @@ fn dump_prom_bit(rd: &dyn Fn(u32) -> u32) {
 /// tables do not know yet. Prints contiguous nonzero runs only; zero words
 /// are represented by the gap between run headers. badf words are values
 /// here, with a bucket summary at the end.
+///
+/// Turing (TU10x/TU11x) keeps the same GA100 dictionary at -0x7FF000: on
+/// those dies 0x820000..0x825fff decodes a control-agreeing surface whose
+/// option words read zero/badf, while the real bits live at
+/// 0x21000..0x26ffc (#187/TU104, mirror probe in this tool). The sweep
+/// follows the live bank there instead of skipping the family - the
+/// discovery net the TU116 scan was missing (2026-12-05 evidence note).
+fn fuse_window_base(fam: &str) -> u32 {
+    if fam == "turing" {
+        0x0082_0000 - 0x007F_F000
+    } else {
+        0x0082_0000
+    }
+}
+
 fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
     const BASE: u32 = 0x0082_0000;
     const END: u32 = 0x0082_5FFC;
     const WORDS: usize = ((END - BASE) / 4 + 1) as usize;
-    println!("\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{:#010x} ---", END + 3);
-    if !(fam == "ampere" || fam == "ada" || fam.starts_with("blackwell")) {
+    let turing = fam == "turing";
+    if !(turing || fam == "ampere" || fam == "ada" || fam.starts_with("blackwell")) {
+        println!(
+            "\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{:#010x} ---",
+            END + 3
+        );
         println!("  skipped: the 0x820000 fuse/FEAT aperture is not mapped on this family");
         return Vec::new();
     }
-    let probe = rd(BASE);
+    let (base, end) = (fuse_window_base(fam), fuse_window_base(fam) + (END - BASE));
+    println!("\n--- FUSE WINDOW SWEEP (read-only) {base:#010x}..{:#010x} ---", end + 3);
+    if turing {
+        println!(
+            "  note: Turing option bank is the GA100 layout at -0x7FF000; 0x820000..0x825fff is not the live option surface on this family"
+        );
+    }
+    let probe = rd(base);
     if !reg_readable(probe) {
         println!(
-            "  skipped: {BASE:#010x} reads {} (fuse window absent or blanked on this card)",
+            "  skipped: {base:#010x} reads {} (fuse window absent or blanked on this card)",
             hx32(probe)
         );
         return Vec::new();
@@ -8261,7 +8309,7 @@ fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
     let mut undec = 0usize;
     let mut swept = 0usize;
     let mut other = 0usize;
-    for off in (BASE..=END).step_by(4) {
+    for off in (base..=end).step_by(4) {
         let v = rd(off);
         if v == 0 {
             continue;
@@ -8313,6 +8361,7 @@ struct FuseJson<'a> {
     rows: &'a [(u32, u32)],
     rows_sha256: Option<&'a str>,
     scope: &'a str,
+    window_base: u32,
     window: &'a [(u32, u32)],
 }
 
@@ -8359,6 +8408,10 @@ fn write_fuse_json(
         None => s.push_str("  \"rows_sha256\": null,\n"),
     }
     s.push_str(&format!("  \"rows_scope\": \"{}\",\n", data.scope));
+    s.push_str(&format!(
+        "  \"window_base\": \"{:#010x}\",\n",
+        data.window_base
+    ));
     s.push_str("  \"note\": \"raw row values may be device-unique; share the hash/PDI alone if unsure\",\n");
     s.push_str("  \"rows\": [");
     for (i, (row, val)) in data.rows.iter().enumerate() {
@@ -9549,5 +9602,31 @@ mod tests {
         assert!(complete);
         assert_eq!(rows.len(), 3);
         assert_eq!(m.cmd_read_writes(), 6);
+    }
+
+    #[test]
+    fn fuse_window_base_is_shifted_on_turing() {
+        assert_eq!(fuse_window_base("turing"), 0x0002_1000);
+        assert_eq!(fuse_window_base("ampere"), 0x0082_0000);
+        assert_eq!(fuse_window_base("ada"), 0x0082_0000);
+        assert_eq!(fuse_window_base("blackwell-gb2"), 0x0082_0000);
+    }
+
+    #[test]
+    fn fuse_window_sweep_turing_reads_the_shifted_bank_only() {
+        // Turing's live option bank is 0x21000..0x26ffc; the 0x820000
+        // surface is the control-agreeing/empty-option one and must not be
+        // touched by the sweep (#187/TU104).
+        let rd = |off: u32| match off {
+            0x0002_1000 => 0x1111_2222,
+            0x0082_0000 => panic!("turing sweep touched the 0x820000 surface"),
+            _ => 0,
+        };
+        let hits = dump_fuse_window(&rd, "turing");
+        assert!(
+            hits.iter()
+                .any(|&(off, v)| off == 0x0002_1000 && v == 0x1111_2222)
+        );
+        assert!(hits.iter().all(|&(off, _)| off < 0x0008_0000));
     }
 }
