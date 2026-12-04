@@ -118,9 +118,10 @@ GDDR6 焊位空置）。**`1e89` 是 2060 SKU 用 TU104 die 的"大 die 降配"�
 ## TU116（GTX 1660 SUPER，10de:21c4）——只读扫描（2026-12-05）
 
 X99-F8D PLUS + E5-2699 v3，Windows 11 25H2 26200.9550，驱动 472.12 LEGACY；
-ssdiag 0.8.22 `inventory` 只读扫描（**驱动已绑定、D0 的在线读**，不是 pre-driver
-冷采样；熔丝块 boot-static，速率寄存器只能代表本 boot 驱动接管后的状态）。同机
-Tesla P100（`15f8`）不在支持族内，未分析。原始 979 行输出与完整判读见
+ssdiag 0.8.22/0.8.23 `inventory` 与 0.8.23 `--fuse-window` 只读扫描（**驱动已绑定、
+D0 的在线读**，不是 pre-driver 冷采样；熔丝块 boot-static，速率寄存器只能代表本
+boot 驱动接管后的状态）。同机 Tesla P100（`15f8`）不在支持族内，未分析。原始
+979/984/887 行输出与完整判读见
 [`evidence/x99-f8d-tu116-1660s/`](evidence/x99-f8d-tu116-1660s/README.md)。
 
 | 寄存器 | 值 | 解读 |
@@ -142,6 +143,10 @@ Tesla P100（`15f8`）不在支持族内，未分析。原始 979 行输出与�
 | FUSECTRL_PLM / FUSEOPT_PLM | `0xffffffff` / `0xffffffff` | 两个面都 OPEN |
 | FUSEWDATA_PLM | `0xffffff8f` | 关闭 |
 | FEATURE_FUSES_OVERRIDE_DISABLE 0x213f0 | `0x00000000` | **覆盖总开关未烧——解锁域存在**（0.8.23 重跑补采；与 TU104 的 `0x0` 同值） |
+| 熔丝块（−0x7FF000 面） | `0x21000`=`0xc0040000`、`0x21004`=`0xff`、`0x21008`=`0x2000000c`、`0x21050`=`0x00ff00b9` | CTRL/ADDR/DATA/IFF 与 GA100 同构；IFF 高 16 位=末行、低 16 位=起行 → rows `0xb9..0xff` |
+| 整窗 `0x21000..0x26ffc` | 活面到 `0x227ff`（最后非零字 `0x227b0`）；`0x22000..0x223ff` 与 `0x22800..0x26ffc` 全 `0xbadf1100` | 6144 字：priv=410、undecoded=4864、other=7、floorswept=0；未解码块不是熔丝数据 |
+| FUSE_VER / FUSE_VER_DECODE | `0x824140`/`0x8241c0` = `badf5040` | 移位像 `0x25140`/`0x251c0` 在未解码尾——Turing 两个面都不可读 |
+| PCIE_DEVIDB 0x2156c | `0x000021c4` | = 本卡 device ID（TU106 `0x1f47`、TU117 `0x1fc3` 同址） |
 | PRI/RED 控制行 0/1 | `0x001fd63d` / `0x001fd63d` | fuse0=1、fuse1=0（DISABLE 候选，未证明） |
 | 熔丝行域 | 256 行两遍一致 | regular 0x000–0x05f（85 非零）、FPF 0x060–0x0b8（33 非零）、IFF 0x0b9–0x0ff（71 非零）；34×WRITE_IMM + 1×RMW |
 | STATUS_OPT_GPC 0x21c1c | `0x38` | bit3/4/5 置位；TU116 只有 GPC0–2，3 个 GPC 活 |
@@ -156,8 +161,12 @@ Tesla P100（`15f8`）不在支持族内，未分析。原始 979 行输出与�
 256 MiB 是 config-space ReBAR cap 的默认当前值，两者不是同一层，不能据此推断扩展后
 的行为；④WPR2 空 + GSP/SEC2 halted = 从未跑过 FWSEC/GSP 的 pre-GSP 冷态；⑤覆盖总开关
 `OPT_FEATURE_FUSES_OVERRIDE_DISABLE` 已由 ssdiag **0.8.23 重跑**补采：`0x213f0 = 0x0`
-（`0x8203f0` 仍被 PLM 挡），即**覆盖域存在**，与 TU104 的 `0x0` 同值；整窗
-（`0x21000..0x26ffc`）需另跑 `--fuse-window`，本轮两次扫描都没传该开关。
+（`0x8203f0` 仍被 PLM 挡），即**覆盖域存在**，与 TU104 的 `0x0` 同值；同日
+`--fuse-window` 把整窗补齐：活面 `0x21000..0x227ff`（最后非零字 `0x227b0`），
+两个 `0xbadf1100` 块（`0x22000..0x223ff`、`0x22800..0x26ffc`）是"此址无寄存器
+解码"，不是熔丝数据；
+`FUSE_VER 0x824140` 直接面 `badf5040`、移位像落在未解码尾，**两面都拿不到
+版本/签名槽计数**。
 
 ## AD107 台式（RTX 4050 LP，10de:28e1）——社区采样（issue #1，2026-10-26）
 

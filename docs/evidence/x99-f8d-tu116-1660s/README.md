@@ -7,7 +7,8 @@ X99 台式机上完成的两次双卡扫描。目标是 **GPU 2 = 零售 GTX 166
 两轮都不读）。
 
 原始输出逐字保存在 [`ssdiag-inventory-0822.txt`](ssdiag-inventory-0822.txt)
-（979 行）与 [`ssdiag-inventory-0823.txt`](ssdiag-inventory-0823.txt)（984 行）。
+（979 行）、[`ssdiag-inventory-0823.txt`](ssdiag-inventory-0823.txt)（984 行）与
+[`fuse-window-0823.txt`](fuse-window-0823.txt)（887 行，`--fuse-window` sweep 段）。
 
 ## 条件
 
@@ -94,9 +95,73 @@ X99 台式机上完成的两次双卡扫描。目标是 **GPU 2 = 零售 GTX 166
 **`0x213f0 = 0x0` 与 TU104 的 `0x0` 同值**：覆盖总开关未烧，"覆盖域存在"这个前提
 在零售 TU116 上成立——这是 TU11x 上第一份一手读数（此前只有 TU104 的 `0x0`）。
 
-本轮**没有传 `--fuse-window`**，所以 `0x21000..0x26ffc` 的整窗扫描仍未在输出里；
-`0x213f0` 来自 0.8.23 新增的显式读取。要整窗，用
-`ssdiag --fuse-window`（可加 `--fuse-json`，JSON 会带 `window_base: 0x00021000`）。
+本轮 core 块**没有传 `--fuse-window`**；`0x213f0` 来自 0.8.23 新增的显式读取。
+整窗扫描见下一节（同日另跑）。
+
+## 0.8.23 `--fuse-window` 整窗扫描（2026-12-05）
+
+同机同卡同日另跑一次只读 `--fuse-window`（Turing 分支自动扫 −0x7FF000 面
+`0x21000..0x26ffc`）。粘贴节选只含 sweep 段，逐字保存在
+[`fuse-window-0823.txt`](fuse-window-0823.txt)（887 行）；core 块见上一节档案。
+
+工具 summary：`6144` 字中 `5614` 非零；badf 分桶
+**priv=410 / undecoded=4864 / floorswept=0 / other=7**。
+
+### 窗口形状
+
+| 区段 | 内容 | 判读 |
+|---|---|---|
+| `0x21000..0x21fff` | CTRL/ADDR/DATA、PLM 簇、`PCIE_MAGIC_D`/`PCIE_DEVIDB`、GPC/TPC/FBP 拓扑词 | 活选项面主体 |
+| `0x22000..0x223ff` | `256/256` 个 `0xbadf1100` | 未解码空洞 |
+| `0x22400..0x227ff` | 常量与成组的 gv11b 词典样式词；最后一个非零字 `0x227b0=0x00110015` | 活面尾段 |
+| `0x22800..0x26ffc` | `4608/4608` 个 `0xbadf1100` | 未解码尾巴，可读面到此为止 |
+
+两个未解码块合计 `256+4608=4864`，与 summary 的 `undecoded` 计数逐字相等——
+`0xbadf1100` 应读作"此址无寄存器解码"，不是熔丝数据。活面
+（`0x21000..0x21fff` + `0x22400..0x227ff`，共 1280 字）内另有 530 个零字，故
+`5614 = 333 实值 + 410 priv + 7 other + 4864 undecoded`。
+
+### 与已有读数的交叉验证（逐位一致）
+
+| 项 | sweep 值 | 对照 |
+|---|---|---|
+| `0x21004` FUSEADDR | `0xff` | 0.8.22 行捕获 `saved FUSEADDR 255` |
+| `0x21008` DATA | `0x2000000c` | 同卡 0.8.22 `FUSEROW 0xff = 0x2000000c` |
+| `0x21050` IFF | `0x00ff00b9` | core 块 `IFF_RECORD 0x00ff00b9: rows 0x0b9..0x0ff`；GA106 同址 `0x023f021e` = rows `0x21e..0x23f` |
+| `0x210f4/f8/fc` PLM | `ffffff8f` / `ffffffff` / `ffffffff` | = FUSEWDATA_PLM / FUSECTRL_PLM / FUSEOPT_PLM（core 块三行） |
+| `0x21520` PCIE_MAGIC_D | `0x16480000` | 与 TU106 同值（家族常量） |
+| `0x2156c` PCIE_DEVIDB | `0x000021c4` | = 本卡 device ID；TU106 `0x1f47`、TU117 `0x1fc3` 同址 |
+| `0x21c1c` STATUS_OPT_GPC | `0x38` | core 块同值 |
+| `0x21c38..0x21c4c` TPC_GPC | `31 30 30 3f 3f 3f` | core 块同值 |
+| `0x21d38` STAT_FBP | `0xf8` | core 块同值 |
+| `0x21d70..0x21d8c` LTC_FBP | `0 0 0 3 3 3 3 3` | core 块同值 |
+| `0x213f0` FFDO | `0x0` | 零值不在"仅非零"输出；core 块显式读取补上 |
+
+块内偏移（+0 CTRL / +4 ADDR / +8 DATA / +0x50 IFF / +0x60 DEBUG / +0x70 CRC）见
+`tools/ssdiag/main.rs` 的 `fuse_*` 辅助函数；本档案引用该布局，不重新定义。
+
+### 七个 `0xbadf510c`（other 桶）
+
+`0x21178`、`0x212d4`、`0x214a8/ac/b0`、`0x21578`、`0x21e08`——正好 7 个，即
+summary 的 `other=7`。这 7 个地址 **+0x7FF000 后在 GA106 的 0x82xxxx 扫描里全部
+读 `0xbadf510c`**（7/7，
+`docs/evidence/ga106-2504/ssdiag-0823-fuserows-3060-unlocked.log`），所以
+`0xbadf510c` 不是 TU116 独有形态。反向不成立：GA106 另在
+`0x821088/0x82108c/0x821090` 读 `0xbadf510c`，对应 TU116 址是 `0xbadf5040`
+——安全别名集合逐族不同。four-die 档案里该码出现在工具标为 `sec-alias` 的行上
+（如 `SECURED_BURN_FEAT_EN 0x821108`）；本档案只记读数，不据此改分桶。
+
+### 对 Turing 面的结论
+
+1. **−0x7FF000 的映射在选项面上逐字成立**：IFF 区间、`PCIE_MAGIC_D`、
+   `PCIE_DEVIDB`、GPC/TPC/FBP 拓扑词全部对上；七个 `0xbadf510c` 位置也在 GA106
+   同址复现。
+2. **映射不覆盖熔丝版本寄存器**：`0x824140`（解码 `0x8241c0`）的直接面在 TU116 上
+   读 `badf5040`（0.8.23 core 块），移位像 `0x25140/0x251c0` 落在
+   `0x22800..0x26ffc` 的未解码尾——**两个面都拿不到熔丝版本/签名槽计数**。TU106
+   的直接面同样是 `badf5040`，与该结论自洽。
+3. **本窗口没有 floorswept 词**（`floorswept=0`）：拓扑信息以普通位图词存在，不是
+   按实例返回的 `0xbadf20xx`。
 
 ## 结论 / 本档案能回答什么
 
@@ -114,6 +179,11 @@ X99 台式机上完成的两次双卡扫描。目标是 **GPU 2 = 零售 GTX 166
    floorswept，与 192-bit 总线形态自洽；`FUSEOPT_PLM/FUSECTRL_PLM` 在 0x210/0x820
    两个面上都读 `0xffffffff`（OPEN）、`FUSEWDATA_PLM` 关闭——这是本 die 的一手读数，
    是否可以按 TU104 的 −0x7FF000 口径整体外推仍需逐项核对。
+6. **整窗扫描把"活面"钉死**：−0x7FF000 面有寄存器的面到 `0x227ff`（最后非零字
+   `0x227b0`）；`0x22000..0x223ff` 与 `0x22800..0x26ffc` 全是 `0xbadf1100`
+   （4864 字，不是熔丝数据）。`0x21050` 的 IFF 记录（`0x00ff00b9`）与行捕获
+   `0xb9..0xff` 互证，`PCIE_DEVIDB 0x2156c=0x21c4` 对上卡身份；`FUSE_VER`
+   两个面都读不到。
 
 ## 未做 / 边界
 
@@ -122,6 +192,6 @@ X99 台式机上完成的两次双卡扫描。目标是 **GPU 2 = 零售 GTX 166
 - P100（`15f8`）不在支持族内，未分析。
 - 单次扫描、单卡；`STAT_FBP`/`LTC_FBP` 与 6-LTC 拓扑的精确对应仍需 TU116 专用
   SKU 资料核对。
-- 两次扫描均未传 `--fuse-window`，因此 `-0x7FF000` 的整窗扫描不在输出里；
-  `0x213f0` 已由 0.8.23 的显式读取补上（`0x0`）。整窗需再跑一次
-  `ssdiag --fuse-window`（0.8.23 起在 Turing 分支自动扫 `0x21000..0x26ffc`）。
+- 整窗已由 0.8.23 `--fuse-window` 补采：活面到 `0x227ff` 为止（最后非零字
+  `0x227b0`），`0x22000..0x223ff` 与 `0x22800..0x26ffc` 是 `0xbadf1100`
+  未解码块（4864 字；不要当作熔丝数据），`0x213f0` 的显式读取与整窗互证。
