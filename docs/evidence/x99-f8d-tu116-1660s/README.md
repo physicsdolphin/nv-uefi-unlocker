@@ -1,11 +1,13 @@
-# X99-F8D + GTX 1660 SUPER (TU116 `10de:21c4`)：ssdiag 0.8.22 只读扫描
+# X99-F8D + GTX 1660 SUPER (TU116 `10de:21c4`)：ssdiag 0.8.22 / 0.8.23 只读扫描
 
-2026-12-05，`ssdiag inventory`（v0.8.22，只读，无管理员、无驱动）在一台 X99 台式机上
-完成的双卡扫描。目标是 **GPU 2 = 零售 GTX 1660 SUPER（TU116，`10de:21c4`，
-SUBSYS `37971462`，BDF `82:00.0`）**；GPU 1 是同机的 Tesla P100（`10de:15f8`），
-属于 `tu10x/ga10x/ad10x` 之外，本档案不作分析（其 config space 本轮也不可读）。
+2026-12-05，`ssdiag inventory`（v0.8.22 与 v0.8.23，只读，无管理员、无驱动）在一台
+X99 台式机上完成的两次双卡扫描。目标是 **GPU 2 = 零售 GTX 1660 SUPER（TU116，
+`10de:21c4`，SUBSYS `37971462`，BDF `82:00.0`）**；GPU 1 是同机的 Tesla P100
+（`10de:15f8`），属于 `tu10x/ga10x/ad10x` 之外，本档案不作分析（其 config space
+两轮都不读）。
 
-原始输出逐字保存在 [`ssdiag-inventory-0822.txt`](ssdiag-inventory-0822.txt)（979 行）。
+原始输出逐字保存在 [`ssdiag-inventory-0822.txt`](ssdiag-inventory-0822.txt)
+（979 行）与 [`ssdiag-inventory-0823.txt`](ssdiag-inventory-0823.txt)（984 行）。
 
 ## 条件
 
@@ -67,12 +69,34 @@ SUBSYS `37971462`，BDF `82:00.0`）**；GPU 1 是同机的 Tesla P100（`10de:1
 | LTCNT 0x17e000/0x17e27c/0x12006c | `6 / 6 / 6` | LTC 数 = 6 |
 | SM_SPEED_SELECT_* 0x215xx | 全 `0` | 速率选择熔丝全 0（满速） |
 
-> `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`（覆盖总开关）本轮**未采样**：`0x8203f0` 在
-> 0x823xxx 面读 `badf5040`（PLM 挡），而 gv11b 的 −0x7FF000 面（`0x213f0`）本轮没有
-> 落进扫描清单。该值需在 TU116 上用正确基址补读。
+> `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`（覆盖总开关）在 0.8.22 轮**未采样**：`0x8203f0`
+> 在 0x823xxx 面读 `badf5040`（PLM 挡），而 gv11b 的 −0x7FF000 面（`0x213f0`）当时
+> 不在扫描清单。0.8.23 已补上显式读取，见下节。
 
 > 表中"0x213f0 面"指 gv11b 命名在 Turing 上的 −0x7FF000 偏移面；本档案只记录读数，
 > 不据此改写 `cold-values` 的 TU104 结论。
+
+## 0.8.23 重跑（2026-12-05）
+
+同机同卡、同驱动状态下重跑 `ssdiag inventory`（v0.8.23，984 行，原始输出见
+[`ssdiag-inventory-0823.txt`](ssdiag-inventory-0823.txt)）。差异只有工具侧：
+
+| 项 | 0.8.22 | 0.8.23 |
+|---|---:|---:|
+| `FEATURE_FUSES_OVERRIDE_DISABLE`（0x213f0 面） | 未采样 | **`0x00000000`** |
+| 核心/FEAT/熔丝关键行 | — | 逐项一致（PMC_BOOT_0、PSTRAPS、WPR2、SS0/SS1/READOUT、256 行熔丝、LTC 拓扑） |
+| `LNKCAP` 0x88084 / `0x009a0bfc` | `0x00453d03` / `0x1b130f17` | `0x00463d03` / `0x0236313c`（运行态差异，未解读） |
+
+0.8.23 还在几行非标准 PLM 值后追加了"vs 0xffffff8f +0x40 …"的基线比较注记，并新增
+`XVE-RESET (config 0x700)` 两行（GPU2 = `0x00020ffe`，bit17 = 1 "coupling bit set"）；
+本档案只记录，不解读这些新字段。
+
+**`0x213f0 = 0x0` 与 TU104 的 `0x0` 同值**：覆盖总开关未烧，"覆盖域存在"这个前提
+在零售 TU116 上成立——这是 TU11x 上第一份一手读数（此前只有 TU104 的 `0x0`）。
+
+本轮**没有传 `--fuse-window`**，所以 `0x21000..0x26ffc` 的整窗扫描仍未在输出里；
+`0x213f0` 来自 0.8.23 新增的显式读取。要整窗，用
+`ssdiag --fuse-window`（可加 `--fuse-json`，JSON 会带 `window_base: 0x00021000`）。
 
 ## 结论 / 本档案能回答什么
 
@@ -98,8 +122,6 @@ SUBSYS `37971462`，BDF `82:00.0`）**；GPU 1 是同机的 Tesla P100（`10de:1
 - P100（`15f8`）不在支持族内，未分析。
 - 单次扫描、单卡；`STAT_FBP`/`LTC_FBP` 与 6-LTC 拓扑的精确对应仍需 TU116 专用
   SKU 资料核对。
-- **本档案由 ssdiag 0.8.22 采集**，因此没有 `-0x7FF000` 的窗口扫描，也没有
-  `0x213f0`（`FEATURE_FUSES_OVERRIDE_DISABLE`）读数。0.8.23 起
-  `--fuse-window` 在 Turing 分支自动改扫 `0x21000..0x26ffc`，并显式打印
-  `0x213f0`（零值也会显示，不会被"只印非零"吞掉）；用 0.8.23 重跑即可补上
-  这一格。
+- 两次扫描均未传 `--fuse-window`，因此 `-0x7FF000` 的整窗扫描不在输出里；
+  `0x213f0` 已由 0.8.23 的显式读取补上（`0x0`）。整窗需再跑一次
+  `ssdiag --fuse-window`（0.8.23 起在 Turing 分支自动扫 `0x21000..0x26ffc`）。

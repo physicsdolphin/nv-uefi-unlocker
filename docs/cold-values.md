@@ -141,6 +141,7 @@ Tesla P100（`15f8`）不在支持族内，未分析。原始 979 行输出与�
 | FUSECTRL（0x21000 面 / 0x820000 面） | `0xc0040000` / `0x40040000` | 两个活 bank（镜像探针同轮） |
 | FUSECTRL_PLM / FUSEOPT_PLM | `0xffffffff` / `0xffffffff` | 两个面都 OPEN |
 | FUSEWDATA_PLM | `0xffffff8f` | 关闭 |
+| FEATURE_FUSES_OVERRIDE_DISABLE 0x213f0 | `0x00000000` | **覆盖总开关未烧——解锁域存在**（0.8.23 重跑补采；与 TU104 的 `0x0` 同值） |
 | PRI/RED 控制行 0/1 | `0x001fd63d` / `0x001fd63d` | fuse0=1、fuse1=0（DISABLE 候选，未证明） |
 | 熔丝行域 | 256 行两遍一致 | regular 0x000–0x05f（85 非零）、FPF 0x060–0x0b8（33 非零）、IFF 0x0b9–0x0ff（71 非零）；34×WRITE_IMM + 1×RMW |
 | STATUS_OPT_GPC 0x21c1c | `0x38` | bit3/4/5 置位；TU116 只有 GPC0–2，3 个 GPC 活 |
@@ -154,10 +155,9 @@ Tesla P100（`15f8`）不在支持族内，未分析。原始 979 行输出与�
 直接套到 Turing**，这组值是本卡出厂态原始读数；③BAR1 的 64 MiB 是 PSTRAPS strap，
 256 MiB 是 config-space ReBAR cap 的默认当前值，两者不是同一层，不能据此推断扩展后
 的行为；④WPR2 空 + GSP/SEC2 halted = 从未跑过 FWSEC/GSP 的 pre-GSP 冷态；⑤覆盖总开关
-`OPT_FEATURE_FUSES_OVERRIDE_DISABLE` 本轮**未采样**（`0x8203f0` 被 PLM 挡，`0x213f0`
-不在扫描清单），TU116 上需用正确基址补读——ssdiag **0.8.23 起** `--fuse-window`
-在 Turing 分支自动改扫 `-0x7FF000` 窗口（`0x21000..0x26ffc`）并显式打印 `0x213f0`，
-重跑即可补齐。
+`OPT_FEATURE_FUSES_OVERRIDE_DISABLE` 已由 ssdiag **0.8.23 重跑**补采：`0x213f0 = 0x0`
+（`0x8203f0` 仍被 PLM 挡），即**覆盖域存在**，与 TU104 的 `0x0` 同值；整窗
+（`0x21000..0x26ffc`）需另跑 `--fuse-window`，本轮两次扫描都没传该开关。
 
 ## AD107 台式（RTX 4050 LP，10de:28e1）——社区采样（issue #1，2026-10-26）
 
