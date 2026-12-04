@@ -1,0 +1,100 @@
+# X99-F8D + GTX 1660 SUPER (TU116 `10de:21c4`)：ssdiag 0.8.22 只读扫描
+
+2026-12-05，`ssdiag inventory`（v0.8.22，只读，无管理员、无驱动）在一台 X99 台式机上
+完成的双卡扫描。目标是 **GPU 2 = 零售 GTX 1660 SUPER（TU116，`10de:21c4`，
+SUBSYS `37971462`，BDF `82:00.0`）**；GPU 1 是同机的 Tesla P100（`10de:15f8`），
+属于 `tu10x/ga10x/ad10x` 之外，本档案不作分析（其 config space 本轮也不可读）。
+
+原始输出逐字保存在 [`ssdiag-inventory-0822.txt`](ssdiag-inventory-0822.txt)（979 行）。
+
+## 条件
+
+- 平台：HUANANZHI X99-F8D PLUS（AMI BIOS 5.11，2023-12-12）+ Xeon E5-2699 v3，
+  16 GB（2×8 GB DDR4-2133），Windows 11 25H2 26200.9550。
+- 系统态：Secure Boot off、HVCI off、vulnerable-driver blocklist off；USB4 两个服务
+  Start=0 但无 USB4 devnode（X99，无该硬件）。
+- 显示：1660 SUPER 是显示卡（BAR0 16 MiB @ `f8000000`，BAR1 256 MiB @
+  `0x387c10000000`）；P100 无输出。
+- 驱动：1660 SUPER 用 `30.0.14.7212`（472.12，2021-09-13），`EnableGpuFirmware`
+  未设（LEGACY）；`EnableRuntimePowerManagement` 未设（驱动默认允许 runtime D3）。
+- **读点**：驱动已绑定、卡 D0 的在线读（与 `tu104-1e89` 的 ioread32 档案同类），
+  不是 pre-driver 冷采样。熔丝块本身 boot-static，故数值应等于冷值；速率选择器
+  （SS0/SS1/READOUT）是运行时寄存器，只能代表"本 boot 驱动接管后的状态"。
+- 本轮**没有跑任何事务**，`NOT_UNLOCKED` / canary `0x0/0x0` 是"从未武装"的默认态，
+  不是回锁证据。
+
+## 关键读数
+
+| 寄存器 | 值 | 解读 |
+|---|---:|---|
+| PMC_BOOT_0 | `0x168000a1` | TU116（die 0x168）A1 |
+| PSTRAPS_SET0 0x101000 | `0x00400080` | **BAR1 strap 默认 64 MiB**、BAR0 16 MiB、BAR3 2×BAR0、override_en=0 |
+| PSTRAPS_SET1 0x10100c | `0x02013000` | — |
+| config-space ReBAR cap @0x0bb0 | BAR1 supported `[256M/128M/64M]`，current **256 MiB**（size_idx 8） | 零售 VBIOS 的 ReBAR 能力声明；256M 是默认窗口，不是扩展后的 aperture |
+| WPR2 LO/HI 0x1fa824/28 | `0x1ffffe00` / `0x0` | 空窗口 = 本周期未跑 FWSEC，pre-GSP 冷态 |
+| GFW_PLM 0x118128 | `0xffffff8f` | 关闭（stock） |
+| GFW_SCRATCH 0x118234 | `0x3ff` | — |
+| BSI_SCRATCH15 0x1180fc | `0x641001bf` | — |
+| VGA_WORKSPACE 0x625f04 | `0x1` | — |
+| MMU_PLM 0x1fa7c8 | `0xbadf5040` | 本 die 上为 PRIV_VIOLATION（不可读），不是锁死/异常 |
+| MMU_LOCK 0x1fa82c/30 | `0x1ffffff0` / `0x0` | — |
+| GSP CPUCTL/EXCI | `0x60` / `0x2311` | GSP falcon 停住、无固件运行 |
+| SEC2 CPUCTL/EXCI/MBOX | `0x60` / `0x4811` / `0x0`,`0x0` | SEC2 停住、邮箱空 |
+| FEAT PLM (turing 0x409650) | `0xffffff8f` | 关闭（stock） |
+| FEAT SS0 (0x409664) | `0x00300002` | 工具解码 `[r2 . . . . r3 . .]`；出厂值，非全零 |
+| FEAT SS1 (0x40966c) | `0x00000007` | 工具解码 `[r7]` |
+| FEAT READOUT_1 (0x409668) | `0x00000000` | **full speed**——SS 字段非零但读出为满速 |
+| 0x823xxx Ampere/Ada 簇 | 全 `0xbadf5040` | 错 die，预期（TU116 的 FEAT 在 0x4096xx） |
+
+### 熔丝控制与解码
+
+| 项 | 值 | 解读 |
+|---|---:|---|
+| FUSECTRL (turing bank 0x21000) | `0xc0040000` | 与 0x820000 的 `0x40040000` 是**两个活 bank**（镜像探针同轮记录） |
+| FUSEADDR | `0xff` | 保存在 255 行 |
+| FUSEWDATA_PLM | `0xffffff8f` | 关闭 |
+| FUSECTRL_PLM / FUSEOPT_PLM | `0xffffffff` / `0xffffffff` | **OPEN**（本 die PL0 可读/可写面） |
+| PRI/RED 控制行 0/1 | `0x001fd63d` / `0x001fd63d` | fuse0=1（编程使能 primary）、fuse1=0（DISABLE 候选，未证明） |
+| 行域 | 256 行两遍一致，地址已还原 | regular 0x000–0x05f（85 非零）、FPF 0x060–0x0b8（33 非零）、IFF 0x0b9–0x0ff（71 非零） |
+| IFF 操作 | 34×WRITE_IMM + 1×RMW | 与 TU106/TU104 同族形态 |
+| RIR | ABORT | `DEBUGCTRL.RWL` 未锁存，本 die 本轮不可用 |
+| STATUS_OPT_GPC 0x21c1c | `0x38` | bit3/4/5 置位 = 按 TU104 口径 GPC3/4/5 关；TU116 只有 GPC0–2，置位落在不存在槽位（3 个 GPC 活） |
+| TPC_GPC 0x21c38/3c/40 | `0x31 / 0x30 / 0x30` | — |
+| TPC_GPC 0x21c44/48/4c | `0x3f / 0x3f / 0x3f` | 关闭槽位 |
+| STAT_FBP 0x21d38 | `0xf8` | bit3–7 置位（按 TU104 口径 = 5 个槽位关）；与 192-bit 的精确映射待核 |
+| LTC_FBP 0x21d70+4f | `0 0 0 3 3 3 3 3` | 槽位图；LTC 计数以 LTCNT=6 为准（不要把槽位数当 LTC 数） |
+| LTS_L2SLICE 0x14002c+0x2000k | LTC0–5=`0x244`（slices 1111）；LTC6–11=`badf2036..3b` [FLOORSWEPT] | 6 个 LTC 存在、6 个被 floorsweep |
+| LTCNT 0x17e000/0x17e27c/0x12006c | `6 / 6 / 6` | LTC 数 = 6 |
+| SM_SPEED_SELECT_* 0x215xx | 全 `0` | 速率选择熔丝全 0（满速） |
+
+> `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`（覆盖总开关）本轮**未采样**：`0x8203f0` 在
+> 0x823xxx 面读 `badf5040`（PLM 挡），而 gv11b 的 −0x7FF000 面（`0x213f0`）本轮没有
+> 落进扫描清单。该值需在 TU116 上用正确基址补读。
+
+> 表中"0x213f0 面"指 gv11b 命名在 Turing 上的 −0x7FF000 偏移面；本档案只记录读数，
+> 不据此改写 `cold-values` 的 TU104 结论。
+
+## 结论 / 本档案能回答什么
+
+1. **TU116 的 FEAT 簇在 0x4096xx**，Ampere 的 `0x823804` 面在 TU116 上读 `badf5040`
+   （错 die），与 tu11x 家族路由一致。TU116 的 stock 门是 `0xffffff8f`。
+2. **零售 1660 SUPER 的 ReBAR 能力是 256M/128M/64M**，当前 256 MiB；PSTRAPS 的
+   strap 默认仍是 **64 MiB**（`BAR1 index 0`），两者不是同一层——本扫描不能用于
+   推断"扩展后"的 BAR1 行为。
+3. **SS0=`0x00300002`、SS1=`0x7`、READOUT=`0`**：SS 字段非零而 readout 报满速。
+   这是本卡的出厂态原始读数；它与"钳制=readout 非零"的 Ampere 形态不同，**不能**
+   直接把 Ampere 的 SS 字段语义套到 Turing 0x4096xx 上。
+4. **WPR2 空、GSP/SEC2 halted**：这是一张从未跑过 FWSEC/GSP 的卡，符合 pre-GSP
+   冷态；`NOT_UNLOCKED` 属于预期而不是异常。
+5. **熔丝层**：TU116 的 256 行两遍一致、IFF 起于 0xb9、6 个 LTC 存在且 6 个
+   floorswept，与 192-bit 总线形态自洽；`FUSEOPT_PLM/FUSECTRL_PLM` 在 0x210/0x820
+   两个面上都读 `0xffffffff`（OPEN）、`FUSEWDATA_PLM` 关闭——这是本 die 的一手读数，
+   是否可以按 TU104 的 −0x7FF000 口径整体外推仍需逐项核对。
+
+## 未做 / 边界
+
+- 没有事务、没有写操作、没有 U 盘 loader；本档案是只读基线。
+- 没有 pre-driver 采样；SS0/SS1/READOUT 是驱动接管后的在线值。
+- P100（`15f8`）不在支持族内，未分析。
+- 单次扫描、单卡；`STAT_FBP`/`LTC_FBP` 与 6-LTC 拓扑的精确对应仍需 TU116 专用
+  SKU 资料核对。

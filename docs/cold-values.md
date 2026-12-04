@@ -115,6 +115,48 @@ GDDR6 焊位空置）。**`1e89` 是 2060 SKU 用 TU104 die 的"大 die 降配"�
 `0x020350`（OPT_GPC_DISABLE）。Turing 侧这三类地址尚无任何一手头文件可核（本仓 reference/
 只有 Ampere/Blackwell 的公开 swref），上面的 −0x7FF000 关系是**实测归纳**，不是源码事实。
 
+## TU116（GTX 1660 SUPER，10de:21c4）——只读扫描（2026-12-05）
+
+X99-F8D PLUS + E5-2699 v3，Windows 11 25H2 26200.9550，驱动 472.12 LEGACY；
+ssdiag 0.8.22 `inventory` 只读扫描（**驱动已绑定、D0 的在线读**，不是 pre-driver
+冷采样；熔丝块 boot-static，速率寄存器只能代表本 boot 驱动接管后的状态）。同机
+Tesla P100（`15f8`）不在支持族内，未分析。原始 979 行输出与完整判读见
+[`evidence/x99-f8d-tu116-1660s/`](evidence/x99-f8d-tu116-1660s/README.md)。
+
+| 寄存器 | 值 | 解读 |
+|---|---:|---|
+| PMC_BOOT_0 | `0x168000a1` | TU116（die 0x168）A1 |
+| PSTRAPS_SET0 0x101000 | `0x00400080` | **BAR1 strap 默认 64 MiB**、BAR0 16 MiB、BAR3 2×BAR0、override_en=0 |
+| config-space ReBAR cap @0x0bb0 | BAR1 `[256M/128M/64M]` current **256 MiB** | 零售 VBIOS 的 ReBAR 能力；256M 是默认窗口，不是扩展 aperture |
+| WPR2 LO/HI | `0x1ffffe00` / `0x0` | 空窗口 = 本周期未跑 FWSEC |
+| GFW_PLM 0x118128 | `0xffffff8f` | 关闭（stock） |
+| MMU_PLM 0x1fa7c8 | `0xbadf5040` | 本 die 上 PRIV_VIOLATION（不可读），非锁死 |
+| GSP CPUCTL/EXCI | `0x60` / `0x2311` | GSP falcon 停住、无固件 |
+| SEC2 CPUCTL/EXCI/MBOX | `0x60` / `0x4811` / `0x0`,`0x0` | SEC2 停住、邮箱空 |
+| FEAT PLM (turing 0x409650) | `0xffffff8f` | 关闭（stock） |
+| FEAT SS0 (0x409664) | `0x00300002` | 工具解码 `[r2 . . . . r3 . .]`，非全零 |
+| FEAT SS1 (0x40966c) | `0x00000007` | 工具解码 `[r7]` |
+| FEAT READOUT_1 (0x409668) | `0x00000000` | **full speed**——SS 字段非零但读出满速 |
+| 0x823xxx Ampere/Ada 簇 | 全 `0xbadf5040` | 错 die，预期（TU116 的 FEAT 在 0x4096xx） |
+| FUSECTRL（0x21000 面 / 0x820000 面） | `0xc0040000` / `0x40040000` | 两个活 bank（镜像探针同轮） |
+| FUSECTRL_PLM / FUSEOPT_PLM | `0xffffffff` / `0xffffffff` | 两个面都 OPEN |
+| FUSEWDATA_PLM | `0xffffff8f` | 关闭 |
+| PRI/RED 控制行 0/1 | `0x001fd63d` / `0x001fd63d` | fuse0=1、fuse1=0（DISABLE 候选，未证明） |
+| 熔丝行域 | 256 行两遍一致 | regular 0x000–0x05f（85 非零）、FPF 0x060–0x0b8（33 非零）、IFF 0x0b9–0x0ff（71 非零）；34×WRITE_IMM + 1×RMW |
+| STATUS_OPT_GPC 0x21c1c | `0x38` | bit3/4/5 置位；TU116 只有 GPC0–2，3 个 GPC 活 |
+| STAT_FBP 0x21d38 | `0xf8` | bit3–7 置位（TU104 口径 = 5 个槽位关，精确映射待核） |
+| LTCNT 0x17e000/0x17e27c/0x12006c | `6 / 6 / 6` | LTC 数 = 6 |
+| LTS_L2SLICE 0x14002c+0x2000k | LTC0–5=`0x244`；LTC6–11=`badf2036..3b` [FLOORSWEPT] | 6 个存在、6 个被 floorswept |
+| SM_SPEED_SELECT_* 0x215xx | 全 `0` | 速率选择熔丝全 0 |
+
+**要点**：①TU116 的 FEAT 簇在 `0x4096xx`，Ampere 的 `0x823804` 面读 `badf5040` 是
+错 die；②`SS0=0x00300002` 而 `READOUT_1=0`（满速）——**不能把 Ampere 的 SS 字段语义
+直接套到 Turing**，这组值是本卡出厂态原始读数；③BAR1 的 64 MiB 是 PSTRAPS strap，
+256 MiB 是 config-space ReBAR cap 的默认当前值，两者不是同一层，不能据此推断扩展后
+的行为；④WPR2 空 + GSP/SEC2 halted = 从未跑过 FWSEC/GSP 的 pre-GSP 冷态；⑤覆盖总开关
+`OPT_FEATURE_FUSES_OVERRIDE_DISABLE` 本轮**未采样**（`0x8203f0` 被 PLM 挡，`0x213f0`
+不在扫描清单），TU116 上需用正确基址补读。
+
 ## AD107 台式（RTX 4050 LP，10de:28e1）——社区采样（issue #1，2026-10-26）
 
 非本机实测：报告者 U 盘 `\loader.log` 的 SAMPLE 段（AMD 台式机 + 15bf iGPU，
