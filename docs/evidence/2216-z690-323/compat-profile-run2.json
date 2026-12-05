@@ -1,0 +1,458 @@
+{
+  "schema": "nvuu-compat-profile/2",
+  "created_utc": "2026-12-05T15:30:51Z",
+  "sources": [
+    {
+      "file": "loader-run2-autostart.log",
+      "sha256": "f9aac47a51322afddebbec959aecfc37b4bc8c9f89eee63ad09406f102a09549"
+    },
+    {
+      "file": "ssdiag-unlocked-run2.txt",
+      "sha256": "6d606da4b0117f7f18e6856412b7699c21d222d1fe5e8568b1cc6417b70cc716"
+    }
+  ],
+  "platform": {
+    "os": "Windows 11 26H2 build 26300.10075",
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700F (family 6 model 0x97 stepping 2, 12 cores / 20 threads)",
+    "board": "Gigabyte Technology Co., Ltd. Z690 AORUS ELITE AX (board: Gigabyte Technology Co., Ltd. Z690 AORUS ELITE AX)",
+    "bios": "F7 (08/08/2022)",
+    "chassis": "desktop/tower (SMBIOS chassis type 3)",
+    "ram": "32609 MiB physical, 4 SMBIOS slots",
+    "ram_slots": [
+      "Controller0-ChannelA-DIMM1 16384 MiB @ 4800 MT/s (Kingston KF548C38-16)",
+      "Controller1-ChannelA-DIMM1 16384 MiB @ 4800 MT/s (Kingston KF548C38-16)"
+    ],
+    "disks": [
+      "#0 Samsung SSD 980 1TB - 931.5 GiB",
+      "#1 Fanxiang S880 2TB - 1863.0 GiB",
+      "#2 SanDisk Cruzer USB Device - 3.7 GiB"
+    ],
+    "partitions": [
+      "disk 0 @ 1 MiB size 100 MiB (no letter) FAT32 free 60 MiB / 96 MiB",
+      "disk 0 @ 117 MiB size 291.9 GiB C: NTFS free 14.6 GiB / 291.9 GiB",
+      "disk 0 @ 292.0 GiB size 959 MiB (no letter) NTFS free 89 MiB / 958 MiB",
+      "disk 0 @ 292.9 GiB size 638.5 GiB D: NTFS \"╨Э╨╛╨▓╤Л╨╣ ╤В╨╛╨╝\" free 35.9 GiB / 638.5 GiB",
+      "disk 1 @ 16 MiB size 1863.0 GiB E: NTFS \"╨Э╨╛╨▓╤Л╨╣ ╤В╨╛╨╝\" free 71.4 GiB / 1862.9 GiB",
+      "disk 2 @ 0 MiB size 3.7 GiB G: FAT32 \"CRUZER\" free 3.7 GiB / 3.7 GiB"
+    ],
+    "pci_devices": [
+      "Intel(R) Host Bridge/DRAM Registers - 4668 (8086:4668)",
+      "Intel(R) LPC Controller/eSPI Controller (Z690) - 7A84 (8086:7a84)",
+      "Intel(R) Management Engine Interface #1 (8086:7ae8)",
+      "Intel(R) PCI Express Root Port #1 - 7AB8 (8086:7ab8)",
+      "Intel(R) PCI Express Root Port #25 - 7AC8 (8086:7ac8)",
+      "Intel(R) PCI Express Root Port #3 - 7ABA (8086:7aba)",
+      "Intel(R) PEG10 - 460D (8086:460d)",
+      "Intel(R) PEG60 - 464D (8086:464d)",
+      "Intel(R) SMBus - 7AA3 (8086:7aa3)",
+      "Intel(R) SPI (flash) Controller - 7AA4 (8086:7aa4)",
+      "Intel(R) Serial IO I2C Host Controller - 7ACC (8086:7acc)",
+      "Intel(R) Serial IO I2C Host Controller - 7ACD (8086:7acd)",
+      "Intel(R) Serial IO I2C Host Controller - 7ACE (8086:7ace)",
+      "Intel(R) Serial IO I2C Host Controller - 7ACF (8086:7acf)",
+      "Intel(R) Serial IO I2C Host Controller - 7AFC (8086:7afc)",
+      "Intel(R) Serial IO I2C Host Controller - 7AFD (8086:7afd)",
+      "Intel(R) Shared SRAM - 7AA7 (8086:7aa7)",
+      "Intel(R) Wi-Fi 6 AX201 160MHz (8086:7af0)",
+      "NVIDIA GeForce RTX 3080 (10de:2216)",
+      "Realtek Gaming 2.5GbE Family Controller (10ec:8125)",
+      "xHCI-╤Б╨╛╨▓╨╝╨╡╤Б╤В╨╕╨╝╤Л╨╣ ╤Е╨╛╤Б╤В-╨║╨╛╨╜╤В╤А╨╛╨╗╨╗╨╡╤А USB (8086:7ae0)",
+      "╨Ф╤А╨░╨╣╨▓╨╡╤А ╤В╨╡╤Е╨╜╨╛╨╗╨╛╨│╨╕╨╕ ╨╝╨╛╨╜╨╕╤В╨╛╤А╨╕╨╜╨│╨░ ╨┐╨╗╨░╤В╤Д╨╛╤А╨╝╤Л Intel(R) (8086:467d)",
+      "╨Ъ╨╛╨╜╤В╤А╨╛╨╗╨╗╨╡╤А High Definition Audio (Microsoft) (10de:1aef)",
+      "╨Ъ╨╛╨╜╤В╤А╨╛╨╗╨╗╨╡╤А High Definition Audio (Microsoft) (8086:7ad0)",
+      "╨б╤В╨░╨╜╨┤╨░╤А╤В╨╜╤Л╨╣ ╨║╨╛╨╜╤В╤А╨╛╨╗╨╗╨╡╤А NVM Express (144d:a809)",
+      "╨б╤В╨░╨╜╨┤╨░╤А╤В╨╜╤Л╨╣ ╨║╨╛╨╜╤В╤А╨╛╨╗╨╗╨╡╤А NVM Express (1e4b:1602)",
+      "╨б╤В╨░╨╜╨┤╨░╤А╤В╨╜╤Л╨╣ ╨║╨╛╨╜╤В╤А╨╛╨╗╨╗╨╡╤А SATA AHCI (8086:7ae2)"
+    ]
+  },
+  "platform_note": "",
+  "gpus": [
+    {
+      "device_id": "10de:2216",
+      "family": "ga102 (Ampere)",
+      "family_verdict": "IN-SCOPE",
+      "desc": "NVIDIA GeForce RTX 3080",
+      "subsys": "138B196E",
+      "vbios": "94.02.71.40.8a",
+      "driver": "621.40",
+      "bdf": "01:00.0",
+      "fields": {
+        "PMC_BOOT_0 chip-id": {
+          "value": 3072327841,
+          "bucket": "ok"
+        },
+        "FB_SIZE_MIB 0x1183a4": {
+          "value": 10240,
+          "bucket": "ok"
+        },
+        "VGA_WORKSPACE 0x625f04": {
+          "value": 1,
+          "bucket": "ok"
+        },
+        "GFW_PLM 0x118128": {
+          "value": 35727,
+          "bucket": "ok"
+        },
+        "GFW_SCRATCH 0x118234": {
+          "value": 1023,
+          "bucket": "ok"
+        },
+        "GSP_CPUCTL 0x110100": {
+          "value": 16,
+          "bucket": "ok"
+        },
+        "WPR2_LO 0x1fa824": {
+          "value": 536870400,
+          "bucket": "ok"
+        },
+        "WPR2_HI 0x1fa828": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "SEC2_CPUCTL 0x840100": {
+          "value": 3135198752,
+          "bucket": "BADF_VARIANT"
+        },
+        "FUSE_OPT_FEAT_OVR_DISABLE 0x8203f0": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "SECURE_FEAT_OVR_QUADRO_WR 0x82038c": {
+          "value": 1,
+          "bucket": "ok"
+        },
+        "FEAT_OVR_ECC 0x82380c": {
+          "value": 8947848,
+          "bucket": "ok"
+        },
+        "FEAT_OVR_ECC_1 0x823810": {
+          "value": 2796202,
+          "bucket": "ok"
+        },
+        "FEAT_READOUT_0 0x823814": {
+          "value": 563,
+          "bucket": "ok"
+        },
+        "AD1xx CYA 0x88724": {
+          "value": 40,
+          "bucket": "ok"
+        },
+        "AD1xx CFG 0x88dcc": {
+          "value": 2147483656,
+          "bucket": "ok"
+        },
+        "AD1xx BAR1_CAP_MIRROR 0x88bbc": {
+          "value": 523264,
+          "bucket": "ok"
+        },
+        "ADA WPRCFG_PLM 0x1fa7cc": {
+          "value": 314255,
+          "bucket": "ok"
+        },
+        "TU10x FEAT_PLM 0x409650": {
+          "value": 3135197248,
+          "bucket": "PRIV_VIOLATION"
+        },
+        "TU10x FEAT_SS0 0x409664": {
+          "value": 3135197248,
+          "bucket": "PRIV_VIOLATION"
+        },
+        "TU10x FEAT_READOUT 0x409668": {
+          "value": 3135197248,
+          "bucket": "PRIV_VIOLATION"
+        },
+        "XP3G PLM0 0x8e1b0": {
+          "value": 4294967183,
+          "bucket": "ok"
+        },
+        "XP3G PLMC 0x8e1bc": {
+          "value": 4294967247,
+          "bucket": "ok"
+        },
+        "XP3G OVR0 0x8e110": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "XP3G VAL0 0x8e120": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "XVE LNKCAP 0x88084": {
+          "value": 4541700,
+          "bucket": "ok"
+        },
+        "XVE LNKCTL 0x88088": {
+          "value": 285475136,
+          "bucket": "ok"
+        },
+        "XVE LNKCAP2 0x880a4": {
+          "value": 25165854,
+          "bucket": "ok"
+        },
+        "XVE LNKCTL2 0x880a8": {
+          "value": 1966084,
+          "bucket": "ok"
+        },
+        "LNK MISC_1 0x8841c": {
+          "value": 540411136,
+          "bucket": "ok"
+        },
+        "LNK VSEC_HIER 0x88610": {
+          "value": 4097,
+          "bucket": "ok"
+        },
+        "LNK LTSSM_KICK 0x8872c": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "LNK LINK_CONFIG_0 0x8c040": {
+          "value": 2147506176,
+          "bucket": "ok"
+        },
+        "LNK PL_LINK_RATE 0x8c1c0": {
+          "value": 262144,
+          "bucket": "ok"
+        },
+        "LNK CYA_DISG2 0x8c2c0": {
+          "value": 1,
+          "bucket": "ok"
+        },
+        "FEAT 0x823800": {
+          "value": 4294967183,
+          "bucket": "ok"
+        },
+        "FEAT 0x823804": {
+          "value": 4294967183,
+          "bucket": "ok"
+        },
+        "FEAT 0x823808": {
+          "value": 1049216,
+          "bucket": "ok"
+        },
+        "FEAT 0x82380c": {
+          "value": 8947848,
+          "bucket": "ok"
+        },
+        "FEAT 0x823810": {
+          "value": 2796202,
+          "bucket": "ok"
+        },
+        "FEAT 0x823814": {
+          "value": 563,
+          "bucket": "ok"
+        },
+        "FEAT 0x823818": {
+          "value": 4194432,
+          "bucket": "ok"
+        },
+        "FEAT 0x82381c": {
+          "value": 889589875,
+          "bucket": "ok"
+        },
+        "FEAT 0x823820": {
+          "value": 7,
+          "bucket": "ok"
+        },
+        "FEAT 0x823824": {
+          "value": 1,
+          "bucket": "ok"
+        },
+        "FEAT 0x823828": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "FEAT 0x82382c": {
+          "value": 8,
+          "bucket": "ok"
+        },
+        "FEAT 0x823b00": {
+          "value": 19343,
+          "bucket": "ok"
+        },
+        "FEAT_READOUT_1": {
+          "value": 4194432,
+          "bucket": ""
+        },
+        "PSTRAPS SET0 0x101000": {
+          "value": 4194432,
+          "bucket": "ok"
+        },
+        "PMC_BOOT_0": {
+          "value": 3072327841,
+          "bucket": ""
+        },
+        "PSTRAPS_SET0": {
+          "value": 4194432,
+          "bucket": ""
+        },
+        "PSTRAPS_SET1": {
+          "value": 33632256,
+          "bucket": ""
+        },
+        "FB_SIZE_MIB": {
+          "value": 10240,
+          "bucket": ""
+        },
+        "GFW_PLM": {
+          "value": 35727,
+          "bucket": ""
+        },
+        "GFW_SCRATCH": {
+          "value": 1023,
+          "bucket": ""
+        },
+        "VGA_WORKSPACE": {
+          "value": 1,
+          "bucket": ""
+        },
+        "WPR2_LO": {
+          "value": 536870400,
+          "bucket": ""
+        },
+        "WPR2_HI": {
+          "value": 0,
+          "bucket": ""
+        },
+        "GSP_CPUCTL": {
+          "value": 32,
+          "bucket": ""
+        },
+        "SEC2_CPUCTL": {
+          "value": 32,
+          "bucket": ""
+        },
+        "turing 0x4096xx      SS0": {
+          "value": 3135197248,
+          "bucket": ""
+        },
+        "turing 0x4096xx      READOUT": {
+          "value": 3135197248,
+          "bucket": ""
+        },
+        "turing 0x4096xx      SS1": {
+          "value": 3135197248,
+          "bucket": ""
+        },
+        "ada 4-write     WPR_CFG_PLM": {
+          "value": 314255,
+          "bucket": ""
+        },
+        "ad1x 64g-bar1   AD1X_CYA": {
+          "value": 40,
+          "bucket": ""
+        },
+        "ad1x 64g-bar1   AD1X_CFG": {
+          "value": 2147483656,
+          "bucket": ""
+        },
+        "ad1x 64g-bar1   AD1X_BAR1_CAP_MIRROR": {
+          "value": 523264,
+          "bucket": ""
+        },
+        "LNKCAP": {
+          "value": 4541700,
+          "bucket": ""
+        },
+        "LNKCTL_LNKSTA": {
+          "value": 285475136,
+          "bucket": ""
+        },
+        "LNKCAP2": {
+          "value": 25165854,
+          "bucket": ""
+        },
+        "LNKCTL2_LNKSTA2": {
+          "value": 1966084,
+          "bucket": ""
+        },
+        "CYA_0_DISG2": {
+          "value": 0,
+          "bucket": ""
+        },
+        "XP3G_STATUS0": {
+          "value": 1,
+          "bucket": ""
+        },
+        "XP3G_STATUS3": {
+          "value": 279445504,
+          "bucket": ""
+        },
+        "XP3G_OVR0": {
+          "value": 0,
+          "bucket": ""
+        },
+        "XP3G_OVR3": {
+          "value": 0,
+          "bucket": ""
+        },
+        "XP3G_VAL0": {
+          "value": 0,
+          "bucket": ""
+        },
+        "XP3G_VAL3": {
+          "value": 0,
+          "bucket": ""
+        },
+        "XP3G_PLM0": {
+          "value": 4294967183,
+          "bucket": ""
+        },
+        "XP3G_PLM4": {
+          "value": 4294967247,
+          "bucket": ""
+        },
+        "XP3G_PLM8": {
+          "value": 4294967247,
+          "bucket": ""
+        },
+        "XP3G_PLMC": {
+          "value": 4294967247,
+          "bucket": ""
+        },
+        "FUSE_OPT_FEATURE_OVR": {
+          "value": 0,
+          "bucket": ""
+        },
+        "sec-alias  DEBUG_FEAT_SW_OVR_EN": {
+          "value": 0,
+          "bucket": ""
+        },
+        "sec-alias  SECURED_BURN_FEAT_EN": {
+          "value": 48,
+          "bucket": ""
+        },
+        "TPC_RECFG_G100": {
+          "value": 8521608,
+          "bucket": ""
+        },
+        "TPC_RECFG_ADA": {
+          "value": 8529920,
+          "bucket": ""
+        },
+        "DEBUG_FEAT_SW_OVR_EN": {
+          "value": 0,
+          "bucket": ""
+        }
+      }
+    }
+  ],
+  "loader_verdicts": [
+    "[  18388ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x35061073 SS1=0x7",
+    "[  18396ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00400080 (0 = full speed; badf5040 = PLM still closed)",
+    "[  18404ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x31638000 WPR2_HI=0x27fee00",
+    "[  18411ms] INFO : loader::tx_booter: POST-BOOT: WITNESS 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 (pre-FLR)",
+    "[  18419ms] INFO : loader::tx_booter: POST-BOOT: WPRCFG=0x4cb8f FBPA=0xffffff0f WPR=0x4cb8f",
+    "[  18434ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8",
+    "[  19781ms] INFO : loader::tx_booter: POST-FLR: GFW halted the cores",
+    "[  19790ms] INFO : loader::tx_booter: POST-FLR: WPR2=0x1ffffe00/0x0",
+    "[  19848ms] INFO : loader::tx: POST-FLR: verified (selectors survive AON)",
+    "[  19860ms] INFO : loader::pci: HANDOFF-PCI gpu cfg00-1f: 221610de 00100003 030000a1 00800010 40000000 0000000c 00000040 0000000c",
+    "[  19867ms] INFO : loader::pci: HANDOFF-PCI gpu cfg20-3f: 00000044 00004001 00000000 138b196e 00000000 00000060 00000000 00000100",
+    "[  19882ms] INFO : loader::pci: HANDOFF-PCI cap MSI@0x68: mc=0x0080",
+    "[  19890ms] INFO : loader::pci: HANDOFF-PCI cap PCIe@0x78: devcap=0x8de1 devctl=0x2930 devsta=0x0000 lnkcap=0x454d04 lnkctl=0x0140 lnksta=0x1104",
+    "[  21477ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored",
+    "[  21499ms] INFO : loader: SELECTOR RESULT: transaction complete",
+    "[  21521ms] INFO : loader::tx: HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xbadf5040 ss0=0xbadf5040 ss1=0xbadf5040 readout=0xbadf5040 | tu10x:unlock=false ga/ada:s"
+  ],
+  "note": "Run 2: unattended tx.ini (0s, quiet, flush_lines=0) via Boot Option #1"
+}

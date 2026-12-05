@@ -1,0 +1,10 @@
+TAG=locked_baseline
+at=2026-12-05 17:15:36
+torch=2.12.1+cu130 cuda=13.0
+dev=NVIDIA GeForce RTX 3080 cc=8.6 vram=9GB
+N=4096 iters=400 warmup=3
+fp16: median=2.84ms FP=48.47 TFLOPS clock_med=1935/1950MHz power_med=111/296W relerr=0.0005 ok=True
+bf16: median=2.76ms FP=49.75 TFLOPS clock_med=1935/1935MHz power_med=229/280W relerr=0.0037 ok=True
+tf32: median=5.60ms FP=24.55 TFLOPS clock_med=1920/1935MHz power_med=296/311W relerr=0.0139 ok=True
+fp32: median=7.91ms FP=17.36 TFLOPS clock_med=1732/1920MHz power_med=318/320W relerr=0.0000 ok=True
+BENCH_DONE locked_baseline

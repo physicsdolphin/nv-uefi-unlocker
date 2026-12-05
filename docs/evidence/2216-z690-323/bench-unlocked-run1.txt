@@ -1,0 +1,10 @@
+TAG=unlocked_stage1
+at=2026-12-05 17:57:30
+torch=2.12.1+cu130 cuda=13.0
+dev=NVIDIA GeForce RTX 3080 cc=8.6 vram=9GB
+N=4096 iters=400 warmup=3
+fp16: median=1.36ms FP=101.29 TFLOPS clock_med=1725/1935MHz power_med=106/220W relerr=0.0005 ok=True
+bf16: median=1.34ms FP=102.74 TFLOPS clock_med=1770/1935MHz power_med=235/240W relerr=0.0037 ok=True
+tf32: median=3.27ms FP=42.00 TFLOPS clock_med=1740/1935MHz power_med=265/321W relerr=0.0139 ok=True
+fp32: median=7.70ms FP=17.85 TFLOPS clock_med=1725/1935MHz power_med=318/319W relerr=0.0000 ok=True
+BENCH_DONE unlocked_stage1

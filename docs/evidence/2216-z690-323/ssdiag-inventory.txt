@@ -1,0 +1,66 @@
+===== ssdiag inventory v0.8.24 (read-only; no admin, no driver) =====
+OS:      Windows 11 26H2 build 26300.10075
+CPU:     12th Gen Intel(R) Core(TM) i7-12700F (family 6 model 0x97 stepping 2, 12 cores / 20 threads)
+BOARD:   Gigabyte Technology Co., Ltd. Z690 AORUS ELITE AX (board: Gigabyte Technology Co., Ltd. Z690 AORUS ELITE AX)
+BIOS:    F7 (08/08/2022)
+CHASSIS: unknown (SMBIOS chassis type 0)
+RAM: 32609 MiB physical
+RAM SLOT: none decoded (SMBIOS Type 17 absent or unreadable)
+PART: disk 0 @ 117 MiB size 291.9 GiB C: NTFS free 14.5 GiB / 291.9 GiB
+PART: disk 0 @ 292.0 GiB size 959 MiB (no letter) ?
+PART: disk 0 @ 292.9 GiB size 638.5 GiB D: NTFS "Новый том" free 35.9 GiB / 638.5 GiB
+PART: disk 1 @ 16 MiB size 1863.0 GiB E: NTFS "Новый том" free 71.4 GiB / 1862.9 GiB
+PCI DEV: Intel(R) Host Bridge/DRAM Registers - 4668 (8086:4668)
+PCI DEV: Intel(R) LPC Controller/eSPI Controller (Z690) - 7A84 (8086:7a84)
+PCI DEV: Intel(R) Management Engine Interface #1 (8086:7ae8)
+PCI DEV: Intel(R) PCI Express Root Port #1 - 7AB8 (8086:7ab8)
+PCI DEV: Intel(R) PCI Express Root Port #25 - 7AC8 (8086:7ac8)
+PCI DEV: Intel(R) PCI Express Root Port #3 - 7ABA (8086:7aba)
+PCI DEV: Intel(R) PEG10 - 460D (8086:460d)
+PCI DEV: Intel(R) PEG60 - 464D (8086:464d)
+PCI DEV: Intel(R) SMBus - 7AA3 (8086:7aa3)
+PCI DEV: Intel(R) SPI (flash) Controller - 7AA4 (8086:7aa4)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 7ACC (8086:7acc)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 7ACD (8086:7acd)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 7ACE (8086:7ace)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 7ACF (8086:7acf)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 7AFC (8086:7afc)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 7AFD (8086:7afd)
+PCI DEV: Intel(R) Shared SRAM - 7AA7 (8086:7aa7)
+PCI DEV: Intel(R) Wi-Fi 6 AX201 160MHz (8086:7af0)
+PCI DEV: NVIDIA GeForce RTX 3080 (10de:2216)
+PCI DEV: Realtek Gaming 2.5GbE Family Controller (10ec:8125)
+PCI DEV: xHCI-совместимый хост-контроллер USB (8086:7ae0)
+PCI DEV: Драйвер технологии мониторинга платформы Intel(R) (8086:467d)
+PCI DEV: Контроллер High Definition Audio (Microsoft) (10de:1aef)
+PCI DEV: Контроллер High Definition Audio (Microsoft) (8086:7ad0)
+PCI DEV: Стандартный контроллер NVM Express (144d:a809)
+PCI DEV: Стандартный контроллер NVM Express (1e4b:1602)
+PCI DEV: Стандартный контроллер SATA AHCI (8086:7ae2)
+GPU 1: NVIDIA GeForce RTX 3080
+GPU 1 PCI: 10de:2216 SUBSYS 138B196E BDF 01:00.0
+GPU 1 family: ga102 (Ampere) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.02.71.40.8a (nvapi)
+GPU 1 driver: 32.0.16.2140 (621.40), dated 11-21-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed) - a cleared canary pairs with this line; fix = FAQ #relock-winrtd3 / tools/disable-rtd3.ps1
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = ON
+PLATFORM: core isolation (HVCI)       = ON
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI may still say 2; fail-closed below)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+PLATFORM: blocklist/HVCI gate is ON, but that alone refuses nothing here.
+  The pinned pmxdrv hash is NOT on the current Microsoft blocklist (checked
+  2026-11 against the OS-delivered and downloadable policies); it loads or
+  fails on the signature gate above, not on this one.
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: none of the known pre-flight cautions apply
+inventory complete - read-only, nothing was loaded or written
+posting this block? review it and redact anything you consider personal first
