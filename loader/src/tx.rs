@@ -849,9 +849,8 @@ fn read_boot_file_uncached(path: &str) -> Inner {
         Ok(p) => p,
         Err(_) => { info!("TX-ASSET-DIAG: {path} not UCS-2 convertible"); return Inner::Failed; }
     };
-    // Keep the &str form: the issue-#139 subfolder retry runs after `path`
-    // is shadowed by the CStr16 the file protocol takes.
-    let orig_path = path;
+    // Shadow to the CStr16 the file protocol takes; the TX-ASSET-DIAG
+    // lines print the same path through CStr16's Display.
     let path: &uefi::CStr16 = &path_c;
     use alloc::vec::Vec;
     use uefi::proto::media::file::{File, FileInfo, FileMode, FileAttribute};
@@ -869,29 +868,14 @@ fn read_boot_file_uncached(path: &str) -> Inner {
         Err(e) => {
             // NOT_FOUND is the one error that means "the stick does not carry it".
             if e.status() == uefi::Status::NOT_FOUND {
-                // Issue #139: both makers default to `-Out .\usbroot`, and a user
-                // who runs them with the STICK as the working directory leaves the
-                // whole folder on the volume instead of its contents. Root-only
-                // reads turned that into a silent "card skipped" with no unlock
-                // attempt at all (symptom: transaction never ran, ssdiag says
-                // NOT_UNLOCKED, reporter files it as a failed unlock).
-                // One read-only retry, one level down, guarded against recursion.
-                // Assets only: markers (\tx-*.txt) are UI switches, they are
-                // never part of the maker's output folder, and probing that
-                // folder for them produced a confusing line in field logs
-                // (issue #165: "\usbroot\tx-select-bdf.txt fs open failed
-                // ACCESS_DENIED" on a stick where the marker simply did not
-                // exist - it reads like a fault, it is not one).
-                let asset_shaped = orig_path.ends_with(".bin");
-                if asset_shaped && !orig_path.starts_with("\\usbroot\\") {
-                    let alt = alloc::format!("\\usbroot{}", orig_path);
-                    let probe = read_boot_file_uncached(&alt);
-                    if matches!(probe, Inner::Content(_)) {
-                        info!("TX-ASSET-DIAG: {path} absent at the volume root - using {alt}");
-                        info!("TX: assets sit in a subfolder - the loader reads only the volume root; copy the CONTENTS of \\usbroot\\ to the stick root, keeping EFI/BOOT/BOOTX64.EFI (issues #139/#142)");
-                        return probe;
-                    }
-                }
+                // Issue #139's `\usbroot\` subfolder retry is retired: the
+                // maker's catalog/one-key flow plus the FAQ's "copy the
+                // CONTENTS" guidance cover the misplacement class, and the
+                // retry could never succeed as written (it re-entered the
+                // reader while the outer exclusive volume open was still
+                // held, so its first open returned ACCESS_DENIED). A stick
+                // that still carries the folder one level down is named by
+                // the family-asset precheck in main.rs before the loop.
                 info!("TX-ASSET-DIAG: {path} absent");
                 return Inner::Absent;
             }
