@@ -62,6 +62,17 @@ const FLUSH_MARKERS: &[&str] = &[
     "NATIVE-GOP", "VGA-RESTORE",
 ];
 
+/// D#242 diag gate 3 (`\tx-no-vga-flush.txt`): when set, "VGA-RESTORE"
+/// stops being a per-line flush marker - the line is still written, it just
+/// rides the count cadence. Splits the extra USB flush v2.1.10 added from
+/// the protocol-database opens (gate 1) and the subfolder retry (gate 2).
+static NO_VGA_FLUSH: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_no_vga_flush(on: bool) {
+    NO_VGA_FLUSH.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Console whitelist for quiet mode (issue #38): with `\tx-quiet.txt` on
 /// the stick root, only lines carrying one of these substrings are mirrored
 /// to the screen; every line still goes to the file first. Deliberately
@@ -143,8 +154,15 @@ impl Log for DualLogger {
             let n = *self.lines.get() + 1;
             *self.lines.get() = n;
             let fe = FLUSH_EVERY_LINES.load(core::sync::atomic::Ordering::Relaxed);
-            let flush = (fe > 0 && n % fe == 0)
-                || FLUSH_MARKERS.iter().any(|m| line.contains(m));
+            let vga_off = NO_VGA_FLUSH.load(core::sync::atomic::Ordering::Relaxed);
+            let marker_hit = FLUSH_MARKERS.iter().any(|m| {
+                if vga_off && *m == "VGA-RESTORE" {
+                    false
+                } else {
+                    line.contains(m)
+                }
+            });
+            let flush = (fe > 0 && n % fe == 0) || marker_hit;
             if let Some(f) = (*self.file.get()).as_mut() {
                 let ok = f.write(line.as_bytes()).is_ok() && (!flush || f.flush().is_ok());
                 if !ok {

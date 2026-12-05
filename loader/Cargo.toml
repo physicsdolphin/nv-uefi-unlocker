@@ -1,6 +1,6 @@
 [package]
 name = "loader"
-version.workspace = true
+version = "2.1.10-diag.1"
 edition.workspace = true
 license.workspace = true
 

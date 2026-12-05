@@ -93,6 +93,27 @@ struct OpenInfo {
 }
 
 /// Read-only: log every open of `guid` on `handle` (agent, controller,
+/// D#242 diag gate 1 (`\tx-no-opener-image.txt`): hold OUT the per-opener
+/// LoadedImage open that produces the `image=` note. Memoized - the probe
+/// itself opens the boot-volume SimpleFileSystem, so probing per opener
+/// line would add traffic instead of removing it.
+fn opener_image_off() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static ST: AtomicU8 = AtomicU8::new(0);
+    match ST.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let v = crate::tx::probe_file("\\tx-no-opener-image.txt");
+            ST.store(if v { 2 } else { 1 }, Ordering::Relaxed);
+            if v {
+                info!("DIAG GATE: \\tx-no-opener-image.txt present - per-opener LoadedImage opens held OUT (D#242 arm A)");
+            }
+            v
+        }
+    }
+}
+
 /// attributes) via OpenProtocolInformation. Attributes: 0x8 BY_CHILD,
 /// 0x10 BY_DRIVER, 0x20 EXCLUSIVE. Maps which drivers sit on which display
 /// handle before anything is disconnected.
@@ -126,16 +147,20 @@ fn log_openers(label: &str, handle: Handle, guid: &uefi::Guid) {
             // opaque agent pointer. Image base+size is a stable per-build
             // fingerprint; a recursive ConnectController hang log then shows
             // exactly which display driver was being (re)selected.
-            let image_note = match boot::open_protocol::<LoadedImage>(
-                OpenProtocolParams {
-                    handle: Handle::from_ptr(e.agent.cast()).unwrap_or(handle),
-                    agent: boot::image_handle(),
-                    controller: None,
-                },
-                OpenProtocolAttributes::GetProtocol,
-            ) {
-                Ok(li) => alloc::format!(" image={:p}+{:#x}", (li.info().0).cast::<u8>(), li.info().1),
-                Err(_) => alloc::string::String::new(),
+            let image_note = if opener_image_off() {
+                alloc::string::String::new()
+            } else {
+                match boot::open_protocol::<LoadedImage>(
+                    OpenProtocolParams {
+                        handle: Handle::from_ptr(e.agent.cast()).unwrap_or(handle),
+                        agent: boot::image_handle(),
+                        controller: None,
+                    },
+                    OpenProtocolAttributes::GetProtocol,
+                ) {
+                    Ok(li) => alloc::format!(" image={:p}+{:#x}", (li.info().0).cast::<u8>(), li.info().1),
+                    Err(_) => alloc::string::String::new(),
+                }
             };
             info!(
                 "DIAG {label}: {:?} agent={:p} controller={:p} attr={:#x} count={}{}",

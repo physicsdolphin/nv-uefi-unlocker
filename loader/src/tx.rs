@@ -713,12 +713,35 @@ fn read_boot_file_inner(path: &str) -> Inner {
     fresh
 }
 
+/// D#242 diag gate 2 (`\tx-no-usbroot-retry.txt`): hold OUT the issue-#139
+/// subfolder retry. Memoized AND probed before the reader takes its own
+/// exclusive SimpleFileSystem open - probing at the retry site would hit
+/// ACCESS_DENIED (the outer open is still live there) and read as "off".
+fn usbroot_retry_off() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static ST: AtomicU8 = AtomicU8::new(0);
+    match ST.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let v = probe_file("\\tx-no-usbroot-retry.txt");
+            ST.store(if v { 2 } else { 1 }, Ordering::Relaxed);
+            if v {
+                info!("DIAG GATE: \\tx-no-usbroot-retry.txt present - issue-#139 subfolder retries held OUT (D#242 arm B)");
+            }
+            v
+        }
+    }
+}
+
 fn read_boot_file_uncached(path: &str) -> Inner {
     // Runtime path: CString16::try_from (cstr16! only takes literals).
     let path_c = match uefi::CString16::try_from(path) {
         Ok(p) => p,
         Err(_) => { info!("TX-ASSET-DIAG: {path} not UCS-2 convertible"); return Inner::Failed; }
     };
+    // D#242 diag gate 2: must be probed before the exclusive volume open below.
+    let retry_off = usbroot_retry_off();
     // Keep the &str form: the issue-#139 subfolder retry runs after `path`
     // is shadowed by the CStr16 the file protocol takes.
     let orig_path = path;
@@ -746,7 +769,7 @@ fn read_boot_file_uncached(path: &str) -> Inner {
                 // attempt at all (symptom: transaction never ran, ssdiag says
                 // NOT_UNLOCKED, reporter files it as a failed unlock).
                 // One read-only retry, one level down, guarded against recursion.
-                if !orig_path.starts_with("\\usbroot\\") {
+                if !retry_off && !orig_path.starts_with("\\usbroot\\") {
                     let alt = alloc::format!("\\usbroot{}", orig_path);
                     let probe = read_boot_file_uncached(&alt);
                     if matches!(probe, Inner::Content(_)) {

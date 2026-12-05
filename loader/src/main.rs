@@ -91,6 +91,13 @@ fn main() -> Status {
         }
     }
 
+    // D#242 diag gate 3: VGA-RESTORE leaves the per-line flush set. Probed
+    // at startup, before any GPU touch; the line itself is still written.
+    if chainload::boot_volume_has(cstr16!(r"\tx-no-vga-flush.txt")) {
+        logging::set_no_vga_flush(true);
+        info!("DIAG GATE: \\tx-no-vga-flush.txt present - VGA-RESTORE rides the count cadence (D#242 arm C)");
+    }
+
     // Phase: CONFIRM. TX builds: ONLY Space or Enter proceeds - timeout or
     // any other key aborts into chain-load with zero GPU writes (issue #4.1:
     // the old code proceeded on any key AND on timeout, so a stick left in a
