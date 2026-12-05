@@ -1,11 +1,11 @@
-# ssdiag 平台门与 MAP 被拒排查（issue #118 / B 站双例闭环）
+# ssdiag 平台门与 MAP 被拒排查（issue #118 / B 站双例 / #319 闭环）
 
-> 2026-11-02。ssdiag 0.6.3+ 的平台门与 denied-map 前置分类清单经过两例实机闭环（#118 卡巴斯基/B650M、B 站 5060/Win10），本文是该机制的权威说明。
+> 2026-11-02。ssdiag 0.6.3+ 的平台门与 denied-map 前置分类清单经过三例实机闭环（#118 卡巴斯基/B650M、B 站 5060/Win10、#319 卡巴斯基/26H2），本文是该机制的权威说明。
 > 2026-11-15 增补（#244 轮）：HVCI 措辞勘误（§2）+ tier-2「secure PCI」0x1EA 整机蓝屏分层（§2a）+ 平台门两新行（§3）+ **§3 Secure Boot 行勘误**（旧行"ON=无法加载+工具先行拒绝"两处皆错，见该行）。
 > 2026-11-15 第二轮查证更正：tier-2 的**文档化触发 = SDEV ACPI 表 + VBS running**（§2a 重写）；此前"SystemGuard 键 = 使能旋钮"无公开文档支持，**降级为保守二级信号**；ssdiag 0.8.1 同步改判据。
 > 2026-11-15 第三轮（#244 ASSESSMENT 在役闭环）：`DeviceGuard\VirtualizationBasedSecurityStatus` 注册表值在 VBS-running 机器上**可能缺席**（T14s 实测），0.8.0/0.8.1 的 `Some(2)` 正判据在该机上静默失效——0.8.2 改 **fail-closed**（SDEV 在场 + VBS 不可验证 → 拒）。
 
-## 1. 两个实机案例（同签名、同根因、不同杀软形态）
+## 1. 三个实机案例（同签名、同根因、不同杀软形态）
 
 | | #118（GitHub） | B 站第二例 |
 |---|---|---|
@@ -17,7 +17,9 @@
 | 痊愈动作 | **卸载**卡巴斯基 | **卸载**卡巴斯基 |
 | 痊愈后真读 | — | `PLM OPEN / SS0=0x88888888 / READOUT_1=0x00000000`（全速），VERDICT UNLOCKED |
 
-**两例共同教训（对用户最重要的一句）**：杀软的**暂停保护/退出用户态进程不卸载内核态过滤驱动**——AV 的内核钩子常驻，`MAP_PHYS` 照样被拒。判定内核层是否涉案，卸载（或临时移除其内核组件）是唯一充分测试。
+**前两例共同教训（对用户最重要的一句）**：杀软的**暂停保护/退出用户态进程不卸载内核态过滤驱动**——AV 的内核钩子常驻，`MAP_PHYS` 照样被拒。判定内核层是否涉案，卸载（或临时移除其内核组件）是唯一充分测试。
+
+**第三例（[#319](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/319)，2026-12-05，ssdiag 0.8.21）**：3050 Ti Laptop `25e0` / Legion Y7000P 2021（`H1CN58WW`）/ Windows 11 26H2 `26300.10075`。首报时引用配置态行 `core isolation (HVCI) = ON`，一度读作"首例 HVCI 运行态拒 map"；报告者随后补全平台门与事件日志——`HVCI runtime (CodeIntegrity) = clear`、`VBS status = unverified`（注册表值缺席）、`Secure Launch = not provisioned`、`SDEV = absent`、blocklist ON、SB off；CodeIntegrity 0 个 3077、无 pmxdrv 拒载；内核态 Kaspersky `AVP21.25`/`K4W-21-25` 过滤驱动（`klif`/`klhk`/`klflt`/`klgse`/`klids`、`cm_km`）在跑，另有 `QmProtector`。判定与上两例同层：**内核态 AV 过滤驱动 veto**——不是 HVCI（运行态 clear）、不是 blocklist、也不是 26H2 新例外。本例价值：首次在 `core isolation (HVCI) = ON` 配置态的机器上把同签名钉回第 2 层，给"HVCI 运行本身不拒 map"再加一条在役佐证；也再次证明"配置态 ON ≠ 运行态"。
 
 ## 2. MAP 被拒前置分类（0.6.3 起自动输出）
 
