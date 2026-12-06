@@ -1,0 +1,83 @@
+﻿=== METADATA ===
+TimestampLocal: 2026-12-06 16:47:14 +03:00
+Mode: s4_after_with_usb
+LastBootUpTime: 2026-12-06 16:40:32
+UptimeSeconds: 402
+USBLoaderLog: present
+USBLoaderLog_SHA256: b48937999accd116077aaa9c6716399075d47df827a0350fe30b84fb96d83428
+USBLoaderLog_ColdSS0: 0x35061073
+USBLoaderLog_Bit20: 0
+USBLoaderLog_Confirm: armed mode (i_know_what_i_am_doing, marker or tx.ini) - 0s countdown auto-runs, ANY key aborts
+USBLoaderLog_MemMap: counted=92/92 reserved=7 loader_code=1 loader_data=1 bs_code=22 bs_data=35 rt_code=1 rt_data=1 conv=15 unusable=0 acpi_reclaim=1 acpi_nv=1 mmio=7 mmio_port=0 pal=0 pmem=0 oem=0 | tiny_conv(<=64KiB): 3 blocks, 0 MiB
+USBLoaderLog_PostGop: unlock intact after the console rebuild (FEAT_PLM=0xffffffff = gate handed off open (default since the 2026-11-08 bench))
+
+=== POWERCFG /A ===
+В данной системе доступны следующие состояния спящего режима:
+    Ждущий режим (S3)
+    Гибернация
+
+Следующие состояния спящего режима недоступны в данной системе:
+    Ждущий режим (S1)
+	Системное встроенное ПО не поддерживает этот ждущий режим.
+
+    Ждущий режим (S2)
+	Системное встроенное ПО не поддерживает этот ждущий режим.
+
+    Ждущий режим (простой S0 для пониженного энергопотребления)
+	Системное встроенное ПО не поддерживает этот ждущий режим.
+
+    Гибридный спящий режим
+	Низкоуровневая оболочка не поддерживает этот ждущий режим.
+
+    Быстрый запуск
+	Это действие отключено в текущей системной политике.
+
+=== POWERCFG /LASTWAKE ===
+Отсчет журнала пробуждения - 1
+Журнал пробуждения [0]
+  Отсчет источников пробуждения - 0
+
+=== NVIDIA-SMI SNAPSHOT ===
+name, pci.bus_id, driver_version, vbios_version, pstate, temperature.gpu, power.draw [W], clocks.current.sm [MHz], pcie.link.gen.current, pcie.link.width.current
+NVIDIA GeForce RTX 3080, 00000000:01:00.0, 621.47, 94.02.71.40.8a, P8, 46.34, 32.23 W, 210 MHz, 1, 16
+
+=== SYSTEM EVENT LOG (last 12h: Kernel-Power / Power-Troubleshooter / EventLog / nvlddmkm / WHEA) ===
+2026-12-06 10:15:24 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 10:15:24 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 10:16:32 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 10:16:32 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 10:16:33 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 10:16:33 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 10:16:47 | ID=6006 | EventLog | The Event log service was stopped.
+2026-12-06 10:16:50 | ID=109 | Microsoft-Windows-Kernel-Power | The kernel power manager has initiated a shutdown transition. |  | Action: Power Action Shutdown Off  | Event Code: 0x0  | Reason: Kernel API
+2026-12-06 12:54:54 | ID=6005 | EventLog | The Event log service was started.
+2026-12-06 12:55:04 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 12:55:04 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 13:58:24 | ID=6006 | EventLog | The Event log service was stopped.
+2026-12-06 13:58:26 | ID=109 | Microsoft-Windows-Kernel-Power | The kernel power manager has initiated a shutdown transition. |  | Action: Power Action Shutdown Off  | Event Code: 0x0  | Reason: Kernel API
+2026-12-06 16:01:09 | ID=6005 | EventLog | The Event log service was started.
+2026-12-06 16:07:22 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:07:22 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:13:06 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:13:06 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:16:50 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:16:51 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:35:15 | ID=566 | Microsoft-Windows-Kernel-Power | The system session has transitioned from 0 to 1. |  | Reason ScreenOffGracePeriod  |  | BootId: 612
+2026-12-06 16:35:17 | ID=42 | Microsoft-Windows-Kernel-Power | The system is entering sleep. |  | Sleep Reason: Application API
+2026-12-06 16:35:20 | ID=107 | Microsoft-Windows-Kernel-Power | The system has resumed from sleep.
+2026-12-06 16:35:49 | ID=566 | Microsoft-Windows-Kernel-Power | The system session has transitioned from 1 to 2. |  | Reason SxTransition  |  | BootId: 612
+2026-12-06 16:35:49 | ID=566 | Microsoft-Windows-Kernel-Power | The system session has transitioned from 2 to 4. |  | Reason ScMonitorPower  |  | BootId: 612
+2026-12-06 16:35:50 | ID=1 | Microsoft-Windows-Power-Troubleshooter | The system has returned from a low power state. |  | Sleep Time: ‎2026‎-‎12‎-‎06T13:35:15.857866500Z | Wake Time: ‎2026‎-‎12‎-‎06T13:35:49.700834600Z |  | Wake Source: Device -G502 LIGHTSPEED
+2026-12-06 16:35:54 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:35:54 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:39:37 | ID=6006 | EventLog | The Event log service was stopped.
+2026-12-06 16:39:39 | ID=109 | Microsoft-Windows-Kernel-Power | The kernel power manager has initiated a shutdown transition. |  | Action: Power Action Reboot  | Event Code: 0x0  | Reason: Kernel API
+2026-12-06 16:40:48 | ID=6005 | EventLog | The Event log service was started.
+2026-12-06 16:43:48 | ID=566 | Microsoft-Windows-Kernel-Power | The system session has transitioned from 0 to 1. |  | Reason ScreenOffGracePeriod  |  | BootId: 613
+2026-12-06 16:43:49 | ID=42 | Microsoft-Windows-Kernel-Power | The system is entering sleep. |  | Sleep Reason: Application API
+2026-12-06 16:43:55 | ID=107 | Microsoft-Windows-Kernel-Power | The system has resumed from sleep.
+2026-12-06 16:45:29 | ID=566 | Microsoft-Windows-Kernel-Power | The system session has transitioned from 1 to 2. |  | Reason SxTransition  |  | BootId: 613
+2026-12-06 16:45:30 | ID=566 | Microsoft-Windows-Kernel-Power | The system session has transitioned from 2 to 4. |  | Reason ScMonitorPower  |  | BootId: 613
+2026-12-06 16:45:31 | ID=1 | Microsoft-Windows-Power-Troubleshooter | The system has returned from a low power state. |  | Sleep Time: ‎2026‎-‎12‎-‎06T13:43:48.756991500Z | Wake Time: ‎2026‎-‎12‎-‎06T13:45:29.900712700Z |  | Wake Source: Unknown
+2026-12-06 16:45:36 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
+2026-12-06 16:45:37 | ID=4107 | Display | A caller specified the SDC_FORCE_MODE_ENUMERATION flag in a call to the SetDisplayConfig() API
