@@ -117,6 +117,58 @@ ssdiag（组 1/2 只有性能基线）。
 - INT8 端到端负对照是档案内首个（据现有记录）：把"限速只打 FP16 累加"从寄存器
   语义推进到应用层可观察差异。
 
+## 后续评论（2026-12-06，作者 huyuuc）
+
+原评论完整存档：[`follow-up-20261206.md`](follow-up-20261206.md)（61 行，SHA-256
+`b773f8c409e5d7df630bb61d93bcea5da754f4cb97f1aa07dabad8516735143c`）。
+
+### nvoc 动态放开功耗/电流墙（原 >100 TFLOPS 外推已成实测）
+
+- `nvoc-cli get-vbios --verbose` 定位此前 ~250 W 撞墙为 `#13 nvvdd-current = 216 A`
+  电流墙；用 nvoc 动态 `romOverride` 把 TGP 上限放开到 **375 W（150%）**、NVVDD OCP
+  到 **330 A**，保留原厂单路 8-pin `172 W` / PCIe `76 W` 保护墙。
+- 实测持续满载仍被单路保护压在 **~300 W**（瞬时 310–316 W）；比 216 A 墙的 ~250 W
+  多释放约 50 W。
+- 同曲线 A/B（850 mV @ 1815–1830 MHz，Mem 7300 MHz，~300 W；warmup 5 / iters 25，
+  中位 + 峰值）：
+  - 4096³ FP16→FP32：57.50 → **98.26 TFLOPS**（中位；峰值 102.50），1.71×；
+    FP16→FP16 57.51 → 97.83（1.70×）。
+  - 8192³ FP16→FP32：60.41 → **97.26**（峰 101.68），1.61×；
+    FP16→FP16 60.77 → 98.93（1.63×）。
+  - 每 GHz 31.42/33.28 → 56.47/58.42 TF/GHz（1.80×/1.76×）；FP32 对照 1.014×/0.995×。
+  - 同日 350 W/310 A 轮 4096³ 峰值 **109.48 TFLOPS**（850 mV 中位最高 103.24）。
+- ComfyUI Anima 1.0MP（850 mV @ 1815 MHz，Mem 7500）：4.22 → **3.33 s**（+26.7%），
+  稳态 234.6 → 270.6 W。
+- 结论：原档案的 "300A >100 TFLOPS 外推" 在**同卡 + nvoc 动态 VBIOS override** 下
+  已成实测；但受单路 8-pin/PCIe 保护，持续 ~300 W 是这块板的物理上限，不是策略上限。
+
+### tx-rebar 在 Q1HY 魔改板上的边界（2 GB 失败）
+
+- 现状：`BAR1 supported [256M/128M/64M] current 256 MiB (size_idx 8)`；主板
+  （Intel Z790I DDR4 PLUS / `By Leo-Final` 11/23/2023）已开 Above 4G + Re-Size BAR、
+  关 CSM，但固件仍把 BAR1 放在 **32 位低地址 `0x50000000`**。
+- `tx.ini`：`i_know_what_i_am_doing=5` / `rebar=11/9` / `rebar_then_tx` /
+  `reconnect=off`。
+  - EFI 阶段 ReBAR + 解锁全绿（PLM `0xffffffff`、SS0 `0x88888888`、canary intact）。
+  - `0x50000000` 不满足 2 GB（size_idx 11）对齐；扩大后硬件截断低位，
+    `HANDOFF-PCI cfg14=0000000c cfg18=00000000`（BAR1 base = `0x0`）→ Windows
+    启动阶段硬死锁（CapsLock 无响应）。
+  - 删除 `tx.ini` + 断电重启无损恢复；该魔改板无双 BIOS、菜单无强制 64-bit MMIO
+    选项，跳过大 BAR。
+- **机制判读（本档案）**：这是 `tx-rebar` 的**基址对齐缺口**，不是固件"算错"——
+  固件按 VBIOS 开机广告的 256M 分配给了一个 256M 对齐的低地址；XVE 广告位把 GPU 的
+  ReBAR 能力开到 2 GB，但基址仍在 `0x50000000`。2 GB 对齐要求 base 是 `0x80000000`
+  的倍数，`0x50000000` 不满足 → 硬件把低位截掉后 base 变 0。当前 `run_rebar_mmio`
+  只读回**控制寄存器**（`ctl_ok`），没有读回**BAR1 基址/父桥窗口**，所以
+  "readback-verified" 通过了，交棒后才挂。
+- **能不能给固件擦屁股**：不建议在 boot app 里直接搬 BAR1。要搬就得同时改 GPU BAR1
+  base（0x14/0x18）、父根口/宿主桥的 memory base/limit，并保证新窗口 2 GB 对齐、
+  不撞 ECAM/其他 BAR、被固件资源表和 Windows 启动枚举接受——这是整条 PCI 资源
+  重平衡，不是一次 config 写；该板又无强制 64-bit MMIO 选项，32 位窗口很难腾出
+  2 GB。正确层是 **VBIOS/固件侧**（NvStrapsReBar 式 strap/cap 修改，让固件开机就
+  分配大窗口）或 BIOS 的 64-bit MMIO 选项；loader 能做的是**护栏 + 只读窗口诊断**，
+  可选再做一个"窗口已存在才搬"的实验臂。
+
 ## 边界
 
 - **无 EFI loader 日志**：解锁判定依赖系统内 ssdiag（PLM/SS/READOUT/canary 全绿），
@@ -127,4 +179,8 @@ ssdiag（组 1/2 只有性能基线）。
 - 22 GB 魔改 VBIOS（`90.02.33.00.3f`）、非官方 BIOS 串（`By Leo-Final`）、
   PCIe Gen3 x8 都是平台变量；SUBSYS `1E0410DE` 为通用 NVIDIA 子系统。
 - 未测 S3/S4、多小时长稳、驱动重载；报告称全程 0 TDR、P8 待机 ~26 W/37 °C。
-- 单卡、单平台；300A >100 TFLOPS 为外推；INT8 只有 Krea2 一个工作流。
+- 单卡、单平台；INT8 只有 Krea2 一个工作流。
+- 后续 nvoc 数字为报告者自测（同卡同曲线、中位+峰值口径已给）；持续 ~300 W 受
+  单路 8-pin/PCIe 保护限制，不是策略上限。
+- tx-rebar 失败为一次 2 GB 尝试：无 loader 日志附件，256M 原窗未受影响、断电恢复；
+  "护栏 + 只读窗口诊断 + 可选搬运臂"为本档案建议，当前 loader 未实现。
