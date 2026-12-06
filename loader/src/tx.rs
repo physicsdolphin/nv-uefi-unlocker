@@ -2287,6 +2287,39 @@ pub fn probe_rebar_reads(pci: &crate::pci::PciIo, gpu: &TxGpu) {
     info!("REBAR-READ: complete - every access survived");
 }
 
+/// Pre-write alignment guard for the tx-rebar target (D#324, 2026-12-06).
+/// BAR sizing is a power-of-two negotiation: selecting size_idx n makes the
+/// hardware decode `1 MiB << n` at the BAR1 base, and base bits below that
+/// size are not decodable - the window collapses to its aligned floor. At
+/// D#324 the firmware had placed BAR1 at `0x50000000` (a 256M allocation);
+/// the 2G request floored the base to 0 and the handoff hung before Windows
+/// painted (`HANDOFF-PCI cfg14=0000000c cfg18=0`). The old code only
+/// verified the size-select register, so the "readback-verified" pass was
+/// meaningless for the window that actually broke. Refuse BEFORE any write
+/// when the current base cannot host the target; the caller keeps the
+/// advertised max and the boot window intact. This is a guard, not a
+/// rebalancer - moving the base is VBIOS/BIOS work, never a boot-app BAR
+/// relocation (see docs/evidence/d324-2080ti-22g/).
+fn rebar_check_target(base: u64, size_idx: u32) -> Result<(), TxError> {
+    if size_idx == 0 {
+        return Ok(()); // that side is not written (ini "0 = don't touch")
+    }
+    let size = 1u64 << (size_idx + 20); // 1 MiB << size_idx
+    if base & (size - 1) == 0 {
+        return Ok(());
+    }
+    let max_align = 1u64 << base.trailing_zeros(); // base != 0 here (0 passes the mask)
+    info!(
+        "REBAR: REFUSED before write - BAR1 base {base:#x} is not {size:#x}-aligned \
+         (largest power-of-two factor {max_align:#x}); target size_idx {size_idx} \
+         ({} MiB) would be truncated by the hardware and hang the handoff. \
+         No write performed (advertisement and control both untouched). \
+         Pick an aligned target (base factor) or move the base at the VBIOS/BIOS layer",
+        1u64 << size_idx
+    );
+    Err(TxError::EInval)
+}
+
 /// \tx-rebar rung 1/2 pair - MMIO route (2026-11-24 bench line): the
 /// GA102 FB-size override (config 0x610 = BAR0 0x88610 through the XVE PRI
 /// page; mask 0xF80 value 0xC80 - proven on TU106, one write opens the
@@ -2320,6 +2353,11 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
         if write_adv { alloc::format!("(top size_idx {})", adv_field as i32 - 2) } else { alloc::string::String::from("SKIPPED (0)") },
         if write_sel { alloc::format!("size_idx {size_idx} = {} MiB aperture", 1u32 << size_idx) } else { alloc::string::String::from("size_idx SKIPPED (0)") }
     );
+    let bar1_lo = gpu.pci.config_read_u32(0x14);
+    let bar1_hi = gpu.pci.config_read_u32(0x18);
+    let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xffff_fff0);
+    info!("REBAR: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    rebar_check_target(bar1_base, size_idx)?;
     let old_fb = gpu.read32(FB_OFF)?;
     info!("REBAR: mmio 0x88610 read {old_fb:#010x} (pre-write)");
     let new_fb = if write_adv { (old_fb & !FB_MASK) | fb_val } else { old_fb };
@@ -2415,6 +2453,12 @@ pub fn run_rebar_ecam(loc: (usize, usize, usize, usize), size_idx: u32) -> Resul
     info!("REBAR-ECAM: device config at {dev_base:#x} (bus {bus} dev {dev} fn {fun})");
     let rd = |off: u32| unsafe { core::ptr::read_volatile((dev_base + off as u64) as *const u32) };
     let wr = |off: u32, v: u32| unsafe { core::ptr::write_volatile((dev_base + off as u64) as *mut u32, v) };
+
+    let bar1_lo = rd(0x14);
+    let bar1_hi = rd(0x18);
+    let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xffff_fff0);
+    info!("REBAR-ECAM: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    rebar_check_target(bar1_base, size_idx)?;
 
     let old_fb = rd(0x610);
     info!("REBAR-ECAM: cfg 0x610 read {old_fb:#010x} (pre-write)");
