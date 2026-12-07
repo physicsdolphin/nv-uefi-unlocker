@@ -1,0 +1,84 @@
+# v2.2.1 —— 紧急修复：Insyde 交接挂死族（`\usbroot` 回退）与 GA107 GSP 复位 EIO
+
+**本版是 v2.2.0（2026-12-01，`cf5f5c2`）之后的补丁版**，只承载两项已在 main 完成的 loader 修复，外加 2.2.0 之后已有的 marker/诊断门控增量；**无固件格式、资产格式或默认写路径变更**。两项修复的代码提交分别是 `164b1f8`（退役 issue-#139 `\usbroot` 子目录回退）与 `c560b5e`（DMACTL scrub 轮询移到 BCR→Falcon 切换之后，issue #329）。
+
+资产：`BOOTX64.EFI.2.2.1`（TX 事务版）、`BOOTX64.EFI.readonly.2.2.1`（只读负控版）、`nv-uefi-unlocker-v2.2.1.zip`（maker 全家桶，**不含 ssdiag**——杀软误报隔离政策）、`ssdiag-x86_64-windows-0.8.24.exe`、`falcgen-x86_64-windows-0.3.1.exe` + `falcgen-x86_64-linux-0.3.1`、Secure Boot 制证脚本两件。校验和以 `SHA256SUMS.2.2.1` 为准。English full text below the Chinese section.
+
+---
+
+## 一、修复 1：退役 `\usbroot` 子目录回退（Insyde 交接挂死族）
+
+**影响机型**：[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198) / [#239](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/239) / [#242](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/242) / [#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327) / [D#297](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/297) 等 Insyde 固件笔记本；共同症状是事务读回全绿后，在 OS loader 交接阶段黑屏/冻结。
+
+**根因**：2.1.9→2.1.10 窗口引入的 `\usbroot` 子目录回退（`2ba4d37`）在外层仍持有卷独占 `SimpleFileSystem` 时递归重入读取器；内层第一次独占打开返回 `EFI_ACCESS_DENIED`，但这台 Insyde 固件留下了日志看不见的状态，直到 OS loader 自己做文件系统/协议操作时才咬人。#242 的负控（去掉回退的 arm B）与 clean 构建逐行 diff **只差三条 `\usbroot\... fs open failed ACCESS_DENIED`**，单变量定位干净。
+
+**修复**：`164b1f8` 整体退役该回退——它结构上永远不可能成功（外层独占未释放），现场也没有一块盘通过它成功过。盘上仍带 `\usbroot\` 的形态现在由 `main.rs` 的 family-asset 预检点名（"assets are NOT at this stick's volume root … copy the CONTENTS"），随后跳过该卡，**不在错误位置尝试事务、不写任何寄存器**。
+
+**现场状态**：#242 报告者用退役后的 main 自建包已取得 Linux `VERDICT: UNLOCKED`（PLM/SS0/SS1 全对）；Windows 侧回锁是 **RTD3 运行时 D3** 的另一机制（ssdiag 自报 `RTD3 policy = absent` + canary cleared），不是 usbroot 回退。其余 Insyde 机（#327/D#297/#198）待回传复测，但机制同一。
+
+**行动**：2.2.0 用户若属于上述机型，换 `BOOTX64.EFI.2.2.1` 即可；**不再建议停留在 v2.1.5**。Windows 回锁按 FAQ 的 RTD3 两条路处理（Nvidia-only 显示模式 + 正确的显示适配器键下 `EnableRuntimePowerManagement=0`）。
+
+## 二、修复 2：GA107 GSP 复位 EIO（DMACTL 轮询顺序）
+
+**影响机型**：[#329](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/329)，Yeston RTX 3050 6GB（GA107，`10de:2584`），Dell OptiPlex 5060 / Q370 裸机；症状是 `Falcon reset begin: base=0x110000` 后 `poll inaccessible: reg=0x11010c last=0xbadf5620` → `TX: transaction failed: EIO`，事务在选择子写入前中止。
+
+**根因**：2.2.0 携带的 DMACTL scrub 轮询（`6c1d36b` 引入、`8eced5c` 修正偏移）位于 **BCR→Falcon 切换之前**。GA107 复位把 BCR 抹回 `0x110`（RISC-V 选中），RISC-V 选中期间 Falcon PRI 寄存器块读回 `0xbadf5620`；`poll_us` 把任何 badf 读判成硬 EIO（`timeout_is_failure=false` 只影响预算耗尽，不影响 badf），于是 `falcon_reset` 在唯一释放锁定的 BCR 切换执行前中止。SEC2 scrubber 路径同样 EIO 但被调用方容忍；GSP/FWSEC 路径致命。
+
+**为什么 2.1.11 及以前没有这个问题**：v2.1.11 的 `falcon_reset` 没有 DMACTL 轮询，顺序是 复位脉冲 → HWCFG2 bit12 scrub 等待 → 读 hwcfg → BCR 切换/park → chip id；#195（v2.1.10）与 #277（v2.1.12-rc4，2026-11-18）都早于 12-01 的轮询提交。GA102 在同一个 v2.2.0 上不炸（#323 全链绿）——复位后 DMACTL 可读；GA107 是复位后上锁的 die。
+
+**理论确认（发布依据）**：
+
+1. 上游 HAL 表把 GA107 映射到 `kflcnSwitchToFalcon_GA102`（`g_kernel_falcon_nvoc.c`），该函数注释原文 **"Switch the core to FALCON. Releases priv lockdown. Should not be called while in reset. See bug 200586493."**（`kernel_falcon_ga102.c:123-127`）。
+2. 内核 `kflcnReset_TU102` 的顺序就是 PreResetWait → ResetHw → WaitForResetToFinish → **SwitchToFalcon** → 写 FALCON_RM（`kernel_falcon_tu102.c:174-192`）；GA102 的 scrub 等待只读 HWCFG2（`kernel_falcon_ga102.c:254-269`），DMACTL 轮询是 Turing 专属附加件。
+3. v2.1.11 自己的 `falcon_dma_unblock` 就在 `falcon_reset` 之后写并读回 `base+0x10c`；#277 的 GA107 在同一代码上全链成功——**切换后 DMACTL 可读，已经由 2.1.11 在 GA107 上现场证明**。
+4. `c560b5e` 只把同一个轮询整体移到 BCR 切换块之后；切换前仍只有 HWCFG2 等待、`hwcfg` 读取与 BCR 读写，这些寄存器在锁定态下均可读（#329 日志已证）。Turing 的 `switch_to_falcon=false` 路径先 park BCR 并 stall 10 ms，覆盖 PR #294 实测的 ~20 µs scrub 窗口；轮询仍在首次 ucode 写入之前。五个复位调用点全部覆盖。
+
+**验证**：`cargo xt` 全绿，sim 库 175 项含新增因果对 **t47**（修复顺序 → 切换解锁 → 轮询读真值 → 全链绿）与 **t48**（旧顺序 → `poll inaccessible reg=0x84010c last=0xbadf5620` → 阶段 EIO）。`cargo efi-tx` 编译绿。现场复测构建 `2.2.1-329fix-diag.efi`（同 loader 代码，banner 自报）挂在 [v2.1.10-diag.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.1.10-diag.1)，**#329 报告者尚未回传结果**；本正式版不把"现场已绿"写成既成事实。
+
+**行动**：30 系用户（尤其 GA107/RTX 3050 6GB）换 `BOOTX64.EFI.2.2.1`。预期日志：`Falcon reset: BCR before = 0x00000110` → `BCR after switch = 0x00000001` 出现在 DMACTL 轮询之前；不再出现 `0x11010c`/`0x84010c` 的 `0xbadf5620`；事务继续到 `fwsec ok (WPR2 verified)` → booter → 选择子读回。
+
+## 三、2.2.0 → 2.2.1 的其余 loader 增量（均非默认行为变更）
+
+- `\tx-tolerate-spin.txt`（#286）：booter 卡在 starved read-type service doorbell、但 pre-FLR 读回显示 PLM 写已落地时，显式选择跳过紧急 FLR、把解锁和 release 交给 OS；**marker 才启用，默认关**。
+- tx-rebar 目标对齐守卫（D#324）：写 BAR1 size-select 之前检查当前 base 能否容纳目标尺寸；不能则**拒绝写入**（广告和控制都不动），避免 2G/32G 目标把窗口压到 0 导致交接挂死。只在 tx-rebar 臂生效。
+- POST-BOOT WITNESS-TU10X：`0x1480-0x148c` 复位见证读回（诊断）。
+- #286 pre-FLR ss readback：booter 失败路径在 emergency FLR 之前补一次选择子读回（诊断）。
+- maker/资产工具按 2.2.1 重建；`falcgen 0.3.1` 与 Secure Boot 制证脚本均与 2.2.0 逐字节相同（哈希一致）。
+
+## 四、资产与校验
+
+| 资产 | 说明 | SHA-256 |
+|---|---|---|
+| `BOOTX64.EFI.2.2.1` | TX 门控事务版 | `3aa2b2c36b2bcc51af8053718df68d5c696b4e7dcad472bd661d72e83deba976` |
+| `BOOTX64.EFI.readonly.2.2.1` | 只读负控版 | `f3d3c1d188ee1b7364423d88b5eee3331665fe0df9e7c5b24f12059f2b959573` |
+| `nv-uefi-unlocker-v2.2.1.zip` | maker 全家桶（8 成员，含 `EFI/BOOT/BOOTX64.EFI`） | `581fb4106a884c38f5a3b5049dab4aef88f32c3c396c35744068806eac19584e` |
+| `ssdiag-x86_64-windows-0.8.24.exe` | 系统内读写诊断（当前 main） | `38efa4da231ebbd38c39fd0c4a79857f1b1a3b18f0484a58ec39ddb69ccd32de` |
+| `falcgen-x86_64-windows-0.3.1.exe` | payload 生成器（与 2.2.0 相同） | `836fbf492d707e1cbb2e01045f50d6ec814430cd234f431cdc982213dc449634` |
+| `falcgen-x86_64-linux-0.3.1` | payload 生成器（与 2.2.0 相同） | `4f97a58b66b8b5a4da03f04221269b779b7be1d16e63a1e48828f11e5f4ea74b` |
+| `make-secureboot-cert.ps1` | Secure Boot 制证（与 2.2.0 相同） | `33d23673607d7d597c6973823908c19a9f0e2f17965c96268677d7aeffe7b526` |
+| `make-secureboot-cert.sh` | Secure Boot 制证（与 2.2.0 相同） | `de59cdcb7d9769850943e80526cea29e359858ada731ce1944ca28b83c474a33` |
+
+`SHA256SUMS.2.2.1` 覆盖上表全部资产（不含其自身）。`nv-uefi-unlocker-v2.2.1.zip` 内的 `SHA256SUMS.txt` 覆盖解压后的 7 个成员；zip 本体用 release 页的 GitHub 资产 digest 校验。
+
+**构建与验证**：源码为 v2.2.1 tag 提交（本说明同提交）；`cargo xt` 全工作区绿（sim 175 项含 t47/t48；assets/txini/romcore 全绿）；`cargo efi`（只读）与 `cargo efi-tx`（TX）均编译绿，banner 自报 `v2.2.1`；TX 二进制字符串审计：`\usbroot{`、`absent at the volume root`、`assets sit in a subfolder` 均 0 命中。发布准备不接触任何 GPU、不运行任何真机事务。
+
+## 五、升级与回滚
+
+- **只换 loader**：把 U 盘 `EFI/BOOT/BOOTX64.EFI` 换成 `BOOTX64.EFI.2.2.1`，或直接用 `nv-uefi-unlocker-v2.2.1.zip` 内嵌的同一文件。2.2.0 的资产集继续可用，无需重制盘。
+- **Secure Boot**：启用 SB 的机器需要给新 EFI 重新签名（或走固件的按文件信任路线）；不要混用旧签名文件。
+- **回滚**：换回 `BOOTX64.EFI.2.2.0` 即可；本版没有 NVRAM/固件/资产格式改动。
+- **验证**：banner 自报 `nv-uefi-unlocker v2.2.1`；`loader.log` 首行可证跑的是哪个二进制。
+
+## 六、已知问题与边界
+
+- **Windows 交棒后回锁（RTD3，另一机制）**：EFI 解锁真实生效、进入 Windows 后被 runtime D3 清掉；#242 的 Linux `UNLOCKED` 与 Windows `NOT_UNLOCKED` 是同机同流程的干净对照。按 FAQ 的回锁节处理（Nvidia-only + `EnableRuntimePowerManagement=0`），不要归因于本版 loader。
+- **S4 休眠**：rebar 态挂死仍倾向为维护者台架特例；纯 SS 解锁休眠不受影响。
+- **TU11x（GTX 16 系）**：legacy/GSP 两态 OS 接受度仍待 16 系硅验证；six-witness 判别式不受影响。
+- **EBUSY 拒绝路径**保持暗交棒（刻意设计：无 FLR、无 MMIO 写）。
+- 若某台 Insyde 机在 2.2.1 上仍交接挂死，说明还有第二机制，请附 `loader.log`；若 GA107 仍出现 `0xbadf5620` EIO，也请附完整日志——读回是唯一判据。
+
+---
+
+## 附：与 v2.2.0 的关系
+
+v2.2.0 的完整 509 提交清单、四族 payload 矩阵、maker/ssdiag/falcgen 说明仍见 [v2.2.0 release notes](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.2.0)。本版只做两处紧急修复的发布载体；未改写 v2.2.0 的历史说明。v2.2.0 仍可供回滚下载。

@@ -93,6 +93,37 @@ sim 因果对（`sim/src/transaction.rs` + `scenarios2.rs`）：
 二进制不入 git（`release/` 二进制 gitignored）；banner 自报
 `nv-uefi-unlocker v2.2.1-329fix-diag`，日志可证跑的是哪个二进制。
 
+## 正式发布（2026-12-08）
+
+本修复由 **v2.2.1** 正式承载：`BOOTX64.EFI.2.2.1` SHA-256
+`3aa2b2c36b2bcc51af8053718df68d5c696b4e7dcad472bd661d72e83deba976`
+（校验和见 `SHA256SUMS.2.2.1`）。`2.2.1-329fix-diag.efi` 是同一 loader 代码的
+预发布构建（仅版本 banner/构建时间不同），现场可直接改用正式版。
+
+### 理论确认：v2.1.11 为什么能工作
+
+1. **v2.1.11 没有 DMACTL 轮询**：`git grep -A95 "pub fn falcon_reset" v2.1.11 -- loader/src/tx.rs`
+   显示顺序为 复位脉冲 → HWCFG2 bit12 scrub 等待 → 读 hwcfg → BCR 切换/park →
+   chip id，全文无 `base+0x10c` 轮询。轮询由 `6c1d36b`（2026-12-01）引入，`8eced5c`
+   修正偏移；#195（v2.1.10）与 #277（v2.1.12-rc4，2026-11-18）都早于它。
+2. **上游把 GA107 映射到 GA102 的切换 HAL**：
+   `reference/open-gpu-kernel-modules/src/nvidia/generated/g_kernel_falcon_nvoc.c`
+   的 `kflcnSwitchToFalcon` 表把 GA107 列入 `kflcnSwitchToFalcon_GA102`；
+   `kernel_falcon_ga102.c:123-127` 原文 “Switch the core to FALCON.
+   **Releases priv lockdown.** Should not be called while in reset.
+   See bug 200586493.”
+3. **内核复位顺序就是 等待→切换**：`kernel_falcon_tu102.c:174-192`
+   `kflcnReset_TU102` = PreResetWait → ResetHw → WaitForResetToFinish →
+   `kflcnSwitchToFalcon_HAL` → 写 FALCON_RM；GA102 的 scrub 等待只读 HWCFG2
+   （`kernel_falcon_ga102.c:254-269`），DMACTL 轮询是 Turing 专属附加件。
+4. **切换后 DMACTL 可读已被 2.1.11 在 GA107 上证明**：v2.1.11 的
+   `falcon_dma_unblock` 在 `falcon_reset` 之后写并读回 `base+0x10c`
+   （v2.1.11 `tx.rs:267-286`）；#277 的 GA107 在同一代码上全链成功。
+5. `c560b5e` 只把轮询整体移到 BCR 切换块之后；切换前的 HWCFG2 等待、`hwcfg`
+   读取与 BCR 读写都在锁定态下可读（#329 日志已证）；Turing 的 BCR park
+   10 ms stall 已覆盖 ~20 µs scrub 窗口。结论：2.2.0 的失败是“轮询早于唯一
+   释放锁定的操作”造成的确定性回归，2.2.1 恢复的正是 2.1.11 的切换前序列。
+
 ## 报告者侧状态
 
 失败发生在任何选择子写之前；HANDOFF-OUT 证实卡保持锁定、Windows 正常接管，

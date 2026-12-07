@@ -577,6 +577,10 @@ USB4 **tunnel-attached** eGPU (ASM2464PD, not a discrete JHL bridge; [D#297](htt
 - **Unlock persistence = RTD3 suppression**: the post-handoff unlock wipe comes from the Windows driver's **runtime D3 parking** of the eGPU; with `EnableRuntimePowerManagement=0` (device driver key) the same session holds UNLOCKED stably (PLM open, SS live, AON island surviving the reset). The working combo for this form today: **full-transaction build + RTD3 suppression** (measured UNLOCKED on D#297).
 - **Gain semantics**: the SS unlock's *rate* semantics = dense 2.0× (half-rate clamp released; AD103 full rate ≈176–178); **measured throughput is capped by the power wall** — 4070 Ti Super 89.4 TFLOPS locked → measured FP16 148.6 / BF16 153.6 / TF32 72.9 unlocked (285 W wall, ≈1.67×), with FP32 290.1 as the in-place control (rules out a partial unlock); kernel selection is a separate variable.
 
+### 2026-12-08 update: the `\usbroot` retry behind the handoff-hang family is retired (v2.2.1)
+
+The #198/#239/#242/#327/D#297 hang family converged on 2026-12-07 to a reproducible single variable: the `\usbroot` subfolder retry introduced in the 2.1.9→2.1.10 window (`2ba4d37`) re-entered an exclusive SimpleFileSystem on Insyde firmware and left a state invisible in the log, which only bit when the OS loader performed its own filesystem operations. #242's negative control (arm B, retry only removed) differs from the clean build by exactly three `\usbroot\... fs open failed ACCESS_DENIED` lines, and the reporter's self-built main (retry retired) reached Linux `VERDICT: UNLOCKED`. Fix `164b1f8` deletes the retry entirely; [v2.2.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.2.1) is the formal release carrying it. **These machines should switch to `BOOTX64.EFI.2.2.1` (or the v2.2.1 zip) and no longer stay on v2.1.5.** The post-handoff Windows relock is the separate RTD3 mechanism (see the bullet above and the relock section), not this retry. If 2.2.1 still hangs, attach `loader.log` — that would mean a second mechanism on that machine.
+
 <a id="secureboot"></a>
 
 ## Does it work with Secure Boot on?

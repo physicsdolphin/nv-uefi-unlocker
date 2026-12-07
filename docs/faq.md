@@ -580,6 +580,10 @@ USB4 隧道**直挂** eGPU（ASM2464PD，非独立 JHL 桥；[D#297](https://git
 - **解锁保持 = RTD3 抑制**：交棒后解锁被冲的来源是 Windows 驱动对该 eGPU 的**运行时 D3 停放**；`EnableRuntimePowerManagement=0`（设备驱动键）抑制后同会话 UNLOCKED 稳定保持（PLM 开、SS live、AON 扛过复位）。该形态当前可用组合：**全事务构建 + RTD3 抑制**（D#297 实测 UNLOCKED）。
 - **增益语义**：SS 解锁的速率语义 = dense 2.0×（半速钳制解除，AD103 满速 ≈176–178）；**实测吞吐受功耗墙封顶**——4070 Ti Super 锁态 89.4 TFLOPS → 解锁态实测 FP16 148.6 / BF16 153.6 / TF32 72.9（285W 墙，≈1.67×），FP32 290.1 对照在位（解锁不全的疑虑不成立）；kernel 选择变量另算。
 
+### 2026-12-08 更新：交接挂死族的 `\usbroot` 回退已退役（v2.2.1）
+
+上面的 #198/#239/#242/#327/D#297 挂死族在 2026-12-07 收敛到一条可复现的单变量：2.1.9→2.1.10 窗口引入的 `\usbroot` 子目录回退（`2ba4d37`）在 Insyde 固件上递归重入独占 SimpleFileSystem，留下日志看不见的状态，直到 OS loader 做文件系统操作时咬人。#242 的负控 arm B（只去掉回退）与 clean 构建逐行只差三条 `\usbroot\... fs open failed ACCESS_DENIED`，且报告者用退役后的 main 自建包在 Linux 取得 `VERDICT: UNLOCKED`。修复 `164b1f8` 已整体删除该回退；[v2.2.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.2.1) 正式版承载该修复。**这类机器请换用 `BOOTX64.EFI.2.2.1`（或 v2.2.1 的 zip），不要再停留在 v2.1.5。** Windows 侧交棒后回锁是 RTD3 的另一机制（见上一条与回锁节），不是这个回退。若 2.2.1 仍挂，附 `loader.log`——那说明该机还有第二机制。
+
 <a id="secureboot"></a>
 
 ## Secure Boot 开着能用吗？
