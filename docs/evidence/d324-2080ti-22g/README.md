@@ -121,6 +121,9 @@ ssdiag（组 1/2 只有性能基线）。
 
 原评论完整存档：[`follow-up-20261206.md`](follow-up-20261206.md)（61 行，SHA-256
 `b773f8c409e5d7df630bb61d93bcea5da754f4cb97f1aa07dabad8516735143c`）。
+第二轮回传（2026-12-07，破局）完整存档：
+[`follow-up-20261207.md`](follow-up-20261207.md)（44 行，2,723 B，SHA-256
+`8aaf109feb2309799b54e44d1fd2df3b6dc2d6f30c23b9c8085ecd5f39a69bad`）。
 
 ### nvoc 动态放开功耗/电流墙（原 >100 TFLOPS 外推已成实测）
 
@@ -142,7 +145,7 @@ ssdiag（组 1/2 只有性能基线）。
 - 结论：原档案的 "300A >100 TFLOPS 外推" 在**同卡 + nvoc 动态 VBIOS override** 下
   已成实测；但受单路 8-pin/PCIe 保护，持续 ~300 W 是这块板的物理上限，不是策略上限。
 
-### tx-rebar 在 Q1HY 魔改板上的边界（2 GB 失败）
+### tx-rebar 在 Q1HY 魔改板上的边界（2 GB 失败 → 2026-12-07 破局）
 
 - 现状：`BAR1 supported [256M/128M/64M] current 256 MiB (size_idx 8)`；主板
   （Intel Z790I DDR4 PLUS / `By Leo-Final` 11/23/2023）已开 Above 4G + Re-Size BAR、
@@ -169,13 +172,57 @@ ssdiag（组 1/2 只有性能基线）。
   重平衡，不是一次 config 写；该板又无强制 64-bit MMIO 选项，32 位窗口很难腾出
   2 GB。正确层是 **VBIOS/固件侧**（NvStrapsReBar 式 strap/cap 修改，让固件开机就
   分配大窗口）或 BIOS 的 64-bit MMIO 选项；loader 能做的是**护栏 + 只读窗口诊断**，
-  可选再做一个"窗口已存在才搬"的实验臂。
+  可选再做一个"窗口已存在才搬"的实验臂。**2026-12-07 现场已证实正确层就是
+  BIOS/固件**：开启隐藏的 `Above 4GB MMIO BIOS assignment` 后 BAR1 到
+  `0x6000000000`，`11/9` 即可用；loader 侧仍只做护栏，不搬 BAR。
 - **通用对齐规则（2026-12-06 维护者补充）**：可用尺寸 ≤ min(广告上限, BAR1 基址的
   最大 2 的幂因子, 父桥窗口容量)。`0x50000000 = 5 × 256M`，5 是奇数，所以基址最大
   只能被 **256M** 整除；512M/1G/2G/4G 都不对齐，2G 的对齐 floor = `0x0`（与实测
   `cfg14/18=0` 一致），512M/1G 的 floor = `0x40000000`（能否用取决于父桥窗口是否
   覆盖）。维护者自机（2026-12-06）实测 512M/1G/2G 可用、4G 暴死，符合"基址
   2G 对齐而非 4G 对齐"的同一规则；4G 的对齐 floor 落在窗口外即挂。
+  `0x6000000000 = 3 × 128G`，对 `2G–128G` 全部整除（32G 也整除）；但同一
+  target 15 在 EFI 阶段仍然失败，说明除对齐外还有 EFI 资源/交棒窗口约束（见下）。
+
+### 破局（2026-12-07）：BIOS 隐藏项抬高 BAR1 + Windows arbiter 扩到 32 GB
+
+原评论完整存档：[`follow-up-20261207.md`](follow-up-20261207.md)（44 行，2,723 B，
+SHA-256 `8aaf109feb2309799b54e44d1fd2df3b6dc2d6f30c23b9c8085ecd5f39a69bad`）。
+
+1. **8/9 与 8/6 的负实证（本档案建议的安全实验）**：冷启均安全进入 Windows，
+   不再死锁；但设备管理器报 **Code 43**，Windows 没有把 BAR1 从 `0x50000000`
+   搬走——4G 以下没有足够空间完成大 BAR 分配，失败以 Code 43 呈现而不是挂死。
+   即"只把广告开大、让 OS arbiter 自己搬"在**基址仍在 4G 以下**时不成立。
+2. **破局层是 BIOS 隐藏选项，不是 loader 搬 BAR**：反编译主板
+   `Q1HY-Final.rom` 的 IFR，在 `Graphics Configuration`（`SaSetup / 0x7E`）下
+   发现默认 `Disabled` 的 **`Above 4GB MMIO BIOS assignment`**（独立于
+   `Above 4G Decoding`）。开启后固件把 BAR1 放到 **`0x6000000000`**
+   （`3 × 128 GB`，对 `2G–128G` 天然对齐）。
+3. **工作配置**：`rebar = 11/9` + `rebar_then_tx` + `reconnect = off`。
+   EFI 阶段 target 11（2G）在新基址对齐、不再截断；交棒后 Windows PCI
+   arbiter 把 BAR3 挪到 `0x7880000000`，给 2080 Ti 分配
+   **`0x7000000000–0x77ffffffff`（32768 MiB / size_idx 15）**。ssdiag 读回：
+   `BAR1 current 32768 MiB (size_idx 15)`、`CANARY intact`、
+   `VERDICT [turing]: UNLOCKED`。**`15/9` 一步到位仍进不去系统**（与本机实验
+   一致：EFI 阶段直接要 32G 太大）；正确路径是"EFI target 11（2G）+ advertise 9
+   （9+6=idx15）→ Windows 扩到 32G"，不能把 target 直接设 15。
+4. **性能零负作用**（同曲线 850 mV @ 1815–1830 MHz，Mem 1825/7299，375 W/330 A）：
+
+   | 测试 | 256M 解锁态 | 32G ReBAR 解锁态 | 变化 |
+   |---|---:|---:|---|
+   | 4096³ FP16→FP32 | 98.26（峰 102.50） | 97.16（峰 102.14） | 持平 |
+   | 8192³ FP16→FP32 | 97.26（峰 101.68） | 97.21 | 持平，59.45 TF/GHz |
+   | Pinned H2D / D2H | — | **6.16 / 6.13 GB/s** | PCIe 3.0 x8 跑满 |
+   | ComfyUI Anima 1.0MP | 3.33 s | **3.296 s**（最快 3.28） | −0.034 s（+1.0%） |
+
+5. **判读**：对齐规则成立，且给出了正确的修复层——loader 护栏阻止挂死，
+   BIOS 的 64 位 MMIO 赋值给 OS arbiter 提供可扩展基址；BIOS 无该项的机器
+   仍应保持 256M 并放弃大 BAR。8/9 的 Code 43 说明"广告开大"单独不够，
+   父桥/基址必须先到位。
+6. **一个读数口径待核**：ssdiag 的 `BAR1 supported [256M/128M/64M]` 仍显示
+   原厂三项，而 `current 32768 MiB`。supported 列表与 loader 的 0x610 广告位/
+   PCIe cap 之间的关系可能是 ssdiag 解码口径问题，也可能是交棒后 cap 镜像的
+   表现；不影响"current + readback 是判据"，但后续值得对照。
 
 ## 边界
 
@@ -190,11 +237,16 @@ ssdiag（组 1/2 只有性能基线）。
 - 单卡、单平台；INT8 只有 Krea2 一个工作流。
 - 后续 nvoc 数字为报告者自测（同卡同曲线、中位+峰值口径已给）；持续 ~300 W 受
   单路 8-pin/PCIe 保护限制，不是策略上限。
-- **建议的下一轮（8/9，保守 8/6）**：target 8 = 256M，对 `0x50000000` 天然对齐，
-  EFI 阶段保持可用窗口不变；广告 9 = 顶到 size_idx 15（32G），广告 6 = 顶到 4G。
-  EFI 只把能力广告开大，交棒后由 Windows PCI arbiter 决定是否重分配大 BAR：
-  若 Windows 接受并在对齐基址上给出大窗口，即为该机稳定配置；若保持 256M，
-  至少不挂（安全负结果）。失败恢复路径同前：删 `tx.ini` + 完全断电。
-- tx-rebar 失败为一次 2 GB 尝试：无 loader 日志附件，256M 原窗未受影响、断电恢复；
-  写前对齐护栏已于 2026-12-06 实现（`rebar_check_target`，`mmio`/`ecam` 两条路由
-  同一道闸），只读父桥窗口诊断 + 可选搬运臂仍为建议。
+- **建议的下一轮（8/9，保守 8/6）→ 2026-12-07 已实测**：两次冷启均安全不挂，
+  但设备管理器报 `Code 43`——4G 以下空间不足，Windows 未搬 BAR1；说明该实验
+  在低基址机器上的负结果是 Code 43 而非挂死（安全但不满足）。后续破局见上
+  （BIOS 隐藏项 + 11/9）。失败恢复路径同前：删 `tx.ini` + 完全断电。
+- tx-rebar 的 2 GB 失败已于 2026-12-07 破局：隐藏 BIOS 项抬高 BAR1 后 11/9
+  正常、Windows 扩到 32G；8/9 与 8/6 在低基址下仅 Code 43（不挂）。写前对齐
+  护栏已于 2026-12-06 实现（`rebar_check_target`，`mmio`/`ecam` 两条路由同一
+  道闸），只读父桥窗口诊断 + 可选搬运臂仍为建议。
+- 8/9、8/6、11/9、15/9 各一次冷启（n=1）；Code 43 判读来自设备管理器，
+  没有 PCI arbiter 决策日志。32G 性能 A/B 为同曲线单轮，无长稳。
+- BIOS IFR 修改在非官方 `Q1HY-Final.rom`（BIOS 串 `By Leo-Final`）上进行，
+  换 BIOS 版本即失效；`Above 4GB MMIO BIOS assignment` 与 `Above 4G Decoding`
+  是两个独立项。
