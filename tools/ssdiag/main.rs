@@ -5608,6 +5608,21 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             println!();
         }
     }
+    if fam == "ada" {
+        // AD102 relocation (ad102-fuse-map, issue #328): GPC10/11's raw
+        // OPT_TPC_GPCn_DISABLE moved to 0x820BA0/0x820BA4 because 0x820788/
+        // 0x82078C are GPC0/1 _RECONFIG on AD10x; the contiguous 0x820760+4g
+        // TPC_DIS row above therefore reads 0 at the GPC10/11 slots even
+        // when those GPCs are cut (0x820780/84 at the GPC8/9 slots stay 0
+        // too - the GPC8/9 raw fuses are not located yet). Validated on two
+        // external 2689 dies (each carries 0x3F here exactly when its
+        // STATUS_OPT_TPC_GPC10/11 shows the cut).
+        print!("  TPC_DIS_ADA    {}", off_h(0x0082_0BA0));
+        for i in 0..2u32 {
+            print!(" {}", cell_val(rd(0x0082_0BA0 + i * 4)));
+        }
+        println!("  (GPC10/11 raw disable, relocated)");
+    }
     if fam == "ampere" {
         // Fuse-domain capability summary (read-only). STATUS bit SET = TPC
         // fused OFF (v0.8.5), SM = 2 x enabled TPC on Ampere. This is what
@@ -5739,13 +5754,25 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 cell_val(e)
             );
         }
-        // Round 12 (4050L capture): per-FBP slice-defect array immediately
-        // after the 0x821200 DISABLE_FBP words - 4050L FBP0 reads 0x20 (bit 5
-        // = slice 1 inside the half-FBP dead-LTC nibble bits[7:4]=0xf0);
-        // L2-clean parts (4090/4080/4070S/4060L) read all-zero.
-        print!("  L2_DEF_FBP 0x821220+4f (per-FBP slice-defect):");
+        // Round 12 (4050L capture): slice mask array immediately after the
+        // 0x821200 DISABLE_FBP words - 4050L FBP0 reads 0x20 (bit 5 = slice 1
+        // inside the half-FBP dead-LTC nibble bits[7:4]=0xf0); L2-clean parts
+        // (4090/4080/4070S/4060L) read all-zero.
+        // 2026-12-07 calibration (ad102-fuse-map, issue #328): 0x821220 is
+        // the chip-probe DISABLE copy, not the defect bank - the Gigabyte
+        // 2689 whose FBP3 was probe-disabled reads 0xFF here while the DEF
+        // bank at 0x821240 stays zero. The earlier "DEF" label was a
+        // GA100-era carry-over; both banks are printed now, DEF as a
+        // candidate (populated cases so far: a 4090 FBP5 slice and a 2689
+        // GPC11 cut, both defect-driven).
+        print!("  L2_CP_FBP 0x821220+4f (per-FBP slice chip-probe disable copy):");
         for f in 0..8u32 {
             print!(" {}", cell_val(rd(0x0082_1220 + f * 4)));
+        }
+        println!();
+        print!("  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate):");
+        for f in 0..8u32 {
+            print!(" {}", cell_val(rd(0x0082_1240 + f * 4)));
         }
         println!();
         // #237 round 6: OBJFUSE +0x248 companion words (0x557bd4 dispatch on

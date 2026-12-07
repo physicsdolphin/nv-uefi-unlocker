@@ -1175,6 +1175,17 @@ def report(bar, tag="", devpath=None):
                 b = badf_bucket(v)
                 cells.append(f"{v:#010x}")
             print(f"  {label:<10} [{chunk:>2}] " + " ".join(cells))
+    if fam == "ada":
+        # AD102 relocation (ad102-fuse-map, issue #328): GPC10/11's raw
+        # OPT_TPC_GPCn_DISABLE moved to 0x820BA0/0x820BA4 because 0x820788/
+        # 0x82078C are GPC0/1 _RECONFIG on AD10x; the contiguous 0x820760+4g
+        # TPC_DIS print above therefore reads 0 at the GPC10/11 slots even
+        # when those GPCs are cut (0x820780/84 at the GPC8/9 slots stay 0
+        # too - the GPC8/9 raw fuses are not located yet). Validated on two
+        # external 2689 dies (each carries 0x3F here exactly when its
+        # STATUS_OPT_TPC_GPC10/11 shows the cut).
+        cells = " ".join(f"{bar.rd(0x0082_0BA0 + 4 * i):#010x}" for i in range(2))
+        print(f"  TPC_DIS_ADA [ 0] {cells}  (GPC10/11 raw disable, relocated)")
     print("  note: ga100 offsets, NV_FUSE_OPT_ prefix dropped; badf5040 = PL0-blocked (exists-behind-PLM OR")
     print("  cross-block absence - the filter precedes decode); plain value = GA100 semantics;"
           " ffffffff/badf1100 = not decoded here")
@@ -1292,12 +1303,20 @@ def report(bar, tag="", devpath=None):
         else:
             pred_s, marks = "n/a", ""
         print(f"    FBP[{f}] {AD10X_L2_CAND_FBP + 4 * f:#010x} cand={c:#010x} sw={s:#010x} eff={e:#010x} pred={pred_s}{marks}")
-    # Round 12 (4050L capture): per-FBP slice-defect array immediately after
-    # the 0x821200 DISABLE_FBP words - 4050L FBP0 reads 0x20 (bit 5 = slice 1
+    # Round 12 (4050L capture): slice mask array immediately after the
+    # 0x821200 DISABLE_FBP words - 4050L FBP0 reads 0x20 (bit 5 = slice 1
     # inside the half-FBP dead-LTC nibble bits[7:4]=0xf0); L2-clean parts
     # (4090/4080/4070S/4060L) read all-zero.
-    defs = [bar.rd(0x0082_1220 + 4 * f) for f in range(8)]
-    print("  L2_DEF_FBP 0x821220+4f (per-FBP slice-defect): " + " ".join(f"{v:#010x}" for v in defs))
+    # 2026-12-07 calibration (ad102-fuse-map, issue #328): 0x821220 is the
+    # chip-probe DISABLE copy, not the defect bank - the Gigabyte 2689 whose
+    # FBP3 was probe-disabled reads 0xFF here while the DEF bank at 0x821240
+    # stays zero. The earlier "DEF" label was a GA100-era carry-over; both
+    # banks are printed now, DEF as a candidate (its populated cases so far
+    # are a 4090 FBP5 slice and a 2689 GPC11 cut, both defect-driven).
+    cp = [bar.rd(0x0082_1220 + 4 * f) for f in range(8)]
+    df = [bar.rd(0x0082_1240 + 4 * f) for f in range(8)]
+    print("  L2_CP_FBP 0x821220+4f (per-FBP slice chip-probe disable copy): " + " ".join(f"{v:#010x}" for v in cp))
+    print("  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): " + " ".join(f"{v:#010x}" for v in df))
     # #237 round 6: OBJFUSE +0x248 companion words (0x557bd4 dispatch on
     # fbp) - nonzero on the 4090/3060 would make them the DEF-array
     # candidate that round 4 failed to find at the DEF window.

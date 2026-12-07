@@ -133,6 +133,32 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   0.8.23 只吸收原始扫描数据可独立复现的事实（尾段 0x240..0x2ff、11-bit 记录
   形状、窗口/烧写就绪分层），并把这些事实的出处与边界写进
   [fuserow-ff-grammar](fuserow-ff-grammar.md) §六。
+- **[ad102-fuse-map](https://github.com/nvmmonkey/ad102-fuse-map)**
+  （nvmmonkey，MIT；issue #328）：**AD102（Ada）只读熔丝影射表**——5 颗
+  `10de:2689`（4× ZOTAC + 1× Gigabyte，五颗不同 PDI）+ 2× `10de:2684` 参照，
+  133 个 `NV_FUSE` 影子偏移，采集脚本 `O_RDONLY` 打开 + `PROT_READ` 映射
+  （内核级只读，无任何写路径），每颗卡的发布规格可由熔丝位独立复算——
+  4090 128 SM/16384 CUDA/384-bit/24 GB/72 MB L2/176 ROP、4070 Ti SUPER
+  66 SM/8448/256-bit/16 GB/48 MB L2/96 ROP，5/5 全中。命名沿用 GA102
+  `dev_fuse` 约定（90hx-vfi 的上游头），但**值全部自采、不导入泄露 SDK 派生
+  的 `ga102_fuse_map.json`**——与本项目对 90hx-vfi 的导入纪律一致。本仓库
+  2026-12-07 独立复算（不经其脚本、只解析原始 dump）：切分掩码语义、L2/ROP
+  计数、CP/DEF 分账全部对上；**并修正其 finding 3**——README 表只列了 3 颗
+  2689，`data/` 实有 5 颗，其中 `addc…` 样本带非零 `*_DEFECTIVE`（GPC11 +
+  ROP），即 DEF 账在缺陷驱动的切分上会被写入，零值只说明该切分未被 DEF 记录
+  （"零不是无瑕证明"结论不变，读法 (b)"该分箱流程完全不写 DEF"被证伪）。
+  吸收进本仓的知识：① AD102 的 GPC10/11 原始 disable 熔丝搬迁到
+  `0x820BA0/0x820BA4`（`0x820780/84` 在 GPC8/9 位置读 0——本仓"连续
+  `0x820760+4g`"打印对 Ada 高位 GPC 的边界由此标注）；② `0x821220+4f` 是
+  per-FBP slice 的**chip-probe 副本**、`0x821240+4f` 是 DEF 账（本仓
+  4050L 时代的 "L2_DEF_FBP@0x821220" 标签据此校准，DEF 账另行打印）；
+  ③ 其"三个无名阵列"猜想与本仓 GA100/Ada 词典互证：`0x820DBC` = GA100-era
+  `PES_STATUS` 每 GPC 阵列、`0x822880` = 本仓 `AD10X_ROP_PER_GPC_BASE`
+  （`0x822000` 的 Page-2 有效副本，+0x880 规则）、`0x822200` 仍未定。
+  其 dump 同时独立佐证本仓解锁域前提：七份样本 `EN_SW_OVERRIDE=1` /
+  `OPT_FEATURE_FUSES_OVERRIDE_DISABLE=0`（AGENTS §3.2）全部成立。
+  落点：[diag-unlock.py](../tools/diag-unlock.py) 的 Ada 熔丝面注释与标签、
+  issue #328 评审。
 - **[pico-ga100vfi](https://github.com/dalzyu/pico-ga100vfi)**（dalzyu）·
   **[rp2040-glitch-tool](https://github.com/JosiahWhite/rp2040-glitch-tool)**
   （JosiahWhite）：GA100 电压故障注入的 RP2040/RP2350 工具线（I2C-only 四线方案与
