@@ -1,0 +1,101 @@
+# Yeston RTX 3050 6GB（GA107，`2584`）/ Dell OptiPlex 5060（Q370）：v2.2.0 裸机 GSP 复位 EIO 根因与修复（issue #329）
+
+来源：[issue #329](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/329)，
+2026-12-07，作者 flash114。报告者构建自报 **v2.2.0 TX**（commit
+`0c6980219874a0f5febe0befa95fd569ab4e4ac9`，仅本地确认 UI 改动、事务逻辑不变）。
+硬件：GA107 `10de:2584`（subsys `10de:1846`），6GB Micron GDDR6 96-bit，
+VBIOS `94.07.91.00.52`；Dell OptiPlex 5060 / Q370 / i5-8500 / BIOS 1.32.0；
+Windows 11 Pro，驱动 610.47；iGPU UHD 630 持 console，dGPU 纯计算；
+UEFI U 盘启动，Secure Boot 关，ReBAR 关，VBIOS 未改。
+
+**结论：v2.2.0 回归（DMACTL scrub 轮询顺序），不是 GA107/Q370 平台不兼容。**
+修复 commit `c560b5e`；复测构建 `2.2.1-329fix-diag.efi` 附于
+[v2.1.10-diag.1 pre-release](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.1.10-diag.1)。
+
+## 原始文件
+
+| 文件 | 行数 | SHA-256 |
+|---|---:|---|
+| [`loader_20261206-174123.log`](loader_20261206-174123.log) | 391 | `61191eef7c95b2c078878efa053a0090f183f4723cef72e968fd26799b7227cd` |
+| [`comment-rootcause.md`](comment-rootcause.md) | 30 | `d070f85e4879fa724c8bceb22a9bcc4f1d1267d26d38836da943f191beebe3af` |
+
+日志为 issue 附件原件（GitHub user-attachments files/35956106）；评论正文为
+2026-12-07 根因回复逐字存档（[#issuecomment-7469551652](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/329#issuecomment-7469551652)，
+含修正后的 gpu-unlock PR #294 跨仓库链接）。
+
+## 根因机制
+
+`0xbadf5620` = Falcon PRI 块**特权锁定**毒值：GA10x 引擎复位把 BCR 抹回
+`0x110`（RISC-V 核选中），RISC-V 选中期间 Falcon 寄存器块读回锁定；
+**BCR→Falcon 切换才释放锁定**——上游 `kflcnSwitchToFalcon_GA102` 注释原文
+"Switch the core to FALCON. **Releases priv lockdown.** Should not be called
+while in reset. See bug 200586493"
+（`reference/open-gpu-kernel-modules/.../arch/ampere/kernel_falcon_ga102.c` L122-124）。
+
+v2.2.0 携带 2026-12-01 为 Turing scrub 竞态加的 DMACTL 轮询
+（gpu-unlock PR #294 借件，本仓 commit `6c1d36b`/`8eced5c`），位置在
+**BCR 切换之前**。GA107 复位后 Falcon 块上锁 → 轮询读 `0xbadf5620` →
+`poll_us` 把 badf 判成**硬 EIO（不可读）而非可容忍超时** → `falcon_reset`
+在"释放锁定的 BCR 切换"执行前中止。SEC2 scrubber 路径同样 EIO 但被调用方
+容忍；GSP/FWSEC 路径致命。
+
+### 日志证据链（行号对归档原件）
+
+| 行 | 事实 |
+|---:|---|
+| 209-240 | AUTH-SCAN：SEC2 大部分 falcon 偏移 badf5620（冷态 RISC-V 选中锁定，MBOX/HWCFG/CAPS/ENG_RESET/BCR 例外可读）；GSP 全可读 |
+| 240 | **BCR：gsp=`0x1`（Falcon 选中+VALID）/ sec2=`0x110`（RISC-V 选中）** |
+| 214/217 | 复位前 GSP CPUCTL=`0x10`（halted）、DMACTL=`0x80`——全可读 |
+| 246-250 | SEC2 复位 → `poll inaccessible: reg=0x84010c last=0xbadf5620` → scrubber EIO（容忍，"community chain shape"） |
+| 303-308 | GSP 复位 → HWCFG2 bit12 等待静默通过（scrub 已完成、引擎已出复位）→ `poll inaccessible: reg=0x11010c last=0xbadf5620` → **致命 EIO** |
+| 319 | HANDOFF-OUT：feat_plm=`0xffffff8f`，选择子未写，卡保持锁定，Windows 正常接管 |
+
+### 为什么"以前 30 系没遇到过"
+
+- **#195**（v2.1.10）与 **#277**（v2.1.12-rc4，GA107 OVMF/vfio）都在 DMACTL
+  轮询存在之前——旧顺序里 HWCFG2 等待（锁定下仍可读）通过后直接 BCR 切换解锁。
+- **复位后是否上锁是 die 相关**：本仓 [#323 归档](../2216-z690-323/)
+  （GA102 `2216`/Z690，**同为 v2.2.0**）复位后同样 `BCR before=0x110`，但
+  DMACTL 轮询静默通过、切换后全链绿
+  （`followup-s3-s4/loader-boot3-cold-before-s3.log` L296-300）。
+  GA102 不上锁、GA107 上锁——同版本只有这张 3050 炸。
+- 内核 GA102 的 scrub 等待（`kflcnWaitForResetToFinish_GA102`，同文件
+  L243-264）**只轮询 HWCFG2**；DMACTL 轮询是 `kflcnWaitForResetToFinish_TU102`
+  的 Turing 专属 workaround，不该无条件套到 GA10x。`6c1d36b` 提交信息
+  "GA10x unchanged" 的假设漏掉了 badf→EIO 这条路。
+
+## 修复（commit `c560b5e`）
+
+`loader/src/tx.rs` `falcon_reset`：DMACTL scrub 轮询整体挪到 BCR 切换块
+**之后**。安全性：HWCFG2 bit12 等待已确认复位完成才进切换（bug 200586493
+"不可在复位中切 BCR" 满足）；Turing 语义保留——BCR park 的 10ms stall 已覆盖
+~20µs scrub 窗口，轮询仍在首次 ucode 写入前。GA102/AD10x 行为不变
+（复位后 DMACTL 本就可读，挪序无副作用）。
+
+sim 因果对（`sim/src/transaction.rs` + `scenarios2.rs`）：
+- 新故障 `ga107_dmactl_priv_lock`（复位后 Falcon 块锁定至 BCR 切换）+
+  消融臂 `dmactl_poll_before_bcr`（v2.2.0 旧顺序）；
+- **t47**：修复顺序 → 切换解锁 → 轮询读到真值 → 全链绿；
+- **t48**：旧顺序 → `poll inaccessible reg=0x84010c last=0xbadf5620` → booter 阶段 EIO。
+
+验证：`cargo xt` 全工作区绿（sim 174 场景含 t47/t48）；`cargo efi-tx` 编译绿。
+
+## 复测构建 provenance
+
+| 项 | 值 |
+|---|---|
+| 源码 | `main@c560b5e`（本归档同轮提交） |
+| 构建 | `cargo efi-tx`（TX 门控事务构建），workspace 版本临时自报 `2.2.1-329fix-diag`（构建后还原，不入库；沿 `2.2.1-nousbroot-diag` 先例） |
+| 资产 | `2.2.1-329fix-diag.efi`，SHA-256 `45fadd4ee0497c99dd7de0ce1c3264c7447c24ace60b7f6824224098586d9c9c` |
+| 发布 | 附加到 [v2.1.10-diag.1 pre-release](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.1.10-diag.1)（该 release 的 diag 追加资产位；**本资产是 TX 解锁构建**，与同页挂死族只读 diag 构建不同） |
+| 安装 | 保留 2.2.0 资产集（含 `v67-ga102-four-plm.bin`），只替换 `EFI/BOOT/BOOTX64.EFI`；确认门照常 |
+
+二进制不入 git（`release/` 二进制 gitignored）；banner 自报
+`nv-uefi-unlocker v2.2.1-329fix-diag`，日志可证跑的是哪个二进制。
+
+## 报告者侧状态
+
+失败发生在任何选择子写之前；HANDOFF-OUT 证实卡保持锁定、Windows 正常接管，
+无半写状态。正常断电循环即可，无需同会话重试（报告者已正确遵守）。
+早期 `scrubber did not complete` 行在 GA10x 上非致命（社区链形态；
+scrubber handoff 不是 GA10x 前提，gpu-unlock："GA102 has no scrubber"）。
