@@ -202,8 +202,9 @@ impl TxGpu<'_> {
 
 /// Falcon engine reset (unlock_610.c falcon_reset, 1:1):
 /// pre-reset HWCFG2 wait (timeout tolerated, HW bug 3419321) -> reset
-/// pulse with 10 propagation reads each way -> scrub wait -> optional
-/// RISC-V<->Falcon BCR switch -> chip id into the boot vector (+0x84).
+/// pulse with 10 propagation reads each way -> HWCFG2 scrub wait ->
+/// optional RISC-V<->Falcon BCR switch -> DMACTL scrub poll (post-switch,
+/// issue #329) -> chip id into the boot vector (+0x84).
 #[cfg(feature = "tx")]
 pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_falcon: bool) -> Result<(), TxError> {    info!("Falcon reset begin: base={base:#x} switch_to_falcon={switch_to_falcon}");
     // Pre-reset wait; ETIMEDOUT tolerated.
@@ -226,30 +227,6 @@ pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_
     }
     // Scrub wait (must complete).
     gpu.poll_us(base + 0xf4, 1 << 12, 0, 1_000_000, true)?;
-    // Turing scrub wait (gpu-unlock PR #294, silicon 10/10 vs 3/10 before):
-    // the HWCFG2 bit12 wait above is a NO-OP on TU10x - field-measured on a
-    // TU104, right after the reset DMACTL reads 0x7 (IMEM/DMEM scrub still
-    // running) while bit12 already reads 0, and DMACTL & 0x6 clears ~20 us
-    // later. A loader written mid-scrub never halts - reproduced on the
-    // TU106 bench 2026-12-01 (first six-direct round: NS stub + sanitize
-    // progressed, payload never landed, 5s CPUCTL-halt timeout, with an
-    // EARLIER revision of this fix polling the WRONG register 0x110 =
-    // DMATRFBASE and therefore passing instantly = inert). The kernel's
-    // kflcnWaitForResetToFinish_TU102 polls the DMACTL scrub bits instead
-    // (DMACTL = base + 0x10c; bits 1:2 = IMEM/DMEM scrubbing, bit 0 =
-    // DMA_RESET stays out of the mask); poll both (belt and braces).
-    // Tolerated timeout so GA10x behavior is unchanged even if a wedge
-    // reports stuck bits.
-    if let Err(e) = gpu.poll_us(base + 0x10c, 0x6, 0, 1_000, false) {
-        match e {
-            TxError::ETimeout { tolerated: true } => {
-                info!(
-                    "Falcon DMACTL scrub poll timed out (tolerated): base={base:#x} - continuing (the HWCFG2 wait governs GA10x)"
-                );
-            }
-            other => return Err(other),
-        }
-    }
     let hwcfg = gpu.read32(base + 0xf4)?;
     if hwcfg & (1 << 10) != 0 {
         if !switch_to_falcon {
@@ -285,6 +262,33 @@ pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_
                 // hung the HWCFG bit12 scrub wait on both engines (EIO). The
                 // switch-after-reset order matches unlock_610.c exactly.
             }
+        }
+    }
+    // Turing scrub wait (gpu-unlock PR #294, silicon 10/10 vs 3/10 before):
+    // the HWCFG2 bit12 wait above is a NO-OP on TU10x - field-measured on a
+    // TU104, right after the reset DMACTL reads 0x7 (IMEM/DMEM scrub still
+    // running) while bit12 already reads 0, and DMACTL & 0x6 clears ~20 us
+    // later. A loader written mid-scrub never halts (TU106 bench 2026-12-01;
+    // an earlier revision polled the WRONG register 0x110 = DMATRFBASE and
+    // passed instantly = inert). The kernel's kflcnWaitForResetToFinish_TU102
+    // polls the DMACTL scrub bits instead (DMACTL = base + 0x10c; bits 1:2 =
+    // IMEM/DMEM scrubbing, bit 0 = DMA_RESET stays out of the mask).
+    // MUST run AFTER the BCR switch (issue #329): on GA107 the reset leaves
+    // BCR at 0x110 (RISC-V selected) with the Falcon PRI block priv-locked -
+    // DMACTL reads 0xbadf5620, poll_us turns that into a hard EIO, and the
+    // reset aborted before the switch that releases the lockdown
+    // (kflcnSwitchToFalcon_GA102: "Releases priv lockdown", bug 200586493).
+    // GA102 does not lock post-reset, which is why the pre-switch order
+    // survived #323. On Turing the BCR park's 10 ms stall already covers the
+    // ~20 us scrub window. Tolerated timeout for a wedge with stuck bits.
+    if let Err(e) = gpu.poll_us(base + 0x10c, 0x6, 0, 1_000, false) {
+        match e {
+            TxError::ETimeout { tolerated: true } => {
+                info!(
+                    "Falcon DMACTL scrub poll timed out (tolerated): base={base:#x} - continuing (the HWCFG2 wait governs GA10x)"
+                );
+            }
+            other => return Err(other),
         }
     }
     let chip = gpu.read32(0)?;
@@ -1724,7 +1728,7 @@ pub fn run_transaction(
         }
     }
 
-    if family_is_turing(assets.family) {
+    if family_is_turing(assets.family) && !crate::tx::probe_file("\\tx-force-flr.txt") {
         // NO FLR on Turing: the FEAT PLM does NOT survive FLR there (13th
         // fire 2026-10-27: post-FLR plm relocked to 0xffffff8f, unlike Ada
         // where the AON island holds the unlock across FLR). The booter's
@@ -1732,6 +1736,18 @@ pub fn run_transaction(
         // chain shape, which hands the pre-OS state to the OS with zero
         // Xid and no reset.
         info!("TX-tu10x: FLR skipped (Turing FEAT PLM does not survive FLR - the unlock ships as-is; booter sanitize was the cleanup)");
+    } else if family_is_turing(assets.family) {
+        // \tx-force-flr.txt: force-FLR control arm (#286 TU116 bench).
+        // DXGKRNL 457/549 on both park and completion no-FLR handoffs matches
+        // the GA10x B7 no-FLR shape. Tests whether the driver accepts the
+        // clean post-FLR state even with the unlock lost. payload_mode=false
+        // skips the AON-survival assertion - the readback is the record.
+        info!("TX-tu10x: \\tx-force-flr.txt - FORCE FLR on Turing (control arm: unlock survival NOT asserted; driver acceptance is the verdict)");
+        tb::flr_phase(gpu, assets.family, false)?;
+        let plm_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_PLM as u64);
+        let ss0_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_SS0 as u64);
+        let ss1_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_SS1 as u64);
+        info!("FORCE-FLR Turing survival: plm={plm_rb:#010x} ss0={ss0_rb:#010x} ss1={ss1_rb:#010x} (0xffffffff => AON holds on this chip; 0xffffff8f => relocked, unlock lost - Windows driver verdict decides either way)");
     } else if crate::tx::probe_file("\\tx-no-flr.txt") {
         // \tx-no-flr.txt: hand the unlocked Ada/GA10x device to the OS
         // WITHOUT the FLR. Per-family semantics settled 2026-12-01: Turing

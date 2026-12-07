@@ -91,6 +91,18 @@ pub struct Faults {
     /// (HWCFG2-only wait) so the causal pair is testable - window
     /// present + poll skipped = the never-halt corruption.
     pub skip_dmactl_poll: bool,
+    /// GA107 post-reset Falcon PRI priv-lock (issue #329): the engine
+    /// reset wipes BCR to 0x110 (RISC-V selected) and the Falcon block
+    /// reads 0xbadf5620 until the BCR->Falcon switch releases the
+    /// lockdown (kflcnSwitchToFalcon_GA102 "Releases priv lockdown",
+    /// bug 200586493). GA102 does not lock post-reset (#323 carried on
+    /// the same v2.2.0). The DMACTL scrub poll must run AFTER the switch.
+    pub ga107_dmactl_priv_lock: bool,
+    /// Ablation arm for the lock above: models the v2.2.0 PRE-FIX order
+    /// (DMACTL scrub poll BEFORE the BCR switch). poll_us turns the badf
+    /// read into a hard EIO, not a tolerated timeout, so falcon_reset
+    /// aborts before the unlock - the #329 regression.
+    pub dmactl_poll_before_bcr: bool,
 }
 
 /// Payload return-path shape (canonical falcon_hs `wait_plm` split).
@@ -495,6 +507,26 @@ impl<'a> Transaction<'a> {
         self.gpu.write(regs::SEC2_RESET, 0);
         if self.gpu.read(regs::SEC2_RESET) & 1 != 0 {
             return Err(PhaseError::new("booter", "reset never de-asserted"));
+        }
+        // GA107 post-reset Falcon PRI priv-lock (issue #329): the reset
+        // leaves BCR at 0x110 (RISC-V selected) and the Falcon block reads
+        // 0xbadf5620 until the BCR->Falcon switch releases the lockdown.
+        // poll_us turns that badf into a hard EIO (NOT a tolerated timeout),
+        // so a DMACTL scrub poll placed BEFORE the switch aborts falcon_reset
+        // before the unlock - the v2.2.0 regression. The fix polls AFTER the
+        // switch. The same falcon_reset shape kills the GSP/FWSEC reset
+        // fatally (reg=0x11010c) and the SEC2 scrubber reset tolerably
+        // (reg=0x84010c); the SEC2 fire is modeled here, per the convention
+        // below.
+        if self.faults.ga107_dmactl_priv_lock {
+            if self.faults.dmactl_poll_before_bcr {
+                return Err(PhaseError::new(
+                    "booter",
+                    "poll inaccessible reg=0x84010c last=0xbadf5620: DMACTL scrub poll ran before the BCR->Falcon switch that releases the GA107 post-reset priv-lockdown (issue #329) - hard EIO aborts falcon_reset before the unlock",
+                ));
+            }
+            self.gpu.write(SEC2_BCR, 1); // BCR->Falcon releases the lockdown
+            self.note("GA107 post-reset priv-lock released by BCR->Falcon switch - DMACTL scrub poll reads post-reset (issue #329 fixed order)");
         }
         // Falcon DMACTL scrub window (PR #294 borrow): on TU10x the
         // HWCFG2 bit12 wait is a no-op while the IMEM/DMEM scrub still

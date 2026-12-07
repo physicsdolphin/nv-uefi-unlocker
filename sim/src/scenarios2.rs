@@ -821,6 +821,41 @@ fn t46_dmactl_scrub_window_skip_never_halts() {
     assert!(err.reason.contains("0x8400100"), "{err:?}");
 }
 
+/// GA107 post-reset Falcon priv-lock (issue #329): the fixed falcon_reset
+/// polls DMACTL AFTER the BCR->Falcon switch that releases the lockdown,
+/// so the poll reads a real value and the boot carries.
+#[test]
+fn t47_ga107_priv_lock_fixed_order_carries() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx = Transaction::new(
+        &mut gpu,
+        Faults { ga107_dmactl_priv_lock: true, ..Default::default() },
+    );
+    let report = tx.run().expect("the post-switch DMACTL poll must read past the GA107 priv-lock");
+    assert!(report.unwind_clean && report.selectors_written);
+    assert!(
+        tx.log().iter().any(|l| l.contains("priv-lock released by BCR->Falcon switch")),
+        "the unlock line must be on the log"
+    );
+}
+
+/// The v2.2.0 regression (pre-fix order): the DMACTL scrub poll runs BEFORE
+/// the BCR switch, reads 0xbadf5620, and poll_us turns it into a hard EIO -
+/// falcon_reset aborts before the unlock. Pinned as the #329
+/// "poll inaccessible reg=0x84010c last=0xbadf5620" shape.
+#[test]
+fn t48_ga107_priv_lock_pre_switch_poll_aborts() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx = Transaction::new(
+        &mut gpu,
+        Faults { ga107_dmactl_priv_lock: true, dmactl_poll_before_bcr: true, ..Default::default() },
+    );
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "booter");
+    assert!(err.reason.contains("0xbadf5620"), "{err:?}");
+    assert!(err.reason.contains("before the BCR->Falcon switch"), "{err:?}");
+}
+
 #[test]
 fn t44_fwsec_only_handoff_residue_bracket() {
     // Loader analog of \tx-fwsec-only.txt (issue #286 residue bracket,
