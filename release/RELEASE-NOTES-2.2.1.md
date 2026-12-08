@@ -40,7 +40,7 @@
 ## 三、2.2.0 → 2.2.1 的其余 loader 增量（均非默认行为变更）
 
 - `\tx-tolerate-spin.txt`（#286）：booter 卡在 starved read-type service doorbell、但 pre-FLR 读回显示 PLM 写已落地时，显式选择跳过紧急 FLR、把解锁和 release 交给 OS；**marker 才启用，默认关**。
-- **tx-rebar 整除守卫 + 写前 BAR1 读回（D#324）**：`mmio`/`ecam` 两条路由在**任何写之前**读回 BAR1 base（cfg `0x14`/`0x18`），目标 aperture 必须**整除**基址（`base & (size-1) == 0`）；不满足立即 `REBAR: REFUSED` 并打印基址及其最大 2 的幂因子，**广告和控制零写**。D#324 的 `0x50000000`（5×256M）在 2G 目标下被硬件截到 0，旧实现只读回控制寄存器，所以 "readback-verified" 通过、交棒才挂；新守卫把识别提前到写前。只在 tx-rebar 臂生效；父桥窗口容量仍未读回——基址对齐通过但窗口不足的机器仍可能失败（`docs/tx-ini.md` 已注明）。
+- **tx-rebar 整除守卫 + 写前 BAR1 读回（[D#324](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/324)）**：`mmio`/`ecam` 两条路由在**任何写之前**读回 BAR1 base（cfg `0x14`/`0x18`），目标 aperture 必须**整除**基址（`base & (size-1) == 0`）；不满足立即 `REBAR: REFUSED` 并打印基址及其最大 2 的幂因子，**广告和控制零写**。[D#324](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/324) 的 `0x50000000`（5×256M）在 2G 目标下被硬件截到 0，旧实现只读回控制寄存器，所以 "readback-verified" 通过、交棒才挂；新守卫把识别提前到写前。只在 tx-rebar 臂生效；父桥窗口容量仍未读回——基址对齐通过但窗口不足的机器仍可能失败（`docs/tx-ini.md` 已注明）。
 - POST-BOOT WITNESS-TU10X：`0x1480-0x148c` 复位见证读回（诊断）。
 - #286 pre-FLR ss readback：booter 失败路径在 emergency FLR 之前补一次选择子读回（诊断）。
 - maker/资产工具按 2.2.1 重建；`falcgen 0.3.1` 与 Secure Boot 制证脚本均与 2.2.0 逐字节相同（哈希一致）。
