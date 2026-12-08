@@ -33,7 +33,7 @@
 3. v2.1.11 自己的 `falcon_dma_unblock` 就在 `falcon_reset` 之后写并读回 `base+0x10c`；#277 的 GA107 在同一代码上全链成功——**切换后 DMACTL 可读，已经由 2.1.11 在 GA107 上现场证明**。
 4. `c560b5e` 只把同一个轮询整体移到 BCR 切换块之后；切换前仍只有 HWCFG2 等待、`hwcfg` 读取与 BCR 读写，这些寄存器在锁定态下均可读（#329 日志已证）。Turing 的 `switch_to_falcon=false` 路径先 park BCR 并 stall 10 ms，覆盖 PR #294 实测的 ~20 µs scrub 窗口；轮询仍在首次 ucode 写入之前。五个复位调用点全部覆盖。
 
-**验证**：`cargo xt` 全绿，sim 库 175 项含新增因果对 **t47**（修复顺序 → 切换解锁 → 轮询读真值 → 全链绿）与 **t48**（旧顺序 → `poll inaccessible reg=0x84010c last=0xbadf5620` → 阶段 EIO）。`cargo efi-tx` 编译绿。现场复测构建 `2.2.1-329fix-diag.efi`（同 loader 代码，banner 自报）挂在 [v2.1.10-diag.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.1.10-diag.1)，**#329 报告者尚未回传结果**；本正式版不把"现场已绿"写成既成事实。
+**验证**：`cargo xt` 全绿，sim 库 175 项含新增因果对 **t47**（修复顺序 → 切换解锁 → 轮询读真值 → 全链绿）与 **t48**（旧顺序 → `poll inaccessible reg=0x84010c last=0xbadf5620` → 阶段 EIO）。`cargo efi-tx` 编译绿。**#329 报告者已用官方 v2.2.1 复测成功**：两次 Falcon reset 通过、FWSEC/WPR2 verified、选择子过 PCIe FLR 与 Windows 驱动 init；FP16 14.25→23.61、BF16 13.13→24.52、TF32 6.08→11.80 TFLOPS，数值精度与 stock 一致。Secure Boot + BitLocker 复现走 FAQ **路线 B（MOK + shim，key enrollment）**：固件 `db` 只验微软签名 shim，shim 用 `MokList` 的用户 MOK 验 loader；`PK/KEK/db/dbx` 未变，Secure Boot 保持开启，BitLocker 未挂起。现场记录与复现包摘要见 `docs/evidence/issue329-ga107-dmactl-lock/`。
 
 **行动**：30 系用户（尤其 GA107/RTX 3050 6GB）换 `BOOTX64.EFI.2.2.1`。预期日志：`Falcon reset: BCR before = 0x00000110` → `BCR after switch = 0x00000001` 出现在 DMACTL 轮询之前；不再出现 `0x11010c`/`0x84010c` 的 `0xbadf5620`；事务继续到 `fwsec ok (WPR2 verified)` → booter → 选择子读回。
 

@@ -11,6 +11,7 @@ UEFI U 盘启动，Secure Boot 关，ReBAR 关，VBIOS 未改。
 **结论：v2.2.0 回归（DMACTL scrub 轮询顺序），不是 GA107/Q370 平台不兼容。**
 修复 commit `c560b5e`；复测构建 `2.2.1-329fix-diag.efi` 附于
 [v2.1.10-diag.1 pre-release](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.1.10-diag.1)。
+**2026-12-07 报告者用官方 v2.2.1 复测成功**（见“现场确认”）。
 
 ## 原始文件
 
@@ -18,6 +19,8 @@ UEFI U 盘启动，Secure Boot 关，ReBAR 关，VBIOS 未改。
 |---|---:|---|
 | [`loader_20261206-174123.log`](loader_20261206-174123.log) | 391 | `61191eef7c95b2c078878efa053a0090f183f4723cef72e968fd26799b7227cd` |
 | [`comment-rootcause.md`](comment-rootcause.md) | 30 | `d070f85e4879fa724c8bceb22a9bcc4f1d1267d26d38836da943f191beebe3af` |
+| [`comment-success.md`](comment-success.md) | 22 | `5d420e04d1d03bb85ca62a049ab58cacc6c0131617a57d7db1b11504c5fd8a81` |
+| [`comment-secureboot-package.md`](comment-secureboot-package.md) | 37 | `cc42586fab8e7edbf99121fe361ec9edfb994f006cac7578ba3e5a0f5c4f5457` |
 
 日志为 issue 附件原件（GitHub user-attachments files/35956106）；评论正文为
 2026-12-07 根因回复逐字存档（[#issuecomment-7469551652](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/329#issuecomment-7469551652)，
@@ -78,7 +81,7 @@ sim 因果对（`sim/src/transaction.rs` + `scenarios2.rs`）：
 - **t47**：修复顺序 → 切换解锁 → 轮询读到真值 → 全链绿；
 - **t48**：旧顺序 → `poll inaccessible reg=0x84010c last=0xbadf5620` → booter 阶段 EIO。
 
-验证：`cargo xt` 全工作区绿（sim 174 场景含 t47/t48）；`cargo efi-tx` 编译绿。
+验证：`cargo xt` 全工作区绿（sim 175 项含 t47/t48）；`cargo efi-tx` 编译绿。
 
 ## 复测构建 provenance
 
@@ -124,9 +127,24 @@ sim 因果对（`sim/src/transaction.rs` + `scenarios2.rs`）：
    10 ms stall 已覆盖 ~20 µs scrub 窗口。结论：2.2.0 的失败是“轮询早于唯一
    释放锁定的操作”造成的确定性回归，2.2.1 恢复的正是 2.1.11 的切换前序列。
 
+## 现场确认：官方 v2.2.1 成功（2026-12-07）
+
+报告者 flash114 在同一台 Yeston RTX 3050 6GB（GA107）/ Dell OptiPlex 5060 / Q370 上用官方 **v2.2.1** 复测成功：
+
+- 两次 Falcon reset 均通过，FWSEC 通过、WPR2 verified，选择子过 PCIe FLR 与 Windows 驱动 init；
+- FP16 14.25 → 23.61 TFLOPS（+65.7%）、BF16 13.13 → 24.52（+86.7%）、TF32 6.08 → 11.80（+94.0%）、INT8 11.11 → 13.66 TOPS（+23.0%，归因于持续频率差）；数值精度与 stock 一致；无超频、驱动改动、VBIOS 修改或功耗墙提升；最大采样功耗 69.53 W；
+- `SEC2 scrubber` 超时非致命，事务继续（与 #277/#323 同形）；
+- 原始评论逐字存档 [`comment-success.md`](comment-success.md)；官方资产 SHA-256 `3aa2b2c3…deba976`。
+
+## Secure Boot 复现包：路线 B（MOK + shim，key enrollment）
+
+报告者另附一份保留 Secure Boot + BitLocker 的复现包（`GitHub-Release-GA107-v2.2.1-SecureBoot.zip`，GitHub user-attachments files/36009396；原始评论存档 [`comment-secureboot-package.md`](comment-secureboot-package.md)，完整包不 vendor 入库）：
+
+- **路线 B（MOK + shim）**：固件 `db` 只验微软签名 shim → shim 用 `MokList` 里的用户 MOK 验 loader → loader 解锁；`MOK.der` 经 MokManager **`Enroll key from disk`** 登记（**不是** hash enrollment）；固件 `PK/KEK/db/dbx` 全程 byte-identical，Secure Boot 保持 True，BitLocker 保持 On/100%/XTS-AES-128，验证轮无 suspend、无 recovery。
+- **构建/签名**：tag `v2.2.1`（`e19a254`）+ 本地 GOP 可见确认 UI 补丁 → `cargo efi-tx` → 补 `.sbat`（shim ≥15.3 必需，否则 `0x1A` 且 MokManager 不出现）→ `sbsign` + `sbverify` + 独立 Authenticode 摘要复核。
+- **U 盘布局**：`EFI/BOOT/BOOTX64.EFI` = 微软签名 shim；`grubx64.efi` = 用户 MOK 签名的 loader；`mmx64.efi` = MokManager；`MOK.der` = 用户证书；资产仍在卷根。
+- **注意**：签的是 v2.2.1 源码 + 本地确认 UI 补丁的重建，不是官方二进制；官方 `BOOTX64.EFI.2.2.1` 未签名，每个用户需用自己的 MOK 重签（或 hash enrollment，重建即需重登记）。这与 FAQ 路线 B 的 #162/#210/#241/D#287 先例一致；本机是首个 GA107 + 活性 BitLocker 的路线 B 数据点。
+
 ## 报告者侧状态
 
-失败发生在任何选择子写之前；HANDOFF-OUT 证实卡保持锁定、Windows 正常接管，
-无半写状态。正常断电循环即可，无需同会话重试（报告者已正确遵守）。
-早期 `scrubber did not complete` 行在 GA10x 上非致命（社区链形态；
-scrubber handoff 不是 GA10x 前提，gpu-unlock："GA102 has no scrubber"）。
+2026-12-07：官方 v2.2.1 复测成功（见上），#329 闭环。原始失败轮发生在任何选择子写之前；HANDOFF-OUT 证实卡保持锁定、Windows 正常接管，无半写状态——报告者按规则断电重来，没有同会话重试。早期 `scrubber did not complete` 行在 GA10x 上非致命（社区链形态；gpu-unlock："GA102 has no scrubber"），成功轮同样出现。
