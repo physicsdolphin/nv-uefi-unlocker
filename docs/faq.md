@@ -582,7 +582,7 @@ USB4 隧道**直挂** eGPU（ASM2464PD，非独立 JHL 桥；[D#297](https://git
 
 ### 2026-12-08 更新：交接挂死族的 `\usbroot` 回退已退役（v2.2.1）
 
-上面的 #198/#239/#242/#327/D#297 挂死族在 2026-12-07 收敛到一条可复现的单变量：2.1.9→2.1.10 窗口引入的 `\usbroot` 子目录回退（`2ba4d37`）在 Insyde 固件上递归重入独占 SimpleFileSystem，留下日志看不见的状态，直到 OS loader 做文件系统操作时咬人。#242 的负控 arm B（只去掉回退）与 clean 构建逐行只差三条 `\usbroot\... fs open failed ACCESS_DENIED`，且报告者用退役后的 main 自建包在 Linux 取得 `VERDICT: UNLOCKED`。修复 `164b1f8` 已整体删除该回退；[v2.2.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.2.1) 正式版承载该修复。**这类机器请换用 `BOOTX64.EFI.2.2.1`（或 v2.2.1 的 zip），不要再停留在 v2.1.5。** Windows 侧交棒后回锁是 RTD3 的另一机制（见上一条与回锁节），不是这个回退。若 2.2.1 仍挂，附 `loader.log`——那说明该机还有第二机制。
+上面的 #198/#239/#242/#327/D#297 挂死族在 2026-12-07 收敛到一条可复现的单变量：2.1.9→2.1.10 窗口引入的 `\usbroot` 子目录回退（`2ba4d37`）在 Insyde 固件上递归重入独占 SimpleFileSystem，留下日志看不见的状态，直到 OS loader 做文件系统操作时咬人。#242 的负控 arm B（只去掉回退）与 clean 构建逐行只差三条 `\usbroot\... fs open failed ACCESS_DENIED`，且报告者用退役后的 main 自建包在 Linux 取得 `VERDICT: UNLOCKED`，随后用官方 v2.2.1 复测 Linux 与 Windows 均 `UNLOCKED`。修复 `164b1f8` 已整体删除该回退；[v2.2.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.2.1) 正式版承载该修复。**这类机器请换用 `BOOTX64.EFI.2.2.1`（或 v2.2.1 的 zip），不要再停留在 v2.1.5。** Windows 侧交棒后回锁是 RTD3/电源事件的另一机制（见上一条与回锁节），不是这个回退；#242 自建包那次的 Windows 回锁未控制显示模式、冷/热/S4 引导与 RTD3 键状态，不应归因于 loader 版本。若 2.2.1 仍挂，附 `loader.log`——那说明该机还有第二机制。
 
 <a id="secureboot"></a>
 

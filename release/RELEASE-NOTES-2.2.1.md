@@ -14,7 +14,7 @@
 
 **修复**：`164b1f8` 整体退役该回退——它结构上永远不可能成功（外层独占未释放），现场也没有一块盘通过它成功过。盘上仍带 `\usbroot\` 的形态现在由 `main.rs` 的 family-asset 预检点名（"assets are NOT at this stick's volume root … copy the CONTENTS"），随后跳过该卡，**不在错误位置尝试事务、不写任何寄存器**。
 
-**现场状态**：#242 报告者用退役后的 main 自建包已取得 Linux `VERDICT: UNLOCKED`（PLM/SS0/SS1 全对）；Windows 侧回锁是 **RTD3 运行时 D3** 的另一机制（ssdiag 自报 `RTD3 policy = absent` + canary cleared），不是 usbroot 回退。其余 Insyde 机（[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)/[D#297](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/297)/[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)）待回传复测，但机制同一。
+**现场状态**：#242 报告者先用退役后的 main 自建包取得 Linux `VERDICT: UNLOCKED`（PLM/SS0/SS1 全对），同一包的 Windows 侧回锁（ssdiag 自报 `RTD3 policy = absent` + canary cleared，符合 **RTD3 运行时 D3** 特征）；随后用**官方 v2.2.1** 复测，Linux 与 Windows 均 `UNLOCKED`（2026-12-08，issue 已闭环）。两次运行并非受控 A/B（显示模式、冷/热/S4 引导、RTD3 键状态、自建 commit 与资产来源均未固定），因此不把自建包的 Windows 回锁归因于 usbroot 修复或 loader 版本；交接挂死本身已由 v2.2.1 修复。其余 Insyde 机（[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)/[D#297](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/297)/[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)）待回传复测，但机制同一。
 
 **行动**：2.2.0 用户若属于上述机型，换 `BOOTX64.EFI.2.2.1` 即可；**不再建议停留在 v2.1.5**。Windows 回锁按 FAQ 的 RTD3 两条路处理（Nvidia-only 显示模式 + 正确的显示适配器键下 `EnableRuntimePowerManagement=0`）。
 
@@ -71,8 +71,8 @@
 
 ## 六、已知问题与边界
 
-- **Windows 交棒后回锁（RTD3，另一机制）**：EFI 解锁真实生效、进入 Windows 后被 runtime D3 清掉；#242 的 Linux `UNLOCKED` 与 Windows `NOT_UNLOCKED` 是同机同流程的干净对照。按 FAQ 的回锁节处理（Nvidia-only + `EnableRuntimePowerManagement=0`），不要归因于本版 loader。
-- **S4 休眠**：rebar 态挂死仍倾向为维护者台架特例；纯 SS 解锁休眠不受影响。
+- **Windows 交棒后回锁（RTD3/电源事件，另一机制）**：EFI 解锁真实生效，进入 Windows 后可能被 runtime D3 或一次平台电源/恢复事件清掉；判据是 ssdiag 的 `POWER: RTD3 policy` 与 canary。按 FAQ 的回锁节处理（Nvidia-only + 正确的显示适配器键下 `EnableRuntimePowerManagement=0`）。#242 的自建包曾出现 Windows 回锁，但官方 v2.2.1 在同机 Linux/Windows 均 `UNLOCKED`；两次运行未控制显示模式、冷/热/S4 引导与 RTD3 键状态，因此单次回锁不应直接归因于 loader 版本。维护者台架（G614JV，AD107，混合模式）也观察到冷重启解锁、休眠恢复不解锁——易失解锁会被恢复路径/电源事件清掉，loader 只在引导路径上重放。
+- **S4 休眠**：rebar 态挂死仍倾向为维护者台架特例；纯 SS 解锁休眠不受影响（此处指不挂死；保留性见上一条——G614JV 混合模式休眠恢复不保留解锁）。
 - **TU11x（GTX 16 系）**：legacy/GSP 两态 OS 接受度仍待 16 系硅验证；six-witness 判别式不受影响。
 - **EBUSY 拒绝路径**保持暗交棒（刻意设计：无 FLR、无 MMIO 写）。
 - 若某台 Insyde 机在 2.2.1 上仍交接挂死，说明还有第二机制，请附 `loader.log`；若 GA107 仍出现 `0xbadf5620` EIO，也请附完整日志——读回是唯一判据。
