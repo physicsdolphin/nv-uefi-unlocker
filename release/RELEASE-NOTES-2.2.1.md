@@ -14,7 +14,7 @@
 
 **修复**：`164b1f8` 整体退役该回退——它结构上永远不可能成功（外层独占未释放），现场也没有一块盘通过它成功过。盘上仍带 `\usbroot\` 的形态现在由 `main.rs` 的 family-asset 预检点名（"assets are NOT at this stick's volume root … copy the CONTENTS"），随后跳过该卡，**不在错误位置尝试事务、不写任何寄存器**。
 
-**现场状态**：#242 报告者用退役后的 main 自建包已取得 Linux `VERDICT: UNLOCKED`（PLM/SS0/SS1 全对）；Windows 侧回锁是 **RTD3 运行时 D3** 的另一机制（ssdiag 自报 `RTD3 policy = absent` + canary cleared），不是 usbroot 回退。其余 Insyde 机（#327/D#297/#198）待回传复测，但机制同一。
+**现场状态**：#242 报告者用退役后的 main 自建包已取得 Linux `VERDICT: UNLOCKED`（PLM/SS0/SS1 全对）；Windows 侧回锁是 **RTD3 运行时 D3** 的另一机制（ssdiag 自报 `RTD3 policy = absent` + canary cleared），不是 usbroot 回退。其余 Insyde 机（[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)/[D#297](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/297)/[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)）待回传复测，但机制同一。
 
 **行动**：2.2.0 用户若属于上述机型，换 `BOOTX64.EFI.2.2.1` 即可；**不再建议停留在 v2.1.5**。Windows 回锁按 FAQ 的 RTD3 两条路处理（Nvidia-only 显示模式 + 正确的显示适配器键下 `EnableRuntimePowerManagement=0`）。
 

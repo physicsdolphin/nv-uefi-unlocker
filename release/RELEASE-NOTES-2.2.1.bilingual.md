@@ -14,7 +14,7 @@
 
 **修复**：`164b1f8` 整体退役该回退——它结构上永远不可能成功（外层独占未释放），现场也没有一块盘通过它成功过。盘上仍带 `\usbroot\` 的形态现在由 `main.rs` 的 family-asset 预检点名（"assets are NOT at this stick's volume root … copy the CONTENTS"），随后跳过该卡，**不在错误位置尝试事务、不写任何寄存器**。
 
-**现场状态**：#242 报告者用退役后的 main 自建包已取得 Linux `VERDICT: UNLOCKED`（PLM/SS0/SS1 全对）；Windows 侧回锁是 **RTD3 运行时 D3** 的另一机制（ssdiag 自报 `RTD3 policy = absent` + canary cleared），不是 usbroot 回退。其余 Insyde 机（#327/D#297/#198）待回传复测，但机制同一。
+**现场状态**：#242 报告者用退役后的 main 自建包已取得 Linux `VERDICT: UNLOCKED`（PLM/SS0/SS1 全对）；Windows 侧回锁是 **RTD3 运行时 D3** 的另一机制（ssdiag 自报 `RTD3 policy = absent` + canary cleared），不是 usbroot 回退。其余 Insyde 机（[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)/[D#297](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/297)/[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)）待回传复测，但机制同一。
 
 **行动**：2.2.0 用户若属于上述机型，换 `BOOTX64.EFI.2.2.1` 即可；**不再建议停留在 v2.1.5**。Windows 回锁按 FAQ 的 RTD3 两条路处理（Nvidia-only 显示模式 + 正确的显示适配器键下 `EnableRuntimePowerManagement=0`）。
 
@@ -102,7 +102,7 @@ Assets: `BOOTX64.EFI.2.2.1` (TX transaction build), `BOOTX64.EFI.readonly.2.2.1`
 
 **Fix**: `164b1f8` retires the retry entirely. It could never succeed structurally (the outer exclusive open was still held), and no stick in the field ever succeeded through it. A stick that still carries the folder one level down is now named by the family-asset precheck in `main.rs` ("assets are NOT at this stick's volume root … copy the CONTENTS"); the card is then skipped, **no transaction is attempted at the wrong location and no register is written**.
 
-**Field status**: the #242 reporter's self-built main (retry retired) reached Linux `VERDICT: UNLOCKED` (PLM/SS0/SS1 all correct). The Windows relock is a separate **RTD3 runtime-D3** mechanism (ssdiag itself reports `RTD3 policy = absent` + canary cleared), not the usbroot retry. The other Insyde machines (#327/D#297/#198) have not yet returned retests, but the mechanism is the same.
+**Field status**: the #242 reporter's self-built main (retry retired) reached Linux `VERDICT: UNLOCKED` (PLM/SS0/SS1 all correct). The Windows relock is a separate **RTD3 runtime-D3** mechanism (ssdiag itself reports `RTD3 policy = absent` + canary cleared), not the usbroot retry. The other Insyde machines ([#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)/[D#297](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/297)/[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)) have not yet returned retests, but the mechanism is the same.
 
 **Action**: users on 2.2.0 with these machines only need to replace `BOOTX64.EFI` with `BOOTX64.EFI.2.2.1`; **staying on v2.1.5 is no longer the recommendation**. For the Windows relock, follow the FAQ's RTD3 routes (Nvidia-only display mode + `EnableRuntimePowerManagement=0` under the correct display-adapter key).
 
