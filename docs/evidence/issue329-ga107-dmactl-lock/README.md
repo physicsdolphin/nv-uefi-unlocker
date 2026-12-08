@@ -143,7 +143,7 @@ sim 因果对（`sim/src/transaction.rs` + `scenarios2.rs`）：
 - **路线 B（MOK + shim）**：固件 `db` 只验微软签名 shim → shim 用 `MokList` 里的用户 MOK 验 loader → loader 解锁；`MOK.der` 经 MokManager **`Enroll key from disk`** 登记（**不是** hash enrollment）；固件 `PK/KEK/db/dbx` 全程 byte-identical，Secure Boot 保持 True，BitLocker 保持 On/100%/XTS-AES-128，验证轮无 suspend、无 recovery。
 - **构建/签名**：tag `v2.2.1`（`e19a254`）+ 本地 GOP 可见确认 UI 补丁 → `cargo efi-tx` → 补 `.sbat`（shim ≥15.3 必需，否则 `0x1A` 且 MokManager 不出现）→ `sbsign` + `sbverify` + 独立 Authenticode 摘要复核。
 - **U 盘布局**：`EFI/BOOT/BOOTX64.EFI` = 微软签名 shim；`grubx64.efi` = 用户 MOK 签名的 loader；`mmx64.efi` = MokManager；`MOK.der` = 用户证书；资产仍在卷根。
-- **注意**：签的是 v2.2.1 源码 + 本地确认 UI 补丁的重建，不是官方二进制；官方 `BOOTX64.EFI.2.2.1` 未签名，每个用户需用自己的 MOK 重签（或 hash enrollment，重建即需重登记）。这与 FAQ 路线 B 的 #162/#210/#241/D#287 先例一致；本机是首个 GA107 + 活性 BitLocker 的路线 B 数据点。
+- **注意**：签的是 v2.2.1 源码 + 本地确认 UI 补丁的重建，不是官方二进制；官方 `BOOTX64.EFI.2.2.1` 未签名，每个用户需用自己的 MOK 重签（或 hash enrollment，重建即需重登记）。这与 FAQ 路线 B 的 #162/#210/#241/D#287 先例一致；本机是 GA107 + 活性 BitLocker 的路线 B 数据点。
 
 ## 报告者侧状态
 
