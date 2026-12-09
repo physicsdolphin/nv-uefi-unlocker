@@ -157,7 +157,7 @@ All three were cross-verified to carry **bit-identical GSP firmware** - the gate
 
 ## Does Turing still need GSP firmware mode?
 
-Turing's Windows driver needed GSP-RM mode to accept the unlocked state under the old big-WPR geometry; legacy initialization could cause TDR / Code 43. **Since the small-WPR default (960 KiB heap) that hard prerequisite is gone**: on the TU106 bench both legacy (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system; the earlier legacy TDR/Code 43 matrix was produced under big WPR (`wpr = big` is the regression control). GSP remains the most field-validated recommended path. In administrator PowerShell, run the release script:
+Turing's Windows driver needed GSP-RM mode to accept the unlocked state under the old big-WPR geometry; legacy initialization could cause TDR / Code 43. **Since the small-WPR default (960 KiB heap) that hard prerequisite is gone**: on the TU106 bench (the 2070 is a display-output card) both legacy (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system; the earlier legacy TDR/Code 43 matrix was produced under big WPR (`wpr = big` is the regression control). GSP remains the most field-validated recommended path. In administrator PowerShell, run the release script:
 
 ```powershell
 .\enable-turing-unlock.ps1

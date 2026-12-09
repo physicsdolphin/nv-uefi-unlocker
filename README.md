@@ -163,7 +163,7 @@
 
 准备一个 FAT32 U 盘，先备份其中的文件。目标机器须使用 UEFI 启动，关闭 Secure Boot，或为 EFI 自签并信任证书。笔记本优先使用独显直连，从系统选择“重启”后进入一次性启动菜单。
 
-**Turing 用户（RTX 20 / GTX 16）：** 2.2.0 起默认 small-WPR（960 KiB 堆）**已移除“必须 GSP 模式”的硬前置**——TU106 台架的系统内验证里，legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）与 GSP-ON 两种驱动栈都接受了解锁终态；此前“legacy 初始化 TDR/Code 43”的矩阵全部产生于大 WPR 几何（回归对照用 `tx.ini` 的 `wpr = big`）。
+**Turing 用户（RTX 20 / GTX 16）：** 2.2.0 起默认 small-WPR（960 KiB 堆）**已移除“必须 GSP 模式”的硬前置**——TU106 台架（本机 2070 为显示输出卡）的系统内验证里，legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）与 GSP-ON 两种驱动栈都接受了解锁终态；此前“legacy 初始化 TDR/Code 43”的矩阵全部产生于大 WPR 几何（回归对照用 `tx.ini` 的 `wpr = big`）。
 
 GSP 仍是经过最多实机验证的推荐路径。若选择 GSP，先在目标 Windows 的管理员 PowerShell 运行一次并重启，确认 GSP 固件已运行后再制盘：
 

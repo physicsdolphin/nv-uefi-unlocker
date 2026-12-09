@@ -159,7 +159,7 @@ Download and extract a package from [Releases](https://github.com/physicsdolphin
 
 Prepare a FAT32 USB stick and back up its files. The target must boot in UEFI mode, with Secure Boot disabled or a self-signed EFI certificate trusted. On laptops, prefer dGPU-only display mode and choose **Restart** in the OS before entering the one-time boot menu.
 
-**Turing users (RTX 20 / GTX 16):** since v2.2.0 the default small-WPR (960 KiB heap) **removes the old hard requirement for GSP mode** — on the TU106 bench, both the legacy stack (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system; the earlier "legacy init TDR/Code 43" matrix was all produced under the big-WPR geometry (`wpr = big` in `tx.ini` is the regression control).
+**Turing users (RTX 20 / GTX 16):** since v2.2.0 the default small-WPR (960 KiB heap) **removes the old hard requirement for GSP mode** — on the TU106 bench (the 2070 is a display-output card), both the legacy stack (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system; the earlier "legacy init TDR/Code 43" matrix was all produced under the big-WPR geometry (`wpr = big` in `tx.ini` is the regression control).
 
 GSP remains the most field-validated recommended path. If you choose it, run this once in an administrator PowerShell on the target Windows machine and reboot; confirm GSP firmware is running before making the stick:
 
