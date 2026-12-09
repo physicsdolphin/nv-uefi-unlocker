@@ -52,7 +52,7 @@ The table distinguishes before/after measurements, post-unlock-only screenshots 
 | RTX 2060 12GB | Passes after the fix; six single-variable rounds and offline PROM analysis placed staging exactly on the 4 GiB boundary (no performance numbers) | [#89](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/89) |
 | RTX 2060 Super 8GB | Full chain passes ([#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12)); same-die `1f06` second machine (Z390, 617.42/GSP 615.78.05) stays `UNLOCKED` through 12 min in-OS + a heavy ComfyUI diffusion run (1024²/30 steps) with 0 TDRs: 55 s → 33 s/image ≈ **1.67x** ([#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99)) | [#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12) · [#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99) |
 | RTX 2070 Laptop 8GB | Passes on v2.1.3; first Turing laptop success, and its cross-chip signature drove the >4G allocation fix (no performance numbers) | [#16](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/16) |
-| RTX 2070 8GB (developer's own test) | Full chain passes (FWSEC → BOOT_DIRECT booter → PLM open → SS0/SS1 readback); FP32-accumulate GEMM 36 → 60–63 TFLOPS (+67–75%), GSP mode required | [final result](docs/evidence/m3-tu106/host-and-final-result.md) |
+| RTX 2070 8GB (developer's own test) | Full chain passes (FWSEC → BOOT_DIRECT booter → PLM open → SS0/SS1 readback); FP32-accumulate GEMM 36 → 60–63 TFLOPS (+67–75%), GSP mode required at the time (no longer mandatory under small-WPR) | [final result](docs/evidence/m3-tu106/host-and-final-result.md) |
 | RTX 2070 Super Max-Q (laptop) | First `1ed1` in-OS: same-stick two-round A/B - the default HIGH staging always ends 0x89, `\tx-low-staging.txt` turns it green; PyTorch FP16 26.63 → 35.15 TFLOPS (**+32%**), FP32 control flat; `UNLOCKED` under the Linux proprietary driver | [#191](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/191) |
 | RTX 2070 SUPER 8GB (desktop) | `1e84`: ssdiag `UNLOCKED (override values live)` + a Forge Neo Qwen-Image 1024² end-to-end run (215 W 169.4 s / 219 W 134.8 s, informal); follow-up record FP16 56.06 TFLOPS at PCIe x16 (an earlier x8 attempt was bandwidth-limited); no locked-state A/B | [D#174](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/174) · [D#197](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/197) |
 | RTX 2080 8GB | Passes after the v2.1.8 fix; reporter pinned 0x91 with eight single-variable rounds and a bitwise diff against a working machine (no performance numbers) | [#62](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/62) |
@@ -159,13 +159,15 @@ Download and extract a package from [Releases](https://github.com/physicsdolphin
 
 Prepare a FAT32 USB stick and back up its files. The target must boot in UEFI mode, with Secure Boot disabled or a self-signed EFI certificate trusted. On laptops, prefer dGPU-only display mode and choose **Restart** in the OS before entering the one-time boot menu.
 
-**Turing users: run this once in an administrator PowerShell on the target Windows machine, then restart:**
+**Turing users (RTX 20 / GTX 16):** since v2.2.0 the default small-WPR (960 KiB heap) **removes the old hard requirement for GSP mode** — on the TU106 bench, both the legacy stack (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system; the earlier "legacy init TDR/Code 43" matrix was all produced under the big-WPR geometry (`wpr = big` in `tx.ini` is the regression control).
+
+GSP remains the most field-validated recommended path. If you choose it, run this once in an administrator PowerShell on the target Windows machine and reboot; confirm GSP firmware is running before making the stick:
 
 ```powershell
 .\enable-turing-unlock.ps1
 ```
 
-After restarting, confirm that GSP firmware is running before making the stick. Linux Turing targets also need GSP-RM; see the [GSP prerequisite](docs/faq.en.md#turing). Linux users should also check [RTD3](docs/faq.en.md#linux) to prevent power loss from clearing the unlock after handoff.
+Legacy users can skip this step. Linux Turing targets likewise no longer have a hard GSP-RM prerequisite under small-WPR (Cyridd's 40HX ran CPU-RM on Linux 610/615/620; this project's in-system legacy validation is on the TU106 Windows bench); still check [RTD3](docs/faq.en.md#linux) to prevent power loss from clearing the unlock after handoff.
 
 ### 2. Prepare the bootable USB stick
 
@@ -309,10 +311,11 @@ This project is a direct beneficiary and derivative of community work;
 full credits in [docs/credits.md](docs/credits.md) (verified against
 each item's actual role in the repo history).
 
-**Two contributions get their own line** (the full list is [credits.md §6](docs/credits.md)):
+**Three contributions get their own line** (the full list is [credits.md §6](docs/credits.md)):
 
 - **[8bit2qubit](https://github.com/8bit2qubit) (PR #5)**: diagnosed the true root cause of booter `0x89` — the GPU's upstream PCI bridge had Bus Master disabled, so device DMA got Master Aborts — and supplied the fix (`BridgeMaster`: enable before the transaction, restore on exit) plus a fourth verification card. The desktop-wide failure pattern closed there, and the guard is a mandatory precondition of every transaction to this day. The issue #98 record erratum is also theirs: they checked the source at every release tag and re-ran two builds on the same machine to pin the defect to `4b7e955` rather than the original implementation. See the [bridge-BME root-cause record](docs/bridge-bme-root-cause.md).
 - **[seti9585](https://github.com/seti9585) (#107)**: the native-GOP console rebuild that is the default display-recovery path since v2.1.10 (extract the card's own unmodified stock GOP from its shadowed Option ROM and start it explicitly) was their proposal — their own [RTX4080SUPER-Tensor-Core-Unlocker](https://github.com/seti9585/RTX4080SUPER-Tensor-Core-Unlocker) proved the mechanism first, and their source review of our initial implementation caught the misplaced field in the `EFI_DECOMPRESS` protocol struct (the root cause of the #128 freeze, `edecba5`). Credited in the release notes too; the implementation is behavior-borrowed and independently written (their repository carries no license header).
+- **[Cyridd](https://github.com/Cyridd/cmpunlocker) (cmpunlocker)**: the first dual-OS, reproducible proof of the Turing no-GSP (CPU-RM) path — on 40HX a 960 KiB (Windows) / 1 MiB (Linux) heap moves the WPR start outside the native ACR landing zone. This repo's 2026-11-30 small-WPR default takes that geometry as its prior (TU106 attempt8 accepted legacy in-system), and `wpr = big` is the explicit fallback. Gap analysis and geometry comparison: [docs/turing-cpu-rm-gsp-off-2026-11-30.md](docs/turing-cpu-rm-gsp-off-2026-11-30.md).
 
 The repositories actually studied and cited during development are cloned
 into a local, untracked `reference/` directory, grouped by role:

@@ -143,13 +143,13 @@ U盘根\
 - **`bcdedit /application BOOTAPP` 不能加载本 loader（[#326](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/326) 实测，2026-12-06）**：BOOTAPP 只接受 `subsystem = 16`（WINDOWS_BOOT_APPLICATION，memtest.efi 一类）；本 loader 是 `subsystem = 10`（EFI_APPLICATION），bootmgr 启动时报 `0xc000007b`（镜像本身 SHA-256 与官方一致）。免 U 盘/ESP 驻留请走**固件 `Boot####`**：用 `SetFirmwareEnvironmentVariableEx`（需 `SeSystemEnvironmentPrivilege`）复用现有 Windows 项的 HD 节点、改 FilePath 为新 loader，新建 `Boot####` 并插 BootOrder 首位（#326 的 Insyde 1.07.09 允许新建；bailu974 的机器拒建新项，只能改写 `Boot0000` 并留 `Boot2001` 兜底）。D#249 的 `bcdedit /copy {bootmgr}` 路线不是 BOOTAPP，报告可用，但与固件项是两条不同机制。
 - 为什么不提供自动化脚本：多数用户的认知是"引导分区炸了=工具的锅"；缩容场景千差万别（双系统/跨盘引导/btrfs、zfs 等不支持在线缩容的文件系统），工具面强行覆盖全部存储拓扑有真实的数据安全风险。**策略：教程可查（如上）、自动化不做、允许下游 fork 提供自动化脚本并互链。**
 
-异机制盘先显式指定 `-Family`（或用 `-Family all`）；**目标机同机有多个代际时必须把代际逗号并列**（如 `-Family 30,40`）或直接 `-Family all`，单代盘会让其余代的卡在启动时被跳过（`loader.log` 有专门一行点名缺哪一族并给重建命令）。Turing 检查不适用时可用 `-SkipGspCheck` / `--skip-gsp-check` 跳过制盘机检查，但目标机仍须满足 GSP 前置。离线 Turing 引导归档 `gsp_rm_boot_dbg.bin` 用 `-ProvenBlob` / `--proven-blob` 指定；长度和 hash 校验仍有效。下载或校验失败时不要换版本或绕过检查。Windows PowerShell TLS 下载失败时可用 WSL / Git Bash 运行 bash maker。
+异机制盘先显式指定 `-Family`（或用 `-Family all`）；**目标机同机有多个代际时必须把代际逗号并列**（如 `-Family 30,40`）或直接 `-Family all`，单代盘会让其余代的卡在启动时被跳过（`loader.log` 有专门一行点名缺哪一族并给重建命令）。Turing 检查不适用时可用 `-SkipGspCheck` / `--skip-gsp-check` 跳过制盘机检查；**目标机的 GSP 模式已不再是硬前置**（small-WPR 下 legacy/CPU-RM 也接受），但若走 GSP 路径仍以目标机运行态为准。离线 Turing 引导归档 `gsp_rm_boot_dbg.bin` 用 `-ProvenBlob` / `--proven-blob` 指定；长度和 hash 校验仍有效。下载或校验失败时不要换版本或绕过检查。Windows PowerShell TLS 下载失败时可用 WSL / Git Bash 运行 bash maker。
 
 **中国大陆网络与下载源**（2026-11-08 更新）：`raw.githubusercontent.com` 被阻断，Turing 引导归档的抓取会自动依次回退到 jsDelivr CDN 与代理传输（同一对象，钉定 SHA-256 逐字节把关）。`nvidia-utils` 输入自 2026-11-08 起是**源组自动回退**（[#212](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/212)：CachyOS 归档是每包约三版的滚动窗口，钉定的 610.43.03 已被挤出窗口 404）：**Arch 官方归档（永久，版本不清除）→ 第一方 NVIDIA `.run` 安装器（XFree86 树只增不删，us/tw/jp 多区域节点同字节）→ CachyOS 旧容器（仅作字节缓存还魂通道）**，三者内含的 GSP 固件逐位一致——内容寻址闸只认内层 ELF 的钉定 SHA-256。`-UtilsSource arch|run|cachyos`（bash 版 `--utils-source`）可钉定单一路线；全部失败时报告会列出每个源、其 URL 与钉定哈希。任何钉定文件都可以离线获得后直接放进 `inputs/`（哈希匹配即接受）——这是官方认可的离线路径。某传输源失效时不要换**版本**（钉定哈希按容器字节算，610.57/615.x 容器字节不同即不命中），换**源**或离线投放皆可。**但解锁本身对 GSP 版本不挑**——按世代限定：图灵谱系（`gsp_tu10x`）525–621 全跨度（16.7–37.1 MB）已在 TU106 台架实测全链解锁；**各代 GSP 只用于本代卡**（40 系/AD10x 走 `gsp_ga10x.bin` 的 `fwsignature_ad10x` 段，其兼容下限=40 系起家的最早 GSP）。GSP 只是砸开 FEAT 门的工牌，机制与边界详见 [docs/gsp-compatibility.md](gsp-compatibility.md)（英文版 [gsp-compatibility.en.md](gsp-compatibility.en.md)）。
 
 <a id="turing"></a>
 
-## Turing 为什么要先启用 GSP？
+## Turing 还需要先启用 GSP 吗？
 
 **2026-11-30 更新（rc11 起）**：GSP 前置已随 small-WPR 默认化**降级为推荐项而非硬前置**——WPR 几何改为 Cyridd 40HX 小堆配方（960 KiB heap）后，TU106 台架上 legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）接受了解锁终态（**attempt8：系统内验证**，不关门链 + small-WPR，无 Code 43/TDR，FEAT 门开终态跨 legacy init 存活，FP16 GEMM 57.5 TFLOPS 满速带端到端）。此前"legacy 初始化 TDR/Code 43"的实测矩阵全部产生于大 WPR 几何——拒绝是**大堆放置**的经验现象，与门形态无关。保留项：40HX/CMP 无显示口，legacy 在显示卡上的显示初始化路径仍需逐机确认；`EnableGpuFirmware=1` 仍是经过最多实机验证的默认路径，回归对照用 `\tx-big-wpr.txt`（或 tx.ini `wpr = big`）恢复 driver-exact 大堆。
 
@@ -163,7 +163,7 @@ GSP-ON 路径（推荐，验证面最宽）——管理员 PowerShell：
 
 源码树中的脚本为 `tools\windows\enable-turing-unlock.ps1`。脚本仅为 Turing 显示设备设置 `EnableGpuFirmware=1`；加 `-Remove` 可撤销。**必须重启**，休眠恢复不会重新初始化驱动。
 
-maker 会检查注册表开关和 `nvidia-smi -q` 中的 GSP 固件运行态：不满足时给出醒目警告但不阻塞制盘——**目标机**的 GSP 模式才是关键，制盘机状态不构成门槛。制盘机侧的卡检测先读驱动的绑定设备列表（`Services\nvlddmkm\Enum`），维修平台换卡残留的显示类注册表键不会被误认成本机在位卡，被剔除的设备 ID 会以 ghost 警告逐条列出。Linux Turing 同样需要运行 GSP-RM；专有驱动 545+ 默认使用该模式，但可能被 `NVreg_EnableGpuFirmware=0` 关闭，仍以运行态检查为准，不运行 Windows 注册表脚本。30 / 40 系无需这项 Windows 注册表前置。
+maker 会检查注册表开关和 `nvidia-smi -q` 中的 GSP 固件运行态：不满足时给出醒目警告但不阻塞制盘——**目标机**的 GSP 模式才是关键，制盘机状态不构成门槛。制盘机侧的卡检测先读驱动的绑定设备列表（`Services\nvlddmkm\Enum`），维修平台换卡残留的显示类注册表键不会被误认成本机在位卡，被剔除的设备 ID 会以 ghost 警告逐条列出。Linux Turing 同样建议运行 GSP-RM；专有驱动 545+ 默认使用该模式，但可能被 `NVreg_EnableGpuFirmware=0` 关闭——**small-WPR 下 CPU-RM 也不再是硬前置**（Cyridd 40HX 的 Linux 610/615/620 三版实测；本项目系统内 legacy 验证在 TU106 Windows 台架），仍以运行态检查为准，不运行 Windows 注册表脚本。30 / 40 系无需这项 Windows 注册表前置。
 
 Turing 的 `gsp_boot_tu10x.bin` 是 proven GspRmBoot 归档的前 `0x6000` 字节（24576 B）。maker 对输入归档与输出切片分别校验，不可用另一种引导镜像代替。
 

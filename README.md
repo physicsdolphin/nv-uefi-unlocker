@@ -56,7 +56,7 @@
 | RTX 2060 12GB | 修复后通过；六轮单变量与 PROM 离线分析把 staging 钉在 4 GiB 边界（未给性能数值） | [#89](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/89) |
 | RTX 2060 Super 8GB | 全链通过（[#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12)）；同 die `1f06` 第二台（Z390，617.42/GSP 615.78.05）进系统 12 min + ComfyUI 重载扩散（1024²/30 步）后 `UNLOCKED`、0 TDR：55 s → 33 s/图 ≈ **1.67×**（[#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99)） | [#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12) · [#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99) |
 | RTX 2070 Laptop 8GB | v2.1.3 通过；首个 Turing 笔记本成功记录，跨芯片同签名推动 >4G 分配修复（未给性能数值） | [#16](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/16) |
-| RTX 2070 8GB（开发者自测） | 全链通过（FWSEC → BOOT_DIRECT booter → PLM 全开 → SS0/SS1 读回）；FP32 累加 GEMM 36 → 60–63 TFLOPS（+67~75%），需 GSP 模式前置 | [最终结果](docs/evidence/m3-tu106/host-and-final-result.md) |
+| RTX 2070 8GB（开发者自测） | 全链通过（FWSEC → BOOT_DIRECT booter → PLM 全开 → SS0/SS1 读回）；FP32 累加 GEMM 36 → 60–63 TFLOPS（+67~75%），当时需 GSP 模式前置（small-WPR 后不再强制） | [最终结果](docs/evidence/m3-tu106/host-and-final-result.md) |
 | RTX 2070 Super Max-Q（笔记本） | 首个 `1ed1` in-OS：同盘两轮 A/B——默认 HIGH staging 必 0x89，`\tx-low-staging.txt` 后全绿；PyTorch FP16 26.63 → 35.15 TFLOPS（**+32%**），FP32 对照持平；Linux 专有驱动下 `UNLOCKED` | [#191](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/191) |
 | RTX 2070 SUPER 8GB（台式） | `1e84`：ssdiag `UNLOCKED (override values live)` + Forge Neo Qwen-Image 1024² 端到端跑通（215 W 169.4 s / 219 W 134.8 s，informal）；二次记录 PCIe x16 FP16 56.06 TFLOPS（早前 x8 尝试带宽受限）；无锁定态 A/B | [D#174](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/174) · [D#197](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/197) |
 | RTX 2080 8GB | v2.1.8 修复后通过；报告者以 8 轮单变量和与成功机逐位 diff 定位 0x91（未给性能数值） | [#62](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/62) |
@@ -163,13 +163,15 @@
 
 准备一个 FAT32 U 盘，先备份其中的文件。目标机器须使用 UEFI 启动，关闭 Secure Boot，或为 EFI 自签并信任证书。笔记本优先使用独显直连，从系统选择“重启”后进入一次性启动菜单。
 
-**Turing 用户先在目标 Windows 的管理员 PowerShell 运行一次，再重启：**
+**Turing 用户（RTX 20 / GTX 16）：** 2.2.0 起默认 small-WPR（960 KiB 堆）**已移除“必须 GSP 模式”的硬前置**——TU106 台架的系统内验证里，legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）与 GSP-ON 两种驱动栈都接受了解锁终态；此前“legacy 初始化 TDR/Code 43”的矩阵全部产生于大 WPR 几何（回归对照用 `tx.ini` 的 `wpr = big`）。
+
+GSP 仍是经过最多实机验证的推荐路径。若选择 GSP，先在目标 Windows 的管理员 PowerShell 运行一次并重启，确认 GSP 固件已运行后再制盘：
 
 ```powershell
 .\enable-turing-unlock.ps1
 ```
 
-重启后确认 GSP 固件已运行，再制作 U 盘。Linux Turing 目标同样需要 GSP-RM；详见 [GSP 前置说明](docs/faq.md#turing)。Linux 用户还应检查 [RTD3](docs/faq.md#linux)，避免进入系统后掉电丢失解锁。
+选择 legacy 可跳过这一步。Linux Turing 目标同理：small-WPR 下 CPU-RM（`NVreg_EnableGpuFirmware=0`）不再是硬前置（Cyridd 40HX 的 Linux 610/615/620 CPU-RM 三版实测；本项目的系统内 legacy 验证在 TU106 Windows 台架）；仍应检查 [RTD3](docs/faq.md#linux)，避免进入系统后掉电丢失解锁。
 
 ### 2. 制作启动 U 盘
 
@@ -300,7 +302,7 @@ TU102/GA102/AD102 三张金标逐字节复现；GTX 16 系（TU116）是第一�
 本项目是社区工作的直接受益者与衍生者，完整致谢见
 [docs/credits.md](docs/credits.md)（按仓库历史中的实际作用核对归类）。
 
-**两处单独点名**（完整名单见 [credits.md §6](docs/credits.md)）：
+**三处单独点名**（完整名单见 [credits.md §6](docs/credits.md)）：
 
 - **[8bit2qubit](https://github.com/8bit2qubit)（PR #5）**：确诊 booter `0x89`
   的真因——GPU 上游 PCI 桥 Bus Master 未使能，设备 DMA 收到 Master Abort——并给出
@@ -315,6 +317,12 @@ TU102/GA102/AD102 三张金标逐字节复现；GTX 16 系（TU116）是第一�
   先证了机制，其对首版实现的源码复审抓出了 `EFI_DECOMPRESS` 协议结构体的字段错位
   （#128 冻结点真因，`edecba5`）。发布说明同列署名；该方法是行为借鉴、代码独立
   实现（其仓库无许可头）。
+- **[Cyridd](https://github.com/Cyridd/cmpunlocker)（cmpunlocker）**：Turing
+  无 GSP（CPU-RM）路径的首个双 OS、可复现实证——40HX 用 960 KiB（Windows）/
+  1 MiB（Linux）小堆把 WPR 起址抬出原生 ACR 落点；本仓库 2026-11-30 的
+  small-WPR 默认化直接以该几何为先验（TU106 attempt8 legacy 系统内接受），
+  `wpr = big` 是对这份先验的显式回退口。差距考察与几何对照见
+  [docs/turing-cpu-rm-gsp-off-2026-11-30.md](docs/turing-cpu-rm-gsp-off-2026-11-30.md)。
 
 开发期实际研读与引用的仓库已 clone 至本地 `reference/`（不入库），按作用分组：
 

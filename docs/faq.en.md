@@ -4,7 +4,7 @@
 
 - [What are UEFI / DXE / chain loading? (background)](#uefi-primer)
 - [What files and options belong on the USB stick?](#usb)
-- [Why does Turing need GSP firmware mode?](#turing)
+- [Does Turing still need GSP firmware mode?](#turing)
 - [Which display and boot-entry modes work?](#display)
 - [Why is there no gain on Linux despite a green log?](#linux)
 - [The unlock worked but performance did not move - how do I tell whether it can?](#gain)
@@ -141,7 +141,7 @@ Yes, but as an **expert, at-your-own-risk operation**: the shipped workflow stay
 - **`bcdedit /application BOOTAPP` cannot load this loader (field-tested, [#326](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/326), 2026-12-06)**: BOOTAPP accepts only `subsystem = 16` (WINDOWS_BOOT_APPLICATION, memtest.efi class); this loader is `subsystem = 10` (EFI_APPLICATION), so bootmgr reports `0xc000007b` (the image's SHA-256 matches the official build). For USB-free / ESP-resident deployment use a firmware `Boot####`: create it with `SetFirmwareEnvironmentVariableEx` (needs `SeSystemEnvironmentPrivilege`), reusing the existing Windows entry's HD node and rewriting the FilePath to the loader, then put it first in BootOrder (the #326 Insyde 1.07.09 accepts a new entry; bailu974's firmware refuses new entries, so it rewrites `Boot0000` with a `Boot2001` fallback). D#249's `bcdedit /copy {bootmgr}` route is not BOOTAPP and was reported working, but it is a different mechanism from a firmware entry.
 - Why no automation script: for most users "my boot partition broke" is the tool's fault, and resize scenarios vary wildly (dual-boot, cross-disk entries, btrfs/zfs with no online shrink). **Policy: the recipe above is documented, automation is not provided, downstream forks may ship scripts and cross-link.**
 
-For preparation on a different host, name the family explicitly (or `-Family all`); **when the target machine holds cards from several generations, comma-list them** (`-Family 30,40`) or just use `-Family all` - a single-generation stick skips every other generation's card at boot (with a dedicated `loader.log` line naming the missing family and the rebuild command). Use `-SkipGspCheck` / `--skip-gsp-check` when the host-side Turing GSP check does not apply; target GSP prerequisites still apply. Offline Turing archive `gsp_rm_boot_dbg.bin` selection uses `-ProvenBlob` / `--proven-blob`; length/hash validation remains mandatory. Do not substitute versions or bypass failed checks. For Windows PowerShell TLS download failures, the bash maker can run under WSL / Git Bash.
+For preparation on a different host, name the family explicitly (or `-Family all`); **when the target machine holds cards from several generations, comma-list them** (`-Family 30,40`) or just use `-Family all` - a single-generation stick skips every other generation's card at boot (with a dedicated `loader.log` line naming the missing family and the rebuild command). Use `-SkipGspCheck` / `--skip-gsp-check` when the host-side Turing GSP check does not apply; the target machine's GSP mode is no longer a hard prerequisite (legacy/CPU-RM is accepted under small-WPR), though the target runtime state still matters if you choose GSP. Offline Turing archive `gsp_rm_boot_dbg.bin` selection uses `-ProvenBlob` / `--proven-blob`; length/hash validation remains mandatory. Do not substitute versions or bypass failed checks. For Windows PowerShell TLS download failures, the bash maker can run under WSL / Git Bash.
 
 ### Where do the pinned downloads come from now? (source group, 2026-11-08)
 
@@ -155,9 +155,9 @@ All three were cross-verified to carry **bit-identical GSP firmware** - the gate
 
 <a id="turing"></a>
 
-## Why does Turing need GSP firmware mode?
+## Does Turing still need GSP firmware mode?
 
-Turing's Windows driver needs GSP-RM mode to accept the unlocked state. Legacy initialization can cause TDR / Code 43. In administrator PowerShell, run the release script:
+Turing's Windows driver needed GSP-RM mode to accept the unlocked state under the old big-WPR geometry; legacy initialization could cause TDR / Code 43. **Since the small-WPR default (960 KiB heap) that hard prerequisite is gone**: on the TU106 bench both legacy (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system; the earlier legacy TDR/Code 43 matrix was produced under big WPR (`wpr = big` is the regression control). GSP remains the most field-validated recommended path. In administrator PowerShell, run the release script:
 
 ```powershell
 .\enable-turing-unlock.ps1
@@ -165,7 +165,7 @@ Turing's Windows driver needs GSP-RM mode to accept the unlocked state. Legacy i
 
 In a checkout, use `tools\windows\enable-turing-unlock.ps1`. It sets `EnableGpuFirmware=1` only for Turing display devices; `-Remove` reverses it. **Restart is required**; hibernate resume does not reinitialize the driver.
 
-The maker checks both the registry switch and running GSP firmware in `nvidia-smi -q`; a failed check prints a loud warning but does not block the build - the TARGET machine's GSP mode is what matters, not the build host's. Host card detection reads the driver's bound-device list (`Services\nvlddmkm\Enum`) first, so display-class keys orphaned by previously removed cards (repair benches that swap many GPUs) are ignored instead of being mistaken for present adapters; each trimmed id is reported as a ghost warning. Linux Turing also needs GSP-RM. Proprietary drivers 545+ use it by default, but `NVreg_EnableGpuFirmware=0` can disable it; verify runtime state without the Windows registry script. The 30 / 40 series do not require this Windows registry prerequisite.
+The maker checks both the registry switch and running GSP firmware in `nvidia-smi -q`; a failed check prints a loud warning but does not block the build - the TARGET machine's GSP mode is what matters, not the build host's. Host card detection reads the driver's bound-device list (`Services\nvlddmkm\Enum`) first, so display-class keys orphaned by previously removed cards (repair benches that swap many GPUs) are ignored instead of being mistaken for present adapters; each trimmed id is reported as a ghost warning. Linux Turing likewise no longer has a hard GSP-RM prerequisite under small-WPR (Cyridd's 40HX ran CPU-RM on Linux 610/615/620; this project's in-system legacy validation is on the TU106 Windows bench); GSP-RM remains recommended. Proprietary drivers 545+ use it by default, but `NVreg_EnableGpuFirmware=0` can disable it; verify runtime state without the Windows registry script. The 30 / 40 series do not require this Windows registry prerequisite.
 
 Turing's `gsp_boot_tu10x.bin` is the first `0x6000` bytes (24576 B) of the proven GspRmBoot archive. The maker verifies the source archive and output slice separately; do not substitute another boot image.
 
