@@ -677,9 +677,21 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
 
 5. **验证**：`mokutil --sb-state` 应为 `SecureBoot enabled`；固件真正放行的证据是盘上出现新的 `loader.log` 且含 TX banner。
 
-### 路线 B：MOK + shim（四台机报告，三台为台式机全流程）
+### 路线 B：MOK + shim（五台机报告，四台为台式机全流程）
 
-固件只校验微软签名的 shim；你的密钥通过 MOK 在 shim 之后生效，主板密钥库不动。依据是四份现场报告：[#162](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/162)（2026-11 上旬，Secure Boot 开启、v2.1.10、RTX 30 笔记本、`ga102`，PK/KEK/db 未动）与 [#210](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/210)（2026-11-08，RTX 3080 20GB + ASUS ROG Z790，官方 v2.1.10 原包 + 自加 `.sbat` + 自签 MOK，全链绿并交棒，系统内 `Confirm-SecureBootUEFI=True`、`MokListRT` 含证书、PK/KEK/db 不变），以及 [#241 追补](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/241#issuecomment-6894516749)（2026-11-15，RTX 3090 桌面机，走下面的**哈希登记变体**并在活性 BitLocker 下三次受保护引导），以及 [D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287)（2026-11-22，MSI B450M-A PRO MAX + RTX 3070 `2484` 桌面机，官方 **v2.1.12-rc6** 加 `.sbat`（该版新节 VMA `0x140093000`）+ shim-signed 15.8 + **哈希登记变体**，Secure Boot 全程开启、EFI 全绿、同机 torch A/B FP16/BF16/TF32 1.76–1.77×）；#162 的脚本仓 [J0s3f/nv-unlock-secureboot-esp](https://github.com/J0s3f/nv-unlock-secureboot-esp) 可作参考实现，未 vendor 进本仓库。#210 相对 #162 的增量是**可复算的补节参数**（第 3 步）与"倒计时必须按键"这一步（第 7 步），两者都只来自 #210；#241 追补的增量是**哈希登记变体 + 活性 BitLocker/TPM 度量侧经验**（见第 7 步之后）。
+固件只校验微软签名的 shim；你的密钥通过 MOK 在 shim 之后生效，主板密钥库不动。依据是五份现场报告：[#162](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/162)（2026-11 上旬，Secure Boot 开启、v2.1.10、RTX 30 笔记本、`ga102`，PK/KEK/db 未动）与 [#210](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/210)（2026-11-08，RTX 3080 20GB + ASUS ROG Z790，官方 v2.1.10 原包 + 自加 `.sbat` + 自签 MOK，全链绿并交棒，系统内 `Confirm-SecureBootUEFI=True`、`MokListRT` 含证书、PK/KEK/db 不变），以及 [#241 追补](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/241#issuecomment-6894516749)（2026-11-15，RTX 3090 桌面机，走下面的**哈希登记变体**并在活性 BitLocker 下三次受保护引导），以及 [D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287)（2026-11-22，MSI B450M-A PRO MAX + RTX 3070 `2484` 桌面机，官方 **v2.1.12-rc6** 加 `.sbat`（该版新节 VMA `0x140093000`）+ shim-signed 15.8 + **哈希登记变体**，Secure Boot 全程开启、EFI 全绿、同机 torch A/B FP16/BF16/TF32 1.76–1.77×），以及 [#329](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/329#issuecomment-7499929438)（2026-12-07，GA107 `2584` + Dell OptiPlex 5060 / Q370，v2.2.1 源码 + 本地确认 UI 补丁重建，MOK **密钥**登记；Secure Boot 与 BitLocker 全程开启、PK/KEK/db/dbx byte-identical、验证轮无 suspend/recovery，FP16 +55.7%）；#162 的脚本仓 [J0s3f/nv-unlock-secureboot-esp](https://github.com/J0s3f/nv-unlock-secureboot-esp) 可作参考实现，未 vendor 进本仓库。#210 相对 #162 的增量是**可复算的补节参数**（第 3 步）与"倒计时必须按键"这一步（第 7 步），两者都只来自 #210；#241 追补的增量是**哈希登记变体 + 活性 BitLocker/TPM 度量侧经验**（见第 7 步之后）。
+
+目前已归档的路线 B 案例如下（#329 为最新一例，第五份现场报告）：
+
+| 案例 | 平台 / 版本 | 路线 B 变体 | 关键结果 |
+|---|---|---|---|
+| [#162](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/162) | RTX 30 笔记本，v2.1.10 | MOK 密钥登记 | SB 开、全链绿、PK/KEK/db 未动 |
+| [#210](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/210) | RTX 3080 20GB + ASUS ROG Z790，v2.1.10 | MOK 密钥 + 补 `.sbat` | 全链绿、系统内 `Confirm-SecureBootUEFI=True`、PK/KEK/db 不变 |
+| [#241 追补](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/241#issuecomment-6894516749) | RTX 3090 桌面 | 哈希登记（不留私钥） | 活性 BitLocker 下三次受保护引导 |
+| [D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287) | RTX 3070 `2484` + MSI B450M，v2.1.12-rc6 | 哈希登记 + 补 `.sbat` | SB 全程开、同机 FP16/BF16/TF32 1.76–1.77× |
+| [#329](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/329#issuecomment-7499929438) | RTX 3050 6GB `2584` + Dell OptiPlex 5060 / Q370，v2.2.1 | MOK 密钥登记（非哈希）+ 本地确认 UI 补丁重建 | SB + BitLocker 全程开、PK/KEK/db/dbx byte-identical、验证轮无 suspend/recovery；FP16 +55.7% |
+
+#329 签的是 v2.2.1 源码 + 本地确认 UI 补丁的重建，不是官方二进制——官方 `BOOTX64.EFI.2.2.1` 未签名，每个用户仍须用自己的 MOK 重签（或哈希登记，重建即需重登记）；复现包与证据见 [`docs/evidence/issue329-ga107-dmactl-lock/`](evidence/issue329-ga107-dmactl-lock/README.md)。
 
 1. 用第 0 步生成 `MOK.key` / `MOK.crt` / `MOK.der`。
 
