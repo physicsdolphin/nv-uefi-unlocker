@@ -274,6 +274,18 @@ hardware execution is always a separately gated decision. Read more:
 [manual](docs/falcgen-manual.md) ·
 [gate inventory and smashing-boundary ledger](docs/gate-inventory.md).
 
+## pe-sbat: native `.sbat` patcher for Secure Boot Route B (development tool)
+
+[tools/pe-sbat](tools/pe-sbat/README.en.md) is a zero-dependency host tool
+that appends the `.sbat` section required by shim ≥ 15.3, verifies the result
+semantically or byte-for-byte, and prints the shim/MokManager PE image hash
+used by hash enrollment. `make-secureboot-cert.ps1` prefers an auto-detected
+`pe-sbat.exe` (WSL `objcopy` is only the fallback); the bash script takes
+`--pe-sbat PATH`. It does not sign, touch keys/MOK/shim/USB/NVRAM, or access
+the GPU/firmware; signing stays with `signtool`/`sbsign`. Build:
+`cargo build --release --manifest-path tools/pe-sbat/Cargo.toml`. See the
+[charter and implementation record](docs/native-pe-sbat-tool.md).
+
 ## Combine with nvoc
 
 This tool unlocks Tensor compute performance. [nvoc](https://github.com/Skyworks-Neo/nvoc) provides in-OS power, voltage and overclocking controls; the two can be combined.

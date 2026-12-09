@@ -103,10 +103,10 @@ cargo test                # 单元 + 金标测试（无条件跑）
 
 **tools/ 车道规则**：`tools/` 下的 crate 一律脱离根 workspace（Cargo.toml 里空
 `[workspace]` 表显式脱离 + 自带 `/target` gitignore）——ssdiag（随发诊断 exe，
-`opt-level=z`+`panic=abort`、Cargo.lock 冻结）与 falcgen（payload 生成器，release
-模式同 ssdiag）都走交付件节奏，版本与锁独立；根 workspace 只收与事务耦合的成员
-（loader/assets/sim/romcore），所以根 `cargo test` **不覆盖** falcgen——全绿请显式
-跑上面那条 test。
+`opt-level=z`+`panic=abort`、Cargo.lock 冻结）、falcgen（payload 生成器）与
+pe-sbat（Secure Boot `.sbat` 补节器）都走交付件节奏，版本与锁独立；根 workspace
+只收与事务耦合的成员（loader/assets/sim/romcore），所以根 `cargo test` **不覆盖**
+tools/ 下的 crate——全绿请显式跑各自的 `cargo test --manifest-path ...`。
 
 ```bash
 # oracle 对拍（可选，env 门控；需要 RE 工作区与 WSL envydis）

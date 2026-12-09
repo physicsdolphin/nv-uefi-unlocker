@@ -665,28 +665,33 @@ bash tools/make-secureboot-cert.sh --route AB --sign BOOTX64.EFI --out out --no-
 
 # 哈希登记变体：不生成密钥、不签名，MokManager 选 "Enroll hash from disk"
 bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --out out
+
+# 原生补节（可选；不给 --pe-sbat 时仍用 objcopy）
+bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --out out \
+  --pe-sbat ./pe-sbat
 ```
 
 ```powershell
-# Windows：A 完全原生；B/AB 的补节段需要 WSL 的 objdump/objcopy，签名仍是原生 signtool
+# Windows：A 完全原生；B/AB 优先原生 pe-sbat.exe，找不到才回退 WSL objcopy；签名仍是原生 signtool
 .\make-secureboot-cert.ps1 -Route A -SignPath .\BOOTX64.EFI -OutDir .\out
 .\make-secureboot-cert.ps1 -Route B -SignPath .\BOOTX64.EFI -OutDir .\out -UsbRoot G:\
 .\make-secureboot-cert.ps1 -Route AB -SignPath .\BOOTX64.EFI -OutDir .\out `
-  -ShimPath .\shimx64.efi.signed -Mmx64Path .\mmx64.efi
+  -ShimPath .\shimx64.efi.signed -Mmx64Path .\mmx64.efi `
+  -PeSbatPath .\pe-sbat.exe
 ```
 
 行为要点：
 
-- **`.sbat` 不再写死 VMA**：脚本解析 PE 的 `ImageBase + SizeOfImage` 得到新节 VMA（v2.2.1 得 `0x1400a4000`），补节后硬校验节数、`.sbat`、`SizeOfImage` 与节 `VirtualAddress`；任一不符即失败并打印实际值。FAQ 下面列出的 `0x68000` / `0x72000` / `0x140093000` / `0x1400a4000` 是交叉核对值，不是脚本输入。
+- **`.sbat` 不再写死 VMA**：脚本解析 PE 的 `ImageBase + align_up(SizeOfImage, SectionAlignment)` 得到新节 VMA（v2.2.1 得 `0x1400a4000`），补节后硬校验节数、`.sbat`、`SizeOfImage`、节 `VirtualAddress` 与 `VirtualSize`；任一不符即失败并打印实际值。FAQ 下面列出的 `0x68000` / `0x72000` / `0x140093000` / `0x1400a4000` 是交叉核对值，不是脚本输入（前两者是 RVA，绝对 VMA 要加 ImageBase `0x140000000`）。
 - **签名顺序固定**：只对未签名输入补节，补完再签；已签名输入直接拒绝（先补节后签，或从原始未签名件重来）。A 分支的签名副本位置：bash 沿用 `sbsign` 默认，写在输入旁 `<input>.signed`；PowerShell 写在 `OutDir`（`<name>.signed.efi`），输入文件不被改写。
 - **shim/mmx64**：bash 版按 Debian/Ubuntu/Fedora/Arch 常见路径探测；PowerShell 版先看 `OutDir`/脚本目录，再在 WSL 里探测并复制。找不到时只产出 `grubx64.efi` 并警告，不伪造四件套。
 - **USB 制盘**：`--usb-root` / `-UsbRoot` 只写 `EFI/BOOT` 下那四个名字（哈希变体为三个，不含 `MOK.der`），覆盖前逐个备份为 `*.bak-<时间戳>`，卷根资产不动；检测到 `EFI/Microsoft/Boot/bootmgfw.efi` 视为系统 ESP，无 `--force` / `-Force` 拒绝。**私钥/PFX 永远不会被复制到 U 盘。**
 - **哈希登记变体**：`--hash-enroll` / `-HashEnroll` 跳过密钥与签名，`grubx64.efi` 保持未签名；MokManager 走 `Enroll hash from disk`（不是 `Get-FileHash` 的整文件哈希，且每次重建都要重登记）。
-- **Windows 的 WSL 边界**：Route A 完全原生；Route B/AB 只有 `objdump/objcopy` 补节段需要 WSL（`make-secureboot-cert.ps1` 用 `wslpath` + `objcopy`），签名是原生 `signtool`。**原生 PE 补节工具已单独立项**：[native-pe-sbat-tool](native-pe-sbat-tool.md)；落地后 Windows 的 B 分支可去掉 WSL，本脚本保留 WSL 回退。
+- **Windows 的 WSL 边界**：Route A 完全原生；Route B/AB 优先用原生 `pe-sbat.exe` 补节（`-PeSbatPath` 显式指定，或放在脚本目录/`OutDir`/PATH 自动探测），找不到才回退 WSL `objcopy`；签名始终是原生 `signtool`。工具与算法见 [native-pe-sbat-tool](native-pe-sbat-tool.md)。
 
-实测记录（2026-12-09，宿主侧，**不涉及 GPU/固件写入**）：以 `release/BOOTX64.EFI.2.2.1` 为 fixture，bash 与 PowerShell 两条链路都得到 `.sbat` VMA `0x1400a4000`、节数 5→6、`SizeOfImage` `0xa4000→0xa5000`；bash 的 `sbsign` + `sbverify` 通过，PowerShell 的 `signtool` 签名后 signer 存在（自签 `NotTrusted/UnknownError` 属预期）且产物再经 `sbverify`（DER→PEM）交叉验证通过；A/B/AB 三档、哈希变体、已签名/非 PE/已有 `.sbat` 负控、USB 备份与哈希一致均已跑过。**MOK/shim 登记、首次引导与真机解锁未由本项目复跑。**
+实测记录（2026-12-09，宿主侧，**不涉及 GPU/固件写入**）：以 `release/BOOTX64.EFI.2.2.1` 为 fixture，bash 与 PowerShell 两条链路都得到 `.sbat` VMA `0x1400a4000`、节数 5→6、`SizeOfImage` `0xa4000→0xa5000`；bash 的 `sbsign` + `sbverify` 通过，PowerShell 的 `signtool` 签名后 signer 存在（自签 `NotTrusted/UnknownError` 属预期）且产物再经 `sbverify`（DER→PEM）交叉验证通过；A/B/AB 三档、哈希变体、已签名/非 PE/已有 `.sbat` 负控、USB 备份与哈希一致均已跑过。**原生 `pe-sbat` 0.1.0** 另跑：四版金标（v2.1.10/v2.1.11/rc6/v2.2.1）补节字段全过；`verify` 语义对拍现有 objcopy 产物通过；`--strict` 对本工具输出逐字节通过；`hash` 的 image hash 在 `sbsign`/`signtool` 签名前后不变（`9f122b4a…`）；PowerShell 原生补节 + 原生 signtool、bash `--pe-sbat` 与 objcopy 回退均跑通。**MOK/shim 登记、首次引导与真机解锁未由本项目复跑。**
 
-信任模型不变：**每机一张证书**，`.cer/.der` 只信任本机这张证书签过的东西，`.pfx/.key` 不跨机器复用；每次换 loader 都要重签（`*.bin` 资产不参与 PE 校验，无需签）。sbat 注记修正：**直到 v2.2.1 的发布件都没有 `.sbat`**，Route B 的补节由本脚本或手工 `objcopy` 完成；不要再按“rc6+ 自带 `.sbat`”理解。v2.2.1 发布页附带的仍是旧制证脚本（哈希见 release notes），本节的 A/B/AB 版在 main、尚未随 release 发布；历史 `SHA256SUMS.2.2.1` 不改。
+信任模型不变：**每机一张证书**，`.cer/.der` 只信任本机这张证书签过的东西，`.pfx/.key` 不跨机器复用；每次换 loader 都要重签（`*.bin` 资产不参与 PE 校验，无需签）。sbat 注记修正：**直到 v2.2.1 的发布件都没有 `.sbat`**，Route B 的补节由本脚本（原生 `pe-sbat` 或 objcopy 回退）完成；不要再按“rc6+ 自带 `.sbat`”理解。v2.2.1 发布页附带的仍是旧制证脚本（哈希见 release notes），本节的 A/B/AB 版在 main、尚未随 release 发布；历史 `SHA256SUMS.2.2.1` 不改。
 
 ### 路线 A：把证书签进主板 db（二手报告，本项目未复现）
 
@@ -738,7 +743,7 @@ bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --
 
 #329 签的是 v2.2.1 源码 + 本地确认 UI 补丁的重建，不是官方二进制——官方 `BOOTX64.EFI.2.2.1` 未签名，每个用户仍须用自己的 MOK 重签（或哈希登记，重建即需重登记）；复现包与证据见 [`docs/evidence/issue329-ga107-dmactl-lock/`](evidence/issue329-ga107-dmactl-lock/README.md)。
 
-**自动化入口**：第 1–6 步已并入上文 `make-secureboot-cert` 的 `--route B` / `-Route B`（含 `.sbat` 自动补节、签名、shim/mmx64 探测与四件套制盘；`--hash-enroll` 覆盖哈希变体）。下面的手工命令保留作对照，脚本会按 `ImageBase + SizeOfImage` 动态算 VMA，**不要照抄某一版的数值**。
+**自动化入口**：第 1–6 步已并入上文 `make-secureboot-cert` 的 `--route B` / `-Route B`（含 `.sbat` 自动补节、签名、shim/mmx64 探测与四件套制盘；`--hash-enroll` 覆盖哈希变体）。下面的手工命令保留作对照，脚本会按 `ImageBase + align_up(SizeOfImage, SectionAlignment)` 动态算 VMA，**不要照抄某一版的数值**。
 
 1. 用第 0 步生成 `MOK.key` / `MOK.crt` / `MOK.der`。
 
@@ -759,14 +764,17 @@ bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --
    nvuefi,1,nv-uefi-unlocker,nv-uefi-unlocker,<构建版本>,https://github.com/physicsdolphin/nv-uefi-unlocker
    ```
 
-   再算新节的 VMA：**脚本的做法**是读 PE 头的 `ImageBase + SizeOfImage`（v2.2.1 得 `0x1400a4000`）；**手工核对**可用 `objdump -h BOOTX64.EFI` 看**最后一节**的 `VMA` 与 `Size`，取 `VMA + Size` 向上对齐到 PE 头里的 `SectionAlignment`（常见 `0x1000`）。v2.1.10 的算法：`.reloc` 的 `VMA 0x67000` + `Size 0x4fc` → 对齐后 **`0x68000`**（正好等于原 `SizeOfImage`）。
+   再算新节的 VMA：**脚本的做法**是读 PE 头的 `ImageBase + align_up(SizeOfImage, SectionAlignment)`（v2.2.1 得 `0x1400a4000`）；**手工核对**可用 `objdump -h BOOTX64.EFI` 看**最后一节**的 `VMA` 与 `Size`，取 `VMA + Size` 向上对齐到 PE 头里的 `SectionAlignment`（常见 `0x1000`）。v2.1.10 的算法：`.reloc` 的 `VMA 0x67000` + `Size 0x4fc` → 对齐后 RVA **`0x68000`**（正好等于原 `SizeOfImage`；绝对 VMA `0x140068000`）。
 
    ```bash
-   objcopy --add-section .sbat=sbat.csv --change-section-vma .sbat=0x68000 BOOTX64.EFI BOOTX64.grub.efi
+   # 推荐：pe-sbat 自己算 VMA（v2.1.10 会得到 0x140068000）
+   pe-sbat add-sbat --input BOOTX64.EFI --output BOOTX64.grub.efi --sbat sbat.csv
+   # 手工对照（v2.1.10 的绝对 VMA；其他版本换成自己的值）：
+   # objcopy --add-section .sbat=sbat.csv --change-section-vma .sbat=0x140068000 BOOTX64.EFI BOOTX64.grub.efi
    objdump -h BOOTX64.grub.efi | grep -i sbat       # 必须列出 .sbat，SizeOfImage 应变大
    ```
 
-   顺序不能反：加节要针对**未签名**的 `BOOTX64.EFI`；若手上已经是签过名的文件，加完节必须重签。#210 在 v2.1.10 上实做的结果与此算法一致（`.sbat` 177 字节、节数 5→6、`SizeOfImage` `0x68000→0x69000`），可作为自查对照：三个数任一不符，说明动手的文件不是那版发布件。**v2.1.11 的对照值：新节 VMA `0x72000`**（[#281](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/281) 报告者按同一算法实测；该版 `SizeOfImage=0x72000`，加节后应增大）。**v2.1.12-rc6 的对照值：新节 VMA `0x140093000`**（本项目对该发布件实测：`ImageBase=0x140000000`、末节 `.reloc` 结束 `0x92800` 对齐 `0x93000`；[D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287) 报告者按此值实做成功——objdump 显示的是含 ImageBase 的绝对 VMA，`--change-section-vma` 用同一个值）。**v2.2.1 的对照值：新节 VMA `0x1400a4000`**（本项目对该发布件实测：`ImageBase=0x140000000`、`.reloc` 结束 `0x1400a386c`、SectionAlignment `0x1000`；加节后节数 5→6、`SizeOfImage` `0xa4000→0xa5000`）。
+   顺序不能反：加节要针对**未签名**的 `BOOTX64.EFI`；若手上已经是签过名的文件，加完节必须重签。#210 在 v2.1.10 上实做的结果与此算法一致（`.sbat` 177 字节、节数 5→6、`SizeOfImage` `0x68000→0x69000`），可作为自查对照：三个数任一不符，说明动手的文件不是那版发布件。**v2.1.11 的对照值：新节 RVA `0x72000`、绝对 VMA `0x140072000`**（[#281](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/281) 报告者按同一算法实测；该版 `SizeOfImage=0x72000`，加节后应增大；本项目对 `release/BOOTX64.EFI.2.1.11-ref` 实测 ImageBase `0x140000000`）。**v2.1.12-rc6 的对照值：新节 VMA `0x140093000`**（本项目对该发布件实测：`ImageBase=0x140000000`、末节 `.reloc` 结束 `0x92800` 对齐 `0x93000`；[D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287) 报告者按此值实做成功——objdump 显示的是含 ImageBase 的绝对 VMA，`--change-section-vma` 用同一个值）。**v2.2.1 的对照值：新节 VMA `0x1400a4000`**（本项目对该发布件实测：`ImageBase=0x140000000`、`.reloc` 结束 `0x1400a386c`、SectionAlignment `0x1000`；加节后节数 5→6、`SizeOfImage` `0xa4000→0xa5000`）。
 
 4. **签名并验证**（产物名 `grubx64.efi`，shim 默认在自身目录找这个名字）：
 
@@ -783,7 +791,7 @@ bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --
 
 7. **首次引导**：shim 报 `Verification failed: (0x1A)` 属于预期（此时 MOK 还没登记），随后出现 `Press any key to perform MOK management` 的 **10 秒倒计时——必须在这个窗口里按键**。不按的话 shim 会静默继续往下走，loader 根本不会被执行，看起来就像"什么都没发生"（#210 实测）。进入 MokManager 后：Enroll key from disk → `MOK.der` → 设一次性密码 → 重启确认 Enroll。之后每次引导：shim（微软签）→ 用 MOK 验你的签名 → 启动 loader → 解锁 → 链回 `bootmgfw`，Secure Boot 全程开启。
 
-**哈希登记变体（不留任何私钥；[#241 追补](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/241#issuecomment-6894516749)实测，RTX 3090 桌面机）**：不生成密钥对，MokManager 直接登记 loader 镜像本身的哈希——菜单路径是 **`Enroll hash from disk`**（不是 `Enroll key from disk`，后者要 DER 证书；选错会报 `Unsupported Format`）；该记录的 TX 镜像走的是另一条等价路：Windows 侧工具预置 `MokNew`/`MokAuth` 请求，下次 shim 引导时 MokManager 的 `Enroll MOK` 里出现待确认哈希。四个实测教训（全部来自该记录）：① MOK 登记的是 **PE/Authenticode 镜像哈希**，`Get-FileHash` 算的是整文件哈希，两者不同（PE 校验和等字段不参与镜像哈希）——**别拿文件哈希当 MOK 哈希登记**；且 EFI 里嵌了构建时间，同源码重建哈希也变，**旧登记不会授权新字节**，每次重建都要重新登记。② 首次引导未登记镜像时同样报 `0x1A`，同样要在倒计时窗口按键。③ 该机同时把**活性 BitLocker 全程保护**（XTS-AES-128、PCR 0/2/4/11 profile）走通：三次受保护引导、两次零 recovery、提升权限复查 SB/保护/PK-KEK-db-dbx 全部原样；首次设置期曾有一次明确授权的保护挂起（RebootCount=3，事后恢复并另测受保护确认航）——挂起不属常规操作，别自动延续。④ **TPM 度量侧**：同机 TCG2 日志显示 Chain-only 与 TX-skip 的差异落 PCR 4、真实 TX 与 skip（同一文件）的差异落 PCR 2/7——**不同模式=不同的度量引导序列**，skip 也可能触发 BitLocker recovery（**recovery ≠ TX 失败**），要固定一种模式用；换 shim/MokManager 版本也会改变度量，需重新接纳两条引导路径。该记录还有一份配套的机器绑定硬化构建（GPU/ROM/资产/ESP 四重钉死 + marker 从签名镜像合成不从 U 盘读），见 [community-reports](community-reports.md) 的 #241 行。**第二份哈希登记实做（[D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287)，2026-11-22，MSI B450M-A PRO MAX + RTX 3070 `2484` 桌面机）**：官方 v2.1.12-rc6 加 `.sbat`（VMA `0x140093000`）后走 shim-signed 1.58+15.8（shim 15.8）+ `Enroll hash from disk`，Secure Boot 全程开启、EFI 全绿、桌面解锁保留（同机 torch A/B FP16 1.77×/BF16 1.76×/TF32 1.76×、FP32 平）。代价观测：**该解锁引导下 Windows Hello PIN 不可用（疑 PCR7 随 shim 链变化），密码登录正常**——这不是 TX 失败，重设 PIN 前先确认自己走的是哪条引导路径。
+**哈希登记变体（不留任何私钥；[#241 追补](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/241#issuecomment-6894516749)实测，RTX 3090 桌面机）**：不生成密钥对，MokManager 直接登记 loader 镜像本身的哈希——菜单路径是 **`Enroll hash from disk`**（不是 `Enroll key from disk`，后者要 DER 证书；选错会报 `Unsupported Format`）；该记录的 TX 镜像走的是另一条等价路：Windows 侧工具预置 `MokNew`/`MokAuth` 请求，下次 shim 引导时 MokManager 的 `Enroll MOK` 里出现待确认哈希。四个实测教训（全部来自该记录）：① MOK 登记的是 **PE/Authenticode 镜像哈希**，`Get-FileHash` 算的是整文件哈希，两者不同（PE 校验和等字段不参与镜像哈希）——**别拿文件哈希当 MOK 哈希登记**；`pe-sbat hash <efi>` 的 `image-sha256` 就是按 shim `generate_hash` 口径算出的这个值；且 EFI 里嵌了构建时间，同源码重建哈希也变，**旧登记不会授权新字节**，每次重建都要重新登记。② 首次引导未登记镜像时同样报 `0x1A`，同样要在倒计时窗口按键。③ 该机同时把**活性 BitLocker 全程保护**（XTS-AES-128、PCR 0/2/4/11 profile）走通：三次受保护引导、两次零 recovery、提升权限复查 SB/保护/PK-KEK-db-dbx 全部原样；首次设置期曾有一次明确授权的保护挂起（RebootCount=3，事后恢复并另测受保护确认航）——挂起不属常规操作，别自动延续。④ **TPM 度量侧**：同机 TCG2 日志显示 Chain-only 与 TX-skip 的差异落 PCR 4、真实 TX 与 skip（同一文件）的差异落 PCR 2/7——**不同模式=不同的度量引导序列**，skip 也可能触发 BitLocker recovery（**recovery ≠ TX 失败**），要固定一种模式用；换 shim/MokManager 版本也会改变度量，需重新接纳两条引导路径。该记录还有一份配套的机器绑定硬化构建（GPU/ROM/资产/ESP 四重钉死 + marker 从签名镜像合成不从 U 盘读），见 [community-reports](community-reports.md) 的 #241 行。**第二份哈希登记实做（[D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287)，2026-11-22，MSI B450M-A PRO MAX + RTX 3070 `2484` 桌面机）**：官方 v2.1.12-rc6 加 `.sbat`（VMA `0x140093000`）后走 shim-signed 1.58+15.8（shim 15.8）+ `Enroll hash from disk`，Secure Boot 全程开启、EFI 全绿、桌面解锁保留（同机 torch A/B FP16 1.77×/BF16 1.76×/TF32 1.76×、FP32 平）。代价观测：**该解锁引导下 Windows Hello PIN 不可用（疑 PCR7 随 shim 链变化），密码登录正常**——这不是 TX 失败，重设 PIN 前先确认自己走的是哪条引导路径。
 
 内置 ESP 变体（**本项目不推荐；现有两份现场记录，都属于用户自担风险的偏离**）：把四个文件放进内置 ESP，免掉每次插 U 盘。变体 1（#162 报告者）：文件放 `\EFI\BOOT\`、排在 BootOrder 首位——loader 在 CHAIN-BOOT 里会跳过自己的 `Boot####` 与同一 ESP 上的 Windows 项，不循环。变体 2（[bailu974 的记录](https://github.com/bailu974/nv-uefi-unlocker-on-SecureBoot)，2026-11-09）：那块 Insyde 固件**拒绝新建 `BootXXXX`**（`SetFirmwareEnvironmentVariableEx` 回 `err=87`，但改写已有项放行），于是改写 `Boot0000`（Windows Boot Manager 项）指向 `\EFI\nvunlock\BOOTX64.EFI`，并把原始项备份到 `Boot2001` 兜底；资产摊在 ESP 根（loader 只从自己所在卷的根读资产，不看子目录，84 MB 需 ESP 有余量）。共同代价：README 的明确建议是「[不要复制到系统 ESP](../README.md)」，改 `Boot0000`/改 ESP 都可能让机器起不来——动手前先备份、确认能进 BIOS 恢复；两份记录的作者都自报了备份与回滚脚本。
 
@@ -833,6 +841,7 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 | 路线 B（MOK + shim） | #162 笔记本报告（解锁存活到 Windows）；**#210 台式机全流程**：SB 开启、v2.1.10 + `.sbat` + 自签 MOK，全链绿 + `Confirm-SecureBootUEFI=True` + `MokListRT` 含证书 + PK/KEK/db 不变；**#241 追补台式机全流程（哈希登记变体，无私钥）**：SB 开启 + 活性 BitLocker（PCR 0/2/4/11）、shim 15.8 钉 hash、三次受保护引导（两次零 recovery）、提升权限复查全绿、TCG2 度量分析（TX vs skip 差 PCR 2/7，Chain-only vs skip 差 PCR 4）；**D#287 台式机全流程（rc6 + 哈希登记）**：SB 全程开启、EFI 全绿、FP16/BF16/TF32 1.76–1.77×、FP32 平；**#329 第五例（v2.2.1 + GA107 `2584`）**：SB + BitLocker 全程开、PK/KEK/db/dbx byte-identical、密钥登记 | 五台机（四台台式机全流程）；第 1–6 步已由脚本自动化（下一行），真机 MOK/shim 引导仍为社区记录，本项目未在自有硬件复跑 |
 | 发布件缺 `.sbat` | 本项目核对 v2.1.10 / v2.1.11 / v2.1.12-rc6 / v2.2.1 产物节表（均为 5 节、无 `.sbat`）；#210 真机确认缺节时 shim 只回 `0x1A`；D#287 在 rc6 上按 `0x140093000` 补节后通过；本项目对 v2.2.1 动态算得 `0x1400a4000` | 已验证（产物层 + 真机） |
 | 路线 B 自动化（补节/签名/制盘） | 2026-12-09 本项目对 `release/BOOTX64.EFI.2.2.1` 的宿主侧验证：bash 与 PowerShell 两条链均得 `.sbat` VMA `0x1400a4000`、节数 5→6、`SizeOfImage 0xa4000→0xa5000`；bash `sbsign`+`sbverify`（sbsigntools 0.9.5）通过；PowerShell `signtool` 后 signer 存在（自签 `NotTrusted/UnknownError` 属预期），其产物再经 `sbverify`（DER→PEM）交叉验证通过；A/B/AB、哈希变体、已签名/非 PE/已有 `.sbat` 负控、USB 备份与哈希一致均通过 | 宿主侧产物层已验证；MOK/shim 登记、shim 首次引导与真机解锁未复跑 |
+| 原生 `pe-sbat` 0.1.0 | `cargo test` 全绿（合成 PE32/PE32+、拒绝矩阵、原子性、确定性）；四版金标 v2.1.10/v2.1.11/rc6/v2.2.1 补节字段全过；`verify` 语义对拍 objcopy 产物通过；`--strict` 自产输出逐字节通过；`hash` 的 image hash 在 `sbsign`/`signtool` 签名前后不变（`9f122b4a…`）；PowerShell 原生补节 + signtool、bash `--pe-sbat` 与 objcopy 回退均跑通 | 宿主侧已实现并验证；Linux 发布件视构建机工具链；MOK/shim 真机未复跑 |
 | 第 0 步的 `openssl` 命令 | 本项目执行（历史记录 OpenSSL 4.0.3；本次脚本宿主侧在 WSL OpenSSL 3.6.5 下复跑） | 已验证（宿主侧） |
 | 路线 A（db 自签） | 二手反馈，无日志、无主板型号；脚本的制证/签名宿主侧已实测，**固件 db 追加未复现** | 固件侧未复现、未执行 |
 | Secure Boot 开启 + `ssdiag` | 旧 README 曾按 DSE 交叉签名读法写 expected to be refused；**两例在役数据：bailu974（2026-11-09）与 [D#307](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/307)（2026-11-28，G733PZ，SB=1/HVCI on/blocklist on）均加载成功并读到真实 `0x823xxx`** | 两例 SB-ON 加载成功；机理未知，按实际加载结果判读 |

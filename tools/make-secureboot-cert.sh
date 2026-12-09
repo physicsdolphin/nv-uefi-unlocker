@@ -20,10 +20,10 @@
 # and re-sign on every loader update (the signature covers bytes; assets/*.bin
 # are not PE-verified and need no signing).
 #
-# Route B needs Linux (or WSL) binutils + sbsigntool. On Windows use
-# make-secureboot-cert.ps1; its Route B needs WSL only for objdump/objcopy and
-# signs natively with signtool. The native PE section tool is a separate
-# project (docs/native-pe-sbat-tool.md).
+# Route B needs Linux (or WSL) binutils + sbsigntool by default. Pass
+# --pe-sbat PATH to use the native PE section tool and drop the objcopy
+# dependency. On Windows use make-secureboot-cert.ps1; it prefers pe-sbat.exe
+# and falls back to WSL objcopy, signing natively with signtool.
 #
 # Usage: ./make-secureboot-cert.sh [options] [outdir] [path-to-BOOTX64.EFI]
 set -euo pipefail
@@ -36,6 +36,7 @@ SHIM=""
 MMX=""
 USB_ROOT=""
 SBAT_VER=""
+PE_SBAT=""
 HASH_ENROLL=0
 CHECK=0
 FORCE=0
@@ -64,6 +65,8 @@ Route B:
                        volume root are never touched.
   --sbat-version VER   SBAT component version (default: read the EFI banner,
                        fallback 1).
+  --pe-sbat PATH       Native pe-sbat executable; replaces the objcopy
+                       dependency (objdump is still used for field checks).
   --hash-enroll        Hash-enrollment variant: no key, no signature, no
                        MOK.der. MokManager enrols the PE image hash.
 
@@ -73,8 +76,9 @@ Examples:
   ./make-secureboot-cert.sh --route AB BOOTX64.EFI --out out --shim shimx64.efi.signed --mmx64 mmx64.efi
   ./make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --out out
 
-Route B requires Linux or WSL (objdump, objcopy, sbsign, sbverify). Git-Bash on
-Windows has no usable binutils/sbsign; use make-secureboot-cert.ps1 there.
+Route B requires Linux or WSL (objdump, sbsign, sbverify; objcopy only when
+--pe-sbat is not used). Git-Bash on Windows has no usable binutils/sbsign; use
+make-secureboot-cert.ps1 there.
 EOF
 }
 
@@ -135,6 +139,11 @@ while [ $# -gt 0 ]; do
       SBAT_VER=$2; shift 2 ;;
     --sbat-version=*)
       SBAT_VER=${1#*=}; shift ;;
+    --pe-sbat)
+      [ $# -ge 2 ] || die "--pe-sbat needs a value"
+      PE_SBAT=$2; shift 2 ;;
+    --pe-sbat=*)
+      PE_SBAT=${1#*=}; shift ;;
     --hash-enroll)
       HASH_ENROLL=1; shift ;;
     --check)
@@ -172,8 +181,8 @@ fi
 if [ -n "$USB_ROOT" ] && [ "$DO_B" -eq 0 ]; then
   die "--usb-root stages the Route B four-file layout; use --route B or AB"
 fi
-if [ -n "$SHIM" ] || [ -n "$MMX" ] || [ "$NO_SHIM" -eq 1 ]; then
-  [ "$DO_B" -eq 1 ] || die "shim/mmx options are Route B only"
+if [ -n "$SHIM" ] || [ -n "$MMX" ] || [ "$NO_SHIM" -eq 1 ] || [ -n "$PE_SBAT" ]; then
+  [ "$DO_B" -eq 1 ] || die "shim/mmx/pe-sbat options are Route B only"
 fi
 if [ -n "$USB_ROOT" ] && [ "$NO_SHIM" -eq 1 ]; then
   die "--usb-root needs shim and mmx64; do not combine it with --no-shim"
@@ -216,6 +225,19 @@ has_sbat() {
 
 section_vma() {
   objdump -h "$1" 2>/dev/null | awk -v s="$2" '$2 == s && !done { print $4; done = 1 }'
+}
+
+section_vsize() {
+  objdump -h "$1" 2>/dev/null | awk -v s="$2" '$2 == s && !done { print $3; done = 1 }'
+}
+
+add_sbat_section() {
+  local input=$1 output=$2 sbat=$3 vma=$4
+  if [ -n "$PE_SBAT" ]; then
+    "$PE_SBAT" add-sbat --input "$input" --output "$output" --sbat "$sbat"
+  else
+    objcopy --add-section ".sbat=$sbat" --change-section-vma ".sbat=$vma" "$input" "$output"
+  fi
 }
 
 hex2dec() {
@@ -334,7 +356,15 @@ if [ "$DO_A" -eq 1 ]; then
 fi
 if [ "$DO_B" -eq 1 ]; then
   note_missing objdump
-  note_missing objcopy
+  if [ -n "$PE_SBAT" ]; then
+    if [ ! -x "$PE_SBAT" ]; then
+      missing="$missing pe-sbat"
+    elif ! "$PE_SBAT" --version 2>/dev/null | grep -q '^pe-sbat '; then
+      die "not a usable pe-sbat executable: $PE_SBAT"
+    fi
+  else
+    note_missing objcopy
+  fi
   if [ "$MOK_NEEDED" -eq 1 ]; then
     note_missing openssl
   fi
@@ -350,6 +380,7 @@ if [ -n "$missing" ]; then
   say "  Fedora:        dnf install sbsigntools binutils openssl"
   say "  Arch:          pacman -S sbsigntools binutils openssl"
   say "Route A can still generate the certificate, but signing needs sbsign/sbverify."
+  say "For Route B, --pe-sbat PATH replaces the objcopy dependency (objdump is still needed)."
   if [ "$CHECK" -eq 1 ]; then exit 1; fi
   die "install the missing tools and retry"
 fi
@@ -476,8 +507,8 @@ if [ "$DO_B" -eq 1 ]; then
     say "[2/4] no loader given - Route B steps after signing:"
     if [ "$HASH_ENROLL" -eq 0 ]; then
       say "      objdump -h BOOTX64.EFI | grep -i sbat"
-      say "      # if absent, derive VMA = ImageBase + SizeOfImage and run:"
-      say "      objcopy --add-section .sbat=sbat.csv --change-section-vma .sbat=<VMA> BOOTX64.EFI BOOTX64.grub.efi"
+      say "      # if absent, run: pe-sbat add-sbat --input BOOTX64.EFI --output BOOTX64.grub.efi --sbat sbat.csv"
+      say "      # fallback: VMA = ImageBase + align_up(SizeOfImage, SectionAlignment); objcopy --add-section .sbat=sbat.csv --change-section-vma .sbat=<VMA> BOOTX64.EFI BOOTX64.grub.efi"
       say "      sbsign --key '$B_KEY' --cert '$B_CRT' --output grubx64.efi BOOTX64.grub.efi"
       say "      sbverify --cert '$B_CRT' grubx64.efi"
     else
@@ -528,23 +559,37 @@ if [ "$DO_B" -eq 1 ]; then
       fi
 
       B_PATCHED="$B_DIR/BOOTX64.sbat.efi"
+      VMA_ARG=$(printf '0x%x' "$VMA")
+      if [ -n "$PE_SBAT" ]; then
+        say "      patch tool: $PE_SBAT (native)"
+      else
+        say "      patch tool: objcopy (binutils)"
+      fi
       if [ "$CHECK" -eq 1 ]; then
-        say "[check] would objcopy --add-section .sbat=$SBAT_FILE --change-section-vma .sbat=$(printf '0x%x' "$VMA") $SIGN $B_PATCHED"
+        if [ -n "$PE_SBAT" ]; then
+          say "[check] would write sbat.csv and run pe-sbat add-sbat --input $SIGN --output $B_PATCHED --sbat $SBAT_FILE"
+        else
+          say "[check] would write sbat.csv and run objcopy --add-section .sbat=$SBAT_FILE --change-section-vma .sbat=$VMA_ARG $SIGN $B_PATCHED"
+        fi
       else
         ensure_writable "$B_PATCHED"
-        objcopy --add-section ".sbat=$SBAT_FILE" --change-section-vma ".sbat=$(printf '0x%x' "$VMA")" "$SIGN" "$B_PATCHED"
+        add_sbat_section "$SIGN" "$B_PATCHED" "$SBAT_FILE" "$VMA_ARG"
         OLD_COUNT=$(section_count "$SIGN")
         NEW_COUNT=$(section_count "$B_PATCHED")
         [ "$NEW_COUNT" -eq $(( OLD_COUNT + 1 )) ] \
           || die "section count did not grow: $OLD_COUNT -> $NEW_COUNT"
-        has_sbat "$B_PATCHED" || die "objcopy output has no .sbat section"
+        has_sbat "$B_PATCHED" || die "patch output has no .sbat section"
         ACTUAL_SIZE=$(hex2dec "$(pe_field "$B_PATCHED" SizeOfImage)")
-        EXPECTED_SIZE=$(( SIZEOFIMAGE + $(align_up "$(wc -c < "$SBAT_FILE")" "$ALIGN") ))
+        EXPECTED_SIZE=$(( $(align_up "$SIZEOFIMAGE" "$ALIGN") + $(align_up "$(wc -c < "$SBAT_FILE")" "$ALIGN") ))
         [ "$ACTUAL_SIZE" -eq "$EXPECTED_SIZE" ] \
           || die "SizeOfImage mismatch: expected 0x$(printf '%x' "$EXPECTED_SIZE"), got 0x$(printf '%x' "$ACTUAL_SIZE")"
         ACTUAL_VMA=$(hex2dec "$(section_vma "$B_PATCHED" .sbat)")
         [ "$ACTUAL_VMA" -eq "$VMA" ] \
           || die ".sbat VMA mismatch: expected 0x$(printf '%x' "$VMA"), got 0x$(printf '%x' "$ACTUAL_VMA")"
+        ACTUAL_VSIZE=$(hex2dec "$(section_vsize "$B_PATCHED" .sbat)")
+        EXPECTED_VSIZE=$(wc -c < "$SBAT_FILE")
+        [ "$ACTUAL_VSIZE" -eq "$EXPECTED_VSIZE" ] \
+          || die ".sbat VirtualSize mismatch: expected 0x$(printf '%x' "$EXPECTED_VSIZE"), got 0x$(printf '%x' "$ACTUAL_VSIZE")"
         say "      .sbat added: sections $OLD_COUNT -> $NEW_COUNT, SizeOfImage 0x$(printf '%x' "$SIZEOFIMAGE") -> 0x$(printf '%x' "$ACTUAL_SIZE")"
       fi
     fi
@@ -753,8 +798,8 @@ EOF
   4. Normal boots: shim (Microsoft-signed) -> your MOK/hash -> grubx64.efi
      (the unlock loader) -> chain back to bootmgfw, Secure Boot stays on.
 
-Windows: use make-secureboot-cert.ps1. Route B there needs WSL for
-objdump/objcopy (the .sbat patch) and signs natively with signtool. A native PE
-section tool is a separate project: docs/native-pe-sbat-tool.md.
+Windows: use make-secureboot-cert.ps1. Route B prefers native pe-sbat.exe for
+the .sbat patch and falls back to WSL objcopy; signing is native signtool.
+See docs/native-pe-sbat-tool.md.
 EOF
 fi

@@ -273,6 +273,17 @@ TU102/GA102/AD102 三张金标逐字节复现；GTX 16 系（TU116）是第一�
 [falcgen README](tools/falcgen/README.md) · [操作手册](docs/falcgen-manual.md) ·
 [门清单与砸烂边界总账](docs/gate-inventory.md)。
 
+## pe-sbat：Secure Boot 路线 B 的原生 `.sbat` 补节器（开发向工具）
+
+[tools/pe-sbat](tools/pe-sbat/README.md) 是零依赖的宿主侧工具：给未签名 loader
+追加 shim ≥ 15.3 要求的 `.sbat`、做语义/逐字节校验，并按 shim `generate_hash`
+口径打印 MokManager 哈希登记用的 PE image hash。`make-secureboot-cert.ps1`
+优先自动探测 `pe-sbat.exe`（找不到才回退 WSL `objcopy`）；bash 用
+`--pe-sbat PATH` 可选原生路径。它不签名、不碰密钥/MOK/shim/U 盘/NVRAM，也不接触
+GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
+`cargo build --release --manifest-path tools/pe-sbat/Cargo.toml`。详见
+[立项书与实现记录](docs/native-pe-sbat-tool.md)。
+
 ## 与 nvoc 配合
 
 本工具解除 Tensor 计算性能限制；[nvoc](https://github.com/Skyworks-Neo/nvoc) 在系统内提供功耗、电压和超频控制，两者可以叠加。

@@ -1,0 +1,15 @@
+[package]
+name = "pe-sbat"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Native PE32/PE32+ .sbat section inspector, appender and verifier (host-side; no objcopy/WSL)"
+
+# Detached from the repo-root workspace on purpose (the ssdiag/falcgen lane:
+# own version, Cargo.lock and target dir; standalone release).
+[workspace]
+
+[dependencies]
+
+[profile.release]
+lto = true

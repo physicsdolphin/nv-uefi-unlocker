@@ -19,9 +19,9 @@
   B goes to <OutDir>\route-b\.
 
   Windows tooling: Route A is fully native (New-SelfSignedCertificate +
-  signtool). Route B needs WSL only for objdump/objcopy (the .sbat patch);
-  signing stays native with signtool. The native PE section tool is a separate
-  project (docs/native-pe-sbat-tool.md).
+  signtool). Route B prefers the native pe-sbat.exe for the .sbat patch and
+  falls back to WSL objdump/objcopy only when pe-sbat is absent; signing stays
+  native with signtool. See docs/native-pe-sbat-tool.md.
 
   Trust model: per-machine. The .cer/.der trusts exactly the binaries signed
   with THIS key - keep the .pfx private, never reuse across machines, and
@@ -55,7 +55,11 @@
   SBAT component version. Default: read the EFI banner, fallback 1.
 
 .PARAMETER WslDistro
-  Optional WSL distribution name for the Route B objcopy/objdump tools.
+  Optional WSL distribution name for the Route B objcopy/objdump fallback.
+
+.PARAMETER PeSbatPath
+  Optional native pe-sbat.exe. When omitted, the script looks next to itself,
+  in OutDir, then on PATH; WSL objcopy is used only if none is found.
 
 .PARAMETER HashEnroll
   Route B hash-enrollment variant: no key, no signature, no MOK.der.
@@ -89,6 +93,7 @@ param(
   [string]$UsbRoot = "",
   [string]$SbatVersion = "",
   [string]$WslDistro = "",
+  [string]$PeSbatPath = "",
   [switch]$HashEnroll,
   [switch]$NoShim,
   [switch]$Check,
@@ -115,8 +120,8 @@ $DO_B = ($Route -eq 'B' -or $Route -eq 'AB')
 if ($HashEnroll -and -not $DO_B) {
   throw "-HashEnroll is a Route B variant; use -Route B or -Route AB."
 }
-if (-not $DO_B -and ($ShimPath -or $Mmx64Path -or $UsbRoot -or $NoShim)) {
-  throw "shim/mmx64/usb-root/no-shim options are Route B only."
+if (-not $DO_B -and ($ShimPath -or $Mmx64Path -or $UsbRoot -or $NoShim -or $PeSbatPath)) {
+  throw "shim/mmx64/usb-root/no-shim/pe-sbat options are Route B only."
 }
 if ($NoShim -and $UsbRoot) {
   throw "-UsbRoot needs shim and mmx64; do not combine it with -NoShim."
@@ -294,16 +299,67 @@ function Get-Signtool {
   return $signtool
 }
 
-function Initialize-Wsl {
-  if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-    throw "Route B on Windows needs WSL for objdump/objcopy. Install WSL or use the Linux/bash script."
+function Find-PeSbat {
+  param([string]$Explicit)
+  if ($Explicit) {
+    if (-not (Test-Path -LiteralPath $Explicit -PathType Leaf)) {
+      throw "pe-sbat not found: $Explicit"
+    }
+    $full = (Resolve-Path -LiteralPath $Explicit).Path
+    $v = ""
+    try {
+      $v = (& $full --version 2>$null | Out-String).Trim()
+    } catch {
+      throw "not a usable pe-sbat executable: $full"
+    }
+    if ($LASTEXITCODE -ne 0 -or $v -notmatch '^pe-sbat ') {
+      throw "not a usable pe-sbat executable: $full"
+    }
+    return $full
   }
+  $candidates = @()
+  if ($PSScriptRoot) {
+    $candidates += (Join-Path $PSScriptRoot 'pe-sbat.exe')
+    $candidates += (Join-Path $PSScriptRoot 'pe-sbat')
+  }
+  $candidates += (Join-Path $OutDir 'pe-sbat.exe')
+  $candidates += (Join-Path $OutDir 'pe-sbat')
+  foreach ($p in $candidates) {
+    if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+      try {
+        $v = (& $p --version 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $v -match '^pe-sbat ') {
+          return (Resolve-Path -LiteralPath $p).Path
+        }
+      } catch {
+        continue
+      }
+    }
+  }
+  $cmd = Get-Command pe-sbat -ErrorAction SilentlyContinue
+  if ($cmd) {
+    try {
+      $v = (& $cmd.Source --version 2>$null | Out-String).Trim()
+      if ($LASTEXITCODE -eq 0 -and $v -match '^pe-sbat ') { return $cmd.Source }
+    } catch {
+      return $null
+    }
+  }
+  return $null
+}
+
+function Initialize-Wsl {
+  param([switch]$Binutils)
+  if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+    throw "WSL is not installed. Install WSL, or pass the needed files explicitly: -PeSbatPath for the patch, -ShimPath/-Mmx64Path for shim staging."
+  }
+  if (-not $Binutils) { return }
   $wslArgs = @()
   if ($WslDistro) { $wslArgs += @('-d', $WslDistro) }
   $wslArgs += @('-e', 'sh', '-c', 'command -v objdump >/dev/null 2>&1 && command -v objcopy >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1')
   & wsl.exe @wslArgs | Out-Null
   if ($LASTEXITCODE -ne 0) {
-    throw "WSL is present but objdump/objcopy/wslpath are missing. Install binutils in the distro (apt install binutils / dnf install binutils / pacman -S binutils)."
+    throw "WSL is present but objdump/objcopy/wslpath are missing. Install binutils, or pass -PeSbatPath to use the native pe-sbat.exe."
   }
 }
 
@@ -331,8 +387,16 @@ function Add-SbatSection {
     [string]$InputPath,
     [string]$OutputPath,
     [string]$SbatFile,
-    [uint64]$Vma
+    [uint64]$Vma,
+    [string]$PeSbat = ""
   )
+  if ($PeSbat) {
+    & $PeSbat add-sbat --input $InputPath --output $OutputPath --sbat $SbatFile
+    if ($LASTEXITCODE -ne 0) {
+      throw "pe-sbat failed (exit $LASTEXITCODE)."
+    }
+    return
+  }
   $inWsl = Get-WslPath $InputPath
   $outWsl = Get-WslPath $OutputPath
   $sbatWsl = Get-WslPath $SbatFile
@@ -535,6 +599,9 @@ if ($DO_A) {
 
 # --- Route B: .sbat, sign, stage ---------------------------------------------
 
+$PeSbat = $null
+if ($DO_B) { $PeSbat = Find-PeSbat $PeSbatPath }
+
 $B_GRUB = ""
 $SHIM_STAGED = $false
 if ($DO_B) {
@@ -549,7 +616,8 @@ if ($DO_B) {
     if ($pe.HasSbat) {
       Write-Say "      .sbat already present; skipping section patch"
     } else {
-      $vma = [uint64]$pe.ImageBase + [uint64]$pe.SizeOfImage
+      $newVa = [uint64](Get-AlignedUp $pe.SizeOfImage $pe.SectionAlignment)
+      $vma = [uint64]$pe.ImageBase + $newVa
       $vmaHex = "0x{0:X}" -f $vma
       Write-Say ("      ImageBase=0x{0:X} SizeOfImage=0x{1:X} SectionAlignment=0x{2:X}" -f $pe.ImageBase, $pe.SizeOfImage, $pe.SectionAlignment)
       Write-Say "      .sbat VMA = $vmaHex"
@@ -560,10 +628,20 @@ if ($DO_B) {
       $ver = ($ver -replace '[^A-Za-z0-9._-]', '_')
       if (-not $ver) { $ver = '1' }
 
-      # The .sbat patch is the only WSL-dependent step.
-      Initialize-Wsl
+      # The .sbat patch uses native pe-sbat when available; WSL objcopy is
+      # the fallback (and the only reason Route B ever needs WSL).
+      if (-not $PeSbat) { Initialize-Wsl -Binutils }
+      if ($PeSbat) {
+        Write-Say ("      patch tool: {0} (native)" -f $PeSbat)
+      } else {
+        Write-Say "      patch tool: WSL objcopy (fallback)"
+      }
       if ($Check) {
-        Write-Say "[check] would write sbat.csv and objcopy --add-section .sbat=... --change-section-vma .sbat=$vmaHex"
+        if ($PeSbat) {
+          Write-Say "[check] would write sbat.csv and run pe-sbat add-sbat --input ... --output ... --sbat ..."
+        } else {
+          Write-Say "[check] would write sbat.csv and objcopy --add-section .sbat=... --change-section-vma .sbat=$vmaHex"
+        }
       } else {
         New-Item -ItemType Directory -Force -Path $EfiBoot | Out-Null
         $sbatFile = Join-Path $BOut 'sbat.csv'
@@ -572,24 +650,24 @@ if ($DO_B) {
 
         $patched = Join-Path $BOut 'BOOTX64.sbat.efi'
         Ensure-OutputFile $patched
-        Add-SbatSection -InputPath $SignPath -OutputPath $patched -SbatFile $sbatFile -Vma $vma
+        Add-SbatSection -InputPath $SignPath -OutputPath $patched -SbatFile $sbatFile -Vma $vma -PeSbat $PeSbat
 
         $pe2 = Get-PeInfo $patched
         if ($pe2.NumberOfSections -ne ($pe.NumberOfSections + 1)) {
           throw "section count did not grow: $($pe.NumberOfSections) -> $($pe2.NumberOfSections)"
         }
-        if (-not $pe2.HasSbat) { throw "objcopy output has no .sbat section." }
+        if (-not $pe2.HasSbat) { throw "patch output has no .sbat section." }
         $sbatSection = $pe2.Sections | Where-Object { $_.Name -eq '.sbat' } | Select-Object -First 1
         $sbatLen = (Get-Item -LiteralPath $sbatFile).Length
-        $expectedSize = [uint64]$pe.SizeOfImage + (Get-AlignedUp $sbatLen $pe.SectionAlignment)
+        $expectedSize = $newVa + (Get-AlignedUp $sbatLen $pe.SectionAlignment)
         if ($pe2.SizeOfImage -ne $expectedSize) {
           throw ("SizeOfImage mismatch: expected 0x{0:X}, got 0x{1:X}" -f $expectedSize, $pe2.SizeOfImage)
         }
-        if ($sbatSection.VirtualAddress -ne $pe.SizeOfImage) {
-          throw (".sbat VMA mismatch: expected 0x{0:X}, got 0x{1:X}" -f (([uint64]$pe.ImageBase + [uint64]$pe.SizeOfImage)), (([uint64]$pe.ImageBase + [uint64]$sbatSection.VirtualAddress)))
+        if ($sbatSection.VirtualAddress -ne $newVa) {
+          throw (".sbat VA mismatch: expected 0x{0:X}, got 0x{1:X}" -f $newVa, $sbatSection.VirtualAddress)
         }
-        if ($sbatSection.VirtualSize -lt $sbatLen -and $sbatSection.SizeOfRawData -lt $sbatLen) {
-          throw ".sbat section is smaller than sbat.csv."
+        if ($sbatSection.VirtualSize -ne $sbatLen) {
+          throw (".sbat VirtualSize mismatch: expected 0x{0:X}, got 0x{1:X}" -f $sbatLen, $sbatSection.VirtualSize)
         }
         Write-Say ("      .sbat added: sections {0} -> {1}, SizeOfImage 0x{2:X} -> 0x{3:X}" -f $pe.NumberOfSections, $pe2.NumberOfSections, $pe.SizeOfImage, $pe2.SizeOfImage)
       }
@@ -749,7 +827,8 @@ if ($DO_B) {
     Write-Say "[2/4] no -SignPath given - Route B steps after building the loader:"
     if (-not $HashEnroll) {
       Write-Say "      objdump -h BOOTX64.EFI | grep -i sbat"
-      Write-Say "      # if absent, derive VMA = ImageBase + SizeOfImage and run objcopy --add-section .sbat=... --change-section-vma .sbat=<VMA>"
+      Write-Say "      # if absent, run: pe-sbat add-sbat --input BOOTX64.EFI --output grubx64.efi --sbat sbat.csv"
+      Write-Say "      # (fallback: VMA = ImageBase + align_up(SizeOfImage, SectionAlignment); objcopy --add-section .sbat=... --change-section-vma .sbat=<VMA>)"
       Write-Say "      signtool sign /fd SHA256 /p <PFX password> /f `"$pfxPath`" grubx64.efi"
     } else {
       Write-Say "      objdump -h BOOTX64.EFI | grep -i sbat"
@@ -851,8 +930,8 @@ if ($DO_B) {
   Write-Host "  4. Normal boots: shim (Microsoft-signed) -> your MOK/hash -> grubx64.efi -> chain back"
   Write-Host "     to bootmgfw, Secure Boot stays on."
   Write-Host ""
-  Write-Host "Windows Route B needs WSL only for objdump/objcopy (the .sbat patch); signing is native"
-  Write-Host "signtool. A native PE section tool is a separate project: docs/native-pe-sbat-tool.md."
+  Write-Host "Windows Route B uses native pe-sbat.exe for the .sbat patch when available; WSL"
+  Write-Host "objcopy is only a fallback. Signing is native signtool. See docs/native-pe-sbat-tool.md."
 }
 
 if ($NeedKey -and -not $Check) {

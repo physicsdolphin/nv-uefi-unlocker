@@ -42,6 +42,7 @@ payload_*
 /release/assets-tu10x/
 /release/assets-x86_64-windows.exe
 /release/assets-x86_64-linux
+/release/pe-sbat-*
 romcore/testdata/
 
 # working drafts (notes and reply drafts, kept local)
