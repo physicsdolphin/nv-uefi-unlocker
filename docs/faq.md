@@ -151,9 +151,13 @@ U盘根\
 
 ## Turing 还需要先启用 GSP 吗？
 
-**2026-11-30 更新（rc11 起）**：GSP 前置已随 small-WPR 默认化**降级为推荐项而非硬前置**——WPR 几何改为 Cyridd 40HX 小堆配方（960 KiB heap）后，TU106 台架上 legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）接受了解锁终态（**attempt8：系统内验证**，不关门链 + small-WPR，无 Code 43/TDR，FEAT 门开终态跨 legacy init 存活，FP16 GEMM 57.5 TFLOPS 满速带端到端）。此前"legacy 初始化 TDR/Code 43"的实测矩阵全部产生于大 WPR 几何——拒绝是**大堆放置**的经验现象，与门形态无关。**显示输出无保留项**：本机 2070 就是显示输出卡，legacy 的显示初始化路径已在 attempt8 系统内验证（无 Code 43/TDR）；`EnableGpuFirmware=1` 仍是经过最多实机验证的默认路径，回归对照用 `\tx-big-wpr.txt`（或 tx.ini `wpr = big`）恢复 driver-exact 大堆。
+**结论（2026-12-03 起）：不需要。** small-WPR（960 KiB 堆，2.2.0 起 Turing 默认）下，**legacy RM（`EnableGpuFirmware=0`）与 GSP-ON 都接受解锁终态**。20 系（TU10x）的可用组合：
 
-**2026-12-02 勘误（证据级别 + 新反例）**：旧稿"GSP-ON 与 legacy 都一次接受"里的 GSP 一半**只有交棒级证据**——attempt7 的 GSP-ON + small-WPR 记录是"Windows 链回；GSP-ON 交棒照常活"，没有系统内 ssdiag；系统内已验证的 GSP 接受全部是**大 WPR**（issue278：2060 12GB `1f03`，621.24，`WprMeta off=0x2f8400000`，系统内 `VERDICT UNLOCKED`；以及 #12/#103/#125/#240 的大-WPR 台面）。同日 TU106 台架首次把 **small-WPR + GSP-ON** 送进系统（六写 stocktail 真写集）：loader 全绿（六写读回 + mbox0=0 + HALT），Windows 拒收 → 级联 TDR → FEAT 洗回厂（[evidence](evidence/tu106-six-plm-m3-1202/report.md)）。当前无法区分是 **small-WPR×GSP** 还是**六写载荷终端**（其 stocktail 跳过了 0xD27 PRI 清理，正是 round #9 报告预警的“真写后驱动接管异常”嫌疑）——**同日 B 轮判别已闭合**：同一 GSP+small 栈、仅把载荷换回 field-proven 10 写 pivot 链（`2036fd08…`，完整 `0xD27` 清理 + INV_INS 收尾）→ Windows 接受（[round-b 日志](evidence/tu106-six-plm-m3-1202/round-b-10w-gsp-small-GREEN.log)）。**B' 轮（pivot-6w-nofill `f7cd0778`，同六写实写集 + pivot 完整 `0xD27` 终端）随后系统内绿**（[round-b' 日志](evidence/tu106-six-plm-m3-1202/round-b-prime-pivot-6w-nofill-GREEN.log)）——写集无罪、`0xD27` 终端被 GSP 接受，嫌疑收敛到六写 stocktail 的终端。**B''-stackpivot 单变量轮 2026-12-03 系统内绿**（[evidence](evidence/tu106-six-stackpivot-1203/report.md)）：`six-stackpivot`（FF38 派发逐字节保留、第六写搬二次栈、补全 `0xD27` 四笔清理）被 GSP 接受，且与失败轮仅 68 字节之差（全在终端区）——**H2 定谳：缺失的 `0xD27` PRI 清理是唯一根因**。TU102 的 `--gate six` 自 2026-12-03 起默认输出 stackpivot；stocktail 终端降为历史对照（真写集勿用）。实践指引：GSP 台架可用 small-WPR + 六写 stackpivot。
+- **small-WPR + legacy RM**：stock 尾（六写 stocktail）/ 六写 pivot 尾（six-stackpivot）/ 纯 pivot（10 写 pivot）三种载荷终端均可用（六写+stock+legacy 的接受可反推默认+legacy 也可接受）；
+- **small-WPR + GSP**：纯 pivot / 六写 pivot 尾可用；**六写 stocktail 终端勿用**——它跳过 `0xD27` PRI 清理，系统内拒收 → 级联 TDR → FEAT 洗回厂（2026-12-02 H2 定谳；`--gate six` 自 2026-12-03 起默认输出 stackpivot）；
+- **大 WPR + legacy**：旧矩阵 TDR/Code 43；回归对照用 `wpr = big`。
+
+依据：attempt8（legacy 系统内接受）、[six-plm-m3-1202](evidence/tu106-six-plm-m3-1202/report.md)（stocktail 失败 + B/B' 判别）、[six-stackpivot-1203](evidence/tu106-six-stackpivot-1203/report.md)（B'' 单变量定谳）。GSP 仍是验证面最宽的推荐路径；下方脚本只在选择 GSP 时需要。
 
 GSP-ON 路径（推荐，验证面最宽）——管理员 PowerShell：
 

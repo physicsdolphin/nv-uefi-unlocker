@@ -157,7 +157,15 @@ All three were cross-verified to carry **bit-identical GSP firmware** - the gate
 
 ## Does Turing still need GSP firmware mode?
 
-Turing's Windows driver needed GSP-RM mode to accept the unlocked state under the old big-WPR geometry; legacy initialization could cause TDR / Code 43. **Since the small-WPR default (960 KiB heap) that hard prerequisite is gone**: on the TU106 bench (the 2070 is a display-output card) both legacy (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system; the earlier legacy TDR/Code 43 matrix was produced under big WPR (`wpr = big` is the regression control). GSP remains the most field-validated recommended path. In administrator PowerShell, run the release script:
+**Conclusion (since 2026-12-03): no.** Under the small-WPR default (960 KiB heap, Turing default since 2.2.0), **both legacy RM (`EnableGpuFirmware=0`) and GSP-ON accept the unlock end-state**. Usable combinations on the 20 series (TU10x):
+
+- **small-WPR + legacy RM**: stock tail (six-write stocktail) / six-write pivot tail (six-stackpivot) / pure pivot (10-write pivot) terminals are all usable (acceptance of six-write + stock under legacy implies the default under legacy is accepted too);
+- **small-WPR + GSP**: pure pivot / six-write pivot tail are usable; **do not use the six-write stocktail terminal** - it skips the `0xD27` PRI cleanup and is rejected in-system -> cascaded TDR -> FEAT washed back to factory (H2 verdict, 2026-12-02; `--gate six` emits stackpivot by default since 2026-12-03);
+- **big WPR + legacy**: the old matrix gives TDR/Code 43; use `wpr = big` as the regression control.
+
+Evidence: attempt8 (legacy accepted in-system), six-plm-m3-1202 (stocktail failure + B/B' discrimination), six-stackpivot-1203 (B'' single-variable verdict). GSP remains the most field-validated recommended path; the script below is only needed if you choose GSP.
+
+In administrator PowerShell, run the release script:
 
 ```powershell
 .\enable-turing-unlock.ps1
