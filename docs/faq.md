@@ -641,15 +641,56 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
 
 `extendedKeyUsage=codeSigning` 不能省：Windows `signtool` 会校验它（`sbsign` 不校验）。私钥只留本机。路线 B 把文件名换成 `MOK.key` / `MOK.crt` / `MOK.der`，命令相同。
 
-**这一段是本节唯一被本项目实测过的命令**（OpenSSL 4.0.3，产出 `Key Usage: Digital Signature` + `Extended Key Usage: Code Signing` + DER 导出）。后面所有涉及 `sbsign`、`objcopy`、`sbverify`、`efi-updatevar`、`sbctl` 的步骤，以及任何固件操作，**都没有被执行过**，是按工具语义写的。
+**第 0 步的 `openssl` 命令与脚本的宿主侧补节/签名/制盘链路已由本项目执行**（见下节实测记录）；但固件 `db` / MOK 登记、shim 首次引导与真机解锁仍未被本项目复跑。手工 `sbsign`/`objcopy`/`sbverify` 命令与脚本使用的是同一组工具，下面保留它们作为对照。
 
-### 第 0 步的自动化：制证脚本（2026-12-01）
+### 第 0 步与路线 A/B 的自动化：`make-secureboot-cert`（2026-12-09）
 
-`tools/make-secureboot-cert.ps1` / `.sh` 把第 0 步打包成一条命令：生成**单机**代码签名证书（RSA3072、10 年、`CN=NVUU-SB-<主机名>-<日期>`）、导出 BIOS db 追加用的 DER `.cer`、可选同步签名 `BOOTX64.EFI`（PowerShell 走 `signtool`，bash 走 `sbsign`；两者输出在 README/脚本内打印追加步骤全文）。Windows 机器**不再需要 WSL**：PowerShell 5.1 即可（`New-SelfSignedCertificate` + `signtool`，本地已实测签名链路）。两个脚本均实测跑通（bash 版在 Git-Bash 需 `MSYS_NO_PATHCONV=1` 防 `-subj` 路径改写 + `cygpath` 归一化输出路径给 Windows 原生 openssl——已内置）。信任模型是**每机一张**：`.cer` 只信任本机这张证书签过的东西，`.pfx/.key` 不跨机复用、签完即可删；每次换 loader 二进制都要重签（签名逐字节覆盖；`*.bin` 资产不参与 PE 校验无需签）。sbat 注记：rc6+ 构建带 `.sbat` 节，自签 CA 进 db 不受 sbat 影响，除非 OEM 的 dbx/sbat 规则点名它。脚本打印的 db 追加步骤与下文路线 A 一致；**路线 A 本身仍未被本项目复现**（见下节）。
+`tools/make-secureboot-cert.ps1` / `.sh` 用同一个入口覆盖制证、路线 A 签名和路线 B 的补节/签名/制盘，用 `-Route` / `--route` 选分支：
+
+| 分支 | 产物 |
+| --- | --- |
+| `A`（默认，保持旧行为） | 单机证书（RSA3072、10 年、`CN=NVUU-SB-<主机名>-<日期>`）、db 追加用 DER `.cer`、签名后的 loader 副本 |
+| `B` | MOK 证书（`<out>/route-b/MOK.*`）、`.sbat` 补节 + 签名后的 `grubx64.efi`、shim/mmx64 自动探测、`<out>/route-b/EFI/BOOT/{BOOTX64.EFI,grubx64.efi,mmx64.efi,MOK.der}` |
+| `AB` | 同一张证书同时产出 A（`<out>` 根）与 B（`<out>/route-b/`）；B 的 `MOK.pfx/.der` 是同一证书的副本 |
+
+示例：
+
+```bash
+# Linux / WSL：A / B / AB
+bash tools/make-secureboot-cert.sh --route A --out out BOOTX64.EFI
+bash tools/make-secureboot-cert.sh --route B --sign BOOTX64.EFI --out out \
+  --shim /usr/lib/shim/shimx64.efi.signed --mmx64 /usr/lib/shim/mmx64.efi \
+  --usb-root /media/stick
+bash tools/make-secureboot-cert.sh --route AB --sign BOOTX64.EFI --out out --no-shim
+
+# 哈希登记变体：不生成密钥、不签名，MokManager 选 "Enroll hash from disk"
+bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --out out
+```
+
+```powershell
+# Windows：A 完全原生；B/AB 的补节段需要 WSL 的 objdump/objcopy，签名仍是原生 signtool
+.\make-secureboot-cert.ps1 -Route A -SignPath .\BOOTX64.EFI -OutDir .\out
+.\make-secureboot-cert.ps1 -Route B -SignPath .\BOOTX64.EFI -OutDir .\out -UsbRoot G:\
+.\make-secureboot-cert.ps1 -Route AB -SignPath .\BOOTX64.EFI -OutDir .\out `
+  -ShimPath .\shimx64.efi.signed -Mmx64Path .\mmx64.efi
+```
+
+行为要点：
+
+- **`.sbat` 不再写死 VMA**：脚本解析 PE 的 `ImageBase + SizeOfImage` 得到新节 VMA（v2.2.1 得 `0x1400a4000`），补节后硬校验节数、`.sbat`、`SizeOfImage` 与节 `VirtualAddress`；任一不符即失败并打印实际值。FAQ 下面列出的 `0x68000` / `0x72000` / `0x140093000` / `0x1400a4000` 是交叉核对值，不是脚本输入。
+- **签名顺序固定**：只对未签名输入补节，补完再签；已签名输入直接拒绝（先补节后签，或从原始未签名件重来）。A 分支的签名副本位置：bash 沿用 `sbsign` 默认，写在输入旁 `<input>.signed`；PowerShell 写在 `OutDir`（`<name>.signed.efi`），输入文件不被改写。
+- **shim/mmx64**：bash 版按 Debian/Ubuntu/Fedora/Arch 常见路径探测；PowerShell 版先看 `OutDir`/脚本目录，再在 WSL 里探测并复制。找不到时只产出 `grubx64.efi` 并警告，不伪造四件套。
+- **USB 制盘**：`--usb-root` / `-UsbRoot` 只写 `EFI/BOOT` 下那四个名字（哈希变体为三个，不含 `MOK.der`），覆盖前逐个备份为 `*.bak-<时间戳>`，卷根资产不动；检测到 `EFI/Microsoft/Boot/bootmgfw.efi` 视为系统 ESP，无 `--force` / `-Force` 拒绝。**私钥/PFX 永远不会被复制到 U 盘。**
+- **哈希登记变体**：`--hash-enroll` / `-HashEnroll` 跳过密钥与签名，`grubx64.efi` 保持未签名；MokManager 走 `Enroll hash from disk`（不是 `Get-FileHash` 的整文件哈希，且每次重建都要重登记）。
+- **Windows 的 WSL 边界**：Route A 完全原生；Route B/AB 只有 `objdump/objcopy` 补节段需要 WSL（`make-secureboot-cert.ps1` 用 `wslpath` + `objcopy`），签名是原生 `signtool`。**原生 PE 补节工具已单独立项**：[native-pe-sbat-tool](native-pe-sbat-tool.md)；落地后 Windows 的 B 分支可去掉 WSL，本脚本保留 WSL 回退。
+
+实测记录（2026-12-09，宿主侧，**不涉及 GPU/固件写入**）：以 `release/BOOTX64.EFI.2.2.1` 为 fixture，bash 与 PowerShell 两条链路都得到 `.sbat` VMA `0x1400a4000`、节数 5→6、`SizeOfImage` `0xa4000→0xa5000`；bash 的 `sbsign` + `sbverify` 通过，PowerShell 的 `signtool` 签名后 signer 存在（自签 `NotTrusted/UnknownError` 属预期）且产物再经 `sbverify`（DER→PEM）交叉验证通过；A/B/AB 三档、哈希变体、已签名/非 PE/已有 `.sbat` 负控、USB 备份与哈希一致均已跑过。**MOK/shim 登记、首次引导与真机解锁未由本项目复跑。**
+
+信任模型不变：**每机一张证书**，`.cer/.der` 只信任本机这张证书签过的东西，`.pfx/.key` 不跨机器复用；每次换 loader 都要重签（`*.bin` 资产不参与 PE 校验，无需签）。sbat 注记修正：**直到 v2.2.1 的发布件都没有 `.sbat`**，Route B 的补节由本脚本或手工 `objcopy` 完成；不要再按“rc6+ 自带 `.sbat`”理解。v2.2.1 发布页附带的仍是旧制证脚本（哈希见 release notes），本节的 A/B/AB 版在 main、尚未随 release 发布；历史 `SHA256SUMS.2.2.1` 不改。
 
 ### 路线 A：把证书签进主板 db（二手报告，本项目未复现）
 
-依据只有一份二手反馈（[#145](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/145) 引用的用户说法），没有日志、没有主板型号；下面每条命令本项目都未执行。是否值得走，先看上一节「最坏结果」一栏。
+依据只有一份二手反馈（[#145](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/145) 引用的用户说法），没有日志、没有主板型号；下面每条手工命令与固件操作本项目都未在真机上复现（脚本的宿主侧制证/签名链路已实测）。是否值得走，先看上一节「最坏结果」一栏。
 
 1. **签名**（先 `python3 check_efi.py BOOTX64.EFI` 确认 banner 是你要的构建）：
 
@@ -660,7 +701,7 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
 
    Windows 侧等价：`New-SelfSignedCertificate -Type CodeSigningCert` 生成证书，`signtool sign /fd SHA256 /a /f NVUEFI.pfx /p <密码> BOOTX64.EFI`，再 `signtool verify /pa BOOTX64.EFI`。
 
-2. **交给 maker**（新版 `make-usbroot.ps1` 的 `-BootEfi` 会把签名版写到盘根与 `EFI/BOOT/`）：
+2. **交给 maker**（当前 `make-usbroot.ps1` 的 `-BootEfi` 会把签名版写到 `EFI/BOOT/BOOTX64.EFI`；盘根同名副本已由 #142 移除）：
 
    ```powershell
    .\make-usbroot.ps1 -Family ad102 -Out G:\ -BootEfi .\BOOTX64.signed.efi
@@ -697,6 +738,8 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
 
 #329 签的是 v2.2.1 源码 + 本地确认 UI 补丁的重建，不是官方二进制——官方 `BOOTX64.EFI.2.2.1` 未签名，每个用户仍须用自己的 MOK 重签（或哈希登记，重建即需重登记）；复现包与证据见 [`docs/evidence/issue329-ga107-dmactl-lock/`](evidence/issue329-ga107-dmactl-lock/README.md)。
 
+**自动化入口**：第 1–6 步已并入上文 `make-secureboot-cert` 的 `--route B` / `-Route B`（含 `.sbat` 自动补节、签名、shim/mmx64 探测与四件套制盘；`--hash-enroll` 覆盖哈希变体）。下面的手工命令保留作对照，脚本会按 `ImageBase + SizeOfImage` 动态算 VMA，**不要照抄某一版的数值**。
+
 1. 用第 0 步生成 `MOK.key` / `MOK.crt` / `MOK.der`。
 
 2. **先检查发布件是否已有 `.sbat`**：
@@ -716,7 +759,7 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
    nvuefi,1,nv-uefi-unlocker,nv-uefi-unlocker,<构建版本>,https://github.com/physicsdolphin/nv-uefi-unlocker
    ```
 
-   再算新节的 VMA：用 `objdump -h BOOTX64.EFI` 看**最后一节**的 `VMA` 与 `Size`，取 `VMA + Size` 向上对齐到 PE 头里的 `SectionAlignment`（常见 `0x1000`）。v2.1.10 的算法：`.reloc` 的 `VMA 0x67000` + `Size 0x4fc` → 对齐后 **`0x68000`**（正好等于原 `SizeOfImage`）。
+   再算新节的 VMA：**脚本的做法**是读 PE 头的 `ImageBase + SizeOfImage`（v2.2.1 得 `0x1400a4000`）；**手工核对**可用 `objdump -h BOOTX64.EFI` 看**最后一节**的 `VMA` 与 `Size`，取 `VMA + Size` 向上对齐到 PE 头里的 `SectionAlignment`（常见 `0x1000`）。v2.1.10 的算法：`.reloc` 的 `VMA 0x67000` + `Size 0x4fc` → 对齐后 **`0x68000`**（正好等于原 `SizeOfImage`）。
 
    ```bash
    objcopy --add-section .sbat=sbat.csv --change-section-vma .sbat=0x68000 BOOTX64.EFI BOOTX64.grub.efi
@@ -787,10 +830,11 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 
 | 项目 | 证据 | 状态 |
 | --- | --- | --- |
-| 路线 B（MOK + shim） | #162 笔记本报告（解锁存活到 Windows）；**#210 台式机全流程**：SB 开启、v2.1.10 + `.sbat` + 自签 MOK，全链绿 + `Confirm-SecureBootUEFI=True` + `MokListRT` 含证书 + PK/KEK/db 不变；**#241 追补台式机全流程（哈希登记变体，无私钥）**：SB 开启 + 活性 BitLocker（PCR 0/2/4/11）、shim 15.8 钉 hash、三次受保护引导（两次零 recovery）、提升权限复查全绿、TCG2 度量分析（TX vs skip 差 PCR 2/7，Chain-only vs skip 差 PCR 4）；**D#287 台式机全流程（rc6 + 哈希登记）**：SB 全程开启、EFI 全绿、FP16/BF16/TF32 1.76–1.77×、FP32 平 | 四台机（三台台式机全流程）；第 3/4/7 步按 #210 实做参数写死，本项目未在自有硬件上复跑 |
-| 发布件缺 `.sbat` | 本项目核对 v2.1.10 / v2.1.12-rc6 产物节表；#210 真机确认缺节时 shim 只回 `0x1A`；D#287 在 rc6 上按 `0x140093000` 补节后通过 | 已验证（产物层 + 真机） |
-| 第 0 步的 `openssl` 命令 | 本项目执行（OpenSSL 4.0.3） | 已验证 |
-| 路线 A（db 自签） | 二手反馈，无日志、无主板型号 | 未复现、未执行 |
+| 路线 B（MOK + shim） | #162 笔记本报告（解锁存活到 Windows）；**#210 台式机全流程**：SB 开启、v2.1.10 + `.sbat` + 自签 MOK，全链绿 + `Confirm-SecureBootUEFI=True` + `MokListRT` 含证书 + PK/KEK/db 不变；**#241 追补台式机全流程（哈希登记变体，无私钥）**：SB 开启 + 活性 BitLocker（PCR 0/2/4/11）、shim 15.8 钉 hash、三次受保护引导（两次零 recovery）、提升权限复查全绿、TCG2 度量分析（TX vs skip 差 PCR 2/7，Chain-only vs skip 差 PCR 4）；**D#287 台式机全流程（rc6 + 哈希登记）**：SB 全程开启、EFI 全绿、FP16/BF16/TF32 1.76–1.77×、FP32 平；**#329 第五例（v2.2.1 + GA107 `2584`）**：SB + BitLocker 全程开、PK/KEK/db/dbx byte-identical、密钥登记 | 五台机（四台台式机全流程）；第 1–6 步已由脚本自动化（下一行），真机 MOK/shim 引导仍为社区记录，本项目未在自有硬件复跑 |
+| 发布件缺 `.sbat` | 本项目核对 v2.1.10 / v2.1.11 / v2.1.12-rc6 / v2.2.1 产物节表（均为 5 节、无 `.sbat`）；#210 真机确认缺节时 shim 只回 `0x1A`；D#287 在 rc6 上按 `0x140093000` 补节后通过；本项目对 v2.2.1 动态算得 `0x1400a4000` | 已验证（产物层 + 真机） |
+| 路线 B 自动化（补节/签名/制盘） | 2026-12-09 本项目对 `release/BOOTX64.EFI.2.2.1` 的宿主侧验证：bash 与 PowerShell 两条链均得 `.sbat` VMA `0x1400a4000`、节数 5→6、`SizeOfImage 0xa4000→0xa5000`；bash `sbsign`+`sbverify`（sbsigntools 0.9.5）通过；PowerShell `signtool` 后 signer 存在（自签 `NotTrusted/UnknownError` 属预期），其产物再经 `sbverify`（DER→PEM）交叉验证通过；A/B/AB、哈希变体、已签名/非 PE/已有 `.sbat` 负控、USB 备份与哈希一致均通过 | 宿主侧产物层已验证；MOK/shim 登记、shim 首次引导与真机解锁未复跑 |
+| 第 0 步的 `openssl` 命令 | 本项目执行（历史记录 OpenSSL 4.0.3；本次脚本宿主侧在 WSL OpenSSL 3.6.5 下复跑） | 已验证（宿主侧） |
+| 路线 A（db 自签） | 二手反馈，无日志、无主板型号；脚本的制证/签名宿主侧已实测，**固件 db 追加未复现** | 固件侧未复现、未执行 |
 | Secure Boot 开启 + `ssdiag` | 旧 README 曾按 DSE 交叉签名读法写 expected to be refused；**两例在役数据：bailu974（2026-11-09）与 [D#307](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/307)（2026-11-28，G733PZ，SB=1/HVCI on/blocklist on）均加载成功并读到真实 `0x823xxx`** | 两例 SB-ON 加载成功；机理未知，按实际加载结果判读 |
 | Secure Boot 开启 + `diag-unlock.py` | 无 | 未验证 |
 | 反作弊（Vanguard / ACE） | Vanguard 侧已有单个实测：MOK+shim 路线下 `vgk.sys`/`vgc` 干净加载、零 VAN 错误（[D#243](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/243)，2026-11-14）；ACE 系仍无实测 | 单点实测，N=1 |

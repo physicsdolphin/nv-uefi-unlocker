@@ -157,7 +157,7 @@ Real-world multiples are bounded by power limits, memory bandwidth, and per-die 
 
 Download and extract a package from [Releases](https://github.com/physicsdolphin/nv-uefi-unlocker/releases). NVIDIA firmware is not bundled; the setup script downloads the specified versions, verifies them and generates the required files.
 
-Prepare a FAT32 USB stick and back up its files. The target must boot in UEFI mode, with Secure Boot disabled or a self-signed EFI certificate trusted. On laptops, prefer dGPU-only display mode and choose **Restart** in the OS before entering the one-time boot menu.
+Prepare a FAT32 USB stick and back up its files. The target must boot in UEFI mode, with Secure Boot disabled or a self-signed EFI certificate trusted (for Secure Boot on, see the [FAQ Secure Boot section](docs/faq.en.md#secureboot), including the `make-secureboot-cert` A/B/AB automation). On laptops, prefer dGPU-only display mode and choose **Restart** in the OS before entering the one-time boot menu.
 
 **Turing users (RTX 20 / GTX 16):** since v2.2.0 the default small-WPR (960 KiB heap) **removes the old hard requirement for GSP mode** — on the TU106 bench (the 2070 is a display-output card), both the legacy stack (`EnableGpuFirmware=0`, `GSP Firmware: N/A`) and GSP-ON accepted the unlock end-state in-system (under legacy, all three terminals — stock / six-write pivot tail / pure pivot — work; on GSP use the pivot terminals, not the six-write stocktail); the earlier "legacy init TDR/Code 43" matrix was all produced under the big-WPR geometry (`wpr = big` in `tx.ini` is the regression control).
 

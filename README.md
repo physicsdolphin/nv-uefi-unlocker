@@ -161,7 +161,7 @@
 
 从 [Releases](https://github.com/physicsdolphin/nv-uefi-unlocker/releases) 下载并解压发布包。发布包不附带 NVIDIA 固件，制盘脚本会自动下载指定版本并校验、生成所需文件。
 
-准备一个 FAT32 U 盘，先备份其中的文件。目标机器须使用 UEFI 启动，关闭 Secure Boot，或为 EFI 自签并信任证书。笔记本优先使用独显直连，从系统选择“重启”后进入一次性启动菜单。
+准备一个 FAT32 U 盘，先备份其中的文件。目标机器须使用 UEFI 启动，关闭 Secure Boot，或为 EFI 自签并信任证书（Secure Boot 开启时的路线 A/B/C 与 `make-secureboot-cert` 的 A/B/AB 自动化见 [FAQ Secure Boot](docs/faq.md#secureboot)）。笔记本优先使用独显直连，从系统选择“重启”后进入一次性启动菜单。
 
 **Turing 用户（RTX 20 / GTX 16）：** 2.2.0 起默认 small-WPR（960 KiB 堆）**已移除“必须 GSP 模式”的硬前置**——TU106 台架（本机 2070 为显示输出卡）的系统内验证里，legacy（`EnableGpuFirmware=0`，`GSP Firmware: N/A`）与 GSP-ON 两种驱动栈都接受了解锁终态（legacy 下 stock / 六写 pivot 尾 / 纯 pivot 三种载荷终端均可用；GSP 用 pivot 系终端，六写 stocktail 终端勿用）；此前“legacy 初始化 TDR/Code 43”的矩阵全部产生于大 WPR 几何（回归对照用 `tx.ini` 的 `wpr = big`）。
 

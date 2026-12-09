@@ -642,15 +642,56 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
 
 Do not drop `extendedKeyUsage=codeSigning`: Windows `signtool` checks it (`sbsign` does not). Keep the private key on this machine. For route B use `MOK.key` / `MOK.crt` / `MOK.der` as the file names; the commands are identical.
 
-**This block is the only command set in this section that this project has executed** (OpenSSL 4.0.3; output carried `Key Usage: Digital Signature`, `Extended Key Usage: Code Signing`, and the DER export). Every step below that uses `sbsign`, `objcopy`, `sbverify`, `efi-updatevar` or `sbctl`, and every firmware step, **has not been executed** and is written from the tools' documented behaviour.
+**The step-0 `openssl` commands and the scripts' host-side `.sbat`/sign/stage path have been executed by this project** (see the measurement below); firmware `db`/MOK enrollment, shim first boot and hardware unlock have not been re-run here. The manual `sbsign`/`objcopy`/`sbverify` commands use the same tools as the scripts and stay as a reference.
 
-### Step 0 automation: the certificate kit (2026-12-01)
+### Step 0 and Route A/B automation: `make-secureboot-cert` (2026-12-09)
 
-`tools/make-secureboot-cert.ps1` / `.sh` pack step 0 into one command: generate a **per-machine** code-signing certificate (RSA3072, 10 years, `CN=NVUU-SB-<hostname>-<date>`), export the DER `.cer` for BIOS db enrollment, and optionally sign `BOOTX64.EFI` in the same step (`signtool` on PowerShell, `sbsign` on bash; both print the full enrollment walkthrough). Windows machines **no longer need WSL**: PowerShell 5.1 suffices (`New-SelfSignedCertificate` + `signtool`; the signing chain was exercised locally). Both scripts were test-run end to end (the bash one needs `MSYS_NO_PATHCONV=1` under Git-Bash to stop `-subj` path rewriting, plus `cygpath` normalization so the Windows-native openssl can open the output paths — both built in). Trust model: **one cert per machine** — the `.cer` trusts exactly what this machine's cert signed; do not reuse the `.pfx/.key` across machines, and deleting them after signing is fine. Re-sign on every loader update (the signature covers bytes; `*.bin` assets are not PE-verified and need no signing). sbat note: rc6+ builds carry an `.sbat` section; your own CA in db is unaffected by sbat unless an OEM dbx/sbat rule names it. The printed db-append steps match route A below; **route A itself remains unreproduced by this project** (next section).
+`tools/make-secureboot-cert.ps1` / `.sh` now cover certificate generation, Route A signing, and Route B's sbat/sign/stage pipeline through one `-Route` / `--route` switch:
+
+| Branch | Artifacts |
+| --- | --- |
+| `A` (default, previous behaviour) | per-machine certificate (RSA3072, 10 years, `CN=NVUU-SB-<hostname>-<date>`), DER `.cer` for db append, signed loader copy |
+| `B` | MOK certificate (`<out>/route-b/MOK.*`), `.sbat`-patched and signed `grubx64.efi`, shim/mmx64 auto-detection, `<out>/route-b/EFI/BOOT/{BOOTX64.EFI,grubx64.efi,mmx64.efi,MOK.der}` |
+| `AB` | one certificate for both: A at `<out>`, B at `<out>/route-b/`; `MOK.pfx/.der` is a copy of the same certificate |
+
+Examples:
+
+```bash
+# Linux / WSL: A / B / AB
+bash tools/make-secureboot-cert.sh --route A --out out BOOTX64.EFI
+bash tools/make-secureboot-cert.sh --route B --sign BOOTX64.EFI --out out \
+  --shim /usr/lib/shim/shimx64.efi.signed --mmx64 /usr/lib/shim/mmx64.efi \
+  --usb-root /media/stick
+bash tools/make-secureboot-cert.sh --route AB --sign BOOTX64.EFI --out out --no-shim
+
+# hash-enrollment variant: no key, no signature; MokManager -> "Enroll hash from disk"
+bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --out out
+```
+
+```powershell
+# Windows: A is fully native; B/AB need WSL only for objdump/objcopy, signing is native signtool
+.\make-secureboot-cert.ps1 -Route A -SignPath .\BOOTX64.EFI -OutDir .\out
+.\make-secureboot-cert.ps1 -Route B -SignPath .\BOOTX64.EFI -OutDir .\out -UsbRoot G:\
+.\make-secureboot-cert.ps1 -Route AB -SignPath .\BOOTX64.EFI -OutDir .\out `
+  -ShimPath .\shimx64.efi.signed -Mmx64Path .\mmx64.efi
+```
+
+Behaviour notes:
+
+- **The `.sbat` VMA is no longer hard-coded**: the scripts compute it from the PE `ImageBase + SizeOfImage` (v2.2.1 gives `0x1400a4000`) and hard-verify section count, `.sbat`, `SizeOfImage` and the section `VirtualAddress` after patching; any mismatch fails with the measured values. The `0x68000` / `0x72000` / `0x140093000` / `0x1400a4000` values below are cross-checks, not script inputs.
+- **Fixed order**: patch the unsigned input first, sign afterwards; an already-signed input is refused (patch first, or start from the original unsigned file). Route A output location: bash follows the `sbsign` default and writes `<input>.signed` next to the input; PowerShell writes `<name>.signed.efi` in `OutDir` and leaves the input untouched.
+- **shim/mmx64**: the bash script probes the common Debian/Ubuntu/Fedora/Arch paths; PowerShell checks `OutDir`/the script directory first, then probes the WSL distribution and copies. If neither is found it produces `grubx64.efi` only and warns; it never fabricates the four-file set.
+- **USB staging**: `--usb-root` / `-UsbRoot` writes only the four `EFI/BOOT` names (three in hash mode, without `MOK.der`), backs up each existing file as `*.bak-<timestamp>`, and never touches assets at the volume root. A root containing `EFI/Microsoft/Boot/bootmgfw.efi` is treated as the system ESP and refused without `--force` / `-Force`. **Private keys/PFX never go to the USB stick.**
+- **Hash-enrollment variant**: `--hash-enroll` / `-HashEnroll` skips the key and signature; `grubx64.efi` stays unsigned. MokManager uses `Enroll hash from disk` (not a `Get-FileHash` whole-file hash; every rebuild needs a fresh enrollment).
+- **Windows WSL boundary**: Route A is fully native. Route B/AB need WSL only for the `objdump/objcopy` patch; signing stays native `signtool`. The **native PE section tool is a separate project** ([native-pe-sbat-tool](native-pe-sbat-tool.md)); once it lands, the Windows B branch can drop WSL, and the script keeps WSL as a fallback.
+
+Measured here (2026-12-09, host-side, **no GPU/firmware writes**): using `release/BOOTX64.EFI.2.2.1` as the fixture, both the bash and PowerShell chains produced `.sbat` VMA `0x1400a4000`, sections 5 -> 6 and `SizeOfImage` `0xa4000 -> 0xa5000`; bash `sbsign` + `sbverify` passed; the PowerShell `signtool` signature has a signer (self-signed `NotTrusted/UnknownError` is expected) and its output also passed the `sbverify` cross-check (DER->PEM); A/B/AB, the hash variant, the signed/non-PE/existing-`.sbat` negative controls, and USB backup/hash checks all passed. **MOK/shim enrollment, first boot and hardware unlock were not re-run here.**
+
+Trust model unchanged: **one certificate per machine**; the `.cer/.der` trusts exactly what this machine's key signed; do not reuse the `.pfx/.key` across machines. Re-sign on every loader update (`*.bin` assets are not PE-verified and need no signature). sbat correction: **release artifacts up to v2.2.1 carry no `.sbat`**; Route B adds it here or with manual `objcopy`. Do not read the old "rc6+ builds carry `.sbat`" statement as current. The v2.2.1 release page ships the older certificate-only scripts (hashes in the release notes); the A/B/AB version above is on main and not yet part of a release, so the historical `SHA256SUMS.2.2.1` is unchanged.
 
 ### Route A: sign the certificate into the firmware `db` (second-hand, not reproduced here)
 
-The only source is a second-hand user statement quoted in [#145](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/145), with no logs and no board model, and none of the commands below has been run by this project. Decide with the "worst case" row above in view.
+The only source is a second-hand user statement quoted in [#145](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/145), with no logs and no board model, and none of the manual commands or firmware operations below has been reproduced on hardware by this project (the scripts' host-side certificate/sign path was exercised). Decide with the "worst case" row above in view.
 
 1. **Sign** (run `python3 check_efi.py BOOTX64.EFI` first and confirm the banner is the build you meant):
 
@@ -661,7 +702,7 @@ The only source is a second-hand user statement quoted in [#145](https://github.
 
    Windows equivalents: `New-SelfSignedCertificate -Type CodeSigningCert`, then `signtool sign /fd SHA256 /a /f NVUEFI.pfx /p <password> BOOTX64.EFI`, then `signtool verify /pa BOOTX64.EFI`.
 
-2. **Hand it to the maker** (current `make-usbroot.ps1` has `-BootEfi`, which writes the signed copy to the root and to `EFI/BOOT/`):
+2. **Hand it to the maker** (current `make-usbroot.ps1` has `-BootEfi`, which writes the signed copy to `EFI/BOOT/BOOTX64.EFI`; the flat root copy was removed in #142):
 
    ```powershell
    .\make-usbroot.ps1 -Family ad102 -Out G:\ -BootEfi .\BOOTX64.signed.efi
@@ -698,6 +739,8 @@ The archived Route B cases so far (#329 is the newest, fifth field report):
 
 #329 signs a v2.2.1 source + local confirm-UI patch rebuild, not the official binary — the official `BOOTX64.EFI.2.2.1` is unsigned, so every user still has to sign their own copy with their own MOK (or use hash enrollment, which needs a fresh enrollment after every rebuild); package and evidence: [`docs/evidence/issue329-ga107-dmactl-lock/`](evidence/issue329-ga107-dmactl-lock/README.md).
 
+**Automation entry point**: steps 1–6 are now part of `make-secureboot-cert`'s `--route B` / `-Route B` (automatic `.sbat` patch, signing, shim/mmx64 detection and four-file staging; `--hash-enroll` covers the hash variant). The manual commands below stay as a reference; the scripts derive the VMA from `ImageBase + SizeOfImage`, so **do not copy a version-specific number**.
+
 1. Generate `MOK.key` / `MOK.crt` / `MOK.der` with step 0.
 
 2. **Check whether the release already has a `.sbat`**:
@@ -717,7 +760,7 @@ The archived Route B cases so far (#329 is the newest, fifth field report):
    nvuefi,1,nv-uefi-unlocker,nv-uefi-unlocker,<build version>,https://github.com/physicsdolphin/nv-uefi-unlocker
    ```
 
-   Then derive the new section's VMA: `objdump -h BOOTX64.EFI` shows each section's `VMA` and `Size`; take the **last** section's `VMA + Size` and round up to the `SectionAlignment` in the PE header (commonly `0x1000`). For v2.1.10 that is `.reloc` `VMA 0x67000` + `Size 0x4fc`, giving **`0x68000`** (equal to the original `SizeOfImage`).
+   Then derive the new section's VMA: **the script** reads the PE header `ImageBase + SizeOfImage` (v2.2.1 gives `0x1400a4000`); **for a manual cross-check**, `objdump -h BOOTX64.EFI` shows each section's `VMA` and `Size`; take the **last** section's `VMA + Size` and round up to the `SectionAlignment` in the PE header (commonly `0x1000`). For v2.1.10 that is `.reloc` `VMA 0x67000` + `Size 0x4fc`, giving **`0x68000`** (equal to the original `SizeOfImage`).
 
    ```bash
    objcopy --add-section .sbat=sbat.csv --change-section-vma .sbat=0x68000 BOOTX64.EFI BOOTX64.grub.efi
@@ -788,10 +831,11 @@ In one line: **both routes disturb a measurement** - self-signing moves the boot
 
 | Item | Evidence | Status |
 | --- | --- | --- |
-| Route B (MOK + shim) | #162 laptop report (unlock survives into Windows); **#210 full desktop run**: Secure Boot on, v2.1.10 + `.sbat` + self-signed MOK, whole chain green + `Confirm-SecureBootUEFI=True` + certificate in `MokListRT` + PK/KEK/db untouched; **#241 follow-up full desktop run (hash-enrollment variant, no private key)**: Secure Boot on + active BitLocker (PCR 0/2/4/11), shim 15.8 pinned SHA, three protected boots (two recovery-free), elevated checks all green, TCG2 measurement analysis (TX vs skip differ in PCR 2/7, Chain-only vs skip in PCR 4); **D#287 full desktop run (rc6 + hash enrollment)**: Secure Boot on throughout, EFI fully green, FP16/BF16/TF32 1.76–1.77x, FP32 flat | four machines (three full desktop runs); steps 3/4/7 hard-code #210's measured parameters, not re-run on this project's own hardware |
-| Release lacks `.sbat` | this project checked the v2.1.10 / v2.1.12-rc6 artifact section tables; #210 confirmed on hardware that a missing section yields only `0x1A` from shim; D#287 added the section at `0x140093000` on rc6 and passed | verified (artifact level + hardware) |
-| The `openssl` block in step 0 | executed here (OpenSSL 4.0.3) | verified |
-| Route A (db self-sign) | second-hand statement, no logs, no board model | not reproduced, not executed |
+| Route B (MOK + shim) | #162 laptop report (unlock survives into Windows); **#210 full desktop run**: Secure Boot on, v2.1.10 + `.sbat` + self-signed MOK, whole chain green + `Confirm-SecureBootUEFI=True` + certificate in `MokListRT` + PK/KEK/db untouched; **#241 follow-up full desktop run (hash-enrollment variant, no private key)**: Secure Boot on + active BitLocker (PCR 0/2/4/11), shim 15.8 pinned SHA, three protected boots (two recovery-free), elevated checks all green, TCG2 measurement analysis (TX vs skip differ in PCR 2/7, Chain-only vs skip in PCR 4); **D#287 full desktop run (rc6 + hash enrollment)**: Secure Boot on throughout, EFI fully green, FP16/BF16/TF32 1.76–1.77x, FP32 flat; **#329 fifth case (v2.2.1 + GA107 `2584`)**: SB + BitLocker on throughout, PK/KEK/db/dbx byte-identical, key enrollment | five machines (four full desktop runs); steps 1–6 are now scripted (next row); hardware MOK/shim boots remain community records, not re-run on this project's own hardware |
+| Release lacks `.sbat` | this project checked the v2.1.10 / v2.1.11 / v2.1.12-rc6 / v2.2.1 artifact section tables (all five sections, no `.sbat`); #210 confirmed on hardware that a missing section yields only `0x1A` from shim; D#287 added the section at `0x140093000` on rc6 and passed; this project derived `0x1400a4000` for v2.2.1 | verified (artifact level + hardware) |
+| Route B automation (patch/sign/stage) | 2026-12-09 host-side verification on `release/BOOTX64.EFI.2.2.1`: both bash and PowerShell chains produced `.sbat` VMA `0x1400a4000`, sections 5 -> 6, `SizeOfImage 0xa4000 -> 0xa5000`; bash `sbsign` + `sbverify` (sbsigntools 0.9.5) passed; PowerShell `signtool` left a signer (self-signed `NotTrusted/UnknownError` expected), and its output also passed `sbverify` cross-check (DER->PEM); A/B/AB, hash variant, signed/non-PE/existing-`.sbat` negative controls, and USB backup/hash checks passed | host-side artifact level verified; MOK/shim enrollment, shim first boot and hardware unlock not re-run |
+| The `openssl` block in step 0 | executed here (historical record: OpenSSL 4.0.3; the scripts' host-side path was re-run here under WSL OpenSSL 3.6.5) | verified (host-side) |
+| Route A (db self-sign) | second-hand statement, no logs, no board model; the scripts' certificate/sign host-side path was exercised, but **the firmware db append was not reproduced** | firmware side not reproduced, not executed |
 | Secure Boot on + `ssdiag` | the old README said expected to be refused under the DSE cross-signing reading; **two field datapoints: bailu974 (2026-11-09) and [D#307](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/307) (2026-11-28, G733PZ, SB=1/HVCI on/blocklist on) both loaded and read real `0x823xxx`** | two SB-on successes; mechanism unknown, judge by the actual load result |
 | Secure Boot on + `diag-unlock.py` | none | not verified |
 | Anti-cheat (Vanguard / ACE) | one Vanguard-side field measurement exists: on the MOK+shim route `vgk.sys`/`vgc` loaded clean with zero VAN errors ([D#243](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/243), 2026-11-14); the ACE family is still unmeasured | single datapoint, N=1 |
