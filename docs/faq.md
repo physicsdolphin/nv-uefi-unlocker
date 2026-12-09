@@ -4,7 +4,7 @@
 
 - [什么是 UEFI / DXE / 链式引导？（背景概念）](#uefi-primer)
 - [USB 文件和高级选项怎么放？](#usb)
-- [Turing 为什么要先启用 GSP？](#turing)
+- [Turing 还需要先启用 GSP 吗？](#turing)
 - [混合输出、重启和休眠有什么区别？](#display)
 - [Linux 日志全绿，为什么没有提升？](#linux)
 - [解锁成功、性能却没有提升，怎么判断还会不会有收益？](#gain)
