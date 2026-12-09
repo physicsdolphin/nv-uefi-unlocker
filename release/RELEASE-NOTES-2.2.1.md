@@ -45,6 +45,7 @@
 - #286 pre-FLR ss readback：booter 失败路径在 emergency FLR 之前补一次选择子读回（诊断）。
 - maker/资产工具按 2.2.1 重建；`falcgen 0.3.1` 与 Secure Boot 制证脚本均与 2.2.0 逐字节相同（哈希一致）。
 - **falcgen 0.3.2 增补（2026-12-09，#286）**：恢复 `--gate four` 并新增 tu11x 专属 `--gate four-d27`——写型 `0xD27` release 终端（`0x8E18`/`0x8E08` 两笔 fire-and-forget submit → `0xCBD` → `0x1CDD` → `exit`，跳过 D66 表头读与 CCB ACK）；two-d27（PLM+WPR2_HI，`ed6e294a`）与 e33c2c23 写集逐字相同、唯一变量=终端，全读饿死 sim 仍干净 halt（667/1047 步）；replay-green、FIELD-UNPROVEN。
+- **falcgen 0.3.3 修正（2026-12-09，#286 第二轮）**：0.3.2 的 `four-d27` 用了 FF40-$r2 入口（`0xF938` 留 fill），TU117 实机 `mbox0=0x47`、`plm=0xffffff8f`、不 halt——`__stack_chk_fail` 自旋（r3=fill），与 TU106 round #4 同签名；`detect_lane` 对 FF40 硬编码 `r3=0x6140` 是 sim 盲区，现改为 `r3=w(0xF938)` 并默认复现。0.3.3 把 four/four-d27 与 tu11x six 重锚到场证 **$r3 入口**（r3@`0xF938`、V1@`0xF940`、A1@`0xF944`）；two-d27 `a09fd699`、four-d27 `65688370`，全读饿死 sim 绿（667/1047 步）。
 
 ## 四、资产与校验
 
@@ -58,6 +59,8 @@
 | `falcgen-x86_64-linux-0.3.1` | payload 生成器（与 2.2.0 相同） | `4f97a58b66b8b5a4da03f04221269b779b7be1d16e63a1e48828f11e5f4ea74b` |
 | `falcgen-x86_64-windows-0.3.2.exe` | payload 生成器（2026-12-09 增补：four/four-d27） | `c6248a9ef14770e0163cb75c54212063d53313d67504ad50828ddbaa680f6b75` |
 | `falcgen-x86_64-linux-0.3.2` | payload 生成器（2026-12-09 增补：four/four-d27） | `ac1c6ae76946e81bc3c1227f6d5318dd405644fe9201f670058fc4d01e2e8c58` |
+| `falcgen-x86_64-windows-0.3.3.exe` | payload 生成器（2026-12-09 修正：$r3 入口 + sim 盲区） | `7b923574675d081c6db2d64b653ebdf5bc75e407c70492e85bf50c42034200f1` |
+| `falcgen-x86_64-linux-0.3.3` | payload 生成器（2026-12-09 修正：$r3 入口 + sim 盲区） | `4d508e11f117b968ae15875a7fd9bf622bf1fb898ddb559c1d31914680ea896c` |
 | `make-secureboot-cert.ps1` | Secure Boot 制证（与 2.2.0 相同） | `33d23673607d7d597c6973823908c19a9f0e2f17965c96268677d7aeffe7b526` |
 | `make-secureboot-cert.sh` | Secure Boot 制证（与 2.2.0 相同） | `de59cdcb7d9769850943e80526cea29e359858ada731ce1944ca28b83c474a33` |
 

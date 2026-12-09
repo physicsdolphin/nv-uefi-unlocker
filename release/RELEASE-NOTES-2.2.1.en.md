@@ -45,6 +45,7 @@ Assets: `BOOTX64.EFI.2.2.1` (TX transaction build), `BOOTX64.EFI.readonly.2.2.1`
 - #286 pre-FLR ss readback: one extra selector readback before the emergency FLR on the booter failure path (diagnostic).
 - Maker/asset tools rebuilt at 2.2.1; `falcgen 0.3.1` and the Secure Boot certificate scripts are byte-identical to 2.2.0 (same hashes).
 - **falcgen 0.3.2 addendum (2026-12-09, #286)**: `--gate four` restored and the tu11x-only `--gate four-d27` added - the write-only `0xD27` release terminal (`0x8E18`/`0x8E08` as two fire-and-forget submits -> `0xCBD` -> `0x1CDD` -> `exit`, skipping the D66 header read and the CCB ack wait). two-d27 (PLM+WPR2_HI, `ed6e294a`) carries byte-identical writes to e33c2c23, terminal the only variable; it halts cleanly under total read starvation in the interp (667/1047 steps). Replay-green, FIELD-UNPROVEN.
+- **falcgen 0.3.3 correction (2026-12-09, #286 round 2)**: 0.3.2's `four-d27` used the FF40-$r2 entry (`0xF938` left as fill); on TU117 silicon that dispatch never fired - `mbox0=0x47`, `plm=0xffffff8f`, no halt, the `__stack_chk_fail` spin (r3=fill), the same signature as TU106 round #4. `detect_lane` hardcoding `r3=0x6140` for FF40 was the sim blind spot; it now reads `r3=w(0xF938)` and reproduces the failure by default. 0.3.3 re-anchors four/four-d27 and the tu11x six to the field-proven **$r3 entry** (r3@`0xF938`, V1@`0xF940`, A1@`0xF944`); two-d27 `a09fd699`, four-d27 `65688370`, green under total read starvation (667/1047 steps).
 
 ## 4. Assets and verification
 
@@ -58,6 +59,8 @@ Assets: `BOOTX64.EFI.2.2.1` (TX transaction build), `BOOTX64.EFI.readonly.2.2.1`
 | `falcgen-x86_64-linux-0.3.1` | Payload generator (same as 2.2.0) | `4f97a58b66b8b5a4da03f04221269b779b7be1d16e63a1e48828f11e5f4ea74b` |
 | `falcgen-x86_64-windows-0.3.2.exe` | Payload generator (2026-12-09 addendum: four/four-d27) | `c6248a9ef14770e0163cb75c54212063d53313d67504ad50828ddbaa680f6b75` |
 | `falcgen-x86_64-linux-0.3.2` | Payload generator (2026-12-09 addendum: four/four-d27) | `ac1c6ae76946e81bc3c1227f6d5318dd405644fe9201f670058fc4d01e2e8c58` |
+| `falcgen-x86_64-windows-0.3.3.exe` | Payload generator (2026-12-09 correction: $r3 entry + sim blind spot) | `7b923574675d081c6db2d64b653ebdf5bc75e407c70492e85bf50c42034200f1` |
+| `falcgen-x86_64-linux-0.3.3` | Payload generator (2026-12-09 correction: $r3 entry + sim blind spot) | `4d508e11f117b968ae15875a7fd9bf622bf1fb898ddb559c1d31914680ea896c` |
 | `make-secureboot-cert.ps1` | Secure Boot certificate kit (same as 2.2.0) | `33d23673607d7d597c6973823908c19a9f0e2f17965c96268677d7aeffe7b526` |
 | `make-secureboot-cert.sh` | Secure Boot certificate kit (same as 2.2.0) | `de59cdcb7d9769850943e80526cea29e359858ada731ce1944ca28b83c474a33` |
 

@@ -289,12 +289,17 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    Windows GSP 拒收；金标终端自带 token 前缀，不可单独移植；interp 已修
    （0x8E0C..=0x8E18 未释放时读非零、write-type release 清零），四写回放改为
    field-consistent 0x35；tu11x/ad102 仍未上硅，FIELD-UNPROVEN；
-   TU11x 未测；**`--gate four-d27`（2026-12-09，tu11x 专属）**：同 4 写头寸 +
-   **写型 `0xD27`** 终端（`0x8E18`/`0x8E08` 两笔 fire-and-forget submit → `0xCBD`
-   → `0x1CDD` → exit），刻意跳过 `0xD66` 表头读与 `0xCCB` ACK——e33c2c23 的
-   `0x7E62` stock 完成段在 TU117 1f83 硅上 5 s 不 HALT（读型 service doorbell
-   饥饿，#286）；two-d27（`ed6e294a`）与 e33c2c23 写集逐字相同、单变量=终端；
-   全读饿死 sim 仍绿（`tests/sim_lane.rs`）；FIELD-UNPROVEN；回锁×GSP：活/SS 完好时
+   TU11x 未测；**`--gate four-d27`（2026-12-09，tu11x 专属；0.3.3 入口重锚）**：
+   同 4 写头寸 + **写型 `0xD27`** 终端（`0x8E18`/`0x8E08` 两笔 fire-and-forget
+   submit → `0xCBD` → `0x1CDD` → exit），刻意跳过 `0xD66` 表头读与 `0xCCB`
+   ACK——e33c2c23 的 `0x7E62` stock 完成段在 TU117 1f83 硅上 5 s 不 HALT
+   （读型 service doorbell 饥饿，#286）。**0.3.2 的 FF40-$r2 入口已被同一
+   硅轮证伪**：`mbox0=0x47`、`plm=0xffffff8f`、不 halt——`__stack_chk_fail`
+   自旋（r3=fill），与 TU106 round #4 同签名；sim 盲区 = `detect_lane` 对
+   FF40 硬编码 r3=0x6140，现改为 `r3=w(0xF938)` 并默认复现该失败。0.3.3
+   重锚场证 **$r3 入口**（r3@`0xF938`、V1@`0xF940`、A1@`0xF944`）：two-d27
+   `a09fd699`、four-d27 `65688370`，全读饿死 sim 仍绿（`tests/sim_lane.rs`）；
+   FIELD-UNPROVEN；回锁×GSP：活/SS 完好时
    保留（#99 家族），TU11x Code 43（#280，TU116 21c4）；开门×legacy：**大
    WPR=Code 43（TU106 台架两载具代一致）/ 小 WPR=接受（attempt8，2026-11-30：
    TU106 2070，legacy 621.01，`GSP Firmware=N/A`，不关门终态跨 init 存活 +

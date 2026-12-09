@@ -303,15 +303,18 @@ falcgen sim --family <16|20|30|40> --payload <file> [--sec-dir <dir>] [--full-fl
   （fill 众数字 + 派发字），与钉死测试 harness 逐位一致：
   - tu102：fill 0xCBD→pivot（pc 0xCC8/sp 0xF950）；fill 0x4A7 且 [0xF938]=0x6140
     →six FF38-$r3（pc 0x10B9/sp 0xFF50，r0/r1 从入口帧 0xF944/0xF940 读）；
-    否则 six FF40-$r2（r0/r1 从 0xF948/0xF944 读）。four 同 FF38。
-  - tu11x：six/four/four-d27 均 FF40-$r2（pc 0x10B9/sp 0xFF50）。**six 的终端是 TU116
+    否则 six FF40-$r2（r0/r1 从 0xF948/0xF944 读；r3 未种 fill → 硅上
+    canary fail，仅作历史复现）。four 同 FF38。
+  - tu11x：six/four/four-d27 均场证 **$r3 入口**（r3@0xF938、V1@0xF940、
+    A1@0xF944、pc@0xF94C；pc 0x10B9/sp 0xFF50）。**six 的终端是 TU116
     stock 完成块 `0x7E62`（2026-12-03 起），须配 `--param 0x8e04=1`**（见上表；
     seeded 后跑满 7,337 步到 `0x7EC6 exit`，mbox0=5 仅记录）；four 走自带
     `0x1F89`/`0x7E9A` 终端，不读服务表头，无需 seed；**four-d27 走写型 `0xD27`
     终端（`0x8E18`/`0x8E08` 两笔 submit → `0xCBD` → `0x1CDD` → exit），
-    `--stall-reads-after 0` 全读饿死仍 halt（667/1047 步）**——2026-12-09 增补：
-    e33c2c23 的 stock 完成段在 TU117 1f83 硅上因读型 service doorbell 饥饿自旋，
-    5 s 不 HALT（#286）。
+    `--stall-reads-after 0` 全读饿死仍 halt（667/1047 步）**。**2026-12-09
+    盲区修复**：FF40-$r2 布局（0xF938 留 fill）在硅上 r3=fill → canary fail
+    （mbox0=0x47，0x7B9E 自旋）；`detect_lane` 现按 `w(0xF938)` 取 r3，
+    默认复现该失败，0.3.3 的载荷全部重锚 $r3 入口。
   - ga102：[0xF950]=0x1110→six（pc 0x1156/sp 0xFF3C）；否则 token/pivot（pc 0xD44/sp 0xFF3C）。
   - ad102：[0xF950]=0x257E→six/four（pc 0x25C4/sp 0xFF3C）；否则 token/pivot/dive（pc 0x33FC/sp 0xFF40）。
   四族六写链 + pivot/token 道**实测全绿**（见下验证）。
@@ -376,9 +379,14 @@ falcgen synth [--family tu102|tu11x|ga102|ad102]
   `four` 覆盖 tu102/tu11x/ad102，用各族自带 stock 终端；`four-d27` 仅 tu11x，
   在 4 写头寸里跑**写型** `0xD27` release（两笔 `0xB9C` fire-and-forget submit：
   `0x8E18←0`、`0x8E08←0xC2`）→ `0xCBD` → `0x1CDD` → `exit`，不读 `0x8E04`
-  表头、不等 `0xCCB` ACK——全读饿死仍干净 halt。它是 #286 的 release 单变量
-  探针：two-d27（PLM+WPR2_HI = e33c2c23 写集）`ed6e294a`，four-d27
-  （PLM+SS0+SS1+WPR2_HI）`a028e5c5`；两者 replay 绿、FIELD-UNPROVEN。
+  表头、不等 `0xCCB` ACK——全读饿死仍干净 halt。**2026-12-09 现场回卷**：
+  0.3.2 的 FF40-$r2 入口（`0xF938` 留 fill）在 TU117 上 r3=fill → canary
+  fail（`mbox0=0x47`、`plm=0xffffff8f`、不 halt）；0.3.3 起重锚到场证
+  **$r3 入口**（r3@`0xF938`、V1@`0xF940`、A1@`0xF944`，与 V67 fill-sled
+  同布局）。two-d27（PLM+WPR2_HI = e33c2c23 写集）`a09fd699`，four-d27
+  （PLM+SS0+SS1+WPR2_HI）`65688370`；两者 replay 绿（含全读饿死）、
+  FIELD-UNPROVEN。`detect_lane` 的 FF40 分支已改为如实取 `r3=w(0xF938)`，
+  sim 默认复现 canary-fail。
 - `--gate bar1 --bar1-size <GiB>`：AD102 BAR1 构造（仅 ad102）。尺寸走
   **2^n 尺寸表**（64MiB<<i：TU106 0x02=256MiB、AD102 0x9=32GiB、0xa=64GiB 三点
   交叉验证；CYA=(index-4)<<3 两点拟合）。**只有 64G 有实证**（marker 0x67b00004
@@ -398,7 +406,7 @@ tu102/tu11x=2、ga102=1、ad102=4。超预算硬拒并打印全表（含各族 g
 | 系 | 家族（文法） | 传统模式 | recipes 六写 `--gate six` | pivot `--gate pivot` |
 |---|---|---|---|---|
 | 20 系 | tu102（TU10x） | **2 写**；b0ec9029 金标（attempt3 时代 FIELD-PROVEN；attempt12-15 时代窗口文法对本机派发栈深漂移敏感，台架现役推荐 pivot） | **6 写：FF38-$r3 + stockflow 终端（历史预设 six-stocktail，CLI 已退役）FIELD-GREEN 2026-12-02**（round #9 硅片：WITNESS 终值对 `0x1488=0xc0de0003` + mbox0=0 + HALT）；**真 PLM/SS 写集 2026-12-02 loader-GREEN（六写读回 + HALT）但 Windows GSP 拒收**（级联 TDR 洗回厂）；同日 B 轮同栈换 10 写 pivot 载荷被接受 → **small×GSP 几何排除，六写终端是变量**；B' 轮（pivot-6w-nofill `f7cd0778`，完整 `0xD27` 收尾）**系统内绿** → 写集与 `0xD27` 终端均被接受。**`six-stackpivot` FIELD-GREEN 2026-12-03**：FF38 派发逐字节保留（与失败轮 47876 字节同前缀、68 字节差异全在终端区），第六写搬 CMP50 二次栈（DMEM 0xC100），端块补全 `0xD27` 四笔 PRI 清理 + `0x1CDD`/`0x7C43` 阶梯 → loader 全绿 + **Windows GSP 接受**（**H2 定谳：stocktail 缺 `0xD27` 是唯一根因**）；interp 绿（`recipes6_probe::synth_six_tu102_stackpivot_replays_green`）；[evidence](evidence/tu106-six-stackpivot-1203/report.md)；**`--gate six`（tu102）= 该六写 + pivot 终端嫁接版（2026-12-03 起默认，无其他 flag）**；旧 0x6521 级联退役（FIELD-FAILED，勿用）；**4 写范式 `--gate four`（2026-12-02；CLI 2026-12-09 恢复）**：N-stop 六写法停在第 4 写 + b0ec9029 金标自带终端（0x802F plain ret → 0x7EA4 = 0xCCB PRI 清理 → 0x1CDD → 0x7C43；无 pivot/无倒跳/无二次栈），**FIELD-RED 2026-12-02**（四写全落，但 0xCCB selector-3 读回对 held service slot 不符 → mbox0=0x35、0xD27 release 未跑 → Windows GSP 拒收；interp 已修：held 0x8E0C..=0x8E18 读非零、write-type release 清零，回放=0x35） | **2..=328 写，FIELD-PROVEN**（CMP50 stockflow attempt5/9/10/14；固定窗口前缀 FEAT+SS0，用户写链填次级槽/pitch 栅格） |
-| 16 系 | tu11x（TU116/117） | **2 写**；e33c2c23 金标（**0x7E62 stock 终端修复，2026-12-03**：V67 派发逐字节不变，终端字 0x7E9A→0x7E62 补全 D66/CCB/D27 service 释放；原 park 尾 c79208ac 读 0x8E18 却不释放、解锁绿但 legacy/GSP 全拒 #286/#246/#280；replay 绿 6638 步 clean exit 0x7EC6、FIELD-UNPROVEN 待硅） | **6 写，replay 全绿 / FIELD-UNPROVEN**（TU102 v3 契约 + **TU116 stock 完成块继承（2026-12-03 起）**：frame 6 pc 落 `0x7E62`，块首 `lcall 0xD66` 自降 sp → D66 的 `0x24` 帧（canary `0xFFD8`/return pc `0xFFDC`）在 DMEM 顶内闭合 → 原生 PRI 释放 `0x8E04`/`0x8E18`/`0x8E08` → `0x14CE`/`0x7EE6` → `0xCCB` 成功直落 `0xD27` → `0x1BDC` → `0x1CDD`（mbox0=5，loader 判据不看它）→ `0x7EC6 exit`；interp 绿：7,337 步 / 78 IO（`recipes6_probe::synth_six_tu11x_replays_green`）；复现 `falcgen sim --family 16 --param 0x8e04=1`（chain-replay 不跑 `seed_full_flow`，表头不 seed 则 D66 拒读 status `0x1A`）；旧 Cascade（frame 6→`0x7E9A` 尾巴）退役——它跳过 `0xD66`/`0xCCB`/`0xD27` 整段释放，是 TU116 版 stocktail；**six-stackpivot 在 TU116 仍不可移植**（无 sp-load gadget：除 0x104 入口 `mov $sp $r9` 外，TU102 的 0x64C6/0x64D4/0x64DE/0x64EC `mov sp,r6` 无对应）；**16 系台架卡已就位待首秀**；[分析](six-terminal-inheritance-2026-12-03.md)；**4 写范式 `--gate four`（2026-12-09 恢复 CLI）**：N-stop 六写法 1..=4 + TU116 自带 park 终端（0x1F89 shuffle → 0x7E9A 清理 → exit），无 pivot/无倒跳，interp 绿，FIELD-UNPROVEN；**`--gate four-d27`（2026-12-09 新增，tu11x 专属）**：同 FF40 派发 + **写型 `0xD27`** 释放终端（两笔 `0xB9C` fire-and-forget submit：`0x8E18←0`、`0x8E08←0xC2` → `0xCBD` → `0x1CDD` → exit），跳过 D66 表头读与 CCB ACK——全读饿死仍干净 halt（667/1047 步）；two-d27（`ed6e294a`）与 e33c2c23 写集逐字相同、唯一变量=终端，用于切开 #286 的 Q1/Q2（e33c2c23 的 0x7E62 stock 完成段在 TU117 硅上 5 s 不 HALT、loader ETimeout 原厂态交棒）；**这是 16 系研究载荷**——`--gate ss` 的 2 写只够解锁） | **0：census 四路关闭**——无 `mov $sp` 载具（stockflow 不可行）、无大 \|imm\| 单跳、负 imm 全奇净步距（-0x27/-1/+15，对齐墙类）、对齐正步距最大 +0xAC 跨不过 0x000-0x600 非控区（wrap 语义未证亦无需证） |
+| 16 系 | tu11x（TU116/117） | **2 写**；e33c2c23 金标（**0x7E62 stock 终端修复，2026-12-03**：V67 派发逐字节不变，终端字 0x7E9A→0x7E62 补全 D66/CCB/D27 service 释放；原 park 尾 c79208ac 读 0x8E18 却不释放、解锁绿但 legacy/GSP 全拒 #286/#246/#280；replay 绿 6638 步 clean exit 0x7EC6、FIELD-UNPROVEN 待硅） | **6 写，replay 全绿 / FIELD-UNPROVEN**（0.3.3 起重锚 **$r3 入口**；原 TU102 v3 FF40-$r2 契约被 #286 证伪；终端仍 **FIELD-DEAD**——stock 完成段读型 doorbell 饥饿）+ **TU116 stock 完成块继承（2026-12-03 起）**：frame 6 pc 落 `0x7E62`，块首 `lcall 0xD66` 自降 sp → D66 的 `0x24` 帧（canary `0xFFD8`/return pc `0xFFDC`）在 DMEM 顶内闭合 → 原生 PRI 释放 `0x8E04`/`0x8E18`/`0x8E08` → `0x14CE`/`0x7EE6` → `0xCCB` 成功直落 `0xD27` → `0x1BDC` → `0x1CDD`（mbox0=5，loader 判据不看它）→ `0x7EC6 exit`；interp 绿：7,337 步 / 78 IO（`recipes6_probe::synth_six_tu11x_replays_green`）；复现 `falcgen sim --family 16 --param 0x8e04=1`（chain-replay 不跑 `seed_full_flow`，表头不 seed 则 D66 拒读 status `0x1A`）；旧 Cascade（frame 6→`0x7E9A` 尾巴）退役——它跳过 `0xD66`/`0xCCB`/`0xD27` 整段释放，是 TU116 版 stocktail；**six-stackpivot 在 TU116 仍不可移植**（无 sp-load gadget：除 0x104 入口 `mov $sp $r9` 外，TU102 的 0x64C6/0x64D4/0x64DE/0x64EC `mov sp,r6` 无对应）；**16 系台架卡已就位待首秀**；[分析](six-terminal-inheritance-2026-12-03.md)；**4 写范式 `--gate four`（2026-12-09 恢复 CLI）**：N-stop 六写法 1..=4 + TU116 自带 park 终端（0x1F89 shuffle → 0x7E9A 清理 → exit），无 pivot/无倒跳，interp 绿，FIELD-UNPROVEN；**`--gate four-d27`（2026-12-09 新增，tu11x 专属；0.3.3 入口重锚）**：**场证 $r3 入口**（0.3.2 的 FF40-$r2 被 #286 硅轮证伪：r3=fill → canary fail、mbox0=0x47、plm 未落地、不 halt）+ **写型 `0xD27`** 释放终端（两笔 `0xB9C` fire-and-forget submit：`0x8E18←0`、`0x8E08←0xC2` → `0xCBD` → `0x1CDD` → exit），跳过 D66 表头读与 CCB ACK——全读饿死仍干净 halt（667/1047 步）；two-d27（`a09fd699`）与 e33c2c23 写集逐字相同，用于切开 #286 的 Q1/Q2（e33c2c23 的 0x7E62 stock 完成段在 TU117 硅上 5 s 不 HALT、loader ETimeout 原厂态交棒）；0.3.3 起 `detect_lane` 的 FF40 分支如实取 `r3=w(0xF938)`，sim 默认复现 canary-fail；**这是 16 系研究载荷**——`--gate ss` 的 2 写只够解锁） | **0：census 四路关闭**——无 `mov $sp` 载具（stockflow 不可行）、无大 \|imm\| 单跳、负 imm 全奇净步距（-0x27/-1/+15，对齐墙类）、对齐正步距最大 +0xAC 跨不过 0x000-0x600 非控区（wrap 语义未证亦无需证） |
 | 30 系 | ga102（GA 线） | **1 写**；2a0aa1f8 金标，任意 A/V | **6 写，FIELD-PROVEN**（GA106 B5：canary-pre 6/6） | **2..=59 写，FIELD-PROVEN**（GA106 B6：depth59 59/59 满走精确命中；writes[0] 结构性固定 = PLM flip，writes[1..] 自由） |
 | 40 系 | ad102（Ada） | **恰 4 写**；44c36b2d 金标（AD106 三台硅 + family 粒度；bar1 预设同容量） | **6 写，FIELD-PROVEN**（AD107 G614JV 首发三证全中；0x256F 系直入文法逐构建重推导——recipes 原版移植按发布即坏，probe 钉死）；**4 写范式 `--gate four`（2026-12-02；CLI 2026-12-09 恢复）**：N-stop 六写法 1..=4 + Ada 自带 stock 终端（0x7A02 marker gadget → 0x31B5 发布 0x67b00001 → 0x771E exit；终端帧 DMEM 0xFF9C），无 pivot（40 系本来也没有），interp 绿（4 写 + marker + reason=exit），FIELD-UNPROVEN | **0：五墙终局**（设计四墙 + 硅对齐墙 EXCI=0x00acd59c，docs/pivot-research.md §6） |
 

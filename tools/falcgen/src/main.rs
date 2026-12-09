@@ -304,10 +304,11 @@ fn help_text(p: &Paint) -> String {
     l("  four           N-stop in-window writer, 1..=4 writes (requires --writes).");
     l("                 tu102 = stock tail, ad102 = marker tail, tu11x = the 0x7E9A");
     l("                 park exit. Replay-green, FIELD-UNPROVEN.");
-    l("  four-d27       tu11x only: the four-write headroom with the WRITE-ONLY 0xD27");
-    l("                 PRI/service release (0x8E18<-0, 0x8E08<-0xC2) -> 0xCBD ->");
-    l("                 0x1CDD -> exit. No D66 header read / CCB ack wait, so it");
-    l("                 halts under total read starvation (the #286 release probe).");
+    l("  four-d27       tu11x only: the four-write headroom on the field-proven");
+    l("                 $r3 entry (r3@0xF938, V1@0xF940, A1@0xF944) with the");
+    l("                 WRITE-ONLY 0xD27 release (0x8E18<-0, 0x8E08<-0xC2) ->");
+    l("                 0xCBD -> 0x1CDD -> exit. No D66 header read / CCB ack");
+    l("                 wait, so it halts under total read starvation (#286).");
     l("  pivot-cycle    Cycle-valued pivot chain (--cycle-count N).");
     l("  bar1           ad102 BAR1 construction (--bar1-size <GiB>).");
     l("");
@@ -619,7 +620,7 @@ fn cmd_synth(args: &[String]) {
             }
             gate_desc = if d27 {
                 format!(
-                    "four-d27 tu11x (WRITE-ONLY terminal: {} writes + the 0xD27 0x8E18/0x8E08 service submits -> 0xCBD -> 0x1CDD -> exit; skips the D66 header read and the CCB ack wait, so it halts under total read starvation - the e33c2c23 stock-completion spun on TU117 silicon, #286; replay-green, FIELD-UNPROVEN)",
+                    "four-d27 tu11x (WRITE-ONLY terminal on the field-proven $r3 entry: {} writes + the 0xD27 0x8E18/0x8E08 service submits -> 0xCBD -> 0x1CDD -> exit; skips the D66 header read and the CCB ack wait, so it halts under total read starvation. 0.3.2's FF40-$r2 entry was falsified on TU117 (#286: r3=fill -> canary fail, mbox0=0x47, no write); replay-green, FIELD-UNPROVEN)",
                     four_writes.len()
                 )
             } else {

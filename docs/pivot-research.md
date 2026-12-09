@@ -645,6 +645,6 @@ TU102 0xccb 同形 / writer 尾 0x10ff 同形——TU10x 金标只差 park 一�
 --param 0x8e04=1` 复现），四族 8 probe 全绿。FIELD-UNPROVEN：16 系硅上零轮次；
 [分析](six-terminal-inheritance-2026-12-03.md)。
 
-16 系矩阵：**传统 2 写**（e33c2c23 金标，0x7E62 stock 终端修复；原 c79208ac park 尾缺 D27 释放、OS 全拒；**2026-12-09 现场回卷**：e33c2c23 在 TU117 1f83 上 hash 核对通过、booter 5 s 不 HALT（`0x840100` bit4 超时）→ loader ETimeout、原厂签名复原、原厂态交棒——stock 完成段的读型 service doorbell 在 pre-driver 窗口饥饿，单字修正在 TU11x 硅上不成立）/ **four-d27 写型 release 探针**（2026-12-09：FF40 派发 + `0xD27` 两笔 fire-and-forget submit → `0xCBD` → `0x1CDD` → exit，跳过 D66/CCB 读；two-d27 `ed6e294a` 与 e33c2c23 写集逐字相同、单变量=终端；全读饿死 sim 绿 667 步，FIELD-UNPROVEN）/ **six 6 写**（replay 绿，
+16 系矩阵：**传统 2 写**（e33c2c23 金标，0x7E62 stock 终端修复；原 c79208ac park 尾缺 D27 释放、OS 全拒；**2026-12-09 现场回卷**：e33c2c23 在 TU117 1f83 上 hash 核对通过、booter 5 s 不 HALT（`0x840100` bit4 超时）→ loader ETimeout、原厂签名复原、原厂态交棒——stock 完成段的读型 service doorbell 在 pre-driver 窗口饥饿，单字修正在 TU11x 硅上不成立）/ **four-d27 写型 release 探针**（2026-12-09：第一轮 0.3.2 的 FF40-$r2 入口派发未开火——`mbox0=0x47`、`plm=0xffffff8f`、不 halt，`__stack_chk_fail` 自旋，与 TU106 round #4 同签名；sim 盲区 = `detect_lane` 对 FF40 硬编码 r3=0x6140，现改为 `w(0xF938)` 并默认复现；0.3.3 重锚场证 **$r3 入口** + `0xD27` 两笔 fire-and-forget submit → `0xCBD` → `0x1CDD` → exit，跳过 D66/CCB 读；two-d27 `a09fd699` 与 e33c2c23 写集逐字相同；全读饿死 sim 绿 667 步，FIELD-UNPROVEN）/ **six 6 写**（replay 绿，
 台架待首秀——判别式先行，同 AD107 惯例；#246/#280 交棒 caveat 是
 SS 门链的头号观察点，six-witness 零门写不受影响）/ **pivot 0**。

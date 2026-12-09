@@ -813,7 +813,10 @@ fn four_payload_digests_are_pinned() {
     );
     assert_eq!(
         falcgen::synth::sha256_hex(&falcgen::synth::synth_four_tu11x(&w)),
-        "21a047328f5d45c04ee65b7091ccb5970e9dcafd97d6ab4c57023cf215862075"
+        // 0.3.3: entry re-anchored from FF40-$r2 to the field-proven $r3
+        // layout (r3@0xF938, V1@0xF940, A1@0xF944) after #286 round 2
+        // falsified FF40 on TU117 silicon (mbox0=0x47 canary fail).
+        "fc07f1028eb6dc6413f2bbc6edafea11d9e92e52a59f01d7e1d3d1099aff9114"
     );
     let w_ad = [
         (0x1FA7CCu32, 0xFFFF_F0FFu32),

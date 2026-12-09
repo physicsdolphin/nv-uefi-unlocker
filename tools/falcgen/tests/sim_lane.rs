@@ -70,35 +70,64 @@ fn tu102_four_uses_ff38_lane() {
 
 #[test]
 fn tu102_six_direct_uses_ff40_lane() {
-    // FF40-$r2: 0xF938 = fill, V1@0xF944, A1@0xF948
+    // FF40-$r2: 0xF938 = fill, V1@0xF944, A1@0xF948. The dispatch pop reads
+    // r3 from 0xF938, so r3 = fill (0x4A7), NOT 0x6140: the write body's
+    // canary check fails (silicon mbox0=0x47, no writes, no halt). The old
+    // hardcoded r3=0x6140 was the sim blind spot behind the #286 field miss.
     let p = synth_six_tu102_direct(&W6);
     let l = detect_lane("tu102", &p);
     assert_eq!((l.pc, l.sp), (0x10B9, 0xFF50));
-    assert_eq!((l.r3, l.r9), (0x6140, 0x4A7));
+    assert_eq!((l.r3, l.r9), (0x4A7, 0x4A7), "the r3 slot is unplanted fill");
+    assert!(l.name.contains("canary-fail"), "lane: {}", l.name);
     assert_eq!((l.r0, l.r1), (W6[0].0, W6[0].1), "FF40 A1/V1 from the entry frame");
 }
 
 #[test]
-fn tu11x_six_and_four_use_ff40_lane() {
+fn tu11x_six_and_four_use_r3_entry() {
+    // After the 2026-12-09 #286 field rollback both tu11x lanes plant the
+    // field-proven $r3 entry (r3@0xF938, V1@0xF940, A1@0xF944), the same
+    // contract as the V67 fill-sled ss golden.
     for p in [synth_six_tu11x(&W6), synth_four_tu11x(&W6[..4])] {
         let l = detect_lane("tu11x", &p);
         assert_eq!((l.pc, l.sp), (0x10B9, 0xFF50));
         assert_eq!((l.r3, l.r9), (0x6140, 0x4A7));
+        assert!(l.name.contains("$r3"), "lane: {}", l.name);
         assert_eq!((l.r0, l.r1), (W6[0].0, W6[0].1));
     }
 }
 
 #[test]
+fn tu11x_ff40_layout_reports_the_canary_fail_lane() {
+    // Patch the field-fixed two-d27 payload back to the FF40-$r2 layout:
+    // 0xF938/0xF940 fill, V1@0xF944, A1@0xF948. detect_lane must return
+    // r3 = fill (not 0x6140) and label the lane canary-fail - this is the
+    // exact entry state the #286 silicon round hit (mbox0=0x47).
+    let mut p = synth_four_tu11x_d27(&SS_TU11X);
+    let put = |p: &mut [u8], off: usize, v: u32| p[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    put(&mut p, 0xF938, 0x4A7);
+    put(&mut p, 0xF940, 0x4A7);
+    put(&mut p, 0xF944, SS_TU11X[0].1);
+    put(&mut p, 0xF948, SS_TU11X[0].0);
+    let l = detect_lane("tu11x", &p);
+    assert_eq!((l.r3, l.r9), (0x4A7, 0x4A7));
+    assert!(l.name.contains("canary-fail"), "lane: {}", l.name);
+    assert_eq!((l.r0, l.r1), (SS_TU11X[0].0, SS_TU11X[0].1));
+}
+
+#[test]
 fn tu11x_four_d27_pins_write_only_terminal() {
-    // The write-only 0xD27 terminal (2026-12-09): identical FF40-$r2
-    // dispatch to the four-write lane, but the last frame routes through
-    // 0xD27's two 0xB9C fire-and-forget service submits and the
+    // The write-only 0xD27 terminal (2026-12-09): the FF38-$r3 entry (the
+    // field-proven fill-sled pop: r3@0xF938, V1@0xF940, A1@0xF944) plus the
+    // 0xD27 two 0xB9C fire-and-forget service submits and the
     // 0xCBD -> 0x1CDD -> 0x7EC6 exit - no D66 header read, no CCB ack wait.
+    // The first 2026-12-09 field round used the FF40-$r2 entry (r3=fill) and
+    // died in the canary-fail spin (mbox0=0x47, PLM 0xffffff8f, no halt);
+    // #286 comment-13 is that round, and the honest detect_lane now models it.
     // two-d27 (2 writes) is the cleanest contrast to the e33c2c23 ss golden:
-    // same PLM + WPR2_HI write set, only the terminal differs.
+    // same PLM + WPR2_HI write set, only the terminal (and entry contract).
     for (writes, sha) in [
-        (&SS_TU11X[..], "ed6e294ad70a5c32df681ec0da00890f29d8dd59978115f872118583543091f1"),
-        (&W6[..4], "a028e5c5bed42fd8cefe165cb5e28c41a5fff3b73ab99428712357572a5061da"),
+        (&SS_TU11X[..], "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"),
+        (&W6[..4], "65688370240f5a19b9612acf06183f611744ea244a93943d48eb96bf0d7b9064"),
     ] {
         let p = synth_four_tu11x_d27(writes);
         assert_eq!(sha256_hex(&p), sha);
@@ -248,4 +277,50 @@ fn detected_tu11x_d27_walks_green_under_read_starvation() {
         let mbox0 = ip.io_writes.iter().rev().find(|(a, _)| *a == 0x1000).map(|(_, v)| *v);
         assert_eq!(mbox0, Some(0), "{label}: 0x1CDD publishes mbox0=0");
     }
+}
+
+#[test]
+#[ignore = "sim walk: ~seconds in release - run with FALCGEN_SEC_DIR"]
+fn detected_tu11x_ff40_entry_reproduces_the_canary_fail() {
+    // #286 comment-13 (TU117 1f83): the FF40-$r2 two-d27 round left
+    // r3 = fill at the dispatch pop, so write 1's canary check failed:
+    // mbox0=0x47, PLM stayed 0xffffff8f, no halt. Reconstruct that entry
+    // (0xF938/0xF940 fill, V1@0xF944, A1@0xF948) and require the honest
+    // detect_lane + interp to reproduce the exact field signature.
+    let Some(dir) = sec_dir() else { return };
+    let img = std::fs::read(dir.join("TU116_image_dbg.bin")).expect("TU116_image_dbg.bin");
+    let sec = std::fs::read(dir.join("TU116_sec_plain.bin")).expect("TU116_sec_plain.bin");
+    let mut booter = img[..0x100].to_vec();
+    booter.extend_from_slice(&sec);
+    let mut payload = synth_four_tu11x_d27(&SS_TU11X);
+    let put = |p: &mut [u8], off: usize, v: u32| p[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    put(&mut payload, 0xF938, 0x4A7);
+    put(&mut payload, 0xF940, 0x4A7);
+    put(&mut payload, 0xF944, SS_TU11X[0].1);
+    put(&mut payload, 0xF948, SS_TU11X[0].0);
+    let l = detect_lane("tu11x", &payload);
+    assert_eq!(l.r3, 0x4A7, "the FF40 r3 slot is fill");
+    let mut ip = falcgen::interp::Interp::new();
+    ip.max_steps = 2_000;
+    ip.stop_after_dma = false;
+    ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+    ip.pc = l.pc;
+    ip.sp = l.sp;
+    ip.regs[0] = l.r0;
+    ip.regs[1] = l.r1;
+    ip.regs[3] = l.r3;
+    ip.regs[9] = l.r9;
+    ip.run(&booter, 0);
+    // `halted` is set on step-budget exhaustion too; the honest signal is
+    // that the run never reached a clean exit and sits in the 0x7B9E
+    // __stack_chk_fail self-loop.
+    assert_eq!(ip.exit_reason, "step budget exhausted");
+    assert_eq!(ip.pc, 0x7B9E, "the __stack_chk_fail self-loop");
+    let mbox0 = ip.io_writes.iter().rev().find(|(a, _)| *a == 0x1000).map(|(_, v)| *v);
+    assert_eq!(mbox0, Some(0x47), "the 0x7BA6 __stack_chk_fail signature");
+    // Note: the interp still records the write-1 triplet before the canary
+    // readback, while the #286 silicon witness read PLM=0xffffff8f (the
+    // service-side drop is not modeled). The mbox0=0x47 + spin is the
+    // reproducible dispatch-failure signature; the PLM readback stays the
+    // field verdict.
 }

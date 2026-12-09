@@ -647,6 +647,7 @@ fn synth_six_tu10x(
     exit_pc: u32,
     exit_arg: Option<u32>,
     exit: SixExit,
+    r3_entry: bool,
 ) -> Vec<u8> {
     let writes = six_pad(writes);
     let mut p = vec![0u8; V67_SIZE];
@@ -660,9 +661,21 @@ fn synth_six_tu10x(
         p[o..o + 4].copy_from_slice(&v.to_le_bytes());
     };
     put(0x1100, 7);
-    // entry frame @FF40, $r2 dispatch contract
-    put(0xF944, writes[0].1); // r1 = V1
-    put(0xF948, writes[0].0); // r0 = A1
+    if r3_entry {
+        // Field-proven $r3 dispatch (the V67 fill-sled / FF38 contract):
+        // r3 @+0, V1 @+8, A1 @+0xC, pc @+0x14. The 2026-12-09 #286 round
+        // proved TU116's dispatch is this pop, not the FF40-$r2 variant:
+        // the latter enters with r3=fill -> canary fail (mbox0=0x47).
+        put(0xF938, 0x6140); // entry r3 = canary pointer
+        put(0xF940, writes[0].1); // entry r1 = V1
+        put(0xF944, writes[0].0); // entry r0 = A1
+    } else {
+        // FF40-$r2 dispatch (the falsified TU102 six-direct layout): the
+        // r3 slot at 0xF938 stays fill, so the write body's canary check
+        // fails on silicon (mbox0=0x47, no writes, no halt).
+        put(0xF944, writes[0].1); // r1 = V1
+        put(0xF948, writes[0].0); // r0 = A1
+    }
     put(0xF94C, 0x10B9); // pc -> write body
     // frames 1..5 @FF50+0x18k: the writer tail ($r3 0x4, stride 0x18)
     // self-delivers V/A from the popped r1/r0 slots
@@ -919,8 +932,16 @@ fn synth_four_tu11x_terminal(writes: &[(u32, u32)], d27: bool) -> Vec<u8> {
         p[o..o + 4].copy_from_slice(&v.to_le_bytes());
     };
     put(0x1100, 7);
-    put(0xF944, writes[0].1); // entry r1 = V1 ($r2 dispatch contract)
-    put(0xF948, writes[0].0); // entry r0 = A1
+    // Entry frame @DMEM 0xFF38, the field-proven $r3 dispatch pop (the same
+    // contract the V67 fill-sled ss golden uses): r3 @+0, V1 @+8, A1 @+0xC,
+    // pc @+0x14. The 2026-12-09 #286 field round falsified the old FF40-$r2
+    // layout (V1@0xF944 / A1@0xF948, no 0x6140 at the r3 slot): silicon
+    // enters the write body with r3 = fill, the first canary check fails,
+    // mbox0=0x47, PLM stays 0xffffff8f, no halt. The sim hid this because
+    // detect_lane hardcoded r3=0x6140 for the FF40 lane.
+    put(0xF938, 0x6140); // entry r3 = canary pointer
+    put(0xF940, writes[0].1); // entry r1 = V1
+    put(0xF944, writes[0].0); // entry r0 = A1
     put(0xF94C, 0x10B9); // entry pc -> write body
     let n = writes.len();
     // Carrier frames: write k+1 rides frame k at DMEM 0xFF50+0x18k.
@@ -1174,7 +1195,7 @@ fn synth_six_tu102_r3_exit(writes: &[(u32, u32)], exit: SixExit) -> Vec<u8> {
 /// FIELD-UNPROVEN: interp-seeded walk only (tests/recipes6_probe.rs),
 /// bench pending.
 pub fn synth_six_tu102_direct(writes: &[(u32, u32)]) -> Vec<u8> {
-    synth_six_tu10x(writes, 0x7EA4, None, SixExit::PlainRetHop)
+    synth_six_tu10x(writes, 0x7EA4, None, SixExit::PlainRetHop, false)
 }
 
 /// TU11x (TU116) six-write chain: the TU102 v3 dispatch contract with the
@@ -1192,7 +1213,14 @@ pub fn synth_six_tu102_direct(writes: &[(u32, u32)]) -> Vec<u8> {
 /// service header seeded (tests/recipes6_probe.rs). FIELD-UNPROVEN: no
 /// TU11x silicon round yet.
 pub fn synth_six_tu11x(writes: &[(u32, u32)]) -> Vec<u8> {
-    synth_six_tu10x(writes, 0x7E62, None, SixExit::StockCompletion)
+    // 2026-12-09 (#286): the TU116 dispatch pop is the $r3 form, not the
+    // v3 FF40-$r2 form. The four/two-d27 probe falsified FF40 on silicon
+    // (r3=fill -> canary fail, mbox0=0x47, no write); this gate shares the
+    // contract and is re-anchored with it. Its stock-completion terminal
+    // remains FIELD-DEAD (read-type doorbells starve pre-driver), so the
+    // six gate stays a research payload; the write-only d27 terminal is
+    // the field-directed one.
+    synth_six_tu10x(writes, 0x7E62, None, SixExit::StockCompletion, true)
 }
 
 /// GA102 six-write chain (fill 0x19c, entry = the $r3 epilogue 0x1156

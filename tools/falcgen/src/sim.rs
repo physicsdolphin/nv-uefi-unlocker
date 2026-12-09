@@ -46,19 +46,28 @@ pub fn detect_lane(family: &str, p: &[u8]) -> SimLane {
                 SimLane { name: "six FF38-$r3 (post-entry-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF944), r1: w(0xF940), r3: 0x6140, r9: 0x4A7 }
             } else {
                 // FF40-$r2 dispatch (six-direct): V1@F944 A1@F948, 0xF938 = fill
-                SimLane { name: "six FF40-$r2 (post-entry-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF948), r1: w(0xF944), r3: 0x6140, r9: 0x4A7 }
+                // The dispatch pop reads r3 from 0xF938, so r3 = fill here: the
+                // write body's canary check fails (silicon: mbox0=0x47, no
+                // writes, no halt). Hardcoding 0x6140 here was the blind spot
+                // that let the 2026-12-09 #286 two-d27 field round miss.
+                SimLane { name: "six FF40-$r2 (post-entry-pop; r3 unplanted -> canary-fail)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF948), r1: w(0xF944), r3: w(0xF938), r9: 0x4A7 }
             }
         }
         "tu11x" => {
             if w(0xF938) == 0x6140 {
-                // V67 fill-sled grammar (the ss golden): the live frame sits
-                // at DMEM 0xFF38 (guard @0xF938), so write-1's V/A ride
-                // 0xF940/0xF944 - NOT the six/four 0xF944/0xF948 entry slots.
+                // $r3 dispatch (FF38): V1@F940 A1@F944. This is both the
+                // V67 fill-sled ss golden's live frame AND the six/four
+                // entry after the 2026-12-09 #286 re-anchor (the FF40-$r2
+                // layout was falsified on silicon: r3=fill -> canary fail).
                 // Post-live-frame-pop: sp advances one 0x18 stride to 0xFF50.
-                SimLane { name: "V67 fill-sled (post-live-frame-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF944), r1: w(0xF940), r3: 0x6140, r9: 0x4A7 }
+                SimLane { name: "$r3 dispatch (V67 fill-sled / FF38, post-live-frame-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF944), r1: w(0xF940), r3: 0x6140, r9: 0x4A7 }
             } else {
-                // six/four FF40-$r2 dispatch: V1@F944 A1@F948, 0xF938 = fill
-                SimLane { name: "six/four FF40-$r2 (post-entry-pop)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF948), r1: w(0xF944), r3: 0x6140, r9: 0x4A7 }
+                // six/four FF40-$r2 dispatch: V1@F944 A1@F948, 0xF938 = fill.
+                // r3 is the popped 0xF938 word (fill), not 0x6140: the body
+                // takes the canary-fail path (mbox0=0x47) exactly as on
+                // silicon. This branch is kept to reproduce the falsified
+                // lane, not as a runnable payload.
+                SimLane { name: "six/four FF40-$r2 (post-entry-pop; r3 unplanted -> canary-fail)", pc: 0x10B9, sp: 0xFF50, r0: w(0xF948), r1: w(0xF944), r3: w(0xF938), r9: 0x4A7 }
             }
         }
         "ga102" => {
