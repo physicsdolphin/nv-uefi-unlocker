@@ -719,7 +719,7 @@ openssl x509 -in NVUEFI.crt -outform DER -out NVUEFI.cer
    objdump -h BOOTX64.grub.efi | grep -i sbat       # 必须列出 .sbat，SizeOfImage 应变大
    ```
 
-   顺序不能反：加节要针对**未签名**的 `BOOTX64.EFI`；若手上已经是签过名的文件，加完节必须重签。#210 在 v2.1.10 上实做的结果与此算法一致（`.sbat` 177 字节、节数 5→6、`SizeOfImage` `0x68000→0x69000`），可作为自查对照：三个数任一不符，说明动手的文件不是那版发布件。**v2.1.11 的对照值：新节 VMA `0x72000`**（[#281](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/281) 报告者按同一算法实测；该版 `SizeOfImage=0x72000`，加节后应增大）。**v2.1.12-rc6 的对照值：新节 VMA `0x140093000`**（本项目对该发布件实测：`ImageBase=0x140000000`、末节 `.reloc` 结束 `0x92800` 对齐 `0x93000`；[D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287) 报告者按此值实做成功——objdump 显示的是含 ImageBase 的绝对 VMA，`--change-section-vma` 用同一个值）。
+   顺序不能反：加节要针对**未签名**的 `BOOTX64.EFI`；若手上已经是签过名的文件，加完节必须重签。#210 在 v2.1.10 上实做的结果与此算法一致（`.sbat` 177 字节、节数 5→6、`SizeOfImage` `0x68000→0x69000`），可作为自查对照：三个数任一不符，说明动手的文件不是那版发布件。**v2.1.11 的对照值：新节 VMA `0x72000`**（[#281](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/281) 报告者按同一算法实测；该版 `SizeOfImage=0x72000`，加节后应增大）。**v2.1.12-rc6 的对照值：新节 VMA `0x140093000`**（本项目对该发布件实测：`ImageBase=0x140000000`、末节 `.reloc` 结束 `0x92800` 对齐 `0x93000`；[D#287](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/287) 报告者按此值实做成功——objdump 显示的是含 ImageBase 的绝对 VMA，`--change-section-vma` 用同一个值）。**v2.2.1 的对照值：新节 VMA `0x1400a4000`**（本项目对该发布件实测：`ImageBase=0x140000000`、`.reloc` 结束 `0x1400a386c`、SectionAlignment `0x1000`；加节后节数 5→6、`SizeOfImage` `0xa4000→0xa5000`）。
 
 4. **签名并验证**（产物名 `grubx64.efi`，shim 默认在自身目录找这个名字）：
 
