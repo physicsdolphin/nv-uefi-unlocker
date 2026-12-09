@@ -278,7 +278,7 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    / 78 IO，`falcgen sim --family 16 --param 0x8e04=1` 复现），**INTERP-ONLY 待硅**；旧
    Cascade（frame 6→`0x7E9A` 尾巴）= TU116 版 stocktail，退役
    （[分析](six-terminal-inheritance-2026-12-03.md)）；
-   **`--gate four`（2026-12-02，CLI 已退役：无实用价值）给出不依赖 pivot 的 4 写范式**：N-stop 六写法停在
+   **`--gate four`（2026-12-02 引入，2026-12-09 恢复 CLI）给出不依赖 pivot 的 4 写范式**：N-stop 六写法停在
    第 4 写，终端改用各族自带 stock handoff（tu102 = 0x802F→0x7EA4 金标终端，
    tu11x = 0x1F89→0x7E9A 双胞胎，ad102 = 0x7A02→0x31B5→0x771E Ada marker 终端）；
    4 执行时终端帧在 DMEM 0xFF98（Ada 为 0xFF9C）、余量 0x4C/0x3C/0x40；
@@ -289,7 +289,12 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    Windows GSP 拒收；金标终端自带 token 前缀，不可单独移植；interp 已修
    （0x8E0C..=0x8E18 未释放时读非零、write-type release 清零），四写回放改为
    field-consistent 0x35；tu11x/ad102 仍未上硅，FIELD-UNPROVEN；
-   TU11x 未测；回锁×GSP：活/SS 完好时
+   TU11x 未测；**`--gate four-d27`（2026-12-09，tu11x 专属）**：同 4 写头寸 +
+   **写型 `0xD27`** 终端（`0x8E18`/`0x8E08` 两笔 fire-and-forget submit → `0xCBD`
+   → `0x1CDD` → exit），刻意跳过 `0xD66` 表头读与 `0xCCB` ACK——e33c2c23 的
+   `0x7E62` stock 完成段在 TU117 1f83 硅上 5 s 不 HALT（读型 service doorbell
+   饥饿，#286）；two-d27（`ed6e294a`）与 e33c2c23 写集逐字相同、单变量=终端；
+   全读饿死 sim 仍绿（`tests/sim_lane.rs`）；FIELD-UNPROVEN；回锁×GSP：活/SS 完好时
    保留（#99 家族），TU11x Code 43（#280，TU116 21c4）；开门×legacy：**大
    WPR=Code 43（TU106 台架两载具代一致）/ 小 WPR=接受（attempt8，2026-11-30：
    TU106 2070，legacy 621.01，`GSP Firmware=N/A`，不关门终态跨 init 存活 +
@@ -344,7 +349,7 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
 
 ```bash
 # 各族 SS 解锁链（四预设被钉 SHA 逐字节验收）
-falcgen synth --family tu11x --gate ss            # = c79208ac…（pinned）
+falcgen synth --family tu11x --gate ss            # = e33c2c23…（pinned；0x7E62 stock 终端修复，原 c79208ac park 尾 OS 全拒）
 # AD102 BAR1 64G（= cf3566d0… 八卡工件，PROVEN）
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out v67-bar1-64g.bin
 # 128G 实验构造（UNPROVEN：CFG=0x8000000b/CYA=0x38，manifest 明示）

@@ -44,6 +44,7 @@
 - POST-BOOT WITNESS-TU10X：`0x1480-0x148c` 复位见证读回（诊断）。
 - #286 pre-FLR ss readback：booter 失败路径在 emergency FLR 之前补一次选择子读回（诊断）。
 - maker/资产工具按 2.2.1 重建；`falcgen 0.3.1` 与 Secure Boot 制证脚本均与 2.2.0 逐字节相同（哈希一致）。
+- **falcgen 0.3.2 增补（2026-12-09，#286）**：恢复 `--gate four` 并新增 tu11x 专属 `--gate four-d27`——写型 `0xD27` release 终端（`0x8E18`/`0x8E08` 两笔 fire-and-forget submit → `0xCBD` → `0x1CDD` → `exit`，跳过 D66 表头读与 CCB ACK）；two-d27（PLM+WPR2_HI，`ed6e294a`）与 e33c2c23 写集逐字相同、唯一变量=终端，全读饿死 sim 仍干净 halt（667/1047 步）；replay-green、FIELD-UNPROVEN。
 
 ## 四、资产与校验
 
@@ -55,6 +56,8 @@
 | `ssdiag-x86_64-windows-0.8.24.exe` | 系统内读写诊断（当前 main） | `38efa4da231ebbd38c39fd0c4a79857f1b1a3b18f0484a58ec39ddb69ccd32de` |
 | `falcgen-x86_64-windows-0.3.1.exe` | payload 生成器（与 2.2.0 相同） | `836fbf492d707e1cbb2e01045f50d6ec814430cd234f431cdc982213dc449634` |
 | `falcgen-x86_64-linux-0.3.1` | payload 生成器（与 2.2.0 相同） | `4f97a58b66b8b5a4da03f04221269b779b7be1d16e63a1e48828f11e5f4ea74b` |
+| `falcgen-x86_64-windows-0.3.2.exe` | payload 生成器（2026-12-09 增补：four/four-d27） | `c6248a9ef14770e0163cb75c54212063d53313d67504ad50828ddbaa680f6b75` |
+| `falcgen-x86_64-linux-0.3.2` | payload 生成器（2026-12-09 增补：four/four-d27） | `ac1c6ae76946e81bc3c1227f6d5318dd405644fe9201f670058fc4d01e2e8c58` |
 | `make-secureboot-cert.ps1` | Secure Boot 制证（与 2.2.0 相同） | `33d23673607d7d597c6973823908c19a9f0e2f17965c96268677d7aeffe7b526` |
 | `make-secureboot-cert.sh` | Secure Boot 制证（与 2.2.0 相同） | `de59cdcb7d9769850943e80526cea29e359858ada731ce1944ca28b83c474a33` |
 

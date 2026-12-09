@@ -10,7 +10,7 @@ use falcgen::synth::{
 };
 
 const TU102: &str = "b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41";
-const TU11X: &str = "c79208ac3b9e49cb590dadceb84e7032055fbdfad27788d8da7cb6964a005750";
+const TU11X: &str = "e33c2c2323f5a61a764bedb83d6badc13c5a23574b7bee12e6618fd54ab71647";
 const GA102: &str = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197";
 const AD102: &str = "44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb";
 /// gpu-unlock-bar1 eight-card 64G artifact (bar1-64g-report.md).

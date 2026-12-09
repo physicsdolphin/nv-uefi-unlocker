@@ -1,6 +1,6 @@
 # v2.2.0 —— v2.1.11 → v2.2.0 全量更新清单（509 提交；rc1-rc10 转正）
 
-**本版 = 上一 stable v2.1.11（2026-11-08）之后的一切**：十个 pre-release（rc1-rc10）全量 + 台架季增量。509 条提交的组件分布：loader 80 / falcgen 58 / ssdiag 57 / maker+release 43 / docs 341（其中 evidence 141）/ sim 24 / txini 10 / assets 6 / bench 4。资产：`BOOTX64.EFI.2.2.0`（TX 事务版）、`BOOTX64.EFI.readonly.2.2.0`（只读负控版）、`nv-uefi-unlocker-v2.2.0.zip`（maker 全家桶，**不含 ssdiag**——杀软误报隔离政策）、`ssdiag-x86_64-windows-0.8.21.exe`、`falcgen-x86_64-windows-0.3.0.exe` + `falcgen-x86_64-linux-0.3.0`。校验和以 `SHA256SUMS.2.2.0` 为准。English full text below the Chinese section.
+**本版 = 上一 stable v2.1.11（2026-11-08）之后的一切**：十个 pre-release（rc1-rc10）全量 + 台架季增量。509 条提交的组件分布：loader 80 / falcgen 58 / ssdiag 57 / maker+release 43 / docs 341（其中 evidence 141）/ sim 24 / txini 10 / assets 6 / bench 4。资产：`BOOTX64.EFI.2.2.0`（TX 事务版）、`BOOTX64.EFI.readonly.2.2.0`（只读负控版）、`nv-uefi-unlocker-v2.2.0.zip`（maker 全家桶，**不含 ssdiag**——杀软误报隔离政策）、`ssdiag-x86_64-windows-0.8.21.exe`、`falcgen-x86_64-windows-0.3.1.exe` + `falcgen-x86_64-linux-0.3.1`。校验和以 `SHA256SUMS.2.2.0` 为准。English full text below the Chinese section.
 
 ---
 
@@ -55,7 +55,7 @@
 - **休眠（S4）如实注明**：维护者自己的台架（ASUS Z170-A + QTJ1 + 2070，主板原生不支持 rebar）上测得 rebar 态 S4 恢复挂死（Kernel-Power 41，n≈2 100%）；**社区实证（D#293，OmoriRay：RTX 2080 Ti / Z790M / Win11 26200 / 621.40 / GSP 620.73.04，rc8）双解锁 → S4 → 唤醒回桌面成功**，含最严格的格子（休眠前双解锁 → 恢复启动再次双解锁，EFI 日志 unlock=true + canary=intact）。两侧对照后，挂死倾向为该台架特有边缘情况（嫌疑变量：原生不支持 rebar 的老平台 + 改装 CPU），非 rebar 特性本身——持续观察，新样本欢迎报到 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)。
 - **四族覆盖面**：代码全开（无族门控，MMIO/ECAM 双路由）；实证 = TU106；寄存器面四族在位（0x88bbc 冷读：TU106/GA106/AD106 多机/AD107）；GA/AD 写侧零轮次（30/40 系有官方 ReBAR，该对 = 标准 capability 控制面，预判兼容性不差于 Turing，未经硅证前按未验证对待）。AD10x 超表值尺寸（4090 64G 类）不走此路——CYA/CFG 内部解码必须 SEC2 载荷（falcgen `--gate bar1`）。
 
-## 三、falcgen 0.1.0 → 0.3.0（payload 生成器，rc8 首次随版）
+## 三、falcgen 0.1.0 → 0.3.1（payload 生成器，rc8 首次随版）
 
 > **这是一台"写链进、payload 出"的全自动攻击面生成器。** 输入一行任意 `地址=值` 写链，输出可直接点火的 64000 字节 boot 载荷——帧文法、gadget 地址、canary 纪律、逐 die 帧预算全部由生成器自动解决，人只写政策。
 > **对任何 PL0~3 任意层级可写的目标，理论上都能生成对应 payload**——无论 PLM 门把主机写挡在哪一层：落笔路径是签名固件自己在 heavy-secure 层内经熔丝窗写入，PLM 免疫、任意地址落点（3060 台架八类地址全落实证：0x1480/0x1fa824/28/0x8203f0/0x820040/0x8200fc）。
@@ -64,14 +64,15 @@
 
 - **0.1.0**（项目内 G0-G3）：位置无关 fuc5 解码器（五 die envydis 逐条零分歧）+ gadget 扫描器 + 窄解释器（booter 服务协议端到端解码；sig_size 之谜收口 = stock 签名恰 0x1000）+ synth 帧文法引擎（TU102/GA102/AD102 三金标逐字节复现；TU116 = 首个全第一性原理 die）+ gate 预设（ss/bar1 2^n）+ 逐 die 帧预算机械拒绝 + manifest 侧车 + 操作手册。
 - **0.2.0**（rc8）：FUC4 变体（gp102 SEC2 明文 oracle 逐位验证；OQ#20 关闭——Pascal 车道输入就位）。
-- **0.3.0**（本版）：composite 走链普查；链回放 harness（`--dmem-file/--start-pc/--start-sp`）；**pivot 参数化编译器**（CMP50 stockflow 任意写链，容量 328 = 几何界即硬件界，TU106 硅证）；pivot-cycle 深度仪（tu102/ga102）；**six 直入文法四族**；ga102 base-pivot 59；restore 门（46 写冷值还原）；dive 门（FIELD-FAILED 已挂 deprecated）；`--all-offsets`/`scan --dump` 五 die 穷举普查；`--marker` 结构性守卫；逐 die 预算表。
+- **0.3.0**：composite 走链普查；链回放 harness（`--dmem-file/--start-pc/--start-sp`）；**pivot 参数化编译器**（CMP50 stockflow 任意写链，容量 328 = 几何界即硬件界，TU106 硅证）；pivot-cycle 深度仪（tu102/ga102）；**six 直入文法四族**；ga102 base-pivot 59；restore 门（46 写冷值还原）；dive 门（FIELD-FAILED 已挂 deprecated）；`--all-offsets`/`scan --dump` 五 die 穷举普查；`--marker` 结构性守卫；逐 die 预算表。
+- **0.3.1**（2026-12-03 增补资产）：**TU11x ss 金标终端修复**——`Geometry::tu11x()` 终端字 0x7E9A→0x7E62（stock 完成块入口），V67 派发逐字节不变，补全 D66/CCB/D27 PRI/service 释放；原 park 尾 c79208ac 读 0x8E18 槽却不释放、解锁绿但 legacy/GSP 全拒（#286/#246/#280），修复版 e33c2c23 replay 绿（6638 步 clean exit 0x7EC6 + 完整释放 IO）、**FIELD-UNPROVEN 待 16 系硅轮**。**tu10x `--gate six` 升级 FIELD-PROVEN**（six-stackpivot：FF38 六写派发 + 完整 pivot 终端含 0xD27，TU106 台架 H2 单变量定谳、Windows GSP 接受）。**sim 缺陷修复**：`detect_lane` 对 TU11x V67 文法自动正确种子（原按 six/four 入口填反 r0/r1 → 飞车），`falcgen sim --family 16 --payload <ss金标>` 无需手动 flag 即忠实复现。
 
 ### 四系 payload 模式矩阵（每格命令实跑验证，FIELD 状态逐格标注）
 
 | 系 | 家族 | 传统模式 | recipes 六写 `--gate six` | pivot `--gate pivot` |
 |---|---|---|---|---|
-| 20 系 | tu102 | **2 写**（b0ec9029 金标） | **6 写，实机未验证成功**（FIELD-FAILED 已挂——实机用 pivot） | **2..=328 写，FIELD-PROVEN**（TU106 台架解锁） |
-| 16 系 | tu11x | **2 写**（c79208ac 金标） | **6 写，replay 全绿 / FIELD-UNPROVEN**（本版新增；台架卡已就位待首秀） | **0：census 四路关闭**（无 mov-sp 载具、无大 imm 单跳、负路全奇步距、正路跨不过非控区） |
+| 20 系 | tu102 | **2 写**（b0ec9029 金标） | **6 写 + pivot-terminal 移植，FIELD-PROVEN**（TU106 台架 H2 单变量定谳 2026-12-03：six-stackpivot 六写读回全中 + Windows GSP 接受；`--gate six` 支持 tu10x） | **2..=328 写，FIELD-PROVEN**（TU106 台架解锁） |
+| 16 系 | tu11x | **2 写**（e33c2c23 金标，**0x7E62 stock 终端修复 2026-12-03**；原 c79208ac park 尾缺 D27 释放、OS 全拒；replay 绿 / FIELD-UNPROVEN 待硅） | **6 写，replay 全绿 / FIELD-UNPROVEN**（本版新增；台架卡已就位待首秀） | **0：census 四路关闭**（无 mov-sp 载具、无大 imm 单跳、负路全奇步距、正路跨不过非控区） |
 | 30 系 | ga102 | **1 写**（2a0aa1f8 金标） | **6 写，FIELD-PROVEN**（GA106 B5：canary 6/6） | **2..=59 写，FIELD-PROVEN**（GA106 B6：depth59 59/59；写 1 结构性固定 PLM flip） |
 | 40 系 | ad102 | **恰 4 写**（44c36b2d 金标；AD106 三台硅 + family 粒度） | **6 写，FIELD-PROVEN**（AD107 G614JV 首发三证全中） | **0：五墙终局**（设计四墙 + 硅对齐墙 EXCI=0x00acd59c） |
 
@@ -128,7 +129,7 @@
 
 ## 九、已知问题与边界
 
-- **交接 EBS 阶段挂死（极少数特殊机型）**：少量特定机型用户报告事务读回全绿后在交接 ExitBootServices 阶段挂死（[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)/[#239](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/239)/[#242](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/242)/[#251](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/251) 联想簇等；#242 的零写 A/B——超时轮双 OS 正常引导、确认轮挂死——把嫌疑收窄到"解锁态 + FLR 后设备态 × 该机固件/EC"）。**目前多轮消融尚未直接确定真实差异**（消融阶梯、D#297 模型推翻、EBS watch 等均已入档）。**此类用户请暂时使用 v2.1.5 版本**——多名用户报告 2.1.5 版本在这类特殊机型上不会出问题。不会造成任何损坏（易失覆盖 + 全复原 + 短按电源恢复）。
+- **交接 EBS 阶段挂死（极少数特殊机型）**：少量特定机型用户报告事务读回全绿后在交接 ExitBootServices 阶段挂死（[#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198)/[#239](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/239)/[#242](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/242) 联想簇等；#242 的零写 A/B——超时轮双 OS 正常引导、确认轮挂死——把嫌疑收窄到"解锁态 + FLR 后设备态 × 该机固件/EC"）。**目前多轮消融尚未直接确定真实差异**（消融阶梯、D#297 模型推翻、EBS watch 等均已入档）。**此类用户请暂时使用 v2.1.5 版本**——多名用户报告 2.1.5 版本在这类特殊机型上不会出问题。不会造成任何损坏（易失覆盖 + 全复原 + 短按电源恢复）。
 - S4 休眠：rebar 态挂死倾向为维护者台架特有（见 §二如实注明）；纯 SS 解锁休眠不受影响。
 - TU11x legacy 交棒两态全灭 + GSP-RM 拒 PLM-open（#246/#280）——16 系 OS 侧接受度 = 头号观察点；six-witness 判别式不受影响。
 - EBUSY 拒绝路径保持暗交棒（刻意设计：无 FLR、无 MMIO 写、显示引擎未离开 boot-GOP 态）。

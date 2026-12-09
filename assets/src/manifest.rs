@@ -202,12 +202,14 @@ pub mod tu11x_610 {
     pub const DERIVED_SEC2_BL: &str =
         "f21f1cfbb8fffa8067685314367fc4c50f3f84dd99eda7c19db4292d9269b9d9";
 
-    /// TU116 V67 signature image — the TU102 frame table with the park word
-    /// re-anchored to the decrypted TU116 debug segment (0x7EA4 -> 0x7E9A,
-    /// see payload.rs). RE-derived, NOT field-proven: issue #151 is the
-    /// verification path.
+    /// TU116 V67 signature image — the TU102 frame table with the terminal
+    /// word re-anchored to the TU116 stock-completion entry (0x7EA4 -> 0x7E62,
+    /// see payload.rs). The single-word fix over the historical park terminal
+    /// c79208ac (0x7E9A, which skipped the D27 service release and was rejected
+    /// by both legacy and GSP drivers). Replay-green, FIELD-UNPROVEN for OS
+    /// acceptance: issue #286 is the verification path.
     pub const V67_TU11X_PAYLOAD_SHA256: &str =
-        "c79208ac3b9e49cb590dadceb84e7032055fbdfad27788d8da7cb6964a005750";
+        "e33c2c2323f5a61a764bedb83d6badc13c5a23574b7bee12e6618fd54ab71647";
 }
 
 #[cfg(test)]

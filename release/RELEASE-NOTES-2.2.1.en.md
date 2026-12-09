@@ -44,6 +44,7 @@ Assets: `BOOTX64.EFI.2.2.1` (TX transaction build), `BOOTX64.EFI.readonly.2.2.1`
 - POST-BOOT WITNESS-TU10X: `0x1480-0x148c` reset-witness readback (diagnostic).
 - #286 pre-FLR ss readback: one extra selector readback before the emergency FLR on the booter failure path (diagnostic).
 - Maker/asset tools rebuilt at 2.2.1; `falcgen 0.3.1` and the Secure Boot certificate scripts are byte-identical to 2.2.0 (same hashes).
+- **falcgen 0.3.2 addendum (2026-12-09, #286)**: `--gate four` restored and the tu11x-only `--gate four-d27` added - the write-only `0xD27` release terminal (`0x8E18`/`0x8E08` as two fire-and-forget submits -> `0xCBD` -> `0x1CDD` -> `exit`, skipping the D66 header read and the CCB ack wait). two-d27 (PLM+WPR2_HI, `ed6e294a`) carries byte-identical writes to e33c2c23, terminal the only variable; it halts cleanly under total read starvation in the interp (667/1047 steps). Replay-green, FIELD-UNPROVEN.
 
 ## 4. Assets and verification
 
@@ -55,6 +56,8 @@ Assets: `BOOTX64.EFI.2.2.1` (TX transaction build), `BOOTX64.EFI.readonly.2.2.1`
 | `ssdiag-x86_64-windows-0.8.24.exe` | In-OS read/write diagnostics (current main) | `38efa4da231ebbd38c39fd0c4a79857f1b1a3b18f0484a58ec39ddb69ccd32de` |
 | `falcgen-x86_64-windows-0.3.1.exe` | Payload generator (same as 2.2.0) | `836fbf492d707e1cbb2e01045f50d6ec814430cd234f431cdc982213dc449634` |
 | `falcgen-x86_64-linux-0.3.1` | Payload generator (same as 2.2.0) | `4f97a58b66b8b5a4da03f04221269b779b7be1d16e63a1e48828f11e5f4ea74b` |
+| `falcgen-x86_64-windows-0.3.2.exe` | Payload generator (2026-12-09 addendum: four/four-d27) | `c6248a9ef14770e0163cb75c54212063d53313d67504ad50828ddbaa680f6b75` |
+| `falcgen-x86_64-linux-0.3.2` | Payload generator (2026-12-09 addendum: four/four-d27) | `ac1c6ae76946e81bc3c1227f6d5318dd405644fe9201f670058fc4d01e2e8c58` |
 | `make-secureboot-cert.ps1` | Secure Boot certificate kit (same as 2.2.0) | `33d23673607d7d597c6973823908c19a9f0e2f17965c96268677d7aeffe7b526` |
 | `make-secureboot-cert.sh` | Secure Boot certificate kit (same as 2.2.0) | `de59cdcb7d9769850943e80526cea29e359858ada731ce1944ca28b83c474a33` |
 

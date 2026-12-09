@@ -295,12 +295,19 @@ fn help_text(p: &Paint) -> String {
     l("");
     l(&p.section("GATES - --gate presets for synth"));
     l("  ss             Factory unlock chain (FEAT PLM + WPR2_HI); ad102 = 4 writes.");
-    l("                 Pinned goldens: tu102 b0ec9029, tu11x c79208ac,");
+    l("                 Pinned goldens: tu102 b0ec9029, tu11x e33c2c23,");
     l("                 ga102 2a0aa1f8, ad102 44c36b2d.");
     l("  pivot          CMP50 stack-pivot chain; tu102 2..=328, ga102 2..=59 writes.");
     l("  six            6-write recipes chain + the family's own terminal. ga102/");
     l("                 ad102 FIELD-PROVEN; tu102 FIELD-PROVEN with pivot-terminal");
     l("                 grafted; tu11x interp-green (FIELD-UNPROVEN).");
+    l("  four           N-stop in-window writer, 1..=4 writes (requires --writes).");
+    l("                 tu102 = stock tail, ad102 = marker tail, tu11x = the 0x7E9A");
+    l("                 park exit. Replay-green, FIELD-UNPROVEN.");
+    l("  four-d27       tu11x only: the four-write headroom with the WRITE-ONLY 0xD27");
+    l("                 PRI/service release (0x8E18<-0, 0x8E08<-0xC2) -> 0xCBD ->");
+    l("                 0x1CDD -> exit. No D66 header read / CCB ack wait, so it");
+    l("                 halts under total read starvation (the #286 release probe).");
     l("  pivot-cycle    Cycle-valued pivot chain (--cycle-count N).");
     l("  bar1           ad102 BAR1 construction (--bar1-size <GiB>).");
     l("");
@@ -445,7 +452,7 @@ fn cmd_synth(args: &[String]) {
     }
     if gate.is_some()
         && writes_s.is_some()
-        && !matches!(gate.as_deref(), Some("pivot") | Some("six"))
+        && !matches!(gate.as_deref(), Some("pivot") | Some("six") | Some("four") | Some("four-d27"))
     {
         eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize, and --gate six, whose frame slots the writes fill)");
         std::process::exit(2);
@@ -570,6 +577,60 @@ fn cmd_synth(args: &[String]) {
             proven = !matches!(family.as_str(), "tu11x");
             six_writes
         }
+        Some("four") | Some("four-d27") => {
+            let d27 = gate.as_deref() == Some("four-d27");
+            if d27 && family != "tu11x" {
+                eprintln!("falcgen synth: --gate four-d27 is tu11x-only (the write-only 0xD27 terminal runs on the TU116 booter's geometry)");
+                std::process::exit(2);
+            }
+            if !matches!(family.as_str(), "tu102" | "tu11x" | "ad102") {
+                eprintln!("falcgen synth: --gate four is tu102|tu11x|ad102-only (the N-stop in-window four-write paradigm; ga102 uses the pivot grid)");
+                std::process::exit(2);
+            }
+            let four_writes = match writes_s {
+                Some(s) => s
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|w| {
+                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
+                        (
+                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
+                                .expect("addr"),
+                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
+                                .unwrap_or(0),
+                        )
+                    })
+                    .collect::<Vec<(u32, u32)>>(),
+                None => {
+                    eprintln!(
+                        "falcgen synth: --gate {} requires --writes A=V,... (1..=4 in-window writes + the family's own terminal)",
+                        if d27 { "four-d27" } else { "four" }
+                    );
+                    std::process::exit(2);
+                }
+            };
+            if four_writes.is_empty() || four_writes.len() > falcgen::synth::FOUR_MAX_WRITES {
+                eprintln!(
+                    "falcgen synth: --gate four takes 1..={} writes (got {})",
+                    falcgen::synth::FOUR_MAX_WRITES,
+                    four_writes.len()
+                );
+                std::process::exit(2);
+            }
+            gate_desc = if d27 {
+                format!(
+                    "four-d27 tu11x (WRITE-ONLY terminal: {} writes + the 0xD27 0x8E18/0x8E08 service submits -> 0xCBD -> 0x1CDD -> exit; skips the D66 header read and the CCB ack wait, so it halts under total read starvation - the e33c2c23 stock-completion spun on TU117 silicon, #286; replay-green, FIELD-UNPROVEN)",
+                    four_writes.len()
+                )
+            } else {
+                format!(
+                    "four {family} (N-stop in-window paradigm: {} writes + the family's stock park/handoff terminal; tu11x = the 0x7E9A park exit - clean halt, no service-release spin; replay-green, FIELD-UNPROVEN)",
+                    four_writes.len()
+                )
+            };
+            proven = false;
+            four_writes
+        }
         Some("bar1") => {
             if family != "ad102" {
                 eprintln!("falcgen synth: the bar1 gate is AD102-only (the CYA/CFG SEC2 construction has no other-family evidence)");
@@ -597,7 +658,7 @@ fn cmd_synth(args: &[String]) {
             w
         }
         Some(other) => {
-            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-cycle|six|bar1)");
+            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-cycle|six|four|bar1)");
             std::process::exit(2);
         }
         None => {
@@ -643,7 +704,7 @@ fn cmd_synth(args: &[String]) {
     let budget = falcgen::synth::write_budget(&family);
     if !matches!(
         gate.as_deref(),
-        Some("pivot") | Some("pivot-cycle") | Some("six")
+        Some("pivot") | Some("pivot-cycle") | Some("six") | Some("four") | Some("four-d27")
     ) && writes.len() > budget
     {
         eprintln!(
@@ -677,6 +738,18 @@ fn cmd_synth(args: &[String]) {
             } else {
                 falcgen::synth::synth_ga102_pivot(&writes)
             }
+        }
+        "tu102" if gate.as_deref() == Some("four") => {
+            falcgen::synth::synth_four_tu102_r3_golden(&writes)
+        }
+        "tu11x" if gate.as_deref() == Some("four-d27") => {
+            falcgen::synth::synth_four_tu11x_d27(&writes)
+        }
+        "tu11x" if gate.as_deref() == Some("four") => {
+            falcgen::synth::synth_four_tu11x(&writes)
+        }
+        "ad102" if gate.as_deref() == Some("four") => {
+            falcgen::synth::synth_four_ad102(&writes)
         }
         "tu102" | "tu11x" | "ga102" | "ad102" if gate.as_deref() == Some("six") => {
             falcgen::synth::synth_six(family.as_str(), &writes)

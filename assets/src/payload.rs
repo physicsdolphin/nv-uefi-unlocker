@@ -173,17 +173,27 @@ pub fn build_pinned_tu102() -> Result<Vec<u8>, String> {
 /// GPL-2.0-only behavioral port of the TU102 frame table (same lineage as
 /// nlzy/turing-unlock and cmpunlocker cpu-rm generate_v67.py: fill 0x4a7,
 /// guard 0x6140, chained FEAT_PLM/WPR2_HI writes through the 0x10B9
-/// mid-entry, ACR mutex-3 release tail) with ONE re-anchored word from our
-/// own TU116 audit: the decrypted TU116 debug secure segment (key family
-/// #6) places the park self-loop (`lbra`) at 0x7E9A where TU102 has it at
-/// 0x7EA4. Every other referenced entry site was checked against that
-/// segment: 0x10B9 and 0x1F89 byte-identical, 0xC95 byte-identical,
-/// 0xCBD/0xE85 entry-identical (only in-function lcall immediates differ,
-/// and the payload never executes those bytes), canary address 0x6140
-/// identical, DMEM data segments 99.3% identical (176/25344 bytes).
-/// NOT field-proven: the booter image and its 16B prod signature are
-/// die-specific (manifest::tu11x_610, pinned TU116 archive) and issue #151
-/// is the verification path — read-back is the only verdict.
+/// mid-entry, ACR mutex-3 release tail) with ONE re-anchored terminal word
+/// from our own TU116 audit: the chain terminates at the booter's stock
+/// completion block entry 0x7E62 (`r10=3; r11=sp+0xf; lcall 0xd66`), whose
+/// lcall descent runs the native D66/CCB/D27 PRI/service release
+/// (0x8e04/0x8e14/0x8e18/0x8e08) before the 0x7E9A park and 0x7EC6 exit.
+/// History: the original #151 port re-anchored TU102's 0x7EA4 park to the
+/// TU116 park self-loop (`lbra`) at 0x7E9A (golden c79208ac). That site lands
+/// AFTER D27, so the cascade read the 0x8E18 slot but never released it —
+/// unlock-green on silicon but rejected by BOTH legacy and GSP drivers
+/// (#286/#246/#280). The 0x7E9A -> 0x7E62 single-word fix (golden e33c2c23)
+/// restores the full release; the V67 dispatch is byte-identical. Every other
+/// referenced entry site was checked against the decrypted TU116 debug secure
+/// segment (key family #6): 0x10B9 and 0x1F89 byte-identical, 0xC95
+/// byte-identical, 0xCBD/0xE85 entry-identical (only in-function lcall
+/// immediates differ, and the payload never executes those bytes), canary
+/// address 0x6140 identical, DMEM data segments 99.3% identical (176/25344
+/// bytes). The booter image and its 16B prod signature are die-specific
+/// (manifest::tu11x_610, pinned TU116 archive). The terminal fix is
+/// replay-green (falcgen sim, full D27 release + clean 0x7EC6 exit) but
+/// FIELD-UNPROVEN for OS acceptance on TU11x silicon — read-back is the only
+/// verdict; issue #286 is the verification path.
 pub const PATCHED_WORDS_TU11X: &[(usize, u32)] = &[
     (0x1100, 0x0000_0007), // f100 restore
     (0xF938, 0x0000_6140), // guard
@@ -224,7 +234,7 @@ pub const PATCHED_WORDS_TU11X: &[(usize, u32)] = &[
     (0xF9E0, 0x0000_6140),
     (0xF9E4, 0x0000_0000),
     (0xF9E8, 0x0000_04A7), // fill
-    (0xF9EC, 0x0000_7E9A), // park (TU116 lbra site; TU102's is 0x7EA4)
+    (0xF9EC, 0x0000_7E62), // stock-completion entry (full D27 release; was 0x7E9A park)
     (0xF9F8, 0x0000_0000), // main SP + 8
 ];
 
@@ -268,25 +278,25 @@ mod tests {
 
     #[test]
     fn tu116_payload_reproduces_pinned_sha256() {
-        // TU102 table with the park word re-anchored to the TU116 debug
-        // segment (0x7EA4 -> 0x7E9A); sha pinned in manifest::tu11x_610.
-        // RE-derived, NOT field-proven — issue #151 is the verification path.
+        // TU102 table with the terminal word re-anchored to the TU116 stock
+        // completion entry (0x7EA4 -> 0x7E62); sha pinned in manifest::tu11x_610.
+        // Replay-green, FIELD-UNPROVEN for OS acceptance — issue #286 verifies.
         let payload = build_pinned_tu116().expect("pinned payload must reproduce");
         assert_eq!(payload.len(), 0xFA00);
         assert_eq!(&payload[0..4], &0x4A7_u32.to_le_bytes());
         assert_eq!(&payload[0xF944..0xF948], &0x0040_9650_u32.to_le_bytes());
-        assert_eq!(&payload[0xF9EC..0xF9F0], &0x7E9A_u32.to_le_bytes());
+        assert_eq!(&payload[0xF9EC..0xF9F0], &0x7E62_u32.to_le_bytes());
     }
 
     #[test]
-    fn tu11x_table_differs_from_tu10x_by_park_word_only() {
+    fn tu11x_table_differs_from_tu10x_by_terminal_word_only() {
         assert_eq!(PATCHED_WORDS_TU102.len(), PATCHED_WORDS_TU11X.len());
         let diffs: Vec<_> = PATCHED_WORDS_TU102
             .iter()
             .zip(PATCHED_WORDS_TU11X.iter())
             .filter(|(a, b)| a.0 != b.0 || a.1 != b.1)
             .collect();
-        assert_eq!(diffs, [(&{ (0xF9EC, 0x0000_7EA4u32) }, &{ (0xF9EC, 0x0000_7E9Au32) })]);
+        assert_eq!(diffs, [(&{ (0xF9EC, 0x0000_7EA4u32) }, &{ (0xF9EC, 0x0000_7E62u32) })]);
     }
 
     #[test]

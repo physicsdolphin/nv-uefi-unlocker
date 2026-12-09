@@ -931,6 +931,76 @@ fn synth_six_tu11x_replays_green() {
 }
 
 #[test]
+#[ignore = "V67 replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_ss_tu11x_stock_terminal_replays_green() {
+    // The TU11x ss golden (e33c2c23): the V67 2-write fill-sled dispatch
+    // (byte-identical to the historical c79208ac) with the terminal word
+    // re-anchored 0x7E9A -> 0x7E62, the stock-completion entry. The old park
+    // terminal landed AFTER D27 and skipped the PRI/service release (it read
+    // the 0x8E18 slot but never released it) -> unlock-green on silicon but
+    // rejected by BOTH legacy and GSP drivers (#286/#246/#280). The fix runs
+    // the native D66/CCB/D27 release then exits cleanly at 0x7EC6. Strict
+    // single variable: only file offset 0xF9EC differs from c79208ac.
+    let w = falcgen::synth::preset_ss("tu11x").unwrap();
+    let payload = falcgen::synth::synth(&w, &falcgen::synth::Geometry::tu11x());
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    assert_eq!(
+        falcgen::synth::sha256_hex(&payload),
+        "e33c2c2323f5a61a764bedb83d6badc13c5a23574b7bee12e6618fd54ab71647"
+    );
+    assert_eq!(&payload[0xF9EC..0xF9F0], &0x7E62u32.to_le_bytes());
+
+    let dir = PathBuf::from(std::env::var("FALCGEN_SEC_DIR").expect("FALCGEN_SEC_DIR"));
+    let img = std::fs::read(dir.join("TU116_image_dbg.bin")).unwrap();
+    let sec = std::fs::read(dir.join("TU116_sec_plain.bin")).unwrap();
+    let mut booter = img[..0x100].to_vec();
+    booter.extend_from_slice(&sec);
+    let mut ip = Interp::new();
+    ip.max_steps = 2_000_000;
+    ip.stop_after_dma = false;
+    ip.trace = std::env::var("FALCGEN_TRACE").is_ok();
+    ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+    // V67 post-live-frame-pop entry (live frame @0xFF38): r0 = A1, r1 = V1.
+    ip.regs[0] = w[0].0;
+    ip.regs[1] = w[0].1;
+    ip.regs[3] = 0x6140;
+    ip.regs[9] = 0x4A7;
+    ip.pc = 0x10B9;
+    ip.sp = 0xFF50;
+    ip.param_values.push((0x8E04, 1));
+    ip.run(&booter, 0);
+    eprintln!(
+        "recipes6-tu11x-ss: halted={} reason={} steps={} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.io_writes.len()
+    );
+    // The two policy writes ride the 0x1C000 service mailbox (V67 write body):
+    // exactly two triplets before the terminal's service traffic.
+    let chain_end = ip
+        .io_writes
+        .iter()
+        .position(|(a, _)| *a == 0xD100)
+        .expect("stock completion issued no service traffic");
+    assert_eq!(chain_end, 6, "two policy-write triplets before the terminal");
+    assert_eq!(fold(&ip.io_writes[..chain_end]), w, "two policy writes in chain order");
+    // The D27 release the old park terminal skipped: the 0x8E18 slot release
+    // (D100<-0x8E18, not merely the 0x18E18 read), the table-header read and
+    // the 0x8E08 value write.
+    assert!(ip.io_writes.contains(&(0xD100, 0x18E04)), "0x8e04 table-header read missing");
+    assert!(ip.io_writes.contains(&(0xD100, 0x8E18)), "0x8e18 PRI release missing (the c79208ac defect)");
+    assert!(ip.io_writes.contains(&(0xD100, 0x8E08)), "0x8e08 release write missing");
+    assert_eq!(ip.exit_reason, "exit", "reason={}", ip.exit_reason);
+    assert!(ip.halted, "stock completion must halt at 0x7EC6");
+    let mbox0 = ip
+        .io_writes
+        .iter()
+        .rev()
+        .find(|(a, _)| *a == 0x1000)
+        .map(|(_, v)| *v)
+        .expect("no mbox0 publish");
+    assert_eq!(mbox0, 5, "stock completion status");
+}
+
+#[test]
 #[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
 fn synth_six_ad102_replays_green() {
     let w = [
