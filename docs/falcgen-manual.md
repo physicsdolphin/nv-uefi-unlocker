@@ -443,8 +443,9 @@ B2/B4 的零 = 读晚 2.4s 的擦除竞态伪影，非未投递）。判别式�
 真门链。
 
 **GA10x 车道注记**：3060（10de:2504）上 PLM 过 FLR 存活（AON），宿主侧
-SS0/SS1 补写（loader 内建）即完成解锁；no-FLR 模式 = legacy 驱动死锁
-（B7 定谳：已发射的 heavy-secure SEC2 只能被 FLR 或断电停止），仅取证用。
+SS0/SS1 补写（loader 内建）即完成解锁；no-FLR 模式 = **legacy 与 GSP
+两模式均被驱动拒绝**（B7 定谳：已发射的 heavy-secure SEC2 只能被 FLR 或
+断电停止；GSP 腿为 2026-12-10 台架补测），仅取证用。
 
 **TU102 pivot 注记**：CMP50 stockflow 逐字生成器（fill=0xCBD + 159 词显式
 表，金标钉 0c65b775）——链内容 FEAT 开 → SS0 → pivot（pop-r0-r6 载

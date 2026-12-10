@@ -311,7 +311,7 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 
 3060 台架在解锁全绿（B1-B4 四发全通，`unlock=true`）之后，围绕
 no-FLR 交棒做了六发差分实验（六写/restore v1-v4），全部 Code 43，
-最终 **B7 定谳：no-FLR 在 GA10x legacy 驱动上架构性不可达**：
+最终 **B7 定谳：no-FLR 在 GA10x 架构性不可达**（B7 证据链在 legacy；**GSP 模式同测拒绝**，2026-12-10 台架业主补记——两模式均不接受）：
 
 - 修复尝试链：载荷内 mailbox 清 → 载荷内 ENG_RESET → host ENG_RESET
   脉冲 → host CPUCTL halt —— 逐层全部失效。
