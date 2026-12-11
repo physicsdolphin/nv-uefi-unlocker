@@ -1,0 +1,8 @@
+﻿GPU     : NVIDIA GeForce RTX 4070
+PyTorch : 2.14.1+cu130 | CUDA 13.0
+Matrices 8192x8192, 10 tours de chauffe, 100 iterations, mediane de 3 series
+FP16 :   87.88 TFLOPS
+BF16 :   90.65 TFLOPS
+FP32 :   20.53 TFLOPS
+TF32 :   45.78 TFLOPS
+621.47, 215.00 W

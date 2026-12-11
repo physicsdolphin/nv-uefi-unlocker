@@ -1,0 +1,12 @@
+﻿Modele : creapromptLightning_creapromptUltimate6.safetensors
+1024x1024, 8 steps, euler / sgm_uniform, cfg 1.5
+Chauffe (chargement du modele compris) : 6.85 s
+Image 1 : 2.315 s
+Image 2 : 2.258 s
+Image 3 : 2.297 s
+Image 4 : 2.289 s
+Image 5 : 2.562 s
+Moyenne : 2.344 s | mediane : 2.297 s
+ComfyUI : [32m[INFO][0m pytorch version: 2.14.1+cu130
+ComfyUI : [32m[INFO][0m model weight dtype torch.float16, manual cast: None
+ComfyUI : [32m[INFO][0m VAE load device: cuda:0, offload device: cpu, dtype: torch.bfloat16
