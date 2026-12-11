@@ -2320,20 +2320,48 @@ fn rebar_check_target(base: u64, size_idx: u32) -> Result<(), TxError> {
     if size_idx == 0 {
         return Ok(()); // that side is not written (ini "0 = don't touch")
     }
-    let size = 1u64 << (size_idx + 20); // 1 MiB << size_idx
-    if base & (size - 1) == 0 {
+    // CTRL[12:8] is a five-bit field; anything above 31 would spill into
+    // reserved bits and the readback compare would hide it.
+    if size_idx > 31 {
+        info!("REBAR: REFUSED before write - size_idx {size_idx} exceeds the 5-bit CTRL[12:8] field (max 31)");
+        return Err(TxError::EInval);
+    }
+    if base == 0 {
+        // Unassigned BAR1: there is no firmware-placed window to preserve,
+        // so Windows will place the advertised demand itself. Do not let
+        // this slip through the floor test silently (0 & mask == 0).
+        info!(
+            "REBAR: note - BAR1 base is 0 (unassigned); placement is deferred to \
+             Windows boot enumeration. The advertised demand must fit the platform pool"
+        );
         return Ok(());
     }
-    let max_align = 1u64 << base.trailing_zeros(); // base != 0 here (0 passes the mask)
-    info!(
-        "REBAR: REFUSED before write - BAR1 base {base:#x} is not {size:#x}-aligned \
-         (largest power-of-two factor {max_align:#x}); target size_idx {size_idx} \
-         ({} MiB) would be truncated by the hardware and hang the handoff. \
-         No write performed (advertisement and control both untouched). \
-         Pick an aligned target (base factor) or move the base at the VBIOS/BIOS layer",
-        1u64 << size_idx
-    );
-    Err(TxError::EInval)
+    let size = 1u64 << (size_idx + 20); // 1 MiB << size_idx
+    // The hardware floors the window to `base & !(size-1)`, not to a
+    // truncated base. Only a zero floor is fatal (D#324: 0x50000000 + 2G
+    // -> base 0 vanishes and the handoff hangs). A non-zero floor is the
+    // field-proven 11/9 shape (round 20: 0xc0000000 -> 0x80000000, Windows
+    // delivered 32G) - proceed.
+    let floor = base & !(size - 1);
+    if floor == 0 {
+        info!(
+            "REBAR: REFUSED before write - BAR1 base {base:#x} with size_idx {size_idx} \
+             ({} MiB) floors to 0: the BAR becomes unassigned and the handoff hangs \
+             (D#324 field: 0x50000000 + 2G -> cfg14=0xc cfg18=0). No write performed \
+             (advertisement and control both untouched); pick a smaller target or move \
+             the base at the VBIOS/BIOS layer",
+            1u64 << size_idx
+        );
+        return Err(TxError::EInval);
+    }
+    if floor != base {
+        info!(
+            "REBAR: note - BAR1 base {base:#x} is not {size:#x}-aligned; the hardware \
+             floors the window to {floor:#x}. Field-proven shape (round 20: 0xc0000000 + \
+             11/9 floored to 0x80000000, Windows delivered 32G); proceeding"
+        );
+    }
+    Ok(())
 }
 
 /// \tx-rebar rung 1/2 pair - MMIO route (2026-11-24 bench line): the
@@ -2366,7 +2394,7 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
     info!(
         "REBAR: BEGIN (MMIO-mirror pair via XVE, readback each; advertise field {} {}, select {})",
         adv_field,
-        if write_adv { alloc::format!("(top size_idx {})", adv_field as i32 - 2) } else { alloc::string::String::from("SKIPPED (0)") },
+        if write_adv { alloc::format!("(top size_idx {})", adv_field + 6) } else { alloc::string::String::from("SKIPPED (0)") },
         if write_sel { alloc::format!("size_idx {size_idx} = {} MiB aperture", 1u32 << size_idx) } else { alloc::string::String::from("size_idx SKIPPED (0)") }
     );
     let bar1_lo = gpu.pci.config_read_u32(0x14);

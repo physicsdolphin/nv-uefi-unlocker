@@ -14,7 +14,7 @@ default-members = ["assets", "sim", "romcore", "txini"]
 #   cargo build --release --manifest-path tools/pe-sbat/Cargo.toml
 
 [workspace.package]
-version = "2.2.1"
+version = "2.2.2-diag"
 edition = "2021"
 license = "GPL-2.0-only"
 
