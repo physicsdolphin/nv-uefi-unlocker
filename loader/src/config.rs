@@ -306,6 +306,7 @@ pub enum FlagArm {
     GopNoReorder,
     RebarGop,
     RebarThenTx,
+    RebarForce,
     NoAssetCache,
     SmallWpr,
     BigWpr,
@@ -326,6 +327,7 @@ impl FlagArm {
             Self::GopNoReorder => "\\tx-gop-no-reorder.txt",
             Self::RebarGop => "\\tx-rebar-gop.txt",
             Self::RebarThenTx => "\\tx-rebar-then-tx.txt",
+            Self::RebarForce => "\\tx-rebar-force.txt",
             Self::NoAssetCache => "\\tx-no-asset-cache.txt",
             Self::SmallWpr => "\\tx-small-wpr.txt",
             Self::BigWpr => "\\tx-big-wpr.txt",
@@ -346,6 +348,7 @@ impl FlagArm {
             Self::GopNoReorder => r.gop_no_reorder,
             Self::RebarGop => r.rebar_gop,
             Self::RebarThenTx => r.rebar_then_tx,
+            Self::RebarForce => r.rebar_force,
             Self::NoAssetCache => r.no_asset_cache,
             // the wpr ini key fights BOTH markers (txini::markers_for), so
             // from_ini here can never contradict a marker on the stick.

@@ -282,6 +282,10 @@ pub struct Resolved {
     pub gop_no_reorder: bool,
     pub rebar_gop: bool,
     pub rebar_then_tx: bool,
+    /// Diagnostic: force-skip the tx-rebar divisibility/floor guard
+    /// (`\tx-rebar-force.txt`). This includes the D#324 floor==0 shape;
+    /// a hang means power-off, never a same-session retry.
+    pub rebar_force: bool,
     pub no_asset_cache: bool,
     /// `Some` = armed; the WPR-geometry family (small/big).
     pub wpr: Option<Wpr>,
@@ -335,6 +339,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_route" => &["\\tx-rebar-ecam.txt"],
         "rebar_gop" => &["\\tx-rebar-gop.txt"],
         "rebar_then_tx" => &["\\tx-rebar-then-tx.txt"],
+        "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
         "ignore_key" => &["\\tx-ignore-key.txt"],
@@ -514,6 +519,7 @@ pub fn resolve(
             "gop_no_reorder" => r.gop_no_reorder = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_force" => r.rebar_force = flag_value(e, &mut errs).unwrap_or(false),
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
             "wpr" => {
                 r.wpr = enum_value(e, &["small", "big"], &mut errs).map(|s| match s {
@@ -805,7 +811,24 @@ mod tests {
         assert!(!resolve_err("rebar = a/b").is_empty());
     }
 
+    #[test]
+    fn rebar_force_shapes() {
+        assert!(resolve_ok("rebar_force").rebar_force);
+        assert!(resolve_ok("rebar_force = true").rebar_force);
+        assert!(!resolve_ok("rebar_force = false").rebar_force);
+        assert!(!resolve_err("rebar_force = perhaps").is_empty());
+    }
+
     // ---- resolver: conflicts -----------------------------------------
+
+    #[test]
+    fn rebar_force_conflicts_with_marker() {
+        let es = entries("rebar_force\n");
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-rebar-force.txt";
+        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-rebar-force.txt")));
+    }
 
     #[test]
     fn conflicts_refuse_with_marker_named() {

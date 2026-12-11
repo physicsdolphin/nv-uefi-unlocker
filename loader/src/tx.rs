@@ -2337,6 +2337,13 @@ fn rebar_check_target(base: u64, size_idx: u32) -> Result<(), TxError> {
         return Ok(());
     }
     let size = 1u64 << (size_idx + 20); // 1 MiB << size_idx
+    let force = crate::config::flag(crate::config::FlagArm::RebarForce);
+    if force {
+        info!(
+            "REBAR: FORCE arm armed (tx-rebar-force / rebar_force) - the divisibility/floor \
+             guard is bypassed for this target; diagnostic only"
+        );
+    }
     // The hardware floors the window to `base & !(size-1)`, not to a
     // truncated base. Only a zero floor is fatal (D#324: 0x50000000 + 2G
     // -> base 0 vanishes and the handoff hangs). A non-zero floor is the
@@ -2344,6 +2351,16 @@ fn rebar_check_target(base: u64, size_idx: u32) -> Result<(), TxError> {
     // delivered 32G) - proceed.
     let floor = base & !(size - 1);
     if floor == 0 {
+        if force {
+            info!(
+                "REBAR: FORCE - BAR1 base {base:#x} with size_idx {size_idx} ({} MiB) floors \
+                 to 0 (the D#324 unassigned/handoff-hang shape), but tx-rebar-force is \
+                 armed: proceeding with ZERO guard protection. Diagnostic only - a hang \
+                 means power off; do not retry in the same session",
+                1u64 << size_idx
+            );
+            return Ok(());
+        }
         info!(
             "REBAR: REFUSED before write - BAR1 base {base:#x} with size_idx {size_idx} \
              ({} MiB) floors to 0: the BAR becomes unassigned and the handoff hangs \
