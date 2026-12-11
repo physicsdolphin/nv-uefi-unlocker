@@ -10,6 +10,7 @@
 - [The unlock worked but performance did not move - how do I tell whether it can?](#gain)
 - [Why does an unlocked card get locked again once it reaches the OS?](#relock)
 - [Does the unlock survive Windows sleep? (S3 / Modern Standby)](#sleep)
+- [S4 hibernate hang / `vpcivsp` event 40 (Hyper-V/VBS)](#s4-vpcivsp)
 - [Does the unlock survive a Thunderbolt 3/4 / USB4 handoff?](#thunderbolt)
 - [Does it work with Secure Boot on? (self-signing)](#secureboot)
 - [A ghost key aborts the confirm countdown (stuck keys)](#ghost-key)
@@ -513,6 +514,16 @@ Mechanism notes:
 - **Read the `POST-GOP` line before blaming the driver**: from v2.1.11 the handoff tail samples the FEAT triple once more (`POST-GOP: FEAT_PLM=… SS0=… SS1=…`). It sits **after** the console rebuild, which on the default native-GOP path `StartImage`s the card's own GOP driver, while the `POST-FLR` verification sits before it — only both lines together split the writer: already locked/lost at `POST-GOP` means it was lost before bootmgfw (the card's own GOP/devinit or the firmware; the Windows driver is excluded), while intact at `POST-GOP` and wiped in the OS puts the driver pass on the hook. This is the triage entry for [#164](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/164).
 - **Keeping it**: on desktops, avoid idle power-down via BIOS/driver settings; on S0ix laptops, disable Modern Standby if the firmware offers it, or accept a reapply after each wake. The Linux-side knob is in the [RTD3 section](#linux).
 - **The desktop pattern that gets both convenience and a durable unlock** ([#137](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/137), `1e89`, measured): disable automatic **S3 sleep** (`Sleep = Never` - an idle S3 silently wipes the unlock, canary cleared, selectors to factory), use **hibernate (S4)** instead - and keep the unlock loader in the boot path (USB-first BootOrder or the internal-partition recipe). Hibernate's next power-on is a normal firmware boot, so the loader re-applies the unlock before bootmgfw touches the hiberfile: you resume the session with the card already unlocked. Every boot replays the unlock; hibernate turns that design into the feature. **Reproduced on GA102 `2216` / Z690 / Win11 26H2 ([#323](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/323) follow-up, 2026-12-06)**: after S3 wake the PLM is relocked to `0xffffff8f`, the canary is cleared and SS/READOUT are back at cold values (`--reapply` not applicable); with S4 hibernate + USB `Boot Option #1`, the loader replays before the hiberfile resume (fresh loader.log, POST-GOP intact), the same OS session comes back and ssdiag still reads `UNLOCKED`, with zero nvlddmkm/WHEA events. Evidence: [`docs/evidence/2216-z690-323/`](evidence/2216-z690-323/README.md).
+
+<a id="s4-vpcivsp"></a>
+
+### S4 hibernate hang / `vpcivsp` event 40 (Hyper-V/VBS machines)
+
+If hibernate leaves the screen off while fans/keyboard/mainboard/GPU lights stay on and the machine never powers down, and the event log repeatedly shows `Kernel-Power 40: The driver \Driver\vpcivsp ... stopped the power transition`, do not conclude that "the unlock and Hyper-V cannot coexist". This is the Hyper-V Virtual PCI VSP (`vpcivsp.sys`) vetoing the S4 query-power path via `m_AssignedDevicesCount`: `SharedProxyMux::DevicesCanSleep` returns `STATUS_INVALID_DEVICE_STATE` (`0xC0000184`) when the count is >0, and the power manager logs event 40. It does not read PLM/SS directly and is not a GPU firmware error; `Kernel-Power 41/6008` is the result of the forced power-off.
+
+**Event 40 is not automatically a hang**: the development machine (Z170-A + unlocked RTX 2070 + VBS on + Hyper-V + WSL2) also logs `vpcivsp` 40, but the ones we saw were all on the S3 path, returning to S0 via 42/107 after ~3 s; S4 is normal. Starting WSL on that machine does not add a `VPCI\` child device — WSL2 GPU-PV uses VMBus, not VPCI.
+
+**Check a Hyper-V VM's GPU-PV partition / VPCI assignment first**, not WSL; DDA is not a supported client-SKU path and would remove the GPU from the host (with a 12400F and no iGPU the host would lose display output, contradicting the report). Next check VBS/VTL1 and a stale VPCI client from the loader surgery. Order: `wsl --shutdown` + quit Docker + shut down all VMs, then hibernate; then the read-only → agitate-only → TX ladder; then Hyper-V on with VBS/HVCI off only. Locate the phase with `verbosestatus=1`, the disk LED + `C:\hiberfil.sys` timestamp, a short power-button press while stuck (Away Mode/display-D3 failure vs a real hang), `powercfg /requests`, the event log, and the VM/GPU-PV/VPCI inventory. Full mechanism, commands and external references: [`docs/evidence/d333-vpcivsp-s4/`](evidence/d333-vpcivsp-s4/README.md). D#333 is a single-machine report and does not establish a general "Hyper-V/VBS vs S4" conflict; 23H2 Pro is EOL, so update Windows/driver first.
 
 <a id="thunderbolt"></a>
 

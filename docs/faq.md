@@ -10,6 +10,7 @@
 - [解锁成功、性能却没有提升，怎么判断还会不会有收益？](#gain)
 - [为什么解锁过的卡一进系统又被锁回去？](#relock)
 - [Windows 睡眠后解锁还在吗？（S3 / S0ix 现代待机）](#sleep)
+- [S4 休眠卡死 / `vpcivsp` 事件 40（Hyper-V/VBS）](#s4-vpcivsp)
 - [雷电 3/4/USB4 eGPU 能保留解锁吗？](#thunderbolt)
 - [Secure Boot 开着能用吗？（自签）](#secureboot)
 - [确认倒计时被“幽灵按键”中止（卡键）](#ghost-key)
@@ -512,6 +513,16 @@ sudo update-initramfs -u     # Fedora/RHEL: sudo dracut -f
 - **门与选择器要分开判**：唤醒后 Ampere/Ada 常见形态是 FEAT 门仍开、SS 值回厂——跑 [系统内检查](#ssdiag)确认后用 `ssdiag --reapply` 写回即可，不必重跑 U 盘；若门已锁或设备不可读，说明 rail 确实掉了，需重跑 U 盘事务。**全机断电路径（S4 休眠 / 快速启动）必然门锁**：AON 岛不活过失电，此时 `--reapply` 会以 `REFUSED: gate closed` 拒绝——这是正确判读不是工具故障，唯一恢复 = 重跑 U 盘事务（D#129 用户侧实证）。Turing 的 ssdiag 保持只读（其 SS 覆盖值在驱动加载后持久，devinit 重推导行为不同）。
 - **不想让它掉**：台式机可在 BIOS/驱动侧避免空闲掉电；笔记本 S0ix 机器可关掉"现代待机"（部分固件提供）或接受唤醒后 reapply。Linux 侧对应配置见 [RTD3 节](#linux)。
 - **台式机"便利与持久解锁兼得"的推荐配方**（[#137](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/137)，`1e89` 实测）：关闭自动 **S3 睡眠**（"睡眠=从不"——空闲 S3 会静默抹掉解锁：canary cleared、选择器回厂），改用 **休眠（S4）**——并把解锁 loader 保留在引导路径上（U 盘 BootOrder 靠前，或内置分区配方）。休眠的下一次上电就是一次正常固件引导，loader 会在 bootmgfw 碰 hiberfile 之前重放解锁：会话原样恢复且卡已解锁。每次引导都重放解锁是设计本身，休眠把这个设计变成了功能。**GA102 `2216` / Z690 / Win11 26H2 复现（[#323](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/323) 后续，2026-12-06）**：S3 唤醒后 PLM 回锁 `0xffffff8f` + canary cleared + SS/READOUT 回冷值（`--reapply` 不适用）；S4 休眠 + USB `Boot Option #1`，loader 在 hiberfile 恢复前重放（新 loader.log、POST-GOP intact），同一 OS 会话恢复且 ssdiag 仍 `UNLOCKED`、0 个 nvlddmkm/WHEA 事件。证据：[`docs/evidence/2216-z690-323/`](evidence/2216-z690-323/README.md)。
+
+<a id="s4-vpcivsp"></a>
+
+### S4 休眠卡死 / `vpcivsp` 事件 40（Hyper-V/VBS 机器）
+
+如果解锁后点休眠出现“屏幕灭、风扇/键盘灯/主板与显卡灯全亮、整机不断电”，事件日志反复出现 `Kernel-Power 40: The driver \Driver\vpcivsp ... stopped the power transition`，先不要判“解锁和 Hyper-V 不能共存”。这是 Hyper-V 的 Virtual PCI VSP（`vpcivsp.sys`）在 S4 查询电源时按 `m_AssignedDevicesCount` 否决：`SharedProxyMux::DevicesCanSleep` 在该计数 >0 时返回 `STATUS_INVALID_DEVICE_STATE`（`0xC0000184`），电源管理器记 event 40。它不是直接读 PLM/SS，也不是 GPU 固件错误；`Kernel-Power 41/6008` 是强制关机的结果。
+
+**event 40 不必然等于挂死**：开发机（Z170-A + RTX 2070 解锁 + VBS on + Hyper-V + WSL2）事件日志里同样有 `vpcivsp` 40，但我们看到的都在 S3 路径，3 秒后 42/107 回 S0；S4 正常。本机启动 WSL 后也没有新增 `VPCI\` 子设备——WSL2 的 GPU-PV 走 VMBus，不建 VPCI 分配。
+
+**优先查 Hyper-V VM 的 GPU-PV 分区 / VPCI 分配**，不是 WSL；DDA 在 client SKU 不是受支持路径，且 DDA 会让宿主失去该 GPU（12400F 无核显时宿主连显示都没有），与报告矛盾。其次查 VBS/VTL1、loader 手术/stale client。判别顺序：先 `wsl --shutdown` + 退出 Docker + 关闭所有 VM 再休眠；再 read-only → agitate-only → TX 三阶；再 Hyper-V on + 只关 VBS/HVCI。定位：`verbosestatus=1`、硬盘灯 + `C:\hiberfil.sys` 时间戳、卡住时短按电源（区分 Away Mode/显示 D3 失败 vs 真挂）、`powercfg /requests`、事件日志、VM/GPU-PV/VPCI 枚举。完整机制、命令与外部参照见 [`docs/evidence/d333-vpcivsp-s4/`](evidence/d333-vpcivsp-s4/README.md)；D#333 的单机报告不构成“Hyper-V/VBS 与 S4 普遍冲突”，23H2 Pro 已 EOL，先更新 Windows/驱动。
 
 <a id="thunderbolt"></a>
 
