@@ -70,6 +70,10 @@
 #   --no-marker-prompt  skip the interactive marker ask
 #   -h | --help       this text
 #
+# A rebuild clears the five menu-managed config files first, so answers from
+# an older build never leak into the new one. The interactive layout question
+# defaults to tx.ini and accepts L only for pre-tx.ini binaries.
+#
 # Family notes (same as make-usbroot.ps1):
 #   ad102[/ad10x]  RTX 40 series (Ada)  - no host prerequisites
 #   ga102[/ga10x]  RTX 30 series (Ampere) - kmod-verified upstream, no silicon
@@ -1106,6 +1110,22 @@ printf '  %-28s %10s bytes\n' "EFI/BOOT/BOOTX64.EFI" "$(size_of "$OUT/EFI/BOOT/B
 MARKER_FILES=()
 
 marker_offer() {
+    # A rebuild must not inherit the previous run's menu answers. These five
+    # names are the complete config set this menu owns; a stale marker would
+    # otherwise arm a "default unarmed" run, and a stale opposite-shape file
+    # would turn the stick into an INI-REFUSED mix. Clear the set before the
+    # asks, so this build writes exactly its own answers.
+    local managed_config=(tx.ini i_know_what_i_am_doing.txt tx-quiet.txt
+                          tx-ultrafast.txt chain-target.txt)
+    local stale_config=()
+    local cf
+    for cf in "${managed_config[@]}"; do
+        [ -e "$OUT/$cf" ] && stale_config+=("$cf")
+    done
+    if [ "${#stale_config[@]}" -gt 0 ]; then
+        for cf in "${stale_config[@]}"; do rm -f -- "$OUT/$cf"; done
+        log "[config] cleared previous menu config: ${stale_config[*]} (this build writes only its own answers)"
+    fi
     # One rule for the whole ask block: any explicit marker choice
     # (--auto-run/--quiet/--ultrafast/--chain-target) or --no-marker-prompt
     # makes this a scripted run - no prompts; every unspecified choice takes
@@ -1115,15 +1135,14 @@ marker_offer() {
        && [ -z "$CHAIN_TARGET" ] && [ "$NO_MARKER_PROMPT" -eq 0 ] && [ -t 0 ]; then
         menu_interactive=1
     fi
-    # Config shape ask (ini default, issue #290): interactive only; scripted
-    # runs take --legacy-markers as-is. The two shapes must never mix on one
-    # stick (an ini arm plus its marker file is a boot refusal).
+    # Config shape ask (ini default, issue #290): an explicit L avoids the old
+    # y/N trap where a reflexive "y" silently selected the legacy shape.
     if [ "$menu_interactive" -eq 1 ]; then
-        log "[config] config shape: \\tx.ini (single file, docs/tx-ini.md) is the default;"
-        log "[config]   legacy individual marker files only matter for pre-tx.ini binaries."
+        log "[config] layout: Enter = \\tx.ini (recommended; current loader, docs/tx-ini.md)"
+        log "[config]   L     = legacy individual marker files (only for pre-tx.ini binaries)"
         local lans=""
         read -r lans || lans=""
-        case "${lans,,}" in y|yes) USE_INI=0; log "[config] legacy marker layout selected" ;; esac
+        case "${lans,,}" in l|legacy) USE_INI=0; log "[config] legacy marker layout selected" ;; esac
     fi
     local seconds=""
     if [ -n "$AUTO_RUN" ]; then
@@ -1146,7 +1165,11 @@ marker_offer() {
         log "[marker]   moves the run decision to build time: countdown, then auto-run; any key"
         log "[marker]   during the countdown still aborts."
         log "[marker]   Enter = keep the 30s keypress confirm (default, recommended)"
-        log "[marker]   1     = arm auto-run (i_know_what_i_am_doing.txt on the stick root)"
+        if [ "$USE_INI" -eq 1 ]; then
+            log "[marker]   1     = arm auto-run (\\tx.ini: i_know_what_i_am_doing = <seconds>)"
+        else
+            log "[marker]   1     = arm auto-run (\\i_know_what_i_am_doing.txt on the stick root)"
+        fi
         local ans=""
         read -r ans || ans=""
         if [ "$ans" = "1" ]; then
@@ -1302,6 +1325,17 @@ marker_offer() {
             log "[marker] chain pinned: chain-target.txt = $chain_path"
         fi
     fi
+    # Legacy marker mode has two output files, so it keeps a separate
+    # ultrafast ask (ini mode folds this into the three-way output profile
+    # above). Explicit --ultrafast presets it and skips the ask.
+    if [ "$USE_INI" -eq 0 ] && [ "$menu_interactive" -eq 1 ] && [ "$ULTRAFAST" -eq 0 ]; then
+        log "[marker]   ultrafast (tx-ultrafast.txt): skips the diagnostic probes and folds"
+        log "[marker]   quiet - faster boots, bigger log blind spots on a hang. Only for"
+        log "[marker]   machines already verified over multiple rounds (docs/faq.md)."
+        local uans=""
+        read -r uans || uans=""
+        case "${uans,,}" in y|yes) want_fast=1 ;; esac
+    fi
     # Ultrafast application (the ask above covers it in ini mode; legacy
     # mode keeps its own second ask because the marker world has two files).
     # The profile skips the diagnostic stages that make a FIRST run
@@ -1327,62 +1361,24 @@ marker_offer() {
             } > "$OUT/tx.ini"
             MARKER_FILES+=("tx.ini")
             log "[ini] wrote tx.ini with ${#INI_LINES[@]} arm(s): ${INI_LINES[*]}"
-            # Conflict sweep: a marker file whose arm this ini sets turns the
-            # whole boot into an INI-REFUSED refusal (the loader's no-silent-
-            # precedence rule). Old sticks carry last season's markers - list
-            # the conflicting ones and offer deletion (default N; scripted
-            # runs are only warned, never delete unattended). Non-conflicting
-            # markers stay valid fallbacks by design and are left alone.
-            local conflicts=()
-            local arm_set=""
-            for _l in "${INI_LINES[@]}"; do
-                case "$_l" in
-                    i_know_what_i_am_doing*) arm_set="${arm_set}A" ;;
-                    output*) arm_set="${arm_set}O" ;;
-                    chain_target*) arm_set="${arm_set}C" ;;
-                esac
-            done
-            [[ "$arm_set" == *A* ]] && [ -f "$OUT/i_know_what_i_am_doing.txt" ] && conflicts+=("i_know_what_i_am_doing.txt")
-            [[ "$arm_set" == *O* ]] && [ -f "$OUT/tx-quiet.txt" ] && conflicts+=("tx-quiet.txt")
-            [[ "$arm_set" == *O* ]] && [ -f "$OUT/tx-ultrafast.txt" ] && conflicts+=("tx-ultrafast.txt")
-            [[ "$arm_set" == *C* ]] && [ -f "$OUT/chain-target.txt" ] && conflicts+=("chain-target.txt")
-            if [ "${#conflicts[@]}" -gt 0 ]; then
-                warn "[ini] conflicting marker file(s) on the target - an ini arm plus its marker file is a boot refusal (INI-REFUSED): ${conflicts[*]}"
-                if [ "$menu_interactive" -eq 1 ]; then
-                    local dans=""
-                    read -r dans || dans=""
-                    case "${dans,,}" in y|yes)
-                        local cf
-                        for cf in "${conflicts[@]}"; do
-                            rm -f "$OUT/$cf"
-                            log "[ini] deleted stale marker: $cf"
-                        done ;;
-                    *) warn "[ini] kept - the stick will REFUSE to boot until they are removed (fix the lines above)" ;;
-                    esac
-                else
-                    warn "[ini] scripted run - not deleting; remove them manually or the stick will REFUSE to boot (INI-REFUSED)"
-                fi
-            fi
         else
             log "[ini] no arms selected - no tx.ini written (all-default stick)"
         fi
-    else
-        # Legacy shape: a leftover \tx.ini on the target may set arms the
-        # legacy markers do not (and a new-binary boot would see double-set
-        # refusals). Offer the same confirm-delete sweep, default N.
-        if [ -f "$OUT/tx.ini" ]; then
-            warn "[legacy] \\tx.ini present on the target - mixed shapes cause boot refusals (an ini arm plus its marker file double-sets the arm)"
-            if [ "$menu_interactive" -eq 1 ]; then
-                local dans=""
-                read -r dans || dans=""
-                case "${dans,,}" in y|yes)
-                    rm -f "$OUT/tx.ini"
-                    log "[legacy] deleted stale tx.ini" ;;
-                *) warn "[legacy] kept - remove it manually or a new-binary boot may REFUSE (INI-REFUSED)" ;;
-                esac
-            else
-                warn "[legacy] scripted run - not deleting; remove tx.ini manually or a new-binary boot may REFUSE"
+        # Shape isolation: in ini mode no legacy marker may remain. The
+        # pre-ask clear already removed the previous set; this final sweep
+        # makes "ini is completely ini" true even if something recreated one
+        # during the run.
+        for cf in i_know_what_i_am_doing.txt tx-quiet.txt tx-ultrafast.txt chain-target.txt; do
+            if [ -e "$OUT/$cf" ]; then
+                rm -f -- "$OUT/$cf"
+                log "[ini] removed legacy-shape file: $cf"
             fi
+        done
+    else
+        # Shape isolation: legacy mode leaves no \tx.ini behind.
+        if [ -f "$OUT/tx.ini" ]; then
+            rm -f -- "$OUT/tx.ini"
+            log "[legacy] removed stale tx.ini (mixed shapes are an INI-REFUSED boot)"
         fi
     fi
 }
@@ -1437,11 +1433,12 @@ fi
 # persistent install, and a USB stick's vfat partition for the same copy.
 # Data-safety contract (the issue #73 ruling kept intact): this probe NEVER
 # creates, resizes, reformats or repartitions anything, NEVER touches an
-# ESP/system/boot volume, and NEVER overwrites or deletes an existing file -
-# a differing file at the target refuses the whole target, and only a
-# previous nv-uefi-unlocker layout (identified by nvuu-stick.json) may be
-# upgraded in place. A layout on an internal partition boots through the
-# firmware's ONE-TIME boot menu; no NVRAM/BootOrder entry is ever written.
+# ESP/system/boot volume, and NEVER overwrites or deletes a file on a foreign
+# target - a differing file refuses the whole target, and only a previous
+# nv-uefi-unlocker layout (identified by nvuu-stick.json) may be upgraded in
+# place; that upgrade removes only this tool's own stale config/intermediates.
+# A layout on an internal partition boots through the firmware's ONE-TIME boot
+# menu; no NVRAM/BootOrder entry is ever written.
 
 INTERNAL_TARGETS=()   # "mountpoint|free|size|label|devnode"
 USB_TARGETS=()
@@ -1460,6 +1457,29 @@ our_marker() { # $1 = mountpoint: is this a previous nv-uefi-unlocker layout?
 install_copy() { # $1 = src root, $2 = target mountpoint -> 0 ok, 1 refused
     local src="$1" mp="$2" f rel dest bad=0 copied=0 skipped=0 total
     total="$(find "$src" -type f | wc -l)"
+    # Config-shape mirror: the five menu-managed names are a complete set, not
+    # a merge. A target-only file (for example a legacy marker left by an
+    # older install while this build has \tx.ini) is an INI-REFUSED boot. On
+    # our own layout the stale file is pruned after the read-back; on a
+    # foreign target the install is refused before anything is written.
+    local managed_config=(tx.ini i_know_what_i_am_doing.txt tx-quiet.txt
+                          tx-ultrafast.txt chain-target.txt)
+    local orphan_config=()
+    local cf
+    for cf in "${managed_config[@]}"; do
+        if [ -e "$mp/$cf" ] && [ ! -e "$src/$cf" ]; then
+            orphan_config+=("$cf")
+        fi
+    done
+    if [ "${#orphan_config[@]}" -gt 0 ] && ! our_marker "$mp"; then
+        logerr "[install] REFUSED: the target holds config file(s) this build does not produce:"
+        for cf in "${orphan_config[@]}"; do
+            logerr "[install]   existing: $mp/$cf"
+        done
+        logerr "[install] nothing was written; a new layout plus these files would be an INI-REFUSED boot."
+        logerr "[install] Remove them yourself (they are a previous config shape) and re-run."
+        return 1
+    fi
     # Pass 1 - conflict scan: a differing existing file refuses the whole
     # target unless nvuu-stick.json marks it as our own earlier layout.
     local conflict=0
@@ -1509,6 +1529,10 @@ install_copy() { # $1 = src root, $2 = target mountpoint -> 0 ok, 1 refused
     # the target root, and only after the copy verified clean; every other
     # pre-existing file stays untouched (issue #73 contract).
     if our_marker "$mp"; then
+        for cf in ${orphan_config[@]+"${orphan_config[@]}"}; do
+            rm -f -- "$mp/$cf"
+            log "[install] pruned stale config: $mp/$cf"
+        done
         for stale in fwimage_ga10x.bin fwsignature_ga10x.bin \
                      fwimage_ad10x.bin fwsignature_ad10x.bin \
                      gsp_ga10x.bin gsp_tu10x.bin; do

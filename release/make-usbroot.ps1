@@ -49,11 +49,18 @@
 # verified-machine ultrafast profile. Debug/diagnostic markers and exit
 # valves stay FAQ-driven on purpose.
 #
+# Config shape: \tx.ini is the default. The interactive layout question
+# accepts L only for pre-tx.ini binaries; plain Enter stays on tx.ini. A
+# rebuild first clears the five menu-managed config files, so answers from an
+# older build never leak into the new one.
+#
 # After generating the layout the script probes for EXISTING FAT32 partitions
 # it can copy into: an internal (non-USB) disk's non-boot data partition is
 # offered for a persistent install, a USB stick's partition for the same file
-# copy. Nothing on the target is ever overwritten or deleted, no partition is
-# ever created/resized/reformatted, and no NVRAM boot entry is written.
+# copy. A target that is not an existing nv-uefi-unlocker layout is never
+# overwritten or deleted; an upgrade removes only this tool's own stale
+# config/intermediate files. No partition is ever created/resized/reformatted,
+# and no NVRAM boot entry is written.
 #
 # -Family (default localhost):
 #   ad102 | ad10x | rtx40 | 40   RTX 40 series (Ada)    - no Windows prerequisites
@@ -1301,11 +1308,27 @@ Write-Host ("  {0,-28} " -f "EFI/BOOT/BOOTX64.EFI") -ForegroundColor Magenta -No
 function Invoke-MarkerOffer {
     $markers = @()
     $iniLines = @()
+    # A rebuild must not inherit the previous run's menu answers. These five
+    # names are the complete config set this menu owns; a stale marker would
+    # otherwise arm a "default unarmed" run, and a stale opposite-shape file
+    # would turn the stick into an INI-REFUSED mix. Clear the set before the
+    # asks, so this build writes exactly its own answers.
+    $managedConfig = @("tx.ini", "i_know_what_i_am_doing.txt", "tx-quiet.txt",
+                       "tx-ultrafast.txt", "chain-target.txt")
+    $staleConfig = @($managedConfig | Where-Object {
+        Test-Path -LiteralPath (Join-Path $Out $_)
+    })
+    if ($staleConfig.Count -gt 0) {
+        foreach ($sf in $staleConfig) {
+            Remove-Item -LiteralPath (Join-Path $Out $sf) -Force
+        }
+        Write-Step ("[config] cleared previous menu config: {0} (this build writes only its own answers)" -f ($staleConfig -join ", "))
+    }
     # Config shape: tx.ini by default (issue #290), the individual marker
-    # files under -LegacyMarkers (pre-tx.ini loaders). The menu ask below
-    # surfaces the choice only interactively; scripted runs take the
-    # parameter as-is. The two shapes must never mix on one stick (an ini
-    # arm plus its marker file is a boot refusal).
+    # files under -LegacyMarkers (pre-tx.ini loaders). The interactive ask
+    # uses an explicit L so a reflexive "y" cannot silently select the legacy
+    # shape; scripted runs take the parameter as-is. The two shapes must never
+    # mix on one stick (an ini arm plus its marker file is a boot refusal).
     $script:UseIni = (-not $LegacyMarkers)
     # One rule for the whole ask block: any explicit marker choice
     # (-AutoRun/-Quiet/-Ultrafast/-ChainTarget) or -NoMarkerPrompt makes this
@@ -1314,11 +1337,11 @@ function Invoke-MarkerOffer {
     $menuInteractive = ($AutoRun -eq "" -and -not $Quiet -and -not $Ultrafast -and
                         $ChainTarget -eq "" -and -not $NoMarkerPrompt)
     if ($menuInteractive) {
-        Write-Step "[config] config shape: \tx.ini (single file, docs/tx-ini.md) is the default;"
-        Write-Step "[config]   legacy individual marker files only matter for pre-tx.ini binaries."
+        Write-Step "[config] layout: Enter = \tx.ini (recommended; current loader, docs/tx-ini.md)"
+        Write-Step "[config]   L     = legacy individual marker files (only for pre-tx.ini binaries)"
         $lAns = $null
-        try { $lAns = Read-Host "[config] write legacy markers instead of tx.ini? y/N" } catch { $lAns = $null }
-        if ($lAns -and $lAns.Trim() -match '^(y|yes)$') {
+        try { $lAns = Read-Host "[config] layout" } catch { $lAns = $null }
+        if ($lAns -and $lAns.Trim() -match '^(l|legacy)$') {
             $script:UseIni = $false
             Write-Ok2 "[config] legacy marker layout selected"
         }
@@ -1345,7 +1368,11 @@ function Invoke-MarkerOffer {
         Write-Step "[marker]   moves the run decision to build time: countdown, then auto-run; any key"
         Write-Step "[marker]   during the countdown still aborts."
         Write-Step "[marker]   Enter = keep the 30s keypress confirm (default, recommended)"
-        Write-Step "[marker]   1     = arm auto-run (i_know_what_i_am_doing.txt on the stick root)"
+        if ($script:UseIni) {
+            Write-Step "[marker]   1     = arm auto-run (\tx.ini: i_know_what_i_am_doing = <seconds>)"
+        } else {
+            Write-Step "[marker]   1     = arm auto-run (\i_know_what_i_am_doing.txt on the stick root)"
+        }
         $ans = $null
         try { $ans = Read-Host "[marker] choice" } catch { $ans = $null }
         if ($ans -and $ans.Trim() -eq "1") {
@@ -1507,6 +1534,17 @@ function Invoke-MarkerOffer {
             Write-Ok2 ("[marker] chain pinned: chain-target.txt = {0}" -f $chainPath)
         }
     }
+    # Legacy marker mode has two output files, so it keeps a separate
+    # ultrafast ask (ini mode folds this into the three-way output profile
+    # above). Explicit -Ultrafast presets it and skips the ask.
+    if (-not $script:UseIni -and $menuInteractive -and -not $Ultrafast) {
+        Write-Step "[marker]   ultrafast (tx-ultrafast.txt): skips the diagnostic probes and folds"
+        Write-Step "[marker]   quiet - faster boots, bigger log blind spots on a hang. Only for"
+        Write-Step "[marker]   machines already verified over multiple rounds (docs/faq.md)."
+        $uAns = $null
+        try { $uAns = Read-Host "[marker] ultrafast speed profile? y/N" } catch { $uAns = $null }
+        $wantFast = ($uAns -and $uAns.Trim() -match '^(y|yes)$')
+    }
     # Ultrafast application (the ask above covers it in ini mode; legacy
     # mode keeps its own second ask because the marker world has two files).
     # The profile skips the diagnostic stages that make a FIRST run
@@ -1532,61 +1570,27 @@ function Invoke-MarkerOffer {
             Set-Content -Path (Join-Path $Out "tx.ini") -Value $iniText -Encoding Ascii -NoNewline
             $markers += "tx.ini"
             Write-Ok2 ("[ini] wrote tx.ini with {0} arm(s): {1}" -f $iniLines.Count, ($iniLines -join "; "))
-            # Conflict sweep: a marker file whose arm this ini sets turns the
-            # whole boot into an INI-REFUSED refusal (the loader's no-silent-
-            # precedence rule). Old sticks carry last season's markers - list
-            # the conflicting ones and offer deletion (default N; scripted
-            # runs are only warned, never delete unattended). Non-conflicting
-            # markers stay valid fallbacks by design and are left alone.
-            $iniTextAll = $iniText
-            $conflictMap = @(
-                @{ pattern = '(?m)^i_know_what_i_am_doing\s*='; file = "i_know_what_i_am_doing.txt" },
-                @{ pattern = '(?m)^output\s*='; file = "tx-quiet.txt" },
-                @{ pattern = '(?m)^output\s*='; file = "tx-ultrafast.txt" },
-                @{ pattern = '(?m)^chain_target\s*='; file = "chain-target.txt" }
-            )
-            $conflicts = @($conflictMap | Where-Object {
-                ($iniTextAll -match $_.pattern) -and (Test-Path (Join-Path $Out $_.file))
-            } | ForEach-Object { $_.file })
-            if ($conflicts.Count -gt 0) {
-                Write-WarnY ("[ini] conflicting marker file(s) on the target - an ini arm plus its marker file is a boot refusal (INI-REFUSED): {0}" -f ($conflicts -join ", "))
-                if ($menuInteractive) {
-                    $dAns = $null
-                    try { $dAns = Read-Host "[ini] delete the conflicting marker file(s)? y/N" } catch { $dAns = $null }
-                    if ($dAns -and $dAns.Trim() -match '^(y|yes)$') {
-                        foreach ($cf in $conflicts) {
-                            Remove-Item -LiteralPath (Join-Path $Out $cf) -Force
-                            Write-Ok2 ("[ini] deleted stale marker: {0}" -f $cf)
-                        }
-                    } else {
-                        Write-WarnY "[ini] kept - the stick will REFUSE to boot until they are removed (fix the lines above)"
-                    }
-                } else {
-                    Write-WarnY "[ini] scripted run - not deleting; remove them manually or the stick will REFUSE to boot (INI-REFUSED)"
-                }
-            }
         } else {
             Write-Step "[ini] no arms selected - no tx.ini written (all-default stick)"
         }
+        # Shape isolation: in ini mode no legacy marker may remain. The
+        # pre-ask clear already removed the previous set; this final sweep
+        # makes "ini is completely ini" true even if something recreated one
+        # during the run.
+        foreach ($legacyFile in @("i_know_what_i_am_doing.txt", "tx-quiet.txt",
+                                  "tx-ultrafast.txt", "chain-target.txt")) {
+            $legacyPath = Join-Path $Out $legacyFile
+            if (Test-Path -LiteralPath $legacyPath) {
+                Remove-Item -LiteralPath $legacyPath -Force
+                Write-Ok2 ("[ini] removed legacy-shape file: {0}" -f $legacyFile)
+            }
+        }
     } else {
-        # Legacy shape: a leftover \tx.ini on the target may set arms the
-        # legacy markers do not (and a new-binary boot would see double-set
-        # refusals). Offer the same confirm-delete sweep, default N.
+        # Shape isolation: legacy mode leaves no \tx.ini behind.
         $iniPath = Join-Path $Out "tx.ini"
         if (Test-Path $iniPath) {
-            Write-WarnY "[legacy] \tx.ini present on the target - mixed shapes cause boot refusals (an ini arm plus its marker file double-sets the arm)"
-            if ($menuInteractive) {
-                $dAns = $null
-                try { $dAns = Read-Host "[legacy] delete the stale tx.ini? y/N" } catch { $dAns = $null }
-                if ($dAns -and $dAns.Trim() -match '^(y|yes)$') {
-                    Remove-Item -LiteralPath $iniPath -Force
-                    Write-Ok2 "[legacy] deleted stale tx.ini"
-                } else {
-                    Write-WarnY "[legacy] kept - remove it manually or a new-binary boot may REFUSE (INI-REFUSED)"
-                }
-            } else {
-                Write-WarnY "[legacy] scripted run - not deleting; remove tx.ini manually or a new-binary boot may REFUSE"
-            }
+            Remove-Item -LiteralPath $iniPath -Force
+            Write-Ok2 "[legacy] removed stale tx.ini (mixed shapes are an INI-REFUSED boot)"
         }
     }
     return $markers
@@ -1699,17 +1703,36 @@ function Get-Fat32InstallTargets([long]$NeededBytes, [string]$ExcludeRoot) {
     return $targets
 }
 
-# Copy the whole layout into an existing volume root WITHOUT touching what
-# is already there: byte-identical files are skipped, a differing file
-# refuses the target unless nvuu-stick.json marks it as our own earlier
-# install (upgrade path). Every written file is verified by SHA-256
-# read-back; a verification failure fails the function (read-back is the
-# only success criterion, file domain included).
+# Copy the whole layout into an existing volume root. On a foreign target
+# nothing is overwritten or deleted: byte-identical files are skipped and a
+# differing file refuses the target. nvuu-stick.json marks our own earlier
+# install (upgrade path), where stale menu config and the retired GSP
+# intermediates are pruned after the read-back. Every written file is
+# verified by SHA-256 read-back; a verification failure fails the function
+# (read-back is the only success criterion, file domain included).
 function Copy-UnlockRoot([string]$From, [string]$To) {
     $fromFull = (Resolve-Path -LiteralPath $From).Path.TrimEnd('\')
     $ours = Test-OurLayoutMarker $To
     $plan = @()
     $conflicts = @()
+    # Config-shape mirror: the five menu-managed names are a complete set, not
+    # a merge. A target-only file (for example a legacy marker left by an
+    # older install while this build has \tx.ini) is an INI-REFUSED boot. On
+    # our own layout the stale file is pruned after the read-back; on a
+    # foreign target the install is refused before anything is written.
+    $managedConfig = @("tx.ini", "i_know_what_i_am_doing.txt", "tx-quiet.txt",
+                       "tx-ultrafast.txt", "chain-target.txt")
+    $orphanConfig = @($managedConfig | Where-Object {
+        (Test-Path -LiteralPath (Join-Path $To $_)) -and
+        -not (Test-Path -LiteralPath (Join-Path $fromFull $_))
+    })
+    if ($orphanConfig.Count -gt 0 -and -not $ours) {
+        Write-ErrY "[install] REFUSED: the target holds config file(s) this build does not produce:"
+        foreach ($oc in $orphanConfig) { Write-Host "[install]   existing: $(Join-Path $To $oc)" }
+        Write-WarnY "[install] nothing was written; a new layout plus these files would be an INI-REFUSED boot."
+        Write-Host "[install] Remove them yourself (they are a previous config shape) and re-run."
+        return $false
+    }
     foreach ($f in (Get-ChildItem -LiteralPath $fromFull -Recurse -File)) {
         $rel = $f.FullName.Substring($fromFull.Length + 1)
         $dest = Join-Path $To $rel
@@ -1758,6 +1781,10 @@ function Copy-UnlockRoot([string]$From, [string]$To) {
     # the target root, and only after the copy verified clean; every other
     # pre-existing file stays untouched (issue #73 contract).
     if ($ours) {
+        foreach ($oc in $orphanConfig) {
+            Remove-Item -LiteralPath (Join-Path $To $oc) -Force
+            Write-Host "[install] pruned stale config: $(Join-Path $To $oc)"
+        }
         foreach ($stale in @("fwimage_ga10x.bin", "fwsignature_ga10x.bin",
                              "fwimage_ad10x.bin", "fwsignature_ad10x.bin",
                              "gsp_ga10x.bin", "gsp_tu10x.bin")) {
