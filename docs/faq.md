@@ -415,6 +415,20 @@ dGPU 的电只有两种来源：桌面由插槽直供；笔记本/一体机的 d
 - **NVPCF 是这条断电-唤醒循环的加速器**：`\_SB.NPCF` 是 Dynamic Boost 的平台 ACPI 设备，Linux 驱动注册 `NPCF` 通知回调并直接调 `\_SB.NPCF._DSM`（`nv-acpi.c`）。上游报告其通知会把已进 D3cold 的 GPU 周期性唤醒（open-gpu-kernel-modules [#1300](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1300)；[#1299](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1299) 尝试把通知推迟到运行时恢复再处理）——NVPCF 机器上这条循环本就更频繁，混合本"几分钟内掉锁"的节奏与此一致；固件关掉 ACPI D3 后 GPU 不再进 D3cold，NVPCF 通知也就没有可唤醒的对象。
 - **两层关法不同**：固件层（BIOS 选项，本条记录）最干净——驱动在能力协商阶段就看不到断电路径，整族需要平台断电的深层状态一并失去准入；运行时内核层禁（`pci_d3cold_disable()` / `d3cold_allowed=0`）只拦 D3hot→D3cold 的最后一步、设备停在 D3hot，驱动若未感知仍会按断电流程走（上游 [#1228](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1228) 描述的 eGPU 形态故障：GPU 侧走完断电流程、板电未断、GSP 报错掉总线）。
 
+<a id="relock-legion-lock"></a>
+
+### 实例记录：D3 开关存在却写不进的联想混合本——特权通道逆向定谳 + ACPI 表补丁立项（2026-12-12，[#331](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/331)）
+
+上一条记录的兜底（隐藏菜单/gsetupmod）在这台机上**整体失效**：拯救者 Y9000K 2022（82TD，GA104S `2460`）独显直连保锁、混合模式交棒后 <10s 金丝雀清零；目标开关 `ACPI D3Cold Support`（`Setup`/`EC87D643-…` 偏移 `0x6E0`）三路写不进——Windows API `err=19`、`setup_var` 因 `Setup` 被固件从枚举隐藏而找不到、`dmpstore` 修改被静默拒绝。而 Legion Zone 切独显模式能改 `A04A27F4-…` `Setup` 的 `0x1AA`（4→2）——"系统里存在能写保护变量的特权通道"。
+
+维护者对官方 K1CN48WW 固件（钉 SHA-256 `b9662247…d07e51`）做了完整逆向，结论（详见[研究记录](hybrid-d3cold-relock-research.md)）：
+
+- **固件是 Insyde H2O**（H2OFFT 刷写器 + 镜像内模块名定谳；报告者由 varstore GUID 推断的"AMI"不成立——**GUID 民间归属不能当厂商证据**，这台 Insyde 机器同时携带 AMI 经典的 EC87D643 与 Insyde 经典的 A04A27F4 两个 Setup varstore）。
+- **保护机制 = 变量策略层**（EndOfDxe 后 DXE/OS 通道被 SMM 内 VarCheck/Insyde 每变量 ACL 拒绝；`Setup` 枚举隐藏即 ACL 特征）。UEFI 应用（loader 与 UEFI Shell 同处 post-EndOfDxe）**暴力绕过不可行**。
+- **特权通道两段式**：Legion Zone → WMI（`LENOVO_GAMEZONE_DATA`，方法 65）→ DSDT `WMAA` 把 2 位显示模式写进 **EC RAM 0x53**（运行时状态，重启后固件读值物化配置）；变量写则由 **SW SMI（口 0xB2 触发、0xB3 命令 0xB/0xC）→ 固件 `LegionZoneSmm` 模块在 SMM 上下文里经 HII RouteConfig 写 `Setup` 变量 `0x1AA=4/2`**（与报告者实测逐字吻合）。SMM 上下文的 HII/变量服务是受信路径——这就是"特权"的全部来源。
+- **该通道是固定命令表（1–4、0xB、0xC），不是任意写原语**：`0x6E0` 不在表上，无法借道；loader 复刻 SMI 端口写只能重放固定命令。
+- **出路 = loader 的 ACPI 表内存补丁（引擎已并入主线，2026-12-12）**：该机 dGPU 断电链被证**全部走 AML/GPIO**（`PXP._OFF→POFF` GPIO 断轨、`_PS3` 迁移径、`GC6I` 径，三条），Windows 消费 EFI 配置表指向的内存表、不回读 flash（ReBarUEFI/X58Above4G 先例）。`\tx-acpi-patch.txt` 臂（描述符格式与纪律见[tx-ini.md](tx-ini.md)）实现了整表 SHA-256 钉死 + 同长字节补丁 + 读回验证/回滚的完整引擎（sim 主机端测试 9 例全绿）；每台机器的补丁偏移由该机自己的 `\tx-acpi-dump` 导出在主机侧生成——易失、每次引导重放，与 gsetupmod 的持久写相反，符合本项目哲学。**最省事的立即可用方案是 HDMI 诱骗器**：该机 `_OFF` 开头检查 HPD 引脚（`SCLK==0x0A` 分支，任何显示挂在 dGPU 直出口上即拒绝断电）——#224 实证绕法的固件级机理证明，零软件、可逆。
+
 <a id="relock-winrtd3"></a>
 
 ### 实例记录：混合模式本只关驱动的运行时电源管理就保住了解锁（2026-11-18，MSI Vector 16 HX）
@@ -598,7 +612,11 @@ USB4 隧道**直挂** eGPU（ASM2464PD，非独立 JHL 桥；[D#297](https://git
 
 ### 2026-12-08 更新：交接挂死族的 `\usbroot` 回退已退役（v2.2.1）
 
-上面的 #198/#239/#242/#327/D#297 挂死族在 2026-12-07 收敛到一条可复现的单变量：2.1.9→2.1.10 窗口引入的 `\usbroot` 子目录回退（`2ba4d37`）在 Insyde 固件上递归重入独占 SimpleFileSystem，留下日志看不见的状态，直到 OS loader 做文件系统操作时咬人。#242 的负控 arm B（只去掉回退）与 clean 构建逐行只差三条 `\usbroot\... fs open failed ACCESS_DENIED`，且报告者用退役后的 main 自建包在 Linux 取得 `VERDICT: UNLOCKED`，随后用官方 v2.2.1 复测 Linux 与 Windows 均 `UNLOCKED`。修复 `164b1f8` 已整体删除该回退；[v2.2.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.2.1) 正式版承载该修复。**这类机器请换用 `BOOTX64.EFI.2.2.1`（或 v2.2.1 的 zip），不要再停留在 v2.1.5。** Windows 侧交棒后回锁是 RTD3/电源事件的另一机制（见上一条与回锁节），不是这个回退；#242 自建包那次的 Windows 回锁未控制显示模式、冷/热/S4 引导与 RTD3 键状态，不应归因于 loader 版本。若 2.2.1 仍挂，附 `loader.log`——那说明该机还有第二机制。
+上面的 #198/#239/#242/#327/D#297 挂死族在 2026-12-07 收敛到一条可复现的单变量：2.1.9→2.1.10 窗口引入的 `\usbroot` 子目录回退（`2ba4d37`）在 Insyde 固件上递归重入独占 SimpleFileSystem，留下日志看不见的状态，直到 OS loader 做文件系统操作时咬人。#242 的负控 arm B（只去掉回退）与 clean 构建逐行只差三条 `\usbroot\... fs open failed ACCESS_DENIED`，且报告者用退役后的 main 自建包在 Linux 取得 `VERDICT: UNLOCKED`，随后用官方 v2.2.1 复测 Linux 与 Windows 均 `UNLOCKED`；#327 的 Acer PHN16-72 也在 v2.2.1 上双模式复测通过（见下条更新）。修复 `164b1f8` 已整体删除该回退；[v2.2.1](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.2.1) 正式版承载该修复。**这类机器请换用 `BOOTX64.EFI.2.2.1`（或 v2.2.1 的 zip），不要再停留在 v2.1.5。** Windows 侧交棒后回锁是 RTD3/电源事件的另一机制（见上一条与回锁节），不是这个回退；#242 自建包那次的 Windows 回锁未控制显示模式、冷/热/S4 引导与 RTD3 键状态，不应归因于 loader 版本。若 2.2.1 仍挂，附 `loader.log`——那说明该机还有第二机制。
+
+### 2026-12-13 更新：#327 Acer PHN16-72 双模式通过；黄/绿行是 EBS-watch
+
+[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)（Acer Predator Helios Neo 16 PHN16-72，AD107 `28e0`，Insyde V1.16）用官方 v2.2.1 在混合与独显直连两种模式下均进 Windows 11，ssdiag `VERDICT [ada]: UNLOCKED`；独显直连轮左侧约 1/3 的大面积花屏消失。启动画面残留的黄、绿两行小色块不是花屏：盘根仍有 `\tx-ebs-watch.txt`（日志 `TX-ROOT-DIR: tx-ebs-watch.txt size=0`），黄=EBS-NOTIFY、绿=真实 `ExitBootServices` 返回成功（`loader/src/ebswatch.rs` 的 framebuffer 行）。绿色行出现即证明 OS loader 已接手并完成 EBS，交接成功；删除 `\tx-ebs-watch.txt`（可选一并删 `\ebs-watch.log`）即不再显示，loader 无需改动。证据：`docs/evidence/issue327-acer-phn16-28e0/`。
 
 <a id="secureboot"></a>
 
@@ -965,7 +983,7 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 | Code 43（驱动拒绝） | 低基址（4G 下）被 Windows 保留、或 Turing 广告超厂域而 select 停在厂值 | 开 BIOS 隐藏项 **`Above 4GB MMIO BIOS assignment`**（独立于 `Above 4G Decoding`，D#324）；`target` 用 10/11，别留厂值 |
 | 写+读回全绿但 `StartImage` 后不启动 | 平台 64-bit MMIO 上限（#315 32G 形态） | 降到上一档（16G）；这是固件资源视图，不是 pci.sys 的 Code 12/43 |
 
-loader 自 2026-12-10 起在 claim/SBR **之前**跑只读预检（`PLATFORM-WINDOW`/`PLATFORM-BRIDGE`/`PLATFORM-FIT`/`PLATFORM-FIT-OS`/`PLATFORM-LIMIT`），默认只记录；想让它按预检自动收档/拒绝，设 `rebar_fit = enforce`。预检把 **static（固件已分配窗口）** 与 **OS（host aperture，`PciRootBridgeIo` 描述符，允许重放置）** 分开算：EFI 时已分配窗口小、基址低于 4G 都不代表平台放不下（Z170-A 现场：288 MiB 已分配窗口 + 3G 基址，Windows 仍交付 32G）；但 **EFI 时的 host aperture 描述符同样只是当前分配，不是容量**（同机只有 ~545 MiB，OS 计划会把 `10/9` 压到 256M/`WindowTooSmall`），所以 `enforce` 在这类"Windows 会重仲裁根桥"的平台没有可靠依据、默认必须保持 `log`；host aperture 读不到时退回只记录。写入侧护栏只拒绝 `floor = base & !(size-1)` 为 0 的目标（D#324 形状）；基址不整除但 floor 非零是已证可放（3G + `11/9` → floor `0x80000000`，Windows 32G）。休眠/快速启动交接的恢复入口（PMCSR 非 D0）上 rebar 臂**零写拒绝**——`(SS+rebar→SS+rebar)` S4 格硬挂死。[^rebar-floor]
+loader 自 2026-12-10 起在 claim/SBR **之前**跑只读预检（`PLATFORM-WINDOW`/`PLATFORM-BRIDGE`/`PLATFORM-FIT`/`PLATFORM-FIT-OS`/`PLATFORM-LIMIT`），默认只记录；想让它按预检自动收档/拒绝，设 `rebar_fit = enforce`。预检把 **static（固件已分配窗口）** 与 **OS（host aperture，`PciRootBridgeIo` 描述符，允许重放置）** 分开算：EFI 时已分配窗口小、基址低于 4G 都不代表平台放不下（Z170-A 现场：288 MiB 已分配窗口 + 3G 基址，Windows 仍交付 32G）；但 **EFI 时的 host aperture 描述符同样只是当前分配，不是容量**（同机只有 ~545 MiB，OS 计划会把 `10/9` 压到 256M/`WindowTooSmall`），所以 `enforce` 在这类"Windows 会重仲裁根桥"的平台没有可靠依据、默认必须保持 `log`；host aperture 读不到时退回只记录。写入侧护栏只拒绝 `floor = base & !(size-1)` 为 0 的目标（D#324 形状）；基址不整除但 floor 非零是已证可放（3G + `11/9` → floor `0x80000000`，Windows 32G）。休眠/快速启动交接的恢复入口（PMCSR 非 D0）上 rebar 臂**零写拒绝**——旧轮 `(SS+rebar→SS+rebar)` S4 格曾硬挂死；2026-12-13 rebar-7 在 10/9 正常态已有连续活例，WSL/GPU-PV 后死 n=1，旧“必死”不成立。[^rebar-floor]
 
 [^rebar-floor]: 休眠恢复的处理边界见 [启动入口、混合输出与休眠](#display)；算法与拒绝码详见 [平台资源窗口预检](platform-window-preflight.md)。工具侧 `ssdiag --platform-window` 在系统内复现同一池/ceiling 结论（父桥窗口、占用、`_CRS` 提示）。注意设备管理器里"支持的尺寸"小列表是 stock 值，广告位在启动枚举期才生效，不代表终态；`ssdiag` 的 ceiling 从**当前 live 孔径**起算、stock cap 单独打印。
 
