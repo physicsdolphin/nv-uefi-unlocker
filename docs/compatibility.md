@@ -46,7 +46,7 @@
 
 | 家族 | 型号 / device ID | 证据与例外 |
 | --- | --- | --- |
-| AD107 | 4060 Laptop **28e0** | ✅ 28e0（[D#284](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/284)：同机模式对照——混合模式交棒后丢锁、独显直连保留，RTD3 键=0 也挡不住；[#292](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/292)：另一台 FA507UV 同形——混合重锁 vs 直连 ssdiag 全绿 + 1.80–1.95× A/B）· [详情](#device-1) |
+| AD107 | 4060 Laptop **28e0** | ✅ 28e0（[D#284](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/284)：同机模式对照——混合模式交棒后丢锁、独显直连保留，RTD3 键=0 也挡不住；[#292](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/292)：另一台 FA507UV 同形——混合重锁 vs 直连 ssdiag 全绿 + 1.80–1.95× A/B；[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)：Acer PHN16-72 在 v2.2.1 上混合/直连双模式解锁成功（usbroot 修复后））· [详情](#device-1) |
 | AD107 | 4060 2882 / 4060 Laptop 28a0 / 4050M 28e1 | ✅ 28a0/2882；🟢 28e1 · [详情](#device-2) |
 | AD107 | 4050 Laptop **28a1** | ✅ 28a1 · [详情](#device-3) |
 | AD106 | 4060Ti 2803 / 4060Ti 16G 2805 / 4060 **2808** | ✅ 2803/2805（2803 含 Khadas Mind Graphics 坞 16 GB 形态，第三主机类，[#274](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/274)）；🟢 2808 · [详情](#device-4) |
@@ -86,6 +86,8 @@
 **同 ID 另一台（FA507UV）的同机双模式对照（[#292](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/292)，2026-11-23/24）**：ASUS TUF Gaming A15 FA507UV（Ryzen 7 8845H，BIOS `FA507UV.313`）用官方 v2.1.11 + ssdiag 0.8.9 在同一台机分别跑混合与 Armoury Crate Ultimate（独显直连）：**混合模式** TX/HANDOFF 全绿（`SS0=0x88888888`/`SS1=0x8`、POST-FLR、canary set、双 D0），但 native-GOP 报 `no rom image`（console 不在目标卡，Windows 仍正常启动），进系统 `NOT_UNLOCKED`、canary `0/0` cleared、PLM/SS 回厂、READOUT `0x00410080`，全部基准 ≈1.0×；**独显直连** native-GOP 从 150528 B shadowed ROM 完整恢复，基准前后 ssdiag 都 `UNLOCKED`（PLM `0xffffffff`、SS `0x88888888`/`0x8`、READOUT 0、canary intact），配对 A/B TF32 1.797×/FP16 1.833–1.905×/BF16 1.857–1.954×/FP8 1.777×/120 s soak 1.688×，FP32 0.981×、INT8 1.001×、D2D 1.026×、Qwen LoRA 1.059×。与 D#284 合并看：**`28e0` 的混合模式重锁是两台独立机器的可复现形态**（本机 RTD3 未抑制，MUX 相关复位仍不能排除），独显直连则是稳定成功路径。边界：每种模式仅一次真实 TX；直连缺零写 ABORT 对照（原计划被 Space 在 5179 ms 提前确认）；ssdiag 早期两次 `StartService failed 1450`（临时驱动残留已清理）；睡眠/休眠/重复冷启/长稳未测；测试后仍留在直连、SB off、C: BitLocker 挂起；证据包 110 份脱敏文本 175621 B（`b1742171…`）。
 
 **维护者机内驱动升级保留（2026-11-28 补录，G614JV 4060L `28e0`）**：同一台 G614JV 在 Windows 内把 NVIDIA 驱动从 610 系更新到 621.40，更新后解锁保留，补上 `28e0` 的驱动升级轮样本。边界如实：未记录升级是否重启/重放、当时生效的 RTD3 旋钮（固件 ACPI D3 全局关闭 vs 驱动级 `EnableRuntimePowerManagement=0`）与保留判据；按易失模型，若升级中重启则必须有 U 盘/内置分区重放，不能读作跨重启保留；仅覆盖 in-OS 升级，不覆盖干净重装。机制与升级后复查纪律见 FAQ [G614JV 实例记录](faq.md#relock-winrtd3)。
+
+**Acer PHN16-72 的 v2.2.1 双模式成功（[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)，2026-12-12）**：Acer Predator Helios Neo 16（PHN16-72，RPL EQE_RTX，BIOS V1.16，i9-14900HX）的 `28e0` 在官方 **v2.2.1** 上混合（Automatic）与独显直连（NVIDIA GPU Only）两种模式均正常进入 Windows 11，ssdiag `VERDICT [ada]: UNLOCKED`（PLM `0xffffffff`、SS0 `0x88888888`、SS1 `0x8`、READOUT=0、canary intact）；独显直连轮左侧约 1/3 的大面积花屏消失。此前 v2.2.0 / v2.1.11 在同一台机两模式均卡在 `StartImage enter` 后（Acer logo，无 Kernel-Power 41），是继 #242 之后第二台在 v2.2.1 上闭环的 Insyde 机器，由 `\usbroot` 回退退役（`164b1f8`）修复。启动画面残留黄/绿小色块不是花屏：盘根仍有 `\tx-ebs-watch.txt`，黄=EBS-NOTIFY、绿=真实 `ExitBootServices` 返回成功——绿色行反而证明交接完成；删 marker 即消失。无基准数据；S4/RTD3 未测。证据：[`docs/evidence/issue327-acer-phn16-28e0/`](evidence/issue327-acer-phn16-28e0/README.md)。
 
 <a id="device-2"></a>
 
