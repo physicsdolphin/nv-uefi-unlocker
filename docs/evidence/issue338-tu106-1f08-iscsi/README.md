@@ -6,7 +6,7 @@
 
 ## 为什么单独立档
 
-- **`1f08` 首个 EFI 全链 + 系统内读回双绿**。TU106 矩阵此前 ✅ 只有 `1f07`/`1f06`/`1f03`/`1f14`；此前仓内同 ID 记录是 B550M AORUS ELITE 上的 v2.1.11 交棒失败（事务与 POST-GOP 选择器均过，Windows 报 `0xc000009a`，见 `docs/evidence/issue146-b550-lowmem/reopen-2026-11/ivan/handoff-diagnostic.md`）。
+- **`1f08` 首个 EFI 全链 + 系统内读回双绿**。TU106 矩阵此前 ✅ 只有 `1f07`/`1f06`/`1f03`/`1f14`；此前仓内同 ID 记录是 B550M AORUS ELITE 上的 v2.1.11 交棒失败（事务与 POST-GOP 选择器均过，Windows 报 `0xc000009a`，见 `docs/evidence/issue146-b550-lowmem/reopen-2026-11/ivan/handoff-diagnostic.md`）。该旧案属 [issue #146](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146) 的 winload 1024 条描述符池/引导入口路径族，**issue 已于 2026-11-19 关闭为 resolved**（[closure](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146#issuecomment-7019453117)）；但该 `1f08` 本机在 rc3 之后没有回帖确认（报告者仅于 11-11 报障，[comment](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146#issuecomment-6798536260)），故按“机制已解决、单机未复测”记录。
 - **本项目记录中的首个 iSCSI 网络无盘引导成功案例**。loader 从 PXE/iSCSI 的 FAT32 镜像启动，事务完成后链回内建 SATA SSD 上的 Windows Boot Manager；OS 本身是本地盘，只有 loader/资产来自网络。
 - 官方 v2.2.1 TX 构建 + ssdiag 0.8.24；loader.log、两轮 ssdiag、两轮基准齐全。
 

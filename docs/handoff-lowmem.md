@@ -30,6 +30,8 @@
 
 **BIOS 轮闭环（2026-11-12 晚，同线程）**：otacoo 的 B550I AORUS PRO AX 经 Q-Flash 从 FFc（2024-09-02）升到 FHc（2026-08-18），rc3 从 1010 条死变 **1004 条启动且系统内 ssdiag `UNLOCKED`**（[评论](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146#issuecomment-6829307694)，日志归档 `reopen-2026-11/run12-*`）。升版改变了两个独立的东西：条数 1010→1004（−6，过线；>950 WARNING 照设计触发——它标的是"进入建议带"不是"必死"）和布局，最大块 2028→2634 MiB（新固件重新整理了低位区——第二个签名，对尺寸顶板的板子才是关键）。同 BIOS 的 abort→tx 差 = **我方事务足迹在这块板实测 +17 条**，与 ivandrozdov 板的 ~+15 独立互证——这是 loader 侧合并优化必须打败的数字。保留的诚实注意：事务 boot 目前一次（升版前同板零写摇摆 448↔1005，重复性开放）；此机是 Windows 10 LTSC，winload 与被分析的 Win11 26200 镜像不同版本——1004 过 vs run4 哑失败 1005 死，两种解释都成立（那边边界略高，或 run4 死于增长余量陷阱而非池耗尽）；不跨 winload 版本拟合单条边界。启动证据方法值得推广：过的一次 `loader.log` 末写 → 内核事件 12 仅 **2.5 s**，失败轮全是 34–93 s 恢复间隔。
 
+**`1f08` 单机状态（2026-12-13 补）**：ivandrozdov 的 B550M AORUS ELITE（`1f08`，BIOS FHb，abort 基线 998 条、事务 1013 条）是 +15 足迹数字的来源之一。该报告者未回帖 rc3 结果，#146 按通用 1024 条池/入口路径机制关闭，故本机记录为**“机制已解决、单机未复测”**。若该板仍在 ~998，按 §0c 的 BIOS-override 或内置 FAT32 分区路径处理（或升 BIOS）；这不是独立的 `1f08` 缺陷。
+
 ## 0c. 隐藏变量：进入路径（2026-11-12 深夜）
 
 DCBURG3R 的七轮 A/B（[评论](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146#issuecomment-6844931232)，表归档 `reopen-2026-11/ab-data-table.md`）找到了整个线程一直缺的那个变量：**用户怎么进入引导**。同板同构建同天，两带零重叠：
