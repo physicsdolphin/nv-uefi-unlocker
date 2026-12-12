@@ -57,7 +57,7 @@
 
 ## iSCSI 形态的边界
 
-- loader 与资产从 iSCSI FAT32 镜像加载；事务段只走 BAR0 MMIO，网络盘延迟只影响加载/日志时延，不参与事务。
+- loader 与资产从 iSCSI FAT32 镜像加载；事务段不依赖启动盘 I/O（GPU 侧为 BAR0 MMIO + PCI config/DMA），网络盘延迟只影响加载/日志时延，不参与事务。
 - `loader.log` 写在启动卷上：要保留日志，iSCSI 镜像必须可写；共享同一可写镜像会造成日志/状态串写，建议按主机独占。
 - 本次 Windows 在内建 SATA SSD 上，`Boot0003` → `Boot0000` 的链载跨了 iSCSI/本地两种介质；若固件 BootOrder 有歧义，用 `chain-target.txt` 钉死本地 ESP。
 - 没有 armed marker，靠手工 Space 确认；无人值守形态需自行评估 marker 风险。
