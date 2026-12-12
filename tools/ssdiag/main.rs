@@ -3903,6 +3903,434 @@ fn mcfg_base_for(bus: u32) -> Option<u64> {
     None
 }
 
+// ------------------------------------------------- platform window (Stage A mirror)
+
+/// One ECAM page for a PCI function (read-only). None when the bus has no
+/// MCFG/MMCONFIG window or the page answers no device.
+fn ecam_page<'a>(drv: &'a dyn Phys, (bus, dev, func): (u32, u32, u32)) -> Option<PhysWindow<'a>> {
+    let mcfg = mcfg_base_for(bus)?;
+    let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
+    let win = drv.map_physical(ecam, 1).ok()?;
+    let id = win.read32(0);
+    let vid = id & 0xffff;
+    if vid == 0xffff || vid == 0 {
+        return None;
+    }
+    Some(win)
+}
+
+/// Bridge memory windows (config 0x20/0x22 and 0x24/0x26/0x28/0x2c), as
+/// inclusive ranges. A disabled window (base field 0xfff0) or a sub-1MiB /
+/// inverted range is None - the same shape the loader's platform.rs reads.
+fn bridge_windows(w: &PhysWindow<'_>) -> (Option<(u64, u64)>, Option<(u64, u64)>) {
+    // The low nibble of 0x24/0x26 is the 64-bit-support flag, never
+    // address - the old manual decode OR'd it in and shifted every 64-bit
+    // window up by 4 GiB (Z170-A root port printed [0x2100000000, ...]
+    // instead of [0x2000000000, ...]). Shared decode in reswin::bridge.
+    let np = reswin::bridge::mem_window(
+        (w.read32(0x20) & 0xffff) as u16,
+        (w.read32(0x22) & 0xffff) as u16,
+    )
+    .map(|x| (x.start, x.end));
+    let pf = reswin::bridge::prefetch_window(
+        (w.read32(0x24) & 0xffff) as u16,
+        (w.read32(0x26) & 0xffff) as u16,
+        w.read32(0x28),
+        w.read32(0x2c),
+    )
+    .map(|x| (x.start, x.end));
+    (np, pf)
+}
+
+/// Parent devnode chain's PCI BDFs, nearest first (CM_Get_Parent, same walk
+/// print_power_state uses for the root port).
+fn parent_chain_bdfs(devinst: u32) -> Vec<(u32, u32, u32)> {
+    let mut out = Vec::new();
+    let mut cur = devinst;
+    for _ in 0..16 {
+        let mut parent = 0u32;
+        if unsafe { cm::CM_Get_Parent(&mut parent, cur, 0) } != cm::CR_SUCCESS {
+            break;
+        }
+        let (Some(b), Some(a)) = (
+            cm_dword(parent, cm::CM_DRP_BUSNUMBER),
+            cm_dword(parent, cm::CM_DRP_ADDRESS),
+        ) else {
+            break;
+        };
+        if b <= 0xff {
+            out.push((b, (a >> 16) & 0x1f, a & 0xf));
+        }
+        cur = parent;
+    }
+    out
+}
+
+/// Allocated memory ranges (inclusive) of one devnode: walk every log-conf
+/// priority and both memory descriptor types. Empty for an unstarted node.
+fn devnode_mem_ranges(devinst: u32) -> (Vec<(u64, u64)>, u32) {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    let mut conf_ret = cm::CR_SUCCESS;
+    for prio in [
+        cm::ALLOC_LOG_CONF,
+        cm::BOOT_LOG_CONF,
+        cm::FORCED_LOG_CONF,
+        cm::OVERRIDE_LOG_CONF,
+        cm::BASIC_LOG_CONF,
+    ] {
+        let mut logconf = 0usize;
+        let cr = unsafe { cm::CM_Get_First_Log_Conf(&mut logconf, devinst, prio) };
+        if cr != cm::CR_SUCCESS {
+            conf_ret = cr;
+            continue;
+        }
+        for want in [cm::RES_TYPE_MEM, cm::RES_TYPE_MEM_LARGE] {
+            let mut cur = logconf;
+            loop {
+                let mut rd = 0usize;
+                let cr = unsafe {
+                    cm::CM_Get_Next_Res_Des(&mut rd, cur, want, core::ptr::null_mut(), 0)
+                };
+                if cur != logconf {
+                    unsafe { cm::CM_Free_Res_Des_Handle(cur) };
+                }
+                if cr != cm::CR_SUCCESS {
+                    break;
+                }
+                cur = rd;
+                let mut data = [0u8; 256];
+                if unsafe { cm::CM_Get_Res_Des_Data(rd, data.as_mut_ptr().cast(), 256, 0) }
+                    != cm::CR_SUCCESS
+                {
+                    continue;
+                }
+                let base = u64::from_le_bytes(data[8..16].try_into().unwrap());
+                let end = u64::from_le_bytes(data[16..24].try_into().unwrap());
+                if base != 0 && end >= base {
+                    ranges.push((base, end));
+                }
+            }
+        }
+        unsafe { cm::CM_Free_Log_Conf_Handle(logconf) };
+        if !ranges.is_empty() {
+            break;
+        }
+    }
+    ranges.sort();
+    ranges.dedup();
+    (ranges, conf_ret)
+}
+
+/// Occupancy: allocated memory ranges of every devnode on the PCI
+/// enumerator (bridges included; the caller drops the target BAR1 window).
+fn pci_occupancy() -> Vec<(u64, u64)> {
+    let filter = wide("PCI");
+    let mut len = 0u32;
+    if unsafe {
+        cm::CM_Get_Device_ID_List_SizeW(
+            &mut len,
+            filter.as_ptr(),
+            cm::CM_GETIDLIST_FILTER_ENUMERATOR,
+        )
+    } != cm::CR_SUCCESS
+    {
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; len as usize];
+    if unsafe {
+        cm::CM_Get_Device_ID_ListW(
+            filter.as_ptr(),
+            buf.as_mut_ptr(),
+            len,
+            cm::CM_GETIDLIST_FILTER_ENUMERATOR,
+        )
+    } != cm::CR_SUCCESS
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut rest: &[u16] = &buf;
+    while let Some(nul) = rest.iter().position(|&c| c == 0) {
+        let id_w = &rest[..nul];
+        rest = &rest[nul + 1..];
+        if id_w.is_empty() {
+            break;
+        }
+        let mut id_mut = id_w.to_vec();
+        id_mut.push(0);
+        let mut devinst = 0u32;
+        if unsafe { cm::CM_Locate_DevNodeW(&mut devinst, id_mut.as_mut_ptr(), 0) }
+            != cm::CR_SUCCESS
+        {
+            continue;
+        }
+        let (r, _) = devnode_mem_ranges(devinst);
+        out.extend(r);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Raw ACPI table via GetSystemFirmwareTable (read-only, unelevated).
+fn acpi_table_bytes(sig: u32) -> Option<Vec<u8>> {
+    let need = unsafe { win::GetSystemFirmwareTable(ACPI_PROVIDER, sig, core::ptr::null_mut(), 0) };
+    if need == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; need as usize];
+    let got = unsafe { win::GetSystemFirmwareTable(ACPI_PROVIDER, sig, buf.as_mut_ptr(), need) };
+    if got == 0 || got as usize > buf.len() {
+        return None;
+    }
+    buf.truncate(got as usize);
+    Some(buf)
+}
+
+/// DSDT `_CRS` hint for the target bus (hint only - ECAM bridge windows are
+/// authoritative). DSDT only: GetSystemFirmwareTable returns one table per
+/// signature, so a root _CRS living in an SSDT is visible to the loader but
+/// not to this probe.
+fn acpi_crs_hint(bus: u8) -> (reswin::crs::Confidence, Option<(u64, u64)>) {
+    let Some(table) = acpi_table_bytes(u32::from_le_bytes(*b"DSDT")) else {
+        return (reswin::crs::Confidence::Low, None);
+    };
+    if table.len() < 36 {
+        return (reswin::crs::Confidence::Low, None);
+    }
+    match reswin::best_static_crs(&table, Some(bus)) {
+        Some(c) => {
+            let wins = reswin::crs::prefetch64_windows(&c);
+            let best = wins.into_iter().max_by_key(|w| w.len());
+            (c.confidence, best.map(|w| (w.start, w.end)))
+        }
+        None => (reswin::crs::Confidence::Low, None),
+    }
+}
+
+/// BAR1 ReBAR pair from extended capability 0x15:
+/// `(current size_idx, advertised top size_idx, supported mask)`.
+fn rebar_bar1(w: &PhysWindow<'_>) -> Option<(u8, u8, u32)> {
+    let mut off = 0x100u32;
+    for _ in 0..48 {
+        let hdr = w.read32(off);
+        let cid = (hdr & 0xffff) as u16;
+        if cid == 0 || cid == 0xffff {
+            return None;
+        }
+        if cid == 0x15 {
+            let first_ctrl = w.read32(off + 8);
+            let n = ((first_ctrl >> 5) & 0x7) as u32;
+            for b in 0..n {
+                let cap = w.read32(off + 4 + 8 * b);
+                let ctrl = w.read32(off + 8 + 8 * b);
+                if ctrl & 0x7 == 1 {
+                    let cur = ((ctrl >> 8) & 0x1f) as u8;
+                    let mask = cap & 0x00ff_fff0;
+                    let top = if mask == 0 {
+                        0
+                    } else {
+                        let hi = 31 - mask.leading_zeros();
+                        if hi < 4 { 0 } else { (hi - 4) as u8 }
+                    };
+                    return Some((cur, top, mask));
+                }
+            }
+            return None;
+        }
+        let next = (hdr >> 20) & 0xfff;
+        if next < 0x100 || next > 0xffc {
+            return None;
+        }
+        off = next;
+    }
+    None
+}
+
+/// The Stage A platform preflight's in-OS mirror: parent bridge chain
+/// windows (ECAM truth), DSDT `_CRS` hint, PCI-devnode occupancy, and the
+/// ReBAR ceiling computed by the same `reswin` planner the loader runs.
+fn print_platform_window(drv: &dyn Phys, g: &Gpu, occupancy: &[(u64, u64)]) {
+    use reswin::crs::Confidence;
+    let Some(bdf) = g.bdf else {
+        println!("PLATFORM-WINDOW: no bdf for this devnode - skipped");
+        return;
+    };
+    let (bus, dev, func) = bdf;
+    let (bar1_base, cur_idx, top_idx) = match ecam_page(drv, bdf) {
+        Some(w) => {
+            let lo = w.read32(0x14);
+            let hi = w.read32(0x18);
+            let base = ((hi as u64) << 32) | (lo as u64 & 0xffff_fff0);
+            match rebar_bar1(&w) {
+                Some((cur, top, _mask)) => (base, cur, top),
+                None => {
+                    println!("PLATFORM-WINDOW: no ReBAR 0x15 cap for BAR1 - nothing to size");
+                    (base, 0, 0)
+                }
+            }
+        }
+        None => {
+            println!("PLATFORM-WINDOW: target ECAM page unreadable (no MCFG?) - skipped");
+            return;
+        }
+    };
+    let cur_size = if cur_idx > 0 { 1u64 << (cur_idx + 20) } else { 0 };
+    let cur_window = if cur_size != 0 && bar1_base != 0 {
+        reswin::map::Window::from_start_len(bar1_base, cur_size)
+    } else {
+        None
+    };
+
+    let parents = parent_chain_bdfs(g.devinst);
+    let mut chain_pf: Option<reswin::map::Window> = None;
+    let mut bridges = 0usize;
+    for pbdf in parents {
+        let Some(w) = ecam_page(drv, pbdf) else { continue };
+        let hdr = (w.read32(0x0c) >> 16) & 0xff;
+        if hdr & 0x7f != 0x01 {
+            continue;
+        }
+        let buses = w.read32(0x18);
+        let (sec, sub) = (((buses >> 8) & 0xff) as u8, ((buses >> 16) & 0xff) as u8);
+        let (np, pf) = bridge_windows(&w);
+        println!(
+            "PLATFORM-BRIDGE: {:02x}:{:02x}.{} covers {sec:02x}-{sub:02x} NP {} PF {}",
+            pbdf.0,
+            pbdf.1,
+            pbdf.2,
+            np.map(|(a, b)| format!("{a:#x}-{b:#x}"))
+                .unwrap_or_else(|| "-".into()),
+            pf.map(|(a, b)| format!("{a:#x}-{b:#x}"))
+                .unwrap_or_else(|| "-".into())
+        );
+        if let Some((s, e)) = pf {
+            if let Some(win) = reswin::map::Window::new(s, e) {
+                chain_pf = Some(match chain_pf {
+                    None => win,
+                    Some(p) => reswin::map::Window::new(
+                        p.start.max(win.start),
+                        p.end.min(win.end),
+                    )
+                    .unwrap_or(win),
+                });
+            }
+        }
+        bridges += 1;
+    }
+    if bridges == 0 {
+        println!(
+            "PLATFORM-BRIDGE: no PCIe bridge devnode in the parent chain - the DSDT _CRS hint is the only pool source (root-complex attached?)"
+        );
+    }
+
+    let (crs_conf, crs_pool) = acpi_crs_hint(bus as u8);
+    println!(
+        "PLATFORM-ACPI: DSDT _CRS hint confidence={:?} pool {} - hint only; ECAM bridge windows are authoritative",
+        crs_conf,
+        crs_pool
+            .map(|(a, b)| format!("{a:#x}-{b:#x}"))
+            .unwrap_or_else(|| "-".into())
+    );
+
+    let pools: Vec<reswin::map::Window> = match chain_pf {
+        Some(w) => vec![w],
+        None => crs_pool
+            .and_then(|(s, e)| reswin::map::Window::new(s, e))
+            .into_iter()
+            .collect(),
+    };
+    let confidence = if chain_pf.is_some() {
+        Confidence::High
+    } else if !pools.is_empty() {
+        crs_conf
+    } else {
+        Confidence::Low
+    };
+
+    // Occupancy: every PCI devnode range, minus the target's own BAR1
+    // aperture (the plan would replace it).
+    let used: Vec<reswin::map::Window> = occupancy
+        .iter()
+        .filter_map(|&(s, e)| reswin::map::Window::new(s, e))
+        .filter(|w| match cur_window {
+            Some(bar) => !w.overlaps(&bar),
+            None => true,
+        })
+        .collect();
+    let inside = used
+        .iter()
+        .filter(|w| pools.iter().any(|p| p.overlaps(w)))
+        .count();
+    println!(
+        "PLATFORM-OCCUPANCY: {} allocated range(s) enumerated, {inside} inside the pool (target BAR1 excluded)",
+        used.len()
+    );
+
+    // The plan starts from the live control aperture, not the stock cap
+    // top: the cap mask is the post-driver factory list (256 MiB on this
+    // TU106), while the live CTRL reflects what the loader opened on this
+    // boot (32 GiB after rung 10/9). Planning from the stock top reported
+    // fits=false for an aperture the OS was actively running.
+    let plan_idx = if cur_idx > 0 { cur_idx } else { top_idx };
+    let plan = reswin::plan::plan_rung(&reswin::plan::PlanInput {
+        requested_select: plan_idx,
+        requested_adv: reswin::adv_from_top_idx(plan_idx),
+        bar1_base,
+        current_top_idx: plan_idx,
+        pools: &pools,
+        used: &used,
+        factory_select: 8,
+        factory_adv: 2,
+        // The tamper rule needs the die family; a top_idx plan never stops
+        // at the factory select, so it cannot trigger.
+        turing: false,
+        confidence,
+        allow_relocate: false,
+    });
+    println!(
+        "PLATFORM-WINDOW: GPU {bus:02x}:{dev:02x}.{func} BAR1 base {bar1_base:#x} live aperture {} MiB (size_idx {cur_idx}); stock cap top {} MiB (size_idx {top_idx})",
+        cur_size >> 20,
+        reswin::aperture_from_idx(top_idx) >> 20
+    );
+    println!(
+        "PLATFORM-FIT: base factor {:#x} -> ceiling {} MiB (size_idx {}), fits={} manageable={} limit={:?}",
+        reswin::largest_pow2_factor(bar1_base),
+        plan.aperture >> 20,
+        plan.select_idx,
+        plan.fits,
+        plan.enforceable,
+        plan.limit
+    );
+    match plan.limit {
+        reswin::plan::Limit::None => {}
+        reswin::plan::Limit::NoAbove4G | reswin::plan::Limit::BarDowngraded => println!(
+            "PLATFORM-NOTE: BAR1 is below 4G or no 64-bit window exists. Enable the BIOS \
+             'Above 4GB MMIO BIOS assignment' (separate from Above 4G Decoding) / Above 4G \
+             Decoding; a firmware/DSDT patch is the layer if the board has neither"
+        ),
+        reswin::plan::Limit::WindowTooSmall => println!(
+            "PLATFORM-NOTE: the pool cannot host the advertised demand; lower the advertise \
+             field or use a board with a larger 64-bit MMIO window"
+        ),
+        reswin::plan::Limit::Fragmented => println!(
+            "PLATFORM-NOTE: total free bytes exist but no size-aligned hole; a resource \
+             re-layout (BIOS/rebar tool) is required"
+        ),
+        reswin::plan::Limit::Alignment => println!(
+            "PLATFORM-NOTE: the BAR1 base's power-of-two factor caps the aperture; move the \
+             base at the firmware/BIOS layer"
+        ),
+        reswin::plan::Limit::Unsupported => println!(
+            "PLATFORM-NOTE: the target size is not advertised by this device"
+        ),
+        reswin::plan::Limit::Unknown => println!(
+            "PLATFORM-NOTE: low-confidence platform model; treat the ceiling as advisory"
+        ),
+        reswin::plan::Limit::Tamper | reswin::plan::Limit::BridgeNotContained => {}
+    }
+}
+
 /// Read-only ReBAR extended-capability probe through ECAM. The driver only
 /// \--bar1-scan (v0.8.12, 2026-11-24 rebar bench line): measure the REAL
 /// usable BAR1 - the question "does the hardware aperture match what the
@@ -3963,7 +4391,7 @@ fn bar1_scan_write(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>)
     let lo = rd(0x14);
     let hi = rd(0x18);
     let ctl = rd(0xbc0);
-    let idx = (ctl >> 8) & 0x3f;
+    let idx = (ctl >> 8) & 0x1f;
     drop(win);
     let bar1 = (((hi as u64) << 32) | (lo as u64 & 0xffff_fff0)) & !0xf;
     println!("BAR1-SCAN-W: BAR1 base {bar1:#x}, aperture {} MiB (size_idx {idx}) - LIVE-GPU write-differentiate, 4 points x (read/flip/readback/restore/confirm)", 1u64 << idx);
@@ -4034,7 +4462,7 @@ fn bar1_scan_probe(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>)
         return;
     }
     let ctl = rd(0xbc0);
-    let idx = (ctl >> 8) & 0x3f;
+    let idx = (ctl >> 8) & 0x1f;
     println!(
         "BAR1-SCAN: config control 0xbc0 = {ctl:#010x} -> hardware aperture {} MiB (size_idx {idx})",
         1u32 << idx
@@ -6969,6 +7397,7 @@ fn run() -> i32 {
     let mut prom_bit = false;
     let mut bar1_scan = false;
     let mut bar1_scan_write_flag = false;
+    let mut platform_window = false;
     let mut pokes: Vec<(u32, u32)> = Vec::new();
     let mut poke_off: Option<u32> = None;
     let mut read_offsets: Vec<u32> = Vec::new();
@@ -6995,6 +7424,7 @@ fn run() -> i32 {
             "--prom-bit" => prom_bit = true,
             "--bar1-scan" => bar1_scan = true,
             "--bar1-scan-write" => bar1_scan_write_flag = true,
+            "--platform-window" => platform_window = true,
             "--target-offset" => {
                 let v = args.next().unwrap_or_else(|| {
                     eprintln!("--target-offset requires a hex BAR0 offset, e.g. --target-offset 0x409664");
@@ -7158,6 +7588,10 @@ OPTIONS:
                    (+1G/+8G/+16G/+31G, page-middles) and compares the flipped values across
                    points - distinct values = independent decoded storage, shared value =
                    aliased window. Recovery on fault = disable-enable/reboot
+  --platform-window READ-ONLY: the Stage A platform preflight's in-OS mirror - parent-chain
+                   bridge prefetchable windows (ECAM), PCI devnode occupancy, DSDT _CRS hint,
+                   and the ReBAR ceiling the current BAR1 base/pool can host (same reswin
+                   planner as the loader). Use it for Code 12 / Code 43 / no-Above-4G reports
   --fuserows[=A-B] WRITE MODE per card: physical fuse-row capture via the guarded ga100-ff-tools
                    read_rows protocol (FUSEADDR row select + FUSECTRL CMD_READ only, latch
                    checks, two passes, original address restored+verified). Range A-B accepts
@@ -7430,6 +7864,10 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         );
         return 2;
     }
+    // Stage A platform mirror: occupancy must be collected before the
+    // mutable per-GPU loop (it walks every PCI devnode's log conf once).
+    let platform_occupancy = if platform_window { pci_occupancy() } else { Vec::new() };
+
     let mut rc = 0;
     let total = gpus.len();
     for (i, g) in gpus.iter_mut().enumerate() {
@@ -7455,6 +7893,9 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         }
         print_power_state(drv.as_ref(), g.devinst, &g.id, g.bdf);
         print_rtd3_key(&g.id, g.devinst);
+        if platform_window {
+            print_platform_window(drv.as_ref(), g, &platform_occupancy);
+        }
         let mut picked = walk_candidates(drv.as_ref(), g);
         // degenerate reads (GC6/GCOFF park, D3, MEM decode off) -> one NVAPI
         // driver-mediated wake, then a single re-walk

@@ -34,6 +34,18 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   prefixes (`OS:` / `RAM SLOT:` / `DISK:` / `PART:` / `PCI DEV:` /
   `GPU n PCI:` / `GPU n VBIOS:` ...) are the format
   `tools/collect_compat.py` ingests (schema nvuu-compat-profile/2).
+- `--platform-window` (0.8.25, read-only): the loader's Stage A platform
+  preflight mirrored in-OS. Per card it prints the parent bridge chain's
+  non-prefetchable/prefetchable windows read from ECAM config space (the
+  low four bits of `0x24/0x26` are the 64-bit-support flag - decoded with
+  the `0xfff0` mask), the DSDT `_CRS` hint (with confidence), the occupancy
+  of every PCI devnode's allocated ranges, and the ReBAR ceiling the live
+  control aperture / current BAR1 base/pool can host - computed by the same
+  `reswin` planner the loader runs. The plan starts from the live control
+  `size_idx`; the stock cap list is printed separately so a boot-time
+  override is not mistaken for the factory top. This is the block to attach
+  for Code 12 / Code 43 / pre-kernel black-screen reports: the advertised
+  demand, the pool, the base alignment and the binding limit in one verdict.
 - multi-GPU: every NVIDIA Display-class function is dumped (companion
   audio/USB-C functions excluded), `--select` narrows.
 - core/debug block: PMC_BOOT_0, PSTRAPS (decoded BAR1/BAR0/BAR3 sizes),

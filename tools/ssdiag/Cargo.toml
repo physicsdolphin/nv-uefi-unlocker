@@ -1,6 +1,6 @@
 [package]
 name = "ssdiag"
-version = "0.8.24"
+version = "0.8.25"
 edition = "2021"
 license = "GPL-2.0-only"
 description = "In-OS NVIDIA FEAT-cluster (PLM/SS0/SS1) reader / re-applier over a signed kernel physical-memory transport (pmxdrv; opt-in ThrottleStop build)"
@@ -14,6 +14,10 @@ path = "main.rs"
 
 [dependencies]
 sha2 = "0.10"
+# Shared platform-window model: the same planner the loader's Stage A
+# preflight runs, so the in-OS verdict and the pre-boot verdict cannot
+# diverge.
+reswin = { path = "../../reswin" }
 
 [features]
 # Opt-in drop-in build whose physical-memory transport is a bundled,
