@@ -163,6 +163,7 @@ B 站评论区（2026-11-03 追评，X99 平台组） | **RTX 3060 12G** 2504，
 | [#334](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/334)（2026-12-11 报，**首个 `2786` + 技嘉 B550 组合；`2786` 有显示形态首个成功接管；readonly → agitate-only → TX 分阶段**） | RTX 4070 12 GB，AD104 `10de:2786`（MSI Gaming X Trio，SUBSYS `1462:5136`，BDF `06:00.0`，VBIOS `95.04.3E.80.54`，215 W）；官方 **v2.2.1** + `make-usbroot.ps1 -Family 40 ...`（nvidia-utils 610.43.03，资产 SHA-256 全过）；Win11 Enterprise 24H2 26100.10251 + 驱动 621.47；SB/BitLocker off、**HVCI running**、CSM off、Fast Boot off、ReBAR off（BAR1 256 MiB）、**Fast Startup on** | Gigabyte B550M DS3H（BIOS FD，2024-03-22）+ Ryzen 5 5600X（**无核显**）+ 80 GB DDR4；显示器接 4070；双系统 Ubuntu 26.04.1，BootOrder 以 Ubuntu shim 为先，`chain_target` 钉 bootmgfw；全部经 BIOS → Save & Exit → **Boot Override** 进入（不用 F12，按 #146/§0c） | run 1 readonly：采样 `FEAT_PLM=0xffffff8f`、`READOUT_1=0x00410080`、364 条描述符/最大 2670 MiB；run 2a 30 s 无键 ABORT 零写、358 条；run 2b agitate-only 全手术**零 BAR0 写**、`HANDOFF-OUT ss0=0x51114125 ss1=0x2 feat_plm=0xffffff8f canary cleared`、379 条；run 3 TX：`FWSEC WPR2 verified`、`SELECTOR 0x88888888/0x8`、POST-FLR 存活、canary set/intact、native-GOP 1920×1080、`POST-GOP FEAT_PLM=0xffffffff READOUT_1=0`、`HANDOFF-OUT` 三布尔真、377 条/最大 2423 MiB、约 13 s 到 `StartImage`；Windows 四次均正常（run 2a 从 Fast Startup 恢复） | **无 ssdiag / 无系统内寄存器读回**，只有同脚本 A/B：FP16 62.41→87.88（+41%）、BF16 62.97→90.65（+44%）、TF32 31.10→45.78（+47%）、FP32 20.39→20.53（对照 +1%）；ComfyUI SDXL 中位 2.936→2.297 s/图（图/时 +28%）；Linux 同机 `gpu-unlock` 交叉 63.05→88.08 / 63.72→91.30 / 31.63→46.30 / 20.63→20.55、2.898→2.188 s，量级与 Windows 几乎相同；**跨 boot A/B、每组一条序列、无方差**；未测 S3/S4/Fast Startup resume/长稳；Fast Startup 开启意味着“关机→开机”不重放，只有 U 盘/重启才重放；F12 与 CSM-on 未测；单机单卡。证据：[`docs/evidence/2786-b550-334/`](evidence/2786-b550-334/README.md)。**2026-12-12 追补**：同机改内部 FAT32 基础数据分区（512 MiB，盘尾既有未分配空间；非第二 ESP；Windows ESP 100 MiB 余 58 MiB 不够 81.1 MiB），固件自动列出 `UEFI OS (WD_BLACK SN770 1TB)`；从该入口复跑 read-only → agitate-only → 手工 TX，再做自动冷启与正常 Windows Restart（`i_know_what_i_am_doing = 10`，任意键中止），均成功；自动冷启 FP16 86.94 / BF16 90.45 / TF32 45.58 / FP32 20.52（+0.6% 对照），`StartImage` 约 13.2 s（含 10 s 倒计时）；证据 zip `9d6cc641…`。这是报告者自选的常驻 BootOrder 形态，偏离“无常驻引导项”立场，按记录收录、非官方推荐。流程教程见 [staged-tx-workflow](staged-tx-workflow.md)。 |
 | [#338](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/338)（2026-12-12 报，**首个 iSCSI 网络无盘引导成功；`1f08` 首个 ✅**） | RTX 2060 6 GB，TU106 `10de:1f08`（Rev. A，SUBSYS `20007377`，VBIOS `90.06.3f.00.2a`，`PMC_BOOT_0=0x166000a1`）；官方 **v2.2.1** TX + ssdiag 0.8.24；驱动 617.42 Studio / GSP 615.78.05；Windows 11 IoT Enterprise LTSC 2024 26100.1742 | Acer Nitro N50-600（DCH），Intel B360 + i5-9400 + 16 GB DDR4-2133，BIOS R01-D1；CSM/SB 关；`make-usbroot.sh --family tu10x --utils-source arch --proven-blob <local blob>` 制 FAT32 iSCSI 磁盘镜像，F12 → IPv4 PXE → iPXE iSCSI 引导；loader 自身 `Boot0003`，手工 Space 确认（无 marker），链回内建 SATA SSD 的 `Boot0000` Windows Boot Manager | loader.log（542 行）全链：WPR2 `0x1ffffe00/0`、BOOTER-DIRECT `meta=0x10001f000`、`mailbox0=0x0`、`FEAT_PLM 0xffffff8f→0xffffffff`、SS0/SS1 `0x88888888/0x8`（shape B，loader 补写）、stock 签名复原、Turing 跳过 FLR、canary `0x0164c0de/0x0165cafe` intact、NATIVE-GOP 1366×768、POST-GOP 全值维持、`HANDOFF-OUT tu10x:unlock=true`；同 boot ssdiag `VERDICT [turing]: UNLOCKED (override values live)` + canary intact；锁态基线另引导 `NOT_UNLOCKED`（canary 0/0） | 4096²/400 次中位：FP16 `5.19→3.45 ms`、`26.47→39.79 TFLOPS`（**+50.3%**），SM `1890→1605 MHz`、`158→143 W`；按钟归一 **1.77×**；BF16/TF32/FP32 全平（Turing 无原生 BF16/TF32 张量路径，走 FP32/软件路径；FP32 对照排除时钟伪影）。限制：单次前后对、跨引导基线、非同钟 parity；S3/S4/长稳未测。详见[下节](#tu106-1f08-iscsi)与[证据档](evidence/issue338-tu106-1f08-iscsi/README.md) |
 | [#339](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/339)（2026-12-12 报，**本项目记录中首个 Dell OEM `2786`/Aurora R16 样本；`2786` 第三个成功点**） | RTX 4070 12 GB，AD104 `10de:2786`（Dell OEM，SUBSYS `1028:513A`，BDF `01:00.0`，VBIOS `95.04.3e.c0.7e`，未改）；官方 **v2.2.1** + ssdiag 0.8.24；驱动 617.24（`32.0.16.1724`，LEGACY）；Windows 11 | Alienware Aurora R16（BIOS 2.26.0），无 iGPU，4070 单卡单屏；SB off；ReBAR 有（报告称 3 个 resizable BAR）；内部 FAT32 分区（卷标 `UNLOCK`），F12 一次性菜单启动；`make-usbroot.ps1 -InstallTo U:\` badge 模式，`10de:2786 -> ad102`，9 文件 SHA-256 回读；`v67-ad102-four-plm.bin` 在位 | run 1 无 marker 30 s ABORT 零写；run 2 armed 5 s 自动：`FWSEC: WPR2 verified`、`TX: execution verified`、SS0/SS1 `0x88888888/0x8`、POST-FLR 存活、native-GOP 2560×1440、BME 复原、FINAL、链回 `Boot0005`（self `Boot1006`）；同 boot ssdiag `PLM=0xffffffff`、SS/READOUT 全速、canary intact、`VERDICT [ada]: UNLOCKED`；`CHAIN-MEMMAP` 103 条/最大 1449 MiB | llama.cpp prefill 同 boot A/B（b12977 CUDA 12.4，batch 256，1517 token，3 reps，temp 0）：deepseek-r1-qwen-14B 2005→2179（+8.7%）、gemma4-12B 1813→1948（+7.5%）、qwen4-35B-A3B 66→77（+16.8%）、hauhau-qwen3.6-35B-A3B 831→829（~0%）；decode 不变。**内存带宽受限的 GGUF，不是张量 GEMM 倍数**；限制：无 tensor GEMM、无带外恢复、单会话、易失；BitLocker 会自动加密新 FAT32 分区，需 `manage-bde -off U:` 并先移走 C: 恢复密钥。详见[下节](#ad104-2786-aurora-r16)与[证据档](evidence/issue339-2786-aurora-r16/README.md) |
+| [D#337](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/337)（2026-12-11 报，**4070 Ti SUPER 应用层性能样本；标题称 ReBAR + Secure Boot，但正文无配置/回读**） | RTX 4070 Ti SUPER 16 GB，AD103（device ID/SUBSYS/VBIOS 未给；型号对应 `2705`）；**工具版本未注明**；Windows 11（build/驱动未给） | ASUS TUF GAMING B550M-PLUS + Ryzen 7 5700X3D + 64 GB DDR4，315 W 板级功耗墙；进入方式未给 | **无 loader.log、无 ssdiag、无系统内寄存器读回**；报告自称 `UNLOCKED`。8192³ CUDA event matmul：BF16 162.4（峰值 169.4）/ FP16 164.1 / FP8 307.5 / INT8 323.9 TOPS / FP32 32.1 TFLOPS；BF16/FP32 比 5.05×（**比值，不是同精度相对锁定态倍数**） | 端到端 1344×768 有 stock/unlocked 两态：Flux.1 Dev FP16 25 步 33.65→22.91 s（1.47×）、Lumiere FP8 25.97→15.92 s（1.63×）、Turbo FP16 8 步 11.68→8.77 s（1.33×）、Krea 6.79→5.87 s（1.16×）；首/二次运行均列；**标题的 ReBAR 无 BAR1 配置/回读，Secure Boot 证书无类型/db/MOK/`Confirm-SecureBootUEFI` 细节**；无驱动/工具版本、无方差、单机单卡。详见[下节](#ad103-4070tis-337) |
 
 已有的 [#8（4070 `2709`）](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/8)、[#11（3060 Ti LHR `2489`）](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/11)、[#12（2060 Super `1f06`）](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12)记录见[完整兼容性矩阵](compatibility.md)；[#2](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/2) 的 Turing 计算解锁与 BAR1 扩展是不同工作，后者没有随计算解锁一并实现。
 
@@ -237,6 +238,54 @@ B 站评论区（2026-11-03 追评，X99 平台组） | **RTX 3060 12G** 2504，
 | qwen4-35B-A3B | 66 | 77 | +16.8% |
 
 Token decode 不变。**读法**：GGUF 推理受显存带宽/kernel 选择约束，不是 FP16/BF16 张量 GEMM 的发射率上限；+0%~+16.8% 的“modest and uneven”是合理形态，hauhau-qwen3.6-35B-A3B 这一档接近持平也不能反推解锁失败（具体差异取决于 kernel/批处理/模型图路径）。反过来，这组数字**不是张量 GEMM 倍数**；报告者明确没做 tensor-GEMM microbenchmark。限制：无 tensor GEMM、无带外恢复、单会话、易失；S3/S4/长稳未测。证据：[证据档](evidence/issue339-2786-aurora-r16/README.md)。
+
+<a id="ad103-4070tis-337"></a>
+
+### RTX 4070 Ti SUPER · AD103（应用层性能样本；ReBAR/Secure Boot 仅标题提及）
+
+来源：[D#337](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/337)（2026-12-11 报）。平台：ASUS TUF GAMING B550M-PLUS + Ryzen 7 5700X3D + 64 GB DDR4，Windows 11；卡：ASUS TUF RTX 4070 Ti SUPER 16 GB，315 W 板级功耗墙。报告未给 device ID/SUBSYS/VBIOS、驱动版本、`nv-uefi-unlocker` 版本、进入方式或任何 SHA-256。
+
+**先记缺口（按正文核对）**：标题写了 `Rebar` 与 `Secure Boot after applied certificate`，但正文没有出现 `ReBAR`/`resizable`/`Secure Boot`/`certificate`/`VBIOS`/`driver`/`version`/`ssdiag`/`loader.log`/`readback` 任何一项，也没有 BAR1 大小、`ReBarState`、GPU-Z/`nvidia-smi` 的 BAR1 行、证书类型、db/MOK 操作或 `Confirm-SecureBootUEFI` 回读。**因此本记录只把 ReBAR 与 Secure Boot 当作标题声明，不当作已验证配置**；不能据此判断解锁在 ReBAR 开启或 SB 开启下复现。
+
+**证据层级**：无 EFI `loader.log`、无同 boot/系统内 ssdiag、无 PLM/SS/READOUT/canary 读回。`UNLOCKED` 是报告者标签；支持它的只有下面这组性能数字。按本项目“读回是唯一成功判据”，这是**性能侧样本，不是固件侧成功证据**。端到端表有 stock（Normal Boot）与 unlocked 两态，但解锁态本身仍无寄存器读回。
+
+**合成峰值**（8192³ CUDA event matmul，报告称在 CUDA stream 上直接计时以避开 CPU/WDDM 抖动）：
+
+| 精度 | 结果 |
+| --- | ---: |
+| BF16 | 162.4 TFLOPS（峰值 169.4） |
+| FP16 | 164.1 TFLOPS |
+| FP8 | 307.5 TFLOPS |
+| INT8 | 323.9 TOPS |
+| FP32 | 32.1 TFLOPS |
+
+报告把 `162.4 / 32.1 = 5.05` 写成 `5.05× BF16/FP32 ratio vs. stock consumer cap`。**这是 BF16 与 FP32 的吞吐比值，不是 BF16 相对锁定态的同精度倍数**；报告没有给锁定态合成峰值，不能把 5.05 当作加速比（按表中数字复算为 5.06，原文取 5.05 属四舍五入差异）。
+
+**端到端出图**（1344×768，含文本编码、模型装载/PCIe 换入换出、去噪、VAE 解码；prompt `"Alpine photo with river and lake. Snow on the peaks"`）：
+
+| 工作流 | Stock | Unlocked | 加速 |
+| --- | ---: | ---: | ---: |
+| Flux.1 Dev FP16/BF16 25 步，第 1 次 | 33.65 s | 22.91 s | 1.47× |
+| Flux.1 Dev FP16/BF16 25 步，第 2 次 | 28.82 s | 19.55 s | 1.47× |
+| Flux.1 Dev Lumiere FP8 25 步，第 1 次 | 28.65 s | 20.97 s | 1.37× |
+| Flux.1 Dev Lumiere FP8 25 步，第 2 次 | 25.97 s | 15.92 s | 1.63× |
+| Flux.1 Dev Turbo FP16 8 步，第 1 次 | 18.55 s | 11.52 s | 1.61× |
+| Flux.1 Dev Turbo FP16 8 步，第 2 次 | 11.68 s | 8.77 s | 1.33× |
+| Krea Editorial 8 步，第 1 次 | 12.33 s | 10.51 s | 1.17× |
+| Krea Editorial 8 步，第 2 次 | 6.79 s | 5.87 s | 1.16× |
+
+**KSampler 去噪环遥测**（unlocked，排除 step-0 warmup；NFE 数学由报告者给出；每格两个数=第 1/2 次运行）：
+
+| 工作流 | NFE | 平均 | 峰值步 | 纯计算 |
+| --- | ---: | ---: | ---: | ---: |
+| flux-2-klein-9b BF16（全在显存） | 74.31 TFLOP × 16 | 116.8 / 120.0 TFLOPS | 120.4 / 120.5 | 9.55 / 9.29 s |
+| flux1-dev BF16（RAM 换入） | 68.25 TFLOP × 25 | 89.9 / 88.8 TFLOPS | 93.8 / 90.9 | 18.23 / 18.44 s |
+| lumiere_flux_alpha-fp8 | 68.25 TFLOP × 25 | 107.7 / 110.9 TFLOPS | 111.7 / 111.3 | 15.21 / 14.77 s |
+| Krea2-Turbo-int8-ConvRot | 109.8 TFLOP × 8 | 150.4 / 162.6 TFLOPS | 169.8 / 164.2 | 5.11 / 4.73 s |
+
+**报告者的观察**：FP8 零换出时端到端 1.63×（11.2 GB checkpoint 全部进 16 GB，315 W 墙下峰值约 287–290 W）；BF16 在 `flux-2-klein-9b` 上达到合成峰值的 73.9%；`flux1-dev` 溢出 16 GB、经 PCIe 4.0 x16 从 64 GB 系统内存流权重时仍有 1.47×、约 90 TFLOPS；AI 负载约 65 °C，低于游戏约 75 °C。首次/第二次运行差异来自模型装载/缓存/换页，报告未给重复统计或方差。
+
+**读法**：这组数据的强项是应用层覆盖（合成 matmul + 多个真实出图工作流 + KSampler 环内遥测），弱项是固件/系统内状态完全未证。标题中的 ReBAR 与 Secure Boot 没有可复核配置；`UNLOCKED` 没有读回。按记录收录，不作为 ReBAR/SB 组合的验证点，也不改变 `2705` 既有的支持结论。本记录无附件；数字取自 discussion 正文（2026-12-13 抓取）。
 
 ### RTX 3060 解锁 vs RTX 5050 · ComfyUI 三工作流（第三方博客，应用层）
 
