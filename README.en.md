@@ -216,6 +216,8 @@ On STOP, a fault or a stuck black screen, **do not retry in the same session**. 
 
 Unlock log green but Windows will not start (`0xc000009a` Recovery screen)? The mechanism and the now-default fix are in [low memory at handoff](docs/handoff-lowmem.en.md).
 
+Want to validate or deploy in stages ("read-only → agitate-only → real TX")? See the [staged transaction workflow](docs/staged-tx-workflow.en.md) (community practice; the resident internal-partition shape is not an official recommendation).
+
 EFI transaction green but no unlock once the OS is up? **Read [why an unlocked card gets locked again once it reaches the OS](docs/faq.en.md#relock) before opening an issue** - most cases are a platform-side reset or power-removal event, not the driver countering us; that section has the triage, which log lines to copy, and what still helps.
 
 For agent-assisted setup, use the [deployment guide](AGENTS.deploy.md). Copy this request:

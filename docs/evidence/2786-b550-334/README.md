@@ -221,3 +221,63 @@ BF16 90.65 vs 91.30），说明效果在硅片/选择器层，不是 Windows 侧
 - [#107](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/107) /
   [#35](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/35)：CSM
   兼容背景；本机按 `csm-compat.md` 先关 CSM。
+
+## 2026-12-12 追补：内部 FAT32 + 自动重放 + 正常 Restart
+
+同一台 MSI RTX 4070 / Gigabyte B550M DS3H 上，报告者把流程从 U 盘推进到**内部 FAT32 基础数据分区**，并验证了自动重放与正常 Windows Restart。原始证据包：
+[`rtx4070-ssd-followup-2026-12-12.zip`](https://github.com/user-attachments/files/36265686/rtx4070-ssd-followup-2026-12-12.zip)
+（SHA-256 `9d6cc6413571c8d96748a17eac899f73225e86e61ccef59291bfea4c2a419e10`）。包内 15 个文件：5 份 SSD 阶段 `loader.log`、2 份 GEMM 输出、`README.md`、`SHA256SUMS.txt`、`SOURCE_RUNTIME_SHA256SUMS.txt`、`source-nvuu-stick.json`、3 份 `tx*.ini`、`bench_gemm.py`。本目录不复制原始文件，按 hash 钉住外部附件。
+
+### 内部布局
+
+- Windows SSD（WD_BLACK SN770 1 TB，GPT）盘尾已有 **1,732 MiB 未分配**；新建 **512 MiB GPT Basic Data 分区，FAT32**，卷标 `NVUU_TEST`（本机 `R:`），保留 **1,220 MiB** 未分配余量；既有 Windows 分区的大小/偏移/类型/标识不变。
+- Windows ESP 只有 100 MiB、余约 **58 MiB**，小于约 **81.1 MiB** 的 TX 运行时布局；没有扩 ESP、没有复用 ESP、没有动 Ubuntu ESP。
+- 卷根布局：`EFI/BOOT/BOOTX64.EFI` + `booter_load_ad102.bin`、`fwimage_ad102.bin`、`fwsignature_ad102.bin`、`gsp_boot_ad102.bin`、`gsp_boot_desc_ad102.bin`、`scrubber_ad10x.bin`、`v67-ad102-four-plm.bin`、`nvuu-stick.json`、`tx.ini`。`*.bin` 与 `tx.ini` 必须在**包含 loader 的卷根**，不在 `usbroot/` 或 EFI 同目录。
+- 固件 Setup 出现 `UEFI OS (WD_BLACK SN770 1TB)`；`bcdedit /enum firmware /v` 核对该项指向新卷和 `\EFI\BOOT\BOOTX64.EFI`。**没有**显式创建/重指启动项；但确实新增了一个固件可见项——这不等于原始 U 盘报告的“未新增 NVRAM 项”结果。
+- 复制文件逐文件 SHA-256 回读；参考 U 盘未改、物理断开。恢复路径：Setup → Save & Exit → Boot Override → Windows Boot Manager。
+
+### SSD 阶段矩阵
+
+| 阶段 | 模式 | 描述符 / 最大块 | 结果 |
+|---|---|---:|---|
+| 1 read-only | 官方只读 EFI，Space 继续 | 352 / 2670 MiB | 采样 + Windows 正常 |
+| 2 agitate-only | TX EFI + `agitate_only = true`，手工确认 | 439 / 2423 MiB | 全手术、零 BAR0 写、native-GOP 1920×1080、Windows 正常 |
+| 3 手工 TX | 去掉 `agitate_only`，Space 确认 | 361 / 2423 MiB | WPR2/booter/selector/POST-FLR/canary/GOP/HANDOFF 全绿、Windows 正常 |
+| 4 自动冷启 | 内部分区 + `i_know_what_i_am_doing = 10` | 324 / 2712 MiB | 10 s 倒计时自动 TX、StartImage、Windows 正常 |
+| 5 正常 Restart | 同上，点 Windows Restart | 324 / 2712 MiB | 自动 TX、Windows + 621.47 驱动正常 |
+
+阶段 1–3 走一次性 Boot Override，永久 BootOrder 未动；阶段 4–5 才把内部分区项置前。自动日志确认 `CONFIRM: 10s armed countdown elapsed - PROCEED`、`TX: fwsec ok (WPR2 verified)`、`TX: booter fired`、`SELECTOR RESULT: SS0=0x88888888 SS1=0x8`、`POST-FLR: verified`、`POST-GOP: ... CANARY=intact`、`HANDOFF-OUT ... ga/ada:ss0_unlock=true ss1_unlock=true plm_open=true`、`StartImage enter`。自动冷启 `StartImage` 约 **13.2 s**（含 10 s 倒计时），不是桌面总启动时间。`agitate-only` 的 `HANDOFF-OUT` 与本次 boot 入口值一致（SS0 `0x51134124`、SS1 `0x3`、READOUT `0x00410080`、PLM `0xffffff8f`）。
+
+### 自动冷启后的性能
+
+同一脚本/环境（PyTorch 2.14.1+cu130，8192²，10 预热 + 100 迭代，3 组中位，FP32 `allow_tf32=False`，215 W stock）：
+
+| 模式 | 锁定（12-11） | 手工 SSD TX（12-12） | 自动冷启（12-12） | 自动 vs 锁定 |
+|---|---:|---:|---:|---:|
+| FP16 TFLOPS | 62.41 | 86.95 | 86.94 | +39.3% |
+| BF16 TFLOPS | 62.97 | 90.14 | 90.45 | +43.6% |
+| TF32 TFLOPS | 31.10 | 45.75 | 45.58 | +46.6% |
+| FP32 strict TFLOPS | 20.39 | 20.56 | 20.52 | +0.6%（对照） |
+
+解锁值来自不同 boot，锁定基线是 12-11；没有新做 SDXL；没有在最终 Restart 后重跑 GEMM。**这是性能证据，不是系统内寄存器读回。**
+
+### 复现顺序（摘自报告者清单）
+
+1. 先跑通 U 盘 + Boot Override 的 read-only → agitate-only → TX。
+2. 只读检查磁盘，确认盘尾已有未分配空间（payload 约 81 MiB；本机用 512 MiB）；不要缩 C:、搬 Recovery、复用容量不足的 ESP。
+3. 新建 GPT Basic Data + FAT32，按卷根布局复制，逐文件 SHA-256。
+4. 进固件 Setup 确认 `UEFI OS` 项；`bcdedit /enum firmware /v` 核对；不出现就停止，继续用 U 盘。
+5. 从该入口用一次性 Boot Override 重跑 read-only → agitate-only → 手工 TX，保存每份日志。
+6. 全过后才写 `i_know_what_i_am_doing = 10`，按实际 ID 改 `{fwbootmgr} displayorder`，Windows Boot Manager 保持第二位，读回核对；不删/不改既有项。
+7. 恢复路径 = Boot Override → Windows Boot Manager；U 盘和备份保留。
+8. 用同一基准脚本对比锁定/解锁：FP16/BF16/TF32 上升、严格 FP32 持平。
+
+完整教程见 [`docs/staged-tx-workflow.md`](../../staged-tx-workflow.md) / [English](../../staged-tx-workflow.en.md)。
+
+### 追补边界
+
+- 单机、单卡、单 BIOS；内部 FAT32 是否被固件枚举因厂商/型号而异，不是通用保证。
+- 常驻 BootOrder + 自动重放是报告者自选形态，偏离项目“无常驻引导项”纪律；按记录收录，非官方推荐。
+- 未测 S3/S4、正常关机 + Fast Startup resume、长稳、改序后的 Ubuntu、带外恢复。
+- 正常 Restart 成功只证明“Restart 会重放”，不证明“不重放也保留”，也不回答 Fast Startup/S3/S4 丢锁。
+- 无 ssdiag/内核驱动寄存器读回；无 VBIOS 刷写、无 Windows ESP 写入、无 NVIDIA 驱动修改。
