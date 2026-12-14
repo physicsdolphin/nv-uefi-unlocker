@@ -294,7 +294,7 @@ Token decode 不变。**读法**：GGUF 推理受显存带宽/kernel 选择约�
 
 **报告者的观察**：FP8 零换出时端到端 1.63×（11.2 GB checkpoint 全部进 16 GB，315 W 墙下峰值约 287–290 W）；BF16 在 `flux-2-klein-9b` 上达到合成峰值的 73.9%；`flux1-dev` 溢出 16 GB、经 PCIe 4.0 x16 从 64 GB 系统内存流权重时仍有 1.47×、约 90 TFLOPS；AI 负载约 65 °C，低于游戏约 75 °C。首次/第二次运行差异来自模型装载/缓存/换页，报告未给重复统计或方差。
 
-**读法**：这组数据的强项是同机 STOCK/UNLOCKED 合成 matmul + 多个真实出图工作流 + KSampler 环内遥测，并且现在有同 boot ssdiag 与 GPU-Z ReBAR/Secure Boot 读回；弱项是**没有 EFI `loader.log`**、进入方式未注明、单机单卡、S3/S4/长稳未测、RTD3 允许 runtime D3。标题的 ReBAR 是 BIOS 平台前提（不是本项目 BAR1 解锁），GPU-Z 已读回 BAR1 16G；Secure Boot 走自签证书进 db，ssdiag 读回 ON。按记录收录，不把 BIOS ReBAR 当作本项目 BAR1 验证；不改变 `2705` 既有的支持结论。本记录有 4 个附件；正文与回复数字取自 2026-12-14 抓取。
+**读法**：这组数据的强项是同机 STOCK/UNLOCKED 合成 matmul + 多个真实出图工作流 + KSampler 环内遥测，并且现在有同 boot ssdiag 与 GPU-Z ReBAR/Secure Boot 读回；弱项是**没有 EFI `loader.log`**、进入方式未注明、单机单卡、S3/S4/长稳未测（桌面平台，RTD3 不作为回锁路径）、未提供 ACPI 表。标题的 ReBAR 是 BIOS 平台前提（不是本项目 BAR1 解锁），GPU-Z 已读回 BAR1 16G；Secure Boot 走自签证书进 db，ssdiag 读回 ON。按记录收录，不把 BIOS ReBAR 当作本项目 BAR1 验证；不改变 `2705` 既有的支持结论。本记录有 4 个附件；正文与回复数字取自 2026-12-14 抓取。
 
 ### RTX 3060 解锁 vs RTX 5050 · ComfyUI 三工作流（第三方博客，应用层）
 

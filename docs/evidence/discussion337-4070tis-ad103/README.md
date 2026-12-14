@@ -82,7 +82,7 @@ VERDICT [ada]: UNLOCKED (override values live)
 CANARY: intact + SS live - no reset, nothing rewrote the state after handoff
 ```
 
-其它读回：`PMC_BOOT_0=0x193000a1`、`WPR2_LO=0x1ffffe00`、`WPR2_HI=0`、`FUSE_VER_DECODE=0x1`；`HVCI=OFF`、vulnerable-driver blocklist `OFF`；GPU 处于 D0，根口 D0。`ssdiag` 在 Secure Boot ON 下经 `pmxdrv` transport 完成读回，文件末尾 `driver service removed (remove-when-done)`。`RTD3` 策略为 absent（驱动默认允许 runtime D3）——这是后续可能回锁的风险项，报告未做 S3/S4/长稳。
+其它读回：`PMC_BOOT_0=0x193000a1`、`WPR2_LO=0x1ffffe00`、`WPR2_HI=0`、`FUSE_VER_DECODE=0x1`；`HVCI=OFF`、vulnerable-driver blocklist `OFF`；GPU 处于 D0，根口 D0。`ssdiag` 在 Secure Boot ON 下经 `pmxdrv` transport 完成读回，文件末尾 `driver service removed (remove-when-done)`。`RTD3` 策略读回为 absent（驱动默认允许 runtime D3）；本机是桌面平台，不把 RTD3/电源事件当作实际回锁路径。
 
 **仍然缺 EFI 侧 `loader.log`**：本记录有系统侧读回，但没有本次引导的事务日志（WPR2/FWSEC/booter/selector/POST-FLR/HANDOFF 的 EFI 阶段证据）。因此它能证明“交棒后系统内仍 UNLOCKED”，不能替代 EFI 事务链的逐步读回。
 
@@ -121,7 +121,8 @@ BF16/FP32 比：STOCK 2.74× → UNLOCKED 5.05×（报告数字；复算 5.06×�
 
 - **无 EFI `loader.log`**；EFI 事务链本身没有逐阶段读回。
 - 进入方式未注明；单机单卡，不构成 `2705` 全体结论。
-- `RTD3` 允许 runtime D3；S3/S4、长时间 idle、长稳未测，canary 可能被后续电源事件清掉。
+- 桌面平台，RTD3/电源事件清除 canary 不作为本记录的风险项；S3/S4 与长时间 idle/长稳仍未测。
+- 未提供 ACPI 表（DSDT/SSDT）；平台侧细节只能靠 GPU-Z 与 ssdiag 读回。
 - 无显式 `Confirm-SecureBootUEFI` 命令输出；Secure Boot ON 来自 ssdiag 平台行与 BIOS 配置。
 - 性能没有方差/重复统计；首次/第二次运行混有模型装载/缓存/换页差异。
 - ReBAR 是 BIOS 平台配置（GPU-Z 读回），不是本项目的 BAR1 解锁；本记录不把它当作 BAR1 功能验证。
