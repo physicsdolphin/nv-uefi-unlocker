@@ -209,7 +209,7 @@
 
 ### GA103M · 3080 Ti Laptop 2420
 
-独显直连下通过 PLM 翻转、选择器读回、FLR 存活和 Windows 性能验证。来源：[#27](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/27)、[平台注意事项](community-reports.md)。
+独显直连下通过 PLM 翻转、选择器读回、FLR 存活和 Windows 性能验证。来源：[#27](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/27)、[平台注意事项](community-reports.md)。`2420` 第二个点 = [#52](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/52) 报告者的同一张桌面魔改卡（[#340](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/340)，2026-12-14）：X99/C610，官方 v2.2.0 armed 全链绿（`SELECTOR 0x88888888/0x8`、native-GOP 3840×2160 verified、POST-GOP 全对、canary intact、HANDOFF ga/ada 三布尔真）；确认后 bootmgr logo 阶段花屏（4× 640×360 平铺 logo）属固件自绘 artifact、功能无损——同类形态与处置见 [FAQ](faq.md#reconnect)。
 
 <a id="device-10b"></a>
 

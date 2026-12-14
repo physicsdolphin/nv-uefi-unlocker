@@ -209,7 +209,7 @@ First virtualization data point (2026-11-03): `2216` unlocked end to end inside 
 
 ### GA103M · 3080 Ti Laptop 2420
 
-dGPU-direct mode passes PLM flip, selector read-backs, FLR survival and Windows performance verification. Sources: [#27](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/27), [platform notes](community-reports.md).
+dGPU-direct mode passes PLM flip, selector read-backs, FLR survival and Windows performance verification. Sources: [#27](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/27), [platform notes](community-reports.en.md). The second `2420` point is the same desktop modded card from the [#52](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/52) reporter ([#340](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/340), 2026-12-14): X99/C610, official v2.2.0 armed run fully green (`SELECTOR 0x88888888/0x8`, native-GOP 3840x2160 verified, POST-GOP all correct, canary intact, HANDOFF ga/ada booleans true); the bootmgr logo stage garbles after confirming (4x 640x360 tiled logos) — a firmware self-drawn artifact, function-neutral; same-class shapes and handling in the [FAQ](faq.en.md#reconnect).
 
 <a id="device-10b"></a>
 
