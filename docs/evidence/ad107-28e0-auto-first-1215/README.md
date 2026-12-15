@@ -47,3 +47,15 @@ bootmgfw 正常。
 - `loader.log`（51233 B，sha256 `ed30b80bcda6728be896dbba27172767ec81bb6d8d99181e5ea2d7b95f1c80bf`）：
   业主 15:06 粘贴的完整引导日志（CRLF 原样，423 行，144ms→1635ms）。
 - `raw/pasted-text-20261215-150649-963550d8.txt`：同内容逐字节存档。
+
+## 后续现场观测：热切换通道保留（2026-12-15，业主）
+
+同一 auto patch 解锁模式下（混合模式），GHelper 经 ASUS System Control
+Interface v3 热切换纯核显仍可用：进入纯核显后设备管理器独显正确消失
+（真实断电）；切回混合模式读回 `not_unlocked`（完整掉电已发生）。
+对照 2026-11-18/20 的 BIOS ACPI D3 关闭与 `EnableRuntimePowerManagement=0`
+（两者都会让 GHelper 纯核显热切换失效），说明 ASUS WMI 热切换通道
+（`\\.\ATKACPI` → `AsusWmiAcpi.sys` → WMI `DEVS(0x00090020)` → 固件
+ACPI WMI handler）独立于被 no-op 的 `PXP_._OFF`/`GC6I`，在 auto patch
+模式下被保留。逆向与边界见
+[asus-gpu-hotswitch-research.md](../../asus-gpu-hotswitch-research.md)。
