@@ -198,7 +198,9 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
   两档都是描述符-free 写档（同 `auto`：强 `_ADR` 锚、先验后写、读回/回滚、
   日志前缀 `ACPI-AUTO:`，不写 `acpi-scan.txt`，仅 CONFIRM 通过后执行、易失重放）：
   - `d3` = 只应用 rule-a/b D3/断轨靶（`PowerResource._OFF` 与 rule-b 断轨助手），
-    不产生 rule-c `GC6I` 编辑；无该靶时零写入并记 NOTE。
+    不产生 rule-c `GC6I` 编辑；无该靶时零写入并记 NOTE。**现场结果
+    （2026-12-15，G614JV，业主判读）：D3-only 档为 positive——解锁成功**
+    （[ad107-28e0-d3-only-1215](evidence/ad107-28e0-d3-only-1215/README.md)）。
   - `gc6` = 只应用 rule-c `GC6I` no-op 靶；不生成 rule-a/b（`_OFF`/断轨助手）
     编辑，故 D3cold/断轨方法保持原厂实现。
   - 实机使用时若盘上仍有旧 `\tx-acpi-patch.txt`（含 `mode patch` 或 `mode auto`），

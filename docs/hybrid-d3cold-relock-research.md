@@ -276,5 +276,8 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   的强 `_ADR` 锚 → classify 全靶 no-op；仅新增两档单路径消融：
   `tx.ini acpi_patch = D3` 只打 rule-a/b D3/断轨靶，`acpi_patch = GC6`
   只打 rule-c `GC6I`（两者的靶集合互斥），用于单路径对照解锁保留。
+  **D3-only 消融首例（2026-12-15，业主判读）：`acpi_patch = D3` 现场为
+  positive——解锁成功**（G614JV 上只 no-op `PXP_._OFF`，`GC6I` 保持原厂；
+  [ad107-28e0-d3-only-1215](evidence/ad107-28e0-d3-only-1215/README.md)）。
   现场日志与更正留档：
   [ad107-28e0-gcoff-tdr-1215](evidence/ad107-28e0-gcoff-tdr-1215/README.md)。
