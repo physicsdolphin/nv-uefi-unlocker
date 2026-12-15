@@ -40,6 +40,7 @@
 | .fw-k1cn48ww/analysis/acpi | 同机 flash 提取（15 张 Adl* 变体 + Nvd*） | 61 | SKU 多样性判别 |
 | d297-usb4-egpu-hang/acpi | #297 iTBT 本（运行时 dump） | 25 | 假阳性观察 |
 | OVMF (BXPC) | QEMU 冒烟 | 1 | 阴性对照 |
+| G614JV 真机 scan（boot 期现场） | AD107 混合 `10de:28e0` | 19 | 现场首验：2 靶（`RplSBTbt` `PXP_._OFF` pick 8 + `Opt2Tabl` `GC6I` pick 1），75 notes 全拒 → `--from-scan` 描述符 → patch `FINAL 2/2` → S4 resume 保留（[ad107-28e0-hibernate-acpi-1215](evidence/ad107-28e0-hibernate-acpi-1215/README.md)） |
 
 ## 3. 解析架构（踩过的坑即多样性清单）
 
@@ -77,6 +78,10 @@ raw 森林兜底。实现过程中暴露的真实多样性陷阱，每一条都�
   （15 变体全在，loader 只能补运行时实际加载的那一个）。
 - d297：无锚 → 全拒（fail-closed 路径实战验证）。
 - OVMF：0 靶（阴性对照）。
+- 现场 boot 期首验（2026-12-15 G614JV AD107 混合）：19 表 → 2 靶
+  （`RplSBTbt` `PXP_._OFF` pick 8 + `Opt2Tabl` `GC6I` pick 1），75 notes；
+  `--from-scan` 机械描述符 → patch 轮读回 `FINAL 2/2`，休眠恢复后 patch+解锁
+  系统内保留——gold 之外的第一个现场 scan→patch 闭环。
 
 ## 5. 分类规则（loader 侧 Rust 移植的规范）
 
@@ -103,6 +108,8 @@ raw 森林兜底。实现过程中暴露的真实多样性陷阱，每一条都�
    **scan 档真机首验已完成**（2026-12-15 TU106：1 靶金标命中，
    [tu106-scan-redo-1215](evidence/tu106-scan-redo-1215/README.md)）；
    随后的 patch 轮 locator 真机读回 FINAL 1/1——scan→patch 阶梯闭环。
+   第二台现场（G614JV AD107 混合）：19 表 2 靶 → 机械描述符 → patch
+   `FINAL 2/2` → S4 resume 保留（[ad107-28e0-hibernate-acpi-1215](evidence/ad107-28e0-hibernate-acpi-1215/README.md)）。
 4. 弱锚模式（无 `_ADR` 匹配）永远拒绝写——fail-closed。
 
 ## 7. 复现

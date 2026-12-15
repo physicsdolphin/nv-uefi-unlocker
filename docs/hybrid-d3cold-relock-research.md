@@ -226,3 +226,25 @@ intact、干净回滚无残留——**混合模式 D3 回锁关闭，EC 自主�
    EC87D643 时立项。
 3. 报告者取证清单（运行时 ACPI dump、Start=4 对照、ebs-watch 等）——见 #331
    评论。
+
+## 7. 延伸实证：G614JV（AD107 混合）休眠恢复 + ACPI patch（2026-12-15）
+
+#331 的混合模式断轨机制在第二台机器上获得同类字段闭环：ASUS ROG Strix
+G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模式休眠
+恢复掉解锁"，本轮首次热 patch 轮（v2.2.3-acpi.5，scan→patch 两步）：
+
+- scan 档（19 表，2 靶 + 75 notes）：`RplSBTbt` 的 `PXP_._OFF`（`parent
+  PXP_` pick 8，body `0x74fe..0x7663`，357 B，path
+  `\Scope:\_SB_.PC00.PEG1.PowerRes:PXP_`，ev=GC6I,DL23,POFF）与
+  `Opt2Tabl` 的 `GC6I`（pick 1，body `0x5ce1..0x5d66`，133 B，path
+  `\Scope:\_SB_.PC00.PEG1.PEGP`，ev=GC6I,DL23）；
+- `--from-scan` 机械生成 v2 描述符（整表 sha256 钉死），两次引导 locator
+  解析同体窗 + 写后读回 PASS（`PASS SSDT/RplSBTbt
+  576abcdef2f8..->e850edbfb4bc..`、`PASS SSDT/Opt2Tabl
+  5fa43c087829..->6c74278d11ec..`、`FINAL 2/2`）；
+- 按 patched 会话休眠（`powercfg /h off/on` 清旧 hiberfile → 重启经 U 盘
+  引导建立 patched 会话 → S4）→ U 盘引导 resume（loader 重放解锁 + patch
+  新固件表）→ **ACPI patch + 解锁系统内保留**（此前该机混合模式休眠恢复
+  不保留）——业主判读构成成功证据；单 boot 解锁成功不计（ASUS 混合模式
+  首次解锁固定行为）。
+- 证据：[ad107-28e0-hibernate-acpi-1215](evidence/ad107-28e0-hibernate-acpi-1215/README.md)。

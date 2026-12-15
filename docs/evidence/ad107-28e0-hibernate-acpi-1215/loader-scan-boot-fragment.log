@@ -1,0 +1,83 @@
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXP5._OFF (\Scope:\_SB_.PC00.RP02.PowerRes:PXP5): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP02.PowerRes:PXP_): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP13.PowerRes:PXP_): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP21.PowerRes:PXP_): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.PEG0.PowerRes:PXP_): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP01.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP02.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP03.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP04.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP05.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP06.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP07.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP08.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP09.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP10.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP11.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP12.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP13.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP14.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP15.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP16.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP17.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP18.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP19.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP20.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP21.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP22.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP23.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP24.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP25.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP26.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP27.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP28.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG1.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG2.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG3.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG0.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT0.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT1.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT2.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT3.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT4.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT5.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT6.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT7.PowerRes:NVPR): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR USBC._OFF (\Scope:\_SB_.PowerRes:USBC): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXTC._OFF (\Scope:\_SB_.PC00.I2C0.PowerRes:PXTC): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PTPL._OFF (\Scope:\_SB_.PC00.I2C0.PowerRes:PTPL): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXTC._OFF (\Scope:\_SB_.PC00.I2C1.PowerRes:PXTC): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PXTC._OFF (\Scope:\_SB_.PC00.I2C3.PowerRes:PXTC): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 6/PR PAUD._OFF (\Scope:\_SB_.PC00.PowerRes:PAUD): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 11/PR PDPG._OFF (\Scope:\_SB_.PC00.XHCI.PowerRes:PDPG): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 11/PR BTRT._OFF (\Scope:\_SB_.PC00.XHCI.RHUB.HS14.PowerRes:BTRT): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-a REFUSE 18/PR WRST._OFF (\Scope:_SB_.PC00.CNVW.PowerRes:WRST): scope chain not GPU-anchored
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE CPRA: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE L23D: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE DL23: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE PRES: 2 anchored definitions (ambiguous multi-GPU?)
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE HPME: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE HPEV: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE PAHC: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE PNVM: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE ISGX: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE RD3C: 2 anchored definitions (ambiguous multi-GPU?)
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE PPS0: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE PPS3: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE GPPR: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE GPRS: anchored per-port copy but no rail-cut signature
+[   1479ms] INFO : loader::acpi_patch: ACPI-SCAN: REPORT NOTE rule-b REFUSE PINI: anchored per-port copy but no rail-cut signature
+[   1492ms] INFO : loader::acpi_patch: ACPI-SCAN: report written, \acpi-scan.txt (10185 bytes) - send it back for the v2 descriptor
+[   1494ms] INFO : loader::acpi_patch: ACPI-SCAN: CAND rule=a _OFF@PR PXP_ pick 8 body 0x74fe..0x7663 ev=GC6I,DL23,POFF,
+[   1494ms] INFO : loader::acpi_patch: ACPI-SCAN: CAND rule=c GC6I pick 1 body 0x5ce1..0x5d66 ev=GC6I,DL23,
+[   1503ms] INFO : loader::chainload: PHASE: CHAIN
+[   1506ms] INFO : loader::tx: TX-ASSET-CACHE: cleared 9 entries, 18398180 bytes handed back to the firmware allocator
+[   1510ms] INFO : loader::chainload: CHAIN-MEMMAP: ultrafast - skipped (low-memory forensics dump)
+[   1514ms] INFO : loader::chainload: CHAIN-BOOT: BootOrder 5 entries
+[   1514ms] INFO : loader::chainload: CHAIN-BOOT: [0] Boot0002: attrs=0x1 desc="^UEFI OS" path= hd(part5,sig2:803ac38937438a4eb958f8bd62b03822) file:"\EFI\BOOT\BOOTX64.EFI" END
+[   1514ms] INFO : loader::chainload: CHAIN-BOOT: [1] Boot0003: attrs=0x0 desc="tWindows Boot Manager" path= hd(part1,sig2:7f89919a6f564246bd8ec98c2ad25385) file:"\EFI\Microsoft\Boot\bootmgfw.efi" END  <WINDOWS>
+[   1514ms] INFO : loader::chainload: CHAIN-BOOT: [2] Boot0004: attrs=0x1 desc="
+UEFI:CD/DVD Drive" path= node(0x05,0x01,9) END
+[   1515ms] INFO : loader::chainload: CHAIN-BOOT: [3] Boot0005: attrs=0x1 desc="
+UEFI:Removable Device" path= node(0x05,0x01,9) END
+[   1515ms] INFO : loader::chainload: CHAIN-BOOT: [4] Boot0006: attrs=0x1 desc="

@@ -1,0 +1,99 @@
+# ACPI-SCAN read-only report (scan tier; volatile, replay-per-boot)
+# gpu 0:01:00.0 10de:28e0
+# tables 19 scanned
+TABLE SSDT DptfTabl sha256 c5fa0b573fdb79e925dbd362659062d06ef32b4a99984252f3b9984cb1060c56 len=11523
+TABLE SSDT DTbtSsdt sha256 1f37e62994af3e7c6b266d4aaa87db825e381e675128fc800c81ddea51b80541 len=11024
+TABLE SSDT Pmax_Dev sha256 7d9bf2acf8e4b1bdcc6c1654edc3e77a5ec9e6a08f50795431c8797e0c054c23 len=908
+TABLE SSDT CpuSsdt sha256 028df36c224cf67ed53067621b0bab1a2be92f3a4e09501a8ccc0d5cd2eb3bb0 len=23940
+TABLE SSDT SaSsdt sha256 60b41ff99cc8be2e55b032929bc7f4e10f3a4f7939e93474c3ae5201c32256dd len=10933
+TABLE SSDT IgfxSsdt sha256 1479a6afdecb3faaaf4777ff720e8aa122302a4e52bb809228ebd9fce0ac17eb len=13516
+TABLE SSDT RplSBTbt sha256 576abcdef2f8e9e532e3ea0ea5f6c8abceae09421e201bd755ab21568c1c58f0 len=42471
+TABLE SSDT Ther_Rvp sha256 3e22bbf38e49e04861367dd4a216e39df32a5ff68a03520925fbc981516b05ed len=7962
+TABLE SSDT PtidDevc sha256 5847a48076d7f20107b224d46bc9e5a9abd22e9d174211949c2668803215f094 len=10883
+TABLE SSDT TbtTypeC sha256 92098c945f2f7952d1950d3bdf1bad8cb178f33994e002d4d0ef0e68f08f9755 len=8459
+TABLE SSDT UsbCTabl sha256 bfa926f901060c4b13ae9b7913b8970c5c887aa733fd7279db1ea90c3b856c87 len=4380
+TABLE SSDT xh_rplsb sha256 859aa63d77cbce0ce6285916efcfd10f6d131c7fdfec258c1a537da06a77d4fa len=4647
+TABLE SSDT SocGpe sha256 a761335ea985397defb4d5b7151d7d658459e6366c7bc46d822ee53b49a41f98 len=15082
+TABLE SSDT SocCmn sha256 f2028ce43dc53c1f1944a5f4650c58ea9ac50d1919299a09fdc8214ed88b5c22 len=14810
+TABLE SSDT HgPeg sha256 b4d3628acb618d0338c97a75604cce26223dad9f84a430d934ae40eee469459f len=174
+TABLE SSDT ADebTabl sha256 0aa76a47769ed2b5a43afa3fcba7c1283f59d677d5238bcb629f7d817ee23807 len=324
+TABLE SSDT NvDDSN20 sha256 017ef735c0570fcf039bc3e5d0aef20df8a1696dfd8c556151fa4f44e09c98f3 len=1843
+TABLE SSDT Opt2Tabl sha256 5fa43c08782975c25383d9f101ed33ce72a5e1e5f4734963e923e5a93ad7d85f len=31029
+TABLE DSDT Notebook sha256 982109ddd362591d45f0207fcb999b3407fb58e40ef0358a82e0a5ef7f05758d len=636548
+CAND rule=a table 6 method _OFF parent PXP_ pick 8 body 0x74fe..0x7663 path \Scope:\_SB_.PC00.PEG1.PowerRes:PXP_ ev=GC6I,DL23,POFF
+CAND rule=c table 17 method GC6I pick 1 body 0x5ce1..0x5d66 path \Scope:\_SB_.PC00.PEG1.PEGP ev=GC6I,DL23
+NOTE rule-a REFUSE 6/PR SPR4._OFF (\Scope:.PowerRes:SPR4): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR SPR5._OFF (\Scope:.PowerRes:SPR5): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR SPR6._OFF (\Scope:.PowerRes:SPR6): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP07.PowerRes:PXP_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP25.PowerRes:PXP_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP09.PowerRes:PXP_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP5._OFF (\Scope:\_SB_.PC00.RP02.PowerRes:PXP5): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP02.PowerRes:PXP_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP13.PowerRes:PXP_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.RP21.PowerRes:PXP_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXP_._OFF (\Scope:\_SB_.PC00.PEG0.PowerRes:PXP_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP01.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP02.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP03.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP04.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP05.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP06.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP07.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP08.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP09.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP10.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP11.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP12.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP13.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP14.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP15.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP16.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP17.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP18.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP19.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP20.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP21.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP22.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP23.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP24.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP25.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP26.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP27.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP28.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG1.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG2.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG3.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG0.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT0.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT1.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT2.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT3.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT4.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT5.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT6.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT7.PowerRes:NVPR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR USBC._OFF (\Scope:\_SB_.PowerRes:USBC): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXTC._OFF (\Scope:\_SB_.PC00.I2C0.PowerRes:PXTC): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PTPL._OFF (\Scope:\_SB_.PC00.I2C0.PowerRes:PTPL): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXTC._OFF (\Scope:\_SB_.PC00.I2C1.PowerRes:PXTC): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PXTC._OFF (\Scope:\_SB_.PC00.I2C3.PowerRes:PXTC): scope chain not GPU-anchored
+NOTE rule-a REFUSE 6/PR PAUD._OFF (\Scope:\_SB_.PC00.PowerRes:PAUD): scope chain not GPU-anchored
+NOTE rule-a REFUSE 11/PR PDPG._OFF (\Scope:\_SB_.PC00.XHCI.PowerRes:PDPG): scope chain not GPU-anchored
+NOTE rule-a REFUSE 11/PR BTRT._OFF (\Scope:\_SB_.PC00.XHCI.RHUB.HS14.PowerRes:BTRT): scope chain not GPU-anchored
+NOTE rule-a REFUSE 18/PR WRST._OFF (\Scope:_SB_.PC00.CNVW.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-b REFUSE CPRA: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE L23D: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE DL23: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PRES: 2 anchored definitions (ambiguous multi-GPU?)
+NOTE rule-b REFUSE HPME: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE HPEV: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PAHC: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PNVM: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE ISGX: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE RD3C: 2 anchored definitions (ambiguous multi-GPU?)
+NOTE rule-b REFUSE PPS0: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PPS3: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE GPPR: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE GPRS: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PINI: anchored per-port copy but no rail-cut signature

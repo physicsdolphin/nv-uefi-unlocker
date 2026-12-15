@@ -195,6 +195,8 @@ Turing 的 `gsp_boot_tu10x.bin` 是 proven GspRmBoot 归档的前 `0x6000` 字�
 
 TU106 + GSP 模式有休眠恢复后成功交棒的实测，但这不能代替其他机器的系统侧检查。详见 [系统内验证](#ssdiag)。
 
+**ACPI 表补丁路线（2026-12-15 G614JV 混合模式休眠恢复首验）**：混合模式的休眠恢复断轨可经 boot 期内核 ACPI 表内存补丁封死——三档门控 `\tx-acpi-patch.txt`（无文件惰性 / `mode scan` 只读分类报告 / `mode patch` 定位补丁；tx.ini `acpi_patch = scan|patch` 门控描述符），scan 报告经 `--from-scan` 机械转 v2 定位描述符，把 `PowerResource._OFF` 与 `GC6I` 方法体等长 no-op（`a4 00`+`a3` 填充，hash 钉 + 先验后写 + 读回 + 回滚，易失每引导重放）。G614JV（AD107 `10de:28e0` 混合）scan 19 表命中 2 靶（`RplSBTbt` `PXP_._OFF` pick 8 + `Opt2Tabl` `GC6I` pick 1），两次引导 `FINAL 2/2 verified by read-back`；按 patched 会话休眠（S4）→ U 盘重放解锁+patch → resume 后 **ACPI patch 与解锁系统内保留**（此前该机混合模式休眠恢复不保留）。证据：[ad107-28e0-hibernate-acpi-1215](evidence/ad107-28e0-hibernate-acpi-1215/README.md)。
+
 <a id="linux"></a>
 
 ## Linux 日志全绿，为什么没有提升？
