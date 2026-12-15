@@ -122,6 +122,34 @@ fn build_gpu_table() -> Vec<u8> {
     t
 }
 
+/// G614JV-shaped synthetic: root port with `_PR3`/`_S0W`, and a GC6-capable
+/// `PXP_._OFF` body carrying GC6I/DL23/POFF call names. The auto tier must
+/// prefer the capability gate (rename `_PR3`, neutralize `_S0W`) instead of
+/// no-oping `_OFF`/`GC6I`.
+fn build_gc6_gate_table() -> Vec<u8> {
+    let off_body = {
+        let mut b = vec![0x70, 0x0A, 0x01, 0x60]; // Store(1, Local0)
+        b.extend_from_slice(&seg("GC6I"));
+        b.extend_from_slice(&seg("DL23"));
+        b.extend_from_slice(&seg("POFF"));
+        b
+    };
+    let off_m = method("_OFF", &off_body);
+    let pr = power_res("PXP_", &off_m);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let pr3 = method("_PR3", &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]);
+    let s0w = method("_S0W", &[0xA4, 0x0A, 0x04]);
+    // Keep each Scope package under the one-byte PkgLength helper's
+    // 63-byte payload cap; both scopes resolve to the same anchored path.
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PCI0", "PEG1"], &pr),
+        &scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&adr, &pr3, &s0w])),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    t
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -562,6 +590,96 @@ fn auto_plan_tu106_real_golden() {
     assert!(plan2.targets.is_empty(), "targets: {:?}", plan2.targets);
     assert!(plan2.tables.is_empty());
     assert!(plan2.notes.iter().any(|n| n.contains("SKIP neutralized")));
+}
+
+#[test]
+fn auto_gate_gc6_off_hides_pr3_and_s0w_not_off_gc6i() {
+    let mut tables = vec![TableScan::new(build_gc6_gate_table()).expect("table ok")];
+    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    let got: Vec<(u8, String)> = plan
+        .targets
+        .iter()
+        .map(|t| (t.rule, t.name.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![(b'd', String::from("_PR3")), (b'e', String::from("_S0W"))],
+        "notes: {:?}",
+        plan.notes
+    );
+    assert!(plan.notes.iter().any(|n| n.contains("SKIP rule-a") || n.contains("capability gate")));
+    assert_eq!(plan.tables.len(), 1);
+    let tp = &plan.tables[0];
+    assert_eq!(tp.edits.len(), 2);
+    let rename = tp.edits.iter().find(|e| e.len == 4).expect("rename edit");
+    assert_eq!(&rename.old[..4], b"_PR3");
+    assert_eq!(&rename.new[..4], b"XPR3");
+    acpi_patch_core::verify_edits(&tables[0].buf, &tp.edits).unwrap();
+    let sig: [u8; 4] = tables[0].buf[..4].try_into().unwrap();
+    acpi_patch_core::apply(&mut tables[0].buf, &tp.edits);
+    acpi_patch_core::verify_applied(&tables[0].buf, &sig, &tp.edits).unwrap();
+    assert!(acpi_patch_core::checksum_ok(&tables[0].buf));
+    // Idempotent replay: XPR3 is present in the anchored scope, GC6I in
+    // the real _OFF body is still present but the gate skips legacy edits.
+    let plan2 = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan2.refusal.is_none(), "refusal: {:?}", plan2.refusal);
+    assert!(plan2.targets.is_empty(), "targets: {:?}", plan2.targets);
+    assert!(plan2.tables.is_empty());
+    assert!(
+        plan2.notes.iter().any(|n| n.contains("gate already applied")),
+        "notes: {:?}",
+        plan2.notes
+    );
+}
+
+#[test]
+fn auto_gate_real_g614jv_pr3_s0w_offsets() {
+    // Tracked G614JV 19-table dump (taken on an auto-patch boot, so the
+    // real _OFF/GC6I bytes are already neutralized). Mark the _OFF body
+    // with a GC6I token in-memory to exercise the pristine-table gate
+    // path, and verify the anchored root-port _PR3/_S0W sites resolve to
+    // the exact ssdt6 offsets.
+    let base = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/evidence/ad107-28e0-hotswitch-acpi-1215/raw"
+    );
+    let entries = std::fs::read_dir(base).unwrap_or_else(|e| panic!("raw dir: {e:?}"));
+    let mut files: Vec<_> = entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".dat") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    let mut tables: Vec<TableScan> = files
+        .iter()
+        .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
+        .collect();
+    assert_eq!(tables.len(), 19);
+    let rpl = tables
+        .iter()
+        .position(|t| &t.buf[16..24] == b"RplSBTbt")
+        .expect("RplSBTbt table");
+    // 0x74fe..0x7663 is the neutralized PXP_._OFF body in the tracked
+    // dump; inject a token so classify sees the GC6-capable shape.
+    assert_eq!(&tables[rpl].buf[0x74fe..0x7506], &[0xa4, 0x00, 0xa3, 0xa3, 0xa3, 0xa3, 0xa3, 0xa3]);
+    tables[rpl].buf[0x7506..0x750a].copy_from_slice(b"GC6I");
+    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    let pr3 = plan.targets.iter().find(|t| t.rule == b'd').expect("_PR3 target");
+    let s0w = plan.targets.iter().find(|t| t.rule == b'e').expect("_S0W target");
+    assert_eq!(pr3.name, "_PR3");
+    assert_eq!(pr3.table, rpl);
+    assert_eq!(pr3.body, (0x79C3, 0x79C7));
+    assert_eq!(s0w.name, "_S0W");
+    assert_eq!(s0w.table, rpl);
+    assert_eq!(s0w.body, (0x70CB, 0x70E2));
+    let tp = &plan.tables[0];
+    assert_eq!(tp.table, rpl);
+    assert_eq!(tp.edits.len(), 2);
+    acpi_patch_core::verify_edits(&tables[rpl].buf, &tp.edits).unwrap();
 }
 
 #[test]

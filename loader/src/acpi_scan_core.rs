@@ -590,6 +590,9 @@ fn mark_bad(objs: &[Container]) -> Vec<bool> {
 pub struct Method {
     pub name: String,
     pub op_off: usize,
+    /// offset of the final 4-byte NameSeg (for same-length name hiding,
+    /// e.g. `_PR3` -> `XPR3`)
+    pub name_off: usize,
     pub body_start: usize,
     pub body_end: usize,
     pub flags: u8,
@@ -614,6 +617,7 @@ fn scan_methods(b: &[u8]) -> Vec<Method> {
             out.push(Method {
                 name,
                 op_off: off,
+                name_off: p + nlen - 4,
                 body_start: p + nlen + 1,
                 body_end: stop,
                 flags: b[p + nlen],
@@ -890,6 +894,45 @@ impl TableScan {
         hits
     }
 
+    /// NameOp sites whose final NameSeg equals `want` (values skipped
+    /// conservatively). Returns (op_off, name_off, value_end). Used by
+    /// the auto capability gate to locate `Name(_PR3, Package(...))`
+    /// as well as `Method(_PR3)`.
+    pub fn find_name_op_sites(&self, want: &str) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        let b = &self.buf;
+        let mut off = 36usize;
+        while off + 6 <= b.len() {
+            if b[off] != NAME_OP {
+                off += 1;
+                continue;
+            }
+            let Some((name, nlen)) = parse_name(b, off + 1) else {
+                off += 1;
+                continue;
+            };
+            let last = name.trim_start_matches(['\\', '^']).rsplit('.').next().unwrap_or("");
+            if last == want {
+                let name_end = off + 1 + nlen;
+                if let Some(end) = skip_term_arg(b, name_end) {
+                    if end <= b.len() && name_end >= 4 {
+                        out.push((off, name_end - 4, end));
+                    }
+                }
+            }
+            off += 1;
+        }
+        out
+    }
+
+    /// Is `op_off` inside a method body? Used to reject raw NameOp hits
+    /// that are method-body data bytes rather than namespace objects.
+    pub fn inside_method_body(&self, off: usize) -> bool {
+        self.methods
+            .iter()
+            .any(|m| m.op_off < off && off < m.body_end)
+    }
+
     /// Does `name` appear as a NameSeg-shaped token anywhere in [start,
     /// end)? (caller search for rule-c)
     pub fn body_has_name(&self, start: usize, end: usize, name: &[u8; 4]) -> bool {
@@ -1010,6 +1053,17 @@ pub fn find_anchors(tables: &[TableScan], gpu_bus: u16) -> Anchors {
     }
 }
 
+/// Exact strong-anchor scope match (the root-port Device itself, not a
+/// descendant PowerResource/Device). Used by the auto capability gate
+/// for `_PR3` / `_S0W` direct children of that root port.
+pub fn chain_exact_anchor(a: &Anchors, chain: &[Container]) -> bool {
+    if !a.strong {
+        return false;
+    }
+    let cand = TableScan::chain_segs(chain);
+    a.strong_paths.iter().any(|p| *p == cand)
+}
+
 fn chain_anchored(a: &Anchors, chain: &[Container]) -> bool {
     if a.strong {
         let cand = TableScan::chain_segs(chain);
@@ -1024,7 +1078,7 @@ fn chain_anchored(a: &Anchors, chain: &[Container]) -> bool {
 
 #[derive(Debug, Clone)]
 pub struct Target {
-    pub rule: u8, // 'a' | 'b' | 'c'
+    pub rule: u8, // 'a' | 'b' | 'c' (scan) | 'd' _PR3 hide | 'e' _S0W gate (auto)
     /// index into the scanned table set
     pub table: usize,
     /// method identity for the v2 locator: name + parent PR + pick
@@ -1038,7 +1092,7 @@ pub struct Target {
     pub evidence: Vec<&'static str>,
 }
 
-fn path_str(chain: &[Container]) -> String {
+pub fn path_str(chain: &[Container]) -> String {
     if chain.is_empty() {
         return String::from("\\<root>");
     }
@@ -1229,6 +1283,7 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
         let m = Method {
             name: r.name.clone(),
             op_off: 0,
+            name_off: 0,
             body_start: r.body.0,
             body_end: r.body.1,
             flags: 0,

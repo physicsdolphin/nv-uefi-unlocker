@@ -277,3 +277,23 @@ fn synth_noop_edit_bytes_and_guards() {
     // keep the helper table live for the compiler
     assert!(!one.is_empty());
 }
+
+#[test]
+fn synth_rename_edit_and_guards() {
+    let tbl = fake_table(b"SSDT", b"Rename  ", b"\xaa_PR3");
+    let e = synth_rename_edit(&tbl, 37, b"_PR3", b"XPR3").expect("rename");
+    assert_eq!((e.off, e.len), (37, 4));
+    assert_eq!(&e.old[..4], b"_PR3");
+    assert_eq!(&e.new[..4], b"XPR3");
+    verify_edits(&tbl, &[e]).unwrap();
+    let mut patched = tbl.clone();
+    apply(&mut patched, &[e]);
+    verify_applied(&patched, b"SSDT", &[e]).unwrap();
+    assert!(checksum_ok(&patched));
+    // wrong old bytes / header / checksum / bounds refused
+    assert!(synth_rename_edit(&tbl, 37, b"XPR3", b"YPR3").is_err());
+    assert!(synth_rename_edit(&tbl, 9, b"_PR3", b"XPR3").is_err());
+    assert!(synth_rename_edit(&tbl, 36, b"_PR3", b"XPR3").is_err());
+    assert!(synth_rename_edit(&tbl, 38, b"_PR3", b"XPR3").is_err());
+    assert!(synth_rename_edit(&[0u8; 38], 37, b"_PR3", b"XPR3").is_err());
+}

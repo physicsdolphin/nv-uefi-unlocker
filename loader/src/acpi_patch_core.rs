@@ -192,6 +192,28 @@ pub fn synth_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, Patch
     Ok(Edit { off, old, new, len })
 }
 
+/// Build a same-length 4-byte NameSeg rename edit (e.g. hide `_PR3` by
+/// renaming it to `XPR3`). The old bytes are verified against the live
+/// table; no table length or package boundary moves.
+pub fn synth_rename_edit(
+    tbl: &[u8],
+    off: usize,
+    old_name: &[u8; 4],
+    new_name: &[u8; 4],
+) -> Result<Edit, PatchError> {
+    if off < HDR + 1 || off == CKSUM_OFF || off + 4 > tbl.len() {
+        return Err(PatchError::OutOfBounds { idx: 0 });
+    }
+    if &tbl[off..off + 4] != old_name {
+        return Err(PatchError::EditMismatch { idx: 0, off });
+    }
+    let mut old = [0u8; MAX_EDIT_BYTES];
+    let mut new = [0u8; MAX_EDIT_BYTES];
+    old[..4].copy_from_slice(old_name);
+    new[..4].copy_from_slice(new_name);
+    Ok(Edit { off, old, new, len: 4 })
+}
+
 /// Apply the edits and recompute the checksum (single place that writes).
 pub fn apply(tbl: &mut [u8], edits: &[Edit]) {
     for e in edits {

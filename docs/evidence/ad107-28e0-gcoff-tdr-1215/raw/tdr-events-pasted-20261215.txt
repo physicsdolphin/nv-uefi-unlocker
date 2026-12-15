@@ -1,0 +1,6 @@
+\Device\Video3
+32575b7c 000060d8 00000000 202f33f0 202f3460 202f34d2 202e6a4a 202e75b4
+\Device\Video3
+UCodeReset TDR occurred on GPUID:100
+\Device\Video3
+Resetting TDR occurred on GPUID:100

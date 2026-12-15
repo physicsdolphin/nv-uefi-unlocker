@@ -1,8 +1,11 @@
 //! Pure, host-testable core of the experimental descriptor-free `auto`
 //! tier of the `\tx-acpi-patch.txt` arm: one boot scans the live table
-//! set, classifies with the exact scan-tier rules, and turns every live
-//! target into a same-length Return(0)+NoOp edit - no descriptor file,
-//! no host round trip, no second boot.
+//! set, classifies with the exact scan-tier rules, and turns targets into
+//! same-length edits - no descriptor file, no host round trip, no second
+//! boot. GC6-capable root ports (`_OFF` containing `GC6I`) use the
+//! capability gate (`_PR3` -> `XPR3`, `_S0W` -> Return(0)) instead of
+//! lying no-ops on `_OFF`/`GC6I`, which would break driver-initiated
+//! GCOFF with a TDR; other targets keep Return(0)+NoOp.
 //!
 //! Safety boundary (constitution §1.1/§1.5/§1.7): auto has no external
 //! table-hash pin (the machine is new), so the gates moved into the
@@ -20,10 +23,13 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::acpi_patch_core::{self as pc, Edit};
-use crate::acpi_scan_core::{classify, find_anchors, TableScan, Target, MAX_TARGETS};
+use crate::acpi_scan_core::{
+    chain_exact_anchor, classify, find_anchors, path_str, Anchors, TableScan, Target, MAX_TARGETS,
+};
 
 /// Edits planned for one scanned table (index into the `TableScan`
 /// slice handed to `plan_auto`).
@@ -52,7 +58,188 @@ fn refused(targets: Vec<Target>, notes: Vec<String>, why: String) -> AutoPlan {
     }
 }
 
-/// Scan -> strong-anchor gate -> classify -> per-table no-op edits.
+/// Capability-gate strategy for root ports whose `_OFF` carries the
+/// deferred GC6 (`TDGC`/`DGCX` -> `GC6I`) path: instead of turning
+/// `_OFF`/`GC6I` into lying no-ops (which leaves the driver's GCOFF
+/// state machine expecting a transition the hardware never performed ->
+/// unresponsive GPU / UCodeReset TDR), hide the root port's `_PR3`
+/// (`_PR3` -> `XPR3`, same 4 bytes) and optionally neutralize `_S0W` to
+/// `Return(0)`. The OS then never negotiates D3cold/GCOFF for this port,
+/// while the real `_OFF`/`_ON`/`GC6I` and the direct GHelper `POFF`
+/// hot-switch path remain intact.
+fn capability_gate_targets(
+    tables: &[TableScan],
+    anchors: &Anchors,
+    old_targets: &[Target],
+    notes: &mut Vec<String>,
+) -> GateOutcome {
+    if !old_targets.iter().any(|t| {
+        t.rule == b'a'
+            && t.name == "_OFF"
+            && tables
+                .get(t.table)
+                .map(|tbl| tbl.body_has_name(t.body.0, t.body.1, b"GC6I"))
+                .unwrap_or(false)
+    }) {
+        return GateOutcome::NotApplicable;
+    }
+
+    let mut pr3: Vec<(usize, usize, usize, String)> = Vec::new(); // (table, op_off, name_off, chain_path)
+    for (ti, t) in tables.iter().enumerate() {
+        for m in &t.methods {
+            if m.name == "_PR3" {
+                // Reused TableScan after an in-place gate apply can carry
+                // a stale method name; treat the renamed bytes as already
+                // hidden rather than refusing.
+                if t.buf.get(m.name_off..m.name_off + 4) == Some(&b"XPR3"[..]) {
+                    continue;
+                }
+                let chain = t.chain_for(m.op_off);
+                if chain_exact_anchor(anchors, &chain) {
+                    pr3.push((ti, m.op_off, m.name_off, path_str(&chain)));
+                }
+            }
+        }
+        for (op_off, name_off, _end) in t.find_name_op_sites("_PR3") {
+            if t.inside_method_body(op_off) {
+                continue;
+            }
+            let chain = t.chain_for(op_off);
+            if chain_exact_anchor(anchors, &chain) {
+                pr3.push((ti, op_off, name_off, path_str(&chain)));
+            }
+        }
+    }
+    pr3.sort();
+    pr3.dedup();
+
+    if pr3.is_empty() {
+        // Already gated (idempotent replay): `_PR3` renamed to `XPR3`.
+        let mut xpr3 = Vec::new();
+        for (ti, t) in tables.iter().enumerate() {
+            for m in &t.methods {
+                let hidden = t.buf.get(m.name_off..m.name_off + 4) == Some(&b"XPR3"[..]);
+                if hidden {
+                    let chain = t.chain_for(m.op_off);
+                    if chain_exact_anchor(anchors, &chain) {
+                        xpr3.push((ti, m.op_off));
+                    }
+                }
+            }
+            for (op_off, _, _end) in t.find_name_op_sites("XPR3") {
+                if t.inside_method_body(op_off) {
+                    continue;
+                }
+                let chain = t.chain_for(op_off);
+                if chain_exact_anchor(anchors, &chain) {
+                    xpr3.push((ti, op_off));
+                }
+            }
+        }
+        xpr3.sort();
+        xpr3.dedup();
+        if !xpr3.is_empty() {
+            notes.push(format!(
+                "SKIP capability gate already applied (XPR3 present in anchored root-port scope; {} legacy target(s) untouched)",
+                old_targets.len()
+            ));
+            return GateOutcome::AlreadyApplied;
+        }
+        notes.push(String::from(
+            "capability gate unavailable: GC6-capable _OFF found but no anchored _PR3 in root-port scope",
+        ));
+        return GateOutcome::NotApplicable;
+    }
+    if pr3.len() != 1 {
+        return GateOutcome::Refuse(format!(
+            "ambiguous anchored _PR3 sites ({}) - refusing legacy _OFF/GC6I no-op fallback",
+            pr3.len()
+        ));
+    }
+    let (pr3_ti, pr3_op, pr3_name_off, pr3_path) = &pr3[0];
+    if tables[*pr3_ti].buf.get(*pr3_name_off..*pr3_name_off + 4) != Some(&b"_PR3"[..]) {
+        return GateOutcome::Refuse(format!(
+            "anchored _PR3 site at table {} offset {:#x} does not hold `_PR3` bytes",
+            pr3_ti, pr3_name_off
+        ));
+    }
+
+    // Optional `_S0W` direct child of the same exact anchor scope.
+    let mut s0w: Vec<(usize, usize, usize, usize, String)> = Vec::new(); // table, op, bs, be, path
+    for (ti, t) in tables.iter().enumerate() {
+        for m in &t.methods {
+            if m.name != "_S0W" {
+                continue;
+            }
+            let chain = t.chain_for(m.op_off);
+            if chain_exact_anchor(anchors, &chain) {
+                s0w.push((ti, m.op_off, m.body_start, m.body_end, path_str(&chain)));
+            }
+        }
+    }
+    s0w.sort();
+    s0w.dedup();
+    if s0w.len() > 1 {
+        notes.push(format!(
+            "capability gate: {} anchored _S0W sites - leaving _S0W untouched, gating _PR3 only",
+            s0w.len()
+        ));
+        s0w.clear();
+    }
+
+    for t in old_targets {
+        if t.rule == b'a' || t.rule == b'c' {
+            let parent = t
+                .parent
+                .as_ref()
+                .map(|p| format!("@PR {p}"))
+                .unwrap_or_default();
+            notes.push(format!(
+                "SKIP rule-{} {}{}: capability gate preferred (hide anchored _PR3{}; real _OFF/_ON/GC6I stay intact, avoids GCOFF state mismatch/TDR)",
+                char::from(t.rule),
+                t.name,
+                parent,
+                if s0w.is_empty() { String::new() } else { String::from(" + _S0W Return(0)") }
+            ));
+        }
+    }
+
+    let mut out = Vec::new();
+    out.push(Target {
+        rule: b'd',
+        table: *pr3_ti,
+        name: String::from("_PR3"),
+        parent: None,
+        pick: 1,
+        op_off: *pr3_op,
+        body: (*pr3_name_off, *pr3_name_off + 4),
+        chain_path: pr3_path.clone(),
+        evidence: vec!["_PR3"],
+    });
+    if let Some((ti, op, bs, be, cp)) = s0w.first() {
+        out.push(Target {
+            rule: b'e',
+            table: *ti,
+            name: String::from("_S0W"),
+            parent: None,
+            pick: 1,
+            op_off: *op,
+            body: (*bs, *be),
+            chain_path: cp.clone(),
+            evidence: tables[*ti].body_evidence(*bs, *be),
+        });
+    }
+    GateOutcome::Targets(out)
+}
+
+enum GateOutcome {
+    NotApplicable,
+    AlreadyApplied,
+    Targets(Vec<Target>),
+    Refuse(String),
+}
+
+/// Scan -> strong-anchor gate -> classify -> per-table edits.
 /// Pure: does not touch any table bytes.
 pub fn plan_auto(tables: &mut [TableScan], gpu_bus: u16) -> AutoPlan {
     let anchors = find_anchors(tables, gpu_bus);
@@ -74,7 +261,28 @@ pub fn plan_auto(tables: &mut [TableScan], gpu_bus: u16) -> AutoPlan {
         };
     }
 
-    let (targets, notes) = classify(tables, gpu_bus);
+    let (mut targets, mut notes) = classify(tables, gpu_bus);
+    if targets.is_empty() {
+        return AutoPlan {
+            targets,
+            notes,
+            tables: Vec::new(),
+            refusal: None,
+        };
+    }
+    match capability_gate_targets(tables, &anchors, &targets, &mut notes) {
+        GateOutcome::Targets(g) => targets = g,
+        GateOutcome::AlreadyApplied => {
+            return AutoPlan {
+                targets: Vec::new(),
+                notes,
+                tables: Vec::new(),
+                refusal: None,
+            };
+        }
+        GateOutcome::Refuse(why) => return refused(targets, notes, why),
+        GateOutcome::NotApplicable => {}
+    }
     if targets.is_empty() {
         return AutoPlan {
             targets,
@@ -124,12 +332,18 @@ pub fn plan_auto(tables: &mut [TableScan], gpu_bus: u16) -> AutoPlan {
         return refused(targets, notes, why);
     }
 
-    // Synthesize one same-length Return(0)+NoOp edit per target.
+    // Synthesize one same-length edit per target: rule-d hides `_PR3`
+    // by renaming the NameSeg, every other target gets Return(0)+NoOp.
     let mut per: Vec<Vec<Edit>> = (0..tables.len()).map(|_| Vec::new()).collect();
     'synth: for tgt in &targets {
         let ti = tgt.table;
         let (bs, be) = tgt.body;
-        match pc::synth_noop_edit(&tables[ti].buf, bs, be) {
+        let res = if tgt.rule == b'd' {
+            pc::synth_rename_edit(&tables[ti].buf, bs, b"_PR3", b"XPR3")
+        } else {
+            pc::synth_noop_edit(&tables[ti].buf, bs, be)
+        };
+        match res {
             Ok(e) => per[ti].push(e),
             Err(e) => {
                 let parent = tgt
