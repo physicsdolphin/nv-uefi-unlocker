@@ -353,6 +353,23 @@ ACPI 方法里（以下行号均为 19 表 dump 反编译结果，摘录见
    - 若 `PXP._ON` 已陷死等，重复热切换/重扫通常会一起卡住，重启是最稳妥
      恢复；若只是 `_ON` 未被触发/早退，单次补发 `DEVS(0,0)` 理论上可能
      拉起，但先抓证据再操作。
+6. **2026-12-15 现场补充（G614JV 业主实测）**：失败时独显在设备管理器里
+   **完全消失**（与纯核显模式同形），从未出现 code 43/10；恢复失败时
+   事件日志出现过 `\Device\UVMLiteController0x1`：
+   `CMDre 00000022 00003ffc ffffffff 00000007 ffffffff`。这与
+   [faq.md](faq.md) 的 2026-11-22 离电启动 RTD3 边界记录同签名
+   （`0xffffffff` BAR 读数 = 卡不在供电/链路态，NVIDIA 内核栈在访问
+   未上电 GPU）。结合“设备完全消失”可排除“设备已枚举但驱动绑定失败”：
+   失败点在 **Windows 没有重新建立 10DE devnode**——即 `PEGP._STA` 仍
+   返回 0（`CUMA` 仍为 1 / `_EJ0` 晚到）、`Notify(PEGP,0)`/`Notify
+   (PC00,0)` 未被 PnP 消费、或上电/链路未完成（`PXP._ON` 早退或死等）
+   三者之一。下次复现可先比较事件时间戳与 GHelper `log.txt` 的
+   `Running eco command 1/0`：若 `CMDre ... ffffffff` 发生在 eco 点击
+   附近，可能是断电瞬间驱动拆除噪声；若发生在 Standard 点击之后，则
+   是恢复失败指纹。另可先试不改代码的 `pnputil /scan-devices`
+   （设备管理器“扫描检测硬件改动”）：若独显回来，说明是 Bus Check/
+   重枚举未消费而非 `PXP._ON` 死锁；若不回来且 GHelper log 卡 ~25s，
+   优先怀疑 `PXP._ON` 的无超时 `VEID` 等待或 `_ON` 未成功执行。
 
 ## 6. 复现与产物
 
