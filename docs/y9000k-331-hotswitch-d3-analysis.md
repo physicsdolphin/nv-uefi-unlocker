@@ -342,6 +342,8 @@ v1 轮：`ssdt-0a` 只 no-op 了 `PXP._OFF`（`GC6I` 描述符因混合表 hash 
    （例如改 `_EJ0` 走独立断电路径、处理 `M239`/`HTPL` 门，同时继续封
    `_PR3`/`_OSC` 的断电路径），不属于当前 `scan/patch/all/D3/GC6` 自动档
    能力；且任何一次成功热切换都会物理断电丢失解锁，仍需下次 loader 重放。
+   精细手术的分层设计（调用边 no-op、标准电源契约门、守卫/跳板与表注入）见
+   [acpi-patch-fine-grained-surgery.md](acpi-patch-fine-grained-surgery.md)。
 
 ## 6. 证据与复现
 
