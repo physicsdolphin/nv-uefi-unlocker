@@ -85,6 +85,67 @@ fn scope_abs(path_segs: &[&str], body: &[u8]) -> Vec<u8> {
     sc
 }
 
+// Helpers for L1 call-edge synthetic tables.
+fn call_name(parents: usize, segs: &[&str]) -> Vec<u8> {
+    let mut v = vec![0x5E; parents];
+    if segs.len() == 1 {
+        v.extend_from_slice(segs[0].as_bytes());
+    } else if segs.len() == 2 {
+        v.push(0x2E);
+        for s in segs {
+            v.extend_from_slice(s.as_bytes());
+        }
+    } else {
+        v.push(0x2F);
+        v.push(segs.len() as u8);
+        for s in segs {
+            v.extend_from_slice(s.as_bytes());
+        }
+    }
+    v
+}
+
+fn call_name_abs(segs: &[&str]) -> Vec<u8> {
+    let mut v = vec![0x5C];
+    if segs.len() == 1 {
+        v.extend_from_slice(segs[0].as_bytes());
+    } else if segs.len() == 2 {
+        v.push(0x2E);
+        for s in segs {
+            v.extend_from_slice(s.as_bytes());
+        }
+    } else {
+        v.push(0x2F);
+        v.push(segs.len() as u8);
+        for s in segs {
+            v.extend_from_slice(s.as_bytes());
+        }
+    }
+    v
+}
+
+fn external_method(segs: &[&str], argc: u8) -> Vec<u8> {
+    let mut v = vec![0x15, 0x5C, 0x2F, segs.len() as u8];
+    for s in segs {
+        v.extend_from_slice(s.as_bytes());
+    }
+    v.push(8); // MethodObj
+    v.push(argc);
+    v
+}
+
+fn device(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut d = vec![0x5B, 0x82];
+    d.extend_from_slice(&pkg1(&cat(&[name.as_bytes(), body])));
+    d
+}
+
+fn if_zero(body: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xA0];
+    v.extend_from_slice(&pkg1(&cat(&[&[0x00u8], body])));
+    v
+}
+
 fn name_dword(name: &str, v: u32) -> Vec<u8> {
     let mut n = vec![0x08];
     n.extend_from_slice(&seg(name));
@@ -675,5 +736,197 @@ fn real_y9000k_hybrid_parity() {
     // picks match the shipped round-2 descriptor
     let pxp = targets.iter().find(|r| r.name == "_OFF").expect("pxp");
     assert_eq!(pxp.pick, 6, "PXP._OFF pick must be 6");
+
+    // L1 call-edge locator on the real DSDT:
+    // - platform _OSC (caller-parent _SB_) calls ^PC00.PEG1.PEGP._OFF();
+    // - VDOF calls ^^PEG1.POFF() among many per-port POFF calls.
+    let dsdt = tables
+        .iter()
+        .find(|t| &t.buf[..4] == b"DSDT")
+        .expect("DSDT present");
+    let site = dsdt
+        .locate_call("_OFF", "_OSC", Some("PEGP"), Some("_SB_"), None, None)
+        .expect("platform _OSC -> PEGP._OFF call site");
+    assert_eq!(site.segs, vec!["PC00", "PEG1", "PEGP", "_OFF"]);
+    assert_eq!(site.parents, 1);
+    assert_eq!((site.start, site.end), (0x21f28, 0x21f3b));
+    assert_eq!(site.end - site.start, 19);
+    assert_eq!(
+        &dsdt.buf[site.start..site.end],
+        b"\x5e\x2f\x04PC00PEG1PEGP_OFF"
+    );
+    let poff = match dsdt.locate_call("POFF", "VDOF", Some("PEG1"), None, None, None) {
+        Ok(s) => s,
+        Err(e) => {
+            let detail = dsdt.calls_in_named_method("VDOF", None, None);
+            panic!("VDOF -> PEG1.POFF call site failed: {e:?}; detail={detail:?}");
+        }
+    };
+    assert_eq!(poff.segs, vec!["PEG1", "POFF"]);
+    assert_eq!(poff.parents, 2);
+    assert_eq!((poff.start, poff.end), (0x67391, 0x6739c));
+    assert_eq!(poff.end - poff.start, 11);
+    assert_eq!(
+        &dsdt.buf[poff.start..poff.end],
+        b"\x5e\x5e\x2ePEG1POFF"
+    );
+}
+
+#[test]
+fn synthetic_call_locator_and_via() {
+    let call1 = call_name(2, &["PEG1", "POFF"]);
+    let call2 = call_name(2, &["PEG2", "POFF"]);
+    let calls = cat(&[&if_zero(&call1), &if_zero(&call2)]);
+    let caller = method("CALL", &calls);
+    let scope = scope_abs(&["_SB_", "PCI0", "VMD0"], &caller);
+    let body = cat(&[
+        &external_method(&["_SB_", "PCI0", "PEG1", "POFF"], 0),
+        &external_method(&["_SB_", "PCI0", "PEG2", "POFF"], 0),
+        &scope,
+    ]);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+
+    let all = t
+        .calls_in_named_method("CALL", None, None)
+        .expect("caller parses");
+    assert_eq!(all.len(), 2, "calls: {all:?}");
+    assert_eq!(all[0].segs, vec!["PEG1", "POFF"]);
+    assert_eq!(all[1].segs, vec!["PEG2", "POFF"]);
+
+    let s1 = t
+        .locate_call("POFF", "CALL", Some("PEG1"), None, None, None)
+        .expect("via PEG1 unique");
+    assert_eq!(&t.buf[s1.start..s1.end], &call1[..]);
+    assert_eq!(s1.parents, 2);
+    assert_eq!(s1.end - s1.start, 11);
+
+    assert!(
+        t.locate_call("POFF", "CALL", None, None, None, None).is_err(),
+        "two POFF calls without via/pick must refuse"
+    );
+    let s2 = t
+        .locate_call("POFF", "CALL", None, None, None, Some(2))
+        .expect("pick 2 selects PEG2");
+    assert_eq!(&t.buf[s2.start..s2.end], &call2[..]);
+    assert!(
+        t.locate_call("POFF", "CALL", Some("PEG9"), None, None, None).is_err(),
+        "unknown via must refuse"
+    );
+}
+
+#[test]
+fn synthetic_call_rejects_non_statement_and_unknown() {
+    // Return(PEG1.POFF()) is an expression, not a standalone statement.
+    let mut expr_body = vec![0xA4];
+    expr_body.extend_from_slice(&call_name(2, &["PEG1", "POFF"]));
+    let expr = method("EXPR", &expr_body);
+
+    // FOO_ takes one argument: standalone invocation consumes Zero and is
+    // not a zero-arg call site.
+    let mut args_body = call_name(2, &["PEG1", "FOO_"]);
+    args_body.push(0x00); // Zero argument
+    let args = method("ARGS", &args_body);
+
+    // Unknown standalone NameString cannot be proven zero-arg.
+    let unkn = method("UNKN", &call_name(0, &["NOPE"]));
+
+    let scope_expr = scope_abs(&["_SB_", "PCI0", "VMD0"], &expr);
+    let scope_args = scope_abs(&["_SB_", "PCI0", "VMD0"], &args);
+    let scope_unkn = scope_abs(&["_SB_", "PCI0", "VMD0"], &unkn);
+    for (scope, name, callee) in [
+        (scope_expr, "EXPR", "POFF"),
+        (scope_args, "ARGS", "FOO_"),
+        (scope_unkn, "UNKN", "NOPE"),
+    ] {
+        let body = cat(&[
+            &external_method(&["_SB_", "PCI0", "PEG1", "POFF"], 0),
+            &external_method(&["_SB_", "PCI0", "PEG1", "FOO_"], 1),
+            &scope,
+        ]);
+        let mut tbl = header(b"SSDT", body.len());
+        tbl.extend_from_slice(&body);
+        let t = TableScan::new(tbl).expect("table ok");
+        if name == "UNKN" {
+            assert!(t.calls_in_named_method("UNKN", None, None).is_err());
+        } else {
+            let calls = t
+                .calls_in_named_method(name, None, None)
+                .unwrap_or_else(|e| panic!("{name} parse failed: {e}"));
+            assert!(calls.is_empty(), "{name} should not record calls: {calls:?}");
+            assert!(
+                t.locate_call(callee, name, None, None, None, None).is_err(),
+                "{name} call must not resolve"
+            );
+        }
+    }
+}
+
+#[test]
+fn synthetic_call_edge_noop_preserves_rest_of_method() {
+    let call1 = call_name(2, &["PEG1", "POFF"]);
+    let call2 = call_name(2, &["PEG2", "POFF"]);
+    let calls = cat(&[&if_zero(&call1), &if_zero(&call2)]);
+    let caller = method("CALL", &calls);
+    let scope = scope_abs(&["_SB_", "PCI0", "VMD0"], &caller);
+    let body = cat(&[
+        &external_method(&["_SB_", "PCI0", "PEG1", "POFF"], 0),
+        &external_method(&["_SB_", "PCI0", "PEG2", "POFF"], 0),
+        &scope,
+    ]);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut tbl);
+    let t = TableScan::new(tbl.clone()).expect("table ok");
+    let site = t
+        .locate_call("POFF", "CALL", Some("PEG1"), None, None, None)
+        .expect("call site");
+    let edit = acpi_patch_core::synth_call_noop_edit(&tbl, site.start, site.end)
+        .expect("call edit");
+    acpi_patch_core::verify_edits(&tbl, &[edit]).unwrap();
+    let mut patched = tbl.clone();
+    acpi_patch_core::apply(&mut patched, &[edit]);
+    acpi_patch_core::verify_applied(&patched, b"SSDT", &[edit]).unwrap();
+    assert!(acpi_patch_core::checksum_ok(&patched));
+    assert_eq!(&patched[site.start..site.end], &vec![0xA3u8; call1.len()][..]);
+    // The second call and the enclosing If/NoOp bytes were not touched.
+    let t2 = TableScan::new(patched.clone()).expect("patched table parses");
+    let remaining = t2
+        .calls_in_named_method("CALL", None, None)
+        .expect("patched caller still parses");
+    assert_eq!(remaining.len(), 1, "only PEG2.POFF remains: {remaining:?}");
+    assert_eq!(remaining[0].segs, vec!["PEG2", "POFF"]);
+    acpi_patch_core::rollback(&mut patched, &[edit]);
+    assert_eq!(patched, tbl, "rollback restores original bytes exactly");
+}
+
+#[test]
+fn synthetic_call_caller_parent_disambiguates() {
+    let inner_call = call_name_abs(&["_SB_", "PC00", "PEG1", "POFF"]);
+    let inner_osc = method("_OSC", &inner_call);
+    let pc00 = device("PC00", &inner_osc);
+    let outer_osc = method("_OSC", &[]);
+    let scope = scope_abs(&["_SB_"], &cat(&[&pc00, &outer_osc]));
+    let body = cat(&[
+        &external_method(&["_SB_", "PC00", "PEG1", "POFF"], 0),
+        &scope,
+    ]);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+
+    assert!(t.calls_in_named_method("_OSC", None, None).is_err());
+    let inner = t
+        .calls_in_named_method("_OSC", Some("PC00"), None)
+        .expect("PC00 _OSC");
+    assert_eq!(inner.len(), 1);
+    let outer = t
+        .calls_in_named_method("_OSC", Some("_SB_"), None)
+        .expect("_SB _OSC");
+    assert!(outer.is_empty());
+    assert!(t
+        .calls_in_named_method("_OSC", None, Some(1))
+        .is_ok());
 }
 

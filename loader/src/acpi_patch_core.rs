@@ -52,7 +52,7 @@ pub struct Edit {
     pub len: usize,
 }
 
-/// One edit line in the descriptor. Two forms:
+/// One edit line in the descriptor. Three forms:
 /// - Offset: the original byte-addressed edit (hash-pinned, old bytes
 ///   verified pre-write) - fully self-contained.
 /// - Locator: `edit method NAME [parent PR] [pick N]` - the loader
@@ -60,6 +60,12 @@ pub struct Edit {
 ///   structural rules as the scan tier) and builds a same-length
 ///   Return(0)+NoOp edit. The table hash pin still gates everything;
 ///   the locator only removes the offset arithmetic from the artifact.
+/// - Call locator: `edit call CALLEE in CALLER [via SEG]
+///   [caller-parent SEG] [caller-pick N] [pick N]` - L1 call-edge
+///   surgery. The loader parses CALLER's AML method body, resolves one
+///   standalone zero-argument call statement to CALLEE, and replaces
+///   only that call's NameString bytes with same-length NoOp bytes; the
+///   original method body stays live for explicit paths.
 #[derive(Debug, Clone)]
 pub enum EditSpec {
     Offset(Edit),
@@ -67,6 +73,14 @@ pub enum EditSpec {
         name: String,
         parent: Option<String>,
         pick: usize,
+    },
+    Call {
+        callee: String,
+        caller: String,
+        via: Option<String>,
+        caller_parent: Option<String>,
+        caller_pick: Option<usize>,
+        pick: Option<usize>,
     },
 }
 
@@ -199,6 +213,29 @@ pub fn synth_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, Patch
     Ok(Edit { off, old, new, len })
 }
 
+/// Build the same-length NoOp-only edit for a standalone zero-argument
+/// call statement: the call's entire NameString window becomes `0xA3`
+/// fill, removing the call term while leaving the rest of the method
+/// body (and every other call site) untouched. Minimum NameString is a
+/// 4-byte NameSeg; anything shorter or longer than `MAX_EDIT_BYTES` is
+/// refused.
+pub fn synth_call_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, PatchError> {
+    if off < HDR + 1 || off == CKSUM_OFF || end > tbl.len() || end <= off {
+        return Err(PatchError::OutOfBounds { idx: 0 });
+    }
+    let len = end - off;
+    if len < 4 || len > MAX_EDIT_BYTES {
+        return Err(PatchError::InvalidBody { len });
+    }
+    let mut old = [0u8; MAX_EDIT_BYTES];
+    let mut new = [0u8; MAX_EDIT_BYTES];
+    old[..len].copy_from_slice(&tbl[off..end]);
+    for b in new[..len].iter_mut() {
+        *b = 0xA3;
+    }
+    Ok(Edit { off, old, new, len })
+}
+
 /// Apply the edits and recompute the checksum (single place that writes).
 pub fn apply(tbl: &mut [u8], edits: &[Edit]) {
     for e in edits {
@@ -295,6 +332,13 @@ fn trim(line: &[u8]) -> &[u8] {
         e -= 1;
     }
     &s[..e]
+}
+
+fn parse_nameseg(tok: &[u8], what: &'static str) -> Result<String, PatchError> {
+    if tok.len() != 4 || !tok.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_') {
+        return Err(PatchError::Parse(what));
+    }
+    Ok(String::from_utf8_lossy(tok).into_owned())
 }
 
 /// Parse the whole descriptor file. Fail closed: any malformed line
@@ -421,6 +465,102 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                     d.edits.push(EditSpec::Locator {
                         name: alloc::string::String::from_utf8_lossy(name).into_owned(),
                         parent,
+                        pick,
+                    });
+                } else if second == b"call" {
+                    // Call locator form:
+                    // edit call CALLEE in CALLER [via SEG]
+                    //     [caller-parent SEG] [caller-pick N] [pick N]
+                    let callee_tok =
+                        tok.next().ok_or(PatchError::Parse("edit call needs a callee"))?;
+                    let callee = parse_nameseg(
+                        callee_tok,
+                        "edit call callee must be a 4-char NameSeg",
+                    )?;
+                    let in_tok = tok
+                        .next()
+                        .ok_or(PatchError::Parse("edit call needs `in CALLER`"))?;
+                    if in_tok != b"in" {
+                        return Err(PatchError::Parse("edit call syntax: CALLEE in CALLER"));
+                    }
+                    let caller_tok =
+                        tok.next().ok_or(PatchError::Parse("edit call needs a caller"))?;
+                    let caller = parse_nameseg(
+                        caller_tok,
+                        "edit call caller must be a 4-char NameSeg",
+                    )?;
+                    let mut via: Option<String> = None;
+                    let mut caller_parent: Option<String> = None;
+                    let mut caller_pick: Option<usize> = None;
+                    let mut pick: Option<usize> = None;
+                    loop {
+                        match tok.next() {
+                            None => break,
+                            Some(b"via") => {
+                                if via.is_some() {
+                                    return Err(PatchError::Parse("duplicate via"));
+                                }
+                                let v =
+                                    tok.next().ok_or(PatchError::Parse("via needs a value"))?;
+                                via = Some(parse_nameseg(
+                                    v,
+                                    "via must be a 4-char NameSeg",
+                                )?);
+                            }
+                            Some(b"caller-parent") => {
+                                if caller_parent.is_some() {
+                                    return Err(PatchError::Parse("duplicate caller-parent"));
+                                }
+                                let v = tok.next().ok_or(PatchError::Parse(
+                                    "caller-parent needs a value",
+                                ))?;
+                                caller_parent = Some(parse_nameseg(
+                                    v,
+                                    "caller-parent must be a 4-char NameSeg",
+                                )?);
+                            }
+                            Some(b"caller-pick") => {
+                                if caller_pick.is_some() {
+                                    return Err(PatchError::Parse("duplicate caller-pick"));
+                                }
+                                let v = tok.next().ok_or(PatchError::Parse(
+                                    "caller-pick needs a value",
+                                ))?;
+                                let n = parse_u64(v)
+                                    .ok_or(PatchError::Parse("caller-pick is not a number"))?
+                                    as usize;
+                                if n == 0 {
+                                    return Err(PatchError::Parse("caller-pick is 1-based"));
+                                }
+                                caller_pick = Some(n);
+                            }
+                            Some(b"pick") => {
+                                if pick.is_some() {
+                                    return Err(PatchError::Parse("duplicate pick"));
+                                }
+                                let v =
+                                    tok.next().ok_or(PatchError::Parse("pick needs a value"))?;
+                                let n = parse_u64(v)
+                                    .ok_or(PatchError::Parse("pick is not a number"))?
+                                    as usize;
+                                if n == 0 {
+                                    return Err(PatchError::Parse("pick is 1-based"));
+                                }
+                                pick = Some(n);
+                            }
+                            Some(_) => {
+                                return Err(PatchError::Parse(
+                                    "edit call takes callee/in/caller/via/caller-parent/caller-pick/pick only",
+                                ));
+                            }
+                        }
+                    }
+                    d.edits.push(EditSpec::Call {
+                        callee,
+                        caller,
+                        via,
+                        caller_parent,
+                        caller_pick,
                         pick,
                     });
                 } else {

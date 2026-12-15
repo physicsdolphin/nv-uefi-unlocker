@@ -300,3 +300,104 @@ fn synth_noop_edit_bytes_and_guards() {
     // keep the helper table live for the compiler
     assert!(!one.is_empty());
 }
+
+#[test]
+fn parse_call_locator_forms_and_refusals() {
+    let hash = hex(&[0xabu8; 32]);
+    let full = format!(
+        "table DSDT CB-01\nsha256 {hash}\n\
+         edit call _OFF in _OSC via PEGP caller-parent _SB_ caller-pick 2 pick 3\n"
+    );
+    let (mode, descs) = parse_full(full.as_bytes()).expect("call locator parses");
+    assert_eq!(mode, ArmMode::Patch);
+    assert_eq!(descs.len(), 1);
+    match &descs[0].edits[0] {
+        EditSpec::Call {
+            callee,
+            caller,
+            via,
+            caller_parent,
+            caller_pick,
+            pick,
+        } => {
+            assert_eq!(callee, "_OFF");
+            assert_eq!(caller, "_OSC");
+            assert_eq!(via.as_deref(), Some("PEGP"));
+            assert_eq!(caller_parent.as_deref(), Some("_SB_"));
+            assert_eq!(*caller_pick, Some(2));
+            assert_eq!(*pick, Some(3));
+        }
+        other => panic!("wrong edit spec: {other:?}"),
+    }
+    let minimal = format!("table SSDT Foo\nsha256 {hash}\nedit call POFF in VDOF\n");
+    let (_, descs) = parse_full(minimal.as_bytes()).expect("minimal call locator parses");
+    match &descs[0].edits[0] {
+        EditSpec::Call {
+            via,
+            caller_parent,
+            caller_pick,
+            pick,
+            ..
+        } => {
+            assert!(via.is_none());
+            assert!(caller_parent.is_none());
+            assert!(caller_pick.is_none());
+            assert!(pick.is_none());
+        }
+        other => panic!("wrong edit spec: {other:?}"),
+    }
+    for bad in [
+        "edit call _OFF _OSC",
+        "edit call _OFF in",
+        "edit call OFF in _OSC",
+        "edit call _OFF in OSC",
+        "edit call _OFF in _OSC via PEG",
+        "edit call _OFF in _OSC caller-parent PC0",
+        "edit call _OFF in _OSC caller-pick 0",
+        "edit call _OFF in _OSC pick 0",
+        "edit call _OFF in _OSC via PEGP via PEGP",
+        "edit call _OFF in _OSC caller-pick 1 caller-pick 2",
+        "edit call _OFF in _OSC pick 1 pick 2",
+        "edit call _OFF in _OSC bogus 1",
+    ] {
+        let text = format!("table DSDT CB-01\nsha256 {hash}\n{bad}\n");
+        assert!(
+            matches!(parse_full(text.as_bytes()), Err(PatchError::Parse(_))),
+            "must refuse: {bad}"
+        );
+    }
+}
+
+#[test]
+fn synth_call_noop_edit_bytes_and_guards() {
+    let tbl = fake_table(b"DSDT", b"CallTst ", &vec![0xaa; 40]);
+    let off = 36 + 4;
+    let e = synth_call_noop_edit(&tbl, off, off + 11).expect("11-byte NameString valid");
+    assert_eq!((e.off, e.len), (off, 11));
+    assert_eq!(&e.old[..11], &tbl[off..off + 11]);
+    assert_eq!(&e.new[..11], &[0xa3; 11]);
+    verify_edits(&tbl, &[e]).unwrap();
+    let mut patched = tbl.clone();
+    apply(&mut patched, &[e]);
+    verify_applied(&patched, b"DSDT", &[e]).unwrap();
+    assert!(checksum_ok(&patched));
+    assert_eq!(&patched[off..off + 11], &[0xa3; 11]);
+    rollback(&mut patched, &[e]);
+    assert_eq!(patched, tbl);
+
+    assert!(matches!(
+        synth_call_noop_edit(&tbl, off, off + 3),
+        Err(PatchError::InvalidBody { len: 3 })
+    ));
+    assert!(synth_call_noop_edit(&tbl, 9, 13).is_err());
+    assert!(synth_call_noop_edit(&tbl, 35, 39).is_err());
+    assert!(synth_call_noop_edit(&tbl, off, off).is_err());
+    assert!(synth_call_noop_edit(&tbl, off, tbl.len() + 1).is_err());
+
+    let big = fake_table(b"SSDT", b"BigCall ", &vec![0xaa; MAX_EDIT_BYTES + 8]);
+    assert!(matches!(
+        synth_call_noop_edit(&big, 37, 37 + MAX_EDIT_BYTES + 1),
+        Err(PatchError::InvalidBody { .. })
+    ));
+    assert!(synth_call_noop_edit(&big, 37, 37 + MAX_EDIT_BYTES).is_ok());
+}

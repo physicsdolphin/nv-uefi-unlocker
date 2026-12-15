@@ -198,3 +198,54 @@ ambient 上下文的独立调用语句等长替换为 NoOp（`0xA3` 填充），
 失败全 boot 回滚 + 默认 off + 每引导重放"，精细档只是在策略层减少误伤，不放松
 安全宪法。当前整方法 no-op 仍是退路（尤其当调用图/守卫无法可靠生成时，
 fail-closed 地禁止热切换/提示冲突，胜过生成未知语义的补丁）。
+
+## 6. L1 调用边原语落地（2026-12-16，实验档）
+
+本轮先落地 **S1 的写原语与宿主生成器**（S0 自动 scan 报告与自动档选择仍待做；
+没有新增 tx.ini 档位，只在既有 `mode patch` 描述符中增加一种定位行）：
+
+```text
+edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N]
+```
+
+- **写什么**：loader 在匹配表（整表 SHA-256 pin 不变）中解析 `CALLER` 方法体的完整
+  AML TermList，证明目标调用是**独立语句位置、零参数、可解析到明确方法定义/External
+  声明**的 `CALLEE()` 调用，然后只把该调用的 NameString 字节（含 `\`/`^`/Dual/Multi
+  前缀）等长替换为 `0xA3` NoOp。方法体其余字节、其他调用点、断轨原语方法本身都
+  不动，因此 `_EJ0 → PXP._OFF → POFF` 等显式路径保留原厂语义。
+- **拒绝面（fail-closed）**：表达式中的调用（如 `Return(FOO())`）、带参数的调用、
+  未解析的独立 NameString、未知 opcode/截断包、未闭合方法体、调用/调用者歧义、
+  `via`/`caller-parent`/`caller-pick`/`pick` 过滤后不唯一，均拒绝整条描述符，且
+  仍遵守先验旧字节、写后读回、失败回滚、校验和重算的既有事务纪律。
+- **定位语义**：
+  - `in CALLER`：方法名（4 字符 NameSeg）；`caller-parent` 过滤调用者直接容器名
+    （如 `_SB_`/`PC00`），`caller-pick` 是按文件序的 1-based 候选选择；
+  - `via SEG`：要求被调 NamePath 中、`CALLEE` 之前的某段等于 `SEG`（如
+    `^PC00.PEG1.PEGP._OFF` 的 `via PEGP`、`^^PEG1.POFF` 的 `via PEG1`）；
+  - `pick N`：匹配调用点多于一个时的 1-based 选择；默认要求唯一。
+- **代码位置**：
+  - 解析/定位：`loader/src/acpi_call_core.rs`（由 `acpi_scan_core.rs` 引入）+
+    `acpi_scan_core.rs` 的 `TableScan::calls_in_named_method` / `locate_call`；
+  - 描述符语法/合成：`loader/src/acpi_patch_core.rs`
+    （`EditSpec::Call`、`synth_call_noop_edit`）与 `acpi_patch.rs::resolve_edits`；
+  - 宿主生成器：`tools/acpi_patch_gen.py --noop-call CALLEE --caller CALLER
+    [--via SEG] [--caller-parent SEG] [--caller-pick N] [--pick N]`，默认输出上述
+    `edit call ...` 定位行；可选 `--iasl` 做补丁后反汇编往返校验（当前环境无
+    iasl 时用 `--no-iasl`，真机前仍建议在装有 iasl 的机器上复验）；
+  - 回归：`sim/tests/acpi_scan.rs`（合成表 + Y9000K 真实 DSDT 的
+    `_SB._OSC → ^PC00.PEG1.PEGP._OFF` 与 `VDOF → ^^PEG1.POFF`）、
+    `sim/tests/acpi_patch.rs`（描述符/合成器）、
+    `tools/tests/test_acpi_patch_gen_call.py`（Python twin 与 `python -I` CLI）。
+- **Y9000K 验证样例**（混合态 DSDT `44504faa…`）：
+
+  ```text
+  edit call _OFF in _OSC via PEGP caller-parent _SB_
+  edit call POFF in VDOF via PEG1
+  ```
+
+  分别解析到 DSDT `@0x21f28..0x21f3b`（19B）与 `@0x67391..0x6739c`（11B），
+  只删 `_OSC` 的 `PEGP._OFF()` 与 `VDOF` 的 `PEG1.POFF()` 调用边；是否真正
+  解决 Y9000K 混合保解锁仍取决于 S2 的 ACPI 核心 D3 触发（`PXP._OFF` 的
+  `_PR3` 自动 `_OFF`）与 `HTPL` 的 `M239` 状态门，需另行消融与现场验证。
+  另注意 `_OSC` 自身若由 ACPI 核心触发仍会走 `PXP._OFF` 之外路径，完整组合
+  需连同 `_PR3`/D3 与 `M239` 一起验证，不能把本原语当成已完成的自动档。

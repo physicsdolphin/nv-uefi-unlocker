@@ -637,8 +637,10 @@ fn hash_str(h: &[u8; 32]) -> String {
 
 /// Resolve one descriptor's edits against the LIVE table bytes: Offset
 /// specs copy through; Locator specs resolve through the structural
-/// scanner into same-length Return(0)+NoOp edits. Fail-closed: any
-/// unresolved locator refuses the whole descriptor.
+/// scanner into same-length Return(0)+NoOp edits; Call locators resolve
+/// an AML standalone zero-arg call statement into a same-length NoOp
+/// edit. Fail-closed: any unresolved locator refuses the whole
+/// descriptor.
 fn resolve_edits(tbl: &[u8], d: &Desc) -> Result<Vec<Edit>, PatchError> {
     let mut out: Vec<Edit> = Vec::new();
     let mut scan_cache: Option<TableScan> = None;
@@ -664,6 +666,50 @@ fn resolve_edits(tbl: &[u8], d: &Desc) -> Result<Vec<Edit>, PatchError> {
                         .map(|p| format!(" in PR {p}"))
                         .unwrap_or_default(),
                     len
+                );
+                out.push(edit);
+            }
+            EditSpec::Call {
+                callee,
+                caller,
+                via,
+                caller_parent,
+                caller_pick,
+                pick,
+            } => {
+                if scan_cache.is_none() {
+                    scan_cache =
+                        Some(TableScan::new(tbl.to_vec()).map_err(|_| PatchError::Ambiguous)?);
+                }
+                let t = scan_cache.as_ref().expect("cached scan");
+                let site = t
+                    .locate_call(
+                        callee,
+                        caller,
+                        via.as_deref(),
+                        caller_parent.as_deref(),
+                        *caller_pick,
+                        *pick,
+                    )
+                    .map_err(|_| PatchError::Locator { idx })?;
+                let bs = site.start;
+                let be = site.end;
+                let edit = pc::synth_call_noop_edit(tbl, bs, be)
+                    .map_err(|_| PatchError::Locator { idx })?;
+                let len = edit.len;
+                info!(
+                    "ACPI-PATCH:   call edit {idx}: {callee}() in {caller}{}{}{} pick {:?} -> @{bs:#x}..{be:#x} ({len} bytes, NoOp)",
+                    via.as_ref()
+                        .map(|v| format!(" via {v}"))
+                        .unwrap_or_default(),
+                    caller_parent
+                        .as_ref()
+                        .map(|p| format!(" caller-parent {p}"))
+                        .unwrap_or_default(),
+                    caller_pick
+                        .map(|n| format!(" caller-pick {n}"))
+                        .unwrap_or_default(),
+                    pick.unwrap_or(1),
                 );
                 out.push(edit);
             }

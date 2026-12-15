@@ -36,6 +36,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[path = "acpi_call_core.rs"]
+mod acpi_call_core;
+
 // ---------------------------------------------------------------------------
 // Caps - every unbounded shape gets one; exceeding is a refusal, not a
 // heuristic.
