@@ -102,9 +102,16 @@ raw 森林兜底。实现过程中暴露的真实多样性陷阱，每一条都�
    规则号、证据链、锚路径——足以 `--from-scan` 机械转 v2 描述符。
 2. v2 描述符定位行 `edit method NAME [parent PR] [pick N]`——定位逻辑进 loader
    （与本研究同一套结构规则），hash 钉 + 先验后写 + 读回回滚纪律不变。
-3. auto 档（描述符缺席，loader 自判自补）的门槛：本研究精度指标（当前 3/3 PASS、
-   假阳性 0）+ 语料扩样后仍 100%，+ 每 boot CONFIRM + 锚缺失即拒 + 读回回滚。
-   语料未扩样前 auto 档按实验档对待、单独立项（宪法 §1.7 写类门控）。
+3. auto 档（描述符缺席，loader 自判自补）已在 v2.2.3-acpi.6 落地为
+   **实验档**（默认 off；显式 `tx.ini acpi_patch = auto` 或仅含 `mode auto` 的
+   `\tx-acpi-patch.txt`）：强制强 `_ADR` 锚（弱锚/无锚永不写），复用规则 a/b/c，
+   同引导合成同长 `Return(0)+NoOp` edit，全部目标先验后写、逐表读回、失败回滚
+   本 boot 全部改动；靶数/重复表/非法体窗/重叠体窗均全拒。无外部整表 hash 钉
+   （新机器首次见面），以强锚 + caps + 读回回滚 + CONFIRM 通过分支兜底。OVMF
+   接线冒烟见 [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)；正向写路径由
+   宿主 sim 金标（TU106 全 9 表 `plan_auto` → PG00._OFF 0x5df..0x5f9 → 应用
+   读回 → 重扫 SKIP neutralized）覆盖。真机复测（G614JV 单引导）待做；语料
+   precision 仍是 3 机 4 模态、假阳性 0（G614JV 现场 scan 见下）。
    **scan 档真机首验已完成**（2026-12-15 TU106：1 靶金标命中，
    [tu106-scan-redo-1215](evidence/tu106-scan-redo-1215/README.md)）；
    随后的 patch 轮 locator 真机读回 FINAL 1/1——scan→patch 阶梯闭环。

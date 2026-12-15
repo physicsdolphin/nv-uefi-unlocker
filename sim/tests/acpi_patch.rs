@@ -219,3 +219,61 @@ fn token_matches_acpi_padding() {
     assert!(token_matches_field(b"PegSsdt\0", b"PegSsdt "));
     assert!(token_matches_field(b"PegSsdt ", b"PegSsdt\0"));
 }
+
+#[test]
+fn mode_auto_parses_descriptor_free_and_refuses_tables() {
+    let (mode, descs) = parse_full(b"mode auto\n# comment only\n").expect("mode auto parses");
+    assert_eq!(mode, ArmMode::Auto);
+    assert!(descs.is_empty());
+    // auto takes no table descriptor lines (fail closed)
+    assert!(matches!(
+        parse_full(b"mode auto\ntable SSDT Foo\n"),
+        Err(PatchError::Parse(_))
+    ));
+    assert!(matches!(
+        parse_full(b"mode auto\ntable SSDT Foo\nsha256 00\n"),
+        Err(PatchError::Parse(_))
+    ));
+    assert!(matches!(parse_full(b"mode bogus\n"), Err(PatchError::Parse(_))));
+    // existing modes still parse unchanged
+    assert!(matches!(parse_full(b"mode scan\n"), Ok((ArmMode::Scan, _))));
+    assert!(matches!(parse_full(b"mode patch\n"), Err(PatchError::Parse(_))));
+}
+
+#[test]
+fn synth_noop_edit_bytes_and_guards() {
+    let tbl = fake_table(b"SSDT", b"AutoTst ", &body_with_method());
+    let off = 36 + 4;
+    let e = synth_noop_edit(&tbl, off, off + 4).expect("4-byte body is valid");
+    assert_eq!((e.off, e.len), (off, 4));
+    assert_eq!(&e.old[..4], &tbl[off..off + 4]);
+    assert_eq!(&e.new[..4], &[0xa4, 0x00, 0xa3, 0xa3]);
+    verify_edits(&tbl, &[e]).unwrap();
+    let mut patched = tbl.clone();
+    apply(&mut patched, &[e]);
+    verify_applied(&patched, b"SSDT", &[e]).unwrap();
+    assert!(checksum_ok(&patched));
+    assert_eq!(patched.len(), tbl.len());
+
+    // 1-byte body cannot hold Return(0) (off >= HDR+1 enforced first)
+    let one = fake_table(b"SSDT", b"OneByte ", &[0xaa, 0xbb]);
+    assert!(matches!(
+        synth_noop_edit(&one, 37, 38),
+        Err(PatchError::InvalidBody { len: 1 })
+    ));
+    // empty / reversed / checksum / header / out-of-bounds refused
+    assert!(synth_noop_edit(&one, 36, 36).is_err());
+    assert!(synth_noop_edit(&one, 37, 36).is_err());
+    assert!(synth_noop_edit(&one, 9, 12).is_err());
+    assert!(synth_noop_edit(&one, 35, 37).is_err());
+    assert!(synth_noop_edit(&one, 36, 99).is_err());
+    // over MAX_EDIT_BYTES refused (bounds valid, length too large)
+    let big = fake_table(b"SSDT", b"BigBody ", &vec![0xaa; MAX_EDIT_BYTES + 8]);
+    assert!(matches!(
+        synth_noop_edit(&big, 37, 37 + MAX_EDIT_BYTES + 1),
+        Err(PatchError::InvalidBody { .. })
+    ));
+    assert!(synth_noop_edit(&big, 37, 37 + MAX_EDIT_BYTES).is_ok());
+    // keep the helper table live for the compiler
+    assert!(!one.is_empty());
+}

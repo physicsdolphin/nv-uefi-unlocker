@@ -262,14 +262,17 @@ pub enum RebarFit {
 /// `\tx.ini` `acpi_patch` tier gate over the `\tx-acpi-patch.txt` arm
 /// (2026-12-15): `scan` = the read-only classification tier (the arm
 /// runs even without the marker file - a scan needs no content), `patch`
-/// = the write tier (demands the descriptor file). The key GATES the
-/// file rather than replacing it, so unlike the merge-family keys it is
-/// NOT in the marker-conflict map: the loader checks tier-vs-file-mode
-/// semantically at the arm site instead.
+/// = the write tier (demands the descriptor file), `auto` = the
+/// experimental descriptor-free write tier (same-boot scan + classify +
+/// no-op patch; strong `_ADR` anchor only, read-back/rollback). The key
+/// GATES the file rather than replacing it, so unlike the merge-family
+/// keys it is NOT in the marker-conflict map: the loader checks
+/// tier-vs-file-mode semantically at the arm site instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcpiTier {
     Scan,
     Patch,
+    Auto,
 }
 
 /// Everything the ini said, in typed form. `None`/`false`/empty means
@@ -563,12 +566,16 @@ pub fn resolve(
             }
             "acpi_patch" => {
                 // Gate over \tx-acpi-patch.txt (scan = read-only tier,
-                // patch = write tier); no marker-conflict pair - the
-                // loader folds it with the file's mode line at the arm.
-                r.acpi_patch = enum_value(e, &["scan", "patch"], &mut errs).map(|s| match s {
-                    "patch" => AcpiTier::Patch,
-                    _ => AcpiTier::Scan,
-                });
+                // patch = pinned-descriptor write tier, auto = descriptor-
+                // free same-boot scan+patch); no marker-conflict pair -
+                // the loader folds it with the file's mode line at the arm.
+                r.acpi_patch =
+                    enum_value(e, &["scan", "patch", "auto"], &mut errs).map(|s| match s {
+                        "scan" => AcpiTier::Scan,
+                        "patch" => AcpiTier::Patch,
+                        "auto" => AcpiTier::Auto,
+                        _ => unreachable!("enum_value only returns listed values"),
+                    });
             }
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
             "wpr" => {
@@ -891,6 +898,7 @@ mod tests {
     fn acpi_patch_tier_shapes() {
         assert_eq!(resolve_ok("acpi_patch = scan").acpi_patch, Some(AcpiTier::Scan));
         assert_eq!(resolve_ok("acpi_patch = patch").acpi_patch, Some(AcpiTier::Patch));
+        assert_eq!(resolve_ok("acpi_patch = auto").acpi_patch, Some(AcpiTier::Auto));
         // unknown tier / bare key = refusals (ini strict)
         assert!(!resolve_err("acpi_patch = maybe").is_empty());
         assert!(!resolve_err("acpi_patch").is_empty());

@@ -14,6 +14,7 @@ mod acpi_dump;
 mod acpi_patch;
 mod acpi_patch_core;
 mod acpi_scan_core;
+mod acpi_auto_core;
 mod banner;
 mod chainload;
 mod config;

@@ -248,3 +248,9 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   不保留）——业主判读构成成功证据；单 boot 解锁成功不计（ASUS 混合模式
   首次解锁固定行为）。
 - 证据：[ad107-28e0-hibernate-acpi-1215](evidence/ad107-28e0-hibernate-acpi-1215/README.md)。
+- 后续（v2.2.3-acpi.6）：**auto 档**已落地为实验档——同引导
+  scan→classify→no-op patch，无描述符、强 `_ADR` 锚 only、先验后写 + 读回 +
+  回滚全 boot 改动（`tx.ini acpi_patch = auto` 或仅含 `mode auto` 的
+  `\tx-acpi-patch.txt`）；OVMF 接线冒烟
+  [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)，G614JV 单引导真机
+  复测待做。

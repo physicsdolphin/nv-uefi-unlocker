@@ -1,4 +1,4 @@
-//! `\tx-acpi-patch.txt` (content arm) - the THREE-TIER gate:
+//! `\tx-acpi-patch.txt` (content arm) - the FOUR-TIER gate:
 //!
 //! - no file: arm inert;
 //! - `mode scan`: READ-ONLY tier - classify the live (runtime-selected)
@@ -11,23 +11,31 @@
 //!   configuration table's RSDP; nothing re-reads flash). Two edit
 //!   forms: byte-offset edits (original) and v2 locator edits
 //!   (`edit method NAME [parent PR] [pick N]` - the loader resolves the
-//!   method body with the same structural rules as the scan tier).
+//!   method body with the same structural rules as the scan tier);
+//! - `mode auto` (or tx.ini `acpi_patch = auto` without a descriptor):
+//!   EXPERIMENTAL descriptor-free WRITE tier - same-boot scan +
+//!   classify + no-op patch, strong `_ADR` anchor only, every edit
+//!   verified against live bytes before writing, read-back verified and
+//!   rolled back on failure. No table hash pin (the machine is new);
+//!   the scan-tier report/log lines are still emitted so the boot log
+//!   is the audit record.
 //!
 //! Not a persistent firmware change: tables rebuild from flash every
 //! boot - volatile, replay-per-boot, the opposite of gsetupmod's
 //! persistent setup-variable write.
 //!
 //! Discipline (constitution §1.1/§1.5/§1.7):
-//! - WRITE tier only runs post-CONFIRM (main.rs calls it from the
+//! - WRITE tiers only run post-CONFIRM (main.rs calls it from the
 //!   confirmed branch); scan tier is read-only but still gated by the
 //!   marker file itself;
 //! - the descriptor pins each target table by full-table SHA-256 and
 //!   every offset edit by its old bytes; locator edits are pinned by the
 //!   table hash alone plus the structural locator (fail-closed on
-//!   ambiguity); any mismatch refuses before writing;
+//!   ambiguity); any mismatch refuses before writing; auto tier refuses
+//!   weak/no anchor, caps, duplicates and invalid bodies before writing;
 //! - success is the read-back: new bytes in place, signature intact,
-//!   whole-table checksum zero; a failed read-back is rolled back and
-//!   logged as FAIL.
+//!   whole-table checksum zero; a failed read-back is rolled back (auto:
+//!   every table touched in the boot) and logged as FAIL.
 //!
 //! Design + corpus validation: docs/acpi-autoscan-study.md (#331 hybrid
 //! D3 relock research).
@@ -55,6 +63,74 @@ struct Candidate {
     len: usize,
 }
 
+/// Per-candidate scan metadata, in candidate (TABLE report) order.
+struct CandInfo {
+    len: usize,
+    sha_hex: String,
+    /// index into `ScanSet::scans`, or None when TableScan refused it
+    scan: Option<usize>,
+}
+
+/// Shared scan result: `scans` indexes the successfully parsed tables,
+/// `scan_cand` maps each scan index back to the candidate index (the
+/// report/TABLE order), `cands` keeps every candidate's metadata.
+struct ScanSet {
+    scans: Vec<TableScan>,
+    scan_cand: Vec<usize>,
+    cands: Vec<CandInfo>,
+    degraded: usize,
+}
+
+fn build_scan_set(cands: &[Candidate]) -> ScanSet {
+    let mut scans = Vec::new();
+    let mut scan_cand = Vec::new();
+    let mut infos = Vec::new();
+    let mut degraded = 0usize;
+    for (ci, c) in cands.iter().enumerate() {
+        let bytes = unsafe { tbl_slice(c.ptr, c.len) };
+        match TableScan::new(bytes.to_vec()) {
+            Ok(t) => {
+                if t.degraded {
+                    degraded += 1;
+                }
+                let h = pc::sha256_of(bytes);
+                let hex: String = h.iter().fold(String::new(), |a, b| format!("{a}{b:02x}"));
+                let si = scans.len();
+                scans.push(t);
+                scan_cand.push(ci);
+                infos.push(CandInfo {
+                    len: c.len,
+                    sha_hex: hex,
+                    scan: Some(si),
+                });
+            }
+            Err(_) => infos.push(CandInfo {
+                len: c.len,
+                sha_hex: String::from("SCAN-REFUSED"),
+                scan: None,
+            }),
+        }
+    }
+    ScanSet {
+        scans,
+        scan_cand,
+        cands: infos,
+        degraded,
+    }
+}
+
+fn hash_hex(h: &[u8; 32]) -> String {
+    h.iter().fold(String::new(), |a, b| format!("{a}{b:02x}"))
+}
+
+fn table_ident(t: &TableScan) -> String {
+    let sig = String::from_utf8_lossy(&t.buf[..4]).into_owned();
+    let tid = String::from_utf8_lossy(&t.buf[16..24])
+        .trim_end_matches(['\0', ' '])
+        .to_string();
+    format!("{sig}/{tid}")
+}
+
 /// Entry point from main.rs (confirmed branch only). Absent descriptor
 /// file AND no tx.ini `acpi_patch` key = silent return - the arm is
 /// inert. The ini key gates the file semantically at this site:
@@ -67,11 +143,11 @@ pub fn run_if_descriptor(gpus: &[FoundGpu]) {
     let (mode, descs) = match (ini_tier, buf) {
         (None, None) => return,
         (Some(tier), None) => {
-            if tier == pc::ArmMode::Patch {
+            if tier == ArmMode::Patch {
                 info!("ACPI-PATCH: INI-REFUSED: tx.ini acpi_patch = patch needs \\tx-acpi-patch.txt (descriptor) - no file on this volume, arm skipped");
                 return;
             }
-            (pc::ArmMode::Scan, Vec::new())
+            (tier, Vec::new())
         }
         (None, Some(buf)) => match pc::parse_full(&buf) {
             Ok(x) => x,
@@ -97,6 +173,7 @@ pub fn run_if_descriptor(gpus: &[FoundGpu]) {
     match mode {
         ArmMode::Scan => run_scan(gpus),
         ArmMode::Patch => run_patch(descs),
+        ArmMode::Auto => run_auto(gpus),
     }
 }
 
@@ -121,40 +198,20 @@ fn run_scan(gpus: &[FoundGpu]) {
     };
     info!("ACPI-SCAN: {} candidate DSDT/SSDT table(s) walked", cands.len());
 
-    let mut scans = Vec::new();
-    let mut table_meta: Vec<(String, usize)> = Vec::new(); // sha256 hex, len
-    let mut degraded = 0usize;
-    for c in &cands {
-        let bytes = unsafe { core::slice::from_raw_parts(c.ptr as *const u8, c.len) };
-        match TableScan::new(bytes.to_vec()) {
-            Ok(t) => {
-                if t.degraded {
-                    degraded += 1;
-                }
-                let h = crate::acpi_patch_core::sha256_of(bytes);
-                let hex: String =
-                    h.iter().fold(String::new(), |a, b| format!("{a}{b:02x}"));
-                table_meta.push((hex, c.len));
-                scans.push(t);
-            }
-            Err(_) => {
-                table_meta.push((String::from("SCAN-REFUSED"), c.len));
-            }
-        }
-    }
-    if degraded > 0 {
+    let mut ss = build_scan_set(&cands);
+    if ss.degraded > 0 {
         // Strict walk hit an unresolvable region (conditional-body
         // predicates are the usual case on Insyde tables) and the lenient
         // tail resync covered the rest - anchor data lives in the DSDT's
         // tail on these platforms, so this is informational, not an error.
         info!(
             "ACPI-SCAN: {}/{} table(s) degraded - lenient tail resync used (conditional-body regions)",
-            degraded,
+            ss.degraded,
             cands.len()
         );
     }
 
-    let (targets, notes) = classify(&mut scans, gpu_bus);
+    let (targets, notes) = classify(&mut ss.scans, gpu_bus);
     info!(
         "ACPI-SCAN: {} target(s) proposed, {} note(s)",
         targets.len(),
@@ -162,7 +219,7 @@ fn run_scan(gpus: &[FoundGpu]) {
     );
     // Table hashes into the LOG too: the log is the evidence record, and
     // the vvfat/QEMU writeback of the report file is unreliable.
-    for (i, t) in scans.iter().enumerate() {
+    for (i, t) in ss.scans.iter().enumerate() {
         let h = crate::acpi_patch_core::sha256_of(&t.buf);
         let hex: String = h.iter().fold(String::new(), |a, b| format!("{a}{b:02x}"));
         let sig = String::from_utf8_lossy(&t.buf[..4]).into_owned();
@@ -178,21 +235,18 @@ fn run_scan(gpus: &[FoundGpu]) {
     rep.push_str("# ACPI-SCAN read-only report (scan tier; volatile, replay-per-boot)\n");
     rep.push_str(&format!("# gpu {gpu_note}\n"));
     rep.push_str(&format!("# tables {} scanned\n", cands.len()));
-    for (i, (h, len)) in table_meta.iter().enumerate() {
-        let (sig, tid) = {
-            let t = &scans.get(i);
-            match t {
-                Some(t) => {
-                    let sig = &t.buf[..4];
-                    let tid = String::from_utf8_lossy(&t.buf[16..24])
-                        .trim_end_matches(['\0', ' '])
-                        .to_string();
-                    (String::from_utf8_lossy(sig).into_owned(), tid)
-                }
-                None => (String::from("????"), String::new()),
+    for info in &ss.cands {
+        let (sig, tid) = match info.scan.and_then(|si| ss.scans.get(si)) {
+            Some(t) => {
+                let sig = &t.buf[..4];
+                let tid = String::from_utf8_lossy(&t.buf[16..24])
+                    .trim_end_matches(['\0', ' '])
+                    .to_string();
+                (String::from_utf8_lossy(sig).into_owned(), tid)
             }
+            None => (String::from("????"), String::new()),
         };
-        rep.push_str(&format!("TABLE {sig} {tid} sha256 {h} len={len}\n"));
+        rep.push_str(&format!("TABLE {sig} {tid} sha256 {} len={}\n", info.sha_hex, info.len));
     }
     for t in &targets {
         let parent = t
@@ -205,14 +259,15 @@ fn run_scan(gpus: &[FoundGpu]) {
             .iter()
             .fold(String::new(), |a, b| format!("{a}{b},"));
         let ev = ev.trim_end_matches(',').to_string();
-        // `table N` is load-bearing: the report writes all TABLE lines
-        // first, so without an explicit index the host-side --from-scan
-        // converter would pin every CAND to the LAST table (boot-1 redo
-        // 2026-12-15: the one CAND landed on the wrong table).
+        // `table N` indexes the TABLE lines (candidate order, including
+        // any SCAN-REFUSED placeholder), so map the scan index back
+        // through scan_cand. In the normal all-scanned case it equals
+        // the scan index, keeping every existing report byte-identical.
+        let table_idx = ss.scan_cand.get(t.table).copied().unwrap_or(t.table);
         rep.push_str(&format!(
             "CAND rule={} table {} method {}{} pick {} body {:#x}..{:#x} path {} ev={}\n",
             char::from(t.rule),
-            t.table,
+            table_idx,
             t.name,
             parent,
             t.pick,
@@ -326,6 +381,167 @@ fn run_scan(gpus: &[FoundGpu]) {
 }
 
 // ---------------------------------------------------------------------------
+// EXPERIMENTAL descriptor-free WRITE tier (mode auto / tx.ini auto)
+// ---------------------------------------------------------------------------
+
+/// Same-boot scan -> classify -> no-op patch. No descriptor file and no
+/// table hash pin (the machine is new); the safety boundary is the
+/// strong `_ADR` anchor gate + auto_core caps + verify-all-before-write
+/// + read-back + rollback of every table touched in this boot.
+fn run_auto(gpus: &[FoundGpu]) {
+    info!("ACPI-AUTO: tier armed (tx.ini acpi_patch = auto or \\tx-acpi-patch.txt mode auto): descriptor-free same-boot scan + classify + no-op patch (volatile, replay-per-boot)");
+    let Some(gpu) = gpus.first() else {
+        info!("ACPI-AUTO: REFUSED: no NVIDIA GPU enumerated - no BDF anchor, zero table writes");
+        return;
+    };
+    let gpu_bus = gpu.bus as u16;
+    let Some(cands) = collect_candidates() else {
+        info!("ACPI-AUTO: no RSDP/table tree - nothing to patch");
+        return;
+    };
+    info!("ACPI-AUTO: {} candidate DSDT/SSDT table(s) walked", cands.len());
+
+    let mut ss = build_scan_set(&cands);
+    if ss.degraded > 0 {
+        info!(
+            "ACPI-AUTO: {}/{} table(s) degraded - lenient tail resync used (conditional-body regions)",
+            ss.degraded,
+            cands.len()
+        );
+    }
+    // Table hashes into the log (evidence record) - same data as scan tier.
+    for (i, t) in ss.scans.iter().enumerate() {
+        let hex = hash_hex(&pc::sha256_of(&t.buf));
+        info!(
+            "ACPI-AUTO: TABLE[{i}] {} sha256 {hex} len={}",
+            table_ident(t),
+            t.buf.len()
+        );
+    }
+
+    let plan = crate::acpi_auto_core::plan_auto(&mut ss.scans, gpu_bus);
+    info!(
+        "ACPI-AUTO: {} target(s) proposed, {} note(s)",
+        plan.targets.len(),
+        plan.notes.len()
+    );
+    for t in &plan.targets {
+        let parent = t
+            .parent
+            .as_ref()
+            .map(|p| format!(" parent {p}"))
+            .unwrap_or_default();
+        let ev = t
+            .evidence
+            .iter()
+            .fold(String::new(), |a, b| format!("{a}{b},"));
+        let ev = ev.trim_end_matches(',').to_string();
+        info!(
+            "ACPI-AUTO: CAND rule={} table {} method {}{} pick {} body {:#x}..{:#x} path {} ev={}",
+            char::from(t.rule),
+            t.table,
+            t.name,
+            parent,
+            t.pick,
+            t.body.0,
+            t.body.1,
+            t.chain_path,
+            ev
+        );
+    }
+    for n in &plan.notes {
+        info!("ACPI-AUTO: NOTE {n}");
+    }
+    if let Some(why) = &plan.refusal {
+        info!("ACPI-AUTO: REFUSED: {why} - zero table writes");
+        return;
+    }
+    if plan.tables.is_empty() {
+        info!("ACPI-AUTO: no targets to patch - zero table writes");
+        return;
+    }
+
+    // Pre-verify every planned edit against live bytes BEFORE any write.
+    for tp in &plan.tables {
+        let ti = tp.table;
+        let Some(&ci) = ss.scan_cand.get(ti) else {
+            info!("ACPI-AUTO: REFUSED: table index {ti} has no candidate - zero table writes");
+            return;
+        };
+        let c = &cands[ci];
+        let live = unsafe { tbl_slice(c.ptr, c.len) };
+        if let Err(e) = pc::verify_edits(live, &tp.edits) {
+            info!("ACPI-AUTO: REFUSED: pre-write verification failed on table {ti} ({e:?}) - zero table writes");
+            return;
+        }
+    }
+
+    for tp in &plan.tables {
+        let ident = table_ident(&ss.scans[tp.table]);
+        for e in &tp.edits {
+            info!(
+                "ACPI-AUTO:   edit on {ident} @{:#x}: {} -> {} ({} bytes)",
+                e.off,
+                hex_preview(&e.old[..e.len.min(8)]),
+                hex_preview(&e.new[..e.len.min(8)]),
+                e.len
+            );
+        }
+    }
+
+    // Apply one table at a time; any read-back failure rolls back EVERY
+    // table touched in this boot (cross-table transaction).
+    let mut applied: Vec<usize> = Vec::new();
+    for (pi, tp) in plan.tables.iter().enumerate() {
+        let ti = tp.table;
+        let ci = ss.scan_cand[ti];
+        let c = &cands[ci];
+        let ident = table_ident(&ss.scans[ti]);
+        let old_hash = hash_str(&pc::sha256_of(unsafe { tbl_slice(c.ptr, c.len) }));
+        let sig: [u8; 4] = unsafe { core::ptr::read(c.ptr as *const [u8; 4]) };
+        pc::apply(unsafe { tbl_slice_mut(c.ptr, c.len) }, &tp.edits);
+        let live = unsafe { tbl_slice(c.ptr, c.len) };
+        if let Err(e) = pc::verify_applied(live, &sig, &tp.edits) {
+            let mut rb_ok = true;
+            pc::rollback(unsafe { tbl_slice_mut(c.ptr, c.len) }, &tp.edits);
+            let restored = unsafe { tbl_slice(c.ptr, c.len) };
+            if !(pc::verify_edits(restored, &tp.edits).is_ok() && pc::checksum_ok(restored)) {
+                rb_ok = false;
+            }
+            for &api in applied.iter().rev() {
+                let ptp = &plan.tables[api];
+                let pti = ptp.table;
+                let pci = ss.scan_cand[pti];
+                let pcnd = &cands[pci];
+                pc::rollback(unsafe { tbl_slice_mut(pcnd.ptr, pcnd.len) }, &ptp.edits);
+                let prest = unsafe { tbl_slice(pcnd.ptr, pcnd.len) };
+                if !(pc::verify_edits(prest, &ptp.edits).is_ok() && pc::checksum_ok(prest)) {
+                    rb_ok = false;
+                }
+            }
+            let n = applied.len() + 1;
+            if rb_ok {
+                info!("ACPI-AUTO: FAIL {ident}: {e:?} read-back failed - rolled back all {n} table(s) (rollback verified) - this boot is NOT patched");
+            } else {
+                info!("ACPI-AUTO: FAIL {ident}: {e:?} read-back failed AND rollback did not verify - the OS chain receives a table in unknown state");
+            }
+            return;
+        }
+        applied.push(pi);
+        let new_hash = hash_str(&pc::sha256_of(live));
+        info!(
+            "ACPI-AUTO: PASS {ident} sha256 {old_hash}->{new_hash}, {} edit(s), verified by read-back",
+            tp.edits.len()
+        );
+    }
+    info!(
+        "ACPI-AUTO: FINAL {}/{} table(s) patched and verified by read-back",
+        applied.len(),
+        plan.tables.len()
+    );
+}
+
+// ---------------------------------------------------------------------------
 // WRITE tier (mode patch / absent)
 // ---------------------------------------------------------------------------
 
@@ -418,22 +634,9 @@ fn resolve_edits(tbl: &[u8], d: &Desc) -> Result<Vec<Edit>, PatchError> {
                 let (bs, be) = t
                     .locate_method(name, parent.as_deref(), *pick)
                     .map_err(|_| PatchError::Locator { idx })?;
-                if bs < pc::HDR + 1 || be > tbl.len() || be <= bs {
-                    return Err(PatchError::Locator { idx });
-                }
-                let len = be - bs;
-                if len > pc::MAX_EDIT_BYTES {
-                    return Err(PatchError::Locator { idx });
-                }
-                let mut old = [0u8; pc::MAX_EDIT_BYTES];
-                let mut new = [0u8; pc::MAX_EDIT_BYTES];
-                old[..len].copy_from_slice(&tbl[bs..be]);
-                // same-length no-op: Return(0) + NoOp fill
-                new[0] = 0xA4;
-                new[1] = 0x00;
-                for b in new[2..len].iter_mut() {
-                    *b = 0xA3;
-                }
+                let edit = pc::synth_noop_edit(tbl, bs, be)
+                    .map_err(|_| PatchError::Locator { idx })?;
+                let len = edit.len;
                 info!(
                     "ACPI-PATCH:   locator edit {idx}: method {name}{} pick {pick} -> body {bs:#x}..{be:#x} ({} bytes)",
                     parent
@@ -442,12 +645,7 @@ fn resolve_edits(tbl: &[u8], d: &Desc) -> Result<Vec<Edit>, PatchError> {
                         .unwrap_or_default(),
                     len
                 );
-                out.push(Edit {
-                    off: bs,
-                    old,
-                    new,
-                    len,
-                });
+                out.push(edit);
             }
         }
     }

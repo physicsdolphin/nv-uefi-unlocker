@@ -7,6 +7,10 @@ extern crate alloc;
 
 #[path = "../../loader/src/acpi_scan_core.rs"]
 mod acpi_scan_core;
+#[path = "../../loader/src/acpi_patch_core.rs"]
+mod acpi_patch_core;
+#[path = "../../loader/src/acpi_auto_core.rs"]
+mod acpi_auto_core;
 use acpi_scan_core::{classify, TableScan};
 
 /// Concatenate byte-slice parts (arrays of Vec don't concat directly).
@@ -449,6 +453,115 @@ fn real_tu106_full_set_ground_truth() {
     assert_eq!(targets.len(), 1, "no other target may fire: {targets:?}");
     assert!(notes.iter().any(|n| n.contains("PG01._OFF") && n.contains("not GPU-anchored")));
     assert!(notes.iter().any(|n| n.contains("PG02._OFF") && n.contains("not GPU-anchored")));
+}
+
+#[test]
+fn auto_plan_synthetic_applies_and_is_idempotent() {
+    let mut tables = vec![TableScan::new(build_gpu_table()).expect("table ok")];
+    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan.refusal.is_none(), "unexpected refusal: {:?}", plan.refusal);
+    assert_eq!(plan.targets.len(), 1);
+    assert_eq!(plan.tables.len(), 1);
+    let tp = &plan.tables[0];
+    assert_eq!(tp.edits.len(), 1);
+    let target = &plan.targets[0];
+    assert_eq!(target.rule, b'a');
+    assert_eq!(target.name, "_OFF");
+    let e = &tp.edits[0];
+    assert_eq!((e.off, e.off + e.len), target.body);
+    assert_eq!(&e.old[..e.len], &tables[target.table].buf[e.off..e.off + e.len]);
+    assert_eq!(&e.new[..4], &[0xa4, 0x00, 0xa3, 0xa3]);
+    assert!(e.new[2..e.len].iter().all(|&b| b == 0xa3));
+    acpi_patch_core::verify_edits(&tables[target.table].buf, &tp.edits).unwrap();
+    let sig: [u8; 4] = tables[target.table].buf[..4].try_into().unwrap();
+    acpi_patch_core::apply(&mut tables[target.table].buf, &tp.edits);
+    acpi_patch_core::verify_applied(&tables[target.table].buf, &sig, &tp.edits).unwrap();
+    assert!(acpi_patch_core::checksum_ok(&tables[target.table].buf));
+    // Second planning pass on the patched set: classify skips the now
+    // neutralized body; auto has nothing left to write.
+    let plan2 = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan2.refusal.is_none(), "unexpected refusal: {:?}", plan2.refusal);
+    assert!(plan2.targets.is_empty(), "targets: {:?}", plan2.targets);
+    assert!(plan2.tables.is_empty());
+    assert!(
+        plan2.notes.iter().any(|n| n.contains("SKIP neutralized")),
+        "notes: {:?}",
+        plan2.notes
+    );
+}
+
+#[test]
+fn auto_plan_weak_or_missing_anchor_refused() {
+    // Weak anchor only: PEG1 scope name without any _ADR - scan reports
+    // it read-only, auto must refuse to write.
+    let off_body = vec![0x74, 0x0A, 0x02, 0xA4, 0x00];
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &pr);
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan.tables.is_empty());
+    assert!(
+        plan.refusal.as_deref().unwrap_or("").contains("strong _ADR anchor"),
+        "refusal: {:?}",
+        plan.refusal
+    );
+
+    // No anchor at all: same refusal, zero edits.
+    let scope = scope_abs(&["_SB_", "PCI0"], &pr);
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan.tables.is_empty());
+    assert!(plan.refusal.is_some());
+}
+
+#[test]
+fn auto_plan_tu106_real_golden() {
+    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/evidence/tu106-1f07-acpi-dump");
+    let entries = std::fs::read_dir(base).unwrap_or_else(|e| panic!("evidence dir: {e:?}"));
+    let mut files: Vec<_> = entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    let mut tables: Vec<TableScan> = files
+        .iter()
+        .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
+        .collect();
+    assert_eq!(tables.len(), 9);
+    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan.refusal.is_none(), "unexpected refusal: {:?}", plan.refusal);
+    assert_eq!(plan.targets.len(), 1, "targets: {:?} notes: {:?}", plan.targets, plan.notes);
+    let target = &plan.targets[0];
+    assert_eq!(target.name, "_OFF");
+    assert_eq!(target.parent.as_deref(), Some("PG00"));
+    assert_eq!(target.body, (0x5df, 0x5f9));
+    assert_eq!(plan.tables.len(), 1);
+    let tp = &plan.tables[0];
+    assert_eq!(tp.table, target.table);
+    assert_eq!(tp.edits.len(), 1);
+    let e = &tp.edits[0];
+    assert_eq!((e.off, e.len), (0x5df, 26));
+    let mut want = vec![0xa4u8, 0x00];
+    want.extend(std::iter::repeat(0xa3).take(24));
+    assert_eq!(&e.new[..e.len], &want[..]);
+    let ti = tp.table;
+    let sig: [u8; 4] = tables[ti].buf[..4].try_into().unwrap();
+    acpi_patch_core::verify_edits(&tables[ti].buf, &tp.edits).unwrap();
+    acpi_patch_core::apply(&mut tables[ti].buf, &tp.edits);
+    acpi_patch_core::verify_applied(&tables[ti].buf, &sig, &tp.edits).unwrap();
+    assert!(acpi_patch_core::checksum_ok(&tables[ti].buf));
+    let plan2 = acpi_auto_core::plan_auto(&mut tables, 1);
+    assert!(plan2.refusal.is_none(), "unexpected refusal: {:?}", plan2.refusal);
+    assert!(plan2.targets.is_empty(), "targets: {:?}", plan2.targets);
+    assert!(plan2.tables.is_empty());
+    assert!(plan2.notes.iter().any(|n| n.contains("SKIP neutralized")));
 }
 
 #[test]

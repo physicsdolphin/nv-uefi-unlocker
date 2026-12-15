@@ -456,7 +456,8 @@ pub fn content(arm: ContentArm) -> Option<Vec<u8>> {
 }
 
 /// tx.ini `acpi_patch` tier gate (`scan` = read-only tier, `patch` =
-/// write tier). The key GATES the `\tx-acpi-patch.txt` descriptor file
+/// pinned-descriptor write tier, `auto` = descriptor-free same-boot
+/// scan+patch). The key GATES the `\tx-acpi-patch.txt` descriptor file
 /// instead of replacing it, so the tier-vs-file-mode fold happens at the
 /// arm site (acpi_patch::run_if_descriptor), not here.
 pub fn acpi_patch_tier() -> Option<crate::acpi_patch_core::ArmMode> {
@@ -464,6 +465,7 @@ pub fn acpi_patch_tier() -> Option<crate::acpi_patch_core::ArmMode> {
         r.acpi_patch.map(|t| match t {
             txini::AcpiTier::Scan => crate::acpi_patch_core::ArmMode::Scan,
             txini::AcpiTier::Patch => crate::acpi_patch_core::ArmMode::Patch,
+            txini::AcpiTier::Auto => crate::acpi_patch_core::ArmMode::Auto,
         })
     })
 }

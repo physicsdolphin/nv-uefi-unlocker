@@ -87,6 +87,10 @@ pub enum ArmMode {
     Scan,
     /// write tier: pinned in-memory patches, then the normal OS chain
     Patch,
+    /// experimental descriptor-free write tier: same-boot scan +
+    /// classify + no-op patch (strong `_ADR` anchor only, read-back and
+    /// rollback). `mode auto` files carry no table descriptor lines.
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +113,9 @@ pub enum PatchError {
     Locator { idx: usize },
     /// The scanner refused the table outright (caps, malformed).
     Ambiguous,
+    /// A no-op method body is shorter than Return(0) or longer than
+    /// `MAX_EDIT_BYTES` - refuse instead of synthesizing a truncated edit.
+    InvalidBody { len: usize },
 }
 
 /// SHA-256 over the full table bytes (header included).
@@ -158,6 +165,31 @@ pub fn verify_edits(tbl: &[u8], edits: &[Edit]) -> Result<(), PatchError> {
         }
     }
     Ok(())
+}
+
+/// Build the same-length Return(0)+NoOp edit for one method body. Shared
+/// by the descriptor locator path and the auto tier so both synthesize
+/// byte-identical edits and enforce the same guards: the body must lie
+/// inside the table body (`off >= HDR + 1`, checksum byte excluded), be
+/// long enough for `Return(0)` (2 bytes) and fit `MAX_EDIT_BYTES`.
+pub fn synth_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, PatchError> {
+    if off < HDR + 1 || off == CKSUM_OFF || end > tbl.len() || end <= off {
+        return Err(PatchError::OutOfBounds { idx: 0 });
+    }
+    let len = end - off;
+    if len < 2 || len > MAX_EDIT_BYTES {
+        return Err(PatchError::InvalidBody { len });
+    }
+    let mut old = [0u8; MAX_EDIT_BYTES];
+    let mut new = [0u8; MAX_EDIT_BYTES];
+    old[..len].copy_from_slice(&tbl[off..end]);
+    // same-length no-op: Return(0) + NoOp fill
+    new[0] = 0xA4;
+    new[1] = 0x00;
+    for b in new[2..len].iter_mut() {
+        *b = 0xA3;
+    }
+    Ok(Edit { off, old, new, len })
 }
 
 /// Apply the edits and recompute the checksum (single place that writes).
@@ -260,8 +292,9 @@ fn trim(line: &[u8]) -> &[u8] {
 
 /// Parse the whole descriptor file. Fail closed: any malformed line
 /// refuses the entire arm (no partial descriptor sets). Returns the arm
-/// mode (optional `mode scan|patch` line; absent = Patch for backward
-/// compatibility) plus the per-table descriptors.
+/// mode (optional `mode scan|patch|auto` line; absent = Patch for
+/// backward compatibility) plus the per-table descriptors. `mode auto`
+/// is descriptor-free: any `table`/`sha256`/`edit` line is refused.
 pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
     use alloc::vec;
     let mut mode = ArmMode::Patch;
@@ -285,7 +318,8 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                 mode = match v {
                     b"scan" => ArmMode::Scan,
                     b"patch" => ArmMode::Patch,
-                    _ => return Err(PatchError::Parse("mode must be scan or patch")),
+                    b"auto" => ArmMode::Auto,
+                    _ => return Err(PatchError::Parse("mode must be scan, patch or auto")),
                 };
                 if tok.next().is_some() {
                     return Err(PatchError::Parse("mode line takes one value"));
@@ -422,6 +456,9 @@ pub fn parse(buf: &[u8]) -> Result<Vec<Desc>, PatchError> {
 }
 
 fn push_done(out: &mut Vec<Desc>, d: Desc, mode: ArmMode) -> Result<(), PatchError> {
+    if mode == ArmMode::Auto {
+        return Err(PatchError::Parse("mode auto takes no table descriptor lines"));
+    }
     if mode == ArmMode::Patch {
         if d.sha256 == [0u8; 32] {
             return Err(PatchError::Parse("descriptor without sha256"));
