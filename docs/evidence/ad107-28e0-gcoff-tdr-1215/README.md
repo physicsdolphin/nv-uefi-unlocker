@@ -1,14 +1,19 @@
-# G614JV：GCOFF/TDR 现场记录与能力门控方案留档（v2.2.3-acpi.7 已完全回退；2026-12-15）
+# G614JV：TDR 现场记录、更正与能力门控方案留档（v2.2.3-acpi.7 已完全回退；2026-12-15）
 
-> **状态（2026-12-15）：** 按业主要求，v2.2.3-acpi.7 的能力门控方案已**完全回退**；
-> 代码行为恢复为 v2.2.3-acpi.6 的 `auto` 基线（强 `_ADR` 锚 → classify 全靶
-> `Return(0)+NoOp`）。v2.2.3-acpi.8 只新增 `tx.ini acpi_patch = D3|GC6`
-> 两个单路径消融档。本文保留现场 TDR 日志、机制推演与已回退方案的归档，
-> **不代表当前实现**；当前行为与档位说明见 [docs/tx-ini.md](../../tx-ini.md)。
+> **更正（2026-12-15，业主确认）：** 本轮 TDR 爆炸来自隔壁 NVOC 项目做
+> DirectMeasure 读取频率的 V3 结构体实验崩溃，**与 GCOFF 无关，也与本仓
+> ACPI patch 无关**。本文 §2 原先的 GCOFF 状态错位机制推演据此**撤回**；
+> 原始日志仅作为现场时间线记录保留（见
+> [raw/owner-correction-20261215.txt](raw/owner-correction-20261215.txt)）。
+> 按业主要求，v2.2.3-acpi.7 的能力门控方案已**完全回退**；代码行为恢复为
+> v2.2.3-acpi.6 的 `auto` 基线（强 `_ADR` 锚 → classify 全靶
+> `Return(0)+NoOp`），v2.2.3-acpi.8 只新增 `tx.ini acpi_patch = D3|GC6`
+> 两个单路径消融档。本文 **不代表当前实现**；当前行为与档位说明见
+> [docs/tx-ini.md](../../tx-ini.md)。
 
 ## 1. 现场报告
 
-业主在 G614JV（AD107 `10de:28e0`，auto ACPI patch 解锁模式）报告：补丁后
+业主最初在 G614JV（AD107 `10de:28e0`，auto ACPI patch 解锁模式）报告：补丁后
 系统内 GCOFF 功能损坏，驱动一旦发起 GCOFF，GPU 失去响应并触发 TDR reset。
 Windows 事件日志（`\Device\Video3`）原文逐字节存档于
 [raw/tdr-events-pasted-20261215.txt](raw/tdr-events-pasted-20261215.txt)：
@@ -22,14 +27,17 @@ UCodeReset TDR occurred on GPUID:100
 Resetting TDR occurred on GPUID:100
 ```
 
-**相关性口径**：这三行只直接证明 `GPUID:100` 发生 UCodeReset/TDR 复位；
-单凭日志不能排除其他复位源，也尚未做“旧补丁 vs 新补丁”同机 A/B。但当前
-旧补丁存在一个**结构性必然缺陷**：只要驱动真的发起 GCOFF/D3cold 状态转换，
-旧补丁就会让 GPU 停在硬件未转换、驱动却认为已转换的错位状态，随后 TDR
-是可复现的必然结果（见 §2）。因此本轮先按机制上确定成立的缺陷修复，再把
-现场 TDR 日志作为待新补丁实机复核的归档证据。
+**更正（2026-12-15，业主确认）**：后续定位确认该 TDR 爆炸来自隔壁 NVOC 项目
+做 DirectMeasure 读取频率的 V3 结构体实验崩溃，**与 GCOFF 无关，也与本仓
+ACPI patch 无关**。因此不能从该日志推断旧补丁（v2.2.3-acpi.6）存在 GCOFF
+状态错位缺陷，§2 的机制推演与 §3 的能力门控方案前提均已撤回。原始日志保持
+原样留档，仅用于记录本次时间线。
 
-## 2. 机制分析（旧 auto 档 v2.2.3-acpi.6）
+## 2. 原机制推演（已撤回，仅存档）
+
+> **撤回声明：** 以下推演基于“TDR 由 GCOFF 引发”的错误前提，已被业主更正
+> （TDR 来自 NVOC DirectMeasure V3 结构体实验崩溃）。保留此节只为解释
+> v2.2.3-acpi.7 能力门控方案的来龙去脉，**不构成任何当前结论或证据**。
 
 旧 auto 档在 G614JV 上按 scan 分类结果把两个方法整方法改成
 `Return(0)+NoOp`（`a4 00 a3...`）：
@@ -76,6 +84,8 @@ G614JV `PXP._OFF` 的原厂逻辑（scan 证据 `ev=GC6I,DL23,POFF` + 同表
 
 ## 3. 修复：根口能力门控（v2.2.3-acpi.7，已完全回退）
 
+> 本方案建立在 §2 已撤回的误判之上，随 v2.2.3-acpi.7 完全回退；以下仅作历史存档。
+
 当 auto 分类发现 `_OFF` 含 `GC6I`（GC6-capable root port）且强 `_ADR` 锚定
 根口作用域里存在 `_PR3` 时，auto 不再生成 `_OFF`/`GC6I` no-op，而是：
 
@@ -118,4 +128,4 @@ G614JV `PXP._OFF` 的原厂逻辑（scan 证据 `ev=GC6I,DL23,POFF` + 同表
 - **回退结论（2026-12-15）**：上述测试与门控方案已随 v2.2.3-acpi.7 完全
   回退；v2.2.3-acpi.8 重新以 v2.2.3-acpi.6 的 `auto` 为基线，并新增
   `acpi_patch = D3`（只打 rule-a/b D3/断轨靶）与 `acpi_patch = GC6`
-  （只打 rule-c `GC6I`）两档消融，供业主分离验证 TDR/解锁保留机制。
+  （只打 rule-c `GC6I`）两档消融，供业主单路径对照解锁保留行为。

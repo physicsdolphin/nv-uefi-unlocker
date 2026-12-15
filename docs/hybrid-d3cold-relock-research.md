@@ -267,13 +267,14 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   的 `PXP_._OFF`，也不经过 `GC6I`（仅 `NVJT` DSM 调用）。逆向与证据见
   [asus-gpu-hotswitch-research.md](asus-gpu-hotswitch-research.md)、
   [ad107-28e0-hotswitch-acpi-1215](evidence/ad107-28e0-hotswitch-acpi-1215/README.md)。
-- **GCOFF/TDR 记录与 v2.2.3-acpi.7 回退（2026-12-15）**：现场出现过
+- **TDR 记录更正与 v2.2.3-acpi.7 回退（2026-12-15）**：现场曾出现
   `\Device\Video3 UCodeReset TDR occurred on GPUID:100 / Resetting TDR`；
-  v2.2.3-acpi.7 曾改为根口能力门控（`_PR3`→`XPR3` + `_S0W`→`Return(0)`）
-  以避开整方法 no-op `PXP_._OFF`/`GC6I` 的状态错位，但业主已按“完全回退
-  v2.2.3-acpi.7、从 acpi.6 基线出发”的要求撤销该方案。**v2.2.3-acpi.8**
-  的 `auto` 恢复为 v2.2.3-acpi.6 的强 `_ADR` 锚 → classify 全靶 no-op；
-  仅新增两档单路径消融：`tx.ini acpi_patch = D3` 只打 rule-a/b D3/断轨靶，
-  `acpi_patch = GC6` 只打 rule-c `GC6I`（两者的靶集合互斥），用于分离
-  验证 GCOFF/TDR 与解锁保留。现场日志留档：
+  业主随后更正该 TDR 爆炸来自隔壁 NVOC 项目做 DirectMeasure 读取频率的
+  V3 结构体实验崩溃，**与 GCOFF 及本仓 ACPI patch 无关**。v2.2.3-acpi.7
+  曾基于该误判改为根口能力门控（`_PR3`→`XPR3` + `_S0W`→`Return(0)`），
+  已按业主要求完全回退。**v2.2.3-acpi.8** 的 `auto` 恢复为 v2.2.3-acpi.6
+  的强 `_ADR` 锚 → classify 全靶 no-op；仅新增两档单路径消融：
+  `tx.ini acpi_patch = D3` 只打 rule-a/b D3/断轨靶，`acpi_patch = GC6`
+  只打 rule-c `GC6I`（两者的靶集合互斥），用于单路径对照解锁保留。
+  现场日志与更正留档：
   [ad107-28e0-gcoff-tdr-1215](evidence/ad107-28e0-gcoff-tdr-1215/README.md)。
