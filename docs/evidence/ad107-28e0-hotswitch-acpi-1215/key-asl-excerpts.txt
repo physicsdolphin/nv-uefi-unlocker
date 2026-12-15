@@ -4,132 +4,132 @@
 # auto-patch boot, so PXP_._OFF and GC6I are already no-op patched; DSDT is pristine.
 
 ===== dsdt.dsl lines 119900-120025 =====
- 119900:             Offset (0xFC), 
- 119901:             Offset (0xFD), 
- 119902:             Offset (0xFE), 
- 119903:             Offset (0xFF), 
+ 119900:             Offset (0xFC),
+ 119901:             Offset (0xFD),
+ 119902:             Offset (0xFE),
+ 119903:             Offset (0xFF),
  119904:             Offset (0x100)
  119905:         }
- 119906: 
+ 119906:
  119907:         OperationRegion (MB00, SystemMemory, 0xFE700B00, 0x0100)
  119908:         Field (MB00, ByteAcc, Lock, Preserve)
  119909:         {
- 119910:             SMPL,   8, 
- 119911:             SMSS,   8, 
- 119912:             SMAD,   8, 
- 119913:             SMCD,   8, 
- 119914:             SM00,   8, 
- 119915:             SM01,   8, 
- 119916:             SM02,   8, 
- 119917:             SM03,   8, 
- 119918:             SM04,   8, 
- 119919:             SM05,   8, 
- 119920:             SM06,   8, 
- 119921:             SM07,   8, 
- 119922:             SM08,   8, 
- 119923:             SM09,   8, 
- 119924:             SM0A,   8, 
- 119925:             SM0B,   8, 
- 119926:             SM0C,   8, 
- 119927:             SM0D,   8, 
- 119928:             SM0E,   8, 
- 119929:             SM0F,   8, 
- 119930:             SM10,   8, 
- 119931:             SM11,   8, 
- 119932:             SM12,   8, 
- 119933:             SM13,   8, 
- 119934:             SM14,   8, 
- 119935:             SM15,   8, 
- 119936:             SM16,   8, 
- 119937:             SM17,   8, 
- 119938:             SM18,   8, 
- 119939:             SM19,   8, 
- 119940:             SM1A,   8, 
- 119941:             SM1B,   8, 
- 119942:             SM1C,   8, 
- 119943:             SM1D,   8, 
- 119944:             SM1E,   8, 
- 119945:             SM1F,   8, 
- 119946:             SMCT,   8, 
- 119947:             Offset (0x30), 
- 119948:             MB30,   8, 
- 119949:             MB31,   8, 
- 119950:             MB32,   8, 
- 119951:             MB33,   8, 
- 119952:             MB34,   8, 
- 119953:             Offset (0x3B), 
- 119954:             MB3B,   8, 
- 119955:             MB3C,   8, 
- 119956:             MB3D,   8, 
- 119957:             MB3E,   8, 
- 119958:             MB3F,   8, 
- 119959:             MB40,   8, 
- 119960:             MB41,   8, 
- 119961:             MB42,   8, 
- 119962:             MB43,   8, 
- 119963:             MB44,   8, 
- 119964:             MB45,   8, 
- 119965:             MB46,   8, 
- 119966:             MB47,   8, 
- 119967:             MB48,   8, 
- 119968:             MB49,   8, 
- 119969:             MB4A,   8, 
- 119970:             MB4B,   8, 
- 119971:             MB4C,   8, 
- 119972:             MB4D,   8, 
- 119973:             MB4E,   8, 
- 119974:             MB4F,   8, 
- 119975:             MB50,   8, 
- 119976:             MB51,   8, 
- 119977:             MB52,   8, 
- 119978:             MB53,   8, 
- 119979:             Offset (0x61), 
- 119980:             MB61,   8, 
- 119981:             MB62,   8, 
- 119982:             Offset (0x75), 
- 119983:             ECST,   1, 
- 119984:             BSST,   1, 
- 119985:             Offset (0x76), 
- 119986:             Offset (0x7C), 
- 119987:             MB7C,   8, 
- 119988:             Offset (0x86), 
- 119989:             MB86,   8, 
- 119990:             Offset (0x88), 
- 119991:             MB88,   8, 
- 119992:             MB89,   8, 
- 119993:             MB8A,   8, 
- 119994:             MB8B,   8, 
- 119995:             Offset (0xD0), 
- 119996:             DBCP,   8, 
- 119997:             MBD1,   8, 
- 119998:             MBD2,   8, 
- 119999:             MBD3,   8, 
- 120000:             MBD4,   8, 
- 120001:             MBD5,   8, 
- 120002:             MBD6,   8, 
- 120003:             MBD7,   8, 
- 120004:             MBD8,   8, 
- 120005:             MBD9,   8, 
- 120006:             MBDA,   8, 
- 120007:             MBDC,   32, 
- 120008:             MBDF,   8, 
- 120009:             Offset (0xEC), 
- 120010:             MBEC,   32, 
- 120011:             MBF0,   8, 
- 120012:             MBF1,   8, 
- 120013:             MBF2,   8, 
- 120014:             MBF3,   8, 
- 120015:             MBF4,   8, 
- 120016:             MBF5,   8, 
- 120017:             MBF6,   8, 
- 120018:             MBF7,   8, 
- 120019:             MBF8,   8, 
- 120020:             FANM,   8, 
- 120021:             IVGA,   1, 
- 120022:             L95I,   1, 
- 120023:             CPU9,   1, 
- 120024:             HIDP,   1, 
- 120025:             WM2S,   1, 
+ 119910:             SMPL,   8,
+ 119911:             SMSS,   8,
+ 119912:             SMAD,   8,
+ 119913:             SMCD,   8,
+ 119914:             SM00,   8,
+ 119915:             SM01,   8,
+ 119916:             SM02,   8,
+ 119917:             SM03,   8,
+ 119918:             SM04,   8,
+ 119919:             SM05,   8,
+ 119920:             SM06,   8,
+ 119921:             SM07,   8,
+ 119922:             SM08,   8,
+ 119923:             SM09,   8,
+ 119924:             SM0A,   8,
+ 119925:             SM0B,   8,
+ 119926:             SM0C,   8,
+ 119927:             SM0D,   8,
+ 119928:             SM0E,   8,
+ 119929:             SM0F,   8,
+ 119930:             SM10,   8,
+ 119931:             SM11,   8,
+ 119932:             SM12,   8,
+ 119933:             SM13,   8,
+ 119934:             SM14,   8,
+ 119935:             SM15,   8,
+ 119936:             SM16,   8,
+ 119937:             SM17,   8,
+ 119938:             SM18,   8,
+ 119939:             SM19,   8,
+ 119940:             SM1A,   8,
+ 119941:             SM1B,   8,
+ 119942:             SM1C,   8,
+ 119943:             SM1D,   8,
+ 119944:             SM1E,   8,
+ 119945:             SM1F,   8,
+ 119946:             SMCT,   8,
+ 119947:             Offset (0x30),
+ 119948:             MB30,   8,
+ 119949:             MB31,   8,
+ 119950:             MB32,   8,
+ 119951:             MB33,   8,
+ 119952:             MB34,   8,
+ 119953:             Offset (0x3B),
+ 119954:             MB3B,   8,
+ 119955:             MB3C,   8,
+ 119956:             MB3D,   8,
+ 119957:             MB3E,   8,
+ 119958:             MB3F,   8,
+ 119959:             MB40,   8,
+ 119960:             MB41,   8,
+ 119961:             MB42,   8,
+ 119962:             MB43,   8,
+ 119963:             MB44,   8,
+ 119964:             MB45,   8,
+ 119965:             MB46,   8,
+ 119966:             MB47,   8,
+ 119967:             MB48,   8,
+ 119968:             MB49,   8,
+ 119969:             MB4A,   8,
+ 119970:             MB4B,   8,
+ 119971:             MB4C,   8,
+ 119972:             MB4D,   8,
+ 119973:             MB4E,   8,
+ 119974:             MB4F,   8,
+ 119975:             MB50,   8,
+ 119976:             MB51,   8,
+ 119977:             MB52,   8,
+ 119978:             MB53,   8,
+ 119979:             Offset (0x61),
+ 119980:             MB61,   8,
+ 119981:             MB62,   8,
+ 119982:             Offset (0x75),
+ 119983:             ECST,   1,
+ 119984:             BSST,   1,
+ 119985:             Offset (0x76),
+ 119986:             Offset (0x7C),
+ 119987:             MB7C,   8,
+ 119988:             Offset (0x86),
+ 119989:             MB86,   8,
+ 119990:             Offset (0x88),
+ 119991:             MB88,   8,
+ 119992:             MB89,   8,
+ 119993:             MB8A,   8,
+ 119994:             MB8B,   8,
+ 119995:             Offset (0xD0),
+ 119996:             DBCP,   8,
+ 119997:             MBD1,   8,
+ 119998:             MBD2,   8,
+ 119999:             MBD3,   8,
+ 120000:             MBD4,   8,
+ 120001:             MBD5,   8,
+ 120002:             MBD6,   8,
+ 120003:             MBD7,   8,
+ 120004:             MBD8,   8,
+ 120005:             MBD9,   8,
+ 120006:             MBDA,   8,
+ 120007:             MBDC,   32,
+ 120008:             MBDF,   8,
+ 120009:             Offset (0xEC),
+ 120010:             MBEC,   32,
+ 120011:             MBF0,   8,
+ 120012:             MBF1,   8,
+ 120013:             MBF2,   8,
+ 120014:             MBF3,   8,
+ 120015:             MBF4,   8,
+ 120016:             MBF5,   8,
+ 120017:             MBF6,   8,
+ 120018:             MBF7,   8,
+ 120019:             MBF8,   8,
+ 120020:             FANM,   8,
+ 120021:             IVGA,   1,
+ 120022:             L95I,   1,
+ 120023:             CPU9,   1,
+ 120024:             HIDP,   1,
+ 120025:             WM2S,   1,
 
 ===== dsdt.dsl lines 120165-120225 =====
  120165:         Method (COBF, 1, Serialized)
@@ -141,7 +141,7 @@
  120171:                 WIBF (Arg0)
  120172:             }
  120173:         }
- 120174: 
+ 120174:
  120175:         Method (SECC, 2, Serialized)
  120176:         {
  120177:             COBF (0x6C)
@@ -150,7 +150,7 @@
  120180:             IO68 = Arg1
  120181:             WIBF (0x6C)
  120182:         }
- 120183: 
+ 120183:
  120184:         Method (RECC, 1, Serialized)
  120185:         {
  120186:             COBF (0x6C)
@@ -159,38 +159,38 @@
  120189:             WOBF (0x6C)
  120190:             Return (IO68) /* \_SB_.PC00.LPCB.IO68 */
  120191:         }
- 120192: 
+ 120192:
  120193:         Method (SEC1, 1, Serialized)
  120194:         {
  120195:             COBF (0x6C)
  120196:             IO6C = Arg0
  120197:             WIBF (0x6C)
  120198:         }
- 120199: 
+ 120199:
  120200:         OperationRegion (XCMS, SystemIO, 0x72, 0x02)
  120201:         Field (XCMS, ByteAcc, NoLock, Preserve)
  120202:         {
- 120203:             XCMX,   8, 
+ 120203:             XCMX,   8,
  120204:             XCMA,   8
  120205:         }
- 120206: 
+ 120206:
  120207:         IndexField (XCMX, XCMA, ByteAcc, NoLock, Preserve)
  120208:         {
- 120209:             Offset (0x50), 
- 120210:             PANL,   8, 
- 120211:             UMAT,   8, 
- 120212:             BAPS,   8, 
- 120213:             HDRP,   8, 
- 120214:             MDEL,   8, 
- 120215:             MINL,   8, 
- 120216:             CUMB,   8, 
- 120217:             IECO,   8, 
- 120218:             VMDM,   8, 
- 120219:             NKEY,   8, 
- 120220:             Offset (0x69), 
+ 120209:             Offset (0x50),
+ 120210:             PANL,   8,
+ 120211:             UMAT,   8,
+ 120212:             BAPS,   8,
+ 120213:             HDRP,   8,
+ 120214:             MDEL,   8,
+ 120215:             MINL,   8,
+ 120216:             CUMB,   8,
+ 120217:             IECO,   8,
+ 120218:             VMDM,   8,
+ 120219:             NKEY,   8,
+ 120220:             Offset (0x69),
  120221:             AOC0,   8
  120222:         }
- 120223: 
+ 120223:
  120224:         Name (DPTB, Buffer (0x22){})
  120225:         Method (PDPT, 1, Serialized)
 
@@ -203,21 +203,21 @@
  121766:             Name (_UID, "ATK")  // _UID: Unique ID
  121767:             Name (ATKQ, Package (0x10)
  121768:             {
- 121769:                 0xFFFFFFFF, 
- 121770:                 0xFFFFFFFF, 
- 121771:                 0xFFFFFFFF, 
- 121772:                 0xFFFFFFFF, 
- 121773:                 0xFFFFFFFF, 
- 121774:                 0xFFFFFFFF, 
- 121775:                 0xFFFFFFFF, 
- 121776:                 0xFFFFFFFF, 
- 121777:                 0xFFFFFFFF, 
- 121778:                 0xFFFFFFFF, 
- 121779:                 0xFFFFFFFF, 
- 121780:                 0xFFFFFFFF, 
- 121781:                 0xFFFFFFFF, 
- 121782:                 0xFFFFFFFF, 
- 121783:                 0xFFFFFFFF, 
+ 121769:                 0xFFFFFFFF,
+ 121770:                 0xFFFFFFFF,
+ 121771:                 0xFFFFFFFF,
+ 121772:                 0xFFFFFFFF,
+ 121773:                 0xFFFFFFFF,
+ 121774:                 0xFFFFFFFF,
+ 121775:                 0xFFFFFFFF,
+ 121776:                 0xFFFFFFFF,
+ 121777:                 0xFFFFFFFF,
+ 121778:                 0xFFFFFFFF,
+ 121779:                 0xFFFFFFFF,
+ 121780:                 0xFFFFFFFF,
+ 121781:                 0xFFFFFFFF,
+ 121782:                 0xFFFFFFFF,
+ 121783:                 0xFFFFFFFF,
  121784:                 0xFFFFFFFF
  121785:             })
  121786:             Name (AQHI, Zero)
@@ -237,20 +237,20 @@
  121800:                         Local0--
  121801:                         Sleep (0x0A)
  121802:                     }
- 121803: 
+ 121803:
  121804:                     If ((Local0 && (AQNO >= 0x10)))
  121805:                     {
  121806:                         Return (Zero)
  121807:                     }
  121808:                 }
- 121809: 
+ 121809:
  121810:                 AQTI++
  121811:                 AQTI &= 0x0F
  121812:                 ATKQ [AQTI] = Arg0
  121813:                 AQNO++
  121814:                 Return (One)
  121815:             }
- 121816: 
+ 121816:
  121817:             Method (GANQ, 0, Serialized)
  121818:             {
  121819:                 P8XH (Zero, 0xF2)
@@ -262,17 +262,17 @@
  121825:                     AQHI &= 0x0F
  121826:                     Return (Local0)
  121827:                 }
- 121828: 
+ 121828:
  121829:                 Return (Ones)
  121830:             }
- 121831: 
+ 121831:
  121832:             Method (IANE, 1, Serialized)
  121833:             {
  121834:                 P8XH (Zero, 0xF1)
  121835:                 IANQ (Arg0)
  121836:                 Notify (ATKD, 0xFF) // Hardware-Specific
  121837:             }
- 121838: 
+ 121838:
  121839:             Name (_WDG, Buffer (0x3C)
  121840:             {
  121841:                 /* 0000 */  0xD0, 0x5E, 0x84, 0x97, 0x6D, 0x4E, 0xDE, 0x11,  // .^..mN..
@@ -290,10 +290,10 @@
  121853:                 {
  121854:                     Return (GANQ ())
  121855:                 }
- 121856: 
+ 121856:
  121857:                 Return (One)
  121858:             }
- 121859: 
+ 121859:
  121860:             Method (INIT, 1, NotSerialized)
 
 ===== dsdt.dsl lines 121980-122045 =====
@@ -313,47 +313,47 @@
  121993:                 INIT (IIA0)
  121994:                 Return (One)
  121995:             }
- 121996: 
+ 121996:
  121997:             If ((Local0 == 0x53545342))
  121998:             {
  121999:                 Return (BSTS ())
  122000:             }
- 122001: 
+ 122001:
  122002:             If ((Local0 == 0x4E554653))
  122003:             {
  122004:                 Return (SFUN ())
  122005:             }
- 122006: 
+ 122006:
  122007:             If ((Local0 == 0x47444353))
  122008:             {
  122009:                 Return (SCDG (IIA0, IIA1))
  122010:             }
- 122011: 
+ 122011:
  122012:             If ((Local0 == 0x53524556))
  122013:             {
  122014:                 Return (VERS (IIA0, IIA1))
  122015:             }
- 122016: 
+ 122016:
  122017:             If ((Local0 == 0x44434C47))
  122018:             {
  122019:                 Return (GLCD ())
  122020:             }
- 122021: 
+ 122021:
  122022:             If ((Local0 == 0x474F4457))
  122023:             {
  122024:                 Return (WDOG (IIA0))
  122025:             }
- 122026: 
+ 122026:
  122027:             If ((Local0 == 0x5256534F))
  122028:             {
  122029:                 Return (OSVR (IIA0))
  122030:             }
- 122031: 
+ 122031:
  122032:             If ((Local0 == 0x49564E41))
  122033:             {
  122034:                 Return (ANVI (IIA0))
  122035:             }
- 122036: 
+ 122036:
  122037:             If ((Local0 == 0x53545344))
  122038:             {
  122039:                 ^^PC00.LPCB.MBDC = IIA0 /* \_SB_.ATKD.WMNB.IIA0 */
@@ -367,21 +367,21 @@
 ===== dsdt.dsl lines 123050-123060 =====
  123050:                     Return (0x00010004)
  123051:                 }
- 123052: 
+ 123052:
  123053:                 If ((IIA0 == 0x00090020))
  123054:                 {
  123055:                     Local0 = UMAM /* \UMAM */
  123056:                     Local0 |= ^^PC00.LPCB.IVGA /* \_SB_.PC00.LPCB.IVGA */
  123057:                     Return (Local0)
  123058:                 }
- 123059: 
+ 123059:
  123060:                 If ((IIA0 == 0x00090016))
 
 ===== dsdt.dsl lines 123100-123112 =====
- 123100: 
+ 123100:
  123101:                 Return (0xFFFFFFFE)
  123102:             }
- 123103: 
+ 123103:
  123104:             If ((Local0 == 0x53564544))
  123105:             {
  123106:                 ^^PC00.LPCB.MBEC = IIA0 /* \_SB_.ATKD.WMNB.IIA0 */
@@ -394,7 +394,7 @@
 
 ===== dsdt.dsl lines 123706-123770 =====
  123706:                 }
- 123707: 
+ 123707:
  123708:                 If ((IIA0 == 0x00090020))
  123709:                 {
  123710:                     ^^PC00.LPCB.IVGA = IIA1 /* \_SB_.ATKD.WMNB.IIA1 */
@@ -404,7 +404,7 @@
  123714:                         RGPU ()
  123715:                         ^^PC00.LPCB.IECO = 0xEC
  123716:                     }
- 123717: 
+ 123717:
  123718:                     If ((IIA1 == Zero))
  123719:                     {
  123720:                         CUMA = Zero
@@ -414,7 +414,7 @@
  123724:                         Notify (PC00, Zero) // Bus Check
  123725:                         ^^PC00.LPCB.IECO = Zero
  123726:                     }
- 123727: 
+ 123727:
  123728:                     If ((^^PC00.LPCB.HDRP == 0x33))
  123729:                     {
  123730:                         If ((IIA1 == One))
@@ -436,7 +436,7 @@
  123746:                         ^^PC00.LPCB.SECC (0x40, Zero)
  123747:                         ODV3 = One
  123748:                     }
- 123749: 
+ 123749:
  123750:                     Notify (IETM, 0x88) // Device-Specific
  123751:                     If ((IIA1 == One))
  123752:                     {
@@ -452,17 +452,17 @@
  123762:                             }
  123763:                         }
  123764:                     }
- 123765: 
+ 123765:
  123766:                     Return (One)
  123767:                 }
- 123768: 
+ 123768:
  123769:                 If ((IIA0 == 0x00120057))
  123770:                 {
 
 ===== ssdt17.dsl lines 115-235 =====
     115:     External (TCNT, FieldUnitObj)
     116:     External (XBAS, UnknownObj)
-    117: 
+    117:
     118:     Scope (\_SB)
     119:     {
     120:         Name (WOSR, Zero)
@@ -472,22 +472,22 @@
     124:             {
     125:                 \_SB.ATKD.IANE (0xBE)
     126:             }
-    127: 
+    127:
     128:             WOSR = One
     129:             Notify (\_SB.PC00.PEG1.PEGP, 0x03) // Eject Request
     130:             If (!WGPD ())
     131:             {
     132:                 Return (Zero)
     133:             }
-    134: 
+    134:
     135:             If (\_SB.ATKP)
     136:             {
     137:                 \_SB.ATKD.IANE (0xC2)
     138:             }
-    139: 
+    139:
     140:             Return (One)
     141:         }
-    142: 
+    142:
     143:         Method (WGPD, 0, Serialized)
     144:         {
     145:             Local0 = Zero
@@ -502,14 +502,14 @@
     154:                     {
     155:                         \_SB.ATKD.IANE (0xBC)
     156:                     }
-    157: 
+    157:
     158:                     Return (Zero)
     159:                 }
     160:             }
-    161: 
+    161:
     162:             Return (One)
     163:         }
-    164: 
+    164:
     165:         Method (WAT1, 0, Serialized)
     166:         {
     167:             Local1 = Zero
@@ -523,7 +523,7 @@
     175:                 }
     176:             }
     177:         }
-    178: 
+    178:
     179:         Method (WAT2, 0, Serialized)
     180:         {
     181:             Local1 = Zero
@@ -538,7 +538,7 @@
     190:             }
     191:         }
     192:     }
-    193: 
+    193:
     194:     Scope (\_SB.PC00)
     195:     {
     196:         Method (SGPO, 3, Serialized)
@@ -548,14 +548,14 @@
     200:                 Arg2 = ~Arg2
     201:                 Arg2 &= One
     202:             }
-    203: 
+    203:
     204:             If (CondRefOf (\_SB.SGOV))
     205:             {
     206:                 \_SB.SGOV (Arg0, Arg2)
     207:             }
     208:         }
     209:     }
-    210: 
+    210:
     211:     Scope (\_SB.PC00.PEG1.PEGP)
     212:     {
     213:         Name (LTRE, Zero)
@@ -565,22 +565,61 @@
     217:             {
     218:                 Return (0x0F)
     219:             }
-    220: 
+    220:
     221:             Return (Zero)
     222:         }
-    223: 
+    223:
     224:         Method (_EJ0, 1, NotSerialized)  // _EJx: Eject Device, x=0-9
     225:         {
     226:             \_SB.PC00.PEG1.POFF ()
     227:             \CUMA = One
     228:             \_SB.WOSR = Zero
     229:         }
-    230: 
+    230:
     231:         OperationRegion (MSID, SystemMemory, EBAS, 0x0500)
     232:         Field (MSID, DWordAcc, Lock, Preserve)
     233:         {
-    234:             VEID,   16, 
-    235:             Offset (0x40), 
+    234:             VEID,   16,
+    235:             Offset (0x40),
+
+===== ssdt17.dsl lines 380-416 =====
+    380:                 Return (0x0F)
+    381:             }
+    382:
+    383:             Return (Zero)
+    384:         }
+    385:
+    386:         Name (_PSC, Zero)  // _PSC: Power State Current
+    387:         Method (_PS0, 0, NotSerialized)  // _PS0: Power State 0
+    388:         {
+    389:             _PSC = Zero
+    390:             If ((DGPS != Zero))
+    391:             {
+    392:                 _ON ()
+    393:                 DGPS = Zero
+    394:             }
+    395:         }
+    396:
+    397:         Method (_PS1, 0, NotSerialized)  // _PS1: Power State 1
+    398:         {
+    399:             _PSC = One
+    400:         }
+    401:
+    402:         Method (_PS3, 0, NotSerialized)  // _PS3: Power State 3
+    403:         {
+    404:             If ((OPCE == 0x03))
+    405:             {
+    406:                 If ((DGPS == Zero))
+    407:                 {
+    408:                     _OFF ()
+    409:                     DGPS = One
+    410:                 }
+    411:
+    412:                 OPCE = 0x02
+    413:             }
+    414:
+    415:             _PSC = 0x03
+    416:         }
 
 ===== ssdt17.dsl lines 3659-3670 =====
    3659:     Scope (\_SB.PC00.PEG1.PEGP)
@@ -596,7 +635,38 @@
    3669:             Noop
    3670:             Noop
 
-===== ssdt6.dsl lines 4422-4448 =====
+===== ssdt17.dsl lines 3797-3825 =====
+   3797:         Method (GC6O, 0, Serialized)
+   3798:         {
+   3799:             Debug = "<<< GC6O >>>"
+   3800:             \_SB.PC00.LPCB.MBF4 = 0x60
+   3801:             \_SB.PC00.SGPO (P1RE, P1RP, Zero)
+   3802:             \_SB.PC00.PEG1.L23D ()
+   3803:             Local0 = Zero
+   3804:             While ((\_SB.GGIV (PWOK) == Zero))
+   3805:             {
+   3806:                 If ((Local0 > 0x20))
+   3807:                 {
+   3808:                     Debug = "GC6O: Time Out waiting PWOK ON"
+   3809:                     Break
+   3810:                 }
+   3811:
+   3812:                 Sleep (One)
+   3813:                 Local0++
+   3814:             }
+   3815:
+   3816:             \_SB.PC00.PEG1.CMDR |= 0x04
+   3817:             \_SB.PC00.PEG1.D0ST = Zero
+   3818:             While ((\_SB.PC00.PEG1.PEGP.VEID != 0x10DE))
+   3819:             {
+   3820:                 Sleep (One)
+   3821:             }
+   3822:
+   3823:             \_SB.PC00.PEG1.LREN = \_SB.PC00.PEG1.PEGP.LTRE
+   3824:             \_SB.PC00.PEG1.CEDR = One
+   3825:             Sleep (0x64)
+
+===== ssdt6.dsl lines 4422-4438 =====
    4422:         PowerResource (PXP, 0x00, 0x0000)
    4423:         {
    4424:             Method (_STA, 0, NotSerialized)  // _STA: Status
@@ -605,36 +675,165 @@
    4427:                 {
    4428:                     Return (Zero)
    4429:                 }
-   4430: 
+   4430:
    4431:                 If ((GPRS () == Zero))
    4432:                 {
    4433:                     Return (Zero)
    4434:                 }
-   4435: 
+   4435:
    4436:                 Return (PSTA ())
    4437:             }
-   4438: 
+   4438:
+
+===== ssdt6.dsl lines 4439-4571 =====
    4439:             Method (_ON, 0, NotSerialized)  // _ON_: Power On
    4440:             {
    4441:                 If ((CUMA == One))
    4442:                 {
    4443:                     Return (Zero)
    4444:                 }
-   4445: 
+   4445:
    4446:                 If ((PSTA () == One))
    4447:                 {
    4448:                     Return (Zero)
-
-===== ssdt6.dsl lines 4570-4578 =====
+   4449:                 }
+   4450:
+   4451:                 If (((\_SB.PC00.LPCB.IVGA == One) && (\_SB.PC00.LPCB.CUMB != Zero)))
+   4452:                 {
+   4453:                     Return (Zero)
+   4454:                 }
+   4455:
+   4456:                 If ((VDID == 0xFFFFFFFF)){}
+   4457:                 ElseIf ((GPRS () == Zero)){}
+   4458:                 ElseIf ((((HGMD == 0x02) || (HGMD == 0x03)) && ((
+   4459:                     VEND == 0x10DE) || (VEND == 0x1002))))
+   4460:                 {
+   4461:                     If ((NCHK (VEND, DEID) != Zero))
+   4462:                     {
+   4463:                         If ((\_SB.PC00.PEG1.PXP._STA () != Zero))
+   4464:                         {
+   4465:                             Return (Zero)
+   4466:                         }
+   4467:
+   4468:                         If ((\_SB.PC00.PEG1.TDGC == One))
+   4469:                         {
+   4470:                             If ((\_SB.PC00.PEG1.DGCX == 0x03))
+   4471:                             {
+   4472:                                 \_SB.PC00.PEG1.PEGP.GC6O ()
+   4473:                             }
+   4474:                             ElseIf ((\_SB.PC00.PEG1.DGCX == 0x04))
+   4475:                             {
+   4476:                                 \_SB.PC00.PEG1.PEGP.GC6O ()
+   4477:                             }
+   4478:
+   4479:                             \_SB.PC00.PEG1.TDGC = Zero
+   4480:                             \_SB.PC00.PEG1.DGCX = Zero
+   4481:                         }
+   4482:                         Else
+   4483:                         {
+   4484:                             PON ()
+   4485:                             Sleep (0x01F4)
+   4486:                             L23D ()
+   4487:                             Local0 = Zero
+   4488:                             While ((\_SB.PC00.PEG1.CULS < 0x04))
+   4489:                             {
+   4490:                                 If ((Local0 > 0x40))
+   4491:                                 {
+   4492:                                     Break
+   4493:                                 }
+   4494:
+   4495:                                 Sleep (0x10)
+   4496:                                 Local0++
+   4497:                             }
+   4498:
+   4499:                             CMDR |= 0x07
+   4500:                             D0ST = Zero
+   4501:                             While ((\_SB.PC00.PEG1.PEGP.VEID != 0x10DE))
+   4502:                             {
+   4503:                                 Sleep (One)
+   4504:                             }
+   4505:
+   4506:                             \_SB.PC00.PEG1.LREN = \_SB.PC00.PEG1.PEGP.LTRE /* External reference */
+   4507:                             \_SB.PC00.PEG1.CEDR = One
+   4508:                             \_SB.PC00.PEG1.PEGP.NVID = HYSS /* External reference */
+   4509:                             \_SB.PC00.PEG1.LREN = \_SB.PC00.PEG1.PEGP.LTRE /* External reference */
+   4510:                             \_SB.PC00.PEG1.CEDR = One
+   4511:                         }
+   4512:                     }
+   4513:                     ElseIf ((VEND == 0x1002))
+   4514:                     {
+   4515:                         PON ()
+   4516:                         L23D ()
+   4517:                         Local0 = Zero
+   4518:                         While ((\_SB.PC00.PEG1.CULS < 0x04))
+   4519:                         {
+   4520:                             If ((Local0 > 0x40))
+   4521:                             {
+   4522:                                 Break
+   4523:                             }
+   4524:
+   4525:                             Sleep (0x10)
+   4526:                             Local0++
+   4527:                         }
+   4528:
+   4529:                         CMDR |= 0x07
+   4530:                         D0ST = Zero
+   4531:                         \_SB.PC00.PEG1.LREN = \_SB.PC00.PEG1.PEGP.LTRE /* External reference */
+   4532:                         \_SB.PC00.PEG1.CEDR = One
+   4533:                         \_SB.PC00.PEG1.PEGP.ATID = HYSS /* External reference */
+   4534:                     }
+   4535:                     Else
+   4536:                     {
+   4537:                         PON ()
+   4538:                         L23D ()
+   4539:                         Local0 = Zero
+   4540:                         While ((\_SB.PC00.PEG1.CULS < 0x04))
+   4541:                         {
+   4542:                             If ((Local0 > 0x40))
+   4543:                             {
+   4544:                                 Break
+   4545:                             }
+   4546:
+   4547:                             Sleep (0x10)
+   4548:                             Local0++
+   4549:                         }
+   4550:
+   4551:                         \_SB.PC00.PEG1.LREN = \_SB.PC00.PEG1.PEGP.LTRE /* External reference */
+   4552:                         \_SB.PC00.PEG1.CEDR = One
+   4553:                     }
+   4554:                 }
+   4555:                 Else
+   4556:                 {
+   4557:                     PON ()
+   4558:                     L23D ()
+   4559:                     Local0 = Zero
+   4560:                     While ((\_SB.PC00.PEG1.CULS < 0x04))
+   4561:                     {
+   4562:                         If ((Local0 > 0x40))
+   4563:                         {
+   4564:                             Break
+   4565:                         }
+   4566:
+   4567:                         Sleep (0x10)
+   4568:                         Local0++
+   4569:                     }
    4570:                 }
    4571:             }
-   4572: 
+
+===== ssdt6.dsl lines 4573-4585 =====
    4573:             Method (_OFF, 0, NotSerialized)  // _OFF: Power Off
    4574:             {
    4575:                 Return (Zero)
    4576:                 Noop
    4577:                 Noop
    4578:                 Noop
+   4579:                 Noop
+   4580:                 Noop
+   4581:                 Noop
+   4582:                 Noop
+   4583:                 Noop
+   4584:                 Noop
+   4585:                 Noop
 
 ===== ssdt6.dsl lines 5033-5154 =====
    5033:         Method (PON, 0, NotSerialized)
@@ -643,23 +842,23 @@
    5036:             {
    5037:                 CEMP (One)
    5038:             }
-   5039: 
+   5039:
    5040:             If (CondRefOf (WAKG))
    5041:             {
    5042:                 \_SB.SHPO (WAKG, One)
    5043:                 \_SB.CAGS (WAKG)
    5044:             }
-   5045: 
+   5045:
    5046:             If (CondRefOf (DHDW))
    5047:             {
    5048:                 DHDW ()
    5049:             }
-   5050: 
+   5050:
    5051:             If ((CondRefOf (PRTP) && (PRTP == 0x02)))
    5052:             {
    5053:                 \_SB.PSD0 (SLOT)
    5054:             }
-   5055: 
+   5055:
    5056:             If (CondRefOf (PWRG))
    5057:             {
    5058:                 If (CondRefOf (WOFF))
@@ -671,13 +870,13 @@
    5064:                         {
    5065:                             Sleep ((0xC8 - Local0))
    5066:                         }
-   5067: 
+   5067:
    5068:                         WOFF = Zero
    5069:                     }
    5070:                 }
-   5071: 
+   5071:
    5072:                 \PIN.ON (PWRG)
-   5073:                 If ((((HGMD == 0x02) || (HGMD == 0x03)) && ((VEND == 
+   5073:                 If ((((HGMD == 0x02) || (HGMD == 0x03)) && ((VEND ==
    5074:                     0x10DE) || (VEND == 0x1002))))
    5075:                 {
    5076:                     Sleep (DLPW)
@@ -687,7 +886,7 @@
    5080:                     Sleep (PEP0)
    5081:                 }
    5082:             }
-   5083: 
+   5083:
    5084:             If (CondRefOf (SCLK))
    5085:             {
    5086:                 If (CondRefOf (TMCS))
@@ -699,12 +898,12 @@
    5092:                     SPCO (SCLK, One)
    5093:                 }
    5094:             }
-   5095: 
+   5095:
    5096:             Sleep (0x02)
    5097:             \PIN.OFF (RSTG)
    5098:             Sleep (DLHR)
    5099:         }
-   5100: 
+   5100:
    5101:         Method (POFF, 0, NotSerialized)
    5102:         {
    5103:             Local1 = (LNRD / 0x03E8)
@@ -715,7 +914,7 @@
    5108:             {
    5109:                 \_SB.PSD3 (SLOT)
    5110:             }
-   5111: 
+   5111:
    5112:             If (CondRefOf (SCLK))
    5113:             {
    5114:                 If (CondRefOf (TMCS))
@@ -727,20 +926,20 @@
    5120:                     SPCO (SCLK, Zero)
    5121:                 }
    5122:             }
-   5123: 
+   5123:
    5124:             If (CondRefOf (PWRG))
    5125:             {
    5126:                 If ((GPPR () == One))
    5127:                 {
    5128:                     \PIN.OFF (PWRG)
    5129:                 }
-   5130: 
+   5130:
    5131:                 If (CondRefOf (WOFF))
    5132:                 {
    5133:                     WOFF = Timer
    5134:                 }
    5135:             }
-   5136: 
+   5136:
    5137:             If (CondRefOf (WAKG))
    5138:             {
    5139:                 If (((WAKG != Zero) && WKEN))
@@ -748,14 +947,206 @@
    5141:                     \_SB.SHPO (WAKG, Zero)
    5142:                 }
    5143:             }
-   5144: 
+   5144:
    5145:             If (CondRefOf (EHDW))
    5146:             {
    5147:                 EHDW ()
    5148:             }
-   5149: 
+   5149:
    5150:             If (CondRefOf (CEMP))
    5151:             {
    5152:                 CEMP (Zero)
    5153:             }
    5154:         }
+
+===== ssdt6.dsl lines 5156-5172 =====
+   5156:         Method (_PR0, 0, NotSerialized)  // _PR0: Power Resources for D0
+   5157:         {
+   5158:             Return (Package (0x01)
+   5159:             {
+   5160:                 PXP,
+   5161:             })
+   5162:         }
+   5163:
+   5164:         Method (_PR3, 0, NotSerialized)  // _PR3: Power Resources for D3hot
+   5165:         {
+   5166:             Return (Package (0x01)
+   5167:             {
+   5168:                 PXP,
+   5169:             })
+   5170:         }
+   5171:
+   5172:         Method (UPRD, 1, Serialized)
+
+===== ssdt4.dsl lines 575-745 =====
+    575:     Scope (\_SB.PC00.PEG1)
+    576:     {
+    577:         Name (SLOT, One)
+    578:         Method (CPRA, 0, NotSerialized)
+    579:         {
+    580:             If ((\PPA1 != Zero))
+    581:             {
+    582:                 Return (\PPA1) /* External reference */
+    583:             }
+    584:             Else
+    585:             {
+    586:                 Return (0x00010000)
+    587:             }
+    588:         }
+    589:
+    590:         Method (_STA, 0, NotSerialized)  // _STA: Status
+    591:         {
+    592:             If ((PG1E == One))
+    593:             {
+    594:                 Return (0x0F)
+    595:             }
+    596:
+    597:             Return (Zero)
+    598:         }
+    599:
+    600:         Name (LTEN, Zero)
+    601:         Name (LMSL, Zero)
+    602:         Name (LNSL, Zero)
+    603:         Method (_INI, 0, NotSerialized)  // _INI: Initialize
+    604:         {
+    605:             If (PRES ())
+    606:             {
+    607:                 LTEN = LTRY /* External reference */
+    608:                 LMSL = SMSL /* External reference */
+    609:                 LNSL = SNSL /* External reference */
+    610:                 If (CondRefOf (PINI))
+    611:                 {
+    612:                     PINI ()
+    613:                 }
+    614:
+    615:                 If ((CondRefOf (VMCP) && CondRefOf (VMDE)))
+    616:                 {
+    617:                     If (((VMDE == One) && ((VMCP & One) != Zero)))
+    618:                     {
+    619:                         PRMV = One
+    620:                     }
+    621:                 }
+    622:
+    623:                 If (CondRefOf (\_SB.PC00.PEG1))
+    624:                 {
+    625:                     If ((\_SB.PC00.PEG1.VDID != 0xFFFFFFFF))
+    626:                     {
+    627:                         If (CondRefOf (\STD3))
+    628:                         {
+    629:                             If (CondRefOf (\_SB.PC00.PEG1.PRMV))
+    630:                             {
+    631:                                 If ((\_SB.PC00.PEG1.PRMV == One))
+    632:                                 {
+    633:                                     \_SB.PC00.PEG1.RD3C = \STD3 /* External reference */
+    634:                                 }
+    635:                             }
+    636:
+    637:                             If ((\_SB.PC00.PEG1.PEGP.PNVM () || \_SB.PC00.PEG1.PEGP.PAHC ()))
+    638:                             {
+    639:                                 \_SB.PC00.PEG1.RD3C = \STD3 /* External reference */
+    640:                             }
+    641:                         }
+    642:                     }
+    643:                 }
+    644:             }
+    645:         }
+    646:
+    647:         Name (PRTP, 0x04)
+    648:         OperationRegion (PXCS, SystemMemory, \_SB.PC00.PC2M (_ADR ()), 0x0480)
+    649:         Field (PXCS, AnyAcc, NoLock, Preserve)
+    650:         {
+    651:             VDID,   32,
+    652:             Offset (0x50),
+    653:             L0SE,   1,
+    654:                 ,   3,
+    655:             LDIS,   1,
+    656:             Offset (0x51),
+    657:             Offset (0x52),
+    658:             CULS,   4,
+    659:                 ,   9,
+    660:             LASX,   1,
+    661:             Offset (0x5A),
+    662:             ABPX,   1,
+    663:                 ,   2,
+    664:             PDCX,   1,
+    665:                 ,   2,
+    666:             PDSX,   1,
+    667:             Offset (0x5B),
+    668:             Offset (0x60),
+    669:             Offset (0x62),
+    670:             PSPX,   1,
+    671:             Offset (0xA4),
+    672:             D3HT,   2,
+    673:             Offset (0xD8),
+    674:                 ,   30,
+    675:             HPEX,   1,
+    676:             PMEX,   1,
+    677:             Offset (0xE0),
+    678:             SCB0,   1,
+    679:                 ,   6,
+    680:             NCB7,   1,
+    681:             Offset (0xE2),
+    682:                 ,   2,
+    683:             L23E,   1,
+    684:             L23R,   1,
+    685:             Offset (0x324),
+    686:                 ,   3,
+    687:             LEDM,   1,
+    688:             Offset (0x328),
+    689:             Offset (0x32B),
+    690:             LTSM,   8
+    691:         }
+    692:
+    693:         Field (PXCS, AnyAcc, NoLock, WriteAsZeros)
+    694:         {
+    695:             Offset (0xDC),
+    696:                 ,   30,
+    697:             HPSX,   1,
+    698:             PMSX,   1
+    699:         }
+    700:
+    701:         Method (L23D, 0, Serialized)
+    702:         {
+    703:             If ((SCB0 != One))
+    704:             {
+    705:                 Return (Zero)
+    706:             }
+    707:
+    708:             L23R = One
+    709:             Local0 = Zero
+    710:             While (L23R)
+    711:             {
+    712:                 If ((Local0 > 0x20))
+    713:                 {
+    714:                     Break
+    715:                 }
+    716:
+    717:                 Sleep (0x10)
+    718:                 Local0++
+    719:             }
+    720:
+    721:             SCB0 = Zero
+    722:             Local0 = Zero
+    723:             While ((LASX == Zero))
+    724:             {
+    725:                 If ((Local0 > 0x08))
+    726:                 {
+    727:                     Break
+    728:                 }
+    729:
+    730:                 Sleep (0x10)
+    731:                 Local0++
+    732:             }
+    733:         }
+    734:
+    735:         Method (DL23, 0, Serialized)
+    736:         {
+    737:             L23E = One
+    738:             Sleep (0x10)
+    739:             Local0 = Zero
+    740:             While (L23E)
+    741:             {
+    742:                 If ((Local0 > 0x04))
+    743:                 {
+    744:                     Break
+    745:                 }

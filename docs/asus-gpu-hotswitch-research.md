@@ -262,6 +262,98 @@ ACPICA 20260408；`G614JV.zip` sha256
 `HDRP==0x33` 分支差异；`SECC(0x40, x)` 的 EC 侧详细含义；`UMAM` 高位
 在 `DSTS` 返回值中的语义。
 
+### 5.1 混合模式恢复（启动 GPU）路径
+
+`DEVS(0x00090020, 0)` 本身只做状态复位和触发重枚举，真正上电在后续
+ACPI 方法里（以下行号均为 19 表 dump 反编译结果，摘录见
+`key-asl-excerpts.txt`）：
+
+1. **WMNB / DEVS 值 0 分支**（`dsdt.dsl:123718-123726`）：
+   - `IVGA = 0`（LPCB `MB00` 共享位，开头 `dsdt.dsl:123710` 统一写入）；
+   - `CUMA = 0` → `Opt2Tabl` 的 `PEGP._STA`（`ssdt17.dsl:214-221`）从 0
+     恢复为 `0x0F`，设备重新可见；
+   - `Notify(PEGP, 0)` Bus Check → OS 重新枚举 GPU；
+   - `WAT2()`（`ssdt17.dsl:179-191`）：每 50 ms 读 `PEGP.VEID`，最多
+     500 次（25s）等 `0x10DE`；**超时静默 break，返回值不检查**；
+   - `Sleep(10)` → `Notify(PC00, 0)` Bus Check → `IECO = 0`；
+   - `HDRP != 0x33` 时 `SECC(0x40, 0)`（EC 端口 0x68/0x6C）；`ODV3=1`；
+   - `Notify(IETM, 0x88)`，随后**无条件 `Return (One)`**。
+2. **OS 重新枚举触发的上电入口**：
+   - `PEGP._PS0`（`ssdt17.dsl:387-394`）：`_PSC=0`；仅当 `DGPS != 0` 时
+     调 `_ON()` 并清 `DGPS`。`DGPS` 只在 `PEGP._PS3`
+     （`ssdt17.dsl:402-416`）看到 `OPCE == 3` 时置 1（同时调 `_OFF()`、
+     `OPCE=2`）；`OPCE` 默认 `0x02`，只有 `_DSM` function 0x1A 带
+     `FLCH=1` 时才会由 `OMPR` 改写（`ssdt17.dsl:3322-3330`）。
+   - 另一条是根端口 `PEG1` 的 `_PR0/_PR3` 返回 `PXP`
+     （`ssdt6.dsl:5156-5172`），ACPI 核心在根口 D0 迁移时直接调
+     `PXP._ON`。
+   - `PEGP._ON`（`ssdt17.dsl:3397-3412`）：调 `\_SB.PC00.PEG1.PXP._ON()`；
+     若 `GPRF != 1`，恢复 VGA 配置空间快照（`VGAR=VGAB`，`CMDR` 保存/
+     恢复）。
+3. **`PXP._ON` 主体**（`RplSBTbt`，`ssdt6.dsl:4439-4571`，auto patch 未改）：
+   - 早退门：`CUMA==1`、`PSTA()==1`（`PIN.STA(RSTG)` 为真，即 reset
+     已释放）、`IVGA==1 && CUMB!=0`、`PXP._STA()!=0` 任一成立即
+     `Return(0)`；
+   - `If (TDGC == One)` → 走 `GC6O()` 路径（`ssdt17.dsl:3797-3825`）；
+   - 否则：
+     1. `PON()`（`ssdt6.dsl:5033-5098`）：
+        - `CEMP(1)`（CondRefOf）；`WAKG`: `SHPO(WAKG,1)` + `CAGS`；
+          `DHDW()`（CondRefOf）；
+        - `PRTP==2` 时 `PSD0(SLOT)`；
+        - `PWRG`：若距 `WOFF` 不足 200ms（`0xC8` ms 冷却）先补 Sleep，
+          然后 `PIN.ON(PWRG)`（`P1PE/P1PP` 电源使能），
+          `Sleep(DLPW)`（NVIDIA/AMD）或 `Sleep(PEP0)`；
+        - `SCLK`: `SPCX(SCLK, One, TMCS)`（`SCLK=0`、
+          `TMCS=0x0BB8`；IPCS ClkReq override，`dsdt.dsl:29288`）；
+        - `Sleep(2)` → `PIN.OFF(RSTG)`（`P1RE/P1RP` 释放 PERST#）→
+          `Sleep(DLHR)`；
+     2. `Sleep(0x1F4)`（500ms）；
+     3. `L23D()`（`PEG1` 根口 `PXCS`，`ssdt4.dsl:701-730`）：仅
+        `SCB0==1` 时执行；`L23R=1` 等最多 `0x20×16ms≈512ms`，清
+        `SCB0`，再等 `LASX==1` 最多 `8×16ms≈128ms`；
+     4. 等 `CULS >= 4`（PCIe link speed）最多 `0x40×16ms≈1.05s`，
+        **超时直接 `Break` 继续**；
+     5. `CMDR |= 0x07; D0ST = 0`；
+     6. `While (PEGP.VEID != 0x10DE) { Sleep(1) }`（`ssdt6.dsl:4501-4504`）
+        ——**无超时**；
+     7. `LREN=LTRE; CEDR=1; NVID=HYSS; LREN=LTRE; CEDR=1`（LTR 配置）。
+
+### 5.2 偶发“恢复后独显回不来、只能重启”的 AML 风险点
+
+1. **`PXP._ON` 无超时死等（最强嫌疑）**：第 6 步
+   `While (PEGP.VEID != 0x10DE) Sleep(1)` 在供电/链路/枚举未成功时永不
+   返回；第 4 步 `CULS` 的 1s 超时只是 break 后继续进入该死等。`GC6O`
+   路径同样有无限 `While (VEID != 0x10DE)`（`ssdt17.dsl:3818-3821`）。
+   一旦命中，调用它的 ACPI 工作线程被卡住，后续重试/重新扫描也无法
+   推进，只能重启。这是 ASUS 原生 AML 行为（auto patch 只改
+   `PXP._OFF`/`GC6I`，没动 `_ON`/`PON`/`L23D`）。
+2. **`DEVS` 静默超时 + 假成功**：`WAT2()` 25s 超时后仍返回；`WMNB`
+   在 `0x00090020` 分支末尾无条件 `Return (One)`，所以 GHelper log 仍打印
+   `GPUEco = 0 : OK`。若切换调用耗时约 25s 才返回，就是 `WAT2` 超时
+   指纹（GPU 没回来）；若很快返回但设备仍缺失，重点查 `_ON` 是否根本
+   没被触发或早退。
+3. **上电入口门控与早退**：`_PS0` 只在 `DGPS!=0` 时调 `_ON`，而 `DGPS`
+   只在 `_PS3` 且 `OPCE==3` 时置 1（默认 `OPCE=2`），否则只能依赖根口
+   `PXP` 的 `_PR0/_PR3` 资源路径；`PXP._ON` 自身还有 `CUMA/PSTA/IVGA&
+   CUMB/PXP._STA` 四个早退门。尤其 `PSTA()` 比较的是 `PIN.STA(RSTG)`
+   与 `P1RP`；若 `POFF` 的 `PIN.ON(RSTG)` 未生效或 GPIO 读回不符，
+   `PSTA()==1` 会让恢复路径直接跳过 `PON()`，GPU 保持断电。
+4. **快速往返/异步竞态**：Eco 路径的 `RGPU()` 等 `_EJ0` 置 `WOSR=0` 最多
+   20s，但返回值被忽略；如果 Windows Eject Request 处理延迟，`_EJ0`
+   的 `POFF()+CUMA=1+WOSR=0` 可能晚到并与随后的 Standard 恢复交错。
+   GHelper 侧 `refresh_delay=500ms`、`nv_delay=5000ms` 也不等待固件
+   `DEVS` 超时；且 `IsStandardForceFix` 只对 GU605/H7606 生效，G614JV
+   没有自动的 standard half-state 重试。
+5. **复现时最值得留的证据**：
+   - GHelper `log.txt`（exe 目录下 `appPath+"\\log.txt"`）：看
+     `GPUEco = 0 : OK` 前是否卡约 25s、是否有 `Standard half-state`/
+     `Error ...`；
+   - 设备管理器或 PowerShell `Get-PnpDevice -Class Display`：10DE 设备是
+     完全消失、带 problem code（10/43 等），还是残留隐藏；
+   - 若 `PXP._ON` 已陷死等，重复热切换/重扫通常会一起卡住，重启是最稳妥
+     恢复；若只是 `_ON` 未被触发/早退，单次补发 `DEVS(0,0)` 理论上可能
+     拉起，但先抓证据再操作。
+
 ## 6. 复现与产物
 
 - GHelper 源码：`reference/g-helper` @ `ddece35`（`app/AsusACPI.cs`、
