@@ -238,6 +238,25 @@ fn mode_auto_parses_descriptor_free_and_refuses_tables() {
     // existing modes still parse unchanged
     assert!(matches!(parse_full(b"mode scan\n"), Ok((ArmMode::Scan, _))));
     assert!(matches!(parse_full(b"mode patch\n"), Err(PatchError::Parse(_))));
+    // ablation tiers: descriptor-free like auto, case-tolerant spelling
+    for text in [
+        &b"mode d3\n"[..],
+        &b"mode D3\n"[..],
+        &b"mode gc6\n"[..],
+        &b"mode GC6\n"[..],
+    ] {
+        let (m, d) = parse_full(text).expect("ablation mode parses");
+        assert!(d.is_empty());
+        assert!(matches!(m, ArmMode::D3 | ArmMode::Gc6));
+    }
+    assert!(matches!(
+        parse_full(b"mode d3\ntable SSDT Foo\n"),
+        Err(PatchError::Parse(_))
+    ));
+    assert!(matches!(
+        parse_full(b"mode gc6\ntable SSDT Foo\n"),
+        Err(PatchError::Parse(_))
+    ));
 }
 
 #[test]

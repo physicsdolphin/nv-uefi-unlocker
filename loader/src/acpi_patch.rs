@@ -14,11 +14,15 @@
 //!   method body with the same structural rules as the scan tier);
 //! - `mode auto` (or tx.ini `acpi_patch = auto` without a descriptor):
 //!   EXPERIMENTAL descriptor-free WRITE tier - same-boot scan +
-//!   classify + no-op patch, strong `_ADR` anchor only, every edit
-//!   verified against live bytes before writing, read-back verified and
-//!   rolled back on failure. No table hash pin (the machine is new);
-//!   the scan-tier report/log lines are still emitted so the boot log
-//!   is the audit record.
+//!   classify + strategy-selected patch, strong `_ADR` anchor only,
+//!   every edit verified against live bytes before writing, read-back
+//!   verified and rolled back on failure. No table hash pin (the machine
+//!   is new); the scan-tier report/log lines are still emitted so the
+//!   boot log is the audit record.
+//! - `mode d3` / `mode gc6` (or tx.ini `acpi_patch = D3|GC6`): the same
+//!   descriptor-free write engine restricted to one ablation path:
+//!   `d3` = capability gate only (`_PR3` -> `XPR3`, `_S0W` -> Return(0)),
+//!   `gc6` = `GC6I` no-op only (D3/GCOFF/`_OFF` path untouched).
 //!
 //! Not a persistent firmware change: tables rebuild from flash every
 //! boot - volatile, replay-per-boot, the opposite of gsetupmod's
@@ -173,7 +177,9 @@ pub fn run_if_descriptor(gpus: &[FoundGpu]) {
     match mode {
         ArmMode::Scan => run_scan(gpus),
         ArmMode::Patch => run_patch(descs),
-        ArmMode::Auto => run_auto(gpus),
+        ArmMode::Auto => run_auto(gpus, crate::acpi_auto_core::PlanMode::Auto),
+        ArmMode::D3 => run_auto(gpus, crate::acpi_auto_core::PlanMode::D3),
+        ArmMode::Gc6 => run_auto(gpus, crate::acpi_auto_core::PlanMode::Gc6),
     }
 }
 
@@ -388,8 +394,19 @@ fn run_scan(gpus: &[FoundGpu]) {
 /// table hash pin (the machine is new); the safety boundary is the
 /// strong `_ADR` anchor gate + auto_core caps + verify-all-before-write
 /// + read-back + rollback of every table touched in this boot.
-fn run_auto(gpus: &[FoundGpu]) {
-    info!("ACPI-AUTO: tier armed (tx.ini acpi_patch = auto or \\tx-acpi-patch.txt mode auto): descriptor-free same-boot scan + classify + no-op patch (volatile, replay-per-boot)");
+fn run_auto(gpus: &[FoundGpu], plan_mode: crate::acpi_auto_core::PlanMode) {
+    let mode_note = match plan_mode {
+        crate::acpi_auto_core::PlanMode::Auto => {
+            "tx.ini acpi_patch = auto / mode auto: smart full strategy"
+        }
+        crate::acpi_auto_core::PlanMode::D3 => {
+            "tx.ini acpi_patch = D3 / mode d3: D3-only capability gate (_PR3/_S0W); _OFF/GC6I/GCOFF path untouched"
+        }
+        crate::acpi_auto_core::PlanMode::Gc6 => {
+            "tx.ini acpi_patch = GC6 / mode gc6: GC6-only (GC6I no-op); D3/_OFF/GCOFF path untouched"
+        }
+    };
+    info!("ACPI-AUTO: tier armed ({mode_note}): descriptor-free same-boot scan + classify + patch (volatile, replay-per-boot)");
     let Some(gpu) = gpus.first() else {
         info!("ACPI-AUTO: REFUSED: no NVIDIA GPU enumerated - no BDF anchor, zero table writes");
         return;
@@ -419,7 +436,7 @@ fn run_auto(gpus: &[FoundGpu]) {
         );
     }
 
-    let plan = crate::acpi_auto_core::plan_auto(&mut ss.scans, gpu_bus);
+    let plan = crate::acpi_auto_core::plan_auto_with_mode(&mut ss.scans, gpu_bus, plan_mode);
     info!(
         "ACPI-AUTO: {} target(s) proposed, {} note(s)",
         plan.targets.len(),

@@ -49,6 +49,20 @@ pub struct AutoPlan {
     pub refusal: Option<String>,
 }
 
+/// Strategy selected by the descriptor-free arm:
+/// - `Auto`: smart full tier (capability gate when a GC6-capable root
+///   port exposes anchored `_PR3`; otherwise legacy rule a/b/c no-ops);
+/// - `D3`: ablation tier, capability gate only (`_PR3` + `_S0W`), never
+///   `_OFF`/GC6I/GC6 path methods;
+/// - `Gc6`: ablation tier, `GC6I` no-op only, leaving D3 admission
+///   (`_PR3`/`_S0W`) and `_OFF`/rail-cut path untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanMode {
+    Auto,
+    D3,
+    Gc6,
+}
+
 fn refused(targets: Vec<Target>, notes: Vec<String>, why: String) -> AutoPlan {
     AutoPlan {
         targets,
@@ -72,15 +86,18 @@ fn capability_gate_targets(
     anchors: &Anchors,
     old_targets: &[Target],
     notes: &mut Vec<String>,
+    require_gc6_off: bool,
 ) -> GateOutcome {
-    if !old_targets.iter().any(|t| {
-        t.rule == b'a'
-            && t.name == "_OFF"
-            && tables
-                .get(t.table)
-                .map(|tbl| tbl.body_has_name(t.body.0, t.body.1, b"GC6I"))
-                .unwrap_or(false)
-    }) {
+    if require_gc6_off
+        && !old_targets.iter().any(|t| {
+            t.rule == b'a'
+                && t.name == "_OFF"
+                && tables
+                    .get(t.table)
+                    .map(|tbl| tbl.body_has_name(t.body.0, t.body.1, b"GC6I"))
+                    .unwrap_or(false)
+        })
+    {
         return GateOutcome::NotApplicable;
     }
 
@@ -146,13 +163,13 @@ fn capability_gate_targets(
             return GateOutcome::AlreadyApplied;
         }
         notes.push(String::from(
-            "capability gate unavailable: GC6-capable _OFF found but no anchored _PR3 in root-port scope",
+            "capability gate unavailable: no anchored _PR3 in root-port scope",
         ));
         return GateOutcome::NotApplicable;
     }
     if pr3.len() != 1 {
         return GateOutcome::Refuse(format!(
-            "ambiguous anchored _PR3 sites ({}) - refusing legacy _OFF/GC6I no-op fallback",
+            "ambiguous anchored _PR3 sites ({}) - refusing capability gate/legacy fallback",
             pr3.len()
         ));
     }
@@ -241,7 +258,18 @@ enum GateOutcome {
 
 /// Scan -> strong-anchor gate -> classify -> per-table edits.
 /// Pure: does not touch any table bytes.
+#[allow(dead_code)] // test-host compatibility wrapper; loader calls plan_auto_with_mode
 pub fn plan_auto(tables: &mut [TableScan], gpu_bus: u16) -> AutoPlan {
+    plan_auto_with_mode(tables, gpu_bus, PlanMode::Auto)
+}
+
+/// Same as [`plan_auto`] with an explicit ablation strategy (used by the
+/// tx.ini `acpi_patch = d3|gc6` tiers).
+pub fn plan_auto_with_mode(
+    tables: &mut [TableScan],
+    gpu_bus: u16,
+    mode: PlanMode,
+) -> AutoPlan {
     let anchors = find_anchors(tables, gpu_bus);
     if !anchors.strong {
         let mut notes = Vec::new();
@@ -261,28 +289,80 @@ pub fn plan_auto(tables: &mut [TableScan], gpu_bus: u16) -> AutoPlan {
         };
     }
 
-    let (mut targets, mut notes) = classify(tables, gpu_bus);
-    if targets.is_empty() {
-        return AutoPlan {
-            targets,
-            notes,
-            tables: Vec::new(),
-            refusal: None,
-        };
-    }
-    match capability_gate_targets(tables, &anchors, &targets, &mut notes) {
-        GateOutcome::Targets(g) => targets = g,
-        GateOutcome::AlreadyApplied => {
-            return AutoPlan {
-                targets: Vec::new(),
-                notes,
-                tables: Vec::new(),
-                refusal: None,
-            };
+    let (classified, mut notes) = classify(tables, gpu_bus);
+    let targets = match mode {
+        PlanMode::D3 => match capability_gate_targets(tables, &anchors, &[], &mut notes, false) {
+            GateOutcome::Targets(g) => {
+                notes.push(format!(
+                    "D3-only tier: {} capability-gate target(s); _OFF/GC6I/POFF methods untouched",
+                    g.len()
+                ));
+                g
+            }
+            GateOutcome::AlreadyApplied => {
+                return AutoPlan {
+                    targets: Vec::new(),
+                    notes,
+                    tables: Vec::new(),
+                    refusal: None,
+                };
+            }
+            GateOutcome::Refuse(why) => return refused(Vec::new(), notes, why),
+            GateOutcome::NotApplicable => {
+                notes.push(String::from(
+                    "D3-only tier: no anchored capability gate - zero table writes",
+                ));
+                Vec::new()
+            }
+        },
+        PlanMode::Gc6 => {
+            let mut out = Vec::new();
+            let mut skipped = 0usize;
+            for t in classified {
+                if t.rule == b'c' {
+                    out.push(t);
+                } else {
+                    skipped += 1;
+                }
+            }
+            if skipped > 0 {
+                notes.push(format!(
+                    "GC6-only tier: skipped {skipped} non-GC6 target(s); _PR3/_S0W/_OFF/rail-cut path untouched"
+                ));
+            }
+            if out.is_empty() {
+                notes.push(String::from(
+                    "GC6-only tier: no live GC6I target - zero table writes",
+                ));
+            }
+            out
         }
-        GateOutcome::Refuse(why) => return refused(targets, notes, why),
-        GateOutcome::NotApplicable => {}
-    }
+        PlanMode::Auto => {
+            let mut classified = classified;
+            if classified.is_empty() {
+                return AutoPlan {
+                    targets: classified,
+                    notes,
+                    tables: Vec::new(),
+                    refusal: None,
+                };
+            }
+            match capability_gate_targets(tables, &anchors, &classified, &mut notes, true) {
+                GateOutcome::Targets(g) => classified = g,
+                GateOutcome::AlreadyApplied => {
+                    return AutoPlan {
+                        targets: Vec::new(),
+                        notes,
+                        tables: Vec::new(),
+                        refusal: None,
+                    };
+                }
+                GateOutcome::Refuse(why) => return refused(classified, notes, why),
+                GateOutcome::NotApplicable => {}
+            }
+            classified
+        }
+    };
     if targets.is_empty() {
         return AutoPlan {
             targets,

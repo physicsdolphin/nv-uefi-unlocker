@@ -88,9 +88,16 @@ pub enum ArmMode {
     /// write tier: pinned in-memory patches, then the normal OS chain
     Patch,
     /// experimental descriptor-free write tier: same-boot scan +
-    /// classify + no-op patch (strong `_ADR` anchor only, read-back and
-    /// rollback). `mode auto` files carry no table descriptor lines.
+    /// classify + strategy-selected edits (strong `_ADR` anchor only,
+    /// read-back and rollback). `mode auto` files carry no table
+    /// descriptor lines.
     Auto,
+    /// ablation tier: descriptor-free D3-only capability gate
+    /// (`_PR3` -> `XPR3`, `_S0W` -> Return(0)); no `_OFF`/GC6I patches.
+    D3,
+    /// ablation tier: descriptor-free GC6-only patch (`GC6I` no-op); no
+    /// D3 admission/`_OFF` patches.
+    Gc6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,7 +348,9 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                     b"scan" => ArmMode::Scan,
                     b"patch" => ArmMode::Patch,
                     b"auto" => ArmMode::Auto,
-                    _ => return Err(PatchError::Parse("mode must be scan, patch or auto")),
+                    b"d3" | b"D3" => ArmMode::D3,
+                    b"gc6" | b"GC6" => ArmMode::Gc6,
+                    _ => return Err(PatchError::Parse("mode must be scan, patch, auto, d3 or gc6")),
                 };
                 if tok.next().is_some() {
                     return Err(PatchError::Parse("mode line takes one value"));
@@ -478,8 +487,10 @@ pub fn parse(buf: &[u8]) -> Result<Vec<Desc>, PatchError> {
 }
 
 fn push_done(out: &mut Vec<Desc>, d: Desc, mode: ArmMode) -> Result<(), PatchError> {
-    if mode == ArmMode::Auto {
-        return Err(PatchError::Parse("mode auto takes no table descriptor lines"));
+    if matches!(mode, ArmMode::Auto | ArmMode::D3 | ArmMode::Gc6) {
+        return Err(PatchError::Parse(
+            "mode auto/d3/gc6 takes no table descriptor lines",
+        ));
     }
     if mode == ArmMode::Patch {
         if d.sha256 == [0u8; 32] {

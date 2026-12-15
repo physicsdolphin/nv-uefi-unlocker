@@ -139,11 +139,12 @@ fn build_gc6_gate_table() -> Vec<u8> {
     let adr = name_dword("_ADR", 0x0001_0000);
     let pr3 = method("_PR3", &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]);
     let s0w = method("_S0W", &[0xA4, 0x0A, 0x04]);
+    let gc6i = method("GC6I", &[0xA4, 0x0A, 0x00]);
     // Keep each Scope package under the one-byte PkgLength helper's
     // 63-byte payload cap; both scopes resolve to the same anchored path.
     let body = cat(&[
         &scope_abs(&["_SB_", "PCI0", "PEG1"], &pr),
-        &scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&adr, &pr3, &s0w])),
+        &scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&adr, &pr3, &s0w, &gc6i])),
     ]);
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
@@ -631,6 +632,38 @@ fn auto_gate_gc6_off_hides_pr3_and_s0w_not_off_gc6i() {
         "notes: {:?}",
         plan2.notes
     );
+}
+
+#[test]
+fn auto_modes_d3_and_gc6_are_isolated() {
+    // D3-only: capability gate (`_PR3` + `_S0W`) only; no _OFF/GC6I edit.
+    let mut t = vec![TableScan::new(build_gc6_gate_table()).expect("table ok")];
+    let d3 = acpi_auto_core::plan_auto_with_mode(&mut t, 1, acpi_auto_core::PlanMode::D3);
+    assert!(d3.refusal.is_none(), "refusal: {:?}", d3.refusal);
+    assert_eq!(
+        d3.targets.iter().map(|x| (x.rule, x.name.as_str())).collect::<Vec<_>>(),
+        vec![(b'd', "_PR3"), (b'e', "_S0W")],
+        "notes: {:?}",
+        d3.notes
+    );
+    assert!(d3.notes.iter().any(|n| n.contains("D3-only tier")));
+    assert!(d3.tables.len() == 1 && d3.tables[0].edits.len() == 2);
+
+    // GC6-only: one GC6I no-op target; `_PR3`/`_S0W`/`_OFF` untouched.
+    let mut t = vec![TableScan::new(build_gc6_gate_table()).expect("table ok")];
+    let gc6 = acpi_auto_core::plan_auto_with_mode(&mut t, 1, acpi_auto_core::PlanMode::Gc6);
+    assert!(gc6.refusal.is_none(), "refusal: {:?}", gc6.refusal);
+    assert_eq!(
+        gc6.targets.iter().map(|x| (x.rule, x.name.as_str())).collect::<Vec<_>>(),
+        vec![(b'c', "GC6I")],
+        "notes: {:?}",
+        gc6.notes
+    );
+    assert!(gc6.notes.iter().any(|n| n.contains("GC6-only tier")));
+    assert!(gc6.tables.len() == 1 && gc6.tables[0].edits.len() == 1);
+    let e = &gc6.tables[0].edits[0];
+    assert_eq!((e.off, e.off + e.len), gc6.targets[0].body);
+    assert_eq!(&e.new[..3], &[0xa4, 0x00, 0xa3]);
 }
 
 #[test]
