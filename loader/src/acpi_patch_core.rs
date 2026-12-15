@@ -87,10 +87,11 @@ pub enum ArmMode {
     Scan,
     /// write tier: pinned in-memory patches, then the normal OS chain
     Patch,
-    /// experimental descriptor-free write tier: same-boot scan +
+    /// descriptor-free all-target write tier: same-boot scan +
     /// classify + no-op patch (strong `_ADR` anchor only, read-back and
-    /// rollback). `mode auto` files carry no table descriptor lines.
-    Auto,
+    /// rollback). `mode all` files carry no table descriptor lines; the
+    /// old `auto` mode name was removed in v2.2.3-acpi.9.
+    All,
     /// ablation tier: descriptor-free D3-only no-op patch (rule-a/b
     /// D3 / rail-cut targets; GC6I left untouched).
     D3,
@@ -174,7 +175,7 @@ pub fn verify_edits(tbl: &[u8], edits: &[Edit]) -> Result<(), PatchError> {
 }
 
 /// Build the same-length Return(0)+NoOp edit for one method body. Shared
-/// by the descriptor locator path and the auto tier so both synthesize
+/// by the descriptor locator path and the descriptor-free tier so both synthesize
 /// byte-identical edits and enforce the same guards: the body must lie
 /// inside the table body (`off >= HDR + 1`, checksum byte excluded), be
 /// long enough for `Return(0)` (2 bytes) and fit `MAX_EDIT_BYTES`.
@@ -298,8 +299,8 @@ fn trim(line: &[u8]) -> &[u8] {
 
 /// Parse the whole descriptor file. Fail closed: any malformed line
 /// refuses the entire arm (no partial descriptor sets). Returns the arm
-/// mode (optional `mode scan|patch|auto` line; absent = Patch for
-/// backward compatibility) plus the per-table descriptors. `mode auto`
+/// mode (optional `mode scan|patch|all|d3|gc6` line; absent = Patch for
+/// backward compatibility) plus the per-table descriptors. `mode all`
 /// is descriptor-free: any `table`/`sha256`/`edit` line is refused.
 pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
     use alloc::vec;
@@ -324,10 +325,10 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                 mode = match v {
                     b"scan" => ArmMode::Scan,
                     b"patch" => ArmMode::Patch,
-                    b"auto" => ArmMode::Auto,
+                    b"all" | b"ALL" => ArmMode::All,
                     b"d3" | b"D3" => ArmMode::D3,
                     b"gc6" | b"GC6" => ArmMode::Gc6,
-                    _ => return Err(PatchError::Parse("mode must be scan, patch, auto, d3 or gc6")),
+                    _ => return Err(PatchError::Parse("mode must be scan, patch, all, d3 or gc6")),
                 };
                 if tok.next().is_some() {
                     return Err(PatchError::Parse("mode line takes one value"));
@@ -464,9 +465,9 @@ pub fn parse(buf: &[u8]) -> Result<Vec<Desc>, PatchError> {
 }
 
 fn push_done(out: &mut Vec<Desc>, d: Desc, mode: ArmMode) -> Result<(), PatchError> {
-    if matches!(mode, ArmMode::Auto | ArmMode::D3 | ArmMode::Gc6) {
+    if matches!(mode, ArmMode::All | ArmMode::D3 | ArmMode::Gc6) {
         return Err(PatchError::Parse(
-            "mode auto/d3/gc6 takes no table descriptor lines",
+            "mode all/d3/gc6 takes no table descriptor lines",
         ));
     }
     if mode == ArmMode::Patch {

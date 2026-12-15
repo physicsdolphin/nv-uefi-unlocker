@@ -12,14 +12,14 @@
 //!   forms: byte-offset edits (original) and v2 locator edits
 //!   (`edit method NAME [parent PR] [pick N]` - the loader resolves the
 //!   method body with the same structural rules as the scan tier);
-//! - `mode auto` (or tx.ini `acpi_patch = auto` without a descriptor):
-//!   EXPERIMENTAL descriptor-free WRITE tier - same-boot scan +
-//!   classify + no-op patch of all live targets (the v2.2.3-acpi.6
-//!   behavior), strong `_ADR` anchor only, every edit verified against
-//!   live bytes before writing, read-back verified and rolled back on
-//!   failure. No table hash pin (the machine is new); the scan-tier
-//!   report/log lines are still emitted so the boot log is the audit
-//!   record.
+//! - `mode all` (or tx.ini `acpi_patch = all` without a descriptor):
+//!   descriptor-free WRITE tier - same-boot scan + classify + no-op
+//!   patch of all live targets (the v2.2.3-acpi.6 baseline; the old
+//!   `auto` tier name was removed in v2.2.3-acpi.9), strong `_ADR`
+//!   anchor only, every edit verified against live bytes before
+//!   writing, read-back verified and rolled back on failure. No table
+//!   hash pin (the machine is new); the scan-tier report/log lines are
+//!   still emitted so the boot log is the audit record.
 //! - `mode d3` / `mode gc6` (or tx.ini `acpi_patch = D3|GC6`): the same
 //!   descriptor-free write engine restricted to one ablation path:
 //!   `d3` = rule-a/b D3/rail-cut targets only (`_OFF`/rail-cut helpers),
@@ -36,11 +36,13 @@
 //! - the descriptor pins each target table by full-table SHA-256 and
 //!   every offset edit by its old bytes; locator edits are pinned by the
 //!   table hash alone plus the structural locator (fail-closed on
-//!   ambiguity); any mismatch refuses before writing; auto tier refuses
-//!   weak/no anchor, caps, duplicates and invalid bodies before writing;
+//!   ambiguity); any mismatch refuses before writing; the descriptor-free
+//!   tier refuses weak/no anchor, caps, duplicates and invalid bodies
+//!   before writing;
 //! - success is the read-back: new bytes in place, signature intact,
-//!   whole-table checksum zero; a failed read-back is rolled back (auto:
-//!   every table touched in the boot) and logged as FAIL.
+//!   whole-table checksum zero; a failed read-back is rolled back
+//!   (descriptor-free: every table touched in the boot) and logged as
+//!   FAIL.
 //!
 //! Design + corpus validation: docs/acpi-autoscan-study.md (#331 hybrid
 //! D3 relock research).
@@ -178,7 +180,7 @@ pub fn run_if_descriptor(gpus: &[FoundGpu]) {
     match mode {
         ArmMode::Scan => run_scan(gpus),
         ArmMode::Patch => run_patch(descs),
-        ArmMode::Auto => run_auto(gpus, crate::acpi_auto_core::PlanMode::Auto),
+        ArmMode::All => run_auto(gpus, crate::acpi_auto_core::PlanMode::All),
         ArmMode::D3 => run_auto(gpus, crate::acpi_auto_core::PlanMode::D3),
         ArmMode::Gc6 => run_auto(gpus, crate::acpi_auto_core::PlanMode::Gc6),
     }
@@ -388,7 +390,7 @@ fn run_scan(gpus: &[FoundGpu]) {
 }
 
 // ---------------------------------------------------------------------------
-// EXPERIMENTAL descriptor-free WRITE tier (mode auto / tx.ini auto)
+// descriptor-free WRITE tier (mode all / D3 / GC6 and tx.ini all / D3 / GC6)
 // ---------------------------------------------------------------------------
 
 /// Same-boot scan -> classify -> no-op patch. No descriptor file and no
@@ -397,8 +399,8 @@ fn run_scan(gpus: &[FoundGpu]) {
 /// + read-back + rollback of every table touched in this boot.
 fn run_auto(gpus: &[FoundGpu], plan_mode: crate::acpi_auto_core::PlanMode) {
     let mode_note = match plan_mode {
-        crate::acpi_auto_core::PlanMode::Auto => {
-            "tx.ini acpi_patch = auto / mode auto: all live classify targets no-op (v2.2.3-acpi.6 baseline)"
+        crate::acpi_auto_core::PlanMode::All => {
+            "tx.ini acpi_patch = all / mode all: all live classify targets no-op (v2.2.3-acpi.6 baseline)"
         }
         crate::acpi_auto_core::PlanMode::D3 => {
             "tx.ini acpi_patch = D3 / mode d3: D3-only ablation (rule-a/b _OFF/rail-cut targets; GC6I untouched)"

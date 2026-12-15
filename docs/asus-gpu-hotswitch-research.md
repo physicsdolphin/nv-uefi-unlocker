@@ -1,8 +1,8 @@
 # GHelper 热切换的 ASUS 通道逆向：AsusWmiAcpi.sys → WMI DEVS（2026-12-15）
 
-> 现场新发现（G614JV，AD107 `10de:28e0`，auto ACPI patch 解锁模式）：
+> 现场新发现（G614JV，AD107 `10de:28e0`，描述符-free 全靶 ACPI patch 解锁模式，现 `all` 档）：
 > 与"BIOS 关闭 ACPI D3Cold 选项 / 驱动 `EnableRuntimePowerManagement=0`"
-> 导致纯核显热切换失效不同，在 **auto 档 ACPI 表补丁**模式下，GHelper
+> 导致纯核显热切换失效不同，在 **`all` 档（原 `auto` 档）ACPI 表补丁**模式下，GHelper
 > 热切换纯核显仍然有效——进入纯核显后设备管理器里独显正确消失（真实
 > 断电）；切回混合模式后读回提示 `not_unlocked`（完整掉电已发生）。即
 > **ASUS 的 WMI 热切换通道不经过被我们 no-op 的 `PXP_._OFF` / `GC6I`**，
@@ -209,13 +209,13 @@ Noop 填充（补丁确实落在 Windows 消费的内存表上）。GHelper 的
   资源本身，导致 GHelper 热切换纯核显失效；
 - **驱动级 `EnableRuntimePowerManagement=0`**（2026-11-20 实测）：拦住
   NVIDIA 驱动发起运行时 D3，GHelper 热切换同样失效；
-- **ACPI 表 auto patch**（2026-12-15 实测）：只 no-op 两个 AML 断轨
+- **ACPI 表 `all` 档 patch**（原 `auto` 档，2026-12-15 实测）：只 no-op 两个 AML 断轨
   方法，**保留平台 ACPI D3 机制与 ASUS WMI 通道** → GHelper Eco 仍能
   真正断电（设备管理器独显消失）；切回混合后因发生过完整掉电，
   AON/解锁态丢失（读回 `not_unlocked`）——这是预期，也是该模式适合
   G614JV 的原因：混合模式下防回锁，纯核显模式仍可供电管理，重引导
-  auto 档再解锁。
-- **附带边界**：`PEG1.POFF` 是 `PXP._OFF` 的兄弟方法，当前 auto patch
+  `all` 档再解锁。
+- **附带边界**：`PEG1.POFF` 是 `PXP._OFF` 的兄弟方法，当前 `all` 档 patch
   不动它（也不动 `_EJ0`），所以任何直接调用 `PEG1.POFF` 的路径（本机
   为 `_EJ0`，以及 DSDT `VDOF` 的 `RPxx` 槽位断电辅助）仍能物理断电。
   若未来需要连 GHelper Eco 一起封死，目标应是 `_EJ0`/`POFF` 而不是

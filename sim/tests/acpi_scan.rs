@@ -296,7 +296,7 @@ fn synthetic_rule_b_signature_gate() {
 
 /// Synthetic table carrying both a D3/rail-cut target (rule-a
 /// PowerResource._OFF) and a GC6 target (rule-c GC6I called from an
-/// anchored scope), used by the D3/GC6 ablation-mode tests.
+/// anchored scope), used by the all/D3/GC6 mode tests.
 fn build_d3_gc6_table() -> Vec<u8> {
     let off_body = vec![0xA4, 0x0A, 0x00];
     let pr = power_res("PXP_", &method("_OFF", &off_body));
@@ -316,15 +316,19 @@ fn build_d3_gc6_table() -> Vec<u8> {
 }
 
 #[test]
-fn auto_modes_d3_and_gc6_are_isolated() {
-    // Auto = acpi.6 baseline: both D3 (_OFF) and GC6 (GC6I) targets.
+fn plan_modes_all_d3_gc6_are_isolated() {
+    // All = acpi.6 baseline: both D3 (_OFF) and GC6 (GC6I) targets.
     let mut t = vec![TableScan::new(build_d3_gc6_table()).expect("table ok")];
-    let auto = acpi_auto_core::plan_auto(&mut t, 1);
-    assert!(auto.refusal.is_none(), "refusal: {:?}", auto.refusal);
-    let mut names: Vec<String> = auto.targets.iter().map(|x| x.name.clone()).collect();
+    let all = acpi_auto_core::plan_auto(&mut t, 1);
+    assert!(all.refusal.is_none(), "refusal: {:?}", all.refusal);
+    let mut names: Vec<String> = all.targets.iter().map(|x| x.name.clone()).collect();
     names.sort();
     assert_eq!(names, vec![String::from("GC6I"), String::from("_OFF")]);
-    assert!(auto.tables.iter().all(|tp| !tp.edits.is_empty()));
+    assert!(all.tables.iter().all(|tp| !tp.edits.is_empty()));
+    let mut t = vec![TableScan::new(build_d3_gc6_table()).expect("table ok")];
+    let all_explicit =
+        acpi_auto_core::plan_auto_with_mode(&mut t, 1, acpi_auto_core::PlanMode::All);
+    assert_eq!(all_explicit.targets.len(), 2);
 
     // D3-only: rule-a _OFF only; GC6I untouched.
     let mut t = vec![TableScan::new(build_d3_gc6_table()).expect("table ok")];

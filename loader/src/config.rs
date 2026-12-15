@@ -456,17 +456,17 @@ pub fn content(arm: ContentArm) -> Option<Vec<u8>> {
 }
 
 /// tx.ini `acpi_patch` tier gate (`scan` = read-only tier, `patch` =
-/// pinned-descriptor write tier, `auto` = descriptor-free strategy,
-/// `d3`/`gc6` = single-path ablation tiers). The key GATES the
-/// `\tx-acpi-patch.txt` descriptor file instead of replacing it, so the
-/// tier-vs-file-mode fold happens at the arm site
+/// pinned-descriptor write tier, `all` = descriptor-free all-target
+/// write tier, `d3`/`gc6` = single-path ablation tiers). The key GATES
+/// the `\tx-acpi-patch.txt` descriptor file instead of replacing it, so
+/// the tier-vs-file-mode fold happens at the arm site
 /// (acpi_patch::run_if_descriptor), not here.
 pub fn acpi_patch_tier() -> Option<crate::acpi_patch_core::ArmMode> {
     ini().and_then(|r| {
         r.acpi_patch.map(|t| match t {
             txini::AcpiTier::Scan => crate::acpi_patch_core::ArmMode::Scan,
             txini::AcpiTier::Patch => crate::acpi_patch_core::ArmMode::Patch,
-            txini::AcpiTier::Auto => crate::acpi_patch_core::ArmMode::Auto,
+            txini::AcpiTier::All => crate::acpi_patch_core::ArmMode::All,
             txini::AcpiTier::D3 => crate::acpi_patch_core::ArmMode::D3,
             txini::AcpiTier::Gc6 => crate::acpi_patch_core::ArmMode::Gc6,
         })

@@ -221,31 +221,35 @@ fn token_matches_acpi_padding() {
 }
 
 #[test]
-fn mode_auto_parses_descriptor_free_and_refuses_tables() {
-    let (mode, descs) = parse_full(b"mode auto\n# comment only\n").expect("mode auto parses");
-    assert_eq!(mode, ArmMode::Auto);
+fn mode_all_parses_descriptor_free_and_refuses_tables() {
+    let (mode, descs) = parse_full(b"mode all\n# comment only\n").expect("mode all parses");
+    assert_eq!(mode, ArmMode::All);
     assert!(descs.is_empty());
-    // auto takes no table descriptor lines (fail closed)
+    // all takes no table descriptor lines (fail closed)
     assert!(matches!(
-        parse_full(b"mode auto\ntable SSDT Foo\n"),
+        parse_full(b"mode all\ntable SSDT Foo\n"),
         Err(PatchError::Parse(_))
     ));
     assert!(matches!(
-        parse_full(b"mode auto\ntable SSDT Foo\nsha256 00\n"),
+        parse_full(b"mode all\ntable SSDT Foo\nsha256 00\n"),
         Err(PatchError::Parse(_))
     ));
+    // removed tier name `auto` (and its uppercase) is refused fail-closed
+    assert!(matches!(parse_full(b"mode auto\n"), Err(PatchError::Parse(_))));
+    assert!(matches!(parse_full(b"mode AUTO\n"), Err(PatchError::Parse(_))));
     assert!(matches!(parse_full(b"mode bogus\n"), Err(PatchError::Parse(_))));
     // existing modes still parse unchanged
     assert!(matches!(parse_full(b"mode scan\n"), Ok((ArmMode::Scan, _))));
     assert!(matches!(parse_full(b"mode patch\n"), Err(PatchError::Parse(_))));
-    // ablation tiers: descriptor-free like auto, case-tolerant spelling
+    // descriptor-free tiers: case-tolerant spelling
     for (text, want) in [
+        (&b"mode ALL\n"[..], ArmMode::All),
         (&b"mode d3\n"[..], ArmMode::D3),
         (&b"mode D3\n"[..], ArmMode::D3),
         (&b"mode gc6\n"[..], ArmMode::Gc6),
         (&b"mode GC6\n"[..], ArmMode::Gc6),
     ] {
-        let (m, d) = parse_full(text).expect("ablation mode parses");
+        let (m, d) = parse_full(text).expect("descriptor-free mode parses");
         assert_eq!(m, want);
         assert!(d.is_empty());
     }

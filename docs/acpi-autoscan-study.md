@@ -26,7 +26,7 @@
    现成可得，是 scope 锚定的决定性锚点。
 4. **"必须在系统里离线分析一次"：不再是必须。** 三档门控下，新机器的最短路径 =
    一次 U 盘引导（scan 档落盘候选报告）→ `--from-scan` 机械转 v2 描述符 → 再引导
-   生效；auto 档（语料精度达标 + 每 boot CONFIRM + 读回验证兜底）连描述符都不需要。
+   生效；描述符-free 全靶档（`all`，原 `auto`；语料精度达标 + 每 boot CONFIRM + 读回验证兜底）连描述符都不需要。
    离线人工分析退化为**建库/审计**，不再是每台机器的必经步骤。
 
 ## 2. 语料
@@ -102,9 +102,10 @@ raw 森林兜底。实现过程中暴露的真实多样性陷阱，每一条都�
    规则号、证据链、锚路径——足以 `--from-scan` 机械转 v2 描述符。
 2. v2 描述符定位行 `edit method NAME [parent PR] [pick N]`——定位逻辑进 loader
    （与本研究同一套结构规则），hash 钉 + 先验后写 + 读回回滚纪律不变。
-3. auto 档（描述符缺席，loader 自判自补）已在 v2.2.3-acpi.6 落地为
-   **实验档**（默认 off；显式 `tx.ini acpi_patch = auto` 或仅含 `mode auto` 的
-   `\tx-acpi-patch.txt`）：强制强 `_ADR` 锚（弱锚/无锚永不写），复用规则 a/b/c，
+3. 描述符-free 全靶档（`all`；v2.2.3-acpi.6 落地时名为 `auto`，v2.2.3-acpi.9
+   起改名 `all` 并移除旧名）实现于 v2.2.3-acpi.6：
+   **实验档**（默认 off；显式 `tx.ini acpi_patch = all` 或仅含 `mode all` 的
+   `\tx-acpi-patch.txt`；旧 `auto` 档名已拒收）：强制强 `_ADR` 锚（弱锚/无锚永不写），复用规则 a/b/c，
    同引导合成同长 `Return(0)+NoOp` edit，全部目标先验后写、逐表读回、失败回滚
    本 boot 全部改动；靶数/重复表/非法体窗/重叠体窗均全拒。无外部整表 hash 钉
    （新机器首次见面），以强锚 + caps + 读回回滚 + CONFIRM 通过分支兜底。OVMF

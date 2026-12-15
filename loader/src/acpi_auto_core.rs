@@ -1,10 +1,10 @@
-//! Pure, host-testable core of the experimental descriptor-free `auto`
-//! tier of the `\tx-acpi-patch.txt` arm: one boot scans the live table
-//! set, classifies with the exact scan-tier rules, and turns every live
+//! Pure, host-testable core of the descriptor-free `all` tier of the
+//! `\tx-acpi-patch.txt` arm: one boot scans the live table set,
+//! classifies with the exact scan-tier rules, and turns every live
 //! target into a same-length Return(0)+NoOp edit - no descriptor file,
 //! no host round trip, no second boot.
 //!
-//! Safety boundary (constitution §1.1/§1.5/§1.7): auto has no external
+//! Safety boundary (constitution §1.1/§1.5/§1.7): the descriptor-free tier has no external
 //! table-hash pin (the machine is new), so the gates moved into the
 //! boot path:
 //! - a STRONG `_ADR == bus<<16` anchor is required (weak PEGx names
@@ -33,8 +33,8 @@ pub struct AutoTablePlan {
     pub edits: Vec<Edit>,
 }
 
-/// Result of the pure auto plan. `refusal = Some(why)` means ZERO
-/// table writes are allowed; `tables` is empty in that case.
+/// Result of the pure descriptor-free plan. `refusal = Some(why)` means
+/// ZERO table writes are allowed; `tables` is empty in that case.
 #[derive(Debug, Clone)]
 pub struct AutoPlan {
     pub targets: Vec<Target>,
@@ -44,14 +44,14 @@ pub struct AutoPlan {
 }
 
 /// Strategy selected by the descriptor-free arm:
-/// - `Auto`: all live classify targets (the v2.2.3-acpi.6 behavior);
+/// - `All`: all live classify targets (the v2.2.3-acpi.6 behavior);
 /// - `D3`: only D3/rail-cut targets (rule-a `_OFF` + rule-b rail-cut
 ///   helpers), skipping rule-c `GC6I`;
 /// - `Gc6`: only the GC6 target (rule-c `GC6I`), skipping rule-a/b
 ///   D3/rail-cut targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanMode {
-    Auto,
+    All,
     D3,
     Gc6,
 }
@@ -69,11 +69,11 @@ fn refused(targets: Vec<Target>, notes: Vec<String>, why: String) -> AutoPlan {
 /// Pure: does not touch any table bytes.
 #[allow(dead_code)] // test-host compatibility wrapper; loader calls plan_auto_with_mode
 pub fn plan_auto(tables: &mut [TableScan], gpu_bus: u16) -> AutoPlan {
-    plan_auto_with_mode(tables, gpu_bus, PlanMode::Auto)
+    plan_auto_with_mode(tables, gpu_bus, PlanMode::All)
 }
 
-/// Same as [`plan_auto`] with an explicit ablation strategy (tx.ini
-/// `acpi_patch = d3|gc6` tiers).
+/// Same as [`plan_auto`] with an explicit mode (tx.ini `acpi_patch =
+/// all|D3|GC6` tiers).
 pub fn plan_auto_with_mode(
     tables: &mut [TableScan],
     gpu_bus: u16,
@@ -84,7 +84,7 @@ pub fn plan_auto_with_mode(
         let mut notes = Vec::new();
         if !anchors.weak_names.is_empty() {
             notes.push(format!(
-                "weak name-only anchors {:?} - auto refuses weak anchors",
+                "weak name-only anchors {:?} - descriptor-free tier refuses weak anchors",
                 anchors.weak_names
             ));
         }
@@ -100,7 +100,7 @@ pub fn plan_auto_with_mode(
 
     let (classified, mut notes) = classify(tables, gpu_bus);
     let targets = match mode {
-        PlanMode::Auto => classified,
+        PlanMode::All => classified,
         PlanMode::D3 => {
             let mut out = Vec::new();
             let mut skipped = 0usize;
@@ -173,8 +173,8 @@ pub fn plan_auto_with_mode(
     }
 
     // Two byte-identical candidate tables are a firmware anomaly: the
-    // descriptor tier refuses the ambiguous pin, auto refuses to guess
-    // which copy the OS consumes.
+    // descriptor tier refuses the ambiguous pin, the descriptor-free tier
+    // refuses to guess which copy the OS consumes.
     let mut refusal: Option<String> = None;
     'dup: for tgt in &targets {
         let ti = tgt.table;

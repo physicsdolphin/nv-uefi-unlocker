@@ -248,9 +248,10 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   不保留）——业主判读构成成功证据；单 boot 解锁成功不计（ASUS 混合模式
   首次解锁固定行为）。
 - 证据：[ad107-28e0-hibernate-acpi-1215](evidence/ad107-28e0-hibernate-acpi-1215/README.md)。
-- 后续（v2.2.3-acpi.6）：**auto 档**已落地为实验档——同引导
+- 后续（v2.2.3-acpi.6）：**描述符-free 全靶档**已落地为实验档——同引导
   scan→classify→no-op patch，无描述符、强 `_ADR` 锚 only、先验后写 + 读回 +
-  回滚全 boot 改动（`tx.ini acpi_patch = auto` 或仅含 `mode auto` 的
+  回滚全 boot 改动（该档在 v2.2.3-acpi.6 名为 `auto`，v2.2.3-acpi.9 起改名
+  `all` 并移除旧名；现用 `tx.ini acpi_patch = all` 或仅含 `mode all` 的
   `\tx-acpi-patch.txt`）；OVMF 接线冒烟
   [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)。**G614JV 单引导真机
   首测一次成功**（19 表 2 靶 → 双 PASS 读回 → `FINAL 2/2`，结果表哈希与
@@ -272,8 +273,9 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   业主随后更正该 TDR 爆炸来自隔壁 NVOC 项目做 DirectMeasure 读取频率的
   V3 结构体实验崩溃，**与 GCOFF 及本仓 ACPI patch 无关**。v2.2.3-acpi.7
   曾基于该误判改为根口能力门控（`_PR3`→`XPR3` + `_S0W`→`Return(0)`），
-  已按业主要求完全回退。**v2.2.3-acpi.8** 的 `auto` 恢复为 v2.2.3-acpi.6
-  的强 `_ADR` 锚 → classify 全靶 no-op；仅新增两档单路径消融：
+  已按业主要求完全回退。**v2.2.3-acpi.8** 的 `auto`（v2.2.3-acpi.9 起改名
+  `all` 并移除旧名）恢复为 v2.2.3-acpi.6 的强 `_ADR` 锚 → classify 全靶 no-op；
+  仅新增两档单路径消融：
   `tx.ini acpi_patch = D3` 只打 rule-a/b D3/断轨靶，`acpi_patch = GC6`
   只打 rule-c `GC6I`（两者的靶集合互斥），用于单路径对照解锁保留。
   **D3-only 消融首例（2026-12-15，业主判读）：`acpi_patch = D3` 现场为

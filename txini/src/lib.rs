@@ -262,21 +262,22 @@ pub enum RebarFit {
 /// `\tx.ini` `acpi_patch` tier gate over the `\tx-acpi-patch.txt` arm
 /// (2026-12-15): `scan` = the read-only classification tier (the arm
 /// runs even without the marker file - a scan needs no content), `patch`
-/// = the write tier (demands the descriptor file), `auto` = the
-/// experimental descriptor-free write tier (same-boot scan + classify +
-/// no-op patch of all live targets, v2.2.3-acpi.6 baseline; strong
-/// `_ADR` anchor only, read-back/rollback), `d3` = ablation tier
-/// patching only D3/rail-cut targets (rule-a/b: PowerResource._OFF and
-/// rail-cut helpers; GC6I untouched), `gc6` = ablation tier patching
-/// only the GC6 target (rule-c `GC6I`; D3/rail-cut targets untouched).
-/// The key GATES the file rather than replacing it, so unlike the
-/// merge-family keys it is NOT in the marker-conflict map: the loader
-/// checks tier-vs-file-mode semantically at the arm site instead.
+/// = the write tier (demands the descriptor file), `all` = the
+/// descriptor-free write tier (same-boot scan + classify + no-op patch
+/// of all live targets, v2.2.3-acpi.6 baseline; strong `_ADR` anchor
+/// only, read-back/rollback; the old `auto` name was removed in
+/// v2.2.3-acpi.9), `d3` = ablation tier patching only D3/rail-cut
+/// targets (rule-a/b: PowerResource._OFF and rail-cut helpers; GC6I
+/// untouched), `gc6` = ablation tier patching only the GC6 target
+/// (rule-c `GC6I`; D3/rail-cut targets untouched). The key GATES the
+/// file rather than replacing it, so unlike the merge-family keys it is
+/// NOT in the marker-conflict map: the loader checks tier-vs-file-mode
+/// semantically at the arm site instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcpiTier {
     Scan,
     Patch,
-    Auto,
+    All,
     D3,
     Gc6,
 }
@@ -572,20 +573,21 @@ pub fn resolve(
             }
             "acpi_patch" => {
                 // Gate over \tx-acpi-patch.txt (scan = read-only tier,
-                // patch = pinned-descriptor write tier, auto = descriptor-
-                // free strategy, d3/gc6 = single-path ablation tiers); no
-                // marker-conflict pair - the loader folds it with the
-                // file's mode line at the arm. Accept D3/GC6 uppercase too
-                // (operator-facing names in the manual).
+                // patch = pinned-descriptor write tier, all = descriptor-
+                // free all-target write tier, d3/gc6 = single-path
+                // ablation tiers); no marker-conflict pair - the loader
+                // folds it with the file's mode line at the arm. Accept
+                // D3/GC6 uppercase too (operator-facing names in the
+                // manual); `auto` was removed in v2.2.3-acpi.9.
                 r.acpi_patch = enum_value(
                     e,
-                    &["scan", "patch", "auto", "d3", "gc6", "D3", "GC6"],
+                    &["scan", "patch", "all", "ALL", "d3", "gc6", "D3", "GC6"],
                     &mut errs,
                 )
                 .map(|s| match s {
                     "scan" => AcpiTier::Scan,
                     "patch" => AcpiTier::Patch,
-                    "auto" => AcpiTier::Auto,
+                    "all" | "ALL" => AcpiTier::All,
                     "d3" | "D3" => AcpiTier::D3,
                     "gc6" | "GC6" => AcpiTier::Gc6,
                     _ => unreachable!("enum_value only returns listed values"),
@@ -912,12 +914,14 @@ mod tests {
     fn acpi_patch_tier_shapes() {
         assert_eq!(resolve_ok("acpi_patch = scan").acpi_patch, Some(AcpiTier::Scan));
         assert_eq!(resolve_ok("acpi_patch = patch").acpi_patch, Some(AcpiTier::Patch));
-        assert_eq!(resolve_ok("acpi_patch = auto").acpi_patch, Some(AcpiTier::Auto));
+        assert_eq!(resolve_ok("acpi_patch = all").acpi_patch, Some(AcpiTier::All));
+        assert_eq!(resolve_ok("acpi_patch = ALL").acpi_patch, Some(AcpiTier::All));
         assert_eq!(resolve_ok("acpi_patch = d3").acpi_patch, Some(AcpiTier::D3));
         assert_eq!(resolve_ok("acpi_patch = D3").acpi_patch, Some(AcpiTier::D3));
         assert_eq!(resolve_ok("acpi_patch = gc6").acpi_patch, Some(AcpiTier::Gc6));
         assert_eq!(resolve_ok("acpi_patch = GC6").acpi_patch, Some(AcpiTier::Gc6));
-        // unknown tier / bare key = refusals (ini strict)
+        // unknown tier / removed `auto` alias / bare key = refusals
+        assert!(!resolve_err("acpi_patch = auto").is_empty());
         assert!(!resolve_err("acpi_patch = maybe").is_empty());
         assert!(!resolve_err("acpi_patch").is_empty());
         // default stays None (arm governed by the marker file alone)

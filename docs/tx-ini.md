@@ -110,7 +110,7 @@ profile 专用）。
 | `rebar_fit` | `log`（默认）/ `enforce` | `tx-rebar-fit-enforce.txt`（仅 enforce 侧有 marker） | 枚举两值。`log` = 预检只打印不改写；`enforce` = 有可放置档则收档，无可放置档或平台模型置信度低则**整个 rebar 臂零写跳过**（若同时 `rebar_then_tx`，解锁事务继续）。无 `rebar` 臂时本键无效 |
 | `rebar_force` | 布尔（裸键/`true`） | `tx-rebar-force.txt` | **诊断臂**：强制跳过 `tx-rebar` 的整除/floor 判据，包括 D#324 的 `floor==0` 形状；日志打印 `REBAR: FORCE`。仅用于隔离判据；可能挂死，挂了完全断电、不在同会话重试。无 `rebar` 臂时无效 |
 | `rebar_route` | `mmio` / `ecam` | `tx-rebar-ecam.txt` | — |
-| `acpi_patch` | `scan` / `patch` / `auto` / `d3` / `gc6`（`D3`/`GC6` 大小写均可） | `tx-acpi-patch.txt`（**门控不替代**——文件仍是描述符载体，键只钉档位；`auto`/`d3`/`gc6` 档可用仅含对应 `mode` 行的空描述符文件开启） | 键与文件在臂点语义合并：`scan`+无文件=只读档照跑（扫描不需要内容）；`patch`+无文件=拒（写档需要描述符）；`auto`+无文件=描述符-free 写档（v2.2.3-acpi.6 基线：强 `_ADR` 锚 → classify 规则 a/b/c 全靶 `Return(0)+NoOp`）；`d3`+无文件=消融档，只打 D3/断轨靶（rule-a `PowerResource._OFF` + rule-b 断轨助手，跳过 rule-c `GC6I`）；`gc6`+无文件=消融档，只打 GC6 靶（rule-c `GC6I` 整方法 no-op，跳过 rule-a/b）；三档均强 `_ADR` 锚 only、全表先验后写、读回/回滚；键档位与文件 `mode` 行不一致=拒（零表写零 GPU 写，`ACPI-PATCH: INI-REFUSED` 日志行）。刻意**不进** marker 冲突表——与归并族不同，键和文件合法共存（`acpi_patch = patch` + 描述符文件；`acpi_patch = auto` + `mode auto` 空描述符文件） |
+| `acpi_patch` | `scan` / `patch` / `all` / `D3` / `GC6`（`d3`/`gc6`/`ALL` 大小写均可；旧 `auto` 已移除并拒收） | `tx-acpi-patch.txt`（**门控不替代**——文件仍是描述符载体，键只钉档位；`all`/`D3`/`GC6` 档可用仅含对应 `mode` 行的空描述符文件开启） | 键与文件在臂点语义合并：`scan`+无文件=只读档照跑（扫描不需要内容）；`patch`+无文件=拒（写档需要描述符）；`all`+无文件=描述符-free 全靶写档（v2.2.3-acpi.6 基线语义：强 `_ADR` 锚 → classify 规则 a/b/c 全靶 `Return(0)+NoOp`）；`D3`+无文件=消融档，只打 D3/断轨靶（rule-a `PowerResource._OFF` + rule-b 断轨助手，跳过 rule-c `GC6I`）；`GC6`+无文件=消融档，只打 GC6 靶（rule-c `GC6I` 整方法 no-op，跳过 rule-a/b）；三档均强 `_ADR` 锚 only、全表先验后写、读回/回滚；键档位与文件 `mode` 行不一致=拒（零表写零 GPU 写，`ACPI-PATCH: INI-REFUSED` 日志行）。刻意**不进** marker 冲突表——与归并族不同，键和文件合法共存（`acpi_patch = patch` + 描述符文件；`acpi_patch = all` + `mode all` 空描述符文件） |
 | `wpr` | `small` / `big` | `tx-small-wpr.txt`、`tx-big-wpr.txt` | ini 严格（枚举两值；与本表两 marker 任一同设 = 拒）。**语义（2026-11-30 起）**：small-WPR（960 KiB heap，Cyridd 40HX 配方）是 **Turing 默认**——attempt8 legacy 系统内接受（`GSP Firmware=N/A`，TU106 台架）；attempt7 的 GSP-ON 仅 loader 交棒级证据（无系统内 ssdiag，2026-12-02 勘误）。**2026-12-02：small-WPR×GSP 首次系统内测试（六写 stocktail 载荷）拒收；同日 B 轮同栈换 field-proven 10 写 pivot 载荷 → 接受，几何排除，拒收变量=六写载荷终端（首要嫌疑=跳过 `0xD27` PRI 清理）；B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿，写集/`0xD27` 终端均被接受；B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`，FF38 派发不变 + 完整 `0xD27` 清理）——H2 定谳；small-WPR 可用于 GSP，六写用 `--gate six`（=stackpivot），stocktail 终端勿用**；`wpr = big` / `\tx-big-wpr.txt` 恢复 driver-exact 大堆（TU11x 判别或回归对照用）；`wpr = small` / `\tx-small-wpr.txt` 在 GA/AD 上强制小堆（无实证，实验臂）。两 marker 同时在盘 = 拒跑（loader init 二义检查，ini 机制之外） |
 
 ### 列表臂
@@ -127,14 +127,15 @@ profile 专用）。
 `tx-no-pm-preflight.txt`、`tx-no-flr.txt`、`tu10x-no-ss.txt`、
 `tx-revive-dead-slot.txt`、`tx-revive-force-sbr.txt`、
 `gop-disconnect-all.txt`（2026-11-25 自 tx-gop-disconnect 改名——原名没说 ALL）、
-`tx-acpi-patch.txt`（内容型——文件本体是补丁描述符或 mode scan/auto 标记，不是零字节旗标，见下）
+`tx-acpi-patch.txt`（内容型——文件本体是补丁描述符或 mode scan/all 标记，不是零字节旗标，见下）
 
-**`tx-acpi-patch.txt`（2026-12-12，#331 混合模式回锁研究；2026-12-15 三档门控 + v2 定位 + auto 档）**：
+**`tx-acpi-patch.txt`（2026-12-12，#331 混合模式回锁研究；2026-12-15 三档门控 + v2 定位 + 描述符-free 档 all/D3/GC6）**：
 交棒前对固件 ACPI 表（DSDT/SSDT）做**内存内同长字节补丁 / 只读分类**的门控臂——
 背景、逆向依据与可行性验证见
 [hybrid-d3cold-relock-research.md](hybrid-d3cold-relock-research.md) 与
-[acpi-autoscan-study.md](acpi-autoscan-study.md)。**四档**（文件可选首行 `mode`；
-无文件 / `scan` / `patch` / 实验档 `auto`）：
+[acpi-autoscan-study.md](acpi-autoscan-study.md)。**档位**（文件可选首行 `mode`；
+无文件 / `scan` / `patch` / 描述符-free `all` / `D3` / `GC6`；`auto` 旧档名已在
+v2.2.3-acpi.9 移除，遇到即 fail-closed 拒收）：
 
 - **无文件** = 臂惰性（现状不变）。
 - **`mode scan`**（只读档）：对运行时活动表集做结构分类（GPU BDF 全路径锚定，
@@ -178,15 +179,16 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
 → TU106 scan 轮（报告点名 PG00._OFF，1 靶 23 notes，与 sim 金标一致）
 → TU106 patch 轮（locator 真机首秀：`edit method _OFF parent PG00 pick 1`
 自解析到同一体窗 0x5df..0x5f9，读回验证 FINAL 1/1）。
-- **`mode auto` / tx.ini `acpi_patch = auto`（实验档，v2.2.3-acpi.6）**：描述符-free
+- **`mode all` / tx.ini `acpi_patch = all`（描述符-free 全靶档；`v2.2.3-acpi.6` 的旧 `auto` 档在 v2.2.3-acpi.9 改名 `all`，旧 `auto` 已移除）**：
+  描述符-free
   写档——同引导内 loader 自己扫表 → 强 `_ADR` 锚门（弱锚/无锚永不写，只读
   scan 档仍可看）→ 复用规则 a/b/c 分类 → 每靶合成同长 `Return(0)+NoOp`
   edit → **全部目标表先 `verify_edits`（旧字节+越界）通过后才开始写** → 逐表
   `apply` + 读回（新字节+签名+校验和）→ 任一失败把本 boot 已改表全部回滚并
   验证；靶数超 `MAX_EDITS`/触顶 `MAX_TARGETS`、同表字节重复候选、体窗非法
-  （<2 B 或 >1024 B）或表内体窗重叠 = 全拒零写入。日志前缀 `ACPI-AUTO:`
+  （<2 B 或 >1024 B）或表内体窗重叠 = 全拒零写入。日志前缀沿用 `ACPI-AUTO:`
   （`tier armed` / `TABLE[i]` / `CAND` / `NOTE` / `REFUSED` / `PASS` / `FINAL`），
-  不写 `\acpi-scan.txt`（日志即证据）；`mode auto` 文件不允许任何 `table`/
+  不写 `\acpi-scan.txt`（日志即证据）；`mode all` 文件不允许任何 `table`/
   `sha256`/`edit` 行（fail-closed）。仍在 CONFIRM 通过分支内执行、易失每引导
   重放。OVMF 冒烟（接线/拒绝路径）见
   [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)；正向写路径宿主测试
@@ -195,7 +197,7 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
   `FINAL 2/2`，结果表哈希与描述符轮逐位一致；
   [ad107-28e0-auto-first-1215](evidence/ad107-28e0-auto-first-1215/README.md)）。
 - **`mode d3` / `mode gc6` / tx.ini `acpi_patch = D3|GC6`（消融档，v2.2.3-acpi.8）**：
-  两档都是描述符-free 写档（同 `auto`：强 `_ADR` 锚、先验后写、读回/回滚、
+  两档都是描述符-free 写档（同 `all`：强 `_ADR` 锚、先验后写、读回/回滚、
   日志前缀 `ACPI-AUTO:`，不写 `acpi-scan.txt`，仅 CONFIRM 通过后执行、易失重放）：
   - `d3` = 只应用 rule-a/b D3/断轨靶（`PowerResource._OFF` 与 rule-b 断轨助手），
     不产生 rule-c `GC6I` 编辑；无该靶时零写入并记 NOTE。**现场结果
@@ -203,10 +205,11 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
     （[ad107-28e0-d3-only-1215](evidence/ad107-28e0-d3-only-1215/README.md)）。
   - `gc6` = 只应用 rule-c `GC6I` no-op 靶；不生成 rule-a/b（`_OFF`/断轨助手）
     编辑，故 D3cold/断轨方法保持原厂实现。
-  - 实机使用时若盘上仍有旧 `\tx-acpi-patch.txt`（含 `mode patch` 或 `mode auto`），
-    先删除或改成与 ini 一致的 `mode d3` / `mode gc6`，否则 `INI-REFUSED` 拒跑。
-  - 用途：在 v2.2.3-acpi.6 `auto` 基线上做“纯 D3/断轨”“纯 GC6”单变量现场
-    消融；`auto` 仍是默认档（全 classify 靶 no-op，与 v2.2.3-acpi.6 逐位一致）。
+  - 实机使用时若盘上仍有旧 `\tx-acpi-patch.txt`（含 `mode patch` 或已移除的旧 `mode auto`），
+    先删除或改成与 ini 一致的 `mode all` / `mode d3` / `mode gc6`，否则 `INI-REFUSED` 或解析拒收。
+  - 用途：在 `all` 全靶基线上做“纯 D3/断轨”“纯 GC6”单变量现场
+    消融；`all` 为全靶描述符-free 档（全 classify 靶 no-op，与 v2.2.3-acpi.6 逐位一致），
+    默认（无 ini 键/无文件）仍为惰性。
 
 这些只在 evidence 指引里点名出现；写成 ini 键会得到 unknown-key 警告。
 零字节文件本身就是"你得知道它存在才能设"的使用门槛，保留。
