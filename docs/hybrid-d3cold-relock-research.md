@@ -252,5 +252,7 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   scan→classify→no-op patch，无描述符、强 `_ADR` 锚 only、先验后写 + 读回 +
   回滚全 boot 改动（`tx.ini acpi_patch = auto` 或仅含 `mode auto` 的
   `\tx-acpi-patch.txt`）；OVMF 接线冒烟
-  [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)，G614JV 单引导真机
-  复测待做。
+  [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)。**G614JV 单引导真机
+  首测一次成功**（19 表 2 靶 → 双 PASS 读回 → `FINAL 2/2`，结果表哈希与
+  描述符轮逐位一致；
+  [ad107-28e0-auto-first-1215](evidence/ad107-28e0-auto-first-1215/README.md)）。

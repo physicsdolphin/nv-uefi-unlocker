@@ -5,7 +5,8 @@
 scan→classify→no-op patch。QEMU q35 + 钉版 OVMF（无 NVIDIA GPU）
 只覆盖门控/解析/拒绝路径；正向写路径由宿主测试（`cargo test -p sim
 --test acpi_scan` 的 TU106 全 9 表金标 `auto_plan_tu106_real_golden`
-与合成表幂等回读用例）覆盖，真机验证待 G614JV 复测。
+与合成表幂等回读用例）覆盖；真机单引导首测已一次成功（G614JV，
+[ad107-28e0-auto-first-1215](../ad107-28e0-auto-first-1215/README.md)）。
 
 二进制：`cargo efi-tx`，banner `v2.2.3-acpi.6`，`loader.efi` sha256
 `55d2757d4c524018f6d57b92fc627a35df7f32063c98f0b81e1a25d53db69fee`

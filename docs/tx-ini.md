@@ -190,8 +190,10 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
   `sha256`/`edit` 行（fail-closed）。仍在 CONFIRM 通过分支内执行、易失每引导
   重放。OVMF 冒烟（接线/拒绝路径）见
   [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)；正向写路径宿主测试
-  （TU106 9 表金标 + 合成表幂等回读）见 `sim/tests/acpi_scan.rs`。真机复测
-  待 G614JV（首次 G614JV 轮仍为 scan→摘要→patch 两步）。
+  （TU106 9 表金标 + 合成表幂等回读）见 `sim/tests/acpi_scan.rs`。G614JV
+  真机单引导首测**一次成功**（2026-12-15：19 表 2 靶 → 双 PASS 读回 →
+  `FINAL 2/2`，结果表哈希与描述符轮逐位一致；
+  [ad107-28e0-auto-first-1215](evidence/ad107-28e0-auto-first-1215/README.md)）。
 
 这些只在 evidence 指引里点名出现；写成 ini 键会得到 unknown-key 警告。
 零字节文件本身就是"你得知道它存在才能设"的使用门槛，保留。

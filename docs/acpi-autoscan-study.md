@@ -110,8 +110,11 @@ raw 森林兜底。实现过程中暴露的真实多样性陷阱，每一条都�
    （新机器首次见面），以强锚 + caps + 读回回滚 + CONFIRM 通过分支兜底。OVMF
    接线冒烟见 [acpi-auto-ovmf](evidence/acpi-auto-ovmf/README.md)；正向写路径由
    宿主 sim 金标（TU106 全 9 表 `plan_auto` → PG00._OFF 0x5df..0x5f9 → 应用
-   读回 → 重扫 SKIP neutralized）覆盖。真机复测（G614JV 单引导）待做；语料
-   precision 仍是 3 机 4 模态、假阳性 0（G614JV 现场 scan 见下）。
+   读回 → 重扫 SKIP neutralized）覆盖。**G614JV 单引导真机首测一次成功**
+   （2026-12-15：19 表 2 靶 → `PASS` ×2 读回 → `FINAL 2/2`，结果表哈希与前一轮
+   描述符 patch 逐位一致；
+   [ad107-28e0-auto-first-1215](evidence/ad107-28e0-auto-first-1215/README.md)）；
+   语料 precision 仍是 3 机 4 模态、假阳性 0（G614JV 现场 scan 见下）。
    **scan 档真机首验已完成**（2026-12-15 TU106：1 靶金标命中，
    [tu106-scan-redo-1215](evidence/tu106-scan-redo-1215/README.md)）；
    随后的 patch 轮 locator 真机读回 FINAL 1/1——scan→patch 阶梯闭环。
