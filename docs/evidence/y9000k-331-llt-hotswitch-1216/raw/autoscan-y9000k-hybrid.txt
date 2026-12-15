@@ -1,0 +1,75 @@
+[y9000k-hybrid] PASS: 3 target(s)
+    SSDT/CB-01 _OFF@PR PXP_ body 0x7739..0x790c rule-a pick 6 ev=DL23,GC6I,POFF,SCLK,VGC6
+    SSDT/CB-01 POFF body 0x7c02..0x7d12 rule-b pick 1 ev=LNRD,PIN_,PWRG,RSTG,SCLK,SPCO,SPCX
+    SSDT/CB-01 GC6I body 0xe00..0xe8a rule-c pick 1 ev=DL23,GC6I,PIN_,RSTG,VGC6
+    note: rule-a REFUSE DSDT/PR V0PR._OFF (\Device:VOL0.PowerRes:V0PR): scope chain not GPU-anchored
+    note: rule-a REFUSE DSDT/PR V1PR._OFF (\Device:VOL1.PowerRes:V1PR): scope chain not GPU-anchored
+    note: rule-a REFUSE DSDT/PR V2PR._OFF (\Device:VOL2.PowerRes:V2PR): scope chain not GPU-anchored
+    note: rule-a REFUSE DSDT/PR V3PR._OFF (\Device:VOL3.PowerRes:V3PR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR SPR4._OFF (\PowerRes:SPR4): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR SPR5._OFF (\PowerRes:SPR5): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR SPR6._OFF (\PowerRes:SPR6): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR PXP_._OFF (\Scope:\_SB_.PC00.RP07.PowerRes:PXP_): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR PXP_._OFF (\Scope:\_SB_.PC00.RP22.PowerRes:PXP_): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR PXP_._OFF (\Scope:\_SB_.PC00.RP25.PowerRes:PXP_): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR PXP_._OFF (\Scope:\_SB_.PC00.RP13.PowerRes:PXP_): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR PXP_._OFF (\Scope:\_SB_.PC00.PEG0.PowerRes:PXP_): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP01.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP02.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP03.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP04.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP05.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP06.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP07.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP08.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP09.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP10.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP11.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP12.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP13.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP14.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP15.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP16.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP17.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP18.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP19.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP20.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP21.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP22.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP23.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP24.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP25.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP26.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP27.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:RP28.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG1.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG2.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG3.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PEG0.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT0.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT1.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT2.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT3.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT4.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT5.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT6.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR NVPR._OFF (\Scope:\_SB_.PC00.Scope:VMD0.Scope:PRT7.PowerRes:NVPR): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR PAUD._OFF (\Scope:\_SB_.PC00.PowerRes:PAUD): scope chain not GPU-anchored
+    note: rule-a REFUSE SSDT/PR PDPG._OFF (\Scope:\_SB_.PC00.XHCI.PowerRes:PDPG): scope chain not GPU-anchored
+    note: rule-b REFUSE L23D: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE DL23: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE PRES: 2 anchored definitions (ambiguous multi-GPU?)
+    note: rule-b REFUSE PAHC: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE PNVM: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE ISGX: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE HPME: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE ISLN: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE ISDT: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE GRPT: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE CPRA: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE HPEV: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE RD3C: 2 anchored definitions (ambiguous multi-GPU?)
+    note: rule-b REFUSE SDPV: anchored per-port copy but no rail-cut signature (ev=SCLK)
+    note: rule-b REFUSE GPPR: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE GPRS: anchored per-port copy but no rail-cut signature (ev=none)
+    note: rule-b REFUSE PSTA: anchored per-port copy but no rail-cut signature (ev=PIN_,RSTG)

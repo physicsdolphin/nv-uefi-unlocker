@@ -1,0 +1,40 @@
+author: Luvric0574
+created: 2026-12-15T18:51:38Z
+updated: 2026-12-15T18:51:38Z
+updated_by: Luvric0574
+url: https://github.com/physicsdolphin/nv-uefi-unlocker/issues/331#issuecomment-7746132811
+---
+很显然，这条路并没有那么顺利---@physicsdolphin 汇报一个 Y9000K 2022 / RTX 3080 Ti Laptop（82TD，GA104S `2460`）上的模型级互斥，想确认是否目前只能二选一。
+
+## 现状
+
+- loader：`v2.2.3-acpi.2`，SHA-256 `39efcfe9…`
+- 描述符：v2 三路（`PXP._OFF`@0x7739、`PEG1.POFF`@0x7c02、`GC6I`@0xe00），SHA-256 `f93a7fde…`
+- 混合模式解锁：`ACPI-PATCH: FINAL 2/2 table(s) patched and verified by read-back`
+- ssdiag 10s / 70s / 190s：`VERDICT [ampere]: UNLOCKED` + `CANARY: intact + SS live`
+
+在这个状态下，通过 Lenovo WMI 调 `LENOVO_GAMEZONE_DATA.SetIGPUModeStatus(mode=1)` 切纯核显，会被 EC 拒绝/返回失败。
+
+必须先退出混合解锁（BootOrder 回 Windows-first、移除 `tx-acpi-patch.txt`、重启回混合未解锁），再切纯核显，才能成功。
+
+## 我的理解
+
+v2 的三条 edit 里，`PEG1.POFF` @0x7c02 是 dGPU 真断电的公共出口：
+
+- 混合模式专属 305B 表的 `PEGP._OFF` wrapper 会调它
+- DSDT 的 `VDOF` 也会调它
+
+把它 no-op 之后，混合回锁路径被封死，但纯核显切换需要的断电路径也一起没了，所以 EC 无法完成断电，拒绝与这个调用链一致。
+
+G614JV 的 auto patch 只 no-op `PXP_._OFF` + `GC6I`，不碰 `PEG1.POFF`，所以 GHelper 切纯核显仍能真断电；Y9000K 为了封混合回锁必须封 `PEG1.POFF`，两者互斥。
+
+## 想确认
+
+1. 这是否是 Y9000K 这类机型的固有限制？目前是否只能“退出解锁 → 重启回混合未解锁 → 切纯核显”？
+2. 有没有可能改成 caller-only patch——只封 305B `PEGP._OFF` 和 DSDT `VDOF` 的混合回锁调用，保留 `PEG1.POFF` 给纯核显用？还是说 `VDOF` 被显示关闭等多条路径共用，风险不可接受？
+3. 后续 auto patch 如果遇到 `PEG1.POFF` 同时服务纯核显的机型，会怎么处理？
+
+如果结论就是“混合解锁与纯核显真断电二选一”，也请明确写进文档，避免后来人误以为两者可以同时保留。
+
+需要的话我可以补：纯核显切换失败时的 WMI 返回码、EC `0x57/0x53` 状态、以及该轮 ACPI dump。
+

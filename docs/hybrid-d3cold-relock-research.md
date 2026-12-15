@@ -283,3 +283,17 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   [ad107-28e0-d3-only-1215](evidence/ad107-28e0-d3-only-1215/README.md)）。
   现场日志与更正留档：
   [ad107-28e0-gcoff-tdr-1215](evidence/ad107-28e0-gcoff-tdr-1215/README.md)。
+- **#331 纯核显热切换约束与 D3 档分析（2026-12-16）**：报告者在 v2 三路
+  补丁解锁后报告 `SetIGPUModeStatus(mode=1)` 切纯核显失败。核查 LLT 源码
+  （`ab16eb1b…`）确认其默认纯核显模式就是同一个 GameZone WMI，无独立
+  EC/AML 路径；Y9000K 的 `PEGP._EJ0` 调 `PXP._OFF`（ASUS G614JV 的 `_EJ0`
+  直接调 `PEG1.POFF`），所以 v2/D3 封 `PXP._OFF` 后热切换直接失效，且
+  `M239` 不再清零令 `HTPL` 返回 0。进系统回锁与热切换不是同一条完整链：
+  前者有绕过 `PXP._OFF` 的 `_SB._OSC` → 305B `PEGP._OFF` 包装 →
+  `PEG1.POFF`（及 `VDOF`/驱动 `GC6I`），后者必经 `_EJ0 → PXP._OFF`；
+  两者共用末端 `PEG1.POFF`。自动扫描与 v2 三靶逐偏移一致，`D3` 档
+  （`PXP._OFF`+`PEG1.POFF`，留 `GC6I`）静态覆盖已知回锁路，是否足够需
+  现场 `acpi_patch = D3` 消融裁决；`D3` 不恢复纯核显热切换，当前自动档下
+  Y9000K 二选一仍成立。详见
+  [y9000k-331-hotswitch-d3-analysis.md](y9000k-331-hotswitch-d3-analysis.md)
+  与 [evidence/y9000k-331-llt-hotswitch-1216](evidence/y9000k-331-llt-hotswitch-1216/README.md)。

@@ -1,0 +1,458 @@
+Y9000K 82TD hybrid-mode runtime ACPI dump (local source .y9000k-acpi-hybrid/acpi/,
+from issue #331 round-2 attachment c66b14dd...; decompiled with iasl 20260408)
+
+Table hashes:
+44504faa2b35bd982eb3656cdc15f7ae7f0593b43fa198180a832427b20a9785 *.y9000k-acpi-hybrid/acpi/dsdt.aml
+60dadda247efddb39d090d0fdb315f92bfa7e498f7e7f49b62d61f9593b52dc5 *.y9000k-acpi-hybrid/acpi/ssdt-0a.aml
+11a1335e04def34849ee04967be7b7d9c7d7a428202e5d0295a0dcb5c2254420 *.y9000k-acpi-hybrid/acpi/ssdt-0c.aml
+e9029366fc39dfb0dcde97c466b8bd6233b69d519543f70cee7aa07ed308068d *.y9000k-acpi-hybrid/acpi/ssdt-10.aml
+
+===== dsdt.dsl:31348-31360 (_SB._OSC) =====
+        Method (_OSC, 4, Serialized)  // _OSC: Operating System Capabilities
+        {
+            ADBG ("_OSC")
+            If ((HGMD != 0x03))
+            {
+                ADBG (Concatenate ("MFGM=", ToHexString (MFGM)))
+                If ((MFGM == Zero))
+                {
+                    ^PC00.PEG1.PEGP._OFF ()
+                }
+            }
+
+            CreateDWordField (Arg3, Zero, STS0)
+
+===== dsdt.dsl:87900-87905 + 88471-88494 (GZFD.WMAA 0x40/0x41/0x42) =====
+                {
+                    Return (0x03)
+                }
+
+                If ((Arg1 == 0x40))
+                {
+                    ^^PC00.LPCB.EC0.HIND = 0x53
+                    Local0 = ^^PC00.LPCB.EC0.HDAT /* \_SB_.PC00.LPCB.EC0_.HDAT */
+                    Local0 &= 0x0F
+                    Return ((Local0 | IGPM))
+                }
+
+                If ((Arg1 == 0x41))
+                {
+                    Local1 = ToInteger (Arg2)
+                    IGPM = (Local1 & 0x03)
+                    ^^PC00.LPCB.EC0.HIND = 0x53
+                    Local0 = ^^PC00.LPCB.EC0.HDAT /* \_SB_.PC00.LPCB.EC0_.HDAT */
+                    Local0 &= 0xF0
+                    Local1 = (IGPM | Local0)
+                    ^^PC00.LPCB.EC0.HDAT = Local1
+                    Return (HTPL ())
+                }
+
+                If ((Arg1 == 0x42))
+                {
+                    GSTA = ToInteger (Arg2)
+                    HTPL ()
+                    Return (Zero)
+                }
+
+                If ((Arg1 == 0x44))
+
+===== dsdt.dsl:87755-87827 (GZFD.HTPL key gates) =====
+                    CAGS (HPD4)
+                    SHPO (HPD4, Zero)
+                }
+
+                If ((GSTA == One))
+                {
+                    If ((((GGIV (HPD3) == One) || (GGIV (HPD4) == One)) || (
+                        (GGIV (HPD1) == One) || (GGIV (HPD2) == One))))
+                    {
+                        If ((^^PC00.PEG1.PXP.M239 == Zero))
+                        {
+                            Notify (^^PC00.PEG1.PEGP, 0xC0) // Hardware-Specific
+                        }
+
+                        Return (Zero)
+                    }
+
+                    If ((TBTP < 0x03))
+                    {
+                        If (((IGPM == One) && (^^PC00.PEG1.PXP.M239 == Zero)))
+                        {
+                            If (((DBFL & One) == One))
+                            {
+                                ADBG (Concatenate ("Notify plug out , IGPM= ", ToHexString (IGPM)))
+                                ADBG (Concatenate ("Notify plug out , PLIT= ", ToHexString (PLIT)))
+                            }
+
+                            ^^PC00.PEG1.PEGP.CUMA = One
+                            Notify (^^PC00.PEG1.PEGP, 0x03) // Eject Request
+                            Return (One)
+                        }
+
+                        If ((((IGPM == 0x02) && (^^PC00.PEG1.PXP.M239 == Zero)) && (^^PC00.LPCB.EC0.RPWR == Zero)))
+                        {
+                            ^^PC00.PEG1.PEGP.CUMA = One
+                            Notify (^^PC00.PEG1.PEGP, 0x03) // Eject Request
+                            Return (One)
+                        }
+
+                        TBTP += One
+                        If ((TBTP >= 0x03))
+                        {
+                            TBTP = 0x03
+                        }
+
+                        ADBG (Concatenate ("Notify plug out , TBTP= ", ToHexString (TBTP)))
+                    }
+                    Else
+                    {
+                        If (((IGPM == One) && (^^PC00.LPCB.EC0.GPUW <= 0x1A)))
+                        {
+                            If (((DBFL & One) == One))
+                            {
+                                ADBG (Concatenate ("Notify plug out 6, IGPM= ", ToHexString (IGPM)))
+                                ADBG (Concatenate ("Notify plug out 6, PLIT= ", ToHexString (PLIT)))
+                            }
+
+                            ^^PC00.PEG1.PEGP.CUMA = One
+                            Notify (^^PC00.PEG1.PEGP, 0x03) // Eject Request
+                            Return (One)
+                        }
+
+                        If ((((IGPM == 0x02) && (^^PC00.LPCB.EC0.GPUW <= 0x1A)) && (^^PC00.LPCB.EC0.RPWR == 
+                            Zero)))
+                        {
+                            ^^PC00.PEG1.PEGP.CUMA = One
+                            Notify (^^PC00.PEG1.PEGP, 0x03) // Eject Request
+                            Return (One)
+                        }
+                    }
+
+                    Return (Zero)
+                }
+
+===== dsdt.dsl:85249-85255 + 85525-85539 (VDOF -> PEG1.POFF) =====
+                        {
+                            Switch (ToInteger (Arg1))
+                            {
+                                Case (Zero)
+                                {
+                                    If (CondRefOf (\_SB.PC00.PEG0.POFF))
+                                    {
+                                        ^^PEG0.POFF ()
+                                    }
+                                }
+                                Case (One)
+                                {
+                                    If (CondRefOf (\_SB.PC00.PEG1.POFF))
+                                    {
+                                        ^^PEG1.POFF ()
+                                    }
+                                }
+                                Case (0x02)
+                                {
+                                    If (CondRefOf (\_SB.PC00.PEG2.POFF))
+                                    {
+                                        ^^PEG2.POFF ()
+                                    }
+
+===== ssdt-0a.dsl:4018-4079 (PEG1 PowerResource PXP._OFF) =====
+            Method (_OFF, 0, NotSerialized)  // _OFF: Power Off
+            {
+                ADBG (Concatenate ("_OFF SCLK= ", ToHexString (SCLK)))
+                If ((SCLK == 0x0A))
+                {
+                    \_SB.GZFD.EDGP ()
+                    If ((((\_SB.GGIV (HPD3) == One) || (\_SB.GGIV (HPD4) == One)) || (
+                        (\_SB.GGIV (HPD1) == One) || (\_SB.GGIV (HPD2) == One))))
+                    {
+                        Return (Zero)
+                    }
+                }
+
+                SDPV ()
+                If ((VDID == 0xFFFFFFFF)){}
+                ElseIf ((GPRS () == Zero)){}
+                ElseIf ((DGPV == 0x10DE))
+                {
+                    If ((\_SB.PC00.NVGE == 0x14))
+                    {
+                        If ((\_SB.PC00.PEG1.GSTA () != One))
+                        {
+                            Return (Zero)
+                        }
+                    }
+
+                    If ((\_SB.PC00.TDGC == One))
+                    {
+                        CreateField (\_SB.PC00.TGPC, Zero, 0x03, GPPC)
+                        If ((ToInteger (GPPC) == One))
+                        {
+                            \_SB.PC00.GC6I ()
+                        }
+                        ElseIf ((ToInteger (GPPC) == 0x02))
+                        {
+                            \_SB.PC00.GC6I ()
+                        }
+                    }
+                    Else
+                    {
+                        \_SB.PC00.PEG1.PEGP.LTRE = \_SB.PC00.PEG1.LREN /* External reference */
+                        DL23 ()
+                        POFF ()
+                        M239 = Zero
+                        \_SB.PC00.LPCB.EC0.VGC6 = One
+                        ADBG (Concatenate ("_OFF HTPL= ", ToHexString (M239)))
+                        If ((SCLK == 0x0A))
+                        {
+                            \_SB.GZFD.PLIT = Zero
+                        }
+
+                        \_SB.GZFD.HTPL ()
+                    }
+                }
+                Else
+                {
+                    DL23 ()
+                    POFF ()
+                }
+            }
+        }
+
+
+===== ssdt-0a.dsl:4286-4353 (PEG1.POFF) =====
+        Method (POFF, 0, NotSerialized)
+        {
+            Local1 = (LNRD / 0x03E8)
+            Sleep (Local1)
+            \PIN.ON (RSTG)
+            If ((CondRefOf (PRTP) && (PRTP == 0x02)))
+            {
+                \_SB.PSD3 (SLOT)
+            }
+
+            If (CondRefOf (SCLK))
+            {
+                If (CondRefOf (TMCS))
+                {
+                    SPCX (SCLK, Zero, TMCS)
+                }
+                Else
+                {
+                    SPCO (SCLK, Zero)
+                }
+            }
+
+            If (CondRefOf (PWRG))
+            {
+                If (CondRefOf (\KBPW))
+                {
+                    If ((\KBPW == Zero))
+                    {
+                        If ((GPPR () == One))
+                        {
+                            \PIN.OFF (PWRG)
+                        }
+
+                        If (CondRefOf (WOFF))
+                        {
+                            WOFF = Timer
+                        }
+                    }
+                    Else
+                    {
+                        ADBG ("Skip PWRG")
+                    }
+                }
+                Else
+                {
+                    ADBG ("KBPW not found")
+                }
+            }
+
+            If (CondRefOf (WAKG))
+            {
+                If (((WAKG != Zero) && WKEN))
+                {
+                    \_SB.SHPO (WAKG, Zero)
+                }
+            }
+
+            If (CondRefOf (EHDW))
+            {
+                EHDW ()
+            }
+
+            If (CondRefOf (CEMP))
+            {
+                CEMP (Zero)
+            }
+        }
+
+
+===== ssdt-0c.dsl:174-188 (PEGP.CUMA/_STA) + 1913-1920 (_EJ0) =====
+    Scope (\_SB.PC00.PEG1.PEGP)
+    {
+        Name (LTRE, Zero)
+        Name (CUMA, Zero)
+        Method (_STA, 0, NotSerialized)  // _STA: Status
+        {
+            If ((CUMA == Zero))
+            {
+                Return (0x0F)
+            }
+            Else
+            {
+                Return (Zero)
+            }
+        }
+    Scope (\_SB.PC00.PEG1.PEGP)
+    {
+        Method (_EJ0, 1, NotSerialized)  // _EJx: Eject Device, x=0-9
+        {
+            \_SB.PC00.PEG1.PXP._OFF ()
+            \_SB.PC00.PEG1.PXP.M239 = Zero
+            \_SB.GZFD.PLIT = Zero
+        }
+
+===== ssdt-10.dsl:28-45 (305B PEGP._ON/_OFF wrapper) =====
+    External (GBAS, UnknownObj)
+    External (HGMD, UnknownObj)
+    External (SGGP, UnknownObj)
+
+    Scope (\_SB.PC00.PEG1.PEGP)
+    {
+        Method (_ON, 0, Serialized)  // _ON_: Power On
+        {
+            \_SB.PC00.PEG1.PON ()
+            Notify (\_SB.PC00.PEG1, Zero) // Bus Check
+        }
+
+        Method (_OFF, 0, Serialized)  // _OFF: Power Off
+        {
+            \_SB.PC00.PEG1.POFF ()
+            Notify (\_SB.PC00.PEG1, Zero) // Bus Check
+        }
+
+
+===== ssdt-0c.dsl:504-539 (GC6I/GC6O) + 598-681 (NVJT DSM powercontrol) =====
+    Scope (\_SB.PC00)
+    {
+        Name (TDGC, Zero)
+        Name (DGCX, Zero)
+        Name (TGPC, Buffer (0x04)
+        {
+             0x00                                             // .
+        })
+        Method (GC6I, 0, Serialized)
+        {
+            Debug = "   JT GC6I"
+            \_SB.PC00.LPCB.EC0.VGC6 = One
+            Sleep (One)
+            \_SB.PC00.PEG1.PEGP.LTRE = \_SB.PC00.PEG1.LREN
+            \_SB.PC00.PEG1.DL23 ()
+            Sleep (0x0A)
+            \PIN.ON (\_SB.PC00.PEG1.RSTG)
+        }
+
+        Method (GC6O, 0, Serialized)
+        {
+            Debug = "   JT GC6O"
+            \PIN.OFF (\_SB.PC00.PEG1.RSTG)
+            \_SB.PC00.PEG1.L23D ()
+            \_SB.PC00.PEG1.CMDR |= 0x04
+            \_SB.PC00.PEG1.D0ST = Zero
+            While ((\_SB.PC00.PEG1.PEGP.NVID != 0x10DE))
+            {
+                Sleep (One)
+            }
+
+            \_SB.PC00.PEG1.LREN = \_SB.PC00.PEG1.PEGP.LTRE
+            \_SB.PC00.PEG1.CEDR = One
+            Sleep (One)
+            \_SB.PC00.LPCB.EC0.VGC6 = Zero
+        }
+                Case (0x03)
+                {
+                    Debug = "   JT fun3 JT_FUNC_POWERCONTROL"
+                    CreateField (Arg3, Zero, 0x03, GPPC)
+                    CreateField (Arg3, 0x04, One, PLPC)
+                    CreateField (Arg3, 0x07, One, ECOC)
+                    CreateField (Arg3, 0x0E, 0x02, DFGC)
+                    CreateField (Arg3, 0x10, 0x03, GPCX)
+                    \_SB.PC00.TGPC = Arg3
+                    If (((ToInteger (GPPC) != Zero) || (ToInteger (DFGC
+                        ) != Zero)))
+                    {
+                        \_SB.PC00.TDGC = ToInteger (DFGC)
+                        \_SB.PC00.DGCX = ToInteger (GPCX)
+                    }
+
+                    Name (JTPC, Buffer (0x04)
+                    {
+                         0x00                                             // .
+                    })
+                    CreateField (JTPC, Zero, 0x03, GUPS)
+                    CreateField (JTPC, 0x03, One, GPWO)
+                    CreateField (JTPC, 0x07, One, PLST)
+                    If ((ToInteger (DFGC) != Zero))
+                    {
+                        GPWO = One
+                        GUPS = One
+                        Return (JTPC) /* \_SB_.PC00.PEG1.PEGP.NVJT.JTPC */
+                    }
+
+                    Debug = "   JT fun3 GPPC="
+                    Debug = ToInteger (GPPC)
+                    If ((ToInteger (GPPC) == One))
+                    {
+                        \_SB.PC00.GC6I ()
+                        PLST = One
+                        GUPS = Zero
+                    }
+                    ElseIf ((ToInteger (GPPC) == 0x02))
+                    {
+                        \_SB.PC00.GC6I ()
+                        If ((ToInteger (PLPC) == Zero))
+                        {
+                            PLST = Zero
+                        }
+
+                        GUPS = Zero
+                    }
+                    ElseIf ((ToInteger (GPPC) == 0x03))
+                    {
+                        \_SB.PC00.GC6O ()
+                        If ((ToInteger (PLPC) != Zero))
+                        {
+                            PLST = Zero
+                        }
+
+                        GPWO = One
+                        GUPS = One
+                    }
+                    ElseIf ((ToInteger (GPPC) == 0x04))
+                    {
+                        \_SB.PC00.GC6O ()
+                        If ((ToInteger (PLPC) != Zero))
+                        {
+                            PLST = Zero
+                        }
+
+                        GPWO = One
+                        GUPS = One
+                    }
+                    ElseIf ((\_SB.GGIV (PWGD) == One))
+                    {
+                        Debug = "   JT GETS() return 0x1"
+                        GPWO = One
+                        GUPS = One
+                    }
+                    Else
+                    {
+                        Debug = "   JT GETS() return 0x3"
+                        GPWO = Zero
+                        GUPS = 0x03
+                    }
+
+                    Return (JTPC) /* \_SB_.PC00.PEG1.PEGP.NVJT.JTPC */

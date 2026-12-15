@@ -1,0 +1,180 @@
+LLT source: https://github.com/LenovoLegionToolkit-Team/LenovoLegionToolkit
+commit: ab16eb1b7972eee998cd845a7ca0b2c5c5e67997 (2026-11-19)
+license: GPL-3.0 (README; excerpts below are short research quotations with line refs)
+
+===== LenovoLegionToolkit.Lib/Features/Hybrid/HybridModeFeature.cs:41-53 =====
+        var states = (mi.Properties.SupportsGSync, mi.Properties.SupportsIGPUMode) switch
+        {
+            (true, true) => [HybridModeState.On, HybridModeState.OnIGPUOnly, HybridModeState.OnAuto, HybridModeState.Off],
+            (false, true) => [HybridModeState.On, HybridModeState.OnIGPUOnly, HybridModeState.OnAuto],
+            (true, false) => hybridModeStates,
+            _ => []
+        };
+
+        if (states.Length > 0 && await biosHybridMode.IsSupportedAsync().ConfigureAwait(false))
+            states = [.. states, HybridModeState.UMA];
+
+        return states;
+    }
+
+===== LenovoLegionToolkit.Lib/Features/Hybrid/HybridModeFeature.cs:118-147 =====
+        if (gSyncSupported && await gSyncFeature.GetStateAsync().ConfigureAwait(false) != gSync)
+        {
+            await gSyncFeature.SetStateAsync(gSync).ConfigureAwait(false);
+            gSyncChanged = true;
+        }
+
+        if (igpuModeSupported && await igpuModeFeature.GetStateAsync().ConfigureAwait(false) != igpuMode)
+        {
+            try
+            {
+                await igpuModeFeature.SetStateAsync(igpuMode).ConfigureAwait(false);
+            }
+            catch (IGPUModeChangeException)
+            {
+                if (!gSyncChanged)
+                {
+                    throw;
+                }
+            }
+            finally
+            {
+                if (!gSyncChanged && igpuMode is IGPUModeState.Default or IGPUModeState.Auto or IGPUModeState.IGPUOnly)
+                {
+                    await dgpuNotify.NotifyLaterIfNeededAsync().ConfigureAwait(false);
+                }
+            }
+        }
+
+        Log.Instance.Trace($"State set to {state} [gSync={gSync}, igpuMode={igpuMode}]");
+
+
+===== LenovoLegionToolkit.Lib/Features/Hybrid/HybridModeFeature.cs:264-279 =====
+    private static (GSyncState, IGPUModeState) Unpack(HybridModeState state) => state switch
+    {
+        HybridModeState.On => (GSyncState.Off, IGPUModeState.Default),
+        HybridModeState.OnIGPUOnly => (GSyncState.Off, IGPUModeState.IGPUOnly),
+        HybridModeState.OnAuto => (GSyncState.Off, IGPUModeState.Auto),
+        HybridModeState.Off => (GSyncState.On, IGPUModeState.Default),
+        _ => throw new InvalidOperationException("Invalid state"),
+    };
+
+    private static HybridModeState Pack(GSyncState state1, IGPUModeState state2) => (state1, state2) switch
+    {
+        (GSyncState.Off, IGPUModeState.Default) => HybridModeState.On,
+        (GSyncState.Off, IGPUModeState.IGPUOnly) => HybridModeState.OnIGPUOnly,
+        (GSyncState.Off, IGPUModeState.Auto) => HybridModeState.OnAuto,
+        (GSyncState.On, _) => HybridModeState.Off,
+        _ => throw new InvalidOperationException("Invalid state"),
+
+===== LenovoLegionToolkit.Lib/Features/Hybrid/IGPUModeFeature.cs =====
+﻿using System.Threading.Tasks;
+
+namespace LenovoLegionToolkit.Lib.Features.Hybrid;
+
+public class IGPUModeFeature(IGPUModeGamezoneFeature feature1, IGPUModeCapabilityFeature feature2, IGPUModeFeatureFlagsFeature feature3)
+    : AbstractCompositeFeature<IGPUModeState>(feature1, feature2, feature3)
+{
+    public bool ExperimentalGPUWorkingMode { get; set; }
+
+    protected override async Task<IFeature<IGPUModeState>?> ResolveAsync()
+    {
+        if (!ExperimentalGPUWorkingMode)
+            return await feature1.IsSupportedAsync().ConfigureAwait(false) ? feature1 : null;
+
+        if (await feature2.IsSupportedAsync().ConfigureAwait(false))
+            return feature2;
+
+        if (await feature3.IsSupportedAsync().ConfigureAwait(false))
+            return feature3;
+
+        return null;
+
+    }
+}
+
+===== LenovoLegionToolkit.Lib/Features/Hybrid/IGPUModeGamezoneFeature.cs =====
+﻿using LenovoLegionToolkit.Lib.System.Management;
+
+namespace LenovoLegionToolkit.Lib.Features.Hybrid;
+
+public class IGPUModeGamezoneFeature()
+    : AbstractWmiFeature<IGPUModeState>(WMI.LenovoGameZoneData.GetIGPUModeStatusAsync, WMI.LenovoGameZoneData.SetIGPUModeStatusAsync, WMI.LenovoGameZoneData.IsSupportIGPUModeAsync);
+
+===== LenovoLegionToolkit.Lib/System/Management/WMI.LenovoGameZoneData.cs:79-99 =====
+        public static Task<int> IsSupportIGPUModeAsync() => CallAsync("root\\WMI",
+            $"SELECT * FROM LENOVO_GAMEZONE_DATA",
+            "IsSupportIGPUMode",
+            [],
+            pdc => Convert.ToInt32(pdc["Data"].Value));
+
+        public static Task<int> GetIGPUModeStatusAsync() => CallAsync("root\\WMI",
+            $"SELECT * FROM LENOVO_GAMEZONE_DATA",
+            "GetIGPUModeStatus",
+            [],
+            pdc => Convert.ToInt32(pdc["Data"].Value));
+
+        public static Task SetIGPUModeStatusAsync(int mode) => CallAsync("root\\WMI",
+            $"SELECT * FROM LENOVO_GAMEZONE_DATA",
+            "SetIGPUModeStatus",
+            new() { { "mode", mode } });
+
+        public static Task NotifyDGPUStatusAsync(int status) => CallAsync("root\\WMI",
+            $"SELECT * FROM LENOVO_GAMEZONE_DATA",
+            "NotifyDGPUStatus",
+            new() { { "Status", status } });
+
+===== LenovoLegionToolkit.Lib/Features/Hybrid/Notify/AbstractDGPUNotify.cs:44-72 =====
+    public async Task NotifyAsync(bool publish = true)
+    {
+        lock (_lock)
+        {
+            _notifyLaterCancellationTokenSource?.Cancel();
+            _notifyLaterCancellationTokenSource = null;
+        }
+
+        try
+        {
+            var dgpuHardwareId = await GetDGPUHardwareIdAsync().ConfigureAwait(false);
+            var isAvailable = IsDGPUAvailable(dgpuHardwareId);
+            await NotifyDGPUStatusAsync(isAvailable).ConfigureAwait(false);
+
+            var changed = isAvailable != _lastAvailability;
+
+            if (publish && changed)
+            {
+                _lastAvailability = isAvailable;
+                Notified?.Invoke(this, isAvailable);
+            }
+            else if (changed)
+            {
+                _lastAvailability = isAvailable;
+            }
+
+            Log.Instance.Trace($"Notified: {isAvailable} [changed={changed}]");
+        }
+        catch (Exception ex)
+
+===== LenovoLegionToolkit.Lib/Features/AbstractWmiFeature.cs:49-65 =====
+        Log.Instance.Trace($"Set state to {state} [feature={GetType().Name}]");
+    }
+
+    private int ToInternal(T state) => (int)(object)state + offset;
+
+    private T FromInternal(int state) => (T)(object)(state - offset);
+}
+
+===== LenovoLegionToolkit.Lib/Utils/Compatibility.cs:129 =====
+        { "82TD", LegionSeries.Legion_7 }, { "82N6", LegionSeries.Legion_7 }, { "83V9", LegionSeries.Legion_7 },
+===== LenovoLegionToolkit.Lib/Utils/Compatibility.cs:557-567 =====
+    private static async Task<bool> GetSupportsIGPUModeAsync()
+    {
+        try
+        {
+            return await WMI.LenovoGameZoneData.IsSupportIGPUModeAsync().ConfigureAwait(false) > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
