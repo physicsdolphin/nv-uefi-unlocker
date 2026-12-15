@@ -267,15 +267,13 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   的 `PXP_._OFF`，也不经过 `GC6I`（仅 `NVJT` DSM 调用）。逆向与证据见
   [asus-gpu-hotswitch-research.md](asus-gpu-hotswitch-research.md)、
   [ad107-28e0-hotswitch-acpi-1215](evidence/ad107-28e0-hotswitch-acpi-1215/README.md)。
-- **GCOFF 损坏/TDR 缺陷与能力门控修复（2026-12-15，v2.2.3-acpi.7）**：
-  旧 auto 档整方法 no-op `PXP_._OFF` + `GC6I` 后，OS 对驱动假报断电成功，
-  但 GPU 未执行 `GC6I`/`DL23`/`POFF`；驱动按 GCOFF 卸载 GSP/RM 后，恢复时
-  `_ON` 因 `PSTA()==1` 早退，GPU 停在未转换状态 → 无响应 → 事件日志
-  `\Device\Video3 UCodeReset TDR occurred on GPUID:100 / Resetting TDR`。
-  日志本身只能证明复位，不能单独钉死因果，但该状态错位是结构性必然。修复
-  改为根口能力门控：auto 对 `_OFF` 含 `GC6I` 的锚定根口只改名 `_PR3`
-  → `XPR3`（G614JV `RplSBTbt` `0x79c3`）并 `_S0W` → `Return(0)`（body
-  `0x70cb..0x70e2`），使 OS 不协商 D3cold/GCOFF；`_OFF/_ON/GC6I/POFF`
-  全保留真实实现。TU106 无 `GC6I` 分支保持旧 `_OFF` no-op 策略；旧描述符
-  （`edit method _OFF` + `GC6I`）仍是旧语义，G614JV 改用 `acpi_patch = auto`。
-  证据：[ad107-28e0-gcoff-tdr-1215](evidence/ad107-28e0-gcoff-tdr-1215/README.md)。
+- **GCOFF/TDR 记录与 v2.2.3-acpi.7 回退（2026-12-15）**：现场出现过
+  `\Device\Video3 UCodeReset TDR occurred on GPUID:100 / Resetting TDR`；
+  v2.2.3-acpi.7 曾改为根口能力门控（`_PR3`→`XPR3` + `_S0W`→`Return(0)`）
+  以避开整方法 no-op `PXP_._OFF`/`GC6I` 的状态错位，但业主已按“完全回退
+  v2.2.3-acpi.7、从 acpi.6 基线出发”的要求撤销该方案。**v2.2.3-acpi.8**
+  的 `auto` 恢复为 v2.2.3-acpi.6 的强 `_ADR` 锚 → classify 全靶 no-op；
+  仅新增两档单路径消融：`tx.ini acpi_patch = D3` 只打 rule-a/b D3/断轨靶，
+  `acpi_patch = GC6` 只打 rule-c `GC6I`（两者的靶集合互斥），用于分离
+  验证 GCOFF/TDR 与解锁保留。现场日志留档：
+  [ad107-28e0-gcoff-tdr-1215](evidence/ad107-28e0-gcoff-tdr-1215/README.md)。

@@ -110,7 +110,7 @@ profile 专用）。
 | `rebar_fit` | `log`（默认）/ `enforce` | `tx-rebar-fit-enforce.txt`（仅 enforce 侧有 marker） | 枚举两值。`log` = 预检只打印不改写；`enforce` = 有可放置档则收档，无可放置档或平台模型置信度低则**整个 rebar 臂零写跳过**（若同时 `rebar_then_tx`，解锁事务继续）。无 `rebar` 臂时本键无效 |
 | `rebar_force` | 布尔（裸键/`true`） | `tx-rebar-force.txt` | **诊断臂**：强制跳过 `tx-rebar` 的整除/floor 判据，包括 D#324 的 `floor==0` 形状；日志打印 `REBAR: FORCE`。仅用于隔离判据；可能挂死，挂了完全断电、不在同会话重试。无 `rebar` 臂时无效 |
 | `rebar_route` | `mmio` / `ecam` | `tx-rebar-ecam.txt` | — |
-| `acpi_patch` | `scan` / `patch` / `auto` / `d3` / `gc6`（`D3`/`GC6` 大小写均可） | `tx-acpi-patch.txt`（**门控不替代**——文件仍是描述符载体，键只钉档位；`auto`/`d3`/`gc6` 档可用仅含对应 `mode` 行的空描述符文件开启） | 键与文件在臂点语义合并：`scan`+无文件=只读档照跑（扫描不需要内容）；`patch`+无文件=拒（写档需要描述符）；`auto`+无文件=描述符-free 智能档（GC6-capable 根口走能力门控，其余走原 no-op 策略）；`d3`+无文件=消融档，只打 D3 能力门控（`_PR3`→`XPR3` + `_S0W`→Return(0)，不触碰 `_OFF`/`GC6I`/`POFF`）；`gc6`+无文件=消融档，只打 GC6 路径（`GC6I` 整方法 no-op，`_PR3`/`_S0W`/`_OFF`/D3 断轨路径全保留真实实现）；三档均强 `_ADR` 锚 only、全表先验后写、读回/回滚；键档位与文件 `mode` 行不一致=拒（零表写零 GPU 写，`ACPI-PATCH: INI-REFUSED` 日志行）。刻意**不进** marker 冲突表——与归并族不同，键和文件合法共存（`acpi_patch = patch` + 描述符文件；`acpi_patch = auto` + `mode auto` 空描述符文件） |
+| `acpi_patch` | `scan` / `patch` / `auto` / `d3` / `gc6`（`D3`/`GC6` 大小写均可） | `tx-acpi-patch.txt`（**门控不替代**——文件仍是描述符载体，键只钉档位；`auto`/`d3`/`gc6` 档可用仅含对应 `mode` 行的空描述符文件开启） | 键与文件在臂点语义合并：`scan`+无文件=只读档照跑（扫描不需要内容）；`patch`+无文件=拒（写档需要描述符）；`auto`+无文件=描述符-free 写档（v2.2.3-acpi.6 基线：强 `_ADR` 锚 → classify 规则 a/b/c 全靶 `Return(0)+NoOp`）；`d3`+无文件=消融档，只打 D3/断轨靶（rule-a `PowerResource._OFF` + rule-b 断轨助手，跳过 rule-c `GC6I`）；`gc6`+无文件=消融档，只打 GC6 靶（rule-c `GC6I` 整方法 no-op，跳过 rule-a/b）；三档均强 `_ADR` 锚 only、全表先验后写、读回/回滚；键档位与文件 `mode` 行不一致=拒（零表写零 GPU 写，`ACPI-PATCH: INI-REFUSED` 日志行）。刻意**不进** marker 冲突表——与归并族不同，键和文件合法共存（`acpi_patch = patch` + 描述符文件；`acpi_patch = auto` + `mode auto` 空描述符文件） |
 | `wpr` | `small` / `big` | `tx-small-wpr.txt`、`tx-big-wpr.txt` | ini 严格（枚举两值；与本表两 marker 任一同设 = 拒）。**语义（2026-11-30 起）**：small-WPR（960 KiB heap，Cyridd 40HX 配方）是 **Turing 默认**——attempt8 legacy 系统内接受（`GSP Firmware=N/A`，TU106 台架）；attempt7 的 GSP-ON 仅 loader 交棒级证据（无系统内 ssdiag，2026-12-02 勘误）。**2026-12-02：small-WPR×GSP 首次系统内测试（六写 stocktail 载荷）拒收；同日 B 轮同栈换 field-proven 10 写 pivot 载荷 → 接受，几何排除，拒收变量=六写载荷终端（首要嫌疑=跳过 `0xD27` PRI 清理）；B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿，写集/`0xD27` 终端均被接受；B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`，FF38 派发不变 + 完整 `0xD27` 清理）——H2 定谳；small-WPR 可用于 GSP，六写用 `--gate six`（=stackpivot），stocktail 终端勿用**；`wpr = big` / `\tx-big-wpr.txt` 恢复 driver-exact 大堆（TU11x 判别或回归对照用）；`wpr = small` / `\tx-small-wpr.txt` 在 GA/AD 上强制小堆（无实证，实验臂）。两 marker 同时在盘 = 拒跑（loader init 二义检查，ini 机制之外） |
 
 ### 列表臂
@@ -197,14 +197,14 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
 - **`mode d3` / `mode gc6` / tx.ini `acpi_patch = D3|GC6`（消融档，v2.2.3-acpi.8）**：
   两档都是描述符-free 写档（同 `auto`：强 `_ADR` 锚、先验后写、读回/回滚、
   日志前缀 `ACPI-AUTO:`，不写 `acpi-scan.txt`，仅 CONFIRM 通过后执行、易失重放）：
-  - `d3` 只应用能力门控靶（rule-d `_PR3`→`XPR3` + rule-e `_S0W`→`Return(0)`），
-    不产生 `_OFF`/`GC6I`/`POFF` 编辑；无锚定 `_PR3` 时零写入并记 NOTE。
-  - `gc6` 只应用 rule-c `GC6I` no-op 靶；不生成 `_PR3`/`_S0W`/`_OFF`/rule-b
-    编辑，故 ACPI D3cold/GCOFF 断轨方法保持原厂实现。
+  - `d3` = 只应用 rule-a/b D3/断轨靶（`PowerResource._OFF` 与 rule-b 断轨助手），
+    不产生 rule-c `GC6I` 编辑；无该靶时零写入并记 NOTE。
+  - `gc6` = 只应用 rule-c `GC6I` no-op 靶；不生成 rule-a/b（`_OFF`/断轨助手）
+    编辑，故 D3cold/断轨方法保持原厂实现。
   - 实机使用时若盘上仍有旧 `\tx-acpi-patch.txt`（含 `mode patch` 或 `mode auto`），
     先删除或改成与 ini 一致的 `mode d3` / `mode gc6`，否则 `INI-REFUSED` 拒跑。
-  - 用途：补齐“纯 D3 门控是否足够 / 纯 GC6 阻断是否足够 / 不 patch GCOFF”的
-    单变量现场消融；`auto` 仍是默认智能档（G614JV 上等于 D3 门控）。
+  - 用途：在 v2.2.3-acpi.6 `auto` 基线上做“纯 D3/断轨”“纯 GC6”单变量现场
+    消融；`auto` 仍是默认档（全 classify 靶 no-op，与 v2.2.3-acpi.6 逐位一致）。
 
 这些只在 evidence 指引里点名出现；写成 ini 键会得到 unknown-key 警告。
 零字节文件本身就是"你得知道它存在才能设"的使用门槛，保留。

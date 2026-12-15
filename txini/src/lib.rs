@@ -264,13 +264,14 @@ pub enum RebarFit {
 /// runs even without the marker file - a scan needs no content), `patch`
 /// = the write tier (demands the descriptor file), `auto` = the
 /// experimental descriptor-free write tier (same-boot scan + classify +
-/// strategy-selected edits; strong `_ADR` anchor only,
-/// read-back/rollback), `d3` = ablation tier patching only the ACPI D3
-/// admission capability gate (`_PR3`/`_S0W`), `gc6` = ablation tier
-/// patching only the GC6 path (`GC6I`). The key GATES the file rather
-/// than replacing it, so unlike the merge-family keys it is NOT in the
-/// marker-conflict map: the loader checks tier-vs-file-mode semantically
-/// at the arm site instead.
+/// no-op patch of all live targets, v2.2.3-acpi.6 baseline; strong
+/// `_ADR` anchor only, read-back/rollback), `d3` = ablation tier
+/// patching only D3/rail-cut targets (rule-a/b: PowerResource._OFF and
+/// rail-cut helpers; GC6I untouched), `gc6` = ablation tier patching
+/// only the GC6 target (rule-c `GC6I`; D3/rail-cut targets untouched).
+/// The key GATES the file rather than replacing it, so unlike the
+/// merge-family keys it is NOT in the marker-conflict map: the loader
+/// checks tier-vs-file-mode semantically at the arm site instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcpiTier {
     Scan,

@@ -1,4 +1,10 @@
-# G614JV：ACPI patch 导致系统内 GCOFF 损坏（TDR）机制分析与能力门控修复（v2.2.3-acpi.7，2026-12-15）
+# G614JV：GCOFF/TDR 现场记录与能力门控方案留档（v2.2.3-acpi.7 已完全回退；2026-12-15）
+
+> **状态（2026-12-15）：** 按业主要求，v2.2.3-acpi.7 的能力门控方案已**完全回退**；
+> 代码行为恢复为 v2.2.3-acpi.6 的 `auto` 基线（强 `_ADR` 锚 → classify 全靶
+> `Return(0)+NoOp`）。v2.2.3-acpi.8 只新增 `tx.ini acpi_patch = D3|GC6`
+> 两个单路径消融档。本文保留现场 TDR 日志、机制推演与已回退方案的归档，
+> **不代表当前实现**；当前行为与档位说明见 [docs/tx-ini.md](../../tx-ini.md)。
 
 ## 1. 现场报告
 
@@ -68,7 +74,7 @@ G614JV `PXP._OFF` 的原厂逻辑（scan 证据 `ev=GC6I,DL23,POFF` + 同表
   不掉解锁，而是**在能力协商层不让 OS 对该根口启用 D3cold/GCOFF**，
   同时保留真实 `_OFF/_ON/GC6I/POFF` 与厂商热切换路径。
 
-## 3. 修复：根口能力门控（v2.2.3-acpi.7）
+## 3. 修复：根口能力门控（v2.2.3-acpi.7，已完全回退）
 
 当 auto 分类发现 `_OFF` 含 `GC6I`（GC6-capable root port）且强 `_ADR` 锚定
 根口作用域里存在 `_PR3` 时，auto 不再生成 `_OFF`/`GC6I` no-op，而是：
@@ -96,7 +102,7 @@ G614JV `PXP._OFF` 的原厂逻辑（scan 证据 `ev=GC6I,DL23,POFF` + 同表
 > G614JV 上请继续使用 `tx.ini acpi_patch = auto`（或 `mode auto`），不要
 > 加载旧描述符，直到描述符格式另行升级。
 
-## 4. 测试与验证
+## 4. 测试与验证（v2.2.3-acpi.7 历史方案，已随回退移除）
 
 - 主机测试（`cargo xt`）：新增
   - `auto_gate_gc6_off_hides_pr3_and_s0w_not_off_gc6i`：合成 GC6 根口表，
@@ -109,9 +115,7 @@ G614JV `PXP._OFF` 的原厂逻辑（scan 证据 `ev=GC6I,DL23,POFF` + 同表
   - `synth_rename_edit_and_guards`：4 字节改名边界与旧字节校验。
 - `cargo xt` 全工作区通过；`cargo efi` / `cargo efi-tx` 编译通过（efi-tx
   零警告；efi 仅既有 `small_wpr_effective` 未使用告警）。
-- 待实机复核：G614JV 用 `v2.2.3-acpi.7` U 盘引导，日志应见
-  `CAND rule=d ... _PR3` / `CAND rule=e ... _S0W`、`FINAL 2/2`，以及
-  `SKIP rule-a`/`SKIP rule-c` capability gate notes；随后验证：
-  1) GCOFF/空闲场景不再 TDR；2) ssdiag 解锁与 canary 保留；3) GHelper
-  纯核显/混合热切换仍可用；4) S4 休眠恢复保留（hiberfile 由新 patched
-  会话建立）。
+- **回退结论（2026-12-15）**：上述测试与门控方案已随 v2.2.3-acpi.7 完全
+  回退；v2.2.3-acpi.8 重新以 v2.2.3-acpi.6 的 `auto` 为基线，并新增
+  `acpi_patch = D3`（只打 rule-a/b D3/断轨靶）与 `acpi_patch = GC6`
+  （只打 rule-c `GC6I`）两档消融，供业主分离验证 TDR/解锁保留机制。

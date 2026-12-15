@@ -122,35 +122,6 @@ fn build_gpu_table() -> Vec<u8> {
     t
 }
 
-/// G614JV-shaped synthetic: root port with `_PR3`/`_S0W`, and a GC6-capable
-/// `PXP_._OFF` body carrying GC6I/DL23/POFF call names. The auto tier must
-/// prefer the capability gate (rename `_PR3`, neutralize `_S0W`) instead of
-/// no-oping `_OFF`/`GC6I`.
-fn build_gc6_gate_table() -> Vec<u8> {
-    let off_body = {
-        let mut b = vec![0x70, 0x0A, 0x01, 0x60]; // Store(1, Local0)
-        b.extend_from_slice(&seg("GC6I"));
-        b.extend_from_slice(&seg("DL23"));
-        b.extend_from_slice(&seg("POFF"));
-        b
-    };
-    let off_m = method("_OFF", &off_body);
-    let pr = power_res("PXP_", &off_m);
-    let adr = name_dword("_ADR", 0x0001_0000);
-    let pr3 = method("_PR3", &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]);
-    let s0w = method("_S0W", &[0xA4, 0x0A, 0x04]);
-    let gc6i = method("GC6I", &[0xA4, 0x0A, 0x00]);
-    // Keep each Scope package under the one-byte PkgLength helper's
-    // 63-byte payload cap; both scopes resolve to the same anchored path.
-    let body = cat(&[
-        &scope_abs(&["_SB_", "PCI0", "PEG1"], &pr),
-        &scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&adr, &pr3, &s0w, &gc6i])),
-    ]);
-    let mut t = header(b"SSDT", body.len());
-    t.extend_from_slice(&body);
-    t
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -321,6 +292,65 @@ fn synthetic_rule_b_signature_gate() {
     assert_eq!(poffs[0].rule, b'b');
     assert!(targets.iter().all(|r| r.name != "DL23"));
     assert!(notes.iter().any(|n| n.contains("DL23")), "notes: {notes:?}");
+}
+
+/// Synthetic table carrying both a D3/rail-cut target (rule-a
+/// PowerResource._OFF) and a GC6 target (rule-c GC6I called from an
+/// anchored scope), used by the D3/GC6 ablation-mode tests.
+fn build_d3_gc6_table() -> Vec<u8> {
+    let off_body = vec![0xA4, 0x0A, 0x00];
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let gc6i = method("GC6I", &[0x74, 0x0A, 0x02, b'V', b'G', b'C', b'6', 0x0A, 0x00]);
+    let caller = method("NVJT", &cat(&[&seg("GC6I"), &[0x0A, 0x00]]));
+    let pegp = scope_abs(&["PEGP"], &caller);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    // Split the anchored PEG1 scopes to stay under the 63-byte pkg1 cap.
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &pegp])),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &pr),
+        &scope_abs(&["_SB_", "PC00"], &gc6i),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    t
+}
+
+#[test]
+fn auto_modes_d3_and_gc6_are_isolated() {
+    // Auto = acpi.6 baseline: both D3 (_OFF) and GC6 (GC6I) targets.
+    let mut t = vec![TableScan::new(build_d3_gc6_table()).expect("table ok")];
+    let auto = acpi_auto_core::plan_auto(&mut t, 1);
+    assert!(auto.refusal.is_none(), "refusal: {:?}", auto.refusal);
+    let mut names: Vec<String> = auto.targets.iter().map(|x| x.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec![String::from("GC6I"), String::from("_OFF")]);
+    assert!(auto.tables.iter().all(|tp| !tp.edits.is_empty()));
+
+    // D3-only: rule-a _OFF only; GC6I untouched.
+    let mut t = vec![TableScan::new(build_d3_gc6_table()).expect("table ok")];
+    let d3 = acpi_auto_core::plan_auto_with_mode(&mut t, 1, acpi_auto_core::PlanMode::D3);
+    assert!(d3.refusal.is_none(), "refusal: {:?}", d3.refusal);
+    assert_eq!(
+        d3.targets.iter().map(|x| (x.rule, x.name.as_str())).collect::<Vec<_>>(),
+        vec![(b'a', "_OFF")],
+        "notes: {:?}",
+        d3.notes
+    );
+    assert!(d3.notes.iter().any(|n| n.contains("D3-only tier")));
+    assert_eq!(d3.tables.iter().map(|tp| tp.edits.len()).sum::<usize>(), 1);
+
+    // GC6-only: rule-c GC6I only; _OFF untouched.
+    let mut t = vec![TableScan::new(build_d3_gc6_table()).expect("table ok")];
+    let gc6 = acpi_auto_core::plan_auto_with_mode(&mut t, 1, acpi_auto_core::PlanMode::Gc6);
+    assert!(gc6.refusal.is_none(), "refusal: {:?}", gc6.refusal);
+    assert_eq!(
+        gc6.targets.iter().map(|x| (x.rule, x.name.as_str())).collect::<Vec<_>>(),
+        vec![(b'c', "GC6I")],
+        "notes: {:?}",
+        gc6.notes
+    );
+    assert!(gc6.notes.iter().any(|n| n.contains("GC6-only tier")));
+    assert_eq!(gc6.tables.iter().map(|tp| tp.edits.len()).sum::<usize>(), 1);
 }
 
 #[test]
@@ -591,128 +621,6 @@ fn auto_plan_tu106_real_golden() {
     assert!(plan2.targets.is_empty(), "targets: {:?}", plan2.targets);
     assert!(plan2.tables.is_empty());
     assert!(plan2.notes.iter().any(|n| n.contains("SKIP neutralized")));
-}
-
-#[test]
-fn auto_gate_gc6_off_hides_pr3_and_s0w_not_off_gc6i() {
-    let mut tables = vec![TableScan::new(build_gc6_gate_table()).expect("table ok")];
-    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
-    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
-    let got: Vec<(u8, String)> = plan
-        .targets
-        .iter()
-        .map(|t| (t.rule, t.name.clone()))
-        .collect();
-    assert_eq!(
-        got,
-        vec![(b'd', String::from("_PR3")), (b'e', String::from("_S0W"))],
-        "notes: {:?}",
-        plan.notes
-    );
-    assert!(plan.notes.iter().any(|n| n.contains("SKIP rule-a") || n.contains("capability gate")));
-    assert_eq!(plan.tables.len(), 1);
-    let tp = &plan.tables[0];
-    assert_eq!(tp.edits.len(), 2);
-    let rename = tp.edits.iter().find(|e| e.len == 4).expect("rename edit");
-    assert_eq!(&rename.old[..4], b"_PR3");
-    assert_eq!(&rename.new[..4], b"XPR3");
-    acpi_patch_core::verify_edits(&tables[0].buf, &tp.edits).unwrap();
-    let sig: [u8; 4] = tables[0].buf[..4].try_into().unwrap();
-    acpi_patch_core::apply(&mut tables[0].buf, &tp.edits);
-    acpi_patch_core::verify_applied(&tables[0].buf, &sig, &tp.edits).unwrap();
-    assert!(acpi_patch_core::checksum_ok(&tables[0].buf));
-    // Idempotent replay: XPR3 is present in the anchored scope, GC6I in
-    // the real _OFF body is still present but the gate skips legacy edits.
-    let plan2 = acpi_auto_core::plan_auto(&mut tables, 1);
-    assert!(plan2.refusal.is_none(), "refusal: {:?}", plan2.refusal);
-    assert!(plan2.targets.is_empty(), "targets: {:?}", plan2.targets);
-    assert!(plan2.tables.is_empty());
-    assert!(
-        plan2.notes.iter().any(|n| n.contains("gate already applied")),
-        "notes: {:?}",
-        plan2.notes
-    );
-}
-
-#[test]
-fn auto_modes_d3_and_gc6_are_isolated() {
-    // D3-only: capability gate (`_PR3` + `_S0W`) only; no _OFF/GC6I edit.
-    let mut t = vec![TableScan::new(build_gc6_gate_table()).expect("table ok")];
-    let d3 = acpi_auto_core::plan_auto_with_mode(&mut t, 1, acpi_auto_core::PlanMode::D3);
-    assert!(d3.refusal.is_none(), "refusal: {:?}", d3.refusal);
-    assert_eq!(
-        d3.targets.iter().map(|x| (x.rule, x.name.as_str())).collect::<Vec<_>>(),
-        vec![(b'd', "_PR3"), (b'e', "_S0W")],
-        "notes: {:?}",
-        d3.notes
-    );
-    assert!(d3.notes.iter().any(|n| n.contains("D3-only tier")));
-    assert!(d3.tables.len() == 1 && d3.tables[0].edits.len() == 2);
-
-    // GC6-only: one GC6I no-op target; `_PR3`/`_S0W`/`_OFF` untouched.
-    let mut t = vec![TableScan::new(build_gc6_gate_table()).expect("table ok")];
-    let gc6 = acpi_auto_core::plan_auto_with_mode(&mut t, 1, acpi_auto_core::PlanMode::Gc6);
-    assert!(gc6.refusal.is_none(), "refusal: {:?}", gc6.refusal);
-    assert_eq!(
-        gc6.targets.iter().map(|x| (x.rule, x.name.as_str())).collect::<Vec<_>>(),
-        vec![(b'c', "GC6I")],
-        "notes: {:?}",
-        gc6.notes
-    );
-    assert!(gc6.notes.iter().any(|n| n.contains("GC6-only tier")));
-    assert!(gc6.tables.len() == 1 && gc6.tables[0].edits.len() == 1);
-    let e = &gc6.tables[0].edits[0];
-    assert_eq!((e.off, e.off + e.len), gc6.targets[0].body);
-    assert_eq!(&e.new[..3], &[0xa4, 0x00, 0xa3]);
-}
-
-#[test]
-fn auto_gate_real_g614jv_pr3_s0w_offsets() {
-    // Tracked G614JV 19-table dump (taken on an auto-patch boot, so the
-    // real _OFF/GC6I bytes are already neutralized). Mark the _OFF body
-    // with a GC6I token in-memory to exercise the pristine-table gate
-    // path, and verify the anchored root-port _PR3/_S0W sites resolve to
-    // the exact ssdt6 offsets.
-    let base = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../docs/evidence/ad107-28e0-hotswitch-acpi-1215/raw"
-    );
-    let entries = std::fs::read_dir(base).unwrap_or_else(|e| panic!("raw dir: {e:?}"));
-    let mut files: Vec<_> = entries
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
-            n.ends_with(".dat") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
-        })
-        .collect();
-    files.sort();
-    let mut tables: Vec<TableScan> = files
-        .iter()
-        .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
-        .collect();
-    assert_eq!(tables.len(), 19);
-    let rpl = tables
-        .iter()
-        .position(|t| &t.buf[16..24] == b"RplSBTbt")
-        .expect("RplSBTbt table");
-    // 0x74fe..0x7663 is the neutralized PXP_._OFF body in the tracked
-    // dump; inject a token so classify sees the GC6-capable shape.
-    assert_eq!(&tables[rpl].buf[0x74fe..0x7506], &[0xa4, 0x00, 0xa3, 0xa3, 0xa3, 0xa3, 0xa3, 0xa3]);
-    tables[rpl].buf[0x7506..0x750a].copy_from_slice(b"GC6I");
-    let plan = acpi_auto_core::plan_auto(&mut tables, 1);
-    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
-    let pr3 = plan.targets.iter().find(|t| t.rule == b'd').expect("_PR3 target");
-    let s0w = plan.targets.iter().find(|t| t.rule == b'e').expect("_S0W target");
-    assert_eq!(pr3.name, "_PR3");
-    assert_eq!(pr3.table, rpl);
-    assert_eq!(pr3.body, (0x79C3, 0x79C7));
-    assert_eq!(s0w.name, "_S0W");
-    assert_eq!(s0w.table, rpl);
-    assert_eq!(s0w.body, (0x70CB, 0x70E2));
-    let tp = &plan.tables[0];
-    assert_eq!(tp.table, rpl);
-    assert_eq!(tp.edits.len(), 2);
-    acpi_patch_core::verify_edits(&tables[rpl].buf, &tp.edits).unwrap();
 }
 
 #[test]

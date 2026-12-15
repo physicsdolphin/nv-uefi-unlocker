@@ -239,15 +239,15 @@ fn mode_auto_parses_descriptor_free_and_refuses_tables() {
     assert!(matches!(parse_full(b"mode scan\n"), Ok((ArmMode::Scan, _))));
     assert!(matches!(parse_full(b"mode patch\n"), Err(PatchError::Parse(_))));
     // ablation tiers: descriptor-free like auto, case-tolerant spelling
-    for text in [
-        &b"mode d3\n"[..],
-        &b"mode D3\n"[..],
-        &b"mode gc6\n"[..],
-        &b"mode GC6\n"[..],
+    for (text, want) in [
+        (&b"mode d3\n"[..], ArmMode::D3),
+        (&b"mode D3\n"[..], ArmMode::D3),
+        (&b"mode gc6\n"[..], ArmMode::Gc6),
+        (&b"mode GC6\n"[..], ArmMode::Gc6),
     ] {
         let (m, d) = parse_full(text).expect("ablation mode parses");
+        assert_eq!(m, want);
         assert!(d.is_empty());
-        assert!(matches!(m, ArmMode::D3 | ArmMode::Gc6));
     }
     assert!(matches!(
         parse_full(b"mode d3\ntable SSDT Foo\n"),
@@ -295,24 +295,4 @@ fn synth_noop_edit_bytes_and_guards() {
     assert!(synth_noop_edit(&big, 37, 37 + MAX_EDIT_BYTES).is_ok());
     // keep the helper table live for the compiler
     assert!(!one.is_empty());
-}
-
-#[test]
-fn synth_rename_edit_and_guards() {
-    let tbl = fake_table(b"SSDT", b"Rename  ", b"\xaa_PR3");
-    let e = synth_rename_edit(&tbl, 37, b"_PR3", b"XPR3").expect("rename");
-    assert_eq!((e.off, e.len), (37, 4));
-    assert_eq!(&e.old[..4], b"_PR3");
-    assert_eq!(&e.new[..4], b"XPR3");
-    verify_edits(&tbl, &[e]).unwrap();
-    let mut patched = tbl.clone();
-    apply(&mut patched, &[e]);
-    verify_applied(&patched, b"SSDT", &[e]).unwrap();
-    assert!(checksum_ok(&patched));
-    // wrong old bytes / header / checksum / bounds refused
-    assert!(synth_rename_edit(&tbl, 37, b"XPR3", b"YPR3").is_err());
-    assert!(synth_rename_edit(&tbl, 9, b"_PR3", b"XPR3").is_err());
-    assert!(synth_rename_edit(&tbl, 36, b"_PR3", b"XPR3").is_err());
-    assert!(synth_rename_edit(&tbl, 38, b"_PR3", b"XPR3").is_err());
-    assert!(synth_rename_edit(&[0u8; 38], 37, b"_PR3", b"XPR3").is_err());
 }

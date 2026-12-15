@@ -14,15 +14,16 @@
 //!   method body with the same structural rules as the scan tier);
 //! - `mode auto` (or tx.ini `acpi_patch = auto` without a descriptor):
 //!   EXPERIMENTAL descriptor-free WRITE tier - same-boot scan +
-//!   classify + strategy-selected patch, strong `_ADR` anchor only,
-//!   every edit verified against live bytes before writing, read-back
-//!   verified and rolled back on failure. No table hash pin (the machine
-//!   is new); the scan-tier report/log lines are still emitted so the
-//!   boot log is the audit record.
+//!   classify + no-op patch of all live targets (the v2.2.3-acpi.6
+//!   behavior), strong `_ADR` anchor only, every edit verified against
+//!   live bytes before writing, read-back verified and rolled back on
+//!   failure. No table hash pin (the machine is new); the scan-tier
+//!   report/log lines are still emitted so the boot log is the audit
+//!   record.
 //! - `mode d3` / `mode gc6` (or tx.ini `acpi_patch = D3|GC6`): the same
 //!   descriptor-free write engine restricted to one ablation path:
-//!   `d3` = capability gate only (`_PR3` -> `XPR3`, `_S0W` -> Return(0)),
-//!   `gc6` = `GC6I` no-op only (D3/GCOFF/`_OFF` path untouched).
+//!   `d3` = rule-a/b D3/rail-cut targets only (`_OFF`/rail-cut helpers),
+//!   `gc6` = rule-c `GC6I` only (D3/rail-cut/`_OFF` path untouched).
 //!
 //! Not a persistent firmware change: tables rebuild from flash every
 //! boot - volatile, replay-per-boot, the opposite of gsetupmod's
@@ -397,13 +398,13 @@ fn run_scan(gpus: &[FoundGpu]) {
 fn run_auto(gpus: &[FoundGpu], plan_mode: crate::acpi_auto_core::PlanMode) {
     let mode_note = match plan_mode {
         crate::acpi_auto_core::PlanMode::Auto => {
-            "tx.ini acpi_patch = auto / mode auto: smart full strategy"
+            "tx.ini acpi_patch = auto / mode auto: all live classify targets no-op (v2.2.3-acpi.6 baseline)"
         }
         crate::acpi_auto_core::PlanMode::D3 => {
-            "tx.ini acpi_patch = D3 / mode d3: D3-only capability gate (_PR3/_S0W); _OFF/GC6I/GCOFF path untouched"
+            "tx.ini acpi_patch = D3 / mode d3: D3-only ablation (rule-a/b _OFF/rail-cut targets; GC6I untouched)"
         }
         crate::acpi_auto_core::PlanMode::Gc6 => {
-            "tx.ini acpi_patch = GC6 / mode gc6: GC6-only (GC6I no-op); D3/_OFF/GCOFF path untouched"
+            "tx.ini acpi_patch = GC6 / mode gc6: GC6-only ablation (rule-c GC6I no-op; D3/_OFF/rail-cut untouched)"
         }
     };
     info!("ACPI-AUTO: tier armed ({mode_note}): descriptor-free same-boot scan + classify + patch (volatile, replay-per-boot)");

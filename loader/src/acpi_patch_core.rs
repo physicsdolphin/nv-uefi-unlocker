@@ -88,15 +88,14 @@ pub enum ArmMode {
     /// write tier: pinned in-memory patches, then the normal OS chain
     Patch,
     /// experimental descriptor-free write tier: same-boot scan +
-    /// classify + strategy-selected edits (strong `_ADR` anchor only,
-    /// read-back and rollback). `mode auto` files carry no table
-    /// descriptor lines.
+    /// classify + no-op patch (strong `_ADR` anchor only, read-back and
+    /// rollback). `mode auto` files carry no table descriptor lines.
     Auto,
-    /// ablation tier: descriptor-free D3-only capability gate
-    /// (`_PR3` -> `XPR3`, `_S0W` -> Return(0)); no `_OFF`/GC6I patches.
+    /// ablation tier: descriptor-free D3-only no-op patch (rule-a/b
+    /// D3 / rail-cut targets; GC6I left untouched).
     D3,
-    /// ablation tier: descriptor-free GC6-only patch (`GC6I` no-op); no
-    /// D3 admission/`_OFF` patches.
+    /// ablation tier: descriptor-free GC6-only no-op patch (rule-c
+    /// GC6I; D3 / rail-cut targets left untouched).
     Gc6,
 }
 
@@ -197,28 +196,6 @@ pub fn synth_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, Patch
         *b = 0xA3;
     }
     Ok(Edit { off, old, new, len })
-}
-
-/// Build a same-length 4-byte NameSeg rename edit (e.g. hide `_PR3` by
-/// renaming it to `XPR3`). The old bytes are verified against the live
-/// table; no table length or package boundary moves.
-pub fn synth_rename_edit(
-    tbl: &[u8],
-    off: usize,
-    old_name: &[u8; 4],
-    new_name: &[u8; 4],
-) -> Result<Edit, PatchError> {
-    if off < HDR + 1 || off == CKSUM_OFF || off + 4 > tbl.len() {
-        return Err(PatchError::OutOfBounds { idx: 0 });
-    }
-    if &tbl[off..off + 4] != old_name {
-        return Err(PatchError::EditMismatch { idx: 0, off });
-    }
-    let mut old = [0u8; MAX_EDIT_BYTES];
-    let mut new = [0u8; MAX_EDIT_BYTES];
-    old[..4].copy_from_slice(old_name);
-    new[..4].copy_from_slice(new_name);
-    Ok(Edit { off, old, new, len: 4 })
 }
 
 /// Apply the edits and recompute the checksum (single place that writes).
