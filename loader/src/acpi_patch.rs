@@ -123,10 +123,14 @@ fn run_scan(gpus: &[FoundGpu]) {
 
     let mut scans = Vec::new();
     let mut table_meta: Vec<(String, usize)> = Vec::new(); // sha256 hex, len
+    let mut degraded = 0usize;
     for c in &cands {
         let bytes = unsafe { core::slice::from_raw_parts(c.ptr as *const u8, c.len) };
         match TableScan::new(bytes.to_vec()) {
             Ok(t) => {
+                if t.degraded {
+                    degraded += 1;
+                }
                 let h = crate::acpi_patch_core::sha256_of(bytes);
                 let hex: String =
                     h.iter().fold(String::new(), |a, b| format!("{a}{b:02x}"));
@@ -137,6 +141,17 @@ fn run_scan(gpus: &[FoundGpu]) {
                 table_meta.push((String::from("SCAN-REFUSED"), c.len));
             }
         }
+    }
+    if degraded > 0 {
+        // Strict walk hit an unresolvable region (conditional-body
+        // predicates are the usual case on Insyde tables) and the lenient
+        // tail resync covered the rest - anchor data lives in the DSDT's
+        // tail on these platforms, so this is informational, not an error.
+        info!(
+            "ACPI-SCAN: {}/{} table(s) degraded - lenient tail resync used (conditional-body regions)",
+            degraded,
+            cands.len()
+        );
     }
 
     let (targets, notes) = classify(&mut scans, gpu_bus);
@@ -241,7 +256,6 @@ fn run_scan(gpus: &[FoundGpu]) {
             let mut read_buf = alloc::boxed::Box::new([0u8; 256]); // 8-byte aligned for FileInfo
             if let Ok(info) = f.get_info::<uefi::proto::media::file::FileInfo>(&mut read_buf[..]) {
                 let attribute = info.attribute();
-                drop(info);
                 if let Ok(new_name) = uefi::data_types::CString16::try_from("acpi-scan.txt") {
                     let mut info_buf = alloc::boxed::Box::new([0u8; 256]);
                     if let Ok(new_info) = uefi::proto::media::file::FileInfo::new(

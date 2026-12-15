@@ -686,8 +686,9 @@ pub struct TableScan {
     raw_bad: Vec<bool>,
     pub methods: Vec<Method>,
     adr_names: Vec<(String, Vec<u64>, usize)>,
+    /// strict walk hit an unresolvable region and the lenient tail resync
+    /// covered the rest (read by the scan tier's evidence log line).
     pub degraded: bool,
-    tail: Vec<Container>,
 }
 
 impl TableScan {
@@ -699,14 +700,16 @@ impl TableScan {
         }
         let mut containers = Vec::new();
         let degraded = walk_containers(&buf, 36, buf.len(), 0, false, &mut containers);
-        let mut tail = Vec::new();
         if degraded {
             let tail_start = containers.last().map(|c| c.end).unwrap_or(36);
             if tail_start < buf.len() {
+                // tail containers merge straight into `containers` - no
+                // separate field (the old one was never read).
+                let mut tail = Vec::new();
                 walk_containers(&buf, tail_start, buf.len(), 0, true, &mut tail);
+                containers.extend(tail.iter().cloned());
             }
         }
-        containers.extend(tail.iter().cloned());
         let raw_objs = raw_containers(&buf);
         let raw_bad = mark_bad(&raw_objs);
         let methods = scan_methods(&buf);
@@ -719,7 +722,6 @@ impl TableScan {
             methods,
             adr_names,
             degraded,
-            tail,
         })
     }
 
