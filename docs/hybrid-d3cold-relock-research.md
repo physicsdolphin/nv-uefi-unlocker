@@ -256,10 +256,14 @@ G614JV（RTX 4060 Laptop `10de:28e0`，AD107，混合模式）此前"混合模�
   首测一次成功**（19 表 2 靶 → 双 PASS 读回 → `FINAL 2/2`，结果表哈希与
   描述符轮逐位一致；
   [ad107-28e0-auto-first-1215](evidence/ad107-28e0-auto-first-1215/README.md)）。
-- **热切换通道保留（2026-12-15，G614JV 现场）**：auto patch 模式下 GHelper
-  经 ASUS SystemControlInterfaceV3（`AsusWmiAcpi.sys` → WMI
-  `DEVS(0x00090020)`）热切换纯核显仍可用——独显从设备管理器正确消失
-  （真实断电），切回混合模式读回 `not_unlocked`（完整掉电）。该 ASUS
-  WMI 通道与 `PXP_._OFF`/`GC6I` 正交（与 BIOS 关 ACPI D3 / RTD3 键导致
-  热切换失效不同）。逆向见
-  [asus-gpu-hotswitch-research.md](asus-gpu-hotswitch-research.md)。
+- **热切换通道保留（2026-12-15，G614JV 现场 + 19 表 dump 闭合）**：
+  auto patch 模式下 GHelper 经 ASUS SystemControlInterfaceV3
+  （`AsusWmiAcpi.sys` → WMI `DEVS(0x00090020)`）热切换纯核显仍可用——
+  独显从设备管理器正确消失（真实断电），切回混合模式读回 `not_unlocked`
+  （完整掉电）。完整 19 表 ACPI dump（`acpidump -b`）已定位 AML 链：
+  DSDT `ATKD.WMNB` 的 `DEVS 0x00090020` → `RGPU()` 发 Eject Request →
+  `Opt2Tabl` `_EJ0` **直接调 `PEG1.POFF()`**（RplSBTbt，复位/时钟/电源
+  GPIO）并置 `CUMA=1`（`_STA` 隐藏）→ `SECC(0x40,1)`；它不经过被 no-op
+  的 `PXP_._OFF`，也不经过 `GC6I`（仅 `NVJT` DSM 调用）。逆向与证据见
+  [asus-gpu-hotswitch-research.md](asus-gpu-hotswitch-research.md)、
+  [ad107-28e0-hotswitch-acpi-1215](evidence/ad107-28e0-hotswitch-acpi-1215/README.md)。

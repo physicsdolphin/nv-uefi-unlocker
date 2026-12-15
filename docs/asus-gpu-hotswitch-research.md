@@ -8,11 +8,12 @@
 > **ASUS 的 WMI 热切换通道不经过被我们 no-op 的 `PXP_._OFF` / `GC6I`**，
 > 是当前解锁模式下保留下来的一条独立供电路径。
 >
-> 本文分两层记录：① GHelper 用户态如何发起切换（源码定位）；
+> 本文分三层记录：① GHelper 用户态如何发起切换（源码定位）；
 > ② ASUS System Control Interface v3 驱动如何把它转成 WMI/ACPI 调用
-> （`AsusWmiAcpi.sys` 逆向，静态分析）。G614JV 的 DSDT/SSDT 本体尚未
-> 在本地留档，WMI `DEVS(0x00090020)` 到具体 EC/GPIO/rail 的固件手
-> 后续需要该机 ACPI dump 再补（见 §5）。
+> （`AsusWmiAcpi.sys` 逆向，静态分析）；③ 2026-12-15 拿到 G614JV 完整
+> 19 表 ACPI dump（`acpidump -b`）后，把 `DEVS(0x00090020)` 闭合到
+> 具体 AML/GPIO/EC 路径（§2.4、§5；证据
+> [ad107-28e0-hotswitch-acpi-1215](evidence/ad107-28e0-hotswitch-acpi-1215/README.md)）。
 
 ## 1. GHelper 用户态路径（seerge/g-helper `ddece35`，2026-12-07）
 
@@ -119,6 +120,63 @@ IoWMIExecuteMethod(block, L"ACPI\\pnp0c14\\ATK_0",
 `0B3CBB35-E3C2-45ED-91C2-4C5A6D195D1C` 注册 ACPI 事件回调
 `sub_1400076A8`，与 GPU 切换无关。）
 
+### 2.4 固件 AML 侧：ATKD.WMNB → DEVS(0x00090020)
+
+数据源：G614JV 2026-12-15 的 `acpidump -b` 完整 19 表 dump（DSDT
+`Notebook` 636548 B sha256 `982109dd…`；SSDT `RplSBTbt` 与 `Opt2Tabl`
+取自 auto-patch 引导，哈希与 auto 轮补丁后一致；证据见
+[ad107-28e0-hotswitch-acpi-1215](evidence/ad107-28e0-hotswitch-acpi-1215/README.md)，
+ASL 行号指 `G614JV.zip` 内 iasl 20260408 反编译结果 / 本目录
+`key-asl-excerpts.txt`）：
+
+1. **WMI 入口**：DSDT `\_SB.ATKD`（`_HID PNP0C14`，`_UID "ATK"`，
+   `dsdt.dsl:121763-121860`）的 `_WDG[0]` GUID 即
+   `97845ED0-4E6D-11DE-8A39-0800200C9A66`，对象 ID `NB` 对应方法
+   `WMNB(3, Serialized)`（`dsdt.dsl:121982`）。Windows 实例
+   `ACPI\pnp0c14\ATK_0` 因此落到 `WMNB`。
+2. **参数布局**：`WMNB(Arg0, Arg1, Arg2)` 中
+   `Local0 = Arg1 & 0xFFFFFFFF` 是方法标签（`DSTS=0x53545344`、
+   `DEVS=0x53564544`）；`Arg2` 缓冲用 `CreateDWordField` 解出
+   `IIA0=DeviceID`（+0）、`IIA1=值`（+4）、`IIA2..4`（+8/+12/+16）。
+3. **DSTS `0x00090020`**（`dsdt.dsl:123053-123057`）：返回
+   `UMAM | ^^PC00.LPCB.IVGA`（`UMAM` 在 DSDT `EXBU` 共享内存区
+   `0x43425018`；`IVGA` 是 LPCB `MB00` 区 0xFE700B00+0xFA bit0）。
+4. **DEVS `0x00090020`**（`dsdt.dsl:123708-123767`）：
+   - 先 `PC00.LPCB.IVGA = IIA1`（LPCB `MB00` 共享位，`dsdt.dsl:119907,
+     120021`）。
+   - **`IIA1 == 1`（Eco / 纯核显）**：
+     - `LPCB.CUMB = 0`（XCMS 索引 EC 空间 0x72/0x73，偏移 0x56，
+       `dsdt.dsl:120209-120221`）；`LPCB.IECO = 0xEC`（同索引偏移
+       0x57）；
+     - `RGPU()`（SSDT `Opt2Tabl` `_SB.RGPU`，`ssdt17.dsl:121-141`）：
+       `WOSR=1` → `Notify(\_SB.PC00.PEG1.PEGP, 0x03)`（**Eject
+       Request**）→ `WGPD()` 等 `WOSR==0`（最多 200×100ms=20s）。
+       Windows ACPI 处理 Eject Request 时执行 `PEGP._EJ0`
+       （`Opt2Tabl`，`ssdt17.dsl:224-229`）：
+       `\_SB.PC00.PEG1.POFF(); \CUMA = One; \_SB.WOSR = Zero`。
+       `PEGP._STA`（`ssdt17.dsl:214-221`）在 `CUMA==1` 时返回 0，
+       于是设备从 OS 视图消失（设备管理器独显消失）。
+     - `PEG1.POFF`（`RplSBTbt` `Scope(\_SB.PC00.PEG1)`，
+       `ssdt6.dsl:5101-5154`）：等 `LNRD` 后 `\PIN.ON(RSTG)`（复位
+       GPIO 包 `P1RE/P1RP`，拉 PERST#）→ `Sleep(DLHR)` → 若
+       `PRTP==2` `PSD3` → `SPCX(SCLK, Zero)`（关参考时钟）→
+       `GPPR()==1` 时 `\PIN.OFF(PWRG)`（电源使能 GPIO 包
+       `P1PE/P1PP`）→ 记录 `WOFF` → 可选 `SHPO(WAKG,0)` →
+       `EHDW()`/`CEMP(0)` 收尾。
+     - 回到 `WMNB`：若 `LPCB.HDRP != 0x33` 则 `SECC(0x40, 1)`
+       （EC 命令口 `0x68/0x6C` 的 `SECC`，`dsdt.dsl:120175-120182`），
+       `ODV3=0`；`HDRP==0x33` 时只写 `ODV3=0`。
+     - `Notify(IETM, 0x88)`；`Sleep(0x1F4)`（500ms）后轮询
+       `PC00.PEG1.D0ST == 0`（`RPCX` 的 PCIe 根口字段，最多
+       500×50ms=25s），返回 1。
+   - **`IIA1 == 0`（Standard / 混合恢复）**：
+     `CUMA = 0`（`PEGP._STA` 恢复 0x0F 可见）→
+     `Notify(PEGP, 0)`（Bus Check）→ `WAT2()`
+     （`ssdt17.dsl:179-191`）等 `PEGP.VEID == 0x10DE`（`Opt2Tabl`
+     `MSID` 区 `EBAS` 处的 16-bit Vendor ID，最多 25s）→
+     `Sleep(0x0A)` → `Notify(PC00, 0)` → `IECO = 0` →
+     `SECC(0x40, 0)` / `ODV3=1` → `Notify(IETM, 0x88)`，返回 1。
+
 ## 3. 为什么这条路径对解锁无害（与已失效的两条路径对比）
 
 当前 auto patch 只改两张 SSDT 的 AML 方法体（等长 `a4 00`+`a3`）：
@@ -129,9 +187,23 @@ IoWMIExecuteMethod(block, L"ACPI\\pnp0c14\\ATK_0",
 - SSDT `Opt2Tabl`：`\Scope:\_SB_.PC00.PEG1.PEGP.GC6I`
   （`0x5ce1..0x5d66`，133 B）——NVIDIA GC6I 径。
 
-GHelper 的 `DEVS(0x00090020, 1/0)` 走的是 **ASUS WMI（pnp0c14）固件
-厂商通道**，调用目标是 ASUS ACPI WMI handler，不是上述两个 AML 方法。
-两条路径正交，因此：
+2026-12-15 的 19 表 dump 确认了两张表里这两个方法已经是 `Return (0)` +
+Noop 填充（补丁确实落在 Windows 消费的内存表上）。GHelper 的
+`DEVS(0x00090020, 1/0)` 走的是 **ASUS WMI（pnp0c14）固件厂商通道**，
+且其 AML 路径（§2.4）与被补丁的两个方法正交：
+
+- `DEVS(…,1)` 的掉电执行者是 **`PEG1.POFF()`**：`RGPU()` 发 `Notify
+  (PEGP, 0x03)` Eject Request，OS 执行 `PEGP._EJ0`，`_EJ0` **直接调用**
+  `\_SB.PC00.PEG1.POFF()`，不经过 `PXP._OFF`（`_EJ0` 也不调用 `GC6I`）；
+  `POFF` 自己完成 `PIN.ON(RSTG)`/`SCLK` 关/`PIN.OFF(PWRG)` 的完整断轨；
+  `_EJ0` 还置 `CUMA=1`，使 `PEGP._STA` 返回 0，这就是设备管理器里独显
+  消失的 AML 来源；
+- `GC6I` 只被 `Opt2Tabl` 的 `NVJT` DSM（`JT_FUNC_POWERCONTROL`，
+  `GPPC==1/2`）调用（`ssdt17.dsl:3915/3921`），不在 `DEVS` 路径上；
+- `PXP._ON` 未被补丁，切回混合时 `CUMA=0` + `Notify(PEGP Bus Check)` +
+  `WAT2()` 等 `VEID==0x10DE`，可正常重新上电/枚举。
+
+因此：
 
 - **BIOS 关闭 `ACPI D3 support`**（2026-11-18 实测）：删掉平台 D3/`_PR3`
   资源本身，导致 GHelper 热切换纯核显失效；
@@ -143,6 +215,11 @@ GHelper 的 `DEVS(0x00090020, 1/0)` 走的是 **ASUS WMI（pnp0c14）固件
   AON/解锁态丢失（读回 `not_unlocked`）——这是预期，也是该模式适合
   G614JV 的原因：混合模式下防回锁，纯核显模式仍可供电管理，重引导
   auto 档再解锁。
+- **附带边界**：`PEG1.POFF` 是 `PXP._OFF` 的兄弟方法，当前 auto patch
+  不动它（也不动 `_EJ0`），所以任何直接调用 `PEG1.POFF` 的路径（本机
+  为 `_EJ0`，以及 DSDT `VDOF` 的 `RPxx` 槽位断电辅助）仍能物理断电。
+  若未来需要连 GHelper Eco 一起封死，目标应是 `_EJ0`/`POFF` 而不是
+  再加 `PXP._OFF` 补丁；当前模式有意保留热切换，不做此扩展。
 
 ## 4. 对判读的影响
 
@@ -156,22 +233,34 @@ GHelper 的 `DEVS(0x00090020, 1/0)` 走的是 **ASUS WMI（pnp0c14）固件
   模式需经 loader 重放（或接受 `not_unlocked` 直到下次引导）；不要
   用 BIOS ACPI D3 开关或 RTD3 键代替 ACPI 表补丁。
 
-## 5. 尚未钉死的下一跳（需要 G614JV ACPI 表）
+## 5. 固件 AML 侧（2026-12-15 已闭合：G614JV 19 表 dump）
 
-驱动逆向只钉到 WMI `DEVS` 入口；`DEVS(0x00090020, 1/0)` 在固件里具体
-如何断电（哪个 EC 命令 / GPIO / rail / 是否走 ASUS ACPI WMI handler 内
-部独立方法）还没有一手 AML 证据，因为本地尚无 G614JV 的 19 表 dump
-（只有 `docs/evidence/ad107-28e0-hibernate-acpi-1215/acpi-scan.txt`
-的 19 个表 hash 列表）。下一步：
+原先缺的最后一跳已由 G614JV 的完整 19 表 dump（Windows `acpidump -b`，
+ACPICA 20260408；`G614JV.zip` sha256
+`257753c15854bab4c2f29e76974b532ee54fe37ed72f026824ee52c434770a79`）
+闭合：
 
-1. 在 G614JV 上导出运行时表集（loader `\tx-acpi-dump` 或 ACPI dump）：
-   预期 ASUS WMI `DEVS`/`ATK_0` handler 位于 DSDT `Notebook`（636548 B）
-   或某张 OEM 表；
-2. 在 DSDT 中定位 `\_SB.PNP0C14` / `ATK_0` WMI 方法（`DEVS` 方法标签
-   `0x53564544`）对 DeviceID `0x00090020` 的分支，看它是否写 EC RAM /
-   调 `EC0` 方法 / 触发 SMI / 只走 ASUS 专用 power gate；
-3. 对比 `PXP_._OFF`/`GC6I`（已被 no-op）确认两条路径在 AML 层的分离
-   边界，并把 `DEVS` 控制 ID 表（`0x00090020` 等）纳入 `docs`。
+- WMI 设备：DSDT `\_SB.ATKD`（`_HID PNP0C14`，`_UID "ATK"`，
+  `_WDG[0]` GUID `97845ED0-4E6D-11DE-8A39-0800200C9A66`，对象 ID `NB`）
+  → `WMNB` 方法；`DSTS=0x53545344` 查询、`DEVS=0x53564544` 设置，
+  参数缓冲 `{IIA0=DeviceID, IIA1=value}`。
+- `DEVS 0x00090020 = 1`：置 `IVGA=1/CUMB=0/IECO=0xEC` →
+  `RGPU()` 发 Eject Request → `_EJ0` 调 `PEG1.POFF()`（复位 GPIO
+  `RSTG=P1RE/P1RP`、关 `SCLK`、按 `GPPR()` 关电源 GPIO `PWRG=P1PE/P1PP`）
+  并置 `CUMA=1`（`PEGP._STA=0` 隐藏）→ `SECC(0x40,1)`（EC 端口
+  0x68/0x6C）→ 轮询 `PEG1.D0ST==0`。
+- `DEVS 0x00090020 = 0`：置 `CUMA=0`（`_STA=0x0F`）→ `Notify(PEGP Bus
+  Check)` → `WAT2()` 等 `PEGP.VEID==0x10DE` → `Notify(PC00 Bus Check)`
+  → `IECO=0` → `SECC(0x40,0)`。
+- 分离边界：被 auto patch 的 `PXP_._OFF` 不在此链上（`_EJ0` 直接调
+  `PEG1.POFF`），`GC6I` 只被 `NVJT` DSM 调用；因此热切换和切回上电在
+  auto patch 模式下均保留。dump 中 `ssdt6`/`ssdt17` 为 auto-patch 后
+  版本（哈希与 auto 轮一致），DSDT 为原版 `982109dd…`。
+
+仍仅属厂商语义细节、不影响上述结论：`SANV` 运行期 NVS 中 `P1PE`/
+`P1RE`/`P1WP` 的实际 GPIO 编号与极性（AML 只引用包，固件在运行期填值）；
+`HDRP==0x33` 分支差异；`SECC(0x40, x)` 的 EC 侧详细含义；`UMAM` 高位
+在 `DSTS` 返回值中的语义。
 
 ## 6. 复现与产物
 
@@ -180,4 +269,9 @@ GHelper 的 `DEVS(0x00090020, 1/0)` 走的是 **ASUS WMI（pnp0c14）固件
 - 驱动包与解包产物：`.asus-sci/`（scratch，不入库）：
   `drv.cab`、`extract/asussci2.inf`、`extract/AsusOptimization/AsusWmiAcpi.sys`；
 - IDA 数据库：`.asus-sci/extract/AsusOptimization/AsusWmiAcpi.sys.i64`
-  （会话 `asus_wmi_acpi`）。关键地址见 §2.2–2.3。
+  （会话 `asus_wmi_acpi`）。关键地址见 §2.2–2.3；
+- G614JV ACPI dump：`C:\Users\YLW-DORM\Downloads\G614JV.zip`（业主本机，
+  不入库）；19 表原始 AML、`acpi-summary.txt` 与关键 ASL 摘录归档在
+  [evidence/ad107-28e0-hotswitch-acpi-1215](evidence/ad107-28e0-hotswitch-acpi-1215/README.md)，
+  解包/反编译 scratch 在 `.g614jv-acpi/extract/`（不入库；含
+  `msdm.dat` 故不整体入库）。
