@@ -50,6 +50,12 @@ it survives into the OS. This tool answers, from inside the running system:
 method: devinit may re-derive the rates from fuses (it holds L3), but with
 the gate left open by the EFI chain the host can simply write them again.
 
+`--read-offset A[-B]` (2026-12-10) is the read-only counterpart of
+`--target-offset/--value` (the ssdiag 0.8.10 twin): one BAR0-relative hex
+offset, or an inclusive range with 32-bit word step (512-word cap). It writes
+nothing and can be combined with any other mode - the escape hatch when a
+report's fixed surface does not cover the register in question.
+
 Usage:
   sudo python3 diag-unlock.py                 # read all NVIDIA dGPUs
   sudo python3 diag-unlock.py --bdf 0000:01:00.0
@@ -58,6 +64,8 @@ Usage:
                                               # unbind/re-bind around the run
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 \
        --target-offset 0x409664 --value 0x88888888 --target-offset 0x40966c --value 0x8
+  sudo python3 diag-unlock.py --read-offset 0x820c3c          # arbitrary read
+  sudo python3 diag-unlock.py --read-offset 0x820760-0x820780 # range, inclusive
   python3 diag-unlock.py --inventory          # unelevated hardware snapshot
 """
 
@@ -2979,6 +2987,12 @@ def main():
     ap.add_argument("--value", dest="poke_values", action="append", default=None,
                     metavar="HEX",
                     help="hex 32-bit value for the preceding --target-offset")
+    ap.add_argument("--read-offset", dest="read_offsets", action="append", default=None,
+                    metavar="HEX",
+                    help="READ-ONLY: read a hex BAR0 offset (32-bit) and print it; "
+                         "range form A-B is inclusive with word step, capped at 512 words. "
+                         "Writes nothing; the escape hatch when the fixed report surface "
+                         "does not cover the register you need")
     ap.add_argument("--force-diag", action="store_true",
                     help="IO_STRICT_DEVMEM boxes only: on EINVAL from the BAR0 mmap, "
                          "automatically UNBIND the NVIDIA driver, run, and RE-BIND at "
@@ -3015,6 +3029,45 @@ def main():
                 )
                 return 2
             pokes.append((off, val))
+
+    reads = []
+    if args.read_offsets:
+        for v in args.read_offsets:
+            if "-" in v:
+                a, b = v.split("-", 1)
+                try:
+                    lo, hi = int(a, 16), int(b, 16)
+                except ValueError:
+                    print(f"bad --read-offset range {v!r}: hex only", file=sys.stderr)
+                    return 2
+                if not (0 <= lo <= hi < 0x0100_0000):
+                    print(
+                        f"bad --read-offset range {v!r}: need hex A-B with A<=B inside the 16 MiB aperture",
+                        file=sys.stderr,
+                    )
+                    return 2
+                n = (hi - lo) // 4 + 1
+                if n > 512:
+                    print(f"--read-offset range {v!r} spans {n} words; cap is 512", file=sys.stderr)
+                    return 2
+                off = lo
+                while off <= hi:
+                    reads.append(off)
+                    off += 4
+            else:
+                try:
+                    off = int(v, 16)
+                except ValueError:
+                    print(f"bad --read-offset {v!r}: hex only", file=sys.stderr)
+                    return 2
+                if not (0 <= off < 0x0100_0000):
+                    print(
+                        f"bad --read-offset {v!r}: BAR0-relative offsets live inside the 16 MiB aperture",
+                        file=sys.stderr,
+                    )
+                    return 2
+                reads.append(off)
+        reads = sorted(set(reads))
 
     if args.prom_bit and (args.reapply or args.fuserows is not None or pokes):
         print(
@@ -3073,6 +3126,12 @@ def main():
             continue
         st = report(bar, devpath=devpath)
         read_rebar(devpath)
+        if reads:
+            # Arbitrary read (2026-12-10, ssdiag --read-offset twin): runs before
+            # the st gate so it also serves the --prom-bit path; writes nothing.
+            print(f"  read: {len(reads)} offset(s), read-only")
+            for off in reads:
+                print(f"  read {off:#x} = {bar.rd(off):#010x}")
         if st is None:
             if args.prom_bit:
                 dump_prom_bit(bar)

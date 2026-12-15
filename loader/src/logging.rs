@@ -9,9 +9,13 @@
 
 use alloc::format;
 use core::cell::UnsafeCell;
+use core::sync::atomic::AtomicBool;
 use log::{Level, Log};
 use uefi::boot;
-use uefi::proto::media::file::{File, FileAttribute, FileHandle, FileMode, RegularFile};
+use uefi::proto::media::file::{
+    Directory, File, FileAttribute, FileHandle, FileInfo, FileMode, RegularFile,
+};
+use uefi::runtime::Time;
 use uefi::{cstr16, system, CStr16, CString16};
 
 pub const LOG_PATH: &CStr16 = cstr16!(r"\loader.log");
@@ -297,8 +301,8 @@ impl Log for DualLogger {
 pub fn init(version: &str) {
     // \tx-no-log.txt: skip the file entirely - console becomes the only
     // output, which also structurally refuses quiet (see quiet_effective).
-    let file = if log_disabled() {
-        None
+    let (file, preserve_note) = if log_disabled() {
+        (None, None)
     } else {
         open_fresh_log()
     };
@@ -318,6 +322,9 @@ pub fn init(version: &str) {
         log::info!("log file {} opened on boot volume", LOG_PATH);
     } else {
         log::info!("log file unavailable (console-only); open failed");
+    }
+    if let Some(note) = preserve_note {
+        log::info!("{note}");
     }
     log::info!("nv-uefi-unlocker v{version} (tx builds carry the gated transaction; readonly = console output only)");
     if console_off() {
@@ -371,6 +378,120 @@ pub fn set_log_disabled(v: bool) {
 
 fn log_disabled() -> bool {
     unsafe { *LOGGER.log_disabled.get() }
+}
+
+/// `\tx-preserve-log.txt` / ini `preserve_log` (debug arm): before this
+/// boot creates a fresh `\loader.log`, rename the previous boot's file to
+/// `\loader-YYYYMMDD-HHMM.log`.
+///
+/// Timing rationale: start-of-boot, before the log is opened. (a) A hang
+/// during the transaction never reaches an end-of-run hook, so a finishing
+/// rename would lose exactly the log it exists to keep. (b) At start the
+/// volume is freshly mounted and no handle to the file is open or dirty;
+/// the rename is one `SetInfo(FileName)` directory-entry update, then the
+/// handle is closed to commit it (the same EDK2 close-commits-dirent
+/// behaviour the log itself relies on). (c) A rename moves no file data -
+/// far smaller than copying the log, and it cannot leave a half-written
+/// copy. The old log is deleted as before when the arm is absent or the
+/// rename fails, so a Rename-hostile firmware degrades to the status quo.
+static PRESERVE_LOG: AtomicBool = AtomicBool::new(false);
+
+/// Set once from main before [`init`].
+pub fn set_preserve_log(v: bool) {
+    PRESERVE_LOG.store(v, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn preserve_log() -> bool {
+    PRESERVE_LOG.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// `FileInfo` needs 8-byte alignment; a plain `[u8; N]` does not provide it.
+#[repr(align(8))]
+struct FileInfoBuf([u8; 256]);
+
+/// Rename the previous boot's `\loader.log` aside. Returns the line to log
+/// once the new logger is alive (the rename happens before it exists).
+fn preserve_previous(root: &mut Directory) -> alloc::string::String {
+    let Ok(handle) = root.open(LOG_PATH, FileMode::ReadWrite, FileAttribute::empty()) else {
+        return alloc::string::String::from(
+            "PRESERVE-LOG: no previous \\loader.log - nothing to preserve",
+        );
+    };
+    let Some(mut file) = handle.into_regular_file() else {
+        return alloc::string::String::from(
+            "PRESERVE-LOG: \\loader.log is not a regular file - left in place",
+        );
+    };
+    // FileSize is meaningful in SetInfo(FileInfo): passing 0 would truncate
+    // the very log we are preserving. If the size cannot be read, do not
+    // guess - fall through to the historical delete.
+    let mut read_buf = FileInfoBuf([0u8; 256]);
+    let Ok(info) = file.get_info::<FileInfo>(&mut read_buf.0) else {
+        return alloc::string::String::from(
+            "PRESERVE-LOG: previous log FileInfo unreadable - old log will be deleted as before",
+        );
+    };
+    let file_size = info.file_size();
+    let attribute = info.attribute();
+
+    let now = uefi::runtime::get_time().ok();
+    let mut names: [Option<alloc::string::String>; 2] = [None, None];
+    match now {
+        Some(t) => {
+            names[0] = Some(format!(
+                "\\loader-{:04}{:02}{:02}-{:02}{:02}.log",
+                t.year(),
+                t.month(),
+                t.day(),
+                t.hour(),
+                t.minute()
+            ));
+            // Same-minute collision (two boots after a hang): retry with
+            // seconds rather than overwrite a preserved log.
+            names[1] = Some(format!(
+                "\\loader-{:04}{:02}{:02}-{:02}{:02}{:02}.log",
+                t.year(),
+                t.month(),
+                t.day(),
+                t.hour(),
+                t.minute(),
+                t.second()
+            ));
+        }
+        None => {
+            names[0] =
+                Some(alloc::string::String::from("\\loader-preserved.log"));
+        }
+    }
+    for name in names.iter().flatten() {
+        let Ok(new_name) = CString16::try_from(name.as_str()) else {
+            continue;
+        };
+        let mut info_buf = FileInfoBuf([0u8; 256]);
+        let Ok(new_info) = FileInfo::new(
+            &mut info_buf.0,
+            file_size,
+            0,
+            Time::invalid(),
+            Time::invalid(),
+            Time::invalid(),
+            attribute,
+            &new_name,
+        ) else {
+            continue;
+        };
+        if file.set_info(new_info).is_ok() {
+            // Close = commit the dirent (EDK2 FAT), and release the handle
+            // before the fresh log is created under the old name.
+            drop(file);
+            return format!(
+                "PRESERVE-LOG: previous log renamed to {name} ({file_size} bytes)",
+            );
+        }
+    }
+    alloc::string::String::from(
+        "PRESERVE-LOG: rename failed - old log will be deleted as before",
+    )
 }
 
 /// `\tx-no-console.txt` speed knob: suppress the console mirror entirely
@@ -438,9 +559,21 @@ fn reopen_log() -> Option<RegularFile> {
     Some(file)
 }
 
-fn open_fresh_log() -> Option<RegularFile> {
-    let mut fs = boot::get_image_file_system(boot::image_handle()).ok()?;
-    let mut root: uefi::proto::media::file::Directory = fs.open_volume().ok()?;
+fn open_fresh_log() -> (Option<RegularFile>, Option<alloc::string::String>) {
+    let Some(mut fs) = boot::get_image_file_system(boot::image_handle()).ok() else {
+        return (None, None);
+    };
+    let Ok(mut root) = fs.open_volume() else {
+        return (None, None);
+    };
+
+    // Preserve-log arm: rename the previous boot's file BEFORE anything
+    // truncates or deletes it. Failure degrades to the historical delete.
+    let preserve_note = if preserve_log() {
+        Some(preserve_previous(&mut root))
+    } else {
+        None
+    };
 
     // Remove a stale log from a previous boot so each run starts clean.
     if let Ok(handle) = root.open(LOG_PATH, FileMode::ReadWrite, FileAttribute::empty()) {
@@ -450,10 +583,13 @@ fn open_fresh_log() -> Option<RegularFile> {
         }
     }
 
-    let handle: FileHandle = root
-        .open(LOG_PATH, FileMode::CreateReadWrite, FileAttribute::empty())
-        .ok()?;
-    let file = handle.into_regular_file()?;
+    let Ok(handle) = root.open(LOG_PATH, FileMode::CreateReadWrite, FileAttribute::empty())
+    else {
+        return (None, preserve_note);
+    };
+    let Some(file) = handle.into_regular_file() else {
+        return (None, preserve_note);
+    };
     // Commit the fresh (0-byte) dirent right away by closing and reopening
     // (issue #122): the reporter's hangs leave a created-but-empty file, and
     // on firmware where Flush is a no-op the creation itself is otherwise
@@ -466,7 +602,7 @@ fn open_fresh_log() -> Option<RegularFile> {
         // hang leaves a created-but-empty file instead of a stale one.
         drop(file);
         if let Some(f) = reopen_log() {
-            return Some(f);
+            return (Some(f), preserve_note);
         }
         // Issue #198: on the Y9000P firmware the reopen chain refuses on
         // every boot - readonly runs completed with the console alive, the
@@ -477,12 +613,17 @@ fn open_fresh_log() -> Option<RegularFile> {
         // flush-only path for the whole run (v2.1.9 semantics, which this
         // firmware demonstrably logs fine on).
         set_log_commit(0);
-        let mut fs = boot::get_image_file_system(boot::image_handle()).ok()?;
-        let mut root: uefi::proto::media::file::Directory = fs.open_volume().ok()?;
-        let handle: FileHandle = root
-            .open(LOG_PATH, FileMode::CreateReadWrite, FileAttribute::empty())
-            .ok()?;
-        return handle.into_regular_file();
+        let Some(mut fs) = boot::get_image_file_system(boot::image_handle()).ok() else {
+            return (None, preserve_note);
+        };
+        let Ok(mut root) = fs.open_volume() else {
+            return (None, preserve_note);
+        };
+        let Ok(handle) = root.open(LOG_PATH, FileMode::CreateReadWrite, FileAttribute::empty())
+        else {
+            return (None, preserve_note);
+        };
+        return (handle.into_regular_file(), preserve_note);
     }
-    Some(file)
+    (Some(file), preserve_note)
 }

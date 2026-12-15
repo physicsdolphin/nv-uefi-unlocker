@@ -78,7 +78,7 @@ pub fn run_if_marker() {
     }
 }
 
-fn find_rsdp() -> Option<*const u8> {
+pub(crate) fn find_rsdp() -> Option<*const u8> {
     let mut r: *const u8 = core::ptr::null();
     // Two passes so the ACPI 2 RSDP (with XSDT) always wins.
     uefi::system::with_config_table(|entries| {
@@ -325,7 +325,7 @@ fn scan(hay: &[u8], needle: &[u8]) -> (usize, usize) {
     (hits, first)
 }
 
-fn checksum(p: *const u8, len: usize) -> u8 {
+pub(crate) fn checksum(p: *const u8, len: usize) -> u8 {
     let mut sum = 0u8;
     for i in 0..len {
         sum = sum.wrapping_add(unsafe { *p.add(i) });
@@ -341,11 +341,11 @@ fn read<const N: usize>(p: *const u8) -> [u8; N] {
     b
 }
 
-fn read_u32(p: *const u8) -> u32 {
+pub(crate) fn read_u32(p: *const u8) -> u32 {
     u32::from_le_bytes(read::<4>(p))
 }
 
-fn read_u64(p: *const u8) -> u64 {
+pub(crate) fn read_u64(p: *const u8) -> u64 {
     let lo = read_u32(p) as u64;
     let hi = read_u32(unsafe { p.add(4) }) as u64;
     lo | (hi << 32)

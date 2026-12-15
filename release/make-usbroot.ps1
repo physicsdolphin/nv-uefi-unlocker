@@ -1141,6 +1141,37 @@ function Write-GspGateRecord {
         Get-TuringAdapterState | ForEach-Object { "  $($_.Slot) $($_.Desc) EnableGpuFirmware=$($_.Gsp)" }
     ) | Set-Content -Path (Join-Path $Out "gsp-gate.txt") -Encoding Ascii
 }
+# ---------- V67 payload provenance pins (issue #341, 2026-12-14) ----------
+# The assets exe verifies each generated payload against the same pins IN
+# MEMORY, before the write - but nothing re-read the file from DISK after the
+# write, so a corrupted staging write (EDR filter, FAT flake, partial copy)
+# or a foreign toolchain shipped silently. #341 ran a stick whose
+# v67-ga102-four-plm.bin hashed fnv1a32 0x1e1ac00f where the pinned image is
+# 0x0fe485ba; the booter canary-rejected the frame (mbox0=0x47) and the round
+# looked like a first-of-family platform bug. Pins MIRROR
+# assets/src/manifest.rs (ga102_610/ad102_610/tu10x_610/tu11x_610) - update
+# the two lists together with the payload patch tables, never one alone.
+$script:V67PayloadPins = @{
+    "v67-ga102-four-plm.bin" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
+    "v67-ad102-four-plm.bin" = "44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
+    "v67-tu10x-four-plm.bin" = "b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41"
+    "v67-tu11x-four-plm.bin" = "e33c2c2323f5a61a764bedb83d6badc13c5a23574b7bee12e6618fd54ab71647"
+}
+
+# Readback verification: hash what actually LANDED on the staging volume,
+# not what the generator held in memory.
+function Confirm-StagedPayload {
+    param([string]$Name)
+    $path = Join-Path $script:Out $Name
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+    $want = $script:V67PayloadPins[$Name]
+    if (-not $want) { throw "no pinned SHA-256 for payload '$Name' - add it to `$script:V67PayloadPins or stop shipping it" }
+    if ($got -ne $want) {
+        throw ("{0} readback SHA-256 {1} != pinned {2} - refusing (foreign or corrupted payload on the staging volume; issue #341 shape)" -f $Name, $got, $want)
+    }
+    Write-Ok2 ("[ok] {0} readback SHA-256 verified ({1} bytes)" -f $Name, (Get-Item -LiteralPath $path).Length)
+}
+
 foreach ($fam in $Families) {
     switch ($fam) {
         "ad102" {
@@ -1156,6 +1187,7 @@ foreach ($fam in $Families) {
             Write-Step "[generate] V67 AD102 four-write payload"
             & $AssetsExe generate-ad102 (Join-Path $Out "v67-ad102-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate-ad102 failed" }
+            Confirm-StagedPayload "v67-ad102-four-plm.bin"
             # Naming bridge between two schemes: gsp-sections emits the ELF
             # SECTION family name (ad10x = NVIDIA's generation-scoped
             # signature name); the loader keys the device family as ad102
@@ -1185,6 +1217,7 @@ foreach ($fam in $Families) {
             Write-Step "[generate] V67 GA102 payload"
             & $AssetsExe generate (Join-Path $Out "v67-ga102-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate failed" }
+            Confirm-StagedPayload "v67-ga102-four-plm.bin"
             Copy-Item (Join-Path $Out "fwimage_ga10x.bin")     (Join-Path $Out "fwimage_ga102.bin") -Force
             Copy-Item (Join-Path $Out "fwsignature_ga10x.bin") (Join-Path $Out "fwsignature_ga102.bin") -Force
             $expected += @(
@@ -1207,6 +1240,7 @@ foreach ($fam in $Families) {
             Write-Step "[generate] V67 TU10x payload"
             & $AssetsExe generate-tu10x (Join-Path $Out "v67-tu10x-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate-tu10x failed" }
+            Confirm-StagedPayload "v67-tu10x-four-plm.bin"
             Copy-ProvenSlice "tu10x"
             $expected += @(
                 "booter_load_tu10x.bin", "gsp_boot_desc_tu10x.bin", "gsp_boot_tu10x.bin",
@@ -1233,6 +1267,7 @@ foreach ($fam in $Families) {
             Write-Step "[generate] V67 TU11x payload (RE-derived, unproven)"
             & $AssetsExe generate-tu11x (Join-Path $Out "v67-tu11x-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate-tu11x failed" }
+            Confirm-StagedPayload "v67-tu11x-four-plm.bin"
             Copy-ProvenSlice "tu11x"
             $expected += @(
                 "booter_load_tu11x.bin", "gsp_boot_desc_tu11x.bin", "gsp_boot_tu11x.bin",

@@ -23,9 +23,12 @@ payload_*
 # qemu runtime artifacts (evidence copies live under docs/evidence/)
 /sim/qemu/run/
 /sim/qemu/usbroot/
+/sim/qemu/preserve-run/
+/sim/qemu/preserve-usbroot/
 
 # qemu disk image (test fixture, may contain firmware copies)
 /sim/qemu/usb.img
+/sim/qemu/preserve.img
 
 # local IDE / agent session state
 /.idea/
@@ -74,3 +77,11 @@ romcore/testdata/
 # docs/evidence/)
 /.ad10x-bench/
 /.ini-test-personas/
+
+# python / patch / build leftovers - never project artifacts
+__pycache__/
+*.rej
+/tools/falcgen/target-*/
+
+# conversation-local mirror/verify working copies
+/git-reponv-*/

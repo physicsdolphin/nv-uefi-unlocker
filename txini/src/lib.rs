@@ -251,6 +251,27 @@ pub enum RebarSetting {
     Pair { select: u32, advertise: u32 },
 }
 
+/// `\tx.ini` `rebar_fit` mode: `log` only prints the platform plan,
+/// `enforce` lets the loader cap the advertise/select pair (Stage A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebarFit {
+    Log,
+    Enforce,
+}
+
+/// `\tx.ini` `acpi_patch` tier gate over the `\tx-acpi-patch.txt` arm
+/// (2026-12-15): `scan` = the read-only classification tier (the arm
+/// runs even without the marker file - a scan needs no content), `patch`
+/// = the write tier (demands the descriptor file). The key GATES the
+/// file rather than replacing it, so unlike the merge-family keys it is
+/// NOT in the marker-conflict map: the loader checks tier-vs-file-mode
+/// semantically at the arm site instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpiTier {
+    Scan,
+    Patch,
+}
+
 /// Everything the ini said, in typed form. `None`/`false`/empty means
 /// "key not set" - the loader then falls back to the marker file, and the
 /// conflict check has already guaranteed the two never overlap.
@@ -272,6 +293,7 @@ pub struct Resolved {
     // booleans
     pub no_log: bool,
     pub no_console: bool,
+    pub preserve_log: bool,
     pub relock: bool,
     pub force_continue: bool,
     pub preload: bool,
@@ -299,6 +321,18 @@ pub struct Resolved {
     pub native_gop: Option<String>,
     pub rebar: Option<RebarSetting>,
     pub rebar_route: Option<RebarRoute>,
+    /// `Some` = the platform preflight may enforce the rung.
+    pub rebar_fit: Option<RebarFit>,
+    /// `Some` = the ACPI-PATCH arm tier is pinned from ini (`scan`/
+    /// `patch`); the loader folds this with the descriptor file's own
+    /// `mode` line at the arm site (disagreement = arm refusal).
+    pub acpi_patch: Option<AcpiTier>,
+    /// Stage B experimental arm: allow in-window BAR/bridge placement.
+    pub rebar_place: bool,
+    /// Diagnostic: force-skip the tx-rebar divisibility/floor guard
+    /// (`\tx-rebar-force.txt`). This includes the D#324 floor==0 shape;
+    /// a hang means power-off, never a same-session retry.
+    pub rebar_force: bool,
     // list arms (one entry per repeated key line)
     pub ignore_key: Vec<String>,
     pub input_reset: Vec<String>,
@@ -323,6 +357,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "exit_fw" => &["\\tx-exit-fw.txt"],
         "no_log" => &["\\tx-no-log.txt"],
         "no_console" => &["\\tx-no-console.txt"],
+        "preserve_log" => &["\\tx-preserve-log.txt"],
         "relock" => &["\\tx-relock.txt"],
         "force_continue" => &["\\tx-force-continue.txt"],
         "preload" => &["\\tx-preload.txt"],
@@ -335,6 +370,9 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_route" => &["\\tx-rebar-ecam.txt"],
         "rebar_gop" => &["\\tx-rebar-gop.txt"],
         "rebar_then_tx" => &["\\tx-rebar-then-tx.txt"],
+        "rebar_fit" => &["\\tx-rebar-fit-enforce.txt"],
+        "rebar_place" => &["\\tx-rebar-place.txt"],
+        "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
         "ignore_key" => &["\\tx-ignore-key.txt"],
@@ -504,6 +542,7 @@ pub fn resolve(
             "exit_fw" => r.exit_fw = flag_value(e, &mut errs).unwrap_or(false),
             "no_log" => r.no_log = flag_value(e, &mut errs).unwrap_or(false),
             "no_console" => r.no_console = flag_value(e, &mut errs).unwrap_or(false),
+            "preserve_log" => r.preserve_log = flag_value(e, &mut errs).unwrap_or(false),
             "relock" => r.relock = flag_value(e, &mut errs).unwrap_or(false),
             "force_continue" => r.force_continue = flag_value(e, &mut errs).unwrap_or(false),
             "preload" => r.preload = flag_value(e, &mut errs).unwrap_or(false),
@@ -514,6 +553,23 @@ pub fn resolve(
             "gop_no_reorder" => r.gop_no_reorder = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_place" => r.rebar_place = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_force" => r.rebar_force = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_fit" => {
+                r.rebar_fit = enum_value(e, &["log", "enforce"], &mut errs).map(|s| match s {
+                    "enforce" => RebarFit::Enforce,
+                    _ => RebarFit::Log,
+                });
+            }
+            "acpi_patch" => {
+                // Gate over \tx-acpi-patch.txt (scan = read-only tier,
+                // patch = write tier); no marker-conflict pair - the
+                // loader folds it with the file's mode line at the arm.
+                r.acpi_patch = enum_value(e, &["scan", "patch"], &mut errs).map(|s| match s {
+                    "patch" => AcpiTier::Patch,
+                    _ => AcpiTier::Scan,
+                });
+            }
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
             "wpr" => {
                 r.wpr = enum_value(e, &["small", "big"], &mut errs).map(|s| match s {
@@ -731,6 +787,13 @@ mod tests {
         assert!(resolve_err("relock = yes").len() == 1);
     }
 
+    #[test]
+    fn preserve_log_flag() {
+        let r = resolve_ok("preserve_log\n");
+        assert!(r.preserve_log);
+        assert!(!r.no_log && !r.no_console);
+    }
+
     // ---- resolver: families ------------------------------------------
 
     #[test]
@@ -805,7 +868,49 @@ mod tests {
         assert!(!resolve_err("rebar = a/b").is_empty());
     }
 
+    #[test]
+    fn rebar_fit_and_place_shapes() {
+        assert_eq!(resolve_ok("rebar_fit = log").rebar_fit, Some(RebarFit::Log));
+        assert_eq!(
+            resolve_ok("rebar_fit = enforce").rebar_fit,
+            Some(RebarFit::Enforce)
+        );
+        assert!(resolve_ok("rebar_place").rebar_place);
+        assert!(resolve_ok("rebar_place = true").rebar_place);
+        assert!(!resolve_ok("rebar_place = false").rebar_place);
+        assert!(resolve_ok("rebar_force").rebar_force);
+        assert!(resolve_ok("rebar_force = true").rebar_force);
+        assert!(!resolve_ok("rebar_force = false").rebar_force);
+        // unknown values are refusals, not silent defaults
+        assert!(!resolve_err("rebar_fit = maybe").is_empty());
+        assert!(!resolve_err("rebar_place = perhaps").is_empty());
+        assert!(!resolve_err("rebar_force = perhaps").is_empty());
+    }
+
+    #[test]
+    fn acpi_patch_tier_shapes() {
+        assert_eq!(resolve_ok("acpi_patch = scan").acpi_patch, Some(AcpiTier::Scan));
+        assert_eq!(resolve_ok("acpi_patch = patch").acpi_patch, Some(AcpiTier::Patch));
+        // unknown tier / bare key = refusals (ini strict)
+        assert!(!resolve_err("acpi_patch = maybe").is_empty());
+        assert!(!resolve_err("acpi_patch").is_empty());
+        // default stays None (arm governed by the marker file alone)
+        assert_eq!(resolve_ok("output = quiet").acpi_patch, None);
+        // deliberately NOT in the marker-conflict map: the key gates the
+        // descriptor file, the loader folds them at the arm site
+        assert_eq!(markers_for("acpi_patch"), &[] as &[&str]);
+    }
+
     // ---- resolver: conflicts -----------------------------------------
+
+    #[test]
+    fn rebar_force_conflicts_with_marker() {
+        let es = entries("rebar_force\n");
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-rebar-force.txt";
+        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-rebar-force.txt")));
+    }
 
     #[test]
     fn conflicts_refuse_with_marker_named() {

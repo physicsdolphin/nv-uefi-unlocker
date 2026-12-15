@@ -394,8 +394,11 @@ fn chain_load_bootmgfw_inner() -> Result<()> {
 
 /// Read cap for marker/config files: they are tiny; a larger file
 /// truncated to this is still fine for presence checks and first-line
-/// path parses.
-const MARKER_READ_CAP: usize = 4096;
+/// path parses. Sized for the largest real content arm: a full
+/// `\tx-acpi-patch.txt` descriptor (the #331 v2 pin is 3 edits over two
+/// tables ≈ 4.1 KB - a 4096 cap silently truncated its last edit line,
+/// which the fail-closed parser then refused; OVMF caught it pre-ship).
+const MARKER_READ_CAP: usize = 65536;
 
 /// Read a small marker/config file from our own boot volume. Any
 /// filesystem error counts as absent: the default semantics must never be

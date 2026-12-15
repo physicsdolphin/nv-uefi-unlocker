@@ -1,0 +1,221 @@
+//! Host-side tests for the pure core of the `\tx-acpi-patch.txt` arm
+//! (`loader/src/acpi_patch_core.rs`). `loader` only builds for
+//! `x86_64-unknown-uefi` and has no test harness of its own, so - same
+//! `#[path]` trick as `identity.rs` / `claim_plm.rs` - this test includes
+//! the real, unmodified source file verbatim.
+//!
+//! What these tests pin down, in constitution order: the descriptor is
+//! refused (never partially applied) on any malformed line; a table is
+//! only matched through its full SHA-256 pin; every edit is verified
+//! against the live bytes BEFORE any write; the read-back after the
+//! write is the success criterion; a failed read-back rolls back to a
+//! checksum-valid original; the checksum byte and the header are never
+//! editable; edits are same-length by construction.
+
+extern crate alloc;
+#[path = "../../loader/src/acpi_patch_core.rs"]
+mod acpi_patch_core;
+use acpi_patch_core::*;
+
+/// Extract offset edits from a parsed descriptor (tests use offset form).
+fn offset_edits(d: &Desc) -> Vec<Edit> {
+    d.edits
+        .iter()
+        .map(|e| match e {
+            EditSpec::Offset(x) => *x,
+            _ => panic!("test uses offset edits only"),
+        })
+        .collect()
+}
+
+/// Build a checksum-valid fake table: 36-byte ACPI header + body.
+fn fake_table(sig: &[u8; 4], tid: &[u8; 8], body: &[u8]) -> Vec<u8> {
+    let mut t = Vec::with_capacity(36 + body.len());
+    t.extend_from_slice(sig);
+    t.extend_from_slice(&((36 + body.len()) as u32).to_le_bytes());
+    t.push(2); // revision
+    t.push(0); // checksum, fixed below
+    t.extend_from_slice(b"TESTW ");
+    t.extend_from_slice(tid);
+    t.extend_from_slice(&1u32.to_le_bytes()); // OEM revision
+    t.extend_from_slice(b"INTL");
+    t.extend_from_slice(&0x20260408u32.to_le_bytes());
+    t.extend_from_slice(body);
+    let mut tbl = t;
+    fix_checksum(&mut tbl);
+    tbl
+}
+
+fn hex(h: &[u8]) -> String {
+    h.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("")
+}
+
+/// A descriptor for `tbl` replacing `old` at table offset `off`.
+fn descriptor_for(tbl: &[u8], sig: &str, tid_name: &str, off: usize, old: &str, new: &str) -> String {
+    format!(
+        "# generated\n table {sig} {tid_name}\n sha256 {}\n edit {off:#x} {old} {new}\n",
+        hex(&sha256_of(tbl))
+    )
+}
+
+fn body_with_method() -> Vec<u8> {
+    // A4 03 04 00 : a fake "method body" four bytes; the patch turns it
+    // into Return(Zero) + NoOp + NoOp (a4 00 a3 a3), same length.
+    let mut b = vec![0x8cu8, 0x50, 0x58, 0x50]; // some leading AML-ish noise
+    b.extend_from_slice(&[0xa4, 0x03, 0x04, 0x00]);
+    b.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
+    b
+}
+
+#[test]
+fn parse_apply_readback_roundtrip() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let off = 36 + 4; // the method body inside the table
+    let desc_text = descriptor_for(&tbl, "SSDT", "AdlP_2MR", off, "a4030400", "a400a3a3");
+    let descs = parse(desc_text.as_bytes()).expect("descriptor parses");
+    assert_eq!(descs.len(), 1);
+    let d = &descs[0];
+    assert_eq!(d.sig, *b"SSDT");
+    assert_eq!(&d.oem_table_id[..7], b"AdlP_2M");
+
+    assert!(table_matches(&tbl, d), "hash pin must match the table it was generated from");
+    verify_edits(&tbl, &offset_edits(d)).expect("old bytes verified before write");
+
+    let mut patched = tbl.clone();
+    apply(&mut patched, &offset_edits(d));
+    verify_applied(&patched, &d.sig, &offset_edits(d)).expect("read-back verifies the new bytes");
+    assert!(checksum_ok(&patched), "whole-table checksum stays zero");
+    assert_eq!(&patched[off..off + 4], &[0xa4, 0x00, 0xa3, 0xa3]);
+    assert_eq!(patched.len(), tbl.len(), "same-length invariant");
+    assert_eq!(&patched[..4], b"SSDT", "signature untouched");
+
+    rollback(&mut patched, &offset_edits(d));
+    assert_eq!(patched, tbl, "rollback restores the original table bit-for-bit");
+    assert!(checksum_ok(&patched));
+}
+
+#[test]
+fn wrong_hash_pin_never_matches() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let mut text = descriptor_for(&tbl, "SSDT", "AdlP_2MR", 40, "a4030400", "a400a3a3");
+    // Deterministically mangle the pinned hash: flip the first hex digit.
+    let good = hex(&sha256_of(&tbl));
+    let flip = if good.starts_with('0') { '1' } else { '0' };
+    text = text.replace(&good, &format!("{flip}{}", &good[1..]));
+    let descs = parse(text.as_bytes()).expect("descriptor still parses");
+    assert!(!table_matches(&tbl, &descs[0]), "a hash pin for different bytes must not match");
+    // The wrapper refuses the whole descriptor on TableNotFound; nothing
+    // to assert on the core side beyond the non-match.
+}
+
+#[test]
+fn old_bytes_mismatch_refuses_before_any_write() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let off = 36 + 4;
+    let text = descriptor_for(&tbl, "SSDT", "AdlP_2MR", off, "deadbeef", "a400a3a3");
+    let descs = parse(text.as_bytes()).expect("parses");
+    match verify_edits(&tbl, &offset_edits(&descs[0])) {
+        Err(PatchError::EditMismatch { idx: 0, off: o }) => assert_eq!(o, off),
+        other => panic!("expected EditMismatch, got {other:?}"),
+    }
+    // And the table itself was never touched:
+    assert!(checksum_ok(&tbl));
+    assert_eq!(&tbl[off..off + 4], &[0xa4, 0x03, 0x04, 0x00]);
+}
+
+#[test]
+fn length_change_is_refused_at_parse() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let text = descriptor_for(&tbl, "SSDT", "AdlP_2MR", 40, "a40304", "a400a3a3");
+    assert!(matches!(parse(text.as_bytes()), Err(PatchError::Parse(_))));
+}
+
+#[test]
+fn checksum_byte_and_header_are_not_editable() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    for off in [9usize, 0, 4, 20] {
+        let text = descriptor_for(&tbl, "SSDT", "AdlP_2MR", off, "00", "01");
+        let descs = parse(text.as_bytes()).expect("parses");
+        assert!(
+            matches!(verify_edits(&tbl, &offset_edits(&descs[0])), Err(PatchError::OutOfBounds { .. })),
+            "offset {off} must be refused (header/checksum)"
+        );
+    }
+    // Out-of-table tail:
+    let text = descriptor_for(&tbl, "SSDT", "AdlP_2MR", tbl.len(), "00", "01");
+    let descs = parse(text.as_bytes()).expect("parses");
+    assert!(matches!(verify_edits(&tbl, &offset_edits(&descs[0])), Err(PatchError::OutOfBounds { .. })));
+}
+
+#[test]
+fn malformed_descriptors_fail_closed() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let good = descriptor_for(&tbl, "SSDT", "AdlP_2MR", 40, "a4030400", "a400a3a3");
+    for mut_text in [
+        String::from("# only a comment\n"),
+        String::from("table DSDT X\nedit 40 a4 a5\n"),                       // no sha256
+        String::from("table DSDT X\nsha256 ").clone() + &"0".repeat(64) + "\n", // no edits
+        String::from("table DSDT X\nsha256 zz\nedit 40 a4 a5\n"),            // bad hash
+        String::from("frobnicate 1\n"),                                       // unknown keyword
+        String::from("table DSDT\nsha256 ").clone() + &"0".repeat(64) + "\nedit 40 a4 a5\n", // missing tid
+        String::from("edit 40 a4 a5\n"),                                      // edit before table
+        String::from("sha256 ").clone() + &"0".repeat(64) + "\n",             // sha256 before table
+        good.replace("edit 0x28", "edit NaN"),                                  // bad offset
+    ] {
+        assert!(matches!(parse(mut_text.as_bytes()), Err(PatchError::Parse(_))), "refused: {mut_text:?}");
+    }
+}
+
+#[test]
+fn offsets_accept_decimal_and_hex() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let off = 36 + 4;
+    let by_hex = descriptor_for(&tbl, "SSDT", "AdlP_2MR", off, "a4030400", "a400a3a3");
+    let mut by_dec = by_hex.clone();
+    by_dec = by_dec.replace(&format!("edit {off:#x}"), &format!("edit {off}"));
+    let a = parse(by_hex.as_bytes()).unwrap();
+    let b = parse(by_dec.as_bytes()).unwrap();
+    let (ea, eb) = (offset_edits(&a[0]), offset_edits(&b[0]));
+    assert_eq!(ea[0].off, eb[0].off);
+    assert_eq!(ea[0].len, 4);
+}
+
+#[test]
+fn multiple_tables_and_edits_apply_independently() {
+    let t1 = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let t2 = fake_table(b"DSDT", b"SKL\0\0\0\0\0", &body_with_method());
+    let text = format!(
+        "{}\n{}",
+        descriptor_for(&t1, "SSDT", "AdlP_2MR", 40, "a4030400", "a400a3a3"),
+        descriptor_for(&t2, "DSDT", "SKL", 40, "a4030400", "a400a3a3")
+    );
+    let descs = parse(text.as_bytes()).expect("two descriptors parse");
+    assert_eq!(descs.len(), 2);
+    assert!(table_matches(&t1, &descs[0]));
+    assert!(table_matches(&t2, &descs[1]));
+    assert!(!table_matches(&t1, &descs[1]), "pins must not cross-match tables");
+    let mut m1 = t1.clone();
+    let mut m2 = t2.clone();
+    verify_edits(&m1, &offset_edits(&descs[0])).unwrap();
+    verify_edits(&m2, &offset_edits(&descs[1])).unwrap();
+    apply(&mut m1, &offset_edits(&descs[0]));
+    apply(&mut m2, &offset_edits(&descs[1]));
+    verify_applied(&m1, &descs[0].sig, &offset_edits(&descs[0])).unwrap();
+    verify_applied(&m2, &descs[1].sig, &offset_edits(&descs[1])).unwrap();
+    // Exactly the three changed body bytes (the leading 0xa4 is identical
+    // in old/new) plus the recomputed checksum byte moved:
+    let diff: Vec<usize> = (0..t2.len()).filter(|&i| m2[i] != t2[i]).collect();
+    assert_eq!(diff, vec![CKSUM_OFF, 41, 42, 43]);
+}
+
+#[test]
+fn token_matches_acpi_padding() {
+    assert!(token_matches_field(b"AdlP_2MR ", b"AdlP_2MR"));
+    assert!(token_matches_field(b"SKL\0\0\0\0\0", b"SKL"));
+    assert!(!token_matches_field(b"AdlP_2MR ", b"AdlM_2aB"));
+    assert!(!token_matches_field(b"SKL", b""));
+    // TU106 first-run shape: header NUL-padded, descriptor token
+    // space-padded (parser side) - must still match.
+    assert!(token_matches_field(b"PegSsdt\0", b"PegSsdt "));
+    assert!(token_matches_field(b"PegSsdt ", b"PegSsdt\0"));
+}

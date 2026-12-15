@@ -1,0 +1,467 @@
+//! Pure, host-testable core of the `\tx-acpi-patch.txt` arm: parse a
+//! pinned patch descriptor, match one ACPI table by SHA-256, verify,
+//! apply and read back same-length byte edits, then recompute the ACPI
+//! table checksum. No UEFI types in here - `loader` only builds for
+//! `x86_64-unknown-uefi` and has no test harness of its own, so the sim
+//! test suite includes this file verbatim via `#[path]` (same trick as
+//! `identity_core.rs` / `claim_plm.rs`).
+//!
+//! Constitution mapping: the table hash pin is the identity gate (§1.5
+//! spirit - "a changed constant is not a verified port": a descriptor
+//! generated against another firmware/BIOS refuses to run); verify-all-
+//! edits-before-any-write plus read-back-after-write is the only success
+//! criterion (§1.1); same-length edits keep every table pointer, length
+//! and XSDT/FACP checksum valid, so no other firmware structure moves.
+//!
+//! Descriptor file format (ASCII, line based; `#` comments):
+//!
+//! ```text
+//! table SSDT AdlP_2MR
+//! sha256 <64 hex chars>
+//! edit <offset: 0x.. or decimal> <old hex bytes> <new hex bytes>
+//! ```
+//!
+//! A `table` line starts a new descriptor. Edits belong to the current
+//! descriptor and must reference the table BODY (offset >= 36); offset 9
+//! (the checksum byte) belongs to the loader and may never be edited.
+//! Old and new must be the same non-zero length (AML is length-prefixed:
+//! a length change would corrupt every following object).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use sha2::{Digest, Sha256};
+
+/// Descriptor-file caps. A real per-machine pin is 1-3 tables with a
+/// handful of edits; anything past these caps is a file error, not a
+/// firmware problem. Edit cap sized for full AML method bodies - the
+/// Y9000K PXP._OFF body is 466 bytes (#331), so 64 was too small.
+pub const MAX_DESCS: usize = 8;
+pub const MAX_EDITS: usize = 24;
+pub const MAX_EDIT_BYTES: usize = 1024;
+
+/// ACPI table header is 36 bytes; the checksum lives at +9, the length
+/// (u32 LE) at +4, OEM id at +10 (6 bytes), OEM table id at +16 (8 bytes).
+pub const HDR: usize = 36;
+pub const CKSUM_OFF: usize = 9;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edit {
+    pub off: usize,
+    pub old: [u8; MAX_EDIT_BYTES],
+    pub new: [u8; MAX_EDIT_BYTES],
+    pub len: usize,
+}
+
+/// One edit line in the descriptor. Two forms:
+/// - Offset: the original byte-addressed edit (hash-pinned, old bytes
+///   verified pre-write) - fully self-contained.
+/// - Locator: `edit method NAME [parent PR] [pick N]` - the loader
+///   resolves the method body from the matched table at boot (same
+///   structural rules as the scan tier) and builds a same-length
+///   Return(0)+NoOp edit. The table hash pin still gates everything;
+///   the locator only removes the offset arithmetic from the artifact.
+#[derive(Debug, Clone)]
+pub enum EditSpec {
+    Offset(Edit),
+    Locator {
+        name: String,
+        parent: Option<String>,
+        pick: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Desc {
+    pub sig: [u8; 4],
+    pub oem_table_id: [u8; 8],
+    pub sha256: [u8; 32],
+    pub edits: Vec<EditSpec>,
+}
+
+/// The arm mode from the optional `mode` line. Absent = Patch (every
+/// descriptor shipped before the three-tier gate, incl. the #331
+/// round-2 v2, keeps working unchanged).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmMode {
+    /// read-only tier: classify the live table set, write the report
+    Scan,
+    /// write tier: pinned in-memory patches, then the normal OS chain
+    Patch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchError {
+    /// Descriptor file is malformed; nothing was touched.
+    Parse(&'static str),
+    /// No table in the firmware matched the pinned hash - wrong machine,
+    /// BIOS update, or non-matching SKU table variant. Refused.
+    TableNotFound,
+    /// A pinned edit's old bytes do not match this table. Refused before
+    /// any write (identity discipline: the pin was built against a
+    /// different table).
+    EditMismatch { idx: usize, off: usize },
+    /// Edit reaches outside the table body or touches the checksum byte.
+    OutOfBounds { idx: usize },
+    /// Post-write read-back mismatch - rolled back.
+    VerifyFailed,
+    /// A v2 locator edit did not resolve against the matched table
+    /// (unknown method / parent mismatch / ambiguous without pick).
+    Locator { idx: usize },
+    /// The scanner refused the table outright (caps, malformed).
+    Ambiguous,
+}
+
+/// SHA-256 over the full table bytes (header included).
+pub fn sha256_of(bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().into()
+}
+
+/// Sum of all bytes as the ACPI checksum computes it.
+fn sum(bytes: &[u8]) -> u8 {
+    let mut s = 0u8;
+    for &b in bytes {
+        s = s.wrapping_add(b);
+    }
+    s
+}
+
+/// Fix the checksum byte (+9) so the whole table sums to zero. Valid for
+/// DSDT/SSDT (header checksum covers the entire table, ACPI 6.x 5.2.6).
+pub fn fix_checksum(tbl: &mut [u8]) {
+    tbl[CKSUM_OFF] = 0;
+    let s = sum(tbl);
+    tbl[CKSUM_OFF] = s.wrapping_neg();
+}
+
+/// Whole-table checksum predicate (what acpi.sys validates).
+pub fn checksum_ok(tbl: &[u8]) -> bool {
+    sum(tbl) == 0
+}
+
+/// Does this table satisfy the descriptor's pin? The hash is the
+/// definitive match; signature and OEM table id ride along for the log.
+pub fn table_matches(tbl: &[u8], d: &Desc) -> bool {
+    tbl.len() >= HDR && sha256_of(tbl) == d.sha256
+}
+
+/// Verify every edit's bounds and old bytes BEFORE any write, so a
+/// mismatching pin cannot leave a half-patched table behind.
+pub fn verify_edits(tbl: &[u8], edits: &[Edit]) -> Result<(), PatchError> {
+    for (idx, e) in edits.iter().enumerate() {
+        if e.off < HDR || e.off == CKSUM_OFF || e.off + e.len > tbl.len() {
+            return Err(PatchError::OutOfBounds { idx });
+        }
+        if tbl[e.off..e.off + e.len] != e.old[..e.len] {
+            return Err(PatchError::EditMismatch { idx, off: e.off });
+        }
+    }
+    Ok(())
+}
+
+/// Apply the edits and recompute the checksum (single place that writes).
+pub fn apply(tbl: &mut [u8], edits: &[Edit]) {
+    for e in edits {
+        tbl[e.off..e.off + e.len].copy_from_slice(&e.new[..e.len]);
+    }
+    fix_checksum(tbl);
+}
+
+/// Read-back criterion: every new byte sequence in place, header
+/// signature untouched, whole-table checksum zero.
+pub fn verify_applied(tbl: &[u8], sig: &[u8; 4], edits: &[Edit]) -> Result<(), PatchError> {
+    for e in edits {
+        if tbl[e.off..e.off + e.len] != e.new[..e.len] {
+            return Err(PatchError::VerifyFailed);
+        }
+    }
+    if tbl.len() < 4 || tbl[..4] != *sig || !checksum_ok(tbl) {
+        return Err(PatchError::VerifyFailed);
+    }
+    Ok(())
+}
+
+/// Best-effort undo after a failed read-back: restore the old bytes and
+/// re-fix the checksum. The caller logs the outcome either way - success
+/// of the patch is never assumed from the write alone.
+pub fn rollback(tbl: &mut [u8], edits: &[Edit]) {
+    for e in edits {
+        tbl[e.off..e.off + e.len].copy_from_slice(&e.old[..e.len]);
+    }
+    fix_checksum(tbl);
+}
+
+// ---------------------------------------------------------------------------
+// Descriptor parsing
+// ---------------------------------------------------------------------------
+
+fn is_space(b: u8) -> bool {
+    b == b' ' || b == b'\t' || b == b'\r'
+}
+
+fn hex_nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_hex_bytes(s: &[u8]) -> Option<([u8; MAX_EDIT_BYTES], usize)> {
+    if s.is_empty() || s.len() % 2 != 0 || s.len() / 2 > MAX_EDIT_BYTES {
+        return None;
+    }
+    let mut out = [0u8; MAX_EDIT_BYTES];
+    for i in (0..s.len()).step_by(2) {
+        let hi = hex_nibble(s[i])?;
+        let lo = hex_nibble(s[i + 1])?;
+        out[i / 2] = (hi << 4) | lo;
+    }
+    Some((out, s.len() / 2))
+}
+
+fn parse_u64(s: &[u8]) -> Option<u64> {
+    let (radix, digits) = if s.len() > 2 && (s[0] == b'0' && (s[1] == b'x' || s[1] == b'X')) {
+        (16, &s[2..])
+    } else {
+        (10, s)
+    };
+    if digits.is_empty() || digits.len() > 16 {
+        return None;
+    }
+    let mut v: u64 = 0;
+    for &c in digits {
+        let n = match radix {
+            16 => hex_nibble(c)?,
+            _ => c.checked_sub(b'0').filter(|d| *d <= 9)?,
+        };
+        v = v.checked_mul(radix)?.checked_add(n as u64)?;
+    }
+    Some(v)
+}
+
+fn trim(line: &[u8]) -> &[u8] {
+    let mut s = line;
+    while let Some((&f, rest)) = s.split_first() {
+        if is_space(f) {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    let mut e = s.len();
+    while e > 0 && is_space(s[e - 1]) {
+        e -= 1;
+    }
+    &s[..e]
+}
+
+/// Parse the whole descriptor file. Fail closed: any malformed line
+/// refuses the entire arm (no partial descriptor sets). Returns the arm
+/// mode (optional `mode scan|patch` line; absent = Patch for backward
+/// compatibility) plus the per-table descriptors.
+pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
+    use alloc::vec;
+    let mut mode = ArmMode::Patch;
+    let mut mode_seen = false;
+    let mut out: Vec<Desc> = vec![];
+    let mut cur: Option<Desc> = None;
+    for raw in buf.split(|&b| b == b'\n') {
+        let line = trim(raw);
+        if line.is_empty() || line[0] == b'#' {
+            continue;
+        }
+        let mut tok = line.split(|&b| is_space(b)).filter(|t| !t.is_empty());
+        let kw = tok.next().ok_or(PatchError::Parse("empty line"))?;
+        match kw {
+            b"mode" => {
+                if mode_seen {
+                    return Err(PatchError::Parse("duplicate mode line"));
+                }
+                mode_seen = true;
+                let v = tok.next().ok_or(PatchError::Parse("mode needs a value"))?;
+                mode = match v {
+                    b"scan" => ArmMode::Scan,
+                    b"patch" => ArmMode::Patch,
+                    _ => return Err(PatchError::Parse("mode must be scan or patch")),
+                };
+                if tok.next().is_some() {
+                    return Err(PatchError::Parse("mode line takes one value"));
+                }
+            }
+            b"table" => {
+                if let Some(d) = cur.take() {
+                    push_done(&mut out, d, mode)?;
+                }
+                let sig = tok.next().ok_or(PatchError::Parse("table needs a signature"))?;
+                let tid = tok.next().ok_or(PatchError::Parse("table needs an OEM table id"))?;
+                if sig.len() != 4 || tid.is_empty() || tid.len() > 8 {
+                    return Err(PatchError::Parse("signature must be 4 chars, OEM table id at most 8"));
+                }
+                let mut d = Desc {
+                    sig: [b' '; 4],
+                    oem_table_id: [b' '; 8],
+                    sha256: [0; 32],
+                    edits: Vec::new(),
+                };
+                d.sig.copy_from_slice(sig);
+                d.oem_table_id[..tid.len()].copy_from_slice(tid);
+                cur = Some(d);
+            }
+            b"sha256" => {
+                let h = tok.next().ok_or(PatchError::Parse("sha256 needs a value"))?;
+                if h.len() != 64 {
+                    return Err(PatchError::Parse("sha256 must be 64 hex chars"));
+                }
+                let d = cur.as_mut().ok_or(PatchError::Parse("sha256 before any table"))?;
+                for i in 0..32 {
+                    let hi = hex_nibble(h[2 * i]).ok_or(PatchError::Parse("sha256 has a non-hex char"))?;
+                    let lo = hex_nibble(h[2 * i + 1]).ok_or(PatchError::Parse("sha256 has a non-hex char"))?;
+                    d.sha256[i] = (hi << 4) | lo;
+                }
+            }
+            b"edit" => {
+                let d = cur.as_mut().ok_or(PatchError::Parse("edit before any table"))?;
+                if d.edits.len() >= MAX_EDITS {
+                    return Err(PatchError::Parse("too many edits in one table"));
+                }
+                let second = tok.next().ok_or(PatchError::Parse("edit needs a target"))?;
+                if second == b"method" {
+                    // Locator form: edit method NAME [parent PR] [pick N]
+                    let name = tok.next().ok_or(PatchError::Parse("edit method needs a name"))?;
+                    if name.len() != 4
+                        || !name.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_')
+                    {
+                        return Err(PatchError::Parse(
+                            "edit method name must be a 4-char NameSeg",
+                        ));
+                    }
+                    let mut parent: Option<alloc::string::String> = None;
+                    let mut pick: usize = 1;
+                    loop {
+                        match tok.next() {
+                            None => break,
+                            Some(b"parent") => {
+                                if parent.is_some() {
+                                    return Err(PatchError::Parse("duplicate parent"));
+                                }
+                                let p =
+                                    tok.next().ok_or(PatchError::Parse("parent needs a value"))?;
+                                if p.len() != 4 {
+                                    return Err(PatchError::Parse(
+                                        "parent must be a 4-char NameSeg",
+                                    ));
+                                }
+                                parent = Some(
+                                    alloc::string::String::from_utf8_lossy(p).into_owned(),
+                                );
+                            }
+                            Some(b"pick") => {
+                                let v =
+                                    tok.next().ok_or(PatchError::Parse("pick needs a value"))?;
+                                pick = parse_u64(v)
+                                    .ok_or(PatchError::Parse("pick is not a number"))?
+                                    as usize;
+                                if pick == 0 {
+                                    return Err(PatchError::Parse("pick is 1-based"));
+                                }
+                            }
+                            Some(_) => {
+                                return Err(PatchError::Parse(
+                                    "edit method takes name/parent/pick only",
+                                ));
+                            }
+                        }
+                    }
+                    d.edits.push(EditSpec::Locator {
+                        name: alloc::string::String::from_utf8_lossy(name).into_owned(),
+                        parent,
+                        pick,
+                    });
+                } else {
+                    // Offset form: edit <off> <old hex> <new hex>
+                    let old = tok.next().ok_or(PatchError::Parse("edit needs old bytes"))?;
+                    let new = tok.next().ok_or(PatchError::Parse("edit needs new bytes"))?;
+                    if tok.next().is_some() {
+                        return Err(PatchError::Parse("edit takes exactly 3 fields"));
+                    }
+                    let off = parse_u64(second)
+                        .ok_or(PatchError::Parse("edit offset is not a number"))?
+                        as usize;
+                    let (ob, ol) = parse_hex_bytes(old)
+                        .ok_or(PatchError::Parse("old bytes are not valid hex (max 1024 bytes)"))?;
+                    let (nb, nl) = parse_hex_bytes(new)
+                        .ok_or(PatchError::Parse("new bytes are not valid hex (max 1024 bytes)"))?;
+                    if ol != nl {
+                        return Err(PatchError::Parse("old and new must be the same length"));
+                    }
+                    let mut n = [0u8; MAX_EDIT_BYTES];
+                    n[..nl].copy_from_slice(&nb[..nl]);
+                    d.edits.push(EditSpec::Offset(Edit { off, old: ob, new: n, len: ol }));
+                }
+            }
+            _ => return Err(PatchError::Parse("unknown keyword")),
+        }
+    }
+    if let Some(d) = cur.take() {
+        push_done(&mut out, d, mode)?;
+    }
+    if out.is_empty() && mode == ArmMode::Patch {
+        return Err(PatchError::Parse("no descriptors"));
+    }
+    Ok((mode, out))
+}
+
+/// Backward-compatible byte-only parse (no mode line): offset-form
+/// descriptors only. Host tests use this for the legacy grammar.
+#[allow(dead_code)]
+pub fn parse(buf: &[u8]) -> Result<Vec<Desc>, PatchError> {
+    parse_full(buf).map(|(_, d)| d)
+}
+
+fn push_done(out: &mut Vec<Desc>, d: Desc, mode: ArmMode) -> Result<(), PatchError> {
+    if mode == ArmMode::Patch {
+        if d.sha256 == [0u8; 32] {
+            return Err(PatchError::Parse("descriptor without sha256"));
+        }
+        if d.edits.is_empty() {
+            return Err(PatchError::Parse("descriptor without edits"));
+        }
+    }
+    if out.len() >= MAX_DESCS {
+        return Err(PatchError::Parse("too many tables"));
+    }
+    out.push(d);
+    Ok(())
+}
+
+/// Descriptor token vs. header OEM-string comparison. ACPI pads OEM
+/// strings with spaces OR NULs, and the parser pads the token with
+/// spaces, so both sides are trimmed of `0x20`/`0x00` before the token
+/// must match the field's leading bytes. (TU106 first run: the runtime
+/// header carried `PegSsdt\0` while the descriptor token was
+/// `PegSsdt<space>` - hash-authorized but NOTE'd; trim both.)
+fn trim_pad(mut s: &[u8]) -> &[u8] {
+    while let Some((&f, rest)) = s.split_last() {
+        if f == b' ' || f == 0 {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&f, rest)) = s.split_first() {
+        if f == b' ' || f == 0 {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+pub fn token_matches_field(field: &[u8], tok: &[u8]) -> bool {
+    let (f, t) = (trim_pad(field), trim_pad(tok));
+    !t.is_empty() && f.len() >= t.len() && &f[..t.len()] == t
+}

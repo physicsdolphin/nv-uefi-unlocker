@@ -1,0 +1,503 @@
+//! Host-side tests for `loader/src/acpi_scan_core.rs` via `#[path]`
+//! (same trick as acpi_patch.rs). Synthetic tables cover the structural
+//! rules; the tracked TU106 dump pins the real-machine ground truth
+//! (docs/evidence/tu106-1f07-acpi-dump, PG00._OFF @0x5df..0x5f8).
+
+extern crate alloc;
+
+#[path = "../../loader/src/acpi_scan_core.rs"]
+mod acpi_scan_core;
+use acpi_scan_core::{classify, TableScan};
+
+/// Concatenate byte-slice parts (arrays of Vec don't concat directly).
+fn cat(parts: &[&[u8]]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for p in parts {
+        v.extend_from_slice(p);
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic table builder
+// ---------------------------------------------------------------------------
+
+fn seg(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+fn pkg1(payload: &[u8]) -> Vec<u8> {
+    assert!(payload.len() + 1 <= 0x3F);
+    let mut v = vec![(payload.len() + 1) as u8];
+    v.extend_from_slice(payload);
+    v
+}
+
+/// Header: sig(4) len(4) rev(1) cksum(1) oemid(6) oemtid(8) oemrev(4)
+/// creator(4) creatorrev(4) = 36; checksum fixed so the table is valid.
+fn header(sig: &[u8; 4], body_len: usize) -> Vec<u8> {
+    let mut h = Vec::new();
+    h.extend_from_slice(sig);
+    h.extend_from_slice(&((36 + body_len) as u32).to_le_bytes());
+    h.push(2); // revision
+    h.push(0); // checksum placeholder
+    h.extend_from_slice(b"TEST  "); // OEMID (6)
+    h.extend_from_slice(b"TB01    "); // OEM table id (8)
+    h.extend_from_slice(&1u32.to_le_bytes());
+    h.extend_from_slice(b"INTL");
+    h.extend_from_slice(&0u32.to_le_bytes());
+    let sum = h.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    h[9] = sum.wrapping_neg();
+    h
+}
+
+fn method(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut m = vec![0x14];
+    m.extend_from_slice(&pkg1(&[name.as_bytes(), &[0x00], body].concat()));
+    m
+}
+
+fn power_res(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut pr = vec![0x5B, 0x84];
+    pr.extend_from_slice(&pkg1(&[name.as_bytes(), &[0x00], &[0x00, 0x00], body].concat()));
+    pr
+}
+
+/// Multi-seg scope with a trailing absolute name (\_SB.PCI0.PEGx form).
+fn scope_abs(path_segs: &[&str], body: &[u8]) -> Vec<u8> {
+    // Multi-seg scopes carry RootChar+MultiName (absolute); single-seg
+    // scopes are relative NameSegs, as nested scopes are in real tables.
+    let mut name = Vec::new();
+    if path_segs.len() == 1 {
+        name.extend_from_slice(&seg(path_segs[0]));
+    } else {
+        name.extend_from_slice(&[0x5C, 0x2F, path_segs.len() as u8]);
+        for s in path_segs {
+            name.extend_from_slice(&seg(s));
+        }
+    }
+    let mut sc = vec![0x10];
+    sc.extend_from_slice(&pkg1(&cat(&[&name, body])));
+    sc
+}
+
+fn name_dword(name: &str, v: u32) -> Vec<u8> {
+    let mut n = vec![0x08];
+    n.extend_from_slice(&seg(name));
+    n.extend_from_slice(&[0x0C]);
+    n.extend_from_slice(&v.to_le_bytes());
+    n
+}
+
+fn method_adr_const(v: u32) -> Vec<u8> {
+    // Method(_ADR) { Local0 = const; Return(Local0) } - Insyde form:
+    // body = 70 0C <v> 60   (Store(DwordConst, Local0)) + A4 60 (Return Local0)
+    let mut body = vec![0x70, 0x0C];
+    body.extend_from_slice(&v.to_le_bytes());
+    body.push(0x60); // Local0
+    body.extend_from_slice(&[0xA4, 0x60]);
+    method("_ADR", &body)
+}
+
+/// The canonical synthetic: Scope(\_SB.PCI0.PEG1) with _ADR 0x10000,
+/// PowerResource(PXP_) containing Method(_OFF) with PGOF evidence.
+fn build_gpu_table() -> Vec<u8> {
+    let off_body = {
+        let mut b = vec![0x74, 0x0A, 0x02]; // If (..) 2-byte lead - evidence target
+        b.extend_from_slice(&seg("PGOF"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let off_m = method("_OFF", &off_body);
+    let pr = power_res("PXP_", &off_m);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&pr, &adr]));
+    let body = scope;
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    t
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn synthetic_walk_anchor_classify() {
+    let t = TableScan::new(build_gpu_table()).expect("table ok");
+    assert_eq!(t.container_of(0), None);
+    let adr = t.adr_map();
+    let want_key: Vec<String> = vec![
+        String::from("_SB_"),
+        String::from("PCI0"),
+        String::from("PEG1"),
+    ];
+    assert!(
+        adr.iter().any(|(k, v)| *k == want_key && v == &vec![0x10000u64]),
+        "adr_map: {adr:?}"
+    );
+    let (targets, notes) = classify(&mut [t], 1);
+    eprintln!("TARGETS: {targets:?}");
+    eprintln!("NOTES: {notes:?}");
+    assert_eq!(targets.len(), 1, "targets: {targets:?} notes: {notes:?}");
+    let r = &targets[0];
+    assert_eq!(r.rule, b'a');
+    assert_eq!(r.name, "_OFF");
+    assert_eq!(r.parent.as_deref(), Some("PXP_"));
+    assert_eq!(r.pick, 1);
+    assert!(r.evidence.contains(&"PGOF"), "evidence: {r:?}");
+}
+
+#[test]
+fn synthetic_method_adr_form_anchors() {
+    // PEG1 declared with Method(_ADR) returning a single const - the
+    // Insyde default-port form (Y9000K dsdt 5452/5471).
+    let off_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("PGOF"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let adr = method_adr_const(0x0001_0000);
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&pr, &adr]));
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let mut t = TableScan::new(t).expect("table ok");
+    let adr = t.adr_map();
+    let want_key: Vec<String> = vec![
+        String::from("_SB_"),
+        String::from("PCI0"),
+        String::from("PEG1"),
+    ];
+    assert!(
+        adr.iter().any(|(k, v)| *k == want_key && v == &vec![0x10000u64]),
+        "method-adr form not extracted: {adr:?}"
+    );
+    let (targets, _) = classify(&mut [t], 1);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].pick, 1);
+}
+
+#[test]
+fn synthetic_vmd_port_collision_refused() {
+    // Two scopes named ...PEG1: the real root port (with the matching
+    // _ADR) and a VMD-remapped NVMe port (no _ADR). Only the real one's
+    // PowerResource may be targeted.
+    let off_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("PGOF"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let real = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&pr, &adr]));
+    // VMD subtree: Scope(\_SB.PC00.VMD0.PEG1) with an NVMe-ish PR (NVPR)
+    let nvpr = power_res(
+        "NVPR",
+        &method("_OFF", &[0x74, 0x0A, 0x02, b'V', b'G', b'C', b'6', 0x0A, 0x00]),
+    );
+    let vmd_inner = scope_abs(&["PEG1"], &nvpr);
+    let vmd = scope_abs(&["_SB_", "PC00", "VMD0"], &vmd_inner);
+    let body = [real, vmd].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert_eq!(targets.len(), 1, "targets: {targets:?}");
+    assert_eq!(targets[0].parent.as_deref(), Some("PXP_"));
+    // the NVPR refusal is logged
+    assert!(
+        notes.iter().any(|n| n.contains("NVPR")),
+        "notes: {notes:?}"
+    );
+}
+
+#[test]
+fn synthetic_weak_anchor_ambiguity_refused() {
+    // No _ADR anywhere: two PEG scopes each holding a PXP_._OFF - weak
+    // anchors must refuse BOTH (ambiguous without the address).
+    let off_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("PGOF"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let s1 = scope_abs(&["_SB_", "PC00", "PEG1"], &pr);
+    let s2 = scope_abs(&["_SB_", "PC00", "PEG2"], &pr);
+    let body = [s1, s2].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert!(targets.is_empty(), "weak ambiguity must refuse: {targets:?}");
+    assert!(notes.iter().any(|n| n.contains("ambiguous")), "notes: {notes:?}");
+}
+
+#[test]
+fn synthetic_no_anchor_refused() {
+    // A table with no PEGx scope at all: fail-closed.
+    let off_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("PGOF"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let s = scope_abs(&["_SB_", "PC00", "RP01"], &pr);
+    let mut t = header(b"SSDT", s.len());
+    t.extend_from_slice(&s);
+    let mut t = TableScan::new(t).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert!(targets.is_empty());
+    assert!(notes.iter().any(|n| n.contains("no GPU anchor")));
+}
+
+#[test]
+fn synthetic_rule_b_signature_gate() {
+    // Two per-port POFF copies (PEG0/PEG1 with PEG1 anchored via _ADR):
+    // POFF passes on name; a DL23-like copy with no signature refuses.
+    let poff_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("PWRG")); // rail-cut signature
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let poff1 = method("POFF", &poff_body);
+    let poff0 = method("POFF", &poff_body);
+    let dl_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("LNRD"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let dl1 = method("DL23", &dl_body);
+    let dl0 = method("DL23", &dl_body);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let s1 = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &poff1, &dl1]));
+    let s0 = scope_abs(&["_SB_", "PC00", "PEG0"], &cat(&[&poff0, &dl0]));
+    let body = [s1, s0].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    let poffs: Vec<_> = targets.iter().filter(|r| r.name == "POFF").collect();
+    assert_eq!(poffs.len(), 1, "targets: {targets:?}");
+    assert_eq!(poffs[0].rule, b'b');
+    assert!(targets.iter().all(|r| r.name != "DL23"));
+    assert!(notes.iter().any(|n| n.contains("DL23")), "notes: {notes:?}");
+}
+
+#[test]
+fn synthetic_rule_c_anchored_caller() {
+    // GC6I defined OUTSIDE the GPU scope, invoked from inside it.
+    let gc6i = method("GC6I", &[0x74, 0x0A, 0x02, b'V', b'G', b'C', b'6', 0x0A, 0x00]);
+    let caller = method("NVJT", &cat(&[&seg("GC6I"), &[0x0A, 0x00]]));
+    let pegp = scope_abs(&["PEGP"], &caller);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let peg1 = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &pegp]));
+    let root_gc6i = scope_abs(&["_SB_", "PC00"], &gc6i);
+    let body = [peg1, root_gc6i].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    // debug: what does the caller chain look like?
+    for m in &t.methods {
+        let chain = t.chain_for(m.op_off);
+        eprintln!("method {} op@{:#x} chain={} segs={:?}", m.name, m.op_off,
+                  chain.iter().map(|c| format!("{}:{}", c.kind, c.name)).collect::<Vec<_>>().join(">"),
+                  TableScan::chain_segs(&chain));
+    }
+    let adr = t.adr_map();
+    eprintln!("adr_map: {adr:?}");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert!(
+        targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "targets: {targets:?} notes: {notes:?}"
+    );
+}
+
+#[test]
+fn synthetic_neutralized_skipped() {
+    // A prior round's patch: body already Return(0)+NoOp - skipped.
+    let off_body = {
+        let mut b = vec![0xA4, 0x00];
+        b.extend(std::vec![0xA3u8; 7]);
+        b
+    };
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&pr, &adr]));
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let mut t = TableScan::new(t).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert!(targets.is_empty(), "neutralized must skip: {targets:?}");
+    assert!(notes.iter().any(|n| n.contains("SKIP neutralized")));
+}
+
+#[test]
+fn locate_method_generator_semantics() {
+    // Six PXP_ PRs; the PEG1 one (with the matching _ADR) must resolve
+    // with pick 6 - the exact #331 round-2 descriptor locator.
+    let mut body = Vec::new();
+    for (k, port) in ["PEG0", "PEG1", "PEG2", "PEG3", "PEG4", "PEG5"]
+        .iter()
+        .enumerate()
+    {
+        let off_body = {
+            let mut b = vec![0x74, 0x0A, 0x02];
+            b.extend_from_slice(&seg("PGOF"));
+            b.extend_from_slice(&[0x0A, 0x00]);
+            b
+        };
+        let pr = power_res("PXP_", &method("_OFF", &off_body));
+        if *port == "PEG1" {
+            body.extend_from_slice(&scope_abs(
+                &["_SB_", "PC00", "PEG1"],
+                &cat(&[&pr, &name_dword("_ADR", 0x0001_0000)]),
+            ));
+        } else {
+            let pad = k + 1; // distinct sizes so bodies land at distinct offsets
+            body.extend_from_slice(&scope_abs(
+                &["_SB_", "PC00", *port],
+                &cat(&[&pr, &vec![0xA3; pad]]),
+            ));
+        }
+    }
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let t = TableScan::new(t).expect("table ok");
+    // pick 6 must resolve to a _OFF body inside the PEG1-scoped PXP_.
+    let (bs, be) = t
+        .locate_method("_OFF", Some("PXP_"), 6)
+        .expect("pick 6 resolves");
+    assert!(be > bs);
+    // out-of-range pick refuses
+    assert!(t.locate_method("_OFF", Some("PXP_"), 7).is_err());
+    assert!(t.locate_method("_OFF", Some("NOPE"), 1).is_err());
+}
+
+#[test]
+fn real_tu106_ground_truth() {
+    // Tracked evidence: docs/evidence/tu106-1f07-acpi-dump/ssdt-02.aml
+    // PG00._OFF body @0x5df..0x5f9 - the 2026-12-13 real-machine pin
+    // (PkgLength includes its lead bytes: package [0x5d9, 0x5f9)).
+    // On ssdt-02 ALONE there is no _ADR anywhere, so anchoring falls back
+    // to weak PEGx names and rule-a proposes all three PGxx (parity with
+    // the Python classifier; the strong anchor only exists in the DSDT -
+    // see real_tu106_full_set_ground_truth).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/evidence/tu106-1f07-acpi-dump/ssdt-02.aml"
+    );
+    let bytes = std::fs::read(path)
+        .unwrap_or_else(|e| panic!("tracked evidence table must be readable: {path:?} err={e:?}"));
+    let bytes2 = bytes.clone();
+    let mut t = TableScan::new(bytes).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert_eq!(targets.len(), 3, "weak-anchor parity: {targets:?} notes: {notes:?}");
+    for r in &targets {
+        assert_eq!(r.rule, b'a');
+        assert_eq!(r.pick, 1);
+    }
+    let pg00 = targets.iter().find(|r| r.parent.as_deref() == Some("PG00")).expect("PG00");
+    assert_eq!(pg00.name, "_OFF");
+    assert_eq!(pg00.body, (0x5df, 0x5f9), "PG00._OFF body range");
+    assert!(notes.iter().any(|n| n.starts_with("weak name-only anchors")));
+    // locator round-trip must land on the same bytes (fresh scan)
+    let t2 = TableScan::new(bytes2).expect("table ok");
+    let (bs, be) = t2.locate_method("_OFF", Some("PG00"), 1).expect("locates");
+    assert_eq!((bs, be), (0x5df, 0x5f9));
+}
+
+#[test]
+fn real_tu106_full_set_ground_truth() {
+    // The FIELD bug reproduced: all 9 tables (DSDT included) as one set -
+    // the strong anchor lives in the DSDT (raw-fallback region), the PR
+    // lives in ssdt-02. Expect exactly PG00._OFF, strong-anchored.
+    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/evidence/tu106-1f07-acpi-dump");
+    let mut tables = Vec::new();
+    let entries = std::fs::read_dir(&base)
+        .unwrap_or_else(|e| panic!("evidence dir read failed: base={base:?} err={e:?}"));
+    let mut files: Vec<_> = entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    for f in files {
+        let bytes = std::fs::read(f).expect("read aml");
+        tables.push(TableScan::new(bytes).expect("table ok"));
+    }
+    assert_eq!(tables.len(), 9);
+    let (targets, notes) = classify(&mut tables, 1);
+    // The DSDT's strong anchor (\_SB_.PCI0.PEG0, _ADR == 1<<16) collapses
+    // the weak ambiguity: exactly PG00._OFF survives; PG01/PG02 refuse as
+    // not GPU-anchored (the FIELD 0-target bug is fixed by the chain_for
+    // innermost-parent fix).
+    let pg: Vec<_> = targets.iter().filter(|r| r.parent.as_deref() == Some("PG00")).collect();
+    assert_eq!(pg.len(), 1, "targets: {targets:?} notes: {notes:?}");
+    assert_eq!(pg[0].rule, b'a');
+    assert_eq!(pg[0].pick, 1);
+    assert_eq!(pg[0].op_off, 0x5d8);
+    assert_eq!(pg[0].body, (0x5df, 0x5f9));
+    assert_eq!(targets.len(), 1, "no other target may fire: {targets:?}");
+    assert!(notes.iter().any(|n| n.contains("PG01._OFF") && n.contains("not GPU-anchored")));
+    assert!(notes.iter().any(|n| n.contains("PG02._OFF") && n.contains("not GPU-anchored")));
+}
+
+#[test]
+fn real_y9000k_hybrid_parity() {
+    // Cross-validation against the Python classifier's 3/3 ground truth
+    // (untracked local dir; skipped on machines without it).
+    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../.y9000k-acpi-hybrid/acpi");
+    let mut tables = Vec::new();
+    let mut entries = match std::fs::read_dir(base) {
+        Ok(e) => e,
+        Err(_) => return, // not on this machine - skip
+    };
+    let mut files: Vec<_> = entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    for f in files {
+        let bytes = std::fs::read(f).expect("read aml");
+        tables.push(TableScan::new(bytes).expect("table ok"));
+    }
+    assert!(tables.len() >= 19);
+    let (targets, notes) = classify(&mut tables, 1);
+    let mut got: Vec<(String, String, (usize, usize))> = targets
+        .iter()
+        .map(|r| {
+            (
+                r.name.clone(),
+                r.parent.clone().unwrap_or_default(),
+                r.body,
+            )
+        })
+        .collect();
+    got.sort();
+    let want = vec![
+        // Body = [start, PkgLength-end): ends match the corrected Python
+        // classifier (2026-12-15 window fix, both sides agree byte-wise).
+        (String::from("_OFF"), String::from("PXP_"), (0x7739, 0x790c)),
+        (String::from("POFF"), String::new(), (0x7c02, 0x7d12)),
+        (String::from("GC6I"), String::new(), (0xe00, 0xe8a)),
+    ];
+    let mut want = want;
+    want.sort();
+    assert_eq!(got, want, "targets: {targets:?} notes: {notes:?}");
+    // picks match the shipped round-2 descriptor
+    let pxp = targets.iter().find(|r| r.name == "_OFF").expect("pxp");
+    assert_eq!(pxp.pick, 6, "PXP._OFF pick must be 6");
+}
+

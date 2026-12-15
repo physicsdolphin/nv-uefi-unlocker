@@ -2303,37 +2303,142 @@ pub fn probe_rebar_reads(pci: &crate::pci::PciIo, gpu: &TxGpu) {
     info!("REBAR-READ: complete - every access survived");
 }
 
-/// Pre-write alignment guard for the tx-rebar target (D#324, 2026-12-06).
-/// BAR sizing is a power-of-two negotiation: selecting size_idx n makes the
-/// hardware decode `1 MiB << n` at the BAR1 base, and base bits below that
-/// size are not decodable - the window collapses to its aligned floor. At
-/// D#324 the firmware had placed BAR1 at `0x50000000` (a 256M allocation);
-/// the 2G request floored the base to 0 and the handoff hung before Windows
+/// Pre-write alignment guard for the tx-rebar target (D#324, 2026-12-06,
+/// rule revised 2026-12-10). BAR sizing is a power-of-two negotiation:
+/// selecting size_idx n makes the hardware decode `1 MiB << n` at the BAR1
+/// base, and base bits below that size are not decodable - the window
+/// collapses to its aligned floor `base & !(size-1)`. At D#324 the
+/// firmware had placed BAR1 at `0x50000000` (a 256M allocation); the 2G
+/// request floored the base to 0 and the handoff hung before Windows
 /// painted (`HANDOFF-PCI cfg14=0000000c cfg18=0`). The old code only
 /// verified the size-select register, so the "readback-verified" pass was
-/// meaningless for the window that actually broke. Refuse BEFORE any write
-/// when the current base cannot host the target; the caller keeps the
-/// advertised max and the boot window intact. This is a guard, not a
-/// rebalancer - moving the base is VBIOS/BIOS work, never a boot-app BAR
-/// relocation (see docs/evidence/d324-2080ti-22g/).
-fn rebar_check_target(base: u64, size_idx: u32) -> Result<(), TxError> {
+/// meaningless for the window that actually broke.
+///
+/// The rule is now field-calibrated rather than "must divide the base":
+/// only a **zero** floor is fatal. The TU106 bench is the counterexample -
+/// base `0xc0000000` + 11/9 floors to `0x80000000` (non-zero) and Windows
+/// delivered 32G; base `0xc0000000` + 10/9 needs no floor at all. A
+/// non-zero floor is therefore allowed, even when the floored window
+/// encloses this function's own BAR0/BAR3 (the round-20 11/9 geometry).
+/// This is a guard, not a rebalancer - moving the base is VBIOS/BIOS work,
+/// never a boot-app BAR relocation (see docs/evidence/d324-2080ti-22g/).
+fn rebar_check_target(
+    base: u64,
+    size_idx: u32,
+    own_bars: &[(u64, u64)],
+) -> Result<(), TxError> {
     if size_idx == 0 {
         return Ok(()); // that side is not written (ini "0 = don't touch")
     }
-    let size = 1u64 << (size_idx + 20); // 1 MiB << size_idx
-    if base & (size - 1) == 0 {
+    // CTRL[12:8] is a five-bit field; anything above 31 would spill into
+    // reserved bits and the readback compare would hide it.
+    if size_idx > 31 {
+        info!("REBAR: REFUSED before write - size_idx {size_idx} exceeds the 5-bit CTRL[12:8] field (max 31)");
+        return Err(TxError::EInval);
+    }
+    if base == 0 {
+        // Unassigned BAR1: there is no firmware-placed window to preserve,
+        // so Windows will place the advertised demand itself. Do not let
+        // this slip through the alignment test silently (0 & mask == 0):
+        // say that placement is deferred and that the demand must fit the
+        // platform pool (the PLATFORM-FIT preflight line says whether it
+        // does).
+        info!(
+            "REBAR: note - BAR1 base is 0 (unassigned); placement is deferred to \
+             Windows boot enumeration. The advertised demand must fit the platform \
+             pool (see the PLATFORM-FIT line)"
+        );
         return Ok(());
     }
-    let max_align = 1u64 << base.trailing_zeros(); // base != 0 here (0 passes the mask)
-    info!(
-        "REBAR: REFUSED before write - BAR1 base {base:#x} is not {size:#x}-aligned \
-         (largest power-of-two factor {max_align:#x}); target size_idx {size_idx} \
-         ({} MiB) would be truncated by the hardware and hang the handoff. \
-         No write performed (advertisement and control both untouched). \
-         Pick an aligned target (base factor) or move the base at the VBIOS/BIOS layer",
-        1u64 << size_idx
-    );
-    Err(TxError::EInval)
+    let size = 1u64 << (size_idx + 20); // 1 MiB << size_idx
+    let force = crate::config::flag(crate::config::FlagArm::RebarForce);
+    if force {
+        info!(
+            "REBAR: FORCE arm armed (tx-rebar-force / rebar_force) - the divisibility/floor \
+             guard is bypassed for this target; diagnostic only"
+        );
+    }
+    // The hardware floors the window to `base & !(size-1)`, not to a
+    // truncated base. Only a zero floor is fatal (D#324: 0x50000000 + 2G
+    // -> base 0 vanishes and the handoff hangs). A non-zero floor is the
+    // field-proven 11/9 shape (round 20: 0xc0000000 -> 0x80000000, Windows
+    // delivered 32G) - proceed even when the floored window encloses this
+    // function's own BAR0/BAR3, which is exactly that geometry (BAR0
+    // 0xde000000 sits inside [0x80000000, 0xffffffff]); a shadowed BAR0
+    // would be caught by the transaction's first readback, so a refusal
+    // here would kill a proven recipe on a guess.
+    let floor = base & !(size - 1);
+    if floor == 0 {
+        if force {
+            info!(
+                "REBAR: FORCE - BAR1 base {base:#x} with size_idx {size_idx} ({} MiB) floors \
+                 to 0 (the D#324 unassigned/handoff-hang shape), but tx-rebar-force is \
+                 armed: proceeding with ZERO guard protection. Diagnostic only - a hang \
+                 means power off; do not retry in the same session",
+                1u64 << size_idx
+            );
+            return Ok(());
+        }
+        info!(
+            "REBAR: REFUSED before write - BAR1 base {base:#x} with size_idx {size_idx} \
+             ({} MiB) floors to 0: the BAR becomes unassigned and the handoff hangs \
+             (D#324 field: 0x50000000 + 2G -> cfg14=0xc cfg18=0). No write performed \
+             (advertisement and control both untouched); pick a smaller target or move \
+             the base at the VBIOS/BIOS layer",
+            1u64 << size_idx
+        );
+        return Err(TxError::EInval);
+    }
+    let floor_end = floor.saturating_add(size - 1);
+    let mut overlap: Option<(u64, u64)> = None;
+    for &(b, len) in own_bars {
+        if len == 0 {
+            continue;
+        }
+        let Some(end) = b.checked_add(len - 1) else { continue };
+        if floor <= end && b <= floor_end {
+            overlap = Some((b, end));
+            break;
+        }
+    }
+    if let Some((b, end)) = overlap {
+        info!(
+            "REBAR: note - {size:#x} at base {base:#x} floors to {floor:#x}-{floor_end:#x}, \
+             which encloses this function's own BAR {b:#x}-{end:#x}. Field-proven shape \
+             (round 20: 0xc0000000 + 11/9 with BAR0 at 0xde000000, Windows 32G and the SS \
+             transaction green in the same boot); proceeding - the transaction readbacks \
+             gate every write that follows"
+        );
+    } else if floor != base {
+        info!(
+            "REBAR: note - BAR1 base {base:#x} is not {size:#x}-aligned; the hardware \
+             floors the window to {floor:#x}. Field-proven shape (round 20: 0xc0000000 + \
+             11/9 floored to 0x80000000, Windows delivered 32G); proceeding"
+        );
+    }
+    Ok(())
+}
+
+/// This function's live BAR0/BAR3 ranges (base, length), used by the
+/// floor-overlap guard. Read-only bookkeeping via GetBarAttributes; BAR1
+/// (the target) is excluded.
+fn rebar_guard_bars(pci: &PciIo) -> alloc::vec::Vec<(u64, u64)> {
+    let mut out = alloc::vec::Vec::new();
+    for idx in [0u8, 3u8] {
+        if let Some((res_type, base, len, _)) = pci.get_bar_attributes(idx) {
+            if res_type == 0 && len != 0 {
+                out.push((base, len));
+            }
+        }
+    }
+    out
+}
+
+/// CAP bitmap convention (ReBarUEFI/Linux field-proven): bit (n+4) = 2^n
+/// MiB is advertised. False when n pushes the bit out of the 32-bit
+/// register.
+fn rebar_mask_supports(mask: u32, size_idx: u32) -> bool {
+    size_idx + 4 < 32 && mask & (1u32 << (size_idx + 4)) != 0
 }
 
 /// \tx-rebar rung 1/2 pair - MMIO route (2026-11-24 bench line): the
@@ -2355,7 +2460,9 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
     const CAP_OFF: u32 = 0x0008_8bbc;
     const CTL_OFF: u32 = 0x0008_8bc0;
     const FB_MASK: u32 = 0x0000_0f80;
-    const SZ_MASK: u32 = 0x0000_3f00;
+    // CTRL[12:8] is five bits; mask 0x1f00 only (the old 0x3f00 also
+    // cleared reserved bit 13).
+    const SZ_MASK: u32 = 0x0000_1f00;
     // 0 on a side = that write is skipped (the ini grammar spells the
     // "don't touch" intent explicitly; the marker grammar keeps its
     // legacy defaults).
@@ -2366,14 +2473,15 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
     info!(
         "REBAR: BEGIN (MMIO-mirror pair via XVE, readback each; advertise field {} {}, select {})",
         adv_field,
-        if write_adv { alloc::format!("(top size_idx {})", adv_field as i32 - 2) } else { alloc::string::String::from("SKIPPED (0)") },
+        if write_adv { alloc::format!("(top size_idx {})", adv_field + 6) } else { alloc::string::String::from("SKIPPED (0)") },
         if write_sel { alloc::format!("size_idx {size_idx} = {} MiB aperture", 1u32 << size_idx) } else { alloc::string::String::from("size_idx SKIPPED (0)") }
     );
     let bar1_lo = gpu.pci.config_read_u32(0x14);
     let bar1_hi = gpu.pci.config_read_u32(0x18);
     let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xffff_fff0);
     info!("REBAR: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
-    rebar_check_target(bar1_base, size_idx)?;
+    let guard = rebar_guard_bars(gpu.pci);
+    rebar_check_target(bar1_base, size_idx, &guard)?;
     let old_fb = gpu.read32(FB_OFF)?;
     info!("REBAR: mmio 0x88610 read {old_fb:#010x} (pre-write)");
     let new_fb = if write_adv { (old_fb & !FB_MASK) | fb_val } else { old_fb };
@@ -2389,6 +2497,32 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
 
     let mask = gpu.read32(CAP_OFF)?;
     info!("REBAR: mmio 0x88bbc BAR1 supported mask {mask:#010x} ({} sizes advertised)", mask.count_ones());
+
+    // Supported-mask guard (bit raw n = 2^(n-4) MiB, so size_idx n is bit
+    // n+4). Selecting a size the mask does not advertise is exactly the
+    // readback-green/handoff-dead shape #315/D#324 punished: the control
+    // readback matches, the decode does not honor it.
+    if write_sel && !rebar_mask_supports(mask, size_idx) {
+        info!(
+            "REBAR: REFUSED before the control write - size_idx {size_idx} ({} MiB) is not \
+             advertised in the BAR1 mask {mask:#010x} (bit {} clear). Control left untouched",
+            1u64 << size_idx.min(43),
+            size_idx + 4
+        );
+        if write_adv {
+            // The advertisement write already landed; leaving it expanded
+            // with a factory select is the Turing tamper shape (Code 43).
+            // Put the pre-state back and read it back.
+            gpu.write32(FB_OFF, old_fb);
+            let rb = gpu.read32(FB_OFF).unwrap_or(0xffff_ffff);
+            if rb == old_fb {
+                info!("REBAR: advertisement restored to {old_fb:#010x} (readback OK)");
+            } else {
+                info!("REBAR: CRITICAL advertisement restore failed - readback {rb:#010x}, expected {old_fb:#010x}; power off before the next boot");
+            }
+        }
+        return Err(TxError::EInval);
+    }
 
     let old_ctl = gpu.read32(CTL_OFF)?;
     info!("REBAR: mmio 0x88bc0 read {old_ctl:#010x} (pre-write)");
@@ -2415,13 +2549,21 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
 /// physical address is directly readable once located. NV_30_DXE's native
 /// route is config space; this is that route without the PciIo filter.
 /// Every access logged before the next; hang leaves the trail in the log.
-pub fn run_rebar_ecam(loc: (usize, usize, usize, usize), size_idx: u32) -> Result<(), TxError> {
+pub fn run_rebar_ecam(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), TxError> {
     use uefi::table::cfg::ConfigTableEntry;
+    let Some((seg, bus, dev, fun)) = pci.get_location() else {
+        info!("REBAR-ECAM: target PciIo has no location - route unavailable");
+        return Err(TxError::ENodev);
+    };
     const FB_MASK: u32 = 0x0000_0f80;
-    const FB_VAL: u32 = 0x0000_0c80;
-    const SZ_MASK: u32 = 0x0000_3f00;
+    // CTRL[12:8] is five bits; mask 0x1f00 only (0x3f00 also cleared a
+    // reserved bit).
+    const SZ_MASK: u32 = 0x0000_1f00;
+    let write_adv = adv_field != 0;
+    let write_sel = size_idx != 0;
+    let fb_val = 0x0000_0800 | (adv_field << 7); // bit11=enable, [10:7]=field
 
-    info!("REBAR-ECAM: BEGIN (ECAM-direct config pair; size_idx {size_idx})");
+    info!("REBAR-ECAM: BEGIN (ECAM-direct config pair; size_idx {size_idx}, advertise field {adv_field})");
     let mut rsdp: Option<u64> = None;
     uefi::system::with_config_table(|entries| {
         for entry in entries {
@@ -2457,14 +2599,29 @@ pub fn run_rebar_ecam(loc: (usize, usize, usize, usize), size_idx: u32) -> Resul
         info!("REBAR-ECAM: no MCFG table in XSDT - route unavailable");
         return Err(TxError::ENodev);
     };
-    // MCFG: +0x44 u64 = ECAM base.
-    let ecam = unsafe { core::ptr::read_volatile((mcfg + 0x44) as *const u64) };
-    info!("REBAR-ECAM: ECAM base {ecam:#x}");
-    let (seg, bus, dev, fun) = loc;
-    if seg != 0 {
-        info!("REBAR-ECAM: segment {seg} != 0 - single-segment MCFG assumption broken, route unavailable");
-        return Err(TxError::ENodev);
+    // MCFG header is 36 bytes; allocation entries follow at +36, 16 bytes
+    // each: base_address u64 @+0, segment u16 @+8, start_bus u8 @+10,
+    // end_bus u8 @+11, reserved u32 @+12. The old code read +0x44 - that is
+    // the SECOND entry's base address (or past the end of a single-entry
+    // table), so ECAM access could land in unmapped memory.
+    let mcfg_len = unsafe { core::ptr::read_volatile((mcfg + 4) as *const u32) } as usize;
+    let mut ecam: Option<u64> = None;
+    for i in 0..(mcfg_len.saturating_sub(36) / 16) {
+        let e = mcfg + 36 + (i as u64) * 16;
+        let base = unsafe { core::ptr::read_volatile(e as *const u64) };
+        let eseg = unsafe { core::ptr::read_volatile((e + 8) as *const u16) };
+        let sb = unsafe { core::ptr::read_volatile((e + 10) as *const u8) };
+        let eb = unsafe { core::ptr::read_volatile((e + 11) as *const u8) };
+        info!("REBAR-ECAM: MCFG entry {i}: base {base:#x}, segment {eseg}, bus {sb:02x}-{eb:02x}");
+        if ecam.is_none() && eseg as usize == seg && (bus as u8) >= sb && (bus as u8) <= eb {
+            ecam = Some(base);
+        }
     }
+    let Some(ecam) = ecam else {
+        info!("REBAR-ECAM: no MCFG entry covers segment {seg} bus {bus} - route unavailable");
+        return Err(TxError::ENodev);
+    };
+    info!("REBAR-ECAM: ECAM base {ecam:#x}");
     let dev_base = ecam + ((bus as u64) << 20) + ((dev as u64) << 15) + ((fun as u64) << 12);
     info!("REBAR-ECAM: device config at {dev_base:#x} (bus {bus} dev {dev} fn {fun})");
     let rd = |off: u32| unsafe { core::ptr::read_volatile((dev_base + off as u64) as *const u32) };
@@ -2474,24 +2631,52 @@ pub fn run_rebar_ecam(loc: (usize, usize, usize, usize), size_idx: u32) -> Resul
     let bar1_hi = rd(0x18);
     let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xffff_fff0);
     info!("REBAR-ECAM: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
-    rebar_check_target(bar1_base, size_idx)?;
+    let guard = rebar_guard_bars(pci);
+    rebar_check_target(bar1_base, size_idx, &guard)?;
 
     let old_fb = rd(0x610);
     info!("REBAR-ECAM: cfg 0x610 read {old_fb:#010x} (pre-write)");
-    let new_fb = (old_fb & !FB_MASK) | FB_VAL;
-    wr(0x610, new_fb);
+    let new_fb = if write_adv { (old_fb & !FB_MASK) | fb_val } else { old_fb };
+    if write_adv {
+        wr(0x610, new_fb);
+    }
     let rb_fb = rd(0x610);
     let fb_ok = rb_fb == new_fb;
-    info!("REBAR-ECAM: cfg 0x610 wrote {new_fb:#010x} -> readback {rb_fb:#010x} {}", if fb_ok { "OK" } else { "MISMATCH" });
-    if !fb_ok {
+    info!(
+        "REBAR-ECAM: cfg 0x610 {} -> readback {rb_fb:#010x} {}",
+        if write_adv { alloc::format!("wrote {new_fb:#010x}") } else { alloc::string::String::from("left untouched (adv=0)") },
+        if write_adv { if fb_ok { "OK" } else { "MISMATCH" } } else { "n/a" }
+    );
+    if write_adv && !fb_ok {
         return Err(TxError::EIO);
     }
     let mask = rd(0xbbc);
     info!("REBAR-ECAM: cfg 0xbbc BAR1 supported mask {mask:#010x} ({} sizes)", mask.count_ones());
+    // Supported-mask guard before the control write (see the MMIO route):
+    // a size the mask does not advertise cannot be decoded even though the
+    // control readback would look green.
+    if write_sel && !rebar_mask_supports(mask, size_idx) {
+        info!(
+            "REBAR-ECAM: REFUSED before the control write - size_idx {size_idx} ({} MiB) is \
+             not advertised in mask {mask:#010x} (bit {} clear); control left untouched",
+            1u64 << size_idx.min(43),
+            size_idx + 4
+        );
+        if write_adv {
+            wr(0x610, old_fb);
+            let rb = rd(0x610);
+            if rb == old_fb {
+                info!("REBAR-ECAM: advertisement restored to {old_fb:#010x} (readback OK)");
+            } else {
+                info!("REBAR-ECAM: CRITICAL advertisement restore failed - readback {rb:#010x}, expected {old_fb:#010x}; power off before the next boot");
+            }
+        }
+        return Err(TxError::EInval);
+    }
     // target=0 (the ini "don't write the control side" spelling) makes the
     // ECAM route a claim+SBR-only round trip: the config 0xBC0 control is
     // the only write this route carries, so skipping it means verify-only.
-    if size_idx == 0 {
+    if !write_sel {
         info!("REBAR-ECAM: target=0 - cfg 0xbc0 control write SKIPPED (advertising still re-armed above; this route is verify-only for the control side)");
         let mask2 = rd(0xbbc);
         info!("REBAR-ECAM: FINAL mask {mask:#010x} -> {mask2:#010x}, ctl untouched");

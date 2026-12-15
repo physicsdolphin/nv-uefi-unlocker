@@ -187,4 +187,9 @@ workspace 独立版本 0.1.0，与 ssdiag 同车道；`--gate ss`/`--gate bar1` 
 操作手册 [docs/falcgen-manual.md](docs/falcgen-manual.md)。宪法与门控规则不变：
 工具产物只到 payload 文件为止，实机点火仍走里程碑门控 + 用户显式确认。
 
+开发 shell（Git Bash/agent 会话）默认**非管理员**：需要提权的操作（ssdiag 的
+VERDICT/BAR0 读回段、服务/驱动安装类）直接用 `powershell Start-Process -Verb
+RunAs` 包 cmd 重定向落盘跑——业主在场并会**手动批准 UAC**（2026-12-13 确立的
+协作方式，无需先问）。
+
 ——任务书完。第一动作：环境自检（§8）→ clone 参考仓（§4）→ 必读清单（§4 序）→ 向用户复述 M0 验收判据 → 开工。

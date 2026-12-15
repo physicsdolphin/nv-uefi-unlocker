@@ -1,0 +1,6 @@
+[package]
+name = "reswin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PCI platform resource-window model: ACPI/EFI descriptor decode, occupancy, aligned-hole search, ReBAR rung planning (no_std + alloc, shared by loader/sim/host tests)"

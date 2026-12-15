@@ -11,6 +11,9 @@ use log::info;
 use uefi::prelude::*;
 
 mod acpi_dump;
+mod acpi_patch;
+mod acpi_patch_core;
+mod acpi_scan_core;
 mod banner;
 mod chainload;
 mod config;
@@ -19,6 +22,8 @@ mod gop;
 mod keywait;
 mod logging;
 mod pci;
+#[cfg(feature = "diag")]
+mod platform;
 mod preflight;
 #[cfg(feature = "diag")]
 mod revive;
@@ -94,6 +99,7 @@ fn main() -> Status {
     set_ultrafast(config::ultrafast());
     logging::set_log_disabled(config::flag(config::FlagArm::NoLog));
     logging::set_console_off(config::flag(config::FlagArm::NoConsole));
+    logging::set_preserve_log(config::flag(config::FlagArm::PreserveLog));
     logging::set_log_commit(commit as usize);
     logging::init(VERSION);
     // Durable (marker) line: separates a completed logger init from the
@@ -307,6 +313,10 @@ fn main() -> Status {
         }
     }
 
+    // The ACPI-PATCH phase below reads the confirm verdict once here;
+    // `confirmed` itself is consumed by the TX phase's drop arms.
+    let confirmed_proceed = matches!(confirmed, keywait::Confirm::Proceed);
+
     // Phase: TX (feature-gated transaction; only in explicit tx builds).
     // NOTE: inside tx_phase each card's console drivers are detached
     // (TOTORONG craft) - the screen goes dark from that card's transaction
@@ -356,6 +366,17 @@ fn main() -> Status {
     // retired 2026-11-25: the unwind path is now unconditional
     // (emergency FLR + handoff + next card), so there is no post-phase
     // halt branch here anymore.
+
+    // Phase: ACPI-PATCH (\tx-acpi-patch.txt descriptor - #331 hybrid
+    // relock research). WRITE arm, so it lives past the confirm gate:
+    // after the transaction, before any OS loader starts. Pins target
+    // ACPI tables by full-table SHA-256 and applies same-length byte
+    // edits with read-back verification; volatile (tables rebuild from
+    // flash each boot), the opposite of a persistent setup write. An
+    // absent descriptor file leaves the arm inert. See acpi_patch.rs.
+    if confirmed_proceed {
+        acpi_patch::run_if_descriptor(&gpus);
+    }
 
     // Phase: EBS-WATCH (soft-lock family cross-review 2026-11-22, issues
     // #242/#278/#279): with \tx-ebs-watch.txt on the stick, wrap
@@ -569,12 +590,22 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // advertise = the 0x610 field[10:7] value (the real ceiling; 9 = 32G,
     // 13 = 512G per the 2026-11-24 field map).
     let rebar_setting = config::rebar();
+    // Declared before the read/scan arms: `rebar_then_tx` also turns the
+    // rung-0 read probe into "probe, then run the unchanged unlock
+    // transaction" (zero rebar writes in the probe itself).
+    let rebar_then_tx = config::flag(config::FlagArm::RebarThenTx);
 
     if matches!(rebar_setting, Some(txini::RebarSetting::Read)) {
         info!("TX: rebar read arm - rung 0: read-only rebar-face probe (config side proven, MMIO side experimental; hang there = the isolation answer)");
         tx::probe_rebar_reads(&pci, &gpu);
-        tx::handoff_out(&pci);
-        return CardOutcome::Attempted;
+        if !rebar_then_tx {
+            tx::handoff_out(&pci);
+            return CardOutcome::Attempted;
+        }
+        info!(
+            "REBAR-READ: probe complete with ZERO rebar writes; rebar_then_tx armed - \
+             falling through to the unchanged unlock transaction (fresh claim inside)"
+        );
     }
 
     if matches!(rebar_setting, Some(txini::RebarSetting::Scan)) {
@@ -610,6 +641,81 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
         return CardOutcome::Attempted;
     }
 
+    // Stage A platform preflight (2026-12): read-only, BEFORE claim/SBR.
+    // It parses the config-space bridge windows (authoritative) plus the
+    // ACPI _CRS (hint), computes the demand the advertisement creates and
+    // the fitting rung, and logs PLATFORM-* lines. `rebar_fit = enforce`
+    // uses the plan; the default log mode keeps the requested pair.
+    // A refusal here costs neither the claim nor the SBR/black screen.
+    let mut rebar_pair = match rebar_setting {
+        Some(txini::RebarSetting::Pair { select, advertise }) => Some((select, advertise)),
+        _ => None,
+    };
+    let mut rebar_skip = false;
+
+    // Warm/resume entry gate (2026-12-10): the S4 resume boot re-runs this
+    // loader (owner-confirmed - the hang log was overwritten by the next
+    // cold boot), and the rebar arm sits BEFORE the transaction's PM
+    // preflight, so a non-D0 entry used to get the pair written anyway.
+    // Placed BEFORE the platform preflight on purpose: the PMCSR read is
+    // the first device touch, so a resume log starts with its verdict even
+    // if anything later in the preflight wedges. The (SS+rebar -> SS+rebar)
+    // cell is a hard hang (n~3, select 10 and 11 both die); the frozen-state
+    // vs resume-rewrite split is still open (matrix blank (1)), so a non-D0
+    // entry refuses the pair with ZERO writes. Read-only: PMCSR is not
+    // written here - forcing D0 stays in tx_detach's preflight, which the
+    // transaction (if armed) still runs.
+    if rebar_pair.map(|(s, a)| s != 0 || a != 0).unwrap_or(false) {
+        match pci.pm_cap().map(|cap| pci.pmcsr(cap)) {
+            Some(pm) if pm & 0x3 != 0 => {
+                info!(
+                    "REBAR: REFUSED before write - entry PMCSR={pm:#06x} state=D{} (non-D0): \
+                     this boot did not power-on this function (sleep/resume or fast-startup \
+                     handoff), and the rebar arm has no PM gate before the pair write. The \
+                     (SS+rebar -> SS+rebar) S4 cell hard-hangs; zero rebar writes this boot. \
+                     Power off completely (not reboot) to arm the pair",
+                    pm & 0x3
+                );
+                rebar_pair = None;
+            }
+            Some(pm) => info!(
+                "REBAR: entry PMCSR={pm:#06x} state=D0 - cold-POST shape, pair may be written"
+            ),
+            None => info!(
+                "REBAR: note - no PM capability; cannot tell a cold POST from a resume entry \
+                 before the pair write"
+            ),
+        }
+        if rebar_pair.is_none() && !rebar_then_tx {
+            info!("REBAR: warm-entry gate dropped the rebar-only arm - handing off without GPU writes");
+            tx::handoff_out(&pci);
+            return CardOutcome::Attempted;
+        }
+    }
+
+    // 0/0 is the ini spelling for "skip the whole arm" - there is no pair
+    // to plan, so let the existing no-write arm run unchanged.
+    if let Some((select, advertise)) = rebar_pair.filter(|&(s, a)| s != 0 || a != 0) {
+        let turing = asset_family(g.device_id).map(tx::family_is_turing).unwrap_or(false);
+        let enforce = config::rebar_fit_enforce();
+        let decision = platform::preflight(&pci, g, select as u8, advertise as u8, turing, enforce);
+        rebar_pair = decision.pair.map(|(s, a)| (s as u32, a as u32));
+        if enforce && decision.pair.is_none() {
+            info!(
+                "REBAR-PREFLIGHT: enforce refuses the rebar arm (limit {:?}, fits={}, \
+                 enforceable={}) - no rebar writes this boot; the unlock transaction (if \
+                 armed) continues",
+                decision.plan.limit, decision.plan.fits, decision.plan.enforceable
+            );
+            rebar_skip = true;
+        }
+    }
+    if rebar_skip && !rebar_then_tx {
+        info!("REBAR-PREFLIGHT: rebar-only arm refused - handing off without GPU writes");
+        tx::handoff_out(&pci);
+        return CardOutcome::Attempted;
+    }
+
     // rebar_then_tx (2026-11-24): run the rebar pair AND the full unlock
     // transaction in one boot. The pair lands inside the claim+SBR window
     // (same as the rebar-only flow), the claim is released, and control
@@ -619,12 +725,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // SS selectors + the 32G window land together at the handoff.
     // Declared here so the flag survives past the rebar if-block's match
     // scope (the fall-through must cross it).
-    let rebar_then_tx = config::flag(config::FlagArm::RebarThenTx);
-    if let Some(txini::RebarSetting::Pair {
-        select: rebar_idx,
-        advertise: rebar_adv,
-    }) = rebar_setting
-    {
+    if let Some((rebar_idx, rebar_adv)) = rebar_pair {
         let ecam_route = matches!(config::rebar_route(), txini::RebarRoute::Ecam);
         info!(
             "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
@@ -652,7 +753,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     // so target=0 on ECAM degenerates to a claim+SBR-only
                     // round trip (still a valid straps re-latch arm).
                     let pair = if ecam_route {
-                        tx::run_rebar_ecam((g.seg, g.bus, g.dev, g.fun), rebar_idx)
+                        tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
                     } else {
                         tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
                     };
@@ -765,7 +866,21 @@ so no transaction was attempted and nothing was written"
     // 6514938280). This marker swaps ONLY the payload. Same strict
     // semantics as every other asset: present-but-unreadable aborts, it
     // never degrades to the family-pinned payload.
-    let v67 = match tx::read_asset("\\v67-direct-ss.bin") {
+    // Pinned payload fnv1a32 per family (issue #341, 2026-12-14): the payload
+    // is generated host-side by the assets tool and until now the loader could
+    // not tell an official image from a foreign or corrupted one - #341's
+    // stick shipped fnv 0x1e1ac00f where the pinned ga102 image is 0x0fe485ba
+    // and the booter canary-rejected it (mbox0=0x47, EXCI INV_INS). Warn-only
+    // by policy: custom payloads stay a supported debug path (falcgen lanes,
+    // witness runs), so a mismatch logs loudly and the unlock continues -
+    // read-back remains the only verdict. Pins mirror assets/src/manifest.rs
+    // (update together with the payload patch tables).
+    const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8...
+    const FNV_AD102: u32 = 0xeee8_6a93; // sha256 44c36b2d...
+    const FNV_TU10X: u32 = 0xeaaa_cf5a; // sha256 b0ec9029...
+    const FNV_TU11X: u32 = 0x0f12_44fc; // sha256 e33c2c23...
+    const FNV_DIRECT_SS: u32 = 0xa672_ccc5; // sha256 de7288bc... (cmp50hx lineage)
+    let (v67, v67_pinned) = match tx::read_asset("\\v67-direct-ss.bin") {
         Ok(Some(v)) => {
             // The direct-SS payload is the TU10x-lineage word table (xrip
             // cmp50hx-unlock). On any other family it is material
@@ -775,9 +890,19 @@ so no transaction was attempted and nothing was written"
                 info!("TX: \\v67-direct-ss.bin is TU10x-only (family {family}) - refusing to mix die-keyed material, remove the marker");
                 return CardOutcome::NotAttempted;
             }
-            Some(v)
+            (Some(v), Some(FNV_DIRECT_SS))
         }
-        Ok(None) => must_asset!("v67 payload", tx::read_asset_fmt("\\v67-{}-four-plm.bin", family)),
+        Ok(None) => {
+            let pinned = match family {
+                "ga102" => Some(FNV_GA102),
+                "ad102" => Some(FNV_AD102),
+                "tu10x" => Some(FNV_TU10X),
+                "tu11x" => Some(FNV_TU11X),
+                _ => None,
+            };
+            let loaded = must_asset!("v67 payload", tx::read_asset_fmt("\\v67-{}-four-plm.bin", family));
+            (loaded, pinned)
+        }
         Err(()) => {
             info!("TX: \\v67-direct-ss.bin is present but unreadable (damaged stick or pulled media) - aborting before any GPU interaction");
             return CardOutcome::NotAttempted;
@@ -813,6 +938,17 @@ so no transaction was attempted and nothing was written"
             v.len(),
             h
         );
+        match v67_pinned {
+            Some(pinned) if pinned == h => {
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image");
+            }
+            Some(pinned) => {
+                log::warn!(
+                    "TX: payload fnv1a32={h:#010x} != pinned image {pinned:#010x} - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
+                );
+            }
+            None => {}
+        }
     } else {
         info!("TX: NO V67 file - chain-replay mode (no unlock writes)");
     }

@@ -654,6 +654,36 @@ for fam in "${FAMILIES[@]}"; do
 done
 if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 
+# ---------- V67 payload provenance pins (issue #341, 2026-12-14) ----------
+# The assets binary verifies each generated payload against the same pins IN
+# MEMORY, before the write - but nothing re-read the file from DISK after the
+# write, so a corrupted staging write or a foreign toolchain shipped silently.
+# #341 ran a stick whose v67-ga102-four-plm.bin hashed fnv1a32 0x1e1ac00f
+# where the pinned image is 0x0fe485ba; the booter canary-rejected the frame
+# (mbox0=0x47) and the round looked like a first-of-family platform bug.
+# Pins MIRROR assets/src/manifest.rs (ga102_610/ad102_610/tu10x_610/tu11x_610)
+# - update the two lists together with the payload patch tables.
+V67_PAYLOAD_PINS__ga102="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
+V67_PAYLOAD_PINS__ad102="44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
+V67_PAYLOAD_PINS__tu10x="b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41"
+V67_PAYLOAD_PINS__tu11x="e33c2c2323f5a61a764bedb83d6badc13c5a23574b7bee12e6618fd54ab71647"
+
+# Readback verification: hash what actually LANDED on the staging volume,
+# not what the generator held in memory.
+confirm_staged_payload() { # confirm_staged_payload <family> <name>
+    _fam="$1"; _name="$2"
+    _pin_var="V67_PAYLOAD_PINS__${_fam}"
+    _want=$(eval "printf '%s' \"\${${_pin_var}-}\"")
+    if [ -z "$_want" ]; then
+        die "no pinned SHA-256 for payload '$_name' - add V67_PAYLOAD_PINS__${_fam} or stop shipping it"
+    fi
+    _got=$(sha256_of "$OUT/$_name")
+    if [ "$_got" != "$_want" ]; then
+        die "$_name readback SHA-256 $_got != pinned $_want - refusing (foreign or corrupted payload on the staging volume; issue #341 shape)"
+    fi
+    log "[ok] $_name readback SHA-256 verified ($(size_of "$OUT/$_name") bytes)"
+}
+
 fetch_verify() { # <name> <sha> <url> [url...] -> sets FETCH_DEST on success;
     # returns 1 with FAIL_KIND/FAIL_LAST set on total failure (no die: the
     # caller decides - single sources die with the verdict, the utils source
@@ -986,6 +1016,7 @@ for fam in "${FAMILIES[@]}"; do
             fi
             log "[generate] V67 AD102 four-write payload"
             assets_run generate-ad102 "$OUT/v67-ad102-four-plm.bin"
+            confirm_staged_payload ad102 v67-ad102-four-plm.bin
             # Naming bridge between two schemes: gsp-sections emits the ELF
             # SECTION family name (ad10x = NVIDIA's generation-scoped
             # signature name); the loader keys the device family as ad102
@@ -1011,6 +1042,7 @@ for fam in "${FAMILIES[@]}"; do
             fi
             log "[generate] V67 GA102 payload"
             assets_run generate "$OUT/v67-ga102-four-plm.bin"
+            confirm_staged_payload ga102 v67-ga102-four-plm.bin
             cp -f "$OUT/fwimage_ga10x.bin" "$OUT/fwimage_ga102.bin"
             cp -f "$OUT/fwsignature_ga10x.bin" "$OUT/fwsignature_ga102.bin"
             expected+=(booter_load_ga102.bin gsp_boot_desc_ga102.bin gsp_boot_ga102.bin
@@ -1026,6 +1058,7 @@ for fam in "${FAMILIES[@]}"; do
             assets_run gsp-sections "$OUT/gsp_tu10x.bin" "$OUT" $TU_SIG_FAMILIES
             log "[generate] V67 TU10x payload"
             assets_run generate-tu10x "$OUT/v67-tu10x-four-plm.bin"
+            confirm_staged_payload tu10x v67-tu10x-four-plm.bin
 
             proven_slice tu10x
 
@@ -1047,6 +1080,7 @@ for fam in "${FAMILIES[@]}"; do
             assets_run gsp-sections "$OUT/gsp_tu10x.bin" "$OUT" $TU_SIG_FAMILIES
             log "[generate] V67 TU11x payload (RE-derived, unproven)"
             assets_run generate-tu11x "$OUT/v67-tu11x-four-plm.bin"
+            confirm_staged_payload tu11x v67-tu11x-four-plm.bin
 
             # The proven GspRmBoot archive is Turing-shared (the driver
             # generates only a TU102 one), so tu11x slices the same bytes.

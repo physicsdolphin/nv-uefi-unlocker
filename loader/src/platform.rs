@@ -1,0 +1,597 @@
+//! Platform resource-window preflight (Stage A, zero GPU writes).
+//!
+//! The ReBAR feature historically wrote only the GPU-side
+//! capability/advertise/select registers and let Windows place the BAR.
+//! The field evidence (TU106 rounds 15/16/19, B550I #315, D#324) shows
+//! the binding constraints are:
+//!
+//! - the platform pool (root bridge / parent bridge 64-bit prefetchable
+//!   window) and its occupancy/alignment;
+//! - the demand the *advertisement* creates (pci.sys places the largest
+//!   advertised size, aligned - not the selected size);
+//! - the BAR1 base: a sub-4G base is not moved by Windows when only the
+//!   advertisement grows.
+//!
+//! This module is read-only: it opens every PciIo handle, reads config
+//! space + `GetBarAttributes` bookkeeping, parses the ACPI `_CRS` as a
+//! *hint*, and runs `reswin::plan_rung`. Writes stay in the existing
+//! claim/SBR/pair path; the preflight runs BEFORE `detach_and_claim` so a
+//! refusal costs neither the reset nor the black screen.
+
+use alloc::vec::Vec;
+use log::info;
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
+use uefi::Identify;
+
+use crate::pci::{FoundGpu, PciIo};
+use reswin::crs::{prefetch64_windows, Confidence};
+use reswin::map::{merge_windows, Window};
+use reswin::plan::{decide_arm, plan_rung, ArmDecision, Limit, PlanInput, RungPlan};
+use reswin::{best_static_crs, FOUR_GIB};
+
+#[derive(Clone, Copy)]
+struct Bridge {
+    seg: usize,
+    bus: usize,
+    dev: usize,
+    fun: usize,
+    primary: u8,
+    secondary: u8,
+    subordinate: u8,
+    prefetch: Option<Window>,
+}
+
+impl Bridge {
+    fn covers(&self, bus: u8) -> bool {
+        bus >= self.secondary && bus <= self.subordinate
+    }
+}
+
+fn mem_window(pci: &PciIo) -> Option<Window> {
+    // PCI-to-PCI bridge memory base/limit (0x20/0x22), 1 MiB granularity.
+    reswin::bridge::mem_window(
+        pci.config_read_u16(0x20),
+        pci.config_read_u16(0x22),
+    )
+}
+
+fn prefetch_window(pci: &PciIo) -> Option<Window> {
+    // Prefetchable memory base/limit (0x24/0x26) + upper 32 (0x28/0x2C).
+    // The 0x24/0x26 low nibble is the 64-bit-support flag, not address -
+    // see reswin::bridge.
+    reswin::bridge::prefetch_window(
+        pci.config_read_u16(0x24),
+        pci.config_read_u16(0x26),
+        pci.config_read_u32(0x28),
+        pci.config_read_u32(0x2C),
+    )
+}
+
+struct Scan {
+    used: Vec<Window>,
+    bridges: Vec<Bridge>,
+}
+
+fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
+    let mut used = Vec::new();
+    let mut bridges = Vec::new();
+    let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
+        Ok(h) => h,
+        Err(e) => {
+            info!("PLATFORM-SCAN: locate_handle_buffer failed: {:?}", e.status());
+            return Scan { used, bridges };
+        }
+    };
+    for handle in handles.iter() {
+        let proto = unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        let Ok(pci) = proto else { continue };
+        let Some((seg, bus, dev, fun)) = pci.get_location() else {
+            continue;
+        };
+        let vendor = pci.config_read_u16(0x00);
+        if vendor == 0xFFFF || vendor == 0 {
+            continue;
+        }
+        let hdr = pci.config_read_u8(0x0E);
+        if hdr & 0x7F == 0x01 {
+            let buses = pci.config_read_u32(0x18);
+            let primary = (buses & 0xFF) as u8;
+            let secondary = ((buses >> 8) & 0xFF) as u8;
+            let subordinate = ((buses >> 16) & 0xFF) as u8;
+            if secondary == 0 || secondary > subordinate {
+                continue;
+            }
+            let prefetch = prefetch_window(&pci);
+            if let Some(w) = prefetch {
+                used.push(w);
+            }
+            if let Some(w) = mem_window(&pci) {
+                used.push(w);
+            }
+            bridges.push(Bridge {
+                seg,
+                bus,
+                dev,
+                fun,
+                primary,
+                secondary,
+                subordinate,
+                prefetch,
+            });
+            continue;
+        }
+        // Endpoint: logical BARs via the firmware's GetBarAttributes
+        // bookkeeping (read-only; works even if config has gone dead).
+        let mut i = 0u8;
+        while i < 6 {
+            if let Some((res_type, base, len, gran)) = pci.get_bar_attributes(i) {
+                if res_type == 0 && base != 0 && len != 0 {
+                    if let Some(w) = Window::from_start_len(base, len) {
+                        // The target BAR1 is being replaced by the plan; its
+                        // current range must not make the new aperture look
+                        // occupied.
+                        let is_target = target_bar1 == Some(w)
+                            && seg == target.seg
+                            && bus == target.bus
+                            && dev == target.dev
+                            && fun == target.fun;
+                        if !is_target {
+                            used.push(w);
+                        }
+                    }
+                }
+                if gran == 64 {
+                    i += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+    Scan { used, bridges }
+}
+
+fn chain_for(bridges: &[Bridge], bus: u8) -> Vec<Bridge> {
+    let mut chain = Vec::new();
+    let mut cur = bus;
+    for _ in 0..16 {
+        let next = bridges
+            .iter()
+            .filter(|b| b.covers(cur))
+            .max_by_key(|b| b.secondary);
+        let Some(b) = next else { break };
+        chain.push(*b);
+        if b.primary == 0 || b.primary == cur {
+            break;
+        }
+        cur = b.primary;
+    }
+    chain
+}
+
+fn effective_pool(chain: &[Bridge]) -> Option<Window> {
+    let mut pool: Option<Window> = None;
+    for b in chain {
+        let Some(w) = b.prefetch else {
+            return None;
+        };
+        pool = Some(match pool {
+            None => w,
+            Some(p) => {
+                let start = p.start.max(w.start);
+                let end = p.end.min(w.end);
+                Window::new(start, end)?
+            }
+        });
+    }
+    pool
+}
+
+/// ACPI `_CRS` hint: scan the DSDT and every SSDT. The result is logged
+/// with a confidence; it never overrides config-space windows.
+fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::String) {
+    use crate::acpi_dump::{find_rsdp, read_u32, read_u64};
+    let Some(rsdp) = find_rsdp() else {
+        return (Confidence::Low, None, alloc::string::String::from("no RSDP"));
+    };
+    let rev = unsafe { *rsdp.add(15) };
+    let rsdt = read_u32(unsafe { rsdp.add(16) }) as u64;
+    let xsdt = if rev >= 2 {
+        read_u64(unsafe { rsdp.add(24) })
+    } else {
+        0
+    };
+    let (tree, width) = if xsdt != 0 {
+        (xsdt, 8usize)
+    } else {
+        (rsdt, 4usize)
+    };
+    if tree == 0 {
+        return (Confidence::Low, None, alloc::string::String::from("no XSDT/RSDT"));
+    }
+    let len = read_u32(unsafe { (tree as *const u8).add(4) }) as usize;
+    if !(36..=1024 * 1024).contains(&len) {
+        return (Confidence::Low, None, alloc::string::String::from("tree length bad"));
+    }
+    let n = (len - 36) / width;
+    let mut best: Option<reswin::CrsFind> = None;
+    let mut facp: Option<u64> = None;
+    for i in 0..n {
+        let p = unsafe { (tree as *const u8).add(36 + i * width) };
+        let addr = if width == 8 {
+            read_u64(p)
+        } else {
+            read_u32(p) as u64
+        };
+        if addr < 0x1000 {
+            continue;
+        }
+        let t = addr as *const u8;
+        let sig = unsafe { core::slice::from_raw_parts(t, 4) };
+        if sig == b"FACP" {
+            facp = Some(addr);
+        }
+        if sig != b"DSDT" && sig != b"SSDT" {
+            continue;
+        }
+        let tlen = read_u32(unsafe { t.add(4) }) as usize;
+        if !(36..=1024 * 1024).contains(&tlen) {
+            continue;
+        }
+        let table = unsafe { core::slice::from_raw_parts(t, tlen) };
+        if let Some(c) = best_static_crs(table, Some(bus)) {
+            let better = match &best {
+                None => true,
+                Some(b) => (c.confidence, c.score) > (b.confidence, b.score),
+            };
+            if better {
+                best = Some(c);
+            }
+        }
+    }
+    // The DSDT is normally reached through the FACP, not the XSDT.
+    if let Some(f) = facp {
+        let flen = read_u32(unsafe { (f as *const u8).add(4) }) as usize;
+        let d32 = read_u32(unsafe { (f as *const u8).add(40) }) as u64;
+        let xd = if flen >= 148 {
+            read_u64(unsafe { (f as *const u8).add(140) })
+        } else {
+            0
+        };
+        let d = if xd != 0 { xd } else { d32 };
+        if d >= 0x1000 {
+            let t = d as *const u8;
+            let tlen = read_u32(unsafe { t.add(4) }) as usize;
+            if (36..=1024 * 1024).contains(&tlen) {
+                let table = unsafe { core::slice::from_raw_parts(t, tlen) };
+                if let Some(c) = best_static_crs(table, Some(bus)) {
+                    let better = match &best {
+                        None => true,
+                        Some(b) => (c.confidence, c.score) > (b.confidence, b.score),
+                    };
+                    if better {
+                        best = Some(c);
+                    }
+                }
+            }
+        }
+    }
+    match best {
+        None => (Confidence::Low, None, alloc::string::String::from("no _CRS")),
+        Some(c) => {
+            let mut note = alloc::string::String::new();
+            note.push_str(if c.method { "method" } else { "name" });
+            let wins = prefetch64_windows(&c);
+            let pool = wins.into_iter().max_by_key(|w| w.len());
+            (c.confidence, pool, note)
+        }
+    }
+}
+
+fn classify_hint(plan: &RungPlan) {
+    match plan.limit {
+        Limit::None => {}
+        Limit::NoAbove4G | Limit::BarDowngraded => info!(
+            "PLATFORM-LIMIT: {:?} - BAR1 is below 4G or no 64-bit window exists. Enable the BIOS \
+             'Above 4GB MMIO BIOS assignment' (separate from Above 4G Decoding) / Above 4G \
+             Decoding; if the board has neither, a firmware/DSDT patch (ReBarUEFI/UEFIPatch) is \
+             the correct layer - the loader cannot create the window.",
+            plan.limit
+        ),
+        Limit::WindowTooSmall => info!(
+            "PLATFORM-LIMIT: WindowTooSmall - the pool cannot host the advertised demand; lower \
+             the advertise field or use a board with a larger 64-bit MMIO window."
+        ),
+        Limit::Fragmented => info!(
+            "PLATFORM-LIMIT: Fragmented - total free bytes exist but no size-aligned hole; a \
+             resource re-layout (Stage B experiment / BIOS) is required."
+        ),
+        Limit::Alignment => info!(
+            "PLATFORM-LIMIT: Alignment - the BAR1 base's power-of-two factor caps the aperture; \
+             move the base at the firmware/BIOS layer (or Stage B relocation when a hole exists)."
+        ),
+        Limit::Tamper => info!(
+            "PLATFORM-LIMIT: Tamper - advertising beyond the factory domain while the select \
+             stays at the factory value is refused by GSP-RM (Code 43); set select 10/11."
+        ),
+        Limit::BridgeNotContained => info!(
+            "PLATFORM-LIMIT: BridgeNotContained - a parent window does not cover the child pool."
+        ),
+        Limit::Unsupported => info!(
+            "PLATFORM-LIMIT: Unsupported - the target size is not advertised by this device."
+        ),
+        Limit::Unknown => info!(
+            "PLATFORM-LIMIT: Unknown - low-confidence platform model; preflight is log-only."
+        ),
+    }
+}
+
+/// Host aperture from the PCI Root Bridge IO protocol's resource
+/// descriptors. A child bridge's programmed window is an *allocation*;
+/// these descriptors are the ranges the host bridge decodes - the pool
+/// the OS arbiter can grow into. Prefetchable memory descriptors are used
+/// when present (ACPI QWord type-specific bit 1), otherwise every memory
+/// range is kept.
+fn root_bridge_pools(seg: usize) -> Vec<Window> {
+    use uefi::proto::pci::configuration::ResourceRangeType;
+    use uefi::proto::pci::root_bridge::PciRootBridgeIo;
+
+    let mut pref = Vec::new();
+    let mut any = Vec::new();
+    let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciRootBridgeIo::GUID)) {
+        Ok(h) => h,
+        Err(e) => {
+            info!("PLATFORM-ROOTBRIDGE: locate_handle_buffer failed: {:?}", e.status());
+            return Vec::new();
+        }
+    };
+    for handle in handles.iter() {
+        let proto = unsafe {
+            boot::open_protocol::<PciRootBridgeIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        let Ok(rb) = proto else { continue };
+        if rb.segment_nr() as usize != seg {
+            continue;
+        }
+        let Ok(descs) = rb.configuration() else { continue };
+        for d in descs {
+            if d.resource_range_type != ResourceRangeType::Memory || d.address_length == 0 {
+                continue;
+            }
+            let Some(end) = d.address_min.checked_add(d.address_length - 1) else {
+                continue;
+            };
+            let Some(w) = Window::new(d.address_min, end) else { continue };
+            info!(
+                "PLATFORM-ROOTBRIDGE: segment {seg} memory {:#x}-{:#x} ({:#x} MiB) type_flags {:#04x}",
+                d.address_min,
+                end,
+                d.address_length >> 20,
+                d.type_specific_flags
+            );
+            if d.type_specific_flags & 0x2 != 0 {
+                pref.push(w);
+            } else {
+                any.push(w);
+            }
+        }
+    }
+    let mut pools = merge_windows(&pref);
+    if pools.is_empty() {
+        pools = merge_windows(&any);
+    }
+    pools
+}
+
+/// Run the read-only preflight for one GPU. Returns the arm decision; the
+/// caller writes `decision.pair` (or skips the rebar arm when it is None).
+/// `enforce = false` (the default `rebar_fit = log`) always keeps the
+/// requested pair.
+pub fn preflight(
+    pci: &PciIo,
+    gpu: &FoundGpu,
+    requested_select: u8,
+    requested_adv: u8,
+    turing: bool,
+    enforce: bool,
+) -> ArmDecision {
+    let Some((seg, bus, dev, fun)) = pci.get_location() else {
+        info!("PLATFORM: target PciIo has no location - preflight skipped");
+        return decide_arm(
+            &PlanInput {
+                requested_select,
+                requested_adv,
+                bar1_base: 0,
+                current_top_idx: 0,
+                pools: &[],
+                used: &[],
+                factory_select: 8,
+                factory_adv: 2,
+                turing,
+                confidence: Confidence::Low,
+                allow_relocate: false,
+            },
+            enforce,
+        );
+    };
+    let bar1_lo = pci.config_read_u32(0x14);
+    let bar1_hi = pci.config_read_u32(0x18);
+    let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xFFFF_FFF0);
+    let bar1_len = pci
+        .get_bar_attributes(1)
+        .map(|(_, _, len, _)| len)
+        .unwrap_or(0);
+    let target_bar1 = Window::from_start_len(bar1_base, bar1_len);
+
+    let scan = scan(gpu, target_bar1);
+    let chain = chain_for(&scan.bridges, bus as u8);
+    let assigned = effective_pool(&chain);
+    let (crs_conf, crs_pool, crs_note) = crs_hint(bus as u8);
+
+    // Two questions, two pools:
+    //  - static: can the firmware-assigned parent window host the pair at
+    //    the current base? (the assigned window is an allocation);
+    //  - OS replacement: can the host aperture (root bridge descriptors)
+    //    host an aligned aperture of the advertised demand? This is the
+    //    question pci.sys answers during enumeration - the Z170-A field
+    //    read showed a 288 MiB assigned window while Windows grew the
+    //    pool to 64 GiB and delivered 32G.
+    let static_pools: Vec<Window> = match assigned {
+        Some(w) => alloc::vec![w],
+        None => crs_pool.into_iter().collect(),
+    };
+    let static_conf = if assigned.is_some() {
+        Confidence::High
+    } else if crs_pool.is_some() {
+        crs_conf
+    } else {
+        Confidence::Low
+    };
+    let host_pools = root_bridge_pools(seg);
+    let host_known = !host_pools.is_empty();
+    let used = merge_windows(&scan.used);
+
+    for b in &chain {
+        info!(
+            "PLATFORM-BRIDGE: {:04x}:{:02x}:{:02x}.{} primary {:02x} covers {:02x}-{:02x} \
+             prefetch {:?}",
+            b.seg, b.bus, b.dev, b.fun, b.primary, b.secondary, b.subordinate, b.prefetch
+        );
+    }
+    info!(
+        "PLATFORM-WINDOW: GPU {seg:04x}:{bus:02x}:{dev:02x}.{fun} bus {bus} chain {} assigned pool {:?} \
+         host aperture {:?} occupancy {} merged windows (target BAR1 {:?})",
+        chain.len(),
+        static_pools.first(),
+        host_pools.first(),
+        used.len(),
+        target_bar1
+    );
+    info!(
+        "PLATFORM-ACPI: _CRS confidence={crs_conf:?} ({crs_note}) pool {:?} - hint only; \
+         config-space/root-bridge descriptors are authoritative",
+        crs_pool
+    );
+
+    let placed = crate::config::flag(crate::config::FlagArm::RebarPlace);
+    let static_input = PlanInput {
+        requested_select,
+        requested_adv,
+        bar1_base,
+        current_top_idx: 0,
+        pools: &static_pools,
+        used: &used,
+        factory_select: 8,
+        factory_adv: 2,
+        turing,
+        confidence: static_conf,
+        allow_relocate: placed,
+    };
+    let static_plan = plan_rung(&static_input);
+
+    let os_input = PlanInput {
+        requested_select,
+        requested_adv,
+        bar1_base,
+        current_top_idx: 0,
+        pools: &host_pools,
+        used: &used,
+        factory_select: 8,
+        factory_adv: 2,
+        turing,
+        confidence: if host_known { Confidence::High } else { Confidence::Low },
+        allow_relocate: true,
+    };
+    let os_plan = if host_known { Some(plan_rung(&os_input)) } else { None };
+
+    info!(
+        "PLATFORM-FIT: requested select {requested_select} advertise {requested_adv} -> static \
+         select {} advertise {} aperture {} MiB fits={} limit={:?} adv_clamped={} \
+         select_clamped={} (base {bar1_base:#x} factor {:#x})",
+        static_plan.select_idx,
+        static_plan.adv_field,
+        static_plan.aperture >> 20,
+        static_plan.fits,
+        static_plan.limit,
+        static_plan.adv_clamped,
+        static_plan.select_clamped,
+        reswin::largest_pow2_factor(bar1_base)
+    );
+    match &os_plan {
+        Some(p) => {
+            info!(
+                "PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place - \
+                 fits=false is NOT a final verdict) -> select {} advertise {} aperture {} MiB \
+                 fits={} enforceable={} limit={:?} place_base={:?}",
+                p.select_idx,
+                p.adv_field,
+                p.aperture >> 20,
+                p.fits,
+                p.enforceable,
+                p.limit,
+                p.place_base
+            );
+            classify_hint(p);
+        }
+        None => {
+            info!(
+                "PLATFORM-FIT-OS: host aperture unreadable (no PciRootBridgeIo descriptors) - \
+                 OS re-placement unknown; the assigned window is not the capacity"
+            );
+            classify_hint(&static_plan);
+        }
+    }
+
+    // Enforce only against a known host aperture. Clamping from an
+    // assigned window kills working recipes (field: 10/9 off a 288 MiB
+    // assigned window delivered 32G through the OS).
+    let decision = if enforce {
+        if host_known {
+            decide_arm(&os_input, true)
+        } else {
+            info!(
+                "REBAR-PREFLIGHT: enforce requested but the host aperture is unreadable - \
+                 keeping the requested pair (log mode for this boot)"
+            );
+            decide_arm(&static_input, false)
+        }
+    } else {
+        decide_arm(&static_input, false)
+    };
+
+    if bar1_base < FOUR_GIB && requested_adv > 2 {
+        match &os_plan {
+            Some(p) if p.fits => info!(
+                "PLATFORM-NOTE: BAR1 base {bar1_base:#x} is below 4G, but the host aperture can \
+                 host the advertised demand - Windows may re-place the BAR during enumeration \
+                 (the static placement at this base is not the final placement; field: base \
+                 0xc0000000 + 10/9 delivered 32G)"
+            ),
+            Some(p) => info!(
+                "PLATFORM-NOTE: BAR1 base {bar1_base:#x} is below 4G and the host aperture cannot \
+                 host the advertised demand (limit {:?}) - lower the advertise field",
+                p.limit
+            ),
+            None => info!(
+                "PLATFORM-NOTE: BAR1 base {bar1_base:#x} is below 4G; host aperture unreadable, so \
+                 re-placement is unknown - keep log mode and check ssdiag --platform-window in Windows"
+            ),
+        }
+    }
+    decision
+}

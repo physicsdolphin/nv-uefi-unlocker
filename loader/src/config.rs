@@ -296,6 +296,7 @@ pub fn exit_fw() -> bool {
 pub enum FlagArm {
     NoLog,
     NoConsole,
+    PreserveLog,
     Relock,
     ForceContinue,
     Preload,
@@ -306,6 +307,8 @@ pub enum FlagArm {
     GopNoReorder,
     RebarGop,
     RebarThenTx,
+    RebarPlace,
+    RebarForce,
     NoAssetCache,
     SmallWpr,
     BigWpr,
@@ -316,6 +319,7 @@ impl FlagArm {
         match self {
             Self::NoLog => "\\tx-no-log.txt",
             Self::NoConsole => "\\tx-no-console.txt",
+            Self::PreserveLog => "\\tx-preserve-log.txt",
             Self::Relock => "\\tx-relock.txt",
             Self::ForceContinue => "\\tx-force-continue.txt",
             Self::Preload => "\\tx-preload.txt",
@@ -326,6 +330,8 @@ impl FlagArm {
             Self::GopNoReorder => "\\tx-gop-no-reorder.txt",
             Self::RebarGop => "\\tx-rebar-gop.txt",
             Self::RebarThenTx => "\\tx-rebar-then-tx.txt",
+            Self::RebarPlace => "\\tx-rebar-place.txt",
+            Self::RebarForce => "\\tx-rebar-force.txt",
             Self::NoAssetCache => "\\tx-no-asset-cache.txt",
             Self::SmallWpr => "\\tx-small-wpr.txt",
             Self::BigWpr => "\\tx-big-wpr.txt",
@@ -336,6 +342,7 @@ impl FlagArm {
         match self {
             Self::NoLog => r.no_log,
             Self::NoConsole => r.no_console,
+            Self::PreserveLog => r.preserve_log,
             Self::Relock => r.relock,
             Self::ForceContinue => r.force_continue,
             Self::Preload => r.preload,
@@ -346,6 +353,8 @@ impl FlagArm {
             Self::GopNoReorder => r.gop_no_reorder,
             Self::RebarGop => r.rebar_gop,
             Self::RebarThenTx => r.rebar_then_tx,
+            Self::RebarPlace => r.rebar_place,
+            Self::RebarForce => r.rebar_force,
             Self::NoAssetCache => r.no_asset_cache,
             // the wpr ini key fights BOTH markers (txini::markers_for), so
             // from_ini here can never contradict a marker on the stick.
@@ -360,6 +369,17 @@ impl FlagArm {
 /// fall-through probe can never contradict an ini value.
 pub fn flag(arm: FlagArm) -> bool {
     ini().is_some_and(|r| arm.from_ini(r)) || probe(arm.marker())
+}
+
+/// Stage A ReBAR fit mode: `rebar_fit = enforce` in `\tx.ini`, or the
+/// legacy marker `\tx-rebar-fit-enforce.txt`. The ini-only `log` value
+/// (and the absence of both) keeps the historical requested pair.
+/// Consumed only by the gated rebar arm (diag); the default binary has no
+/// rebar path to guard.
+#[cfg(feature = "diag")]
+pub fn rebar_fit_enforce() -> bool {
+    ini().is_some_and(|r| matches!(r.rebar_fit, Some(txini::RebarFit::Enforce)))
+        || probe("\\tx-rebar-fit-enforce.txt")
 }
 
 /// The effective WPR-geometry decision, folded with the family: small-WPR
@@ -396,6 +416,7 @@ pub enum ContentArm {
     FbGb,
     IgnoreKey,
     InputReset,
+    AcpiPatch,
 }
 
 impl ContentArm {
@@ -406,6 +427,7 @@ impl ContentArm {
             Self::FbGb => "\\tu10x-fb-gb.txt",
             Self::IgnoreKey => "\\tx-ignore-key.txt",
             Self::InputReset => "\\input-reset.txt",
+            Self::AcpiPatch => "\\tx-acpi-patch.txt",
         }
     }
 
@@ -419,6 +441,9 @@ impl ContentArm {
             Self::FbGb => r.fb_gb.map(|g| g.to_string().into_bytes()),
             Self::IgnoreKey => (!r.ignore_key.is_empty()).then(|| joined(&r.ignore_key)),
             Self::InputReset => (!r.input_reset.is_empty()).then(|| joined(&r.input_reset)),
+            // Marker-only like sec_base: the descriptor is a multi-line
+            // pin file, not a reasonable ini value.
+            Self::AcpiPatch => None,
         }
     }
 }
@@ -428,6 +453,19 @@ pub fn content(arm: ContentArm) -> Option<Vec<u8>> {
         return Some(b);
     }
     read_marker(arm.marker())
+}
+
+/// tx.ini `acpi_patch` tier gate (`scan` = read-only tier, `patch` =
+/// write tier). The key GATES the `\tx-acpi-patch.txt` descriptor file
+/// instead of replacing it, so the tier-vs-file-mode fold happens at the
+/// arm site (acpi_patch::run_if_descriptor), not here.
+pub fn acpi_patch_tier() -> Option<crate::acpi_patch_core::ArmMode> {
+    ini().and_then(|r| {
+        r.acpi_patch.map(|t| match t {
+            txini::AcpiTier::Scan => crate::acpi_patch_core::ArmMode::Scan,
+            txini::AcpiTier::Patch => crate::acpi_patch_core::ArmMode::Patch,
+        })
+    })
 }
 
 /// `tx-native-gop.txt` names a volume file; the ini key carries that name
