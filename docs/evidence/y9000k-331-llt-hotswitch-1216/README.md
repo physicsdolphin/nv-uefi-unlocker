@@ -16,6 +16,7 @@ ACPI patch 成功解锁后报告：同一状态下 `SetIGPUModeStatus(mode=1)` �
 | [raw/llt-hotswitch-excerpts.txt](raw/llt-hotswitch-excerpts.txt) | `LenovoLegionToolkit-Team/LenovoLegionToolkit` commit `ab16eb1b7972eee998cd845a7ca0b2c5c5e67997`（2026-11-19，GPL-3.0） | 82TD 机型映射、HybridModeFeature/IGPUModeFeature/GameZone WMI 调用链、AbstractWmiFeature/AbstractDGPUNotify、Compatibility 支持探测 |
 | [raw/y9000k-hybrid-asl-excerpts.txt](raw/y9000k-hybrid-asl-excerpts.txt) | 报告者第二轮混合模式 runtime ACPI dump（`c66b14dd…`，本地 `.y9000k-acpi-hybrid/acpi/`，不入库） | 表 hash + `_OSC`、`WMAA 0x41`、`HTPL`、`VDOF`、`PXP._OFF`、`PEG1.POFF`、`PEGP._EJ0`、305B `PEGP._OFF` 包装、`GC6I`/`NVJT` 关键 ASL |
 | [raw/autoscan-y9000k-hybrid.txt](raw/autoscan-y9000k-hybrid.txt) | `python -I tools/acpi_autoscan.py --corpus .y9000k-acpi-hybrid/acpi --gpu 01:00.0` | 3 靶：`PXP._OFF` 0x7739..0x790c（rule-a）、`POFF` 0x7c02..0x7d12（rule-b）、`GC6I` 0xe00..0xe8a（rule-c） |
+| [raw/owner-reply-20261216.md](raw/owner-reply-20261216.md) | GitHub issue #331 `issuecomment-7746750730`（2026-12-16） | 业主回复正文：LLT 路径、`_EJ0→PXP._OFF` 根因、D3/all 二选一约束与精细手术 S0/L1/L1.5/L2/L3 路线 |
 
 ## 关键结论（详见正文）
 
