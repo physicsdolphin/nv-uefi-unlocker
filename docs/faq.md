@@ -18,6 +18,7 @@
 - [pmxdrv.sys 的安全模型与权衡（必读披露）](#pmxdrv)
 - [杀毒软件报毒怎么办？](#av-fp)
 - [booter status 0x89 是什么？](#bridge-bme)
+- [booter `MAILBOX0=0x47` / 载荷 canary 自旋是什么？](#booter-47)
 - [选 U 盘一闪回到启动菜单或直接进系统，盘上没有 loader.log？](#no-boot)
 - [事务成功后为什么会复位或黑屏？](#reconnect)
 - [黑屏、STOP 或驱动异常后怎样恢复？](#recovery)
@@ -284,6 +285,8 @@ sudo update-initramfs -u
 
 做 A/B 时两次引导只差解锁（解锁每引导易失），不要把 RTD3 混进同一窗口；先用同引导的 cuBLAS FP16→FP32acc GEMM 对照确认门确实开了（预期 ~1.8×；同矩阵两张 3060 12 GB——GA106 桌面与 `2520`——FP16/BF16 为 1.80–1.86×，INT8 基本不变），再把「GEMM 响应、Q4_K_M 不响应」并置。
 
+**Strata + MoE 量化模型（issue #341：Qwen4-35B-A3B GSQ-RCO IQ3_XXS，strata 0.1.77 / CUDA 13）**：结论同源，且同样是路径判据而非量化名。Strata 的 decode 走自有 `iq_mmvq`（q8_1 激活 × IQ3_XXS 权重，`dp4a` int8，CUDA core；同时受显存带宽约束）；prompt 的 routed experts（MoE 长 prompt 的大头）走 llama.cpp MMQ 或 Strata fused int8 kernel——权重解码成 int8 tile，指令为 `mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32`（INT8 张量核 + INT32 累加）。两条都在解锁门外（INT8 IMMA / DP4A 出厂全速）。只有 dense 投影（attention/SSM/shared 等）反量化到 BF16/FP16 后走 cuBLAS `CUBLAS_COMPUTE_32F`（FP32 累加）在门内，但在 35B-A3B 的 MoE 里份额小。想验证/利用解锁路径：Strata 设 `STRATA_PREFILL_MMQ=0` 强制 prompt 专家走 FP16 路径（反量化到 FP16 + cuBLAS FP16→FP32acc），做固定长度同 boot A/B（注意反量化开销、FP16 MAC 峰值只有 INT8 一半，未必比 MMQ 快）；`STRATA_PF_WMMA=1`（FP16 张量核 tile、FP32 sums）只覆盖部分 down 类型，Qwen4 GSQ-RCO IQ3_XXS 的 routed down 含 IQ2_XXS/IQ2_XS/IQ2_S，未必在覆盖表内；或换 vLLM + Marlin（W4A16，`mma.sync … f32.f16.f16.f32`）/ BF16 非量化负载。单 token decode 永远不该用来验证解锁；先做同 boot cuBLAS FP16→FP32acc GEMM（~1.8–2×）对照确认门开。详见[证据档](evidence/issue341-2206-h610-0x47-provenance/README.md)。
+
 <a id="relock"></a>
 
 ## 为什么解锁过的卡一进系统又被锁回去？
@@ -428,6 +431,8 @@ dGPU 的电只有两种来源：桌面由插槽直供；笔记本/一体机的 d
 - **特权通道两段式**：Legion Zone → WMI（`LENOVO_GAMEZONE_DATA`，方法 65）→ DSDT `WMAA` 把 2 位显示模式写进 **EC RAM 0x53**（运行时状态，重启后固件读值物化配置）；变量写则由 **SW SMI（口 0xB2 触发、0xB3 命令 0xB/0xC）→ 固件 `LegionZoneSmm` 模块在 SMM 上下文里经 HII RouteConfig 写 `Setup` 变量 `0x1AA=4/2`**（与报告者实测逐字吻合）。SMM 上下文的 HII/变量服务是受信路径——这就是"特权"的全部来源。
 - **该通道是固定命令表（1–4、0xB、0xC），不是任意写原语**：`0x6E0` 不在表上，无法借道；loader 复刻 SMI 端口写只能重放固定命令。
 - **出路 = loader 的 ACPI 表内存补丁（引擎已并入主线，2026-12-12）**：该机 dGPU 断电链被证**全部走 AML/GPIO**（`PXP._OFF→POFF` GPIO 断轨、`_PS3` 迁移径、`GC6I` 径，三条），Windows 消费 EFI 配置表指向的内存表、不回读 flash（ReBarUEFI/X58Above4G 先例）。`\tx-acpi-patch.txt` 臂（描述符格式与纪律见[tx-ini.md](tx-ini.md)）实现了整表 SHA-256 钉死 + 同长字节补丁 + 读回验证/回滚的完整引擎（sim 主机端测试 9 例全绿）；每台机器的补丁偏移由该机自己的 `\tx-acpi-dump` 导出在主机侧生成——易失、每次引导重放，与 gsetupmod 的持久写相反，符合本项目哲学。**最省事的立即可用方案是 HDMI 诱骗器**：该机 `_OFF` 开头检查 HPD 引脚（`SCLK==0x0A` 分支，任何显示挂在 dGPU 直出口上即拒绝断电）——#224 实证绕法的固件级机理证明，零软件、可逆。
+
+**已解（2026-12-15，三轮闭环）**：TU106 机制轮（`PASS … verified by read-back` + 解锁共存）→ 首轮实机 1/2（ssdt-0a PASS；ssdt-0c 拒收——**混合模式与独显直连加载不同的 ssdt-0c 变体**，11704B vs 14273B；19 张表逐 hash 对比 17 张逐位一致、唯 0c 按模式选表；"第 19 张表"= 305B `PEGP._ON/_OFF` 薄包装，直连轮不加载）→ v2 三 edit（ssdt-0a 双 edit：`PXP._OFF`@0x7739 + **`PEG1.POFF`@0x7c02**——独立于 PXP._OFF 的完整断轨序列，被 305B 包装与 DSDT `VDOF` 两路活调用，首轮漏封；ssdt-0c 混合变体 `GC6I`@0xe00）→ **成功闭环**：`FINAL 2/2 verified by read-back`、补丁后 hash 与本地预合成逐位一致（`dd7b619a…`/`9020feb6…`）、混合模式 ssdiag 10s/70s/190s 三连 UNLOCKED+canary intact、合盖睡眠/唤醒 ≥3 次不解锁不丢、干净回滚（删 marker → NOT_UNLOCKED 无残留）。**EC 自主断轨假设就此否证**：AML 三径封死后 EC 无独立动作。证据：[acpi-patch-y9000k-331](evidence/acpi-patch-y9000k-331/)。附带的工程教训：v2 描述符 4136B 超 `MARKER_READ_CAP=4096` 被静默截断→fail-closed 拒收，OVMF 发布前冒烟抓住（cap→65536，v2.2.3-acpi.2）——验证阶梯（生成器 selftest→OVMF 负控→TU106 首测→远程机）逐级兑现。
 
 <a id="relock-winrtd3"></a>
 
@@ -1056,6 +1061,16 @@ loader 自 2026-12-10 起在 claim/SBR **之前**跑只读预检（`PLATFORM-WIN
 loader 会为 GPU 上游路径中需要的桥开启 Bus Master 并读回，结束时还原；日志包含 `DMA-PATH` / `BRIDGE-BME`。遇到错误时保留完整日志，检查这些行与 GPU 状态，不要仅凭状态码自行归因或改 BIOS。
 
 SVM、VT-x 和 VT-d 在已验证平台上不需要关闭。任务管理器的“虚拟化”不是 PCI Command 的 Bus Master 位。部分 AMI 机型 BIOS 的 "BME DMA Mitigation" 选项即是桥 BME 清零态的固件侧来源，保持默认即可，loader 不依赖它的开关状态。机制与证据见 [桥 BME 根因报告](bridge-bme-root-cause.md)。
+
+<a id="booter-47"></a>
+
+## booter `MAILBOX0=0x47` / 载荷 canary 自旋是什么？
+
+`MAILBOX0=0x47` + `CPUCTL=0x00000000` + `EXCI=0x00900100`（booter 点火后 `wait_plm` 超时、随后原厂签名复原并干净回滚）是 booter 的 `__stack_chk_fail`/canary 校验失败路径：DMA 进 SEC2 DMEM 栈的载荷帧不是 booter 认识的那套字节，全局 canary 均匀性不成立，按设计写 `0x47` 后自旋拒绝。机制见 [booter-secure-re-keychain](booter-secure-re-keychain.md) §6 与 [falcgen-manual](falcgen-manual.md)。
+
+**首查载荷 provenance，不要先怪平台**：日志里 `TX: V67 present ... payload 64000 bytes fnv1a32=…` 就是盘上该文件的原始字节指纹。官方 v2.2.1 的 `v67-ga102-four-plm.bin` 为 `fnv1a32=0x0fe485ba`、SHA-256 `2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197`；其他族见 `assets` manifest / `make-usbroot` 钉表。若盘上的 fnv 不等于钉定值（[#341](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/341) 盘上为 `0x1e1ac00f`），这是制盘产物与官方发布不一致，不是 H610/新平台门控或 GA102 新形态——从官方 release 重新制盘并逐文件核对 `SHA256SUMS`，换回官方产物后 `fnv1a32=0x0fe485ba`、`POST-GOP`/`HANDOFF-OUT` 应全对。
+
+loader 版本屏只担保 `BOOTX64.EFI` 本身，不担保盘上 assets 产物（provenance 缺口；制盘写后回读哈希与 loader 钉版 fnv 告警已列入跟进）。`0x47` 失败会干净回滚（原厂签名复原、无残留写入），不会损坏卡，正常冷启即可用官方产物重跑。证据档：[issue341-2206-h610-0x47-provenance](evidence/issue341-2206-h610-0x47-provenance/README.md)。
 
 <a id="no-boot"></a>
 

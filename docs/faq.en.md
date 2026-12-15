@@ -18,6 +18,7 @@
 - [The pmxdrv.sys security model and trade-off (required disclosure)](#pmxdrv)
 - [An antivirus flags the download - what now?](#av-fp)
 - [What does booter status 0x89 mean?](#bridge-bme)
+- [What are booter `MAILBOX0=0x47` / payload canary spins?](#booter-47)
 - [The stick flashes and bounces back to the boot menu (or straight into the OS) - no loader.log?](#no-boot)
 - [Why does the platform reset after a successful transaction?](#reconnect)
 - [How do I recover from a black screen, STOP or driver failure?](#recovery)
@@ -283,6 +284,8 @@ So apart from a few F32acc operators, this chain has no GEMM the unlock can acce
 For gallery throughput the bigger lever is usually **concurrent slots within the total KV budget**: llama.cpp slots are bounded by the total `-c`, and 8K/slot on 12 GB allows about 5-6 slots; with real requests around 1.6K tokens, dropping per-slot context to 2-4K raises that to 8-12, so the weights are read once per step and the amortisation actually materialises. KV cache q8_0 halves the KV read volume.
 
 For A/B, boot twice with the unlock as the only difference (the unlock is volatile per boot) and do not fold RTD3 into the same window; first confirm the gate is really open on the same boot with a cuBLAS FP16→FP32acc GEMM control (expect ~1.8×; the two 3060 12 GB entries in the matrix - GA106 desktop and `2520` - show 1.80-1.86× on FP16/BF16 with INT8 essentially flat), then put "GEMM responds, Q4_K_M does not" side by side.
+
+**Strata + MoE quantised models (issue #341: Qwen4-35B-A3B GSQ-RCO IQ3_XXS, strata 0.1.77 / CUDA 13)**: the same rule, and again the kernel path rather than the quant name. Strata decode runs its own `iq_mmvq` (q8_1 activations x IQ3_XXS weights, `dp4a` int8, CUDA cores; also VRAM-bandwidth bound); prompt routed experts (the bulk of a MoE long prompt) run llama.cpp MMQ or Strata's fused int8 kernel - weights decoded into int8 tiles, instruction `mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32` (INT8 tensor cores + INT32 accumulate). Both are outside the gate (INT8 IMMA / DP4A are factory full-rate). Only dense projections (attention/SSM/shared etc.) dequantize to BF16/FP16 and run cuBLAS `CUBLAS_COMPUTE_32F` (FP32 accumulate) inside the gate, a small share on a 35B-A3B MoE. To exercise/use the unlocked path: Strata's `STRATA_PREFILL_MMQ=0` forces prompt experts onto the FP16 path (dequantize to FP16 + cuBLAS FP16->FP32acc) for a fixed-length same-boot A/B (mind the dequant cost; FP16 MAC peak is half INT8, so it may not beat MMQ); `STRATA_PF_WMMA=1` (FP16 tensor-core tiles, FP32 sums) covers only some down types, and Qwen4 GSQ-RCO IQ3_XXS's routed downs include IQ2_XXS/IQ2_XS/IQ2_S, so check coverage; or use vLLM + Marlin (W4A16, `mma.sync ... f32.f16.f16.f32`) / BF16 unquantized workloads. Single-token decode is never an unlock test; run a same-boot cuBLAS FP16->FP32acc GEMM control (~1.8-2x) first to prove the gate is open. Evidence: [issue341-2206-h610-0x47-provenance](evidence/issue341-2206-h610-0x47-provenance/README.md).
 
 <a id="relock"></a>
 
@@ -1043,6 +1046,16 @@ How to judge and what to do:
 The loader enables Bus Master where needed on the upstream bridge path, verifies it and restores it on completion. Logs contain `DMA-PATH` / `BRIDGE-BME`. Preserve the complete log and inspect those lines and GPU state; do not diagnose from the status alone or change BIOS settings blindly.
 
 SVM, VT-x and VT-d need not be disabled on verified platforms. Task Manager's virtualization status is not the PCI Command Bus Master bit. See the [bridge BME report](bridge-bme-root-cause.md) for mechanism and evidence.
+
+<a id="booter-47"></a>
+
+## What are booter `MAILBOX0=0x47` / payload canary spins?
+
+`MAILBOX0=0x47` + `CPUCTL=0x00000000` + `EXCI=0x00900100` (after the booter fires, `wait_plm` times out and the loader restores the stock signature and unwinds cleanly) is the booter's `__stack_chk_fail` / canary-failure path: the payload frame DMA'd into the SEC2 DMEM stack is not the byte set the booter knows, the global canary uniformity check fails, and it writes `0x47` then spins by design. Mechanism: [booter-secure-re-keychain](booter-secure-re-keychain.md) §6 and [falcgen-manual](falcgen-manual.md).
+
+**Check payload provenance first, not the platform**: the log line `TX: V67 present ... payload 64000 bytes fnv1a32=…` is a faithful fingerprint of the raw bytes on the stick. Official v2.2.1 `v67-ga102-four-plm.bin` hashes `fnv1a32=0x0fe485ba` and SHA-256 `2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197` (other families: `assets` manifest / `make-usbroot` pin tables). If the stick's fnv differs ([#341](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/341) had `0x1e1ac00f`), the build artifact differs from the official release - it is not an H610/new-platform gate or a new GA102 shape. Rebuild from the official release and verify every file against `SHA256SUMS`; with the official artifact the same card showed `fnv1a32=0x0fe485ba`, green `POST-GOP`/`HANDOFF-OUT`.
+
+The loader banner only guarantees `BOOTX64.EFI` itself, not the assets on the stick (provenance gap; post-write readback hash in the maker and a pinned-fnv warning in the loader are tracked follow-ups). A `0x47` failure unwinds cleanly (stock signature restored, no residual writes) and does not damage the card; a normal cold boot with the official payload retries.
 
 <a id="no-boot"></a>
 
