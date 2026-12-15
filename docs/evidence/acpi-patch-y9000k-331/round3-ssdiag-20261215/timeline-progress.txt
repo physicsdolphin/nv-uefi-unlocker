@@ -1,0 +1,4 @@
+﻿2026-12-15T03:39:25.0889109+08:00 offset=10 out=C:\MY Applications\NV-Unlocker\logs\acpi-patch-timelines\20261215-033901\ssdiag-010s.log
+2026-12-15T03:40:12.7519116+08:00 offset=70 out=C:\MY Applications\NV-Unlocker\logs\acpi-patch-timelines\20261215-033901\ssdiag-070s.log
+2026-12-15T03:42:12.8151515+08:00 offset=190 out=C:\MY Applications\NV-Unlocker\logs\acpi-patch-timelines\20261215-033901\ssdiag-190s.log
+done=2026-12-15T03:42:12.8151515+08:00

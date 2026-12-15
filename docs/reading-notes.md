@@ -1505,3 +1505,22 @@ assets 重建绿+门控实测；双脚本语法过；tu10x/16 双端到端干跑
 各 4 测（fresh/identical/拒绝不落笔/标记升级）全绿。证据
 `docs/evidence/maker-install-offer/`，回归 harness `tools/maker-tests/`。
 **未做**：release/assets-x86_64-windows.exe 仍旧版（发版时按三定律重建换件）。
+
+## 平台窗口参考项目 intake（2026-12-10，ReBAR Stage A）
+
+ReBAR 平台层补齐时通读（本地 `reference/`）：ReBarUEFI/NvStrapsReBar 已在库；
+本轮新增 GpuMMIOFix、X58Above4G、x79-above4g、barfix。对照结论（决定"借用什么、
+不借用什么"）：
+
+| 项目 | 时机 | 写什么 | 搜索/放置 | 校验/回滚 | OS 假设 | 本项目 |
+|---|---|---|---|---|---|---|
+| ReBarUEFI | DXE 枚举期 hook `PreprocessController`（Phase ≤ BeforeResourceCollection，即 PciParseBar 前） | 仅 PCIe ReBAR control[12:8] | 无（固件 PciBus 分配） | 无读回；CMOS 年检自杀开关 | 需 4G 解码 + DSDT Large Memory | **时序不可借**（loader 在枚举后）；cap 解析/尺寸选择语义已并入 0x610/0xBC0 |
+| NvStrapsReBar | 同上 + PSTRAPS | straps/control/临时 BAR0+桥窗口/S3 boot script | 固件分配 | 状态变量/掩码确认；无 strap 回滚 | 依赖已记录 BAR0 | Turing strap 路线参考；S3 boot script 记为 Stage B 备选 |
+| GpuMMIOFix | ReadyToBoot app（枚举后） | 32-bit BAR + 桥 NP 窗口 + COMMAND | 0xA0000000–0xFEC00000 首适对齐空洞，PF 512M/GPU、NP≥64M | 每 BAR/桥读回；桥失败回滚、BAR 失败回滚已编 GPU | 遗留 OS/虚拟机保留既有分配 | **最接近的时机模型**；搜索/读回/回滚可借；仅 32 位、PF 桥窗口分支是死代码、不碰 ACPI → 不能承载 16G+ |
+| barfix (Linux) | 运行时 | 64-bit PF 窗口 + ReBAR control + BAR1/BAR3 | `allocate_resource` 在根口 PF 父窗内探针，对齐、1M 圆整 | 恢复后读回/日志；无卸载恢复 | Linux 运行时 | Stage B 写序模板（关解码→桥→control→BAR）；探针 API 不可移植 |
+| X58Above4G | pre-boot app + 手工 DSDT | QPI LMMIOH/GMMIOH | 固定 256–512G 字段值 | 无读回 | **Windows 保留既有分配、不会主动搬进新窗口**；需 DSDT 声明 | **关键 OS 行为证据**（D#324 同构）；C1/C2 参考 |
+| x79-above4g | Linux 用户态 NVRAM | Setup 变量 MMIOH=64G + `pci=realloc` | 固定 64G 窗口 | 板型/长度/canary/读回/备份 | 仅 Linux/特定板；MMIOH 常 locked | Stage C0 的"隐藏项"证据来源之一；不可移植 |
+
+硬边界（三份源码交叉）：一次 boot app 能满足"桥窗口覆盖/对齐/无重叠/尺寸已广告"，
+但**不能**造出 ACPI `_CRS` 未声明或芯片组不解码的地址空间。因此 Stage A 只诊断，
+Stage B 仅写"已存在窗口内的空洞"，C 才碰 DSDT/MMIOH。

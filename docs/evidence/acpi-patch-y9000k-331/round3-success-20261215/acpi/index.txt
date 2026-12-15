@@ -1,0 +1,24 @@
+# ACPI table dump (tx-acpi-dump). Raw AML; decompile on a dev box:
+#   iasl -d dsdt.aml ssdt-*.aml
+# Index lines: <SIG> len=.. checksum=ok|BAD <file> creator=.. then
+# NAME=hits@offset for every keyword found. _PR3 on the root port's
+# device means a power resource exists; check whether _ON/_OFF are idempotent.
+SSDT len=20697 checksum=ok ssdt-00.aml creator=INTL _PR3=4@0x747 _HID=9@0xaff _DSM=1@0xb1a _STA=12@0x88a written
+SSDT len=908 checksum=ok ssdt-01.aml creator=INTL _HID=1@0x68 _DSM=1@0x1ad _STA=1@0x378 written
+SSDT len=23852 checksum=ok ssdt-02.aml creator=INTL _PR3=30@0x1c1 _HID=1@0x5c6f _CID=1@0x5c80 written
+SSDT len=11042 checksum=ok ssdt-03.aml creator=INTL _ADR=11@0xdd _DSM=4@0x9f8 _STA=4@0x711 _PS0=4@0xbf0 _PS3=4@0xc2c written
+SSDT len=13133 checksum=ok ssdt-04.aml creator=INTL _ADR=17@0x1477 _DSM=1@0x2e07 _PS0=1@0x3341 _PS3=1@0x3348 _DOD=1@0x313 written
+SSDT len=1915 checksum=ok ssdt-05.aml creator=INTL _HID=1@0x35 _CID=1@0x44 _DSM=1@0x6f7 _STA=2@0x403 written
+SSDT len=11008 checksum=ok ssdt-06.aml creator=INTL _ON_=29@0x3ad _OFF=8@0x638 _ADR=23@0x1bf6 written
+SSDT len=2777 checksum=ok ssdt-07.aml creator=INTL _HID=1@0x5a _CID=1@0x64 _STA=1@0x78 written
+SSDT len=9544 checksum=ok ssdt-08.aml creator=INTL _ADR=49@0x3de written
+SSDT len=2486 checksum=ok ssdt-09.aml creator=INTL _ADR=3@0x108 _HID=1@0xdd _CID=1@0xe7 _DSM=1@0x8cb _STA=1@0x146 written
+SSDT len=41430 checksum=ok ssdt-0a.aml _PR3=52@0x48fd _ON_=70@0x1818 _OFF=83@0x1825 PRST=1@0x17bf _ADR=2@0x6819 _DSM=2@0x65ec _STA=152@0x1729 _PS0=7@0x67e9 _PS3=7@0x67f0 written
+SSDT len=7452 checksum=ok ssdt-0b.aml _PR3=5@0x1db _ON_=5@0x30e _OFF=5@0x334 _HID=5@0x360 _STA=5@0x2e7 written
+SSDT len=11704 checksum=ok ssdt-0c.aml creator=INTL _ON_=4@0x1cc _OFF=6@0x1b2 _ADR=2@0x2a02 _HID=2@0x1c1c _DSM=2@0x684 _STA=2@0x5fb _PS0=1@0x80c _PS3=1@0x84c _DOD=1@0x29d3 written
+SSDT len=4338 checksum=ok ssdt-0d.aml creator=INTL _PR3=1@0x730 _ON_=2@0x6ee _OFF=2@0x707 _ADR=1@0xad6 _DSM=1@0xc49 _STA=3@0x6e2 written
+SSDT len=15082 checksum=ok ssdt-0e.aml creator=INTL _ON_=6@0xa48 _OFF=4@0xa74 _STA=10@0x936 written
+SSDT len=14810 checksum=ok ssdt-0f.aml creator=INTL _PR3=30@0x12e5 written
+SSDT len=305 checksum=ok ssdt-10.aml creator=INTL _ON_=1@0xa7 _OFF=1@0xd2 written
+SSDT len=248 checksum=ok ssdt-11.aml creator=INTL written
+DSDT len=478663 checksum=ok dsdt.aml creator=ACPI _PR3=4@0x65a8d _ON_=92@0x10fde _OFF=94@0x2ce1 PRST=114@0x8018 _ADR=384@0x9530 _HID=134@0x94db _CID=20@0x94e5 _DSM=116@0x5e88 _STA=178@0x3920 _PS0=65@0xd01c _PS3=65@0xd058 written

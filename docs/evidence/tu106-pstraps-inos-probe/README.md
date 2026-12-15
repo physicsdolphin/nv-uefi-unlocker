@@ -312,6 +312,11 @@ Above-4G 池总容量本身**——64G advertise 需要 64G 对齐窗=整个池�
   （12/9 的 43 归入此族：非放置失败，就是 select 上限族——4G 恰过线）；
 - **下限=不能与出厂最大值一致**：select=8（256M 厂值）→ Code 43 无条件
   （8/7、8/9、8/4 三发全 43；"select 离厂域"=tamper 判据的精确形状）。
+  **2026-12-13 #335 追加**：reporter 的 `8/7`、`8/8`、`8/9` 三发也全是
+  Code 43（`8/8` = 16G 广告，补上 8G/16G/32G 三点）；与本机完全同形。
+  精确判据不是“解锁后不能用 stock select”，而是 **`select=8` +
+  `advertise` 超出厂域（field>2）**；反例 `8/2`（stock select + 厂域内
+  广告）可活，证明解锁事务本身不禁止 stock 尺寸。
 
 **advertise（field）**：
 - **上限与 Windows pci 相关**：本机=32GB（idx15）——advertise 超过（field≥10）
@@ -332,6 +337,25 @@ Above-4G 池总容量本身**——64G advertise 需要 64G 对齐窗=整个池�
 判据意义：GSP-RM 的 tamper 检测=**select 不得回厂值**（单变量，无需组合
 自洽性假设）；pci.sys 的拒绝条件=**advertised 对齐需求窗 > Above-4G 池余量**
 （select 不参与拒绝，只做预算内建议）。
+
+**#335 reporter 的无解格（2026-12-13）**：他的 BAR1 base 是
+`0x4050000000`，父桥窗口从 `0x4050000000` 起。target=8 不 floor，但
+`8/7`、`8/8`、`8/9` 都落在上面的 tamper 判据 → Code 43；target≥9
+（`9/7`、`10/8`、`11/9`）floor 到 `0x4040000000`/`0x4000000000`，
+窗口起点低于父桥起点 → 硬挂死（Caps/Num Lock 死）。所以在他的
+base/父桥组合下，**当前 loader 没有可用的 ReBAR+SS 挡位**：
+- `8/2` = 合法但 stock 256M，只能解锁、不能扩 BAR；
+- target 8 + 超厂域广告 = Code 43；
+- target≥9 = floor 出父桥窗口，硬挂死。
+唯一 ReBAR 路径是把 BAR1 移到 2G 对齐的高基址（BIOS 隐藏项
+`Above 4GB MMIO BIOS assignment`，D#324），或换一个父桥窗口覆盖
+floor 的平台；不是再试更多 select 组合。
+
+> **release note 勘误**：v2.2.2-diag.1 的说明里还写着“`8/7` remains a
+> legitimate 8G candidate”；#335 的 `8/7` Code 43 与本机 8/7 证据都
+> 证伪了这句。`8/7` 不是可用的 8G 挡位，只是不 floor 的 tamper 形态；
+> 发布说明应改为“8/7 会 Code 43，8/2 是唯一合法的 stock 形状 but
+> no ReBAR”。
 
 ## 轮十五（同日）：select 阶梯（暗交棒配方）——预算阈值得出，Code 43=驱动 init 早期拒绝
 
@@ -457,7 +481,7 @@ GOP 协议实例其实已 Disconnect（日志 `protocols 6 -> 4` 在案），扫
    Windows，**且设备被标记为禁用** → Windows 内核态死锁直接炸死。且该状态
    被记忆——下次引导重放同组合同样炸。**纪律：大 BAR 态永不禁用 GPU。**
 
-## 休眠重启解锁态矩阵（2026-11-25 owner 五点实测 + 3×4 完整分解）
+## 休眠重启解锁态矩阵（2026-11-25 owner 五点 + 2026-12-10/12 回填）
 
 **实验空间（owner 修正）**：不是 2×2，是 **3×4**——两个独立阶段的解锁态各成轴：
 
@@ -469,29 +493,91 @@ GOP 协议实例其实已 Disconnect（日志 `protocols 6 -> 4` 在案），扫
 
 | 休眠前 \ 恢复 boot | 不解锁 | 单 SS | 单 rebar | SS+rebar |
 |---|---|---|---|---|
-| **单 SS** | **已测（=基线）**：正常进系统可用 | 已测（+重连亚轴）：转圈完黑屏（无 TDR）→ TDR 风暴等同时长后自动重启（Kernel-Power 41） | 空白 | 空白 |
-| **单 rebar** | **空白①（关键判据格）** | 空白 | 空白 | 空白 |
-| **SS+rebar** | 空白 | 空白 | 空白 | **已测（±重连亚轴）**：进 Windows 后硬挂死（Kernel-Power 41，reset 键不能 100% 响应）；+重连形态死在转圈完节点 |
+| **零解锁（stock，矩阵外负控）** | **活（基线）** | **活（基线）** | **死（16:30 日志，实际 pair-only）** | **待重跑（原负控 typo，SS 未执行）** |
+| **单 SS** | **已测（=基线）**：正常进系统可用 | **活（dark，2026-12-12 基线）**；旧 +重连亚轴：转圈完黑屏（无 TDR）→ TDR 风暴等同时长后自动重启（Kernel-Power 41） | **已测（16:50 pair-only）：死** | 空白 |
+| **单 rebar** | **10/9 死（06:07:53 纯 read）；11/9 活且保 BAR（owner 旧观测）** | **已测（16:43 REBAR-READ+SS）：死** | **已测（06:04 / 06:07:24）：活**（pair 10/9） | **已测（rebar-7 03:00，10/9）：活** |
+| **SS+rebar** | **已测（05:59:45 纯 read）：死** | 空白 | **下一格（关键）** | **10/9 正常态活（rebar-7 03:00/03:04，n=2）；WSL/GPU-PV 后死（n=1）；旧冷启动 32G 态死（n≈3）** |
 
-**已测四点详注**（原始五点中的"基线"在严格分解下 = (单SS, 不解锁) 格）：
+**已测格详注**（原始五点中的"基线"在严格分解下 = (单SS, 不解锁) 格）：
 
 1. (单SS → 不解锁)：正常可用 = **SS 解锁态冻结过休眠兼容**——resume 对
    unlocked-FEAT 不容忍的假设否证。
-2. (单SS → 单SS+重连)：死亡更浅的一档——重连让 resume 走到显示栈才失败，
-   watchdog 耗尽后自动重启而非挂死。
-3/4. (SS+rebar → SS+rebar ±重连)：进 Windows 后硬挂死（死点在 Windows 内，
-   Kernel-Power 41 在案；无 TDR = 死点低于 dxgkrnl）；reset 键失效指向 SMM
-   上下文死亡。
+2. (单SS → 单SS)：**dark 交棒 = 活**（2026-12-12 业主修正；这是 ReBAR 之前的
+   常用基线）。旧 +重连形态 = 转圈完黑屏无 TDR → TDR 风暴等同时长后自动重启；
+   **重连亚轴才是那一格的死因，不能记到 SS 重放头上**。
+2b. **stock 行（2026-12-12）**：owner 现场给的是
+   (stock→不解锁)=活、(stock→单SS)=活、(stock→单ReBAR)=未测、
+   (stock→SS+rebar)=死。**但 16:30 两份负控日志的回读显示实际是
+   pair-only**：`\tx.ini` 第 9 行 `rebar_than_tx` 拼写错误，loader
+   打印 `INI-WARNING ... ignored`，无 `TX: BEGIN`，`HANDOFF-OUT ...
+   unlock=false`、`plm=0xffffff8f`。因此本次有效读数应记
+   **(stock→单ReBAR)=死**；**(stock→SS+rebar) 仍未测**，需修正拼写
+   后重跑。详见
+   [tu106-s4-stock-rebar-1212](../tu106-s4-stock-rebar-1212/README.md)。
+2c. **(单SS→单rebar)=死**（16:50）：休眠态是 stock 256M，恢复只写
+   pair（10/9，无 TX，`unlock=false`）→ 硬件变 1G/32G，PnP 仍 256M，
+   登录挂死；同 pair-only 操作 cold boot 活。与 (stock→单ReBAR)=死
+   同构：**从 non-ReBAR 休眠态跨到 ReBAR 形状就死**。详见
+   [tu106-s4-ss-to-rebar-1212](../tu106-s4-ss-to-rebar-1212/README.md)。
+3/4. **(SS+rebar → SS+rebar) 是条件格，不是必死格**：
+   - 2026-11-25 / 12-10 的旧轮（冷启动 32G 冻结态）±重连硬挂死，
+     Kernel-Power 41，reset 键失效；
+   - 2026-12-13 rebar-7（10/9，正常态）连续两次 **活**
+     （03:00 / 03:04，`unlock=true`）；
+   - 同轮打开 WSL/GPU-PV 后一次 **死**（n=1，硬挂死，无 dump）。
+   旧“必死”结论作废；至少还有 BAR1 几何、休眠态来源、GPU-PV 三个轴。
 
-**机制候选与空白①的判据价值**：唯一致死变量目前定位在 rebar（已测格内），
-但"冻结态致死"与"恢复 boot 重写致死"尚未切分——
+### 历史回填对账（2026-11-25 → 2026-12-12）
 
-- 空白① (单rebar → 不解锁)：若**死** = 致死态在 S4 镜像里（rebar 态冻结后
-  不容忍恢复；指向 pci.sys/固件 resume 重分配对非厂 BAR 组合失败，与 SS、
-  驱动模式无关）；若**活** = 死因是恢复 boot 的 rebar 重写 × S4 恢复态交互
-  （处方从"rebar 盘勿休眠"改写为"休眠后第一次 boot 别跑 rebar"）。
-- 列方向第二条判据：同 (SS+rebar → ·) 行换成不解锁/单 SS/单 rebar 恢复 boot，
-  四格结果不同 = 死因在恢复 boot 操作而非冻结态。
+| 时点 | 基础 12 格已填 | 当时新增/修正 | 关键结论 |
+|---|---|---|---|
+| 2026-11-25（owner 五点） | **3/12**（若把 ±重连亚轴算独立点，提交口径 4/12） | 单SS→不解锁；单SS→单SS+重连；SS+rebar→SS+rebar dark/+重连 | 当时判“rebar 是唯一致死变量”；空白①未做 |
+| 2026-12-10（10/9 轮） | 3/12 | SS+rebar(10/9)→SS+rebar 再死（n≈3） | 死亡与 select 10/11 无关；空白①仍未做 |
+| 2026-12-12（本轮） | **8/12**（变体口径另计） + 矩阵外 stock 行 | 单rebar→不解锁死；单rebar→单SS死；单rebar→单rebar活；单SS→单rebar死；SS+rebar→不解锁死；单SS→单SS dark 活；stock→不解锁/单SS 活；stock→单ReBAR 死（16:30 实际 pair-only）；stock→SS+rebar 待重跑（typo） | 匹配形状的重放活（SS→SS、ReBAR→ReBAR），跨形状改 BAR 即死（ReBAR→SS、SS→ReBAR、stock→ReBAR）；SS 不能替代 pair 恢复 32G |
+| 2026-12-13（rebar-7） | **9/12**（变体口径另计） | 单rebar→SS+rebar活；SS+rebar→SS+rebar 正常态活×2、WSL/GPU-PV 后死×1；11/9 单rebar→不解锁活（owner 旧观测） | **旧“SS+rebar→SS+rebar 必死”被推翻**；至少三个轴：EFI 瞬态/Windows live 几何（10/9 vs 11/9）、休眠态来源、GPU-PV/WSL |
+
+本轮之后剩余 3 个基础空格：单SS→SS+rebar、SS+rebar→单SS、
+SS+rebar→单rebar。其中 (SS+rebar→单rebar) 是 workaround 判据，优先。
+
+**状态形状模型（2026-12-13 修正）**：**匹配形状的重放活**
+（单SS→单SS、单rebar→单rebar）；**跨形状改 BAR1 即死**
+（单rebar→单SS、单SS→单rebar、stock→单rebar）。S4 resume 不重新
+枚举 BAR 资源；恢复 boot 的操作必须保持 hibernated PnP 的 BAR1
+形状。
+
+但 rebar-7 证明“形状”不能只看 unlock 开/关：`SS+rebar→SS+rebar`
+在 10/9 正常态连续两次活，旧轮冷启动建立的 SS+rebar 态却死；说明
+还要看 **休眠态来源**（resume 建立 vs 冷启动建立）、**休眠前 saved
+ReBAR 状态**（`0x88610/0x88bbc/0x88bc0`）和 **GPU-PV/WSL**。
+
+> **2026-12-13 owner 复核**：双解锁态（10/9）在 Windows 里的 live
+> BAR1 报告为 **32G@`0x2000000000`（size_idx 15）**；loader 的
+> `1G@0xc0000000` 只是 EFI 瞬态。当前输出取自 WSL 挂死后的 cold
+> boot；成功 S4 resume 后的即时读数仍需补。若 resume 后也是 32G，
+> 则成功和旧死格的最终孔径相同，不能再用“成功=1G、失败=32G”的
+> 最终几何二分；若 resume 后仍是 1G，则一致性模型保留。旧
+> “SS+rebar→SS+rebar 必死”作废，改为条件格。
+
+- **(单rebar→不解锁)**：**10/9 = 死**（06:07:53 纯 read）；
+  **11/9 = 活且保 BAR**（owner 旧观测，n=1）。该格**依赖 select/
+  几何**，不能把 10/9 的死外推到 11/9。
+- **(单rebar→SS+rebar) = 活**（rebar-7 03:00，10/9）：单 ReBAR
+  休眠后恢复 boot 同时写 pair+SS，`unlock=true`、登录成功。
+- (SS+rebar→不解锁)=死：没有 pair，32G 未恢复；不能证明 SS 单独致死。
+- **(单rebar→单SS)=死**（16:43）：单 ReBAR 冻结态恢复时只跑 SS（pair
+  零写，pre-write stock 256M），登录挂死；同 SS-only 操作 cold boot 活。
+  **SS 不能替代 pair 恢复 ReBAR 冻结态的 32G。** 详见
+  [tu106-s4-rebar-to-ss-1212](../tu106-s4-rebar-to-ss-1212/README.md)。
+- **(stock→单ReBAR)=死**（2026-12-12 16:30 日志，实际 pair-only）：
+  冻结态非必要；**resume boot 的 ReBAR 状态切换本身足以从 stock 挂死**。
+  这条支持“stock PnP 256M vs loader EFI 瞬态 1G、随后 Windows 恢复
+  32G”的过渡不一致分支；不是最终孔径差（最终仍应是 32G）。
+- **(stock→SS+rebar) 待重跑**：16:30 的“负控”因 `rebar_than_tx` typo
+  没有执行 SS，不能记成 SS+rebar 死格。
+- stock 单轴已分离：**(stock→单SS)=活**（owner），**(stock→单ReBAR)=死**
+  （16:30 pair-only 日志）。所以“resume 时只切换 ReBAR 状态”本身足以致死；
+  组合特异与否不靠 stock 行，靠 (SS+rebar→单rebar) workaround 判。
+- (SS+rebar→单rebar) 是 workaround 直接判据。
 
 **与旧观察不矛盾**：此前"32G 过休眠存活"（bar1-scan 轮）证的是**配置寄存器
 值**随镜像恢复，不是**恢复后驱动用大 BAR 工作**的能力。
@@ -500,6 +586,30 @@ GOP 协议实例其实已 Disconnect（日志 `protocols 6 -> 4` 在案），扫
 bugcheck 细节）；复测时值得看 41 事件 XML 的 BugcheckCode（带值 = crash
 dump 路径而非纯挂死）。挂死期只能靠转圈时长与硬盘灯定位。
 
-**当前操作边界**：(SS+rebar → SS+rebar) 格 100% 死（n≈2）。缓解候选：FAQ
-标注"rebar 盘勿休眠"（待空白①裁决后细化处方）；loader rebar 臂遇 warm/
-resume 入口判据时拒绝写入（WPR2 warm 判据先例）。
+**当前操作边界（2026-12-13 修正）**：旧“SS+rebar 同 boot 必死”
+作废——10/9 正常态连续两次活（rebar-7），WSL/GPU-PV 后一次死
+（n=1）。仍成立的是：**跨形状改 BAR1 即死**（stock/单SS → 单rebar、
+单rebar → 单SS）；**10/9 与 11/9 不能混矩阵**（单rebar→不解锁：
+10/9 死、11/9 活且保 BAR）；**GPU-PV/WSL 是第三轴**。S4 恢复仍应
+尽量保持 hibernated BAR1 几何，但“SS+rebar 一致”不是充分条件。
+workaround 待 (SS+rebar → 单rebar) 裁决；loader 的 warm/resume 门
+（PMCSR 非 D0）在本机未触发（S4 恢复入口读 D0），不能作为唯一护栏。
+
+**2026-12-10 增补（`10/9` 轮）**：冷启动 `10/9` 双解锁绿（pair 读回 OK、
+无 floor、Windows 32G）；同一冻结态 S4 恢复再次硬挂死——select=10 与
+11/9 同死（n≈3）→ 当时判“死亡与 select 数值无关”。**2026-12-13 修正**：
+该结论只适用于旧“冷启动 32G 冻结态 + SS+rebar 同 boot”格；rebar-7
+与 11/9 旧观测显示 **(单rebar→不解锁) 依赖 select**（10/9 死、
+11/9 活且保 BAR），不能全局外推。~~仍缺空白①~~ **2026-12-12
+已填**：单 rebar 冻结态 → 纯 read 死、→ 单 rebar 活；SS+rebar 冻结态 →
+纯 read 也死。代码侧事实（2026-12-10 晚核正）：事务的 PM 预检
+`pm_preflight` 在 warm 入口只打印 `PM: WARM ENTRY`，随后**强制 D0 并
+继续**（只有 D0 请求不落实才返回 `EWarm`）——所以 resume boot 上事务不因
+warm 自动退出，而 rebar arm 又在事务之前。已落地修法：rebar pair arm 前
+**只读** PM 能力 + PMCSR，非 D0 即 `REBAR: REFUSED ... state=Dx` 且 pair
+零写（`rebar_then_tx` 时事务照旧走它自己的 D0 逻辑）。**本机 S4 恢复
+入口 PMCSR 实测读 D0，门未触发**（06:04/06:07 日志无 `REFUSED`），
+PMCSR 不能作为本机 resume 判据；需要状态型判据（例如 pre-write BAR1/
+SS 是否已是 hibernated 值）。证据
+[tu106-rebar-10-9-dual-1210](../tu106-rebar-10-9-dual-1210/README.md)、
+[tu106-s4-hang-static](../tu106-s4-hang-static/README.md)。

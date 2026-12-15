@@ -1,0 +1,145 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:02.0-1" from PciRoot(0x0)/Pci(0x2,0x0)/USB(0x0,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:02.0-1" from PciRoot(0x0)/Pci(0x2,0x0)/USB(0x0,0x0)
+[    124ms] INFO : loader::logging: log file \loader.log opened on boot volume
+[    177ms] INFO : loader::logging: nv-uefi-unlocker v2.2.3-acpi.1 (tx builds carry the gated transaction; readonly = console output only)
+[    201ms] INFO : loader: BOOT: logger init returned, main continuing
+[    211ms] INFO : loader: BOOT: diag7 log-commit=0 (0=v2.1.9 default, 1=+marker Close, 2=+create Close; auto-degrades to 0 if the reopen chain refuses)
+[    223ms] INFO : loader: WATCHDOG: disabled
+[    233ms] INFO : loader::banner: ==================================================
+[    235ms] INFO : loader::banner:  nv-uefi-unlocker v2.2.3-acpi.1 (built Sun 2026-12-13 13:24:13 +08:00)
+[    245ms] INFO : loader::banner:  ** TX BUILD: CONTAINS GPU-WRITE PATHS **
+[    254ms] INFO : loader::banner:  transaction: claim->gfw->fwsec->booter->selectors->flr
+[    256ms] INFO : loader::banner:  armed: \i_know_what_i_am_doing.txt = 5s auto-run, any key aborts
+[    258ms] INFO : loader::banner:  multi-GPU: no marker = every supported card in order;
+[    259ms] INFO : loader::banner:             \tx-select-bdf.txt (bb:dd.f) pins exactly one
+[    261ms] INFO : loader::banner:  failure = emergency FLR (per card; the next card still runs)
+[    272ms] INFO : loader::banner: ==================================================
+[    273ms] INFO : loader::banner: PHASE: CONFIRM
+[    282ms] INFO : loader::pci: DIAG-CONSOLE-OUT: handle Handle(0x1e7a7418) has no device path
+[    291ms] INFO : loader::pci: DIAG-CONSOLE-IN: handle Handle(0x1e7a8a98) has no device path
+[    303ms] INFO : loader::pci: DIAG-BOOTVOL: device Handle(0x1e39ea98) uart=false anchor=0000:00:02.0 = 1b36:000d dp=02010c00d041030a0000000001010600000203050600000004012a00010000003f00000000000000c1bf0f0000000000fafd1abe000000000000000000000000...
+[    317ms] INFO : loader::chainload: EARLY: reconnect pass over 6 PciIo handles (NVIDIA display skipped)
+[    349ms] INFO : loader::chainload: EARLY: reconnect pass done
+[    364ms] INFO : loader::keywait: INPUT-SETTLE: ConIn reset ok
+[    366ms] INFO : loader::keywait: INPUT-SETTLE: drained 0 buffered key(s)
+[    669ms] INFO : loader::keywait: INPUT-SETTLE: settle done after 300 ms, discarded 0 key(s), quiet 300 ms, 0 swallowed after suppression
+[    674ms] INFO : loader::preflight: PREFLIGHT: CSM not detected (pure UEFI boot)
+[    682ms] INFO : loader: CONFIRM: armed mode (i_know_what_i_am_doing, marker or tx.ini) - 5s countdown auto-runs, ANY key aborts
+[    697ms] INFO : loader::tx_prep: PREP: enumerate begin
+[    710ms] INFO : loader::pci: PHASE: ENUMERATE (read-only)
+[    725ms] INFO : loader::pci: ENUMERATE: 6 PciIo handles
+[    727ms] INFO : loader::pci: PCI 0000:00:00.0 8086:29c0 class 000600
+[    730ms] INFO : loader::pci: PCI 0000:00:01.0 1234:1111 class 000300
+[    732ms] INFO : loader::pci: PCI 0000:00:02.0 1b36:000d class 000c03
+[    734ms] INFO : loader::pci: PCI 0000:00:1f.0 8086:2918 class 000601
+[    747ms] INFO : loader::pci: PCI 0000:00:1f.2 8086:2922 class 000106
+[    750ms] INFO : loader::pci: PCI 0000:00:1f.3 8086:2930 class 000c05
+[    802ms] INFO : loader::tx_prep: PREP: gop-probe begin
+[    815ms] INFO : loader::gop: PHASE: GOP-PROBE (read-only)
+[    827ms] INFO : loader::gop: GOP-PROBE: 2 GOP handles
+[    829ms] INFO : loader::gop: GOP handle Handle(0x1e663a98): 1280x800 Bgr
+[    832ms] INFO : loader::gop: GOP handle Handle(0x1e7a7418): 1280x800 Bgr
+[    884ms] INFO : loader::tx_prep: PREP: sample begin
+[    897ms] INFO : loader::tx_prep: SAMPLE: no NVIDIA GPU present, skipped (negative control path)
+[    949ms] INFO : loader::tx_prep: PREP: select begin
+[    963ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-select-bdf.txt absent
+[    976ms] INFO : loader::tx_prep: PREP: select found no supported target - asset step will be empty
+[   1041ms] INFO : loader::tx_prep: PREP: assets begin
+[   5705ms] INFO : loader::tx_prep: CONFIRM: 5s armed countdown elapsed - PROCEED (marker file opted in)
+[   5723ms] INFO : loader::chainload: CHAIN-PRE: no preload arm (marker or tx.ini) - preload is opt-in since #198, legacy chain path
+[   5738ms] INFO : loader: TX: no transaction target (selection marker refused, or no supported GPU) - chain-loading unchanged Windows
+[   5754ms] INFO : loader::acpi_patch: ACPI-PATCH: \tx-acpi-patch.txt present - WRITE arm: pinned in-memory ACPI table patches before the OS chain (volatile, replay-per-boot)
+[   5761ms] INFO : loader::acpi_patch: ACPI-PATCH: descriptor REFUSED (Parse("new bytes are not valid hex (max 1024 bytes)")) - no table touched
+[   5772ms] INFO : loader::chainload: PHASE: CHAIN
+[   5785ms] INFO : loader::tx: TX-ASSET-CACHE: cleared 1 entries, 0 bytes handed back to the firmware allocator
+[   5796ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1780000-0x1bb6c000 (419 MiB) type=CONVENTIONAL
+[   5809ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1bb6c000-0x1bb8c000 (0 MiB) type=BOOT_SERVICES_DATA
+[   5824ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1bb8c000-0x1dc99000 (33 MiB) type=CONVENTIONAL
+[   5838ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1dc99000-0x1dd4e000 (0 MiB) type=LOADER_CODE
+[   5852ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1dd4e000-0x1de00000 (0 MiB) type=CONVENTIONAL
+[   5865ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1de00000-0x1e389000 (5 MiB) type=BOOT_SERVICES_DATA
+[   5880ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e389000-0x1e38a000 (0 MiB) type=CONVENTIONAL
+[   5893ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e38a000-0x1e392000 (0 MiB) type=BOOT_SERVICES_DATA
+[   5907ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e392000-0x1e393000 (0 MiB) type=CONVENTIONAL
+[   5921ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e393000-0x1e4d2000 (1 MiB) type=BOOT_SERVICES_DATA
+[   5935ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e4d2000-0x1e5b2000 (0 MiB) type=BOOT_SERVICES_CODE
+[   5951ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e5b2000-0x1e617000 (0 MiB) type=BOOT_SERVICES_DATA
+[   5965ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e617000-0x1e639000 (0 MiB) type=BOOT_SERVICES_CODE
+[   5979ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e639000-0x1e63a000 (0 MiB) type=BOOT_SERVICES_DATA
+[   5994ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e63a000-0x1e650000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6008ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e650000-0x1e652000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6023ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e652000-0x1e660000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6037ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e660000-0x1e667000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6052ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e667000-0x1e66d000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6066ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e66d000-0x1e692000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6080ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e692000-0x1e6ae000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6094ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6ae000-0x1e6af000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6109ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6af000-0x1e6b4000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6124ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6b4000-0x1e6b9000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6139ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6b9000-0x1e6e3000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6154ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6e3000-0x1e6e6000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6168ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6e6000-0x1e6f3000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6182ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6f3000-0x1e6f5000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6196ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e6f5000-0x1e711000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6210ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e711000-0x1e716000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6225ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e716000-0x1e727000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6239ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e727000-0x1e728000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6253ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e728000-0x1e72d000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6291ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e72d000-0x1e72f000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6308ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e72f000-0x1e748000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6326ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e748000-0x1e74d000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6342ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e74d000-0x1e776000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6359ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e776000-0x1e777000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6376ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e777000-0x1e7a1000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6394ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7a1000-0x1e7a3000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6411ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7a3000-0x1e7a7000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6428ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7a7000-0x1e7ab000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6445ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7ab000-0x1e7b6000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6462ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7b6000-0x1e7b9000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6479ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7b9000-0x1e7bd000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6495ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7bd000-0x1e7c1000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6512ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e7c1000-0x1e800000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6529ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1e800000-0x1ea01000 (2 MiB) type=BOOT_SERVICES_DATA
+[   6546ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea01000-0x1ea0a000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6563ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea0a000-0x1ea13000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6580ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea13000-0x1ea1c000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6597ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea1c000-0x1ea1f000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6614ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea1f000-0x1ea37000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6631ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea37000-0x1ea38000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6648ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea38000-0x1ea3d000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6665ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea3d000-0x1ea42000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6682ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1ea42000-0x1eb03000 (0 MiB) type=RUNTIME_SERVICES_DATA
+[   6699ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1eb03000-0x1eb0a000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6718ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1eb0a000-0x1eb0d000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6735ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1eb0d000-0x1eb2e000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6752ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1eb2e000-0x1eb30000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6768ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1eb30000-0x1eb43000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6786ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1eb43000-0x1eb48000 (0 MiB) type=BOOT_SERVICES_DATA
+[   6803ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1eb48000-0x1eb51000 (0 MiB) type=BOOT_SERVICES_CODE
+[   6820ms] INFO : loader::chainload: CHAIN-MEMMAP: 459 MiB conventional / 37 MiB resident (LOADER+BS) below 4GiB, largest block 419 MiB (101 descriptors, 64 shown)
+[   6838ms] INFO : loader::chainload: CHAIN-MEMMAP-TYPES: counted=101/101 reserved=4 loader_code=1 loader_data=0 bs_code=35 bs_data=40 rt_code=1 rt_data=3 conv=10 unusable=0 acpi_reclaim=1 acpi_nv=6 mmio=0 mmio_port=0 pal=0 pmem=0 oem=0 | tiny_conv(<=64KiB): 4 blocks, 0 MiB
+[   6860ms] INFO : loader::chainload: CHAIN-BOOT: BootOrder 3 entries
+[   6876ms] INFO : loader::chainload: CHAIN-BOOT: [0] Boot0000: attrs=0x109 desc=",UiApp" path= node(0x04,0x07,20) node(0x04,0x06,20) END
+[   6895ms] INFO : loader::chainload: CHAIN-BOOT: [1] Boot0001: attrs=0x1 desc="UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:02.0-1" path= node(0x02,0x01,12) node(0x01,0x01,6) node(0x03,0x05,6) END
+[   6913ms] INFO : loader::chainload: CHAIN-BOOT: [2] Boot0002: attrs=0x1 desc=",EFI Internal Shell" path= node(0x04,0x07,20) node(0x04,0x06,20) END
+[   6931ms] INFO : loader::chainload: CHAIN-BOOT: no Windows Boot Manager among the firmware's boot options
+[   6949ms] INFO : loader::chainload: CHAIN: reconnect pass over 6 PciIo handles (NVIDIA display skipped)
+[   6984ms] INFO : loader::chainload: CHAIN: reconnect pass done
+[   6999ms] INFO : loader::chainload: CHAIN: 1 SimpleFileSystem handles
+[   7016ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: 3 entries, self=Boot0001
+[   7033ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [0] Boot0000 matched no SimpleFileSystem volume - prefix nodes: [0] 0x04/0x07/20:c9bdb87cebf8344faaea3ee4af6516a1 [1] 0x04/0x06/20:21aa2c4614760345836e8ab6f4662331
+[   7054ms] INFO : loader::chainload: CHAIN-BOOT: fs[0] Handle(0x1e39ea98) vol=hd(part1,sigfafd1abe) | first divergence node 0 (prefix 40 B, volume 66 B): [0] 0x02/0x01/12:d041030a00000000 [1] 0x01/0x01/6:0002 [2] 0x03/0x05/6:0000 [3] hd(part1,sigfafd1abe)
+[   7074ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [1] Boot0001 is this boot (self) - skipped
+[   7092ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [2] Boot0002 matched no SimpleFileSystem volume (scope 40 B, 2 node(s); full divergence table already printed this boot)
+[   7110ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: no resolvable firmware option - volume scan fallback
+[   7130ms] INFO : loader::chainload: CHAIN: no specific candidate on Handle(0x1e39ea98) (own=true, probes=12)
+[   7147ms] INFO : loader::chainload: CHAIN: generic fallback skipped on own volume Handle(0x1e39ea98)
+[   7163ms] INFO : loader::chainload: CHAIN: no OS loader found on any filesystem.
+[   7179ms] INFO : loader::chainload: CHAIN: unlock is COMPLETE and logged - the GPU is in a normal cold state.
+[   7195ms] INFO : loader::chainload: CHAIN: boot the machine into its UEFI boot menu / built-in shell and
+[   7213ms] INFO : loader::chainload: CHAIN: start the desired OS manually; no further tool action is needed.
+[   7230ms] INFO : loader: CHAIN: failed: NOT_FOUND
+[   7245ms] INFO : loader: FINAL: read-only run complete; nothing was written to the GPU, nothing to restore. Safe to reboot.
+BdsDxe: loading Boot0000 "UiApp" from Fv(7CB8BDC9-F8EB-4F34-AAEA-3EE4AF6516A1)/FvFile(462CAA21-7614-4503-836E-8AB6F4662331)
+BdsDxe: starting Boot0000 "UiApp" from Fv(7CB8BDC9-F8EB-4F34-AAEA-3EE4AF6516A1)/FvFile(462CAA21-7614-4503-836E-8AB6F4662331)
+[2J[01;01H[2J[01;01H[=3h[2J[01;01H[0m[30m[40m[01;01H                                                                                [02;01H                                                                                [03;01H                                                                                [04;01H                                                                                [05;01H                                                                                [06;01H                                                                                [07;01H                                                                                [08;01H                                                                                [09;01H                                                                                [10;01H                                                                                [11;01H                                                                                [12;01H                                                                                [13;01H                                                                                [14;01H                                                                                [15;01H                                                                                [16;01H                                                                                [17;01H                                                                                [18;01H                                                                                [19;01H                                                                                [20;01H                                                                                [21;01H                                                                                [22;01H                                                                                [23;01H                                                                                [24;01H                                                                                [25;01H                                                                                                                                                                [01;01H[0m[34m[47m[01;01H                                                                                [02;01H                                                                                [03;01H                                                                                [04;01H                                                                                [05;01H                                                                                [06;01H                                                                                [01;01H[02;02HStandard PC (Q35 + ICH9, 2009)[03;02Hpc-q35-11.1[03;54H2.00 GHz[04;02Hedk2-stable202408-prebuilt.qemu.org[04;54H512 MB RAM[05;02H[05;54H[06;02H[06;54H[0m[37m[40m[21;01H                                                                                [22;01H                                                                                [23;01H                                                                                [24;01H                                                                                [21;01H[0m[30m[40m[25;53H  [25;54H  [25;55H  [25;56H  [25;57H  [25;58H  [25;59H  [25;60H  [25;61H  [25;62H  [25;63H  [25;64H  [25;65H  [25;66H  [25;67H  [25;68H  [25;69H  [25;70H  [25;71H  [25;72H  [25;73H  [0m[30m[47m[07;01H                                                                                [08;01H                                                                                [09;01H                                                                                [10;01H                                                                                [11;01H                                                                                [12;01H                                                                                [13;01H                                                                                [14;01H                                                                                [15;01H                                                                                [16;01H                                                                                [17;01H                                                                                [18;01H                                                                                [19;01H                                                                                [20;01H                                                                                [07;01H[07;01H                                                                                [0m[37m[40m[08;31H<Standard English>[0m[30m[47m[08;49H         [08;01H   [08;04HSelect Language            [0m[34m[47m[09;01H   [09;04H                                                      [0m[30m[47m[10;01H   [10;02H►[10;04HDevice Manager                                        [11;01H   [11;02H►[11;04HBoot Manager                                          [12;01H   [12;02H►[12;04HBoot Maintenance Manager                              [0m[34m[47m[13;01H   [13;04H                                                      [0m[30m[47m[14;01H   [14;04HContinue                                              [15;01H   [15;04HReset                                                 [16;01H                                                         [17;01H                                                         [18;01H                                                         [19;01H                                                         [20;01H                                                                                [0m[37m[40m[23;02H [22;02H [22;53H                         [22;27H                          [23;53H                           [23;03H↑↓=Move Highlight       [22;03H                        [23;27H<Enter>=Select Entry      [0m[34m[47m[08;58HThis is the option     [09;58Hone adjusts to change  [10;58Hthe language for the   [11;58Hcurrent system         [12;58H                       [13;58H                       [14;58H                       [15;58H                       [16;58H                       [17;58H                       [18;58H                       [19;58H                       [19;80H

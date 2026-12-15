@@ -1,0 +1,14 @@
+# TU106 10de:1f07 boot 2 of the scan->patch ladder (2026-12-15).
+# Source: boot-1 redo scan (loader.log REPORT lines - root-dir file writes
+# were invisible from the Windows side after a hibernate resume; the log
+# ladder carried the report). One CAND: rule-a _OFF@PG00 pick 1,
+# body 0x5df..0x5f9, ev=PGOF - matches the 2026-12-13 gold pin.
+# Table identity: PegSsdt = report index 2 (the refusal notes name the
+# sibling PG01/PG02 as 2/PR on the same table); sha256 below matches the
+# archived docs/evidence/tu106-1f07-acpi-dump/ssdt-02.aml byte-for-byte.
+# (Written by hand: --from-scan refuses old-format reports over >1 tables
+# by design; loader builds from this boot onward emit `table N` in CAND.)
+mode patch
+table SSDT PegSsdt
+sha256 0ee15c262788877bc77c41ffede48dc9dae4b72f5a5e9b640e5448d6bbf3633c
+edit method _OFF parent PG00 pick 1

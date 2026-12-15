@@ -1,0 +1,9 @@
+i_know_what_i_am_doing = 0
+output = normal
+wpr = small
+rebar = 10/9
+rebar_then_tx
+reconnect = off
+preserve_log
+flush_lines = 1
+chain_target = \EFI\Microsoft\Boot\bootmgfw.efi
