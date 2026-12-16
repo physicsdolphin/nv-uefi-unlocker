@@ -251,14 +251,6 @@ pub enum RebarSetting {
     Pair { select: u32, advertise: u32 },
 }
 
-/// `\tx.ini` `rebar_fit` mode: `log` only prints the platform plan,
-/// `enforce` lets the loader cap the advertise/select pair (Stage A).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RebarFit {
-    Log,
-    Enforce,
-}
-
 /// `\tx.ini` `acpi_patch` tier gate over the `\tx-acpi-patch.txt` arm
 /// (2026-12-15): `scan` = the read-only classification tier (the arm
 /// runs even without the marker file - a scan needs no content), `patch`
@@ -331,8 +323,6 @@ pub struct Resolved {
     pub native_gop: Option<String>,
     pub rebar: Option<RebarSetting>,
     pub rebar_route: Option<RebarRoute>,
-    /// `Some` = the platform preflight may enforce the rung.
-    pub rebar_fit: Option<RebarFit>,
     /// `Some` = the ACPI-PATCH arm tier is pinned from ini (`scan`/
     /// `patch`); the loader folds this with the descriptor file's own
     /// `mode` line at the arm site (disagreement = arm refusal).
@@ -389,7 +379,6 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_route" => &["\\tx-rebar-ecam.txt"],
         "rebar_gop" => &["\\tx-rebar-gop.txt"],
         "rebar_then_tx" => &["\\tx-rebar-then-tx.txt"],
-        "rebar_fit" => &["\\tx-rebar-fit-enforce.txt"],
         "rebar_place" => &["\\tx-rebar-place.txt"],
         // Ini-only arms on purpose (the agitate_stage precedent): no
         // marker-file fast path for the expansion surface.
@@ -474,24 +463,57 @@ fn num_value(e: &Entry, min: u64, max: u64, errs: &mut Vec<String>) -> Option<u6
     }
 }
 
-/// `rebar_place_at = <hexbase>/<hexlen>` (e.g. `0x2000000000/0x800000000`
-/// = a 32 GiB pool at 128 GiB): the operator-asserted host-decode pool
+/// Parse one byte-size token used by the human-friendly ReBAR inputs:
+/// `0x<hex>` (bytes), or a decimal number with an `MB`/`GB` suffix
+/// (case-insensitive; binary units: 1 MB = 2^20, 1 GB = 2^30 bytes - the
+/// Windows/address-space convention, e.g. 128GB = 0x2000000000).
+fn parse_byte_size(s: &str) -> Option<u64> {
+    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if h.is_empty() {
+            return None;
+        }
+        return u64::from_str_radix(h, 16).ok();
+    }
+    let up = s.to_ascii_uppercase();
+    let (digits, mult) = if let Some(d) = up.strip_suffix("GB") {
+        (d, 1u64 << 30)
+    } else if let Some(d) = up.strip_suffix("MB") {
+        (d, 1u64 << 20)
+    } else {
+        return None;
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()?.checked_mul(mult)
+}
+
+/// Exact power-of-two MiB size -> ReBAR size_idx (`1 MiB << idx`).
+fn size_token_to_idx(bytes: u64) -> Option<u32> {
+    if bytes < (1 << 20) || !bytes.is_power_of_two() {
+        return None;
+    }
+    let idx = bytes.trailing_zeros() - 20;
+    (idx <= 63).then_some(idx)
+}
+
+/// `rebar_place_at = <base>/<len>` (each side bytes): a host-decode pool
 /// that bounds Stage B expansion when the EFI-readable descriptors are
-/// allocations, not capacity (the Z170-A 289 MiB lesson). Both sides hex
-/// with the 0x prefix - a decimal 64-bit address is too easy to misread.
+/// allocations, not capacity (the Z170-A 289 MiB lesson). Each side takes
+/// `0x<hex>` bytes or a human-friendly `<n>GB` / `<n>MB` (binary units,
+/// e.g. `128GB/64GB` == `0x2000000000/0x1000000000`).
 fn parse_place_at(v: &str, line: u32, errs: &mut Vec<String>) -> Option<(u64, u64)> {
     let mut bad = |why: &str| {
         errs.push(format!(
-            "{INI_PATH} line {line}: rebar_place_at wants '<hexbase>/<hexlen>' (0x-prefixed, e.g. 0x2000000000/0x800000000), got '{v}' - {why}"
+            "{INI_PATH} line {line}: rebar_place_at wants '<base>/<len>' where each side is 0x<hex> bytes or <n>GB / <n>MB (1GB = 2^30 bytes, e.g. 128GB/64GB or 0x2000000000/0x1000000000), got '{v}' - {why}"
         ));
     };
     let Some((b, l)) = v.split_once('/') else {
         bad("no '/' separator");
         return None;
     };
-    let hex = |s: &str| s.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok());
-    let (Some(base), Some(len)) = (hex(b), hex(l)) else {
-        bad("hex parse failed");
+    let (Some(base), Some(len)) = (parse_byte_size(b), parse_byte_size(l)) else {
+        bad("size parse failed");
         return None;
     };
     if base == 0 || len == 0 || base.checked_add(len.saturating_sub(1)).is_none() {
@@ -499,6 +521,70 @@ fn parse_place_at(v: &str, line: u32, errs: &mut Vec<String>) -> Option<(u64, u6
         return None;
     }
     Some((base, len))
+}
+
+/// Left side of `rebar = <target>/<advertise>`: `0` (do not write the
+/// select), a decimal size_idx 1..=19, or a size token (`512MB`, `2GB`,
+/// `32GB`) converted to its exact `1 MiB << idx` index.
+fn parse_rebar_select(text: &str) -> Result<u32, String> {
+    if text == "0" {
+        return Ok(0);
+    }
+    if let Ok(n) = text.parse::<u32>() {
+        return if (1..=19).contains(&n) {
+            Ok(n)
+        } else {
+            Err(format!(
+                "rebar target '{text}' out of range: size_idx wants 0..=19 (0 = don't write)"
+            ))
+        };
+    }
+    if let Some(bytes) = parse_byte_size(text) {
+        return match size_token_to_idx(bytes) {
+            Some(idx) if (1..=19).contains(&idx) => Ok(idx),
+            Some(_) => Err(format!(
+                "rebar target '{text}' out of range: aperture size_idx must be 1..=19 (2MB..=512GB)"
+            )),
+            None => Err(format!(
+                "rebar target '{text}' is not a power-of-two MB/GB size (e.g. 512MB, 2GB)"
+            )),
+        };
+    }
+    Err(format!(
+        "rebar target '{text}' is neither a size_idx (0..=19) nor a size like 2GB/512MB"
+    ))
+}
+
+/// Right side of `rebar = <target>/<advertise>`: `0` (do not write the
+/// advertise field), a decimal field 1..=15, or the advertised top size
+/// (`128MB`..=`2TB`, e.g. `32GB` -> field 9, `2GB` -> field 5).
+fn parse_rebar_advertise(text: &str) -> Result<u32, String> {
+    if text == "0" {
+        return Ok(0);
+    }
+    if let Ok(n) = text.parse::<u32>() {
+        return if n <= 15 {
+            Ok(n)
+        } else {
+            Err(format!(
+                "rebar advertise '{text}' out of range: field wants 0..=15 (0 = don't write)"
+            ))
+        };
+    }
+    if let Some(bytes) = parse_byte_size(text) {
+        return match size_token_to_idx(bytes) {
+            Some(top) if (7..=21).contains(&top) => Ok(top - 6),
+            Some(_) => Err(format!(
+                "rebar advertise '{text}' out of range: advertised top must be 128MB..=2TB"
+            )),
+            None => Err(format!(
+                "rebar advertise '{text}' is not a power-of-two MB/GB size (e.g. 32GB, 2GB)"
+            )),
+        };
+    }
+    Err(format!(
+        "rebar advertise '{text}' is neither a field (0..=15) nor a size like 32GB/2GB"
+    ))
 }
 
 /// Validate the parsed entries against the arm schema and detect
@@ -610,12 +696,6 @@ pub fn resolve(
                     .and_then(|v| parse_place_at(v, e.line, &mut errs));
             }
             "rebar_force" => r.rebar_force = flag_value(e, &mut errs).unwrap_or(false),
-            "rebar_fit" => {
-                r.rebar_fit = enum_value(e, &["log", "enforce"], &mut errs).map(|s| match s {
-                    "enforce" => RebarFit::Enforce,
-                    _ => RebarFit::Log,
-                });
-            }
             "acpi_patch" => {
                 // Gate over \tx-acpi-patch.txt (scan = read-only tier,
                 // patch = pinned-descriptor write tier, all = descriptor-
@@ -689,44 +769,32 @@ pub fn resolve(
                     "read" => Some(RebarSetting::Read),
                     "scan" => Some(RebarSetting::Scan),
                     _ => {
-                        // Grammar is ALWAYS "<target>/<advertise>"; 0 on a
-                        // side = do not write that side, "0/0" = skip the
-                        // whole arm. Bare ("11") and half-slash ("9/", "/9")
-                        // forms are refused - with 0 meaning "skip", there is
-                        // no reason to keep three spellings for one intent.
-                        // target 1..=19, advertise 0..=15.
+                        // Grammar is ALWAYS "<target>/<advertise>"; each
+                        // side is either a size_idx (target 0..=19,
+                        // advertise field 0..=15) or a human-sized token
+                        // (left = selected aperture, right = advertised
+                        // top; e.g. 2GB/32GB == 11/9, 32GB/32GB == 15/9).
+                        // 0 on a side = do not write that side, "0/0" =
+                        // skip the whole arm. Bare ("11") and half-slash
+                        // ("9/", "/9") forms are refused.
                         let Some((s, a)) = v.split_once('/') else {
                             errs.push(format!(
-                                "{INI_PATH} line {}: rebar wants 'read', 'scan' or '<target>/<advertise>' (0 = don't write that side, e.g. '{v}/0' or '0/0'), got '{v}'",
+                                "{INI_PATH} line {}: rebar wants 'read', 'scan' or '<target>/<advertise>' (size_idx or sizes like 2GB/32GB; 0 = don't write that side, e.g. '{v}/0' or '0/0'), got '{v}'",
                                 e.line
                             ));
                             return None;
                         };
-                        let bad = |what: &str, got: &str, lo: u32, hi: u32| {
-                            format!(
-                                "{INI_PATH} line {}: rebar {what} '{got}' out of range {lo}..={hi}",
-                                e.line
-                            )
+                        let sel = match parse_rebar_select(s) {
+                            Ok(x) => x,
+                            Err(why) => {
+                                errs.push(format!("{INI_PATH} line {}: {why}", e.line));
+                                return None;
+                            }
                         };
-                        let (sel, adv) = match (s.parse::<u32>(), a.parse::<u32>()) {
-                            (Ok(sel), Ok(adv))
-                                if (0..=19).contains(&sel) && (0..=15).contains(&adv) =>
-                            {
-                                (sel, adv)
-                            }
-                            (Ok(sel), _) if sel > 19 => {
-                                errs.push(bad("target", s, 0, 19));
-                                return None;
-                            }
-                            (_, Ok(adv)) if adv > 15 => {
-                                errs.push(bad("advertise", a, 0, 15));
-                                return None;
-                            }
-                            _ => {
-                                errs.push(format!(
-                                    "{INI_PATH} line {}: rebar wants '<target>/<advertise>' as plain decimals, got '{v}'",
-                                    e.line
-                                ));
+                        let adv = match parse_rebar_advertise(a) {
+                            Ok(x) => x,
+                            Err(why) => {
+                                errs.push(format!("{INI_PATH} line {}: {why}", e.line));
                                 return None;
                             }
                         };
@@ -937,12 +1005,45 @@ mod tests {
     }
 
     #[test]
-    fn rebar_fit_and_place_shapes() {
-        assert_eq!(resolve_ok("rebar_fit = log").rebar_fit, Some(RebarFit::Log));
+    fn rebar_accepts_human_size_inputs() {
+        // Left = selected aperture size; right = advertised top size.
         assert_eq!(
-            resolve_ok("rebar_fit = enforce").rebar_fit,
-            Some(RebarFit::Enforce)
+            resolve_ok("rebar = 32GB/32GB").rebar,
+            Some(RebarSetting::Pair { select: 15, advertise: 9 })
         );
+        assert_eq!(
+            resolve_ok("rebar = 2GB/32GB").rebar,
+            Some(RebarSetting::Pair { select: 11, advertise: 9 })
+        );
+        assert_eq!(
+            resolve_ok("rebar = 512MB/32GB").rebar,
+            Some(RebarSetting::Pair { select: 9, advertise: 9 })
+        );
+        assert_eq!(
+            resolve_ok("rebar = 32GB/2GB").rebar,
+            Some(RebarSetting::Pair { select: 15, advertise: 5 })
+        );
+        assert_eq!(
+            resolve_ok("rebar = 0/32GB").rebar,
+            Some(RebarSetting::Pair { select: 0, advertise: 9 })
+        );
+        assert_eq!(
+            resolve_ok("rebar = 2GB/0").rebar,
+            Some(RebarSetting::Pair { select: 11, advertise: 0 })
+        );
+        assert_eq!(
+            resolve_ok("rebar = 32gb/32gb").rebar,
+            Some(RebarSetting::Pair { select: 15, advertise: 9 })
+        );
+        // non-power-of-two / below the smallest representable rung / bare:
+        assert!(!resolve_err("rebar = 3GB/32GB").is_empty());
+        assert!(!resolve_err("rebar = 1MB/32GB").is_empty());
+        assert!(!resolve_err("rebar = 2GB/64MB").is_empty());
+        assert!(!resolve_err("rebar = 2GB").is_empty());
+    }
+
+    #[test]
+    fn rebar_place_and_force_shapes() {
         assert!(resolve_ok("rebar_place").rebar_place);
         assert!(resolve_ok("rebar_place = true").rebar_place);
         assert!(!resolve_ok("rebar_place = false").rebar_place);
@@ -950,9 +1051,11 @@ mod tests {
         assert!(resolve_ok("rebar_force = true").rebar_force);
         assert!(!resolve_ok("rebar_force = false").rebar_force);
         // unknown values are refusals, not silent defaults
-        assert!(!resolve_err("rebar_fit = maybe").is_empty());
         assert!(!resolve_err("rebar_place = perhaps").is_empty());
         assert!(!resolve_err("rebar_force = perhaps").is_empty());
+        // rebar_fit was removed: the key is now an unsupported-key warning
+        // (no effect) and its marker no longer conflicts with anything.
+        assert_eq!(markers_for("rebar_fit"), &[] as &[&str]);
     }
 
     #[test]
@@ -963,7 +1066,7 @@ mod tests {
         assert!(!resolve_ok("rebar_expand = false").rebar_expand);
         assert!(!resolve_err("rebar_expand = perhaps").is_empty());
         assert_eq!(markers_for("rebar_expand"), &[] as &[&str]);
-        // rebar_place_at: pinned ceiling pool, hex/hex with 0x required.
+        // rebar_place_at: pinned ceiling pool, 0x hex bytes or human GB/MB.
         assert_eq!(
             resolve_ok("rebar_place_at = 0x2000000000/0x800000000").rebar_place_at,
             Some((0x2000_0000_00, 0x8_0000_0000))
@@ -972,10 +1075,30 @@ mod tests {
             resolve_ok("rebar_place_at = 0x4000000000/0x100000000").rebar_place_at,
             Some((0x4000_0000_00, 0x1_0000_0000))
         );
+        assert_eq!(
+            resolve_ok("rebar_place_at = 128GB/64GB").rebar_place_at,
+            Some((0x2000_0000_00, 0x1000_0000_00))
+        );
+        assert_eq!(
+            resolve_ok("rebar_place_at = 128gb/64gb").rebar_place_at,
+            Some((0x2000_0000_00, 0x1000_0000_00))
+        );
+        assert_eq!(
+            resolve_ok("rebar_place_at = 0x2000000000/64GB").rebar_place_at,
+            Some((0x2000_0000_00, 0x1000_0000_00))
+        );
+        assert_eq!(
+            resolve_ok("rebar_place_at = 512MB/2GB").rebar_place_at,
+            Some((0x2000_0000, 0x8000_0000))
+        );
         assert_eq!(resolve_ok("rebar = read").rebar_place_at, None);
         assert_eq!(markers_for("rebar_place_at"), &[] as &[&str]);
-        // decimal / missing 0x / missing side / zero / overflow: refusals
+        // decimal without unit / missing side / zero / overflow: refusals
         assert!(!resolve_err("rebar_place_at = 2000000000/800000000").is_empty());
+        assert!(!resolve_err("rebar_place_at = 0GB/64GB").is_empty());
+        assert!(!resolve_err("rebar_place_at = 128GB/0").is_empty());
+        assert!(!resolve_err("rebar_place_at = 1.5GB/2GB").is_empty());
+        assert!(!resolve_err("rebar_place_at = 999999999999GB/2GB").is_empty());
         assert!(!resolve_err("rebar_place_at = 0x2000000000").is_empty());
         assert!(!resolve_err("rebar_place_at = 0x0/0x1000").is_empty());
         assert!(!resolve_err("rebar_place_at = 0xffffffffffffffff/0x10").is_empty());

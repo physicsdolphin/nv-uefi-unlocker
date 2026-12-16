@@ -280,7 +280,7 @@ pub struct ArmDecision {
     pub plan: RungPlan,
 }
 
-/// `enforce == false` (the default `rebar_fit = log`) always returns the
+/// `enforce == false` (the loader's always-read-only Stage A path) always returns the
 /// requested pair untouched: Stage A only observes. `enforce == true`
 /// writes the largest fitting rung, or nothing at all when no rung fits or
 /// the model's confidence is too low to authorize it (fail-closed: the

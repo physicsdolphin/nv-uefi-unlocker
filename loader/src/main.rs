@@ -647,14 +647,13 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // Stage A platform preflight (2026-12): read-only, BEFORE claim/SBR.
     // It parses the config-space bridge windows (authoritative) plus the
     // ACPI _CRS (hint), computes the demand the advertisement creates and
-    // the fitting rung, and logs PLATFORM-* lines. `rebar_fit = enforce`
-    // uses the plan; the default log mode keeps the requested pair.
-    // A refusal here costs neither the claim nor the SBR/black screen.
+    // the fitting rung, and logs PLATFORM-* lines. It never changes the
+    // requested pair (rebar_fit/its enforce arm were removed 2026-12-16;
+    // rebar_force is only the separate floor-guard diagnostic).
     let mut rebar_pair = match rebar_setting {
         Some(txini::RebarSetting::Pair { select, advertise }) => Some((select, advertise)),
         _ => None,
     };
-    let mut rebar_skip = false;
 
     // Warm/resume entry gate (2026-12-10): the S4 resume boot re-runs this
     // loader (owner-confirmed - the hang log was overwritten by the next
@@ -700,23 +699,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // to plan, so let the existing no-write arm run unchanged.
     if let Some((select, advertise)) = rebar_pair.filter(|&(s, a)| s != 0 || a != 0) {
         let turing = asset_family(g.device_id).map(tx::family_is_turing).unwrap_or(false);
-        let enforce = config::rebar_fit_enforce();
-        let decision = platform::preflight(&pci, g, select as u8, advertise as u8, turing, enforce);
-        rebar_pair = decision.pair.map(|(s, a)| (s as u32, a as u32));
-        if enforce && decision.pair.is_none() {
-            info!(
-                "REBAR-PREFLIGHT: enforce refuses the rebar arm (limit {:?}, fits={}, \
-                 enforceable={}) - no rebar writes this boot; the unlock transaction (if \
-                 armed) continues",
-                decision.plan.limit, decision.plan.fits, decision.plan.enforceable
-            );
-            rebar_skip = true;
-        }
-    }
-    if rebar_skip && !rebar_then_tx {
-        info!("REBAR-PREFLIGHT: rebar-only arm refused - handing off without GPU writes");
-        tx::handoff_out(&pci);
-        return CardOutcome::Attempted;
+        platform::preflight(&pci, g, select as u8, advertise as u8, turing);
     }
 
     // rebar_then_tx (2026-11-24): run the rebar pair AND the full unlock

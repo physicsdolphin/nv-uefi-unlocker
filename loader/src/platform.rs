@@ -26,7 +26,7 @@ use uefi::Identify;
 use crate::pci::{FoundGpu, PciIo};
 use reswin::crs::{prefetch64_windows, Confidence};
 use reswin::map::{merge_windows, Window};
-use reswin::plan::{decide_arm, plan_rung, ArmDecision, Limit, PlanInput, RungPlan};
+use reswin::plan::{plan_rung, Limit, PlanInput, RungPlan};
 use reswin::{best_static_crs, FOUR_GIB};
 
 #[derive(Clone, Copy)]
@@ -574,36 +574,20 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
     PlacementScan { chain, used, avoid, behind_bars, host_pools, crs_conf, crs_pool }
 }
 
-/// Run the read-only preflight for one GPU. Returns the arm decision; the
-/// caller writes `decision.pair` (or skips the rebar arm when it is None).
-/// `enforce = false` (the default `rebar_fit = log`) always keeps the
-/// requested pair.
+/// Run the read-only preflight for one GPU: prints the PLATFORM-*
+/// diagnostics and never changes the requested pair (the old rebar_fit
+/// enforce arm was removed 2026-12-16; rebar_force is only the separate
+/// floor-guard diagnostic).
 pub fn preflight(
     pci: &PciIo,
     gpu: &FoundGpu,
     requested_select: u8,
     requested_adv: u8,
     turing: bool,
-    enforce: bool,
-) -> ArmDecision {
+) {
     let Some((seg, bus, dev, fun)) = pci.get_location() else {
         info!("PLATFORM: target PciIo has no location - preflight skipped");
-        return decide_arm(
-            &PlanInput {
-                requested_select,
-                requested_adv,
-                bar1_base: 0,
-                current_top_idx: 0,
-                pools: &[],
-                used: &[],
-                factory_select: 8,
-                factory_adv: 2,
-                turing,
-                confidence: Confidence::Low,
-                allow_relocate: false,
-            },
-            enforce,
-        );
+        return;
     };
     let bar1_lo = pci.config_read_u32(0x14);
     let bar1_hi = pci.config_read_u32(0x18);
@@ -664,7 +648,9 @@ pub fn preflight(
         crs_pool
     );
 
-    let placed = crate::config::flag(crate::config::FlagArm::RebarPlace);
+    let placed = crate::config::flag(crate::config::FlagArm::RebarPlace)
+        || crate::config::rebar_expand()
+        || crate::config::rebar_place_at().is_some();
     let static_input = PlanInput {
         requested_select,
         requested_adv,
@@ -733,23 +719,6 @@ pub fn preflight(
         }
     }
 
-    // Enforce only against a known host aperture. Clamping from an
-    // assigned window kills working recipes (field: 10/9 off a 288 MiB
-    // assigned window delivered 32G through the OS).
-    let decision = if enforce {
-        if host_known {
-            decide_arm(&os_input, true)
-        } else {
-            info!(
-                "REBAR-PREFLIGHT: enforce requested but the host aperture is unreadable - \
-                 keeping the requested pair (log mode for this boot)"
-            );
-            decide_arm(&static_input, false)
-        }
-    } else {
-        decide_arm(&static_input, false)
-    };
-
     if bar1_base < FOUR_GIB && requested_adv > 2 {
         match &os_plan {
             Some(p) if p.fits => info!(
@@ -765,9 +734,8 @@ pub fn preflight(
             ),
             None => info!(
                 "PLATFORM-NOTE: BAR1 base {bar1_base:#x} is below 4G; host aperture unreadable, so \
-                 re-placement is unknown - keep log mode and check ssdiag --platform-window in Windows"
+                 re-placement is unknown - check ssdiag --platform-window in Windows"
             ),
         }
     }
-    decision
 }

@@ -96,12 +96,12 @@ loader/src/platform.rs
 
 ## 5. loader 行为
 
-默认 `rebar_fit = log`：预检只打印，请求 pair 原样写入——Stage A 是观测层，
-不改变既有现场行为。`rebar_fit = enforce`：
-
-- 有可放置档 → 把 `(select, advertise)` 收到计划档（例如 `15/10` → `15/9`）；
-- 无可放置档或置信度低 → **整个 rebar 臂零写跳过**；若 `rebar_then_tx` 同时武装，
-  解锁事务继续（两个臂解耦）。
+Stage A 固定只读（2026-12-16 起）：预检只打印 `PLATFORM-*`，请求 pair 原样
+写入，不改变既有现场行为。旧的 `rebar_fit` 键（`log`/`enforce`）及
+`\tx-rebar-fit-enforce.txt` 已移除——预检收档/跳过会误杀 Windows 会重仲裁
+根桥的已证配方（Z170-A 288 MiB 已分配窗仍交付 32G），现只作观测层。
+`rebar_force` 是另一个东西：跳过 `tx-rebar` floor 守卫的诊断臂，不是预检
+收档模式（仅隔离判据，可能挂死，挂了断电、同会话不重试）。
 
 日志行（2026-12-10 实现，`escape` 前的原始串）：
 
@@ -119,8 +119,8 @@ PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place 
 `fits=false` 是**预期**的（EFI 时基址 3G、父桥只给 288 MiB）；OS 计划把档位
 压到 256 MiB（`limit=WindowTooSmall`）——因为 EFI 可见的根桥范围也只有
 ~545 MiB，而同一 boot 的 Windows 之后仍交付 32G。这说明 **EFI 时没有任何
-读数能预测 OS 的最终池**；`enforce` 在这类平台上若生效会误杀配方，默认
-保持 `log`。两个计划都打印，避免把"EFI 可见范围"误读成"容量"。
+读数能预测 OS 的最终池**；旧的 enforce 臂在这类平台上会误杀配方（已随
+`rebar_fit` 移除）。两个计划都打印，避免把"EFI 可见范围"误读成"容量"。
 
 **写入侧护栏（`rebar_check_target`，2026-12-10 修订）**：rebar arm 在任何写之前
 仍读 BAR1 base，但规则从"target 必须整除基址"改为**只拒绝 floor==0**：

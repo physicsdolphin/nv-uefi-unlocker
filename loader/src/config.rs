@@ -371,17 +371,6 @@ pub fn flag(arm: FlagArm) -> bool {
     ini().is_some_and(|r| arm.from_ini(r)) || probe(arm.marker())
 }
 
-/// Stage A ReBAR fit mode: `rebar_fit = enforce` in `\tx.ini`, or the
-/// legacy marker `\tx-rebar-fit-enforce.txt`. The ini-only `log` value
-/// (and the absence of both) keeps the historical requested pair.
-/// Consumed only by the gated rebar arm (diag); the default binary has no
-/// rebar path to guard.
-#[cfg(feature = "diag")]
-pub fn rebar_fit_enforce() -> bool {
-    ini().is_some_and(|r| matches!(r.rebar_fit, Some(txini::RebarFit::Enforce)))
-        || probe("\\tx-rebar-fit-enforce.txt")
-}
-
 /// Stage B expansion tier (`rebar_expand = true`, ini-only by design):
 /// beyond in-window placement, allow REPROGRAMMING the parent root
 /// port's prefetchable window within a validated host-decode ceiling.
@@ -393,7 +382,8 @@ pub fn rebar_expand() -> bool {
 }
 
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
-/// <hexbase>/<hexlen>`, ini-only): the host-decode window the expansion
+/// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
+/// the host-decode window the expansion
 /// may grow into, pinned from field-proven evidence
 /// (`ssdiag --platform-window`) because the EFI-readable root-bridge
 /// descriptors are allocations, not capacity (Z170-A 289 MiB lesson).
