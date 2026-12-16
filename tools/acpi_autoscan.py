@@ -66,6 +66,22 @@ import struct
 import sys
 
 HDR = 36
+# Mirror loader/src/acpi_scan_core.rs caps so host classification and the
+# boot scanner fail closed at the same limits (Q34).
+MAX_TABLE = 16 * 1024 * 1024
+MAX_CONTAINERS = 2048
+MAX_RAW_CONTAINERS = 32768
+MAX_METHODS = 8192
+MAX_ADR_ENTRIES = 256
+MAX_ANCHORS = 256
+MAX_NAMED_NAMES = 16384
+MAX_TARGETS = 64
+MAX_PATH_SEGS = 16
+MAX_CHAIN = 24
+# Mirror loader/src/acpi_patch_core.rs descriptor caps (Q44).
+MAX_DESCS = 16
+MAX_EDITS = 128
+MAX_EDIT_BYTES = 1024
 METHOD_OP = 0x14
 NAME_OP = 0x08
 SCOPE_OP = 0x10
@@ -107,6 +123,15 @@ EVIDENCE_VOCAB = {
 
 def die(msg):
     sys.exit(f"acpi_autoscan: {msg}")
+
+
+def _check_meta_text(sig, oem_tid, where):
+    """Q98: reject control/non-ASCII table metadata before it reaches a
+    line-oriented descriptor or report parser."""
+    if len(sig) != 4 or any(ord(c) < 0x21 or ord(c) > 0x7e for c in sig):
+        die(f"{where}: signature contains control/non-printable/space character: {sig!r} - refusing")
+    if any(ord(c) < 0x20 or ord(c) > 0x7e for c in oem_tid):
+        die(f"{where}: OEM table id contains control/non-printable character: {oem_tid!r} - refusing")
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +177,7 @@ def parse_name(buf, off):
         prefix = "\\"
         off += 1
     while off < len(buf) and buf[off] == 0x5E:
+        prefix += "^"
         off += 1
     if off >= len(buf):
         return "", off + 1 - start
@@ -172,6 +198,8 @@ def parse_name(buf, off):
             return None, 0
         n = buf[off]
         off += 1
+        if n == 0 or n > MAX_PATH_SEGS:
+            return None, 0
         segs = []
         for i in range(n):
             s = name_seg(buf, off + 4 * i)
@@ -226,7 +254,7 @@ def skip_term_arg(buf, off):
 def table_meta(buf):
     sig = buf[0:4].decode("ascii", "replace")
     (length,) = struct.unpack_from("<I", buf, 4)
-    oem_tid = buf[16:24].decode("ascii", "replace").rstrip("\x00 ").strip()
+    oem_tid = buf[16:24].decode("ascii", "replace").rstrip("\x00 ")
     return sig, length, oem_tid
 
 
@@ -509,7 +537,11 @@ def walk_termlist(buf, start, end, depth=0, lenient=False):
 
 def raw_containers(buf):
     out = []
+    truncated = False
     for off in range(HDR, len(buf) - 8):
+        if len(out) >= MAX_RAW_CONTAINERS:
+            truncated = True
+            break
         b0 = buf[off]
         if b0 == SCOPE_OP:
             pl = pkg_length(buf, off + 1)
@@ -540,7 +572,7 @@ def raw_containers(buf):
             if start > off + length:
                 continue
             out.append(Obj(kind, name, off, start, off + length, lin=False))
-    return out
+    return out, truncated
 
 
 def build_forest(containers):
@@ -579,18 +611,33 @@ def chain_path(chain):
     return "\\" + ".".join(f"{k}:{n}" for k, n in reversed(chain)) if chain else "\\<root>"
 
 
-def chain_segs(chain):
-    """Fully-qualified path as a tuple of bare NameSegs, root-first.
-    A name starting with RootChar resets the accumulation (absolute)."""
+def chain_segs_checked(chain):
+    """Fully-qualified path as a tuple of bare NameSegs, root-first, plus
+    whether MAX_PATH_SEGS truncated it. Leading RootChar resets the
+    accumulation; each leading ^ pops one parent level (Rust twin)."""
     parts = []
     for _, n in reversed(chain):
-        absolute = n.startswith("\\")
-        segs = [x for x in n.lstrip("\\^").split(".") if x]
+        rest = n
+        absolute = rest.startswith("\\")
         if absolute:
-            parts = segs
-        else:
-            parts.extend(segs)
-    return tuple(parts)
+            rest = rest[1:]
+        parents = 0
+        while rest.startswith("^"):
+            parents += 1
+            rest = rest[1:]
+        if absolute:
+            parts = []
+        for _ in range(parents):
+            if parts:
+                parts.pop()
+        parts.extend(x for x in rest.split(".") if x)
+    truncated = len(parts) > MAX_PATH_SEGS
+    return tuple(parts[:MAX_PATH_SEGS]), truncated
+
+
+def chain_segs(chain):
+    """Fully-qualified path as a tuple of bare NameSegs, root-first."""
+    return chain_segs_checked(chain)[0]
 
 
 def chain_names(chain):
@@ -611,9 +658,19 @@ def chain_names(chain):
 class TableScan:
     def __init__(self, path):
         self.path = path
-        self.buf = open(path, "rb").read()
+        with open(path, "rb") as f:
+            self.buf = f.read()
+        if len(self.buf) < HDR or len(self.buf) > MAX_TABLE:
+            die(f"table {path}: length {len(self.buf)} outside {HDR}..={MAX_TABLE}")
         self.sig, self.length, self.oem_tid = table_meta(self.buf)
+        _check_meta_text(self.sig, self.oem_tid, f"table {path}")
+        if self.length != len(self.buf):
+            die(
+                f"table {path}: header length {self.length} != file size "
+                f"{len(self.buf)} (pass the exact table dump)"
+            )
         self.sha = hashlib.sha256(self.buf).hexdigest()
+        self.checksum_ok = (sum(self.buf) & 0xFF) == 0
         self.linear, self.degraded = walk_termlist(self.buf, HDR, len(self.buf))
         self.tail = []
         if self.degraded:
@@ -621,10 +678,29 @@ class TableScan:
             if tail_start < len(self.buf):
                 self.tail, _ = walk_termlist(self.buf, tail_start, len(self.buf),
                                              lenient=True)
-        self.raw_objs, self.raw_parent, self.raw_bad = build_forest(raw_containers(self.buf))
-        self.methods = scan_methods(self.buf)
-        self.adrs = scan_named_names(self.buf)
+        raw, self.raw_truncated = raw_containers(self.buf)
+        self.raw_objs, self.raw_parent, self.raw_bad = build_forest(raw)
+        (self.methods, self.methods_truncated, self.adrs,
+         self.adrs_truncated, self.opaque_truncated,
+         self.data_segs) = scan_structure(self.buf)
         self.prs = [o for o in self.linear + self.tail if o.kind == "PowerRes"]
+        containers = [o for o in self.linear + self.tail
+                      if o.kind in ("Scope", "Device", "Processor", "PowerRes", "ThermalZone")]
+        # Q76: immutable _ADR map computed once at scan time (and Q74:
+        # Method(_ADR) bodies parsed structurally by CallWalker).
+        (self._adr_map, self.adr_map_truncated,
+         self.adr_method_failure_count,
+         self.adr_method_failure_first) = self._compute_adr_map()
+        self.path_truncated = self._compute_path_truncated()
+        self.truncated = (
+            self.raw_truncated
+            or self.methods_truncated
+            or self.opaque_truncated
+            or self.path_truncated
+            or self.adrs_truncated
+            or self.adr_map_truncated
+            or len(containers) > MAX_CONTAINERS
+        )
 
     def container_of(self, off):
         """Innermost container containing off. Preference: strict-walk
@@ -677,19 +753,77 @@ class TableScan:
             return chain
         return raw_scope_chain(self.raw_objs, self.raw_parent, self.raw_bad, v)
 
-    def adr_map(self):
-        """scope-name -> _ADR values, from BOTH shapes:
-        - Name(_ADR, const): attributed to the innermost containing scope.
-        - Method(_ADR) with exactly one Dword const in the body (the Insyde
-          form `Local0 = 0x...; If (CondRefOf(CPRA)) {...}; Return(Local0)`,
-          Y9000K dsdt 5452/5471): the default constant IS the port address;
-          the CondRefOf override is runtime-only and does not hide it.
-        Values attach to the innermost container name only (attaching up
-        the chain would anchor every sibling through shared parents like
-        PC00)."""
+    def _compute_path_truncated(self):
+        offsets = [m.op_off for m in self.methods]
+        offsets.extend(off for _name, _vals, off in self.adrs)
+        for off in offsets:
+            if self.container_of(off) is None:
+                continue
+            chain = self.chain_for(off)
+            if len(chain) > MAX_CHAIN:
+                return True
+            if chain_segs_checked(chain)[1]:
+                return True
+        return False
+
+    def _method_path(self, meth):
+        """Full method path (container segments + own NameString) used as
+        the CallWalker scope for Method(_ADR) parsing (Q85A)."""
+        nr = meth.extra.get("nr") if meth.extra else None
+        if nr is None:
+            return list(chain_segs(self.chain_for(meth.op_off)))
+        base = [] if nr.root else list(chain_segs(self.chain_for(meth.op_off)))
+        if nr.parents > len(base):
+            raise ValueError("parent prefix above root")
+        if nr.parents:
+            base = base[:len(base) - nr.parents]
+        if not nr.segs:
+            raise ValueError("empty method name")
+        if len(base) + len(nr.segs) > MAX_PATH_SEGS:
+            raise ValueError("method path cap")
+        base.extend(nr.segs)
+        return base
+
+    def _build_call_namespace(self, pg):
+        """Build the call namespace once per table (Q85A), mirroring
+        acpi_patch_gen.build_call_namespace without re-walking raw
+        containers."""
+        ns = {}
+        shadow = set(pg.nonmethod_external_paths(self.buf))
+
+        def add(path, argc):
+            t = tuple(path)
+            if len(t) > MAX_PATH_SEGS or t in shadow:
+                return
+            if len(ns) >= pg.MAX_NS_ENTRIES:
+                raise ValueError("namespace cap")
+            ns.setdefault(t, set()).add(argc)
+
+        for m in self.methods:
+            nr = m.extra.get("nr") if m.extra else None
+            if nr is not None and not nr.segs:
+                continue
+            add(self._method_path(m), m.extra["flags"] & 0x07)
+        for path, argc in pg.scan_external_methods(self.buf):
+            add(list(path), argc)
+        return ns
+
+    def _compute_adr_map(self):
+        """Compute scope-name -> _ADR values once at scan time (Q76).
+        Sources: structural Name(_ADR, const) AND Method(_ADR) bodies
+        whose structurally parsed executable expressions hold exactly one
+        distinct DwordOp constant (Q74: Buffer/String/Package payloads are
+        not scanned). Values attach to the innermost container name only.
+        Q85A: one call namespace per table is shared by all _ADR parses.
+        Q84B: per-method parse failures are counted/reported as warnings
+        without refusing classification."""
         m = {}
+        truncated = False
+        failure_count = 0
+        failure_first = None
 
         def attach(off, vals):
+            nonlocal truncated
             got = self.container_of(off)
             if got is None:
                 return
@@ -702,27 +836,44 @@ class TableScan:
                 o = v
             chain = self.chain_for(off)
             key = chain_segs(chain) if chain else (o.name.lstrip("\\^"),)
+            if key not in m and len(m) >= MAX_ADR_ENTRIES:
+                truncated = True
+                return
             m.setdefault(key, set()).update(vals)
 
         for nm, vals, off in self.adrs:
             if nm == "_ADR":
                 attach(off, vals)
 
-        for meth in self.methods:
-            if meth.name != "_ADR":
-                continue
-            consts = set()
-            i = meth.start
-            while i + 5 <= meth.end:
-                if self.buf[i] == DWORD_OP:
-                    consts.add(struct.unpack_from("<I", self.buf, i + 1)[0])
-                    i += 5
-                else:
-                    i += 1
-            # exactly one distinct dword => the unambiguous default port
-            if len(consts) == 1:
-                attach(meth.op_off, consts)
-        return m
+        adr_methods = [meth for meth in self.methods if meth.name == "_ADR"]
+        if adr_methods:
+            pg = _load_patch_gen()
+            try:
+                ns = self._build_call_namespace(pg)
+            except Exception as e:
+                failure_count = len(adr_methods)
+                failure_first = (adr_methods[0].op_off, str(e))
+                ns = None
+            if ns is not None:
+                for meth in adr_methods:
+                    try:
+                        scope = self._method_path(meth)
+                        consts = pg.method_body_dword_consts(
+                            self.buf, meth.start, meth.end, scope, ns,
+                            known_data=self.data_segs)
+                    except Exception as e:
+                        failure_count += 1
+                        if failure_first is None:
+                            failure_first = (meth.op_off, str(e))
+                        continue
+                    if len(consts) == 1:
+                        attach(meth.op_off, set(consts))
+        return m, truncated, failure_count, failure_first
+
+    def adr_map(self):
+        """Immutable table property computed in __init__ (Q76); return a
+        copy so callers cannot mutate the cached map."""
+        return {k: set(v) for k, v in self._adr_map.items()}
 
     def body_refs(self, body_start, body_end):
         """All NameSeg-shaped 4-byte windows in a body (conservative:
@@ -735,67 +886,64 @@ class TableScan:
         return refs
 
 
-def scan_methods(buf):
+_PATCH_GEN = None
+
+
+def _load_patch_gen():
+    """Lazy-load the sibling structural method scanner (one source of
+    truth shared with the descriptor generator / Rust twin)."""
+    global _PATCH_GEN
+    if _PATCH_GEN is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "acpi_patch_gen.py")
+        spec = importlib.util.spec_from_file_location(
+            "_acpi_patch_gen_for_autoscan", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PATCH_GEN = mod
+    return _PATCH_GEN
+
+
+def scan_structure(buf):
+    """One structural MethodOp + NameOp scan (Q48/Q65): opaque-filtered
+    so 0x14/0x08 bytes inside Method bodies / Buffer / Package / String
+    payloads cannot become false methods or false _ADR anchors. Returns
+    (methods, methods_truncated, named_constants, named_truncated,
+    opaque_truncated, data_segs)."""
+    pg = _load_patch_gen()
     out = []
-    for off in range(HDR, len(buf) - 6):
-        if buf[off] != METHOD_OP:
-            continue
-        pl = pkg_length(buf, off + 1)
-        if not pl:
-            continue
-        length, p = pl
-        if length <= 0 or off + length > len(buf):
-            continue
-        name, nlen = parse_name(buf, p)
-        if not name or p + nlen >= off + length:
-            continue
-        # Body window: from after NamePath+MethodFlags to the PkgLength
-        # end. The PkgLength lead sits at off+1 and the length INCLUDES
-        # those lead bytes, so the package ends at off+1+length (verified
-        # against TU106 ssdt-02 PG00._OFF: If-pkg ends exactly at 0x5f9).
-        out.append(Obj("Method", name, off, p + nlen + 1, off + 1 + length,
-                       extra={"flags": buf[p + nlen]}, lin=False))
-    return out
+    try:
+        found, named, named_truncated, opaque_truncated, data_segs = \
+            pg.scan_structure(buf, max_named=MAX_NAMED_NAMES)
+    except Exception as e:
+        die(f"structural scanner failed: {e}")
+    methods_truncated = False
+    for off, nr, bs, be, flags in found:
+        if len(out) >= MAX_METHODS:
+            methods_truncated = True
+            break
+        prefix = "\\" if nr.root else ""
+        name = prefix + ".".join(nr.segs)
+        out.append(Obj("Method", name, off, bs, be,
+                       extra={"flags": flags, "nr": nr}, lin=False))
+    return out, methods_truncated, named, named_truncated, opaque_truncated, data_segs
+
+
+def scan_methods(buf):
+    """Method-only compatibility wrapper around scan_structure."""
+    methods, truncated, _named, _named_truncated, _opaque_truncated, _data = \
+        scan_structure(buf)
+    return methods, truncated
 
 
 def scan_named_names(buf):
-    """Name(...) integer constants in the shapes an _ADR takes:
-    NameSeg + DwordOp / WordOp / ByteOp, and PackageOp windows (elements
-    scanned for DwordOp). Returns [(name, values, op_off)]."""
-    out = []
-    for off in range(HDR, len(buf) - 8):
-        if buf[off] != NAME_OP:
-            continue
-        seg = name_seg(buf, off + 1)
-        if not is_name_seg(seg):
-            continue
-        nm = seg.decode()
-        if off + 5 >= len(buf):
-            continue
-        lead = buf[off + 5]
-        if lead == DWORD_OP and off + 10 <= len(buf):
-            v = struct.unpack_from("<I", buf, off + 6)[0]
-            out.append((nm, [v], off))
-        elif lead == WORD_OP and off + 8 <= len(buf):
-            v = struct.unpack_from("<H", buf, off + 6)[0]
-            out.append((nm, [v], off))
-        elif lead == PACKAGE_OP:
-            pl = pkg_length(buf, off + 5)
-            if not pl:
-                continue
-            length, p = pl
-            end = min(off + 5 + length, len(buf))
-            vals = []
-            i = p
-            while i + 5 <= end:
-                if buf[i] == DWORD_OP:
-                    vals.append(struct.unpack_from("<I", buf, i + 1)[0])
-                    i += 5
-                else:
-                    i += 1
-            if vals:
-                out.append((nm, vals, off))
-    return out
+    """NameOp integer constants from the structural opaque-filtered scan
+    (Q65): returns [(name, values, op_off)], truncated. Capped at
+    MAX_NAMED_NAMES; exceeding it flags the table truncated so
+    classification refuses."""
+    _methods, _mtrunc, named, truncated, _opaque_truncated, _data = scan_structure(buf)
+    return named, truncated
 
 
 def load_set(paths):
@@ -806,16 +954,16 @@ def load_set(paths):
 # Classification
 # ---------------------------------------------------------------------------
 
-def gpu_anchor_scans(tables, gpu_bdfs):
-    """T1: the set of scope names that anchor a GPU, GLOBAL over the
-    table set (ACPI namespace is one flat tree - PEG0's _ADR may live in
-    the DSDT while its PowerResources live in an SSDT). Strong anchor:
-    a scope whose _ADR == (dev<<16|fun) of an enumerated GPU (flat-bus
-    assumption: GPU bus == root-port device number). Weak fallback
-    (PEGx names), used ONLY when no strong anchor exists anywhere -
-    otherwise every same-platform port would anchor (TU106 PG01 must
-    refuse)."""
+def gpu_anchor_scans_detailed(tables, gpu_bdfs):
+    """T1 anchor scan returning (strong_paths, weak_names, strong,
+    warning). Strong anchor: a scope whose _ADR == (dev<<16|fun) of an
+    enumerated GPU (flat-bus assumption: GPU bus == root-port device
+    number). Weak fallback (PEGx names), used ONLY when no strong anchor
+    exists anywhere - observation only unless --allow-weak is given at
+    descriptor emission. Q77: strong paths capped at MAX_ANCHORS with a
+    warning (classification continues, matching Rust)."""
     strong = set()
+    warning = None
     want = set()
     for seg, bus, dev, fun in gpu_bdfs:
         # Flat-bus convention: a GPU at bb:00.f hangs off the root port at
@@ -823,16 +971,28 @@ def gpu_anchor_scans(tables, gpu_bdfs):
         want.add((bus << 16) | 0)
     for t in tables:
         for spath, vals in t.adr_map().items():
-            if vals & want:
-                strong.add(spath)
+            if vals & want and spath not in strong:
+                if len(strong) < MAX_ANCHORS:
+                    strong.add(spath)
+                elif warning is None:
+                    warning = (
+                        f"GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - "
+                        "extra strong anchor paths omitted; classification continues (may be incomplete)"
+                    )
     if strong:
-        return strong, (), True
+        return strong, (), True, warning
     weak = set()
     for t in tables:
         for o in t.linear + t.tail:
             if o.kind in ("Scope", "Device") and re.fullmatch(r"PEG[0-9]", o.name.lstrip("\\^").split(".")[-1]):
                 weak.add(o.name.lstrip("\\^").split(".")[-1])
-    return (), weak, False
+    return (), weak, False, None
+
+
+def gpu_anchor_scans(tables, gpu_bdfs):
+    """Compatibility wrapper returning (strong_paths, weak_names, strong)."""
+    strong, weak, is_strong, _warning = gpu_anchor_scans_detailed(tables, gpu_bdfs)
+    return strong, weak, is_strong
 
 
 def chain_anchored(anchors, chain):
@@ -849,17 +1009,64 @@ def chain_anchored(anchors, chain):
     return bool(names & set(weak_names))
 
 
-def classify(tables, gpu_bdfs):
-    """Run rules (a)/(b)/(c) over a table set. Returns (targets, notes)."""
-    strong_paths, weak_names, strong = gpu_anchor_scans(tables, gpu_bdfs)
+def classify_checked(tables, gpu_bdfs):
+    """Run rules (a)/(b)/(c) over a table set. Returns (targets, notes,
+    truncated); truncated=True means a scanner cap was hit and targeting
+    is refused fail-closed (mirrors loader classify_checked)."""
+    strong_paths, weak_names, strong, anchor_warning = gpu_anchor_scans_detailed(
+        tables, gpu_bdfs)
     anchors = (strong_paths, weak_names, strong)
     notes = []
+    if anchor_warning:
+        notes.append(f"WARNING: {anchor_warning}")
+    no_gpu_bdf = not gpu_bdfs
     if not strong_paths and not weak_names:
-        notes.append("no GPU anchor found (no _ADR match, no PEGx name) - "
-                     "targeting refused (fail-closed)")
+        if no_gpu_bdf:
+            notes.append("no GPU BDF supplied - no GPU anchor found "
+                         "(no _ADR match, no PEGx name) - targeting refused")
+        else:
+            notes.append("no GPU anchor found (no _ADR match, no PEGx name) - "
+                         "targeting refused (fail-closed)")
     elif not strong:
-        notes.append(f"weak name-only anchors {sorted(weak_names)} - "
-                     "no scope _ADR matched the given BDF(s)")
+        if no_gpu_bdf:
+            notes.append(f"no GPU BDF supplied - weak name-only anchors "
+                         f"{sorted(weak_names)} (observation only)")
+        else:
+            notes.append(f"weak name-only anchors {sorted(weak_names)} - "
+                         "no scope _ADR matched the given BDF(s)")
+    for i, t in enumerate(tables):
+        if getattr(t, "adr_method_failure_count", 0) > 0:
+            detail = ""
+            first = getattr(t, "adr_method_failure_first", None)
+            if first is not None:
+                detail = f" (first @{first[0]:#x}: {first[1]})"
+            notes.append(
+                f"WARNING: table {i}: {t.adr_method_failure_count} "
+                f"Method(_ADR) body parse failure(s) - method anchor(s) "
+                f"omitted{detail}"
+            )
+        if getattr(t, "opaque_truncated", False):
+            notes.append(
+                f"table {i}: opaque-range cap MAX_OPAQUE_RANGES (16384) "
+                "reached - classification incomplete, targeting refused"
+            )
+            return [], notes, True
+        if getattr(t, "path_truncated", False):
+            notes.append(
+                f"table {i}: container chain/path cap (MAX_CHAIN {MAX_CHAIN}/"
+                f"MAX_PATH_SEGS {MAX_PATH_SEGS}) truncated - classification "
+                "incomplete, targeting refused"
+            )
+            return [], notes, True
+        if getattr(t, "methods_truncated", False) or getattr(t, "truncated", False):
+            if getattr(t, "adr_map_truncated", False):
+                notes.append(
+                    f"table {i}: _ADR map cap MAX_ADR_ENTRIES ({MAX_ADR_ENTRIES}) "
+                    "reached - classification incomplete, targeting refused"
+                )
+            else:
+                notes.append(f"table {i}: scan cap reached - classification incomplete, targeting refused")
+            return [], notes, True
 
     # Index methods by name for rules (b)/(c).
     by_name = {}
@@ -934,6 +1141,41 @@ def classify(tables, gpu_bdfs):
                          f"definitions (ambiguous multi-GPU?)")
 
     # Rule (c): GC6 vocabulary, zero-arg, invoked from an anchored scope.
+    # Caller evidence comes from the structural call graph (resolved
+    # invocation edges), never raw body byte occurrence.
+    pg = _load_patch_gen()
+    gc6_callers = []
+    gc6_call_failures = []
+    if any(nm in by_name for nm in RAILCUT_VOCAB):
+        for j, t2 in enumerate(tables):
+            try:
+                ns = t2._build_call_namespace(pg)
+            except Exception as e:
+                gc6_call_failures.append(f"table {j}: call index: {e}")
+                continue
+            for m2 in t2.methods:
+                if b"GC6I" not in t2.buf[m2.start:m2.end]:
+                    continue
+                try:
+                    scope = t2._method_path(m2)
+                    w = pg.CallWalker(t2.buf, ns, scope, m2.start,
+                                      known_data=set(t2.data_segs))
+                    w.parse_term_list(m2.end, 0)
+                    if w.pos != m2.end:
+                        raise ValueError("method body leftover")
+                    if ("GC6I" in w.resolved_calls
+                            and chain_anchored(anchors, t2.chain_for(m2.op_off))):
+                        gc6_callers.append((j, m2.op_off))
+                except Exception as e:
+                    gc6_call_failures.append(
+                        f"table {j}: caller {m2.name}@{m2.op_off:#x} parse failed: {e}"
+                    )
+    if gc6_callers and gc6_call_failures:
+        notes.append(
+            f"rule-c WARNING: {len(gc6_call_failures)} GC6I caller parse "
+            f"failure(s) tolerated; {len(gc6_callers)} anchored caller(s) "
+            f"resolved ({gc6_call_failures[0]})"
+        )
     for nm in RAILCUT_VOCAB:
         for i, m in by_name.get(nm, []):
             if (m.extra["flags"] & 0x07) != 0:
@@ -941,19 +1183,18 @@ def classify(tables, gpu_bdfs):
                 continue
             chain = tables[i].chain_for(m.op_off)
             ev = sorted(tables[i].body_refs(m.start, m.end) & EVIDENCE_VOCAB)
-            callers = []
-            for j, t2 in enumerate(tables):
-                for m2 in t2.methods:
-                    if nm in t2.body_refs(m2.start, m2.end):
-                        callers.append((j, m2))
-            anchored_call = any(
-                chain_anchored(anchors, tables[j].chain_for(m2.op_off))
-                for j, m2 in callers)
+            if not gc6_callers and gc6_call_failures:
+                notes.append(
+                    f"rule-c REFUSE {nm}@{m.op_off:#x}: structural call graph "
+                    f"unavailable ({gc6_call_failures[0]})"
+                )
+                continue
+            anchored_call = bool(gc6_callers)
             if anchored_call:
                 targets.append({
                     "table": i, "method": m, "pr": "", "rule": "c",
                     "chain": chain_path(chain), "evidence": ev,
-                    "callers": len(callers), "pick": None,
+                    "callers": len(gc6_callers), "pick": None,
                 })
             else:
                 notes.append(f"rule-c REFUSE {nm}@{m.op_off:#x}: no anchored caller found")
@@ -971,24 +1212,37 @@ def classify(tables, gpu_bdfs):
             continue
         live.append(r)
 
-    # Weak-anchor ambiguity gate: without a strong _ADR anchor, multiple
-    # same-named sites in DIFFERENT anchored chains cannot be told apart
-    # (VMD-remapped ports reuse port names) - refuse them all.
+    # Weak-anchor ambiguity gate: refuse ALL same-(rule, name, parent)
+    # sites across the whole table set when the anchor is name-only
+    # (matches loader classify_checked; VMD-remapped ports reuse names).
     if not strong:
         wgroups = {}
         for r in live:
-            if r["rule"] == "a":
-                wgroups.setdefault((r["table"], r["pr"]), []).append(r)
+            wgroups.setdefault((r["rule"], r["method"].name, r["pr"]), []).append(r)
         for key, rs in wgroups.items():
             if len(rs) > 1:
                 for r in rs:
                     r["refused_weak_ambiguous"] = True
-                notes.append(f"weak-anchor REFUSE {len(rs)}x {rs[0]['method'].name}"
-                             f"@PR {rs[0]['pr']}: ambiguous without _ADR anchor")
+                    notes.append(
+                        f"weak-anchor REFUSE {r['method'].name}@{r['pr']}: "
+                        "ambiguous without _ADR anchor"
+                    )
         live = [r for r in live if not r.get("refused_weak_ambiguous")]
 
-    # pick numbering, generator-compatible: 1-based index of this method
-    # among same-named methods with the same containing-PR name, file order.
+    # Q79B: weak (name-only) targets stay visible for observation but are
+    # marked so descriptor emission refuses unless --allow-weak is passed.
+    if not strong:
+        for r in live:
+            r["weak_anchor"] = True
+
+    # pick numbering, matching loader TableScan::locate_method_pick:
+    # - parent set (rule-a): 1-based index among same-named methods whose
+    #   containing container is a PowerRes with that name, file order;
+    # - parent empty (rule-b/rule-c): 1-based index among ALL same-named
+    #   methods whose containing container is NOT a PowerRes, file order.
+    # The old loop skipped every non-PowerRes method for parentless
+    # targets, so a rule-b/rule-c target past the first non-PR method
+    # always emitted pick 1 and resolved to the wrong body.
     for r in live:
         i, t = r["table"], tables[r["table"]]
         idx = 0
@@ -996,21 +1250,35 @@ def classify(tables, gpu_bdfs):
             if m2.name != r["method"].name:
                 continue
             g = t.container_of(m2.op_off)
-            if g is None:
-                continue
-            tag2, v2 = g
-            o2 = v2 if tag2 != "raw" else (None if t.raw_bad[v2] else t.raw_objs[v2])
-            if o2 is None or o2.kind != "PowerRes":
-                continue
-            pr2 = o2.name.lstrip("\\^")
-            if r["pr"] and pr2 != r["pr"]:
-                continue
-            if not r["pr"] and pr2:
-                continue
+            o2 = None
+            if g is not None:
+                tag2, v2 = g
+                o2 = v2 if tag2 != "raw" else (None if t.raw_bad[v2] else t.raw_objs[v2])
+            is_pr = o2 is not None and o2.kind == "PowerRes"
+            if r["pr"]:
+                if not is_pr:
+                    continue
+                pr2 = o2.name.lstrip("\\^")
+                if pr2 != r["pr"]:
+                    continue
+            else:
+                if is_pr:
+                    continue
             if m2.op_off < r["method"].op_off:
                 idx += 1
         r["pick"] = idx + 1
-    return live, notes
+    if len(live) > MAX_TARGETS:
+        notes.append(f"MAX_TARGETS cap ({MAX_TARGETS}) reached - classification incomplete, targeting refused")
+        # Q104B: keep the live list (Rust parity); callers must check
+        # `truncated` before targeting/writing.
+        return live, notes, True
+    return live, notes, False
+
+
+def classify(tables, gpu_bdfs):
+    """Compatibility wrapper returning (targets, notes)."""
+    targets, notes, _ = classify_checked(tables, gpu_bdfs)
+    return targets, notes
 
 
 # ---------------------------------------------------------------------------
@@ -1034,6 +1302,22 @@ SET_EXPECTATIONS = {
     "y9000k-hybrid": {(0x7739, 0x790C), (0x7C02, 0x7D12), (0xE00, 0xE8A)},
 }
 
+# Expected pick per body window (Q39): body equality alone let the old
+# parentless pick=1 bug pass corpus while boot resolved the wrong method.
+PICK_EXPECTATIONS = {
+    "tu106-1f07-acpi-dump": {(0x5DF, 0x5F9): 1},
+    "y9000k-direct": {
+        (0x7739, 0x790C): 6,
+        (0x7C02, 0x7D12): 6,
+        (0xDCA, 0xE54): 1,
+    },
+    "y9000k-hybrid": {
+        (0x7739, 0x790C): 6,
+        (0x7C02, 0x7D12): 6,
+        (0xE00, 0xE8A): 1,
+    },
+}
+
 
 def set_key(dirname):
     d = dirname.rstrip("/\\")
@@ -1047,26 +1331,257 @@ def set_key(dirname):
     return name
 
 
+def index_dump_issues(path):
+    """Q91A/Q92B/Q99A: inspect the dump-local index.txt next to `path`.
+    Returns a list of (kind, message) issues:
+      kind = truncated | dump_failed | stale | manifest_missing |
+             stale_unknown | unreadable | legacy_index
+    Missing directory/index.txt => [] (a raw extraction is allowed).
+    An unreadable index is fail-closed; a manifest section with zero
+    entries is an empty manifest (every file manifest_missing); a legacy
+    index without any manifest section is warned (legacy_index)."""
+    idx = os.path.join(os.path.dirname(os.path.abspath(path)), "index.txt")
+    if not os.path.exists(idx):
+        return []
+    name = os.path.basename(path)
+    issues = []
+    manifest = set()
+    stale = set()
+    dump_failed = False
+    manifest_header_seen = False
+    try:
+        with open(idx, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError as e:
+        return [("unreadable", f"{idx}: unreadable ({e})")]
+    for line in lines:
+        line = line.rstrip("\r\n")
+        if line.startswith("# BOOT-LOCAL manifest"):
+            manifest_header_seen = True
+        elif line.startswith("# manifest: "):
+            manifest_header_seen = True
+            manifest.add(line[len("# manifest: "):].strip())
+        elif line.startswith("# STALE "):
+            rest = line[len("# STALE "):].strip()
+            if rest:
+                stale.add(rest.split(" ", 1)[0])
+        elif line.startswith("# STALE-UNKNOWN"):
+            issues.append((
+                "stale_unknown",
+                f"{idx}: STALE-UNKNOWN marker (verify directory contents)",
+            ))
+        elif line.startswith("# TRUNCATED"):
+            issues.append((
+                "truncated",
+                f"{idx}: TRUNCATED marker - dump incomplete "
+                f"({line[len('# TRUNCATED'):].strip(' :')})",
+            ))
+        elif line.startswith("# DUMP-FAILED"):
+            dump_failed = True
+            issues.append((
+                "dump_failed",
+                f"{idx}: DUMP-FAILED marker - dump invalid "
+                f"({line[len('# DUMP-FAILED'):].strip(' :')})",
+            ))
+        elif line.startswith("# SKIPPED "):
+            issues.append((
+                "skipped",
+                f"{idx}: SKIPPED marker - table omitted "
+                f"({line[len('# SKIPPED '):].strip()})",
+            ))
+        elif line.startswith("# WRITE-FAILED"):
+            issues.append((
+                "write_failed",
+                f"{idx}: WRITE-FAILED marker - table missing "
+                f"({line[len('# WRITE-FAILED'):].strip(' :')})",
+            ))
+        elif line.startswith("# MISSING-DSDT"):
+            issues.append((
+                "missing_dsdt",
+                f"{idx}: MISSING-DSDT marker "
+                f"({line[len('# MISSING-DSDT'):].strip(' :')})",
+            ))
+        elif line.startswith("# MISSING-FACP"):
+            issues.append((
+                "missing_facp",
+                f"{idx}: MISSING-FACP marker "
+                f"({line[len('# MISSING-FACP'):].strip(' :')})",
+            ))
+    if name in stale:
+        issues.append(("stale", f"{name}: marked STALE by dump index"))
+    if manifest_header_seen and name not in manifest:
+        issues.append(("manifest_missing",
+                       f"{name}: not listed in dump index manifest"))
+    if not manifest_header_seen and not dump_failed:
+        issues.append((
+            "legacy_index",
+            f"{idx}: no manifest section (legacy index) - file membership not verified",
+        ))
+    return issues
+
+
+def index_marked_truncated(path):
+    """Compatibility wrapper: True when the sibling index has a
+    `# TRUNCATED` marker."""
+    return any(kind == "truncated" for kind, _ in index_dump_issues(path))
+
+
+def corpus_table_paths(d):
+    """Collect DSDT/SSDT .aml files, honoring a dump-local index.txt
+    manifest when present (Q61: never blindly glob stale ssdt-* files
+    left by an older dump). Returns (paths, notes)."""
+    paths = []
+    notes = []
+    for root, _, files in os.walk(d):
+        files = sorted(files)
+        manifest = set()
+        stale = set()
+        dump_failed = False
+        manifest_header_seen = False
+        skip_all = False
+        if "index.txt" in files:
+            idx = os.path.join(root, "index.txt")
+            try:
+                with open(idx, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        line = line.rstrip("\r\n")
+                        if line.startswith("# BOOT-LOCAL manifest"):
+                            manifest_header_seen = True
+                        elif line.startswith("# manifest: "):
+                            manifest_header_seen = True
+                            manifest.add(line[len("# manifest: "):].strip())
+                        elif line.startswith("# STALE "):
+                            rest = line[len("# STALE "):].strip()
+                            if rest:
+                                stale.add(rest.split(" ", 1)[0])
+                        elif line.startswith("# STALE-UNKNOWN"):
+                            notes.append(
+                                f"{idx}: STALE-UNKNOWN marker (verify directory contents)"
+                            )
+                        elif line.startswith("# TRUNCATED"):
+                            notes.append(
+                                f"{idx}: TRUNCATED marker - dump incomplete "
+                                f"({line[len('# TRUNCATED'):].strip(' :')})"
+                            )
+                        elif line.startswith("# DUMP-FAILED"):
+                            dump_failed = True
+                            notes.append(
+                                f"{idx}: DUMP-FAILED marker - dump invalid "
+                                f"({line[len('# DUMP-FAILED'):].strip(' :')})"
+                            )
+                        elif line.startswith("# SKIPPED "):
+                            notes.append(
+                                f"{idx}: SKIPPED marker - table omitted "
+                                f"({line[len('# SKIPPED '):].strip()})"
+                            )
+                        elif line.startswith("# WRITE-FAILED"):
+                            notes.append(
+                                f"{idx}: WRITE-FAILED marker - table missing "
+                                f"({line[len('# WRITE-FAILED'):].strip(' :')})"
+                            )
+                        elif line.startswith("# MISSING-DSDT"):
+                            notes.append(
+                                f"{idx}: MISSING-DSDT marker "
+                                f"({line[len('# MISSING-DSDT'):].strip(' :')})"
+                            )
+                        elif line.startswith("# MISSING-FACP"):
+                            notes.append(
+                                f"{idx}: MISSING-FACP marker "
+                                f"({line[len('# MISSING-FACP'):].strip(' :')})"
+                            )
+            except OSError as e:
+                # Q99A: an existing but unreadable index must not fall back
+                # to a blind directory glob.
+                skip_all = True
+                notes.append(
+                    f"{idx}: index unreadable ({e}) - skipping all .aml in this directory"
+                )
+            if not skip_all and not manifest_header_seen and not dump_failed:
+                notes.append(
+                    f"{idx}: legacy index without manifest section - file membership not verified"
+                )
+        if skip_all:
+            continue
+        for f in files:
+            lf = f.lower()
+            if not (lf.endswith(".aml") and (lf.startswith("dsdt") or lf.startswith("ssdt"))):
+                continue
+            if dump_failed:
+                notes.append(f"{f}: skipped (dump marked DUMP-FAILED)")
+                continue
+            if manifest_header_seen and f not in manifest:
+                notes.append(f"{f}: skipped (not in dump manifest)")
+                continue
+            if f in stale:
+                notes.append(f"{f}: skipped (marked STALE by dump)")
+                continue
+            paths.append(os.path.join(root, f))
+    return paths, notes
+
+
 def cmd_corpus(dirs, gpu_bdfs):
     """Scan each corpus set; compare target body ranges to ground truth."""
     all_ok = True
     for d in dirs:
         key = set_key(d)
-        paths = []
-        for root, _, files in os.walk(d):
-            for f in sorted(files):
-                lf = f.lower()
-                if lf.endswith(".aml") and (lf.startswith("dsdt") or lf.startswith("ssdt")):
-                    paths.append(os.path.join(root, f))
+        paths, path_notes = corpus_table_paths(d)
         if not paths:
             print(f"[{key}] no aml files found")
+            for n in path_notes:
+                print(f"    note: {n}")
             all_ok = False
             continue
+        for n in path_notes:
+            print(f"[{key}] note: {n}")
+        trunc_dump = any(
+            "TRUNCATED marker" in n
+            or "DUMP-FAILED marker" in n
+            or "SKIPPED marker" in n
+            or "WRITE-FAILED marker" in n
+            or "MISSING-DSDT marker" in n
+            or "MISSING-FACP marker" in n
+            for n in path_notes
+        )
         tables = load_set(paths)
-        targets, notes = classify(tables, gpu_bdfs)
+        targets, notes, truncated = classify_checked(tables, gpu_bdfs)
+        notes = list(notes)
+        bad_ck = [f"{tables[i].sig}/{tables[i].oem_tid}"
+                  for i, t in enumerate(tables)
+                  if not getattr(t, "checksum_ok", True)]
+        if bad_ck:
+            notes.append("ACPI table checksum BAD: " + ", ".join(bad_ck))
+        # Q103A: appear only in emit_descriptor/from_scan before; corpus
+        # must also fail on byte-identical duplicate tables.
+        seen_sha = {}
+        dup_tables = []
+        for i, t in enumerate(tables):
+            if t.sha in seen_sha:
+                dup_tables.append(
+                    f"table {i} ({t.sig}/{t.oem_tid}) == table {seen_sha[t.sha]}"
+                )
+            else:
+                seen_sha[t.sha] = i
+        if dup_tables:
+            notes.append("duplicate table SHA256: " + "; ".join(dup_tables))
         got = {body_range(tables[r["table"]], r) for r in targets}
+        got_picks = {body_range(tables[r["table"]], r): r["pick"] for r in targets}
         exp = SET_EXPECTATIONS.get(key)
-        status = "PASS" if exp is not None and got == exp else ("OBSERVE" if exp is None else "FAIL")
+        exp_picks = PICK_EXPECTATIONS.get(key)
+        ok = (exp is not None and not truncated and not trunc_dump and not bad_ck
+              and not dup_tables and got == exp
+              and (exp_picks is None or got_picks == exp_picks))
+        if trunc_dump:
+            status = "FAIL"
+        elif ok:
+            status = "PASS"
+        elif dup_tables:
+            status = "FAIL"
+        elif exp is None:
+            status = "OBSERVE"
+        else:
+            status = "FAIL"
+        if trunc_dump:
+            print(f"[{key}] WARNING: dump index marked TRUNCATED/DUMP-FAILED - set is incomplete")
         if status == "FAIL":
             all_ok = False
         print(f"[{key}] {status}: {len(got)} target(s)")
@@ -1082,10 +1597,72 @@ def cmd_corpus(dirs, gpu_bdfs):
             print(f"    expected: {sorted(exp)}")
             print(f"    missing : {sorted(exp - got)}")
             print(f"    extra   : {sorted(got - exp)}")
+        if exp_picks is not None and got_picks != exp_picks:
+            print(f"    expected picks: {exp_picks}")
+            print(f"    got picks     : {got_picks}")
     return 0 if all_ok else 1
 
 
-def emit_descriptor(tables, targets, out_path):
+def emit_descriptor(tables, targets, out_path, allow_weak=False,
+                    allow_empty=False):
+    for i, t in enumerate(tables):
+        _check_meta_text(t.sig, t.oem_tid, f"descriptor table {i}")
+    if any(getattr(t, "truncated", False) or getattr(t, "methods_truncated", False)
+           for t in tables):
+        die("refusing to emit descriptor: scanner cap reached (classification incomplete)")
+    bad_ck = [i for i, t in enumerate(tables)
+              if getattr(t, "checksum_ok", True) is False]
+    if bad_ck:
+        die(f"refusing to emit descriptor: table index {bad_ck} has BAD ACPI checksum")
+    weak = [r for r in targets if r.get("weak_anchor")]
+    if weak and not allow_weak:
+        names = ", ".join(sorted({r["method"].name for r in weak}))
+        die(
+            f"refusing to emit descriptor: {len(weak)} target(s) rely on weak "
+            f"name-only anchors ({names}); pass --allow-weak to override"
+        )
+    # Q50: dedupe targets by (table, name, parent, pick) and report.
+    deduped = []
+    seen_targets = set()
+    dup_count = 0
+    for r in targets:
+        key = (r["table"], r["method"].name, r["pr"] or None, r.get("pick"))
+        if key in seen_targets:
+            dup_count += 1
+            print(
+                f"acpi_autoscan: duplicate target ignored: "
+                f"table {r['table']} {r['method'].name}"
+                f"{'@PR ' + r['pr'] if r['pr'] else ''} pick {r.get('pick')}",
+                file=sys.stderr,
+            )
+            continue
+        seen_targets.add(key)
+        deduped.append(r)
+    if dup_count:
+        print(
+            f"acpi_autoscan: deduplicated {dup_count} duplicate target(s)",
+            file=sys.stderr,
+        )
+    targets = deduped
+    if len(targets) > MAX_TARGETS:
+        die(f"refusing to emit descriptor: {len(targets)} targets exceed MAX_TARGETS ({MAX_TARGETS})")
+    # A descriptor pin is matched by full-table SHA-256; byte-identical
+    # candidate tables make that match ambiguous (the loader refuses with
+    # TableNotFound), so never emit such a descriptor in the first place.
+    seen_sha = {}
+    for i, t in enumerate(tables):
+        if t.sha in seen_sha:
+            die(
+                f"refusing to emit descriptor: table {i} ({t.sig}/{t.oem_tid}) is "
+                f"byte-identical to table {seen_sha[t.sha]} (sha256 {t.sha}); "
+                "loader cannot pin an ambiguous duplicate"
+            )
+        seen_sha[t.sha] = i
+    if not targets and not allow_empty:
+        die(
+            "refusing to emit descriptor: no targets (empty descriptor); "
+            "pass --allow-empty to override"
+        )
     lines = [
         "# generated by acpi_autoscan (three-tier arm, mode patch;",
         "# locator edits - the loader resolves method bodies at boot)",
@@ -1094,16 +1671,36 @@ def emit_descriptor(tables, targets, out_path):
     by_table = {}
     for r in targets:
         by_table.setdefault(r["table"], []).append(r)
+    if len(by_table) > MAX_DESCS:
+        die(
+            f"refusing to emit descriptor: {len(by_table)} tables exceed "
+            f"loader MAX_DESCS ({MAX_DESCS})"
+        )
     for i in sorted(by_table):
         t = tables[i]
+        if len(by_table[i]) > MAX_EDITS:
+            die(
+                f"refusing to emit descriptor: table {i} has {len(by_table[i])} "
+                f"edits exceeding loader MAX_EDITS ({MAX_EDITS})"
+            )
         lines.append(f"table {t.sig} {t.oem_tid if t.oem_tid else 'UNKNOWN'}")
         lines.append("sha256 " + t.sha)
         for r in by_table[i]:
+            if not isinstance(r.get("pick"), int) or r["pick"] < 1:
+                die(f"internal error: target {r['method'].name} has invalid pick {r.get('pick')!r}")
+            body_len = r["method"].end - r["method"].start
+            if body_len < 2 or body_len > MAX_EDIT_BYTES:
+                die(
+                    f"refusing to emit descriptor: target {r['method'].name} body "
+                    f"length {body_len} outside 2..={MAX_EDIT_BYTES} "
+                    "(loader MAX_EDIT_BYTES)"
+                )
             parts = ["edit", "method", r["method"].name]
             if r["pr"]:
                 parts += ["parent", r["pr"]]
-            if r["pick"]:
-                parts += ["pick", str(r["pick"])]
+            # Always emit the explicit 1-based pick; an omitted pick now
+            # requires a unique match in the loader and refuses ambiguity.
+            parts += ["pick", str(r["pick"])]
             lines.append(" ".join(parts))
     text = "\n".join(lines) + "\n"
     if out_path:
@@ -1160,6 +1757,36 @@ def selftest():
     assert "PGOF" in r["evidence"], r
     # The locator the descriptor would carry must resolve back to the body.
     assert r["method"].name == "_OFF"
+
+    def meth(name, body):
+        return bytes([METHOD_OP]) + pkg1(seg(name) + bytes([0x00]) + body)
+
+    # Rule-b parentless pick parity: three POFF definitions (PEG0, PEG2,
+    # PEG1-anchored); the anchored one is the third non-PR POFF by file
+    # order, so its pick must be 3 - not 1 as the old PowerRes-only loop
+    # emitted.
+    sig_body = bytes([0x74, 0x0A, 0x02]) + seg("PWRG") + bytes([0x0A, 0x00])
+    adr2 = bytes([NAME_OP]) + seg("_ADR") + bytes([DWORD_OP]) + struct.pack("<I", 0x00010000)
+    def sc(path, payload):
+        name_bytes = bytes([0x5C, 0x2F, len(path)]) + b"".join(seg(s) for s in path)
+        return bytes([SCOPE_OP]) + pkg1(name_bytes + payload)
+    body2 = sc(["_SB_", "PC00", "PEG0"], meth("POFF", sig_body)) + \
+            sc(["_SB_", "PC00", "PEG2"], meth("POFF", sig_body)) + \
+            sc(["_SB_", "PC00", "PEG1"], adr2 + meth("POFF", sig_body))
+    hdr2 = bytearray(b"SSDT" + struct.pack("<I", HDR + len(body2)) +
+                     bytes([2, 0]) + b"TEST  " + b"TB02    " +
+                     struct.pack("<I", 1) + b"INTL" + struct.pack("<I", 0))
+    hdr2[9] = 0
+    hdr2[9] = (-sum(hdr2) & 0xFF)
+    with tempfile.NamedTemporaryFile(suffix=".aml", delete=False) as f:
+        f.write(bytes(hdr2) + body2)
+        path2 = f.name
+    t2 = TableScan(path2)
+    targets2, notes2 = classify([t2], [(0, 1, 0, 0)])
+    poff = [x for x in targets2 if x["method"].name == "POFF"]
+    assert len(poff) == 1 and poff[0]["rule"] == "b" and poff[0]["pick"] == 3, \
+        (targets2, notes2)
+    os.unlink(path2)
     print("selftest OK: synthetic walk/anchor/classification checks passed")
     os.unlink(path)
 
@@ -1178,6 +1805,10 @@ def main():
                     help="GPU BDF like 01:00.0 or 0000:01:00.0 (repeatable)")
     ap.add_argument("--emit-descriptor", metavar="FILE",
                     help="write v2 mode-patch descriptor for --aml targets")
+    ap.add_argument("--allow-weak", action="store_true",
+                    help="allow descriptor emission from weak name-only PEGx anchors")
+    ap.add_argument("--allow-empty", action="store_true",
+                    help="allow descriptor emission with zero targets/edits")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
 
@@ -1196,17 +1827,37 @@ def main():
     if args.aml:
         t = TableScan(args.aml)
         tables = [t]
-        targets, notes = classify(tables, gpu_bdfs)
-        print(f"table {t.sig}/{t.oem_tid} len={t.length} sha256={t.sha}")
+        targets, notes, truncated = classify_checked(tables, gpu_bdfs)
+        print(f"table {t.sig}/{t.oem_tid} len={t.length} "
+              f"checksum={'ok' if t.checksum_ok else 'BAD'} sha256={t.sha}")
         for r in targets:
             s, e = body_range(t, r)
             print(f"  TARGET {r['method'].name}{'@PR ' + r['pr'] if r['pr'] else ''} "
                   f"body {s:#x}..{e:#x} rule-{r['rule']} pick {r['pick']} "
-                  f"chain={r['chain']} ev={','.join(r['evidence']) or '-'}")
+                  f"chain={r['chain']} ev={','.join(r['evidence']) or '-'}"
+                  f"{' weak' if r.get('weak_anchor') else ''}")
         for n in notes:
             print(f"  note: {n}")
+        dump_issues = index_dump_issues(args.aml)
+        for kind, msg in dump_issues:
+            print(f"  note: {msg}")
+        emit_refuse = {"truncated", "dump_failed", "stale",
+                       "manifest_missing", "unreadable",
+                       "skipped", "write_failed",
+                       "missing_dsdt", "missing_facp"}
+        blocking = [kind for kind, _ in dump_issues
+                    if kind in emit_refuse]
+        if args.emit_descriptor and blocking:
+            die(
+                "refusing to emit descriptor: source dump index issue(s): "
+                + ", ".join(blocking)
+            )
         if args.emit_descriptor:
-            emit_descriptor(tables, targets, args.emit_descriptor)
+            if truncated:
+                die("refusing to emit descriptor: classification truncated by scanner cap")
+            emit_descriptor(tables, targets, args.emit_descriptor,
+                            allow_weak=args.allow_weak,
+                            allow_empty=args.allow_empty)
         return
 
     if args.corpus:

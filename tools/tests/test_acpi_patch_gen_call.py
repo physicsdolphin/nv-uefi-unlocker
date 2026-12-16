@@ -49,6 +49,31 @@ def call_name(parents, segs):
     return out + b"\x2f" + bytes([len(segs)]) + b"".join(s.encode() for s in segs)
 
 
+def call_name_abs(segs):
+    out = b"\x5c"
+    if len(segs) == 1:
+        return out + segs[0].encode()
+    if len(segs) == 2:
+        return out + b"\x2e" + b"".join(s.encode() for s in segs)
+    return out + b"\x2f" + bytes([len(segs)]) + b"".join(s.encode() for s in segs)
+
+
+def rooted_name(segs):
+    return b"\x5c\x2f" + bytes([len(segs)]) + b"".join(s.encode() for s in segs)
+
+
+def method_raw(name_bytes, body):
+    return b"\x14" + pkg1(name_bytes + b"\x00" + body)
+
+
+def scope_raw(name_bytes, body):
+    return b"\x10" + pkg1(name_bytes + body)
+
+
+def external_obj(segs, typ, argc):
+    return b"\x15" + rooted_name(segs) + bytes([typ, argc])
+
+
 def if_zero(body):
     return b"\xa0" + pkg1(b"\x00" + body)
 
@@ -150,6 +175,108 @@ class AcpiPatchGenCallTests(unittest.TestCase):
             )
             self.assertNotEqual(r2.returncode, 0)
             self.assertIn("refused", r2.stderr + r2.stdout)
+
+    def test_scope_root_and_parent_prefix_paths_parity(self):
+        # Nested Scope(\) resets the path to root; ^ prefixes pop levels
+        # for both containers (Scope) and Method definition names.
+        m_meth = method_raw(b"^METH", b"\xa4\x00")
+        s_meth = scope_raw(rooted_name(("_SB_", "PC00")), m_meth)
+        sibl_meth = method("SIBL", b"\xa4\x00")
+        inner_sibl = scope_raw(b"^SBL_", sibl_meth)
+        s_sibl = scope_raw(rooted_name(("_SB_", "PC00")), inner_sibl)
+        root_meth = method("ROOT", b"\xa4\x00")
+        root_inner = scope_raw(b"\x5c\x00", root_meth)
+        s_root = scope_raw(rooted_name(("_SB_", "PC00")), root_inner)
+        pcnm = method_raw(b"\x5cPCNM", b"\xa4\x00")
+        s_pcnm = scope_raw(rooted_name(("_SB_", "PC00")), pcnm)
+        tbl = header(s_meth + s_sibl + s_root + s_pcnm)
+        containers = self.mod.collect_call_containers(tbl)
+        methods = self.mod.scan_methods_all(tbl)
+        by_name = {m[1].segs[-1]: m for m in methods}
+        self.assertEqual(
+            self.mod.method_full_path(tbl, containers, by_name["METH"]),
+            ["_SB_", "METH"],
+        )
+        self.assertEqual(
+            self.mod.method_full_path(tbl, containers, by_name["SIBL"]),
+            ["_SB_", "SBL_", "SIBL"],
+        )
+        self.assertEqual(
+            self.mod.method_full_path(tbl, containers, by_name["ROOT"]),
+            ["ROOT"],
+        )
+        self.assertEqual(
+            self.mod.method_full_path(tbl, containers, by_name["PCNM"]),
+            ["PCNM"],
+        )
+
+    def test_caller_identity_rooted_and_relative_parity(self):
+        tgt_call = call_name_abs(("_SB_", "TGT_"))
+        m1 = method("PR00", tgt_call)
+        m2 = method("PR00", tgt_call)
+        s1 = scope_abs(("_SB_", "PC00"), m1)
+        s2 = scope_abs(("_SB_", "PC01"), m2)
+        m3 = method_raw(rooted_name(("_SB_", "PC02", "PR00")), tgt_call)
+        tbl = header(
+            external_method(("_SB_", "TGT_"), 0) + s1 + s2 + m3
+        )
+        containers = self.mod.collect_call_containers(tbl)
+        methods = self.mod.scan_methods_all(tbl)
+        ns = self.mod.build_call_namespace(tbl, methods, containers)
+        with self.assertRaises(self.mod.AmlParseError):
+            self.mod.resolve_call(tbl, containers, methods, ns, "TGT_", "PR00",
+                                  None, None, None, None)
+        site1 = self.mod.resolve_call(tbl, containers, methods, ns, "TGT_", "PR00",
+                                      None, "PC00", None, None)
+        self.assertEqual(tbl[site1.start:site1.end], tgt_call)
+        site3 = self.mod.resolve_call(tbl, containers, methods, ns, "TGT_", "PR00",
+                                      None, None, 3, None)
+        self.assertEqual(tbl[site3.start:site3.end], tgt_call)
+        # Rooted qualified definition resolves to its absolute path.
+        rooted = [m for m in methods if m[1].root and m[1].segs == ["_SB_", "PC02", "PR00"]]
+        self.assertEqual(len(rooted), 1)
+        self.assertEqual(
+            self.mod.method_full_path(tbl, containers, rooted[0]),
+            ["_SB_", "PC02", "PR00"],
+        )
+
+    def test_shadow_nonmethod_external_filtered_parity(self):
+        tgt_call = call_name_abs(("_SB_", "TGT_"))
+        m = method("RD3C", tgt_call)
+        scope = scope_abs(("_SB_",), m)
+        tbl = header(
+            external_obj(("_SB_", "RD3C"), 1, 0)
+            + external_method(("_SB_", "TGT_"), 0)
+            + scope
+        )
+        containers = self.mod.collect_call_containers(tbl)
+        methods = self.mod.scan_methods_all(tbl)
+        ns = self.mod.build_call_namespace(tbl, methods, containers)
+        self.assertNotIn(("_SB_", "RD3C"), ns)
+        with self.assertRaises(self.mod.AmlParseError):
+            self.mod.resolve_call(tbl, containers, methods, ns, "TGT_", "RD3C",
+                                  None, None, None, None)
+
+    def test_false_methodop_in_buffer_and_body_skipped_parity(self):
+        payload = b"EVIL\x00\xa4\x00"
+        fake = b"\x14" + pkg1(payload)
+        buf_op = b"\x11" + pkg1(bytes([len(fake)]) + fake)
+        name_op = b"\x08BUF0" + buf_op
+        payload2 = b"EVL2\x00\xa4\x00"
+        fake2 = b"\x14" + pkg1(payload2)
+        outr = method("OUTR", fake2)
+        real = method("REAL", b"\xa3")
+        tbl = header(name_op + outr + real)
+        all_methods = self.mod.scan_methods_all(tbl)
+        names = ["".join(m[1].segs) for m in all_methods]
+        self.assertIn("REAL", names)
+        self.assertIn("OUTR", names)
+        self.assertNotIn("EVIL", names)
+        self.assertNotIn("EVL2", names)
+        find_names = [m[1] for m in self.mod.find_methods(tbl)]
+        self.assertIn("REAL", find_names)
+        self.assertNotIn("EVIL", find_names)
+        self.assertNotIn("EVL2", find_names)
 
     def test_cli_ambiguous_call_requires_pick(self):
         tbl, _call1, call2 = build_dual_call_table()

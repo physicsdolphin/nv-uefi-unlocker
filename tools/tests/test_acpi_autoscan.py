@@ -1,0 +1,1233 @@
+import contextlib
+import importlib.util
+import io
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL = os.path.join(ROOT, "acpi_autoscan.py")
+PATCH_GEN = os.path.join(ROOT, "acpi_patch_gen.py")
+
+
+def pkg1(payload):
+    assert len(payload) + 1 <= 0x3F
+    return bytes([len(payload) + 1]) + payload
+
+
+def make_table(body):
+    h = bytearray(b"SSDT" + struct.pack("<I", 36 + len(body)))
+    h += bytes([2, 0]) + b"TEST  " + b"TB01    " + struct.pack("<I", 1)
+    h += b"INTL" + struct.pack("<I", 0)
+    h += body
+    h[9] = 0
+    h[9] = (-sum(h)) & 0xFF
+    return bytes(h)
+
+
+def method_bytes(name, body):
+    return b"\x14" + pkg1(name.encode() + b"\x00" + body)
+
+
+def load_autoscan():
+    spec = importlib.util.spec_from_file_location("acpi_autoscan", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class AcpiAutoscanSelftest(unittest.TestCase):
+    def test_selftest_rule_b_pick_parity(self):
+        proc = subprocess.run(
+            [sys.executable, TOOL, "--selftest"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("selftest OK", proc.stdout)
+
+    def test_emit_descriptor_refuses_duplicate_table_hash(self):
+        mod = load_autoscan()
+
+        class FakeTable:
+            sig = "SSDT"
+            oem_tid = "DUP"
+            sha = "00" * 32
+            truncated = False
+            methods_truncated = False
+
+        with self.assertRaises(SystemExit) as cm:
+            mod.emit_descriptor([FakeTable(), FakeTable()], [], None)
+        self.assertIn("byte-identical", str(cm.exception))
+
+    def test_path_segment_cap_matches_loader(self):
+        mod = load_autoscan()
+        too_many = bytes([0x2F, 17]) + b"A___" * 17
+        self.assertEqual(mod.parse_name(too_many, 0), (None, 0))
+
+    def test_header_length_mismatch_refused(self):
+        mod = load_autoscan()
+        tbl = bytearray(make_table(method_bytes("METH", b"\xa4\x00")))
+        struct.pack_into("<I", tbl, 4, len(tbl) + 4)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "bad.dat")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            with self.assertRaises(SystemExit) as cm:
+                mod.TableScan(p)
+            self.assertIn("header length", str(cm.exception))
+
+    def test_raw_named_scan_cap_flags_truncated(self):
+        mod = load_autoscan()
+        old = mod.MAX_NAMED_NAMES
+        mod.MAX_NAMED_NAMES = 1
+        try:
+            entry = bytes([mod.NAME_OP]) + b"AAAA" + bytes([mod.DWORD_OP]) + struct.pack("<I", 1)
+            buf = bytes(36) + entry + entry
+            got, truncated = mod.scan_named_names(buf)
+        finally:
+            mod.MAX_NAMED_NAMES = old
+        self.assertTrue(truncated)
+        self.assertEqual(len(got), 1)
+
+    def test_from_scan_rejects_duplicate_table_sha(self):
+        mod = load_autoscan()
+        with tempfile.TemporaryDirectory() as td:
+            sha = "cd" * 32
+            rep = os.path.join(td, "dup.txt")
+            with open(rep, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 2 scanned\n"
+                    f"TABLE DSDT DUP sha256 {sha} len=4096\n"
+                    f"TABLE SSDT DUP sha256 {sha.upper()} len=4096\n"
+                    "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB\n"
+                    "# END tables 2 cands 1\n"
+                )
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", rep],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("duplicate TABLE sha256", r.stdout + r.stderr)
+
+    def test_structural_named_scan_ignores_fake_name_in_opaque_payloads(self):
+        mod = load_autoscan()
+        fake = b"\x08_ADR\x0c" + struct.pack("<I", 0x00010000)
+
+        def scope4(name4, body):
+            return b"\x10" + pkg1(name4.encode() + body)
+
+        buf_name = b"\x08BUF0" + b"\x11" + pkg1(fake)
+        str_name = b"\x08STR0" + b"\x0d" + fake + b"\x00"
+        meth = method_bytes("METH", fake)
+        inner_buf = b"\x11" + pkg1(b"\x0c\x00\x00\x01\x00")
+        pkg = b"\x12" + pkg1(b"\x01" + inner_buf)
+        pkg_name = b"\x08_ADR" + pkg
+        body = (
+            scope4("PCI0", buf_name + str_name)
+            + scope4("PCI1", meth)
+            + scope4("PCI2", pkg_name)
+        )
+        tbl = make_table(body)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "fake_named.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+            self.assertEqual(scan.adr_map(), {})
+            targets, notes, truncated = mod.classify_checked(
+                [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated)
+        self.assertEqual(targets, [])
+        self.assertTrue(any("no GPU anchor" in n for n in notes), notes)
+
+    def test_adr_map_cap_flags_truncated_and_classification_refuses(self):
+        mod = load_autoscan()
+        body = b""
+        for i in range(257):
+            name = f"S{i:03X}"
+            val = 0x00010000 if i == 1 else ((i + 2) << 16)
+            adr = b"\x08_ADR\x0c" + struct.pack("<I", val)
+            body += b"\x10" + pkg1(name.encode() + adr)
+        tbl = make_table(body)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "many_adr.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+            targets, notes, truncated = mod.classify_checked(
+                [scan], [(0, 1, 0, 0)])
+        self.assertTrue(truncated)
+        self.assertEqual(targets, [])
+        self.assertTrue(any("MAX_ADR_ENTRIES" in n for n in notes), notes)
+
+    def test_corpus_manifest_filters_stale_files(self):
+        mod = load_autoscan()
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("dsdt.aml", "ssdt-00.aml", "ssdt-01.aml"):
+                with open(os.path.join(td, name), "wb") as f:
+                    f.write(b"x")
+            with open(os.path.join(td, "index.txt"), "w", encoding="utf-8") as f:
+                f.write(
+                    "# BOOT-LOCAL manifest\n"
+                    "# manifest: dsdt.aml\n"
+                    "# manifest: ssdt-00.aml\n"
+                    "# STALE ssdt-01.aml (delete failed - do not use)\n"
+                )
+            paths, notes = mod.corpus_table_paths(td)
+        self.assertEqual(sorted(os.path.basename(p) for p in paths),
+                         ["dsdt.aml", "ssdt-00.aml"])
+        self.assertTrue(any("ssdt-01.aml" in n for n in notes), notes)
+
+    def test_method_adr_fake_dword_in_buffer_and_string_does_not_anchor(self):
+        mod = load_autoscan()
+        fake = b"\x0c" + struct.pack("<I", 0x00010000)
+        buf = b"\x11" + pkg1(b"\x0a\x05" + fake)
+        strv = b"\x0d" + fake + b"\x00"
+        body = (b"\x08BUF0" + buf + b"\x08STR0" + strv +
+                b"\xa4\x00")  # Return(Zero)
+        meth = method_bytes("_ADR", body)
+        sc_name = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + b"PEG1"
+        scope = b"\x10" + pkg1(sc_name + meth)
+        tbl = make_table(scope)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "method_adr_fake.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+            targets, notes, truncated = mod.classify_checked(
+                [scan], [(0, 1, 0, 0)])
+        self.assertEqual(scan.adr_map(), {})
+        self.assertFalse(truncated)
+        self.assertEqual(targets, [])
+        self.assertTrue(any("no GPU anchor" in n or "weak name-only" in n for n in notes), notes)
+
+    def test_method_adr_structural_dword_form_anchors(self):
+        mod = load_autoscan()
+        body = b"\xa4\x0c" + struct.pack("<I", 0x00010000)  # Return(Dword)
+        meth = method_bytes("_ADR", body)
+        sc_name = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + b"PEG1"
+        scope = b"\x10" + pkg1(sc_name + meth)
+        tbl = make_table(scope)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "method_adr_ok.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+        self.assertEqual(scan.adr_map().get(("_SB_", "PCI0", "PEG1")),
+                         {0x00010000})
+
+    def test_weak_targets_marked_and_emit_requires_allow_weak(self):
+        mod = load_autoscan()
+        off_body = b"\x74\x0a\x02" + b"PGOF" + b"\x0a\x00"
+        off = method_bytes("_OFF", off_body)
+        pr = b"\x5b\x84" + pkg1(b"PXP_" + b"\x00" + b"\x00\x00" + off)
+        sc_name = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + b"PEG0"
+        scope = b"\x10" + pkg1(sc_name + pr)
+        tbl = make_table(scope)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "weak.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+            targets, notes, truncated = mod.classify_checked(
+                [scan], [(0, 1, 0, 0)])
+            self.assertFalse(truncated)
+            self.assertEqual(len(targets), 1, notes)
+            self.assertTrue(targets[0].get("weak_anchor"))
+            self.assertTrue(any("weak name-only" in n for n in notes), notes)
+            with self.assertRaises(SystemExit) as cm:
+                mod.emit_descriptor([scan], targets, None)
+            self.assertIn("weak", str(cm.exception))
+            out = os.path.join(td, "desc.txt")
+            mod.emit_descriptor([scan], targets, out, allow_weak=True)
+            with open(out, encoding="utf-8") as f:
+                self.assertIn("edit method _OFF", f.read())
+
+    def test_bad_checksum_recorded_and_emit_refuses(self):
+        mod = load_autoscan()
+        tbl = bytearray(make_table(method_bytes("METH", b"\xa4\x00")))
+        tbl[9] ^= 0x01
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "bad_ck.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+            self.assertFalse(scan.checksum_ok)
+            with self.assertRaises(SystemExit) as cm:
+                mod.emit_descriptor([scan], [], None)
+            self.assertIn("checksum", str(cm.exception))
+            r = subprocess.run(
+                [sys.executable, TOOL, "--aml", p],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("checksum=BAD", r.stdout)
+
+    def test_corpus_marks_truncated_dump_and_refuses_descriptor(self):
+        mod = load_autoscan()
+        with tempfile.TemporaryDirectory() as td:
+            dsdt = os.path.join(td, "dsdt.aml")
+            with open(dsdt, "wb") as f:
+                f.write(make_table(method_bytes("_OFF", b"\xa4\x00")))
+            with open(os.path.join(td, "index.txt"), "w",
+                      encoding="utf-8") as f:
+                f.write(
+                    "# manifest: dsdt.aml\n"
+                    "# TRUNCATED: table tree has 300 entries; only first 256 processed\n"
+                )
+            paths, notes = mod.corpus_table_paths(td)
+            self.assertTrue(any("TRUNCATED marker" in n for n in notes), notes)
+            self.assertTrue(mod.index_marked_truncated(dsdt))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = mod.cmd_corpus([td], [(0, 1, 0, 0)])
+            self.assertEqual(rc, 1)
+            self.assertIn("TRUNCATED", buf.getvalue())
+            self.assertIn("FAIL", buf.getvalue())
+
+    def test_anchor_cap_warns_without_refusing(self):
+        mod = load_autoscan()
+        old = mod.MAX_ANCHORS
+        mod.MAX_ANCHORS = 1
+        try:
+            adr = b"\x08_ADR\x0c" + struct.pack("<I", 0x00010000)
+
+            def sc(name):
+                nb = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + name.encode()
+                return b"\x10" + pkg1(nb + adr)
+
+            tbl = make_table(sc("PEG0") + sc("PEG1"))
+            with tempfile.TemporaryDirectory() as td:
+                p = os.path.join(td, "anchor_cap.aml")
+                with open(p, "wb") as f:
+                    f.write(tbl)
+                scan = mod.TableScan(p)
+                targets, notes, truncated = mod.classify_checked(
+                    [scan], [(0, 1, 0, 0)])
+                strong, weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+                    [scan], [(0, 1, 0, 0)])
+            self.assertFalse(truncated)
+            self.assertEqual(len(strong), 1)
+            self.assertTrue(is_strong)
+            self.assertIsNotNone(warning)
+            self.assertIn("MAX_ANCHORS", warning)
+            self.assertTrue(any("MAX_ANCHORS" in n for n in notes), notes)
+        finally:
+            mod.MAX_ANCHORS = old
+
+    def test_scan_methods_skips_false_methodop_in_body(self):
+        mod = load_autoscan()
+        # A literal MethodOp-shaped byte sequence inside a real Method body
+        # must not become a second method (Q48 structural scanner).
+        fake = method_bytes("FAKE", b"\x00\x00")
+        tbl = make_table(method_bytes("METH", b"\xa4\x00" + fake))
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "fake.dat")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+        self.assertEqual([m.name for m in scan.methods], ["METH"])
+
+    def test_emit_descriptor_dedupes_and_reports(self):
+        mod = load_autoscan()
+
+        class FakeMethod:
+            name = "_OFF"
+            start = 40
+            end = 44
+
+        class FakeTable:
+            sig = "SSDT"
+            oem_tid = "DEDUP"
+            sha = "11" * 32
+            truncated = False
+            methods_truncated = False
+
+        targets = [
+            {"table": 0, "method": FakeMethod(), "pr": "PXP_", "pick": 1},
+            {"table": 0, "method": FakeMethod(), "pr": "PXP_", "pick": 1},
+        ]
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "desc.txt")
+            with contextlib.redirect_stderr(err):
+                mod.emit_descriptor([FakeTable()], targets, out)
+            with open(out, encoding="utf-8") as f:
+                text = f.read()
+        self.assertEqual(text.count("edit method _OFF parent PXP_ pick 1"), 1)
+        self.assertIn("duplicate target", err.getvalue())
+        self.assertIn("deduplicated 1", err.getvalue())
+
+    def test_emit_descriptor_enforces_loader_edit_and_desc_caps(self):
+        mod = load_autoscan()
+
+        class FakeMethod:
+            def __init__(self, name, start=40, end=44):
+                self.name = name
+                self.start = start
+                self.end = end
+
+        class FakeTable:
+            sig = "SSDT"
+            oem_tid = "CAPS"
+            sha = "22" * 32
+            truncated = False
+            methods_truncated = False
+
+        t = FakeTable()
+        too_many = [
+            {"table": 0, "method": FakeMethod(f"M{i:03d}"), "pr": "", "pick": 1}
+            for i in range(mod.MAX_EDITS + 1)
+        ]
+        # Keep MAX_TARGETS out of the way when MAX_EDITS < MAX_TARGETS or
+        # vice versa; this assertion is specifically the per-table edit cap.
+        with mock.patch.object(mod, "MAX_TARGETS", mod.MAX_EDITS + 1):
+            with self.assertRaises(SystemExit) as cm:
+                mod.emit_descriptor([t], too_many, None)
+        self.assertIn("MAX_EDITS", str(cm.exception))
+
+        tables = []
+        targets = []
+        for i in range(mod.MAX_DESCS + 1):
+            ft = FakeTable()
+            ft.sha = f"{i:02x}" * 32
+            tables.append(ft)
+            targets.append(
+                {"table": i, "method": FakeMethod("_OFF"), "pr": "", "pick": 1}
+            )
+        with self.assertRaises(SystemExit) as cm2:
+            mod.emit_descriptor(tables, targets, None)
+        self.assertIn("MAX_DESCS", str(cm2.exception))
+
+        huge = {"table": 0, "method": FakeMethod("HUGE", 40, 40 + 1025), "pr": "", "pick": 1}
+        with self.assertRaises(SystemExit) as cm3:
+            mod.emit_descriptor([t], [huge], None)
+        self.assertIn("MAX_EDIT_BYTES", str(cm3.exception))
+
+
+class PatchGenCliTests(unittest.TestCase):
+    def test_noop_method_requires_pick_or_explicit_all(self):
+        body = method_bytes("_OFF", b"\xa4\x0a\x00") + method_bytes("_OFF", b"\xa4\x0a\x00")
+        tbl = make_table(body)
+        with tempfile.TemporaryDirectory() as td:
+            aml = os.path.join(td, "two.aml")
+            with open(aml, "wb") as f:
+                f.write(tbl)
+            base = [sys.executable, "-I", PATCH_GEN, "--aml", aml,
+                    "--noop-method", "_OFF", "--no-iasl"]
+            r = subprocess.run(base, capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("refusing (ambiguous)", r.stderr + r.stdout)
+            self.assertIn("--all", r.stderr + r.stdout)
+
+            r2 = subprocess.run(base + ["--all", "--pick", "1"],
+                                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn("mutually exclusive", r2.stderr + r2.stdout)
+
+            r3 = subprocess.run(base + ["--pick", "1"],
+                                capture_output=True, text=True, check=False)
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertEqual(r3.stdout.count("edit "), 1)
+
+            r4 = subprocess.run(base + ["--all"],
+                                capture_output=True, text=True, check=False)
+            self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+            self.assertEqual(r4.stdout.count("edit "), 2)
+
+    def test_from_scan_dedupes_and_validates_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = "ab" * 32
+            dup = os.path.join(td, "dup.txt")
+            with open(dup, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 1 scanned\n"
+                    f"TABLE DSDT TEST sha256 {sha} len=4096\n"
+                    "CAND rule=a table 0 method _OFF pick 2 body 0x40..0x50 path \\_SB ev=PWRG\n"
+                    "CAND rule=a table 0 method _OFF pick 2 body 0x40..0x50 path \\_SB ev=PWRG\n"
+                    "# END tables 1 cands 2\n"
+                )
+            out = os.path.join(td, "desc.txt")
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", dup, "--out", out],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(out, encoding="utf-8") as f:
+                text = f.read()
+            self.assertEqual(text.count("edit method _OFF pick 2"), 1)
+            self.assertIn("duplicate CAND", r.stderr)
+
+            bads = [
+                ("bad_rule", "CAND rule=z table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB"),
+                ("bad_parent", "CAND rule=a table 0 method _OFF parent PX pick 1 body 0x40..0x50 path \\_SB"),
+                ("bad_lower_method", "CAND rule=a table 0 method _off pick 1 body 0x40..0x50 path \\_SB"),
+                ("bad_lower_parent", "CAND rule=a table 0 method _OFF parent pxp_ pick 1 body 0x40..0x50 path \\_SB"),
+                ("bad_body", "CAND rule=a table 0 method _OFF pick 1 body 0x50..0x40 path \\_SB"),
+                ("header_body", "CAND rule=a table 0 method _OFF pick 1 body 0x20..0x30 path \\_SB"),
+                ("huge_body", "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x500 path \\_SB"),
+            ]
+            for label, cand in bads:
+                p = os.path.join(td, label + ".txt")
+                with open(p, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(
+                        "# tables 1 scanned\n"
+                        f"TABLE DSDT TEST sha256 {sha} len=4096\n{cand}\n"
+                        "# END tables 1 cands 1\n"
+                    )
+                rb = subprocess.run(
+                    [sys.executable, "-I", PATCH_GEN, "--from-scan", p],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(rb.returncode, 0, label)
+                self.assertIn("--from-scan:", rb.stderr + rb.stdout, label)
+
+
+class AcpiHardeningQ83Q92Tests(unittest.TestCase):
+    def _write(self, td, name, data):
+        p = os.path.join(td, name)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def test_q83a_q84b_method_adr_unresolved_call_fails_closed_with_note(self):
+        mod = load_autoscan()
+        body = b"\xa4" + b"UNKN" + b"\x0c" + struct.pack("<I", 0x00010000)
+        meth = method_bytes("_ADR", body)
+        sc_name = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + b"PEG1"
+        scope = b"\x10" + pkg1(sc_name + meth)
+        tbl = make_table(scope)
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write(td, "unresolved_adr.aml", tbl)
+            scan = mod.TableScan(p)
+        self.assertEqual(scan.adr_map(), {})
+        self.assertEqual(scan.adr_method_failure_count, 1)
+        self.assertIn("Dword", scan.adr_method_failure_first[1])
+        targets, notes, truncated = mod.classify_checked(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated, "Q84B must not refuse")
+        self.assertEqual(targets, [])
+        self.assertTrue(
+            any("Method(_ADR) body parse failure" in n for n in notes), notes)
+
+    def test_q85a_method_adr_resolved_call_arg_uses_shared_namespace(self):
+        mod = load_autoscan()
+        calm = b"\x14" + pkg1(b"CALM" + b"\x01" + b"\xa4\x68")
+        adr_body = b"\xa4" + b"CALM" + b"\x0c" + struct.pack("<I", 0x00010000)
+        adr = method_bytes("_ADR", adr_body)
+        sc_name = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + b"PEG1"
+        scope = b"\x10" + pkg1(sc_name + calm + adr)
+        tbl = make_table(scope)
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write(td, "resolved_call_adr.aml", tbl)
+            scan = mod.TableScan(p)
+        self.assertEqual(scan.adr_map().get(("_SB_", "PCI0", "PEG1")),
+                         {0x00010000})
+        self.assertEqual(scan.adr_method_failure_count, 0)
+
+    def test_q88a_empty_gpu_bdf_keeps_weak_observation(self):
+        mod = load_autoscan()
+        off_body = b"\x74\x0a\x02" + b"PGOF" + b"\x0a\x00"
+        off = method_bytes("_OFF", off_body)
+        pr = b"\x5b\x84" + pkg1(b"PXP_" + b"\x00" + b"\x00\x00" + off)
+        sc_name = b"\x5c\x2f\x03" + b"_SB_" + b"PC00" + b"PEG0"
+        scope = b"\x10" + pkg1(sc_name + pr)
+        tbl = make_table(scope)
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write(td, "weak_nogpu.aml", tbl)
+            scan = mod.TableScan(p)
+        targets, notes, truncated = mod.classify_checked([scan], [])
+        self.assertFalse(truncated, notes)
+        self.assertEqual(len(targets), 1, notes)
+        self.assertTrue(targets[0].get("weak_anchor"))
+        self.assertTrue(
+            any("no GPU BDF supplied" in n and "observation only" in n
+                for n in notes), notes)
+
+    def test_q86b_emit_descriptor_and_from_scan_refuse_empty(self):
+        mod = load_autoscan()
+
+        class FakeTable:
+            sig = "SSDT"
+            oem_tid = "EMPTY"
+            sha = "33" * 32
+            truncated = False
+            methods_truncated = False
+            checksum_ok = True
+
+        with self.assertRaises(SystemExit) as cm:
+            mod.emit_descriptor([FakeTable()], [], None)
+        self.assertIn("empty", str(cm.exception).lower())
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "empty.txt")
+            mod.emit_descriptor([FakeTable()], [], out, allow_empty=True)
+            with open(out, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("mode patch", text)
+            self.assertNotIn("edit ", text)
+            report = os.path.join(td, "empty_scan.txt")
+            with open(report, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 1 scanned\n"
+                    f"TABLE DSDT TEST sha256 {'ab' * 32} len=4096\n"
+                    "# END tables 1 cands 0\n"
+                )
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", report],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("empty", (r.stdout + r.stderr).lower())
+            r2 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", report,
+                 "--allow-empty"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("mode patch", r2.stdout)
+            self.assertNotIn("edit ", r2.stdout)
+
+    def test_q87b_from_scan_gates_truncated_weak_and_surfaces_warn(self):
+        sha = "ab" * 32
+        base = (f"# tables 1 scanned\n"
+                f"TABLE DSDT TEST sha256 {sha} len=4096\n"
+                "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB ev=PWRG\n")
+        end = "# END tables 1 cands 1\n"
+        with tempfile.TemporaryDirectory() as td:
+            weak = os.path.join(td, "weak.txt")
+            with open(weak, "w", encoding="utf-8", newline="\n") as f:
+                f.write(base + "NOTE weak name-only anchors ['PEG0'] - "
+                        "no scope _ADR matched the given BDF(s)\n" + end)
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", weak],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("weak", r.stdout + r.stderr)
+            r2 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", weak,
+                 "--allow-weak"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("edit method _OFF", r2.stdout)
+
+            trunc = os.path.join(td, "trunc.txt")
+            with open(trunc, "w", encoding="utf-8", newline="\n") as f:
+                f.write(base + "NOTE table 0: method scan cap MAX_METHODS (8192) "
+                        "reached - classification incomplete, targeting refused\n" + end)
+            r3 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", trunc,
+                 "--allow-empty"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r3.returncode, 0)
+            self.assertIn("incomplete", r3.stdout + r3.stderr)
+
+            warn = os.path.join(td, "warn.txt")
+            with open(warn, "w", encoding="utf-8", newline="\n") as f:
+                f.write(base + "WARN HOTSWITCH: explicit _EJ* eject path "
+                        "crosses rail-cut target(s)\\Foo - test only\n" + end)
+            r4 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", warn],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+            self.assertIn("report warning", r4.stderr)
+            self.assertIn("HOTSWITCH", r4.stderr)
+            self.assertIn("edit method _OFF", r4.stdout)
+
+    def test_q89a_patchgen_aml_refuses_bad_checksum_and_index_issues(self):
+        with tempfile.TemporaryDirectory() as td:
+            good = make_table(method_bytes("_OFF", b"\xa4\x0a\x00"))
+            bad = bytearray(good)
+            bad[9] ^= 0x01
+            bad_path = self._write(td, "bad.aml", bytes(bad))
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--aml", bad_path,
+                 "--noop-method", "_OFF", "--no-iasl"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("checksum BAD", r.stdout + r.stderr)
+
+            dsdt = self._write(td, "dsdt.aml", good)
+            idx = os.path.join(td, "index.txt")
+            with open(idx, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# manifest: dsdt.aml\n"
+                        "# TRUNCATED: total cap MAX_TOTAL reached\n")
+            r2 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--aml", dsdt,
+                 "--list"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn("dump index issue", r2.stdout + r2.stderr)
+
+            with open(idx, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# manifest: dsdt.aml\n")
+            other = self._write(td, "ssdt-00.aml", good)
+            r3 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--aml", other, "--list"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r3.returncode, 0)
+            self.assertIn("not listed in dump index manifest",
+                          r3.stdout + r3.stderr)
+
+    def test_q91a_q92b_index_issues_and_dump_failed_handling(self):
+        mod = load_autoscan()
+        good = make_table(method_bytes("_OFF", b"\xa4\x0a\x00"))
+        with tempfile.TemporaryDirectory() as td:
+            dsdt = self._write(td, "dsdt.aml", good)
+            idx = os.path.join(td, "index.txt")
+            with open(idx, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# DUMP-FAILED: no RSDP in the config table\n")
+            issues = mod.index_dump_issues(dsdt)
+            self.assertTrue(any(k == "dump_failed" for k, _ in issues), issues)
+            paths, notes = mod.corpus_table_paths(td)
+            self.assertEqual(paths, [])
+            self.assertTrue(any("DUMP-FAILED" in n for n in notes), notes)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = mod.cmd_corpus([td], [(0, 1, 0, 0)])
+            self.assertEqual(rc, 1)
+            self.assertIn("FAIL", buf.getvalue())
+
+            # Q92B: STALE and manifest-missing refuse --aml --emit-descriptor,
+            # while STALE-UNKNOWN is only a warning.
+            stale_path = self._write(td, "ssdt-00.aml", good)
+            with open(idx, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# manifest: dsdt.aml\n"
+                        "# STALE ssdt-00.aml (delete failed - do not use)\n")
+            issues2 = mod.index_dump_issues(stale_path)
+            self.assertTrue(any(k == "stale" for k, _ in issues2), issues2)
+            out = os.path.join(td, "desc.txt")
+            r = subprocess.run(
+                [sys.executable, TOOL, "--aml", stale_path,
+                 "--emit-descriptor", out],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("stale", (r.stdout + r.stderr).lower())
+
+            missing = self._write(td, "ssdt-01.aml", good)
+            issues3 = mod.index_dump_issues(missing)
+            self.assertTrue(any(k == "manifest_missing" for k, _ in issues3),
+                            issues3)
+            r2 = subprocess.run(
+                [sys.executable, TOOL, "--aml", missing,
+                 "--emit-descriptor", out],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn("manifest_missing", r2.stdout + r2.stderr)
+
+            with open(idx, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# manifest: dsdt.aml\n"
+                        "# STALE-UNKNOWN: directory enumeration failed\n")
+            issues4 = mod.index_dump_issues(dsdt)
+            self.assertTrue(any(k == "stale_unknown" for k, _ in issues4),
+                            issues4)
+            r3 = subprocess.run(
+                [sys.executable, TOOL, "--aml", dsdt, "--gpu", "01:00.0",
+                 "--emit-descriptor", out, "--allow-empty"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertIn("STALE-UNKNOWN", r3.stdout)
+
+
+class G614JvAcpiTests(unittest.TestCase):
+    RAW = os.path.join(
+        ROOT, "..", "docs", "evidence", "ad107-28e0-hotswitch-acpi-1215", "raw"
+    )
+    REPORT = os.path.join(
+        ROOT, "..", "docs", "evidence", "ad107-28e0-hibernate-acpi-1215", "acpi-scan.txt"
+    )
+    DESCRIPTOR = os.path.join(
+        ROOT, "..", "docs", "evidence", "ad107-28e0-hibernate-acpi-1215", "tx-acpi-patch.txt"
+    )
+
+    def test_g614jv_patched_set_is_idempotent_and_not_cap_truncated(self):
+        mod = load_autoscan()
+        names = sorted(
+            f for f in os.listdir(self.RAW)
+            if f.lower().endswith(".dat")
+            and (f.lower().startswith("dsdt") or f.lower().startswith("ssdt"))
+        )
+        self.assertEqual(len(names), 19)
+        tables = [mod.TableScan(os.path.join(self.RAW, n)) for n in names]
+        self.assertFalse(any(t.truncated or t.methods_truncated for t in tables))
+        targets, notes, truncated = mod.classify_checked(tables, [(0, 1, 0, 0)])
+        self.assertFalse(truncated)
+        self.assertEqual(targets, [])
+        self.assertTrue(
+            any("SKIP neutralized" in n and "_OFF" in n and "0x74fe" in n for n in notes),
+            notes,
+        )
+        self.assertTrue(
+            any("SKIP neutralized" in n and "GC6I" in n and "0x5ce1" in n for n in notes),
+            notes,
+        )
+
+    def test_from_scan_reproduces_tracked_g614jv_descriptor(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "desc.txt")
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", self.REPORT,
+                 "--allow-legacy-report", "--out", out],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(out, encoding="utf-8", newline="") as f:
+                got = f.read()
+            with open(self.DESCRIPTOR, encoding="utf-8", newline="") as f:
+                want = f.read()
+            self.assertEqual(got, want)
+
+
+class AcpiPatchGenFromScan(unittest.TestCase):
+    def test_from_scan_requires_pick_and_valid_table_index(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = "ab" * 32
+            good = os.path.join(td, "good.txt")
+            with open(good, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 1 scanned\n"
+                    f"TABLE DSDT A M I sha256 {sha} len=4096\n"
+                    "CAND rule=a table 0 method _OFF pick 6 body 0x40..0x50 path \\_SB ev=PWRG\n"
+                    "# END tables 1 cands 1\n"
+                )
+            out = os.path.join(td, "desc.txt")
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", good, "--out", out],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(out, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("table DSDT A M I", text)
+            self.assertIn("edit method _OFF pick 6", text)
+
+            missing_pick = os.path.join(td, "missing_pick.txt")
+            with open(missing_pick, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 1 scanned\n"
+                    f"TABLE DSDT TEST sha256 {sha} len=4096\n"
+                    "CAND rule=a table 0 method _OFF body 0x40..0x50 path \\_SB ev=PWRG\n"
+                    "# END tables 1 cands 1\n"
+                )
+            r2 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", missing_pick],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn("missing pick", r2.stdout + r2.stderr)
+
+            bad_index = os.path.join(td, "bad_index.txt")
+            with open(bad_index, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 1 scanned\n"
+                    f"TABLE DSDT TEST sha256 {sha} len=4096\n"
+                    "CAND rule=a table 3 method _OFF pick 1 body 0x40..0x50 path \\_SB ev=PWRG\n"
+                    "# END tables 1 cands 1\n"
+                )
+            r3 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", bad_index],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(r3.returncode, 0)
+            self.assertIn("out of range", r3.stdout + r3.stderr)
+
+            refused = os.path.join(td, "refused.txt")
+            with open(refused, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 2 scanned\n"
+                    "TABLE ????  sha256 SCAN-REFUSED len=16\n"
+                    f"TABLE SSDT TEST sha256 {sha} len=4096\n"
+                    "CAND rule=a table 1 method _OFF pick 1 body 0x40..0x50 path \\_SB ev=PWRG\n"
+                    "# END tables 2 cands 1\n"
+                )
+            out2 = os.path.join(td, "desc2.txt")
+            r4 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", refused, "--out", out2],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+            with open(out2, encoding="utf-8") as f:
+                self.assertIn("table SSDT TEST", f.read())
+            bad_target = os.path.join(td, "bad_refused.txt")
+            with open(bad_target, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    "# tables 2 scanned\n"
+                    "TABLE ????  sha256 SCAN-REFUSED len=16\n"
+                    f"TABLE SSDT TEST sha256 {sha} len=4096\n"
+                    "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB ev=PWRG\n"
+                    "# END tables 2 cands 1\n"
+                )
+            r5 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", bad_target],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(r5.returncode, 0)
+            self.assertIn("SCAN-REFUSED", r5.stdout + r5.stderr)
+
+
+class AcpiHardeningQ93Q104Tests(unittest.TestCase):
+    def _write_bytes(self, td, name, data):
+        p = os.path.join(td, name)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def _write_text(self, td, name, text):
+        p = os.path.join(td, name)
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        return p
+
+    @staticmethod
+    def _report(body, tables=1, cands=1):
+        return f"# tables {tables} scanned\n{body}# END tables {tables} cands {cands}\n"
+
+    @staticmethod
+    def _table_with_meta(body, tid=b"TB01    ", sig=b"SSDT"):
+        h = bytearray(sig + struct.pack("<I", 36 + len(body)))
+        h += bytes([2, 0]) + b"TEST  " + tid + struct.pack("<I", 1)
+        h += b"INTL" + struct.pack("<I", 0) + body
+        h[9] = 0
+        h[9] = (-sum(h)) & 0xFF
+        return bytes(h)
+
+    @staticmethod
+    def _scope_with_adr(body):
+        meth = method_bytes("_ADR", body)
+        name = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + b"PEG1"
+        return b"\x10" + pkg1(name + meth)
+
+    def test_q96_structural_buffer_and_varpackage_dwords_do_not_anchor(self):
+        mod = load_autoscan()
+        cases = [
+            # Return(Buffer(BufferSize=0x10000){0x00})
+            b"\xa4\x11" + pkg1(b"\x0c" + struct.pack("<I", 0x00010000) + b"\x00"),
+            # Return(VarPackage(NumElements=0x10000){})
+            b"\xa4\x13" + pkg1(b"\x0c" + struct.pack("<I", 0x00010000)),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for idx, body in enumerate(cases):
+                tbl = make_table(self._scope_with_adr(body))
+                p = self._write_bytes(td, f"structural{idx}.aml", tbl)
+                scan = mod.TableScan(p)
+                vals = set().union(*scan.adr_map().values()) if scan.adr_map() else set()
+                self.assertNotIn(0x00010000, vals, f"case {idx}: {scan.adr_map()}")
+                self.assertEqual(scan.adr_method_failure_count, 0)
+                targets, notes, truncated = mod.classify_checked(
+                    [scan], [(0, 1, 0, 0)])
+                self.assertFalse(truncated, notes)
+                self.assertEqual(targets, [], notes)
+
+            # A real returned Dword constant still anchors.
+            good = make_table(self._scope_with_adr(
+                b"\xa4\x0c" + struct.pack("<I", 0x00010000)))
+            p = self._write_bytes(td, "real.aml", good)
+            scan = mod.TableScan(p)
+            self.assertEqual(scan.adr_map().get(("_SB_", "PCI0", "PEG1")),
+                             {0x00010000})
+            self.assertEqual(scan.adr_method_failure_count, 0)
+
+    def test_q95b_anchor_cap_advisory_note_does_not_refuse_from_scan(self):
+        sha = "ab" * 32
+        body = (
+            f"TABLE DSDT TEST sha256 {sha} len=4096\n"
+            "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB ev=PWRG\n"
+            "NOTE WARNING: GPU anchor path cap MAX_ANCHORS (256) reached - "
+            "extra strong anchor paths omitted; classification continues (may be incomplete)\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            rep = self._write_text(td, "cap.txt", self._report(body))
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", rep],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("edit method _OFF", r.stdout)
+            self.assertIn("may be incomplete", r.stderr)
+
+    def test_q97a_report_framing_end_trailer_and_legacy_override(self):
+        sha = "ab" * 32
+        body = (f"TABLE DSDT TEST sha256 {sha} len=4096\n"
+                "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB\n")
+        with tempfile.TemporaryDirectory() as td:
+            old = self._write_text(td, "old.txt",
+                                   f"# tables 1 scanned\n{body}")
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", old],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("missing '# END", r.stdout + r.stderr)
+            r2 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", old,
+                 "--allow-legacy-report"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("edit method _OFF", r2.stdout)
+
+            bad_hdr = self._write_text(
+                td, "bad_hdr.txt",
+                "# tables 2 scanned\n" + body + "# END tables 1 cands 1\n")
+            r3 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", bad_hdr],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r3.returncode, 0)
+            self.assertIn("header says 2 tables", r3.stdout + r3.stderr)
+
+            trailing = self._write_text(
+                td, "trailing.txt",
+                self._report(body) + "NOTE after end\n")
+            r4 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", trailing],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r4.returncode, 0)
+            self.assertIn("not the final line", r4.stdout + r4.stderr)
+
+            bad_cands = self._write_text(
+                td, "bad_cands.txt",
+                self._report(body).replace("# END tables 1 cands 1",
+                                           "# END tables 1 cands 2"))
+            r5 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", bad_cands],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r5.returncode, 0)
+            self.assertIn("disagrees with 1 CAND", r5.stdout + r5.stderr)
+
+    def test_q98_control_char_metadata_rejected(self):
+        mod = load_autoscan()
+        body = method_bytes("_OFF", b"\xa4\x00")
+        bad_tid = self._table_with_meta(body, tid=b"X\nNOTE  ")
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_bytes(td, "bad_tid.aml", bad_tid)
+            with self.assertRaises(SystemExit) as cm:
+                mod.TableScan(p)
+            self.assertIn("control/non-printable", str(cm.exception))
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--aml", p, "--list"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("control/non-printable", r.stdout + r.stderr)
+
+            # A raw from-scan TABLE line carrying a control byte is refused.
+            sha = "ab" * 32
+            rep = self._write_text(
+                td, "bad_meta.txt",
+                self._report(f"TABLE SSDT X\x01Y sha256 {sha} len=4096\n"
+                             "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB\n"))
+            r2 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", rep],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn("control/non-printable", r2.stdout + r2.stderr)
+
+            # Autoscan emitter also refuses a fake table with control metadata.
+            class BadTable:
+                sig = "SSDT"
+                oem_tid = "X\nY"
+                sha = "11" * 32
+                truncated = False
+                methods_truncated = False
+            with self.assertRaises(SystemExit) as cm2:
+                mod.emit_descriptor([BadTable()], [], None, allow_empty=True)
+            self.assertIn("control/non-printable", str(cm2.exception))
+
+    def test_q99_index_unreadable_and_empty_manifest_fail_closed(self):
+        mod = load_autoscan()
+        good = make_table(method_bytes("_OFF", b"\xa4\x00"))
+        with tempfile.TemporaryDirectory() as td:
+            dsdt = self._write_bytes(td, "dsdt.aml", good)
+            idx = self._write_text(
+                td, "index.txt",
+                "# ACPI table dump\n"
+                "# BOOT-LOCAL manifest (only listed table files belong to this dump):\n")
+            issues = mod.index_dump_issues(dsdt)
+            self.assertTrue(any(k == "manifest_missing" for k, _ in issues), issues)
+            paths, notes = mod.corpus_table_paths(td)
+            self.assertEqual(paths, [])
+            self.assertTrue(any("not in dump manifest" in n for n in notes), notes)
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--aml", dsdt, "--list"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("not listed in dump index manifest", r.stdout + r.stderr)
+
+            # Unreadable index must not fall back to a blind glob.
+            real_open = open
+            def deny_index(path, *a, **kw):
+                if os.path.basename(str(path)) == "index.txt":
+                    raise OSError("denied")
+                return real_open(path, *a, **kw)
+            with mock.patch("builtins.open", side_effect=deny_index):
+                issues_u = mod.index_dump_issues(dsdt)
+                self.assertTrue(any(k == "unreadable" for k, _ in issues_u), issues_u)
+                paths2, notes2 = mod.corpus_table_paths(td)
+                self.assertEqual(paths2, [])
+                self.assertTrue(any("index unreadable" in n for n in notes2), notes2)
+                spec = importlib.util.spec_from_file_location(
+                    "acpi_patch_gen_q99", PATCH_GEN)
+                pg = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(pg)
+                self.assertTrue(any("index unreadable" in x
+                                    for x in pg._dump_index_issues(dsdt)))
+
+            # Legacy index without manifest section: allowed with a warning.
+            with open(idx, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# old ACPI table dump index without manifest\n")
+            issues_l = mod.index_dump_issues(dsdt)
+            self.assertTrue(any(k == "legacy_index" for k, _ in issues_l), issues_l)
+            paths3, notes3 = mod.corpus_table_paths(td)
+            self.assertEqual(paths3, [dsdt])
+            self.assertTrue(any("legacy index" in n for n in notes3), notes3)
+
+    def test_q101b_rules_unknown_warns_and_continues(self):
+        sha = "ab" * 32
+        body = (
+            f"TABLE DSDT TEST sha256 {sha} len=4096\n"
+            "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB\n"
+            "CAND rule=b table 0 method POFF pick 1 body 0x50..0x60 path \\_SB\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            rep = self._write_text(td, "rules.txt", self._report(body, 1, 2))
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", rep,
+                 "--rules", "a,x"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("ignoring unknown rule token 'x'", r.stderr)
+            self.assertIn("edit method _OFF", r.stdout)
+            self.assertNotIn("edit method POFF", r.stdout)
+
+            r2 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", rep,
+                 "--rules", "x"],
+                capture_output=True, text=True, check=False)
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn("no valid rule tokens", r2.stdout + r2.stderr)
+
+            r3 = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", rep,
+                 "--rules", "a,"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertIn("edit method _OFF", r3.stdout)
+
+    def test_q102_table_sha256_keyword_in_oem_id(self):
+        sha = "ab" * 32
+        body = (
+            f"TABLE SSDT sha256 sha256 {sha} len=4096\n"
+            "CAND rule=a table 0 method _OFF pick 1 body 0x40..0x50 path \\_SB\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            rep = self._write_text(td, "sha_tid.txt", self._report(body))
+            r = subprocess.run(
+                [sys.executable, "-I", PATCH_GEN, "--from-scan", rep],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("table SSDT sha256", r.stdout)
+            self.assertIn("edit method _OFF", r.stdout)
+
+    def test_q103_duplicate_table_sha_fails_corpus(self):
+        mod = load_autoscan()
+        tbl = make_table(method_bytes("_OFF", b"\xa4\x00"))
+        with tempfile.TemporaryDirectory() as td:
+            self._write_bytes(td, "dsdt.aml", tbl)
+            self._write_bytes(td, "ssdt-00.aml", tbl)
+            self._write_text(
+                td, "index.txt",
+                "# BOOT-LOCAL manifest (only listed table files belong to this dump):\n"
+                "# manifest: dsdt.aml\n"
+                "# manifest: ssdt-00.aml\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = mod.cmd_corpus([td], [(0, 1, 0, 0)])
+            out = buf.getvalue()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("duplicate table SHA256", out)
+            self.assertIn("FAIL", out)
+
+    def test_q104b_max_targets_keeps_live_targets(self):
+        mod = load_autoscan()
+        def scope_pr(port, prname):
+            adr = b"\x08_ADR\x0c" + struct.pack("<I", 0x00010000)
+            off = method_bytes("_OFF", b"\xa4\x0a\x00")
+            pr = b"\x5b\x84" + pkg1(prname.encode() + b"\x00" + b"\x00\x00" + off)
+            name = b"\x5c\x2f\x03" + b"_SB_" + b"PCI0" + port.encode()
+            return b"\x10" + pkg1(name + adr + pr)
+        tbl = make_table(scope_pr("PEG0", "PXP0") + scope_pr("PEG1", "PXP1"))
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_bytes(td, "two.aml", tbl)
+            scan = mod.TableScan(p)
+        old = mod.MAX_TARGETS
+        mod.MAX_TARGETS = 1
+        try:
+            targets, notes, truncated = mod.classify_checked(
+                [scan], [(0, 1, 0, 0)])
+        finally:
+            mod.MAX_TARGETS = old
+        self.assertTrue(truncated, notes)
+        self.assertEqual(len(targets), 2, notes)
+        self.assertTrue(any("MAX_TARGETS" in n for n in notes), notes)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class RuleCCallerParseIsolationTests(unittest.TestCase):
+    def _scope_abs(self, segs, body):
+        if len(segs) == 1:
+            name = segs[0].encode()
+        else:
+            name = (b"\x5c\x2f" + bytes([len(segs)])
+                    + b"".join(s.encode() for s in segs))
+        return b"\x10" + pkg1(name + body)
+
+    def _build(self, with_good_caller):
+        gc6i = method_bytes(
+            "GC6I",
+            b"\x74\x0a\x02VGC6\x0a\x00",
+        )
+        caller = method_bytes("NVJT", b"GC6I\x0a\x00")
+        bad = method_bytes("BADX", b"\x0dGC6I\x00\x02")
+        adr = b"\x08_ADR\x0c" + struct.pack("<I", 0x00010000)
+        peg1 = self._scope_abs(
+            ["_SB_", "PC00", "PEG1"],
+            adr + (self._scope_abs(["PEGP"], caller) if with_good_caller else b""),
+        )
+        bad_scope = self._scope_abs(["_SB_", "PC00", "PEG1"], bad)
+        root_gc6i = self._scope_abs(["_SB_", "PC00"], gc6i)
+        return make_table(peg1 + bad_scope + root_gc6i)
+
+    def _classify(self, tbl):
+        mod = load_autoscan()
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "rulec.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            scan = mod.TableScan(p)
+            return mod.classify_checked([scan], [(0, 1, 0, 0)])
+
+    def test_parse_failure_tolerated_when_anchored_caller_resolves(self):
+        targets, notes, truncated = self._classify(self._build(True))
+        self.assertFalse(truncated)
+        self.assertTrue(
+            any(r["rule"] == "c" and r["method"].name == "GC6I" for r in targets),
+            notes,
+        )
+        self.assertTrue(
+            any("rule-c WARNING" in n and "parse failure" in n for n in notes),
+            notes,
+        )
+        self.assertFalse(any("rule-c REFUSE GC6I" in n for n in notes), notes)
+
+    def test_parse_failure_refused_without_resolved_caller(self):
+        targets, notes, truncated = self._classify(self._build(False))
+        self.assertFalse(truncated)
+        self.assertFalse(
+            any(r["rule"] == "c" and r["method"].name == "GC6I" for r in targets),
+            notes,
+        )
+        self.assertTrue(
+            any("rule-c REFUSE GC6I" in n
+                and "structural call graph unavailable" in n for n in notes),
+            notes,
+        )
