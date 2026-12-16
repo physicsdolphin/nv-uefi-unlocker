@@ -35,12 +35,26 @@ DEBUGCTRL/FUSEADDR restored and read-back verified; no programming command)
 and decodes the 16 x 16-bit slots with the target-bit check against the
 captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
-gone by owner decision - the latch/restore checks are the guard. The whole
-FUSE DECODE section is mirrored too (0.8.20 layer): FF/IFF grammar, 11-bit
-packing with the per-card device-id self-check, last-writer overlay, run
-auto-selection, GA100 Kate fields, FBP disable/defective masks and the IFF
-op stream. The Python output was byte-identical to the Rust decoder on all
-eight archived captures (GA100 x2, A6000 x4, GA106 3060, AD107 4060L).
+gone by owner decision - the latch/restore checks are the guard.
+
+ssdiag 0.8.30 parity (2026-12-16): the fuse surface follows 0.8.23/0.8.24 -
+12-bit IFF row fields (GB20x 0x0459043b = rows 1083..1113), the GA10x-only
+array-tail capture (0x240..0x2ff material + 0x300+ spot check, stability
+judged through 0x2ff), PDI_0/PDI_1 + the defined FINGERPRINT row digest
+(ssdiag-fuserows-v1, rows <= 0x2ff), the appendable-FF budget line and the
+alt 13-bit-block cross-check, PSTRAPS/PTOP topology/PDI/FUSEPS18_CTRL,
+GA10x fuse-domain capability and goldilocks conjunctions (GA100/GA10x), the
+full 0x820000..0x825fff fuse-window sweep (Turing follows the shifted
+0x21000..0x26ffc bank) and nvuu-ssdiag-fuse/1 JSON output; 0.8.25 adds the
+`--platform-window` Linux mirror (parent bridge PF/NP windows, occupancy,
+static DSDT _CRS hint, reswin-compatible rung planner); 0.8.12/0.8.13's
+BAR1 aperture boundary scan / live write-differentiate; 0.8.26-0.8.30 adds
+the Linux POWER/USB4 equivalents and semantic ANSI colors (plain on pipes,
+NO_COLOR off, SSDIAG_COLOR=force on). Linux-only mechanisms are explicit:
+sysfs `config`/`resource1`/`resource`, `/sys/firmware/dmi/tables/DMI`,
+`/sys/block`, `/sys/bus/thunderbolt/devices`; Windows CM_POWER_DATA and the
+Usb4HostRouter/Usb4DeviceRouter service keys have no kernel twin.
+`--bar1-scan-write` refuses to touch any point outside the decoded aperture.
 
 Why this exists (issue #6): the EFI unlock's volatile state is only useful if
 it survives into the OS. This tool answers, from inside the running system:
@@ -66,10 +80,14 @@ Usage:
        --target-offset 0x409664 --value 0x88888888 --target-offset 0x40966c --value 0x8
   sudo python3 diag-unlock.py --read-offset 0x820c3c          # arbitrary read
   sudo python3 diag-unlock.py --read-offset 0x820760-0x820780 # range, inclusive
+  sudo python3 diag-unlock.py --fuserows --fuse-window --fuse-json card.json
+  sudo python3 diag-unlock.py --platform-window              # Stage A mirror
+  sudo python3 diag-unlock.py --bar1-scan                    # read-only BAR1 probe
   python3 diag-unlock.py --inventory          # unelevated hardware snapshot
 """
 
 import argparse
+import hashlib
 import mmap
 import os
 import platform
@@ -78,6 +96,76 @@ import sys
 
 SS0_UNLOCK = 0x8888_8888
 SS1_UNLOCK = 0x8
+
+# Semantic ANSI colors (ssdiag 0.8.27-0.8.30 parity): auto on a real TTY,
+# plain on pipes, NO_COLOR forces off, SSDIAG_COLOR=force pins on.
+_COLOR_ON = False
+
+
+def _color_init():
+    global _COLOR_ON
+    if os.environ.get("NO_COLOR") is not None:
+        return
+    forced = os.environ.get("SSDIAG_COLOR") == "force"
+    try:
+        tty = sys.stdout.isatty()
+    except Exception:
+        tty = False
+    if forced or tty:
+        _COLOR_ON = True
+
+
+def paint(code, text):
+    return f"\x1b[{code}m{text}\x1b[0m" if _COLOR_ON else text
+
+
+def green(text):
+    return paint("92", text)
+
+
+def red(text):
+    return paint("91", text)
+
+
+def yellow(text):
+    return paint("93", text)
+
+
+def tag(text):
+    return paint("1;36", text)
+
+
+def cyan(text):
+    return paint("36", text)
+
+
+def hx32(v):
+    if not _COLOR_ON:
+        return f"{v:#010x}"
+    return f"[33m0x[36m{v:08x}[0m"
+
+
+def inv_line(line):
+    if not _COLOR_ON or line.startswith("\x1b"):
+        return line
+    pos = line.find(":")
+    if pos < 0:
+        return line
+    return tag(line[:pos + 1]) + line[pos + 1:]
+
+
+def _color_ram_slot(line):
+    if not _COLOR_ON:
+        return line
+    out = line
+    for unit in (" MiB", " MT/s"):
+        pos = out.find(unit)
+        if pos < 0:
+            continue
+        start = out.rfind(" ", 0, pos) + 1
+        end = pos + len(unit)
+        out = out[:start] + yellow(out[start:end]) + out[end:]
+    return out
 
 # offset -> name, per family
 TURING = {"plm": 0x0040_9650, "ss0": 0x0040_9664, "readout": 0x0040_9668, "ss1": 0x0040_966C}
@@ -460,13 +548,14 @@ def l2_pred_fbps(ltc_fbp, ltc_nibble):
 
 
 def iff_decode(v):
-    """IFF_RECORD (0x820050) row range: START[9:0], inclusive LAST[25:16].
+    """IFF_RECORD (0x820050) row range: START[11:0], inclusive LAST[27:16].
 
-    ga100-ff-tools documents [8:0]/[24:16] for the 512-row GA100 (LAST <=
-    511 fits 9 bits); our consumer captures need the 10-bit width -
-    GA106/GA102 LAST=575, AD107 LAST=831, FUSE_ADDR agreeing exactly.
+    ff-tools documented 9-bit fields [8:0]/[24:16] for the 512-row GA100;
+    consumer dies widen them (10-bit covered 575/831-row parts) and GB20x
+    needs 12-bit: 0x0459043b = rows 1083..1113. Mask 0xfff on both halves
+    on every die (ssdiag 0.8.24).
     """
-    return (v & 0x3FF, (v >> 16) & 0x3FF)
+    return (v & 0xFFF, (v >> 16) & 0xFFF)
 
 # Mirror probe: 16 representative words x {0x820xxx, -0x800000, -0x7FF000}.
 # mirror == primary -> bit-23 alias; mirror badf while primary is plain ->
@@ -665,13 +754,246 @@ def _gsp_runtime():
     return "active"
 
 
+def _cpu_topology_linux():
+    """(cores, threads) from sysfs topology, best effort."""
+    try:
+        cpus = [d for d in os.listdir("/sys/devices/system/cpu")
+                if d.startswith("cpu") and d[3:].isdigit()]
+    except OSError:
+        return None
+    if not cpus:
+        return None
+    threads = len(cpus)
+    pairs = set()
+    for c in cpus:
+        topo = f"/sys/devices/system/cpu/{c}/topology"
+        core_id = _read(os.path.join(topo, "core_id"))
+        phys_id = _read(os.path.join(topo, "physical_package_id"))
+        if core_id:
+            pairs.add((phys_id, core_id))
+    cores = len(pairs) or threads
+    return cores, threads
+
+
+def _mem_total_mib():
+    try:
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                if ln.startswith("MemTotal:"):
+                    kb = int(ln.split()[1])
+                    return (kb + 1023) // 1024
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _ext_size_mib(ext):
+    v = ext & 0x3FFF_FFFF
+    if v == 0:
+        return None
+    if ext & 0x4000_0000:
+        return v
+    if v >= 512:
+        return v
+    if v // 1024 >= 512:
+        return v // 1024
+    return None
+
+
+def _slot_size_mib(raw, ext):
+    if raw == 0:
+        return None
+    if raw == 0x7FFF:
+        return _ext_size_mib(ext) if ext is not None else None
+    if raw >= 0x8000:
+        return raw & 0x7FFF
+    kib = raw
+    legacy = kib if kib < 131_072 else kib // 1024
+    v = _ext_size_mib(ext) if ext is not None else None
+    if v is not None and v > legacy:
+        return v
+    return legacy
+
+
+def _smbios_strings(data, start):
+    out, cur = [], bytearray()
+    i = start
+    while i < len(data):
+        b = data[i]
+        i += 1
+        if b == 0:
+            if not cur:
+                break
+            out.append(cur.decode("latin1", "replace"))
+            cur = bytearray()
+        else:
+            cur.append(b)
+    return out
+
+
+def _ram_summary_linux():
+    """SMBIOS Type 16/17 parse of /sys/firmware/dmi/tables/DMI (no serials)."""
+    slots = None
+    out = []
+    try:
+        with open("/sys/firmware/dmi/tables/DMI", "rb") as f:
+            data = f.read()
+    except OSError:
+        return None, out
+    off = 0
+    while off + 4 <= len(data):
+        typ, ln = data[off], data[off + 1]
+        if ln < 4 or off + ln > len(data):
+            break
+        if typ == 16 and ln >= 0x11:
+            slots = int.from_bytes(data[off + 0x0D:off + 0x0F], "little")
+        if typ == 17 and ln >= 0x17:
+            shift = 1 if data[off + 0x0F] == 0 else 0
+            ext_at = 0x1B + shift
+            ext_raw = (int.from_bytes(data[off + ext_at:off + ext_at + 4], "little")
+                       if ln >= ext_at + 4 else None)
+            raw = int.from_bytes(data[off + 0x0C:off + 0x0E], "little")
+            mib = _slot_size_mib(raw, ext_raw)
+            if mib is not None:
+                sp = (int.from_bytes(data[off + 0x14 + shift:off + 0x16 + shift], "little")
+                      if ln >= 0x16 + shift else 0)
+                cs = (int.from_bytes(data[off + 0x1F + shift:off + 0x21 + shift], "little")
+                      if ln >= 0x21 + shift else 0)
+                mt = cs if cs >= 200 else sp
+                strs = _smbios_strings(data, off + ln)
+                def s_at(pos):
+                    idx = data[off + pos] if off + pos < len(data) else 0
+                    return strs[idx - 1] if 0 < idx <= len(strs) else ""
+                locator = s_at(0x0F + shift) or "?"
+                man = s_at(0x16 + shift)
+                part = s_at(0x19 + shift)
+                line = f"RAM SLOT: {locator} {mib} MiB"
+                if mt:
+                    line += f" @ {mt} MT/s"
+                tag = f"{man} {part}".strip()
+                if tag:
+                    line += f" ({tag})"
+                out.append(line)
+        p = off + ln
+        nul = 0
+        while p < len(data) and nul < 2:
+            if data[p] == 0:
+                nul += 1
+            else:
+                nul = 0
+            p += 1
+        off = p
+    return slots, out
+
+
+def _fmt_size_bytes(bytes_):
+    mib = bytes_ >> 20
+    if mib >= 1024:
+        gib_x10 = (mib * 10) // 1024
+        return f"{gib_x10 // 10}.{gib_x10 % 10} GiB"
+    return f"{mib} MiB"
+
+
+def _disk_report_linux():
+    """Disks from /sys/block, partitions/mounts/free from sysfs + /proc/mounts."""
+    mounts = {}
+    try:
+        with open("/proc/mounts") as f:
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 3:
+                    dev, mnt, fstype = parts[0], parts[1], parts[2]
+                    mounts.setdefault(os.path.basename(dev), (mnt, fstype))
+    except OSError:
+        pass
+    skip_prefixes = ("loop", "ram", "zram", "sr", "fd")
+    disks = []
+    try:
+        names = sorted(os.listdir("/sys/block"))
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith(skip_prefixes):
+            continue
+        base = f"/sys/block/{name}"
+        try:
+            sectors = int(_read(os.path.join(base, "size")) or 0)
+        except ValueError:
+            sectors = 0
+        model = (_read(os.path.join(base, "device", "model")) or
+                 _read(os.path.join(base, "device", "name")) or name).strip()
+        parts = []
+        try:
+            part_names = sorted(
+                (p for p in os.listdir(base)
+                 if os.path.isdir(os.path.join(base, p)) and
+                 os.path.exists(os.path.join(base, p, "partition"))),
+                key=lambda x: int(_read(os.path.join(base, x, "partition")) or 0))
+        except OSError:
+            part_names = []
+        for pn in part_names:
+            pb = os.path.join(base, pn)
+            try:
+                start = int(_read(os.path.join(pb, "start")) or 0)
+                psect = int(_read(os.path.join(pb, "size")) or 0)
+            except ValueError:
+                continue
+            parts.append((start, psect, pn))
+        disks.append((name, model, sectors * 512, parts))
+    disks.sort(key=lambda x: x[0])
+    out = []
+    for di, (name, model, bytes_, parts) in enumerate(disks):
+        out.append(f"DISK: #{di} {model or name} - "
+                   f"{yellow(_fmt_size_bytes(bytes_)) if bytes_ > 0 else yellow('size unknown')}")
+        for start, psect, pn in sorted(parts):
+            mnt, fstype = mounts.get(pn, ("", ""))
+            letter = mnt or "(unmounted)"
+            fs_s = fstype or "?"
+            line = (f"PART: disk {di} @ {yellow(_fmt_size_bytes(start * 512))} "
+                    f"size {yellow(_fmt_size_bytes(psect * 512))} {letter} {fs_s}")
+            if mnt:
+                try:
+                    st = os.statvfs(mnt)
+                    free = st.f_bavail * st.f_frsize
+                    total = st.f_blocks * st.f_frsize
+                    line += (f" free {yellow(_fmt_size_bytes(free))} / "
+                             f"{yellow(_fmt_size_bytes(total))}")
+                except OSError:
+                    pass
+            out.append(line)
+    return out
+
+
+def _pci_lines_linux():
+    rows = []
+    root = "/sys/bus/pci/devices"
+    try:
+        names = os.listdir(root)
+    except OSError:
+        names = []
+    for bdf in names:
+        p = os.path.join(root, bdf)
+        ven = _read(os.path.join(p, "vendor"))
+        dev = _read(os.path.join(p, "device"))
+        cls = _read(os.path.join(p, "class"))
+        if not ven.startswith("0x") or not dev.startswith("0x"):
+            continue
+        rows.append(f"{ven[2:].lower()}:{dev[2:].lower()} class {cls} BDF {bdf}")
+    rows = sorted(set(rows))
+    cap = 48
+    out = [f"PCI DEV: {r}" for r in rows[:cap]]
+    if len(rows) > cap:
+        out.append(f"PCI DEV: ... +{len(rows) - cap} more")
+    return out
+
+
 def inventory_block():
     """The inventory block itself: platform lines, per-GPU rows, advisories.
 
     Printed by --inventory alone AND at the top of every full (root) run -
     ssdiag 0.7.0 parity, so a register dump carries its own platform
     context instead of the reporter having to describe it."""
-    print("===== diag-unlock inventory (read-only; no root, no BAR0) =====")
+    print(tag("===== diag-unlock inventory (read-only; no root, no BAR0) ====="))
     pretty = ""
     try:
         with open("/etc/os-release") as f:
@@ -681,7 +1003,7 @@ def inventory_block():
                     break
     except OSError:
         pass
-    print(f"OS:      {pretty or platform.system()} (kernel {platform.release()}, {platform.machine()})")
+    print(inv_line(f"OS:      {pretty or platform.system()} (kernel {platform.release()}, {platform.machine()})"))
     cpu = ""
     try:
         with open("/proc/cpuinfo") as f:
@@ -691,17 +1013,20 @@ def inventory_block():
                     break
     except OSError:
         pass
-    print(f"CPU:     {cpu or 'unknown'}")
+    topo = _cpu_topology_linux()
+    topo_s = (f" ({yellow(str(topo[0]))} cores / {yellow(str(topo[1]))} threads)"
+              if topo else "")
+    print(inv_line(f"CPU:     {cpu or 'unknown'}{topo_s}"))
     dmi = "/sys/class/dmi/id"
     board = f"{_read(os.path.join(dmi, 'board_vendor'))} {_read(os.path.join(dmi, 'board_name'))}".strip()
     system = f"{_read(os.path.join(dmi, 'sys_vendor'))} {_read(os.path.join(dmi, 'product_name'))}".strip()
     if board:
-        print(f"BOARD:   {board}" + (f" (system: {system})" if system else ""))
+        print(inv_line(f"BOARD:   {board}" + (f" (system: {system})" if system else "")))
     else:
-        print(f"BOARD:   {system or 'unknown'}")
+        print(inv_line(f"BOARD:   {system or 'unknown'}"))
     bios = _read(os.path.join(dmi, "bios_version"))
     bios_date = _read(os.path.join(dmi, "bios_date"))
-    print(f"BIOS:    {bios or 'unknown'}" + (f" ({bios_date})" if bios_date else ""))
+    print(inv_line(f"BIOS:    {bios or 'unknown'}" + (f" ({bios_date})" if bios_date else "")))
     chassis_word, ctype = "unknown", 0
     ct = _read(os.path.join(dmi, "chassis_type"))
     if ct.isdigit():
@@ -710,7 +1035,33 @@ def inventory_block():
                         else "desktop/tower" if t in (3, 4, 5, 6, 7, 13, 15, 16, 17, 23, 24, 28, 35)
                         else "other/unknown")
         ctype = t
-    print(f"CHASSIS: {chassis_word} (DMI chassis type {ctype})")
+    print(inv_line(f"CHASSIS: {chassis_word} (SMBIOS chassis type {ctype})"))
+    total_mib = _mem_total_mib()
+    slots, slot_lines = _ram_summary_linux()
+    slots_s = (f", {yellow(str(slots))} SMBIOS slots"
+               if slots is not None else "")
+    print(inv_line(f"RAM:     {yellow(str(total_mib))} MiB physical{slots_s}")
+          if total_mib is not None
+          else inv_line(f"RAM:     {yellow('unknown')} (MemTotal unreadable){slots_s}"))
+    for l in slot_lines:
+        print(inv_line(_color_ram_slot(l)))
+    if not slot_lines:
+        print(inv_line(f"RAM SLOT: {yellow('none decoded (SMBIOS Type 17 absent or unreadable)')}"))
+    if total_mib is not None:
+        slot_total = 0
+        for l in slot_lines:
+            parts = l.split()
+            try:
+                slot_total += int(parts[3])
+            except (IndexError, ValueError):
+                pass
+        if slot_total > 0 and slot_total * 4 < total_mib:
+            print(f"{tag('RAM NOTE:')} "
+                  f"{yellow(f'SMBIOS slots total {slot_total} MiB but OS reports {total_mib} MiB - firmware under-reports slot capacity; trust the OS total')}")
+    for l in _disk_report_linux():
+        print(inv_line(l))
+    for l in _pci_lines_linux():
+        print(inv_line(l))
 
     sb = "unknown"
     try:
@@ -720,11 +1071,11 @@ def inventory_block():
             sb = "ON" if "enabled" in r.stdout.lower() else "OFF"
     except (OSError, subprocess.TimeoutExpired):
         pass
-    print(f"PLATFORM: Secure Boot = {sb}")
+    print(inv_line(f"PLATFORM: Secure Boot = {green('OFF') if sb == 'OFF' else red('ON') if sb == 'ON' else yellow(sb)}"))
 
     nvrm = _read("/proc/driver/nvidia/version")
     if nvrm:
-        print(f"NVIDIA driver: {nvrm.splitlines()[0]}")
+        print(inv_line(f"NVIDIA driver: {nvrm.splitlines()[0]}"))
     # per-GPU rows keyed by nvidia-smi's PCI bus id suffix
     smi = {}
     for row in _nvidia_smi("pci.bus_id,name,vbios_version,driver_version"):
@@ -734,7 +1085,7 @@ def inventory_block():
         smi[bus.split(":")[-2] + ":" + bus.split(":")[-1]] = (name, vbios, drv)
     gsp = _gsp_runtime()
     if gsp != "unknown":
-        print(f"PLATFORM: GSP firmware = {gsp} (nvidia-smi)")
+        print(inv_line(f"PLATFORM: GSP firmware = {gsp} (nvidia-smi)"))
 
     devs = find_gpus()
     advisories = []
@@ -746,20 +1097,36 @@ def inventory_block():
         sub_ven = _read(os.path.join(p, "subsystem_vendor"))
         devid = int(devid_s, 16) if devid_s.startswith("0x") else 0
         name, vbios, drv = smi.get(bdf, ("unknown", "", ""))
-        print(f"GPU {i}: {name}")
+        print(inv_line(f"GPU {i}: {name}"))
         pci = f"10de:{devid:04x}"
         if sub_dev.startswith("0x") and sub_ven.startswith("0x"):
             # Windows SUBSYS order = subsystem device, then subsystem vendor
             pci += f" SUBSYS {sub_dev[2:6].upper()}{sub_ven[2:6].upper()}"
-        print(f"GPU {i} PCI: {pci} BDF {bdf.split(':', 1)[1] if ':' in bdf else bdf}")
+        print(inv_line(f"GPU {i} PCI: {pci} BDF {bdf.split(':', 1)[1] if ':' in bdf else bdf}"))
         fam, in_scope = family_verdict_by_devid(devid)
-        print(f"GPU {i} family: {fam} - {'IN-SCOPE (unlock transaction family)' if in_scope else 'OUT-OF-SCOPE'}")
+        print(inv_line(f"GPU {i} family: {fam} - "
+                       f"{green('IN-SCOPE (unlock transaction family)') if in_scope else red('OUT-OF-SCOPE')}"))
         if vbios and vbios.lower() != "[n/a]":
-            print(f"GPU {i} VBIOS: {vbios} (nvidia-smi)")
+            print(inv_line(f"GPU {i} VBIOS: {vbios} (nvidia-smi)"))
         else:
-            print(f"GPU {i} VBIOS: unknown (nvidia-smi unavailable)")
+            print(inv_line(f"GPU {i} VBIOS: {yellow('unknown')} (nvidia-smi unavailable)"))
         if drv:
-            print(f"GPU {i} driver: {drv} (nvidia-smi)")
+            print(inv_line(f"GPU {i} driver: {drv} (nvidia-smi); GSP firmware = {gsp}"))
+        pctl = _read(os.path.join(p, "power", "control")) or "unknown"
+        prt = _read(os.path.join(p, "power", "runtime_status")) or "unknown"
+        gcfg = _cfg_read(p)
+        gpm = None if isinstance(gcfg, OSError) else _pmcsr_from_cfg(gcfg)
+        if pctl == "auto":
+            rtd3 = "Linux power/control = auto (runtime D3 allowed; D3cold clears the volatile unlock)"
+        elif pctl == "on":
+            rtd3 = "Linux power/control = on (runtime PM disabled - unlock-retaining shape)"
+        else:
+            rtd3 = f"Linux power/control = {pctl} (unknown)"
+        print(inv_line(f"GPU {i} RTD3: {green(rtd3) if pctl == 'on' else yellow(rtd3)}"))
+        dstate_s = _dstate(gpm[1]) if gpm is not None else "unknown"
+        print(inv_line(f"GPU {i} power mapping: runtime_pm={pctl}/{prt}, "
+                       f"PMCSR={green(dstate_s) if dstate_s == 'D0' else red(dstate_s) if dstate_s == 'D3' else yellow(dstate_s)}; "
+                       "Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)"))
         if in_scope and fam.startswith("tu") and gsp == "inactive":
             advisories.append("Turing adapter with GSP firmware NOT active (nvidia-smi reports N/A) - unlocking it WILL TDR; get GSP mode running first (FAQ: Turing)")
     if chassis_word.startswith("laptop"):
@@ -775,11 +1142,12 @@ def inventory_block():
         pass
     if dpm.lower() in ("0x02", "0x2", "2", "0x03", "0x3", "3"):
         advisories.append(f"NVIDIA runtime D3 enabled (DynamicPowerManagement={dpm}) - D3cold parks erase the volatile unlock after handoff (issue #9); fix: NVreg_DynamicPowerManagement=0x00 in modprobe.d, then reboot; one-shot fixer: sudo bash tools/disable-rtd3.sh (repo)")
-    print("===== end inventory =====")
+    print(tag("===== end inventory ====="))
     for a in advisories:
-        print(f"ADVISORY: {a}")
+        print(inv_line(f"ADVISORY: {yellow(a)}"))
     if not advisories:
-        print("ADVISORY: none of the known pre-flight cautions apply")
+        print(inv_line(f"ADVISORY: {green('none of the known pre-flight cautions apply')}"))
+    usb4_config()
 
 
 def inventory():
@@ -917,6 +1285,8 @@ def decode_plm(v):
         return "OPEN"
     if v == 0xFFFF_FF8F:
         return "closed (stock)"
+    if v == 0xFFFF_FFFC:
+        return "closed (stock variant)"
     if v == 0xFFFF_FB8F:
         return "closed (PL3-only writes)"
     if v == 0xFFFF_FFEF:
@@ -1019,41 +1389,323 @@ def rrow(bar, rows, plm_suffix="PLM"):
         print(f"  {name:<22} = {v:#010x}{note}{tag}")
 
 
-def read_rebar(devpath):
-    """ReBAR ECAM probe via sysfs config (ssdiag 0.5.x parity, loader
-    pci.rs decode semantics): walk the extended-capability chain for cap
-    id 0x15, then decode ctrl/cap - size_idx n = 2^n MiB, supported size
-    = 2^(bit-4) MiB for set bits >= 4 in the capability dword."""
+def _cfg_read(devpath):
     try:
         with open(os.path.join(devpath, "config"), "rb") as f:
-            cfg = f.read(4096)
+            return f.read(4096)
     except OSError as e:
-        print(f"  ReBAR: config space unreadable ({e})")
+        return e
+
+
+def _u16(buf, off):
+    if off < 0 or off + 2 > len(buf):
+        return None
+    return int.from_bytes(buf[off:off + 2], "little")
+
+
+def _u32(buf, off):
+    if off < 0 or off + 4 > len(buf):
+        return None
+    return int.from_bytes(buf[off:off + 4], "little")
+
+
+def _bdf_of(devpath):
+    name = os.path.basename(os.path.realpath(devpath))
+    try:
+        if ":" not in name or "." not in name:
+            return None
+        dom, rest = name.split(":", 1)
+        bus, rest = rest.split(":", 1)
+        dev, fn = rest.split(".", 1)
+        return int(bus, 16), int(dev, 16), int(fn, 16)
+    except ValueError:
+        return None
+
+
+def _gen_name(g):
+    return {1: "Gen1", 2: "Gen2", 3: "Gen3", 4: "Gen4", 5: "Gen5",
+            0: "Gen1?0"}.get(g, f"Gen?{g}")
+
+
+def read_rebar(devpath):
+    """Config-space ReBAR + PCIe link-cap probe (ssdiag 0.8.19 parity).
+
+    Linux reads the same bytes through sysfs config (root). The decode is
+    identical to the loader/ssdiag: {CAP, CTRL} pairs at +4/+8, count in
+    first CTRL[7:5], CTRL[12:8] size_idx (1 MiB << n), CAP bit n = 2^n MB.
+    """
+    bdf = _bdf_of(devpath)
+    bstr = f"{bdf[0]:02x}:{bdf[1]:02x}.{bdf[2]}" if bdf else "??:??.?"
+    cfg = _cfg_read(devpath)
+    if isinstance(cfg, OSError):
+        print(f"  {tag('config-space ReBAR:')} {yellow(f'config space unreadable ({cfg}) - skipped')}")
         return
-    if len(cfg) < 0x100:
-        return
-    off = 0x100
-    seen = 0
-    while 0x100 <= off <= len(cfg) - 4 and seen < 48:
-        cap_id = int.from_bytes(cfg[off : off + 2], "little")
-        nxt = int.from_bytes(cfg[off + 2 : off + 4], "little") >> 4
-        if cap_id == 0x15:  # PCI_EXT_CAP_ID_REBAR
-            for bar_idx in range(8):
-                ctrl = int.from_bytes(cfg[off + 4 + bar_idx * 4 : off + 8 + bar_idx * 4], "little") & 0x3FFF
-                capd = int.from_bytes(cfg[off + 4 + 32 + bar_idx * 4 : off + 8 + 32 + bar_idx * 4], "little")
-                idx = ctrl & 0xF
-                sizes = [f"{1 << (b - 4)}G" if b >= 4 else f"{1 << (b + 10)}M"
-                         for b in range(32) if capd & (1 << b) and b >= 4]
-                if idx or capd:
-                    cur = f"{1 << idx}MiB" if idx else "disabled"
-                    print(f"  ReBAR BAR{bar_idx}: supported [{'/'.join(sizes) or '-'}]"
-                          f" current {cur} (size_idx {idx}, ctrl {ctrl:#06x}, cap {capd:#09x})")
-            return
-        if nxt == 0:
+    hdr = f"config-space ReBAR (bus {bdf[0]:02x} dev {bdf[1]:02x} fn {bdf[2]}):" if bdf else "config-space ReBAR:"
+    off, found, ff_stop, pcie_off = 0x100, False, None, None
+    for _ in range(48):
+        hdrw = _u32(cfg, off)
+        if hdrw is None:
+            break
+        cid = hdrw & 0xFFFF
+        if cid == 0:
+            break
+        if cid == 0xFFFF:
+            ff_stop = off
+            break
+        nxt = (hdrw >> 20) & 0xFFF
+        if cid == 0x0010 and pcie_off is None:
+            pcie_off = off
+        if cid == 0x0015:
+            first_ctrl = _u32(cfg, off + 8) or 0
+            n_bars = (first_ctrl >> 5) & 0x7
+            print(f"  {tag(hdr)} cap @{cyan(f'{off:#06x}')} - {green(str(n_bars)) if n_bars > 0 else yellow(str(n_bars))} resizable BAR(s)")
+            for b in range(n_bars):
+                cap = _u32(cfg, off + 4 + 8 * b) or 0
+                ctrl = _u32(cfg, off + 8 + 8 * b) or 0
+                size_idx = (ctrl >> 8) & 0x1F
+                supported = []
+                for bit in range(23, 3, -1):
+                    if cap & (1 << bit):
+                        mib = 1 << (bit - 4)
+                        supported.append(f"{mib // 1024}G" if mib >= 1024 else f"{mib}M")
+                print(f"  {paint('1;36', f'BAR{ctrl & 7}')} supported [{cyan('/'.join(supported))}] "
+                      f"current {yellow(str(1 << size_idx))} MiB (size_idx {yellow(str(size_idx))})")
+            found = True
+            break
+        if nxt < 0x100:
+            break
+        if nxt > 0xFFC:
+            ff_stop = nxt
             break
         off = nxt
-        seen += 1
-    print("  ReBAR: no resizable-BAR extended capability (0x15) in the ECAM chain")
+    if ff_stop is not None:
+        print(f"  {tag(hdr)} {yellow(f'extended config reads all-FF at {ff_stop:#06x} - SR-IOV VF / virtualized function, extended caps unreadable here')}")
+    elif not found:
+        msg = ("no 0x15 capability - card does not advertise resizable BAR "
+               "(A4G/ReBAR board settings cannot resize this card's BAR1)")
+        print(f"  {tag(hdr)} {yellow(msg)}")
+    # Link capability line: LnkSta is THE criterion (LnkCap can read Gen2
+    # while the link still trains Gen1; sysfs max_link_speed lies too).
+    if pcie_off is None:
+        p = (_u16(cfg, 0x34) or 0) & 0xFF
+        for _ in range(24):
+            if p == 0 or p > 0xFC or p + 4 > len(cfg):
+                break
+            h = _u16(cfg, p) or 0
+            if h & 0xFF == 0x10:
+                pcie_off = p
+                break
+            p = (h >> 8) & 0xFF
+    if pcie_off is not None:
+        lnkcap = _u32(cfg, pcie_off + 0x0C) or 0
+        ctl_sta = _u32(cfg, pcie_off + 0x10) or 0
+        cap2 = _u32(cfg, pcie_off + 0x2C) or 0
+        ctl2_sta2 = _u32(cfg, pcie_off + 0x30) or 0
+        mls = lnkcap & 0xF
+        mlw = (lnkcap >> 4) & 0x3F
+        dlllarc = bool(lnkcap & (1 << 20))
+        sta = (ctl_sta >> 16) & 0xFFFF
+        cls = sta & 0xF
+        nlw = (sta >> 4) & 0x3F
+        tls = ctl2_sta2 & 0xF
+        speeds = ",".join(_gen_name(bit) for bit in range(1, 8)
+                          if cap2 & (1 << bit)) or "none"
+        downgrade = " (downgraded)" if nlw != 0 and nlw != mlw else ""
+        cap_s = f"{_gen_name(mls)} x{mlw}{' DLLLARC+' if dlllarc else ''}"
+        sta_s = f"{_gen_name(cls)} x{nlw}{downgrade}"
+        sta_c = red(sta_s) if downgrade else green(sta_s)
+        print(f"  {tag('config-space link caps (' + bstr + '):')} "
+              f"LnkCap max {cyan(cap_s)} | LnkSta {sta_c} | "
+              f"LnkCap2 [{cyan(speeds)}] | LnkCtl2 TLS {cyan(_gen_name(tls))}")
+    else:
+        print(f"  {tag('config-space link caps:')} {yellow('no PCIe capability (0x10) found in the chain - skipped')}")
+
+
+def print_xve_reset(devpath):
+    cfg = _cfg_read(devpath)
+    bdf = _bdf_of(devpath)
+    if isinstance(cfg, OSError) or cfg is None:
+        print(f"  {tag('XVE-RESET (config 0x700):')} {yellow('config space unreadable - skipped')}")
+        return
+    if bdf:
+        vid = _u16(cfg, 0) or 0
+        did = _u16(cfg, 2) or 0
+        want_did = _read(os.path.join(devpath, "device"))
+        try:
+            want = int(want_did, 16) & 0xFFFF
+        except ValueError:
+            want = did
+        if vid != 0x10DE or (want and did != want):
+            print(f"  {tag('XVE-RESET (config 0x700):')} {yellow('ECAM page is not this function - skipped')}")
+            return
+    v = _u32(cfg, 0x700) or 0
+    if v in (0, 0xFFFF_FFFF):
+        print(f"  {tag('XVE-RESET (config 0x700):')} = {hx32(v)} ({yellow('no XVE reset-control window')})")
+        return
+    decoupled = ((v >> 17) & 1) == 0
+    print(f"  {tag('XVE-RESET (config 0x700):')} = {hx32(v)} bit17={yellow(str((v >> 17) & 1))} "
+          f"({green('hot/fundamental reset decoupled (bench sample; read-only witness)') if decoupled else yellow('coupling bit set')})")
+
+
+def _resource1_size(devpath):
+    """Assigned length of BAR1 from sysfs resource; None when unassigned."""
+    try:
+        with open(os.path.join(devpath, "resource")) as f:
+            for idx, ln in enumerate(f):
+                if idx != 1:
+                    continue
+                parts = ln.split()
+                if len(parts) >= 2:
+                    start, end = int(parts[0], 16), int(parts[1], 16)
+                    if start and end >= start:
+                        return end - start + 1
+                return None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _map_resource1(devpath, offset, length=0x1000, writable=False):
+    """Map a page of BAR1 via sysfs resource1 at a resource-relative page."""
+    size = _resource1_size(devpath)
+    if size is None or offset < 0 or offset + length > size:
+        raise OSError("BAR1 offset outside the assigned resource")
+    path = os.path.join(devpath, "resource1")
+    f = open(path, "r+b" if writable else "rb", buffering=0)
+    try:
+        m = mmap.mmap(f.fileno(), length, offset=offset)
+    except OSError:
+        f.close()
+        raise
+    return f, m
+
+
+def _bar1_cfg(devpath):
+    cfg = _cfg_read(devpath)
+    if isinstance(cfg, OSError):
+        return None, cfg
+    lo = _u32(cfg, 0x14) or 0
+    hi = _u32(cfg, 0x18) or 0
+    base = ((hi & 0xFFFFFFFF) << 32) | (lo & 0xFFFFFFF0)
+    return base, cfg
+
+
+def bar1_scan_probe(devpath):
+    base, cfg = _bar1_cfg(devpath)
+    if cfg is None:
+        print("BAR1-SCAN: config space unreadable - skipped")
+        return
+    if isinstance(cfg, OSError):
+        print(f"BAR1-SCAN: config space unreadable ({cfg}) - skipped")
+        return
+    ctl = _u32(cfg, 0xBC0) or 0
+    idx = (ctl >> 8) & 0x1F
+    aperture_mib = 1 << idx if idx < 40 else 0
+    print(f"BAR1-SCAN: config control 0xbc0 = {ctl:#010x} -> hardware aperture "
+          f"{aperture_mib} MiB (size_idx {idx})")
+    print(f"BAR1-SCAN: config 0x610 override = {_u32(cfg, 0x610) or 0:#010x} "
+          "(cleared by driver init if not 0x?c80)")
+    print(f"BAR1-SCAN: BAR1 base = {base:#x} (cfg 0x14={_u32(cfg, 0x14) or 0:#010x} "
+          f"0x18={_u32(cfg, 0x18) or 0:#010x})")
+    if base == 0:
+        print("BAR1-SCAN: BAR1 unassigned - boundary scan skipped")
+        return
+    print("BAR1-SCAN: aperture boundary scan (16 dwords per offset; all-ff = beyond decode):")
+    offs_mib = [256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144,
+                8192, 12288, 16384, 24576, 31744]
+    print("BAR1-SCAN: content samples below are NON-AUTHORITATIVE for decode: "
+          "all-ff may be unwritten VRAM (ff content), and reads beyond the aperture "
+          "may alias (address bits truncated, aperture repeats) or return non-ff "
+          "abort data. The control 0xbc0 readback above is the authoritative aperture.")
+    for mib in offs_mib:
+        page = (mib << 20) & ~0xFFF
+        try:
+            f, m = _map_resource1(devpath, page, 0x1000, writable=False)
+        except OSError:
+            print(f"BAR1-SCAN: +{mib:5} MiB: map failed")
+            continue
+        try:
+            ff = sum(1 for i in range(16)
+                     if int.from_bytes(m[i * 4:i * 4 + 4], "little") == 0xFFFF_FFFF)
+        finally:
+            m.close()
+            f.close()
+        zone = "inside" if mib < aperture_mib else "beyond"
+        if ff == 16:
+            verdict = "content=ff (unwritten VRAM or undecoded - ambiguous)"
+        elif ff == 0:
+            verdict = ("content non-ff (aliasing/abort data possible beyond "
+                       "aperture - not decode proof)")
+        else:
+            verdict = "mixed content"
+        print(f"BAR1-SCAN: +{mib:5} MiB [{zone}]: {verdict} ({ff}/16 ff)")
+    print("BAR1-SCAN: authoritative aperture = the control 0xbc0 readback above; "
+          "content samples are informational only (field-proven: +384 MiB inside a "
+          "512 MiB aperture read all-ff while +31 GiB beyond it read non-ff)")
+
+
+def bar1_scan_write(devpath):
+    base, cfg = _bar1_cfg(devpath)
+    if isinstance(cfg, OSError) or cfg is None:
+        print(f"BAR1-SCAN-W: config space unreadable ({cfg}) - skipped")
+        return
+    if base == 0:
+        print("BAR1-SCAN-W: BAR1 unassigned - probe skipped")
+        return
+    ctl = _u32(cfg, 0xBC0) or 0
+    idx = (ctl >> 8) & 0x1F
+    print(f"BAR1-SCAN-W: BAR1 base {base:#x}, aperture "
+          f"{1 << idx if idx < 40 else 0} MiB (size_idx {idx}) - "
+          "LIVE-GPU write-differentiate, 4 points x (read/flip/readback/restore/confirm)")
+    aperture_mib = 1 << idx if idx < 40 else 0
+    points_mib = [1024, 8192, 16384, 31744]
+    flipped = []
+    restore_failed = False
+    for mib in points_mib:
+        if mib >= aperture_mib:
+            print(f"BAR1-SCAN-W: +{mib:5} MiB: skipped (outside decoded "
+                  f"aperture {aperture_mib} MiB - never write outside BAR1)")
+            continue
+        off = (mib << 20) + 0x800
+        page = off & ~0xFFF
+        try:
+            f, m = _map_resource1(devpath, page, 0x1000, writable=True)
+        except OSError:
+            print(f"BAR1-SCAN-W: +{mib:5} MiB: map failed")
+            continue
+        try:
+            pos = off & 0xFFF
+            orig = int.from_bytes(m[pos:pos + 4], "little")
+            flip = orig ^ (0x9E37_79B9 ^ (mib & 0xFFFF_FFFF))
+            flip &= 0xFFFF_FFFF
+            m[pos:pos + 4] = flip.to_bytes(4, "little")
+            rb = int.from_bytes(m[pos:pos + 4], "little")
+            m[pos:pos + 4] = orig.to_bytes(4, "little")
+            back = int.from_bytes(m[pos:pos + 4], "little")
+        finally:
+            m.close()
+            f.close()
+        stuck = rb == flip
+        restored = back == orig
+        if not restored:
+            restore_failed = True
+        print(f"BAR1-SCAN-W: +{mib:5} MiB: orig {orig:#010x} -> flip {flip:#010x} "
+              f"-> rb {rb:#010x} -> restore {back:#010x} "
+              f"{'[flip STUCK = decode+write]' if stuck else '[flip lost = abort/RO/aliased-to-ro]'} "
+              f"{'[restore OK]' if restored else '[RESTORE FAILED - 4 bytes altered]'}")
+        if stuck:
+            flipped.append((mib, flip))
+    if len(flipped) >= 2:
+        distinct = len({v for _m, v in flipped})
+        print(f"BAR1-SCAN-W: verdict: {len(flipped)}/4 points decode+write; "
+              f"{distinct} distinct flipped values across points -> "
+              f"{'INDEPENDENT storage per point - real decoded aperture (no aliasing)' if distinct == len(flipped) else 'SHARED storage - aliased window (truncated addresses)'}")
+    else:
+        print("BAR1-SCAN-W: verdict: fewer than 2 points accepted the flip - "
+              "cannot discriminate aliasing; the aperture may be RO-mapped by "
+              "the driver (BAR1 as write-combined display surface) or entirely "
+              "windowed")
+    return not restore_failed
 
 
 def report(bar, tag="", devpath=None):
@@ -1093,6 +1745,39 @@ def report(bar, tag="", devpath=None):
     for name, off in CORE_ROWS:
         v, t = rd_tagged(name, off)
         print(f"  {name:<22} = {v:#010x}{t}")
+    # PSTRAPS decode (loader sample.rs fields, NvStrapsReBar-verified)
+    s0, s1 = bar.rd(0x0010_1000), bar.rd(0x0010_100C)
+    bar1_idx = ((s0 >> 14) & 3) + ((s1 >> 20) & 7)
+    bar0_idx = (s1 >> 17) & 7
+    bar1_sizes = ["64MiB", "128MiB", "256MiB", "512MiB", "1GiB", "2GiB",
+                  "4GiB", "8GiB", "16GiB", "32GiB", "64GiB"]
+    ltc_per_fbp = bar.rd(0x0002_2450) & 0x1F
+    print(f"  PSTRAPS: BAR1 index {bar1_idx} = "
+          f"{bar1_sizes[bar1_idx] if 0 <= bar1_idx < len(bar1_sizes) else 'reserved(>10)'}"
+          f"   BAR0 = {16 << min(bar0_idx, 27)}MiB   "
+          f"BAR3 = {1 if (s1 & 0x0080_0000) else 2}xBAR0   "
+          f"override_en = {s0 >> 31}   LTC/FBP(PTOP 0x22450) = {ltc_per_fbp}")
+    if fam in ("ampere", "ada") or blackwell:
+        gpc, tpc = bar.rd(0x0002_2430), bar.rd(0x0002_2434)
+        fbp, fbpa = bar.rd(0x0002_2438), bar.rd(0x0002_243C)
+
+        def _topo(v):
+            b = badf_bucket(v)
+            return f"{v:#010x} [{b}]" if b else str(v)
+
+        print("  PTOP topology (0x22430/34/38/3c) "
+              f"GPC={_topo(gpc)} TPC/GPC={_topo(tpc)} "
+              f"FBP={_topo(fbp)} FBPA={_topo(fbpa)}")
+        if gpc == 7 and tpc == 6:
+            print("    topology: GA102-class (7 GPC x 6 TPC)")
+        if _reg_readable(bar.rd(0x0082_0000)):
+            lo, hi = bar.rd(0x0082_0344), bar.rd(0x0082_0348)
+            print(f"  PDI (0x820344/48)      = {lo:#010x}/{hi:#010x} -> "
+                  f"{((hi & 0xFFFFFFFF) << 32) | (lo & 0xFFFFFFFF):#018x}")
+        ps18 = bar.rd(0x0011_802C)
+        b = badf_bucket(ps18)
+        print(f"  FUSEPS18_CTRL          {0x0011_802C:#010x}= {ps18:#010x}"
+              f"{f' [{b}]' if b else ''}")
     print("  --- privileged (badf at PL0 is the norm, still data) ---")
     rrow(bar, PRIV_ROWS)
     print("  --- family-specific / survey (badf on the wrong die is expected) ---")
@@ -1123,6 +1808,26 @@ def report(bar, tag="", devpath=None):
         rrow(bar, ADA_FUSE_ROWS)
         dump_tpc(bar)
         rrow(bar, OPT_FUSE_ROWS)
+        if fam == "ampere":
+            gpc, tpc = bar.rd(0x0002_2430), bar.rd(0x0002_2434)
+            if 1 <= gpc <= 16 and 1 <= tpc <= 32:
+                mask = 0xFFFF_FFFF if tpc == 32 else (1 << tpc) - 1
+                off_tpc = 0
+                readable = True
+                for g in range(gpc):
+                    m = bar.rd(GA100_TPC_STATUS_BASE + g * 4)
+                    if not _reg_readable(m):
+                        readable = False
+                        break
+                    off_tpc += (m & mask).bit_count()
+                if readable:
+                    total_tpc = gpc * tpc
+                    enabled_tpc = max(0, total_tpc - off_tpc)
+                    print("  CAPABILITY (fuse-domain): "
+                          f"SM enabled={enabled_tpc * 2} die-full={total_tpc * 2} "
+                          f"delta={(total_tpc - enabled_tpc) * 2} "
+                          f"[{enabled_tpc} TPC on, {off_tpc} off; STATUS bit set = "
+                          "TPC fused off; SS unlock does not add SMs]")
         print("  --- GA100-style per-GPC SM banks (badf elsewhere = absent) ---")
         # Round 6: full OVR region sweep (guard/island/tail). The island IS
         # the OVR layer of `STATUS = OPT | (RECONF & ~OVR)` (cmpunlocker
@@ -1141,6 +1846,8 @@ def report(bar, tag="", devpath=None):
         print("  --- XP3G fuse-override block (Gen2 capability layer) ---")
         rrow(bar, XP3G_ROWS)
     print("  --- ga100 vfi dictionary (kate-land/ga100vfi; read-only, cross-die probe) ---")
+    die_id = (boot0 >> 20) & 0xFFF
+    ga100_probe = []
     for label, rows in [
         ("fusectl", GA100_FUSECTL_ROWS),
         ("sec-alias", GA100_SEC_ALIAS_ROWS),
@@ -1153,6 +1860,8 @@ def report(bar, tag="", devpath=None):
     ]:
         for name, off in rows:
             v = bar.rd(off)
+            if die_id == 0x170 and label in ("fusectl", "sec-alias"):
+                ga100_probe.append((name, v))
             note = f" ({decode_plm(v)})" if name.endswith("PLM") else ""
             b = badf_bucket(v)
             tag = f" [{b}]" if b else ""
@@ -1167,6 +1876,10 @@ def report(bar, tag="", devpath=None):
                 elif name in ("TPC_GPC7_DEFECTIVE", "TPC_GPC7_DISABLE_CP"):
                     ada_note = " [GA100-only]"
             print(f"  {label:<10} {name:<26} = {v:#010x}{note}{tag}{ada_note}")
+    if fam == "ampere" and die_id == 0x170:
+        _goldilocks_verdict(ga100_probe)
+    elif fam == "ampere":
+        _goldilocks_verdict_ga10x(bar)
     for label, base, count in [
         ("PES_GPC", GA100_PES_STATUS_BASE, 12),
         ("ROP_L2_FBP", GA100_ROP_L2_STATUS_BASE, 16),
@@ -1657,12 +2370,12 @@ def _badf_bucket(v):
 
 
 def _iff_range(v):
-    """IFF_RECORD START[9:0] / LAST[25:16]; badf/all-ones/zero unreadable."""
+    """IFF_RECORD START[11:0] / LAST[27:16]; badf/all-ones/zero unreadable."""
     if v == 0 or v == 0xFFFF_FFFF or (v & 0xFFFF0000) == 0xBADF0000:
         return None
-    start = v & 0x3FF
-    last = (v >> 16) & 0x3FF
-    return (start, last) if 0x60 <= start <= last < 0x400 else None
+    start = v & 0xFFF
+    last = (v >> 16) & 0xFFF
+    return (start, last) if 0x60 <= start <= last < 0x1000 else None
 
 
 def _family_contrast(die):
@@ -1896,6 +2609,70 @@ def _ff_body_ga100(s, start, end, complete):
         print(f"    anchor records: {', '.join(anchors)}")
 
 
+def _alt_split(w):
+    """Alternate 32-bit split (chain 7-bit incl. w[31:30], block 13-bit,
+    data 11-bit) used only as a cross-check on reserved-bit violations."""
+    chain = (((w >> 30) & 0x3) << 5) | (w & 0x1F)
+    block = (w >> 6) & 0x1FFF
+    data = (w >> 19) & 0x7FF
+    return chain, block, data
+
+
+def _ff_budget_for(m, pool_start, pool_end, iff_start, die, records):
+    if pool_start > pool_end:
+        return None
+    used_rows = sum(1 for r in range(pool_start, pool_end + 1)
+                    if r in m and m[r] != 0)
+    free_start = pool_end + 1
+    free_end = max(0, iff_start - 1)
+    pool_rows = pool_end - pool_start + 1
+    if free_start > free_end:
+        return {
+            "pool_start": pool_start, "pool_end": pool_end,
+            "pool_rows": pool_rows, "used_rows": used_rows,
+            "records": records, "free_start": free_start,
+            "free_end": free_end, "free_rows": 0, "occupied_free": 0,
+            "reserve": None,
+        }
+    free_rows = free_end - free_start + 1
+    occupied_free = sum(1 for r in range(free_start, free_end + 1)
+                        if r in m and m[r] != 0)
+    reserve = None
+    if die == "ga10x" and iff_start == 0x206 and free_rows >= 5:
+        reserve = (free_end - 4, free_end)
+    return {
+        "pool_start": pool_start, "pool_end": pool_end,
+        "pool_rows": pool_rows, "used_rows": used_rows,
+        "records": records, "free_start": free_start,
+        "free_end": free_end, "free_rows": free_rows,
+        "occupied_free": occupied_free, "reserve": reserve,
+    }
+
+
+def _ff_budget_line(m, pool_start, pool_end, iff, die, records):
+    b = _ff_budget_for(m, pool_start, pool_end, iff[0], die, records)
+    if b is None:
+        return None
+    if b["free_rows"] == 0:
+        free = (f"no append space before IFF {_rowh(iff[0])} "
+                "(pool reaches the boundary)")
+    else:
+        free = (f"free {b['free_rows']} row(s) "
+                f"{_rowh(b['free_start'])}..{_rowh(b['free_end'])} "
+                f"({b['occupied_free']} occupied)")
+        if b["reserve"] is not None:
+            a, z = b["reserve"]
+            free += (f"; last 5 rows {_rowh(a)}..{_rowh(z)} are the "
+                     "pre-IFF encoder reserve (keep free)")
+    print(f"  FF budget: {b['records']} record(s) use {b['used_rows']}/"
+          f"{b['pool_rows']} pool row(s) {_rowh(b['pool_start'])}.."
+          f"{_rowh(b['pool_end'])}; {free}")
+    if b["occupied_free"] > 0:
+        print("    note: rows in the append span are nonzero - the selected "
+              "pool may not be the only FF run (budget is observational)")
+    return b
+
+
 def _ff_body_11bit(s, die, devid):
     """GA10x/Ada: 11-bit signature, no Kate map, index*11 bitmap hypothesis."""
     total, viol = _ff_data_signature(s, DATA_11BIT_MASK)
@@ -1907,6 +2684,19 @@ def _ff_body_11bit(s, die, devid):
         rows = " ".join(f"{_rowh(r)}={_hxv(d, 4)}" for (r, d) in viol)
         print(f"    {claim} ((data & 0xc007) == 0): {len(viol)}/{total} violation(s): {rows}")
         print("      note: a violation is not a valid 11-bit record and is excluded from the bitmap; near the window head it usually means this card's FPF tail extends into the window (A6000 quad-1: FPF-like rows through 0xf5)")
+        alt = []
+        for (r, _d) in viol[:3]:
+            rec = next((x for x in s["records"] if x["row"] == r), None)
+            if rec is None:
+                continue
+            w = ((rec["data"] << 16) | (rec["index"] << 6)
+                 | (rec["kind"] << 5) | rec["chain"])
+            chain, block, data = _alt_split(w)
+            alt.append(f"{_rowh(r)}: chain{_hxv(chain, 2)} "
+                       f"block{_hxv(block, 4)} data{_hxv(data, 3)}")
+        if alt:
+            print("      alt 13-bit-block split (cross-check only, not applied "
+                  "to the map): " + "; ".join(alt))
     _print_chains(s)
     _print_type1(s)
     _print_overrides(s, 8)
@@ -2460,6 +3250,9 @@ def fuse_report(m, iff_word, die, rir=None, devid=None):
         ff_run = _ff_used_run(m, scan_range[0], scan_range[1])
         _ff_report(m, ff, scan_range[0], scan_range[1], (ff_start, ff_end), die,
                    ff_complete, ff_run, others, devid)
+        if die in ("ga10x", "ada") and iff is not None:
+            _ff_budget_line(m, scan_range[0], scan_range[1], iff, die,
+                            len(ff["overlay"]))
     elif die in ("ga10x", "ada"):
         print(f"  FF: note: no nonzero run with a valid 11-bit signature in {_rowh(ff_start)}..{_rowh(ff_end)} (FF absent or capture incomplete)")
     elif is_ga100:
@@ -2482,12 +3275,19 @@ def fuse_report(m, iff_word, die, rir=None, devid=None):
         _iff_report(m, iff[0], iff[1])
 
 
-def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
+def _reg_readable(v):
+    """A badf/all-ones word is never a readable register value."""
+    return not ((v & 0xFFFF0000) == 0xBADF0000 or v == 0xFFFF_FFFF)
+
+
+def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT, tail_end=None):
     """Physical fuse-row capture, ported from ga100-ff-tools read_rows.
 
     Writes are ONLY row numbers to FUSEADDR (latch-verified) and CMD_READ
     to FUSECTRL - no programming command on this path; the original
     FUSEADDR is restored+verified on every exit path. Returns complete.
+    tail_end appends a read-only GA10x array-tail observation when the
+    default whole-domain capture was requested (ssdiag 0.8.23).
     """
     print("--- FUSE ROW DUMP (WRITE MODE) - writes: FUSEADDR row numbers + FUSECTRL CMD_READ only; no programming command; address restored after ---")
     print("  protocol: ga100-ff-tools read_rows (two passes, latch checks); a bound kernel driver is a concurrency risk - pass mismatches mark rows unreliable")
@@ -2540,11 +3340,19 @@ def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
             return False, False, 0, []
         print(f"  FUSEROWS DEGRADED: IFF_RECORD {iff:#010x} unreadable - row domain UNVERIFIED, dumping the requested {ra:#x}..{rb:#x}; out-of-domain rows read junk, not harm")
         first, last_row = ra, rb
-    print(f"  domain: rows {first}..{last_row} (IFF_RECORD {iff:#010x}, saved FUSEADDR {saved}) - two passes")
+    appended = None
+    if tail_end is not None and rng == "all" and tail_end > last_row:
+        appended = (last_row + 1, tail_end)
+    read_last = appended[1] if appended is not None else last_row
+    tail_note = (f"; array-tail extension {appended[0]:#x}..{appended[1]:#x} "
+                 "appended (read-only, stability judged through 0x2ff)"
+                 if appended is not None else "")
+    print(f"  domain: rows {first}..{last_row} (IFF_RECORD {iff:#010x}, "
+          f"saved FUSEADDR {saved}) - two passes{tail_note}")
     passes = [[], []]
     for p in range(2):
         buf = passes[p]
-        for row in range(first, last_row + 1):
+        for row in range(first, read_last + 1):
             err = _fuse_guard_ok(bar, base, crc_readable)
             if err:
                 fail = f"pass {p + 1} row {row}: {err}"
@@ -2586,20 +3394,62 @@ def fuse_row_dump(bar, rng, base=FUSE_BASE_GA100_LAYOUT):
         print(f"  FUSEROWS ABORT: {fail} - gathered prefix below, INCOMPLETE")
     elif complete:
         print("  FUSEROWS OK: both passes complete, address restored")
-    mismatches = [i for i in range(len(passes[0])) if passes[0][i] != passes[1][i]] if complete else []
+    ctrl_after = bar.rd(fuse_ctrl(base))
+    ctrl_idle = (_reg_readable(ctrl_after)
+                 and (ctrl_after >> 16) & 31 == 4 and ctrl_after & 3 == 0)
+    print(f"  post-dump FUSECTRL = {ctrl_after:#010x} "
+          f"({'idle' if ctrl_idle else 'NOT IDLE'}), "
+          f"FUSEADDR {'restored' if restored else 'NOT restored'}")
+    # Stability is judged on the real array (0..0x2ff) when the tail
+    # extension ran; a noisy out-of-array pad must not suppress RIR.
+    if appended is not None:
+        core_len = min((0x2ff - first + 1) if first <= 0x2ff else 0,
+                       len(passes[0]))
+    else:
+        core_len = len(passes[0])
+    mismatches = ([i for i in range(core_len)
+                   if passes[0][i] != passes[1][i]] if complete else [])
+    tail_diff = 0
+    if complete and appended is not None:
+        tail_diff = sum(1 for i in range(core_len, len(passes[0]))
+                        if passes[0][i] != passes[1][i])
     if complete and not mismatches:
         print(f"  two passes match ({len(passes[0])} rows)")
     elif complete:
         print(f"  PASS MISMATCH: {len(mismatches)} row(s) differ between passes - treat as unreliable")
         for i in mismatches[:16]:
             print(f"    row {first + i:#x}: pass1 {passes[0][i]:#010x} pass2 {passes[1][i]:#010x}")
+    passes_match = complete and not mismatches
+    if complete and appended is not None:
+        ts, te = appended
+
+        def count_nonzero(lo, hi):
+            a = max(0, lo - first)
+            b = min(len(passes[0]), hi - first + 1)
+            if a >= b:
+                return 0, 0
+            return (sum(1 for v in passes[0][a:b] if v != 0), b - a)
+
+        if ts <= 0x2ff:
+            hi = min(te, 0x2ff)
+            nz, n = count_nonzero(ts, hi)
+            print(f"  FUSE_TAIL rows {ts:#x}..{hi:#x}: nonzero={nz}/{n} "
+                  f"({'all zero' if nz == 0 else 'per-card material present'})")
+        if te >= 0x300:
+            lo = max(ts, 0x300)
+            nz, n = count_nonzero(lo, te)
+            print(f"  FUSE_TAIL_END rows {lo:#x}..{te:#x}: nonzero={nz}/{n}"
+                  f"{' (matches the 0x300+ reads-zero bench observation)' if nz == 0 else ' (unexpected vs the 0x300+ reads-zero bench observation)'}")
+        if tail_diff > 0:
+            print(f"  TAIL MISMATCH: {tail_diff} out-of-array row(s) differ "
+                  "between passes - pad reads unstable, core dump unaffected")
     for i, v in enumerate(passes[0]):
         ann = _iff_op_annotate(passes[0], i, v)
         if ann:
             print(f"FUSEROW {first + i:#x} = {v:#010x}   {ann}")
         else:
             print(f"FUSEROW {first + i:#x} = {v:#010x}")
-    return complete, not mismatches, first, passes[0]
+    return complete, passes_match, first, passes[0]
 
 
 def _iff_op_annotate(rows: list, i: int, v: int):
@@ -2956,6 +3806,860 @@ def dump_prom_bit(bar):
     print("--- END PROM BIT ---")
 
 
+# ------------------------------------------------------------ Linux platform mirror
+MIB = 1 << 20
+FOUR_GIB = 4 << 30
+
+
+def _aperture_from_idx(idx):
+    return (MIB << idx) if 0 <= idx < 44 else 0
+
+
+def _largest_pow2_factor(x):
+    if x == 0:
+        return 0
+    return x & (-x)
+
+
+def _wlen(w):
+    return w[1] - w[0] + 1
+
+
+def _woverlaps(a, b):
+    return not (a[1] < b[0] or b[1] < a[0])
+
+
+def _wcontains(p, w):
+    return w[0] >= p[0] and w[1] <= p[1]
+
+
+def _merge_windows(wins):
+    out = []
+    for w in sorted(wins):
+        if out and w[0] <= out[-1][1] + 1:
+            if w[1] > out[-1][1]:
+                out[-1] = (out[-1][0], w[1])
+        else:
+            out.append(w)
+    return out
+
+
+def _free_holes(pool, used):
+    clipped = []
+    for w in used:
+        s = max(w[0], pool[0])
+        e = min(w[1], pool[1])
+        if s <= e:
+            clipped.append((s, e))
+    merged = _merge_windows(clipped)
+    out = []
+    cursor = pool[0]
+    for u in merged:
+        if u[0] > cursor:
+            out.append((cursor, u[0] - 1))
+        cursor = max(cursor, u[1] + 1)
+        if cursor > pool[1]:
+            return out
+    if cursor <= pool[1]:
+        out.append((cursor, pool[1]))
+    return out
+
+
+def _align_up(x, align):
+    if align <= 1:
+        return x
+    mask = align - 1
+    return (x + mask) & ~mask
+
+
+def _aligned_hole(pool, used, size, align):
+    if size == 0:
+        return None
+    align = max(align, 1)
+    for h in _free_holes(pool, used):
+        if _wlen(h) < size:
+            continue
+        start = _align_up(h[0], align)
+        if start + size - 1 <= h[1]:
+            return start
+    return None
+
+
+def _mem_window(base_reg, limit_reg):
+    if (base_reg & 0xFFF0) == 0xFFF0:
+        return None
+    base = (base_reg & 0xFFF0) << 16
+    limit = ((limit_reg & 0xFFF0) << 16) | 0xFFFFF
+    if base < 0x10_0000 or base > limit:
+        return None
+    return (base, limit)
+
+
+def _prefetch_window(base_reg, limit_reg, base_hi, limit_hi):
+    if (base_reg & 0xFFF0) == 0xFFF0:
+        return None
+    base = ((base_reg & 0xFFF0) << 16) | ((base_hi & 0xFFFFFFFF) << 32)
+    limit = (((limit_reg & 0xFFF0) << 16) | ((limit_hi & 0xFFFFFFFF) << 32)
+             | 0xFFFFF)
+    if base < 0x10_0000 or base > limit:
+        return None
+    return (base, limit)
+
+
+def _bridge_windows(cfg):
+    np = _mem_window(_u16(cfg, 0x20) or 0, _u16(cfg, 0x22) or 0)
+    pf = _prefetch_window(_u16(cfg, 0x24) or 0, _u16(cfg, 0x26) or 0,
+                          _u32(cfg, 0x28) or 0, _u32(cfg, 0x2C) or 0)
+    return np, pf
+
+
+class _Win:
+    def __init__(self, start, end):
+        self.start = start
+        self.end = end
+
+
+def _win_new(start, end):
+    return (start, end) if end >= start else None
+
+
+def _plan_fits_at(inp, idx):
+    size = _aperture_from_idx(idx)
+    if size == 0:
+        return None
+    if inp["allow_relocate"]:
+        for pool in inp["pools"]:
+            base = _aligned_hole(pool, inp["used"], size, size)
+            if base is not None:
+                return base
+        return None
+    base = inp["bar1_base"]
+    if base == 0 or size > _largest_pow2_factor(base):
+        return None
+    win = _win_new(base, base + size - 1)
+    if win is None:
+        return None
+    if not any(_wcontains(p, win) for p in inp["pools"]):
+        return None
+    if any(_woverlaps(u, win) for u in inp["used"]):
+        return None
+    return base
+
+
+def _plan_binding(inp, top_idx, fits_top):
+    if fits_top >= top_idx:
+        return "None"
+    if not inp["pools"]:
+        return "Unknown"
+    demand = _aperture_from_idx(top_idx)
+    if demand > FOUR_GIB and all(p[1] < FOUR_GIB for p in inp["pools"]):
+        return "NoAbove4G"
+    if inp["bar1_base"] == 0:
+        return "BarDowngraded"
+    if (not inp["allow_relocate"] and inp["bar1_base"] < FOUR_GIB
+            and demand > FOUR_GIB):
+        return "NoAbove4G"
+    pool_len = max(_wlen(p) for p in inp["pools"])
+    if pool_len < demand:
+        return "WindowTooSmall"
+    if (not inp["allow_relocate"]
+            and _largest_pow2_factor(inp["bar1_base"]) < demand):
+        return "Alignment"
+    best_free = max(sum(_wlen(h) for h in _free_holes(p, inp["used"]))
+                    for p in inp["pools"])
+    if best_free < demand:
+        return "WindowTooSmall"
+    return "Fragmented"
+
+
+def _plan_rung(inp):
+    low_conf = inp["confidence"] == "Low" or not inp["pools"]
+    if inp["requested_adv"] > 0:
+        top_idx = min(63, inp["requested_adv"] + 6)
+    else:
+        top_idx = max(inp["current_top_idx"], inp["factory_adv"] + 6)
+
+    def rung(**kw):
+        out = {
+            "select_idx": inp["requested_select"],
+            "adv_field": inp["requested_adv"],
+            "aperture": _aperture_from_idx(inp["requested_select"]),
+            "place_base": None,
+            "fits": False,
+            "enforceable": inp["confidence"] != "Low",
+            "limit": "None",
+            "adv_clamped": False,
+            "select_clamped": False,
+        }
+        out.update(kw)
+        return out
+
+    if low_conf:
+        return rung(fits=False, enforceable=False, limit="Unknown")
+    fits_top = 0
+    test = top_idx
+    while True:
+        if test >= 6 and _plan_fits_at(inp, test) is not None:
+            fits_top = test
+            break
+        if test == 6:
+            break
+        test -= 1
+    if fits_top == 0:
+        return rung(fits=False, limit=_plan_binding(inp, top_idx, 0))
+    select_idx = min(inp["requested_select"], fits_top) if inp["requested_select"] > 0 else 0
+    if inp["requested_adv"] > 0:
+        if fits_top >= top_idx:
+            adv_field = inp["requested_adv"]
+        else:
+            adv_field = min(15, max(0, fits_top - 6))
+    else:
+        adv_field = 0
+    place_base = (_plan_fits_at(inp, select_idx)
+                  if inp["allow_relocate"] and select_idx > 0 else None)
+    aperture = (_aperture_from_idx(select_idx) if select_idx > 0
+                else _aperture_from_idx(fits_top))
+    limit = _plan_binding(inp, top_idx, fits_top)
+    fits = True
+    if inp["turing"] and adv_field > inp["factory_adv"]:
+        if select_idx == 0 or select_idx == inp["factory_select"]:
+            limit = "Tamper"
+            fits = False
+    out = rung(select_idx=select_idx, adv_field=adv_field, aperture=aperture,
+               place_base=place_base, fits=fits, limit=limit,
+               adv_clamped=inp["requested_adv"] > 0 and fits_top < top_idx,
+               select_clamped=inp["requested_select"] > 0 and select_idx < inp["requested_select"])
+    return out
+
+
+def _rebar_bar1(cfg):
+    """(current select idx, advertised top idx, supported mask) for BAR1."""
+    off = 0x100
+    for _ in range(48):
+        hdrw = _u32(cfg, off)
+        if hdrw is None:
+            return None
+        cid = hdrw & 0xFFFF
+        if cid in (0, 0xFFFF):
+            return None
+        if cid == 0x15:
+            n = ((_u32(cfg, off + 8) or 0) >> 5) & 7
+            for b in range(n):
+                cap = _u32(cfg, off + 4 + 8 * b) or 0
+                ctrl = _u32(cfg, off + 8 + 8 * b) or 0
+                if ctrl & 7 == 1:
+                    cur = (ctrl >> 8) & 0x1F
+                    mask = cap & 0x00FF_FFF0
+                    if mask == 0:
+                        top = 0
+                    else:
+                        hi = mask.bit_length() - 1
+                        top = max(0, hi - 4) if hi >= 4 else 0
+                    return cur, top, mask
+            return None
+        nxt = (hdrw >> 20) & 0xFFF
+        if nxt < 0x100 or nxt > 0xFFC:
+            return None
+        off = nxt
+    return None
+
+
+def _pci_occupancy():
+    """Allocated memory ranges of every PCI devnode, from sysfs resources."""
+    out = set()
+    root = "/sys/bus/pci/devices"
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    for name in names:
+        try:
+            with open(os.path.join(root, name, "resource")) as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        for ln in lines[:7]:
+            parts = ln.split()
+            if len(parts) < 3:
+                continue
+            try:
+                start, end, flags = (int(parts[0], 16), int(parts[1], 16),
+                                     int(parts[2], 16))
+            except ValueError:
+                continue
+            if start and end >= start and (flags & 0x200):
+                out.add((start, end))
+    return sorted(out)
+
+
+def _pkg_length(b, at):
+    if at >= len(b):
+        return None
+    b0 = b[at]
+    n = b0 >> 6
+    if n == 0:
+        return b0 & 0x3F, 1
+    v = b0 & 0x0F
+    for i in range(n):
+        if at + 1 + i >= len(b):
+            return None
+        v |= b[at + 1 + i] << (4 + 8 * i)
+    return v, 1 + n
+
+
+def _aml_integer(b, at):
+    if at >= len(b):
+        return None
+    b0 = b[at]
+    if b0 == 0x0A:
+        return (b[at + 1], 2) if at + 1 < len(b) else None
+    if b0 == 0x0B:
+        return (int.from_bytes(b[at + 1:at + 3], "little"), 3) if at + 3 <= len(b) else None
+    if b0 == 0x0C:
+        return (int.from_bytes(b[at + 1:at + 5], "little"), 5) if at + 5 <= len(b) else None
+    if b0 <= 0x3F:
+        return b0, 1
+    return None
+
+
+def _parse_res_template(data):
+    out = []
+    i = 0
+    while i < len(data):
+        tag = data[i]
+        if tag == 0x79:
+            break
+        if tag & 0x80 == 0:
+            i += 1 + (tag & 0x07)
+            continue
+        if i + 3 > len(data):
+            break
+        ln = int.from_bytes(data[i + 1:i + 3], "little")
+        end = i + 3 + ln
+        if end > len(data):
+            break
+        body = data[i + 3:end]
+        r = None
+        if tag == 0x85 and len(body) >= 17:
+            r = {"tag": tag, "res_type": 0, "prefetch": False, "bits64": False,
+                 "base": int.from_bytes(body[1:5], "little"),
+                 "max": int.from_bytes(body[5:9], "little"),
+                 "gran": int.from_bytes(body[9:13], "little"),
+                 "len": int.from_bytes(body[13:17], "little")}
+        elif tag == 0x86 and len(body) >= 9:
+            base = int.from_bytes(body[1:5], "little")
+            ln2 = int.from_bytes(body[5:9], "little")
+            r = {"tag": tag, "res_type": 0, "prefetch": False, "bits64": False,
+                 "base": base, "max": base + ln2 - 1, "gran": ln2, "len": ln2}
+        elif tag == 0x81 and len(body) >= 9:
+            r = {"tag": tag, "res_type": 0, "prefetch": False, "bits64": False,
+                 "base": int.from_bytes(body[1:3], "little"),
+                 "max": int.from_bytes(body[3:5], "little"),
+                 "gran": int.from_bytes(body[5:7], "little"),
+                 "len": int.from_bytes(body[7:9], "little")}
+        elif tag in (0x88, 0x87, 0x8A):
+            w = 2 if tag == 0x88 else 4 if tag == 0x87 else 8
+            if len(body) >= 3 + 5 * w:
+                rt = body[0]
+                spec = body[2]
+                if rt in (0, 1, 2):
+                    pref = ((spec >> 1) & 0x3) == 0x3
+                    r = {"tag": tag, "res_type": rt,
+                         "prefetch": pref, "bits64": tag == 0x8A,
+                         "gran": int.from_bytes(body[3:3 + w], "little"),
+                         "base": int.from_bytes(body[3 + w:3 + 2 * w], "little"),
+                         "max": int.from_bytes(body[3 + 2 * w:3 + 3 * w], "little"),
+                         "len": int.from_bytes(body[3 + 4 * w:3 + 5 * w], "little")}
+        if r is not None:
+            out.append(r)
+        i = end
+    return out
+
+
+def _parse_crs_buffer_at(table, bufpos):
+    pl = _pkg_length(table, bufpos + 1)
+    if pl is None:
+        return None
+    pkg, plen = pl
+    pkg_end = min(len(table), bufpos + 1 + pkg)
+    data = bufpos + 1 + plen
+    if data >= pkg_end:
+        return None
+    integ = _aml_integer(table, data)
+    if integ is not None:
+        size, ilen = integ
+        start = data + ilen
+        end = min(start + size, pkg_end)
+        if end > start:
+            res = _parse_res_template(table[start:end])
+            if res:
+                return res
+    res = _parse_res_template(table[data:pkg_end])
+    return res or None
+
+
+def _best_static_crs(table, want_bus=None):
+    positions = []
+    start = 0
+    while True:
+        pos = table.find(b"_CRS", start)
+        if pos < 0:
+            break
+        positions.append(pos)
+        start = pos + 1
+    best = None
+    for pos in positions:
+        method = False
+        for back in range(1, 11):
+            if pos < back:
+                break
+            q = pos - back
+            if table[q] == 0x14:
+                pl = _pkg_length(table, q + 1)
+                if pl is not None and q + 1 + pl[1] == pos:
+                    method = True
+                    break
+        is_name = (not method and
+                   (pos >= 1 and table[pos - 1] == 0x08 or
+                    any(pos >= back and table[pos - back] == 0x08
+                        for back in range(1, 41))))
+        resources = []
+        found_buf = False
+        hi = min(len(table), pos + 4 + 96)
+        for p in range(pos + 4, hi):
+            if table[p] == 0x11:
+                r = _parse_crs_buffer_at(table, p)
+                if r:
+                    resources = r
+                    found_buf = True
+                    break
+        lo = max(0, pos - 4096)
+        sl = table[lo:min(len(table), pos + 4096)]
+        root_hid = any(int.from_bytes(sl[i:i + 4], "little") in (0x030AD041, 0x080AD041)
+                       for i in range(max(0, len(sl) - 3)))
+        has_64pf = any(r["res_type"] == 0 and r["prefetch"] and r["bits64"]
+                       for r in resources)
+        has_bus = any(r["res_type"] == 2 for r in resources)
+        if method or not is_name or not found_buf:
+            conf = "Low"
+        elif root_hid or resources:
+            conf = "Medium"
+        else:
+            conf = "Low"
+        score = ((-10 if method else 0)
+                 + (2 if is_name else 0)
+                 + (4 if root_hid else 0)
+                 + (2 if has_64pf else 0)
+                 + (1 if has_bus else 0)
+                 + (-2 if not resources else 1))
+        if want_bus is not None:
+            bus_rs = [r for r in resources if r["res_type"] == 2]
+            covered = any(r["len"] > 0 and r["base"] <= want_bus <= r["base"] + r["len"] - 1
+                          for r in bus_rs)
+            if covered:
+                score += 8
+            elif bus_rs:
+                score -= 4
+        rank = {"Low": 0, "Medium": 1, "High": 2}[conf]
+        cand = {"resources": resources, "confidence": conf, "score": score}
+        if best is None or (rank, score) > ({"Low": 0, "Medium": 1, "High": 2}[best["confidence"]], best["score"]):
+            best = cand
+    return best
+
+
+def _acpi_crs_hint(bus):
+    try:
+        with open("/sys/firmware/acpi/tables/DSDT", "rb") as f:
+            table = f.read()
+    except OSError:
+        return "Low", None
+    if len(table) < 36:
+        return "Low", None
+    c = _best_static_crs(table, bus)
+    if c is None:
+        return "Low", None
+    wins = []
+    for r in c["resources"]:
+        if r["res_type"] == 0 and r["prefetch"] and r["bits64"] and r["len"] > 0:
+            w = _win_new(r["base"], r["base"] + r["len"] - 1)
+            if w:
+                wins.append(w)
+    best = max(wins, key=lambda w: (_wlen(w), -w[0])) if wins else None
+    return c["confidence"], best
+
+
+def print_platform_window(devpath):
+    bdf = _bdf_of(devpath)
+    if bdf is None:
+        print(f"{tag('PLATFORM-WINDOW:')} {yellow('no bdf for this devnode - skipped')}")
+        return
+    bus, dev, func = bdf
+    cfg = _cfg_read(devpath)
+    if isinstance(cfg, OSError):
+        print(f"{tag('PLATFORM-WINDOW:')} {yellow('target ECAM page unreadable (no MCFG?) - skipped')}")
+        return
+    lo = _u32(cfg, 0x14) or 0
+    hi = _u32(cfg, 0x18) or 0
+    bar1_base = ((hi & 0xFFFFFFFF) << 32) | (lo & 0xFFFFFFF0)
+    rb = _rebar_bar1(cfg)
+    if rb is None:
+        print(f"{tag('PLATFORM-WINDOW:')} {yellow('no ReBAR 0x15 cap for BAR1 - nothing to size')}")
+        cur_idx = top_idx = 0
+    else:
+        cur_idx, top_idx, _mask = rb
+    cur_size = _aperture_from_idx(cur_idx) if cur_idx > 0 else 0
+    cur_window = ((bar1_base, bar1_base + cur_size - 1)
+                  if cur_size and bar1_base else None)
+
+    chain_pf = None
+    bridges = 0
+    real = os.path.realpath(devpath)
+    curdir = os.path.dirname(real)
+    parents = []
+    for _ in range(16):
+        base = os.path.basename(curdir)
+        parts = base.split(":")
+        try:
+            if len(parts) == 3 and "." in parts[2]:
+                dom = int(parts[0], 16)
+                bus_p = int(parts[1], 16)
+                dev_p, fn_p = (int(x, 16) for x in parts[2].split("."))
+                parents.append((bus_p, dev_p, fn_p, curdir))
+        except ValueError:
+            pass
+        nxt = os.path.dirname(curdir)
+        if nxt == curdir or not nxt or nxt == "/":
+            break
+        curdir = nxt
+    for pbus, pdev, pfunc, pdir in parents[:16]:
+        pcfg = _cfg_read(pdir)
+        if isinstance(pcfg, OSError):
+            continue
+        hdr_type = (pcfg[0x0E] if len(pcfg) > 0x0E else 0) & 0x7F
+        if hdr_type != 0x01:
+            continue
+        buses = _u32(pcfg, 0x18) or 0
+        sec, sub = (buses >> 8) & 0xFF, (buses >> 16) & 0xFF
+        np, pf = _bridge_windows(pcfg)
+        def range_s(r):
+            return cyan(f"{r[0]:#x}-{r[1]:#x}") if r else "-"
+        print(f"{tag('PLATFORM-BRIDGE:')} {pbus:02x}:{pdev:02x}.{pfunc} covers "
+              f"{sec:02x}-{sub:02x} NP {range_s(np)} PF {range_s(pf)}")
+        if pf is not None:
+            if chain_pf is None:
+                chain_pf = pf
+            else:
+                p = _win_new(max(chain_pf[0], pf[0]), min(chain_pf[1], pf[1]))
+                if p is not None:
+                    chain_pf = p
+        bridges += 1
+    if bridges == 0:
+        print(f"{tag('PLATFORM-BRIDGE:')} {yellow('no PCIe bridge devnode in the parent chain - the static DSDT _CRS hint is the only pool source (root-complex attached?)')}")
+
+    crs_conf, crs_pool = _acpi_crs_hint(bus)
+    pool_s = cyan(f"{crs_pool[0]:#x}-{crs_pool[1]:#x}") if crs_pool else "-"
+    conf_c = green(crs_conf) if crs_conf == "High" else yellow(crs_conf) if crs_conf == "Medium" else red(crs_conf)
+    print(f"{tag('PLATFORM-ACPI:')} static DSDT _CRS hint confidence={conf_c} "
+          f"pool {pool_s} - static template only (no AML eval); hint only; "
+          "ECAM bridge windows are authoritative")
+    pools = [chain_pf] if chain_pf is not None else ([crs_pool] if crs_pool else [])
+    if chain_pf is not None:
+        confidence = "High"
+    elif pools:
+        confidence = crs_conf
+    else:
+        confidence = "Low"
+
+    occupancy = _pci_occupancy()
+    used = []
+    for w in occupancy:
+        win = _win_new(w[0], w[1])
+        if win is None:
+            continue
+        if cur_window is not None and _woverlaps(win, cur_window):
+            continue
+        used.append(win)
+    inside = sum(1 for w in used if any(_woverlaps(w, p) for p in pools))
+    print(f"{tag('PLATFORM-OCCUPANCY:')} {yellow(str(len(used)))} allocated range(s) enumerated, "
+          f"{yellow(str(inside))} inside the pool (target BAR1 excluded)")
+
+    plan_idx = cur_idx if cur_idx > 0 else top_idx
+    plan = _plan_rung({
+        "requested_select": plan_idx,
+        "requested_adv": max(0, plan_idx - 6),
+        "bar1_base": bar1_base,
+        "current_top_idx": plan_idx,
+        "pools": pools,
+        "used": used,
+        "factory_select": 8,
+        "factory_adv": 2,
+        "turing": False,
+        "confidence": confidence,
+        "allow_relocate": False,
+    })
+    print(f"{tag('PLATFORM-WINDOW:')} GPU {bus:02x}:{dev:02x}.{func} BAR1 base "
+          f"{cyan(f'{bar1_base:#x}')} live aperture {yellow(str(cur_size >> 20))} MiB "
+          f"(size_idx {cur_idx}); stock cap top "
+          f"{yellow(str(_aperture_from_idx(top_idx) >> 20))} MiB (size_idx {top_idx})")
+    fits_c = green("true") if plan["fits"] else red("false")
+    mg_c = green("true") if plan["enforceable"] else red("false")
+    lim_c = green("None") if plan["limit"] == "None" else yellow(plan["limit"])
+    print(f"{tag('PLATFORM-FIT:')} base factor {cyan(f'{_largest_pow2_factor(bar1_base):#x}')} -> "
+          f"ceiling {yellow(str(plan['aperture'] >> 20))} MiB (size_idx {yellow(str(plan['select_idx']))}), "
+          f"fits={fits_c} manageable={mg_c} limit={lim_c}")
+    notes = {
+        "NoAbove4G": "BAR1 is below 4G or no 64-bit window exists. Enable the BIOS "
+                     "'Above 4GB MMIO BIOS assignment' (separate from Above 4G Decoding) / "
+                     "Above 4G Decoding; a firmware/DSDT patch is the layer if the board has neither",
+        "BarDowngraded": "BAR1 is below 4G or no 64-bit window exists. Enable the BIOS "
+                         "'Above 4GB MMIO BIOS assignment' (separate from Above 4G Decoding) / "
+                         "Above 4G Decoding; a firmware/DSDT patch is the layer if the board has neither",
+        "WindowTooSmall": "the pool cannot host the advertised demand; lower the advertise "
+                          "field or use a board with a larger 64-bit MMIO window",
+        "Fragmented": "total free bytes exist but no size-aligned hole; a resource "
+                      "re-layout (BIOS/rebar tool) is required",
+        "Alignment": "the BAR1 base's power-of-two factor caps the aperture; move the "
+                     "base at the firmware/BIOS layer",
+        "Unsupported": "the target size is not advertised by this device",
+        "Unknown": "low-confidence platform model; treat the ceiling as advisory",
+    }
+    if plan["limit"] in notes:
+        print(f"{tag('PLATFORM-NOTE:')} {yellow(notes[plan['limit']])}")
+
+
+def _pmcsr_from_cfg(cfg):
+    if cfg is None or len(cfg) <= 0x34:
+        return None
+    p = cfg[0x34] & 0xFC
+    for _ in range(24):
+        if p == 0 or p > 0xFC or p + 0x10 > len(cfg):
+            break
+        hdrw = _u16(cfg, p) or 0
+        if hdrw & 0xFF == 0x01:
+            ver = (_u16(cfg, p + 2) or 0) & 0x7
+            if ver >= 2:
+                raw = _u32(cfg, p + 4) or 0
+                return raw, raw & 3
+            break
+        p = (hdrw >> 8) & 0xFC
+    return None
+
+
+def _dstate(s):
+    return {0: "D0", 1: "D1", 2: "D2"}.get(s, "D3")
+
+
+def print_power_state(devpath):
+    cfg = _cfg_read(devpath)
+    if isinstance(cfg, OSError):
+        print(f"{tag('POWER:')} {yellow(f'card config space unreadable ({cfg})')}")
+        pm = None
+    else:
+        pm = _pmcsr_from_cfg(cfg)
+        if pm is None:
+            print(f"{tag('POWER:')} {yellow('card config space unreadable (no answer / no PM capability)')}")
+        else:
+            raw, s = pm
+            ds = _dstate(s)
+            dsc = green(ds) if ds == "D0" else red(ds) if ds == "D3" else yellow(ds)
+            print(f"{tag('POWER:')} card PMCSR = {dsc} ({raw:#06x})")
+    control = _read(os.path.join(devpath, "power", "control")) or "unknown"
+    status = _read(os.path.join(devpath, "power", "runtime_status")) or "unknown"
+    print(f"{tag('POWER:')} card power data: Linux runtime PM control={control} "
+          f"runtime_status={status} (Linux sysfs; Windows CM_POWER_DATA Sx->Dx "
+          "mapping has no direct kernel twin)")
+    real = os.path.realpath(devpath)
+    parent = os.path.dirname(real)
+    pname = os.path.basename(parent)
+    pbdf = None
+    try:
+        if ":" in pname and "." in pname:
+            _d, rest = pname.split(":", 1)
+            pbus, rest = rest.split(":", 1)
+            pdev, pfn = rest.split(".", 1)
+            pbdf = (int(pbus, 16), int(pdev, 16), int(pfn, 16))
+    except ValueError:
+        pbdf = None
+    if pbdf is None:
+        print(f"{tag('POWER:')} {yellow('root port: devnode has no parent - skipped')}")
+    else:
+        pcfg = _cfg_read(parent)
+        ppm = None if isinstance(pcfg, OSError) else _pmcsr_from_cfg(pcfg)
+        if ppm is None:
+            print(f"{tag('POWER:')} {yellow(f'root port {pbdf[0]:02x}:{pbdf[1]:02x}.{pbdf[2]} PMCSR unreadable - skipped')}")
+        else:
+            raw, s = ppm
+            if s == 3:
+                print(f"{tag('POWER:')} root port {pbdf[0]:02x}:{pbdf[1]:02x}.{pbdf[2]} "
+                      f"PMCSR = {red('D3')} ({raw:#06x}) -> {red('the platform _PR3/_OFF path is ENGAGED: PERST# asserted, slot rail off - the unlock cannot survive this state')}")
+            else:
+                ds = _dstate(s)
+                dsc = green(ds) if ds == "D0" else yellow(ds)
+                print(f"{tag('POWER:')} root port {pbdf[0]:02x}:{pbdf[1]:02x}.{pbdf[2]} "
+                      f"PMCSR = {dsc} ({raw:#06x}) -> {green('rail intact (only D3cold of the port runs _OFF)')}")
+    dpm = ""
+    try:
+        with open("/proc/driver/nvidia/params") as f:
+            for ln in f:
+                if ln.startswith("DynamicPowerManagement:"):
+                    dpm = ln.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+    if control in ("on", "auto"):
+        verdict = ("runtime PM may park this card (D3cold clears the volatile "
+                   "unlock)" if control == "auto" else
+                   "runtime PM disabled for this device (unlock-retaining shape)")
+    else:
+        verdict = "unknown"
+    vc = yellow(verdict) if control == "auto" else green(verdict) if control == "on" else yellow(verdict)
+    print(f"{tag('POWER:')} RTD3 policy = {vc} (Linux power/control={control}"
+          + (f", nvidia DynamicPowerManagement={dpm}" if dpm else "") + ")")
+
+
+def usb4_config():
+    root = "/sys/bus/thunderbolt/devices"
+    try:
+        ids = sorted(os.listdir(root))
+    except OSError:
+        print(f"{tag('USB4:')} {yellow('Linux Thunderbolt/USB4 subsystem absent (no /sys/bus/thunderbolt/devices)')}")
+        return
+    if not ids:
+        print(f"{tag('USB4:')} {yellow('Linux Thunderbolt/USB4 subsystem present but no devices enumerated')}")
+        return
+    print(f"{tag('USB4:')} Linux Thunderbolt/USB4 devices enumerated ({yellow(str(len(ids)))})")
+    for name in ids[:6]:
+        print(f"{tag('USB4:')} node {cyan(name)}")
+    print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
+
+
+TOOL_VERSION = "0.8.30"
+
+
+def fuse_window_base(fam):
+    """Turing keeps the live option bank at 0x820000 - 0x7FF000."""
+    if fam == "turing":
+        return 0x0082_0000 - 0x007F_F000
+    return 0x0082_0000
+
+
+def dump_fuse_window(bar, fam):
+    """Read-only sweep of 0x820000..0x825fff (Turing: 0x21000..0x26ffc)."""
+    BASE, END = 0x0082_0000, 0x0082_5FFC
+    WORDS = (END - BASE) // 4 + 1
+    turing = fam == "turing"
+    if not (turing or fam in ("ampere", "ada") or fam.startswith("blackwell")):
+        print(f"\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{END + 3:#010x} ---")
+        print("  skipped: the 0x820000 fuse/FEAT aperture is not mapped on this family")
+        return []
+    base = fuse_window_base(fam)
+    end = base + (END - BASE)
+    print(f"\n--- FUSE WINDOW SWEEP (read-only) {base:#010x}..{end + 3:#010x} ---")
+    if turing:
+        print("  note: Turing option bank is the GA100 layout at -0x7FF000; "
+              "0x820000..0x825fff is not the live option surface on this family")
+    probe = bar.rd(base)
+    if not _reg_readable(probe):
+        print(f"  skipped: {base:#010x} reads {probe:#010x} "
+              "(fuse window absent or blanked on this card)")
+        return []
+    hits = []
+    priv_n = undec = swept = other = 0
+    for off in range(base, end + 1, 4):
+        v = bar.rd(off)
+        if v == 0:
+            continue
+        hits.append((off, v))
+        b = badf_bucket(v)
+        if b == "PRIV_VIOLATION":
+            priv_n += 1
+        elif b == "BADF_UNDECODED":
+            undec += 1
+        elif b == "BADF_FLOORSWEPT":
+            swept += 1
+        elif b and b != "NO_DECODE":
+            other += 1
+    i = 0
+    while i < len(hits):
+        j = i + 1
+        while j < len(hits) and hits[j][0] == hits[j - 1][0] + 4:
+            j += 1
+        run = hits[i:j]
+        print(f"  WIN {run[0][0]:#010x}..{run[-1][0]:#010x} "
+              f"({len(run)} nonzero word(s))")
+        for k in range(0, len(run), 8):
+            chunk = run[k:k + 8]
+            print(f"    {chunk[0][0]:#010x} " +
+                  " ".join(f"{v:#010x}" for (_, v) in chunk))
+        i = j
+    print(f"  summary: {len(hits)}/{WORDS} nonzero; badf buckets: "
+          f"priv={priv_n} undecoded={undec} floorswept={swept} other={other}")
+    return hits
+
+
+def read_fuse_pdi(bar, fam):
+    """64-bit per-card identity; only where the GA100-layout block answers."""
+    if not (fam in ("ampere", "ada") or fam.startswith("blackwell")):
+        return None
+    if not _reg_readable(bar.rd(0x0082_0000)):
+        return None
+    lo = bar.rd(0x0082_0344)
+    hi = bar.rd(0x0082_0348)
+    return ((hi & 0xFFFF_FFFF) << 32) | (lo & 0xFFFF_FFFF)
+
+
+def write_fuse_json(base_path, gpu_index, total, data):
+    """One JSON object per card, schema nvuu-ssdiag-fuse/1 (ssdiag 0.8.23)."""
+    if total <= 1:
+        path = base_path
+    else:
+        dot = base_path.rfind(".")
+        if dot > 0:
+            path = f"{base_path[:dot]}-gpu{gpu_index + 1}{base_path[dot:]}"
+        else:
+            path = f"{base_path}-gpu{gpu_index + 1}"
+    out = ["{"]
+    out.append('  "schema": "nvuu-ssdiag-fuse/1",')
+    out.append('  "tool": "diag-unlock.py",')
+    out.append(f'  "version": "{TOOL_VERSION}",')
+    out.append(f'  "gpu_index": {gpu_index},')
+    out.append(f'  "die": "{data["die"]}",')
+    if data["device_id"] is not None:
+        out.append(f'  "device_id": "{data["device_id"]:#06x}",')
+    else:
+        out.append('  "device_id": null,')
+    if data["pdi"] is not None:
+        out.append(f'  "pdi": "{data["pdi"]:#018x}",')
+    else:
+        out.append('  "pdi": null,')
+    if data["rows_sha256"] is not None:
+        out.append(f'  "rows_sha256": "{data["rows_sha256"]}",')
+    else:
+        out.append('  "rows_sha256": null,')
+    out.append(f'  "rows_scope": "{data["scope"]}",')
+    out.append(f'  "window_base": "{data["window_base"]:#010x}",')
+    out.append('  "note": "raw row values may be device-unique; share the hash/PDI alone if unsure",')
+    rows = data["rows"]
+    if rows:
+        body = ",\n".join(
+            f'    {{"row": "{r:#05x}", "value": "{v:#010x}"}}' for r, v in rows)
+        out.append(f'  "rows": [\n{body}\n  ],')
+    else:
+        out.append('  "rows": [],')
+    wins = data["window"]
+    if wins:
+        body = ",\n".join(
+            f'    {{"offset": "{o:#010x}", "value": "{v:#010x}"}}' for o, v in wins)
+        out.append(f'  "window": [\n{body}\n  ]')
+    else:
+        out.append('  "window": []')
+    out.append("}")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    print(f"FUSE JSON: wrote {path} ({len(rows)} rows, {len(wins)} window words)")
+    return path
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bdf", help="only this PCI address, e.g. 0000:01:00.0")
@@ -2977,6 +4681,25 @@ def main():
     ap.add_argument("--no-rir", action="store_true",
                     help="opt out of the default RIR macro read - keeps --fuserows to"
                          " the row-dump write set only (ssdiag 0.8.21 parity)")
+    ap.add_argument("--rir", action="store_true", help="no-op continuation (default-on since 0.8.21)")
+    ap.add_argument("--rir-force", action="store_true", help="no-op continuation (default-on since 0.8.21)")
+    ap.add_argument("--fuse-window", action="store_true",
+                    help="READ-ONLY: sweep 0x820000..0x825fff (Turing 0x21000..0x26ffc) "
+                         "and print contiguous nonzero runs; badf words are kept/bucketed")
+    ap.add_argument("--fuse-json", default=None, metavar="PATH",
+                    help="write one JSON object per selected card (schema nvuu-ssdiag-fuse/1: "
+                         "die, device id, PDI, row hash, rows, optional window sweep)")
+    ap.add_argument("--bar1-scan", action="store_true",
+                    help="READ-ONLY: BAR1 aperture boundary scan (config 0xBC0 aperture, "
+                         "config 0x610 override, content samples from 256 MiB to 31 GiB)")
+    ap.add_argument("--bar1-scan-write", action="store_true",
+                    help="LIVE-GPU write-differentiate: flip/restore one dword at four BAR1 "
+                         "points (corrupts <=16 bytes of driver VRAM for microseconds)")
+    ap.add_argument("--platform-window", action="store_true",
+                    help="READ-ONLY Stage A platform mirror: parent bridge windows, PCI "
+                         "occupancy, static DSDT _CRS hint, and ReBAR ceiling")
+    ap.add_argument("--select", default=None, metavar="SUBSTR",
+                    help="only cards whose PCI DeviceID contains SUBSTR (e.g. 1F07)")
     ap.add_argument("--target-offset", dest="target_offsets", action="append", default=None,
                     metavar="HEX",
                     help="ARBITRARY WRITE MODE, repeatable ordered pairs with --value: "
@@ -3004,6 +4727,7 @@ def main():
                          "block (OS/CPU/board/BIOS/chassis/per-GPU family "
                          "verdict + advisories) and exit - no root needed")
     args = ap.parse_args()
+    _color_init()
 
     pokes = []
     if args.target_offsets or args.poke_values:
@@ -3069,9 +4793,11 @@ def main():
                 reads.append(off)
         reads = sorted(set(reads))
 
-    if args.prom_bit and (args.reapply or args.fuserows is not None or pokes):
+    if args.prom_bit and (args.reapply or args.fuserows is not None or pokes
+                          or args.bar1_scan_write):
         print(
-            "--prom-bit is strictly read-only and cannot be combined with --reapply, --fuserows or --target-offset/--value",
+            "--prom-bit is strictly read-only and cannot be combined with --reapply, --fuserows, "
+            "--target-offset/--value or --bar1-scan-write",
             file=sys.stderr,
         )
         return 2
@@ -3104,10 +4830,17 @@ def main():
     if not devs:
         print("no NVIDIA display controller found", file=sys.stderr)
         return 1
-    if pokes and len(devs) > 1 and not args.bdf:
+    if args.select:
+        sel = args.select.upper()
+        devs = [(b, p) for (b, p) in devs
+                if sel in _read(os.path.join(p, "device")).upper()]
+        if not devs:
+            print(f"--select {args.select!r}: no NVIDIA function matches", file=sys.stderr)
+            return 2
+    if (pokes or args.bar1_scan_write) and len(devs) > 1 and not args.bdf and not args.select:
         print(
-            f"poke REFUSED: {len(devs)} NVIDIA GPUs discovered and no --bdf given - "
-            "arbitrary writes would hit every card; pass --bdf",
+            f"write REFUSED: {len(devs)} NVIDIA GPUs discovered and no --bdf/--select given - "
+            "arbitrary writes would hit every card; pass --bdf or --select",
             file=sys.stderr,
         )
         return 2
@@ -3116,8 +4849,21 @@ def main():
     inventory_block()
 
     rc = 0
-    for bdf, devpath in devs:
+    total = len(devs)
+    for gpu_idx, (bdf, devpath) in enumerate(devs):
         print(f"{bdf}:")
+        # Config-space probes work even when BAR0 is unavailable (parked
+        # card / strict-DEVMEM refusal); run them before the BAR0 mmap.
+        read_rebar(devpath)
+        print_xve_reset(devpath)
+        print_power_state(devpath)
+        if args.platform_window:
+            print_platform_window(devpath)
+        if args.bar1_scan:
+            bar1_scan_probe(devpath)
+        if args.bar1_scan_write:
+            if not bar1_scan_write(devpath):
+                rc = 1
         try:
             bar = Bar0(devpath, force_diag=args.force_diag)
         except (PermissionError, RuntimeError) as e:
@@ -3125,7 +4871,6 @@ def main():
             rc = 1
             continue
         st = report(bar, devpath=devpath)
-        read_rebar(devpath)
         if reads:
             # Arbitrary read (2026-12-10, ssdiag --read-offset twin): runs before
             # the st gate so it also serves the --prom-bit path; writes nothing.
@@ -3135,8 +4880,15 @@ def main():
         if st is None:
             if args.prom_bit:
                 dump_prom_bit(bar)
+            if args.fuse_window:
+                dump_fuse_window(bar, "unknown")
             continue
         fam, regs, plm, unlocked = st
+        fuse_pdi = read_fuse_pdi(bar, fam)
+        fuse_rows = []
+        fuse_hash = None
+        fuse_scope = "partial"
+        window_hits = []
         if args.reapply:
             if plm != 0xFFFF_FFFF:
                 if fam.startswith("blackwell"):
@@ -3176,7 +4928,20 @@ def main():
                 base = int(args.fusebase, 16) if args.fusebase.lower().startswith("0x") else int(args.fusebase, 16)
             if base is None:
                 base = FUSE_BASE_TURING if fam == "turing" else FUSE_BASE_GA100_LAYOUT
-            complete, passes_match, first, rows = fuse_row_dump(bar, fuserows, base)
+            # die classification is needed before the capture for the
+            # GA10x-only array-tail extension (ssdiag 0.8.23).
+            die_id = (bar.rd(0x0) >> 20) & 0xFFF
+            if fam == "ampere":
+                fdie = "ga100" if die_id == 0x170 else "ga10x"
+            elif fam == "ada":
+                fdie = "ada"
+            elif fam == "turing":
+                fdie = "turing"
+            else:
+                fdie = "other"
+            tail_end = 0x33F if (fdie == "ga10x" and fuserows == "all") else None
+            complete, passes_match, first, rows = fuse_row_dump(
+                bar, fuserows, base, tail_end=tail_end)
             if not complete:
                 rc = 1
             # RIR is default-on (ssdiag 0.8.21 parity). The row dump shares
@@ -3195,22 +4960,61 @@ def main():
                 rir = fuse_rir_read(bar, base)
                 if rir is None:
                     rc = 1
-            # ssdiag 0.8.21 parity: full structural decode of the capture
+            # ssdiag 0.8.21+ parity: full structural decode of the capture
             # (regions/FPF/FF grammar/bitmap/device-id self-check/Kate map
             # on GA100/FBP masks/IFF ops/RIR slots). Pure output.
-            die_id = (bar.rd(0x0) >> 20) & 0xFFF
-            if fam == "ampere":
-                fdie = "ga100" if die_id == 0x170 else "ga10x"
-            elif fam == "ada":
-                fdie = "ada"
-            elif fam == "turing":
-                fdie = "turing"
-            else:
-                fdie = "other"
             devid_s = _read(os.path.join(devpath, "device")) if devpath else ""
             devid = int(devid_s, 16) if devid_s.startswith("0x") else None
-            fuse_report({first + i: v for i, v in enumerate(rows)},
-                        bar.rd(fuse_iff(base)), fdie, rir, devid)
+            iff_word = bar.rd(fuse_iff(base))
+            row_map = {first + i: v for i, v in enumerate(rows)}
+            if tail_end is not None and _reg_readable(iff_word):
+                last_iff = iff_decode(iff_word)[1]
+                report_map = {r: v for r, v in row_map.items() if r <= last_iff}
+            else:
+                report_map = row_map
+            fuse_report(report_map, iff_word, fdie, rir, devid)
+            if complete and passes_match:
+                h = hashlib.sha256()
+                h.update(b"ssdiag-fuserows-v1\0")
+                n = 0
+                for i, v in enumerate(rows):
+                    r = first + i
+                    if r > 0x2FF:
+                        continue
+                    h.update(r.to_bytes(4, "little"))
+                    h.update(v.to_bytes(4, "little"))
+                    n += 1
+                fuse_hash = h.hexdigest()
+                fuse_scope = "full" if fuserows == "all" else "partial"
+                pdi_s = f"{fuse_pdi:#018x}" if fuse_pdi is not None else "unreadable"
+                print(f"  FINGERPRINT PDI={pdi_s} rows_sha256={fuse_hash} "
+                      f"scope={fuse_scope} rows={n}")
+            fuse_rows = [(first + i, v) for i, v in enumerate(rows)]
+        if args.fuse_window:
+            window_hits = dump_fuse_window(bar, fam)
+        if args.fuse_json:
+            die_label = fdie if fuserows is not None else (
+                "ga100" if fam == "ampere" and ((bar.rd(0) >> 20) & 0xFFF) == 0x170
+                else "ga10x" if fam == "ampere"
+                else "ada" if fam == "ada"
+                else "turing" if fam == "turing"
+                else fam)
+            devid_s = _read(os.path.join(devpath, "device")) if devpath else ""
+            device_id = int(devid_s, 16) if devid_s.startswith("0x") else None
+            try:
+                write_fuse_json(args.fuse_json, gpu_idx, total, {
+                    "die": die_label,
+                    "device_id": device_id,
+                    "pdi": fuse_pdi,
+                    "rows": fuse_rows,
+                    "rows_sha256": fuse_hash,
+                    "scope": fuse_scope,
+                    "window_base": fuse_window_base(fam),
+                    "window": window_hits,
+                })
+            except OSError as e:
+                print(f"FUSE JSON: {args.fuse_json}: {e}", file=sys.stderr)
+                rc = 1
         if args.prom_bit:
             dump_prom_bit(bar)
     for devpath, drv in reversed(_FORCE_DIAG_UNBOUND):
