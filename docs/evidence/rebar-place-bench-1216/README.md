@@ -97,8 +97,29 @@ PnP 态一致（不再有 EFI 1G 低基址 vs 系统 32G 的几何差），S4 �
 拿到真正健康的状态。业主判读：**可以升级为正确彻底解决了 rebar 问题**。
 原话存档：[raw/owner-report-20261216.txt](raw/owner-report-20261216.txt)。
 
-边界：本轮 S4 恢复（OS 侧 resume 路径）不产生 loader 日志，本目录只归档
-业主现场确认；`H:\loader.log` 仍是明交棒冷启动轮日志。
+三份连续 boot 日志均归档（`PRESERVE-LOG` 链互证）：
+
+| boot | 日志 | 说明 |
+|---|---|---|
+| 冷启动明交棒 | `serial-place5-bright-32g.log`（= `loader-20261216-1636.log`，94626 B） | 见上节 |
+| S4 恢复 #1 | `serial-place5-s4-resume1.log`（= `loader-20261216-1638.log`，94200 B） | 全量重放成功 |
+| S4 恢复 #2 | `serial-place5-s4-resume2.log`（= 当前 `loader.log`，94281 B） | 全量重放成功 |
+
+每次 S4 恢复上电后续 boot 都走 U 盘 loader 全量重放（设计使然，非 OS 侧
+状态残留）：
+
+- 固件 POST 重置配置空间之后，SAMPLE 仍读到 `BAR1 base 0xc0000000`
+  / 父口 `[0xc0000000, 0xd201bfff]`、`PMCSR=D0`（与冷启动同形）。
+- Stage B 每轮重做扩窗/放置：`placed base=0x2000000000 aperture=0x800000000
+  live window=[0x2000000000,0x28020fffff] expanded=true contained=true`；
+  3 个兄弟 BAR 同迁；逐项读回 OK。
+- 随后 pair（`size_idx 15` 读回 `0x00000f01`）、`rebar_gop` 重建 console、
+  解锁事务（`SS0=0x88888888 SS1=0x8`）、`POST-GOP` 读回完好、
+  `HANDOFF-OUT ... tu10x:unlock=true`、链载 `bootmgfw`，均与冷启动轮
+  一致。
+- 观察（未判读）：S4 恢复 #2 的 SAMPLE 行 `TU10x FEAT_SS0 0x409664 =
+  0x00015000`（冷启动与恢复 #1 均为 `0x00000000`），但事务后读回仍是
+  `SS0=0x88888888`，不影响终态。
 
 ## 结论
 
@@ -118,5 +139,7 @@ PnP 态一致（不再有 EFI 1G 低基址 vs 系统 32G 的几何差），S4 �
 - `serial-place4-refused.log` — 轮 4（place.4，兄弟 BAR provenance 拒绝）
 - `serial-place5-dark-32g.log` — 轮 5（place.5，暗交棒 32G 成功）
 - `serial-place5-bright-32g.log` — 轮 6（place.5 + `rebar_gop`，明交棒 32G 成功）
+- `serial-place5-s4-resume1.log` / `serial-place5-s4-resume2.log` — 两次 S4
+  恢复 boot 的 loader 全量重放日志（均绿）
 - `tx.ini.dark` / `tx.ini.bright` — 两轮配置快照
 - `raw/owner-report-20261216.txt` — owner 现场报告原话（显示时序 + S4 两循环）

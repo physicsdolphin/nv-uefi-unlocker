@@ -267,9 +267,11 @@ Stage B 是"窗口已存在/已实测"的现场实验臂。
   断连）→ 亮屏转圈进系统；`POST-GOP` 读回解锁完好（FEAT_PLM=`0xffffffff`、
   SS0/SS1、canary intact）。
 - **S4 循环**：明交棒 32G 态连续两次 S4 休眠→恢复均正常（owner 确认；
-  OS 侧 resume 不产生 loader 日志）。此前 `(SS+rebar)` S4 恢复硬挂死的
-  几何差被消除——EFI 时硬件基址/窗口与 Windows/hiberfile PnP 态一致。
-  按业主判读：本机 ReBAR 问题（#335 形状 + 明交棒 + S4 死格）**彻底解决**。
+  S4 恢复上电同样走 U 盘 loader 全量重放，两份 resume `loader.log` 已归档，
+  每轮 Stage B 扩窗/放置 + pair + 解锁读回全绿）。此前 `(SS+rebar)` S4
+  恢复硬挂死的几何差被消除——EFI 时硬件基址/窗口与 Windows/hiberfile
+  PnP 态一致。按业主判读：本机 ReBAR 问题（#335 形状 + 明交棒 + S4 死格）
+  **彻底解决**。
 
 ## 9. Stage C（研究，独立门控）
 
