@@ -537,13 +537,6 @@ fn explicit_graph_impl(
     explicit_graph_with_indexes(&indexes, anchor_prefixes, require_root)
 }
 
-fn explicit_reachable_paths(
-    tables: &[TableScan],
-    anchor_prefixes: &[Vec<String>],
-) -> Result<Vec<Vec<String>>, String> {
-    explicit_graph_impl(tables, anchor_prefixes, true).map(|g| g.reachable)
-}
-
 /// Read-only S0 helper: the explicit `_EJ*` call graph, or an empty graph
 /// when no GPU-anchored eject root exists (never an error just for absence).
 pub fn explicit_graph(
@@ -830,7 +823,6 @@ fn plan_arm_seg(
                     Some(call) => {
                         let mcs = crate::acpi_scan_core::MethodCallSite {
                             caller_path: s.caller_path.clone(),
-                            caller_name: s.caller_name.clone(),
                             call,
                         };
                         if !arm_seg.is_empty() {

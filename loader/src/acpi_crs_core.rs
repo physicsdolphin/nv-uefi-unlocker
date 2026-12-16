@@ -1802,6 +1802,7 @@ impl<'a> Eval<'a> {
 /// Q70: whole-table ACPI checksum validity for a DSDT/SSDT set. Kept
 /// tables with a bad checksum are still evaluated, but platform.rs logs the
 /// status and forces Confidence::Low (never an automatic Stage B ceiling).
+#[cfg(test)]
 pub fn tables_checksum_ok(tables: &[&[u8]]) -> bool {
     tables.iter().all(|t| {
         t.len() >= 36 && t.iter().fold(0u8, |a, &b| a.wrapping_add(b)) == 0
@@ -1810,6 +1811,7 @@ pub fn tables_checksum_ok(tables: &[&[u8]]) -> bool {
 
 /// Evaluate the ACPI root-bridge `_CRS` across a supplied table list
 /// (DSDT + SSDTs). Read-only: host callbacks are read only.
+#[cfg(test)]
 pub fn evaluate_root_crs(
     tables: &[&[u8]],
     bus: u8,
@@ -2061,6 +2063,7 @@ pub fn validated_high_memory_window(
 /// a shape-valid non-prefetchable high window is accepted as Medium
 /// confidence). Zero/overflowing/misaligned or inconsistent-max
 /// descriptors are rejected (see `validated_high_memory_window`).
+#[cfg(test)]
 pub fn high_memory_window(resources: &[Resource]) -> Option<reswin::Window> {
     validated_high_memory_window(resources)
         .ok()

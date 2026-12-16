@@ -67,7 +67,6 @@ pub struct MethodCallScan {
 #[derive(Debug, Clone)]
 pub struct MethodCallSite {
     pub caller_path: Vec<String>,
-    pub caller_name: String,
     pub call: CallSite,
 }
 
@@ -1354,7 +1353,6 @@ fn method_final_seg(m: &Method) -> String {
 pub struct MethodInvocationSite {
     pub caller_path: Vec<String>,
     pub caller_name: String,
-    pub callee_path: Vec<String>,
     pub start: usize,
     pub end: usize,
     /// `Some` for a patchable standalone zero-arg call statement.
@@ -1383,10 +1381,6 @@ impl<'a> TableCallIndex<'a> {
             shadow,
             ns,
         })
-    }
-
-    pub(crate) fn methods(&self) -> &[Method] {
-        &self.methods
     }
 
     pub(crate) fn method_path_at(&self, op_off: usize) -> Result<Vec<String>, String> {
@@ -1530,7 +1524,6 @@ impl<'a> TableCallIndex<'a> {
                     out.push(MethodInvocationSite {
                         caller_path: caller_path.clone(),
                         caller_name: caller_name.clone(),
-                        callee_path: call.resolved_path.clone(),
                         start: call.start,
                         end: call.end,
                         call: Some(call),
@@ -1542,7 +1535,6 @@ impl<'a> TableCallIndex<'a> {
                     out.push(MethodInvocationSite {
                         caller_path: caller_path.clone(),
                         caller_name: caller_name.clone(),
-                        callee_path: callee,
                         start,
                         end,
                         call: None,
@@ -1565,23 +1557,6 @@ impl<'a> TableCallIndex<'a> {
         Ok(out)
     }
 
-    pub(crate) fn call_sites_to_path(
-        &self,
-        target_path: &[String],
-    ) -> Result<Vec<MethodCallSite>, String> {
-        Ok(self
-            .all_calls_to_path(target_path)?
-            .into_iter()
-            .filter_map(|s| {
-                let call = s.call?;
-                Some(MethodCallSite {
-                    caller_path: s.caller_path,
-                    caller_name: s.caller_name,
-                    call,
-                })
-            })
-            .collect())
-    }
 }
 
 impl TableScan {
@@ -1701,18 +1676,9 @@ impl TableScan {
     /// All unique canonical method paths defined in this table (raw
     /// MethodOp scan; malformed/false-positive entries whose path cannot
     /// be resolved are skipped).
+    #[cfg(test)]
     pub fn all_method_paths(&self) -> Result<Vec<Vec<String>>, String> {
         Ok(TableCallIndex::new(self)?.all_method_paths())
-    }
-
-    /// Parse one method's full call graph (calls + all invocation edges)
-    /// by canonical path. `Ok(None)` when this table does not define it;
-    /// ambiguity/malformed body is a fail-closed error.
-    pub fn method_call_scan_by_path(
-        &self,
-        path: &[String],
-    ) -> Result<Option<MethodCallScan>, String> {
-        TableCallIndex::new(self)?.method_call_scan_by_path(path)
     }
 
     /// All invocations resolving to `target_path` (patchable standalone
@@ -1724,17 +1690,5 @@ impl TableScan {
         target_path: &[String],
     ) -> Result<Vec<MethodInvocationSite>, String> {
         TableCallIndex::new(self)?.all_calls_to_path(target_path)
-    }
-
-    /// Find all standalone zero-arg call sites in this table resolving to
-    /// `target_path`. Only methods whose raw body contains the target's
-    /// final NameSeg are parsed (candidate filter); any parse error in a
-    /// candidate method is returned as a fail-closed error so arm_seg
-    /// cannot miss an ambient edge silently.
-    pub fn call_sites_to_path(
-        &self,
-        target_path: &[String],
-    ) -> Result<Vec<MethodCallSite>, String> {
-        TableCallIndex::new(self)?.call_sites_to_path(target_path)
     }
 }

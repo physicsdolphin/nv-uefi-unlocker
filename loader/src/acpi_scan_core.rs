@@ -2234,11 +2234,13 @@ impl TableScan {
 
     /// Q84B: number of Method(_ADR) bodies that failed structural parse
     /// (method anchor omitted; advisory warning only, never a refusal).
+    #[cfg(test)]
     pub fn adr_method_failure_count(&self) -> usize {
         self.adr_method_failure_count
     }
 
     /// Q84B: first Method(_ADR) parse failure as (op_off, reason).
+    #[cfg(test)]
     pub fn adr_method_failure_first(&self) -> Option<(usize, &'static str)> {
         self.adr_method_failure_first
     }
@@ -2316,6 +2318,7 @@ impl TableScan {
     /// Generator-compatible locator: 1-based `pick` over same-named
     /// methods with the same containing-PowerResource name, file order.
     /// Returns the method's body window.
+    #[cfg(test)]
     pub fn locate_method(
         &self,
         name: &str,
@@ -2436,6 +2439,7 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
 }
 
 /// Single-GPU compatibility wrapper around [`find_anchors_buses`].
+#[cfg(test)]
 pub fn find_anchors(tables: &[TableScan], gpu_bus: u16) -> Anchors {
     find_anchors_buses(tables, &[gpu_bus])
 }
@@ -2500,6 +2504,7 @@ pub struct Classification {
 /// NVIDIA device (flat-bus root-port convention). Returns the live
 /// (non-neutralized, unambiguous) targets; refusals are returned as notes.
 /// Kept as the tuple wrapper around [`classify_checked`].
+#[cfg(test)]
 pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<String>) {
     let c = classify_checked(tables, gpu_bus);
     (c.targets, c.notes)
@@ -2508,6 +2513,7 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
 /// Same as [`classify`] but also reports truncation (MAX_METHODS /
 /// MAX_TARGETS cap hit). Fail-closed callers (descriptor-free write tiers)
 /// must refuse when `truncated` is true.
+#[cfg(test)]
 pub fn classify_checked(tables: &mut [TableScan], gpu_bus: u16) -> Classification {
     classify_checked_buses(tables, &[gpu_bus])
 }

@@ -164,8 +164,6 @@ pub enum PatchError {
     Locator { idx: usize, why: &'static str },
     /// Two edits in one descriptor overlap the same table bytes.
     Overlap { first: usize, second: usize },
-    /// The scanner refused the table outright (caps, malformed).
-    Ambiguous,
     /// A no-op method body is shorter than Return(0) or longer than
     /// `MAX_EDIT_BYTES` - refuse instead of synthesizing a truncated edit.
     InvalidBody { len: usize },
