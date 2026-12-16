@@ -73,17 +73,38 @@ def text_width(text: str) -> float:
     return sum(11.5 if ord(ch) > 0x2E7F else 6.2 for ch in text)
 
 
+def value_pair(raw) -> tuple[float, float] | None:
+    """Accept both [low, high] arrays (tensor precisions) and scalar floats
+    (FP32 rows store a plain number) so fp32 does not crash."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        v = float(raw)
+        return (v, v)
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in raw):
+            return (float(raw[0]), float(raw[1]))
+    return None
+
+
 def render(precision: str, top: int, lang: str) -> str:
     key, label, (blurb_en, blurb_zh) = PRECISIONS[precision]
     T = TEXT[lang]
     blurb = blurb_en if lang == "en" else blurb_zh
-    rows = [r for r in load_rows()
-            if r.get(key) and not r.get("m") and not r.get("k") and not r.get("ref")]
-    rows.sort(key=lambda r: -r[key][1])
-    peak = rows[0][key][1]
+    items = []
+    for r in load_rows():
+        if r.get("m") or r.get("k") or r.get("ref"):
+            continue
+        pair = value_pair(r.get(key))
+        if pair is not None:
+            items.append((r, pair))
+    if not items:
+        raise SystemExit(f"no rows with a usable {precision!r} value")
+    items.sort(key=lambda rp: -rp[1][1])
+    peak = items[0][1][1]
 
-    shown = rows[:top]
-    hidden = len(rows) - len(shown)
+    shown = items[:top]
+    hidden = len(items) - len(shown)
 
     W, RH = 720, 22
     y0 = 104
@@ -117,9 +138,8 @@ def render(precision: str, top: int, lang: str) -> str:
     out.append(f'<text class="mut" x="20" y="78" font-size="12">{escape(T["legend"].format(peak=peak))}</text>')
     out.append(f'<line class="brd" x1="20" y1="{y0 - 12}" x2="{W - 20}" y2="{y0 - 12}"/>')
 
-    for i, r in enumerate(shown):
+    for i, (r, (lo, hi)) in enumerate(shown):
         y = y0 + i * RH
-        lo, hi = r[key]
         gen = r["g"]
         out.append(f'<text class="mut" x="34" y="{y + 12}" font-size="11" text-anchor="end">{i + 1}</text>')
         name_s = r["n"].replace("GeForce RTX ", "RTX ")
