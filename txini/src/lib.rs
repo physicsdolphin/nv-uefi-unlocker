@@ -48,7 +48,7 @@ pub const INI_PATH: &str = "\\tx.ini";
 /// one list entry (the loader joins them with `\n` before the existing
 /// per-site content parsers see them, so those parsers stay untouched).
 /// Every other duplicate key is a refusal.
-pub const REPEATABLE_KEYS: &[&str] = &["ignore_key", "input_reset", "gop_hide"];
+pub const REPEATABLE_KEYS: &[&str] = &["ignore_key", "input_reset", "gop_hide", "rebar"];
 
 /// Upper bound the loader enforces on the raw file before parsing: a real
 /// config is under 1 KiB, so anything near this is the wrong file.
@@ -273,6 +273,71 @@ pub enum RebarSetting {
     Pair { select: u32, advertise: u32 },
 }
 
+/// PCI function selector for per-GPU ReBAR entries. Syntax matches
+/// `\tx-select-bdf.txt`: `bb:dd.f` (segment 0) or `dddd:bb:dd.f`, hex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciBdf {
+    pub seg: u16,
+    pub bus: u8,
+    pub dev: u8,
+    pub fun: u8,
+}
+
+impl PciBdf {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let s = trim_ascii_ws(raw);
+        let mut it = s.split(':');
+        let a = it.next().unwrap_or("");
+        let b = it.next();
+        let c = it.next();
+        if it.next().is_some() {
+            return Err(format!("expected 'bb:dd.f' or 'dddd:bb:dd.f', got '{raw}'"));
+        }
+        let (seg_s, bus_s, devfun) = match (a, b, c) {
+            (seg, Some(bus), Some(df)) => (seg, bus, df),
+            (bus, Some(df), None) => ("0", bus, df),
+            _ => return Err(format!("expected 'bb:dd.f' or 'dddd:bb:dd.f', got '{raw}'")),
+        };
+        let Some((dev_s, fun_s)) = devfun.split_once('.') else {
+            return Err(format!("missing '.function' in '{raw}'"));
+        };
+        let hex = |t: &str, what: &str| -> Result<u32, String> {
+            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("{what} '{t}' is not hex digits"));
+            }
+            u32::from_str_radix(t, 16).map_err(|_| format!("{what} '{t}' is out of range"))
+        };
+        let seg = hex(seg_s, "segment")?;
+        let bus = hex(bus_s, "bus")?;
+        let dev = hex(dev_s, "device")?;
+        let fun = hex(fun_s, "function")?;
+        if seg > 0xffff || bus > 0xff || dev > 0x1f || fun > 0x7 {
+            return Err(format!(
+                "BDF '{raw}' out of range (segment<=0xffff, bus<=0xff, device<=0x1f, function<=0x7)"
+            ));
+        }
+        Ok(PciBdf {
+            seg: seg as u16,
+            bus: bus as u8,
+            dev: dev as u8,
+            fun: fun as u8,
+        })
+    }
+
+    pub fn matches(&self, seg: u16, bus: u8, dev: u8, fun: u8) -> bool {
+        self.seg == seg && self.bus == bus && self.dev == dev && self.fun == fun
+    }
+}
+
+/// One per-GPU ReBAR map entry. `pair == None` is an explicit `0/0`
+/// skip override (useful when a default pair is configured for the rest
+/// of the cards).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebarBdfEntry {
+    pub bdf: PciBdf,
+    pub pair: Option<(u32, u32)>,
+}
+
 /// `\tx.ini` `acpi_patch` tier gate over the `\tx-acpi-patch.txt` arm
 /// (2026-12-15): `scan` = the read-only classification tier (the arm
 /// runs even without the marker file - a scan needs no content), `patch`
@@ -377,7 +442,14 @@ pub struct Resolved {
     pub prom_sha256: Option<String>,
     pub select_bdf: Option<String>,
     pub native_gop: Option<String>,
+    /// Unqualified default / global ReBAR setting. When `rebar_bdf` is
+    /// non-empty this is either the default `Pair` for unlisted GPUs or
+    /// `None` (no ReBAR arm for unlisted GPUs).
     pub rebar: Option<RebarSetting>,
+    /// Per-GPU `rebar = <bdf>=<target>/<advertise>` entries (same key,
+    /// comma-separated or repeated lines). Matched against every
+    /// enumerated NVIDIA display adapter before any TX-family check.
+    pub rebar_bdf: Vec<RebarBdfEntry>,
     pub rebar_route: Option<RebarRoute>,
     /// `Some` = the ACPI-PATCH arm tier is pinned from ini (`scan`/
     /// `patch`); the loader folds this with the descriptor file's own
@@ -406,6 +478,32 @@ pub struct Resolved {
     pub ignore_key: Vec<String>,
     pub input_reset: Vec<String>,
     pub gop_hide: Vec<String>,
+}
+
+impl Resolved {
+    /// Resolve the effective ReBAR setting for one PCI function. Per-GPU
+    /// entries win over the unqualified default pair; an entry with
+    /// `pair = None` (`bdf=0/0`) explicitly skips that card. Global
+    /// read/scan/auto arms pass through unchanged. This is independent of
+    /// the TX unlock generation table: any enumerated NVIDIA display
+    /// adapter can be a ReBAR target.
+    pub fn rebar_for(&self, bdf: PciBdf) -> Option<RebarSetting> {
+        if self.rebar_bdf.is_empty() {
+            return self.rebar;
+        }
+        if let Some(e) = self.rebar_bdf.iter().find(|e| e.bdf == bdf) {
+            return e.pair.map(|(select, advertise)| RebarSetting::Pair {
+                select,
+                advertise,
+            });
+        }
+        match self.rebar {
+            Some(RebarSetting::Pair { select, advertise }) => {
+                Some(RebarSetting::Pair { select, advertise })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Marker files an ini key fights with. Empty for unknown keys (they get
@@ -691,6 +789,123 @@ fn parse_arm_seg_list(v: &str, line: u32, errs: &mut Vec<String>) -> Option<Vec<
     Some(out)
 }
 
+/// Parse one `<target>/<advertise>` token (or 0/0 -> None), with human
+/// size tokens allowed (the ini path).
+fn parse_rebar_pair_value(v: &str) -> Result<Option<(u32, u32)>, String> {
+    let Some((s, a)) = v.split_once('/') else {
+        return Err(format!(
+            "rebar wants 'read', 'scan', 'auto' or '<target>/<advertise>' (size_idx or sizes like 2GB/32GB; 0 = don't write that side, e.g. '{v}/0' or '0/0'), got '{v}'"
+        ));
+    };
+    let sel = parse_rebar_select(trim_ascii_ws(s))?;
+    let adv = parse_rebar_advertise(trim_ascii_ws(a))?;
+    Ok(if sel == 0 && adv == 0 {
+        None
+    } else {
+        Some((sel, adv))
+    })
+}
+
+fn resolve_rebar_entries(entries: &[&Entry], r: &mut Resolved, errs: &mut Vec<String>) {
+    if entries.is_empty() {
+        return;
+    }
+    let mut tokens: Vec<(u32, &str)> = Vec::new();
+    for e in entries {
+        let Some(v) = need_value(e, errs) else {
+            continue;
+        };
+        for raw in v.split(',') {
+            let t = trim_ascii_ws(raw);
+            if t.is_empty() {
+                errs.push(format!(
+                    "{INI_PATH} line {}: empty rebar entry (stray ',')",
+                    e.line
+                ));
+                continue;
+            }
+            tokens.push((e.line, t));
+        }
+    }
+    let globals: Vec<(u32, &str)> = tokens
+        .iter()
+        .copied()
+        .filter(|(_, t)| matches!(*t, "read" | "scan" | "auto"))
+        .collect();
+    if !globals.is_empty() {
+        if tokens.len() != 1 || entries.len() != 1 || globals.len() != 1 {
+            errs.push(format!(
+                "{INI_PATH} line {}: 'rebar = {}' is a global arm and cannot be combined with other rebar entries",
+                globals[0].0, globals[0].1
+            ));
+            return;
+        }
+        r.rebar = Some(match globals[0].1 {
+            "read" => RebarSetting::Read,
+            "scan" => RebarSetting::Scan,
+            _ => RebarSetting::Auto,
+        });
+        return;
+    }
+    let mut default_tok: Option<(u32, &str)> = None;
+    let mut bdf_entries: Vec<RebarBdfEntry> = Vec::new();
+    for (line, tok) in tokens {
+        if let Some((lhs, rhs)) = tok.split_once('=') {
+            let bdf_s = trim_ascii_ws(lhs);
+            let val_s = trim_ascii_ws(rhs);
+            let bdf = match PciBdf::parse(bdf_s) {
+                Ok(b) => b,
+                Err(why) => {
+                    errs.push(format!("{INI_PATH} line {line}: rebar BDF '{bdf_s}': {why}"));
+                    continue;
+                }
+            };
+            if matches!(val_s, "read" | "scan" | "auto") {
+                errs.push(format!(
+                    "{INI_PATH} line {line}: rebar per-GPU entry '{bdf_s}={val_s}' is not allowed - per-GPU entries take '<target>/<advertise>' or '0/0'; use global 'rebar = auto' for automatic per-card sizing"
+                ));
+                continue;
+            }
+            let pair = match parse_rebar_pair_value(val_s) {
+                Ok(p) => p,
+                Err(why) => {
+                    errs.push(format!("{INI_PATH} line {line}: {why}"));
+                    continue;
+                }
+            };
+            if bdf_entries.iter().any(|x| x.bdf == bdf) {
+                errs.push(format!(
+                    "{INI_PATH} line {line}: rebar BDF {:04x}:{:02x}:{:02x}.{} listed twice",
+                    bdf.seg, bdf.bus, bdf.dev, bdf.fun
+                ));
+                continue;
+            }
+            bdf_entries.push(RebarBdfEntry { bdf, pair });
+        } else {
+            if default_tok.is_some() {
+                errs.push(format!(
+                    "{INI_PATH} line {line}: rebar default pair given more than once (one unqualified '<target>/<advertise>' is allowed as the default for unlisted GPUs)"
+                ));
+                continue;
+            }
+            default_tok = Some((line, tok));
+        }
+    }
+    if let Some((line, tok)) = default_tok {
+        match parse_rebar_pair_value(tok) {
+            Ok(Some((s, a))) => {
+                r.rebar = Some(RebarSetting::Pair {
+                    select: s,
+                    advertise: a,
+                })
+            }
+            Ok(None) => {} // 0/0 = no default for unlisted GPUs
+            Err(why) => errs.push(format!("{INI_PATH} line {line}: {why}")),
+        }
+    }
+    r.rebar_bdf = bdf_entries;
+}
+
 /// Validate the parsed entries against the arm schema and detect
 /// ini-vs-marker conflicts. `marker` answers "is this marker file present
 /// on the stick" (the loader wires `probe_file` in; tests wire a set).
@@ -706,16 +921,20 @@ pub fn resolve(
     let mut method_key_seen = false;
     let mut arm_seg_key_seen = false;
     let mut inline_arm_seg_seen = false;
+    let mut rebar_entries: Vec<&Entry> = Vec::new();
     for e in entries {
         // Conflict first: every governed key fights its whole marker set,
         // independently of value validity - a double-set arm is refused
         // even when the ini value itself is also broken.
         for m in markers_for(&e.key) {
             if marker(m) {
-                errs.push(format!(
+                let msg = format!(
                     "{INI_PATH} key '{}' and marker {m} both set the same arm - remove one of the two",
                     e.key
-                ));
+                );
+                if !errs.contains(&msg) {
+                    errs.push(msg);
+                }
             }
         }
         if matches!(e.key.as_str(), "rebar_place" | "rebar_expand") {
@@ -936,54 +1155,15 @@ pub fn resolve(
                     });
             }
             "rebar" => {
-                let v = need_value(e, &mut errs);
-                r.rebar = v.and_then(|v| match v {
-                    "read" => Some(RebarSetting::Read),
-                    "scan" => Some(RebarSetting::Scan),
-                    "auto" => Some(RebarSetting::Auto),
-                    _ => {
-                        // Grammar is ALWAYS "<target>/<advertise>"; each
-                        // side is either a size_idx (target 0..=19,
-                        // advertise field 0..=15) or a human-sized token
-                        // (left = selected aperture, right = advertised
-                        // top; e.g. 2GB/32GB == 11/9, 32GB/32GB == 15/9).
-                        // 0 on a side = do not write that side, "0/0" =
-                        // skip the whole arm. Bare ("11") and half-slash
-                        // ("9/", "/9") forms are refused.
-                        let Some((s, a)) = v.split_once('/') else {
-                            errs.push(format!(
-                                "{INI_PATH} line {}: rebar wants 'read', 'scan', 'auto' or '<target>/<advertise>' (size_idx or sizes like 2GB/32GB; 0 = don't write that side, e.g. '{v}/0' or '0/0'), got '{v}'",
-                                e.line
-                            ));
-                            return None;
-                        };
-                        let sel = match parse_rebar_select(s) {
-                            Ok(x) => x,
-                            Err(why) => {
-                                errs.push(format!("{INI_PATH} line {}: {why}", e.line));
-                                return None;
-                            }
-                        };
-                        let adv = match parse_rebar_advertise(a) {
-                            Ok(x) => x,
-                            Err(why) => {
-                                errs.push(format!("{INI_PATH} line {}: {why}", e.line));
-                                return None;
-                            }
-                        };
-                        if sel == 0 && adv == 0 {
-                            // "0/0" = the whole rebar arm is skipped: no
-                            // claim, no SBR, no write. Represented as None
-                            // so the loader treats it exactly like absence.
-                            None
-                        } else {
-                            Some(RebarSetting::Pair {
-                                select: sel,
-                                advertise: adv,
-                            })
-                        }
-                    }
-                });
+                // Accumulated after the loop so comma-separated entries
+                // and repeated `rebar = ...` lines share one grammar:
+                //   rebar = <target>/<advertise>              (default pair)
+                //   rebar = <bdf>=<target>/<advertise>        (per-GPU entry)
+                //   rebar = <bdf1>=<pair>, <bdf2>=<pair>      (multi-GPU map)
+                // A single unqualified pair is the default for unlisted
+                // GPUs; per-GPU entries override it (or `bdf=0/0` skips
+                // that card). Global read/scan/auto remain single-token.
+                rebar_entries.push(e);
             }
             "ignore_key" | "input_reset" | "gop_hide" => {
                 let list = match e.key.as_str() {
@@ -1001,6 +1181,7 @@ pub fn resolve(
             )),
         }
     }
+    resolve_rebar_entries(&rebar_entries, &mut r, &mut errs);
     // A separate `arm_seg` list implies arm_seg mode when the method key
     // is absent; pairing it with an explicit `full_nop` is a refusal.
     if arm_seg_key_seen && !method_key_seen {
@@ -1264,6 +1445,79 @@ mod tests {
         assert!(!resolve_err("rebar = 1MB/32GB").is_empty());
         assert!(!resolve_err("rebar = 2GB/64MB").is_empty());
         assert!(!resolve_err("rebar = 2GB").is_empty());
+    }
+
+    #[test]
+    fn rebar_per_gpu_map_and_default_override() {
+        let b1 = PciBdf::parse("01:00.0").expect("bdf");
+        assert_eq!((b1.seg, b1.bus, b1.dev, b1.fun), (0, 1, 0, 0));
+        let b2 = PciBdf::parse("0000:02:00.0").expect("bdf");
+        assert_eq!((b2.seg, b2.bus, b2.dev, b2.fun), (0, 2, 0, 0));
+        let b3 = PciBdf::parse("0002:03:1f.7").expect("bdf");
+        assert_eq!((b3.seg, b3.bus, b3.dev, b3.fun), (2, 3, 0x1f, 7));
+        assert!(PciBdf::parse("01:00").is_err());
+        assert!(PciBdf::parse("10000:01:00.0").is_err());
+        assert!(PciBdf::parse("01:20.0").is_err());
+        assert!(PciBdf::parse("01:00.8").is_err());
+        assert!(PciBdf::parse("01:00.0x1").is_err());
+
+        // Single line comma-separated map, no default.
+        let r = resolve_ok("rebar = 0000:01:00.0=13/7, 02:00.0=15/9
+");
+        assert_eq!(r.rebar, None);
+        assert_eq!(r.rebar_bdf.len(), 2);
+        assert_eq!(r.rebar_for(b1), Some(RebarSetting::Pair { select: 13, advertise: 7 }));
+        assert_eq!(r.rebar_for(b2), Some(RebarSetting::Pair { select: 15, advertise: 9 }));
+        let unknown = PciBdf::parse("04:00.0").unwrap();
+        assert_eq!(r.rebar_for(unknown), None);
+
+        // Repeated lines + default pair + explicit skip override.
+        let r = resolve_ok(
+            "rebar = 13/7
+rebar = 0000:02:00.0=15/9
+rebar = 03:00.0=0/0
+",
+        );
+        assert_eq!(r.rebar, Some(RebarSetting::Pair { select: 13, advertise: 7 }));
+        assert_eq!(r.rebar_bdf.len(), 2);
+        assert_eq!(r.rebar_for(b2), Some(RebarSetting::Pair { select: 15, advertise: 9 }));
+        let b3z = PciBdf::parse("03:00.0").unwrap();
+        assert_eq!(r.rebar_for(b3z), None);
+        assert_eq!(r.rebar_for(unknown), Some(RebarSetting::Pair { select: 13, advertise: 7 }));
+
+        // Human sizes and 0/0 default are allowed in map entries.
+        let r = resolve_ok("rebar = 0/0, 02:00.0=8GB/8GB
+");
+        assert_eq!(r.rebar, None);
+        assert_eq!(r.rebar_for(b2), Some(RebarSetting::Pair { select: 13, advertise: 7 }));
+
+        // Refusals: duplicate BDF, two defaults, per-GPU auto, global mixing.
+        assert!(!resolve_err("rebar = 01:00.0=13/7, 01:00.0=15/9
+").is_empty());
+        assert!(!resolve_err("rebar = 13/7
+rebar = 15/9
+").is_empty());
+        assert!(!resolve_err("rebar = 01:00.0=auto
+").is_empty());
+        assert!(!resolve_err("rebar = auto
+rebar = 01:00.0=13/7
+").is_empty());
+        assert!(!resolve_err("rebar = 01:00.0=13/7,
+").is_empty());
+        assert!(!resolve_err("rebar = bad=13/7
+").is_empty());
+    }
+
+    #[test]
+    fn rebar_repeated_lines_conflict_deduplicated() {
+        let es = entries("rebar = 01:00.0=13/7
+rebar = 02:00.0=15/9
+");
+        let mut w = StdVec::new();
+        let mut marker = |p: &str| p == "\\tx-rebar.txt";
+        let errs = resolve(&es, &mut marker, &mut w).expect_err("marker conflict");
+        assert_eq!(errs.len(), 1, "one conflict line for repeated rebar entries: {errs:?}");
+        assert!(errs[0].contains("\\tx-rebar.txt"));
     }
 
     #[test]

@@ -608,40 +608,35 @@ pub fn flush_lines() -> Option<u64> {
         .map(|c| crate::chainload::parse_flush_lines(&c))
 }
 
-/// Strict parser for the legacy `\tx-rebar.txt` marker: exactly
-/// `<select>/<advertise>` after trimming ASCII whitespace. `select` is a
-/// size_idx 0..=19 (0 = skip that side), `advertise` is the 4-bit field
-/// 0..=15 (0 = skip that side). `0/0` returns `Ok(None)` (skip the arm).
-/// Malformed/out-of-range input returns `Err(reason)` so the caller logs
-/// loudly and skips with zero writes instead of silently defaulting to a
-/// write pair.
+/// One legacy marker token (`<select>/<advertise>`), still decimal-only
+/// for backward compatibility with the fielded `\tx-rebar.txt` format.
+/// `0/0` returns `Ok(None)` (skip that side/whole arm).
 #[cfg(feature = "diag")]
-fn parse_rebar_marker(raw: &[u8]) -> Result<Option<(u32, u32)>, &'static str> {
-    let text = core::str::from_utf8(raw).map_err(|_| "not UTF-8/ASCII text")?;
+fn parse_rebar_marker_pair(text: &str) -> Result<Option<(u32, u32)>, String> {
     let text = text.trim();
     let mut parts = text.split('/');
-    let left = parts.next().ok_or("missing select side")?.trim();
-    let right = parts.next().ok_or("missing advertise side")?.trim();
+    let left = parts.next().ok_or_else(|| String::from("missing select side"))?.trim();
+    let right = parts.next().ok_or_else(|| String::from("missing advertise side"))?.trim();
     if parts.next().is_some() {
-        return Err("too many '/' fields");
+        return Err(String::from("too many '/' fields"));
     }
     if left.is_empty() || right.is_empty() {
-        return Err("empty select or advertise field");
+        return Err(String::from("empty select or advertise field"));
     }
     if !left.bytes().all(|b| b.is_ascii_digit()) || !right.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("select/advertise fields must be decimal digits");
+        return Err(String::from("select/advertise fields must be decimal digits"));
     }
     let select: u32 = left
         .parse()
-        .map_err(|_| "select side is not a decimal integer")?;
+        .map_err(|_| String::from("select side is not a decimal integer"))?;
     let advertise: u32 = right
         .parse()
-        .map_err(|_| "advertise side is not a decimal integer")?;
+        .map_err(|_| String::from("advertise side is not a decimal integer"))?;
     if select > 19 {
-        return Err("select size_idx out of range (0..=19)");
+        return Err(String::from("select size_idx out of range (0..=19)"));
     }
     if advertise > 15 {
-        return Err("advertise field out of range (0..=15)");
+        return Err(String::from("advertise field out of range (0..=15)"));
     }
     if select == 0 && advertise == 0 {
         return Ok(None);
@@ -649,17 +644,129 @@ fn parse_rebar_marker(raw: &[u8]) -> Result<Option<(u32, u32)>, &'static str> {
     Ok(Some((select, advertise)))
 }
 
-/// ReBAR rung selector: read-probe / field-scan / `<select>/<advertise>`
-/// pair, or ini-only `auto` (resolved per card by the loader from its
-/// strict usable-FB probe). Marker path is strict too: valid
-/// `<select>/<advertise>` including
-/// `0` side semantics (`0/0` skips the arm), malformed/out-of-range input
-/// logs loudly and skips with zero writes instead of silently defaulting
-/// (preserves valid legacy `11/9`); the ini path is strict in txini.
+/// Parsed legacy `\tx-rebar.txt`: optional default pair for unlisted GPUs
+/// plus per-BDF entries (`bb:dd.f=select/advertise` or
+/// `dddd:bb:dd.f=select/advertise`). Entries are separated by commas
+/// and/or line breaks; a bare pair in the file is the default (same rule
+/// as tx.ini). `0/0` as sole content skips the arm; per-BDF `0/0` is an
+/// explicit skip override.
 #[cfg(feature = "diag")]
-pub fn rebar() -> Option<RebarSetting> {
-    if let Some(v) = ini().and_then(|r| r.rebar) {
-        return Some(v);
+struct MarkerRebar {
+    default: Option<(u32, u32)>,
+    entries: Vec<txini::RebarBdfEntry>,
+}
+
+#[cfg(feature = "diag")]
+impl MarkerRebar {
+    fn resolve(&self, bdf: txini::PciBdf) -> Option<RebarSetting> {
+        if let Some(e) = self.entries.iter().find(|e| e.bdf == bdf) {
+            return e.pair.map(|(select, advertise)| RebarSetting::Pair {
+                select,
+                advertise,
+            });
+        }
+        self.default.map(|(select, advertise)| RebarSetting::Pair {
+            select,
+            advertise,
+        })
+    }
+}
+
+/// Strict legacy `\tx-rebar.txt` parser. Supports the original single
+/// decimal `<select>/<advertise>` form plus the multi-GPU map form
+/// (`bdf=pair` entries, optional unqualified default). Malformed or
+/// out-of-range input is an error so the caller logs loudly and skips
+/// with zero writes.
+#[cfg(feature = "diag")]
+fn parse_rebar_marker(raw: &[u8]) -> Result<Option<MarkerRebar>, String> {
+    let text = core::str::from_utf8(raw).map_err(|_| String::from("not UTF-8/ASCII text"))?;
+    let mut default: Option<(u32, u32)> = None;
+    let mut default_seen = false;
+    let mut entries: Vec<txini::RebarBdfEntry> = Vec::new();
+    let mut any_token = false;
+    for line in text.split(|c| c == '\r' || c == '\n') {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        for raw_tok in line.split(',') {
+            let tok = raw_tok.trim();
+            if tok.is_empty() {
+                return Err(String::from("empty entry (stray ',')"));
+            }
+            any_token = true;
+            if let Some((bdf_s, val_s)) = tok.split_once('=') {
+                let bdf = txini::PciBdf::parse(bdf_s.trim())?;
+                let pair = parse_rebar_marker_pair(val_s.trim())?;
+                if entries.iter().any(|e| e.bdf == bdf) {
+                    return Err(format!(
+                        "BDF {:04x}:{:02x}:{:02x}.{} listed twice",
+                        bdf.seg, bdf.bus, bdf.dev, bdf.fun
+                    ));
+                }
+                entries.push(txini::RebarBdfEntry { bdf, pair });
+            } else {
+                if default_seen {
+                    return Err(String::from(
+                        "default pair given more than once (one unqualified '<select>/<advertise>' is allowed as the default for unlisted GPUs)",
+                    ));
+                }
+                default_seen = true;
+                default = parse_rebar_marker_pair(tok)?;
+            }
+        }
+    }
+    if !any_token {
+        return Err(String::from("empty file"));
+    }
+    if entries.is_empty() && default.is_none() {
+        // Sole 0/0: existing marker spelling for "skip the whole arm".
+        return Ok(None);
+    }
+    Ok(Some(MarkerRebar { default, entries }))
+}
+
+#[cfg(feature = "diag")]
+fn rebar_setting_desc(v: Option<RebarSetting>) -> String {
+    match v {
+        Some(RebarSetting::Read) => String::from("read"),
+        Some(RebarSetting::Scan) => String::from("scan"),
+        Some(RebarSetting::Auto) => String::from("auto"),
+        Some(RebarSetting::Pair { select, advertise }) => {
+            format!("select {select}/advertise {advertise}")
+        }
+        None => String::from("no rebar arm (unlisted BDF or 0/0)"),
+    }
+}
+
+/// ReBAR selector resolved per PCI function: read-probe / field-scan /
+/// `<select>/<advertise>` pair, ini-only `auto` (resolved per card by the
+/// loader from its strict usable-FB probe), or a multi-GPU map
+/// (`bdf=target/advertise` entries with an optional unqualified default
+/// in both `\tx.ini` and the legacy `\tx-rebar.txt`). Map matching uses
+/// only the enumerated PCI BDF, never the TX unlock generation table: a
+/// card without a TX asset family can still be a ReBAR target. A match
+/// with `0/0`, or an unlisted card when no default is configured, returns
+/// `None` for that card. Malformed/out-of-range marker input logs loudly
+/// and skips with zero writes.
+#[cfg(feature = "diag")]
+pub fn rebar_for(g: &crate::pci::FoundGpu) -> Option<RebarSetting> {
+    let seg = u16::try_from(g.seg).unwrap_or(u16::MAX);
+    let bus = u8::try_from(g.bus).unwrap_or(u8::MAX);
+    let dev = u8::try_from(g.dev).unwrap_or(u8::MAX);
+    let fun = u8::try_from(g.fun).unwrap_or(u8::MAX);
+    let bdf = txini::PciBdf { seg, bus, dev, fun };
+    if let Some(r) = ini() {
+        if r.rebar.is_some() || !r.rebar_bdf.is_empty() {
+            let v = r.rebar_for(bdf);
+            if !r.rebar_bdf.is_empty() {
+                info!(
+                    "REBAR-MAP: \tx.ini {:04x}:{:02x}:{:02x}.{} -> {}",
+                    seg, bus, dev, fun, rebar_setting_desc(v)
+                );
+            }
+            return v;
+        }
     }
     if probe("\\tx-rebar-read.txt") {
         return Some(RebarSetting::Read);
@@ -679,24 +786,28 @@ pub fn rebar() -> Option<RebarSetting> {
             }
         };
         match parse_rebar_marker(&raw) {
-            Ok(Some((select, advertise))) => {
-                return Some(RebarSetting::Pair {
-                    select,
-                    advertise,
-                });
+            Ok(Some(m)) => {
+                let v = m.resolve(bdf);
+                if !m.entries.is_empty() {
+                    info!(
+                        "REBAR-MAP: \tx-rebar.txt {:04x}:{:02x}:{:02x}.{} -> {}",
+                        seg, bus, dev, fun, rebar_setting_desc(v)
+                    );
+                }
+                return v;
             }
             Ok(None) => {
                 info!(
-                    "REBAR-MARKER: \\tx-rebar.txt = 0/0 - whole rebar arm skipped (zero rebar \
+                    "REBAR-MARKER: \tx-rebar.txt = 0/0 - whole rebar arm skipped (zero rebar \
                      writes)"
                 );
                 return None;
             }
             Err(why) => {
                 info!(
-                    "REBAR-MARKER: REFUSED - \\tx-rebar.txt is malformed ({why}); expected \
-                     '<select>/<advertise>' with select 0..=19 (0 = skip that side) and \
-                     advertise 0..=15 (0 = skip that side); zero rebar writes"
+                    "REBAR-MARKER: REFUSED - \tx-rebar.txt is malformed ({why}); expected \
+                     '<select>/<advertise>' or per-GPU '<bdf>=<select>/<advertise>' entries \
+                     (select 0..=19, advertise 0..=15, 0/0 skips); zero rebar writes"
                 );
                 return None;
             }
@@ -707,15 +818,23 @@ pub fn rebar() -> Option<RebarSetting> {
 
 #[cfg(all(test, feature = "diag"))]
 mod rebar_marker_tests {
-    use super::parse_rebar_marker;
+    use super::{parse_rebar_marker, MarkerRebar, RebarSetting};
+    use txini::PciBdf;
+
+    fn scalar(raw: &[u8]) -> Option<(u32, u32)> {
+        parse_rebar_marker(raw)
+            .expect("parse")
+            .and_then(|m: MarkerRebar| m.default)
+    }
 
     #[test]
     fn strict_marker_parse() {
-        assert_eq!(parse_rebar_marker(b"11/9"), Ok(Some((11, 9))));
-        assert_eq!(parse_rebar_marker(b" 11 / 9\r\n"), Ok(Some((11, 9))));
-        assert_eq!(parse_rebar_marker(b"0/9"), Ok(Some((0, 9))));
-        assert_eq!(parse_rebar_marker(b"11/0"), Ok(Some((11, 0))));
-        assert_eq!(parse_rebar_marker(b"0/0"), Ok(None));
+        assert_eq!(scalar(b"11/9"), Some((11, 9)));
+        assert_eq!(scalar(b" 11 / 9\r\n"), Some((11, 9)));
+        assert_eq!(scalar(b"0/9"), Some((0, 9)));
+        assert_eq!(scalar(b"11/0"), Some((11, 0)));
+        assert_eq!(scalar(b"0/0"), None);
+        assert!(parse_rebar_marker(b"0/0").unwrap().is_none());
         assert!(parse_rebar_marker(b"").is_err());
         assert!(parse_rebar_marker(b"11").is_err());
         assert!(parse_rebar_marker(b"11/").is_err());
@@ -727,6 +846,44 @@ mod rebar_marker_tests {
         assert!(parse_rebar_marker(b"2GB/32GB").is_err());
         assert!(parse_rebar_marker(b"+11/9").is_err());
         assert!(parse_rebar_marker(b"11/+9").is_err());
+    }
+
+    #[test]
+    fn marker_bdf_map_and_default() {
+        let m = parse_rebar_marker(
+            b"13/7\n0000:02:00.0=15/9\n03:00.0=0/0\n",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(m.default, Some((13, 7)));
+        assert_eq!(m.entries.len(), 2);
+        let b2 = PciBdf::parse("0000:02:00.0").unwrap();
+        assert_eq!(
+            m.resolve(b2),
+            Some(RebarSetting::Pair { select: 15, advertise: 9 })
+        );
+        let b3 = PciBdf::parse("03:00.0").unwrap();
+        assert_eq!(m.resolve(b3), None);
+        let b4 = PciBdf::parse("04:00.0").unwrap();
+        assert_eq!(
+            m.resolve(b4),
+            Some(RebarSetting::Pair { select: 13, advertise: 7 })
+        );
+
+        // Comma-separated map with no default (unlisted cards get no arm).
+        let m = parse_rebar_marker(b"01:00.0=13/7, 02:00.0=15/9").unwrap().unwrap();
+        assert_eq!(m.default, None);
+        assert_eq!(
+            m.resolve(PciBdf::parse("01:00.0").unwrap()),
+            Some(RebarSetting::Pair { select: 13, advertise: 7 })
+        );
+        assert_eq!(m.resolve(PciBdf::parse("03:00.0").unwrap()), None);
+        // Legacy marker keeps the decimal-only contract.
+        assert!(parse_rebar_marker(b"01:00.0=2GB/32GB").is_err());
+        assert!(parse_rebar_marker(b"01:00.0=13/7, 01:00.0=15/9").is_err());
+        assert!(parse_rebar_marker(b"13/7\n15/9").is_err());
+        assert!(parse_rebar_marker(b"01:00.0=13/7,").is_err());
+        assert!(parse_rebar_marker(b"bad=13/7").is_err());
     }
 }
 

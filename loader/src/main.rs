@@ -641,7 +641,9 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // select = the ReBAR control write (advisory; Windows re-arbitrates),
     // advertise = the 0x610 field[10:7] value (the real ceiling; 9 = 32G,
     // 13 = 512G per the 2026-11-24 field map).
-    let rebar_setting = config::rebar();
+    // Per-GPU map entries match this card's PCI BDF before any TX-family
+    // check; a card with no TX asset family can still be a ReBAR target.
+    let rebar_setting = config::rebar_for(g);
     // `rebar_then_tx` is default-ON for active pair/auto arms (explicit
     // `rebar_then_tx = false` opts out; read/scan stay probe-only unless
     // explicitly enabled). Legacy marker still forces ON.
