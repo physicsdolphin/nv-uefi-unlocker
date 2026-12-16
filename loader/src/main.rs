@@ -764,6 +764,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     let mut place_ok = true;
                     if rebar_idx != 0
                         && (config::flag(config::FlagArm::RebarPlace)
+                            || config::rebar_expand()
                             || config::rebar_place_at().is_some())
                     {
                         match rebar_place::run(&gpu, g, rebar_idx as u8) {

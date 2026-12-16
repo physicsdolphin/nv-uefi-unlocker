@@ -224,7 +224,7 @@ floor"的顺序在 pair 与交棒之间留了一个越窗解码态）。
 | 键 | 层 |
 |---|---|
 | `rebar_place` / `\tx-rebar-place.txt` | move 档：现有窗口内放置 |
-| `rebar_expand`（ini-only） | 扩窗档：ceiling = EFI 描述符 ∩ High 置信 `_CRS`（保守欠扩） |
+| `rebar_expand`（ini-only） | 扩窗档（单独开启即隐含 move）：ceiling = EFI 描述符 ∩ High 置信 `_CRS`（保守欠扩） |
 | `rebar_place_at = <hex>/<hex>`（ini-only） | 钉死 ceiling（只钉 `ssdiag --platform-window` 实测池）；隐含前两档 |
 
 拒绝（无合法放置/多层链扩窗/几何不变）= **整臂零 XVE 写**，
