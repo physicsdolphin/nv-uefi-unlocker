@@ -38,6 +38,17 @@ fn verified_line(prefix: &str, name: &str, len: usize, suffix: &str) {
     }
 }
 
+fn safe_family_name(f: &str) -> bool {
+    !f.is_empty()
+        && f.len() <= 32
+        && f.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn hash_line(prefix: &str, name: &str, len: usize, digest: &str, suffix: &str) {
+    let tail = if suffix.is_empty() { String::new() } else { format!(" {suffix}") };
+    println!("[ok] {prefix}{name}: {len} bytes, sha256 {digest}{tail}");
+}
+
 /// Raw extracted BINDATA sources (the `*_raw.c` dumps) are forensics
 /// material - 100-440 KiB of dead weight on a USB root the loader never
 /// reads. Emission is opt-in: set ASSETS_DEBUG_C=1 to keep them (they never
@@ -151,22 +162,18 @@ fn vbios(rom: &Path) -> Result<(), String> {
     use assets::vbios;
 
     let raw = std::fs::read(rom).map_err(|e| format!("read: {e}"))?;
-    // Some dump tools wrap the image (e.g. NVGI header); locate the real
-    // option ROM start: 0xAA55 with a PCIR data structure at +0x18.
-    let start = if raw.len() > 2 && &raw[0..2] == b"\x55\xaa" {
-        0
-    } else {
-        (0..raw.len().saturating_sub(0x1000).min(0x1_0000))
-            .step_by(0x200)
-            .chain([0usize])
-            .find(|&off| {
-                raw.get(off..off + 2) == Some(b"\x55\xaa")
-                    && off + 0x20 <= raw.len()
-                    && raw[off + 0x18] % 4 == 0
-            })
-            .or_else(|| raw.windows(2).position(|w| w == b"\x55\xaa"))
-            .ok_or("not a VBIOS image (no 0xAA55 found)")?
-    };
+    // Some dump tools wrap the image (e.g. NVGI/euda headers). Use the
+    // shared romcore locator: 0xAA55 whose +0x18 PCIR pointer resolves to a
+    // real PCI data structure (PCIR/NPDS/RGIS) - the old %4 heuristic here
+    // accepted bogus wrappers and diverged from extract-gop.
+    let start = locate_rom_start(&raw);
+    if raw
+        .get(start..)
+        .and_then(|s| s.get(..2))
+        != Some(b"\x55\xaa".as_slice())
+    {
+        return Err("not a VBIOS image (no 0xAA55 with valid PCIR data structure found)".into());
+    }
     if start > 0 {
         println!("dump prefix: {start:#x} bytes stripped (tool wrapper)");
     }
@@ -220,12 +227,22 @@ fn vbios(rom: &Path) -> Result<(), String> {
 /// slice the same bytes under their own name.
 fn slice_proven_rm_boot(blob: &Path, outdir: &Path, family: &str) -> Result<(), String> {
     use assets::manifest::{sha256_hex, tu10x_610 as pins};
+    if !safe_family_name(family) {
+        return Err(format!("refusing unsafe family name {family:?}"));
+    }
     let data = std::fs::read(blob).map_err(|e| format!("read: {e}"))?;
     let src_digest = sha256_hex(&data);
     if src_digest != pins::PROVEN_RM_BOOT_SLICE_SRC_SHA256 {
         return Err(format!(
             "proven GspRmBoot blob mismatch: got {src_digest} want {} (pinned cmp50hx gsp_rm_boot_dbg.bin only)",
             pins::PROVEN_RM_BOOT_SLICE_SRC_SHA256
+        ));
+    }
+    if data.len() < pins::PROVEN_RM_BOOT_SLICE_LEN {
+        return Err(format!(
+            "proven GspRmBoot blob too short: {} < {}",
+            data.len(),
+            pins::PROVEN_RM_BOOT_SLICE_LEN
         ));
     }
     let slice = &data[..pins::PROVEN_RM_BOOT_SLICE_LEN];
@@ -545,14 +562,18 @@ fn main() {
         Some("gsp-sections") => match (args.get(2), args.get(3)) {
             (Some(s), Some(o)) => {
                 let rest = &args[4..];
-                let families: Vec<String> = if rest.iter().any(|a| a == "all") {
-                    Vec::new() // empty = every .fwsignature_ section in the ELF
-                } else if rest.is_empty() {
-                    IN_SCOPE_SECTION_FAMILIES.iter().map(|f| f.to_string()).collect()
-                } else {
-                    rest.to_vec()
-                };
-                gsp_sections(Path::new(s), Path::new(o), &families)
+                let (families, explicit): (Vec<String>, bool) =
+                    if rest.iter().any(|a| a == "all") {
+                        (Vec::new(), false) // empty = every .fwsignature_ section
+                    } else if rest.is_empty() {
+                        (
+                            IN_SCOPE_SECTION_FAMILIES.iter().map(|f| f.to_string()).collect(),
+                            false,
+                        )
+                    } else {
+                        (rest.to_vec(), true)
+                    };
+                gsp_sections(Path::new(s), Path::new(o), &families, explicit)
             }
             _ => Err(usage.to_string()),
         },
@@ -616,15 +637,31 @@ fn extract_ad102(source: &Path, outdir: &Path) -> Result<(), String> {
 // restores the full export for forensics.
 const IN_SCOPE_SECTION_FAMILIES: [&str; 5] = ["tu10x", "tu11x", "ga100", "ga10x", "ad10x"];
 
-fn gsp_sections(gsp_bin: &Path, outdir: &Path, families: &[String]) -> Result<(), String> {
+fn gsp_sections(
+    gsp_bin: &Path,
+    outdir: &Path,
+    families: &[String],
+    explicit: bool,
+) -> Result<(), String> {
+    use assets::manifest::sha256_hex;
     let img = std::fs::read(gsp_bin).map_err(|e| format!("read: {e}"))?;
     std::fs::create_dir_all(outdir).map_err(|e| e.to_string())?;
+    for fam in families {
+        if !safe_family_name(fam) {
+            return Err(format!("refusing unsafe ELF family name {fam:?}"));
+        }
+    }
     // Export the requested family signature sections plus the image, named
     // for the loader's per-family lookup (fwimage_<fam>.bin /
     // fwsignature_<fam>.bin). An empty list = every section in the ELF.
+    let all_sections = assets::elf::sections(&img).map_err(|e| e.to_string())?;
     let wanted = |fam: &str| families.is_empty() || families.iter().any(|f| f == fam);
-    for s in assets::elf::sections(&img).map_err(|e| e.to_string())? {
+    let mut exported: Vec<String> = Vec::new();
+    for s in &all_sections {
         if let Some(fam) = s.name.strip_prefix(".fwsignature_") {
+            if !safe_family_name(fam) {
+                return Err(format!("refusing unsafe ELF section family name {fam:?}"));
+            }
             if !wanted(fam) {
                 println!("skipped fwsignature_{fam}: outside the RTX 20-40 export scope");
                 continue;
@@ -632,20 +669,42 @@ fn gsp_sections(gsp_bin: &Path, outdir: &Path, families: &[String]) -> Result<()
             let data = assets::elf::section_bytes(&img, &s.name).map_err(|e| e.to_string())?;
             std::fs::write(outdir.join(format!("fwsignature_{fam}.bin")), data)
                 .map_err(|e| e.to_string())?;
-            verified_line("", &format!("fwsignature_{fam}.bin"), data.len(), "");
+            let digest = sha256_hex(data);
+            hash_line("", &format!("fwsignature_{fam}.bin"), data.len(), &digest, "");
+            exported.push(fam.to_string());
         }
     }
+    if explicit {
+        let missing: Vec<&str> = families
+            .iter()
+            .filter(|f| !exported.iter().any(|e| e == f.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "requested signature family/families not present in ELF: {}",
+                missing.join(", ")
+            ));
+        }
+    }
+    if exported.is_empty() {
+        return Err("no .fwsignature_ sections exported from the ELF".into());
+    }
     let fwimage = assets::elf::section_bytes(&img, ".fwimage").map_err(|e| e.to_string())?;
+    let fwimage_digest = sha256_hex(fwimage);
     // The image itself is family-neutral; export one per signature family
     // present so each family dir is self-contained.
-    for s in assets::elf::sections(&img).map_err(|e| e.to_string())? {
+    for s in &all_sections {
         if let Some(fam) = s.name.strip_prefix(".fwsignature_") {
+            if !safe_family_name(fam) {
+                return Err(format!("refusing unsafe ELF section family name {fam:?}"));
+            }
             if !wanted(fam) {
                 continue;
             }
             std::fs::write(outdir.join(format!("fwimage_{fam}.bin")), fwimage)
                 .map_err(|e| e.to_string())?;
-            verified_line("", &format!("fwimage_{fam}.bin"), fwimage.len(), "(same image)");
+            hash_line("", &format!("fwimage_{fam}.bin"), fwimage.len(), &fwimage_digest, "(same image)");
         }
     }
     Ok(())

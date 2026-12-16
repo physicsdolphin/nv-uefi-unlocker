@@ -36,7 +36,9 @@ fn u64le(d: &[u8], o: usize) -> Option<u64> {
     Some(u64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?))
 }
 
-/// All named sections in the image.
+/// All named sections in the image. Every header/table/string offset is
+/// bounds- and overflow-checked before use (malformed images return
+/// `ElfError::Truncated`, never panic).
 pub fn sections(image: &[u8]) -> Result<Vec<Section>, ElfError> {
     if image.len() < 64 || &image[0..4] != b"\x7fELF" {
         return Err(ElfError::NotAnElf);
@@ -51,21 +53,50 @@ pub fn sections(image: &[u8]) -> Result<Vec<Section>, ElfError> {
     if e_shentsize < 64 {
         return Err(ElfError::Truncated);
     }
-    let sh = |i: usize| -> Option<&[u8]> { image.get(e_shoff as usize + i * e_shentsize..)?.get(..e_shentsize) };
+    let shoff = usize::try_from(e_shoff).map_err(|_| ElfError::Truncated)?;
+    let table_bytes = e_shnum
+        .checked_mul(e_shentsize)
+        .ok_or(ElfError::Truncated)?;
+    let table_end = shoff
+        .checked_add(table_bytes)
+        .ok_or(ElfError::Truncated)?;
+    if table_end > image.len() {
+        return Err(ElfError::Truncated);
+    }
+    if e_shstrndx >= e_shnum {
+        return Err(ElfError::Truncated);
+    }
+    let sh = |i: usize| -> Option<&[u8]> {
+        let start = shoff.checked_add(i.checked_mul(e_shentsize)?)?;
+        let end = start.checked_add(e_shentsize)?;
+        image.get(start..end)
+    };
     let strtab_hdr = sh(e_shstrndx).ok_or(ElfError::Truncated)?;
-    let str_off = u64le(strtab_hdr, 0x18).ok_or(ElfError::Truncated)? as usize;
-    let str_size = u64le(strtab_hdr, 0x20).ok_or(ElfError::Truncated)? as usize;
-    let strtab = image.get(str_off..str_off + str_size).ok_or(ElfError::Truncated)?;
+    let str_off = usize::try_from(u64le(strtab_hdr, 0x18).ok_or(ElfError::Truncated)?)
+        .map_err(|_| ElfError::Truncated)?;
+    let str_size = usize::try_from(u64le(strtab_hdr, 0x20).ok_or(ElfError::Truncated)?)
+        .map_err(|_| ElfError::Truncated)?;
+    let str_end = str_off
+        .checked_add(str_size)
+        .ok_or(ElfError::Truncated)?;
+    let strtab = image.get(str_off..str_end).ok_or(ElfError::Truncated)?;
 
     let mut out = Vec::new();
     for i in 0..e_shnum {
         let h = sh(i).ok_or(ElfError::Truncated)?;
         let name_off = u32le(h, 0).ok_or(ElfError::Truncated)? as usize;
-        let typ = u32le(h, 4).unwrap_or(0);
+        let typ = u32le(h, 4).ok_or(ElfError::Truncated)?;
         if typ == 0 {
             continue; // SHT_NULL
         }
-        let end = strtab[name_off..].iter().position(|&b| b == 0).map(|p| name_off + p).unwrap_or(strtab.len());
+        if name_off >= strtab.len() {
+            return Err(ElfError::Truncated);
+        }
+        let end = strtab[name_off..]
+            .iter()
+            .position(|&b| b == 0)
+            .map(|p| name_off + p)
+            .unwrap_or(strtab.len());
         let name = String::from_utf8_lossy(&strtab[name_off..end]).into_owned();
         out.push(Section {
             name,
@@ -76,15 +107,16 @@ pub fn sections(image: &[u8]) -> Result<Vec<Section>, ElfError> {
     Ok(out)
 }
 
-/// Bytes of one named section.
+/// Bytes of one named section (offset/size checked against the image).
 pub fn section_bytes<'a>(image: &'a [u8], name: &str) -> Result<&'a [u8], ElfError> {
     let s = sections(image)?
         .into_iter()
         .find(|s| s.name == name)
         .ok_or_else(|| ElfError::SectionNotFound(name.into()))?;
-    image
-        .get(s.offset as usize..(s.offset + s.size) as usize)
-        .ok_or(ElfError::Truncated)
+    let start = usize::try_from(s.offset).map_err(|_| ElfError::Truncated)?;
+    let len = usize::try_from(s.size).map_err(|_| ElfError::Truncated)?;
+    let end = start.checked_add(len).ok_or(ElfError::Truncated)?;
+    image.get(start..end).ok_or(ElfError::Truncated)
 }
 
 #[cfg(test)]
@@ -128,6 +160,29 @@ mod tests {
         img[0x3c..0x3e].copy_from_slice(&(shnum as u16).to_le_bytes());
         img[0x3e..0x40].copy_from_slice(&3u16.to_le_bytes());
         img
+    }
+
+    #[test]
+    fn malformed_offsets_are_refused_without_panicking() {
+        let mut img = fixture();
+        // Section-header table offset past the image.
+        img[0x28..0x30].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(matches!(sections(&img), Err(ElfError::Truncated)));
+        // String-table offset/size overflow.
+        let mut img = fixture();
+        let str_hdr = 0xC00 + 3 * 64;
+        img[str_hdr + 0x18..str_hdr + 0x20].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(matches!(sections(&img), Err(ElfError::Truncated)));
+        // Section name offset past the string table.
+        let mut img = fixture();
+        let sec_hdr = 0xC00 + 64;
+        img[sec_hdr..sec_hdr + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(sections(&img), Err(ElfError::Truncated)));
+        // Section data range overflow.
+        let mut img = fixture();
+        img[sec_hdr + 0x18..sec_hdr + 0x20].copy_from_slice(&u64::MAX.to_le_bytes());
+        img[sec_hdr + 0x20..sec_hdr + 0x28].copy_from_slice(&4u64.to_le_bytes());
+        assert!(matches!(section_bytes(&img, ".fwimage"), Err(ElfError::Truncated)));
     }
 
     #[test]

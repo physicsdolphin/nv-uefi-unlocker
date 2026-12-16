@@ -69,26 +69,34 @@ pub fn find_expansion_offset(image: &[u8]) -> Result<usize, VbiosError> {
     let mut curr = 0usize;
     let mut base_size: Option<usize> = None;
     for _ in 0..16 {
-        let pcir = u16v(image, curr + 0x18).ok_or(VbiosError::Truncated)? as usize;
+        let hdr = curr.checked_add(0x18).ok_or(VbiosError::Truncated)?;
+        let pcir = u16v(image, hdr).ok_or(VbiosError::Truncated)? as usize;
         let p = curr.checked_add(pcir).ok_or(VbiosError::Truncated)?;
-        let pci = image.get(p..).and_then(|d| d.get(..0x16))
-            .ok_or(VbiosError::Truncated)?;
+        let pci_end = p.checked_add(0x16).ok_or(VbiosError::Truncated)?;
+        let pci = image.get(p..pci_end).ok_or(VbiosError::Truncated)?;
         match &pci[..4] {
             b"PCIR" | b"NPDS" | b"RGIS" => {}
             _ => break,
         }
-        let slen = u16v(pci, 0x0a).unwrap() as usize;
-        let imglen = u16v(pci, 0x10).unwrap() as usize;
+        let slen = u16v(pci, 0x0a).ok_or(VbiosError::Truncated)? as usize;
+        let imglen = u16v(pci, 0x10).ok_or(VbiosError::Truncated)? as usize;
         let code = pci[0x14];
         let mut last = pci[0x15] & 0x80 != 0;
         let mut sub = imglen;
-        let npde_at = p.checked_add(slen)
+        let npde_at = p
+            .checked_add(slen)
             .and_then(|n| n.checked_add(0xf))
-            .ok_or(VbiosError::Truncated)? & !0xf;
-        let mut metadata_end = p.checked_add(slen.max(0x16))
+            .ok_or(VbiosError::Truncated)?
+            & !0xf;
+        let mut metadata_end = p
+            .checked_add(slen.max(0x16))
             .ok_or(VbiosError::Truncated)?;
-        if image.get(npde_at..).and_then(|d| d.get(..4)) == Some(b"NPDE".as_slice()) {
-            let ext = &image[npde_at..];
+        if image
+            .get(npde_at..)
+            .and_then(|d| d.get(..4))
+            == Some(b"NPDE".as_slice())
+        {
+            let ext = image.get(npde_at..).ok_or(VbiosError::Truncated)?;
             let rev = u16v(ext, 4).ok_or(VbiosError::Truncated)?;
             let len = u16v(ext, 6).ok_or(VbiosError::Truncated)? as usize;
             // Common prefix: subimageLen is in 512-byte blocks, not bytes.
@@ -154,50 +162,70 @@ pub struct UcodeEntry {
 /// Returns (entries, expansion_offset, table_abs_offset).
 pub fn find_ucode_table(image: &[u8]) -> Result<(Vec<UcodeEntry>, usize, usize), VbiosError> {
     let bit = find_bit_header(image)?;
-    let header_size = u8v(image, bit + 8).unwrap() as usize;
+    let header_size = u8v(image, bit.checked_add(8).ok_or(VbiosError::Truncated)?)
+        .ok_or(VbiosError::Truncated)? as usize;
     eprintln!("BIT: header at {bit:#x}, HeaderSize={header_size} (expected 12)");
     if header_size != 12 {
         return Err(VbiosError::UnsupportedBitHeaderSize(header_size as u8));
     }
-    let token_size = u8v(image, bit + 9).unwrap() as usize;
+    let token_size = u8v(image, bit.checked_add(9).ok_or(VbiosError::Truncated)?)
+        .ok_or(VbiosError::Truncated)? as usize;
     // BIT_HEADER_V1_00: TokenEntries is u8 at +10; +11 is HeaderChksum.
-    let token_entries = u8v(image, bit + 10).unwrap_or(0) as usize;
+    let token_entries = u8v(image, bit.checked_add(10).ok_or(VbiosError::Truncated)?)
+        .ok_or(VbiosError::Truncated)? as usize;
     if !(6..=8).contains(&token_size) {
         return Err(VbiosError::NoFalconTable);
     }
     let expansion = find_expansion_offset(image)?;
 
     for tok in 0..token_entries {
-        let t = bit + header_size + tok * token_size;
-        let token_id = u8v(image, t).unwrap_or(0);
-        let data_version = u8v(image, t + 1).unwrap_or(0);
+        let t = bit
+            .checked_add(header_size)
+            .and_then(|x| tok.checked_mul(token_size).and_then(|o| x.checked_add(o)))
+            .ok_or(VbiosError::Truncated)?;
+        let token_id = u8v(image, t).ok_or(VbiosError::Truncated)?;
+        let data_version = u8v(image, t.checked_add(1).ok_or(VbiosError::Truncated)?)
+            .ok_or(VbiosError::Truncated)?;
         if token_id != 0x70 || data_version != 2 {
             continue;
         }
         // 6-byte token: DataSize u16 @2, DataPtr u16 @4; 8-byte: u32 @4.
+        let ptr_at = t.checked_add(4).ok_or(VbiosError::Truncated)?;
         let data_ptr = if token_size >= 8 {
-            u32v(image, t + 4).ok_or(VbiosError::Truncated)? as usize
+            u32v(image, ptr_at).ok_or(VbiosError::Truncated)? as usize
         } else {
-            u16v(image, t + 4).ok_or(VbiosError::Truncated)? as usize
+            u16v(image, ptr_at).ok_or(VbiosError::Truncated)? as usize
         };
-        let table_abs = expansion + u32v(image, data_ptr).ok_or(VbiosError::Truncated)? as usize;
+        let table_rel = u32v(image, data_ptr).ok_or(VbiosError::Truncated)? as usize;
+        let table_abs = expansion
+            .checked_add(table_rel)
+            .ok_or(VbiosError::Truncated)?;
         // ucode table header (6B): ver, hdr_size, entry_size, count, desc_ver, desc_size
-        if u8v(image, table_abs).unwrap_or(0) != 1 {
+        let ver = u8v(image, table_abs).ok_or(VbiosError::Truncated)?;
+        if ver != 1 {
             continue;
         }
-        let hdr_size = u8v(image, table_abs + 1).unwrap_or(0) as usize;
-        let entry_size = u8v(image, table_abs + 2).unwrap_or(0) as usize;
-        let count = u8v(image, table_abs + 3).unwrap_or(0) as usize;
+        let hdr_size = u8v(image, table_abs.checked_add(1).ok_or(VbiosError::Truncated)?)
+            .ok_or(VbiosError::Truncated)? as usize;
+        let entry_size = u8v(image, table_abs.checked_add(2).ok_or(VbiosError::Truncated)?)
+            .ok_or(VbiosError::Truncated)? as usize;
+        let count = u8v(image, table_abs.checked_add(3).ok_or(VbiosError::Truncated)?)
+            .ok_or(VbiosError::Truncated)? as usize;
         if hdr_size < 6 || entry_size < 6 {
             continue;
         }
         let mut entries = Vec::new();
         for e in 0..count {
-            let at = table_abs + hdr_size + e * entry_size;
+            let at = table_abs
+                .checked_add(hdr_size)
+                .and_then(|x| e.checked_mul(entry_size).and_then(|o| x.checked_add(o)))
+                .ok_or(VbiosError::Truncated)?;
             entries.push(UcodeEntry {
                 app_id: u8v(image, at).ok_or(VbiosError::Truncated)?,
-                target_id: u8v(image, at + 1).ok_or(VbiosError::Truncated)?,
-                desc_off: u32v(image, at + 2).ok_or(VbiosError::Truncated)?,
+                target_id: u8v(image, at.checked_add(1).ok_or(VbiosError::Truncated)?)
+                    .ok_or(VbiosError::Truncated)?,
+                desc_off: u32v(image, at.checked_add(2).ok_or(VbiosError::Truncated)?)
+                    .ok_or(VbiosError::Truncated)?,
             });
         }
         return Ok((entries, expansion, table_abs));
@@ -268,7 +296,9 @@ pub enum Desc {
 }
 
 pub fn parse_desc(image: &[u8], expansion: usize, entry: &UcodeEntry) -> Result<Desc, VbiosError> {
-    let at = expansion + entry.desc_off as usize;
+    let at = expansion
+        .checked_add(entry.desc_off as usize)
+        .ok_or(VbiosError::Truncated)?;
     let vdesc = u32v(image, at).ok_or(VbiosError::Truncated)?;
     let version = ((vdesc >> 8) & 0xFF) as u8;
     let size = (vdesc >> 16) as u16 as usize;
@@ -277,54 +307,62 @@ pub fn parse_desc(image: &[u8], expansion: usize, entry: &UcodeEntry) -> Result<
     // be packaged as if it were usable, and the caller cannot tell unless the bit
     // is surfaced. Recorded on every variant.
     let encrypted = vdesc & (1 << 2) != 0;
+    let fits = |n: usize| {
+        at.checked_add(n)
+            .is_some_and(|end| end <= image.len() && size >= n)
+    };
     match version {
-        1 if size >= 40 && at + 40 <= image.len() => {
-            let f = |i: usize| u32v(image, at + 4 + i * 4).unwrap_or(0);
+        1 if fits(40) => {
+            let f = |i: usize| {
+                u32v(image, at + 4 + i * 4).ok_or(VbiosError::Truncated)
+            };
             Ok(Desc::V1(DescV1 {
                 encrypted,
-                stored_size: f(0),
-                uncompressed_size: f(1),
-                virtual_entry: f(2),
-                imem_phys_base: f(3),
-                imem_load_size: f(4),
+                stored_size: f(0)?,
+                uncompressed_size: f(1)?,
+                virtual_entry: f(2)?,
+                imem_phys_base: f(3)?,
+                imem_load_size: f(4)?,
                 // words 5/6 are undocumented in 7.3's V1 layout; DMEM sits at
                 // byte 32/36, i.e. words 7 and 8.
-                dmem_phys_base: u32v(image, at + 32).unwrap_or(0),
-                dmem_load_size: u32v(image, at + 36).unwrap_or(0),
+                dmem_phys_base: u32v(image, at + 32).ok_or(VbiosError::Truncated)?,
+                dmem_load_size: u32v(image, at + 36).ok_or(VbiosError::Truncated)?,
             }))
         }
-        2 if size >= 60 && at + 60 <= image.len() => {
-            let f = |i: usize| u32v(image, at + 4 + i * 4).unwrap_or(0);
+        2 if fits(60) => {
+            let f = |i: usize| {
+                u32v(image, at + 4 + i * 4).ok_or(VbiosError::Truncated)
+            };
             Ok(Desc::V2(DescV2 {
                 encrypted,
-                stored_size: f(0),
-                uncompressed_size: f(1),
-                virtual_entry: f(2),
-                interface_offset: f(3),
-                imem_phys_base: f(4),
-                imem_load_size: f(5),
-                imem_virt_base: f(6),
-                imem_sec_base: f(7),
-                imem_sec_size: f(8),
-                dmem_offset: f(9),
-                dmem_phys_base: f(10),
-                dmem_load_size: f(11),
+                stored_size: f(0)?,
+                uncompressed_size: f(1)?,
+                virtual_entry: f(2)?,
+                interface_offset: f(3)?,
+                imem_phys_base: f(4)?,
+                imem_load_size: f(5)?,
+                imem_virt_base: f(6)?,
+                imem_sec_base: f(7)?,
+                imem_sec_size: f(8)?,
+                dmem_offset: f(9)?,
+                dmem_phys_base: f(10)?,
+                dmem_load_size: f(11)?,
             }))
         }
-        3 if size >= 44 && at + 44 <= image.len() => Ok(Desc::V3(DescV3 {
+        3 if fits(44) => Ok(Desc::V3(DescV3 {
             encrypted,
-            stored_size: u32v(image, at + 4).unwrap_or(0),
-            pkc_data_offset: u32v(image, at + 8).unwrap_or(0),
-            interface_offset: u32v(image, at + 12).unwrap_or(0),
-            imem_phys_base: u32v(image, at + 16).unwrap_or(0),
-            imem_load_size: u32v(image, at + 20).unwrap_or(0),
-            imem_virt_base: u32v(image, at + 24).unwrap_or(0),
-            dmem_phys_base: u32v(image, at + 28).unwrap_or(0),
-            dmem_load_size: u32v(image, at + 32).unwrap_or(0),
-            engine_id_mask: u16v(image, at + 36).unwrap_or(0),
-            ucode_id: u8v(image, at + 38).unwrap_or(0),
-            signature_count: u8v(image, at + 39).unwrap_or(0),
-            signature_versions: u16v(image, at + 40).unwrap_or(0),
+            stored_size: u32v(image, at + 4).ok_or(VbiosError::Truncated)?,
+            pkc_data_offset: u32v(image, at + 8).ok_or(VbiosError::Truncated)?,
+            interface_offset: u32v(image, at + 12).ok_or(VbiosError::Truncated)?,
+            imem_phys_base: u32v(image, at + 16).ok_or(VbiosError::Truncated)?,
+            imem_load_size: u32v(image, at + 20).ok_or(VbiosError::Truncated)?,
+            imem_virt_base: u32v(image, at + 24).ok_or(VbiosError::Truncated)?,
+            dmem_phys_base: u32v(image, at + 28).ok_or(VbiosError::Truncated)?,
+            dmem_load_size: u32v(image, at + 32).ok_or(VbiosError::Truncated)?,
+            engine_id_mask: u16v(image, at + 36).ok_or(VbiosError::Truncated)?,
+            ucode_id: u8v(image, at + 38).ok_or(VbiosError::Truncated)?,
+            signature_count: u8v(image, at + 39).ok_or(VbiosError::Truncated)?,
+            signature_versions: u16v(image, at + 40).ok_or(VbiosError::Truncated)?,
         })),
         v => Err(VbiosError::UnsupportedDescVersion(v)),
     }

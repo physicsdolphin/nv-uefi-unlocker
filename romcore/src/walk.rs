@@ -52,16 +52,29 @@ fn u16v(d: &[u8], o: usize) -> Option<u16> {
 /// PCIR offset 0) does not qualify. Returns 0 when the file IS the ROM.
 pub fn locate_start(raw: &[u8]) -> usize {
     let plausible = |off: usize| -> bool {
-        raw.get(off..off + 2) == Some(&[0x55, 0xaa][..])
-            && u16v(raw, off + 0x18)
-                .map(|p| {
-                    let p = p as usize;
-                    matches!(
-                        raw.get(off + p..off + p + 4),
-                        Some(b"PCIR") | Some(b"NPDS") | Some(b"RGIS")
-                    )
-                })
-                .unwrap_or(false)
+        let Some(sig_end) = off.checked_add(2) else {
+            return false;
+        };
+        if raw.get(off..sig_end) != Some(&[0x55, 0xaa][..]) {
+            return false;
+        }
+        let Some(hdr) = off.checked_add(0x18) else {
+            return false;
+        };
+        let Some(p) = u16v(raw, hdr) else {
+            return false;
+        };
+        let p = p as usize;
+        let Some(start) = off.checked_add(p) else {
+            return false;
+        };
+        let Some(end) = start.checked_add(4) else {
+            return false;
+        };
+        matches!(
+            raw.get(start..end),
+            Some(b"PCIR") | Some(b"NPDS") | Some(b"RGIS")
+        )
     };
     if plausible(0) {
         return 0;
@@ -83,29 +96,61 @@ pub fn walk(rom: &[u8]) -> Result<Vec<RomImage>, WalkError> {
     let mut out = Vec::new();
     let mut curr = 0usize;
     for _ in 0..16 {
-        let Some(pcir) = u16v(rom, curr + 0x18).map(|p| p as usize) else {
+        let Some(hdr) = curr.checked_add(0x18) else { break };
+        let Some(pcir) = u16v(rom, hdr).map(|p| p as usize) else {
             break;
         };
-        let p = curr + pcir;
-        // NVIDIA's 0xE0 subimages use "NPDS" (NVIDIA PCI Data Structure)
-        // instead of "PCIR" (measured on TU106 1.rom at 0x200f0+); "RGIS"
-        // appears on newer ROMs. Same layout either way.
-        match rom.get(p..p + 4) {
-            Some(b"PCIR") | Some(b"NPDS") | Some(b"RGIS") => {}
+        let Some(p) = curr.checked_add(pcir) else { break };
+        // The whole 0x16-byte PCIR header must be present before any field
+        // is read. NVIDIA's 0xE0 subimages use "NPDS" (NVIDIA PCI Data
+        // Structure) instead of "PCIR" (measured on TU106 1.rom at
+        // 0x200f0+); "RGIS" appears on newer ROMs. Same layout either way.
+        let Some(pend) = p.checked_add(0x16) else { break };
+        let Some(pci) = rom.get(p..pend) else { break };
+        match &pci[..4] {
+            b"PCIR" | b"NPDS" | b"RGIS" => {}
             _ => break,
         }
-        let slen = u16v(rom, p + 0x0a).unwrap_or(0) as usize;
-        let mut sub = u16v(rom, p + 0x10).unwrap_or(0) as usize;
-        let code = rom.get(p + 0x14).copied().unwrap_or(0);
-        let indicator = rom.get(p + 0x15).copied().unwrap_or(0);
-        // NVIDIA PCI Data Extension: SUBIMAGE_LEN overrides the stride
-        // (same rule assets/vbios.rs applies for the 0xE0 expansion image).
-        let npde_at = (p + slen + 0xf) & !0xf;
-        if rom.get(npde_at..npde_at + 4) == Some(b"NPDE".as_slice()) {
-            let rev = u16v(rom, npde_at + 4).unwrap_or(0);
-            if rev == 0x10 || rev == 0x11 {
-                sub = u16v(rom, npde_at + 8).unwrap_or(0) as usize;
+        let slen = u16v(pci, 0x0a).ok_or(WalkError::BrokenChain)? as usize;
+        let imglen = u16v(pci, 0x10).ok_or(WalkError::BrokenChain)? as usize;
+        let code = pci[0x14];
+        let indicator = pci[0x15];
+        let mut last = indicator & 0x80 != 0;
+        let mut sub = imglen;
+        let mut metadata_end = p
+            .checked_add(slen.max(0x16))
+            .ok_or(WalkError::BrokenChain)?;
+        // NVIDIA PCI Data Extension: SUBIMAGE_LEN overrides the stride and
+        // the private termination byte overrides the PCIR last-image bit
+        // (same validation rules as assets/vbios.rs::find_expansion_offset).
+        let npde_at = p
+            .checked_add(slen)
+            .and_then(|n| n.checked_add(0xf))
+            .map(|n| n & !0xf)
+            .ok_or(WalkError::BrokenChain)?;
+        if rom
+            .get(npde_at..)
+            .and_then(|d| d.get(..4))
+            == Some(b"NPDE".as_slice())
+        {
+            let ext = &rom[npde_at..];
+            let rev = u16v(ext, 4).ok_or(WalkError::BrokenChain)?;
+            let nlen = u16v(ext, 6).ok_or(WalkError::BrokenChain)? as usize;
+            // Known revisions need at least 10 bytes (through SUBIMAGE_LEN);
+            // unknown revisions require the termination byte as well.
+            if nlen < 10 || (rev != 0x100 && rev != 0x101 && nlen < 11) {
+                return Err(WalkError::BrokenChain);
             }
+            if ext.get(..nlen).is_none() {
+                return Err(WalkError::BrokenChain);
+            }
+            sub = u16v(ext, 8).ok_or(WalkError::BrokenChain)? as usize;
+            if nlen >= 11 {
+                last = ext[10] & 0x80 != 0;
+            } else if sub < imglen {
+                last = false;
+            }
+            metadata_end = npde_at.checked_add(nlen).ok_or(WalkError::BrokenChain)?;
         }
         if sub == 0 {
             if out.is_empty() {
@@ -113,18 +158,25 @@ pub fn walk(rom: &[u8]) -> Result<Vec<RomImage>, WalkError> {
             }
             break;
         }
-        let len = sub.saturating_mul(512);
-        let last = indicator & 0x80 != 0;
+        let Some(len) = sub.checked_mul(512) else {
+            return Err(WalkError::BrokenChain);
+        };
+        let Some(end) = curr.checked_add(len) else {
+            return Err(WalkError::BrokenChain);
+        };
+        if len == 0 || end > rom.len() || metadata_end > end {
+            return Err(WalkError::BrokenChain);
+        }
         out.push(RomImage { start: curr, len, code_type: code, last });
         // The indicator bit7 is NOT trusted for chain termination: the
         // TU106 1.rom EFI image (and every NVIDIA VBIOS examined) sets it
         // while 0xE0 NVIDIA-proprietary subimages still follow. The chain
         // ends on a zero stride or the end of the buffer, like
         // assets/vbios.rs does.
-        if curr + len + 0x20 > rom.len() {
+        if end.checked_add(0x20).map_or(true, |e| e > rom.len()) {
             break;
         }
-        curr += len;
+        curr = end;
     }
     if out.is_empty() {
         return Err(WalkError::BadPcir);
@@ -179,6 +231,17 @@ mod tests {
         let _ = images;
     }
 
+    #[test]
+    fn refuses_oversized_image_length_before_push() {
+        let mut rom = vec![0u8; 0x400];
+        rom[0..2].copy_from_slice(&0xAA55u16.to_le_bytes());
+        rom[0x18..0x1a].copy_from_slice(&0x20u16.to_le_bytes());
+        rom[0x20..0x24].copy_from_slice(b"PCIR");
+        rom[0x2a..0x2c].copy_from_slice(&0x18u16.to_le_bytes());
+        rom[0x30..0x32].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        assert!(walk(&rom).is_err(), "oversized image length must not be pushed");
+    }
+
     /// Synthetic minimal chain: base + EFI image; the walker must stop on
     /// the last-image indicator and must not run past the buffer.
     #[test]
@@ -203,6 +266,29 @@ mod tests {
         assert_eq!(images.len(), 2);
         assert_eq!(images[1].code_type, 0x03);
         assert!(images[1].last);
+    }
+
+    #[test]
+    fn npde_validation_matches_vbios_rules() {
+        let mut rom = vec![0u8; 0x600];
+        rom[0..2].copy_from_slice(&0xAA55u16.to_le_bytes());
+        rom[0x18..0x1a].copy_from_slice(&0x20u16.to_le_bytes());
+        rom[0x20..0x24].copy_from_slice(b"PCIR");
+        rom[0x2a..0x2c].copy_from_slice(&0x18u16.to_le_bytes());
+        rom[0x30..0x32].copy_from_slice(&1u16.to_le_bytes());
+        // NPDE at (0x20 + 0x18 + 0xf) & !0xf = 0x40: truncated length 9.
+        rom[0x40..0x44].copy_from_slice(b"NPDE");
+        rom[0x44..0x46].copy_from_slice(&0x777u16.to_le_bytes());
+        rom[0x46..0x48].copy_from_slice(&9u16.to_le_bytes());
+        assert_eq!(walk(&rom), Err(WalkError::BrokenChain));
+        // Valid unknown rev (len 11 + term byte) with smaller SUBIMAGE_LEN.
+        rom[0x46..0x48].copy_from_slice(&11u16.to_le_bytes());
+        rom[0x48..0x4a].copy_from_slice(&2u16.to_le_bytes());
+        rom[0x4a] = 0x80;
+        let imgs = walk(&rom).expect("valid NPDE walk");
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].len, 1024);
+        assert!(imgs[0].last);
     }
 
     #[test]
