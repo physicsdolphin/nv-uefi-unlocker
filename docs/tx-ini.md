@@ -120,9 +120,27 @@ profile 专用）。
 | `rebar_force` | 布尔（裸键/`true`） | `tx-rebar-force.txt` | **诊断臂**：强制跳过 `tx-rebar` 的整除/floor 判据，包括 D#324 的 `floor==0` 形状；日志打印 `REBAR: FORCE`。仅用于隔离判据；可能挂死，挂了完全断电、不在同会话重试。无 `rebar` 臂时无效 |
 | `rebar_route` | `mmio` / `ecam` | `tx-rebar-ecam.txt` | — |
 | `rebar_expand` | 布尔（裸键/`true`） | **无 marker（刻意 ini-only）** | **Stage B 扩窗档（2026-12-16，#335）**：在 `rebar_place`（`\tx-rebar-place.txt`，窗口内搬基址，零桥写）之上，允许**改写父根口 prefetch 窗口寄存器**（`0x24`/`0x26`/`0x28`/`0x2c`，disable-first 写序）把窗口扩到容纳目标孔径。ceiling 只认两源：EFI root-bridge 描述符 / High 置信 `_CRS` 池——都是**已分配值不是容量**（Z170-A 289M 教训），自动档只会保守欠扩，读不到即 fail-closed 拒绝（退回 move 档）。舞步（暂存→关 GPU MEM/BME→关桥 MSE→写窗→写 BAR1 先高后低→逐项读回→复 decode；任一失败全量回滚并验证，回滚验证失败**停机不进 Windows**）在 **SBR 后、XVE pair 前**执行——pair 读到的已是新基址，尺寸选择写永远不会制造越窗解码（#335 `9/7+` 硬死锁形状就此消除）。多层桥链只放 move（扩窗仅限父口为链上唯一桥）。拒绝 = 整臂零 XVE 写。无 `rebar` 臂时无效。算法与现场数据见 [platform-window-preflight.md](platform-window-preflight.md) §8 |
-| `rebar_place_at` | `<hexbase>/<hexlen>`（如 `0x2000000000/0x800000000` = 128G 处 32G 池；两侧恒 `0x` 十六进制，非零不溢出） | **无 marker（刻意 ini-only）** | 操作者**钉死的 host 解码池**（扩窗 ceiling）：EFI 读不到容量而现场已证时的手工通道——只钉 `ssdiag --platform-window` 系统内实测过的窗口（Z170-A 实测 Windows 侧池 64G @ `0x2000000000`，即钉 `0x2000000000/0x1000000000`）。设置即隐含 place+expand 两档。**钉硬件不解码的窗口 = BAR1 进黑洞**（Windows A5/Code 12 族，CSMWrap 先例）。拒绝/回滚纪律同 `rebar_expand` |
+| `rebar_place_at` | `<hexbase>/<hexlen>`（**base/len 都是字节数**，两侧恒 `0x` 十六进制，非零不溢出）。例：`0x2000000000/0x1000000000` = base 128 GiB / len 64 GiB → ceiling `[0x2000000000, 0x2fffffffff]`；不是目标 BAR1 基址也不是孔径大小 | **无 marker（刻意 ini-only）** | 操作者**钉死的 host 解码池**（扩窗 ceiling）：EFI 读不到容量而现场已证时的手工通道——只钉该机系统内实测过的 64-bit MMIO 池（见下方“别照抄”说明；Z170-A 实测 64G @ `0x2000000000`，故为 `0x2000000000/0x1000000000`）。设置即隐含 place+expand 两档；实际只把窗口扩到覆盖目标孔径 + 被迁兄弟 BAR 所需（本例 32G 孔径 → 窗口 `[0x2000000000, 0x28020fffff]`）。**钉硬件不解码的窗口 = BAR1 进黑洞**（配置读回仍会全绿——读写走 BAR0——失败只在 Windows 枚举时表现为 Code 12/43/A5/黑屏，CSMWrap 先例）。拒绝/回滚纪律同 `rebar_expand` |
 | `acpi_patch` | `scan` / `patch` / `all` / `D3` / `GC6`（`d3`/`gc6`/`ALL` 大小写均可；旧 `auto` 已移除并拒收） | `tx-acpi-patch.txt`（**门控不替代**——文件仍是描述符载体，键只钉档位；`all`/`D3`/`GC6` 档可用仅含对应 `mode` 行的空描述符文件开启） | 键与文件在臂点语义合并：`scan`+无文件=只读档照跑（扫描不需要内容）；`patch`+无文件=拒（写档需要描述符）；`all`+无文件=描述符-free 全靶写档（v2.2.3-acpi.6 基线语义：强 `_ADR` 锚 → classify 规则 a/b/c 全靶 `Return(0)+NoOp`）；`D3`+无文件=消融档，只打 D3/断轨靶（rule-a `PowerResource._OFF` + rule-b 断轨助手，跳过 rule-c `GC6I`）；`GC6`+无文件=消融档，只打 GC6 靶（rule-c `GC6I` 整方法 no-op，跳过 rule-a/b）；三档均强 `_ADR` 锚 only、全表先验后写、读回/回滚；键档位与文件 `mode` 行不一致=拒（零表写零 GPU 写，`ACPI-PATCH: INI-REFUSED` 日志行）。刻意**不进** marker 冲突表——与归并族不同，键和文件合法共存（`acpi_patch = patch` + 描述符文件；`acpi_patch = all` + `mode all` 空描述符文件） |
 | `wpr` | `small` / `big` | `tx-small-wpr.txt`、`tx-big-wpr.txt` | ini 严格（枚举两值；与本表两 marker 任一同设 = 拒）。**语义（2026-11-30 起）**：small-WPR（960 KiB heap，Cyridd 40HX 配方）是 **Turing 默认**——attempt8 legacy 系统内接受（`GSP Firmware=N/A`，TU106 台架）；attempt7 的 GSP-ON 仅 loader 交棒级证据（无系统内 ssdiag，2026-12-02 勘误）。**2026-12-02：small-WPR×GSP 首次系统内测试（六写 stocktail 载荷）拒收；同日 B 轮同栈换 field-proven 10 写 pivot 载荷 → 接受，几何排除，拒收变量=六写载荷终端（首要嫌疑=跳过 `0xD27` PRI 清理）；B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿，写集/`0xD27` 终端均被接受；B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`，FF38 派发不变 + 完整 `0xD27` 清理）——H2 定谳；small-WPR 可用于 GSP，六写用 `--gate six`（=stackpivot），stocktail 终端勿用**；`wpr = big` / `\tx-big-wpr.txt` 恢复 driver-exact 大堆（TU11x 判别或回归对照用）；`wpr = small` / `\tx-small-wpr.txt` 在 GA/AD 上强制小堆（无实证，实验臂）。两 marker 同时在盘 = 拒跑（loader init 二义检查，ini 机制之外） |
+
+> **`rebar_place_at` 不是通用常数（2026-12-16 分发说明）**：
+> `0x2000000000/0x1000000000` 只是 Z170-A + TU106 台架实测的 64 GiB host 池
+> （base = 128 GiB，len = 64 GiB，范围 `[0x2000000000, 0x2fffffffff]`），
+> **不要照抄到别的机器**——不同 CPU/主板/BIOS 的 above-4G MMIO 池位置和
+> 大小各不相同，钉错地址会把 BAR1 放进硬件不解码的黑洞。其他平台的配置阶梯：
+>
+> 1. **父口窗口已有对齐空洞（#335 形状）** → 只用 `rebar_place`
+>    （`\tx-rebar-place.txt`，move 档，零桥写，**不需要任何地址**）；
+> 2. **想按固件/ACPI 自动扩窗** → 用 `rebar_expand`（ceiling 取
+>    EFI root-bridge 描述符 / High 置信 `_CRS`；读不到就 fail-closed 拒绝，
+>    不会乱选地址）；
+> 3. **只有自动源看不到池容量（如本机台架）** 才用 `rebar_place_at`，且必须
+>    **逐机测量**：在该机 Windows 里读 PCIe 根复合体/根口的 64-bit
+>    “大内存范围”池（设备管理器/系统信息或系统资源树；Z170-A 为
+>    `0x2000000000-0x2fffffffff`），并用 `ssdiag --platform-window` 核对
+>    父桥当前窗口、占用与 ceiling；把**该机自己池的 base/len** 写进该机
+>    `tx.ini`。每台机器一份配置，不要随通用包分发这个值。
 
 ### 列表臂
 
