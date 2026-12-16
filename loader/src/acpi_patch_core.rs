@@ -34,15 +34,42 @@ use sha2::{Digest, Sha256};
 /// Descriptor-file caps. A real per-machine pin is 1-3 tables with a
 /// handful of edits; anything past these caps is a file error, not a
 /// firmware problem. Edit cap sized for full AML method bodies - the
-/// Y9000K PXP._OFF body is 466 bytes (#331), so 64 was too small.
-pub const MAX_DESCS: usize = 8;
-pub const MAX_EDITS: usize = 24;
+/// Y9000K PXP._OFF body is 466 bytes (#331), so 64 was too small. The
+/// table/edit ceilings are sized for 8-GPU servers (8 GPU SSDTs + shared
+/// tables; up to 16 edits/GPU with arm_seg multi-site surgery).
+pub const MAX_DESCS: usize = 16;
+pub const MAX_EDITS: usize = 128;
 pub const MAX_EDIT_BYTES: usize = 1024;
 
 /// ACPI table header is 36 bytes; the checksum lives at +9, the length
 /// (u32 LE) at +4, OEM id at +10 (6 bytes), OEM table id at +16 (8 bytes).
 pub const HDR: usize = 36;
 pub const CKSUM_OFF: usize = 9;
+/// Shared ACPI table length ceiling (acpi_dump / acpi_patch candidates).
+pub const MAX_TABLE_LEN: usize = 16 * 1024 * 1024;
+
+/// Validate an ACPI table header length BEFORE any checksum/body read.
+pub fn valid_table_len(len: usize) -> bool {
+    (HDR..=MAX_TABLE_LEN).contains(&len)
+}
+
+/// Q98: sanitize an ACPI header string (signature / OEM table id) for
+/// line-oriented artifacts. Printable ASCII (0x20..=0x7E) is kept; any
+/// control/non-ASCII byte becomes '?' so it cannot inject newlines or
+/// forged report/index/descriptor lines. Returns (sanitized, changed).
+pub fn sanitize_meta_ascii(bytes: &[u8]) -> (String, bool) {
+    let mut out = String::with_capacity(bytes.len());
+    let mut changed = false;
+    for &b in bytes {
+        if (0x20..=0x7e).contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push('?');
+            changed = true;
+        }
+    }
+    (out, changed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Edit {
@@ -60,6 +87,8 @@ pub struct Edit {
 ///   structural rules as the scan tier) and builds a same-length
 ///   Return(0)+NoOp edit. The table hash pin still gates everything;
 ///   the locator only removes the offset arithmetic from the artifact.
+///   `pick` is optional: when omitted the match must be unique (zero or
+///   multiple matching methods refuse the whole descriptor as Locator).
 /// - Call locator: `edit call CALLEE in CALLER [via SEG]
 ///   [caller-parent SEG] [caller-pick N] [pick N]` - L1 call-edge
 ///   surgery. The loader parses CALLER's AML method body, resolves one
@@ -72,7 +101,8 @@ pub enum EditSpec {
     Locator {
         name: String,
         parent: Option<String>,
-        pick: usize,
+        /// 1-based match index; None requires exactly one matching method.
+        pick: Option<usize>,
     },
     Call {
         callee: String,
@@ -131,7 +161,9 @@ pub enum PatchError {
     VerifyFailed,
     /// A v2 locator edit did not resolve against the matched table
     /// (unknown method / parent mismatch / ambiguous without pick).
-    Locator { idx: usize },
+    Locator { idx: usize, why: &'static str },
+    /// Two edits in one descriptor overlap the same table bytes.
+    Overlap { first: usize, second: usize },
     /// The scanner refused the table outright (caps, malformed).
     Ambiguous,
     /// A no-op method body is shorter than Return(0) or longer than
@@ -168,24 +200,66 @@ pub fn checksum_ok(tbl: &[u8]) -> bool {
     sum(tbl) == 0
 }
 
+/// Q71 rollback criterion: the restored table must not only pass the edit
+/// old-bytes check and the checksum predicate, it must be bit-for-bit the
+/// exact original table (full SHA-256). Catches rollback damage outside the
+/// edit ranges (other bytes/header) that the old checks would miss.
+pub fn restore_matches_original(
+    original_sha: &[u8; 32],
+    restored: &[u8],
+    edits: &[Edit],
+) -> bool {
+    verify_edits(restored, edits).is_ok()
+        && checksum_ok(restored)
+        && sha256_of(restored) == *original_sha
+}
+
 /// Does this table satisfy the descriptor's pin? The hash is the
 /// definitive match; signature and OEM table id ride along for the log.
 pub fn table_matches(tbl: &[u8], d: &Desc) -> bool {
     tbl.len() >= HDR && sha256_of(tbl) == d.sha256
 }
 
+/// Reject edits whose byte ranges overlap. Sequential apply/verify/rollback
+/// is only order-independent when every edit owns a disjoint byte range.
+pub fn verify_no_overlap(edits: &[Edit]) -> Result<(), PatchError> {
+    let mut ranges: Vec<(usize, usize, usize)> = edits
+        .iter()
+        .enumerate()
+        .map(|(idx, e)| (e.off, e.off.saturating_add(e.len), idx))
+        .collect();
+    ranges.sort_unstable_by_key(|&(start, _, _)| start);
+    for pair in ranges.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            return Err(PatchError::Overlap {
+                first: pair[0].2,
+                second: pair[1].2,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Verify every edit's bounds and old bytes BEFORE any write, so a
 /// mismatching pin cannot leave a half-patched table behind.
 pub fn verify_edits(tbl: &[u8], edits: &[Edit]) -> Result<(), PatchError> {
     for (idx, e) in edits.iter().enumerate() {
-        if e.off < HDR || e.off == CKSUM_OFF || e.off + e.len > tbl.len() {
+        let Some(end) = e.off.checked_add(e.len) else {
+            return Err(PatchError::OutOfBounds { idx });
+        };
+        if e.len == 0
+            || e.len > MAX_EDIT_BYTES
+            || e.off < HDR
+            || e.off == CKSUM_OFF
+            || end > tbl.len()
+        {
             return Err(PatchError::OutOfBounds { idx });
         }
-        if tbl[e.off..e.off + e.len] != e.old[..e.len] {
+        if tbl[e.off..end] != e.old[..e.len] {
             return Err(PatchError::EditMismatch { idx, off: e.off });
         }
     }
-    Ok(())
+    verify_no_overlap(edits)
 }
 
 /// Build the same-length Return(0)+NoOp edit for one method body. Shared
@@ -268,6 +342,88 @@ pub fn rollback(tbl: &mut [u8], edits: &[Edit]) {
     fix_checksum(tbl);
 }
 
+/// Outcome of a failed all-or-nothing multi-table transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxFailure {
+    /// Index of the table whose pre-verify / apply read-back failed.
+    pub index: usize,
+    pub error: PatchError,
+    /// Number of tables whose bytes were mutated and then rolled back
+    /// (0 when pre-verification refused before any write).
+    pub mutated: usize,
+    /// True when every rollback verified (old bytes restored and table
+    /// checksum zero again).
+    pub rollback_ok: bool,
+}
+
+/// All-or-nothing multi-table transaction used by descriptor `mode patch`:
+/// 1. verify ALL tables' edits against live bytes before any write;
+/// 2. apply + read-back-verify one table at a time;
+/// 3. on any read-back failure, roll back the failing table and every
+///    previously applied table in reverse order, verifying each rollback.
+/// Success is only returned after every table passed read-back.
+pub fn apply_transaction(
+    tables: &mut [&mut [u8]],
+    sigs: &[[u8; 4]],
+    edits: &[Vec<Edit>],
+) -> Result<(), TxFailure> {
+    let n = tables.len();
+    if sigs.len() != n || edits.len() != n {
+        return Err(TxFailure {
+            index: n.min(sigs.len()).min(edits.len()),
+            error: PatchError::OutOfBounds { idx: 0 },
+            mutated: 0,
+            rollback_ok: true,
+        });
+    }
+    // Pass 1: resolve/verify every edit against live bytes (no writes).
+    for i in 0..n {
+        if let Err(error) = verify_edits(&*tables[i], &edits[i]) {
+            return Err(TxFailure {
+                index: i,
+                error,
+                mutated: 0,
+                rollback_ok: true,
+            });
+        }
+    }
+    // Pass 2: apply + read-back verify; rollback everything on failure.
+    // Q71: save every table's full-table SHA before any mutation so the
+    // rollback criterion is exact-original equality, not only old-edit bytes
+    // plus checksum.
+    let originals: alloc::vec::Vec<[u8; 32]> = tables
+        .iter()
+        .map(|t| sha256_of(&**t))
+        .collect();
+    let mut applied: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
+    for i in 0..n {
+        apply(tables[i], &edits[i]);
+        if let Err(error) = verify_applied(&*tables[i], &sigs[i], &edits[i]) {
+            let mut rollback_ok = true;
+            rollback(tables[i], &edits[i]);
+            let restored = &*tables[i];
+            if !restore_matches_original(&originals[i], restored, &edits[i]) {
+                rollback_ok = false;
+            }
+            for &j in applied.iter().rev() {
+                rollback(tables[j], &edits[j]);
+                let restored = &*tables[j];
+                if !restore_matches_original(&originals[j], restored, &edits[j]) {
+                    rollback_ok = false;
+                }
+            }
+            return Err(TxFailure {
+                index: i,
+                error,
+                mutated: applied.len() + 1,
+                rollback_ok,
+            });
+        }
+        applied.push(i);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Descriptor parsing
 // ---------------------------------------------------------------------------
@@ -334,8 +490,17 @@ fn trim(line: &[u8]) -> &[u8] {
     &s[..e]
 }
 
+fn valid_nameseg(tok: &[u8]) -> bool {
+    tok.len() == 4
+        && (tok[0].is_ascii_uppercase() || tok[0] == b'_')
+        && tok[1..]
+            .iter()
+            .all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+}
+
 fn parse_nameseg(tok: &[u8], what: &'static str) -> Result<String, PatchError> {
-    if tok.len() != 4 || !tok.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_') {
+    // Q67: ACPI NameSeg grammar (first char A-Z/_, rest A-Z/0-9/_).
+    if !valid_nameseg(tok) {
         return Err(PatchError::Parse(what));
     }
     Ok(String::from_utf8_lossy(tok).into_owned())
@@ -350,6 +515,7 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
     use alloc::vec;
     let mut mode = ArmMode::Patch;
     let mut mode_seen = false;
+    let mut cur_has_sha = false;
     let mut out: Vec<Desc> = vec![];
     let mut cur: Option<Desc> = None;
     for raw in buf.split(|&b| b == b'\n') {
@@ -383,7 +549,17 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                     push_done(&mut out, d, mode)?;
                 }
                 let sig = tok.next().ok_or(PatchError::Parse("table needs a signature"))?;
-                let tid = tok.next().ok_or(PatchError::Parse("table needs an OEM table id"))?;
+                let first_tid = tok.next().ok_or(PatchError::Parse("table needs an OEM table id"))?;
+                // OEM Table ID is an 8-byte ACPI field and real firmware
+                // uses internal spaces (e.g. `A M I   `). Rejoin the
+                // remaining tokens with single spaces; the length cap
+                // still rejects stray trailing fields while preserving
+                // the field verbatim enough for the cross-check.
+                let mut tid = alloc::string::String::from_utf8_lossy(first_tid).into_owned();
+                for t in tok {
+                    tid.push(' ');
+                    tid.push_str(&alloc::string::String::from_utf8_lossy(t));
+                }
                 if sig.len() != 4 || tid.is_empty() || tid.len() > 8 {
                     return Err(PatchError::Parse("signature must be 4 chars, OEM table id at most 8"));
                 }
@@ -394,13 +570,20 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                     edits: Vec::new(),
                 };
                 d.sig.copy_from_slice(sig);
-                d.oem_table_id[..tid.len()].copy_from_slice(tid);
+                d.oem_table_id[..tid.len()].copy_from_slice(tid.as_bytes());
                 cur = Some(d);
+                cur_has_sha = false;
             }
             b"sha256" => {
                 let h = tok.next().ok_or(PatchError::Parse("sha256 needs a value"))?;
                 if h.len() != 64 {
                     return Err(PatchError::Parse("sha256 must be 64 hex chars"));
+                }
+                if tok.next().is_some() {
+                    return Err(PatchError::Parse("sha256 takes one hex value"));
+                }
+                if cur_has_sha {
+                    return Err(PatchError::Parse("duplicate sha256 line in one descriptor"));
                 }
                 let d = cur.as_mut().ok_or(PatchError::Parse("sha256 before any table"))?;
                 for i in 0..32 {
@@ -408,6 +591,7 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                     let lo = hex_nibble(h[2 * i + 1]).ok_or(PatchError::Parse("sha256 has a non-hex char"))?;
                     d.sha256[i] = (hi << 4) | lo;
                 }
+                cur_has_sha = true;
             }
             b"edit" => {
                 let d = cur.as_mut().ok_or(PatchError::Parse("edit before any table"))?;
@@ -418,15 +602,12 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                 if second == b"method" {
                     // Locator form: edit method NAME [parent PR] [pick N]
                     let name = tok.next().ok_or(PatchError::Parse("edit method needs a name"))?;
-                    if name.len() != 4
-                        || !name.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_')
-                    {
-                        return Err(PatchError::Parse(
-                            "edit method name must be a 4-char NameSeg",
-                        ));
-                    }
+                    let name = parse_nameseg(
+                        name,
+                        "edit method name must be a 4-char ACPI NameSeg",
+                    )?;
                     let mut parent: Option<alloc::string::String> = None;
-                    let mut pick: usize = 1;
+                    let mut pick: Option<usize> = None;
                     loop {
                         match tok.next() {
                             None => break,
@@ -436,24 +617,24 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                                 }
                                 let p =
                                     tok.next().ok_or(PatchError::Parse("parent needs a value"))?;
-                                if p.len() != 4 {
-                                    return Err(PatchError::Parse(
-                                        "parent must be a 4-char NameSeg",
-                                    ));
-                                }
-                                parent = Some(
-                                    alloc::string::String::from_utf8_lossy(p).into_owned(),
-                                );
+                                parent = Some(parse_nameseg(
+                                    p,
+                                    "parent must be a 4-char ACPI NameSeg",
+                                )?);
                             }
                             Some(b"pick") => {
+                                if pick.is_some() {
+                                    return Err(PatchError::Parse("duplicate pick"));
+                                }
                                 let v =
                                     tok.next().ok_or(PatchError::Parse("pick needs a value"))?;
-                                pick = parse_u64(v)
+                                let n = parse_u64(v)
                                     .ok_or(PatchError::Parse("pick is not a number"))?
                                     as usize;
-                                if pick == 0 {
+                                if n == 0 {
                                     return Err(PatchError::Parse("pick is 1-based"));
                                 }
+                                pick = Some(n);
                             }
                             Some(_) => {
                                 return Err(PatchError::Parse(
@@ -463,7 +644,7 @@ pub fn parse_full(buf: &[u8]) -> Result<(ArmMode, Vec<Desc>), PatchError> {
                         }
                     }
                     d.edits.push(EditSpec::Locator {
-                        name: alloc::string::String::from_utf8_lossy(name).into_owned(),
+                        name,
                         parent,
                         pick,
                     });
@@ -605,9 +786,9 @@ pub fn parse(buf: &[u8]) -> Result<Vec<Desc>, PatchError> {
 }
 
 fn push_done(out: &mut Vec<Desc>, d: Desc, mode: ArmMode) -> Result<(), PatchError> {
-    if matches!(mode, ArmMode::All | ArmMode::D3 | ArmMode::Gc6) {
+    if matches!(mode, ArmMode::Scan | ArmMode::All | ArmMode::D3 | ArmMode::Gc6) {
         return Err(PatchError::Parse(
-            "mode all/d3/gc6 takes no table descriptor lines",
+            "mode scan/all/d3/gc6 takes no table descriptor lines",
         ));
     }
     if mode == ArmMode::Patch {

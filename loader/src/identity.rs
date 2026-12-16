@@ -8,8 +8,18 @@
 //! indistinguishable by this scheme - it pins "this exact ROM image",
 //! nothing stronger.
 use crate::{identity_core, pci::PciIo};
+use core::sync::atomic::{AtomicBool, Ordering};
 use log::info;
 use uefi::Status;
+
+static IDENTITY_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// True when the opt-in PROM identity gate ran this boot and refused a card.
+/// Downstream write tiers use this to stay fail-closed without re-reading
+/// the 1 MiB PROM.
+pub fn refused_this_boot() -> bool {
+    IDENTITY_REFUSED.load(Ordering::Relaxed)
+}
 
 fn read_digest(pci: &PciIo) -> Option<[u8; 32]> {
     // Never enable memory decode just to make an identity read work.
@@ -83,14 +93,17 @@ pub fn authorize(pci: &PciIo) -> IdentityOutcome<'_> {
     };
     let Some(expected) = identity_core::parse_reference(&raw) else {
         info!("IDENTITY: \\tx-prom-sha256.txt present but unparsable (want 64 hex digits) - REFUSED");
+        IDENTITY_REFUSED.store(true, Ordering::Relaxed);
         return IdentityOutcome::Refused;
     };
     let Some(measured) = measure(pci) else {
         info!("IDENTITY: PROM unreadable or unstable across two reads - REFUSED");
+        IDENTITY_REFUSED.store(true, Ordering::Relaxed);
         return IdentityOutcome::Refused;
     };
     if !identity_core::verify(expected, measured) {
         info!("IDENTITY: measured PROM SHA256 does not match \\tx-prom-sha256.txt - REFUSED");
+        IDENTITY_REFUSED.store(true, Ordering::Relaxed);
         return IdentityOutcome::Refused;
     }
     info!("IDENTITY: pinned PROM SHA256 MATCH - transaction eligible");

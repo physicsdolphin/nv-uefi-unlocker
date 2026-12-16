@@ -11,6 +11,7 @@ use log::info;
 use uefi::prelude::*;
 
 mod acpi_dump;
+mod acpi_crs_core;
 mod acpi_patch;
 mod acpi_patch_core;
 mod acpi_scan_core;
@@ -19,6 +20,7 @@ mod banner;
 mod chainload;
 mod config;
 mod ebswatch;
+mod file_verified;
 mod gop;
 mod keywait;
 mod logging;
@@ -377,7 +379,20 @@ fn main() -> Status {
     // boot), the opposite of a persistent setup write. An absent
     // descriptor/arm leaves it inert. See acpi_patch.rs.
     if confirmed_proceed {
-        acpi_patch::run_if_descriptor(&gpus);
+        let acpi_write_blocked = {
+            #[cfg(feature = "diag")]
+            {
+                config::dry_run()
+                    || config::agitate_only()
+                    || config::agitate_stage().is_some()
+                    || identity::refused_this_boot()
+            }
+            #[cfg(not(feature = "diag"))]
+            {
+                identity::refused_this_boot()
+            }
+        };
+        acpi_patch::run_if_descriptor(&gpus, acpi_write_blocked);
     }
 
     // Phase: EBS-WATCH (soft-lock family cross-review 2026-11-22, issues

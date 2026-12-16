@@ -11,7 +11,7 @@ mod acpi_scan_core;
 mod acpi_patch_core;
 #[path = "../../loader/src/acpi_auto_core.rs"]
 mod acpi_auto_core;
-use acpi_scan_core::{classify, TableScan};
+use acpi_scan_core::{classify, ScanError, TableScan};
 
 /// Concatenate byte-slice parts (arrays of Vec don't concat directly).
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
@@ -20,6 +20,43 @@ fn cat(parts: &[&[u8]]) -> Vec<u8> {
         v.extend_from_slice(p);
     }
     v
+}
+
+/// Y9000K 19-table corpus: prefer the local working copy when present,
+/// else fall back to the tracked evidence snapshot (same table bytes,
+/// sha256-pinned) so tests never silently skip on a clean checkout.
+fn y9000k_corpus_dir() -> std::path::PathBuf {
+    let local = std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../.y9000k-acpi-hybrid/acpi"
+    ));
+    if local.is_dir() {
+        return local;
+    }
+    let tracked = std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/evidence/acpi-patch-y9000k-331/round3-success-20261215/acpi"
+    ));
+    assert!(tracked.is_dir(), "tracked Y9000K corpus missing: {tracked:?}");
+    tracked
+}
+
+fn load_y9000k_tables() -> Vec<TableScan> {
+    let base = y9000k_corpus_dir();
+    let mut files: Vec<_> = std::fs::read_dir(&base)
+        .unwrap_or_else(|e| panic!("Y9000K corpus dir read failed: {base:?}: {e:?}"))
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 19, "Y9000K corpus table count");
+    files
+        .iter()
+        .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +177,40 @@ fn device(name: &str, body: &[u8]) -> Vec<u8> {
     d
 }
 
+/// Method with a raw NameString (rooted / parent-prefixed / qualified).
+fn method_raw_name(name_bytes: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut payload = name_bytes.to_vec();
+    payload.push(0x00);
+    payload.extend_from_slice(body);
+    let mut m = vec![0x14];
+    m.extend_from_slice(&pkg1(&payload));
+    m
+}
+
+/// Scope with a raw NameString (used for Scope(\) and ^ prefixes).
+fn scope_raw(name_bytes: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut sc = vec![0x10];
+    sc.extend_from_slice(&pkg1(&cat(&[name_bytes, body])));
+    sc
+}
+
+/// Rooted multi-seg NameString (\_SB_.PC00 etc).
+fn rooted_name(segs: &[&str]) -> Vec<u8> {
+    let mut v = vec![0x5C, 0x2F, segs.len() as u8];
+    for s in segs {
+        v.extend_from_slice(s.as_bytes());
+    }
+    v
+}
+
+fn external_obj(segs: &[&str], typ: u8, argc: u8) -> Vec<u8> {
+    let mut v = vec![0x15];
+    v.extend_from_slice(&rooted_name(segs));
+    v.push(typ);
+    v.push(argc);
+    v
+}
+
 fn if_zero(body: &[u8]) -> Vec<u8> {
     let mut v = vec![0xA0];
     v.extend_from_slice(&pkg1(&cat(&[&[0x00u8], body])));
@@ -152,6 +223,63 @@ fn name_dword(name: &str, v: u32) -> Vec<u8> {
     n.extend_from_slice(&[0x0C]);
     n.extend_from_slice(&v.to_le_bytes());
     n
+}
+
+fn name_value(name: &str, value: &[u8]) -> Vec<u8> {
+    let mut n = vec![0x08];
+    n.extend_from_slice(&seg(name));
+    n.extend_from_slice(value);
+    n
+}
+
+/// Q65: fake Name(_ADR, Dword) bytes inside a Buffer, String, Method body or
+/// a Package's Buffer element must not create a GPU anchor.
+fn build_fake_named_table() -> Vec<u8> {
+    let fake = name_dword("_ADR", 0x0001_0000);
+    let mut buf = vec![0x11u8];
+    buf.extend_from_slice(&pkg1(&fake));
+    let buf_name = name_value("BUF0", &buf);
+    let mut strv = vec![0x0Du8];
+    strv.extend_from_slice(&fake);
+    strv.push(0x00);
+    let str_name = name_value("STR0", &strv);
+    let fake_method = method("METH", &fake);
+    let inner_buf = {
+        let mut v = vec![0x11u8];
+        v.extend_from_slice(&pkg1(&[0x0C, 0x00, 0x00, 0x01, 0x00]));
+        v
+    };
+    let mut pkg_payload = vec![1u8];
+    pkg_payload.extend_from_slice(&inner_buf);
+    let mut pkg_op = vec![0x12u8];
+    pkg_op.extend_from_slice(&pkg1(&pkg_payload));
+    let pkg_name = name_value("_ADR", &pkg_op);
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PCI0", "DEV0"], &buf_name),
+        &scope_abs(&["_SB_", "PCI0", "DEV1"], &str_name),
+        &scope_abs(&["_SB_", "PCI0", "DEV2"], &fake_method),
+        &scope_abs(&["_SB_", "PCI0", "DEV3"], &pkg_name),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    t
+}
+
+fn build_multi_adr_scopes(prefix: u8, count: usize, off_in_last: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    for i in 0..count {
+        let name = format!("{}{:03X}", char::from(prefix), i);
+        let mut content = name_dword("_ADR", 0x0001_0000);
+        if off_in_last && i + 1 == count {
+            content.extend_from_slice(&power_res("PXP_", &method("_OFF", &[0xA4, 0x01])));
+        }
+        body.extend_from_slice(&scope_abs(&["_SB_", "PCI0", &name], &content));
+    }
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    t
 }
 
 fn method_adr_const(v: u32) -> Vec<u8> {
@@ -186,6 +314,135 @@ fn build_gpu_table() -> Vec<u8> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[test]
+fn table_scan_refuses_header_length_mismatch() {
+    let mut t = build_gpu_table();
+    let len = u32::from_le_bytes(t[4..8].try_into().unwrap());
+    t[4..8].copy_from_slice(&(len + 4).to_le_bytes());
+    assert!(matches!(
+        TableScan::new(t),
+        Err(ScanError::Degrade("table header length != buffer length"))
+    ));
+}
+
+#[test]
+fn raw_named_scan_cap_flags_table_truncated() {
+    let mut body = Vec::with_capacity(16385 * 10);
+    for _ in 0..16385 {
+        body.push(0x08);
+        body.extend_from_slice(b"AAAA");
+        body.push(0x0C);
+        body.extend_from_slice(&1u32.to_le_bytes());
+    }
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let scan = TableScan::new(t).expect("capped table parses");
+    assert!(scan.adr_truncated, "raw named scan must flag MAX_NAMED_NAMES");
+}
+
+#[test]
+fn raw_fake_name_in_opaque_payloads_does_not_anchor() {
+    let t = TableScan::new(build_fake_named_table()).expect("table ok");
+    assert!(t.adr_map().is_empty(), "fake Name(_ADR) entered adr_map: {:?}", t.adr_map());
+    let mut tables = vec![t];
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(cls.targets.is_empty(), "targets: {:?}", cls.targets);
+    assert!(
+        cls.notes.iter().any(|n| n.contains("no GPU anchor")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn adr_map_cap_sets_truncation_and_classification_refuses() {
+    // 257 distinct scopes -> MAX_ADR_ENTRIES=256 drops the last key.
+    let mut body = Vec::new();
+    for i in 0..257usize {
+        let name = format!("S{i:03X}");
+        let val = if i == 1 { 0x0001_0000 } else { ((i as u32) + 2) << 16 };
+        body.extend_from_slice(&scope_abs(
+            &["_SB_", "PCI0", &name],
+            &name_dword("_ADR", val),
+        ));
+    }
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    // Q76: truncation is precomputed by TableScan::new, before any
+    // adr_map()/classification caller runs.
+    assert!(tables[0].adr_map_truncated(), "precomputed adr_map cap flag");
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(cls.truncated, "adr_map cap must refuse: {:?}", cls.notes);
+    assert!(cls.targets.is_empty());
+    assert!(tables[0].adr_map_truncated());
+    assert!(
+        cls.notes.iter().any(|n| n.contains("MAX_ADR_ENTRIES")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn anchor_cap_is_raised_and_warns_without_refusing() {
+    // 40 anchors (> old MAX_TARGETS 32) + 230 more = 270 > MAX_ANCHORS 256.
+    let t1 = TableScan::new(build_multi_adr_scopes(b'S', 40, true)).expect("t1 ok");
+    let t2 = TableScan::new(build_multi_adr_scopes(b'T', 230, false)).expect("t2 ok");
+    let mut tables = vec![t1, t2];
+    let anchors = acpi_scan_core::find_anchors_buses(&tables, &[1]);
+    assert_eq!(anchors.strong_paths.len(), acpi_scan_core::MAX_ANCHORS);
+    assert!(anchors.warning.as_deref().unwrap_or("").contains("MAX_ANCHORS"));
+    // The 40th S-scope (old cap would have dropped it) is retained.
+    assert!(anchors
+        .strong_paths
+        .iter()
+        .any(|p| p.last().map(|x| x.as_str()) == Some("S027")),
+        "paths sample: {:?}", anchors.strong_paths.iter().take(50).collect::<Vec<_>>());
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "anchor cap must warn, not refuse: {:?}", cls.notes);
+    assert_eq!(cls.targets.len(), 1, "classification continues: {:?}", cls.notes);
+    assert!(
+        cls.notes.iter().any(|n| n.contains("MAX_ANCHORS")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn multi_gpu_anchor_classifies_each_enumerated_bus() {
+    let off_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("PGOF"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let s1 = scope_abs(
+        &["_SB_", "PCI0", "PEG1"],
+        &cat(&[
+            &power_res("PXP_", &method("_OFF", &off_body)),
+            &name_dword("_ADR", 0x0001_0000),
+        ]),
+    );
+    let s2 = scope_abs(
+        &["_SB_", "PCI0", "PEG2"],
+        &cat(&[
+            &power_res("PXQ_", &method("_OFF", &off_body)),
+            &name_dword("_ADR", 0x0002_0000),
+        ]),
+    );
+    let body = cat(&[&s1, &s2]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    let one = acpi_scan_core::classify_checked_buses(std::slice::from_mut(&mut t), &[1]);
+    assert_eq!(one.targets.len(), 1, "one bus anchors one GPU: {:?}", one.notes);
+    let both = acpi_scan_core::classify_checked_buses(std::slice::from_mut(&mut t), &[1, 2]);
+    assert_eq!(both.targets.len(), 2, "two buses anchor both GPUs: {:?}", both.notes);
+    assert!(both.targets.iter().any(|x| x.parent.as_deref() == Some("PXP_")));
+    assert!(both.targets.iter().any(|x| x.parent.as_deref() == Some("PXQ_")));
+}
 
 #[test]
 fn synthetic_walk_anchor_classify() {
@@ -509,6 +766,41 @@ fn locate_method_generator_semantics() {
 }
 
 #[test]
+fn locate_method_omitted_pick_requires_unique_match() {
+    let off_body = vec![0xA4, 0x0A, 0x00];
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let dup_body = vec![0x74, 0x0A, 0x00];
+    let s0 = scope_abs(&["_SB_", "PC00", "S0__"], &method("DUP_", &dup_body));
+    let s1 = scope_abs(&["_SB_", "PC00", "S1__"], &method("DUP_", &dup_body));
+    let peg1 = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&pr, &adr]));
+    let body = cat(&[&s0, &s1, &peg1]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let t = TableScan::new(t).expect("table ok");
+    // Unique match: omitted pick resolves to the single candidate.
+    let unique = t
+        .locate_method_pick("_OFF", Some("PXP_"), None)
+        .expect("unique _OFF without pick");
+    let explicit = t.locate_method("_OFF", Some("PXP_"), 1).unwrap();
+    assert_eq!(unique, explicit);
+    // Multiple same-name non-PR methods: omitted pick must refuse, never
+    // silently select the first match.
+    assert!(matches!(
+        t.locate_method_pick("DUP_", None, None),
+        Err(ScanError::Ambiguous)
+    ));
+    let a = t.locate_method_pick("DUP_", None, Some(1)).unwrap();
+    let b = t.locate_method_pick("DUP_", None, Some(2)).unwrap();
+    assert_ne!(a, b);
+    assert!(matches!(
+        t.locate_method_pick("NOPE", None, None),
+        Err(ScanError::NotFound)
+    ));
+    assert!(t.locate_method_pick("DUP_", None, Some(3)).is_err());
+}
+
+#[test]
 fn real_tu106_ground_truth() {
     // Tracked evidence: docs/evidence/tu106-1f07-acpi-dump/ssdt-02.aml
     // PG00._OFF body @0x5df..0x5f9 - the 2026-12-13 real-machine pin
@@ -691,26 +983,8 @@ fn auto_plan_tu106_real_golden() {
 #[test]
 fn real_y9000k_hybrid_parity() {
     // Cross-validation against the Python classifier's 3/3 ground truth
-    // (untracked local dir; skipped on machines without it).
-    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../.y9000k-acpi-hybrid/acpi");
-    let mut tables = Vec::new();
-    let mut entries = match std::fs::read_dir(base) {
-        Ok(e) => e,
-        Err(_) => return, // not on this machine - skip
-    };
-    let mut files: Vec<_> = entries
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
-            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
-        })
-        .collect();
-    files.sort();
-    for f in files {
-        let bytes = std::fs::read(f).expect("read aml");
-        tables.push(TableScan::new(bytes).expect("table ok"));
-    }
-    assert!(tables.len() >= 19);
+    // (tracked evidence snapshot; same bytes as the local working copy).
+    let mut tables = load_y9000k_tables();
     let (targets, notes) = classify(&mut tables, 1);
     let mut got: Vec<(String, String, (usize, usize))> = targets
         .iter()
@@ -773,6 +1047,73 @@ fn real_y9000k_hybrid_parity() {
 }
 
 #[test]
+fn classify_targets_roundtrip_through_locator() {
+    // P0-1 regression: every classify target (rules a, b and c) must
+    // resolve through the shipped v2 locator (name + parent + pick) to
+    // exactly the classified body. On Y9000K this catches the parentless
+    // pick mismatch that resolved POFF to 0x47d4 instead of the anchored
+    // 0x7bf0 body.
+    let mut corpora: Vec<(&str, Vec<TableScan>)> = Vec::new();
+    corpora.push(("y9000k", load_y9000k_tables()));
+    let tu = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/evidence/tu106-1f07-acpi-dump");
+    let mut tu_files: Vec<_> = std::fs::read_dir(tu)
+        .unwrap_or_else(|e| panic!("tu106 evidence dir: {e:?}"))
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    tu_files.sort();
+    corpora.push((
+        "tu106",
+        tu_files
+            .iter()
+            .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
+            .collect(),
+    ));
+
+    let mut saw_rules = [false; 3];
+    for (name, mut tables) in corpora {
+        let (targets, notes) = classify(&mut tables, 1);
+        assert!(!targets.is_empty(), "{name}: no targets; notes={notes:?}");
+        for r in &targets {
+            let t = &tables[r.table];
+            let (bs, be) = t
+                .locate_method(&r.name, r.parent.as_deref(), r.pick)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{name}: target rule={} {} parent={:?} pick={} did not locate: {e:?}",
+                        char::from(r.rule),
+                        r.name,
+                        r.parent,
+                        r.pick
+                    )
+                });
+            assert_eq!(
+                (bs, be),
+                r.body,
+                "{name}: rule={} {} parent={:?} pick={} resolved wrong body",
+                char::from(r.rule),
+                r.name,
+                r.parent,
+                r.pick
+            );
+            saw_rules[(r.rule - b'a') as usize] = true;
+        }
+        if name == "y9000k" {
+            let poff = targets
+                .iter()
+                .find(|r| r.name == "POFF" && r.rule == b'b')
+                .expect("Y9000K POFF target");
+            assert_eq!(poff.body, (0x7c02, 0x7d12));
+            assert_ne!(poff.body.0, 0x47d4, "wrong pre-fix POFF pick target");
+        }
+    }
+    assert_eq!(saw_rules, [true, true, true], "all three rules exercised");
+}
+
+#[test]
 fn synthetic_call_locator_and_via() {
     let call1 = call_name(2, &["PEG1", "POFF"]);
     let call2 = call_name(2, &["PEG2", "POFF"]);
@@ -803,17 +1144,32 @@ fn synthetic_call_locator_and_via() {
     assert_eq!(s1.end - s1.start, 11);
 
     assert!(
-        t.locate_call("POFF", "CALL", None, None, None, None).is_err(),
-        "two POFF calls without via/pick must refuse"
+        matches!(
+            t.locate_call("POFF", "CALL", None, None, None, None),
+            Err(ScanError::Call("ambiguous call; use via or pick"))
+        ),
+        "two POFF calls without via/pick must refuse with the detailed reason"
     );
     let s2 = t
         .locate_call("POFF", "CALL", None, None, None, Some(2))
         .expect("pick 2 selects PEG2");
     assert_eq!(&t.buf[s2.start..s2.end], &call2[..]);
-    assert!(
-        t.locate_call("POFF", "CALL", Some("PEG9"), None, None, None).is_err(),
-        "unknown via must refuse"
-    );
+    assert!(matches!(
+        t.locate_call("POFF", "CALL", Some("PEG9"), None, None, None),
+        Err(ScanError::Call("no matching call"))
+    ));
+    assert!(matches!(
+        t.locate_call("POFF", "CALL", None, None, None, Some(9)),
+        Err(ScanError::Call("call pick out of range"))
+    ));
+    assert!(matches!(
+        t.locate_call("POFF", "NOPE", None, None, None, None),
+        Err(ScanError::Call("caller method not found"))
+    ));
+    assert!(matches!(
+        t.locate_call("POFF", "CALL", None, None, Some(5), None),
+        Err(ScanError::Call("caller-pick out of range"))
+    ));
 }
 
 #[test]
@@ -931,6 +1287,150 @@ fn synthetic_call_caller_parent_disambiguates() {
 }
 
 
+#[test]
+fn synthetic_scope_root_and_parent_prefix_paths() {
+    let meth = method_raw_name(b"^METH", &[0xA4, 0x00]);
+    let s_meth = scope_raw(&rooted_name(&["_SB_", "PC00"]), &meth);
+    let sibl_meth = method("SIBL", &[0xA4, 0x00]);
+    let inner_sibl = scope_raw(b"^SBL_", &sibl_meth);
+    let s_sibl = scope_raw(&rooted_name(&["_SB_", "PC00"]), &inner_sibl);
+    let root_meth = method("ROOT", &[0xA4, 0x00]);
+    let root_inner = scope_raw(&[0x5C, 0x00], &root_meth);
+    let s_root = scope_raw(&rooted_name(&["_SB_", "PC00"]), &root_inner);
+    let mut pcnm_name = vec![0x5C];
+    pcnm_name.extend_from_slice(b"PCNM");
+    let pcnm = method_raw_name(&pcnm_name, &[0xA4, 0x00]);
+    let s_pcnm = scope_raw(&rooted_name(&["_SB_", "PC00"]), &pcnm);
+    let body = [s_meth, s_sibl, s_root, s_pcnm].concat();
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+    let path_of = |final_seg: &str| -> Vec<String> {
+        let m = t
+            .methods
+            .iter()
+            .find(|m| {
+                m.name.trim_start_matches(['\\', '^']).rsplit('.').next()
+                    == Some(final_seg)
+            })
+            .unwrap_or_else(|| panic!("method {final_seg} not found: {:?}", t.methods));
+        t.method_path_at(m.op_off).expect("path")
+    };
+    assert_eq!(path_of("METH"), vec!["_SB_", "METH"]);
+    assert_eq!(path_of("SIBL"), vec!["_SB_", "SBL_", "SIBL"]);
+    assert_eq!(path_of("ROOT"), vec!["ROOT"]);
+    assert_eq!(path_of("PCNM"), vec!["PCNM"]);
+}
+
+#[test]
+fn synthetic_caller_identity_rooted_and_relative() {
+    let tgt_call = call_name_abs(&["_SB_", "TGT_"]);
+    let m1 = method("PR00", &tgt_call);
+    let m2 = method("PR00", &tgt_call);
+    let s1 = scope_abs(&["_SB_", "PC00"], &m1);
+    let s2 = scope_abs(&["_SB_", "PC01"], &m2);
+    // Rooted qualified Method definition: \_SB_.PC02.PR00.
+    let rooted = rooted_name(&["_SB_", "PC02", "PR00"]);
+    let m3 = method_raw_name(&rooted, &tgt_call);
+    let body = cat(&[
+        &external_method(&["_SB_", "TGT_"], 0),
+        &s1,
+        &s2,
+        &m3,
+    ]);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+    assert!(t.calls_in_named_method("PR00", None, None).is_err());
+    let c = t
+        .calls_in_named_method("PR00", Some("PC00"), None)
+        .expect("parent selector");
+    assert_eq!(c.len(), 1);
+    let c3 = t
+        .calls_in_named_method("PR00", None, Some(3))
+        .expect("rooted method matches final NameSeg at pick 3");
+    assert_eq!(c3.len(), 1);
+    let site = t
+        .locate_call("TGT_", "PR00", None, None, Some(3), None)
+        .expect("rooted caller locator");
+    assert_eq!(&t.buf[site.start..site.end], &tgt_call[..]);
+}
+
+#[test]
+fn synthetic_false_methodop_in_buffer_and_body_skipped() {
+    let fake = {
+        let mut payload = b"EVIL".to_vec();
+        payload.push(0x00);
+        payload.extend_from_slice(&[0xA4, 0x00]);
+        let mut m = vec![0x14];
+        m.extend_from_slice(&pkg1(&payload));
+        m
+    };
+    let mut bp = vec![fake.len() as u8];
+    bp.extend_from_slice(&fake);
+    let mut buf_op = vec![0x11];
+    buf_op.extend_from_slice(&pkg1(&bp));
+    let mut name_payload = b"BUF0".to_vec();
+    name_payload.extend_from_slice(&buf_op);
+    let mut name_op = vec![0x08];
+    name_op.extend_from_slice(&name_payload);
+    // False MethodOp bytes nested inside a real Method body.
+    let fake2 = {
+        let mut payload = b"EVL2".to_vec();
+        payload.push(0x00);
+        payload.extend_from_slice(&[0xA4, 0x00]);
+        let mut m = vec![0x14];
+        m.extend_from_slice(&pkg1(&payload));
+        m
+    };
+    let outr = method("OUTR", &fake2);
+    let real = method("REAL", &[0xA3]);
+    let body = cat(&[&name_op, &outr, &real]);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+    let names: Vec<&str> = t.methods.iter().map(|m| m.name.as_str()).collect();
+    assert!(names.contains(&"REAL"), "methods: {names:?}");
+    assert!(names.contains(&"OUTR"), "methods: {names:?}");
+    assert!(!names.contains(&"EVIL"), "buffer fake entered methods: {names:?}");
+    assert!(!names.contains(&"EVL2"), "body fake entered methods: {names:?}");
+    assert!(t.calls_in_named_method("EVIL", None, None).is_err());
+}
+
+#[test]
+fn synthetic_shadow_nonmethod_external_filtered() {
+    let tgt_call = call_name_abs(&["_SB_", "TGT_"]);
+    let m = method("RD3C", &tgt_call);
+    let scope = scope_abs(&["_SB_"], &m);
+    let body = cat(&[
+        &external_obj(&["_SB_", "RD3C"], 1, 0), // IntObj, not MethodObj
+        &external_method(&["_SB_", "TGT_"], 0),
+        &scope,
+    ]);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+    let op = t
+        .methods
+        .iter()
+        .find(|m| m.name == "RD3C")
+        .expect("raw method scanned")
+        .op_off;
+    assert!(
+        t.method_path_at(op).is_err(),
+        "shadowed method must not resolve a canonical path"
+    );
+    assert!(
+        t.calls_in_named_method("RD3C", None, None).is_err(),
+        "shadowed method must not qualify as a caller"
+    );
+    let paths = t.all_method_paths().expect("paths");
+    assert!(
+        !paths.iter().any(|p| p.last().map(|s| s.as_str()) == Some("RD3C")),
+        "shadowed method must not enter all_method_paths: {paths:?}"
+    );
+}
+
 /// Synthetic table for arm_seg call-edge planning: anchored PEG1 with a
 /// PowerResource PXP_._OFF target, an ambient `_PS3` caller and an
 /// explicit `_EJ0` caller. Both call PXP_._OFF via a relative DualName.
@@ -1042,27 +1542,331 @@ fn auto_arm_seg_requires_ej_root_in_auto_mode() {
 }
 
 #[test]
+fn auto_arm_seg_expression_call_fails_closed() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    let tgt_call = call_name(0, &["PXP_", "_OFF"]);
+    let mut ps3_body = tgt_call.clone();
+    ps3_body.push(0x70); // Store(target(), Local0) expression invocation
+    ps3_body.extend_from_slice(&tgt_call);
+    ps3_body.push(0x60);
+    let ps3 = method("_PS3", &ps3_body);
+    let ej0 = method("_EJ0", &tgt_call);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let callers1 = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &ej0]));
+    let callers2 = scope_abs(&["_SB_", "PC00", "PEG1"], &ps3);
+    let target = power_res("PXP_", &method("_OFF", &[0xA3]));
+    let pr_scope = scope_abs(&["_SB_", "PC00", "PEG1"], &target);
+    let body = [callers1, callers2, pr_scope].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(&mut tables, 1, PlanMode::D3, PatchMethod::ArmSeg, &[]);
+    assert!(
+        plan.refusal
+            .as_deref()
+            .unwrap_or("")
+            .contains("unpatchable expression/argument call"),
+        "refusal: {:?}", plan.refusal
+    );
+    assert!(plan.tables.is_empty(), "refusal must plan zero writes");
+    assert!(
+        plan.notes.iter().any(|n| n.contains("IMPLICIT ENTRY")),
+        "implicit entry note expected: {:?}", plan.notes
+    );
+}
+
+#[test]
+fn auto_arm_seg_preserves_explicit_expression_call() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    let tgt_call = call_name(0, &["PXP_", "_OFF"]);
+    let mut ej0_body = vec![0xA4]; // Return(PXP_._OFF())
+    ej0_body.extend_from_slice(&tgt_call);
+    let ej0 = method("_EJ0", &ej0_body);
+    let ps3 = method("_PS3", &tgt_call);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let callers1 = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &ej0]));
+    let callers2 = scope_abs(&["_SB_", "PC00", "PEG1"], &ps3);
+    let target = power_res("PXP_", &method("_OFF", &[0xA3]));
+    let pr_scope = scope_abs(&["_SB_", "PC00", "PEG1"], &target);
+    let body = [callers1, callers2, pr_scope].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(&mut tables, 1, PlanMode::D3, PatchMethod::ArmSeg, &[]);
+    assert!(plan.refusal.is_none(), "refusal: {:?} notes: {:?}", plan.refusal, plan.notes);
+    assert_eq!(plan.tables.iter().map(|tp| tp.edits.len()).sum::<usize>(), 1);
+    assert!(
+        plan.warnings.iter().any(|w| w.contains("IMPLICIT ENTRY")),
+        "implicit entry warning expected: {:?}", plan.warnings
+    );
+}
+
+#[test]
+fn auto_arm_seg_shared_wrapper_residual_ambient_path_refused() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    let tgt_call = call_name(0, &["PXP_", "_OFF"]);
+    let wrap = method("WRAP", &tgt_call);
+    let ej0 = method("_EJ0", &call_name(0, &["WRAP"]));
+    // _PS3 directly calls the target (patchable edge) AND the shared
+    // explicit wrapper (ambient path that survives the direct cut).
+    let ps3_body = cat(&[&tgt_call, &call_name(0, &["WRAP"])]);
+    let ps3 = method("_PS3", &ps3_body);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let callers1 = scope_abs(
+        &["_SB_", "PC00", "PEG1"],
+        &cat(&[&adr, &wrap, &ej0]),
+    );
+    let callers2 = scope_abs(&["_SB_", "PC00", "PEG1"], &ps3);
+    let target = power_res("PXP_", &method("_OFF", &[0xA3]));
+    let pr_scope = scope_abs(&["_SB_", "PC00", "PEG1"], &target);
+    let body = [callers1, callers2, pr_scope].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(&mut tables, 1, PlanMode::D3, PatchMethod::ArmSeg, &[]);
+    let refusal = plan.refusal.clone().unwrap_or_default();
+    assert!(
+        refusal.contains("residual ambient path remains") && refusal.contains("WRAP"),
+        "shared-wrapper residual path must refuse: refusal={:?} notes={:?}",
+        plan.refusal,
+        plan.notes
+    );
+    assert!(plan.tables.is_empty(), "refusal must plan zero writes");
+}
+
+#[test]
+fn auto_arm_seg_pinned_caller_typo_refused_and_scope_ambiguity_warned() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    // Two same-named callers in different scopes both call the target;
+    // pinning the NameSeg matches both (full paths reported) - and a typo
+    // entry refuses the whole plan.
+    let tgt_call = call_name(0, &["PXP_", "_OFF"]);
+    let ps3 = method("_PS3", &tgt_call);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let s1 = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &ps3]));
+    let abs_call = call_name_abs(&["_SB_", "PC00", "PEG1", "PXP_", "_OFF"]);
+    let s2 = scope_abs(&["_SB_", "PC00", "PEG2"], &method("_PS3", &abs_call));
+    let target = power_res("PXP_", &method("_OFF", &[0xA3]));
+    let pr_scope = scope_abs(&["_SB_", "PC00", "PEG1"], &target);
+    let body = [s1, s2, pr_scope].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::D3,
+        PatchMethod::ArmSeg,
+        &[String::from("_PS3")],
+    );
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("distinct caller paths") && w.contains("PC00.PEG2._PS3")),
+        "scope ambiguity warning with full paths expected: {:?}", plan.warnings
+    );
+    assert!(
+        plan.notes.iter().any(|n| n.contains("\\_SB_.PC00.PEG2._PS3")),
+        "notes must report full caller paths: {:?}", plan.notes
+    );
+
+    let mut t2 = header(b"SSDT", body.len());
+    t2.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t2).expect("table ok")];
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::D3,
+        PatchMethod::ArmSeg,
+        &[String::from("_PS3"), String::from("TYPO")],
+    );
+    assert!(
+        plan.refusal
+            .as_deref()
+            .unwrap_or("")
+            .contains("matched no call site"),
+        "typo entry must refuse: {:?}", plan.refusal
+    );
+    assert!(plan.tables.is_empty());
+}
+
+#[test]
+fn scan_reports_expression_callers_and_implicit_entry_warning() {
+    use acpi_auto_core::{
+        implicit_entry_warning, target_callers, target_expression_sites,
+    };
+    let tgt_call = call_name(0, &["PXP_", "_OFF"]);
+    let ps3 = method("_PS3", &tgt_call);
+    let mut osc_body = vec![0xA4]; // Return(PXP_._OFF())
+    osc_body.extend_from_slice(&tgt_call);
+    let osc = method("_OSC", &osc_body);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let callers = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &ps3, &osc]));
+    let target = power_res("PXP_", &method("_OFF", &[0xA3]));
+    let pr_scope = scope_abs(&["_SB_", "PC00", "PEG1"], &target);
+    let body = [callers, pr_scope].concat();
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let t = TableScan::new(t).expect("table ok");
+    let tables = [t];
+    let target_path = vec![
+        String::from("_SB_"),
+        String::from("PC00"),
+        String::from("PEG1"),
+        String::from("PXP_"),
+        String::from("_OFF"),
+    ];
+    let callers = target_callers(&tables, &target_path, &[]).expect("callers");
+    let names: Vec<Vec<String>> = callers.iter().map(|(p, _)| p.clone()).collect();
+    assert!(
+        names.iter().any(|p| p.last().map(|s| s.as_str()) == Some("_OSC")),
+        "expression caller must be included: {callers:?}"
+    );
+    assert!(names.iter().any(|p| p.last().map(|s| s.as_str()) == Some("_PS3")));
+    let expr = target_expression_sites(&tables, &target_path).expect("expr sites");
+    assert_eq!(expr.len(), 1, "one expression site: {expr:?}");
+    assert_eq!(expr[0].0.last().map(|s| s.as_str()), Some("_OSC"));
+    assert_eq!(&tables[0].buf[expr[0].1..expr[0].2], &tgt_call[..]);
+    let w = implicit_entry_warning(b'a', "_OFF", &target_path).expect("rule-a warning");
+    assert!(w.contains("IMPLICIT ENTRY") && w.contains("AML call sites only"));
+    assert!(implicit_entry_warning(b'c', "GC6I", &target_path).is_some());
+    assert!(implicit_entry_warning(b'b', "POFF", &target_path).is_none());
+}
+
+#[test]
+fn call_walker_fails_closed_on_unknown_expression_name() {
+    // Old behavior assumed any unresolved expression NameString was
+    // zero-argument data, silently misaligning the TermList. Unknown
+    // names now fail closed; known NameOp locals still parse as data.
+    let mut bad_body = vec![0xA4]; // Return(NOPE)
+    bad_body.extend_from_slice(b"NOPE");
+    let bad = method("BAD_", &bad_body);
+    let body = scope_abs(&["_SB_", "PC00"], &bad);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+    let err = t
+        .calls_in_named_method("BAD_", None, None)
+        .expect_err("unknown expression NameString must fail closed");
+    assert!(
+        err.contains("unresolved expression NameString"),
+        "unexpected error: {err}"
+    );
+
+    // Name(AAAA, Zero) then Return(AAAA): AAAA is a known local data
+    // name and must parse without error.
+    let mut ok_body = vec![0x08, b'A', b'A', b'A', b'A', 0x00, 0xA4];
+    ok_body.extend_from_slice(b"AAAA");
+    let ok = method("OKAY", &ok_body);
+    let body = scope_abs(&["_SB_", "PC00"], &ok);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let t = TableScan::new(tbl).expect("table ok");
+    let calls = t
+        .calls_in_named_method("OKAY", None, None)
+        .expect("known local data NameString must parse");
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn expression_known_named_object_kinds_parse_and_unknown_still_fails() {
+    let mut defs: Vec<(&str, Vec<u8>, &str)> = Vec::new();
+    // Name(\NM01, Zero)
+    let mut name = vec![0x08];
+    name.extend(rooted_name(&["NM01"]));
+    name.push(0x00);
+    defs.push(("Name", name, "NM01"));
+    // Alias(\NM01, \AL01)
+    let mut alias = vec![0x06];
+    alias.extend(rooted_name(&["NM01"]));
+    alias.extend(rooted_name(&["AL01"]));
+    defs.push(("Alias", alias, "AL01"));
+    // OperationRegion(\RP01, SystemMemory, 0, 4)
+    let mut opreg = vec![0x5B, 0x80];
+    opreg.extend(rooted_name(&["RP01"]));
+    opreg.extend_from_slice(&[0x00, 0x00, 0x0A, 0x04]);
+    defs.push(("OpRegion", opreg, "RP01"));
+    // DataRegion(\DR01, 0, 0, 0)
+    let mut datareg = vec![0x5B, 0x88];
+    datareg.extend(rooted_name(&["DR01"]));
+    datareg.extend_from_slice(&[0x00, 0x00, 0x00]);
+    defs.push(("DataRegion", datareg, "DR01"));
+    // Field(\RP01, ByteAcc, NoLock, Preserve) { FLD1, 8 }
+    let mut field_payload = rooted_name(&["RP01"]);
+    field_payload.extend_from_slice(b"FLD1\x08");
+    let mut field = vec![0x5B, 0x81];
+    field.extend(pkg1(&field_payload));
+    defs.push(("Field", field, "FLD1"));
+    // Mutex(\MTX1, 0) / Event(\EVT1)
+    let mut mutex = vec![0x5B, 0x01];
+    mutex.extend(rooted_name(&["MTX1"]));
+    mutex.push(0x00);
+    defs.push(("Mutex", mutex, "MTX1"));
+    let mut event = vec![0x5B, 0x02];
+    event.extend(rooted_name(&["EVT1"]));
+    defs.push(("Event", event, "EVT1"));
+    // Containers: Device, Processor, PowerRes, ThermalZone, Scope.
+    let mut dev = vec![0x5B, 0x82];
+    dev.extend(pkg1(&rooted_name(&["DV01"])));
+    defs.push(("Device", dev, "DV01"));
+    let mut proc_payload = rooted_name(&["PR01"]);
+    proc_payload.extend_from_slice(&[0u8; 6]);
+    let mut proc = vec![0x5B, 0x83];
+    proc.extend(pkg1(&proc_payload));
+    defs.push(("Processor", proc, "PR01"));
+    let mut pwr_payload = rooted_name(&["PW01"]);
+    pwr_payload.extend_from_slice(&[0u8; 3]);
+    let mut pwr = vec![0x5B, 0x84];
+    pwr.extend(pkg1(&pwr_payload));
+    defs.push(("PowerRes", pwr, "PW01"));
+    let mut tz = vec![0x5B, 0x85];
+    tz.extend(pkg1(&rooted_name(&["TZ01"])));
+    defs.push(("ThermalZone", tz, "TZ01"));
+    let mut sc = vec![0x10];
+    sc.extend(pkg1(&rooted_name(&["SC01"])));
+    defs.push(("Scope", sc, "SC01"));
+    // External non-method object.
+    defs.push(("External", external_obj(&["EX01"], 1, 0), "EX01"));
+
+    for (kind, def, data_name) in defs {
+        let mut body_bytes = vec![0xA4]; // Return(data_name)
+        body_bytes.extend_from_slice(data_name.as_bytes());
+        let m = method("USER", &body_bytes);
+        let scoped = scope_abs(&["_SB_", "PC00"], &m);
+        let body = cat(&[&def, &scoped]);
+        let mut tbl = header(b"SSDT", body.len());
+        tbl.extend_from_slice(&body);
+        let t = TableScan::new(tbl).expect("table ok");
+        let calls = t
+            .calls_in_named_method("USER", None, None)
+            .unwrap_or_else(|e| panic!("{kind} expression data must parse: {e}"));
+        assert!(calls.is_empty(), "{kind} produced unexpected calls: {calls:?}");
+    }
+
+    // Adversarial alignment: an unresolved call-looking NameString with an
+    // argument byte after it must still fail closed (never assume zero args).
+    let mut bad_body = vec![0xA4]; // Return(NOPE(0))
+    bad_body.extend_from_slice(b"NOPE");
+    bad_body.push(0x00);
+    let bad = method("BAD2", &bad_body);
+    let scoped = scope_abs(&["_SB_", "PC00"], &bad);
+    let mut tbl = header(b"SSDT", scoped.len());
+    tbl.extend_from_slice(&scoped);
+    let t = TableScan::new(tbl).expect("table ok");
+    let err = t
+        .calls_in_named_method("BAD2", None, None)
+        .expect_err("unknown expression call must fail closed");
+    assert!(
+        err.contains("unresolved expression NameString"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
 fn real_y9000k_arm_seg_auto_call_graph() {
     use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
-    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../.y9000k-acpi-hybrid/acpi");
-    let entries = match std::fs::read_dir(base) {
-        Ok(e) => e,
-        Err(_) => return, // local untracked corpus; skip elsewhere
-    };
-    let mut files: Vec<_> = entries
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
-            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
-        })
-        .collect();
-    files.sort();
-    let load = || -> Vec<TableScan> {
-        files
-            .iter()
-            .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
-            .collect()
-    };
+    let load = || -> Vec<TableScan> { load_y9000k_tables() };
     let mut tables = load();
     let plan = plan_auto_with_method(
         &mut tables,
@@ -1186,25 +1990,7 @@ fn warning_arm_y9000k_flags_explicit_hotswitch_path() {
         explicit_conflict_targets, explicit_graph, explicit_report_lines,
         plan_auto_with_method, plan_auto_with_mode, target_callers, PatchMethod, PlanMode,
     };
-    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../.y9000k-acpi-hybrid/acpi");
-    let entries = match std::fs::read_dir(base) {
-        Ok(e) => e,
-        Err(_) => return, // local untracked corpus; skip elsewhere
-    };
-    let mut files: Vec<_> = entries
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
-            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
-        })
-        .collect();
-    files.sort();
-    let load = || -> Vec<TableScan> {
-        files
-            .iter()
-            .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
-            .collect()
-    };
+    let load = || -> Vec<TableScan> { load_y9000k_tables() };
 
     let mut tables = load();
     let anchors = acpi_scan_core::find_anchors(&tables, 1);
@@ -1315,6 +2101,110 @@ fn warning_arm_y9000k_flags_explicit_hotswitch_path() {
 }
 
 #[test]
+fn g614jv_patched_acpi_set_idempotence_and_locator_pins() {
+    // Tracked G614JV 19-table dump (ad107-28e0): RplSBTbt/Opt2Tabl are the
+    // post-patch runtime tables (bodies already Return(0)+NoOp). The scan
+    // classifier must skip them idempotently, while the shipped v2 locator
+    // metadata must still resolve to the exact recorded body windows.
+    let base = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/evidence/ad107-28e0-hotswitch-acpi-1215/raw"
+    );
+    let mut files: Vec<_> = std::fs::read_dir(base)
+        .expect("tracked G614JV raw dump")
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".dat") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 19);
+    let mut tables: Vec<TableScan> = files
+        .iter()
+        .map(|f| TableScan::new(std::fs::read(f).expect("read dat")).expect("table ok"))
+        .collect();
+    let anchors = acpi_scan_core::find_anchors(&tables, 1);
+    assert!(anchors.strong, "G614JV strong anchor");
+    assert!(
+        anchors
+            .strong_paths
+            .iter()
+            .any(|p| p == &vec![String::from("_SB_"), String::from("PC00"), String::from("PEG1")]),
+        "G614JV anchor path: {:?}",
+        anchors.strong_paths
+    );
+    let (targets, notes) = classify(&mut tables, 1);
+    assert!(
+        targets.is_empty(),
+        "already-neutralized G614JV targets must be skipped: {targets:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("SKIP neutralized") && n.contains("_OFF") && n.contains("0x74fe")),
+        "missing neutralized PXP_._OFF note: {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("SKIP neutralized") && n.contains("GC6I") && n.contains("0x5ce1")),
+        "missing neutralized GC6I note: {notes:?}"
+    );
+
+    // Shipped v2 locator metadata resolves to the recorded body windows
+    // even on the post-patch tables (locator is structural, not old-byte).
+    let mut off_found = false;
+    let mut gc6_found = false;
+    for t in &tables {
+        if let Ok((bs, be)) = t.locate_method_pick("_OFF", Some("PXP_"), Some(8)) {
+            if (bs, be) == (0x74fe, 0x7663) {
+                off_found = true;
+            }
+        }
+        if let Ok((bs, be)) = t.locate_method_pick("GC6I", None, Some(1)) {
+            if (bs, be) == (0x5ce1, 0x5d66) {
+                gc6_found = true;
+            }
+        }
+    }
+    assert!(off_found, "RplSBTbt PXP_._OFF pick 8 did not resolve to 0x74fe..0x7663");
+    assert!(gc6_found, "Opt2Tabl GC6I pick 1 did not resolve to 0x5ce1..0x5d66");
+
+    // The tracked scan -> descriptor artifact parses and carries the two
+    // exact locator records (hash pins remain the original pre-patch SHA).
+    let desc_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/evidence/ad107-28e0-hibernate-acpi-1215/tx-acpi-patch.txt"
+    );
+    let desc = std::fs::read(desc_path).expect("tracked G614JV descriptor");
+    let (mode, descs) = acpi_patch_core::parse_full(&desc).expect("G614JV descriptor parses");
+    assert_eq!(mode, acpi_patch_core::ArmMode::Patch);
+    assert_eq!(descs.len(), 2);
+    assert_eq!(&descs[0].sig, b"SSDT");
+    assert_eq!(&descs[0].oem_table_id[..8], b"RplSBTbt");
+    assert_eq!(
+        descs[0].sha256[..4],
+        [0x57, 0x6a, 0xbc, 0xde],
+        "RplSBTbt original hash pin prefix"
+    );
+    match &descs[0].edits[0] {
+        acpi_patch_core::EditSpec::Locator { name, parent, pick } => {
+            assert_eq!(name, "_OFF");
+            assert_eq!(parent.as_deref(), Some("PXP_"));
+            assert_eq!(*pick, Some(8));
+        }
+        other => panic!("unexpected RplSBTbt edit: {other:?}"),
+    }
+    assert_eq!(&descs[1].sig, b"SSDT");
+    assert_eq!(&descs[1].oem_table_id[..8], b"Opt2Tabl");
+    match &descs[1].edits[0] {
+        acpi_patch_core::EditSpec::Locator { name, parent, pick } => {
+            assert_eq!(name, "GC6I");
+            assert!(parent.is_none());
+            assert_eq!(*pick, Some(1));
+        }
+        other => panic!("unexpected Opt2Tabl edit: {other:?}"),
+    }
+}
+
+#[test]
 fn warning_arm_g614jv_does_not_flag_explicit_bypass() {
     use acpi_auto_core::{
         explicit_conflict_paths, explicit_graph, explicit_report_lines,
@@ -1406,4 +2296,289 @@ fn warning_arm_g614jv_does_not_flag_explicit_bypass() {
         !lines.iter().any(|l| l.starts_with("WARN ")),
         "G614JV must not emit WARN: {lines:?}"
     );
+}
+
+
+#[test]
+fn method_adr_fake_dword_in_buffer_and_string_does_not_anchor() {
+    // Q74: fake DwordOp bytes inside Name(BUF0, Buffer(...)) and
+    // Name(STR0, String(...)) in a Method(_ADR) body must not become an
+    // anchor (the old raw byte scan accepted them). The executable Return
+    // is Zero, so the structural walker sees zero Dword constants.
+    let fake = [0x0Cu8, 0x00, 0x00, 0x01, 0x00];
+    let mut buf_payload = vec![0x0A, 0x05]; // BufferSize = ByteConst 5
+    buf_payload.extend_from_slice(&fake);
+    let mut buf_op = vec![0x11];
+    buf_op.extend_from_slice(&pkg1(&buf_payload));
+    let mut str_op = vec![0x0D];
+    str_op.extend_from_slice(&fake);
+    str_op.push(0x00);
+    let mut body = Vec::new();
+    body.push(0x08);
+    body.extend_from_slice(&seg("BUF0"));
+    body.extend_from_slice(&buf_op);
+    body.push(0x08);
+    body.extend_from_slice(&seg("STR0"));
+    body.extend_from_slice(&str_op);
+    body.extend_from_slice(&[0xA4, 0x00]); // Return(Zero)
+    let adr = method("_ADR", &body);
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &adr);
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let t = TableScan::new(t).expect("table ok");
+    assert!(
+        t.adr_map().is_empty(),
+        "fake Dword in Method(_ADR) data payload anchored: {:?}",
+        t.adr_map()
+    );
+    let mut tables = vec![t];
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(cls.targets.is_empty(), "targets: {:?}", cls.targets);
+    assert!(
+        cls.notes.iter().any(|n| n.contains("weak name-only") || n.contains("no GPU anchor")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn adr_map_is_immutable_and_repeatable() {
+    let t = TableScan::new(build_gpu_table()).expect("table ok");
+    let a = t.adr_map();
+    let b = t.adr_map();
+    assert_eq!(a.len(), b.len());
+    assert!(a.iter().zip(b.iter()).all(|(x, y)| x.0 == y.0 && x.1 == y.1));
+    assert!(!t.adr_map_truncated());
+}
+
+
+#[test]
+fn method_adr_unresolved_call_false_anchor_fails_closed_with_warning() {
+    // Q83A/Q84B: Return(UNKN(0x00010000)) with UNKN unresolved must not
+    // collect the leftover top-level Dword as an _ADR constant; the parse
+    // failure is recorded as an advisory note, not a classification refusal.
+    let mut body = vec![0xA4];
+    body.extend_from_slice(&seg("UNKN"));
+    body.push(0x0C);
+    body.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+    let adr = method("_ADR", &body);
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &adr);
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let mut t = TableScan::new(t).expect("table ok");
+    assert!(
+        t.adr_map().is_empty(),
+        "unresolved call arg leaked into _ADR: {:?}",
+        t.adr_map()
+    );
+    assert_eq!(t.adr_method_failure_count(), 1);
+    assert!(t
+        .adr_method_failure_first()
+        .map(|(_, why)| why.contains("Dword"))
+        .unwrap_or(false));
+    let cls = acpi_scan_core::classify_checked_buses(&mut [t], &[1]);
+    assert!(!cls.truncated, "Q84B must not refuse: {:?}", cls.notes);
+    assert!(cls.targets.is_empty());
+    assert!(
+        cls.notes
+            .iter()
+            .any(|n| n.contains("Method(_ADR) body parse failure")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn method_adr_resolved_call_argument_anchors_with_shared_namespace() {
+    // Q85A: a resolved 1-arg method call consumes its Dword argument as an
+    // expression constant (shared namespace resolves Counter as argc=1).
+    let mut calm = vec![0x14];
+    let calm_body = [0xA4, 0x68]; // Return(Arg0)
+    calm.extend_from_slice(&pkg1(&[b"CALM".as_slice(), &[0x01], &calm_body].concat()));
+    let mut adr_body = vec![0xA4];
+    adr_body.extend_from_slice(&seg("CALM"));
+    adr_body.push(0x0C);
+    adr_body.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+    let adr = method("_ADR", &adr_body);
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&calm, &adr]));
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let t = TableScan::new(t).expect("table ok");
+    let want_key: Vec<String> = vec![
+        String::from("_SB_"),
+        String::from("PCI0"),
+        String::from("PEG1"),
+    ];
+    let m = t.adr_map();
+    assert!(
+        m.iter().any(|(k, v)| *k == want_key && v == &vec![0x10000u64]),
+        "resolved call arg anchor missing: {m:?} failures={}",
+        t.adr_method_failure_count()
+    );
+    assert_eq!(t.adr_method_failure_count(), 0);
+}
+
+#[test]
+fn method_adr_structural_buffer_and_varpackage_consts_do_not_anchor() {
+    // Q96: BufferSize / VarPackage NumElements Dword constants are
+    // structural expression headers, not _ADR values.
+    let buffer_body = {
+        let mut payload = vec![0x0C];
+        payload.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+        payload.push(0x00); // one ByteList byte
+        let mut b = vec![0xA4, 0x11]; // Return(Buffer(...))
+        b.extend_from_slice(&pkg1(&payload));
+        b
+    };
+    let varpackage_body = {
+        let mut payload = vec![0x0C];
+        payload.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+        let mut b = vec![0xA4, 0x13]; // Return(VarPackage(...))
+        b.extend_from_slice(&pkg1(&payload));
+        b
+    };
+    for (label, body) in [
+        ("buffer-size", buffer_body),
+        ("varpackage-count", varpackage_body),
+    ] {
+        let adr = method("_ADR", &body);
+        let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &adr);
+        let mut t = header(b"SSDT", scope.len());
+        t.extend_from_slice(&scope);
+        let t = TableScan::new(t).expect("table ok");
+        assert_eq!(t.adr_method_failure_count(), 0, "{label}: parse failed");
+        assert!(
+            !t.adr_map().iter().any(|(_, vals)| vals.contains(&0x10000u64)),
+            "{label}: structural Dword leaked into adr_map: {:?}",
+            t.adr_map()
+        );
+        let mut tables = vec![t];
+        let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+        assert!(!cls.truncated, "{label}: notes {:?}", cls.notes);
+        assert!(cls.targets.is_empty(), "{label}: targets {:?}", cls.targets);
+    }
+
+    // A real Return(Dword) constant still anchors.
+    let mut real_body = vec![0xA4, 0x0C];
+    real_body.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+    let adr = method("_ADR", &real_body);
+    let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &adr);
+    let mut t = header(b"SSDT", scope.len());
+    t.extend_from_slice(&scope);
+    let t = TableScan::new(t).expect("table ok");
+    assert!(
+        t.adr_map()
+            .iter()
+            .any(|(_, vals)| vals.contains(&0x10000u64)),
+        "real Return(Dword) anchor missing: {:?}",
+        t.adr_map()
+    );
+}
+
+#[test]
+fn empty_gpu_buses_weak_anchor_observation_parity() {
+    // Q88A: no GPU bus supplied still reports weak PEGx observation in Rust.
+    let off_body = {
+        let mut b = vec![0x74, 0x0A, 0x02];
+        b.extend_from_slice(&seg("PGOF"));
+        b.extend_from_slice(&[0x0A, 0x00]);
+        b
+    };
+    let pr = power_res("PXP_", &method("_OFF", &off_body));
+    let scope = scope_abs(&["_SB_", "PC00", "PEG0"], &pr);
+    let body = scope;
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    let anchors = acpi_scan_core::find_anchors_buses(std::slice::from_ref(&t), &[]);
+    assert!(!anchors.strong);
+    assert!(
+        anchors.weak_names.iter().any(|w| w == "PEG0"),
+        "weak names: {:?}",
+        anchors.weak_names
+    );
+    let cls = acpi_scan_core::classify_checked_buses(&mut [t], &[]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert_eq!(cls.targets.len(), 1, "notes: {:?}", cls.notes);
+    assert!(
+        cls.notes
+            .iter()
+            .any(|n| n.contains("no GPU BDF supplied") && n.contains("observation only")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn rule_c_tolerates_caller_parse_failure_when_anchored_caller_resolves() {
+    let gc6i = method("GC6I", &[0x74, 0x0A, 0x02, b'V', b'G', b'C', b'6', 0x0A, 0x00]);
+    let caller = method("NVJT", &cat(&[&seg("GC6I"), &[0x0A, 0x00]]));
+    // Contains the raw bytes GC6I inside a string literal followed by an
+    // unsupported opcode: CallWalker must fail on BADX, but the resolved
+    // anchored NVJT caller keeps rule-c usable.
+    let bad = method("BADX", &[0x0D, b'G', b'C', b'6', b'I', 0x00, 0x02]);
+    let pegp = scope_abs(&["PEGP"], &caller);
+    let bad_scope = scope_abs(&["_SB_", "PC00", "PEG1"], &bad);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let peg1 = scope_abs(&["_SB_", "PC00", "PEG1"], &cat(&[&adr, &pegp]));
+    let root_gc6i = scope_abs(&["_SB_", "PC00"], &gc6i);
+    let body = cat(&[&peg1, &bad_scope, &root_gc6i]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert!(
+        targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "targets: {targets:?} notes: {notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("rule-c WARNING") && n.contains("parse failure")),
+        "missing tolerated-failure warning: {notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.contains("rule-c REFUSE GC6I")),
+        "GC6I must not be refused when an anchored caller resolved: {notes:?}"
+    );
+}
+
+#[test]
+fn rule_c_refuses_when_no_caller_resolves_and_parse_failed() {
+    let gc6i = method("GC6I", &[0x74, 0x0A, 0x02, b'V', b'G', b'C', b'6', 0x0A, 0x00]);
+    let bad = method("BADX", &[0x0D, b'G', b'C', b'6', b'I', 0x00, 0x02]);
+    let adr = name_dword("_ADR", 0x0001_0000);
+    let bad_scope = scope_abs(&["_SB_", "PC00", "PEG1"], &bad);
+    let peg1 = scope_abs(&["_SB_", "PC00", "PEG1"], &adr);
+    let root_gc6i = scope_abs(&["_SB_", "PC00"], &gc6i);
+    let body = cat(&[&peg1, &bad_scope, &root_gc6i]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut t = TableScan::new(t).expect("table ok");
+    let (targets, notes) = classify(&mut [t], 1);
+    assert!(
+        !targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "unresolved GC6I must stay refused: {targets:?} {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| {
+            n.contains("rule-c REFUSE GC6I") && n.contains("structural call graph unavailable")
+        }),
+        "missing fail-closed refusal: {notes:?}"
+    );
+}
+
+#[test]
+fn caps_have_16x_headroom_for_large_servers() {
+    assert_eq!(acpi_scan_core::MAX_TABLE, 16 * 1024 * 1024);
+    assert_eq!(acpi_scan_core::MAX_RAW_CONTAINERS, 32768);
+    assert_eq!(acpi_patch_core::MAX_TABLE_LEN, 16 * 1024 * 1024);
+}
+
+#[test]
+fn gpu_scaled_caps_cover_8_gpu_servers() {
+    assert_eq!(acpi_scan_core::MAX_TARGETS, 64);
+    assert_eq!(acpi_scan_core::MAX_ANCHORS, 256);
+    assert_eq!(acpi_patch_core::MAX_DESCS, 16);
+    assert_eq!(acpi_patch_core::MAX_EDITS, 128);
 }

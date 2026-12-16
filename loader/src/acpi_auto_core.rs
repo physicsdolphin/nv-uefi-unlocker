@@ -20,10 +20,12 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::acpi_patch_core::{self as pc, Edit};
-use crate::acpi_scan_core::{classify, find_anchors, TableScan, Target, MAX_TARGETS};
+use crate::acpi_scan_core::acpi_call_core::TableCallIndex;
+use crate::acpi_scan_core::{TableScan, Target, MAX_TARGETS};
 
 /// Edits planned for one scanned table (index into the `TableScan`
 /// slice handed to `plan_auto`).
@@ -73,7 +75,8 @@ pub enum PatchMethod {
     ArmSeg,
 }
 
-const MAX_EXPLICIT_METHODS: usize = 256;
+// Explicit eject closures can scale with GPU count: 8 GPUs x 64 methods.
+const MAX_EXPLICIT_METHODS: usize = 512;
 
 fn refused(targets: Vec<Target>, notes: Vec<String>, why: String) -> AutoPlan {
     AutoPlan {
@@ -112,7 +115,21 @@ pub fn plan_auto_with_method(
     method: PatchMethod,
     arm_seg: &[String],
 ) -> AutoPlan {
-    let anchors = find_anchors(tables, gpu_bus);
+    plan_auto_with_method_buses(tables, &[gpu_bus], mode, method, arm_seg)
+}
+
+/// Multi-GPU planner (Q62): anchors are the union of all enumerated GPU
+/// buses; rules a/b/c classify against that union and each GPU's anchored
+/// methods become targets once.
+pub fn plan_auto_with_method_buses(
+    tables: &mut [TableScan],
+    gpu_buses: &[u16],
+    mode: PlanMode,
+    method: PatchMethod,
+    arm_seg: &[String],
+) -> AutoPlan {
+    let anchors = crate::acpi_scan_core::find_anchors_buses(tables, gpu_buses);
+    let anchor_warning: Vec<String> = anchors.warning.clone().into_iter().collect();
     if !anchors.strong {
         let mut notes = Vec::new();
         if !anchors.weak_names.is_empty() {
@@ -124,15 +141,29 @@ pub fn plan_auto_with_method(
         return AutoPlan {
             targets: Vec::new(),
             notes,
-            warnings: Vec::new(),
+            warnings: anchor_warning,
             tables: Vec::new(),
             refusal: Some(format!(
-                "no strong _ADR anchor for GPU bus {gpu_bus} (weak/no anchor never writes)"
+                "no strong _ADR anchor for GPU bus(es) {gpu_buses:?} (weak/no anchor never writes)"
             )),
         };
     }
 
-    let (classified, mut notes) = classify(tables, gpu_bus);
+    // Classification truncation (method or target cap) refuses the whole
+    // plan BEFORE mode filtering: a partial target set must never be
+    // filtered down and written as if complete.
+    let cls = crate::acpi_scan_core::classify_checked_buses(tables, gpu_buses);
+    let mut notes = cls.notes;
+    if cls.truncated {
+        return refused(
+            cls.targets,
+            notes,
+            String::from(
+                "classification truncated (MAX_METHODS/MAX_TARGETS cap reached) - refusing all table writes",
+            ),
+        );
+    }
+    let classified = cls.targets;
     let targets = match mode {
         PlanMode::All => classified,
         PlanMode::D3 => {
@@ -184,17 +215,17 @@ pub fn plan_auto_with_method(
         return AutoPlan {
             targets,
             notes,
-            warnings: Vec::new(),
+            warnings: anchor_warning,
             tables: Vec::new(),
             refusal: None,
         };
     }
-    if targets.len() >= MAX_TARGETS {
+    if targets.len() > MAX_TARGETS {
         return refused(
             targets,
             notes,
             format!(
-                "target count reached MAX_TARGETS ({MAX_TARGETS}) - classify output may be truncated"
+                "target count exceeds MAX_TARGETS ({MAX_TARGETS}) - classify output may be truncated"
             ),
         );
     }
@@ -235,7 +266,7 @@ pub fn plan_auto_with_method(
     // eject closure is destroyed; warn before the write proceeds. arm_seg
     // auto preserves that closure, while an explicit caller list can still
     // cut it (checked inside plan_arm_seg).
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = anchor_warning;
     if method == PatchMethod::FullNop {
         match explicit_conflict_targets(tables, &anchors.strong_paths, &targets) {
             Ok(conflicts) if !conflicts.is_empty() => {
@@ -245,9 +276,12 @@ pub fn plan_auto_with_method(
                 ));
             }
             Ok(_) => {}
-            Err(e) => notes.push(format!(
-                "HOTSWITCH warning arm: explicit path scan unavailable for full_nop: {e}"
-            )),
+            Err(e) => {
+                notes.push(format!(
+                    "HOTSWITCH warning arm: explicit path scan unavailable for full_nop: {e}"
+                ));
+                warnings.push(explicit_unavailable_warning(&e));
+            }
         }
     }
 
@@ -395,15 +429,23 @@ impl Default for ExplicitGraph {
 /// explicit path = cannot classify, fail closed). The read-only S0
 /// warning arm passes `false`: no rooted `_EJ*` simply means there is no
 /// explicit eject path to conflict with.
-fn explicit_graph_impl(
-    tables: &[TableScan],
+fn build_call_indexes(tables: &[TableScan]) -> Result<Vec<TableCallIndex<'_>>, String> {
+    let mut idx = Vec::with_capacity(tables.len());
+    for t in tables {
+        idx.push(TableCallIndex::new(t)?);
+    }
+    Ok(idx)
+}
+
+fn explicit_graph_with_indexes(
+    indexes: &[TableCallIndex<'_>],
     anchor_prefixes: &[Vec<String>],
     require_root: bool,
 ) -> Result<ExplicitGraph, String> {
     let mut defined: Vec<Vec<String>> = Vec::new();
     let mut by_table: Vec<(usize, Vec<Vec<String>>)> = Vec::new();
-    for (ti, t) in tables.iter().enumerate() {
-        let paths = t.all_method_paths()?;
+    for (ti, idx) in indexes.iter().enumerate() {
+        let paths = idx.all_method_paths();
         for p in &paths {
             if !defined.contains(p) {
                 defined.push(p.clone());
@@ -458,7 +500,7 @@ fn explicit_graph_impl(
             if !paths.iter().any(|p| p == &path) {
                 continue;
             }
-            if let Some(scan) = tables[*ti].method_call_scan_by_path(&path)? {
+            if let Some(scan) = indexes[*ti].method_call_scan_by_path(&path)? {
                 for edge in scan.edges {
                     if !edges.iter().any(|(c, e)| c == &path && e == &edge) {
                         edges.push((path.clone(), edge.clone()));
@@ -484,6 +526,15 @@ fn explicit_graph_impl(
         reachable,
         edges,
     })
+}
+
+fn explicit_graph_impl(
+    tables: &[TableScan],
+    anchor_prefixes: &[Vec<String>],
+    require_root: bool,
+) -> Result<ExplicitGraph, String> {
+    let indexes = build_call_indexes(tables)?;
+    explicit_graph_with_indexes(&indexes, anchor_prefixes, require_root)
 }
 
 fn explicit_reachable_paths(
@@ -609,8 +660,9 @@ pub fn explicit_conflict_targets(
 }
 
 /// S0 read-only caller classification for one target: unique caller
-/// method paths with `true` = explicit (`_EJ*` closure), `false` =
-/// ambient. Used by the scan report.
+/// method paths (standalone calls AND expression/argument calls) with
+/// `true` = explicit (`_EJ*` closure), `false` = ambient. Used by the
+/// scan report.
 pub fn target_callers(
     tables: &[TableScan],
     target_path: &[String],
@@ -618,7 +670,7 @@ pub fn target_callers(
 ) -> Result<Vec<(Vec<String>, bool)>, String> {
     let mut out: Vec<(Vec<String>, bool)> = Vec::new();
     for (ti, t) in tables.iter().enumerate() {
-        let sites = t.call_sites_to_path(target_path).map_err(|e| {
+        let sites = t.all_calls_to_path(target_path).map_err(|e| {
             format!(
                 "caller scan for \\{} table {ti}: {e}",
                 target_path.join(".")
@@ -635,8 +687,64 @@ pub fn target_callers(
     Ok(out)
 }
 
+/// Read-only S0 helper: unpatchable expression/argument call sites to a
+/// target (caller path, NameString start, NameString end). Used to emit
+/// explicit warnings in the scan report (the call-edge NoOp primitive
+/// cannot remove expression calls).
+pub fn target_expression_sites(
+    tables: &[TableScan],
+    target_path: &[String],
+) -> Result<Vec<(Vec<String>, usize, usize)>, String> {
+    let mut out: Vec<(Vec<String>, usize, usize)> = Vec::new();
+    for (ti, t) in tables.iter().enumerate() {
+        let sites = t.all_calls_to_path(target_path).map_err(|e| {
+            format!(
+                "expression-call scan for \\{} table {ti}: {e}",
+                target_path.join(".")
+            )
+        })?;
+        for s in sites {
+            if s.call.is_none()
+                && !out
+                    .iter()
+                    .any(|(p, a, b)| p == &s.caller_path && *a == s.start && *b == s.end)
+            {
+                out.push((s.caller_path, s.start, s.end));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Explicit runtime warning for arm_seg implicit-entry targets: ACPI core
+/// / OS can invoke rule-a PowerResource._OFF (`_PR3`/`_PS3`) and rule-c
+/// GC6I (direct evaluation) without an AML call edge, so arm_seg cannot
+/// cut that path and the target body stays live.
+pub fn implicit_entry_warning(rule: u8, name: &str, path: &[String]) -> Option<String> {
+    if rule != b'a' && rule != b'c' {
+        return None;
+    }
+    Some(format!(
+        "IMPLICIT ENTRY: rule-{} {} (\\{}) has no AML call edge to cut - arm_seg covers AML call sites only; target body remains live for ACPI-core/OS implicit triggers",
+        char::from(rule),
+        name,
+        path.join(".")
+    ))
+}
+
+/// S0 report/log line prefix for explicit-graph unavailable vs no-root:
+/// distinct from `EXPLICIT RESULT: no GPU-anchored ... path found`.
+pub fn explicit_unavailable_warning(error: &str) -> String {
+    format!(
+        "BLOCKED: explicit call-graph unavailable: {error} - explicit vs ambient caller classification could not run"
+    )
+}
+
 /// Build L1 call-edge edits for every selected target. Fails closed if a
-/// target has no patchable call site after filtering (zero writes).
+/// target has no patchable call site after filtering (zero writes), if a
+/// non-explicit caller has an unpatchable expression/argument call to a
+/// target, if a pinned caller-list entry matches nothing, or if auto mode
+/// leaves a residual ambient path to a selected target.
 fn plan_arm_seg(
     tables: &[TableScan],
     targets: &[Target],
@@ -645,8 +753,10 @@ fn plan_arm_seg(
     notes: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Vec<Edit>>, String> {
-    let explicit = if arm_seg.is_empty() {
-        let ex = explicit_reachable_paths(tables, anchor_prefixes)?;
+    let indexes = build_call_indexes(tables)?;
+    let auto_mode = arm_seg.is_empty();
+    let explicit = if auto_mode {
+        let ex = explicit_graph_with_indexes(&indexes, anchor_prefixes, true)?.reachable;
         notes.push(format!(
             "arm_seg auto call-graph: {} explicit _EJ* reachable method(s) preserved",
             ex.len()
@@ -659,17 +769,30 @@ fn plan_arm_seg(
         // Still compute the explicit closure for the S0 warning arm: a
         // developer-pinned list that names an explicit-path caller cuts
         // the hot-switch path even though auto preservation is disabled.
-        match explicit_reachable_methods(tables, anchor_prefixes) {
-            Ok(ex) => ex,
+        match explicit_graph_with_indexes(&indexes, anchor_prefixes, false) {
+            Ok(g) => g.reachable,
             Err(e) => {
+                let w = explicit_unavailable_warning(&e);
                 notes.push(format!(
                     "HOTSWITCH warning arm: explicit path scan unavailable for arm_seg list: {e}"
                 ));
+                warnings.push(w);
                 Vec::new()
             }
         }
     };
     let mut conflict_paths: Vec<Vec<String>> = Vec::new();
+    // Pinned caller-list entries that matched at least one target call site
+    // (patchable or expression) and the distinct full caller paths each
+    // entry matched.
+    let mut entry_matches: Vec<(String, Vec<Vec<String>>)> = arm_seg
+        .iter()
+        .map(|s| (s.clone(), Vec::new()))
+        .collect();
+    // Planned cut sites keyed by (caller path, name start, name end), and
+    // the remaining invocation graph for residual ambient reachability.
+    let mut cut_sites: Vec<(Vec<String>, usize, usize)> = Vec::new();
+    let mut target_paths: Vec<Vec<String>> = Vec::new();
 
     let mut per: Vec<Vec<Edit>> = (0..tables.len()).map(|_| Vec::new()).collect();
     for tgt in targets {
@@ -680,29 +803,66 @@ fn plan_arm_seg(
             .method_path_at(tgt.op_off)
             .map_err(|e| format!("arm_seg target {}: {e}", tgt.name))?;
         let target_disp = target_path.join(".");
+        target_paths.push(target_path.clone());
+        if let Some(w) = implicit_entry_warning(tgt.rule, &tgt.name, &target_path) {
+            notes.push(w.clone());
+            warnings.push(w);
+        }
 
         let mut sites: Vec<(usize, crate::acpi_scan_core::MethodCallSite)> = Vec::new();
         let mut skipped_explicit = 0usize;
         let mut skipped_list = 0usize;
         let mut explicit_cut = 0usize;
-        for (ti, t) in tables.iter().enumerate() {
-            let found = t.call_sites_to_path(&target_path).map_err(|e| {
+        let mut patched_callers: Vec<Vec<String>> = Vec::new();
+        for (ti, idx) in indexes.iter().enumerate() {
+            let found = idx.all_calls_to_path(&target_path).map_err(|e| {
                 format!("arm_seg target {} (\\{target_disp}) table {ti}: {e}", tgt.name)
             })?;
             for s in found {
-                if !arm_seg.is_empty() {
-                    if arm_seg.iter().any(|x| x == &s.caller_name) {
-                        if explicit.iter().any(|p| p == &s.caller_path) {
-                            explicit_cut += 1;
-                        }
-                        sites.push((ti, s));
-                    } else {
-                        skipped_list += 1;
+                // Record pinned-list matches for typo/ambiguity detection.
+                for (entry, paths) in entry_matches.iter_mut() {
+                    if entry == &s.caller_name && !paths.contains(&s.caller_path) {
+                        paths.push(s.caller_path.clone());
                     }
-                } else if explicit.iter().any(|p| p == &s.caller_path) {
-                    skipped_explicit += 1;
-                } else {
-                    sites.push((ti, s));
+                }
+                let is_explicit = explicit.iter().any(|p| p == &s.caller_path);
+                match s.call {
+                    Some(call) => {
+                        let mcs = crate::acpi_scan_core::MethodCallSite {
+                            caller_path: s.caller_path.clone(),
+                            caller_name: s.caller_name.clone(),
+                            call,
+                        };
+                        if !arm_seg.is_empty() {
+                            if arm_seg.iter().any(|x| x == &s.caller_name) {
+                                if is_explicit {
+                                    explicit_cut += 1;
+                                }
+                                sites.push((ti, mcs));
+                            } else {
+                                skipped_list += 1;
+                            }
+                        } else if is_explicit {
+                            skipped_explicit += 1;
+                        } else {
+                            sites.push((ti, mcs));
+                        }
+                    }
+                    None => {
+                        // Expression/argument call: the call-edge NoOp
+                        // primitive cannot cut it. Preserved explicit
+                        // closure is fine; any non-explicit caller leaves
+                        // a live ambient call edge -> refuse fail-closed.
+                        if !is_explicit {
+                            return Err(format!(
+                                "arm_seg target {} (\\{target_disp}) has an unpatchable expression/argument call in non-explicit caller \\{} @{:#x}..{:#x} - refusing all zero writes (use full_nop baseline)",
+                                tgt.name,
+                                s.caller_path.join("."),
+                                s.start,
+                                s.end
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -733,18 +893,139 @@ fn plan_arm_seg(
                     )
                 })?;
             per[*ti].push(edit);
+            cut_sites.push((s.caller_path.clone(), s.call.start, s.call.end));
+            if !patched_callers.contains(&s.caller_path) {
+                patched_callers.push(s.caller_path.clone());
+            }
         }
         if explicit_cut > 0 && !conflict_paths.contains(&target_path) {
             conflict_paths.push(target_path.clone());
         }
+        let callers_txt = if patched_callers.is_empty() {
+            String::from("none")
+        } else {
+            patched_callers
+                .iter()
+                .map(|p| format!("\\{}", p.join(".")))
+                .collect::<Vec<String>>()
+                .join(", ")
+        };
         notes.push(format!(
-            "arm_seg target {} (path \\{}): {} call edge(s) patchable, {} explicit preserved, {} non-listed skipped",
+            "arm_seg target {} (path \\{}): {} call edge(s) patchable, {} explicit preserved, {} non-listed skipped; callers: {}",
             tgt.name,
             target_disp,
             sites.len(),
             skipped_explicit,
-            skipped_list
+            skipped_list,
+            callers_txt
         ));
+    }
+    // Pinned-list sanity: every listed caller must match at least one call
+    // site to a target (typos refuse); a name matching multiple scopes is
+    // reported with the full paths (ambiguity warning).
+    if !arm_seg.is_empty() {
+        for (entry, paths) in &entry_matches {
+            if paths.is_empty() {
+                return Err(format!(
+                    "arm_seg caller list entry '{entry}' matched no call site to any selected target (typo or out-of-scope caller) - refusing all zero writes"
+                ));
+            }
+            if paths.len() > 1 {
+                let list = paths
+                    .iter()
+                    .map(|p| format!("\\{}", p.join(".")))
+                    .collect::<Vec<String>>()
+                    .join(", ");
+                warnings.push(format!(
+                    "arm_seg caller list entry '{entry}' matches {} distinct caller paths: {list} - verify the intended scope before writing",
+                    paths.len()
+                ));
+            }
+        }
+    }
+    // Residual ambient reachability over the planned edited graph (auto
+    // mode only: a pinned caller list intentionally leaves non-listed
+    // callers live). Any non-explicit method that can still reach a
+    // selected target through uncut invocation edges is an ambient relock
+    // path (e.g. an ambient caller sharing a wrapper method that is in the
+    // explicit closure) -> refuse fail-closed.
+    if auto_mode {
+        let cut = |caller: &[String], start: usize, end: usize| -> bool {
+            cut_sites
+                .iter()
+                .any(|(c, a, b)| c.as_slice() == caller && *a == start && *b == end)
+        };
+        // Reverse candidate-filtered BFS: only methods whose body contains
+        // the current node's final NameSeg are parsed (same candidate
+        // discipline as call_sites_to_path; unrelated malformed methods are
+        // not pulled into the analysis).
+        let mut next_of: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        let mut queue: Vec<Vec<String>> = Vec::new();
+        for t in &target_paths {
+            if !seen.contains(t) {
+                seen.push(t.clone());
+                queue.push(t.clone());
+            }
+        }
+        let mut qi = 0usize;
+        let mut found: Option<Vec<Vec<String>>> = None;
+        while qi < queue.len() && found.is_none() {
+            let cur = queue[qi].clone();
+            qi += 1;
+            for (ti, idx) in indexes.iter().enumerate() {
+                let sites = idx.all_calls_to_path(&cur).map_err(|e| {
+                    format!("arm_seg residual check for \\{} table {ti}: {e}", cur.join("."))
+                })?;
+                for s in sites {
+                    if let Some(call) = &s.call {
+                        if cut(&s.caller_path, call.start, call.end) {
+                            continue;
+                        }
+                    }
+                    let pred = s.caller_path;
+                    if !next_of.iter().any(|(p, _)| p == &pred) {
+                        next_of.push((pred.clone(), cur.clone()));
+                    }
+                    let is_explicit = explicit.iter().any(|p| p == &pred);
+                    let is_target = target_paths.iter().any(|t| t == &pred);
+                    if !is_explicit && !is_target {
+                        let mut path: Vec<Vec<String>> = vec![pred.clone()];
+                        let mut at = pred.clone();
+                        while !target_paths.contains(&at) {
+                            let Some((_, nxt)) = next_of.iter().find(|(p, _)| p == &at)
+                            else {
+                                break;
+                            };
+                            at = nxt.clone();
+                            path.push(at.clone());
+                            if path.len() > MAX_EXPLICIT_METHODS * 2 {
+                                break;
+                            }
+                        }
+                        found = Some(path);
+                        break;
+                    }
+                    if !seen.contains(&pred) {
+                        seen.push(pred.clone());
+                        queue.push(pred);
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+        }
+        if let Some(path) = found {
+            let disp = path
+                .iter()
+                .map(|p| format!("\\{}", p.join(".")))
+                .collect::<Vec<String>>()
+                .join(" -> ");
+            return Err(format!(
+                "arm_seg residual ambient path remains: {disp} (non-explicit caller reaches a selected target through uncut invocation edges) - refusing all zero writes"
+            ));
+        }
     }
     if !conflict_paths.is_empty() {
         warnings.push(format_explicit_conflict_warning(

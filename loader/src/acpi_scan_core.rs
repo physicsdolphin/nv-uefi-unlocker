@@ -37,7 +37,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 #[path = "acpi_call_core.rs"]
-mod acpi_call_core;
+pub(crate) mod acpi_call_core;
 pub use acpi_call_core::MethodCallSite;
 
 // ---------------------------------------------------------------------------
@@ -45,15 +45,23 @@ pub use acpi_call_core::MethodCallSite;
 // heuristic.
 // ---------------------------------------------------------------------------
 pub const MAX_CONTAINERS: usize = 2048;
-pub const MAX_RAW_CONTAINERS: usize = 2048;
-pub const MAX_METHODS: usize = 1024;
+pub const MAX_RAW_CONTAINERS: usize = 32768; // 16x headroom for large multi-GPU servers
+pub const MAX_METHODS: usize = 8192;
 pub const MAX_ADR_ENTRIES: usize = 256;
-pub const MAX_TARGETS: usize = 32;
+/// Raw NameOp constant scan cap (Q60): a malformed 1 MiB table can pack
+/// thousands of NameSeg+Dword shapes; refuse instead of unbounded alloc.
+pub const MAX_NAMED_NAMES: usize = 16384;
+/// Strong-anchor path cap (Q68): raised from MAX_TARGETS to 256;
+/// reaching it is an advisory warning, never a refusal. At 8 GPUs this
+/// still allows 32 anchor paths per GPU.
+pub const MAX_ANCHORS: usize = 256;
+/// Classification target cap: 8 GPUs x up to 8 targets per GPU.
+pub const MAX_TARGETS: usize = 64;
 pub const MAX_BODY_REFS: usize = 64;
 pub const MAX_PATH_SEGS: usize = 16;
 pub const MAX_CHAIN: usize = 24;
 pub const WALK_DEPTH: usize = 16;
-pub const MAX_TABLE: usize = 1024 * 1024;
+pub const MAX_TABLE: usize = 16 * 1024 * 1024; // 16x headroom for large server DSDTs
 
 const METHOD_OP: u8 = 0x14;
 const NAME_OP: u8 = 0x08;
@@ -107,6 +115,9 @@ pub enum ScanError {
     Ambiguous,
     NotFound,
     Caps,
+    /// Call locator (edit call ...) failure with the exact walker or
+    /// selection reason, preserved instead of flattened to Ambiguous.
+    Call(&'static str),
 }
 
 // ---------------------------------------------------------------------------
@@ -115,7 +126,7 @@ pub enum ScanError {
 
 /// (length including marker, offset of first content byte). ACPI 6.x
 /// 20.2.4.3.
-fn pkg_length(b: &[u8], at: usize) -> Option<(usize, usize)> {
+pub(crate) fn pkg_length(b: &[u8], at: usize) -> Option<(usize, usize)> {
     let lead = *b.get(at)?;
     let n = (lead >> 6) as usize;
     if at + n >= b.len() {
@@ -131,7 +142,7 @@ fn pkg_length(b: &[u8], at: usize) -> Option<(usize, usize)> {
     Some((v, at + n + 1))
 }
 
-fn is_name_seg(s: &[u8]) -> bool {
+pub(crate) fn is_name_seg(s: &[u8]) -> bool {
     s.len() == 4
         && s.iter()
             .all(|&c| (0x41..=0x5A).contains(&c) || (0x30..=0x39).contains(&c) || c == 0x5F)
@@ -153,6 +164,7 @@ pub fn parse_name(b: &[u8], off: usize) -> Option<(String, usize)> {
         o += 1;
     }
     while *b.get(o)? == 0x5E {
+        prefix.push('^');
         o += 1;
     }
     match *b.get(o)? {
@@ -606,23 +618,1236 @@ pub struct Method {
     pub flags: u8,
 }
 
-fn scan_methods(b: &[u8]) -> Vec<Method> {
-    let mut out = Vec::new();
-    for off in 36..b.len().saturating_sub(6) {
-        if b[off] != METHOD_OP {
-            continue;
+struct MethodScanState {
+    out: Vec<Method>,
+    truncated: bool,
+    /// Opaque-span cap hit: structural filtering is incomplete and the
+    /// raw fallback could accept fake definitions inside unrecorded data.
+    opaque_truncated: bool,
+    /// Byte spans that are structural non-opcode-stream data (method
+    /// package spans, container/definition headers, Buffer/Package/String
+    /// payloads, Field/IndexField/BankField payloads, skipped conditional
+    /// predicates) - the raw fallback scan must never accept a fake 0x14
+    /// inside any of them.
+    opaque: Vec<(usize, usize)>,
+    /// Conservative final-NameSeg -> argc map for expression skipping
+    /// (External MethodObj declarations + Method definitions seen so far).
+    arities: Vec<(String, u8)>,
+    /// Known non-method object final NameSegs (Name/Alias/OpRegion/Field
+    /// elements/External non-method/containers) collected structurally;
+    /// the call walker uses this to prove an unresolved expression
+    /// NameString is data, never guessing zero args for an unknown call.
+    data_segs: Vec<String>,
+    /// Structural NameOp constant values (Q65): collected only from the
+    /// term-list walk (never from opaque Method/Buffer/String/predicate
+    /// payloads), so fake Name(_ADR,...) bytes cannot anchor a GPU.
+    named: Vec<(String, Vec<u64>, usize)>,
+    named_truncated: bool,
+}
+
+fn data_note(st: &mut MethodScanState, name: &str) {
+    let last = name
+        .rsplit('.')
+        .next()
+        .unwrap_or(name)
+        .trim_start_matches(['\\', '^']);
+    if last.len() == 4
+        && is_name_seg(last.as_bytes())
+        && !st.data_segs.iter().any(|s| s == last)
+        && st.data_segs.len() < MAX_METHODS
+    {
+        st.data_segs.push(String::from(last));
+    }
+}
+
+/// Parse a Field/IndexField/BankField field list starting at `p` up to
+/// `stop`, recording named field units. Returns false on a malformed list
+/// (the caller still treats the whole package opaque).
+fn collect_field_names(b: &[u8], mut p: usize, stop: usize, st: &mut MethodScanState) -> bool {
+    while p < stop {
+        let x = b[p];
+        match x {
+            0x00 => {
+                // ReservedField: 0x00 PkgLength (value = bit count; skip
+                // only the encoded PkgLength bytes)
+                let Some((_bits, next)) = pkg_length(b, p + 1) else { return false };
+                p = next;
+            }
+            0x01 => p = p.saturating_add(3), // AccessField
+            0x02 => {
+                p += 1;
+                if p >= stop {
+                    return false;
+                }
+                if b[p] == BUFFER_OP {
+                    let Some((len, _c)) = pkg_length(b, p + 1) else { return false };
+                    p = p.checked_add(1 + len).unwrap_or(usize::MAX);
+                } else {
+                    let Some((name, nlen)) = parse_name(b, p) else { return false };
+                    if !name.is_empty() {
+                        data_note(st, &name);
+                    }
+                    p = p.checked_add(nlen).unwrap_or(usize::MAX);
+                }
+            }
+            0x03 => p = p.saturating_add(4), // ExtendedAccessField
+            _ => {
+                if p + 4 > stop || !is_name_seg(&b[p..p + 4]) {
+                    return false;
+                }
+                let name = seg_str(&b[p..p + 4]);
+                data_note(st, &name);
+                p += 4;
+                let Some((_bits, next)) = pkg_length(b, p) else { return false };
+                p = next;
+            }
         }
-        let Some((length, p)) = pkg_length(b, off + 1) else { continue };
-        if length == 0 || off + 1 + length > b.len() {
-            continue;
+        if p > stop {
+            return false;
         }
-        let stop = off + 1 + length;
-        let Some((name, nlen)) = parse_name(b, p) else { continue };
-        if name.is_empty() || p + nlen >= stop {
-            continue;
+    }
+    p == stop
+}
+
+fn arity_note(st: &mut MethodScanState, name: &str, argc: u8) {
+    let last = name
+        .rsplit('.')
+        .next()
+        .unwrap_or(name)
+        .trim_start_matches(['\\', '^']);
+    if last.len() != 4 || !is_name_seg(last.as_bytes()) {
+        return;
+    }
+    if !st.arities.iter().any(|(n, _)| n == last) && st.arities.len() < MAX_METHODS {
+        st.arities.push((String::from(last), argc));
+    }
+}
+
+fn seed_external_arities(b: &[u8], st: &mut MethodScanState) {
+    let mut off = 36usize;
+    while off + 6 <= b.len() {
+        if b[off] == EXTERNAL_OP {
+            if let Some((name, nlen)) = parse_name(b, off + 1) {
+                if off + 1 + nlen + 2 <= b.len() {
+                    let typ = b[off + 1 + nlen];
+                    let argc = b[off + 1 + nlen + 1];
+                    if typ == 8 && argc <= 7 {
+                        arity_note(st, &name, argc);
+                    }
+                    off += 1 + nlen + 2;
+                    continue;
+                }
+            }
         }
-        if out.len() < MAX_METHODS {
-            out.push(Method {
+        off += 1;
+    }
+}
+
+const MAX_OPAQUE_RANGES: usize = 16384;
+
+fn push_opaque(st: &mut MethodScanState, start: usize, end: usize) {
+    if start < end {
+        if st.opaque.len() < MAX_OPAQUE_RANGES {
+            st.opaque.push((start, end));
+        } else {
+            st.opaque_truncated = true;
+        }
+    }
+}
+
+fn is_opaque(off: usize, opaque: &[(usize, usize)]) -> bool {
+    opaque.iter().any(|&(s, e)| s <= off && off < e)
+}
+
+fn overlaps_opaque(start: usize, end: usize, opaque: &[(usize, usize)]) -> bool {
+    opaque.iter().any(|&(s, e)| start < e && s < end)
+}
+
+/// `skip_term_arg` twin that records Buffer/Package/String payload spans as
+/// opaque for the method scan. The returned end must stay within the
+/// enclosing term-list/package `limit`: a malformed Name/term must not
+/// cross a container boundary and manufacture a fake definition.
+fn skip_term_arg_marked(
+    b: &[u8],
+    off: usize,
+    limit: usize,
+    st: &mut MethodScanState,
+) -> Option<usize> {
+    if off >= limit || off >= b.len() {
+        return None;
+    }
+    let x = b[off];
+    let end = match x {
+        BYTE_OP => off + 2,
+        WORD_OP => off + 3,
+        DWORD_OP => off + 5,
+        QWORD_OP => off + 9,
+        STRING_OP => {
+            let mut e = off + 1;
+            loop {
+                if e >= limit {
+                    return None;
+                }
+                match b.get(e) {
+                    None => return None,
+                    Some(0x00) => break e + 1,
+                    Some(_) => e += 1,
+                }
+            }
+        }
+        BUFFER_OP | PACKAGE_OP => {
+            let pl = pkg_length(b, off + 1)?;
+            let e = off.checked_add(1 + pl.0)?;
+            if e > limit {
+                return None;
+            }
+            e
+        }
+        0x00..=0x06 => off + 1,
+        0x60..=0x6E => off + 1,
+        EXT_OP if *b.get(off + 1)? == 0x30 || *b.get(off + 1)? == 0x31 => off + 2,
+        _ => {
+            let (_name, nlen) = parse_name(b, off)?;
+            off.checked_add(nlen)?
+        }
+    };
+    if end > limit || end > b.len() || end <= off {
+        return None;
+    }
+    if matches!(x, STRING_OP | BUFFER_OP | PACKAGE_OP) {
+        push_opaque(st, off, end);
+    }
+    Some(end)
+}
+
+/// Capture a NameOp's integer constant shape structurally (Q65): direct
+/// Word/Dword constants, or top-level Dword elements of a Package. Package
+/// elements are walked structurally (nested Buffer/String/Package payloads
+/// are skipped, never raw-scanned), so fake Dword bytes inside a Buffer or
+/// String cannot supply an _ADR value. Returns None for other data shapes.
+fn capture_name_const_values(
+    b: &[u8],
+    voff: usize,
+    limit: usize,
+    st: &mut MethodScanState,
+) -> Option<Vec<u64>> {
+    if voff >= limit {
+        return None;
+    }
+    match b[voff] {
+        WORD_OP if voff + 3 <= limit => {
+            let v = u16::from_le_bytes(b[voff + 1..voff + 3].try_into().unwrap()) as u64;
+            Some(vec![v])
+        }
+        DWORD_OP if voff + 5 <= limit => {
+            let v = u32::from_le_bytes(b[voff + 1..voff + 5].try_into().unwrap()) as u64;
+            Some(vec![v])
+        }
+        PACKAGE_OP => {
+            let (length, p) = pkg_length(b, voff + 1)?;
+            if length == 0 {
+                return None;
+            }
+            let end = voff.checked_add(1 + length)?;
+            if end > limit || end > b.len() || p >= end {
+                return None;
+            }
+            // p = NumElements byte; package elements start at p + 1.
+            let mut vals: Vec<u64> = Vec::new();
+            let mut i = p + 1;
+            while i < end {
+                if b[i] == DWORD_OP && i + 5 <= end {
+                    let v = u32::from_le_bytes(b[i + 1..i + 5].try_into().unwrap()) as u64;
+                    vals.push(v);
+                    i += 5;
+                } else {
+                    let n = skip_term_arg_marked(b, i, end, st)?;
+                    if n <= i || n > end {
+                        return None;
+                    }
+                    i = n;
+                }
+            }
+            if vals.is_empty() { None } else { Some(vals) }
+        }
+        _ => None,
+    }
+}
+
+fn opaque_range_push(
+    opaque: &mut Vec<(usize, usize)>,
+    truncated: &mut bool,
+    start: usize,
+    end: usize,
+) {
+    if start < end {
+        if opaque.len() < MAX_OPAQUE_RANGES {
+            opaque.push((start, end));
+        } else {
+            *truncated = true;
+        }
+    }
+}
+
+/// TermArg/expression skipper used to find the predicate boundary of
+/// top-level If/While packages without raw-scanning predicate bytes.
+/// Method arity comes from a conservative final-NameSeg map seeded with
+/// External MethodObj declarations + already-seen Method definitions; an
+/// unknown NameString is treated as zero-arg data. Any parse failure makes
+/// the caller mark the whole conditional package opaque (fail closed).
+struct ExprSkip<'a, 'b> {
+    b: &'a [u8],
+    arities: &'b [(String, u8)],
+    opaque: &'b mut Vec<(usize, usize)>,
+    opaque_truncated: &'b mut bool,
+    pos: usize,
+}
+
+const EXPR_SKIP_DEPTH: usize = 48;
+
+impl<'a, 'b> ExprSkip<'a, 'b> {
+    fn byte(&self, limit: usize) -> Option<u8> {
+        if self.pos >= limit {
+            None
+        } else {
+            self.b.get(self.pos).copied()
+        }
+    }
+
+    fn skip(&mut self, n: usize, limit: usize) -> Option<()> {
+        let end = self.pos.checked_add(n)?;
+        if end > limit {
+            return None;
+        }
+        self.pos = end;
+        Some(())
+    }
+
+    fn pkg(&self, at: usize, limit: usize) -> Option<(usize, usize)> {
+        let (len, p) = pkg_length(self.b, at)?;
+        if len == 0 {
+            return None;
+        }
+        let end = at.checked_add(len)?;
+        if end > limit || p > end {
+            return None;
+        }
+        Some((p, end))
+    }
+
+    fn skip_pkg(&mut self, at: usize, limit: usize) -> Option<()> {
+        let (_p, end) = self.pkg(at, limit)?;
+        self.pos = end;
+        Some(())
+    }
+
+    fn skip_string(&mut self, limit: usize) -> Option<()> {
+        let start = self.pos;
+        self.skip(1, limit)?;
+        while self.pos < limit {
+            let c = self.b[self.pos];
+            self.pos += 1;
+            if c == 0 {
+                opaque_range_push(self.opaque, self.opaque_truncated, start, self.pos);
+                return Some(());
+            }
+        }
+        None
+    }
+
+    fn skip_name_advance(&mut self, limit: usize) -> Option<String> {
+        let (name, nlen) = parse_name(self.b, self.pos)?;
+        if name.is_empty() {
+            return None;
+        }
+        if self.pos.checked_add(nlen)? > limit {
+            return None;
+        }
+        self.pos += nlen;
+        Some(name)
+    }
+
+    fn skip_name_invocation(&mut self, limit: usize, depth: usize) -> Option<()> {
+        if depth >= EXPR_SKIP_DEPTH {
+            return None;
+        }
+        let name = self.skip_name_advance(limit)?;
+        let last = name.rsplit('.').next().unwrap_or(&name);
+        let argc = self
+            .arities
+            .iter()
+            .find(|(n, _)| n == last)
+            .map(|&(_, a)| a.min(7) as usize)
+            .unwrap_or(0);
+        for _ in 0..argc {
+            self.skip_expr(limit, depth + 1)?;
+        }
+        Some(())
+    }
+
+    fn skip_super_name(&mut self, limit: usize, depth: usize) -> Option<()> {
+        if depth >= EXPR_SKIP_DEPTH {
+            return None;
+        }
+        let x = self.byte(limit)?;
+        match x {
+            0x00 | 0x60..=0x6E => {
+                self.pos += 1;
+                Some(())
+            }
+            0x5B => {
+                if self.b.get(self.pos + 1) != Some(&0x31) {
+                    return None;
+                }
+                self.skip(2, limit)
+            }
+            0x71 | 0x83 => {
+                self.pos += 1;
+                self.skip_super_name(limit, depth + 1)
+            }
+            0x88 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)
+            }
+            _ if acpi_call_core::is_name_start(x) => {
+                self.skip_name_advance(limit).map(|_| ())
+            }
+            _ => None,
+        }
+    }
+
+    fn skip_target(&mut self, limit: usize, depth: usize) -> Option<()> {
+        if self.byte(limit)? == 0x00 {
+            self.pos += 1;
+            Some(())
+        } else {
+            self.skip_super_name(limit, depth)
+        }
+    }
+
+    fn skip_simple_name(&mut self, limit: usize, depth: usize) -> Option<()> {
+        let x = self.byte(limit)?;
+        if (0x60..=0x6E).contains(&x) {
+            self.pos += 1;
+            Some(())
+        } else if x == 0x5B && self.b.get(self.pos + 1) == Some(&0x31) {
+            self.skip(2, limit)
+        } else if acpi_call_core::is_name_start(x) {
+            let _ = depth;
+            self.skip_name_advance(limit).map(|_| ())
+        } else {
+            None
+        }
+    }
+
+    fn skip_package(&mut self, limit: usize, depth: usize) -> Option<()> {
+        let at = self.pos + 1;
+        let (p, pstop) = self.pkg(at, limit)?;
+        self.pos = p;
+        self.skip(1, pstop)?; // NumElements
+        while self.pos < pstop {
+            let before = self.pos;
+            self.skip_data_object(pstop, depth + 1)?;
+            if self.pos <= before {
+                return None;
+            }
+        }
+        if self.pos != pstop {
+            return None;
+        }
+        Some(())
+    }
+
+    fn skip_var_package(&mut self, limit: usize, depth: usize) -> Option<()> {
+        let at = self.pos + 1;
+        let (p, pstop) = self.pkg(at, limit)?;
+        self.pos = p;
+        self.skip_expr(pstop, depth + 1)?;
+        while self.pos < pstop {
+            let before = self.pos;
+            self.skip_data_object(pstop, depth + 1)?;
+            if self.pos <= before {
+                return None;
+            }
+        }
+        if self.pos != pstop {
+            return None;
+        }
+        Some(())
+    }
+
+    fn skip_data_object(&mut self, limit: usize, depth: usize) -> Option<()> {
+        if depth >= EXPR_SKIP_DEPTH {
+            return None;
+        }
+        let x = self.byte(limit)?;
+        match x {
+            0x00 | 0x01 | 0xFF => {
+                self.pos += 1;
+                Some(())
+            }
+            0x0A => self.skip(2, limit),
+            0x0B => self.skip(3, limit),
+            0x0C => self.skip(5, limit),
+            0x0E => self.skip(9, limit),
+            0x0D => self.skip_string(limit),
+            0x11 => {
+                let at = self.pos + 1;
+                let (p, pstop) = self.pkg(at, limit)?;
+                self.pos = p;
+                self.skip_expr(pstop, depth + 1)?;
+                self.pos = pstop;
+                Some(())
+            }
+            0x12 => self.skip_package(limit, depth),
+            0x13 => self.skip_var_package(limit, depth),
+            0x5B if matches!(self.b.get(self.pos + 1), Some(0x30) | Some(0x31) | Some(0x33)) => {
+                self.skip(2, limit)
+            }
+            _ if acpi_call_core::is_name_start(x) => {
+                self.skip_name_advance(limit).map(|_| ())
+            }
+            _ => None,
+        }
+    }
+
+    fn skip_expr(&mut self, limit: usize, depth: usize) -> Option<()> {
+        if depth >= EXPR_SKIP_DEPTH {
+            return None;
+        }
+        let x = self.byte(limit)?;
+        if acpi_call_core::is_name_start(x) {
+            return self.skip_name_invocation(limit, depth);
+        }
+        match x {
+            0x00 | 0x01 | 0xFF | 0x60..=0x6E => {
+                self.pos += 1;
+                Some(())
+            }
+            0x0A => self.skip(2, limit),
+            0x0B => self.skip(3, limit),
+            0x0C => self.skip(5, limit),
+            0x0E => self.skip(9, limit),
+            0x0D => self.skip_string(limit),
+            0x11 => {
+                let at = self.pos + 1;
+                let (p, pstop) = self.pkg(at, limit)?;
+                self.pos = p;
+                self.skip_expr(pstop, depth + 1)?;
+                self.pos = pstop;
+                Some(())
+            }
+            0x12 => self.skip_package(limit, depth),
+            0x13 => self.skip_var_package(limit, depth),
+            0x70 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_super_name(limit, depth + 1)
+            }
+            0x71 => {
+                self.pos += 1;
+                self.skip_super_name(limit, depth + 1)
+            }
+            0x72 | 0x73 | 0x74 | 0x77 | 0x79 | 0x7A | 0x7B | 0x7C | 0x7D | 0x7E
+            | 0x7F | 0x84 | 0x85 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)
+            }
+            0x75 | 0x76 => {
+                self.pos += 1;
+                self.skip_super_name(limit, depth + 1)
+            }
+            0x78 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)
+            }
+            0x80 | 0x81 | 0x82 | 0x96 | 0x97 | 0x98 | 0x99 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)
+            }
+            0x83 | 0x87 | 0x8E => {
+                self.pos += 1;
+                self.skip_super_name(limit, depth + 1)
+            }
+            0x88 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)
+            }
+            0x89 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip(1, limit)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip(1, limit)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)
+            }
+            0x8A | 0x8B | 0x8C | 0x8D | 0x8F => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_name_advance(limit).map(|_| ())
+            }
+            0x90 | 0x91 | 0x93 | 0x94 | 0x95 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)
+            }
+            0x92 => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)
+            }
+            0x9C => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)
+            }
+            0x9D => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_simple_name(limit, depth + 1)
+            }
+            0x9E => {
+                self.pos += 1;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_expr(limit, depth + 1)?;
+                self.skip_target(limit, depth + 1)
+            }
+            0x5B => {
+                let sub = *self.b.get(self.pos + 1)?;
+                match sub {
+                    0x30 | 0x31 | 0x33 => self.skip(2, limit),
+                    0x12 => {
+                        self.skip(2, limit)?;
+                        self.skip_super_name(limit, depth + 1)?;
+                        self.skip_target(limit, depth + 1)
+                    }
+                    0x13 => {
+                        self.skip(2, limit)?;
+                        self.skip_expr(limit, depth + 1)?;
+                        self.skip_expr(limit, depth + 1)?;
+                        self.skip_expr(limit, depth + 1)?;
+                        self.skip_name_advance(limit).map(|_| ())
+                    }
+                    0x1F => {
+                        self.skip(2, limit)?;
+                        for _ in 0..6 {
+                            self.skip_expr(limit, depth + 1)?;
+                        }
+                        Some(())
+                    }
+                    0x20 => {
+                        self.skip(2, limit)?;
+                        self.skip_name_advance(limit)?;
+                        self.skip_target(limit, depth + 1)
+                    }
+                    0x21 | 0x22 => {
+                        self.skip(2, limit)?;
+                        self.skip_expr(limit, depth + 1)
+                    }
+                    0x23 => {
+                        self.skip(2, limit)?;
+                        self.skip_super_name(limit, depth + 1)?;
+                        self.skip(2, limit)
+                    }
+                    0x24 => {
+                        self.skip(2, limit)?;
+                        self.skip_super_name(limit, depth + 1)
+                    }
+                    0x25 => {
+                        self.skip(2, limit)?;
+                        self.skip_super_name(limit, depth + 1)?;
+                        self.skip_expr(limit, depth + 1)
+                    }
+                    0x26 | 0x27 | 0x2A => {
+                        self.skip(2, limit)?;
+                        self.skip_super_name(limit, depth + 1)
+                    }
+                    0x28 | 0x29 => {
+                        self.skip(2, limit)?;
+                        self.skip_expr(limit, depth + 1)?;
+                        self.skip_target(limit, depth + 1)
+                    }
+                    0x32 => {
+                        self.skip(2, limit)?;
+                        self.skip(5, limit)?;
+                        self.skip_expr(limit, depth + 1)
+                    }
+                    0x01 => {
+                        self.skip(2, limit)?;
+                        self.skip_name_advance(limit)?;
+                        self.skip(1, limit)
+                    }
+                    0x02 => {
+                        self.skip(2, limit)?;
+                        self.skip_name_advance(limit).map(|_| ())
+                    }
+                    0x80 => {
+                        self.skip(2, limit)?;
+                        self.skip_name_advance(limit)?;
+                        self.skip(1, limit)?;
+                        self.skip_expr(limit, depth + 1)?;
+                        self.skip_expr(limit, depth + 1)
+                    }
+                    0x81 | 0x86 | 0x87 => {
+                        let at = self.pos + 2;
+                        self.skip_pkg(at, limit)
+                    }
+                    0x82 | 0x83 | 0x84 | 0x85 => {
+                        let at = self.pos + 2;
+                        let (_p, end) = self.pkg(at, limit)?;
+                        opaque_range_push(self.opaque, self.opaque_truncated, self.pos, end);
+                        self.pos = end;
+                        Some(())
+                    }
+                    0x88 => {
+                        self.skip(2, limit)?;
+                        self.skip_name_advance(limit)?;
+                        self.skip_expr(limit, depth + 1)?;
+                        self.skip_expr(limit, depth + 1)?;
+                        self.skip_expr(limit, depth + 1)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Skip one expression starting at `off` inside [off, limit), marking
+/// string/buffer payload spans opaque. Returns the position after the
+/// expression.
+fn skip_expr_marked(
+    b: &[u8],
+    off: usize,
+    limit: usize,
+    arities: &[(String, u8)],
+    opaque: &mut Vec<(usize, usize)>,
+    opaque_truncated: &mut bool,
+) -> Option<usize> {
+    if off >= limit {
+        return None;
+    }
+    let mut s = ExprSkip {
+        b,
+        arities,
+        opaque,
+        opaque_truncated,
+        pos: off,
+    };
+    s.skip_expr(limit, 0)?;
+    if s.pos <= limit { Some(s.pos) } else { None }
+}
+
+/// Structural term-list walk for MethodOp definitions. Mirrors
+/// walk_containers's opcode knowledge, but records methods and opaque spans
+/// instead of containers. Method packages are skipped whole (nested 0x14
+/// bytes inside a method body are data, e.g. Y9000K `RD3C` inside `_S0W`).
+fn walk_method_defs(
+    b: &[u8],
+    start: usize,
+    end: usize,
+    depth: usize,
+    lenient: bool,
+    st: &mut MethodScanState,
+) -> bool {
+    let mut off = start;
+    let mut degraded = false;
+    while off < end {
+        let x = b[off];
+        if x == EXT_OP && off + 1 < end {
+            let sub = b[off + 1];
+            if matches!(sub, EXT_DEVICE | EXT_THERMALZONE | EXT_PROCESSOR | EXT_POWERRES) {
+                let Some((length, p)) = pkg_length(b, off + 2) else {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                };
+                let stop = off + 2 + length;
+                if stop > end {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                }
+                let Some((name, nlen)) = parse_name(b, p) else {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                };
+                let bare = name.trim_start_matches(['\\', '^']);
+                if bare.len() != 4 || !is_name_seg(bare.as_bytes()) {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                }
+                let cs = p + nlen + container_tail(sub);
+                if cs > stop {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                }
+                data_note(st, &name);
+                push_opaque(st, off, cs);
+                if depth < WALK_DEPTH {
+                    degraded |= walk_method_defs(b, cs, stop, depth + 1, lenient, st);
+                }
+                off = stop;
+            } else if matches!(sub, EXT_OPREGION | EXT_FIELD | EXT_INDEXFIELD | EXT_BANKFIELD) {
+                if sub == EXT_OPREGION {
+                    let Some((name, nlen)) = parse_name(b, off + 2) else {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    };
+                    data_note(st, &name);
+                    let Some(e) = skip_term_arg_marked(b, off + 2 + nlen + 1, end, st) else {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    };
+                    let Some(e2) = skip_term_arg_marked(b, e, end, st) else {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    };
+                    if e2 > end {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    }
+                    push_opaque(st, off, e2);
+                    off = e2;
+                } else {
+                    let Some((length, p)) = pkg_length(b, off + 2) else {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    };
+                    let stop = off + 2 + length;
+                    if stop > end {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    }
+                    // Parse the field list to collect named field units for
+                    // the known-data whitelist; malformed lists fall back
+                    // to a conservative NameSeg token scrape.
+                    let parsed = (|| -> Option<()> {
+                        let mut q = p;
+                        match sub {
+                            EXT_FIELD => {
+                                let (name, nlen) = parse_name(b, q)?;
+                                data_note(st, &name);
+                                q += nlen;
+                            }
+                            EXT_INDEXFIELD => {
+                                let (n1, l1) = parse_name(b, q)?;
+                                data_note(st, &n1);
+                                q += l1;
+                                let (n2, l2) = parse_name(b, q)?;
+                                data_note(st, &n2);
+                                q += l2;
+                            }
+                            _ => {
+                                let (n1, l1) = parse_name(b, q)?;
+                                data_note(st, &n1);
+                                q += l1;
+                                let (n2, l2) = parse_name(b, q)?;
+                                data_note(st, &n2);
+                                q += l2;
+                                let end_bank = skip_expr_marked(
+                                    b,
+                                    q,
+                                    stop,
+                                    &st.arities,
+                                    &mut st.opaque,
+                                    &mut st.opaque_truncated,
+                                )?;
+                                q = end_bank;
+                            }
+                        }
+                        // FieldFlags ByteData
+                        if q >= stop {
+                            return None;
+                        }
+                        q += 1;
+                        if !collect_field_names(b, q, stop, st) {
+                            return None;
+                        }
+                        Some(())
+                    })();
+                    if parsed.is_none() {
+                        let mut q = p;
+                        while q + 4 <= stop {
+                            if is_name_seg(&b[q..q + 4]) {
+                                data_note(st, &seg_str(&b[q..q + 4]));
+                            }
+                            q += 1;
+                        }
+                    }
+                    push_opaque(st, off, stop);
+                    off = stop;
+                }
+            } else if sub == EXT_DATAREGION {
+                let Some((name, nlen)) = parse_name(b, off + 2) else {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                };
+                data_note(st, &name);
+                let mut e = off + 2 + nlen;
+                let mut ok = true;
+                for _ in 0..3 {
+                    match skip_term_arg_marked(b, e, end, st) {
+                        Some(n) if n <= end => e = n,
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                }
+                push_opaque(st, off, e);
+                off = e;
+            } else if sub == 0x01 || sub == 0x02 {
+                // Mutex(NameString, SyncFlags) / Event(NameString)
+                let Some((name, nlen)) = parse_name(b, off + 2) else {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                };
+                let extra = if sub == 0x01 { 1 } else { 0 };
+                let e = off + 2 + nlen + extra;
+                if e > end {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                }
+                data_note(st, &name);
+                push_opaque(st, off, e);
+                off = e;
+            } else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+        } else if x == SCOPE_OP {
+            let Some((length, p)) = pkg_length(b, off + 1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            let stop = off + 1 + length;
+            if stop > end {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            let Some((name, nlen)) = parse_name(b, p) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            let cs = p + nlen;
+            if cs > stop {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            data_note(st, &name);
+            push_opaque(st, off, cs);
+            if depth < WALK_DEPTH {
+                degraded |= walk_method_defs(b, cs, stop, depth + 1, lenient, st);
+            }
+            off = stop;
+        } else if x == METHOD_OP {
+            let Some((length, p)) = pkg_length(b, off + 1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            let stop = off + 1 + length;
+            if stop > end {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            let Some((name, nlen)) = parse_name(b, p) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            if name.is_empty() || p + nlen >= stop {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            let already = is_opaque(off, &st.opaque) || st.out.iter().any(|m| m.op_off == off);
+            if !already {
+                if st.out.len() >= MAX_METHODS {
+                    st.truncated = true;
+                } else {
+                    let flags = b[p + nlen];
+                    arity_note(st, &name, flags & 0x07);
+                    st.out.push(Method {
+                        name,
+                        op_off: off,
+                        body_start: p + nlen + 1,
+                        body_end: stop,
+                        flags,
+                    });
+                }
+            }
+            push_opaque(st, off, stop);
+            off = stop;
+        } else if x == NAME_OP {
+            let Some((name, nlen)) = parse_name(b, off + 1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            data_note(st, &name);
+            let voff = off + 1 + nlen;
+            let Some(e) = skip_term_arg_marked(b, voff, end, st) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            if let Some(vals) = capture_name_const_values(b, voff, e, st) {
+                let last = name
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&name)
+                    .trim_start_matches(['\\', '^']);
+                if last.len() == 4
+                    && is_name_seg(last.as_bytes())
+                    && !st.named.iter().any(|(_, _, o)| *o == off)
+                {
+                    if st.named.len() >= MAX_NAMED_NAMES {
+                        st.named_truncated = true;
+                    } else {
+                        st.named.push((String::from(last), vals, off));
+                    }
+                }
+            }
+            push_opaque(st, off, e);
+            off = e;
+        } else if x == ALIAS_OP {
+            let Some((n1, l1)) = parse_name(b, off + 1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            let Some((n2, l2)) = parse_name(b, off + 1 + l1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            data_note(st, &n2);
+            let e = off + 1 + l1 + l2;
+            if e > end {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            let _ = n1;
+            push_opaque(st, off, e);
+            off = e;
+        } else if x == EXTERNAL_OP {
+            let Some((name, nlen)) = parse_name(b, off + 1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            if off + 1 + nlen + 2 > end {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            let typ = b[off + 1 + nlen];
+            let argc = b[off + 1 + nlen + 1];
+            if typ == 8 && argc <= 7 {
+                arity_note(st, &name, argc);
+            } else {
+                data_note(st, &name);
+            }
+            let e = off + 1 + nlen + 2;
+            push_opaque(st, off, e);
+            off = e;
+        } else if x == IF_OP || x == WHILE_OP {
+            let Some((length, p)) = pkg_length(b, off + 1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            let stop = off + 1 + length;
+            if stop > end {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            let opaque_before = st.opaque.len();
+            let opaque_trunc_before = st.opaque_truncated;
+            let pred = skip_expr_marked(
+                b,
+                p,
+                stop,
+                &st.arities,
+                &mut st.opaque,
+                &mut st.opaque_truncated,
+            );
+            match pred {
+                Some(pred) if pred <= stop => {
+                    push_opaque(st, off, pred);
+                    if depth < WALK_DEPTH {
+                        degraded |= walk_method_defs(b, pred, stop, depth + 1, true, st);
+                    }
+                }
+                _ => {
+                    // Predicate not structurally skippable: treat the whole
+                    // conditional package as opaque (no method discovery
+                    // inside it) instead of raw-scanning its predicate bytes.
+                    st.opaque.truncate(opaque_before);
+                    st.opaque_truncated = opaque_trunc_before;
+                    push_opaque(st, off, stop);
+                    degraded = true;
+                }
+            }
+            off = stop;
+        } else if x == ELSE_OP {
+            let Some((length, p)) = pkg_length(b, off + 1) else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            };
+            let stop = off + 1 + length;
+            if stop > end {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            push_opaque(st, off, p);
+            if depth < WALK_DEPTH {
+                degraded |= walk_method_defs(b, p, stop, depth + 1, true, st);
+            }
+            off = stop;
+        } else if x == STRING_OP {
+            let mut e = off + 1;
+            loop {
+                match b.get(e) {
+                    None => {
+                        degraded = true;
+                        if lenient { e = off + 1; break; }
+                        e = end;
+                        break;
+                    }
+                    Some(0x00) => {
+                        e += 1;
+                        break;
+                    }
+                    Some(_) => e += 1,
+                }
+            }
+            if e <= end {
+                push_opaque(st, off, e);
+                off = e.max(off + 1);
+            } else {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+        } else {
+            degraded = true;
+            if lenient { off += 1; continue; }
+            break;
+        }
+    }
+    degraded
+}
+
+/// Structural MethodOp + NameOp scan with an opaque-range filter over the
+/// fallback byte scan. Returns (methods in file order, method cap-hit flag,
+/// known data NameSegs, structural named constants, named scan cap-hit
+/// flag). `TableScan` and the call walker share this one hardener and one
+/// `MAX_METHODS` cap (`MAX_METHODS == MAX_ALL_METHODS == 8192`); callers must
+/// refuse/flag when `truncated` is true instead of silently losing targets.
+pub(super) fn scan_methods_checked(
+    b: &[u8],
+) -> (
+    Vec<Method>,
+    bool,
+    bool,
+    Vec<String>,
+    Vec<(String, Vec<u64>, usize)>,
+    bool,
+) {
+    let mut st = MethodScanState {
+        out: Vec::new(),
+        truncated: false,
+        opaque_truncated: false,
+        opaque: Vec::new(),
+        arities: Vec::new(),
+        data_segs: Vec::new(),
+        named: Vec::new(),
+        named_truncated: false,
+    };
+    if b.len() >= 36 {
+        seed_external_arities(b, &mut st);
+        let degraded = walk_method_defs(b, 36, b.len(), 0, false, &mut st);
+        if degraded {
+            // Lenient resync pass over the whole table: recovers methods
+            // and named data definitions in the tail after the strict
+            // walk degraded (conditional predicates, vendor ops).
+            walk_method_defs(b, 36, b.len(), 0, true, &mut st);
+        }
+    }
+    if !st.truncated && b.len() >= 6 {
+        for off in 36..b.len().saturating_sub(6) {
+            if b[off] != METHOD_OP || is_opaque(off, &st.opaque) {
+                continue;
+            }
+            let Some((length, p)) = pkg_length(b, off + 1) else { continue };
+            if length == 0 {
+                continue;
+            }
+            let stop = off + 1 + length;
+            if stop > b.len() {
+                continue;
+            }
+            let Some((name, nlen)) = parse_name(b, p) else { continue };
+            if name.is_empty() || p + nlen >= stop {
+                continue;
+            }
+            // A raw fallback candidate may not overlap any recorded opaque
+            // span (fake 0x14 inside a Buffer/String/method/header) and may
+            // not be a duplicate of a structural method.
+            if overlaps_opaque(off, stop, &st.opaque)
+                || st.out.iter().any(|m| m.op_off == off)
+            {
+                continue;
+            }
+            if st.out.len() >= MAX_METHODS {
+                st.truncated = true;
+                break;
+            }
+            st.out.push(Method {
                 name,
                 op_off: off,
                 body_start: p + nlen + 1,
@@ -631,58 +1856,15 @@ fn scan_methods(b: &[u8]) -> Vec<Method> {
             });
         }
     }
-    out
-}
-
-/// NameOp sites: (name, values, op_off) in the shapes an _ADR takes.
-fn scan_named_names(b: &[u8]) -> Vec<(String, Vec<u64>, usize)> {
-    let mut out = Vec::new();
-    let mut off = 36usize;
-    while off + 8 <= b.len() {
-        if b[off] != NAME_OP {
-            off += 1;
-            continue;
-        }
-        let Some(seg) = b.get(off + 1..off + 5) else { break };
-        if !is_name_seg(seg) {
-            off += 1;
-            continue;
-        }
-        let nm = seg_str(seg);
-        let lead = b[off + 5];
-        if lead == DWORD_OP && off + 10 <= b.len() {
-            let v = u32::from_le_bytes(b[off + 6..off + 10].try_into().unwrap()) as u64;
-            out.push((nm, vec![v], off));
-            off += 10;
-        } else if lead == WORD_OP && off + 8 <= b.len() {
-            let v = u16::from_le_bytes(b[off + 6..off + 8].try_into().unwrap()) as u64;
-            out.push((nm, vec![v], off));
-            off += 8;
-        } else if lead == PACKAGE_OP {
-            if let Some((length, p)) = pkg_length(b, off + 5) {
-                let end = (off + 5 + length).min(b.len());
-                let mut vals = Vec::new();
-                let mut i = p;
-                while i + 5 <= end {
-                    if b[i] == DWORD_OP {
-                        vals.push(u32::from_le_bytes(b[i + 1..i + 5].try_into().unwrap()) as u64);
-                        i += 5;
-                    } else {
-                        i += 1;
-                    }
-                }
-                if !vals.is_empty() {
-                    out.push((nm, vals, off));
-                }
-                off += 5 + length;
-            } else {
-                off += 1;
-            }
-        } else {
-            off += 1;
-        }
-    }
-    out
+    st.out.sort_by_key(|m| m.op_off);
+    (
+        st.out,
+        st.truncated,
+        st.opaque_truncated,
+        st.data_segs,
+        st.named,
+        st.named_truncated,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -696,6 +1878,30 @@ pub struct TableScan {
     raw_objs: Vec<Container>,
     raw_bad: Vec<bool>,
     pub methods: Vec<Method>,
+    /// Method scan hit MAX_METHODS: classification output is incomplete
+    /// and must be refused (never silently lose targets on a large DSDT).
+    pub methods_truncated: bool,
+    /// Structural opaque-span filter hit MAX_OPAQUE_RANGES: raw fallback is
+    /// no longer protected from data-byte false definitions -> refuse.
+    pub opaque_truncated: bool,
+    /// Container-chain depth or scope-path segment cap truncated a path:
+    /// names could alias across distinct ACPI scopes -> refuse classification.
+    pub path_truncated: bool,
+    /// Structural NameOp constant scan hit MAX_NAMED_NAMES (Q60/Q65):
+    /// anchor inputs are incomplete -> classification must refuse.
+    pub adr_truncated: bool,
+    /// Precomputed _ADR map (Q76) and whether a new scope path past
+    /// MAX_ADR_ENTRIES was dropped (Q63): classification must refuse
+    /// (mirrors Python `adr_map_truncated`).
+    adr_entries: Vec<(Vec<String>, Vec<u64>)>,
+    adr_map_truncated: bool,
+    /// Q84B: advisory Method(_ADR) parse-failure summary (count + first).
+    adr_method_failure_count: usize,
+    adr_method_failure_first: Option<(usize, &'static str)>,
+    /// Structural non-method object final NameSegs (Name/Alias/OpRegion/
+    /// Field units/External non-method/Mutex/Event) used by the call
+    /// walker to prove unresolved expression NameStrings are data.
+    pub data_segs: Vec<String>,
     adr_names: Vec<(String, Vec<u64>, usize)>,
     /// strict walk hit an unresolvable region and the lenient tail resync
     /// covered the rest (read by the scan tier's evidence log line).
@@ -708,6 +1914,10 @@ impl TableScan {
     pub fn new(buf: Vec<u8>) -> Result<Self, ScanError> {
         if buf.len() < 36 || buf.len() > MAX_TABLE {
             return Err(ScanError::Caps);
+        }
+        let hdr_len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+        if hdr_len != buf.len() {
+            return Err(ScanError::Degrade("table header length != buffer length"));
         }
         let mut containers = Vec::new();
         let degraded = walk_containers(&buf, 36, buf.len(), 0, false, &mut containers);
@@ -723,17 +1933,34 @@ impl TableScan {
         }
         let raw_objs = raw_containers(&buf);
         let raw_bad = mark_bad(&raw_objs);
-        let methods = scan_methods(&buf);
-        let adr_names = scan_named_names(&buf);
-        Ok(TableScan {
+        let (methods, methods_truncated, opaque_truncated, data_segs, adr_names, adr_truncated) =
+            scan_methods_checked(&buf);
+        let mut scan = TableScan {
             buf,
             containers,
             raw_objs,
             raw_bad,
             methods,
+            methods_truncated,
+            opaque_truncated,
+            path_truncated: false,
+            adr_truncated,
+            adr_entries: Vec::new(),
+            adr_map_truncated: false,
+            adr_method_failure_count: 0,
+            adr_method_failure_first: None,
+            data_segs,
             adr_names,
             degraded,
-        })
+        };
+        let (entries, map_truncated, method_failures, method_first) =
+            scan.compute_adr_map();
+        scan.adr_entries = entries;
+        scan.adr_map_truncated = map_truncated;
+        scan.adr_method_failure_count = method_failures;
+        scan.adr_method_failure_first = method_first;
+        scan.path_truncated = scan.compute_path_truncated();
+        Ok(scan)
     }
 
     /// Innermost container containing `off`; preference Strict > Tail >
@@ -764,14 +1991,21 @@ impl TableScan {
         ri.map(|i| &self.raw_objs[i])
     }
 
-    /// Container chain innermost -> root, by repeated containment.
-    pub fn chain_for(&self, off: usize) -> Vec<Container> {
+    /// Container chain innermost -> root, by repeated containment, plus a
+    /// truncation flag if the MAX_CHAIN depth cap stopped an actual parent
+    /// walk (silent truncation would alias distinct scopes).
+    fn chain_for_detail(&self, off: usize) -> (Vec<Container>, bool) {
         let mut chain = Vec::new();
         let mut cur = match self.container_of(off) {
             Some(c) => c,
-            None => return chain,
+            None => return (chain, false),
         };
-        for _ in 0..MAX_CHAIN {
+        let mut truncated = false;
+        loop {
+            if chain.len() >= MAX_CHAIN {
+                truncated = true;
+                break;
+            }
             chain.push(Container {
                 kind: cur.kind,
                 name: cur.name.clone(),
@@ -798,38 +2032,129 @@ impl TableScan {
                 None => break,
             }
         }
-        chain
+        (chain, truncated)
     }
 
-    /// Fully-qualified path of a chain, root-first, as bare NameSegs.
-    /// A name starting with RootChar resets the accumulation (absolute).
-    pub fn chain_segs(chain: &[Container]) -> Vec<String> {
+    /// Container chain innermost -> root, by repeated containment.
+    pub fn chain_for(&self, off: usize) -> Vec<Container> {
+        self.chain_for_detail(off).0
+    }
+
+    /// Fully-qualified path of a chain, root-first, as bare NameSegs, plus
+    /// whether MAX_PATH_SEGS truncated any segment.
+    /// Leading `\` resets the accumulation (absolute); each `^` pops one
+    /// level from the accumulated parent path before appending the name's
+    /// own segments (`Scope(^FOO)`/`Method(^^BAR)`).
+    pub fn chain_segs_checked(chain: &[Container]) -> (Vec<String>, bool) {
         let mut parts: Vec<String> = Vec::new();
         for c in chain.iter().rev() {
-            let absolute = c.name.starts_with('\\');
-            let segs: Vec<&str> = c
-                .name
-                .trim_start_matches(['\\', '^'])
-                .split('.')
-                .filter(|s| !s.is_empty())
-                .collect();
+            let mut rest = c.name.as_str();
+            let mut absolute = false;
+            if let Some(r) = rest.strip_prefix('\\') {
+                absolute = true;
+                rest = r;
+            }
+            let mut parents = 0usize;
+            while let Some(r) = rest.strip_prefix('^') {
+                parents += 1;
+                rest = r;
+            }
             if absolute {
                 parts.clear();
             }
-            for s in segs {
+            for _ in 0..parents {
+                parts.pop();
+            }
+            for s in rest.split('.').filter(|s| !s.is_empty()) {
                 parts.push(String::from(s));
             }
         }
+        let truncated = parts.len() > MAX_PATH_SEGS;
         parts.truncate(MAX_PATH_SEGS);
-        parts
+        (parts, truncated)
+    }
+
+    /// Fully-qualified path of a chain, root-first, as bare NameSegs.
+    pub fn chain_segs(chain: &[Container]) -> Vec<String> {
+        Self::chain_segs_checked(chain).0
+    }
+
+    /// True when any method or _ADR attachment path reaches a chain/path cap
+    /// (strict chain or raw fallback); classification must refuse instead
+    /// of comparing aliased paths.
+    fn compute_path_truncated(&self) -> bool {
+        let offsets = self
+            .methods
+            .iter()
+            .map(|m| m.op_off)
+            .chain(self.adr_names.iter().map(|(_, _, off)| *off));
+        for off in offsets {
+            let (chain, mut truncated) = self.chain_for_detail(off);
+            let strict_validated = chain
+                .first()
+                .map(|c| c.grade != Grade::Raw)
+                .unwrap_or(false);
+            if strict_validated {
+                let (_, seg_trunc) = Self::chain_segs_checked(&chain);
+                truncated |= seg_trunc;
+            } else {
+                let (raw, raw_trunc) = acpi_call_core::raw_scope_chain_for_checked(self, off);
+                let (_, seg_trunc) = Self::chain_segs_checked(&raw);
+                truncated |= raw_trunc | seg_trunc;
+            }
+            if truncated {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Scope path at an arbitrary AML offset (root-first, bare NameSegs).
+    /// Prefer the validated strict/tail container chain; only when that
+    /// yields no path fall back to the raw container forest (which skips
+    /// bad/overlapping raw entries).
+    pub fn scope_path_at(&self, off: usize) -> Vec<String> {
+        let strict = self.chain_for(off);
+        let strict_validated =
+            strict.first().map(|c| c.grade != Grade::Raw).unwrap_or(false);
+        if strict_validated {
+            let segs = Self::chain_segs(&strict);
+            if !segs.is_empty() {
+                return segs;
+            }
+        }
+        let raw = acpi_call_core::raw_scope_chain_for(self, off);
+        Self::chain_segs(&raw)
     }
 
     /// scope-path -> _ADR values, from Name(_ADR, const) AND Method(_ADR)
     /// bodies holding exactly one Dword const (the Insyde default-port
     /// form). Attached to the innermost container's full path only.
     pub fn adr_map(&self) -> Vec<(Vec<String>, Vec<u64>)> {
+        self.adr_entries.clone()
+    }
+
+    /// Compute the immutable _ADR map once at scan time (Q76): _ADR map
+    /// truncation is a table property, not a side effect of the last
+    /// caller. Method(_ADR) bodies are parsed structurally with the call
+    /// walker (Q74) instead of raw DwordOp byte scanning, so DwordOp bytes
+    /// inside Buffer/String/Package payloads cannot create false anchors.
+    fn compute_adr_map(
+        &self,
+    ) -> (
+        Vec<(Vec<String>, Vec<u64>)>,
+        bool,
+        usize,
+        Option<(usize, &'static str)>,
+    ) {
         let mut m: Vec<(Vec<String>, Vec<u64>)> = Vec::new();
-        let attach = |m: &mut Vec<(Vec<String>, Vec<u64>)>, off: usize, vals: &[u64]| {
+        let mut truncated = false;
+        let mut failure_count = 0usize;
+        let mut failure_first: Option<(usize, &'static str)> = None;
+        let attach = |m: &mut Vec<(Vec<String>, Vec<u64>)>,
+                      truncated: &mut bool,
+                      off: usize,
+                      vals: &[u64]| {
             let Some(c) = self.container_of(off) else { return };
             let chain = self.chain_for(off);
             let key = if chain.is_empty() {
@@ -849,35 +2174,73 @@ impl TableScan {
             }
             if m.len() < MAX_ADR_ENTRIES {
                 m.push((key, vals.to_vec()));
+            } else {
+                *truncated = true;
             }
         };
         for (nm, vals, off) in &self.adr_names {
             if nm == "_ADR" {
-                attach(&mut m, *off, vals);
+                attach(&mut m, &mut truncated, *off, vals);
             }
         }
-        for meth in &self.methods {
-            if meth.name != "_ADR" {
-                continue;
-            }
-            let mut consts: Vec<u64> = Vec::new();
-            let mut i = meth.body_start;
-            while i + 5 <= meth.body_end {
-                if self.buf[i] == DWORD_OP {
-                    let v = u32::from_le_bytes(self.buf[i + 1..i + 5].try_into().unwrap()) as u64;
-                    if !consts.contains(&v) {
-                        consts.push(v);
+        match acpi_call_core::adr_method_consts(self) {
+            Ok(items) => {
+                for (op_off, res) in items {
+                    match res {
+                        Ok(raw_consts) => {
+                            let mut consts: Vec<u64> = Vec::new();
+                            for v in raw_consts {
+                                if !consts.contains(&v) {
+                                    consts.push(v);
+                                }
+                            }
+                            if consts.len() == 1 {
+                                attach(&mut m, &mut truncated, op_off, &consts);
+                            }
+                        }
+                        Err(reason) => {
+                            failure_count += 1;
+                            if failure_first.is_none() {
+                                failure_first = Some((op_off, reason));
+                            }
+                        }
                     }
-                    i += 5;
-                } else {
-                    i += 1;
                 }
             }
-            if consts.len() == 1 {
-                attach(&mut m, meth.op_off, &consts);
+            Err(reason) => {
+                let mut first_off: Option<usize> = None;
+                for meth in &self.methods {
+                    if meth.name != "_ADR" {
+                        continue;
+                    }
+                    failure_count += 1;
+                    if first_off.is_none() {
+                        first_off = Some(meth.op_off);
+                    }
+                }
+                if let Some(op_off) = first_off {
+                    failure_first = Some((op_off, reason));
+                }
             }
         }
-        m
+        (m, truncated, failure_count, failure_first)
+    }
+
+    /// True when the precomputed `adr_map` dropped a new scope path past
+    /// MAX_ADR_ENTRIES (Q63/Q76).
+    pub fn adr_map_truncated(&self) -> bool {
+        self.adr_map_truncated
+    }
+
+    /// Q84B: number of Method(_ADR) bodies that failed structural parse
+    /// (method anchor omitted; advisory warning only, never a refusal).
+    pub fn adr_method_failure_count(&self) -> usize {
+        self.adr_method_failure_count
+    }
+
+    /// Q84B: first Method(_ADR) parse failure as (op_off, reason).
+    pub fn adr_method_failure_first(&self) -> Option<(usize, &'static str)> {
+        self.adr_method_failure_first
     }
 
     /// Evidence vocabulary names present in a body window (4-byte
@@ -921,15 +2284,7 @@ impl TableScan {
         b.starts_with(&[0xA4, 0x00]) && b[2..].iter().all(|&x| x == 0xA3)
     }
 
-    /// Generator-compatible locator: 1-based `pick` over same-named
-    /// methods with the same containing-PowerResource name, file order.
-    /// Returns the method's body window.
-    pub fn locate_method(
-        &self,
-        name: &str,
-        parent: Option<&str>,
-        pick: usize,
-    ) -> Result<(usize, usize), ScanError> {
+    fn method_matches<'a>(&'a self, name: &str, parent: Option<&str>) -> Vec<&'a Method> {
         let mut matches: Vec<&Method> = Vec::new();
         for m in &self.methods {
             if m.name != name {
@@ -955,10 +2310,44 @@ impl TableScan {
                 }
             }
         }
-        let Some(m) = matches.get(pick.checked_sub(1).ok_or(ScanError::Ambiguous)?) else {
-            return Err(ScanError::Ambiguous);
+        matches
+    }
+
+    /// Generator-compatible locator: 1-based `pick` over same-named
+    /// methods with the same containing-PowerResource name, file order.
+    /// Returns the method's body window.
+    pub fn locate_method(
+        &self,
+        name: &str,
+        parent: Option<&str>,
+        pick: usize,
+    ) -> Result<(usize, usize), ScanError> {
+        self.locate_method_pick(name, parent, Some(pick))
+    }
+
+    /// Locator with explicit/optional pick. `Some(n)` is the historical
+    /// 1-based selection. `None` requires exactly one matching method:
+    /// zero matches -> NotFound, two or more -> Ambiguous (never silently
+    /// defaults to the first match).
+    pub fn locate_method_pick(
+        &self,
+        name: &str,
+        parent: Option<&str>,
+        pick: Option<usize>,
+    ) -> Result<(usize, usize), ScanError> {
+        let matches = self.method_matches(name, parent);
+        let chosen = match pick {
+            Some(pick) => matches
+                .get(pick.checked_sub(1).ok_or(ScanError::Ambiguous)?)
+                .copied()
+                .ok_or(ScanError::Ambiguous)?,
+            None => match matches.as_slice() {
+                [] => return Err(ScanError::NotFound),
+                [only] => *only,
+                _ => return Err(ScanError::Ambiguous),
+            },
         };
-        Ok((m.body_start, m.body_end))
+        Ok((chosen.body_start, chosen.body_end))
     }
 }
 
@@ -971,20 +2360,43 @@ pub struct Anchors {
     pub strong_paths: Vec<Vec<String>>,
     pub weak_names: Vec<String>,
     pub strong: bool,
+    /// Advisory cap warning (Q68): strong anchor paths past MAX_ANCHORS
+    /// were omitted; classification continues (never a refusal).
+    pub warning: Option<String>,
 }
 
 /// Strong anchor: scope path whose _ADR == (gpu_bus << 16) (flat-bus
 /// convention: GPU at bb:00.f hangs off the root port at device bb, so
 /// the port _ADR = bb<<16). Weak fallback: PEGx-named scopes, used ONLY
 /// when no strong anchor exists anywhere.
-pub fn find_anchors(tables: &[TableScan], gpu_bus: u16) -> Anchors {
-    let want = (gpu_bus as u64) << 16;
+///
+/// Q62: multi-GPU variant takes every enumerated GPU bus and returns the
+/// union of all strong anchor paths. Rules a/b/c then classify any method
+/// in the anchored subtree of any GPU (one target per method/table; a
+/// shared path anchored by two buses still yields one target). If no bus
+/// has a strong anchor, the weak PEGx fallback is unchanged.
+pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
+    let mut wants: Vec<u64> = Vec::new();
+    for &bus in gpu_buses {
+        let want = (bus as u64) << 16;
+        if !wants.contains(&want) {
+            wants.push(want);
+        }
+    }
+    // Q88A: empty `gpu_buses` still performs the weak PEGx observation
+    // scan (strong_paths stays empty); callers that truly have no GPU
+    // must still refuse writes.
     let mut strong_paths: Vec<Vec<String>> = Vec::new();
+    let mut warning: Option<String> = None;
     for t in tables {
         for (path, vals) in t.adr_map() {
-            if vals.contains(&want) && !strong_paths.contains(&path) {
-                if strong_paths.len() < MAX_TARGETS {
+            if vals.iter().any(|v| wants.contains(v)) && !strong_paths.contains(&path) {
+                if strong_paths.len() < MAX_ANCHORS {
                     strong_paths.push(path);
+                } else if warning.is_none() {
+                    warning = Some(format!(
+                        "GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - extra strong anchor paths omitted; classification continues (may be incomplete)"
+                    ));
                 }
             }
         }
@@ -994,6 +2406,7 @@ pub fn find_anchors(tables: &[TableScan], gpu_bus: u16) -> Anchors {
             strong_paths,
             weak_names: Vec::new(),
             strong: true,
+            warning,
         };
     }
     let mut weak_names: Vec<String> = Vec::new();
@@ -1018,7 +2431,13 @@ pub fn find_anchors(tables: &[TableScan], gpu_bus: u16) -> Anchors {
         strong_paths: Vec::new(),
         weak_names,
         strong: false,
+        warning: None,
     }
+}
+
+/// Single-GPU compatibility wrapper around [`find_anchors_buses`].
+pub fn find_anchors(tables: &[TableScan], gpu_bus: u16) -> Anchors {
+    find_anchors_buses(tables, &[gpu_bus])
 }
 
 fn chain_anchored(a: &Anchors, chain: &[Container]) -> bool {
@@ -1067,23 +2486,125 @@ fn path_str(chain: &[Container]) -> String {
     s
 }
 
+/// Classification result including the truncation flag: callers that
+/// WRITE must refuse the whole plan when `truncated` is set (classification
+/// was incomplete because a method or target cap was hit).
+#[derive(Debug, Clone)]
+pub struct Classification {
+    pub targets: Vec<Target>,
+    pub notes: Vec<String>,
+    pub truncated: bool,
+}
+
 /// Classify one table set. `gpu_bus` is the PCI bus of the enumerated
 /// NVIDIA device (flat-bus root-port convention). Returns the live
 /// (non-neutralized, unambiguous) targets; refusals are returned as notes.
+/// Kept as the tuple wrapper around [`classify_checked`].
 pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<String>) {
+    let c = classify_checked(tables, gpu_bus);
+    (c.targets, c.notes)
+}
+
+/// Same as [`classify`] but also reports truncation (MAX_METHODS /
+/// MAX_TARGETS cap hit). Fail-closed callers (descriptor-free write tiers)
+/// must refuse when `truncated` is true.
+pub fn classify_checked(tables: &mut [TableScan], gpu_bus: u16) -> Classification {
+    classify_checked_buses(tables, &[gpu_bus])
+}
+
+/// Multi-GPU classification: union of strong anchors across every given
+/// GPU bus (Q62). Rules a/b/c run once over the table set against that
+/// union, so each GPU's anchored methods are emitted as targets without
+/// duplicating shared methods.
+pub fn classify_checked_buses(tables: &mut [TableScan], gpu_buses: &[u16]) -> Classification {
     let mut notes: Vec<String> = Vec::new();
-    let anchors = find_anchors(tables, gpu_bus);
+    let mut truncated = false;
+    let anchors = find_anchors_buses(tables, gpu_buses);
+    if let Some(w) = &anchors.warning {
+        notes.push(format!("WARNING: {w}"));
+    }
+    // A table whose structural method scan hit MAX_METHODS, whose named
+    // scan hit MAX_NAMED_NAMES, or whose _ADR map hit MAX_ADR_ENTRIES
+    // cannot be classified safely: refuse the whole classification
+    // instead of silently losing targets on a large DSDT.
+    for (i, t) in tables.iter().enumerate() {
+        if t.adr_method_failure_count > 0 {
+            let detail = match t.adr_method_failure_first {
+                Some((off, why)) => format!(" (first @{off:#x}: {why})"),
+                None => String::new(),
+            };
+            notes.push(format!(
+                "WARNING: table {i}: {} Method(_ADR) body parse failure(s) - method anchor(s) omitted{detail}",
+                t.adr_method_failure_count
+            ));
+        }
+        if t.methods_truncated {
+            notes.push(format!(
+                "table {i}: method scan cap MAX_METHODS ({MAX_METHODS}) reached - classification incomplete, targeting refused"
+            ));
+            truncated = true;
+        }
+        if t.opaque_truncated {
+            notes.push(format!(
+                "table {i}: opaque-range cap MAX_OPAQUE_RANGES (16384) reached - classification incomplete, targeting refused"
+            ));
+            truncated = true;
+        }
+        if t.path_truncated {
+            notes.push(format!(
+                "table {i}: container chain/path cap (MAX_CHAIN {MAX_CHAIN}/MAX_PATH_SEGS {MAX_PATH_SEGS}) truncated - classification incomplete, targeting refused"
+            ));
+            truncated = true;
+        }
+        if t.adr_truncated {
+            notes.push(format!(
+                "table {i}: named-constant scan cap MAX_NAMED_NAMES ({MAX_NAMED_NAMES}) reached - classification incomplete, targeting refused"
+            ));
+            truncated = true;
+        }
+        if t.adr_map_truncated() {
+            notes.push(format!(
+                "table {i}: _ADR map cap MAX_ADR_ENTRIES ({MAX_ADR_ENTRIES}) reached - classification incomplete, targeting refused"
+            ));
+            truncated = true;
+        }
+    }
+    if truncated {
+        return Classification {
+            targets: Vec::new(),
+            notes,
+            truncated: true,
+        };
+    }
+    let no_gpu_bdf = gpu_buses.is_empty();
     if !anchors.strong && anchors.weak_names.is_empty() {
-        notes.push(String::from(
-            "no GPU anchor found (no _ADR match, no PEGx name) - targeting refused",
-        ));
-        return (Vec::new(), notes);
+        if no_gpu_bdf {
+            notes.push(String::from(
+                "no GPU BDF supplied - no GPU anchor found (no _ADR match, no PEGx name) - targeting refused",
+            ));
+        } else {
+            notes.push(String::from(
+                "no GPU anchor found (no _ADR match, no PEGx name) - targeting refused",
+            ));
+        }
+        return Classification {
+            targets: Vec::new(),
+            notes,
+            truncated: false,
+        };
     }
     if !anchors.strong {
-        notes.push(format!(
-            "weak name-only anchors {:?} - no scope _ADR matched the given BDF(s)",
-            anchors.weak_names
-        ));
+        if no_gpu_bdf {
+            notes.push(format!(
+                "no GPU BDF supplied - weak name-only anchors {:?} (observation only)",
+                anchors.weak_names
+            ));
+        } else {
+            notes.push(format!(
+                "weak name-only anchors {:?} - no scope _ADR matched the given BDF(s)",
+                anchors.weak_names
+            ));
+        }
     }
 
     let mut targets: Vec<Target> = Vec::new();
@@ -1101,7 +2622,9 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
             let pr = c.name.trim_start_matches(['\\', '^']).to_string();
             let chain = t.chain_for(m.op_off);
             if chain_anchored(&anchors, &chain) {
-                if targets.len() < MAX_TARGETS {
+                if targets.len() >= MAX_TARGETS {
+                    truncated = true;
+                } else {
                     targets.push(Target {
                         rule: b'a',
                         table: i,
@@ -1168,7 +2691,9 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
                 ));
                 continue;
             }
-            if targets.len() < MAX_TARGETS {
+            if targets.len() >= MAX_TARGETS {
+                truncated = true;
+            } else {
                 targets.push(Target {
                     rule: b'b',
                     table: ti,
@@ -1189,7 +2714,43 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
         }
     }
 
-    // Rule (c): GC6I, zero-arg, invoked from an anchored scope.
+    // Rule (c): GC6I, zero-arg, invoked from an anchored scope. Caller
+    // evidence comes from the structural call graph (resolved invocation
+    // edges), never raw byte occurrence: a "GC6I" string/buffer byte inside
+    // an anchored method must not anchor the target.
+    let mut gc6_callers: Vec<(usize, usize)> = Vec::new();
+    let mut gc6_call_failures: Vec<String> = Vec::new();
+    let has_gc6 = tables
+        .iter()
+        .any(|t| t.methods.iter().any(|m| m.name == "GC6I"));
+    if has_gc6 {
+        for (j, t2) in tables.iter().enumerate() {
+            match acpi_call_core::TableCallIndex::new(t2) {
+                Ok(index) => match index.calls_to_final_seg("GC6I") {
+                    Ok((calls, failures)) => {
+                        for e in failures {
+                            gc6_call_failures.push(format!("table {j}: {e}"));
+                        }
+                        for (caller_op, _callee_path) in calls {
+                            if chain_anchored(&anchors, &t2.chain_for(caller_op)) {
+                                gc6_callers.push((j, caller_op));
+                            }
+                        }
+                    }
+                    Err(e) => gc6_call_failures.push(format!("table {j}: {e}")),
+                },
+                Err(e) => gc6_call_failures.push(format!("table {j}: call index: {e}")),
+            }
+        }
+    }
+    if !gc6_callers.is_empty() && !gc6_call_failures.is_empty() {
+        notes.push(format!(
+            "rule-c WARNING: {} GC6I caller parse failure(s) tolerated; {} anchored caller(s) resolved ({})",
+            gc6_call_failures.len(),
+            gc6_callers.len(),
+            gc6_call_failures[0]
+        ));
+    }
     for (i, t) in tables.iter().enumerate() {
         for m in &t.methods {
             if m.name != "GC6I" {
@@ -1199,19 +2760,19 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
                 notes.push(format!("rule-c REFUSE GC6I@{:#x}: has arguments", m.op_off));
                 continue;
             }
-            let mut anchored_call = false;
-            for t2 in tables.iter() {
-                for m2 in &t2.methods {
-                    if t2.body_has_name(m2.body_start, m2.body_end, b"GC6I")
-                        && chain_anchored(&anchors, &t2.chain_for(m2.op_off))
-                    {
-                        anchored_call = true;
-                    }
-                }
+            if gc6_callers.is_empty() && !gc6_call_failures.is_empty() {
+                notes.push(format!(
+                    "rule-c REFUSE GC6I@{:#x}: structural call graph unavailable ({})",
+                    m.op_off, gc6_call_failures[0]
+                ));
+                continue;
             }
+            let anchored_call = !gc6_callers.is_empty();
             if anchored_call {
                 let chain = t.chain_for(m.op_off);
-                if targets.len() < MAX_TARGETS {
+                if targets.len() >= MAX_TARGETS {
+                    truncated = true;
+                } else {
                     targets.push(Target {
                         rule: b'c',
                         table: i,
@@ -1271,7 +2832,7 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
             }
         }
         for (k, r) in live.iter().enumerate() {
-            if dup[k] && r.rule == b'a' {
+            if dup[k] {
                 notes.push(format!(
                     "weak-anchor REFUSE {}@{}: ambiguous without _ADR anchor",
                     r.name,
@@ -1281,15 +2842,21 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
         }
         let mut kept = Vec::new();
         for (i, r) in live.drain(..).enumerate() {
-            if !(dup[i] && r.rule == b'a') {
+            if !dup[i] {
                 kept.push(r);
             }
         }
         live = kept;
     }
 
-    // pick numbering, generator-compatible: 1-based index of this method
-    // among same-named methods with the same containing-PR name, file order.
+    // pick numbering must match `locate_method(name, parent, pick)` exactly:
+    // - parent Some(P): 1-based index among same-named methods whose
+    //   containing container is a PowerRes named P, file order;
+    // - parent None (rule-b/rule-c targets): 1-based index among ALL
+    //   same-named methods that are NOT inside a PowerRes, file order -
+    //   counting only PowerRes methods here made every parentless target
+    //   pick 1 while locate_method resolved the Nth non-PR method (Y9000K
+    //   ssdt-0a: wrong POFF 0x47d4 instead of the anchored 0x7bfa).
     for r in &mut live {
         let t = &tables[r.table];
         let mut idx = 0usize;
@@ -1297,17 +2864,25 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
             if m2.name != r.name {
                 continue;
             }
-            let Some(c2) = t.container_of(m2.op_off) else { continue };
-            if c2.kind != "PowerRes" {
-                continue;
-            }
-            let pr2 = c2.name.trim_start_matches(['\\', '^']);
-            let r_parent = r.parent.as_deref().unwrap_or("");
-            if !r_parent.is_empty() && pr2 != r_parent {
-                continue;
-            }
-            if r_parent.is_empty() && !pr2.is_empty() {
-                continue;
+            let c2 = t.container_of(m2.op_off);
+            let is_pr = c2.map(|c| c.kind == "PowerRes").unwrap_or(false);
+            match r.parent.as_deref() {
+                Some(want) => {
+                    if !is_pr {
+                        continue;
+                    }
+                    let pr2 = c2
+                        .map(|c| c.name.trim_start_matches(['\\', '^']).to_string())
+                        .unwrap_or_default();
+                    if pr2 != want {
+                        continue;
+                    }
+                }
+                None => {
+                    if is_pr {
+                        continue;
+                    }
+                }
             }
             if m2.op_off < r.op_off {
                 idx += 1;
@@ -1315,5 +2890,14 @@ pub fn classify(tables: &mut [TableScan], gpu_bus: u16) -> (Vec<Target>, Vec<Str
         }
         r.pick = idx + 1;
     }
-    (live, notes)
+    if truncated {
+        notes.push(format!(
+            "MAX_TARGETS cap ({MAX_TARGETS}) reached - additional classification targets omitted (truncated)"
+        ));
+    }
+    Classification {
+        targets: live,
+        notes,
+        truncated,
+    }
 }

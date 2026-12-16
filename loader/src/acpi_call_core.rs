@@ -24,7 +24,6 @@ use alloc::vec::Vec;
 use super::{Container, Method, ScanError, TableScan, MAX_PATH_SEGS};
 
 const MAX_NS_ENTRIES: usize = 8192;
-const MAX_ALL_METHODS: usize = 8192;
 const MAX_CALL_SITES: usize = 256;
 const MAX_PARSE_DEPTH: usize = 48;
 const EXTERNAL_OP: u8 = 0x15;
@@ -58,6 +57,9 @@ pub struct CallSite {
 pub struct MethodCallScan {
     pub calls: Vec<CallSite>,
     pub edges: Vec<Vec<String>>,
+    /// Unpatchable invocation edges (expression/argument calls resolved in
+    /// this method): (callee path, NameString start, NameString end).
+    pub unpatchable: Vec<(Vec<String>, usize, usize)>,
 }
 
 /// A patchable standalone zero-arg call site plus the canonical path of
@@ -70,13 +72,13 @@ pub struct MethodCallSite {
 }
 
 #[derive(Debug, Clone)]
-struct NameParts {
-    start: usize,
-    end: usize,
-    root: bool,
-    parents: usize,
-    segs: Vec<String>,
-    is_null: bool,
+pub(crate) struct NameParts {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) root: bool,
+    pub(crate) parents: usize,
+    pub(crate) segs: Vec<String>,
+    pub(crate) is_null: bool,
 }
 
 fn is_name_lead(c: u8) -> bool {
@@ -91,11 +93,11 @@ fn is_name_seg(s: &[u8]) -> bool {
     s.len() == 4 && is_name_lead(s[0]) && s[1..].iter().all(|&c| is_name_char(c))
 }
 
-fn is_name_start(x: u8) -> bool {
+pub(crate) fn is_name_start(x: u8) -> bool {
     is_name_lead(x) || x == 0x5C || x == 0x5E || x == 0x2E || x == 0x2F
 }
 
-fn parse_name_parts(b: &[u8], off: usize) -> Option<NameParts> {
+pub(crate) fn parse_name_parts(b: &[u8], off: usize) -> Option<NameParts> {
     let start = off;
     let mut o = off;
     let root = *b.get(o)? == 0x5C;
@@ -168,17 +170,50 @@ fn parse_name_parts(b: &[u8], off: usize) -> Option<NameParts> {
     })
 }
 
-fn split_name_str(name: &str) -> (bool, Vec<String>) {
-    let (abs, rest) = match name.strip_prefix('\\') {
-        Some(r) => (true, r),
-        None => (false, name),
+/// Split a flattened definition name (`\A.B`, `^A`, `^^A.B`) into
+/// (rooted, parent-prefix depth, NameSegs).
+pub(crate) fn split_name_str(name: &str) -> (bool, usize, Vec<String>) {
+    let mut rest = name;
+    let abs = match rest.strip_prefix('\\') {
+        Some(r) => {
+            rest = r;
+            true
+        }
+        None => false,
     };
+    let mut parents = 0usize;
+    while let Some(r) = rest.strip_prefix('^') {
+        parents += 1;
+        rest = r;
+    }
     let segs: Vec<String> = rest
         .split('.')
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
-    (abs, segs)
+    (abs, parents, segs)
+}
+
+/// Apply a definition name's `^` parent prefixes to a container scope path,
+/// then append its own NameSegs. Rooted names start from the namespace root.
+fn definition_path(
+    container_segs: Vec<String>,
+    abs: bool,
+    parents: usize,
+    segs: &[String],
+) -> Result<Vec<String>, &'static str> {
+    let mut path = if abs { Vec::new() } else { container_segs };
+    if parents > path.len() {
+        return Err("parent prefix above root");
+    }
+    for _ in 0..parents {
+        path.pop();
+    }
+    if path.len() + segs.len() > MAX_PATH_SEGS {
+        return Err("method path cap");
+    }
+    path.extend(segs.iter().cloned());
+    Ok(path)
 }
 
 fn is_container_kind(kind: &str) -> bool {
@@ -189,28 +224,44 @@ fn is_container_kind(kind: &str) -> bool {
 /// discovery can drop a whole Device when the DSDT degrades; the raw
 /// scan still carries the enclosing Scope/Device pair (VDOF on Y9000K:
 /// `\_SB.PC00` -> VMD0 -> VDOF). Only used when chain_for is empty.
-fn raw_scope_chain_for(t: &TableScan, off: usize) -> Vec<Container> {
-    let mut cands: Vec<&Container> = t
+pub(crate) fn raw_scope_chain_for_checked(
+    t: &TableScan,
+    off: usize,
+) -> (Vec<Container>, bool) {
+    let valid = |i: usize| -> bool { !t.raw_bad.get(i).copied().unwrap_or(false) };
+    let mut cands: Vec<usize> = t
         .raw_objs
         .iter()
-        .filter(|c| is_container_kind(c.kind) && c.start <= off && off < c.end && c.start <= c.end)
+        .enumerate()
+        .filter(|(i, c)| {
+            valid(*i)
+                && is_container_kind(c.kind)
+                && c.start <= off
+                && off < c.end
+                && c.start <= c.end
+        })
+        .map(|(i, _)| i)
         .collect();
     if cands.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     // Innermost first: largest start, then smallest span.
-    cands.sort_by(|a, b| {
-        b.start
-            .cmp(&a.start)
-            .then_with(|| (a.end - a.start).cmp(&(b.end - b.start)))
+    cands.sort_by(|&a, &b| {
+        let ca = &t.raw_objs[a];
+        let cb = &t.raw_objs[b];
+        cb.start
+            .cmp(&ca.start)
+            .then_with(|| (ca.end - ca.start).cmp(&(cb.end - cb.start)))
     });
     let mut chain: Vec<Container> = Vec::new();
-    let mut cur: &Container = cands[0];
-    for _ in 0..MAX_PATH_SEGS {
-        chain.push(cur.clone());
-        let mut best: Option<&Container> = None;
-        for c in t.raw_objs.iter() {
-            if !is_container_kind(c.kind) {
+    let mut truncated = false;
+    let mut cur_i: usize = cands[0];
+    for step in 0..MAX_PATH_SEGS {
+        chain.push(t.raw_objs[cur_i].clone());
+        let cur = &t.raw_objs[cur_i];
+        let mut best: Option<usize> = None;
+        for (i, c) in t.raw_objs.iter().enumerate() {
+            if !valid(i) || !is_container_kind(c.kind) {
                 continue;
             }
             // Properly enclosing span (strictly larger and containing it).
@@ -220,21 +271,31 @@ fn raw_scope_chain_for(t: &TableScan, off: usize) -> Vec<Container> {
                 continue;
             }
             if best
-                .map(|b| (c.end - c.start) < (b.end - b.start))
+                .map(|b| (c.end - c.start) < (t.raw_objs[b].end - t.raw_objs[b].start))
                 .unwrap_or(true)
             {
-                best = Some(c);
+                best = Some(i);
             }
         }
         match best {
-            Some(p) => cur = p,
+            Some(p) => {
+                if step + 1 == MAX_PATH_SEGS {
+                    truncated = true;
+                    break;
+                }
+                cur_i = p;
+            }
             None => break,
         }
     }
-    chain
+    (chain, truncated)
 }
 
-fn method_container_segs(t: &TableScan, m: &Method) -> Vec<String> {
+pub(crate) fn raw_scope_chain_for(t: &TableScan, off: usize) -> Vec<Container> {
+    raw_scope_chain_for_checked(t, off).0
+}
+
+pub(crate) fn method_container_segs(t: &TableScan, m: &Method) -> Vec<String> {
     let chain = t.chain_for(m.op_off);
     let mut segs = TableScan::chain_segs(&chain);
     if segs.is_empty() {
@@ -250,37 +311,21 @@ struct NsEntry {
     argc: u8,
 }
 
-/// Full MethodOp scan for call-site resolution. `TableScan::methods`
-/// keeps the classifier's historical 1024-method cap; a large DSDT has
-/// more MethodOp-shaped sites than that (Y9000K: VDOF is after the cap),
-/// so the call walker uses its own capped scan.
-fn scan_all_methods(b: &[u8]) -> Result<Vec<Method>, &'static str> {
-    let mut out: Vec<Method> = Vec::new();
-    for off in 36..b.len().saturating_sub(6) {
-        if b[off] != 0x14 {
-            continue;
-        }
-        let Some((length, p)) = super::pkg_length(b, off + 1) else { continue };
-        if length == 0 || off + 1 + length > b.len() {
-            continue;
-        }
-        let stop = off + 1 + length;
-        let Some((name, nlen)) = super::parse_name(b, p) else { continue };
-        if name.is_empty() || p + nlen >= stop {
-            continue;
-        }
-        if out.len() >= MAX_ALL_METHODS {
-            return Err("method scan cap");
-        }
-        out.push(Method {
-            name,
-            op_off: off,
-            body_start: p + nlen + 1,
-            body_end: stop,
-            flags: b[p + nlen],
-        });
+/// Full MethodOp scan for call-site resolution. Shared with
+/// `TableScan::methods` (one structural hardener + one `MAX_METHODS` =
+/// 8192 cap, reconciled 2026-12-16 with the old 1024 classifier cap that
+/// truncated real DSDTs - Y9000K DSDT has ~2551 methods). A cap hit is a
+/// fail-closed error here and a `methods_truncated` flag on `TableScan`.
+pub(crate) fn scan_all_methods(b: &[u8]) -> Result<Vec<Method>, &'static str> {
+    let (methods, truncated, opaque_truncated, _data_segs, _named, _named_truncated) =
+        super::scan_methods_checked(b);
+    if truncated {
+        Err("method scan cap")
+    } else if opaque_truncated {
+        Err("opaque range cap")
+    } else {
+        Ok(methods)
     }
-    Ok(out)
 }
 
 /// Full-path External declarations in this table that are NOT MethodObj
@@ -324,19 +369,16 @@ fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'
     let mut ns: Vec<NsEntry> = Vec::new();
     let shadow = nonmethod_external_paths(&t.buf);
     for m in methods {
-        let (abs, msegs) = split_name_str(&m.name);
+        let (abs, parents, msegs) = split_name_str(&m.name);
         if msegs.is_empty() {
             continue;
         }
-        let mut path: Vec<String> = if abs {
-            Vec::new()
-        } else {
-            method_container_segs(t, m)
-        };
-        if path.len() + msegs.len() > MAX_PATH_SEGS {
-            continue;
-        }
-        path.extend(msegs);
+        let path = definition_path(
+            method_container_segs(t, m),
+            abs,
+            parents,
+            &msegs,
+        )?;
         if is_shadowed(&path, &shadow) {
             continue;
         }
@@ -438,10 +480,58 @@ struct Walker<'a> {
     /// Every resolved method invocation edge, including expression/arg
     /// calls (used for explicit `_EJ*` reachability in arm_seg auto).
     edges: Vec<Vec<String>>,
+    /// Unpatchable invocation edges (expression/argument calls), with
+    /// locations: (resolved callee path, name start, name end).
+    unpatchable: Vec<(Vec<String>, usize, usize)>,
+    /// Known non-method object final NameSegs from the table scan.
+    known_data: &'a [String],
+    /// Names defined inside this method body so far (Name/Alias/Create*).
+    local_data: Vec<String>,
     pos: usize,
+    /// Q74: executable-expression DwordOp constants collected in
+    /// adr_mode (never from Buffer/String/Package data-object payloads).
+    consts: Vec<u64>,
+    /// Q74: tolerate unresolved expression NameStrings (e.g. CPRA in
+    /// Method(_ADR)); only used for _ADR constant extraction, never for
+    /// call-graph scanning.
+    adr_mode: bool,
+    /// Q96: false while parsing structural expression headers (BufferSize,
+    /// VarPackage NumElements) so their Dword sizes cannot become _ADR
+    /// constants.
+    collect_consts: bool,
 }
 
 impl<'a> Walker<'a> {
+    fn note_local(&mut self, nr: &NameParts) {
+        if let Some(last) = nr.segs.last() {
+            if !self.local_data.iter().any(|s| s == last) {
+                self.local_data.push(last.clone());
+            }
+        }
+    }
+
+    /// Conservatively record NameSeg-shaped tokens in a Field/IndexField/
+    /// BankField package as local data names (field units live in the
+    /// method-local namespace when declared inside a method).
+    fn note_field_pkg(&mut self, mut p: usize, stop: usize) {
+        while p + 4 <= stop {
+            let s = &self.buf[p..p + 4];
+            if is_name_seg(s) {
+                let name = String::from_utf8_lossy(s).into_owned();
+                if !self.local_data.iter().any(|x| x == &name) {
+                    self.local_data.push(name);
+                }
+            }
+            p += 1;
+        }
+    }
+
+    fn is_known_data(&self, nr: &NameParts) -> bool {
+        let Some(last) = nr.segs.last() else { return false };
+        self.local_data.iter().any(|s| s == last)
+            || self.known_data.iter().any(|s| s == last)
+    }
+
     fn byte(&self, stop: usize) -> Result<u8, &'static str> {
         if self.pos >= stop {
             return Err("unexpected end");
@@ -520,10 +610,18 @@ impl<'a> Walker<'a> {
                     return Err("call graph edge cap");
                 }
                 self.edges.push(resolved_path.clone());
+                let patchable = statement && n == 0;
+                if !patchable {
+                    if self.unpatchable.len() >= MAX_CALL_SITES {
+                        return Err("unpatchable call cap");
+                    }
+                    self.unpatchable
+                        .push((resolved_path.clone(), nr.start, nr.end));
+                }
                 for _ in 0..n {
                     self.parse_expr(stop, depth + 1)?;
                 }
-                if statement && n == 0 {
+                if patchable {
                     if self.calls.len() >= MAX_CALL_SITES {
                         return Err("call site cap");
                     }
@@ -550,8 +648,16 @@ impl<'a> Walker<'a> {
                 if statement {
                     return Err("unresolved standalone call");
                 }
-                // Named data / field / local reference: zero arguments.
-                Ok(())
+                // Expression-position NameString: only a provably known
+                // data/field/local object may be assumed zero-argument
+                // data. An unknown name could be a method call with
+                // arguments; guessing would misalign the TermList and
+                // silently lose edges, so fail closed.
+                if self.is_known_data(&nr) || self.adr_mode {
+                    Ok(())
+                } else {
+                    Err("unresolved expression NameString")
+                }
             }
         }
     }
@@ -624,7 +730,11 @@ impl<'a> Walker<'a> {
         let at = self.pos + 1;
         let (p, pstop) = self.pkg(at, stop)?;
         self.pos = p;
-        self.parse_expr(pstop, depth + 1)?;
+        let saved = self.collect_consts;
+        self.collect_consts = false;
+        let res = self.parse_expr(pstop, depth + 1);
+        self.collect_consts = saved;
+        res?;
         // Remaining raw ByteList bytes are not AML terms.
         self.pos = pstop;
         Ok(())
@@ -654,7 +764,11 @@ impl<'a> Walker<'a> {
         let at = self.pos + 1;
         let (p, pstop) = self.pkg(at, stop)?;
         self.pos = p;
-        self.parse_expr(pstop, depth + 1)?;
+        let saved = self.collect_consts;
+        self.collect_consts = false;
+        let res = self.parse_expr(pstop, depth + 1);
+        self.collect_consts = saved;
+        res?;
         while self.pos < pstop {
             let before = self.pos;
             self.parse_data_object(pstop, depth + 1)?;
@@ -712,7 +826,11 @@ impl<'a> Walker<'a> {
             let at = self.pos + 1;
             let (p, pstop) = self.pkg(at, stop)?;
             self.pos = p;
-            self.parse_expr(pstop, depth + 1)?;
+            let saved = self.collect_consts;
+            self.collect_consts = false;
+            let res = self.parse_expr(pstop, depth + 1);
+            self.collect_consts = saved;
+            res?;
             self.pos = pstop;
             Ok(())
         } else {
@@ -735,7 +853,21 @@ impl<'a> Walker<'a> {
             }
             0x0A => self.skip(2, stop),
             0x0B => self.skip(3, stop),
-            0x0C => self.skip(5, stop),
+            0x0C => {
+                if self.pos + 5 > stop {
+                    return Err("overrun");
+                }
+                let v = u32::from_le_bytes(
+                    self.buf[self.pos + 1..self.pos + 5]
+                        .try_into()
+                        .map_err(|_| "bad dword")?,
+                ) as u64;
+                self.skip(5, stop)?;
+                if self.adr_mode && self.collect_consts && !self.consts.contains(&v) {
+                    self.consts.push(v);
+                }
+                Ok(())
+            }
             0x0E => self.skip(9, stop),
             0x0D => self.parse_string(stop),
             0x11 => self.parse_buffer(stop, depth),
@@ -811,7 +943,9 @@ impl<'a> Walker<'a> {
                 self.pos += 1;
                 self.parse_expr(stop, depth + 1)?;
                 self.parse_expr(stop, depth + 1)?;
-                self.parse_name_advance(stop).map(|_| ())
+                let nr = self.parse_name_advance(stop)?;
+                self.note_local(&nr);
+                Ok(())
             }
             // ObjectType(SuperName)
             0x8E => {
@@ -823,7 +957,9 @@ impl<'a> Walker<'a> {
                 self.pos += 1;
                 self.parse_expr(stop, depth + 1)?;
                 self.parse_expr(stop, depth + 1)?;
-                self.parse_name_advance(stop).map(|_| ())
+                let nr = self.parse_name_advance(stop)?;
+                self.note_local(&nr);
+                Ok(())
             }
             // LAnd/LOr/LEqual/LGreater/LLess(TermArg, TermArg)
             0x90 | 0x91 | 0x93 | 0x94 | 0x95 => {
@@ -875,7 +1011,9 @@ impl<'a> Walker<'a> {
                         self.parse_expr(stop, depth + 1)?;
                         self.parse_expr(stop, depth + 1)?;
                         self.parse_expr(stop, depth + 1)?;
-                        self.parse_name_advance(stop).map(|_| ())
+                        let nr = self.parse_name_advance(stop)?;
+                        self.note_local(&nr);
+                        Ok(())
                     }
                     // LoadTable(6 TermArg)
                     0x1F => {
@@ -933,26 +1071,34 @@ impl<'a> Walker<'a> {
                     // Mutex(NameString, SyncFlags)
                     0x01 => {
                         self.skip(2, stop)?;
-                        self.parse_name_advance(stop)?;
+                        let nr = self.parse_name_advance(stop)?;
+                        self.note_local(&nr);
                         self.skip(1, stop)
                     }
                     // Event(NameString)
                     0x02 => {
                         self.skip(2, stop)?;
-                        self.parse_name_advance(stop).map(|_| ())
+                        let nr = self.parse_name_advance(stop)?;
+                        self.note_local(&nr);
+                        Ok(())
                     }
                     // OpRegion(NameString, RegionSpace, RegionOffset, RegionLen)
                     0x80 => {
                         self.skip(2, stop)?;
-                        self.parse_name_advance(stop)?;
+                        let nr = self.parse_name_advance(stop)?;
+                        self.note_local(&nr);
                         self.skip(1, stop)?;
                         self.parse_expr(stop, depth + 1)?;
                         self.parse_expr(stop, depth + 1)
                     }
-                    // Field / IndexField / BankField: opaque PkgLength
+                    // Field / IndexField / BankField: opaque PkgLength, but
+                    // named field units become local data names.
                     0x81 | 0x86 | 0x87 => {
                         let at = self.pos + 2;
-                        self.skip_pkg(at, stop)
+                        let (p, end) = self.pkg(at, stop)?;
+                        self.note_field_pkg(p, end);
+                        self.pos = end;
+                        Ok(())
                     }
                     // Device / Processor / PowerRes / ThermalZone: opaque PkgLength
                     0x82 | 0x83 | 0x84 | 0x85 => {
@@ -962,7 +1108,8 @@ impl<'a> Walker<'a> {
                     // DataRegion(NameString, TermArg, TermArg, TermArg)
                     0x88 => {
                         self.skip(2, stop)?;
-                        self.parse_name_advance(stop)?;
+                        let nr = self.parse_name_advance(stop)?;
+                        self.note_local(&nr);
                         self.parse_expr(stop, depth + 1)?;
                         self.parse_expr(stop, depth + 1)?;
                         self.parse_expr(stop, depth + 1)
@@ -986,12 +1133,16 @@ impl<'a> Walker<'a> {
             // Alias(Source, Alias) / Name(NameString, DataRefObject)
             0x06 => {
                 self.pos += 1;
-                self.parse_name_advance(stop)?;
-                self.parse_name_advance(stop).map(|_| ())
+                let src = self.parse_name_advance(stop)?;
+                let alias = self.parse_name_advance(stop)?;
+                let _ = src;
+                self.note_local(&alias);
+                Ok(())
             }
             0x08 => {
                 self.pos += 1;
-                self.parse_name_advance(stop)?;
+                let nr = self.parse_name_advance(stop)?;
+                self.note_local(&nr);
                 self.parse_data_object(stop, depth + 1)
             }
             0x10 | 0x14 => {
@@ -1048,6 +1199,10 @@ impl<'a> Walker<'a> {
                 }
                 Ok(())
             }
+            // Q83A: an unresolved expression NameString in adr_mode may
+            // have been a method invocation with arguments; a leftover
+            // top-level DwordOp must not become a fake _ADR constant.
+            0x0C if self.adr_mode => Err("unconsumed top-level Dword constant"),
             // Continue / Noop / Break / BreakPoint
             0x9F | 0xA3 | 0xA5 | 0xCC => {
                 self.pos += 1;
@@ -1081,20 +1236,11 @@ impl<'a> Walker<'a> {
 }
 
 fn method_full_path(t: &TableScan, m: &Method) -> Result<Vec<String>, &'static str> {
-    let (abs, msegs) = split_name_str(&m.name);
+    let (abs, parents, msegs) = split_name_str(&m.name);
     if msegs.is_empty() {
         return Err("empty method name");
     }
-    let mut path: Vec<String> = if abs {
-        Vec::new()
-    } else {
-        method_container_segs(t, m)
-    };
-    if path.len() + msegs.len() > MAX_PATH_SEGS {
-        return Err("method path cap");
-    }
-    path.extend(msegs);
-    Ok(path)
+    definition_path(method_container_segs(t, m), abs, parents, &msegs)
 }
 
 fn scan_method_calls(
@@ -1102,19 +1248,8 @@ fn scan_method_calls(
     ns: &[NsEntry],
     m: &Method,
 ) -> Result<MethodCallScan, &'static str> {
-    let mut scope = if m.name.starts_with('\\') {
-        Vec::new()
-    } else {
-        method_container_segs(t, m)
-    };
-    let (abs, msegs) = split_name_str(&m.name);
-    if abs {
-        scope.clear();
-    }
-    if scope.len() + msegs.len() > MAX_PATH_SEGS {
-        return Err("method path cap");
-    }
-    scope.extend(msegs);
+    let (abs, parents, msegs) = split_name_str(&m.name);
+    let scope = definition_path(method_container_segs(t, m), abs, parents, &msegs)?;
     if m.body_start > m.body_end || m.body_end > t.buf.len() {
         return Err("bad method body window");
     }
@@ -1124,7 +1259,13 @@ fn scan_method_calls(
         scope,
         calls: Vec::new(),
         edges: Vec::new(),
+        unpatchable: Vec::new(),
+        known_data: &t.data_segs,
+        local_data: Vec::new(),
         pos: m.body_start,
+        consts: Vec::new(),
+        adr_mode: false,
+        collect_consts: false,
     };
     w.parse_term_list(m.body_end, 0)?;
     if w.pos != m.body_end {
@@ -1133,7 +1274,65 @@ fn scan_method_calls(
     Ok(MethodCallScan {
         calls: w.calls,
         edges: w.edges,
+        unpatchable: w.unpatchable,
     })
+}
+
+/// Q85: build the call namespace once per table and scan every
+/// Method(_ADR) body with that shared namespace. Returns one entry per
+/// `_ADR` method (op_off, parse result). Outer Err is namespace-build
+/// failure; per-method parse errors stay in the entry and are surfaced
+/// as advisory warnings by the classifier (Q84B).
+pub(crate) fn adr_method_consts(
+    t: &TableScan,
+) -> Result<Vec<(usize, Result<Vec<u64>, &'static str>)>, &'static str> {
+    if !t.methods.iter().any(|m| m.name == "_ADR") {
+        return Ok(Vec::new());
+    }
+    let ns = build_namespace(t, &t.methods)?;
+    let mut out = Vec::new();
+    for m in &t.methods {
+        if m.name != "_ADR" {
+            continue;
+        }
+        out.push((m.op_off, method_dword_consts_one(t, m, &ns)));
+    }
+    Ok(out)
+}
+
+/// Q74/Q83A: parse one Method(_ADR) body structurally against a shared
+/// namespace and return its distinct executable-expression DwordOp
+/// constants. Data-object payloads are skipped, and an unconsumed
+/// top-level DwordOp (e.g. a leftover invocation argument) fails closed.
+fn method_dword_consts_one(
+    t: &TableScan,
+    m: &Method,
+    ns: &[NsEntry],
+) -> Result<Vec<u64>, &'static str> {
+    if m.body_start > m.body_end || m.body_end > t.buf.len() {
+        return Err("bad method body window");
+    }
+    let (abs, parents, msegs) = split_name_str(&m.name);
+    let scope = definition_path(method_container_segs(t, m), abs, parents, &msegs)?;
+    let mut w = Walker {
+        buf: &t.buf,
+        ns,
+        scope,
+        calls: Vec::new(),
+        edges: Vec::new(),
+        unpatchable: Vec::new(),
+        known_data: &t.data_segs,
+        local_data: Vec::new(),
+        pos: m.body_start,
+        consts: Vec::new(),
+        adr_mode: true,
+        collect_consts: true,
+    };
+    w.parse_term_list(m.body_end, 0)?;
+    if w.pos != m.body_end {
+        return Err("method body leftover");
+    }
+    Ok(w.consts)
 }
 
 fn calls_in_method(
@@ -1142,6 +1341,247 @@ fn calls_in_method(
     m: &Method,
 ) -> Result<Vec<CallSite>, &'static str> {
     Ok(scan_method_calls(t, ns, m)?.calls)
+}
+
+fn method_final_seg(m: &Method) -> String {
+    let (_abs, _parents, segs) = split_name_str(&m.name);
+    segs.last().cloned().unwrap_or_default()
+}
+
+/// One resolved invocation (patchable standalone zero-arg call or
+/// unpatchable expression/argument call) attributed to a caller method.
+#[derive(Debug, Clone)]
+pub struct MethodInvocationSite {
+    pub caller_path: Vec<String>,
+    pub caller_name: String,
+    pub callee_path: Vec<String>,
+    pub start: usize,
+    pub end: usize,
+    /// `Some` for a patchable standalone zero-arg call statement.
+    pub call: Option<CallSite>,
+}
+
+/// Per-table call-graph scan cache: scans methods, shadow Externals and
+/// the namespace once, then answers per-method/per-target queries without
+/// rescanning the whole table (explicit BFS previously rebuilt all three
+/// for every method in the closure).
+pub(crate) struct TableCallIndex<'a> {
+    pub(crate) t: &'a TableScan,
+    methods: Vec<Method>,
+    shadow: Vec<Vec<String>>,
+    ns: Vec<NsEntry>,
+}
+
+impl<'a> TableCallIndex<'a> {
+    pub(crate) fn new(t: &'a TableScan) -> Result<Self, String> {
+        let methods = scan_all_methods(&t.buf).map_err(String::from)?;
+        let shadow = nonmethod_external_paths(&t.buf);
+        let ns = build_namespace(t, &methods).map_err(String::from)?;
+        Ok(Self {
+            t,
+            methods,
+            shadow,
+            ns,
+        })
+    }
+
+    pub(crate) fn methods(&self) -> &[Method] {
+        &self.methods
+    }
+
+    pub(crate) fn method_path_at(&self, op_off: usize) -> Result<Vec<String>, String> {
+        let m = self
+            .methods
+            .iter()
+            .find(|m| m.op_off == op_off)
+            .ok_or_else(|| format!("method op @{op_off:#x} not found"))?;
+        let path = method_full_path(self.t, m).map_err(String::from)?;
+        if is_shadowed(&path, &self.shadow) {
+            return Err(format!(
+                "method op @{op_off:#x} shadows a non-method External ({})",
+                path.join(".")
+            ));
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn all_method_paths(&self) -> Vec<Vec<String>> {
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for m in &self.methods {
+            if let Ok(p) = method_full_path(self.t, m) {
+                if is_shadowed(&p, &self.shadow) {
+                    continue;
+                }
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn method_call_scan_by_path(
+        &self,
+        path: &[String],
+    ) -> Result<Option<MethodCallScan>, String> {
+        let mut matches: Vec<&Method> = Vec::new();
+        for m in &self.methods {
+            match method_full_path(self.t, m) {
+                Ok(p) if p == path && !is_shadowed(&p, &self.shadow) => matches.push(m),
+                _ => {}
+            }
+        }
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        if matches.len() > 1 {
+            return Err(format!("ambiguous method definition for {}", path.join(".")));
+        }
+        scan_method_calls(self.t, &self.ns, matches[0])
+            .map(Some)
+            .map_err(|e| {
+                format!(
+                    "call scan failed for {}@{:#x}: {e}",
+                    path.join("."),
+                    matches[0].op_off
+                )
+            })
+    }
+
+    /// Structural call-graph query used by rule-c: find every method body
+    /// whose parsed invocation edges resolve to a callee with final NameSeg
+    /// `seg`. Raw byte occurrences in strings/buffers never qualify. A
+    /// parse failure in one candidate caller is returned in the second
+    /// vector instead of aborting the whole query; the caller decides
+    /// whether resolved anchored callers make the target safe.
+    pub(crate) fn calls_to_final_seg(
+        &self,
+        seg: &str,
+    ) -> Result<(Vec<(usize, Vec<String>)>, Vec<String>), String> {
+        let lb = seg.as_bytes();
+        if lb.len() != 4 {
+            return Err(format!("target {seg} is not a 4-char NameSeg"));
+        }
+        let needle: [u8; 4] = [lb[0], lb[1], lb[2], lb[3]];
+        let mut out: Vec<(usize, Vec<String>)> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
+        for m in &self.methods {
+            if !self.t.body_has_name(m.body_start, m.body_end, &needle) {
+                continue;
+            }
+            let scan = match scan_method_calls(self.t, &self.ns, m) {
+                Ok(s) => s,
+                Err(e) => {
+                    failures.push(format!("caller {}@{:#x} parse failed: {e}", m.name, m.op_off));
+                    continue;
+                }
+            };
+            for call in scan.calls {
+                if call.resolved_path.last().map(|s| s.as_str()) == Some(seg) {
+                    out.push((m.op_off, call.resolved_path));
+                }
+            }
+            for (callee, _start, _end) in scan.unpatchable {
+                if callee.last().map(|s| s.as_str()) == Some(seg) {
+                    out.push((m.op_off, callee));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        out.dedup();
+        Ok((out, failures))
+    }
+
+    /// All invocations resolving to `target_path`: standalone zero-arg
+    /// calls (`call = Some`) and expression/argument calls (`call = None`,
+    /// unpatchable by the call-edge NoOp primitive).
+    pub(crate) fn all_calls_to_path(
+        &self,
+        target_path: &[String],
+    ) -> Result<Vec<MethodInvocationSite>, String> {
+        let last = target_path
+            .last()
+            .ok_or_else(|| String::from("empty target path"))?;
+        let lb = last.as_bytes();
+        if lb.len() != 4 {
+            return Err(format!("target {last} is not a 4-char NameSeg"));
+        }
+        let needle: [u8; 4] = [lb[0], lb[1], lb[2], lb[3]];
+        let mut out: Vec<MethodInvocationSite> = Vec::new();
+        for m in &self.methods {
+            if !self.t.body_has_name(m.body_start, m.body_end, &needle) {
+                continue;
+            }
+            let caller_path =
+                method_full_path(self.t, m).map_err(|e| format!("caller {}: {e}", m.name))?;
+            if is_shadowed(&caller_path, &self.shadow) {
+                continue;
+            }
+            let scan = scan_method_calls(self.t, &self.ns, m).map_err(|e| {
+                format!(
+                    "caller {} ({}) parse failed: {e}",
+                    m.name,
+                    caller_path.join(".")
+                )
+            })?;
+            let caller_name = caller_path.last().cloned().unwrap_or_default();
+            for call in scan.calls {
+                if call.resolved_path == target_path {
+                    out.push(MethodInvocationSite {
+                        caller_path: caller_path.clone(),
+                        caller_name: caller_name.clone(),
+                        callee_path: call.resolved_path.clone(),
+                        start: call.start,
+                        end: call.end,
+                        call: Some(call),
+                    });
+                }
+            }
+            for (callee, start, end) in scan.unpatchable {
+                if callee == target_path {
+                    out.push(MethodInvocationSite {
+                        caller_path: caller_path.clone(),
+                        caller_name: caller_name.clone(),
+                        callee_path: callee,
+                        start,
+                        end,
+                        call: None,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.caller_path
+                .cmp(&b.caller_path)
+                .then(a.start.cmp(&b.start))
+                .then(a.end.cmp(&b.end))
+        });
+        out.dedup_by(|a, b| {
+            a.caller_path == b.caller_path
+                && a.start == b.start
+                && a.end == b.end
+                && a.call.is_some() == b.call.is_some()
+        });
+        Ok(out)
+    }
+
+    pub(crate) fn call_sites_to_path(
+        &self,
+        target_path: &[String],
+    ) -> Result<Vec<MethodCallSite>, String> {
+        Ok(self
+            .all_calls_to_path(target_path)?
+            .into_iter()
+            .filter_map(|s| {
+                let call = s.call?;
+                Some(MethodCallSite {
+                    caller_path: s.caller_path,
+                    caller_name: s.caller_name,
+                    call,
+                })
+            })
+            .collect())
+    }
 }
 
 impl TableScan {
@@ -1155,10 +1595,20 @@ impl TableScan {
         caller_pick: Option<usize>,
     ) -> Result<Vec<CallSite>, &'static str> {
         let methods = scan_all_methods(&self.buf)?;
+        let shadow = nonmethod_external_paths(&self.buf);
         let mut callers: Vec<&Method> = Vec::new();
         for m in &methods {
-            if m.name != caller {
+            // Caller identity is the final NameSeg (rooted/qualified
+            // definition names like \_SB_.PR00 match `in PR00`, matching
+            // the Python twin). A false MethodOp shadowed by a non-method
+            // External declaration never qualifies as a caller.
+            if method_final_seg(m) != caller {
                 continue;
+            }
+            if let Ok(p) = method_full_path(self, m) {
+                if is_shadowed(&p, &shadow) {
+                    continue;
+                }
             }
             if let Some(p) = caller_parent {
                 let pr = self.container_of(m.op_off);
@@ -1208,7 +1658,7 @@ impl TableScan {
     ) -> Result<CallSite, ScanError> {
         let calls = self
             .calls_in_named_method(caller, caller_parent, caller_pick)
-            .map_err(|_| ScanError::Ambiguous)?;
+            .map_err(ScanError::Call)?;
         let mut matched: Vec<CallSite> = Vec::new();
         for c in calls {
             if c.callee != callee {
@@ -1223,12 +1673,18 @@ impl TableScan {
         }
         let site = match pick {
             Some(n) => matched
-                .get(n.checked_sub(1).ok_or(ScanError::Ambiguous)?)
+                .get(n.checked_sub(1).ok_or(ScanError::Call(
+                    "call pick out of range",
+                ))?)
                 .cloned()
-                .ok_or(ScanError::Ambiguous)?,
+                .ok_or(ScanError::Call("call pick out of range"))?,
             None => {
                 if matched.len() != 1 {
-                    return Err(ScanError::Ambiguous);
+                    return Err(ScanError::Call(if matched.is_empty() {
+                        "no matching call"
+                    } else {
+                        "ambiguous call; use via or pick"
+                    }));
                 }
                 matched[0].clone()
             }
@@ -1239,32 +1695,14 @@ impl TableScan {
     /// Canonical method path for a MethodOp offset (same namespace path
     /// model as call resolution; raw-container fallback included).
     pub fn method_path_at(&self, op_off: usize) -> Result<Vec<String>, String> {
-        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
-        let m = methods
-            .iter()
-            .find(|m| m.op_off == op_off)
-            .ok_or_else(|| format!("method op @{op_off:#x} not found"))?;
-        method_full_path(self, m).map_err(String::from)
+        TableCallIndex::new(self)?.method_path_at(op_off)
     }
 
     /// All unique canonical method paths defined in this table (raw
     /// MethodOp scan; malformed/false-positive entries whose path cannot
     /// be resolved are skipped).
     pub fn all_method_paths(&self) -> Result<Vec<Vec<String>>, String> {
-        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
-        let shadow = nonmethod_external_paths(&self.buf);
-        let mut out: Vec<Vec<String>> = Vec::new();
-        for m in &methods {
-            if let Ok(p) = method_full_path(self, m) {
-                if is_shadowed(&p, &shadow) {
-                    continue;
-                }
-                if !out.contains(&p) {
-                    out.push(p);
-                }
-            }
-        }
-        Ok(out)
+        Ok(TableCallIndex::new(self)?.all_method_paths())
     }
 
     /// Parse one method's full call graph (calls + all invocation edges)
@@ -1274,31 +1712,18 @@ impl TableScan {
         &self,
         path: &[String],
     ) -> Result<Option<MethodCallScan>, String> {
-        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
-        let shadow = nonmethod_external_paths(&self.buf);
-        let mut matches: Vec<&Method> = Vec::new();
-        for m in &methods {
-            match method_full_path(self, m) {
-                Ok(p) if p == path && !is_shadowed(&p, &shadow) => matches.push(m),
-                _ => {}
-            }
-        }
-        if matches.is_empty() {
-            return Ok(None);
-        }
-        if matches.len() > 1 {
-            return Err(format!("ambiguous method definition for {}", path.join(".")));
-        }
-        let ns = build_namespace(self, &methods).map_err(String::from)?;
-        scan_method_calls(self, &ns, matches[0])
-            .map(Some)
-            .map_err(|e| {
-                format!(
-                    "call scan failed for {}@{:#x}: {e}",
-                    path.join("."),
-                    matches[0].op_off
-                )
-            })
+        TableCallIndex::new(self)?.method_call_scan_by_path(path)
+    }
+
+    /// All invocations resolving to `target_path` (patchable standalone
+    /// zero-arg calls and unpatchable expression/argument calls). Candidate
+    /// method bodies are parsed fail-closed so arm_seg cannot miss an
+    /// expression call edge silently.
+    pub fn all_calls_to_path(
+        &self,
+        target_path: &[String],
+    ) -> Result<Vec<MethodInvocationSite>, String> {
+        TableCallIndex::new(self)?.all_calls_to_path(target_path)
     }
 
     /// Find all standalone zero-arg call sites in this table resolving to
@@ -1310,45 +1735,6 @@ impl TableScan {
         &self,
         target_path: &[String],
     ) -> Result<Vec<MethodCallSite>, String> {
-        let last = target_path
-            .last()
-            .ok_or_else(|| String::from("empty target path"))?;
-        let lb = last.as_bytes();
-        if lb.len() != 4 {
-            return Err(format!("target {last} is not a 4-char NameSeg"));
-        }
-        let needle: [u8; 4] = [lb[0], lb[1], lb[2], lb[3]];
-        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
-        let shadow = nonmethod_external_paths(&self.buf);
-        let ns = build_namespace(self, &methods).map_err(String::from)?;
-        let mut out: Vec<MethodCallSite> = Vec::new();
-        for m in &methods {
-            if !self.body_has_name(m.body_start, m.body_end, &needle) {
-                continue;
-            }
-            let caller_path =
-                method_full_path(self, m).map_err(|e| format!("caller {}: {e}", m.name))?;
-            if is_shadowed(&caller_path, &shadow) {
-                continue;
-            }
-            let scan = scan_method_calls(self, &ns, m).map_err(|e| {
-                format!(
-                    "caller {} ({}) parse failed: {e}",
-                    m.name,
-                    caller_path.join(".")
-                )
-            })?;
-            let caller_name = caller_path.last().cloned().unwrap_or_default();
-            for call in scan.calls {
-                if call.resolved_path == target_path {
-                    out.push(MethodCallSite {
-                        caller_path: caller_path.clone(),
-                        caller_name: caller_name.clone(),
-                        call,
-                    });
-                }
-            }
-        }
-        Ok(out)
+        TableCallIndex::new(self)?.call_sites_to_path(target_path)
     }
 }

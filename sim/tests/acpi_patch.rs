@@ -302,6 +302,71 @@ fn synth_noop_edit_bytes_and_guards() {
 }
 
 #[test]
+fn overlapping_edits_refused_before_any_write() {
+    let tbl = fake_table(b"SSDT", b"Overlap ", &body_with_method());
+    let hash = hex(&sha256_of(&tbl));
+    let text = format!(
+        "table SSDT Overlap\nsha256 {hash}\n\
+         edit 40 a4030400 a400a3a3\nedit 42 0400 a3a3\n"
+    );
+    let descs = parse(text.as_bytes()).expect("overlapping descriptor parses");
+    let edits = offset_edits(&descs[0]);
+    assert_eq!(
+        verify_edits(&tbl, &edits),
+        Err(PatchError::Overlap { first: 0, second: 1 })
+    );
+    let mut m = tbl.clone();
+    let mut slices: [&mut [u8]; 1] = [&mut m[..]];
+    let fail = apply_transaction(&mut slices, &[*b"SSDT"], &[edits])
+        .expect_err("overlap must refuse in pre-verify");
+    assert_eq!(fail.mutated, 0);
+    assert!(fail.rollback_ok);
+    assert_eq!(fail.error, PatchError::Overlap { first: 0, second: 1 });
+    assert_eq!(m, tbl, "table untouched on overlap refusal");
+}
+
+#[test]
+fn table_line_accepts_internal_spaces_in_oem_table_id() {
+    let hash = "ab".repeat(32);
+    let text = format!("table DSDT A M I\nsha256 {hash}\nedit 40 aa bb\n");
+    let (_, descs) = parse_full(text.as_bytes()).expect("spaced OEM id parses");
+    assert_eq!(&descs[0].oem_table_id[..5], b"A M I");
+    assert_eq!(&descs[0].oem_table_id[5..], b"   ");
+    // An actually over-long trailing field still fails the 8-char cap.
+    let too_long = format!("table DSDT CB-01 extra\nsha256 {hash}\nedit 40 aa bb\n");
+    assert!(matches!(parse_full(too_long.as_bytes()), Err(PatchError::Parse(_))));
+}
+
+#[test]
+fn parse_method_locator_pick_is_optional() {
+    let hash = hex(&[0xabu8; 32]);
+    let minimal = format!("table SSDT CB-01\nsha256 {hash}\nedit method _OFF\n");
+    let (mode, descs) = parse_full(minimal.as_bytes()).expect("method locator parses");
+    assert_eq!(mode, ArmMode::Patch);
+    match &descs[0].edits[0] {
+        EditSpec::Locator { name, parent, pick } => {
+            assert_eq!(name, "_OFF");
+            assert!(parent.is_none());
+            assert_eq!(*pick, None);
+        }
+        other => panic!("wrong edit spec: {other:?}"),
+    }
+    let explicit = format!(
+        "table SSDT CB-01\nsha256 {hash}\nedit method _OFF parent PXP_ pick 6\n"
+    );
+    let (_, descs) = parse_full(explicit.as_bytes()).expect("explicit pick parses");
+    match &descs[0].edits[0] {
+        EditSpec::Locator { parent, pick, .. } => {
+            assert_eq!(parent.as_deref(), Some("PXP_"));
+            assert_eq!(*pick, Some(6));
+        }
+        other => panic!("wrong edit spec: {other:?}"),
+    }
+    let zero = format!("table SSDT CB-01\nsha256 {hash}\nedit method _OFF pick 0\n");
+    assert!(matches!(parse_full(zero.as_bytes()), Err(PatchError::Parse(_))));
+}
+
+#[test]
 fn parse_call_locator_forms_and_refusals() {
     let hash = hex(&[0xabu8; 32]);
     let full = format!(
@@ -400,4 +465,220 @@ fn synth_call_noop_edit_bytes_and_guards() {
         Err(PatchError::InvalidBody { .. })
     ));
     assert!(synth_call_noop_edit(&big, 37, 37 + MAX_EDIT_BYTES).is_ok());
+}
+
+#[test]
+fn verify_edits_rejects_zero_len_and_offset_overflow() {
+    let tbl = fake_table(b"SSDT", b"Verify  ", &body_with_method());
+    let old = [0u8; MAX_EDIT_BYTES];
+    let new = [0u8; MAX_EDIT_BYTES];
+    assert!(matches!(
+        verify_edits(&tbl, &[Edit { off: 40, old, new, len: 0 }]),
+        Err(PatchError::OutOfBounds { idx: 0 })
+    ));
+    assert!(matches!(
+        verify_edits(
+            &tbl,
+            &[Edit {
+                off: usize::MAX - 1,
+                old,
+                new,
+                len: 4,
+            }]
+        ),
+        Err(PatchError::OutOfBounds { idx: 0 })
+    ));
+}
+
+#[test]
+fn valid_table_len_accepts_header_range_and_rejects_bad_lengths() {
+    assert!(valid_table_len(HDR));
+    assert!(valid_table_len(MAX_TABLE_LEN));
+    assert!(!valid_table_len(0));
+    assert!(!valid_table_len(HDR - 1));
+    assert!(!valid_table_len(MAX_TABLE_LEN + 1));
+    assert!(!valid_table_len(usize::MAX));
+}
+
+#[test]
+fn apply_transaction_commits_two_tables() {
+    let t1 = fake_table(b"SSDT", b"TxOne   ", &body_with_method());
+    let t2 = fake_table(b"DSDT", b"TxTwo   ", &body_with_method());
+    let d1 = parse(descriptor_for(&t1, "SSDT", "TxOne", 40, "a4030400", "a400a3a3").as_bytes())
+        .unwrap();
+    let d2 = parse(descriptor_for(&t2, "DSDT", "TxTwo", 40, "a4030400", "a400a3a3").as_bytes())
+        .unwrap();
+    let e1 = offset_edits(&d1[0]);
+    let e2 = offset_edits(&d2[0]);
+    let mut m1 = t1.clone();
+    let mut m2 = t2.clone();
+    let mut tables: [&mut [u8]; 2] = [&mut m1[..], &mut m2[..]];
+    let sigs = [*b"SSDT", *b"DSDT"];
+    apply_transaction(&mut tables, &sigs, &[e1, e2]).expect("both tables apply");
+    assert_ne!(m1, t1);
+    assert_ne!(m2, t2);
+    assert!(checksum_ok(&m1));
+    assert!(checksum_ok(&m2));
+    assert_eq!(&m1[40..44], &[0xa4, 0x00, 0xa3, 0xa3]);
+    assert_eq!(&m2[40..44], &[0xa4, 0x00, 0xa3, 0xa3]);
+}
+
+#[test]
+fn apply_transaction_second_table_failure_rolls_back_first_and_second() {
+    let t1 = fake_table(b"SSDT", b"TxOne   ", &body_with_method());
+    let t2 = fake_table(b"DSDT", b"TxTwo   ", &body_with_method());
+    let d1 = parse(descriptor_for(&t1, "SSDT", "TxOne", 40, "a4030400", "a400a3a3").as_bytes())
+        .unwrap();
+    let d2 = parse(descriptor_for(&t2, "DSDT", "TxTwo", 40, "a4030400", "a400a3a3").as_bytes())
+        .unwrap();
+    let e1 = offset_edits(&d1[0]);
+    let e2 = offset_edits(&d2[0]);
+    let mut m1 = t1.clone();
+    let mut m2 = t2.clone();
+    let mut tables: [&mut [u8]; 2] = [&mut m1[..], &mut m2[..]];
+    // Wrong expected signature for table 2: table 1 applies cleanly, then
+    // table 2's read-back fails. Both must be restored bit-for-bit.
+    let sigs = [*b"SSDT", *b"XXXX"];
+    let fail = apply_transaction(&mut tables, &sigs, &[e1, e2]).expect_err("second table fails");
+    assert_eq!(fail.index, 1);
+    assert_eq!(fail.error, PatchError::VerifyFailed);
+    assert_eq!(fail.mutated, 2);
+    assert!(fail.rollback_ok);
+    assert_eq!(m1, t1);
+    assert_eq!(m2, t2);
+    assert!(checksum_ok(&m1));
+    assert!(checksum_ok(&m2));
+}
+
+#[test]
+fn apply_transaction_preverify_failure_mutates_nothing() {
+    let t1 = fake_table(b"SSDT", b"TxOne   ", &body_with_method());
+    let t2 = fake_table(b"DSDT", b"TxTwo   ", &body_with_method());
+    let d1 = parse(descriptor_for(&t1, "SSDT", "TxOne", 40, "a4030400", "a400a3a3").as_bytes())
+        .unwrap();
+    // Mismatching old bytes in table 2 must be caught in pass 1 before
+    // table 1 is touched.
+    let d2_bad = parse(descriptor_for(&t2, "DSDT", "TxTwo", 40, "deadbeef", "a400a3a3").as_bytes())
+        .unwrap();
+    let e1 = offset_edits(&d1[0]);
+    let e2 = offset_edits(&d2_bad[0]);
+    let mut m1 = t1.clone();
+    let mut m2 = t2.clone();
+    let mut tables: [&mut [u8]; 2] = [&mut m1[..], &mut m2[..]];
+    let sigs = [*b"SSDT", *b"DSDT"];
+    let fail = apply_transaction(&mut tables, &sigs, &[e1, e2]).expect_err("preverify refuses");
+    assert_eq!(fail.index, 1);
+    assert_eq!(fail.error, PatchError::EditMismatch { idx: 0, off: 40 });
+    assert_eq!(fail.mutated, 0);
+    assert!(fail.rollback_ok);
+    assert_eq!(m1, t1);
+    assert_eq!(m2, t2);
+}
+
+#[test]
+fn restore_verification_checks_full_table_hash_not_only_edits_and_checksum() {
+    let tbl = fake_table(b"SSDT", b"AdlP_2MR", &body_with_method());
+    let off = 36 + 4;
+    let text = descriptor_for(&tbl, "SSDT", "AdlP_2MR", off, "a4030400", "a400a3a3");
+    let descs = parse(text.as_bytes()).expect("parses");
+    let edits = offset_edits(&descs[0]);
+    let orig = sha256_of(&tbl);
+    assert!(restore_matches_original(&orig, &tbl, &edits));
+    let mut patched = tbl.clone();
+    apply(&mut patched, &edits);
+    rollback(&mut patched, &edits);
+    assert!(restore_matches_original(&orig, &patched, &edits));
+    // Drift a byte outside the edited range and re-fix the checksum: old
+    // edit-bytes + checksum predicates still pass, but full SHA-256 differs.
+    let mut drifted = tbl.clone();
+    let drift_off = tbl.len() - 1;
+    drifted[drift_off] ^= 0x55;
+    fix_checksum(&mut drifted);
+    assert!(verify_edits(&drifted, &edits).is_ok());
+    assert!(checksum_ok(&drifted));
+    assert!(!restore_matches_original(&orig, &drifted, &edits));
+}
+
+#[test]
+fn descriptor_parser_rejects_non_acpi_namesegs() {
+    let hash = "ab".repeat(32);
+    let header = format!("table DSDT CB-01\nsha256 {hash}\n");
+    for (label, edit) in [
+        ("lowercase method", "edit method _off pick 1"),
+        ("digit-leading method", "edit method 1OFF pick 1"),
+        ("lowercase parent", "edit method _OFF parent pxp_ pick 1"),
+        ("digit-leading parent", "edit method _OFF parent 1ABC pick 1"),
+        ("lowercase call callee", "edit call poff in VDOF pick 1"),
+    ] {
+        let text = format!("{header}{edit}\n");
+        assert!(
+            matches!(parse_full(text.as_bytes()), Err(PatchError::Parse(_))),
+            "must refuse: {label}"
+        );
+    }
+    let good = format!("{header}edit method _OFF parent PXP_ pick 1\n");
+    assert!(parse_full(good.as_bytes()).is_ok());
+}
+
+#[test]
+fn descriptor_parser_strictness_rejects_trailing_duplicates_and_scan_descriptors() {
+    let hash = "ab".repeat(32);
+    let header = format!("table DSDT CB-01\nsha256 {hash}\n");
+    let good = format!("{header}edit 40 aa bb\n");
+    assert!(parse_full(good.as_bytes()).is_ok());
+    for (label, text) in [
+        ("trailing table token", format!("table DSDT CB-01 extra\nsha256 {hash}\nedit 40 aa bb\n")),
+        ("trailing sha256 token", format!("table DSDT CB-01\nsha256 {hash} extra\nedit 40 aa bb\n")),
+        ("duplicate sha256", format!("{header}sha256 {hash}\nedit 40 aa bb\n")),
+        ("trailing mode token", format!("mode patch extra\n{header}edit 40 aa bb\n")),
+        (
+            "duplicate method pick",
+            format!("{header}edit method _OFF pick 1 pick 2\n"),
+        ),
+        (
+            "duplicate call pick",
+            format!("{header}edit call POFF in VDOF pick 1 pick 2\n"),
+        ),
+        (
+            "scan mode descriptor",
+            format!("mode scan\n{header}edit 40 aa bb\n"),
+        ),
+        (
+            "scan mode second table",
+            format!("mode scan\n{header}edit 40 aa bb\ntable SSDT CB-02\nsha256 {hash}\nedit 40 aa bb\n"),
+        ),
+        (
+            "all mode descriptor",
+            format!("mode all\n{header}edit 40 aa bb\n"),
+        ),
+        (
+            "d3 mode descriptor",
+            format!("mode d3\n{header}edit 40 aa bb\n"),
+        ),
+        (
+            "gc6 mode descriptor",
+            format!("mode gc6\n{header}edit 40 aa bb\n"),
+        ),
+    ] {
+        assert!(
+            matches!(parse_full(text.as_bytes()), Err(PatchError::Parse(_))),
+            "must refuse: {label}"
+        );
+    }
+    // mode scan on its own stays descriptor-free and valid.
+    assert_eq!(parse_full(b"mode scan\n").expect("scan mode parses").0, ArmMode::Scan);
+}
+
+#[test]
+fn sanitize_meta_ascii_blocks_line_injection_and_keeps_printables() {
+    // Q98: control/non-ASCII bytes in ACPI header metadata become '?'.
+    let (s, changed) = sanitize_meta_ascii(b"X\nNOTE  ");
+    assert!(changed);
+    assert_eq!(s, "X?NOTE  ");
+    let (s2, changed2) = sanitize_meta_ascii(b"TB01");
+    assert!(!changed2);
+    assert_eq!(s2, "TB01");
+    let (s3, changed3) = sanitize_meta_ascii(b"A\x00\x7f\xffB");
+    assert!(changed3);
+    assert_eq!(s3, "A???B");
 }
