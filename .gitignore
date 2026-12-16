@@ -18,6 +18,13 @@ nvidia-utils*.tar.*
 # keys / decrypted / generated payloads never enter git
 *.key
 *.pem
+*.cer
+*.der
+*.crt
+*.pfx
+*.p12
+MOK.*
+route-b/
 payload_*
 
 # qemu runtime artifacts (evidence copies live under docs/evidence/)
@@ -34,8 +41,14 @@ payload_*
 /.idea/
 /.zcode/
 
-# local release artifacts (only the make-* scripts are tracked; binaries and
-# per-run stick roots stay local and are distributed via GitHub Releases)
+# local release artifacts (only the make-* scripts and release notes are
+# tracked; rebuilt binaries, zips and per-run stick roots stay local and are
+# distributed via GitHub Releases)
+/release/*.zip
+/release/*.exe
+/release/*.exe.*
+/release/*.efi
+/release/*.efi.*
 /release/*.EFI
 /release/*.EFI.*
 /release/SHA256SUMS*
@@ -43,8 +56,9 @@ payload_*
 /release/v*/
 /release/inputs/
 /release/assets-tu10x/
-/release/assets-x86_64-windows.exe
-/release/assets-x86_64-linux
+/release/assets-x86_64-*
+/release/falcgen-*
+/release/ssdiag-*
 /release/pe-sbat-*
 romcore/testdata/
 
@@ -83,5 +97,8 @@ __pycache__/
 *.rej
 /tools/falcgen/target-*/
 
-# conversation-local mirror/verify working copies
+# conversation-local mirror/verify working copies and temporary evidence
+# scratch (durable evidence is archived explicitly under docs/evidence/)
 /git-reponv-*/
+/.tmp-*
+/appends/
