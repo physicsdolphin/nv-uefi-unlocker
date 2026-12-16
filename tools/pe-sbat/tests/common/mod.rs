@@ -74,11 +74,16 @@ pub fn synthetic_pe(pe32plus: bool, sections: usize) -> Vec<u8> {
         put32(&mut b, o + 12, 0x1000 + i as u32 * 0x1000); // VirtualAddress
         put32(&mut b, o + 16, 0x200); // SizeOfRawData
         put32(&mut b, o + 20, (headers + i * 0x200) as u32); // PointerToRawData
-        put32(
-            &mut b,
-            o + 36,
-            if i == 0 { 0x6000_0020 } else { 0x4000_0040 },
-        );
+        // Real PE .data is writable (MEM_WRITE = 0x8000_0000). GNU objcopy
+        // normalizes a .data section without MEM_WRITE to 0xC000_0040 on
+        // output, so the synthetic fixture must carry realistic flags or
+        // objcopy_parity would see an "existing section changed" mismatch.
+        let characteristics = match i {
+            0 => 0x6000_0020, // .text: code | execute | read
+            2 => 0xC000_0040, // .data: initialized data | read | write
+            _ => 0x4000_0040, // .rdata/.pdata/.reloc: initialized data | read
+        };
+        put32(&mut b, o + 36, characteristics);
     }
     b
 }

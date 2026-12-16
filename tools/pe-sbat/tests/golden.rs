@@ -5,7 +5,9 @@ use pe_sbat::{hash, patch, pe};
 use std::fs;
 use std::path::PathBuf;
 
-const SYNTHETIC_SHA: &str = "d785fed00bdb2540b6c7015c8d3a9f396c0fb3f363e3169638a69688f3e40f71";
+// SHA-256 of patch::apply(synthetic_pe(true, 5), SBAT_CSV). The fixture's
+// .data carries realistic MEM_WRITE so GNU objcopy parity stays green.
+const SYNTHETIC_SHA: &str = "c5245f40885a36aa324a7fa35ab6ec359eea53d09173135046ff7619bca45bc5";
 
 #[test]
 fn synthetic_append_is_deterministic_and_pinned() {
