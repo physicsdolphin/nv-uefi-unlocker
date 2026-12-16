@@ -1,3 +1,6 @@
+//! ssdiag v0.8.30 (2026-12-16): inventory quantity values are colored
+//! (memory capacity/speed, core/thread counts, disk capacity, partition
+//! start/size/free) while model/version identifiers stay plain.
 //! ssdiag v0.8.29 (2026-12-16): USB4 Start values are colored too (Boot/
 //! System/Automatic/Manual yellow, Disabled red) - the numbers were the last
 //! plain tokens in the USB4 block.
@@ -1820,7 +1823,11 @@ fn disk_report() -> Vec<String> {
     for (n, name, bytes) in &disks {
         out.push(format!(
             "DISK: #{n} {name} - {}",
-            if *bytes > 0 { fmt_size(*bytes) } else { "size unknown".into() }
+            if *bytes > 0 {
+                yellow(&fmt_size(*bytes))
+            } else {
+                yellow("size unknown")
+            }
         ));
     }
     vols.sort_by_key(|(d, o, _, _, _, _, _)| (*d, *o));
@@ -1829,14 +1836,18 @@ fn disk_report() -> Vec<String> {
         let fs_s = if fs.is_empty() { "?" } else { fs };
         let mut line = format!(
             "PART: disk {d} @ {} size {} {letter} {fs_s}",
-            fmt_size(*soff as u64),
-            fmt_size(*slen)
+            yellow(&fmt_size(*soff as u64)),
+            yellow(&fmt_size(*slen))
         );
         if !label.is_empty() {
             line.push_str(&format!(" \"{label}\""));
         }
         if let Some((free, total)) = sizes {
-            line.push_str(&format!(" free {} / {}", fmt_size(*free), fmt_size(*total)));
+            line.push_str(&format!(
+                " free {} / {}",
+                yellow(&fmt_size(*free)),
+                yellow(&fmt_size(*total))
+            ));
         }
         out.push(line);
     }
@@ -1922,7 +1933,13 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
     println!("{}", inv_line(&format!("OS:      {os_line}")));
     let cpu = hklm_string(CPU0_KEY, "ProcessorNameString").unwrap_or_else(|| "unknown".into());
     match cpu_topology() {
-        Some(t) => println!("{}", inv_line(&format!("CPU:     {cpu} ({t})"))),
+        Some(t) => {
+            let t_c = match t.split_once(", ") {
+                Some((ids, counts)) => format!("{ids}, {}", yellow(counts)),
+                None => yellow(&t),
+            };
+            println!("{}", inv_line(&format!("CPU:     {cpu} ({t_c})")));
+        }
         None => println!("{}", inv_line(&format!("CPU:     {cpu}"))),
     }
     let sys_man = hklm_string(SMBIOS_BIOS_KEY, "SystemManufacturer").unwrap_or_default();
@@ -1948,13 +1965,15 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
     // v0.7.1: memory, disks/partitions, other PCI devices
     let total = physical_total_mib();
     let (slots, slot_lines) = ram_summary();
-    let slots_s = slots.map(|s| format!(", {s} SMBIOS slots")).unwrap_or_default();
+    let slots_s = slots
+        .map(|s| format!(", {} SMBIOS slots", yellow(&s.to_string())))
+        .unwrap_or_default();
     match total {
         Some(mib) => println!(
             "{}",
             inv_line(&format!(
-                "RAM: {} MiB physical{slots_s}",
-                paint("93", &mib.to_string())
+                "RAM: {} physical{slots_s}",
+                yellow(&format!("{mib} MiB"))
             ))
         ),
         None => println!(
@@ -1966,7 +1985,7 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
         ),
     }
     for l in &slot_lines {
-        println!("{}", inv_line(l));
+        println!("{}", inv_line(&ram_slot_c(l)));
     }
     if slot_lines.is_empty() {
         println!(
@@ -2448,6 +2467,25 @@ fn inv_line(s: &str) -> String {
         Some(pos) => format!("{}{}", tag(&s[..=pos]), &s[pos + 1..]),
         None => s.to_string(),
     }
+}
+
+/// Color quantity tokens on a plain `RAM SLOT:` line: the `<n> MiB` capacity
+/// and the `<n> MT/s` configured speed. The slot locator and the vendor/part
+/// string stay plain because they are identifiers, not measurements.
+fn ram_slot_c(line: &str) -> String {
+    if !COLOR_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return line.to_string();
+    }
+    let mut out = line.to_string();
+    for unit in [" MiB", " MT/s"] {
+        if let Some(pos) = out.find(unit) {
+            let start = out[..pos].rfind(' ').map(|i| i + 1).unwrap_or(0);
+            let end = pos + unit.len();
+            let seg = out[start..end].to_string();
+            out.replace_range(start..end, &yellow(&seg));
+        }
+    }
+    out
 }
 
 fn green(s: &str) -> String {
