@@ -189,7 +189,7 @@ ambient 上下文的独立调用语句等长替换为 NoOp（`0xA3` 填充），
 
 | 阶段 | 内容 | 写表? | 价值/验收 |
 |---|---|---|---|
-| S0（立即可做） | 扩展 scan：解析方法体内 TermList 调用点、构建 call graph，把每个靶的 caller 分类为 ambient（`_OSC`/`_PR3`/`_PS3`/`VDOF`/`_DSM`/`_PTS`/`_WAK`）或 explicit（`_EJ0`/WMI/eject 链），报告"explicit 路径是否穿过靶" | 否（只读报告） | Y9000K 应报 explicit 穿过 `PXP._OFF`/`POFF`；ASUS 报 `_EJ0` 直呼 `PEG1.POFF` 绕过 `PXP_._OFF`；可作为新机型自动预判"可能冲突" |
+| S0（已落地，2026-12-16） | 扩展 scan：解析方法体内 TermList 调用点、构建 call graph，把每个靶的 caller 分类为 ambient（`_OSC`/`_PR3`/`_PS3`/`VDOF`/`_DSM`/`_PTS`/`_WAK`）或 explicit（`_EJ0`/WMI/eject 链），报告"explicit 路径是否穿过靶" | 否（只读报告） | Y9000K 应报 explicit 穿过 `PXP._OFF`/`POFF`；ASUS 报 `_EJ0` 直呼 `PEG1.POFF` 绕过 `PXP_._OFF`；可作为新机型自动预判"可能冲突"（见 §8） |
 | S1 | 加 `edit call ... noop` 原语：仅对“独立调用语句”做等长 NoOp 填充（需 TermList parser、参数个数/边界/嵌套验证，歧义拒收）；配 `mode split` 实验档或 v2 描述符扩展 | 是（实验） | 先在 OVMF 冒烟 + 宿主 sim 金标；Y9000K/G614JV 做只读或消融验证；保留原方法体给 explicit 路径 |
 | S2 | 标准电源契约门（`_PR3`/`_PS3`/`_DSM` 能力位）作为可选操作，与 S1 组合消融 | 是（实验） | 验证能否拦 ACPI 核心 D3 触发、是否影响驱动/待机/热切换；默认关闭，fail-closed |
 | S3（单独立项） | 注入 helper SSDT + 同长跳板（AML function interposition），支持 guarded 方法（allow-token/模式位） | 是（大表面） | 需新 UEFI 内存/表注入/RSDP-XSDT 处理、AML assembler、sim/OVMF 全覆盖；只有在前两层无法统一解决 Y9000K 类时才投入 |
@@ -277,3 +277,31 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   其它非显式端口 `PXP_._OFF → GC6I` 共 13 个调用边被裁；`_EJ0 → PXP._OFF`、
   `PXP._OFF → POFF`、`PXP._OFF → GC6I` 等显式闭包边保留。隐式 `_PR3`、
   `M239`/`HTPL` 状态副作用仍不在 L1 能力内（见 §2/§4）。
+
+
+## 8. S0 只读预警臂落地（2026-12-16）
+
+- **scan 档新增调用图报告**：在 classify 之后（仍在 CONFIRM 通过后、只读、零表写）
+  以强 `_ADR` 锚下的 `_EJ0`..`_EJ9` 为根做 AML call-graph BFS，生成 explicit
+  闭包与调用边；报告/日志新增：
+  - `CALLER target \path caller \path class=explicit|ambient`：每个断轨靶的
+    caller 分类（`_EJ*` 闭包内为 explicit，其余 ambient；无调用语句的隐式
+    `PowerResource._OFF` 触发不在此列，仍由 §2.1 记录）；
+  - `EXPLICIT EDGE \caller -> \callee target=BOOL`：显式闭包根边及触及靶的边；
+  - `EXPLICIT CHECK target \path crossed=BOOL`：逐靶 explicit 路径是否穿过；
+  - `EXPLICIT RESULT: conflict ...` / `EXPLICIT RESULT: no conflict - ... bypasses ...`；
+  - 冲突时输出 `WARN HOTSWITCH: ... hot-switch to iGPU may FAIL under full_nop
+    baseline ...`（同时以 `ACPI-SCAN: WARNING:` 写 loader.log）。
+- **写档同步预警**：描述符-free `all`/`D3`/`GC6` 仍默认 `full_nop`；命中 explicit
+  闭包靶时在 `ACPI-AUTO: WARNING:` 输出同一 HOTSWITCH 提示（不阻止写入；`D3`/
+  `GC6` 只按本档选中的靶子集判定）。`arm_seg` 自动模式保留 explicit 调用边，不
+  发冲突预警；开发者钉的 `arm_seg:<list>` 若包含 explicit caller 也会预警。
+- **真实语料验证**（`sim/tests/acpi_scan.rs`）：
+  - Y9000K 混合 19 表：`EXPLICIT EDGE _EJ0 -> PXP._OFF`、`PXP._OFF -> POFF`
+    （及条件分支 `PXP._OFF -> GC6I`）`target=true`；`EXPLICIT CHECK` 三靶
+    `crossed=true`；`WARN HOTSWITCH` 命中；caller 分类 `_EJ0=explicit`、
+    `_PS3=ambient`；`arm_seg` 自动/仅 ambient 列表均无 HOTSWITCH 预警。
+  - G614JV 追踪的 19 表快照：`EXPLICIT EDGE _EJ0 -> PEG1.POFF target=false`；
+    `EXPLICIT CHECK target PXP_._OFF crossed=false`、`GC6I crossed=false`；
+    `EXPLICIT RESULT: no conflict ... bypasses ...`；**不输出 `WARN`**（`_EJ0`
+    直呼 `PEG1.POFF` 绕过 `PXP_._OFF`）。

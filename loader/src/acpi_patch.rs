@@ -239,12 +239,68 @@ fn run_scan(gpus: &[FoundGpu]) {
         );
     }
 
-    let (targets, notes) = classify(&mut ss.scans, gpu_bus);
+    let (targets, mut notes) = classify(&mut ss.scans, gpu_bus);
     info!(
         "ACPI-SCAN: {} target(s) proposed, {} note(s)",
         targets.len(),
         notes.len()
     );
+
+    // S0 warning arm (read-only): build the GPU-anchored explicit `_EJ*`
+    // call graph, classify every target caller as explicit vs ambient,
+    // and report whether the explicit path crosses each rail-cut target.
+    // Crossing targets are flagged WARN (hot-switch to iGPU may fail
+    // under the default full_nop baseline); bypass is reported explicitly.
+    let anchors = crate::acpi_scan_core::find_anchors(&ss.scans, gpu_bus);
+    let graph = if anchors.strong {
+        match crate::acpi_auto_core::explicit_graph(&ss.scans, &anchors.strong_paths) {
+            Ok(g) => g,
+            Err(e) => {
+                notes.push(format!(
+                    "HOTSWITCH warning arm: explicit call-graph unavailable: {e}"
+                ));
+                crate::acpi_auto_core::ExplicitGraph::default()
+            }
+        }
+    } else {
+        crate::acpi_auto_core::ExplicitGraph::default()
+    };
+    let mut target_paths: Vec<Vec<String>> = Vec::new();
+    let mut caller_lines: Vec<String> = Vec::new();
+    for t in &targets {
+        match ss.scans[t.table].method_path_at(t.op_off) {
+            Ok(path) => {
+                match crate::acpi_auto_core::target_callers(&ss.scans, &path, &graph.reachable) {
+                    Ok(callers) => {
+                        let tdisp = path.join(".");
+                        for (caller, is_explicit) in callers {
+                            caller_lines.push(format!(
+                                "CALLER target \\{tdisp} caller \\{} class={}",
+                                caller.join("."),
+                                if is_explicit { "explicit" } else { "ambient" }
+                            ));
+                        }
+                    }
+                    Err(e) => notes.push(format!(
+                        "HOTSWITCH warning arm: caller classification unavailable for {}: {e}",
+                        t.name
+                    )),
+                }
+                target_paths.push(path);
+            }
+            Err(e) => notes.push(format!(
+                "HOTSWITCH warning arm: target {} path unavailable: {e}",
+                t.name
+            )),
+        }
+    }
+    let explicit_lines =
+        crate::acpi_auto_core::explicit_report_lines(&graph, &target_paths);
+    for line in &explicit_lines {
+        if let Some(w) = line.strip_prefix("WARN ") {
+            info!("ACPI-SCAN: WARNING: {w}");
+        }
+    }
     // Table hashes into the LOG too: the log is the evidence record, and
     // the vvfat/QEMU writeback of the report file is unreliable.
     for (i, t) in ss.scans.iter().enumerate() {
@@ -304,6 +360,12 @@ fn run_scan(gpus: &[FoundGpu]) {
             t.chain_path,
             ev
         ));
+    }
+    for line in &caller_lines {
+        rep.push_str(&format!("{line}\n"));
+    }
+    for line in &explicit_lines {
+        rep.push_str(&format!("{line}\n"));
     }
     for n in &notes {
         rep.push_str(&format!("NOTE {n}\n"));
@@ -516,6 +578,9 @@ fn run_auto(
     }
     for n in &plan.notes {
         info!("ACPI-AUTO: NOTE {n}");
+    }
+    for w in &plan.warnings {
+        info!("ACPI-AUTO: WARNING: {w}");
     }
     if let Some(why) = &plan.refusal {
         info!("ACPI-AUTO: REFUSED: {why} - zero table writes");

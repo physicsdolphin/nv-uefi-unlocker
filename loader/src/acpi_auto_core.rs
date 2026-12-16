@@ -39,6 +39,10 @@ pub struct AutoTablePlan {
 pub struct AutoPlan {
     pub targets: Vec<Target>,
     pub notes: Vec<String>,
+    /// Advisory S0 warning-arm lines (e.g. explicit `_EJ*` eject path
+    /// crossing a rail-cut target that `full_nop` would destroy). These
+    /// never block a write; they make the hot-switch conflict visible.
+    pub warnings: Vec<String>,
     pub tables: Vec<AutoTablePlan>,
     pub refusal: Option<String>,
 }
@@ -75,6 +79,7 @@ fn refused(targets: Vec<Target>, notes: Vec<String>, why: String) -> AutoPlan {
     AutoPlan {
         targets,
         notes,
+        warnings: Vec::new(),
         tables: Vec::new(),
         refusal: Some(why),
     }
@@ -119,6 +124,7 @@ pub fn plan_auto_with_method(
         return AutoPlan {
             targets: Vec::new(),
             notes,
+            warnings: Vec::new(),
             tables: Vec::new(),
             refusal: Some(format!(
                 "no strong _ADR anchor for GPU bus {gpu_bus} (weak/no anchor never writes)"
@@ -178,6 +184,7 @@ pub fn plan_auto_with_method(
         return AutoPlan {
             targets,
             notes,
+            warnings: Vec::new(),
             tables: Vec::new(),
             refusal: None,
         };
@@ -223,6 +230,27 @@ pub fn plan_auto_with_method(
         return refused(targets, notes, why);
     }
 
+    // S0 warning arm: read-only explicit-path conflict check. Under the
+    // default full_nop method, any target reached by a GPU-anchored `_EJ*`
+    // eject closure is destroyed; warn before the write proceeds. arm_seg
+    // auto preserves that closure, while an explicit caller list can still
+    // cut it (checked inside plan_arm_seg).
+    let mut warnings: Vec<String> = Vec::new();
+    if method == PatchMethod::FullNop {
+        match explicit_conflict_targets(tables, &anchors.strong_paths, &targets) {
+            Ok(conflicts) if !conflicts.is_empty() => {
+                warnings.push(format_explicit_conflict_warning(
+                    &conflicts,
+                    "full_nop baseline",
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => notes.push(format!(
+                "HOTSWITCH warning arm: explicit path scan unavailable for full_nop: {e}"
+            )),
+        }
+    }
+
     // Synthesize edits: whole-method Return(0)+NoOp (default full_nop) or
     // L1 call-edge NoOp statements (arm_seg).
     let per: Vec<Vec<Edit>> = match method {
@@ -261,6 +289,7 @@ pub fn plan_auto_with_method(
             arm_seg,
             &anchors.strong_paths,
             &mut notes,
+            &mut warnings,
         ) {
             Ok(p) => p,
             Err(why) => return refused(targets, notes, why),
@@ -309,8 +338,50 @@ pub fn plan_auto_with_method(
     AutoPlan {
         targets,
         notes,
+        warnings,
         tables: plans,
         refusal: None,
+    }
+}
+
+/// Format the S0 hot-switch warning line for the wrapper logs/report.
+/// `method` describes the patch strategy that would sever the explicit
+/// path (e.g. `full_nop baseline` or `selected arm_seg caller list`).
+pub fn format_explicit_conflict_warning(conflicts: &[Vec<String>], method: &str) -> String {
+    let mut list = String::new();
+    for (i, p) in conflicts.iter().enumerate() {
+        if i > 0 {
+            list.push_str(", ");
+        }
+        list.push('\\');
+        list.push_str(&p.join("."));
+    }
+    format!(
+        "HOTSWITCH: explicit _EJ* eject path crosses rail-cut target(s) {list} - hot-switch to iGPU may FAIL under {method} (use acpi_patch_method = arm_seg or choose another tier)"
+    )
+}
+
+/// GPU-anchored explicit eject call graph (`_EJ0`..`_EJ9` roots under
+/// the strong `_ADR` anchor): roots, reachable closure and resolved
+/// invocation edges. Shared by arm_seg auto preservation and the S0
+/// read-only warning arm.
+pub struct ExplicitGraph {
+    /// Anchored `_EJ0`..`_EJ9` eject roots.
+    pub roots: Vec<Vec<String>>,
+    /// Every method reachable from the roots (roots included).
+    pub reachable: Vec<Vec<String>>,
+    /// Resolved invocation edges whose caller is in the closure (caller,
+    /// callee), in BFS traversal order, deduplicated.
+    pub edges: Vec<(Vec<String>, Vec<String>)>,
+}
+
+impl Default for ExplicitGraph {
+    fn default() -> Self {
+        ExplicitGraph {
+            roots: Vec::new(),
+            reachable: Vec::new(),
+            edges: Vec::new(),
+        }
     }
 }
 
@@ -319,10 +390,16 @@ pub fn plan_auto_with_method(
 /// auto preserves every call edge whose caller is in this set (so
 /// `_EJ0 -> PXP._OFF -> POFF` stays factory-intact). Unrelated devices'
 /// eject methods (e.g. a dock's `_EJ0`) are excluded by the anchor filter.
-fn explicit_reachable_paths(
+///
+/// `require_root = true` is the arm_seg auto contract (no rooted
+/// explicit path = cannot classify, fail closed). The read-only S0
+/// warning arm passes `false`: no rooted `_EJ*` simply means there is no
+/// explicit eject path to conflict with.
+fn explicit_graph_impl(
     tables: &[TableScan],
     anchor_prefixes: &[Vec<String>],
-) -> Result<Vec<Vec<String>>, String> {
+    require_root: bool,
+) -> Result<ExplicitGraph, String> {
     let mut defined: Vec<Vec<String>> = Vec::new();
     let mut by_table: Vec<(usize, Vec<Vec<String>>)> = Vec::new();
     for (ti, t) in tables.iter().enumerate() {
@@ -353,12 +430,17 @@ fn explicit_reachable_paths(
             }
         }
     }
+    let roots = queue.clone();
     if queue.is_empty() {
-        return Err(String::from(
-            "arm_seg auto: no GPU-anchored _EJ* explicit-eject method found - cannot distinguish explicit from ambient callers (use full_nop or pin arm_seg:<callers>)",
-        ));
+        if require_root {
+            return Err(String::from(
+                "arm_seg auto: no GPU-anchored _EJ* explicit-eject method found - cannot distinguish explicit from ambient callers (use full_nop or pin arm_seg:<callers>)",
+            ));
+        }
+        return Ok(ExplicitGraph::default());
     }
     let mut reachable: Vec<Vec<String>> = Vec::new();
+    let mut edges: Vec<(Vec<String>, Vec<String>)> = Vec::new();
     let mut qi = 0usize;
     while qi < queue.len() {
         let path = queue[qi].clone();
@@ -378,6 +460,9 @@ fn explicit_reachable_paths(
             }
             if let Some(scan) = tables[*ti].method_call_scan_by_path(&path)? {
                 for edge in scan.edges {
+                    if !edges.iter().any(|(c, e)| c == &path && e == &edge) {
+                        edges.push((path.clone(), edge.clone()));
+                    }
                     if defined.contains(&edge)
                         && !reachable.contains(&edge)
                         && !queue.contains(&edge)
@@ -394,7 +479,160 @@ fn explicit_reachable_paths(
             }
         }
     }
-    Ok(reachable)
+    Ok(ExplicitGraph {
+        roots,
+        reachable,
+        edges,
+    })
+}
+
+fn explicit_reachable_paths(
+    tables: &[TableScan],
+    anchor_prefixes: &[Vec<String>],
+) -> Result<Vec<Vec<String>>, String> {
+    explicit_graph_impl(tables, anchor_prefixes, true).map(|g| g.reachable)
+}
+
+/// Read-only S0 helper: the explicit `_EJ*` call graph, or an empty graph
+/// when no GPU-anchored eject root exists (never an error just for absence).
+pub fn explicit_graph(
+    tables: &[TableScan],
+    anchor_prefixes: &[Vec<String>],
+) -> Result<ExplicitGraph, String> {
+    explicit_graph_impl(tables, anchor_prefixes, false)
+}
+
+/// Read-only S0 helper: explicit `_EJ*` closure, or an empty set when no
+/// GPU-anchored eject root exists (never an error just for absence).
+pub fn explicit_reachable_methods(
+    tables: &[TableScan],
+    anchor_prefixes: &[Vec<String>],
+) -> Result<Vec<Vec<String>>, String> {
+    explicit_graph(tables, anchor_prefixes).map(|g| g.reachable)
+}
+
+/// Build the machine-parseable S0 scan-report lines for the explicit
+/// eject graph:
+/// - `EXPLICIT EDGE \caller -> \callee target=BOOL` for root edges and
+///   edges touching a target;
+/// - `EXPLICIT CHECK target \path crossed=BOOL` for every live target;
+/// - `EXPLICIT RESULT: ...` plus `WARN HOTSWITCH ...` when an explicit
+///   path crosses a rail-cut target (full_nop baseline conflict).
+/// Pure read-only; the UEFI wrapper prints these into the log/report.
+pub fn explicit_report_lines(
+    graph: &ExplicitGraph,
+    target_paths: &[Vec<String>],
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let is_target = |p: &Vec<String>| target_paths.iter().any(|t| t == p);
+    let is_root = |p: &Vec<String>| graph.roots.iter().any(|r| r == p);
+    for (caller, callee) in &graph.edges {
+        if is_root(caller) || is_target(caller) || is_target(callee) {
+            lines.push(format!(
+                "EXPLICIT EDGE \\{} -> \\{} target={}",
+                caller.join("."),
+                callee.join("."),
+                if is_target(callee) { "true" } else { "false" }
+            ));
+        }
+    }
+    let mut conflicts: Vec<Vec<String>> = Vec::new();
+    for target in target_paths {
+        let crossed = graph.reachable.iter().any(|p| p == target);
+        if crossed && !conflicts.contains(target) {
+            conflicts.push(target.clone());
+        }
+        lines.push(format!(
+            "EXPLICIT CHECK target \\{} crossed={}",
+            target.join("."),
+            if crossed { "true" } else { "false" }
+        ));
+    }
+    if conflicts.is_empty() {
+        if graph.roots.is_empty() {
+            lines.push(String::from(
+                "EXPLICIT RESULT: no GPU-anchored _EJ* explicit path found",
+            ));
+        } else {
+            lines.push(String::from(
+                "EXPLICIT RESULT: no conflict - explicit _EJ* path bypasses rail-cut target(s)",
+            ));
+        }
+    } else {
+        let w = format_explicit_conflict_warning(&conflicts, "full_nop baseline");
+        lines.push(format!("WARN {w}"));
+        lines.push(format!(
+            "EXPLICIT RESULT: conflict - explicit _EJ* path crosses {} rail-cut target(s)",
+            conflicts.len()
+        ));
+    }
+    lines
+}
+
+/// S0 conflict predicate over canonical target paths: the subset the
+/// explicit `_EJ*` call closure reaches. Read-only, no table writes.
+pub fn explicit_conflict_paths(
+    tables: &[TableScan],
+    anchor_prefixes: &[Vec<String>],
+    target_paths: &[Vec<String>],
+) -> Result<Vec<Vec<String>>, String> {
+    let explicit = explicit_reachable_methods(tables, anchor_prefixes)?;
+    if explicit.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut paths: Vec<Vec<String>> = Vec::new();
+    for path in target_paths {
+        if explicit.iter().any(|p| p == path) && !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    Ok(paths)
+}
+
+/// S0 conflict predicate for classified targets (resolves each target's
+/// canonical method path, then checks the explicit `_EJ*` closure).
+pub fn explicit_conflict_targets(
+    tables: &[TableScan],
+    anchor_prefixes: &[Vec<String>],
+    targets: &[Target],
+) -> Result<Vec<Vec<String>>, String> {
+    let mut paths: Vec<Vec<String>> = Vec::new();
+    for tgt in targets {
+        let path = tables
+            .get(tgt.table)
+            .ok_or_else(|| format!("target table {} out of range", tgt.table))?
+            .method_path_at(tgt.op_off)
+            .map_err(|e| format!("target {} path: {e}", tgt.name))?;
+        paths.push(path);
+    }
+    explicit_conflict_paths(tables, anchor_prefixes, &paths)
+}
+
+/// S0 read-only caller classification for one target: unique caller
+/// method paths with `true` = explicit (`_EJ*` closure), `false` =
+/// ambient. Used by the scan report.
+pub fn target_callers(
+    tables: &[TableScan],
+    target_path: &[String],
+    explicit: &[Vec<String>],
+) -> Result<Vec<(Vec<String>, bool)>, String> {
+    let mut out: Vec<(Vec<String>, bool)> = Vec::new();
+    for (ti, t) in tables.iter().enumerate() {
+        let sites = t.call_sites_to_path(target_path).map_err(|e| {
+            format!(
+                "caller scan for \\{} table {ti}: {e}",
+                target_path.join(".")
+            )
+        })?;
+        for s in sites {
+            if !out.iter().any(|(p, _)| p == &s.caller_path) {
+                let is_explicit = explicit.iter().any(|p| p == &s.caller_path);
+                out.push((s.caller_path, is_explicit));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// Build L1 call-edge edits for every selected target. Fails closed if a
@@ -405,6 +643,7 @@ fn plan_arm_seg(
     arm_seg: &[String],
     anchor_prefixes: &[Vec<String>],
     notes: &mut Vec<String>,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<Vec<Edit>>, String> {
     let explicit = if arm_seg.is_empty() {
         let ex = explicit_reachable_paths(tables, anchor_prefixes)?;
@@ -417,8 +656,20 @@ fn plan_arm_seg(
         notes.push(format!(
             "arm_seg explicit caller list: {arm_seg:?} (auto call-graph disabled)"
         ));
-        Vec::new()
+        // Still compute the explicit closure for the S0 warning arm: a
+        // developer-pinned list that names an explicit-path caller cuts
+        // the hot-switch path even though auto preservation is disabled.
+        match explicit_reachable_methods(tables, anchor_prefixes) {
+            Ok(ex) => ex,
+            Err(e) => {
+                notes.push(format!(
+                    "HOTSWITCH warning arm: explicit path scan unavailable for arm_seg list: {e}"
+                ));
+                Vec::new()
+            }
+        }
     };
+    let mut conflict_paths: Vec<Vec<String>> = Vec::new();
 
     let mut per: Vec<Vec<Edit>> = (0..tables.len()).map(|_| Vec::new()).collect();
     for tgt in targets {
@@ -433,6 +684,7 @@ fn plan_arm_seg(
         let mut sites: Vec<(usize, crate::acpi_scan_core::MethodCallSite)> = Vec::new();
         let mut skipped_explicit = 0usize;
         let mut skipped_list = 0usize;
+        let mut explicit_cut = 0usize;
         for (ti, t) in tables.iter().enumerate() {
             let found = t.call_sites_to_path(&target_path).map_err(|e| {
                 format!("arm_seg target {} (\\{target_disp}) table {ti}: {e}", tgt.name)
@@ -440,6 +692,9 @@ fn plan_arm_seg(
             for s in found {
                 if !arm_seg.is_empty() {
                     if arm_seg.iter().any(|x| x == &s.caller_name) {
+                        if explicit.iter().any(|p| p == &s.caller_path) {
+                            explicit_cut += 1;
+                        }
                         sites.push((ti, s));
                     } else {
                         skipped_list += 1;
@@ -479,6 +734,9 @@ fn plan_arm_seg(
                 })?;
             per[*ti].push(edit);
         }
+        if explicit_cut > 0 && !conflict_paths.contains(&target_path) {
+            conflict_paths.push(target_path.clone());
+        }
         notes.push(format!(
             "arm_seg target {} (path \\{}): {} call edge(s) patchable, {} explicit preserved, {} non-listed skipped",
             tgt.name,
@@ -486,6 +744,12 @@ fn plan_arm_seg(
             sites.len(),
             skipped_explicit,
             skipped_list
+        ));
+    }
+    if !conflict_paths.is_empty() {
+        warnings.push(format_explicit_conflict_warning(
+            &conflict_paths,
+            "selected arm_seg caller list",
         ));
     }
     Ok(per)

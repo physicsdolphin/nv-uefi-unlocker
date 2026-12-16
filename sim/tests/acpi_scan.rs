@@ -1179,3 +1179,231 @@ fn real_y9000k_arm_seg_auto_call_graph() {
     );
 }
 
+
+#[test]
+fn warning_arm_y9000k_flags_explicit_hotswitch_path() {
+    use acpi_auto_core::{
+        explicit_conflict_targets, explicit_graph, explicit_report_lines,
+        plan_auto_with_method, plan_auto_with_mode, target_callers, PatchMethod, PlanMode,
+    };
+    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../.y9000k-acpi-hybrid/acpi");
+    let entries = match std::fs::read_dir(base) {
+        Ok(e) => e,
+        Err(_) => return, // local untracked corpus; skip elsewhere
+    };
+    let mut files: Vec<_> = entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".aml") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    let load = || -> Vec<TableScan> {
+        files
+            .iter()
+            .map(|f| TableScan::new(std::fs::read(f).expect("read aml")).expect("table ok"))
+            .collect()
+    };
+
+    let mut tables = load();
+    let anchors = acpi_scan_core::find_anchors(&tables, 1);
+    assert!(anchors.strong);
+    let (targets, _) = classify(&mut tables, 1);
+    assert_eq!(targets.len(), 3);
+    let conflicts = explicit_conflict_targets(&tables, &anchors.strong_paths, &targets)
+        .expect("explicit conflict scan");
+    let got: Vec<String> = conflicts.iter().map(|p| p.join(".")).collect();
+    assert_eq!(
+        got,
+        vec![
+            "_SB_.PC00.PEG1.PXP_._OFF",
+            "_SB_.PC00.PEG1.POFF",
+            "_SB_.PC00.GC6I"
+        ],
+        "Y9000K explicit _EJ0 path must cross all three rail-cut targets"
+    );
+
+    // Scan S0 report: call graph edges + explicit crossing + WARN line.
+    let graph = explicit_graph(&tables, &anchors.strong_paths).expect("explicit graph");
+    let target_paths: Vec<Vec<String>> = targets
+        .iter()
+        .map(|t| tables[t.table].method_path_at(t.op_off).unwrap())
+        .collect();
+    let lines = explicit_report_lines(&graph, &target_paths);
+    let joined = lines.join("\n");
+    for want in [
+        "EXPLICIT EDGE \\_SB_.PC00.PEG1.PEGP._EJ0 -> \\_SB_.PC00.PEG1.PXP_._OFF target=true",
+        "EXPLICIT EDGE \\_SB_.PC00.PEG1.PXP_._OFF -> \\_SB_.PC00.PEG1.POFF target=true",
+        "EXPLICIT CHECK target \\_SB_.PC00.PEG1.PXP_._OFF crossed=true",
+        "EXPLICIT CHECK target \\_SB_.PC00.PEG1.POFF crossed=true",
+        "EXPLICIT RESULT: conflict - explicit _EJ* path crosses 3 rail-cut target(s)",
+    ] {
+        assert!(joined.contains(want), "missing {want:?} in report lines:\n{joined}");
+    }
+    assert!(
+        lines.iter().any(|l| l.starts_with("WARN HOTSWITCH:")),
+        "missing WARN line: {lines:?}"
+    );
+
+    // Caller annotation: PXP_._OFF has one explicit caller (_EJ0) and
+    // an ambient caller (_PS3).
+    let pxp = targets.iter().find(|t| t.name == "_OFF").expect("PXP_._OFF");
+    let pxp_path = tables[pxp.table].method_path_at(pxp.op_off).unwrap();
+    let callers = target_callers(&tables, &pxp_path, &graph.reachable).expect("callers");
+    assert!(
+        callers.iter().any(|(p, ex)| p.last().map(|s| s.as_str()) == Some("_EJ0") && *ex),
+        "callers: {callers:?}"
+    );
+    assert!(
+        callers.iter().any(|(p, ex)| p.last().map(|s| s.as_str()) == Some("_PS3") && !*ex),
+        "callers: {callers:?}"
+    );
+
+    // Default full_nop all-tier plan emits the hot-switch warning.
+    let mut tables = load();
+    let plan = plan_auto_with_mode(&mut tables, 1, PlanMode::All);
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    let w = plan.warnings.join(" ");
+    assert!(
+        w.contains("HOTSWITCH")
+            && w.contains("hot-switch to iGPU")
+            && w.contains("PXP_._OFF")
+            && w.contains("POFF")
+            && w.contains("GC6I"),
+        "warnings: {:?}",
+        plan.warnings
+    );
+
+    // D3-only tier warns about its selected D3/rail-cut targets, not GC6I.
+    let mut tables = load();
+    let d3 = plan_auto_with_mode(&mut tables, 1, PlanMode::D3);
+    assert!(d3.refusal.is_none(), "refusal: {:?}", d3.refusal);
+    let wd3 = d3.warnings.join(" ");
+    assert!(
+        wd3.contains("HOTSWITCH")
+            && wd3.contains("PXP_._OFF")
+            && wd3.contains("POFF")
+            && !wd3.contains("GC6I"),
+        "d3 warnings: {:?}",
+        d3.warnings
+    );
+
+    // arm_seg auto preserves the explicit _EJ* closure -> no conflict warning.
+    let mut tables = load();
+    let seg = plan_auto_with_method(&mut tables, 1, PlanMode::All, PatchMethod::ArmSeg, &[]);
+    assert!(seg.refusal.is_none(), "refusal: {:?}", seg.refusal);
+    assert!(
+        !seg.warnings.iter().any(|w| w.contains("HOTSWITCH")),
+        "arm_seg auto must preserve explicit path without warning: {:?}",
+        seg.warnings
+    );
+
+    // Developer-pinned ambient callers only -> also no warning.
+    let list = [
+        String::from("_PS3"),
+        String::from("VDOF"),
+        String::from("NVJT"),
+    ];
+    let seg_list = plan_auto_with_method(&mut tables, 1, PlanMode::All, PatchMethod::ArmSeg, &list);
+    assert!(seg_list.refusal.is_none(), "refusal: {:?}", seg_list.refusal);
+    assert!(
+        !seg_list.warnings.iter().any(|w| w.contains("HOTSWITCH")),
+        "ambient-only caller list must not cut explicit path: {:?}",
+        seg_list.warnings
+    );
+}
+
+#[test]
+fn warning_arm_g614jv_does_not_flag_explicit_bypass() {
+    use acpi_auto_core::{
+        explicit_conflict_paths, explicit_graph, explicit_report_lines,
+    };
+    let base = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/evidence/ad107-28e0-hotswitch-acpi-1215/raw"
+    );
+    let mut files: Vec<_> = std::fs::read_dir(base)
+        .expect("tracked G614JV raw dump")
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.ends_with(".dat") && (n.starts_with("dsdt") || n.starts_with("ssdt"))
+        })
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 19);
+    let tables: Vec<TableScan> = files
+        .iter()
+        .map(|f| TableScan::new(std::fs::read(f).expect("read dat")).expect("table ok"))
+        .collect();
+    let anchors = acpi_scan_core::find_anchors(&tables, 1);
+    assert!(anchors.strong, "G614JV strong anchor");
+    let graph = explicit_graph(&tables, &anchors.strong_paths)
+        .expect("G614JV explicit call-graph");
+    let names: Vec<String> = graph.reachable.iter().map(|p| p.join(".")).collect();
+    assert!(
+        names.iter().any(|n| n == "_SB_.PC00.PEG1.PEGP._EJ0"),
+        "explicit: {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "_SB_.PC00.PEG1.POFF"),
+        "G614JV _EJ0 must call PEG1.POFF directly: {names:?}"
+    );
+    // Target paths from the pre-patch scan report (`RplSBTbt`
+    // PXP_._OFF + `Opt2Tabl` GC6I): neither is on the explicit path.
+    assert!(
+        !names.iter().any(|n| n == "_SB_.PC00.PEG1.PXP_._OFF"),
+        "G614JV explicit path must bypass PXP_._OFF: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == "_SB_.PC00.PEG1.PEGP.GC6I"),
+        "G614JV explicit path must bypass GC6I: {names:?}"
+    );
+    let target_paths = vec![
+        vec![
+            String::from("_SB_"),
+            String::from("PC00"),
+            String::from("PEG1"),
+            String::from("PXP_"),
+            String::from("_OFF"),
+        ],
+        vec![
+            String::from("_SB_"),
+            String::from("PC00"),
+            String::from("PEG1"),
+            String::from("PEGP"),
+            String::from("GC6I"),
+        ],
+    ];
+    let conflicts = explicit_conflict_paths(&tables, &anchors.strong_paths, &target_paths)
+        .expect("G614JV conflict scan");
+    assert!(
+        conflicts.is_empty(),
+        "G614JV must NOT emit hot-switch warning; conflicts={conflicts:?}"
+    );
+
+    // Scan S0 report: _EJ0 -> PEG1.POFF direct bypass, no WARN line.
+    let lines = explicit_report_lines(&graph, &target_paths);
+    let joined = lines.join("\n");
+    assert!(
+        joined.contains(
+            "EXPLICIT EDGE \\_SB_.PC00.PEG1.PEGP._EJ0 -> \\_SB_.PC00.PEG1.POFF target=false"
+        ),
+        "missing direct _EJ0 -> PEG1.POFF edge: {joined}"
+    );
+    assert!(
+        joined.contains(
+            "EXPLICIT CHECK target \\_SB_.PC00.PEG1.PXP_._OFF crossed=false"
+        ),
+        "missing PXP_._OFF bypass check: {joined}"
+    );
+    assert!(
+        joined.contains("EXPLICIT RESULT: no conflict - explicit _EJ* path bypasses rail-cut target(s)"),
+        "missing bypass result: {joined}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("WARN ")),
+        "G614JV must not emit WARN: {lines:?}"
+    );
+}
