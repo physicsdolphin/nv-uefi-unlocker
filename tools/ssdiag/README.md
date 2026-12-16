@@ -53,6 +53,10 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   S3->D3, S4->D3. The map is the OS-requested device D-state: S4 is full
   power-off; S3 rail loss additionally needs platform D3cold/`_PR3` (not
   proven by this map alone).
+- coloring (0.8.27): the USB4, POWER and PLATFORM blocks use semantic ANSI
+  colors on a console (block tags bold cyan; green good, yellow caution, red
+  risk; addresses/ranges cyan, hex yellow/cyan). Pipes and `NO_COLOR` keep the
+  exact plain text.
 - multi-GPU: every NVIDIA Display-class function is dumped (companion
   audio/USB-C functions excluded), `--select` narrows.
 - core/debug block: PMC_BOOT_0, PSTRAPS (decoded BAR1/BAR0/BAR3 sizes),
