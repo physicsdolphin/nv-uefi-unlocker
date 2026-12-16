@@ -29,11 +29,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Rust 1.100.1
+      - name: Install Rust stable
         shell: bash
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
-          rustup default 1.100.1
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-uefi
+          rustup default stable
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -122,11 +122,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install Rust 1.100.1
+      - name: Install Rust stable
         shell: bash
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
-          rustup default 1.100.1
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-uefi
+          rustup default stable
 
       - name: cargo-deny 0.22.3
         shell: bash
