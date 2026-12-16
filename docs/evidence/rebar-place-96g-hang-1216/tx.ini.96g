@@ -1,0 +1,12 @@
+i_know_what_i_am_doing = 0
+output = normal
+wpr = small
+rebar = 15/9
+rebar_place_at = 96GB/64GB
+rebar_then_tx
+rebar_gop
+reconnect = on
+preserve_log
+flush_lines = 1
+acpi_patch = scan
+chain_target = \EFI\Microsoft\Boot\bootmgfw.efi

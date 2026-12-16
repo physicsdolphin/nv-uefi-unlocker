@@ -219,15 +219,33 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   前缀）等长替换为 `0xA3` NoOp。方法体其余字节、其他调用点、断轨原语方法本身都
   不动，因此 `_EJ0 → PXP._OFF → POFF` 等显式路径保留原厂语义。
 - **拒绝面（fail-closed）**：表达式中的调用（如 `Return(FOO())`）、带参数的调用、
-  未解析的独立 NameString、未知 opcode/截断包、未闭合方法体、调用/调用者歧义、
-  `via`/`caller-parent`/`caller-pick`/`pick` 过滤后不唯一，均拒绝整条描述符，且
-  仍遵守先验旧字节、写后读回、失败回滚、校验和重算的既有事务纪律。
+  未解析的独立 NameString、未解析的表达式 NameString、未知 opcode/截断包、未闭合
+  方法体、调用/调用者歧义、`via`/`caller-parent`/`caller-pick`/`pick` 过滤后不唯一，
+  均拒绝整条描述符，且仍遵守先验旧字节、写后读回、失败回滚、校验和重算的既有
+  事务纪律。表达式/带参调用在调用扫描中单独记录（不是可裁 `CallSite`）：
+  scan 报告输出 `EXPR CALL target ... caller ... explicit=... @..`，非 explicit 时
+  另发 `WARN EXPRESSION CALL`；`arm_seg` 对非 explicit 调用者的不可裁表达式/带参
+  调用直接拒绝整 plan（显式闭包内的表达式调用保留，不误拒）。
 - **定位语义**：
-  - `in CALLER`：方法名（4 字符 NameSeg）；`caller-parent` 过滤调用者直接容器名
-    （如 `_SB_`/`PC00`），`caller-pick` 是按文件序的 1-based 候选选择；
+  - `in CALLER`：方法名（4 字符 NameSeg，调用者身份按**最终 NameSeg** 和完整方法
+    路径匹配）；`caller-parent` 过滤调用者直接容器名（如 `_SB_`/`PC00`），
+    `caller-pick` 是按文件序的 1-based 候选选择；同名但不同 scope 的调用者需用
+    `caller-parent`/`caller-pick` 消歧，拒绝/报告均以完整 `\path` 显示；
   - `via SEG`：要求被调 NamePath 中、`CALLEE` 之前的某段等于 `SEG`（如
     `^PC00.PEG1.PEGP._OFF` 的 `via PEGP`、`^^PEG1.POFF` 的 `via PEG1`）；
   - `pick N`：匹配调用点多于一个时的 1-based 选择；默认要求唯一。
+    无 `parent` 的 `edit method` 定位 pick 编号与 `locate_method(None)` 严格一致
+    （只数无 parent 候选，不再把带 parent 的候选混入序号）；Y9000K 19 表语料
+    往返测试把每个 `classify` 靶经定位器重新解析并按 `pick` 选中同一方法。
+- **路径与解析硬化（Rust/Python twin 对齐）**：`Scope(\)` 重置到根；`^` 父前缀
+  同时作用于容器和方法定义名（含多级 `^^`）；`External(..., 非 MethodObj)` 同名
+  过滤适用于方法定义/调用者解析；结构化方法扫描跳过 `Buffer`/`Package`/字符串
+  及方法体等 opaque 区间，避免把字面量中的 `0x14` 误认成 MethodOp（仍有宽松
+  尾扫描兜底，raw 候选再排除 opaque/重复区间）；解析失败/未知表达式 NameString
+  不静默当作零参数据（否则会错位 TermList），仅当名字可证明属于已声明命名对象
+  （Name/Alias/Field 单元/OpRegion/DataRegion/Mutex/Event/Device/Processor/
+  PowerRes/ThermalZone/Scope/External 非方法，或方法内本地 Name/Create*/Field）
+  时才按数据跳过，否则 fail closed。
 - **代码位置**：
   - 解析/定位：`loader/src/acpi_call_core.rs`（由 `acpi_scan_core.rs` 引入）+
     `acpi_scan_core.rs` 的 `TableScan::calls_in_named_method` / `locate_call`；
@@ -272,7 +290,40 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   任一靶过滤后无可裁调用边、方法路径歧义/解析失败、超 cap、或总 edit 超
   `MAX_EDITS` 都 fail-closed 拒绝整个 plan（零表写）；仍走强锚、全表先验后写、
   逐表读回、失败全 boot 回滚。
-- Y9000K 混合态真实 19 表宿主机测试（`sim/tests/acpi_scan.rs`）：
+- **arm_seg 只覆盖 AML 调用点（显式运行时告警）**：rule-a `PowerResource._OFF`
+  （`_PR3`/`_PS3` 资源回调）和 rule-c `GC6I`（OS/ACPI 核心可直接求值）没有
+  AML 调用边可裁，目标方法体对隐式触发仍然存活。plan 阶段对这两类靶必发
+  `IMPLICIT ENTRY: rule-{a,c} ... arm_seg covers AML call sites only; target body
+  remains live for ACPI-core/OS implicit triggers`（进 notes + `ACPI-AUTO:
+  WARNING:`）；scan 报告也输出同一 NOTE/WARNING。不要把它误读为“调用边已裁 =
+  路径已断”。
+- **表达式/带参调用 fail-closed**：非 explicit 调用者以表达式或带参数形式调用
+  靶方法时，`edit call` 的独立零参 NoOp 原语无法删除该边，plan 拒绝并给出
+  `has an unpatchable expression/argument call in non-explicit caller ... -
+  refusing all zero writes`。显式 `_EJ*` 闭包内的表达式调用保留不误拒。
+- **残余 ambient 可达性（auto 模式）**：在计划裁剪后的调用图（cut sites 已移除）
+  上从选中靶做反向 candidate-filtered BFS；若仍有非 explicit、非靶方法能经未裁
+  调用边到达靶（例如 ambient 调用者与 explicit 闭包共享 wrapper），拒绝整 plan：
+  `arm_seg residual ambient path remains: \... -> \... - refusing all zero writes`。
+- **显式列表核验**：`arm_seg:<list>` 的每个条目必须命中至少一个靶调用点，否则
+  拒绝（`matched no call site ... typo or out-of-scope caller`）；一条目命中多个
+  不同完整调用者路径时告警并列出全部 `\path`（`matches N distinct caller paths
+  ... verify the intended scope before writing`）；notes 中 caller 一律显示完整
+  `\path`，不只 NameSeg。
+- **调用图解析缓存与降级**：每张表构建一次临时 `TableCallIndex`（方法集、非方法
+  External shadow、namespace 各只扫描一次），plan/scan/BFS 的逐方法、逐靶查询
+  复用它，不再为每条边重建全表解析；显式调用图不可用（解析/歧义/超 cap）在 scan
+  报告输出 `WARN ...` + `EXPLICIT RESULT: BLOCKED - explicit call-graph
+  unavailable: ...`，与“图可用但无 `_EJ*` 根”的 `no GPU-anchored _EJ* explicit
+  path found` 明确区分；plan 同场景也发 warning 并拒绝依赖 explicit 输出的 auto
+  规划。
+- **cap 对齐**：方法扫描上限 `MAX_METHODS = 8192`（与调用 walker 一致，scan
+  classify 不再在 1024 处提前截断）；`classify_checked` 发现方法或 `MAX_TARGETS`
+  截断即置 `truncated`，scan 报告发 WARNING，描述符-free 写 plan 在档位过滤前
+  直接拒绝（`classification truncated (MAX_METHODS/MAX_TARGETS cap reached)`）。
+- Y9000K 混合态真实 19 表宿主机测试（`sim/tests/acpi_scan.rs`，优先本地缓存，
+  缺失时回退到仓库跟踪的 `docs/evidence/acpi-patch-y9000k-331/` 语料，不静默
+  skip）：
   `_PS3 → PXP._OFF`、`VDOF → POFF`、`PEGP._OFF → POFF`、`NVJT → GC6I` 与
   其它非显式端口 `PXP_._OFF → GC6I` 共 13 个调用边被裁；`_EJ0 → PXP._OFF`、
   `PXP._OFF → POFF`、`PXP._OFF → GC6I` 等显式闭包边保留。隐式 `_PR3`、
@@ -305,3 +356,38 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
     `EXPLICIT CHECK target PXP_._OFF crossed=false`、`GC6I crossed=false`；
     `EXPLICIT RESULT: no conflict ... bypasses ...`；**不输出 `WARN`**（`_EJ0`
     直呼 `PEG1.POFF` 绕过 `PXP_._OFF`）。
+
+## 9. 扫描/补丁硬化与事务纪律（2026-12-16 审计修复）
+
+- **描述符 `mode patch` 多表事务**：改为两遍全有或全无——pass 1 对**所有**
+  匹配表执行 `verify_edits`（边界/旧字节，任一失败则零写拒绝）；pass 2 逐表
+  `apply` + 读回验证（新字节/签名/全表校验和）；任一表读回失败即回滚该表并
+  按逆序回滚之前已应用的全部表，逐表验证恢复后的**整表 SHA-256** 与写前原表
+  完全一致。`TxFailure` 记录失败表序号、`mutated` 表数与 `rollback_ok`；日志
+  在写前打印 plan、失败时如实报告 `mutated`/`rollback_ok`。宿主测试覆盖第二表
+  失败后第一表也恢复原字节。
+- **偏移与长度校验**：`verify_edits` 用 `checked_add` 拒绝偏移溢出并拒绝
+  `len == 0`（及超 `MAX_EDIT_BYTES`/表头/校验和字节）；`valid_table_len` 统一
+  接受 `[36, 16 MiB]`，`acpi_dump::dump_table` 在 checksum/正文读取**之前**先校验
+  头长度，越界表只写 `checksum=BAD SKIPPED (length out of range)`。
+- **描述符解析严格化**：`table`/`sha256` 行禁止尾随 token（`table` 恰为
+  sig+tid、`sha256` 恰为一个 64 hex）；同一 descriptor 第二个 `sha256` 拒绝；
+  `edit method`/`edit call` 的 `pick` 重复拒绝；`mode scan`（以及 `all`/`d3`/
+  `gc6`）携带任何 `table`/`sha256`/`edit` 描述符均在收集时拒绝（含多表转换边界）。
+- **scan 档只读语义**：无 NVIDIA GPU 枚举时跳过锚定分类并明确记录
+  `no bus-0 _ADR fallback`（绝不把 `gpu_bus = 0` 当锚）；`MAX_METHODS` 与调用
+  walker 统一为 8192；scan 报告同时记录 `EXPR CALL`、`WARN EXPRESSION CALL`、
+  `IMPLICIT ENTRY` 的 NOTE/WARNING；显式图不可用单独 `BLOCKED`；报告复制到
+  `\acpi-scan.txt` 与 `\acpi\scan.txt` 前均用 `SetInfo(size=0)` 截断旧尾（检查
+  status 并记录失败，不删除文件——避免 vvfat delete 崩溃），写/flush/create
+  失败也逐条记录。
+- **规划拒绝顺序**：`classify_checked` 的 `truncated` 标记（方法/靶 cap）在
+  `all`/`d3`/`gc6` 档位过滤**之前**检查，截断计划一律零写拒绝，避免过滤后
+  漏掉不完整分类。
+- **宿主回归**：`sim/tests/acpi_scan.rs` 37 例（含合成 Scope/^ 路径、调用者身份、
+  Buffer 内假 MethodOp、External shadow、所有命名对象种类的表达式数据与未知
+  表达式 fail-closed、共享 wrapper 残余路径、钉列表 typo/歧义、Y9000K 语料
+  往返定位）；`sim/tests/acpi_patch.rs`
+  19 例（事务成功/第二表失败回滚/预验失败零写、长度范围、描述符严格性和
+  `verify_edits` 边界）；`tools/tests/test_acpi_patch_gen_call.py` 8 例
+  （Python twin 与 Rust 语义对齐）；`cargo test -p txini` 29 例。
