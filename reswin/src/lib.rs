@@ -35,16 +35,19 @@ pub mod crs;
 pub mod desc;
 pub mod map;
 pub mod plan;
+pub mod rebar;
 
 pub use bridge::{encode_prefetch_window, mem_window, prefetch_window};
 pub use crs::{best_static_crs, Confidence, CrsFind};
 pub use desc::{
-    parse_efi_descriptor, parse_efi_descriptor_list, parse_template, MemKind, ResType, Resource,
+    parse_efi_descriptor, parse_efi_descriptor_list, parse_template, parse_template_checked,
+    MemKind, ResType, Resource, TemplateParse,
 };
 pub use map::{
     aligned_hole, free_holes, largest_hole, largest_pow2_factor, merge_windows, Window,
 };
 pub use plan::{plan_placement, plan_rung, ExpandPlan, Limit, Placement, PlanInput, RungPlan};
+pub use rebar::{decode_turing_local_memory_range, pair_for_vram_mib};
 
 /// 1 MiB in bytes - the size_idx unit (aperture = 1 MiB << idx).
 pub const MIB: u64 = 1 << 20;

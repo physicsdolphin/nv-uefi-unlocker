@@ -233,8 +233,13 @@ pub fn plan_rung(input: &PlanInput<'_>) -> RungPlan {
     } else {
         0
     };
+    let demand_idx = if adv_field > 0 {
+        top_idx_from_adv(adv_field).max(select_idx)
+    } else {
+        select_idx
+    };
     let place_base = if input.allow_relocate && select_idx > 0 {
-        fits_at(input, select_idx)
+        fits_at(input, demand_idx)
     } else {
         None
     };
@@ -327,6 +332,23 @@ pub fn aligned_floor(base: u64, size: u64) -> u64 {
     }
 }
 
+/// Width guard for moving a BAR: a 32-bit BAR only carries the low dword,
+/// so a relocated base above 4 GiB would silently truncate; a 64-bit BAR
+/// takes the full address. Callers must refuse (`zero writes`) rather than
+/// program a truncated 32-bit BAR.
+pub const fn bar_base_fits_width(g64: bool, base: u64) -> bool {
+    g64 || base <= u32::MAX as u64
+}
+
+/// Operator-pinned ceiling cross-check against the evaluated
+/// High-confidence `_CRS` pool. `None` pool = unverified (caller keeps the
+/// pin but logs loudly); `Some(pool)` requires the pin range to be fully
+/// contained in that pool (the 96GB/64GB pin starts below the 128 GiB
+/// host decode pool -> black hole after config readbacks all look green).
+pub fn pinned_ceiling_ok(pinned: Window, high_crs_pool: Option<Window>) -> bool {
+    high_crs_pool.is_none_or(|p| p.contains_window(&pinned))
+}
+
 /// Stage B expansion plan: the loader's rebar_place arm programs all of
 /// this BEFORE the XVE pair, so the size-select write never creates an
 /// out-of-window decode.
@@ -374,6 +396,253 @@ pub enum Placement {
     Expand(ExpandPlan),
 }
 
+/// Which occupancy windows a single-level expansion may relocate.
+enum RelocSet<'a> {
+    /// Legacy `plan_placement`: every `used` window overlapping the current
+    /// pool is part of the keep/reloc set (the public API has no endpoint
+    /// provenance; callers from the loader pass `plan_placement_chain`
+    /// with the whitelist instead).
+    AllUsedInPool,
+    /// Chain semantics: only the listed endpoint BARs may be relocated;
+    /// every other occupancy (peer bridge windows, foreign allocations,
+    /// `avoid` windows) is fixed and must be preserved or refuse.
+    Only(&'a [Window]),
+}
+
+/// Every occupancy overlapping `new_w` must be either contained whole
+/// (preserved at its address), explicitly relocated (its old slot is
+/// vacated while decode is off), or - never - a foreign range that did
+/// not overlap the old window (must not be swallowed even if contained).
+/// The old blanket "overlaps the old window" exemption accepted partial
+/// cuts/straddlers; now an old-overlapping occupancy must ALSO be
+/// contained whole unless it is explicitly relocated.
+fn occ_ok_after_resize(
+    new_w: &Window,
+    old_w: Option<Window>,
+    occ: &[Window],
+    relocated_old: &[Window],
+) -> bool {
+    occ.iter().all(|o| {
+        if !o.overlaps(new_w) {
+            return true;
+        }
+        if relocated_old.iter().any(|r| r == o) {
+            return true;
+        }
+        old_w.is_some_and(|w| o.overlaps(&w)) && new_w.contains_window(o)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_single_plan(
+    base: u64,
+    want: Window,
+    old0: Option<Window>,
+    occ: &[Window],
+    keep0: &[Window],
+    movers: &[Window],
+    relocate: bool,
+    ceiling: Window,
+) -> Option<ChainPlan> {
+    let mut reloc = alloc::vec::Vec::new();
+    let mut cover0: alloc::vec::Vec<Window> = keep0.to_vec();
+    let mut start = want.start;
+    let mut end = want.end;
+    if relocate {
+        let mut cursor = want.end.checked_add(1)?;
+        for m in movers {
+            let len = m.len();
+            let mut at = align_up(cursor, len)?;
+            let mut tries = 0usize;
+            loop {
+                let me = window_at(at, len)?;
+                if let Some(block) = keep0.iter().find(|b| b.overlaps(&me)) {
+                    cursor = block.end.checked_add(1)?;
+                    at = align_up(cursor, len)?;
+                    tries += 1;
+                    if tries > 64 {
+                        return None;
+                    }
+                } else {
+                    reloc.push((*m, at));
+                    cover0.push(me);
+                    start = start.min(me.start);
+                    end = end.max(me.end);
+                    cursor = me.end.checked_add(1)?;
+                    break;
+                }
+            }
+        }
+    }
+    for c in &cover0 {
+        start = start.min(c.start);
+        end = end.max(c.end);
+    }
+    let n0 = round_out(start, end)?;
+    if !ceiling.contains_window(&n0) || crate::bridge::encode_prefetch_window(n0).is_none() {
+        return None;
+    }
+    let relocated_old: &[Window] = if relocate { movers } else { &[] };
+    if !occ_ok_after_resize(&n0, old0, occ, relocated_old) {
+        return None;
+    }
+    if old0 == Some(n0) {
+        return None;
+    }
+    Some(ChainPlan {
+        base,
+        levels: alloc::vec![LevelPlan { old: old0, new: n0 }],
+        reloc,
+    })
+}
+
+/// Shared single-level planner. `plan_placement` (legacy public API) and
+/// `plan_placement_chain` (single-level chain with a relocatable
+/// whitelist) both route through here so avoid-hole search and
+/// straddling-occupancy rules are identical.
+#[allow(clippy::too_many_arguments)]
+fn plan_single_level(
+    bar1: Option<Window>,
+    size: u64,
+    pool: Option<Window>,
+    used: &[Window],
+    ceiling: Option<Window>,
+    avoid: &[Window],
+    reloc: RelocSet<'_>,
+) -> Option<ChainPlacement> {
+    if size == 0 || size.count_ones() != 1 {
+        return None;
+    }
+    let mut occ: alloc::vec::Vec<Window> = alloc::vec::Vec::new();
+    for u in used.iter().chain(avoid.iter()) {
+        push_unique(&mut occ, *u);
+    }
+    if let RelocSet::Only(list) = &reloc {
+        for r in list.iter() {
+            push_unique(&mut occ, *r);
+        }
+    }
+
+    // 1. In place: the live base already decodes the aperture legally.
+    if let Some(w) = bar1 {
+        if w.start & (size - 1) == 0 {
+            if let Some(a) = window_at(w.start, size) {
+                let contained = pool.is_some_and(|p| p.contains_window(&a));
+                let clear = !occ.iter().any(|u| u.overlaps(&a));
+                if contained && clear {
+                    return Some(ChainPlacement::InPlace);
+                }
+            }
+        }
+    }
+
+    // 2. Move inside the current window: zero bridge writes. The #335
+    // shape lands here (2 GiB at 0x4080000000 inside the existing
+    // [0x4050000000, 0x40ffffffff]).
+    if let Some(p) = pool {
+        if let Some(base) = aligned_hole(p, &occ, size, size) {
+            return Some(ChainPlacement::Move { base });
+        }
+    }
+
+    // 3. Expand: place inside the ceiling, then grow the parent window to
+    // cover the new aperture AND the keep-set. Entries inside the current
+    // pool that are not explicitly relocatable are fixed peers; entries
+    // outside it are foreign and must not be swallowed. `avoid` joins the
+    // blocked set so the hole search skips past sibling windows instead
+    // of selecting a colliding base and refusing after the fact.
+    let c = ceiling?;
+    let old0 = pool;
+    let mut old0_occ: alloc::vec::Vec<Window> = alloc::vec::Vec::new();
+    if let Some(old) = old0 {
+        for o in &occ {
+            if o.overlaps(&old) {
+                push_unique(&mut old0_occ, *o);
+            }
+        }
+    }
+    let (fixed0, movers): (alloc::vec::Vec<Window>, alloc::vec::Vec<Window>) = match &reloc {
+        RelocSet::Only(list) => {
+            let mut fixed = alloc::vec::Vec::new();
+            for o in &old0_occ {
+                if !list.iter().any(|r| r == o) {
+                    push_unique(&mut fixed, *o);
+                }
+            }
+            let mut mv = alloc::vec::Vec::new();
+            for r in list.iter() {
+                if old0.is_some_and(|w| r.overlaps(&w)) {
+                    push_unique(&mut mv, *r);
+                }
+            }
+            (fixed, mv)
+        }
+        RelocSet::AllUsedInPool => {
+            let mut mv = alloc::vec::Vec::new();
+            if let Some(old) = old0 {
+                for u in used.iter() {
+                    if u.overlaps(&old) {
+                        push_unique(&mut mv, *u);
+                    }
+                }
+            }
+            let mut fixed = alloc::vec::Vec::new();
+            for o in &old0_occ {
+                if !mv.iter().any(|m| m == o) {
+                    push_unique(&mut fixed, *o);
+                }
+            }
+            (fixed, mv)
+        }
+    };
+    let mut movers = movers;
+    movers.sort_by_key(|u| (core::cmp::Reverse(u.len()), u.start));
+
+    let mut candidates: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+    'holes: for h in free_holes(c, &occ) {
+        if h.len() < size {
+            continue;
+        }
+        let Some(mut base) = align_up(h.start, size) else {
+            continue;
+        };
+        loop {
+            let Some(a) = window_at(base, size) else {
+                break;
+            };
+            if a.end > h.end {
+                break;
+            }
+            candidates.push(base);
+            if candidates.len() >= 2048 {
+                break 'holes;
+            }
+            let Some(next) = base.checked_add(size) else {
+                break;
+            };
+            base = next;
+        }
+    }
+    for base in candidates {
+        let Some(want) = window_at(base, size) else {
+            continue;
+        };
+        if let Some(plan) =
+            build_single_plan(base, want, old0, &occ, &old0_occ, &movers, false, c)
+        {
+            return Some(ChainPlacement::Expand(plan));
+        }
+        if !movers.is_empty() || !fixed0.is_empty() {
+            if let Some(plan) =
+                build_single_plan(base, want, old0, &occ, &fixed0, &movers, true, c)
+            {
+                return Some(ChainPlacement::Expand(plan));
+            }
+        }
+    }
+    None
+}
+
 /// Plan the Stage B placement for a `size`-byte BAR1 aperture.
 ///
 /// - `bar1`: the target's current range (None = unassigned).
@@ -400,97 +669,339 @@ pub fn plan_placement(
     ceiling: Option<Window>,
     avoid: &[Window],
 ) -> Option<Placement> {
-    if size == 0 || size.count_ones() != 1 {
+    match plan_single_level(
+        bar1,
+        size,
+        pool,
+        used,
+        ceiling,
+        avoid,
+        RelocSet::AllUsedInPool,
+    )? {
+        ChainPlacement::InPlace => Some(Placement::InPlace),
+        ChainPlacement::Move { base } => Some(Placement::Move { base }),
+        ChainPlacement::Expand(p) => Some(Placement::Expand(ExpandPlan {
+            base: p.base,
+            window: p.levels[0].new,
+            reloc: p.reloc,
+        })),
+    }
+}
+
+/// One bridge level in a multi-level chain plan. `old` is the live
+/// PF window (None when disabled/unreadable before expansion); `new`
+/// is the final window for this level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelPlan {
+    pub old: Option<Window>,
+    pub new: Window,
+}
+
+/// Multi-level Stage B expansion plan. `levels` is ordered innermost
+/// parent first (GPU parent -> ... -> root port). A level whose
+/// `new == old` needs no register write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainPlan {
+    pub base: u64,
+    pub levels: alloc::vec::Vec<LevelPlan>,
+    pub reloc: alloc::vec::Vec<(Window, u64)>,
+}
+
+/// Result of multi-level placement planning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChainPlacement {
+    InPlace,
+    Move { base: u64 },
+    Expand(ChainPlan),
+}
+
+fn window_at(base: u64, size: u64) -> Option<Window> {
+    Window::from_start_len(base, size)
+}
+
+fn round_out(start: u64, end: u64) -> Option<Window> {
+    Window::new(start & !0xf_ffff, end | 0xf_ffff)
+}
+
+fn push_unique(out: &mut alloc::vec::Vec<Window>, w: Window) {
+    if !out.iter().any(|x| *x == w) {
+        out.push(w);
+    }
+}
+
+/// Build one candidate full-chain expansion plan. `keep0` are the
+/// windows level 0 must cover at their current positions (keep mode:
+/// every window over the old innermost window; relocate mode: only the
+/// non-relocatable fixed occupants). In relocate mode `movers` are
+/// packed after the new aperture, skipping `keep0`.
+#[allow(clippy::too_many_arguments)]
+fn build_chain_plan(
+    base: u64,
+    want: Window,
+    wins: &[Window],
+    occ: &[Window],
+    keep0: &[Window],
+    movers: &[Window],
+    relocate: bool,
+    ceiling: Window,
+) -> Option<ChainPlan> {
+    let old0 = wins[0];
+    let relocated_old: &[Window] = if relocate { movers } else { &[] };
+    let mut levels = alloc::vec::Vec::with_capacity(wins.len());
+    let mut reloc = alloc::vec::Vec::new();
+    let mut cover0: alloc::vec::Vec<Window> = keep0.to_vec();
+    let mut start = want.start;
+    let mut end = want.end;
+
+    if relocate {
+        let mut cursor = want.end.checked_add(1)?;
+        for m in movers {
+            let len = m.len();
+            let mut at = align_up(cursor, len)?;
+            let mut tries = 0usize;
+            loop {
+                let me = window_at(at, len)?;
+                if let Some(block) = keep0.iter().find(|b| b.overlaps(&me)) {
+                    cursor = block.end.checked_add(1)?;
+                    at = align_up(cursor, len)?;
+                    tries += 1;
+                    if tries > 64 {
+                        return None;
+                    }
+                } else {
+                    reloc.push((*m, at));
+                    cover0.push(me);
+                    start = start.min(me.start);
+                    end = end.max(me.end);
+                    cursor = me.end.checked_add(1)?;
+                    break;
+                }
+            }
+        }
+    }
+    for c in &cover0 {
+        start = start.min(c.start);
+        end = end.max(c.end);
+    }
+    let n0 = round_out(start, end)?;
+    if !ceiling.contains_window(&n0) || crate::bridge::encode_prefetch_window(n0).is_none() {
         return None;
     }
+    // Every occupancy overlapping the new innermost window must be
+    // contained whole or explicitly relocated; anything else (foreign
+    // allocations, or an occupancy straddling the new edge) is refused.
+    if !occ_ok_after_resize(&n0, Some(old0), occ, relocated_old) {
+        return None;
+    }
+    levels.push(LevelPlan { old: Some(wins[0]), new: n0 });
+    let mut child = n0;
 
-    // 1. In place: the live base already decodes the aperture legally.
+    for i in 1..wins.len() {
+        let w_old = wins[i];
+        if w_old.contains_window(&child) {
+            // The child still fits the current window: no write at this
+            // level, and the parent sees the unchanged window. The
+            // overlap rule still applies (a straddling occupant is not
+            // silently accepted).
+            if !occ_ok_after_resize(&w_old, Some(w_old), occ, relocated_old) {
+                return None;
+            }
+            levels.push(LevelPlan { old: Some(w_old), new: w_old });
+            child = w_old;
+            continue;
+        }
+        let prev = wins[i - 1];
+        let mut start = child.start;
+        let mut end = child.end;
+        // Preserve all existing occupants of this bridge window that do
+        // not belong to the target child subtree (peer switch ports,
+        // endpoints on this bridge's secondary bus, etc.).
+        for o in occ {
+            if o.overlaps(&w_old) && !o.overlaps(&prev) {
+                start = start.min(o.start);
+                end = end.max(o.end);
+            }
+        }
+        let new_w = round_out(start, end)?;
+        if !ceiling.contains_window(&new_w) || crate::bridge::encode_prefetch_window(new_w).is_none() {
+            return None;
+        }
+        // No occupancy overlapping the new parent window may be cut or
+        // swallowed unless it is contained whole or was explicitly
+        // relocated at the innermost level.
+        if !occ_ok_after_resize(&new_w, Some(w_old), occ, relocated_old) {
+            return None;
+        }
+        levels.push(LevelPlan { old: Some(w_old), new: new_w });
+        child = new_w;
+    }
+
+    if levels.iter().all(|l| l.old == Some(l.new)) {
+        return None;
+    }
+    Some(ChainPlan { base, levels, reloc })
+}
+
+/// Plan placement across a bridge chain (`windows` ordered innermost
+/// parent first, up to the root port). For a single-level chain this
+/// preserves `plan_placement` exactly. For deeper chains:
+///
+/// - `InPlace` / `Move` only use the intersection of all current
+///   windows (zero bridge writes);
+/// - `Expand` searches `size`-aligned holes in `ceiling` clear of
+///   `used`/`avoid`, then grows only the levels that do not already
+///   contain the child window. `relocatable` lists endpoint BARs behind
+///   the innermost parent that may be relocated with it; outer levels
+///   never relocate anything, preserving peer bridge windows and their
+///   endpoints wherever they are.
+pub fn plan_placement_chain(
+    bar1: Option<Window>,
+    size: u64,
+    windows: &[Option<Window>],
+    used: &[Window],
+    ceiling: Option<Window>,
+    avoid: &[Window],
+    relocatable: &[Window],
+) -> Option<ChainPlacement> {
+    if size == 0 || size.count_ones() != 1 || windows.is_empty() {
+        return None;
+    }
+    // Single-level chains keep the exact same fixed0/movers whitelist as
+    // deeper chains: relay only `relocatable` endpoint BARs, preserve
+    // peer bridge windows/other occupants. (The old delegation to
+    // `plan_placement` dropped the whitelist and treated every used
+    // window in the pool as a mover.)
+    if windows.len() == 1 {
+        return plan_single_level(
+            bar1,
+            size,
+            windows[0],
+            used,
+            ceiling,
+            avoid,
+            RelocSet::Only(relocatable),
+        );
+    }
+    // Deeper chains require live windows at every level; a disabled
+    // intermediate window is not guessed.
+    let mut wins: alloc::vec::Vec<Window> = alloc::vec::Vec::with_capacity(windows.len());
+    for w in windows {
+        wins.push((*w)?);
+    }
+    for i in 0..wins.len() - 1 {
+        if !wins[i + 1].contains_window(&wins[i]) {
+            return None;
+        }
+    }
+
+    let mut occ: alloc::vec::Vec<Window> = alloc::vec::Vec::new();
+    for u in used.iter().chain(avoid.iter()) {
+        push_unique(&mut occ, *u);
+    }
+    // A relocatable endpoint BAR is still occupied until the relocation
+    // runs: never place the aperture on top of it by accident.
+    for r in relocatable {
+        push_unique(&mut occ, *r);
+    }
+
+    // 1. In place: all current chain windows contain it and it is clear.
     if let Some(w) = bar1 {
         if w.start & (size - 1) == 0 {
-            if let Some(win) = Window::from_start_len(w.start, size) {
-                let contained = pool.is_some_and(|p| p.contains_window(&win));
-                let clear = !used.iter().any(|u| u.overlaps(&win));
+            if let Some(a) = window_at(w.start, size) {
+                let contained = wins.iter().all(|win| win.contains_window(&a));
+                let clear = !occ.iter().any(|u| u.overlaps(&a));
                 if contained && clear {
-                    return Some(Placement::InPlace);
+                    return Some(ChainPlacement::InPlace);
                 }
             }
         }
     }
 
-    // 2. Move inside the current window: zero bridge writes. The #335
-    // shape lands here (2 GiB at 0x4080000000 inside the existing
-    // [0x4050000000, 0x40ffffffff]).
-    if let Some(p) = pool {
-        if let Some(base) = aligned_hole(p, used, size, size) {
-            return Some(Placement::Move { base });
+    // 2. Move inside the intersection of all live chain windows.
+    let mut pool = wins[0];
+    for w in &wins[1..] {
+        let start = pool.start.max(w.start);
+        let end = pool.end.min(w.end);
+        pool = Window::new(start, end)?;
+    }
+    if let Some(base) = aligned_hole(pool, &occ, size, size) {
+        return Some(ChainPlacement::Move { base });
+    }
+
+    // 3. Expand: search aligned holes in the ceiling clear of every
+    // current occupancy/avoid window; try inner keep then relocate.
+    let c = ceiling?;
+    let mut blocked = occ.clone();
+    // Target BAR1 is already excluded from `used` by the caller; keep
+    // its old slot available as a normal hole candidate.
+    if let Some(w) = bar1 {
+        blocked.retain(|u| *u != w);
+    }
+    let mut candidates: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+    'holes: for h in free_holes(c, &blocked) {
+        if h.len() < size {
+            continue;
+        }
+        let Some(mut base) = align_up(h.start, size) else {
+            continue;
+        };
+        loop {
+            let Some(a) = window_at(base, size) else {
+                break;
+            };
+            if a.end > h.end {
+                break;
+            }
+            candidates.push(base);
+            if candidates.len() >= 2048 {
+                break 'holes;
+            }
+            let Some(next) = base.checked_add(size) else {
+                break;
+            };
+            base = next;
         }
     }
 
-    // 3. Expand: place inside the ceiling, then grow the parent window to
-    // cover the new aperture AND everything the current window serves.
-    // Entries inside the current pool are necessarily behind this bridge
-    // (a PF window only serves its own secondary bus) - the keep-set;
-    // entries outside it are foreign and must not be swallowed.
-    let c = ceiling?;
-    let base = aligned_hole(c, used, size, size)?;
-    let want = Window::from_start_len(base, size)?;
-    let behind: alloc::vec::Vec<Window> = used
-        .iter()
-        .copied()
-        .filter(|u| pool.is_some_and(|p| u.overlaps(&p)))
-        .collect();
-    let foreign_overlap = |win: &Window| {
-        used.iter()
-            .any(|u| !pool.is_some_and(|p| u.overlaps(&p)) && u.overlaps(win))
-            || avoid.iter().any(|a| a.overlaps(win))
-    };
-
-    // 3a. Keep-in-place: the hull of {keep-set + aperture} fits the
-    // ceiling whole (the #335 shape - BAR3/fn2 above 4G already inside
-    // the pool's region).
-    let mut start = want.start;
-    let mut end = want.end;
-    for u in &behind {
-        start = start.min(u.start);
-        end = end.max(u.end);
+    let old0 = wins[0];
+    let mut old0_occ: alloc::vec::Vec<Window> = alloc::vec::Vec::new();
+    for o in &occ {
+        if o.overlaps(&old0) {
+            push_unique(&mut old0_occ, *o);
+        }
     }
-    // Window registers are 1 MiB granular: round the hull outward.
-    let hull = Window::new(start & !0xf_ffff, end | 0xf_ffff)?;
-    if c.contains_window(&hull)
-        && !foreign_overlap(&hull)
-        && behind.iter().all(|u| hull.contains_window(u))
-    {
-        return Some(Placement::Expand(ExpandPlan {
-            base,
-            window: hull,
-            reloc: alloc::vec::Vec::new(),
-        }));
+    let mut fixed0: alloc::vec::Vec<Window> = alloc::vec::Vec::new();
+    for o in &old0_occ {
+        if !relocatable.iter().any(|r| r == o) {
+            fixed0.push(*o);
+        }
     }
+    let mut movers: alloc::vec::Vec<Window> = alloc::vec::Vec::new();
+    for r in relocatable {
+        if r.overlaps(&old0) {
+            push_unique(&mut movers, *r);
+        }
+    }
+    movers.sort_by_key(|u| (core::cmp::Reverse(u.len()), u.start));
 
-    // 3b. Relocate: the host decode is disjoint around the move (the
-    // bench field case - the old pool sits below 4G, the ceiling above,
-    // one window cannot span both). Pack the keep-set AFTER the new
-    // aperture, each entry at its natural (size) alignment, largest
-    // first - the classic allocator order. Everything the old window
-    // served ends up inside the new one; nothing foreign is touched.
-    let mut movers = behind.clone();
-    movers.sort_by_key(|u| core::cmp::Reverse(u.len()));
-    let mut reloc = alloc::vec::Vec::new();
-    let mut cursor = want.end.checked_add(1)?;
-    for u in &movers {
-        let at = align_up(cursor, u.len())?;
-        let end = at.checked_add(u.len())?.checked_sub(1)?;
-        reloc.push((*u, at));
-        cursor = match end.checked_add(1) {
-            Some(e) => e,
-            None => return None,
+    for base in candidates {
+        let Some(want) = window_at(base, size) else {
+            continue;
         };
+        if let Some(plan) = build_chain_plan(
+            base, want, &wins, &occ, &old0_occ, &movers, false, c,
+        ) {
+            return Some(ChainPlacement::Expand(plan));
+        }
+        if !movers.is_empty() || !fixed0.is_empty() {
+            if let Some(plan) = build_chain_plan(
+                base, want, &wins, &occ, &fixed0, &movers, true, c,
+            ) {
+                return Some(ChainPlacement::Expand(plan));
+            }
+        }
     }
-    let window = Window::new(want.start & !0xf_ffff, cursor.checked_sub(1)? | 0xf_ffff)?;
-    if !c.contains_window(&window) || foreign_overlap(&window) {
-        return None;
-    }
-    Some(Placement::Expand(ExpandPlan { base, window, reloc }))
+    None
 }
 
 #[cfg(test)]
@@ -584,6 +1095,21 @@ mod tests {
         let p = plan_rung(&input);
         assert!(!p.fits);
         assert_eq!(p.limit, Limit::NoAbove4G);
+    }
+
+    #[test]
+    fn place_base_aligns_to_advertised_demand_not_selected_size() {
+        // Pool starts 2 GiB-aligned but not 32 GiB-aligned. select=11 (2 GiB),
+        // advertise top=32 GiB: the relocation hole must be 32 GiB-aligned.
+        let pools = [w(0x20_8000_0000, 64 << 30)];
+        let mut input = base_input(&pools, &[]);
+        input.bar1_base = 0x20_8000_0000;
+        input.allow_relocate = true;
+        let p = plan_rung(&input);
+        assert!(p.fits);
+        assert_eq!(p.select_idx, 11);
+        assert_eq!(p.adv_field, 9);
+        assert_eq!(p.place_base, Some(0x28_0000_0000));
     }
 
     #[test]
@@ -876,6 +1402,44 @@ mod tests {
     }
 
     #[test]
+    fn ceiling_does_not_have_to_be_a_power_of_two() {
+        // rebar_place_at is a host-decode RANGE, not a BAR aperture: a
+        // 48 GiB (non-power-of-two) ceiling starting at 128 GiB hosts the
+        // same 32G relocation plan as the Z170-A 64G pool. Only the
+        // aperture's size/alignment is power-of-two; the bridge window
+        // registers are 1 MiB granular, not power-of-two sized.
+        let pf = Window::new(0xc000_0000, 0xd20f_ffff).unwrap();
+        let used = [
+            w(0xd000_0000, 32 << 20),
+            w(0xde00_0000, 16 << 20),
+            w(0xd200_0000, 0x4_0000),
+            w(0xd204_0000, 0x1_0000),
+            w(0x2fe0_0000_00, 256 << 20),
+            w(0x2ffe0_0000_0, 0x102_5000),
+        ];
+        let got = plan_placement(
+            Some(w(0xc000_0000, 256 << 20)),
+            32 << 30,
+            Some(pf),
+            &used,
+            Some(Window::from_start_len(0x20_0000_0000, 48u64 << 30).unwrap()),
+            &[],
+        );
+        assert_eq!(
+            got,
+            Some(Placement::Expand(ExpandPlan {
+                base: 0x20_0000_0000,
+                window: Window::new(0x20_0000_0000, 0x28_020f_ffff).unwrap(),
+                reloc: alloc::vec![
+                    (w(0xd000_0000, 32 << 20), 0x28_0000_0000),
+                    (w(0xd200_0000, 0x4_0000), 0x28_0200_0000),
+                    (w(0xd204_0000, 0x1_0000), 0x28_0204_0000),
+                ],
+            }))
+        );
+    }
+
+    #[test]
     fn expansion_routes_around_a_foreign_allocation() {
         // A foreign BAR inside the ceiling kills the keep-in-place hull
         // (it would swallow it); the relocation branch packs the
@@ -903,16 +1467,42 @@ mod tests {
     }
 
     #[test]
-    fn expansion_refuses_when_both_branches_collide() {
-        // A sibling bridge window covering the hull span AND the
-        // relocation packing region refuses both branches.
+    fn expansion_skips_avoid_window_and_finds_the_next_aligned_hole() {
+        // P2: avoid is part of the blocked set during the hole search. An
+        // avoid window over the first 8G-aligned hole (0x4200000000) must
+        // not make the planner pick it and fail the post-check - it must
+        // skip to the next 8G-aligned hole (0x4400000000, 272 GiB) and
+        // relocate the keep-set after it.
+        let avoid = w(0x4300_0000_00, 8 << 20);
         let got = plan_placement(
             Some(w(0x4050_0000_00, 256 << 20)),
             8 << 30,
             Some(P335_POOL),
             &p335_used(),
             Some(w(0x4000_0000_00, 32 << 30)),
-            &[w(0x4300_0000_00, 8 << 20)],
+            &[avoid],
+        );
+        let Some(Placement::Expand(p)) = got else {
+            panic!("expected Expand at the next aligned hole, got {got:?}");
+        };
+        assert_eq!(p.base, 0x4400_0000_00);
+        assert!(!p.window.overlaps(&avoid));
+        assert_eq!(p.window, Window::new(0x4400_0000_00, 0x4602_0f_ffff).unwrap());
+        assert_eq!(p.reloc.len(), 3);
+        assert_eq!(p.reloc[0].1, 0x4600_0000_00);
+    }
+
+    #[test]
+    fn expansion_refuses_when_avoid_blocks_the_whole_ceiling() {
+        // Genuine no-hole case: a pinned ceiling host range that is itself
+        // too small for the hull still refuses (avoid present or not).
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            Some(P335_POOL),
+            &p335_used(),
+            Some(w(0x4000_0000_00, 8 << 30)),
+            &[],
         );
         assert_eq!(got, None);
     }
@@ -990,4 +1580,411 @@ mod tests {
         );
         assert_eq!(got, None);
     }
+
+    // ---- multi-level chain planner (PCIe switch topology) ----
+
+    use super::{
+        plan_placement_chain, ChainPlacement, ChainPlan, LevelPlan,
+    };
+
+    fn w32(start: u64, len_mib: u64) -> Window {
+        Window::from_start_len(start, len_mib << 20).unwrap()
+    }
+
+    fn g(gib: u64) -> u64 {
+        gib << 30
+    }
+
+    #[test]
+    fn chain_single_level_matches_plan_placement_geometry() {
+        let pf = Window::new(0x4050_0000_00, 0x40ff_ffff_ff).unwrap();
+        let used = [
+            w(0x4060_0000_00, 32 << 20),
+            w(0x4062_0000_00, 0x1_0000),
+            w(0x4062_0400_00, 0x1_0000),
+        ];
+        let ceiling = w(0x40_0000_0000, 32 << 30);
+        let chain = plan_placement_chain(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            &[Some(pf)],
+            &used,
+            Some(ceiling),
+            &[],
+            &used,
+        )
+        .unwrap();
+        match chain {
+            ChainPlacement::Expand(p) => {
+                assert_eq!(p.base, 0x4200_0000_00);
+                assert_eq!(p.levels.len(), 1);
+                assert_eq!(p.levels[0].old, Some(pf));
+                assert_eq!(p.levels[0].new, Window::new(0x4060_0000_00, 0x43ff_ffff_ff).unwrap());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chain_single_level_preserves_peer_bridge_window_in_pool() {
+        // P2: a peer bridge window inside the pool is NOT an endpoint BAR;
+        // the single-level chain planner keeps it fixed (never relocates
+        // it) and grows the window hull to contain it whole.
+        let pf = Window::new(0x4050_0000_00, 0x40ff_ffff_ff).unwrap();
+        let peer = w(0x4090_0000_00, 8 << 20);
+        let endpoint = [w(0x4060_0000_00, 32 << 20), w(0x4062_0000_00, 0x1_0000)];
+        let mut used = endpoint.to_vec();
+        used.push(peer);
+        let ceiling = w(0x40_0000_0000, 32 << 30);
+        let got = plan_placement_chain(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            &[Some(pf)],
+            &used,
+            Some(ceiling),
+            &[peer],
+            &endpoint,
+        )
+        .expect("peer must be preserved, not relocated");
+        match got {
+            ChainPlacement::Expand(p) => {
+                assert_eq!(p.base, 0x4200_0000_00);
+                assert!(p.levels[0].new.contains_window(&peer));
+                assert!(p.reloc.is_empty(), "peer bridge window must not relocate: {:?}", p.reloc);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chain_single_level_refuses_when_fixed_peer_cannot_fit_ceiling() {
+        // Same Z170-A disjoint below-4G/above-4G geometry but with a peer
+        // bridge window inside the old pool: the fixed peer forces the
+        // hull to span the disjoint host decode, so the expansion is
+        // refused instead of treating the peer as a relocatable mover.
+        let pf = Window::new(0xc000_0000, 0xd20f_ffff).unwrap();
+        let peer = w(0xd208_0000, 0x1_0000);
+        let endpoints = [
+            w(0xd000_0000, 32 << 20),
+            w(0xd200_0000, 0x4_0000),
+            w(0xd204_0000, 0x1_0000),
+        ];
+        let mut used = endpoints.to_vec();
+        used.push(peer);
+        used.push(w(0xde00_0000, 16 << 20));
+        let ceiling = w(0x20_0000_0000, 64 << 30);
+        let got = plan_placement_chain(
+            Some(w(0xc000_0000, 256 << 20)),
+            32 << 30,
+            &[Some(pf)],
+            &used,
+            Some(ceiling),
+            &[peer],
+            &endpoints,
+        );
+        assert_eq!(got, None, "fixed peer cannot be relocated or spanned to the ceiling");
+    }
+
+    #[test]
+    fn chain_single_level_straddling_peer_is_contained_whole() {
+        // P2 straddling occupancy: a peer window that starts inside the
+        // old pool and extends past its end must be contained whole in
+        // the new window (no partial cut).
+        let old = Window::from_start_len(0x10_0000_0000, 4 << 30).unwrap();
+        let peer = Window::new(0x10_f000_0000, 0x11_1000_0000).unwrap();
+        let ceiling = Window::from_start_len(0x10_0000_0000, 16 << 30).unwrap();
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            8 << 30,
+            &[Some(old)],
+            &[peer],
+            Some(ceiling),
+            &[peer],
+            &[],
+        )
+        .expect("straddling peer fits the ceiling when contained");
+        match got {
+            ChainPlacement::Expand(p) => {
+                assert_eq!(p.base, 0x12_0000_0000);
+                assert!(p.levels[0].new.contains_window(&peer));
+                assert!(p.reloc.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // An occupancy overlapping the new window that is neither
+        // contained whole nor explicitly relocated must be refused by the
+        // tightened overlap rule (the old `overlaps(old)` blanket
+        // exemption accepted partial cuts).
+        let new_w = Window::new(0x12_0000_0000, 0x13_ffff_ffff).unwrap();
+        // Spans across old (ends 0x10_ffff_ffff) into new (starts
+        // 0x12_0000_0000): overlaps both, not contained in new, not
+        // relocated -> a partial cut the old `overlaps(old)` exemption
+        // would have allowed.
+        let straddler = Window::new(0x10_f000_0000, 0x12_1fff_ffff).unwrap();
+        assert!(straddler.overlaps(&old));
+        assert!(straddler.overlaps(&new_w));
+        assert!(!new_w.contains_window(&straddler));
+        assert!(!occ_ok_after_resize(&new_w, Some(old), &[straddler], &[]));
+        let contained = Window::new(0x12_0000_0000, 0x12_00ff_ffff).unwrap();
+        // Contained occupancy that overlaps the old window remains legal.
+        let old_overlap = Window::new(0x11_f000_0000, 0x12_0fff_ffff).unwrap();
+        assert!(occ_ok_after_resize(
+            &new_w,
+            Some(old_overlap),
+            &[contained],
+            &[]
+        ));
+        assert!(occ_ok_after_resize(&new_w, Some(old), &[straddler], &[straddler]));
+        let foreign = Window::new(0x13_f000_0000, 0x14_0fff_ffff).unwrap();
+        assert!(!occ_ok_after_resize(&new_w, Some(old), &[foreign], &[]));
+    }
+
+    #[test]
+    fn width_and_pin_helpers() {
+        // P1.3 width guard: 32-bit BARs cannot carry an above-4G base.
+        assert!(bar_base_fits_width(false, 0xffff_ffff));
+        assert!(!bar_base_fits_width(false, 0x1_0000_0000));
+        assert!(bar_base_fits_width(true, 0x1_0000_0000));
+        // P1.1 pin cross-check against High _CRS pool.
+        let crs = w(0x20_0000_0000, 64 << 30);
+        assert!(pinned_ceiling_ok(w(0x20_0000_0000, 64 << 30), Some(crs)));
+        assert!(!pinned_ceiling_ok(w(0x18_0000_0000, 64 << 30), Some(crs)));
+        assert!(pinned_ceiling_ok(w(0x18_0000_0000, 64 << 30), None));
+    }
+
+    #[test]
+    fn chain_inplace_and_move_use_the_intersection() {
+        let w1 = Window::from_start_len(0x10_0000_0000, 8 * g(1)).unwrap();
+        let w0 = Window::from_start_len(0x10_0000_0000, 4 * g(1)).unwrap();
+        let windows = [Some(w0), Some(w1)];
+        // In place.
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            256 << 20,
+            &windows,
+            &[],
+            Some(w1),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(got, ChainPlacement::InPlace));
+
+        // Move inside the intersection (intersection is w0, 4G).
+        let used = [w(0x10_0000_0000, g(1))];
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            g(1),
+            &windows,
+            &used,
+            Some(w1),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(got, ChainPlacement::Move { base: 0x10_4000_0000 });
+    }
+
+    #[test]
+    fn chain_expands_only_innermost_when_upstream_already_contains_it() {
+        let ceiling = Window::from_start_len(0x10_0000_0000, 16 * g(1)).unwrap();
+        let w1 = Window::from_start_len(0x10_0000_0000, 8 * g(1)).unwrap();
+        let w0 = Window::from_start_len(0x10_0000_0000, 4 * g(1)).unwrap();
+        let windows = [Some(w0), Some(w1)];
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            8 * g(1),
+            &windows,
+            &[],
+            Some(ceiling),
+            &[],
+            &[],
+        )
+        .unwrap();
+        match got {
+            ChainPlacement::Expand(p) => {
+                assert_eq!(p.base, 0x10_0000_0000);
+                assert_eq!(p.levels.len(), 2);
+                assert_eq!(p.levels[0].new, Window::from_start_len(0x10_0000_0000, 8 * g(1)).unwrap());
+                assert_eq!(p.levels[1].new, w1, "upstream window unchanged");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chain_expands_upstream_and_preserves_peer_window() {
+        let ceiling = Window::from_start_len(0x10_0000_0000, 16 * g(1)).unwrap();
+        // W0: [0x10_0000_0000, 0x10_ffff_ffff] (4 GiB)
+        // W1: [0x10_0000_0000, 0x11_ffff_ffff] (8 GiB)
+        // peer DSP window inside W1 but outside W0: [0x11_0000_0000, 0x11_ffff_ffff]
+        let w0 = Window::from_start_len(0x10_0000_0000, 4 * g(1)).unwrap();
+        let w1 = Window::from_start_len(0x10_0000_0000, 8 * g(1)).unwrap();
+        let peer = Window::from_start_len(0x11_0000_0000, 4 * g(1)).unwrap();
+        let windows = [Some(w0), Some(w1)];
+        let used = [peer];
+        let avoid = [peer];
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            8 * g(1),
+            &windows,
+            &used,
+            Some(ceiling),
+            &avoid,
+            &[],
+        )
+        .unwrap();
+        match got {
+            ChainPlacement::Expand(p) => {
+                assert_eq!(p.base, 0x12_0000_0000);
+                // W0 new covers [0x12..0x13ffffffff].
+                assert_eq!(p.levels[0].new, Window::from_start_len(0x12_0000_0000, 8 * g(1)).unwrap());
+                // W1 new must cover the peer at 0x11.. and the new child.
+                let n1 = p.levels[1].new;
+                assert!(n1.contains_window(&peer));
+                assert!(n1.contains_window(&p.levels[0].new));
+                assert_eq!(n1.start, 0x11_0000_0000);
+                assert_eq!(n1.end, 0x13_ffff_ffff);
+                assert!(p.reloc.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chain_relocates_inner_bars_and_expands_outer_around_peer() {
+        let ceiling = Window::from_start_len(0x10_0000_0000, 32 * g(1)).unwrap();
+        let w0 = Window::from_start_len(0x10_0000_0000, 4 * g(1)).unwrap();
+        let w1 = Window::from_start_len(0x10_0000_0000, 8 * g(1)).unwrap();
+        let peer = Window::from_start_len(0x11_0000_0000, 4 * g(1)).unwrap();
+        let bar0 = w32(0x10_1000_0000, 1); // 1 MiB endpoint BAR inside W0
+        let windows = [Some(w0), Some(w1)];
+        let used = [peer, bar0];
+        let avoid = [peer];
+        let relocatable = [bar0];
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            8 * g(1),
+            &windows,
+            &used,
+            Some(ceiling),
+            &avoid,
+            &relocatable,
+        )
+        .unwrap();
+        match got {
+            ChainPlacement::Expand(p) => {
+                assert_eq!(p.base, 0x12_0000_0000);
+                assert_eq!(p.reloc, alloc::vec![(bar0, 0x14_0000_0000)]);
+                assert_eq!(
+                    p.levels[0].new,
+                    Window::new(0x12_0000_0000, 0x14_000f_ffff).unwrap()
+                );
+                let n1 = p.levels[1].new;
+                assert!(n1.contains_window(&peer));
+                assert!(n1.contains_window(&p.levels[0].new));
+                assert_eq!(n1.start, 0x11_0000_0000);
+                assert_eq!(n1.end, 0x14_000f_ffff);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chain_refuses_when_ceiling_has_no_room_for_outer_hull() {
+        // 12 GiB ceiling; W1 8G with peer occupying its upper half; the
+        // 8G target only fits at 0x12_0000_0000 but that leaves < 8G
+        // and no room for a 0x12-aligned target in this ceiling.
+        let ceiling = Window::from_start_len(0x10_0000_0000, 12 * g(1)).unwrap();
+        let w0 = Window::from_start_len(0x10_0000_0000, 4 * g(1)).unwrap();
+        let w1 = Window::from_start_len(0x10_0000_0000, 8 * g(1)).unwrap();
+        let peer = Window::from_start_len(0x11_0000_0000, 4 * g(1)).unwrap();
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            8 * g(1),
+            &[Some(w0), Some(w1)],
+            &[peer],
+            Some(ceiling),
+            &[peer],
+            &[],
+        );
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn chain_outer_hull_stops_before_foreign_window() {
+        // 16 GiB ceiling; W0 4G inside W1 8G; a peer window occupies
+        // W1's upper half; a foreign fixed window starts at 0x14.. so
+        // the only 8G-aligned hole is 0x12..0x13. The outer hull spans
+        // from the peer's 0x11.. start to 0x13.. and must stop before
+        // the foreign window.
+        let ceiling = Window::from_start_len(0x10_0000_0000, 16 * g(1)).unwrap();
+        let w0 = Window::from_start_len(0x10_0000_0000, 4 * g(1)).unwrap();
+        let w1 = Window::from_start_len(0x10_0000_0000, 8 * g(1)).unwrap();
+        let peer = Window::from_start_len(0x11_0000_0000, 4 * g(1)).unwrap();
+        let foreign = Window::new(0x14_0000_0000, 0x1f_ffff_ffff).unwrap();
+        let used = [peer, foreign];
+        let avoid = [peer, foreign];
+        let got = plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            8 * g(1),
+            &[Some(w0), Some(w1)],
+            &used,
+            Some(ceiling),
+            &avoid,
+            &[],
+        );
+        let p = match got.expect("feasible") {
+            ChainPlacement::Expand(p) => p,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(p.base, 0x12_0000_0000);
+        assert_eq!(p.levels[1].new, Window::new(0x11_0000_0000, 0x13_ffff_ffff).unwrap());
+        assert!(!p.levels[1].new.overlaps(&foreign));
+    }
+
+    #[test]
+    fn chain_refuses_non_nested_and_disabled_windows() {
+        let lo = Window::from_start_len(0x10_0000_0000, 4 * g(1)).unwrap();
+        let hi = Window::from_start_len(0x20_0000_0000, 4 * g(1)).unwrap();
+        assert!(plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            g(1),
+            &[Some(lo), Some(hi)],
+            &[],
+            Some(hi),
+            &[],
+            &[],
+        )
+        .is_none());
+        assert!(plan_placement_chain(
+            Some(w(0x10_0000_0000, 256 << 20)),
+            g(1),
+            &[Some(lo), None],
+            &[],
+            Some(lo),
+            &[],
+            &[],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn chain_refuses_when_outer_window_is_32bit_ceiling_limited() {
+        // target 8G cannot fit below 4G and ceiling is 4G: no candidate.
+        let ceiling = Window::from_start_len(0x8000_0000, 2 * g(1)).unwrap();
+        let w0 = Window::from_start_len(0x8000_0000, 256u64 << 20).unwrap();
+        let w1 = Window::from_start_len(0x8000_0000, 2 * g(1)).unwrap();
+        let got = plan_placement_chain(
+            Some(w(0x8000_0000, 256 << 20)),
+            8 * g(1),
+            &[Some(w0), Some(w1)],
+            &[],
+            Some(ceiling),
+            &[],
+            &[],
+        );
+        assert!(got.is_none());
+    }
+
 }
