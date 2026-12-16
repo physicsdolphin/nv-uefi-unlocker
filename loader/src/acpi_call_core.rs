@@ -16,6 +16,7 @@
 //! in statement position. Expressions and SuperName references never
 //! produce call sites.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -45,6 +46,27 @@ pub struct CallSite {
     pub root: bool,
     pub parents: usize,
     pub segs: Vec<String>,
+    /// Canonical namespace path of the resolved callee method (across the
+    /// local Method definitions + ExternalOp declarations). Used by the
+    /// arm_seg auto planner to match calls to a classified target path.
+    pub resolved_path: Vec<String>,
+}
+
+/// One resolved method invocation edge (call-graph edge), including
+/// expression/argument calls that are not patchable standalone statements.
+#[derive(Debug, Clone)]
+pub struct MethodCallScan {
+    pub calls: Vec<CallSite>,
+    pub edges: Vec<Vec<String>>,
+}
+
+/// A patchable standalone zero-arg call site plus the canonical path of
+/// its enclosing caller method (arm_seg planner input).
+#[derive(Debug, Clone)]
+pub struct MethodCallSite {
+    pub caller_path: Vec<String>,
+    pub caller_name: String,
+    pub call: CallSite,
 }
 
 #[derive(Debug, Clone)]
@@ -261,8 +283,46 @@ fn scan_all_methods(b: &[u8]) -> Result<Vec<Method>, &'static str> {
     Ok(out)
 }
 
+/// Full-path External declarations in this table that are NOT MethodObj
+/// (data/field/device objects). A raw MethodOp false-positive can collide
+/// with such an object's name (Y9000K: `RD3C` is an IntObj External but a
+/// byte pattern inside a buffer looks like Method(RD3C)); those shadowed
+/// names must not enter the call namespace or the explicit call graph.
+fn nonmethod_external_paths(b: &[u8]) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut off = 36usize;
+    while off + 6 <= b.len() {
+        if b[off] != EXTERNAL_OP {
+            off += 1;
+            continue;
+        }
+        let Some(nr) = parse_name_parts(b, off + 1) else {
+            off += 1;
+            continue;
+        };
+        if nr.is_null || !nr.root || nr.parents != 0 || nr.segs.is_empty() {
+            off += 1;
+            continue;
+        }
+        let Some(&typ) = b.get(nr.end) else { break };
+        let Some(&argc) = b.get(nr.end + 1) else { break };
+        if !(typ == 8 && argc <= 7) {
+            if !out.contains(&nr.segs) {
+                out.push(nr.segs);
+            }
+        }
+        off = nr.end + 2;
+    }
+    out
+}
+
+fn is_shadowed(path: &[String], shadow: &[Vec<String>]) -> bool {
+    shadow.iter().any(|p| p == path)
+}
+
 fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'static str> {
     let mut ns: Vec<NsEntry> = Vec::new();
+    let shadow = nonmethod_external_paths(&t.buf);
     for m in methods {
         let (abs, msegs) = split_name_str(&m.name);
         if msegs.is_empty() {
@@ -277,6 +337,9 @@ fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'
             continue;
         }
         path.extend(msegs);
+        if is_shadowed(&path, &shadow) {
+            continue;
+        }
         if ns.len() >= MAX_NS_ENTRIES {
             return Err("namespace cap");
         }
@@ -303,28 +366,33 @@ fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'
         let Some(&argc) = t.buf.get(nr.end + 1) else { break };
         // ObjectType MethodObj == 8; ArgumentCount is 3 bits.
         if typ == 8 && argc <= 7 {
-            if ns.len() >= MAX_NS_ENTRIES {
-                return Err("namespace cap");
+            if !is_shadowed(&nr.segs, &shadow) {
+                if ns.len() >= MAX_NS_ENTRIES {
+                    return Err("namespace cap");
+                }
+                ns.push(NsEntry {
+                    path: nr.segs,
+                    argc,
+                });
             }
-            ns.push(NsEntry {
-                path: nr.segs,
-                argc,
-            });
             off = nr.end + 2;
         } else {
-            off += 1;
+            off = nr.end + 2;
         }
     }
     Ok(ns)
 }
 
-fn lookup_exact(ns: &[NsEntry], path: &[String]) -> Result<Option<u8>, &'static str> {
-    let mut found: Option<u8> = None;
+fn lookup_exact(
+    ns: &[NsEntry],
+    path: &[String],
+) -> Result<Option<(Vec<String>, u8)>, &'static str> {
+    let mut found: Option<(Vec<String>, u8)> = None;
     for e in ns {
         if e.path.len() == path.len() && e.path.iter().zip(path.iter()).all(|(a, b)| a == b) {
-            match found {
-                None => found = Some(e.argc),
-                Some(a) if a == e.argc => {}
+            match &found {
+                None => found = Some((e.path.clone(), e.argc)),
+                Some((_, a)) if *a == e.argc => {}
                 Some(_) => return Err("conflicting method arity"),
             }
         }
@@ -332,11 +400,11 @@ fn lookup_exact(ns: &[NsEntry], path: &[String]) -> Result<Option<u8>, &'static 
     Ok(found)
 }
 
-fn resolve_argc(
+fn resolve_method(
     ns: &[NsEntry],
     nr: &NameParts,
     scope: &[String],
-) -> Result<Option<u8>, &'static str> {
+) -> Result<Option<(Vec<String>, u8)>, &'static str> {
     if nr.is_null || nr.segs.is_empty() {
         return Ok(None);
     }
@@ -367,6 +435,9 @@ struct Walker<'a> {
     ns: &'a [NsEntry],
     scope: Vec<String>,
     calls: Vec<CallSite>,
+    /// Every resolved method invocation edge, including expression/arg
+    /// calls (used for explicit `_EJ*` reachability in arm_seg auto).
+    edges: Vec<Vec<String>>,
     pos: usize,
 }
 
@@ -439,12 +510,16 @@ impl<'a> Walker<'a> {
             return Err("depth cap");
         }
         let nr = self.parse_name_advance(stop)?;
-        let argc = resolve_argc(self.ns, &nr, &self.scope)?;
-        match argc {
-            Some(n) => {
+        let resolved = resolve_method(self.ns, &nr, &self.scope)?;
+        match resolved {
+            Some((resolved_path, n)) => {
                 if n > 7 {
                     return Err("bad method arity");
                 }
+                if self.edges.len() >= MAX_CALL_SITES {
+                    return Err("call graph edge cap");
+                }
+                self.edges.push(resolved_path.clone());
                 for _ in 0..n {
                     self.parse_expr(stop, depth + 1)?;
                 }
@@ -466,6 +541,7 @@ impl<'a> Walker<'a> {
                         root: nr.root,
                         parents: nr.parents,
                         segs: nr.segs,
+                        resolved_path,
                     });
                 }
                 Ok(())
@@ -1004,11 +1080,28 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn calls_in_method(
+fn method_full_path(t: &TableScan, m: &Method) -> Result<Vec<String>, &'static str> {
+    let (abs, msegs) = split_name_str(&m.name);
+    if msegs.is_empty() {
+        return Err("empty method name");
+    }
+    let mut path: Vec<String> = if abs {
+        Vec::new()
+    } else {
+        method_container_segs(t, m)
+    };
+    if path.len() + msegs.len() > MAX_PATH_SEGS {
+        return Err("method path cap");
+    }
+    path.extend(msegs);
+    Ok(path)
+}
+
+fn scan_method_calls(
     t: &TableScan,
     ns: &[NsEntry],
     m: &Method,
-) -> Result<Vec<CallSite>, &'static str> {
+) -> Result<MethodCallScan, &'static str> {
     let mut scope = if m.name.starts_with('\\') {
         Vec::new()
     } else {
@@ -1030,13 +1123,25 @@ fn calls_in_method(
         ns,
         scope,
         calls: Vec::new(),
+        edges: Vec::new(),
         pos: m.body_start,
     };
     w.parse_term_list(m.body_end, 0)?;
     if w.pos != m.body_end {
         return Err("method body leftover");
     }
-    Ok(w.calls)
+    Ok(MethodCallScan {
+        calls: w.calls,
+        edges: w.edges,
+    })
+}
+
+fn calls_in_method(
+    t: &TableScan,
+    ns: &[NsEntry],
+    m: &Method,
+) -> Result<Vec<CallSite>, &'static str> {
+    Ok(scan_method_calls(t, ns, m)?.calls)
 }
 
 impl TableScan {
@@ -1129,5 +1234,121 @@ impl TableScan {
             }
         };
         Ok(site)
+    }
+
+    /// Canonical method path for a MethodOp offset (same namespace path
+    /// model as call resolution; raw-container fallback included).
+    pub fn method_path_at(&self, op_off: usize) -> Result<Vec<String>, String> {
+        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
+        let m = methods
+            .iter()
+            .find(|m| m.op_off == op_off)
+            .ok_or_else(|| format!("method op @{op_off:#x} not found"))?;
+        method_full_path(self, m).map_err(String::from)
+    }
+
+    /// All unique canonical method paths defined in this table (raw
+    /// MethodOp scan; malformed/false-positive entries whose path cannot
+    /// be resolved are skipped).
+    pub fn all_method_paths(&self) -> Result<Vec<Vec<String>>, String> {
+        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
+        let shadow = nonmethod_external_paths(&self.buf);
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for m in &methods {
+            if let Ok(p) = method_full_path(self, m) {
+                if is_shadowed(&p, &shadow) {
+                    continue;
+                }
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Parse one method's full call graph (calls + all invocation edges)
+    /// by canonical path. `Ok(None)` when this table does not define it;
+    /// ambiguity/malformed body is a fail-closed error.
+    pub fn method_call_scan_by_path(
+        &self,
+        path: &[String],
+    ) -> Result<Option<MethodCallScan>, String> {
+        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
+        let shadow = nonmethod_external_paths(&self.buf);
+        let mut matches: Vec<&Method> = Vec::new();
+        for m in &methods {
+            match method_full_path(self, m) {
+                Ok(p) if p == path && !is_shadowed(&p, &shadow) => matches.push(m),
+                _ => {}
+            }
+        }
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        if matches.len() > 1 {
+            return Err(format!("ambiguous method definition for {}", path.join(".")));
+        }
+        let ns = build_namespace(self, &methods).map_err(String::from)?;
+        scan_method_calls(self, &ns, matches[0])
+            .map(Some)
+            .map_err(|e| {
+                format!(
+                    "call scan failed for {}@{:#x}: {e}",
+                    path.join("."),
+                    matches[0].op_off
+                )
+            })
+    }
+
+    /// Find all standalone zero-arg call sites in this table resolving to
+    /// `target_path`. Only methods whose raw body contains the target's
+    /// final NameSeg are parsed (candidate filter); any parse error in a
+    /// candidate method is returned as a fail-closed error so arm_seg
+    /// cannot miss an ambient edge silently.
+    pub fn call_sites_to_path(
+        &self,
+        target_path: &[String],
+    ) -> Result<Vec<MethodCallSite>, String> {
+        let last = target_path
+            .last()
+            .ok_or_else(|| String::from("empty target path"))?;
+        let lb = last.as_bytes();
+        if lb.len() != 4 {
+            return Err(format!("target {last} is not a 4-char NameSeg"));
+        }
+        let needle: [u8; 4] = [lb[0], lb[1], lb[2], lb[3]];
+        let methods = scan_all_methods(&self.buf).map_err(String::from)?;
+        let shadow = nonmethod_external_paths(&self.buf);
+        let ns = build_namespace(self, &methods).map_err(String::from)?;
+        let mut out: Vec<MethodCallSite> = Vec::new();
+        for m in &methods {
+            if !self.body_has_name(m.body_start, m.body_end, &needle) {
+                continue;
+            }
+            let caller_path =
+                method_full_path(self, m).map_err(|e| format!("caller {}: {e}", m.name))?;
+            if is_shadowed(&caller_path, &shadow) {
+                continue;
+            }
+            let scan = scan_method_calls(self, &ns, m).map_err(|e| {
+                format!(
+                    "caller {} ({}) parse failed: {e}",
+                    m.name,
+                    caller_path.join(".")
+                )
+            })?;
+            let caller_name = caller_path.last().cloned().unwrap_or_default();
+            for call in scan.calls {
+                if call.resolved_path == target_path {
+                    out.push(MethodCallSite {
+                        caller_path: caller_path.clone(),
+                        caller_name: caller_name.clone(),
+                        call,
+                    });
+                }
+            }
+        }
+        Ok(out)
     }
 }

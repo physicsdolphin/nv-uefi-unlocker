@@ -175,11 +175,9 @@ fn main() -> Status {
         chainload::reconnect_block_devices("EARLY");
     }
 
-    // Phase: ACPI-DUMP (\tx-acpi-dump.txt, read-only). Runs before the
-    // confirm so an aborted run still produces the tables; independent of
-    // any GPU. See acpi_dump.rs for why this exists (power-ownership
-    // questions end in the platform AML, FAQ #relock).
-    acpi_dump::run_if_marker();
+    // Raw ACPI table dumping is no longer a separate pre-confirm arm: the
+    // acpi_patch scan tier (`acpi_patch::run_scan`) performs the dump into
+    // \acpi\ after CONFIRM=Proceed along with its read-only classification.
 
     // Phase: FLUSH knob (issue #38 follow-up). Optional per-stick cadence
     // for the count-based log flushes; stage-marker flushes are unaffected.
@@ -370,13 +368,14 @@ fn main() -> Status {
     // (emergency FLR + handoff + next card), so there is no post-phase
     // halt branch here anymore.
 
-    // Phase: ACPI-PATCH (\tx-acpi-patch.txt descriptor - #331 hybrid
-    // relock research). WRITE arm, so it lives past the confirm gate:
-    // after the transaction, before any OS loader starts. Pins target
-    // ACPI tables by full-table SHA-256 and applies same-length byte
-    // edits with read-back verification; volatile (tables rebuild from
-    // flash each boot), the opposite of a persistent setup write. An
-    // absent descriptor file leaves the arm inert. See acpi_patch.rs.
+    // Phase: ACPI-PATCH (\tx-acpi-patch.txt descriptor / tx.ini
+    // acpi_patch; scan also dumps raw tables to \acpi\ - #331 hybrid
+    // relock research). Lives past the confirm gate: after the
+    // transaction, before any OS loader starts. Pins target ACPI tables
+    // by full-table SHA-256 and applies same-length byte edits with
+    // read-back verification; volatile (tables rebuild from flash each
+    // boot), the opposite of a persistent setup write. An absent
+    // descriptor/arm leaves it inert. See acpi_patch.rs.
     if confirmed_proceed {
         acpi_patch::run_if_descriptor(&gpus);
     }

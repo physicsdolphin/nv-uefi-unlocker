@@ -59,8 +59,12 @@
 
 `no_log`、`no_console`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
-`host_probe`、`acpi_dump`、`gop_no_reorder`、`rebar_gop`、
+`host_probe`、`gop_no_reorder`、`rebar_gop`、
 `rebar_then_tx`、`rebar_place`、`no_asset_cache`
+
+（`acpi_dump` 键与 `\tx-acpi-dump.txt` 控制臂已于 2026-12-16 移除；原始表
+转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
+CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 marker 无效果。）
 
 （逐条语义见 FAQ 的 marker 表对应行；键名 = marker 名去掉 `tx-` 前缀和
 `.txt`，`tx-` 族外的 `input-reset.txt` → `input_reset`。）
@@ -176,14 +180,16 @@ v2.2.3-acpi.9 移除，遇到即 fail-closed 拒收）：
 - **`mode scan`**（只读档）：对运行时活动表集做结构分类（GPU BDF 全路径锚定，
   规则 a/b/c——PowerResource._OFF 锚链 / 每端口多副本恰一份锚定且带 PWRG 证据 /
   GC6I 锚定调用），候选 + 拒绝 + 证据写 `\acpi-scan.txt`（同时进 loader.log）；
-  **零表写零 GPU 写**；无需 hash 钉（只读）。主机侧
-  `tools/acpi_patch_gen.py --from-scan \acpi-scan.txt` 机械转 v2 描述符。
+  同时把原始 DSDT/所有 SSDT 与关键词索引转储到 `\acpi\`（`dsdt.aml`、
+  `ssdt-NN.aml`、`index.txt`——原 `\tx-acpi-dump.txt` / `acpi_dump` 控制臂
+  已于 2026-12-16 整体移除并合并到本档；与 scan 一样只在 CONFIRM=Proceed
+  之后执行，不再有确认前转储）。**零表写零 GPU 写**；无需 hash 钉（只读）。
+  主机侧 `tools/acpi_patch_gen.py --from-scan \acpi-scan.txt` 机械转 v2 描述符。
   GPU 不在/无锚 = 全拒（fail-closed）。**等价 ini 键**：`\tx.ini` 里
   `acpi_patch = scan`——不需要文件也能跑只读档；`acpi_patch = patch` 则必须有
   描述符文件（见上方键表）。报告持久化三级梯（2026-12-15）：报告全文逐行进
   loader.log（`ACPI-SCAN: REPORT` 前缀，log 才是权威证据）→ 根目录
-  `\acpi-scan.txt` → 预建 `\acpi\` 目录里的 `\acpi\scan.txt` 副本（目录不存在
-  则跳过——QEMU vvfat 对 guest 新建子目录会断言崩溃，预建的没事）。
+  `\acpi-scan.txt` → `\acpi\scan.txt` 副本（scan 的转储步骤会创建 `\acpi\`）。
   **注意（boot-1 勘误）**：EFI 写入从未失败——boot-1 的报告和 log 在设备上
   活过了后续引导（preserve_log 重命名成功、截断重写成功）；Windows 侧看不到
   是**休眠恢复后卷元数据陈旧**（宿主写的文件可见、EFI 写的不可见；重启或
@@ -200,12 +206,16 @@ v2.2.3-acpi.9 移除，遇到即 fail-closed 拒收）：
   sha256 <64 位十六进制：目标表全表 SHA-256>
   edit <表内偏移，0x.. 或十进制> <旧字节 hex> <新字节 hex>     # 偏移形态（原始）
   edit method _OFF parent PXP_ pick 6                          # v2 定位形态（无偏移）
+  edit call POFF in VDOF via PEG1                              # L1 调用边形态（只见下）
   ```
 
 规则（写档）：所有 edit 先验后写（偏移形态验旧字节；定位形态按结构规则
-解析方法体——歧义/缺失即拒），旧/新同长（AML 长度前缀纪律），表头与校验和
+解析方法体——歧义/缺失即拒；调用边形态解析 `CALLER` 方法 TermList 中独立
+零参 `CALLEE()` 调用语句并把 NameString 等长填 `0xA3`，支持 `via SEG` /
+`caller-parent SEG` / `caller-pick N` / `pick N` 过滤，表达式调用/带参调用/
+未解析独立调用/歧义均拒），旧/新同长（AML 长度前缀纪律），表头与校验和
 字节（偏移 9）不可编辑（校验和由 loader 重算）；定位形态的新字节 =
-`Return(0)` + NoOp 同长填充。写后**读回验证**（新字节在位、签名未动、全表
+`Return(0)` + NoOp 同长填充（调用边形态 = 全 `0xA3` NoOp）。写后**读回验证**（新字节在位、签名未动、全表
 校验和为零）是唯一成功判据，失败即回滚并响亮记 FAIL。只在 CONFIRM 通过后
 执行（TX 相、EBS-WATCH 之前）；效果易失（表每次引导从 flash 重建，每引导
 重放），与 gsetupmod 的持久 setup 写方向相反。TU106 真机验证阶梯（
@@ -217,8 +227,9 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
 - **`mode all` / tx.ini `acpi_patch = all`（描述符-free 全靶档；`v2.2.3-acpi.6` 的旧 `auto` 档在 v2.2.3-acpi.9 改名 `all`，旧 `auto` 已移除）**：
   描述符-free
   写档——同引导内 loader 自己扫表 → 强 `_ADR` 锚门（弱锚/无锚永不写，只读
-  scan 档仍可看）→ 复用规则 a/b/c 分类 → 每靶合成同长 `Return(0)+NoOp`
-  edit → **全部目标表先 `verify_edits`（旧字节+越界）通过后才开始写** → 逐表
+  scan 档仍可看）→ 复用规则 a/b/c 分类 → 默认每靶合成同长 `Return(0)+NoOp`
+  edit（`acpi_patch_method = arm_seg` 时改为 L1 调用边 NoOp 手术，见下）→
+  **全部目标表先 `verify_edits`（旧字节+越界）通过后才开始写** → 逐表
   `apply` + 读回（新字节+签名+校验和）→ 任一失败把本 boot 已改表全部回滚并
   验证；靶数超 `MAX_EDITS`/触顶 `MAX_TARGETS`、同表字节重复候选、体窗非法
   （<2 B 或 >1024 B）或表内体窗重叠 = 全拒零写入。日志前缀沿用 `ACPI-AUTO:`
@@ -245,6 +256,27 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
   - 用途：在 `all` 全靶基线上做“纯 D3/断轨”“纯 GC6”单变量现场
     消融；`all` 为全靶描述符-free 档（全 classify 靶 no-op，与 v2.2.3-acpi.6 逐位一致），
     默认（无 ini 键/无文件）仍为惰性。
+- **`acpi_patch_method = arm_seg`（L1 调用边手术，2026-12-16；`all`/`d3`/`gc6` 共用）**：
+  默认 `full_nop`（上述整方法 no-op）。改为 `arm_seg` 后，目标方法体保留原厂
+  实现，只对分类靶的**独立零参调用语句**做等长 `0xA3` NoOp（`edit call` 同一
+  合成/验证/回滚引擎，区别只是自动生成 edit 而非描述符）：
+  - 裸 `acpi_patch_method = arm_seg`：加载器自动构建调用图，把位于强 `_ADR`
+    锚下的 `_EJ0`..`_EJ9` 显式 eject 方法及其调用闭包标为 explicit；这些方法
+    对靶的调用边全部保留（Y9000K 实测：`_EJ0 → PXP._OFF → POFF` 与
+    `PXP._OFF → GC6I` 保留），其余调用边（`_OSC`/`VDOF`/`_PS3`/驱动 DSM 等）
+    作为 ambient 裁掉。实现只跟随独立零参调用语句（含表达式 inv 边用于显式
+    闭包），并过滤与 `External(..., 非 MethodObj)` 同名冲突的伪 MethodOp。
+  - 开发者显式列表：`acpi_patch_method = arm_seg:_PS3,VDOF,NVJT`（内联）或
+    独立 `arm_seg = _PS3,VDOF,NVJT` 键；只裁列表内调用者方法（按方法名
+    4 字符 NameSeg 精确匹配）对靶的调用边，其余全部跳过。
+  - fail-closed：任一靶过滤后没有可裁调用边（例如全部调用都在 explicit 路径、
+    或列表未命中该靶）、调用图方法解析失败/歧义、超 cap、或总 edit 超
+    `MAX_EDITS` → 整个 plan 拒绝、零表写；仍走强锚门、全表先验后写、逐表
+    读回、失败全 boot 回滚，且仅 CONFIRM 通过后执行。易失、每引导重放。
+  - 边界：`arm_seg` 只删调用边，**无法**删 ACPI 核心隐式触发的
+    `PowerResource._OFF`（`_PR3` 资源回调没有调用语句），也不处理
+    `M239`/`HTPL` 等共享状态副作用；它降低整方法 no-op 的误伤面，不保证单靠
+    它解决混合本热切换，仍需逐机消融。
 
 这些只在 evidence 指引里点名出现；写成 ini 键会得到 unknown-key 警告。
 零字节文件本身就是"你得知道它存在才能设"的使用门槛，保留。

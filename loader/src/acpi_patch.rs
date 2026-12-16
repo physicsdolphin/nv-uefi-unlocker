@@ -177,12 +177,28 @@ pub fn run_if_descriptor(gpus: &[FoundGpu]) {
             }
         },
     };
+    let (patch_method, arm_seg) = crate::config::acpi_patch_method();
     match mode {
         ArmMode::Scan => run_scan(gpus),
         ArmMode::Patch => run_patch(descs),
-        ArmMode::All => run_auto(gpus, crate::acpi_auto_core::PlanMode::All),
-        ArmMode::D3 => run_auto(gpus, crate::acpi_auto_core::PlanMode::D3),
-        ArmMode::Gc6 => run_auto(gpus, crate::acpi_auto_core::PlanMode::Gc6),
+        ArmMode::All => run_auto(
+            gpus,
+            crate::acpi_auto_core::PlanMode::All,
+            patch_method,
+            &arm_seg,
+        ),
+        ArmMode::D3 => run_auto(
+            gpus,
+            crate::acpi_auto_core::PlanMode::D3,
+            patch_method,
+            &arm_seg,
+        ),
+        ArmMode::Gc6 => run_auto(
+            gpus,
+            crate::acpi_auto_core::PlanMode::Gc6,
+            patch_method,
+            &arm_seg,
+        ),
     }
 }
 
@@ -191,7 +207,10 @@ pub fn run_if_descriptor(gpus: &[FoundGpu]) {
 // ---------------------------------------------------------------------------
 
 fn run_scan(gpus: &[FoundGpu]) {
-    info!("ACPI-SCAN: READ-ONLY tier armed (\\tx-acpi-patch.txt mode scan and/or tx.ini acpi_patch = scan): classify the live table set, write \\acpi-scan.txt (zero writes to tables or GPU)");
+    info!("ACPI-SCAN: READ-ONLY tier armed (\\tx-acpi-patch.txt mode scan and/or tx.ini acpi_patch = scan): dump raw DSDT/SSDT to \\acpi\\, classify the live table set, write \\acpi-scan.txt (zero writes to tables or GPU)");
+    // Merged acpi-dump behavior: every scan run also dumps the raw AML
+    // tables + keyword index to \acpi\ for offline iasl analysis.
+    crate::acpi_dump::dump_tables();
     let gpu = gpus.first();
     let (gpu_note, gpu_bus) = match gpu {
         Some(g) => (
@@ -397,19 +416,39 @@ fn run_scan(gpus: &[FoundGpu]) {
 /// table hash pin (the machine is new); the safety boundary is the
 /// strong `_ADR` anchor gate + auto_core caps + verify-all-before-write
 /// + read-back + rollback of every table touched in this boot.
-fn run_auto(gpus: &[FoundGpu], plan_mode: crate::acpi_auto_core::PlanMode) {
+fn run_auto(
+    gpus: &[FoundGpu],
+    plan_mode: crate::acpi_auto_core::PlanMode,
+    patch_method: crate::acpi_auto_core::PatchMethod,
+    arm_seg: &[String],
+) {
     let mode_note = match plan_mode {
         crate::acpi_auto_core::PlanMode::All => {
-            "tx.ini acpi_patch = all / mode all: all live classify targets no-op (v2.2.3-acpi.6 baseline)"
+            "tx.ini acpi_patch = all / mode all: all live classify targets"
         }
         crate::acpi_auto_core::PlanMode::D3 => {
             "tx.ini acpi_patch = D3 / mode d3: D3-only ablation (rule-a/b _OFF/rail-cut targets; GC6I untouched)"
         }
         crate::acpi_auto_core::PlanMode::Gc6 => {
-            "tx.ini acpi_patch = GC6 / mode gc6: GC6-only ablation (rule-c GC6I no-op; D3/_OFF/rail-cut untouched)"
+            "tx.ini acpi_patch = GC6 / mode gc6: GC6-only ablation (rule-c GC6I; D3/_OFF/rail-cut untouched)"
         }
     };
-    info!("ACPI-AUTO: tier armed ({mode_note}): descriptor-free same-boot scan + classify + patch (volatile, replay-per-boot)");
+    let method_note = match patch_method {
+        crate::acpi_auto_core::PatchMethod::FullNop => {
+            String::from("method full_nop (whole target method Return(0)+NoOp)")
+        }
+        crate::acpi_auto_core::PatchMethod::ArmSeg => {
+            if arm_seg.is_empty() {
+                String::from("method arm_seg (auto call-graph ambient call-edge NoOp; _EJ* explicit path preserved)")
+            } else {
+                format!(
+                    "method arm_seg (explicit caller list {:?}; target call-edge NoOp)",
+                    arm_seg
+                )
+            }
+        }
+    };
+    info!("ACPI-AUTO: tier armed ({mode_note}; {method_note}): descriptor-free same-boot scan + classify + patch (volatile, replay-per-boot)");
     let Some(gpu) = gpus.first() else {
         info!("ACPI-AUTO: REFUSED: no NVIDIA GPU enumerated - no BDF anchor, zero table writes");
         return;
@@ -439,7 +478,13 @@ fn run_auto(gpus: &[FoundGpu], plan_mode: crate::acpi_auto_core::PlanMode) {
         );
     }
 
-    let plan = crate::acpi_auto_core::plan_auto_with_mode(&mut ss.scans, gpu_bus, plan_mode);
+    let plan = crate::acpi_auto_core::plan_auto_with_method(
+        &mut ss.scans,
+        gpu_bus,
+        plan_mode,
+        patch_method,
+        arm_seg,
+    );
     info!(
         "ACPI-AUTO: {} target(s) proposed, {} note(s)",
         plan.targets.len(),

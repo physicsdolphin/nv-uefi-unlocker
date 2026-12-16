@@ -201,8 +201,13 @@ fail-closed 地禁止热切换/提示冲突，胜过生成未知语义的补丁�
 
 ## 6. L1 调用边原语落地（2026-12-16，实验档）
 
-本轮先落地 **S1 的写原语与宿主生成器**（S0 自动 scan 报告与自动档选择仍待做；
-没有新增 tx.ini 档位，只在既有 `mode patch` 描述符中增加一种定位行）：
+本轮先落地 **S1 的写原语与宿主生成器**（后续 2026-12-16 补齐自动选臂：
+`acpi_patch_method = arm_seg` 在描述符-free `all`/`d3`/`gc6` 档自动构建
+call graph——强 `_ADR` 锚下的 `_EJ0`..`_EJ9` 及其调用闭包视为 explicit 并保留，
+其余 ambient 调用边由 loader 自动生成 `edit call`；裸 `arm_seg` 走自动选臂，
+`arm_seg:<list>` / `arm_seg = <list>` 走开发者指定调用者 NameSeg 列表；
+任一靶无调用边/解析歧义 = 全拒零写。原 `tx-acpi-dump` 控制臂已移除，原始表
+转储并入 `scan` 档的 CONFIRM 后阶段）：
 
 ```text
 edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N]
@@ -249,3 +254,26 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `_PR3` 自动 `_OFF`）与 `HTPL` 的 `M239` 状态门，需另行消融与现场验证。
   另注意 `_OSC` 自身若由 ACPI 核心触发仍会走 `PXP._OFF` 之外路径，完整组合
   需连同 `_PR3`/D3 与 `M239` 一起验证，不能把本原语当成已完成的自动档。
+
+## 7. `acpi_patch_method = arm_seg` 自动选臂落地（2026-12-16）
+
+- `all` / `D3` / `GC6` 默认仍为 `full_nop`（整方法 `Return(0)+NoOp`，与
+  v2.2.3-acpi.6 基线一致），不受 `arm_seg` 存在以外的路径改变。
+- `acpi_patch_method = arm_seg`（裸值）：loader 自动从强 `_ADR` 锚下的
+  `_EJ0`..`_EJ9` 显式 eject 方法做 call-graph BFS，闭包内方法（含
+  `_EJ0 → PXP._OFF → POFF/GC6I`）的调用边全部保留；其余对分类靶的独立零参
+  调用语句（`_OSC`/`VDOF`/`_PS3`/`NVJT` 等）生成同长 NoOp `edit call`。
+- 开发者可用 `acpi_patch_method = arm_seg:_PS3,VDOF,NVJT` 或独立
+  `arm_seg = _PS3,VDOF,NVJT`（4 字符调用者 NameSeg）钉死选臂；与显式
+  `full_nop` 冲突、列表非法/重复、inline 与独立键同时给出均为 INI 拒绝。
+- 解析/规划纪律：调用图只沿解析成功的 AML TermList 边界推进；与
+  `External(..., 非 MethodObj)` 同名冲突的伪 MethodOp（Y9000K `RD3C`）
+  被剔除；`Scope(\)` 容器的根重置语义修正保证 root-scope 方法路径正确。
+  任一靶过滤后无可裁调用边、方法路径歧义/解析失败、超 cap、或总 edit 超
+  `MAX_EDITS` 都 fail-closed 拒绝整个 plan（零表写）；仍走强锚、全表先验后写、
+  逐表读回、失败全 boot 回滚。
+- Y9000K 混合态真实 19 表宿主机测试（`sim/tests/acpi_scan.rs`）：
+  `_PS3 → PXP._OFF`、`VDOF → POFF`、`PEGP._OFF → POFF`、`NVJT → GC6I` 与
+  其它非显式端口 `PXP_._OFF → GC6I` 共 13 个调用边被裁；`_EJ0 → PXP._OFF`、
+  `PXP._OFF → POFF`、`PXP._OFF → GC6I` 等显式闭包边保留。隐式 `_PR3`、
+  `M239`/`HTPL` 状态副作用仍不在 L1 能力内（见 §2/§4）。

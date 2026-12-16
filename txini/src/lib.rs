@@ -274,6 +274,24 @@ pub enum AcpiTier {
     Gc6,
 }
 
+/// Descriptor-free (`all`/`d3`/`gc6`) patch strategy (`acpi_patch_method`):
+/// - `FullNop` (default): whole-method `Return(0)+NoOp` body replacement
+///   for every classified target (v2.2.3-acpi.6 behavior);
+/// - `ArmSeg`: L1 call-edge surgery - leave the rail-cut methods intact
+///   and replace only standalone zero-arg call statements in selected
+///   caller arms with NoOp. With no caller list (`arm_seg` unset or
+///   `acpi_patch_method = arm_seg`), the loader automatically derives the
+///   ambient callers from the AML call graph (methods reachable from
+///   `_EJ*` explicit-eject roots are preserved); developers can pin an
+///   explicit caller NameSeg list with `acpi_patch_method =
+///   arm_seg:_OSC,VDOF,...` or the separate `arm_seg = ...` key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AcpiPatchMethod {
+    #[default]
+    FullNop,
+    ArmSeg,
+}
+
 /// Everything the ini said, in typed form. `None`/`false`/empty means
 /// "key not set" - the loader then falls back to the marker file, and the
 /// conflict check has already guaranteed the two never overlap.
@@ -302,7 +320,6 @@ pub struct Resolved {
     pub ebs_watch: bool,
     pub ebs_selftest: bool,
     pub host_probe: bool,
-    pub acpi_dump: bool,
     pub gop_no_reorder: bool,
     pub rebar_gop: bool,
     pub rebar_then_tx: bool,
@@ -327,6 +344,11 @@ pub struct Resolved {
     /// `patch`); the loader folds this with the descriptor file's own
     /// `mode` line at the arm site (disagreement = arm refusal).
     pub acpi_patch: Option<AcpiTier>,
+    /// Descriptor-free patch strategy; default `FullNop`.
+    pub acpi_patch_method: AcpiPatchMethod,
+    /// Optional 4-char caller NameSeg list for `acpi_patch_method =
+    /// arm_seg`. Empty = automatic call-graph caller selection.
+    pub arm_seg: Vec<String>,
     /// Stage B experimental arm: allow in-window BAR/bridge placement.
     pub rebar_place: bool,
     /// Stage B expansion tier (ini-only by design: the parent-bridge
@@ -373,7 +395,6 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "ebs_watch" => &["\\tx-ebs-watch.txt"],
         "ebs_selftest" => &["\\tx-ebs-selftest.txt"],
         "host_probe" => &["\\tx-host-probe.txt"],
-        "acpi_dump" => &["\\tx-acpi-dump.txt"],
         "gop_no_reorder" => &["\\tx-gop-no-reorder.txt"],
         "rebar" => &["\\tx-rebar.txt", "\\tx-rebar-read.txt", "\\tx-rebar-scan.txt"],
         "rebar_route" => &["\\tx-rebar-ecam.txt"],
@@ -587,6 +608,47 @@ fn parse_rebar_advertise(text: &str) -> Result<u32, String> {
     ))
 }
 
+/// A 4-character ACPI NameSeg (first byte `_` or A-Z; rest A-Z/0-9/_).
+fn is_name_seg4(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 4 {
+        return false;
+    }
+    let lead = b[0] == b'_' || b[0].is_ascii_uppercase();
+    lead && b[1..]
+        .iter()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// Parse a comma-separated list of 4-char caller NameSegs (`arm_seg`).
+/// Empty entries, duplicates and non-NameSeg tokens are refusals.
+fn parse_arm_seg_list(v: &str, line: u32, errs: &mut Vec<String>) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in v.split(',') {
+        let s = trim_ascii_ws(raw);
+        if !is_name_seg4(s) {
+            errs.push(format!(
+                "{INI_PATH} line {line}: arm_seg entry '{s}' is not a 4-char ACPI NameSeg (A-Z/0-9/_, first char A-Z or _)"
+            ));
+            return None;
+        }
+        if out.iter().any(|x| x == s) {
+            errs.push(format!(
+                "{INI_PATH} line {line}: arm_seg entry '{s}' listed twice"
+            ));
+            return None;
+        }
+        out.push(s.to_string());
+    }
+    if out.is_empty() {
+        errs.push(format!(
+            "{INI_PATH} line {line}: arm_seg needs at least one 4-char caller NameSeg"
+        ));
+        return None;
+    }
+    Some(out)
+}
+
 /// Validate the parsed entries against the arm schema and detect
 /// ini-vs-marker conflicts. `marker` answers "is this marker file present
 /// on the stick" (the loader wires `probe_file` in; tests wire a set).
@@ -599,6 +661,9 @@ pub fn resolve(
 ) -> Result<Resolved, Vec<String>> {
     let mut r = Resolved::default();
     let mut errs: Vec<String> = Vec::new();
+    let mut method_key_seen = false;
+    let mut arm_seg_key_seen = false;
+    let mut inline_arm_seg_seen = false;
     for e in entries {
         // Conflict first: every governed key fights its whole marker set,
         // independently of value validity - a double-set arm is refused
@@ -685,7 +750,6 @@ pub fn resolve(
             "ebs_watch" => r.ebs_watch = flag_value(e, &mut errs).unwrap_or(false),
             "ebs_selftest" => r.ebs_selftest = flag_value(e, &mut errs).unwrap_or(false),
             "host_probe" => r.host_probe = flag_value(e, &mut errs).unwrap_or(false),
-            "acpi_dump" => r.acpi_dump = flag_value(e, &mut errs).unwrap_or(false),
             "gop_no_reorder" => r.gop_no_reorder = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs).unwrap_or(false),
@@ -717,6 +781,47 @@ pub fn resolve(
                     "gc6" | "GC6" => AcpiTier::Gc6,
                     _ => unreachable!("enum_value only returns listed values"),
                 });
+            }
+            "acpi_patch_method" => {
+                method_key_seen = true;
+                if let Some(v) = need_value(e, &mut errs) {
+                    if v == "full_nop" {
+                        r.acpi_patch_method = AcpiPatchMethod::FullNop;
+                    } else if v == "arm_seg" {
+                        r.acpi_patch_method = AcpiPatchMethod::ArmSeg;
+                    } else if let Some(list) = v.strip_prefix("arm_seg:") {
+                        inline_arm_seg_seen = true;
+                        r.acpi_patch_method = AcpiPatchMethod::ArmSeg;
+                        if arm_seg_key_seen {
+                            errs.push(format!(
+                                "{INI_PATH} line {}: caller list given both inline (arm_seg:<list>) and via the separate 'arm_seg' key - keep one",
+                                e.line
+                            ));
+                        }
+                        if let Some(segs) = parse_arm_seg_list(list, e.line, &mut errs) {
+                            r.arm_seg = segs;
+                        }
+                    } else {
+                        errs.push(format!(
+                            "{INI_PATH} line {}: acpi_patch_method wants 'full_nop', 'arm_seg', or 'arm_seg:<SEG>[,<SEG>...]', got '{v}'",
+                            e.line
+                        ));
+                    }
+                }
+            }
+            "arm_seg" => {
+                arm_seg_key_seen = true;
+                if inline_arm_seg_seen {
+                    errs.push(format!(
+                        "{INI_PATH} line {}: caller list given both via the separate 'arm_seg' key and inline (arm_seg:<list>) - keep one",
+                        e.line
+                    ));
+                }
+                if let Some(v) = need_value(e, &mut errs) {
+                    if let Some(segs) = parse_arm_seg_list(v, e.line, &mut errs) {
+                        r.arm_seg = segs;
+                    }
+                }
             }
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
             "wpr" => {
@@ -827,6 +932,19 @@ pub fn resolve(
                 e.line, e.key
             )),
         }
+    }
+    // A separate `arm_seg` list implies arm_seg mode when the method key
+    // is absent; pairing it with an explicit `full_nop` is a refusal.
+    if arm_seg_key_seen && !method_key_seen {
+        r.acpi_patch_method = AcpiPatchMethod::ArmSeg;
+    }
+    if arm_seg_key_seen
+        && method_key_seen
+        && r.acpi_patch_method == AcpiPatchMethod::FullNop
+    {
+        errs.push(format!(
+            "{INI_PATH}: 'arm_seg' conflicts with acpi_patch_method = full_nop - remove arm_seg or set acpi_patch_method = arm_seg"
+        ));
     }
     if errs.is_empty() {
         Ok(r)
@@ -1124,6 +1242,66 @@ mod tests {
         // deliberately NOT in the marker-conflict map: the key gates the
         // descriptor file, the loader folds them at the arm site
         assert_eq!(markers_for("acpi_patch"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn acpi_patch_method_shapes() {
+        // Default is full_nop with no arm_seg list.
+        let r = resolve_ok("output = quiet");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::FullNop);
+        assert!(r.arm_seg.is_empty());
+
+        let r = resolve_ok("acpi_patch_method = full_nop");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::FullNop);
+        assert!(r.arm_seg.is_empty());
+
+        // Bare arm_seg = automatic call-graph selection (empty list).
+        let r = resolve_ok("acpi_patch_method = arm_seg");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSeg);
+        assert!(r.arm_seg.is_empty());
+
+        // Inline developer list (option 2 form) and separate key (option 1).
+        let r = resolve_ok("acpi_patch_method = arm_seg:_OSC,VDOF,_PS3,NVJT");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSeg);
+        assert_eq!(r.arm_seg, ["_OSC", "VDOF", "_PS3", "NVJT"]);
+        let r = resolve_ok("arm_seg = _OSC,VDOF\nacpi_patch_method = arm_seg");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSeg);
+        assert_eq!(r.arm_seg, ["_OSC", "VDOF"]);
+        // Separate key alone implies arm_seg mode.
+        let r = resolve_ok("arm_seg = _PS3");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSeg);
+        assert_eq!(r.arm_seg, ["_PS3"]);
+
+        // Refusals: bare/unknown method value, malformed list, duplicate
+        // entry, conflicting full_nop + arm_seg, double list definition.
+        assert!(!resolve_err("acpi_patch_method").is_empty());
+        assert!(!resolve_err("acpi_patch_method = auto").is_empty());
+        assert!(!resolve_err("acpi_patch_method = arm_seg:").is_empty());
+        assert!(!resolve_err("acpi_patch_method = arm_seg:OSC").is_empty());
+        assert!(!resolve_err("acpi_patch_method = arm_seg:osc").is_empty());
+        assert!(!resolve_err("acpi_patch_method = arm_seg:_OSC,").is_empty());
+        assert!(!resolve_err("arm_seg = _OSC,_OSC").is_empty());
+        assert!(!resolve_err("acpi_patch_method = full_nop\narm_seg = _OSC").is_empty());
+        assert!(!resolve_err(
+            "acpi_patch_method = arm_seg:_OSC\narm_seg = VDOF"
+        )
+        .is_empty());
+        assert_eq!(markers_for("acpi_patch_method"), &[] as &[&str]);
+        assert_eq!(markers_for("arm_seg"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn acpi_dump_arm_removed() {
+        // The old tx.ini key is now an unknown key (warning, ignored);
+        // its marker is no longer in any conflict map; scan carries the
+        // raw dump behavior.
+        assert_eq!(markers_for("acpi_dump"), &[] as &[&str]);
+        let es = entries("acpi_dump = true\n");
+        let mut w = StdVec::new();
+        let mut no = |_: &str| false;
+        let r = resolve(&es, &mut no, &mut w).expect("unknown key only warns");
+        assert_eq!(r, Resolved::default());
+        assert!(w.iter().any(|s| s.contains("unknown key 'acpi_dump'")));
     }
 
     // ---- resolver: conflicts -----------------------------------------

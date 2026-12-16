@@ -1,5 +1,7 @@
-//! `\tx-acpi-dump.txt` knob: dump the firmware ACPI tables (DSDT + every
-//! SSDT) to `\acpi\` on the stick, plus a keyword index.
+//! Raw firmware ACPI table dump helper (DSDT + every SSDT to `\acpi\`
+//! on the stick, plus a keyword index). Called by the scan tier
+//! (`acpi_patch::run_scan`) after CONFIRM=Proceed; there is no separate
+//! control arm/marker for it since 2026-12-16.
 //!
 //! Why this exists: the relock family ends in arguments about who owns the
 //! dGPU's power. The concrete answer lives in the platform AML - does the
@@ -19,8 +21,6 @@ use uefi::proto::media::file::{Directory, File, FileAttribute, FileMode};
 use uefi::table::cfg::ConfigTableEntry;
 use uefi::{cstr16, CStr16};
 
-// The acpi-dump marker const moved to config::flag(FlagArm::AcpiDump) -
-// marker file or tx.ini key, double-set refused (issue #290).
 const OUT_DIR: &CStr16 = cstr16!(r"\acpi");
 
 /// Per-table and total caps: AML tables are a few hundred KiB at most;
@@ -36,11 +36,11 @@ const NEEDLES: [&[u8]; 14] = [
     b"_PS0", b"_PS3", b"_PXM", b"_DOD",
 ];
 
-pub fn run_if_marker() {
-    if !crate::config::flag(crate::config::FlagArm::AcpiDump) {
-        return;
-    }
-    info!("ACPI-DUMP: arm present (tx-acpi-dump, marker or tx.ini) - dumping firmware tables to \\acpi\\ (read-only)");
+/// Dump every DSDT/SSDT reachable from the ACPI config table into
+/// `\acpi\` with `index.txt`. Best-effort and read-only (no ACPI table
+/// writes); the scan tier calls this as part of its read-only pass.
+pub fn dump_tables() {
+    info!("ACPI-DUMP: dumping firmware ACPI tables to \\acpi\\ (read-only, scan tier)");
 
     let Some(rsdp) = find_rsdp() else {
         info!("ACPI-DUMP: no RSDP in the config table - nothing to dump");
@@ -180,7 +180,7 @@ fn dump_tree(tree: *const u8, width: usize) -> Result<(), &'static str> {
 
     let mut index = Vec::new();
     index.extend_from_slice(
-        b"# ACPI table dump (tx-acpi-dump). Raw AML; decompile on a dev box:\n\
+        b"# ACPI table dump (scan tier). Raw AML; decompile on a dev box:\n\
           #   iasl -d dsdt.aml ssdt-*.aml\n\
           # Index lines: <SIG> len=.. checksum=ok|BAD <file> creator=.. then\n\
           # NAME=hits@offset for every keyword found. _PR3 on the root port's\n\

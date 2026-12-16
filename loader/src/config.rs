@@ -303,7 +303,6 @@ pub enum FlagArm {
     EbsWatch,
     EbsSelftest,
     HostProbe,
-    AcpiDump,
     GopNoReorder,
     RebarGop,
     RebarThenTx,
@@ -326,7 +325,6 @@ impl FlagArm {
             Self::EbsWatch => "\\tx-ebs-watch.txt",
             Self::EbsSelftest => "\\tx-ebs-selftest.txt",
             Self::HostProbe => "\\tx-host-probe.txt",
-            Self::AcpiDump => "\\tx-acpi-dump.txt",
             Self::GopNoReorder => "\\tx-gop-no-reorder.txt",
             Self::RebarGop => "\\tx-rebar-gop.txt",
             Self::RebarThenTx => "\\tx-rebar-then-tx.txt",
@@ -349,7 +347,6 @@ impl FlagArm {
             Self::EbsWatch => r.ebs_watch,
             Self::EbsSelftest => r.ebs_selftest,
             Self::HostProbe => r.host_probe,
-            Self::AcpiDump => r.acpi_dump,
             Self::GopNoReorder => r.gop_no_reorder,
             Self::RebarGop => r.rebar_gop,
             Self::RebarThenTx => r.rebar_then_tx,
@@ -483,6 +480,22 @@ pub fn acpi_patch_tier() -> Option<crate::acpi_patch_core::ArmMode> {
             txini::AcpiTier::Gc6 => crate::acpi_patch_core::ArmMode::Gc6,
         })
     })
+}
+
+/// Descriptor-free (`all`/`d3`/`gc6`) patch strategy and optional
+/// developer-pinned caller list. Absent key = `FullNop` (whole-method
+/// Return(0)+NoOp) with no list; `arm_seg` with no list selects automatic
+/// call-graph ambient-caller edge patching.
+pub fn acpi_patch_method() -> (crate::acpi_auto_core::PatchMethod, Vec<String>) {
+    ini()
+        .map(|r| {
+            let method = match r.acpi_patch_method {
+                txini::AcpiPatchMethod::FullNop => crate::acpi_auto_core::PatchMethod::FullNop,
+                txini::AcpiPatchMethod::ArmSeg => crate::acpi_auto_core::PatchMethod::ArmSeg,
+            };
+            (method, r.arm_seg.clone())
+        })
+        .unwrap_or((crate::acpi_auto_core::PatchMethod::FullNop, Vec::new()))
 }
 
 /// `tx-native-gop.txt` names a volume file; the ini key carries that name

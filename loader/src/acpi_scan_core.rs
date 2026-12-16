@@ -38,6 +38,7 @@ use alloc::vec::Vec;
 
 #[path = "acpi_call_core.rs"]
 mod acpi_call_core;
+pub use acpi_call_core::MethodCallSite;
 
 // ---------------------------------------------------------------------------
 // Caps - every unbounded shape gets one; exceeding is a refusal, not a
@@ -377,6 +378,11 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                 if lenient { off += 1; continue; }
                 break;
             };
+            // Scope (\) carries RootChar + NullName; parse_name returns an
+            // empty string for the NullName. Keep the root marker so
+            // chain_segs resets the namespace path instead of losing it.
+            let root_scope = name.is_empty() && b.get(p) == Some(&0x5C);
+            let name = if root_scope { String::from("\\") } else { name };
             let cs = p + nlen;
             if cs > stop {
                 degraded = true;
@@ -522,6 +528,8 @@ fn raw_containers(b: &[u8]) -> Vec<Container> {
                 continue;
             }
             let Some((name, nlen)) = parse_name(b, p) else { continue };
+            let root_scope = name.is_empty() && b.get(p) == Some(&0x5C);
+            let name = if root_scope { String::from("\\") } else { name };
             if name.is_empty() || p + nlen > off + 1 + length {
                 continue;
             }
