@@ -38,7 +38,9 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   preflight mirrored in-OS. Per card it prints the parent bridge chain's
   non-prefetchable/prefetchable windows read from ECAM config space (the
   low four bits of `0x24/0x26` are the 64-bit-support flag - decoded with
-  the `0xfff0` mask), the DSDT `_CRS` hint (with confidence), the occupancy
+  the `0xfff0` mask), a **static** DSDT `_CRS` template hint (capped at
+  Medium, never High - this is not the loader's EFI-stage AML evaluator, so
+  Method `_CRS`/SSDT-resident windows are not evaluated here), the occupancy
   of every PCI devnode's allocated ranges, and the ReBAR ceiling the live
   control aperture / current BAR1 base/pool can host - computed by the same
   `reswin` planner the loader runs. The plan starts from the live control

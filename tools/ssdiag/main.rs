@@ -2519,8 +2519,12 @@ mod nvapi_wake {
 
     type QueryInterfaceFn = unsafe extern "system" fn(u32) -> *mut c_void;
     type InitializeFn = unsafe extern "system" fn() -> i32;
-    type EnumFn = unsafe extern "system" fn(*mut u32, *mut u32) -> i32;
-    type Gc6Fn = unsafe extern "system" fn(u32, *mut c_void) -> i32;
+    // NvPhysicalGpuHandle is a pointer-sized opaque handle on x64 (NvHandle
+    // is a 64-bit pointer in nvapi64.dll); modeling it as u32 truncated
+    // every handle and passed garbage to GC6Control/GetBusId.
+    type NvHandle = *mut c_void;
+    type EnumFn = unsafe extern "system" fn(*mut NvHandle, *mut u32) -> i32;
+    type Gc6Fn = unsafe extern "system" fn(NvHandle, *mut c_void) -> i32;
 
     /// Wake every physical GPU out of GC6. Returns a human summary; errors
     /// mean nvapi.dll is unusable (driver not installed) - callers degrade
@@ -2554,7 +2558,7 @@ mod nvapi_wake {
                 return Err(format!("NvAPI_Initialize failed ({st:#x})"));
             }
             let enumf: EnumFn = std::mem::transmute(qi(0xE5AC_921F));
-            let mut handles = [0u32; 64];
+            let mut handles = [std::ptr::null_mut::<c_void>(); 64];
             let mut count = 0u32;
             if enumf(handles.as_mut_ptr(), &mut count) != NVAPI_OK {
                 return Err("NvAPI_EnumPhysicalGPUs failed".into());
@@ -2562,7 +2566,7 @@ mod nvapi_wake {
             let gc6: Gc6Fn = std::mem::transmute(qi(0xD387_D414));
 
             let mut report = String::new();
-            for &h in &handles[..count.min(64) as usize] {
+            for (gi, &h) in handles[..count.min(64) as usize].iter().enumerate() {
                 let mut d = [0u32; 3];
                 d[0] = GC6_VERSION_V1;
                 d[1] = GC6_CMD_QUERY;
@@ -2570,12 +2574,12 @@ mod nvapi_wake {
                     continue; // desktop GPU / no RTD3 support: nothing to wake
                 }
                 match d[2] {
-                    GC6_STATE_D0_ACTIVE => report.push_str(&format!("gpu{h}: D0; ")),
+                    GC6_STATE_D0_ACTIVE => report.push_str(&format!("gpu{gi}: D0; ")),
                     2 => {
                         // parked in GC6 - force-wake and poll the exit
                         d[1] = GC6_CMD_WAKE;
                         if gc6(h, d.as_mut_ptr().cast()) != NVAPI_OK {
-                            report.push_str(&format!("gpu{h}: wake-call failed; "));
+                            report.push_str(&format!("gpu{gi}: wake-call failed; "));
                             continue;
                         }
                         let mut woken = false;
@@ -2592,7 +2596,7 @@ mod nvapi_wake {
                             }
                         }
                         report.push_str(&format!(
-                            "gpu{h}: GC6 -> {}; ",
+                            "gpu{gi}: GC6 -> {}; ",
                             if woken {
                                 super::green("D0")
                             } else {
@@ -2600,7 +2604,7 @@ mod nvapi_wake {
                             }
                         ));
                     }
-                    s => report.push_str(&format!("gpu{h}: state {s}; ")),
+                    s => report.push_str(&format!("gpu{gi}: state {s}; ")),
                 }
             }
             Ok(report)
@@ -2623,8 +2627,8 @@ mod nvapi_wake {
         fn encode16(name: &str) -> Vec<u16> {
             name.encode_utf16().chain([0]).collect()
         }
-        type BusIdFn = unsafe extern "system" fn(u32, *mut u32) -> i32;
-        type VbiosFn = unsafe extern "system" fn(u32, *mut i8) -> i32;
+        type BusIdFn = unsafe extern "system" fn(NvHandle, *mut u32) -> i32;
+        type VbiosFn = unsafe extern "system" fn(NvHandle, *mut i8) -> i32;
         unsafe {
             let mut lib = win::LoadLibraryW(encode16("nvapi64.dll").as_ptr());
             if lib.is_null() {
@@ -2643,7 +2647,7 @@ mod nvapi_wake {
                 return Err("NvAPI_Initialize failed".into());
             }
             let enumf: EnumFn = std::mem::transmute(qi(0xE5AC_921F));
-            let mut handles = [0u32; 64];
+            let mut handles = [std::ptr::null_mut::<c_void>(); 64];
             let mut count = 0u32;
             if enumf(handles.as_mut_ptr(), &mut count) != NVAPI_OK {
                 return Err("NvAPI_EnumPhysicalGPUs failed".into());
@@ -4043,6 +4047,38 @@ fn bdf_from_location(loc: &str) -> Option<(u32, u32, u32)> {
     Some((bus, dev, func))
 }
 
+/// Parse an MCFG table buffer and return the first valid ECAM base for
+/// segment 0 covering `bus`. Mirrors the loader's validation: table length
+/// within ACPI bounds, rangeless start <= end, base >= 0x1000 and 1 MiB
+/// aligned. Returns None on malformed metadata instead of mapping a bogus
+/// address through a driver.
+fn parse_mcfg_base(buf: &[u8], bus: u32) -> Option<u64> {
+    if buf.len() < 44 {
+        return None;
+    }
+    let len = u32::from_le_bytes(buf[4..8].try_into().ok()?) as usize;
+    if !(44..=1024 * 1024).contains(&len) || len > buf.len() {
+        return None;
+    }
+    let mut off = 44;
+    while off + 16 <= len {
+        let base = u64::from_le_bytes(buf[off..off + 8].try_into().ok()?);
+        let seg = u16::from_le_bytes(buf[off + 8..off + 10].try_into().ok()?);
+        let (sb, eb) = (buf[off + 10], buf[off + 11]);
+        if seg == 0
+            && sb <= eb
+            && bus >= sb as u32
+            && bus <= eb as u32
+            && base >= 0x1000
+            && base & 0xf_ffff == 0
+        {
+            return Some(base);
+        }
+        off += 16;
+    }
+    None
+}
+
 /// MCFG base address for segment 0 covering `bus`, or None (no MMCONFIG).
 fn mcfg_base_for(bus: u32) -> Option<u64> {
     let need = unsafe {
@@ -4058,21 +4094,7 @@ fn mcfg_base_for(bus: u32) -> Option<u64> {
     if got == 0 || got as usize > buf.len() {
         return None;
     }
-    let len = (u32::from_le_bytes(buf[4..8].try_into().ok()?) as usize).min(buf.len());
-    if len < 44 {
-        return None; // 36-byte ACPI header + 8 reserved, then 16-byte entries
-    }
-    let mut off = 44;
-    while off + 16 <= len {
-        let base = u64::from_le_bytes(buf[off..off + 8].try_into().ok()?);
-        let seg = u16::from_le_bytes(buf[off + 8..off + 10].try_into().ok()?);
-        let (sb, eb) = (buf[off + 10], buf[off + 11]);
-        if seg == 0 && bus >= sb as u32 && bus <= eb as u32 {
-            return Some(base);
-        }
-        off += 16;
-    }
-    None
+    parse_mcfg_base(&buf[..got as usize], bus)
 }
 
 // ------------------------------------------------- platform window (Stage A mirror)
@@ -4259,10 +4281,11 @@ fn acpi_table_bytes(sig: u32) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// DSDT `_CRS` hint for the target bus (hint only - ECAM bridge windows are
-/// authoritative). DSDT only: GetSystemFirmwareTable returns one table per
-/// signature, so a root _CRS living in an SSDT is visible to the loader but
-/// not to this probe.
+/// Static DSDT `_CRS` template hint for the target bus (hint only - ECAM
+/// bridge windows are authoritative). This is the legacy static template
+/// walker, not the loader's EFI-stage AML evaluator: results are capped at
+/// Medium (never High) and DSDT only (GetSystemFirmwareTable returns one
+/// table per signature, so an SSDT-resident root _CRS is not visible here).
 fn acpi_crs_hint(bus: u8) -> (reswin::crs::Confidence, Option<(u64, u64)>) {
     let Some(table) = acpi_table_bytes(u32::from_le_bytes(*b"DSDT")) else {
         return (reswin::crs::Confidence::Low, None);
@@ -4405,7 +4428,7 @@ fn print_platform_window(drv: &dyn Phys, g: &Gpu, occupancy: &[(u64, u64)]) {
         println!(
             "{} {}",
             tag("PLATFORM-BRIDGE:"),
-            yellow("no PCIe bridge devnode in the parent chain - the DSDT _CRS hint is the only pool source (root-complex attached?)")
+            yellow("no PCIe bridge devnode in the parent chain - the static DSDT _CRS hint is the only pool source (root-complex attached?)")
         );
     }
 
@@ -4420,7 +4443,7 @@ fn print_platform_window(drv: &dyn Phys, g: &Gpu, occupancy: &[(u64, u64)]) {
         None => String::from("-"),
     };
     println!(
-        "{} DSDT _CRS hint confidence={} pool {} - hint only; ECAM bridge windows are authoritative",
+        "{} static DSDT _CRS hint confidence={} pool {} - static template only (no AML eval); hint only; ECAM bridge windows are authoritative",
         tag("PLATFORM-ACPI:"),
         conf_c,
         pool_c
@@ -4554,44 +4577,102 @@ fn print_platform_window(drv: &dyn Phys, g: &Gpu, occupancy: &[(u64, u64)]) {
 ///      cannot be disturbed.
 /// \--bar1-scan-write (v0.8.13, 2026-11-24): the write-differentiate probe,
 /// LIVE-GPU version (no device disable). Four sample points spread across
-/// the aperture (+1G/+8G/+16G/+31G, each 0x800 into a 4 KiB page - page
-/// middles are data/filler territory, descriptor/page-table allocations
-/// prefer page starts). Per point: read original -> write ~original ->
-/// read back -> restore original -> confirm. Single dword in flight, tens
-/// of microseconds between the two reads of each point; the driver is
-/// never stalled. Decode+write discrimination: points decode if the flip
-/// sticks; points are INDEPENDENT storage if flipped values differ across
-/// points (an aliased aperture shows the same storage at truncated
-/// addresses, so cross-point value comparison after independent flips is
-/// the verdict). Corrupts at most 8 bytes of driver-managed VRAM for
-/// microseconds (restore-verified); a TDR during the window is the same
-/// recovery as any GPU fault (disable-enable / reboot).
-fn bar1_scan_write(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
+/// the aperture (+1G/+8G/+16G/+31G; the MAP is page-aligned and the probe
+/// dword sits at +0x800 INSIDE that page - page middles are data/filler
+/// territory, descriptor/page-table allocations prefer page starts).
+/// Per point: read original -> write ~original -> read back -> while the
+/// marker is still in flight, read the OTHER probe points (an aliased
+/// aperture shows the marker at another point too) -> restore original ->
+/// confirm. Single dword in flight, tens of microseconds between the two
+/// reads of each point; the driver is never stalled. Decode+write
+/// discrimination: points decode if the flip sticks; points are INDEPENDENT
+/// storage only if no other probe point observes the in-flight marker. The
+/// old cross-point flip-value comparison was invalid because each point was
+/// restored before the next one was touched and the XOR keys differed.
+/// Corrupts at most 4 bytes of driver-managed VRAM for microseconds
+/// (restore-verified); a TDR during the window is the same recovery as any
+/// GPU fault (disable-enable / reboot).
+const BAR1_PROBE_OFF: u32 = 0x800;
+
+/// True when `[pa, pa + len)` lies inside one OS-reported PCI memory range.
+fn range_covers(ranges: &[(u64, u64)], pa: u64, len: u64) -> bool {
+    let Some(end) = pa.checked_add(len) else { return false };
+    ranges.iter().any(|&(start, stop)| {
+        pa >= start && stop.checked_add(1).is_some_and(|r_end| end <= r_end)
+    })
+}
+
+/// Bounded probe list: PAGE-ALIGNED physical page bases (`bar1 + mib*MiB`)
+/// wholly inside both the decoded aperture and the OS-assigned resource
+/// range; the probe dword is at +BAR1_PROBE_OFF within that page.
+fn bar1_probe_points(
+    bar1: u64,
+    aperture_mib: u64,
+    ranges: &[(u64, u64)],
+) -> Vec<(u64, u64)> {
+    const POINTS: [u64; 4] = [1024, 8192, 16384, 31744];
+    let mut out = Vec::new();
+    if bar1 == 0 || aperture_mib == 0 || bar1 & 0xfff != 0 {
+        return out;
+    }
+    let Some(aperture_bytes) = aperture_mib.checked_mul(1 << 20) else {
+        return out;
+    };
+    let Some(aperture_end) = bar1.checked_add(aperture_bytes) else {
+        return out;
+    };
+    for mib in POINTS {
+        if mib >= aperture_mib {
+            continue;
+        }
+        let Some(page_pa) = bar1.checked_add(mib.checked_mul(1 << 20).unwrap_or(u64::MAX)) else {
+            continue;
+        };
+        let Some(page_end) = page_pa.checked_add(4096) else {
+            continue;
+        };
+        if page_pa & 0xfff != 0 || page_end > aperture_end {
+            continue;
+        }
+        if !range_covers(ranges, page_pa, 4096) {
+            continue;
+        }
+        out.push((mib, page_pa));
+    }
+    out
+}
+
+fn bar1_scan_write(
+    drv: &dyn Phys,
+    instance: &str,
+    bdf: Option<(u32, u32, u32)>,
+    ranges: &[(u64, u64)],
+) -> bool {
     let Some(did) = dev_id_from(instance) else {
         println!("BAR1-SCAN-W: no DEV_ in DeviceID - skipped");
-        return;
+        return true;
     };
     let Some((bus, dev, func)) = bdf else {
         println!("BAR1-SCAN-W: bdf not derivable - skipped");
-        return;
+        return true;
     };
     let Some(mcfg) = mcfg_base_for(bus) else {
         println!("BAR1-SCAN-W: no MCFG/MMCONFIG for bus {bus} - skipped");
-        return;
+        return true;
     };
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
     let win = match drv.map_physical(ecam, 1) {
         Ok(win) => win,
         Err(e) => {
             println!("BAR1-SCAN-W: ECAM map failed ({e}) - skipped");
-            return;
+            return true;
         }
     };
     let rd = |off: u32| win.read32(off);
     let idword = rd(0);
     if (idword & 0xffff) != 0x10de || ((idword >> 16) & 0xffff) != did as u32 {
         println!("BAR1-SCAN-W: ECAM page mismatch - skipped");
-        return;
+        return true;
     }
     let lo = rd(0x14);
     let hi = rd(0x18);
@@ -4599,43 +4680,127 @@ fn bar1_scan_write(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>)
     let idx = (ctl >> 8) & 0x1f;
     drop(win);
     let bar1 = (((hi as u64) << 32) | (lo as u64 & 0xffff_fff0)) & !0xf;
-    println!("BAR1-SCAN-W: BAR1 base {bar1:#x}, aperture {} MiB (size_idx {idx}) - LIVE-GPU write-differentiate, 4 points x (read/flip/readback/restore/confirm)", 1u64 << idx);
-    let points_mib: [u64; 4] = [1024, 8192, 16384, 31744];
+    if bar1 == 0 || idx >= 44 {
+        println!("BAR1-SCAN-W: BAR1 base {bar1:#x} aperture size_idx {idx} invalid/unassigned - skipped (no write)");
+        return true;
+    }
+    let aperture_mib = 1u64 << idx;
+    println!(
+        "BAR1-SCAN-W: BAR1 base {bar1:#x}, aperture {} MiB (size_idx {idx}) - LIVE-GPU write-differentiate, bounded points inside aperture + OS range",
+        aperture_mib
+    );
+    let points = bar1_probe_points(bar1, aperture_mib, ranges);
+    if points.is_empty() {
+        println!("BAR1-SCAN-W: no probe point inside both the decoded aperture and the OS-assigned BAR ranges - skipped (no write)");
+        return true;
+    }
+    // Pre-read every point's original value (needed to pick a marker that
+    // cannot collide with another point's expected content).
+    let mut origs: Vec<Option<u32>> = Vec::with_capacity(points.len());
+    for (mib, page_pa) in &points {
+        match drv.map_physical(*page_pa, 1) {
+            Ok(w) => origs.push(Some(w.read32(BAR1_PROBE_OFF))),
+            Err(e) => {
+                println!("BAR1-SCAN-W: +{mib:5} MiB: map failed ({e})");
+                origs.push(None);
+            }
+        }
+    }
     let mut flipped: Vec<(u64, u32)> = Vec::new();
-    for &mib in &points_mib {
-        let probe_pa = bar1 + (mib << 20) + 0x800;
-        let Ok(pwin) = drv.map_physical(probe_pa, 1) else {
+    let mut aliased: Option<(u64, u64)> = None;
+    let mut restore_failed = false;
+    for (i, (mib, page_pa)) in points.iter().enumerate() {
+        let Some(_) = origs[i] else { continue };
+        let Ok(pwin) = drv.map_physical(*page_pa, 1) else {
             println!("BAR1-SCAN-W: +{mib:5} MiB: map failed");
             continue;
         };
-        let orig = pwin.read32(0);
-        let flip = !orig;
-        pwin.write32(0, flip);
-        let rb = pwin.read32(0);
-        pwin.write32(0, orig);
-        let back = pwin.read32(0);
+        let orig = pwin.read32(BAR1_PROBE_OFF);
+        // Pick a flip value different from orig and from every other
+        // point's pre-read original, so observing it at another point is
+        // unambiguous evidence of aliasing.
+        let other_has = |v: u32, skip: usize| {
+            points
+                .iter()
+                .enumerate()
+                .any(|(j, _)| j != skip && origs.get(j) == Some(&Some(v)))
+        };
+        let mut flip_opt = None;
+        for salt in 0..=64u32 {
+            let key = 0x9E37_79B9u32
+                ^ (*mib as u32)
+                ^ salt.wrapping_mul(0x85EB_CA6B);
+            let cand = orig ^ key;
+            if cand != orig && !other_has(cand, i) {
+                flip_opt = Some(cand);
+                break;
+            }
+        }
+        let Some(flip) = flip_opt else {
+            println!("BAR1-SCAN-W: +{mib:5} MiB: no collision-free marker value - skipped (no write)");
+            continue;
+        };
+        pwin.write32(BAR1_PROBE_OFF, flip);
+        let rb = pwin.read32(BAR1_PROBE_OFF);
         let stuck = rb == flip;
+        let mut alias_mib: Option<u64> = None;
+        if stuck {
+            // While this point's marker is in flight, read every OTHER
+            // probe point: shared/aliased storage shows the marker there.
+            for (j, (mib2, page2)) in points.iter().enumerate() {
+                if j == i || origs[j].is_none() {
+                    continue;
+                }
+                let Ok(w2) = drv.map_physical(*page2, 1) else {
+                    continue;
+                };
+                let seen = w2.read32(BAR1_PROBE_OFF);
+                if seen == flip && origs[j] != Some(flip) {
+                    alias_mib = Some(*mib2);
+                    break;
+                }
+            }
+        }
+        pwin.write32(BAR1_PROBE_OFF, orig);
+        let back = pwin.read32(BAR1_PROBE_OFF);
         let restored = back == orig;
+        let alias_note = match alias_mib {
+            Some(other) => format!(" [ALIASED: marker also visible at +{other} MiB]"),
+            None => String::new(),
+        };
         println!(
-            "BAR1-SCAN-W: +{mib:5} MiB: orig {orig:#010x} -> flip {flip:#010x} -> rb {rb:#010x} -> restore {back:#010x} {} {}",
+            "BAR1-SCAN-W: +{mib:5} MiB: orig {orig:#010x} -> flip {flip:#010x} -> rb {rb:#010x} -> restore {back:#010x} {} {}{alias_note}",
             if stuck { "[flip STUCK = decode+write]" } else { "[flip lost = abort/RO/aliased-to-ro]" },
             if restored { "[restore OK]" } else { "[RESTORE FAILED - 4 bytes altered]" }
         );
+        if !restored {
+            restore_failed = true;
+        }
         if stuck {
-            flipped.push((mib, flip));
+            flipped.push((*mib, flip));
+            if let (Some(a), None) = (alias_mib, aliased) {
+                aliased = Some((*mib, a));
+            }
         }
     }
-    if flipped.len() >= 2 {
-        let distinct = flipped.iter().map(|(_, v)| *v).collect::<std::collections::BTreeSet<_>>().len();
+    if let Some((a, b)) = aliased {
         println!(
-            "BAR1-SCAN-W: verdict: {}/4 points decode+write; {} distinct flipped values across points -> {}",
+            "BAR1-SCAN-W: verdict: SHARED storage - marker written at +{a} MiB was visible at +{b} MiB (aliased/truncated aperture)"
+        );
+    } else if flipped.len() >= 2 {
+        println!(
+            "BAR1-SCAN-W: verdict: {}/{} points decode+write; no other probe point observed an in-flight marker -> INDEPENDENT storage per point - real decoded aperture (no cross-point aliasing)",
             flipped.len(),
-            distinct,
-            if distinct == flipped.len() { "INDEPENDENT storage per point - real decoded aperture (no aliasing)" } else { "SHARED storage - aliased window (truncated addresses)" }
+            points.len()
         );
     } else {
         println!("BAR1-SCAN-W: verdict: fewer than 2 points accepted the flip - cannot discriminate aliasing; the aperture may be RO-mapped by the driver (BAR1 as write-combined display surface) or entirely windowed");
     }
+    if restore_failed {
+        println!("BAR1-SCAN-W: CRITICAL - at least one restore readback failed; VRAM may be altered - power cycle before trusting the card");
+        return false;
+    }
+    true
 }
 
 fn bar1_scan_probe(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
@@ -7815,9 +7980,15 @@ fn fuse_rir_read(
     Ok(out)
 }
 
-fn validate_prom_bit_flags(prom_bit: bool, reapply: bool, fuserows: bool, has_pokes: bool) -> Result<(), &'static str> {
-    if prom_bit && (reapply || fuserows || has_pokes) {
-        return Err("--prom-bit is strictly read-only and cannot be combined with --reapply, --target-offset/--value, or --fuserows");
+fn validate_prom_bit_flags(
+    prom_bit: bool,
+    reapply: bool,
+    fuserows: bool,
+    has_pokes: bool,
+    bar1_scan_write: bool,
+) -> Result<(), &'static str> {
+    if prom_bit && (reapply || fuserows || has_pokes || bar1_scan_write) {
+        return Err("--prom-bit is strictly read-only and cannot be combined with --reapply, --target-offset/--value, --fuserows, or --bar1-scan-write");
     }
     Ok(())
 }
@@ -7854,7 +8025,7 @@ fn run() -> i32 {
             "--prom-bit" => prom_bit = true,
             "--bar1-scan" => bar1_scan = true,
             "--bar1-scan-write" => bar1_scan_write_flag = true,
-            "--platform-window" => platform_window = true,
+            "--platform-window" => platform_window = true, // static DSDT _CRS hint + ECAM windows/ceiling
             "--target-offset" => {
                 let v = args.next().unwrap_or_else(|| {
                     eprintln!("--target-offset requires a hex BAR0 offset, e.g. --target-offset 0x409664");
@@ -8019,8 +8190,8 @@ OPTIONS:
                    points - distinct values = independent decoded storage, shared value =
                    aliased window. Recovery on fault = disable-enable/reboot
   --platform-window READ-ONLY: the Stage A platform preflight's in-OS mirror - parent-chain
-                   bridge prefetchable windows (ECAM), PCI devnode occupancy, DSDT _CRS hint,
-                   and the ReBAR ceiling the current BAR1 base/pool can host (same reswin
+                   bridge prefetchable windows (ECAM), PCI devnode occupancy, static DSDT
+                   _CRS template hint only (no AML eval), and the ReBAR ceiling the current BAR1 base/pool can host (same reswin
                    planner as the loader). Use it for Code 12 / Code 43 / no-Above-4G reports
   --fuserows[=A-B] WRITE MODE per card: physical fuse-row capture via the guarded ga100-ff-tools
                    read_rows protocol (FUSEADDR row select + FUSECTRL CMD_READ only, latch
@@ -8135,7 +8306,13 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     read_offsets.sort_unstable();
     read_offsets.dedup();
 
-    if let Err(msg) = validate_prom_bit_flags(prom_bit, reapply, fuserows.is_some(), !pokes.is_empty()) {
+    if let Err(msg) = validate_prom_bit_flags(
+        prom_bit,
+        reapply,
+        fuserows.is_some(),
+        !pokes.is_empty(),
+        bar1_scan_write_flag,
+    ) {
         eprintln!("{msg}");
         return 2;
     }
@@ -8289,9 +8466,9 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     stage(&format!("discovery: {} card(s)", gpus.len()));
 
     println!("{ } NVIDIA GPU function(s) discovered", gpus.len());
-    if !pokes.is_empty() && gpus.len() > 1 && select.is_none() {
+    if (!pokes.is_empty() || bar1_scan_write_flag) && gpus.len() > 1 && select.is_none() {
         eprintln!(
-            "poke REFUSED: {} NVIDIA GPUs discovered and no --select given - arbitrary writes would hit every card; pass --select <substr>",
+            "REFUSED: {} NVIDIA GPUs discovered and no --select given - write modes would hit every card; pass --select <substr>",
             gpus.len()
         );
         return 2;
@@ -8321,7 +8498,9 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             bar1_scan_probe(drv.as_ref(), &g.id, g.bdf);
         }
         if bar1_scan_write_flag {
-            bar1_scan_write(drv.as_ref(), &g.id, g.bdf);
+            if !bar1_scan_write(drv.as_ref(), &g.id, g.bdf, &g.ranges) {
+                rc = 1;
+            }
         }
         print_power_state(drv.as_ref(), g.devinst, &g.id, g.bdf);
         print_rtd3_key(&g.id, g.devinst);
@@ -8448,15 +8627,14 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         println!("{can_msg}");
 
         if reapply {
-            if plm != 0xFFFF_FFFF {
-                if fam_name.starts_with("blackwell") {
-                    println!(
-                        "{}: the PLM gate only opens from PL3 firmware and no GB20x payload exists - nothing to re-apply, the USB chain cannot open it either",
-                        red("reapply REFUSED")
-                    );
-                } else {
-                    println!("{}: FEAT PLM gate is closed - re-run the USB unlock instead", red("reapply REFUSED"));
-                }
+            if fam_name.starts_with("blackwell") {
+                println!(
+                    "{}: Blackwell has no SEC2 stage and no GB20x booter - the FEAT block is read-only on this die; --reapply performs no write",
+                    red("reapply REFUSED")
+                );
+                rc = 1;
+            } else if plm != 0xFFFF_FFFF {
+                println!("{}: FEAT PLM gate is closed - re-run the USB unlock instead", red("reapply REFUSED"));
                 rc = 1;
             } else {
                 wr(get("SS0"), SS0_UNLOCK);
@@ -9383,9 +9561,28 @@ fn bar0_from_config(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>
     if lo == 0 || lo == 0xFFFF_FFFF || lo & 0x1 != 0 {
         return None; // unassigned or not a memory BAR
     }
+    // Save Command and disable memory decode while sizing the BAR, then
+    // restore both BAR and Command and read back-verify the restore. A
+    // failed restore must not leave the device decoding a probe address.
+    let cmd = rd(0x04);
+    let cmd_probe = cmd & !0x0002;
+    if cmd_probe != cmd {
+        wr(0x04, cmd_probe);
+    }
     wr(0x10, 0xFFFF_FFFF);
     let mask = rd(0x10);
     wr(0x10, lo);
+    if cmd_probe != cmd {
+        wr(0x04, cmd);
+    }
+    let cmd_rb = rd(0x04);
+    let bar_rb = rd(0x10);
+    if (cmd_rb & 0xffff) != (cmd & 0xffff) || ((bar_rb ^ lo) & !0xf) != 0 {
+        eprintln!(
+            "CRITICAL: BAR0 config probe restore verification FAILED for {instance} at {bus:02x}:{dev:02x}.{func}: command {cmd:#06x}->{cmd_rb:#06x}, bar0 {lo:#010x}->{bar_rb:#010x}"
+        );
+        return None;
+    }
     if mask == 0 || mask == 0xFFFF_FFFF {
         return None;
     }
@@ -9478,6 +9675,37 @@ fn walk_candidates<'a>(drv: &'a dyn Phys, g: &Gpu) -> Option<(u64, PhysWindow<'a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcfg_entry_validation_matches_loader_rules() {
+        fn mcfg(entries: &[(u64, u16, u8, u8)]) -> Vec<u8> {
+            let len = 44 + entries.len() * 16;
+            let mut b = vec![0u8; len];
+            b[0..4].copy_from_slice(b"MCFG");
+            b[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+            for (i, &(base, seg, sb, eb)) in entries.iter().enumerate() {
+                let o = 44 + i * 16;
+                b[o..o + 8].copy_from_slice(&base.to_le_bytes());
+                b[o + 8..o + 10].copy_from_slice(&seg.to_le_bytes());
+                b[o + 10] = sb;
+                b[o + 11] = eb;
+            }
+            b
+        }
+        let good = mcfg(&[(0xE000_0000, 0, 0x00, 0xFF)]);
+        assert_eq!(parse_mcfg_base(&good, 1), Some(0xE000_0000));
+        assert_eq!(parse_mcfg_base(&good, 0xFF), Some(0xE000_0000));
+        // misaligned, zero, inverted bus range, out-of-range length and
+        // truncated buffers are all refused without mapping anything.
+        assert_eq!(parse_mcfg_base(&mcfg(&[(0xE000_1000, 0, 0, 0xFF)]), 1), None);
+        assert_eq!(parse_mcfg_base(&mcfg(&[(0, 0, 0, 0xFF)]), 1), None);
+        assert_eq!(parse_mcfg_base(&mcfg(&[(0xE000_0000, 0, 5, 2)]), 4), None);
+        assert_eq!(parse_mcfg_base(&mcfg(&[(0xE000_0000, 0, 0, 0xFF)]), 0x100), None);
+        assert_eq!(parse_mcfg_base(&good[..40], 1), None);
+        let mut bad_len = good.clone();
+        bad_len[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(parse_mcfg_base(&bad_len, 1), None);
+    }
 
     #[test]
     fn bar0_recovery_runs_before_the_gate() {
@@ -10223,14 +10451,30 @@ mod tests {
 
     #[test]
     fn prom_bit_flags_reject_write_modes() {
-        assert!(validate_prom_bit_flags(false, false, false, false).is_ok());
-        assert!(validate_prom_bit_flags(true, false, false, false).is_ok());
-        assert!(validate_prom_bit_flags(true, true, false, false).is_err());
-        assert!(validate_prom_bit_flags(true, false, true, false).is_err());
+        assert!(validate_prom_bit_flags(false, false, false, false, false).is_ok());
+        assert!(validate_prom_bit_flags(true, false, false, false, false).is_ok());
+        assert!(validate_prom_bit_flags(true, true, false, false, false).is_err());
+        assert!(validate_prom_bit_flags(true, false, true, false, false).is_err());
         // the 0.8.9 arbitrary-write pairs are a write mode too
-        assert!(validate_prom_bit_flags(true, false, false, true).is_err());
+        assert!(validate_prom_bit_flags(true, false, false, true, false).is_err());
+        assert!(validate_prom_bit_flags(true, false, false, false, true).is_err());
         // and write modes among themselves stay unaffected by the guard
-        assert!(validate_prom_bit_flags(false, true, false, true).is_ok());
+        assert!(validate_prom_bit_flags(false, true, false, true, false).is_ok());
+        // bounded points stay inside aperture and OS range, page-aligned,
+        // and each page covers the +0x800 probe offset inside the aperture
+        let ranges = [(0x10_0000_0000u64, 0x10_8FFF_FFFFu64)];
+        let pts = bar1_probe_points(0x10_0000_0000, 32768, &ranges);
+        assert!(!pts.is_empty());
+        assert!(pts.iter().all(|(mib, pa)| {
+            *mib < 32768
+                && pa % 4096 == 0
+                && *pa >= 0x10_0000_0000
+                && *pa + u64::from(BAR1_PROBE_OFF) + 4 <= 0x10_0000_0000 + (32768u64 << 20)
+                && range_covers(&ranges, *pa, 4096)
+        }));
+        assert!(bar1_probe_points(0, 512, &ranges).is_empty());
+        assert!(bar1_probe_points(0x10_0000_0000, 0, &ranges).is_empty());
+        assert!(bar1_probe_points(0x10_0000_0800, 32768, &ranges).is_empty());
     }
 
     #[test]
