@@ -256,7 +256,9 @@ fn dump_order(console_child: Handle) -> Option<Vec<Handle>> {
         let owner = parent_pci_of(*h)
             .and_then(|p| pci_id_str(p))
             .unwrap_or_else(|| "no-pci-parent".to_string());
-        info!("GOP-ORDER: [{i}] {:?} edid={edid}{role} ({owner})", h);
+        if !crate::ultrafast() {
+            info!("GOP-ORDER: [{i}] {:?} edid={edid}{role} ({owner})", h);
+        }
     }
     Some(handles)
 }
@@ -319,7 +321,7 @@ fn run_hide(console_child: Handle, handles: &[Handle], raw: &str) {
     // touches the console card's own controller tears the verified console
     // (the sibling-head rule), so the whole operation must refuse up front
     // instead of hiding half the list first.
-    let mut actions: Vec<(usize, Handle, String)> = Vec::new();
+    let mut actions: Vec<(usize, Handle, Handle, String)> = Vec::new();
     for (i, h) in handles.iter().enumerate() {
         if *h == console_child {
             continue;
@@ -336,13 +338,19 @@ fn run_hide(console_child: Handle, handles: &[Handle], raw: &str) {
             return;
         }
         let id = pci_id_str(parent).unwrap_or_else(|| "unknown-controller".to_string());
-        actions.push((i, *h, id));
+        actions.push((i, parent, *h, id));
     }
     // Pass 2 - writes (pre-call line per #128: a hang lands BETWEEN lines).
+    // DisconnectController takes (ControllerHandle, DriverImageHandle,
+    // ChildHandle): the GOP handle is the CHILD produced by the driver
+    // bound to the PCI controller. Passing the GOP handle as Controller
+    // only unbinds console drivers attached to it and leaves the GOP
+    // protocol/child enumerated; the parent controller + child pair is
+    // what actually removes the child (hide semantics).
     let mut hid = 0usize;
-    for (i, child, id) in &actions {
-        info!("GOP-HIDE: [{i}] {id} disconnecting (hang lands here)");
-        let st = boot::disconnect_controller(*child, None, None);
+    for (i, parent, child, id) in &actions {
+        info!("GOP-HIDE: [{i}] {id} disconnecting child {child:?} via controller {parent:?} (hang lands here)");
+        let st = boot::disconnect_controller(*parent, None, Some(*child));
         hid += 1;
         info!("GOP-HIDE: [{i}] {id} disconnected ({st:?})");
     }

@@ -23,6 +23,12 @@ pub fn file_write_allowed(kind: WatchLine, count: usize) -> bool {
     }
 }
 
+/// Q66: a committed write must advance the file position by exactly the
+/// line length. Mirror of ebswatch::commit_position_ok.
+pub fn commit_position_ok(pos0: u64, pos1: u64, expected: usize) -> bool {
+    pos1.checked_sub(pos0) == Some(expected as u64)
+}
+
 /// CRC-32 (reflected 0xEDB88320, init/xorout 0xffffffff) - the UEFI table
 /// header checksum algorithm (edk2 `CalculateCrc32`, MdePkg BaseLib
 /// CheckSum.c). Mirror of ebswatch::crc32.
@@ -68,4 +74,13 @@ fn t_crc32_standard_vectors() {
     let a = crc32(b"payload-with-\x00-nulls");
     let b = crc32(b"payload-with-\x00-nulls");
     assert_eq!(a, b);
+}
+
+#[test]
+fn t_ebs_commit_position_delta() {
+    assert!(commit_position_ok(100, 137, 37));
+    assert!(!commit_position_ok(100, 136, 37));
+    assert!(!commit_position_ok(100, 137, 36));
+    assert!(!commit_position_ok(100, 99, 1), "position going backward is a failure");
+    assert!(!commit_position_ok(0xffff_ffff, 0xffff_ffff, 1));
 }

@@ -57,6 +57,10 @@ fn capture_memmap_once() {
     if MEMMAP_CAPTURED.swap(true, core::sync::atomic::Ordering::Relaxed) {
         return;
     }
+    if crate::ultrafast() {
+        info!("MEMMAP: ultrafast - skipped (low-memory forensics dump)");
+        return;
+    }
     let Ok(mmap) = boot::memory_map(MemoryType::BOOT_SERVICES_DATA) else {
         info!("MEMMAP: capture failed");
         return;
@@ -154,8 +158,9 @@ pub struct PciIoRaw {
     _flush: *const c_void,
     get_location:
         unsafe extern "efiapi" fn(*mut PciIoRaw, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
-    /// EfiPciIoAttributeOperation(Get/Enable/...), arg, arg, status out
-    attributes: unsafe extern "efiapi" fn(*mut PciIoRaw, u32, u64, u64, *mut Status) -> Status,
+    /// EDK2 EFI_PCI_IO_PROTOCOL_ATTRIBUTES: (This, Operation, Attributes,
+    /// OUT Result*). Get=0, Set=1, Enable=2; Result is UINT64*.
+    attributes: unsafe extern "efiapi" fn(*mut PciIoRaw, u32, u64, *mut u64) -> Status,
     /// EDK2 PciIo.h EFI_PCI_IO_PROTOCOL_GET_BAR_ATTRIBUTES: (This,
     /// BarIndex 0..=5, OUT u64 *Supports OPTIONAL, OUT VOID **Resources
     /// OPTIONAL). Resources = an AllocateZeroPool'd buffer holding one
@@ -257,36 +262,27 @@ impl PciIo {
         Some(v)
     }
 
-    /// PCI attributes enable (tx builds: TOTORONG ClaimRestore step).
-    ///
-    /// NOTE: op 1 is EfiPciIoAttributeOperation**Set** in the EDK2 enum
-    /// (Get=0, Set=1, Enable=2) - this call SETS the whole attribute word
-    /// to `mask`, which is why the historical call sites pass exactly
-    /// 0x0007. Kept as-is (behavior verified on hardware across the whole
-    /// transaction history); new code uses [`Self::attributes_enable_op`].
+    /// PCI attributes enable (tx builds): EfiPciIoAttributeOperationEnable
+    /// (op 2), which ORs `mask` into the firmware-tracked attribute set.
+    /// IO|MEM|BME = 0x0700 (0x0007 is the ISA/VGA low-bit group).
     #[cfg(feature = "diag")]
-
-    #[cfg(feature = "diag")]
-    pub fn attributes_enable(&self, mask: u64) {
-        // op 1 = EfiPciIoAttributeOperationSet; Arg1 = mask
-        let mut st = Status::SUCCESS;
-        unsafe {
-            let _called = (self.0.attributes)(&self.0 as *const _ as *mut _, 1, mask, 0, &mut st);
-        }
+    pub fn attributes_enable(&self, mask: u64) -> Status {
+        let mut out = 0u64;
+        // Safety: exclusive-borrowed protocol; Result outlives the call.
+        let st = unsafe {
+            (self.0.attributes)(&self.0 as *const _ as *mut _, 2, mask, &mut out)
+        };
         if st != Status::SUCCESS {
             log::error!("attributes_enable({mask:#x}) status {st:?}");
         }
+        st
     }
 
-    /// Proper EfiPciIoAttributeOperationEnable (op 2): OR the given bits
-    /// into the device's attribute set without touching the rest.
+    /// EfiPciIoAttributeOperationEnable (op 2): OR the given bits into the
+    /// device's attribute set without touching the rest.
     #[cfg(feature = "diag")]
     pub fn attributes_enable_op(&self, mask: u64) -> Status {
-        let mut st = Status::SUCCESS;
-        unsafe {
-            let _ = (self.0.attributes)(&self.0 as *const _ as *mut _, 2, mask, 0, &mut st);
-        }
-        st
+        self.attributes_enable(mask)
     }
 
     /// EfiPciIoAttributeOperationGet (op 0): the firmware-tracked attribute
@@ -296,18 +292,10 @@ impl PciIo {
     #[cfg(feature = "diag")]
     pub fn attributes_get(&self) -> Option<u64> {
         let mut attrs = 0u64;
-        let mut st = Status::SUCCESS;
-        // Safety: exclusive-borrowed protocol; Result is an out-param
-        // pointer passed in Arg2 per EDK2 PciIoAttributes.
-        unsafe {
-            let _ = (self.0.attributes)(
-                &self.0 as *const _ as *mut _,
-                0,
-                0,
-                &mut attrs as *mut u64 as u64,
-                &mut st,
-            );
-        }
+        // Safety: exclusive-borrowed protocol; Result is the 4th argument.
+        let st = unsafe {
+            (self.0.attributes)(&self.0 as *const _ as *mut _, 0, 0, &mut attrs)
+        };
         if st != Status::SUCCESS {
             log::error!("attributes_get status {st:?}");
             return None;
@@ -517,7 +505,9 @@ impl PciIo {
         // above 4GB (live dump 0x110BB0000) and passes a 64-bit mailbox
         // pair, so the high path is the driver-exact configuration.
         if !TX_HIGH_STAGING.load(core::sync::atomic::Ordering::Relaxed) {
-            info!("DMA alloc: family not gated for >4GB staging - legacy PciIo path");
+            if !crate::ultrafast() {
+                info!("DMA alloc: family not gated for >4GB staging - legacy PciIo path");
+            }
         } else if let Ok(b) = self.dma_alloc_high(len) {
             return Ok(b);
         } else {
@@ -574,8 +564,19 @@ impl PciIo {
             // which branch ran (issue #19: a "HIGH" label on a sub-4GB
             // address is worse than no label).
             let band = if device >= 0x1_0000_0000 { "HIGH" } else { "LOW" };
-            log::info!("DMA alloc: {pages} pages memtype={name} dev={device:#x} [{band}] (PciIo)");
-            return Ok(DmaBuffer { host: host as *mut u8, dev: device, mapping, pages, len, released: false, high: false });
+            if !crate::ultrafast() {
+                log::info!("DMA alloc: {pages} pages memtype={name} dev={device:#x} [{band}] (PciIo)");
+            }
+            return Ok(DmaBuffer {
+                pci: self as *const PciIo,
+                host: host as *mut u8,
+                dev: device,
+                mapping,
+                pages,
+                len,
+                released: false,
+                high: false,
+            });
         }
         Err(Status::OUT_OF_RESOURCES)
     }
@@ -620,10 +621,13 @@ impl PciIo {
             ) {
                 let dev = ptr.as_ptr() as usize as u64;
                 let band = if dev >= FOUR_GB { "HIGH" } else { "LOW" };
-                info!(
-                    "DMA alloc: {pages} pages memtype=EfiBootServicesData {band} dev={dev:#x} (descriptor {base:#x}+{:#x})", (d.page_count as u64) * 4096
-                );
+                if !crate::ultrafast() {
+                    info!(
+                        "DMA alloc: {pages} pages memtype=EfiBootServicesData {band} dev={dev:#x} (descriptor {base:#x}+{:#x})", (d.page_count as u64) * 4096
+                    );
+                }
                 return Ok(DmaBuffer {
+                    pci: self as *const PciIo,
                     host: ptr.as_ptr(),
                     dev,
                     mapping: core::ptr::null_mut(),
@@ -678,6 +682,9 @@ impl PciIo {
 #[cfg(feature = "diag")]
 #[allow(dead_code)] // consumed by the fwsec/booter wiring tranche
 pub struct DmaBuffer {
+    /// Owning PciIo interface pointer for Drop cleanup (the protocol
+    /// outlives every DmaBuffer in the loader transaction).
+    pci: *const PciIo,
     pub host: *mut u8,
     pub dev: u64,
     pub mapping: *mut c_void,
@@ -717,6 +724,21 @@ impl DmaBuffer {
             let s1 = (pci.0.unmap)(&pci.0 as *const _ as *mut _, self.mapping);
             let s2 = (pci.0.free_buffer)(&pci.0 as *const _ as *mut _, self.pages, self.host as *mut c_void);
             s1 == Status::SUCCESS && s2 == Status::SUCCESS
+        }
+    }
+}
+
+#[cfg(feature = "diag")]
+impl Drop for DmaBuffer {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        // Safety: the PciIo protocol is opened by the caller for the whole
+        // transaction and all DmaBuffers are locals inside that scope.
+        let pci = unsafe { &*self.pci };
+        if !self.release(pci) {
+            log::info!("DMA release FAILED during cleanup (host={:p} pages={})", self.host, self.pages);
         }
     }
 }
@@ -1127,24 +1149,45 @@ pub fn select_sample_targets(all: &[FoundGpu]) -> alloc::vec::Vec<FoundGpu> {
     }
 }
 
-/// Resolve the PCI Express capability offset for the FLR path. The walk is
-/// authoritative; the historical 0x78 is only a fallback for a firmware/card
-/// combination where the capability list itself is unreadable, and it is
-/// logged so the evidence record shows which branch ran.
+/// Resolve the PCI Express capability offset for diagnostics. The walk is
+/// authoritative; there is no blind 0x78 fallback.
 #[cfg(feature = "diag")]
-pub fn pcie_cap_or_measured(gpu: &PciIo) -> u8 {
+pub fn pcie_cap_or_measured(gpu: &PciIo) -> Option<u8> {
     match gpu.pcie_cap() {
         Some(c) => {
             if c != 0x78 {
                 info!("PCIe cap located at {c:#04x} (not the measured 0x78) - FLR uses the walked offset");
             }
-            c
+            Some(c)
         }
         None => {
-            info!("PCIe cap walk found nothing (no cap list?) - falling back to the measured 0x78 offset; an FLR may be a no-op here");
-            0x78
+            info!("PCIe cap walk found nothing (no cap list?) - refusing blind 0x78 fallback");
+            None
         }
     }
+}
+
+/// Validate a PCIe capability for an FLR. The cap must be reachable by the
+/// capability-list walk and DEVCAP must advertise Function-Level Reset
+/// (bit 28). No blind 0x78 fallback and no "warn and continue": an
+/// unverifiable FLR must not be represented as a reset.
+#[cfg(feature = "diag")]
+pub fn flr_pcie_cap(gpu: &PciIo) -> Result<u8, &'static str> {
+    let Some(pcie) = gpu.pcie_cap() else {
+        return Err("PCIe capability walk failed (no blind 0x78 fallback)");
+    };
+    if !(0x40..=0xf4).contains(&pcie) {
+        return Err("PCIe capability offset outside standard config space");
+    }
+    let devcap = gpu.config_read_u32(pcie as u32 + 0x04);
+    if devcap == 0xffff_ffff || devcap == 0 {
+        return Err("PCIe DEVCAP unreadable");
+    }
+    if devcap & (1 << 28) == 0 {
+        return Err("PCIe DEVCAP does not advertise FLR (bit 28 clear)");
+    }
+    info!("FLR: PCIe cap @{pcie:#04x} DEVCAP={devcap:#010x} advertises FLR");
+    Ok(pcie)
 }
 
 /// Logs the GPU's command, status and device control, then the IDs, command,
@@ -1153,12 +1196,16 @@ pub fn pcie_cap_or_measured(gpu: &PciIo) -> u8 {
 pub fn log_dma_path(tag: &str, gpu: &PciIo) {
     // PCIe cap from the capability walk: Device Control lives at +0x08.
     let pcie = pcie_cap_or_measured(gpu);
+    let (cap_desc, devctl) = match pcie {
+        Some(c) => (alloc::format!("{c:#04x}"), gpu.config_read_u16(c as u32 + 0x08)),
+        None => (alloc::string::String::from("none"), 0xffff),
+    };
     info!(
-        "DMA-PATH[{tag}]: gpu loc={:?} command={:#06x} status={:#06x} devctl={:#06x} (cap {pcie:#04x})",
+        "DMA-PATH[{tag}]: gpu loc={:?} command={:#06x} status={:#06x} devctl={:#06x} (cap {cap_desc})",
         gpu.get_location(),
         gpu.config_read_u16(0x04),
         gpu.config_read_u16(0x06),
-        gpu.config_read_u16(pcie as u32 + 0x08)
+        devctl
     );
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {
         info!("DMA-PATH[{tag}]: locate_handle_buffer failed");

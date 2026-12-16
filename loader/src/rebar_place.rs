@@ -1,5 +1,5 @@
-//! Stage B placement executor (`rebar_place` / `rebar_expand` /
-//! `rebar_place_at`, docs/platform-window-preflight.md §8).
+//! Stage B reallocation executor (`rebar_realloc = shift-only|best-effort`
+//! / `rebar_place_at`, docs/platform-window-preflight.md §8).
 //!
 //! Issue #335 established the containment rule: when the hardware floors
 //! the BAR1 decode below the parent bridge's prefetchable window start,
@@ -29,10 +29,14 @@
 //! verifies the rollback; a rollback that cannot be verified halts the
 //! machine before Windows (power off; never retry in the same session).
 //!
-//! Multi-level chains: Move works against the intersection pool; Expand
-//! is refused unless the immediate parent is the only bridge in the
-//! chain (a root port) - growing a window under an unchanged grandparent
-//! would just move the containment breach one level up.
+//! Multi-level chains (PCIe switch hierarchies): the chain is ordered
+//! innermost parent first (DSP -> USP -> ... -> root port). Move works
+//! against the intersection of all live chain windows (zero bridge
+//! writes). Expand grows only the levels that do not already contain
+//! the new child window, preserving peer bridge windows/occupants at
+//! every level and never exceeding the validated ceiling. All modified
+//! bridge windows are saved/disabled/written/read back/restored as one
+//! transaction and rollback restores every level.
 
 use alloc::vec::Vec;
 use log::info;
@@ -40,22 +44,65 @@ use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 
 use crate::pci::{FoundGpu, PciIo};
 use reswin::bridge::{encode_prefetch_window, prefetch_window};
+
+/// Per-step dance detail (saved state, every write/readback, rollback
+/// internals) is file-only in the normal profile and skipped entirely in
+/// ultrafast; verdict/refusal/rollback-verified/placed lines stay always.
+macro_rules! detail_log {
+    ($($arg:tt)*) => {
+        if !crate::ultrafast() {
+            info!($($arg)*);
+        }
+    };
+}
 use reswin::map::Window;
-use reswin::plan::{plan_placement, Placement};
+use reswin::plan::{bar_base_fits_width, plan_placement_chain, ChainPlacement};
+use reswin::{aperture_from_idx, top_idx_from_adv};
 
 /// Outcome of the placement arm; the caller decides what flows on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Outcome {
-    /// The current base already hosts the aperture: nothing was written,
+    /// The current base already hosts the demand: nothing was written,
     /// the plain pair is safe.
     InPlace,
-    /// BAR1 was moved to `base`; `expanded` = the parent prefetchable
-    /// window was reprogrammed around it (siblings relocated). All
-    /// readbacks verified.
+    /// BAR1 was moved to `base`; `expanded` = at least one bridge
+    /// prefetchable window was reprogrammed around it (siblings
+    /// relocated). All readbacks verified.
     Placed { base: u64, expanded: bool },
     /// Refused before any write; the reason is in the log. Zero config
-    /// registers touched.
+    /// registers touched and the pair callback was not invoked.
     Refused,
+    /// Stage B committed register writes, then the witness or the pair
+    /// callback failed; the same saved transaction was rolled back and
+    /// every register readback-verified. The pre-dance config state is
+    /// restored (the pair error, when it was the trigger, is returned in
+    /// `ArmResult::pair`).
+    RolledBack,
+}
+
+/// Result of the whole Stage B arm, including the pair callback result
+/// when that callback ran inside the saved transaction scope.
+pub(crate) struct ArmResult {
+    pub(crate) outcome: Outcome,
+    /// `Some(result)` when the pair callback was invoked; `None` when the
+    /// arm refused before the pair or the witness failed first.
+    pub(crate) pair: Option<Result<(), crate::tx::TxError>>,
+}
+
+/// One bridge chain level in the transaction.
+#[derive(Clone, Copy)]
+struct BridgeSpec {
+    /// Index into the shared protocol table (bridge protocols come first
+    /// in chain order, sibling endpoint functions after them).
+    proto_idx: usize,
+    loc: (usize, usize, usize, usize),
+    /// Live PF window expected from the planning snapshot (None when the
+    /// snapshot could not decode/enable one).
+    old: Option<Window>,
+    /// Planned final PF window; None for non-expansion moves.
+    new: Option<Window>,
+    /// This level's PF window register image must be rewritten.
+    changed: bool,
 }
 
 /// One sibling BAR the expansion relocates. `owns_cmd` marks the first
@@ -63,8 +110,8 @@ pub(crate) enum Outcome {
 /// gets its own save/clear-MEM/restore in the dance (the target
 /// function's register is handled once as the GPU command).
 #[derive(Clone, Copy)]
-struct SibSpec<'a> {
-    pci: &'a PciIo,
+struct SibSpec {
+    proto_idx: usize,
     off_lo: u32,
     g64: bool,
     new_base: u64,
@@ -72,108 +119,215 @@ struct SibSpec<'a> {
     owns_cmd: bool,
 }
 
-/// Everything the dance must be able to put back, in save order.
-struct Saved<'a> {
-    gpu_cmd: u16,
-    bar1_lo: u32,
-    bar1_hi: u32,
-    bridge_cmd: u16,
+/// Saved bridge state for one chain level.
+struct SavedBridge {
+    proto_idx: usize,
+    loc: (usize, usize, usize, usize),
+    changed: bool,
+    cmd: u16,
     /// dword @0x24: prefetchable base[15:0] | limit[15:0].
     pf_lo: u32,
     pf_base_hi: u32,
     pf_limit_hi: u32,
-    /// (spec, saved BAR low dword, saved BAR high dword, saved command
-    /// when `owns_cmd`).
-    sib: Vec<(SibSpec<'a>, u32, u32, Option<u16>)>,
+    live: Option<Window>,
 }
 
-fn read_saved<'a>(gpu_pci: &PciIo, port: &PciIo, sibs: &[SibSpec<'a>]) -> Option<Saved<'a>> {
+/// Everything the dance must be able to put back, in save order.
+struct Saved {
+    gpu_cmd: u16,
+    bar1_lo: u32,
+    bar1_hi: u32,
+    bridges: Vec<SavedBridge>,
+    /// (spec, saved BAR low dword, saved BAR high dword, saved command
+    /// when `owns_cmd`).
+    sib: Vec<(SibSpec, u32, u32, Option<u16>)>,
+}
+
+fn pci_at<'a>(protos: &'a [uefi::boot::ScopedProtocol<PciIo>], idx: usize) -> &'a PciIo {
+    &protos[idx]
+}
+
+fn decoded_prefetch(pf_lo: u32, pf_base_hi: u32, pf_limit_hi: u32) -> Option<Window> {
+    prefetch_window(
+        (pf_lo & 0xffff) as u16,
+        (pf_lo >> 16) as u16,
+        pf_base_hi,
+        pf_limit_hi,
+    )
+}
+
+fn read_saved(
+    gpu_pci: &PciIo,
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    levels: &[BridgeSpec],
+    sibs: &[SibSpec],
+) -> Option<Saved> {
+    let gpu_cmd = gpu_pci.config_read_u16(0x04);
+    let bar1_lo = gpu_pci.config_read_u32(0x14);
+    let bar1_hi = gpu_pci.config_read_u32(0x18);
+
+    let mut bridges = Vec::with_capacity(levels.len());
+    for lvl in levels {
+        let p = pci_at(protos, lvl.proto_idx);
+        let cmd = p.config_read_u16(0x04);
+        let pf_lo = p.config_read_u32(0x24);
+        let pf_base_hi = p.config_read_u32(0x28);
+        let pf_limit_hi = p.config_read_u32(0x2c);
+        bridges.push(SavedBridge {
+            proto_idx: lvl.proto_idx,
+            loc: lvl.loc,
+            changed: lvl.changed,
+            cmd,
+            pf_lo,
+            pf_base_hi,
+            pf_limit_hi,
+            live: decoded_prefetch(pf_lo, pf_base_hi, pf_limit_hi),
+        });
+    }
+
     let mut sib = Vec::new();
     for s in sibs {
-        let lo = s.pci.config_read_u32(s.off_lo);
+        let p = pci_at(protos, s.proto_idx);
+        let lo = p.config_read_u32(s.off_lo);
         let hi = if s.g64 {
-            s.pci.config_read_u32(s.off_lo + 4)
+            p.config_read_u32(s.off_lo + 4)
         } else {
             0
         };
-        let cmd = s.owns_cmd.then(|| s.pci.config_read_u16(0x04));
+        let cmd = s.owns_cmd.then(|| p.config_read_u16(0x04));
         sib.push((*s, lo, hi, cmd));
     }
-    let s = Saved {
-        gpu_cmd: gpu_pci.config_read_u16(0x04),
-        bar1_lo: gpu_pci.config_read_u32(0x14),
-        bar1_hi: gpu_pci.config_read_u32(0x18),
-        bridge_cmd: port.config_read_u16(0x04),
-        pf_lo: port.config_read_u32(0x24),
-        pf_base_hi: port.config_read_u32(0x28),
-        pf_limit_hi: port.config_read_u32(0x2c),
-        sib,
-    };
+
     // Save stability cross-read: the same value twice means the register
     // is not moving under us (a post-SBR settling artifact would fail
     // here, before anything is written).
-    let stable = s.gpu_cmd == gpu_pci.config_read_u16(0x04)
-        && s.bar1_lo == gpu_pci.config_read_u32(0x14)
-        && s.bar1_hi == gpu_pci.config_read_u32(0x18)
-        && s.pf_lo == port.config_read_u32(0x24)
-        && s.pf_limit_hi == port.config_read_u32(0x2c)
-        && s.sib.iter().all(|(sp, lo, hi, cmd)| {
-            sp.pci.config_read_u32(sp.off_lo) == *lo
-                && (!sp.g64 || sp.pci.config_read_u32(sp.off_lo + 4) == *hi)
-                && cmd.is_none_or(|c| sp.pci.config_read_u16(0x04) == c)
+    let stable = gpu_cmd == gpu_pci.config_read_u16(0x04)
+        && bar1_lo == gpu_pci.config_read_u32(0x14)
+        && bar1_hi == gpu_pci.config_read_u32(0x18)
+        && bridges.iter().all(|sb| {
+            let p = pci_at(protos, sb.proto_idx);
+            sb.cmd == p.config_read_u16(0x04)
+                && sb.pf_lo == p.config_read_u32(0x24)
+                && sb.pf_base_hi == p.config_read_u32(0x28)
+                && sb.pf_limit_hi == p.config_read_u32(0x2c)
+        })
+        && sib.iter().all(|(sp, lo, hi, cmd)| {
+            let p = pci_at(protos, sp.proto_idx);
+            p.config_read_u32(sp.off_lo) == *lo
+                && (!sp.g64 || p.config_read_u32(sp.off_lo + 4) == *hi)
+                && cmd.is_none_or(|c| p.config_read_u16(0x04) == c)
         });
-    Some(s).filter(|_| stable)
+    if !stable {
+        return None;
+    }
+    Some(Saved {
+        gpu_cmd,
+        bar1_lo,
+        bar1_hi,
+        bridges,
+        sib,
+    })
 }
 
 /// Roll back to `saved`; every restore readback-verified. Returns false
 /// when the rollback itself could not be verified (the caller halts).
-fn rollback(gpu_pci: &PciIo, port: &PciIo, saved: &Saved<'_>, window_written: bool) -> bool {
-    info!(
-        "REBAR-PLACE: rolling back (restore gpu cmd {:#06x}, BAR1 {:#010x}/{:#010x}, {} sibling(s), bridge cmd {:#06x}, pf {:#010x} hi {:#010x}/{:#010x})",
-        saved.gpu_cmd, saved.bar1_lo, saved.bar1_hi, saved.sib.len(), saved.bridge_cmd,
-        saved.pf_lo, saved.pf_base_hi, saved.pf_limit_hi
-    );
+fn rollback(
+    gpu_pci: &PciIo,
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    saved: &Saved,
+    bridges_touched: bool,
+) -> bool {
+    if saved.bridges.len() == 1 {
+        let sb = &saved.bridges[0];
+        detail_log!(
+            "REBAR-PLACE: rolling back (restore gpu cmd {:#06x}, BAR1 {:#010x}/{:#010x}, {} sibling(s), bridge cmd {:#06x}, pf {:#010x} hi {:#010x}/{:#010x})",
+            saved.gpu_cmd,
+            saved.bar1_lo,
+            saved.bar1_hi,
+            saved.sib.len(),
+            sb.cmd,
+            sb.pf_lo,
+            sb.pf_base_hi,
+            sb.pf_limit_hi
+        );
+    } else {
+        detail_log!(
+            "REBAR-PLACE: rolling back (restore gpu cmd {:#06x}, BAR1 {:#010x}/{:#010x}, {} sibling(s), {} bridge level(s), touched={})",
+            saved.gpu_cmd,
+            saved.bar1_lo,
+            saved.bar1_hi,
+            saved.sib.len(),
+            saved.bridges.len(),
+            bridges_touched
+        );
+    }
     let mut ok = true;
+
     // Reverse order of the dance: bridge MSE off (nothing behind
-    // forwards), window back, sibling BARs back, BAR1 back, commands
-    // back (command-last on setup = command-first... here command-LAST
-    // on undo, after the address space is whole again - the NvStrapsReBar
-    // template).
-    if window_written {
-        port.cfg_write_u16(0x04, saved.bridge_cmd & !0x0002);
-        port.cfg_write_u32(0x2c, 0);
-        port.cfg_write_u32(0x24, saved.pf_lo);
-        port.cfg_write_u32(0x28, saved.pf_base_hi);
-        port.cfg_write_u32(0x2c, saved.pf_limit_hi);
-        let rb = prefetch_window(
-            port.config_read_u16(0x24),
-            port.config_read_u16(0x26),
-            port.config_read_u32(0x28),
-            port.config_read_u32(0x2c),
-        );
-        let want = prefetch_window(
-            (saved.pf_lo & 0xffff) as u16,
-            (saved.pf_lo >> 16) as u16,
-            saved.pf_base_hi,
-            saved.pf_limit_hi,
-        );
-        let win_ok = rb == want;
-        info!(
-            "REBAR-PLACE: rollback window readback {:?} (want {:?}) {}",
-            rb,
-            want,
-            if win_ok { "OK" } else { "MISMATCH" }
-        );
-        ok &= win_ok;
+    // forwards), windows back, sibling BARs back, BAR1 back, commands
+    // back (command-last on setup = command-LAST on undo, after the
+    // address space is whole again - the NvStrapsReBar template).
+    if bridges_touched {
+        // Quiesce every modified bridge before restoring any window.
+        for sb in saved.bridges.iter().filter(|b| b.changed) {
+            let p = pci_at(protos, sb.proto_idx);
+            p.cfg_write_u16(0x04, sb.cmd & !0x0002);
+        }
+        // Restore windows inner -> outer (reverse of the outer -> inner
+        // write order).
+        for sb in saved.bridges.iter().filter(|b| b.changed) {
+            let p = pci_at(protos, sb.proto_idx);
+            p.cfg_write_u32(0x2c, 0);
+            p.cfg_write_u32(0x24, sb.pf_lo);
+            p.cfg_write_u32(0x28, sb.pf_base_hi);
+            p.cfg_write_u32(0x2c, sb.pf_limit_hi);
+            let rb = prefetch_window(
+                p.config_read_u16(0x24),
+                p.config_read_u16(0x26),
+                p.config_read_u32(0x28),
+                p.config_read_u32(0x2c),
+            );
+            let want = decoded_prefetch(sb.pf_lo, sb.pf_base_hi, sb.pf_limit_hi);
+            let win_ok = rb == want;
+            if saved.bridges.len() == 1 {
+                detail_log!(
+                    "REBAR-PLACE: rollback window readback {:?} (want {:?}) {}",
+                    rb,
+                    want,
+                    if win_ok { "OK" } else { "MISMATCH" }
+                );
+            } else {
+                detail_log!(
+                    "REBAR-PLACE: rollback chain {:04x}:{:02x}:{:02x}.{} window readback {:?} (want {:?}) {}",
+                    sb.loc.0,
+                    sb.loc.1,
+                    sb.loc.2,
+                    sb.loc.3,
+                    rb,
+                    want,
+                    if win_ok { "OK" } else { "MISMATCH" }
+                );
+            }
+            ok &= win_ok;
+        }
     }
     for (sp, lo, hi, _) in saved.sib.iter().rev() {
+        let p = pci_at(protos, sp.proto_idx);
         if sp.g64 {
-            sp.pci.cfg_write_u32(sp.off_lo + 4, *hi);
+            p.cfg_write_u32(sp.off_lo + 4, *hi);
         }
-        sp.pci.cfg_write_u32(sp.off_lo, *lo);
-        let rb_lo = sp.pci.config_read_u32(sp.off_lo);
-        let sib_ok = rb_lo == *lo;
-        info!(
+        p.cfg_write_u32(sp.off_lo, *lo);
+        let rb_lo = p.config_read_u32(sp.off_lo);
+        // 64-bit BAR: compare the high dword. 32-bit BAR: no high dword
+        // exists (the next register belongs to the neighbor BAR); the
+        // saved full-width low dword is the complete compare.
+        let rb_hi_ok = if sp.g64 {
+            p.config_read_u32(sp.off_lo + 4) == *hi
+        } else {
+            *hi == 0
+        };
+        let sib_ok = rb_lo == *lo && rb_hi_ok;
+        detail_log!(
             "REBAR-PLACE: rollback sibling {:#x} readback {rb_lo:#010x} {}",
             sp.off_lo,
             if sib_ok { "OK" } else { "MISMATCH" }
@@ -185,17 +339,20 @@ fn rollback(gpu_pci: &PciIo, port: &PciIo, saved: &Saved<'_>, window_written: bo
     let rb_lo = gpu_pci.config_read_u32(0x14);
     let rb_hi = gpu_pci.config_read_u32(0x18);
     let bar_ok = rb_lo == saved.bar1_lo && rb_hi == saved.bar1_hi;
-    info!(
+    detail_log!(
         "REBAR-PLACE: rollback BAR1 readback {rb_lo:#010x}/{rb_hi:#010x} {}",
         if bar_ok { "OK" } else { "MISMATCH" }
     );
     ok &= bar_ok;
     for (sp, _, _, cmd) in saved.sib.iter().rev() {
         if let Some(c) = cmd {
-            sp.pci.cfg_write_u16(0x04, *c);
-            let rb = sp.pci.config_read_u16(0x04);
-            let cmd_ok = rb & 0x0002 == c & 0x0002;
-            info!(
+            let p = pci_at(protos, sp.proto_idx);
+            p.cfg_write_u16(0x04, *c);
+            let rb = p.config_read_u16(0x04);
+            // Sibling functions are quiesced with MEM|BME cleared; verify
+            // both bits are restored (not just MSE).
+            let cmd_ok = rb & 0x0006 == c & 0x0006;
+            detail_log!(
                 "REBAR-PLACE: rollback sibling-fn cmd at {:#x} readback {rb:#06x} {}",
                 sp.off_lo,
                 if cmd_ok { "OK" } else { "MISMATCH" }
@@ -203,20 +360,46 @@ fn rollback(gpu_pci: &PciIo, port: &PciIo, saved: &Saved<'_>, window_written: bo
             ok &= cmd_ok;
         }
     }
-    if window_written {
-        port.cfg_write_u16(0x04, saved.bridge_cmd);
-        let rb = port.config_read_u16(0x04);
-        let cmd_ok = rb & 0x0002 == saved.bridge_cmd & 0x0002;
-        info!(
-            "REBAR-PLACE: rollback bridge cmd readback {rb:#06x} {}",
-            if cmd_ok { "OK" } else { "MISMATCH" }
-        );
-        ok &= cmd_ok;
+    if bridges_touched {
+        for sb in saved.bridges.iter().rev().filter(|b| b.changed) {
+            let p = pci_at(protos, sb.proto_idx);
+            p.cfg_write_u16(0x04, sb.cmd);
+            let rb = p.config_read_u16(0x04);
+            let mse_ok = rb & 0x0002 == sb.cmd & 0x0002;
+            // Q58: also compare the full writable IO/MEM/BME command bits
+            // for visibility, but keep the historical MSE gate for halt
+            // decisions (mismatch is logged, not fatal).
+            let full_ok = rb & 0x0007 == sb.cmd & 0x0007;
+            if saved.bridges.len() == 1 {
+                detail_log!(
+                    "REBAR-PLACE: rollback bridge cmd readback {rb:#06x} mse={} full(0x7)={}",
+                    if mse_ok { "OK" } else { "MISMATCH" },
+                    if full_ok { "OK" } else { "MISMATCH" }
+                );
+            } else {
+                detail_log!(
+                    "REBAR-PLACE: rollback chain {:04x}:{:02x}:{:02x}.{} cmd readback {rb:#06x} mse={} full(0x7)={}",
+                    sb.loc.0,
+                    sb.loc.1,
+                    sb.loc.2,
+                    sb.loc.3,
+                    if mse_ok { "OK" } else { "MISMATCH" },
+                    if full_ok { "OK" } else { "MISMATCH" }
+                );
+            }
+            if !full_ok {
+                info!(
+                    "REBAR-PLACE: WARNING: rollback bridge cmd readback {rb:#06x} differs from saved {:#06x} in IO/MEM/BME bits (mask 0x7) - continuing without halt",
+                    sb.cmd
+                );
+            }
+            ok &= mse_ok;
+        }
     }
     gpu_pci.cfg_write_u16(0x04, saved.gpu_cmd);
     let rb = gpu_pci.config_read_u16(0x04);
     let cmd_ok = rb & 0x0007 == saved.gpu_cmd & 0x0007;
-    info!(
+    detail_log!(
         "REBAR-PLACE: rollback gpu cmd readback {rb:#06x} {}",
         if cmd_ok { "OK" } else { "MISMATCH" }
     );
@@ -227,7 +410,7 @@ fn rollback(gpu_pci: &PciIo, port: &PciIo, saved: &Saved<'_>, window_written: bo
 /// Unrecoverable: a write landed and the rollback cannot be verified.
 /// Halting beats handing Windows a half-programmed PCI tree (§8: 停机
 /// 不进 Windows). Power off to recover.
-fn halt_unrecoverable() -> ! {
+pub(crate) fn halt_unrecoverable() -> ! {
     info!(
         "REBAR-PLACE: CRITICAL - rollback verification failed; halting without chain-load \
          (power off completely, boot normally without the stick; do NOT retry this session)"
@@ -238,32 +421,104 @@ fn halt_unrecoverable() -> ! {
     }
 }
 
-/// The dance: save -> decode off (GPU + each sibling function + bridge)
-/// -> window rewrite (disable-first) -> sibling BARs -> BAR1 -> readbacks
-/// -> decode back. Returns Ok(()) with every step verified, or Err(())
-/// after a VERIFIED rollback (the caller proceeds with the refused
-/// path).
-fn dance(
+/// The dance: save -> decode off (GPU + each sibling function + changed
+/// bridge levels) -> window rewrite (disable-first, outer -> inner) ->
+/// bridge decode restore -> sibling BARs -> BAR1 -> readbacks -> decode
+/// back. Returns the saved transaction state on success (so the caller
+/// can still roll it back after a post-dance witness/pair failure).
+enum DanceFail {
+    /// Refused before the first config write; zero registers touched.
+    ZeroWrite,
+    /// Writes landed and every register was rolled back with verified
+    /// readback (the pre-dance config state is restored).
+    RolledBack,
+}
+
+fn begin_dance(
     gpu_pci: &PciIo,
-    port: &PciIo,
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    levels: &[BridgeSpec],
     base: u64,
-    window: Option<Window>,
-    sibs: &[SibSpec<'_>],
-) -> Result<(), ()> {
-    let Some(saved) = read_saved(gpu_pci, port, sibs) else {
+    sibs: &[SibSpec],
+) -> Result<Saved, DanceFail> {
+    // Width guard must fail before any config write: a 32-bit sibling BAR
+    // cannot carry an above-4G base (the high dword does not exist; the
+    // low-dword masked readback would hide the truncation).
+    for s in sibs {
+        if !bar_base_fits_width(s.g64, s.new_base) {
+            info!(
+                "REBAR-PLACE: REFUSED - 32-bit sibling BAR at cfg {:#x} cannot hold relocation \
+                 base {:#x} (above 32-bit); zero writes",
+                s.off_lo, s.new_base
+            );
+            return Err(DanceFail::ZeroWrite);
+        }
+    }
+    let Some(saved) = read_saved(gpu_pci, protos, levels, sibs) else {
         info!("REBAR-PLACE: REFUSED - config registers not stable on double read (post-SBR settling?); zero writes");
-        return Err(());
+        return Err(DanceFail::ZeroWrite);
     };
-    info!(
-        "REBAR-PLACE: saved gpu cmd {:#06x} BAR1 {:#010x}/{:#010x} {} sibling(s) bridge cmd {:#06x} pf {:#010x} hi {:#010x}/{:#010x}",
-        saved.gpu_cmd, saved.bar1_lo, saved.bar1_hi, saved.sib.len(), saved.bridge_cmd,
-        saved.pf_lo, saved.pf_base_hi, saved.pf_limit_hi
-    );
-    let fail = |stage: &str, window_written: bool| -> () {
+
+    // Live geometry check before any write: the planning snapshot was
+    // taken inside the claim window, but the bridges must still show the
+    // exact windows the planner assumed (especially for multi-level
+    // chains).
+    for (lvl, sb) in levels.iter().zip(saved.bridges.iter()) {
+        if sb.live != lvl.old {
+            info!(
+                "REBAR-PLACE: REFUSED - live bridge window {:?} at {:04x}:{:02x}:{:02x}.{} \
+                 does not match the planning snapshot {:?}; zero writes",
+                sb.live, lvl.loc.0, lvl.loc.1, lvl.loc.2, lvl.loc.3, lvl.old
+            );
+            return Err(DanceFail::ZeroWrite);
+        }
+    }
+
+    if saved.bridges.len() == 1 {
+        let sb = &saved.bridges[0];
+        detail_log!(
+            "REBAR-PLACE: saved gpu cmd {:#06x} BAR1 {:#010x}/{:#010x} {} sibling(s) bridge cmd {:#06x} pf {:#010x} hi {:#010x}/{:#010x}",
+            saved.gpu_cmd,
+            saved.bar1_lo,
+            saved.bar1_hi,
+            saved.sib.len(),
+            sb.cmd,
+            sb.pf_lo,
+            sb.pf_base_hi,
+            sb.pf_limit_hi
+        );
+    } else {
+        detail_log!(
+            "REBAR-PLACE: saved gpu cmd {:#06x} BAR1 {:#010x}/{:#010x} {} sibling(s) {} bridge level(s)",
+            saved.gpu_cmd,
+            saved.bar1_lo,
+            saved.bar1_hi,
+            saved.sib.len(),
+            saved.bridges.len()
+        );
+        for (i, sb) in saved.bridges.iter().enumerate() {
+            detail_log!(
+                "REBAR-PLACE: saved chain[{i}] {:04x}:{:02x}:{:02x}.{} changed={} cmd {:#06x} pf {:#010x} hi {:#010x}/{:#010x} live {:?}",
+                sb.loc.0,
+                sb.loc.1,
+                sb.loc.2,
+                sb.loc.3,
+                sb.changed,
+                sb.cmd,
+                sb.pf_lo,
+                sb.pf_base_hi,
+                sb.pf_limit_hi,
+                sb.live
+            );
+        }
+    }
+
+    let fail = |stage: &str, bridges_touched: bool| -> () {
         info!("REBAR-PLACE: FAILED at {stage} - rolling back every register");
-        if !rollback(gpu_pci, port, &saved, window_written) {
+        if !rollback(gpu_pci, protos, &saved, bridges_touched) {
             halt_unrecoverable();
         }
+        info!("REBAR-PLACE: rollback verified - pre-dance config state restored");
     };
 
     // 1. Target-function decode off (MEM|BME clear; config accesses stay
@@ -271,125 +526,238 @@ fn dance(
     gpu_pci.cfg_write_u16(0x04, saved.gpu_cmd & !0x0006);
     let rb = gpu_pci.config_read_u16(0x04);
     let ok = rb & 0x0006 == 0;
-    info!(
+    detail_log!(
         "REBAR-PLACE: gpu cmd -> {:#06x} (readback {rb:#06x}) {}",
         saved.gpu_cmd & !0x0006,
         if ok { "OK" } else { "MISMATCH" }
     );
     if !ok {
         fail("gpu decode off", false);
-        return Err(());
+        return Err(DanceFail::RolledBack);
     }
 
-    // 2. Each additional sibling function's MEM decode off (their BAR
-    //    moves need the same quiesce; the bridge MSE clear below would
-    //    block forwarding anyway, but the BAR write itself must not
-    //    transiently decode through a live window).
+    // 2. Each additional sibling function's MEM|BME decode off (same
+    //    quiesce as the target function: their BAR moves need MEM decode
+    //    off and their own bus-mastering quiet; the bridge MSE clear below
+    //    would block forwarding anyway, but the BAR write itself must not
+    //    transiently decode/master through a live window). The saved
+    //    command is restored bit-for-bit afterwards.
     for (sp, _, _, cmd) in &saved.sib {
         if let Some(c) = cmd {
-            sp.pci.cfg_write_u16(0x04, c & !0x0002);
-            let rb = sp.pci.config_read_u16(0x04);
-            let ok = rb & 0x0002 == 0;
-            info!(
+            let p = pci_at(protos, sp.proto_idx);
+            p.cfg_write_u16(0x04, c & !0x0006);
+            let rb = p.config_read_u16(0x04);
+            let ok = rb & 0x0006 == 0;
+            detail_log!(
                 "REBAR-PLACE: sibling-fn cmd at {:#x} -> {:#06x} (readback {rb:#06x}) {}",
                 sp.off_lo,
-                c & !0x0002,
+                c & !0x0006,
                 if ok { "OK" } else { "MISMATCH" }
             );
             if !ok {
                 fail("sibling decode off", false);
-                return Err(());
+                return Err(DanceFail::RolledBack);
             }
         }
     }
 
-    // 3. Parent window (expand tier only): disable-first write order -
-    //    clear the limit-upper dword (decodes nothing), then base/limit
-    //    low dword, base-upper, limit-upper.
-    let mut window_written = false;
-    if let Some(w) = window {
-        port.cfg_write_u16(0x04, saved.bridge_cmd & !0x0002);
-        let rb = port.config_read_u16(0x04);
-        let ok = rb & 0x0002 == 0;
-        info!(
-            "REBAR-PLACE: bridge cmd -> {:#06x} (readback {rb:#06x}) {}",
-            saved.bridge_cmd & !0x0002,
-            if ok { "OK" } else { "MISMATCH" }
-        );
-        if !ok {
-            // The MSE-off write may or may not have landed - roll the
-            // bridge state back either way.
-            fail("bridge MSE off", true);
-            return Err(());
+    // 3. Bridge chain phase (expand tier only): disable MSE on every
+    //    changed level first, write windows disable-first outer -> inner,
+    //    read back decode each, restore bridge command registers.
+    if levels.iter().any(|l| l.changed) {
+        // From here on bridge state is dirty: every failure path restores
+        // all changed bridge registers.
+        let bridges_touched = true;
+
+        // Quiesce changed bridges outermost first (root port -> leaf).
+        for (i, lvl) in levels
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, l)| l.changed)
+        {
+            let sb = &saved.bridges[i];
+            let p = pci_at(protos, lvl.proto_idx);
+            p.cfg_write_u16(0x04, sb.cmd & !0x0002);
+            let rb = p.config_read_u16(0x04);
+            let ok = rb & 0x0002 == 0;
+            if levels.len() == 1 {
+                detail_log!(
+                    "REBAR-PLACE: bridge cmd -> {:#06x} (readback {rb:#06x}) {}",
+                    sb.cmd & !0x0002,
+                    if ok { "OK" } else { "MISMATCH" }
+                );
+            } else {
+                detail_log!(
+                    "REBAR-PLACE: chain[{}] {:04x}:{:02x}:{:02x}.{} cmd -> {:#06x} (readback {rb:#06x}) {}",
+                    i,
+                    lvl.loc.0,
+                    lvl.loc.1,
+                    lvl.loc.2,
+                    lvl.loc.3,
+                    sb.cmd & !0x0002,
+                    if ok { "OK" } else { "MISMATCH" }
+                );
+            }
+            if !ok {
+                // The MSE-off write may or may not have landed - roll the
+                // bridge state back either way.
+                fail("bridge MSE off", bridges_touched);
+                return Err(DanceFail::RolledBack);
+            }
         }
-        // From here the bridge state is dirty: every failure path must
-        // restore cmd + window registers.
-        window_written = true;
-        let Some((base_lo, limit_lo, base_hi, limit_hi)) = encode_prefetch_window(w) else {
-            // plan_placement only produces 1 MiB-granular windows; this
-            // arm is unreachable for anything else.
-            info!("REBAR-PLACE: REFUSED - window {w:#?} not 1MiB-granular (planner invariant broken); zero window writes");
-            fail("window encode", true);
-            return Err(());
-        };
-        port.cfg_write_u32(0x2c, 0);
-        info!("REBAR-PLACE: pf limit-upper cleared (window disabled for the move)");
-        port.cfg_write_u32(0x24, (u32::from(limit_lo) << 16) | u32::from(base_lo));
-        port.cfg_write_u32(0x28, base_hi);
-        port.cfg_write_u32(0x2c, limit_hi);
-        let rb = prefetch_window(
-            port.config_read_u16(0x24),
-            port.config_read_u16(0x26),
-            port.config_read_u32(0x28),
-            port.config_read_u32(0x2c),
-        );
-        let ok = rb == Some(w);
-        info!(
-            "REBAR-PLACE: pf window wrote [{:#x},{:#x}] -> readback {:?} {}",
-            w.start,
-            w.end,
-            rb,
-            if ok { "OK" } else { "MISMATCH" }
-        );
-        if !ok {
-            fail("window write", true);
-            return Err(());
+
+        // Program the new windows outermost first (all changed bridges
+        // have MSE off, so no endpoint traffic forwards during the
+        // rewrite). Per bridge: clear limit-upper (decodes nothing), then
+        // base/limit low dword, base-upper, limit-upper.
+        for (i, lvl) in levels
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, l)| l.changed)
+        {
+            let p = pci_at(protos, lvl.proto_idx);
+            let Some(w) = lvl.new else {
+                info!("REBAR-PLACE: REFUSED - changed chain level has no planned window; rolling back");
+                fail("window encode", bridges_touched);
+                return Err(DanceFail::RolledBack);
+            };
+            let Some((base_lo, limit_lo, base_hi, limit_hi)) = encode_prefetch_window(w) else {
+                // The planner only produces 1 MiB-granular windows; this
+                // arm is unreachable for anything else.
+                info!("REBAR-PLACE: REFUSED - window {w:#?} not 1MiB-granular (planner invariant broken); zero window writes");
+                fail("window encode", bridges_touched);
+                return Err(DanceFail::RolledBack);
+            };
+            p.cfg_write_u32(0x2c, 0);
+            if levels.len() == 1 {
+                detail_log!("REBAR-PLACE: pf limit-upper cleared (window disabled for the move)");
+            } else {
+                detail_log!(
+                    "REBAR-PLACE: chain[{}] pf limit-upper cleared (window disabled for the move)",
+                    i
+                );
+            }
+            p.cfg_write_u32(0x24, (u32::from(limit_lo) << 16) | u32::from(base_lo));
+            p.cfg_write_u32(0x28, base_hi);
+            p.cfg_write_u32(0x2c, limit_hi);
+            let rb = prefetch_window(
+                p.config_read_u16(0x24),
+                p.config_read_u16(0x26),
+                p.config_read_u32(0x28),
+                p.config_read_u32(0x2c),
+            );
+            let ok = rb == Some(w);
+            if levels.len() == 1 {
+                detail_log!(
+                    "REBAR-PLACE: pf window wrote [{:#x},{:#x}] -> readback {:?} {}",
+                    w.start,
+                    w.end,
+                    rb,
+                    if ok { "OK" } else { "MISMATCH" }
+                );
+            } else {
+                detail_log!(
+                    "REBAR-PLACE: chain[{}] {:04x}:{:02x}:{:02x}.{} pf window wrote [{:#x},{:#x}] -> readback {:?} {}",
+                    i,
+                    lvl.loc.0,
+                    lvl.loc.1,
+                    lvl.loc.2,
+                    lvl.loc.3,
+                    w.start,
+                    w.end,
+                    rb,
+                    if ok { "OK" } else { "MISMATCH" }
+                );
+            }
+            if !ok {
+                fail("window write", bridges_touched);
+                return Err(DanceFail::RolledBack);
+            }
         }
-        port.cfg_write_u16(0x04, saved.bridge_cmd);
-        let rb = port.config_read_u16(0x04);
-        let ok = rb & 0x0002 == saved.bridge_cmd & 0x0002;
-        info!(
-            "REBAR-PLACE: bridge cmd restored {:#06x} (readback {rb:#06x}) {}",
-            saved.bridge_cmd,
-            if ok { "OK" } else { "MISMATCH" }
-        );
-        if !ok {
-            fail("bridge MSE restore", true);
-            return Err(());
+
+        // Restore bridge decode after every window is in place and before
+        // any endpoint BAR move (same position as the single-level
+        // dance; outer -> inner).
+        for (i, lvl) in levels
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, l)| l.changed)
+        {
+            let sb = &saved.bridges[i];
+            let p = pci_at(protos, lvl.proto_idx);
+            p.cfg_write_u16(0x04, sb.cmd);
+            let rb = p.config_read_u16(0x04);
+            let ok = rb & 0x0002 == sb.cmd & 0x0002;
+            if levels.len() == 1 {
+                detail_log!(
+                    "REBAR-PLACE: bridge cmd restored {:#06x} (readback {rb:#06x}) {}",
+                    sb.cmd,
+                    if ok { "OK" } else { "MISMATCH" }
+                );
+            } else {
+                detail_log!(
+                    "REBAR-PLACE: chain[{}] {:04x}:{:02x}:{:02x}.{} cmd restored {:#06x} (readback {rb:#06x}) {}",
+                    i,
+                    lvl.loc.0,
+                    lvl.loc.1,
+                    lvl.loc.2,
+                    lvl.loc.3,
+                    sb.cmd,
+                    if ok { "OK" } else { "MISMATCH" }
+                );
+            }
+            if !ok {
+                fail("bridge MSE restore", bridges_touched);
+                return Err(DanceFail::RolledBack);
+            }
         }
     }
 
-    // 4. Sibling BARs to their relocated bases (window live again, but
+    // 4. Sibling BARs to their relocated bases (windows live again, but
     //    each function's own MEM decode is still off).
     for (sp, lo, _, _) in &saved.sib {
+        if !bar_base_fits_width(sp.g64, sp.new_base) {
+            info!(
+                "REBAR-PLACE: REFUSED - 32-bit sibling BAR at cfg {:#x} cannot hold relocation \
+                 base {:#x}; rolling back",
+                sp.off_lo, sp.new_base
+            );
+            fail("sibling BAR width", levels.iter().any(|l| l.changed));
+            return Err(DanceFail::RolledBack);
+        }
+        let p = pci_at(protos, sp.proto_idx);
         let flags = lo & 0xf;
         if sp.g64 {
-            sp.pci.cfg_write_u32(sp.off_lo + 4, (sp.new_base >> 32) as u32);
+            p.cfg_write_u32(sp.off_lo + 4, (sp.new_base >> 32) as u32);
         }
-        sp.pci.cfg_write_u32(sp.off_lo, (sp.new_base as u32) | flags);
-        let rb_lo = sp.pci.config_read_u32(sp.off_lo);
-        let ok = rb_lo & 0xffff_fff0 == (sp.new_base as u32) & 0xffff_fff0;
-        info!(
-            "REBAR-PLACE: sibling BAR {:#x} [{:#x},{:#x}] -> {:#x} (readback {rb_lo:#010x}) {}",
+        p.cfg_write_u32(sp.off_lo, (sp.new_base as u32) | flags);
+        let rb_lo = p.config_read_u32(sp.off_lo);
+        let low_ok = rb_lo & 0xffff_fff0 == (sp.new_base as u32) & 0xffff_fff0;
+        // 64-bit BAR: read back the high dword, full 64-bit compare.
+        // 32-bit BAR: there is no high dword (the next dword belongs to
+        // the neighboring BAR) - the width guard already proved the high
+        // half is zero, so the full-width readback is the low dword.
+        let hi_ok = if sp.g64 {
+            p.config_read_u32(sp.off_lo + 4) == (sp.new_base >> 32) as u32
+        } else {
+            (sp.new_base >> 32) == 0
+        };
+        let ok = low_ok && hi_ok;
+        detail_log!(
+            "REBAR-PLACE: sibling BAR {:#x} [{:#x},{:#x}] -> {:#x} ({} bit, readback {rb_lo:#010x}) {}",
             sp.off_lo,
             sp.old.start,
             sp.old.end,
             sp.new_base,
+            if sp.g64 { 64 } else { 32 },
             if ok { "OK" } else { "MISMATCH" }
         );
         if !ok {
-            fail("sibling BAR write", window_written);
-            return Err(());
+            fail("sibling BAR write", levels.iter().any(|l| l.changed));
+            return Err(DanceFail::RolledBack);
         }
     }
 
@@ -401,48 +769,53 @@ fn dance(
     let rb_lo = gpu_pci.config_read_u32(0x14);
     let rb_hi = gpu_pci.config_read_u32(0x18);
     let ok = rb_hi == (base >> 32) as u32 && rb_lo & 0xffff_fff0 == (base as u32) & 0xffff_fff0;
-    info!(
+    detail_log!(
         "REBAR-PLACE: BAR1 wrote {base:#x} (cfg 0x14={:#010x} 0x18={:#010x}, readback {rb_lo:#010x}/{rb_hi:#010x}) {}",
         (base as u32) | flags,
         (base >> 32) as u32,
         if ok { "OK" } else { "MISMATCH" }
     );
     if !ok {
-        fail("BAR1 write", window_written);
-        return Err(());
+        fail("BAR1 write", levels.iter().any(|l| l.changed));
+        return Err(DanceFail::RolledBack);
     }
 
     // 6. Decode back: sibling functions first, then the target.
     for (sp, _, _, cmd) in saved.sib.iter().rev() {
         if let Some(c) = cmd {
-            sp.pci.cfg_write_u16(0x04, *c);
-            let rb = sp.pci.config_read_u16(0x04);
-            let ok = rb & 0x0002 == c & 0x0002;
-            info!(
+            let p = pci_at(protos, sp.proto_idx);
+            p.cfg_write_u16(0x04, *c);
+            let rb = p.config_read_u16(0x04);
+            // Verify both quiesced bits (MEM|BME) came back as saved.
+            let ok = rb & 0x0006 == c & 0x0006;
+            detail_log!(
                 "REBAR-PLACE: sibling-fn cmd at {:#x} restored {:#06x} (readback {rb:#06x}) {}",
                 sp.off_lo,
                 c,
                 if ok { "OK" } else { "MISMATCH" }
             );
             if !ok {
-                fail("sibling decode restore", window_written);
-                return Err(());
+                fail(
+                    "sibling decode restore",
+                    levels.iter().any(|l| l.changed),
+                );
+                return Err(DanceFail::RolledBack);
             }
         }
     }
     gpu_pci.cfg_write_u16(0x04, saved.gpu_cmd);
     let rb = gpu_pci.config_read_u16(0x04);
     let ok = rb & 0x0007 == saved.gpu_cmd & 0x0007;
-    info!(
+    detail_log!(
         "REBAR-PLACE: gpu cmd restored {:#06x} (readback {rb:#06x}) {}",
         saved.gpu_cmd,
         if ok { "OK" } else { "MISMATCH" }
     );
     if !ok {
-        fail("gpu decode restore", window_written);
-        return Err(());
+        fail("gpu decode restore", levels.iter().any(|l| l.changed));
+        return Err(DanceFail::RolledBack);
     }
-    Ok(())
+    Ok(saved)
 }
 
 /// Open a PciIo from a scan handle (GetProtocol, the BridgeMaster/SBR
@@ -463,16 +836,86 @@ fn open_proto(
     proto.ok()
 }
 
-/// Run the Stage B placement for a `size_idx` target. `gpu` supplies the
-/// MMIO witness path (BAR0); `g` identifies the card for the live scan.
-pub(crate) fn run(gpu: &crate::tx::TxGpu, g: &FoundGpu, size_idx: u8) -> Outcome {
-    let pinned = crate::config::rebar_place_at();
-    let expand_armed = crate::config::rebar_expand() || pinned.is_some();
-    let size = reswin::aperture_from_idx(size_idx);
-    if size == 0 {
-        info!("REBAR-PLACE: REFUSED - size_idx {size_idx} is not an aperture");
-        return Outcome::Refused;
+/// After a committed dance, roll the same saved transaction back and
+/// halt if the rollback cannot be verified (never hand Windows a
+/// half-programmed PCI tree; power off to recover - constitution #2).
+fn rollback_after_commit(
+    gpu_pci: &PciIo,
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    saved: &Saved,
+    bridges_touched: bool,
+) {
+    if !rollback(gpu_pci, protos, saved, bridges_touched) {
+        halt_unrecoverable();
     }
+    info!("REBAR-PLACE: rollback verified - pre-dance config state restored");
+}
+
+/// Stage B arm: plan/execute the placement, then run `pair` while the
+/// saved placement transaction is still held. Any failure after the
+/// committed dance (witness or pair callback) rolls back that same saved
+/// transaction with verified readback; a refusal before any write remains
+/// zero-write. The planning/witness demand is the OS demand = max(select
+/// aperture, advertise-top aperture when adv_field > 0); the pair callback
+/// still writes the requested select/advertise values.
+pub(crate) fn run_arm<F>(
+    gpu: &crate::tx::TxGpu,
+    g: &FoundGpu,
+    size_idx: u8,
+    adv_field: u8,
+    mode: txini::RebarRealloc,
+    pair: F,
+) -> ArmResult
+where
+    F: FnOnce() -> Result<(), crate::tx::TxError>,
+{
+    let refused = || ArmResult {
+        outcome: Outcome::Refused,
+        pair: None,
+    };
+
+    detail_log!(
+        "REBAR-PLACE: mode {mode:?} (shift-only = InPlace/Move inside the live parent window; \
+         best-effort = InPlace -> Move -> Expand with the validated ceiling)"
+    );
+
+    if adv_field > 15 {
+        info!(
+            "REBAR-PLACE: REFUSED - advertise field {adv_field} exceeds the 4-bit field (0..=15); zero writes"
+        );
+        return refused();
+    }
+    if size_idx > 43 {
+        info!("REBAR-PLACE: REFUSED - select size_idx {size_idx} is not an aperture; zero writes");
+        return refused();
+    }
+    let select_size = aperture_from_idx(size_idx);
+    if select_size == 0 {
+        info!("REBAR-PLACE: REFUSED - size_idx {size_idx} is not an aperture; zero writes");
+        return refused();
+    }
+    let demand = if adv_field > 0 {
+        let top_idx = top_idx_from_adv(adv_field);
+        if top_idx > 43 {
+            info!(
+                "REBAR-PLACE: REFUSED - advertise field {adv_field} top size_idx {top_idx} is not an aperture; zero writes"
+            );
+            return refused();
+        }
+        select_size.max(aperture_from_idx(top_idx))
+    } else {
+        select_size
+    };
+
+    let pinned = crate::config::rebar_place_at();
+    if mode == txini::RebarRealloc::ShiftOnly && pinned.is_some() {
+        info!(
+            "REBAR-PLACE: REFUSED - rebar_place_at is an expansion ceiling but \
+             rebar_realloc = shift-only forbids parent-window expansion; zero writes"
+        );
+        return refused();
+    }
+    let expand_armed = mode == txini::RebarRealloc::BestEffort;
 
     // Live geometry (inside the claim, post-SBR-restore).
     let bar1_lo = gpu.pci.config_read_u32(0x14);
@@ -486,51 +929,196 @@ pub(crate) fn run(gpu: &crate::tx::TxGpu, g: &FoundGpu, size_idx: u8) -> Outcome
     let bar1 = Window::from_start_len(base_now, len_now.max(1));
     let scan = crate::platform::placement_scan(g, bar1);
     let pool = crate::platform::effective_pool(&scan.chain);
-    let Some(parent) = scan.chain.first().copied() else {
+    if !scan.bar_map_trusted {
+        info!(
+            "REBAR-PLACE: REFUSED - BAR bookkeeping/config walk cross-check failed (unexpected \
+             live type bits); the sibling relocation offset is untrusted; zero writes"
+        );
+        return refused();
+    }
+    if scan.chain.is_empty() {
         info!(
             "REBAR-PLACE: REFUSED - no parent bridge in the live scan (topology changed inside \
              the claim window); zero writes"
         );
-        return Outcome::Refused;
-    };
-    let Some(port) = open_proto(parent.handle) else {
-        info!("REBAR-PLACE: REFUSED - cannot open the parent port PciIo; zero writes");
-        return Outcome::Refused;
+        return refused();
+    }
+    // Validate topology/root reachability for ALL chain lengths (a lone
+    // non-root DSP bridge must refuse too - every length reaches a root
+    // port at primary bus 0).
+    if !crate::platform::chain_topology_valid(&scan.chain, g.seg, g.bus as u8)
+        || scan.chain.last().is_none_or(|b| b.primary != 0)
+    {
+        info!(
+            "REBAR-PLACE: REFUSED - bridge chain ({} level(s)) is not a valid root-reachable \
+             nested chain; zero writes",
+            scan.chain.len()
+        );
+        return refused();
+    }
+    let chain_windows: Vec<Option<Window>> = scan.chain.iter().map(|b| b.prefetch).collect();
+
+    // Open every bridge level's PciIo first (protocols vector must not
+    // move while any borrowed PciIo is live; we only keep indices).
+    let mut protos = Vec::with_capacity(scan.chain.len());
+    for (i, b) in scan.chain.iter().enumerate() {
+        let Some(p) = open_proto(b.handle) else {
+            if scan.chain.len() == 1 {
+                info!("REBAR-PLACE: REFUSED - cannot open the parent port PciIo; zero writes");
+            } else {
+                info!(
+                    "REBAR-PLACE: REFUSED - cannot open chain bridge {}/{} PciIo at \
+                     {:04x}:{:02x}:{:02x}.{}; zero writes",
+                    i + 1,
+                    scan.chain.len(),
+                    b.seg,
+                    b.bus,
+                    b.dev,
+                    b.fun
+                );
+            }
+            return refused();
+        };
+        protos.push(p);
+    }
+
+    // Evaluated _CRS ceiling candidate: prefetchable = High confidence,
+    // non-prefetchable shape/RAM/OSYS-validated = Medium confidence (the
+    // Z170-A high MMIO aperture is declared non-prefetchable). Both are
+    // accepted; the pin cross-check below rejects a pin outside it (the
+    // 96GB/64GB black-hole shape), and planned apertures/windows must
+    // stay inside it.
+    let crs_ceiling: Option<Window> = if scan.crs_conf >= reswin::crs::Confidence::Medium {
+        scan.crs_pool
+    } else {
+        None
     };
 
     // The expansion ceiling: the operator-pinned pool first (field-proven
-    // decode), else the EFI root-bridge descriptors / a High-confidence
-    // _CRS pool. These are ALLOCATIONS, not capacity - using them only
-    // ever under-expands, which is the safe direction.
+    // decode), else the EFI root-bridge descriptors / an evaluated _CRS
+    // candidate (High or Medium confidence). These are ALLOCATIONS, not
+    // capacity - using them only ever under-expands, which is the safe
+    // direction.
     let ceiling: Option<Window> = if !expand_armed {
         None
     } else if let Some((b, l)) = pinned {
-        let w = Window::from_start_len(b, l);
-        info!("REBAR-PLACE: ceiling pinned by rebar_place_at = {w:?} (operator-asserted host decode; only pin pools proven with ssdiag --platform-window)");
-        w
+        match Window::from_start_len(b, l) {
+            None => {
+                info!(
+                    "REBAR-PLACE: REFUSED - rebar_place_at = {b:#x}/{l:#x} is not a valid window \
+                     (zero length or overflow); zero writes"
+                );
+                return refused();
+            }
+            Some(w) => {
+                if let Some(pool_crs) = crs_ceiling {
+                    if !reswin::plan::pinned_ceiling_ok(w, Some(pool_crs)) {
+                        info!(
+                            "REBAR-PLACE: REFUSED - pinned ceiling {w:?} (rebar_place_at = \
+                             {b:#x}/{l:#x}) is not contained in the evaluated _CRS pool \
+                             {pool_crs:?} (confidence {:?}) - the 96GB/64GB black-hole shape; \
+                             zero writes",
+                            scan.crs_conf
+                        );
+                        return refused();
+                    }
+                    detail_log!(
+                        "REBAR-PLACE: ceiling pinned by rebar_place_at = {w:?} (contained in \
+                         evaluated _CRS pool {pool_crs:?}, confidence {:?})",
+                        scan.crs_conf
+                    );
+                } else if !scan.crs_declared_pools.is_empty() {
+                    // Evaluated pool rejected by trust checks, but the
+                    // evaluator produced shape-valid 64-bit memory windows.
+                    // An operator pin that contradicts them is refused:
+                    // the Z170-A 96GB/64GB shape sits below the declared
+                    // 128GiB pool start.
+                    let containing = scan
+                        .crs_declared_pools
+                        .iter()
+                        .copied()
+                        .find(|p| reswin::plan::pinned_ceiling_ok(w, Some(*p)));
+                    match containing {
+                        Some(pool_crs) => {
+                            detail_log!(
+                                "REBAR-PLACE: ceiling pinned by rebar_place_at = {w:?} \
+                                 (contained in evaluated _CRS declared window {pool_crs:?}; \
+                                 confidence {:?}, declared window not trusted for auto expansion)",
+                                scan.crs_conf
+                            );
+                        }
+                        None => {
+                            info!(
+                                "REBAR-PLACE: REFUSED - pinned ceiling {w:?} (rebar_place_at = \
+                                 {b:#x}/{l:#x}) is not contained in any evaluated _CRS 64-bit \
+                                 memory window {:?} (confidence {:?}, contradicts the pin) - \
+                                 the 96GB/64GB black-hole shape; zero writes",
+                                scan.crs_declared_pools, scan.crs_conf
+                            );
+                            return refused();
+                        }
+                    }
+                } else if let Some(why) = scan.crs_declared_error {
+                    info!(
+                        "REBAR-PLACE: REFUSED - pinned ceiling {w:?} (rebar_place_at = \
+                         {b:#x}/{l:#x}) cannot be checked because _CRS declared windows \
+                         are malformed/untrusted ({why}) - zero writes"
+                    );
+                    return refused();
+                } else {
+                    info!(
+                        "REBAR-PLACE: WARNING - ceiling pinned by rebar_place_at = {w:?}; \
+                         evaluated _CRS has no trusted high pool (confidence {:?}, pool {:?}) \
+                         - pin is UNVERIFIED against evaluated _CRS (only pin pools proven \
+                         with ssdiag --platform-window)",
+                        scan.crs_conf, scan.crs_pool
+                    );
+                }
+                Some(w)
+            }
+        }
     } else {
         let mut best: Option<Window> = None;
+        let mut best_src = "none";
         for p in &scan.host_pools {
             if best.is_none_or(|b| p.len() > b.len()) {
                 best = Some(*p);
+                best_src = "EFI descriptors";
             }
         }
-        if best.is_none() && scan.crs_conf == reswin::crs::Confidence::High {
-            best = scan.crs_pool;
+        if let Some(p) = crs_ceiling {
+            if best.is_none_or(|b| p.len() > b.len()) {
+                best = Some(p);
+                best_src = "evaluated _CRS";
+            }
+            detail_log!(
+                "REBAR-PLACE: evaluated _CRS ceiling candidate {p:?} (confidence {:?})",
+                scan.crs_conf
+            );
         }
         if let Some(b) = best {
-            info!(
-                "REBAR-PLACE: ceiling from EFI descriptors/_CRS = {b:?} (allocations, not capacity - expansion stays conservative)"
+            detail_log!(
+                "REBAR-PLACE: ceiling from {best_src} = {b:?} (allocations, not capacity - expansion stays conservative)"
             );
         } else {
-            info!("REBAR-PLACE: no expansion ceiling readable (rebar_place_at unset, EFI descriptors empty, _CRS not High) - expansion fail-closed, move-only");
+            detail_log!("REBAR-PLACE: no expansion ceiling readable (rebar_place_at unset, EFI descriptors empty, no evaluated _CRS ceiling) - best-effort expansion fail-closed, move-only");
         }
         best
     };
+    if mode == txini::RebarRealloc::ShiftOnly {
+        detail_log!("REBAR-PLACE: shift-only mode - ceiling disabled, only InPlace/Move inside the live parent window allowed");
+    }
 
-    info!(
-        "REBAR-PLACE: planning size {:#x} at live base {base_now:#x} (len {len_now:#x}); pool {:?}; chain {} bridge(s); occupancy {} window(s); avoid {} window(s); behind-BARs {}",
-        size,
+    let adv_top_size = if adv_field > 0 {
+        aperture_from_idx(top_idx_from_adv(adv_field))
+    } else {
+        0
+    };
+    detail_log!(
+        "REBAR-PLACE: planning demand {:#x} (select {:#x} size_idx {size_idx}, advertise top {:#x} field {adv_field}) at live base {base_now:#x} (len {len_now:#x}); pool {:?}; chain {} bridge(s); occupancy {} window(s); avoid {} window(s); behind-BARs {}",
+        demand,
+        select_size,
+        adv_top_size,
         pool,
         scan.chain.len(),
         scan.used.len(),
@@ -538,39 +1126,203 @@ pub(crate) fn run(gpu: &crate::tx::TxGpu, g: &FoundGpu, size_idx: u8) -> Outcome
         scan.behind_bars.len()
     );
 
-    let placement = plan_placement(bar1, size, pool, &scan.used, ceiling, &scan.avoid);
+    let reloc_windows: Vec<Window> = scan.behind_bars.iter().map(|b| b.win).collect();
+    let placement = plan_placement_chain(
+        bar1,
+        demand,
+        &chain_windows,
+        &scan.used,
+        ceiling,
+        &scan.avoid,
+        &reloc_windows,
+    );
     match placement {
-        Some(Placement::InPlace) => {
-            info!(
-                "REBAR-PLACE: base {base_now:#x} already hosts {size:#x} aligned+contained - the plain pair is safe, nothing written"
-            );
-            Outcome::InPlace
-        }
-        Some(Placement::Move { base }) => {
-            info!(
-                "REBAR-PLACE: moving BAR1 {base_now:#x} -> {base:#x} (aligned hole inside the current window; no bridge writes)"
-            );
-            match dance(gpu.pci, &port, base, None, &[]) {
-                Ok(()) => witness(gpu, &port, base, size, false),
-                Err(()) => Outcome::Refused,
+        Some(ChainPlacement::InPlace) => {
+            if let Some(pool_crs) = crs_ceiling {
+                let Some(a) = Window::from_start_len(base_now, demand) else {
+                    info!(
+                        "REBAR-PLACE: REFUSED - current aperture at {base_now:#x} + {demand:#x} \
+                         overflows the address space; zero writes"
+                    );
+                    return refused();
+                };
+                if !pool_crs.contains_window(&a) {
+                    info!(
+                        "REBAR-PLACE: REFUSED - in-place aperture {a:?} is not contained in the \
+                         evaluated _CRS pool {pool_crs:?} (confidence {:?}); zero writes",
+                        scan.crs_conf
+                    );
+                    return refused();
+                }
             }
-        }
-        Some(Placement::Expand(plan)) => {
-            if scan.chain.len() != 1 {
+            if let Err(e) = crate::tx::precheck_rebar_target(gpu.pci, base_now, size_idx as u32) {
                 info!(
-                    "REBAR-PLACE: REFUSED - expansion needs the parent to be the only bridge in \
-                     the chain ({} levels; the grandparent would not cover the grown window); \
-                     zero writes",
+                    "REBAR-PLACE: REFUSED - pair guard precheck failed for in-place base \
+                     {base_now:#x} (size_idx {size_idx}): {e:?}; zero writes"
+                );
+                return refused();
+            }
+            info!(
+                "REBAR-PLACE: base {base_now:#x} already hosts demand {demand:#x} aligned+contained - the plain pair is safe, nothing written"
+            );
+            let pair_res = pair();
+            return ArmResult {
+                outcome: Outcome::InPlace,
+                pair: Some(pair_res),
+            };
+        }
+        Some(ChainPlacement::Move { base }) => {
+            if let Some(pool_crs) = crs_ceiling {
+                let Some(a) = Window::from_start_len(base, demand) else {
+                    info!(
+                        "REBAR-PLACE: REFUSED - planned aperture at {base:#x} + {demand:#x} \
+                         overflows the address space; zero writes"
+                    );
+                    return refused();
+                };
+                if !pool_crs.contains_window(&a) {
+                    info!(
+                        "REBAR-PLACE: REFUSED - planned aperture {a:?} is not contained in the \
+                         evaluated _CRS pool {pool_crs:?} (confidence {:?}); zero writes",
+                        scan.crs_conf
+                    );
+                    return refused();
+                }
+            }
+            if let Err(e) = crate::tx::precheck_rebar_target(gpu.pci, base, size_idx as u32) {
+                info!(
+                    "REBAR-PLACE: REFUSED - pair guard precheck failed for planned base \
+                     {base:#x} (size_idx {size_idx}): {e:?}; zero writes"
+                );
+                return refused();
+            }
+            if scan.chain.len() == 1 {
+                info!(
+                    "REBAR-PLACE: moving BAR1 {base_now:#x} -> {base:#x} for demand {demand:#x} \
+                     (aligned hole inside the current window; no bridge writes)"
+                );
+            } else {
+                info!(
+                    "REBAR-PLACE: moving BAR1 {base_now:#x} -> {base:#x} for demand {demand:#x} \
+                     (aligned hole inside the intersection of {} live chain windows; no bridge writes)",
                     scan.chain.len()
                 );
-                return Outcome::Refused;
             }
+            let levels: Vec<BridgeSpec> = scan
+                .chain
+                .iter()
+                .enumerate()
+                .map(|(i, b)| BridgeSpec {
+                    proto_idx: i,
+                    loc: (b.seg, b.bus, b.dev, b.fun),
+                    old: b.prefetch,
+                    new: b.prefetch,
+                    changed: false,
+                })
+                .collect();
+            match begin_dance(gpu.pci, &protos, &levels, base, &[]) {
+                Err(DanceFail::ZeroWrite) => refused(),
+                Err(DanceFail::RolledBack) => ArmResult {
+                    outcome: Outcome::RolledBack,
+                    pair: None,
+                },
+                Ok(saved) => {
+                    if !witness(gpu, &protos, scan.chain.len(), base, demand, false) {
+                        rollback_after_commit(gpu.pci, &protos, &saved, false);
+                        return ArmResult {
+                            outcome: Outcome::RolledBack,
+                            pair: None,
+                        };
+                    }
+                    let pair_res = pair();
+                    match pair_res {
+                        Ok(()) => ArmResult {
+                            outcome: Outcome::Placed {
+                                base,
+                                expanded: false,
+                            },
+                            pair: Some(Ok(())),
+                        },
+                        Err(e) => {
+                            rollback_after_commit(gpu.pci, &protos, &saved, false);
+                            ArmResult {
+                                outcome: Outcome::RolledBack,
+                                pair: Some(Err(e)),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(ChainPlacement::Expand(plan)) => {
+            if plan.levels.len() != scan.chain.len() {
+                info!(
+                    "REBAR-PLACE: REFUSED - planner returned {} chain level(s) for {} live bridge(s) (invariant broken); zero writes",
+                    plan.levels.len(),
+                    scan.chain.len()
+                );
+                return refused();
+            }
+            // Build the per-level transaction descriptors; verify the
+            // planner's old window equals the live scan snapshot.
+            let mut levels: Vec<BridgeSpec> = Vec::with_capacity(plan.levels.len());
+            for (i, (lp, b)) in plan.levels.iter().zip(scan.chain.iter()).enumerate() {
+                if lp.old != b.prefetch {
+                    info!(
+                        "REBAR-PLACE: REFUSED - chain level {i} planner old {:?} != scan prefetch {:?}; zero writes",
+                        lp.old, b.prefetch
+                    );
+                    return refused();
+                }
+                levels.push(BridgeSpec {
+                    proto_idx: i,
+                    loc: (b.seg, b.bus, b.dev, b.fun),
+                    old: lp.old,
+                    new: Some(lp.new),
+                    changed: lp.old != Some(lp.new),
+                });
+            }
+            if !levels.iter().any(|l| l.changed) {
+                info!(
+                    "REBAR-PLACE: REFUSED - planner expansion produced no changed bridge level (invariant broken); zero writes"
+                );
+                return refused();
+            }
+            if let Some(pool_crs) = crs_ceiling {
+                let aperture_ok = Window::from_start_len(plan.base, demand)
+                    .is_some_and(|a| pool_crs.contains_window(&a));
+                // Changed/new windows must stay inside the evaluated _CRS
+                // pool; unchanged chain windows were already live and are
+                // not newly placed by this plan.
+                let windows_ok = plan
+                    .levels
+                    .iter()
+                    .filter(|l| l.old != Some(l.new))
+                    .all(|l| pool_crs.contains_window(&l.new));
+                if !aperture_ok || !windows_ok {
+                    info!(
+                        "REBAR-PLACE: REFUSED - planned aperture/window at base {:#x} demand \
+                         {demand:#x} is not contained in the evaluated _CRS pool {pool_crs:?} \
+                         (confidence {:?}); zero writes",
+                        plan.base, scan.crs_conf
+                    );
+                    return refused();
+                }
+            }
+            if let Err(e) = crate::tx::precheck_rebar_target(gpu.pci, plan.base, size_idx as u32) {
+                info!(
+                    "REBAR-PLACE: REFUSED - pair guard precheck failed for planned base \
+                     {:#x} (size_idx {size_idx}): {e:?}; zero writes",
+                    plan.base
+                );
+                return refused();
+            }
+
             // Resolve the planner's relocation set against the live BAR
-            // entries and open their functions. Protocols are opened
-            // FIRST (the vec must not move under the borrowed specs).
+            // entries and append their function protocols to the table.
             let gpu_loc = (g.seg, g.bus, g.dev, g.fun);
-            let mut protos = Vec::new();
-            let mut resolved: Vec<(usize, u32, bool, u64, Window)> = Vec::new();
+            let mut sibs: Vec<SibSpec> = Vec::new();
+            let mut seen_fns: Vec<(usize, usize, usize, usize)> = Vec::new();
             for (old, new_base) in &plan.reloc {
                 let Some(b) = scan.behind_bars.iter().find(|b| b.win == *old) else {
                     info!(
@@ -578,81 +1330,138 @@ pub(crate) fn run(gpu: &crate::tx::TxGpu, g: &FoundGpu, size_idx: u8) -> Outcome
                          BAR provenance (a bridge window behind the parent?); zero writes",
                         old.start, old.end
                     );
-                    return Outcome::Refused;
+                    return refused();
                 };
+                if !bar_base_fits_width(b.g64, *new_base) {
+                    info!(
+                        "REBAR-PLACE: REFUSED - 32-bit sibling BAR at cfg {:#x} ({:04x}:{:02x}:{:02x}.{}) \
+                         cannot hold relocation base {:#x} (above 32-bit); zero writes",
+                        b.off_lo, b.seg, b.bus, b.dev, b.fun, new_base
+                    );
+                    return refused();
+                }
                 let Some(p) = open_proto(b.handle) else {
                     info!(
                         "REBAR-PLACE: REFUSED - cannot open the PciIo for the reloc entry \
-                         [{:#x},{:#x}] ({:#x}:{:02x}:{:02x}.{}); zero writes",
+                         [{:#x},{:#x}] ({:04x}:{:02x}:{:02x}.{}); zero writes",
                         old.start, old.end, b.seg, b.bus, b.dev, b.fun
                     );
-                    return Outcome::Refused;
+                    return refused();
                 };
                 protos.push(p);
-                resolved.push((protos.len() - 1, b.off_lo, b.g64, *new_base, *old));
-            }
-            // owns_cmd: the first spec of each NON-target function (the
-            // target function's command is the GPU command, saved once).
-            let mut sibs: Vec<SibSpec<'_>> = Vec::new();
-            let mut seen_fns: Vec<(usize, usize, usize, usize)> = Vec::new();
-            let mut cmd_owner: Vec<bool> = Vec::new();
-            for (old, _) in plan.reloc.iter() {
-                let b = scan
-                    .behind_bars
-                    .iter()
-                    .find(|b| b.win == *old)
-                    .expect("resolved above");
                 let loc = (b.seg, b.bus, b.dev, b.fun);
                 let first = !seen_fns.contains(&loc);
-                seen_fns.push(loc);
-                cmd_owner.push(first && loc != gpu_loc);
-            }
-            for (i, (proto_idx, off_lo, g64, new_base, old)) in resolved.iter().enumerate() {
+                if first {
+                    seen_fns.push(loc);
+                }
                 sibs.push(SibSpec {
-                    pci: &protos[*proto_idx],
-                    off_lo: *off_lo,
-                    g64: *g64,
+                    proto_idx: protos.len() - 1,
+                    off_lo: b.off_lo,
+                    g64: b.g64,
                     new_base: *new_base,
                     old: *old,
-                    owns_cmd: cmd_owner[i],
+                    // owns_cmd: the first spec of each NON-target function
+                    // (the target function's command is the GPU command,
+                    // saved once).
+                    owns_cmd: first && loc != gpu_loc,
                 });
             }
-            info!(
-                "REBAR-PLACE: expanding parent pf [{:?}] -> [{:#x},{:#x}], moving BAR1 {base_now:#x} -> {:#x}, relocating {} sibling BAR(s){}",
-                pool,
-                plan.window.start,
-                plan.window.end,
-                plan.base,
-                sibs.len(),
-                sibs.iter().map(|s| alloc::format!(" {:#x}->{:#x}", s.old.start, s.new_base)).collect::<alloc::string::String>()
-            );
-            match dance(gpu.pci, &port, plan.base, Some(plan.window), &sibs) {
-                Ok(()) => witness(gpu, &port, plan.base, size, true),
-                Err(()) => Outcome::Refused,
+
+            if levels.len() == 1 {
+                let w = plan.levels[0].new;
+                info!(
+                    "REBAR-PLACE: expanding parent pf [{:?}] -> [{:#x},{:#x}], moving BAR1 {base_now:#x} -> {:#x} for demand {demand:#x}, relocating {} sibling BAR(s){}",
+                    pool,
+                    w.start,
+                    w.end,
+                    plan.base,
+                    sibs.len(),
+                    sibs.iter().map(|s| alloc::format!(" {:#x}->{:#x}", s.old.start, s.new_base)).collect::<alloc::string::String>()
+                );
+            } else {
+                info!(
+                    "REBAR-PLACE: expanding bridge chain ({} level(s)), moving BAR1 {base_now:#x} -> {:#x} for demand {demand:#x}, relocating {} sibling BAR(s){}",
+                    levels.len(),
+                    plan.base,
+                    sibs.len(),
+                    sibs.iter().map(|s| alloc::format!(" {:#x}->{:#x}", s.old.start, s.new_base)).collect::<alloc::string::String>()
+                );
+                for (i, (lvl, lp)) in levels.iter().zip(plan.levels.iter()).enumerate() {
+                    detail_log!(
+                        "REBAR-PLACE: chain level {i} {:04x}:{:02x}:{:02x}.{} changed={} pf {:?} -> [{:#x},{:#x}]",
+                        lvl.loc.0,
+                        lvl.loc.1,
+                        lvl.loc.2,
+                        lvl.loc.3,
+                        lvl.changed,
+                        lp.old,
+                        lp.new.start,
+                        lp.new.end
+                    );
+                }
+            }
+            let bridges_changed = levels.iter().any(|l| l.changed);
+            match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs) {
+                Err(DanceFail::ZeroWrite) => refused(),
+                Err(DanceFail::RolledBack) => ArmResult {
+                    outcome: Outcome::RolledBack,
+                    pair: None,
+                },
+                Ok(saved) => {
+                    if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true) {
+                        rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                        return ArmResult {
+                            outcome: Outcome::RolledBack,
+                            pair: None,
+                        };
+                    }
+                    let pair_res = pair();
+                    match pair_res {
+                        Ok(()) => ArmResult {
+                            outcome: Outcome::Placed {
+                                base: plan.base,
+                                expanded: true,
+                            },
+                            pair: Some(Ok(())),
+                        },
+                        Err(e) => {
+                            rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
+                            ArmResult {
+                                outcome: Outcome::RolledBack,
+                                pair: Some(Err(e)),
+                            }
+                        }
+                    }
+                }
             }
         }
         None => {
             info!(
-                "REBAR-PLACE: REFUSED - no legal placement for {size:#x} (pool {:?}, ceiling {:?}); \
-                 the unplaced pair would decode outside the parent window (#335 hard-hang shape) \
-                 - zero XVE writes; power state untouched",
+                "REBAR-PLACE: REFUSED - no legal placement for demand {demand:#x} (select \
+                 {select_size:#x}, advertise top {adv_top_size:#x}; pool {:?}, ceiling {:?}); the \
+                 unplaced pair would decode outside the parent window (#335 hard-hang shape) - \
+                 zero XVE writes; power state untouched",
                 pool, ceiling
             );
-            Outcome::Refused
+            refused()
         }
     }
 }
 
 /// Post-dance verification: MMIO witness through BAR0 (the chip identity
 /// is the constitution's decode proof), the containment math re-read
-/// from the live parent window, and the final log line the field reads.
+/// from every live chain window (all levels contain the aperture and
+/// each outer window contains its child window), and the final log line
+/// the field reads. Returns false when the caller must roll the saved
+/// placement transaction back and skip the pair.
 fn witness(
     gpu: &crate::tx::TxGpu,
-    port: &PciIo,
+    protos: &[uefi::boot::ScopedProtocol<PciIo>],
+    bridge_count: usize,
     base: u64,
     size: u64,
     expanded: bool,
-) -> Outcome {
+) -> bool {
     let boot0 = gpu.read32(0);
     let mmio_ok = matches!(boot0, Ok(v) if v != 0xffff_ffff && v != 0);
     info!(
@@ -662,34 +1471,55 @@ fn witness(
     );
     if !mmio_ok {
         // BAR0 is untouched by the dance; a dead BAR0 here means the
-        // platform moved under us. Nothing more to roll back (all
-        // readbacks passed) - refuse the pair and let the handoff run on
-        // the restored state.
-        return Outcome::Refused;
+        // platform moved under us. The caller rolls back the committed
+        // placement transaction and skips the pair.
+        info!(
+            "REBAR-PLACE: witness FAILED - BAR0 MMIO not decoding; rolling back the placement \
+             transaction and skipping the pair"
+        );
+        return false;
     }
-    let live_window = prefetch_window(
-        port.config_read_u16(0x24),
-        port.config_read_u16(0x26),
-        port.config_read_u32(0x28),
-        port.config_read_u32(0x2c),
-    );
-    let contained = Window::from_start_len(base, size)
-        .is_some_and(|a| live_window.is_some_and(|w| w.contains_window(&a)));
+    let mut live_windows: Vec<Option<Window>> = Vec::with_capacity(bridge_count);
+    for idx in 0..bridge_count {
+        let p = pci_at(protos, idx);
+        live_windows.push(prefetch_window(
+            p.config_read_u16(0x24),
+            p.config_read_u16(0x26),
+            p.config_read_u32(0x28),
+            p.config_read_u32(0x2c),
+        ));
+    }
+    let aperture = Window::from_start_len(base, size);
+    let contained = aperture.is_some_and(|a| {
+        live_windows
+            .iter()
+            .all(|w| w.is_some_and(|w| w.contains_window(&a)))
+            && live_windows.windows(2).all(|pair| match (pair[0], pair[1]) {
+                (Some(inner), Some(outer)) => outer.contains_window(&inner),
+                _ => false,
+            })
+    });
+    let live_desc = if live_windows.len() == 1 {
+        alloc::format!("{:?}", live_windows[0])
+    } else {
+        alloc::format!("{:?}", live_windows)
+    };
     info!(
-        "REBAR-PLACE: placed base={base:#x} aperture={size:#x} live window={live_window:?} \
+        "REBAR-PLACE: placed base={base:#x} aperture={size:#x} live window={live_desc} \
          expanded={expanded} contained={contained} - the XVE pair may now select the size \
          without flooring out of the window",
     );
     if !contained {
         // Every register change was readback-verified; a false here means
-        // the live window cannot cover the aperture the way the plan
-        // said (planner/live disagreement). Refuse the pair rather than
-        // argue with the hardware.
+        // the live window cannot cover the demand aperture the way the
+        // plan said (planner/live disagreement). The caller rolls the
+        // committed transaction back and refuses the pair.
         info!(
-            "REBAR-PLACE: REFUSED after placement - live window does not contain the aperture \
-             (planner/live disagreement); zero XVE writes"
+            "REBAR-PLACE: witness FAILED - live window does not contain the demand aperture \
+             (planner/live disagreement); rolling back the placement transaction and skipping \
+             the pair"
         );
-        return Outcome::Refused;
+        return false;
     }
-    Outcome::Placed { base, expanded }
+    true
 }

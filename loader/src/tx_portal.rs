@@ -62,10 +62,12 @@ pub fn portal_load_imem(gpu: &TxGpu, base: u32, dest: u32, va: u32, data: &[u8],
             gpu.write32(base + IMEMD, v);
         }
     }
-    info!(
-        "PORTAL: IMEM loaded - {} blocks, {} bytes, dest={dest:#x} va={va:#x} secure={secure}",
-        blocks, data.len(),
-    );
+    if !crate::ultrafast() {
+        info!(
+            "PORTAL: IMEM loaded - {} blocks, {} bytes, dest={dest:#x} va={va:#x} secure={secure}",
+            blocks, data.len(),
+        );
+    }
 }
 
 /// Load a DMEM region via the DATA portal (port 0).
@@ -76,7 +78,9 @@ pub fn portal_load_dmem(gpu: &TxGpu, base: u32, dest: u32, data: &[u8]) {
         tmp[..chunk.len()].copy_from_slice(chunk);
         gpu.write32(base + DMEMD, u32::from_le_bytes(tmp));
     }
-    info!("PORTAL: DMEM loaded - {} bytes at dest={dest:#x}", data.len());
+    if !crate::ultrafast() {
+        info!("PORTAL: DMEM loaded - {} bytes at dest={dest:#x}", data.len());
+    }
 }
 
 /// Set the DMEM read pointer to `dest` (auto-increment reads via DMEMD).

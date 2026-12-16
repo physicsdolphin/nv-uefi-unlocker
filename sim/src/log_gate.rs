@@ -11,6 +11,18 @@
 //! FINAL, CHAIN) and drops the DETACH/topology/RECONNECT chatter that only
 //! the evidence file needs.
 
+pub const ACPI_MARKERS: &[&str] = &[
+    "ACPI-PATCH: REFUSED", "ACPI-PATCH: INI-REFUSED",
+    "ACPI-PATCH: descriptor REFUSED", "ACPI-PATCH: FAIL", "ACPI-PATCH: WRITE arm",
+    "ACPI-PATCH: PASS", "ACPI-PATCH: FINAL", "ACPI-PATCH: WARNING",
+    "ACPI-AUTO: REFUSED", "ACPI-AUTO: FAIL", "ACPI-AUTO: tier armed",
+    "ACPI-AUTO: PASS", "ACPI-AUTO: FINAL", "ACPI-AUTO: WARNING",
+    "ACPI-SCAN: READ-ONLY tier armed", "ACPI-SCAN: WARNING",
+    "ACPI-SCAN: hash summary", "ACPI-SCAN: report written",
+    "ACPI-SCAN: report write FAILED", "ACPI-DUMP: done", "ACPI-DUMP: no RSDP",
+    "ACPI-DUMP: RSDP signature mismatch", "ACPI-DUMP: FACP has no DSDT",
+];
+
 pub const CONSOLE_QUIET_MARKERS: &[&str] = &[
     "nv-uefi-unlocker", "TX BUILD", // version + build-class banner
     "PROMPT", "CONFIRM", // interaction
@@ -20,10 +32,31 @@ pub const CONSOLE_QUIET_MARKERS: &[&str] = &[
     "KEYS:", // \tx-ignore-key.txt load result (phantom-key ignore list)
     "SLOT-REVIVE", // #276 revival ladder: operator-facing lever/verdict lines
     "GPU-SBR", // bench experiment: pre-transaction forced SBR with BAR restore
+    // ReBAR / ACPI-patch: keep operator-facing resolution/verdict/refusal
+    // lines on the quiet console; per-step detail stays file-only.
+    "REBAR-AUTO", "REBAR: REFUSED", "REBAR: FORCE", "REBAR: Stage B",
+    "REBAR: pair failed", "REBAR: BEGIN", "REBAR: FINAL", "REBAR: claimed",
+    "REBAR: SBR complete", "REBAR: warm-entry gate",
+    "REBAR-ECAM: BEGIN", "REBAR-ECAM: FINAL", "REBAR-ECAM: REFUSED",
+    "REBAR-ECAM: FORCE", "REBAR-ECAM: CRITICAL",
+    "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
+    "REBAR-PLACE: CRITICAL", "REBAR-PLACE: rollback verified",
+    "REBAR-PLACE: placed",
 ];
 
+pub const HARD_STOP_MARKERS: &[&str] = &[
+    "CRITICAL", "REFUSED", "FAILED", "FAIL ", "TX-FAIL", "IDENTITY",
+    "MISMATCH", "claim failed", "SBR left", "halting", "no GOP child",
+];
+
+pub fn hard_stop_visible(line: &str) -> bool {
+    HARD_STOP_MARKERS.iter().any(|m| line.contains(m))
+}
+
 pub fn console_visible(line: &str) -> bool {
-    CONSOLE_QUIET_MARKERS.iter().any(|m| line.contains(m))
+    hard_stop_visible(line)
+        || ACPI_MARKERS.iter().any(|m| line.contains(m))
+        || CONSOLE_QUIET_MARKERS.iter().any(|m| line.contains(m))
 }
 
 pub fn quiet_effective(request: bool, file_open: bool) -> bool {
@@ -132,6 +165,74 @@ mod tests {
         assert!(console_visible(
             "[  3400ms] INFO : GPU-SBR: BAR0[0] read 0x166000a1 (PMC_BOOT_0 chip identity) - MMIO alive"
         ));
+    }
+
+    #[test]
+    fn rebar_and_acpi_verdicts_stay_visible() {
+        // New combined ReBAR+TX default and ACPI patch arms: resolution,
+        // stage boundary, verdict and refusal lines stay on the quiet
+        // console; per-step dance/readback detail remains file-only.
+        assert!(console_visible(
+            "[   889ms] INFO : loader: REBAR-AUTO: usable FB 8192 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 13"
+        ));
+        assert!(console_visible(
+            "[  3170ms] INFO : loader::rebar_place: REBAR-PLACE: REFUSED - no legal placement for demand 0x200000000"
+        ));
+        assert!(console_visible(
+            "[  3229ms] INFO : loader::rebar_place: REBAR-PLACE: placed base=0x2000000000 aperture=0x200000000"
+        ));
+        assert!(console_visible(
+            "[  3238ms] INFO : loader::tx: REBAR: FINAL mask 0x0003fc00 -> 0x0003fc00, ctl 0x00000d01"
+        ));
+        assert!(console_visible(
+            "[  3242ms] INFO : loader: REBAR: Stage B placed the aperture (base 0x2000000000, expanded=true)"
+        ));
+        assert!(console_visible(
+            "[  3400ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline"
+        ));
+        assert!(console_visible(
+            "[  5000ms] INFO : loader::acpi_patch: ACPI-AUTO: tier armed (tx.ini acpi_patch = D3 / mode d3: D3-only)"
+        ));
+        assert!(console_visible(
+            "[  5100ms] INFO : loader::acpi_patch: ACPI-AUTO: PASS DSDT/BIOSX sha256 deadbeef..->cafebabe.., 1 edit(s), verified by read-back"
+        ));
+        assert!(console_visible(
+            "[  5200ms] INFO : loader::acpi_patch: ACPI-PATCH: FINAL 1/1 table(s) patched and verified by read-back"
+        ));
+        assert!(console_visible(
+            "[  5300ms] INFO : loader::acpi_patch: ACPI-PATCH: FAIL DSDT/X: Readback mismatch - all-or-nothing transaction refused"
+        ));
+        assert!(console_visible(
+            "[  5400ms] INFO : loader::acpi_patch: ACPI-SCAN: READ-ONLY tier armed (\\tx-acpi-patch.txt mode scan and/or tx.ini acpi_patch = scan)"
+        ));
+        assert!(console_visible(
+            "[  5500ms] INFO : loader::acpi_patch: ACPI-SCAN: report written, \\acpi-scan.txt (1234 bytes)"
+        ));
+        assert!(console_visible(
+            "[  5501ms] INFO : loader::acpi_patch: ACPI-SCAN: hash summary T[0] DSDT/BIOSX sha256 00.. len=123"
+        ));
+        assert!(!console_visible(
+            "[  3230ms] INFO : loader::rebar_place: REBAR-PLACE: BAR1 wrote 0x2000000000 (cfg 0x14=0x0000000c 0x18=0x00000020, readback 0x0000000c/0x00000020) OK"
+        ));
+        assert!(!console_visible(
+            "[  3231ms] INFO : loader::tx: REBAR: mmio 0x88bc0 wrote 0x00000d01 (BAR1, size_idx 13) -> readback 0x00000d01 OK"
+        ));
+        assert!(!console_visible(
+            "[  5100ms] INFO : loader::acpi_patch: ACPI-AUTO: CAND rule=a table 0 method _OFF pick 1 body 0x100..0x110 path \\_SB.PCI0"
+        ));
+    }
+
+    #[test]
+    fn hard_stop_lines_are_never_quiet_hidden() {
+        for line in [
+            "[ 10ms] INFO : loader::tx: REBAR: CRITICAL - XVE restore verification failed",
+            "[ 11ms] INFO : loader::tx: REBAR-MARKER: REFUSED",
+            "[ 12ms] INFO : loader: IDENTITY: gate refused",
+            "[ 13ms] INFO : loader::tx: TX-FAIL: native-GOP recovery failed",
+            "[ 14ms] INFO : loader::tx_booter: selector FAILED readback: SS0=0x0",
+        ] {
+            assert!(console_visible(line), "hard-stop line hidden: {line}");
+        }
     }
 
     #[test]

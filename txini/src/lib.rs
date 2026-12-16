@@ -103,55 +103,71 @@ pub fn parse(raw: &[u8]) -> Result<Vec<Entry>, ParseError> {
     }
     let body = raw.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(raw);
     let mut out: Vec<Entry> = Vec::new();
-    for (idx, raw_line) in body
-        .split(|&b| b == b'\n' || b == b'\r')
-        .enumerate()
-    {
-        let line = idx as u32 + 1;
-        let Ok(text) = core::str::from_utf8(raw_line) else {
-            return Err(ParseError::InvalidUtf8 { line });
-        };
-        let t = trim_ascii_ws(text);
-        if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
-            continue;
+    let mut line = 1u32;
+    let mut i = 0usize;
+    while i <= body.len() {
+        let mut j = i;
+        while j < body.len() && body[j] != b'\n' && body[j] != b'\r' {
+            j += 1;
         }
-        let (key, value) = match t.split_once('=') {
-            Some((k, v)) => (
-                trim_ascii_ws(k),
-                Some(trim_ascii_ws(v).to_string()),
-            ),
-            None => (t, None),
-        };
-        if key.is_empty() {
-            return Err(ParseError::BadSyntax {
-                line,
-                why: "empty key".to_string(),
-            });
+        parse_line(&body[i..j], line, &mut out)?;
+        if j >= body.len() {
+            break;
         }
-        if !key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return Err(ParseError::BadSyntax {
-                line,
-                why: format!(
-                    "bad key syntax '{key}' (allowed: A-Z a-z 0-9 _ -)"
-                ),
-            });
+        // CRLF is ONE line break; lone CR / lone LF also terminate a line.
+        if body[j] == b'\r' && body.get(j + 1) == Some(&b'\n') {
+            j += 1;
         }
-        if !REPEATABLE_KEYS.contains(&key) && out.iter().any(|e| e.key == key) {
-            return Err(ParseError::DuplicateKey {
-                line,
-                key: key.to_string(),
-            });
-        }
-        out.push(Entry {
-            key: key.to_string(),
-            value,
-            line,
-        });
+        i = j + 1;
+        line += 1;
     }
     Ok(out)
+}
+
+fn parse_line(raw_line: &[u8], line: u32, out: &mut Vec<Entry>) -> Result<(), ParseError> {
+    let Ok(text) = core::str::from_utf8(raw_line) else {
+        return Err(ParseError::InvalidUtf8 { line });
+    };
+    let t = trim_ascii_ws(text);
+    if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+        return Ok(());
+    }
+    let (key, value) = match t.split_once('=') {
+        Some((k, v)) => (
+            trim_ascii_ws(k),
+            Some(trim_ascii_ws(v).to_string()),
+        ),
+        None => (t, None),
+    };
+    if key.is_empty() {
+        return Err(ParseError::BadSyntax {
+            line,
+            why: "empty key".to_string(),
+        });
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(ParseError::BadSyntax {
+            line,
+            why: format!(
+                "bad key syntax '{key}' (allowed: A-Z a-z 0-9 _ -)"
+            ),
+        });
+    }
+    if !REPEATABLE_KEYS.contains(&key) && out.iter().any(|e| e.key == key) {
+        return Err(ParseError::DuplicateKey {
+            line,
+            key: key.to_string(),
+        });
+    }
+    out.push(Entry {
+        key: key.to_string(),
+        value,
+        line,
+    });
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -176,11 +192,12 @@ pub enum LogCommit {
 }
 
 /// Reconnect family: `On` = native-GOP rebuild, `Off` = dark handoff.
-/// Default is `On` EXCEPT when a rebar arm is active (the pair + any GOP
-/// reconnect is the proven Code 12 family - the loader then defaults to
-/// the dark handoff without asking; rebar_gop remains the explicit
-/// opt-in for that ablation shape). The legacy recursive-reconnect path
-/// and its marker trio were retired 2026-11-25.
+/// Default is `On` for every boot including rebar arms (the combined
+/// rebar_then_tx flow rebuilds once at the TX tail; the intermediate
+/// rebuild is skipped; `reconnect = off` opts out globally, and the
+/// rebar-only arm also honors `rebar_gop = false`).
+/// The legacy recursive-reconnect path and its marker trio were retired
+/// 2026-11-25.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reconnect {
     /// Native-GOP rebuild on the gates the loader already applies.
@@ -248,6 +265,11 @@ pub enum RebarRoute {
 pub enum RebarSetting {
     Read,
     Scan,
+    /// Ini-only automatic pair: the loader reads this card's usable FB
+    /// size and picks the smallest power-of-two ReBAR rung covering it
+    /// (select = advertise top = that rung). Resolution failure is a
+    /// zero-write refusal, never a guessed default.
+    Auto,
     Pair { select: u32, advertise: u32 },
 }
 
@@ -292,6 +314,20 @@ pub enum AcpiPatchMethod {
     ArmSeg,
 }
 
+/// Stage B reallocation policy (`rebar_realloc = <mode>`, ini-only):
+/// - `ShiftOnly`: only InPlace / Move inside the live parent window
+///   (find a size-aligned hole, zero bridge-window writes); refuse if
+///   the demand cannot fit without expanding any parent window.
+/// - `BestEffort`: full automatic ladder: InPlace -> Move -> Expand with
+///   the validated host-decode ceiling (EFI prefetchable descriptors or
+///   evaluated `_CRS` High/Medium pool, or a validated `rebar_place_at`
+///   pin), relocating siblings and growing parent windows as needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebarRealloc {
+    ShiftOnly,
+    BestEffort,
+}
+
 /// Everything the ini said, in typed form. `None`/`false`/empty means
 /// "key not set" - the loader then falls back to the marker file, and the
 /// conflict check has already guaranteed the two never overlap.
@@ -321,8 +357,11 @@ pub struct Resolved {
     pub ebs_selftest: bool,
     pub host_probe: bool,
     pub gop_no_reorder: bool,
-    pub rebar_gop: bool,
-    pub rebar_then_tx: bool,
+    /// Tri-state (`None` = key absent, `Some(true/false)` = explicit):
+    /// the loader defaults both ON for an active ReBAR pair/auto arm and
+    /// OFF for read/scan; explicit `= false` opts out.
+    pub rebar_gop: Option<bool>,
+    pub rebar_then_tx: Option<bool>,
     pub no_asset_cache: bool,
     /// `Some` = armed; the WPR-geometry family (small/big).
     pub wpr: Option<Wpr>,
@@ -349,16 +388,15 @@ pub struct Resolved {
     /// Optional 4-char caller NameSeg list for `acpi_patch_method =
     /// arm_seg`. Empty = automatic call-graph caller selection.
     pub arm_seg: Vec<String>,
-    /// Stage B experimental arm: allow in-window BAR/bridge placement.
-    pub rebar_place: bool,
-    /// Stage B expansion tier (ini-only by design: the parent-bridge
-    /// window write is a bigger surface than the `\tx-rebar-place.txt`
-    /// move tier, so it stays off the marker-file fast path).
-    pub rebar_expand: bool,
+    /// Stage B reallocation policy (ini-only by design): `shift-only` or
+    /// `best-effort` (see `RebarRealloc`).
+    pub rebar_realloc: Option<RebarRealloc>,
     /// Operator-asserted Stage B ceiling pool `<hexbase>/<hexlen>`
-    /// (ini-only; implies the place+expand arms). Only pin a window
-    /// proven in-system (`ssdiag --platform-window`) - asserting decode
-    /// the hardware does not have places BAR1 into a black hole.
+    /// (ini-only; implies best-effort Stage B). Only pin a window proven
+    /// in-system (`ssdiag --platform-window`) - asserting decode the
+    /// hardware does not have places BAR1 into a black hole. Incompatible
+    /// with `rebar_realloc = shift-only` (a ceiling only matters when
+    /// expansion is allowed).
     pub rebar_place_at: Option<(u64, u64)>,
     /// Diagnostic: force-skip the tx-rebar divisibility/floor guard
     /// (`\tx-rebar-force.txt`). This includes the D#324 floor==0 shape;
@@ -399,11 +437,10 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar" => &["\\tx-rebar.txt", "\\tx-rebar-read.txt", "\\tx-rebar-scan.txt"],
         "rebar_route" => &["\\tx-rebar-ecam.txt"],
         "rebar_gop" => &["\\tx-rebar-gop.txt"],
-        "rebar_then_tx" => &["\\tx-rebar-then-tx.txt"],
-        "rebar_place" => &["\\tx-rebar-place.txt"],
+        "rebar_then_tx" => &["\\tx-rebar-then-tx.txt", "\\tx-rebar-only.txt"],
         // Ini-only arms on purpose (the agitate_stage precedent): no
-        // marker-file fast path for the expansion surface.
-        "rebar_expand" => &[],
+        // marker-file fast path for the Stage B reallocation policy.
+        "rebar_realloc" => &[],
         "rebar_place_at" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
@@ -546,7 +583,7 @@ fn parse_place_at(v: &str, line: u32, errs: &mut Vec<String>) -> Option<(u64, u6
 
 /// Left side of `rebar = <target>/<advertise>`: `0` (do not write the
 /// select), a decimal size_idx 1..=19, or a size token (`512MB`, `2GB`,
-/// `32GB`) converted to its exact `1 MiB << idx` index.
+/// `32GB`) converted to its exact `1 MiB << idx` size index (`2^idx MiB`).
 fn parse_rebar_select(text: &str) -> Result<u32, String> {
     if text == "0" {
         return Ok(0);
@@ -577,8 +614,13 @@ fn parse_rebar_select(text: &str) -> Result<u32, String> {
 }
 
 /// Right side of `rebar = <target>/<advertise>`: `0` (do not write the
-/// advertise field), a decimal field 1..=15, or the advertised top size
-/// (`128MB`..=`2TB`, e.g. `32GB` -> field 9, `2GB` -> field 5).
+/// advertise field), a decimal hardware field 1..=15, or the advertised
+/// top size (`128MB`..=`2TB`, e.g. `32GB` -> field 9, `2GB` -> field 5).
+/// The hardware field `n` maps to top size `2^(n+6) MiB` (`top_idx =
+/// n + 6`); a human-readable token is the already-converted top size,
+/// so `15/9` == `32GB/32GB` - do NOT convert field 9 via the select-side
+/// `2^idx MiB` rule into `512MB` (`2^9 MiB` is select idx 9; writing
+/// `32GB/512MB` would mean advertise field 3, a 512 MiB top).
 fn parse_rebar_advertise(text: &str) -> Result<u32, String> {
     if text == "0" {
         return Ok(0);
@@ -676,6 +718,13 @@ pub fn resolve(
                 ));
             }
         }
+        if matches!(e.key.as_str(), "rebar_place" | "rebar_expand") {
+            errs.push(format!(
+                "{INI_PATH} line {}: key '{}' was removed/renamed - use 'rebar_realloc = shift-only|best-effort' (old keys are refused, zero GPU writes)",
+                e.line, e.key
+            ));
+            continue;
+        }
         match e.key.as_str() {
             "output" => {
                 r.output = enum_value(e, &["normal", "quiet", "ultrafast"], &mut errs).map(
@@ -751,10 +800,16 @@ pub fn resolve(
             "ebs_selftest" => r.ebs_selftest = flag_value(e, &mut errs).unwrap_or(false),
             "host_probe" => r.host_probe = flag_value(e, &mut errs).unwrap_or(false),
             "gop_no_reorder" => r.gop_no_reorder = flag_value(e, &mut errs).unwrap_or(false),
-            "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs).unwrap_or(false),
-            "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs).unwrap_or(false),
-            "rebar_place" => r.rebar_place = flag_value(e, &mut errs).unwrap_or(false),
-            "rebar_expand" => r.rebar_expand = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs),
+            "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs),
+            "rebar_realloc" => {
+                r.rebar_realloc = enum_value(e, &["shift-only", "best-effort"], &mut errs)
+                    .map(|s| match s {
+                        "shift-only" => RebarRealloc::ShiftOnly,
+                        "best-effort" => RebarRealloc::BestEffort,
+                        _ => unreachable!("enum_value only returns listed values"),
+                    });
+            }
             "rebar_place_at" => {
                 r.rebar_place_at = need_value(e, &mut errs)
                     .and_then(|v| parse_place_at(v, e.line, &mut errs));
@@ -783,6 +838,12 @@ pub fn resolve(
                 });
             }
             "acpi_patch_method" => {
+                if method_key_seen {
+                    errs.push(format!(
+                        "{INI_PATH} line {}: key 'acpi_patch_method' set twice",
+                        e.line
+                    ));
+                }
                 method_key_seen = true;
                 if let Some(v) = need_value(e, &mut errs) {
                     if v == "full_nop" {
@@ -810,6 +871,12 @@ pub fn resolve(
                 }
             }
             "arm_seg" => {
+                if arm_seg_key_seen {
+                    errs.push(format!(
+                        "{INI_PATH} line {}: key 'arm_seg' set twice",
+                        e.line
+                    ));
+                }
                 arm_seg_key_seen = true;
                 if inline_arm_seg_seen {
                     errs.push(format!(
@@ -873,6 +940,7 @@ pub fn resolve(
                 r.rebar = v.and_then(|v| match v {
                     "read" => Some(RebarSetting::Read),
                     "scan" => Some(RebarSetting::Scan),
+                    "auto" => Some(RebarSetting::Auto),
                     _ => {
                         // Grammar is ALWAYS "<target>/<advertise>"; each
                         // side is either a size_idx (target 0..=19,
@@ -884,7 +952,7 @@ pub fn resolve(
                         // ("9/", "/9") forms are refused.
                         let Some((s, a)) = v.split_once('/') else {
                             errs.push(format!(
-                                "{INI_PATH} line {}: rebar wants 'read', 'scan' or '<target>/<advertise>' (size_idx or sizes like 2GB/32GB; 0 = don't write that side, e.g. '{v}/0' or '0/0'), got '{v}'",
+                                "{INI_PATH} line {}: rebar wants 'read', 'scan', 'auto' or '<target>/<advertise>' (size_idx or sizes like 2GB/32GB; 0 = don't write that side, e.g. '{v}/0' or '0/0'), got '{v}'",
                                 e.line
                             ));
                             return None;
@@ -944,6 +1012,19 @@ pub fn resolve(
     {
         errs.push(format!(
             "{INI_PATH}: 'arm_seg' conflicts with acpi_patch_method = full_nop - remove arm_seg or set acpi_patch_method = arm_seg"
+        ));
+    }
+    if (method_key_seen || arm_seg_key_seen)
+        && matches!(r.acpi_patch, Some(AcpiTier::Scan) | Some(AcpiTier::Patch))
+    {
+        warnings.push(format!(
+            "{INI_PATH}: acpi_patch_method/arm_seg only apply to descriptor-free all/d3/gc6 tiers - ignored for acpi_patch = {:?}",
+            r.acpi_patch
+        ));
+    }
+    if r.rebar_place_at.is_some() && r.rebar_realloc == Some(RebarRealloc::ShiftOnly) {
+        errs.push(format!(
+            "{INI_PATH}: 'rebar_place_at' supplies an expansion ceiling and conflicts with rebar_realloc = shift-only - use rebar_realloc = best-effort (or drop rebar_place_at)"
         ));
     }
     if errs.is_empty() {
@@ -1042,6 +1123,21 @@ mod tests {
     }
 
     #[test]
+    fn rebar_combined_arms_are_tri_state() {
+        // Absent = None (loader applies the pair-arm default ON).
+        let r = resolve_ok("rebar = auto\n");
+        assert_eq!(r.rebar_gop, None);
+        assert_eq!(r.rebar_then_tx, None);
+        // Bare / true / false are all preserved distinctly.
+        assert_eq!(resolve_ok("rebar_gop\n").rebar_gop, Some(true));
+        assert_eq!(resolve_ok("rebar_gop = false\n").rebar_gop, Some(false));
+        assert_eq!(resolve_ok("rebar_then_tx\n").rebar_then_tx, Some(true));
+        assert_eq!(resolve_ok("rebar_then_tx = false\n").rebar_then_tx, Some(false));
+        assert!(!resolve_err("rebar_gop = maybe").is_empty());
+        assert!(!resolve_err("rebar_then_tx = maybe").is_empty());
+    }
+
+    #[test]
     fn preserve_log_flag() {
         let r = resolve_ok("preserve_log\n");
         assert!(r.preserve_log);
@@ -1094,6 +1190,9 @@ mod tests {
     fn rebar_shapes() {
         assert_eq!(resolve_ok("rebar = read").rebar, Some(RebarSetting::Read));
         assert_eq!(resolve_ok("rebar = scan").rebar, Some(RebarSetting::Scan));
+        assert_eq!(resolve_ok("rebar = auto").rebar, Some(RebarSetting::Auto));
+        assert!(!resolve_err("rebar = AUTO").is_empty());
+        assert!(!resolve_err("rebar = auto/32GB").is_empty());
         assert_eq!(
             resolve_ok("rebar = 11/9").rebar,
             Some(RebarSetting::Pair { select: 11, advertise: 9 })
@@ -1129,6 +1228,13 @@ mod tests {
             resolve_ok("rebar = 32GB/32GB").rebar,
             Some(RebarSetting::Pair { select: 15, advertise: 9 })
         );
+        // Advertise field conversion is top_idx - 6: field 9 is 32 GiB
+        // (2^(9+6) MiB), not the select-side 2^9 MiB = 512 MiB. Writing
+        // 512MB on the right is a different (wrong) shape: field 3.
+        assert_eq!(
+            resolve_ok("rebar = 32GB/512MB").rebar,
+            Some(RebarSetting::Pair { select: 15, advertise: 3 })
+        );
         assert_eq!(
             resolve_ok("rebar = 2GB/32GB").rebar,
             Some(RebarSetting::Pair { select: 11, advertise: 9 })
@@ -1161,29 +1267,54 @@ mod tests {
     }
 
     #[test]
-    fn rebar_place_and_force_shapes() {
-        assert!(resolve_ok("rebar_place").rebar_place);
-        assert!(resolve_ok("rebar_place = true").rebar_place);
-        assert!(!resolve_ok("rebar_place = false").rebar_place);
+    fn rebar_force_shapes_and_removed_keys() {
         assert!(resolve_ok("rebar_force").rebar_force);
         assert!(resolve_ok("rebar_force = true").rebar_force);
         assert!(!resolve_ok("rebar_force = false").rebar_force);
         // unknown values are refusals, not silent defaults
-        assert!(!resolve_err("rebar_place = perhaps").is_empty());
         assert!(!resolve_err("rebar_force = perhaps").is_empty());
+        // rebar_place / rebar_expand were removed or renamed: explicit
+        // refusals (never silently fall back to the bare Stage A pair).
+        for old in ["rebar_place", "rebar_place = true", "rebar_expand", "rebar_expand = true"] {
+            let errs = resolve_err(old);
+            assert!(
+                errs.iter().any(|s| s.contains("rebar_realloc")),
+                "old key {old:?} must point at rebar_realloc: {errs:?}"
+            );
+        }
+        assert_eq!(markers_for("rebar_place"), &[] as &[&str]);
+        assert_eq!(markers_for("rebar_expand"), &[] as &[&str]);
         // rebar_fit was removed: the key is now an unsupported-key warning
         // (no effect) and its marker no longer conflicts with anything.
         assert_eq!(markers_for("rebar_fit"), &[] as &[&str]);
     }
 
     #[test]
-    fn rebar_expand_and_place_at_shapes() {
-        // rebar_expand: ini-only boolean tier (no marker fast path).
-        assert!(resolve_ok("rebar_expand").rebar_expand);
-        assert!(resolve_ok("rebar_expand = true").rebar_expand);
-        assert!(!resolve_ok("rebar_expand = false").rebar_expand);
-        assert!(!resolve_err("rebar_expand = perhaps").is_empty());
-        assert_eq!(markers_for("rebar_expand"), &[] as &[&str]);
+    fn rebar_realloc_and_place_at_shapes() {
+        // rebar_realloc: ini-only enum (no marker fast path).
+        assert_eq!(
+            resolve_ok("rebar_realloc = shift-only").rebar_realloc,
+            Some(RebarRealloc::ShiftOnly)
+        );
+        assert_eq!(
+            resolve_ok("rebar_realloc = best-effort").rebar_realloc,
+            Some(RebarRealloc::BestEffort)
+        );
+        assert!(resolve_ok("rebar = 11/9").rebar_realloc.is_none());
+        for bad in [
+            "rebar_realloc",
+            "rebar_realloc = true",
+            "rebar_realloc = shift+expand",
+            "rebar_realloc = perhaps",
+        ] {
+            assert!(!resolve_err(bad).is_empty(), "{bad:?} must be refused");
+        }
+        assert_eq!(markers_for("rebar_realloc"), &[] as &[&str]);
+        // A pinned ceiling only matters when expansion is allowed.
+        assert!(!resolve_err("rebar_realloc = shift-only\nrebar_place_at = 128GB/64GB\n").is_empty());
+        let ok = resolve_ok("rebar_realloc = best-effort\nrebar_place_at = 128GB/64GB\n");
+        assert_eq!(ok.rebar_realloc, Some(RebarRealloc::BestEffort));
+        assert!(ok.rebar_place_at.is_some());
         // rebar_place_at: pinned ceiling pool, 0x hex bytes or human GB/MB.
         assert_eq!(
             resolve_ok("rebar_place_at = 0x2000000000/0x800000000").rebar_place_at,
@@ -1208,6 +1339,16 @@ mod tests {
         assert_eq!(
             resolve_ok("rebar_place_at = 512MB/2GB").rebar_place_at,
             Some((0x2000_0000, 0x8000_0000))
+        );
+        // The ceiling is a range, not an aperture: non-power-of-two
+        // lengths (48GB) are valid as long as a size-aligned hole fits.
+        assert_eq!(
+            resolve_ok("rebar_place_at = 128GB/48GB").rebar_place_at,
+            Some((128u64 << 30, 48u64 << 30))
+        );
+        assert_eq!(
+            resolve_ok("rebar_place_at = 0x2000000000/0xC00000000").rebar_place_at,
+            Some((0x2000_0000_00, 0xc_0000_0000))
         );
         assert_eq!(resolve_ok("rebar = read").rebar_place_at, None);
         assert_eq!(markers_for("rebar_place_at"), &[] as &[&str]);
@@ -1291,6 +1432,94 @@ mod tests {
     }
 
     #[test]
+    fn crlf_line_numbers_match_lf() {
+        let es = entries("# c1\r\n; c2\r\n\r\nrelock\r\nno_log\r\n");
+        assert_eq!(es.len(), 2);
+        assert_eq!(es[0].key, "relock");
+        assert_eq!(es[0].line, 4);
+        assert_eq!(es[1].key, "no_log");
+        assert_eq!(es[1].line, 5);
+        assert!(matches!(
+            parse(b"relock\r\nbad key\r\n"),
+            Err(ParseError::BadSyntax { line: 2, .. })
+        ));
+        assert!(matches!(
+            parse(b"relock\r\nrelock\r\n"),
+            Err(ParseError::DuplicateKey { line: 2, key }) if key == "relock"
+        ));
+    }
+
+    #[test]
+    fn acpi_patch_method_duplicate_conflicts_and_tier_warnings() {
+        // Duplicate lines are refused at parse with the real (CRLF-aware)
+        // line number; resolve keeps the same guard for direct callers.
+        assert!(matches!(
+            parse(b"acpi_patch_method = full_nop\r\nacpi_patch_method = arm_seg\r\n"),
+            Err(ParseError::DuplicateKey { line: 2, key }) if key == "acpi_patch_method"
+        ));
+        assert!(matches!(
+            parse(b"arm_seg = _OSC\r\narm_seg = VDOF\r\n"),
+            Err(ParseError::DuplicateKey { line: 2, key }) if key == "arm_seg"
+        ));
+        let direct = StdVec::from([
+            Entry {
+                key: "acpi_patch_method".to_string(),
+                value: Some("full_nop".to_string()),
+                line: 1,
+            },
+            Entry {
+                key: "acpi_patch_method".to_string(),
+                value: Some("arm_seg".to_string()),
+                line: 2,
+            },
+        ]);
+        let mut w = StdVec::new();
+        let errs = resolve(&direct, &mut no_markers, &mut w).expect_err("duplicate refused");
+        assert!(errs.iter().any(|e| e.contains("line 2") && e.contains("set twice")));
+
+        // Conflicting shapes remain refusals.
+        assert!(!resolve_err("acpi_patch_method = full_nop\narm_seg = _OSC").is_empty());
+        assert!(!resolve_err(
+            "acpi_patch_method = arm_seg:_OSC\narm_seg = VDOF"
+        )
+        .is_empty());
+        assert!(!resolve_err(
+            "arm_seg = VDOF\nacpi_patch_method = arm_seg:_OSC"
+        )
+        .is_empty());
+
+        // Method/arm_seg keys only govern descriptor-free tiers: scan and
+        // patch warn, all/d3/gc6 stay quiet.
+        for raw in [
+            "acpi_patch = scan\nacpi_patch_method = arm_seg\n",
+            "acpi_patch = scan\narm_seg = _OSC\n",
+            "acpi_patch = patch\nacpi_patch_method = full_nop\n",
+            "acpi_patch = patch\narm_seg = _OSC\n",
+        ] {
+            let mut ws = StdVec::new();
+            let es = entries(raw);
+            resolve(&es, &mut no_markers, &mut ws).expect("resolves with warning");
+            assert!(
+                ws.iter().any(|s| s.contains("only apply to descriptor-free")),
+                "expected tier warning for {raw:?}, got {ws:?}"
+            );
+        }
+        for raw in [
+            "acpi_patch = all\nacpi_patch_method = arm_seg\n",
+            "acpi_patch = d3\narm_seg = _OSC\n",
+            "acpi_patch = gc6\nacpi_patch_method = arm_seg\n",
+        ] {
+            let mut ws = StdVec::new();
+            let es = entries(raw);
+            resolve(&es, &mut no_markers, &mut ws).expect("resolves quietly");
+            assert!(
+                !ws.iter().any(|s| s.contains("only apply to descriptor-free")),
+                "unexpected tier warning for {raw:?}: {ws:?}"
+            );
+        }
+    }
+
+    #[test]
     fn acpi_dump_arm_removed() {
         // The old tx.ini key is now an unknown key (warning, ignored);
         // its marker is no longer in any conflict map; scan carries the
@@ -1305,6 +1534,18 @@ mod tests {
     }
 
     // ---- resolver: conflicts -----------------------------------------
+
+    #[test]
+    fn rebar_only_marker_conflicts_with_combined_key() {
+        // \tx-rebar-only.txt is the marker spelling of rebar_then_tx = false
+        // (the explicit rebar-only control arm); setting the ini key too is
+        // a double-set refusal, same as the other marker twins.
+        let es = entries("rebar_then_tx = false\n");
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-rebar-only.txt";
+        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-rebar-only.txt")));
+    }
 
     #[test]
     fn rebar_force_conflicts_with_marker() {

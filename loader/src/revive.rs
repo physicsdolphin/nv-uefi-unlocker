@@ -166,23 +166,47 @@ pub fn revive_dead_slots(gpus: &[FoundGpu]) -> alloc::vec::Vec<FoundGpu> {
         // its current bus numbering says. Bus containment is the fallback
         // for handles without readable paths.
         let (p, _renumbered) = {
-            let mut found: Option<(&Port, bool)> = None;
+            let mut path_best: Option<(&Port, bool, usize)> = None;
+            let mut bus_best: Option<&Port> = None;
             for p in ports.iter() {
+                // Same segment only: bus numbers and device-path prefixes
+                // are per-segment and can collide across host bridges.
+                if p.loc.0 != d.loc.0 {
+                    continue;
+                }
                 let path_match = match (&p.path, crate::tx_detach::device_path_bytes(d.handle)) {
                     (Some(pp), Some(dp)) => crate::tx_detach::path_belongs_to(pp, &dp),
                     _ => false,
                 };
                 let bus_match =
-                    p.loc.0 == d.loc.0 && d.loc.1 >= p.sec as usize && d.loc.1 <= p.sub as usize;
+                    d.loc.1 >= p.sec as usize && d.loc.1 <= p.sub as usize;
                 if path_match {
-                    found = Some((p, !bus_match));
-                    break;
+                    // Multi-hop topologies: both a root port and a deeper
+                    // bridge can prefix the dead function's path. The
+                    // IMMEDIATE parent is the longest matching path (same
+                    // rule as gop_order::parent_pci_of); first-match would
+                    // act on the outer ancestor instead.
+                    let plen = p.path.as_ref().map(|v| v.len()).unwrap_or(0);
+                    if path_best.is_none_or(|(_, _, best)| plen > best) {
+                        path_best = Some((p, !bus_match, plen));
+                    }
                 }
-                if bus_match && found.is_none() {
-                    found = Some((p, false));
+                if bus_match {
+                    // Nested bridge ranges: the deepest covering bridge has
+                    // the highest secondary bus number.
+                    let better = bus_best.is_none_or(|b| {
+                        (p.sec, core::cmp::Reverse(p.sub))
+                            > (b.sec, core::cmp::Reverse(b.sub))
+                    });
+                    if better {
+                        bus_best = Some(p);
+                    }
                 }
             }
-            match found {
+            match path_best
+                .map(|(p, rev, _)| (p, rev))
+                .or_else(|| bus_best.map(|p| (p, false)))
+            {
                 Some(pair) => pair,
                 None => {
                     info!(
@@ -377,7 +401,13 @@ pub fn revive_dead_slots(gpus: &[FoundGpu]) -> alloc::vec::Vec<FoundGpu> {
                     info!(
                         "SLOT-REVIVE: lever 3 SECONDARY BUS RESET - the transaction proceeds this boot only if the BAR bookkeeping restores (see below)"
                     );
-                    sbr_cycle(&port);
+                    if !sbr_cycle(&port) {
+                        info!(
+                            "SLOT-REVIVE: SBR BCR readback UNVERIFIED - excluding the slot from this boot's transaction and stopping the ladder for it"
+                        );
+                        sbr_slots.push(d.loc);
+                        break;
+                    }
                 }
                 ReviveLever::NoneHealthy | ReviveLever::NoneRelocated => break,
             }
@@ -489,49 +519,81 @@ fn restore_bars_from_bookkeeping(handle: Handle) -> bool {
         return false;
     };
     let mut restored = 0usize;
-    let mut i = 0u8;
-    while i < 6 {
-        match g.get_bar_attributes(i) {
-            Some((res_type, base, _len, gran)) if base != 0 => {
-                let off = 0x10 + (i as u32) * 4;
-                g.cfg_write_u32(off, base as u32);
-                let rb = g.config_read_u32(off);
-                info!(
-                    "SLOT-REVIVE: BAR{i} restored base={base:#x} len={_len:#x} type={res_type} gran={gran} (readback {rb:#010x}){}",
-                    if rb == base as u32 { "" } else { " MISMATCH" }
-                );
-                if rb != base as u32 {
-                    return false;
-                }
-                restored += 1;
-                // A 64-bit BAR consumes the next config dword as its upper
-                // half - write it (the descriptor's granularity says which)
-                // and skip the slot in this loop.
-                if gran == 64 {
-                    let hi = (base >> 32) as u32;
-                    g.cfg_write_u32(off + 4, hi);
-                    let rb_hi = g.config_read_u32(off + 4);
-                    info!(
-                        "SLOT-REVIVE: BAR{i} upper half {hi:#010x} (readback {rb_hi:#010x}){}",
-                        if rb_hi == hi { "" } else { " MISMATCH" }
-                    );
-                    if rb_hi != hi {
-                        return false;
-                    }
-                    i += 1; // the consumed upper slot
-                }
-            }
-            _ => info!("SLOT-REVIVE: BAR{i}: no bookkeeping (unassigned or unsupported)"),
+    let mut cfg_off = 0x10u32; // config dword of the current logical BAR
+    for i in 0u8..6 {
+        let Some((res_type, base, len, gran)) = g.get_bar_attributes(i) else {
+            let live = g.config_read_u32(cfg_off);
+            let is_io = live & 1 == 1;
+            let is_64 = !is_io && (live & 0x6) == 0x4;
+            info!(
+                "SLOT-REVIVE: BAR{i}: no bookkeeping at cfg {cfg_off:#x} (live={live:#010x}, {})",
+                if is_64 { "64-bit slot" } else { "32-bit slot" }
+            );
+            cfg_off += if is_64 { 8 } else { 4 };
+            continue;
+        };
+        if base == 0 {
+            // Unassigned logical BAR still occupies its config dword(s).
+            let live = g.config_read_u32(cfg_off);
+            let is_io = res_type == 1 || live & 1 == 1;
+            let is_64 = !is_io && (gran == 64 || (live & 0x6) == 0x4);
+            cfg_off += if is_64 { 8 } else { 4 };
+            continue;
         }
-        i += 1;
+        let live = g.config_read_u32(cfg_off);
+        let is_io = res_type == 1 || live & 1 == 1;
+        // Preserve the hardwired type nibble where config still exposes it;
+        // after an SBR the low type bits may be the only readable residue.
+        let mut flags = live & 0xf;
+        if is_io {
+            flags = (flags & !0x3) | 0x1;
+        } else {
+            flags &= !0x1;
+            if gran == 64 || (live & 0x6) == 0x4 {
+                flags = (flags & !0x6) | 0x4;
+            }
+        }
+        let is_64 = !is_io && (gran == 64 || (live & 0x6) == 0x4);
+        let lo = (base as u32 & !0xf) | flags;
+        if is_64 {
+            let hi = (base >> 32) as u32;
+            g.cfg_write_u32(cfg_off + 4, hi);
+            let rb_hi = g.config_read_u32(cfg_off + 4);
+            info!(
+                "SLOT-REVIVE: BAR{i} upper half at cfg {:#x} wrote {hi:#010x} (readback {rb_hi:#010x}){}",
+                cfg_off + 4,
+                if rb_hi == hi { "" } else { " MISMATCH" }
+            );
+            if rb_hi != hi {
+                return false;
+            }
+        }
+        g.cfg_write_u32(cfg_off, lo);
+        let rb = g.config_read_u32(cfg_off);
+        // Compare the base bits and width/IO class, not the hardwired
+        // prefetch/type nibble (writing bit3 is ignored by the device).
+        let base_ok = (rb & 0xffff_fff0) == (base as u32 & 0xffff_fff0);
+        let type_ok = if is_io { rb & 1 == 1 } else { rb & 1 == 0 };
+        let ok = base_ok && type_ok;
+        info!(
+            "SLOT-REVIVE: BAR{i} restored at cfg {:#x} base={base:#x} len={len:#x} type={res_type} gran={gran} wrote={lo:#010x} (readback {rb:#010x}){}",
+            cfg_off,
+            if ok { "" } else { " MISMATCH" }
+        );
+        if !ok {
+            return false;
+        }
+        restored += 1;
+        cfg_off += if is_64 { 8 } else { 4 };
     }
     if restored == 0 {
         info!("SLOT-REVIVE: BAR restore: bookkeeping returned nothing usable");
         return false;
     }
-    g.cfg_write_u16(0x04, 0x0007); // IO|MEM|BME - the claim's own value
+    let cmd = g.config_read_u16(0x04);
+    g.cfg_write_u16(0x04, cmd | 0x0007); // IO|MEM|BME - the claim's own value
     let cmd_rb = g.config_read_u16(0x04);
-    info!("SLOT-REVIVE: command armed 0x0007 (readback {cmd_rb:#06x})");
+    info!("SLOT-REVIVE: command armed {:#06x} (readback {cmd_rb:#06x})", cmd | 0x0007);
     cmd_rb & 0x0007 == 0x0007 && restored > 0
 }
 
@@ -539,16 +601,29 @@ fn restore_bars_from_bookkeeping(handle: Handle) -> bool {
 /// verify by readback, hold 100 ms, de-assert, wait 2 s for the retrain
 /// (PCIe/CEM convention). The LTSSM restarts from Detect - which also
 /// clears a Link Disable and kicks a stuck L2/L3-Ready.
-fn sbr_cycle(port: &PciIo) {
+fn sbr_cycle(port: &PciIo) -> bool {
     let before = port.config_read_u16(0x3e);
     port.cfg_write_u16(0x3e, before | 0x40);
     let mid = port.config_read_u16(0x3e);
-    info!("SLOT-REVIVE: SBR asserted (bcr {before:#06x} -> {mid:#06x})");
-    boot::stall(Duration::from_millis(100));
+    let asserted = mid != 0xffff && (mid & 0x40) != 0;
+    info!(
+        "SLOT-REVIVE: SBR assert bcr {before:#06x} -> {mid:#06x}{}",
+        if asserted { "" } else { " READBACK MISMATCH (bit6 not set)" }
+    );
+    if asserted {
+        boot::stall(Duration::from_millis(100));
+    }
     port.cfg_write_u16(0x3e, before & !0x40);
     let after = port.config_read_u16(0x3e);
-    info!("SLOT-REVIVE: SBR de-asserted (bcr -> {after:#06x}); waiting 2 s for the link to retrain");
-    boot::stall(Duration::from_millis(2000));
+    let deasserted = after != 0xffff && (after & 0x40) == 0;
+    info!(
+        "SLOT-REVIVE: SBR de-assert bcr -> {after:#06x}{}; waiting 2 s for the link to retrain",
+        if deasserted { "" } else { " READBACK MISMATCH (bit6 still set)" }
+    );
+    if asserted && deasserted {
+        boot::stall(Duration::from_millis(2000));
+    }
+    asserted && deasserted
 }
 
 /// GPU-SBR (built into every rebar arm since 2026-11-25; the opt-in
@@ -578,13 +653,19 @@ fn sbr_cycle(port: &PciIo) {
 /// readable state, and its only future source is GetBarAttributes on the
 /// stale handle (implemented in `restore_bars_from_bookkeeping`).
 ///
-/// Returns true when the caller should continue the chain (reset + restore
-/// + MMIO sanity all verified); false when the post-reset device could not
-/// be verified alive with working MMIO (a reset device without verified
-/// life must not be transacted - readback is the only success criterion).
-/// On false the caller halts with the card freshly reset and nothing
-/// written.
-pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> bool {
+/// Outcome of the in-transaction GPU SBR. `Skipped` means no reset was
+/// attempted (no parent bridge / topology unavailable - chain may
+/// continue); `Verified` means reset + restore + MMIO sanity all read
+/// back clean; `Failed` means the device was reset or the reset state
+/// could not be verified and the caller must halt without handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SbrOutcome {
+    Skipped,
+    Verified,
+    Failed,
+}
+
+pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> SbrOutcome {
     info!(
         "GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)"
     );
@@ -631,38 +712,51 @@ pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> bool 
                 }
             }
         }
-        info!(
-            "GPU-SBR: bookkeeping cross-check - config {} logical BAR(s), bookkeeping {} entry(ies)",
-            cfg_entries.len(),
-            bk_entries.len()
-        );
+        if !crate::ultrafast() {
+            info!(
+                "GPU-SBR: bookkeeping cross-check - config {} logical BAR(s), bookkeeping {} entry(ies)",
+                cfg_entries.len(),
+                bk_entries.len()
+            );
+        }
         for (i, (cb, cg)) in cfg_entries.iter().enumerate() {
             match bk_entries.get(i) {
-                Some((bb, bg)) => info!(
-                    "GPU-SBR: bookkeeping BAR{i}: base={bb:#x} gran={bg} vs config base={cb:#x} gran={cg}{}",
-                    if *bb == *cb && *bg == *cg { " MATCH" } else { " MISMATCH" }
-                ),
+                Some((bb, bg)) => {
+                    let ok = *bb == *cb && *bg == *cg;
+                    if !crate::ultrafast() || !ok {
+                        info!(
+                            "GPU-SBR: bookkeeping BAR{i}: base={bb:#x} gran={bg} vs config base={cb:#x} gran={cg}{}",
+                            if ok { " MATCH" } else { " MISMATCH" }
+                        );
+                    }
+                }
                 None => info!(
                     "GPU-SBR: bookkeeping BAR{i}: missing (config has base={cb:#x} gran={cg})"
                 ),
             }
         }
-        for (i, (bb, bg)) in bk_entries.iter().enumerate().skip(cfg_entries.len()) {
-            info!("GPU-SBR: bookkeeping BAR{i}: extra entry base={bb:#x} gran={bg}");
+        if !crate::ultrafast() {
+            for (i, (bb, bg)) in bk_entries.iter().enumerate().skip(cfg_entries.len()) {
+                info!("GPU-SBR: bookkeeping BAR{i}: extra entry base={bb:#x} gran={bg}");
+            }
         }
     }
     // Location first (the card's PciIo is exclusively claimed here).
     let Some((seg, gpu_bus, _, _)) = gpu.pci.get_location() else {
-        info!("GPU-SBR: card location unavailable - skipping the experiment, chain continues");
-        return true;
+        info!("GPU-SBR: card location unavailable - SBR skipped, chain continues");
+        return SbrOutcome::Skipped;
     };
     // Find the parent port by secondary/subordinate containment (same walk
     // as BridgeMaster). All device-side access goes through `gpu`.
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {
-        info!("GPU-SBR: locate_handle_buffer failed - skipping the experiment, chain continues");
-        return true;
+        info!("GPU-SBR: locate_handle_buffer failed - SBR skipped, chain continues");
+        return SbrOutcome::Skipped;
     };
-    let mut parent: Option<Handle> = None;
+    // Nested bridges can all cover the GPU bus; the IMMEDIATE parent is
+    // the deepest one (highest secondary bus number, same selection rule
+    // as platform::chain_for). First-match could pick an upstream root
+    // complex whose reset does not reach the GPU port.
+    let mut parent: Option<(Handle, usize, usize, u8)> = None;
     for handle in handles.iter() {
         // Safety: GetProtocol, same as enumerate().
         let Ok(p) = (unsafe {
@@ -685,16 +779,20 @@ pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> bool 
         if gpu_bus < sec || gpu_bus > sub {
             continue;
         }
-        parent = Some(*handle);
-        info!(
-            "GPU-SBR: parent port {:04x}:{:02x}:{:02x}.{} (sec=0x{sec:02x} sub=0x{sub:02x})",
-            loc.0, loc.1, loc.2, loc.3
-        );
-        break;
+        let better = parent.is_none_or(|(_, bsec, bsub, _)| {
+            (sec, core::cmp::Reverse(sub)) > (bsec, core::cmp::Reverse(bsub))
+        });
+        if better {
+            parent = Some((*handle, sec, sub, loc.1 as u8));
+            info!(
+                "GPU-SBR: parent port {:04x}:{:02x}:{:02x}.{} (sec=0x{sec:02x} sub=0x{sub:02x})",
+                loc.0, loc.1, loc.2, loc.3
+            );
+        }
     }
-    let Some(ph) = parent else {
-        info!("GPU-SBR: no parent bridge found - skipping the experiment, chain continues");
-        return true;
+    let Some((ph, _sec, _sub, _last_bus)) = parent else {
+        info!("GPU-SBR: no parent bridge found - SBR skipped, chain continues");
+        return SbrOutcome::Skipped;
     };
     // Safety: GetProtocol, same as enumerate().
     let Ok(port) = (unsafe {
@@ -703,22 +801,29 @@ pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> bool 
             OpenProtocolAttributes::GetProtocol,
         )
     }) else {
-        info!("GPU-SBR: open parent port failed - skipping the experiment, chain continues");
-        return true;
+        info!("GPU-SBR: open parent port failed - SBR skipped, chain continues");
+        return SbrOutcome::Skipped;
     };
-    let diag = pci::read_port_diag(&port);
-    info!(
-        "GPU-SBR: pre-SBR port state - pmcsr={:?} lnkctl={:?} lnksta={:?} (D{} ldis={} LA={} spd=x{} w=x{})",
-        diag.pmcsr,
-        diag.lnkctl,
-        diag.lnksta,
-        (diag.pmcsr.unwrap_or(0) & 3) as u8,
-        diag.lnkctl.map(|v| v & 0x10 != 0).unwrap_or(false),
-        diag.lnksta.map(|v| v & 0x4000 != 0).unwrap_or(false),
-        (diag.lnksta.unwrap_or(0) & 0xf) as u8,
-        ((diag.lnksta.unwrap_or(0) >> 4) & 0x3f) as u8,
-    );
-    sbr_cycle(&port);
+    if !crate::ultrafast() {
+        let diag = pci::read_port_diag(&port);
+        info!(
+            "GPU-SBR: pre-SBR port state - pmcsr={:?} lnkctl={:?} lnksta={:?} (D{} ldis={} LA={} spd=x{} w=x{})",
+            diag.pmcsr,
+            diag.lnkctl,
+            diag.lnksta,
+            (diag.pmcsr.unwrap_or(0) & 3) as u8,
+            diag.lnkctl.map(|v| v & 0x10 != 0).unwrap_or(false),
+            diag.lnksta.map(|v| v & 0x4000 != 0).unwrap_or(false),
+            (diag.lnksta.unwrap_or(0) & 0xf) as u8,
+            ((diag.lnksta.unwrap_or(0) >> 4) & 0x3f) as u8,
+        );
+    }
+    if !sbr_cycle(&port) {
+        info!(
+            "GPU-SBR: SBR BCR readback UNVERIFIED - aborting the chain (reset state uncertain, nothing written)"
+        );
+        return SbrOutcome::Failed;
+    }
     // Reprobe through the claimed card: the device must answer config with
     // its own vendor ID.
     let vendor = gpu.pci.config_read_u16(0x00);
@@ -726,7 +831,7 @@ pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> bool 
         info!(
             "GPU-SBR: post-reset vendor read {vendor:#06x} (want 10de) - the device did not come back; aborting the chain (a reset device without verified life must not be transacted)"
         );
-        return false;
+        return SbrOutcome::Failed;
     }
     info!("GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config");
     // Restore BARs (baseline dwords 4..9 = offsets 0x10..0x24) + the ROM BAR
@@ -737,21 +842,36 @@ pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> bool 
         let v = baseline[i];
         gpu.pci.cfg_write_u32(off, v);
         let rb = gpu.pci.config_read_u32(off);
-        info!(
-            "GPU-SBR: cfg[{off:#04x}] restored {v:#010x} (readback {rb:#010x}){}",
-            if rb == v { "" } else { " MISMATCH" }
-        );
+        if !crate::ultrafast() || rb != v {
+            info!(
+                "GPU-SBR: cfg[{off:#04x}] restored {v:#010x} (readback {rb:#010x}){}",
+                if rb == v { "" } else { " MISMATCH" }
+            );
+        }
         if rb != v {
-            return false;
+            return SbrOutcome::Failed;
         }
     }
     gpu.pci.cfg_write_u32(0x30, baseline[12]);
-    gpu.pci.cfg_write_u16(0x04, baseline[1] as u16);
+    let rom_rb = gpu.pci.config_read_u32(0x30);
+    info!(
+        "GPU-SBR: ROM BAR restored {:#010x} (readback {rom_rb:#010x}){}",
+        baseline[12],
+        if rom_rb == baseline[12] { "" } else { " MISMATCH" }
+    );
+    if rom_rb != baseline[12] {
+        return SbrOutcome::Failed;
+    }
+    let want_cmd = baseline[1] as u16;
+    gpu.pci.cfg_write_u16(0x04, want_cmd);
     let cmd_rb = gpu.pci.config_read_u16(0x04);
     info!(
-        "GPU-SBR: command restored {:#06x} (readback {cmd_rb:#06x})",
-        baseline[1] as u16
+        "GPU-SBR: command restored {want_cmd:#06x} (readback {cmd_rb:#06x}){}",
+        if cmd_rb == want_cmd { "" } else { " MISMATCH" }
     );
+    if cmd_rb != want_cmd {
+        return SbrOutcome::Failed;
+    }
     boot::stall(Duration::from_millis(100));
     // The MMIO proof: BAR0 offset 0 must read the chip identity.
     let boot0 = gpu.read32(0);
@@ -761,6 +881,10 @@ pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> bool 
         boot0.unwrap_or(0xffff_ffff),
         if mmio_ok { "alive" } else { "NOT DECODING" }
     );
-    mmio_ok
+    if mmio_ok {
+        SbrOutcome::Verified
+    } else {
+        SbrOutcome::Failed
+    }
 }
 

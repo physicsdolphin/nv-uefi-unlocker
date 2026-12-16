@@ -162,6 +162,14 @@ pub fn init() {
             "\\tx-small-wpr.txt and \\tx-big-wpr.txt both present - the WPR geometry arms are mutually exclusive; remove one of the two"
         ));
     }
+    // Same marker-vs-marker rule for the combined ReBAR arm: the default
+    // rebar+tx arm pair and the explicit rebar-only control marker are
+    // mutually exclusive; both present is a config error.
+    if probe("\\tx-rebar-then-tx.txt") && probe("\\tx-rebar-only.txt") {
+        refusals.push(String::from(
+            "\\tx-rebar-then-tx.txt and \\tx-rebar-only.txt both present - the combined rebar+tx arm and the rebar-only control arm are mutually exclusive; remove one of the two",
+        ));
+    }
     // Safety: single-threaded boot services; init runs before all readers.
     unsafe {
         *STATE.0.get() = Some(State {
@@ -233,21 +241,70 @@ pub fn quiet() -> bool {
 /// Reconnect family, reduced to the one question the sites ask: skip the
 /// native-GOP rebuild (dark handoff - bootmgfw self-establishes its
 /// console) or run it. Precedence: explicit ini value, then the
-/// tx-no-reconnect marker, then the rebar-aware default - an ACTIVE rebar
-/// arm defaults to off (the rebar pair + any GOP reconnect is the proven
-/// Code 12 family: pci rebalances over the freshly enlarged BAR),
-/// everything else defaults to on. The legacy recursive-reconnect path
-/// and its marker trio were retired 2026-11-25 - see the removal note in
+/// tx-no-reconnect marker, then the default ON for every boot (rebar arms
+/// now default to bright handoff too; `reconnect = off` opts out globally,
+/// and on the rebar-only arm `rebar_gop = false` opts out too). The legacy recursive-reconnect path and
+/// its marker trio were retired 2026-11-25 - see the removal note in
 /// tx_detach.rs.
 #[cfg(feature = "diag")]
 pub fn reconnect_off() -> bool {
     if let Some(v) = ini().and_then(|r| r.reconnect) {
         return v == Reconnect::Off;
     }
-    if probe("\\tx-no-reconnect.txt") {
+    probe("\\tx-no-reconnect.txt")
+}
+
+/// True when the ReBAR setting will write a pair (explicit pair or the
+/// per-card `auto` resolution). Read/scan probes are not pair arms.
+#[cfg(feature = "diag")]
+fn rebar_pair_armed(setting: Option<RebarSetting>) -> bool {
+    match setting {
+        Some(RebarSetting::Auto) => true,
+        Some(RebarSetting::Pair { select, advertise }) => select != 0 || advertise != 0,
+        _ => false,
+    }
+}
+
+/// `rebar_then_tx` tri-state: explicit ini/marker wins, else ON for an
+/// active ReBAR pair/auto arm (the combined rebar+tx default) and OFF for
+/// read/scan probes. Bare marker/key = true; `rebar_then_tx = false` or
+/// the explicit rebar-only control marker `\tx-rebar-only.txt` opts out
+/// back to the rebar-only flow (same ReBAR pair/Stage B/GOP path, then
+/// handoff - no unlock transaction; the control arm for TX).
+#[cfg(feature = "diag")]
+pub fn rebar_then_tx(setting: Option<RebarSetting>) -> bool {
+    if let Some(v) = ini().and_then(|r| r.rebar_then_tx) {
+        return v;
+    }
+    if probe("\\tx-rebar-only.txt") {
+        return false;
+    }
+    if probe("\\tx-rebar-then-tx.txt") {
         return true;
     }
-    rebar().is_some()
+    rebar_pair_armed(setting)
+}
+
+/// `rebar_gop` tri-state: controls the rebar-only bright handoff after the
+/// pair readback (explicit ini/marker wins, else ON for an active ReBAR
+/// pair/auto arm and OFF for read/scan probes). In the combined default
+/// `rebar_then_tx` flow the intermediate rebuild is skipped - the ReBAR
+/// arm's target-GOP observation is seeded into the transaction claim and
+/// the TX tail rebuild follows `reconnect` (default ON) instead.
+/// `reconnect = off` / `\tx-no-reconnect.txt` suppresses the native-GOP
+/// rebuild globally, so it wins over a rebar_gop request too.
+#[cfg(feature = "diag")]
+pub fn rebar_gop(setting: Option<RebarSetting>) -> bool {
+    if reconnect_off() {
+        return false;
+    }
+    if let Some(v) = ini().and_then(|r| r.rebar_gop) {
+        return v;
+    }
+    if probe("\\tx-rebar-gop.txt") {
+        return true;
+    }
+    rebar_pair_armed(setting)
 }
 
 // ---------------------------------------------------------------------------
@@ -304,9 +361,6 @@ pub enum FlagArm {
     EbsSelftest,
     HostProbe,
     GopNoReorder,
-    RebarGop,
-    RebarThenTx,
-    RebarPlace,
     RebarForce,
     NoAssetCache,
     SmallWpr,
@@ -326,9 +380,6 @@ impl FlagArm {
             Self::EbsSelftest => "\\tx-ebs-selftest.txt",
             Self::HostProbe => "\\tx-host-probe.txt",
             Self::GopNoReorder => "\\tx-gop-no-reorder.txt",
-            Self::RebarGop => "\\tx-rebar-gop.txt",
-            Self::RebarThenTx => "\\tx-rebar-then-tx.txt",
-            Self::RebarPlace => "\\tx-rebar-place.txt",
             Self::RebarForce => "\\tx-rebar-force.txt",
             Self::NoAssetCache => "\\tx-no-asset-cache.txt",
             Self::SmallWpr => "\\tx-small-wpr.txt",
@@ -348,9 +399,6 @@ impl FlagArm {
             Self::EbsSelftest => r.ebs_selftest,
             Self::HostProbe => r.host_probe,
             Self::GopNoReorder => r.gop_no_reorder,
-            Self::RebarGop => r.rebar_gop,
-            Self::RebarThenTx => r.rebar_then_tx,
-            Self::RebarPlace => r.rebar_place,
             Self::RebarForce => r.rebar_force,
             Self::NoAssetCache => r.no_asset_cache,
             // the wpr ini key fights BOTH markers (txini::markers_for), so
@@ -368,14 +416,14 @@ pub fn flag(arm: FlagArm) -> bool {
     ini().is_some_and(|r| arm.from_ini(r)) || probe(arm.marker())
 }
 
-/// Stage B expansion tier (`rebar_expand = true`, ini-only by design):
-/// beyond in-window placement, allow REPROGRAMMING the parent root
-/// port's prefetchable window within a validated host-decode ceiling.
-/// No marker-file fast path - the bridge write is a bigger surface than
-/// the `\tx-rebar-place.txt` move tier.
+/// Stage B reallocation policy (`rebar_realloc = shift-only|best-effort`,
+/// ini-only by design): `shift-only` allows only InPlace/Move inside the
+/// live parent window (zero bridge writes); `best-effort` is the full
+/// progressive ladder InPlace -> Move -> Expand using a validated
+/// host-decode ceiling. No marker-file fast path.
 #[cfg(feature = "diag")]
-pub fn rebar_expand() -> bool {
-    ini().is_some_and(|r| r.rebar_expand)
+pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
+    ini().and_then(|r| r.rebar_realloc)
 }
 
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
@@ -384,7 +432,7 @@ pub fn rebar_expand() -> bool {
 /// may grow into, pinned from field-proven evidence
 /// (`ssdiag --platform-window`) because the EFI-readable root-bridge
 /// descriptors are allocations, not capacity (Z170-A 289 MiB lesson).
-/// Setting it implies the place+expand arms. Asserting a window the
+/// Setting it implies `best-effort` Stage B. Asserting a window the
 /// hardware does not decode places BAR1 into a black hole.
 #[cfg(feature = "diag")]
 pub fn rebar_place_at() -> Option<(u64, u64)> {
@@ -560,9 +608,54 @@ pub fn flush_lines() -> Option<u64> {
         .map(|c| crate::chainload::parse_flush_lines(&c))
 }
 
+/// Strict parser for the legacy `\tx-rebar.txt` marker: exactly
+/// `<select>/<advertise>` after trimming ASCII whitespace. `select` is a
+/// size_idx 0..=19 (0 = skip that side), `advertise` is the 4-bit field
+/// 0..=15 (0 = skip that side). `0/0` returns `Ok(None)` (skip the arm).
+/// Malformed/out-of-range input returns `Err(reason)` so the caller logs
+/// loudly and skips with zero writes instead of silently defaulting to a
+/// write pair.
+#[cfg(feature = "diag")]
+fn parse_rebar_marker(raw: &[u8]) -> Result<Option<(u32, u32)>, &'static str> {
+    let text = core::str::from_utf8(raw).map_err(|_| "not UTF-8/ASCII text")?;
+    let text = text.trim();
+    let mut parts = text.split('/');
+    let left = parts.next().ok_or("missing select side")?.trim();
+    let right = parts.next().ok_or("missing advertise side")?.trim();
+    if parts.next().is_some() {
+        return Err("too many '/' fields");
+    }
+    if left.is_empty() || right.is_empty() {
+        return Err("empty select or advertise field");
+    }
+    if !left.bytes().all(|b| b.is_ascii_digit()) || !right.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("select/advertise fields must be decimal digits");
+    }
+    let select: u32 = left
+        .parse()
+        .map_err(|_| "select side is not a decimal integer")?;
+    let advertise: u32 = right
+        .parse()
+        .map_err(|_| "advertise side is not a decimal integer")?;
+    if select > 19 {
+        return Err("select size_idx out of range (0..=19)");
+    }
+    if advertise > 15 {
+        return Err("advertise field out of range (0..=15)");
+    }
+    if select == 0 && advertise == 0 {
+        return Ok(None);
+    }
+    Ok(Some((select, advertise)))
+}
+
 /// ReBAR rung selector: read-probe / field-scan / `<select>/<advertise>`
-/// pair. Marker path preserves the lenient legacy parse verbatim
-/// (defaults 13/9); the ini path is strict in txini.
+/// pair, or ini-only `auto` (resolved per card by the loader from its
+/// strict usable-FB probe). Marker path is strict too: valid
+/// `<select>/<advertise>` including
+/// `0` side semantics (`0/0` skips the arm), malformed/out-of-range input
+/// logs loudly and skips with zero writes instead of silently defaulting
+/// (preserves valid legacy `11/9`); the ini path is strict in txini.
 #[cfg(feature = "diag")]
 pub fn rebar() -> Option<RebarSetting> {
     if let Some(v) = ini().and_then(|r| r.rebar) {
@@ -575,25 +668,66 @@ pub fn rebar() -> Option<RebarSetting> {
         return Some(RebarSetting::Scan);
     }
     if probe("\\tx-rebar.txt") {
-        let raw = read_marker("\\tx-rebar.txt").unwrap_or_default();
-        let s: String = raw.iter().map(|&b| b as char).collect();
-        let mut parts = s.trim().split('/');
-        let select = parts
-            .next()
-            .and_then(|p| p.parse::<u32>().ok())
-            .filter(|&n| (1..=19).contains(&n))
-            .unwrap_or(13);
-        let advertise = parts
-            .next()
-            .and_then(|p| p.parse::<u32>().ok())
-            .filter(|&n| n <= 15)
-            .unwrap_or(9);
-        return Some(RebarSetting::Pair {
-            select,
-            advertise,
-        });
+        let raw = match read_marker("\\tx-rebar.txt") {
+            Some(r) => r,
+            None => {
+                info!(
+                    "REBAR-MARKER: REFUSED - \\tx-rebar.txt is present but unreadable; \
+                     zero rebar writes"
+                );
+                return None;
+            }
+        };
+        match parse_rebar_marker(&raw) {
+            Ok(Some((select, advertise))) => {
+                return Some(RebarSetting::Pair {
+                    select,
+                    advertise,
+                });
+            }
+            Ok(None) => {
+                info!(
+                    "REBAR-MARKER: \\tx-rebar.txt = 0/0 - whole rebar arm skipped (zero rebar \
+                     writes)"
+                );
+                return None;
+            }
+            Err(why) => {
+                info!(
+                    "REBAR-MARKER: REFUSED - \\tx-rebar.txt is malformed ({why}); expected \
+                     '<select>/<advertise>' with select 0..=19 (0 = skip that side) and \
+                     advertise 0..=15 (0 = skip that side); zero rebar writes"
+                );
+                return None;
+            }
+        }
     }
     None
+}
+
+#[cfg(all(test, feature = "diag"))]
+mod rebar_marker_tests {
+    use super::parse_rebar_marker;
+
+    #[test]
+    fn strict_marker_parse() {
+        assert_eq!(parse_rebar_marker(b"11/9"), Ok(Some((11, 9))));
+        assert_eq!(parse_rebar_marker(b" 11 / 9\r\n"), Ok(Some((11, 9))));
+        assert_eq!(parse_rebar_marker(b"0/9"), Ok(Some((0, 9))));
+        assert_eq!(parse_rebar_marker(b"11/0"), Ok(Some((11, 0))));
+        assert_eq!(parse_rebar_marker(b"0/0"), Ok(None));
+        assert!(parse_rebar_marker(b"").is_err());
+        assert!(parse_rebar_marker(b"11").is_err());
+        assert!(parse_rebar_marker(b"11/").is_err());
+        assert!(parse_rebar_marker(b"/9").is_err());
+        assert!(parse_rebar_marker(b"11/9/1").is_err());
+        assert!(parse_rebar_marker(b"20/9").is_err());
+        assert!(parse_rebar_marker(b"11/16").is_err());
+        assert!(parse_rebar_marker(b"a/b").is_err());
+        assert!(parse_rebar_marker(b"2GB/32GB").is_err());
+        assert!(parse_rebar_marker(b"+11/9").is_err());
+        assert!(parse_rebar_marker(b"11/+9").is_err());
+    }
 }
 
 #[cfg(feature = "diag")]

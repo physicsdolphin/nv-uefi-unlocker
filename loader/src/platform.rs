@@ -24,6 +24,7 @@ use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::Identify;
 
 use crate::pci::{FoundGpu, PciIo};
+use crate::acpi_crs_core::{self, CrsHost};
 use reswin::crs::{prefetch64_windows, Confidence};
 use reswin::map::{merge_windows, Window};
 use reswin::plan::{plan_rung, Limit, PlanInput, RungPlan};
@@ -82,6 +83,12 @@ pub(crate) struct Scan {
     /// relocation: the dance needs the config offset + width + PciIo of
     /// each behind-the-parent BAR it moves).
     pub(crate) bars: Vec<BarEntry>,
+    /// False when any bookkeeping BAR failed the live config class-bit
+    /// cross-check. Read-only diagnostics may still use the booked
+    /// ranges conservatively, but Stage B must refuse with zero writes:
+    /// a misaligned walk would derive a wrong sibling config offset and
+    /// write to the wrong register.
+    pub(crate) bar_map_trusted: bool,
 }
 
 /// One endpoint memory BAR as the scan saw it.
@@ -107,11 +114,12 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
     let mut used = Vec::new();
     let mut bridges = Vec::new();
     let mut bars = Vec::new();
+    let mut bar_map_trusted = true;
     let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
         Ok(h) => h,
         Err(e) => {
             info!("PLATFORM-SCAN: locate_handle_buffer failed: {:?}", e.status());
-            return Scan { used, bridges, bars };
+            return Scan { used, bridges, bars, bar_map_trusted };
         }
     };
     for handle in handles.iter() {
@@ -199,10 +207,12 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                             live & 1 == 0
                         };
                         if !type_ok {
+                            bar_map_trusted = false;
                             info!(
                                 "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> off \
                                  {off:#x} live dword {live:#010x} has an unexpected type - \
-                                 walk/bookkeeping mismatch? proceeding on the bookkeeping",
+                                 walk/bookkeeping mismatch (Stage B will refuse; read-only \
+                                 placement keeps the booked range conservative)",
                                 w.start, w.end, bus, dev, fun
                             );
                         }
@@ -219,17 +229,19 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                         let is_target = on_target && (target_bar1 == Some(w) || off == 0x14);
                         if !is_target {
                             used.push(w);
-                            info!(
-                                "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> cfg off \
-                                 {:#x} ({} bit)",
-                                w.start,
-                                w.end,
-                                bus,
-                                dev,
-                                fun,
-                                off,
-                                if gran == 64 { "64" } else { "32" }
-                            );
+                            if !crate::ultrafast() {
+                                info!(
+                                    "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> cfg off \
+                                     {:#x} ({} bit)",
+                                    w.start,
+                                    w.end,
+                                    bus,
+                                    dev,
+                                    fun,
+                                    off,
+                                    if gran == 64 { "64" } else { "32" }
+                                );
+                            }
                             bars.push(BarEntry {
                                 seg,
                                 bus,
@@ -248,16 +260,16 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
             i += 1;
         }
     }
-    Scan { used, bridges, bars }
+    Scan { used, bridges, bars, bar_map_trusted }
 }
 
-pub(crate) fn chain_for(bridges: &[Bridge], bus: u8) -> Vec<Bridge> {
+pub(crate) fn chain_for(bridges: &[Bridge], seg: usize, bus: u8) -> Vec<Bridge> {
     let mut chain = Vec::new();
     let mut cur = bus;
     for _ in 0..16 {
         let next = bridges
             .iter()
-            .filter(|b| b.covers(cur))
+            .filter(|b| b.seg == seg && b.covers(cur))
             .max_by_key(|b| b.secondary);
         let Some(b) = next else { break };
         chain.push(*b);
@@ -267,6 +279,34 @@ pub(crate) fn chain_for(bridges: &[Bridge], bus: u8) -> Vec<Bridge> {
         cur = b.primary;
     }
     chain
+}
+
+/// Validate that `chain` (immediate parent first) is a real nested
+/// ancestor chain for a device on `bus`: every bridge's config bus
+/// matches its primary bus number, every parent covers its child's
+/// bus/primary, the chain stays in one PCI segment, and each parent is
+/// strictly upstream of its child.
+pub(crate) fn chain_topology_valid(chain: &[Bridge], seg: usize, bus: u8) -> bool {
+    if chain.is_empty() || chain[0].seg != seg || !chain[0].covers(bus) {
+        return false;
+    }
+    for (i, b) in chain.iter().enumerate() {
+        if b.seg != seg || b.bus != b.primary as usize || b.bus > 255 {
+            return false;
+        }
+        if let Some(parent) = chain.get(i + 1) {
+            if parent.seg != b.seg {
+                return false;
+            }
+            if !parent.covers(b.bus as u8) || !parent.covers(b.primary) {
+                return false;
+            }
+            if parent.secondary >= b.secondary {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub(crate) fn effective_pool(chain: &[Bridge]) -> Option<Window> {
@@ -287,14 +327,62 @@ pub(crate) fn effective_pool(chain: &[Bridge]) -> Option<Window> {
     pool
 }
 
-/// ACPI `_CRS` hint: scan the DSDT and every SSDT. The result is logged
-/// with a confidence; it never overrides config-space windows.
-pub(crate) fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::String) {
-    use crate::acpi_dump::{find_rsdp, read_u32, read_u64};
+const ACPI_CRS_OSYS_WINDOWS: u64 = 0x07DF;
+
+/// Collect the raw ACPI DSDT + all SSDT bytes. The DSDT is reached
+/// through the FACP when the table tree does not carry it directly.
+/// Q70: checksum status is logged per table; bad checksum tables are kept
+/// but the returned `all_checksum_ok` flag forces _CRS confidence Low.
+fn collect_acpi_tables() -> Result<(Vec<Vec<u8>>, bool), &'static str> {
+    use crate::acpi_dump::{find_rsdp, read_u32, read_u64, AcpiMemMap};
     let Some(rsdp) = find_rsdp() else {
-        return (Confidence::Low, None, alloc::string::String::from("no RSDP"));
+        return Err("no RSDP");
     };
+    let mem = AcpiMemMap::snapshot();
+    if !mem.available {
+        info!("PLATFORM-ACPI: WARNING: UEFI memory map unavailable - ACPI pointer validation refused");
+        return Err("memory map unavailable");
+    }
+    if !mem.ptr_ok(rsdp, 20) {
+        info!("PLATFORM-ACPI: WARNING: RSDP pointer outside readable memory map");
+        return Err("RSDP pointer out of range");
+    }
     let rev = unsafe { *rsdp.add(15) };
+    if rev >= 2 {
+        if !mem.ptr_ok(rsdp, 36) {
+            info!("PLATFORM-ACPI: WARNING: RSDP extended header outside readable memory map");
+            return Err("RSDP range out of bounds");
+        }
+        let rlen = read_u32(unsafe { rsdp.add(20) }) as usize;
+        if !(36..=64).contains(&rlen) || !mem.ptr_ok(rsdp, rlen) {
+            info!("PLATFORM-ACPI: WARNING: RSDP extended length/range outside readable memory map");
+            return Err("RSDP range out of bounds");
+        }
+    }
+    let (legacy_ok, ext_ok, rsdp_len) =
+        crate::acpi_dump::rsdp_checksum_status(rsdp, rev);
+    if !legacy_ok {
+        info!(
+            "PLATFORM-ACPI: WARNING: RSDP legacy checksum BAD (20 bytes, rev={rev}) - log-only, _CRS policy unchanged"
+        );
+    } else if !crate::ultrafast() {
+        info!("PLATFORM-ACPI: RSDP legacy checksum=ok (rev={rev})");
+    }
+    match ext_ok {
+        Some(true) => {
+            if !crate::ultrafast() {
+                info!(
+                    "PLATFORM-ACPI: RSDP extended checksum=ok (rev={rev} len={rsdp_len})"
+                );
+            }
+        }
+        Some(false) => {
+            info!(
+                "PLATFORM-ACPI: WARNING: RSDP extended checksum/length BAD (rev={rev} len={rsdp_len}) - log-only, _CRS policy unchanged"
+            );
+        }
+        None => {}
+    }
     let rsdt = read_u32(unsafe { rsdp.add(16) }) as u64;
     let xsdt = if rev >= 2 {
         read_u64(unsafe { rsdp.add(24) })
@@ -303,19 +391,54 @@ pub(crate) fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::S
     };
     let (tree, width) = if xsdt != 0 {
         (xsdt, 8usize)
-    } else {
+    } else if rsdt != 0 {
         (rsdt, 4usize)
+    } else {
+        return Err("no XSDT/RSDT");
     };
-    if tree == 0 {
-        return (Confidence::Low, None, alloc::string::String::from("no XSDT/RSDT"));
+    if !mem.range_ok(tree, 36) {
+        info!(
+            "PLATFORM-ACPI: WARNING: table-of-tables @{tree:#x} outside readable memory map"
+        );
+        return Err("tree pointer out of range");
     }
     let len = read_u32(unsafe { (tree as *const u8).add(4) }) as usize;
-    if !(36..=1024 * 1024).contains(&len) {
-        return (Confidence::Low, None, alloc::string::String::from("tree length bad"));
+    if !(36..=16 * 1024 * 1024).contains(&len) {
+        info!(
+            "PLATFORM-ACPI: WARNING: table-of-tables length BAD (len={len}) - log-only, _CRS policy unchanged"
+        );
+        return Err("tree length bad");
     }
-    let n = (len - 36) / width;
-    let mut best: Option<reswin::CrsFind> = None;
+    if !mem.range_ok(tree, len) {
+        info!(
+            "PLATFORM-ACPI: WARNING: table-of-tables range {len} bytes outside readable memory map"
+        );
+        return Err("tree range out of range");
+    }
+    let tree_name = if width == 8 { "XSDT" } else { "RSDT" };
+    let tree_ck = crate::acpi_patch_core::checksum_ok(unsafe {
+        core::slice::from_raw_parts(tree as *const u8, len)
+    });
+    if !tree_ck {
+        info!(
+            "PLATFORM-ACPI: WARNING: {tree_name} checksum BAD (len={len}) - log-only, _CRS policy unchanged"
+        );
+    } else if !crate::ultrafast() {
+        info!("PLATFORM-ACPI: {tree_name} len={len} checksum=ok");
+    }
+    let total_entries = (len - 36) / width;
+    const MAX_TABLES: usize = 256;
+    const MAX_TABLE: usize = 16 * 1024 * 1024;
+    let n = total_entries.min(MAX_TABLES);
+    if total_entries > MAX_TABLES {
+        info!(
+            "PLATFORM-ACPI: WARNING: table tree has {total_entries} entries; only first {MAX_TABLES} used - later tables omitted"
+        );
+    }
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut all_checksum_ok = true;
     let mut facp: Option<u64> = None;
+    let mut saw_dsdt = false;
     for i in 0..n {
         let p = unsafe { (tree as *const u8).add(36 + i * width) };
         let addr = if width == 8 {
@@ -326,19 +449,370 @@ pub(crate) fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::S
         if addr < 0x1000 {
             continue;
         }
+        if !mem.range_ok(addr, 36) {
+            info!(
+                "PLATFORM-ACPI: WARNING: table tree entry[{i}]={addr:#x} outside readable memory map - skipped"
+            );
+            continue;
+        }
         let t = addr as *const u8;
         let sig = unsafe { core::slice::from_raw_parts(t, 4) };
         if sig == b"FACP" {
             facp = Some(addr);
+            let flen = read_u32(unsafe { t.add(4) }) as usize;
+            let in_range = mem.range_ok(addr, 36)
+                && (36..=MAX_TABLE).contains(&flen)
+                && mem.range_ok(addr, flen);
+            let facp_ck = in_range
+                && crate::acpi_patch_core::checksum_ok(unsafe {
+                    core::slice::from_raw_parts(t, flen)
+                });
+            if !facp_ck {
+                info!(
+                    "PLATFORM-ACPI: WARNING: FACP checksum/length BAD (len={flen}) - log-only, _CRS policy unchanged"
+                );
+            } else if !crate::ultrafast() {
+                info!("PLATFORM-ACPI: FACP len={flen} checksum=ok");
+            }
+            continue;
         }
         if sig != b"DSDT" && sig != b"SSDT" {
             continue;
         }
         let tlen = read_u32(unsafe { t.add(4) }) as usize;
-        if !(36..=1024 * 1024).contains(&tlen) {
+        if !(36..=MAX_TABLE).contains(&tlen) || !mem.range_ok(addr, tlen) {
             continue;
         }
-        let table = unsafe { core::slice::from_raw_parts(t, tlen) };
+        if out.len() >= MAX_TABLES {
+            break;
+        }
+        let table = unsafe { core::slice::from_raw_parts(t, tlen) }.to_vec();
+        let ck_ok = crate::acpi_patch_core::checksum_ok(&table);
+        if !ck_ok {
+            all_checksum_ok = false;
+            info!(
+                "PLATFORM-ACPI: table[{}] {} len={tlen} checksum=BAD - kept, _CRS confidence will be forced Low",
+                out.len(),
+                core::str::from_utf8(sig).unwrap_or("????")
+            );
+        } else if !crate::ultrafast() {
+            info!(
+                "PLATFORM-ACPI: table[{}] {} len={tlen} checksum=ok",
+                out.len(),
+                core::str::from_utf8(sig).unwrap_or("????")
+            );
+        }
+        if sig == b"DSDT" {
+            saw_dsdt = true;
+        }
+        out.push(table);
+    }
+    if !saw_dsdt {
+        if let Some(f) = facp {
+            if !mem.range_ok(f, 44) {
+                info!("PLATFORM-ACPI: WARNING: FACP pointer outside readable memory map - DSDT fallback skipped");
+                facp = None;
+            }
+        }
+        if let Some(f) = facp {
+            let flen = read_u32(unsafe { (f as *const u8).add(4) }) as usize;
+            let flen_ok = (44..=MAX_TABLE).contains(&flen) && mem.range_ok(f, flen);
+            let d32 = read_u32(unsafe { (f as *const u8).add(40) }) as u64;
+            let xd = if flen_ok && flen >= 148 {
+                read_u64(unsafe { (f as *const u8).add(140) })
+            } else {
+                0
+            };
+            let d = if xd != 0 { xd } else { d32 };
+            if d >= 0x1000 && mem.range_ok(d, 36) {
+                let t = d as *const u8;
+                let sig = unsafe { core::slice::from_raw_parts(t, 4) };
+                if sig == b"DSDT" {
+                    let tlen = read_u32(unsafe { t.add(4) }) as usize;
+                    if (36..=MAX_TABLE).contains(&tlen)
+                        && mem.range_ok(d, tlen)
+                        && out.len() < MAX_TABLES
+                    {
+                        let table = unsafe { core::slice::from_raw_parts(t, tlen) }.to_vec();
+                        let ck_ok = crate::acpi_patch_core::checksum_ok(&table);
+                        if !ck_ok {
+                            all_checksum_ok = false;
+                            info!(
+                                "PLATFORM-ACPI: table[FACP-DSDT] DSDT len={tlen} checksum=BAD - kept, _CRS confidence will be forced Low"
+                            );
+                        } else if !crate::ultrafast() {
+                            info!(
+                                "PLATFORM-ACPI: table[FACP-DSDT] DSDT len={tlen} checksum=ok"
+                            );
+                        }
+                        out.insert(0, table);
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        Err("no DSDT/SSDT")
+    } else {
+        info!(
+            "PLATFORM-ACPI: checksum status: {} DSDT/SSDT table(s), all_ok={all_checksum_ok}",
+            out.len()
+        );
+        Ok((out, all_checksum_ok))
+    }
+}
+
+const MAX_SYSTEM_READ_BYTES: usize = 64 * 1024;
+const MAX_MEMMAP_DESCRIPTORS: usize = 65_536;
+const CRS_TRUST_ALIGN: u64 = 4096; // page granularity; planner aligns placement to demand
+
+fn merge_addr_ranges(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (s, e) in ranges {
+        if s >= e {
+            continue;
+        }
+        if let Some(last) = out.last_mut() {
+            if s <= last.1 {
+                if e > last.1 {
+                    last.1 = e;
+                }
+                continue;
+            }
+        }
+        out.push((s, e));
+    }
+    out
+}
+
+/// Snapshot of the UEFI memory map at `_CRS` evaluation time.
+///
+/// - `readable`: [start,end) RAM / ACPI NVS / ACPI reclaim / runtime and
+///   boot services ranges that host SystemMemory field reads may touch;
+///   MMIO, reserved, unusable and holes are excluded.
+/// - `occupied`: every non-MMIO memory-map range (RAM/reserved/firmware
+///   data) that a `_CRS` high MMIO window must not overlap.
+#[derive(Default)]
+struct MemMapSnapshot {
+    readable: Vec<(u64, u64)>,
+    occupied: Vec<(u64, u64)>,
+    available: bool,
+}
+
+fn snapshot_memmap() -> MemMapSnapshot {
+    use uefi::mem::memory_map::{MemoryMap as _, MemoryType};
+    let Ok(mmap) = boot::memory_map(MemoryType::BOOT_SERVICES_DATA) else {
+        return MemMapSnapshot::default();
+    };
+    let mut readable = Vec::new();
+    let mut occupied = Vec::new();
+    let mut count = 0usize;
+    for d in mmap.entries() {
+        count += 1;
+        if count > MAX_MEMMAP_DESCRIPTORS {
+            return MemMapSnapshot::default();
+        }
+        let Some(len) = (d.page_count as u64).checked_mul(4096) else {
+            continue;
+        };
+        if len == 0 {
+            continue;
+        }
+        let Some(end) = d.phys_start.checked_add(len) else {
+            continue;
+        };
+        let is_mmio = matches!(d.ty, MemoryType::MMIO | MemoryType::MMIO_PORT_SPACE);
+        if !is_mmio {
+            occupied.push((d.phys_start, end));
+        }
+        let is_readable = matches!(
+            d.ty,
+            MemoryType::CONVENTIONAL
+                | MemoryType::ACPI_RECLAIM
+                | MemoryType::ACPI_NON_VOLATILE
+                | MemoryType::RUNTIME_SERVICES_CODE
+                | MemoryType::RUNTIME_SERVICES_DATA
+                | MemoryType::LOADER_CODE
+                | MemoryType::LOADER_DATA
+                | MemoryType::BOOT_SERVICES_CODE
+                | MemoryType::BOOT_SERVICES_DATA
+        );
+        if is_readable {
+            readable.push((d.phys_start, end));
+        }
+    }
+    if count == 0 {
+        return MemMapSnapshot::default();
+    }
+    MemMapSnapshot {
+        readable: merge_addr_ranges(readable),
+        occupied: merge_addr_ranges(occupied),
+        available: true,
+    }
+}
+
+struct EfiCrsHost<'a> {
+    pci_cfg: Option<[u8; 256]>,
+    readable: &'a [(u64, u64)],
+    bytes_read: usize,
+}
+
+impl CrsHost for EfiCrsHost<'_> {
+    fn read_system_memory(&mut self, addr: u64, out: &mut [u8]) -> Result<(), ()> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        let n = out.len();
+        if n > MAX_SYSTEM_READ_BYTES {
+            return Err(());
+        }
+        let total = self.bytes_read.checked_add(n).ok_or(())?;
+        if total > MAX_SYSTEM_READ_BYTES {
+            return Err(());
+        }
+        let end = addr.checked_add(n as u64).ok_or(())?;
+        if addr < 0x1000 || !acpi_crs_core::range_is_covered(self.readable, addr, end) {
+            return Err(());
+        }
+        for (i, slot) in out.iter_mut().enumerate() {
+            let p = (addr + i as u64) as *const u8;
+            *slot = unsafe { core::ptr::read_volatile(p) };
+        }
+        self.bytes_read = total;
+        Ok(())
+    }
+
+    fn read_pci_config(
+        &mut self,
+        bus: u8,
+        dev: u8,
+        fun: u8,
+        offset: u16,
+        out: &mut [u8],
+    ) -> Result<(), ()> {
+        if bus != 0 || dev != 0 || fun != 0 {
+            return Err(());
+        }
+        let cfg = self.pci_cfg.as_ref().ok_or(())?;
+        let start = offset as usize;
+        let end = start.checked_add(out.len()).ok_or(())?;
+        if end > cfg.len() {
+            return Err(());
+        }
+        out.copy_from_slice(&cfg[start..end]);
+        Ok(())
+    }
+}
+
+/// Snapshot a 256-byte PCI config space through PciRootBridgeIo's
+/// config access for bus 0 / dev 0 / fun 0.
+fn read_root_bridge_config_rb(seg: usize) -> Option<[u8; 256]> {
+    use uefi::proto::pci::root_bridge::PciRootBridgeIo;
+    use uefi::proto::pci::PciIoAddress;
+    let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciRootBridgeIo::GUID))
+    {
+        Ok(h) => h,
+        Err(_) => return None,
+    };
+    for handle in handles.iter() {
+        let proto = unsafe {
+            boot::open_protocol::<PciRootBridgeIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        let Ok(mut rb) = proto else { continue };
+        if rb.segment_nr() as usize != seg {
+            continue;
+        }
+        let mut cfg = [0u8; 256];
+        let mut ok = true;
+        {
+            let pci = rb.pci();
+            let mut off = 0usize;
+            while off < 256 {
+                let addr = PciIoAddress::new(0, 0, 0).with_register(off as u8);
+                match pci.read_one::<u32>(addr) {
+                    Ok(v) => {
+                        cfg[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                        off += 4;
+                    }
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if ok {
+            return Some(cfg);
+        }
+    }
+    None
+}
+
+/// Snapshot the root bridge's own 256-byte PCI config space (00:00.0).
+/// `_CRS` support methods read PXSZ/PM* fields from this config; the
+/// snapshot is read-only. PciRootBridgeIo is preferred; a direct PciIo
+/// handle for segment:00:00.0 is the fallback.
+fn read_root_bridge_config(seg: usize) -> Option<[u8; 256]> {
+    let (cfg, via) = if let Some(cfg) = read_root_bridge_config_rb(seg) {
+        (cfg, "PciRootBridgeIo")
+    } else {
+        let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
+            Ok(h) => h,
+            Err(_) => return None,
+        };
+        let mut found = None;
+        for handle in handles.iter() {
+            let proto = unsafe {
+                boot::open_protocol::<PciIo>(
+                    OpenProtocolParams {
+                        handle: *handle,
+                        agent: boot::image_handle(),
+                        controller: None,
+                    },
+                    OpenProtocolAttributes::GetProtocol,
+                )
+            };
+            let Ok(pci) = proto else { continue };
+            if pci.get_location() != Some((seg, 0, 0, 0)) {
+                continue;
+            }
+            let mut cfg = [0u8; 256];
+            let mut off = 0u32;
+            while off < 256 {
+                let v = pci.config_read_u32(off);
+                cfg[off as usize..off as usize + 4].copy_from_slice(&v.to_le_bytes());
+                off += 4;
+            }
+            found = Some(cfg);
+            break;
+        }
+        (found?, "PciIo")
+    };
+    let d60 = u32::from_le_bytes([cfg[0x60], cfg[0x61], cfg[0x62], cfg[0x63]]);
+    if !crate::ultrafast() {
+        info!(
+            "PLATFORM-ACPI: root bridge 00:00.0 config preloaded via {via} (0x60={:#010x}, PXSZ={})",
+            d60,
+            (d60 >> 1) & 0x3
+        );
+    }
+    Some(cfg)
+}
+
+fn static_crs_from_tables(
+    tables: &[Vec<u8>],
+    bus: u8,
+) -> (Confidence, Option<Window>, alloc::string::String, Option<&'static str>) {
+    let mut best: Option<reswin::CrsFind> = None;
+    for table in tables {
         if let Some(c) = best_static_crs(table, Some(bus)) {
             let better = match &best {
                 None => true,
@@ -349,42 +823,16 @@ pub(crate) fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::S
             }
         }
     }
-    // The DSDT is normally reached through the FACP, not the XSDT.
-    if let Some(f) = facp {
-        let flen = read_u32(unsafe { (f as *const u8).add(4) }) as usize;
-        let d32 = read_u32(unsafe { (f as *const u8).add(40) }) as u64;
-        let xd = if flen >= 148 {
-            read_u64(unsafe { (f as *const u8).add(140) })
-        } else {
-            0
-        };
-        let d = if xd != 0 { xd } else { d32 };
-        if d >= 0x1000 {
-            let t = d as *const u8;
-            let tlen = read_u32(unsafe { t.add(4) }) as usize;
-            if (36..=1024 * 1024).contains(&tlen) {
-                let table = unsafe { core::slice::from_raw_parts(t, tlen) };
-                if let Some(c) = best_static_crs(table, Some(bus)) {
-                    let better = match &best {
-                        None => true,
-                        Some(b) => (c.confidence, c.score) > (b.confidence, b.score),
-                    };
-                    if better {
-                        best = Some(c);
-                    }
-                }
-            }
-        }
-    }
     match best {
-        None => (Confidence::Low, None, alloc::string::String::from("no _CRS")),
+        None => (
+            Confidence::Low,
+            None,
+            alloc::string::String::from("no _CRS"),
+            None,
+        ),
         Some(c) => {
             let mut note = alloc::string::String::new();
             note.push_str(if c.method { "method" } else { "name" });
-            // Descriptor shape so an empty pool is diagnosable (the #335
-            // board parses as Medium/name with NO prefetchable window -
-            // the parse worked, the table really does not declare one):
-            // how many memory descriptors, how many prefetchable.
             let mem_total = c
                 .resources
                 .iter()
@@ -401,11 +849,243 @@ pub(crate) fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::S
             note.push_str(&alloc::format!(
                 ", {mem_total} mem / {pref_total} prefetchable descriptor(s)"
             ));
-            let wins = prefetch64_windows(&c);
-            let pool = wins.into_iter().max_by_key(|w| w.len());
-            (c.confidence, pool, note)
+            let mut declared_error = None;
+            let conf = if !c.template_clean {
+                note.push_str(", resource template incomplete/unclean (prefix retained, confidence Low)");
+                declared_error = Some("resource template incomplete/truncated");
+                Confidence::Low
+            } else {
+                // The static template walker is a heuristic (no AML eval,
+                // no memory-map/OSYS validation): cap it at Medium so it
+                // can never authorize a Stage B ceiling.
+                match c.confidence {
+                    Confidence::High => Confidence::Medium,
+                    other => other,
+                }
+            };
+            let pool = if conf >= Confidence::Medium {
+                let wins = prefetch64_windows(&c);
+                wins.into_iter().max_by_key(|w| w.len())
+            } else {
+                None
+            };
+            (conf, pool, note, declared_error)
         }
     }
+}
+
+struct CrsHint {
+    conf: Confidence,
+    /// Best validated evaluated high-memory window: prefetchable = High,
+    /// non-prefetchable = Medium (both are automatic Stage B ceiling
+    /// candidates after the trust checks pass). Static-template fallback
+    /// results never carry a pool into Stage B.
+    pool: Option<Window>,
+    /// Shape-validated evaluated 64-bit memory windows (prefetchable or
+    /// not). Also used as declaration evidence for pin-contradiction
+    /// rejection.
+    declared_pools: Vec<Window>,
+    /// Set when `_CRS` declared windows could not be decoded/validated
+    /// (malformed template or rejected qword descriptor). The pin path
+    /// refuses rather than treating the missing list as "no declaration".
+    declared_error: Option<&'static str>,
+    /// True when the result came from the AML evaluator (not the legacy
+    /// static template fallback). PlacementScan exposes validated
+    /// evaluated results only.
+    evaluated: bool,
+    note: alloc::string::String,
+}
+
+fn force_low_for_bad_checksum(mut hint: CrsHint, tables_checksum_ok: bool) -> CrsHint {
+    if !tables_checksum_ok {
+        hint.conf = Confidence::Low;
+        hint.pool = None;
+        hint.declared_pools.clear();
+        hint.declared_error = Some("ACPI table checksum invalid");
+        hint.note.push_str(
+            "; ACPI table checksum BAD - confidence forced Low (not usable for Stage B)",
+        );
+    }
+    hint
+}
+
+fn crs_hint_detail(seg: usize, bus: u8) -> CrsHint {
+    let (tables, tables_checksum_ok) = match collect_acpi_tables() {
+        Ok(t) => t,
+        Err(e) => {
+            return CrsHint {
+                conf: Confidence::Low,
+                pool: None,
+                declared_pools: Vec::new(),
+                declared_error: None,
+                evaluated: false,
+                note: alloc::format!("tables unavailable ({e})"),
+            }
+        }
+    };
+    let memmap = snapshot_memmap();
+    let cfg = read_root_bridge_config(seg);
+    let have_cfg = cfg.is_some();
+    let mut host = EfiCrsHost {
+        pci_cfg: cfg,
+        readable: &memmap.readable,
+        bytes_read: 0,
+    };
+    let refs: Vec<&[u8]> = tables.iter().map(|t| t.as_slice()).collect();
+    let seg_u16 = u16::try_from(seg).unwrap_or(u16::MAX);
+    let mut hint = match acpi_crs_core::evaluate_root_crs_seg(&refs, seg_u16, bus, &mut host, Some(ACPI_CRS_OSYS_WINDOWS)) {
+        Ok(eval) => {
+            let mut note = acpi_crs_core::describe(&eval);
+            if !have_cfg {
+                note.push_str("; root config snapshot unavailable");
+            }
+            if !eval.template_clean {
+                note.push_str(
+                    "; resource template incomplete/truncated \
+                     (prefix retained, confidence Low - not usable for Stage B)",
+                );
+                return force_low_for_bad_checksum(
+                    CrsHint {
+                        conf: Confidence::Low,
+                        pool: None,
+                        declared_pools: Vec::new(),
+                        declared_error: Some("resource template incomplete/truncated"),
+                        evaluated: true,
+                        note,
+                    },
+                    tables_checksum_ok,
+                );
+            }
+            let mut declared_error: Option<&'static str> = None;
+            let declared_pools =
+                match acpi_crs_core::declared_qword_memory_windows(&eval.resources) {
+                    Ok(v) => v,
+                    Err(why) => {
+                        note.push_str(&alloc::format!(
+                            "; declared qword memory scan rejected ({why})"
+                        ));
+                        declared_error = Some(why);
+                        Vec::new()
+                    }
+                };
+            let validated = acpi_crs_core::validated_high_memory_window(&eval.resources);
+            match validated {
+                Ok(Some(win)) => {
+                    let w = win.window;
+                    let mut reject: Option<&str> = None;
+                    if let Err(why) = acpi_crs_core::validate_trusted_pool(
+                        w,
+                        &memmap.occupied,
+                        CRS_TRUST_ALIGN,
+                    ) {
+                        reject = Some(why);
+                    } else if !memmap.available {
+                        reject = Some("UEFI memory map unavailable");
+                    } else if !have_cfg {
+                        reject = Some("root bridge config snapshot unavailable");
+                    } else if eval.osys_override_used
+                        && eval.osys_override != Some(ACPI_CRS_OSYS_WINDOWS)
+                    {
+                        reject = Some("unexpected OSYS override provenance");
+                    }
+                    match reject {
+                        None => {
+                            let conf = if win.prefetchable {
+                                Confidence::High
+                            } else {
+                                Confidence::Medium
+                            };
+                            if win.prefetchable {
+                                note.push_str(
+                                    "; validated prefetchable 64-bit high pool (OSYS/branch ok)",
+                                );
+                            } else {
+                                note.push_str(
+                                    "; validated non-prefetchable 64-bit high pool \
+                                     (shape/RAM/OSYS ok; Medium-confidence auto ceiling candidate)",
+                                );
+                            }
+                            CrsHint {
+                                conf,
+                                pool: Some(w),
+                                declared_pools,
+                                declared_error,
+                                evaluated: true,
+                                note,
+                            }
+                        }
+                        Some(why) => {
+                            note.push_str(&alloc::format!(
+                                "; high window rejected for trust: {why} (log-only)"
+                            ));
+                            CrsHint {
+                                conf: Confidence::Medium,
+                                pool: None,
+                                declared_pools,
+                                declared_error,
+                                evaluated: true,
+                                note,
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let qword_mem = eval
+                        .resources
+                        .iter()
+                        .filter(|r| r.is_memory() && r.bits64 && r.len > 0)
+                        .count();
+                    if qword_mem > 0 {
+                        note.push_str(
+                            "; qword memory descriptor(s) not a shape-valid high window (log-only)",
+                        );
+                    } else {
+                        note.push_str("; no qword high memory window (log-only)");
+                    }
+                    CrsHint {
+                        conf: Confidence::Medium,
+                        pool: None,
+                        declared_pools,
+                        declared_error,
+                        evaluated: true,
+                        note,
+                    }
+                }
+                Err(why) => {
+                    note.push_str(&alloc::format!(
+                        "; qword high window rejected ({why}) (log-only)"
+                    ));
+                    CrsHint {
+                        conf: Confidence::Medium,
+                        pool: None,
+                        declared_pools,
+                        declared_error,
+                        evaluated: true,
+                        note,
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            let (conf, pool, note, declared_error) = static_crs_from_tables(&tables, bus);
+            let conf = match conf {
+                Confidence::High => Confidence::Medium,
+                other => other,
+            };
+            CrsHint {
+                conf,
+                pool,
+                declared_pools: Vec::new(),
+                declared_error,
+                evaluated: false,
+                note: alloc::format!("eval failed ({e}); static fallback: {note}"),
+            }
+        }
+    };
+    if !tables_checksum_ok {
+        hint = force_low_for_bad_checksum(hint, false);
+    }
+    hint
 }
 
 fn classify_hint(plan: &RungPlan) {
@@ -449,15 +1129,16 @@ fn classify_hint(plan: &RungPlan) {
 /// Host aperture from the PCI Root Bridge IO protocol's resource
 /// descriptors. A child bridge's programmed window is an *allocation*;
 /// these descriptors are the ranges the host bridge decodes - the pool
-/// the OS arbiter can grow into. Prefetchable memory descriptors are used
-/// when present (ACPI QWord type-specific bit 1), otherwise every memory
-/// range is kept.
+/// the OS arbiter can grow into. Only prefetchable memory descriptors
+/// (ACPI memory type-specific bits [2:1] == 3, i.e. `type_specific_flags
+/// & 0x6 == 0x6`) are returned: Stage B's PF-window ceiling must never be
+/// built from non-prefetchable MMIO descriptors. All descriptors are still
+/// logged (non-prefetchable ones marked as excluded).
 pub(crate) fn root_bridge_pools(seg: usize) -> Vec<Window> {
     use uefi::proto::pci::configuration::ResourceRangeType;
     use uefi::proto::pci::root_bridge::PciRootBridgeIo;
 
     let mut pref = Vec::new();
-    let mut any = Vec::new();
     let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciRootBridgeIo::GUID)) {
         Ok(h) => h,
         Err(e) => {
@@ -489,28 +1170,31 @@ pub(crate) fn root_bridge_pools(seg: usize) -> Vec<Window> {
                 continue;
             };
             let Some(w) = Window::new(d.address_min, end) else { continue };
-            info!(
-                "PLATFORM-ROOTBRIDGE: segment {seg} memory {:#x}-{:#x} ({:#x} MiB) type_flags {:#04x}",
-                d.address_min,
-                end,
-                d.address_length >> 20,
-                d.type_specific_flags
-            );
-            if d.type_specific_flags & 0x2 != 0 {
+            let is_pref = d.type_specific_flags & 0x6 == 0x6;
+            if !crate::ultrafast() {
+                info!(
+                    "PLATFORM-ROOTBRIDGE: segment {seg} memory {:#x}-{:#x} ({:#x} MiB) type_flags \
+                     {:#04x}{}",
+                    d.address_min,
+                    end,
+                    d.address_length >> 20,
+                    d.type_specific_flags,
+                    if is_pref {
+                        " prefetchable"
+                    } else {
+                        " non-prefetchable (excluded from host_pools)"
+                    }
+                );
+            }
+            if is_pref {
                 pref.push(w);
-            } else {
-                any.push(w);
             }
         }
     }
-    let mut pools = merge_windows(&pref);
-    if pools.is_empty() {
-        pools = merge_windows(&any);
-    }
-    pools
+    merge_windows(&pref)
 }
 
-/// Everything the Stage B executor (rebar_place) needs from one live
+/// Everything the Stage B executor (Stage B arm) needs from one live
 /// scan, taken inside the claimed window so the values are what the
 /// hardware shows NOW (the Stage A preflight snapshot is pre-claim).
 pub(crate) struct PlacementScan {
@@ -520,17 +1204,27 @@ pub(crate) struct PlacementScan {
     /// (target BAR1 excluded, ancestor-chain windows excluded - the pool
     /// is not an occupant of itself), merged.
     pub(crate) used: Vec<Window>,
-    /// Sibling bridge prefetch windows the expansion must not overlap.
+    /// Non-chain bridge windows (prefetch + mem) the expansion must not
+    /// overlap; every target-chain ancestor is excluded because its
+    /// window is a container, not an obstacle.
     pub(crate) avoid: Vec<Window>,
-    /// Endpoint BARs currently inside the parent PF window (the planner's
-    /// keep/reloc set): the entries `plan_placement` may relocate when the
-    /// host decode is disjoint around the move.
+    /// Endpoint BARs currently inside the innermost parent PF window (the
+    /// planner's keep/reloc set): the entries `plan_placement_chain` may
+    /// relocate when the host decode is disjoint around the move.
     pub(crate) behind_bars: Vec<BarEntry>,
     /// EFI root-bridge descriptors (allocations, not capacity).
     pub(crate) host_pools: Vec<Window>,
     /// `_CRS` hint (confidence + best prefetchable pool).
     pub(crate) crs_conf: Confidence,
     pub(crate) crs_pool: Option<Window>,
+    /// Shape-validated evaluated 64-bit memory windows (prefetchable or
+    /// not). Pin-contradiction evidence only; auto ceiling uses crs_pool.
+    pub(crate) crs_declared_pools: Vec<Window>,
+    /// Set when `_CRS` declared windows were malformed/untrusted to decode;
+    /// the operator pin path refuses instead of skipping the check.
+    pub(crate) crs_declared_error: Option<&'static str>,
+    /// Live BAR walk cross-check passed (false -> Stage B refuses).
+    pub(crate) bar_map_trusted: bool,
 }
 
 /// One live scan for the Stage B placement. `target_bar1` is the range
@@ -538,13 +1232,24 @@ pub(crate) struct PlacementScan {
 /// Stage A planner input).
 pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> PlacementScan {
     let scan = scan(gpu, target_bar1);
-    let chain = chain_for(&scan.bridges, gpu.bus as u8);
-    // The pool is the immediate parent's prefetchable window (the
-    // intersection for deeper chains); the ancestor windows themselves
-    // must NOT count as occupancy inside it - free_holes would subtract
-    // the pool from itself and report no space at all.
-    let pool = effective_pool(&chain);
+    let chain = chain_for(&scan.bridges, gpu.seg, gpu.bus as u8);
+    // Validate the live ancestor chain before planning; a malformed
+    // multi-level chain makes the executor refuse with zero writes. The
+    // ancestor windows themselves must NOT count as occupancy inside the
+    // pool - free_holes would subtract the pool from itself and report no
+    // space at all.
+    if !chain_topology_valid(&chain, gpu.seg, gpu.bus as u8) {
+        info!(
+            "PLATFORM-CHAIN: topology validation failed for chain of {} bridge(s) at bus {:02x} \
+             - multi-level expansion will fail closed",
+            chain.len(),
+            gpu.bus
+        );
+    }
     let used: Vec<Window> = {
+        // Every target-chain ancestor PF window is a container, not an
+        // occupant of itself. Chain mem (NP) windows stay in `used` as
+        // obstacles; peer/non-chain bridge windows also stay.
         let ancestor: Vec<Option<Window>> = chain.iter().map(|b| b.prefetch).collect();
         scan.used
             .iter()
@@ -552,32 +1257,61 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
             .filter(|w| !ancestor.iter().flatten().any(|a| a == w))
             .collect()
     };
+    // Avoid-set: windows owned by bridges OUTSIDE the target chain. The
+    // whole chain is excluded (not just the immediate parent), otherwise
+    // a grandparent's own PF window would be treated as a foreign window
+    // the expansion must not swallow.
     let avoid: Vec<Window> = scan
         .bridges
         .iter()
-        .filter(|b| chain.first().is_some_and(|p| !p.same_loc(b)))
+        .filter(|b| !chain.iter().any(|c| c.same_loc(b)))
         .flat_map(|b| [b.prefetch, b.mem])
         .flatten()
         .collect();
-    // The behind set: endpoint BARs inside the parent PF window. A PF
-    // window only serves its own secondary bus, so anything decoding
-    // inside it lives behind this parent - exactly the entries the
-    // planner may relocate into the new window.
+    // The behind set: endpoint BARs inside the innermost parent PF
+    // window. A PF window only serves its own secondary bus, so anything
+    // decoding inside it lives behind this parent - exactly the entries
+    // the planner may relocate into the new innermost window.
+    let behind_pool = chain.first().and_then(|b| b.prefetch);
     let behind_bars: Vec<BarEntry> = scan
         .bars
         .iter()
-        .filter(|b| pool.is_some_and(|p| b.win.overlaps(&p)))
+        .filter(|b| behind_pool.is_some_and(|p| b.win.overlaps(&p)))
         .copied()
         .collect();
     let host_pools = root_bridge_pools(gpu.seg);
-    let (crs_conf, crs_pool, _note) = crs_hint(gpu.bus as u8);
-    PlacementScan { chain, used, avoid, behind_bars, host_pools, crs_conf, crs_pool }
+    let hint = crs_hint_detail(gpu.seg, gpu.bus as u8);
+    // PlacementScan carries validated evaluated `_CRS` results only: the
+    // static fallback and unvalidated evaluated windows never reach Stage B.
+    // An evaluated pool is exposed with its confidence (prefetchable High,
+    // non-prefetchable Medium); both are accepted as automatic ceiling
+    // candidates after the shape/RAM/OSYS trust checks in crs_hint_detail.
+    let (crs_conf, crs_pool) = if hint.evaluated {
+        (hint.conf, hint.pool)
+    } else {
+        (Confidence::Low, None)
+    };
+    let crs_declared_pools = if hint.evaluated { hint.declared_pools } else { Vec::new() };
+    let crs_declared_error = hint.declared_error;
+    PlacementScan {
+        chain,
+        used,
+        avoid,
+        behind_bars,
+        host_pools,
+        crs_conf,
+        crs_pool,
+        crs_declared_pools,
+        crs_declared_error,
+        bar_map_trusted: scan.bar_map_trusted,
+    }
 }
 
 /// Run the read-only preflight for one GPU: prints the PLATFORM-*
 /// diagnostics and never changes the requested pair (the old rebar_fit
-/// enforce arm was removed 2026-12-16; rebar_force is only the separate
-/// floor-guard diagnostic).
+/// enforce arm was removed 2026-12-16; fit detection is always on and
+/// read-only). rebar_force is the separate master override that bypasses
+/// all rebar risk guards and forces the plain Stage A XVE pair write.
 pub fn preflight(
     pci: &PciIo,
     gpu: &FoundGpu,
@@ -599,9 +1333,11 @@ pub fn preflight(
     let target_bar1 = Window::from_start_len(bar1_base, bar1_len);
 
     let scan = scan(gpu, target_bar1);
-    let chain = chain_for(&scan.bridges, bus as u8);
+    let chain = chain_for(&scan.bridges, seg, bus as u8);
     let assigned = effective_pool(&chain);
-    let (crs_conf, crs_pool, crs_note) = crs_hint(bus as u8);
+    let hint = crs_hint_detail(seg, bus as u8);
+    let (crs_conf, crs_pool, crs_evaluated, crs_note) =
+        (hint.conf, hint.pool, hint.evaluated, hint.note);
 
     // Two questions, two pools:
     //  - static: can the firmware-assigned parent window host the pair at
@@ -622,16 +1358,28 @@ pub fn preflight(
     } else {
         Confidence::Low
     };
-    let host_pools = root_bridge_pools(seg);
+    let efi_pools = root_bridge_pools(seg);
+    let mut host_pools = efi_pools.clone();
+    if crs_evaluated && crs_conf >= Confidence::Medium {
+        if let Some(p) = crs_pool {
+            info!(
+                "PLATFORM-ACPI: {crs_conf:?}-confidence evaluated _CRS pool {p:?} joins the host aperture candidates"
+            );
+            host_pools.push(p);
+            host_pools = merge_windows(&host_pools);
+        }
+    }
     let host_known = !host_pools.is_empty();
     let used = merge_windows(&scan.used);
 
-    for b in &chain {
-        info!(
-            "PLATFORM-BRIDGE: {:04x}:{:02x}:{:02x}.{} primary {:02x} covers {:02x}-{:02x} \
-             prefetch {:?}",
-            b.seg, b.bus, b.dev, b.fun, b.primary, b.secondary, b.subordinate, b.prefetch
-        );
+    if !crate::ultrafast() {
+        for b in &chain {
+            info!(
+                "PLATFORM-BRIDGE: {:04x}:{:02x}:{:02x}.{} primary {:02x} covers {:02x}-{:02x} \
+                 prefetch {:?}",
+                b.seg, b.bus, b.dev, b.fun, b.primary, b.secondary, b.subordinate, b.prefetch
+            );
+        }
     }
     info!(
         "PLATFORM-WINDOW: GPU {seg:04x}:{bus:02x}:{dev:02x}.{fun} bus {bus} chain {} assigned pool {:?} \
@@ -648,8 +1396,7 @@ pub fn preflight(
         crs_pool
     );
 
-    let placed = crate::config::flag(crate::config::FlagArm::RebarPlace)
-        || crate::config::rebar_expand()
+    let placed = crate::config::rebar_realloc().is_some()
         || crate::config::rebar_place_at().is_some();
     let static_input = PlanInput {
         requested_select,

@@ -70,33 +70,35 @@ fn find_expansion_offset(rom: &[u8]) -> Option<usize> {
     let mut curr = 0usize;
     let mut base_size = None;
     for _ in 0..16 {
-        let pcir = le16(rom, curr + 0x18) as usize;
-        let p = curr + pcir;
-        match rom.get(p..p + 4) {
+        let pcir = u16v(rom, curr.checked_add(0x18)?)? as usize;
+        let p = curr.checked_add(pcir)?;
+        match rom.get(p..p.checked_add(4)?) {
             Some(b"PCIR") | Some(b"NPDS") | Some(b"RGIS") => {}
             _ => return None,
         }
-        let slen = le16(rom, p + 0x0a) as usize;
-        let imglen = le16(rom, p + 0x10) as usize;
-        let code = rom[p + 0x14];
+        let slen = u16v(rom, p.checked_add(0x0a)?)? as usize;
+        let imglen = u16v(rom, p.checked_add(0x10)?)? as usize;
+        let code = *rom.get(p.checked_add(0x14)?)?;
         let mut sub = imglen;
-        let npde_at = p + slen + 0xf & !0xf;
-        if rom.get(npde_at..npde_at + 4) == Some(b"NPDE".as_slice()) {
-            let rev = le16(rom, npde_at + 4);
-            if rev == 0x10 || rev == 0x11 {
-                sub = le16(rom, npde_at + 8) as usize;
+        let npde_at = p.checked_add(slen)?.checked_add(0xf)? & !0xf;
+        if rom.get(npde_at..npde_at.checked_add(4)?) == Some(b"NPDE".as_slice()) {
+            let rev = u16v(rom, npde_at.checked_add(4)?)?;
+            // Kernel pci_exp_table.h: NPDE_PATCH_REV is 0x100 / 0x101.
+            if rev == 0x100 || rev == 0x101 {
+                sub = u16v(rom, npde_at.checked_add(8)?)? as usize;
             }
         }
         if code == 0xE0 {
             return curr.checked_sub(base_size?);
         }
         if code == 0x00 && base_size.is_none() {
-            base_size = Some(sub * 512);
+            base_size = Some(sub.checked_mul(512)?);
         }
-        if sub == 0 || curr + sub * 512 + 0x20 > rom.len() {
+        let step = sub.checked_mul(512)?;
+        if sub == 0 || curr.checked_add(step)?.checked_add(0x20)? > rom.len() {
             return None;
         }
-        curr += sub * 512;
+        curr = curr.checked_add(step)?;
     }
     None
 }
@@ -116,8 +118,8 @@ fn prom_find_ucode(rom: &[u8], want_app: u8) -> Option<FwsecInfo> {
         return None;
     }
     for t in 0..tokens {
-        let tok = bit + hdr_size + t * stride;
-        if rom.get(tok..tok + 2) != Some(&[0x70, 0x02][..]) {
+        let tok = bit.checked_add(hdr_size)?.checked_add(t.checked_mul(stride)?)?;
+        if rom.get(tok..tok.checked_add(2)?) != Some(&[0x70, 0x02][..]) {
             continue;
         }
         let data_ptr = if stride >= 8 {
@@ -129,14 +131,17 @@ fn prom_find_ucode(rom: &[u8], want_app: u8) -> Option<FwsecInfo> {
         if rom.get(table) != Some(&1) {
             continue;
         }
-        let esz = *rom.get(table + 2)? as usize;
-        let count = *rom.get(table + 3)? as usize;
+        let esz = *rom.get(table.checked_add(2)?)? as usize;
+        let count = *rom.get(table.checked_add(3)?)? as usize;
+        if esz == 0 || count > 256 {
+            return None;
+        }
         for e in 0..count {
-            let at = table + 6 + e * esz;
+            let at = table.checked_add(6)?.checked_add(e.checked_mul(esz)?)?;
             if *rom.get(at)? != want_app {
                 continue;
             }
-            let desc_off = expansion.checked_add(u32v(rom, at + 2)? as usize)?;
+            let desc_off = expansion.checked_add(u32v(rom, at.checked_add(2)?)? as usize)?;
             let vdesc = u32v(rom, desc_off)?;
             let ver = (vdesc >> 8) & 0xFF;
             let size = vdesc >> 16;
@@ -179,17 +184,33 @@ fn prom_find_ucode(rom: &[u8], want_app: u8) -> Option<FwsecInfo> {
                 // position), so the cmp50hx explicit-field reading stays,
                 // noted here as a two-source ambiguity never adjudicated by
                 // a first-hand decode.
-                if size < 60 || desc_off + 60 > rom.len() {
+                let size = size as usize;
+                let desc_end = desc_off.checked_add(size)?;
+                if size < 60 || desc_end > rom.len() {
                     return None;
                 }
-                let stored = le32(rom, desc_off + 4);
-                let sec_base = le32(rom, desc_off + 32);
-                let sec_size = le32(rom, desc_off + 36);
-                let dmem_load = le32(rom, desc_off + 48);
-                let dmem_off_img = le32(rom, desc_off + 52);
+                let stored = u32v(rom, desc_off.checked_add(4)?)?;
+                let image_size = stored.checked_add(255)? & !255;
+                let image_off = u32::try_from(desc_end).ok()?;
+                if stored == 0
+                    || image_size > 64 * 1024 * 1024
+                    || (image_off as usize).checked_add(stored as usize)? > rom.len()
+                {
+                    return None;
+                }
+                let sec_base = u32v(rom, desc_off.checked_add(32)?)?;
+                let sec_size = u32v(rom, desc_off.checked_add(36)?)?;
+                let dmem_load = u32v(rom, desc_off.checked_add(48)?)?;
+                let dmem_off_img = u32v(rom, desc_off.checked_add(52)?)?;
+                let pkc_off = u32v(rom, desc_off.checked_add(8)?)?;
+                if sec_base.checked_add(sec_size)? != u32v(rom, desc_off.checked_add(24)?)?
+                    || dmem_off_img.checked_add(dmem_load)? > image_size
+                {
+                    return None;
+                }
                 return Some(FwsecInfo {
-                    image_off: desc_off as u32 + size,
-                    image_size: (stored + 255) & !255,
+                    image_off,
+                    image_size,
                     stored_size: stored,
                     imem_pa: le32(rom, desc_off + 20),
                     imem_size: le32(rom, desc_off + 24),
@@ -197,7 +218,7 @@ fn prom_find_ucode(rom: &[u8], want_app: u8) -> Option<FwsecInfo> {
                     dmem_pa: 0,
                     dmem_size: dmem_load,
                     data_off: dmem_off_img,
-                    pkc_off: le32(rom, desc_off + 8),
+                    pkc_off,
                     engine_mask: 0x400,
                     ucode_id: 9,
                     sig_versions: 0,
@@ -207,37 +228,50 @@ fn prom_find_ucode(rom: &[u8], want_app: u8) -> Option<FwsecInfo> {
                     imem_sec_size: sec_size,
                 });
             }
-            if ver != 3 || size < 44 || desc_off + 44 > rom.len() {
+            let size = size as usize;
+            let desc_end = desc_off.checked_add(size)?;
+            if ver != 3 || size < 44 || desc_end > rom.len() {
                 return None; // other versions unsupported
             }
             // Field semantics aligned 1:1 with the TESTED assets::vbios V3
             // mapping (real-machine log caught a semantic mixup: imem/dmem
             // phys bases read as sizes -> imem=0x0/0xf500).
-            let imem_phys = le32(rom, desc_off + 16);
-            let imem_load = le32(rom, desc_off + 20);
-            let dmem_phys = le32(rom, desc_off + 28);
-            let dmem_load = le32(rom, desc_off + 32);
+            let imem_phys = u32v(rom, desc_off.checked_add(16)?)?;
+            let imem_load = u32v(rom, desc_off.checked_add(20)?)?;
+            let dmem_phys = u32v(rom, desc_off.checked_add(28)?)?;
+            let dmem_load = u32v(rom, desc_off.checked_add(32)?)?;
             // Reference semantics (vbios_610.c): the DMA image size is the
             // STORED size rounded UP to 256 (Falcon DMA granularity); the
             // tail is zero-filled by us.
-            let stored = le32(rom, desc_off + 4);
+            let stored = u32v(rom, desc_off.checked_add(4)?)?;
+            let image_size = stored.checked_add(255)? & !255;
+            let image_off = u32::try_from(desc_end).ok()?;
+            let pkc_off = u32v(rom, desc_off.checked_add(8)?)?;
+            if stored == 0
+                || image_size > 64 * 1024 * 1024
+                || (image_off as usize).checked_add(stored as usize)? > rom.len()
+                || imem_load.checked_add(dmem_load)? > image_size
+                || pkc_off.checked_add(384)? > dmem_load
+            {
+                return None;
+            }
             return Some(FwsecInfo {
-                image_off: desc_off as u32 + size,
-                image_size: (stored + 255) & !255,
+                image_off,
+                image_size,
                 stored_size: stored,
                 imem_pa: imem_phys,
                 imem_size: imem_load,
-                imem_va: le32(rom, desc_off + 24),
+                imem_va: u32v(rom, desc_off.checked_add(24)?)?,
                 dmem_pa: dmem_phys,
                 dmem_size: dmem_load,
                 // image layout is [IMEM | DMEM]: DMEM begins after IMEM load
                 data_off: imem_load,
-                pkc_off: le32(rom, desc_off + 8),
-                engine_mask: le16(rom, desc_off + 36) as u32,
-                ucode_id: rom[desc_off + 38] as u32,
-                sig_versions: le16(rom, desc_off + 40) as u32,
-                sig_off: desc_off as u32 + 44,
-                interface_off: le32(rom, desc_off + 12),
+                pkc_off,
+                engine_mask: u16v(rom, desc_off.checked_add(36)?)? as u32,
+                ucode_id: *rom.get(desc_off.checked_add(38)?)? as u32,
+                sig_versions: u16v(rom, desc_off.checked_add(40)?)? as u32,
+                sig_off: u32::try_from(desc_off.checked_add(44)?).ok()?,
+                interface_off: u32v(rom, desc_off.checked_add(12)?)?,
                 imem_sec_base: 0,
                 imem_sec_size: 0,
             });
@@ -280,7 +314,8 @@ pub fn fwsec_patch_frts(image: &mut [u8], fw: &FwsecInfo, frts_offset: u64) -> R
     }
     let d0 = fw.data_off as usize;
     let io = fw.interface_off as usize;
-    if d0 + fw.dmem_size as usize > image.len() || io + 4 > fw.dmem_size as usize {
+    let d0_end = d0.checked_add(fw.dmem_size as usize).ok_or(TxError::EInval)?;
+    if d0_end > image.len() || io.checked_add(4).map_or(true, |e| e > fw.dmem_size as usize) {
         return Err(TxError::EInval);
     }
     let dmem = &mut image[d0..d0 + fw.dmem_size as usize];
@@ -289,7 +324,10 @@ pub fn fwsec_patch_frts(image: &mut [u8], fw: &FwsecInfo, frts_offset: u64) -> R
     }
     let entries = dmem[io + 3] as usize;
     let mut off = io + 4;
-    if entries < 2 || off + entries * 8 > dmem.len() {
+    if entries < 2
+        || off.checked_add(entries.checked_mul(8).ok_or(TxError::EInval)?)
+            .map_or(true, |e| e > dmem.len())
+    {
         return Err(TxError::EInval);
     }
     let mut mapper = None;
@@ -300,7 +338,7 @@ pub fn fwsec_patch_frts(image: &mut [u8], fw: &FwsecInfo, frts_offset: u64) -> R
             // V3 layout - validating at selection time (not after, as the C
             // reference does) keeps a crafted descriptor from deferring its
             // own rejection until after we have committed to it (#21).
-            if mapper.is_some() || dest + 64 > dmem.len() {
+            if mapper.is_some() || dest.checked_add(64).map_or(true, |e| e > dmem.len()) {
                 return Err(TxError::EInval);
             }
             if le16(dmem, dest + 4) != 3 || le16(dmem, dest + 6) < 64 {
@@ -314,7 +352,7 @@ pub fn fwsec_patch_frts(image: &mut [u8], fw: &FwsecInfo, frts_offset: u64) -> R
     // (V3 layout already validated at selection time.)
     let cmd_off = le32(dmem, mapper + 8) as usize;
     let cmd_size = le32(dmem, mapper + 12) as usize;
-    if cmd_size < 44 || cmd_off + cmd_size > dmem.len() {
+    if cmd_size < 44 || cmd_off.checked_add(cmd_size).map_or(true, |e| e > dmem.len()) {
         return Err(TxError::EInval);
     }
     let mut cmd = [0u8; 44];
@@ -328,7 +366,9 @@ pub fn fwsec_patch_frts(image: &mut [u8], fw: &FwsecInfo, frts_offset: u64) -> R
     cmd[40..44].copy_from_slice(&2u32.to_le_bytes());
     dmem[cmd_off..cmd_off + 44].copy_from_slice(&cmd);
     dmem[mapper + 44..mapper + 48].copy_from_slice(&0x15u32.to_le_bytes());
-    info!("FWSEC mapper patched: frts={frts_offset:#x} cmd@{cmd_off:#x}");
+    if !crate::ultrafast() {
+        info!("FWSEC mapper patched: frts={frts_offset:#x} cmd@{cmd_off:#x}");
+    }
     Ok(())
 }
 
@@ -348,6 +388,43 @@ pub struct LayoutOut {
     pub nonwpr_start: u64,
 }
 
+fn fb_gb_override_mib() -> Option<u32> {
+    let raw = crate::config::content(crate::config::ContentArm::FbGb)?;
+    let gib = core::str::from_utf8(&raw)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    if !(1..=64).contains(&gib) {
+        return None;
+    }
+    u32::try_from(gib.checked_mul(1024)?).ok()
+}
+
+/// Strict usable-FB probe for `rebar = auto`: same register sources as
+/// `layout_from_registers`, but NO SKU-default guess. Returns
+/// `(usable MiB, source)`; `None` means the auto arm must refuse with zero
+/// writes instead of inventing a VRAM size.
+pub fn probe_usable_fb_mib(gpu: &TxGpu, family: &str) -> Option<(u32, &'static str)> {
+    let fb_raw = gpu.read32_raw(0x0011_83a4);
+    // Same source preference as layout_from_registers: an accessible
+    // FB_SIZE_MIB wins on every family. Range check is the same 256 MiB
+    // floor as layout plus the 512 GiB ceiling of the ReBAR select field.
+    if !inaccessible(fb_raw) && (256..=(1 << 19)).contains(&fb_raw) {
+        return Some((fb_raw, "FB_SIZE_MIB"));
+    }
+    if family == "tu10x" || family == "tu11x" {
+        const LOCAL_MEMORY_RANGE: u32 = 0x0010_0ce0;
+        let lmr = gpu.read32_raw(LOCAL_MEMORY_RANGE);
+        if !inaccessible(lmr) {
+            if let Some((mib, _ecc)) = reswin::decode_turing_local_memory_range(lmr) {
+                return Some((mib, "LOCAL_MEMORY_RANGE"));
+            }
+        }
+    }
+    fb_gb_override_mib().map(|mib| (mib, "fb_gb"))
+}
+
 pub fn layout_from_registers(
     gpu: &TxGpu,
     family: &str,
@@ -361,9 +438,11 @@ pub fn layout_from_registers(
     let hi_raw = gpu.read32_raw(0x001f_a830);
     // Log the cold board inputs even when the layout is rejected - the state
     // cannot be reconstructed once the NVIDIA driver has bound.
-    info!(
-        "layout inputs: fb_mib={fb_raw:#010x} vga={vga_raw:#010x} mmu_plm={plm_raw:#010x} mmu_lo={lo_raw:#010x} mmu_hi={hi_raw:#010x} image={image_size:#x} boot={boot_size:#x}"
-    );
+    if !crate::ultrafast() {
+        info!(
+            "layout inputs: fb_mib={fb_raw:#010x} vga={vga_raw:#010x} mmu_plm={plm_raw:#010x} mmu_lo={lo_raw:#010x} mmu_hi={hi_raw:#010x} image={image_size:#x} boot={boot_size:#x}"
+        );
+    }
     // FB_SIZE_MIB is PLM-LOCKED at PL0 on Turing (measured 2026-10-26/27:
     // badf5040, unlike Ada where it reads) - first fire failed exactly here.
     // Driver-exact source instead: NV_PFB_PRI_MMU_LOCAL_MEMORY_RANGE is
@@ -384,22 +463,18 @@ pub fn layout_from_registers(
             const FB_MIB_TU106_1F07: u32 = 8192;
             const LOCAL_MEMORY_RANGE: u32 = 0x0010_0ce0;
             let lmr = gpu.read32_raw(LOCAL_MEMORY_RANGE);
-            let decoded_mib = if !inaccessible(lmr) {
-                let mag = (lmr >> 4) & 0x3f; // [9:4] LOWER_MAG
-                let scale = lmr & 0xf; // [3:0]
-                let bytes = (mag as u64) << (scale + 20);
-                let bytes = if lmr & (1 << 30) != 0 { bytes / 16 * 15 } else { bytes };
-                let mib = (bytes >> 20) as u32;
-                (mib >= 256 && mib <= 64 * 1024).then_some(mib)
-            } else {
+            let decoded = if inaccessible(lmr) {
                 None
+            } else {
+                reswin::decode_turing_local_memory_range(lmr)
             };
-            match decoded_mib {
-                Some(mib) => {
-                    info!(
-                        "layout: LOCAL_MEMORY_RANGE {lmr:#010x} decoded usable FB = {mib} MiB (ecc={}) - driver source",
-                        lmr & (1 << 30) != 0
-                    );
+            match decoded {
+                Some((mib, ecc)) => {
+                    if !crate::ultrafast() {
+                        info!(
+                            "layout: LOCAL_MEMORY_RANGE {lmr:#010x} decoded usable FB = {mib} MiB (ecc={ecc}) - driver source"
+                        );
+                    }
                     mib
                 }
                 None => {
@@ -407,13 +482,10 @@ pub fn layout_from_registers(
                     // hatch when the register decode is gated or implausible.
                     // Plain decimal GiB; everything downstream (vga/frts/wpr/
                     // heap) keys off this one number.
-                    let override_mib = crate::config::content(crate::config::ContentArm::FbGb)
-                        .and_then(|b| core::str::from_utf8(&b).ok().map(str::trim).and_then(|s| s.parse::<u64>().ok()))
-                        .filter(|g| *g >= 1 && *g <= 64);
-                    match override_mib {
-                        Some(gib) => {
-                            info!("layout: \\tu10x-fb-gb.txt override: FB size = {gib} GiB (register decode skipped: {lmr:#010x})");
-                            (gib * 1024) as u32
+                    match fb_gb_override_mib() {
+                        Some(mib) => {
+                            info!("layout: \\tu10x-fb-gb.txt override: FB size = {} GiB (register decode skipped: {lmr:#010x})", mib / 1024);
+                            mib
                         }
                         None => {
                             // Config 0x00 = vendor|device<<16; print the id so a
@@ -443,9 +515,11 @@ pub fn layout_from_registers(
     // end-to-end. Skip the check where the register is hidden.
     let (plm, plm_check) = if inaccessible(plm_raw) {
         if family == "tu10x" || family == "tu11x" {
-            info!(
-                "layout: MMU_PLM PLM-locked on Turing ({plm_raw:#010x}) - skipping the lock-bit sanity check (lo/hi window remains the layout input)"
-            );
+            if !crate::ultrafast() {
+                info!(
+                    "layout: MMU_PLM PLM-locked on Turing ({plm_raw:#010x}) - skipping the lock-bit sanity check (lo/hi window remains the layout input)"
+                );
+            }
             (0u32, false)
         } else {
             return Err(TxError::EIO);
@@ -493,7 +567,7 @@ pub fn layout_from_registers(
     let mmu_hi = ((hi >> 4) as u64) << 12;
     let mmu_top = (mmu_hi.saturating_add(0xffff)) & !0xffffu64;
     let mmu_lock_valid = mmu_hi >= mmu_lock_low && (mmu_top >> 20) == (usable_fb >> 20);
-    if !mmu_lock_valid {
+    if !mmu_lock_valid && !crate::ultrafast() {
         info!("layout mmu: lock ignored (high address is not the FB top)");
     }
     let reserved = if mmu_lock_valid && mmu_lock_low < vga_base { mmu_lock_low } else { vga_base };
@@ -523,10 +597,12 @@ pub fn layout_from_registers(
     let heap_off = (gsp - heap_request) & !(1024 * 1024 - 1);
     let wpr_start = heap_off - (1 << 20);
     let nonwpr_start = wpr_start - (1 << 20);
-    info!(
-        "layout heap: {} request={heap_request:#x} heap_off={heap_off:#x} wpr_start={wpr_start:#x} nonwpr={nonwpr_start:#x} (ACR landing prior 0x1fdf97000)",
-        heap_tag
-    );
+    if !crate::ultrafast() {
+        info!(
+            "layout heap: {} request={heap_request:#x} heap_off={heap_off:#x} wpr_start={wpr_start:#x} nonwpr={nonwpr_start:#x} (ACR landing prior 0x1fdf97000)",
+            heap_tag
+        );
+    }
     if nonwpr_start >= usable_fb
         || wpr_end > usable_fb
         || wpr_start >= wpr_end
@@ -558,7 +634,9 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
     const GSP_BASE: u32 = 0x0011_0000;
     const GSP_FBIF: u32 = 0x0011_0600;
     const GSP_FALCON2: u32 = 0x0011_1000;
-    info!("FWSEC: reading PROM at {:#x}", 0x300000);
+    if !crate::ultrafast() {
+        info!("FWSEC: reading PROM at {:#x}", 0x300000);
+    }
 
     let mapped = 1024 * 1024usize;
     let mut rom_words = alloc::vec![0u32; mapped / 4];
@@ -574,7 +652,7 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
         if st != uefi::Status::SUCCESS {
             break;
         }
-        if (i + 1) % 4 == 0 {
+        if (i + 1) % 4 == 0 && !crate::ultrafast() {
             info!("FWSEC: PROM read {}%", (i + 1) * 100 / 16);
         }
     }
@@ -583,7 +661,9 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
         return Err(TxError::ENodev);
     }
     let rom: &[u8] = unsafe { core::slice::from_raw_parts(rom_words.as_ptr() as *const u8, mapped) };
-    info!("FWSEC: PROM bytes={mapped} signature={:#06x}", le16(rom, 0));
+    if !crate::ultrafast() {
+        info!("FWSEC: PROM bytes={mapped} signature={:#06x}", le16(rom, 0));
+    }
 
     let fw = match prom_find_fwsec(&rom, false) {
         Some(f) => f,
@@ -593,16 +673,17 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
         info!("FWSEC-TRACE: unsupported engine mask={:#x}", fw.engine_mask);
         return Err(TxError::ENodev);
     }
-    info!(
-        "FWSEC: imem={:#x}/{:#x} dmem={:#x}/{:#x} pkc={:#x} sigs={:#x} ucode={}",
-        fw.imem_pa, fw.imem_size, fw.dmem_pa, fw.dmem_size, fw.pkc_off, fw.sig_versions, fw.ucode_id
-    );
-    info!(
-        "FWSEC: stored={:#x} dma_image={:#x} (256-rounded, tail zeroed) data_off={:#x}",
-        fw.stored_size, fw.image_size, fw.data_off
-    );
-
-    info!("FWSEC-TRACE: alloc {} bytes for FWSEC image", fw.image_size);
+    if !crate::ultrafast() {
+        info!(
+            "FWSEC: imem={:#x}/{:#x} dmem={:#x}/{:#x} pkc={:#x} sigs={:#x} ucode={}",
+            fw.imem_pa, fw.imem_size, fw.dmem_pa, fw.dmem_size, fw.pkc_off, fw.sig_versions, fw.ucode_id
+        );
+        info!(
+            "FWSEC: stored={:#x} dma_image={:#x} (256-rounded, tail zeroed) data_off={:#x}",
+            fw.stored_size, fw.image_size, fw.data_off
+        );
+        info!("FWSEC-TRACE: alloc {} bytes for FWSEC image", fw.image_size);
+    }
     let mut dma = match gpu.pci.dma_alloc(fw.image_size as usize) {
         Ok(d) => d,
         Err(st) => { info!("FWSEC-TRACE: dma_alloc FAILED {:?}", st); return Err(TxError::ENodev); }
@@ -632,7 +713,9 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
         let image = unsafe { core::slice::from_raw_parts_mut(dma.host, fw.image_size as usize) };
         fwsec_patch_frts(image, &fw, layout.frts_offset)?;
     }
-    info!("FWSEC: image staged ({} bytes, frts patched)", fw.image_size);
+    if !crate::ultrafast() {
+        info!("FWSEC: image staged ({} bytes, frts patched)", fw.image_size);
+    }
 
     // FUSE_OPT_FPF_GSP_UCODE_ID + 4*(ucodeId-1) - a zero ucode_id from a
     // crafted descriptor would underflow into an unrelated fuse register,
@@ -643,9 +726,32 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
     }
     let fuse_raw = gpu.read32(0x0082_41c0 + (fw.ucode_id - 1) * 4)?;
     let version = fuse_version(fuse_raw);
-    info!("FWSEC: fuse raw={fuse_raw:#x} version={version}");
+    if !crate::ultrafast() {
+        info!("FWSEC: fuse raw={fuse_raw:#x} version={version}");
+    }
     let sig_at = fwsec_sig_offset(fw.sig_versions, version, 384)?;
     let d0 = fw.data_off as usize;
+    let sig_rom = (fw.sig_off as usize)
+        .checked_add(sig_at as usize)
+        .and_then(|o| o.checked_add(384))
+        .ok_or(TxError::EInval)?;
+    let sig_dma = d0
+        .checked_add(fw.pkc_off as usize)
+        .and_then(|o| o.checked_add(384))
+        .ok_or(TxError::EInval)?;
+    if sig_rom > rom.len()
+        || fw.imem_size as usize > fw.image_size as usize
+        || d0
+            .checked_add(fw.dmem_size as usize)
+            .map_or(true, |e| e > fw.image_size as usize)
+        || sig_dma > fw.image_size as usize
+    {
+        info!(
+            "FWSEC-TRACE: descriptor geometry outside staged buffers (sig_rom={sig_rom:#x} sig_dma={sig_dma:#x} image={:#x}) - refusing",
+            fw.image_size
+        );
+        return Err(TxError::EInval);
+    }
     unsafe {
         core::ptr::copy_nonoverlapping(
             rom.as_ptr().add(fw.sig_off as usize + sig_at as usize),
@@ -661,17 +767,23 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
     // is proven on both engines; everything after placement (BROM PKC
     // params, BOOTVEC, start, HALT) matches the kernel HS sequence.
     const GSP_SEC: u32 = 1 << 28;
-    info!("FWSEC: GSP falcon reset begin");
+    if !crate::ultrafast() {
+        info!("FWSEC: GSP falcon reset begin");
+    }
     crate::tx::falcon_reset(gpu, GSP_BASE, GSP_FBIF, GSP_FALCON2, true)?;
     crate::tx::falcon_dma_unblock(gpu, GSP_BASE, GSP_FBIF)?;
     crate::tx::falcon_authority_probe(gpu, GSP_BASE, "GSP");
-    info!("FWSEC: GSP reset+unblock ok");
+    if !crate::ultrafast() {
+        info!("FWSEC: GSP reset+unblock ok");
+    }
     let image = unsafe { core::slice::from_raw_parts(dma.host, fw.image_size as usize) };
     let imem = &image[..fw.imem_size as usize];
     {
         // Kernel FWSEC DMA commands carry SEC=1 for the whole IMEM.
         let blocks = imem.len().div_ceil(256);
-        info!("FWSEC: IMEM portal begin ({} blocks)", blocks);
+        if !crate::ultrafast() {
+            info!("FWSEC: IMEM portal begin ({} blocks)", blocks);
+        }
         let mut tag = fw.imem_va >> 8;
         for blk in 0..blocks {
             let off = blk * 256;
@@ -694,13 +806,17 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
                 gpu.write32(GSP_BASE + 0x184, v);
             }
         }
-        info!("FWSEC: portal IMEM done ({} blocks, {} bytes, secure)", blocks, imem.len());
+        if !crate::ultrafast() {
+            info!("FWSEC: portal IMEM done ({} blocks, {} bytes, secure)", blocks, imem.len());
+        }
     }
     let dmem = &image[fw.data_off as usize..(fw.data_off + fw.dmem_size) as usize];
     crate::tx_portal::portal_load_dmem(gpu, GSP_BASE, fw.dmem_pa, dmem);
-    info!("FWSEC: DMEM portal done ({} bytes)", dmem.len());
-    // BROM PKC params (kernel _kgspSetupPkcParams) + BOOTVEC + start.
-    info!("FWSEC: PKC params + BOOTVEC writes begin");
+    if !crate::ultrafast() {
+        info!("FWSEC: DMEM portal done ({} bytes)", dmem.len());
+        // BROM PKC params (kernel _kgspSetupPkcParams) + BOOTVEC + start.
+        info!("FWSEC: PKC params + BOOTVEC writes begin");
+    }
     gpu.write32(GSP_FALCON2 + 0x210, fw.pkc_off);
     gpu.write32(GSP_FALCON2 + 0x19c, fw.engine_mask);
     gpu.write32(GSP_FALCON2 + 0x198, fw.ucode_id & 0xff);
@@ -713,21 +829,27 @@ pub fn fwsec_ignite(gpu: &TxGpu, layout: &LayoutOut) -> Result<(), TxError> {
     } else {
         gpu.write32(GSP_BASE + 0x100, 1 << 1);
     }
-    info!("FWSEC: HALT wait begin (5s cap)");
+    if !crate::ultrafast() {
+        info!("FWSEC: HALT wait begin (5s cap)");
+    }
     let r = gpu.poll_us(GSP_BASE + 0x100, 1 << 4, 1 << 4, 5_000_000, true);
     let cpuctl = gpu.pci.bar_read_u32(gpu.bar, (GSP_BASE + 0x100) as u64);
     let exci = gpu.pci.bar_read_u32(gpu.bar, (GSP_BASE + 0x0d0) as u64);
     let mbox0 = gpu.pci.bar_read_u32(gpu.bar, (GSP_BASE + 0x40) as u64);
-    info!("FWSEC: portal forensic CPUCTL={cpuctl:#010x} MAILBOX0={mbox0:#010x} EXCI={exci:#010x}");
+    if !crate::ultrafast() {
+        info!("FWSEC: portal forensic CPUCTL={cpuctl:#010x} MAILBOX0={mbox0:#010x} EXCI={exci:#010x}");
+    }
 
     let scratch = gpu.read32(0x1400 + 0x0e * 4)?;
     info!("FWSEC: result scratch={scratch:#x} expected_hi16=0");
     let wpr_lo = gpu.pci.bar_read_u32(gpu.bar, 0x001f_a824);
     let wpr_hi = gpu.pci.bar_read_u32(gpu.bar, 0x001f_a828);
-    info!(
-        "FWSEC: WPR2 low={wpr_lo:#x} high={wpr_hi:#x} expected_page={:#x} end={:#x}",
-        layout.frts_offset >> 12, layout.wpr_end
-    );
+    if !crate::ultrafast() {
+        info!(
+            "FWSEC: WPR2 low={wpr_lo:#x} high={wpr_hi:#x} expected_page={:#x} end={:#x}",
+            layout.frts_offset >> 12, layout.wpr_end
+        );
+    }
     r?;
     if scratch >> 16 != 0 {
         return Err(TxError::EIO);
@@ -794,9 +916,10 @@ pub fn fwsec_ignite_tu10x(gpu: &TxGpu, layout: &LayoutOut, bl: &[u8], force_vram
         return Err(TxError::EInval);
     }
     let bsi = gpu.pci.bar_read_u32(gpu.bar, 0x0011_80fc);
-    info!("FWSEC-TU10X: BSI_SCRATCH15={bsi:#010x} handoff={} (DONE=3)", bsi >> 29 & 7);
-
-    info!("FWSEC-TU10X: reading PROM at {:#x}", 0x300000);
+    if !crate::ultrafast() {
+        info!("FWSEC-TU10X: BSI_SCRATCH15={bsi:#010x} handoff={} (DONE=3)", bsi >> 29 & 7);
+        info!("FWSEC-TU10X: reading PROM at {:#x}", 0x300000);
+    }
     let mapped = 1024 * 1024usize;
     let mut rom_words = alloc::vec![0u32; mapped / 4];
     let st = gpu.pci.bar_read_u32_buf(gpu.bar, 0x300000, rom_words.as_mut());
@@ -814,24 +937,36 @@ pub fn fwsec_ignite_tu10x(gpu: &TxGpu, layout: &LayoutOut, bl: &[u8], force_vram
         return Err(TxError::ENodev);
     }
     if fw.imem_sec_base == 0 || fw.imem_sec_size == 0
-        || fw.imem_sec_base + fw.imem_sec_size != fw.imem_size {
+        || fw.imem_sec_base.checked_add(fw.imem_sec_size) != Some(fw.imem_size) {
         info!(
             "FWSEC-TU10X: unexpected V2 split (sec {:#x}+{:#x} != imem {:#x}) - NS+SEC load cannot proceed",
             fw.imem_sec_base, fw.imem_sec_size, fw.imem_size
         );
         return Err(TxError::EInval);
     }
-    info!(
-        "FWSEC-TU10X: imem ns 0..{:#x} + sec {:#x}+{:#x} dmem {:#x} @img {:#x} iface@{:#x} stored={:#x}",
-        fw.imem_sec_base, fw.imem_sec_base, fw.imem_sec_size,
-        fw.dmem_size, fw.data_off, fw.interface_off, fw.stored_size
-    );
+    if !crate::ultrafast() {
+        info!(
+            "FWSEC-TU10X: imem ns 0..{:#x} + sec {:#x}+{:#x} dmem {:#x} @img {:#x} iface@{:#x} stored={:#x}",
+            fw.imem_sec_base, fw.imem_sec_base, fw.imem_sec_size,
+            fw.dmem_size, fw.data_off, fw.interface_off, fw.stored_size
+        );
+    }
 
     if (fw.image_off as usize)
         .checked_add(fw.stored_size as usize)
         .map_or(true, |end| end > rom.len())
+        || fw.image_size < 8
+        || fw.data_off.checked_add(fw.dmem_size).map_or(true, |e| e > fw.image_size)
     {
-        info!("FWSEC-TU10X: image window {:#x}+{:#x} outside the staged ROM ({:#x})", fw.image_off, fw.stored_size, rom.len());
+        info!(
+            "FWSEC-TU10X: image geometry outside the staged ROM ({:#x}+{:#x} outside {:#x}; data_off={:#x} dmem={:#x} image={:#x})",
+            fw.image_off,
+            fw.stored_size,
+            rom.len(),
+            fw.data_off,
+            fw.dmem_size,
+            fw.image_size
+        );
         return Err(TxError::ENodev);
     }
     // v2.1.8: the FWSEC staging band is LOW by default (issue #74 rounds
@@ -849,10 +984,12 @@ pub fn fwsec_ignite_tu10x(gpu: &TxGpu, layout: &LayoutOut, bl: &[u8], force_vram
         let d = gpu.pci.dma_alloc(fw.image_size as usize);
         crate::pci::set_high_staging(restore);
         let d = d.map_err(|_| TxError::ENodev)?;
-        info!(
-            "FWSEC-TU10X: staging allocated in the LOW band by default (dev={:#x}) - >=4GiB is unreachable on some platforms (issue #74)",
-            d.dev
-        );
+        if !crate::ultrafast() {
+            info!(
+                "FWSEC-TU10X: staging allocated in the LOW band by default (dev={:#x}) - >=4GiB is unreachable on some platforms (issue #74)",
+                d.dev
+            );
+        }
         d
     } else {
         gpu.pci.dma_alloc(fw.image_size as usize).map_err(|_| TxError::ENodev)?
@@ -939,7 +1076,9 @@ pub fn fwsec_ignite_tu10x(gpu: &TxGpu, layout: &LayoutOut, bl: &[u8], force_vram
         gpu.write32(GSP + 0x610, 0x15); // TRANSCFG4 (the BL's ctxDma index)
     }
     let t4 = gpu.read32(GSP + 0x610)?;
-    info!("FWSEC-TU10X: FBIF trans4={t4:#010x} dmactl cleared (vram_staging={force_vram})");
+    if !crate::ultrafast() {
+        info!("FWSEC-TU10X: FBIF trans4={t4:#010x} dmactl cleared (vram_staging={force_vram})");
+    }
 
     // 3. BL DESC (RM_FLCN_BL_DMEM_DESC, 0x54 bytes) -> DMEM 0.
     let mut desc = [0u8; 0x54];
@@ -972,10 +1111,12 @@ pub fn fwsec_ignite_tu10x(gpu: &TxGpu, layout: &LayoutOut, bl: &[u8], force_vram
     }
     let bl_dst = ((imem_blocks - (BL_CODE_SIZE / 256) as u32) << 8) as u32;
     let bl_vec = BL_START_TAG << 8;
-    info!(
-        "FWSEC-TU10X: BL at IMEM dst={bl_dst:#x} (hwcfg {imem_blocks} blocks), BOOTVEC={bl_vec:#x}{}",
-        if bl_dst == bl_vec { "" } else { "  <== dst != 0xfd00 (BL link addr; a 256-block IMEM puts it at 0xfe00 - normal, seen on every TU106/TU102 success too)" }
-    );
+    if !crate::ultrafast() {
+        info!(
+            "FWSEC-TU10X: BL at IMEM dst={bl_dst:#x} (hwcfg {imem_blocks} blocks), BOOTVEC={bl_vec:#x}{}",
+            if bl_dst == bl_vec { "" } else { "  <== dst != 0xfd00 (BL link addr; a 256-block IMEM puts it at 0xfe00 - normal, seen on every TU106/TU102 success too)" }
+        );
+    }
     crate::tx_portal::portal_load_imem(gpu, GSP, bl_dst, bl_vec, &bl[..BL_CODE_SIZE], false);
 
     // 5. BOOTVEC + STARTCPU (alias path when the card exposes it, same
@@ -993,8 +1134,10 @@ pub fn fwsec_ignite_tu10x(gpu: &TxGpu, layout: &LayoutOut, bl: &[u8], force_vram
     // -> the START bit clears and HALTED drops. Splits "the write never
     // stuck" from "the core is running but wedged" in one line.
     let cpuctl_post = gpu.pci.bar_read_u32(gpu.bar, (GSP + 0x100) as u64);
-    info!("FWSEC-TU10X: STARTCPU post-START CPUCTL={cpuctl_post:#010x} (pre={cpuctl_pre:#010x}; 0x0 = core launched, 0x10 = START did not stick)");
-    info!("FWSEC-TU10X: STARTCPU, polling WPR2 up (5s budget)...");
+    if !crate::ultrafast() {
+        info!("FWSEC-TU10X: STARTCPU post-START CPUCTL={cpuctl_post:#010x} (pre={cpuctl_pre:#010x}; 0x0 = core launched, 0x10 = START did not stick)");
+        info!("FWSEC-TU10X: STARTCPU, polling WPR2 up (5s budget)...");
+    }
     let mut up = false;
     let (mut wpr_lo, mut wpr_hi) = (0u32, 0u32);
     for i in 0..5000u32 {

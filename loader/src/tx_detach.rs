@@ -313,9 +313,20 @@ pub struct Claim {
 /// calls out instead: console and vendor drivers stay bound, the console
 /// mirror is never muted, and the EXCLUSIVE claim is attempted straight on
 /// the untouched stack (on ACCESS_DENIED the blocker inventory is dumped).
+/// `prior_target_gop_seen` seeds this claim from an earlier detach in the
+/// same boot: the combined rebar_then_tx flow detaches once for the ReBAR
+/// pair and skips the intermediate native-GOP rebuild, so the fresh TX
+/// claim must still remember the target owned a console child - otherwise
+/// issue #261's guard would skip the TX tail rebuild and leave the screen
+/// dark.
 pub struct ClaimOpts {
     pub enable_command: bool,
     pub disconnect: bool,
+    pub prior_target_gop_seen: bool,
+    /// Carried PciIo attribute capture from an earlier claim in the same
+    /// boot (combined rebar_then_tx flow). `Some(attrs)` means "use this
+    /// capture, do not re-read after the first claim already changed it".
+    pub prior_initial_attrs: Option<Option<u64>>,
 }
 
 impl Default for ClaimOpts {
@@ -323,6 +334,8 @@ impl Default for ClaimOpts {
         Self {
             enable_command: true,
             disconnect: true,
+            prior_target_gop_seen: false,
+            prior_initial_attrs: None,
         }
     }
 }
@@ -338,30 +351,48 @@ pub fn detach_and_claim_opts(
     pci_handle: Handle,
     opts: ClaimOpts,
 ) -> Result<Claim, &'static str> {
-    info!("DETACH: staged console/driver detach begin (TOTORONG craft)");
-    log_display_topology(pci_handle);
+    if !crate::ultrafast() {
+        info!("DETACH: staged console/driver detach begin (TOTORONG craft)");
+        log_display_topology(pci_handle);
+    }
     // Attributes BEFORE the claim rewrites them - read on the still-bound
-    // device through a non-exclusive GetProtocol open.
-    let initial_attrs = {
-        // Safety: GetProtocol open, read-only call into the protocol.
-        match unsafe {
-            boot::open_protocol::<PciIo>(
-                OpenProtocolParams { handle: pci_handle, agent: boot::image_handle(), controller: None },
-                OpenProtocolAttributes::GetProtocol,
-            )
-        } {
-            Ok(pci) => {
-                let attrs = pci.attributes_get();
+    // device through a non-exclusive GetProtocol open. In the combined
+    // rebar_then_tx flow the first claim already rewrote the attribute word;
+    // carry its pre-claim capture forward instead of re-sampling.
+    let initial_attrs = match opts.prior_initial_attrs {
+        Some(attrs) => {
+            if !crate::ultrafast() {
                 info!(
-                    "DETACH: pre-claim attributes raw={:#x} (VGA legacy subset {:#x} = 0x001C mask; 0x0300 alone means IO|MEM decode with no legacy VGA routing)",
+                    "DETACH: pre-claim attributes carried from the ReBAR claim raw={:#x} (VGA legacy subset {:#x})",
                     attrs.unwrap_or(0),
                     attrs.unwrap_or(0) & 0x001C
                 );
-                attrs
             }
-            Err(e) => {
-                info!("DETACH: pre-claim attribute capture failed {:?}", e.status());
-                None
+            attrs
+        }
+        None => {
+            // Safety: GetProtocol open, read-only call into the protocol.
+            match unsafe {
+                boot::open_protocol::<PciIo>(
+                    OpenProtocolParams { handle: pci_handle, agent: boot::image_handle(), controller: None },
+                    OpenProtocolAttributes::GetProtocol,
+                )
+            } {
+                Ok(pci) => {
+                    let attrs = pci.attributes_get();
+                    if !crate::ultrafast() {
+                        info!(
+                            "DETACH: pre-claim attributes raw={:#x} (VGA legacy subset {:#x} = 0x001C mask; 0x0300 alone means IO|MEM decode with no legacy VGA routing)",
+                            attrs.unwrap_or(0),
+                            attrs.unwrap_or(0) & 0x001C
+                        );
+                    }
+                    attrs
+                }
+                Err(e) => {
+                    info!("DETACH: pre-claim attribute capture failed {:?}", e.status());
+                    None
+                }
             }
         }
     };
@@ -402,12 +433,14 @@ pub fn detach_and_claim_opts(
     // untouched stack. The PRE inventory is the binding state the claim
     // meets; on ACCESS_DENIED the blocker dump names each holder.
     let mut target_gop_seen = if opts.disconnect {
-        crate::revive::revive_disconnected_gop()
+        crate::revive::revive_disconnected_gop() || opts.prior_target_gop_seen
     } else {
         info!(
             "DETACH: disconnect = off (claim-first ablation) - zero DisconnectController calls this round; console and vendor drivers stay bound, console mirror stays live"
         );
-        log_handle_inventory("CLAIM-FIRST-PRE", pci_handle);
+        if !crate::ultrafast() {
+            log_handle_inventory("CLAIM-FIRST-PRE", pci_handle);
+        }
         true
     };
     if opts.disconnect {
@@ -425,7 +458,9 @@ pub fn detach_and_claim_opts(
             // ROM GOP driver would only no-op (Start=SUCCESS, no child).
             target_gop_seen = true;
             let before = open_count(gop);
-            info!("DETACH: stage GOP handle {:?} protocols {}", gop, before);
+            if !crate::ultrafast() {
+                info!("DETACH: stage GOP handle {:?} protocols {}", gop, before);
+            }
             // #170 diag (D): from here until the reconnect the console stack
             // is being torn down; any mirror write now goes through a
             // half-dead stack. Muting BEFORE the disconnect splits the hang:
@@ -435,12 +470,14 @@ pub fn detach_and_claim_opts(
             crate::logging::mute_console();
             let st = boot::disconnect_controller(gop, None, None);
             let after = open_count(gop);
-            info!(
-                "DETACH: GOP disconnect status {:?} protocols {} -> {}",
-                st.map(|_| ()),
-                before,
-                after
-            );
+            if !crate::ultrafast() || st.is_err() {
+                info!(
+                    "DETACH: GOP disconnect status {:?} protocols {} -> {}",
+                    st.map(|_| ()),
+                    before,
+                    after
+                );
+            }
         }
     } else {
         info!("DETACH: no GOP handles (headless?) - console stages skipped");
@@ -451,18 +488,24 @@ pub fn detach_and_claim_opts(
     // the per-driver delta IS the Stop() casualty list (the H-CM vs H-Stop
     // discriminator); the PRE dump is the binding state at wedge time if
     // the machine dies inside the call.
-    log_handle_inventory("PRE-DISCONNECT", pci_handle);
+    if !crate::ultrafast() {
+        log_handle_inventory("PRE-DISCONNECT", pci_handle);
+    }
     let before = open_count(pci_handle);
     let st = boot::disconnect_controller(pci_handle, None, None);
     let after = open_count(pci_handle);
-    info!(
-        "DETACH: PCI disconnect status {:?} protocols {} -> {}",
-        st.map(|_| ()),
-        before,
-        after
-    );
-    log_handle_inventory("POST-DISCONNECT", pci_handle);
-    log_display_topology(pci_handle);
+    if !crate::ultrafast() || st.is_err() {
+        info!(
+            "DETACH: PCI disconnect status {:?} protocols {} -> {}",
+            st.map(|_| ()),
+            before,
+            after
+        );
+    }
+    if !crate::ultrafast() {
+        log_handle_inventory("POST-DISCONNECT", pci_handle);
+        log_display_topology(pci_handle);
+    }
     }
 
     // Exclusive claim: re-open EXCLUSIVE (this fails while any other driver
@@ -511,27 +554,36 @@ pub fn detach_and_claim_opts(
     // stay un-decoded, and every later BAR read returns garbage - logged
     // as expected, never as a failure.
     if opts.enable_command {
-        pci.attributes_enable(0x0007);
+        let st = pci.attributes_enable(0x0700); // IO|MEM|BME
         let cmd = pci.config_read_u16(0x04);
+        if !crate::ultrafast() || st != uefi::Status::SUCCESS {
+            info!("DETACH: Attributes(Enable 0x0700) status={st:?} cmd={cmd:#06x}");
+        }
         if cmd & 0x7 != 0x7 {
-            info!("DETACH: Attributes(Enable) no-op (cmd={cmd:#06x}) - raw COMMAND write");
-            pci.cfg_write_u16(0x04, 0x0007);
+            if !crate::ultrafast() {
+                info!("DETACH: Attributes(Enable) no-op (cmd={cmd:#06x}) - raw COMMAND write");
+            }
+            pci.cfg_write_u16(0x04, cmd | 0x0007);
             let cmd2 = pci.config_read_u16(0x04);
-            info!("DETACH: raw COMMAND write result cmd={cmd2:#06x}");
+            if !crate::ultrafast() || cmd2 & 0x7 != 0x7 {
+                info!("DETACH: raw COMMAND write result cmd={cmd2:#06x}");
+            }
         }
     } else {
         let cmd = pci.config_read_u16(0x04);
         info!("DETACH: endpoint COMMAND writes held OUT (ablation) - cmd stays {cmd:#06x}");
     }
     let baseline = config_snapshot(&pci);
-    info!(
-        "DETACH: config baseline (vendor={:#06x} dev={:#06x} cmd={:#06x} - MEM={} BME={})",
-        baseline[0] & 0xffff,
-        baseline[0] >> 16,
-        baseline[1] & 0xffff,
-        baseline[1] & 0x2 != 0,
-        baseline[1] & 0x4 != 0
-    );
+    if !crate::ultrafast() {
+        info!(
+            "DETACH: config baseline (vendor={:#06x} dev={:#06x} cmd={:#06x} - MEM={} BME={})",
+            baseline[0] & 0xffff,
+            baseline[0] >> 16,
+            baseline[1] & 0xffff,
+            baseline[1] & 0x2 != 0,
+            baseline[1] & 0x4 != 0
+        );
+    }
     // BAR0 reads return garbage until MEMORY decode is back. Verify - 1.1.
     // (Skipped under the no_endpoint_command ablation: the garbage BARs
     // ARE the experiment.)

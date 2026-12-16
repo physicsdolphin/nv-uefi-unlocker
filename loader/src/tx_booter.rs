@@ -281,7 +281,9 @@ pub fn radix_build(gpu: &TxGpu, image: &[u8]) -> Result<RadixBlock, TxError> {
         }
         first = child;
     }
-    info!("radix: leaves={leaves} tables={tables} level0={dev:#x}");
+    if !crate::ultrafast() {
+        info!("radix: leaves={leaves} tables={tables} level0={dev:#x}");
+    }
     Ok(RadixBlock { dma, level0: dev, pages: total })
 }
 
@@ -364,9 +366,11 @@ pub fn wpr_meta_pack(
         let hs = (8 * MB) + ((((96 << 10) * gib) + MB - 1) & !(MB - 1)) + (96 * MB);
         let ho = (layout.gsp_offset - hs) & !(MB - 1);
         let ws = ho - MB;
-        info!(
-            "WprMeta tu10x driver-exact heap: off={ho:#x} size={hs:#x} wpr_start={ws:#x} flags=0x1 (deploy marker: driver formula vs 40HX dmesg 0x1f7900000+0x6900000)"
-        );
+        if !crate::ultrafast() {
+            info!(
+                "WprMeta tu10x driver-exact heap: off={ho:#x} size={hs:#x} wpr_start={ws:#x} flags=0x1 (deploy marker: driver formula vs 40HX dmesg 0x1f7900000+0x6900000)"
+            );
+        }
         if crate::config::small_wpr_effective(true) {
             // small-WPR meta: heap 960 KiB below the image, WPR start 1 MiB
             // below the heap, non-WPR heap 1 MiB below that. Same shape as
@@ -374,12 +378,16 @@ pub fn wpr_meta_pack(
             let sho = (layout.gsp_offset - 0xF0000) & !(MB - 1);
             let sws = sho - MB;
             let snw = sws - MB;
-            info!(
-                "WprMeta small-WPR (Turing default): heap_off={sho:#x} wpr_start={sws:#x} nonwpr_off={snw:#x} (Cyridd recipe; ACR landing prior 0x1fdf97000)"
-            );
+            if !crate::ultrafast() {
+                info!(
+                    "WprMeta small-WPR (Turing default): heap_off={sho:#x} wpr_start={sws:#x} nonwpr_off={snw:#x} (Cyridd recipe; ACR landing prior 0x1fdf97000)"
+                );
+            }
             (snw - MB, 0xF0000, sws, sho, 0xF0000, 0x1u64)
         } else {
-            info!("WprMeta big-WPR selected (\tx-big-wpr.txt or wpr = big) - driver-exact geometry deployed");
+            if !crate::ultrafast() {
+                info!("WprMeta big-WPR selected (\tx-big-wpr.txt or wpr = big) - driver-exact geometry deployed");
+            }
             (ws - MB, MB, ws, ho, hs, 0x1u64) // CLOCK_BOOST flag from the live dump
         }
     } else {
@@ -678,7 +686,9 @@ pub fn booter_fire_direct(gpu: &TxGpu, hdr: &BooterHdr, image: &[u8], meta_dma: 
         if (m0, m1) != mbox_prev {
             mbox_prev = (m0, m1);
             if mbox_log_count < 24 {
-                info!("BOOTER-DIRECT: mbox live @sample {i}: mbox0={m0:#010x} mbox1={m1:#010x}");
+                if !crate::ultrafast() {
+                    info!("BOOTER-DIRECT: mbox live @sample {i}: mbox0={m0:#010x} mbox1={m1:#010x}");
+                }
                 mbox_log_count += 1;
             }
         }
@@ -698,19 +708,25 @@ pub fn booter_fire_direct(gpu: &TxGpu, hdr: &BooterHdr, image: &[u8], meta_dma: 
             // this point and the old break hid it. The verdict now
             // separates "sanitize only, watched to the end" from "never
             // watched".
-            info!(
-                "BOOTER-DIRECT: sanitize reached DMEM[0x600] at sample {i} - continuing to watch for a late signature DMA"
-            );
+            if !crate::ultrafast() {
+                info!(
+                    "BOOTER-DIRECT: sanitize reached DMEM[0x600] at sample {i} - continuing to watch for a late signature DMA"
+                );
+            }
             sanitized = true;
         }
         let halted = gpu.pci.bar_read_u32(gpu.bar, (base + FALCON_CPUCTL) as u64) & 0x10 != 0;
         if halted {
-            info!("BOOTER-DIRECT: core halted at sample {i}, DMEM[0x600]={v:#010x}");
+            if !crate::ultrafast() {
+                info!("BOOTER-DIRECT: core halted at sample {i}, DMEM[0x600]={v:#010x}");
+            }
             break;
         }
         uefi::boot::stall(core::time::Duration::from_micros(500));
     }
-    info!("BOOTER-DIRECT: mid-run sampler verdict: dma_landed={dma_landed} sanitized_only={sanitized}");
+    if !crate::ultrafast() {
+        info!("BOOTER-DIRECT: mid-run sampler verdict: dma_landed={dma_landed} sanitized_only={sanitized}");
+    }
     if imm0 == cpuctl_pre && cpuctl_pre & (1 << 6) == 0 {
         gpu.write32(base + 0x130, 1 << 1);
         let imm2 = gpu.pci.bar_read_u32(gpu.bar, (base + FALCON_CPUCTL) as u64);
@@ -733,9 +749,11 @@ pub fn booter_fire_direct(gpu: &TxGpu, hdr: &BooterHdr, image: &[u8], meta_dma: 
     // localization signal for where the rejection happened.
     let trans_post = gpu.read32(crate::tx::eng::SEC2_FBIF)?;
     let ctl_post = gpu.read32(crate::tx::eng::SEC2_FBIF + 0x24)?;
-    info!(
-        "BOOTER-DIRECT: post-halt SEC2 FBIF TRANSCFG0={trans_post:#010x} CTL={ctl_post:#010x} (fire-time 0x115/0x190)"
-    );
+    if !crate::ultrafast() {
+        info!(
+            "BOOTER-DIRECT: post-halt SEC2 FBIF TRANSCFG0={trans_post:#010x} CTL={ctl_post:#010x} (fire-time 0x115/0x190)"
+        );
+    }
     // DMEM forensics - the meta-acceptance discriminator. If the booter
     // ACCEPTED the meta, it DMA'd sigSize bytes from our signature buffer
     // to DMEM 0x600: the fill dword 0x4a7 (and the payload's frame values)
@@ -747,11 +765,13 @@ pub fn booter_fire_direct(gpu: &TxGpu, hdr: &BooterHdr, image: &[u8], meta_dma: 
         gpu.write32(base + 0x1c0, w);
         let v = gpu.read32(base + 0x1c4)?;
         gpu.write32(base + 0x1c0, 0);
-        info!("BOOTER-DIRECT: DMEM[{w:#06x}] = {v:#010x}");
+        if !crate::ultrafast() {
+            info!("BOOTER-DIRECT: DMEM[{w:#06x}] = {v:#010x}");
+        }
     }
     if dma_landed {
         info!("BOOTER-DIRECT: DMEM verdict: signature DMA LANDED (fill 0x4a7 seen) - booter entered canary/ROP territory");
-    } else {
+    } else if !crate::ultrafast() {
         info!("BOOTER-DIRECT: DMEM verdict: signature DMA never landed - the 0x4a7 fill check is V67-SPECIFIC: in replay mode, or when sanitize wins the race to the sample point, this is NOT a rejection signal (#14/#90 field-proven false negatives; #90's PLM opened and selectors landed with this exact verdict)");
     }
     // Turing BOOT_DIRECT halt shapes (sixth TU106 fire + issues #14/#16):
@@ -762,7 +782,9 @@ pub fn booter_fire_direct(gpu: &TxGpu, hdr: &BooterHdr, image: &[u8], meta_dma: 
     // down, or sub-4GB sysmem reads locked). Neither shape alone proves
     // success; the verdict lands in verify_execution_tu10x (EXCI + WPR2 +
     // PLM-locked + boot-stage scratch).
-    info!("BOOTER-DIRECT: verdict deferred to POST-BOOT (mailbox0 may be input carrier or status code)");
+    if !crate::ultrafast() {
+        info!("BOOTER-DIRECT: verdict deferred to POST-BOOT (mailbox0 may be input carrier or status code)");
+    }
     Ok(())
 }
 
@@ -809,6 +831,9 @@ pub fn exci_cause_name(cause: u32) -> &'static str {
 /// runs (travis guarded evidence pack, all three attempts) - it is the
 /// secure stage's terminal self-kill residue, not a verdict by itself.
 fn log_exci_decode(exci: u32) {
+    if crate::ultrafast() {
+        return;
+    }
     let expc = exci & 0x000f_ffff;
     let cause = (exci >> 20) & 0x1f;
     info!(
@@ -1307,24 +1332,34 @@ pub fn flr_phase(gpu: &TxGpu, family: &str, payload_mode: bool) -> Result<(), Tx
         info!("FLR: BME stuck");
         return Err(TxError::EIO);
     }
+    let id_before = gpu.pci.config_read_u32(0x00);
+    if id_before == 0xffff_ffff || id_before == 0 || id_before & 0xffff != 0x10de {
+        info!("FLR: GPU identity unreadable before reset ({id_before:#010x})");
+        return Err(TxError::EIO);
+    }
     // PCIe capability by walk (Device Control at +0x08), not by the measured
     // 0x78 constant: a wrong offset would write the FLR bit into an unrelated
     // dword and the reset would silently never happen.
-    let pcie = crate::pci::pcie_cap_or_measured(gpu.pci);
-    let devcap = gpu.pci.config_read_u32(pcie as u32 + 0x04);
-    // PCI_EXP_DEVCAP_FLR = bit 28, not 15: bit 15 is the low bit of the L1
-    // Acceptable Latency field, so the old test warned on cards with L1
-    // latency 0 or 2 regardless of their FLR support.
-    if devcap & (1 << 28) == 0 {
-        info!("FLR: DEVCAP={devcap:#010x} does not advertise FLR (bit 28 clear) - continuing (the reset may be a no-op, and a payload verdict must not be lost to it)");
-    }
+    let pcie = match crate::pci::flr_pcie_cap(gpu.pci) {
+        Ok(p) => p,
+        Err(why) => {
+            info!("FLR: REFUSED - {why} (no blind 0x78 fallback)");
+            return Err(TxError::EIO);
+        }
+    };
     let devctl = gpu.pci.config_read_u16(pcie as u32 + 0x08);
+    let mut pending_clear = false;
     for _ in 0..1000 {
         let devsta = gpu.pci.config_read_u16(pcie as u32 + 0x0a);
-        if devsta == 0xffff || devsta & 0x20 == 0 {
+        if devsta != 0xffff && devsta & 0x20 == 0 {
+            pending_clear = true;
             break;
         }
         uefi::boot::stall(core::time::Duration::from_millis(1));
+    }
+    if !pending_clear {
+        info!("FLR: transactions-pending did not clear - reset NOT issued");
+        return Err(TxError::EIO);
     }
     // FLR bit 15 of Device Control at the walked offset.
     gpu.pci.cfg_write_u16(pcie as u32 + 0x08, devctl | 0x8000);
@@ -1332,9 +1367,10 @@ pub fn flr_phase(gpu: &TxGpu, family: &str, payload_mode: bool) -> Result<(), Tx
     uefi::boot::stall(core::time::Duration::from_millis(100)); // no access of any kind to the function
     gpu.pci.cfg_write_u16(pcie as u32 + 0x08, devctl);
     // Wait for config to answer before any BAR access (TOTORONG GuFlr tail).
+    let mut id_after = 0u32;
     for _ in 0..1000 {
-        let id = gpu.pci.config_read_u32(0x00);
-        if id != 0xffff_ffff && id != 0 && id & 0xffff == 0x10de {
+        id_after = gpu.pci.config_read_u32(0x00);
+        if id_after == id_before {
             break;
         }
         uefi::boot::stall(core::time::Duration::from_millis(1));
@@ -1347,7 +1383,29 @@ pub fn flr_phase(gpu: &TxGpu, family: &str, payload_mode: bool) -> Result<(), Tx
     }
     gpu.pci.cfg_write_u16(4, (saved[0] as u16) & !0x0004);
     let cmd_rb = gpu.pci.config_read_u16(0x04);
-    info!("FLR: pci state restored (cmd={cmd_rb:#06x})");
+    let expected_cmd = (saved[0] as u16) & !0x0004;
+    if id_after != id_before {
+        info!("FLR: post-reset identity {id_after:#010x} != pre-reset {id_before:#010x}");
+        return Err(TxError::EIO);
+    }
+    let devctl_rb = gpu.pci.config_read_u16(pcie as u32 + 0x08);
+    if devctl_rb & 0x8000 != 0 {
+        info!("FLR: DevCtl FLR bit remained set after reset ({devctl_rb:#06x})");
+        return Err(TxError::EIO);
+    }
+    if cmd_rb != expected_cmd {
+        info!("FLR: command restore mismatch (got {cmd_rb:#06x}, expected {expected_cmd:#06x})");
+        return Err(TxError::EIO);
+    }
+    for i in 3..9 {
+        let off = 0x04 + i as u32 * 4;
+        let rb = gpu.pci.config_read_u32(off);
+        if rb != saved[i] {
+            info!("FLR: config restore mismatch at {off:#04x}: {rb:#010x} != saved {:#010x}", saved[i]);
+            return Err(TxError::EIO);
+        }
+    }
+    info!("FLR: pci state restored and readback verified (cmd={cmd_rb:#06x})");
     // Post-FLR: the chip reboots itself; GFW_BOOT cycles through states and
     // the cores settle into HALT afterwards (observed: CPUCTL 0x0 while
     // rebooting - the immediate HALT check fired too early). Poll HALT
@@ -1361,10 +1419,19 @@ pub fn flr_phase(gpu: &TxGpu, family: &str, payload_mode: bool) -> Result<(), Tx
             info!("POST-FLR: GSP HALT not observed within 10s (cpuctl={cpuctl:#x}) - continuing (FLR is the state guarantee)");
         }
     }
-    let lo = gpu.pci.bar_read_u32(gpu.bar, 0x001f_a824 as u64);
-    let hi = gpu.pci.bar_read_u32(gpu.bar, 0x001f_a828 as u64);
+    let (lo, hi) = match (
+        gpu.pci.bar_try_read_u32(gpu.bar, 0x001f_a824 as u64),
+        gpu.pci.bar_try_read_u32(gpu.bar, 0x001f_a828 as u64),
+    ) {
+        (Some(lo), Some(hi)) => (lo, hi),
+        _ => {
+            info!("POST-FLR: WPR2 readback failed (BAR0 unreadable)");
+            return Err(TxError::EIO);
+        }
+    };
     info!("POST-FLR: WPR2={lo:#x}/{hi:#x}");
     if hi >> 4 != 0 {
+        info!("POST-FLR: WPR2_HI={hi:#010x} not cleared by the reset");
         return Err(TxError::EIO);
     }
     let ss0 = gpu.read32(ss0_at).unwrap_or(0);

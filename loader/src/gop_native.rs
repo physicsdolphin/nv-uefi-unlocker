@@ -37,6 +37,16 @@ use crate::pci::PciIo;
 use crate::tx_detach::{device_path_bytes, path_belongs_to};
 use romcore::{efirom, pe};
 
+/// Step-detail trace for the normal/quiet file log; skipped in ultrafast.
+/// Failure and verdict lines stay unconditional.
+macro_rules! detail_log {
+    ($($arg:tt)*) => {
+        if !crate::ultrafast() {
+            info!($($arg)*);
+        }
+    };
+}
+
 /// VGA forwarding bits (EDK2 PciIo.h): VGA_PALETTE_IO | VGA_MEMORY |
 /// VGA_IO. The 16-bit-decode variants (0x60000) are excluded - no board
 /// in the compatibility matrix reports them on the GPU function.
@@ -106,10 +116,10 @@ pub fn recover(pci_handle: Handle, gpu: &PciIo, initial_attrs: Option<u64>) -> R
 
     // 1. Locate the GOP EFI image.
     let (rom, source_note) = locate_source(gpu)?;
-    info!("NATIVE-GOP: source = {source_note}");
+    detail_log!("NATIVE-GOP: source = {source_note}");
 
     // 2. Parse the expansion-ROM chain and take the code-type-0x03 image.
-    info!("NATIVE-GOP: ROM chain walk begin ({} bytes)", rom.len());
+    detail_log!("NATIVE-GOP: ROM chain walk begin ({} bytes)", rom.len());
     let efi_images = romcore::walk::efi_images(&rom).map_err(|e| {
         info!("NATIVE-GOP: ROM chain walk failed: {e}");
         "rom walk failed"
@@ -135,7 +145,7 @@ pub fn recover(pci_handle: Handle, gpu: &PciIo, initial_attrs: Option<u64>) -> R
         info!("NATIVE-GOP: payload header parse failed: {e}");
         "bad payload header"
     })?;
-    info!(
+    detail_log!(
         "NATIVE-GOP: EFI image at {:#x} len {:#x}, compression={} payload {} -> {} bytes",
         efi_images[0].start, efi_images[0].len, header.compression_type,
         payload.compressed_size, payload.uncompressed_size
@@ -158,13 +168,13 @@ pub fn recover(pci_handle: Handle, gpu: &PciIo, initial_attrs: Option<u64>) -> R
         info!("NATIVE-GOP: decompressed image is not a valid PE32+: {e}");
         "pe validation failed"
     })?;
-    info!(
+    detail_log!(
         "NATIVE-GOP: PE ok: machine={:#06x} subsystem={} SizeOfImage={:#x} entry={:#x}",
         pe_info.machine, pe_info.subsystem, pe_info.size_of_image, pe_info.entry_point
     );
 
     // 5. Load + start.
-    info!("NATIVE-GOP: LoadImage ({} bytes PE32+)", pe_image.len());
+    detail_log!("NATIVE-GOP: LoadImage ({} bytes PE32+)", pe_image.len());
     let image_handle = boot::load_image(
         boot::image_handle(),
         boot::LoadImageSource::FromBuffer { buffer: &pe_image, file_path: None },
@@ -173,12 +183,12 @@ pub fn recover(pci_handle: Handle, gpu: &PciIo, initial_attrs: Option<u64>) -> R
         info!("NATIVE-GOP: LoadImage failed: {:?}", e.status());
         "load_image failed"
     })?;
-    info!("NATIVE-GOP: LoadImage ok ({image_handle:?}) - StartImage next");
+    detail_log!("NATIVE-GOP: LoadImage ok ({image_handle:?}) - StartImage next");
     if let Err(e) = boot::start_image(image_handle) {
         info!("NATIVE-GOP: StartImage failed: {:?}", e.status());
         return Err("start_image failed");
     }
-    info!("NATIVE-GOP: GOP driver started");
+    detail_log!("NATIVE-GOP: GOP driver started");
 
     // 6. Explicit bind: exactly the new image's Driver Binding, Supported
     // then Start, on the target GPU only ("ConnectController priority is
@@ -252,10 +262,10 @@ fn locate_source(gpu: &PciIo) -> Result<(Vec<u8>, alloc::string::String), &'stat
             .to_string();
         if !name.is_empty() {
             let path = if name.starts_with('\\') { name.clone() } else { format!("\\{name}") };
-            info!("NATIVE-GOP: marker names '{path}' - probing the boot volume");
+            detail_log!("NATIVE-GOP: marker names '{path}' - probing the boot volume");
             if let Some(bytes) = crate::tx::read_boot_file(&path) {
                 let n = bytes.len();
-                info!("NATIVE-GOP: volume file {path} loaded ({n} bytes)");
+                detail_log!("NATIVE-GOP: volume file {path} loaded ({n} bytes)");
                 return Ok((bytes, alloc::format!("volume file {path} ({n} bytes)")));
             }
             info!(
@@ -268,17 +278,17 @@ fn locate_source(gpu: &PciIo) -> Result<(Vec<u8>, alloc::string::String), &'stat
         // size-0 form, which is the documented marker shape, not a
         // failure. The reader's own TX-ASSET-DIAG refusal line reads like
         // one (issue #128 run 12 cosmetic note), so say so explicitly.
-        info!("NATIVE-GOP: marker present but empty/unreadable (size-0 is the documented form) - using the card's own shadowed ROM");
+        detail_log!("NATIVE-GOP: marker present but empty/unreadable (size-0 is the documented form) - using the card's own shadowed ROM");
     }
-    info!("NATIVE-GOP: acquiring the card's own shadowed ROM (PciIo RomImage/RomSize)");
+    detail_log!("NATIVE-GOP: acquiring the card's own shadowed ROM (PciIo RomImage/RomSize)");
     let Some(rom) = gpu.rom_image() else {
         info!("NATIVE-GOP: PciIo RomImage is empty (no shadowed option ROM)");
         return Err("no rom image");
     };
-    info!("NATIVE-GOP: shadowed ROM acquired ({} bytes) - copying", rom.len());
+    detail_log!("NATIVE-GOP: shadowed ROM acquired ({} bytes) - copying", rom.len());
     let n = rom.len();
     let rom = rom.to_vec();
-    info!("NATIVE-GOP: shadowed ROM copied ({} bytes)", rom.len());
+    detail_log!("NATIVE-GOP: shadowed ROM copied ({} bytes)", rom.len());
     Ok((rom, alloc::format!("PciIo RomImage ({n} bytes)")))
 }
 
@@ -305,7 +315,7 @@ fn firmware_decompress(img: &[u8], payload: &efirom::EfiPayload) -> Result<Vec<u
             info!("NATIVE-GOP: EFI_DECOMPRESS_PROTOCOL unavailable ({status:?})");
             return Err("no decompress protocol");
         }
-        info!("NATIVE-GOP: EFI_DECOMPRESS_PROTOCOL located - GetInfo next");
+        detail_log!("NATIVE-GOP: EFI_DECOMPRESS_PROTOCOL located - GetInfo next");
         let src = &img[payload.stream_offset - 8..];
         let src_len = (payload.compressed_size + 8) as u32;
         if src.len() < src_len as usize {
@@ -337,7 +347,7 @@ fn firmware_decompress(img: &[u8], payload: &efirom::EfiPayload) -> Result<Vec<u
             );
             return Err("implausible decompression sizes");
         }
-        info!(
+        detail_log!(
             "NATIVE-GOP: GetInfo ok (dst={dst_size} scratch={scratch_size}) - decompressing"
         );
         let mut dst = vec![0u8; dst_size as usize];
@@ -355,7 +365,7 @@ fn firmware_decompress(img: &[u8], payload: &efirom::EfiPayload) -> Result<Vec<u
             info!("NATIVE-GOP: Decompress failed ({status:?})");
             return Err("decompress failed");
         }
-        info!("NATIVE-GOP: firmware decompress ok ({} bytes)", dst.len());
+        detail_log!("NATIVE-GOP: firmware decompress ok ({} bytes)", dst.len());
         Ok(dst)
     }
 }
@@ -391,17 +401,17 @@ fn bind_explicitly(image_handle: Handle, pci_handle: Handle) -> Result<(), &'sta
     // exactly one matching binding, validated above.
     let (binding, binding_handle) = unique.unwrap();
     unsafe {
-        info!(
+        detail_log!(
             "NATIVE-GOP: unique binding {binding_handle:?} version={:#x} - Supported next",
             (*binding).version
         );
         let supported = ((*binding).supported)(binding, pci_handle, null_mut());
-        info!("NATIVE-GOP: binding Supported={supported:?}");
+        detail_log!("NATIVE-GOP: binding Supported={supported:?}");
         if supported != uefi::Status::SUCCESS {
             return Err("driver binding supported refused");
         }
         let start = ((*binding).start)(binding, pci_handle, null_mut());
-        info!("NATIVE-GOP: binding Start={start:?}");
+        detail_log!("NATIVE-GOP: binding Start={start:?}");
         if start != uefi::Status::SUCCESS {
             return Err("driver binding start failed");
         }
@@ -464,20 +474,22 @@ fn verify_gop_child(pci_handle: Handle) -> Result<Handle, &'static str> {
                     Some(n) => alloc::format!(" yes({n}B)"),
                     None => " no".to_string(),
                 };
-                info!(
-                    "NATIVE-GOP: probe {attempt}: GOP handle {:?} idx {i}/{} path {} bytes belongs_to_target={belongs} edid={}",
-                    gop,
-                    handles.len(),
-                    child_path.len(),
-                    edid_note
-                );
+                if !crate::ultrafast() || !belongs {
+                    info!(
+                        "NATIVE-GOP: probe {attempt}: GOP handle {:?} idx {i}/{} path {} bytes belongs_to_target={belongs} edid={}",
+                        gop,
+                        handles.len(),
+                        child_path.len(),
+                        edid_note
+                    );
+                }
                 if !belongs && child_path.len() >= 4 {
                     let n = child_path.len().min(40);
                     let hex: alloc::string::String = child_path[..n]
                         .iter()
                         .map(|b| alloc::format!("{b:02x}"))
                         .collect();
-                    info!("NATIVE-GOP: probe {attempt}: non-matching GOP path hex: {hex}");
+                    detail_log!("NATIVE-GOP: probe {attempt}: non-matching GOP path hex: {hex}");
                 }
             }
             if !belongs {
@@ -526,20 +538,32 @@ fn verify_gop_child(pci_handle: Handle) -> Result<Handle, &'static str> {
 /// Restore the VGA forwarding subset + IO|MEM decode captured before the
 /// claim, then verify COMMAND ends MEM-on / BME-off (the handoff shape).
 fn restore_vga(gpu: &PciIo, initial_attrs: Option<u64>) {
-    let vga = initial_attrs.unwrap_or(0) & VGA_ATTR_MASK;
-    if vga != 0 {
-        let st = gpu.attributes_enable_op(vga);
-        info!("NATIVE-GOP: VGA attributes {vga:#x} Enable={st:?}");
-    } else {
-        // Same distinction as the tx_detach twin: empty capture = the
-        // firmware granted no VGA bit, chain-2 structurally dead here.
-        info!(
-            "NATIVE-GOP: pre-claim VGA subset empty (raw={:#x}) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict",
-            initial_attrs.unwrap_or(0)
-        );
+    match initial_attrs {
+        None => info!(
+            "NATIVE-GOP: WARNING pre-claim attribute capture unavailable (None) - VGA legacy subset cannot be restored"
+        ),
+        Some(raw) => {
+            let vga = raw & VGA_ATTR_MASK;
+            if vga != 0 {
+                let st = gpu.attributes_enable_op(vga);
+                info!("NATIVE-GOP: VGA attributes {vga:#x} Enable={st:?}");
+                if st != uefi::Status::SUCCESS {
+                    info!("NATIVE-GOP: WARNING VGA attributes {vga:#x} restore failed ({st:?})");
+                }
+            } else {
+                // Same distinction as the tx_detach twin: empty capture = the
+                // firmware granted no VGA bit, chain-2 structurally dead here.
+                info!(
+                    "NATIVE-GOP: pre-claim VGA subset empty (raw={raw:#x}) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict"
+                );
+            }
+        }
     }
     let st = gpu.attributes_enable_op(DECODE_MASK);
     info!("NATIVE-GOP: IO|MEM decode Enable={st:?}");
+    if st != uefi::Status::SUCCESS {
+        info!("NATIVE-GOP: WARNING IO|MEM decode enable failed ({st:?})");
+    }
     let cmd = gpu.config_read_u16(0x04);
     if cmd & 0x2 == 0 {
         info!("NATIVE-GOP: WARNING command={cmd:#06x} - MEMORY decode off");
@@ -547,6 +571,13 @@ fn restore_vga(gpu: &PciIo, initial_attrs: Option<u64>) {
     if cmd & 0x4 != 0 {
         gpu.cfg_write_u16(0x04, cmd & !0x4);
         let after = gpu.config_read_u16(0x04);
-        info!("NATIVE-GOP: BME cleared for handoff ({cmd:#06x} -> {after:#06x})");
+        let cleared = after != 0xffff && after & 0x4 == 0;
+        info!(
+            "NATIVE-GOP: BME clear for handoff ({cmd:#06x} -> {after:#06x}) readback={}",
+            if cleared { "ok" } else { "MISMATCH (BME still set)" }
+        );
+        if cleared && after & 0x2 == 0 {
+            info!("NATIVE-GOP: WARNING command={after:#06x} - MEMORY decode off after BME clear");
+        }
     }
 }

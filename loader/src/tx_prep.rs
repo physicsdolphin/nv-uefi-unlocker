@@ -141,7 +141,9 @@ pub fn armed_confirm_with_prep(seconds: u64) -> Confirm {
             }
         } else {
             let name = STEP_NAMES[prep.step];
-            info!("PREP: {name} begin");
+            if !crate::ultrafast() {
+                info!("PREP: {name} begin");
+            }
             prep.step();
         }
         if let Some(key) = keywait::poll_key() {

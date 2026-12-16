@@ -674,11 +674,13 @@ fn log_firmware_boot_order() {
                 if windows && first_windows.is_none() {
                     first_windows = Some((rank, alloc::string::String::from(&name)));
                 }
-                info!(
-                    "CHAIN-BOOT: [{rank}] {name}: {}{}",
-                    summary,
-                    if windows { "  <WINDOWS>" } else { "" }
-                );
+                if !crate::ultrafast() {
+                    info!(
+                        "CHAIN-BOOT: [{rank}] {name}: {}{}",
+                        summary,
+                        if windows { "  <WINDOWS>" } else { "" }
+                    );
+                }
             }
             Err(e) => info!("CHAIN-BOOT: [{rank}] {name} unreadable ({:?})", e.status()),
         }

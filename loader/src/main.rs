@@ -554,6 +554,41 @@ nothing was written, nothing was detached"
     // hygiene, and CHAIN-MEMMAP logs the map after the free.
 }
 
+/// Resolve `rebar = auto` for one card: strict read-only usable-FB probe
+/// (no SKU-default guess) -> smallest power-of-two rung covering it, with
+/// select and advertise top on the same rung. Returns `None` after a
+/// zero-write refusal log when no source is available.
+#[cfg(feature = "diag")]
+fn resolve_rebar_auto(gpu: &tx::TxGpu, g: &pci::FoundGpu) -> Option<(u32, u32)> {
+    let family = asset_family(g.device_id).unwrap_or("");
+    let Some((fb_mib, source)) = crate::tx_fwsec::probe_usable_fb_mib(gpu, family) else {
+        info!(
+            "REBAR-AUTO: REFUSED before write - no strict usable-FB source on 10de:{:04x} \
+             (FB_SIZE_MIB unreadable/implausible, Turing LOCAL_MEMORY_RANGE unavailable, \
+             fb_gb unset); zero rebar writes (set fb_gb=<GiB> or an explicit \
+             rebar=<target>/<advertise>)",
+            g.device_id
+        );
+        return None;
+    };
+    let Some((select, adv)) = reswin::pair_for_vram_mib(fb_mib) else {
+        info!(
+            "REBAR-AUTO: REFUSED before write - usable FB {fb_mib} MiB ({source}) on 10de:{:04x} \
+             exceeds the ReBAR rung domain (max 512 GiB); zero rebar writes",
+            g.device_id
+        );
+        return None;
+    };
+    let aperture_mib = 1u64 << select;
+    let top_mib = 1u64 << (adv + 6);
+    info!(
+        "REBAR-AUTO: usable FB {fb_mib} MiB ({source}) -> select size_idx {select}, \
+         advertise field {adv} (aperture {aperture_mib} MiB, advertised top {top_mib} MiB; \
+         demand = max(select, advertise-top))"
+    );
+    Some((select as u32, adv as u32))
+}
+
 /// One card's full transaction. EALREADY/EWarm/EBusy/EClaimUnreadable are
 /// skip-class: nothing was torn down, the multi-GPU loop continues. A
 /// generic (hard) failure runs the field-proven unwind (emergency FLR,
@@ -607,10 +642,13 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // advertise = the 0x610 field[10:7] value (the real ceiling; 9 = 32G,
     // 13 = 512G per the 2026-11-24 field map).
     let rebar_setting = config::rebar();
-    // Declared before the read/scan arms: `rebar_then_tx` also turns the
-    // rung-0 read probe into "probe, then run the unchanged unlock
-    // transaction" (zero rebar writes in the probe itself).
-    let rebar_then_tx = config::flag(config::FlagArm::RebarThenTx);
+    // `rebar_then_tx` is default-ON for active pair/auto arms (explicit
+    // `rebar_then_tx = false` opts out; read/scan stay probe-only unless
+    // explicitly enabled). Legacy marker still forces ON.
+    let rebar_then_tx = config::rebar_then_tx(rebar_setting);
+    let rebar_force = config::flag(config::FlagArm::RebarForce);
+    let mut rebar_gop_seen = false;
+    let mut rebar_initial_attrs: Option<Option<u64>> = None;
 
     if matches!(rebar_setting, Some(txini::RebarSetting::Read)) {
         info!("TX: rebar read arm - rung 0: read-only rebar-face probe (config side proven, MMIO side experimental; hang there = the isolation answer)");
@@ -626,20 +664,62 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     }
 
     if matches!(rebar_setting, Some(txini::RebarSetting::Scan)) {
+        // PM/warm gate: the scan arm writes 0x610/0x88bbc inside claim+SBR,
+        // so a non-D0 resume entry must be refused before any claim/SBR.
+        match pci.pm_cap().map(|cap| pci.pmcsr(cap)) {
+            Some(pm) if pm & 0x3 != 0 => {
+                if rebar_force {
+                    info!(
+                        "REBAR-SCAN: FORCE - entry PMCSR={pm:#06x} state=D{} (non-D0) warm/resume gate bypassed; forcing the sweep anyway - a hang means power off, do not retry this session",
+                        pm & 0x3
+                    );
+                } else {
+                    info!(
+                        "REBAR-SCAN: REFUSED before write - entry PMCSR={pm:#06x} state=D{} (non-D0) warm/resume entry; zero scan writes this boot. Power off completely (not reboot) to run the scan",
+                        pm & 0x3
+                    );
+                    tx::handoff_out(&pci);
+                    return CardOutcome::Attempted;
+                }
+            }
+            Some(pm) => info!(
+                "REBAR-SCAN: entry PMCSR={pm:#06x} state=D0 - cold-POST shape, scan may run"
+            ),
+            None => info!(
+                "REBAR-SCAN: note - no PM capability; cannot tell a cold POST from a resume entry before the scan"
+            ),
+        }
         info!("TX: rebar scan arm - 0x610 field-encoding sweep + cap-mirror write probe (claim+SBR window, zero BAR-assignment writes; recovery = power-off)");
         match crate::tx_detach::detach_and_claim(g.handle) {
             Ok(claim) => {
+                rebar_gop_seen = claim.target_gop_seen;
+                rebar_initial_attrs = Some(claim.initial_attrs);
                 info!("REBAR-SCAN: claimed (GOP off, screen dark by design)");
                 // SBR is BUILT INTO every rebar arm since 2026-11-25: the
                 // XVE page is reset-gated, so the claim window without the
                 // reset is not a usable shape (11-22 lesson). The old
                 // claim-only ablation rung retired with the sbr_gpu arm.
                 let baseline = claim.baseline.clone();
-                let sbr_ok = revive::sbr_gpu_in_transaction(&gpu, &baseline);
+                let sbr_outcome = revive::sbr_gpu_in_transaction(&gpu, &baseline);
+                let sbr_ok = sbr_outcome != revive::SbrOutcome::Failed;
                 if sbr_ok {
-                    info!("REBAR-SCAN: SBR complete, device verified alive");
-                    tx::run_rebar_fieldscan(&gpu);
-                    info!("SELECTOR RESULT: field sweep complete - see REBAR-SCAN lines above");
+                    match sbr_outcome {
+                        revive::SbrOutcome::Verified => {
+                            info!("REBAR-SCAN: SBR complete, device verified alive")
+                        }
+                        revive::SbrOutcome::Skipped => {
+                            info!("REBAR-SCAN: SBR skipped (no parent bridge/topology) - device untouched, continuing")
+                        }
+                        revive::SbrOutcome::Failed => unreachable!(),
+                    }
+                    if tx::run_rebar_fieldscan(&gpu) {
+                        info!("SELECTOR RESULT: field sweep complete - see REBAR-SCAN lines above");
+                    } else {
+                        info!("REBAR-SCAN: field sweep aborted before any write - no scan result");
+                        drop(claim);
+                        tx::handoff_out(&pci);
+                        return CardOutcome::Attempted;
+                    }
                 } else {
                     info!("REBAR-SCAN: SBR left the device unverifiable - halting without chain-load (power off completely, remove the stick, boot normally)");
                     logging::finish();
@@ -648,14 +728,22 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     }
                 }
                 drop(claim);
-                tx::handoff_out(&pci);
+                if rebar_then_tx {
+                    info!("REBAR-SCAN: rebar_then_tx armed - scan state restored, falling through to the unlock transaction (fresh claim inside)");
+                } else {
+                    tx::handoff_out(&pci);
+                    return CardOutcome::Attempted;
+                }
             }
             Err(e) => {
                 info!("REBAR-SCAN: claim failed ({e:?}) - refusing to touch a firmware-bound card; handing off untouched");
                 tx::handoff_out(&pci);
+                return CardOutcome::Attempted;
             }
         }
-        return CardOutcome::Attempted;
+        if !rebar_then_tx {
+            return CardOutcome::Attempted;
+        }
     }
 
     // Stage A platform preflight (2026-12): read-only, BEFORE claim/SBR.
@@ -663,7 +751,10 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // ACPI _CRS (hint), computes the demand the advertisement creates and
     // the fitting rung, and logs PLATFORM-* lines. It never changes the
     // requested pair (rebar_fit/its enforce arm were removed 2026-12-16;
-    // rebar_force is only the separate floor-guard diagnostic).
+    // fit detection is always on and read-only). rebar_force is the
+    // separate master override: ignore all rebar risk guards and force
+    // the plain Stage A XVE pair write on the current config.
+    let auto_rebar = matches!(rebar_setting, Some(txini::RebarSetting::Auto));
     let mut rebar_pair = match rebar_setting {
         Some(txini::RebarSetting::Pair { select, advertise }) => Some((select, advertise)),
         _ => None,
@@ -681,18 +772,31 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // entry refuses the pair with ZERO writes. Read-only: PMCSR is not
     // written here - forcing D0 stays in tx_detach's preflight, which the
     // transaction (if armed) still runs.
-    if rebar_pair.map(|(s, a)| s != 0 || a != 0).unwrap_or(false) {
+    let rebar_armed = rebar_pair.map(|(s, a)| s != 0 || a != 0).unwrap_or(false) || auto_rebar;
+    let mut warm_gate_dropped = false;
+    if rebar_armed {
         match pci.pm_cap().map(|cap| pci.pmcsr(cap)) {
             Some(pm) if pm & 0x3 != 0 => {
-                info!(
-                    "REBAR: REFUSED before write - entry PMCSR={pm:#06x} state=D{} (non-D0): \
-                     this boot did not power-on this function (sleep/resume or fast-startup \
-                     handoff), and the rebar arm has no PM gate before the pair write. The \
-                     (SS+rebar -> SS+rebar) S4 cell hard-hangs; zero rebar writes this boot. \
-                     Power off completely (not reboot) to arm the pair",
-                    pm & 0x3
-                );
-                rebar_pair = None;
+                if rebar_force {
+                    info!(
+                        "REBAR: FORCE - entry PMCSR={pm:#06x} state=D{} (non-D0) warm/resume \
+                         gate bypassed (rebar_force ignores all rebar risk checks); forcing \
+                         the pure XVE pair write anyway - a hang means power off, do not \
+                         retry this session",
+                        pm & 0x3
+                    );
+                } else {
+                    info!(
+                        "REBAR: REFUSED before write - entry PMCSR={pm:#06x} state=D{} (non-D0): \
+                         this boot did not power-on this function (sleep/resume or fast-startup \
+                         handoff), and the rebar arm has no PM gate before the pair write. The \
+                         (SS+rebar -> SS+rebar) S4 cell hard-hangs; zero rebar writes this boot. \
+                         Power off completely (not reboot) to arm the pair",
+                        pm & 0x3
+                    );
+                    rebar_pair = None;
+                    warm_gate_dropped = true;
+                }
             }
             Some(pm) => info!(
                 "REBAR: entry PMCSR={pm:#06x} state=D0 - cold-POST shape, pair may be written"
@@ -702,8 +806,19 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                  before the pair write"
             ),
         }
+    }
+    if warm_gate_dropped && !rebar_then_tx {
+        info!("REBAR: warm-entry gate dropped the rebar-only arm - handing off without GPU writes");
+        tx::handoff_out(&pci);
+        return CardOutcome::Attempted;
+    }
+    // `rebar = auto`: resolve AFTER the PM gate so a resume entry never
+    // probes BAR0 before being refused. Resolution is read-only; failure
+    // drops the arm with zero writes (explicit pair/fb_gb stays manual).
+    if auto_rebar && !warm_gate_dropped {
+        rebar_pair = resolve_rebar_auto(&gpu, g);
         if rebar_pair.is_none() && !rebar_then_tx {
-            info!("REBAR: warm-entry gate dropped the rebar-only arm - handing off without GPU writes");
+            info!("REBAR-AUTO: skipping the rebar-only arm - handing off without GPU writes");
             tx::handoff_out(&pci);
             return CardOutcome::Attempted;
         }
@@ -725,6 +840,11 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // SS selectors + the 32G window land together at the handoff.
     // Declared here so the flag survives past the rebar if-block's match
     // scope (the fall-through must cross it).
+    // Seed for the TX claim: the combined rebar_then_tx flow detaches for
+    // the pair and (as of 2026-12-16) skips the intermediate native-GOP
+    // rebuild, so the transaction claim must still remember that the target
+    // owned a console child - otherwise issue #261's guard skips the TX
+    // tail rebuild and the handoff stays dark.
     if let Some((rebar_idx, rebar_adv)) = rebar_pair {
         let ecam_route = matches!(config::rebar_route(), txini::RebarRoute::Ecam);
         info!(
@@ -735,15 +855,26 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
         );
         match crate::tx_detach::detach_and_claim(g.handle) {
             Ok(claim) => {
+                rebar_gop_seen = claim.target_gop_seen;
+                rebar_initial_attrs = Some(claim.initial_attrs);
                 info!("REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)");
                 // SBR built-in (2026-11-25): the XVE page is reset-gated -
                 // the claim window without the reset hangs at the first
                 // register touch (11-22 lesson). The opt-in sbr_gpu arm
                 // retired with this merge.
                 let baseline = claim.baseline.clone();
-                let sbr_ok = revive::sbr_gpu_in_transaction(&gpu, &baseline);
+                let sbr_outcome = revive::sbr_gpu_in_transaction(&gpu, &baseline);
+                let sbr_ok = sbr_outcome != revive::SbrOutcome::Failed;
                 if sbr_ok {
-                    info!("REBAR: SBR complete, device verified alive, config restored from claim baseline");
+                    match sbr_outcome {
+                        revive::SbrOutcome::Verified => info!(
+                            "REBAR: SBR complete, device verified alive, config restored from claim baseline"
+                        ),
+                        revive::SbrOutcome::Skipped => info!(
+                            "REBAR: SBR skipped (no parent bridge/topology) - device untouched, continuing"
+                        ),
+                        revive::SbrOutcome::Failed => unreachable!(),
+                    }
                 } else {
                     info!("REBAR: SBR left the device unverifiable - halting without chain-load (power off completely, remove the stick, boot normally)");
                 }
@@ -751,72 +882,185 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     // Stage B placement (2026-12-16, issue #335): BEFORE the
                     // pair, so the size-select write never creates an
                     // out-of-window decode - not even transiently. The pair
-                    // then reads the already-aligned base and its floor
-                    // guard passes naturally. Opt-in: `rebar_place` /
-                    // `\tx-rebar-place.txt` (move tier), `rebar_expand`
-                    // (window tier), `rebar_place_at = <hex>/<hex>`
-                    // (operator-pinned host-decode ceiling, implies both).
-                    // A refusal means the unplaced select is the #335
-                    // hard-hang shape: zero XVE writes this boot.
-                    let mut place_ok = true;
-                    if rebar_idx != 0
-                        && (config::flag(config::FlagArm::RebarPlace)
-                            || config::rebar_expand()
+                    // runs INSIDE the saved placement transaction scope:
+                    // witness or pair failure rolls the same saved config
+                    // transaction back with verified readback (halt if the
+                    // rollback cannot be verified), while a refusal before
+                    // any write stays zero-write. Opt-in:
+                    // `rebar_realloc = shift-only|best-effort` or
+                    // `rebar_place_at = <hex>/<hex>` (operator-pinned
+                    // host-decode ceiling, implies best-effort).
+                    // The arm plans/witnesses the OS demand = max(select,
+                    // advertise-top); the pair still writes the requested
+                    // select/advertise values.
+                    let mut pair_result: Result<(), tx::TxError> = Ok(());
+                    let mut pair_skipped = false;
+                    let mut refused_before_write = false;
+                    let mut rolled_back = false;
+                    let mut placed_info: Option<(u64, bool)> = None;
+                    if rebar_force {
+                        info!(
+                            "REBAR: FORCE - Stage B placement/expand bypassed (rebar_force \
+                             ignores all rebar risk checks and forces the plain Stage A XVE \
+                             pair write on the current BAR1 config)"
+                        );
+                        pair_result = if ecam_route {
+                            tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
+                        } else {
+                            tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
+                        };
+                    } else if rebar_idx != 0
+                        && (config::rebar_realloc().is_some()
                             || config::rebar_place_at().is_some())
                     {
-                        match rebar_place::run(&gpu, g, rebar_idx as u8) {
-                            rebar_place::Outcome::InPlace => {}
-                            rebar_place::Outcome::Placed { base, expanded } => info!(
-                                "REBAR: rebar_place placed the aperture (base {base:#x}, \
-                                 expanded={expanded}) - continuing to the pair"
-                            ),
-                            rebar_place::Outcome::Refused => place_ok = false,
-                        }
-                    }
-                    if !place_ok {
-                        info!(
-                            "REBAR: rebar_place refused this geometry - skipping the pair (the \
-                             unplaced select would decode outside the parent window and hard-hang \
-                             the handoff, issue #335); zero rebar writes this boot"
+                        let realloc_mode = config::rebar_realloc()
+                            .unwrap_or(txini::RebarRealloc::BestEffort);
+                        let arm = rebar_place::run_arm(
+                            &gpu,
+                            g,
+                            rebar_idx as u8,
+                            rebar_adv as u8,
+                            realloc_mode,
+                            || {
+                                if ecam_route {
+                                    tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
+                                } else {
+                                    tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
+                                }
+                            },
                         );
-                    }
-                    // 0 on a side = that write is skipped; the ECAM route
-                    // never carried an advertise field (config 0xBC0 only),
-                    // so target=0 on ECAM degenerates to a claim+SBR-only
-                    // round trip (still a valid straps re-latch arm).
-                    let pair = if place_ok && ecam_route {
-                        tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
-                    } else if place_ok {
-                        tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
-                    } else {
-                        Ok(())
-                    };
-                    match pair {
-                        Ok(()) => {
-                            let gop_reconnect = config::flag(config::FlagArm::RebarGop);
-                            if place_ok {
+                        match arm.outcome {
+                            rebar_place::Outcome::InPlace => match arm.pair {
+                                Some(Ok(())) => pair_result = Ok(()),
+                                Some(Err(e)) => pair_result = Err(e),
+                                None => {
+                                    info!("REBAR: Stage B in-place arm did not invoke the pair - skipping (zero Stage B writes)");
+                                    pair_skipped = true;
+                                }
+                            },
+                            rebar_place::Outcome::Placed { base, expanded } => {
                                 info!(
-                                    "SELECTOR RESULT: rebar pair written and readback-verified - {} before chaining",
-                                    if gop_reconnect { "rebuilding the console GOP (rebar-gop ablation arm)" } else { "dark handoff" }
+                                    "REBAR: Stage B placed the aperture (base {base:#x}, \
+                                     expanded={expanded}) - pair ran inside the saved placement \
+                                     transaction"
                                 );
-                            } else {
-                                // place refused -> the pair above was a no-op;
-                                // the log must not claim a verified write.
+                                placed_info = Some((base, expanded));
+                                match arm.pair {
+                                    Some(Ok(())) => pair_result = Ok(()),
+                                    Some(Err(e)) => pair_result = Err(e),
+                                    None => {
+                                        info!("REBAR: Stage B placed but returned no pair result - treating as failure");
+                                        pair_skipped = true;
+                                    }
+                                }
+                            }
+                            rebar_place::Outcome::Refused => {
+                                refused_before_write = true;
+                                pair_skipped = true;
                                 info!(
-                                    "SELECTOR RESULT: rebar pair SKIPPED - rebar_place refused the \
-                                     geometry (zero rebar writes this boot; handoff unchanged)"
+                                    "REBAR: Stage B placement refused this geometry - skipping the pair (the \
+                                     unplaced select would decode outside the parent window and hard-hang \
+                                     the handoff, issue #335); zero rebar writes this boot"
                                 );
                             }
-                            if gop_reconnect {
-                                if let Err(e) =
-                                    crate::gop_native::recover(g.handle, gpu.pci, claim.initial_attrs)
-                                {
-                                    info!("REBAR: native-GOP recovery failed ({e}) - chaining dark (Windows driver will re-enable the display)");
+                            rebar_place::Outcome::RolledBack => {
+                                rolled_back = true;
+                                pair_skipped = true;
+                                match arm.pair {
+                                    Some(Err(e)) => {
+                                        info!(
+                                            "REBAR: pair failed ({e:?}) after Stage B placement - the \
+                                             placement transaction was rolled back and verified; handing \
+                                             off on the restored pre-dance config (no reset on this \
+                                             path, power-off clears any partial pair write)"
+                                        );
+                                        info!(
+                                            "SELECTOR RESULT: rebar pair FAILED - Stage B placement \
+                                             rolled back and verified after the pair error"
+                                        );
+                                    }
+                                    _ => {
+                                        info!(
+                                            "REBAR: Stage B placement failed after a write \
+                                             (dance/witness) - the placement transaction was rolled \
+                                             back and verified; pair skipped, handing off on the \
+                                             restored pre-dance config"
+                                        );
+                                        info!(
+                                            "SELECTOR RESULT: rebar pair SKIPPED - Stage B placement \
+                                             rolled back and verified (handoff on restored pre-dance \
+                                             config)"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // No Stage B arm: the plain Stage A pair writes on the
+                        // current BAR1 config (0 on a side = that write is
+                        // skipped; the ECAM route never carried an advertise
+                        // field, so target=0 degrades to claim+SBR-only).
+                        pair_result = if ecam_route {
+                            tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
+                        } else {
+                            tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
+                        };
+                    }
+                    match pair_result {
+                        Ok(()) => {
+                            if refused_before_write {
+                                info!(
+                                    "SELECTOR RESULT: rebar pair SKIPPED - Stage B placement refused the \
+                                     geometry (zero rebar writes this boot; handoff unchanged)"
+                                );
+                            } else if pair_skipped || rolled_back {
+                                // Logged in the arm match above; never claim a
+                                // verified pair write or zero-write on rollback.
+                            } else if rebar_then_tx {
+                                // Combined default: the TX transaction follows
+                                // and rebuilds the console at its tail. Do NOT
+                                // rebuild here in between - rebar_gop_seen is
+                                // seeded into the TX claim so the #261 guard
+                                // still runs that tail rebuild (default
+                                // reconnect = on; `reconnect = off` opts out).
+                                let note = if config::reconnect_off() {
+                                    "combined rebar_then_tx: intermediate console rebuild skipped; TX tail rebuild disabled (reconnect = off) - dark handoff"
+                                } else {
+                                    "combined rebar_then_tx: intermediate console rebuild skipped - the TX tail rebuilds the console after the transaction (reconnect default ON)"
+                                };
+                                info!("SELECTOR RESULT: rebar pair written and readback-verified - {note}");
+                            } else {
+                                // Rebar-only arm: `rebar_gop` is default-ON for
+                                // active pair/auto arms (bright handoff);
+                                // `rebar_gop = false` opts out.
+                                let gop_reconnect = config::rebar_gop(rebar_setting);
+                                info!(
+                                    "SELECTOR RESULT: rebar pair written and readback-verified - {} before chaining",
+                                    if gop_reconnect { "rebuilding the console GOP (bright handoff)" } else { "dark handoff" }
+                                );
+                                if gop_reconnect {
+                                    if let Err(e) =
+                                        crate::gop_native::recover(g.handle, gpu.pci, claim.initial_attrs)
+                                    {
+                                        info!("REBAR: native-GOP recovery failed ({e}) - chaining dark (Windows driver will re-enable the display)");
+                                    }
                                 }
                             }
                         }
                         Err(e) => {
-                            info!("REBAR: pair failed ({e:?}) - handing off unchanged; no reset on this path, power-off clears any partial write");
+                            if placed_info.is_some() {
+                                info!(
+                                    "REBAR: pair failed ({e:?}) after Stage B placement - the \
+                                     placement transaction was already rolled back and verified; \
+                                     handing off on the restored pre-dance config"
+                                );
+                            } else {
+                                info!(
+                                    "REBAR: pair failed ({e:?}) - no Stage B config write to roll \
+                                     back; handing off with only the pair's own restore path (no \
+                                     reset on this path, power-off clears any partial write)"
+                                );
+                            }
                         }
                     }
                 } else {
@@ -1081,7 +1325,7 @@ so no transaction was attempted and nothing was written"
     // through the bridges). Skip-class errors never reach the enable point, so
     // the slot is None there and the arms below do nothing.
     let mut bridge_master = None;
-    match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master) {
+    match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master, rebar_gop_seen, rebar_initial_attrs) {
         Ok(()) => {
             info!("SELECTOR RESULT: transaction complete");
             tx::handoff_out(&pci);
@@ -1092,6 +1336,15 @@ so no transaction was attempted and nothing was written"
         // a live unlock.
         Err(tx::TxError::EAlready) => {
             info!("TX: already unlocked / not cold (EALREADY) - skipped, nothing to unwind");
+            tx::clear_bme_for_handoff(&pci, "TX-EALREADY");
+            tx::handoff_out(&pci);
+            CardOutcome::Attempted
+        }
+        // Detach / exclusive claim failed. This is skip-class: the card may
+        // still be firmware- or driver-bound and no transaction started, so
+        // no emergency FLR and no native-GOP rebind are permitted.
+        Err(tx::TxError::EClaimFailed) => {
+            info!("TX: detach/claim failed - transaction skipped, no failure FLR and no native-GOP recovery");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }
@@ -1100,6 +1353,7 @@ so no transaction was attempted and nothing was written"
         // do not add a failure reset merely because this read failed.
         Err(tx::TxError::EClaimUnreadable) => {
             info!("TX: claim PLM transport read failed - transaction skipped, no additional failure reset");
+            tx::clear_bme_for_handoff(&pci, "TX-CLAIM-UNREADABLE");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }
@@ -1124,6 +1378,7 @@ so no transaction was attempted and nothing was written"
         // the function anyway.
         Err(tx::TxError::EBusy) => {
             info!("TX: refused (EBUSY: WPR2 already initialized this power cycle) - config space touched + console detached by the claim, no MMIO write, no reset, baseline not restored");
+            tx::clear_bme_for_handoff(&pci, "TX-EBUSY");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }
@@ -1145,6 +1400,7 @@ so no transaction was attempted and nothing was written"
                     info!("TX-TOLERATE: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
                 }
             }
+            tx::clear_bme_for_handoff(&pci, "TX-TOLERATE");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }
@@ -1170,7 +1426,11 @@ so no transaction was attempted and nothing was written"
             // into Windows (dirty-BME handoff shape, #3/#9). The old
             // tx_policy module pinned this ordering; it retired with the
             // STOP variant (single-decision enums with one value left).
-            tx::emergency_flr(g.handle);
+            let flr_ok = tx::emergency_flr(g.handle);
+            info!(
+                "TX: emergency FLR readback {} (bridge release follows)",
+                if flr_ok { "VERIFIED" } else { "UNVERIFIED - manual power cycle recommended" }
+            );
             if let Some(bm) = bridge_master.as_mut() {
                 bm.release();
                 info!("TX: bridge BME restored after the failure FLR");
@@ -1199,6 +1459,7 @@ so no transaction was attempted and nothing was written"
                     info!("TX-FAIL: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
                 }
             }
+            tx::clear_bme_for_handoff(&pci, "TX-FAIL");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }

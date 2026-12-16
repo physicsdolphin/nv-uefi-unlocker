@@ -137,9 +137,35 @@ const FLUSH_MARKERS: &[&str] = &[
 /// and the chain handoff. Trade: a hang between anchors leaves the log
 /// blind since the last anchor; that is the documented ultrafast bargain
 /// (multi-round-verified machines only).
+/// ACPI patch/dump markers shared by the normal file-flush profile, the
+/// ultrafast file-flush profile and the quiet console whitelist. One table
+/// so the three profiles cannot drift; mirrored in sim/src/log_gate.rs.
+const ACPI_MARKERS: &[&str] = &[
+    "ACPI-PATCH: REFUSED", "ACPI-PATCH: INI-REFUSED",
+    "ACPI-PATCH: descriptor REFUSED", "ACPI-PATCH: FAIL", "ACPI-PATCH: WRITE arm",
+    "ACPI-PATCH: PASS", "ACPI-PATCH: FINAL", "ACPI-PATCH: WARNING",
+    "ACPI-AUTO: REFUSED", "ACPI-AUTO: FAIL", "ACPI-AUTO: tier armed",
+    "ACPI-AUTO: PASS", "ACPI-AUTO: FINAL", "ACPI-AUTO: WARNING",
+    "ACPI-SCAN: READ-ONLY tier armed", "ACPI-SCAN: WARNING",
+    "ACPI-SCAN: hash summary", "ACPI-SCAN: report written",
+    "ACPI-SCAN: report write FAILED", "ACPI-DUMP: done", "ACPI-DUMP: no RSDP",
+    "ACPI-DUMP: RSDP signature mismatch", "ACPI-DUMP: FACP has no DSDT",
+];
+
 const ULTRAFAST_FLUSH_MARKERS: &[&str] = &[
     "log file", "PHASE", "BEGIN", "WPR2 UP", "halted", "FLR",
     "SELECTOR RESULT", "FINAL", "HANDOFF-OUT", "CHAIN-PRE",
+    // ReBAR / ACPI-patch feature verdicts: keyed lines survive a hang with
+    // the ultrafast anchor-only flush; per-step detail is skipped in
+    // ultrafast at the call sites instead of flooding the log.
+    "REBAR-AUTO", "REBAR: REFUSED", "REBAR: FORCE", "REBAR: Stage B",
+    "REBAR: pair failed", "REBAR: BEGIN", "REBAR: FINAL", "REBAR: claimed",
+    "REBAR: SBR complete", "REBAR: warm-entry gate",
+    "REBAR-ECAM: BEGIN", "REBAR-ECAM: FINAL", "REBAR-ECAM: REFUSED",
+    "REBAR-ECAM: FORCE", "REBAR-ECAM: CRITICAL",
+    "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
+    "REBAR-PLACE: CRITICAL", "REBAR-PLACE: rollback verified",
+    "REBAR-PLACE: placed",
 ];
 
 /// Console whitelist for quiet mode (issue #38): with `\tx-quiet.txt` on
@@ -159,12 +185,41 @@ const CONSOLE_QUIET_MARKERS: &[&str] = &[
     "KEYS:", // \tx-ignore-key.txt load result (phantom-key ignore list)
     "SLOT-REVIVE", // #276 revival ladder: operator-facing lever/verdict lines
     "GPU-SBR", // bench experiment: pre-transaction forced SBR with BAR restore
+    // ReBAR / ACPI-patch: keep operator-facing resolution/verdict/refusal
+    // lines on the quiet console; per-step detail stays file-only.
+    "REBAR-AUTO", "REBAR: REFUSED", "REBAR: FORCE", "REBAR: Stage B",
+    "REBAR: pair failed", "REBAR: BEGIN", "REBAR: FINAL", "REBAR: claimed",
+    "REBAR: SBR complete", "REBAR: warm-entry gate",
+    "REBAR-ECAM: BEGIN", "REBAR-ECAM: FINAL", "REBAR-ECAM: REFUSED",
+    "REBAR-ECAM: FORCE", "REBAR-ECAM: CRITICAL",
+    "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
+    "REBAR-PLACE: CRITICAL", "REBAR-PLACE: rollback verified",
+    "REBAR-PLACE: placed",
 ];
 
+/// Hard-stop / refusal / critical markers: these must never be hidden by
+/// quiet or ultrafast, and they always flush. Mirrored in sim/src/log_gate.rs.
+const HARD_STOP_MARKERS: &[&str] = &[
+    "CRITICAL", "REFUSED", "FAILED", "FAIL ", "TX-FAIL", "IDENTITY",
+    "MISMATCH", "claim failed", "SBR left", "halting", "no GOP child",
+];
+
+/// Pure hard-stop matcher; mirrored in sim/src/log_gate.rs.
+fn hard_stop_visible(line: &str) -> bool {
+    HARD_STOP_MARKERS.iter().any(|m| line.contains(m))
+}
+
 /// Pure matcher for [`CONSOLE_QUIET_MARKERS`]; the sim mirror
-/// (sim/src/log_gate.rs) must stay textually identical.
+/// (sim/src/log_gate.rs) must stay textually identical. Hard-stop lines
+/// are always visible regardless of the quiet whitelist.
+fn acpi_marker(line: &str) -> bool {
+    ACPI_MARKERS.iter().any(|m| line.contains(m))
+}
+
 fn console_visible(line: &str) -> bool {
-    CONSOLE_QUIET_MARKERS.iter().any(|m| line.contains(m))
+    hard_stop_visible(line)
+        || acpi_marker(line)
+        || CONSOLE_QUIET_MARKERS.iter().any(|m| line.contains(m))
 }
 
 /// Quiet only takes effect while the file log is alive: when the file
@@ -233,6 +288,7 @@ impl Log for DualLogger {
         // line before it is mirrored. Durability policy: see the marker
         // comment above (close+reopen on markers, Flush on the cadence).
         // Safety: single-threaded boot services; pointer use is confined here.
+        let mut file_lost = false;
         unsafe {
             let n = *self.lines.get() + 1;
             *self.lines.get() = n;
@@ -240,11 +296,13 @@ impl Log for DualLogger {
             let count_flush = fe > 0 && n % fe == 0;
             // Marker lines always Flush (v2.1.9 semantics at every level);
             // the Close half of the durability path is the diag6 knob.
-            let marker = if crate::ultrafast() {
-                ULTRAFAST_FLUSH_MARKERS.iter().any(|m| line.contains(m))
-            } else {
-                FLUSH_MARKERS.iter().any(|m| line.contains(m))
-            };
+            let marker = hard_stop_visible(&line)
+                || acpi_marker(&line)
+                || if crate::ultrafast() {
+                    ULTRAFAST_FLUSH_MARKERS.iter().any(|m| line.contains(m))
+                } else {
+                    FLUSH_MARKERS.iter().any(|m| line.contains(m))
+                };
             let flush = count_flush || marker;
             let durable = marker && log_commit() >= 1;
             if (*self.file.get()).is_some() {
@@ -271,8 +329,11 @@ impl Log for DualLogger {
                 }
                 if !ok {
                     // Media pulled / reopen refused: console keeps the run
-                    // diagnosable, the file log stops here.
+                    // diagnosable, the file log stops here. Quiet must not
+                    // stay latched with no file record behind it.
                     *self.file.get() = None;
+                    *self.quiet.get() = false;
+                    file_lost = true;
                 }
             }
         }
@@ -283,6 +344,14 @@ impl Log for DualLogger {
         let quiet = unsafe { *self.quiet.get() };
         let console_enabled = unsafe { *self.console_enabled.get() };
         let console_off = unsafe { *self.console_off.get() };
+        if file_lost && console_enabled && !console_off {
+            let notice = "LOG: file log lost during run - quiet cleared; console now carries the complete record\r\n";
+            if let Ok(s) = CString16::try_from(notice) {
+                system::with_stdout(|out| {
+                    let _ = out.output_string_lossy(&s);
+                });
+            }
+        }
         if console_enabled && !console_off && (!quiet || console_visible(&line)) {
             if let Ok(s) = CString16::try_from(line.as_str()) {
                 system::with_stdout(|out| {
@@ -569,7 +638,7 @@ fn open_fresh_log() -> (Option<RegularFile>, Option<alloc::string::String>) {
 
     // Preserve-log arm: rename the previous boot's file BEFORE anything
     // truncates or deletes it. Failure degrades to the historical delete.
-    let preserve_note = if preserve_log() {
+    let mut preserve_note = if preserve_log() {
         Some(preserve_previous(&mut root))
     } else {
         None
@@ -579,7 +648,18 @@ fn open_fresh_log() -> (Option<RegularFile>, Option<alloc::string::String>) {
     if let Ok(handle) = root.open(LOG_PATH, FileMode::ReadWrite, FileAttribute::empty()) {
         // A regular file handle only; directories cannot be deleted blindly.
         if let Some(reg) = handle.into_regular_file() {
-            let _ = reg.delete();
+            if reg.delete().is_err() {
+                let msg = alloc::string::String::from(
+                    "LOG: WARNING - stale \\loader.log delete failed; continuing (old content/tail may remain)",
+                );
+                match &mut preserve_note {
+                    Some(n) => {
+                        n.push_str("; ");
+                        n.push_str(&msg);
+                    }
+                    None => preserve_note = Some(msg),
+                }
+            }
         }
     }
 

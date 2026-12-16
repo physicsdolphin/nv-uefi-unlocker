@@ -77,6 +77,10 @@ pub enum TxError {
     EClaimUnreadable,
     /// Warm (non-D0) entry: aborted before any GPU write, nothing to undo.
     EWarm,
+    /// Detach/exclusive claim failed before the transaction could start.
+    /// Skip-class: no FLR and no native-GOP recovery may run (the card may
+    /// still be firmware/driver bound, and the claim never succeeded).
+    EClaimFailed,
     /// The booter wedged on a starved read-type service doorbell (issue #286:
     /// the stock-completion terminal's D66/CCB release reads have no responder
     /// in BOOT_DIRECT) but the pre-FLR readback shows the payload's PLM write
@@ -85,6 +89,25 @@ pub enum TxError {
     /// + release survive into the OS. The wedged booter is left for the driver
     /// to reset (it re-runs its own FWSEC anyway).
     ESpinTolerated,
+}
+
+/// Handoff hygiene: clear endpoint bus-master enable while preserving
+/// IO|MEM decode and every other COMMAND bit, then read back. Called on
+/// every handoff path regardless of whether the native-GOP recovery ran
+/// (reconnect=off, no target GOP, recover error, skip-class).
+#[cfg(feature = "diag")]
+pub fn clear_bme_for_handoff(pci: &PciIo, label: &str) {
+    let cmd = pci.config_read_u16(0x04);
+    if cmd & 0x0004 == 0 {
+        info!("{label}: BME already clear at handoff (cmd={cmd:#06x})");
+        return;
+    }
+    pci.cfg_write_u16(0x04, cmd & !0x0004);
+    let after = pci.config_read_u16(0x04);
+    info!("{label}: BME cleared for handoff ({cmd:#06x} -> {after:#06x})");
+    if after & 0x0004 != 0 {
+        info!("{label}: WARNING BME clear did not stick (cmd={after:#06x})");
+    }
 }
 
 pub fn inaccessible(value: u32) -> bool {
@@ -206,12 +229,17 @@ impl TxGpu<'_> {
 /// optional RISC-V<->Falcon BCR switch -> DMACTL scrub poll (post-switch,
 /// issue #329) -> chip id into the boot vector (+0x84).
 #[cfg(feature = "tx")]
-pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_falcon: bool) -> Result<(), TxError> {    info!("Falcon reset begin: base={base:#x} switch_to_falcon={switch_to_falcon}");
+pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_falcon: bool) -> Result<(), TxError> {
+    if !crate::ultrafast() {
+        info!("Falcon reset begin: base={base:#x} switch_to_falcon={switch_to_falcon}");
+    }
     // Pre-reset wait; ETIMEDOUT tolerated.
     if let Err(e) = gpu.poll_us(base + 0xf4, 1 << 31, 1 << 31, 1000, false) {
         match e {
             TxError::ETimeout { tolerated: true } => {
-                info!("Falcon pre-reset timeout tolerated per HW bug 3419321");
+                if !crate::ultrafast() {
+                    info!("Falcon pre-reset timeout tolerated per HW bug 3419321");
+                }
             }
             other => return Err(other),
         }
@@ -249,14 +277,18 @@ pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_
             // selection stalls the Falcon-compat DMA queue (observed: 32-slot
             // XFER queue never drains).
             let bcr = gpu.read32(falcon2 + 0x668)?;
-            info!("Falcon reset: BCR before = {bcr:#010x} (valid={} core_select={})",
-                bcr & 1, bcr >> 4 & 1);
+            if !crate::ultrafast() {
+                info!("Falcon reset: BCR before = {bcr:#010x} (valid={} core_select={})",
+                    bcr & 1, bcr >> 4 & 1);
+            }
             let falcon_confirmed = (bcr & 1) != 0 && (bcr >> 4 & 1) == 0;
             if !falcon_confirmed {
                 gpu.write32(falcon2 + 0x668, 0);
                 gpu.poll_us(falcon2 + 0x668, 1, 1, 1_000_000, true)?;
                 let bcr2 = gpu.read32(falcon2 + 0x668)?;
-                info!("Falcon reset: BCR after switch = {bcr2:#010x}");
+                if !crate::ultrafast() {
+                    info!("Falcon reset: BCR after switch = {bcr2:#010x}");
+                }
                 // NOTE: a second engine reset cycle here was tried (2026-10-26)
                 // and REVERTED: the reset wiped the BCR switch back to 0x110 AND
                 // hung the HWCFG bit12 scrub wait on both engines (EIO). The
@@ -284,16 +316,20 @@ pub fn falcon_reset(gpu: &TxGpu, base: u32, _fbif: u32, falcon2: u32, switch_to_
     if let Err(e) = gpu.poll_us(base + 0x10c, 0x6, 0, 1_000, false) {
         match e {
             TxError::ETimeout { tolerated: true } => {
-                info!(
-                    "Falcon DMACTL scrub poll timed out (tolerated): base={base:#x} - continuing (the HWCFG2 wait governs GA10x)"
-                );
+                if !crate::ultrafast() {
+                    info!(
+                        "Falcon DMACTL scrub poll timed out (tolerated): base={base:#x} - continuing (the HWCFG2 wait governs GA10x)"
+                    );
+                }
             }
             other => return Err(other),
         }
     }
     let chip = gpu.read32(0)?;
     gpu.write32(base + 0x84, chip);
-    info!("Falcon reset done: base={base:#x} hwcfg={hwcfg:#x} chip={chip:#x}");
+    if !crate::ultrafast() {
+        info!("Falcon reset done: base={base:#x} hwcfg={hwcfg:#x} chip={chip:#x}");
+    }
     Ok(())
 }
 
@@ -317,10 +353,13 @@ pub fn falcon_dma_unblock(gpu: &TxGpu, base: u32, fbif: u32) -> Result<(), TxErr
     // silently and every later DMA fetch dies at translation.
     let (ctl_rb, trans_rb, dmactl_rb) =
         (gpu.read32(fbif + 0x24)?, gpu.read32(fbif)?, gpu.read32(base + 0x10c)?);
-    info!(
-        "FALCON-UNBLOCK: FBIF_CTL={ctl_rb:#010x} TRANSCFG0={trans_rb:#010x} DMACTL={dmactl_rb:#010x} (want ctl bit7=1, trans&7=5, dmactl=0)"
-    );
-    if ctl_rb & (1 << 7) == 0 || trans_rb & 7 != 5 || dmactl_rb != 0 {
+    let ok = ctl_rb & (1 << 7) != 0 && trans_rb & 7 == 5 && dmactl_rb == 0;
+    if !crate::ultrafast() || !ok {
+        info!(
+            "FALCON-UNBLOCK: FBIF_CTL={ctl_rb:#010x} TRANSCFG0={trans_rb:#010x} DMACTL={dmactl_rb:#010x} (want ctl bit7=1, trans&7=5, dmactl=0)"
+        );
+    }
+    if !ok {
         return Err(TxError::EIO);
     }
     Ok(())
@@ -917,7 +956,9 @@ fn read_boot_file_uncached(path: &str) -> Inner {
         info!("TX-ASSET-DIAG: {path} short read {got}/{size} - refusing (damaged stick or pulled media)");
         return Inner::Failed;
     }
-    info!("TX-ASSET-DIAG: {path} loaded {}/{} bytes", out.len(), size);
+    if !crate::ultrafast() {
+        info!("TX-ASSET-DIAG: {path} loaded {}/{} bytes", out.len(), size);
+    }
     Inner::Content(out)
 }
 
@@ -1002,6 +1043,8 @@ pub fn run_transaction(
     pci_handle: uefi::Handle,
     _identity: Option<crate::identity::VerifiedIdentity<'_>>,
     bridge_slot: &mut Option<crate::pci::BridgeMaster>,
+    prior_target_gop_seen: bool,
+    prior_initial_attrs: Option<Option<u64>>,
 ) -> Result<(), TxError> {
     info!("TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)");
 
@@ -1021,7 +1064,9 @@ pub fn run_transaction(
     // reverts even tu10x to the legacy path (A/B testing).
     let high_staging = family_is_turing(assets.family);
     crate::pci::set_high_staging(high_staging);
-    info!("TX: >4GB staging gate: {high_staging} (family {})", assets.family);
+    if !crate::ultrafast() {
+        info!("TX: >4GB staging gate: {high_staging} (family {})", assets.family);
+    }
 
     // FEAT gate at handoff. DEFAULT (all families): the gate stays OPEN -
     // the SS override values are the payload and they are AON, so the open
@@ -1039,7 +1084,7 @@ pub fn run_transaction(
     let tx_relock = crate::config::flag(crate::config::FlagArm::Relock);
     if tx_relock {
         info!("TX: relock arm present - the FEAT gate gets RELOCKED at handoff (legacy shape)");
-    } else if family_is_turing(assets.family) {
+    } else if family_is_turing(assets.family) && !crate::ultrafast() {
         info!("TX: FEAT gate stays OPEN at handoff (default since 2026-11-08; the relock arm restores the legacy relock)");
     }
 
@@ -1063,11 +1108,18 @@ pub fn run_transaction(
     // TOTORONG craft: all console + vendor drivers off the device, PciIo
     // exclusively claimed, IO|MEM|BME enabled, config baseline captured.
     // (Black screen starts here by design; the log file keeps recording.)
-    let claim = match crate::tx_detach::detach_and_claim(pci_handle) {
+    let claim = match crate::tx_detach::detach_and_claim_opts(
+        pci_handle,
+        crate::tx_detach::ClaimOpts {
+            prior_target_gop_seen,
+            prior_initial_attrs,
+            ..Default::default()
+        },
+    ) {
         Ok(c) => c,
         Err(e) => {
             info!("TX: detach+claim FAILED: {e}");
-            return Err(TxError::ENodev);
+            return Err(TxError::EClaimFailed);
         }
     };
     info!("TX: detach+claim ok");
@@ -1117,7 +1169,9 @@ pub fn run_transaction(
     // chain has NO scrubber step and the AD10x ucode EIO'd on TU106
     // (first fire 2026-10-27) - don't fire a foreign binary at it.
     if family_is_turing(assets.family) {
-        info!("TX-{}: scrubber step skipped (not part of the proven Turing chain; BSI handoff state logged above)", assets.family);
+        if !crate::ultrafast() {
+            info!("TX-{}: scrubber step skipped (not part of the proven Turing chain; BSI handoff state logged above)", assets.family);
+        }
     } else if let Err(e) = crate::tx_fwsec::scrubber_if_needed(gpu) {
         info!(
             "TX: scrubber did not complete ({e:?}) - proceeding without it (community chain shape)"
@@ -1219,6 +1273,7 @@ pub fn run_transaction(
         if let Err(e) = crate::gop_native::recover(pci_handle, gpu.pci, claim.initial_attrs) {
             info!("TX-FWSEC-ONLY: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
         }
+        clear_bme_for_handoff(gpu.pci, "TX-FWSEC-ONLY");
         crate::logging::unmute_console();
         info!("TX-FWSEC-ONLY: FINAL: FWSEC-stage handoff complete - the driver's own init is the experiment");
         return Ok(());
@@ -1244,10 +1299,14 @@ pub fn run_transaction(
         boot.code_offset = 0x1800;
         boot.data_offset = 0x800;
         boot.manifest_offset = 0x0;
-        info!("TX: tu10x BL topology pinned: size 0x6000 code@0x1800 data@0x800 manifest@0x0");
+        if !crate::ultrafast() {
+            info!("TX: tu10x BL topology pinned: size 0x6000 code@0x1800 data@0x800 manifest@0x0");
+        }
     }
     let (hdr, booter_image, booter_sigs) = tb::load_booter(&assets.booter, assets.family)?;
-    info!("TX: booter bundle ok (image {} sigs {})", booter_image.len(), booter_sigs.len());
+    if !crate::ultrafast() {
+        info!("TX: booter bundle ok (image {} sigs {})", booter_image.len(), booter_sigs.len());
+    }
 
     // DMA allocations: booter image, v67-or-stock signature, meta, stock, boot image.
     let payload_mode = assets.v67.is_some();
@@ -1285,7 +1344,9 @@ pub fn run_transaction(
                 let fuse_raw = gpu.read32(0x0082_4140 + (hdr.ucode_id - 1) * 4)?;
                 crate::tx_fwsec::fuse_version(fuse_raw)
             };
-            info!("TX: booter sig fuse_ver={fuse_ver} (payload_mode={payload_mode})");
+            if !crate::ultrafast() {
+                info!("TX: booter sig fuse_ver={fuse_ver} (payload_mode={payload_mode})");
+            }
             let image = core::slice::from_raw_parts_mut(booter_dma.host, booter_len);
             tb::booter_patch_stock(image, &hdr, booter_sigs, fuse_ver)?;
         }
@@ -1309,7 +1370,9 @@ pub fn run_transaction(
                           assets.gsp_image.len() as u64, boot_dma.dev, &boot)?;
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    info!("TX: WprMeta published (payload_mode={payload_mode})");
+    if !crate::ultrafast() {
+        info!("TX: WprMeta published (payload_mode={payload_mode})");
+    }
 
     // Bus master on the bridges above the GPU, with the DMA path logged before
     // and after.
@@ -1322,9 +1385,13 @@ pub fn run_transaction(
     // (Unconditional since 2026-11-25 - the tx-no-bridge-master skip arm was
     // retired: BME on the DMA path is mandatory, and the before/after
     // DMA-PATH log lines already name any bridge that was missing it.)
-    crate::pci::log_dma_path("before-bridge-bme", gpu.pci);
+    if !crate::ultrafast() {
+        crate::pci::log_dma_path("before-bridge-bme", gpu.pci);
+    }
     *bridge_slot = Some(crate::pci::BridgeMaster::enable(gpu.pci));
-    crate::pci::log_dma_path("after-bridge-bme", gpu.pci);
+    if !crate::ultrafast() {
+        crate::pci::log_dma_path("after-bridge-bme", gpu.pci);
+    }
 
     // (The \tx-meta-in-vram.txt VRAM-staging axis was removed 2026-11-25:
     // #89 measured VRAM-resident meta reading back as garbage and exiting
@@ -1874,7 +1941,7 @@ pub fn run_transaction(
     // returns SUCCESS without publishing a child. Skip the ~2 s attempt
     // and say so, instead of reporting a rebuild "failure".
     if crate::config::reconnect_off() {
-        info!("TX-tu10x: reconnect skipped (reconnect = off: explicit arm, or the rebar-aware default)");
+        info!("TX-tu10x: reconnect skipped (reconnect = off: explicit ini value or tx-no-reconnect marker)");
     } else if !claim.target_gop_seen {
         info!("TX: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound); nothing to rebuild, console left as firmware established it");
     } else if let Err(e) = crate::gop_native::recover(pci_handle, gpu.pci, claim.initial_attrs) {
@@ -1884,6 +1951,7 @@ pub fn run_transaction(
     // reconnect decision was, the boot-VGA owner must hold legacy VGA at
     // handoff. Idempotent, read back, BME untouched.
     crate::tx_detach::restore_vga(gpu.pci, claim.initial_attrs);
+    clear_bme_for_handoff(gpu.pci, "TX");
     // The HANDOFF-PCI snapshot above runs before this restore, so its
     // bridge lines are the detach-time intermediate state, not the state
     // Windows inherits (issue #165: the only recorded bridgectl for the
@@ -2033,6 +2101,8 @@ pub fn run_agitate_only(
         crate::tx_detach::ClaimOpts {
             enable_command: !endpoint_command_off,
             disconnect: stage != txini::AgitateStage::NoDisconnect,
+            prior_target_gop_seen: false,
+            prior_initial_attrs: None,
         },
     ) {
         Ok(c) => c,
@@ -2153,9 +2223,13 @@ fn agitate_stages(
         info!("TX-AGITATE: bridge BME held OUT this round (stage=NoBridgeBme) - the falsified arm, reproduction anchor");
         *bridge_slot = None;
     } else {
-    crate::pci::log_dma_path("before-bridge-bme", gpu.pci);
-    *bridge_slot = Some(crate::pci::BridgeMaster::enable(gpu.pci));
-    crate::pci::log_dma_path("after-bridge-bme", gpu.pci);
+        if !crate::ultrafast() {
+            crate::pci::log_dma_path("before-bridge-bme", gpu.pci);
+        }
+        *bridge_slot = Some(crate::pci::BridgeMaster::enable(gpu.pci));
+        if !crate::ultrafast() {
+            crate::pci::log_dma_path("after-bridge-bme", gpu.pci);
+        }
     }
 
     // Read-only handoff PCI snapshot (same gate as the transaction).
@@ -2173,7 +2247,7 @@ fn agitate_stages(
     if !claim.rebuild_allowed {
         info!("TX-AGITATE: native-GOP rebuild held OUT (stage=NoDisconnect) - the console was never disconnected; a rebuild would tear bindings back down");
     } else if crate::config::reconnect_off() {
-        info!("TX-AGITATE: reconnect skipped (reconnect = off: explicit arm, or the rebar-aware default)");
+        info!("TX-AGITATE: reconnect skipped (reconnect = off: explicit ini value or tx-no-reconnect marker)");
     } else if !claim.target_gop_seen {
         info!("TX-AGITATE: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound)");
     } else if let Err(e) = crate::gop_native::recover(pci_handle, gpu.pci, claim.initial_attrs) {
@@ -2211,11 +2285,26 @@ pub fn pm_flr_post(pci: &crate::pci::PciIo, saved: Option<(u8, u16)>) {
     info!("PM: post-FLR PMCSR={rb:#06x} state=D{} (entry {pmcsr:#06x})", rb & 0x3);
 }
 
-/// One Function-Level Reset with spec timing and command restore.
-/// Per reference post-FLR expectations: PCI identity intact, GFW completion
-/// persists, WPR2 cleared, engines halted - the "cold-boot-equivalent" state.
+/// One Function-Level Reset with spec timing, command restore and readback
+/// verification. Returns true only when the reset is observed: identity
+/// intact after return, FLR bit self-cleared, config/BAR restore read back,
+/// and WPR2 readback clear (not 0xffffffff/dead). No blind 0x78 fallback:
+/// a missing/unsupported PCIe FLR capability refuses the reset and returns
+/// false rather than claiming a reset that could not be issued.
 #[cfg(feature = "tx")]
-pub fn flr_once(pci: &crate::pci::PciIo) {
+pub fn flr_once(pci: &crate::pci::PciIo) -> bool {
+    let id_before = pci.config_read_u32(0x00);
+    if id_before == 0xffff_ffff || id_before == 0 || id_before & 0xffff != 0x10de {
+        info!("FLR: GPU identity unreadable before reset ({id_before:#010x}) - refusing");
+        return false;
+    }
+    let pcie = match crate::pci::flr_pcie_cap(pci) {
+        Ok(p) => p,
+        Err(why) => {
+            info!("FLR: REFUSED - {why} (no blind 0x78 fallback)");
+            return false;
+        }
+    };
     let pm = pm_flr_pre(pci);
     // pci_save_state analog: command + BAR0-5 config dwords (0x04..0x28).
     // PCIe FLR resets these to defaults - WITHOUT restore, the device no
@@ -2230,31 +2319,30 @@ pub fn flr_once(pci: &crate::pci::PciIo) {
     // 0x0000 over it, wiping MPS/MRR), wait Transactions Pending clear,
     // set the FLR bit preserving the rest of the register, then 100 ms of
     // NO access at all (PCI spec: the function need not respond).
-    let pcie = crate::pci::pcie_cap_or_measured(pci);
-    let devcap = pci.config_read_u32(pcie as u32 + 0x04);
-    // PCI_EXP_DEVCAP_FLR = bit 28 (Linux pci_regs.h; gpu-unlock's compat.h
-    // agrees). Bit 15 is the low bit of the L1 Acceptable Latency field
-    // (DEVCAP[17:15]), so testing it warned on every card whose L1 latency
-    // happened to be 0 or 2.
-    if devcap & (1 << 28) == 0 {
-        info!("FLR: DEVCAP={devcap:#010x} does not advertise FLR (bit 28 clear) - the reset below may be a no-op");
-    }
     let devctl = pci.config_read_u16(pcie as u32 + 0x08);
+    let mut pending_clear = false;
     for _ in 0..1000 {
         let devsta = pci.config_read_u16(pcie as u32 + 0x0a);
-        if devsta == 0xffff || devsta & 0x20 == 0 {
+        if devsta != 0xffff && devsta & 0x20 == 0 {
+            pending_clear = true;
             break;
         }
         boot::stall(core::time::Duration::from_millis(1));
+    }
+    if !pending_clear {
+        info!("FLR: transactions-pending did not clear (devsta unreadable or busy) - reset NOT issued");
+        pm_flr_post(pci, pm);
+        return false;
     }
     pci.cfg_write_u16(0x04, 0x0003); // decode on for the restore, BME off
     pci.cfg_write_u16(pcie as u32 + 0x08, devctl | 0x8000);
     boot::stall(core::time::Duration::from_millis(100)); // spec FLR time, silence
     pci.cfg_write_u16(pcie as u32 + 0x08, devctl); // restore MPS/MRR, clear FLR bit
     // Wait for the function to answer config again before touching BARs.
+    let mut id_after = 0u32;
     for _ in 0..1000 {
-        let id = pci.config_read_u32(0x00);
-        if id != 0xffff_ffff && id != 0 && id & 0xffff == 0x10de {
+        id_after = pci.config_read_u32(0x00);
+        if id_after == id_before {
             break;
         }
         boot::stall(core::time::Duration::from_millis(1));
@@ -2266,15 +2354,54 @@ pub fn flr_once(pci: &crate::pci::PciIo) {
         pci.cfg_write_u32(0x04 + i as u32 * 4, saved[i]);
     }
     pci.cfg_write_u16(0x04, (saved[0] as u16) & !0x0004);
+    let mut ok = true;
+    if id_after != id_before {
+        info!("FLR: post-reset identity {id_after:#010x} != pre-reset {id_before:#010x}");
+        ok = false;
+    }
+    let devctl_rb = pci.config_read_u16(pcie as u32 + 0x08);
+    if devctl_rb & 0x8000 != 0 {
+        info!("FLR: DevCtl FLR bit remained set after reset ({devctl_rb:#06x})");
+        ok = false;
+    }
+    let expected_cmd = (saved[0] as u16) & !0x0004;
     let cmd = pci.config_read_u16(0x04);
+    if cmd != expected_cmd {
+        info!("FLR: command restore mismatch (got {cmd:#06x}, expected {expected_cmd:#06x})");
+        ok = false;
+    }
+    for i in 3..9 {
+        let off = 0x04 + i as u32 * 4;
+        let rb = pci.config_read_u32(off);
+        if rb != saved[i] {
+            info!("FLR: config restore mismatch at {off:#04x}: {rb:#010x} != saved {:#010x}", saved[i]);
+            ok = false;
+        }
+    }
     let sta = pci.config_read_u16(pcie as u32 + 0x0a);
-    let gfw = pci.bar_read_u32(0, 0x0011_8234);
-    let wpr_hi = pci.bar_read_u32(0, 0x001f_a828);
+    let (gfw, wpr_lo, wpr_hi) = match (
+        pci.bar_try_read_u32(0, 0x0011_8234),
+        pci.bar_try_read_u32(0, 0x001f_a824),
+        pci.bar_try_read_u32(0, 0x001f_a828),
+    ) {
+        (Some(g), Some(lo), Some(hi)) => (g, lo, hi),
+        _ => {
+            info!("FLR: post-reset BAR0 readback failed (GFW/WPR2 unreadable)");
+            ok = false;
+            (0xffff_ffff, 0xffff_ffff, 0xffff_ffff)
+        }
+    };
+    if wpr_hi != 0xffff_ffff && wpr_hi >> 4 != 0 {
+        info!("FLR: WPR2_HI={wpr_hi:#010x} not cleared by the reset");
+        ok = false;
+    }
     info!(
-        "FLR: cmd={cmd:#06x} devsta={sta:#06x} (pending={}) gfw_boot={gfw:#x} wpr2_hi={wpr_hi:#x}",
+        "FLR: {} cmd={cmd:#06x} devsta={sta:#06x} (pending={}) gfw_boot={gfw:#x} wpr2={wpr_lo:#x}/{wpr_hi:#x}",
+        if ok { "VERIFIED" } else { "UNVERIFIED" },
         sta & 0x200 != 0,
     );
     pm_flr_post(pci, pm);
+    ok
 }
 
 /// \tx-rebar-read.txt rung 0 (2026-11-24 bench line): read-only rebar-face
@@ -2331,10 +2458,22 @@ fn rebar_check_target(
         return Ok(()); // that side is not written (ini "0 = don't touch")
     }
     // CTRL[12:8] is a five-bit field; anything above 31 would spill into
-    // reserved bits and the readback compare would hide it.
+    // reserved bits and the readback compare would hide it. This sanity
+    // check runs BEFORE the force bypass: no arm can encode size_idx > 31.
     if size_idx > 31 {
         info!("REBAR: REFUSED before write - size_idx {size_idx} exceeds the 5-bit CTRL[12:8] field (max 31)");
         return Err(TxError::EInval);
+    }
+    let force = crate::config::flag(crate::config::FlagArm::RebarForce);
+    if force {
+        let size_note = alloc::format!("{} MiB", 1u64 << size_idx);
+        info!(
+            "REBAR: FORCE arm armed (tx-rebar-force / rebar_force) - ignoring ALL rebar risk \
+             guards (supported mask, floor==0, own-BAR overlap) for target size_idx {size_idx} \
+             ({size_note}, base {base:#x}); forcing the pure Stage A XVE pair write. Diagnostic \
+             only - a hang means power off; do not retry in the same session"
+        );
+        return Ok(());
     }
     if base == 0 {
         // Unassigned BAR1: there is no firmware-placed window to preserve,
@@ -2351,13 +2490,6 @@ fn rebar_check_target(
         return Ok(());
     }
     let size = 1u64 << (size_idx + 20); // 1 MiB << size_idx
-    let force = crate::config::flag(crate::config::FlagArm::RebarForce);
-    if force {
-        info!(
-            "REBAR: FORCE arm armed (tx-rebar-force / rebar_force) - the divisibility/floor \
-             guard is bypassed for this target; diagnostic only"
-        );
-    }
     // The hardware floors the window to `base & !(size-1)`, not to a
     // truncated base. Only a zero floor is fatal (D#324: 0x50000000 + 2G
     // -> base 0 vanishes and the handoff hangs). A non-zero floor is the
@@ -2369,16 +2501,6 @@ fn rebar_check_target(
     // here would kill a proven recipe on a guess.
     let floor = base & !(size - 1);
     if floor == 0 {
-        if force {
-            info!(
-                "REBAR: FORCE - BAR1 base {base:#x} with size_idx {size_idx} ({} MiB) floors \
-                 to 0 (the D#324 unassigned/handoff-hang shape), but tx-rebar-force is \
-                 armed: proceeding with ZERO guard protection. Diagnostic only - a hang \
-                 means power off; do not retry in the same session",
-                1u64 << size_idx
-            );
-            return Ok(());
-        }
         info!(
             "REBAR: REFUSED before write - BAR1 base {base:#x} with size_idx {size_idx} \
              ({} MiB) floors to 0: the BAR becomes unassigned and the handoff hangs \
@@ -2434,6 +2556,24 @@ fn rebar_guard_bars(pci: &PciIo) -> alloc::vec::Vec<(u64, u64)> {
     out
 }
 
+/// Read-only preflight of the pair's config guards for a planned BAR1
+/// base: Stage B calls this BEFORE the dance so a 0-floor / own-BAR
+/// (and the 5-bit size_idx field) conflict refuses with zero writes
+/// instead of failing after placement. Uses the exact same checks as the
+/// pair write sites (force is handled by the size sanity check inside
+/// `rebar_check_target`; rebar_force bypasses Stage B in main anyway).
+/// The supported-mask guard stays pair-time because the mask reflects the
+/// advertised field that the pair writes first; a mask refusal restores
+/// the advertisement and Stage B rolls the placement transaction back.
+pub(crate) fn precheck_rebar_target(
+    pci: &PciIo,
+    base: u64,
+    size_idx: u32,
+) -> Result<(), TxError> {
+    let guard = rebar_guard_bars(pci);
+    rebar_check_target(base, size_idx, &guard)
+}
+
 /// CAP bitmap convention (ReBarUEFI/Linux field-proven): bit (n+4) = 2^n
 /// MiB is advertised. False when n pushes the bit out of the 32-bit
 /// register.
@@ -2463,9 +2603,6 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
     // CTRL[12:8] is five bits; mask 0x1f00 only (the old 0x3f00 also
     // cleared reserved bit 13).
     const SZ_MASK: u32 = 0x0000_1f00;
-    // 0 on a side = that write is skipped (the ini grammar spells the
-    // "don't touch" intent explicitly; the marker grammar keeps its
-    // legacy defaults).
     let write_adv = adv_field != 0;
     let write_sel = size_idx != 0;
     let fb_val = 0x0000_0800 | (adv_field << 7); // bit11=enable, bits[10:7]=field
@@ -2479,67 +2616,171 @@ pub fn run_rebar_mmio(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), 
     let bar1_lo = gpu.pci.config_read_u32(0x14);
     let bar1_hi = gpu.pci.config_read_u32(0x18);
     let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xffff_fff0);
-    info!("REBAR: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    if !crate::ultrafast() {
+        info!("REBAR: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    }
     let guard = rebar_guard_bars(gpu.pci);
     rebar_check_target(bar1_base, size_idx, &guard)?;
+
     let old_fb = gpu.read32(FB_OFF)?;
-    info!("REBAR: mmio 0x88610 read {old_fb:#010x} (pre-write)");
+    if !crate::ultrafast() {
+        info!("REBAR: mmio 0x88610 read {old_fb:#010x} (pre-write)");
+    }
+    let old_ctl = if write_sel { Some(gpu.read32(CTL_OFF)?) } else { None };
     let new_fb = if write_adv { (old_fb & !FB_MASK) | fb_val } else { old_fb };
     if write_adv {
         gpu.write32(FB_OFF, new_fb);
     }
-    let rb_fb = gpu.read32(FB_OFF)?;
+    let rb_fb = match gpu.read32(FB_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_mmio_or_halt(gpu, write_adv, old_fb, false, 0, "advertisement readback error");
+            return Err(e);
+        }
+    };
     let fb_ok = rb_fb == new_fb;
-    info!("REBAR: mmio 0x88610 {} -> readback {rb_fb:#010x} {}", if write_adv { alloc::format!("wrote {new_fb:#010x}") } else { alloc::string::String::from("left untouched (adv=0)") }, if write_adv { if fb_ok { "OK" } else { "MISMATCH" } } else { "n/a" });
+    if !crate::ultrafast() {
+        info!("REBAR: mmio 0x88610 {} -> readback {rb_fb:#010x} {}", if write_adv { alloc::format!("wrote {new_fb:#010x}") } else { alloc::string::String::from("left untouched (adv=0)") }, if write_adv { if fb_ok { "OK" } else { "MISMATCH" } } else { "n/a" });
+    }
     if write_adv && !fb_ok {
+        restore_rebar_mmio_or_halt(gpu, true, old_fb, false, 0, "advertisement readback mismatch");
         return Err(TxError::EIO);
     }
 
-    let mask = gpu.read32(CAP_OFF)?;
-    info!("REBAR: mmio 0x88bbc BAR1 supported mask {mask:#010x} ({} sizes advertised)", mask.count_ones());
+    let mask = match gpu.read32(CAP_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_mmio_or_halt(gpu, write_adv, old_fb, false, 0, "supported-mask read error");
+            return Err(e);
+        }
+    };
+    if !crate::ultrafast() {
+        info!("REBAR: mmio 0x88bbc BAR1 supported mask {mask:#010x} ({} sizes advertised)", mask.count_ones());
+    }
 
     // Supported-mask guard (bit raw n = 2^(n-4) MiB, so size_idx n is bit
     // n+4). Selecting a size the mask does not advertise is exactly the
     // readback-green/handoff-dead shape #315/D#324 punished: the control
     // readback matches, the decode does not honor it.
     if write_sel && !rebar_mask_supports(mask, size_idx) {
-        info!(
-            "REBAR: REFUSED before the control write - size_idx {size_idx} ({} MiB) is not \
-             advertised in the BAR1 mask {mask:#010x} (bit {} clear). Control left untouched",
-            1u64 << size_idx.min(43),
-            size_idx + 4
-        );
-        if write_adv {
-            // The advertisement write already landed; leaving it expanded
-            // with a factory select is the Turing tamper shape (Code 43).
-            // Put the pre-state back and read it back.
-            gpu.write32(FB_OFF, old_fb);
-            let rb = gpu.read32(FB_OFF).unwrap_or(0xffff_ffff);
-            if rb == old_fb {
-                info!("REBAR: advertisement restored to {old_fb:#010x} (readback OK)");
-            } else {
-                info!("REBAR: CRITICAL advertisement restore failed - readback {rb:#010x}, expected {old_fb:#010x}; power off before the next boot");
-            }
+        if crate::config::flag(crate::config::FlagArm::RebarForce) {
+            info!(
+                "REBAR: FORCE - supported-mask guard bypassed: size_idx {size_idx} ({} MiB) \
+                 is not advertised in mask {mask:#010x} (bit {} clear); forcing the control \
+                 write anyway (readback-green/handoff-dead risk accepted)",
+                1u64 << size_idx.min(43),
+                size_idx + 4
+            );
+        } else {
+            info!(
+                "REBAR: REFUSED before the control write - size_idx {size_idx} ({} MiB) is not \
+                 advertised in the BAR1 mask {mask:#010x} (bit {} clear). Control left untouched",
+                1u64 << size_idx.min(43),
+                size_idx + 4
+            );
+            restore_rebar_mmio_or_halt(gpu, write_adv, old_fb, false, 0, "supported-mask refusal");
+            return Err(TxError::EInval);
         }
-        return Err(TxError::EInval);
     }
 
-    let old_ctl = gpu.read32(CTL_OFF)?;
-    info!("REBAR: mmio 0x88bc0 read {old_ctl:#010x} (pre-write)");
-    let new_ctl = if write_sel { (old_ctl & !SZ_MASK) | (size_idx << 8) } else { old_ctl };
+    let new_ctl = if write_sel { (old_ctl.unwrap_or(0) & !SZ_MASK) | (size_idx << 8) } else { old_ctl.unwrap_or(0) };
     if write_sel {
+        if !crate::ultrafast() {
+            info!("REBAR: mmio 0x88bc0 read {:#010x} (pre-write)", old_ctl.unwrap_or(0));
+        }
         gpu.write32(CTL_OFF, new_ctl);
     }
-    let rb_ctl = gpu.read32(CTL_OFF)?;
+    let rb_ctl = match gpu.read32(CTL_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_mmio_or_halt(
+                gpu,
+                write_adv,
+                old_fb,
+                write_sel,
+                old_ctl.unwrap_or(0),
+                "control readback error",
+            );
+            return Err(e);
+        }
+    };
     let ctl_ok = rb_ctl == new_ctl;
-    info!("REBAR: mmio 0x88bc0 {} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}", if write_sel { alloc::format!("wrote {new_ctl:#010x}") } else { alloc::string::String::from("left untouched (target=0)") }, if write_sel { if ctl_ok { "OK" } else { "MISMATCH" } } else { "n/a" });
+    if !crate::ultrafast() {
+        info!("REBAR: mmio 0x88bc0 {} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}", if write_sel { alloc::format!("wrote {new_ctl:#010x}") } else { alloc::string::String::from("left untouched (target=0)") }, if write_sel { if ctl_ok { "OK" } else { "MISMATCH" } } else { "n/a" });
+    }
     if write_sel && !ctl_ok {
+        restore_rebar_mmio_or_halt(
+            gpu,
+            write_adv,
+            old_fb,
+            true,
+            old_ctl.unwrap_or(0),
+            "control readback mismatch",
+        );
         return Err(TxError::EIO);
     }
 
-    let mask2 = gpu.read32(CAP_OFF)?;
+    let mask2 = match gpu.read32(CAP_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_mmio_or_halt(
+                gpu,
+                write_adv,
+                old_fb,
+                write_sel,
+                old_ctl.unwrap_or(0),
+                "final supported-mask read error",
+            );
+            return Err(e);
+        }
+    };
     info!("REBAR: FINAL mask {mask:#010x} -> {mask2:#010x}, ctl {rb_ctl:#010x} - live override+selection handed to Windows boot enumeration");
     Ok(())
+}
+
+/// Restore the XVE advertisement/selection pair after a partial pair write.
+/// Any restore whose readback cannot be verified halts the machine before
+/// Windows: never hand off a dirty half-programmed ReBAR page.
+fn restore_rebar_mmio_or_halt(
+    gpu: &TxGpu,
+    wrote_fb: bool,
+    old_fb: u32,
+    wrote_ctl: bool,
+    old_ctl: u32,
+    why: &str,
+) {
+    const FB_OFF: u32 = 0x0008_8610;
+    const CTL_OFF: u32 = 0x0008_8bc0;
+    let mut ok = true;
+    if wrote_ctl {
+        // Control first, then advertisement: never leave a new size select
+        // paired with an old/expanded advertisement.
+        gpu.write32(CTL_OFF, old_ctl);
+        let rb = gpu.read32(CTL_OFF).unwrap_or(0xffff_ffff);
+        let ctl_ok = rb == old_ctl;
+        info!(
+            "REBAR: restored 0x88bc0={old_ctl:#010x} after {why} (readback {rb:#010x}) {}",
+            if ctl_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= ctl_ok;
+    }
+    if wrote_fb {
+        gpu.write32(FB_OFF, old_fb);
+        let rb = gpu.read32(FB_OFF).unwrap_or(0xffff_ffff);
+        let fb_ok = rb == old_fb;
+        info!(
+            "REBAR: restored 0x88610={old_fb:#010x} after {why} (readback {rb:#010x}) {}",
+            if fb_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= fb_ok;
+    }
+    if !ok {
+        info!(
+            "REBAR: CRITICAL - XVE restore verification failed after {why}; halting without chain-load \
+             (power off completely, boot normally without the stick; do NOT retry this session)"
+        );
+        crate::rebar_place::halt_unrecoverable();
+    }
 }
 
 /// \tx-rebar rung with \\tx-rebar-ecam.txt - ECAM-direct route: the same
@@ -2576,22 +2817,42 @@ pub fn run_rebar_ecam(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), 
         info!("REBAR-ECAM: no ACPI2.0 config-table entry - no RSDP, route unavailable");
         return Err(TxError::ENodev);
     };
-    info!("REBAR-ECAM: RSDP at {rsdp:#x}");
-    // RSDP v2: +28 XSDT address (u64).
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: RSDP at {rsdp:#x}");
+    }
+    // RSDP v2: +24 XSDT address (u64). Check the pointer/length before
+    // walking: a malformed table tree must fail closed, not fault firmware.
+    if rsdp < 0x1000 || rsdp & 0xf != 0 {
+        info!("REBAR-ECAM: implausible RSDP address {rsdp:#x} - route unavailable");
+        return Err(TxError::ENodev);
+    }
     let xsdt = unsafe { core::ptr::read_volatile((rsdp + 24) as *const u64) };
-    info!("REBAR-ECAM: XSDT at {xsdt:#x}");
+    if xsdt < 0x1000 || xsdt & 7 != 0 {
+        info!("REBAR-ECAM: implausible XSDT address {xsdt:#x} - route unavailable");
+        return Err(TxError::ENodev);
+    }
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: XSDT at {xsdt:#x}");
+    }
     // XSDT header: +4 length (u32), entries are u64 table pointers from +0x24.
     let xsdt_len = unsafe { core::ptr::read_volatile((xsdt + 4) as *const u32) } as usize;
+    if !(36..=1024 * 1024).contains(&xsdt_len) {
+        info!("REBAR-ECAM: implausible XSDT length {xsdt_len:#x} - route unavailable");
+        return Err(TxError::ENodev);
+    }
     let mut mcfg: Option<u64> = None;
-    for i in 0..(xsdt_len.saturating_sub(36) / 8) {
-        let tbl = unsafe { core::ptr::read_volatile((xsdt + 36 + (i as u64) * 8) as *const u64) };
-        if tbl == 0 || tbl < 0x1000 {
+    for i in 0..(xsdt_len - 36) / 8 {
+        let addr = xsdt + 36 + (i as u64) * 8;
+        let tbl = unsafe { core::ptr::read_volatile(addr as *const u64) };
+        if tbl == 0 || tbl < 0x1000 || tbl & 3 != 0 {
             continue;
         }
         let sig = unsafe { core::ptr::read_volatile(tbl as *const [u8; 4]) };
         if &sig == b"MCFG" {
             mcfg = Some(tbl);
-            info!("REBAR-ECAM: MCFG found at {tbl:#x}");
+            if !crate::ultrafast() {
+                info!("REBAR-ECAM: MCFG found at {tbl:#x}");
+            }
             break;
         }
     }
@@ -2599,79 +2860,128 @@ pub fn run_rebar_ecam(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), 
         info!("REBAR-ECAM: no MCFG table in XSDT - route unavailable");
         return Err(TxError::ENodev);
     };
-    // MCFG header is 36 bytes; allocation entries follow at +36, 16 bytes
-    // each: base_address u64 @+0, segment u16 @+8, start_bus u8 @+10,
-    // end_bus u8 @+11, reserved u32 @+12. The old code read +0x44 - that is
-    // the SECOND entry's base address (or past the end of a single-entry
-    // table), so ECAM access could land in unmapped memory.
+    // ACPI MCFG: 36-byte header, 8-byte reserved field, then 16-byte
+    // allocation entries starting at +44. Entry layout: base_address u64
+    // @+0, segment u16 @+8, start_bus u8 @+10, end_bus u8 @+11, reserved
+    // u32 @+12. The previous +36 read the reserved field as an entry.
     let mcfg_len = unsafe { core::ptr::read_volatile((mcfg + 4) as *const u32) } as usize;
-    let mut ecam: Option<u64> = None;
-    for i in 0..(mcfg_len.saturating_sub(36) / 16) {
-        let e = mcfg + 36 + (i as u64) * 16;
+    if !(44..=1024 * 1024).contains(&mcfg_len) {
+        info!("REBAR-ECAM: implausible MCFG length {mcfg_len:#x} - route unavailable");
+        return Err(TxError::ENodev);
+    }
+    if bus > 255 || dev > 31 || fun > 7 {
+        info!("REBAR-ECAM: invalid PCI location bus {bus} dev {dev} fn {fun} - route unavailable");
+        return Err(TxError::ENodev);
+    }
+    let mut ecam: Option<(u64, u8)> = None;
+    for i in 0..(mcfg_len - 44) / 16 {
+        let e = mcfg + 44 + (i as u64) * 16;
         let base = unsafe { core::ptr::read_volatile(e as *const u64) };
         let eseg = unsafe { core::ptr::read_volatile((e + 8) as *const u16) };
         let sb = unsafe { core::ptr::read_volatile((e + 10) as *const u8) };
         let eb = unsafe { core::ptr::read_volatile((e + 11) as *const u8) };
-        info!("REBAR-ECAM: MCFG entry {i}: base {base:#x}, segment {eseg}, bus {sb:02x}-{eb:02x}");
-        if ecam.is_none() && eseg as usize == seg && (bus as u8) >= sb && (bus as u8) <= eb {
-            ecam = Some(base);
+        if !crate::ultrafast() {
+            info!("REBAR-ECAM: MCFG entry {i}: base {base:#x}, segment {eseg}, bus {sb:02x}-{eb:02x}");
+        }
+        if ecam.is_none()
+            && eseg as usize == seg
+            && sb <= eb
+            && (bus as u8) >= sb
+            && (bus as u8) <= eb
+            && base >= 0x1000
+            && base & 0xf_ffff == 0
+        {
+            ecam = Some((base, sb));
         }
     }
-    let Some(ecam) = ecam else {
-        info!("REBAR-ECAM: no MCFG entry covers segment {seg} bus {bus} - route unavailable");
+    let Some((ecam, start_bus)) = ecam else {
+        info!("REBAR-ECAM: no valid MCFG entry covers segment {seg} bus {bus} - route unavailable");
         return Err(TxError::ENodev);
     };
-    info!("REBAR-ECAM: ECAM base {ecam:#x}");
-    let dev_base = ecam + ((bus as u64) << 20) + ((dev as u64) << 15) + ((fun as u64) << 12);
-    info!("REBAR-ECAM: device config at {dev_base:#x} (bus {bus} dev {dev} fn {fun})");
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: ECAM base {ecam:#x}, start_bus {start_bus:#04x}");
+    }
+    let dev_base = ecam
+        + (((bus as u8 - start_bus) as u64) << 20)
+        + ((dev as u64) << 15)
+        + ((fun as u64) << 12);
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: device config at {dev_base:#x} (bus {bus} dev {dev} fn {fun})");
+    }
+    // Verify the target ECAM page really is this NVIDIA function before any
+    // write: a wrong MCFG base must not turn the pair into a RAM write.
+    let expected_id = pci.config_read_u32(0);
+    let ecam_id = unsafe { core::ptr::read_volatile(dev_base as *const u32) };
+    if expected_id & 0xffff != 0x10de || expected_id & 0xffff == 0xffff {
+        info!("REBAR-ECAM: config-space vendor/device {expected_id:#010x} is not a valid NVIDIA function - route unavailable");
+        return Err(TxError::ENodev);
+    }
+    if ecam_id != expected_id {
+        info!("REBAR-ECAM: ECAM VID/DID mismatch at {dev_base:#x}: ECAM {ecam_id:#010x} vs PciIo {expected_id:#010x} - refusing to write");
+        return Err(TxError::ENodev);
+    }
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: ECAM VID/DID verified ({ecam_id:#010x})");
+    }
     let rd = |off: u32| unsafe { core::ptr::read_volatile((dev_base + off as u64) as *const u32) };
     let wr = |off: u32, v: u32| unsafe { core::ptr::write_volatile((dev_base + off as u64) as *mut u32, v) };
 
     let bar1_lo = rd(0x14);
     let bar1_hi = rd(0x18);
     let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xffff_fff0);
-    info!("REBAR-ECAM: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    }
     let guard = rebar_guard_bars(pci);
     rebar_check_target(bar1_base, size_idx, &guard)?;
 
     let old_fb = rd(0x610);
-    info!("REBAR-ECAM: cfg 0x610 read {old_fb:#010x} (pre-write)");
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: cfg 0x610 read {old_fb:#010x} (pre-write)");
+    }
     let new_fb = if write_adv { (old_fb & !FB_MASK) | fb_val } else { old_fb };
     if write_adv {
         wr(0x610, new_fb);
     }
     let rb_fb = rd(0x610);
     let fb_ok = rb_fb == new_fb;
-    info!(
-        "REBAR-ECAM: cfg 0x610 {} -> readback {rb_fb:#010x} {}",
-        if write_adv { alloc::format!("wrote {new_fb:#010x}") } else { alloc::string::String::from("left untouched (adv=0)") },
-        if write_adv { if fb_ok { "OK" } else { "MISMATCH" } } else { "n/a" }
-    );
+    if !crate::ultrafast() {
+        info!(
+            "REBAR-ECAM: cfg 0x610 {} -> readback {rb_fb:#010x} {}",
+            if write_adv { alloc::format!("wrote {new_fb:#010x}") } else { alloc::string::String::from("left untouched (adv=0)") },
+            if write_adv { if fb_ok { "OK" } else { "MISMATCH" } } else { "n/a" }
+        );
+    }
     if write_adv && !fb_ok {
+        restore_rebar_ecam_or_halt(dev_base, true, old_fb, false, 0, "advertisement readback mismatch");
         return Err(TxError::EIO);
     }
     let mask = rd(0xbbc);
-    info!("REBAR-ECAM: cfg 0xbbc BAR1 supported mask {mask:#010x} ({} sizes)", mask.count_ones());
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: cfg 0xbbc BAR1 supported mask {mask:#010x} ({} sizes)", mask.count_ones());
+    }
     // Supported-mask guard before the control write (see the MMIO route):
     // a size the mask does not advertise cannot be decoded even though the
     // control readback would look green.
     if write_sel && !rebar_mask_supports(mask, size_idx) {
-        info!(
-            "REBAR-ECAM: REFUSED before the control write - size_idx {size_idx} ({} MiB) is \
-             not advertised in mask {mask:#010x} (bit {} clear); control left untouched",
-            1u64 << size_idx.min(43),
-            size_idx + 4
-        );
-        if write_adv {
-            wr(0x610, old_fb);
-            let rb = rd(0x610);
-            if rb == old_fb {
-                info!("REBAR-ECAM: advertisement restored to {old_fb:#010x} (readback OK)");
-            } else {
-                info!("REBAR-ECAM: CRITICAL advertisement restore failed - readback {rb:#010x}, expected {old_fb:#010x}; power off before the next boot");
-            }
+        if crate::config::flag(crate::config::FlagArm::RebarForce) {
+            info!(
+                "REBAR-ECAM: FORCE - supported-mask guard bypassed: size_idx {size_idx} ({} MiB) \
+                 is not advertised in mask {mask:#010x} (bit {} clear); forcing the control \
+                 write anyway (readback-green/handoff-dead risk accepted)",
+                1u64 << size_idx.min(43),
+                size_idx + 4
+            );
+        } else {
+            info!(
+                "REBAR-ECAM: REFUSED before the control write - size_idx {size_idx} ({} MiB) is \
+                 not advertised in mask {mask:#010x} (bit {} clear); control left untouched",
+                1u64 << size_idx.min(43),
+                size_idx + 4
+            );
+            restore_rebar_ecam_or_halt(dev_base, write_adv, old_fb, false, 0, "supported-mask refusal");
+            return Err(TxError::EInval);
         }
-        return Err(TxError::EInval);
     }
     // target=0 (the ini "don't write the control side" spelling) makes the
     // ECAM route a claim+SBR-only round trip: the config 0xBC0 control is
@@ -2683,18 +2993,65 @@ pub fn run_rebar_ecam(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), 
         return Ok(());
     }
     let old_ctl = rd(0xbc0);
-    info!("REBAR-ECAM: cfg 0xbc0 read {old_ctl:#010x} (pre-write)");
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: cfg 0xbc0 read {old_ctl:#010x} (pre-write)");
+    }
     let new_ctl = (old_ctl & !SZ_MASK) | (size_idx << 8);
     wr(0xbc0, new_ctl);
     let rb_ctl = rd(0xbc0);
     let ctl_ok = rb_ctl == new_ctl;
-    info!("REBAR-ECAM: cfg 0xbc0 wrote {new_ctl:#010x} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}", if ctl_ok { "OK" } else { "MISMATCH" });
+    if !crate::ultrafast() {
+        info!("REBAR-ECAM: cfg 0xbc0 wrote {new_ctl:#010x} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}", if ctl_ok { "OK" } else { "MISMATCH" });
+    }
     if !ctl_ok {
+        restore_rebar_ecam_or_halt(dev_base, write_adv, old_fb, true, old_ctl, "control readback mismatch");
         return Err(TxError::EIO);
     }
     let mask2 = rd(0xbbc);
     info!("REBAR-ECAM: FINAL mask {mask:#010x} -> {mask2:#010x}, ctl {rb_ctl:#010x}");
     Ok(())
+}
+
+/// ECAM twin of `restore_rebar_mmio_or_halt`: restore the config-space XVE
+/// pair after a partial write and halt when the restore readback cannot be
+/// verified.
+fn restore_rebar_ecam_or_halt(
+    dev_base: u64,
+    wrote_fb: bool,
+    old_fb: u32,
+    wrote_ctl: bool,
+    old_ctl: u32,
+    why: &str,
+) {
+    let rd = |off: u32| unsafe { core::ptr::read_volatile((dev_base + off as u64) as *const u32) };
+    let wr = |off: u32, v: u32| unsafe { core::ptr::write_volatile((dev_base + off as u64) as *mut u32, v) };
+    let mut ok = true;
+    if wrote_ctl {
+        wr(0xbc0, old_ctl);
+        let rb = rd(0xbc0);
+        let ctl_ok = rb == old_ctl;
+        info!(
+            "REBAR-ECAM: restored cfg 0xbc0={old_ctl:#010x} after {why} (readback {rb:#010x}) {}",
+            if ctl_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= ctl_ok;
+    }
+    if wrote_fb {
+        wr(0x610, old_fb);
+        let rb = rd(0x610);
+        let fb_ok = rb == old_fb;
+        info!(
+            "REBAR-ECAM: restored cfg 0x610={old_fb:#010x} after {why} (readback {rb:#010x}) {}",
+            if fb_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= fb_ok;
+    }
+    if !ok {
+        info!(
+            "REBAR-ECAM: CRITICAL - XVE restore verification failed after {why}; halting without chain-load              (power off completely, boot normally without the stick; do NOT retry this session)"
+        );
+        crate::rebar_place::halt_unrecoverable();
+    }
 }
 
 /// \tx-rebar-scan.txt (2026-11-24 bench question: "can the advertisement go
@@ -2708,30 +3065,67 @@ pub fn run_rebar_ecam(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), 
 /// whether the advertisement is directly host-controllable (in which case
 /// the size ceiling is the cap format's bit23=512G, not the field's).
 /// Read-only wrt the BAR assignment; everything washes at the next reset.
-pub fn run_rebar_fieldscan(gpu: &TxGpu) {
+pub fn run_rebar_fieldscan(gpu: &TxGpu) -> bool {
+    const FB_OFF: u32 = 0x0008_8610;
+    const CAP_OFF: u32 = 0x0008_8bbc;
+    let old_fb = match gpu.read32(FB_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            info!("REBAR-SCAN: pre-read 0x88610 failed ({e:?}) - aborting sweep with zero writes");
+            return false;
+        }
+    };
+    let old_mask = match gpu.read32(CAP_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            info!("REBAR-SCAN: pre-read 0x88bbc failed ({e:?}) - aborting sweep with zero writes");
+            return false;
+        }
+    };
+    info!("REBAR-SCAN: pre-state 0x88610={old_fb:#010x} 0x88bbc={old_mask:#010x} (saved for restore)");
     info!("REBAR-SCAN: 0x610 field[10:7] sweep (bit11=enable), mask read after each value");
     for v in 0..16u32 {
         let val = 0x800 | (v << 7);
-        gpu.write32(0x0008_8610, val);
-        let fb = gpu.read32(0x0008_8610).unwrap_or(0xffff_ffff);
-        let mask = gpu.read32(0x0008_8bbc).unwrap_or(0xffff_ffff);
+        gpu.write32(FB_OFF, val);
+        let fb = gpu.read32(FB_OFF).unwrap_or(0xffff_ffff);
+        let mask = gpu.read32(CAP_OFF).unwrap_or(0xffff_ffff);
         let max_idx = 31i32 - mask.leading_zeros() as i32 - 4;
         info!(
             "REBAR-SCAN: field {v:2} -> 0x88610 {fb:#010x}, mask {mask:#010x} ({} sizes, top size_idx {max_idx})",
             mask.count_ones()
         );
     }
-    let m0 = gpu.read32(0x0008_8bbc).unwrap_or(0xffff_ffff);
-    gpu.write32(0x0008_8bbc, m0 | 0x0030_0000);
-    let m1 = gpu.read32(0x0008_8bbc).unwrap_or(0xffff_ffff);
+    let m0 = gpu.read32(CAP_OFF).unwrap_or(0xffff_ffff);
+    gpu.write32(CAP_OFF, m0 | 0x0030_0000);
+    let m1 = gpu.read32(CAP_OFF).unwrap_or(0xffff_ffff);
     info!(
         "REBAR-SCAN: cap-mirror write probe {m0:#010x} -> |0x300000 (bits 20/21 = 64G/128G) -> readback {m1:#010x} {}",
         if m1 == m0 | 0x0030_0000 { "WRITABLE - advertisement is host-controllable" } else { "read-only (dropped)" }
     );
-    gpu.write32(0x0008_8610, 0x0000_0c80);
-    let fb = gpu.read32(0x0008_8610).unwrap_or(0xffff_ffff);
-    let mask = gpu.read32(0x0008_8bbc).unwrap_or(0xffff_ffff);
-    info!("REBAR-SCAN: restored 0x88610=0xc80 (readback {fb:#010x}), final mask {mask:#010x}");
+    // Restore both registers to the pre-scan values and verify. A restore
+    // that cannot be verified halts before chain-load.
+    gpu.write32(CAP_OFF, old_mask);
+    let mask_rb = gpu.read32(CAP_OFF).unwrap_or(0xffff_ffff);
+    let mask_ok = mask_rb == old_mask;
+    info!(
+        "REBAR-SCAN: restored 0x88bbc={old_mask:#010x} (readback {mask_rb:#010x}) {}",
+        if mask_ok { "OK" } else { "MISMATCH" }
+    );
+    gpu.write32(FB_OFF, old_fb);
+    let fb_rb = gpu.read32(FB_OFF).unwrap_or(0xffff_ffff);
+    let fb_ok = fb_rb == old_fb;
+    info!(
+        "REBAR-SCAN: restored 0x88610={old_fb:#010x} (readback {fb_rb:#010x}) {}",
+        if fb_ok { "OK" } else { "MISMATCH" }
+    );
+    if !mask_ok || !fb_ok {
+        info!(
+            "REBAR-SCAN: CRITICAL - restore verification failed; halting without chain-load \
+             (power off completely, boot normally without the stick; do NOT retry this session)"
+        );
+        crate::rebar_place::halt_unrecoverable();
+    }
+    true
 }
 
 /// Last observable state before the chain-load, in one line. Everything the
@@ -2808,7 +3202,7 @@ pub fn handoff_out(pci: &crate::pci::PciIo) {
 /// so the Windows driver receives a cold-boot-equivalent card. TOTORONG's
 /// unconditional end-of-transaction FLR serves the same purpose.
 #[cfg(feature = "tx")]
-pub fn emergency_flr(pci_handle: uefi::Handle) {
+pub fn emergency_flr(pci_handle: uefi::Handle) -> bool {
     use uefi::boot::{OpenProtocolAttributes, OpenProtocolParams};
     // Safety: GetProtocol; the exclusive claim has been dropped by now.
     let pci = match unsafe {
@@ -2824,8 +3218,12 @@ pub fn emergency_flr(pci_handle: uefi::Handle) {
         Ok(p) => p,
         Err(_) => {
             info!("EMERGENCY-FLR: cannot open PciIo - powering off is the only recovery");
-            return;
+            return false;
         }
     };
-    flr_once(&pci);
+    let ok = flr_once(&pci);
+    if !ok {
+        info!("EMERGENCY-FLR: UNVERIFIED - treat this card as not reset; a full power cycle is required before the next attempt");
+    }
+    ok
 }

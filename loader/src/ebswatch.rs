@@ -52,7 +52,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use log::info;
 use uefi::boot::{self, EventType, Tpl};
 use uefi::proto::console::gop::GraphicsOutput;
-use uefi::proto::media::file::{File, FileAttribute, FileHandle, FileMode, RegularFile};
+use uefi::proto::media::file::{
+    Directory, File, FileAttribute, FileHandle, FileInfo, FileMode, RegularFile,
+};
 use uefi::{cstr16, guid, CStr16, Event, Identify};
 
 use uefi_raw::table::boot::MemoryDescriptor;
@@ -81,6 +83,10 @@ static SERVICES_DEAD: AtomicBool = AtomicBool::new(false);
 static REAL_EBS: AtomicUsize = AtomicUsize::new(0);
 static REAL_GMM: AtomicUsize = AtomicUsize::new(0);
 static FILE_ERROR: AtomicBool = AtomicBool::new(false);
+// Q73: initial open_watch_file failure must never fall through to the
+// commit path's on-demand reopen (that reopens the stale file at EOF and
+// bypasses the size-0 check). Cleared only by install_if_marker.
+static WATCH_INIT_FAILED: AtomicBool = AtomicBool::new(false);
 // Framebuffer descriptor captured at install (0 = unusable).
 static FB_BASE: AtomicUsize = AtomicUsize::new(0);
 static FB_STRIDE: AtomicUsize = AtomicUsize::new(0);
@@ -125,6 +131,12 @@ pub fn file_write_allowed(kind: WatchLine, count: usize) -> bool {
         WatchLine::Before => count <= 1,
         WatchLine::ErrReturn => count <= 2,
     }
+}
+
+/// Q66: a committed write must advance the file position by exactly the
+/// line length. Textually identical mirror in sim/src/ebswatch_gate.rs.
+pub fn commit_position_ok(pos0: u64, pos1: u64, expected: usize) -> bool {
+    pos1.checked_sub(pos0) == Some(expected as u64)
 }
 
 /// CRC-32 (reflected 0xEDB88320, init/xorout 0xffffffff) - the UEFI table
@@ -405,19 +417,96 @@ fn capture_fb() {
 
 // ---- committed file channel (boot-services legal while SERVICES_DEAD=false) ----
 
+/// Aligned FileInfo scratch buffer (protocol requires 8-byte alignment).
+#[repr(align(8))]
+struct WatchInfoBuf([u8; 256]);
+
+/// Q66 fallback when stale-file delete fails: truncate via SetInfo(size=0)
+/// and read back FileInfo to require size 0 before any line is appended.
+fn truncate_watch_file(root: &mut Directory) -> Result<(), &'static str> {
+    let handle = root
+        .open(WATCH_PATH, FileMode::ReadWrite, FileAttribute::empty())
+        .map_err(|_| "reset open failed")?;
+    let mut f = handle
+        .into_regular_file()
+        .ok_or("reset target is not a regular file")?;
+    let mut read_buf = WatchInfoBuf([0u8; 256]);
+    let info = f
+        .get_info::<FileInfo>(&mut read_buf.0)
+        .map_err(|_| "reset get_info failed")?;
+    let attribute = info.attribute();
+    let new_name = uefi::CString16::from(WATCH_PATH);
+    let mut info_buf = WatchInfoBuf([0u8; 256]);
+    let new_info = FileInfo::new(
+        &mut info_buf.0,
+        0,
+        0,
+        uefi::runtime::Time::invalid(),
+        uefi::runtime::Time::invalid(),
+        uefi::runtime::Time::invalid(),
+        attribute,
+        &new_name,
+    )
+    .map_err(|_| "reset FileInfo build failed")?;
+    f.set_info(new_info)
+        .map_err(|_| "reset SetInfo(size=0) failed")?;
+    let mut verify_buf = WatchInfoBuf([0u8; 256]);
+    let info = f
+        .get_info::<FileInfo>(&mut verify_buf.0)
+        .map_err(|_| "reset verify get_info failed")?;
+    if info.file_size() != 0 {
+        return Err("reset size verify failed");
+    }
+    Ok(())
+}
+
 /// Fresh file per boot: delete a stale one first, then create (install only;
-/// same shape as logging::open_fresh_log).
+/// same shape as logging::open_fresh_log). Q66: if delete fails, truncate
+/// via SetInfo(size=0) and verify the initial size is 0 before returning.
 fn open_watch_file() -> Option<RegularFile> {
     let mut fs = boot::get_image_file_system(boot::image_handle()).ok()?;
-    let mut root: uefi::proto::media::file::Directory = fs.open_volume().ok()?;
+    let mut root: Directory = fs.open_volume().ok()?;
     if let Ok(handle) = root.open(WATCH_PATH, FileMode::ReadWrite, FileAttribute::empty()) {
-        if let Some(reg) = handle.into_regular_file() {
-            let _ = reg.delete();
+        let Some(reg) = handle.into_regular_file() else {
+            info!("EBS-WATCH: stale \\ebs-watch.log is not a regular file - aborting watch file open");
+            return None;
+        };
+        if let Err(e) = reg.delete() {
+            info!(
+                "EBS-WATCH: stale \\ebs-watch.log delete failed ({:?}) - resetting via SetInfo(size=0)",
+                e.status()
+            );
+            if let Err(why) = truncate_watch_file(&mut root) {
+                info!(
+                    "EBS-WATCH: stale \\ebs-watch.log reset failed ({why}) - aborting watch file open"
+                );
+                return None;
+            }
+            info!("EBS-WATCH: stale \\ebs-watch.log reset via SetInfo(size=0), size 0 verified");
         }
     }
     let handle: FileHandle =
         root.open(WATCH_PATH, FileMode::CreateReadWrite, FileAttribute::empty()).ok()?;
-    handle.into_regular_file()
+    let mut file = handle.into_regular_file()?;
+    let mut info_buf = WatchInfoBuf([0u8; 256]);
+    match file.get_info::<FileInfo>(&mut info_buf.0) {
+        Ok(info) if info.file_size() == 0 => {}
+        Ok(info) => {
+            info!(
+                "EBS-WATCH: \\ebs-watch.log initial size {} != 0 - aborting watch file open",
+                info.file_size()
+            );
+            return None;
+        }
+        Err(e) => {
+            info!(
+                "EBS-WATCH: \\ebs-watch.log initial size get_info FAILED ({:?}) - aborting watch file open",
+                e.status()
+            );
+            return None;
+        }
+    }
+    Some(file)
 }
 
 /// Reopen the existing watch file at EOF (commit path - MUST NOT delete:
@@ -450,6 +539,11 @@ fn commit_line(line: &Line) {
         // reopen on demand so a retried EBS (error path, services alive)
         // keeps its budgeted lines instead of dying on the closed handle.
         if (*slot).is_none() && !SERVICES_DEAD.load(Ordering::Relaxed) {
+            if WATCH_INIT_FAILED.load(Ordering::Relaxed) {
+                FILE_ERROR.store(true, Ordering::Relaxed);
+                info!("EBS-WATCH: \\ebs-watch.log initial open failed - refusing on-demand reopen; port+framebuffer channels stay live");
+                return;
+            }
             match reopen_watch_file() {
                 Some(f) => *slot = Some(f),
                 None => {
@@ -461,18 +555,26 @@ fn commit_line(line: &Line) {
         }
         let mut ok = false;
         if let Some(f) = (*slot).as_mut() {
+            let expected = line.bytes().len();
             let pos0 = f.get_position().unwrap_or(0xffff_ffff);
             let sp = f.set_position(RegularFile::END_OF_FILE);
             let w = f.write(line.bytes());
             let w_ok = sp.is_ok() && w.is_ok();
             let pos1 = f.get_position().unwrap_or(0xffff_ffff);
+            let delta_ok = commit_position_ok(pos0, pos1, expected);
             let fl = f.flush();
             info!(
-                "EBS-WATCH: commit pos0={pos0} write={} pos1={pos1} flush={}",
+                "EBS-WATCH: commit pos0={pos0} write={} pos1={pos1} delta={} len={expected} flush={}",
                 if w_ok { "ok" } else { "ERR" },
+                if delta_ok { "ok" } else { "ERR" },
                 if fl.is_ok() { "ok" } else { "ERR" }
             );
-            ok = w_ok && fl.is_ok();
+            if !delta_ok {
+                info!(
+                    "EBS-WATCH: commit position delta mismatch (expected +{expected}, pos0={pos0}, pos1={pos1}) - setting FILE_ERROR"
+                );
+            }
+            ok = w_ok && fl.is_ok() && delta_ok;
         }
         if ok {
             // Close (drops the handle -> commits the dirent), reopen at EOF.
@@ -710,8 +812,13 @@ pub fn install_if_marker() {
 
     // Fresh committed watch file with an install header.
     FILE_ERROR.store(false, Ordering::Relaxed);
+    let opened = open_watch_file();
+    WATCH_INIT_FAILED.store(opened.is_none(), Ordering::Relaxed);
+    if opened.is_none() {
+        info!("EBS-WATCH: \\ebs-watch.log initial open failed at install - file channel disabled");
+    }
     unsafe {
-        *WATCH_FILE.0.get() = open_watch_file();
+        *WATCH_FILE.0.get() = opened;
     }
     let mut l = Line::new();
     l.push(b"EBS-WATCH installed (gBS patched: ExitBootServices + GetMemoryMap wrapped, header CRC recomputed)\r\n");
