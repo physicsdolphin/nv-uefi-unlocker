@@ -50,7 +50,7 @@ POST-GOP: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 READOUT_1=0x00000000 WPR2_L
 HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0
 ```
 
-进入 Windows 后 ssdiag 复查：`VERDICT UNLOCKED`（canary intact、SS0 `0x88888888`、SS1 `0x00000008`、READOUT_1 `0x00000000` full speed）。**失败与成功的唯一变量是盘上 payload 文件内容。**（成功轮的完整 `loader.log` 未作为附件上传，关键行见 issue 评论。）
+进入 Windows 后 ssdiag 复查：`VERDICT UNLOCKED`（canary intact、SS0 `0x88888888`、SS1 `0x00000008`、READOUT_1 `0x00000000` full speed）。**失败与成功的唯一变量是盘上 payload 文件内容。**成功轮完整 `loader.log` 后于 2026-12-15 由报告者以 [gist](https://gist.github.com/biuobiu/4aa5e441a946d8a7ce2711edffdf5d52) 补交（59451 B，已镜像为 `loader-success.log`）：`fnv1a32=0x0fe485ba`、FWSEC WPR2 verified、`SELECTOR SS0=0x88888888 SS1=0x8`、原厂签名复原、PCIe FLR 后选择子存活（`POST-FLR: verified (selectors survive AON)`）、native-GOP verified 1920×1080、POST-GOP/HANDOFF-OUT 全对、`StartImage enter`。
 
 ## 官方载荷指纹对照（维护者回复给出）
 
@@ -64,6 +64,21 @@ HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff cana
 ## 为什么这能完整解释 0x47
 
 逐位对照绿场（#323，GA102 `2216` / Z690，v2.2.0 全链绿）：scrubber 超时形态、FWSEC/WPR2、BOOTER fire 几何（`0x100+0x8900` / `0x8a00+0x6200`）、start-probe（`0x50→0x40→0x00`）全相同；唯一实质差异是终态 `MAILBOX0`（绿场为 meta 残留地址，本例 `0x47`）。booter 机制正常，但它 DMA 进栈的签名帧不是它认识的那套字节 → 全局 canary 均匀性不成立 → 按设计停机拒绝。报告者自己的排除逻辑反向成立：U 盘读损会让失败点漂移，而内容错误不漂移（两轮 `0x47` 同点）。
+
+## 解锁 A/B（张量负载，报告者 2026-12-15 附）
+
+跨 boot 对照（锁态 16:03 出厂态、解锁态 17:22 重放后），单位 TFLOP/s，N=4096 / 8192：
+
+| 负载 | 锁定 | 解锁 | 比值（解/锁） |
+| --- | --- | --- | --- |
+| fp32_simt | 19.31 / 20.78 | 20.76 / 22.07 | 1.08 / 1.06 |
+| tf32_f32acc | 28.14 / 30.48 | 52.70 / 54.39 | **1.87 / 1.78** |
+| fp16_f32acc | 60.24 / 63.45 | 112.54 / 106.06 | **1.87 / 1.67** |
+| fp16_f16acc | 111.57 / 110.87 | 113.65 / 109.50 | 1.02 / 0.99 |
+| bf16_f32acc | 60.58 / 58.15 | 115.01 / 109.02 | **1.90 / 1.87** |
+| int8_i32acc | 49.13 / 51.98 | 51.42 / 51.87 | 1.05 / 1.00 |
+
+增益只落在张量核 FP16/BF16/TF32（~1.7–1.9×），SIMT/INT8 持平；两侧时钟都 ~1895 MHz（增益来自张量发射速率而非时钟）；canary intact、本轮无 TDR。这组数据把“门确实开了、且开的正是 FP32acc 张量路径”钉死在应用侧。
 
 ## 解锁成功后的大模型负载分析（strata + Qwen4-35B-A3B）
 
@@ -87,6 +102,11 @@ HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff cana
 
 **结论**：解锁只还原 `FP16/BF16/TF32 × FP32 累加` 张量路径（FAQ #quant）；IQ3_XXS 的 decode 走 `dp4a`、prefill 的 routed experts 走 INT8 张量核（MMQ / fused int8），两条都在门外。MoE 的 routed experts 占 35B-A3B 权重与长 prompt 计算的大头，因此在门内的 dense 份额即使翻倍也会被 Amdahl 压得很小；再叠加 320 W 功耗墙，端到端看不到提升属预期，**不是解锁失败**。
 
+### 报告者的 Strata 开关实测（2026-12-15）
+
+- **`STRATA_PREFILL_MMQ=0`（强制 FP16 路径）**：manifest 确认 `every chunk runs 40 of 40 layers on the FP16 path`；同 boot、5.4 万 token 冷 prefill、cached=0，默认 MMQ vs FP16 路径两轮：**4511 → 2630 tok/s（1.71× 慢，TTFT 12.09→20.73 s）**、**4686 → 2871 tok/s（1.63× 慢，TTFT 11.64→18.99 s）**。GPU 指标：MMQ 100% util、313–317 W、~1890–1965 MHz；FP16 73–90% util、256–278 W、~1965 MHz。**路径确实切到了门内，但反量化开销 + 2 字节权重带宽压力导致净损失**，证实“FP16 路径未必比 MMQ 快”的预判。
+- **`STRATA_PF_WMMA=1`**：源码层面不适用本模型（未实测）。`wmma_down_type` 白名单为 Q2_0/IQ4_NL 无条件，Q4_K/Q5_K/Q6_K/IQ3_S/IQ4_XS 需 `K%256==0`；本模型是混合量化，MoE 路由专家跨 IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ1_M/Q8_0，全在白名单外，只有 66 个 IQ3_S down 够格——基本不生效。
+
 ### 想用上 30 系解锁后的张量核路径，可以怎么做
 
 1. **让专家 GEMM 落到 FP16/BF16 × FP32acc**：
@@ -102,3 +122,4 @@ HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff cana
 | --- | ---: | --- |
 | `loader.log`（轮 1） | 56128 | `87cf187845f43a5c4acdf98fc83a0c0b675954d0f0bcaa5217eb64eaa888dc1e` |
 | `loader-run2.log`（轮 2） | 56126 | `141ddaf3128139cb3027c2002673cf99608e25c9db292fa972590c4f2b1ac4d7` |
+| `loader-success.log`（成功轮，gist） | 59451 | `7ffca9710e4c4c95bc595db7d6d1fa5f6e14bb9e08bdcfc748fc72f72d41abfb` |
