@@ -9,11 +9,14 @@
 //! module as a *hint*; config-space bridge windows are authoritative.
 //!
 //! `Confidence::Low` (Method / no resources / no root-bridge `_HID`)
-//! must never authorize a write or an enforcement downgrade.
+//! must never authorize a write or an enforcement downgrade. The static
+//! template parser is heuristic (no AML evaluation, no max/memory-map/OSYS
+//! validation), so it caps every result at `Medium`; `High` is reserved
+//! for the loader's validated `_CRS` evaluator.
 
 use alloc::vec::Vec;
 
-use crate::desc::{parse_template, MemKind, Resource};
+use crate::desc::{parse_template_checked, MemKind, Resource};
 use crate::{Window, FOUR_GIB};
 
 /// How much a `_CRS` result can be trusted.
@@ -31,6 +34,10 @@ pub struct CrsFind {
     pub confidence: Confidence,
     pub method: bool,
     pub has_root_hid: bool,
+    /// False when the static template was truncated, had no two-byte
+    /// EndTag, or contained a malformed descriptor. The decoded prefix
+    /// stays in `resources` for diagnostics only.
+    pub template_clean: bool,
     pub offset: usize,
     pub score: i32,
 }
@@ -104,7 +111,7 @@ fn root_hid_near(table: &[u8], at: usize) -> bool {
     found
 }
 
-fn parse_buffer_at(table: &[u8], bufpos: usize) -> Option<Vec<Resource>> {
+fn parse_buffer_at(table: &[u8], bufpos: usize) -> Option<(Vec<Resource>, bool)> {
     let (pkg, plen) = pkg_length(table, bufpos + 1)?;
     let pkg_end = bufpos
         .checked_add(1)?
@@ -119,19 +126,19 @@ fn parse_buffer_at(table: &[u8], bufpos: usize) -> Option<Vec<Resource>> {
         let start = data.checked_add(ilen)?;
         let end = start.checked_add(size)?.min(pkg_end);
         if end > start {
-            let r = parse_template(&table[start..end]);
-            if !r.is_empty() {
-                return Some(r);
+            let parsed = parse_template_checked(&table[start..end]);
+            if !parsed.resources.is_empty() {
+                return Some((parsed.resources, parsed.clean));
             }
         }
     }
     // Fallback: the whole package body (some firmware/tools omit the
     // size term or encode it unusually).
-    let r = parse_template(&table[data..pkg_end]);
-    if r.is_empty() {
+    let parsed = parse_template_checked(&table[data..pkg_end]);
+    if parsed.resources.is_empty() {
         None
     } else {
-        Some(r)
+        Some((parsed.resources, parsed.clean))
     }
 }
 
@@ -162,11 +169,13 @@ fn candidate_at(table: &[u8], pos: usize) -> Option<CrsFind> {
     // Find the first BufferOp within a short window after the name.
     let mut resources = Vec::new();
     let mut found_buf = false;
+    let mut template_clean = true;
     let hi = (pos + 4 + 96).min(table.len());
     for p in pos + 4..hi {
         if table[p] == 0x11 {
-            if let Some(r) = parse_buffer_at(table, p) {
+            if let Some((r, clean)) = parse_buffer_at(table, p) {
                 resources = r;
+                template_clean = clean;
                 found_buf = true;
                 break;
             }
@@ -178,11 +187,12 @@ fn candidate_at(table: &[u8], pos: usize) -> Option<CrsFind> {
         .iter()
         .any(|r| r.bits64 && r.prefetch && r.res_type == crate::desc::ResType::Memory);
     let has_bus = resources.iter().any(|r| r.is_bus());
-    let confidence = if method || !is_name || !found_buf {
+    let confidence = if method || !is_name || !found_buf || !template_clean {
         Confidence::Low
-    } else if has_root_hid {
-        Confidence::High
-    } else if !resources.is_empty() {
+    } else if has_root_hid || !resources.is_empty() {
+        // Static template parsing can never prove the other validation
+        // inputs (prefetchable flag, max consistency, memory-map safety),
+        // so it is capped at Medium and cannot authorize Stage B writes.
         Confidence::Medium
     } else {
         Confidence::Low
@@ -199,6 +209,7 @@ fn candidate_at(table: &[u8], pos: usize) -> Option<CrsFind> {
         confidence,
         method,
         has_root_hid,
+        template_clean,
         offset: pos,
         score,
     })
@@ -261,6 +272,12 @@ pub fn has_above_4g(r: &CrsFind) -> bool {
 mod tests {
     use super::*;
 
+    fn push_end_tag(v: &mut Vec<u8>) {
+        v.push(0x79);
+        let sum = v.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        v.push(0u8.wrapping_sub(sum));
+    }
+
     fn qword_mem(base: u64, len: u64) -> Vec<u8> {
         let mut v = alloc::vec![0u8; 46];
         v[0] = 0x8A;
@@ -288,8 +305,15 @@ mod tests {
     }
 
     fn name_crs(template: &[u8]) -> Vec<u8> {
-        // 08 "_CRS" 11 <pkg> <size> <template>
-        let mut body = alloc::vec![template.len() as u8];
+        // 08 "_CRS" 11 <pkg> <size> <template>; sizes above 0x3F need the
+        // AML BytePrefix (0x0A) instead of a one-byte small integer.
+        let mut body = Vec::new();
+        if template.len() < 0x40 {
+            body.push(template.len() as u8);
+        } else {
+            assert!(template.len() <= 0xFF);
+            body.extend_from_slice(&[0x0A, template.len() as u8]);
+        }
         body.extend_from_slice(template);
         let mut v = alloc::vec![0x08, 0x5F, 0x43, 0x52, 0x53, 0x11];
         v.extend_from_slice(&pkg_bytes(body.len()));
@@ -305,13 +329,38 @@ mod tests {
     }
 
     #[test]
-    fn static_name_with_root_hid_is_high_confidence() {
-        let table = with_root_hid(name_crs(&qword_mem(0x6000_0000_0, 0x8000_0000)));
+    fn static_name_with_root_hid_is_capped_at_medium() {
+        let mut template = qword_mem(0x6000_0000_0, 0x8000_0000);
+        push_end_tag(&mut template);
+        let table = with_root_hid(name_crs(&template));
         let f = best_static_crs(&table, None).unwrap();
-        assert_eq!(f.confidence, Confidence::High);
+        assert_eq!(f.confidence, Confidence::Medium);
         assert!(!f.method);
         assert_eq!(prefetch64_windows(&f).len(), 1);
         assert!(has_above_4g(&f));
+    }
+
+    #[test]
+    fn static_malformed_template_keeps_prefix_but_drops_to_low() {
+        // Complete descriptor with a truncated tail and no EndTag: the
+        // prefix stays for diagnostics, confidence closes to Low.
+        let mut template = qword_mem(0x6000_0000_0, 0x8000_0000);
+        template.extend_from_slice(&[0x8A, 0x05]);
+        let table = with_root_hid(name_crs(&template));
+        let f = best_static_crs(&table, None).unwrap();
+        assert_eq!(f.confidence, Confidence::Low);
+        assert_eq!(prefetch64_windows(&f).len(), 1);
+        // A producer bridge's nonzero Translation is valid (ACPI 6.4
+        // 6.4.3.5.1): it shifts _MIN/_MAX to primary-side addresses and
+        // keeps the template clean.
+        let mut trans = qword_mem(0x6000_0000_0, 0x8000_0000);
+        trans[30..38].copy_from_slice(&0x1000_0000u64.to_le_bytes());
+        push_end_tag(&mut trans);
+        let table = with_root_hid(name_crs(&trans));
+        let f = best_static_crs(&table, None).unwrap();
+        assert!(f.template_clean);
+        assert_eq!(f.confidence, Confidence::Medium);
+        assert_eq!(prefetch64_windows(&f)[0].start, 0x6100_0000_0);
     }
 
     #[test]
@@ -337,7 +386,7 @@ mod tests {
     #[test]
     fn bus_match_prefers_the_right_root() {
         let mut t0 = qword_mem(0x1000_0000, 0x1000_0000);
-        t0.extend_from_slice(&[0x79, 0x00]);
+        push_end_tag(&mut t0);
         let a = with_root_hid(name_crs(&t0));
         let mut t1 = qword_mem(0x6000_0000_0, 0x8000_0000);
         // WordBusNumber descriptor: 0x88, len 13, type=2, ..., min 0, len 0x100.
@@ -350,11 +399,12 @@ mod tests {
         bus[8..10].copy_from_slice(&0u16.to_le_bytes());
         bus[14..16].copy_from_slice(&0x100u16.to_le_bytes());
         t1.extend_from_slice(&bus);
+        push_end_tag(&mut t1);
         let b = with_root_hid(name_crs(&t1));
         let mut table = a;
         table.extend_from_slice(&b);
         let f = best_static_crs(&table, Some(0)).unwrap();
         assert!(f.resources.iter().any(|r| r.is_bus()));
-        assert_eq!(f.confidence, Confidence::High);
+        assert_eq!(f.confidence, Confidence::Medium);
     }
 }
