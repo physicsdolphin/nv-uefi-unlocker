@@ -85,6 +85,21 @@ at detach ...`，`reconnect = on` 因此是空转。加 `rebar_gop` 后 rebar �
 tx 尾重建真正执行。暗交棒轮保持 `reconnect = on` 也无害（tx 尾同样因
 `target_gop_seen=false` 跳过）。
 
+## S4 休眠恢复循环（owner 现场，2026-12-16）
+
+明交棒 32G 态（`rebar + 双解锁`，终点几何 `0x2000000000` /
+`[0x2000000000, 0x28020fffff]`）**连续两次 S4 休眠→恢复均正常**，
+且显示时序一次成功（亮屏 → 第一次灭（rebar 活动）→ 瞬间亮屏 → 第二次灭
+（解锁活动）→ 亮屏转圈进系统）。此前该机 `(SS+rebar)` 冷启动全绿但 S4
+恢复硬挂死（[tu106-s4-hang-static](../tu106-s4-hang-static/README.md)
+及 tu106-s4-* 系列）；Stage B 让 EFI 时硬件几何与 Windows / hiberfile
+PnP 态一致（不再有 EFI 1G 低基址 vs 系统 32G 的几何差），S4 恢复路径
+拿到真正健康的状态。业主判读：**可以升级为正确彻底解决了 rebar 问题**。
+原话存档：[raw/owner-report-20261216.txt](raw/owner-report-20261216.txt)。
+
+边界：本轮 S4 恢复（OS 侧 resume 路径）不产生 loader 日志，本目录只归档
+业主现场确认；`H:\loader.log` 仍是明交棒冷启动轮日志。
+
 ## 结论
 
 - **在 UEFI 里把 BAR1 基址/父口窗口直接放对，Windows 就会直接采用**
@@ -92,6 +107,8 @@ tx 尾重建真正执行。暗交棒轮保持 `reconnect = on` 也无害（tx �
 - 明交棒配方：`rebar_place_at` + `rebar_then_tx` + `rebar_gop`
   （`reconnect = on` 保留）；终点几何在 EFI 时即 `0x2000000000` /
   `[0x2000000000, 0x28020fffff]`。
+- 连续两次 S4 休眠恢复 normal → 本机 ReBAR 问题（#335 形状 + 明交棒 +
+  S4 死格）按业主判读彻底解决。
 
 ## 文件
 
@@ -102,3 +119,4 @@ tx 尾重建真正执行。暗交棒轮保持 `reconnect = on` 也无害（tx �
 - `serial-place5-dark-32g.log` — 轮 5（place.5，暗交棒 32G 成功）
 - `serial-place5-bright-32g.log` — 轮 6（place.5 + `rebar_gop`，明交棒 32G 成功）
 - `tx.ini.dark` / `tx.ini.bright` — 两轮配置快照
+- `raw/owner-report-20261216.txt` — owner 现场报告原话（显示时序 + S4 两循环）

@@ -179,7 +179,7 @@ limit=Fragmented`——预检 `enforce` 若在那一轮生效会误杀已证配�
 - Stage A 零 GPU 写；默认路径不搬 BAR、不写桥窗口。
 - 不在硬件/固件不解码的平台上"造出"64G 窗口；只诊断并拒绝。
 
-## 8. Stage B（门控写，2026-12-16 实现，`loader/src/rebar_place.rs`）
+## 8. Stage B（门控写，2026-12-16 实现并经台架验证，`loader/src/rebar_place.rs`）
 
 触发证据 = issue #335（ASUS Z390-A + RTX 2070）：BAR1 基址 `0x4050000000`
 （仅 256M 对齐），父根口 00:01.0 PF 窗口 `[0x4050000000, 0x40ffffffff]`
@@ -240,7 +240,8 @@ EFI 时放好（如 bench：`rebar_place_at = 0x2000000000/0x1000000000` +
 `rebar = 15/9` → BAR1/窗口 = `[0x2000000000, 0x27ffffffff]`）；MS 实测
 pci.sys "子设备放得下就信任现状、从不主动扩窗"——Windows 不再重仲裁，
 明交棒与 S4 的"看似健康即跳过修复"路径拿到的是真正健康的状态。
-bench 序列：暗交棒 32G 高位 → 明交棒（rebar-gop）→ S4 循环；
+bench 序列：暗交棒 32G 高位 → 明交棒（rebar-gop）→ S4 循环（三档已完成，
+见下）；
 #335 reporter 序列：`rebar = 9/7` 起步 → `10/9`/`11/9`（Move 档，
 零桥写）。**这不是推荐默认路径**——正确层仍是 VBIOS/BIOS；
 Stage B 是"窗口已存在/已实测"的现场实验臂。
@@ -265,6 +266,10 @@ Stage B 是"窗口已存在/已实测"的现场实验臂。
   活动 + 首个 native-GOP 重建）→ 瞬间亮屏 → 第二次灭（解锁事务 claim
   断连）→ 亮屏转圈进系统；`POST-GOP` 读回解锁完好（FEAT_PLM=`0xffffffff`、
   SS0/SS1、canary intact）。
+- **S4 循环**：明交棒 32G 态连续两次 S4 休眠→恢复均正常（owner 确认；
+  OS 侧 resume 不产生 loader 日志）。此前 `(SS+rebar)` S4 恢复硬挂死的
+  几何差被消除——EFI 时硬件基址/窗口与 Windows/hiberfile PnP 态一致。
+  按业主判读：本机 ReBAR 问题（#335 形状 + 明交棒 + S4 死格）**彻底解决**。
 
 ## 9. Stage C（研究，独立门控）
 
@@ -307,9 +312,9 @@ locked、硬件不解码、Windows 拒绝——此时文档给 ReBarUEFI/UEFIPat
   `docs/evidence/tu106-rebar-10-9-dual-1210/`。
 - QEMU/OVMF 负控：无 NVIDIA 设备 → 全日志 **0 条 `PLATFORM-` 行**、正常枚举并进入
   链载路径；证据 `docs/evidence/platform-window-qemu-smoke/`。
-- Stage B 实机（2026-12-16）：Z170-A + TU106 6 轮台架、暗/明交棒 32G 均成功，
-  证据 `docs/evidence/rebar-place-bench-1216/`；待做 S4 循环验证与 #335
-  reporter 序列（`rebar = 9/7` 起）。
+- Stage B 实机（2026-12-16）：Z170-A + TU106 6 轮台架、暗/明交棒 32G 均成功、
+  连续两次 S4 休眠恢复 normal，证据 `docs/evidence/rebar-place-bench-1216/`；
+  待做 #335 reporter 序列（`rebar = 9/7` 起）。
 
 ## 12. 证据索引
 

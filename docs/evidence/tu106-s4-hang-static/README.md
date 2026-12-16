@@ -4,6 +4,11 @@
 > “SS + ReBAR 冷启动全绿、S4 休眠恢复黑屏内核态挂死”问题。
 > 本文只做静态反编译与现场只读证据；没有 GPU 写、没有改引导项。
 > Windows 二进制/PDB 不入 git，工作目录 `D:\tmp\s4-hang\`。
+>
+> **2026-12-16 后续（已解决）**：Stage B 把 BAR1/父口窗口在 EFI 时放到
+> 与 Windows/hiberfile PnP 态一致的 32G 高位几何后，明交棒 32G 态连续
+> 两次 S4 休眠恢复 normal；证据
+> [rebar-place-bench-1216](../rebar-place-bench-1216/README.md)。
 
 ## 0. 输入与版本
 
