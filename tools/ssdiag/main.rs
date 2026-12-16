@@ -1,3 +1,6 @@
+//! ssdiag v0.8.29 (2026-12-16): USB4 Start values are colored too (Boot/
+//! System/Automatic/Manual yellow, Disabled red) - the numbers were the last
+//! plain tokens in the USB4 block.
 //! ssdiag v0.8.28 (2026-12-16): semantic coloring extends to the config-space
 //! ReBAR / link-cap / XVE-reset lines and the entire --inventory block (bold
 //! cyan KEY prefixes, cyan values/addresses, green/yellow/red verdicts; plain
@@ -969,12 +972,12 @@ fn usb4_config() {
         return;
     }
     let word = |v: Option<u32>| match v {
-        Some(0) => "0 (Boot)".to_string(),
-        Some(1) => "1 (System)".to_string(),
-        Some(2) => "2 (Automatic)".to_string(),
-        Some(3) => "3 (Manual)".to_string(),
+        Some(0) => yellow("0 (Boot)").to_string(),
+        Some(1) => yellow("1 (System)").to_string(),
+        Some(2) => yellow("2 (Automatic)").to_string(),
+        Some(3) => yellow("3 (Manual)").to_string(),
         Some(4) => red("4 (Disabled)").to_string(),
-        Some(n) => format!("{n} (unknown)"),
+        Some(n) => yellow(&format!("{n} (unknown)")),
         None => yellow("absent").to_string(),
     };
     println!("{} Usb4HostRouter Start = {}", tag("USB4:"), word(host));
