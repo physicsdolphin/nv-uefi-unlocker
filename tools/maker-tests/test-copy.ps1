@@ -8,6 +8,13 @@
 #   powershell release/make-usbroot.ps1 -Family tu10x -SkipGspCheck -NoInstallPrompt -Out .relcheck/usbroot-fixture
 param([string]$Root = "")
 $ErrorActionPreference = 'Stop'
+# The install-copy block is spliced in from make-usbroot.ps1, whose color
+# helper functions precede the splice point. Define plain stubs for them so
+# the harness can run standalone.
+function Write-Step([string]$m)  { Write-Host $m }
+function Write-Ok2([string]$m)   { Write-Host $m }
+function Write-WarnY([string]$m) { Write-Host $m }
+function Write-ErrY([string]$m)  { Write-Host $m }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $src = Get-Content "$repo/release/make-usbroot.ps1" -Raw
 $idx = $src.IndexOf('# ---------- install-target probe')

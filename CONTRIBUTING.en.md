@@ -28,9 +28,17 @@ cargo efi          # loader release UEFI build -> target/x86_64-unknown-uefi/rel
 cargo efi-debug    # loader debug build
 cargo xt           # all host-side tests (assets + sim; loader is not host-testable)
 python check_efi.py <loader.efi>   # banner / build-class verification
+
+# detached tool crates (outside the root workspace; pass --manifest-path)
+cargo test --manifest-path tools/falcgen/Cargo.toml
+cargo test --manifest-path tools/pe-sbat/Cargo.toml
+cargo test --manifest-path tools/ssdiag/Cargo.toml   # Windows only
+
+# Python tooling tests
+python -m unittest discover -s tools/tests -t tools/tests -p "test_*.py" -v
 ```
 
-The aliases come from `.cargo/config.toml`. Repository layout: `loader/` (UEFI app), `assets/` (asset pipeline), `sim/` (behavioral simulator), `tools/` (host-side diagnostics).
+The aliases come from `.cargo/config.toml`. Repository layout: `loader/` (UEFI app), `assets/` (asset pipeline), `sim/` (behavioral simulator), `tools/` (host-side diagnostics). CI (`.github/workflows/ci.yml`) runs the offline suites above, the host release build, the three `check_efi.py` build gates (read-only/diag/TX), the maker copy-safety tests, and a QEMU/OVMF boot smoke on Ubuntu (`python tools/qemu_smoke.py --timeout 90`; needs qemu-system-x86_64 + OVMF); the `supply-chain` job runs `cargo deny` for license/dependency checks. Pinned external-fixture replays and golden tests (decrypted plaintexts, regenerated NVIDIA inputs, released EFI goldens) run periodically/on demand via `.github/workflows/external-fixtures.yml` (`tools/external_fixtures.py`); real-hardware transactions remain manually gated.
 
 ### Hard rules (violating any of these will block merging)
 

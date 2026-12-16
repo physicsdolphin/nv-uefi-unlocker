@@ -1,0 +1,40 @@
+name: External fixtures
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: external-fixtures-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  external-fixtures:
+    name: pinned external-fixture regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
+          rustup default 1.100.1
+
+      - name: Install system tools
+        run: sudo apt-get update && sudo apt-get install -y openssl zstd
+
+      - name: Build host assets binary
+        run: cargo build --release -p assets --locked
+
+      - name: Run pinned external-fixture regressions
+        shell: bash
+        run: |
+          python3 tools/external_fixtures.py \
+            --workdir "$RUNNER_TEMP/nvuu-external" \
+            --assets target/release/assets

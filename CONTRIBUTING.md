@@ -28,9 +28,17 @@ cargo efi          # loader release UEFI 构建 -> target/x86_64-unknown-uefi/re
 cargo efi-debug    # loader debug 构建
 cargo xt           # host 侧全部测试（assets + sim；loader 不在 host 测试范围）
 python check_efi.py <loader.efi>   # banner / 构建类别验证
+
+# 独立工具 crate（不在根 workspace，需显式指定 manifest）
+cargo test --manifest-path tools/falcgen/Cargo.toml
+cargo test --manifest-path tools/pe-sbat/Cargo.toml
+cargo test --manifest-path tools/ssdiag/Cargo.toml   # 仅 Windows
+
+# Python 工具测试
+python -m unittest discover -s tools/tests -t tools/tests -p "test_*.py" -v
 ```
 
-别名来自 `.cargo/config.toml`。仓库结构：`loader/`（UEFI 应用）、`assets/`（资产管线）、`sim/`（行为级模拟器）、`tools/`（宿主侧诊断）。
+别名来自 `.cargo/config.toml`。仓库结构：`loader/`（UEFI 应用）、`assets/`（资产管线）、`sim/`（行为级模拟器）、`tools/`（宿主侧诊断）。CI（`.github/workflows/ci.yml`）在 Ubuntu/Windows 上自动运行上述离线测试、宿主 release 构建、`check_efi.py` 三类构建门禁（只读/diag/TX）、maker copy-safety 测试以及 Ubuntu 上的 QEMU/OVMF 启动冒烟（`python tools/qemu_smoke.py --timeout 90`，需要 qemu-system-x86_64 + OVMF）；`supply-chain` job 运行 `cargo deny` 与许可证/依赖检查。依赖钉版外部夹具的重放与金标测试（解密明文、NVIDIA 输入再生、发布 EFI 金标）由 `.github/workflows/external-fixtures.yml` 定期/手动执行（`tools/external_fixtures.py`）；真机事务仍需人工门控。
 
 ### 硬性规则（违反任何一条将阻碍合并）
 

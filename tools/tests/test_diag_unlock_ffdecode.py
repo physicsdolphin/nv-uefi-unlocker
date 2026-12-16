@@ -127,6 +127,9 @@ class Ga100ArchiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mod = load_diag_unlock()
+        if not GA100_JSON.is_file():
+            raise unittest.SkipTest(
+                f"archived GA100 dump not present: {GA100_JSON}")
         with open(GA100_JSON, encoding="utf-8") as f:
             cls.cards = json.load(f)
 

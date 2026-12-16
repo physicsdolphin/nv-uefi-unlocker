@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
+          rustup default 1.100.1
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            . -> target
+            tools/falcgen -> target
+            tools/pe-sbat -> target
+            tools/ssdiag -> target
+
+      - name: Host workspace tests (cargo xt)
+        run: cargo xt --locked
+
+      - name: Host release build
+        run: cargo build --release --locked
+
+      - name: Detached tool tests (falcgen, pe-sbat)
+        shell: bash
+        run: |
+          cargo test --manifest-path tools/falcgen/Cargo.toml --locked
+          cargo test --manifest-path tools/pe-sbat/Cargo.toml --locked
+
+      - name: ssdiag tests and release build (Windows only)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --manifest-path tools/ssdiag/Cargo.toml --locked
+          cargo test --manifest-path tools/ssdiag/Cargo.toml --features throttlestop --locked
+          cargo build --release --manifest-path tools/ssdiag/Cargo.toml --features throttlestop --locked
+
+      - name: Python tests
+        run: python -m unittest discover -s tools/tests -t tools/tests -p "test_*.py" -v
+
+      - name: EFI build gates
+        shell: bash
+        run: |
+          cargo efi --locked
+          set +e
+          python check_efi.py
+          rc=$?
+          set -e
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::check_efi.py: expected read-only exit 2, got $rc"
+            exit 1
+          fi
+          cargo build --release -p loader --target x86_64-unknown-uefi --features diag --locked
+          set +e
+          python check_efi.py
+          rc=$?
+          set -e
+          if [ "$rc" -ne 3 ]; then
+            echo "::error::check_efi.py: expected diag exit 3, got $rc"
+            exit 1
+          fi
+          cargo efi-tx --locked
+          python check_efi.py
+
+      - name: Install QEMU/OVMF (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+
+      - name: QEMU/OVMF boot smoke (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo efi --locked
+          python tools/qemu_smoke.py --loader target/x86_64-unknown-uefi/release/loader.efi --timeout 90
+
+      - name: Maker copy-safety tests (bash)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python tools/maker-tests/make_fixture.py .relcheck/usbroot-fixture
+          bash tools/maker-tests/test-install.sh .relcheck/usbroot-fixture
+
+      - name: Maker copy-safety tests (PowerShell)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python tools/maker-tests/make_fixture.py .relcheck/usbroot-fixture
+          pwsh -NoProfile -File tools/maker-tests/test-copy.ps1 -Root .relcheck/usbroot-fixture
+
+  supply-chain:
+    name: supply-chain (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust 1.100.1
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
+          rustup default 1.100.1
+
+      - name: cargo-deny 0.22.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o cargo-deny.tar.gz \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf cargo-deny.tar.gz
+          DENY="$PWD/cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny"
+          cd "$GITHUB_WORKSPACE"
+          for manifest in Cargo.toml tools/falcgen/Cargo.toml tools/pe-sbat/Cargo.toml tools/ssdiag/Cargo.toml; do
+            echo "::group::cargo-deny $manifest"
+            "$DENY" --config deny.toml --manifest-path "$manifest" check
+            echo "::endgroup::"
+          done
