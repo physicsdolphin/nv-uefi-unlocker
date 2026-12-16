@@ -907,7 +907,7 @@ where
         select_size
     };
 
-    let pinned = crate::config::rebar_place_at();
+    let pinned = crate::config::rebar_place_at_for(g);
     if mode == txini::RebarRealloc::ShiftOnly && pinned.is_some() {
         info!(
             "REBAR-PLACE: REFUSED - rebar_place_at is an expansion ceiling but \

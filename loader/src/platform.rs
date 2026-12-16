@@ -1397,7 +1397,7 @@ pub fn preflight(
     );
 
     let placed = crate::config::rebar_realloc().is_some()
-        || crate::config::rebar_place_at().is_some();
+        || crate::config::rebar_place_at_for(gpu).is_some();
     let static_input = PlanInput {
         requested_select,
         requested_adv,

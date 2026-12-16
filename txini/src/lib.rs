@@ -48,7 +48,7 @@ pub const INI_PATH: &str = "\\tx.ini";
 /// one list entry (the loader joins them with `\n` before the existing
 /// per-site content parsers see them, so those parsers stay untouched).
 /// Every other duplicate key is a refusal.
-pub const REPEATABLE_KEYS: &[&str] = &["ignore_key", "input_reset", "gop_hide", "rebar"];
+pub const REPEATABLE_KEYS: &[&str] = &["ignore_key", "input_reset", "gop_hide", "rebar", "rebar_place_at"];
 
 /// Upper bound the loader enforces on the raw file before parsing: a real
 /// config is under 1 KiB, so anything near this is the wrong file.
@@ -338,6 +338,15 @@ pub struct RebarBdfEntry {
     pub pair: Option<(u32, u32)>,
 }
 
+/// One per-GPU `rebar_place_at` map entry. `pin == None` is an explicit
+/// `0/0` no-pin override (drop the default ceiling for this BDF, falling
+/// back to automatic ceilings / no Stage B pin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebarPlaceBdfEntry {
+    pub bdf: PciBdf,
+    pub pin: Option<(u64, u64)>,
+}
+
 /// `\tx.ini` `acpi_patch` tier gate over the `\tx-acpi-patch.txt` arm
 /// (2026-12-15): `scan` = the read-only classification tier (the arm
 /// runs even without the marker file - a scan needs no content), `patch`
@@ -464,12 +473,17 @@ pub struct Resolved {
     /// `best-effort` (see `RebarRealloc`).
     pub rebar_realloc: Option<RebarRealloc>,
     /// Operator-asserted Stage B ceiling pool `<hexbase>/<hexlen>`
-    /// (ini-only; implies best-effort Stage B). Only pin a window proven
-    /// in-system (`ssdiag --platform-window`) - asserting decode the
-    /// hardware does not have places BAR1 into a black hole. Incompatible
-    /// with `rebar_realloc = shift-only` (a ceiling only matters when
-    /// expansion is allowed).
+    /// (ini-only; implies best-effort Stage B). Unqualified default for
+    /// all GPUs; per-GPU overrides live in `rebar_place_bdf`. Only pin a
+    /// window proven in-system (`ssdiag --platform-window`) - asserting
+    /// decode the hardware does not have places BAR1 into a black hole.
+    /// Incompatible with `rebar_realloc = shift-only` when any pin is set
+    /// (a ceiling only matters when expansion is allowed).
     pub rebar_place_at: Option<(u64, u64)>,
+    /// Per-GPU `rebar_place_at = <bdf>=<base>/<len>` entries (same map
+    /// grammar as `rebar`). Matched against every enumerated NVIDIA
+    /// display adapter, independent of the TX unlock generation family.
+    pub rebar_place_bdf: Vec<RebarPlaceBdfEntry>,
     /// Diagnostic: force-skip the tx-rebar divisibility/floor guard
     /// (`\tx-rebar-force.txt`). This includes the D#324 floor==0 shape;
     /// a hang means power-off, never a same-session retry.
@@ -481,6 +495,27 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// Resolve the effective `rebar_place_at` ceiling pin for one PCI
+    /// function: per-BDF entry wins over the unqualified default; a
+    /// `bdf=0/0` entry returns None for that card (no pin; automatic
+    /// ceilings may still apply when Stage B is armed).
+    pub fn rebar_place_at_for(&self, bdf: PciBdf) -> Option<(u64, u64)> {
+        if self.rebar_place_bdf.is_empty() {
+            return self.rebar_place_at;
+        }
+        if let Some(e) = self.rebar_place_bdf.iter().find(|e| e.bdf == bdf) {
+            return e.pin;
+        }
+        self.rebar_place_at
+    }
+
+    /// True when at least one card has a pinned ceiling (default or a
+    /// non-skip per-BDF entry); used for the shift-only conflict check.
+    pub fn rebar_place_any(&self) -> bool {
+        self.rebar_place_at.is_some()
+            || self.rebar_place_bdf.iter().any(|e| e.pin.is_some())
+    }
+
     /// Resolve the effective ReBAR setting for one PCI function. Per-GPU
     /// entries win over the unqualified default pair; an entry with
     /// `pair = None` (`bdf=0/0`) explicitly skips that card. Global
@@ -653,30 +688,109 @@ fn size_token_to_idx(bytes: u64) -> Option<u32> {
     (idx <= 63).then_some(idx)
 }
 
-/// `rebar_place_at = <base>/<len>` (each side bytes): a host-decode pool
-/// that bounds Stage B expansion when the EFI-readable descriptors are
-/// allocations, not capacity (the Z170-A 289 MiB lesson). Each side takes
-/// `0x<hex>` bytes or a human-friendly `<n>GB` / `<n>MB` (binary units,
-/// e.g. `128GB/64GB` == `0x2000000000/0x1000000000`).
-fn parse_place_at(v: &str, line: u32, errs: &mut Vec<String>) -> Option<(u64, u64)> {
-    let mut bad = |why: &str| {
-        errs.push(format!(
-            "{INI_PATH} line {line}: rebar_place_at wants '<base>/<len>' where each side is 0x<hex> bytes or <n>GB / <n>MB (1GB = 2^30 bytes, e.g. 128GB/64GB or 0x2000000000/0x1000000000), got '{v}' - {why}"
-        ));
+/// Parse one `rebar_place_at` value token: `<base>/<len>` (each side
+/// bytes: `0x<hex>` or human-friendly `<n>GB` / `<n>MB`, binary units,
+/// e.g. `128GB/64GB` == `0x2000000000/0x1000000000`). The exact token
+/// `0/0` is the skip/no-pin spelling (None), consistent with `rebar`.
+fn parse_place_at_value(v: &str) -> Result<Option<(u64, u64)>, String> {
+    let v = trim_ascii_ws(v);
+    if v == "0/0" {
+        return Ok(None);
+    }
+    let bad = |why: &str| {
+        format!(
+            "rebar_place_at wants '<base>/<len>' where each side is 0x<hex> bytes or <n>GB / <n>MB (1GB = 2^30 bytes, e.g. 128GB/64GB or 0x2000000000/0x1000000000), or '0/0' for no pin, got '{v}' - {why}"
+        )
     };
     let Some((b, l)) = v.split_once('/') else {
-        bad("no '/' separator");
-        return None;
+        return Err(bad("no '/' separator"));
     };
-    let (Some(base), Some(len)) = (parse_byte_size(b), parse_byte_size(l)) else {
-        bad("size parse failed");
-        return None;
+    let (Some(base), Some(len)) = (
+        parse_byte_size(trim_ascii_ws(b)),
+        parse_byte_size(trim_ascii_ws(l)),
+    ) else {
+        return Err(bad("size parse failed"));
     };
     if base == 0 || len == 0 || base.checked_add(len.saturating_sub(1)).is_none() {
-        bad("zero or overflowing range");
-        return None;
+        return Err(bad("zero or overflowing range"));
     }
-    Some((base, len))
+    Ok(Some((base, len)))
+}
+
+/// Parse all `rebar_place_at` entries (default + per-BDF map) with the
+/// same multi-GPU grammar as `rebar`:
+///   rebar_place_at = <base>/<len>                 (default ceiling)
+///   rebar_place_at = <bdf>=<base>/<len>           (per-GPU ceiling)
+///   rebar_place_at = <bdf1>=<pool>, <bdf2>=<pool> (comma / repeated lines)
+fn resolve_rebar_place_entries(entries: &[&Entry], r: &mut Resolved, errs: &mut Vec<String>) {
+    if entries.is_empty() {
+        return;
+    }
+    let mut tokens: Vec<(u32, &str)> = Vec::new();
+    for e in entries {
+        let Some(v) = need_value(e, errs) else {
+            continue;
+        };
+        for raw in v.split(',') {
+            let t = trim_ascii_ws(raw);
+            if t.is_empty() {
+                errs.push(format!(
+                    "{INI_PATH} line {}: empty rebar_place_at entry (stray ',')",
+                    e.line
+                ));
+                continue;
+            }
+            tokens.push((e.line, t));
+        }
+    }
+    let mut default_tok: Option<(u32, &str)> = None;
+    let mut bdf_entries: Vec<RebarPlaceBdfEntry> = Vec::new();
+    for (line, tok) in tokens {
+        if let Some((lhs, rhs)) = tok.split_once('=') {
+            let bdf_s = trim_ascii_ws(lhs);
+            let val_s = trim_ascii_ws(rhs);
+            let bdf = match PciBdf::parse(bdf_s) {
+                Ok(b) => b,
+                Err(why) => {
+                    errs.push(format!(
+                        "{INI_PATH} line {line}: rebar_place_at BDF '{bdf_s}': {why}"
+                    ));
+                    continue;
+                }
+            };
+            let pin = match parse_place_at_value(val_s) {
+                Ok(p) => p,
+                Err(why) => {
+                    errs.push(format!("{INI_PATH} line {line}: {why}"));
+                    continue;
+                }
+            };
+            if bdf_entries.iter().any(|x| x.bdf == bdf) {
+                errs.push(format!(
+                    "{INI_PATH} line {line}: rebar_place_at BDF {:04x}:{:02x}:{:02x}.{} listed twice",
+                    bdf.seg, bdf.bus, bdf.dev, bdf.fun
+                ));
+                continue;
+            }
+            bdf_entries.push(RebarPlaceBdfEntry { bdf, pin });
+        } else {
+            if default_tok.is_some() {
+                errs.push(format!(
+                    "{INI_PATH} line {line}: rebar_place_at default pool given more than once (one unqualified '<base>/<len>' is allowed as the default for unlisted GPUs)"
+                ));
+                continue;
+            }
+            default_tok = Some((line, tok));
+        }
+    }
+    if let Some((line, tok)) = default_tok {
+        match parse_place_at_value(tok) {
+            Ok(Some(p)) => r.rebar_place_at = Some(p),
+            Ok(None) => {} // 0/0 = no default pin
+            Err(why) => errs.push(format!("{INI_PATH} line {line}: {why}")),
+        }
+    }
+    r.rebar_place_bdf = bdf_entries;
 }
 
 /// Left side of `rebar = <target>/<advertise>`: `0` (do not write the
@@ -922,6 +1036,7 @@ pub fn resolve(
     let mut arm_seg_key_seen = false;
     let mut inline_arm_seg_seen = false;
     let mut rebar_entries: Vec<&Entry> = Vec::new();
+    let mut rebar_place_entries: Vec<&Entry> = Vec::new();
     for e in entries {
         // Conflict first: every governed key fights its whole marker set,
         // independently of value validity - a double-set arm is refused
@@ -1030,8 +1145,9 @@ pub fn resolve(
                     });
             }
             "rebar_place_at" => {
-                r.rebar_place_at = need_value(e, &mut errs)
-                    .and_then(|v| parse_place_at(v, e.line, &mut errs));
+                // Accumulated after the loop (same multi-GPU map grammar
+                // as `rebar`).
+                rebar_place_entries.push(e);
             }
             "rebar_force" => r.rebar_force = flag_value(e, &mut errs).unwrap_or(false),
             "acpi_patch" => {
@@ -1182,6 +1298,7 @@ pub fn resolve(
         }
     }
     resolve_rebar_entries(&rebar_entries, &mut r, &mut errs);
+    resolve_rebar_place_entries(&rebar_place_entries, &mut r, &mut errs);
     // A separate `arm_seg` list implies arm_seg mode when the method key
     // is absent; pairing it with an explicit `full_nop` is a refusal.
     if arm_seg_key_seen && !method_key_seen {
@@ -1203,7 +1320,7 @@ pub fn resolve(
             r.acpi_patch
         ));
     }
-    if r.rebar_place_at.is_some() && r.rebar_realloc == Some(RebarRealloc::ShiftOnly) {
+    if r.rebar_place_any() && r.rebar_realloc == Some(RebarRealloc::ShiftOnly) {
         errs.push(format!(
             "{INI_PATH}: 'rebar_place_at' supplies an expansion ceiling and conflicts with rebar_realloc = shift-only - use rebar_realloc = best-effort (or drop rebar_place_at)"
         ));
@@ -1616,6 +1733,60 @@ rebar = 02:00.0=15/9
         assert!(!resolve_err("rebar_place_at = 0x0/0x1000").is_empty());
         assert!(!resolve_err("rebar_place_at = 0xffffffffffffffff/0x10").is_empty());
         assert!(!resolve_err("rebar_place_at").is_empty());
+    }
+
+    #[test]
+    fn rebar_place_at_per_gpu_map() {
+        let b1 = PciBdf::parse("01:00.0").unwrap();
+        let b2 = PciBdf::parse("0000:02:00.0").unwrap();
+        let b3 = PciBdf::parse("03:00.0").unwrap();
+        let b4 = PciBdf::parse("04:00.0").unwrap();
+
+        // Comma-separated per-BDF map, no default.
+        let r = resolve_ok("rebar_place_at = 01:00.0=128GB/64GB, 0000:02:00.0=0x2000000000/0x800000000");
+        assert_eq!(r.rebar_place_at, None);
+        assert_eq!(r.rebar_place_bdf.len(), 2);
+        assert_eq!(r.rebar_place_at_for(b1), Some((128u64 << 30, 64u64 << 30)));
+        assert_eq!(r.rebar_place_at_for(b2), Some((0x2000_0000_00, 0x8_0000_0000)));
+        assert_eq!(r.rebar_place_at_for(b3), None);
+
+        // Repeated lines + default + override + explicit 0/0 skip.
+        let r = resolve_ok(r#"rebar_place_at = 128GB/64GB
+rebar_place_at = 02:00.0=0x4000000000/64GB
+rebar_place_at = 03:00.0=0/0
+"#);
+        assert_eq!(r.rebar_place_at, Some((128u64 << 30, 64u64 << 30)));
+        assert_eq!(r.rebar_place_at_for(b2), Some((0x4000_0000_00, 64u64 << 30)));
+        assert_eq!(r.rebar_place_at_for(b3), None);
+        assert_eq!(r.rebar_place_at_for(b4), Some((128u64 << 30, 64u64 << 30)));
+
+        // 0/0 default + map entries; scalar 0/0 = no pin.
+        let r = resolve_ok("rebar_place_at = 0/0, 01:00.0=128GB/64GB");
+        assert_eq!(r.rebar_place_at, None);
+        assert_eq!(r.rebar_place_at_for(b1), Some((128u64 << 30, 64u64 << 30)));
+        assert_eq!(r.rebar_place_at_for(b2), None);
+        assert_eq!(resolve_ok("rebar_place_at = 0/0").rebar_place_at, None);
+
+        // Duplicate BDF / twice default / malformed entries refused.
+        for bad in [
+            "rebar_place_at = 01:00.0=128GB/64GB, 01:00.0=128GB/64GB",
+            "rebar_place_at = 128GB/64GB, 256GB/32GB",
+            "rebar_place_at = 01:00.0=0x0/0x1000",
+            "rebar_place_at = 01:00.0=0GB/64GB",
+            "rebar_place_at = 01:00.0=128GB/0",
+            "rebar_place_at = 01:00.0=128GB/64GB,",
+            "rebar_place_at = bad=128GB/64GB",
+            "rebar_place_at = 01:00.0",
+        ] {
+            assert!(!resolve_err(bad).is_empty(), "{bad:?} must be refused");
+        }
+
+        // shift-only conflicts with any real pin (including map entries),
+        // but not with a map consisting only of 0/0 skips.
+        assert!(!resolve_err("rebar_realloc = shift-only
+rebar_place_at = 01:00.0=128GB/64GB").is_empty());
+        assert!(resolve_ok("rebar_realloc = shift-only
+rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
     }
 
     #[test]

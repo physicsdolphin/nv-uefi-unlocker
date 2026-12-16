@@ -435,8 +435,18 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
 /// Setting it implies `best-effort` Stage B. Asserting a window the
 /// hardware does not decode places BAR1 into a black hole.
 #[cfg(feature = "diag")]
-pub fn rebar_place_at() -> Option<(u64, u64)> {
-    ini().and_then(|r| r.rebar_place_at)
+fn gpu_bdf(g: &crate::pci::FoundGpu) -> txini::PciBdf {
+    txini::PciBdf {
+        seg: u16::try_from(g.seg).unwrap_or(u16::MAX),
+        bus: u8::try_from(g.bus).unwrap_or(u8::MAX),
+        dev: u8::try_from(g.dev).unwrap_or(u8::MAX),
+        fun: u8::try_from(g.fun).unwrap_or(u8::MAX),
+    }
+}
+
+#[cfg(feature = "diag")]
+pub fn rebar_place_at_for(g: &crate::pci::FoundGpu) -> Option<(u64, u64)> {
+    ini().and_then(|r| r.rebar_place_at_for(gpu_bdf(g)))
 }
 
 /// The effective WPR-geometry decision, folded with the family: small-WPR
@@ -751,11 +761,11 @@ fn rebar_setting_desc(v: Option<RebarSetting>) -> String {
 /// and skips with zero writes.
 #[cfg(feature = "diag")]
 pub fn rebar_for(g: &crate::pci::FoundGpu) -> Option<RebarSetting> {
-    let seg = u16::try_from(g.seg).unwrap_or(u16::MAX);
-    let bus = u8::try_from(g.bus).unwrap_or(u8::MAX);
-    let dev = u8::try_from(g.dev).unwrap_or(u8::MAX);
-    let fun = u8::try_from(g.fun).unwrap_or(u8::MAX);
-    let bdf = txini::PciBdf { seg, bus, dev, fun };
+    let bdf = gpu_bdf(g);
+    let seg = bdf.seg;
+    let bus = bdf.bus;
+    let dev = bdf.dev;
+    let fun = bdf.fun;
     if let Some(r) = ini() {
         if r.rebar.is_some() || !r.rebar_bdf.is_empty() {
             let v = r.rebar_for(bdf);

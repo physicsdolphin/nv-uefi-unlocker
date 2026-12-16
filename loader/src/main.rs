@@ -913,7 +913,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                         };
                     } else if rebar_idx != 0
                         && (config::rebar_realloc().is_some()
-                            || config::rebar_place_at().is_some())
+                            || config::rebar_place_at_for(g).is_some())
                     {
                         let realloc_mode = config::rebar_realloc()
                             .unwrap_or(txini::RebarRealloc::BestEffort);
