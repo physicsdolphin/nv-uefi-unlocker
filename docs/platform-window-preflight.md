@@ -273,6 +273,42 @@ Stage B 是"窗口已存在/已实测"的现场实验臂。
   PnP 态一致。按业主判读：本机 ReBAR 问题（#335 形状 + 明交棒 + S4 死格）
   **彻底解决**。
 
+### 平台组合分类与处置（2026-12-16 完善模型）
+
+先分清三层彼此独立的能力，不要混成一个“ReBAR 支持”：
+
+1. **主机/芯片组能否解码 4 GiB 以上 PCI MMIO**（Above 4G Decoding；
+   系统内标志 = Windows 资源树里根复合体有 64-bit Large Memory Range）。
+   **这是硬门，loader 不能创造解码。**
+2. **BIOS 是否做 ReBAR 尺寸设定/分配**。不做也不阻塞本路径：loader 自己写
+   XVE 广告/选择 + BAR1 + 父口窗口（Turing 尤其如此）。
+3. **GPU 是否原生暴露大 ReBAR 尺寸**（30 系+ 原生；Turing 经 XVE mirror
+   覆盖）。只决定要不要走我们的 pair，不决定平台窗口是否存在。
+
+另外，**BIOS 的“分配策略”**（A4G 开着却仍把 BAR 放低/把父口窗口放窄，
+Z170-A 与 D#324 隐藏项 off 都是）正是 Stage B 要补的层，不是硬件门。
+
+| # | 组合 | 现场形态 | 机制与处置 | 边界 |
+|---|---|---|---|---|
+| 0 | BIOS 无 ReBAR + **无 A4G** | 主机只解码 4G 以下；BAR 可能仍在低 4G 的 64-bit 窗口里 | Stage B **不按地址过滤**：Move 在 live 父口 PF 窗口（无论高低）内找对齐空洞——**会在 <4G 找**；Expand 的 ceiling 也可低于 4G（EFI/ACPI 或 pin）。仅当低地址窗确有对齐空洞时 `rebar_place` 可放小档 | 32G/2G 档不可能塞进 <4G；32 位空间被 RAM/MMIO 占用且碎片化，512M/1G 也基本无望。软件无法创造 A4G；>4G pin 无效（根口不支持 64-bit PF 时写窗读回失败回滚；即便寄存器写成功，硬件不解码=黑洞）。解锁不依赖 ReBAR——这类机器建议不启 ReBAR |
+| 1 | BIOS 无 ReBAR + **A4G**（本机台架） | EFI 只给 288M 低窗 + BAR1 3G；Windows 资源树有 64G 池 @ `0x2000000000` | `rebar_place_at` 钉该机实测池 + `rebar_place`（隐含 expand）：扩父口 PF 窗、同迁窗内兄弟 fn BAR、BAR1 放对齐基址，然后 pair；明交棒 + S4 全量重放已实锤 | 需逐机测量/钉池；EFI/ACPI 读不到容量时自动 `rebar_expand` 保守拒绝，不猜地址。Intel 分配器可参照 ReBARUEFI 以 `PreprocessController` 在 DXE 枚举期只改 ReBAR control 交固件分配器算窗；本 loader 是枚举后 EFI 应用、依安全宪法不改固件/NVRAM，故必须自己补做窗口手术（这就是“难”的来源） |
+| 2 | BIOS ReBAR + A4G；卡原生（30 系+）或 Turing 经 XVE；固件把 BAR1/窗口放歪（#335） | Z390-A：BAR1 `0x4050000000` 仅 256M 因子（≥512M floor 出窗硬挂）；父口 `[0x4050000000,0x40ffffffff]` 尾部有 2G 对齐洞 `[0x4080000000,0x40ffffffff]` | **只要 `rebar_place`（move 档，零桥写）**：把 BAR1 搬到现有窗口内对齐空洞（2G→`0x4080000000`），无需 `rebar_place_at`/任何地址 | 只治对齐/越窗，不治容量：无对齐洞或 advertise 需求超过池仍拒绝/Windows Code 12。需要开窗时再 `rebar_expand`/`rebar_place_at`；多级桥链只支持 move |
+| 3 | BIOS ReBAR + A4G，但隐藏项 `Above 4GB MMIO BIOS assignment` **off**（D#324） | BAR1 低基址 `0x50000000`、窗口窄、Code 43；开隐藏项后基址 `0x6000000000`、`11/9` → 32G | **候选可绕过（未在该机实测）**：隐藏项只控制 BIOS 分配策略；若 A4G 已开且 Windows 资源树确有 >4G Large Memory Range，Stage B 可像类别 1 一样用该池 `rebar_place_at`（或 EFI 可见则 `rebar_expand`）搬 BAR1/扩父口窗 | 先验证该机确有 >4G 主机解码池（设备管理器 → PCI Express 根复合体 → 资源 → 大内存范围 + `ssdiag --platform-window`）；若没有或根口无 64-bit PF → 无解，只能开隐藏项/BIOS 模。配置/读回全绿≠解码成功（witness 只证 BAR0），最终判据仍是 Windows 枚举；黑洞风险 |
+| 4 | **全原生**（BIOS ReBAR + A4G + GPU 原生 + 固件放置健康） | 30 系+ 常见 | 不需要 loader ReBAR 臂（`rebar` 留空默认不写）；解锁仍可选 | 无；别叠写 pair/Stage B |
+
+两个补充结论：
+
+- **“会在 <4G 找窗口吗”**：会，算法本身地址无关——`plan_placement` 的
+  pool 就是 live 父口 prefetch 窗口，Move 的 `aligned_hole` 在任意地址
+  （含 <4G）找对齐空洞；Expand ceiling 也可给 <4G 范围。但只会在**真实
+  已解码窗口**内找，不会/不能凭空造窗。Stage A 的 `NoAbove4G` 只是
+  “demand>4G 且已知 pool 全在 <4G”的分类，不是 `<4G 一律拒绝`。
+- **ReBARUEFI 的“容易”是时机差**：它在 DXE 枚举期（固件资源分配之前）
+  只改 ReBAR control，让固件自己的分配器按新需求算 BAR/桥窗口；仍要
+  A4G（且不少板要开隐藏选项/打固件变量）。本 loader 在枚举完成后运行、
+  不改固件/NVRAM，所以把分配器的活（窗口、兄弟 BAR 搬迁、回滚）搬进
+  自己的舞步——不是别人有魔法，是部署模型不同。
+
 ## 9. Stage C（研究，独立门控）
 
 - **C0（最高性价比）**：诊断隐藏 BIOS 项 `Above 4GB MMIO BIOS assignment`

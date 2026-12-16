@@ -954,4 +954,40 @@ mod tests {
         );
         assert_eq!(got, None);
     }
+
+    #[test]
+    fn low_window_move_searches_below_four_g() {
+        // No Above-4G decoding: the live parent PF window itself is below
+        // 4 GiB. Placement is address-agnostic - a 512M target moves into
+        // the aligned hole [0xa0000000, 0xbfffffff] with zero bridge
+        // writes; no special high-window is required for Move.
+        let pool = Window::new(0x9000_0000, 0xbfff_ffff).unwrap();
+        let used = [w(0x9800_0000, 128 << 20)];
+        let got = plan_placement(
+            Some(w(0x9000_0000, 256 << 20)),
+            512 << 20,
+            Some(pool),
+            &used,
+            None,
+            &[],
+        );
+        assert_eq!(got, Some(Placement::Move { base: 0xa000_0000 }));
+    }
+
+    #[test]
+    fn low_window_refuses_an_aperture_that_cannot_fit_below_four_g() {
+        // A 2 GiB target on a sub-4G pool with no ceiling: refuse
+        // (zero-write arm skip); the host decode gate is hardware, not
+        // something placement can conjure.
+        let pool = Window::new(0x9000_0000, 0xbfff_ffff).unwrap();
+        let got = plan_placement(
+            Some(w(0x9000_0000, 256 << 20)),
+            2 << 30,
+            Some(pool),
+            &[],
+            None,
+            &[],
+        );
+        assert_eq!(got, None);
+    }
 }
