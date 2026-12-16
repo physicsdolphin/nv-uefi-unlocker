@@ -412,8 +412,26 @@ fn cmd_synth(args: &[String]) {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--writes" => writes_s = Some(it.next().expect("--writes value").to_string()),
-            "--gate" => gate = Some(it.next().expect("--gate value").to_string()),
+            "--writes" => {
+                writes_s = Some(
+                    it.next()
+                        .unwrap_or_else(|| {
+                            eprintln!("falcgen synth: --writes requires a value");
+                            std::process::exit(2);
+                        })
+                        .to_string(),
+                )
+            }
+            "--gate" => {
+                gate = Some(
+                    it.next()
+                        .unwrap_or_else(|| {
+                            eprintln!("falcgen synth: --gate requires a value");
+                            std::process::exit(2);
+                        })
+                        .to_string(),
+                )
+            }
             "--bar1-size" => {
                 bar1_size = Some(parse_gib(it.next().expect("--bar1-size value")))
             }
@@ -455,13 +473,15 @@ fn cmd_synth(args: &[String]) {
         && writes_s.is_some()
         && !matches!(gate.as_deref(), Some("pivot") | Some("six") | Some("four") | Some("four-d27"))
     {
-        eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize, and --gate six, whose frame slots the writes fill)");
+            eprintln!("falcgen synth: --gate and --writes are mutually exclusive (except --gate pivot, whose secondary pitches the writes parameterize, --gate six, whose frame slots the writes fill, and --gate four/four-d27, whose in-window slots the writes fill)");
         std::process::exit(2);
     }
 
     // Resolve the write chain: a named gate preset or the raw --writes list.
     // `proven` tracks the evidence level reported in the manifest: presets
-    // reproduce pinned tables; a raw chain is novel until hardware-proven.
+    // reproduce pinned tables; a raw chain or custom operands supplied to a
+    // gate lane are novel until hardware-proven for that exact chain.
+    let mut custom_gate_writes = false;
     let mut proven = gate.is_some();
     let gate_desc: String;
     let writes: Vec<(u32, u32)> = match gate.as_deref() {
@@ -522,19 +542,11 @@ fn cmd_synth(args: &[String]) {
             }
             // --writes (when given) parameterizes the secondary-stack pitches
             match writes_s {
-                Some(s) => s
-                    .split(',')
-                    .filter(|x| !x.is_empty())
-                    .map(|w| {
-                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
-                        (
-                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
-                                .expect("addr"),
-                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
-                                .unwrap_or(0),
-                        )
-                    })
-                    .collect(),
+                Some(s) => {
+                    custom_gate_writes = true;
+                    proven = false;
+                    parse_writes_or_exit(&s)
+                }
                 None => Vec::new(),
             }
         }
@@ -544,19 +556,10 @@ fn cmd_synth(args: &[String]) {
                 std::process::exit(2);
             }
             let six_writes = match writes_s {
-                Some(s) => s
-                    .split(',')
-                    .filter(|x| !x.is_empty())
-                    .map(|w| {
-                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
-                        (
-                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
-                                .expect("addr"),
-                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
-                                .unwrap_or(0),
-                        )
-                    })
-                    .collect::<Vec<(u32, u32)>>(),
+                Some(s) => {
+                    custom_gate_writes = true;
+                    parse_writes_or_exit(&s)
+                }
                 None => {
                     falcgen::synth::preset_ss(&family).expect("ss preset exists for tu102|tu11x|ga102|ad102")
                 }
@@ -575,7 +578,11 @@ fn cmd_synth(args: &[String]) {
                 "ga102" => "six ga102 (recipes.c direct-entry grammar: the stock $r3-form epilogue pop delivers write-1, the writer body re-entered at its canary-save prologue carries A/V in r0/r1, and the writer tail self-delivers the next frame at a 0x18 stride; capacity exactly 6, padded by repeating the last entry; FIELD-PROVEN on GA106 2026-11-30 - canary-pre a=0xc0de00a5 b=0xc0de00a4 = 6/6 delivered, attempt B5; the loader's canary registers are the witness registers 0x1480/0x1484)".to_string(),
                 _ => "six ad102 (AD10x cycle grammar at pitch 0x24: token 0x33FC / V-popper 0x21B2 / form 0x7A02 / writer 0x256F tail 0x25C4, canary 0x5F50; capacity exactly 6; FIELD-PROVEN on AD107 10de:28e0 (G614JV 4060L) 2026-11-30 first shot - SEC2 mailbox0=0x67b00001 = full six-write walk + marker publish + clean exit, and pre-FLR WITNESS 0x1480/0x1484/0x1488 = 0xc0de0103/04/05 = the delivered chain tail; docs/evidence/ad107-28e0/; family-portable: the assets and grammar are the AD102 extraction, the die is AD107)".to_string(),
             };
-            proven = !matches!(family.as_str(), "tu11x");
+            proven = if custom_gate_writes {
+                false
+            } else {
+                !matches!(family.as_str(), "tu11x")
+            };
             six_writes
         }
         Some("four") | Some("four-d27") => {
@@ -589,19 +596,10 @@ fn cmd_synth(args: &[String]) {
                 std::process::exit(2);
             }
             let four_writes = match writes_s {
-                Some(s) => s
-                    .split(',')
-                    .filter(|x| !x.is_empty())
-                    .map(|w| {
-                        let (a, v) = w.split_once('=').unwrap_or((w, "0"));
-                        (
-                            u32::from_str_radix(a.trim().trim_start_matches("0x"), 16)
-                                .expect("addr"),
-                            u32::from_str_radix(v.trim().trim_start_matches("0x"), 16)
-                                .unwrap_or(0),
-                        )
-                    })
-                    .collect::<Vec<(u32, u32)>>(),
+                Some(s) => {
+                    custom_gate_writes = true;
+                    parse_writes_or_exit(&s)
+                }
                 None => {
                     eprintln!(
                         "falcgen synth: --gate {} requires --writes A=V,... (1..=4 in-window writes + the family's own terminal)",
@@ -665,19 +663,16 @@ fn cmd_synth(args: &[String]) {
         None => {
             gate_desc = "custom write chain (operands unproven on hardware)".to_string();
             proven = false;
-            writes_s
-                .unwrap_or_default()
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(|w| {
-                    let (a, v) = w.split_once('=').unwrap_or((w, "0"));
-                    (
-                        u32::from_str_radix(a.trim().trim_start_matches("0x"), 16).expect("addr"),
-                        u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).unwrap_or(0),
-                    )
-                })
-                .collect()
+            match writes_s.as_deref() {
+                Some(s) => parse_writes_or_exit(s),
+                None => Vec::new(),
+            }
         }
+    };
+    let gate_desc = if custom_gate_writes {
+        format!("{gate_desc} [custom --writes: operands UNPROVEN]")
+    } else {
+        gate_desc
     };
 
     // Marker: only the AD102 payload carries a mailbox marker; the other
@@ -700,6 +695,13 @@ fn cmd_synth(args: &[String]) {
 
     if writes.is_empty() && gate.as_deref() != Some("pivot") {
         eprintln!("falcgen synth: the write chain must not be empty");
+        std::process::exit(2);
+    }
+    if gate.is_none() && family == "ad102" && writes.len() != 4 {
+        eprintln!(
+            "falcgen synth: ad102 plain --writes requires exactly 4 writes (got {}); use --gate four/bar1/six for other shapes",
+            writes.len()
+        );
         std::process::exit(2);
     }
     let budget = falcgen::synth::write_budget(&family);
@@ -765,7 +767,15 @@ fn cmd_synth(args: &[String]) {
     println!("payload: {} bytes, sha256 {}", payload.len(), got);
     if let Some(path) = out {
         std::fs::write(&path, &payload).expect("write payload");
-        let manifest = manifest_text(&family, &gate_desc, &writes, marker, proven, &got);
+        let manifest = manifest_text(
+            &family,
+            &gate_desc,
+            &writes,
+            marker,
+            proven,
+            custom_gate_writes,
+            &got,
+        );
         let manifest_path = format!("{path}.manifest.txt");
         std::fs::write(&manifest_path, &manifest).expect("write manifest");
         println!("manifest: {manifest_path}");
@@ -793,6 +803,58 @@ fn cmd_synth(args: &[String]) {
     }
 }
 
+fn parse_hex_u32(raw: &str, what: &str, token: &str) -> Result<u32, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Err(format!("empty {what} in write '{token}'"));
+    }
+    let digits = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "invalid hex {what} '{raw}' in write '{token}'"
+        ));
+    }
+    u32::from_str_radix(digits, 16)
+        .map_err(|_| format!("{what} out of 32-bit range in write '{token}'"))
+}
+
+/// Parse `--writes`: comma-separated `addr=value` pairs in hex (optional
+/// `0x`); a token without `=` means `value=0` (documented shorthand). Never
+/// panics or silently coerces malformed values to zero.
+fn parse_writes(s: &str) -> Result<Vec<(u32, u32)>, String> {
+    if s.trim().is_empty() {
+        return Err("empty write list".into());
+    }
+    let mut out = Vec::new();
+    for (idx, part) in s.split(',').enumerate() {
+        let w = part.trim();
+        if w.is_empty() {
+            return Err(format!("empty write token #{} (stray comma?)", idx + 1));
+        }
+        let (a, v) = match w.split_once('=') {
+            Some((a, v)) => (a, v),
+            None => (w, "0"),
+        };
+        if v.contains('=') {
+            return Err(format!("too many '=' in write '{w}'"));
+        }
+        let addr = parse_hex_u32(a, "address", w)?;
+        let val = parse_hex_u32(v, "value", w)?;
+        out.push((addr, val));
+    }
+    Ok(out)
+}
+
+fn parse_writes_or_exit(s: &str) -> Vec<(u32, u32)> {
+    parse_writes(s).unwrap_or_else(|e| {
+        eprintln!("falcgen synth: --writes: {e}");
+        std::process::exit(2);
+    })
+}
+
 fn parse_gib(s: &str) -> u32 {
     let t = s
         .trim()
@@ -810,6 +872,7 @@ fn manifest_text(
     writes: &[(u32, u32)],
     marker: u32,
     proven: bool,
+    custom_gate_writes: bool,
     sha: &str,
 ) -> String {
     let wl = writes
@@ -853,7 +916,11 @@ fn manifest_text(
         _ => {}
     }
     if !proven {
-        m.push_str("    - UNPROVEN: simulation-validated only; no hardware evidence exists for this construction\n");
+        if custom_gate_writes {
+            m.push_str("    - UNPROVEN: custom --writes operands supplied under a gate lane; the gate grammar's field evidence does not establish this exact chain (simulation-validated only)\n");
+        } else {
+            m.push_str("    - UNPROVEN: simulation-validated only; no hardware evidence exists for this construction\n");
+        }
     }
     m
 }
@@ -1508,5 +1575,58 @@ fn cmd_sim(args: &[String]) {
     }
     if let Some(path) = &out {
         eprintln!("falcgen sim: trace written to {path}");
+    }
+}
+
+#[cfg(test)]
+mod writes_tests {
+    use super::*;
+
+    #[test]
+    fn parse_writes_accepts_hex_and_shorthand() {
+        assert_eq!(
+            parse_writes("0x409650=0xffffffff, 0x1fa828=0").unwrap(),
+            vec![(0x409650, 0xffff_ffff), (0x1fa828, 0)]
+        );
+        assert_eq!(parse_writes("0x10").unwrap(), vec![(0x10, 0)]);
+        assert_eq!(
+            parse_writes("0X00000001=0X00000002").unwrap(),
+            vec![(1, 2)]
+        );
+    }
+
+    #[test]
+    fn parse_writes_rejects_malformed_tokens() {
+        for bad in [
+            "",
+            " ",
+            "0x1=0x2,",
+            ",0x1=0x2",
+            "0x1=0x2,,0x3=0x4",
+            "0x1=0x2=0x3",
+            "0x1=",
+            "=0x2",
+            "zz=1",
+            "0x1=zz",
+            "0x100000000=0",
+            "0x1=0x100000000",
+        ] {
+            assert!(parse_writes(bad).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn manifest_labels_custom_gate_operands_unproven() {
+        let writes = [(0x409650, 0xffff_ffff), (0x1fa828, 0)];
+        let custom = manifest_text(
+            "tu102", "pivot [custom --writes]", &writes, 0, false, true, "deadbeef",
+        );
+        assert!(custom.contains("custom --writes operands supplied under a gate lane"));
+        assert!(custom.contains("UNPROVEN"));
+        let plain = manifest_text(
+            "tu102", "six", &writes, 0, false, false, "deadbeef",
+        );
+        assert!(!plain.contains("custom --writes operands supplied"));
+        assert!(plain.contains("UNPROVEN: simulation-validated only"));
     }
 }
