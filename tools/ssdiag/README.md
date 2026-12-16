@@ -46,6 +46,13 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   override is not mistaken for the factory top. This is the block to attach
   for Code 12 / Code 43 / pre-kernel black-screen reports: the advertised
   demand, the pool, the base alignment and the binding limit in one verdict.
+- POWER (0.8.26, read-only): `CM_DRP_DEVICE_POWER_DATA` (`CM_POWER_DATA`,
+  the same blob Device Manager renders as "Power data"): capabilities bitmask
+  and S0..S5 -> D0..D3 mapping in the POWER block, plus a compact
+  `GPU n power mapping:` inventory line. Example desktop dGPU: S0->D0,
+  S3->D3, S4->D3. The map is the OS-requested device D-state: S4 is full
+  power-off; S3 rail loss additionally needs platform D3cold/`_PR3` (not
+  proven by this map alone).
 - multi-GPU: every NVIDIA Display-class function is dumped (companion
   audio/USB-C functions excluded), `--select` narrows.
 - core/debug block: PMC_BOOT_0, PSTRAPS (decoded BAR1/BAR0/BAR3 sizes),

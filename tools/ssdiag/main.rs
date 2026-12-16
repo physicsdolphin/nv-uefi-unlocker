@@ -1,3 +1,7 @@
+//! ssdiag v0.8.26 (2026-12-16): read-only CM_POWER_DATA readout in the
+//! POWER block / --inventory: the same blob Device Manager shows as
+//! "Power data" (capabilities bitmask + S0..S5 -> D0..D3 mapping), e.g.
+//! S3->D3 / S4->D3 on the desktop dGPU.
 //! ssdiag v0.8.23 (2026-12-03): GA10x fuse/array coverage derived from the
 //! 90hx-vfi MIT bench artifacts, implemented clean-room (the leaked vendor
 //! register header and its JSON derivatives were not used). Read-only additions:
@@ -630,6 +634,8 @@ mod cm {
     pub const CM_DRP_LOCATION_INFORMATION: u32 = 0x0000_000E;
     pub const CM_DRP_BUSNUMBER: u32 = 0x0000_0016;
     pub const CM_DRP_ADDRESS: u32 = 0x0000_001D;
+    // CM_POWER_DATA REG_BINARY property (Device Manager "Power data").
+    pub const CM_DRP_DEVICE_POWER_DATA: u32 = 0x0000_001F;
 
     #[link(name = "cfgmgr32")]
     extern "system" {
@@ -2005,6 +2011,16 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
             println!(
                 "GPU {n} driver: no bound NVIDIA class key (driver not installed / never started this boot?)"
             );
+        }
+        match read_cm_power_data(g.devinst) {
+            Some(pd) => println!(
+                "GPU {n} power mapping: {}; caps={:#010x}",
+                pd_mapping_summary(&pd),
+                pd.capabilities
+            ),
+            None => println!(
+                "GPU {n} power mapping: unknown (CM_DRP_DEVICE_POWER_DATA unreadable)"
+            ),
         }
     }
     println!("===== end inventory =====");
@@ -4804,6 +4820,125 @@ fn dstate(s: u32) -> &'static str {
     }
 }
 
+/// Decoded `CM_POWER_DATA` (CM_DRP_DEVICE_POWER_DATA / 0x1F) - the same
+/// binary blob Device Manager renders under "Power data". x64 layout:
+/// PD_Size@0, PD_MostRecentPowerState@4, PD_Capabilities@8, D1/D2/D3
+/// latency@12/16/20, PD_PowerStateMapping[7]@24..52 (index 0 =
+/// Unspecified, 1..6 = S0..S5), PD_DeepestSystemWake@52.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CmPowerData {
+    size: u32,
+    capabilities: u32,
+    mapping: [u32; 7],
+    deepest_wake: u32,
+}
+
+fn decode_cm_power_data(buf: &[u8]) -> Option<CmPowerData> {
+    if buf.len() < 56 {
+        return None;
+    }
+    let leaf = |off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+    let size = leaf(0);
+    if size < 56 || size as usize > buf.len() {
+        return None;
+    }
+    let mut mapping = [0u32; 7];
+    for (i, v) in mapping.iter_mut().enumerate() {
+        *v = leaf(24 + i * 4);
+    }
+    Some(CmPowerData {
+        size,
+        capabilities: leaf(8),
+        mapping,
+        deepest_wake: leaf(52),
+    })
+}
+
+/// Read-only devnode property read; None when absent/unreadable.
+fn read_cm_power_data(devinst: u32) -> Option<CmPowerData> {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len() as u32;
+    let cr = unsafe {
+        cm::CM_Get_DevNode_Registry_PropertyW(
+            devinst,
+            cm::CM_DRP_DEVICE_POWER_DATA,
+            core::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            0,
+        )
+    };
+    if cr != cm::CR_SUCCESS || len < 56 {
+        return None;
+    }
+    decode_cm_power_data(&buf[..(len as usize).min(buf.len())])
+}
+
+fn pd_state_name(s: u32) -> &'static str {
+    match s {
+        0 => "unspecified",
+        1 => "D0",
+        2 => "D1",
+        3 => "D2",
+        4 => "D3",
+        _ => "?",
+    }
+}
+
+fn pd_caps_summary(caps: u32) -> String {
+    const BITS: [(u32, &str); 9] = [
+        (0x001, "PDCAP_D0_SUPPORTED"),
+        (0x002, "PDCAP_D1_SUPPORTED"),
+        (0x004, "PDCAP_D2_SUPPORTED"),
+        (0x008, "PDCAP_D3_SUPPORTED"),
+        (0x010, "PDCAP_WAKE_FROM_D0_SUPPORTED"),
+        (0x020, "PDCAP_WAKE_FROM_D1_SUPPORTED"),
+        (0x040, "PDCAP_WAKE_FROM_D2_SUPPORTED"),
+        (0x080, "PDCAP_WAKE_FROM_D3_SUPPORTED"),
+        (0x100, "PDCAP_WARM_EJECT_SUPPORTED"),
+    ];
+    let mut names: Vec<&str> = Vec::new();
+    for (bit, name) in BITS {
+        if caps & bit != 0 {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        String::from("none")
+    } else {
+        names.join(",")
+    }
+}
+
+/// `S0->D0 S1->unspecified ... S5->D3` (PD_PowerStateMapping[1..7]).
+fn pd_mapping_summary(pd: &CmPowerData) -> String {
+    let mut out = String::new();
+    for (i, label) in ["S0", "S1", "S2", "S3", "S4", "S5"].iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(&format!("{label}->{}", pd_state_name(pd.mapping[i + 1])));
+    }
+    out
+}
+
+fn print_cm_power_data(devinst: u32) {
+    match read_cm_power_data(devinst) {
+        Some(pd) => {
+            println!(
+                "POWER: card power data: caps={:#010x} ({})",
+                pd.capabilities,
+                pd_caps_summary(pd.capabilities)
+            );
+            println!("POWER: card power mapping: {}", pd_mapping_summary(&pd));
+            println!(
+                "POWER: power-data note: S4->D3 is hibernate full power-off; S3->D3 is the D3 target - rail loss when platform D3cold/_PR3 engages, not proven by this map alone"
+            );
+        }
+        None => println!("POWER: card power data unreadable (CM_DRP_DEVICE_POWER_DATA)"),
+    }
+}
+
 /// POWER section (v0.6.8, read-only): the card's PMCSR and the PMCSR of its
 /// upstream root port. The platform SSDT puts `_PR3` on the PEG ports and
 /// `_OFF` is PERST# + slot-rail-off (docs/evidence/tu106-1f07-acpi-dump/
@@ -4825,6 +4960,7 @@ fn print_power_state(drv: &dyn Phys, devinst: u32, instance: &str, bdf: Option<(
         ),
     };
     println!("{card_msg}");
+    print_cm_power_data(devinst);
 
     let mut parent = 0u32;
     if unsafe { cm::CM_Get_Parent(&mut parent, devinst, 0) } != cm::CR_SUCCESS {
@@ -7652,6 +7788,8 @@ WHAT IT DOES:
          trustworthy link-speed criterion)
        - POWER: card and upstream root-port PMCSR / D-state - the register-side witness of the
          platform _PR3/_OFF rail path
+       - POWER: CM_POWER_DATA system-state -> device-state map (Device Manager "Power data":
+         capabilities + S0..S5 -> D0..D3; S3->D3 / S4->D3 on a desktop dGPU)
        - POWER: RTD3 policy - the per-adapter EnableRuntimePowerManagement driver-key DWORD
          (0 = the driver will not park this card)
   4. unlock verdict: FEAT SS0/SS1 == 0x88888888/0x8 => UNLOCKED (field-proven to persist in
@@ -10112,4 +10250,36 @@ mod tests {
         );
         assert!(hits.iter().all(|&(off, _)| off < 0x0008_0000));
     }
+    #[test]
+    fn cm_power_data_decodes_device_manager_power_data() {
+        // Screenshot layout: caps 0x19 = D0|D3|wake-from-D0; S0->D0,
+        // S1/S2 unspecified, S3/S4/S5 -> D3.
+        let mut b = [0u8; 56];
+        b[0..4].copy_from_slice(&56u32.to_le_bytes());
+        b[4..8].copy_from_slice(&1u32.to_le_bytes()); // most recent D0
+        b[8..12].copy_from_slice(&0x19u32.to_le_bytes());
+        for (i, v) in [0u32, 1, 0, 0, 4, 4, 4].iter().enumerate() {
+            let off = 24 + i * 4;
+            b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let pd = decode_cm_power_data(&b).expect("decode");
+        assert_eq!(pd.size, 56);
+        assert_eq!(pd.capabilities, 0x19);
+        assert_eq!(pd.mapping, [0, 1, 0, 0, 4, 4, 4]);
+        assert_eq!(pd.deepest_wake, 0);
+        assert_eq!(
+            pd_caps_summary(pd.capabilities),
+            "PDCAP_D0_SUPPORTED,PDCAP_D3_SUPPORTED,PDCAP_WAKE_FROM_D0_SUPPORTED"
+        );
+        let map = pd_mapping_summary(&pd);
+        assert_eq!(
+            map,
+            "S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3"
+        );
+        assert!(decode_cm_power_data(&b[..52]).is_none());
+        let mut bad = b;
+        bad[0..4].copy_from_slice(&48u32.to_le_bytes());
+        assert!(decode_cm_power_data(&bad).is_none());
+    }
+
 }
