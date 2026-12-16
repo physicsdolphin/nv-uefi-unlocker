@@ -4342,6 +4342,233 @@ fn rebar_bar1(w: &PhysWindow<'_>) -> Option<(u8, u8, u32)> {
     None
 }
 
+/// Usable framebuffer probe from the mapped BAR0 (same sources as the
+/// loader's strict `rebar = auto` probe): FB_SIZE_MIB (0x0011_83a4) when
+/// readable/plausible, else Turing LOCAL_MEMORY_RANGE (0x0010_0ce0) via
+/// the shared reswin decoder. No SKU-default guess and no TX-family gate:
+/// a card that cannot run the unlock transaction can still be a ReBAR
+/// target.
+struct FbProbe {
+    value: Option<(u32, &'static str, u32)>,
+    turing: bool,
+    fb_raw: u32,
+    lmr_raw: Option<u32>,
+}
+
+fn probe_usable_fb(drv: &dyn Phys, g: &Gpu) -> FbProbe {
+    const FB_SIZE_MIB: u32 = 0x0011_83a4;
+    const LOCAL_MEMORY_RANGE: u32 = 0x0010_0ce0;
+    let poison = |v: u32| v == 0xffff_ffff || (v & 0xffff_0000) == 0xbadf_0000;
+    let Some((_bar0, win, boot0)) = walk_candidates(drv, g) else {
+        return FbProbe {
+            value: None,
+            turing: false,
+            fb_raw: 0xffff_ffff,
+            lmr_raw: None,
+        };
+    };
+    let turing = boot0 != 0
+        && boot0 != 0xffff_ffff
+        && family_of(boot0).is_some_and(|(f, _)| f == "turing");
+    let fb_raw = win.read32(FB_SIZE_MIB);
+    if !poison(fb_raw) && (256..=(1 << 19)).contains(&fb_raw) {
+        return FbProbe {
+            value: Some((fb_raw, "FB_SIZE_MIB", fb_raw)),
+            turing,
+            fb_raw,
+            lmr_raw: None,
+        };
+    }
+    let mut lmr_raw = None;
+    if turing {
+        let lmr = win.read32(LOCAL_MEMORY_RANGE);
+        lmr_raw = Some(lmr);
+        if !poison(lmr) {
+            if let Some((mib, _ecc)) = reswin::decode_turing_local_memory_range(lmr) {
+                return FbProbe {
+                    value: Some((mib, "LOCAL_MEMORY_RANGE", lmr)),
+                    turing,
+                    fb_raw,
+                    lmr_raw,
+                };
+            }
+        }
+    }
+    FbProbe {
+        value: None,
+        turing,
+        fb_raw,
+        lmr_raw,
+    }
+}
+
+/// PCIe ReBAR capability bitmap test: bit `size_idx + 4` marks the
+/// supported aperture rung (same encoding as the loader's guard).
+fn rebar_mask_supports(mask: u32, size_idx: u32) -> bool {
+    size_idx + 4 < 32 && mask & (1u32 << (size_idx + 4)) != 0
+}
+
+/// Pure per-card ReBAR verdict used by --platform-window (kept free of
+/// hardware I/O so the decision table is unit-tested).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RebarAdvice {
+    fb_mib: Option<u32>,
+    fb_source: Option<&'static str>,
+    target_pair: Option<(u8, u8)>,
+    needs_rebar: Option<bool>,
+    supported: Option<bool>,
+    can_rebar: Option<bool>,
+    placement: Option<&'static str>,
+    realloc_hint: Option<&'static str>,
+    place_base: Option<u64>,
+    ceiling_hint: Option<(u64, u64, &'static str)>,
+    limit: Option<reswin::plan::Limit>,
+    best_idx: Option<u8>,
+    recommend_auto: bool,
+    manual: Option<(u8, u8)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rebar_advice(
+    fb: Option<(u32, &'static str)>,
+    cap: Option<(u8, u8, u32)>,
+    bar1_base: u64,
+    current_pool: Option<(reswin::map::Window, reswin::crs::Confidence)>,
+    ceiling: Option<(reswin::map::Window, reswin::crs::Confidence, &'static str)>,
+    used: &[reswin::map::Window],
+    turing: bool,
+) -> RebarAdvice {
+    use reswin::crs::Confidence;
+    let mut out = RebarAdvice {
+        fb_mib: None,
+        fb_source: None,
+        target_pair: None,
+        needs_rebar: None,
+        supported: None,
+        can_rebar: None,
+        placement: None,
+        realloc_hint: None,
+        place_base: None,
+        ceiling_hint: None,
+        limit: None,
+        best_idx: None,
+        recommend_auto: false,
+        manual: None,
+    };
+    let Some((fb_mib, src)) = fb else {
+        return out;
+    };
+    out.fb_mib = Some(fb_mib);
+    out.fb_source = Some(src);
+    let Some((cur_idx, top_idx, mask)) = cap else {
+        out.can_rebar = Some(false);
+        out.limit = Some(reswin::plan::Limit::Unsupported);
+        return out;
+    };
+    let Some((sel, adv)) = reswin::pair_for_vram_mib(fb_mib) else {
+        out.can_rebar = Some(false);
+        return out;
+    };
+    out.target_pair = Some((sel, adv));
+    let cur_size = if cur_idx > 0 {
+        reswin::aperture_from_idx(cur_idx)
+    } else {
+        0
+    };
+    let fb_bytes = u64::from(fb_mib) << 20;
+    out.needs_rebar = if cur_size == 0 {
+        None
+    } else {
+        Some(cur_size < fb_bytes)
+    };
+    if out.needs_rebar == Some(false) {
+        return out;
+    }
+    let supported = rebar_mask_supports(mask, u32::from(sel));
+    out.supported = Some(supported);
+    if !supported {
+        out.can_rebar = Some(false);
+        out.limit = Some(reswin::plan::Limit::Unsupported);
+        return out;
+    }
+    let plan_one = |pools: &[reswin::map::Window],
+                    conf: Confidence,
+                    allow_relocate: bool| {
+        reswin::plan::plan_rung(&reswin::plan::PlanInput {
+            requested_select: sel,
+            requested_adv: adv,
+            bar1_base,
+            current_top_idx: top_idx.max(sel),
+            pools,
+            used,
+            factory_select: 8,
+            factory_adv: 2,
+            turing,
+            confidence: conf,
+            allow_relocate,
+        })
+    };
+    let exact = |p: &reswin::plan::RungPlan| {
+        p.fits && p.select_idx == sel && p.adv_field == adv
+    };
+    let auto_source = src == "FB_SIZE_MIB" || (src == "LOCAL_MEMORY_RANGE" && turing);
+    let accept = |out: &mut RebarAdvice,
+                      placement: &'static str,
+                      realloc: Option<&'static str>,
+                      place_base: Option<u64>,
+                      ceiling_hint: Option<(u64, u64, &'static str)>| {
+        out.can_rebar = Some(true);
+        out.placement = Some(placement);
+        out.realloc_hint = realloc;
+        out.place_base = place_base;
+        out.ceiling_hint = ceiling_hint;
+        out.manual = Some((sel, adv));
+        out.recommend_auto = auto_source && out.needs_rebar == Some(true);
+    };
+
+    let in_place = current_pool.map(|(pool, conf)| {
+        let pools = [pool];
+        plan_one(&pools, conf, false)
+    });
+    if in_place.as_ref().is_some_and(&exact) {
+        accept(&mut out, "in-place", None, None, None);
+        return out;
+    }
+    let move_plan = current_pool.map(|(pool, conf)| {
+        let pools = [pool];
+        plan_one(&pools, conf, true)
+    });
+    if let Some(p) = move_plan.as_ref().filter(|p| exact(p)) {
+        accept(&mut out, "move", Some("shift-only"), p.place_base, None);
+        return out;
+    }
+    if let Some((ceil, conf, src_name)) = ceiling {
+        let pools = [ceil];
+        let p = plan_one(&pools, conf, true);
+        if exact(&p) {
+            accept(
+                &mut out,
+                "expand",
+                Some("best-effort"),
+                p.place_base,
+                Some((ceil.start, ceil.end, src_name)),
+            );
+            return out;
+        }
+        out.limit = Some(p.limit);
+        if p.fits && p.select_idx < sel {
+            out.best_idx = Some(p.select_idx);
+        }
+    } else if let Some(p) = move_plan.as_ref() {
+        out.limit = Some(p.limit);
+        if p.fits && p.select_idx < sel {
+            out.best_idx = Some(p.select_idx);
+        }
+    }
+    out.can_rebar = Some(false);
+    out
+}
+
 /// The Stage A platform preflight's in-OS mirror: parent bridge chain
 /// windows (ECAM truth), DSDT `_CRS` hint, PCI-devnode occupancy, and the
 /// ReBAR ceiling computed by the same `reswin` planner the loader runs.
@@ -4352,20 +4579,20 @@ fn print_platform_window(drv: &dyn Phys, g: &Gpu, occupancy: &[(u64, u64)]) {
         return;
     };
     let (bus, dev, func) = bdf;
-    let (bar1_base, cur_idx, top_idx) = match ecam_page(drv, bdf) {
+    let (bar1_base, cap) = match ecam_page(drv, bdf) {
         Some(w) => {
             let lo = w.read32(0x14);
             let hi = w.read32(0x18);
             let base = ((hi as u64) << 32) | (lo as u64 & 0xffff_fff0);
             match rebar_bar1(&w) {
-                Some((cur, top, _mask)) => (base, cur, top),
+                Some((cur, top, mask)) => (base, Some((cur, top, mask))),
                 None => {
                     println!(
                         "{} {}",
                         tag("PLATFORM-WINDOW:"),
                         yellow("no ReBAR 0x15 cap for BAR1 - nothing to size")
                     );
-                    (base, 0, 0)
+                    (base, None)
                 }
             }
         }
@@ -4377,6 +4604,10 @@ fn print_platform_window(drv: &dyn Phys, g: &Gpu, occupancy: &[(u64, u64)]) {
             );
             return;
         }
+    };
+    let (cur_idx, top_idx) = match cap {
+        Some((cur, top, _mask)) => (cur, top),
+        None => (0, 0),
     };
     let cur_size = if cur_idx > 0 { 1u64 << (cur_idx + 20) } else { 0 };
     let cur_window = if cur_size != 0 && bar1_base != 0 {
@@ -4556,6 +4787,162 @@ fn print_platform_window(drv: &dyn Phys, g: &Gpu, occupancy: &[(u64, u64)]) {
             "low-confidence platform model; treat the ceiling as advisory"
         ),
         reswin::plan::Limit::Tamper | reswin::plan::Limit::BridgeNotContained => {}
+    }
+
+    // Per-card ReBAR decision: does the card need ReBAR to expose its usable
+    // VRAM, can the requested rung fit, should the loader use `rebar = auto`,
+    // and what manual pair should the operator pin when auto is unsuitable?
+    // Deliberately independent of the TX unlock family set: a card that
+    // cannot run TX may still be a ReBAR target.
+    let crs_win = crs_pool.and_then(|(s, e)| reswin::map::Window::new(s, e));
+    let current_pool: Option<(reswin::map::Window, Confidence)> = match chain_pf {
+        Some(w) => Some((w, Confidence::High)),
+        None => crs_win.map(|w| (w, crs_conf)),
+    };
+    let ceiling: Option<(reswin::map::Window, Confidence, &'static str)> =
+        match (chain_pf, crs_win) {
+            (Some(cp), Some(cw))
+                if crs_conf != Confidence::Low && cw.len() > cp.len() =>
+            {
+                Some((cw, crs_conf, "static DSDT _CRS hint"))
+            }
+            _ => None,
+        };
+    let fb_probe = probe_usable_fb(drv, g);
+    let advice = rebar_advice(
+        fb_probe.value.map(|(mib, src, _raw)| (mib, src)),
+        cap,
+        bar1_base,
+        current_pool,
+        ceiling,
+        &used,
+        fb_probe.turing,
+    );
+    let bdf_s = format!("{bus:02x}:{dev:02x}.{func}");
+    match advice.fb_mib {
+        Some(mib) => {
+            let (src, raw) = match fb_probe.value {
+                Some((_, src, raw)) => (src, raw),
+                None => (advice.fb_source.unwrap_or("?"), 0),
+            };
+            let need_s = match advice.needs_rebar {
+                Some(true) => yellow("yes"),
+                Some(false) => green("no"),
+                None => yellow("unknown"),
+            };
+            let live_s = if cur_idx > 0 {
+                format!("{} MiB", cur_size >> 20)
+            } else {
+                String::from("unknown")
+            };
+            let pair_s = match advice.target_pair {
+                Some((s, a)) => format!(
+                    "; target pair {s}/{a} = {} MiB",
+                    reswin::aperture_from_idx(s) >> 20
+                ),
+                None => String::new(),
+            };
+            println!(
+                "{} GPU {bdf_s} usable FB {} MiB ({src} {raw:#010x}) needs_rebar={need_s} (live BAR1 {live_s} vs usable FB {} MiB{pair_s})",
+                tag("PLATFORM-REBAR:"),
+                paint("93", &mib.to_string()),
+                paint("93", &mib.to_string())
+            );
+        }
+        None => {
+            let lmr_s = match fb_probe.lmr_raw {
+                Some(v) => format!(", LOCAL_MEMORY_RANGE {v:#010x}"),
+                None => String::new(),
+            };
+            println!(
+                "{} GPU {bdf_s} usable FB {} (FB_SIZE_MIB {:#010x}{lmr_s}) needs_rebar={} - cannot size target pair or recommend rebar=auto",
+                tag("PLATFORM-REBAR:"),
+                red("unreadable"),
+                fb_probe.fb_raw,
+                yellow("unknown")
+            );
+        }
+    }
+    match cap {
+        None => {
+            println!(
+                "{} GPU {bdf_s} can_rebar={} (device has no ReBAR 0x15 capability); recommend_auto={}",
+                tag("PLATFORM-REBAR:"),
+                red("no"),
+                red("no")
+            );
+        }
+        Some((_, top_idx, mask)) => {
+            if advice.fb_mib.is_some() && advice.needs_rebar != Some(false) {
+                if let Some((sel, adv)) = advice.target_pair {
+                    if advice.supported == Some(false) {
+                        println!(
+                            "{} GPU {bdf_s} can_rebar={} (target rung {sel}/{adv} not advertised in mask {mask:#010x}, top size_idx {top_idx}); recommend_auto={}",
+                            tag("PLATFORM-REBAR:"),
+                            red("no"),
+                            red("no")
+                        );
+                    } else if advice.can_rebar == Some(true) {
+                        let mode = advice.placement.unwrap_or("?");
+                        let realloc = match advice.realloc_hint {
+                            Some("shift-only") => String::from(
+                                " (rebar_realloc = shift-only; zero bridge writes)",
+                            ),
+                            Some("best-effort") => String::from(
+                                " (rebar_realloc = best-effort; bridge-window expansion)",
+                            ),
+                            _ => String::from(" (no rebar_realloc needed)"),
+                        };
+                        let place = advice
+                            .place_base
+                            .map(|b| format!(" at {b:#x}"))
+                            .unwrap_or_default();
+                        let ceil = advice
+                            .ceiling_hint
+                            .map(|(s, e, why)| {
+                                format!(
+                                    "; ceiling {s:#x}-{e:#x} from {why} (static hint only - loader evaluates _CRS at boot)"
+                                )
+                            })
+                            .unwrap_or_default();
+                        let rec = if advice.recommend_auto {
+                            green("yes")
+                        } else {
+                            red("no")
+                        };
+                        let manual = match advice.manual {
+                            Some((s, a)) => format!("rebar = {s}/{a}"),
+                            None => String::from("none"),
+                        };
+                        println!(
+                            "{} GPU {bdf_s} can_rebar={} via {mode}{place}{realloc}{ceil}; recommend_auto={rec}; manual: {manual}",
+                            tag("PLATFORM-REBAR:"),
+                            green("yes")
+                        );
+                    } else if advice.can_rebar == Some(false) {
+                        let lim = advice
+                            .limit
+                            .map(|l| format!("{l:?}"))
+                            .unwrap_or_else(|| String::from("WindowTooSmall"));
+                        let best = advice
+                            .best_idx
+                            .map(|b| {
+                                format!(
+                                    "; best fitting size_idx {b} = {} MiB",
+                                    reswin::aperture_from_idx(b) >> 20
+                                )
+                            })
+                            .unwrap_or_default();
+                        println!(
+                            "{} GPU {bdf_s} can_rebar={} (limit={lim}{best}); recommend_auto={}",
+                            tag("PLATFORM-REBAR:"),
+                            red("no"),
+                            red("no")
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -8192,7 +8579,12 @@ OPTIONS:
   --platform-window READ-ONLY: the Stage A platform preflight's in-OS mirror - parent-chain
                    bridge prefetchable windows (ECAM), PCI devnode occupancy, static DSDT
                    _CRS template hint only (no AML eval), and the ReBAR ceiling the current BAR1 base/pool can host (same reswin
-                   planner as the loader). Use it for Code 12 / Code 43 / no-Above-4G reports
+                   planner as the loader). Also prints per-card PLATFORM-REBAR advice: usable FB
+                   probe (FB_SIZE_MIB / Turing LOCAL_MEMORY_RANGE), whether the GPU needs ReBAR,
+                   can_rebar placement (in-place/move/expand + rebar_realloc hint), whether to
+                   recommend rebar=auto, and the manual `rebar = select/advertise` pair. ReBAR
+                   advice is independent of the TX unlock generation family. Use it for Code 12 /
+                   Code 43 / no-Above-4G reports
   --fuserows[=A-B] WRITE MODE per card: physical fuse-row capture via the guarded ga100-ff-tools
                    read_rows protocol (FUSEADDR row select + FUSECTRL CMD_READ only, latch
                    checks, two passes, original address restored+verified). Range A-B accepts
@@ -10788,6 +11180,138 @@ mod tests {
         );
         assert!(hits.iter().all(|&(off, _)| off < 0x0008_0000));
     }
+    #[test]
+    fn rebar_advice_needs_and_expands_into_static_crs_ceiling() {
+        use reswin::crs::Confidence;
+        use reswin::map::Window;
+        let pool = Window::from_start_len(0xc000_0000, 288 << 20).unwrap();
+        let ceiling = Window::new(0x20_0000_0000, 0x2f_ffff_ffff).unwrap();
+        let used = [
+            Window::new(0xd000_0000, 0xd0ff_ffff).unwrap(),
+            Window::new(0xd200_0000, 0xd201_ffff).unwrap(),
+        ];
+        let a = rebar_advice(
+            Some((8192, "LOCAL_MEMORY_RANGE")),
+            Some((8, 13, 0x0003_fc00)),
+            0xc000_0000,
+            Some((pool, Confidence::High)),
+            Some((ceiling, Confidence::Medium, "static DSDT _CRS hint")),
+            &used,
+            true,
+        );
+        assert_eq!(a.needs_rebar, Some(true));
+        assert_eq!(a.target_pair, Some((13, 7)));
+        assert_eq!(a.supported, Some(true));
+        assert_eq!(a.can_rebar, Some(true));
+        assert_eq!(a.placement, Some("expand"));
+        assert_eq!(a.realloc_hint, Some("best-effort"));
+        assert_eq!(a.place_base, Some(0x20_0000_0000));
+        assert_eq!(a.ceiling_hint, Some((0x20_0000_0000, 0x2f_ffff_ffff, "static DSDT _CRS hint")));
+        assert!(a.recommend_auto);
+        assert_eq!(a.manual, Some((13, 7)));
+    }
+
+    #[test]
+    fn rebar_advice_no_need_when_live_aperture_covers_vram() {
+        let a = rebar_advice(
+            Some((8192, "LOCAL_MEMORY_RANGE")),
+            Some((13, 13, 0x0003_fc00)),
+            0x20_0000_0000,
+            None,
+            None,
+            &[],
+            true,
+        );
+        assert_eq!(a.needs_rebar, Some(false));
+        assert_eq!(a.can_rebar, None);
+        assert!(!a.recommend_auto);
+        assert_eq!(a.manual, None);
+    }
+
+    #[test]
+    fn rebar_advice_refuses_unadvertised_rung() {
+        let a = rebar_advice(
+            Some((12288, "FB_SIZE_MIB")),
+            Some((8, 13, 0x0003_fc00)),
+            0xc000_0000,
+            None,
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(a.target_pair, Some((14, 8)));
+        assert_eq!(a.needs_rebar, Some(true));
+        assert_eq!(a.supported, Some(false));
+        assert_eq!(a.can_rebar, Some(false));
+        assert_eq!(a.limit, Some(reswin::plan::Limit::Unsupported));
+        assert!(!a.recommend_auto);
+        assert_eq!(a.manual, None);
+    }
+
+    #[test]
+    fn rebar_advice_in_place_and_move_modes() {
+        use reswin::crs::Confidence;
+        use reswin::map::Window;
+        let pool = Window::new(0x1_0000_0000, 0x2_ffff_ffff).unwrap();
+        let in_place = rebar_advice(
+            Some((4096, "FB_SIZE_MIB")),
+            Some((8, 13, 0x0003_fc00)),
+            0x1_0000_0000,
+            Some((pool, Confidence::High)),
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(in_place.needs_rebar, Some(true));
+        assert_eq!(in_place.can_rebar, Some(true));
+        assert_eq!(in_place.placement, Some("in-place"));
+        assert_eq!(in_place.realloc_hint, None);
+        assert!(in_place.recommend_auto);
+        assert_eq!(in_place.manual, Some((12, 6)));
+        let moved = rebar_advice(
+            Some((4096, "FB_SIZE_MIB")),
+            Some((8, 13, 0x0003_fc00)),
+            0x2000_0000,
+            Some((pool, Confidence::High)),
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(moved.can_rebar, Some(true));
+        assert_eq!(moved.placement, Some("move"));
+        assert_eq!(moved.realloc_hint, Some("shift-only"));
+        assert_eq!(moved.place_base, Some(0x1_0000_0000));
+        assert!(moved.recommend_auto);
+    }
+
+    #[test]
+    fn rebar_advice_no_room_or_no_cap() {
+        use reswin::crs::Confidence;
+        use reswin::map::Window;
+        let pool = Window::from_start_len(0x1_0000_0000, 288 << 20).unwrap();
+        let no_room = rebar_advice(
+            Some((8192, "LOCAL_MEMORY_RANGE")),
+            Some((8, 13, 0x0003_fc00)),
+            0x1_0000_0000,
+            Some((pool, Confidence::High)),
+            None,
+            &[],
+            true,
+        );
+        assert_eq!(no_room.can_rebar, Some(false));
+        assert_eq!(no_room.limit, Some(reswin::plan::Limit::WindowTooSmall));
+        assert!(!no_room.recommend_auto);
+        assert_eq!(no_room.manual, None);
+        let no_cap = rebar_advice(Some((8192, "FB_SIZE_MIB")), None, 0, None, None, &[], false);
+        assert_eq!(no_cap.can_rebar, Some(false));
+        assert_eq!(no_cap.recommend_auto, false);
+        assert_eq!(no_cap.manual, None);
+        let unknown = rebar_advice(None, None, 0xc000_0000, None, None, &[], false);
+        assert_eq!(unknown.needs_rebar, None);
+        assert_eq!(unknown.can_rebar, None);
+        assert!(!unknown.recommend_auto);
+    }
+
     #[test]
     fn cm_power_data_decodes_device_manager_power_data() {
         // Screenshot layout: caps 0x19 = D0|D3|wake-from-D0; S0->D0,

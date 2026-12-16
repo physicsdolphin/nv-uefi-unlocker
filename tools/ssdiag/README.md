@@ -45,7 +45,17 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   control aperture / current BAR1 base/pool can host - computed by the same
   `reswin` planner the loader runs. The plan starts from the live control
   `size_idx`; the stock cap list is printed separately so a boot-time
-  override is not mistaken for the factory top. This is the block to attach
+  override is not mistaken for the factory top. Per card it also emits
+  `PLATFORM-REBAR:` advice: usable framebuffer from the same strict probe
+  the loader's `rebar = auto` uses (`FB_SIZE_MIB`, else Turing
+  `LOCAL_MEMORY_RANGE`; no SKU-default guess), whether the card needs
+  ReBAR (live BAR1 aperture smaller than usable FB), whether the target
+  rung is advertised and can fit (in-place / move inside the live parent
+  window / expand into the static DSDT `_CRS` ceiling, with the minimal
+  `rebar_realloc` hint), whether to recommend `rebar = auto`, and the
+  manual `rebar = <select>/<advertise>` pair. ReBAR advice is independent
+  of the TX unlock generation table: a card that cannot run the unlock
+  transaction can still be a ReBAR target. This is the block to attach
   for Code 12 / Code 43 / pre-kernel black-screen reports: the advertised
   demand, the pool, the base alignment and the binding limit in one verdict.
 - POWER (0.8.26, read-only): `CM_DRP_DEVICE_POWER_DATA` (`CM_POWER_DATA`,
