@@ -30,20 +30,28 @@ use reswin::plan::{decide_arm, plan_rung, ArmDecision, Limit, PlanInput, RungPla
 use reswin::{best_static_crs, FOUR_GIB};
 
 #[derive(Clone, Copy)]
-struct Bridge {
-    seg: usize,
-    bus: usize,
-    dev: usize,
-    fun: usize,
-    primary: u8,
-    secondary: u8,
-    subordinate: u8,
-    prefetch: Option<Window>,
+pub(crate) struct Bridge {
+    pub(crate) seg: usize,
+    pub(crate) bus: usize,
+    pub(crate) dev: usize,
+    pub(crate) fun: usize,
+    pub(crate) handle: uefi::Handle,
+    pub(crate) primary: u8,
+    pub(crate) secondary: u8,
+    pub(crate) subordinate: u8,
+    pub(crate) prefetch: Option<Window>,
+    pub(crate) mem: Option<Window>,
 }
 
 impl Bridge {
     fn covers(&self, bus: u8) -> bool {
         bus >= self.secondary && bus <= self.subordinate
+    }
+
+    /// Same device (segment/bus/dev/fun) - used to keep the placement's
+    /// avoid-set from containing the parent itself.
+    fn same_loc(&self, other: &Bridge) -> bool {
+        self.seg == other.seg && self.bus == other.bus && self.dev == other.dev && self.fun == other.fun
     }
 }
 
@@ -67,19 +75,43 @@ fn prefetch_window(pci: &PciIo) -> Option<Window> {
     )
 }
 
-struct Scan {
-    used: Vec<Window>,
-    bridges: Vec<Bridge>,
+pub(crate) struct Scan {
+    pub(crate) used: Vec<Window>,
+    pub(crate) bridges: Vec<Bridge>,
+    /// Every endpoint memory BAR with its owner (for the Stage B sibling
+    /// relocation: the dance needs the config offset + width + PciIo of
+    /// each behind-the-parent BAR it moves).
+    pub(crate) bars: Vec<BarEntry>,
 }
 
-fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
+/// One endpoint memory BAR as the scan saw it.
+#[derive(Clone, Copy)]
+pub(crate) struct BarEntry {
+    pub(crate) seg: usize,
+    pub(crate) bus: usize,
+    pub(crate) dev: usize,
+    pub(crate) fun: usize,
+    pub(crate) handle: uefi::Handle,
+    /// Config offset of the address-low register (0x10..0x24), resolved
+    /// against the LIVE config dwords - the EFI bookkeeping index is NOT
+    /// the config dword index on every firmware (Z170-A round 3: fn2's
+    /// second BAR was booked at idx2 -> naive 0x18, the live register is
+    /// 0x1c; the dance wrote an empty slot and the readback refused).
+    pub(crate) off_lo: u32,
+    /// 64-bit BAR (the dword at +4 is the address high half).
+    pub(crate) g64: bool,
+    pub(crate) win: Window,
+}
+
+pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
     let mut used = Vec::new();
     let mut bridges = Vec::new();
+    let mut bars = Vec::new();
     let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
         Ok(h) => h,
         Err(e) => {
             info!("PLATFORM-SCAN: locate_handle_buffer failed: {:?}", e.status());
-            return Scan { used, bridges };
+            return Scan { used, bridges, bars };
         }
     };
     for handle in handles.iter() {
@@ -114,7 +146,8 @@ fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
             if let Some(w) = prefetch {
                 used.push(w);
             }
-            if let Some(w) = mem_window(&pci) {
+            let mem = mem_window(&pci);
+            if let Some(w) = mem {
                 used.push(w);
             }
             bridges.push(Bridge {
@@ -122,44 +155,103 @@ fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                 bus,
                 dev,
                 fun,
+                handle: *handle,
                 primary,
                 secondary,
                 subordinate,
                 prefetch,
+                mem,
             });
             continue;
         }
-        // Endpoint: logical BARs via the firmware's GetBarAttributes
-        // bookkeeping (read-only; works even if config has gone dead).
+        // Endpoint: the BAR map from the firmware's GetBarAttributes
+        // bookkeeping (host-side POST state, read-only; survives a reset
+        // device's dead config). The bookkeeping is LOGICAL-BAR indexed
+        // exactly like EDK2's PciParseBar loop (one probed index per
+        // logical BAR; 64-bit pair consumes 2 config dwords, an empty
+        // slot 1) - so derive the config offset by walking the same
+        // way, starting at 0x10. Do NOT use the index as an offset
+        // (round-3 field: fn2's second BAR is logical idx 2 = config
+        // 0x1c, not 0x18) and do NOT match against the live base: the
+        // SBR resets the sibling functions' BARs to base 0 and only the
+        // target function is restored from the claim baseline (round-4
+        // field: base matching failed for fn1..fn3, behind-BARs 1).
+        // Every logical index is probed: the old "skip the high dword"
+        // walk dropped the GPU's own BAR3 (logical idx 2 right behind
+        // the 64-bit BAR1).
+        let mut off = 0x10u32;
         let mut i = 0u8;
-        while i < 6 {
+        while i < 6 && off <= 0x24 {
+            let mut advance = 4u32;
             if let Some((res_type, base, len, gran)) = pci.get_bar_attributes(i) {
+                if gran == 64 {
+                    advance = 8;
+                }
                 if res_type == 0 && base != 0 && len != 0 {
                     if let Some(w) = Window::from_start_len(base, len) {
+                        // Soft sanity: the live register at the derived
+                        // offset must at least carry the right BAR class
+                        // bits (SBR zeroes the base but keeps type bits).
+                        let live = pci.config_read_u32(off);
+                        let type_ok = if gran == 64 {
+                            live & 1 == 0 && (live >> 1) & 3 == 2
+                        } else {
+                            live & 1 == 0
+                        };
+                        if !type_ok {
+                            info!(
+                                "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> off \
+                                 {off:#x} live dword {live:#010x} has an unexpected type - \
+                                 walk/bookkeeping mismatch? proceeding on the bookkeeping",
+                                w.start, w.end, bus, dev, fun
+                            );
+                        }
                         // The target BAR1 is being replaced by the plan; its
                         // current range must not make the new aperture look
-                        // occupied.
-                        let is_target = target_bar1 == Some(w)
-                            && seg == target.seg
+                        // occupied. Window equality against the claim range,
+                        // or the resolved 0x14 register on the target
+                        // function (belt and suspenders for bookkeeping
+                        // length mismatches).
+                        let on_target = seg == target.seg
                             && bus == target.bus
                             && dev == target.dev
                             && fun == target.fun;
+                        let is_target = on_target && (target_bar1 == Some(w) || off == 0x14);
                         if !is_target {
                             used.push(w);
+                            info!(
+                                "PLATFORM-SCAN: BAR [{:#x},{:#x}] at {:02x}:{:02x}.{} -> cfg off \
+                                 {:#x} ({} bit)",
+                                w.start,
+                                w.end,
+                                bus,
+                                dev,
+                                fun,
+                                off,
+                                if gran == 64 { "64" } else { "32" }
+                            );
+                            bars.push(BarEntry {
+                                seg,
+                                bus,
+                                dev,
+                                fun,
+                                handle: *handle,
+                                off_lo: off,
+                                g64: gran == 64,
+                                win: w,
+                            });
                         }
                     }
                 }
-                if gran == 64 {
-                    i += 1;
-                }
             }
+            off += advance;
             i += 1;
         }
     }
-    Scan { used, bridges }
+    Scan { used, bridges, bars }
 }
 
-fn chain_for(bridges: &[Bridge], bus: u8) -> Vec<Bridge> {
+pub(crate) fn chain_for(bridges: &[Bridge], bus: u8) -> Vec<Bridge> {
     let mut chain = Vec::new();
     let mut cur = bus;
     for _ in 0..16 {
@@ -177,7 +269,7 @@ fn chain_for(bridges: &[Bridge], bus: u8) -> Vec<Bridge> {
     chain
 }
 
-fn effective_pool(chain: &[Bridge]) -> Option<Window> {
+pub(crate) fn effective_pool(chain: &[Bridge]) -> Option<Window> {
     let mut pool: Option<Window> = None;
     for b in chain {
         let Some(w) = b.prefetch else {
@@ -197,7 +289,7 @@ fn effective_pool(chain: &[Bridge]) -> Option<Window> {
 
 /// ACPI `_CRS` hint: scan the DSDT and every SSDT. The result is logged
 /// with a confidence; it never overrides config-space windows.
-fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::String) {
+pub(crate) fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::String) {
     use crate::acpi_dump::{find_rsdp, read_u32, read_u64};
     let Some(rsdp) = find_rsdp() else {
         return (Confidence::Low, None, alloc::string::String::from("no RSDP"));
@@ -289,6 +381,26 @@ fn crs_hint(bus: u8) -> (Confidence, Option<Window>, alloc::string::String) {
         Some(c) => {
             let mut note = alloc::string::String::new();
             note.push_str(if c.method { "method" } else { "name" });
+            // Descriptor shape so an empty pool is diagnosable (the #335
+            // board parses as Medium/name with NO prefetchable window -
+            // the parse worked, the table really does not declare one):
+            // how many memory descriptors, how many prefetchable.
+            let mem_total = c
+                .resources
+                .iter()
+                .filter(|r| matches!(r.res_type, reswin::desc::ResType::Memory))
+                .count();
+            let pref_total = c
+                .resources
+                .iter()
+                .filter(|r| {
+                    matches!(r.res_type, reswin::desc::ResType::Memory)
+                        && matches!(r.mem, reswin::desc::MemKind::Prefetch)
+                })
+                .count();
+            note.push_str(&alloc::format!(
+                ", {mem_total} mem / {pref_total} prefetchable descriptor(s)"
+            ));
             let wins = prefetch64_windows(&c);
             let pool = wins.into_iter().max_by_key(|w| w.len());
             (c.confidence, pool, note)
@@ -340,7 +452,7 @@ fn classify_hint(plan: &RungPlan) {
 /// the OS arbiter can grow into. Prefetchable memory descriptors are used
 /// when present (ACPI QWord type-specific bit 1), otherwise every memory
 /// range is kept.
-fn root_bridge_pools(seg: usize) -> Vec<Window> {
+pub(crate) fn root_bridge_pools(seg: usize) -> Vec<Window> {
     use uefi::proto::pci::configuration::ResourceRangeType;
     use uefi::proto::pci::root_bridge::PciRootBridgeIo;
 
@@ -396,6 +508,70 @@ fn root_bridge_pools(seg: usize) -> Vec<Window> {
         pools = merge_windows(&any);
     }
     pools
+}
+
+/// Everything the Stage B executor (rebar_place) needs from one live
+/// scan, taken inside the claimed window so the values are what the
+/// hardware shows NOW (the Stage A preflight snapshot is pre-claim).
+pub(crate) struct PlacementScan {
+    /// Upstream bridge chain, immediate parent first (chain_for order).
+    pub(crate) chain: Vec<Bridge>,
+    /// Occupancy for placement: every endpoint BAR and bridge window
+    /// (target BAR1 excluded, ancestor-chain windows excluded - the pool
+    /// is not an occupant of itself), merged.
+    pub(crate) used: Vec<Window>,
+    /// Sibling bridge prefetch windows the expansion must not overlap.
+    pub(crate) avoid: Vec<Window>,
+    /// Endpoint BARs currently inside the parent PF window (the planner's
+    /// keep/reloc set): the entries `plan_placement` may relocate when the
+    /// host decode is disjoint around the move.
+    pub(crate) behind_bars: Vec<BarEntry>,
+    /// EFI root-bridge descriptors (allocations, not capacity).
+    pub(crate) host_pools: Vec<Window>,
+    /// `_CRS` hint (confidence + best prefetchable pool).
+    pub(crate) crs_conf: Confidence,
+    pub(crate) crs_pool: Option<Window>,
+}
+
+/// One live scan for the Stage B placement. `target_bar1` is the range
+/// the placement replaces (excluded from occupancy, exactly like the
+/// Stage A planner input).
+pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> PlacementScan {
+    let scan = scan(gpu, target_bar1);
+    let chain = chain_for(&scan.bridges, gpu.bus as u8);
+    // The pool is the immediate parent's prefetchable window (the
+    // intersection for deeper chains); the ancestor windows themselves
+    // must NOT count as occupancy inside it - free_holes would subtract
+    // the pool from itself and report no space at all.
+    let pool = effective_pool(&chain);
+    let used: Vec<Window> = {
+        let ancestor: Vec<Option<Window>> = chain.iter().map(|b| b.prefetch).collect();
+        scan.used
+            .iter()
+            .copied()
+            .filter(|w| !ancestor.iter().flatten().any(|a| a == w))
+            .collect()
+    };
+    let avoid: Vec<Window> = scan
+        .bridges
+        .iter()
+        .filter(|b| chain.first().is_some_and(|p| !p.same_loc(b)))
+        .flat_map(|b| [b.prefetch, b.mem])
+        .flatten()
+        .collect();
+    // The behind set: endpoint BARs inside the parent PF window. A PF
+    // window only serves its own secondary bus, so anything decoding
+    // inside it lives behind this parent - exactly the entries the
+    // planner may relocate into the new window.
+    let behind_bars: Vec<BarEntry> = scan
+        .bars
+        .iter()
+        .filter(|b| pool.is_some_and(|p| b.win.overlaps(&p)))
+        .copied()
+        .collect();
+    let host_pools = root_bridge_pools(gpu.seg);
+    let (crs_conf, crs_pool, _note) = crs_hint(gpu.bus as u8);
+    PlacementScan { chain, used, avoid, behind_bars, host_pools, crs_conf, crs_pool }
 }
 
 /// Run the read-only preflight for one GPU. Returns the arm decision; the

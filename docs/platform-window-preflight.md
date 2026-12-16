@@ -179,15 +179,92 @@ limit=Fragmented`——预检 `enforce` 若在那一轮生效会误杀已证配�
 - Stage A 零 GPU 写；默认路径不搬 BAR、不写桥窗口。
 - 不在硬件/固件不解码的平台上"造出"64G 窗口；只诊断并拒绝。
 
-## 8. Stage B（门控写，未实现）
+## 8. Stage B（门控写，2026-12-16 实现，`loader/src/rebar_place.rs`）
 
-仅在预检高置信度找到**已存在的 64-bit prefetch 窗口内的对齐空洞**时执行；
-不写 host bridge/RC/ACPI。顺序按 GpuMMIOFix/barfix：暂存原值 → 关 GPU
-COMMAND MEM/BME → 写父桥 prefetch base/limit(+upper) → 写 ReBAR control →
-写 BAR1 base → 逐项读回 → 开 decode；任一步失败回滚全部原值并重读，
-回滚失败则停机不进 Windows。marker `\tx-rebar-place.txt` / `rebar_place`。
-D#324 的边界不变：无窗口/低基址仍拒绝。**这不是推荐路径**——正确层是
-VBIOS/BIOS；Stage B 只是"窗口已存在"的现场实验臂。
+触发证据 = issue #335（ASUS Z390-A + RTX 2070）：BAR1 基址 `0x4050000000`
+（仅 256M 对齐），父根口 00:01.0 PF 窗口 `[0x4050000000, 0x40ffffffff]`
+（2.75 GiB，内含 BAR3 32M@`0x4060000000` + USB fn 两个 64-bit BAR@
+`0x4062000000/0x4062040000`）。现场钉死两条规则：
+
+- **containment 判据**：target ≥9 时硬件把解码窗 floor 到窗口起点之下
+  （9/7→`0x4040000000`、11/9→`0x4000000000`），CHAIN/早靴硬死锁（Caps Lock
+  灭，ultrafast 也死）；8/x（不 floor）能进系统但 select=厂值+广告超域
+  = GSP-RM tamper Code 43。**该板在旧管线下没有任何可用 ReBAR 档**；
+- **窗口尾部现成整除解**：空闲区 `[0x4062100000, 0x40ffffffff]` 内含
+  2G 对齐整 2 GiB `[0x4080000000, 0x40ffffffff]`——**上移基址即可包含，
+  1G/2G 档根本不用碰桥寄存器**。
+
+### 决策层（`reswin::plan::plan_placement`，宿主可测）
+
+三层优先：`InPlace`（现基址已对齐+包含+无占用重叠→只写 pair）→
+`Move`（现有窗口内 size 对齐空洞→搬 BAR1，**零桥写**；#335 板
+9/10/11 档全走这层）→ `Expand`（ceiling 内取对齐基址，窗口扩为
+{须保留的窗内占用} ∪ {新孔径} 的 hull，1MiB 粒度外舍；不得吞并窗外
+占用/兄弟桥窗口，不得越 ceiling）。`ceiling = None` 一律拒绝扩窗
+（fail-closed：EFI 描述符是已分配值不是容量，Z170-A 289M 教训；
+CSMWrap 后-EBS 搬移在 `_CRS` 之外 = Win7-11 全灭 A5 的先例）。
+
+### 执行层（舞步，在 SBR 后、XVE pair **前**）
+
+顺序模板 GpuMMIOFix/barfix/Linux `pci_bridge_write_mmio_pref`：
+**暂存**（GPU cmd/BAR1 lo-hi/桥 cmd/PF `0x24/0x26/0x28/0x2c`，双读稳定校验）
+→ GPU cmd 清 MEM|BME →（扩窗：桥 cmd 清 MSE → **disable-first** 写窗
+`0x2c←0` → `0x24` 低双字 → `0x28`/`0x2c` upper → 读回解码比对 → 桥 cmd 复原）
+→ 写 BAR1（**先高后低**，低双字保留 type/flags nibble）→ 精确读回
+→ GPU cmd 复原 → BAR0[0] PMC_BOOT_0 MMIO 见证 + 活体窗口 containment 复算。
+每写先打原值（挂死留前态）；**任一步失败 = 逆序全量回滚并逐项读回验证，
+回滚验证失败停机不进 Windows**（断电恢复，同会话不重试）。
+
+舞步放在 pair 前的意义：pair 读到的已是新基址，floor 守卫自然通过，
+**尺寸选择写永不制造越窗解码——连瞬态都没有**（旧管线"先选尺寸后
+floor"的顺序在 pair 与交棒之间留了一个越窗解码态）。
+
+### 配置面（三层门控，默认全关）
+
+| 键 | 层 |
+|---|---|
+| `rebar_place` / `\tx-rebar-place.txt` | move 档：现有窗口内放置 |
+| `rebar_expand`（ini-only） | 扩窗档：ceiling = EFI 描述符 ∩ High 置信 `_CRS`（保守欠扩） |
+| `rebar_place_at = <hex>/<hex>`（ini-only） | 钉死 ceiling（只钉 `ssdiag --platform-window` 实测池）；隐含前两档 |
+
+拒绝（无合法放置/多层链扩窗/几何不变）= **整臂零 XVE 写**，
+`rebar_then_tx` 事务照常继续（与 Stage A enforce 同语义）。
+D#324 边界不变：低基址/无窗口/无 ceiling 仍拒绝。
+
+### 与明交棒/S4 的关系（bench 验证路线）
+
+现状配方靠 **Windows 重仲裁**把 BAR 搬到高位（Z170-A：EFI 窗口 288M →
+Windows 池 64G 交付 32G）——重仲裁窗口期即明交棒死点（旧管线下
+rebar-gop 后 100% 挂在登录界面）。Stage B + 钉死 ceiling 把终态直接在
+EFI 时放好（如 bench：`rebar_place_at = 0x2000000000/0x1000000000` +
+`rebar = 15/9` → BAR1/窗口 = `[0x2000000000, 0x27ffffffff]`）；MS 实测
+pci.sys "子设备放得下就信任现状、从不主动扩窗"——Windows 不再重仲裁，
+明交棒与 S4 的"看似健康即跳过修复"路径拿到的是真正健康的状态。
+bench 序列：暗交棒 32G 高位 → 明交棒（rebar-gop）→ S4 循环；
+#335 reporter 序列：`rebar = 9/7` 起步 → `10/9`/`11/9`（Move 档，
+零桥写）。**这不是推荐默认路径**——正确层仍是 VBIOS/BIOS；
+Stage B 是"窗口已存在/已实测"的现场实验臂。
+
+### 台架实锤（2026-12-16，Z170-A + TU106，v2.2.4-place.5）
+
+6 轮现场迭代（证据 [rebar-place-bench-1216](../evidence/rebar-place-bench-1216/README.md)）：
+轮 1 planner v1 拒绝（无合法放置）→ 轮 2 跨 fn 拒绝 → 轮 3 兄弟 BAR
+偏移写错、逆序回滚逐项读回 OK 零写终态 → 轮 4 SBR 洗掉兄弟 fn 配置
+致 provenance 拒绝（修复=EDK2 `PciParseBar` 逻辑 walk）→ **轮 5 暗交棒
+32G 成功**（扩窗 `[0x2000000000,0x28020fffff]`，BAR1→`0x2000000000`，
+3 兄弟 BAR 同迁）→ **轮 6 明交棒 32G 成功**（同一枚二进制 + `rebar_gop`）。
+
+- **明交棒配方**：`rebar_place_at` + `rebar_then_tx` + **`rebar_gop`**
+  （`reconnect = on` 保留；单开 `reconnect = on` 在 `rebar_then_tx` 下是
+  空转——rebar 臂先断开了固件 GOP 子句柄，tx claim 的
+  `target_gop_seen=false` 让 tx 尾重建被守卫跳过）。
+- **实锤**：在 UEFI 里配好正确的 BAR 基址/父口窗口后，Windows 直接
+  采用（设备管理器 `2000000000-27FFFFFFFF`），不再触发重仲裁——
+  本机有史以来第一个 32G 明交棒成功。
+- 明交棒轮显示时序（owner 核对，一次成功）：亮屏 → 第一次灭（rebar
+  活动 + 首个 native-GOP 重建）→ 瞬间亮屏 → 第二次灭（解锁事务 claim
+  断连）→ 亮屏转圈进系统；`POST-GOP` 读回解锁完好（FEAT_PLM=`0xffffffff`、
+  SS0/SS1、canary intact）。
 
 ## 9. Stage C（研究，独立门控）
 
@@ -230,7 +307,9 @@ locked、硬件不解码、Windows 拒绝——此时文档给 ReBarUEFI/UEFIPat
   `docs/evidence/tu106-rebar-10-9-dual-1210/`。
 - QEMU/OVMF 负控：无 NVIDIA 设备 → 全日志 **0 条 `PLATFORM-` 行**、正常枚举并进入
   链载路径；证据 `docs/evidence/platform-window-qemu-smoke/`。
-- 待做：Stage B 的 A/B 实机轮（门控，用户确认后另行）。
+- Stage B 实机（2026-12-16）：Z170-A + TU106 6 轮台架、暗/明交棒 32G 均成功，
+  证据 `docs/evidence/rebar-place-bench-1216/`；待做 S4 循环验证与 #335
+  reporter 序列（`rebar = 9/7` 起）。
 
 ## 12. 证据索引
 
@@ -239,4 +318,10 @@ locked、硬件不解码、Windows 拒绝——此时文档给 ReBarUEFI/UEFIPat
 - `docs/community-reports.md` #315、D#211
 - `reference/gpu-unlock-bar1/docs/bar1-64g-report.md`
 - `sim/tests/platform_window.rs`（12 场景）、`reswin/src/plan.rs` 单测
+- `sim/tests/rebar_place.rs`（7 场景，Stage B journal/containment 不变量）、
+  `reswin/src/plan.rs::plan_placement` 单测（#335/Z170-A/D#324/拒绝矩阵）
+- `docs/evidence/rebar-place-ovmf-1216/`（Stage B OVMF 负控：无靶惰性 +
+  ini 坏值拒跑；v2.2.4-place.1）
+- `docs/evidence/rebar-place-bench-1216/`（Stage B Z170-A 台架 6 轮：
+  4 拒绝/回滚 → 暗交棒 32G → 明交棒 32G 首次成功；v2.2.4-place.5）
 - `docs/evidence/platform-window-qemu-smoke/`（QEMU/OVMF 负控）

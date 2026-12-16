@@ -339,6 +339,15 @@ pub struct Resolved {
     pub acpi_patch: Option<AcpiTier>,
     /// Stage B experimental arm: allow in-window BAR/bridge placement.
     pub rebar_place: bool,
+    /// Stage B expansion tier (ini-only by design: the parent-bridge
+    /// window write is a bigger surface than the `\tx-rebar-place.txt`
+    /// move tier, so it stays off the marker-file fast path).
+    pub rebar_expand: bool,
+    /// Operator-asserted Stage B ceiling pool `<hexbase>/<hexlen>`
+    /// (ini-only; implies the place+expand arms). Only pin a window
+    /// proven in-system (`ssdiag --platform-window`) - asserting decode
+    /// the hardware does not have places BAR1 into a black hole.
+    pub rebar_place_at: Option<(u64, u64)>,
     /// Diagnostic: force-skip the tx-rebar divisibility/floor guard
     /// (`\tx-rebar-force.txt`). This includes the D#324 floor==0 shape;
     /// a hang means power-off, never a same-session retry.
@@ -382,6 +391,10 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_then_tx" => &["\\tx-rebar-then-tx.txt"],
         "rebar_fit" => &["\\tx-rebar-fit-enforce.txt"],
         "rebar_place" => &["\\tx-rebar-place.txt"],
+        // Ini-only arms on purpose (the agitate_stage precedent): no
+        // marker-file fast path for the expansion surface.
+        "rebar_expand" => &[],
+        "rebar_place_at" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
@@ -459,6 +472,33 @@ fn num_value(e: &Entry, min: u64, max: u64, errs: &mut Vec<String>) -> Option<u6
             None
         }
     }
+}
+
+/// `rebar_place_at = <hexbase>/<hexlen>` (e.g. `0x2000000000/0x800000000`
+/// = a 32 GiB pool at 128 GiB): the operator-asserted host-decode pool
+/// that bounds Stage B expansion when the EFI-readable descriptors are
+/// allocations, not capacity (the Z170-A 289 MiB lesson). Both sides hex
+/// with the 0x prefix - a decimal 64-bit address is too easy to misread.
+fn parse_place_at(v: &str, line: u32, errs: &mut Vec<String>) -> Option<(u64, u64)> {
+    let mut bad = |why: &str| {
+        errs.push(format!(
+            "{INI_PATH} line {line}: rebar_place_at wants '<hexbase>/<hexlen>' (0x-prefixed, e.g. 0x2000000000/0x800000000), got '{v}' - {why}"
+        ));
+    };
+    let Some((b, l)) = v.split_once('/') else {
+        bad("no '/' separator");
+        return None;
+    };
+    let hex = |s: &str| s.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok());
+    let (Some(base), Some(len)) = (hex(b), hex(l)) else {
+        bad("hex parse failed");
+        return None;
+    };
+    if base == 0 || len == 0 || base.checked_add(len.saturating_sub(1)).is_none() {
+        bad("zero or overflowing range");
+        return None;
+    }
+    Some((base, len))
 }
 
 /// Validate the parsed entries against the arm schema and detect
@@ -564,6 +604,11 @@ pub fn resolve(
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_place" => r.rebar_place = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_expand" => r.rebar_expand = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_place_at" => {
+                r.rebar_place_at = need_value(e, &mut errs)
+                    .and_then(|v| parse_place_at(v, e.line, &mut errs));
+            }
             "rebar_force" => r.rebar_force = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_fit" => {
                 r.rebar_fit = enum_value(e, &["log", "enforce"], &mut errs).map(|s| match s {
@@ -908,6 +953,33 @@ mod tests {
         assert!(!resolve_err("rebar_fit = maybe").is_empty());
         assert!(!resolve_err("rebar_place = perhaps").is_empty());
         assert!(!resolve_err("rebar_force = perhaps").is_empty());
+    }
+
+    #[test]
+    fn rebar_expand_and_place_at_shapes() {
+        // rebar_expand: ini-only boolean tier (no marker fast path).
+        assert!(resolve_ok("rebar_expand").rebar_expand);
+        assert!(resolve_ok("rebar_expand = true").rebar_expand);
+        assert!(!resolve_ok("rebar_expand = false").rebar_expand);
+        assert!(!resolve_err("rebar_expand = perhaps").is_empty());
+        assert_eq!(markers_for("rebar_expand"), &[] as &[&str]);
+        // rebar_place_at: pinned ceiling pool, hex/hex with 0x required.
+        assert_eq!(
+            resolve_ok("rebar_place_at = 0x2000000000/0x800000000").rebar_place_at,
+            Some((0x2000_0000_00, 0x8_0000_0000))
+        );
+        assert_eq!(
+            resolve_ok("rebar_place_at = 0x4000000000/0x100000000").rebar_place_at,
+            Some((0x4000_0000_00, 0x1_0000_0000))
+        );
+        assert_eq!(resolve_ok("rebar = read").rebar_place_at, None);
+        assert_eq!(markers_for("rebar_place_at"), &[] as &[&str]);
+        // decimal / missing 0x / missing side / zero / overflow: refusals
+        assert!(!resolve_err("rebar_place_at = 2000000000/800000000").is_empty());
+        assert!(!resolve_err("rebar_place_at = 0x2000000000").is_empty());
+        assert!(!resolve_err("rebar_place_at = 0x0/0x1000").is_empty());
+        assert!(!resolve_err("rebar_place_at = 0xffffffffffffffff/0x10").is_empty());
+        assert!(!resolve_err("rebar_place_at").is_empty());
     }
 
     #[test]

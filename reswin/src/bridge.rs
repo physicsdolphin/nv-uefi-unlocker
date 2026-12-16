@@ -53,6 +53,34 @@ pub fn prefetch_window(
     usable(base, limit)
 }
 
+/// Inverse of [`prefetch_window`]: the register image (base/limit low
+/// dwords at `0x24`, uppers at `0x28`/`0x2c`) that programs `win`.
+///
+/// Window registers are 1 MiB granular in both directions: the base must
+/// be 1 MiB aligned and the limit must end at `..f_ffff` - anything else
+/// is not representable and returns `None` (the caller refuses rather
+/// than silently moving the window it was asked for). The 64-bit support
+/// flag in the low nibble is read-only, so the encoder writes zeros
+/// there; the decode masks the nibble, making the round-trip exact.
+pub fn encode_prefetch_window(win: Window) -> Option<(u16, u16, u32, u32)> {
+    if win.start < MIN_WINDOW_BASE
+        || win.start & 0xf_ffff != 0
+        || win.end & 0xf_ffff != 0xf_ffff
+    {
+        return None;
+    }
+    let base_lo = ((win.start >> 16) as u16) & 0xfff0;
+    let limit_lo = ((win.end >> 16) as u16) & 0xfff0;
+    let base_hi = (win.start >> 32) as u32;
+    let limit_hi = (win.end >> 32) as u32;
+    // An all-ones low dword is the disabled encoding - never program it
+    // as a "window".
+    if (base_lo & 0xfff0) == 0xfff0 {
+        return None;
+    }
+    Some((base_lo, limit_lo, base_hi, limit_hi))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +128,49 @@ mod tests {
         assert_eq!(w.start, 0xde00_0000);
         assert_eq!(w.end, 0xffff_ffff);
         assert!(mem_window(0xfff0, 0x0000).is_none());
+    }
+
+    #[test]
+    fn encode_round_trips_the_335_root_port_window() {
+        // Issue #335 (Z390-A 00:01.0): [0x4050000000, 0x40ffffffff] -
+        // 2.75 GiB, the window whose tail hosts the aligned 2 GiB hole.
+        let w = Window::new(0x4050_0000_00, 0x40ff_ffff_ff).unwrap();
+        let (bl, ll, bh, lh) = encode_prefetch_window(w).unwrap();
+        assert_eq!((bl, ll, bh, lh), (0x5000, 0xfff0, 0x40, 0x40));
+        assert_eq!(prefetch_window(bl, ll, bh, lh).unwrap(), w);
+    }
+
+    #[test]
+    fn encode_round_trips_the_windows_state_window() {
+        // Z170-A after Windows arbitration: [0x2000000000, 0x2fffffffff]
+        // (the 64 GiB pool ssdiag read back in-system).
+        let w = Window::new(0x20_0000_0000, 0x2f_ffff_ffff).unwrap();
+        let (bl, ll, bh, lh) = encode_prefetch_window(w).unwrap();
+        assert_eq!((bl, ll, bh, lh), (0x0000, 0xfff0, 0x20, 0x2f));
+        assert_eq!(prefetch_window(bl, ll, bh, lh).unwrap(), w);
+    }
+
+    #[test]
+    fn encode_round_trips_below_four_g_and_expanded_335_window() {
+        let cold = Window::new(0xc000_0000, 0xd1ff_ffff).unwrap();
+        let (bl, ll, bh, lh) = encode_prefetch_window(cold).unwrap();
+        assert_eq!((bl, ll, bh, lh), (0xc000, 0xd1f0, 0, 0));
+        assert_eq!(prefetch_window(bl, ll, bh, lh).unwrap(), cold);
+
+        // The #335 expansion outcome: host an 8 GiB aperture at
+        // 0x4080000000 while keeping BAR3/fn2 below -> hull window.
+        let exp = Window::new(0x4060_0000_00, 0x427f_ffff_ff).unwrap();
+        let (bl, ll, bh, lh) = encode_prefetch_window(exp).unwrap();
+        assert_eq!(prefetch_window(bl, ll, bh, lh).unwrap(), exp);
+    }
+
+    #[test]
+    fn encode_refuses_non_representable_windows() {
+        // Sub-1 MiB base, misaligned base, limit not ending at ..fffff.
+        assert!(encode_prefetch_window(Window::new(0, 0xfffff).unwrap()).is_none());
+        assert!(encode_prefetch_window(Window::new(0x4050_0001_00, 0x40ff_ffff_ff).unwrap()).is_none());
+        assert!(encode_prefetch_window(Window::new(0x4050_0000_00, 0x40ff_ffff_fe).unwrap()).is_none());
+        // The disabled encoding itself is not a window.
+        assert!(encode_prefetch_window(Window::new(0xfff0_0000, 0xffff_ffff).unwrap()).is_none());
     }
 }

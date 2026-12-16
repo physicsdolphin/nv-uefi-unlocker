@@ -25,6 +25,8 @@ mod logging;
 mod pci;
 #[cfg(feature = "diag")]
 mod platform;
+#[cfg(feature = "diag")]
+mod rebar_place;
 mod preflight;
 #[cfg(feature = "diag")]
 mod revive;
@@ -749,22 +751,64 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     info!("REBAR: SBR left the device unverifiable - halting without chain-load (power off completely, remove the stick, boot normally)");
                 }
                 if sbr_ok {
+                    // Stage B placement (2026-12-16, issue #335): BEFORE the
+                    // pair, so the size-select write never creates an
+                    // out-of-window decode - not even transiently. The pair
+                    // then reads the already-aligned base and its floor
+                    // guard passes naturally. Opt-in: `rebar_place` /
+                    // `\tx-rebar-place.txt` (move tier), `rebar_expand`
+                    // (window tier), `rebar_place_at = <hex>/<hex>`
+                    // (operator-pinned host-decode ceiling, implies both).
+                    // A refusal means the unplaced select is the #335
+                    // hard-hang shape: zero XVE writes this boot.
+                    let mut place_ok = true;
+                    if rebar_idx != 0
+                        && (config::flag(config::FlagArm::RebarPlace)
+                            || config::rebar_place_at().is_some())
+                    {
+                        match rebar_place::run(&gpu, g, rebar_idx as u8) {
+                            rebar_place::Outcome::InPlace => {}
+                            rebar_place::Outcome::Placed { base, expanded } => info!(
+                                "REBAR: rebar_place placed the aperture (base {base:#x}, \
+                                 expanded={expanded}) - continuing to the pair"
+                            ),
+                            rebar_place::Outcome::Refused => place_ok = false,
+                        }
+                    }
+                    if !place_ok {
+                        info!(
+                            "REBAR: rebar_place refused this geometry - skipping the pair (the \
+                             unplaced select would decode outside the parent window and hard-hang \
+                             the handoff, issue #335); zero rebar writes this boot"
+                        );
+                    }
                     // 0 on a side = that write is skipped; the ECAM route
                     // never carried an advertise field (config 0xBC0 only),
                     // so target=0 on ECAM degenerates to a claim+SBR-only
                     // round trip (still a valid straps re-latch arm).
-                    let pair = if ecam_route {
+                    let pair = if place_ok && ecam_route {
                         tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
-                    } else {
+                    } else if place_ok {
                         tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
+                    } else {
+                        Ok(())
                     };
                     match pair {
                         Ok(()) => {
                             let gop_reconnect = config::flag(config::FlagArm::RebarGop);
-                            info!(
-                                "SELECTOR RESULT: rebar pair written and readback-verified - {} before chaining",
-                                if gop_reconnect { "rebuilding the console GOP (rebar-gop ablation arm)" } else { "dark handoff" }
-                            );
+                            if place_ok {
+                                info!(
+                                    "SELECTOR RESULT: rebar pair written and readback-verified - {} before chaining",
+                                    if gop_reconnect { "rebuilding the console GOP (rebar-gop ablation arm)" } else { "dark handoff" }
+                                );
+                            } else {
+                                // place refused -> the pair above was a no-op;
+                                // the log must not claim a verified write.
+                                info!(
+                                    "SELECTOR RESULT: rebar pair SKIPPED - rebar_place refused the \
+                                     geometry (zero rebar writes this boot; handoff unchanged)"
+                                );
+                            }
                             if gop_reconnect {
                                 if let Err(e) =
                                     crate::gop_native::recover(g.handle, gpu.pci, claim.initial_attrs)

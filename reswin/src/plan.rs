@@ -327,6 +327,172 @@ pub fn aligned_floor(base: u64, size: u64) -> u64 {
     }
 }
 
+/// Stage B expansion plan: the loader's rebar_place arm programs all of
+/// this BEFORE the XVE pair, so the size-select write never creates an
+/// out-of-window decode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpandPlan {
+    /// New BAR1 base (size-aligned inside the ceiling).
+    pub base: u64,
+    /// New parent prefetchable window (1 MiB granular, inside the
+    /// ceiling, covering every placement below).
+    pub window: Window,
+    /// Prefetchable sibling BARs behind the same parent that must move
+    /// with the aperture: `(old range, new base)` pairs. The Z170-A
+    /// bench field case: BAR1 goes to 0x2000000000 (32G) while the GPU's
+    /// BAR3 (32M at 0xd0000000, below 4G in the old window) relocates to
+    /// 0x2800000000 - the host decodes the below-4G and above-4G ranges
+    /// as DISJOINT regions, so one window cannot span them and "keep
+    /// BAR3 where it is" is not an option (first bench round 2026-12-16:
+    /// REFUSED with exactly that hull shape).
+    pub reloc: alloc::vec::Vec<(Window, u64)>,
+}
+
+/// Stage B placement decision (issue #335): what the loader's rebar_place
+/// arm must program BEFORE the XVE pair, so the size-select write never
+/// creates an out-of-window decode. On the reporting board the BAR1 base
+/// `0x4050000000` (256M-aligned only) made every target >= 9 floor below
+/// the parent window start and hard-hang the handoff; the fix hierarchy
+/// is: keep the base when it already hosts the aperture, else move it to
+/// an aligned hole INSIDE the current parent window (zero bridge writes),
+/// else expand the parent window within a validated host-decode ceiling -
+/// relocating the parent's other prefetchable BARs when the host decode
+/// is disjoint around the move (below-4G pool -> above-4G ceiling).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// The current base already hosts the aperture (aligned, inside the
+    /// parent window, no overlap): the plain pair is safe as-is.
+    InPlace,
+    /// Move BAR1 to `base`: the aperture fits a size-aligned hole inside
+    /// the CURRENT parent window, so no bridge register changes.
+    Move { base: u64 },
+    /// Reprogram the parent prefetchable window (and relocate the
+    /// siblings it currently serves when they cannot stay). The caller
+    /// must only pass a `ceiling` that is real host decode - never a
+    /// guess (CSMWrap A5/BSOD evidence: Windows keeps placements inside
+    /// `_CRS` and dies on the ones outside real decode).
+    Expand(ExpandPlan),
+}
+
+/// Plan the Stage B placement for a `size`-byte BAR1 aperture.
+///
+/// - `bar1`: the target's current range (None = unassigned).
+/// - `pool`: the current parent prefetchable window (the placement pool;
+///   None = unreadable/disabled).
+/// - `used`: occupancy EXCLUDING the target BAR1 (endpoint BARs plus
+///   sibling bridge windows; entries outside `pool` are foreign
+///   allocations the expansion must not swallow).
+/// - `ceiling`: the validated host-decode bound for window expansion
+///   (operator-pinned or EFI-read). `None` refuses expansion -
+///   fail-closed, the Z170-A "289 MiB EFI descriptors are allocations,
+///   not capacity" lesson.
+/// - `avoid`: sibling bridge windows the expanded window must not
+///   overlap (their PF/NP windows are other roots' allocations).
+///
+/// Returns `None` when no placement exists; the caller refuses the whole
+/// rebar arm (zero writes) rather than writing a pair whose decode would
+/// fall outside the parent window.
+pub fn plan_placement(
+    bar1: Option<Window>,
+    size: u64,
+    pool: Option<Window>,
+    used: &[Window],
+    ceiling: Option<Window>,
+    avoid: &[Window],
+) -> Option<Placement> {
+    if size == 0 || size.count_ones() != 1 {
+        return None;
+    }
+
+    // 1. In place: the live base already decodes the aperture legally.
+    if let Some(w) = bar1 {
+        if w.start & (size - 1) == 0 {
+            if let Some(win) = Window::from_start_len(w.start, size) {
+                let contained = pool.is_some_and(|p| p.contains_window(&win));
+                let clear = !used.iter().any(|u| u.overlaps(&win));
+                if contained && clear {
+                    return Some(Placement::InPlace);
+                }
+            }
+        }
+    }
+
+    // 2. Move inside the current window: zero bridge writes. The #335
+    // shape lands here (2 GiB at 0x4080000000 inside the existing
+    // [0x4050000000, 0x40ffffffff]).
+    if let Some(p) = pool {
+        if let Some(base) = aligned_hole(p, used, size, size) {
+            return Some(Placement::Move { base });
+        }
+    }
+
+    // 3. Expand: place inside the ceiling, then grow the parent window to
+    // cover the new aperture AND everything the current window serves.
+    // Entries inside the current pool are necessarily behind this bridge
+    // (a PF window only serves its own secondary bus) - the keep-set;
+    // entries outside it are foreign and must not be swallowed.
+    let c = ceiling?;
+    let base = aligned_hole(c, used, size, size)?;
+    let want = Window::from_start_len(base, size)?;
+    let behind: alloc::vec::Vec<Window> = used
+        .iter()
+        .copied()
+        .filter(|u| pool.is_some_and(|p| u.overlaps(&p)))
+        .collect();
+    let foreign_overlap = |win: &Window| {
+        used.iter()
+            .any(|u| !pool.is_some_and(|p| u.overlaps(&p)) && u.overlaps(win))
+            || avoid.iter().any(|a| a.overlaps(win))
+    };
+
+    // 3a. Keep-in-place: the hull of {keep-set + aperture} fits the
+    // ceiling whole (the #335 shape - BAR3/fn2 above 4G already inside
+    // the pool's region).
+    let mut start = want.start;
+    let mut end = want.end;
+    for u in &behind {
+        start = start.min(u.start);
+        end = end.max(u.end);
+    }
+    // Window registers are 1 MiB granular: round the hull outward.
+    let hull = Window::new(start & !0xf_ffff, end | 0xf_ffff)?;
+    if c.contains_window(&hull)
+        && !foreign_overlap(&hull)
+        && behind.iter().all(|u| hull.contains_window(u))
+    {
+        return Some(Placement::Expand(ExpandPlan {
+            base,
+            window: hull,
+            reloc: alloc::vec::Vec::new(),
+        }));
+    }
+
+    // 3b. Relocate: the host decode is disjoint around the move (the
+    // bench field case - the old pool sits below 4G, the ceiling above,
+    // one window cannot span both). Pack the keep-set AFTER the new
+    // aperture, each entry at its natural (size) alignment, largest
+    // first - the classic allocator order. Everything the old window
+    // served ends up inside the new one; nothing foreign is touched.
+    let mut movers = behind.clone();
+    movers.sort_by_key(|u| core::cmp::Reverse(u.len()));
+    let mut reloc = alloc::vec::Vec::new();
+    let mut cursor = want.end.checked_add(1)?;
+    for u in &movers {
+        let at = align_up(cursor, u.len())?;
+        let end = at.checked_add(u.len())?.checked_sub(1)?;
+        reloc.push((*u, at));
+        cursor = match end.checked_add(1) {
+            Some(e) => e,
+            None => return None,
+        };
+    }
+    let window = Window::new(want.start & !0xf_ffff, cursor.checked_sub(1)? | 0xf_ffff)?;
+    if !c.contains_window(&window) || foreign_overlap(&window) {
+        return None;
+    }
+    Some(Placement::Expand(ExpandPlan { base, window, reloc }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,5 +717,241 @@ mod tests {
         assert_eq!(d.pair, None);
         assert!(d.skip);
         assert_eq!(d.plan.limit, Limit::Unknown);
+    }
+
+    // ---- Stage B placement (plan_placement; issue #335 geometry) ----
+
+    use super::Placement;
+
+    /// Issue #335 (ASUS Z390-A, RTX 2070): parent PF window
+    /// [0x4050000000, 0x40ffffffff]; behind it: BAR1 256M at
+    /// 0x4050000000 (the target), BAR3 32M at 0x4060000000, USB fn
+    /// 64-bit BARs at 0x4062000000/0x4062040000. BAR0 (0x6f000000) and
+    /// the audio fn live in the NP window below 4G - outside the pool.
+    fn p335_used() -> alloc::vec::Vec<Window> {
+        alloc::vec![
+            w(0x4060_0000_00, 32 << 20),
+            w(0x4062_0000_00, 0x1_0000),
+            w(0x4062_0400_00, 0x1_0000),
+            w(0x6f00_0000, 16 << 20),
+            w(0x7008_0000, 0x4000),
+        ]
+    }
+
+    const P335_POOL: Window = Window {
+        start: 0x4050_0000_00,
+        end: 0x40ff_ffff_ff,
+    };
+
+    #[test]
+    fn p335_2g_target_moves_to_the_tail_hole_no_bridge_write() {
+        // select 11 (2 GiB): no 2G-aligned hole at the current base, but
+        // the window tail hosts exactly [0x4080000000, 0x40ffffffff].
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            2 << 30,
+            Some(P335_POOL),
+            &p335_used(),
+            Some(w(0x4000_0000_00, 32 << 30)),
+            &[],
+        );
+        assert_eq!(got, Some(Placement::Move { base: 0x4080_0000_00 }));
+    }
+
+    #[test]
+    fn p335_1g_and_512m_targets_move_too_and_an_aligned_base_stays() {
+        let used = p335_used();
+        for (size, expect) in [
+            (512 << 20, 0x4080_0000_00u64),
+            (1 << 30, 0x4080_0000_00),
+        ] {
+            let got = plan_placement(
+                Some(w(0x4050_0000_00, 256 << 20)),
+                size,
+                Some(P335_POOL),
+                &used,
+                None,
+                &[],
+            );
+            assert_eq!(got, Some(Placement::Move { base: expect }), "{size:#x}");
+        }
+        // Already aligned+contained: the plain pair is safe (this is the
+        // 8/x stock-select shape and every healthy platform).
+        let got = plan_placement(
+            Some(w(0x4080_0000_00, 256 << 20)),
+            1 << 30,
+            Some(P335_POOL),
+            &used,
+            None,
+                &[],
+        );
+        assert_eq!(got, Some(Placement::InPlace));
+    }
+
+    #[test]
+    fn p335_8g_target_expands_the_window_within_the_ceiling() {
+        // select 13 (8 GiB): the 2.75 GiB window cannot host it; with a
+        // validated ceiling the aperture lands at the first 8G-aligned
+        // free base (0x4200000000 - below it only a 96 MiB hole before
+        // BAR3) and the window grows to the hull that keeps BAR3/fn2
+        // covered in place: [0x4060000000, 0x43ffffffff] (keep-in-place:
+        // the pool and the ceiling are contiguous above 4G).
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            Some(P335_POOL),
+            &p335_used(),
+            Some(w(0x4000_0000_00, 32 << 30)),
+            &[],
+        );
+        assert_eq!(
+            got,
+            Some(Placement::Expand(ExpandPlan {
+                base: 0x4200_0000_00,
+                window: Window::new(0x4060_0000_00, 0x43ff_ffff_ff).unwrap(),
+                reloc: alloc::vec::Vec::new(),
+            }))
+        );
+    }
+
+    #[test]
+    fn p335_8g_without_a_ceiling_is_refused_fail_closed() {
+        // The EFI-readable host descriptors are allocations, not capacity
+        // (Z170-A 289 MiB lesson): no validated ceiling -> no expansion.
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            Some(P335_POOL),
+            &p335_used(),
+            None,
+            &[],
+        );
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn z170a_bench_32g_relocates_the_whole_pool_behind_the_aperture() {
+        // Bench rounds 1-3 (2026-12-16 field), round-3 truth: the walk
+        // probes every bookkeeping index (this firmware does NOT consume
+        // an index for a 64-bit BAR's high dword), so the GPU's own BAR3
+        // (32M at 0xd0000000, config 0x1c) is IN the behind set. The
+        // USB fn pair is booked with a 256K phantom length for fn2a
+        // (0xd2000000..0xd203ffff; live size 64K) and 64K for fn2b
+        // (0xd2040000). BAR0 0xde000000 is outside the pool; foreign
+        // above-4G allocations (0x2fe...) sit inside the pinned ceiling.
+        // Keep-in-place hull spans the disjoint below/above-4G host
+        // decode -> RELOCATE every behind-BAR after the new aperture,
+        // sizes descending: BAR3 32M at 0x2800000000, fn2a 256K at
+        // 0x2802000000, fn2b 64K at 0x2802040000, window
+        // [0x2000000000, 0x28020fffff] (1 MiB outward rounding).
+        let pf = Window::new(0xc000_0000, 0xd20f_ffff).unwrap();
+        let used = [
+            w(0xd000_0000, 32 << 20),     // GPU BAR3 (in pool, target fn)
+            w(0xde00_0000, 16 << 20),     // BAR0 (outside the pool)
+            w(0xd200_0000, 0x4_0000),     // USB fn BAR0 (256K phantom)
+            w(0xd204_0000, 0x1_0000),     // USB fn BAR3 (in pool, cross-fn)
+            w(0x2fe0_0000_00, 256 << 20), // foreign above 4G
+            w(0x2ffe0_0000_0, 0x102_5000), // foreign above 4G
+        ];
+        let got = plan_placement(
+            Some(w(0xc000_0000, 256 << 20)),
+            32 << 30,
+            Some(pf),
+            &used,
+            Some(w(0x20_0000_0000, 64 << 30)),
+            &[],
+        );
+        assert_eq!(
+            got,
+            Some(Placement::Expand(ExpandPlan {
+                base: 0x20_0000_0000,
+                window: Window::new(0x20_0000_0000, 0x28_020f_ffff).unwrap(),
+                reloc: alloc::vec![
+                    (w(0xd000_0000, 32 << 20), 0x28_0000_0000),
+                    (w(0xd200_0000, 0x4_0000), 0x28_0200_0000),
+                    (w(0xd204_0000, 0x1_0000), 0x28_0204_0000),
+                ],
+            }))
+        );
+    }
+
+    #[test]
+    fn expansion_routes_around_a_foreign_allocation() {
+        // A foreign BAR inside the ceiling kills the keep-in-place hull
+        // (it would swallow it); the relocation branch packs the
+        // keep-set after the aperture and the window never touches the
+        // foreign range.
+        let mut used = p335_used();
+        used.push(w(0x4100_0000_00, 1 << 20));
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            Some(P335_POOL),
+            &used,
+            Some(w(0x4000_0000_00, 32 << 30)),
+            &[],
+        );
+        let Some(Placement::Expand(p)) = got else {
+            panic!("relocation must route around the foreign BAR");
+        };
+        assert_eq!(p.base, 0x4200_0000_00);
+        assert!(!used.iter().any(|u| p.window.overlaps(u) && u.start != p.base
+            && u.start != 0x4050_0000_00));
+        // BAR3/fn2 moved after the aperture, sizes descending.
+        assert_eq!(p.reloc[0].1, 0x4400_0000_00);
+        assert!(p.window.contains_window(&w(p.reloc[0].1, 32 << 20)));
+    }
+
+    #[test]
+    fn expansion_refuses_when_both_branches_collide() {
+        // A sibling bridge window covering the hull span AND the
+        // relocation packing region refuses both branches.
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            Some(P335_POOL),
+            &p335_used(),
+            Some(w(0x4000_0000_00, 32 << 30)),
+            &[w(0x4300_0000_00, 8 << 20)],
+        );
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn expansion_never_leaves_the_ceiling_or_loses_the_keep_set() {
+        // Ceiling too small for the hull -> refuse.
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            8 << 30,
+            Some(P335_POOL),
+            &p335_used(),
+            Some(w(0x4000_0000_00, 8 << 30)),
+            &[],
+        );
+        assert_eq!(got, None);
+        // Unassigned BAR1 (base 0): the D#324 low-base refusal stays at
+        // the pair guard; placement still computes a legal Expand.
+        let got = plan_placement(
+            None,
+            2 << 30,
+            Some(P335_POOL),
+            &p335_used(),
+            Some(w(0x4000_0000_00, 32 << 30)),
+            &[],
+        );
+        assert_eq!(got, Some(Placement::Move { base: 0x4080_0000_00 }));
+    }
+
+    #[test]
+    fn non_pow2_size_is_rejected() {
+        let got = plan_placement(
+            Some(w(0x4050_0000_00, 256 << 20)),
+            3 << 20,
+            Some(P335_POOL),
+            &p335_used(),
+            None,
+            &[],
+        );
+        assert_eq!(got, None);
     }
 }

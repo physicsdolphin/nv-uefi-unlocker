@@ -36,7 +36,7 @@ pub mod desc;
 pub mod map;
 pub mod plan;
 
-pub use bridge::{mem_window, prefetch_window};
+pub use bridge::{encode_prefetch_window, mem_window, prefetch_window};
 pub use crs::{best_static_crs, Confidence, CrsFind};
 pub use desc::{
     parse_efi_descriptor, parse_efi_descriptor_list, parse_template, MemKind, ResType, Resource,
@@ -44,7 +44,7 @@ pub use desc::{
 pub use map::{
     aligned_hole, free_holes, largest_hole, largest_pow2_factor, merge_windows, Window,
 };
-pub use plan::{plan_rung, Limit, PlanInput, RungPlan};
+pub use plan::{plan_placement, plan_rung, ExpandPlan, Limit, Placement, PlanInput, RungPlan};
 
 /// 1 MiB in bytes - the size_idx unit (aperture = 1 MiB << idx).
 pub const MIB: u64 = 1 << 20;

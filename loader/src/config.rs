@@ -382,6 +382,28 @@ pub fn rebar_fit_enforce() -> bool {
         || probe("\\tx-rebar-fit-enforce.txt")
 }
 
+/// Stage B expansion tier (`rebar_expand = true`, ini-only by design):
+/// beyond in-window placement, allow REPROGRAMMING the parent root
+/// port's prefetchable window within a validated host-decode ceiling.
+/// No marker-file fast path - the bridge write is a bigger surface than
+/// the `\tx-rebar-place.txt` move tier.
+#[cfg(feature = "diag")]
+pub fn rebar_expand() -> bool {
+    ini().is_some_and(|r| r.rebar_expand)
+}
+
+/// Operator-asserted Stage B ceiling pool (`rebar_place_at =
+/// <hexbase>/<hexlen>`, ini-only): the host-decode window the expansion
+/// may grow into, pinned from field-proven evidence
+/// (`ssdiag --platform-window`) because the EFI-readable root-bridge
+/// descriptors are allocations, not capacity (Z170-A 289 MiB lesson).
+/// Setting it implies the place+expand arms. Asserting a window the
+/// hardware does not decode places BAR1 into a black hole.
+#[cfg(feature = "diag")]
+pub fn rebar_place_at() -> Option<(u64, u64)> {
+    ini().and_then(|r| r.rebar_place_at)
+}
+
 /// The effective WPR-geometry decision, folded with the family: small-WPR
 /// is the TURING DEFAULT since attempt7/8 (2026-11-30 - the Cyridd CPU-RM
 /// placement recipe, docs/turing-cpu-rm-gsp-off-2026-11-30.md; attempt8
