@@ -1,3 +1,7 @@
+//! ssdiag v0.8.28 (2026-12-16): semantic coloring extends to the config-space
+//! ReBAR / link-cap / XVE-reset lines and the entire --inventory block (bold
+//! cyan KEY prefixes, cyan values/addresses, green/yellow/red verdicts; plain
+//! output on pipes/NO_COLOR stays byte-identical).
 //! ssdiag v0.8.27 (2026-12-16): semantic coloring for the USB4, POWER and
 //! PLATFORM blocks (block tags bold cyan; green good / yellow caution / red
 //! risk; addresses/ranges cyan, badf-style hex yellow/cyan). Plain output on
@@ -1881,8 +1885,11 @@ struct InventorySummary {
 /// what tools/collect_compat.py ingests) and return the advisory inputs.
 fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
     println!(
-        "===== ssdiag inventory v{} (read-only; no admin, no driver) =====",
-        env!("CARGO_PKG_VERSION")
+        "{}",
+        tag(&format!(
+            "===== ssdiag inventory v{} (read-only; no admin, no driver) =====",
+            env!("CARGO_PKG_VERSION")
+        ))
     );
     // ProductName stays "Windows 10 ..." on many Win11 installs, so the major
     // is derived from the build number (>= 22000 = 11) and shown with
@@ -1909,11 +1916,11 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
         }
         None => "unknown".into(),
     };
-    println!("OS:      {os_line}");
+    println!("{}", inv_line(&format!("OS:      {os_line}")));
     let cpu = hklm_string(CPU0_KEY, "ProcessorNameString").unwrap_or_else(|| "unknown".into());
     match cpu_topology() {
-        Some(t) => println!("CPU:     {cpu} ({t})"),
-        None => println!("CPU:     {cpu}"),
+        Some(t) => println!("{}", inv_line(&format!("CPU:     {cpu} ({t})"))),
+        None => println!("{}", inv_line(&format!("CPU:     {cpu}"))),
     }
     let sys_man = hklm_string(SMBIOS_BIOS_KEY, "SystemManufacturer").unwrap_or_default();
     let sys_prod = hklm_string(SMBIOS_BIOS_KEY, "SystemProductName").unwrap_or_default();
@@ -1926,28 +1933,46 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
     } else {
         "unknown".to_string()
     };
-    println!("BOARD:   {}", board.trim());
+    println!("{}", inv_line(&format!("BOARD:   {}", board.trim())));
     let bios_v = hklm_string(SMBIOS_BIOS_KEY, "BIOSVersion").unwrap_or_else(|| "unknown".into());
     match hklm_string(SMBIOS_BIOS_KEY, "BIOSReleaseDate") {
-        Some(d) => println!("BIOS:    {bios_v} ({d})"),
-        None => println!("BIOS:    {bios_v}"),
+        Some(d) => println!("{}", inv_line(&format!("BIOS:    {bios_v} ({d})"))),
+        None => println!("{}", inv_line(&format!("BIOS:    {bios_v}"))),
     }
     let (chassis, ctype) = chassis_class().unwrap_or(("unknown", 0));
-    println!("CHASSIS: {chassis} (SMBIOS chassis type {ctype})");
+    println!("{}", inv_line(&format!("CHASSIS: {chassis} (SMBIOS chassis type {ctype})")));
 
     // v0.7.1: memory, disks/partitions, other PCI devices
     let total = physical_total_mib();
     let (slots, slot_lines) = ram_summary();
     let slots_s = slots.map(|s| format!(", {s} SMBIOS slots")).unwrap_or_default();
     match total {
-        Some(mib) => println!("RAM: {mib} MiB physical{slots_s}"),
-        None => println!("RAM: unknown (GlobalMemoryStatusEx refused){slots_s}"),
+        Some(mib) => println!(
+            "{}",
+            inv_line(&format!(
+                "RAM: {} MiB physical{slots_s}",
+                paint("93", &mib.to_string())
+            ))
+        ),
+        None => println!(
+            "{}",
+            inv_line(&format!(
+                "RAM: {} (GlobalMemoryStatusEx refused){slots_s}",
+                yellow("unknown")
+            ))
+        ),
     }
     for l in &slot_lines {
-        println!("{l}");
+        println!("{}", inv_line(l));
     }
     if slot_lines.is_empty() {
-        println!("RAM SLOT: none decoded (SMBIOS Type 17 absent or unreadable)");
+        println!(
+            "{}",
+            inv_line(&format!(
+                "RAM SLOT: {}",
+                yellow("none decoded (SMBIOS Type 17 absent or unreadable)")
+            ))
+        );
     }
     // Under-report honesty note (DDR5 gap): when every populated slot's
     // decoded capacity totals far below the OS-visible physical total, the
@@ -1961,16 +1986,20 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
             .sum();
         if slot_total > 0 && slot_total as u64 * 4 < mib as u64 {
             println!(
-                "RAM NOTE: SMBIOS slots total {slot_total} MiB but OS reports {mib} MiB - \
-                 firmware under-reports slot capacity; trust the OS total"
+                "{} {}",
+                tag("RAM NOTE:"),
+                yellow(&format!(
+                    "SMBIOS slots total {slot_total} MiB but OS reports {mib} MiB - \
+                     firmware under-reports slot capacity; trust the OS total"
+                ))
             );
         }
     }
     for l in disk_report() {
-        println!("{l}");
+        println!("{}", inv_line(&l));
     }
     for l in pci_lines() {
-        println!("{l}");
+        println!("{}", inv_line(&l));
     }
 
     // nvapi VBIOS strings keyed by PCI bus number (handles are opaque)
@@ -1981,18 +2010,22 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
     // or disabled (GPU removed for RMA, hybrid/headless box, VM).
     if gpus.is_empty() {
         println!(
-            "GPU:     none - no NVIDIA display adapter with a memory range ({} skipped VEN_10DE devnode(s))",
-            skipped.len()
+            "{}",
+            inv_line(&format!(
+                "GPU:     {} - no NVIDIA display adapter with a memory range ({} skipped VEN_10DE devnode(s))",
+                yellow("none"),
+                skipped.len()
+            ))
         );
         for line in skipped {
-            println!("GPU SKIPPED: {line}");
+            println!("{}", inv_line(&format!("GPU SKIPPED: {line}")));
         }
     }
 
     for (i, g) in gpus.iter().enumerate() {
         let n = i + 1;
         let desc = cm_string(g.devinst, cm::CM_DRP_DEVICEDESC).unwrap_or_else(|| "unknown".into());
-        println!("GPU {n}: {desc}");
+        println!("{}", inv_line(&format!("GPU {n}: {desc}")));
         let devid = dev_id_from(&g.id);
         let mut pci_line = match devid {
             Some(d) => format!("10de:{d:04x}"),
@@ -2004,7 +2037,7 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
         if let Some((b, d, f)) = g.bdf {
             pci_line.push_str(&format!(" BDF {b:02x}:{d:02x}.{f}"));
         }
-        println!("GPU {n} PCI: {pci_line}");
+        println!("{}", inv_line(&format!("GPU {n} PCI: {pci_line}")));
         if let Some(d) = devid {
             let (fam, in_scope) = family_verdict_by_devid(d);
             let verdict = if in_scope {
@@ -2012,7 +2045,7 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
             } else {
                 red("OUT-OF-SCOPE")
             };
-            println!("GPU {n} family: {fam} - {verdict}");
+            println!("{}", inv_line(&format!("GPU {n} family: {fam} - {verdict}")));
         }
         // VBIOS via nvapi bus match; unavailable without the NVIDIA driver
         let vbios = g
@@ -2025,8 +2058,14 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
                     .map(|c| c.vbios.clone())
             });
         match vbios {
-            Some(v) => println!("GPU {n} VBIOS: {v} (nvapi)"),
-            None => println!("GPU {n} VBIOS: unknown (nvapi unavailable or no bus match)"),
+            Some(v) => println!("{}", inv_line(&format!("GPU {n} VBIOS: {v} (nvapi)"))),
+            None => println!(
+                "{}",
+                inv_line(&format!(
+                    "GPU {n} VBIOS: {} (nvapi unavailable or no bus match)",
+                    yellow("unknown")
+                ))
+            ),
         }
         if let Some(cd) = card_driver(&g.id, g.devinst) {
             let mkt = marketing_driver_version(&cd.version)
@@ -2036,27 +2075,44 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
             let gsp = match cd.gsp {
                 Some(1) => "EnableGpuFirmware = 1 (GSP firmware mode)".to_string(),
                 Some(_) => red("EnableGpuFirmware = 0 (LEGACY mode)"),
-                None => "EnableGpuFirmware unset (LEGACY mode)".to_string(),
+                None => yellow("EnableGpuFirmware unset (LEGACY mode)").to_string(),
             };
-            println!("GPU {n} driver: {}{mkt}{date}; {gsp}", cd.version);
-            println!("GPU {n} RTD3: EnableRuntimePowerManagement = {}", rtd3_verdict(cd.rtd3));
+            println!("{}", inv_line(&format!("GPU {n} driver: {}{mkt}{date}; {gsp}", cd.version)));
+            println!(
+                "{}",
+                inv_line(&format!(
+                    "GPU {n} RTD3: EnableRuntimePowerManagement = {}",
+                    rtd3_verdict(cd.rtd3)
+                ))
+            );
         } else {
             println!(
-                "GPU {n} driver: no bound NVIDIA class key (driver not installed / never started this boot?)"
+                "{}",
+                inv_line(&format!(
+                    "GPU {n} driver: {}",
+                    yellow("no bound NVIDIA class key (driver not installed / never started this boot?)")
+                ))
             );
         }
         match read_cm_power_data(g.devinst) {
             Some(pd) => println!(
-                "GPU {n} power mapping: {}; caps={}",
-                pd_mapping_summary(&pd),
-                hx32(pd.capabilities)
+                "{}",
+                inv_line(&format!(
+                    "GPU {n} power mapping: {}; caps={}",
+                    pd_mapping_summary(&pd),
+                    hx32(pd.capabilities)
+                ))
             ),
             None => println!(
-                "GPU {n} power mapping: unknown (CM_DRP_DEVICE_POWER_DATA unreadable)"
+                "{}",
+                inv_line(&format!(
+                    "GPU {n} power mapping: {}",
+                    yellow("unknown (CM_DRP_DEVICE_POWER_DATA unreadable)")
+                ))
             ),
         }
     }
-    println!("===== end inventory =====");
+    println!("{}", tag("===== end inventory ====="));
     InventorySummary {
         secure_boot: hklm_dword(SECUREBOOT_STATE, "UEFISecureBootEnabled"),
         chassis_laptop: chassis.starts_with("laptop"),
@@ -2104,7 +2160,13 @@ fn inventory_advisories(gpus: &[Gpu], inv: &InventorySummary) {
         );
     }
     if !any {
-        println!("ADVISORY: none of the known pre-flight cautions apply");
+        println!(
+            "{}",
+            inv_line(&format!(
+                "ADVISORY: {}",
+                green("none of the known pre-flight cautions apply")
+            ))
+        );
     }
 }
 
@@ -2368,6 +2430,21 @@ fn hxaddr(v: u64) -> String {
 /// Block tag (`PLATFORM:`, `USB4:`, `POWER:`): bold cyan when color is on.
 fn tag(s: &str) -> String {
     paint("1;36", s)
+}
+
+/// Inventory row (`KEY: value`): color the KEY prefix bold cyan, keep the
+/// rest untouched. A no-op when color is off, so plain output stays exact.
+fn inv_line(s: &str) -> String {
+    if !COLOR_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return s.to_string();
+    }
+    if s.starts_with('\x1b') {
+        return s.to_string();
+    }
+    match s.find(':') {
+        Some(pos) => format!("{}{}", tag(&s[..=pos]), &s[pos + 1..]),
+        None => s.to_string(),
+    }
 }
 
 fn green(s: &str) -> String {
@@ -4600,24 +4677,38 @@ fn bar1_scan_probe(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>)
 /// CAP = supported-sizes bitmap (raw bit n = 2^n MB).
 fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
     let Some(did) = dev_id_from(instance) else {
-        println!("config-space ReBAR: no DEV_ in DeviceID - skipped");
+        println!(
+            "{} {}",
+            tag("config-space ReBAR:"),
+            yellow("no DEV_ in DeviceID - skipped")
+        );
         return;
     };
     let Some((bus, dev, func)) = bdf else {
         println!(
-            "config-space ReBAR: bdf not derivable from PnP bus/address properties - skipped"
+            "{} {}",
+            tag("config-space ReBAR:"),
+            yellow("bdf not derivable from PnP bus/address properties - skipped")
         );
         return;
     };
     let Some(mcfg) = mcfg_base_for(bus) else {
-        println!("config-space ReBAR: no MCFG/MMCONFIG for bus {bus} - unavailable on this firmware");
+        println!(
+            "{} {}",
+            tag("config-space ReBAR:"),
+            yellow(&format!("no MCFG/MMCONFIG for bus {bus} - unavailable on this firmware"))
+        );
         return;
     };
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
     let win = match drv.map_physical(ecam, 1) {
         Ok(win) => win,
         Err(e) => {
-            println!("config-space ReBAR: ECAM map failed ({e}) - skipped");
+            println!(
+                "{} {}",
+                tag("config-space ReBAR:"),
+                yellow(&format!("ECAM map failed ({e}) - skipped"))
+            );
             return;
         }
     };
@@ -4626,10 +4717,19 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
     let (vid, cdid) = (idword & 0xffff, (idword >> 16) & 0xffff);
     if vid != 0x10de || cdid != did as u32 {
         println!(
-            "config-space ReBAR: ECAM page reads {vid:04x}:{cdid:04x}, expected 10de:{did:04X} - bdf mismatch, skipped"
+            "{} {}",
+            tag("config-space ReBAR:"),
+            red(&format!(
+                "ECAM page reads {vid:04x}:{cdid:04x}, expected 10de:{did:04X} - bdf mismatch, skipped"
+            ))
         );
         return;
     }
+    let rebar_hdr = || {
+        tag(&format!(
+            "config-space ReBAR (bus {bus} dev {dev} fn {func}):"
+        ))
+    };
     let mut off: u32 = 0x100;
     let mut found = false;
     let mut ff_stop: Option<u32> = None;
@@ -4658,7 +4758,14 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
             let first_ctrl = rd(off + 8);
             let n_bars = ((first_ctrl >> 5) & 0x7) as u32;
             println!(
-                "config-space ReBAR (bus {bus} dev {dev} fn {func}): cap @{off:#06x} - {n_bars} resizable BAR(s)"
+                "{} cap @{} - {} resizable BAR(s)",
+                rebar_hdr(),
+                paint("36", &format!("{off:#06x}")),
+                if n_bars > 0 {
+                    green(&n_bars.to_string())
+                } else {
+                    yellow(&n_bars.to_string())
+                }
             );
             for b in 0..n_bars {
                 let cap = rd(off + 4 + 8 * b);
@@ -4683,11 +4790,11 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
                     }
                 }
                 println!(
-                    "  BAR{} supported [{}] current {} MiB (size_idx {})",
-                    ctrl & 0x7,
-                    supported,
-                    1u64 << size_idx,
-                    size_idx
+                    "  {} supported [{}] current {} MiB (size_idx {})",
+                    paint("1;36", &format!("BAR{}", ctrl & 0x7)),
+                    paint("36", &supported),
+                    paint("93", &format!("{}", 1u64 << size_idx)),
+                    paint("93", &size_idx.to_string())
                 );
             }
             found = true;
@@ -4704,11 +4811,17 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
     }
     if let Some(w) = ff_stop {
         println!(
-            "config-space ReBAR (bus {bus} dev {dev} fn {func}): extended config reads all-FF at {w:#06x} - SR-IOV VF / virtualized function, extended caps unreadable here"
+            "{} {}",
+            rebar_hdr(),
+            yellow(&format!(
+                "extended config reads all-FF at {w:#06x} - SR-IOV VF / virtualized function, extended caps unreadable here"
+            ))
         );
     } else if !found {
         println!(
-            "config-space ReBAR (bus {bus} dev {dev} fn {func}): no 0x15 capability - card does not advertise resizable BAR (A4G/ReBAR board settings cannot resize this card's BAR1)"
+            "{} {}",
+            rebar_hdr(),
+            yellow("no 0x15 capability - card does not advertise resizable BAR (A4G/ReBAR board settings cannot resize this card's BAR1)")
         );
     }
     // Link capability line (field round 3): the OS-side Gen2 verification
@@ -4761,16 +4874,33 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
             speeds = "none".into();
         }
         let downgrade = if nlw != 0 && nlw != mlw { " (downgraded)" } else { "" };
-        println!(
-            "config-space link caps (bus {bus} dev {dev} fn {func}): \
-LnkCap max {} x{mlw}{} | LnkSta {} x{nlw}{downgrade} | LnkCap2 [{speeds}] | LnkCtl2 TLS {}",
+        let cap_s = format!(
+            "{} x{mlw}{}",
             gen_name(mls),
-            if dlllarc { " DLLLARC+" } else { "" },
-            gen_name(cls),
-            gen_name(tls),
+            if dlllarc { " DLLLARC+" } else { "" }
+        );
+        let sta_s = format!("{} x{nlw}{downgrade}", gen_name(cls));
+        let sta_c = if downgrade.is_empty() {
+            green(&sta_s)
+        } else {
+            red(&sta_s)
+        };
+        println!(
+            "{} LnkCap max {} | LnkSta {} | LnkCap2 [{}] | LnkCtl2 TLS {}",
+            tag(&format!(
+                "config-space link caps (bus {bus} dev {dev} fn {func}):"
+            )),
+            paint("36", &cap_s),
+            sta_c,
+            paint("36", &speeds),
+            paint("36", &gen_name(tls)),
         );
     } else {
-        println!("config-space link caps: no PCIe capability (0x10) found in the chain - skipped");
+        println!(
+            "{} {}",
+            tag("config-space link caps:"),
+            yellow("no PCIe capability (0x10) found in the chain - skipped")
+        );
     }
     drop(win);
 }
@@ -4796,22 +4926,33 @@ fn print_xve_reset_ctrl(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u
     let rd = |off: u32| win.read32(off);
     let idw = rd(0);
     if idw & 0xffff != 0x10de || (idw >> 16) as u16 != did {
-        println!("XVE-RESET (config 0x700): ECAM page is not this function - skipped");
+        println!(
+            "{} {}",
+            tag("XVE-RESET (config 0x700):"),
+            yellow("ECAM page is not this function - skipped")
+        );
         return;
     }
     let v = rd(0x700);
     if v == 0xFFFF_FFFF || v == 0 {
-        println!("XVE-RESET (config 0x700): = {} (no XVE reset-control window)", hx32(v));
+        println!(
+            "{} = {} ({})",
+            tag("XVE-RESET (config 0x700):"),
+            hx32(v),
+            yellow("no XVE reset-control window")
+        );
         return;
     }
+    let decoupled = (v >> 17) & 1 == 0;
     println!(
-        "XVE-RESET (config 0x700): = {} bit17={} ({})",
+        "{} = {} bit17={} ({})",
+        tag("XVE-RESET (config 0x700):"),
         hx32(v),
-        (v >> 17) & 1,
-        if (v >> 17) & 1 == 0 {
-            "hot/fundamental reset decoupled (bench sample; read-only witness)"
+        paint("93", &((v >> 17) & 1).to_string()),
+        if decoupled {
+            green("hot/fundamental reset decoupled (bench sample; read-only witness)")
         } else {
-            "coupling bit set"
+            yellow("coupling bit set")
         }
     );
 }
