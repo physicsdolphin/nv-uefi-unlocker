@@ -1,6 +1,6 @@
 # Issue #338 — RTX 2060 6 GB（TU106 `1f08`）iSCSI 网络无盘引导
 
-来源：[issue #338](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/338)（2026-12-12 报）
+来源：[issue #338](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/338)（2026-12-12 报；2026-12-17 报告者补充部署细节与本地盘复验）
 原始证据：[Gist 472bbe118370adaf1c2494e77ef846b6](https://gist.github.com/YangZhengCQ/472bbe118370adaf1c2494e77ef846b6)
 归档日期：2026-12-13
 
@@ -61,6 +61,17 @@
 - `loader.log` 写在启动卷上：要保留日志，iSCSI 镜像必须可写；共享同一可写镜像会造成日志/状态串写，建议按主机独占。
 - 本次 Windows 在内建 SATA SSD 上，`Boot0003` → `Boot0000` 的链载跨了 iSCSI/本地两种介质；若固件 BootOrder 有歧义，用 `chain-target.txt` 钉死本地 ESP。
 - 没有 armed marker，靠手工 Space 确认；无人值守形态需自行评估 marker 风险。
+
+## iSCSI 部署细节与本地复验（2026-12-17 补充）
+
+报告者在 issue 最新回复（[补充评论](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/338#issuecomment-7798825499)）中给出完整部署参数，并在同一台机器上用本地 FAT32 分区复验：
+
+- **目标服务器**：Ubuntu 26.04，Linux SCSI Target Framework（`tgt` / `tgtd`）。
+- **磁盘镜像**：128 MiB file-backed，MBR 分区表，单一个可引导 FAT32 分区，卷标 `NVUNLOCK`。
+- **LUN 共享**：LUN 1 可写，本次仅供该 Acer 使用；target 允许全部 initiator（`initiator-address ALL`），单机独占靠约定而非访问控制——多机部署应改为按主机独占镜像或配置 initiator ACL。
+- **引导方式**：UEFI iPXE，`sanboot --no-describe`。
+- loader 成功把 `loader.log` 写入该 FAT32 镜像；Windows 全程留在内建 SATA SSD。
+- **本地盘复验**：同一台机器另用本地 128 MiB FAT32 分区复跑，解锁成功，FP16 吞吐 `26.54→39.64 TFLOPS`（**+49.4%**，相同测量条件）；与 iSCSI 轮 `26.47→39.79 TFLOPS`（+50.3%）同量级，说明启动介质（网络盘 / 本地 FAT32）不影响解锁状态与张量增益。
 
 ## Gist 文件校验
 
