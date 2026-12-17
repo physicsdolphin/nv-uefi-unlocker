@@ -9,7 +9,9 @@
 ## 一、PLM（Privilege Level Mask）低字节 = 两个 nibble 的许可位图
 
 每个寄存器块配一个 PLM。**bits[3:0] = L0/L1/L2/L3 的读许可位图**（各层一位），
-**bits[7:4] = 同四层的写许可位图**；高 24 位观测值恒 `0xffffff`（写全值即可）。
+**bits[7:4] = 同四层的写许可位图**。高 24 位并非恒定 `0xffffff`：观测中只有低字节
+`0x8f` 同形（GFW_PLM=`0x00008b8f`、MMU_PLM=`0x0045cb8f`、WPR/WPRCFG PLM=`0x0004cb8f`），
+高 24 位因块而异；写全值 `0xffffffff` 时一并置 1。
 层级：L0 = host/驱动，L1 = 轻固件，L2 = 中固件，L3 = heavy-secure（认证固件内部——
 booter/FWSEC 执行域）。
 
@@ -17,9 +19,9 @@ booter/FWSEC 执行域）。
 
 | 值 | 低 nibble（读） | 高 nibble（写） | 语义 | 在案 |
 |---|---|---|---|---|
-| `0xffffff8f` | `1111` 全层可读 | `1000` 仅 bit7 | **仅 L3 可写** | FEAT 族出厂锁定态（cold-values 各族首列）；GFW_PLM 同值（#246 残差表） |
+| `0xffffff8f` | `1111` 全层可读 | `1000` 仅 bit7 | **仅 L3 可写** | FEAT 族出厂锁定态（cold-values 各族首列）；低字节 `0x8f` 同形而高 24 位不同：GFW_PLM=`0x00008b8f`、MMU_PLM=`0x0045cb8f`、WPR/WPRCFG PLM=`0x0004cb8f`（#246 残差表） |
 | `0xffffffef` | `1111` | `1110`（bits7,6,5） | **L1+L2+L3 可写，L0（host）锁** | Turing 回锁实测值（随板方差档，faq #relock；#246 残差表） |
-| `0xffffffcf` | `1111` | `1100`（bits7,6） | **仅 L2+L3 可写**（深锁，连 L1 固件都不进） | MMU PLM / FBPA PLM（cold-values；#246 残差表实测同值） |
+| `0xffffffcf` | `1111` | `1100`（bits7,6） | **仅 L2+L3 可写**（深锁，连 L1 固件都不进） | TU106 FBPA PLM `0x9a0148=0xffffffcf`（仅 TU106；AD107 同址=`0xffffff0f`）（cold-values；#246 残差表） |
 | `0xffffffff` | `1111` | `1111` | **全层可写 = 开** | 解锁后 FEAT_OVR_PLM 目标值（读回判据） |
 
 要点：
@@ -27,7 +29,9 @@ booter/FWSEC 执行域）。
 - "8f=关、ff=开"不是开关对偶，是**位图裁剪**——关的形态取决于哪些层保留写权；
 - `ef` 与 `cf` 是**两种不同的关门**：ef 把 host 踢出去但留低层固件写权（回锁后
   驱动碰不动、卡还能自管），cf 是深锁（heavy-secure 专属，敏感块用）；
-- 低 4 位恒开 = **未解锁态也能侦察**（M1 只读采样整季能干，靠的就是这四位）。
+- 低 4 位不是恒开：`0xffffff88` 这类 closed stock 形状的读位图仅 bit7（如 TU106 PMU
+  `0x100b84`；gate-inventory 边界 9）；常见 `0x8f/0xef/0xcf` 低 nibble 全开 =
+  **未解锁态也能侦察**（M1 只读采样整季能干，靠的就是这四位）。
 
 ## 二、SS0 速率 nibble：bit3 = 覆盖使能，bits[2:0] = 速率码
 

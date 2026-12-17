@@ -302,9 +302,9 @@ v1 轮：`ssdt-0a` 只 no-op 了 `PXP._OFF`（`GC6I` 描述符因混合表 hash 
 
 ```
 [y9000k-hybrid] PASS: 3 target(s)
-    SSDT/CB-01 _OFF@PR PXP_ body 0x7739..0x790c rule-a pick 6
-    SSDT/CB-01 POFF body 0x7c02..0x7d12 rule-b pick 1
-    SSDT/CB-01 GC6I body 0xe00..0xe8a rule-c pick 1
+    SSDT/CB-01 _OFF@PR PXP_ body 0x7739..0x790c rule-a pick 6 ev=DL23,GC6I,POFF,SCLK,VGC6
+    SSDT/CB-01 POFF body 0x7c02..0x7d12 rule-b pick 6 ev=LNRD,PIN_,PWRG,RSTG,SCLK,SPCO,SPCX
+    SSDT/CB-01 GC6I body 0xe00..0xe8a rule-c pick 1 ev=DL23,GC6I,PIN_,RSTG,VGC6
 ```
 
 与 v2 描述符三靶逐偏移一致。`D3` 档将只编辑 `PXP._OFF` 与 `POFF` 两处，
@@ -324,7 +324,7 @@ v1 轮：`ssdt-0a` 只 no-op 了 `PXP._OFF`（`GC6I` 描述符因混合表 hash 
   在 70s/190s 或闲置后回锁。`GC6I` 是否足以清掉 AON/解锁取决于 EC/GPIO
   行为，Y9000K 无实测，不能拍板。
 
-**建议现场对照（按现有 loader v2.2.3-acpi.9，无需新描述符）**：
+**建议现场对照（按现有 loader v2.2.4-place.8，无需新描述符；原建议基线为 v2.2.3-acpi.9）**：
 
 1. **D3 消融轮**：`tx.ini` 写 `acpi_patch = D3`（或 `\tx-acpi-patch.txt`
    只写 `mode d3`，删除 pinned v2 描述符）；loader 日志应显示 2 靶

@@ -51,7 +51,10 @@ v4 falcon 的 DMA=Xfer slots（IO 空间，16 槽）：
 ## 5a. 第二轮（2026-11-24，同日）：TLV 解析器与签名原语
 
 **软件哈希原语缺席**：全镜像扫描 SHA-1/SHA-256/MD5 轮常数与 CRC32 多项式
-（LE/BE）**零命中**；代码区亦无 CRC IO 访问（0x124/0x128 CRC_DATA/STATE）。
+（LE/BE）**零命中**；代码区亦无 PDAEMON CRC IO 访问（CRC_DATA/CRC_STATE =
+0x490/0x494，IO 0x12400/0x12500，见 envytools `falcon/pm/pdaemon/io.rst:33-34`、
+`crc.rst`；注意 falcon IO 0x124/0x128 实为 **CX_STATUS/UC_STATUS**，不是 CRC 寄存器，
+见 `falcon/io.rst:108-109`）。
 **签名校验形状（问题 2 的答案）**：bootloader **自身不做软件签名校验**——
 Pascal 的固件鉴权在**每 falcon 自己的 BROM**（FECS/GPCCS/SEC2 各自的 Boot
 ROM 对各自 ucode 硬件验签，nova 文档模型）；bootloader 的角色=拷贝/启动/

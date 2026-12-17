@@ -3,7 +3,9 @@
 > 状态更新（2026-11-21）：本文的判定表已并入总账 [gate-inventory](gate-inventory.md)
 > （含 2^n BAR1 尺寸表推导、帧预算机械化与突破路径）；§3 的 BAR1 构造已工具化为
 > falcgen `--gate bar1 --bar1-size`（64G 产物 = cf3566d0 逐字节复现）。§1 的
-> "参数化 nlzy 生成器"落地路径即 falcgen，第三写仍被帧预算硬拒（机械可证）。
+> "参数化 nlzy 生成器"落地路径即 falcgen：固定 nlzy 2 写窗口仍受帧预算约束，
+> 但 TU102 pivot 车道 `--gate pivot` 支持 2..=328 写（`tools/falcgen/src/main.rs:300,530-533`；
+> pivot-research.md:105-109），第三写不再被 2 写窗口封顶。
 
 三个新功能方向的可行性判定。来源参考：本地 `reference/cmp170hx`（机制百科）、`reference/cmp50hx-unlock`（Turing 实证链）、`reference/cmp90hx-unlock`（GA102 分析）、`reference/ga100-fuse-re`（熔丝布局）、`amoghmunikote/cmpunlocker`（PR #55）、`aajax.top` AD102 L2 研究。判定纪律：读回是唯一判据；改常量不构成已验证移植。
 
@@ -12,7 +14,7 @@
 **机制已完整实证（Turing 侧）**：cmp50hx-unlock 的 `04-cmp50-pcie-gen2.patch` 在真机（TU102 50HX）跑通，寄存器集与 GA100 同构：
 
 - 载荷内（exploit 窗口）打开 **XP3G PLM0 `0x8e1b0` ← 0xffffffff**（cmp50hx patch 01 的 0xBB7C–0xBB98 帧；patch 04 依赖该门保持开）；
-- 主机侧策略写（patch 04 adopt 循环，全部带读回验证）：`0x8841c` PRIV_MISC_1（bits 11|13 置、12|14 清）、`0x8e120` VAL0=0、`0x8e110` OVR0=1、`0x88610` VSEC_HIERARCHY（bit12 清 bit0 置）、`0x8c2c0` CYA_0 清 bit2（DIS_G2 chicken bit）、`0x8c040` LINK_CONFIG_0 MAX_RATE[19:18]=2、`0x8c1c0` PL_LINK_RATE[19:18]=0x40000（Turing 编码，注意与 GA100 的 0x00240036 整值写不同）；
+- 主机侧策略写（patch 04 adopt 循环，全部带读回验证）：`0x8841c` PRIV_MISC_1（bits 11|13 置、12|14 清）、`0x8e120` VAL0=0、`0x8e110` OVR0=1、`0x88610` VSEC_HIERARCHY（bit12 清 bit0 置）、`0x8c2c0` CYA_0 清 bit2（DIS_G2 chicken bit）、`0x8c040` LINK_CONFIG_0 MAX_RATE[19:18]=2、`0x8c1c0` PL_LINK_RATE **bits [18:17]**（mask 0x00060000，写 0x00040000；patch 04 第 194-207 行逐位核对；注意与 GA100 的 0x00240036 整值写不同）；
 - LTSSM kick `0x8872c`←6；配置空间 LNKCTL2 TLS=Gen2（GPU+上游桥）→ 上游桥 RL bit → 轮询 LNKSTA CLS（**LnkSta 才是判据，LnkCap 会说谎**）；
 - Turing 的 VAL3/OVR3（0x8e12c/0x8e11c）经 A/B 冷启动证明**不需要**。
 

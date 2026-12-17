@@ -179,7 +179,7 @@ ASL 行号指 `G614JV.zip` 内 iasl 20260408 反编译结果 / 本目录
 
 ## 3. 为什么这条路径对解锁无害（与已失效的两条路径对比）
 
-当前 auto patch 只改两张 SSDT 的 AML 方法体（等长 `a4 00`+`a3`）：
+当前 `all` 档 patch（原 `auto` 档）只改两张 SSDT 的 AML 方法体（等长 `a4 00`+`a3`）：
 
 - SSDT `RplSBTbt`：`\Scope:\_SB_.PC00.PEG1.PowerRes:PXP_._OFF`
   （`0x74fe..0x7663`，357 B）——OS/NVIDIA 驱动走 ACPI D3/RTD3 断轨的
@@ -252,10 +252,10 @@ ACPICA 20260408；`G614JV.zip` sha256
 - `DEVS 0x00090020 = 0`：置 `CUMA=0`（`_STA=0x0F`）→ `Notify(PEGP Bus
   Check)` → `WAT2()` 等 `PEGP.VEID==0x10DE` → `Notify(PC00 Bus Check)`
   → `IECO=0` → `SECC(0x40,0)`。
-- 分离边界：被 auto patch 的 `PXP_._OFF` 不在此链上（`_EJ0` 直接调
+- 分离边界：被 `all` 档 patch 的 `PXP_._OFF` 不在此链上（`_EJ0` 直接调
   `PEG1.POFF`），`GC6I` 只被 `NVJT` DSM 调用；因此热切换和切回上电在
-  auto patch 模式下均保留。dump 中 `ssdt6`/`ssdt17` 为 auto-patch 后
-  版本（哈希与 auto 轮一致），DSDT 为原版 `982109dd…`。
+  `all` 档模式下均保留。dump 中 `ssdt6`/`ssdt17` 为 `all`-patch 后
+  版本（哈希与原 `auto` 轮一致），DSDT 为原版 `982109dd…`。
 
 仍仅属厂商语义细节、不影响上述结论：`SANV` 运行期 NVS 中 `P1PE`/
 `P1RE`/`P1WP` 的实际 GPIO 编号与极性（AML 只引用包，固件在运行期填值）；
@@ -290,7 +290,7 @@ ACPI 方法里（以下行号均为 19 表 dump 反编译结果，摘录见
    - `PEGP._ON`（`ssdt17.dsl:3397-3412`）：调 `\_SB.PC00.PEG1.PXP._ON()`；
      若 `GPRF != 1`，恢复 VGA 配置空间快照（`VGAR=VGAB`，`CMDR` 保存/
      恢复）。
-3. **`PXP._ON` 主体**（`RplSBTbt`，`ssdt6.dsl:4439-4571`，auto patch 未改）：
+3. **`PXP._ON` 主体**（`RplSBTbt`，`ssdt6.dsl:4439-4571`，`all` 档 patch 未改）：
    - 早退门：`CUMA==1`、`PSTA()==1`（`PIN.STA(RSTG)` 为真，即 reset
      已释放）、`IVGA==1 && CUMB!=0`、`PXP._STA()!=0` 任一成立即
      `Return(0)`；
@@ -325,8 +325,8 @@ ACPI 方法里（以下行号均为 19 表 dump 反编译结果，摘录见
    返回；第 4 步 `CULS` 的 1s 超时只是 break 后继续进入该死等。`GC6O`
    路径同样有无限 `While (VEID != 0x10DE)`（`ssdt17.dsl:3818-3821`）。
    一旦命中，调用它的 ACPI 工作线程被卡住，后续重试/重新扫描也无法
-   推进，只能重启。这是 ASUS 原生 AML 行为（auto patch 只改
-   `PXP._OFF`/`GC6I`，没动 `_ON`/`PON`/`L23D`）。
+   推进，只能重启。这是 ASUS 原生 AML 行为（`all` 档 patch（原 `auto` 档）
+   只改 `PXP._OFF`/`GC6I`，没动 `_ON`/`PON`/`L23D`）。
 2. **`DEVS` 静默超时 + 假成功**：`WAT2()` 25s 超时后仍返回；`WMNB`
    在 `0x00090020` 分支末尾无条件 `Return (One)`，所以 GHelper log 仍打印
    `GPUEco = 0 : OK`。若切换调用耗时约 25s 才返回，就是 `WAT2` 超时

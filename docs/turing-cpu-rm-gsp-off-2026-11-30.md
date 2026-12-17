@@ -82,7 +82,7 @@ HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be1031
 
 ### 3.1 我们已有的“接受形”
 
-2026-11-30 的 TU106 台架 pivot attempt 5/6（`docs/evidence/tu106-1f07/pivot-attempts/`）用 `falcgen --gate cmp50` 的 CMP50 stockflow 架构，在 RTX 2070 上得到：
+2026-11-30 的 TU106 台架 pivot attempt 5/6（`docs/evidence/tu106-1f07/pivot-attempts/`）用 `falcgen --gate pivot`（旧名 `cmp50`）的 CMP50 stockflow 架构，在 RTX 2070 上得到：
 
 ```text
 POST-BOOT: FEAT_PLM=0xffffff8f SS0=0x88888888 SS1=0x8
@@ -95,7 +95,7 @@ HANDOFF-OUT: tu10x: plm=0xffffff8f ss0=0x88888888 ss1=0x00000008 readout=0x00000
 
 注意：cmp50 是 falcgen 的**实验候选**，尚未集成进 `loader/` 默认资产；attempt 5 的 Windows 接受记录没有单独声明 GSP-OFF（按台架默认应为 GSP-ON，复现时需确认），不代表 legacy 也接受。
 
-### 3.2 我们的 WPR 几何 = Cyridd 的“旧大堆”
+### 3.2 我们的 WPR 几何 = Cyridd 的“旧大堆”（§9 后已被 small-WPR 默认取代）
 
 RTX 2070 实机日志（`docs/evidence/m3-tu106/attempt13-...log`）：
 
@@ -112,7 +112,7 @@ layout: wpr=[0x1f9500000,0x1fff00000]
 WprMeta: off=0x1f8500000 size=0x6900000 wpr_start=0x1f8400000
 ```
 
-两版的 WPR 起址都在 `0x1f77–0x1f95xxxxx`，远低于 `0x1fdf97000`，**原生 ACR 落点都在 WPR 内**。这与 Cyridd 的 Linux 原始 88 MiB 布局（`0x1f8900000`）是同一类。我们的 `loader/src/tx_booter.rs:333-359` 用“driver-exact 105 MiB”公式，`tx_fwsec.rs:501-507` 用 88 MiB 公式；两者都没有“小堆”分支。
+两版的 WPR 起址都在 `0x1f77–0x1f95xxxxx`，远低于 `0x1fdf97000`，**原生 ACR 落点都在 WPR 内**。这与 Cyridd 的 Linux 原始 88 MiB 布局（`0x1f8900000`）是同一类。**本节是 small-WPR 落地前的历史状态**：当前 `loader/src/tx_booter.rs:345-392` 与 `tx_fwsec.rs:579-596` 均已有 small-heap 分支，`config.rs:461-469` 的 `small_wpr_effective(turing)=true` 让 small-WPR 成为 Turing 默认，`\tx-big-wpr.txt` 回退大堆（§9）。
 
 ### 3.3 我们的 legacy 矩阵缺的正是小堆这一格
 
@@ -130,7 +130,7 @@ WprMeta: off=0x1f8500000 size=0x6900000 wpr_start=0x1f8400000
 | 门开 | 我们：Code 43 | **我们（attempt8）：接受**（TU106 2070，legacy 621.01，不关门链） |
 | 回锁 | 我们：TDR 风暴 | **Cyridd：接受** |
 
-所以“legacy 拒绝”不是 Turing 的固有属性，而是**大 WPR 下的经验现象**（§9 实测定谳）。这也是 `tools/falcgen/src/main.rs:322` 把“TU11x legacy-driver lane”称为 open discriminator 的原因：TU11x 在 GSP-RM 下开门/回锁都拒（#246/#280），legacy 是尚未排除的另一条轴。
+所以“legacy 拒绝”不是 Turing 的固有属性，而是**大 WPR 下的经验现象**（§9 实测定谳）。这也是 `tools/falcgen/src/main.rs:904` 把“TU11x legacy-driver lane”称为 open discriminator 的原因：TU11x 在 GSP-RM 下开门/回锁都拒（#246/#280），legacy 是尚未排除的另一条轴。
 
 ### 3.4 为什么小堆能改变 legacy 的接受度（机制假设）
 
@@ -183,9 +183,9 @@ Cyridd 的报告把原因定位在“旧 WPR 覆盖了原厂 CPU-RM ACR 的代�
 - 作用：确认“这张 2070 + 这个驱动版本”的 CPU-RM 本身可用。若这一步就失败，整条路不走。
 - 回滚：把值改回 1（或删除），重启。
 
-### Step 1（小堆 + ZERO 载荷，placement 对照）
+### Step 1（小堆 + ZERO 载荷，placement 对照）——**已由 §9 取代：small-WPR 已落为 Turing 默认，ZERO 隔离轮未跑**
 
-- 在 `loader/` 增加一个显式的 **small-WPR profile**（建议 marker/INI 开关，不改变默认）：
+- ~~在 `loader/` 增加一个显式的 **small-WPR profile**（建议 marker/INI 开关，不改变默认）~~ → **已落地（§9）**：small-WPR 是 Turing 默认（`config.rs:461-469` `small_wpr_effective(turing)=true`；`\tx-big-wpr.txt` / `wpr = big` 显式回退大堆），`tx_booter.rs:345-392` 与 `tx_fwsec.rs:579-596` 已有 small-heap 分支。以下为原设计（历史记录）：
   - Windows：heap request `0xf0000`，`heap_off = (gsp_offset - 0xf0000) & !0xfffff`，`wpr_start = heap_off - 0x100000`，`nonwpr_start = wpr_start - 0x100000`；
   - 目标：8 GiB 下 `wpr_start = 0x1fe000000`，`nonwpr_start = 0x1fdf00000`；
   - `tx_fwsec::layout_from_registers` 与 `tx_booter::wpr_meta_pack` 必须用同一组参数，不能一边 88/105 MiB、一边小堆；
@@ -196,7 +196,7 @@ Cyridd 的报告把原因定位在“旧 WPR 覆盖了原厂 CPU-RM ACR 的代�
 
 ### Step 2（小堆 + FULL cmp50 载荷）
 
-- 用 `falcgen synth --family tu102 --gate cmp50` 的 TU106 实机验证产物（attempt 5 的 `0x9ea14179` 形），或 `--gate cmp50 --writes` 参数化生成同形链；确认终态 PLM `0xffffff8f`、SS0 `0x88888888`、SS1 `0x8`、WPR2 down、mailbox 0、无 FLR。
+- 用 `falcgen synth --family tu102 --gate pivot`（旧名 `cmp50`）的 TU106 实机验证产物（attempt 5 的 `0x9ea14179` 形），或 `--gate pivot --writes` 参数化生成同形链；确认终态 PLM `0xffffff8f`、SS0 `0x88888888`、SS1 `0x8`、WPR2 down、mailbox 0、无 FLR。
 - Windows 保持 `EnableGpuFirmware=0`；启动后验收：
   - 设备无 Code 43；显示正常；`nvidia-smi -q` GSP `N/A`；
   - ssdiag：`0x409650=0xffffff8f`、`0x409664=0x88888888`、`0x40966c=0x8`、`READOUT=0`；
@@ -292,5 +292,5 @@ Cyridd 的报告把原因定位在“旧 WPR 覆盖了原厂 CPU-RM ACR 的代�
 | 我们的 RTX 2070 WPR 布局 | `docs/evidence/m3-tu106/attempt13-payload-fired-selectors-stuck-flr-relock.log:217-220`、`:250` |
 | cmp50 实机终态 | `docs/evidence/tu106-1f07/pivot-attempts/attempt5-l3-cmp50-SUCCESS.log:363-366`、`:481` |
 | cmp50 架构/stock 差分 | `docs/evidence/tu106-1f07/pivot-attempts/README.md` §attempt5/§attempt6 |
-| falcgen cmp50 生成器 | `docs/falcgen-manual.md:292-300`；`tools/falcgen/src/synth.rs` |
-| TU11x legacy 判别注记 | `tools/falcgen/src/main.rs:322` |
+| falcgen pivot 生成器（旧名 cmp50） | `docs/falcgen-manual.md` §synth gates（原 `:292-300` 现为 sim 选项）；`tools/falcgen/src/main.rs:300,530-533`；`tools/falcgen/src/synth.rs` |
+| TU11x legacy 判别注记 | `tools/falcgen/src/main.rs:904` |

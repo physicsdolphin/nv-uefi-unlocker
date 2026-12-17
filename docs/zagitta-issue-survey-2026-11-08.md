@@ -20,19 +20,25 @@
 5 s 内不置位（`poll timeout reg=0x840100`），模块保留缓冲、拒绝交棒、卡到断电为止。
 上游的退路是**放弃关回**，让大门常开。
 
-- 对我们的暴露：我们在 Turing 上已经把 `0x409650` 关回 `0xffffff8f`→实测 `0xffffffef`
-  （`loader/src/tx.rs:1429`），但那是**主机写**（门还开着时），不是第二发。如果哪天有人
-  想在 GA10x/Ada 上也"关回"，第二发这条路是已知死路。
-- 规避：GA10x/Ada 关回只走主机写；要走第二发必须先有 `HALTED` 到不了位的超时判据。
+- 对我们的暴露：自 2026-11-08 起默认**所有族都保持 FEAT 门开**（`loader/src/tx.rs:1071-1088`）；
+  Turing 的主机回锁只在 `\tx-relock.txt` 下执行（写 `0xffffff8f`→读回 `0xffffffef`，
+  `tx.rs:1762-1779`），GA/Ada 的 relock 仅在该 marker 下走 post-FLR 分支（`tx.rs:1895-1906`）。
+  若要在 GA10x/Ada 上"关回"，第二发仍是已知死路。
+- 规避：任何族的关回都只走主机写；要走第二发必须先有 `HALTED` 到不了位的超时判据。
 
 ### 1.2 PLM 常开 = 交棒后的篡改面（ZG#252 的立项动机）
 
 常开的 `FEAT_OVR/WPR_CFG` 让任何能到 BAR0 的代码（驱动、root 进程、透传的 VM/容器）
 继续改选择器和 WPR2 围墙。单机低风险，租卡/云主机是实质风险面。
 
-- 现状：Turing 已关回（上面那条），GA10x/Ada **仍常开**（`tx.rs:436` 只对 Turing 换地址，
-  非 Turing 从不回写）。
-- 规避：`docs/faq.md` 增一条"交棒后门是开的"披露 + 透传/多租场景提示；关回方案见 1.1。
+- 现状（2026-11-08 起）：**默认所有族都保持门开**（Turing 也加入 GA10x/Ada；
+  `tx.rs:1071-1088`）。旧"Turing 已关回、GA/Ada 仍常开"描述已过时；Turing 回锁仅在
+  `\tx-relock.txt` 下执行（`tx.rs:1762-1779`），GA/Ada relock 仅在该 marker 下走
+  post-FLR（`tx.rs:1895-1906`）。2026-11-08 TU106 台架 Run A/B 证门开在 GSP 模式驱动栈上
+  端到端健康（loader→原生 GOP 重建→Windows 驱动→in-OS 读回，PLM 仍 `0xffffffff`、
+  canary intact）。
+- 规避：`docs/faq.md` 已披露"交棒后门是开的" + 透传/多租场景提示；关回方案见 1.1
+  （marker/主机写）。
 
 ### 1.3 板级/驱动侧速率上限——"解锁成功"≠"2×"
 
@@ -62,7 +68,7 @@ AD102 实测：PyTorch 默认 cuBLAS kernel 是 64×64 tile、L2 利用率 92.8%
 - SS0 写完读回**可能合法地不相等**：某 die 的 bit9/10 硬连 0，写 `0xFFFFFFFF` 读回
   `0xFFFFF9FF`，且全 1 会让 BF16 通路死锁超 120 s（`ZG#28`）。
 
-- 规避：`write_selector()` 的"读回必须精确等于写入值"（`tx_booter.rs:416`）在硬连位卡上
+- 规避：`write_selector()` 的"读回必须精确等于写入值"（`tx_booter.rs:431/440`）在硬连位卡上
   会假失败——改成"八个 nibble 的 override 位全部置起 + selector 为 000"逐字段判定，而不是
   整字相等；全 1 不进默认值。
 
@@ -112,7 +118,7 @@ Xid 79。我们是逐卡顺序事务，一块卡的 AER 可能带走同交换机
 
 ZG#306 指出 Debian/Unraid 路径下载零校验、Unraid 的 MD5 与包同源、`run:` 里直接插值外部
 JSON、容器里编下载来的代码。我们的资产管线已经是"钉 SHA-256 + 本地再生 + 产物 hash 不符
-硬失败"，且 pin 校验落在**输入**上（`assets/src/main.rs:16,24`），缓存命中同样过闸——这条基本
+硬失败"，且 pin 校验落在**输入**上（`assets/src/main.rs:5,69-103`），缓存命中同样过闸——这条基本
 免疫。残余只是下载环节本身还走 curl，参见 #205 那轮的传输层修复。
 
 ## 2 我们已经踩中且机理已定（上游同坑对照）
@@ -127,14 +133,14 @@ JSON、容器里编下载来的代码。我们的资产管线已经是"钉 SHA-2
 | 6 | Turing FEAT 块在 `0x4096xx` 不是 `0x823xxx` | 上游首版照 GA102 写 `0x823804`，Turing 全灭 | `tx.rs:433,1659`；`open-questions.md` ZG#1 已把旧前提推翻 |
 | 7 | Turing `WPR_CFG_PLM` 从不向主机开 | ZG#294 `restore_frts` 被丢弃 `-5`，上游直接跳过 | `tx_booter.rs:1271` WPR2_HI=0 由载荷第二写完成，主机不写 WPR_CFG |
 | 8 | Turing 需要 ACR mutex 3 释放 | GA102 六写链在 Turing 上 `0x7bbc`/`MAILBOX0=0x47` 空转 | `tx_booter.rs:1271` TU102 两写链，注释写明 mutex 3；FEAT=`0x409650` |
-| 9 | Turing FLR 冲掉选择器 | 上游所以跳 FLR | 我们同样跳（handoff 三值判定），并额外发现 **FEAT 门开着会把 Windows Turing 驱动打死**，因此回锁到 `0xffffffef`（`tx.rs:1429`）——上游 Linux 不需要，我们比上游多一步 |
+| 9 | Turing FLR 冲掉选择器 | 上游所以跳 FLR | 我们同样跳（handoff 三值判定）。旧“FEAT 门开着会把 Windows Turing 驱动打死”（fires-13/14）未复现且早于 GSP-only 支持；自 2026-11-08 默认全族门开（`tx.rs:1071-1088`），Turing 回锁仅在 `\tx-relock.txt` 下（`tx.rs:1762-1779`） |
 | 10 | `badf` 毒值必须分桶 | 上游 1.x 把 `0xbadf...` 既当"完成"又当"不可达"（ZG#42） | `sample.rs:116` 分 `5040`/`1100`/`20xx`/`VARIANT` 四桶；`tx_booter.rs:930` 判定用 `0xffff0000==0xbadf0000` 统一 |
 | 11 | ≥4 GiB DMA 可能不可达 | ZG#241（RPi5 全窗口在 4 GiB 上）→改 47 位掩码 | `tx_fwsec.rs:804` 低带默认 + `\tx-fwsec-high-staging.txt` 回高带；本仓#74 定案 VT-d 是分界线；本仓#156 DGFF 0x89 |
 | 12 | CSM 打开即 Code 12 | ZG#28 补充：X99+CSM 事务全绿但 Windows 立刻 `Code 12/0xC0000018` | `docs/csm-compat.md`、本仓#35/#61 定律"交棒 console 归属链连贯与否"；native-GOP 重建默认化 |
 | 13 | 失败后保留资源→驱动绑不上 | ZG#21/ZG#23/ZG#184/ZG#242/ZG#243/ZG#247/ZG#248 全族：`request_mem_region` 失败、整机无 GPU、LUKS 提示都没了 | 失败路径强制应急 FLR + 完整 unwind（`tx.rs:1709`），签名先复原（`tx.rs:1360`）；不靠 errno 判断 |
 | 14 | 预检失败被当"固件已启动" | ZG#184 纯 DMA 几何校验失败也走保留路径 | `tx.rs:968` 预检失败"什么都没动、无可 unwind"的显式分支 |
 | 15 | DMEM 尺寸非 256 对齐 | ZG#184/`ZG#35`/`ZG#57` `0x980` → `-EINVAL`/`-22` | `tx_fwsec.rs:228,584` 上行取整 256 + 尾部清零 |
-| 16 | 白名单漏 ID 静默跳过 | ZG#312/ZG#270/ZG#212（`0x2520` 缺条目，零日志） | `main.rs:358` 显式 "no asset family mapping - skipping"；`main.rs:365` 注释直接写"曾被静默跳过"；白名单全段开放策略 |
+| 16 | 白名单漏 ID 静默跳过 | ZG#312/ZG#270/ZG#212（`0x2520` 缺条目，零日志） | `main.rs:1101` 显式 "no asset family mapping - skipping"；`main.rs:1106-1109` 注释直接写"曾被静默跳过"；白名单全段开放策略 |
 | 17 | 资产 codegen 会变 | ZG#224/ZG#168 610 字节 token→615 `NvU64` word token + 8 字节对齐尾巴 | 逐级 pin hash，新版本硬失败而非静默降级；`docs/cold-values.md`/open-questions 记版本漂移 |
 | 18 | 交棒时把低位内存劈碎 | 本仓#146（winload `0xc000009a`） | `docs/handoff-lowmem.md`：默认释放资产、`\tx-keep-assets` 退出阀、CHAIN-MEMMAP largest block |
 | 19 | 一套"没收益"误判 | ZG#124/ZG#135/ZG#230/ZG#269/ZG#111 | FAQ `faq.md:145`（Linux）、`:178` 判据、`:355` 睡眠、`:208` 回锁机理五类 |

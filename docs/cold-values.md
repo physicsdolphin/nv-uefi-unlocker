@@ -15,9 +15,9 @@
 | 寄存器 | 冷值 | 解读 |
 |---|---|---|
 | PMC_BOOT_0 | 0x166000a1 | TU106 ✓ |
-| **FEAT 簇 13/13 badf5040** | PRIV_VIOLATION | **簇存在但 Turing 在 PL0 全锁定**（开放问题 #1 关闭） |
-| FEAT_READOUT_1 | badf5040 | PL0 无法判定钳制态 |
-| GSP_CPUCTL 0x110100 | **0x10 可读** | RISC-V 核 CPUCTL 界面 PL0 可读、HALT 位同义（开放问题 #4 部分关闭；BCR 0x668 切换语义待事务轮核实） |
+| **FEAT 簇 13/13 badf5040** | PRIV_VIOLATION | 该轮扫的是 `0x823xxx`（Ampere/Ada 簇）——错 die 负控；Turing 真 FEAT 在 `0x4096xx`（开放问题 #1 已关闭） |
+| FEAT_READOUT_1 | badf5040 | 该轮扫的是 `0x823818`（Ampere 簇）；Turing `0x409668` 在 1f03 读得 `0x00400080`，本表 payload 窗口同为 `0x00400080`（开放问题 #10） |
+| GSP_CPUCTL 0x110100 | **0x10 可读** | RISC-V 核 CPUCTL 界面 PL0 可读、HALT 位同义（开放问题 #4 已关闭；BCR 0x668 切换 + DMACTL scrub 轮询见 `loader/src/tx.rs:229-330`、sim `sim/src/transaction.rs`） |
 | SEC2_CPUCTL | **0x10 可读** | 与 AD107（badf5620 门控）代际差异 |
 | BSI handoff (SCRATCH_15 0x1180fc) | 0x202001bf（bits31:29=1） | 与 AD107 一致：pre-driver 卡在 state 1 |
 | WPR2_LO/HI 0x1fa824/28 | 0x1ffffe00 / 0x0 | 与 AD107 冷值完全相同——GFW 后空窗口默认态（非异常）；hi=0 守卫放行 |
@@ -32,10 +32,13 @@
 | **出厂 FEAT_READOUT_1（payload 窗口捕获）** | `0x00400080`（POST-BOOT、selector 写前） | 开放问题 #10 的 TU106 consumer 出厂钳制态直接读回；解锁后归零 |
 | PSTRAPS SET0 0x101000 / SET1 0x10100c | **0x00400080 / 0x02013000（2026-10-27 实测，均可读）** | 按 SET0[15:14]+SET1[22:20] 和值解码 = **0 → 64MiB，override_en=0**——与运行时 BAR1（2070 标称 256MiB）不符。解读：这是 ROM 加载的**原始 straps 默认值**；NvStrapsReBar 在**枚举期（devinit 之前）**改写才生效，而我们的 app 在 GOP/devinit 之后采样，运行时的 256MiB 由 devinit 自行编程（或采样 straps 后按 VBIOS 表覆盖）。BAR0 索引 0（16MiB ✓ 与 BAR0 base 0xde000000 的 16MB 窗口一致）、BAR3=2×BAR0。**待办**：Windows 侧 `nvidia-smi -q` 的 BAR1 Memory Usage 实证运行时孔径；若做 straps 写实验须确认 devinit 时机 |
 
-## GA106（RTX 3060，10de:2504）——未采样
+## GA106（RTX 3060，10de:2504）——部分采样（2026-11-12 厂值；完整冷表待补）
 
 原 M4 候选机。M4 实际在 AD107M 28e0 上闭环（见 `ada28e0-uefi-report.md`）；
-GA106 卡在库未采样，本节待实机后补。
+GA106 卡在库已有 2026-11-12 出厂值记录（open-questions #10 / fuserow）：
+`FEAT_SS0=0x10210040`（nibble1=r4）、`FEAT_READOUT_1=0x00400080`（字段 2/7=1：
+fmla32/imla4，selector 1 = 半速；ffma=0）。完整 pre-driver 冷态寄存器表仍未
+采样，本节待实机后补。
 
 ## GA104（RTX 3070，10de:2484）——社区采样（issue #164，2026-11-04）
 
@@ -65,7 +68,7 @@ GA106 卡在库未采样，本节待实机后补。
 | XP3G PLM0 / PLMC | 0xffffff8f / 0xffffffcf | 与 AD107 同 |
 | FEAT 0x823800/04 | 0xffffff8f / 0xffffff8f | 锁定基线 |
 | FEAT 0x823808/80c/810/814 | 0x01000283 / 0x00888888 / 0x002aaaaa / 0x233 | 其他 feature 类簇 |
-| **FEAT_READOUT_1 0x823818** | **0x00400080** | 字段 2/7 = 2（约 1/4 速率）——本卡也有钳制；与 AD107 的 0x00410080 差字段 5 |
+| **FEAT_READOUT_1 0x823818** | **0x00400080** | 间隙字段（位移 0,3,7,10,13,16,19,22,28）第 2/7 字段=1（fmla32/imla4，selector 1 = 半速）；本卡也有钳制；与 AD107 的 0x00410080 差字段 5（imla2） |
 | **FEAT SS0 / SS1** | **0x00000000 / 0x00000000** | **首张 SS 对为 0 的卡**（#109 的 1f06 是 0x42072154/0x6）——"SS=0 即被抹"的判据需按卡校准 |
 | FEAT 0x823824/82c | 0x1 / 0x5 | 记录 |
 | PSTRAPS SET0/SET1 | 0x00400080 / 0x02013000 | straps BAR1=64MiB；活窗 256MiB（枚举期 CTRL 写，见 #12） |
@@ -182,7 +185,7 @@ wpr_desc_validate 拒收 WprMeta DMA 读回）；报告者关闭 BIOS 相关选�
 | FB_SIZE_MIB | 0x17fd（6141MiB） | 6GB 布局（与 28a1 同） |
 | VGA_WORKSPACE | 0x00000001 | 非 console owner 的健康回退值（bit3=0，与 28a1 毒值路径同判） |
 | SEC2_CPUCTL | 0xbadf5620 | 与 28e0/28a1 相同的冷态域门控（复位+scrubber 清散） |
-| FEAT_READOUT_1 | 0x00410080 | 与 28e0 逐位一致（字段 2/5/7=2） |
+| FEAT_READOUT_1 | 0x00410080 | 与 28e0 逐位一致（间隙字段 2/5/7=1：fmla32/imla2/imla4，selector 1 = 半速） |
 | FEAT SS0 / SS1 | 0x60042107 / 0x6 | 本卡熔丝派生冷值（非覆盖态；SS 漂移族 n=1） |
 | WPR/WPRCFG PLM | 0x0004cb8f / 0x0004cb8f | 与 28e0 冷值一致（四写目标在位） |
 | FBPA_PLM | 0xffffff0f | 与全系 AD107 一致 |
@@ -205,7 +208,7 @@ wpr_desc_validate 拒收 WprMeta DMA 读回）；报告者关闭 BIOS 相关选�
 | FEAT 0x823800（ECC PLM） | 0xffffff8f | 与 GA10x 锁定基线一致 |
 | **FEAT 0x823804（FEAT_OVR_PLM）** | **0xffffff8f** | **锁定基线，与全系 Ampere 相同——钳制门就在这里** |
 | FEAT 0x823808/80c/810/814 | 0x182 / 0x00888888 / 0x00aaaaaa / 0x233 | 其他 feature 类别 fuse 派生值（M2 对照解码） |
-| **FEAT 0x823818（FEAT_READOUT_1）** | **0x00410080 ≠ 0（两次引导稳定）** | **算力钳制存在！** 九个 3 位字段中 #2/#5/#7 = 2（约 1/4 速率），其余 0 |
+| **FEAT 0x823818（FEAT_READOUT_1）** | **0x00410080 ≠ 0（两次引导稳定）** | **算力钳制存在！** 九个间隙 3 位字段（位移 0,3,7,10,13,16,19,22,28；字段序 imla0/fmla16/fmla32/ffma/imla1/imla2/imla3/imla4/DP）中 #2 (fmla32)/#5 (imla2)/#7 (imla4) = 1（selector 1 = 半速），其余 0（ffma=0） |
 | **FEAT 0x82381c（SS0）** | boot1: 0x17142071 / boot2: 0x05142071 | ≠GA102 默认 0x00000001——**且引导间有漂移**（最高 nibble 变化；n=2，M2 模拟器按"SS0 冷值非确定"建模） |
 | **FEAT 0x823820（SS1）** | boot1: 0x00000004 / boot2: 0x00000005 | 同上，引导间漂移 |
 | FEAT 0x823824/828/82c | 0 / 1 / 0xa | 记录 |
@@ -252,9 +255,11 @@ dGPU 冷、无 GOP、BAR0 全 0xffffffff（claim 前采样即此现象，claim �
 混合模式下的第四种：休眠/唤醒后 dGPU 停在 D3（resume 不走 POST、不跑 devinit），
 同样读到 0xbadf1301；独显直连则休眠与重启均正常。
 
-**修复**：`layout_from_registers` 的五个输入改 raw 读，FB/MMU 锁仍严格拒毒，
-仅 VGA workspace 容毒并回退（log 打出原值与 MUX 提示）。教训沿用 §3.3：毒值先分桶再
-决定"可用/不可用"，全 BADF 一刀切成错误会丢掉可用信息。
+**修复**：`layout_from_registers` 的五个输入改 raw 读；MMU 锁 lo/hi 仍严格拒毒，
+VGA workspace 容毒并回退（log 打出原值与 MUX 提示）。Turing 的 FB_SIZE 毒值不再
+直接拒绝——回退 `LOCAL_MEMORY_RANGE`（0x100ce0）解码，解码失败再按
+`\tu10x-fb-gb.txt` 覆盖或默认 8192 MiB（`loader/src/tx_fwsec.rs:461-500`）。
+教训沿用 §3.3：毒值先分桶再决定"可用/不可用"，全 BADF 一刀切成错误会丢掉可用信息。
 
 ## GB206（RTX 5060 Ti，10de:2d04）——社区采样（issue #168，2026-11-04）
 

@@ -153,11 +153,13 @@ X58Above4G；本项目 reading-notes 已录）。
 （幂等上电无害）。表头校验和（+9）重算；表长不变故 XSDT/FACP 指针零改动。
 
 **工程依托**（本仓已有）：
-- 表定位链三处独立实现（`acpi_dump.rs:81` find_rsdp、`:151` FACP→DSDT 陷阱、
-  `platform.rs:198`、`tx.rs:2530`）；
-- 活体固件表手术 + 校验和重算先例（`ebswatch.rs:648` `fix_gbs_crc` 对 gBS 的
+- 表定位链（`acpi_dump.rs:363` `find_rsdp`、`acpi_dump.rs:326,442-522` FACP→DSDT
+  陷阱与跟随、`platform.rs:337` 表收集；`tx.rs:2530` 现在不再做 find_rsdp）；
+- 活体固件表手术 + 校验和重算先例（`ebswatch.rs:750` `fix_gbs_crc` 对 gBS 的
   指针置换）；
-- `\tx-acpi-dump` 已能导出运行时表集（用于钉偏移与事后核验）。
+- `\tx-acpi-dump` 已于 2026-12-16 移除；原始运行时表转储并入 `acpi_patch = scan`，
+  仍在 CONFIRM 通过后执行（`tx-ini.md:67-68`、`acpi_patch.rs:282-285`），用于钉
+  偏移与事后核验。
 
 **钉死纪律**：按目标机**运行时** dump 的 DSDT/SSDT SHA-256 钉偏移（镜内表与
 运行时表可能不同——固件按 SKU 选 Adl\* 变体并可能动态改表）；BIOS 版本或表
@@ -176,19 +178,20 @@ hash 不符即拒绝执行（宪法 §1.5 精神）。
 
 **落地状态（2026-12-15 更新：三档门控 + v2 定位）**：臂升级为三档——无文件
 （惰性）/ `mode scan`（只读分类：GPU BDF 全路径锚定的结构规则 a/b/c，报告落盘
-`cpi-scan.txt`，零写入）/ `mode patch`（或缺省 = patch，兼容全部已发描述符；
+`\acpi-scan.txt`（副本 `\acpi\scan.txt`；`acpi_patch.rs:635,652`），零写入）/
+`mode patch`（或缺省 = patch，兼容全部已发描述符；
 v2 定位形态 `edit method NAME [parent PR] [pick N]` 免偏移——定位逻辑进 loader，
 与扫描同规则，歧义即拒）。可行性研究（AML 格式/内容多样性、语料 3/3 金标
 PASS 假阳性 0、boot 期扫描的结构性优势）见
 [acpi-autoscan-study.md](acpi-autoscan-study.md)；Rust 规范实现
-`loader/src/acpi_scan_core.rs`（sim 11 例含 TU106 真表与 Y9000K parity）；
+`loader/src/acpi_scan_core.rs`（sim 55 例含 TU106 真表与 Y9000K parity）；
 OVMF 三档冒烟全绿（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/README.md)：
 scan 报告落盘 + v2 locator 解析同体 0x48..0x6e 读回 PASS + 未知方法拒收 +
 legacy 兼容）。TU106 真机阶梯 2026-12-15 闭环（scan 轮 1 靶金标命中 →
 patch 轮 locator 读回 FINAL 1/1，[tu106-scan-redo-1215](evidence/tu106-scan-redo-1215/README.md)）。
 历史：引擎 2026-12-12 并入主线——`loader/src/acpi_patch_core.rs`
 （纯核心：描述符解析/整表 SHA-256 钉死/先验后写/读回验证/回滚，主机端测试
-`sim/tests/acpi_patch.rs` 9 例全绿）+ `loader/src/acpi_patch.rs`（UEFI 包装：
+`sim/tests/acpi_patch.rs` 2026-12-12 并入时 9 例全绿、现 25 例）+ `loader/src/acpi_patch.rs`（UEFI 包装：
 RSDP→XSDT/FACP→DSDT 候选收集、TOTORONG 式阶段日志）；臂 =
 `\tx-acpi-patch.txt`（内容型 marker，描述符格式见 [tx-ini.md](tx-ini.md)），
 仅 CONFIRM 通过后执行，无文件即惰性；`cargo efi`/`efi-tx` 双构建绿。

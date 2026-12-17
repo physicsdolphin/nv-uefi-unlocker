@@ -15,12 +15,12 @@ CMP 条款在代码里只是 PCI ID 准入表。按资产纪律与许可现状�
 
 | 维度 | 评级 | 依据 |
 |---|---|---|
-| 来源与工程形态 | C（AI 代理工程） | 首提交作者 Eric Hartford（QuixiAI），后续提交 `nvdriver <noreply@localhost>`；`AGENTS.md`/`HANDOFF.md`/`.step` 齐全；40 提交跨 6 天、305,876 行 Rust；**无 LICENSE 文件** |
+| 来源与工程形态 | C（AI 代理工程） | 首两提交作者 `nvidia-driver-rs <noreply@localhost>`，36 提交 `nvdriver <noreply@localhost>`，Eric Hartford 仅出现在 2 个提交（`0b57eef`/`e771358`）；`AGENTS.md`/`HANDOFF.md`/`.step` 齐全；40 提交跨 6 天、305,876 行 Rust；**无 LICENSE 文件** |
 | 硬件证据 | B（仅 GV100） | `geodd03` 8×Tesla V100-SXM2-32GB（Supermicro X11DGO-T，kernel 5.15.0-203）+ 185,956 行 BAR0 mmiotrace + pstore 事故记录；Turing/Ampere/Ada/Blackwell 全是“offline verified” |
 | 对我们 M3 事务链 | D（无重叠） | 全仓无 `0x409650`/`0x823804`/`0x1fa824` 等事务地址的写路径；GSP bringup 是正常驱动启动，不是 booter 攻击 |
 | 对“驱动为何拒绝卡/功能”背景 | B− | 580.178.04 闭源 RM 的软件门 REA（P2P 表、arch cutoff、vGPU/CSP 白名单、NVENC 节流）地址级记录 |
 | 寄存器事实可用性 | F（Ada/CMP 部分） | Ada SS0/SS1/PLM 地址与本项目 AD107M 实采、gpu-unlock-ada AD104 实证全不一致；CMP“全解锁”无实现 |
-| 资产/许可可用性 | 禁止复制 | 无顶层 LICENSE；`analysis/` 含 380 个抽取的 NVIDIA ucode 片段（584 KB），与其自身 NOTICE“不含固件二进制”矛盾 |
+| 资产/许可可用性 | 禁止复制 | 无顶层 LICENSE；`analysis/` 共 477 个文件 3.0 MB，其中 `acr-580/` 376 个常规文件（378 条目，584 KB）为抽取的 NVIDIA ucode 片段，与其自身 NOTICE“不含固件二进制”矛盾 |
 
 ## 1. 仓库事实
 
@@ -28,7 +28,7 @@ CMP 条款在代码里只是 PCI ID 准入表。按资产纪律与许可现状�
 |---|---|
 | 定位 | `#![no_std]` Rust Linux 内核驱动，NVIDIA 专有驱动的 drop-in 替代；GSP-RM 620.70.06/580 兼容 |
 | 规模 | 7,007 个跟踪文件，521 MB（`reports/` 422 MB）；544 个 `.rs`，305,876 行，1,024 个 `#[test]` |
-| 提交 | 40 个，2026-11-23 23:48 → 2026-11-29 20:38 UTC；首提交 `4526e6a` 作者 Eric Hartford |
+| 提交 | 40 个，2026-11-23 23:48 → 2026-11-29 20:38 UTC；首提交 `4526e6a` 作者 `nvidia-driver-rs <noreply@localhost>`（前两提交同作者；36 提交 `nvdriver <noreply@localhost>`；Eric Hartford 仅 2 个提交 `0b57eef`/`e771358`） |
 | 许可 | 根目录无 `LICENSE`；`NOTICE.txt` 称 kernel C shim 为 GPL，`licenses/` 仅 NVIDIA 产品元数据 |
 | 实机 | `HANDOFF.md`：`geodd03`，8×V100-SXM2-32GB，VFIO 单卡隔离组，`/home/geodd` 分析目录 |
 | 主要宣称 | 580.178.04 逐位 parity、GV100 HBM2 1107 MHz、CMP 全系解锁、Ada tensor unlock、43 芯片矩阵 |
@@ -134,13 +134,14 @@ open-gpu-kernel-modules 源码 > 参考仓实现 > 文档 > 记忆。
 ### 3.2 “CMP 全系解锁”在代码里只是 PCI ID 准入
 
 - `src/nvidia/src/hardware.rs` 的 `CMP_UNLOCK_PRODUCTS` 列出 CMP 100-210（GV100 `1db8`）、
-  170HX（GA100 `20b9`）、50HX（TU102 `1e09`）、90HX（GA102 `220d`）、70HX（GA104）、
-  40HX（TU106 `1f0b`）、30HX（TU116），作用是让驱动 `pci_admitted()` 不拒绝
-  这些 ID，并给产品名/路由。**但这张手写表有两处 PCI ID 错误**：70HX 写成 `0x220a`
-  （官方与同仓 `generated.rs` 均为 `0x248a`；`0x220a` 是 RTX 3080），30HX 写成
-  `0x1f0c`（官方为 `0x2189`）；单元测试 `cmp_mining_cards_admitted_and_named` 还把
-  这几个错误 ID 断言为“CMP 卡”。一张七行的准入表错两行，说明它远没有经过它宣称的
-  硬件验证。
+  170HX（GA100 `20b9`）、50HX（TU102 `1e09`）、90HX（GA102 `220d`）、70HX（GA104 `220a`）、
+  40HX（TU106 `1f0b`）、30HX（TU116 `1f0c`），作用是让驱动 `pci_admitted()` 不拒绝
+  这些 ID，并给产品名/路由。**但这张手写表至少有四处 PCI ID 错误**：100-210 写成
+  `0x1db8`（真实 `0x1df4`/`0x1d84`）、170HX 写成 `0x20b9`（真实 `0x20c2`/`0x2082`）、
+  70HX 写成 `0x220a`（真实 `0x248a`；原注 `0x220a` 是 RTX 3080）、30HX 写成
+  `0x1f0c`（真实 `0x2189`）；
+  单元测试 `cmp_mining_cards_admitted_and_named` 还把这些错误 ID 断言为“CMP 卡”。
+  一张七行的准入表至少错四行，说明它远没有经过它宣称的硬件验证。
 - 全仓 `src/` 搜索不到 `0x409650`、`0x823804`、`0x1fa824`、`WPR2`、`FEAT` 的写路径；
   `ada_tensor_unlock.rs` 之外没有任何 PLM/selector 写。也就是说，对 Turing/Ampere CMP
   的算力钳制（PLM 门 + FEAT selector）它**没有任何解锁手段**——GSP 启动后主机写
@@ -158,8 +159,9 @@ open-gpu-kernel-modules 源码 > 参考仓实现 > 文档 > 记忆。
 - 根目录**没有 LICENSE**；`NOTICE.txt` 只声明 kernel C shim 为 GPL，`licenses/` 只有
   NVIDIA 产品元数据许可。仓库整体默认“保留所有权利”，与我们的 GPL-2.0-only 不兼容
   到不能复制任何代码。
-- `analysis/acr-580/`（380 个文件，584 KB）、`analysis/sec2-580/`、
-  `analysis/firmware-candidates/` 是从 580 二进制里抽出的 ucode 候选 `.packed/.decoded`；
+- `analysis/acr-580/`（376 个常规文件 / 378 条目，584 KB；`analysis/` 全目录 477 文件 3.0 MB）、
+  `analysis/sec2-580/`、`analysis/firmware-candidates/` 是从 580 二进制里抽出的 ucode
+  候选 `.packed/.decoded`；
   其 NOTICE 却写“does not contain NVIDIA's proprietary … firmware binaries”。
   无论法律状态如何，按我方宪法 §1.6（NVIDIA 固件不分发、不入 git）**一律不复制**。
 - `reports/checkpoints/*/target/vm/vmlinuz`、`runtime-code/kcore` 是未受控二进制；

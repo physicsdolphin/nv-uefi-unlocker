@@ -131,7 +131,7 @@ tu102-22g-uefi-unlock 6ee61bd(10-25)、turing-unlock 417f333(10-26)、turing-unl
 
 **① 芯片覆盖**：上游 recipes.c 理论表 87 ID（TU1x 19/GA10x 51/AD10x 17）远大于我方实机 22；但 2.0 重构把 GA106M 2520/2560 与 GA107 2582/25a2 从支持面**丢掉**（PR#160 只进了旧 main.c，refactor 未搬入 recipes.c，#238 用户靠手补一行宏）——逐 ID 表的维护性回归，反衬我方全段放行+映射表的稳健。上游 Turing **零实机报告**（#238）；我方 Turing 是全网唯一有 GSP 模式纪律+取证矩阵+Windows 实机（1f07/1f06 + fork 侧 MSI TU102）的深度线。笔记本：上游新增 27e0/2860/25a2/24dd 等报告，我方对应 ID 仍是 🟡/待复测（2560 复测、2507/25a2、2820）——**追赶点**。
 **② 冷窗质量**：各家守卫同构（PROM 钉/冷态预检/BME/脏关机不动硬件）；我方 WPR2/EALREADY/EBUSY + PM preflight + warm 选择性接受仍是独有层；Linux 侧上游有 resume 自动重放（`gpu_unlock.resume`，休眠不覆盖）而我方 Windows 侧=ssdiag --reapply 手动——**Windows 侧自动 resume 重放无人做到**（aarvsn 声称未验证）。
-**③ 载具鲁棒性**：**无头/无 GOP 场景同行领先**——impacifist 有无头 USB 路径+F8 测试引导项、KohakUnlock 有 headless-display PR、Siselea 有单显示器免假负载补丁；我方 gop_belongs_to_target END 节点 bug（pr13 已知）+无 GOP 方案未产品化。多卡：Kohak 唯一 NCCL 双卡实证；我方多卡=顺序解锁+tx-select-bdf（无双卡数值实证）。TB4 低位 staging 仍独我方。
+**③ 载具鲁棒性**：**无头/无 GOP 场景同行领先**——impacifist 有无头 USB 路径+F8 测试引导项、KohakUnlock 有 headless-display PR、Siselea 有单显示器免假负载补丁；我方 gop_belongs_to_target END 节点 bug **已修复**（`path_belongs_to`，tx_detach.rs:53-84；见 §4.0）+无 GOP 方案未产品化。多卡：Kohak 唯一 NCCL 双卡实证；我方多卡=顺序解锁+tx-select-bdf（无双卡数值实证）。TB4 低位 staging 仍独我方。
 **④ 分发与生态**：**impacifist 社区流程规模领先**（12 天 ★1465、Discord、issue→离线收集→逐机 LOCAL profile 生成→22 项门→USB 的支持性机器、SOURCE-MANIFEST 924 文件清单+provenance 逐字节重建证明）；gpuunlock.com 7 语言站点+友链环；上游 Linux 打包生态广（arch/deb/rpm/unraid 插件+CI，周边有 NixOS/群晖/Talos/Unraid 移植）；我方在**中文深度、12 语言媒体收录、逐 issue 取证文档**领先，但无 Discord/无 profile 生成管线。上游 FAQ 把 Windows 用户指给 impacifist 并警告"四处流传的安装器"——第三方整合包正在分走 Windows 用户。
 **⑤ 验证纪律**：impacifist 的受控锁定基线+维护者/贡献者测试区分+逐字节重建证明值得学；Kohak 抓出上游 mmapeak 零输入坍缩——基准方法论审计有价值；X-WIDE（A6000 填充+GA106 错判）、BrightRaider（Ampere 数字自认推算）是纪律反例；媒体误传（VideoCardz 把 4090 FP16 写成 2070 FP32）说明对外口径要盯。
 
@@ -148,7 +148,7 @@ tu102-22g-uefi-unlock 6ee61bd(10-25)、turing-unlock 417f333(10-26)、turing-unl
 | 5 | 本轮媒体核实 | VideoCardz/WindowsForum/Tom's Hardware/Notebookcheck/HN 五条 EN 条目 URL 已核实 | README 缺这五条 | **本轮追加** README 列表 | 零 | **P1** |
 | 6 | nv_unlock_win 0.2.14 | 黑屏场景逐行时间戳+**三重 flush**（注入前/注入返回/StartImage 前） | flush 旋钮存在（#97）但无边界强制 | 登记为实现任务（关键边界强制 flush，另立项） | 低 | **P1** |
 | 7 | nv_unlock_win 0.2.12 + TOTORONG | 预载 bootmgfw（事务前 LoadImage）→…→StartImage，实证可行 | totorong 对照标"可选优化"未做 | chainload 预载立项（消除事务后分配失败面） | 中 | **P2** |
-| 8 | impacifist+Kohak+Siselea | 无头 USB/F8 测试项/headless-display PR/单显示器免假负载补丁 | gop_belongs_to_target END bug 已知、无 GOP 方案未产品化 | 无头/单显路径立项（连带修 END 节点比对） | 中高 | **P2** |
+| 8 | impacifist+Kohak+Siselea | 无头 USB/F8 测试项/headless-display PR/单显示器免假负载补丁 | gop_belongs_to_target END 节点 bug 已修（tx_detach.rs:53-84）、无 GOP 方案未产品化 | 无头/单显路径立项（END 节点比对已完成） | 中高 | **P2** |
 | 9 | cmp50hx-unlock df2fe11 | GSP-RM TU10x **610.43.03** IDA 库（恰同钉版）+"I—IDA"证据分级法 | RE 工具链无 GSP-RM 库 | 本地引入（334MB LFS 不入库）+分级法写进 RE 惯例 | 低 | **P2** |
 | 10 | 上游 kmod resume 语义 | resume 自动重放（+1s）、D3cold 旋钮 NVreg_DynamicPowerManagement=0x00、休眠不覆盖 | RTD3 擦解锁已定（issue#9），Windows 有 --reapply | docs 交叉引用 Linux 经验（本轮一句话落地） | 零 | **P2** |
 | 11 | KohakUnloak 方法论 | 上游 mmapeak 编译期零输入坍缩——基准工具可能虚高 | README 口径用系统级实测（张量~2.6×） | 基准纪律补一句教训（本轮） | 零 | **P2** |
@@ -169,7 +169,7 @@ tu102-22g-uefi-unlock 6ee61bd(10-25)、turing-unlock 417f333(10-26)、turing-unl
 ### 4.1 P1 明细（立项登记）
 
 **P1-1 发布工艺增补（源：impacifist）**——补齐"逐字节可重建"证据链。
-- 落点：`release/make-usbroot.ps1`（产物清单现成 SHA256SUMS 之上升级）+ 新增 provenance 生成步骤；`tools/check_efi.py`（banner 校验已有，[[github-publish-prep]]）接入 provenance 比对。
+- 落点：`release/make-usbroot.ps1`（产物清单现成 SHA256SUMS 之上升级）+ 新增 provenance 生成步骤；仓库根目录 `check_efi.py`（banner 校验已有，[[github-publish-prep]]）接入 provenance 比对。
 - 形态：①SOURCE-MANIFEST：usbroot 全文件 SHA-256 + 生成命令 + 钉版输入清单（maker 管线钉 hash 已有，补记录格式）；②provenance：成功实机 EFI 的 SHA-256 + 换机重建 byte-identical 声明 + 输入版本矩阵。
 - 验收：另一台机器跑 make-usbroot → SHA256SUMS 与 provenance 逐条一致；check_efi 通过。
 - 成本：脚本级 1 天；依赖无。
@@ -210,7 +210,7 @@ tu102-22g-uefi-unlock 6ee61bd(10-25)、turing-unlock 417f333(10-26)、turing-unl
 | P1-1 | ✅ 代码落地（c443722） | release/make-provenance.ps1，usbroot 实跑 18 文件、双跑 hash 幂等 |
 | P1-6 | ✅ 代码落地（f06a953） | FLUSH_MARKERS +claim:/FLR/BOOTER:/FWSEC:（≤+50 行 flush，消融红线入注释）；sim 14 绿 |
 | P2-7 | ✅ 代码落地（5655f12） | 预载+PE 结构探针+回退路径+\tx-no-preload.txt；双特性零 warning；**QEMU 引导回归+真机轮待跑** |
-| P2-8 前置 | ✅ **发现已修复** | path_belongs_to 节点对齐版已在主线（tx_detach.rs 52-71），28B→36B AcpiAdr 形状用例在 sim/src/devpath.rs（sim --lib 74 测试全绿）——记忆中"待修"已过时 |
+| P2-8 前置 | ✅ **发现已修复** | path_belongs_to 节点对齐版已在主线（tx_detach.rs:53-84），28B→36B AcpiAdr 形状用例在 sim/src/devpath.rs（sim --lib 74 测试全绿）——记忆中"待修"已过时 |
 | P2-9 | ✅ 已引入本地 | gsp_tu10x_610.43.03.elf.i64 318MiB 落盘 nv-uefi-re 参考目录（LFS，不入库） |
 | P2-23 | ✅ 代码落地（1dd4a70） | tools/collect_compat.py，合成 TU106 日志验证通过 |
 | 待真机/QEMU | ⏳ 登记在案 | P1-4 采样轮、P1-6 消融、P2-7 QEMU 引导+真机回归（一轮 TU106 可覆盖前三者） |
@@ -225,10 +225,10 @@ tu102-22g-uefi-unlock 6ee61bd(10-25)、turing-unlock 417f333(10-26)、turing-unl
 - 成本：中；依赖无（可与 P1-6 同轮实机）。
 
 **P2-8 无头/单显路径（源：impacifist F8 headless + Kohak PR#7 + Siselea 单显补丁）**
-- 落点：`loader/src/gop.rs`——**先修 gop_belongs_to_target END 节点比对 bug**（[[pr13-gop-reconnect-review]]：父 28B vs 子 36B AcpiAdr，多卡对称误判=0x91 风险），再谈无头形态。
+- 落点：`loader/src/gop.rs`——gop_belongs_to_target END 节点比对 bug **已修**（`path_belongs_to` 节点对齐版，tx_detach.rs:53-84；[[pr13-gop-reconnect-review]]：父 28B vs 子 36B AcpiAdr，多卡对称误判=0x91 风险），可直接谈无头形态。
 - 形态：①无 GOP 机器：现成 `\tx-gop-disconnect.txt` 开关路径产品化（跳过断连+日志注记）；②单显示器免假负载：读 Siselea patches 具体做法后再定（其 v20 quiet-profile 单显补丁思路）；③兼容上报流水线（impacifist 式：issue 模板→离线收集→逐机 profile）——**新增登记 P2-23**，落点 `tools/`（Python 侧，复用 ssdiag 采集）。
-- 验收：QEMU 无 GOP 负控（OVMF 去 VGA 配置）；真机一台无头机器全链；END 节点修复后多卡对称场景不复判错。
-- 成本：中高（bug 修复先行）；依赖 P1 采样轮无耦合。
+- 验收：QEMU 无 GOP 负控（OVMF 去 VGA 配置）；真机一台无头机器全链；多卡对称场景不复判错（END 节点修复已回归）。
+- 成本：中高；依赖 P1 采样轮无耦合。
 
 **P2-9 GSP-RM IDA 基座引入（源：cmp50hx-unlock df2fe11）**
 - 落点：RE 工作目录（`D:\git-repo\nv-uefi-re\`，[[fuc-disasm-toolchain]]）git-lfs 拉取 `decompil/gsp_tu10x_610.43.03.elf.i64`（334MB，**不入库**）；分级法（"I—IDA"=开源二进制内核对过函数/指令/xref）写进 RE 文档惯例（reading-notes 或新 docs/re-discipline.md）。

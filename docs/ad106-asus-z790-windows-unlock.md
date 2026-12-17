@@ -30,7 +30,7 @@ At the default 160 W (no Afterburner): stock FP16/BF16 46.84 / 47.26 → unlocke
 - Volatile by design: a Windows restart or power-off returns the card to stock (measured); run the stick
   each boot.
 
-Method: `bench/bench_gemm.py` — `torch.mm` on contiguous `randn` inputs, reduced-precision reduction disabled,
+Method: `evidence/ad106-asus-z790/bench/bench_gemm.py` — `torch.mm` on contiguous `randn` inputs, reduced-precision reduction disabled,
 5 warm-up + 20 timed iterations, median, two passes; clock/power sampled under load. PyTorch 2.11.0+cu128,
 NVIDIA driver 581.42, Windows 10 Pro 19045. Raw JSON for every run: `evidence/ad106-asus-z790/bench/`.
 
@@ -98,17 +98,20 @@ Fixes (branch `asus-z790-gop-reconnect`):
 
 | Commit | Change |
 |---|---|
-| `c120ad7`, `c3abeec` | reconnect recursively as before, but **vendor GOP only** when a pathless GOP survived the detach; `\no-reconnect.txt` skips the reconnect |
+| `c120ad7`, `c3abeec` | (historical, v2.1.0 branch) reconnect recursively as before, but **vendor GOP only** when a pathless GOP survived the detach; the branch's `\no-reconnect.txt` marker has since been retired (2026-11-25) — current escape hatch is `reconnect = off` / `\tx-no-reconnect.txt` (native-GOP rebuild is the default) |
 | `5935fda` | skip NVIDIA display functions in the pre-chain reconnect pass |
 | `7d4bcad` | flush `loader.log` per line, file before console (a reset no longer leaves a 0-byte log); disable the UEFI watchdog; log the display topology around the detach |
 
-With these, replay and unlock both complete and Windows boots normally. On boards with a single GOP (the
-verified H310 desktop) the reconnect stays recursive exactly as before; the pre-chain pass no longer
-touches the GPU, which `reconnect_all` has already re-bound.
+With these, replay and unlock both complete and Windows boots normally. This branch's legacy recursive
+reconnect and `\no-reconnect.txt` marker were retired on 2026-11-25; current mainline defaults to the
+native-GOP rebuild, with `reconnect = off` / `\tx-no-reconnect.txt` as the dark-handoff escape hatch
+(tx-ini.md:34,42-43, config.rs:250-254, tx_detach.rs:597-604). The pre-chain pass no longer touches the
+GPU.
 
-Side observation: `gop_belongs_to_target` never matches here because the NVIDIA GOP child path carries an
-`AcpiAdr` node and the prefix compare includes the PCI path's END node. It is harmless on this board (the
-PCI-level recursive disconnect removes the vendor GOP) but worth fixing upstream.
+Side observation (historical): the old `gop_belongs_to_target` raw-prefix compare never matched here
+because the NVIDIA GOP child path carries an `AcpiAdr` node and the prefix compare included the PCI
+path's END node. It is now node-aligned `path_belongs_to` (tx_detach.rs:38-52,79-84), which fixes the
+ASUS Z790 2803 shape.
 
 ## Reproduce
 

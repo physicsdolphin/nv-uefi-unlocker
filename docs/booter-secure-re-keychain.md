@@ -1,6 +1,6 @@
 # Booter 安全段 RE 钥匙链与状态码结构（W6 狩猎报告，2026-10-31）
 
-> 目标：为 B 类（#57/#82 终值 0x0B/0x11）取得 booter 安全段语义。结论：TU10x 明文无公开来源；GA 系明文**现已可得**（公开 debug 密钥）；TU10x 密钥存在但未公开，线索在 Lapsus 泄露树。GA 系结构已给出 0x11 的阶段归属假说。
+> 目标：为 B 类（#57/#82 终值 0x0B/0x11）取得 booter 安全段语义。**最终结论（2026-11-01，§7）**：TU debug key 已破（编号测试 key 族 **#6**，KAT 指针 `AES(key6,00×16)=24e89313dcbd280aa71a071bed8f53c1`），TU102 明文语义图已建——**0x0B = PSS 终判 32B 哈希比较失败**，**0x11 = 验签参数域的期望值表 id**（同域 GetParam id，非状态码）；GA 系明文**现已可得**（公开 debug 密钥）。历史：初稿曾判 TU10x 明文无公开来源、GA 系结构仅给 0x11 阶段归属假说——均被 §6/§7 取代（§3 保留破译过程记录）。
 > 配套：[tu10x-booter-nsstub-disasm.md](tu10x-booter-nsstub-disasm.md)（NS 桩与 mailbox/EXCI 字典）。
 
 ## 1. 候选排查结论（全量）
@@ -58,7 +58,7 @@ HF TOTORONG/AD103_win_unlocker 与本地克隆逐字节同版，无隐藏明文/
 | 8 | mailbox0=I/O 0x1000（跨族常量） | TU NS 桩 `mov $r15 0x31; iowrs I[0x1000]`；GA 安全段 `0x7de1: mov $r15 0x47; mov $r9 0x1000; iowrs I[$r9] $r15` |
 | 9 | GA 以干净 `exit` 终止（22 处） | TU 特有的 INV_INS@0x100 自毁终态是 TU 代际行为，非跨族 |
 
-**含义**：①#57/#82 的 0x0B/0x11 应按"bringup 阶段号"重新解读——0x91 修复（等 HALT）已在 v2.1.8 默认，剩下的 B 类死亡点在 bringup 步骤（radix/boot image 交接的 DMA 阶段——与 #74 的"签名/radix ≥4GiB→bringup 挂死"同域）；②#74 的 meta≥4G→0x89 在 GA 码表上=meta 读回不符（平台不可达的读失败恰好落进 0x89 族，非邮箱宽度问题）；③stage 表的逐号语义（0x0B/0x11 各对应哪一步）需 TU 明文或 GA 递归下降全注释——后续工作。
+**含义（§7 已取代本节“bringup 阶段号”解读，保留为过程记录）**：①#57/#82 的 0x0B/0x11 不再按“bringup 阶段号”解读——§7 用 TU key #6 解出 TU102 明文并逐指令确认：**0x0B=PSS 终判 32B 哈希比较失败**（610.43.03 构建 0x382f；ogkm 615.78.08 构建 0x37dd）、**0x11=验签参数域的期望值表 id**；B 类死亡点在 meta/WPR2 校验通过之后的签名页 DMA→PSS 验签→哈希对账域；②#74 的 meta≥4G→0x89 在 GA 码表上=meta 读回不符（平台不可达的读失败恰好落进 0x89 族，非邮箱宽度问题）；③早期“需 TU 明文或 GA 递归下降全注释”的缺口已由 §7 闭合（TU102 明文语义图含 0x91/0x0b/GetParam 产生点与 GA102 对照）。
 
 ## 7. TU debug key 已破（2026-11-01，key 族 #6）+ TU102 明文语义图
 

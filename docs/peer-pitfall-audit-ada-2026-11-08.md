@@ -51,9 +51,10 @@ status 位（`0x00090000`，且只允许从置位变清零），其余任何位�
 机制：重连 console / 重新 StartImage 自家 GOP 会合法改写 devctl、Cache Line
 Size、BAR、VGA 位。全 256 字节比对必炸。
 
-我们的现状：**基线拍了但从来没用**。`tx_detach.rs:174` `config_snapshot`、
-`:366` 取 `baseline` 存进 `Claim`，grep 全仓无消费点；`tx.rs:1491` 的
-`diag_handoff_pci` 只记录不留判语。等于零检出。
+我们的现状（2026-11 更新）：基线**已被消费**——`claim.baseline` 传给
+`revive::sbr_gpu_in_transaction`（`main.rs:704-705,867-868`；`revive.rs:668+`）
+用于 BAR/COMMAND 还原；剩余缺口是只读 config diff + 允许集判语（`tx.rs:1491`
+的 `diag_handoff_pci` 仍只记录不留判语）。
 
 处置：分两步。先做**只读 diff + 允许集**（跟在 native-GOP 恢复之后、VGA
 restore 之前），判语进日志不失败；等真实漂移面收敛了再谈硬门。允许集至少
@@ -75,7 +76,7 @@ x16→x8）、多卡机、或 OEM 推一次 VBIOS 更新，全部硬停。
 处置：不抄 BDF 钉。抄"子系统 ID 可记录"，仅作日志与 `docs/cold-values.md`
 基线，不作门。
 
-### A4. PROM/FWSEC 逐板钉死与"卡自解析"之间的空档（中高，我们确实空白）
+### A4. PROM/FWSEC 逐板钉死与"卡自解析"之间的空档（已部分落地：可选 PROM SHA-256 门）
 
 证据：同一仓库两条路线并存——
 - Linux 模块**卡自解析**：`ada-2782-report.md` 明说 "It reads FWSEC-FRTS from
@@ -88,16 +89,17 @@ x16→x8）、多卡机、或 OEM 推一次 VBIOS 更新，全部硬停。
 不同。V3 描述符的 `SigCount`/`SigVersions`/熔丝版本位图选槽依赖这些字段；
 钉死一份 ROM 的实现换个板就选错槽。
 
-我们的现状：`grep` 全仓 `loader/src` 无 SHA-256（只有 `assets/` 侧有），
-没有 loader 内 PROM hash；Ada 资产来自钉版 610.43.03 的固定几何。
-`docs/totorong-comparison.md` 候选 1 已经把"loader 内 no_std SHA-256 +
-按机钉 PROM hash"列为欠账。
+我们的现状（2026-11 更新）：loader 已有可选的 PROM SHA-256 身份门——
+`\tx-prom-sha256.txt`（`identity.rs:1-8,90-110`；`config.rs:493`；
+`main.rs:1261-1274`），固定 1 MiB 窗口 `BAR0+0x300000`（已供 FWSEC 消费）；
+缺省不存在=不启用（field-proven 默认），存在且不符=事务前 REFUSED。Ada 资产
+仍来自钉版 610.43.03 的固定几何；V3 槽位仍须取自 ROM 自身字段。
 
-处置：**中道**——解析照旧、把 PROM 全镜像 hash 记进日志与冷值表；比对
-"同 device 的已知基线表"：命中=绿，未命中=黄（继续，记 `prom-unknown`），
-显式 `\tx-prom-strict.txt` 才转红。这样既拿到宪法 §1.5 的完整形态，又不会
-被一次厂商 VBIOS 更新锁死。**注意退化风险**：V3 槽位必须来自 ROM 自身
-字段，不能沿用钉版常量。
+处置（现状）：可选身份门已落地为 `\tx-prom-sha256.txt`（存在即 hard-refuse
+不符，缺省=不配置照旧放行）；**不存在** `\tx-prom-strict.txt`。尚未实现的是
+"同 device 已知基线表 + unknown=yellow"的日志/判语层——若后续补冷值基线，
+应复用现有 `\tx-prom-sha256.txt` 门。**注意退化风险**：V3 槽位必须来自 ROM
+自身字段，不能沿用钉版常量。
 
 ### A5. 驱动仍在绑定态就跑事务（中）
 
@@ -328,7 +330,7 @@ marker 缺失、HALT 缺失、CYA/WPR/FEAT 未开、readout 未变、错误码�
    "读回是唯一判据"和 #164 窗口。
 2. **C2 锁存** + **C3 阶段机**：动 selector 写入路径，先在 `sim/` 全绿。
 3. **A2 config 漂移只读 diff**（连同 C5 的 cap 链校验）：先记不判。
-4. **A4 PROM hash 中道方案**：解析/记录先行，strict 开关后置。
+4. **A4 PROM hash**：可选 `\tx-prom-sha256.txt` 身份门已落地（1 MiB PROM，BAR0+0x300000）；冷值基线/unknown=yellow 记录层后置。
 5. **A5/A7 opener 与回调消费者残检**：一条 `EBusy` 通路解决两件事。
 6. **C7 反向断言**：补进 `sim/`，与上述各项同批。
 7. 观察一轮真机后再评估 C8 半张图。

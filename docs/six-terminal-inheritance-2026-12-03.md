@@ -6,7 +6,8 @@
 > 一句话答案：**可移植的是"六写链"，不是"终端"。GA102/AD102 的六写链返回各自
 > 家族的 stock 完成段（completion），终端是继承来的；TU10x 的 stock 完成段入口
 > 撞 DMEM 顶，必须换一条进入路径——TU102 用 CMP50 二次栈嫁接（已 FIELD-GREEN），
-> TU116 用 stock 完成块自带的 `lcall 0xD66` 下降（interp 绿，待硅片）。**
+> TU116 用 stock 完成块自带的 `lcall 0xD66` 下降（interp 绿；2026-12-09 TU117 1f83
+> 硅片轮读出读型 service doorbell 饥饿、5 s 不 HALT → **FIELD-DEAD**，见 §8）。**
 
 ## 1. 四族终端对照
 
@@ -15,7 +16,7 @@
 | GA102 | `0x576B` SE/CSB 握手 → `0x84C8`（r10←r0=3）→ `0xD52`（算 slot `((3+0x2383)<<2)=0x8E18` 并调 `0xD03`→`0xBAF` service helper）→ `0x81EE`（`0xF100/0x9100` 握手、DMEM `0..0x10000` 擦除、清寄存器、HALT） | **继承 stock 完成段**，单字返回阶梯 | 文法金标（recipes.c 谱系） |
 | AD102 | `0x7A02`（r10←r0）→ `0x31B5`（`I[0x1000]` 发布 marker）→ `0x771E`（`0xF100/0x9100` 握手、DMEM 全擦、清寄存器） | **继承 stock marker 完成段** | FIELD-PROVEN（AD107，2026-11-30） |
 | TU102 | 两条路：<br>① stocktail：frame 6 → `0x1CDD`（mbox 发布）→ `0x7C43` 阶梯（**跳过 `0xD27`**）<br>② stackpivot：写 5 尾链 `0x5FF`→`0x64EC` 把第六写搬到 CMP50 二次栈 `0xC100`，端块在二次栈上跑完整 `0xD27` → `0x1CDD` → `0x7C43` | ① 截断（FIELD-RED，GSP 拒收）<br>② **二次栈嫁接**（FIELD-GREEN，2026-12-03） | ① `3d64f892…` 拒收<br>② `d662cc05…` 接受 |
-| TU116 | frame 6 → **`0x7E62` stock 完成块**：`r10=3; r11=sp+0xF; lcall 0xD66`（D66 是 stock PRI 释放：`0x8E04` 表头读 → `0x8E18` 写 → `0x8E14`/`0x8E08`）→ `0x14CE` → `0x7EE6` → `0xCCB` selector（成功路径**直落 `0xD27`**，同一对 `0x8E18`/`0x8E08` 释放）→ `0x7E9A` → `0x1BDC`（经 `0x10AA` 复原 `0x1180F8`）→ `0x1CDD`（mbox0）→ `0x7EC6 exit` | **继承 stock 完成段**，靠块内 `lcall` 下降 | interp 绿（本次），FIELD-UNPROVEN |
+| TU116 | frame 6 → **`0x7E62` stock 完成块**：`r10=3; r11=sp+0xF; lcall 0xD66`（D66 是 stock PRI 释放：`0x8E04` 表头读 → `0x8E18` 写 → `0x8E14`/`0x8E08`）→ `0x14CE` → `0x7EE6` → `0xCCB` selector（成功路径**直落 `0xD27`**，同一对 `0x8E18`/`0x8E08` 释放）→ `0x7E9A` → `0x1BDC`（经 `0x10AA` 复原 `0x1180F8`）→ `0x1CDD`（mbox0）→ `0x7EC6 exit` | **继承 stock 完成段**，靠块内 `lcall` 下降 | interp 绿（本次）；**FIELD-DEAD**（2026-12-09 TU117 1f83 硅片轮：读型 service doorbell 饥饿、5 s 不 HALT，§8） |
 
 共同点：四个 booter 的写段/帧几何高度同构（body TU `0x10B9` / GA `0x1110` /
 AD `0x257E`；`0x8E08` + `0x2383` 的 slot 地址计算在四族都存在：TU102/TU116
@@ -89,7 +90,7 @@ TU116 同样没有可用的平栈原语：全镜像 `mov $sp` 只有 `0x104` 的
 自己的 stock 完成段**——和 GA102/AD102 是同一个模式，只是入口要提前一格
 （`0x7E62`，而不是 Cascade 原来的 `0x7E9A` 尾巴）。
 
-## 5. 证据（interp，2026-12-03）
+## 5. 证据（interp，2026-12-03；0.3.3 入口重锚后更新）
 
 载荷：`--family tu11x --gate six --writes
 0x409650=0xffffffff,0x409664=0x88888888,0x40966c=0x8,0x1fa828=0x0,0x1fa824=0x1ffffe00,0x1488=0xc0de0001`
@@ -97,8 +98,9 @@ TU116 同样没有可用的平栈原语：全镜像 `mov $sp` 只有 `0x104` 的
 
 | 项 | 值 |
 |---|---|
-| sha256 | `21d173f76c0c2dd65a74dc51dae9c598ba3406f67743434c221d1fa3c4c182cc` |
-| 与旧 Cascade 载荷的差异 | **4 字**：`0xF9D4`（1→fill）、`0xF9DC`（`0x1F89`→`0x7E62`）、`0xF9F0`（`0x7E9A`→fill）、`0xF9F8`（3→fill）——写段/body/帧 1–5 逐字节不变 |
+| sha256（0.3.3 当前） | `9893aac50fa3b821bac298d924f01974b8faf41a8ef54734b3ec2179b8fcd2de` |
+| 与 pre-0.3.3（FF40-$r2 入口）的差异 | **4 字**：`0xF938`（fill→`0x6140`）、`0xF940`（fill→`0xffffffff`）、`0xF944`（`0xffffffff`→`0x409650`）、`0xF948`（`0x409650`→fill）——$r3 入口重锚；写段/body/帧 1–5 及终端 `0x7E62` 逐字节不变 |
+| 历史（pre-0.3.3，2026-12-03 记录） | sha256 `21d173f76c0c2dd65a74dc51dae9c598ba3406f67743434c221d1fa3c4c182cc`；与旧 Cascade 载荷差异 **4 字**：`0xF9D4`（1→fill）、`0xF9DC`（`0x1F89`→`0x7E62`）、`0xF9F0`（`0x7E9A`→fill）、`0xF9F8`（3→fill）——写段/body/帧 1–5 逐字节不变；0.3.3 重锚 $r3 后该 sha 不再对应当前生成物 |
 | interp（`recipes6_probe::synth_six_tu11x_replays_green`） | 7,337 步，78 条 raw IO；前 18 条 = 六写三连（链序一致）；服务序列含 `D100=0x18E04`（表头读）、`D100=0x8E18`（slot 释放）、`D100=0x8E08`（释放值写）；终点 `exit` @ `0x7EC6` |
 | 复现 | `falcgen sim --family 16 --payload <bin> --sec-dir <assets> --param 0x8e04=1` |
 
@@ -122,10 +124,10 @@ TU116 同样没有可用的平栈原语：全镜像 `mov $sp` 只有 `0x104` 的
    必须走二次栈。
 3. **TU11x `--gate six` 的实现**（2026-12-03 起）：FF38 六写（与 TU102 逐
    字节相同的派发/帧阵）+ frame 6 pc = `0x7E62` 的 stock 完成继承。
-   FIELD-UNPROVEN：尚无 TU11x 硅片轮；下一轮判据 = WITNESS 六写落地 +
-   `mbox0`（记录用）+ Windows GSP 接受，失败回卷语义照旧。
-   **2026-12-09 现场回卷（§8）**：TU117 1f83 上该 stock 完成段读型 service
-   doorbell 饥饿、5 s 不 HALT——"继承完成段"要求 servicer 在位。
+   **FIELD-DEAD（2026-12-09 硅片轮，§8）**：TU117 1f83 上该 stock 完成段
+   读型 service doorbell 饥饿、5 s 不 HALT——"继承完成段"要求 servicer 在位；
+   0.3.3 已把入口重锚到 `$r3`，但 stock-completion 终端仍 FIELD-DEAD，six 仅作
+   研究载荷。
 4. 旧 Cascade（frame 6 → `0x7E9A` 尾巴）退役：它跳过 `0xD66`/`0xCCB`/`0xD27`
    的整段 PRI/service 释放，是 TU116 版的 stocktail，不再作为默认。
 
@@ -154,7 +156,7 @@ D27 的 read-verify）。pre-driver 窗口里 TU11x 没有 servicer 应答这些
 doorbell（报告人实测：读型 doorbell 饥饿，`0x840100` HALTED 永不置起）；
 interp 用 `--param 0x8e04=1` 显式 seed 表头，恰好绕过了硅片上最关键的
 未知量——payload 的签名 DMA 填充覆盖 DMEM `0x800..0x10000`，`0x8E04`
-在硅上读到的是 fill `0x19C` 而非 1。**stock 完成段的可继承性依赖
+在硅上读到的是 fill `0x4A7` 而非 1。**stock 完成段的可继承性依赖
 servicer 在位，这条在 TU11x pre-driver 窗口不成立。**
 
 **写型终端（`--gate four-d27`）**：把 release 缩到 0xD27 的两笔

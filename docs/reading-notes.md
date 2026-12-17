@@ -643,13 +643,13 @@ OQ#7 冷窗口默认态 ✓（无 GSP-RM 在跑）。
 
 **stock GA106 FEAT 簇首读**（#70/#71 那批解锁时没有厂值）：FEAT_SS0=
 **0x10210040**（[. r4 . . r1 r2 . r1]，无 override 位）、SS1=0x3（DP=r3）、
-READOUT_1=0x00400080（gapped 解码：imla0=0 fmla16=0 fmla32=1 ffma=4
-imla1..3=0 imla4=1 DP=0）。熔丝 speed-sel 与 READOUT 互证（fmla32=1↔1、
-imla4=1↔1）。**#70/#71 的 FP16 1.80× 算术候选闭合**：SS0 nibble1=r4
-（fmla16 位域，视字段序）→ 解锁清 0，1/1.80≈0.556=code-4 速率——厂值
-钳制签名与实测增益首次对上（需 theoretical-uplift 交叉核对）。SS0 字段序
-存疑：nibble1=4 而 READOUT ffma=4/fmla16=0——nibble 序或与 READOUT 错位
-（fmla16/ffma 互换），待 GA10x 解码口径核。
+READOUT_1=0x00400080（gapped 解码：imla0=0 fmla16=0 fmla32=1 ffma=0
+imla1..3=0 imla4=1 DP=0；field 3 bits 10-12 全 0，仅 fmla32/imla4=1）。熔丝
+speed-sel 与 READOUT 互证（fmla32=1↔1、imla4=1↔1）。**#70/#71 的 FP16 1.80×
+算术候选闭合**：SS0 nibble1=r4（fmla16 位域，视字段序）→ 解锁清 0，
+1/1.80≈0.556=code-4 速率——厂值钳制签名与实测增益首次对上（需 theoretical-uplift
+交叉核对）。SS0 字段序存疑：nibble1=4 而 READOUT 仅 fmla32=1/imla4=1（ffma=0）
+——nibble 序或与 READOUT 错位（fmla16/ffma 互换），待 GA10x 解码口径核。
 
 **TPC 双掩码首次同卡齐现**：TPC_GPC0_DEFECTIVE=**0x08**（本轮全套数据
 唯一非零 defect 词）——GPC0 的 TPC3=真缺陷；STATUS=0x28（TPC3+TPC5）；

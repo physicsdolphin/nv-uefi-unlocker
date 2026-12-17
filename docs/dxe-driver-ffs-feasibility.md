@@ -36,11 +36,12 @@
 - **`#[entry]` 宏无出口清理**（uefi-macros 0.20 源码：只插入 `set_image_handle` +
   `set_system_table`，返回后全局不重置）→ entry 返回后注册的事件回调可继续使用
   `uefi::boot::*`，无需裸写 `efi_main`。
-- 当前产物 PE 头（release/BOOTX64.EFI，231 KiB）：Subsystem=**0x0A**；
-  **可重定位**（`.reloc` 0x2f0，DllCharacteristics 0x8160 含 DYNAMICBASE）；
-  ImageBase=0x140000000（首选基址，非约束）；SizeOfImage≈248 KiB。
+- 当前产物 PE 头（release/BOOTX64.EFI；2026-11-01 调研快照 231 KiB / SizeOfImage≈248 KiB，
+  2026-12-17 实测 633,344 B ≈ 618.5 KiB、SizeOfImage=651,264 B = 636 KiB）：Subsystem=**0x0A**
+  （未变）；**可重定位**（`.reloc` 0x81c，DllCharacteristics 0x8160 含 DYNAMICBASE）；
+  ImageBase=0x140000000（首选基址，非约束）。
 - marker/资产读取走 `get_image_file_system(image_handle())` = **app 自卷**
-  （`loader/src/chainload.rs:213`、`loader/src/tx.rs:912`）。FV 内加载的 driver 没有
+  （`loader/src/chainload.rs:409`、`loader/src/tx.rs:901`）。FV 内加载的 driver 没有
   SFS 自卷 → 该调用必失败 → 所有 marker/资产读成 "absent"、静默不动作。
   **这是行为层面唯一的结构性改造点**（卷发现策略，见 §5.1）。
 - 已知地雷沿用：uefi entry API 在 LTO 下引 wcslen（见 memory `ada-four-write-chain-track`）。
@@ -76,7 +77,7 @@ loader/src/
 ```
 
 driver bin 裁掉 `keywait`/`banner` 大屏版/`chainload`（不再需要链式启动，BDS 自然交棒），
-体积应明显小于 231 KiB；事务模块（tx/claim_plm/tx_fwsec/tx_booter/tx_detach/tx_portal/
+体积应明显小于当前 app 的 618.5 KiB；事务模块（tx/claim_plm/tx_fwsec/tx_booter/tx_detach/tx_portal/
 tx_prep/pci/gop/sample/timing/logging）原样复用。
 
 ### 2.3 入口与生命周期

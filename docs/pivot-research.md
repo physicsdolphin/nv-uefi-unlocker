@@ -54,9 +54,7 @@ interp ABI（trace 实证）：`mpopaddret $rN imm` ≡ 恢复 rN..r0（各 4 �
   `mpopaddret $r8 -0x6d3a` → sp ≈ 0xFF8C+0x24−0x6d3a ≈ **0x9252**；
   落点落在 0x1800..0xFF30 body 区 ✓（避开 0x400 meta / 0x1700 scratch /
   0x1660 快照）。
-- **容量**：(0xFF30−0x9252−0x200) / 0x18 ≈ **~660 写帧**。约束从窗口变为
-  布局审计成本——容量瓶颈实质消失（真实收益：XP3G 第三写等被 2 写封顶卡死
-  的门全部放行）。
+- **容量**：本节占位算术 `(0xFF30−0x9252−0x200)/0x18` 实为 ≈**1140 写帧**（旧稿误记 ~660），且已被后续实证取代：attempt5 trace 定谳每写 0x2C 字节、次级栈容量 ≈360 写/包（§5），最终 pitch 栅格几何上界为 **328 写**（`--gate pivot` tu102 2..=328；超过 328 需次级栈基址重定点）。约束从窗口变为布局审计成本——第三写等被 2 写封顶卡死的门已放行。
 - **TU116**：无大 \|imm\| 候选 → (a) 小正跳（+0x88×n）爬梯——依赖 sp 16 位
   wrap（未证，envytools 未载明宽度）；(b) -0x57 小负跳链（~240 跳，帧布局
   可行但难看）。次就绪。
@@ -105,10 +103,10 @@ ssdiag verdict UNLOCKED + canary intact。
 **容量（attempt5 trace 定谳）**：次级栈管线每写单元 = 0x2C 字节
 （VALUE → token[0xCBD] → ADDR → form-args[0x1F89] → writer[0x10AA] →
 预存 VALUE_{k+1}），次级栈 [0xC100, 0xFF30] 容量 ≈ **360 写/包**
-（stock 2 写的 180 倍）。写机理 = 熔丝窗间接 PRI 路径
+（stock 2 写的 180 倍；pitch 栅格实测上界 **328 写**，falcgen `--gate pivot` tu102 2..=328）。写机理 = 熔丝窗间接 PRI 路径
 （FUSEADDR/FUSEDATA/FUSECTRL 0x800000f2 写命令）。
 
-- synth --gate cmp50：**金标级生成器**（0c65b775 逐字节，FIELD-PROVEN）；
+- synth `--gate pivot`（旧名 `cmp50`；当前门预设 `ss|pivot|pivot-cycle|six|four|four-d27|bar1`）：**金标级生成器**（0c65b775 逐字节，FIELD-PROVEN）；
 - 参数化编译器（任意写链 → 次级栈帧序）：gadget 语义表 + 每写帧序
   全解（见 evidence README），实现为收尾件；
 ### 判决史与教训（方法论存档）
@@ -224,9 +222,9 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
   cycle = writer(0x256f，尾 0x25c4) → **`mpopaddret $r0 0x4` @0x7a1b**
   （$r0 形极简 V 交付 popper——比 GA102 的 $r6 popper 更省）→
   token(0x33fc) → form(0x7a02) → writer(0x256f)；**Wsp 步距 0x24**。
-  AD102 in-window 延展容量 ≈ 1-2 写（四写链已占 FF40-FFFC 的 4 个 pitch），
-  bar1-64g 的 CYA/CFG 补写恰好落在容量内；余件 = 写 5+ 的 route 重植
-  迭代（同 GA102 方法）；
+  AD102 in-window 容量 = **恰好 4 写**（窗口 FF40-FFFC 内四写帧占 FF48-FFFC，零余量；见上文）；`--gate bar1`
+  preset 返回的正是 **4 写**（CYA/CFG/XVE/FEAT，synth.rs:1983-1996）——它**替换**
+  四写链内容，不是额外追加 1-2 写；>4 写仍需次级栈基址重定点（阻塞于缺失的原语）；
 - **值通道结构缺口（2-write 迭代实证，e48a20d9 → 4946dabf）**：首版拼接
   （V2@Wsp-0x08 / route@Wsp=0xd44 / A2@Wsp+0x10 / form-pc@Wsp+0x18=0x1101）
   回放结果 = write-2 的**地址正确（0x1480 ✓）、值错误（0x00000000）**——
@@ -258,24 +256,6 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
   超出静态普查能定谳的范围**；
 - GA102 全流程回放（booter 流）未及 ROP 即退（45k 步、256B 签名 DMA、
   mailbox 0xf）——GA 线 meta 校验建模欠深，链回放（直入走链）不受影响；
-- **synth_pivot_ga102 的实现材料齐备**：入口 pc=0xd44 sp=0xff3c 回放验证
-  就绪；余件 = 值通道闭合（候选 a/b 之一）+ GA 清理尾块提取。
-
-- **pivot 原语缺口（诚实边界）**：GA/AD 的唯一 `mov $sp $r9` 候选（0x124）
-  续流是未解码数据（疑似 all-offsets 假阳性）；`add $sp $r0` 四 die 皆有
-  但续流为 booter 早期初始化真码（0x91008900 = falcon 配置——中断风险）。
-  **大 N（328 级）pivot 需候选语境验证（composite walk-depth + 实机），
-  超出静态普查能定谳的范围**；
-- **务实车道（即刻可做）**：小 N 多写走**窗口内延展**——write-1 之后走链
-  向上爬过拆除级联区（FFA4-FFFC，payload F9A4-F9EC ≈ 0x48 字节 ≈ 2-6 写），
-  无需 pivot 原语；GA102 实际用例（PLM+SS+Gen2 策略）<10 写即可覆盖；
-  终止条件需替换级联（0x81ee 路径保留或 INV_INS 式自毁）；
-- GA102 全流程回放（booter 流）未及 ROP 即退（45k 步、256B 签名 DMA、
-  mailbox 0xf）——GA 线 meta 校验建模欠深，链回放（直入走链）不受影响；
-- **synth_pivot_ga102 的实现材料齐备**：12 词模板换地址（token 0xd44 显式 /
-  writer 0x1101 / form 0x1fce / fill 0x19c）+ GA 清理尾块提取 + 入口
-  pc=0xd44 sp=0xff3c 回放验证；次级栈基址/净空区沿用同仪器实机定。
-
 - **synth_pivot_ga102 的实现材料齐备**：12 词模板换地址（token 0xd44 显式 /
   writer 0x1101 / form 0x1fce / fill 0x19c）+ GA 清理尾块提取 + 入口
   pc=0xd44 sp=0xff3c 回放验证；次级栈基址/净空区沿用同仪器实机定。
@@ -305,7 +285,7 @@ mpopaddret 帧角色里以"帧终结符"形态一直存在，只是此前未按 
 - 附带收益信号：90HX 农场实测 Gen2 +12% decode（Reddit r/LocalLLM）——
   GA102 pivot+Gen2 同包的收益方向被第三方数据支持。
 
-### recipes.c 六写链验证（2026-11-30 深夜，解释器回放定谳）
+### 台架实测：GA10x no-FLR 关闭 + TU102 六写/stockflow 对照（2026-11-30）
 
 #### GA10x no-FLR 车道关闭（attempt B 系列 + B7，2026-11-30）
 
@@ -509,7 +489,7 @@ mod 4，落点 0xE674 ≡ 0），落点只有一个、无扫频；AD102 的唯�
 -0x57 ≡ 1（mod 4）强迫多跳且相位漂移——两 die 的差异 = "有没有大
 |imm| 单跳原语"，这就是普查表那格的全部含义。
 
-### 3. 副产品：零写 dive 探针（`--gate dive`，CLI 已退役，FIELD-UNPROVEN 待实机）
+### 3. 副产品：零写 dive 探针（`--gate dive`，CLI 已退役；AD107 硅上 **FIELD-FAILED**：dive40/dive457 第一跳即死，见 §6）
 
 考察中发现的 fill=0xCD5 自传播性（每个 fill 词都是合法落点）不可用于
 栅格（墙 1），但给出了台架仪器：**入口复刻四写形状（FIELD-PROVEN 的

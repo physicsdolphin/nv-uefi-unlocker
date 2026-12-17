@@ -152,13 +152,19 @@ disabled during enumeration … after SMM lock"）说的就是这套开关节奏
   （booter 点火前后各一次，取证用）。
 - `BridgeMaster::enable`：同 segment、secondary..subordinate 覆盖 GPU 总线的
   每座 PCI-to-PCI 桥，bit2 为 0 则置位并**读回确认**；只记录实际置位的桥。
-- `Drop`：事务结束（含早退）把置过的位**原样清回**——固件的 BME 状态不留给
-  Windows（pci.sys 启动设备时会自行置位，实测无影响）。
+- `BridgeMaster::release()`（显式，非 `Drop`）：事务成功尾部在 `tx.rs` 释放
+  （`tx.rs:1989-1997`）；失败路径把守卫交回调用方，`main.rs` 在 `emergency_flr`
+  之后释放（`main.rs:1409-1439`）——绝不在失败返回点直接清位（SEC2 可能仍有
+  DMA 在飞），也不把 BME 位留进 Windows（`pci.rs:1515-1528,1584-1604`；
+  `\tx-stop-on-failure.txt` 已于 2026-11-25 退役，STOP 路径不再存在）。
 
-`loader/src/tx.rs`：`booter_fire` 之前建立守卫，活到 `run_transaction` 返回
-（PR #5 起即为函数级绑定、与注释一致；绑定被移入探测分支的缺陷是 2026-10-31
-`4b7e955` 引入、同日经 PR #87 修正，见 §8 与 §9）。
-不改动 GPU 寄存器操作顺序、资产、booter 装载方式与解锁判定。
+`loader/src/tx.rs`：`booter_fire` 之前建立守卫，放在调用方的 `bridge_slot` 里
+（PR #5 起 guard 为函数级绑定、与注释一致；绑定被移入探测分支的缺陷是 2026-10-31
+`4b7e955` 引入、同日经 PR #87 修正，见 §8 与 §9）；成功尾部由 `run_transaction`
+释放，失败路径交给调用方在 emergency FLR 后释放。`\tx-no-bridge-master.txt`
+跳过臂已于 2026-11-25 退役（`tx.rs:1385-1387`，tx-ini.md:48），BME 在所有路径
+无条件使能并在上述两处显式复原。不改动 GPU 寄存器操作顺序、资产、booter 装载
+方式与解锁判定。
 
 ## 6. 历史勘误：两条被实验否定的路线
 
@@ -182,6 +188,9 @@ disabled during enumeration … after SMM lock"）说的就是这套开关节奏
   固件重枚举设了 BME），有该机复测数据可补。
 
 ## 8. 追记（2026-10-31，PR #87）：守卫生命周期——0x89 的第二条路
+
+> 注：本节提到的 `\tx-no-bridge-master.txt` 消融开关已于 2026-11-25 退役
+> （BME 使能无条件，`tx.rs:1385-1387`；tx-ini.md:48），本节保留为历史勘误。
 
 §5 的契约（"守卫活到 `run_transaction` 返回"）自 PR #5（`81e546a`）起就按
 注释实现为函数级绑定。缺陷由 2026-10-31 的 `4b7e955`（tu10x 0x91 取证轮）
