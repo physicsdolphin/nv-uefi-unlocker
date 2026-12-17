@@ -11,7 +11,8 @@
 //! - supports the data/operations needed by resource-setting methods:
 //!   Name/Buffer/Integer, OperationRegion Field reads (SystemMemory and
 //!   PCI_Config via callbacks), Create{Byte,Word,DWord,QWord,Bit}Field,
-//!   Store, basic arithmetic/bit/logic/comparison ops, If/Else/Return,
+//!   Store, Increment/Decrement, basic arithmetic/bit/logic/comparison ops,
+//!   If/Else/Return,
 //!   and zero-or-more-argument Method calls into the same namespace;
 //! - never writes host memory or PCI config: callbacks are read-only;
 //! - fails closed on unsupported opcodes, malformed packages, host read
@@ -1227,6 +1228,68 @@ impl<'a> Eval<'a> {
         }
     }
 
+    fn read_target_value(
+        &mut self,
+        frame: &Frame,
+        target: &RawTarget,
+    ) -> Result<Value, CrsError> {
+        match target {
+            RawTarget::Null | RawTarget::Debug => Ok(Value::Int(0)),
+            RawTarget::Local(i) => {
+                if *i < 8 {
+                    Ok(frame.locals[*i].clone())
+                } else {
+                    Err(bad("local index"))
+                }
+            }
+            RawTarget::Arg(i) => {
+                if *i < 7 {
+                    Ok(frame.args[*i].clone())
+                } else {
+                    Err(bad("arg index"))
+                }
+            }
+            RawTarget::Name(nr) => {
+                if !nr.root && nr.parents == 0 && nr.segs.len() == 1 {
+                    if let Some(bf) = frame.created.get(&nr.segs[0]).cloned() {
+                        return self.buf_field_read(frame, &bf);
+                    }
+                }
+                let path = self.resolve_existing_name_path(nr, &frame.scope)?;
+                if self.ns.has_name(&path)? {
+                    self.get_name_value(&path)
+                } else if self.ns.has_field(&path)? {
+                    let f = self
+                        .ns
+                        .find_field(&path)?
+                        .ok_or_else(|| bad("field missing"))?;
+                    self.read_field(&f)
+                } else {
+                    Err(bad("unresolved target name"))
+                }
+            }
+        }
+    }
+
+    fn eval_incdec(
+        &mut self,
+        t: usize,
+        frame: &mut Frame,
+        pos: &mut usize,
+        stop: usize,
+        delta: i64,
+    ) -> Result<Value, CrsError> {
+        let tgt = self.parse_target(t, pos, stop)?;
+        let cur = self.read_target_value(frame, &tgt)?.as_int()?;
+        let new = if delta < 0 {
+            cur.wrapping_sub(1)
+        } else {
+            cur.wrapping_add(1)
+        };
+        self.assign(frame, tgt, Value::Int(new))?;
+        Ok(Value::Int(new))
+    }
+
     fn parse_target(
         &mut self,
         t: usize,
@@ -1557,8 +1620,8 @@ impl<'a> Eval<'a> {
                 let a = self.eval_expr(t, frame, pos, stop, depth + 1)?.as_int()?;
                 Ok(Value::Int((a == 0) as u64))
             }
-            0x75 => Err(bad("increment opcode unsupported")),
-            0x76 => Err(bad("decrement opcode unsupported")),
+            0x75 => self.eval_incdec(t, frame, pos, stop, 1),
+            0x76 => self.eval_incdec(t, frame, pos, stop, -1),
             0x78 => Err(bad("divide opcode unsupported")),
             0x8A | 0x8B | 0x8C | 0x8D | 0x8F => {
                 self.eval_create_field(t, frame, pos, stop, depth, x)

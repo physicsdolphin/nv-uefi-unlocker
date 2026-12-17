@@ -609,6 +609,46 @@ fn field_within_declared_region_reads_host_memory() {
 }
 
 #[test]
+fn increment_decrement_operators_return_new_value_and_update_target() {
+    // B550I AMI DSDT builds `_MAX = base + (len - 1)` with AML
+    // `Add(base, Decrement(Local0), target)`: Decrement must return the
+    // decremented value (not the old one) and update the target. It also
+    // uses Increment/Decrement in the same `_CRS` method shape.
+    let mut method_body = store_expr(&int_const(0x100), 0x60); // Local0 = 0x100
+    let mut add = vec![0x72];
+    add.extend(int_const(GOOD_BASE));
+    add.extend([0x76, 0x60]); // Decrement(Local0) -> 0xff
+    add.push(0x61); // Store result in Local1
+    method_body.extend(add);
+    method_body.extend([0x75, 0x60]); // Increment(Local0) -> 0x100
+
+    // If (LAnd(LEqual(Local1, GOOD_BASE + 0xff), LEqual(Local0, 0x100)))
+    let mut pred = vec![0x90, 0x93, 0x61];
+    pred.extend(int_const(GOOD_BASE + 0xff));
+    pred.extend([0x93, 0x60]);
+    pred.extend(int_const(0x100));
+    let mut then = pred;
+    then.extend(return_expr(&good_buffer()));
+    let mut method_body_tail = vec![0xA0];
+    method_body_tail.extend(pkg(then.len()));
+    method_body_tail.extend(then);
+    method_body_tail.push(0xA1);
+    let else_ret = return_expr(&bad_buffer());
+    method_body_tail.extend(pkg(else_ret.len()));
+    method_body_tail.extend(else_ret);
+    method_body.extend(method_body_tail);
+
+    let table = root_device_table(&[], &method_body);
+    let mut host = FakeHost::new();
+    let eval = evaluate_root_crs(&[table.as_slice()], 0, &mut host, None)
+        .expect("Inc/Dec _CRS evaluation");
+    assert_eq!(
+        high_memory_window(&eval.resources),
+        Some(Window::from_start_len(GOOD_BASE, HIGH_LEN).unwrap())
+    );
+}
+
+#[test]
 fn osys_override_applies_only_to_gnvs_sanv_systemmemory_fields() {
     // GNVS/SANV SystemMemory fields: override applies even with stale NVS.
     for reg in [&b"GNVS"[..], &b"SANV"[..]] {
