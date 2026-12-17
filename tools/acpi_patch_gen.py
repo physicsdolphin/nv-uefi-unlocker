@@ -791,7 +791,8 @@ def _predicate_end_py(buf, p, stop, arities=None):
     if p >= stop:
         return None
     try:
-        w = CallWalker(buf, {}, [], p, arities=arities)
+        w = CallWalker(buf, {}, [], p, arities=arities,
+                       allow_unknown_data=True)
         w.parse_expr(stop, 0)
         if p < w.pos <= stop:
             return w.pos
@@ -1316,7 +1317,7 @@ def resolve_method_argc(ns, nr, scope):
 
 class CallWalker:
     def __init__(self, buf, ns, scope, pos, adr_mode=False,
-                 known_data=None, arities=None):
+                 known_data=None, arities=None, allow_unknown_data=False):
         self.buf = buf
         self.ns = ns
         self.scope = list(scope)
@@ -1325,6 +1326,10 @@ class CallWalker:
         self.consts = []
         self.adr_mode = adr_mode
         self.known_data = set(known_data or ())
+        # Structural predicate skipping mirrors Rust ExprSkip: an unknown
+        # NameString is treated as a zero-argument data reference rather
+        # than a parse failure (e.g. If (LEqual(FVSP, 1)) in SSDT-0a).
+        self.allow_unknown_data = allow_unknown_data
         self.local_data = set()
         self.arities = arities
         self.resolved_calls = []
@@ -1423,7 +1428,7 @@ class CallWalker:
                                            nr.root, nr.parents, list(nr.segs)))
         elif statement:
             raise AmlParseError("unresolved standalone call")
-        elif self.adr_mode or self._is_known_data(nr):
+        elif self.adr_mode or self.allow_unknown_data or self._is_known_data(nr):
             return
         else:
             raise AmlParseError("unresolved expression NameString")
