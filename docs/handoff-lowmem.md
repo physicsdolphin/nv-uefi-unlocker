@@ -60,7 +60,7 @@ DCBURG3R 的七轮 A/B（[评论](https://github.com/physicsdolphin/nv-uefi-unlo
 
 - **不是泄漏，是碎片**：ExitBootServices 不会把我们持有的页转成 conventional，它们以各自的描述符原样进入 Windows 的内存图；winload 的启动块只从**单个描述符**里分配、不跨描述符拼接，所以"总空闲 2.7 GiB"救不了"最大可用块被砍到 2.4 GiB"。
 - **规范没有"低位内存必须干净"的要求**——恰恰相反（§7.2 NOTE：EBS 之后镜像隐式拥有全部未用内存）。干净是本项目对 consumer 的**事实性义务**，不是规范义务。
-- 修复 = 交棒前释放自有资产池；自 v2.1.11 起**默认**，退出阀 `\tx-keep-assets.txt`。
+- 修复 = 交棒前释放自有资产池；自 v2.1.11 起**默认**，自 2026-11-25 起**无条件**执行（退出阀 `\tx-keep-assets.txt` 已退役，现为空操作）。
 - 代价为零：过了事务就再没人读资产，释放幂等，且已在 QEMU 负控 + 用户真机 R3 双向验证。
 
 ## 1. 病理与判据
@@ -69,7 +69,7 @@ DCBURG3R 的七轮 A/B（[评论](https://github.com/physicsdolphin/nv-uefi-unlo
 |---|---|
 | 事务本体 | 全绿：PLM 翻转 ~149.7 ms、SS0/SS1 过 FLR、HANDOFF-OUT 三值对、FINAL 释放全部 DMA |
 | abort 负控（ESC，零 GPU 写/零 detach/零重连） | **通过**，干净进系统 → 链载与 BCD 无罪 |
-| `\no-reconnect.txt` / `\tx-reconnect-nonrecursive.txt` | 都盲崩（无 console）→ 重连双向排除 |
+| `\no-reconnect.txt` / `\tx-reconnect-nonrecursive.txt`（均于 2026-11-25 退役） | 当时都盲崩（无 console）→ 重连双向排除；现行控制臂为 `\tx-no-reconnect.txt` / `reconnect = off` |
 | `\tx-dry-run.txt`（跳过事务；该路径不读资产，缓存不填写） | **通过** → 预载本身无害，且给出健康态的单块 2604 MiB |
 | 真事务 + `\tx-free-assets.txt` | **通过**，同机同盘同 BCD |
 
@@ -109,7 +109,7 @@ winload 不在开源范围，但行为同构：它得在一次描述符里找一
 
 - 覆盖所有到达链载的路径：正常事务、abort 负控、`\tx-dry-run.txt`。free 幂等，多跑无害。
 - 只动我们自己的读穿缓存；PciIo DMA/公共缓冲在 FINAL 已释放；预载镜像（`LOADER_CODE`，贴在 0x10000000，位于大块的下沿之外）必须留。
-- `\tx-keep-assets.txt` = 退出阀（A/B 与后备）；`\tx-free-assets.txt` 仍被接受，已是空操作。
+- `\tx-keep-assets.txt` 退出阀已于 2026-11-25 退役（零探测、盘上无效果）；`\tx-free-assets.txt` 自 v2.1.11 起即为空操作——资产池释放无条件执行。
 - `CHAIN-MEMMAP` 摘要新增 **largest block** 与全量描述符计数——下一次出现同类症状时，先看这个数，不用再猜。
 
 **为什么敢默认**：
@@ -117,9 +117,9 @@ winload 不在开源范围，但行为同构：它得在一次描述符里找一
 1. 语义上无消费方——`StartImage` 之后代码不再回来；即便回来，回退的逐卷扫描也不读资产。
 2. 缓存只服务于事务期提速（armed 预备窗口内预读），事务结束即死重。
 3. `read_boot_file` 给调用方的是 owned clone，清缓存不会悬垂。
-4. 已实证两向：R3 真机通过；R1/R4 是对照；QEMU 负控与 `\tx-keep-assets.txt` 路径均绿（`docs/evidence/issue146-b550-lowmem/`）。
+4. 已实证两向（历史证据：退出阀于 2026-11-25 退役，以下证据采集于退役前）：R3 真机通过；R1/R4 是对照；QEMU 负控与退出阀路径均绿（`docs/evidence/issue146-b550-lowmem/`）。
 
-**什么情况下退回**：只可能出现在"链载之后还要读资产"的新功能的机器上——那时 `\tx-keep-assets.txt` 就是开关，且该机器照样要看 largest block。
+**什么情况下退回**：已无 marker 开关（`\tx-keep-assets.txt` 已于 2026-11-25 退役、零探测）；只有未来真的加入"链载之后还要读资产"的新功能时，才需要在源码层重新引入保留策略，且该机器照样要看 largest block。
 
 ## 4. 俄文系统 / 字体假说评估
 
@@ -140,6 +140,6 @@ winload 不在开源范围，但行为同构：它得在一次描述符里找一
 
 ## 6. 证据索引
 
-- `docs/evidence/issue146-b550-lowmem/`：三跑原始 `loader.log`、内存图对照、QEMU 负控与退出阀路径、报告者 `console.txt`。
+- `docs/evidence/issue146-b550-lowmem/`：三跑原始 `loader.log`、内存图对照、QEMU 负控与历史退出阀路径（`qemu-keep-assets.log`；该 marker 已于 2026-11-25 退役）、报告者 `console.txt`。
 - 事务与驻留旋钮的原始提交：PR [#158](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/158)。
 - EDK2 源码：[`MdeModulePkg/Core/Dxe/Mem/Page.c`](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Core/Dxe/Mem/Page.c)（`CoreTerminateMemoryMap` / `CoreConvertPagesEx` / `CoreAddRange`）、[`DxeMain.c`](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Core/Dxe/DxeMain/DxeMain.c)（`CoreExitBootServices`）。

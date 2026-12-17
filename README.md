@@ -9,7 +9,7 @@
 
 ## **[“震惊！老黄刀法还能被回退？？？”](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html)**
 
-[![version](https://img.shields.io/badge/version-2.1.10-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/latest)
+[![version](https://img.shields.io/badge/version-2.2.1-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/latest)
 [![GeForce](https://img.shields.io/badge/GeForce-GTX%2016%20%7C%20RTX%2020%2F30%2F40-green)](docs/compatibility.md)
 [![platform](https://img.shields.io/badge/platform-UEFI%20%E9%A2%84%E9%A9%B1%E5%8A%A8%20%7C%20Win%20%2F%20Linux%20%2F%20Hackintosh-blue)](docs/faq.md)
 [![license](https://img.shields.io/badge/license-GPL--2.0-blue)](LICENSE)
@@ -61,7 +61,7 @@
 | RTX 2070 SUPER 8GB（台式） | `1e84`：ssdiag `UNLOCKED (override values live)` + Forge Neo Qwen-Image 1024² 端到端跑通（215 W 169.4 s / 219 W 134.8 s，informal）；二次记录 PCIe x16 FP16 56.06 TFLOPS（早前 x8 尝试带宽受限）；无锁定态 A/B | [D#174](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/174) · [D#197](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/197) |
 | RTX 2080 8GB | v2.1.8 修复后通过；报告者以 8 轮单变量和与成功机逐位 diff 定位 0x91（未给性能数值） | [#62](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/62) |
 | RTX 2080 Super 8GB | 0x91 修复后复测通过：46 → 68 TFLOPS（+47.8%）；该修复链的首个成功验证 | [#14](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/14) |
-| RTX 2080 Ti | 同卡精确 A/B：FP16（FP32 累加）持续 58.70 → 94.97 TFLOPS（+62%），每时钟 ×1.80，60 s 浸泡 0 停顿、无 TDR/WHEA；FP32/INT8/带宽不变（300 W 墙、GSP 开启） | [#125](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/125) |
+| RTX 2080 Ti | 同卡精确 A/B：FP16（FP32 累加）持续 58.70 → 94.97 TFLOPS（+62%），每时钟 ×1.80，60 s 浸泡 30,287 次 GEMM、0 停顿、无 TDR/WHEA；FP32/INT8/带宽不变（300 W 墙、GSP 开启） | [#125](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/125) |
 | RTX 2080 Ti 22GB 官改（PEX88000 switch） | v2.1.12-rc3、GSP 模式、零 marker；switch 下游（Gen3 x8）EFI 全链绿且 STAGING-FALLBACK 未触发，同引导 ssdiag `UNLOCKED`（PLM 开、canary intact、双 D0）；跨引导 A/B FP16 56.11 → 86.27（**1.54×**，每时钟 2.07×），对照组全平、每瓦 0.344 TF/W；rc3 在 Turing 的首个实机验证。260 W 墙、S3/S4 未测 | [#240](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/240) |
 | RTX 3060 12GB | v2.1.11、无核显 H610M；30 s 零写负控后全链绿（PLM ~14.6 ms、POST-FLR 存活、canary intact、POST-GOP 门保持）；双独立 stock 基线范围式 A/B：FP16 1.63–1.76×、BF16 1.80–1.94×、TF32 2.05–2.10×，双 FP32 对照平。**读回未验**（等提权 ssdiag）；113 条描述符远低于 winload 1024 池 | [#238](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/238) |
 | RTX 3060 Ti（联想 OEM 整机） | 首个逐精度锁定态 A/B：FP16 30.25 → 56.41（1.86×，按钟 1.96×）、BF16 1.84×、TF32 1.85×，FP32 SIMT 对照 0.95–1.01× 平；锁定态恰为理论峰值的 46.7%——"钳制=恰一半"的正向实证。另有 v2.1.0 全链通过（PLM 翻转读回、跨厂刷映众冰龙 VBIOS） | [#199](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/199) · [#11](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/11) |
@@ -189,7 +189,7 @@ Linux / WSL / Git Bash：
 bash make-usbroot.sh
 ```
 
-在另一台机器上制作时显式指定代际：40 系 `-Family 40`，30 系 `30`，20 / 16 系 `20`；**一台机器里有多个代际的卡时把代际逗号并列**（如 `-Family 30,40`，只打这两代、不拖无关资产），要一条命令服务全部三代则用 `-Family all`。漏掉某一代，那张卡启动时会被跳过并在 `loader.log` 里点名。
+在另一台机器上制作时显式指定代际：40 系 `-Family 40`，30 系 `30`，20 系 `20`，16 系（GTX 16 / `tu11x`）须显式 opt-in 用 `-Family 16`；**一台机器里有多个代际的卡时把代际逗号并列**（如 `-Family 30,40`，只打这两代、不拖无关资产；跨代含 16 系则如 `-Family 16,30,40`），`-Family all` 只覆盖 20/30/40 三代、**不含 GTX 16**。漏掉某一代，那张卡启动时会被跳过并在 `loader.log` 里点名。
 
 Windows 需要 PowerShell 5+；Linux 版需要 glibc ≥ 2.34（如 Ubuntu 22.04+ / Debian 12+）。首次生成需要联网，下载或校验失败时先处理错误，不要换固件版本。
 
@@ -240,7 +240,7 @@ cargo build --release
 cargo efi-tx
 ```
 
-EFI 程序生成在 `target/x86_64-unknown-uefi/release/loader.efi`。用以下命令制作启动文件（40 系示例；30 系改 `-Family 30`，20 / 16 系改 `-Family 20`）：
+EFI 程序生成在 `target/x86_64-unknown-uefi/release/loader.efi`。用以下命令制作启动文件（40 系示例；30 系改 `-Family 30`，20 系改 `-Family 20`，16 系显式用 `-Family 16`）：
 
 ```powershell
 .\release\make-usbroot.ps1 -Family 40 -AssetsExe .\target\release\assets.exe -BootEfi .\target\x86_64-unknown-uefi\release\loader.efi

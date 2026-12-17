@@ -22,7 +22,7 @@
 检查日志：
 
 - `PREFLIGHT: CSM not detected (pure UEFI boot)`；
-- `SAMPLE PMC_BOOT_0`、`FEAT 0x823804`（PLM 冷值，通常 `0xffffff8f`）、`FEAT_READOUT_1`、`WPR2_LO/HI`；
+- `SAMPLE PMC_BOOT_0`、`FEAT 0x823804`（PLM 冷值，通常 `0xffffff8f`；**GA/Ada 地址**——通用流程按 GA/Ada 假定，20 系/Turing 的真实 FEAT_PLM 是 `0x409650`，不是 `0x823804`）、`FEAT_READOUT_1`、`WPR2_LO/HI`；
 - `FEAT sweep` 的 ok / badf / all-ones 计数；
 - `CHAIN-MEMMAP` 的总描述符数与最大块；
 - `CHAIN-BOOT: firmware's first Windows target` 与 `StartImage`；
@@ -75,6 +75,8 @@ HANDOFF-OUT: ... ga/ada:ss0_unlock=true ss1_unlock=true plm_open=true
 CHAIN-BOUNDARY: StartImage enter
 ```
 
+> **20 系/Turing 例外**：上述日志模板按 GA/Ada 写。Turing 默认跳过 FLR，因此通常没有 `POST-FLR` 行（只有显式 `\tx-force-flr.txt` 控制臂才会出现，且该臂不保证解锁存活）；Turing 的真实 FEAT_PLM 在 `0x409650`（见 Stage 0）。
+
 Windows 启动后做一次**同脚本 A/B**（如果已有锁定基线）：FP16/BF16/TF32 应上升，严格 FP32 应基本持平。没有 `ssdiag` 时，这只能算性能证据，不能替代系统内寄存器读回；愿意加载临时驱动的话，`ssdiag` 是更强的判据。
 
 ## 4. Stage 3（可选）：内部 FAT32 数据分区
@@ -124,7 +126,7 @@ i_know_what_i_am_doing = 10
 
 ## 6. 验收清单
 
-- EFI：`WPR2 verified`、`booter fired`、`SELECTOR RESULT`、`POST-FLR verified`、`CANARY intact`、`NATIVE-GOP complete`、`POST-GOP` 全值、`HANDOFF-OUT` 三布尔真、`StartImage`。
+- EFI：`WPR2 verified`、`booter fired`、`SELECTOR RESULT`、`POST-FLR verified`（20 系/Turing 默认跳过 FLR，无此行；仅 `\tx-force-flr.txt` 控制臂会出现且不保证解锁存活）、`CANARY intact`、`NATIVE-GOP complete`、`POST-GOP` 全值、`HANDOFF-OUT` 三布尔真、`StartImage`。
 - 内存图：记录总描述符数与最大块；#146 的 1024 条池是硬线，>950 的 WARNING 要读；Gigabyte B550 继续走 Boot Override，不要把 F12 当等价路径。
 - 性能：同脚本、同驱动、同功耗墙；FP32 严格对照应基本持平；跨 boot 基线要如实标注。
 - 安全：SB/BitLocker 状态、恢复密钥、备份、U 盘、Windows 直接启动路径都在手边。

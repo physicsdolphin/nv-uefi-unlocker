@@ -1,6 +1,6 @@
 # Peer survey: descriptor-count limits on the EFI memory map across boot chains (issue #146 companion)
 
-[中文](bootloader-memmap-limits.md) | [English](bootloader-memmap-limits.en.md) · Background: [the winload 1024-entry static pool](handoff-lowmem.en.md) · [#146](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146)
+[中文](bootloader-memmap-limits.md) | [English](bootloader-memmap-limits.en.md) · Background: [the winload 1024-entry static pool](handoff-lowmem.en.md#0b-the-real-ceiling-descriptor-count-2026-11-12-re) · [#146](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146)
 
 > 2026-11-12. Verified from actual sources (not from memory): GRUB (rhboot/grub2 `grub-core/kern/efi/mm.c`), systemd-boot (systemd/systemd main, boot path read in full), Linux EFI stub (libstub `mem.c`, `efistub.h`, `drivers/firmware/efi/memmap.c`). Verdict: **the fixed descriptor pool exists only in the Windows bootlib**.
 

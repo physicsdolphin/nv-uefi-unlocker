@@ -22,7 +22,7 @@ Boot the official **read-only EFI** (e.g. `BOOTX64.EFI.readonly.2.2.1`) from USB
 Check the log for:
 
 - `PREFLIGHT: CSM not detected (pure UEFI boot)`;
-- `SAMPLE PMC_BOOT_0`, `FEAT 0x823804` (cold PLM, usually `0xffffff8f`), `FEAT_READOUT_1`, `WPR2_LO/HI`;
+- `SAMPLE PMC_BOOT_0`, `FEAT 0x823804` (cold PLM, usually `0xffffff8f`; **GA/Ada address** — the generic flow assumes GA/Ada; on Turing/20-series the real FEAT_PLM is `0x409650`, not `0x823804`), `FEAT_READOUT_1`, `WPR2_LO/HI`;
 - the `FEAT sweep` ok / badf / all-ones counts;
 - the `CHAIN-MEMMAP` total descriptor count and largest block;
 - `CHAIN-BOOT: firmware's first Windows target` and `StartImage`;
@@ -75,6 +75,8 @@ HANDOFF-OUT: ... ga/ada:ss0_unlock=true ss1_unlock=true plm_open=true
 CHAIN-BOUNDARY: StartImage enter
 ```
 
+> **Turing / 20-series exception:** the log template above assumes GA/Ada. Turing skips FLR by default, so there is normally no `POST-FLR` line (it appears only with the explicit `\tx-force-flr.txt` control arm, which does not guarantee the unlock survives); Turing's real FEAT_PLM is at `0x409650` (see Stage 0).
+
 After Windows boots, run a **same-script A/B** if you have a locked baseline: FP16/BF16/TF32 should rise, strict FP32 should stay flat. Without `ssdiag`, this is performance evidence only, not an in-OS register read-back; if you are willing to load the temporary driver, `ssdiag` is the stronger criterion.
 
 ## 4. Stage 3 (optional): internal FAT32 data partition
@@ -124,7 +126,7 @@ i_know_what_i_am_doing = 10
 
 ## 6. Acceptance checklist
 
-- EFI: `WPR2 verified`, `booter fired`, `SELECTOR RESULT`, `POST-FLR verified`, `CANARY intact`, `NATIVE-GOP complete`, full `POST-GOP`, `HANDOFF-OUT` three booleans true, `StartImage`.
+- EFI: `WPR2 verified`, `booter fired`, `SELECTOR RESULT`, `POST-FLR verified` (Turing/20-series skips FLR by default, so no `POST-FLR` line; it appears only under the `\tx-force-flr.txt` control arm and does not guarantee unlock survival), `CANARY intact`, `NATIVE-GOP complete`, full `POST-GOP`, `HANDOFF-OUT` three booleans true, `StartImage`.
 - Memory map: record the total descriptor count and largest block; #146's 1024-entry pool is a hard line, and the >950 WARNING must be read. On Gigabyte B550 keep using Boot Override; do not treat F12 as equivalent.
 - Performance: same script, same driver, same power limit; strict FP32 control should stay flat; label cross-boot baselines honestly.
 - Safety: SB/BitLocker state, recovery key, backup, USB, and the direct Windows boot path all within reach.

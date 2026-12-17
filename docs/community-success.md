@@ -1,6 +1,6 @@
 # 社区复现截图 / Community screenshots
 
-[中文介绍](../README.md#社区成功反馈与复现截图) · [English overview](../README.en.md#community-success-reports-and-screenshots) · [兼容性矩阵](compatibility.md)
+[中文介绍](../README.md#社区成功反馈与复现) · [English overview](../README.en.md#community-success-reports-and-reproductions) · [兼容性矩阵](compatibility.md)
 
 这里收录 15 位观众的 22 张图片，来自[项目视频 BV1d6xN66ECM 的公开评论区](https://www.bilibili.com/video/BV1d6xN66ECM/)。资料采集于 **2026-11-02 18:51:09–19:07:33（北京时间）**。
 

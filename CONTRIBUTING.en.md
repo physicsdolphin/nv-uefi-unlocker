@@ -20,13 +20,15 @@ Thanks for your interest in this project — a GPU firmware security research to
 
 ### Building
 
-Same steps as [Build from source](README.en.md#build-from-source-optional) in the README:
+Build commands follow [Build from source](README.en.md#build-from-source-optional) in the README (`cargo build --release` + `cargo efi-tx`); `cargo efi` below is the read-only dev build (no `tx`, cannot unlock):
 
 ```
 rustup target add x86_64-unknown-uefi
-cargo efi          # loader release UEFI build -> target/x86_64-unknown-uefi/release/loader.efi
-cargo efi-debug    # loader debug build
-cargo xt           # all host-side tests (assets + sim; loader is not host-testable)
+cargo build --release              # host-side tools (assets, etc.)
+cargo efi-tx                       # loader release TX UEFI build -> target/x86_64-unknown-uefi/release/loader.efi (README build path; with tx, can unlock)
+cargo efi                          # loader release read-only UEFI build (no tx; dev/read-only, cannot unlock)
+cargo efi-debug                    # loader debug build (read-only, no tx)
+cargo xt                           # all host-side tests (assets + sim; loader is not host-testable)
 python check_efi.py <loader.efi>   # banner / build-class verification
 
 # detached tool crates (outside the root workspace; pass --manifest-path)
@@ -44,7 +46,7 @@ The aliases come from `.cargo/config.toml`. Repository layout: `loader/` (UEFI a
 
 1. **No NVIDIA firmware assets, keys, or decrypted artifacts.** `.gitignore` already covers the common forms (`*.rom` / `*.bin` / `payload_*` etc.); firmware is locally regenerated from official inputs with pinned SHA-256 hashes — a mismatch is a hard stop, never a fallback to another version.
 2. **The default build stays zero-write.** All GPU write paths live behind the `tx` feature gate (`--features tx` is built only for explicit transaction experiments); if your change introduces any PciIo write into the default build, explain why in the PR.
-3. **Behavior claims need readback evidence.** Status codes, return values, and self-test output do not constitute proof of execution — readback comparison does (background in the [FAQ safety notes](docs/faq.en.md)). If you did not run on hardware, say so; do not extrapolate hardware behavior.
+3. **Behavior claims need readback evidence.** Status codes, return values, and self-test output do not constitute proof of execution — readback comparison does (background in the [FAQ safety notes](docs/faq.en.md#safety)). If you did not run on hardware, say so; do not extrapolate hardware behavior.
 4. **License is GPL-2.0-only.** The reference implementations (gpu-unlock and friends) are GPL-2.0; declare your sources when borrowing behavior. Cross-licensed code is not accepted.
 5. **No fabricated evidence.** Logs, hardware tests, reproduction steps, and successful verifications must be real; mark missing information as "unknown". The AI-drafting notes at the top of the issue templates apply equally to PRs.
 
@@ -61,7 +63,7 @@ Work at the code and simulation layer (a green `cargo xt` + QEMU negative contro
 
 Two reminders:
 
-- When testing, follow the [recovery manual](docs/faq.en.md) and the [safety notes](docs/faq.en.md): readback verification, no same-session retry after a fault, power-cycle recovery.
+- When testing, follow the [recovery manual](docs/faq.en.md#recovery) and the [safety notes](docs/faq.en.md#safety): readback verification, no same-session retry after a fault, power-cycle recovery.
 - If your PR modifies the ignition transaction code itself, support it with simulation evidence (`cargo xt`) rather than fresh hardware results — write milestones follow a gating process ([AGENTS.md](AGENTS.md)), advanced by the maintainer and the hardware owner at their own pace.
 
 ## Boundaries for porting contributions

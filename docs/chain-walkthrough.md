@@ -32,7 +32,7 @@ TOTORONG AD103_win_unlocker 源码、我们 28e0 实测日志（至 EFI c0fce9ac
 | 12 | 执行判据：payload=四 PLM+marker / 回放=mailbox0+WPR2 | ✅ 双模式硅验证（回放=mailbox0=0+WPR2；payload=四 PLM+marker `0x67b00001`） | 设计同 | ✅ |
 | 13 | 签名还原（payload 模式） | ✅ 固定步骤，FLR 前还原 | 有 | ✅ |
 | 14 | FLR（TOTORONG 工艺版） | ✅（flr_once/flr_phase 已硬化，PMCSR 钉 D0） | ✅ | ✅ |
-| 15 | 交棒（GOP 恢复/链回 OS 引导） | ✅ HANDOFF-OUT 出口行 + **GOP 重连**（`reconnect_all`，58b258f 采纳）后链回 | ✅（预载+StartImage） | ✅（initramfs 后交内核） |
+| 15 | 交棒（GOP 恢复/链回 OS 引导） | ✅ HANDOFF-OUT 出口行 + **native-GOP 重建**（现行默认：`reconnect = on` / `gop_native`；旧 `reconnect_all` 已于 2026-11-25 移除，58b258f 为历史）后链回；重建失败时 console 留给 bootmgfw 自建 | ✅（预载+StartImage） | ✅（initramfs 后交内核） |
 
 ## 二、卡点精确刻画（第 11 步）——已解决（见顶部状态更新）
 

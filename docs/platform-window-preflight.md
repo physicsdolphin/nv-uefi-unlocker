@@ -1,10 +1,10 @@
 # 平台资源窗口预检（ReBAR Stage A）
 
-2026-12-10 落地。状态：**Stage A 完成（只读，默认开启）**；Stage B（窗口内重排）
-与 Stage C（固件/ACPI 扩窗）为独立门控/研究臂，本文只给设计边界。
+2026-12-10 落地。状态：**Stage A 完成（只读，默认开启）**；**Stage B（窗口内重排）
+已实现并经台架验证（§8）**；Stage C（固件/ACPI 扩窗）为独立研究臂（§9）。
 
 相关代码：`reswin/`（纯逻辑 + host 测试）、`loader/src/platform.rs`（UEFI 侧预检）、
-`sim/tests/platform_window.rs`（场景测试）、`tools/ssdiag --platform-window`（in-OS 镜像）。
+`sim/tests/platform_window.rs`（场景测试）、`tools/ssdiag`（in-OS 镜像；平台窗口块自 0.8.31 起随默认输出打印，旧 `--platform-window` 参数已移除）。
 
 ## 1. 问题：四个决定 ReBAR 终态的层
 
@@ -16,7 +16,7 @@
 | GPU 广告（advertise field） | pci.sys 的**需求窗**：最大广告档的对齐窗，不是 select | XVE `0x610` / cap 掩码 `0x88bbc` |
 | BAR1 基址的 2 的幂因子 | 硬件可解码的最大对齐孔径 | config `0x14`/`0x18` |
 | 平台池 + 占用 | 能放下多大、放在哪 | 父桥 config `0x20/0x22`、`0x24/0x26/0x28/0x2c`；ACPI `_CRS`（提示）；PCI 占用 |
-| OS 仲裁 | 最终是否接受/重排 | 只能事后用 `ssdiag --platform-window` 观测 |
+| OS 仲裁 | 最终是否接受/重排 | 只能事后用 `ssdiag` 默认输出中的 PLATFORM-* 块观测 |
 
 由此得到可用孔径：
 
@@ -179,7 +179,7 @@ PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place 
 也只打印 note 不拒绝——READBACK 会在第一次 PLM 读回就抓住被遮挡的 BAR0。
 D#324 的 `0x50000000` + 2G 仍 floor=0 → REFUSED、广告与控制器零写。
 
-诊断工具侧：`ssdiag --platform-window` 在 Windows 内打印父桥链 ECAM 窗口、
+诊断工具侧：`ssdiag` 默认输出（0.8.31 起；旧 `--platform-window` 参数已移除）在 Windows 内打印父桥链 ECAM 窗口、
 全部 PCI devnode 占用、当前/广告档与 `reswin` 计算的 ceiling；`_CRS` 一行是
 **仅静态 DSDT 模板提示**（不做 AML 求值、置信度上限 Medium，与 loader EFI
 求值器不同源；Method `_CRS`/SSDT 池不会在此出现）。Code 12 / Code 43 /
@@ -195,7 +195,7 @@ D#324 的 `0x50000000` + 2G 仍 floor=0 → REFUSED、广告与控制器零写�
 | D#324 同卡，`Above 4GB MMIO BIOS assignment` 开 | 大窗口 | `0x6000000000` | `11/9` → Windows arbiter 32G |
 | AD107 4060L G614JV | cap 已是 8G=VRAM | — | 无 ReBAR 余量；XVE PLM 关闭 |
 
-（新平台读数请追加本表并附 `ssdiag --platform-window` 原文。）
+（新平台读数请追加本表并附 `ssdiag` 默认输出中的 PLATFORM-* 原文。）
 
 **首轮实机预检（2026-12-10，Z170-A + TU106，`10/9` 冷启动）——池来源与解码两处被证伪**：
 预检读到的根端口 PF 窗口只有 288 MiB（固件**已分配**窗口；当时因 `0x24/0x26`
@@ -212,11 +212,11 @@ boot 的 pair 后 Windows 仍交付 32G 双解锁。两条结论：
    `limit=WindowTooSmall`），同一 boot 的 Windows 后来仍交付 32G——所以
    `enforce` 在这类"Windows 会重仲裁根桥"的平台上没有可靠依据，该臂已随
    `rebar_fit` 移除（预检现固定 log-only）；OS 计划的真正读数只能在系统内
-   用 `ssdiag --platform-window` 拿。
+   用 `ssdiag` 默认输出中的 PLATFORM-* 块拿。
 2. **桥窗口解码必须 `0xfff0` 掩码**——修复已落在 `reswin::bridge`，loader 与
    `ssdiag` 共用。
 
-修复后在 32G Windows 态跑 `ssdiag --platform-window` 验证（2026-12-10）：
+修复后在 32G Windows 态跑默认 `ssdiag` 输出验证（2026-12-10）：
 `PLATFORM-BRIDGE ... PF 0x2000000000-0x28ffffffff`、`PLATFORM-WINDOW ...
 live aperture 32768 MiB (size_idx 15); stock cap top 256 MiB (size_idx 8)`、
 `PLATFORM-FIT ... ceiling 32768 MiB (size_idx 15), fits=true limit=None`。
@@ -321,7 +321,7 @@ floor"的顺序在 pair 与交棒之间留了一个越窗解码态）。
 |---|---|
 | `rebar_realloc = shift-only`（ini-only） | **仅找洞/移位**：一次只读规划按最小侵入自动选 InPlace（仅 pair）或 Move（仅 BAR1 配置，**零桥写**）；ceiling 禁用、不扩任何父窗口；放不下/无对齐洞零写拒绝。`rebar_place_at` 与其冲突（INI-REFUSED） |
 | `rebar_realloc = best-effort`（ini-only） | **自动逐级梯**：一次只读规划按最小侵入自动选 InPlace（仅 pair）→ Move（仅 BAR1 配置，零桥写）→ Expand（父桥窗 + sibling BAR + pair，在 ceiling 内做完整高 MMIO 重分配）；ceiling = max(prefetchable EFI host 描述符, 校验通过的 evaluated `_CRS` 池：High prefetchable 或 Medium non-prefetchable)；静态回退/未校验池不入池；都读不到 fail-closed 退回 move-only/拒绝。旧 `rebar_place` / `rebar_expand` 键与 `\tx-rebar-place.txt` 已移除（旧键 INI-REFUSED、旧 marker 无效果） |
-| `rebar_place_at = <hex>/<hex>`（ini-only） | 钉死 ceiling（只钉 `ssdiag --platform-window` 实测池）；隐含 `best-effort`。交叉校验：若 `_CRS` 求值产出 shape-valid 64-bit memory 窗口（含 non-prefetchable declared 窗口），pin 必须完整落在其中之一，否则零写拒绝（Z170-A `96GB/64GB` 形状）；自动 ceiling 现同时接受校验通过的 Medium 非预取 `_CRS` 池 |
+| `rebar_place_at = <hex>/<hex>`（ini-only） | 钉死 ceiling（只钉 `ssdiag` 默认输出 PLATFORM-* 实测池）；隐含 `best-effort`。交叉校验：若 `_CRS` 求值产出 shape-valid 64-bit memory 窗口（含 non-prefetchable declared 窗口），pin 必须完整落在其中之一，否则零写拒绝（Z170-A `96GB/64GB` 形状）；自动 ceiling 现同时接受校验通过的 Medium 非预取 `_CRS` 池 |
 
 **Stage B 拒绝/回滚补充（2026-12-16 修复轮）**：① 规划/见证 demand =
 `max(select, advertise-top)`（`11/9` = 32 GiB，不是 2 GiB）；② `rebar_place_at`
@@ -329,7 +329,7 @@ floor"的顺序在 pair 与交棒之间留了一个越窗解码态）。
 非预取，经 shape/RAM/OSYS 校验后作为 **Medium 自动 ceiling 候选**（与 pin
 兼容），declared 窗口 `[0x2000000000, 0x2fffffffff]` 同时用于拒绝
 `96GB/64GB` 这类跨度出池的 pin；若求值成功但没有任何 shape-valid 64-bit 窗口，
-pin 仅打印 UNVERIFIED WARNING（需 `ssdiag --platform-window` 实测佐证）；
+pin 仅打印 UNVERIFIED WARNING（需 `ssdiag` 默认输出 PLATFORM-* 实测佐证）；
 ③ 32 位 sibling 宽度守卫、全链（含单级）拓扑/根口校验、sibling 函数
 MEM|BME quiesce、BAR walk 类型位交叉校验失败拒绝；④ pair 在 placement 保存的
 同一事务内执行，witness/pair/mask 失败整体回滚并读回验证（验证失败停机不进
@@ -348,7 +348,8 @@ Stage B 拒绝后 pair 放弃、默认继续落入解锁事务（显式 `rebar_t
 Windows 池 64G 交付 32G）——重仲裁窗口期即明交棒死点（旧管线下
 rebar-gop 后 100% 挂在登录界面）。Stage B + 钉死 ceiling 把终态直接在
 EFI 时放好（如 bench：`rebar_place_at = 0x2000000000/0x1000000000` +
-`rebar = 15/9` → BAR1/窗口 = `[0x2000000000, 0x27ffffffff]`；2026-12-16 起
+`rebar = 15/9` → BAR1 孔径 = `[0x2000000000, 0x27ffffffff]`（32 GiB），扩窗后的
+父口窗口 = `[0x2000000000, 0x28020fffff]`（含迁入的 sibling BAR）；2026-12-16 起
 单一 `rebar_realloc = best-effort` 即可用已验证的 Medium evaluated `_CRS` 池自动复现，
 `rebar_place_at` 保留为手工 fallback）；MS 实测
 pci.sys "子设备放得下就信任现状、从不主动扩窗"——Windows 不再重仲裁，
@@ -368,8 +369,9 @@ select-only 走 Move）；修复后 `11/9` demand=32 GiB、`9/7`/`10/9` 的广�
 轮 1 planner v1 拒绝（无合法放置）→ 轮 2 跨 fn 拒绝 → 轮 3 兄弟 BAR
 偏移写错、逆序回滚逐项读回 OK 零写终态 → 轮 4 SBR 洗掉兄弟 fn 配置
 致 provenance 拒绝（修复=EDK2 `PciParseBar` 逻辑 walk）→ **轮 5 暗交棒
-32G 成功**（扩窗 `[0x2000000000,0x28020fffff]`，BAR1→`0x2000000000`，
-3 兄弟 BAR 同迁）→ **轮 6 明交棒 32G 成功**（同一枚二进制 + `rebar_gop`）。
+32G 成功**（父口扩窗至 `[0x2000000000,0x28020fffff]`，BAR1→`0x2000000000`
+（孔径 `[0x2000000000,0x27ffffffff]`），3 兄弟 BAR 同迁）→ **轮 6 明交棒
+32G 成功**（同一枚二进制 + `rebar_gop`）。
 
 - **明交棒配方（2026-12-16 修订）**：`rebar_place_at` + `rebar_then_tx` +
   `reconnect = on`。历史轮 6 曾用 `rebar_gop` 做 rebar 臂中间重建，让 TX
@@ -429,17 +431,18 @@ Z170-A 与 D#324 隐藏项 off 都是）正是 Stage B 要补的层，不是硬�
 
 | # | 组合 | 现场形态 | 机制与处置 | 边界 |
 |---|---|---|---|---|
-| 0 | BIOS 无 ReBAR + **无 A4G** | 主机只解码 4G 以下；BAR 可能仍在低 4G 的 64-bit 窗口里 | Stage B **不按地址过滤**：Move 在 live 父口 PF 窗口（无论高低）内找对齐空洞——**会在 <4G 找**；Expand 的 ceiling 也可低于 4G（EFI/ACPI 或 pin）。仅当低地址窗确有对齐空洞时 `rebar_realloc = shift-only` / `best-effort` 的 InPlace/Move 档可放小档 | 32G/2G 档不可能塞进 <4G；32 位空间被 RAM/MMIO 占用且碎片化，512M/1G 也基本无望。软件无法创造 A4G；>4G pin 无效（根口不支持 64-bit PF 时写窗读回失败回滚；即便寄存器写成功，硬件不解码=黑洞）。解锁不依赖 ReBAR——这类机器建议不启 ReBAR |
+| 0 | BIOS 无 ReBAR + **无 A4G** | 主机只解码 4G 以下；BAR 可能仍在低 4G 的 64-bit 窗口里 | Stage B **不按地址过滤**：Move 在 live 父口 PF 窗口（无论高低）内找对齐空洞——**会在 <4G 找**；Expand 的 ceiling 可低于 4G，但只可能来自 EFI 根桥描述符或手工 pin（ACPI `_CRS` 路径拒绝 <4GiB 的高内存窗，见 `loader/src/acpi_crs_core.rs` 的 `validate_high_memory_resource` / `declared_qword_memory_windows`）。仅当低地址窗确有对齐空洞时 `rebar_realloc = shift-only` / `best-effort` 的 InPlace/Move 档可放小档 | 32G/2G 档不可能塞进 <4G；32 位空间被 RAM/MMIO 占用且碎片化，512M/1G 也基本无望。软件无法创造 A4G；>4G pin 无效（根口不支持 64-bit PF 时写窗读回失败回滚；即便寄存器写成功，硬件不解码=黑洞）。解锁不依赖 ReBAR——这类机器建议不启 ReBAR |
 | 1 | BIOS 无 ReBAR + **A4G**（本机台架） | EFI 只给 288M 低窗 + BAR1 3G；Windows 资源树有 64G 池 @ `0x2000000000` | `rebar_realloc = best-effort`（自动 InPlace/Move/Expand；旧钉池配方 = `rebar_place_at` + Stage B）已实锤明交棒 + S4 全量重放；2026-12-16 起根桥 `_CRS` Method 可只读求值，Z170-A 从 SANV `M64B/M64L` 得到同一 64G@128G raw 池，该模板 non-prefetchable 经 shape/RAM/OSYS 校验为 Medium 自动 ceiling 候选（与实测 pin 一致；实机台架待做）。**钉池必须完整落在解码池内**：`96GB/64GB` 因 base 低于解码池起点 128 GiB，配置读回全绿但在 `rebar_gop` 绑 console 时硬挂死（[证据](evidence/rebar-place-96g-hang-1216/README.md)） | `_CRS` 求值失败/无校验通过的 64-bit 高窗时自动 `rebar_realloc = best-effort` 保守拒绝，不猜地址；此时需逐机测量/钉池。Intel 分配器可参照 ReBARUEFI 以 `PreprocessController` 在 DXE 枚举期只改 ReBAR control 交固件分配器算窗；本 loader 是枚举后 EFI 应用、依安全宪法不改固件/NVRAM，故必须自己补做窗口手术（这就是“难”的来源） |
 | 2 | BIOS ReBAR + A4G；卡原生（30 系+）或 Turing 经 XVE；固件把 BAR1/窗口放歪（#335） | Z390-A：BAR1 `0x4050000000` 仅 256M 因子（≥512M floor 出窗硬挂）；父口 `[0x4050000000,0x40ffffffff]` 尾部有 2G 对齐洞 `[0x4080000000,0x40ffffffff]` | **只要 `rebar_realloc = shift-only` 或 `best-effort`（Move 档零桥写）**：自动把 BAR1 搬到现有窗口内对齐空洞（2G→`0x4080000000`），无需 `rebar_place_at`/任何地址 | 只治对齐/越窗，不治容量：无对齐洞或 advertise 需求超过池仍拒绝/Windows Code 12。需要开窗时 `rebar_realloc = best-effort` 自动走 Expand（或 `rebar_place_at` 钉 ceiling）；多级桥链（交换机）现支持 InPlace/Move/逐级 Expand（仅 host/sim 验证，真机待测） |
-| 3 | BIOS ReBAR + A4G，但隐藏项 `Above 4GB MMIO BIOS assignment` **off**（D#324） | BAR1 低基址 `0x50000000`、窗口窄、Code 43；开隐藏项后基址 `0x6000000000`、`11/9` → 32G | **候选可绕过（未在该机实测）**：隐藏项只控制 BIOS 分配策略；若 A4G 已开且 Windows 资源树确有 >4G Large Memory Range，Stage B 可像类别 1 一样用该池 `rebar_place_at`（或 EFI 可见则 `rebar_realloc = best-effort`）搬 BAR1/扩父口窗 | 先验证该机确有 >4G 主机解码池（设备管理器 → PCI Express 根复合体 → 资源 → 大内存范围 + `ssdiag --platform-window`）；若没有或根口无 64-bit PF → 无解，只能开隐藏项/BIOS 模。配置/读回全绿≠解码成功（witness 只证 BAR0），最终判据仍是 Windows 枚举；黑洞风险 |
+| 3 | BIOS ReBAR + A4G，但隐藏项 `Above 4GB MMIO BIOS assignment` **off**（D#324） | BAR1 低基址 `0x50000000`、窗口窄、Code 43；开隐藏项后基址 `0x6000000000`、`11/9` → 32G | **候选可绕过（未在该机实测）**：隐藏项只控制 BIOS 分配策略；若 A4G 已开且 Windows 资源树确有 >4G Large Memory Range，Stage B 可像类别 1 一样用该池 `rebar_place_at`（或 EFI 可见则 `rebar_realloc = best-effort`）搬 BAR1/扩父口窗 | 先验证该机确有 >4G 主机解码池（设备管理器 → PCI Express 根复合体 → 资源 → 大内存范围 + `ssdiag` 默认输出的 PLATFORM-* 块）；若没有或根口无 64-bit PF → 无解，只能开隐藏项/BIOS 模。配置/读回全绿≠解码成功（witness 只证 BAR0），最终判据仍是 Windows 枚举；黑洞风险 |
 | 4 | **全原生**（BIOS ReBAR + A4G + GPU 原生 + 固件放置健康） | 30 系+ 常见 | 不需要 loader ReBAR 臂（`rebar` 留空默认不写）；解锁仍可选 | 无；别叠写 pair/Stage B |
 
 两个补充结论：
 
 - **“会在 <4G 找窗口吗”**：会，算法本身地址无关——`plan_placement` 的
   pool 就是 live 父口 prefetch 窗口，Move 的 `aligned_hole` 在任意地址
-  （含 <4G）找对齐空洞；Expand ceiling 也可给 <4G 范围。但只会在**真实
+  （含 <4G）找对齐空洞；Expand ceiling 也可给 <4G 范围，但只能来自 EFI 根桥
+  描述符或手工 pin（ACPI `_CRS` 求值只收 ≥4GiB 高内存窗）。但只会在**真实
   已解码窗口**内找，不会/不能凭空造窗。Stage A 的 `NoAbove4G` 只是
   “demand>4G 且已知 pool 全在 <4G”的分类，不是 `<4G 一律拒绝`。
 - **ReBARUEFI 的“容易”是时机差**：它在 DXE 枚举期（固件资源分配之前）
@@ -507,16 +510,17 @@ locked、硬件不解码、Windows 拒绝——此时文档给 ReBarUEFI/UEFIPat
 
 ## 11. 验证状态（2026-12-16）
 
-- host：`cargo xt` 全绿；`reswin` 34 项（含 `reswin::bridge` 的 64-bit 标志/冷
-  启动窗口回归）、`txini` 31 项、`sim` 场景 12 项（含本文件引用的
-  TU106/B550I/D#324/4090/碎片/tamper/低置信度）。
+- host：`cargo xt` 全绿；`reswin` host 测试（含 `reswin::bridge` 的 64-bit 标志/
+  冷启动窗口回归、`reswin::plan`/`crs` 等模块）、`txini` host 测试、`sim` 场景测试
+  （`sim/tests/platform_window.rs` 等，含本文件引用的 TU106/B550I/D#324/4090/
+  碎片/tamper/低置信度）。
 - EFI：`cargo efi` 默认产物经 `check_efi.py` 判 `read-only`；`cargo efi-tx`
   编译零错误。
-- `ssdiag`：65 项单测绿；`--platform-window` 只在手动 flag 下运行，纯读。
+- `ssdiag`：单测全绿；平台窗口块现随默认输出运行，纯读（旧 `--platform-window` flag 0.8.31 移除）。
 - 实机：TU106 预检已在 `10/9` 冷启动跑过（当时默认 `log`，旧 `enforce` 臂
   现已移除；static `fits=false/NoAbove4G`，OS 计划被 EFI 可见范围压到
   256 MiB `WindowTooSmall`——说明已移除的 `enforce` 没有 EFI 侧依据）；32G Windows 态下
-  `ssdiag --platform-window` 经修复后判 `fits=true / ceiling 32768 MiB`；证据
+  默认 `ssdiag` 输出经修复后判 `fits=true / ceiling 32768 MiB`；证据
   `docs/evidence/tu106-rebar-10-9-dual-1210/`。
 - QEMU/OVMF 负控：无 NVIDIA 设备 → 全日志 **0 条 `PLATFORM-` 行**、正常枚举并进入
   链载路径；证据 `docs/evidence/platform-window-qemu-smoke/`。
@@ -537,11 +541,11 @@ locked、硬件不解码、Windows 拒绝——此时文档给 ReBarUEFI/UEFIPat
   BAR1 移至 `0x2000000000`、3 个 sibling BAR 同迁，pair 写读回通过，本机
   ReBAR 自动挡完全成功。
 - Stage B 多级桥链执行器（2026-12-16，v2.2.4-place.8）：`plan_placement_chain`
-  宿主单测（reswin 64 项中：单级委托/交集 Move/内层扩窗/外层绕 peer
-  扩窗/内层 BAR 重定位/拒绝矩阵/`avoid` 空洞封锁/宽度守卫/跨窗重叠）+
-  `sim/tests/rebar_chain.rs` 10 项（两级链 Move 零桥写/仅扩内层/外层+peer
-  写序/重定位/两级写失败回滚/重定位失败回滚/非嵌套拒绝/pair 拒绝后回滚/
-  witness 拒绝后回滚）；`sim/tests/rebar_place.rs` 12 项（demand=max(select,
+  宿主单测（单级委托/交集 Move/内层扩窗/外层绕 peer 扩窗/内层 BAR 重定位/
+  拒绝矩阵/`avoid` 空洞封锁/宽度守卫/跨窗重叠）+
+  `sim/tests/rebar_chain.rs`（两级链 Move 零桥写/仅扩内层/外层+peer 写序/
+  重定位/两级写失败回滚/重定位失败回滚/非嵌套拒绝/pair 拒绝后回滚/
+  witness 拒绝后回滚）；`sim/tests/rebar_place.rs`（demand=max(select,
   advertise-top)、#335 11/9 拒绝/大 ceiling 32G 包含、11/5 尾洞、32 位
   sibling 宽度守卫、pin 对 evaluated `_CRS` 交叉校验）；`cargo xt` 全绿、
   `cargo efi`（read-only）与 `cargo efi-tx` 编译通过。**无多级 PCIe 交换机

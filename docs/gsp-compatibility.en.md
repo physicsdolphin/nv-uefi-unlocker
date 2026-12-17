@@ -34,7 +34,7 @@ badge mode or the offline drop-in (both sanctioned paths).
 ## Why the GSP does not care about versions
 
 The transaction's entire dependency surface on the image is three pure
-functions (sim `gsp_version_swap.rs`, 125 tests green):
+functions (sim `gsp_version_swap.rs`, 6 unit tests green):
 
 1. `layout_from_registers` - consumes the **image size**;
 2. `radix::build` - content-agnostic page-table mapping;
@@ -113,7 +113,7 @@ construction; hand-assembling is not allowed.
 
 ## Evidence and reproduction
 
-- sim: `sim/src/gsp_version_swap.rs` (125 tests); real-machine logs:
+- sim: `sim/src/gsp_version_swap.rs` (6 tests); real-machine logs:
   `docs/evidence/z170a-tu106-logcommit/` (complete unlock logs for 621 and
   525).
 - Extraction recipe: the `gsp-swap` kit README (stick root); dual-format

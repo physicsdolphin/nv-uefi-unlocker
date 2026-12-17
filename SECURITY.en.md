@@ -46,7 +46,7 @@ The following are treated as security vulnerabilities: issues that **can lead to
 ### Out of Scope
 
 - **Vulnerabilities in NVIDIA VBIOS / GSP firmware themselves**: report those to NVIDIA PSIRT. This project studies unlock mechanisms; it does not reproduce or verify vendor firmware defects.
-- **Usage side effects** (black screen, STOP, driver faults, hardware risk): see the [recovery manual](docs/faq.en.md) and the [safety notes](docs/faq.en.md) in the FAQ. Use the [bug report template](.github/ISSUE_TEMPLATE/01-bug-report.yml) for these, not this channel.
+- **Usage side effects** (black screen, STOP, driver faults, hardware risk): see the [recovery manual](docs/faq.en.md#recovery) and the [safety notes](docs/faq.en.md#safety) in the FAQ. Use the [bug report template](.github/ISSUE_TEMPLATE/01-bug-report.yml) for these, not this channel.
 - **Compatibility issues and performance regressions**: see the [compatibility matrix](docs/compatibility.en.md); use the bug report template.
 - Attack scenarios requiring **physical access**, a boot chain with **Secure Boot enabled without an enrolled self-signed certificate**, or **non-stock flashed firmware** — the threat model assumes the operator already has full control of the machine.
 
@@ -56,7 +56,7 @@ The project's write-path discipline (the safety constitution, [AGENTS.md §1](AG
 
 1. **Readback is the only success criterion** — every write must be verified by readback; status codes, return values, and console output do not constitute proof of execution.
 2. **Write operations are tier-gated** — the default build (no `tx` feature) performs zero writes; transactions that ignite firmware require an explicit build and the hardware owner's confirmation.
-3. **Read-only chainloading** — no ESP file is ever overwritten, no persistent boot entry is created; entry is one-shot from a USB stick.
+3. **Read-only chainloading** — no ESP file is ever overwritten, no NVRAM BootOrder is changed, and no persistent boot entry is created; entry is one-shot from the firmware boot menu (USB stick by default; an optional persistent install to an internal non-boot FAT32 data partition still leaves the system ESP and NVRAM untouched and is booted only through the firmware's one-time boot menu).
 4. **Pinned supply chain** — NVIDIA firmware is locally regenerated from official inputs with pinned SHA-256 hashes; it is never redistributed or committed; a hash mismatch is a hard failure and never falls back to another version.
 
 If you find that any of these rules can be bypassed (e.g. asset hash verification defeated, a write path reachable without the `tx` gate, ssdiag driver cleanup hijackable), **that is precisely a security vulnerability under this policy** — please use the private reporting channel.

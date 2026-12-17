@@ -59,7 +59,7 @@ Walkthrough + BIOS-version test protocol: the 2026-11-12 comments on [issue #146
 
 - **Not a leak - fragmentation.** ExitBootServices converts nothing, so pages we still hold cross into the Windows memory map as their own descriptors. winload takes its boot reservation out of a **single** descriptor and does not stitch, so "2.7 GiB free in total" does not save "largest usable run halved to 2.4 GiB".
 - **The specification has no "keep low memory clean" rule** - the opposite (§7.2 NOTE: after EBS the image implicitly owns all unused memory). Cleanliness is a *de facto* duty toward the consumer, not a spec duty.
-- Fix = free our own asset pool before the chain; **default since v2.1.11**, escape hatch `\tx-keep-assets.txt`.
+- Fix = free our own asset pool before the chain; **default since v2.1.11**, **unconditional since 2026-11-25** (the `\tx-keep-assets.txt` escape hatch is retired and is now a no-op).
 - Cost is zero: nothing reads an asset after the transaction, the free is idempotent, and it is verified both ways (user's real-machine R3 and a QEMU negative control).
 
 ## 1. Symptom and discriminators
@@ -68,7 +68,7 @@ Walkthrough + BIOS-version test protocol: the 2026-11-12 comments on [issue #146
 |---|---|
 | Transaction proper | Green: PLM flip ~149.7 ms, SS0/SS1 survive FLR, HANDOFF-OUT all three set, FINAL releases all DMA |
 | Abort control (ESC: zero GPU writes, no detach, no reconnect) | **Passes**, boots cleanly → chain and BCD exonerated |
-| `\no-reconnect.txt` / `\tx-reconnect-nonrecursive.txt` | Both blind-crash (no console) → reconnect exonerated in both directions |
+| `\no-reconnect.txt` / `\tx-reconnect-nonrecursive.txt` (both retired 2026-11-25) | Both blind-crashed at the time (no console) → reconnect exonerated in both directions; the current control is `\tx-no-reconnect.txt` / `reconnect = off` |
 | `\tx-dry-run.txt` (transaction skipped; this path reads no assets, so the cache stays empty) | **Passes** → the preload alone is harmless, and it gives the healthy single 2604 MiB run |
 | Real transaction + `\tx-free-assets.txt` | **Passes**, same machine, same stick, same BCD |
 
@@ -108,7 +108,7 @@ winload is not open source, but it behaves the same way: it has to find a large-
 
 - Covers every path that reaches the chain: normal transaction, abort control, `\tx-dry-run.txt`. The free is idempotent, so running it more than once is harmless.
 - Touches only our own read-through cache; PciIo DMA/common buffers are already released at FINAL; the preloaded image (`LOADER_CODE`, pinned at 0x10000000, below the big run's lower edge) must stay.
-- `\tx-keep-assets.txt` is the escape hatch (A/B and fallback); `\tx-free-assets.txt` is still accepted and is now a no-op.
+- The `\tx-keep-assets.txt` escape hatch was retired on 2026-11-25 (zero-probe, inert on the stick) and `\tx-free-assets.txt` has been a no-op since v2.1.11 — the asset-pool free is unconditional.
 - The `CHAIN-MEMMAP` summary now carries the **largest block** and a full descriptor count - the next occurrence of this shape can be read off one line.
 
 **Why default:**
@@ -116,9 +116,9 @@ winload is not open source, but it behaves the same way: it has to find a large-
 1. No consumer left by construction - nothing returns after `StartImage`; even on the fallback path the volume scan reads no assets.
 2. The cache exists only to speed up the transaction (armed prep window warm-up); it is dead weight the moment the transaction ends.
 3. `read_boot_file` hands callers owned clones, so clearing the cache cannot dangle.
-4. Both directions are measured: real machine passes on R3, R1/R4 are the controls, and the QEMU negative control plus the `\tx-keep-assets.txt` path are green (`docs/evidence/issue146-b550-lowmem/`).
+4. Both directions are measured (historical evidence collected before the escape hatch was retired on 2026-11-25): real machine passes on R3, R1/R4 are the controls, and the QEMU negative control plus the `\tx-keep-assets.txt` path are green (`docs/evidence/issue146-b550-lowmem/`).
 
-**When we would revert:** only if a future feature needed to read assets after the chain - `\tx-keep-assets.txt` is the switch then, and that machine still wants the largest-block number.
+**When we would revert:** there is no marker switch any more (`\tx-keep-assets.txt` was retired on 2026-11-25 and is inert); only a future feature that really needed to read assets after the chain would require reintroducing a retention policy in source, and that machine still wants the largest-block number.
 
 ## 4. The Russian-language / font hypothesis
 
@@ -139,6 +139,6 @@ Cheap corroboration if wanted (low priority): the `locale` in `bcdedit /enum {cu
 
 ## 6. Evidence index
 
-- `docs/evidence/issue146-b550-lowmem/`: raw `loader.log` for all three runs, the map diff, the QEMU negative control and escape-hatch run, the reporter's `console.txt`.
+- `docs/evidence/issue146-b550-lowmem/`: raw `loader.log` for all three runs, the map diff, the QEMU negative control and the (historical) escape-hatch run (`qemu-keep-assets.log`; the marker was retired on 2026-11-25), the reporter's `console.txt`.
 - Original commit for the transaction/residency knobs: PR [#158](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/158).
 - EDK2 sources: [`MdeModulePkg/Core/Dxe/Mem/Page.c`](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Core/Dxe/Mem/Page.c) (`CoreTerminateMemoryMap` / `CoreConvertPagesEx` / `CoreAddRange`), [`DxeMain.c`](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Core/Dxe/DxeMain/DxeMain.c) (`CoreExitBootServices`).

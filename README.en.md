@@ -1,12 +1,15 @@
 # nv-uefi-unlocker: Revert Gimpvidia's limit · [FAQ](docs/faq.en.md)
 
+## UPDATE: 2026/11/12 UTC+8 Wait, how did Gimpvidia's job title get reverted too??!!
+## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 makes Gimpvidia resign, and writing 0x00000000 reinstates him
+
 [中文](README.md) | [English](README.en.md)
 
 **Your GeForce runs AI at half speed — this fixes it before the driver even loads.**
 
 ## **["U SAY WHAT? — Gimpvidia's limit can be reverted???"](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html)**
 
-[![version](https://img.shields.io/badge/version-2.1.10-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/latest)
+[![version](https://img.shields.io/badge/version-2.2.1-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/latest)
 [![GeForce](https://img.shields.io/badge/GeForce-GTX%2016%20%7C%20RTX%2020%2F30%2F40-green)](docs/compatibility.en.md)
 [![platform](https://img.shields.io/badge/platform-UEFI%20pre%20driver%20%7C%20Win%20%2F%20Linux%20%2F%20Hackintosh-blue)](docs/faq.en.md)
 [![license](https://img.shields.io/badge/license-GPL--2.0-blue)](LICENSE)
@@ -39,7 +42,7 @@ Unlock your NVIDIA GPU’s Tensor compute performance. Boot from a USB stick, un
 
 ## Community success reports and reproductions
 
-The **hardware/model groups** below let you scan straight for your own card name and see whether a success precedent exists (you may not know the PCI ID or chip codename up front!). Sources are partly the [video comment section](https://www.bilibili.com/video/BV1d6xN66ECM/), partly the [community validation archive](docs/community-reports.md); the comment-section portion consists of viewer reports. Where a model has several reports, the most informative one is kept. Current support and known limitations remain in the full [compatibility matrix](docs/compatibility.en.md).
+The **hardware/model groups** below let you scan straight for your own card name and see whether a success precedent exists (you may not know the PCI ID or chip codename up front!). Sources are partly the [video comment section](https://www.bilibili.com/video/BV1d6xN66ECM/), partly the [community validation archive](docs/community-reports.md); the comment-section portion consists of viewer reports — some viewers may be unable to access GitHub due to related restrictions, so we helped collect and share their results. Where a model has several reports, the most informative one is kept. Current support and known limitations remain in the full [compatibility matrix](docs/compatibility.en.md).
 
 The table distinguishes before/after measurements, post-unlock-only screenshots and text-only reports. Benchmark gains are not application gains; reports involving overclocking or different power settings are marked accordingly.
 
@@ -171,7 +174,7 @@ Legacy users can skip this step. Linux Turing targets likewise no longer have a 
 
 ### 2. Prepare the bootable USB stick
 
-Run from the extracted package directory. With no `-Family` the script detects this machine's cards and builds exactly the families it finds. Building on another host: `40` for the 40 series, `30` for the 30 series, `20` for the 20 / 16 series. **When one machine holds cards from several generations, comma-list them** (`-Family 30,40` builds exactly those two without dragging unrelated assets); `-Family all` puts all three generations on one stick. A generation left off the stick is skipped at boot and named in `loader.log`. The maker probes for `BOOTX64.EFI` both next to itself and under its `EFI/BOOT/` subdirectory (release zips ship the latter layout, a repo checkout the former; if neither exists the error names both candidates).
+Run from the extracted package directory. With no `-Family` the script detects this machine's cards and builds exactly the families it finds. Building on another host: `40` for the 40 series, `30` for the 30 series, `20` for the 20 series, and `16` (`tu11x`) for the 16 series (GTX 16 is explicit opt-in). **When one machine holds cards from several generations, comma-list them** (`-Family 30,40` builds exactly those two without dragging unrelated assets; for a mix that includes GTX 16 use e.g. `-Family 16,30,40`); `-Family all` puts all three 20/30/40 generations on one stick and does **not** include GTX 16. A generation left off the stick is skipped at boot and named in `loader.log`. The maker probes for `BOOTX64.EFI` both next to itself and under its `EFI/BOOT/` subdirectory (release zips ship the latter layout, a repo checkout the former; if neither exists the error names both candidates).
 
 Windows PowerShell:
 
@@ -234,7 +237,7 @@ cargo build --release
 cargo efi-tx
 ```
 
-The EFI program is generated at `target/x86_64-unknown-uefi/release/loader.efi`. Prepare the boot files with the following commands (40-series example; use `-Family 30` for the 30 series or `-Family 20` for the 20 / 16 series):
+The EFI program is generated at `target/x86_64-unknown-uefi/release/loader.efi`. Prepare the boot files with the following commands (40-series example; use `-Family 30` for the 30 series, `-Family 20` for the 20 series, or `-Family 16` for the GTX 16 series):
 
 ```powershell
 .\release\make-usbroot.ps1 -Family 40 -AssetsExe .\target\release\assets.exe -BootEfi .\target\x86_64-unknown-uefi\release\loader.efi

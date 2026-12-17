@@ -7,7 +7,7 @@
 
 ## 一、机制：为什么 GSP 不挑版本
 
-解锁事务对 GSP 镜像的全部依赖面是三个纯函数（sim `gsp_version_swap.rs`，125 测试全绿）：
+解锁事务对 GSP 镜像的全部依赖面是三个纯函数（sim `gsp_version_swap.rs`，6 个单元测试全绿）：
 
 1. `layout_from_registers`——只吃 **image_size**；
 2. `radix::build`——内容无关的页表映射；
@@ -70,7 +70,7 @@ v*inf_amd64_*\gsp_*.bin`，按 `DriverVer` 取最新；Linux `/usr/lib|/lib|/run
 
 ## 六、证据与复现
 
-- sim：`sim/src/gsp_version_swap.rs`（125 测试）；真机 log：
+- sim：`sim/src/gsp_version_swap.rs`（6 测试）；真机 log：
   `docs/evidence/z170a-tu106-logcommit/`（62101/525 两份完整 unlock log）。
 - 抽取配方：`gsp-swap` kit README（U 盘根目录），.run 双格式壳解析
   （skip=行号 + xz/zstd 魔数判别）。

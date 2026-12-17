@@ -1,7 +1,7 @@
 # `\tx.ini` — 可选聚合配置（issue #290）
 
-> 状态：**实验性新面**（feat-tx-ini 分支）。marker 文件仍是完全有效的配置方式；
-> `\tx.ini` 是可选的收纳层，不引入任何新行为，只改变"怎么写配置"。
+> 状态：**已入主线**（`txini/` 为 workspace 成员，issue #290）；`\tx.ini` 现为 maker
+> 默认布局并推荐迁移，marker 文件仍完全受支持（同一臂两处同设 = 拒绝引导）。
 
 ## 一句话
 
@@ -73,8 +73,12 @@ CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 ma
 绝不静默退回裸 Stage A pair）；旧 marker `\tx-rebar-place.txt` 零探测无效果。
 `rebar_place_at` 保留为手工 ceiling fallback。）
 
-（逐条语义见 FAQ 的 marker 表对应行；键名 = marker 名去掉 `tx-` 前缀和
-`.txt`，`tx-` 族外的 `input-reset.txt` → `input_reset`。）
+（逐条语义见 FAQ 的 marker 表对应行；键名**通常**是 marker 名去掉 `tx-` 前缀和
+`.txt`、再把 `-` 换成 `_`（如 `tx-flush-lines.txt` → `flush_lines`），但存在逐行
+例外，以本表"替代的 marker"列为准（`txini/src/lib.rs` 的 `markers_for`）：
+`i_know_what_i_am_doing.txt` → `i_know_what_i_am_doing`、`chain-target.txt` →
+`chain_target`、`tu10x-fb-gb.txt` → `fb_gb`、`input-reset.txt` → `input_reset`；
+归并键（`output`/`log_commit`/`reconnect`/`wpr` 等）不遵循逐 marker 命名。）
 
 > 注意：`dry_run` / `agitate_only` / `fwsec_only` / `exit_fw` 是**四个独立布尔**，
 > 不是单选 `mode`——marker 世界的合法组合（如 dry-run + exit-fw）必须原样
@@ -186,7 +190,7 @@ profile 专用）。
 >    `rebar_place_at`，且必须
 >    **逐机测量**：在该机 Windows 里读 PCIe 根复合体/根口的 64-bit
 >    “大内存范围”池（设备管理器/系统信息或系统资源树；Z170-A 为
->    `0x2000000000-0x2fffffffff`），并用 `ssdiag --platform-window` 核对
+>    `0x2000000000-0x2fffffffff`），并用默认 `ssdiag` 输出的 PLATFORM-* 块核对
 >    父桥当前窗口、占用与 ceiling；把**该机自己池的 base/len** 写进该机
 >    `tx.ini`。每台机器一份配置，不要随通用包分发这个值。**反例**：Z170-A
 >    写 `96GB/64GB`（base 低于解码池起点 128 GiB）配置读回全绿，但
@@ -203,8 +207,10 @@ profile 专用）。
 ## 故意不进 ini 的（台架/消融旋钮，marker-only）
 
 `tx-no-canary.txt`、`tx-ptimer-seed.txt`、`tx-no-gsp-halt-gate.txt`、
-`tx-no-pm-preflight.txt`、`tx-no-flr.txt`、`tu10x-no-ss.txt`、
+`tx-no-pm-preflight.txt`、`tx-no-flr.txt`、`tx-force-flr.txt`、`tu10x-no-ss.txt`、
 `tx-revive-dead-slot.txt`、`tx-revive-force-sbr.txt`、
+`tx-no-chain-dumps.txt`、`tx-no-early-reconnect.txt`、`tx-no-input-settle.txt`、
+`tx-tolerate-spin.txt`、
 `gop-disconnect-all.txt`（2026-11-25 自 tx-gop-disconnect 改名——原名没说 ALL）、
 `tx-acpi-patch.txt`（内容型——文件本体是补丁描述符或 mode scan/all 标记，不是零字节旗标，见下）
 
@@ -355,12 +361,13 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
 这些只在 evidence 指引里点名出现；写成 ini 键会得到 unknown-key 警告。
 零字节文件本身就是"你得知道它存在才能设"的使用门槛，保留。
 
-`tx-no-flr.txt` 三系语义（2026-12-01 定谳）：20 系**必须不 FLR**（Turing
-FEAT PLM 不活过 FLR，loader 对 Turing 无条件跳过——此 marker 在 20 系盘
-无效果也无需放）；30 系**必须 FLR**（B7：no-FLR 架构性不可达——已发射的
-heavy-secure SEC2 只能被 FLR 或断电停止，ga10x 上仅取证/消融用，交棒会
-失败）；40 系**均可**（不 FLR 时 Windows 驱动 init 自行 FLR 该 function
-救回，#99：AON 解锁活过驱动发起的 FLR）。
+`tx-no-flr.txt` 三系语义（2026-12-01 定谳）：20 系**默认/自动跳过 FLR**（Turing
+FEAT PLM 不活过 FLR；除 `\tx-force-flr.txt` 控制臂——该臂强制 FLR 且不断言
+解锁存活——外，Turing 默认/自动路径均跳过；`tx-no-flr.txt` 在 20 系盘无效果
+也无需放）；30 系**必须 FLR**（B7：no-FLR 架构性不可达——已发射的
+heavy-secure SEC2 只能被 FLR 或断电停止，ga10x 上仅取证/消融用，交棒会失败）；
+40 系**均可**（不 FLR 时 Windows 驱动 init 自行 FLR 该 function 救回，#99：
+AON 解锁活过驱动发起的 FLR）。
 
 ## 示例
 
@@ -454,7 +461,7 @@ output = ultrafast
 ## 实现说明
 
 - 解析器/模式表在 workspace 成员 `txini/`（no_std + alloc，romcore 模式），
-  host 测试直接跑真码（31 用例：BOM/编码/行尾/CRLF 行号/重复键含
+  host 测试直接跑真码（34 用例：BOM/编码/行尾/CRLF 行号/重复键含
   `acpi_patch_method`/冲突/档位告警/越界/rebar 形状）。
 - loader 侧 `loader/src/config.rs`：boot 最先 `config::init()`（logger 之前，
   静默采集），logger 起来后回放 `INI-WARNING:` / `INI-REFUSED:`；拒绝 =

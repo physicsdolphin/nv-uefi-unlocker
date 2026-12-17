@@ -20,13 +20,15 @@
 
 ### 构建
 
-构建指令与 [README 自行构建](README.md#自行构建可选)一致：
+构建指令与 [README 自行构建](README.md#自行构建可选)一致（`cargo build --release` + `cargo efi-tx`）；下面 `cargo efi` 是只读开发构建（无 `tx`，不能解锁）：
 
 ```
 rustup target add x86_64-unknown-uefi
-cargo efi          # loader release UEFI 构建 -> target/x86_64-unknown-uefi/release/loader.efi
-cargo efi-debug    # loader debug 构建
-cargo xt           # host 侧全部测试（assets + sim；loader 不在 host 测试范围）
+cargo build --release              # host 侧工具（assets 等）
+cargo efi-tx                       # loader release TX UEFI 构建 -> target/x86_64-unknown-uefi/release/loader.efi（README 构建路径；含 tx，可解锁）
+cargo efi                          # loader release 只读 UEFI 构建（无 tx；开发/只读用，不能解锁）
+cargo efi-debug                    # loader debug 构建（只读，无 tx）
+cargo xt                           # host 侧全部测试（assets + sim；loader 不在 host 测试范围）
 python check_efi.py <loader.efi>   # banner / 构建类别验证
 
 # 独立工具 crate（不在根 workspace，需显式指定 manifest）

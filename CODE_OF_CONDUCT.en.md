@@ -38,7 +38,7 @@ This Code of Conduct applies within all community spaces (issues, pull requests,
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately at <https://github.com/physicsdolphin/nv-uefi-unlocker/security/advisories/new>, or by contacting the repository maintainer directly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately at <https://github.com/physicsdolphin/nv-uefi-unlocker/security/advisories/new> (choose the "Other" private report category), or by contacting the repository maintainer directly.
 
 All complaints will be reviewed and investigated promptly and fairly. All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
@@ -50,7 +50,7 @@ Community members determined to be violating this Code of Conduct in good faith,
 
 **Community Impact**: Use of inappropriate language or other behavior deemed unprofessional or unwelcome in the community.
 
-**Consequence**: A private, written warning from community leaders, providing clarity around the nature of the violation and an explanation of why the behavior was inappropriate.
+**Consequence**: A private, written warning from community leaders, providing clarity around the nature of the violation and an explanation of why the behavior was inappropriate. A public apology may be requested.
 
 ### 2. Warning
 
