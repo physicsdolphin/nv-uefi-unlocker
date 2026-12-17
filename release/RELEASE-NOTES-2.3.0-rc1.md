@@ -4,6 +4,8 @@
 
 本版发布准备全程**零 GPU 写入、零真实硬件事务**：所有实机结论均来自已归档的历史实验日志；新增验证仅涉及主机测试、构建门、QEMU/OVMF 无 GPU 负控与工具版本/退出码检查。本版为 pre-release，不构成稳定版承诺。
 
+**2026-12-17 原地修正**：本 pre-release 的全部资产已原地刷新（旧资产作废，哈希以本页为准）：修复 read-only/TX 构建 warning（`cargo efi --locked` 与 `cargo efi-tx --locked` 现均 0 warning）；移除 ReBAR 臂的 PMCSR 非 D0 入口拒绝门——Z170-A 实测休眠前后必须重放同一 BAR 配置才能开机，S4 恢复不能跳过 pair/Stage B。
+
 资产：`BOOTX64.EFI.2.3.0-rc1`（TX 门控事务版）、`BOOTX64.EFI.readonly.2.3.0-rc1`（只读负控版）、`nv-uefi-unlocker-v2.3.0-rc1.zip`（maker 全家桶，8 成员，**不含 ssdiag**——杀软误报隔离政策）、`ssdiag-x86_64-windows-0.8.31.exe`、`falcgen-x86_64-windows-0.3.3.exe` + `falcgen-x86_64-linux-0.3.3`、`pe-sbat-x86_64-windows-0.1.0.exe` + `pe-sbat-x86_64-linux-0.1.0`、Secure Boot 制证脚本两件（`make-secureboot-cert.ps1` / `.sh`）。校验和以 `SHA256SUMS.2.3.0-rc1` 为准；zip 内另有 `SHA256SUMS.txt`。English full text below the Chinese section.
 
 ---
@@ -66,7 +68,7 @@
 - **`rebar = auto`（仅 ini）**：按每卡只读 usable FB 选择覆盖整块显存的**最小 2 的幂档**，select 与 advertise 顶档同档（8G→`13/7`、12G→`14/8`、20G→`15/9`）；GA/Ada 读 `0x1183a4`，Turing 读 `0x100ce0`，无来源时仅在显式 `fb_gb` 覆盖下继续，否则 `REBAR-AUTO: REFUSED` 零 rebar 写跳过（`rebar_then_tx` 仍继续解锁事务）。不静默降级、不在同场景重试。`auto` 只选 pair，不接管桥窗口写权限，扩窗仍需显式 `rebar_realloc = best-effort`。
 - **多 GPU 映射与尺寸写法**：`rebar` 与 legacy `\tx-rebar.txt`、`rebar_place_at` 均支持 `<bdf>=...` 逐卡映射、逗号/多行、默认项与 `bdf=0/0` 跳过；匹配按 PciIo 枚举 BDF，不受 TX 解锁代际限制（不能跑 TX 的 GPU 也可作为 ReBAR 目标）。`rebar` 两侧与 `rebar_place_at` 两侧支持 `MB`/`GB` 写法；legacy marker 保持十进制契约并严格校验（畸形/越界即 `REBAR-MARKER: REFUSED` 零写）。`rebar = read` + `rebar_then_tx` 可在同 boot 做只读探针后继续解锁事务。
 - **组合路径默认值**：活动 pair/auto 臂默认 `rebar_then_tx = on`，`reconnect` 默认 on；组合路径只在 TX 尾部做一次 native-GOP 重建并恢复 console，`rebar_gop` 只控制 rebar-only 臂的中间明交棒（显式 `rebar_then_tx = false` / `\tx-rebar-only.txt` 时默认 on；`rebar_gop = false` 可暗交棒）。旧 `rebar_place` / `rebar_expand` / `rebar_fit` 键与 `\tx-rebar-place.txt` 等已移除（旧键 `INI-REFUSED` 零写；旧 marker 无效果）；`sbr_gpu` 已内建进所有 rebar 臂（XVE 页 reset-gated SBR）。
-- **安全护栏**：pair 写前只读 PM 能力 + PMCSR，非 D0 入口（休眠恢复/快速启动）打印 `REBAR: REFUSED ... state=Dx` 零写放弃 pair；基址 `floor = base & !(size-1)`，`floor==0` 零写拒绝（不做旧的“必须整除”误杀）；`rebar_force` 仅为总强制诊断臂（跳过非 D0/Stage B/floor/supported-mask 护栏，可能挂死，挂了必须完全断电、不在同会话重试）；`rebar` 目标档不支持/Stage B 拒绝则回滚，不自动降档。
+- **安全护栏**：**不存在 PMCSR 非 D0 入口拒绝门**——Z170-A 实测休眠前后必须重放同一 BAR 配置才能开机，S4 恢复/快速启动入口上 pair、Stage B 与 `rebar = scan` 均照常执行（2026-12-17 移除旧门；`rebar_then_tx` 的解锁事务仍由自己的 `pm_preflight` 请求并读回 D0）；基址 `floor = base & !(size-1)`，`floor==0` 零写拒绝（不做旧的“必须整除”误杀）；`rebar_force` 仅为总强制诊断臂（跳过 Stage B/floor/supported-mask 护栏，可能挂死，挂了必须完全断电、不在同会话重试）；`rebar` 目标档不支持/Stage B 拒绝则回滚，不自动降档。
 - **多级桥链（PCIe 交换机）**：Stage B 现支持 InPlace/Move/逐级 Expand，保留各层 peer 桥窗口/占用，内层 sibling BAR 随迁，保存/写/读回/回滚覆盖整条链；拓扑不合法或链顶非根口零写拒绝。**多级链仅经 host/sim 测试（`sim/tests/rebar_chain.rs`），真机待测**。
 
 ### 现场证据
@@ -111,9 +113,9 @@
 
 | 资产 | 说明 | SHA-256 |
 |---|---|---|
-| `BOOTX64.EFI.2.3.0-rc1` | TX 门控事务版（1,362,432 B） | `70e61ff23c5946952929fccf93c91bce989e792af390bf55675cd6146ff19fac` |
-| `BOOTX64.EFI.readonly.2.3.0-rc1` | 只读负控版（608,256 B） | `c4dcd9e40c0a803e42de38d5e0cfcce27023b3ff99f5b3546ce7e50017fb858c` |
-| `nv-uefi-unlocker-v2.3.0-rc1.zip` | maker 全家桶（8 成员，含 `EFI/BOOT/BOOTX64.EFI`） | `cc95ac03257f4b6b50b2c109b158a3af8497b82046adf4972c84ac7296e79236` |
+| `BOOTX64.EFI.2.3.0-rc1` | TX 门控事务版（1,357,312 B） | `201b0d53aa57d4eea024749bfec3ff7769a4aea5c0dccb980f456249fba60bde` |
+| `BOOTX64.EFI.readonly.2.3.0-rc1` | 只读负控版（607,744 B） | `bb6ca8e2204deb7d8751dd80040198c1109929cdaab343959221075ec625966b` |
+| `nv-uefi-unlocker-v2.3.0-rc1.zip` | maker 全家桶（8 成员，含 `EFI/BOOT/BOOTX64.EFI`） | `268a84f1ae4f555a796726fa732531da8d131cb8818e014c747e857e50b928b2` |
 | `ssdiag-x86_64-windows-0.8.31.exe` | 系统内读写诊断（含 `throttlestop` feature） | `53fd6a284e3820646e0a0a03dcb09203e93d8e326629c9a78c9d13d8e999fd54` |
 | `falcgen-x86_64-windows-0.3.3.exe` | payload 生成器（含 0.3.3 后合入的 `--writes` 校验） | `c2cd7532c070a346370d2c5877f9e08c68af4c27ca619c2ed5b814a4a870d184` |
 | `falcgen-x86_64-linux-0.3.3` | payload 生成器（Linux） | `4f77143f29d473b11c5a0dcf994526cb042bef4cdc97c859f86156e64b8f605b` |
@@ -129,7 +131,7 @@
 源码为 v2.3.0-rc1 tag 提交（本说明同提交）；发布准备**不接触任何 GPU、不运行任何真机事务**。
 
 - **工作区与工具测试**：`cargo xt --locked` → 484 passed / 0 failed / 1 ignored（工作区各 crate 与 sim 测试；`sim` 177 项含 ACPI scan/patch/CRS、ReBAR place/chain 等）；`cargo build --release --locked` 成功。`falcgen --locked` → 45 passed / 29 ignored（均按预期需本地解密资产）；`pe-sbat --locked` → 22 passed；`ssdiag --locked` → 72 passed（默认与 `--features throttlestop` 两套均 72 passed）；Python unittest → 103 tests OK。
-- **EFI 构建门**：`cargo efi --locked` → `check_efi.py` 退出码 2（`VERDICT: read-only build`，608,256 B）；diag 构建 → 退出码 3（1,106,432 B）；`cargo efi-tx --locked` → 退出码 0（`VERDICT: TX build (gated artifact)`，1,362,432 B）。两个正式 EFI 产物均含 `2.3.0-rc1` 版本串、无 `2.2.4-place` 残留；banner 自报 `nv-uefi-unlocker v2.3.0-rc1`。
+- **EFI 构建门**：`cargo efi --locked` → **0 warning**，`check_efi.py` 退出码 2（`VERDICT: read-only build`，607,744 B）；diag 构建 → 退出码 3（1,106,432 B）；`cargo efi-tx --locked` → **0 warning**，`check_efi.py` 退出码 0（`VERDICT: TX build (gated artifact)`，1,357,312 B）。两个正式 EFI 产物均含 `2.3.0-rc1` 版本串、无 `2.2.4-place` 残留；banner 自报 `nv-uefi-unlocker v2.3.0-rc1`；新 TX 二进制中非 D0 拒绝串（`REBAR: REFUSED before write - entry PMCSR` / `REBAR-SCAN: REFUSED before write - entry PMCSR`）均 0 命中。
 - **QEMU/OVMF 负控**：`python tools/qemu_smoke.py --loader release/BOOTX64.EFI.readonly.2.3.0-rc1 --timeout 90` → PASS（`[ok] read-only banner`、`[ok] enumerate phase`、`[ok] no-GPU negative control`、`[ok] final line`）。
 - **maker 安全测试**：fixture 生成 + `bash tools/maker-tests/test-install.sh` → `ALL SH INSTALL HARNESS TESTS PASSED`；`pwsh -NoProfile -File tools/maker-tests/test-copy.ps1` → `ALL COPY HARNESS TESTS PASSED`；`powershell -NoProfile -File tools/maker-tests/parse-maker.ps1` → `PS1 SYNTAX OK` / `SH SYNTAX OK`。
 - **工具构建与自报版本**：Windows `assets`/`ssdiag`（release + throttlestop）/`falcgen`/`pe-sbat` 与 WSL Linux `assets`/`falcgen`/`pe-sbat` 均 `--locked` 构建成功；`ssdiag 0.8.31`、`falcgen 0.3.3`、`pe-sbat 0.1.0` 版本实测如上；`ssdiag --platform-window` 退出码 2；zip 内外层 SHA-256 校验均通过。

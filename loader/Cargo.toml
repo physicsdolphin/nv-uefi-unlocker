@@ -5,11 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-sha2 = { version = "0.10", default-features = false }
+# force-soft keeps the pure-software backend: sha2 0.10.9's x86 backend
+# triggers rustc's future-incompat warning for `target_feature(enable="sse")`
+# and the loader's hashing workload does not need the accelerated path.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 log = { version = "0.4", default-features = false }
-romcore = { path = "../romcore" }
+romcore = { path = "../romcore", optional = true }
 txini = { path = "../txini" }
-reswin = { path = "../reswin" }
+reswin = { path = "../reswin", optional = true }
 uefi = { version = "0.41", features = ["global_allocator", "logger", "panic_handler", "alloc"] }
 # Raw protocol layout access (LoadedImage image_base/size for the P2-7
 # preload integrity probe); already in the tree as uefi's own dependency.
@@ -23,7 +26,7 @@ default = []
 # ignition, booter fire, selectors, transaction replay) EXCLUDED from the
 # binary - \tx-agitate-only.txt is the only GPU-touching branch and it
 # writes nothing to BAR0 by contract. tx implies diag.
-diag = []
+diag = ["dep:romcore", "dep:reswin"]
 # M3-class transaction machinery (BAR0 writes, engine reset/DMA/ignition).
 # OFF by default: the shipped binary contains zero GPU-write paths; a "tx"
 # build is the gated artifact (constitution 1.7 - never flash one without

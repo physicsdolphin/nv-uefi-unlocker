@@ -59,7 +59,9 @@ use crate::acpi_dump::{
     checksum, find_rsdp, parse_rsdp_strict, read_u32, read_u64, validate_facp,
     validate_table_tree, AcpiMemMap, FacpInfo,
 };
-use crate::acpi_patch_core::{self as pc, ArmMode, Desc, Edit, EditSpec, PatchError};
+use crate::acpi_patch_core::{self as pc, ArmMode};
+#[cfg(feature = "tx")]
+use crate::acpi_patch_core::{Desc, Edit, EditSpec, PatchError};
 use crate::acpi_scan_core::{classify_checked_buses, ScanError, TableScan};
 use crate::pci::FoundGpu;
 
@@ -169,6 +171,7 @@ fn build_scan_set(cands: &[Candidate]) -> ScanSet {
     }
 }
 
+#[cfg(feature = "tx")]
 fn hash_hex(h: &[u8; 32]) -> String {
     h.iter().fold(String::new(), |a, b| format!("{a}{b:02x}"))
 }
@@ -187,6 +190,7 @@ fn sanitized_table_ident(t: &TableScan) -> (String, bool) {
     (format!("{sig}/{tid}"), sig_changed || tid_changed)
 }
 
+#[cfg(feature = "tx")]
 fn table_ident(t: &TableScan) -> String {
     sanitized_table_ident(t).0
 }
@@ -243,6 +247,7 @@ pub fn run_if_descriptor(gpus: &[FoundGpu], write_blocked: bool) {
             return;
         }
     }
+    #[cfg(feature = "tx")]
     let (patch_method, arm_seg) = crate::config::acpi_patch_method();
     match mode {
         ArmMode::Scan => run_scan(gpus),
@@ -1348,6 +1353,7 @@ unsafe fn tbl_slice<'a>(p: *mut u8, len: usize) -> &'a [u8] {
     core::slice::from_raw_parts(p as *const u8, len)
 }
 
+#[cfg(feature = "tx")]
 unsafe fn tbl_slice_mut<'a>(p: *mut u8, len: usize) -> &'a mut [u8] {
     core::slice::from_raw_parts_mut(p, len)
 }

@@ -458,6 +458,7 @@ pub fn rebar_place_at_for(g: &crate::pci::FoundGpu) -> Option<(u64, u64)> {
 /// the driver-exact big heap. Explicit arms: `\tx-small-wpr.txt` / `wpr = small`
 /// force small on ANY family; `\tx-big-wpr.txt` / `wpr = big` restore the
 /// big heap on Turing. Both explicit arms set = refused boot (ambiguous).
+#[cfg(feature = "diag")]
 pub fn small_wpr_effective(turing: bool) -> bool {
     if flag(FlagArm::BigWpr) {
         return false;
@@ -544,6 +545,7 @@ pub fn acpi_patch_tier() -> Option<crate::acpi_patch_core::ArmMode> {
 /// developer-pinned caller list. Absent key = `FullNop` (whole-method
 /// Return(0)+NoOp) with no list; `arm_seg` with no list selects automatic
 /// call-graph ambient-caller edge patching.
+#[cfg(feature = "tx")]
 pub fn acpi_patch_method() -> (crate::acpi_auto_core::PatchMethod, Vec<String>) {
     ini()
         .map(|r| {

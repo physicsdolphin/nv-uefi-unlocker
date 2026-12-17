@@ -1034,7 +1034,7 @@ loader 自 2026-12-10 起在 claim/SBR **之前**跑只读预检（`PLATFORM-WIN
 
 写入侧护栏只拒绝 `floor = base & !(size-1)` 为 0 的目标（D#324 形状）；基址不整除但 floor 非零是已证可放（3G + `11/9` → floor `0x80000000`，Windows 32G）。
 
-休眠/快速启动交接的恢复入口（PMCSR 非 D0）上 rebar 臂**零写拒绝**——旧轮 `(SS+rebar→SS+rebar)` S4 格曾硬挂死；2026-12-13 rebar-7 在 10/9 正常态已有连续活例，WSL/GPU-PV 后死 n=1，旧“必死”不成立。
+休眠/快速启动交接入口（PMCSR 非 D0）上 rebar 臂**不拒绝**：Z170-A 实测休眠前后必须重放成一样的 BAR 配置才能开机，S4 恢复反而绝对不能跳过 pair/Stage B。旧 2026-12-10 的“非 D0 零写拒绝”门已于 2026-12-17 移除（`rebar = scan` 同理）；`rebar_then_tx` 的解锁事务仍由自己的 `pm_preflight` 请求并读回 D0。
 
 **Stage B（2026-12-16，#335 形状 + 明交棒 + S4 死格的台架解）**：`rebar_realloc = best-effort`（单一 Stage B 档：一次只读规划自动 InPlace→Move→Expand；旧 `rebar_place` 键/marker 已移除）/ `rebar_place_at`（手工钉 ceiling 的 fallback）在 SBR 后把 BAR1 搬进父口窗口（move，零桥写）或按 ceiling 扩父口 PF 窗口并同迁同卡兄弟 fn BAR（expand；逐项读回/失败全量回滚）；Z170-A + TU106 台架 6 轮迭代后 32G 高位暗/明交棒均成功（明交棒配方 `rebar_place_at + rebar_then_tx + rebar_gop`；2026-12-16 修订后组合路径中间重建已去掉，只在 TX 尾部重建）、连续两次 S4 休眠恢复 normal——业主判读彻底解决本机 ReBAR 问题（[证据](evidence/rebar-place-bench-1216/README.md)）。
 

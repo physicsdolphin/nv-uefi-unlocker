@@ -11,10 +11,14 @@ use log::info;
 use uefi::prelude::*;
 
 mod acpi_dump;
+#[cfg(feature = "diag")]
 mod acpi_crs_core;
 mod acpi_patch;
+#[cfg_attr(not(feature = "tx"), allow(dead_code))]
 mod acpi_patch_core;
+#[cfg_attr(not(feature = "tx"), allow(dead_code))]
 mod acpi_scan_core;
+#[cfg_attr(not(feature = "tx"), allow(dead_code))]
 mod acpi_auto_core;
 mod banner;
 mod chainload;
@@ -666,31 +670,9 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     }
 
     if matches!(rebar_setting, Some(txini::RebarSetting::Scan)) {
-        // PM/warm gate: the scan arm writes 0x610/0x88bbc inside claim+SBR,
-        // so a non-D0 resume entry must be refused before any claim/SBR.
-        match pci.pm_cap().map(|cap| pci.pmcsr(cap)) {
-            Some(pm) if pm & 0x3 != 0 => {
-                if rebar_force {
-                    info!(
-                        "REBAR-SCAN: FORCE - entry PMCSR={pm:#06x} state=D{} (non-D0) warm/resume gate bypassed; forcing the sweep anyway - a hang means power off, do not retry this session",
-                        pm & 0x3
-                    );
-                } else {
-                    info!(
-                        "REBAR-SCAN: REFUSED before write - entry PMCSR={pm:#06x} state=D{} (non-D0) warm/resume entry; zero scan writes this boot. Power off completely (not reboot) to run the scan",
-                        pm & 0x3
-                    );
-                    tx::handoff_out(&pci);
-                    return CardOutcome::Attempted;
-                }
-            }
-            Some(pm) => info!(
-                "REBAR-SCAN: entry PMCSR={pm:#06x} state=D0 - cold-POST shape, scan may run"
-            ),
-            None => info!(
-                "REBAR-SCAN: note - no PM capability; cannot tell a cold POST from a resume entry before the scan"
-            ),
-        }
+        // No non-D0 entry refusal here: on Z170-A the S4 resume boot must
+        // replay the same BAR configuration to start Windows; the scan arm
+        // restores the pre-scan register values before falling through.
         info!("TX: rebar scan arm - 0x610 field-encoding sweep + cap-mirror write probe (claim+SBR window, zero BAR-assignment writes; recovery = power-off)");
         match crate::tx_detach::detach_and_claim(g.handle) {
             Ok(claim) => {
@@ -762,62 +744,15 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
         _ => None,
     };
 
-    // Warm/resume entry gate (2026-12-10): the S4 resume boot re-runs this
-    // loader (owner-confirmed - the hang log was overwritten by the next
-    // cold boot), and the rebar arm sits BEFORE the transaction's PM
-    // preflight, so a non-D0 entry used to get the pair written anyway.
-    // Placed BEFORE the platform preflight on purpose: the PMCSR read is
-    // the first device touch, so a resume log starts with its verdict even
-    // if anything later in the preflight wedges. The (SS+rebar -> SS+rebar)
-    // cell is a hard hang (n~3, select 10 and 11 both die); the frozen-state
-    // vs resume-rewrite split is still open (matrix blank (1)), so a non-D0
-    // entry refuses the pair with ZERO writes. Read-only: PMCSR is not
-    // written here - forcing D0 stays in tx_detach's preflight, which the
-    // transaction (if armed) still runs.
-    let rebar_armed = rebar_pair.map(|(s, a)| s != 0 || a != 0).unwrap_or(false) || auto_rebar;
-    let mut warm_gate_dropped = false;
-    if rebar_armed {
-        match pci.pm_cap().map(|cap| pci.pmcsr(cap)) {
-            Some(pm) if pm & 0x3 != 0 => {
-                if rebar_force {
-                    info!(
-                        "REBAR: FORCE - entry PMCSR={pm:#06x} state=D{} (non-D0) warm/resume \
-                         gate bypassed (rebar_force ignores all rebar risk checks); forcing \
-                         the pure XVE pair write anyway - a hang means power off, do not \
-                         retry this session",
-                        pm & 0x3
-                    );
-                } else {
-                    info!(
-                        "REBAR: REFUSED before write - entry PMCSR={pm:#06x} state=D{} (non-D0): \
-                         this boot did not power-on this function (sleep/resume or fast-startup \
-                         handoff), and the rebar arm has no PM gate before the pair write. The \
-                         (SS+rebar -> SS+rebar) S4 cell hard-hangs; zero rebar writes this boot. \
-                         Power off completely (not reboot) to arm the pair",
-                        pm & 0x3
-                    );
-                    rebar_pair = None;
-                    warm_gate_dropped = true;
-                }
-            }
-            Some(pm) => info!(
-                "REBAR: entry PMCSR={pm:#06x} state=D0 - cold-POST shape, pair may be written"
-            ),
-            None => info!(
-                "REBAR: note - no PM capability; cannot tell a cold POST from a resume entry \
-                 before the pair write"
-            ),
-        }
-    }
-    if warm_gate_dropped && !rebar_then_tx {
-        info!("REBAR: warm-entry gate dropped the rebar-only arm - handing off without GPU writes");
-        tx::handoff_out(&pci);
-        return CardOutcome::Attempted;
-    }
-    // `rebar = auto`: resolve AFTER the PM gate so a resume entry never
-    // probes BAR0 before being refused. Resolution is read-only; failure
-    // drops the arm with zero writes (explicit pair/fb_gb stays manual).
-    if auto_rebar && !warm_gate_dropped {
+    // No non-D0 entry refusal on the ReBAR arm: on Z170-A the S4 resume
+    // boot (and any fast-startup handoff) must end with the same BAR
+    // configuration the hibernated Windows expects, otherwise Windows
+    // cannot boot. The pair/placement therefore always runs; the unlock
+    // transaction's own PM preflight still forces D0 when it is armed.
+    //
+    // `rebar = auto`: resolution is read-only; failure drops the arm with
+    // zero writes (explicit pair/fb_gb stays manual).
+    if auto_rebar {
         rebar_pair = resolve_rebar_auto(&gpu, g);
         if rebar_pair.is_none() && !rebar_then_tx {
             info!("REBAR-AUTO: skipping the rebar-only arm - handing off without GPU writes");

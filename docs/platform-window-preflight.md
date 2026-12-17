@@ -73,7 +73,7 @@ loader/src/platform.rs
   解码，`reswin::decode_turing_local_memory_range`），都不可读时只接受显式
   `fb_gb`；仍无来源 = 零写拒绝（`REBAR-AUTO: REFUSED`）。目标档不支持或 Stage B
   放不下 = 既有 supported-mask/Stage B 回滚拒绝，不自动降档或同会话重试；探测在
-  PMCSR 非 D0 门之后，resume 入口不先碰 BAR0；`rebar_realloc` 仍是独立门控。
+  入口直接执行（2026-12-17 起不再有 PMCSR 非 D0 拒绝门）；`rebar_realloc` 仍是独立门控。
 - **两个池、两个问题**（2026-12-10 修正，含当日实机修正）：
   - `static`：固件**已分配**的父桥窗口能否在当前基址放下 pair——这是"这个 boot
     的现状"，不是平台容量；
@@ -147,8 +147,7 @@ Stage A 固定只读（2026-12-16 起）：预检只打印 `PLATFORM-*`，请求
 写入，不改变既有现场行为。旧的 `rebar_fit` 键（`log`/`enforce`）及
 `\tx-rebar-fit-enforce.txt` 已移除——预检收档/跳过会误杀 Windows 会重仲裁
 根桥的已证配方（Z170-A 288 MiB 已分配窗仍交付 32G），现只作观测层。
-`rebar_force` 是另一个东西：总强制诊断臂——无视所有 rebar 风险判据（非 D0
-入口门、Stage B 放置/扩窗与拒绝、floor==0 目标护栏、supported-mask 护栏），
+`rebar_force` 是另一个东西：总强制诊断臂——无视所有 rebar 风险判据（Stage B 放置/扩窗与拒绝、floor==0 目标护栏、supported-mask 护栏），
 强制走 Stage A 的纯 XVE pair 写；它不改变预检输出，仅隔离判据，可能挂死，
 挂了断电、同会话不重试。
 
