@@ -239,7 +239,7 @@ function Get-UnlockFamily([string]$DevHex) {
     if ($dev -ge 0x1E02 -and $dev -le 0x1F80) { return "tu10x" }
     if (($dev -ge 0x1F81 -and $dev -le 0x1FFF) -or
         ($dev -ge 0x2182 -and $dev -le 0x21D1)) { return "tu11x" }
-    if (($dev -ge 0x2200 -and $dev -le 0x22FF) -or
+    if (($dev -ge 0x2200 -and $dev -le 0x223F) -or
         ($dev -ge 0x2400 -and $dev -le 0x25FF)) { return "ga102" }
     if ($dev -ge 0x2600 -and $dev -le 0x28FF) { return "ad102" }
     return $null

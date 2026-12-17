@@ -296,7 +296,7 @@ family_of_dev() { # $1 = device id accepted by $(( )); echoes family or nothing
     # tu11x route (RE-derived, issue #151). Family 20 never produces tu11x.
     if   (( dv >= 0x1E02 && dv <= 0x1F80 )); then echo "tu10x"
     elif (( dv >= 0x1F81 && dv <= 0x1FFF )) || (( dv >= 0x2182 && dv <= 0x21D1 )); then echo "tu11x"
-    elif (( dv >= 0x2200 && dv <= 0x22FF )) || (( dv >= 0x2400 && dv <= 0x25FF )); then echo "ga102"
+    elif (( dv >= 0x2200 && dv <= 0x223F )) || (( dv >= 0x2400 && dv <= 0x25FF )); then echo "ga102"
     elif (( dv >= 0x2600 && dv <= 0x28FF )); then echo "ad102"
     fi
 }
