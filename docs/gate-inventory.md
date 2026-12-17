@@ -19,7 +19,7 @@
 | SS0/SS1 SM 速率 | 配置层 | tu10x/tu11x/ga102/ad102 | FP16/BF16/TF32 1.5–2.6× 实测 | **在树**（四族预设已进 falcgen `--gate ss`，钉 SHA 自测） |
 | AD102 BAR1 size（2^n） | 配置层 | ad102 | BAR1 上限 24/48G → 64G（vLLM TP8 实证） | 构造已并入 falcgen `--gate bar1`（64G=实证档；其余 2^n 档 UNPROVEN）；**实机仍欠 2684 卡验证（M5 门）** |
 | CMP PCIe Gen2 | 配置层 | Turing CMP（50HX 实证） | 链路 Gen1→Gen2 2× | 研究档：Turing 帧预算 2 写封顶，第三写（XP3G）进不去——突破=pivot 重排（数周级） |
-| Turing BAR1 (ReBAR) | strap 层 | tu10x/tu11x | BAR1 至 64GiB | **已交付（2026-11-24 TU106 实机全链）**：loader `\tx-rebar.txt`（claim+SBR 窗口内 XVE 镜像写 0x610 advertise+0xBC0 select，NV_30_DXE 模板）→ Windows 仲裁器按 advertisement 取最大可容纳档（TU106 8GB 卡实测拿到 idx15=32G，#211 GA102 同形终态）——PSTRAPS DXE 路线之外的第二载具，免 BIOS 改、每次引导重放；发布公告 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)。**平台窗口预检（2026-12-10，Stage A）**：claim/SBR 之前只读解析父桥 64-bit prefetch 窗口 + `_CRS` 提示 + 占用，`reswin` 计划器按广告需求窗给出可放置档（预检固定只读；旧 `rebar_fit` 已移除）；拒绝码/算法见 [platform-window-preflight.md](platform-window-preflight.md)；in-OS 镜像 `ssdiag --platform-window` |
+| Turing BAR1 (ReBAR) | strap 层 | tu10x/tu11x | BAR1 至 64GiB | **已交付（2026-11-24 TU106 实机全链）**：loader `\tx-rebar.txt`（claim+SBR 窗口内 XVE 镜像写 0x610 advertise+0xBC0 select，NV_30_DXE 模板）→ Windows 仲裁器按 advertisement 取最大可容纳档（TU106 8GB 卡实测拿到 idx15=32G，#211 GA102 同形终态）——PSTRAPS DXE 路线之外的第二载具，免 BIOS 改、每次引导重放；发布公告 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)。**平台窗口预检（2026-12-10，Stage A）**：claim/SBR 之前只读解析父桥 64-bit prefetch 窗口 + `_CRS` 提示 + 占用，`reswin` 计划器按广告需求窗给出可放置档（预检固定只读；旧 `rebar_fit` 已移除）；拒绝码/算法见 [platform-window-preflight.md](platform-window-preflight.md)；in-OS 镜像：`ssdiag` 默认输出的 PLATFORM-* 块 |
 | XP3G 域 | 配置层 | GA102 拒写 / TU102 可开 | 未定 | 采样登记（OQ#12） |
 | TPC/L2 影子复活 | 熔丝层 | 全族 | — | 关闭：eff=熔丝\|软件，软件只能**加**禁用（aajax L2 复活实验失败） |
 | SM 数量 | 熔丝层 | 全族 | — | 关闭（PR #55 无证据；论文三轴也不含它） |
@@ -109,13 +109,15 @@ booter 自己的指令（ROP 只是重排调用序）。
   1. **pivot 重排**：~~实机证伪关闭~~ → **判决反转：实机验证开启（2026-11-30，6 发，[pivot-research.md](pivot-research.md) §5 + evidence/tu106-1f07/pivot-attempts/）**：
      attempt5（CMP50 stockflow 架构逐字复刻，byte 0c65b775）**UNLOCK**——
      pivot（pop-7 载 r6=0xC100 → mid-entry 0x64EC mov \$sp \$r6）+ 次级栈
-     0xC100 全链实机成立，容量 **~360 写/包**（0x2C/写，stock 2 写的 180 倍）。
+     0xC100 全链实机成立，容量 **328 写/包**（0x30 步距，`PIVOT_MAX_WRITES=328`，
+     stock 2 写的 164 倍；旧 ~360 写为早期 0x2C 估算；replay 实证 150 写，
+     硅上 depth-328 完成）。
      三发失败的真根因 = **0xC000 硬件栈下溢边界**（CMP50 注记）：落点
      0xBE8C/0xBEA4 违界 → 硬件陷阱；~~"mid-entry 不迁移"~~撤销（0x64EC
      本身 mid-entry 实机执行正确）；~~"canonical 边界约束"~~降级为相关性。
      mpopaddret 大 imm 单 gadget 路径：census 候选落点全在界下 → 该子类
      关闭；双 gadget 组合（CMP50）为实证路径。relock 尾 = 驱动接受度解。
-     synth --gate cmp50 金标级生成器已入库（0c65b775）。
+     `synth_pivot()` / `falcgen synth --family tu102 --gate pivot`（不带 `--writes` 即此金标）已入库（金标 SHA `0c65b775…`；旧 `--gate cmp50` 名已不存在）。
   2. **FLR 间隔多发**：门开在 AON 岛、FLR 打不回去（OQ#13 实测），FLR 又清 WPR2/
      复位冷态（bar1 报告）——原理上"一发一扇门、FLR、再发"可绕开单包预算。但
      **AD102 双发第二发超时有实测反例**（bar1 报告："早期重复 Booter 方案在第二次
@@ -151,7 +153,9 @@ booter 自己的指令（ROP 只是重排调用序）。
   48G 不是 2^n，不在表内。
 - falcgen `--gate bar1 --bar1-size 64` 产物 = cf3566d0（八卡工件 SHA）逐字节复现
   （tests/goldens.rs 钉死）；128G 产 UNPROVEN 构造。
-- 平台侧配套（桥窗口分配）是 Linux 侧独立工具，不随本仓交付。
+- 平台侧配套（桥窗口分配/放置）已在仓内：`reswin` planner（根 workspace 成员，
+  `loader/src/platform.rs` 的 Stage A 只读预检；同一规划器被 loader 与 ssdiag
+  默认输出的 PLATFORM-* 块复用）；拒绝码/算法见 [platform-window-preflight.md](platform-window-preflight.md)。
 
 ### 2.3 CMP PCIe Gen2 门（研究档）
 

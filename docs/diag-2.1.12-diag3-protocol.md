@@ -24,7 +24,7 @@
 
 **没有任何新增硬件写**。事务链、payload、FLR 顺序与 `2.1.11-diag2` 逐字节同源（构建只在日志与枚举外围加东西）：
 
-1. **A：标记行落盘改为"写 → 关文件 → 重开"**。此前 0 字节日志的根因已查明：`FatIFileAccess` 成功路径不刷缓存，`Flush()` 在这些固件上等于空操作，只有 `Close` 才提交目录项（大小）。现在每个 `DETACH`/`POST-`/`FINAL` 等标记行后都关闭并重开 `\loader.log`（写入位置在末尾，文件内容不丢）。**挂死点现在会留在 U 盘上，一个字符不少**。
+1. **A：标记行落盘改为"写 → 关文件 → 重开"**。此前 0 字节日志的根因已查明：`FatIFileAccess` 成功路径不刷缓存，`Flush()` 在这些固件上等于空操作，只有 `Close` 才提交目录项（大小）。现在每个 `DETACH`/`POST-`/`FINAL` 等标记行后都关闭并重开 `\loader.log`（写入位置在末尾，文件内容不丢）。**挂死点现在会留在 U 盘上，一个字符不少**。**（现行默认另注，见 §7）**：diag6 起默认 `log_commit=0`——单句柄、write + cadence Flush、不 Close/reopen；close/reopen 只在放 `\tx-log-commit-lines.txt` 或 `\tx-log-commit.txt` 时启用（logging.rs:74-90,175-193,680-686；config.rs:213-229）。本条描述的是 diag3/4 当时的行为。
 2. **D：拆挂前静音控制台镜像**。`DETACH: console mirror MUTED until reconnect` 之后所有日志只进文件，直到重连/交棒前再解除（`CONSOLE: mirror re-enabled ...`）。这一刀把两种死法分开：**过得了静音点 = 死在 `DisconnectController` 的 `Stop()` 链里；过不了 = 死在"对已被拆掉的控制台写屏"上**。
 3. **两个只读身份转储**（banner 后立即打印，挂死前就已落盘）：
    - `DIAG-CONSOLE-OUT/IN`：固件给我们的是哪一路控制台——设备路径解码出的锚点设备，`(NVIDIA GPU)` 标记表示控制台挂在被拆的那张卡上，`uart=1` 表示串口；
@@ -122,11 +122,11 @@
 | `FWSEC: PROM read NN%` | 1MiB PROM 批量读中途 | BAR0 PROM 窗口在读取中段挂——MMIO 层，新失败形态 |
 | `FWSEC: image staged` / `fuse` / `GSP falcon reset begin` / `reset+unblock ok` | staging/复位段 | 复位传播或 FBIF 解锁挂；附 `Falcon reset begin` 内部行 |
 | `FWSEC: IMEM portal begin (N blocks)` | IMEM 逐块寄存器写中途 | GSP 寄存器门户写在第 N 块附近挂 |
-| `FWSEC: DMEM portal done` / `PKC+BOOTVEC writes begin` | 点火参数段 | 点火前最后一步 |
+| `FWSEC: DMEM portal done` / `FWSEC: PKC params + BOOTVEC writes begin` | 点火参数段 | 点火前最后一步（实际日志串见 tx_fwsec.rs:818） |
 | `FWSEC: HALT wait begin (5s cap)` | 5 秒有界等待内 | 若后续断电前再无任何行：CPU 死在等待内的某次 MMIO 读；若 `portal forensic` 出现则等待已正常结束 |
 | `FWSEC: portal forensic ...` 之后 | 等待结束后的读回/校验 | 看 CPUCTL/MAILBOX0/EXCI 三值定 FWSEC 自身结果 |
 
-A/B 开关（每次冷启动只动一个，本地化之后再动）：GA10x 的 FWSEC staging 没有专用 marker（`\tx-fwsec-vram-staging.txt` 是 Turing 路径的），所以第一变量不是 staging；判读落在哪一段，再按该段开新变量。`scrubber did not complete (ETimeout)` 对 30 系**不是**判据（GA106 2504 全链成功轮同形态），不用为它做任何事。
+A/B 开关（每次冷启动只动一个，本地化之后再动）：`\tx-fwsec-vram-staging.txt` 已随 staging 三件套于 2026-11-25 退役（盘上惰性）；手工 staging 变量不再存在——现行自动 FWSEC-FALLBACK 在 A 类指纹（WPR2-never + 空窗残影 + CPUCTL=0 + EXCI[15:0]=0x3ff）下自己做单次函数级 FLR + BME 重臂 + VRAM staging 重点火（tx_fwsec.rs:1023-1029，tx.rs:1217-1246；faq.md:107）。判读落在哪一段，再按该段开新变量。`scrubber did not complete (ETimeout)` 对 30 系**不是**判据（GA106 2504 全链成功轮同形态），不用为它做任何事。
 
 资产：`BOOTX64.EFI.2.1.11-diag5`（tx）。回收清单照 §1，另加：**请把两份还原日志、目录项原始 32 字节、78 个孤立簇清单与 diag4 轮的屏幕照片（banner 是否出现过）随下一轮一起附上**。
 
@@ -136,7 +136,7 @@ A/B 开关（每次冷启动只动一个，本地化之后再动）：GA10x 的 
 
 1. **32/37 止于 `DETACH: PCI disconnect status Ok(()) 2 -> 2`，横跨 4 种二进制**（v2.1.9 / 官方 diag2 / 自建默认 / 自建 slim）；另 2 个会话穿到 `TX: layout ok`；无一会话到达 FWSEC。
 2. 两个会话（含 26.7s 那个）的**屏幕都定格在 `DETACH: stage GOP handle`，日志再走 1–2 行**——与 #170 同形。即屏幕不是挂死时定格的，是**在 GOP 那次 `DisconnectController` 调用内部被拆死的**：ConOut 的底层 GOP 子句柄被销毁，此后 `TextOut` 仍返回、只是画不出东西。
-3. 只读构建从不 detach（`#[cfg(not(feature="tx"))]` 跳过整个 `tx_phase`），控制台永不死 → 自建 A/B 的 "只读 2/2 过、tx 0/4 挂" 量到的是**detach 与否**，不是 tx 代码与否；体积/opt/lto 矩阵全部无效，二进制布局一支销案。
+3. 只读构建从不 detach——`tx_phase` 的编译门是 `#[cfg(feature="diag")]`（main.rs:347-362,483-510；loader/Cargo.toml：`tx = ["diag"]`），**不是** `not(feature="tx")`；diag-only 构建也会跑 `tx_phase`（只是排除载荷路径），无 diag feature 的只读构建才整个跳过。控制台永不死 → 自建 A/B 的 "只读 2/2 过、tx 0/4 挂" 量到的是**detach 与否**，不是 tx 代码与否；体积/opt/lto 矩阵全部无效，二进制布局一支销案。
 
 **推论（改写 §5 的 `layout ok` 行）**：`log()` 是先写文件、后写屏，所以任何一行的死点落在"该行屏写 → 下一行写盘"之间时，文件恰好结束在该行。三条死线（`PCI disconnect`、`layout ok`）的上一动作都是成功的设备/BS 操作，下一动作都是一次 `log()`——**病灶在日志管线（对已死控制台的屏写，或写盘），不在 GPU 代码**。`layout ok` 判据尤其明确：`layout_from_registers()` 自身就是 5 次 BAR0 读且全部成功，紧随的 `entry WPR2` 也只是 `read32`，**BAR0 在死点两侧都通**，FWSEC 尚未开始。
 
@@ -169,14 +169,14 @@ diag5 在 #122 上 3/3 冷启动同一签名，且比 diag5 瞄的点更上游�
 | 无 | 默认：write + 标记/节拍 Flush，单句柄，永不 Close（v2.1.9 语义） |
 | `tx-log-commit-lines.txt` | + 标记行 Close/reopen |
 | `tx-log-commit.txt` | + create 时 Close（= diag4/5） |
-| `tx-no-ident-dump.txt` / `tx-no-early-enum.txt` | 跳过转储 / EARLY connect |
+| `\tx-no-early-reconnect.txt`（现行） | 跳过 EARLY 递归 connect；身份 dump 跳过用 `\tx-ultrafast.txt`（main.rs:155-158,172-177）。旧名 `tx-no-ident-dump.txt`/`tx-no-early-enum.txt` 不存在 |
 
-开关在日志创建**之前**读：死在这两个探测里则**连新鲜 dirent 都没有**——这是"create 之前"与"create 之后"唯一可用的判别位。命令顺序：空盘 → （不新鲜）预读探测 → （新鲜）先关 dump、再关 EARLY → 恢复后保留该级、再单独试 `tx-log-commit-lines`。
+开关在日志创建**之前**读：死在这些探测里则**连新鲜 dirent 都没有**——这是"create 之前"与"create 之后"唯一可用的判别位。现行命令顺序：空盘 → （不新鲜）预读探测 → （新鲜）`\tx-ultrafast.txt` 跳过 identity dump、`\tx-no-early-reconnect.txt` 跳过 EARLY connect → 恢复后保留该级、再单独试 `\tx-log-commit-lines.txt`（注意默认 level 0 已是单句柄，close/reopen 只在放这两个 log-commit marker 时启用）。
 
 ## 8. diag7（2026-11-06）：Close/reopen 机制的第二种固件失败形态（#198）
 
 #198（Y9000P IRX8H / RPL-HX / Lenovo 固件）报 diag5 两构建日志恒 0 字节：tx 与 readonly 皆然，**readonly 成功跑完也 0 字节**，768MB 全簇考古零命中；v2.1.10/diag2 同盘 47–56KB 正常。代码定位：diag3+ 的 create-commit 舞步（`CreateReadWrite → Close → Open(ReadWrite) → set_position(EOF)`）在该固件上 **reopen 链干净失败** → logger 整轮降级 console-only → 数据从未进文件。同一套机制在 #122 Z97-K 上是**楔死**（4/4 init 窗口无信号）——两种失败形态、同一处代码、两个独立机型。
 
-**`2.1.11-diag7`**（tag=提交 a0ebe01，资产 tx `f2340566…` / readonly `5c27e80b…`）：reopen 失败时 init 现场自动降级——趁零写入改取新句柄、整轮强制 level 0（v2.1.9 写路径）。日志第 3 行 `BOOT: diag7 log-commit=N (…; auto-degrades to 0 …)` 自报实际状态。开关与 diag6 一致（`tx-log-commit[-lines]` / `tx-no-ident-dump` / `tx-no-early-enum`）。
+**`2.1.11-diag7`**（tag=提交 a0ebe01，资产 tx `f2340566…` / readonly `5c27e80b…`）：reopen 失败时 init 现场自动降级——趁零写入改取新句柄、整轮强制 level 0（v2.1.9 写路径）。日志中至少第 4 行的 `BOOT: diag7 log-commit=N (…; auto-degrades to 0 …)` 自报实际状态（前有 log-file 行、版本行、`BOOT: logger init returned`；logging.rs:391,398，main.rs:112-132）。开关：`\tx-log-commit-lines.txt` / `\tx-log-commit.txt`；旧的 `tx-no-ident-dump`/`tx-no-early-enum` 已不存在，现行 EARLY 开关为 `\tx-no-early-reconnect.txt`、身份 dump 跳过用 `\tx-ultrafast.txt`。
 
-**判读修正**：①Y9000P 上 level 2/默认都能拿到完整日志（后者经降级）；②Z97 阶梯轮照旧，默认=0 从构造上避开楔死窗；③"Close/reopen 机制在 AMI 系固件上有两种失败形态"入档——**任何报"diag 线 0 字节且成功跑完"的轮，先查第 3 行 log-commit 值与是否出现降级路径**，不要再按窗口推断。铁律重申：diag 线默认 level 0 = 历代 shipping 路径，永远可用作基线。
+**判读修正**：①Y9000P 上 level 2/默认都能拿到完整日志（后者经降级）；②Z97 阶梯轮照旧，默认=0 从构造上避开楔死窗；③"Close/reopen 机制在 AMI 系固件上有两种失败形态"入档——**任何报"diag 线 0 字节且成功跑完"的轮，先查 log-commit 行（至少第 4 行）的值与是否出现降级路径**，不要再按窗口推断。铁律重申：diag 线默认 level 0 = 历代 shipping 路径，永远可用作基线。

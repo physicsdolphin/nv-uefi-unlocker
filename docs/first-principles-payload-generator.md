@@ -42,7 +42,7 @@ canary 地址 0x6140；main SP 0xFFF0；fill 0x4A7
 | live 帧 0xFF38/40/44/4C、步长 0x18、main SP 0xFFF0 | 调用栈现场 | **栈几何推导（§4，硬点）** |
 | 尾块 token 0xCBD/0xC95/0xE85/0x1F89、teardown 0x7C43、park 0x7EA4 | 代码+协议属性 | token=尾声级联的可通过点（扫描器给候选，仿真给排序）；park=任一 `lbra self`（扫描器已证） |
 
-## 3. gadget 层原型实证（`.relcheck/tu11x/gadget_scan.py`）
+## 3. gadget 层原型实证（`tools/falcgen/gadget_scan.py`，历史 Python 原型）
 
 方法：从 envydis 线性反汇编（`*_sec.lst`）**自举指令长度表**（首字节→长度，TU102 得 115 个首字节、仅 4 个歧义），然后从**每个字节偏移**（双奇偶——中项 gadget 是奇地址）线性解码 ≤10 条，以 ret 类/`lcall`/`lbra` 为 ROP 终结符，按原语兴趣分类（mmio-write/dmem-store/dmem-imm/park-self/lcall/ret）。
 
@@ -134,7 +134,7 @@ canary 地址 0x6140；main SP 0xFFF0；fill 0x4A7
 > **G3 落地——TU116 真第一性原理测试通过（2026-11-07 续，synth.rs Geometry::tu11x）**：
 > - **扫描器独立复现手工锚**：TU116_sec_plain.bin 上 `--check 0x10b9,0xcbd,0xc95,0xe85,0x1f89,0x7e9a,0x7ea4` 全 HIT——**park = 0x7e9a 由 [ParkSelf, LBra] 形状独立推出**（TU102 的 0x7ea4 在 TU116 上 = [MmioWrite..]，非 park）——单字重锚被第一性原理管道确认。
 > - **TU11X 钉值载荷逐字节复现**：`Geometry::tu11x()`（= TU102 文法 + **0x7E62 stock 完成终端**，2026-12-03 修复）+ PLM/WPR2 写链 → SHA **e33c2c23… = V67_TU11X_PAYLOAD_SHA256 钉值**（golden 文件由 PATCHED_WORDS_TU11X 重建后哈希核验）。历史：原终端 park 0x7E9A（c79208ac）落在 D27 之后、跳过 service 释放，解锁绿但 OS 全拒（#286/#246/#280）；单字改接 0x7E62 补全释放，V67 派发逐字节不变。**2026-12-09 现场回卷（两轮）**：①e33c2c23 在 TU117 1f83 上 5 s 不 HALT（读型 service doorbell 饥饿）；②写型终端探针 `--gate four-d27` 的第一版（0.3.2，FF40-$r2 入口）派发未开火——`mbox0=0x47`、`plm=0xffffff8f`、不 halt，`__stack_chk_fail` 自旋（r3=fill）；sim 盲区 = `detect_lane` 对 FF40 硬编码 r3=0x6140，现改为 `r3=w(0xF938)` 并默认复现。0.3.3 重锚场证 **$r3 入口**（r3@`0xF938`、V1@`0xF940`、A1@`0xF944`）+ 写型 `0xD27`（两笔 submit → `0xCBD` → `0x1CDD` → exit）；two-d27 `a09fd699` 与 e33c2c23 写集逐字相同，全读饿死 sim 绿，FIELD-UNPROVEN。
-> - **首个第一性原理产物（SS0/SS1 链）**：`synth --family tu11x --writes 0x409664=0x88888888,0x40966c=0x8` → SHA 1db35f51…；与钉值差异**恰四词**（0xFF40/44 = SS0 值/址、0xFF58/5C = SS1 值/址），guard/gadget/尾块/park 逐字节不动。
+> - **首个第一性原理产物（SS0/SS1 链）**：`synth --family tu11x --writes 0x409664=0x88888888,0x40966c=0x8` → SHA 1db35f51…（**历史值**：旧 0x7E9A 终端时代；当前 `--gate ss` 钉值 = `e33c2c23…`，0x7E62 stock 终端，2026-12-03）；与当时钉值差异**恰四词**（0xFF40/44 = SS0 值/址、0xFF58/5C = SS1 值/址），guard/gadget/尾块/park 逐字节不动。
 > - **诚实注记**：Turing SS0/SS1 地址 = 0x409664/0x40966c（tx_booter.rs TU10X_FEAT_SS0/SS1，字段值 0x88888888/0x8 = SS0_UNLOCK/SS1_UNLOCK 实测常量）；**#6 发现"SS0/SS1 selectors follow host-side from the open PLM"**——不开 FEAT_PLM（0x409650）时寄存器写入落位（heavy-secure 上下文）但主机侧速率跟随与否未证——"其他不动"按字面执行，效果以读回为准（FEAT_READOUT_1 = 0x409668）。
 
 | 里程碑 | 内容 | 验收 | 估时 |
@@ -144,7 +144,7 @@ canary 地址 0x6140；main SP 0xFFF0；fill 0x4A7
 | G2 | 最小链合成 + 黄金标准复现 | 生成 payload 与 `b0ec9029` 逐字节相同（或差异项逐一解释为"已证无害"）；同法过 GA102/AD102 | 1 周 |
 | G3 | 全 parity 尾帧（可选）+ TU116 首用 | TU116 表由生成器产出并与手工单字重锚版对拍；sim 全绿 | 1–2 周 |
 
-宪法映射：G0/G1/G2 全程离线（零 GPU 接触）；产物进 `assets/`；黄金标准钉值进 `manifest.rs` 沿用现有 UNMEASURED→PIN 流程。模拟面先行（§1.8），无真机步骤。
+宪法映射：G0/G1/G2 全程离线（零 GPU 接触）；产物只落本地 `assets/out/`（.gitignore 已忽略，不入库；见 README/falcgen-manual/.gitignore）；黄金标准钉值进 `manifest.rs` 沿用现有 UNMEASURED→PIN 流程。模拟面先行（§1.8），无真机步骤。
 
 ## 8. 与 tu11x 便宜路径的关系
 

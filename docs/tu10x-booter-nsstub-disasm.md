@@ -57,7 +57,7 @@
 000000f4-0xfe: mov $r0 0x0 ×6                        ; 填充
 ```
 
-（完整机器可读清单：`docs/evidence/tu10x-nsstub-fuc5.lst`。）
+（完整机器可读清单：`docs/evidence/tu10x-nsstub/ns_stub_fuc5.lst`。）
 
 ## C3. mailbox0 语义字典（实证收敛）
 
@@ -65,13 +65,13 @@
 |---|---|---|---|
 | meta 64 位地址 | loader（输入） | 输入载体 | 点火日志 |
 | **0x31** | **NS 桩 @0x7a** | "进入安全段"标记 | 本反汇编；#62 成功对照日志 `mbox live sample0: 0x31 → halted 0x0`（成功时被最终态覆盖）；**PR #67 D/E 轮破坏入口后终值恰为 0x31**（安全段从未运行，无人覆盖） |
-| 0x91/0x11/0x0B | 安全段 booter | **安全段运行后的状态码**（v3，GA 明文 RE 定位：0x91=WPR 窗口 1MiB 几何校验失败；0x0B=PSS 终判哈希不等/验签参数 id；0x11=期望值表 id——即 meta/WPR2 校验已过、死在签名验证域。详见 keychain §6-7） | 硬核四例终值均非 0x31 → 安全段确实执行过 |
+| 0x91/0x11/0x0B | 安全段 booter | **安全段运行后的状态码**（v3，GA 明文 RE + TU debug key #6 后的 TU102/TU116 明文指令级确认：0x91=WPR 窗口 1MiB 几何校验失败；0x0B=PSS 终判哈希不等/验签参数 id；0x11=期望值表 id——即 meta/WPR2 校验已过、死在签名验证域。详见 keychain §6-7、tu10x-round3-conclusions §3、tx_booter.rs:856-862 字典） | 硬核四例终值均非 0x31 → 安全段确实执行过 |
 | 0x0 | 安全段 booter | 成功 | 成功链（travis `mailbox0=0x0`；#62 成功对照） |
 
 **推论（修正既有两说）**：
-1. "EXCI=0x00900100=入口崩溃" 与 "0x91=meta 拒收" **同时成立**：硬核四例的安全段**跑起来了**（写了 0x91/0x11/0x0B），拒收后 booter 以固定签名自毁——终态 EXCI 锁存 INV_INS@0x100（跳回安全入口且密码上下文已清 → 解码无效）。EXCI 是**拒收后的自毁残影，不是拒收原因**。
+1. "EXCI=0x00900100=入口崩溃" 与 "0x91=meta 拒收" **同时成立**：硬核四例的安全段**跑起来了**（写了 0x91/0x11/0x0B；其中 0x91=WPR 窗口 1MiB 几何校验失败，booter-secure-re-keychain §7 / tx_booter.rs:856-862），拒收后 booter 以固定签名自毁——终态 EXCI 锁存 INV_INS@0x100（跳回安全入口且密码上下文已清 → 解码无效）。EXCI 是**拒收后的自毁残影，不是拒收原因**。
 2. D/E 轮（搬址/直入）终值 0x31：安全入口被破坏、桩标记后即死——这类才是"入口级"失败。
-4. **#151（TU117 `1f82`）在默认配置下也落进 0x31 桶**：安全段入口 `0x100` 取指 MISS_INS（`EXCI=0x00a00100`）、安全段从未运行、unwind 全干净（[#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151)）。该 die 的变量不是消融而是**物料**：610.43.03 的 `g_bindata_kgspGetBinArchiveBooterLoadUcode_TU116.c` 为 tu11x 家族备了独立 booter 镜像与 16B AES 签名（engine 1 / ucode 0xd / patch_loc 0x8900 与 tu10x 全同、未压缩长度同为 59648B，仅镜像内容与签名字节不同），而 loader 把 `0x1e02..=0x1fff`（含 `1f82`）与 `0x2182..=0x21d1` 一律路由到 tu10x 包与 `\fwsignature_tu10x.bin`，patch slot 里塞的也是按 tu10x 熔丝槽选的签名。"桩能写 0x31"= 加载/放置正常，"死在往安全段的转移上"= 该转移恰是 die 密钥相关的验签/解密段——两者合起来与该错配形状自洽。判别顺序：先 `\tx-bootvec-sec.txt`（向量 vs 物料），再上 tu11x 路由。TU116 同一盲区。
+4. **#151（TU117 `1f82`）在默认配置下也落进 0x31 桶——已修：按 die-keyed 路由**：当时安全段入口 `0x100` 取指 MISS_INS（`EXCI=0x00a00100`）、安全段从未运行、unwind 全干净（[#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151)）。根因是**物料路由错配**：610.43.03 的 `g_bindata_kgspGetBinArchiveBooterLoadUcode_TU116.c` 为 tu11x 家族备了独立 booter 镜像与 16B AES 签名（与 tu10x 同 engine 1 / ucode 0xd / 1×16B sig，但镜像几何不同：tu11x image 58880 B / patch 0x8600，tu10x 59136 B / 0x8700；tx_booter.rs:171-178），旧 loader 把 `0x1e02..=0x1fff`（含 `1f82`）与 `0x2182..=0x21d1` 一律路由到 tu10x 包与 `\fwsignature_tu10x.bin`。**现已修复为 die-keyed 路由**：`0x1e02..=0x1f80` → tu10x，`0x1f81..=0x1fff` + `0x2182..=0x21d1` → tu11x（main.rs:483-496 `asset_family`；几何见 tx_booter.rs:171-178）。"桩能写 0x31"= 加载/放置正常，"死在往安全段的转移上"= 该转移恰是 die 密钥相关的验签/解密段——与该错配形状自洽。历史判别 marker `\tx-bootvec-sec.txt` 已于 2026-11-25 退役。
 3. EXCI 位域权威定义（open-gpu-kernel-modules `dev_soe_ip.h` NV_SOE_FALCON_EXCI，Falcon IP 通用）：EXPC[19:0]、**EXCAUSE[24:20]**；cause 9=**INV_INS**（无效指令）、0x0a=MISS_INS、0x10=DMEM_MISS_INS。`0x00900100` = EXPC 0x100 + **INV_INS**（此前"EXCAUSE=0x10=DMEM_MISS_INS"的解读错误；travis 指出的 [24:20]=9 正确，名字为 invalid instruction）。`0x00a00100`=MISS_INS@0x100（D/E 轮空页取指）。
 
 ## C4. 修正后的因果模型（与 Phase B 头号嫌疑闭环）
@@ -81,7 +81,7 @@
 - booter 校验 meta 中的 WPR 描述与**硬件实际 WPR2/MMU lock 状态**一致性——FWSEC 还在编程时就点火 → 状态未定型 → 拒收 0x91（机器固件速度决定成败 → 同机确定性、跨机分裂）；
 - 与 staging 早释放（页复用）叠加：meta/radix 落在被复用页上 → booter DMA 读回错数据 → 同码 0x91（#14 v0.2.0→v2.1.1 同址翻转的页布局解释）。
 
-两个子机制都由同一 marker（`\tx-fwsec-gsp-halt.txt`：精确 WPR2+GSP HALT 后才点火+延迟释放）一并消融；`\tx-fwsec-hold-dma.txt` 用于分解。
+该门控自 v2.1.8 起已是 tu10x 默认：精确 WPR2 lo/hi + GSP HALT（10s）+ mailbox0/1 回读 + scratch0e `frts_err==0` 门控，HALT/结果校验通过前不释放 staging（tx_fwsec.rs:1180-1239）；旧行为仅由 `\tx-no-gsp-halt-gate.txt` 消融恢复（tx_fwsec.rs:1184-1191）。历史 marker `\tx-fwsec-gsp-halt.txt`（已转正）与 `\tx-fwsec-hold-dma.txt`（页复用轴证伪）均已于 2026-11-25 退役。
 
 ## C5. 对 Phase D 的具体要求（由此推导）
 

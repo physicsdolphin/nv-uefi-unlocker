@@ -4,7 +4,7 @@
 >
 > **定性更正（重要）**：这不是"时成时败"的偶发问题。证据形态是**同一人同一卡跨所有版本必败（或必成）**；同型号卡在不同人手里确定性分裂（2080S 1e81：#14 必成 / ProxVirtualZone 四轮必败；2080Ti 1e07：Reddit 双卡必成 / #17 必败）。分裂变量跟随**机器/点火环境**，不跟随卡型号、显存容量（8G TU104-400 也败；22G TU102 在 C 链下能成）。
 >
-> 数据来源：issue #12/#14/#16/#17/#55/#57/#62/#74/#82/#84/#89/#90/#91，PR #49/#64/#65/#67，travis-mcdevitt fork 证据包 `2654419e`（docs/evidence/msi-tu102-guarded），Reddit r/overclocking 1xj5jp3。引用日志行保留原文。
+> 数据来源：issue #12/#14/#16/#17/#55/#57/#62/#74/#82/#84/#89/#90/#91，PR #49/#64/#65/#67，travis-mcdevitt fork 证据包 `2654419e`（本仓 `reference/travis-mcdevitt-fork/docs/evidence/msi-tu102-guarded`），Reddit r/overclocking 1xj5jp3。引用日志行保留原文。
 
 ---
 
@@ -64,7 +64,7 @@ C 参考谱系：chenxluo/tu102-22g-uefi-unlock（#17 卡原生成功）→ PR #
 | C 链成分 | main 复刻处 | 现场结果 | 判定 |
 |---|---|---|---|
 | 22G heap 档 → 驱动公式 `8+align1MiB(96K×GiB)+96`（钳位 [88,280]MiB） | v2.1.6（`afd6b7c`/`86700e9`），`wpr_meta_pack` tu10x 分支 | #17：`LOCAL_MEMORY_RANGE 0x2c9→22528MiB`、heap `0x6b00000`、meta 11 字段与 C 成功值逐位一致——仍 0x91 | **非充分**（几何层整体排除） |
-| C-load 点火三点：不 reset / TRANSCFG 不动 / 3s 零 MMIO 静默窗 | `\tx-sec2-c-load.txt`（`3bb069b`，`booter_fire_direct_c`） | A 轮：#17 与 #62 均 `0x91`/`exci=0x00900100` | **非充分** |
+| C-load 点火三点：不 reset / TRANSCFG 不动 / 3s 零 MMIO 静默窗（历史，已退役） | ~~`\tx-sec2-c-load.txt`~~（`3bb069b`，`booter_fire_direct_c`；marker 与函数已于 2026-11-25 退役删除） | A 轮：#17 与 #62 均 `0x91`/`exci=0x00900100` | **非充分**（默认 fire 现为唯一路径） |
 | + PTIMER seed（月初+时分秒，保留"漏日"怪癖） | `\tx-ptimer-seed.txt`（`3bb069b`） | B 轮：两卡均 0x91 | **非充分** |
 | + host-probe 写序列（PLM/SS0/SS1 探测写+settle） | `\tx-host-probe.txt`（`3bb069b`） | B 轮：0x91（#62 上 settle 写后 PLM 读回 `0xfffffe8e`，位翻转行为与 40HX 不同） | **非充分** |
 | v67-direct-ss 载荷（CMP 血统 `de7288bc…` 替换 four-plm `b0ec9029…`） | `\v67-direct-ss.bin`（`309d949`） | C 轮：0x91；#67 的可证伪预测应验（载荷是 booter 起来后自己 DMA 的，崩溃在入口处够不着） | **非充分（载荷线整体划掉）** |
@@ -76,8 +76,8 @@ C 参考谱系：chenxluo/tu102-22g-uefi-unlock（#17 卡原生成功）→ PR #
 |---|---|---|
 | **Reserved-memtype 高位分槽 staging** | `dma_alloc_tu102_compat`：`AllocateType::Address` + `MemoryType::RESERVED`，候选从 `0x110000000` 起 +16MiB 步进×12 槽，不降级低址 | main 的高位分配用 `EfiBootServicesData` 且落在描述符起始；#49 成功轮 meta 在 `0x11882b000`（第 7 槽），main A 轮在 `0x10001f000`——地址与 memtype 双双不同 |
 | **全零 dummy RM 镜像**（`0x1bfadc8`） | 内存生成全零 fwimage | main 用真实 `fwimage_tu10x.bin`（29MB）；booter 对 GSP-RM 镜像有无预读/校验未知 |
-| **FWSEC 完成判据 = 精确 WPR2 + GSP 进入 HALT** | preflight 断言双条件，"WPR2 出现不能充当完成信号" | **已定位为头号嫌疑（2026-10-31，见 [tu10x-c-parity-diff.md](tu10x-c-parity-diff.md) B0/B0.1）：三个成功实现 + main 自己的 GA10x/Ada 路径 + **内核本体**（`kgspExecuteHsFalcon_TU102`/`kgspExecuteFwsec_TU102`：HALT 后必查 mailbox/scratch0e/WPR2 精确 lo）全部等停机并读结果；唯独 main tu10x 路径 WPR2 一中（0-3ms）即释放 ~40KB staging 并继续、从不读 FWSEC 结果——机制候选：提前点火（主）+ 页复用（窄窗）** |
-| **bootBin/gspFw 指向 VRAM** | meta：`gspFw=0x57e1f0000`、`bootBin=0x57fdfa000`、`wprEnd=0x57ff00000` | main 的 boot/gsp staging 在 sysmem DMA（`\tx-meta-in-vram.txt` 基建存在但未用于此） |
+| **FWSEC 完成判据 = 精确 WPR2 + GSP 进入 HALT** | preflight 断言双条件，"WPR2 出现不能充当完成信号" | **已定位并落地修复（2026-10-31 发现时为头号嫌疑；v2.1.8 转正为 tu10x 默认）**：当前默认先验精确 WPR2 lo/hi，等 GSP HALT 最长 10s，读 mailbox0/1 与 scratch0e 并要求 frts_err==0 才释放 DMA（tx_fwsec.rs:1180-1239）；旧行为（WPR2 一中 0-3ms 即释放 ~40KB staging、从不读 FWSEC 结果）仅在 `\tx-no-gsp-halt-gate.txt` 消融时可用（tx_fwsec.rs:1184-1191）。机制候选：提前点火（主）+ 页复用（窄窗）；详见 [tu10x-c-parity-diff.md](tu10x-c-parity-diff.md) B0/B0.1 |
+| **bootBin/gspFw 指向 VRAM** | meta：`gspFw=0x57e1f0000`、`bootBin=0x57fdfa000`、`wprEnd=0x57ff00000` | main 的 boot/gsp staging 在 sysmem DMA；`\tx-meta-in-vram.txt` 轴已证伪并于 2026-11-25 退役删除（#89 实测 VRAM meta→0x89，meta 必须留 sysmem；tx.rs:1396-1400） |
 | 身份/PROM CRC/资产 SHA 钉死 + 一次性授权 | PR #49 preflight / travis guard crate | 弱嫌疑（不改硬件行为，但排除法上未做） |
 | DMA 生命周期：固件执行期不释放、双 HALT 后才释放 | PR #49 `release_after_handoff` | 弱嫌疑（main 的 release 时序不同） |
 | **travis overlay 的非-guard 差分** | fork `2654419e` source-overlay（tx.rs 76KB 等 20 文件） | **未枚举**——它是"base `3bb069b`+C-load"在另一张卡成功的直接证据，与 main A 轮失败的差分就在其中 → Phase B1 |
@@ -88,10 +88,10 @@ travis 成功的额外信息：证明 C-load 成功**不需要** PTIMER 与 host
 
 ## A4. 还差什么（缺口清单，按优先级）
 
-1. ~~成功实现与 main 的未枚举差分~~ **已坐实（2026-10-31）**：见 [tu10x-c-parity-diff.md](tu10x-c-parity-diff.md)。三方成功实现的公共差集 = {FWSEC GSP-HALT 完成判据 + staging 延迟释放（头号）、跳过 pm_preflight、跳过 BridgeMaster 写、跳过运行时 PROM 读}；消融 marker 优先级清单在彼文 B4。nlzy 的 sub-4GB sysmem staging 成功与 #16 的 sub-4GB 被拒互为对照（sub-4GB 读锁非全机器成立）。
+1. ~~成功实现与 main 的未枚举差分~~ **已坐实（2026-10-31）**：见 [tu10x-c-parity-diff.md](tu10x-c-parity-diff.md)。三方成功实现的公共差集 = {FWSEC GSP-HALT 完成判据（已转正默认）+ staging 延迟释放（头号）、跳过 pm_preflight（`\tx-no-pm-preflight.txt` 仍在，tx.rs:1099）、跳过运行时 PROM 读}；**BridgeMaster 跳过一项已撤销**：上游桥 BME 使能无条件执行（tx.rs:1383-1391；见 c-parity T3/l.41,76），不能作为差分。消融 marker 优先级清单在彼文 B4。nlzy 的 sub-4GB sysmem staging 成功与 #16 的 sub-4GB 被拒互为对照（sub-4GB 读锁非全机器成立）。
 2. ~~mailbox0 残留码产生者未定~~ **已解码（2026-10-31，见 [tu10x-booter-nsstub-disasm.md](tu10x-booter-nsstub-disasm.md)）**：NS 桩在 `lcall 0x100` 前写 **0x31**（进入安全段标记）；0x91/0x11/0x0B 为**安全段 booter 自己的状态码**（0x91=wpr_desc_validate 拒收）→ 硬核四例安全段确实运行过；PR #67 D/E 轮终值 0x31=入口被破坏安全段未跑。EXCI=INV_INS@0x100 是拒收后的自毁残影。
 3. ~~EXCI 位域待权威核对~~ **已定（open-gpu-kernel-modules dev_soe_ip.h）**：EXCAUSE[24:20]，9=**INV_INS**、0x0a=MISS_INS、0x10=DMEM_MISS_INS。`0x00900100`=EXPC 0x100+INV_INS（旧"0x10"解读作废）；成功链亦出现该值 → 非独立判据。
-4. **安全段放置 / IMEM 写入完整性未检验**：#67 D/E 轮是唯一让异常类动过的轴（EXCAUSE 9→0x0a、0x91→0x31）；main 的 portal 校验只读 2 个字，缺**全段 per-256B 块读回 CRC**（→ Phase D）。
+4. **安全段放置 / IMEM 写入完整性检验（已补强，残余=粒度）**：#67 D/E 轮是唯一让异常类动过的轴（EXCAUSE 9→0x0a、0x91→0x31）；现行 `portal_audit` 在 START 前逐字读回 NS 桩 + 完整安全段 + DMEM 头（首 256B）并做 FNV-1a 比对（tx_booter.rs:894-961，调用于 :643），不再只是读 2 个字；剩余缺口是 **per-256B CRC 粒度**与 DMEM 仅覆盖头部（非全段）。
 5. **入口状态记录缺失**：WPR2-at-entry（FWSEC ran/skipped）、冷/热启动、staging band/memtype 摘要——成败两组的分布无从统计（→ Phase D 常开日志）。
 6. **#14 的 v0.2.0→v2.1.1 确定性翻转变量未识别**（同卡同址 `0x42b66000`，GOP 与地址带已排除，v0.2.0 复跑复现）——历史遗留的未解构建差分，可能是同一机制的另一条线索（v0.2.0..v2.1.1 的行为级 diff 值得回头做）。
 7. **成功侧构建身份缺口**：Reddit 双 1e07 用哪个版本/构建未知（若为 v2.1.6 默认路径，则"硬核"分野更尖锐）；#12 仅早期 v0.2.0 形态。
@@ -143,7 +143,7 @@ travis 成功的额外信息：证明 C-load 成功**不需要** PTIMER 与 host
 | 6 | （FRTS 命令完成）进入下一阶段（内核：装 GSP-RM；社区链：booter 点火）；**staging 缓冲保持持有到流程结束**（内核/kmod 生命周期；nlzy 到模块退出） | — | 缓冲不早释放：免页复用、免 Unmap 副作用 |
 | 7 | SEC2 侧同样纪律（`kgspExecuteCoreResume_TU102`：START→等 BSI_14 handoff DONE→**查 SEC2 mailbox0==0**） | — | 每个引擎一步一确认 |
 
-### 错误时序（main `fwsec_ignite_tu10x` 现状，分歧点标 ★）
+### 错误时序（2026-10-31 快照：main `fwsec_ignite_tu10x` 旧行为，分歧点标 ★；现行默认已修）
 
 | 步 | 主机侧动作 | 固件侧并行状态 | 问题 |
 |---|---|---|---|
@@ -153,6 +153,8 @@ travis 成功的额外信息：证明 C-load 成功**不需要** PTIMER 与 host
 | 5' | （不读 mailbox0/1、不读 scratch0e——**结果通道完全未查**） | 固件可能已把 FRTS 错误码写进 scratch0e | **★分歧点③**：盲飞。内核必查的三件事一件没做 |
 | 6' | boot_desc/booter 解析 + 5×dma_alloc + **radix_build：29MB 镜像 memcpy+2 万条页表项** + meta 打包 + portal 装载 **~15k 次 MMIO 写**——WPR2-up→SEC2 START 总计数十 ms（机器速度函数）[推断，依据各段规模] | 固件尾巴继续（长度∝显存容量/时钟/ECC） | 主机侧时长与固件尾巴长度的**相对顺序**=成败裁决 |
 | 7' | **SEC2 START（mailbox=meta 地址）** | 尾巴已完→WPR2/MMU 状态定型→booter `wpr_desc_validate` 对账通过→0x0；尾巴未完→对账失败→**0x91**+自毁 INV_INS@0x100（终态 EXCI 残影） | **裁决点**：T(START) vs T(固件 HALT)——同机确定、跨机分裂的骰子 |
+
+**现行默认（2026-12-17 注）**：上表是 2026-10-31 调查时的旧路径。v2.1.8 起 tu10x 默认在 WPR2 精确 lo/hi 后等 GSP HALT 最长 10s，HALT 后读 mailbox0/1 与 scratch0e 并要求 `frts_err==0`，通过后才 `dma.release`（tx_fwsec.rs:1180-1239）；旧行为仅由 `\tx-no-gsp-halt-gate.txt` 消融恢复（tx_fwsec.rs:1184-1191）。上表仍保留作 0x91 竞态根因证据。
 
 ### 为什么"同机必败/必成、同型号分裂"
 
@@ -205,7 +207,7 @@ travis 成功的额外信息：证明 C-load 成功**不需要** PTIMER 与 host
 2. diag 分支 `parse_num_ascii` 吃不掉 `0x` 前缀（"0x200" 无声失效、"512" 可用）——坑了 #57 的 E 轮；v2.1.8 修复+回归测试。
 3. `signature DMA never landed` verdict 是 V67 专用检查的恒假阴性（#14 成功轮、#90 实际成功皆有此行）——v2.1.8 文案已改。
 
-**残留类汇总（2026-11-05 更新）**：A=FWSEC 死 / 高位 staging 死（staging 带：TB 型已由 v2.1.8 低位默认覆盖；#89 VRAM 型待 FWSEC-VRAM 载具落地；**#156/#191 的 ≥4GiB meta 型已由 `\tx-low-staging.txt` 覆盖并两平台实证**，平台因子见开放问题 #17）；B=签名/验证域码 0x0B/0x11（#57/#82；**TU 明文 RE 已定案**——key 族 #6 破解后 TU102 全量反汇编：0x0B=终判 32B 哈希比较失败（PSS 尾，0x37dd）、0x11=期望值表 id、0x91=WPR 窗口 1MiB 几何校验（0x2995），见 keychain §7）；C=0x0+sanitize 误读（文案已修）；D=Windows 侧重编程（#82 实测 GSP 615.78/驱动 617.42 init 重编程 FEAT；成功例均 ≥621/620）；E=Windows 病态疑硬件（#90）。另：#91（Catnip202X）提议 DMEM 内 WprMeta 全字段 dump 与成功机 A/B——可由 v2.1.8 的 BOOTER-AUDIT 框架扩展实现。
+**残留类汇总（2026-11-05 快照；staging marker 描述已于 2026-12-17 复核更新）**：A=FWSEC 死 / 高位 staging 死（TB 型已由 v2.1.8 低位默认覆盖；#89 VRAM 型与 #156/#191 ≥4GiB meta 型现由自动梯接管——FWSEC-FALLBACK（VRAM staging，2026-11-22）+ STAGING-FALLBACK（booter 0x89→FLR+重点火+LOW 重暂存，v2.1.12-rc1）；手动 staging 三件套（含 `\tx-low-staging.txt`）已于 2026-11-25 退役、盘上惰性；平台因子见开放问题 #17）；B=签名/验证域码 0x0B/0x11（#57/#82；**TU 明文 RE 已定案**——key 族 #6 破解后 TU102 全量反汇编：0x0B=终判 32B 哈希比较失败（PSS 尾，0x37dd）、0x11=期望值表 id、0x91=WPR 窗口 1MiB 几何校验（0x2995），见 keychain §7）；C=0x0+sanitize 误读（文案已修）；D=Windows 侧重编程（#82 实测 GSP 615.78/驱动 617.42 init 重编程 FEAT；成功例均 ≥621/620）；E=Windows 病态疑硬件（#90）。另：#91（Catnip202X）提议的 256B POST-BOOT META dump 已落 `wpr_desc_rejected_hint`（`0x89..=0x91` 时打印宿主侧 published page 八行，tx_booter.rs:992-1008）。
 
 ## #75 外部现场与 610.43.03 构建精确地址（2026-12-01 增补）
 
@@ -222,9 +224,11 @@ travis 成功的额外信息：证明 C-load 成功**不需要** PTIMER 与 host
 
 **#75 与我方记录的分界**：0xb 机制同域（meta/WPR2 校验已过、签名内容域死）但病因组合无先例——①"两次全绿后确定性劣化"与本矩阵"同机跨版本必败/必成"定性矛盾；②SS0 断电 3 日不丢、WPR2 上电即 `0x20000000` 残留：我方全部归档冷入口采样无一例外 `WPR2=0:0x1ffffe00`+出厂 SS0（易失模型，#300 实测 S3 15h 即丢）；③FLR 后 MMIO 死/裸机早期 init 掉总线=卡侧劣化形状（E 类先例 #90）。判读：卡侧劣化为因、0xb 为果；嫌疑序=stock 签名页 DMA 静默送零（报告方 `signature=0x11cc00000` >4GiB，正落 A 类高位带族 #74/#156/#191）→ stockflow 补丁 `pStockSignatureData` 生命周期 → 硬件层。判别器=0xb 后任何 scrub 前 dump SEC2 DMEM 0x5200/0x5a00（全零=签名 DMA 未送达；有数据=期望值域内容错）+ 低位带（<4GiB）签名单变量轮。
 
-## 维护结论（2026-11-01 定案版）
+## 维护结论（2026-11-01 定案；2026-12-17 复核更新）
 
 - **0x91 竞态根因已源码级闭环并修复**（keychain §6.5：booter 将描述符与活 WPR2 寄存器重建比对、64 位差值须恰 1 MiB；v2.1.8 默认等 FWSEC HALT+scratch0e 门控）。#62 已实证转绿。
 - "NS 桩取指 miss"旧工作假设作废：EXCI=0x00900100（INV_INS@0x100）是 booter 拒收后的自毁残影（GA 系干净 exit 对照证实 TU 自毁为 TU 代际行为），成功链亦有该值。
-- 剩余 OPEN：B 类 TU 精确映射（等 TU debug key）；A 类 VRAM 载具；D 类驱动版本敏感；E 类硬件隔离；#35 Code 12；#55 交棒蓝屏。
-- 复现工具链：GA 系明文钥匙公开（keychain §2 指针）；TU key 猜解进行中（round-3 报告）。
+- **TU debug key 已破（2026-11-01，key 族 #6）**：TU102/TU116 明文全量反汇编完成，B 类码 0x0B/0x11/0x91 源码级定案（0x0B=PSS 终判 32B 哈希比较失败；0x11=期望值表 id；0x91=WPR 窗口 1MiB 几何校验）；详见 booter-secure-re-keychain §7、tu10x-round3-conclusions §3。
+- **A 类 VRAM 载具已落地**：FWSEC-FALLBACK（2026-11-22，tx.rs:1217-1246，faq:107）；booter 侧 STAGING-FALLBACK（v2.1.12-rc1）自动 LOW 重暂存；staging 三件套 marker 已于 2026-11-25 退役。
+- 剩余 OPEN：B 类现场复核（#57/#82 机器在现行自动梯下的复测）；D 类驱动版本敏感（#82）；E 类硬件隔离（#90）；#35 Code 12 / 交棒完整性（native-GOP 默认化后维护者实测消，外部现场待复）；Windows 侧 RTD3/USB4 丢锁（#37/#54，见 FAQ 与 diag 协议）。**#55 已结案（2026-11-09，native-GOP 默认化后黑屏/蓝屏均消，`0xffffffef` relock 为 known-good）**。
+- 复现工具链：GA 系明文钥匙公开（keychain §2 指针）；TU debug key 已破（keychain §7 / tu10x-round3-conclusions §3，KAT 指针在案；原解密脚本与 `.lst` 列表未保留在当前工作区）。

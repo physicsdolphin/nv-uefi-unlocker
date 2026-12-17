@@ -34,7 +34,8 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   prefixes (`OS:` / `RAM SLOT:` / `DISK:` / `PART:` / `PCI DEV:` /
   `GPU n PCI:` / `GPU n VBIOS:` ...) are the format
   `tools/collect_compat.py` ingests (schema nvuu-compat-profile/2).
-- `--platform-window` (0.8.25, read-only): the loader's Stage A platform
+- platform window block (0.8.25, read-only; default output since 0.8.31, old
+  `--platform-window` flag removed): the loader's Stage A platform
   preflight mirrored in-OS. Per card it prints the parent bridge chain's
   non-prefetchable/prefetchable windows read from ECAM config space (the
   low four bits of `0x24/0x26` are the 64-bit-support flag - decoded with
@@ -58,6 +59,8 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   transaction can still be a ReBAR target. This is the block to attach
   for Code 12 / Code 43 / pre-kernel black-screen reports: the advertised
   demand, the pool, the base alignment and the binding limit in one verdict.
+  The block is always printed by the default full dump (one per GPU); the
+  old `--platform-window` flag now errors with a removal hint.
 - POWER (0.8.26, read-only): `CM_DRP_DEVICE_POWER_DATA` (`CM_POWER_DATA`,
   the same blob Device Manager renders as "Power data"): capabilities bitmask
   and S0..S5 -> D0..D3 mapping in the POWER block, plus a compact
@@ -65,7 +68,7 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   S3->D3, S4->D3. The map is the OS-requested device D-state: S4 is full
   power-off; S3 rail loss additionally needs platform D3cold/`_PR3` (not
   proven by this map alone).
-- coloring (0.8.27-0.8.30): the USB4, POWER, PLATFORM, config-space
+- coloring (0.8.27-0.8.31): the USB4, POWER, PLATFORM, config-space
   ReBAR/link-cap/XVE-reset lines and `--inventory` block use semantic ANSI
   colors on a console (block tags and KEY prefixes bold cyan; green good,
   yellow caution, red risk; addresses/ranges cyan, hex yellow/cyan; inventory
@@ -130,12 +133,14 @@ Architecture identification covers Maxwell through Rubin; the FEAT unlock verdic
 
 ## Driver: embedded, strict remove-when-done
 
-`pmxdrv.sys` (Intel-signed, hash-pinned against the nvoc tree at build time
-and re-verified at startup, fail-closed) is **bundled in the exe**. On run:
+`pmxdrv.sys` (Intel-signed, hash-pinned against the nvoc tree by the hardcoded
+`PMXDRV_SYS_SHA256` constant and verified at startup, fail-closed; no
+`build.rs`) is **bundled in the exe**. On run:
 
 1. If a PMXDRV device is already up (e.g. deployed by nvoc), it is borrowed —
    no service changes.
-2. Otherwise the driver is extracted to `%TEMP%\ssdiag-pmxdrv.sys`, loaded
+2. Otherwise the driver is extracted to `%TEMP%\ssdiag-pmxdrv-<pid>.sys`
+   (per-process filename; legacy fixed name swept on cleanup), loaded
    under **its own service name `SSDIAG_PMXDRV`** (kernel, demand-start), and
    on exit — every exit path — the service is stopped, deleted and the temp
    file removed. Nothing is left in the user's service list. Cleanup never
@@ -242,9 +247,14 @@ one command line.
 
 ## Caveats
 
-- Writes are limited to SS0/SS1 behind an open gate and verified by
-  read-back; the tool never writes the PLM register (door-opening stays the
-  EFI stage's job).
+- Default runs are read-only; `--reapply` writes only SS0/SS1 behind an open
+  gate and verifies by read-back (door-opening stays the EFI stage's job).
+  Opt-in write modes go further and carry real risk: `--target-offset A
+  --value V` performs arbitrary BAR0 writes (can hit PLM/fuse/any offset and
+  can hang the box; recovery = hard reset), `--fuserows[=A-B]` runs the
+  guarded physical fuse-row capture, and `--bar1-scan-write` flips dwords in
+  live driver VRAM. All are explicit, user-approved and read-back-verified;
+  none is part of a default run.
 - BYOVD caveat applies (cmp50hx precedent): some anti-cheats frown on kernel
   driver use — this one lives for the duration of the probe only, but a
   simultaneous anti-cheat session may still complain.

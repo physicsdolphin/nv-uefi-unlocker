@@ -14,8 +14,8 @@
    编译到同一套 opcode ISA；DefinitionBlock 顶层的具名对象语法是封闭集
    （Alias 06 / Name 08 / Scope 10 / Method 14 / External 15 / If-Else-While A0-A2 /
    ExtOp 5B80-5B88）。线性走读即可无损解析——不存在"格式解析不了"的问题。
-2. **内容层：厂商书写多样，但断轨原语形态收敛。** 单 BIOS（K1CN48WW）内 13 张
-   Adl* SKU 变体各自携带的 `PXP_._OFF` 结构逐一同形（证据集 `DL23,GC6I,POFF,SCLK,
+2. **内容层：厂商书写多样，但断轨原语形态收敛。** 单 BIOS（K1CN48WW）内 15 张
+   Adl* SKU 变体中 13 张携带的 `PXP_._OFF` 结构逐一同形（证据集 `DL23,GC6I,POFF,SCLK,
    VGC6` 完全一致）；3 张 Nvd* 表各自携带 `GC6I`； TU106 台式（Skylake，华硕板）
    的 `PG00._OFF` 是另一套命名但同样的结构角色（PowerResource._OFF + PGOF 助手）。
    结构规则 + 小词汇表即可跨 OEM 命中。
@@ -68,8 +68,8 @@ raw 森林兜底。实现过程中暴露的真实多样性陷阱，每一条都�
 | Y9000K 直连 | `PXP._OFF(PEG1)` @0x7739..0x790c + `POFF` @0x7c02..0x7d12 + `GC6I` @0xdca..0xe54 | 同 | **PASS** |
 | Y9000K 混合 | 同直连但 `GC6I` @0xe00..0xe8a | 同 | **PASS** |
 
-- pick 编号与 `acpi_patch_gen.py` 人工语义一致（`PXP._OFF` = pick 6，与 #331 round-2
-  实投描述符相同）。
+- pick 编号与 `acpi_patch_gen.py` 人工语义一致（`PXP._OFF` = pick 6、`POFF` = pick 6、
+  `GC6I` = pick 1；`PXP._OFF` 与 #331 round-2 实投描述符相同）。
 - 直连集的 POFF 是 v2 级语义的正确目标（v1 当年少打；直连不回锁所以 v1 也能过）。
   金标校准为"正确断轨集"而非"当年恰好发的"。
 - 假阳性计数（金标集）：**0**。假阴性计数：**0**。

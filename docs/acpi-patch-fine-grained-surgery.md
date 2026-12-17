@@ -384,10 +384,10 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
 - **规划拒绝顺序**：`classify_checked` 的 `truncated` 标记（方法/靶 cap）在
   `all`/`d3`/`gc6` 档位过滤**之前**检查，截断计划一律零写拒绝，避免过滤后
   漏掉不完整分类。
-- **宿主回归**：`sim/tests/acpi_scan.rs` 37 例（含合成 Scope/^ 路径、调用者身份、
+- **宿主回归**：`sim/tests/acpi_scan.rs` 55 例（含合成 Scope/^ 路径、调用者身份、
   Buffer 内假 MethodOp、External shadow、所有命名对象种类的表达式数据与未知
   表达式 fail-closed、共享 wrapper 残余路径、钉列表 typo/歧义、Y9000K 语料
   往返定位）；`sim/tests/acpi_patch.rs`
-  19 例（事务成功/第二表失败回滚/预验失败零写、长度范围、描述符严格性和
+  25 例（事务成功/第二表失败回滚/预验失败零写、长度范围、描述符严格性和
   `verify_edits` 边界）；`tools/tests/test_acpi_patch_gen_call.py` 8 例
-  （Python twin 与 Rust 语义对齐）；`cargo test -p txini` 29 例。
+  （Python twin 与 Rust 语义对齐）；`cargo test -p txini` 34 例。

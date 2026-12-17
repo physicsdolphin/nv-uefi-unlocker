@@ -13,7 +13,7 @@
 > **一次引导攻打大量目标**：20 系单包至 **328 写**、30 系 **59 写**、40 系 **6 写** + 门开后宿主侧补写无限量——一次点火 = 整条链，不用循环多次引导。
 > 四系 × 三模式矩阵与逐格 FIELD 状态见 §4.5——宣传语背后每一格都有硅证据或如实标注的空格。
 
-falcgen 是一个**离线研究工具**（Rust，workspace 成员 `tools/falcgen`，零外部依赖），
+falcgen 是一个**离线研究工具**（Rust，脱离根 workspace 的独立 crate `tools/falcgen`，零外部依赖），
 从解密 booter 明文出发完成三件事：
 
 1. **读懂 booter**：位置无关 fuc5 反汇编（与 envydis 逐条对拍零分歧）+ gadget 扫描 + 窄解释器。
@@ -63,16 +63,19 @@ falcgen 是一个**离线研究工具**（Rust，workspace 成员 `tools/falcgen
             payload 字节（SHA 对拍 golden）
 ```
 
-### 模块清单（约 6400 行，全部零依赖）
+### 模块清单（6982 行，全部零依赖）
 
 | 模块 | 行数 | 内容 | 验证 |
 |---|---|---|---|
-| `isa.rs` | 709 | envydis/falcon.c 18 表逐条转写（~380 条目）+ 变体门控（FUC5 = fuc3op+fuc4op+fuc5p；CRYPT 显式开启）+ 条件码表 | 与 envydis 助记符逐条一致 |
-| `decode.rs` | — | core-dis.c 引擎语义：`decode_one`（任意字节偏移可入——中项 gadget 天然支持）、`decode_linear`、`parse_lst` | 5 die 54,670 条零分歧 + 360 非规范偏移对拍 |
-| `scan.rs` | 119 | 前向行走 gadget 分类（LCall/DmemStore/DmemLoad/DmemImm/ParkSelf/LBra），未知字节容忍 | 已知代码入口 17/17 |
-| `interp.rs` | 1243 | 窄 fuc5 解释器：寄存器/栈/DMEM/IO/DMA/crypt 桩 + **环境模型**（服务邮箱 0xd000-0xd500、PRI 读服务 0xf27、fuse 行写、XDMA $xdbase+xdld/xdst/xdwait）+ **全量 trace**（r0–r15/flags/preds 逐步 + DMEM/IO delta + 共享 sink） | 15.8M 步真实流程；活帧链全实证 |
-| `sim.rs` | 80 | `sim` 命令的族映射 + payload 语法自动识别（fill 众数字 + 派发字 → 入口契约，与钉死 harness 逐位一致） | 8 条无资产单测 + 2 条 env 门控 walk |
-| `synth.rs` | 2154 | 帧文法引擎：TU102 帧循环语法（Geometry 参数化）+ GA102/AD102 put-list 模板 + six/four/pivot/dive 各道 | 三家 golden 逐字节 |
+| `isa.rs` | 717 | envydis/falcon.c 18 表逐条转写（~380 条目）+ 变体门控（FUC5 = fuc3op+fuc4op+fuc5p；CRYPT 显式开启）+ 条件码表 | 与 envydis 助记符逐条一致 |
+| `decode.rs` | 628 | core-dis.c 引擎语义：`decode_one`（任意字节偏移可入——中项 gadget 天然支持）、`decode_linear`、`parse_lst` | 5 die 54,670 条零分歧 + 360 非规范偏移对拍 |
+| `scan.rs` | 131 | 前向行走 gadget 分类（LCall/DmemStore/DmemLoad/DmemImm/ParkSelf/LBra），未知字节容忍 | 已知代码入口 17/17 |
+| `interp.rs` | 1287 | 窄 fuc5 解释器：寄存器/栈/DMEM/IO/DMA/crypt 桩 + **环境模型**（服务邮箱 0xd000-0xd500、PRI 读服务 0xf27、fuse 行写、XDMA $xdbase+xdld/xdst/xdwait）+ **全量 trace**（r0–r15/flags/preds 逐步 + DMEM/IO delta + 共享 sink） | 13.8M 步真实流程；活帧链全实证 |
+| `compo.rs` | 209 | 复合 gadget 走链（`composite`）：按 interp 调用 ABI 跟随 lcall/ret/mpopaddret，核算净帧成本，报寄存器间址 I/O 写 + 帧槽返回复合 | 五 die 变量操作数写复合 = 0；唯一 ret-frame 命中 AD102 门铃族 |
+| `sim.rs` | 100 | `sim` 命令的族映射 + payload 语法自动识别（fill 众数字 + 派发字 → 入口契约，与钉死 harness 逐位一致） | 8 条无资产单测 + 2 条 env 门控 walk |
+| `synth.rs` | 2265 | 帧文法引擎：TU102 帧循环语法（Geometry 参数化）+ GA102/AD102 put-list 模板 + six/four/pivot/dive 各道 | 三家 golden 逐字节 |
+| `main.rs` | 1632 | CLI：7 个子命令（synth/dis/scan/composite/lst-compare/run/sim）+ help/着色 | — |
+| `lib.rs` | 13 | 模块导出（`compo/decode/interp/isa/scan/sim/synth`） | — |
 
 ### 关键逆向结论（设计依据，细节见调研底稿）
 
@@ -105,7 +108,7 @@ cargo test                # 单元 + 金标测试（无条件跑）
 `[workspace]` 表显式脱离 + 自带 `/target` gitignore）——ssdiag（随发诊断 exe，
 `opt-level=z`+`panic=abort`、Cargo.lock 冻结）、falcgen（payload 生成器）与
 pe-sbat（Secure Boot `.sbat` 补节器）都走交付件节奏，版本与锁独立；根 workspace
-只收与事务耦合的成员（loader/assets/sim/romcore），所以根 `cargo test` **不覆盖**
+只收与事务耦合的成员（loader/assets/sim/romcore/txini/reswin），所以根 `cargo test` **不覆盖**
 tools/ 下的 crate——全绿请显式跑各自的 `cargo test --manifest-path ...`。
 
 ```bash
@@ -139,14 +142,18 @@ wsl -e bash -c "cd /mnt/d/.../reference/cmpunlocker/linux/cpu-rm/firmware && \
 ### 4.1 `dis` — 反汇编
 
 ```bash
-falcgen dis <file> [--base <va>] [--crypt] [--all-offsets]
+falcgen dis <file> [--base <va>] [--crypt] [--fuc4] [--all-offsets] \
+            [--from <va>] [--count N]
 ```
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `--base` | 0 | VA 基址（booter SEC 段 = 0x100） |
 | `--crypt` | 关 | 开启 CRYPT 特性位（booter 必开——SEC 入口有 cxset/csigclr 族） |
+| `--fuc4` | 关 | 切到 fuc4 变体（pre-fuc5；此时 `--crypt` 无意义） |
 | `--all-offsets` | 关 | **每个字节偏移**各解一条（中项 gadget 搜索用；输出大） |
+| `--from <va>` | — | 从指定 VA 起顺序解码（线性扫从 0 起在嵌入数据区会失步；trace pc 是权威锚点） |
+| `--count N` | 64 | `--from` 的解码条数 |
 
 ```bash
 # 规范流
@@ -155,14 +162,17 @@ falcgen dis TU102_sec_plain.bin --base 0x100 --crypt > tu102.lst
 falcgen dis TU102_sec_plain.bin --base 0x100 --crypt --all-offsets > tu102-alloff.txt
 ```
 
-输出行：`<va> n=<oplen> <mnemonic operands>`；未指令字节 = `??? … [unknown: hex]`。
+输出行：规范流/`--from` 为 `<va> n=<oplen> <mnemonic operands>`，未指令字节 =
+`??? … [unknown: hex]`；`--all-offsets` 的格式不同：`{off:06x} {oplen}: {render}`
+（`off` 为**文件偏移**，不含 base；无 `n=` 与 `[unknown: ...]` 段）。
 
 ### 4.2 `scan` — gadget 扫描
 
 ```bash
-falcgen scan <file> --base <va> [--crypt] [--check <va>,<va>,...] [--dump <file>]
+falcgen scan <file> --base <va> [--crypt] [--fuc4] [--check <va>,<va>,...] [--dump <file>]
 ```
 
+默认变体 `FUC5`（crypt 关；booter 明文须显式 `--crypt`，`--fuc4` 切 fuc4）。
 前向行走分类（每偏移 ≤N 条，未知字节容忍），产出候选表；
 `--check` 对指定 VA 报 HIT/miss 及其原语标签；`--dump` 全量落盘
 （每候选一行：va、len、标签、**全路径**——普查形状分析的输入，
@@ -183,7 +193,7 @@ falcgen scan TU102_sec_plain.bin --base 0x100 --crypt \
 ### 4.2b `composite` — 复合 gadget 走链（lcall 截断闭合）
 
 ```bash
-falcgen composite <file> --base <va> [--crypt] [--max-depth N] [--dump <file>] [--check <va>,...]
+falcgen composite <file> --base <va> [--crypt] [--fuc4] [--max-depth N] [--dump <file>] [--check <va>,...]
 ```
 
 普查找在首个 lcall 处截断候选路径，"mpop → lcall(写叶子) → 叶子 ret 入
@@ -203,17 +213,20 @@ push 返回址 / ret pop / mpopaddret imm+帧槽直读）跟随调用（深度 �
 ### 4.3 `lst-compare` — envydis 对拍（oracle）
 
 ```bash
-falcgen lst-compare <plain.bin> <envydis.lst> --base 0
+falcgen lst-compare <plain.bin> <envydis.lst> [--base <va>] [--crypt] [--fuc4]
 ```
 
-逐条对拍 (offset, oplen, mnemonic)；零分歧退出码 0。**回归守护**：isa.rs/decode.rs
-任何改动后必须重跑（五 die 全绿才算数）。
+逐条对拍 `(offset, mnemonic)` 二元组（`parse_lst` 只返回这两个字段，**不比 oplen**；
+`--base` 默认 0，lst 偏移按文件偏移与 `insn.pos - base` 比较），差异前 10 条打印，
+零分歧退出码 0（有差异则退出码 1）。默认变体 `FUC5`（crypt 关）；`--crypt`/`--fuc4`
+切换。**回归守护**：isa.rs/decode.rs 任何改动后必须重跑（五 die 全绿才算数）。
 
 ### 4.4 `run` — 窄解释器
 
 ```bash
 falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] \
-            [--sig-hex XX..] [--sig-file <payload.bin>] [--break <pc>] [--no-stop-after-dma]
+            [--sig-hex XX..] [--sig-file <payload.bin>] [--break <pc>] [--no-stop-after-dma] \
+            [--dmem-file <file>] [--dmem-at <hex>] [--start-pc <hex>] [--start-sp <hex>]
 ```
 
 | 参数 | 默认 | 说明 |
@@ -225,10 +238,16 @@ falcgen run <file> --base <va> [--trace] [--steps N] [--sig-len N] \
 | `--trace` | 关 | 全指令 trace（stdout，量大——重定向后 grep） |
 | `--break` | — | 执行到 PC 前停（帧链抓取点） |
 | `--no-stop-after-dma` | 关 | 关闭"首个触栈签名 DMA 后快照"的默认停车（继续跑到 halt/断点） |
+| `--dmem-file <file>` | — | 链式回放覆盖：把文件字节预载进 DMEM，跳过 seed/meta 流程（不装 host_buffers），直接 `run` 并打印 `chain replay:` 摘要 |
+| `--dmem-at <hex>` | 0x600 | `--dmem-file` 的 DMEM 目标偏移（越界断言） |
+| `--start-pc <hex>` | 0x100 | 覆盖起始 PC；**仅与 `--dmem-file` 同用时生效**（`Interp::new` 默认 `SEC_ENTRY=0x100`） |
+| `--start-sp <hex>` | 0xfffc | 覆盖起始 SP；**仅与 `--dmem-file` 同用时生效**（默认 0xfffc） |
 
-**输入形态注意**：run 的输入 = NS 桩 + 解密 SEC 的**拼接镜像**
-（`image[:sec_off] + <DIE>_sec_plain.bin`；interp 从 pc=0 的 NS 桩起步，
-`lcall 0x100` 进 SEC 入口）。直接喂 sec_plain 刻段会把 VA 0x100 对到段中段。
+**输入形态注意**：interp 从 **SEC 入口 VA 0x100** 起步（`SEC_ENTRY=0x100`，
+`Interp::new()` 的 pc=0x100、sp=0xfffc）；NS 桩**不被模拟**（其职责=加载 SEC 段，
+输入已假定完成）。因此可直接喂 `sec_plain.bin --base 0x100`（`off = pc - base`）；
+只有 base=0 的整镜像测试才需拼接 `image_dbg[..0x100] + sec_plain`（让 SEC 段落在
+VA 0x100）。直接以 base 0 喂 sec_plain 会把 VA 0x100 对到段中段。
 
 **内置环境模型**（全部从 booter 自身代码逆向，改动需 trace 实证）：
 
@@ -259,7 +278,7 @@ release 下 `cargo test --release --test replay -- --ignored` 显式跑）把这
 或 IO 写尾表。
 
 ```bash
-# 全流程（15.8M 步级）
+# 全流程（13.8M 步级）
 falcgen run TU102_sec_plain.bin --base 0x100 --steps 50000000
 # 帧链抓取：停在签名 DMA 调用点，栈尾即活帧
 falcgen run TU102_sec_plain.bin --base 0x100 --steps 50000000 --break 0x39bb
@@ -276,7 +295,7 @@ falcgen run TU102_sec_plain.bin --base 0x100 --steps 50000000 --break 0x39bb
 falcgen sim --family <16|20|30|40> --payload <file> [--sec-dir <dir>] [--full-flow] \
             [--steps N] [--out <file>] [--break <pc>] [--no-imem] [--no-dmem-dump] \
             [--start-pc <hex>] [--start-sp <hex>] [--r0/--r1/--r3/--r9 <hex>] \
-            [--param <id>=<value> ...]
+            [--param <id>=<value> ...] [--stall <id> ...] [--stall-reads-after <n>]
 ```
 
 `run` 的封装升级版：按**架构系列号**自动选族、加载资产、识别 payload 语法、
@@ -295,6 +314,8 @@ falcgen sim --family <16|20|30|40> --payload <file> [--sec-dir <dir>] [--full-fl
 | `--no-imem` / `--no-dmem-dump` | 关 | 跳过静态 IMEM 反汇编 / 全量 DMEM hex dump（只留 trace+摘要） |
 | `--start-pc/--start-sp/--r0/--r1/--r3/--r9` | 自动 | 覆盖检测到的入口契约（异形 probe 用） |
 | `--param <id>=<value>` | 无 | 向 `ip.param_values` 种入 secure-service 响应（可重复）。链式 replay 道不跑 `seed_full_flow`，凡完成段会读服务表头的终端须显式 seed——**TU11x 六写 stock 完成段（0x7E62→`lcall 0xD66`）必须 `--param 0x8e04=1`**，否则 D66 读到 0 按表头校验拒绝（status `0x1A`，停在 `0x7E7C exit`） |
+| `--stall <id>` | 无（可重复） | 让该 id 的读型 service 查询永不提交门铃（`0xd400`）：booter 响应轮询无限自旋，PTIMER 冻结使超时环无法救场。复现 #286（TU11x 0x7E62 终端在硅上 5 s 不 HALT 但 replay 绿）的 BOOT_DIRECT 无外部 ACK 形态。注：`0x8e04/0x8e14/0x8e18` 写型释放 id 也被 park 与完成终端同时查询，单个 `--stall` 复现自旋形状但不 completion-specific（完成终端的额外释放遍历 + `0x8e18` 写才是） |
+| `--stall-reads-after <n>` | 无（u32::MAX=从不） | 第 N 次（1-based）读型 service 提交**之后**的读型提交永不提交门铃——模拟公共尾部级联读有应答、stock 完成释放路径的额外读饿死；`0` = 全读饿死 |
 
 **两条道**：
 
@@ -309,7 +330,9 @@ falcgen sim --family <16|20|30|40> --payload <file> [--sec-dir <dir>] [--full-fl
     A1@0xF944、pc@0xF94C；pc 0x10B9/sp 0xFF50）。**six 的终端是 TU116
     stock 完成块 `0x7E62`（2026-12-03 起），须配 `--param 0x8e04=1`**（见上表；
     seeded 后跑满 7,337 步到 `0x7EC6 exit`，mbox0=5 仅记录）；four 走自带
-    `0x1F89`/`0x7E9A` 终端，不读服务表头，无需 seed；**four-d27 走写型 `0xD27`
+    `0x1F89`/`0x7E9A` 终端；其 service 流量含 0x8E04 表头读
+    `(0xD100,0x18E04)` 与门铃 `(0xD400,0x100000)`（`recipes6_probe.rs` 断言，
+    不 seed 仍 clean exit）；只有 **four-d27** 跳过表头：走写型 `0xD27`
     终端（`0x8E18`/`0x8E08` 两笔 submit → `0xCBD` → `0x1CDD` → exit），
     `--stall-reads-after 0` 全读饿死仍 halt（667/1047 步）**。**2026-12-09
     盲区修复**：FF40-$r2 布局（0xF938 留 fill）在硅上 r3=fill → canary fail
@@ -333,7 +356,7 @@ falcgen sim --family <16|20|30|40> --payload <file> [--sec-dir <dir>] [--full-fl
 
 | 模式 | 硅片 | interp sim | 判读 |
 |---|---|---|---|
-| GA102（30 系）59 写 pivot-cycle | 59/59（GA106 attempt B6，WITNESS 0xc0de2019） | **59/59 全绿** + cleanup 尾部，末写 0xc0de101d（base 0xC0DE_1000 的完整遍历残值） | interp 复现硅片容量 |
+| GA102（30 系）59 写 pivot-cycle | 59/59（GA106 attempt B6，WITNESS 0xc0de2019，`--cycle-base 0xC0DE_2000`） | **59/59 全绿** + cleanup 尾部；`--cycle-base 0xC0DE_2000` 时末写 0xc0de2019（公式 `base+((count-2+phase)%period)` = 0xC0DE2000+25；默认 base 0xC0DE_1000 时为 0xC0DE1019） | interp 复现硅片容量 |
 | TU102（20 系）328 写 pivot-cycle | 328/328（attempt10，CANARY-PRE 0xc0de101d） | **~29 写后终止**（一个 cycle 周期）；pivot-cycle 20→22/22 绿 | interp writer-body 模型缺口（~pitch 30 stall，文档既有）；均匀 0xCBD 值的 plain pivot 道钉死 150（chain_replay），cycle 值模式更早暴露缺口 |
 | AD102（40 系）pivot | 无 | 无 pivot 道 | census 封闭：无 mov-sp 载体、五道墙（含硅片对齐墙）；**59 写容量属 GA10X 非 AD10X** |
 
@@ -349,8 +372,8 @@ falcgen sim --family 20 --payload p.bin --out trace.txt
 # 16 系六写 stock 完成继承：须 seed 0x8e04 服务表头（否则 D66 拒读 0x1A）
 falcgen synth --family tu11x --gate six --writes 0x409650=0xffffffff,0x409664=0x88888888,0x40966c=0x8,0x1fa828=0x0,0x1fa824=0x1ffffe00,0x1488=0xc0de0001 --out p16.bin
 falcgen sim --family 16 --payload p16.bin --param 0x8e04=1
-# 30 系 59 写 pivot 验证
-falcgen synth --family ga102 --gate pivot-cycle --cycle-count 59 --out ga59.bin
+# 30 系 59 写 pivot 验证（--cycle-base 0xC0DE_2000 下末写/见证 = 0xC0DE2019）
+falcgen synth --family ga102 --gate pivot-cycle --cycle-count 59 --cycle-base 0xC0DE_2000 --out ga59.bin
 falcgen sim --family 30 --payload ga59.bin --no-imem --no-dmem-dump --steps 3000000
 # TU102 全流程（SEC 入口→expected-values 边界，~1.7 分钟）
 falcgen sim --family 20 --payload p.bin --full-flow --no-imem --no-dmem-dump --out ff.txt
@@ -364,19 +387,22 @@ falcgen synth [--family tu102|tu11x|ga102|ad102]
                --gate pivot [--writes ...] |
                --gate pivot-cycle --cycle-count N [--cycle-period P] [--cycle-phase S] [--cycle-base HEX] [--cycle-target HEX] |
                --gate six [--writes <addr>=<val>,... (1..=6)] |
-               --gate four | --gate four-d27 [--writes <addr>=<val>,... (1..=4)] |
+               --gate four --writes <addr>=<val>,... (1..=4) |
+               --gate four-d27 --writes <addr>=<val>,... (1..=4) |
                --gate bar1 --bar1-size <GiB>)
               [--marker <hex>] [--golden <file>] [--out <file>]
 ```
 
 - `--writes`：写链（十六进制，`addr=value` 逗号分隔；无 `=` 视为 value=0）。
-  **写链 = 唯一政策输入**，顺序 = 执行顺序。与 `--gate` 互斥（pivot/six 除外：
-  它们的写链参数化各自的结构帧）。
+  **写链 = 唯一政策输入**，顺序 = 执行顺序。与 `--gate` 互斥（pivot/six/four/
+  four-d27 除外：它们的写链参数化各自的结构帧；`four`/`four-d27` 的 `--writes`
+  更是必填——缺省 exit 2）。
 - `--gate ss`：各族出厂解锁链预设（tu102/tu11x：FEAT PLM 0x409650 + WPR2_HI=0；
   ga102：0x823804 单写；ad102：四写链）。四个预设的产物被 `tests/goldens.rs`
   钉死在四张 pinned SHA 上逐字节验收（b0ec9029 / e33c2c23 / 2a0aa1f8 / 44c36b2d）。
 - `--gate four` / `--gate four-d27`：N-stop 4 写范式（2026-12-09 恢复 CLI）。
-  `four` 覆盖 tu102/tu11x/ad102，用各族自带 stock 终端；`four-d27` 仅 tu11x，
+  `four` 覆盖 tu102/tu11x/ad102，用各族自带 stock 终端；`four-d27` 仅 tu11x
+  （二者 `--writes` 必填，1..=4；缺省 exit 2），
   在 4 写头寸里跑**写型** `0xD27` release（两笔 `0xB9C` fire-and-forget submit：
   `0x8E18←0`、`0x8E08←0xC2`）→ `0xCBD` → `0x1CDD` → `exit`，不读 `0x8E04`
   表头、不等 `0xCCB` ACK——全读饿死仍干净 halt。**2026-12-09 现场回卷**：
@@ -462,7 +488,9 @@ V10+0x30=0xBCFC，非 0xBD00，差 4 字节相位即死；12 词模板每 0x30 �
 恢复冷值为槽位原生对——TU11x 交棒方向（#246/#280）可直接组合。
 
 **TU11x 交棒 caveat**：580.x GSP-RM 在 TU11x 上两种形态都拒 PLM-open 交棒
-（#246），relock 尾 0xffffffef 仅 TU102 实证（#103/#240）——16 系 SS 解锁
+（#246）；relock 尾写的是出厂值 `0xffffff8f`（`0xffffffef` 是写后读回的硅
+sticky、逐板可变，见 main.rs manifest 提示），relock 形仅 TU102 实证
+（#103/#240）——16 系 SS 解锁
 的驱动接受度 = 台架头号观察点；six-witness 判别式（零门写）不受影响。
 "`--gate ss`" 是与金标对拍的验收面；"`--writes`" 是通用逃生口（产物标 unproven）。
 

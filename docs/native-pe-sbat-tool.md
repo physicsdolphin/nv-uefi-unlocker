@@ -81,7 +81,7 @@ Windows: make-secureboot-cert.ps1
    - 文件尾补齐到 `new_raw_ptr`，写入 SBAT 字节，再补齐到 `new_raw_ptr + new_raw_size`；
    - `SizeOfHeaders` 不变（前提是第 1 步的空间检查通过）；DOS 头、`e_lfanew`、`TimeDateStamp`、COFF `Characteristics` 保持原值（最小差分）。
 4. 输出校验：重新解析并按 §3.1/§3.2 逐项断言；任一不符即删除输出并以非零退出。
-5. PE CheckSum：**V1 不求值**，保持原值（通常为 0），并在 `info`/`verify` 中打印。UEFI 固件不要求 PE CheckSum；`signtool`/`sbsign` 会按自己的规则处理签名后的文件。`objcopy` 会重算 CheckSum，这是它与本工具的已知差异；若后续发现某固件/工具链要求重算，再作为独立小项。
+5. PE CheckSum：**V1 不求值**，保持原值（通常为 0），并在 `info` 中打印（`verify` 不打印 checksum）。UEFI 固件不要求 PE CheckSum；`signtool`/`sbsign` 会按自己的规则处理签名后的文件。`objcopy` 会重算 CheckSum，这是它与本工具的已知差异；若后续发现某固件/工具链要求重算，再作为独立小项。
 
 ### 3.1 关键不变量
 
