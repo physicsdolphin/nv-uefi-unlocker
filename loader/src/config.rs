@@ -430,7 +430,7 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
 /// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
 /// the host-decode window the expansion
 /// may grow into, pinned from field-proven evidence
-/// (`ssdiag --platform-window`) because the EFI-readable root-bridge
+/// (default `ssdiag` PLATFORM-* output) because the EFI-readable root-bridge
 /// descriptors are allocations, not capacity (Z170-A 289 MiB lesson).
 /// Setting it implies `best-effort` Stage B. Asserting a window the
 /// hardware does not decode places BAR1 into a black hole.

@@ -1070,7 +1070,7 @@ where
                         "REBAR-PLACE: WARNING - ceiling pinned by rebar_place_at = {w:?}; \
                          evaluated _CRS has no trusted high pool (confidence {:?}, pool {:?}) \
                          - pin is UNVERIFIED against evaluated _CRS (only pin pools proven \
-                         with ssdiag --platform-window)",
+                         with the default ssdiag PLATFORM-* output)",
                         scan.crs_conf, scan.crs_pool
                     );
                 }

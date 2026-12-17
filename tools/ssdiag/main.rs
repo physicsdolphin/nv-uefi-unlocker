@@ -1,3 +1,7 @@
+//! ssdiag v0.8.31 (2026-12-17): the platform-window block (Stage A in-OS
+//! mirror: bridge windows, occupancy, _CRS hint, ReBAR advice) is now part
+//! of the default output; the --platform-window flag was removed (an old
+//! invocation prints a removal hint and exits).
 //! ssdiag v0.8.30 (2026-12-16): inventory quantity values are colored
 //! (memory capacity/speed, core/thread counts, disk capacity, partition
 //! start/size/free) while model/version identifiers stay plain.
@@ -4408,8 +4412,8 @@ fn rebar_mask_supports(mask: u32, size_idx: u32) -> bool {
     size_idx + 4 < 32 && mask & (1u32 << (size_idx + 4)) != 0
 }
 
-/// Pure per-card ReBAR verdict used by --platform-window (kept free of
-/// hardware I/O so the decision table is unit-tested).
+/// Pure per-card ReBAR verdict used by the default platform-window block
+/// (kept free of hardware I/O so the decision table is unit-tested).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RebarAdvice {
     fb_mib: Option<u32>,
@@ -8385,7 +8389,6 @@ fn run() -> i32 {
     let mut prom_bit = false;
     let mut bar1_scan = false;
     let mut bar1_scan_write_flag = false;
-    let mut platform_window = false;
     let mut pokes: Vec<(u32, u32)> = Vec::new();
     let mut poke_off: Option<u32> = None;
     let mut read_offsets: Vec<u32> = Vec::new();
@@ -8412,7 +8415,10 @@ fn run() -> i32 {
             "--prom-bit" => prom_bit = true,
             "--bar1-scan" => bar1_scan = true,
             "--bar1-scan-write" => bar1_scan_write_flag = true,
-            "--platform-window" => platform_window = true, // static DSDT _CRS hint + ECAM windows/ceiling
+            "--platform-window" => {
+                eprintln!("--platform-window was removed in v0.8.31: the Stage A platform window block is now part of the default output (no flag needed)");
+                return 2;
+            }
             "--target-offset" => {
                 let v = args.next().unwrap_or_else(|| {
                     eprintln!("--target-offset requires a hex BAR0 offset, e.g. --target-offset 0x409664");
@@ -8576,15 +8582,6 @@ OPTIONS:
                    (+1G/+8G/+16G/+31G, page-middles) and compares the flipped values across
                    points - distinct values = independent decoded storage, shared value =
                    aliased window. Recovery on fault = disable-enable/reboot
-  --platform-window READ-ONLY: the Stage A platform preflight's in-OS mirror - parent-chain
-                   bridge prefetchable windows (ECAM), PCI devnode occupancy, static DSDT
-                   _CRS template hint only (no AML eval), and the ReBAR ceiling the current BAR1 base/pool can host (same reswin
-                   planner as the loader). Also prints per-card PLATFORM-REBAR advice: usable FB
-                   probe (FB_SIZE_MIB / Turing LOCAL_MEMORY_RANGE), whether the GPU needs ReBAR,
-                   can_rebar placement (in-place/move/expand + rebar_realloc hint), whether to
-                   recommend rebar=auto, and the manual `rebar = select/advertise` pair. ReBAR
-                   advice is independent of the TX unlock generation family. Use it for Code 12 /
-                   Code 43 / no-Above-4G reports
   --fuserows[=A-B] WRITE MODE per card: physical fuse-row capture via the guarded ga100-ff-tools
                    read_rows protocol (FUSEADDR row select + FUSECTRL CMD_READ only, latch
                    checks, two passes, original address restored+verified). Range A-B accepts
@@ -8649,6 +8646,11 @@ WHAT IT DOES:
          capabilities + S0..S5 -> D0..D3; S3->D3 / S4->D3 on a desktop dGPU)
        - POWER: RTD3 policy - the per-adapter EnableRuntimePowerManagement driver-key DWORD
          (0 = the driver will not park this card)
+       - PLATFORM (default, read-only; old --platform-window flag removed in 0.8.31): the
+         Stage A in-OS mirror - parent-chain ECAM bridge windows, PCI devnode occupancy,
+         static DSDT _CRS template hint (no AML eval), ReBAR ceiling via the shared reswin
+         planner, and per-card PLATFORM-REBAR advice (usable FB probe, needs/can_rebar,
+         in-place/move/expand + rebar_realloc hint, recommend_auto, manual `rebar = s/a`)
   4. unlock verdict: FEAT SS0/SS1 == 0x88888888/0x8 => UNLOCKED (field-proven to persist in
      Windows on the Turing relock chain)
 
@@ -8865,9 +8867,10 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         );
         return 2;
     }
-    // Stage A platform mirror: occupancy must be collected before the
-    // mutable per-GPU loop (it walks every PCI devnode's log conf once).
-    let platform_occupancy = if platform_window { pci_occupancy() } else { Vec::new() };
+    // Stage A platform mirror (default output): occupancy must be collected
+    // before the mutable per-GPU loop (it walks every PCI devnode's log conf
+    // once).
+    let platform_occupancy = pci_occupancy();
 
     let mut rc = 0;
     let total = gpus.len();
@@ -8896,9 +8899,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         }
         print_power_state(drv.as_ref(), g.devinst, &g.id, g.bdf);
         print_rtd3_key(&g.id, g.devinst);
-        if platform_window {
-            print_platform_window(drv.as_ref(), g, &platform_occupancy);
-        }
+        print_platform_window(drv.as_ref(), g, &platform_occupancy);
         let mut picked = walk_candidates(drv.as_ref(), g);
         // degenerate reads (GC6/GCOFF park, D3, MEM decode off) -> one NVAPI
         // driver-mediated wake, then a single re-walk

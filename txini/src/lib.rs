@@ -475,7 +475,7 @@ pub struct Resolved {
     /// Operator-asserted Stage B ceiling pool `<hexbase>/<hexlen>`
     /// (ini-only; implies best-effort Stage B). Unqualified default for
     /// all GPUs; per-GPU overrides live in `rebar_place_bdf`. Only pin a
-    /// window proven in-system (`ssdiag --platform-window`) - asserting
+    /// window proven in-system (default `ssdiag` PLATFORM-* output) - asserting
     /// decode the hardware does not have places BAR1 into a black hole.
     /// Incompatible with `rebar_realloc = shift-only` when any pin is set
     /// (a ceiling only matters when expansion is allowed).

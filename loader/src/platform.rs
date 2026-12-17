@@ -1481,7 +1481,7 @@ pub fn preflight(
             ),
             None => info!(
                 "PLATFORM-NOTE: BAR1 base {bar1_base:#x} is below 4G; host aperture unreadable, so \
-                 re-placement is unknown - check ssdiag --platform-window in Windows"
+                 re-placement is unknown - check the PLATFORM-* block in the default ssdiag output in Windows"
             ),
         }
     }
