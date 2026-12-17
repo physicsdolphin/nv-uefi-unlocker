@@ -342,19 +342,22 @@ pub fn report(input: &Input<'_>) {
     }
 }
 
-/// Decode IFF_RECORD START[9:0] / LAST[25:16].  badf/all-ones/zero are
-/// treated as unreadable; the 10-bit width is pinned by GA106/GA102
-/// LAST=575 (0x23f) and AD107 LAST=831 (0x33f).
+/// Decode IFF_RECORD START[11:0] / LAST[27:16].  badf/all-ones/zero are
+/// treated as unreadable.  ff-tools documented 9-bit fields for the
+/// 512-row GA100; consumer dies widen them (10-bit covered GA106/GA102
+/// LAST=575 and AD107 LAST=831) and GB20x needs 12-bit: 0x0459043b =
+/// rows 1083..1113 (0x43b..0x459).  Mask 0xfff on both halves on every
+/// die; the narrower masks only ever truncated a wider field.
 fn iff_range(v: u32) -> Option<(u32, u32)> {
     if v == 0 || v == 0xffff_ffff || v & 0xffff_0000 == 0xbadf_0000 {
         return None;
     }
-    let start = v & 0x3ff;
-    let last = (v >> 16) & 0x3ff;
+    let start = v & 0xfff;
+    let last = (v >> 16) & 0xfff;
     // The IFF pool lives after the pre-IFF region; a "range" starting in
     // the fixed rows (e.g. 0x00820050 decoding as 0x50..0x82) is a register
     // offset/value mix-up, not a pool.  All observed starts are >= 0xb1.
-    (start >= 0x60 && start <= last && last < 0x400).then_some((start, last))
+    (start >= 0x60 && start <= last && last < 0x1000).then_some((start, last))
 }
 
 fn region_coverage(map: &BTreeMap<u32, u32>, name: &str, a: u32, b: u32) {
@@ -1975,6 +1978,10 @@ mod tests {
         // A register offset read as the record value: 0x00820050 would
         // otherwise decode as rows 0x50..0x82 and overlap the fixed rows.
         assert_eq!(iff_range(0x0082_0050), None);
+        // GB20x 12-bit row range (0x0459043b = rows 1083..1113).
+        assert_eq!(iff_range(0x0459_043b), Some((0x43b, 0x459)));
+        assert_eq!(iff_range(0x0459_0434), Some((0x434, 0x459)));
+        assert_eq!(iff_range(0x0459_043b), Some((1083, 1113)));
     }
 
     #[test]
