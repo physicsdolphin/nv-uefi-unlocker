@@ -42,7 +42,9 @@
 - 触发对 = **SDEV 表在场 + VBS running**；公开案例都是普通装机、非 OEM 镜像专属：Framework+Speccy、LG Gram+Speccy（cpuz149_x64.sys，CCleaner 论坛）、AMD Ryzen Master driver、Vanguard vgk——0x1EA 发生 ⇒ 按排障页条件反推，这些机器固件必带 SDEV；
 - 我方自有观察：**2024+ 部分华硕 OEM 镜像（天选6 实测）上 Intel FPTW64 读 SPI-flash MMIO 同样直接蓝屏**——SDEV 限制是否覆盖 MCFG 之外的 MMIO（SPI 区），公开文档未写明（该例 bugcheck 码未验证）。
 
-ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推翻后的 fail-closed 重写）：按 VBS 读取结果分支——`==2`（RUNNING）时 **SDEV 表在场或 SystemGuard 键在场 → 拒绝**；**注册表值缺席（unverified）时仅 SDEV 表在场 → 拒绝（fail-closed）**：#244 的 T14s 实测 WMI 报 2 而该注册表值**根本不存在**，0.8.0/0.8.1 都要求 `Some(2)` 正判据，在那台机器上闸门静默失效——"值缺席"不能当"VBS 关"读；`==0`（off）/`==1`（configured-not-running）→ 放行（无 hypervisor 即无强制面）。拒绝含借用路径、无覆盖旗标；`--inventory` 与 `--dry-run` 不受影响。SDEV 探测是只读固件表查询，本身不会触发蓝屏。**在役发现三条（#244 ASSESSMENT，2026-11-15）**：① 该注册表值在 26300 VBS-running 机器上缺席（见上）；② `GetSystemFirmwareTable` sizing 调用（buffer=NULL）返回所需大小的同时 LastError 可能残留 122——是 sizing 语义不是读取失败；③ 该机 `SystemCodeIntegrityInformation` 报 HVCI clear 而 WMI `SecurityServicesRunning` 含 2（HVCI running）——两接口结论相反，机理待查（fail-closed 门不依赖 HVCI 位，不阻塞）。
+ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推翻后的 fail-closed 重写）：按 VBS 读取结果分支——`==2`（RUNNING）时 **SDEV 表在场或 SystemGuard 键在场 → 拒绝**；**注册表值缺席（unverified）时仅 SDEV 表在场 → 拒绝（fail-closed）**：#244 的 T14s 实测 WMI 报 2 而该注册表值**根本不存在**，0.8.0/0.8.1 都要求 `Some(2)` 正判据，在那台机器上闸门静默失效——"值缺席"不能当"VBS 关"读；`==0`（off）/`==1`（configured-not-running）→ 放行（无 hypervisor 即无强制面）。拒绝含借用路径、无覆盖旗标；`--inventory` 与 `--dry-run` 不受影响。SDEV 探测是只读固件表查询，本身不会触发蓝屏。
+
+**在役发现三条（#244 ASSESSMENT，2026-11-15）**：① 该注册表值在 26300 VBS-running 机器上缺席（见上）；② `GetSystemFirmwareTable` sizing 调用（buffer=NULL）返回所需大小的同时 LastError 可能残留 122——是 sizing 语义不是读取失败；③ 该机 `SystemCodeIntegrityInformation` 报 HVCI clear 而 WMI `SecurityServicesRunning` 含 2（HVCI running）——两接口结论相反，机理待查（fail-closed 门不依赖 HVCI 位，不阻塞）。
 
 **为什么"重装后消失"（更正：SDEV 在固件里，重装不动它）**：消失必然出自 VBS 侧或固件选项侧，按可查性排序：① 重装后 VBS 实际没跑（**WMI `VirtualizationBasedSecurityStatus==2` 或 msinfo32 为准——注册表值在部分 VBS-running 机器上缺席，不能当反证**）；② BIOS ESS 类选项被重置/刷 BIOS 改动（关闭该选项即撤 SDEV 限制，排障页明示 workaround）；③ OS 侧未公开前置（ESS provisioning/生物识别 trustlet 等——纯假设）；④ OEM 镜像与重装 build 不同。待天选6 双态采样判别（配方见 FAQ 蓝屏节）。
 
