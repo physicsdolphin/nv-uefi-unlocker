@@ -1,0 +1,31 @@
+name: Setup Rust
+description: Install current stable Rust and optionally cache Cargo workspaces.
+
+inputs:
+  cache:
+    description: Enable Rust build caching via Swatinem/rust-cache.
+    required: false
+    default: "true"
+  cache-workspaces:
+    description: Workspace mappings forwarded to Swatinem/rust-cache.
+    required: false
+    default: ". -> target"
+  target:
+    description: Extra rustup target to install.
+    required: false
+    default: x86_64-unknown-uefi
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust stable
+      shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --target "${{ inputs.target }}"
+        rustup default stable
+
+    - name: Cache cargo
+      if: ${{ inputs.cache == 'true' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        workspaces: ${{ inputs.cache-workspaces }}

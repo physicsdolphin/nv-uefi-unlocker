@@ -29,16 +29,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Rust stable
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal --target x86_64-unknown-uefi
-          rustup default stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: ./.github/actions/setup-rust
         with:
-          workspaces: |
+          cache: "true"
+          cache-workspaces: |
             . -> target
             tools/falcgen -> target
             tools/pe-sbat -> target
@@ -122,25 +116,35 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install Rust stable
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal --target x86_64-unknown-uefi
-          rustup default stable
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
 
-      - name: cargo-deny 0.22.3
+      - name: Cache cargo-deny binary
+        id: cache-cargo-deny
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-deny 0.22.3
+        if: steps.cache-cargo-deny.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl -fsSL -o cargo-deny.tar.gz \
+          curl -fsSL -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
-          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  cargo-deny.tar.gz" | sha256sum -c -
-          tar -xzf cargo-deny.tar.gz
-          DENY="$PWD/cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny"
-          cd "$GITHUB_WORKSPACE"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP"
+          mkdir -p "$HOME/.cargo/bin"
+          install -m 0755 "$RUNNER_TEMP/cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+
+      - name: cargo-deny check
+        shell: bash
+        run: |
+          set -euo pipefail
           for manifest in Cargo.toml tools/falcgen/Cargo.toml tools/pe-sbat/Cargo.toml tools/ssdiag/Cargo.toml; do
             echo "::group::cargo-deny $manifest"
-            "$DENY" --config deny.toml --manifest-path "$manifest" check
+            "$HOME/.cargo/bin/cargo-deny" --config deny.toml --manifest-path "$manifest" check
             echo "::endgroup::"
           done

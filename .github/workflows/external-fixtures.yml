@@ -20,11 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install Rust stable
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal --target x86_64-unknown-uefi
-          rustup default stable
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache: "true"
+          cache-workspaces: |
+            . -> target
+            tools/falcgen -> target
+            tools/pe-sbat -> target
+            tools/ssdiag -> target
 
       - name: Install system tools
         run: sudo apt-get update && sudo apt-get install -y openssl zstd
