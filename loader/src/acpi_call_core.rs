@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 
 use super::{Container, Method, ScanError, TableScan, MAX_PATH_SEGS};
 
-const MAX_NS_ENTRIES: usize = 8192;
+const MAX_NS_ENTRIES: usize = 65536;
 const MAX_CALL_SITES: usize = 256;
 const MAX_PARSE_DEPTH: usize = 48;
 const EXTERNAL_OP: u8 = 0x15;

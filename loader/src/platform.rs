@@ -18,6 +18,7 @@
 //! claim/SBR/pair path; the preflight runs BEFORE `detach_and_claim` so a
 //! refusal costs neither the reset nor the black screen.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use log::info;
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
@@ -589,13 +590,17 @@ fn merge_addr_ranges(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
 /// Snapshot of the UEFI memory map at `_CRS` evaluation time.
 ///
 /// - `readable`: [start,end) RAM / ACPI NVS / ACPI reclaim / runtime and
-///   boot services ranges that host SystemMemory field reads may touch;
-///   MMIO, reserved, unusable and holes are excluded.
+///   boot services ranges that host SystemMemory field reads may touch.
+/// - `mmio`: [start,end) firmware-described MMIO ranges; read-only AML
+///   OperationRegion(SystemMemory) fields also cover ECAM/PCIe config
+///   windows on servers (e.g. Dell R7515 PCIE at 0x80000000), so reads are
+///   allowed there too. Writes never occur.
 /// - `occupied`: every non-MMIO memory-map range (RAM/reserved/firmware
 ///   data) that a `_CRS` high MMIO window must not overlap.
 #[derive(Default)]
 struct MemMapSnapshot {
     readable: Vec<(u64, u64)>,
+    mmio: Vec<(u64, u64)>,
     occupied: Vec<(u64, u64)>,
     available: bool,
 }
@@ -606,6 +611,7 @@ fn snapshot_memmap() -> MemMapSnapshot {
         return MemMapSnapshot::default();
     };
     let mut readable = Vec::new();
+    let mut mmio = Vec::new();
     let mut occupied = Vec::new();
     let mut count = 0usize;
     for d in mmap.entries() {
@@ -623,7 +629,9 @@ fn snapshot_memmap() -> MemMapSnapshot {
             continue;
         };
         let is_mmio = matches!(d.ty, MemoryType::MMIO | MemoryType::MMIO_PORT_SPACE);
-        if !is_mmio {
+        if is_mmio {
+            mmio.push((d.phys_start, end));
+        } else {
             occupied.push((d.phys_start, end));
         }
         let is_readable = matches!(
@@ -647,14 +655,19 @@ fn snapshot_memmap() -> MemMapSnapshot {
     }
     MemMapSnapshot {
         readable: merge_addr_ranges(readable),
+        mmio: merge_addr_ranges(mmio),
         occupied: merge_addr_ranges(occupied),
         available: true,
     }
 }
 
 struct EfiCrsHost<'a> {
-    pci_cfg: Option<[u8; 256]>,
+    seg: usize,
+    /// Per-BDF 256-byte config snapshots, read-only, cached for the
+    /// evaluation pass. `None` caches a failed probe.
+    pci_cfgs: BTreeMap<(u8, u8, u8), Option<[u8; 256]>>,
     readable: &'a [(u64, u64)],
+    mmio: &'a [(u64, u64)],
     bytes_read: usize,
 }
 
@@ -672,7 +685,12 @@ impl CrsHost for EfiCrsHost<'_> {
             return Err(());
         }
         let end = addr.checked_add(n as u64).ok_or(())?;
-        if addr < 0x1000 || !acpi_crs_core::range_is_covered(self.readable, addr, end) {
+        if addr < 0x1000 {
+            return Err(());
+        }
+        let covered = acpi_crs_core::range_is_covered(self.readable, addr, end)
+            || acpi_crs_core::range_is_covered(self.mmio, addr, end);
+        if !covered {
             return Err(());
         }
         for (i, slot) in out.iter_mut().enumerate() {
@@ -691,23 +709,32 @@ impl CrsHost for EfiCrsHost<'_> {
         offset: u16,
         out: &mut [u8],
     ) -> Result<(), ()> {
-        if bus != 0 || dev != 0 || fun != 0 {
-            return Err(());
-        }
-        let cfg = self.pci_cfg.as_ref().ok_or(())?;
         let start = offset as usize;
         let end = start.checked_add(out.len()).ok_or(())?;
-        if end > cfg.len() {
+        if end > 256 {
             return Err(());
         }
+        if out.is_empty() {
+            return Ok(());
+        }
+        let bdf = (bus, dev, fun);
+        if !self.pci_cfgs.contains_key(&bdf) {
+            if self.pci_cfgs.len() >= 128 {
+                return Err(());
+            }
+            let seg = self.seg;
+            let snap = read_pci_config_snapshot(seg, bus, dev, fun);
+            self.pci_cfgs.insert(bdf, snap);
+        }
+        let cfg = self.pci_cfgs.get(&bdf).and_then(|c| c.as_ref()).ok_or(())?;
         out.copy_from_slice(&cfg[start..end]);
         Ok(())
     }
 }
 
 /// Snapshot a 256-byte PCI config space through PciRootBridgeIo's
-/// config access for bus 0 / dev 0 / fun 0.
-fn read_root_bridge_config_rb(seg: usize) -> Option<[u8; 256]> {
+/// config access (preferred; covers arbitrary present BDFs).
+fn read_pci_config_rb(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 256]> {
     use uefi::proto::pci::root_bridge::PciRootBridgeIo;
     use uefi::proto::pci::PciIoAddress;
     let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciRootBridgeIo::GUID))
@@ -736,7 +763,7 @@ fn read_root_bridge_config_rb(seg: usize) -> Option<[u8; 256]> {
             let pci = rb.pci();
             let mut off = 0usize;
             while off < 256 {
-                let addr = PciIoAddress::new(0, 0, 0).with_register(off as u8);
+                let addr = PciIoAddress::new(bus, dev, fun).with_register(off as u8);
                 match pci.read_one::<u32>(addr) {
                     Ok(v) => {
                         cfg[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -756,45 +783,56 @@ fn read_root_bridge_config_rb(seg: usize) -> Option<[u8; 256]> {
     None
 }
 
+/// Direct PciIo fallback for one BDF (used when PciRootBridgeIo is absent
+/// or rejects the access).
+fn read_pci_config_pciio(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 256]> {
+    let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
+        Ok(h) => h,
+        Err(_) => return None,
+    };
+    for handle in handles.iter() {
+        let proto = unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        let Ok(pci) = proto else { continue };
+        if pci.get_location() != Some((seg, bus as usize, dev as usize, fun as usize)) {
+            continue;
+        }
+        let mut cfg = [0u8; 256];
+        let mut off = 0u32;
+        while off < 256 {
+            let v = pci.config_read_u32(off);
+            cfg[off as usize..off as usize + 4].copy_from_slice(&v.to_le_bytes());
+            off += 4;
+        }
+        return Some(cfg);
+    }
+    None
+}
+
+fn read_pci_config_snapshot(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 256]> {
+    read_pci_config_rb(seg, bus, dev, fun)
+        .or_else(|| read_pci_config_pciio(seg, bus, dev, fun))
+}
+
 /// Snapshot the root bridge's own 256-byte PCI config space (00:00.0).
 /// `_CRS` support methods read PXSZ/PM* fields from this config; the
 /// snapshot is read-only. PciRootBridgeIo is preferred; a direct PciIo
 /// handle for segment:00:00.0 is the fallback.
 fn read_root_bridge_config(seg: usize) -> Option<[u8; 256]> {
-    let (cfg, via) = if let Some(cfg) = read_root_bridge_config_rb(seg) {
+    let (cfg, via) = if let Some(cfg) = read_pci_config_rb(seg, 0, 0, 0) {
         (cfg, "PciRootBridgeIo")
+    } else if let Some(cfg) = read_pci_config_pciio(seg, 0, 0, 0) {
+        (cfg, "PciIo")
     } else {
-        let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
-            Ok(h) => h,
-            Err(_) => return None,
-        };
-        let mut found = None;
-        for handle in handles.iter() {
-            let proto = unsafe {
-                boot::open_protocol::<PciIo>(
-                    OpenProtocolParams {
-                        handle: *handle,
-                        agent: boot::image_handle(),
-                        controller: None,
-                    },
-                    OpenProtocolAttributes::GetProtocol,
-                )
-            };
-            let Ok(pci) = proto else { continue };
-            if pci.get_location() != Some((seg, 0, 0, 0)) {
-                continue;
-            }
-            let mut cfg = [0u8; 256];
-            let mut off = 0u32;
-            while off < 256 {
-                let v = pci.config_read_u32(off);
-                cfg[off as usize..off as usize + 4].copy_from_slice(&v.to_le_bytes());
-                off += 4;
-            }
-            found = Some(cfg);
-            break;
-        }
-        (found?, "PciIo")
+        return None;
     };
     let d60 = u32::from_le_bytes([cfg[0x60], cfg[0x61], cfg[0x62], cfg[0x63]]);
     if !crate::ultrafast() {
@@ -926,9 +964,15 @@ fn crs_hint_detail(seg: usize, bus: u8) -> CrsHint {
     let memmap = snapshot_memmap();
     let cfg = read_root_bridge_config(seg);
     let have_cfg = cfg.is_some();
+    let mut pci_cfgs: BTreeMap<(u8, u8, u8), Option<[u8; 256]>> = BTreeMap::new();
+    if let Some(c) = cfg {
+        pci_cfgs.insert((0, 0, 0), Some(c));
+    }
     let mut host = EfiCrsHost {
-        pci_cfg: cfg,
+        seg,
+        pci_cfgs,
         readable: &memmap.readable,
+        mmio: &memmap.mmio,
         bytes_read: 0,
     };
     let refs: Vec<&[u8]> = tables.iter().map(|t| t.as_slice()).collect();

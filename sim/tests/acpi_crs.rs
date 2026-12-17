@@ -815,12 +815,16 @@ fn pci_config_root_without_adr_defaults_to_00_00_0() {
 #[test]
 fn caret_parent_prefix_is_resolved_for_methods_and_names() {
     // Scope(\_SB) { Device(PCI0) { Name(_HID,...);
-    //   Name(^TMPL, Buffer(good));
-    //   Method(^ROOT, 0) { Return(TMPL) }
-    //   Method(_CRS, 0) { Return(^ROOT()) } } }
-    // Both the definition paths (`^ROOT`, `^TMPL`) and the `^ROOT` call
-    // resolve one scope up to \_SB; ROOT's body scope is \_SB (parent of
-    // its resolved path), where relative TMPL finds \_SB.TMPL.
+    //   Name(^TMPL, Buffer(good));         // resolves to \_SB.TMPL
+    //   Method(^ROOT, 0) { Return(^TMPL) } // \_SB.ROOT; body scope is
+    //                                       // the method node, so `^TMPL`
+    //                                       // pops to \_SB and finds TMPL
+    //   Method(_CRS, 0) { Return(^^ROOT()) } // method node is
+    //                                       // \_SB.PCI0._CRS -> ^^ pops
+    //                                       // two to \_SB and calls ROOT
+    // } }
+    // Verified against iasl 20251212: within a method body `^`/`^^` are
+    // relative to the method node itself, not its parent object.
     let mut dev = root_hid();
     dev.extend(name_op(
         &[0x5E, b'T', b'M', b'P', b'L'],
@@ -829,12 +833,12 @@ fn caret_parent_prefix_is_resolved_for_methods_and_names() {
     dev.extend(method_op(
         &[0x5E, b'R', b'O', b'O', b'T'],
         0,
-        &return_expr(b"TMPL"),
+        &return_expr(&[0x5E, b'T', b'M', b'P', b'L']),
     ));
     dev.extend(method_op(
         b"_CRS",
         0,
-        &return_expr(&[0x5E, b'R', b'O', b'O', b'T']),
+        &return_expr(&[0x5E, 0x5E, b'R', b'O', b'O', b'T']),
     ));
     let table = table(&scope_op(b"_SB_", &device_op(b"PCI0", &dev)));
     let mut host = FakeHost::new();
@@ -1025,6 +1029,379 @@ fn wide_fields_do_not_reject_the_field_list_and_fail_only_when_used() {
         .expect_err("wide field reference must fail supported-width check");
     let m = eval_err_msg(err);
     assert!(m.contains("wider than 64"), "got {m}");
+}
+
+// ---------------------------------------------------------------------------
+// Extended AML subset regressions (server DSDT shapes)
+// ---------------------------------------------------------------------------
+
+fn buffer_op_sized(size: u64, data: &[u8]) -> Vec<u8> {
+    let mut inner = int_const(size);
+    inner.extend_from_slice(data);
+    let mut v = vec![0x11];
+    v.extend(pkg(inner.len()));
+    v.extend(inner);
+    v
+}
+
+fn package_op(elems: &[Vec<u8>]) -> Vec<u8> {
+    let mut inner = vec![elems.len() as u8];
+    for e in elems {
+        inner.extend_from_slice(e);
+    }
+    let mut v = vec![0x12];
+    v.extend(pkg(inner.len()));
+    v.extend(inner);
+    v
+}
+
+fn var_package_op(count: &[u8], elems: &[Vec<u8>]) -> Vec<u8> {
+    let mut inner = count.to_vec();
+    for e in elems {
+        inner.extend_from_slice(e);
+    }
+    let mut v = vec![0x13];
+    v.extend(pkg(inner.len()));
+    v.extend(inner);
+    v
+}
+
+fn store_to_name(src: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut v = vec![0x70];
+    v.extend_from_slice(src);
+    v.extend_from_slice(name);
+    v
+}
+
+fn create_field_op(kind: u8, src: &[u8], off: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut v = vec![kind];
+    v.extend_from_slice(src);
+    v.extend_from_slice(off);
+    v.extend_from_slice(name);
+    v
+}
+
+fn index_expr(src: &[u8], idx: &[u8]) -> Vec<u8> {
+    let mut v = vec![0x88];
+    v.extend_from_slice(src);
+    v.extend_from_slice(idx);
+    v.push(0x00); // Null target; reference stays on the operand stack
+    v
+}
+
+fn deref_expr(e: &[u8]) -> Vec<u8> {
+    let mut v = vec![0x83];
+    v.extend_from_slice(e);
+    v
+}
+
+fn eq_expr(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut v = vec![0x93];
+    v.extend_from_slice(a);
+    v.extend_from_slice(b);
+    v
+}
+
+fn binary_assign(op: u8, a: &[u8], b: &[u8], target: u8) -> Vec<u8> {
+    let mut v = vec![op];
+    v.extend_from_slice(a);
+    v.extend_from_slice(b);
+    v.push(target);
+    v
+}
+
+fn if_not_return(cond: &[u8], ret: &[u8]) -> Vec<u8> {
+    let mut body = vec![0x92]; // LNot(cond)
+    body.extend_from_slice(cond);
+    body.extend(return_expr(ret));
+    let mut out = vec![0xA0];
+    out.extend(pkg(body.len()));
+    out.extend(body);
+    out
+}
+
+fn if_then_terms(cond: &[u8], terms: &[u8]) -> Vec<u8> {
+    let mut body = cond.to_vec();
+    body.extend_from_slice(terms);
+    let mut out = vec![0xA0];
+    out.extend(pkg(body.len()));
+    out.extend(body);
+    out
+}
+
+fn if_cond_return(cond: &[u8], then_expr: &[u8], else_expr: &[u8]) -> Vec<u8> {
+    let mut body = cond.to_vec();
+    body.extend(return_expr(then_expr));
+    let mut out = vec![0xA0];
+    out.extend(pkg(body.len()));
+    out.extend(body);
+    out.push(0xA1);
+    let e = return_expr(else_expr);
+    out.extend(pkg(e.len()));
+    out.extend(e);
+    out
+}
+
+fn while_op(pred: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut inner = pred.to_vec();
+    inner.extend_from_slice(body);
+    let mut out = vec![0xA2];
+    out.extend(pkg(inner.len()));
+    out.extend(inner);
+    out
+}
+
+#[test]
+fn buffer_zero_fill_store_to_buffer_package_index_derefof_and_while() {
+    let mut extra = Vec::new();
+    extra.extend(name_op(b"BUF0", &buffer_op_sized(7, &[])));
+    extra.extend(name_op(
+        b"PKG0",
+        &package_op(&[int_const(4), int_const(16), int_const(32)]),
+    ));
+
+    let mut body = Vec::new();
+    body.extend(create_field_op(0x8C, b"BUF0", &int_const(6), b"BREG"));
+    body.extend(create_field_op(0x8A, b"BUF0", &int_const(0), b"DWRD"));
+    // Integer Store into an existing Buffer writes little-endian bytes
+    // and zero-fills the remainder (AMI/Insyde EROM PAMB = PAMS shape).
+    body.extend(store_to_name(&int_const(0x1122_3344), b"BUF0"));
+    body.extend(store_to_name(&int_const(0x5A), b"BREG"));
+    body.extend(if_not_return(
+        &eq_expr(&deref_expr(&index_expr(b"BUF0", &int_const(0))), &int_const(0x44)),
+        &bad_buffer(),
+    ));
+    body.extend(if_not_return(
+        &eq_expr(&deref_expr(&index_expr(b"BUF0", &int_const(6))), &int_const(0x5A)),
+        &bad_buffer(),
+    ));
+    body.extend(if_not_return(
+        &eq_expr(b"DWRD", &int_const(0x1122_3344)),
+        &bad_buffer(),
+    ));
+    body.extend(if_not_return(
+        &eq_expr(&deref_expr(&index_expr(b"PKG0", &int_const(1))), &int_const(0x10)),
+        &bad_buffer(),
+    ));
+
+    // Local0 = 0 (index), Local1 = 0 (sum); while Local0 < 3: sum += PKG0[i++]
+    body.extend(store_expr(&int_const(0), 0x60));
+    body.extend(store_expr(&int_const(0), 0x61));
+    let mut lb = Vec::new();
+    lb.extend(binary_assign(
+        0x72,
+        &[0x61],
+        &deref_expr(&index_expr(b"PKG0", &[0x60])),
+        0x61,
+    ));
+    lb.extend([0x75, 0x60]);
+    let mut pred = vec![0x95, 0x60];
+    pred.extend(int_const(3));
+    body.extend(while_op(&pred, &lb));
+    body.extend(if_not_return(
+        &eq_expr(&[0x61], &int_const(0x34)),
+        &bad_buffer(),
+    ));
+    body.extend(return_expr(&good_buffer()));
+
+    let table = root_device_table(&extra, &body);
+    let mut host = FakeHost::new();
+    let eval = evaluate_root_crs(&[table.as_slice()], 0, &mut host, None)
+        .expect("EROM-style Buffer/Package/Index/While evaluation");
+    assert_eq!(
+        high_memory_window(&eval.resources),
+        Some(Window::from_start_len(GOOD_BASE, HIGH_LEN).unwrap())
+    );
+}
+
+#[test]
+fn varpackage_evaluates_count_expression_and_elements() {
+    let extra = name_op(
+        b"VPKG",
+        &var_package_op(&int_const(2), &[int_const(0xAA), int_const(0xBB)]),
+    );
+    let mut body = Vec::new();
+    body.extend(if_not_return(
+        &eq_expr(&deref_expr(&index_expr(b"VPKG", &int_const(1))), &int_const(0xBB)),
+        &bad_buffer(),
+    ));
+    body.extend(return_expr(&good_buffer()));
+    let table = root_device_table(&extra, &body);
+    let mut host = FakeHost::new();
+    evaluate_root_crs(&[table.as_slice()], 0, &mut host, None)
+        .expect("VarPackage evaluation");
+}
+
+#[test]
+fn while_break_and_continue_propagate_through_if() {
+    let mut body = Vec::new();
+    body.extend(store_expr(&int_const(0), 0x60));
+    body.extend(store_expr(&int_const(0), 0x61));
+    let mut lb = Vec::new();
+    lb.extend([0x75, 0x60]); // Local0++
+    lb.extend(if_then_terms(&eq_expr(&[0x60], &int_const(2)), &[0x9F]));
+    lb.extend(if_then_terms(&eq_expr(&[0x60], &int_const(4)), &[0xA5]));
+    lb.extend(binary_assign(0x72, &[0x61], &[0x60], 0x61));
+    let mut pred = vec![0x95, 0x60];
+    pred.extend(int_const(5));
+    body.extend(while_op(&pred, &lb));
+    body.extend(if_not_return(&eq_expr(&[0x60], &int_const(4)), &bad_buffer()));
+    body.extend(if_not_return(&eq_expr(&[0x61], &int_const(4)), &bad_buffer()));
+    body.extend(return_expr(&good_buffer()));
+    let table = root_device_table(&[], &body);
+    let mut host = FakeHost::new();
+    evaluate_root_crs(&[table.as_slice()], 0, &mut host, None)
+        .expect("While/Break/Continue");
+}
+
+#[test]
+fn divide_concatenate_hexstring_tointeger_and_condrefof() {
+    let extra = name_op(b"ZZZZ", &int_const(1));
+    let mut body = Vec::new();
+    // Local0 = ToInteger(ToHexString(0x1F)) == 31
+    let mut hex = vec![0x98];
+    hex.extend(int_const(0x1F));
+    hex.push(0x00);
+    let mut toint = vec![0x99];
+    toint.extend(hex);
+    toint.push(0x00);
+    body.extend(store_expr(&toint, 0x60));
+    // Divide(33, 5, Local1 remainder, Local2 quotient) -> 3 / 6
+    body.push(0x78);
+    body.extend(int_const(33));
+    body.extend(int_const(5));
+    body.push(0x61);
+    body.push(0x62);
+    // Concatenate("ab", "cd", Local3); Local4 = SizeOf(Local3) == 4
+    let mut concat = vec![0x73];
+    concat.extend_from_slice(&[0x0D, b'a', b'b', 0x00]);
+    concat.extend_from_slice(&[0x0D, b'c', b'd', 0x00]);
+    concat.push(0x00); // Concatenate's own Null target
+    body.extend(store_expr(&concat, 0x63));
+    body.extend(store_expr(&[0x87, 0x63], 0x64));
+    // CondRefOf finds \PCI0.ZZZZ and not \PCI0.NOPE.
+    let mut found = vec![0x5B, 0x12, 0x5C, 0x2E];
+    found.extend_from_slice(b"PCI0");
+    found.extend_from_slice(b"ZZZZ");
+    found.push(0x00);
+    body.extend(if_not_return(&found, &bad_buffer()));
+    let mut missing = vec![0x5B, 0x12, 0x5C, 0x2E];
+    missing.extend_from_slice(b"PCI0");
+    missing.extend_from_slice(b"NOPE");
+    missing.push(0x00);
+    let mut not_missing = vec![0x92];
+    not_missing.extend(missing);
+    body.extend(if_not_return(&not_missing, &bad_buffer()));
+
+    for (local, value) in [(0x60u8, 31u64), (0x61, 3), (0x62, 6), (0x64, 4)] {
+        body.extend(if_not_return(
+            &eq_expr(&[local], &int_const(value)),
+            &bad_buffer(),
+        ));
+    }
+    body.extend(return_expr(&good_buffer()));
+    let table = root_device_table(&extra, &body);
+    let mut host = FakeHost::new();
+    if let Err(e) = evaluate_root_crs(&[table.as_slice()], 0, &mut host, None) {
+        panic!("Divide/Concatenate/ToHexString/ToInteger/CondRefOf: {e:?} / {e}");
+    }
+}
+
+#[test]
+fn operation_region_name_bounds_are_evaluated() {
+    // OperationRegion operands are TermArgs (not only literal opcodes):
+    // real laptop DSDTs use `OperationRegion(SANV, SystemMemory, SANB, SANL)`
+    // with SANB/SANL defined as Name objects. Resolve both lazily and verify
+    // the field read reaches the declared SystemMemory address.
+    let mut extra = name_op(b"RBAS", &int_const(0x8000_0000));
+    extra.extend(name_op(b"RLEN", &int_const(0x1000)));
+    extra.extend(op_region(b"REGN", 0, b"RBAS", b"RLEN"));
+    extra.extend(field_op(b"REGN", &field_entry_named(b"VAL0", 64)));
+    let body = if_cond_return(
+        &eq_expr(b"VAL0", &int_const(GOOD_BASE)),
+        &good_buffer(),
+        &bad_buffer(),
+    );
+    let table = root_device_table(&extra, &body);
+    let mut host = FakeHost::new();
+    host.write_mem(0x8000_0000, &GOOD_BASE.to_le_bytes());
+    let eval = evaluate_root_crs(&[table.as_slice()], 0, &mut host, None)
+        .expect("name-based OperationRegion bounds");
+    assert!(eval.template_clean);
+    assert_eq!(high_memory_window(&eval.resources).unwrap().start, GOOD_BASE);
+}
+
+#[test]
+fn nested_device_field_after_degraded_container_walk_uses_bbn_bus() {
+    // Scope(\_SB) { Device(PCI0) { _HID PNP0A08; Method(_BBN) -> 5;
+    //   Mutex + an unknown ext-op degrade the strict container walk;
+    //   Device(D180) { _ADR 0x00120003; OperationRegion PCI_Config CFG_ }
+    //   Method(_CRS) { If (^D180.VGAE == 0x5a) Return(good) Return(bad) }
+    // } }
+    // `^` inside _CRS is relative to method node \_SB.PCI0._CRS, so it
+    // resolves to \_SB.PCI0.D180.VGAE. PCI_Config bus 5 comes from _BBN.
+    let mut d180 = name_op(b"_ADR", &dword_const(0x0012_0003));
+    d180.extend(op_region(b"CFG_", 2, &int_const(0), &int_const(0x100)));
+    let mut fields = field_entry_reserved(0x80 * 8);
+    fields.extend(field_entry_named(b"VGAE", 8));
+    d180.extend(field_op(b"CFG_", &fields));
+
+    let mut dev = root_hid();
+    dev.extend(method_op(b"_BBN", 0, &return_expr(&int_const(5))));
+    dev.extend(name_op(b"_STA", &int_const(0x0F)));
+    dev.extend([0x5B, 0x01, b'S', b'M', b'N', b'X', 0x00]); // Mutex
+    dev.extend([0x5B, 0x7F]); // unknown ext op -> strict container degrade
+    dev.extend(device_op(b"D180", &d180));
+    let mut path = vec![0x5E, 0x2E];
+    path.extend_from_slice(b"D180");
+    path.extend_from_slice(b"VGAE");
+    let cond = eq_expr(&path, &int_const(0x5A));
+    let body = if_cond_return(&cond, &good_buffer(), &bad_buffer());
+    dev.extend(method_op(b"_CRS", 0, &body));
+    let table = table(&scope_op(b"_SB_", &device_op(b"PCI0", &dev)));
+
+    let mut host = FakeHost::with_bdf((5, 0x12, 3));
+    host.write_cfg(0x80, &[0x5A]);
+    let eval = evaluate_root_crs(&[table.as_slice()], 0, &mut host, None)
+        .expect("nested Device field with degraded container recovery");
+    assert_eq!(eval.root_path, vec!["_SB_", "PCI0"]);
+    assert_eq!(high_memory_window(&eval.resources).unwrap().start, GOOD_BASE);
+}
+
+#[test]
+fn disabled_root_sta_is_skipped_and_non_bus_error_is_preserved() {
+    // Two covering roots; A000 is disabled (_STA=0) and must be skipped.
+    let mut sb = Vec::new();
+    for (dev, sta) in [(&b"A000"[..], 0u64), (&b"B000"[..], 0x0F)] {
+        let mut d = root_hid();
+        d.extend(name_op(b"_STA", &int_const(sta)));
+        d.extend(name_op(b"_CRS", &buffer_op(&good_template())));
+        sb.extend(device_op(dev, &d));
+    }
+    let tbl = table(&scope_op(b"_SB_", &sb));
+    let mut host = FakeHost::new();
+    let eval = evaluate_root_crs(&[tbl.as_slice()], 0, &mut host, None)
+        .expect("disabled root skipped");
+    assert_eq!(eval.root_path, vec!["_SB_", "B000"]);
+
+    // A000 has a real evaluation error; B000 only misses its bus range.
+    // The real error must be preserved instead of masked by the last root.
+    let mut sb = Vec::new();
+    let mut a = root_hid();
+    a.extend(name_op(b"_CRS", &int_const(2)));
+    sb.extend(device_op(b"A000", &a));
+    let mut b = root_hid();
+    b.extend(name_op(
+        b"_CRS",
+        &buffer_op(&template_with(&[bus_desc(8, 8)])),
+    ));
+    sb.extend(device_op(b"B000", &b));
+    let tbl = table(&scope_op(b"_SB_", &sb));
+    let err = evaluate_root_crs(&[tbl.as_slice()], 0, &mut host, None)
+        .expect_err("both roots fail");
+    let msg = eval_err_msg(err);
+    assert!(msg.contains("not a buffer"), "got {msg}");
+    assert!(!msg.contains("bus range"), "got {msg}");
 }
 
 // ---------------------------------------------------------------------------

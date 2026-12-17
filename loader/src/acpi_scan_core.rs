@@ -30,6 +30,7 @@
 //! the GPU BDF anchor for classification and the whole-table SHA-256 pin
 //! for patching; a missing anchor refuses (§1.5 spirit, fail-closed).
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::ToString;
 use alloc::string::String;
@@ -44,9 +45,9 @@ pub use acpi_call_core::MethodCallSite;
 // Caps - every unbounded shape gets one; exceeding is a refusal, not a
 // heuristic.
 // ---------------------------------------------------------------------------
-pub const MAX_CONTAINERS: usize = 2048;
-pub const MAX_RAW_CONTAINERS: usize = 32768; // 16x headroom for large multi-GPU servers
-pub const MAX_METHODS: usize = 8192;
+pub const MAX_CONTAINERS: usize = 8192;
+pub const MAX_RAW_CONTAINERS: usize = 65536; // 32x headroom for large multi-GPU servers
+pub const MAX_METHODS: usize = 65536;
 pub const MAX_ADR_ENTRIES: usize = 256;
 /// Raw NameOp constant scan cap (Q60): a malformed 1 MiB table can pack
 /// thousands of NameSeg+Dword shapes; refuse instead of unbounded alloc.
@@ -359,7 +360,13 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                         if lenient { off += 1; continue; }
                         break;
                     };
-                    off = off + 2 + length;
+                    let stop = off + 2 + length;
+                    if stop > end {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    }
+                    off = stop;
                 }
             } else if sub == EXT_DATAREGION {
                 let Some((_, nlen)) = parse_name(b, off + 2) else {
@@ -368,6 +375,21 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                     break;
                 };
                 off = off + 2 + nlen;
+            } else if sub == 0x01 || sub == 0x02 {
+                // Mutex(NameString, SyncFlags) / Event(NameString)
+                let Some((_, nlen)) = parse_name(b, off + 2) else {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                };
+                let extra = if sub == 0x01 { 1 } else { 0 };
+                let stop = off + 2 + nlen + extra;
+                if stop > end {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                }
+                off = stop;
             } else {
                 degraded = true;
                 if lenient { off += 1; continue; }
@@ -628,8 +650,9 @@ struct MethodScanState {
     /// package spans, container/definition headers, Buffer/Package/String
     /// payloads, Field/IndexField/BankField payloads, skipped conditional
     /// predicates) - the raw fallback scan must never accept a fake 0x14
-    /// inside any of them.
-    opaque: Vec<(usize, usize)>,
+    /// inside any of them. Stored as sorted, merged disjoint intervals so
+    /// large server DSDTs do not hit a linear-scan/count cap.
+    opaque: OpaqueRanges,
     /// Conservative final-NameSeg -> argc map for expression skipping
     /// (External MethodObj declarations + Method definitions seen so far).
     arities: Vec<(String, u8)>,
@@ -743,24 +766,77 @@ fn seed_external_arities(b: &[u8], st: &mut MethodScanState) {
     }
 }
 
-const MAX_OPAQUE_RANGES: usize = 16384;
+const MAX_OPAQUE_RANGES: usize = 262_144;
 
-fn push_opaque(st: &mut MethodScanState, start: usize, end: usize) {
-    if start < end {
-        if st.opaque.len() < MAX_OPAQUE_RANGES {
-            st.opaque.push((start, end));
-        } else {
-            st.opaque_truncated = true;
+type OpaqueRanges = BTreeMap<usize, usize>;
+
+/// Insert [start, end) into the sorted, merged opaque-interval set.
+/// Adjacent/overlapping intervals are coalesced so the cap tracks disjoint
+/// data spans rather than raw pushes. `BTreeMap` keeps lookups O(log n)
+/// instead of the old linear scan over every recorded span.
+fn opaque_insert(
+    ranges: &mut OpaqueRanges,
+    truncated: &mut bool,
+    start: usize,
+    end: usize,
+) {
+    if start >= end {
+        return;
+    }
+    let mut s = start;
+    let mut e = end;
+    if let Some((&ps, &pe)) = ranges.range(..=s).next_back() {
+        if pe >= s {
+            s = ps;
+            if pe > e {
+                e = pe;
+            }
+            ranges.remove(&ps);
         }
     }
+    loop {
+        let next = ranges.range(s..).next().map(|(&k, &v)| (k, v));
+        match next {
+            Some((k, v)) if k <= e => {
+                ranges.remove(&k);
+                if v > e {
+                    e = v;
+                }
+            }
+            _ => break,
+        }
+    }
+    if ranges.len() >= MAX_OPAQUE_RANGES {
+        *truncated = true;
+        return;
+    }
+    ranges.insert(s, e);
 }
 
-fn is_opaque(off: usize, opaque: &[(usize, usize)]) -> bool {
-    opaque.iter().any(|&(s, e)| s <= off && off < e)
+fn push_opaque(st: &mut MethodScanState, start: usize, end: usize) {
+    opaque_insert(&mut st.opaque, &mut st.opaque_truncated, start, end);
 }
 
-fn overlaps_opaque(start: usize, end: usize, opaque: &[(usize, usize)]) -> bool {
-    opaque.iter().any(|&(s, e)| start < e && s < end)
+fn is_opaque(off: usize, opaque: &OpaqueRanges) -> bool {
+    opaque
+        .range(..=off)
+        .next_back()
+        .is_some_and(|(_, &e)| off < e)
+}
+
+fn overlaps_opaque(start: usize, end: usize, opaque: &OpaqueRanges) -> bool {
+    if start >= end {
+        return false;
+    }
+    if let Some((_, &e)) = opaque.range(..=start).next_back() {
+        if e > start {
+            return true;
+        }
+    }
+    opaque
+        .range(start..)
+        .next()
+        .is_some_and(|(&s, _)| s < end)
 }
 
 /// `skip_term_arg` twin that records Buffer/Package/String payload spans as
@@ -875,18 +951,12 @@ fn capture_name_const_values(
 }
 
 fn opaque_range_push(
-    opaque: &mut Vec<(usize, usize)>,
+    opaque: &mut OpaqueRanges,
     truncated: &mut bool,
     start: usize,
     end: usize,
 ) {
-    if start < end {
-        if opaque.len() < MAX_OPAQUE_RANGES {
-            opaque.push((start, end));
-        } else {
-            *truncated = true;
-        }
-    }
+    opaque_insert(opaque, truncated, start, end);
 }
 
 /// TermArg/expression skipper used to find the predicate boundary of
@@ -898,7 +968,7 @@ fn opaque_range_push(
 struct ExprSkip<'a, 'b> {
     b: &'a [u8],
     arities: &'b [(String, u8)],
-    opaque: &'b mut Vec<(usize, usize)>,
+    opaque: &'b mut OpaqueRanges,
     opaque_truncated: &'b mut bool,
     pos: usize,
 }
@@ -1335,7 +1405,7 @@ fn skip_expr_marked(
     off: usize,
     limit: usize,
     arities: &[(String, u8)],
-    opaque: &mut Vec<(usize, usize)>,
+    opaque: &mut OpaqueRanges,
     opaque_truncated: &mut bool,
 ) -> Option<usize> {
     if off >= limit {
@@ -1703,8 +1773,6 @@ fn walk_method_defs(
                 if lenient { off += 1; continue; }
                 break;
             }
-            let opaque_before = st.opaque.len();
-            let opaque_trunc_before = st.opaque_truncated;
             let pred = skip_expr_marked(
                 b,
                 p,
@@ -1724,8 +1792,8 @@ fn walk_method_defs(
                     // Predicate not structurally skippable: treat the whole
                     // conditional package as opaque (no method discovery
                     // inside it) instead of raw-scanning its predicate bytes.
-                    st.opaque.truncate(opaque_before);
-                    st.opaque_truncated = opaque_trunc_before;
+                    // Any partial ranges recorded by the failed skip are
+                    // inside [off, stop) and coalesce into this full span.
                     push_opaque(st, off, stop);
                     degraded = true;
                 }
@@ -1802,7 +1870,7 @@ pub(super) fn scan_methods_checked(
         out: Vec::new(),
         truncated: false,
         opaque_truncated: false,
-        opaque: Vec::new(),
+        opaque: OpaqueRanges::new(),
         arities: Vec::new(),
         data_segs: Vec::new(),
         named: Vec::new(),
@@ -1873,8 +1941,12 @@ pub(super) fn scan_methods_checked(
 
 pub struct TableScan {
     pub buf: Vec<u8>,
-    /// strict + tail containers (walk order = file order)
+    /// strict + tail containers, sorted by start offset for binary search
     pub containers: Vec<Container>,
+    /// Parent index parallel to `containers` (proper nesting), enabling
+    /// O(depth) chain reconstruction instead of scanning every container
+    /// per query on multi-megabyte server DSDTs.
+    container_parents: Vec<Option<usize>>,
     raw_objs: Vec<Container>,
     raw_bad: Vec<bool>,
     pub methods: Vec<Method>,
@@ -1919,17 +1991,45 @@ impl TableScan {
         if hdr_len != buf.len() {
             return Err(ScanError::Degrade("table header length != buffer length"));
         }
-        let mut containers = Vec::new();
-        let degraded = walk_containers(&buf, 36, buf.len(), 0, false, &mut containers);
-        if degraded {
-            let tail_start = containers.last().map(|c| c.end).unwrap_or(36);
-            if tail_start < buf.len() {
-                // tail containers merge straight into `containers` - no
-                // separate field (the old one was never read).
-                let mut tail = Vec::new();
-                walk_containers(&buf, tail_start, buf.len(), 0, true, &mut tail);
-                containers.extend(tail.iter().cloned());
+        let mut strict_containers = Vec::new();
+        let degraded = walk_containers(&buf, 36, buf.len(), 0, false, &mut strict_containers);
+        let mut containers = if degraded {
+            // The old tail-only resync started after the last recorded
+            // container, losing nested Devices inside the container whose
+            // walk degraded (e.g. R7515 PC00 -> D180 after a Mutex). Run a
+            // full lenient pass and merge by opcode offset, preferring the
+            // strict entries.
+            let mut by_off: BTreeMap<usize, Container> = BTreeMap::new();
+            for c in strict_containers {
+                by_off.entry(c.op_off).or_insert(c);
             }
+            let mut tail = Vec::new();
+            walk_containers(&buf, 36, buf.len(), 0, true, &mut tail);
+            for c in tail {
+                by_off.entry(c.op_off).or_insert(c);
+            }
+            by_off.into_values().collect()
+        } else {
+            strict_containers
+        };
+        containers.sort_by(|a, b| {
+            a.start
+                .cmp(&b.start)
+                .then_with(|| b.end.cmp(&a.end))
+                .then_with(|| a.op_off.cmp(&b.op_off))
+        });
+        let mut container_parents: Vec<Option<usize>> = vec![None; containers.len()];
+        let mut stack: Vec<usize> = Vec::new();
+        for i in 0..containers.len() {
+            while let Some(&top) = stack.last() {
+                let p = &containers[top];
+                if p.start <= containers[i].start && containers[i].end <= p.end {
+                    break;
+                }
+                stack.pop();
+            }
+            container_parents[i] = stack.last().copied();
+            stack.push(i);
         }
         let raw_objs = raw_containers(&buf);
         let raw_bad = mark_bad(&raw_objs);
@@ -1938,6 +2038,7 @@ impl TableScan {
         let mut scan = TableScan {
             buf,
             containers,
+            container_parents,
             raw_objs,
             raw_bad,
             methods,
@@ -1963,19 +2064,32 @@ impl TableScan {
         Ok(scan)
     }
 
+    /// Index into `containers` for the innermost container covering `off`.
+    /// Containers are sorted by start offset; parent links resolve the
+    /// nested/gap cases in O(log n + depth).
+    fn container_index_of(&self, off: usize) -> Option<usize> {
+        let i = self.containers.partition_point(|c| c.start <= off);
+        if i == 0 {
+            return None;
+        }
+        let mut idx = i - 1;
+        loop {
+            let c = &self.containers[idx];
+            if off < c.end {
+                return Some(idx);
+            }
+            match self.container_parents[idx] {
+                Some(p) => idx = p,
+                None => return None,
+            }
+        }
+    }
+
     /// Innermost container containing `off`; preference Strict > Tail >
     /// Raw. Returns None when nothing covers it.
     pub fn container_of(&self, off: usize) -> Option<&Container> {
-        let mut best: Option<&Container> = None;
-        for c in &self.containers {
-            if c.start <= off && off < c.end {
-                if best.map(|b| c.start > b.start).unwrap_or(true) {
-                    best = Some(c);
-                }
-            }
-        }
-        if best.is_some() {
-            return best;
+        if let Some(i) = self.container_index_of(off) {
+            return Some(&self.containers[i]);
         }
         let mut ri: Option<usize> = None;
         for (i, c) in self.raw_objs.iter().enumerate() {
@@ -1996,43 +2110,38 @@ impl TableScan {
     /// walk (silent truncation would alias distinct scopes).
     fn chain_for_detail(&self, off: usize) -> (Vec<Container>, bool) {
         let mut chain = Vec::new();
-        let mut cur = match self.container_of(off) {
-            Some(c) => c,
-            None => return (chain, false),
-        };
         let mut truncated = false;
-        loop {
-            if chain.len() >= MAX_CHAIN {
-                truncated = true;
-                break;
-            }
-            chain.push(Container {
-                kind: cur.kind,
-                name: cur.name.clone(),
-                op_off: cur.op_off,
-                start: cur.start,
-                end: cur.end,
-                grade: cur.grade,
-            });
-            let mut nxt: Option<&Container> = None;
-            for c in &self.containers {
-                if c.op_off == cur.op_off {
-                    continue;
+        if let Some(mut i) = self.container_index_of(off) {
+            loop {
+                if chain.len() >= MAX_CHAIN {
+                    truncated = true;
+                    break;
                 }
-                if c.start <= cur.op_off && cur.op_off < c.end && c.op_off < cur.op_off {
-                    // innermost parent wins (largest start), matching the
-                    // Python classifier's `nxt.start < o.start -> replace`
-                    if nxt.map(|n| c.start > n.start).unwrap_or(true) {
-                        nxt = Some(c);
-                    }
+                chain.push(self.containers[i].clone());
+                match self.container_parents[i] {
+                    Some(p) => i = p,
+                    None => break,
                 }
             }
-            match nxt {
-                Some(n) => cur = n,
-                None => break,
+            return (chain, truncated);
+        }
+        // Raw-container fallback: preserve the old single-chain behaviour
+        // (raw forest has its own overlap filtering elsewhere).
+        let mut ri: Option<usize> = None;
+        for (i, c) in self.raw_objs.iter().enumerate() {
+            if self.raw_bad[i] {
+                continue;
+            }
+            if c.start <= off && off < c.end {
+                if ri.map(|k| c.start > self.raw_objs[k].start).unwrap_or(true) {
+                    ri = Some(i);
+                }
             }
         }
-        (chain, truncated)
+        if let Some(i) = ri {
+            chain.push(self.raw_objs[i].clone());
+        }
+        (chain, false)
     }
 
     /// Container chain innermost -> root, by repeated containment.
@@ -2552,7 +2661,7 @@ pub fn classify_checked_buses(tables: &mut [TableScan], gpu_buses: &[u16]) -> Cl
         }
         if t.opaque_truncated {
             notes.push(format!(
-                "table {i}: opaque-range cap MAX_OPAQUE_RANGES (16384) reached - classification incomplete, targeting refused"
+                "table {i}: opaque-range cap MAX_OPAQUE_RANGES ({MAX_OPAQUE_RANGES}) reached - classification incomplete, targeting refused"
             ));
             truncated = true;
         }

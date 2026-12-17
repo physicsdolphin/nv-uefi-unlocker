@@ -9,11 +9,14 @@
 //! - reuses the neighbour ACPI scanner (`TableScan` containers/methods,
 //!   full method scan, NameString/NamePath parsing);
 //! - supports the data/operations needed by resource-setting methods:
-//!   Name/Buffer/Integer, OperationRegion Field reads (SystemMemory and
-//!   PCI_Config via callbacks), Create{Byte,Word,DWord,QWord,Bit}Field,
-//!   Store, Increment/Decrement, basic arithmetic/bit/logic/comparison ops,
-//!   If/Else/Return,
-//!   and zero-or-more-argument Method calls into the same namespace;
+//!   Name/Buffer/String/Integer/Package, OperationRegion Field reads
+//!   (SystemMemory and PCI_Config via callbacks; non-literal offset/length
+//!   TermArgs such as `SANB`/`SANL` Names are evaluated lazily),
+//!   Create{Byte,Word,DWord,QWord,Bit}Field, Store, Increment/Decrement,
+//!   arithmetic/bit/logic/comparison, Divide, Concatenate, string/integer/
+//!   buffer conversions, SizeOf/Index/DerefOf/ObjectType/CondRefOf,
+//!   If/Else/While/Break/Continue/Return, and zero-or-more-argument Method
+//!   calls into the same namespace;
 //! - never writes host memory or PCI config: callbacks are read-only;
 //! - fails closed on unsupported opcodes, malformed packages, host read
 //!   errors and evaluation caps.
@@ -26,13 +29,16 @@
 //! 0x07DF) that overlays reads of the GNVS/SANV SystemMemory 16-bit OSYS
 //! field only, without modifying NVS memory.
 //!
-//! Resource/time caps: 32 tables, 1 MiB/table, 8192 methods, 16384
-//! names/fields, 4096 regions, 200k evaluation steps, depth 48, call depth
-//! 16. Namespace lookups are linear scans over those capped vectors after
-//! an indexed duplicate/ambiguity check (`BTreeMap` kind mask); host byte
-//! reads are bounded by the `CrsHost` implementation (the EFI host caps
-//! SystemMemory reads at 64 KiB and validates the UEFI memory map).
+//! Resource/time caps: 256 tables, 16 MiB/table, 65536 methods, 65536
+//! names/fields, 16384 regions, 1M evaluation steps, 1 MiB/package, depth
+//! 48, call depth 16. Namespace lookups use a `BTreeMap` path index with
+//! duplicate/ambiguity rejection; host byte reads are bounded by the
+//! `CrsHost` implementation (the EFI host caps SystemMemory reads at
+//! 64 KiB and validates the UEFI memory map). Root bridges are filtered by
+//! optional `_SEG` and `_STA` (presence/enabled), and PCI config fields
+//! resolve their BDF from the owning root bridge `_BBN`/`_ADR`.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -48,13 +54,15 @@ use reswin::desc::{parse_template_checked, MemKind, Resource};
 const MAX_TABLE: usize = 16 * 1024 * 1024;
 const MAX_TABLES: usize = 256;
 const MAX_PATH_SEGS: usize = 16;
-const MAX_METHODS: usize = 8192;
-const MAX_NAMES: usize = 16384;
-const MAX_FIELDS: usize = 16384;
-const MAX_REGIONS: usize = 4096;
-const MAX_STEPS: usize = 200_000;
+const MAX_METHODS: usize = 65536;
+const MAX_NAMES: usize = 65536;
+const MAX_FIELDS: usize = 65536;
+const MAX_REGIONS: usize = 16384;
+const MAX_STEPS: usize = 1_000_000;
 const MAX_DEPTH: usize = 48;
 const MAX_CALL_DEPTH: usize = 16;
+const MAX_BUFFER_BYTES: usize = 1024 * 1024;
+const MAX_PACKAGE_ELEMS: usize = 65536;
 
 const PNP0A03_EISA: u64 = 0x030A_D041;
 const PNP0A08_EISA: u64 = 0x080A_D041;
@@ -122,6 +130,12 @@ enum Value {
     Int(u64),
     Buf(Vec<u8>),
     Str(Vec<u8>),
+    Package(Vec<Value>),
+    /// Reference produced by `Index` and consumed by `DerefOf` (ASL
+    /// `Buf[i]` / `Pkg[i]` expressions). The element snapshot is enough for
+    /// read-only _CRS evaluation; writes through references are not used by
+    /// resource-setting methods.
+    Ref(Box<Value>),
 }
 
 impl Value {
@@ -153,8 +167,11 @@ struct NameDef {
 struct RegionDef {
     path: Vec<String>,
     space: u8,
+    table: usize,
     base: Option<u64>,
     len: Option<u64>,
+    base_pos: usize,
+    len_pos: usize,
     scope_path: Vec<String>,
 }
 
@@ -171,15 +188,23 @@ const KIND_NAME: u8 = 2;
 const KIND_REGION: u8 = 4;
 const KIND_FIELD: u8 = 8;
 
+/// Namespace index entry: kind bitmask + index into the matching kind
+/// vector. `idx` is only meaningful when exactly one kind bit is set.
+#[derive(Clone, Copy)]
+struct KindSlot {
+    mask: u8,
+    idx: usize,
+}
+
 struct Namespace {
     methods: Vec<MethodDef>,
     names: Vec<NameDef>,
     regions: Vec<RegionDef>,
     fields: Vec<FieldDef>,
-    /// Namespace path -> object-kind bitmask. ACPI objects share one
-    /// namespace; duplicate definitions or a path defined as two kinds are
-    /// ambiguous and rejected instead of first-wins.
-    kinds: BTreeMap<Vec<String>, u8>,
+    /// Namespace path -> object-kind bitmask + vector index. ACPI objects
+    /// share one namespace; duplicate definitions or a path defined as two
+    /// kinds are ambiguous and rejected instead of first-wins.
+    kinds: BTreeMap<Vec<String>, KindSlot>,
     duplicates: BTreeSet<Vec<String>>,
 }
 
@@ -189,48 +214,58 @@ impl Namespace {
         names: &[NameDef],
         regions: &[RegionDef],
         fields: &[FieldDef],
-    ) -> (BTreeMap<Vec<String>, u8>, BTreeSet<Vec<String>>) {
-        let mut kinds: BTreeMap<Vec<String>, u8> = BTreeMap::new();
+    ) -> (BTreeMap<Vec<String>, KindSlot>, BTreeSet<Vec<String>>) {
+        let mut kinds: BTreeMap<Vec<String>, KindSlot> = BTreeMap::new();
         let mut duplicates: BTreeSet<Vec<String>> = BTreeSet::new();
-        let mut add = |path: &[String], bit: u8| {
-            let e = kinds.entry(path.to_vec()).or_insert(0);
-            if *e & bit != 0 {
+        let mut add = |path: &[String], bit: u8, idx: usize| {
+            let e = kinds
+                .entry(path.to_vec())
+                .or_insert(KindSlot { mask: 0, idx });
+            if e.mask & bit != 0 {
                 duplicates.insert(path.to_vec());
+            } else if e.mask == 0 {
+                e.idx = idx;
             }
-            *e |= bit;
+            e.mask |= bit;
         };
-        for m in methods {
-            add(&m.path, KIND_METHOD);
+        for (i, m) in methods.iter().enumerate() {
+            add(&m.path, KIND_METHOD, i);
         }
-        for n in names {
-            add(&n.path, KIND_NAME);
+        for (i, n) in names.iter().enumerate() {
+            add(&n.path, KIND_NAME, i);
         }
-        for r in regions {
-            add(&r.path, KIND_REGION);
+        for (i, r) in regions.iter().enumerate() {
+            add(&r.path, KIND_REGION, i);
         }
-        for f in fields {
-            add(&f.path, KIND_FIELD);
+        for (i, f) in fields.iter().enumerate() {
+            add(&f.path, KIND_FIELD, i);
         }
         (kinds, duplicates)
     }
 
-    fn unique_mask(&self, path: &[String]) -> Result<u8, CrsError> {
+    fn unique_slot(&self, path: &[String]) -> Result<Option<KindSlot>, CrsError> {
         if self.duplicates.contains(path) {
             return Err(bad("duplicate namespace definition"));
         }
-        let mask = self.kinds.get(path).copied().unwrap_or(0);
-        if mask.count_ones() > 1 {
+        let Some(slot) = self.kinds.get(path).copied() else {
+            return Ok(None);
+        };
+        if slot.mask.count_ones() > 1 {
             return Err(bad("ambiguous namespace object kind"));
         }
-        Ok(mask)
+        Ok(Some(slot))
+    }
+
+    fn unique_mask(&self, path: &[String]) -> Result<u8, CrsError> {
+        Ok(self.unique_slot(path)?.map(|s| s.mask).unwrap_or(0))
     }
 
     fn find_method(&self, path: &[String]) -> Result<Option<MethodDef>, CrsError> {
-        let mask = self.unique_mask(path)?;
-        if mask & KIND_METHOD == 0 {
-            return Ok(None);
+        let slot = self.unique_slot(path)?;
+        match slot {
+            Some(s) if s.mask & KIND_METHOD != 0 => Ok(self.methods.get(s.idx).cloned()),
+            _ => Ok(None),
         }
-        Ok(self.methods.iter().find(|m| m.path == path).cloned())
     }
 
     fn has_name(&self, path: &[String]) -> Result<bool, CrsError> {
@@ -238,11 +273,11 @@ impl Namespace {
     }
 
     fn find_name(&self, path: &[String]) -> Result<Option<NameDef>, CrsError> {
-        let mask = self.unique_mask(path)?;
-        if mask & KIND_NAME == 0 {
-            return Ok(None);
+        let slot = self.unique_slot(path)?;
+        match slot {
+            Some(s) if s.mask & KIND_NAME != 0 => Ok(self.names.get(s.idx).cloned()),
+            _ => Ok(None),
         }
-        Ok(self.names.iter().find(|n| n.path == path).cloned())
     }
 
     fn has_field(&self, path: &[String]) -> Result<bool, CrsError> {
@@ -250,19 +285,19 @@ impl Namespace {
     }
 
     fn find_field(&self, path: &[String]) -> Result<Option<FieldDef>, CrsError> {
-        let mask = self.unique_mask(path)?;
-        if mask & KIND_FIELD == 0 {
-            return Ok(None);
+        let slot = self.unique_slot(path)?;
+        match slot {
+            Some(s) if s.mask & KIND_FIELD != 0 => Ok(self.fields.get(s.idx).cloned()),
+            _ => Ok(None),
         }
-        Ok(self.fields.iter().find(|f| f.path == path).cloned())
     }
 
     fn find_region(&self, candidates: &[Vec<String>]) -> Result<Option<RegionDef>, CrsError> {
         for c in candidates {
-            let mask = self.unique_mask(c)?;
-            if mask & KIND_REGION != 0 {
-                if let Some(r) = self.regions.iter().find(|r| r.path == *c) {
-                    return Ok(Some(r.clone()));
+            let slot = self.unique_slot(c)?;
+            if let Some(s) = slot {
+                if s.mask & KIND_REGION != 0 {
+                    return Ok(self.regions.get(s.idx).cloned());
                 }
             }
         }
@@ -422,18 +457,12 @@ fn in_ranges(ranges: &[(usize, usize)], off: usize) -> bool {
     idx > 0 && off < ranges[idx - 1].1
 }
 
-/// Scope path at an AML offset: strict container chain first (same model
-/// as the patch scanner's `method_container_segs`), falling back to the
-/// scanner's raw-container path only when the strict walk is empty. The
-/// raw forest can contain data-byte Scope/Device false positives; using
-/// strict first keeps method names like `PCI0._CRS` at the right scope.
+/// Scope path at an AML offset: strict/tail container chain first, falling
+/// back to the scanner's raw-container path only when the strict chain is
+/// absent/raw. `scope_path_at` already encodes this preference (validated
+/// chain -> non-empty segs, else full raw chain).
 fn scope_at(scan: &TableScan, off: usize) -> Vec<String> {
-    let strict = TableScan::chain_segs(&scan.chain_for(off));
-    if strict.is_empty() {
-        scan.scope_path_at(off)
-    } else {
-        strict
-    }
+    scan.scope_path_at(off)
 }
 
 fn scan_namespace(scans: &[TableScan]) -> Result<Namespace, CrsError> {
@@ -714,8 +743,11 @@ fn scan_namespace(scans: &[TableScan]) -> Result<Namespace, CrsError> {
                 regions.push(RegionDef {
                     path,
                     space,
+                    table: ti,
                     base: const_int_at(b, off_pos),
                     len: const_int_at(b, len_pos),
+                    base_pos: off_pos,
+                    len_pos,
                     scope_path: scope,
                 });
                 region_ranges.push((off, len_end));
@@ -787,6 +819,7 @@ enum RawTarget {
 enum BufTarget {
     Global(Vec<String>),
     Local(usize),
+    FrameName(String),
 }
 
 #[derive(Clone, Debug)]
@@ -801,6 +834,9 @@ struct Frame {
     locals: [Value; 8],
     args: [Value; 7],
     created: BTreeMap<String, BufField>,
+    /// Method-local `Name(...)` objects (NameOp appears inside some
+    /// firmware control methods and lives until the invocation returns).
+    local_names: BTreeMap<String, Value>,
 }
 
 impl Frame {
@@ -810,6 +846,7 @@ impl Frame {
             locals: core::array::from_fn(|_| Value::Int(0)),
             args: core::array::from_fn(|_| Value::Int(0)),
             created: BTreeMap::new(),
+            local_names: BTreeMap::new(),
         }
     }
 }
@@ -817,6 +854,8 @@ impl Frame {
 enum Flow {
     Normal,
     Return(Value),
+    Break,
+    Continue,
 }
 
 struct Eval<'a> {
@@ -824,6 +863,10 @@ struct Eval<'a> {
     ns: Namespace,
     globals: BTreeMap<Vec<String>, Value>,
     loading: Vec<Vec<String>>,
+    /// Region paths currently resolving a non-literal base/length TermArg;
+    /// prevents a cyclic `OperationRegion` field -> bound expression ->
+    /// same-region field chain from recursing forever.
+    region_loading: Vec<Vec<String>>,
     host: &'a mut dyn CrsHost,
     osys_override: Option<u64>,
     osys_override_used: bool,
@@ -833,6 +876,99 @@ struct Eval<'a> {
 
 fn bad(e: &'static str) -> CrsError {
     CrsError::Eval(e)
+}
+
+/// AML `Store(src, dst)` when `dst` is an existing Buffer: copy/convert
+/// the source into the destination's fixed length (zero-padded/truncated).
+/// Integer sources use little-endian byte order (48-bit `PAMS` -> 7-byte
+/// PAMB in AMI/Insyde EROM helpers), matching ACPI buffer conversion.
+fn store_into_buffer(mut dst: Vec<u8>, src: &Value) -> Result<Vec<u8>, CrsError> {
+    let n = dst.len();
+    let le;
+    let bytes: &[u8] = match src {
+        Value::Buf(b) => b,
+        Value::Str(s) => s,
+        Value::Int(v) => {
+            le = v.to_le_bytes();
+            &le
+        }
+        _ => return Err(bad("unsupported store to buffer")),
+    };
+    for (i, slot) in dst.iter_mut().enumerate() {
+        *slot = bytes.get(i).copied().unwrap_or(0);
+    }
+    if dst.len() != n {
+        return Err(bad("buffer length changed"));
+    }
+    Ok(dst)
+}
+
+fn string_to_int(s: &[u8]) -> u64 {
+    let mut i = 0usize;
+    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    let mut hex = false;
+    if i + 2 <= s.len() && s[i] == b'0' && matches!(s[i + 1], b'x' | b'X') {
+        hex = true;
+        i += 2;
+    }
+    let mut v = 0u64;
+    while i < s.len() {
+        let c = s[i];
+        let d = match c {
+            b'0'..=b'9' => Some((c - b'0') as u64),
+            b'a'..=b'f' if hex => Some((c - b'a' + 10) as u64),
+            b'A'..=b'F' if hex => Some((c - b'A' + 10) as u64),
+            _ => None,
+        };
+        let Some(d) = d else { break };
+        v = v.wrapping_mul(if hex { 16 } else { 10 }).wrapping_add(d);
+        i += 1;
+    }
+    v
+}
+
+fn value_to_int(v: Value) -> Result<u64, CrsError> {
+    match v {
+        Value::Int(v) => Ok(v),
+        Value::Str(s) => Ok(string_to_int(&s)),
+        Value::Buf(b) => {
+            let mut le = [0u8; 8];
+            let n = b.len().min(8);
+            le[..n].copy_from_slice(&b[..n]);
+            Ok(u64::from_le_bytes(le))
+        }
+        Value::Ref(inner) => value_to_int(*inner),
+        _ => Err(bad("tointeger operand unsupported")),
+    }
+}
+
+fn value_to_hex_string(v: &Value) -> Result<Vec<u8>, CrsError> {
+    match v {
+        Value::Int(x) => Ok(format!("0x{:X}", x).into_bytes()),
+        Value::Buf(b) => Ok(b.iter().map(|x| *x as char).collect::<String>().into_bytes()),
+        Value::Str(s) => Ok(s.clone()),
+        Value::Ref(inner) => value_to_hex_string(inner),
+        _ => Err(bad("tohexstring operand unsupported")),
+    }
+}
+
+fn value_to_buffer(v: Value) -> Result<Vec<u8>, CrsError> {
+    match v {
+        Value::Buf(b) => Ok(b),
+        Value::Str(s) => Ok(s),
+        Value::Int(x) => Ok(x.to_le_bytes().to_vec()),
+        Value::Ref(inner) => value_to_buffer(*inner),
+        _ => Err(bad("tobuffer operand unsupported")),
+    }
+}
+
+fn deref_value(v: Value) -> Result<Value, CrsError> {
+    match v {
+        Value::Ref(inner) => Ok(*inner),
+        other => Ok(other),
+    }
 }
 
 impl<'a> Eval<'a> {
@@ -847,6 +983,7 @@ impl<'a> Eval<'a> {
             ns,
             globals: BTreeMap::new(),
             loading: Vec::new(),
+            region_loading: Vec::new(),
             host,
             osys_override,
             osys_override_used: false,
@@ -952,13 +1089,64 @@ impl<'a> Eval<'a> {
             && f.path[..f.path.len() - 1] == reg.path[..reg.path.len() - 1]
     }
 
+    fn eval_region_term(
+        &mut self,
+        table: usize,
+        scope: &[String],
+        pos: usize,
+    ) -> Result<u64, CrsError> {
+        let stop = self.scans[table].buf.len();
+        let mut frame = Frame::new(scope.to_vec());
+        let mut p = pos;
+        let v = self.eval_expr(table, &mut frame, &mut p, stop, 0)?;
+        value_to_int(v)
+    }
+
+    fn resolve_region_bounds(&mut self, reg: &RegionDef) -> Result<(u64, u64), CrsError> {
+        if let (Some(base), Some(len)) = (reg.base, reg.len) {
+            return Ok((base, len));
+        }
+        if self.region_loading.iter().any(|p| p == &reg.path) {
+            return Err(CrsError::Ctx(format!(
+                "region bound cycle: {}",
+                reg.path.join(".")
+            )));
+        }
+        self.region_loading.push(reg.path.clone());
+        let base = match reg.base {
+            Some(v) => Ok(v),
+            None => self
+                .eval_region_term(reg.table, &reg.scope_path, reg.base_pos)
+                .map_err(|e| {
+                    CrsError::Ctx(format!(
+                        "region base for {}: {:?}",
+                        reg.path.join("."),
+                        e
+                    ))
+                }),
+        };
+        let len = match reg.len {
+            Some(v) => Ok(v),
+            None => self
+                .eval_region_term(reg.table, &reg.scope_path, reg.len_pos)
+                .map_err(|e| {
+                    CrsError::Ctx(format!(
+                        "region length for {}: {:?}",
+                        reg.path.join("."),
+                        e
+                    ))
+                }),
+        };
+        self.region_loading.pop();
+        Ok((base?, len?))
+    }
+
     fn read_field(&mut self, f: &FieldDef) -> Result<Value, CrsError> {
         let reg = self
             .ns
             .find_region(&f.region_candidates)?
             .ok_or_else(|| bad("field region missing"))?;
-        let base = reg.base.ok_or_else(|| bad("region base non-constant"))?;
-        let region_len = reg.len.ok_or_else(|| bad("region length non-constant"))?;
+        let (base, region_len) = self.resolve_region_bounds(&reg)?;
         if region_len == 0 {
             return Err(bad("region length zero"));
         }
@@ -1042,11 +1230,34 @@ impl<'a> Eval<'a> {
         }
     }
 
+    fn root_bus_number(&mut self, root: &[String]) -> Result<u8, CrsError> {
+        let mut bbn_path = root.to_vec();
+        bbn_path.push("_BBN".to_string());
+        let v = if self.ns.has_name(&bbn_path)? {
+            self.get_name_value(&bbn_path)?
+        } else if let Some(m) = self.ns.find_method(&bbn_path)? {
+            if m.args != 0 {
+                return Err(bad("_BBN method expects arguments"));
+            }
+            self.call_method(&m, Vec::new())?
+        } else {
+            return Ok(0);
+        };
+        match v {
+            Value::Int(v) if v <= u8::MAX as u64 => Ok(v as u8),
+            Value::Int(_) => Err(bad("_BBN out of range")),
+            _ => Err(bad("_BBN is not an integer")),
+        }
+    }
+
     fn pci_bdf_for(&mut self, reg: &RegionDef) -> Result<(u8, u8, u8), CrsError> {
         // The ACPI PCI_Config OperationRegion is relative to its owning
         // device. Resolve _ADR (Name or zero-arg Method) in that scope;
         // only a legitimate root bridge without _ADR defaults to 00:00.0.
-        // Any evaluation error fails closed instead of guessing bus/dev/fun.
+        // Descendants inherit the bus number from the nearest enclosing
+        // root bridge's _BBN (absent = 0). Any evaluation error fails
+        // closed instead of guessing bus/dev/fun.
+        let owner_is_root = self.scope_is_root_bridge(&reg.scope_path);
         let mut adr_path = reg.scope_path.clone();
         adr_path.push("_ADR".to_string());
         let adr = if self.ns.has_name(&adr_path)? {
@@ -1062,7 +1273,7 @@ impl<'a> Eval<'a> {
                 Value::Int(v) => v,
                 _ => return Err(bad("_ADR method is not an integer")),
             }
-        } else if self.scope_is_root_bridge(&reg.scope_path) {
+        } else if owner_is_root {
             0
         } else {
             return Err(bad("PCI_Config region owner has no _ADR"));
@@ -1075,7 +1286,25 @@ impl<'a> Eval<'a> {
         if dev > 0xFF || fun > 0xFF {
             return Err(bad("_ADR device/function out of range"));
         }
-        Ok((0, dev as u8, fun as u8))
+        // A host bridge's own config space is 00:00.0; _BBN is the first
+        // bus *behind* the bridge, so it must not shift the bridge itself.
+        let bus = if owner_is_root {
+            0
+        } else {
+            let mut root: Option<Vec<String>> = None;
+            for len in (1..=reg.scope_path.len()).rev() {
+                let prefix = &reg.scope_path[..len];
+                if self.scope_is_root_bridge(prefix) {
+                    root = Some(prefix.to_vec());
+                    break;
+                }
+            }
+            match root {
+                Some(r) => self.root_bus_number(&r)?,
+                None => return Err(bad("PCI_Config region has no root bridge ancestor")),
+            }
+        };
+        Ok((bus, dev as u8, fun as u8))
     }
 
     fn resolve_existing_name_path(
@@ -1134,6 +1363,10 @@ impl<'a> Eval<'a> {
                 Value::Buf(b) => b,
                 _ => return Err(bad("buffer field local is not a buffer")),
             },
+            BufTarget::FrameName(n) => match frame.local_names.get(n) {
+                Some(Value::Buf(b)) => b,
+                _ => return Err(bad("buffer field local name is not a buffer")),
+            },
         };
         let mut val = 0u64;
         for i in 0..bf.bit_len {
@@ -1165,6 +1398,10 @@ impl<'a> Eval<'a> {
             BufTarget::Local(i) => match &mut frame.locals[i] {
                 Value::Buf(b) => b,
                 _ => return Err(bad("buffer field local is not a buffer")),
+            },
+            BufTarget::FrameName(n) => match frame.local_names.get_mut(&n) {
+                Some(Value::Buf(b)) => b,
+                _ => return Err(bad("buffer field local name is not a buffer")),
             },
         };
         for i in 0..bf.bit_len {
@@ -1210,14 +1447,24 @@ impl<'a> Eval<'a> {
             }
             RawTarget::Name(nr) => {
                 if !nr.root && nr.parents == 0 && nr.segs.len() == 1 {
-                    if let Some(bf) = frame.created.get(&nr.segs[0]).cloned() {
+                    let key = &nr.segs[0];
+                    if let Some(bf) = frame.created.get(key).cloned() {
                         let v = value.as_int()?;
                         return self.buf_field_write(frame, &bf, v);
+                    }
+                    if frame.local_names.contains_key(key) {
+                        frame.local_names.insert(key.clone(), value);
+                        return Ok(());
                     }
                 }
                 let path = self.resolve_existing_name_path(&nr, &frame.scope)?;
                 if self.ns.has_name(&path)? {
-                    self.globals.insert(path, value);
+                    let existing = self.get_name_value(&path)?;
+                    let updated = match existing {
+                        Value::Buf(buf) => Value::Buf(store_into_buffer(buf, &value)?),
+                        _ => value,
+                    };
+                    self.globals.insert(path, updated);
                     Ok(())
                 } else {
                     // Host field writes are intentionally not supported
@@ -1253,6 +1500,9 @@ impl<'a> Eval<'a> {
                 if !nr.root && nr.parents == 0 && nr.segs.len() == 1 {
                     if let Some(bf) = frame.created.get(&nr.segs[0]).cloned() {
                         return self.buf_field_read(frame, &bf);
+                    }
+                    if let Some(v) = frame.local_names.get(&nr.segs[0]) {
+                        return Ok(v.clone());
                     }
                 }
                 let path = self.resolve_existing_name_path(nr, &frame.scope)?;
@@ -1330,13 +1580,12 @@ impl<'a> Eval<'a> {
             return Err(bad("method arg count mismatch"));
         }
         self.call_depth += 1;
-        // Method body scope is the namespace scope in which the method
-        // object lives (the parent of its full path), not the method name
-        // itself; `^` inside the body walks up from this scope.
-        let mut scope = m.path.clone();
-        if !scope.is_empty() {
-            scope.pop();
-        }
+        // ACPI NamePath resolution inside a method body uses the method
+        // node itself as the current scope: `^` pops one namespace level
+        // from the method object (e.g. `\_SB.PC00._CRS` -> `^D180` resolves
+        // to `\_SB.PC00.D180`, and `^^SIO1` inside UAR1._STA resolves to
+        // `\_SB.PCI0.SBRG.SIO1` - verified against iasl output).
+        let scope = m.path.clone();
         let mut frame = Frame::new(scope);
         for (i, v) in args.into_iter().enumerate() {
             if i < 7 {
@@ -1348,7 +1597,11 @@ impl<'a> Eval<'a> {
         self.call_depth -= 1;
         match res? {
             Flow::Return(v) => Ok(v),
-            Flow::Normal => Err(bad("method returned no value")),
+            // Methods used as standalone statements (e.g. AMI/Insyde
+            // `EROM ()` in `_CRS`) may end without Return; callers that
+            // need a typed value still reject Int(0) at the use site.
+            Flow::Normal => Ok(Value::Int(0)),
+            Flow::Break | Flow::Continue => Err(bad("loop control outside while")),
         }
     }
 
@@ -1367,6 +1620,9 @@ impl<'a> Eval<'a> {
         if !nr.root && nr.parents == 0 && nr.segs.len() == 1 {
             if let Some(bf) = frame.created.get(&nr.segs[0]).cloned() {
                 return self.buf_field_read(frame, &bf);
+            }
+            if let Some(v) = frame.local_names.get(&nr.segs[0]) {
+                return Ok(v.clone());
             }
         }
         for path in candidate_paths(nr, &frame.scope) {
@@ -1410,6 +1666,15 @@ impl<'a> Eval<'a> {
             }
         } else if is_name_start(x) {
             let nr = self.parse_name(t, pos, stop)?;
+            if !nr.root && nr.parents == 0 && nr.segs.len() == 1 {
+                let key = &nr.segs[0];
+                if let Some(v) = frame.local_names.get(key) {
+                    return match v {
+                        Value::Buf(_) => Ok(BufTarget::FrameName(key.clone())),
+                        _ => Err(bad("buffer source local name is not a buffer")),
+                    };
+                }
+            }
             let mut path = None;
             for p in candidate_paths(&nr, &frame.scope) {
                 if self.ns.has_name(&p)? {
@@ -1463,6 +1728,10 @@ impl<'a> Eval<'a> {
             BufTarget::Local(i) => match &frame.locals[*i] {
                 Value::Buf(b) => b.len(),
                 _ => return Err(bad("buffer local missing")),
+            },
+            BufTarget::FrameName(n) => match frame.local_names.get(n) {
+                Some(Value::Buf(b)) => b.len(),
+                _ => return Err(bad("buffer local name missing")),
             },
         };
         if bit_offset.checked_add(bit_len).map_or(true, |end| end > buf_len * 8) {
@@ -1536,26 +1805,129 @@ impl<'a> Eval<'a> {
             0x60..=0x67 => Ok(frame.locals[(x - 0x60) as usize].clone()),
             0x68..=0x6E => Ok(frame.args[(x - 0x68) as usize].clone()),
             0x11 => {
-                // BufferOp: 0x11 PkgLength BufferSize ByteList
+                // BufferOp: 0x11 PkgLength BufferSize ByteList. The writer
+                // may emit fewer ByteList bytes than BufferSize (`Buffer(7){}`
+                // in AMI/Insyde EROM helpers): AML zero-fills the rest.
                 let (content, end) = self.pkg(t, *pos, stop)?;
                 *pos = content;
                 let size_v = self.eval_expr(t, frame, pos, end, depth + 1)?;
-                let size = size_v.as_int()? as usize;
+                let size_u = size_v.as_int()?;
+                if size_u > MAX_BUFFER_BYTES as u64 {
+                    return Err(CrsError::Cap("buffer"));
+                }
+                let size = size_u as usize;
                 let data_start = *pos;
-                if data_start.checked_add(size).map_or(true, |e| e > end) {
+                if data_start > end {
                     return Err(bad("buffer size overrun"));
                 }
-                let bytes = self.scans[t].buf[data_start..data_start + size].to_vec();
+                let copy = (end - data_start).min(size);
+                let mut bytes = vec![0u8; size];
+                bytes[..copy]
+                    .copy_from_slice(&self.scans[t].buf[data_start..data_start + copy]);
                 *pos = end;
                 Ok(Value::Buf(bytes))
             }
-            0x12 => Err(bad("package unsupported")),
-            0x13 => Err(bad("varpackage unsupported")),
+            0x12 => {
+                // PackageOp: PkgLength NumElements PackageElementList
+                let (content, end) = self.pkg(t, *pos, stop)?;
+                *pos = content;
+                let _num = self.byte(t, pos, end)?;
+                let mut elems = Vec::new();
+                while *pos < end {
+                    if elems.len() >= MAX_PACKAGE_ELEMS {
+                        return Err(CrsError::Cap("package"));
+                    }
+                    let before = *pos;
+                    let v = self.eval_expr(t, frame, pos, end, depth + 1)?;
+                    if *pos <= before {
+                        return Err(bad("package element no progress"));
+                    }
+                    elems.push(v);
+                }
+                Ok(Value::Package(elems))
+            }
+            0x13 => {
+                // VarPackageOp: PkgLength NumElements(expr) PackageElementList
+                let (content, end) = self.pkg(t, *pos, stop)?;
+                *pos = content;
+                let count_v = self.eval_expr(t, frame, pos, end, depth + 1)?;
+                if count_v.as_int()? > MAX_PACKAGE_ELEMS as u64 {
+                    return Err(CrsError::Cap("package"));
+                }
+                let mut elems = Vec::new();
+                while *pos < end {
+                    if elems.len() >= MAX_PACKAGE_ELEMS {
+                        return Err(CrsError::Cap("package"));
+                    }
+                    let before = *pos;
+                    let v = self.eval_expr(t, frame, pos, end, depth + 1)?;
+                    if *pos <= before {
+                        return Err(bad("package element no progress"));
+                    }
+                    elems.push(v);
+                }
+                Ok(Value::Package(elems))
+            }
             0x70 => {
                 let src = self.eval_expr(t, frame, pos, stop, depth + 1)?;
                 let tgt = self.parse_target(t, pos, stop)?;
                 self.assign(frame, tgt, src.clone())?;
                 Ok(src)
+            }
+            0x73 => {
+                // Concatenate(Data1, Data2, Target); strings concatenate
+                // as strings, buffers (or mixed) as buffers.
+                let a = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let b = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let r = match (a, b) {
+                    (Value::Str(mut x), Value::Str(y)) => {
+                        x.extend_from_slice(&y);
+                        Value::Str(x)
+                    }
+                    (Value::Buf(mut x), Value::Buf(y)) => {
+                        x.extend_from_slice(&y);
+                        Value::Buf(x)
+                    }
+                    (Value::Buf(mut x), Value::Str(y)) => {
+                        x.extend_from_slice(&y);
+                        Value::Buf(x)
+                    }
+                    (Value::Str(mut x), Value::Buf(y)) => {
+                        x.extend_from_slice(&y);
+                        Value::Buf(x)
+                    }
+                    (Value::Buf(mut x), Value::Int(v)) => {
+                        x.extend_from_slice(&v.to_le_bytes());
+                        Value::Buf(x)
+                    }
+                    (Value::Int(v), Value::Buf(y)) => {
+                        let mut x = v.to_le_bytes().to_vec();
+                        x.extend_from_slice(&y);
+                        Value::Buf(x)
+                    }
+                    (Value::Str(mut x), Value::Int(v)) => {
+                        if x.is_empty() {
+                            Value::Str(v.to_string().into_bytes())
+                        } else {
+                            x.extend_from_slice(v.to_string().as_bytes());
+                            Value::Str(x)
+                        }
+                    }
+                    (Value::Int(v), Value::Str(y)) => {
+                        let mut x = v.to_string().into_bytes();
+                        x.extend_from_slice(&y);
+                        Value::Str(x)
+                    }
+                    (Value::Int(a), Value::Int(b)) => {
+                        let mut x = a.to_le_bytes().to_vec();
+                        x.extend_from_slice(&b.to_le_bytes());
+                        Value::Buf(x)
+                    }
+                    _ => return Err(bad("concatenate operand unsupported")),
+                };
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, r.clone())?;
+                Ok(r)
             }
             0x72 | 0x74 | 0x77 | 0x79 | 0x7A | 0x7B | 0x7C | 0x7D | 0x7E | 0x7F | 0x85 => {
                 let a = self.eval_expr(t, frame, pos, stop, depth + 1)?.as_int()?;
@@ -1622,14 +1994,217 @@ impl<'a> Eval<'a> {
             }
             0x75 => self.eval_incdec(t, frame, pos, stop, 1),
             0x76 => self.eval_incdec(t, frame, pos, stop, -1),
-            0x78 => Err(bad("divide opcode unsupported")),
+            0x78 => {
+                // Divide(Dividend, Divisor, Remainder, Quotient)
+                let a = self.eval_expr(t, frame, pos, stop, depth + 1)?.as_int()?;
+                let b = self.eval_expr(t, frame, pos, stop, depth + 1)?.as_int()?;
+                if b == 0 {
+                    return Err(bad("divide by zero"));
+                }
+                let rem_tgt = self.parse_target(t, pos, stop)?;
+                let quo_tgt = self.parse_target(t, pos, stop)?;
+                let rem = a % b;
+                let quo = a / b;
+                self.assign(frame, rem_tgt, Value::Int(rem))?;
+                self.assign(frame, quo_tgt, Value::Int(quo))?;
+                Ok(Value::Int(quo))
+            }
+            0x83 => {
+                // DerefOf(Reference) / DerefOf(Value)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                deref_value(v)
+            }
+            0x86 => {
+                // Notify(Target, Value): side-effect-only statement; parse
+                // and ignore in read-only _CRS evaluation.
+                let _tgt = self.parse_target(t, pos, stop)?;
+                let _v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                Ok(Value::Int(0))
+            }
+            0x87 => {
+                // SizeOf(Buffer|Package|String)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let n = match deref_value(v)? {
+                    Value::Buf(b) => b.len(),
+                    Value::Str(s) => s.len(),
+                    Value::Package(p) => p.len(),
+                    Value::Int(_) => 0,
+                    Value::Ref(_) => return Err(bad("sizeof unresolved reference")),
+                };
+                Ok(Value::Int(n as u64))
+            }
+            0x88 => {
+                // Index(BuffPkgStr, Index, Target) -> Reference for DerefOf
+                let src = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let idx_v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let idx = usize::try_from(idx_v.as_int()?).map_err(|_| bad("index overflow"))?;
+                let src = deref_value(src)?;
+                let elem = match src {
+                    Value::Buf(b) => {
+                        let byte = *b.get(idx).ok_or_else(|| bad("index out of range"))?;
+                        Value::Int(byte as u64)
+                    }
+                    Value::Str(s) => {
+                        let byte = *s.get(idx).ok_or_else(|| bad("index out of range"))?;
+                        Value::Int(byte as u64)
+                    }
+                    Value::Package(p) => p
+                        .get(idx)
+                        .cloned()
+                        .ok_or_else(|| bad("index out of range"))?,
+                    _ => return Err(bad("index source unsupported")),
+                };
+                let tgt = self.parse_target(t, pos, stop)?;
+                let r = Value::Ref(Box::new(elem));
+                self.assign(frame, tgt, r.clone())?;
+                Ok(r)
+            }
+            0x8E => {
+                // ObjectType: report the ACPI type code the methods test.
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let ty = match deref_value(v)? {
+                    Value::Int(_) => 1u64,
+                    Value::Str(_) => 2,
+                    Value::Buf(_) => 3,
+                    Value::Package(_) => 4,
+                    Value::Ref(_) => 14,
+                };
+                Ok(Value::Int(ty))
+            }
+            0x96 => {
+                // ToBuffer(Source, Target)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let b = value_to_buffer(v)?;
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, Value::Buf(b.clone()))?;
+                Ok(Value::Buf(b))
+            }
+            0x97 => {
+                // ToDecimalString(Source, Target)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let i = value_to_int(v)?;
+                let s = i.to_string().into_bytes();
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, Value::Str(s.clone()))?;
+                Ok(Value::Str(s))
+            }
+            0x98 => {
+                // ToHexString(Source, Target)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let s = value_to_hex_string(&v)?;
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, Value::Str(s.clone()))?;
+                Ok(Value::Str(s))
+            }
+            0x99 => {
+                // ToInteger(Source, Target)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let i = value_to_int(v)?;
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, Value::Int(i))?;
+                Ok(Value::Int(i))
+            }
+            0x9C => {
+                // ToString(Source, Length, Target)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let len_v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let len = usize::try_from(len_v.as_int()?).unwrap_or(usize::MAX);
+                let mut bytes = match deref_value(v)? {
+                    Value::Buf(b) => b,
+                    Value::Str(s) => s,
+                    Value::Int(i) => i.to_string().into_bytes(),
+                    _ => return Err(bad("tostring operand unsupported")),
+                };
+                if len != usize::MAX {
+                    bytes.truncate(len);
+                }
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, Value::Str(bytes.clone()))?;
+                Ok(Value::Str(bytes))
+            }
+            0x9E => {
+                // Mid(Source, Index, Length, Target)
+                let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let idx_v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let len_v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let idx = usize::try_from(idx_v.as_int()?).unwrap_or(usize::MAX);
+                let len = usize::try_from(len_v.as_int()?).unwrap_or(usize::MAX);
+                let slice = |bytes: &[u8]| -> Vec<u8> {
+                    if idx >= bytes.len() || len == 0 {
+                        Vec::new()
+                    } else {
+                        let end = idx.saturating_add(len).min(bytes.len());
+                        bytes[idx..end].to_vec()
+                    }
+                };
+                let out = match deref_value(v)? {
+                    Value::Buf(b) => Value::Buf(slice(&b)),
+                    Value::Str(s) => Value::Str(slice(&s)),
+                    _ => return Err(bad("mid operand unsupported")),
+                };
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, out.clone())?;
+                Ok(out)
+            }
             0x8A | 0x8B | 0x8C | 0x8D | 0x8F => {
                 self.eval_create_field(t, frame, pos, stop, depth, x)
             }
             0x5B => {
                 let sub = self.byte(t, pos, stop)?;
                 match sub {
+                    0x12 => {
+                        // CondRefOf(SuperName, Target): returns Ones when
+                        // the object exists (optional NetBSD/AMI _OSC
+                        // probes use it before calling _SEG/_BBN helpers).
+                        let tgt = self.parse_target(t, pos, stop)?;
+                        let exists = match &tgt {
+                            RawTarget::Null => false,
+                            RawTarget::Debug | RawTarget::Local(_) | RawTarget::Arg(_) => true,
+                            RawTarget::Name(nr) => {
+                                let mut found = false;
+                                for p in candidate_paths(nr, &frame.scope) {
+                                    if self.ns.has_name(&p)?
+                                        || self.ns.find_method(&p)?.is_some()
+                                        || self.ns.has_field(&p)?
+                                    {
+                                        found = true;
+                                        break;
+                                    }
+                                }
+                                found
+                            }
+                        };
+                        let dst = self.parse_target(t, pos, stop)?;
+                        let rev = self.scans[t].buf.get(8).copied().unwrap_or(2);
+                        let r = if exists {
+                            if rev < 2 { 0xFFFF_FFFF } else { u64::MAX }
+                        } else {
+                            0
+                        };
+                        if !matches!(dst, RawTarget::Null | RawTarget::Debug) {
+                            self.assign(frame, dst, Value::Int(r))?;
+                        }
+                        Ok(Value::Int(r))
+                    }
+                    0x21 | 0x22 => {
+                        // Stall/Sleep: read-only evaluation treats them as
+                        // parse-and-ignore statements.
+                        let _ = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                        Ok(Value::Int(0))
+                    }
+                    0x23 => {
+                        // Acquire(Mutex, Timeout)
+                        let _ = self.parse_target(t, pos, stop)?;
+                        let _ = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                        Ok(Value::Int(0))
+                    }
+                    0x27 => {
+                        // Release(Mutex)
+                        let _ = self.parse_target(t, pos, stop)?;
+                        Ok(Value::Int(0))
+                    }
                     0x30 => Ok(Value::Int(2)), // Revision
+                    0x31 => Ok(Value::Int(0)), // Debug object value
                     0x33 => Ok(Value::Int(0)), // Timer (not used for geometry)
                     _ => Err(CrsError::Opcode(sub, *pos - 1)),
                 }
@@ -1665,11 +2240,12 @@ impl<'a> Eval<'a> {
                     if cond {
                         let mut bp = term_start;
                         match self.exec_termlist(t, frame, &mut bp, pstop, depth + 1)? {
-                            Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::Normal => {}
-                        }
-                        if bp != pstop {
-                            return Err(bad("if body leftover"));
+                            Flow::Normal => {
+                                if bp != pstop {
+                                    return Err(bad("if body leftover"));
+                                }
+                            }
+                            other => return Ok(other),
                         }
                     }
                     *pos = pstop;
@@ -1679,28 +2255,80 @@ impl<'a> Eval<'a> {
                         let mut ep = ec;
                         if !cond {
                             match self.exec_termlist(t, frame, &mut ep, estop, depth + 1)? {
-                                Flow::Return(v) => return Ok(Flow::Return(v)),
-                                Flow::Normal => {}
-                            }
-                            if ep != estop {
-                                return Err(bad("else body leftover"));
+                                Flow::Normal => {
+                                    if ep != estop {
+                                        return Err(bad("else body leftover"));
+                                    }
+                                }
+                                other => return Ok(other),
                             }
                         }
                         *pos = estop;
                     }
                 }
                 0xA1 => return Err(bad("unexpected else")),
+                0xA2 => {
+                    // While(Predicate, TermList): re-evaluate the predicate
+                    // each iteration; step/loop caps bound firmware loops.
+                    *pos += 1;
+                    let (content, pstop) = self.pkg(t, *pos, stop)?;
+                    let mut pp = content;
+                    let cond_v = self.eval_expr(t, frame, &mut pp, pstop, depth + 1)?;
+                    let term_start = pp;
+                    let mut cond = cond_v.as_int()? != 0;
+                    while cond {
+                        self.bump()?;
+                        let mut bp = term_start;
+                        match self.exec_termlist(t, frame, &mut bp, pstop, depth + 1)? {
+                            Flow::Return(v) => return Ok(Flow::Return(v)),
+                            Flow::Break => break,
+                            Flow::Continue => {}
+                            Flow::Normal => {
+                                if bp != pstop {
+                                    return Err(bad("while body leftover"));
+                                }
+                            }
+                        }
+                        let mut np = content;
+                        let cv = self.eval_expr(t, frame, &mut np, pstop, depth + 1)?;
+                        if np != term_start {
+                            return Err(bad("while predicate shape"));
+                        }
+                        cond = cv.as_int()? != 0;
+                    }
+                    *pos = pstop;
+                }
                 0xA4 => {
                     *pos += 1;
                     let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
                     return Ok(Flow::Return(v));
                 }
+                0xA5 => {
+                    *pos += 1;
+                    return Ok(Flow::Break);
+                }
+                0x9F => {
+                    *pos += 1;
+                    return Ok(Flow::Continue);
+                }
                 0xA3 => {
                     *pos += 1;
                 }
-                0x9F | 0xA2 | 0xA5 => return Err(bad("loop control unsupported")),
-                0x86 => return Err(bad("notify unsupported")),
-                0x08 => return Err(bad("local Name unsupported")),
+                0x86 => {
+                    *pos += 1;
+                    let _tgt = self.parse_target(t, pos, stop)?;
+                    let _v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                }
+                0x08 => {
+                    // Method-local Name(SimpleName, TermArg)
+                    *pos += 1;
+                    let nr = self.parse_name(t, pos, stop)?;
+                    if nr.root || nr.parents > 0 || nr.segs.len() != 1 {
+                        return Err(bad("local Name not simple"));
+                    }
+                    let v = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                    frame.local_names.insert(nr.segs[0].clone(), v);
+                }
                 _ => {
                     let _ = self.eval_expr(t, frame, pos, stop, depth + 1)?;
                 }
@@ -1805,6 +2433,22 @@ impl<'a> Eval<'a> {
             };
         }
         Ok(None)
+    }
+
+    /// `_STA` presence/enable filter for root-bridge candidates. Large
+    /// server DSDTs enumerate hundreds of PNP0A08 aliases that are disabled
+    /// at runtime; skipping absent/disabled ones avoids false ambiguity.
+    /// Missing _STA or an unsupported evaluation fails open (the _CRS bus
+    /// range/segment check still filters roots deterministically).
+    fn root_present(&mut self, root: &[String]) -> bool {
+        let mut path = root.to_vec();
+        path.push("_STA".to_string());
+        match self.eval_object_value(&path) {
+            Ok(Some(Value::Int(v))) => (v & 0x03) == 0x03,
+            Ok(Some(_)) => true,
+            Ok(None) => true,
+            Err(_) => true,
+        }
     }
 
     fn evaluate_for_root(&mut self, root: &[String], bus: u8) -> Result<CrsEval, CrsError> {
@@ -1964,16 +2608,26 @@ pub fn evaluate_root_crs_seg(
     if roots.is_empty() {
         return Err(CrsError::NoRootBridge);
     }
-    let mut last_err = CrsError::NoCrs;
+    let mut first_non_bus_err: Option<CrsError> = None;
+    let mut last_bus_err: Option<CrsError> = None;
+    let mut last_err: Option<CrsError> = None;
     let mut successes: Vec<CrsEval> = Vec::new();
     for root in roots {
         // Each root candidate starts with an empty evaluation cache so a
         // failed candidate cannot leak globals/OSYS state into the next.
         eval.reset_for_root();
+        if !eval.root_present(&root) {
+            continue;
+        }
+        eval.reset_for_root();
         let root_seg = match eval.root_segment(&root) {
             Ok(v) => v.unwrap_or(0) & 0xFFFF,
             Err(e) => {
-                last_err = e;
+                let wrapped = CrsError::Ctx(format!("root {}: {}", root.join("."), e));
+                if first_non_bus_err.is_none() {
+                    first_non_bus_err = Some(wrapped.clone());
+                }
+                last_err = Some(wrapped);
                 continue;
             }
         };
@@ -1983,11 +2637,26 @@ pub fn evaluate_root_crs_seg(
         eval.reset_for_root();
         match eval.evaluate_for_root(&root, bus) {
             Ok(res) => successes.push(res),
-            Err(e) => last_err = e,
+            Err(e) => {
+                let bus_miss = matches!(
+                    &e,
+                    CrsError::Eval(m) if *m == "root bridge bus range does not cover target"
+                );
+                let wrapped = CrsError::Ctx(format!("root {}: {}", root.join("."), e));
+                if bus_miss {
+                    last_bus_err = Some(wrapped.clone());
+                } else if first_non_bus_err.is_none() {
+                    first_non_bus_err = Some(wrapped.clone());
+                }
+                last_err = Some(wrapped);
+            }
         }
     }
     match successes.len() {
-        0 => Err(last_err),
+        0 => Err(first_non_bus_err
+            .or(last_bus_err)
+            .or(last_err)
+            .unwrap_or(CrsError::NoCrs)),
         1 => Ok(successes.remove(0)),
         _ => Err(bad("ambiguous multiple covering root bridge _CRS")),
     }

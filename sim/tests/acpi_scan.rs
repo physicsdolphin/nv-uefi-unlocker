@@ -2571,7 +2571,8 @@ fn rule_c_refuses_when_no_caller_resolves_and_parse_failed() {
 #[test]
 fn caps_have_16x_headroom_for_large_servers() {
     assert_eq!(acpi_scan_core::MAX_TABLE, 16 * 1024 * 1024);
-    assert_eq!(acpi_scan_core::MAX_RAW_CONTAINERS, 32768);
+    assert_eq!(acpi_scan_core::MAX_RAW_CONTAINERS, 65536);
+    assert_eq!(acpi_scan_core::MAX_METHODS, 65536);
     assert_eq!(acpi_patch_core::MAX_TABLE_LEN, 16 * 1024 * 1024);
 }
 
