@@ -552,6 +552,7 @@ pub fn acpi_patch_method() -> (crate::acpi_auto_core::PatchMethod, Vec<String>) 
             let method = match r.acpi_patch_method {
                 txini::AcpiPatchMethod::FullNop => crate::acpi_auto_core::PatchMethod::FullNop,
                 txini::AcpiPatchMethod::ArmSeg => crate::acpi_auto_core::PatchMethod::ArmSeg,
+                txini::AcpiPatchMethod::ArmSegPr3 => crate::acpi_auto_core::PatchMethod::ArmSegPr3,
             };
             (method, r.arm_seg.clone())
         })

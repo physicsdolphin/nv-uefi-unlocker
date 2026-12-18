@@ -1414,6 +1414,41 @@ impl<'a> TableCallIndex<'a> {
         out
     }
 
+    /// Effective methods whose final NameSeg is `seg`, with resolved full
+    /// paths (non-method External shadows excluded). Used by the L1.5
+    /// `_PR3` power-contract gate to locate candidate methods without
+    /// rebuilding the per-table index.
+    pub(crate) fn named_methods(&self, seg: &str) -> Result<Vec<(Vec<String>, &Method)>, String> {
+        let mut out: Vec<(Vec<String>, &Method)> = Vec::new();
+        for m in &self.methods {
+            let (_, _, segs) = split_name_str(&m.name);
+            if segs.last().map(String::as_str) != Some(seg) {
+                continue;
+            }
+            let path = method_full_path(self.t, m).map_err(String::from)?;
+            if is_shadowed(&path, &self.shadow) {
+                continue;
+            }
+            out.push((path, m));
+        }
+        Ok(out)
+    }
+
+    /// Resolve a NameString that appears inside method `m`'s body to its
+    /// canonical namespace path (relative to `m`'s enclosing scope, with
+    /// root/`^` prefixes). Used by the `_PR3` package element matcher.
+    pub(crate) fn resolve_name_in_method(
+        &self,
+        m: &Method,
+        name: &str,
+    ) -> Result<Vec<String>, &'static str> {
+        let (abs, parents, segs) = split_name_str(name);
+        if segs.is_empty() {
+            return Err("empty name");
+        }
+        definition_path(method_container_segs(self.t, m), abs, parents, &segs)
+    }
+
     pub(crate) fn method_call_scan_by_path(
         &self,
         path: &[String],

@@ -38,7 +38,10 @@
    不碰厂商断轨方法本体。这类是"改策略广告"而非"删执行体"，但会改变 OS 电源
    管理契约，必须逐机消融；且单独用不能覆盖 `_OSC → PEGP._OFF` 这种绕开
    `_PR3` 的直呼路径（v2.2.3-acpi.7 的 `_PR3`/`_S0W` 门控已因误判回退，不能
-   当作已验证方案）。
+   当作已验证方案）。2026-12-18 起以 **`acpi_patch_method = arm_seg+pr3`** 窄化
+   落地 `_PR3` 单资源门（仅 rule-a、只改简单 `Return(Package(1){<resource>})`
+   为 `Return(Package(0))`，与 L1 调用边手术组合，见 §7.1）；它是待真机消融的
+   实验档，不是默认档。
 5. **无法承诺 100% 统一**：有些机器热切换不经 `_EJ0`（WMI 直接写 EC/SMI 断电、
    或 BIOS 模式切换必须重启）、有些 EC 有自己的断轨逻辑、有些方法体短到容不下
    跳板、有些模式门变量语义无法自动推断。可统一的是**框架和原则**（锚定+调用
@@ -281,6 +284,7 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `_EJ0`..`_EJ9` 显式 eject 方法做 call-graph BFS，闭包内方法（含
   `_EJ0 → PXP._OFF → POFF/GC6I`）的调用边全部保留；其余对分类靶的独立零参
   调用语句（`_OSC`/`VDOF`/`_PS3`/`NVJT` 等）生成同长 NoOp `edit call`。
+  `arm_seg+pr3` 在其上追加 §7.1 的 `_PR3` 电源契约门。
 - 开发者可用 `acpi_patch_method = arm_seg:_PS3,VDOF,NVJT` 或独立
   `arm_seg = _PS3,VDOF,NVJT`（4 字符调用者 NameSeg）钉死选臂；与显式
   `full_nop` 冲突、列表非法/重复、inline 与独立键同时给出均为 INI 拒绝。
@@ -296,7 +300,8 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `IMPLICIT ENTRY: rule-{a,c} ... arm_seg covers AML call sites only; target body
   remains live for ACPI-core/OS implicit triggers`（进 notes + `ACPI-AUTO:
   WARNING:`）；scan 报告也输出同一 NOTE/WARNING。不要把它误读为“调用边已裁 =
-  路径已断”。
+  路径已断”。`arm_seg+pr3` 会以 `_PR3` 契约门消除 rule-a 的隐式入口并替代该
+  告警，详见 §7.1；rule-c 仍保留告警。
 - **表达式/带参调用 fail-closed**：非 explicit 调用者以表达式或带参数形式调用
   靶方法时，`edit call` 的独立零参 NoOp 原语无法删除该边，plan 拒绝并给出
   `has an unpatchable expression/argument call in non-explicit caller ... -
@@ -328,6 +333,31 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   其它非显式端口 `PXP_._OFF → GC6I` 共 13 个调用边被裁；`_EJ0 → PXP._OFF`、
   `PXP._OFF → POFF`、`PXP._OFF → GC6I` 等显式闭包边保留。隐式 `_PR3`、
   `M239`/`HTPL` 状态副作用仍不在 L1 能力内（见 §2/§4）。
+
+### 7.1 L1.5 `_PR3` 电源契约门（`arm_seg+pr3`，2026-12-18）
+
+- **目标**：`arm_seg` 无法裁剪 ACPI 核心隐式 D3 入口——`_PR3` 返回
+  `Package(1){<PowerResource>}` 时，OS 进入 D3 会直接调用该 PowerResource 的
+  `_OFF`，AML 中没有调用边可删。新增 `acpi_patch_method = arm_seg+pr3`
+  （或带调用者列表的 `arm_seg+pr3:<list>`）在 L1 调用边手术之上增加一步契约门。
+- **edit**：对每个 rule-a `PowerResource._OFF` 靶，定位同设备作用域内返回该
+  PowerResource 的 `_PR3`，仅当体为简单 `Return(Package(1){<NameString>})` 时，
+  等长改写为 `Return(Package(0))+NoOp`（`A4 12 02 00` + `A3` 填充）。Y9000K
+  实测/金标：`\_SB_.PC00.PEG1._PR3` 体 `0x7d28..0x7d30` 从
+  `A4 12 06 01 50 58 50 5F` 改为 `A4 12 02 00 A3 A3 A3 A3`，在 13 条 L1 调用边
+  edit 之外新增第 14 条 edit；`_EJ0 → PXP._OFF` 与
+  `PXP._OFF → POFF/GC6I` 显式边保持原厂。
+- **语义**：ACPI 核心的隐式 `_PR3 → PEG1.PXP_._OFF` 入口被移除；显式 `_EJ0`
+  路径仍可执行原厂热切换链。`+pr3` 模式不再对 rule-a 发 `IMPLICIT ENTRY` 告警
+  （改为 `PR3 GATE` NOTE），rule-c `GC6I` 的隐式告警保留（GC6 契约门不在本档）。
+- **fail-closed**：rule-a 靶找不到匹配 `_PR3`（例如机器没有 `_PR3` 隐式入口）、
+  `_PR3` 提及资源但不是简单单元素 `Return(Package)`（多资源/条件/表达式）、或
+  同一 `_PR3` 命中多个 rule-a 靶，整 plan 拒绝零写；同作用域已返回空包 `_PR3`
+  视为已门控，其它作用域的空 `_PR3` 不掩盖本靶。仍复用强锚、全表先验后写、
+  读回、失败全 boot 回滚与 `MAX_EDITS` 上限。
+- **验证范围**：语法/冲突/档位告警见 `txini` 测试；Y9000K 19 表金标、plain
+  `arm_seg` 不碰 `_PR3`、完整 patch engine 读回、`_PR3` 改名/变形双拒收见
+  `sim/tests/acpi_scan.rs::real_y9000k_arm_seg_pr3_gate`。真机效果待现场消融。
 
 
 ## 8. S0 只读预警臂落地（2026-12-16）

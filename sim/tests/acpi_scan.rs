@@ -1983,6 +1983,230 @@ fn real_y9000k_arm_seg_auto_call_graph() {
     );
 }
 
+#[test]
+fn real_y9000k_arm_seg_pr3_gate() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    let load = || -> Vec<TableScan> { load_y9000k_tables() };
+
+    let mut tables = load();
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::ArmSegPr3,
+        &[],
+    );
+    assert!(
+        plan.refusal.is_none(),
+        "refusal: {:?}; notes: {:?}",
+        plan.refusal,
+        plan.notes
+    );
+    let mut names: Vec<_> = plan.targets.iter().map(|t| t.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec!["GC6I", "POFF", "_OFF"]);
+
+    let mut edits: Vec<(usize, usize, usize)> = plan
+        .tables
+        .iter()
+        .flat_map(|tp| tp.edits.iter().map(move |e| (tp.table, e.off, e.len)))
+        .collect();
+    edits.sort();
+    assert_eq!(
+        edits,
+        vec![
+            (0, 0x67391, 11),
+            (11, 0x441a, 15),
+            (11, 0x4436, 15),
+            (11, 0x4da5, 15),
+            (11, 0x4dc1, 15),
+            (11, 0x60c9, 15),
+            (11, 0x60e5, 15),
+            (11, 0x6d04, 15),
+            (11, 0x6d20, 15),
+            // L1.5 gate: PEG1._PR3 Return(Package(1){PXP_}) ->
+            // Return(Package(0)) in ssdt-0a.
+            (11, 0x7d28, 8),
+            (13, 0x86c, 23),
+            (13, 0x12a1, 15),
+            (13, 0x12ca, 15),
+            (17, 0xd7, 19),
+        ]
+    );
+    assert!(
+        plan.notes.iter().any(|n| n.contains("PR3 GATE")
+            && n.contains("PEG1._PR3")
+            && n.contains("Return(Package(1){PXP_})")
+            && n.contains("PEG1.PXP_._OFF")),
+        "missing PR3 gate note: {:?}",
+        plan.notes
+    );
+    assert!(
+        !plan
+            .warnings
+            .iter()
+            .any(|w| w.contains("IMPLICIT ENTRY") && w.contains("rule-a")),
+        "rule-a implicit-entry warning should be replaced by the gate: {:?}",
+        plan.warnings
+    );
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("IMPLICIT ENTRY") && w.contains("rule-c") && w.contains("GC6I")),
+        "rule-c implicit-entry warning must remain: {:?}",
+        plan.warnings
+    );
+
+    let pr3 = plan
+        .tables
+        .iter()
+        .flat_map(|tp| tp.edits.iter().map(move |e| (tp.table, e)))
+        .find(|(ti, e)| *ti == 11 && e.off == 0x7d28)
+        .map(|(_, e)| e)
+        .expect("_PR3 gate edit");
+    assert_eq!(pr3.len, 8);
+    assert_eq!(
+        &pr3.old[..8],
+        &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]
+    );
+    assert_eq!(&pr3.new[..8], &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
+
+    // The explicit _EJ0 -> PXP._OFF -> POFF/GC6I edges remain untouched.
+    for forbidden in [
+        (13usize, 0x2c89usize),
+        (11, 0x789d),
+        (11, 0x7908),
+        (11, 0x7840),
+        (11, 0x785c),
+    ] {
+        assert!(
+            !edits.iter().any(|&(t, off, _)| (t, off) == forbidden),
+            "explicit edge {forbidden:?} was patched; edits={edits:?}"
+        );
+    }
+
+    // Plain ArmSeg leaves _PR3 alone and keeps the rule-a warning.
+    let mut tables = load();
+    let plain = plan_auto_with_method(&mut tables, 1, PlanMode::All, PatchMethod::ArmSeg, &[]);
+    assert!(plain.refusal.is_none(), "refusal: {:?}", plain.refusal);
+    assert!(
+        !plain
+            .tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter())
+            .any(|e| e.off == 0x7d28),
+        "plain arm_seg must not edit _PR3"
+    );
+    assert!(
+        plain
+            .warnings
+            .iter()
+            .any(|w| w.contains("IMPLICIT ENTRY") && w.contains("rule-a") && w.contains("PXP_._OFF")),
+        "plain arm_seg must report the rule-a implicit-entry warning: {:?}",
+        plain.warnings
+    );
+
+    // Apply the full ArmSegPr3 plan through the real patch engine.
+    let mut tables = load();
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::ArmSegPr3,
+        &[],
+    );
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    for tp in &plan.tables {
+        let ti = tp.table;
+        acpi_patch_core::verify_edits(&tables[ti].buf, &tp.edits).unwrap();
+        let sig: [u8; 4] = tables[ti].buf[..4].try_into().unwrap();
+        acpi_patch_core::apply(&mut tables[ti].buf, &tp.edits);
+        acpi_patch_core::verify_applied(&tables[ti].buf, &sig, &tp.edits).unwrap();
+        assert!(acpi_patch_core::checksum_ok(&tables[ti].buf));
+    }
+    assert_eq!(
+        &tables[11].buf[0x7d28..0x7d30],
+        &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]
+    );
+
+    // Same-scope already-empty _PR3 is accepted as already gated.
+    let mut tables = load();
+    let mut b = tables[11].buf.clone();
+    b[0x7d28..0x7d30].copy_from_slice(&[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
+    acpi_patch_core::fix_checksum(&mut b);
+    tables[11] = TableScan::new(b).expect("mutated table ok");
+    let already = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::ArmSegPr3,
+        &[],
+    );
+    assert!(already.refusal.is_none(), "refusal: {:?}", already.refusal);
+    assert!(
+        already
+            .notes
+            .iter()
+            .any(|n| n.contains("PR3 GATE") && n.contains("already returns empty Package")),
+        "missing already-gated note: {:?}",
+        already.notes
+    );
+    assert!(
+        !already
+            .tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter())
+            .any(|e| e.off == 0x7d28),
+        "already-gated _PR3 must not be edited again"
+    );
+
+    // Fail-closed: a _PR3 naming some other resource leaves rule-a ungated.
+    let mut tables = load();
+    let mut b = tables[11].buf.clone();
+    b[0x7d2c..0x7d30].copy_from_slice(b"NVPR");
+    acpi_patch_core::fix_checksum(&mut b);
+    tables[11] = TableScan::new(b).expect("mutated table ok");
+    let refused = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::ArmSegPr3,
+        &[],
+    );
+    assert!(
+        refused
+            .refusal
+            .as_deref()
+            .map(|r| r.contains("PR3 GATE") && r.contains("PXP_._OFF"))
+            .unwrap_or(false),
+        "expected PR3 GATE refusal, got {:?}",
+        refused.refusal
+    );
+
+    // Fail-closed: a non-Package _PR3 body that still mentions PXP_.
+    let mut tables = load();
+    let mut b = tables[11].buf.clone();
+    b[0x7d28..0x7d30].copy_from_slice(&[0xA4, 0x00, 0xA3, 0xA3, 0x50, 0x58, 0x50, 0x5F]);
+    acpi_patch_core::fix_checksum(&mut b);
+    tables[11] = TableScan::new(b).expect("mutated table ok");
+    let refused = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::ArmSegPr3,
+        &[],
+    );
+    assert!(
+        refused
+            .refusal
+            .as_deref()
+            .map(|r| r.contains("PR3 GATE") && r.contains("Return(Package)"))
+            .unwrap_or(false),
+        "expected PR3 GATE shape refusal, got {:?}",
+        refused.refusal
+    );
+}
+
 
 #[test]
 fn warning_arm_y9000k_flags_explicit_hotswitch_path() {

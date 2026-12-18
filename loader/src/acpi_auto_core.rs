@@ -68,11 +68,18 @@ pub enum PlanMode {
 ///   and replace standalone zero-arg target call sites in selected
 ///   callers with NoOp. Empty `arm_seg` list = automatic call-graph
 ///   ambient selection (`_EJ*` explicit-eject reachable methods are
-///   preserved); non-empty list = developer-pinned caller NameSegs.
+///   preserved); non-empty list = developer-pinned caller NameSegs;
+/// - `ArmSegPr3`: `ArmSeg` plus the L1.5 standard power-contract gate:
+///   every rule-a `PowerResource._OFF` target's `_PR3` method (the
+///   standard ACPI D3hot power-resource list) is rewritten same-length
+///   from `Return(Package(1){<resource>})` to `Return(Package(0))` so
+///   the OS/ACPI core no longer invokes the resource `_OFF` implicitly
+///   while the explicit `_EJ*` eject path stays live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchMethod {
     FullNop,
     ArmSeg,
+    ArmSegPr3,
 }
 
 // Explicit eject closures can scale with GPU count: 8 GPUs x 64 methods.
@@ -317,11 +324,12 @@ pub fn plan_auto_with_method_buses(
             }
             per
         }
-        PatchMethod::ArmSeg => match plan_arm_seg(
+        PatchMethod::ArmSeg | PatchMethod::ArmSegPr3 => match plan_arm_seg(
             tables,
             &targets,
             arm_seg,
             &anchors.strong_paths,
+            method == PatchMethod::ArmSegPr3,
             &mut notes,
             &mut warnings,
         ) {
@@ -743,6 +751,7 @@ fn plan_arm_seg(
     targets: &[Target],
     arm_seg: &[String],
     anchor_prefixes: &[Vec<String>],
+    gate_pr3: bool,
     notes: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Vec<Edit>>, String> {
@@ -797,9 +806,13 @@ fn plan_arm_seg(
             .map_err(|e| format!("arm_seg target {}: {e}", tgt.name))?;
         let target_disp = target_path.join(".");
         target_paths.push(target_path.clone());
-        if let Some(w) = implicit_entry_warning(tgt.rule, &tgt.name, &target_path) {
-            notes.push(w.clone());
-            warnings.push(w);
+        // L1.5 (`+pr3`) replaces the rule-a PowerResource implicit-entry
+        // warning with a concrete `_PR3` gate edit (planned below).
+        if !(gate_pr3 && tgt.rule == b'a') {
+            if let Some(w) = implicit_entry_warning(tgt.rule, &tgt.name, &target_path) {
+                notes.push(w.clone());
+                warnings.push(w);
+            }
         }
 
         let mut sites: Vec<(usize, crate::acpi_scan_core::MethodCallSite)> = Vec::new();
@@ -1025,5 +1038,233 @@ fn plan_arm_seg(
             "selected arm_seg caller list",
         ));
     }
+    if gate_pr3 {
+        plan_pr3_gate(tables, &indexes, targets, &mut per, notes)?;
+    }
     Ok(per)
+}
+
+/// Parsed simple `_PR3` return shape for the L1.5 power-contract gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pr3ReturnShape {
+    SingleName(String),
+    Empty,
+}
+
+/// Parse a `_PR3` method body only if it is a simple
+/// `Return(Package(<n>){...})` with no trailing terms:
+/// - `Some(Empty)` = already `Return(Package(0))` (optionally NoOp-padded);
+/// - `Some(SingleName(name))` = single NameString package element;
+/// - `Ok(None)` = not a `Return(Package(...))` shape at all;
+/// - `Err(why)` = looked like Return(Package) but malformed/unsupported.
+fn parse_pr3_return_shape(
+    tbl: &[u8],
+    body: (usize, usize),
+) -> Result<Option<Pr3ReturnShape>, &'static str> {
+    let (bs, be) = body;
+    if bs >= be || be > tbl.len() {
+        return Err("bad method body bounds");
+    }
+    if be - bs < 2 {
+        return Ok(None);
+    }
+    if tbl[bs] != 0xA4 || tbl[bs + 1] != 0x12 {
+        return Ok(None);
+    }
+    if be - bs < 4 {
+        return Err("short Return(Package)");
+    }
+    let (plen, first) = crate::acpi_scan_core::pkg_length(tbl, bs + 2)
+        .ok_or("malformed Package PkgLength")?;
+    if plen == 0 {
+        return Err("zero Package PkgLength");
+    }
+    let pkg_end = (bs + 2)
+        .checked_add(plen)
+        .ok_or("Package length overflow")?;
+    if pkg_end > be {
+        return Err("Return(Package) body past method end");
+    }
+    if first >= pkg_end {
+        return Err("Package missing element count");
+    }
+    let count = tbl[first];
+    if count == 0 {
+        if first + 1 != pkg_end {
+            return Err("empty Package has trailing bytes");
+        }
+        // Accept our own same-length gate output (`Return(Package(0))` +
+        // NoOp fill) as already gated; any other trailing term is refused.
+        if tbl[pkg_end..be].iter().any(|&b| b != 0xA3) {
+            return Err("empty Package body has trailing terms");
+        }
+        return Ok(Some(Pr3ReturnShape::Empty));
+    }
+    if pkg_end != be {
+        return Err("Return(Package) body has trailing terms");
+    }
+    if count != 1 {
+        return Err("Package element count is not 1");
+    }
+    let name_off = first + 1;
+    if name_off >= pkg_end {
+        return Err("Package missing NameString");
+    }
+    let (name, consumed) = crate::acpi_scan_core::parse_name(tbl, name_off)
+        .ok_or("Package element is not a NameString")?;
+    if name.is_empty() || name_off + consumed != pkg_end {
+        return Err("Package is not a single NameString");
+    }
+    Ok(Some(Pr3ReturnShape::SingleName(name)))
+}
+
+/// L1.5 standard power-contract gate: for every rule-a
+/// `PowerResource._OFF` target, find the `_PR3` method(s) that return it
+/// as a single-element Package and rewrite that method body to
+/// `Return(Package(0))` + NoOp padding. This removes the ACPI-core
+/// implicit `_PR3` -> PowerResource._OFF entry (which has no AML call
+/// edge) while leaving the explicit `_EJ*` eject path free to call the
+/// target method directly. Fail-closed on any `_PR3` body that mentions
+/// the resource but is not a simple single-element Return(Package), and
+/// on a rule-a target with no matching `_PR3`.
+fn plan_pr3_gate(
+    tables: &[TableScan],
+    indexes: &[TableCallIndex<'_>],
+    targets: &[Target],
+    per: &mut [Vec<Edit>],
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut gated: Vec<(usize, usize, usize)> = Vec::new();
+    let mut rule_a_targets = 0usize;
+    for tgt in targets {
+        if tgt.rule != b'a' {
+            continue;
+        }
+        rule_a_targets += 1;
+        if tgt.table >= tables.len() {
+            return Err(format!("PR3 GATE: target table {} out of range", tgt.table));
+        }
+        let target_path = tables[tgt.table]
+            .method_path_at(tgt.op_off)
+            .map_err(|e| format!("PR3 GATE: target {}: {e}", tgt.name))?;
+        if target_path.len() < 2 || target_path.last().map(String::as_str) != Some("_OFF") {
+            return Err(format!(
+                "PR3 GATE: rule-a target \\{} is not a PowerResource _OFF method",
+                target_path.join(".")
+            ));
+        }
+        let power_path = &target_path[..target_path.len() - 1];
+        let power_parent = &power_path[..power_path.len() - 1];
+        let power_seg = power_path
+            .last()
+            .ok_or_else(|| String::from("PR3 GATE: empty PowerResource path"))?;
+        let pb = power_seg.as_bytes();
+        if pb.len() != 4 {
+            return Err(format!(
+                "PR3 GATE: PowerResource name '{power_seg}' is not a 4-char NameSeg"
+            ));
+        }
+        let needle = [pb[0], pb[1], pb[2], pb[3]];
+        let mut found = false;
+        for (ti, idx) in indexes.iter().enumerate() {
+            let candidates = idx
+                .named_methods("_PR3")
+                .map_err(|e| format!("PR3 GATE: _PR3 scan table {ti}: {e}"))?;
+            for (pr3_path, m) in candidates {
+                let shape = match parse_pr3_return_shape(&tables[ti].buf, (m.body_start, m.body_end)) {
+                    Ok(s) => s,
+                    Err(why) => {
+                        if tables[ti].body_has_name(m.body_start, m.body_end, &needle) {
+                            return Err(format!(
+                                "PR3 GATE: _PR3 \\{} table {ti} body is not a simple single-element Return(Package) ({why}) while mentioning {power_seg} - refusing all zero writes",
+                                pr3_path.join(".")
+                            ));
+                        }
+                        continue;
+                    }
+                };
+                match shape {
+                    Some(Pr3ReturnShape::Empty) => {
+                        // An already-empty _PR3 only proves the gate when it
+                        // belongs to the device scope that owns the target
+                        // PowerResource; an unrelated empty _PR3 elsewhere
+                        // must not mask an ungated target (fail-closed).
+                        if !pr3_path.is_empty()
+                            && &pr3_path[..pr3_path.len() - 1] == power_parent
+                        {
+                            found = true;
+                            notes.push(format!(
+                                "PR3 GATE: \\{} table {ti} already returns empty Package - implicit entry for rule-a target \\{} already gated",
+                                pr3_path.join("."),
+                                target_path.join(".")
+                            ));
+                        }
+                    }
+                    Some(Pr3ReturnShape::SingleName(name)) => {
+                        let resolved = idx
+                            .resolve_name_in_method(m, &name)
+                            .map_err(|why| {
+                                format!(
+                                    "PR3 GATE: _PR3 \\{} package name '{name}': {why}",
+                                    pr3_path.join(".")
+                                )
+                            })?;
+                        if resolved.as_slice() != power_path {
+                            continue;
+                        }
+                        let key = (ti, m.body_start, m.body_end);
+                        if gated.contains(&key) {
+                            return Err(format!(
+                                "PR3 GATE: _PR3 \\{} table {ti} matched more than one rule-a target - refusing all zero writes",
+                                pr3_path.join(".")
+                            ));
+                        }
+                        let edit = pc::synth_pr3_gate_edit(
+                            &tables[ti].buf,
+                            m.body_start,
+                            m.body_end,
+                        )
+                        .map_err(|e| {
+                            format!(
+                                "PR3 GATE: _PR3 \\{} table {ti} body {:#x}..{:#x}: {e:?}",
+                                pr3_path.join("."),
+                                m.body_start,
+                                m.body_end
+                            )
+                        })?;
+                        per[ti].push(edit);
+                        gated.push(key);
+                        found = true;
+                        notes.push(format!(
+                            "PR3 GATE: \\{} table {ti} body {:#x}..{:#x} Return(Package(1){{{name}}}) -> Return(Package(0)) gates ACPI-core implicit D3 entry for rule-a target \\{}; explicit _EJ* path remains live",
+                            pr3_path.join("."),
+                            m.body_start,
+                            m.body_end,
+                            target_path.join(".")
+                        ));
+                    }
+                    None => {
+                        if tables[ti].body_has_name(m.body_start, m.body_end, &needle) {
+                            return Err(format!(
+                                "PR3 GATE: _PR3 \\{} table {ti} body is not a simple single-element Return(Package) while mentioning {power_seg} - refusing all zero writes",
+                                pr3_path.join(".")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if !found {
+            return Err(format!(
+                "PR3 GATE: no simple _PR3 PowerResource reference found for rule-a target \\{} - refusing all zero writes (use arm_seg without +pr3 if this machine has no _PR3 implicit entry)",
+                target_path.join(".")
+            ));
+        }
+    }
+    if rule_a_targets == 0 {
+        notes.push(String::from(
+            "PR3 GATE: no rule-a PowerResource._OFF target selected - no _PR3 edit needed",
+        ));
+    }
+    Ok(())
 }

@@ -285,6 +285,35 @@ pub fn synth_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, Patch
     Ok(Edit { off, old, new, len })
 }
 
+/// Build the same-length `Return(Package(0))` + NoOp fill edit for a
+/// `_PR3` power-resource contract gate (L1.5): the method body becomes
+/// `A4 12 02 00` (`Return(Package())`, verified empty-package encoding)
+/// followed by `0xA3` NoOp fill. Preserves signature/body length so the
+/// existing verify/read-back/rollback transaction engine applies it
+/// unchanged; anything shorter than 4 bytes or longer than
+/// `MAX_EDIT_BYTES` is refused.
+pub fn synth_pr3_gate_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, PatchError> {
+    if off < HDR + 1 || off == CKSUM_OFF || end > tbl.len() || end <= off {
+        return Err(PatchError::OutOfBounds { idx: 0 });
+    }
+    let len = end - off;
+    if len < 4 || len > MAX_EDIT_BYTES {
+        return Err(PatchError::InvalidBody { len });
+    }
+    let mut old = [0u8; MAX_EDIT_BYTES];
+    let mut new = [0u8; MAX_EDIT_BYTES];
+    old[..len].copy_from_slice(&tbl[off..end]);
+    // Return(Package(0)) is ACPI AML `A4 12 02 00`; pad with NoOp.
+    new[0] = 0xA4;
+    new[1] = 0x12;
+    new[2] = 0x02;
+    new[3] = 0x00;
+    for b in new[4..len].iter_mut() {
+        *b = 0xA3;
+    }
+    Ok(Edit { off, old, new, len })
+}
+
 /// Build the same-length NoOp-only edit for a standalone zero-argument
 /// call statement: the call's entire NameString window becomes `0xA3`
 /// fill, removing the call term while leaving the rest of the method
