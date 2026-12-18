@@ -37,6 +37,12 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.8.33 parity (2026-12-18): inventory device-ID family verdict splits
+Turing at 0x1F80 like the loader (0x1E02..=0x1F80 = tu10x; 0x1F81..=0x1FFF
+and 0x2182..=0x21D1 = tu11x), so GTX 16 cards such as 10de:1f95 report tu11x,
+plus a GTX 16 advisory naming the -Family 16 / tu11x stick requirement
+(issue #348).
+
 ssdiag 0.8.32 parity (2026-12-18): inventory `DISK:`/`PART:` rows carry the
 GPT disk GUID (`GUID=`) and partition GUID (`partN GUID=`), or the MBR disk
 signature (`MBR-SIG=`), matching the Windows ssdiag output. Linux reads them
@@ -711,7 +717,8 @@ INVENTORY_FAMILIES = [
     ((0x2600, 0x28FF), "ad10x (Ada)"),
     ((0x2400, 0x25FF), "ga10x (Ampere GA103/104/106/107)"),
     ((0x2200, 0x223F), "ga102 (Ampere)"),
-    ((0x1E02, 0x1FFF), "tu10x (Turing)"),
+    ((0x1E02, 0x1F80), "tu10x (Turing)"),
+    ((0x1F81, 0x1FFF), "tu11x (Turing TU116/117)"),
     ((0x2182, 0x21D1), "tu11x (Turing TU116/117)"),
 ]
 
@@ -1250,6 +1257,15 @@ def inventory_block():
                        "Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)"))
         if in_scope and fam.startswith("tu") and gsp == "inactive":
             advisories.append("Turing adapter with GSP firmware NOT active (nvidia-smi reports N/A) - unlocking it WILL TDR; get GSP mode running first (FAQ: Turing)")
+        if in_scope and fam.startswith("tu11x"):
+            adv = ("GTX 16 / tu11x card - build the stick with the tu11x asset family "
+                   "(make-usbroot -Family 16 or make-usbroot.sh --family 16; omit "
+                   "-Family/--family on the target machine); -Family all / --family all "
+                   "excludes tu11x. GTX 16 is the die-keyed experimental route "
+                   "(issue #151) and no unlock method accepted by the system driver "
+                   "has been found yet (FAQ: Turing)")
+            if adv not in advisories:
+                advisories.append(adv)
     if chassis_word.startswith("laptop"):
         advisories.append("laptop chassis - the volatile unlock can drop on sleep/RTD3/MUX events; note the display mode (hybrid vs dGPU-direct) when reporting (FAQ: losing the unlock)")
     dpm = ""
@@ -4654,7 +4670,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.8.32"
+TOOL_VERSION = "0.8.33"
 
 
 def fuse_window_base(fam):

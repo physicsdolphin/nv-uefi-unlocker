@@ -302,8 +302,8 @@ family_of_dev() { # $1 = device id accepted by $(( )); echoes family or nothing
 }
 
 # ---------- localhost: enumerate THIS machine's NVIDIA GPUs ----------
-detect_local_families() { # echoes the build families found here, one per line
-    local rows="" dev fam line name has_tu=0 has_tu11=0 has_ga=0 has_ad=0
+local_gpu_rows() { # echoes "dev|name" lines for this host's NVIDIA adapters
+    local rows="" dev name line
     if have nvidia-smi; then
         # pci.device_id prints device+vendor concatenated ("0x1F0710DE"):
         # strip 0x, keep the FIRST 4 hex digits (the device id).
@@ -324,6 +324,12 @@ detect_local_families() { # echoes the build families found here, one per line
             rows+="${dev}|${line}"$'\n'
         done < <(lspci -nn -d 10de: 2>/dev/null | grep -Ei 'VGA |3D controller' || true)
     fi
+    printf '%s' "$rows"
+}
+
+detect_local_families() { # echoes the build families found here, one per line
+    local rows dev fam name has_tu=0 has_tu11=0 has_ga=0 has_ad=0
+    rows="$(local_gpu_rows)"
     while IFS='|' read -r dev name; do
         [ -n "$dev" ] || continue
         fam="$(family_of_dev "0x$dev")"
@@ -346,6 +352,26 @@ detect_local_families() { # echoes the build families found here, one per line
     [ "$has_ga" -eq 1 ] && echo "ga102"
     [ "$has_ad" -eq 1 ] && echo "ad102"
     return 0
+}
+
+# Warn when the selected build families omit a supported local card. An
+# explicit --family is still honored (cross-machine builds are legitimate),
+# but a typo such as --family 20 on a GTX 16 (tu11x) card must not silently
+# produce a stick that skips that card at boot (issue #348).
+warn_local_family_coverage() {
+    local rows dev name fam key seen=" "
+    [ "${#FAMILIES[@]}" -gt 0 ] || return 0
+    rows="$(local_gpu_rows)"
+    while IFS='|' read -r dev name; do
+        [ -n "$dev" ] || continue
+        fam="$(family_of_dev "0x$dev")"
+        [ -n "$fam" ] || continue
+        case " ${FAMILIES[*]-} " in *" $fam "*) continue ;; esac
+        key="${dev}:${fam}"
+        case "$seen" in *" $key "*) continue ;; esac
+        seen+="$key "
+        lwarn "[family] WARNING: local 10de:$dev is asset family '$fam', but this build selects [${FAMILIES[*]-}] - that card will be skipped at boot (loader: asset set for family '$fam' absent). If this machine is the target, rebuild with the family included (e.g. --family 16 for tu11x, or omit --family to auto-detect)."
+    done <<< "$rows"
 }
 
 # ---------- resolve the family argument into a build list ----------
@@ -408,6 +434,9 @@ this machine. Use an explicit --family (ad102 | ga102 | tu10x | tu11x) or --fami
     for fam in tu10x tu11x ga102 ad102; do
         case " ${WANTED[*]-} " in *" $fam "*) FAMILIES+=("$fam") ;; esac
     done
+fi
+if [ "$WANT_LOCAL" -eq 0 ] || [ "$WANT_ALL" -eq 1 ]; then
+    warn_local_family_coverage
 fi
 
 # ---------- tools ----------

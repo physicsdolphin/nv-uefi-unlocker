@@ -21,9 +21,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $Class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
 
-# Turing PCI device-id ranges (adapter family we ship tu10x assets for):
-# 0x1E02..0x1FFF (TU102/TU104/TU106/TU116, incl. 16-series) and
-# 0x2182..0x21D1 (TU116/TU117 desktop+mobile: 1650 SUPER 2187, 1630, 1650 Mobile).
+# Turing PCI device-id ranges (all Turing adapter families: tu10x assets for
+# RTX 20 / TU102-106 and tu11x die-keyed assets for GTX 16 / TU116-117):
+# 0x1E02..0x1F80 (TU102/TU104/TU106), 0x1F81..0x1FFF (TU116/TU117, incl.
+# 16-series) and 0x2182..0x21D1 (TU116/TU117 desktop+mobile: 1650 SUPER
+# 2187, 1630, 1650 Mobile).
 function Test-TuringDevId([string]$MatchingDeviceId) {
     if ($MatchingDeviceId -notmatch '(?i)ven_10de&dev_([0-9a-f]{4})') { return $false }
     $dev = [Convert]::ToInt32($Matches[1], 16)

@@ -34,7 +34,12 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   unlock-retaining shape; absent/nonzero = runtime D3 allowed, so a cleared
   canary pairs with this line as the #37/#262 rail-off signature).
   Each card gets a device-id family verdict (IN-SCOPE/OUT-OF-SCOPE, the same
-  ranges the loader admission table carries), and the block ends in
+  ranges the loader admission table carries; since 0.8.33 Turing splits at
+  `0x1F80`: `0x1E02..=0x1F80` is `tu10x`, `0x1F81..=0x1FFF` and
+  `0x2182..=0x21D1` are `tu11x`, with a GTX 16 advisory naming the
+  `-Family 16` / `tu11x` stick requirement and noting that GTX 16 is the
+  die-keyed experimental route with no system-driver-accepted unlock method
+  yet - issue #348), and the block ends in
   advisories: Secure Boot on ("may not load" - field reports show the probe
   running on some SB-ON hosts), Turing in legacy GSP mode (the TDR warning),
   laptop chassis. Every other mode prints this

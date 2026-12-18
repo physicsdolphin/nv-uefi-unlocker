@@ -58,7 +58,7 @@ maker 在本地 `usbroot/` 输出资产（`*.bin` 平铺在该目录，另已建
 
 **`-Out G:\` 在 Windows PowerShell 5.1 上会报 `New-Item : The path is not of a legal form`**（盘符根以 `\` 结尾，`New-Item -Path` 不接受；[#195](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/195)）。脚本创建目录时会自动剥掉尾反斜杠；若用旧包，改传 **`-Out G:`**（不带 `\`）即可。
 
-maker 不带参数运行时自动识别制盘机上的 NVIDIA 显卡代际，只生成对应家族；`-Family` / `--family` 可显式指定 `ad102`（40 系）、`ga102`（30 系）、`tu10x`（20 系）、`tu11x`（16 系，RE 推导实验线）、逗号并列的精确集合（如 `30,40`，混合代际机用）或 `all`（三代全家桶，一张盘服务多种卡；不含 tu11x）。多家族盘的文件是各家族清单的并集。两个脚本行为一致：`20`/`tu10x` 只产出 tu10x，`16`/`tu11x` 才产出 tu11x。
+maker 不带参数运行时自动识别制盘机上的 NVIDIA 显卡代际，只生成对应家族；`-Family` / `--family` 可显式指定 `ad102`（40 系）、`ga102`（30 系）、`tu10x`（20 系）、`tu11x`（16 系，RE 推导实验线）、逗号并列的精确集合（如 `30,40`，混合代际机用）或 `all`（三代全家桶，一张盘服务多种卡；不含 tu11x）。多家族盘的文件是各家族清单的并集。两个脚本行为一致：`20`/`tu10x` 只产出 tu10x，`16`/`tu11x` 才产出 tu11x。显式选择的家族若未覆盖制盘机本机支持的卡，脚本会打印警告（例如 GTX 16 / `10de:1f95` 需要 `tu11x`，`-Family 20` 或 `-Family all` 不再静默产出一张启动时跳过它的盘）。`ssdiag`/`diag-unlock.py` 的 inventory 家族判定与 loader/maker 使用同一拆分：`0x1e02..=0x1f80` = `tu10x`，`0x1f81..=0x1fff` 与 `0x2182..=0x21d1` = `tu11x`（issue #348）。GTX 16 属 die-keyed 实验路线，当前尚未研究出系统驱动接受的解锁方式。
 
 `F` 为 `ad102`、`ga102`、`tu10x` 或 `tu11x`：
 
@@ -955,7 +955,7 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 
 ## 怎样在系统内检查或修复解锁？
 
-Windows 使用 release 页单独附带的版本化资产 `ssdiag-x86_64-windows-<ver>.exe`（当前源码 0.8.32；v2.2.1 发布为 `ssdiag-x86_64-windows-0.8.24.exe`；zip 内不含它，理由见[杀软误报](#av-fp)）。以下简写为 `ssdiag`：
+Windows 使用 release 页单独附带的版本化资产 `ssdiag-x86_64-windows-<ver>.exe`（当前源码 0.8.33；v2.2.1 发布为 `ssdiag-x86_64-windows-0.8.24.exe`；zip 内不含它，理由见[杀软误报](#av-fp)）。以下简写为 `ssdiag`：
 
 ```text
 ssdiag --inventory

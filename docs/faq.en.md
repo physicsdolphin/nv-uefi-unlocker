@@ -58,7 +58,7 @@ The maker emits the assets into a local `usbroot/` directory (the `*.bin` files 
 
 **`-Out G:\` fails on Windows PowerShell 5.1 with `New-Item : The path is not of a legal form`** (a bare drive root ends in `\`, which `New-Item -Path` rejects; [#195](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/195)). The script now strips the trailing backslash when creating the directories; on older packages pass **`-Out G:`** (no `\`).
 
-When `maker` runs without arguments it auto-detects the NVIDIA card generation on the build host and generates only that family; `-Family` / `--family` can explicitly name `ad102` (40 series), `ga102` (30 series), `tu10x` (20 series), `tu11x` (16 series, RE-derived experimental route), a comma-separated exact set (e.g. `30,40` for the mixed-generation rig form), or `all` (all three mainstream families, one stick serving multiple card generations; excludes tu11x). A multi-family stick carries the union of each family's manifests. Both scripts behave identically: `20`/`tu10x` produces only tu10x, while `16`/`tu11x` produces tu11x.
+When `maker` runs without arguments it auto-detects the NVIDIA card generation on the build host and generates only that family; `-Family` / `--family` can explicitly name `ad102` (40 series), `ga102` (30 series), `tu10x` (20 series), `tu11x` (16 series, RE-derived experimental route), a comma-separated exact set (e.g. `30,40` for the mixed-generation rig form), or `all` (all three mainstream families, one stick serving multiple card generations; excludes tu11x). A multi-family stick carries the union of each family's manifests. Both scripts behave identically: `20`/`tu10x` produces only tu10x, while `16`/`tu11x` produces tu11x. If the explicitly selected families omit a supported card present on the build host, the maker prints a warning (e.g. GTX 16 `10de:1f95` needs `tu11x`; `-Family 20` or `-Family all` no longer silently produces a stick that skips it at boot). The `ssdiag`/`diag-unlock.py` inventory family verdict uses the same split as the loader/maker: `0x1e02..=0x1f80` = `tu10x`, `0x1f81..=0x1fff` and `0x2182..=0x21d1` = `tu11x` (issue #348). GTX 16 is the die-keyed experimental route; no unlock method accepted by the system driver has been found yet.
 
 `F` is `ad102`, `ga102`, `tu10x` or `tu11x`:
 
@@ -955,7 +955,7 @@ What still works: ssdiag / diag-unlock / the USB SAMPLE record the FEAT block an
 
 ## How do I check or repair the unlock in the OS?
 
-On Windows, use the versioned asset `ssdiag-x86_64-windows-<ver>.exe` published separately on the release page (current source 0.8.32; v2.2.1 shipped `ssdiag-x86_64-windows-0.8.24.exe`; the zip does not carry it - see [antivirus false positives](#av-fp)), abbreviated below as `ssdiag`:
+On Windows, use the versioned asset `ssdiag-x86_64-windows-<ver>.exe` published separately on the release page (current source 0.8.33; v2.2.1 shipped `ssdiag-x86_64-windows-0.8.24.exe`; the zip does not carry it - see [antivirus false positives](#av-fp)), abbreviated below as `ssdiag`:
 
 ```text
 ssdiag --inventory

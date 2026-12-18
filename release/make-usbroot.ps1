@@ -431,6 +431,25 @@ function Get-LocalNvidiaAdapters {
     return $adapters
 }
 
+# Warn when the selected build families omit a supported local card. An
+# explicit -Family is still honored (cross-machine builds are legitimate), but
+# a typo such as -Family 20 on a GTX 16 (tu11x) card must not silently produce
+# a stick that skips that card at boot (issue #348).
+function Show-LocalFamilyCoverage([string[]]$Selected) {
+    $seen = @{}
+    foreach ($a in @(Get-LocalNvidiaAdapters)) {
+        $fam = Get-UnlockFamily $a.Dev
+        if (-not $fam) { continue }
+        if ($Selected -contains $fam) { continue }
+        $key = "$($a.Dev):$fam"
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        Write-WarnY ("[family] WARNING: local 10de:{0} is asset family '{1}', but this build selects [{2}] - " -f $a.Dev, $fam, ($Selected -join ", ") +
+                     "that card will be skipped at boot (loader: asset set for family '$fam' absent). " +
+                     "If this machine is the target, rebuild with the family included (e.g. -Family 16 for tu11x, or omit -Family to auto-detect).")
+    }
+}
+
 # Resolve the family argument into a build list. `all` anywhere wins (the user
 # asked for everything); `localhost` inside a list is unioned with the explicit
 # members so `-Family 30,localhost` on a 20-series box also builds Turing.
@@ -487,6 +506,7 @@ this machine. Use an explicit -Family (ad102 | ga102 | tu10x | tu11x) or -Family
     # Turing GSP gate strict, same as a single explicit family.
     $Families = @("tu10x", "tu11x", "ga102", "ad102") | Where-Object { $wanted -contains $_ }
 }
+if (-not $useLocal -or $useAll) { Show-LocalFamilyCoverage $Families }
 
 # Pinned public inputs (see AGENTS.md / assets/src/manifest.rs). The
 # SHA-256 pin is the only authority: a mirror serving byte-identical bytes

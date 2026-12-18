@@ -1,3 +1,8 @@
+//! ssdiag v0.8.33 (2026-12-18): inventory device-ID family verdict now splits
+//! Turing at 0x1F80 like the loader (0x1E02..=0x1F80 = tu10x, 0x1F81..=0x1FFF
+//! and 0x2182..=0x21D1 = tu11x) so GTX 16 cards such as 10de:1f95 report
+//! `tu11x`, plus a GTX 16 advisory naming the `-Family 16` / `tu11x` stick
+//! requirement (`all` excludes tu11x) (issue #348).
 //! ssdiag v0.8.32 (2026-12-18): inventory `DISK:`/`PART:` rows now carry the
 //! GPT disk GUID (`GUID=`) and partition GUID (`partN GUID=`), or the MBR
 //! disk signature (`MBR-SIG=`), read unelevated via
@@ -1220,8 +1225,8 @@ fn family_verdict_by_devid(devid: u16) -> (&'static str, bool) {
         0x2600..=0x28FF => ("ad10x (Ada)", true),
         0x2400..=0x25FF => ("ga10x (Ampere GA103/104/106/107)", true),
         0x2200..=0x223F => ("ga102 (Ampere)", true),
-        0x1E02..=0x1FFF => ("tu10x (Turing)", true),
-        0x2182..=0x21D1 => ("tu11x (Turing TU116/117)", true),
+        0x1E02..=0x1F80 => ("tu10x (Turing)", true),
+        0x1F81..=0x1FFF | 0x2182..=0x21D1 => ("tu11x (Turing TU116/117)", true),
         _ => ("outside the tu10x/ga10x/ad10x families", false),
     }
 }
@@ -2355,6 +2360,15 @@ fn inventory_advisories(gpus: &[Gpu], inv: &InventorySummary) {
                 "{}",
                 yellow(
                     "ADVISORY: Turing adapter in LEGACY driver mode - the big-WPR geometry historically TDRs here (Code 43 / watchdog storm); run tools/windows/enable-turing-unlock.ps1 and fully RESTART first (a hibernate resume does not apply it); rc11+ ships small-WPR as the Turing default, legacy-accepted on the TU106 bench 2026-11-30 (attempt8)"
+                )
+            );
+        }
+        if fam.starts_with("tu11x") {
+            any = true;
+            println!(
+                "{}",
+                yellow(
+                    "ADVISORY: GTX 16 / tu11x card - build the stick with the tu11x asset family (make-usbroot -Family 16 or make-usbroot.sh --family 16; omit -Family/--family on the target machine); -Family all / --family all excludes tu11x. GTX 16 is the die-keyed experimental route (issue #151) and no unlock method accepted by the system driver has been found yet (FAQ: Turing)"
                 )
             );
         }
@@ -11583,6 +11597,38 @@ mod tests {
         assert_eq!(l.parts[0].number, 1);
         assert_eq!(l.parts[0].guid, None);
         assert_eq!(IOCTL_DISK_GET_DRIVE_LAYOUT_EX, 0x0007_0050);
+    }
+
+    #[test]
+    fn family_verdict_splits_turing_tu10x_and_tu11x_at_1f80() {
+        assert_eq!(family_verdict_by_devid(0x1e02), ("tu10x (Turing)", true));
+        assert_eq!(family_verdict_by_devid(0x1f80), ("tu10x (Turing)", true));
+        assert_eq!(
+            family_verdict_by_devid(0x1f81),
+            ("tu11x (Turing TU116/117)", true)
+        );
+        assert_eq!(
+            family_verdict_by_devid(0x1f95),
+            ("tu11x (Turing TU116/117)", true)
+        );
+        assert_eq!(
+            family_verdict_by_devid(0x1fff),
+            ("tu11x (Turing TU116/117)", true)
+        );
+        assert_eq!(
+            family_verdict_by_devid(0x2182),
+            ("tu11x (Turing TU116/117)", true)
+        );
+        assert_eq!(
+            family_verdict_by_devid(0x21c4),
+            ("tu11x (Turing TU116/117)", true)
+        );
+        assert_eq!(
+            family_verdict_by_devid(0x21d1),
+            ("tu11x (Turing TU116/117)", true)
+        );
+        assert!(!family_verdict_by_devid(0x1e01).1);
+        assert!(!family_verdict_by_devid(0x21d2).1);
     }
 
     #[test]
