@@ -1,3 +1,11 @@
+//! ssdiag v0.8.32 (2026-12-18): inventory `DISK:`/`PART:` rows now carry the
+//! GPT disk GUID (`GUID=`) and partition GUID (`partN GUID=`), or the MBR
+//! disk signature (`MBR-SIG=`), read unelevated via
+//! IOCTL_DISK_GET_DRIVE_LAYOUT_EX. FAT32 is not a special case: the partition
+//! GUID comes from the GPT partition entry and is 16 bytes for every
+//! filesystem (MBR has only a 32-bit disk signature and no partition GUID).
+//! `partN` is the partition number needed by the loader's
+//! `hd(partN,sigGUID)` selector; the GUID matches `chain_target_disk`.
 //! ssdiag v0.8.31 (2026-12-17): the platform-window block (Stage A in-OS
 //! mirror: bridge windows, occupancy, _CRS hint, ReBAR advice) is now part
 //! of the default output; the --platform-window flag was removed (an old
@@ -1567,10 +1575,22 @@ const GUID_DEVINTERFACE_DISK: [u8; 16] = [
 ];
 const DISK_CLASS: &str = "{4d36e967-e325-11ce-bfc1-08002be10318}";
 const IOCTL_DISK_GET_DRIVE_GEOMETRY: u32 = 0x0007_0000;
+// CTL_CODE(IOCTL_DISK_BASE=0x07, 0x0014, METHOD_BUFFERED=0, FILE_ANY_ACCESS=0)
+const IOCTL_DISK_GET_DRIVE_LAYOUT_EX: u32 = 0x0007_0050;
 // CTL_CODE(0x2d, 0x420, METHOD_BUFFERED, FILE_ANY_ACCESS) - the misremembered
 // 0x2d0048 is an unassigned function and fails with win32 1
 const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D_1080;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+// DRIVE_LAYOUT_INFORMATION_EX on x64 (winnt.h GUID + ntdddisk.h with
+// IsServicePartition): style@0, count@4, union@8 (GPT DiskId bytes
+// 8..24 / MBR Signature u32 @8), PartitionEntry[] @48, 144 bytes each.
+// PARTITION_INFORMATION_EX: style@0, start@8, length@16, number@24,
+// union@32 (GPT PartitionType@32, PartitionId@48; MBR type@32).
+const DRIVE_LAYOUT_HEADER_SIZE: usize = 48;
+const PARTITION_INFORMATION_EX_SIZE: usize = 144;
+const PARTITION_STYLE_MBR: u32 = 0;
+const PARTITION_STYLE_GPT: u32 = 1;
 
 /// PnP devnodes of one setup class (CM_GETIDLIST_FILTER_CLASS).
 fn enum_class(class: &str) -> Vec<String> {
@@ -1662,6 +1682,136 @@ fn dev_ioctl(path: &str, ioctl: u32, out: &mut [u8]) -> bool {
     ok != 0
 }
 
+/// Render a 16-byte Windows/UEFI GUID (Data1/Data2/Data3 little-endian,
+/// Data4 byte-exact) in lowercase canonical form, matching the loader's
+/// volume tags and tx.ini `chain_target_disk`. An all-zero GUID is absent.
+fn guid_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 16 || bytes[..16].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let d1 = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let d2 = u16::from_le_bytes(bytes[4..6].try_into().ok()?);
+    let d3 = u16::from_le_bytes(bytes[6..8].try_into().ok()?);
+    Some(format!(
+        "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    ))
+}
+
+#[derive(Clone)]
+struct DiskLayoutPart {
+    start: i64,
+    len: i64,
+    number: u32,
+    guid: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct DiskLayout {
+    style: Option<u32>,
+    disk_guid: Option<String>,
+    mbr_sig: Option<u32>,
+    parts: Vec<DiskLayoutPart>,
+}
+
+/// Parse DRIVE_LAYOUT_INFORMATION_EX (x64). Header: style@0, count@4,
+/// GPT DiskId bytes @8..24 / MBR Signature u32 @8; entries start @48,
+/// 144 bytes each: style@0, start@8, len@16, number@24, GPT PartitionId
+/// bytes @48..64.
+fn parse_drive_layout(buf: &[u8]) -> Option<DiskLayout> {
+    if buf.len() < DRIVE_LAYOUT_HEADER_SIZE {
+        return None;
+    }
+    let style = u32::from_le_bytes(buf[0..4].try_into().ok()?);
+    let count = u32::from_le_bytes(buf[4..8].try_into().ok()?) as usize;
+    let mut layout = DiskLayout {
+        style: Some(style),
+        ..Default::default()
+    };
+    match style {
+        PARTITION_STYLE_GPT => layout.disk_guid = guid_text(&buf[8..24]),
+        PARTITION_STYLE_MBR => {
+            layout.mbr_sig = Some(u32::from_le_bytes(buf[8..12].try_into().ok()?));
+        }
+        _ => {}
+    }
+    let avail = (buf.len() - DRIVE_LAYOUT_HEADER_SIZE) / PARTITION_INFORMATION_EX_SIZE;
+    for i in 0..count.min(avail) {
+        let base = DRIVE_LAYOUT_HEADER_SIZE + i * PARTITION_INFORMATION_EX_SIZE;
+        let pstyle = u32::from_le_bytes(buf[base..base + 4].try_into().ok()?);
+        let start = i64::from_le_bytes(buf[base + 8..base + 16].try_into().ok()?);
+        let len = i64::from_le_bytes(buf[base + 16..base + 24].try_into().ok()?);
+        let number = u32::from_le_bytes(buf[base + 24..base + 28].try_into().ok()?);
+        let guid = if pstyle == PARTITION_STYLE_GPT {
+            guid_text(&buf[base + 48..base + 64])
+        } else {
+            None
+        };
+        layout.parts.push(DiskLayoutPart {
+            start,
+            len,
+            number,
+            guid,
+        });
+    }
+    Some(layout)
+}
+
+/// Unelevated zero-access read of a disk's GPT/MBR layout (disk GUID +
+/// per-partition GUID/number). Returns None on refusal so the report keeps
+/// working without identities.
+fn read_drive_layout(path: &str) -> Option<DiskLayout> {
+    let verbose = std::env::var_os("SSDIAG_VERBOSE_DISCOVERY").is_some();
+    let w = wide(path);
+    let h = unsafe { win::CreateFileW(w.as_ptr(), 0, 3, ptr::null(), OPEN_EXISTING, 0, ptr::null()) };
+    if h as isize == -1 {
+        if verbose {
+            eprintln!("[discover] layout open failed ({path}): win32 {}", last_err());
+        }
+        return None;
+    }
+    // GPT allows 128 entries on a normal disk; grow on ERROR_INSUFFICIENT_BUFFER
+    // for unusual layouts (dynamic disks / larger entry tables).
+    let mut size = DRIVE_LAYOUT_HEADER_SIZE + 128 * PARTITION_INFORMATION_EX_SIZE;
+    for _ in 0..6 {
+        let mut buf = vec![0u8; size];
+        let mut returned = 0u32;
+        let ok = unsafe {
+            win::DeviceIoControl(
+                h,
+                IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                ptr::null(),
+                0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut returned,
+                ptr::null(),
+            )
+        };
+        if ok != 0 {
+            unsafe { win::CloseHandle(h) };
+            if verbose {
+                eprintln!("[discover] layout {path}: returned={returned} bytes");
+            }
+            return parse_drive_layout(&buf);
+        }
+        let err = last_err();
+        if err == ERROR_INSUFFICIENT_BUFFER && size < 4 * 1024 * 1024 {
+            size *= 2;
+            continue;
+        }
+        if verbose {
+            eprintln!(
+                "[discover] layout ioctl {IOCTL_DISK_GET_DRIVE_LAYOUT_EX:#x} on {path}: win32 {err}"
+            );
+        }
+        unsafe { win::CloseHandle(h) };
+        return None;
+    }
+    unsafe { win::CloseHandle(h) };
+    None
+}
+
 fn fmt_size(bytes: u64) -> String {
     let mib = bytes >> 20;
     if mib >= 1024 {
@@ -1676,7 +1826,7 @@ fn fmt_size(bytes: u64) -> String {
 /// (partition offset/size), filesystem/label/free. All queries work
 /// unelevated (zero-access opens + buffered ioctls); no serials read.
 fn disk_report() -> Vec<String> {
-    let mut disks: Vec<(u32, String, u64)> = Vec::new(); // (number, name, bytes)
+    let mut disks: Vec<(u32, String, u64, Option<DiskLayout>)> = Vec::new(); // (number, name, bytes, layout)
     for id in enum_class(DISK_CLASS) {
         let mut idw = wide(&id);
         idw.push(0);
@@ -1724,9 +1874,10 @@ fn disk_report() -> Vec<String> {
             }
             0
         };
-        disks.push((number, name, bytes));
+        let layout = read_drive_layout(&format!(r"\\.\PhysicalDrive{number}"));
+        disks.push((number, name, bytes, layout));
     }
-    disks.sort_by_key(|(n, _, _)| *n);
+    disks.sort_by_key(|(n, _, _, _)| *n);
 
     // volumes: extents give (disk, offset, length); letters/fs/free from the
     // volume APIs - every step unelevated
@@ -1824,15 +1975,31 @@ fn disk_report() -> Vec<String> {
     }
 
     let mut out = Vec::new();
-    for (n, name, bytes) in &disks {
-        out.push(format!(
+    for (n, name, bytes, layout) in &disks {
+        let mut line = format!(
             "DISK: #{n} {name} - {}",
             if *bytes > 0 {
                 yellow(&fmt_size(*bytes))
             } else {
                 yellow("size unknown")
             }
-        ));
+        );
+        if let Some(l) = layout {
+            match l.style {
+                Some(PARTITION_STYLE_GPT) => {
+                    if let Some(g) = &l.disk_guid {
+                        line.push_str(&format!("  GUID={g}"));
+                    }
+                }
+                Some(PARTITION_STYLE_MBR) => {
+                    if let Some(sig) = l.mbr_sig {
+                        line.push_str(&format!("  MBR-SIG={sig:08x}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(line);
     }
     vols.sort_by_key(|(d, o, _, _, _, _, _)| (*d, *o));
     for (d, soff, slen, letters, fs, label, sizes) in &vols {
@@ -1852,6 +2019,22 @@ fn disk_report() -> Vec<String> {
                 yellow(&fmt_size(*free)),
                 yellow(&fmt_size(*total))
             ));
+        }
+        let layout = disks
+            .iter()
+            .find(|(n, _, _, _)| n == d)
+            .and_then(|(_, _, _, l)| l.as_ref());
+        let part = layout.and_then(|l| {
+            l.parts
+                .iter()
+                .find(|p| p.start == *soff && p.len as u64 == *slen)
+                .or_else(|| l.parts.iter().find(|p| p.start == *soff))
+        });
+        if let Some(p) = part {
+            line.push_str(&format!("  part{}", p.number));
+            if let Some(g) = &p.guid {
+                line.push_str(&format!(" GUID={g}"));
+            }
         }
         out.push(line);
     }
@@ -11311,6 +11494,95 @@ mod tests {
         assert_eq!(unknown.needs_rebar, None);
         assert_eq!(unknown.can_rebar, None);
         assert!(!unknown.recommend_auto);
+    }
+
+    #[test]
+    fn guid_text_formats_windows_guid_bytes_like_powershell() {
+        let disk2 = [
+            0x62, 0x30, 0x16, 0x85, 0xd8, 0x94, 0xed, 0x11, 0x9b, 0x57, 0x80, 0x45, 0xdd, 0x06,
+            0x20, 0xa1,
+        ];
+        assert_eq!(
+            guid_text(&disk2).as_deref(),
+            Some("85163062-94d8-11ed-9b57-8045dd0620a1")
+        );
+        assert_eq!(guid_text(&[0u8; 16]), None);
+        assert_eq!(guid_text(&[1u8; 15]), None);
+    }
+
+    #[test]
+    fn parse_drive_layout_decodes_gpt_disk_and_partition_guids() {
+        let mut b = vec![0u8; 48 + 2 * 144];
+        b[0..4].copy_from_slice(&1u32.to_le_bytes()); // PARTITION_STYLE_GPT
+        b[4..8].copy_from_slice(&2u32.to_le_bytes());
+        // DiskId 85163062-94d8-11ed-9b57-8045dd0620a1
+        b[8..24].copy_from_slice(&[
+            0x62, 0x30, 0x16, 0x85, 0xd8, 0x94, 0xed, 0x11, 0x9b, 0x57, 0x80, 0x45, 0xdd, 0x06,
+            0x20, 0xa1,
+        ]);
+        // Partition 1: ESP GUID 288b90c1-26d8-4bc0-bb96-9cc03997723e
+        let p0 = 48;
+        b[p0..p0 + 4].copy_from_slice(&1u32.to_le_bytes());
+        b[p0 + 8..p0 + 16].copy_from_slice(&(1_048_576i64).to_le_bytes());
+        b[p0 + 16..p0 + 24].copy_from_slice(&(104_857_600i64).to_le_bytes());
+        b[p0 + 24..p0 + 28].copy_from_slice(&1u32.to_le_bytes());
+        b[p0 + 48..p0 + 64].copy_from_slice(&[
+            0xc1, 0x90, 0x8b, 0x28, 0xd8, 0x26, 0xc0, 0x4b, 0xbb, 0x96, 0x9c, 0xc0, 0x39, 0x97,
+            0x72, 0x3e,
+        ]);
+        // Partition 3: C: GUID 2136fb28-e8b2-4fd1-bfd0-aa20ec260e98
+        let p1 = 48 + 144;
+        b[p1..p1 + 4].copy_from_slice(&1u32.to_le_bytes());
+        b[p1 + 8..p1 + 16].copy_from_slice(&(122_683_392i64).to_le_bytes());
+        b[p1 + 16..p1 + 24].copy_from_slice(&(498_871_009_280i64).to_le_bytes());
+        b[p1 + 24..p1 + 28].copy_from_slice(&3u32.to_le_bytes());
+        b[p1 + 48..p1 + 64].copy_from_slice(&[
+            0x28, 0xfb, 0x36, 0x21, 0xb2, 0xe8, 0xd1, 0x4f, 0xbf, 0xd0, 0xaa, 0x20, 0xec, 0x26,
+            0x0e, 0x98,
+        ]);
+        let l = parse_drive_layout(&b).expect("layout");
+        assert_eq!(l.style, Some(1));
+        assert_eq!(
+            l.disk_guid.as_deref(),
+            Some("85163062-94d8-11ed-9b57-8045dd0620a1")
+        );
+        assert_eq!(l.mbr_sig, None);
+        assert_eq!(l.parts.len(), 2);
+        assert_eq!(l.parts[0].number, 1);
+        assert_eq!(l.parts[0].start, 1_048_576);
+        assert_eq!(l.parts[0].len, 104_857_600);
+        assert_eq!(
+            l.parts[0].guid.as_deref(),
+            Some("288b90c1-26d8-4bc0-bb96-9cc03997723e")
+        );
+        assert_eq!(l.parts[1].number, 3);
+        assert_eq!(
+            l.parts[1].guid.as_deref(),
+            Some("2136fb28-e8b2-4fd1-bfd0-aa20ec260e98")
+        );
+        assert!(parse_drive_layout(&b[..47]).is_none());
+        // A truncated buffer keeps only the entries it actually holds.
+        assert_eq!(parse_drive_layout(&b[..48 + 144]).unwrap().parts.len(), 1);
+    }
+
+    #[test]
+    fn parse_drive_layout_decodes_mbr_signature_without_partition_guid() {
+        let mut b = vec![0u8; 48 + 144];
+        b[0..4].copy_from_slice(&0u32.to_le_bytes()); // PARTITION_STYLE_MBR
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        b[8..12].copy_from_slice(&0x1a2b_3c4du32.to_le_bytes());
+        b[48..52].copy_from_slice(&0u32.to_le_bytes());
+        b[48 + 8..48 + 16].copy_from_slice(&32_256i64.to_le_bytes());
+        b[48 + 16..48 + 24].copy_from_slice(&(2_048_000i64).to_le_bytes());
+        b[48 + 24..48 + 28].copy_from_slice(&1u32.to_le_bytes());
+        let l = parse_drive_layout(&b).expect("layout");
+        assert_eq!(l.style, Some(0));
+        assert_eq!(l.disk_guid, None);
+        assert_eq!(l.mbr_sig, Some(0x1a2b_3c4d));
+        assert_eq!(l.parts.len(), 1);
+        assert_eq!(l.parts[0].number, 1);
+        assert_eq!(l.parts[0].guid, None);
+        assert_eq!(IOCTL_DISK_GET_DRIVE_LAYOUT_EX, 0x0007_0050);
     }
 
     #[test]

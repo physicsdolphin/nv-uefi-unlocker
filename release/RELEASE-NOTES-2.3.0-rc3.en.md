@@ -2,7 +2,7 @@
 
 **This is an incremental pre-release on top of v2.3.0-rc2**; GitHub marks it Pre-release, and **the latest stable release remains v2.2.1**. The feature set follows rc1/rc2 (full notes: [`RELEASE-NOTES-2.3.0-rc1.en.md`](RELEASE-NOTES-2.3.0-rc1.en.md) and [`RELEASE-NOTES-2.3.0-rc2.en.md`](RELEASE-NOTES-2.3.0-rc2.en.md)); rc3 adds three groups of changes on top of rc2: (1) multi-board server/laptop ACPI `_CRS` scanner and evaluator hardening (`d827a458`); (2) **L1.5 power-contract gate** for fine-grained ACPI surgery (`acpi_patch_method = arm_seg+pr3`, `a107a3cf`, opt-in; the default remains `full_nop`); (3) chain volume selection (`chain_target_disk` / `\chain-target-disk.txt`, supporting GPT partition GUID or `hd(partN,sigGUID)`, issue #347, `04aebffa`). Release preparation performed zero GPU writes and zero real-hardware transactions.
 
-**In-place refresh 2026-12-18**: this pre-release's assets were refreshed in place to include chain volume selection (issue #347); the previous SHA-256 values and downloads are superseded (use the asset table on this page).
+**In-place refresh 2026-12-18**: this pre-release's assets were refreshed in place to include chain volume selection (issue #347), and `ssdiag-x86_64-windows-0.8.32.exe` was added (disk/partition GUIDs in `DISK:`/`PART:` rows); the previous SHA-256 values and downloads are superseded (use the asset table on this page).
 
 ## 1. Multi-board ACPI `_CRS` scanner/evaluator hardening
 
@@ -51,6 +51,7 @@ Offline read-only extraction/parsing/evaluation samples that passed testing (fir
 ## 5. Verification and build artifacts
 
 - **Host tests**: `cargo xt --locked` -> **498 passed / 0 failed / 1 ignored** (including the new ACPI `_CRS`, scan, L1.5 and chain-volume selection tests).
+- **Tools and maker**: `ssdiag` tests pass in both default and `--features throttlestop` builds (**75 passed** each); live `--inventory` GPT disk/partition GUIDs match PowerShell `Get-Disk`/`Get-Partition`; Python unittest **108 tests OK** (including the new Linux disk/partition GUID tests); maker syntax and copy-safety tests pass (WSL verified `lsblk -P` target parsing emits GUIDs).
 - **EFI gates**: `cargo efi --locked` (read-only) and `cargo efi-tx --locked` (TX) both **0 warnings**; `check_efi.py` returns 2 (read-only) and 0 (TX) respectively; QEMU/OVMF no-GPU negative control **PASS** (read-only banner / enumerate / no-GPU negative / final line).
 - **Assets**:
 
@@ -59,14 +60,16 @@ Offline read-only extraction/parsing/evaluation samples that passed testing (fir
 | `BOOTX64.EFI.2.3.0-rc3` | TX gated transaction build (1,462,272 B) | `2cd5827ee9c2c30f89b2470f38858fd11a3157f5076c88d51907b7ffdb1961b0` |
 | `BOOTX64.EFI.readonly.2.3.0-rc3` | Read-only negative-control build (637,440 B) | `32b80e1ea1e178e46b6ad51bb3f8331af327502465e4ab0a8440e9284aa981d8` |
 | `nv-uefi-unlocker-v2.3.0-rc3.zip` | Maker bundle (8 members, includes `EFI/BOOT/BOOTX64.EFI`; 1,580,436 B) | `b6757f29abe519807a7794a8f2f2e25b8a1aba364a1aa4bb5ff98711bb69f85c` |
-| `SHA256SUMS.2.3.0-rc3` | Checksums for the three assets above (283 B) | `b389fb0e32cec1c809dbea534cff5d5df4b49f320712a7080b86241c24eb5413` |
+| `ssdiag-x86_64-windows-0.8.32.exe` | In-OS read/write diagnostic (with `throttlestop` feature; disk/partition GUIDs in `DISK`/`PART`) | `556cf0ff26e74df83e1307163f7caa79f192f12ef6d2e2bc707d440439b5d6b0` |
+| `SHA256SUMS.2.3.0-rc3` | Checksums for the four assets above (386 B) | `9c027a6e4cfbe545e8e3af22dc4c71648e683a2387ff27ccf2ef9bfafd139aae` |
 
-Only the loader changed in rc3; **the rc1 tool assets are unchanged** (`ssdiag-x86_64-windows-0.8.31.exe`, `falcgen` 0.3.3, `pe-sbat` 0.1.0, Secure Boot certificate scripts) and remain available on the v2.3.0-rc1 release page. The zip's eight members are `LICENSE`, `README.md`, `SHA256SUMS.txt`, `assets-x86_64-linux`, `assets-x86_64-windows.exe`, `make-usbroot.ps1`, `make-usbroot.sh`, `EFI/BOOT/BOOTX64.EFI`; the inner `SHA256SUMS.txt` covers the other seven members and passes `sha256sum -c SHA256SUMS.txt` after extraction.
+Besides the loader changes, this page now also carries `ssdiag-x86_64-windows-0.8.32.exe` (0.8.32, with disk/partition GUIDs in `--inventory`; the Linux `diag-unlock.py` mirrors 0.8.32 parity and the maker install-target prompt shows disk/partition GUIDs); the other rc1 tool assets (`falcgen` 0.3.3, `pe-sbat` 0.1.0, Secure Boot certificate scripts) remain unchanged on the v2.3.0-rc1 release page. The zip's eight members are `LICENSE`, `README.md`, `SHA256SUMS.txt`, `assets-x86_64-linux`, `assets-x86_64-windows.exe`, `make-usbroot.ps1`, `make-usbroot.sh`, `EFI/BOOT/BOOTX64.EFI`; the inner `SHA256SUMS.txt` covers the other seven members and passes `sha256sum -c SHA256SUMS.txt` after extraction.
 
 ## 6. Usage and boundaries
 
 - **Upgrade**: replace only the USB stick's `EFI/BOOT/BOOTX64.EFI` with `BOOTX64.EFI.2.3.0-rc3`, or use the same file from `nv-uefi-unlocker-v2.3.0-rc3.zip`; rc1/rc2 asset/booter/GSP/payload configurations remain valid. Secure Boot must re-sign the new EFI.
 - **Chain volume selection**: when multiple disks carry the same `bootmgfw.efi` path, set `chain_target_disk = hd(partN,sigGUID)` or a bare GPT partition GUID to select the chain volume (it can be combined with `chain_target = \EFI\Microsoft\Boot\bootmgfw.efi`; the legacy layout uses `\chain-target-disk.txt`). `hd(...)` also checks the partition number; a bare GUID ignores it. A malformed ini value is `INI-REFUSED`; an unmatched selector is logged and falls back to the full volume scan. Live multi-ESP dual-Windows validation remains to be field-confirmed.
 - **L1.5 opt-in**: when desired, set `acpi_patch = D3` (or `all`/`GC6`) + `acpi_patch_method = arm_seg+pr3` (optionally with `:<SEG>[,<SEG>...]` caller list) in `tx.ini`; the default `full_nop` is unchanged. Machines with no implicit `_PR3` entry are refused fail-closed and should use plain `arm_seg`. **Real-hardware effect awaits ablation and is not claimed as verified default behavior**; the rule-c `GC6I` implicit entry remains out of scope for this tier.
+- **ssdiag 0.8.32 / maker GUIDs**: `ssdiag --inventory` appends the GPT disk `GUID=` or MBR `MBR-SIG=` to `DISK:` rows and `partN GUID=` to `PART:` rows (MBR shows only `partN`, with no partition GUID); a FAT32 GPT partition GUID is the same 16 bytes as NTFS (never shortened) and is directly usable as `chain_target_disk`. `diag-unlock.py --inventory` and the maker install-target prompt show the same identities.
 - **Rollback**: switch back to `BOOTX64.EFI.2.3.0-rc2`; `_CRS` evaluation/scanning is read-only and writes neither firmware nor NVRAM; Stage B writes and ACPI write tiers remain under the original transaction discipline (verify-all-before-write / read-back / rollback); after a STOP or fault, never retry in the same session.
 - This is a pre-release for validation and log collection, not recommended as the sole stable dependency.

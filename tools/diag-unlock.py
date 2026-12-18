@@ -37,6 +37,14 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.8.32 parity (2026-12-18): inventory `DISK:`/`PART:` rows carry the
+GPT disk GUID (`GUID=`) and partition GUID (`partN GUID=`), or the MBR disk
+signature (`MBR-SIG=`), matching the Windows ssdiag output. Linux reads them
+from udev data (`/run/udev/data`), `/dev/disk/by-partuuid` and an optional
+`lsblk -J` fallback - read-only, no root. FAT32 is not a special case: a GPT
+partition GUID is always 16 bytes; MBR has only a 32-bit disk signature and no
+partition GUID.
+
 ssdiag 0.8.30 parity (2026-12-16): the fuse surface follows 0.8.23/0.8.24 -
 12-bit IFF row fields (GB20x 0x0459043b = rows 1083..1113), the GA10x-only
 array-tail capture (0x240..0x2ff material + 0x300+ spot check, stability
@@ -88,6 +96,7 @@ Usage:
 
 import argparse
 import hashlib
+import json
 import mmap
 import os
 import platform
@@ -894,8 +903,82 @@ def _fmt_size_bytes(bytes_):
     return f"{mib} MiB"
 
 
+def _norm_guid(text):
+    """Canonical lowercase 8-4-4-4-12 GUID text, or '' if not a GUID."""
+    s = (text or "").strip()
+    if s.startswith("{") and s.endswith("}"):
+        s = s[1:-1]
+    s = s.lower()
+    if (len(s) == 36 and s.count("-") == 4 and
+            s[8] == s[13] == s[18] == s[23] == "-" and
+            all(c in "0123456789abcdef-" for c in s)):
+        return s
+    return ""
+
+
+def _norm_mbr_sig(text):
+    """Normalize a 32-bit MBR disk signature to 8 lowercase hex digits."""
+    s = (text or "").strip().lower()
+    if s.startswith("0x"):
+        s = s[2:]
+    if len(s) == 8 and all(c in "0123456789abcdef" for c in s):
+        return s
+    return ""
+
+
+def _udev_props(devno):
+    """Read E:KEY=VALUE properties from /run/udev/data/b<major>:<minor>."""
+    props = {}
+    if not devno:
+        return props
+    for ln in _read(f"/run/udev/data/b{devno}").splitlines():
+        if ln.startswith("E:") and "=" in ln[2:]:
+            key, val = ln[2:].split("=", 1)
+            props[key] = val
+    return props
+
+
+def _partuuid_links():
+    """Map kernel partition name -> UUID from /dev/disk/by-partuuid."""
+    out = {}
+    root = "/dev/disk/by-partuuid"
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return out
+    for uuid in names:
+        target = os.path.realpath(os.path.join(root, uuid))
+        out.setdefault(os.path.basename(target), uuid)
+    return out
+
+
+def _lsblk_identity():
+    """Optional `lsblk -J` fallback: kname -> (pttype, ptuuid, partuuid)."""
+    out = {}
+    try:
+        r = subprocess.run(
+            ["lsblk", "-J", "-o", "KNAME,PTUUID,PARTUUID,PTTYPE"],
+            capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            return out
+        data = json.loads(r.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return out
+    stack = list(data.get("blockdevices") or [])
+    while stack:
+        dev = stack.pop()
+        kname = dev.get("kname") or ""
+        if kname:
+            out[kname] = (dev.get("pttype") or "", dev.get("ptuuid") or "",
+                          dev.get("partuuid") or "")
+        stack.extend(dev.get("children") or [])
+    return out
+
+
 def _disk_report_linux():
-    """Disks from /sys/block, partitions/mounts/free from sysfs + /proc/mounts."""
+    """Disks from /sys/block, partitions/mounts/free from sysfs + /proc/mounts.
+    Disk/partition identities (ssdiag 0.8.32 parity) come from udev data,
+    /dev/disk/by-partuuid and an optional lsblk JSON fallback."""
     mounts = {}
     try:
         with open("/proc/mounts") as f:
@@ -908,6 +991,8 @@ def _disk_report_linux():
         pass
     skip_prefixes = ("loop", "ram", "zram", "sr", "fd")
     disks = []
+    lsblk = _lsblk_identity()
+    by_partuuid = _partuuid_links()
     try:
         names = sorted(os.listdir("/sys/block"))
     except OSError:
@@ -922,6 +1007,20 @@ def _disk_report_linux():
             sectors = 0
         model = (_read(os.path.join(base, "device", "model")) or
                  _read(os.path.join(base, "device", "name")) or name).strip()
+        dprops = _udev_props(_read(os.path.join(base, "dev")))
+        lb_type, lb_ptuuid, _ = lsblk.get(name, ("", "", ""))
+        table_type = (dprops.get("ID_PART_TABLE_TYPE") or lb_type).lower()
+        ptuuid = dprops.get("ID_PART_TABLE_UUID") or lb_ptuuid
+        disk_guid = ""
+        disk_sig = ""
+        if table_type == "gpt":
+            disk_guid = _norm_guid(ptuuid)
+        elif table_type in ("dos", "mbr"):
+            disk_sig = _norm_mbr_sig(ptuuid)
+        elif ptuuid:
+            disk_guid = _norm_guid(ptuuid)
+            if not disk_guid:
+                disk_sig = _norm_mbr_sig(ptuuid)
         parts = []
         try:
             part_names = sorted(
@@ -938,14 +1037,32 @@ def _disk_report_linux():
                 psect = int(_read(os.path.join(pb, "size")) or 0)
             except ValueError:
                 continue
-            parts.append((start, psect, pn))
-        disks.append((name, model, sectors * 512, parts))
+            pnum_s = _read(os.path.join(pb, "partition"))
+            pnum = int(pnum_s) if pnum_s.isdigit() else None
+            pprops = _udev_props(_read(os.path.join(pb, "dev")))
+            _, _, lb_partuuid = lsblk.get(pn, ("", "", ""))
+            pguid = ""
+            if table_type == "gpt":
+                pguid = (_norm_guid(pprops.get("ID_PART_ENTRY_UUID")) or
+                         _norm_guid(by_partuuid.get(pn, "")) or
+                         _norm_guid(lb_partuuid))
+            elif not table_type:
+                pguid = (_norm_guid(pprops.get("ID_PART_ENTRY_UUID")) or
+                         _norm_guid(by_partuuid.get(pn, "")) or
+                         _norm_guid(lb_partuuid))
+            parts.append((start, psect, pn, pnum, pguid))
+        disks.append((name, model, sectors * 512, disk_guid, disk_sig, parts))
     disks.sort(key=lambda x: x[0])
     out = []
-    for di, (name, model, bytes_, parts) in enumerate(disks):
-        out.append(f"DISK: #{di} {model or name} - "
-                   f"{yellow(_fmt_size_bytes(bytes_)) if bytes_ > 0 else yellow('size unknown')}")
-        for start, psect, pn in sorted(parts):
+    for di, (name, model, bytes_, disk_guid, disk_sig, parts) in enumerate(disks):
+        line = (f"DISK: #{di} {model or name} - "
+                f"{yellow(_fmt_size_bytes(bytes_)) if bytes_ > 0 else yellow('size unknown')}")
+        if disk_guid:
+            line += f"  GUID={disk_guid}"
+        elif disk_sig:
+            line += f"  MBR-SIG={disk_sig}"
+        out.append(line)
+        for start, psect, pn, pnum, pguid in sorted(parts):
             mnt, fstype = mounts.get(pn, ("", ""))
             letter = mnt or "(unmounted)"
             fs_s = fstype or "?"
@@ -960,6 +1077,10 @@ def _disk_report_linux():
                              f"{yellow(_fmt_size_bytes(total))}")
                 except OSError:
                     pass
+            if pnum is not None:
+                line += f"  part{pnum}"
+            if pguid:
+                line += f" GUID={pguid}"
             out.append(line)
     return out
 
@@ -4533,7 +4654,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.8.30"
+TOOL_VERSION = "0.8.32"
 
 
 def fuse_window_base(fam):

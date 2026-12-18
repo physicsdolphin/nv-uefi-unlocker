@@ -1697,6 +1697,33 @@ function Format-Size([long]$Bytes) {
     else { "{0:N0} KB" -f ($Bytes / 1KB) }
 }
 
+function Get-GuidText($Value) {
+    if ($null -eq $Value) { return '' }
+    $s = "$Value".Trim()
+    if ($s.StartsWith('{') -and $s.EndsWith('}')) { $s = $s.Substring(1, $s.Length - 2) }
+    $s = $s.ToLowerInvariant()
+    if ($s -eq '00000000-0000-0000-0000-000000000000') { return '' }
+    if ($s -match '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { return $s }
+    return ''
+}
+
+function Get-MbrSigText($Value) {
+    if ($null -eq $Value) { return '' }
+    if ("$Value".Trim() -eq '') { return '' }
+    try { return ('{0:x8}' -f ([uint32]$Value)) } catch { return '' }
+}
+
+# Compact disk/partition identity shown in the install prompt: the GPT
+# partition GUID is what chain_target_disk / ssdiag report; MBR disks have
+# only the 32-bit disk signature and no per-partition GUID.
+function Get-InstallTargetId($Target) {
+    $bits = @("disk $($Target.DiskNumber) part $($Target.PartitionNumber)")
+    if ($Target.PartGuid) { $bits += "GUID=$($Target.PartGuid)" }
+    if ($Target.DiskGuid) { $bits += "diskGUID=$($Target.DiskGuid)" }
+    elseif ($Target.DiskSignature) { $bits += "MBR-SIG=$($Target.DiskSignature)" }
+    return ($bits -join ' ')
+}
+
 function Get-InstallPayload {
     $files = @(Get-ChildItem -LiteralPath $Out -Recurse -File)
     $sum = 0
@@ -1727,12 +1754,21 @@ function Get-Fat32InstallTargets([long]$NeededBytes, [string]$ExcludeRoot) {
         $disk = Get-Disk -Number $part.DiskNumber -ErrorAction SilentlyContinue
         if (-not $disk) { continue }
         if ($disk.IsOffline -or $disk.IsReadOnly) { continue }
+        $style = "$($disk.PartitionStyle)".ToUpperInvariant()
+        $partGuid = if ($style -eq 'GPT') { Get-GuidText $part.Guid } else { '' }
+        $diskGuid = if ($style -eq 'GPT') { Get-GuidText $disk.Guid } else { '' }
+        $diskSig = if ($style -eq 'MBR') { Get-MbrSigText $disk.Signature } else { '' }
         $targets += [pscustomobject]@{
-            Root      = $root
-            Removable = ($disk.BusType -eq 'USB')
-            Label     = "$($v.FileSystemLabel)"
-            Free      = [long]$v.SizeRemaining
-            Size      = [long]$v.Size
+            Root            = $root
+            Removable       = ($disk.BusType -eq 'USB')
+            Label           = "$($v.FileSystemLabel)"
+            Free            = [long]$v.SizeRemaining
+            Size            = [long]$v.Size
+            DiskNumber      = [int]$part.DiskNumber
+            PartitionNumber = [int]$part.PartitionNumber
+            PartGuid        = $partGuid
+            DiskGuid        = $diskGuid
+            DiskSignature   = $diskSig
         }
     }
     return $targets
@@ -1862,7 +1898,7 @@ function Invoke-InstallOffer {
         if ($match.Count -eq 0) {
             throw "-InstallTo $wantRoot is not an eligible FAT32 target (FAT32 volume, at least $(Format-Size $payload.Bytes) free, not ESP/system/boot, not the -Out volume)."
         }
-        Write-Step ("[install] target: {0} (label '{1}', {2} free)" -f $match[0].Root, $match[0].Label, (Format-Size $match[0].Free))
+        Write-Step ("[install] target: {0} (label '{1}', {2} free; {3})" -f $match[0].Root, $match[0].Label, (Format-Size $match[0].Free), (Get-InstallTargetId $match[0]))
         if (Copy-UnlockRoot $Out $match[0].Root) { Write-InstallBootHints }
         return
     }
@@ -1887,8 +1923,8 @@ function Invoke-InstallOffer {
         Write-Step ("[install]   {0}:" -f $phase.Kind)
         $i = 1
         foreach ($t in $phase.List) {
-            Write-Step ("[install]     [{0}] {1,-4} label=""{2}""  {3} free of {4}" -f
-                $i, $t.Root, $t.Label, (Format-Size $t.Free), (Format-Size $t.Size))
+            Write-Step ("[install]     [{0}] {1,-4} label=""{2}""  {3} free of {4}  {5}" -f
+                $i, $t.Root, $t.Label, (Format-Size $t.Free), (Format-Size $t.Size), (Get-InstallTargetId $t))
             $i++
         }
         $ans = $null
@@ -1903,7 +1939,7 @@ function Invoke-InstallOffer {
         Write-InstallGuidance $payload.Bytes
         return
     }
-    Write-Step ("[install] target: {0} (label ""{1}"", {2} free)" -f $chosen.Root, $chosen.Label, (Format-Size $chosen.Free))
+    Write-Step ("[install] target: {0} (label ""{1}"", {2} free; {3})" -f $chosen.Root, $chosen.Label, (Format-Size $chosen.Free), (Get-InstallTargetId $chosen))
     if (Copy-UnlockRoot $Out $chosen.Root) { Write-InstallBootHints }
 }
 

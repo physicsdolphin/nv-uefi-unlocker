@@ -2,7 +2,7 @@
 
 **本版是 v2.3.0-rc2 的增量预发布版（pre-release）**，GitHub 侧标记为 Pre-release，**最新稳定版仍是 v2.2.1**。功能集合沿 rc1/rc2（完整说明见 [`RELEASE-NOTES-2.3.0-rc1.md`](RELEASE-NOTES-2.3.0-rc1.md) 与 [`RELEASE-NOTES-2.3.0-rc2.md`](RELEASE-NOTES-2.3.0-rc2.md)）；rc3 在 rc2 基础上加入三组改动：①多板服务器/笔记本 ACPI `_CRS` 扫描与求值硬化（`d827a458`）；②ACPI 精细手术 **L1.5 电源契约门**（`acpi_patch_method = arm_seg+pr3`，`a107a3cf`，默认仍为 `full_nop`，opt-in）；③链载目标卷选择（`chain_target_disk` / `\chain-target-disk.txt`，支持 GPT 分区 GUID 或 `hd(partN,sigGUID)`，issue #347，`04aebffa`）。发布准备全程零 GPU 写入、零真实硬件事务。
 
-**2026-12-18 原地刷新**：本 pre-release 的资产已原地刷新以并入链载目标卷选择（issue #347）；旧 SHA-256 与下载文件作废，以本页资产表为准。
+**2026-12-18 原地刷新**：本 pre-release 的资产已原地刷新以并入链载目标卷选择（issue #347），并增补 `ssdiag-x86_64-windows-0.8.32.exe`（`DISK:`/`PART:` 输出盘/分区 GUID）；旧 SHA-256 与下载文件作废，以本页资产表为准。
 
 ## 一、多板 ACPI `_CRS` 扫描/求值硬化
 
@@ -51,6 +51,7 @@
 ## 五、验证与构建产物
 
 - **主机测试**：`cargo xt --locked` → **498 passed / 0 failed / 1 ignored**（含新增 ACPI `_CRS`、scan、L1.5 与链载卷选择测试）。
+- **工具与安装器**：`ssdiag` 默认与 `--features throttlestop` 构建测试各 **75 passed**；`--inventory` 本机实测输出 GPT 盘 GUID/分区 GUID 与 PowerShell `Get-Disk`/`Get-Partition` 一致；Python unittest **108 tests OK**（含新增 Linux 盘/分区 GUID 测试）；maker 脚本语法与 copy-safety 测试通过（WSL 下验证 `lsblk -P` 目标解析输出 GUID）。
 - **EFI 门禁**：`cargo efi --locked`（read-only）与 `cargo efi-tx --locked`（TX）均 **0 warning**；`check_efi.py` 分别返回 2（read-only）与 0（TX）；QEMU/OVMF 无 GPU 负控 **PASS**（read-only banner / enumerate / no-GPU negative / final line）。
 - **资产**：
 
@@ -59,14 +60,16 @@
 | `BOOTX64.EFI.2.3.0-rc3` | TX 门控事务版（1,462,272 B） | `2cd5827ee9c2c30f89b2470f38858fd11a3157f5076c88d51907b7ffdb1961b0` |
 | `BOOTX64.EFI.readonly.2.3.0-rc3` | 只读负控版（637,440 B） | `32b80e1ea1e178e46b6ad51bb3f8331af327502465e4ab0a8440e9284aa981d8` |
 | `nv-uefi-unlocker-v2.3.0-rc3.zip` | maker 全家桶（8 成员，含 `EFI/BOOT/BOOTX64.EFI`；1,580,436 B） | `b6757f29abe519807a7794a8f2f2e25b8a1aba364a1aa4bb5ff98711bb69f85c` |
-| `SHA256SUMS.2.3.0-rc3` | 上述三项的校验和（283 B） | `b389fb0e32cec1c809dbea534cff5d5df4b49f320712a7080b86241c24eb5413` |
+| `ssdiag-x86_64-windows-0.8.32.exe` | 系统内读写诊断（含 `throttlestop` feature；`DISK`/`PART` 输出盘/分区 GUID） | `556cf0ff26e74df83e1307163f7caa79f192f12ef6d2e2bc707d440439b5d6b0` |
+| `SHA256SUMS.2.3.0-rc3` | 上述四项的校验和（386 B） | `9c027a6e4cfbe545e8e3af22dc4c71648e683a2387ff27ccf2ef9bfafd139aae` |
 
-rc3 只改 loader；**rc1 的工具资产保持不变**（`ssdiag-x86_64-windows-0.8.31.exe`、`falcgen` 0.3.3、`pe-sbat` 0.1.0、Secure Boot 制证脚本），继续从 v2.3.0-rc1 release 页使用。zip 的 8 个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_64-linux`、`assets-x86_64-windows.exe`、`make-usbroot.ps1`、`make-usbroot.sh`、`EFI/BOOT/BOOTX64.EFI`；内层 `SHA256SUMS.txt` 覆盖其余 7 个成员，解压后 `sha256sum -c SHA256SUMS.txt` 全通过。
+rc3 除 loader 改动外，本页现另附 `ssdiag-x86_64-windows-0.8.32.exe`（0.8.32，含 `--inventory` 盘/分区 GUID 输出；Linux `diag-unlock.py` 同步到 0.8.32 parity，制盘脚本安装目标提示也显示盘/分区 GUID）；其余 rc1 工具资产（`falcgen` 0.3.3、`pe-sbat` 0.1.0、Secure Boot 制证脚本）保持不变，继续从 v2.3.0-rc1 release 页使用。zip 的 8 个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_64-linux`、`assets-x86_64-windows.exe`、`make-usbroot.ps1`、`make-usbroot.sh`、`EFI/BOOT/BOOTX64.EFI`；内层 `SHA256SUMS.txt` 覆盖其余 7 个成员，解压后 `sha256sum -c SHA256SUMS.txt` 全通过。
 
 ## 六、使用与边界
 
 - **升级**：只换 U 盘 `EFI/BOOT/BOOTX64.EFI` 为 `BOOTX64.EFI.2.3.0-rc3`，或直接用 `nv-uefi-unlocker-v2.3.0-rc3.zip` 里的同一文件；rc1/rc2 的资产/booter/GSP/载荷配置继续可用。Secure Boot 开启时需重新签名。
 - **链载卷选择**：多块盘 ESP 都有同名 `bootmgfw.efi` 时，可用 `chain_target_disk = hd(partN,sigGUID)` 或裸 GPT 分区 GUID 选定链载卷（`tx.ini` 配 `chain_target = \EFI\Microsoft\Boot\bootmgfw.efi` 亦可同时设置；legacy 布局写 `\chain-target-disk.txt`）；`hd(...)` 同时校验分区号，裸 GUID 忽略分区号。ini 值格式错误会 `INI-REFUSED`；不匹配任何卷时记录日志并回退全卷扫描；多 ESP 双 Windows 实机验证仍待现场确认。
 - **L1.5 opt-in**：需要时在 `tx.ini` 配 `acpi_patch = D3`（或 `all`/`GC6`）+ `acpi_patch_method = arm_seg+pr3`（可加 `:<SEG>[,<SEG>...]` 调用者列表）；默认 `full_nop` 不变。机器无 `_PR3` 隐式入口会被 fail-closed 拒绝，应改用普通 `arm_seg`。**真机效果尚待消融，不作为已验证默认行为宣传**；rule-c `GC6I` 隐式入口仍不在本档范围。
+- **ssdiag 0.8.32 / 安装器 GUID**：`ssdiag --inventory` 的 `DISK:` 行追加 GPT 盘 `GUID=` 或 MBR `MBR-SIG=`，`PART:` 行追加 `partN GUID=`（MBR 仅 `partN`，无分区 GUID）；FAT32 的 GPT 分区 GUID 与 NTFS 同为 16 字节，不因文件系统变短，可直接用于 `chain_target_disk`。`diag-unlock.py --inventory` 与制盘脚本安装目标列表同步显示该身份。
 - **回滚**：换回 `BOOTX64.EFI.2.3.0-rc2` 即可；`_CRS` 求值/扫描只读，不写固件、不改 NVRAM；Stage B 写操作与 ACPI 写档仍按原事务纪律（verify-all-before-write / read-back / rollback）执行；STOP/异常后同会话绝不重试。
 - 本版是 pre-release，面向验证与回传日志，不建议作为唯一稳定依赖。

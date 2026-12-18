@@ -1600,11 +1600,58 @@ install_boot_hints() {
     log "[install] menu - the USB stick remains the universal path."
 }
 
+# Normalize a GPT GUID (braces/case optional) to lowercase canonical text.
+norm_gpt_guid() {
+    local g="$1"
+    g="${g#\{}"
+    g="${g%\}}"
+    g="$(printf '%s' "$g" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$g" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+        printf '%s' "$g"
+    fi
+}
+
+norm_mbr_sig() {
+    local s="$1"
+    s="$(printf '%s' "$s" | tr '[:upper:]' '[:lower:]')"
+    s="${s#0x}"
+    if [[ "$s" =~ ^[0-9a-f]{8}$ ]]; then
+        printf '%s' "$s"
+    fi
+}
+
+# Extract one KEY="value" field from an `lsblk -P` line (spaces safe).
+lsblk_field() {
+    local line=" $1 " marker=" $2=\""
+    case "$line" in
+        *"$marker"*)
+            line="${line#*"$marker"}"
+            printf '%s' "${line%%\"*}"
+            ;;
+    esac
+}
+
+# Disk/partition identity appended to install-target lines. Matches ssdiag:
+# GPT part GUID is the chain_target_disk identity; MBR has only a disk sig.
+install_target_id() { # dev partnum partguid diskguid disksig
+    local out="$1"
+    [ -n "$2" ] && out="$out part $2"
+    [ -n "$3" ] && out="$out GUID=$3"
+    if [ -n "$4" ]; then
+        out="$out diskGUID=$4"
+    elif [ -n "$5" ]; then
+        out="$out MBR-SIG=$5"
+    fi
+    printf '%s' "$out"
+}
+
 # Build INTERNAL_TARGETS / USB_TARGETS from lsblk. Only MOUNTED, writable
 # vfat partitions with room for the layout are offered; ESP partitions
 # (PARTTYPENAME "EFI System"), /boot*/  /efi mounts and the $OUT mount are
 # never candidates. Unmounted partitions are listed as hints, not offers
 # (installing into one would require mounting it here - too invasive).
+# lsblk -P is used instead of -rno because mountpoints/labels can contain
+# spaces; entries carry disk/partition GUIDs (ssdiag 0.8.32 parity).
 install_targets() { # $1 = needed bytes, $2 = excluded mountpoint
     INTERNAL_TARGETS=()
     USB_TARGETS=()
@@ -1613,10 +1660,16 @@ install_targets() { # $1 = needed bytes, $2 = excluded mountpoint
         return 0
     fi
     local rows
-    rows="$(lsblk -rno KNAME,RM,TYPE,FSTYPE,MOUNTPOINT,PARTTYPENAME,LABEL 2>/dev/null)" || rows=""
+    rows="$(lsblk -P -o KNAME,RM,TYPE,FSTYPE,MOUNTPOINT,PARTTYPENAME,LABEL,PTUUID,PARTUUID,PTTYPE 2>/dev/null)" || rows=""
+    if [ -z "$rows" ]; then
+        # Old lsblk without the partition-table GUID columns: retry the
+        # pre-0.8.32 probe and keep the disk/partition identities empty.
+        rows="$(lsblk -P -o KNAME,RM,TYPE,FSTYPE,MOUNTPOINT,PARTTYPENAME,LABEL 2>/dev/null)" || rows=""
+        [ -n "$rows" ] && log "[install] lsblk lacks GUID columns - target identities omit disk/partition GUIDs"
+    fi
     if [ -z "$rows" ]; then
         # Distinguish "old lsblk" from "no block devices seen" (WSL2/container).
-        if lsblk -rno KNAME,TYPE,FSTYPE 2>/dev/null | grep -q .; then
+        if lsblk -no KNAME,TYPE,FSTYPE 2>/dev/null | grep -q .; then
             log "[install] lsblk too old for PARTTYPENAME - cannot tell ESP from data, probe skipped"
         else
             log "[install] no block devices seen by lsblk (container/WSL2 host?) - probe skipped"
@@ -1624,9 +1677,21 @@ install_targets() { # $1 = needed bytes, $2 = excluded mountpoint
         return 0
     fi
     local need=$(( "$1" + 16777216 ))   # + 16 MB headroom over the layout size
-    local unmounted="" kname rm ftype mp ptype label dev is_usb free first_mp
-    while IFS=, read -r kname rm ftype mp ptype label; do
+    local unmounted="" row kname rm ftype mp ptype label ptuuid partuuid tbltype
+    local dev is_usb free first_mp size pnum partguid diskguid disksig entry
+    while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        kname="$(lsblk_field "$row" KNAME)"
+        [ -n "$kname" ] || continue
+        ftype="$(lsblk_field "$row" FSTYPE)"
         [ "$ftype" = "vfat" ] || continue
+        rm="$(lsblk_field "$row" RM)"
+        mp="$(lsblk_field "$row" MOUNTPOINT)"
+        ptype="$(lsblk_field "$row" PARTTYPENAME)"
+        label="$(lsblk_field "$row" LABEL)"
+        ptuuid="$(lsblk_field "$row" PTUUID)"
+        partuuid="$(lsblk_field "$row" PARTUUID)"
+        tbltype="$(lsblk_field "$row" PTTYPE | tr '[:upper:]' '[:lower:]')"
         dev="/dev/$kname"
         first_mp="${mp%%,*}"
         if [ -z "$first_mp" ] || [ "$first_mp" = "swap" ]; then
@@ -1651,12 +1716,27 @@ install_targets() { # $1 = needed bytes, $2 = excluded mountpoint
         if [ "$is_usb" -eq 0 ] && have udevadm && udevadm info -q property -n "$dev" 2>/dev/null | grep -q '^ID_BUS=usb'; then
             is_usb=1
         fi
-        local size
         size="$(df -B1 --output=size "$first_mp" 2>/dev/null | tail -n1 || true)"
+        pnum="$(cat "/sys/class/block/$kname/partition" 2>/dev/null | tr -d '[:space:]' || true)"
+        partguid=""
+        diskguid=""
+        disksig=""
+        if [ "$tbltype" = "gpt" ]; then
+            partguid="$(norm_gpt_guid "$partuuid")"
+            diskguid="$(norm_gpt_guid "$ptuuid")"
+        elif [ "$tbltype" = "dos" ] || [ "$tbltype" = "mbr" ]; then
+            disksig="$(norm_mbr_sig "$ptuuid")"
+        elif [ -n "$ptuuid" ] || [ -n "$partuuid" ]; then
+            # No PTTYPE column on an older lsblk: infer from value shape.
+            diskguid="$(norm_gpt_guid "$ptuuid")"
+            partguid="$(norm_gpt_guid "$partuuid")"
+            [ -n "$diskguid" ] || disksig="$(norm_mbr_sig "$ptuuid")"
+        fi
+        entry="$first_mp|$free|$size|$label|$dev|$pnum|$partguid|$diskguid|$disksig"
         if [ "$is_usb" -eq 1 ]; then
-            USB_TARGETS+=("$first_mp|$free|$size|$label|$dev")
+            USB_TARGETS+=("$entry")
         else
-            INTERNAL_TARGETS+=("$first_mp|$free|$size|$label|$dev")
+            INTERNAL_TARGETS+=("$entry")
         fi
     done <<< "$rows"
     if [ -n "$unmounted" ]; then
@@ -1668,6 +1748,7 @@ install_targets() { # $1 = needed bytes, $2 = excluded mountpoint
 
 install_offer() {
     local needed_bytes out_mount ans n picked_entry mp free size label dev
+    local pnum partguid diskguid disksig id
     local entries=()
     # `|| true` inside the substitutions: under pipefail + set -e a failing
     # df/du (MSYS df has no --output; a missing volume) would otherwise kill
@@ -1695,8 +1776,9 @@ install_offer() {
         if [ -z "$picked_entry" ]; then
             die "--install-to $INSTALL_TO is not an eligible target (mounted FAT32 with at least $(human_size "$needed_bytes") free, not ESP//boot, not the --out mount)."
         fi
-        IFS='|' read -r mp free size label dev <<< "$picked_entry"
-        log "[install] target: $mp (label \"$label\", $(human_size "$free") free)"
+        IFS='|' read -r mp free size label dev pnum partguid diskguid disksig <<< "$picked_entry"
+        id="$(install_target_id "$dev" "$pnum" "$partguid" "$diskguid" "$disksig")"
+        log "[install] target: $mp (label \"$label\", $(human_size "$free") free; $id)"
         if install_copy "$OUT" "$mp"; then install_boot_hints; fi
         return 0
     fi
@@ -1726,8 +1808,9 @@ install_offer() {
         [ "${#entries[@]}" -eq 0 ] && continue
         n=1
         for entry in "${entries[@]}"; do
-            IFS='|' read -r mp free size label dev <<< "$entry"
-            log "[install]     [$n] $mp  label=\"$label\"  $(human_size "$free") free of $(human_size "$size")  ($dev)"
+            IFS='|' read -r mp free size label dev pnum partguid diskguid disksig <<< "$entry"
+            id="$(install_target_id "$dev" "$pnum" "$partguid" "$diskguid" "$disksig")"
+            log "[install]     [$n] $mp  label=\"$label\"  $(human_size "$free") free of $(human_size "$size")  ($id)"
             n=$((n + 1))
         done
         ans=""
@@ -1744,8 +1827,9 @@ install_offer() {
         install_guidance "$needed_bytes"
         return 0
     fi
-    IFS='|' read -r mp free size label dev <<< "$picked_entry"
-    log "[install] target: $mp (label \"$label\", $(human_size "$free") free)"
+    IFS='|' read -r mp free size label dev pnum partguid diskguid disksig <<< "$picked_entry"
+    id="$(install_target_id "$dev" "$pnum" "$partguid" "$diskguid" "$disksig")"
+    log "[install] target: $mp (label \"$label\", $(human_size "$free") free; $id)"
     if install_copy "$OUT" "$mp"; then install_boot_hints; fi
     return 0
 }

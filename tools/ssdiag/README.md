@@ -16,6 +16,14 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   disks (FriendlyName + geometry size) with their volumes as PART rows
   (offset, size, letters, filesystem, free), the other PCI devices on the
   bus, and per card the DeviceDesc, device id, subsystem id, BDF, VBIOS
+  (0.8.32): `DISK:` rows append the GPT disk GUID (`GUID=`) or MBR disk
+  signature (`MBR-SIG=`), and `PART:` rows append the partition number plus
+  GPT partition GUID (`partN GUID=`). The partition GUID is the loader's
+  `chain_target_disk` / `hd(partN,sigGUID)` identity (not the whole-disk
+  GUID); FAT32 is not shortened - a GPT partition GUID is always 16 bytes,
+  while MBR disks have only the 32-bit signature and no partition GUID. The
+  Linux twin emits the same fields from udev data / `/dev/disk/by-partuuid` /
+  `lsblk -J` fallback.
   (nvapi `GetVbiosVersionString`, matched by `GetBusId`), the class-key
   DriverVersion (with the WDDM→marketing conversion `32.0.15.6094 → 560.94`)
   and the `EnableGpuFirmware` GSP switch - resolved through the driver's own

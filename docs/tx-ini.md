@@ -133,7 +133,7 @@ profile 专用）。
 |---|---|---|---|
 | `i_know_what_i_am_doing` | 秒数 0..=30（裸键 = 默认 5） | `i_know_what_i_am_doing.txt` | ini 严格（marker 宽松钳制） |
 | `chain_target` | EFI 路径 | `chain-target.txt` | 站点解析不变 |
-| `chain_target_disk` | GPT 分区 GUID（`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`，可带 `{}`）或 `hd(partN,sigGUID)`（loader 日志 `volume_tag` 格式；大小写不敏感） | `chain-target-disk.txt` | ini 严格解析（格式错误 = `INI-REFUSED`，零 GPU 写）。把链载候选卷限定到匹配的 **GPT 分区**：裸 GUID 忽略分区号，`hd(partN,sigGUID)` 同时要求分区号匹配；比较 HD 节点的分区 GUID 且要求 GPT format/type 均为 `0x02`，start/size 不参与。匹配卷同时作用于 `chain_target` 路径、BootOrder 解析、候选扫描与预载扫描；不匹配任何卷时记录日志并回退全卷扫描。**注意 UEFI HD 节点签名是分区 GUID（如 ESP 分区 GUID），不是整盘 GUID**。marker 文件首条可用行语义相同（无效值记录日志并忽略） |
+| `chain_target_disk` | GPT 分区 GUID（`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`，可带 `{}`）或 `hd(partN,sigGUID)`（loader 日志 `volume_tag` 格式；大小写不敏感） | `chain-target-disk.txt` | ini 严格解析（格式错误 = `INI-REFUSED`，零 GPU 写）。把链载候选卷限定到匹配的 **GPT 分区**：裸 GUID 忽略分区号，`hd(partN,sigGUID)` 同时要求分区号匹配；比较 HD 节点的分区 GUID 且要求 GPT format/type 均为 `0x02`，start/size 不参与。匹配卷同时作用于 `chain_target` 路径、BootOrder 解析、候选扫描与预载扫描；不匹配任何卷时记录日志并回退全卷扫描。**注意 UEFI HD 节点签名是分区 GUID（如 ESP 分区 GUID），不是整盘 GUID**；GUID/分区号可从 `ssdiag --inventory` 的 `PART:` 行（0.8.32+，`partN GUID=...`）、Windows `Get-Partition` 或制盘脚本安装目标列表取得（FAT32 的 GPT 分区 GUID 不会变短；MBR 无分区 GUID）。marker 文件首条可用行语义相同（无效值记录日志并忽略） |
 | `prom_sha256` | 64 位十六进制 | `tx-prom-sha256.txt` | 站点解析（不符 = 拒） |
 | `select_bdf` | BDF | `tx-select-bdf.txt` | 站点解析 |
 | `fb_gb` | GiB 1..=64 | `tu10x-fb-gb.txt` | ini 严格 |
