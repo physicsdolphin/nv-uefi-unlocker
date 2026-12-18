@@ -1,6 +1,8 @@
-# v2.3.0-rc3 — pre-release: multi-board ACPI `_CRS` evaluator hardening + L1.5 `_PR3` power-contract gate (`arm_seg+pr3`)
+# v2.3.0-rc3 — pre-release: multi-board ACPI `_CRS` evaluator hardening + L1.5 `_PR3` power-contract gate (`arm_seg+pr3`) + chain volume selection (`chain_target_disk`)
 
-**This is an incremental pre-release on top of v2.3.0-rc2**; GitHub marks it Pre-release, and **the latest stable release remains v2.2.1**. The feature set follows rc1/rc2 (full notes: [`RELEASE-NOTES-2.3.0-rc1.en.md`](RELEASE-NOTES-2.3.0-rc1.en.md) and [`RELEASE-NOTES-2.3.0-rc2.en.md`](RELEASE-NOTES-2.3.0-rc2.en.md)); rc3 adds two groups of changes on top of rc2: (1) multi-board server/laptop ACPI `_CRS` scanner and evaluator hardening (`d827a458`); (2) **L1.5 power-contract gate** for fine-grained ACPI surgery (`acpi_patch_method = arm_seg+pr3`, `a107a3cf`, opt-in; the default remains `full_nop`). Release preparation performed zero GPU writes and zero real-hardware transactions.
+**This is an incremental pre-release on top of v2.3.0-rc2**; GitHub marks it Pre-release, and **the latest stable release remains v2.2.1**. The feature set follows rc1/rc2 (full notes: [`RELEASE-NOTES-2.3.0-rc1.en.md`](RELEASE-NOTES-2.3.0-rc1.en.md) and [`RELEASE-NOTES-2.3.0-rc2.en.md`](RELEASE-NOTES-2.3.0-rc2.en.md)); rc3 adds three groups of changes on top of rc2: (1) multi-board server/laptop ACPI `_CRS` scanner and evaluator hardening (`d827a458`); (2) **L1.5 power-contract gate** for fine-grained ACPI surgery (`acpi_patch_method = arm_seg+pr3`, `a107a3cf`, opt-in; the default remains `full_nop`); (3) chain volume selection (`chain_target_disk` / `\chain-target-disk.txt`, supporting GPT partition GUID or `hd(partN,sigGUID)`, issue #347, `04aebffa`). Release preparation performed zero GPU writes and zero real-hardware transactions.
+
+**In-place refresh 2026-12-18**: this pre-release's assets were refreshed in place to include chain volume selection (issue #347); the previous SHA-256 values and downloads are superseded (use the asset table on this page).
 
 ## 1. Multi-board ACPI `_CRS` scanner/evaluator hardening
 
@@ -16,7 +18,15 @@
 - **Fail-closed**: if a rule-a target has no matching `_PR3`, if a `_PR3` mentions the resource but is not a simple single-element `Return(Package)`, or if one `_PR3` matches multiple rule-a targets, the whole plan is refused with zero writes; a same-scope already-empty `_PR3` is treated as gated, and an empty `_PR3` in another scope does not mask the target. Under `+pr3`, the rule-a `IMPLICIT ENTRY` warning is replaced by a `PR3 GATE` note; the rule-c `GC6I` implicit warning remains (the GC6 contract gate is out of scope).
 - **Verification**: `txini` syntax/conflict/tier tests pass; in the Y9000K 19-table gold corpus `\_SB_.PC00.PEG1._PR3` (0x7d28..0x7d30) changes from `A4 12 06 01 50 58 50 5F` to `A4 12 02 00 A3 A3 A3 A3`, adding a 14th edit on top of the 13 L1 call-edge edits; plain `arm_seg` does not touch `_PR3`; the full patch engine read-back verifies; renamed/malformed `_PR3` refusal cases are in `sim/tests/acpi_scan.rs::real_y9000k_arm_seg_pr3_gate`. **Real-hardware effect still requires field ablation**: this tier is experimental and not the default; release preparation performed no hardware writes. Details in `docs/acpi-patch-fine-grained-surgery.md` §7.1 and `docs/tx-ini.md`.
 
-## 3. Summary table of firmware tested and parsed
+## 3. Chain volume selection (`chain_target_disk` / `\chain-target-disk.txt`, issue #347)
+
+- **Problem addressed**: when multiple disks each carry a Windows ESP with the same `\EFI\Microsoft\Boot\bootmgfw.efi` path, the old `chain_target` only checked that path volume-by-volume and picked the first match; default firmware BootOrder resolution also took only the first resolvable option, with no way to pin which disk to chain.
+- **Syntax**: new ini key `chain_target_disk` and legacy marker `\chain-target-disk.txt`; the value is a **GPT partition GUID** (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, braces optional, case-insensitive) or the loader-log `volume_tag` form `hd(partN,sigGUID)` (`partN` decimal; the partition number is also checked). The UEFI HD-node signature is a **partition GUID** (the ESP partition GUID), not a whole-disk GUID; matching requires GPT format/type both `0x02` and ignores start/size geometry.
+- **Scope**: the selector narrows the `chain_target` path lookup, firmware BootOrder resolution (`firmware_resolved_target`), candidate loader scan and pre-transaction preload scan to matching volumes; a bare GUID ignores the partition number while `hd(partN,sigGUID)` requires it. When no volume matches, the loader logs the miss and falls back to the full volume scan (same stale-pin semantics as `chain_target`, never stranding at the shell).
+- **Failure handling**: a malformed ini value is `INI-REFUSED` (zero GPU writes); a malformed marker value is logged (`CHAIN:`) and ignored; ini key plus marker together is a config-conflict boot refusal. With no selector configured, behavior is identical to earlier rc3 builds.
+- **Verification**: new `txini` parser/malformed-value/conflict tests and `sim/src/chain_scope.rs` HD-selector tests (bare GUID, partition number, non-GPT, pathless volume, nested HD) pass; `cargo xt --locked` is green. Live multi-ESP dual-Windows selection remains to be field-validated (this refresh covers host tests and build gates only).
+
+## 4. Summary table of firmware tested and parsed
 
 Offline read-only extraction/parsing/evaluation samples that passed testing (firmware files are not committed or redistributed; "parsed" does not imply a real-hardware unlock or ReBAR deployment validation). Hardware-only facts are marked by their sample/source column.
 
@@ -38,24 +48,25 @@ Offline read-only extraction/parsing/evaluation samples that passed testing (fir
 | HUANANZHI X79-6M / X79-8D | 23410 / 23321 | ACPI scan | Full-table scan/parse pass |
 | Dell PowerEdge R720 / R710 | R720 readout / R710 6.6.0 | DSDT / EFI image | Firmware unpack + AML parse pass; `_CRS` contains runtime SMI/port field writes, so evaluation falls back to the static template (R720 theoretical 256 GiB high window, SMI-gated; R710 has no high window) |
 
-## 4. Verification and build artifacts
+## 5. Verification and build artifacts
 
-- **Host tests**: `cargo xt --locked` -> **493 passed / 0 failed / 1 ignored** (including the new ACPI `_CRS`, scan, and L1.5 tests).
+- **Host tests**: `cargo xt --locked` -> **498 passed / 0 failed / 1 ignored** (including the new ACPI `_CRS`, scan, L1.5 and chain-volume selection tests).
 - **EFI gates**: `cargo efi --locked` (read-only) and `cargo efi-tx --locked` (TX) both **0 warnings**; `check_efi.py` returns 2 (read-only) and 0 (TX) respectively; QEMU/OVMF no-GPU negative control **PASS** (read-only banner / enumerate / no-GPU negative / final line).
 - **Assets**:
 
 | Asset | Description | SHA-256 |
 |---|---|---|
-| `BOOTX64.EFI.2.3.0-rc3` | TX gated transaction build (1,453,568 B) | `d356e5901a0493ad972509b58a8b2180c30c188f3a449082f08936a02e334626` |
-| `BOOTX64.EFI.readonly.2.3.0-rc3` | Read-only negative-control build (628,224 B) | `60f93fabeebda799f3f45802b1093785ecf3ac0285fa3d0a770af103a7587e8f` |
-| `nv-uefi-unlocker-v2.3.0-rc3.zip` | Maker bundle (8 members, includes `EFI/BOOT/BOOTX64.EFI`; 1,576,663 B) | `0008db56dd6de766f1f892f23c2f21bbfe93d2632854cd5086f37d7952417e03` |
-| `SHA256SUMS.2.3.0-rc3` | Checksums for the three assets above (283 B) | `e0b9c481952b208308388dfe17e33aa3475077b7be1223196d2ec44afa1b59a4` |
+| `BOOTX64.EFI.2.3.0-rc3` | TX gated transaction build (1,462,272 B) | `2cd5827ee9c2c30f89b2470f38858fd11a3157f5076c88d51907b7ffdb1961b0` |
+| `BOOTX64.EFI.readonly.2.3.0-rc3` | Read-only negative-control build (637,440 B) | `32b80e1ea1e178e46b6ad51bb3f8331af327502465e4ab0a8440e9284aa981d8` |
+| `nv-uefi-unlocker-v2.3.0-rc3.zip` | Maker bundle (8 members, includes `EFI/BOOT/BOOTX64.EFI`; 1,580,436 B) | `b6757f29abe519807a7794a8f2f2e25b8a1aba364a1aa4bb5ff98711bb69f85c` |
+| `SHA256SUMS.2.3.0-rc3` | Checksums for the three assets above (283 B) | `b389fb0e32cec1c809dbea534cff5d5df4b49f320712a7080b86241c24eb5413` |
 
 Only the loader changed in rc3; **the rc1 tool assets are unchanged** (`ssdiag-x86_64-windows-0.8.31.exe`, `falcgen` 0.3.3, `pe-sbat` 0.1.0, Secure Boot certificate scripts) and remain available on the v2.3.0-rc1 release page. The zip's eight members are `LICENSE`, `README.md`, `SHA256SUMS.txt`, `assets-x86_64-linux`, `assets-x86_64-windows.exe`, `make-usbroot.ps1`, `make-usbroot.sh`, `EFI/BOOT/BOOTX64.EFI`; the inner `SHA256SUMS.txt` covers the other seven members and passes `sha256sum -c SHA256SUMS.txt` after extraction.
 
-## 5. Usage and boundaries
+## 6. Usage and boundaries
 
 - **Upgrade**: replace only the USB stick's `EFI/BOOT/BOOTX64.EFI` with `BOOTX64.EFI.2.3.0-rc3`, or use the same file from `nv-uefi-unlocker-v2.3.0-rc3.zip`; rc1/rc2 asset/booter/GSP/payload configurations remain valid. Secure Boot must re-sign the new EFI.
+- **Chain volume selection**: when multiple disks carry the same `bootmgfw.efi` path, set `chain_target_disk = hd(partN,sigGUID)` or a bare GPT partition GUID to select the chain volume (it can be combined with `chain_target = \EFI\Microsoft\Boot\bootmgfw.efi`; the legacy layout uses `\chain-target-disk.txt`). `hd(...)` also checks the partition number; a bare GUID ignores it. A malformed ini value is `INI-REFUSED`; an unmatched selector is logged and falls back to the full volume scan. Live multi-ESP dual-Windows validation remains to be field-confirmed.
 - **L1.5 opt-in**: when desired, set `acpi_patch = D3` (or `all`/`GC6`) + `acpi_patch_method = arm_seg+pr3` (optionally with `:<SEG>[,<SEG>...]` caller list) in `tx.ini`; the default `full_nop` is unchanged. Machines with no implicit `_PR3` entry are refused fail-closed and should use plain `arm_seg`. **Real-hardware effect awaits ablation and is not claimed as verified default behavior**; the rule-c `GC6I` implicit entry remains out of scope for this tier.
 - **Rollback**: switch back to `BOOTX64.EFI.2.3.0-rc2`; `_CRS` evaluation/scanning is read-only and writes neither firmware nor NVRAM; Stage B writes and ACPI write tiers remain under the original transaction discipline (verify-all-before-write / read-back / rollback); after a STOP or fault, never retry in the same session.
 - This is a pre-release for validation and log collection, not recommended as the sole stable dependency.

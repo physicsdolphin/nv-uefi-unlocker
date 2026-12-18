@@ -1,6 +1,8 @@
-# v2.3.0-rc3 —— 预发布：多板 ACPI `_CRS` 求值硬化 + L1.5 `_PR3` 电源契约门（`arm_seg+pr3`）
+# v2.3.0-rc3 —— 预发布：多板 ACPI `_CRS` 求值硬化 + L1.5 `_PR3` 电源契约门（`arm_seg+pr3`）+ 链载目标卷选择（`chain_target_disk`）
 
-**本版是 v2.3.0-rc2 的增量预发布版（pre-release）**，GitHub 侧标记为 Pre-release，**最新稳定版仍是 v2.2.1**。功能集合沿 rc1/rc2（完整说明见 [`RELEASE-NOTES-2.3.0-rc1.md`](RELEASE-NOTES-2.3.0-rc1.md) 与 [`RELEASE-NOTES-2.3.0-rc2.md`](RELEASE-NOTES-2.3.0-rc2.md)）；rc3 在 rc2 基础上加入两组改动：①多板服务器/笔记本 ACPI `_CRS` 扫描与求值硬化（`d827a458`）；②ACPI 精细手术 **L1.5 电源契约门**（`acpi_patch_method = arm_seg+pr3`，`a107a3cf`，默认仍为 `full_nop`，opt-in）。发布准备全程零 GPU 写入、零真实硬件事务。
+**本版是 v2.3.0-rc2 的增量预发布版（pre-release）**，GitHub 侧标记为 Pre-release，**最新稳定版仍是 v2.2.1**。功能集合沿 rc1/rc2（完整说明见 [`RELEASE-NOTES-2.3.0-rc1.md`](RELEASE-NOTES-2.3.0-rc1.md) 与 [`RELEASE-NOTES-2.3.0-rc2.md`](RELEASE-NOTES-2.3.0-rc2.md)）；rc3 在 rc2 基础上加入三组改动：①多板服务器/笔记本 ACPI `_CRS` 扫描与求值硬化（`d827a458`）；②ACPI 精细手术 **L1.5 电源契约门**（`acpi_patch_method = arm_seg+pr3`，`a107a3cf`，默认仍为 `full_nop`，opt-in）；③链载目标卷选择（`chain_target_disk` / `\chain-target-disk.txt`，支持 GPT 分区 GUID 或 `hd(partN,sigGUID)`，issue #347，`04aebffa`）。发布准备全程零 GPU 写入、零真实硬件事务。
+
+**2026-12-18 原地刷新**：本 pre-release 的资产已原地刷新以并入链载目标卷选择（issue #347）；旧 SHA-256 与下载文件作废，以本页资产表为准。
 
 ## 一、多板 ACPI `_CRS` 扫描/求值硬化
 
@@ -16,7 +18,15 @@
 - **fail-closed**：rule-a 靶找不到匹配 `_PR3`、`_PR3` 提及该资源但不是简单单元素 `Return(Package)`（多资源/条件/表达式）、或同一 `_PR3` 命中多个 rule-a 靶时，整个 plan 拒绝零写入；同作用域已返回空包的 `_PR3` 视为已门控，其他作用域的空包不掩盖本靶。`+pr3` 下 rule-a 的 `IMPLICIT ENTRY` 告警由 `PR3 GATE` NOTE 替代，rule-c `GC6I` 的隐式告警仍保留（GC6 契约门不在本档）。
 - **验证**：`txini` 语法/冲突/档位测试全绿；Y9000K 19 表金标中 `\_SB_.PC00.PEG1._PR3`（0x7d28..0x7d30）由 `A4 12 06 01 50 58 50 5F` 改为 `A4 12 02 00 A3 A3 A3 A3`，在 13 条 L1 调用边 edit 外新增第 14 条；plain `arm_seg` 不碰 `_PR3`；完整 patch engine 读回校验；`_PR3` 变形/改名双拒绝见 `sim/tests/acpi_scan.rs::real_y9000k_arm_seg_pr3_gate`。**真机效果待现场消融**：本档是实验选项、不是默认档，发布准备未做真机写入。详细说明见 `docs/acpi-patch-fine-grained-surgery.md` §7.1 与 `docs/tx-ini.md`。
 
-## 三、已测试解析固件总表
+## 三、链载目标卷选择（`chain_target_disk` / `\chain-target-disk.txt`，issue #347）
+
+- **解决的问题**：多块盘各有 Windows ESP、且都使用同一路径 `\EFI\Microsoft\Boot\bootmgfw.efi` 时，旧版 `chain_target` 只能按路径逐卷查找第一个命中的卷，默认固件 BootOrder 解析也只取 BootOrder 第一条；无法由配置指定链到哪一块盘。
+- **配置语法**：新增 ini 键 `chain_target_disk` 与 legacy marker `\chain-target-disk.txt`；值为 **GPT 分区 GUID**（`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`，可带 `{}`，大小写不敏感）或 loader 日志 `volume_tag` 形态的 `hd(partN,sigGUID)`（`partN` 十进制；同时校验分区号）。UEFI HD 节点签名是 **分区 GUID**（如 ESP 分区 GUID），不是整盘 GUID；比较 GPT format/type 均为 `0x02`，start/size 几何字段不参与匹配。
+- **作用域**：选择器把 `chain_target` 路径查找、固件 BootOrder 解析（`firmware_resolved_target`）、候选 loader 扫描与事务前 preload 扫描统一限定在匹配的卷；裸 GUID 忽略分区号，`hd(partN,sigGUID)` 同时要求分区号匹配；匹配不到任何卷时记录日志并回退全卷扫描（与过期 `chain_target` 同语义，避免卡在 shell）。
+- **失败处理**：ini 值格式错误 = `INI-REFUSED`（零 GPU 写）；marker 无效值记录 `CHAIN:` 日志并忽略；ini 键与 marker 同时存在 = 配置冲突拒绝引导。未配置选择器时行为与 rc3 前完全一致。
+- **验证**：`txini` 新增解析/畸形值/冲突测试，`sim/src/chain_scope.rs` 新增 HD selector 匹配测试（裸 GUID、分区号、非 GPT、无 HD 节点、嵌套 HD），`cargo xt --locked` 全绿。多 ESP 双 Windows 的实机链载选择待现场验证（本轮仅主机测试与构建门）。
+
+## 四、已测试解析固件总表
 
 下表为离线只读提取/解析/求值测试通过的固件样本（固件文件不入库、不分发；“解析通过”不等于真机解锁或 ReBAR 部署验证）。真实硬件字段只在测试编号/样本列注明来源。
 
@@ -38,24 +48,25 @@
 | HUANANZHI X79-6M / X79-8D | 23410 / 23321 | ACPI scan | 全表扫描/解析通过 |
 | Dell PowerEdge R720 / R710 | R720 readout / R710 6.6.0 | DSDT / EFI 镜像 | 固件解包+AML 解析通过；`_CRS` 含运行时 SMI/端口字段写，求值回退静态模板（R720 理论高窗 256 GiB、SMI 门控；R710 无高窗） |
 
-## 四、验证与构建产物
+## 五、验证与构建产物
 
-- **主机测试**：`cargo xt --locked` → **493 passed / 0 failed / 1 ignored**（含新增 ACPI `_CRS`、scan、L1.5 测试）。
+- **主机测试**：`cargo xt --locked` → **498 passed / 0 failed / 1 ignored**（含新增 ACPI `_CRS`、scan、L1.5 与链载卷选择测试）。
 - **EFI 门禁**：`cargo efi --locked`（read-only）与 `cargo efi-tx --locked`（TX）均 **0 warning**；`check_efi.py` 分别返回 2（read-only）与 0（TX）；QEMU/OVMF 无 GPU 负控 **PASS**（read-only banner / enumerate / no-GPU negative / final line）。
 - **资产**：
 
 | 资产 | 说明 | SHA-256 |
 |---|---|---|
-| `BOOTX64.EFI.2.3.0-rc3` | TX 门控事务版（1,453,568 B） | `d356e5901a0493ad972509b58a8b2180c30c188f3a449082f08936a02e334626` |
-| `BOOTX64.EFI.readonly.2.3.0-rc3` | 只读负控版（628,224 B） | `60f93fabeebda799f3f45802b1093785ecf3ac0285fa3d0a770af103a7587e8f` |
-| `nv-uefi-unlocker-v2.3.0-rc3.zip` | maker 全家桶（8 成员，含 `EFI/BOOT/BOOTX64.EFI`；1,576,663 B） | `0008db56dd6de766f1f892f23c2f21bbfe93d2632854cd5086f37d7952417e03` |
-| `SHA256SUMS.2.3.0-rc3` | 上述三项的校验和（283 B） | `e0b9c481952b208308388dfe17e33aa3475077b7be1223196d2ec44afa1b59a4` |
+| `BOOTX64.EFI.2.3.0-rc3` | TX 门控事务版（1,462,272 B） | `2cd5827ee9c2c30f89b2470f38858fd11a3157f5076c88d51907b7ffdb1961b0` |
+| `BOOTX64.EFI.readonly.2.3.0-rc3` | 只读负控版（637,440 B） | `32b80e1ea1e178e46b6ad51bb3f8331af327502465e4ab0a8440e9284aa981d8` |
+| `nv-uefi-unlocker-v2.3.0-rc3.zip` | maker 全家桶（8 成员，含 `EFI/BOOT/BOOTX64.EFI`；1,580,436 B） | `b6757f29abe519807a7794a8f2f2e25b8a1aba364a1aa4bb5ff98711bb69f85c` |
+| `SHA256SUMS.2.3.0-rc3` | 上述三项的校验和（283 B） | `b389fb0e32cec1c809dbea534cff5d5df4b49f320712a7080b86241c24eb5413` |
 
 rc3 只改 loader；**rc1 的工具资产保持不变**（`ssdiag-x86_64-windows-0.8.31.exe`、`falcgen` 0.3.3、`pe-sbat` 0.1.0、Secure Boot 制证脚本），继续从 v2.3.0-rc1 release 页使用。zip 的 8 个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_64-linux`、`assets-x86_64-windows.exe`、`make-usbroot.ps1`、`make-usbroot.sh`、`EFI/BOOT/BOOTX64.EFI`；内层 `SHA256SUMS.txt` 覆盖其余 7 个成员，解压后 `sha256sum -c SHA256SUMS.txt` 全通过。
 
-## 五、使用与边界
+## 六、使用与边界
 
 - **升级**：只换 U 盘 `EFI/BOOT/BOOTX64.EFI` 为 `BOOTX64.EFI.2.3.0-rc3`，或直接用 `nv-uefi-unlocker-v2.3.0-rc3.zip` 里的同一文件；rc1/rc2 的资产/booter/GSP/载荷配置继续可用。Secure Boot 开启时需重新签名。
+- **链载卷选择**：多块盘 ESP 都有同名 `bootmgfw.efi` 时，可用 `chain_target_disk = hd(partN,sigGUID)` 或裸 GPT 分区 GUID 选定链载卷（`tx.ini` 配 `chain_target = \EFI\Microsoft\Boot\bootmgfw.efi` 亦可同时设置；legacy 布局写 `\chain-target-disk.txt`）；`hd(...)` 同时校验分区号，裸 GUID 忽略分区号。ini 值格式错误会 `INI-REFUSED`；不匹配任何卷时记录日志并回退全卷扫描；多 ESP 双 Windows 实机验证仍待现场确认。
 - **L1.5 opt-in**：需要时在 `tx.ini` 配 `acpi_patch = D3`（或 `all`/`GC6`）+ `acpi_patch_method = arm_seg+pr3`（可加 `:<SEG>[,<SEG>...]` 调用者列表）；默认 `full_nop` 不变。机器无 `_PR3` 隐式入口会被 fail-closed 拒绝，应改用普通 `arm_seg`。**真机效果尚待消融，不作为已验证默认行为宣传**；rule-c `GC6I` 隐式入口仍不在本档范围。
 - **回滚**：换回 `BOOTX64.EFI.2.3.0-rc2` 即可；`_CRS` 求值/扫描只读，不写固件、不改 NVRAM；Stage B 写操作与 ACPI 写档仍按原事务纪律（verify-all-before-write / read-back / rollback）执行；STOP/异常后同会话绝不重试。
 - 本版是 pre-release，面向验证与回传日志，不建议作为唯一稳定依赖。
