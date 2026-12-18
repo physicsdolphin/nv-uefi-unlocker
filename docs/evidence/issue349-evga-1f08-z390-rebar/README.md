@@ -63,6 +63,11 @@ chain_target = \EFI\Microsoft\Boot\bootmgfw.efi
 - 未测 S3/S4、睡眠/休眠恢复、重启持久性和长测；RTD3 键 absent。
 - `chain_target_disk` 为全零 GUID（按文档不匹配任何 GPT 分区时回退全卷扫描；不影响本次系统内读回，但日志缺失无法核对 CHAIN 选择行）。
 
+## 2026-12-19 跟进
+
+- 报告者确认该分区上的 `loader.log` 确实只写到 169 行，并询问是否 `log_commit = lines` 引起（其配置沿用 #335 的写法）。
+- `log_commit = lines` 是诊断持久化阶梯的 level 1：在每个 marker 行执行 close/reopen；默认 `off`（level 0）为单句柄 + 周期性 Flush。由于日志恰停在最后一个 marker 提交段后，已请报告者移除 `log_commit = lines`（或设 `log_commit = off`）用默认提交行为复测，并上传完整 `loader.log`；结果待回传。若默认路径完整，则把截断定位到 `log_commit = lines` 的 close/reopen 路径；若默认也在同点截断，则另查媒体/日志问题。
+
 ## 附件校验
 
 | 文件 | 字节 | SHA-256 |
