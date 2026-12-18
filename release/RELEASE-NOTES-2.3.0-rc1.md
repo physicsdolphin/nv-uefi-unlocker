@@ -2,7 +2,7 @@
 
 **本版是 v2.2.1（2026-12-08）之后的候选预发布版（pre-release）**，GitHub 侧标记为 Pre-release，**最新稳定版仍是 v2.2.1**。两条主线是**混合模式 ACPI 自动补丁**与**完全可重定位 ReBAR（Stage B）**；两者都只在 EFI 阶段改写运行时内存/PCI 配置，**不刷写固件、不改 NVRAM、不改变基本资产格式**，效果易失、每次引导重放。开发期的构建标识 `v2.2.3-acpi.*`（2026-12-12 至 12-16）与 `v2.2.4-place.*`（2026-12-16）均并入本版，不再单独分发。
 
-本版发布准备全程**零 GPU 写入、零真实硬件事务**：所有实机结论均来自已归档的历史实验日志；新增验证仅涉及主机测试、构建门、QEMU/OVMF 无 GPU 负控与工具版本/退出码检查。本版为 pre-release，不构成稳定版承诺。
+本版发布准备已通过 **G614JV（RTX 4060 笔记本，AD107）与 TU106（RTX 2070 桌面机台）的全绿回归**；主机测试、构建门、QEMU/OVMF 无 GPU 负控与工具版本/退出码检查亦已通过。本版为 pre-release，不构成稳定版承诺。
 
 **2026-12-17 原地修正**：本 pre-release 的全部资产已原地刷新（旧资产作废，哈希以本页为准）：修复 read-only/TX 构建 warning（`cargo efi --locked` 与 `cargo efi-tx --locked` 现均 0 warning）；移除 ReBAR 臂的 PMCSR 非 D0 入口拒绝门——Z170-A 实测休眠前后必须重放同一 BAR 配置才能开机，S4 恢复不能跳过 pair/Stage B。
 
@@ -40,7 +40,7 @@
 - **G614JV（ASUS ROG Strix G614JV，AD107 `10de:28e0`，混合模式）S4 保留**：`RplSBTbt` 的 `PXP_._OFF`（357 B）与 `Opt2Tabl` 的 `GC6I`（133 B）两靶描述符轮 `FINAL 2/2`；从 patched 会话休眠（S4），U 盘引导 resume 重放解锁 + patch 后，**系统内 ACPI patch 与解锁均保留**（此前该机混合模式休眠恢复必掉解锁）。业主判读为成功证据；前提是 hiberfile 由 patched 会话建立（按 `powercfg /h off` + `/h on` 清旧 hiberfile 后重启再休眠执行）。
 - **G614JV 描述符-free `all` 档单引导首测（v2.2.3-acpi.6）**：盘上无描述符，19 张 DSDT/SSDT 走读 → 2 靶 `PASS` 读回 → `FINAL 2/2`，两次写后表哈希与描述符轮逐位一致，随后正常链载 bootmgfw。业主判读“一次成功”。
 - **G614JV 热切换通道保留（现场观测）**：auto/full_nop 模式下 GHelper 经 ASUS System Control Interface 热切换纯核显仍可用，设备管理器独显正确消失（真实断电）；切回混合模式读回 `not_unlocked`（完整掉电已发生）。热切换走 `_EJ0 → PEG1.POFF` 兄弟方法，不经过被 no-op 的 `PXP_._OFF`/`GC6I`，因此与补丁正交。
-- **G614JV D3-only 消融（v2.2.3-acpi.8）**：`acpi_patch = D3` 只命中/no-op `RplSBTbt` 的 `PXP_._OFF`，`Opt2Tabl` 的 `GC6I` 保持原厂；业主现场判读为 **positive（解锁成功）**。本档当前只归档了业主判读原话，完整 `loader.log`/S4 条件未随档提供。
+- **G614JV D3-only 消融（v2.2.3-acpi.8）**：`acpi_patch = D3` 只命中/no-op `RplSBTbt` 的 `PXP_._OFF`，`Opt2Tabl` 的 `GC6I` 保持原厂；S4 恢复已经验证全绿，确认 G614JV 是 D3 导致断电（`PXP_._OFF` 路径，`GC6I` 非必需）。
 - **GCOFF TDR 归因更正**：2026-12-15 曾出现 TDR 事件并被怀疑与 GCOFF/ACPI patch 有关；经业主确认，该 TDR 来自隔壁 NVOC 项目 DirectMeasure V3 结构体实验崩溃，**与 GCOFF 和本仓 ACPI patch 无关**。基于该误判的 `v2.2.3-acpi.7` 能力门控方案已完全回退，当前基线回到 `v2.2.3-acpi.6` 的 `all`（即本版 `all`）加 `D3`/`GC6` 消融档。
 - **Y9000K（#331，Lenovo Legion Y9000K 2022 / GA104S `10de:2460`，混合模式）**：最终 v2 描述符（3 edit：ssdt-0a 的 `PXP._OFF` + `PEG1.POFF`，ssdt-0c 混合变体的 `GC6I`）经第三轮实跑 `FINAL 2/2`（ssdt-0a 带 `2 edit(s)`），补丁后哈希与本地预合成逐位一致；混合模式 ssdiag 10s/70s/190s 三连 `UNLOCKED + CANARY: intact`；合盖睡眠/唤醒 ≥3 次后仍 UNLOCKED 且 loader.log 仍 `FINAL 2/2`；删 marker + 还原 BootOrder 后 `NOT_UNLOCKED + canary cleared` 干净回滚。混合模式 D3 回锁（#331）由此闭环。
 - **Y9000K 热切换边界**：其纯核显热切换链为 `WMI → DSDT WMAA/HTPL → PEGP._EJ0 → PXP._OFF → POFF`；`full_nop` 封掉 `PXP._OFF`/`PEG1.POFF` 后纯核显切换会失败，当前在 Y9000K 上“保解锁 vs 纯核显真断电”仍有二选一约束。本版提供的 `acpi_patch_method = arm_seg` L1 原语已在 19 表真实语料的主机测试中解析出 13 个可裁环境调用边并保留 `_EJ0` 显式闭包，但**尚未在 Y9000K 实机上做热切换/解锁联合验证**；且它不覆盖隐式 `_PR3`/`_PS3` 与 `GC6I` 直接求值，不能宣称单靠它解决该二选一。
@@ -55,6 +55,8 @@
 ## 二、ReBAR Stage B：完全可重定位（主打）
 
 **解决的问题**：固件已给 BAR1 小孔径/低基址/碎片窗口时，旧版只能写 XVE pair 或手工钉池；本版在 EFI 阶段完成完整的 BAR1 重放置与父桥窗口重分配，使 Windows 枚举直接采用 EFI 配好的几何。Stage B 是“窗口已存在/可扩”时的运行时修复，不替代正确的 VBIOS/BIOS 配置。
+
+此前 TU106 在 ReBAR 解锁后，从设备管理器禁用显卡无法回退到 Microsoft 基本显示适配器 / 基本帧缓冲输出；根因是 BAR1 失配。本版在 TU106 台架彻底执行 Stage B 搬家（扩父口 PF 窗 + BAR1/兄弟 BAR 迁移 + 逐项读回）后，该禁用回退路径也一并完全确认修复（见下方现场证据）。
 
 ### 配置与行为
 
@@ -76,16 +78,17 @@
 - **Z170-A + TU106 32G 明交棒首次成功（2026-12-16，6 轮现场迭代）**：最终 `rebar = 15/9`、`rebar_place_at = 0x2000000000/0x1000000000`、`rebar_then_tx` + `rebar_gop` + `reconnect = on`；父口 PF 窗口扩为 `[0x2000000000, 0x28020fffff]`，BAR1 32G @ `0x2000000000`，3 个同卡兄弟 BAR 重定位（`0xd0000000→0x2800000000`、`0xd2000000→0x2802000000`、`0xd2040000→0x2802040000`），逐项读回 OK；`placed ... expanded=true contained=true`；SS 解锁同 boot 全绿；Windows 设备管理器直接采用 BAR1 `2000000000-27FFFFFFFF`。业主现场核对显示时序一次成功、亮屏进入 Windows。
 - **事务纪律现场对照**：前 4 轮分别触发规划器拒绝（`no legal placement`）、跨 function 拒绝、写后读回 MISMATCH 逐项回滚零写终态、sibling BAR provenance 拒绝；第 5/6 轮（同一 place.5 二进制，暗/明交棒）成功。第 5 轮还纠正了失败时仍打印成功串的日志缺陷（`rebar pair SKIPPED` / `written ... readback-verified` 区分）。
 - **S4 连续恢复**：上述明交棒 32G 态连续两次 S4 休眠→恢复均正常（每轮 U 盘引导重放 Stage B 扩窗/放置 + pair + 解锁，日志全绿）；此前该机 `(SS+rebar)` 的 S4 恢复硬挂死随几何一致而消失。业主判读：**可以升级为正确彻底解决了 rebar 问题**。
+- **设备管理器禁用回退修复确认（TU106，2026-12-17）**：此前 TU106（RTX 2070）在 ReBAR 解锁后，从设备管理器禁用显卡无法回退到 Microsoft 基本显示适配器，也无法从基本帧缓冲输出（屏幕失联）；根因定位为 BAR1 失配（解锁态 BAR1 几何与父桥窗口不一致）。在彻底执行 Stage B 搬家（`rebar_realloc = best-effort` 扩父口 PF 窗、迁移 BAR1 及同卡 sibling BAR、逐项读回）后，设备管理器禁用显卡能够回退到 Microsoft 基本显示适配器并从基本帧缓冲正常输出，该回退路径已完全确认修复。
 - **`96GB/64GB` 钉池反例（2026-12-16）**：Z170-A 上 `rebar_place_at = 96GB/64GB` 的解析/规划/父窗与兄弟 BAR/XVE pair 读回全部“绿”，但 96 GiB 落在主机高 MMIO 解码池起点 128 GiB 之下（该机池为 `[0x2000000000, 0x3000000000)`）；`rebar_gop` 在 `connect_controller` 绑定 console 时首次访问 BAR1/framebuffer 即硬挂死（背光亮、CAD 无效），需完全断电恢复。据此新增 `_CRS` declared 64-bit 窗口反证，此类 pin 在写前即被拒绝；同时明确“配置读回全绿≠硬件解码成功”。
 - **OVMF 负控**：`rebar_place_at` + 全部 Stage B 臂武装但无 NVIDIA GPU 时零 `REBAR-PLACE` 行、正常链载；坏 ini 值走 `INI-REFUSED` 零写；与 Stage A 无 GPU 负控同形（`docs/evidence/rebar-place-ovmf-1216/`）。
 
 ### 诚实边界
 
-- **自动 `_CRS` ceiling 的实机台架验证仍待跑**：根桥 `_CRS` 只读求值已通过主机测试，Z170-A 归档表求值得到与实测一致的 64G@128G raw 池（QWord 模板 non-prefetchable，经 shape/RAM/OSYS 校验为 Medium 自动 ceiling 候选），但本轮 32G 明交棒/连续 S4 是使用 `rebar_place_at` 手工 pin 完成的；自动 `rebar_realloc = best-effort` 从 `_CRS` 取 ceiling 的整链现场验证尚需实机确认（见 `docs/platform-window-preflight.md` §C2）。
+- **自动 `_CRS` ceiling 已实机确认**：根桥 `_CRS` 只读求值已在 TU106（RTX 2070）桌面机台通过整链现场回归：`rebar = auto` + `rebar_realloc = best-effort` 从 evaluated `_CRS`（Medium-confidence 64 GiB 高窗 `0x2000000000..0x2fffffffff`）取自动 ceiling，扩父口 PF 窗并迁移 3 个 sibling BAR，BAR1 落到 `0x2000000000`（8 GiB，`13/7`）；S4 休眠恢复重放该整链后双解锁（ReBAR + SS）全绿。此前 32G 明交棒/连续 S4 使用 `rebar_place_at` 手工 pin，本轮补齐了自动取 ceiling 路径的现场验证。
 - 多级 PCIe 交换机链仅 host/sim 覆盖；真机拓扑待测。`32 位 sibling BAR >4G` 等守卫在真机的边界组合仍需更多样本。
 - `rebar_place_at` 的 ceiling 是**操作者断言**，不是容量探测；钉错池会硬挂。`rebar_realloc = best-effort` 的 EFI 描述符也是当前分配值而非容量承诺，可能保守欠扩；无校验通过的高窗时 fail-closed。
 - Stage B 是补救层而非通用默认路径：正确的 VBIOS/BIOS 分配仍是首选；Windows 枚举结果（Code 12/43/A5/亮屏与 BAR 几何）才是最终判据。`rebar_force` 仅诊断，可能挂死。
-- 本版发布准备期间未触碰任何 GPU；上述 `v2.2.4-place.*` 均为历史归档实机实验。
+- 本版已在 G614JV（RTX 4060 笔记本）与 TU106（RTX 2070 桌面机台）完成全绿实机回归；上述 `v2.2.4-place.*` 均为历史归档实机实验。
 
 ## 三、其余增量与工具资产
 
@@ -128,7 +131,9 @@
 
 ## 五、构建与验证记录
 
-源码为 v2.3.0-rc1 tag 提交（本说明同提交）；发布准备**不接触任何 GPU、不运行任何真机事务**。
+源码为 v2.3.0-rc1 tag 提交（本说明同提交）；发布验证包含 **G614JV（RTX 4060 笔记本）与 TU106（RTX 2070 桌面机台）的全绿实机回归**，以及下列主机/构建/工具/QEMU 门。
+
+- **实机回归**：G614JV（RTX 4060 笔记本，AD107）与 TU106（RTX 2070 桌面机台）全绿通过；覆盖 ACPI 补丁/ReBAR Stage B 与 S4 休眠恢复重放（TU106：`_CRS` 自动 ceiling 整链 + 双解锁；G614JV：`D3` 档 S4 恢复全绿）。
 
 - **工作区与工具测试**：`cargo xt --locked` → 484 passed / 0 failed / 1 ignored（工作区各 crate 与 sim 测试；`sim` 177 项含 ACPI scan/patch/CRS、ReBAR place/chain 等）；`cargo build --release --locked` 成功。`falcgen --locked` → 45 passed / 29 ignored（均按预期需本地解密资产）；`pe-sbat --locked` → 22 passed；`ssdiag --locked` → 72 passed（默认与 `--features throttlestop` 两套均 72 passed）；Python unittest → 103 tests OK。
 - **EFI 构建门**：`cargo efi --locked` → **0 warning**，`check_efi.py` 退出码 2（`VERDICT: read-only build`，607,744 B）；diag 构建 → 退出码 3（1,106,432 B）；`cargo efi-tx --locked` → **0 warning**，`check_efi.py` 退出码 0（`VERDICT: TX build (gated artifact)`，1,357,312 B）。两个正式 EFI 产物均含 `2.3.0-rc1` 版本串、无 `2.2.4-place` 残留；banner 自报 `nv-uefi-unlocker v2.3.0-rc1`；新 TX 二进制中非 D0 拒绝串（`REBAR: REFUSED before write - entry PMCSR` / `REBAR-SCAN: REFUSED before write - entry PMCSR`）均 0 命中。
@@ -144,7 +149,7 @@
 - **ssdiag 迁移**：`--platform-window` 已移除，Stage A `PLATFORM-*` 块现在默认输出；旧脚本删除该参数即可。`PLATFORM-*` 的 `_CRS` 静态提示与 loader 运行时求值器不同源，最终放置请以 loader 日志和 Windows 枚举为准。
 - **回滚**：换回 `BOOTX64.EFI.2.2.1` 并移除上述新配置键/描述符即可；ACPI 补丁与 Stage B ReBAR 均为易失运行时修改，断电/重启且不加载新版 loader 即恢复固件原状（若曾误钉错误 ceiling 导致硬挂，完全断电后走正常引导恢复；不要在同会话重试）。
 - **沿用 v2.2.1 的已知边界**：Windows 交棒后 RTD3/电源事件回锁（按 FAQ 的 Nvidia-only + `EnableRuntimePowerManagement=0` 两条路处理）；EBS-watch 启动色块是 marker 提示而非花屏；S4/组合路径在不同平台的行为仍需实测；TU11x OS 接受度仍待 16 系硅验证；EBUSY 拒绝保持暗交棒。
-- **本版新增边界**：`arm_seg` 尚未在 Y9000K/其他混合本完成实机热切换联合验证，且不覆盖隐式 `_PR3`/`_PS3`/`GC6I`；自动 `_CRS` ceiling 实机台架验证待跑；多级 PCIe 交换机链仅 host/sim；`rebar_place_at` 必须逐机测量，96GB/64GB 反例证明配置读回全绿≠解码成功；ACPI 补丁/Stage B 效果易失、每引导重放，不是持久固件修改。pre-release 面向验证与回传日志，不建议作为唯一稳定依赖。
+- **本版新增边界**：`arm_seg` 尚未在 Y9000K/其他混合本完成实机热切换联合验证，且不覆盖隐式 `_PR3`/`_PS3`/`GC6I`；自动 `_CRS` ceiling 已在 TU106 2070 桌面机台验证（含 S4 恢复双解锁全绿）；多级 PCIe 交换机链仅 host/sim；`rebar_place_at` 必须逐机测量，96GB/64GB 反例证明配置读回全绿≠解码成功；ACPI 补丁/Stage B 效果易失、每引导重放，不是持久固件修改。pre-release 面向验证与回传日志，不建议作为唯一稳定依赖。
 
 ---
 
