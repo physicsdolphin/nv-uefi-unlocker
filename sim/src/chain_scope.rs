@@ -2,10 +2,10 @@
 //! and shape tests (issue #128).
 //!
 //! `loader/src/chainload.rs`'s `parse_option_device_scope`, `OptionScope`,
-//! `hd_identity_match_in`, `node_at`, `first_divergent_node`,
-//! `strip_end_node` and `sfs_handle_matches_prefix` must stay textually
-//! identical to the copies here (loader is UEFI-target-only and cannot run
-//! host tests; sim is the test bench).
+//! `hd_identity_match_in`, `hd_selector_matches_in`, `node_at`,
+//! `first_divergent_node`, `strip_end_node` and `sfs_handle_matches_prefix`
+//! must stay textually identical to the copies here (loader is
+//! UEFI-target-only and cannot run host tests; sim is the test bench).
 //!
 //! The shapes are the real ones from the report: run 17 (a short-form HD
 //! option - one 42-byte HD node - against full PciRoot/.../HD volume
@@ -157,6 +157,38 @@ pub fn hd_identity_match_in(bytes: &[u8], option_hd: &[u8], option_tail: &[u8]) 
                 && node[40] == option_hd[40]
                 && node[41] == option_hd[41]
                 && vol[off + len..].starts_with(option_tail)
+            {
+                return true;
+            }
+        }
+        off += len;
+    }
+    false
+}
+
+/// Match a `chain_target_disk` selector against a live volume device path:
+/// any HD node whose GPT partition identity matches. A bare GUID ignores
+/// the partition number; `hd(partN,sigGUID)` also requires `partN`.
+/// Start/size are geometry and ignored (BmMatchPartitionDevicePathNode
+/// semantics). Both GPT format/type bytes must be 0x02 so a GUID never
+/// matches an MBR partition. Mirrored textually in loader/src/chainload.rs.
+pub fn hd_selector_matches_in(bytes: &[u8], part: Option<u32>, sig: &[u8; 16]) -> bool {
+    // 4 header + 4 part + 8 start + 8 size + 16 sig + 2 type bytes.
+    const HD_LEN: usize = 42;
+    let vol = strip_end_node(bytes);
+    let mut off = 0usize;
+    while off + 4 <= vol.len() {
+        let len = u16::from_le_bytes([vol[off + 2], vol[off + 3]]) as usize;
+        if len < 4 || off + len > vol.len() {
+            return false;
+        }
+        if vol[off] == NODE_TYPE_MEDIA && vol[off + 1] == NODE_SUBTYPE_HD && len >= HD_LEN {
+            let node = &vol[off..off + len];
+            let node_part = u32::from_le_bytes([node[4], node[5], node[6], node[7]]);
+            if part.map_or(true, |p| p == node_part)
+                && &node[24..40] == &sig[..]
+                && node[40] == 0x02
+                && node[41] == 0x02
             {
                 return true;
             }
@@ -421,6 +453,40 @@ mod tests {
     fn hd_identity_rejects_truncated_option_node() {
         let opt = hd(1, SIG, 0x02)[..41].to_vec();
         assert!(!hd_identity_match_in(&volume(1, SIG), &opt, &[]));
+    }
+
+    #[test]
+    fn hd_selector_matches_guid_and_optional_partition() {
+        let vol = volume(2, SIG);
+        // Bare GUID: partition number is ignored; geometry is ignored.
+        assert!(hd_selector_matches_in(&vol, None, &SIG));
+        assert!(hd_selector_matches_in(&[pci(0x01, 0x00), hd_geometry(7, SIG, 0x02), end()].concat(), None, &SIG));
+        // hd(partN,sigGUID): both fields must match.
+        assert!(hd_selector_matches_in(&vol, Some(2), &SIG));
+        assert!(!hd_selector_matches_in(&vol, Some(1), &SIG));
+        let mut other = SIG;
+        other[15] ^= 0x80;
+        assert!(!hd_selector_matches_in(&vol, None, &other));
+        assert!(!hd_selector_matches_in(&vol, Some(2), &other));
+    }
+
+    #[test]
+    fn hd_selector_rejects_non_gpt_and_pathless_volumes() {
+        // MBR signature type / format must not satisfy a GPT GUID selector.
+        let mut mbr_type = [pci(0x01, 0x00), hd(2, SIG, 0x01)].concat();
+        mbr_type.extend_from_slice(&end());
+        assert!(!hd_selector_matches_in(&mbr_type, None, &SIG));
+        let mut mbr_fmt = [pci(0x01, 0x00), hd(2, SIG, 0x02)].concat();
+        mbr_fmt[6 + 40] = 0x01; // node[40] PartitionFormat = MBR
+        mbr_fmt.extend_from_slice(&end());
+        assert!(!hd_selector_matches_in(&mbr_fmt, None, &SIG));
+        // No HD node at all (OVMF-style path) never matches.
+        let no_hd = [pci(0x01, 0x00), pci(0x00, 0x00), end()].concat();
+        assert!(!hd_selector_matches_in(&no_hd, None, &SIG));
+        // Nested HD nodes: any matching node in the path wins.
+        let nested = [pci(0x01, 0x00), hd(1, SIG, 0x02), hd(2, SIG, 0x02), end()].concat();
+        assert!(hd_selector_matches_in(&nested, Some(2), &SIG));
+        assert!(!hd_selector_matches_in(&nested, Some(9), &SIG));
     }
 
     #[test]

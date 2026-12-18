@@ -480,6 +480,7 @@ pub fn small_wpr_effective(turing: bool) -> bool {
 #[derive(Clone, Copy)]
 pub enum ContentArm {
     ChainTarget,
+    ChainTargetDisk,
     PromSha256,
     FbGb,
     IgnoreKey,
@@ -491,6 +492,7 @@ impl ContentArm {
     fn marker(self) -> &'static str {
         match self {
             Self::ChainTarget => "\\chain-target.txt",
+            Self::ChainTargetDisk => "\\chain-target-disk.txt",
             Self::PromSha256 => "\\tx-prom-sha256.txt",
             Self::FbGb => "\\tu10x-fb-gb.txt",
             Self::IgnoreKey => "\\tx-ignore-key.txt",
@@ -505,6 +507,7 @@ impl ContentArm {
         let joined = |l: &Vec<String>| l.join("\n").into_bytes();
         match self {
             Self::ChainTarget => r.chain_target.clone().map(String::into_bytes),
+            Self::ChainTargetDisk => r.chain_target_disk.clone().map(String::into_bytes),
             Self::PromSha256 => r.prom_sha256.clone().map(String::into_bytes),
             Self::FbGb => r.fb_gb.map(|g| g.to_string().into_bytes()),
             Self::IgnoreKey => (!r.ignore_key.is_empty()).then(|| joined(&r.ignore_key)),

@@ -268,7 +268,7 @@ fn chain_load_bootmgfw_inner() -> Result<()> {
     // here as a retry): pay the 300 ms settle only when the first
     // enumeration came up empty - a sign that binding callbacks are still
     // installing filesystems.
-    let fs_handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)) {
+    let all_fs_handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)) {
         Ok(h) if h.len() > 0 => h,
         _ => {
             info!("CHAIN: no SimpleFileSystem handles on the first pass - 300 ms settle + retry");
@@ -276,7 +276,8 @@ fn chain_load_bootmgfw_inner() -> Result<()> {
             boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID))?
         }
     };
-    info!("CHAIN: {} SimpleFileSystem handles", fs_handles.len());
+    info!("CHAIN: {} SimpleFileSystem handles", all_fs_handles.len());
+    let fs_handles = filtered_chain_volumes(&all_fs_handles, "CHAIN");
 
     // Our own volume is fingerprinted per volume inside open_volume_logged
     // (device-path prefix + loaded-image device match; the plain handle
@@ -880,6 +881,81 @@ fn pinned_chain_target() -> Option<alloc::string::String> {
     None
 }
 
+/// Parse `\chain-target-disk.txt` / tx.ini `chain_target_disk`: first
+/// non-empty, non-`#` line is a GPT partition GUID or `hd(partN,sigGUID)`.
+/// A malformed selector is logged and ignored like a stale path pin -
+/// never a guess, fall back to the default order.
+fn pinned_chain_target_disk() -> Option<txini::ChainTargetDisk> {
+    let bytes = crate::config::content(crate::config::ContentArm::ChainTargetDisk)?;
+    let text = match core::str::from_utf8(&bytes) {
+        Ok(t) => t,
+        Err(_) => {
+            info!("CHAIN: chain-target-disk is not UTF-8 - disk selector ignored, default order");
+            return None;
+        }
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match txini::parse_chain_target_disk(line) {
+            Ok(sel) => return Some(sel),
+            Err(why) => {
+                info!("CHAIN: chain_target_disk value '{line}' is invalid ({why}) - disk selector ignored, default order");
+                return None;
+            }
+        }
+    }
+    info!("CHAIN: chain_target_disk has no usable line - disk selector ignored, default order");
+    None
+}
+
+/// Apply `chain_target_disk` / `\chain-target-disk.txt`: narrow the
+/// SimpleFileSystem scan to the volume whose HD-node GPT partition
+/// identity matches. No selector = unchanged full scan; selector that
+/// matches nothing = loud log + full scan (same stale-pin fallback as
+/// `chain_target`, never strand the user at the shell).
+fn filtered_chain_volumes(fs_handles: &[uefi::Handle], tag: &str) -> Vec<uefi::Handle> {
+    let Some(sel) = pinned_chain_target_disk() else {
+        return fs_handles.to_vec();
+    };
+    let matched: Vec<uefi::Handle> = fs_handles
+        .iter()
+        .copied()
+        .filter(|h| volume_matches_chain_disk(*h, &sel))
+        .collect();
+    if matched.is_empty() {
+        info!(
+            "{tag}: chain_target_disk '{}' matched no SimpleFileSystem volume - falling back to the full volume scan",
+            sel.describe()
+        );
+        return fs_handles.to_vec();
+    }
+    info!(
+        "{tag}: chain_target_disk '{}' narrowed the scan to {} of {} volume(s): {}",
+        sel.describe(),
+        matched.len(),
+        fs_handles.len(),
+        matched
+            .iter()
+            .map(|h| volume_tag(*h))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    matched
+}
+
+/// Does a live volume's device path match the `chain_target_disk`
+/// selector? The selector carries a GPT partition GUID (optionally with
+/// partition number); `hd_selector_matches_in` does the node walk.
+fn volume_matches_chain_disk(handle: uefi::Handle, sel: &txini::ChainTargetDisk) -> bool {
+    let Some(bytes) = volume_path_bytes(handle) else {
+        return false;
+    };
+    hd_selector_matches_in(&bytes, sel.part, &sel.sig)
+}
+
 /// Start the loader at `path` on the volume `handle` (read-only chainload).
 fn start_loader(handle: uefi::Handle, path: &CStr16) -> Result<()> {
     // Safety: same ByHandleProtocol discipline for the device path.
@@ -1267,6 +1343,38 @@ fn hd_identity_matches(handle: uefi::Handle, option_hd: &[u8], option_tail: &[u8
         return false;
     };
     hd_identity_match_in(dp.as_bytes(), option_hd, option_tail)
+}
+
+/// Match a `chain_target_disk` selector against a live volume device path:
+/// any HD node whose GPT partition identity matches. A bare GUID ignores
+/// the partition number; `hd(partN,sigGUID)` also requires `partN`.
+/// Start/size are geometry and ignored (BmMatchPartitionDevicePathNode
+/// semantics). Both GPT format/type bytes must be 0x02 so a GUID never
+/// matches an MBR partition. Mirrored textually in sim/src/chain_scope.rs.
+pub fn hd_selector_matches_in(bytes: &[u8], part: Option<u32>, sig: &[u8; 16]) -> bool {
+    // 4 header + 4 part + 8 start + 8 size + 16 sig + 2 type bytes.
+    const HD_LEN: usize = 42;
+    let vol = strip_end_node(bytes);
+    let mut off = 0usize;
+    while off + 4 <= vol.len() {
+        let len = u16::from_le_bytes([vol[off + 2], vol[off + 3]]) as usize;
+        if len < 4 || off + len > vol.len() {
+            return false;
+        }
+        if vol[off] == NODE_TYPE_MEDIA && vol[off + 1] == NODE_SUBTYPE_HD && len >= HD_LEN {
+            let node = &vol[off..off + len];
+            let node_part = u32::from_le_bytes([node[4], node[5], node[6], node[7]]);
+            if part.map_or(true, |p| p == node_part)
+                && &node[24..40] == &sig[..]
+                && node[40] == 0x02
+                && node[41] == 0x02
+            {
+                return true;
+            }
+        }
+        off += len;
+    }
+    false
 }
 
 /// `hd(partN,sig...)` for logs - the option's own identity fields.
@@ -1659,7 +1767,8 @@ fn cstr16_lossy(c: &CStr16) -> alloc::string::String {
 /// generic-pass-2 key window): converging them is a follow-up refactor, not
 /// something to do surgically on a field-proven flow.
 fn find_loader_target() -> Option<(uefi::Handle, TargetPath)> {
-    let fs_handles = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)).ok()?;
+    let all_fs_handles = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)).ok()?;
+    let fs_handles = filtered_chain_volumes(&all_fs_handles, "CHAIN-PRE");
     if let Some(target) = pinned_chain_target() {
         if let Ok(target_c) = uefi::CString16::try_from(target.as_str()) {
             let target_ref: &CStr16 = &target_c;

@@ -329,6 +329,156 @@ impl PciBdf {
     }
 }
 
+/// Parsed `chain_target_disk` selector: a GPT partition GUID (the UEFI HD
+/// node's partition signature, NOT a whole-disk GUID) with an optional
+/// partition number from the `hd(partN,sigGUID)` form. `sig` is stored in
+/// UEFI HD-node byte order so it compares byte-for-byte with a live
+/// volume device path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainTargetDisk {
+    /// `Some(partN)` for `hd(partN,sigGUID)`; a bare GUID leaves it `None`
+    /// and matches the partition GUID on any partition number.
+    pub part: Option<u32>,
+    /// 16-byte GPT partition GUID in UEFI HD-node byte order.
+    pub sig: [u8; 16],
+}
+
+impl ChainTargetDisk {
+    /// Render in the same shape the loader logs use (`hd(partN,sigGUID)`
+    /// or a bare `GUID`) for selection log lines.
+    pub fn describe(&self) -> String {
+        let b = &self.sig;
+        let guid = format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9],
+            b[10], b[11], b[12], b[13], b[14], b[15]
+        );
+        match self.part {
+            Some(part) => format!("hd(part{part},sig{guid})"),
+            None => guid,
+        }
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn starts_with_ascii_ci(s: &str, prefix: &str) -> bool {
+    let sb = s.as_bytes();
+    let pb = prefix.as_bytes();
+    sb.len() >= pb.len()
+        && sb[..pb.len()]
+            .iter()
+            .zip(pb.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// Parse a GUID string into UEFI HD-node byte order (the inverse of
+/// `uefi::Guid::from_bytes(...).to_string()`): textual groups 1/2/3 are
+/// little-endian, groups 4/5 are byte-exact. Braces are optional.
+fn parse_guid_text(s: &str) -> Option<[u8; 16]> {
+    let s = s
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or(s);
+    let b = s.as_bytes();
+    if b.len() != 36
+        || b[8] != b'-'
+        || b[13] != b'-'
+        || b[18] != b'-'
+        || b[23] != b'-'
+    {
+        return None;
+    }
+    let byte_at = |i: usize| -> Option<u8> {
+        Some((hex_nibble(b[i])? << 4) | hex_nibble(b[i + 1])?)
+    };
+    Some([
+        byte_at(6)?,
+        byte_at(4)?,
+        byte_at(2)?,
+        byte_at(0)?,
+        byte_at(11)?,
+        byte_at(9)?,
+        byte_at(16)?,
+        byte_at(14)?,
+        byte_at(19)?,
+        byte_at(21)?,
+        byte_at(24)?,
+        byte_at(26)?,
+        byte_at(28)?,
+        byte_at(30)?,
+        byte_at(32)?,
+        byte_at(34)?,
+    ])
+}
+
+/// Parse a `chain_target_disk` value: a GPT partition GUID (optionally
+/// wrapped in `{}`) or the `hd(partN,sigGUID)` shape copied from the
+/// loader's volume tags. `partN` is decimal; GUID hex is case-insensitive.
+/// A whole-disk GUID is not accepted because UEFI HD nodes only carry the
+/// partition signature.
+pub fn parse_chain_target_disk(raw: &str) -> Result<ChainTargetDisk, String> {
+    let s = trim_ascii_ws(raw);
+    if s.is_empty() {
+        return Err(String::from("empty selector"));
+    }
+    if starts_with_ascii_ci(s, "hd(") {
+        if !s.ends_with(')') {
+            return Err(format!(
+                "hd(...) selector '{raw}' is missing its closing ')'"
+            ));
+        }
+        // First three bytes are ASCII "hd(" (checked above); last byte is
+        // ASCII ')' - both slicing bounds are UTF-8 boundaries.
+        let inner = &s[3..s.len() - 1];
+        let Some((part_s, sig_s)) = inner.split_once(',') else {
+            return Err(format!(
+                "hd(...) selector '{raw}' needs 'hd(partN,sigGUID)'"
+            ));
+        };
+        let part_s = trim_ascii_ws(part_s);
+        let sig_s = trim_ascii_ws(sig_s);
+        if !starts_with_ascii_ci(part_s, "part") || part_s.len() <= 4 {
+            return Err(format!(
+                "hd(...) selector '{raw}' needs 'partN' as its first field"
+            ));
+        }
+        let digits = &part_s[4..];
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "hd(...) partition number '{digits}' is not decimal digits"
+            ));
+        }
+        let part: u32 = digits
+            .parse()
+            .map_err(|_| format!("hd(...) partition number '{digits}' is out of range"))?;
+        if !starts_with_ascii_ci(sig_s, "sig") || sig_s.len() <= 3 {
+            return Err(format!(
+                "hd(...) selector '{raw}' needs 'sigGUID' as its second field"
+            ));
+        }
+        let Some(sig) = parse_guid_text(&sig_s[3..]) else {
+            return Err(format!(
+                "hd(...) selector '{raw}' does not carry a GPT partition GUID after 'sig'"
+            ));
+        };
+        return Ok(ChainTargetDisk { part: Some(part), sig });
+    }
+    match parse_guid_text(s) {
+        Some(sig) => Ok(ChainTargetDisk { part: None, sig }),
+        None => Err(format!(
+            "selector '{raw}' is neither a GPT partition GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx, braces optional) nor hd(partN,sigGUID)"
+        )),
+    }
+}
+
 /// One per-GPU ReBAR map entry. `pair == None` is an explicit `0/0`
 /// skip override (useful when a default pair is configured for the rest
 /// of the cards).
@@ -455,6 +605,9 @@ pub struct Resolved {
     /// FB-size override in GiB, 1..=64 (`\tu10x-fb-gb.txt` semantics).
     pub fb_gb: Option<u64>,
     pub chain_target: Option<String>,
+    /// `chain_target_disk` volume selector (validated by
+    /// `parse_chain_target_disk`, stored raw for the loader's site parser).
+    pub chain_target_disk: Option<String>,
     pub prom_sha256: Option<String>,
     pub select_bdf: Option<String>,
     pub native_gop: Option<String>,
@@ -554,6 +707,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
     match key {
         "i_know_what_i_am_doing" => &["\\i_know_what_i_am_doing.txt"],
         "chain_target" => &["\\chain-target.txt"],
+        "chain_target_disk" => &["\\chain-target-disk.txt"],
         "prom_sha256" => &["\\tx-prom-sha256.txt"],
         "select_bdf" => &["\\tx-select-bdf.txt"],
         "output" => &["\\tx-quiet.txt", "\\tx-ultrafast.txt"],
@@ -1281,6 +1435,17 @@ pub fn resolve(
             "flush_lines" => r.flush_lines = num_value(e, 0, 4096, &mut errs),
             "fb_gb" => r.fb_gb = num_value(e, 1, 64, &mut errs),
             "chain_target" => r.chain_target = need_value(e, &mut errs).map(str::to_string),
+            "chain_target_disk" => {
+                if let Some(v) = need_value(e, &mut errs) {
+                    match parse_chain_target_disk(v) {
+                        Ok(_) => r.chain_target_disk = Some(v.to_string()),
+                        Err(why) => errs.push(format!(
+                            "{INI_PATH} line {}: chain_target_disk: {why}",
+                            e.line
+                        )),
+                    }
+                }
+            }
             "prom_sha256" => r.prom_sha256 = need_value(e, &mut errs).map(str::to_string),
             "select_bdf" => r.select_bdf = need_value(e, &mut errs).map(str::to_string),
             "native_gop" => r.native_gop = need_value(e, &mut errs).map(str::to_string),
@@ -2075,6 +2240,84 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         let mut set = |p: &str| p == "\\tx-small-wpr.txt";
         let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
         assert!(errs[0].contains("\\tx-small-wpr.txt"));
+    }
+
+    // ---- chain_target_disk selector -----------------------------------
+
+    #[test]
+    fn chain_target_disk_parses_guid_and_hd_forms() {
+        // UEFI HD-node order: groups 1..3 are little-endian inside the
+        // stored signature; groups 4..5 are byte-exact (the inverse of
+        // uefi::Guid::from_bytes(...).to_string()).
+        let want = [
+            0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x9a, 0xbc, 0xde, 0xf0, 0x12, 0x34,
+            0x56, 0x78,
+        ];
+        let guid = "12345678-1234-5678-9abc-def012345678";
+        assert_eq!(
+            parse_chain_target_disk(guid).unwrap(),
+            ChainTargetDisk { part: None, sig: want }
+        );
+        assert_eq!(
+            parse_chain_target_disk(&format!("{{{guid}}}")).unwrap(),
+            ChainTargetDisk { part: None, sig: want }
+        );
+        assert_eq!(
+            parse_chain_target_disk("  HD(PART2, SIG12345678-1234-5678-9ABC-DEF012345678)  ")
+                .unwrap(),
+            ChainTargetDisk { part: Some(2), sig: want }
+        );
+        let hd = parse_chain_target_disk(&format!("hd(part7,sig{guid})")).unwrap();
+        assert_eq!(hd.describe(), format!("hd(part7,sig{guid})"));
+        assert_eq!(
+            parse_chain_target_disk(guid).unwrap().describe(),
+            guid
+        );
+    }
+
+    #[test]
+    fn chain_target_disk_refuses_malformed_values() {
+        for bad in [
+            "",
+            "12345678-1234-5678-9abc-def01234567",
+            "12345678-1234-5678-9abc-def01234567g",
+            "{12345678-1234-5678-9abc-def012345678",
+            "hd(part1,sig12345678-1234-5678-9abc-def012345678",
+            "hd(part,sig12345678-1234-5678-9abc-def012345678)",
+            "hd(part1,sigdeadbeef)",
+            "hd(part1,sig12345678-1234-5678-9abc-def012345678,extra)",
+            "hd(partx,sig12345678-1234-5678-9abc-def012345678)",
+            "hd(part1,12345678-1234-5678-9abc-def012345678)",
+        ] {
+            assert!(
+                parse_chain_target_disk(bad).is_err(),
+                "selector {bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn chain_target_disk_resolves_and_fights_marker() {
+        let guid = "12345678-1234-5678-9abc-def012345678";
+        let r = resolve_ok(&format!(
+            "chain_target_disk = hd(part2,sig{guid})\nchain_target = \\EFI\\Microsoft\\Boot\\bootmgfw.efi\n"
+        ));
+        let expected = format!("hd(part2,sig{guid})");
+        assert_eq!(r.chain_target_disk.as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            r.chain_target.as_deref(),
+            Some("\\EFI\\Microsoft\\Boot\\bootmgfw.efi")
+        );
+
+        let errs = resolve_err("chain_target_disk = not-a-guid\n");
+        assert!(errs.iter().any(|e| e.contains("chain_target_disk")));
+
+        let es = entries(&format!("chain_target_disk = {guid}\n"));
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\chain-target-disk.txt";
+        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\chain-target-disk.txt")));
+        assert_eq!(markers_for("chain_target_disk"), &["\\chain-target-disk.txt"]);
     }
 
     // ---- resolver: lists and unknowns ---------------------------------
