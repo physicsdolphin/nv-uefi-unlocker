@@ -1,0 +1,10 @@
+TAG=rtx2060-tu106-200-locked
+at=2026-12-19 03:05:19
+torch=2.16.0+cu135 cuda=13.5
+dev=NVIDIA GeForce RTX 2060 cc=7.5 vram=5GB
+N=4096 iters=400 warmup=3
+fp16: median=4.88ms FP=28.17 TFLOPS clock_med=1995/2025MHz power_med=211/217W relerr=0.0005 ok=True
+bf16: median=34.54ms FP=3.98 TFLOPS clock_med=1965/1995MHz power_med=215/225W relerr=0.0037 ok=True
+tf32: median=19.99ms FP=6.88 TFLOPS clock_med=1890/1980MHz power_med=214/218W relerr=0.0000 ok=True
+fp32: median=20.10ms FP=6.84 TFLOPS clock_med=1875/1980MHz power_med=213/220W relerr=0.0000 ok=True
+BENCH_DONE rtx2060-tu106-200-locked

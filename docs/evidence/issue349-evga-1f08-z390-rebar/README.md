@@ -1,13 +1,13 @@
-# Issue #349 — EVGA RTX 2060 XC ULTRA（TU106-200 `1f08`）+ ASUS PRIME Z390-A：v2.3.0-rc3 `rebar=auto` + 解锁，系统内 ssdiag `UNLOCKED`
+# Issue #349 — EVGA RTX 2060 XC ULTRA（TU106-200 `1f08`）+ ASUS PRIME Z390-A：v2.3.0-rc3 `rebar=auto` + 解锁（默认 log_commit 完整复测 + A/B）
 
-来源：[issue #349](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/349)（2026-12-18 报）
+来源：[issue #349](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/349)（2026-12-18 报；2026-12-19 报告者移除 `log_commit = lines` 后补交完整日志、锁/解锁 ssdiag 与性能 A/B）
 归档日期：2026-12-19
 
 ## 结论先行
 
-- 官方 **v2.3.0-rc3**（commit `4c6fea97518220c4a0189de56b2fed86c4bcf0a8`，build `Fri 2026-12-18 18:01:32 +08:00`）在 ASUS PRIME Z390-A + i9-9900K 上，对 EVGA RTX 2060 XC ULTRA（`10de:1f08`）完成 **ReBAR 8 GiB + 张量解锁**，Windows 内 ssdiag 0.8.33 读回：`VERDICT [turing]: UNLOCKED (override values live)`、`CANARY: intact`、`BAR1 current 8192 MiB (size_idx 13)`。
-- 这是 `1f08` 的第 2 个成功记录（首个是 [#338](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/338) Acer B360，无 ReBAR），也是**首个带 ReBAR 的 `1f08` 点**；同主板（Z390-A / BIOS 2004）此前已有 [#335](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/335)（RTX 2070 `1f02`）验证 Stage B，本次是不同卡、不同工具版本的再次复现。
-- **`loader.log` 附件不完整**：仅 169 行 / 14814 B，停在 `1654ms` 的 `TX-ASSET-DIAG: \tx-select-bdf.txt absent`（PREP 的 sample/select 交界），没有后续 TX、ReBAR、booter、SELECTOR、POST-FLR、POST-GOP、HANDOFF-OUT、CHAIN 行。EFI 侧写入过程本身缺日志，待报告者补交完整 `\loader.log`。
+- 官方 **v2.3.0-rc3**（commit `4c6fea97518220c4a0189de56b2fed86c4bcf0a8`，build `Fri 2026-12-18 18:01:32 +08:00`）在 ASUS PRIME Z390-A + i9-9900K 上，对 EVGA RTX 2060 XC ULTRA（`10de:1f08`）完成 **ReBAR 8192 MiB + 张量解锁**；EFI 全链读回、锁/解锁系统内 ssdiag、bench_v2 与 clamp_eval 双基准 A/B 齐全。
+- **`log_commit = lines` 复现与排除**：首帖 `loader.log` 仅 169 行（停在 `PREP: select begin` / `TX-ASSET-DIAG: \tx-select-bdf.txt absent`）；报告者移除 `log_commit = lines` 改用默认写路径后日志完整（753 行、`log-commit=0`），事务结果也完整复核。由此把截断定位到可选的 `log_commit = lines`（marker 行 close/reopen）路径，而非默认单句柄路径。
+- 这是 `1f08` 的第 2 个成功记录（首个是 [#338](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/338) Acer B360，无 ReBAR），也是**首个带 ReBAR 的 `1f08` 点**；同主板（Z390-A / BIOS 2004）此前已有 [#335](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/335)（RTX 2070 `1f02`）验证 Stage B。
 
 ## 平台与身份
 
@@ -16,11 +16,11 @@
 | GPU | EVGA RTX 2060 XC ULTRA GAMING (`06G-P4-2167`)，TU106-200 Rev. A1，`10de:1f08`，SUBSYS `21673842`，BDF `01:00.0`，VBIOS `90.06.2e.40.0d` [UEFI]，6009 MB GDDR6（Micron） |
 | 主机 | Intel Core i9-9900K (Coffee Lake)，ASUS PRIME Z390-A，AMI BIOS `2004`（2021-11-02），32 GB RAM；UHD 630 与 dGPU 均在 PCI 枚举中 |
 | OS / 驱动 | Windows 10 22H2 `19045.7943`（日语）；NVIDIA 621.47 DCH（`32.0.16.2147`），**GSP 模式**（`EnableGpuFirmware = 1`） |
-| 平台设置 | UEFI Secure Boot off、CSM off、BIOS ReBAR enabled、Above 4G Decoding enabled；HVCI/VBS 等未定（inventory 标注 unknown/absent） |
+| 平台设置 | UEFI Secure Boot off、CSM off、BIOS ReBAR enabled、Above 4G Decoding enabled |
 | 工具 | 官方 **v2.3.0-rc3**（`4c6fea97…`）；`sudo ./make-usbroot.sh --family all --out /x/ --no-install-prompt` |
 | 启动布局 | 在每块 Windows 启动盘末尾缩出 200 MB FAT32 分区；原 200 MB EFI ESP 不动。loader 从该内部 FAT32 分区启动并链回 Windows |
 
-`tx.ini`：
+`tx.ini`（首帖；复测移除 `log_commit = lines`，实际日志自报 `log-commit=0`）：
 
 ```ini
 i_know_what_i_am_doing = 5
@@ -29,48 +29,76 @@ rebar = auto
 rebar_realloc = best-effort
 rebar_then_tx
 reconnect = on
-log_commit = lines
+# log_commit = lines   # 仅在首帖；复测移除后日志完整
 chain_target_disk = 00000000-0000-0000-0000-000000000000
 chain_target = \EFI\Microsoft\Boot\bootmgfw.efi
 ```
 
-## loader.log 完整性检查（附件不完整）
+## EFI 全链读回（完整 `loader.log`，753 行，默认 log-commit=0）
 
-| 项 | 值 |
-| --- | --- |
-| 行数 / 字节 | 169 行 / 14814 B |
-| 首行 | `106ms log file \loader.log opened on boot volume` |
-| 末行 | `1654ms loader::tx: TX-ASSET-DIAG: \tx-select-bdf.txt absent` |
-| 缺失段 | `PREP: assets begin` 及其后的资产装载、rebar 阶段、booter/FWSEC、SELECTOR、POST-FLR、POST-GOP、HANDOFF-OUT、CHAIN-BOOT/StartImage 全部缺失 |
+- 入口：`CONFIRM: armed mode (i_know_what_i_am_doing, marker or tx.ini) - 5s countdown auto-runs, ANY key aborts`。
+- ReBAR 规划：`REBAR-AUTO: usable FB 6144 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 13, advertise field 7 (aperture 8192 MiB, advertised top 8192 MiB; demand = max(select, advertise-top))`。
+- 初始 BAR1 `0x6050000000` 256 MiB（idx 8）；Stage B `best-effort` **Expand**：`expanding parent pf [0x6050000000..0x60ffffffff] -> [0x6200000000,0x64020fffff], moving BAR1 0x6050000000 -> 0x6200000000`，迁移 3 个 sibling BAR（`0x6060000000→0x6400000000`、`0x6062000000→0x6402000000`、`0x6062040000→0x6402040000`），全部读回 OK；`placed base=0x6200000000 aperture=0x200000000 live window=... expanded=true contained=true`。
+- XVE pair：`0x88610` `0x00000000→0x00000b80`（advertise field 7 / top idx 13）；`0x88bc0` `0x00000801→0x00000d01`（size_idx 13）读回 OK；`FINAL mask 0x0003fc00 -> 0x0003fc00`。
+- TX：`V67 present ... payload 64000 bytes fnv1a32=0xeaaacf5a` 且与 pinned image 匹配；`v67-tu10x-four-plm.bin` 64000 B。
+- FWSEC：`WPR2 UP lo=0x17fe000 hi=0x17fee00`；GSP-HALT gate 95 ms；`WPR2 verified`。
+- BOOTER：`POST-BOOT: FEAT_PLM=0xffffffff SS0=0x0 SS1=0x0`；shape B → `SELECTOR RESULT: SS0=0x88888888 SS1=0x8`；`stock signature restored`；`FLR skipped (Turing FEAT PLM does not survive FLR...)`；`CANARY-SET 0x0164c0de/0x0165cafe`。
+- 显示/交棒：`NATIVE-GOP: LoadImage ok`；`POST-GOP: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 READOUT_1=0x00000000 WPR2_LO=0x017ec000 WPR2_HI=0x0 CANARY=intact(0x0164c0de/0x0165cafe)`；`FINAL: transaction complete, all DMA released, bridge BME restored`；`HANDOFF-OUT ... tu10x:unlock=true ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false`；`CHAIN-PRE: no preload arm ... legacy chain path`；链回固件 Windows 目标 `Boot0000`，`CHAIN-BOUNDARY: LoadImage ok` → `StartImage enter`。
 
-日志有意义的仅前半：banner（TX build、armed 5 s）、EARLY reconnect（跳过 NVIDIA display）、ENUMERATE（23 PciIo；`0000:01:00.0 10de:1f08`；BAR0 `0x6f000000`；BAR1 `0x0000006050000000`；BAR3 `0x0000006060000000`；ReBAR cap BAR1 支持 256/128/64M，当前 256 MiB idx 8）、GOP-PROBE（1 handle，1024×768 Bgr）、SAMPLE（`PMC_BOOT_0=0x166000a1`、`WPR2_LO=0x1ffffe00`/HI=0、`FEAT_PLM 0x409650=0xffffff8f`、`FEAT_SS0=0x00000000`、`FEAT_READOUT=0x00400080`、NV_PROM crc32 `0xb50df54a` magic `0xeb75aa55`）。随后停在 PREP select。
+## 系统内读回（ssdiag 0.8.33）
 
-由于 `tx.ini` 开了 `log_commit = lines`，最后提交的 marker 段停在 `PREP: select begin` 附近；附件无法证明本次 EFI 事务与 ReBAR 写入的逐阶段读回，需要完整日志补证。
+| 项 | 锁定态（另一次 boot） | 解锁态（同次 boot） |
+| --- | --- | --- |
+| 判定 | `VERDICT [turing]: NOT_UNLOCKED` | `VERDICT [turing]: UNLOCKED (override values live)` |
+| Canary | `0x00000000/0x00000000 -> cleared` | `0x0164c0de/0x0165cafe -> intact` |
+| Turing FEAT | PLM `0xffffff8f` closed；SS0 `0x00000000`；SS1 `0`；READOUT `0x00400080` | PLM `0xffffffff` OPEN；SS0 `0x88888888`；SS1 `0x8`；READOUT `0x00000000` full speed |
+| BAR1 | `256 MiB (size_idx 8)` base `0x6050000000`；stock cap top 256 MiB | `8192 MiB (size_idx 13)` base `0x6200000000`；bridge PF `0x6200000000-0x64ffffffff` |
+| RTD3 | `EnableRuntimePowerManagement = 0 (suppressed)` | `EnableRuntimePowerManagement = 0 (suppressed)` |
+| 平台 | `PLATFORM-REBAR ... usable FB 6144 MiB ... target pair 13/7 = 8192 MiB` | 同左；`PLATFORM-FIT base factor 0x200000000 -> ceiling 8192 MiB (size_idx 13), fits=true` |
 
-## 系统内读回（ssdiag 0.8.33，Windows 10 22H2）
+## 性能 A/B（torch 2.16.0+cu135 / CUDA 13.5，跨 boot）
 
-- `VERDICT [turing]: UNLOCKED (override values live)`；`CANARY: intact + SS live - no reset, nothing rewrote the state after handoff`。
-- Turing FEAT：`PLM 0x00409650=0xffffffff (OPEN)`、`SS0 0x00409664=0x88888888`、`SS1 0x0040966c=0x00000008`、`READOUT 0x00409668=0x00000000 [full speed]`。
-- BAR1：`supported [256M/128M/64M] current 8192 MiB (size_idx 13)`；base `0x6200000000`；`PLATFORM-WINDOW ... live aperture 8192 MiB; stock cap top 256 MiB (size_idx 8)`；`PLATFORM-FIT: base factor 0x200000000 -> ceiling 8192 MiB (size_idx 13), fits=true`；`PLATFORM-REBAR ... usable FB 6144 MiB ... target pair 13/7 = 8192 MiB`；根口 00:01.0 PMCSR D0，`PLATFORM-BRIDGE` PF 窗 `0x6200000000-0x64ffffffff`。
-- 与冷态/enumeration 对照：BAR1 从 `0x6050000000` 256 MiB 变为 `0x6200000000` 8192 MiB，说明 loader/OS 完成了扩容/重定位；具体 Move/Expand 路径因 loader.log 截断无法从 EFI 日志核对。
-- 保留值：`WPR2_LO=0x017ce000`、`WPR2_HI=0x017fee00`、`GSP_CPUCTL=0x10`、`SEC2_CPUCTL=0x20`、`SEC2_EXCI=0x3911`、`GSP` 模式 `EnableGpuFirmware=1`。
-- 注意：`GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed)`，ssdiag 明确提示这是可导致 canary 被清/回锁的策略行；本次未测 S3/S4/RTD3，长期稳定性未测。
+报告者同时提供 `bench_v2`（4096²，3 预热 + 400 次）和 `clamp_eval`（`nvuu-clamp-eval/1`，8192²，8 预热，min 30 iters）：
+
+**bench_v2（4096²，中位）**
+
+| 精度 | locked | unlocked | 变化 | SM clock med/peak (MHz) | power med/peak (W) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FP16 | 4.88 ms / 28.17 TFLOPS | 3.02 ms / 45.44 TFLOPS | **+61.3% (1.613×)** | 1995/2025 → 1860/1995 | 211/217 → 213/218 |
+| BF16 | 34.54 ms / 3.98 TFLOPS | 34.43 ms / 3.99 TFLOPS | ~1.00× | 1965/1995 → 1965/1995 | 215/225 → 215/222 |
+| TF32 | 19.99 ms / 6.88 TFLOPS | 19.92 ms / 6.90 TFLOPS | ~1.00× | 1890/1980 → 1890/1980 | 214/218 → 214/221 |
+| FP32 | 20.10 ms / 6.84 TFLOPS | 20.18 ms / 6.81 TFLOPS | ~1.00× | 1875/1980 → 1875/1950 | 213/220 → 213/219 |
+
+**clamp_eval（8192²）**
+
+| Case | locked TFLOPS | unlocked TFLOPS | 比值 | clock locked → unlocked (MHz) | ratio_of_full locked → unlocked |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fp16_fp16acc | 48.74 | 48.84 | 1.002× | 1837.5 → 1837.5 | 0.863 → 0.865 |
+| fp16_fp32acc | 29.31 | 47.83 | **1.632×** | 1965 → 1800 | 0.971 → 1.730 |
+| bf16_fp32acc | 3.97 | 3.99 | 1.006× | 1950 → 1965 | — |
+| tf32_fp32acc | 6.35 | 6.36 | 1.002× | 1860 → 1860 | — |
+| int8 | 22.07 | 22.03 | 0.998× | 1867.5 → 1867.5 | 0.192 → 0.192 |
+| fp32_control | 6.34 | 6.35 | 1.002× | 1845 → 1860 | — |
+
+**读法**：增益只落在 `fp16_fp32acc`（bench_v2 FP16 +61.3%，clamp_eval 1.63×），且锁定→解锁时钟反而从 1965 降到 1800 MHz——反向时钟证据；`fp16_fp16acc` 与 INT8 对照平，BF16/TF32 在 Turing 上本来走软件/FP32 路径也平；`power_limit` 216.60 W / max 217.00 W 未动，采样功耗几乎不变。跨 boot 锁态/解锁态各自 ssdiag 确认（非同一会话单变量）；数值误差检查全部 `ok=True`。
 
 ## 限制与未验证
 
-- `loader.log` 不完整（见上），EFI 侧写入过程缺失；只有系统内 ssdiag 读回。
-- 无锁定基线、无性能 A/B、无张量吞吐数据。
-- 未测 S3/S4、睡眠/休眠恢复、重启持久性和长测；RTD3 键 absent。
-- `chain_target_disk` 为全零 GUID（按文档不匹配任何 GPT 分区时回退全卷扫描；不影响本次系统内读回，但日志缺失无法核对 CHAIN 选择行）。
-
-## 2026-12-19 跟进
-
-- 报告者确认该分区上的 `loader.log` 确实只写到 169 行，并询问是否 `log_commit = lines` 引起（其配置沿用 #335 的写法）。
-- `log_commit = lines` 是诊断持久化阶梯的 level 1：在每个 marker 行执行 close/reopen；默认 `off`（level 0）为单句柄 + 周期性 Flush。由于日志恰停在最后一个 marker 提交段后，已请报告者移除 `log_commit = lines`（或设 `log_commit = off`）用默认提交行为复测，并上传完整 `loader.log`；结果待回传。若默认路径完整，则把截断定位到 `log_commit = lines` 的 close/reopen 路径；若默认也在同点截断，则另查媒体/日志问题。
+- 锁定/解锁基准为跨 boot 对照（各自 ssdiag 确认），不是同会话单变量；无重复多轮统计。
+- 未测 S3/S4、睡眠/休眠恢复、重启持久性和长时稳定性；报告者设置了 `EnableRuntimePowerManagement=0`（suppressed），但其自述不使用 S3。
+- `chain_target_disk` 为全零 GUID（首帖 config）；完整日志确认链回固件首选 Windows 目标 `Boot0000`。
+- `tx.ini` 首帖包含 `log_commit = lines` 且导致日志截断；复测移除后日志完整，实际日志 `log-commit=0`。该开关的 close/reopen 路径问题待 loader 侧修复。
 
 ## 附件校验
 
-| 文件 | 字节 | SHA-256 |
-| --- | ---: | --- |
-| `loader.log`（不完整，169 行） | 14814 | `83a553d28de69a58822e516d54f0dfb1102d09c0cf8abf0e03278534c603d4a5` |
-| `ssdiag.txt`（v0.8.33，611 行） | 46695 | `908282ff0ea58c4ff7394829ab84c4cddd0ddbe5c294eba8330959e6b6c6e226` |
+| 文件 | 字节 | SHA-256 | 说明 |
+| --- | ---: | --- | --- |
+| `loader.log` | 82520 | `a785351109dd094abed4b281420cbbd4f914b9a8af6692c2762fe711f3bf642c` | **复测完整日志**，753 行，补齐 EFI 全链 |
+| `loader.log.log_commit-lines-incomplete` | 14814 | `83a553d28de69a58822e516d54f0dfb1102d09c0cf8abf0e03278534c603d4a5` | 首帖截断日志（169 行），`log_commit=lines` 证据 |
+| `ssdiag-first-post.txt` | 46695 | `908282ff0ea58c4ff7394829ab84c4cddd0ddbe5c294eba8330959e6b6c6e226` | 首帖 ssdiag（RTD3 键尚未设置） |
+| `locked-ssdiag.txt` | 45954 | `efb0ba383c7b3c9a1bf290b65a89ea02cd6850cb6a2bc3062672ff2f6a921e2d` | 锁态 ssdiag 0.8.33 |
+| `unlocked-ssdiag.txt` | 45840 | `67edf0469a723bf64a0571e8e845e5ebdc0bf5ce86b6b237902caf3f11e4013a` | 解锁态 ssdiag 0.8.33 |
+| `locked.txt` | 597 | `cad93a6f49646b823fe47285e8691d70ddaed597e72f81d2eccb55c89904820f` | bench_v2 锁态 |
+| `unlocked.txt` | 601 | `9b8a2064aa29bdaa4903a397b4881ab64c10504d187c9309e41b1b358e7f2784` | bench_v2 解锁态 |
+| `locked-eval.json` | 8856 | `04c3eec555ecb0bde7502f87eef9359dbd3023b5f855b6b9d5c9f40c8ee35e50` | clamp_eval 锁态 |
+| `unlocked-eval.json` | 8816 | `723198fd85ec67746cf14c642cb7eaae4865cfd4f73262e1d66c17e661438bb0` | clamp_eval 解锁态 |

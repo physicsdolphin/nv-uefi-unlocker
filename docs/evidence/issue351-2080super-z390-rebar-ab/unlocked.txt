@@ -1,0 +1,10 @@
+TAG=rtx2080-super-tu104-450-unlocked
+at=2026-12-19 10:49:39
+torch=2.16.0+cu135 cuda=13.5
+dev=NVIDIA GeForce RTX 2080 SUPER cc=7.5 vram=7GB
+N=4096 iters=400 warmup=3
+fp16: median=1.89ms FP=72.86 TFLOPS clock_med=1815/1950MHz power_med=209/279W relerr=0.0005 ok=True
+bf16: median=21.30ms FP=6.45 TFLOPS clock_med=1995/1995MHz power_med=279/288W relerr=0.0037 ok=True
+tf32: median=12.36ms FP=11.12 TFLOPS clock_med=1905/1995MHz power_med=277/282W relerr=0.0000 ok=True
+fp32: median=12.39ms FP=11.10 TFLOPS clock_med=1890/1965MHz power_med=278/282W relerr=0.0000 ok=True
+BENCH_DONE rtx2080-super-tu104-450-unlocked

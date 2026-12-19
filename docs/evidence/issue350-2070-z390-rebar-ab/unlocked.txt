@@ -1,0 +1,10 @@
+TAG=unlabeled
+at=2026-12-18 14:31:05
+torch=2.16.0+cu135 cuda=13.5
+dev=NVIDIA GeForce RTX 2070 cc=7.5 vram=7GB
+N=4096 iters=400 warmup=3
+fp16: median=2.82ms FP=48.70 TFLOPS clock_med=1605/1860MHz power_med=174/201W relerr=0.0005 ok=True
+bf16: median=31.54ms FP=4.36 TFLOPS clock_med=1785/1860MHz power_med=201/202W relerr=0.0036 ok=True
+tf32: median=18.08ms FP=7.60 TFLOPS clock_med=1725/1845MHz power_med=196/198W relerr=0.0000 ok=True
+fp32: median=18.14ms FP=7.58 TFLOPS clock_med=1710/1845MHz power_med=196/197W relerr=0.0000 ok=True
+BENCH_DONE unlabeled
