@@ -86,18 +86,19 @@ ambient 上下文的独立调用语句等长替换为 NoOp（`0xA3` 填充），
   命名空间取得）、语句边界、是否独立语句（若是 `Return(Call())`/赋值右值则不能
   简单填 NoOp）、条件/循环容器嵌套；未知形态 fail-closed 拒收。
 - 对 **ACPI 核心直接调用 PowerResource._OFF** 没有调用语句可删——需要 L1.5
-  电源策略门（改 `_PR3`/`_PS3`/`_S0W`），或 L2 守卫。
+  电源策略门（改 `_PR0.._PR3`/`_PS3`/`_S0W`），或 L2 守卫。
 - Y9000K 的 `HTPL` 模式门依赖 `PXP._OFF` 的副作用 `M239=0`；即使保住
   `_EJ0`，若 ambient `PXP._OFF` 被拦后 `M239` 不再变 0，`SetIGPUModeStatus(1)`
   仍可能在 HTPL 第一阶段返回 0。需要在策略层识别这类"状态副作用"（或 L2 守卫
   一并处理）。
 
-### 2.2 L1.5：标准电源契约门（`_PR3` / `_PS3` / `_S0W` / `_DSM` 能力位）
+### 2.2 L1.5：标准电源契约门（`_PR0.._PR3` / `_PS3` / `_S0W` / `_DSM` 能力位）
 
 **做法**：不动厂商断轨方法体，改 ACPI 设备电源协商面：
 
-- 让 GPU 设备的 `_PR3` 不再把 `PXP` 暴露为 D3 断电资源（或返回空包），使 OS
-  运行时 D3 不会触发 `PowerResource.PXP._OFF`；
+- 让 GPU 设备／所属根口的 `_PR0.._PR3` 不再把 `PXP` 暴露为状态资源（均返回
+  空包），使 OS 任何电源状态切换都不会释放该资源并触发
+  `PowerResource.PXP._OFF`（只改 `_PR3` 不够：D0→D3hot 会释放旧 `_PR0`）；
 - 让 `_DSM`（如 NVIDIA `NVJT`）的 GC6 能力位/CAPS 报告不支持，使驱动不调用
   `GC6I`；
 - 保留 `_EJ0`/OEM WMI 热切换所需的真实断电方法。
@@ -284,7 +285,7 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `_EJ0`..`_EJ9` 显式 eject 方法做 call-graph BFS，闭包内方法（含
   `_EJ0 → PXP._OFF → POFF/GC6I`）的调用边全部保留；其余对分类靶的独立零参
   调用语句（`_OSC`/`VDOF`/`_PS3`/`NVJT` 等）生成同长 NoOp `edit call`。
-  `arm_seg+pr3` 在其上追加 §7.1 的 `_PR3` 电源契约门。
+  `arm_seg+pr3` 在其上追加 §7.1 的 `_PR0.._PR3` 电源契约门。
 - 开发者可用 `acpi_patch_method = arm_seg:_PS3,VDOF,NVJT` 或独立
   `arm_seg = _PS3,VDOF,NVJT`（4 字符调用者 NameSeg）钉死选臂；与显式
   `full_nop` 冲突、列表非法/重复、inline 与独立键同时给出均为 INI 拒绝。
@@ -300,8 +301,8 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `IMPLICIT ENTRY: rule-{a,c} ... arm_seg covers AML call sites only; target body
   remains live for ACPI-core/OS implicit triggers`（进 notes + `ACPI-AUTO:
   WARNING:`）；scan 报告也输出同一 NOTE/WARNING。不要把它误读为“调用边已裁 =
-  路径已断”。`arm_seg+pr3` 会以 `_PR3` 契约门消除 rule-a 的隐式入口并替代该
-  告警，详见 §7.1；rule-c 仍保留告警。
+  路径已断”。`arm_seg+pr3` 会以 `_PR0.._PR3` 契约门消除 rule-a 的隐式入口并
+  替代该告警，详见 §7.1；rule-c 仍保留告警。
 - **表达式/带参调用 fail-closed**：非 explicit 调用者以表达式或带参数形式调用
   靶方法时，`edit call` 的独立零参 NoOp 原语无法删除该边，plan 拒绝并给出
   `has an unpatchable expression/argument call in non-explicit caller ... -
@@ -334,30 +335,44 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `PXP._OFF → POFF`、`PXP._OFF → GC6I` 等显式闭包边保留。隐式 `_PR3`、
   `M239`/`HTPL` 状态副作用仍不在 L1 能力内（见 §2/§4）。
 
-### 7.1 L1.5 `_PR3` 电源契约门（`arm_seg+pr3`，2026-12-18）
+### 7.1 L1.5 `_PR0.._PR3` 电源契约门（`arm_seg+pr3`，2026-12-18；2026-12-23 修正）
 
-- **目标**：`arm_seg` 无法裁剪 ACPI 核心隐式 D3 入口——`_PR3` 返回
-  `Package(1){<PowerResource>}` 时，OS 进入 D3 会直接调用该 PowerResource 的
-  `_OFF`，AML 中没有调用边可删。新增 `acpi_patch_method = arm_seg+pr3`
-  （或带调用者列表的 `arm_seg+pr3:<list>`）在 L1 调用边手术之上增加一步契约门。
-- **edit**：对每个 rule-a `PowerResource._OFF` 靶，定位同设备作用域内返回该
-  PowerResource 的 `_PR3`，仅当体为简单 `Return(Package(1){<NameString>})` 时，
-  等长改写为 `Return(Package(0))+NoOp`（`A4 12 02 00` + `A3` 填充）。Y9000K
-  实测/金标：`\_SB_.PC00.PEG1._PR3` 体 `0x7d28..0x7d30` 从
-  `A4 12 06 01 50 58 50 5F` 改为 `A4 12 02 00 A3 A3 A3 A3`，在 13 条 L1 调用边
-  edit 之外新增第 14 条 edit；`_EJ0 → PXP._OFF` 与
-  `PXP._OFF → POFF/GC6I` 显式边保持原厂。
-- **语义**：ACPI 核心的隐式 `_PR3 → PEG1.PXP_._OFF` 入口被移除；显式 `_EJ0`
-  路径仍可执行原厂热切换链。`+pr3` 模式不再对 rule-a 发 `IMPLICIT ENTRY` 告警
-  （改为 `PR3 GATE` NOTE），rule-c `GC6I` 的隐式告警保留（GC6 契约门不在本档）。
-- **fail-closed**：rule-a 靶找不到匹配 `_PR3`（例如机器没有 `_PR3` 隐式入口）、
-  `_PR3` 提及资源但不是简单单元素 `Return(Package)`（多资源/条件/表达式）、或
-  同一 `_PR3` 命中多个 rule-a 靶，整 plan 拒绝零写；同作用域已返回空包 `_PR3`
-  视为已门控，其它作用域的空 `_PR3` 不掩盖本靶。仍复用强锚、全表先验后写、
-  读回、失败全 boot 回滚与 `MAX_EDITS` 上限。
-- **验证范围**：语法/冲突/档位告警见 `txini` 测试；Y9000K 19 表金标、plain
-  `arm_seg` 不碰 `_PR3`、完整 patch engine 读回、`_PR3` 改名/变形双拒收见
-  `sim/tests/acpi_scan.rs::real_y9000k_arm_seg_pr3_gate`。真机效果待现场消融。
+- **目标**：`arm_seg` 无法裁剪 ACPI 核心隐式电源资源入口——设备 `_PRx` 返回
+  `Package(1){<PowerResource>}` 时，OS 在电源状态切换中会释放旧状态清单的资源
+  并直接调用该 PowerResource 的 `_OFF`，AML 中没有调用边可删。新增
+  `acpi_patch_method = arm_seg+pr3`（或带调用者列表的
+  `arm_seg+pr3:<list>`）在 L1 调用边手术之上增加一步契约门。
+- **rc3 的缺陷（issue #331 现场）**：ACPI 电源资源模型里 `_PR0` 是 D0 所需资源，
+  `_PR3` 是 D3hot 所需资源；从 D0 进入 D3hot 时核心先 reference 目标 `_PR3`、
+  再 dereference 旧状态 `_PR0`（Linux `acpi_power_transition` 同此语义）。原厂
+  `_PR0={PXP}`、`_PR3={PXP}` 在 D0→D3hot 保持引用，到 D3cold 才释放 `_PR3`；rc3
+  只清 `_PR3` 而保留 `_PR0={PXP}`，使 D0→D3hot 释放 `_PR0` 仍直接调用
+  `PXP._OFF`，与意图相反。因此必须清空该靶在 `_PR0.._PR3` 中的**全部**引用。
+- **edit**：对每个 rule-a `PowerResource._OFF` 靶，扫描 `_PR0`/`_PR1`/`_PR2`/
+  `_PR3` 中返回该 PowerResource 且体为简单
+  `Return(Package(1){<NameString>})` 的方法，等长改写为
+  `Return(Package(0))+NoOp`（`A4 12 02 00` + `A3` 填充）。Y9000K 实测/金标：
+  `\_SB_.PC00.PEG1._PR0`（`0x7d19..0x7d21`）与 `\_SB_.PC00.PEG1._PR3`
+  （`0x7d28..0x7d30`）均从 `A4 12 06 01 50 58 50 5F` 改为
+  `A4 12 02 00 A3 A3 A3 A3`，在 13 条 L1 调用边 edit 之外新增 2 条，共 15 条
+  edit；`_EJ0 → PXP._OFF` 与 `PXP._OFF → POFF/GC6I` 显式边保持原厂。
+- **语义**：ACPI 核心的隐式 `_PR0.._PR3 → PEG1.PXP_._OFF` 入口全部被移除；
+  显式 `_EJ0` 路径仍可执行原厂热切换链。`+pr3` 模式不再对 rule-a 发
+  `IMPLICIT ENTRY` 告警（改为 `PR GATE` NOTE），rule-c `GC6I` 的隐式告警保留
+  （GC6 契约门不在本档）。副作用边界：清空 `_PR0` 也移除了 ACPI 核心在 D0
+  切换时对 `PXP._ON` 的隐式调用；目标机 GPU 由上电/固件/loader 事务上电，若
+  需要休眠唤醒后由 `_PR0` 上电的机器应在现场单独验证。
+- **fail-closed**：rule-a 靶找不到任何匹配 `_PR0.._PR3` 引用（例如机器没有
+  `_PRx` 隐式入口）、任一 `_PRx` 提及资源但不是简单单元素
+  `Return(Package)`（多资源/条件/表达式）、或同一清单方法命中多个 rule-a 靶，
+  整 plan 拒绝零写；同作用域已返回空包的 `_PRx` 视为已门控，其它作用域的空
+  清单不掩盖本靶。仍复用强锚、全表先验后写、读回、失败全 boot 回滚与
+  `MAX_EDITS` 上限。
+- **验证范围**：语法/冲突/档位告警见 `txini` 测试；Y9000K 19 表金标（`_PR0` +
+  `_PR3` 双 edit）、plain `arm_seg` 不碰任一 `_PRx`、完整 patch engine 读回、
+  `_PR0`/`_PR3` 改名/变形拒收与已门控幂等见
+  `sim/tests/acpi_scan.rs::real_y9000k_arm_seg_pr3_gate`。rc4 真机效果待现场
+  复测。
 
 
 ## 8. S0 只读预警臂落地（2026-12-16）

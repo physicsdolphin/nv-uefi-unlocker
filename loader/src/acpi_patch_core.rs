@@ -286,13 +286,13 @@ pub fn synth_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, Patch
 }
 
 /// Build the same-length `Return(Package(0))` + NoOp fill edit for a
-/// `_PR3` power-resource contract gate (L1.5): the method body becomes
-/// `A4 12 02 00` (`Return(Package())`, verified empty-package encoding)
-/// followed by `0xA3` NoOp fill. Preserves signature/body length so the
-/// existing verify/read-back/rollback transaction engine applies it
-/// unchanged; anything shorter than 4 bytes or longer than
+/// `_PR0.._PR3` power-resource contract gate (L1.5): the method body
+/// becomes `A4 12 02 00` (`Return(Package())`, verified empty-package
+/// encoding) followed by `0xA3` NoOp fill. Preserves signature/body
+/// length so the existing verify/read-back/rollback transaction engine
+/// applies it unchanged; anything shorter than 4 bytes or longer than
 /// `MAX_EDIT_BYTES` is refused.
-pub fn synth_pr3_gate_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, PatchError> {
+pub fn synth_pr_gate_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, PatchError> {
     if off < HDR + 1 || off == CKSUM_OFF || end > tbl.len() || end <= off {
         return Err(PatchError::OutOfBounds { idx: 0 });
     }

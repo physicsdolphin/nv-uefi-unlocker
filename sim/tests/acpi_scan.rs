@@ -2024,8 +2024,10 @@ fn real_y9000k_arm_seg_pr3_gate() {
             (11, 0x60e5, 15),
             (11, 0x6d04, 15),
             (11, 0x6d20, 15),
-            // L1.5 gate: PEG1._PR3 Return(Package(1){PXP_}) ->
-            // Return(Package(0)) in ssdt-0a.
+            // L1.5 gate: PEG1._PR0 and PEG1._PR3 Return(Package(1){PXP_})
+            // -> Return(Package(0)) in ssdt-0a. Both lists must be gated:
+            // entering D3hot releases the previous state's _PR0 resource.
+            (11, 0x7d19, 8),
             (11, 0x7d28, 8),
             (13, 0x86c, 23),
             (13, 0x12a1, 15),
@@ -2033,14 +2035,16 @@ fn real_y9000k_arm_seg_pr3_gate() {
             (17, 0xd7, 19),
         ]
     );
-    assert!(
-        plan.notes.iter().any(|n| n.contains("PR3 GATE")
-            && n.contains("PEG1._PR3")
-            && n.contains("Return(Package(1){PXP_})")
-            && n.contains("PEG1.PXP_._OFF")),
-        "missing PR3 gate note: {:?}",
-        plan.notes
-    );
+    for method in ["_PR0", "_PR3"] {
+        assert!(
+            plan.notes.iter().any(|n| n.contains("PR GATE")
+                && n.contains(&format!("PEG1.{method}"))
+                && n.contains("Return(Package(1){PXP_})")
+                && n.contains("PEG1.PXP_._OFF")),
+            "missing {method} gate note: {:?}",
+            plan.notes
+        );
+    }
     assert!(
         !plan
             .warnings
@@ -2057,19 +2061,24 @@ fn real_y9000k_arm_seg_pr3_gate() {
         plan.warnings
     );
 
-    let pr3 = plan
-        .tables
-        .iter()
-        .flat_map(|tp| tp.edits.iter().map(move |e| (tp.table, e)))
-        .find(|(ti, e)| *ti == 11 && e.off == 0x7d28)
-        .map(|(_, e)| e)
-        .expect("_PR3 gate edit");
-    assert_eq!(pr3.len, 8);
-    assert_eq!(
-        &pr3.old[..8],
-        &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]
-    );
-    assert_eq!(&pr3.new[..8], &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
+    for (off, method) in [(0x7d19usize, "_PR0"), (0x7d28, "_PR3")] {
+        let edit = plan
+            .tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter().map(move |e| (tp.table, e)))
+            .find(|(ti, e)| *ti == 11 && e.off == off)
+            .map(|(_, e)| e)
+            .unwrap_or_else(|| panic!("{method} gate edit"));
+        assert_eq!(edit.len, 8);
+        assert_eq!(
+            &edit.old[..8],
+            &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]
+        );
+        assert_eq!(
+            &edit.new[..8],
+            &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]
+        );
+    }
 
     // The explicit _EJ0 -> PXP._OFF -> POFF/GC6I edges remain untouched.
     for forbidden in [
@@ -2085,7 +2094,7 @@ fn real_y9000k_arm_seg_pr3_gate() {
         );
     }
 
-    // Plain ArmSeg leaves _PR3 alone and keeps the rule-a warning.
+    // Plain ArmSeg leaves every _PRx list alone and keeps the rule-a warning.
     let mut tables = load();
     let plain = plan_auto_with_method(&mut tables, 1, PlanMode::All, PatchMethod::ArmSeg, &[]);
     assert!(plain.refusal.is_none(), "refusal: {:?}", plain.refusal);
@@ -2094,8 +2103,8 @@ fn real_y9000k_arm_seg_pr3_gate() {
             .tables
             .iter()
             .flat_map(|tp| tp.edits.iter())
-            .any(|e| e.off == 0x7d28),
-        "plain arm_seg must not edit _PR3"
+            .any(|e| e.off == 0x7d19 || e.off == 0x7d28),
+        "plain arm_seg must not edit _PR0/_PR3"
     );
     assert!(
         plain
@@ -2124,12 +2133,15 @@ fn real_y9000k_arm_seg_pr3_gate() {
         acpi_patch_core::verify_applied(&tables[ti].buf, &sig, &tp.edits).unwrap();
         assert!(acpi_patch_core::checksum_ok(&tables[ti].buf));
     }
-    assert_eq!(
-        &tables[11].buf[0x7d28..0x7d30],
-        &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]
-    );
+    for range in [0x7d19..0x7d21, 0x7d28..0x7d30] {
+        assert_eq!(
+            &tables[11].buf[range],
+            &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]
+        );
+    }
 
-    // Same-scope already-empty _PR3 is accepted as already gated.
+    // Same-scope already-empty _PR3 is accepted as already gated while the
+    // live _PR0 reference still gets its gate edit.
     let mut tables = load();
     let mut b = tables[11].buf.clone();
     b[0x7d28..0x7d30].copy_from_slice(&[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
@@ -2147,7 +2159,7 @@ fn real_y9000k_arm_seg_pr3_gate() {
         already
             .notes
             .iter()
-            .any(|n| n.contains("PR3 GATE") && n.contains("already returns empty Package")),
+            .any(|n| n.contains("PR GATE") && n.contains("already returns empty Package")),
         "missing already-gated note: {:?}",
         already.notes
     );
@@ -2159,10 +2171,43 @@ fn real_y9000k_arm_seg_pr3_gate() {
             .any(|e| e.off == 0x7d28),
         "already-gated _PR3 must not be edited again"
     );
+    assert!(
+        already
+            .tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter())
+            .any(|e| e.off == 0x7d19),
+        "live _PR0 must still be gated when _PR3 is already empty"
+    );
 
-    // Fail-closed: a _PR3 naming some other resource leaves rule-a ungated.
+    // Both same-scope lists already empty: fully idempotent, no PR gate edits.
     let mut tables = load();
     let mut b = tables[11].buf.clone();
+    b[0x7d19..0x7d21].copy_from_slice(&[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
+    b[0x7d28..0x7d30].copy_from_slice(&[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
+    acpi_patch_core::fix_checksum(&mut b);
+    tables[11] = TableScan::new(b).expect("mutated table ok");
+    let already = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::ArmSegPr3,
+        &[],
+    );
+    assert!(already.refusal.is_none(), "refusal: {:?}", already.refusal);
+    assert!(
+        !already
+            .tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter())
+            .any(|e| e.off == 0x7d19 || e.off == 0x7d28),
+        "both already-gated _PRx lists must not be edited again"
+    );
+
+    // Fail-closed: _PR0/_PR3 naming some other resource leaves rule-a ungated.
+    let mut tables = load();
+    let mut b = tables[11].buf.clone();
+    b[0x7d1d..0x7d21].copy_from_slice(b"NVPR");
     b[0x7d2c..0x7d30].copy_from_slice(b"NVPR");
     acpi_patch_core::fix_checksum(&mut b);
     tables[11] = TableScan::new(b).expect("mutated table ok");
@@ -2177,9 +2222,9 @@ fn real_y9000k_arm_seg_pr3_gate() {
         refused
             .refusal
             .as_deref()
-            .map(|r| r.contains("PR3 GATE") && r.contains("PXP_._OFF"))
+            .map(|r| r.contains("PR GATE") && r.contains("PXP_._OFF"))
             .unwrap_or(false),
-        "expected PR3 GATE refusal, got {:?}",
+        "expected PR GATE refusal, got {:?}",
         refused.refusal
     );
 
@@ -2200,9 +2245,32 @@ fn real_y9000k_arm_seg_pr3_gate() {
         refused
             .refusal
             .as_deref()
-            .map(|r| r.contains("PR3 GATE") && r.contains("Return(Package)"))
+            .map(|r| r.contains("PR GATE") && r.contains("Return(Package)"))
             .unwrap_or(false),
-        "expected PR3 GATE shape refusal, got {:?}",
+        "expected PR GATE shape refusal, got {:?}",
+        refused.refusal
+    );
+
+    // Fail-closed: the same shape rejection applies to _PR0.
+    let mut tables = load();
+    let mut b = tables[11].buf.clone();
+    b[0x7d19..0x7d21].copy_from_slice(&[0xA4, 0x00, 0xA3, 0xA3, 0x50, 0x58, 0x50, 0x5F]);
+    acpi_patch_core::fix_checksum(&mut b);
+    tables[11] = TableScan::new(b).expect("mutated table ok");
+    let refused = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::ArmSegPr3,
+        &[],
+    );
+    assert!(
+        refused
+            .refusal
+            .as_deref()
+            .map(|r| r.contains("PR GATE") && r.contains("Return(Package)"))
+            .unwrap_or(false),
+        "expected _PR0 PR GATE shape refusal, got {:?}",
         refused.refusal
     );
 }

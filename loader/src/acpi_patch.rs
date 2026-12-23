@@ -724,10 +724,10 @@ fn run_auto(
         }
         crate::acpi_auto_core::PatchMethod::ArmSegPr3 => {
             if arm_seg.is_empty() {
-                String::from("method arm_seg+pr3 (auto call-graph ambient call-edge NoOp; _EJ* explicit path preserved; L1.5 _PR3 PowerResource gate)")
+                String::from("method arm_seg+pr3 (auto call-graph ambient call-edge NoOp; _EJ* explicit path preserved; L1.5 _PR0.._PR3 PowerResource gate)")
             } else {
                 format!(
-                    "method arm_seg+pr3 (explicit caller list {:?}; target call-edge NoOp; L1.5 _PR3 PowerResource gate)",
+                    "method arm_seg+pr3 (explicit caller list {:?}; target call-edge NoOp; L1.5 _PR0.._PR3 PowerResource gate)",
                     arm_seg
                 )
             }

@@ -1416,7 +1416,7 @@ impl<'a> TableCallIndex<'a> {
 
     /// Effective methods whose final NameSeg is `seg`, with resolved full
     /// paths (non-method External shadows excluded). Used by the L1.5
-    /// `_PR3` power-contract gate to locate candidate methods without
+    /// `_PR0.._PR3` power-contract gate to locate candidate methods without
     /// rebuilding the per-table index.
     pub(crate) fn named_methods(&self, seg: &str) -> Result<Vec<(Vec<String>, &Method)>, String> {
         let mut out: Vec<(Vec<String>, &Method)> = Vec::new();

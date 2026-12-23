@@ -532,11 +532,11 @@ pub enum AcpiTier {
 ///   explicit caller NameSeg list with `acpi_patch_method =
 ///   arm_seg:_OSC,VDOF,...` or the separate `arm_seg = ...` key.
 /// - `ArmSegPr3`: `ArmSeg` plus the L1.5 standard power-contract gate
-///   (`arm_seg+pr3` / `arm_seg+pr3:<list>`): rewrite each rule-a
-///   PowerResource target's `_PR3` list from `Return(Package(1){res})`
-///   to `Return(Package(0))` so ACPI-core D3hot does not invoke the
-///   resource `_OFF` implicitly, while the explicit `_EJ*` path stays
-///   live.
+///   (`arm_seg+pr3` / `arm_seg+pr3:<list>`): rewrite every rule-a
+///   PowerResource target's `_PR0.._PR3` list that references the
+///   resource from `Return(Package(1){res})` to `Return(Package(0))` so
+///   ACPI-core power transitions do not invoke the resource `_OFF`
+///   implicitly, while the explicit `_EJ*` path stays live.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AcpiPatchMethod {
     #[default]
