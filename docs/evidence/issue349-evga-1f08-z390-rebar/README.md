@@ -87,7 +87,28 @@ chain_target = \EFI\Microsoft\Boot\bootmgfw.efi
 - 锁定/解锁基准为跨 boot 对照（各自 ssdiag 确认），不是同会话单变量；无重复多轮统计。
 - 未测 S3/S4、睡眠/休眠恢复、重启持久性和长时稳定性；报告者设置了 `EnableRuntimePowerManagement=0`（suppressed），但其自述不使用 S3。
 - `chain_target_disk` 为全零 GUID（首帖 config）；完整日志确认链回固件首选 Windows 目标 `Boot0000`。
-- `tx.ini` 首帖包含 `log_commit = lines` 且导致日志截断；复测移除后日志完整，实际日志 `log-commit=0`。该开关的 close/reopen 路径问题待 loader 侧修复。
+- `tx.ini` 首帖包含 `log_commit = lines` 且导致日志截断；复测移除后日志完整，实际日志 `log-commit=0`。详见下文“遗留问题”分析。
+
+## 遗留问题：`log_commit = lines` 在部分固件上丢日志（2026-12-23 分析）
+
+- **现象（原始事实）**：首帖 `tx.ini` 设置 `log_commit = lines`，日志自报 `diag7 log-commit=1`；`loader.log.log_commit-lines-incomplete` 只有 **169 行 / 14,814 B**，最后两行是：
+  - `[   1648ms] ... PREP: select begin`
+  - `[   1654ms] ... TX-ASSET-DIAG: \tx-select-bdf.txt absent`
+  同机同卡移除 `log_commit = lines` 后（`log-commit=0`）得到 **753 行 / 82,520 B** 完整日志，事务/ssdiag/A-B 均正常。两文件均在本目录归档并带 SHA-256。
+- **触发频率**：按 loader 的 `FLUSH_MARKERS` 表统计，169 行截断日志中已有 **33 行命中 marker**（约 1.6 s 内 33 次 close/reopen，约 20 Hz）；完整 753 行日志约 **313 行**命中 marker。`lines` 下每个 marker 行都执行 write → `Flush` → `Drop/Close` → `reopen_log()`（`get_image_file_system` → `open_volume` → `open(ReadWrite)` → `set_position(EOF)`），即每次触发 FAT 目录项/时间戳写回。
+- **代码事实**：
+  - `loader/src/logging.rs`：`durable = marker && log_commit() >= 1`；写入/Flush 成功后 `take()` 掉句柄（RAII Close）再 `reopen_log()`；**一旦 reopen 返回 None**，立即置 `file=None`、清除 quiet、打印 `LOG: file log lost during run ...` 到 console（不再写入文件，且 `no_console` 下不可见），本轮后续日志只留在 console。
+  - `reopen_log()` 返回 `Option<RegularFile>`，用 `.ok()?` 丢掉了 `EFI_STATUS` 和具体失败步骤；因此 #349 无法证明失败发生在 `open_volume`、`open` 还是 `set_position`。
+  - `uefi-rs 0.41` 的 `FileHandle::drop` 调用 Close 但只把错误交给 `log::error!`（低于 Info 过滤阈值，不会落盘）；EDK2 EnhancedFatDxe 的 `FatClose()` 固定返回 `EFI_SUCCESS` 并忽略内部 `FatCleanupVolume` / flush 错误。Close 阶段错误在现有路径中不可见。
+- **可能原因（按当前证据，非定论）**：
+  1. **高频 FAT 元数据 churn / 固件 FAT 驱动状态机缺陷**：1.6 s 内 33 次 open/seek/close 同一文件并反复写目录项，远超正常 UEFI 使用模式；某些固件（或内置 FAT32 分区所在的存储栈）可能在目录缓存、`FAT_OFILE`/`FAT_IFILE` 引用、目录项 LFN/8.3 更新或资源池上出错，之后 reopen 失败。33 次这个量级接近 32 的整数边界，但是否为固件句柄/池上限尚未证明。
+  2. **瞬时介质/写回错误被无重试放大**：Close 内部的 dirty-cache/目录项写回若短暂 busy 或返回设备错误，被 `FatClose` 忽略；紧接着的 reopen 可能读到未一致的目录状态或直接返回错误；`reopen_log()` 无重试且失败即永久关闭文件日志，导致一次瞬时错误变成整轮丢日志。
+  3. **重复 open_volume/root.open 的资源/句柄管理**：每次 reopen 都重新获取文件系统、打开根卷、打开 `\loader.log`、Seek EOF；若某固件在重复打开/关闭同一文件时泄漏 pool/句柄或没有正确更新目录项缓存，累计到一定次数后 reopen 失败。`uefi-rs` 侧 Drop 会关闭句柄，但固件内部实现不可见；`#198` 已记录同类 close/reopen 路径在 Y9000P 固件上从首次创建就失败，说明该机制在不同固件上确实不稳定。
+  4. **EOF/大小缓存不一致**：reopen 后目录项大小若滞后，`set_position(END_OF_FILE)` 可能 Seek 到旧位置（理论上后续写入会覆盖旧内容）；但 #349 的截断文件逐行连贯、只是停止，没有重复/覆盖痕迹，更像 reopen 直接失败而非位置错误。
+- **边界**：仅凭 #349 无法区分上述原因；不同固件/介质受影响程度不同（默认 `log_commit=off` 同机完整）。`log_commit = full`（level 2）包含同样的 marker close/reopen 路径并额外增加创建即 Close，在受影响固件上风险相同；`lines`/`full` 应仅用于挂死取证诊断，不是日常推荐配置。
+- **处理与待办**：
+  - 文档/FAQ 已记录：日志在 `log_commit = lines` 下截断时，不代表事务停在最后一行；删除该配置改默认 `off` 复测即可。console 的 `LOG: file log lost during run ...`（若可见）是文件丢失提示。
+  - loader 待加固建议：`reopen_log()` 返回并记录具体失败步骤/`EFI_STATUS`；失败时重试一次或回退到单句柄/已有句柄继续写；降低 marker 触发 close/reopen 的频率（或只对关键事务边界 close）；在 `no_console` 下把丢失提示写入可持久化的其他位置/屏幕可见提示（需符合“零 GPU 写”）；在仿真中注入 reopen 失败场景回归。
 
 ## 附件校验
 

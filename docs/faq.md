@@ -20,6 +20,7 @@
 - [booter status 0x89 是什么？](#bridge-bme)
 - [booter `MAILBOX0=0x47` / 载荷 canary 自旋是什么？](#booter-47)
 - [选 U 盘一闪回到启动菜单或直接进系统，盘上没有 loader.log？](#no-boot)
+- [`log_commit = lines` 的 `loader.log` 为什么只写到一半？](#log-commit-lines)
 - [事务成功后为什么会复位或黑屏？](#reconnect)
 - [黑屏、STOP 或驱动异常后怎样恢复？](#recovery)
 - [有哪些安全约束和实现边界？](#safety)
@@ -1163,6 +1164,22 @@ loader 版本屏只担保 `BOOTX64.EFI` 本身，不担保盘上 assets 产物�
 4. 回报时写明构建版本与 SHA——同一个「0 字节」在旧构建和新构建里含义不同。
 
 盘能起来、能出日志之后的失败才轮到事务排障，见[恢复说明](#recovery)。
+
+<a id="log-commit-lines"></a>
+
+### 为什么 `log_commit = lines` 的 `loader.log` 只写到一半？（部分固件高频 close/reopen 后丢日志）
+
+**已知限制，不是事务失败。** `log_commit = lines`（`tx.ini` / `\tx-log-commit-lines.txt`）会在每个 marker 行之后 `Close` 再 `reopen` 文件，以便挂死时留下可读尾部；默认的 `log_commit = off`（level 0）保持单一长生命周期句柄，只做周期/关键点 `Flush`，不反复开关文件。
+
+在部分固件上，这个高频 close/reopen 路径可能在中途失败一次，之后文件日志永久停止（console 仍可能打出 `LOG: file log lost during run ...` 提示；`no_console = true` 时看不到），`loader.log` 就停在最后一个成功写入/关闭的 marker 行；**事务本身可以完全成功**（[#349](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/349)：`log_commit=lines` 的首帖日志只有 169 行、停在 `TX-ASSET-DIAG: \tx-select-bdf.txt absent`，但该轮解锁本身成功；移除 `log_commit = lines` 后得到 753 行完整日志）。
+
+**可能原因（按当前证据，非定论）**：
+
+- **高频 FAT 元数据写**：`lines` 对每个 marker 行执行 write → flush → Close → reopen，每次 Close 都会提交一次 FAT 目录项/时间戳；#349 的 169 行截断日志中已有 33 个 marker（约 1.6 s 内约 33 次 close/reopen，约 20 Hz）。按同一 marker 表统计，完整 753 行日志约 313 行命中 marker。频繁的目录项/缓存写回在部分固件的 FAT 驱动或介质栈上可能暴露状态机/缓存/资源问题。
+- **固件 FAT 驱动的错误被隐藏**：EDK2 EnhancedFatDxe 的 `FatClose()` 固定返回 `EFI_SUCCESS` 并忽略内部 flush/cleanup 错误；`uefi-rs` 的 `Drop` 只把 Close 错误写进低优先级日志；loader 的 `reopen_log()` 又用 `Option` 丢弃了 `EFI_STATUS` 和失败步骤（`get_image_file_system` / `open_volume` / `open(ReadWrite)` / `set_position(EOF)`）。因此 #349 只能确定某次 reopen 失败，无法定位具体哪一步、返回什么错误。
+- **单次瞬时错误被放大**：介质写回忙、目录缓存未同步、句柄/资源上限等任意一次 reopen 失败，当前实现都会立即 `file = None` 并永久放弃文件日志（无重试、无回退），后续行只留在 console；若同时用了 `no_console`/`quiet`，就看不到丢失提示。
+
+**处理**：日常使用保持默认 `log_commit = off`（不要主动设 `lines`/`full`）；若 `log_commit = lines` 的日志截断，删除该配置或改 `off` 复测。`lines` 仅是挂死取证诊断开关；`full`（level 2）使用同一 close/reopen 路径，在受影响固件上同样不推荐。loader 侧加固（记录 reopen 失败状态/步骤、失败重试/回退、减少 marker 触发的 close/reopen 频率）列为待办。
 
 ### 双 ESP，链到了死的那个（`0xc000000f` / `0xc0000225`）
 

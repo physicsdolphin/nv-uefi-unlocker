@@ -33,6 +33,8 @@
 | `log_commit` | `full` / `lines` / `off` | `tx-log-commit.txt`、`tx-log-commit-lines.txt` |
 | `reconnect` | `on` / `off` | `tx-no-reconnect.txt` | off=跳过 native-GOP 重建，暗交棒；**默认 on（所有 boot，含 rebar 臂）**：组合 `rebar_then_tx` 默认路径只保留 **TX 尾部**一次 native-GOP 重建（rebar 与 TX 之间的中间重建已去掉；rebar 臂的 target-GOP 观测会 seeded 进 TX claim，保证 #261 守卫不会跳过尾重建）；`rebar_gop` 只控制 rebar-only 臂的中间明交棒。组合路径要暗交棒显式写 `reconnect = off`；rebar-only 臂还可用 `rebar_gop = false` |
 
+> **`log_commit` 已知限制（2026-12-23，#349）**：默认 `off`（level 0）为单句柄 + 周期/关键点 `Flush`；`lines`（level 1）在每个 marker 行后 `Close`+reopen，`full`（level 2）还额外做创建即 Close+reopen。该高频 close/reopen 路径在部分固件上会失败一次并让文件日志永久停止（console 仍继续，事务本身可成功）；#349 首帖 `lines` 日志停在 169 行，移除后默认 `off` 得到完整 753 行。分析见 [issue349 README](evidence/issue349-evga-1f08-z390-rebar/README.md)；日常使用保持默认 `off`，不要在受影响固件上使用 `lines`/`full`。
+
 > **staging 不是键（2026-11-25 终态）**：自动重试梯（booter 侧 STAGING-FALLBACK、
 > FWSEC 侧 FWSEC-FALLBACK）端到端拥有带选择权，无任何手动档。三个历史 marker
 > （`tx-low-staging.txt`、`tx-fwsec-high-staging.txt`、`tx-fwsec-vram-staging.txt`）

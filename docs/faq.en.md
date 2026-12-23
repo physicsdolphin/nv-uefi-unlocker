@@ -20,6 +20,7 @@
 - [What does booter status 0x89 mean?](#bridge-bme)
 - [What are booter `MAILBOX0=0x47` / payload canary spins?](#booter-47)
 - [The stick flashes and bounces back to the boot menu (or straight into the OS) - no loader.log?](#no-boot)
+- [Why does `log_commit = lines` stop the `loader.log` halfway?](#log-commit-lines)
 - [Why does the platform reset after a successful transaction?](#reconnect)
 - [How do I recover from a black screen, STOP or driver failure?](#recovery)
 - [What are the safety rules and implementation limits?](#safety)
@@ -1165,6 +1166,22 @@ So the order of work is:
 4. When reporting, include the build version and SHA - the same "0 bytes" means different things on old and new builds.
 
 Failures that happen after the stick boots and logs are transaction problems - see [recovery](#recovery).
+
+<a id="log-commit-lines"></a>
+
+### Why does `log_commit = lines` stop the `loader.log` halfway? (file log lost after high-frequency close/reopen on some firmware)
+
+**Known limitation, not a transaction failure.** `log_commit = lines` (`tx.ini` / `\tx-log-commit-lines.txt`) closes and reopens the file after every marker line, so a hang leaves a readable tail. The default `log_commit = off` (level 0) keeps one long-lived handle and only issues periodic / checkpoint `Flush` calls, without repeatedly opening and closing the file.
+
+On some firmware this high-frequency close/reopen path can fail once mid-run, after which the file log stops permanently (the console may print `LOG: file log lost during run ...`; it is invisible with `no_console = true`), and `loader.log` stops at the last marker line that was written/closed. **The transaction itself can still complete successfully** ([#349](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/349): the first post with `log_commit = lines` produced only 169 lines, ending at `TX-ASSET-DIAG: \tx-select-bdf.txt absent`, while the unlock itself succeeded; removing `log_commit = lines` produced the complete 753-line log).
+
+**Possible causes (current evidence; not conclusive)**:
+
+- **High-frequency FAT metadata writes**: `lines` does write → flush → Close → reopen on every marker line, so every Close commits a FAT directory entry / timestamp. The 169-line truncated #349 log already contains 33 marker lines (~33 close/reopen cycles in ~1.6 s, ~20 Hz); against the same marker table the complete 753-line log has ~313 marker hits. Repeated directory-entry/cache writeback may expose state-machine, cache or resource bugs in some firmware FAT drivers / media stacks.
+- **Firmware FAT-driver errors are hidden**: EDK2 EnhancedFatDxe `FatClose()` always returns `EFI_SUCCESS` and ignores internal flush/cleanup errors; the `uefi-rs` Drop only emits Close errors at low log priority; and the loader's `reopen_log()` discards both the `EFI_STATUS` and the failing step (`get_image_file_system` / `open_volume` / `open(ReadWrite)` / `set_position(EOF)`) by returning `Option`. So #349 only proves that a reopen failed, not which call returned what status.
+- **A single transient failure becomes permanent**: one failed reopen (busy writeback, unsynchronised directory cache, handle/resource limit, etc.) makes the current implementation set `file = None` and abandon file logging immediately, with no retry or fallback; later lines exist only on the console, and with `no_console`/`quiet` the loss notice is hidden too.
+
+**Handling**: keep the default `log_commit = off` in normal use (do not set `lines`/`full` without reason); if a `log_commit = lines` log is truncated, remove it or set `off` and retest. `lines` is only a hang-forensics diagnostic switch; `full` (level 2) uses the same close/reopen path and is likewise discouraged on affected firmware. Loader-side hardening (record reopen status/step, retry/fallback on failure, reduce close/reopen frequency triggered by markers) is on the to-do list.
 
 ### Two ESPs, and the chain lands on the dead one (`0xc000000f` / `0xc0000225`)
 
