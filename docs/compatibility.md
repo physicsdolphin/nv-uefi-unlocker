@@ -44,6 +44,8 @@
 
 ## 设备矩阵
 
+> Turing TPC 解锁潜力与逐卡缺口表（含 T10、工作站/企业级/移动端）见 [turing-tpc-unlock-matrix.md](turing-tpc-unlock-matrix.md)。
+
 | 家族 | 型号 / device ID | 证据与例外 |
 | --- | --- | --- |
 | AD107 | 4060 Laptop **28e0** | ✅ 28e0（[D#284](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/284)：同机模式对照——混合模式交棒后丢锁、独显直连保留，RTD3 键=0 也挡不住；[#292](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/292)：另一台 FA507UV 同形——混合重锁 vs 直连 ssdiag 全绿 + 1.80–1.95× A/B；[#327](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/327)：Acer PHN16-72 在 v2.2.1 上混合/直连双模式解锁成功（usbroot 修复后））· [详情](#device-1) |
