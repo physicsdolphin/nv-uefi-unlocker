@@ -1,0 +1,50 @@
+PS C:\Users\neofox\Desktop> ./cli-stressor-rs.exe --precisions int8 --kernel-types gemm --warmup-iters 0 --burst-iters 5000 --matrix-sizes 4096 --minor-mixture-rate 0 --gpu-generate --cuda-lib-version 13.0 --cuda-lib-mirror tuna
+[GPU] Using default PCI-sorted CUDA index: 0
+[CUDA] Selected device index 0 (sorted position 0) by index: Tesla T10
+[CUDA] lib provision: 13.0 already cached in C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0
+[CUDA] lib provision: preloaded 4 DLL(s) from C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0
+[CUDA] lib provision: preloaded from C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0
+[CUDA] versions: driver-api=13000 cublasLt=130002 cublas-cudart=13000 nvrtc=13.0
+[VERIFY] resident tick on high-priority CUDA stream (priority -5)
+[CUDA] dlls: driver=C:\WINDOWS\SYSTEM32\nvcuda.dll cublasLt=C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0\cublasLt64_13.dll cublas=C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0\cublas64_13.dll nvrtc=C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0\nvrtc-builtins64_130.dll
+PS C:\Users\neofox\Desktop> ./cli-stressor-rs.exe --precisions int8 --kernel-types gemm --warmup-iters 0 --burst-iters 5000 --matrix-sizes 4096 --minor-mixture-rate 0 --gpu-generate --cuda-lib-version 13.0 --cuda-lib-mirror tuna
+[GPU] Using default PCI-sorted CUDA index: 0
+[CUDA] Selected device index 0 (sorted position 0) by index: Tesla T10
+[CUDA] lib provision: 13.0 already cached in C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0
+[CUDA] lib provision: preloaded 4 DLL(s) from C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0
+[CUDA] lib provision: preloaded from C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0
+[CUDA] versions: driver-api=13000 cublasLt=130002 cublas-cudart=13000 nvrtc=13.0
+[VERIFY] resident tick on high-priority CUDA stream (priority -5)
+[CUDA] dlls: driver=C:\WINDOWS\SYSTEM32\nvcuda.dll cublasLt=C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0\cublasLt64_13.dll cublas=C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0\cublas64_13.dll nvrtc=C:\Users\neofox\AppData\Local\nvoc\cuda-dlls\13.0\nvrtc-builtins64_130.dll
+Warning: INT ALU kernel build failed (INT stress path disabled): backend error: DriverError(CUDA_ERROR_ILLEGAL_ADDRESS, "an illegal memory access was encountered")
+[VERIFY] mem-mode Auto: L2 = 4 MiB, resident block = 8192 KiB
+Warning: verify engine build failed (ride-on-load detectors disabled): backend error: DriverError(CUDA_ERROR_ILLEGAL_ADDRESS, "an illegal memory access was encountered")
+GPU buffer generation unavailable (backend error: DriverError(CUDA_ERROR_ILLEGAL_ADDRESS, "an illegal memory access was encountered")); falling back to host generation
+Testing Device: Tesla T10
+Compute Capability: SM7.5
+Video Memory: 16.0 GB
+
+------------------------------------------------------------------------
+Starting mixed-kernel stress
+  Precisions: ["INT8"]
+  Duration: 90.0 s
+  Warmup iterations: 0
+  Burst iterations: 5000
+  Validation interval: 5.0 s
+  Validation size: 1024
+  Buffer generation: GPU (NVRTC fill kernels)
+  Minor mixture rate: 0.00
+  Kernel types: [Gemm]
+  Kernel mixture: [KernelMixtureEntry { kind: Gemm, weight: 1.0 }]
+  Stream mode: Single (1 streams)
+
+========================================================================
+Phase 1 core stability summary
+Testing Device: Tesla T10
+Video Memory: 16.0 GB
+INT8         FAIL | iters=       0 | wall=    1.9s | compute=   0.0s | eff=   0% |     0.00 TFLOPS | val_fail=  0 | max_abs=0.000e0 | max_rel=0.000e0
+                  first_error: runtime error: backend error: DriverError(CUDA_ERROR_ILLEGAL_ADDRESS, "an illegal memory access was encountered")
+                  at: 1.9s
+========================================================================
+ Result:
+- At least one precision mode reported an error or validation failure.

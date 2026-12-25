@@ -913,6 +913,16 @@ GPC2.TPC0
 FLR 后仍在；不构成休眠恢复契约（降 SM 状态休眠曾导致 TDR/蓝屏）。实验后完整
 断电或正常重启恢复原厂 TPC 状态。
 
+**DEF 风险臂实测（2026-12-25）**：Tesla T10（TU102，SM7.5/16 GB，
+`PMC_BOOT_0=0x162000a1`）原厂 28 TPC/56 SM（`GPC1.TPC4`、`GPC5.TPC1`
+两个 DEF 位 + GPC0 整行 disabled）；启用 DEF 后矩阵升至 30 TPC/60 SM，
+`cli-stressor-rs` 的 INT ALU / verify / GPU buffer 生成连续报
+`CUDA_ERROR_ILLEGAL_ADDRESS`，压测 `iters=0`、1.9 s 终止；Windows 侧
+`nvlddmkm` Event ID 153（`GPUID: 100`）。首个 kernel 即失败且 context 进入
+sticky error，印证 `DEFECTIVE|DISABLE_CP` 是真实硅缺陷而非 SKU 屏蔽，
+`all-off` 保护 DEF 的边界成立。原始输出、事件原文与 ssdiag 截图见
+[evidence/tu102-t10-def-tpc-1225](evidence/tu102-t10-def-tpc-1225/README.md)。
+
 **参考出处**：Row-0 sense / fuse-shadow 窗口 / `OPT_TPC_GPCx_DISABLE` 与
 `DEFECTIVE`/`DISABLE_CP` 分类方法学参考上游 `Cyridd/cmpunlocker`（HEAD
 `5ab796e`，MIT，`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md` 等）以及本仓
