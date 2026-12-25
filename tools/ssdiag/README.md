@@ -112,6 +112,28 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   matrix marks active `[ ON]`, non-defect cuts `[OFF]`, protected defects
   `[DEF]` and unreadable/absent slots, and separates protection-unmapped high
   GPCs (AD102 GPC8..11). The write path itself is out of scope.
+- topology block (default, read-only): `GR_TOPO` `0x409604` decoded as the
+  envytools `gf100_hub_ctxctl UNITS` word (`gpc_count` bits[4:0],
+  `rop_partitions` bits[20:16], byte3 FBIO slots, byte1 raw) and
+  cross-checked against PTOP `0x22430` full-die GPC count, `RING_ENUM_GPC`
+  `0x120078`, and the family-appropriate `STATUS_OPT_GPC` effective mask
+  (`0x021c1c` Turing, `0x820c1c` Ampere/Ada/Blackwell). The PRI ringmaster
+  read-only words (`RING_ENUM_GPC/FBP/LTC/SYS`, `RING_GLOBAL_CTL`,
+  `RING_COMMAND`, `RING_START_RESULTS`, `RING_INTERRUPT_STATUS0/1`,
+  `RING_PRIV_LEVEL_MASK`, `RING_RESET_PLM`, `RING_DEBUG`, `GPC_RS_MAP[0..11]`)
+  are decoded with badf bucketing, and per-GPC GR unit TPC counts
+  (`0x00502608+0x8000*g`) are summed and compared with the
+  `STATUS_OPT_TPC_GPC` active TPC count (GPC disable mask applied). A
+  `GR_GPC_WINDOW` block (P0 GPC0 power/routing probe) prints every GPC's
+  `UNITS` (`0x00502608+0x8000*g`), `RED_SWITCH`
+  (`0x00502614+0x8000*g`: `PAUSE_GPC` bit1, `POWER_GPC` bit5,
+  `ENABLE_GPC` bit9, `UNK11` bit11) and `MYINDEX/GPCID`
+  (`0x00502618+0x8000*g`), so a disabled GPC0 can be compared directly with
+  the active GPCs. Explicit warnings cover GR-vs-PTOP/ring/status GPC-count
+  disagreements, zero-GPC GR units, TPC-sum mismatches, unreadable per-GPC
+  window words, `RED_SWITCH` not powered/enabled or paused, ring
+  reset/connectivity/fault bits, and unreadable or unknown-die cases are
+  reported conservatively without decoding.
 - fuse/array evidence (0.8.23, clean-room from public MIT bench data): PDI_0/
   PDI_1, a `FINGERPRINT PDI=... rows_sha256=...` line from `--fuserows`
   (digest defined over rows 0x000..0x2ff), the GA10x array tail

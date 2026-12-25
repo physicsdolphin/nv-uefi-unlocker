@@ -1462,6 +1462,21 @@ struct FakeTpcEdit {
     wrote_wdata: bool,
     wrote_cmd_write: bool,
     writes: Vec<(u32, u32)>,
+    /// Simulate a hardware GPC latch that opens when no non-DEF TPC disable
+    /// bits remain in a GPC that started disabled.
+    gpc_openable: bool,
+    initial_gpc_off: u32,
+    /// Model the hypothesis that GR_TOPO/RING_ENUM_GPC follow the live GPC
+    /// latch only when OPT_GPC_DEFECTIVE is also cleared.
+    topo_follows_gpc_def: bool,
+    /// PRI ring command simulation knobs.
+    ring_drop_cmd: bool,
+    ring_timeout_cmd: bool,
+    ring_fault_cmd: bool,
+    ring_update_gpc: bool,
+    ring_update_topo: bool,
+    ring_selector_sticky: bool,
+    ring_commands: Vec<u32>,
 }
 
 impl FakeTpcEdit {
@@ -1476,6 +1491,10 @@ impl FakeTpcEdit {
         mmio.insert(cf::FUSE_EN_SW_OVERRIDE, 0);
         mmio.insert(cf::FUSE_DEBUGCTRL, 0);
         mmio.insert(cf::FUSE_STATUS_OPT_GPC, 0);
+        mmio.insert(cf::FUSE_OPT_GPC_DISABLE, 0);
+        mmio.insert(cf::FUSE_OPT_GPC_DISABLE_CP, 0);
+        mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0);
+        mmio.insert(cf::FUSE_CTRL_OPT_GPC, 0);
         for off in [
             0x0002_1410u32,
             cf::FUSE_OPT_PRIV_SEC_EN,
@@ -1504,6 +1523,25 @@ impl FakeTpcEdit {
             mmio.insert(ctrl, 0);
             mmio.insert(status, high_status & !((1u32 << width) - 1));
         }
+        // PRI ringmaster / topology baseline (stock all-GPC shape; tests that
+        // fuse off a GPC call set_gpc_off which updates the counts).
+        mmio.insert(cf::RING_COMMAND_DATA, 0x53);
+        mmio.insert(cf::RING_COMMAND, 0);
+        mmio.insert(cf::RING_START_RESULTS, 1);
+        mmio.insert(cf::RING_INTERRUPT_STATUS0, 0);
+        mmio.insert(cf::RING_INTERRUPT_STATUS1, 0);
+        mmio.insert(cf::RING_GLOBAL_CTL, 0);
+        mmio.insert(cf::RING_DEBUG, 0);
+        mmio.insert(cf::RING_ENUM_GPC, gpcs as u32);
+        mmio.insert(cf::RING_ENUM_FBP, 4);
+        mmio.insert(cf::RING_ENUM_LTC, 8);
+        mmio.insert(cf::RING_ENUM_SYS, 1);
+        mmio.insert(cf::RING_PRIV_LEVEL_MASK, 0xffff_ff8f);
+        mmio.insert(cf::RING_RESET_PRIV_LEVEL_MASK, 0xffff_ff8f);
+        mmio.insert(cf::GR_TOPO_STATUS, 0x0804_0000 | gpcs as u32);
+        for index in 0..cf::RING_GPC_RS_MAP_COUNT {
+            mmio.insert(cf::RING_GPC_RS_MAP_BASE + (index as u32) * 4, 0);
+        }
         Self {
             mmio,
             gpcs,
@@ -1518,6 +1556,16 @@ impl FakeTpcEdit {
             wrote_wdata: false,
             wrote_cmd_write: false,
             writes: Vec::new(),
+            gpc_openable: false,
+            initial_gpc_off: 0,
+            topo_follows_gpc_def: false,
+            ring_drop_cmd: false,
+            ring_timeout_cmd: false,
+            ring_fault_cmd: false,
+            ring_update_gpc: false,
+            ring_update_topo: false,
+            ring_selector_sticky: false,
+            ring_commands: Vec::new(),
         }
     }
 
@@ -1546,6 +1594,72 @@ impl FakeTpcEdit {
         let p = *self.mmio.get(&cp).unwrap_or(&0);
         let low = (o | c | d | p) & wmask;
         self.mmio.insert(status, (self.high_status & !wmask) | low);
+    }
+
+    fn refresh_gpc_status(&mut self) {
+        if self.gpc_openable {
+            let gd = *self.mmio.get(&cf::FUSE_OPT_GPC_DISABLE).unwrap_or(&0);
+            let cp = *self.mmio.get(&cf::FUSE_OPT_GPC_DISABLE_CP).unwrap_or(&0);
+            let def = *self.mmio.get(&cf::FUSE_OPT_GPC_DEFECTIVE).unwrap_or(&0);
+            let mut sg = *self.mmio.get(&cf::FUSE_STATUS_OPT_GPC).unwrap_or(&0);
+            for gpc in 0..cf::TPC_EDIT_MAX_GPC {
+                if (self.initial_gpc_off >> gpc) & 1 != 0 {
+                    if (gd | cp | def) & (1u32 << gpc) != 0 {
+                        sg |= 1u32 << gpc;
+                    } else {
+                        sg &= !(1u32 << gpc);
+                    }
+                }
+            }
+            self.mmio.insert(cf::FUSE_STATUS_OPT_GPC, sg);
+        }
+        self.refresh_topology();
+    }
+
+    /// Either keep the boot-latched topology frozen, or model automatic
+    /// refresh when both STATUS_OPT_GPC and OPT_GPC_DEFECTIVE clear.
+    fn refresh_topology(&mut self) {
+        if !self.topo_follows_gpc_def {
+            return;
+        }
+        let status = *self.mmio.get(&cf::FUSE_STATUS_OPT_GPC).unwrap_or(&0);
+        let def = *self.mmio.get(&cf::FUSE_OPT_GPC_DEFECTIVE).unwrap_or(&0);
+        let mask = (1u32 << self.gpcs) - 1;
+        let absent = (status | def) & mask;
+        let active = self.gpcs as u32 - absent.count_ones();
+        let gr = (*self.mmio.get(&cf::GR_TOPO_STATUS).unwrap_or(&0x0804_0000))
+            & !0x1f
+            | active;
+        self.mmio.insert(cf::GR_TOPO_STATUS, gr);
+        let en = (*self.mmio.get(&cf::RING_ENUM_GPC).unwrap_or(&0) & !0x1f)
+            | active;
+        self.mmio.insert(cf::RING_ENUM_GPC, en);
+    }
+
+    /// Mark a GPC as wholly fused off (`STATUS_OPT_GPC` bit) with all TPC
+    /// slots disabled and optional DEF/CP bits preserved.
+    fn set_gpc_off(&mut self, gpc: usize, def_bits: u32) {
+        let wmask = (1u32 << self.width) - 1;
+        let (opt, def, cp, ctrl, _) = cf::tpc_edit_regs(gpc);
+        self.mmio.insert(opt, wmask);
+        self.mmio.insert(ctrl, 0);
+        self.mmio.insert(def, def_bits & wmask);
+        self.mmio.insert(cp, def_bits & wmask);
+        self.initial_gpc_off |= 1u32 << gpc;
+        let gd = *self.mmio.get(&cf::FUSE_OPT_GPC_DISABLE).unwrap_or(&0);
+        self.mmio.insert(cf::FUSE_OPT_GPC_DISABLE, gd | (1u32 << gpc));
+        let gcp = *self.mmio.get(&cf::FUSE_OPT_GPC_DISABLE_CP).unwrap_or(&0);
+        self.mmio.insert(cf::FUSE_OPT_GPC_DISABLE_CP, gcp | (1u32 << gpc));
+        let sg = *self.mmio.get(&cf::FUSE_STATUS_OPT_GPC).unwrap_or(&0);
+        self.mmio.insert(cf::FUSE_STATUS_OPT_GPC, sg | (1u32 << gpc));
+        self.refresh_status(gpc);
+        let gr = (*self.mmio.get(&cf::GR_TOPO_STATUS).unwrap_or(&0x0804_0000))
+            & !0x1f
+            | (self.gpcs as u32 - self.initial_gpc_off.count_ones());
+        self.mmio.insert(cf::GR_TOPO_STATUS, gr);
+        let en = (*self.mmio.get(&cf::RING_ENUM_GPC).unwrap_or(&0) & !0x1f)
+            | (self.gpcs as u32 - self.initial_gpc_off.count_ones());
+        self.mmio.insert(cf::RING_ENUM_GPC, en);
     }
 
     /// Mark `off_bits` as active/SKU-disabled and `def_bits` as defect-disabled.
@@ -1613,6 +1727,41 @@ impl FakeTpcEdit {
         if self.stuck_reg == Some(offset) {
             return;
         }
+        if offset == cf::RING_COMMAND {
+            let cmd = cf::ring_command_cmd(value);
+            if value == 0 {
+                if !self.ring_selector_sticky {
+                    self.mmio.insert(offset, 0);
+                }
+                return;
+            }
+            if self.ring_drop_cmd {
+                return;
+            }
+            if self.ring_timeout_cmd {
+                self.mmio.insert(offset, value);
+                self.ring_commands.push(value);
+                return;
+            }
+            self.mmio.insert(offset, value & 0x3f0);
+            self.ring_commands.push(value);
+            if self.ring_fault_cmd {
+                self.mmio.insert(cf::RING_INTERRUPT_STATUS0, 0x100);
+            }
+            if self.ring_update_gpc {
+                self.mmio.insert(cf::RING_ENUM_GPC, self.gpcs as u32);
+            }
+            if self.ring_update_topo {
+                let gr = *self.mmio.get(&cf::GR_TOPO_STATUS).unwrap_or(&0x0804_0000);
+                self.mmio.insert(cf::GR_TOPO_STATUS, (gr & !0x1f) | self.gpcs as u32);
+            }
+            if cmd == cf::RING_CMD_ENUMERATE_AND_START_RING
+                || cmd == cf::RING_CMD_NO_TAG_ENUMERATE_AND_START_RING
+            {
+                self.mmio.insert(cf::RING_START_RESULTS, 1);
+            }
+            return;
+        }
         self.mmio.insert(offset, value);
         let mut edited_gpc = None;
         for gpc in 0..self.gpcs {
@@ -1623,6 +1772,15 @@ impl FakeTpcEdit {
         }
         if let Some(gpc) = edited_gpc {
             self.refresh_status(gpc);
+        }
+        if matches!(
+            offset,
+            cf::FUSE_OPT_GPC_DISABLE
+                | cf::FUSE_OPT_GPC_DISABLE_CP
+                | cf::FUSE_OPT_GPC_DEFECTIVE
+                | cf::FUSE_CTRL_OPT_GPC
+        ) {
+            self.refresh_gpc_status();
         }
         if self.mmio.get(&cf::FUSE_OPT_PRIV_SEC_EN).copied() == Some(1)
             && self.mmio.get(&cf::FUSE_OPT_GSP_DEBUG_DIS).copied() == Some(1)
@@ -1903,6 +2061,498 @@ fn tpc_edit_tu102_uses_gpc5_register_geometry() {
     assert_eq!(hw.mmio.get(&ctrl), Some(&0x20));
     assert!(!hw.wrote_wdata);
     assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_config_parses_and_refuses_empty_or_bad_tokens() {
+    let cfg = cf::parse_tpc_edit_config_with_gpc(
+        None,
+        None,
+        Some(b"# experimental\nGPC0\nGPC1, GPC2\n"),
+    )
+    .unwrap();
+    assert_eq!(cfg.gpc_unlock, [true, true, true, false, false, false]);
+
+    assert_eq!(
+        cf::parse_tpc_edit_config_with_gpc(None, None, Some(b"  \n# empty\n")),
+        Err(cf::TpcConfigError::Empty)
+    );
+    for bad in [
+        &b"GPC6"[..],
+        &b"GPC0+def"[..],
+        &b"GPC0:def"[..],
+        &b"GPC0+foo"[..],
+        &b"GPC0.TPC1"[..],
+        &b"TPC0"[..],
+    ] {
+        assert_eq!(
+            cf::parse_tpc_edit_config_with_gpc(None, None, Some(bad)),
+            Err(cf::TpcConfigError::InvalidSelection),
+            "gpc_unlock {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_requires_the_target_gpc_to_be_status_off() {
+    let mut hw = FakeTpcEdit::tu104();
+    let cfg = cf::parse_tpc_edit_config_with_gpc(None, None, Some(b"GPC3")).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::InvalidSelection));
+    assert!(hw.writes.is_empty());
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_fails_and_restores_if_status_opt_gpc_stays_off() {
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01); // TPC0 DEF, TPC1..5 SKU/OFF
+    let cfg = cf::parse_tpc_edit_config_with_gpc(None, None, Some(b"GPC0")).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::GpcStillOff));
+    assert_eq!(report.resolved_unlock, [0, 0, 0, 0, 0, 0]);
+    assert_eq!(report.status_before[0], 0x3f);
+    assert_eq!(report.stat_gpc_before, 0x01);
+    assert_eq!(report.stat_gpc_after, 0x01);
+    assert!(report.readback_valid);
+    assert_eq!(report.readback_status[0], 0x3f);
+    assert_eq!(report.readback_stat_gpc, 0x01);
+    assert_eq!(report.readback_gpc_disable, 0x00);
+    assert_eq!(report.readback_gpc_disable_cp, 0x00);
+    assert_eq!(report.active_tpcs_before, 30);
+    assert_eq!(report.active_tpcs_after, 30);
+    assert_eq!(report.gpc_disable_before, 0x01);
+    assert_eq!(report.gpc_disable_after, 0x01);
+    assert_eq!(report.gpc_disable_cp_after, 0x01);
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE_CP), Some(&0x01));
+    assert_eq!(report.target_error_restored, Some(true));
+    // Rollback restored the pre-edit TPC shadows (including DEF/CP bits).
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_TPC_GPC0_DISABLE), Some(&0x3f));
+    assert_eq!(hw.mmio.get(&cf::TPC_EDIT_DEFECTIVE[0]), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::TPC_EDIT_DISABLE_CP[0]), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_STATUS_OPT_TPC_GPC0), Some(&0x3f));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+    // Pure GPC availability never writes any GPC0 TPC shadow.
+    for off in [
+        cf::FUSE_OPT_TPC_GPC0_DISABLE,
+        cf::FUSE_CTRL_OPT_TPC_GPC0,
+        cf::TPC_EDIT_DEFECTIVE[0],
+        cf::TPC_EDIT_DISABLE_CP[0],
+    ] {
+        assert!(
+            !hw.writes.iter().any(|&(a, _)| a == off),
+            "pure gpc_unlock wrote TPC shadow {off:#x}"
+        );
+    }
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_pure_zero_tpc_is_refused() {
+    // Pure `GPC0`: clears only GPC-level availability latches; every GPC0
+    // TPC shadow stays untouched (active TPC count stays 30) and the new
+    // GpcWithoutTpc guard now refuses handoff/rolls back (T10 hard-hang).
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.topo_follows_gpc_def = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc(None, None, Some(b"GPC0")).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::GpcWithoutTpc));
+    assert_eq!(report.resolved_unlock, [0, 0, 0, 0, 0, 0]);
+    // Rollback restores GPC-level latches; TPC shadows were never written.
+    assert_eq!(report.opt_after[0], 0x3f);
+    assert_eq!(report.def_after[0], 0x01);
+    assert_eq!(report.cp_after[0], 0x01);
+    assert_eq!(report.status_after[0], 0x3f);
+    assert_eq!(report.stat_gpc_before, 0x01);
+    assert_eq!(report.stat_gpc_after, 0x01);
+    assert_eq!(report.gpc_defective_before, 0x01);
+    assert_eq!(report.gpc_defective_after, 0x01);
+    assert_eq!(report.gpc_disable_before, 0x01);
+    assert_eq!(report.gpc_disable_after, 0x01);
+    assert_eq!(report.gpc_disable_cp_after, 0x01);
+    assert_eq!(report.readback_stat_gpc, 0x00);
+    assert_eq!(report.readback_status[0], 0x3f);
+    assert_eq!(report.readback_gr_topo & 0x1f, 6);
+    assert_eq!(report.readback_ring_enum_gpc & 0x1f, 6);
+    assert_eq!(report.active_tpcs_before, 30);
+    assert_eq!(report.active_tpcs_after, 30);
+    assert_eq!(report.active_sms_after, 60);
+    assert_eq!(report.target_error_restored, Some(true));
+    // GPC-level CTRL is written to commit the GPC availability transition;
+    // no GPC0 TPC shadow (OPT/CTRL/DEF/CP) may be written by this arm.
+    assert!(hw
+        .writes
+        .iter()
+        .any(|&(off, val)| off == cf::FUSE_CTRL_OPT_GPC && val == 0));
+    for off in [
+        cf::FUSE_OPT_TPC_GPC0_DISABLE,
+        cf::FUSE_CTRL_OPT_TPC_GPC0,
+        cf::TPC_EDIT_DEFECTIVE[0],
+        cf::TPC_EDIT_DISABLE_CP[0],
+    ] {
+        assert!(
+            !hw.writes.iter().any(|&(a, _)| a == off),
+            "pure gpc_unlock wrote TPC shadow {off:#x}"
+        );
+    }
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE_CP), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DEFECTIVE), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_TPC_GPC0_DISABLE), Some(&0x3f));
+    assert_eq!(hw.mmio.get(&cf::FUSE_STATUS_OPT_TPC_GPC0), Some(&0x3f));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_requires_tpc_unlock_to_enable_tpc_units() {
+    // Comparative arm: the same GPC0 availability unlock combined with
+    // `tpc_unlock = all-off` opens the healthy TPC1..5 (33 TPC / 66 SM);
+    // `all-off-def` also opens the DEF/CP-marked TPC0 (36 TPC / 72 SM).
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.topo_follows_gpc_def = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        Some(b"all-off"),
+        None,
+        Some(b"GPC0"),
+        None,
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.resolved_unlock, [0x3e, 0, 0, 0, 0, 0]);
+    assert_eq!(report.opt_after[0], 0x01);
+    assert_eq!(report.def_after[0], 0x01);
+    assert_eq!(report.cp_after[0], 0x01);
+    assert_eq!(report.status_after[0], 0x01);
+    assert_eq!(report.stat_gpc_after, 0x00);
+    assert_eq!(report.active_tpcs_before, 30);
+    assert_eq!(report.active_tpcs_after, 35);
+    assert_eq!(report.active_sms_after, 70);
+    assert!(hw
+        .writes
+        .iter()
+        .any(|&(off, val)| off == cf::FUSE_CTRL_OPT_TPC_GPC0 && val == 0));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.topo_follows_gpc_def = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        Some(b"all-off-def"),
+        None,
+        Some(b"GPC0"),
+        None,
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.resolved_unlock, [0x3f, 0, 0, 0, 0, 0]);
+    assert_eq!(report.opt_after[0], 0);
+    assert_eq!(report.def_after[0], 0);
+    assert_eq!(report.cp_after[0], 0);
+    assert_eq!(report.status_after[0], 0);
+    assert_eq!(report.stat_gpc_after, 0);
+    assert_eq!(report.gpc_defective_after, 0);
+    assert_eq!(report.active_tpcs_after, 36);
+    assert_eq!(report.active_sms_after, 72);
+    assert_eq!(report.readback_ring_enum_gpc & 0x1f, 6);
+    assert_eq!(report.readback_gr_topo & 0x1f, 6);
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+
+    // Minimal positive case: one explicit healthy TPC keeps GPC0 non-empty.
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.topo_follows_gpc_def = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        Some(b"GPC0.TPC1"),
+        None,
+        Some(b"GPC0"),
+        None,
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.resolved_unlock, [0x02, 0, 0, 0, 0, 0]);
+    assert_eq!(report.status_after[0], 0x3d);
+    assert_eq!(report.active_tpcs_before, 30);
+    assert_eq!(report.active_tpcs_after, 31);
+    assert_eq!(report.active_sms_after, 62);
+    assert_eq!(report.stat_gpc_after, 0);
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_fails_when_topology_latches_stay_stale() {
+    // The measured T10 Code-43 shape: shadows/STATUS clear but the boot
+    // latched GR/RING counts stay at 5. No ring_enum steps configured, so
+    // the stage must fail and restore instead of handing Windows a mismatch.
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.gpc_openable = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc(None, None, Some(b"GPC0")).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::RingCountStale));
+    assert!(report.readback_valid);
+    assert_eq!(report.resolved_unlock, [0, 0, 0, 0, 0, 0]);
+    assert_eq!(report.gpc_defective_before, 0);
+    assert_eq!(report.gpc_defective_after, 0);
+    assert_eq!(report.readback_status[0], 0x3f);
+    assert_eq!(report.readback_stat_gpc, 0);
+    assert_eq!(report.status_after[0], 0x3f);
+    assert_eq!(report.active_tpcs_before, 30);
+    assert_eq!(report.active_tpcs_after, 30);
+    assert_eq!(report.readback_gr_topo & 0x1f, 5);
+    assert_eq!(report.readback_ring_enum_gpc & 0x1f, 5);
+    assert!(!report.ring_ran);
+    assert_eq!(report.target_error_restored, Some(true));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE_CP), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DEFECTIVE), Some(&0));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_TPC_GPC0_DISABLE), Some(&0x3f));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_ring_enum_gpc_command_refreshes_stale_topology() {
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.ring_update_gpc = true;
+    hw.ring_update_topo = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"gpc3"),
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::GpcWithoutTpc));
+    assert!(report.ring_ran);
+    assert!(!report.ring_skipped_already);
+    assert_eq!(report.resolved_unlock, [0, 0, 0, 0, 0, 0]);
+    assert_eq!(report.readback_status[0], 0x3f);
+    assert_eq!(report.readback_stat_gpc, 0);
+    assert_eq!(report.status_after[0], 0x3f);
+    assert_eq!(report.stat_gpc_after, 0x01);
+    assert_eq!(report.active_tpcs_before, 30);
+    assert_eq!(report.active_tpcs_after, 30);
+    assert_eq!(report.target_error_restored, Some(true));
+    assert_eq!(report.ring_steps_run, 1);
+    let step = report.ring_steps[0];
+    assert_eq!(step.cmd, cf::RING_CMD_GPC_ENUMERATE);
+    assert_eq!(step.cmd, 0x43);
+    assert_eq!(step.write_readback, 0x40);
+    assert!(step.accepted);
+    assert!(!step.timeout);
+    assert_eq!(step.polls, 1);
+    assert!(step.selector_restore_ok);
+    assert_eq!(step.selector_restore_rb, 0);
+    assert_eq!(report.ring_final.enum_gpc & 0x1f, 6);
+    assert_eq!(report.ring_final.gr_topo & 0x1f, 6);
+    assert_eq!(report.readback_ring_enum_gpc & 0x1f, 6);
+    assert_eq!(report.readback_gr_topo & 0x1f, 6);
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE_CP), Some(&0x01));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DEFECTIVE), Some(&0x01));
+    assert!(hw
+        .writes
+        .iter()
+        .any(|&(off, val)| off == cf::RING_COMMAND && val == 0x43));
+    assert!(hw
+        .writes
+        .iter()
+        .any(|&(off, val)| off == cf::RING_COMMAND && val == 0));
+    assert_eq!(hw.ring_commands, vec![0x43]);
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_ring_enum_is_skipped_when_topology_already_follows() {
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.topo_follows_gpc_def = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"gpc3,start4"),
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::GpcWithoutTpc));
+    assert!(!report.ring_ran);
+    assert!(report.ring_skipped_already);
+    assert_eq!(report.ring_steps_run, 0);
+    assert!(hw.ring_commands.is_empty());
+    assert!(!hw.writes.iter().any(|&(off, _)| off == cf::RING_COMMAND));
+    assert_eq!(report.target_error_restored, Some(true));
+}
+
+#[test]
+fn tpc_edit_ring_enum_rejected_when_command_write_does_not_latch() {
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.ring_drop_cmd = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"gpc3"),
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::RingRejected));
+    assert!(report.ring_ran);
+    assert_eq!(report.ring_steps_run, 1);
+    assert!(!report.ring_steps[0].accepted);
+    assert_eq!(report.ring_steps[0].write_readback, 0);
+    assert!(!report.ring_selector_restored);
+    assert_eq!(report.target_error_restored, Some(true));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_ring_enum_fault_stops_sequence_without_retry() {
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.ring_fault_cmd = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"gpc3,start4"),
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::RingFault));
+    assert!(report.ring_ran);
+    assert_eq!(report.ring_steps_run, 1);
+    assert_eq!(report.ring_steps[0].interrupt_status0, 0x100);
+    assert!(report.ring_steps[0].selector_restore_ok);
+    assert!(report.ring_selector_restored);
+    assert_eq!(hw.ring_commands, vec![0x43]);
+    assert_eq!(hw.mmio.get(&cf::RING_COMMAND), Some(&0));
+    assert_eq!(report.target_error_restored, Some(true));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_ring_enum_timeout_leaves_busy_command_untouched() {
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.ring_timeout_cmd = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"gpc3"),
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::RingTimeout));
+    assert!(report.ring_ran);
+    assert_eq!(report.ring_steps_run, 1);
+    assert!(report.ring_steps[0].timeout);
+    assert_eq!(report.ring_steps[0].polls, cf::RING_COMMAND_POLLS);
+    assert!(!report.ring_selector_restored);
+    assert_eq!(hw.ring_commands, vec![0x43]);
+    assert_eq!(hw.mmio.get(&cf::RING_COMMAND), Some(&0x43));
+    assert!(!hw
+        .writes
+        .iter()
+        .any(|&(off, val)| off == cf::RING_COMMAND && val == 0));
+    assert_eq!(report.target_error_restored, Some(true));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_ring_enum_requires_gpc_unlock_and_parses_tokens() {
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"# order
+GPC3, gpc3_notag, all3, start4, gpc5
+"),
+    );
+    // Five distinct commands exceed the 4-step budget -> invalid.
+    assert_eq!(cfg, Err(cf::TpcConfigError::InvalidSelection));
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"gpc3,start4"),
+    )
+    .unwrap();
+    assert_eq!(cfg.ring_enum.count, 2);
+    assert_eq!(
+        cfg.ring_enum.commands,
+        [0x43, 0x04, 0, 0]
+    );
+    assert_eq!(
+        cf::parse_tpc_edit_config_with_gpc_ring(None, None, Some(b"GPC0"), Some(b"bogus")),
+        Err(cf::TpcConfigError::InvalidSelection)
+    );
+    assert_eq!(
+        cf::parse_tpc_edit_config_with_gpc_ring(
+            None,
+            None,
+            Some(b"GPC0"),
+            Some(b"gpc3,gpc3")
+        ),
+        Err(cf::TpcConfigError::Conflict)
+    );
+    assert_eq!(
+        cf::parse_tpc_edit_config_with_gpc_ring(None, None, Some(b"GPC0"), Some(b"  # x
+")),
+        Err(cf::TpcConfigError::Empty)
+    );
+
+    // ring_enum without gpc_unlock is refused before any write.
+    let mut hw = FakeTpcEdit::tu102();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(None, None, None, Some(b"gpc3")).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::RingUnsupported));
+    assert!(hw.writes.is_empty());
 }
 
 #[test]

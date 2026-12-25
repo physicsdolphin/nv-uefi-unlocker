@@ -47,6 +47,26 @@ separates active [ ON], non-defect [OFF], protected [DEF] and unreadable
 GPC7's badf pair) are flagged DEF/CP-unmapped instead of being called
 defect-free candidates; the experimentability summary prints the counts.
 
+Topology parity (2026-12-25, ssdiag 0.8.40): the default report prints a
+read-only topology block replacing the single GR_TOPO anchor print. GR_TOPO
+0x409604 is decoded as envytools gf100_hub_ctxctl UNITS (gpc_count bits[4:0],
+rop_partitions bits[20:16], FBIO slots byte3, byte1 raw) and cross-checked
+against PTOP 0x22430 full-die GPC count, RING_ENUM_GPC 0x120078, and the
+family-appropriate STATUS_OPT_GPC effective mask (0x021c1c Turing, 0x820c1c
+Ampere/Ada/Blackwell). The PRI ringmaster read-only words (RING_ENUM_*,
+RING_GLOBAL_CTL, RING_COMMAND, RING_START_RESULTS, RING_INTERRUPT_STATUS0/1,
+RING_PRIV_LEVEL_MASK, RING_RESET_PLM, RING_DEBUG, GPC_RS_MAP[0..11]) are
+decoded with badf bucketing, and per-GPC GR unit TPC counts
+(0x00502608+0x8000*g) are summed and compared with the STATUS_OPT_TPC_GPC
+active TPC count (GPC disable mask applied). A GR_GPC_WINDOW block (P0 GPC0
+power/routing probe) prints each GPC's UNITS, RED_SWITCH (0x00502614+0x8000*g:
+PAUSE_GPC bit1, POWER_GPC bit5, ENABLE_GPC bit9, UNK11 bit11) and
+MYINDEX/GPCID (0x00502618+0x8000*g). Explicit TOPO WARN lines flag GPC-count
+disagreements, zero-GPC GR units, TPC-sum mismatches, unreadable per-GPC
+window words, RED_SWITCH not powered/enabled or paused, and ring
+reset/connectivity/fault bits; unknown dies and unreadable words are reported
+conservatively with TOPO NOTE lines.
+
 ssdiag 0.8.33 parity (2026-12-18): inventory device-ID family verdict splits
 Turing at 0x1F80 like the loader (0x1E02..=0x1F80 = tu10x; 0x1F81..=0x1FFF
 and 0x2182..=0x21D1 = tu11x), so GTX 16 cards such as 10de:1f95 report tu11x,
@@ -2146,6 +2166,812 @@ def bar1_scan_write(devpath):
     return not restore_failed
 
 
+# ---------------------------------------------------------------------------
+# Topology diagnostics (ssdiag parity, read-only): GR_TOPO / PTOP / PRI
+# ringmaster whole-GPC cross-checks. All words are 32-bit BAR0 reads; badf /
+# all-ones values are bucketed with badf_bucket() before any decode.
+#   - GR_TOPO 0x00409604 = envytools gf100_hub_ctxctl UNITS:
+#       bits[4:0] GPC_COUNT, bits[20:16] ROP_COUNT; byte3 is the FBIO slot
+#       count (bus/32, field-calibrated), byte1 raw/unknown.
+#   - GR GPC unit 0x00502608 + 0x8000*g = gf100_gpc_ctxctl UNITS (+0x2608):
+#       bits[4:0] TPC_COUNT, bits[20:16] UNK_ZCULL_COUNT raw.
+#   - Per-GPC window (P0 GPC0 power/routing probe, read-only):
+#       +0x0c = 0x00502614 + 0x8000*g RED_SWITCH (PAUSE_GPC bit1,
+#         POWER_GPC bit5, ENABLE_GPC bit9, UNK11 bit11);
+#       +0x10 = 0x00502618 + 0x8000*g MYINDEX/GPCID.
+#   - PRI ringmaster 0x0012xxxx: fields per the nvgpu hwref PRI ringmaster
+#       definitions (RING_ENUM_*, RING_COMMAND, RING_DEBUG, GPC_RS_MAP).
+GR_TOPO_UNITS = 0x0040_9604
+PTOP_SCAL_NUM_GPCS = 0x0002_2430
+PTOP_SCAL_TPC_GPC = 0x0002_2434
+GR_GPC_UNIT_BASE = 0x0050_2608
+GR_GPC_RED_SWITCH_BASE = 0x0050_2614
+GR_GPC_MYINDEX_BASE = 0x0050_2618
+GR_GPC_UNIT_STRIDE = 0x0000_8000
+TURING_STATUS_OPT_GPC = 0x0002_1C1C
+TURING_STATUS_OPT_TPC_GPC0 = 0x0002_1C38
+TURING_OPT_GPC_DISABLE = 0x0002_0350
+TURING_OPT_GPC_DEFECTIVE = 0x0002_05C4
+AMPADA_STATUS_OPT_GPC = 0x0082_0C1C
+RING_COMMAND = 0x0012_004C
+RING_START_RESULTS = 0x0012_0050
+RING_INTERRUPT_STATUS0 = 0x0012_0058
+RING_INTERRUPT_STATUS1 = 0x0012_005C
+RING_GLOBAL_CTL = 0x0012_0060
+RING_DEBUG = 0x0012_0068
+RING_ENUM_LTC = 0x0012_006C
+RING_ENUM_SYS = 0x0012_0070
+RING_ENUM_FBP = 0x0012_0074
+RING_ENUM_GPC = 0x0012_0078
+RING_RESET_PLM = 0x0012_00A0
+RING_PRIV_LEVEL_MASK = 0x0012_00A4
+GPC_RS_MAP_BASE = 0x0012_00C0
+GPC_RS_MAP_COUNT = 12
+
+
+def _topo_readable(v):
+    """Non-poison word (badf buckets and all-ones fill are unreadable)."""
+    return v != 0xFFFF_FFFF and badf_bucket(v) is None
+
+
+def _topo_badf_only(v):
+    """PLM words: 0xffffffff is a valid OPEN value, not unreadable."""
+    if v == 0xFFFF_FFFF:
+        return None
+    return badf_bucket(v)
+
+
+def _topo_unreadable_label(v):
+    # ssdiag parity: topology plain words distinguish all-ones fill from the
+    # badf poison bucket (PLM words use _topo_badf_only where all-ones = OPEN).
+    if v == 0xFFFF_FFFF:
+        return "ALL_ONES_UNREADABLE"
+    return badf_bucket(v)
+
+
+def _topo_fmt(v):
+    b = _topo_unreadable_label(v)
+    return f"{v:#010x} [{b}]" if b else f"{v:#010x}"
+
+
+def _topology_family(boot0, fam):
+    known = die_by_boot0(boot0)
+    if known is not None:
+        return "turing" if known["family"] == "turing" else "ampada"
+    if fam == "turing":
+        return "turing"
+    if fam in ("ampere", "ada") or (fam and fam.startswith("blackwell")):
+        return "ampada"
+    return "unknown"
+
+
+def _topology_family_label(family):
+    # ssdiag TopoFamily::label() parity.
+    return {
+        "turing": "turing",
+        "ampada": "ampere/ada/blackwell",
+        "unknown": "unmapped",
+    }.get(family, family)
+
+
+def _topology_geometry(boot0, ptop_gpc, ptop_tpc):
+    """Known die table first; otherwise a sane PTOP uniform layout. No 8x6
+    fallback: unknown die + unreadable PTOP stays None (conservative)."""
+    known = die_by_boot0(boot0)
+    if known is not None:
+        widths = tuple(known["widths"])
+        return {
+            "label": known["name"],
+            "widths": widths,
+            "full_gpcs": len(widths),
+            "source": "die table",
+        }
+    if ptop_gpc is not None and ptop_tpc is not None:
+        if 1 <= ptop_gpc <= 16 and 1 <= ptop_tpc <= 8:
+            return {
+                "label": f"die-0x{(boot0 >> 20) & 0xFFF:03x}",
+                "widths": tuple([ptop_tpc] * ptop_gpc),
+                "full_gpcs": ptop_gpc,
+                "source": "PTOP",
+            }
+    return None
+
+
+def ring_cmd_name(cmd):
+    return {
+        0: "NO_CMD", 1: "START_RING", 2: "ACK_INTERRUPT",
+        3: "ENUMERATE_STATIONS", 4: "ENUMERATE_AND_START_RING",
+        5: "NO_TAG_ENUMERATE_AND_START_RING",
+    }.get(cmd, "UNKNOWN")
+
+
+def ring_bc_grp_name(group):
+    return {
+        0: "ALL", 1: "GPC", 2: "FBP", 3: "SYS", 4: "L2", 6: "SYSC",
+        8: "NO_TAG_ALL", 9: "NO_TAG_GPC", 10: "NO_TAG_FBP",
+        11: "NO_TAG_SYS", 12: "NO_TAG_L2", 14: "NO_TAG_SYSC",
+    }.get(group, "UNKNOWN")
+
+
+def ring_intr0_fault_names(v):
+    out = []
+    for bit, name in (
+        (0, "RING_START_CONN_FAULT"), (1, "DISCONNECT_FAULT"),
+        (2, "OVERFLOW_FAULT"), (3, "RING_ENUMERATION_FAULT"),
+        (4, "GPC_RS_MAP_CONFIG_FAULT"), (8, "GBL_WRITE_ERROR_SYS"),
+        (10, "GBL_WRITE_ERROR_SYSC"),
+    ):
+        if (v >> bit) & 1:
+            out.append(name)
+    if (v >> 16) & 0xFFFF:
+        out.append("GBL_WRITE_ERROR_FBP")
+    return out
+
+
+def decode_ring_intr0(v):
+    parts = list(ring_intr0_fault_names(v))
+    fbp = (v >> 16) & 0xFFFF
+    if fbp:
+        parts.append(f"GBL_WRITE_ERROR_FBP=0x{fbp:04x}")
+    other = v & (~0xFFFF_051F & 0xFFFF_FFFF)
+    if other:
+        parts.append(f"other=0x{other:08x} raw")
+    return "faults=none" if not parts else "faults=[" + ",".join(parts) + "]"
+
+
+def ring_gpc_bits(mask):
+    bits = [str(b) for b in range(32) if (mask >> b) & 1]
+    return "none" if not bits else "[" + ",".join(bits) + "]"
+
+
+def decode_ring_plm_fields(v):
+    return (
+        f"read_prot=0x{v & 0xF:x} write_prot=0x{(v >> 4) & 0xF:x} "
+        f"rd_viol={(v >> 8) & 1} wr_viol={(v >> 9) & 1} "
+        f"src_rd_ctrl={(v >> 10) & 1} src_wr_ctrl={(v >> 11) & 1} "
+        f"src_en=0x{(v >> 12) & 0xFFFFF:05x}"
+    )
+
+
+def decode_ring_debug(v):
+    map_status = v & 0xFFF
+    state = (v >> 28) & 0x7
+    timeout = (v >> 24) & 0xF
+    other = v & (~0x7F00_0FFF & 0xFFFF_FFFF)
+    out = f"gpc_rs_map_status=0x{map_status:03x}"
+    if map_status == 0:
+        out += " (INVALID)"
+    out += f" rs_map_state={state}"
+    out += " (INVALID)" if state == 0 else " (raw)"
+    out += f" rs_map_timeout={timeout}"
+    if other:
+        out += f" other=0x{other:08x} raw"
+    return out
+
+
+def decode_gpc_red_switch(v):
+    pause = (v >> 1) & 1
+    power = (v >> 5) & 1
+    enable = (v >> 9) & 1
+    unk11 = (v >> 11) & 1
+    known = (1 << 1) | (1 << 5) | (1 << 9) | (1 << 11)
+    other = v & ~known & 0xFFFF_FFFF
+    out = f"PAUSE_GPC={pause} POWER_GPC={power} ENABLE_GPC={enable}"
+    if unk11:
+        out += f" UNK11={unk11}"
+    if other:
+        out += f" other=0x{other:08x} raw"
+    return out
+
+
+def decode_gpc_rs_map_entry(v):
+    smc_en = (v >> 31) & 1
+    engine_id_b8 = (v >> 8) & 1
+    local_cluster = v & 0xF
+    other = v & (~((1 << 31) | (1 << 8) | 0xF) & 0xFFFF_FFFF)
+    return (
+        f"smc_en={smc_en} smc_engine_id_b8={engine_id_b8} "
+        f"local_cluster={local_cluster} other=0x{other:08x} raw"
+    )
+
+
+def _read_ring_words(bar):
+    return {
+        "command": bar.rd(RING_COMMAND),
+        "start_results": bar.rd(RING_START_RESULTS),
+        "intr0": bar.rd(RING_INTERRUPT_STATUS0),
+        "intr1": bar.rd(RING_INTERRUPT_STATUS1),
+        "global_ctl": bar.rd(RING_GLOBAL_CTL),
+        "debug": bar.rd(RING_DEBUG),
+        "enum_ltc": bar.rd(RING_ENUM_LTC),
+        "enum_sys": bar.rd(RING_ENUM_SYS),
+        "enum_fbp": bar.rd(RING_ENUM_FBP),
+        "enum_gpc": bar.rd(RING_ENUM_GPC),
+        "reset_plm": bar.rd(RING_RESET_PLM),
+        "priv_level_mask": bar.rd(RING_PRIV_LEVEL_MASK),
+        "gpc_rs_map": [bar.rd(GPC_RS_MAP_BASE + 4 * i)
+                       for i in range(GPC_RS_MAP_COUNT)],
+    }
+
+
+def analyze_topology(bar, boot0, fam):
+    """Read-only GR_TOPO / PTOP / PRI ringmaster topology analysis."""
+    die_id = (boot0 >> 20) & 0xFFF
+    family = _topology_family(boot0, fam)
+
+    ptop_gpc_raw = bar.rd(PTOP_SCAL_NUM_GPCS)
+    ptop_tpc_raw = bar.rd(PTOP_SCAL_TPC_GPC)
+    ptop_gpc = None
+    if _topo_readable(ptop_gpc_raw):
+        n = ptop_gpc_raw & 0x1F
+        if 1 <= n <= 16:
+            ptop_gpc = n
+    ptop_tpc = None
+    if _topo_readable(ptop_tpc_raw):
+        n = ptop_tpc_raw & 0x1F
+        if 1 <= n <= 8:
+            ptop_tpc = n
+    geometry = _topology_geometry(boot0, ptop_gpc, ptop_tpc)
+
+    gr_raw = bar.rd(GR_TOPO_UNITS)
+    gr_readable = _topo_readable(gr_raw)
+    gr_gpc_count = (gr_raw & 0x1F) if gr_readable else None
+    gr_rop_partitions = ((gr_raw >> 16) & 0x1F) if gr_readable else None
+    gr_fbio_slots = ((gr_raw >> 24) & 0xFF) if gr_readable else None
+    gr_byte1 = ((gr_raw >> 8) & 0xFF) if gr_readable else None
+
+    if family == "turing":
+        status_gpc_addr = TURING_STATUS_OPT_GPC
+        status_tpc_base = TURING_STATUS_OPT_TPC_GPC0
+        opt_gpc_disable_addr = TURING_OPT_GPC_DISABLE
+        opt_gpc_defective_addr = TURING_OPT_GPC_DEFECTIVE
+    elif family == "ampada":
+        status_gpc_addr = AMPADA_STATUS_OPT_GPC
+        status_tpc_base = TPC_STATUS_BASE
+        opt_gpc_disable_addr = OPT_GPC_DISABLE
+        opt_gpc_defective_addr = OPT_GPC_DEFECTIVE
+    else:
+        status_gpc_addr = None
+        status_tpc_base = None
+        opt_gpc_disable_addr = None
+        opt_gpc_defective_addr = None
+
+    status_gpc_raw = bar.rd(status_gpc_addr) if status_gpc_addr is not None else 0
+    status_gpc_readable = (status_gpc_addr is not None
+                           and _topo_readable(status_gpc_raw))
+    opt_gpc_disable_raw = (bar.rd(opt_gpc_disable_addr)
+                           if opt_gpc_disable_addr is not None else 0)
+    opt_gpc_defective_raw = (bar.rd(opt_gpc_defective_addr)
+                             if opt_gpc_defective_addr is not None else 0)
+
+    status_disabled_mask = None
+    status_active_mask = None
+    status_ignored_bits = None
+    expected_active_gpc = None
+    if status_gpc_readable and geometry is not None:
+        full = geometry["full_gpcs"]
+        limit = 0xFFFF_FFFF if full >= 32 else ((1 << full) - 1 if full else 0)
+        disabled = status_gpc_raw & limit
+        active = limit & ~disabled
+        status_disabled_mask = disabled
+        status_active_mask = active
+        ignored = status_gpc_raw & (~limit & 0xFFFF_FFFF)
+        if ignored:
+            status_ignored_bits = ignored
+        expected_active_gpc = active.bit_count()
+
+    gr_units = []
+    gr_tpc_sum_readable = 0
+    gr_tpc_partial = False
+    status_active_tpcs = None
+    status_active_tpcs_partial = False
+    status_active_per_gpc = []
+    if geometry is not None:
+        for g in range(geometry["full_gpcs"]):
+            addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g
+            raw = bar.rd(addr)
+            readable = _topo_readable(raw)
+            tpc_count = (raw & 0x1F) if readable else None
+            word4 = ((raw >> 16) & 0x1F) if readable else None
+            if tpc_count is not None:
+                gr_tpc_sum_readable += tpc_count
+            else:
+                gr_tpc_partial = True
+            rs_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g
+            rs_raw = bar.rd(rs_addr)
+            rs_readable = _topo_readable(rs_raw)
+            pause_gpc = ((rs_raw >> 1) & 1 != 0) if rs_readable else None
+            power_gpc = ((rs_raw >> 5) & 1 != 0) if rs_readable else None
+            enable_gpc = ((rs_raw >> 9) & 1 != 0) if rs_readable else None
+            idx_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g
+            idx_raw = bar.rd(idx_addr)
+            idx_readable = _topo_readable(idx_raw)
+            gr_units.append({
+                "gpc": g, "addr": addr, "raw": raw,
+                "readable": readable, "tpc_count": tpc_count,
+                "word4": word4,
+                "red_switch_addr": rs_addr,
+                "red_switch_raw": rs_raw,
+                "red_switch_readable": rs_readable,
+                "pause_gpc": pause_gpc,
+                "power_gpc": power_gpc,
+                "enable_gpc": enable_gpc,
+                "myindex_addr": idx_addr,
+                "myindex_raw": idx_raw,
+                "myindex_readable": idx_readable,
+            })
+        if status_tpc_base is not None and status_gpc_readable:
+            total = 0
+            partial = False
+            for g, width in enumerate(geometry["widths"]):
+                if width == 0:
+                    status_active_per_gpc.append(0)
+                    continue
+                gpc_disabled = (
+                    status_disabled_mask is not None
+                    and ((status_disabled_mask >> g) & 1) != 0)
+                if gpc_disabled:
+                    status_active_per_gpc.append(0)
+                    continue
+                raw = bar.rd(status_tpc_base + 4 * g)
+                if not _topo_readable(raw):
+                    status_active_per_gpc.append(None)
+                    partial = True
+                    continue
+                mask = 0xFFFF_FFFF if width >= 32 else ((1 << width) - 1)
+                off_tpc = (raw & mask).bit_count()
+                active = max(0, width - off_tpc)
+                total += active
+                status_active_per_gpc.append(active)
+            status_active_tpcs = total
+            status_active_tpcs_partial = partial
+    gr_tpc_sum = (gr_tpc_sum_readable
+                  if gr_units and not gr_tpc_partial else None)
+
+    ring = _read_ring_words(bar)
+    ring_gpc = (ring["enum_gpc"] & 0x1F
+                if _topo_readable(ring["enum_gpc"]) else None)
+
+    warnings = []
+    notes = []
+    if status_gpc_addr is None:
+        notes.append(
+            f"STATUS_OPT_GPC address not mapped for family "
+            f"{_topology_family_label(family)}; "
+            "active GPC/TPC count from status unavailable")
+    elif not status_gpc_readable:
+        tag = _topo_unreadable_label(status_gpc_raw) or "UNREADABLE"
+        notes.append(
+            f"STATUS_OPT_GPC 0x{status_gpc_addr:08x} unreadable [{tag}]; "
+            "active GPC/TPC count from status unavailable")
+    if ptop_gpc is None:
+        tag = _topo_unreadable_label(ptop_gpc_raw) or "IMPLAUSIBLE"
+        notes.append(
+            f"PTOP 0x00022430 raw=0x{ptop_gpc_raw:08x} [{tag}]; "
+            "full-die GPC count unavailable")
+    if not gr_readable:
+        tag = _topo_unreadable_label(gr_raw) or "UNREADABLE"
+        notes.append(
+            f"GR_TOPO 0x00409604 unreadable [{tag}]; "
+            "GR gpc_count/rop decode skipped")
+    if geometry is None:
+        notes.append(
+            f"die layout unknown (PMC_BOOT_0=0x{boot0:08x} die=0x{die_id:03x}); "
+            "GR unit TPC scan skipped (conservative)")
+    if geometry is not None and geometry["source"] == "die table":
+        if ptop_gpc is not None and ptop_gpc != geometry["full_gpcs"]:
+            notes.append(
+                f"PTOP full-die GPC count={ptop_gpc} differs from die-table layout "
+                f"{geometry['label']} ({geometry['full_gpcs']} GPC slots)")
+
+    if gr_gpc_count is not None:
+        if gr_gpc_count == 0:
+            warnings.append("GR gpc_count=0 (no active GPC reported)")
+        if ptop_gpc is not None and gr_gpc_count != ptop_gpc:
+            warnings.append(
+                f"GR gpc_count={gr_gpc_count} != PTOP full-die GPC count "
+                f"(0x22430)={ptop_gpc}")
+        if ring_gpc is not None and gr_gpc_count != ring_gpc:
+            warnings.append(
+                f"GR gpc_count={gr_gpc_count} != RING_ENUM_GPC "
+                f"(0x120078)={ring_gpc}")
+        if expected_active_gpc is not None and gr_gpc_count != expected_active_gpc:
+            full = geometry["full_gpcs"] if geometry is not None else 0
+            warnings.append(
+                f"GR gpc_count={gr_gpc_count} != STATUS_OPT_GPC active GPC count="
+                f"{expected_active_gpc}/{full}")
+    if ring_gpc is not None:
+        if expected_active_gpc is not None and ring_gpc != expected_active_gpc:
+            full = geometry["full_gpcs"] if geometry is not None else 0
+            warnings.append(
+                f"RING_ENUM_GPC (0x120078)={ring_gpc} != STATUS_OPT_GPC active GPC count="
+                f"{expected_active_gpc}/{full}")
+        if (ptop_gpc is not None and ring_gpc != ptop_gpc
+                and (gr_gpc_count is None or gr_gpc_count != ring_gpc)):
+            warnings.append(
+                f"RING_ENUM_GPC (0x120078)={ring_gpc} != PTOP full-die GPC count "
+                f"(0x22430)={ptop_gpc}")
+    if (gr_gpc_count is not None and ring_gpc is not None
+            and gr_gpc_count == ring_gpc
+            and expected_active_gpc is not None
+            and gr_gpc_count != expected_active_gpc):
+        notes.append(
+            f"GR gpc_count={gr_gpc_count} and RING_ENUM_GPC={ring_gpc} agree, but both "
+            f"differ from STATUS_OPT_GPC active GPC count={expected_active_gpc}")
+    if (gr_gpc_count is not None and expected_active_gpc is not None
+            and geometry is not None and gr_gpc_count == expected_active_gpc
+            and ptop_gpc is not None and expected_active_gpc < ptop_gpc):
+        notes.append(
+            f"GR gpc_count={expected_active_gpc} matches STATUS_OPT_GPC active GPC count="
+            f"{expected_active_gpc}/{geometry['full_gpcs']} "
+            f"(disabled mask 0x{status_disabled_mask or 0:x}); below PTOP full-die GPC "
+            f"count={ptop_gpc} as expected for disabled GPC slots")
+
+    if gr_units:
+        for u in gr_units:
+            if not u["readable"]:
+                tag = _topo_unreadable_label(u["raw"]) or "UNREADABLE"
+                warnings.append(
+                    f"GPC{u['gpc']} UNITS 0x{u['addr']:08x} unreadable [{tag}]")
+            if not u["red_switch_readable"]:
+                tag = _topo_unreadable_label(u["red_switch_raw"]) or "UNREADABLE"
+                warnings.append(
+                    f"GPC{u['gpc']} RED_SWITCH 0x{u['red_switch_addr']:08x} "
+                    f"unreadable [{tag}]")
+            else:
+                pause = int(bool(u["pause_gpc"]))
+                power = int(bool(u["power_gpc"]))
+                enable = int(bool(u["enable_gpc"]))
+                if not power or not enable:
+                    warnings.append(
+                        f"GPC{u['gpc']} RED_SWITCH 0x{u['red_switch_addr']:08x}="
+                        f"0x{u['red_switch_raw']:08x} PAUSE_GPC={pause} "
+                        f"POWER_GPC={power} ENABLE_GPC={enable} "
+                        "(not powered/enabled)")
+                if pause:
+                    warnings.append(
+                        f"GPC{u['gpc']} RED_SWITCH 0x{u['red_switch_addr']:08x}="
+                        f"0x{u['red_switch_raw']:08x} PAUSE_GPC=1 (paused)")
+            if not u["myindex_readable"]:
+                tag = _topo_unreadable_label(u["myindex_raw"]) or "UNREADABLE"
+                warnings.append(
+                    f"GPC{u['gpc']} MYINDEX/GPCID 0x{u['myindex_addr']:08x} "
+                    f"unreadable [{tag}]")
+        zero_gpcs = []
+        for u in gr_units:
+            if u["tpc_count"] == 0:
+                zero_gpcs.append(u["gpc"])
+                disabled = (
+                    status_disabled_mask is not None
+                    and ((status_disabled_mask >> u["gpc"]) & 1) != 0)
+                warnings.append(
+                    f"GR unit GPC{u['gpc']} TPC_COUNT=0 (raw=0x{u['raw']:08x}) "
+                    f"[GPC {'disabled' if disabled else 'not marked disabled'} in STATUS_OPT_GPC]")
+        if len(zero_gpcs) == len(gr_units):
+            warnings.append(
+                f"all {len(gr_units)} GR GPC units report TPC_COUNT=0")
+        if gr_tpc_partial:
+            unread = sum(1 for u in gr_units if not u["readable"])
+            notes.append(
+                f"{unread} GR unit word(s) unreadable; GR TPC sum is partial and "
+                "sum mismatch check skipped")
+        if gr_tpc_sum is not None and status_active_tpcs is not None:
+            if not status_active_tpcs_partial:
+                if gr_tpc_sum != status_active_tpcs:
+                    warnings.append(
+                        f"GR unit TPC sum={gr_tpc_sum} != STATUS_OPT_TPC_GPC active TPC "
+                        f"count={status_active_tpcs} (GPC disable mask applied)")
+            else:
+                notes.append(
+                    f"STATUS_OPT_TPC_GPC active TPC count is partial; GR unit TPC "
+                    f"sum={gr_tpc_sum} comparison skipped")
+        elif status_active_tpcs is None and status_gpc_readable:
+            notes.append(
+                "STATUS_OPT_TPC_GPC active TPC count unavailable; GR unit TPC sum "
+                "comparison skipped")
+        for u in gr_units:
+            if (u["tpc_count"] is not None
+                    and u["gpc"] < len(status_active_per_gpc)
+                    and status_active_per_gpc[u["gpc"]] is not None
+                    and u["tpc_count"] != status_active_per_gpc[u["gpc"]]):
+                warnings.append(
+                    f"GR unit GPC{u['gpc']} TPC_COUNT={u['tpc_count']} != "
+                    f"STATUS_OPT_TPC_GPC active={status_active_per_gpc[u['gpc']]}")
+
+    if _topo_readable(ring["global_ctl"]) and (ring["global_ctl"] & 1):
+        warnings.append(
+            "RING_GLOBAL_CTL (0x120060) ring_reset=1 (ASSERTED)")
+    if _topo_readable(ring["start_results"]) and (ring["start_results"] & 1) == 0:
+        warnings.append(
+            "RING_START_RESULTS (0x120050) connectivity=0 (FAIL)")
+    if _topo_readable(ring["intr0"]):
+        faults = ring_intr0_fault_names(ring["intr0"])
+        if faults:
+            warnings.append(
+                "RING_INTERRUPT_STATUS0 (0x120058) faults set: " + ",".join(faults))
+    if _topo_readable(ring["intr1"]) and ring["intr1"] != 0:
+        warnings.append(
+            f"RING_INTERRUPT_STATUS1 (0x12005c) GBL_WRITE_ERROR_GPC="
+            f"0x{ring['intr1']:08x}")
+
+    return {
+        "boot0": boot0,
+        "die_id": die_id,
+        "family": family,
+        "geometry": geometry,
+        "ptop_gpc_raw": ptop_gpc_raw,
+        "ptop_gpc": ptop_gpc,
+        "ptop_tpc_raw": ptop_tpc_raw,
+        "ptop_tpc": ptop_tpc,
+        "gr_raw": gr_raw,
+        "gr_gpc_count": gr_gpc_count,
+        "gr_rop_partitions": gr_rop_partitions,
+        "gr_fbio_slots": gr_fbio_slots,
+        "gr_byte1": gr_byte1,
+        "status_gpc_addr": status_gpc_addr,
+        "status_gpc_raw": status_gpc_raw,
+        "status_gpc_readable": status_gpc_readable,
+        "status_disabled_mask": status_disabled_mask,
+        "status_active_mask": status_active_mask,
+        "status_ignored_bits": status_ignored_bits,
+        "expected_active_gpc": expected_active_gpc,
+        "opt_gpc_disable_addr": opt_gpc_disable_addr,
+        "opt_gpc_disable_raw": opt_gpc_disable_raw,
+        "opt_gpc_defective_addr": opt_gpc_defective_addr,
+        "opt_gpc_defective_raw": opt_gpc_defective_raw,
+        "gr_units": gr_units,
+        "gr_tpc_sum_readable": gr_tpc_sum_readable,
+        "gr_tpc_sum": gr_tpc_sum,
+        "gr_tpc_partial": gr_tpc_partial,
+        "status_active_tpcs": status_active_tpcs,
+        "status_active_tpcs_partial": status_active_tpcs_partial,
+        "ring": ring,
+        "warnings": warnings,
+        "notes": notes,
+    }
+
+
+def print_topology(bar, boot0, fam):
+    rep = analyze_topology(bar, boot0, fam)
+    print("  --- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---")
+    if (rep["gr_gpc_count"] is not None
+            and rep["gr_rop_partitions"] is not None
+            and rep["gr_fbio_slots"] is not None
+            and rep["gr_byte1"] is not None):
+        print(
+            f"  GR_TOPO_409604 0x00409604 = {rep['gr_raw']:#010x} "
+            f"(gpc_count={rep['gr_gpc_count']} bits[4:0], "
+            f"rop_partitions={rep['gr_rop_partitions']} bits[20:16], "
+            f"fbio_slots={rep['gr_fbio_slots']} byte3, "
+            f"byte1=0x{rep['gr_byte1']:02x} raw; "
+            "anchors 06030005/08040003/08040006)")
+    else:
+        b = _topo_unreadable_label(rep["gr_raw"]) or "UNREADABLE"
+        print(
+            f"  GR_TOPO_409604 0x00409604 = {rep['gr_raw']:#010x} [{b}] "
+            "(decode skipped; anchors 06030005/08040003/08040006)")
+
+    def ptop_fmt(raw, dec, name):
+        if dec is not None:
+            return f"{name}={dec} (raw={raw:#010x})"
+        return f"{name}=n/a ({_topo_fmt(raw)})"
+
+    print(
+        f"  PTOP topology 0x00022430 / 0x00022434 = "
+        f"{ptop_fmt(rep['ptop_gpc_raw'], rep['ptop_gpc'], 'GPC')} "
+        f"{ptop_fmt(rep['ptop_tpc_raw'], rep['ptop_tpc'], 'TPC/GPC')}")
+
+    geom = rep["geometry"]
+    if geom is not None:
+        print(
+            f"  DIE topology: {geom['label']} = {layout_desc(geom['widths'])} "
+            f"({geom['full_gpcs']} GPC slots; source={geom['source']})")
+    else:
+        print(
+            f"  DIE topology: unknown (PMC_BOOT_0={rep['boot0']:#010x} "
+            f"die=0x{rep['die_id']:03x}); GR unit scan skipped (conservative)")
+
+    if rep["status_gpc_addr"] is not None and rep["status_gpc_readable"]:
+        if (rep["expected_active_gpc"] is not None
+                and rep["status_disabled_mask"] is not None
+                and rep["status_active_mask"] is not None
+                and geom is not None):
+            extra = ""
+            if rep["status_ignored_bits"] is not None:
+                extra = (f"; bits outside {geom['full_gpcs']} die slots="
+                         f"0x{rep['status_ignored_bits']:x} ignored")
+            print(
+                f"  STATUS_OPT_GPC 0x{rep['status_gpc_addr']:08x} = "
+                f"{rep['status_gpc_raw']:#010x} "
+                f"disabled_mask=0x{rep['status_disabled_mask']:x} "
+                f"active_mask=0x{rep['status_active_mask']:x} "
+                f"active_gpc={rep['expected_active_gpc']}/{geom['full_gpcs']} "
+                f"(full-die slots{extra})")
+        else:
+            print(
+                f"  STATUS_OPT_GPC 0x{rep['status_gpc_addr']:08x} = "
+                f"{rep['status_gpc_raw']:#010x} "
+                "(die geometry unknown; active GPC count not computed)")
+    elif rep["status_gpc_addr"] is not None:
+        b = _topo_unreadable_label(rep["status_gpc_raw"]) or "UNREADABLE"
+        print(
+            f"  STATUS_OPT_GPC 0x{rep['status_gpc_addr']:08x} = "
+            f"{rep['status_gpc_raw']:#010x} [{b}] "
+            "(active GPC count unavailable)")
+    else:
+        print(
+            f"  STATUS_OPT_GPC: address not mapped for family "
+            f"{_topology_family_label(rep['family'])} "
+            "(active GPC count unavailable)")
+
+    if (rep["opt_gpc_disable_addr"] is not None
+            and rep["opt_gpc_defective_addr"] is not None):
+        print(
+            f"  GPC fuse masks: OPT_GPC_DISABLE 0x{rep['opt_gpc_disable_addr']:08x} = "
+            f"{_topo_fmt(rep['opt_gpc_disable_raw'])}   "
+            f"OPT_GPC_DEFECTIVE 0x{rep['opt_gpc_defective_addr']:08x} = "
+            f"{_topo_fmt(rep['opt_gpc_defective_raw'])}")
+
+    print("  PRI ringmaster (0x0012xxxx; field decode from nvgpu PRI ringmaster "
+          "hwref; badf bucketed):")
+
+    def fmt_ring(name, off, raw, decoded):
+        b = _topo_unreadable_label(raw)
+        if b:
+            return f"{name} {off:#010x} = {raw:#010x} [{b}]"
+        return f"{name} {off:#010x} = {raw:#010x} {decoded}"
+
+    ring = rep["ring"]
+    gpc_dec = f"count={ring['enum_gpc'] & 0x1F}"
+    fbp_dec = f"count={ring['enum_fbp'] & 0x1F}"
+    ltc_dec = f"count={ring['enum_ltc'] & 0x1F} (L2)"
+    sys_dec = (f"count={ring['enum_sys'] & 0x1F} "
+               f"c_count={(ring['enum_sys'] >> 20) & 0x1F}")
+    print(f"    {fmt_ring('RING_ENUM_GPC', RING_ENUM_GPC, ring['enum_gpc'], gpc_dec)}"
+          f"    {fmt_ring('RING_ENUM_FBP', RING_ENUM_FBP, ring['enum_fbp'], fbp_dec)}")
+    print(f"    {fmt_ring('RING_ENUM_LTC', RING_ENUM_LTC, ring['enum_ltc'], ltc_dec)}"
+          f"    {fmt_ring('RING_ENUM_SYS', RING_ENUM_SYS, ring['enum_sys'], sys_dec)}")
+
+    gctl = ring["global_ctl"]
+    gctl_other = (f" other=0x{gctl & ~1 & 0xFFFF_FFFF:08x} raw"
+                  if gctl & ~1 & 0xFFFF_FFFF else "")
+    gctl_dec = (f"ring_reset={gctl & 1} "
+                f"({'ASSERTED' if gctl & 1 else 'DEASSERTED'}){gctl_other}")
+    print(f"    {fmt_ring('RING_GLOBAL_CTL', RING_GLOBAL_CTL, gctl, gctl_dec)}")
+
+    cmd_v = ring["command"]
+    cmd = cmd_v & 0x3F
+    bc_grp = (cmd_v >> 6) & 0xF
+    cmd_other = (f" other=0x{cmd_v & ~0x3FF & 0xFFFF_FFFF:08x} raw"
+                 if cmd_v & ~0x3FF & 0xFFFF_FFFF else "")
+    cmd_dec = (f"cmd={cmd} ({ring_cmd_name(cmd)}) "
+               f"bc_grp={bc_grp} ({ring_bc_grp_name(bc_grp)}){cmd_other}")
+    print(f"    {fmt_ring('RING_COMMAND', RING_COMMAND, cmd_v, cmd_dec)}")
+
+    sr = ring["start_results"]
+    sr_other = (f" other=0x{sr & ~1 & 0xFFFF_FFFF:08x} raw"
+                if sr & ~1 & 0xFFFF_FFFF else "")
+    sr_dec = (f"connectivity={sr & 1} "
+              f"({'PASS' if sr & 1 else 'FAIL'}){sr_other}")
+    print(f"    {fmt_ring('RING_START_RESULTS', RING_START_RESULTS, sr, sr_dec)}")
+    intr0_line = fmt_ring("RING_INTERRUPT_STATUS0", RING_INTERRUPT_STATUS0,
+                          ring["intr0"], decode_ring_intr0(ring["intr0"]))
+    print(f"    {intr0_line}")
+
+    intr1 = ring["intr1"]
+    intr1_dec = (f"gbl_write_err_gpc=0x{intr1:08x} "
+                 f"gpc_bits={ring_gpc_bits(intr1)}")
+    intr1_line = fmt_ring("RING_INTERRUPT_STATUS1", RING_INTERRUPT_STATUS1,
+                          intr1, intr1_dec)
+    print(f"    {intr1_line}")
+
+    for name, off, raw in (
+        ("RING_PRIV_LEVEL_MASK", RING_PRIV_LEVEL_MASK, ring["priv_level_mask"]),
+        ("RING_RESET_PLM", RING_RESET_PLM, ring["reset_plm"]),
+    ):
+        b = _topo_badf_only(raw)
+        if b:
+            print(f"    {name:<22} {off:#010x} = {raw:#010x} [{b}]")
+        else:
+            print(
+                f"    {name:<22} {off:#010x} = {raw:#010x} "
+                f"{decode_ring_plm_fields(raw)} ({decode_plm(raw)})")
+
+    print(f"    {fmt_ring('RING_DEBUG', RING_DEBUG, ring['debug'], decode_ring_debug(ring['debug']))}")
+
+    map_words = ring["gpc_rs_map"]
+    unreadable = sum(1 for v in map_words if not _topo_readable(v))
+    readable = GPC_RS_MAP_COUNT - unreadable
+    nonzero = sum(1 for v in map_words if _topo_readable(v) and v != 0)
+    if nonzero == 0 and unreadable == 0:
+        print("    GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): "
+              "nonzero=0/12 (all zero)")
+    else:
+        line = ("    GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): "
+                f"nonzero={nonzero}/12 readable={readable}/12")
+        if unreadable:
+            buckets = []
+            indices = []
+            for i, v in enumerate(map_words):
+                if _topo_readable(v):
+                    continue
+                indices.append(i)
+                tag = _topo_unreadable_label(v) or "UNREADABLE"
+                for entry in buckets:
+                    if entry[0] == tag:
+                        entry[1] += 1
+                        break
+                else:
+                    buckets.append([tag, 1])
+            bucket_text = ", ".join(f"{tag} x{n}" for tag, n in buckets)
+            line += f" unreadable={unreadable}/12 [{bucket_text}] idx={indices}"
+        print(line)
+        for i, v in enumerate(map_words):
+            if _topo_readable(v) and v != 0:
+                addr = GPC_RS_MAP_BASE + 4 * i
+                print(f"      GPC_RS_MAP[{i}] {addr:#010x} = {v:#010x} "
+                      f"{decode_gpc_rs_map_entry(v)}")
+
+    if not rep["gr_units"]:
+        print("  GR_GPC_WINDOW 0x00502608/14/18+0x8000*g: skipped (die GPC count unknown)")
+        print("  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)")
+    else:
+        print("  GR_GPC_WINDOW 0x00502608+0x8000*g "
+              "(UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; "
+              "+0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):")
+        units = rep["gr_units"]
+        for u in units:
+            if u["readable"]:
+                unit = (f"UNITS {u['addr']:#010x}={u['raw']:#010x} "
+                        f"tpc={u['tpc_count']} w4={u['word4']}")
+            else:
+                tag = _topo_unreadable_label(u["raw"]) or "UNREADABLE"
+                unit = f"UNITS {u['addr']:#010x}={u['raw']:#010x} [{tag}]"
+            if u["red_switch_readable"]:
+                rs = (f"RED_SWITCH {u['red_switch_addr']:#010x}="
+                      f"{u['red_switch_raw']:#010x} "
+                      f"{decode_gpc_red_switch(u['red_switch_raw'])}")
+            else:
+                tag = _topo_unreadable_label(u["red_switch_raw"]) or "UNREADABLE"
+                rs = (f"RED_SWITCH {u['red_switch_addr']:#010x}="
+                      f"{u['red_switch_raw']:#010x} [{tag}]")
+            if u["myindex_readable"]:
+                idx = f"MYINDEX/GPCID {u['myindex_addr']:#010x}={u['myindex_raw']:#010x}"
+            else:
+                tag = _topo_unreadable_label(u["myindex_raw"]) or "UNREADABLE"
+                idx = (f"MYINDEX/GPCID {u['myindex_addr']:#010x}="
+                       f"{u['myindex_raw']:#010x} [{tag}]")
+            print(f"     GPC{u['gpc']}  {unit}  {rs}  {idx}")
+        readable_count = sum(1 for u in units if u["readable"])
+        full_tpcs = (sum(geom["widths"]) if geom is not None else 0)
+        if rep["status_active_tpcs"] is not None:
+            suffix = " (partial)" if rep["status_active_tpcs_partial"] else ""
+            active_str = f"{rep['status_active_tpcs']}/{full_tpcs}{suffix}"
+        else:
+            active_str = "n/a"
+        sum_str = (str(rep["gr_tpc_sum"]) if rep["gr_tpc_sum"] is not None
+                   else f"{rep['gr_tpc_sum_readable']} (partial)")
+        if (rep["gr_tpc_sum"] is not None and rep["status_active_tpcs"] is not None
+                and not rep["status_active_tpcs_partial"]):
+            cmp = "MATCH" if rep["gr_tpc_sum"] == rep["status_active_tpcs"] else "MISMATCH"
+        else:
+            cmp = "SKIPPED"
+        print(f"  GR_UNIT_TPC sum={sum_str} (readable {readable_count}/{len(units)} GPCs)  "
+              f"STATUS_OPT_TPC_GPC active={active_str} ({cmp})")
+
+    for w in rep["warnings"]:
+        print(f"  TOPO WARN: {w}")
+    for n in rep["notes"]:
+        print(f"  TOPO NOTE: {n}")
+    if not rep["warnings"]:
+        if not rep["notes"]:
+            print("  TOPO CHECK: GR/PTOP/ring/status GPC counts and "
+                  "GR-unit/status TPC counts consistent")
+        else:
+            print("  TOPO CHECK: no explicit conflict among readable fields "
+                  "(see notes for skipped checks)")
+
+
 def report(bar, tag="", devpath=None):
     boot0 = bar.rd(0x0)
     fam, regs = family_of(boot0)
@@ -2155,9 +2981,11 @@ def report(bar, tag="", devpath=None):
             print(f"  PMC_BOOT_0={boot0:#010x} [{state}] - device likely D3 / MEM decode off; nothing to diagnose")
         else:
             print(f"  PMC_BOOT_0={boot0:#010x} - NVIDIA-class unknown die; diagnosis-only pass (FEAT addresses unmapped)")
+            print_topology(bar, boot0, "unknown")
         return None
     if regs is None:
         print(f"  VERDICT: family recognized - FEAT addresses not mapped for this family (diagnosis only)")
+        print_topology(bar, boot0, fam)
         return None
     plm = bar.rd(regs["plm"])
     ss0 = bar.rd(regs["ss0"])
@@ -2568,11 +3396,6 @@ def report(bar, tag="", devpath=None):
             print(f"    {name:<9} {off:#010x} = {v:#010x} [{b}]")
         else:
             print(f"    {name:<9} {off:#010x} = {v:#010x} ltcnt={v & 0x1f}")
-    # GR topology anchor, every family (open-questions #19): byte3 = die GPC
-    # slots, byte0 = active GPC count - three-point calibrated (TU104 KO
-    # 06030005, TU106 2070 08040003, TU106 1e93 08040006). On Ampere it is
-    # the OQ#19 polarity discriminator (GA106 byte0 4 -> masks bit=off,
-    # 7 -> bit=on).
     # ga100-ff-tools cross round: IFF_RECORD row range + MAGIC_D dual bits.
     iff = bar.rd(0x0082_0050)
     b = badf_bucket(iff)
@@ -2591,10 +3414,9 @@ def report(bar, tag="", devpath=None):
         print(f"  MAGIC_D_BITS {0x0082_0520:#010x} = {magic:#010x} [{b}] (bit decode needs a plain word)")
     else:
         print(f"  MAGIC_D_BITS {0x0082_0520:#010x} = {magic:#010x} bit21(app08 target)={(magic >> 21) & 1} bit25(gen4 restriction)={(magic >> 25) & 1}")
-    gr = bar.rd(0x0040_9604)
-    print(f"  GR_TOPO_409604 0x00409604 = {gr:#010x}"
-          f" (byte3 GPC-slots {(gr >> 24) & 0xff} / byte0 active-GPC {gr & 0xff};"
-          " anchors 06030005/08040003/08040006)")
+    # Topology block replaces the old single-word GR_TOPO anchor print
+    # (anchors 06030005/08040003/08040006 remain in the decoded line).
+    print_topology(bar, boot0, fam)
     for i in range(0, len(PLM_SURVEY), 4):
         row = PLM_SURVEY[i:i+4]
         print("  " + "  ".join(f"{o:#09x}={bar.rd(o):#010x}" for o in row))

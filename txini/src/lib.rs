@@ -609,6 +609,18 @@ pub struct Resolved {
     /// Opt-in TPC lock-back selection (`tpc_lock` / `\tx-tpc-lock.txt`):
     /// explicit `GPCx.TPCy` positions to disable. Stored raw.
     pub tpc_lock: Option<String>,
+    /// Explicit experimental whole-GPC availability arm (`gpc_unlock` /
+    /// `\tx-gpc-unlock.txt`): `GPCx` for GPCs flagged disabled by
+    /// `STATUS_OPT_GPC`. Clears GPC-level availability latches only and
+    /// never touches TPC shadows; TPCs are enabled separately via
+    /// `tpc_unlock`. Stored raw; the loader validates it and treats it as a
+    /// separate, risky arm. Empty/bare key refused.
+    pub gpc_unlock: Option<String>,
+    /// Optional bounded PRI-ring re-enumeration sequence (`ring_enum` /
+    /// `\tx-ring-enum.txt`) issued after a `gpc_unlock` shadow edit.
+    /// Named tokens only (`gpc3`, `gpc3_notag`, `all3`, `start4`, `gpc5`,
+    /// `all5`); empty/bare key refused. Stored raw for the shared parser.
+    pub ring_enum: Option<String>,
     /// `Some` = armed; the WPR-geometry family (small/big).
     pub wpr: Option<Wpr>,
     // single-value arms
@@ -756,6 +768,8 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
         "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
+        "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
+        "ring_enum" => &["\\tx-ring-enum.txt"],
         "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
         "ignore_key" => &["\\tx-ignore-key.txt"],
         "input_reset" => &["\\input-reset.txt"],
@@ -1431,6 +1445,12 @@ pub fn resolve(
             }
             "tpc_lock" => {
                 r.tpc_lock = need_value(e, &mut errs).map(str::to_string);
+            }
+            "gpc_unlock" => {
+                r.gpc_unlock = need_value(e, &mut errs).map(str::to_string);
+            }
+            "ring_enum" => {
+                r.ring_enum = need_value(e, &mut errs).map(str::to_string);
             }
             "wpr" => {
                 r.wpr = enum_value(e, &["small", "big"], &mut errs).map(|s| match s {
@@ -2424,6 +2444,8 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         let r = resolve_ok("");
         assert_eq!(r.tpc_unlock, None);
         assert_eq!(r.tpc_lock, None);
+        assert_eq!(r.gpc_unlock, None);
+        assert_eq!(r.ring_enum, None);
 
         // Bare key / empty value => safe all-off default.
         assert_eq!(resolve_ok("tpc_unlock\n").tpc_unlock.as_deref(), Some("all-off"));
@@ -2441,9 +2463,21 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             Some("GPC1.TPC4")
         );
         assert!(!resolve_err("tpc_lock\n").is_empty());
+        assert_eq!(
+            resolve_ok("gpc_unlock = GPC0,GPC1\n").gpc_unlock.as_deref(),
+            Some("GPC0,GPC1")
+        );
+        assert!(!resolve_err("gpc_unlock\n").is_empty());
+        assert_eq!(
+            resolve_ok("ring_enum = gpc3,start4\n").ring_enum.as_deref(),
+            Some("gpc3,start4")
+        );
+        assert!(!resolve_err("ring_enum\n").is_empty());
 
         assert_eq!(markers_for("tpc_unlock"), &["\\tx-tpc-unlock.txt"]);
         assert_eq!(markers_for("tpc_lock"), &["\\tx-tpc-lock.txt"]);
+        assert_eq!(markers_for("gpc_unlock"), &["\\tx-gpc-unlock.txt"]);
+        assert_eq!(markers_for("ring_enum"), &["\\tx-ring-enum.txt"]);
 
         let mut w = StdVec::new();
         let mut set = |p: &str| p == "\\tx-tpc-unlock.txt";
@@ -2456,5 +2490,17 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         let errs = resolve(&entries("tpc_lock = GPC0.TPC0\n"), &mut set, &mut w)
             .expect_err("conflict");
         assert!(errs.iter().any(|e| e.contains("\\tx-tpc-lock.txt")));
+
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-gpc-unlock.txt";
+        let errs = resolve(&entries("gpc_unlock = GPC0\n"), &mut set, &mut w)
+            .expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-gpc-unlock.txt")));
+
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-ring-enum.txt";
+        let errs = resolve(&entries("ring_enum = gpc3\n"), &mut set, &mut w)
+            .expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-ring-enum.txt")));
     }
 }

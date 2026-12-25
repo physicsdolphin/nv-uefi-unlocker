@@ -719,39 +719,43 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     let tpc_edit_plan = {
         let unlock = config::tpc_unlock_bytes();
         let lock = config::tpc_lock_bytes();
-        match (unlock, lock) {
-            (Err(()), _) | (_, Err(())) => {
-                info!("TPC-EDIT: REFUSED - a TPC unlock/lock marker is present but unreadable; zero writes, card skipped");
+        let gpc_unlock = config::gpc_unlock_bytes();
+        let ring_enum = config::ring_enum_bytes();
+        match (unlock, lock, gpc_unlock, ring_enum) {
+            (Err(()), _, _, _) | (_, Err(()), _, _) | (_, _, Err(()), _) | (_, _, _, Err(())) => {
+                info!("TPC-EDIT: REFUSED - a TPC/GPC/ring marker is present but unreadable; zero writes, card skipped");
                 return CardOutcome::NotAttempted;
             }
-            (Ok(None), Ok(None)) => None,
-            (Ok(unlock), Ok(lock)) => {
-                let cfg = match cmp_fuse_core::parse_tpc_edit_config(
+            (Ok(None), Ok(None), Ok(None), Ok(None)) => None,
+            (Ok(unlock), Ok(lock), Ok(gpc_unlock), Ok(ring_enum)) => {
+                let cfg = match cmp_fuse_core::parse_tpc_edit_config_with_gpc_ring(
                     unlock.as_deref(),
                     lock.as_deref(),
+                    gpc_unlock.as_deref(),
+                    ring_enum.as_deref(),
                 ) {
                     Ok(c) => c,
                     Err(e) => {
                         info!(
-                            "TPC-EDIT: REFUSED - invalid TPC unlock/lock config ({e:?}); unlock accepts all-off | all-off-def | all | GPCx.TPCy list, lock accepts GPCx.TPCy list; zero writes, card skipped"
+                            "TPC-EDIT: REFUSED - invalid TPC/GPC/ring unlock config ({e:?}); unlock accepts all-off | all-off-def | all | GPCx.TPCy list, lock accepts GPCx.TPCy list, gpc_unlock accepts explicit GPCx list (experimental pure GPC availability; never writes TPC shadows; target must be STATUS_OPT_GPC-disabled), ring_enum accepts named tokens gpc3|gpc3_notag|all3|start4|all4|gpc5|all5 (requires gpc_unlock on Turing); zero writes, card skipped"
                         );
                         return CardOutcome::NotAttempted;
                     }
                 };
                 if tpc_probe_plan.is_some() {
-                    info!("TPC-EDIT: REFUSED - \\tx-tpc-probe.txt and TPC unlock/lock config are mutually exclusive; zero writes, card skipped");
+                    info!("TPC-EDIT: REFUSED - \\tx-tpc-probe.txt and TPC/GPC unlock config are mutually exclusive; zero writes, card skipped");
                     return CardOutcome::NotAttempted;
                 }
                 if cmp_fuse_plan.is_some() {
-                    info!("TPC-EDIT: REFUSED - cmp_gen3 and TPC unlock/lock config are mutually exclusive; zero writes, card skipped");
+                    info!("TPC-EDIT: REFUSED - cmp_gen3 and TPC/GPC unlock config are mutually exclusive; zero writes, card skipped");
                     return CardOutcome::NotAttempted;
                 }
                 if !cfg!(feature = "tx") {
-                    info!("TPC-EDIT: REFUSED - TPC unlock/lock requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
+                    info!("TPC-EDIT: REFUSED - TPC/GPC unlock requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
                     return CardOutcome::NotAttempted;
                 }
                 info!(
-                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0)",
+                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] gpc=[{},{},{},{},{},{}] ring_steps={} ring_cmds=[{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is experimental pure GPC availability: clears GPC-level disable/CP/DEFECTIVE/CTRL only and never writes TPC shadows - combine with tpc_unlock to enable TPCs; requires STATUS_OPT_GPC + topology latches to match or the stage fails/restores; ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0)",
                     g.device_id,
                     cfg.auto.map(|a| a.label()),
                     cfg.unlock[0],
@@ -765,7 +769,18 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     cfg.lock[2],
                     cfg.lock[3],
                     cfg.lock[4],
-                    cfg.lock[5]
+                    cfg.lock[5],
+                    cfg.gpc_unlock[0],
+                    cfg.gpc_unlock[1],
+                    cfg.gpc_unlock[2],
+                    cfg.gpc_unlock[3],
+                    cfg.gpc_unlock[4],
+                    cfg.gpc_unlock[5],
+                    cfg.ring_enum.count,
+                    cfg.ring_enum.commands[0],
+                    cfg.ring_enum.commands[1],
+                    cfg.ring_enum.commands[2],
+                    cfg.ring_enum.commands[3]
                 );
                 Some(cmp_fuse_core::TpcEditOptions { config: cfg })
             }

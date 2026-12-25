@@ -8107,6 +8107,1249 @@ fn print_turing_pipeline_check(
     print_rebar_check(drv, g);
 }
 
+// ---------------------------------------------------------------- topology diagnostics
+// Read-only GR / PTOP / PRI-ringmaster topology decode (whole-GPC adjudication).
+// Field definitions:
+//   - GR_TOPO 0x00409604 = envytools gf100_hub_ctxctl UNITS:
+//       bits[4:0] GPC_COUNT, bits[20:16] ROP_COUNT. byte3 is the FBIO slot
+//       count (bus/32, field-calibrated), byte1 is raw/unknown (normally 0).
+//   - GR GPC unit 0x00502608 + 0x8000*g = gf100_gpc_ctxctl UNITS (GA100
+//       offset +0x2608): bits[4:0] TPC_COUNT, bits[20:16] UNK_ZCULL_COUNT
+//       (labeled raw/unknown here; nvgpu GR init reads it as record +4).
+//   - Per-GPC window (P0 GPC0 power/routing probe, read-only):
+//       +0x0c = 0x00502614 + 0x8000*g gf100_gpc_ctxctl RED_SWITCH
+//         (PAUSE_GPC bit1, POWER_GPC bit5, ENABLE_GPC bit9, UNK11 bit11);
+//       +0x10 = 0x00502618 + 0x8000*g MYINDEX/GPCID (envytools MYINDEX,
+//         ctxctl intro: "GPCID - the id of containing GPC").
+//   - PRI ringmaster 0x0012xxxx: field decode follows the nvgpu hwref
+//       PRI ringmaster definitions (RING_ENUM_*, RING_COMMAND, RING_DEBUG,
+//       GPC_RS_MAP, etc.). Every word is bucket-checked before decoding.
+const GR_TOPO_UNITS: u32 = 0x0040_9604;
+const PTOP_SCAL_NUM_GPCS: u32 = 0x0002_2430;
+const PTOP_SCAL_TPC_GPC: u32 = 0x0002_2434;
+const GR_GPC_UNIT_BASE: u32 = 0x0050_2608;
+const GR_GPC_RED_SWITCH_BASE: u32 = 0x0050_2614;
+const GR_GPC_MYINDEX_BASE: u32 = 0x0050_2618;
+const GR_GPC_UNIT_STRIDE: u32 = 0x0000_8000;
+
+const TURING_STATUS_OPT_GPC: u32 = 0x0002_1c1c;
+const TURING_STATUS_OPT_TPC_GPC0: u32 = 0x0002_1c38;
+const TURING_OPT_GPC_DISABLE: u32 = 0x0002_0350;
+const TURING_OPT_GPC_DEFECTIVE: u32 = 0x0002_05c4;
+const AMPADA_STATUS_OPT_GPC: u32 = 0x0082_0c1c;
+
+const RING_COMMAND: u32 = 0x0012_004c;
+const RING_START_RESULTS: u32 = 0x0012_0050;
+const RING_INTERRUPT_STATUS0: u32 = 0x0012_0058;
+const RING_INTERRUPT_STATUS1: u32 = 0x0012_005c;
+const RING_GLOBAL_CTL: u32 = 0x0012_0060;
+const RING_DEBUG: u32 = 0x0012_0068;
+const RING_ENUM_LTC: u32 = 0x0012_006c;
+const RING_ENUM_SYS: u32 = 0x0012_0070;
+const RING_ENUM_FBP: u32 = 0x0012_0074;
+const RING_ENUM_GPC: u32 = 0x0012_0078;
+const RING_RESET_PLM: u32 = 0x0012_00a0;
+const RING_PRIV_LEVEL_MASK: u32 = 0x0012_00a4;
+const GPC_RS_MAP_BASE: u32 = 0x0012_00c0;
+const GPC_RS_MAP_COUNT: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TopoFamily {
+    Turing,
+    AmpAda,
+    Unknown,
+}
+
+impl TopoFamily {
+    fn label(self) -> &'static str {
+        match self {
+            TopoFamily::Turing => "turing",
+            TopoFamily::AmpAda => "ampere/ada/blackwell",
+            TopoFamily::Unknown => "unmapped",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TopoGeometry {
+    label: String,
+    widths: Vec<u8>,
+    full_gpcs: usize,
+    source: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TopoGrUnit {
+    gpc: usize,
+    addr: u32,
+    raw: u32,
+    readable: bool,
+    tpc_count: Option<u32>,
+    word4: Option<u32>,
+    /// Per-GPC window P0 probe: RED_SWITCH and MYINDEX/GPCID.
+    red_switch_addr: u32,
+    red_switch_raw: u32,
+    red_switch_readable: bool,
+    pause_gpc: Option<bool>,
+    power_gpc: Option<bool>,
+    enable_gpc: Option<bool>,
+    myindex_addr: u32,
+    myindex_raw: u32,
+    myindex_readable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TopoRingWords {
+    command: u32,
+    start_results: u32,
+    intr0: u32,
+    intr1: u32,
+    global_ctl: u32,
+    debug: u32,
+    enum_ltc: u32,
+    enum_sys: u32,
+    enum_fbp: u32,
+    enum_gpc: u32,
+    reset_plm: u32,
+    priv_level_mask: u32,
+    gpc_rs_map: Vec<u32>,
+}
+
+impl TopoRingWords {
+    fn read(rd: &dyn Fn(u32) -> u32) -> Self {
+        let mut gpc_rs_map = Vec::with_capacity(GPC_RS_MAP_COUNT);
+        for i in 0..GPC_RS_MAP_COUNT {
+            gpc_rs_map.push(rd(GPC_RS_MAP_BASE + 4 * i as u32));
+        }
+        Self {
+            command: rd(RING_COMMAND),
+            start_results: rd(RING_START_RESULTS),
+            intr0: rd(RING_INTERRUPT_STATUS0),
+            intr1: rd(RING_INTERRUPT_STATUS1),
+            global_ctl: rd(RING_GLOBAL_CTL),
+            debug: rd(RING_DEBUG),
+            enum_ltc: rd(RING_ENUM_LTC),
+            enum_sys: rd(RING_ENUM_SYS),
+            enum_fbp: rd(RING_ENUM_FBP),
+            enum_gpc: rd(RING_ENUM_GPC),
+            reset_plm: rd(RING_RESET_PLM),
+            priv_level_mask: rd(RING_PRIV_LEVEL_MASK),
+            gpc_rs_map,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TopologyReport {
+    boot0: u32,
+    die_id: u32,
+    family: TopoFamily,
+    geometry: Option<TopoGeometry>,
+    ptop_gpc_raw: u32,
+    ptop_gpc: Option<u32>,
+    ptop_tpc_raw: u32,
+    ptop_tpc: Option<u32>,
+    gr_raw: u32,
+    gr_gpc_count: Option<u32>,
+    gr_rop_partitions: Option<u32>,
+    gr_fbio_slots: Option<u32>,
+    gr_byte1: Option<u32>,
+    status_gpc_addr: Option<u32>,
+    status_gpc_raw: u32,
+    status_gpc_readable: bool,
+    status_disabled_mask: Option<u32>,
+    status_active_mask: Option<u32>,
+    status_ignored_bits: Option<u32>,
+    expected_active_gpc: Option<u32>,
+    opt_gpc_disable_addr: Option<u32>,
+    opt_gpc_disable_raw: u32,
+    opt_gpc_defective_addr: Option<u32>,
+    opt_gpc_defective_raw: u32,
+    gr_units: Vec<TopoGrUnit>,
+    gr_tpc_sum_readable: u32,
+    gr_tpc_sum: Option<u32>,
+    status_active_tpcs: Option<u32>,
+    status_active_tpcs_partial: bool,
+    ring: TopoRingWords,
+    warnings: Vec<String>,
+    notes: Vec<String>,
+}
+
+/// Readable word: not badf poison and not the all-ones teardown/fill value.
+fn topo_plain_readable(v: u32) -> bool {
+    badf_bucket(v).is_none() && v != 0xFFFF_FFFF
+}
+
+fn topo_unreadable_label(v: u32) -> Option<&'static str> {
+    if let Some(b) = badf_bucket(v) {
+        return Some(b);
+    }
+    if v == 0xFFFF_FFFF {
+        return Some("ALL_ONES_UNREADABLE");
+    }
+    None
+}
+
+fn topo_word_fmt(v: u32) -> String {
+    match topo_unreadable_label(v) {
+        Some(tag) => format!("{} [{}]", hx32(v), red(tag)),
+        None => hx32(v),
+    }
+}
+
+fn topology_family(boot0: u32, fam: &str) -> TopoFamily {
+    if let Some(d) = die_by_boot0(boot0) {
+        return match d.family {
+            DieFamily::Turing => TopoFamily::Turing,
+            DieFamily::Ampere | DieFamily::Ada => TopoFamily::AmpAda,
+        };
+    }
+    if fam == "turing" {
+        TopoFamily::Turing
+    } else if fam == "ampere" || fam == "ada" || fam.starts_with("blackwell") {
+        TopoFamily::AmpAda
+    } else {
+        TopoFamily::Unknown
+    }
+}
+
+/// Known die table first (reuses die_by_boot0); otherwise a sane PTOP
+/// topology (0x22430 GPC count / 0x22434 TPC/GPC) as a conservative uniform
+/// fallback. Unknown + unreadable PTOP returns None (never assume 8x6 here).
+fn topology_geometry(
+    boot0: u32,
+    ptop_gpc: Option<u32>,
+    ptop_tpc: Option<u32>,
+) -> Option<TopoGeometry> {
+    if let Some(d) = die_by_boot0(boot0) {
+        return Some(TopoGeometry {
+            label: d.name.to_string(),
+            widths: d.widths.to_vec(),
+            full_gpcs: d.gpcs(),
+            source: "die table",
+        });
+    }
+    let (g, t) = (ptop_gpc?, ptop_tpc?);
+    if !(1..=16).contains(&g) || !(1..=8).contains(&t) {
+        return None;
+    }
+    Some(TopoGeometry {
+        label: format!("die-0x{:03x}", (boot0 >> 20) & 0xfff),
+        widths: vec![t as u8; g as usize],
+        full_gpcs: g as usize,
+        source: "PTOP",
+    })
+}
+
+fn ring_cmd_name(cmd: u32) -> &'static str {
+    match cmd {
+        0 => "NO_CMD",
+        1 => "START_RING",
+        2 => "ACK_INTERRUPT",
+        3 => "ENUMERATE_STATIONS",
+        4 => "ENUMERATE_AND_START_RING",
+        5 => "NO_TAG_ENUMERATE_AND_START_RING",
+        _ => "UNKNOWN",
+    }
+}
+
+fn ring_bc_grp_name(group: u32) -> &'static str {
+    match group {
+        0 => "ALL",
+        1 => "GPC",
+        2 => "FBP",
+        3 => "SYS",
+        4 => "L2",
+        6 => "SYSC",
+        8 => "NO_TAG_ALL",
+        9 => "NO_TAG_GPC",
+        10 => "NO_TAG_FBP",
+        11 => "NO_TAG_SYS",
+        12 => "NO_TAG_L2",
+        14 => "NO_TAG_SYSC",
+        _ => "UNKNOWN",
+    }
+}
+
+fn ring_intr0_fault_names(v: u32) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for (bit, name) in [
+        (0u32, "RING_START_CONN_FAULT"),
+        (1, "DISCONNECT_FAULT"),
+        (2, "OVERFLOW_FAULT"),
+        (3, "RING_ENUMERATION_FAULT"),
+        (4, "GPC_RS_MAP_CONFIG_FAULT"),
+        (8, "GBL_WRITE_ERROR_SYS"),
+        (10, "GBL_WRITE_ERROR_SYSC"),
+    ] {
+        if (v >> bit) & 1 != 0 {
+            out.push(name);
+        }
+    }
+    if (v >> 16) & 0xffff != 0 {
+        out.push("GBL_WRITE_ERROR_FBP");
+    }
+    out
+}
+
+fn decode_ring_intr0(v: u32) -> String {
+    let mut parts: Vec<String> = ring_intr0_fault_names(v)
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect();
+    let fbp = (v >> 16) & 0xffff;
+    if fbp != 0 {
+        parts.push(format!("GBL_WRITE_ERROR_FBP=0x{fbp:04x}"));
+    }
+    let other = v & !0xffff_051f;
+    if other != 0 {
+        parts.push(format!("other=0x{other:08x} raw"));
+    }
+    if parts.is_empty() {
+        "faults=none".to_string()
+    } else {
+        format!("faults=[{}]", parts.join(","))
+    }
+}
+
+fn ring_gpc_bits(mask: u32) -> String {
+    let bits: Vec<String> = (0..32)
+        .filter(|b| (mask >> b) & 1 != 0)
+        .map(|b| b.to_string())
+        .collect();
+    if bits.is_empty() {
+        "none".to_string()
+    } else {
+        format!("[{}]", bits.join(","))
+    }
+}
+
+fn decode_ring_plm_fields(v: u32) -> String {
+    format!(
+        "read_prot=0x{:x} write_prot=0x{:x} rd_viol={} wr_viol={} src_rd_ctrl={} src_wr_ctrl={} src_en=0x{:05x}",
+        v & 0xf,
+        (v >> 4) & 0xf,
+        (v >> 8) & 1,
+        (v >> 9) & 1,
+        (v >> 10) & 1,
+        (v >> 11) & 1,
+        (v >> 12) & 0xfffff
+    )
+}
+
+fn decode_ring_debug(v: u32) -> String {
+    let map_status = v & 0xfff;
+    let state = (v >> 28) & 0x7;
+    let timeout = (v >> 24) & 0xf;
+    let other = v & !0x7f00_0fff;
+    let mut out = format!("gpc_rs_map_status=0x{map_status:03x}");
+    if map_status == 0 {
+        out.push_str(" (INVALID)");
+    }
+    out.push_str(&format!(" rs_map_state={state}"));
+    if state == 0 {
+        out.push_str(" (INVALID)");
+    } else {
+        out.push_str(" (raw)");
+    }
+    out.push_str(&format!(" rs_map_timeout={timeout}"));
+    if other != 0 {
+        out.push_str(&format!(" other=0x{other:08x} raw"));
+    }
+    out
+}
+
+fn decode_gpc_red_switch(v: u32) -> String {
+    let pause = (v >> 1) & 1;
+    let power = (v >> 5) & 1;
+    let enable = (v >> 9) & 1;
+    let unk11 = (v >> 11) & 1;
+    let known = (1u32 << 1) | (1u32 << 5) | (1u32 << 9) | (1u32 << 11);
+    let other = v & !known;
+    let mut out = format!("PAUSE_GPC={pause} POWER_GPC={power} ENABLE_GPC={enable}");
+    if unk11 != 0 {
+        out.push_str(&format!(" UNK11={unk11}"));
+    }
+    if other != 0 {
+        out.push_str(&format!(" other=0x{other:08x} raw"));
+    }
+    out
+}
+
+fn decode_gpc_rs_map_entry(v: u32) -> String {
+    let smc_en = (v >> 31) & 1;
+    let engine_id_b8 = (v >> 8) & 1;
+    let local_cluster = v & 0xf;
+    let other = v & !((1u32 << 31) | (1u32 << 8) | 0xf);
+    format!(
+        "smc_en={smc_en} smc_engine_id_b8={engine_id_b8} local_cluster={local_cluster} other=0x{other:08x} raw"
+    )
+}
+
+fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyReport {
+    let die_id = (boot0 >> 20) & 0xfff;
+    let family = topology_family(boot0, fam);
+
+    let ptop_gpc_raw = rd(PTOP_SCAL_NUM_GPCS);
+    let ptop_tpc_raw = rd(PTOP_SCAL_TPC_GPC);
+    let ptop_gpc = if topo_plain_readable(ptop_gpc_raw) {
+        let n = ptop_gpc_raw & 0x1f;
+        if (1..=16).contains(&n) { Some(n) } else { None }
+    } else {
+        None
+    };
+    let ptop_tpc = if topo_plain_readable(ptop_tpc_raw) {
+        let n = ptop_tpc_raw & 0x1f;
+        if (1..=8).contains(&n) { Some(n) } else { None }
+    } else {
+        None
+    };
+    let geometry = topology_geometry(boot0, ptop_gpc, ptop_tpc);
+
+    let gr_raw = rd(GR_TOPO_UNITS);
+    let gr_readable = topo_plain_readable(gr_raw);
+    let gr_gpc_count = gr_readable.then(|| gr_raw & 0x1f);
+    let gr_rop_partitions = gr_readable.then(|| (gr_raw >> 16) & 0x1f);
+    let gr_fbio_slots = gr_readable.then(|| (gr_raw >> 24) & 0xff);
+    let gr_byte1 = gr_readable.then(|| (gr_raw >> 8) & 0xff);
+
+    let (status_gpc_addr, status_tpc_base, opt_gpc_disable_addr, opt_gpc_defective_addr) =
+        match family {
+            TopoFamily::Turing => (
+                Some(TURING_STATUS_OPT_GPC),
+                Some(TURING_STATUS_OPT_TPC_GPC0),
+                Some(TURING_OPT_GPC_DISABLE),
+                Some(TURING_OPT_GPC_DEFECTIVE),
+            ),
+            TopoFamily::AmpAda => (
+                Some(AMPADA_STATUS_OPT_GPC),
+                Some(TPC_STATUS_BASE),
+                Some(OPT_GPC_DISABLE),
+                Some(OPT_GPC_DEFECTIVE),
+            ),
+            TopoFamily::Unknown => (None, None, None, None),
+        };
+
+    let status_gpc_raw = status_gpc_addr.map_or(0, |a| rd(a));
+    let status_gpc_readable =
+        status_gpc_addr.is_some() && topo_plain_readable(status_gpc_raw);
+    let opt_gpc_disable_raw = opt_gpc_disable_addr.map_or(0, |a| rd(a));
+    let opt_gpc_defective_raw = opt_gpc_defective_addr.map_or(0, |a| rd(a));
+
+    let mut status_disabled_mask = None;
+    let mut status_active_mask = None;
+    let mut status_ignored_bits = None;
+    let mut expected_active_gpc = None;
+    if status_gpc_readable {
+        if let Some(geom) = &geometry {
+            let full = geom.full_gpcs as u32;
+            let limit = if full >= 32 {
+                u32::MAX
+            } else if full == 0 {
+                0
+            } else {
+                (1u32 << full) - 1
+            };
+            let disabled = status_gpc_raw & limit;
+            let active = limit & !disabled;
+            status_disabled_mask = Some(disabled);
+            status_active_mask = Some(active);
+            let ignored = status_gpc_raw & !limit;
+            if ignored != 0 {
+                status_ignored_bits = Some(ignored);
+            }
+            expected_active_gpc = Some(active.count_ones());
+        }
+    }
+
+    let mut gr_units = Vec::new();
+    let mut gr_tpc_sum_readable = 0u32;
+    let mut gr_tpc_partial = false;
+    let mut status_active_tpcs = None;
+    let mut status_active_tpcs_partial = false;
+    let mut status_active_per_gpc: Vec<Option<u32>> = Vec::new();
+
+    if let Some(geom) = &geometry {
+        for g in 0..geom.full_gpcs {
+            let addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g as u32;
+            let raw = rd(addr);
+            let readable = topo_plain_readable(raw);
+            let (tpc_count, word4) = if readable {
+                (Some(raw & 0x1f), Some((raw >> 16) & 0x1f))
+            } else {
+                (None, None)
+            };
+            if let Some(t) = tpc_count {
+                gr_tpc_sum_readable += t;
+            } else {
+                gr_tpc_partial = true;
+            }
+            let red_switch_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g as u32;
+            let red_switch_raw = rd(red_switch_addr);
+            let red_switch_readable = topo_plain_readable(red_switch_raw);
+            let (pause_gpc, power_gpc, enable_gpc) = if red_switch_readable {
+                (
+                    Some((red_switch_raw >> 1) & 1 != 0),
+                    Some((red_switch_raw >> 5) & 1 != 0),
+                    Some((red_switch_raw >> 9) & 1 != 0),
+                )
+            } else {
+                (None, None, None)
+            };
+            let myindex_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g as u32;
+            let myindex_raw = rd(myindex_addr);
+            let myindex_readable = topo_plain_readable(myindex_raw);
+            gr_units.push(TopoGrUnit {
+                gpc: g,
+                addr,
+                raw,
+                readable,
+                tpc_count,
+                word4,
+                red_switch_addr,
+                red_switch_raw,
+                red_switch_readable,
+                pause_gpc,
+                power_gpc,
+                enable_gpc,
+                myindex_addr,
+                myindex_raw,
+                myindex_readable,
+            });
+        }
+        if let Some(tpc_base) = status_tpc_base {
+            if status_gpc_readable {
+                let mut total = 0u32;
+                let mut partial = false;
+                for (g, &w) in geom.widths.iter().enumerate() {
+                    let width = w as u32;
+                    if width == 0 {
+                        status_active_per_gpc.push(Some(0));
+                        continue;
+                    }
+                    let gpc_disabled = status_disabled_mask
+                        .map_or(false, |m| (m >> g) & 1 != 0);
+                    if gpc_disabled {
+                        status_active_per_gpc.push(Some(0));
+                        continue;
+                    }
+                    let raw = rd(tpc_base + 4 * g as u32);
+                    if !topo_plain_readable(raw) {
+                        status_active_per_gpc.push(None);
+                        partial = true;
+                        continue;
+                    }
+                    let mask = if width >= 32 {
+                        u32::MAX
+                    } else {
+                        (1u32 << width) - 1
+                    };
+                    let off = (raw & mask).count_ones();
+                    let active = width.saturating_sub(off);
+                    total += active;
+                    status_active_per_gpc.push(Some(active));
+                }
+                status_active_tpcs = Some(total);
+                status_active_tpcs_partial = partial;
+            }
+        }
+    }
+    let gr_tpc_sum = if !gr_units.is_empty() && !gr_tpc_partial {
+        Some(gr_tpc_sum_readable)
+    } else {
+        None
+    };
+
+    let ring = TopoRingWords::read(rd);
+    let ring_gpc = if topo_plain_readable(ring.enum_gpc) {
+        Some(ring.enum_gpc & 0x1f)
+    } else {
+        None
+    };
+
+    let mut warnings = Vec::new();
+    let mut notes = Vec::new();
+
+    if status_gpc_addr.is_none() {
+        notes.push(format!(
+            "STATUS_OPT_GPC address not mapped for family {}; active GPC/TPC count from status unavailable",
+            family.label()
+        ));
+    } else if !status_gpc_readable {
+        let addr = status_gpc_addr.unwrap();
+        let tag = topo_unreadable_label(status_gpc_raw).unwrap_or("UNREADABLE");
+        notes.push(format!(
+            "STATUS_OPT_GPC 0x{addr:08x} unreadable [{tag}]; active GPC/TPC count from status unavailable"
+        ));
+    }
+    if ptop_gpc.is_none() {
+        let tag = topo_unreadable_label(ptop_gpc_raw).unwrap_or("IMPLAUSIBLE");
+        notes.push(format!(
+            "PTOP 0x00022430 raw=0x{:08x} [{tag}]; full-die GPC count unavailable",
+            ptop_gpc_raw
+        ));
+    }
+    if !gr_readable {
+        let tag = topo_unreadable_label(gr_raw).unwrap_or("UNREADABLE");
+        notes.push(format!(
+            "GR_TOPO 0x00409604 unreadable [{tag}]; GR gpc_count/rop decode skipped"
+        ));
+    }
+    if geometry.is_none() {
+        notes.push(format!(
+            "die layout unknown (PMC_BOOT_0=0x{boot0:08x} die=0x{die_id:03x}); GR unit TPC scan skipped (conservative)"
+        ));
+    }
+    if let Some(geom) = &geometry {
+        if geom.source == "die table" {
+            if let Some(ptop) = ptop_gpc {
+                if ptop as usize != geom.full_gpcs {
+                    notes.push(format!(
+                        "PTOP full-die GPC count={ptop} differs from die-table layout {} ({} GPC slots)",
+                        geom.label, geom.full_gpcs
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(gr_gpc) = gr_gpc_count {
+        if gr_gpc == 0 {
+            warnings.push("GR gpc_count=0 (no active GPC reported)".to_string());
+        }
+        if let Some(ptop) = ptop_gpc {
+            if gr_gpc != ptop {
+                warnings.push(format!(
+                    "GR gpc_count={gr_gpc} != PTOP full-die GPC count (0x22430)={ptop}"
+                ));
+            }
+        }
+        if let Some(rg) = ring_gpc {
+            if gr_gpc != rg {
+                warnings.push(format!(
+                    "GR gpc_count={gr_gpc} != RING_ENUM_GPC (0x120078)={rg}"
+                ));
+            }
+        }
+        if let Some(active) = expected_active_gpc {
+            if gr_gpc != active {
+                let full = geometry.as_ref().map_or(0, |g| g.full_gpcs);
+                warnings.push(format!(
+                    "GR gpc_count={gr_gpc} != STATUS_OPT_GPC active GPC count={active}/{full}"
+                ));
+            }
+        }
+    }
+    if let Some(rg) = ring_gpc {
+        if let Some(active) = expected_active_gpc {
+            if rg != active {
+                let full = geometry.as_ref().map_or(0, |g| g.full_gpcs);
+                warnings.push(format!(
+                    "RING_ENUM_GPC (0x120078)={rg} != STATUS_OPT_GPC active GPC count={active}/{full}"
+                ));
+            }
+        }
+        if let Some(ptop) = ptop_gpc {
+            if rg != ptop && gr_gpc_count.map_or(true, |g| g != rg) {
+                warnings.push(format!(
+                    "RING_ENUM_GPC (0x120078)={rg} != PTOP full-die GPC count (0x22430)={ptop}"
+                ));
+            }
+        }
+    }
+    if let (Some(gr_gpc), Some(rg)) = (gr_gpc_count, ring_gpc) {
+        if gr_gpc == rg {
+            if let Some(active) = expected_active_gpc {
+                if gr_gpc != active {
+                    notes.push(format!(
+                        "GR gpc_count={gr_gpc} and RING_ENUM_GPC={rg} agree, but both differ from STATUS_OPT_GPC active GPC count={active}"
+                    ));
+                }
+            }
+        }
+    }
+    if let (Some(gr_gpc), Some(active), Some(geom)) = (
+        gr_gpc_count,
+        expected_active_gpc,
+        geometry.as_ref(),
+    ) {
+        if gr_gpc == active {
+            if let Some(ptop) = ptop_gpc {
+                if active < ptop {
+                    notes.push(format!(
+                        "GR gpc_count={active} matches STATUS_OPT_GPC active GPC count={active}/{} (disabled mask 0x{:x}); below PTOP full-die GPC count={ptop} as expected for disabled GPC slots",
+                        geom.full_gpcs,
+                        status_disabled_mask.unwrap_or(0)
+                    ));
+                }
+            }
+        }
+    }
+
+    if !gr_units.is_empty() {
+        for u in &gr_units {
+            if !u.readable {
+                let tag = topo_unreadable_label(u.raw).unwrap_or("UNREADABLE");
+                warnings.push(format!(
+                    "GPC{} UNITS 0x{:08x} unreadable [{}]",
+                    u.gpc, u.addr, tag
+                ));
+            }
+            if !u.red_switch_readable {
+                let tag = topo_unreadable_label(u.red_switch_raw).unwrap_or("UNREADABLE");
+                warnings.push(format!(
+                    "GPC{} RED_SWITCH 0x{:08x} unreadable [{}]",
+                    u.gpc, u.red_switch_addr, tag
+                ));
+            } else {
+                let pause = u.pause_gpc.unwrap_or(false);
+                let power = u.power_gpc.unwrap_or(false);
+                let enable = u.enable_gpc.unwrap_or(false);
+                if !power || !enable {
+                    warnings.push(format!(
+                        "GPC{} RED_SWITCH 0x{:08x}=0x{:08x} PAUSE_GPC={} POWER_GPC={} ENABLE_GPC={} (not powered/enabled)",
+                        u.gpc,
+                        u.red_switch_addr,
+                        u.red_switch_raw,
+                        pause as u8,
+                        power as u8,
+                        enable as u8
+                    ));
+                }
+                if pause {
+                    warnings.push(format!(
+                        "GPC{} RED_SWITCH 0x{:08x}=0x{:08x} PAUSE_GPC=1 (paused)",
+                        u.gpc, u.red_switch_addr, u.red_switch_raw
+                    ));
+                }
+            }
+            if !u.myindex_readable {
+                let tag = topo_unreadable_label(u.myindex_raw).unwrap_or("UNREADABLE");
+                warnings.push(format!(
+                    "GPC{} MYINDEX/GPCID 0x{:08x} unreadable [{}]",
+                    u.gpc, u.myindex_addr, tag
+                ));
+            }
+        }
+        let mut zero_gpcs = Vec::new();
+        for u in &gr_units {
+            if let Some(t) = u.tpc_count {
+                if t == 0 {
+                    zero_gpcs.push(u.gpc);
+                    let disabled = status_disabled_mask
+                        .map_or(false, |m| (m >> u.gpc) & 1 != 0);
+                    warnings.push(format!(
+                        "GR unit GPC{} TPC_COUNT=0 (raw=0x{:08x}) [GPC {} in STATUS_OPT_GPC]",
+                        u.gpc,
+                        u.raw,
+                        if disabled { "disabled" } else { "not marked disabled" }
+                    ));
+                }
+            }
+        }
+        if zero_gpcs.len() == gr_units.len() {
+            warnings.push(format!(
+                "all {} GR GPC units report TPC_COUNT=0",
+                gr_units.len()
+            ));
+        }
+        if gr_tpc_partial {
+            let unread = gr_units.iter().filter(|u| !u.readable).count();
+            notes.push(format!(
+                "{unread} GR unit word(s) unreadable; GR TPC sum is partial and sum mismatch check skipped"
+            ));
+        }
+        if let (Some(sum), Some(status_tpcs)) = (gr_tpc_sum, status_active_tpcs) {
+            if !status_active_tpcs_partial {
+                if sum != status_tpcs {
+                    warnings.push(format!(
+                        "GR unit TPC sum={sum} != STATUS_OPT_TPC_GPC active TPC count={status_tpcs} (GPC disable mask applied)"
+                    ));
+                }
+            } else {
+                notes.push(format!(
+                    "STATUS_OPT_TPC_GPC active TPC count is partial; GR unit TPC sum={sum} comparison skipped"
+                ));
+            }
+        } else if status_active_tpcs.is_none() && status_gpc_readable {
+            notes.push(
+                "STATUS_OPT_TPC_GPC active TPC count unavailable; GR unit TPC sum comparison skipped"
+                    .to_string(),
+            );
+        }
+        for u in &gr_units {
+            if let (Some(gt), Some(Some(st))) =
+                (u.tpc_count, status_active_per_gpc.get(u.gpc))
+            {
+                if gt != *st {
+                    warnings.push(format!(
+                        "GR unit GPC{} TPC_COUNT={gt} != STATUS_OPT_TPC_GPC active={st}",
+                        u.gpc
+                    ));
+                }
+            }
+        }
+    }
+
+    if topo_plain_readable(ring.global_ctl) && (ring.global_ctl & 1) != 0 {
+        warnings.push("RING_GLOBAL_CTL (0x120060) ring_reset=1 (ASSERTED)".to_string());
+    }
+    if topo_plain_readable(ring.start_results) && (ring.start_results & 1) == 0 {
+        warnings.push("RING_START_RESULTS (0x120050) connectivity=0 (FAIL)".to_string());
+    }
+    if topo_plain_readable(ring.intr0) {
+        let faults = ring_intr0_fault_names(ring.intr0);
+        if !faults.is_empty() {
+            warnings.push(format!(
+                "RING_INTERRUPT_STATUS0 (0x120058) faults set: {}",
+                faults.join(",")
+            ));
+        }
+    }
+    if topo_plain_readable(ring.intr1) && ring.intr1 != 0 {
+        warnings.push(format!(
+            "RING_INTERRUPT_STATUS1 (0x12005c) GBL_WRITE_ERROR_GPC=0x{:08x}",
+            ring.intr1
+        ));
+    }
+
+    TopologyReport {
+        boot0,
+        die_id,
+        family,
+        geometry,
+        ptop_gpc_raw,
+        ptop_gpc,
+        ptop_tpc_raw,
+        ptop_tpc,
+        gr_raw,
+        gr_gpc_count,
+        gr_rop_partitions,
+        gr_fbio_slots,
+        gr_byte1,
+        status_gpc_addr,
+        status_gpc_raw,
+        status_gpc_readable,
+        status_disabled_mask,
+        status_active_mask,
+        status_ignored_bits,
+        expected_active_gpc,
+        opt_gpc_disable_addr,
+        opt_gpc_disable_raw,
+        opt_gpc_defective_addr,
+        opt_gpc_defective_raw,
+        gr_units,
+        gr_tpc_sum_readable,
+        gr_tpc_sum,
+        status_active_tpcs,
+        status_active_tpcs_partial,
+        ring,
+        warnings,
+        notes,
+    }
+}
+
+fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
+    let boot0 = rd(0);
+    let rep = analyze_topology(rd, boot0, fam);
+    println!("--- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---");
+
+    if let (Some(gpc), Some(rop), Some(fbio), Some(b1)) = (
+        rep.gr_gpc_count,
+        rep.gr_rop_partitions,
+        rep.gr_fbio_slots,
+        rep.gr_byte1,
+    ) {
+        println!(
+            "  GR_TOPO_409604 {} = {} (gpc_count={gpc} bits[4:0], rop_partitions={rop} bits[20:16], fbio_slots={fbio} byte3, byte1=0x{b1:02x} raw; anchors 06030005/08040003/08040006)",
+            off_h(GR_TOPO_UNITS),
+            hx32(rep.gr_raw)
+        );
+    } else {
+        let tag = topo_unreadable_label(rep.gr_raw).unwrap_or("UNREADABLE");
+        println!(
+            "  GR_TOPO_409604 {} = {} [{}] (decode skipped; anchors 06030005/08040003/08040006)",
+            off_h(GR_TOPO_UNITS),
+            hx32(rep.gr_raw),
+            red(tag)
+        );
+    }
+
+    let ptop_fmt = |raw: u32, dec: Option<u32>, name: &str| match dec {
+        Some(n) => format!("{name}={n} (raw={})", hx32(raw)),
+        None => format!("{name}=n/a ({})", topo_word_fmt(raw)),
+    };
+    println!(
+        "  PTOP topology {} / {} = {} {}",
+        off_h(PTOP_SCAL_NUM_GPCS),
+        off_h(PTOP_SCAL_TPC_GPC),
+        ptop_fmt(rep.ptop_gpc_raw, rep.ptop_gpc, "GPC"),
+        ptop_fmt(rep.ptop_tpc_raw, rep.ptop_tpc, "TPC/GPC")
+    );
+
+    if let Some(geom) = &rep.geometry {
+        println!(
+            "  DIE topology: {} = {} ({} GPC slots; source={})",
+            geom.label,
+            layout_desc(&geom.widths),
+            geom.full_gpcs,
+            geom.source
+        );
+    } else {
+        println!(
+            "  DIE topology: unknown (PMC_BOOT_0={} die=0x{:03x}); GR unit scan skipped (conservative)",
+            hx32(rep.boot0),
+            rep.die_id
+        );
+    }
+
+    match (rep.status_gpc_addr, rep.status_gpc_readable) {
+        (Some(addr), true) => {
+            if let (Some(active), Some(dis), Some(amask), Some(geom)) = (
+                rep.expected_active_gpc,
+                rep.status_disabled_mask,
+                rep.status_active_mask,
+                rep.geometry.as_ref(),
+            ) {
+                let mut extra = String::new();
+                if let Some(bits) = rep.status_ignored_bits {
+                    extra.push_str(&format!(
+                        "; bits outside {} die slots=0x{bits:x} ignored",
+                        geom.full_gpcs
+                    ));
+                }
+                println!(
+                    "  STATUS_OPT_GPC {} = {} disabled_mask=0x{dis:x} active_mask=0x{amask:x} active_gpc={active}/{} (full-die slots{extra})",
+                    off_h(addr),
+                    hx32(rep.status_gpc_raw),
+                    geom.full_gpcs
+                );
+            } else {
+                println!(
+                    "  STATUS_OPT_GPC {} = {} (die geometry unknown; active GPC count not computed)",
+                    off_h(addr),
+                    hx32(rep.status_gpc_raw)
+                );
+            }
+        }
+        (Some(addr), false) => {
+            let tag = topo_unreadable_label(rep.status_gpc_raw).unwrap_or("UNREADABLE");
+            println!(
+                "  STATUS_OPT_GPC {} = {} [{}] (active GPC count unavailable)",
+                off_h(addr),
+                hx32(rep.status_gpc_raw),
+                red(tag)
+            );
+        }
+        (None, _) => println!(
+            "  STATUS_OPT_GPC: address not mapped for family {} (active GPC count unavailable)",
+            rep.family.label()
+        ),
+    }
+
+    if let (Some(da), Some(fa)) = (rep.opt_gpc_disable_addr, rep.opt_gpc_defective_addr) {
+        println!(
+            "  GPC fuse masks: OPT_GPC_DISABLE {} = {}   OPT_GPC_DEFECTIVE {} = {}",
+            off_h(da),
+            topo_word_fmt(rep.opt_gpc_disable_raw),
+            off_h(fa),
+            topo_word_fmt(rep.opt_gpc_defective_raw)
+        );
+    }
+
+    println!("  PRI ringmaster (0x0012xxxx; field decode from nvgpu PRI ringmaster hwref; badf bucketed):");
+    let fmt_ring = |name: &str, off: u32, raw: u32, decoded: &str| -> String {
+        match topo_unreadable_label(raw) {
+            Some(tag) => format!("{name} {} = {} [{}]", off_h(off), hx32(raw), red(tag)),
+            None => format!("{name} {} = {} {decoded}", off_h(off), hx32(raw)),
+        }
+    };
+
+    let gpc_dec = format!("count={}", rep.ring.enum_gpc & 0x1f);
+    let fbp_dec = format!("count={}", rep.ring.enum_fbp & 0x1f);
+    let ltc_dec = format!("count={} (L2)", rep.ring.enum_ltc & 0x1f);
+    let sys_dec = format!(
+        "count={} c_count={}",
+        rep.ring.enum_sys & 0x1f,
+        (rep.ring.enum_sys >> 20) & 0x1f
+    );
+    println!(
+        "    {}    {}",
+        fmt_ring("RING_ENUM_GPC", RING_ENUM_GPC, rep.ring.enum_gpc, &gpc_dec),
+        fmt_ring("RING_ENUM_FBP", RING_ENUM_FBP, rep.ring.enum_fbp, &fbp_dec)
+    );
+    println!(
+        "    {}    {}",
+        fmt_ring("RING_ENUM_LTC", RING_ENUM_LTC, rep.ring.enum_ltc, &ltc_dec),
+        fmt_ring("RING_ENUM_SYS", RING_ENUM_SYS, rep.ring.enum_sys, &sys_dec)
+    );
+
+    let gctl = rep.ring.global_ctl;
+    let gctl_other = if gctl & !1 != 0 {
+        format!(" other=0x{:08x} raw", gctl & !1)
+    } else {
+        String::new()
+    };
+    let gctl_dec = format!(
+        "ring_reset={} ({}){gctl_other}",
+        gctl & 1,
+        if gctl & 1 != 0 { "ASSERTED" } else { "DEASSERTED" }
+    );
+    println!(
+        "    {}",
+        fmt_ring("RING_GLOBAL_CTL", RING_GLOBAL_CTL, gctl, &gctl_dec)
+    );
+
+    let cmd_v = rep.ring.command;
+    let cmd = cmd_v & 0x3f;
+    let bc_grp = (cmd_v >> 6) & 0xf;
+    let cmd_other = if cmd_v & !0x3ff != 0 {
+        format!(" other=0x{:08x} raw", cmd_v & !0x3ff)
+    } else {
+        String::new()
+    };
+    let cmd_dec = format!(
+        "cmd={cmd} ({}) bc_grp={bc_grp} ({}){cmd_other}",
+        ring_cmd_name(cmd),
+        ring_bc_grp_name(bc_grp)
+    );
+    println!(
+        "    {}",
+        fmt_ring("RING_COMMAND", RING_COMMAND, cmd_v, &cmd_dec)
+    );
+
+    let sr = rep.ring.start_results;
+    let sr_other = if sr & !1 != 0 {
+        format!(" other=0x{:08x} raw", sr & !1)
+    } else {
+        String::new()
+    };
+    let sr_dec = format!(
+        "connectivity={} ({}){sr_other}",
+        sr & 1,
+        if sr & 1 != 0 { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "    {}",
+        fmt_ring("RING_START_RESULTS", RING_START_RESULTS, sr, &sr_dec)
+    );
+
+    println!(
+        "    {}",
+        fmt_ring(
+            "RING_INTERRUPT_STATUS0",
+            RING_INTERRUPT_STATUS0,
+            rep.ring.intr0,
+            &decode_ring_intr0(rep.ring.intr0)
+        )
+    );
+
+    let intr1 = rep.ring.intr1;
+    let intr1_dec = format!(
+        "gbl_write_err_gpc=0x{intr1:08x} gpc_bits={}",
+        ring_gpc_bits(intr1)
+    );
+    println!(
+        "    {}",
+        fmt_ring(
+            "RING_INTERRUPT_STATUS1",
+            RING_INTERRUPT_STATUS1,
+            intr1,
+            &intr1_dec
+        )
+    );
+
+    for (name, off, raw) in [
+        ("RING_PRIV_LEVEL_MASK", RING_PRIV_LEVEL_MASK, rep.ring.priv_level_mask),
+        ("RING_RESET_PLM", RING_RESET_PLM, rep.ring.reset_plm),
+    ] {
+        match badf_bucket(raw) {
+            Some(b) => println!(
+                "    {name:<22} {} = {} [{}]",
+                off_h(off),
+                hx32(raw),
+                red(b)
+            ),
+            None => println!(
+                "    {name:<22} {} = {} {} ({})",
+                off_h(off),
+                hx32(raw),
+                decode_ring_plm_fields(raw),
+                decode_plm(raw)
+            ),
+        }
+    }
+
+    println!(
+        "    {}",
+        fmt_ring(
+            "RING_DEBUG",
+            RING_DEBUG,
+            rep.ring.debug,
+            &decode_ring_debug(rep.ring.debug)
+        )
+    );
+
+    let map = &rep.ring.gpc_rs_map;
+    let unreadable = map.iter().filter(|&&v| !topo_plain_readable(v)).count();
+    let readable = GPC_RS_MAP_COUNT - unreadable;
+    let nonzero = map
+        .iter()
+        .filter(|&&v| topo_plain_readable(v) && v != 0)
+        .count();
+    if nonzero == 0 && unreadable == 0 {
+        println!(
+            "    GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): nonzero=0/12 (all zero)"
+        );
+    } else {
+        let mut line = format!(
+            "    GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): nonzero={nonzero}/12 readable={readable}/12"
+        );
+        if unreadable > 0 {
+            let mut buckets: Vec<(&'static str, usize)> = Vec::new();
+            let mut indices: Vec<usize> = Vec::new();
+            for (i, &v) in map.iter().enumerate() {
+                if topo_plain_readable(v) {
+                    continue;
+                }
+                indices.push(i);
+                let tag = topo_unreadable_label(v).unwrap_or("UNREADABLE");
+                if let Some(entry) = buckets.iter_mut().find(|(b, _)| *b == tag) {
+                    entry.1 += 1;
+                } else {
+                    buckets.push((tag, 1));
+                }
+            }
+            let bucket_text = buckets
+                .iter()
+                .map(|(tag, n)| format!("{} x{n}", red(tag)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            line.push_str(&format!(
+                " unreadable={unreadable}/12 [{bucket_text}] idx={indices:?}"
+            ));
+        }
+        println!("{line}");
+        for (i, &v) in map.iter().enumerate() {
+            if topo_plain_readable(v) && v != 0 {
+                let addr = GPC_RS_MAP_BASE + 4 * i as u32;
+                println!(
+                    "      GPC_RS_MAP[{i}] {} = {} {}",
+                    off_h(addr),
+                    hx32(v),
+                    decode_gpc_rs_map_entry(v)
+                );
+            }
+        }
+    }
+
+    if rep.gr_units.is_empty() {
+        println!("  GR_GPC_WINDOW 0x00502608/14/18+0x8000*g: skipped (die GPC count unknown)");
+        println!("  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)");
+    } else {
+        println!(
+            "  GR_GPC_WINDOW 0x00502608+0x8000*g (UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; +0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):"
+        );
+        for u in &rep.gr_units {
+            let unit = if let (Some(t), Some(w4)) = (u.tpc_count, u.word4) {
+                format!(
+                    "UNITS {}={} tpc={} w4={}",
+                    off_h(u.addr),
+                    hx32(u.raw),
+                    t,
+                    w4
+                )
+            } else {
+                let tag = topo_unreadable_label(u.raw).unwrap_or("UNREADABLE");
+                format!(
+                    "UNITS {}={} [{}]",
+                    off_h(u.addr),
+                    hx32(u.raw),
+                    red(tag)
+                )
+            };
+            let rs = if u.red_switch_readable {
+                format!(
+                    "RED_SWITCH {}={} {}",
+                    off_h(u.red_switch_addr),
+                    hx32(u.red_switch_raw),
+                    decode_gpc_red_switch(u.red_switch_raw)
+                )
+            } else {
+                let tag = topo_unreadable_label(u.red_switch_raw).unwrap_or("UNREADABLE");
+                format!(
+                    "RED_SWITCH {}={} [{}]",
+                    off_h(u.red_switch_addr),
+                    hx32(u.red_switch_raw),
+                    red(tag)
+                )
+            };
+            let idx = if u.myindex_readable {
+                format!(
+                    "MYINDEX/GPCID {}={}",
+                    off_h(u.myindex_addr),
+                    hx32(u.myindex_raw)
+                )
+            } else {
+                let tag = topo_unreadable_label(u.myindex_raw).unwrap_or("UNREADABLE");
+                format!(
+                    "MYINDEX/GPCID {}={} [{}]",
+                    off_h(u.myindex_addr),
+                    hx32(u.myindex_raw),
+                    red(tag)
+                )
+            };
+            println!("     GPC{}  {unit}  {rs}  {idx}", u.gpc);
+        }
+        let readable_count = rep.gr_units.iter().filter(|u| u.readable).count();
+        let full_tpcs: u32 = rep
+            .geometry
+            .as_ref()
+            .map_or(0, |g| g.widths.iter().map(|&w| w as u32).sum());
+        let active_str = match (rep.status_active_tpcs, rep.status_active_tpcs_partial) {
+            (Some(v), false) => format!("{v}/{full_tpcs}"),
+            (Some(v), true) => format!("{v}/{full_tpcs} (partial)"),
+            (None, _) => "n/a".to_string(),
+        };
+        let sum_str = match rep.gr_tpc_sum {
+            Some(s) => format!("{s}"),
+            None => format!("{} (partial)", rep.gr_tpc_sum_readable),
+        };
+        let cmp = match (
+            rep.gr_tpc_sum,
+            rep.status_active_tpcs,
+            rep.status_active_tpcs_partial,
+        ) {
+            (Some(s), Some(a), false) => {
+                if s == a {
+                    "MATCH"
+                } else {
+                    "MISMATCH"
+                }
+            }
+            _ => "SKIPPED",
+        };
+        println!(
+            "  GR_UNIT_TPC sum={sum_str} (readable {readable_count}/{} GPCs)  STATUS_OPT_TPC_GPC active={active_str} ({cmp})",
+            rep.gr_units.len()
+        );
+    }
+
+    for w in &rep.warnings {
+        println!("  TOPO WARN: {w}");
+    }
+    for n in &rep.notes {
+        println!("  TOPO NOTE: {n}");
+    }
+    if rep.warnings.is_empty() {
+        if rep.notes.is_empty() {
+            println!("  TOPO CHECK: GR/PTOP/ring/status GPC counts and GR-unit/status TPC counts consistent");
+        } else {
+            println!("  TOPO CHECK: no explicit conflict among readable fields (see notes for skipped checks)");
+        }
+    }
+}
+
 /// Shared ReBAR aperture read-only line (same ECAM/BAR1 probe for Turing and
 /// Ampere/Ada checklists).
 fn print_rebar_check(drv: &dyn Phys, g: &Gpu) {
@@ -8932,16 +10175,11 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     }
     println!("  note: mirror == primary means a bit-23 alias (both addresses valid); mirror badf while");
     println!("  primary is plain means 0x820xxx exclusive; different plain values in two columns = two live banks");
-    // GR topology anchor, every family (open-questions #19): byte3 = die GPC
-    // slots, byte0 = active GPC count - three-point calibrated (TU104 KO
-    // 0x06030005 = 5 active/3 ROP; TU106 2070 0x08040003 = 3 active, loader
-    // m3 attempt13; TU106 1e93 0x08040006 = 6 active, issue191 loader log).
-    // On Ampere it is the OQ#19 polarity discriminator: GA106 byte0 4 ->
-    // the TPC masks read bit=off, byte0 7 -> bit=on.
-    let gr = rd(0x0040_9604);
-    let b3 = (gr >> 24) & 0xff;
-    let b0 = gr & 0xff;
-    println!("  GR_TOPO_409604 {} = {} (byte3 GPC-slots {b3} / byte0 active-GPC {b0}; anchors 06030005/08040003/08040006)", off_h(0x0040_9604), hx32(gr));
+    // GR/PTOP/PRI ringmaster topology block, every family (read-only):
+    // GR_TOPO_409604 field decode, expected active GPC count from
+    // STATUS_OPT_GPC, explicit cross-checks vs PTOP/ring enum/status and
+    // per-GPC GR unit TPC counts vs STATUS_OPT_TPC_GPC.
+    print_topology_diag(rd, fam);
 }
 
 /// GA100VFI's Goldilocks success criterion as a read-only conjunction over
@@ -13578,6 +14816,260 @@ mod tests {
         let mut bad = b;
         bad[0..4].copy_from_slice(&48u32.to_le_bytes());
         assert!(decode_cm_power_data(&bad).is_none());
+    }
+
+    #[test]
+    fn topology_decodes_clean_tu102_and_cross_checks() {
+        let boot0 = 0x1620_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x0b06_0006), // gpc=6 rop=6 fbio=11 byte1=0
+            (PTOP_SCAL_NUM_GPCS, 6),
+            (PTOP_SCAL_TPC_GPC, 6),
+            (TURING_STATUS_OPT_GPC, 0),
+            (TURING_OPT_GPC_DISABLE, 0),
+            (TURING_OPT_GPC_DEFECTIVE, 0),
+            (RING_ENUM_GPC, 6),
+            (RING_ENUM_FBP, 11),
+            (RING_ENUM_LTC, 16),
+            (RING_ENUM_SYS, 0x0010_0001),
+            (RING_GLOBAL_CTL, 0),
+            (RING_COMMAND, 0),
+            (RING_START_RESULTS, 1),
+            (RING_INTERRUPT_STATUS0, 0),
+            (RING_INTERRUPT_STATUS1, 0),
+            (RING_PRIV_LEVEL_MASK, 0xffff_ff8f),
+            (RING_RESET_PLM, 0xffff_ff8f),
+            (RING_DEBUG, 0),
+        ];
+        for g in 0..6u32 {
+            regs.push((GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g, 0x0004_0006));
+            regs.push((GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g, 0x0000_0220));
+            regs.push((GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g, g));
+            regs.push((TURING_STATUS_OPT_TPC_GPC0 + 4 * g, 0));
+        }
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "turing");
+        assert_eq!(rep.gr_gpc_count, Some(6));
+        assert_eq!(rep.gr_rop_partitions, Some(6));
+        assert_eq!(rep.gr_fbio_slots, Some(11));
+        assert_eq!(rep.gr_byte1, Some(0));
+        assert_eq!(rep.expected_active_gpc, Some(6));
+        assert_eq!(rep.gr_tpc_sum, Some(36));
+        assert_eq!(rep.status_active_tpcs, Some(36));
+        assert_eq!(rep.ring.enum_gpc, 6);
+        assert_eq!(rep.gr_units[0].power_gpc, Some(true));
+        assert_eq!(rep.gr_units[0].enable_gpc, Some(true));
+        assert_eq!(rep.gr_units[0].pause_gpc, Some(false));
+        assert_eq!(rep.gr_units[0].myindex_raw, 0);
+        assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
+        print_topology_diag(&rd, "turing");
+    }
+
+    #[test]
+    fn topology_flags_tu102_t10_gpc_count_conflict() {
+        // Mirror the T10 adjudication shape: fuse GPC0 disabled in the raw
+        // OPT word, STATUS_OPT_GPC cleared (expected active 6), while GR
+        // gpc_count and RING_ENUM_GPC stay at 5 and GR unit GPC0 is zero.
+        let boot0 = 0x1620_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x0b06_0005), // gpc=5 rop=6 fbio=11
+            (PTOP_SCAL_NUM_GPCS, 6),
+            (PTOP_SCAL_TPC_GPC, 6),
+            (TURING_STATUS_OPT_GPC, 0), // cleared -> active expected = 6
+            (TURING_OPT_GPC_DISABLE, 1), // raw fuse GPC0 disable
+            (TURING_OPT_GPC_DEFECTIVE, 0),
+            (RING_ENUM_GPC, 5),
+            (RING_ENUM_FBP, 11),
+            (RING_ENUM_LTC, 16),
+            (RING_ENUM_SYS, 0x0010_0001),
+            (RING_GLOBAL_CTL, 0),
+            (RING_COMMAND, 0),
+            (RING_START_RESULTS, 1),
+            (RING_INTERRUPT_STATUS0, 0),
+            (RING_INTERRUPT_STATUS1, 0),
+            (RING_PRIV_LEVEL_MASK, 0xffff_ff8f),
+            (RING_RESET_PLM, 0xffff_ff8f),
+            (RING_DEBUG, 0),
+            (GR_GPC_UNIT_BASE, 0x0004_0000), // GPC0 TPC_COUNT=0
+            (GR_GPC_RED_SWITCH_BASE, 0), // GPC0 window not powered/enabled
+            (GR_GPC_MYINDEX_BASE, 0),
+            (TURING_STATUS_OPT_TPC_GPC0, 0x3f), // GPC0 all TPC off
+        ];
+        for g in 1..6u32 {
+            regs.push((GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g, 0x0004_0006));
+            regs.push((GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g, 0x0000_0220));
+            regs.push((GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g, g));
+            regs.push((TURING_STATUS_OPT_TPC_GPC0 + 4 * g, 0));
+        }
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "turing");
+        assert_eq!(rep.gr_gpc_count, Some(5));
+        assert_eq!(rep.expected_active_gpc, Some(6));
+        assert_eq!(rep.opt_gpc_disable_raw, 1);
+        assert_eq!(rep.gr_tpc_sum, Some(30));
+        assert_eq!(rep.status_active_tpcs, Some(30));
+        let has = |needle: &str| rep.warnings.iter().any(|w| w.contains(needle));
+        assert!(has("GR gpc_count=5 != PTOP full-die GPC count (0x22430)=6"));
+        assert!(has("GR gpc_count=5 != STATUS_OPT_GPC active GPC count=6/6"));
+        assert!(has("RING_ENUM_GPC (0x120078)=5 != STATUS_OPT_GPC active GPC count=6/6"));
+        assert!(has("GR unit GPC0 TPC_COUNT=0"));
+        assert!(has("GPC0 RED_SWITCH"));
+        assert!(has("POWER_GPC=0 ENABLE_GPC=0"));
+        assert_eq!(rep.gr_units[0].power_gpc, Some(false));
+        assert_eq!(rep.gr_units[0].enable_gpc, Some(false));
+        assert_eq!(rep.gr_units[1].power_gpc, Some(true));
+        assert!(rep
+            .notes
+            .iter()
+            .any(|n| n.contains("GR gpc_count=5 and RING_ENUM_GPC=5 agree")));
+        print_topology_diag(&rd, "turing");
+    }
+
+    #[test]
+    fn topology_gpc_window_buckets_badf_fields() {
+        let boot0 = 0x1620_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x0b06_0006),
+            (PTOP_SCAL_NUM_GPCS, 6),
+            (PTOP_SCAL_TPC_GPC, 6),
+            (TURING_STATUS_OPT_GPC, 0),
+            (TURING_OPT_GPC_DISABLE, 0),
+            (TURING_OPT_GPC_DEFECTIVE, 0),
+            (RING_ENUM_GPC, 6),
+            (RING_START_RESULTS, 1),
+            (GR_GPC_RED_SWITCH_BASE, 0xbadf_5040),
+            (GR_GPC_MYINDEX_BASE, 0xffff_ffff),
+        ];
+        for g in 0..6u32 {
+            regs.push((GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g, 0x0004_0006));
+            regs.push((TURING_STATUS_OPT_TPC_GPC0 + 4 * g, 0));
+            if g != 0 {
+                regs.push((GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g, 0x0000_0220));
+                regs.push((GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g, g));
+            }
+        }
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "turing");
+        assert!(!rep.gr_units[0].red_switch_readable);
+        assert!(!rep.gr_units[0].myindex_readable);
+        assert!(rep.gr_units[1].red_switch_readable);
+        let has = |needle: &str| rep.warnings.iter().any(|w| w.contains(needle));
+        assert!(has("GPC0 RED_SWITCH 0x00502614 unreadable [PRIV_VIOLATION]"));
+        assert!(has("GPC0 MYINDEX/GPCID 0x00502618 unreadable [ALL_ONES_UNREADABLE]"));
+        print_topology_diag(&rd, "turing");
+    }
+
+    #[test]
+    fn topology_unknown_die_uses_ptop_and_badf_renders_safely() {
+        let boot0 = 0x1230_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x0805_0004),
+            (PTOP_SCAL_NUM_GPCS, 4),
+            (PTOP_SCAL_TPC_GPC, 5),
+            (RING_ENUM_GPC, 4),
+            (RING_START_RESULTS, 1),
+        ];
+        for g in 0..4u32 {
+            regs.push((GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g, 0x0004_0005));
+            regs.push((GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g, 0x0000_0220));
+            regs.push((GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g, g));
+        }
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "unknown");
+        let geom = rep.geometry.as_ref().expect("PTOP geometry");
+        assert_eq!(geom.source, "PTOP");
+        assert_eq!(geom.widths, vec![5, 5, 5, 5]);
+        assert_eq!(rep.status_gpc_addr, None);
+        assert_eq!(rep.expected_active_gpc, None);
+        assert_eq!(rep.gr_tpc_sum, Some(20));
+        assert_eq!(rep.status_active_tpcs, None);
+        assert!(rep
+            .notes
+            .iter()
+            .any(|n| n.contains("STATUS_OPT_GPC address not mapped")));
+        assert!(rep.warnings.is_empty(), "warnings: {:?}", rep.warnings);
+        print_topology_diag(&rd, "unknown");
+
+        // All-badf words must bucket instead of decoding nonsense.
+        let rd_badf = |_off: u32| 0xbadf_5040u32;
+        let rep = analyze_topology(&rd_badf, boot0, "unknown");
+        assert!(rep.geometry.is_none());
+        assert!(rep.gr_units.is_empty());
+        assert_eq!(rep.gr_gpc_count, None);
+        assert!(rep.warnings.is_empty(), "warnings: {:?}", rep.warnings);
+        print_topology_diag(&rd_badf, "unknown");
+    }
+
+    #[test]
+    fn topology_ring_decode_helpers_match_hwref_fields() {
+        assert_eq!(ring_cmd_name(0), "NO_CMD");
+        assert_eq!(ring_cmd_name(1), "START_RING");
+        assert_eq!(ring_cmd_name(5), "NO_TAG_ENUMERATE_AND_START_RING");
+        assert_eq!(ring_cmd_name(9), "UNKNOWN");
+        assert_eq!(ring_bc_grp_name(1), "GPC");
+        assert_eq!(ring_bc_grp_name(4), "L2");
+        assert_eq!(ring_bc_grp_name(14), "NO_TAG_SYSC");
+        assert_eq!(ring_bc_grp_name(15), "UNKNOWN");
+
+        assert_eq!(decode_ring_intr0(0), "faults=none");
+        let faults = decode_ring_intr0((1 << 0) | (1 << 2) | (1 << 8) | (1 << 16));
+        assert!(faults.contains("RING_START_CONN_FAULT"));
+        assert!(faults.contains("OVERFLOW_FAULT"));
+        assert!(faults.contains("GBL_WRITE_ERROR_SYS"));
+        assert!(faults.contains("GBL_WRITE_ERROR_FBP=0x0001"));
+
+        let dbg0 = decode_ring_debug(0);
+        assert!(dbg0.contains("gpc_rs_map_status=0x000 (INVALID)"));
+        assert!(dbg0.contains("rs_map_state=0 (INVALID)"));
+        assert!(dbg0.contains("rs_map_timeout=0"));
+        let dbg = decode_ring_debug(0x005 | (3 << 24) | (2 << 28));
+        assert!(dbg.contains("gpc_rs_map_status=0x005"));
+        assert!(dbg.contains("rs_map_state=2 (raw)"));
+        assert!(dbg.contains("rs_map_timeout=3"));
+
+        let plm = decode_ring_plm_fields(0xffff_ff8f);
+        assert!(plm.contains("read_prot=0xf"));
+        assert!(plm.contains("write_prot=0x8"));
+        assert!(plm.contains("src_en=0xfffff"));
+
+        let map = decode_gpc_rs_map_entry(0x8000_0001);
+        assert!(map.contains("smc_en=1"));
+        assert!(map.contains("local_cluster=1"));
+
+        assert_eq!(
+            decode_gpc_red_switch(0x0000_0220),
+            "PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1"
+        );
+        let rs = decode_gpc_red_switch(0x0000_0a22 | 0x0000_1000);
+        assert!(rs.contains("PAUSE_GPC=1"));
+        assert!(rs.contains("POWER_GPC=1"));
+        assert!(rs.contains("ENABLE_GPC=1"));
+        assert!(rs.contains("UNK11=1"));
+        assert!(rs.contains("other=0x00001000 raw"));
     }
 
 }

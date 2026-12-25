@@ -1,0 +1,372 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Offline tests for the diag-unlock.py read-only topology block (ssdiag
+0.8.40 parity): GR_TOPO/PTOP/PRI ringmaster decodes, GPC/TPC cross-checks,
+T10-style GPC-count conflict warnings, badf bucketing and default output."""
+
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import unittest
+
+
+TOOL_PATH = Path(__file__).resolve().parents[1] / "diag-unlock.py"
+
+
+def load_diag_unlock():
+    spec = importlib.util.spec_from_file_location("diag_unlock_topology", TOOL_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeBar:
+    def __init__(self, regs):
+        self.regs = regs
+
+    def rd(self, off):
+        return self.regs.get(off, 0)
+
+
+class BadfBar:
+    def __init__(self, value=0xBADF_5040):
+        self.value = value
+
+    def rd(self, off):
+        return self.value
+
+
+def capture_print(fn, *args):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fn(*args)
+    return buf.getvalue()
+
+
+class TopologyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+
+    def test_tu102_clean_analyze_and_cross_checks(self):
+        mod = self.mod
+        boot0 = 0x1620_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0B06_0006,  # gpc=6 rop=6 fbio=11 byte1=0
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            mod.TURING_STATUS_OPT_GPC: 0,
+            mod.TURING_OPT_GPC_DISABLE: 0,
+            mod.TURING_OPT_GPC_DEFECTIVE: 0,
+            mod.RING_ENUM_GPC: 6,
+            mod.RING_ENUM_FBP: 11,
+            mod.RING_ENUM_LTC: 16,
+            mod.RING_ENUM_SYS: 0x0010_0001,
+            mod.RING_GLOBAL_CTL: 0,
+            mod.RING_COMMAND: 0,
+            mod.RING_START_RESULTS: 1,
+            mod.RING_INTERRUPT_STATUS0: 0,
+            mod.RING_INTERRUPT_STATUS1: 0,
+            mod.RING_PRIV_LEVEL_MASK: 0xFFFF_FF8F,
+            mod.RING_RESET_PLM: 0xFFFF_FF8F,
+            mod.RING_DEBUG: 0,
+        }
+        for g in range(6):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0004_0006
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0000_0220
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE * g] = g
+            regs[mod.TURING_STATUS_OPT_TPC_GPC0 + 4 * g] = 0
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "turing")
+        self.assertEqual(rep["geometry"]["label"], "TU102")
+        self.assertEqual(rep["geometry"]["full_gpcs"], 6)
+        self.assertEqual(rep["gr_gpc_count"], 6)
+        self.assertEqual(rep["gr_rop_partitions"], 6)
+        self.assertEqual(rep["gr_fbio_slots"], 11)
+        self.assertEqual(rep["gr_byte1"], 0)
+        self.assertEqual(rep["expected_active_gpc"], 6)
+        self.assertEqual(rep["gr_tpc_sum"], 36)
+        self.assertEqual(rep["status_active_tpcs"], 36)
+        self.assertEqual(rep["ring"]["enum_gpc"], 6)
+        self.assertEqual(rep["gr_units"][0]["power_gpc"], True)
+        self.assertEqual(rep["gr_units"][0]["enable_gpc"], True)
+        self.assertEqual(rep["gr_units"][0]["pause_gpc"], False)
+        self.assertEqual(rep["gr_units"][0]["myindex_raw"], 0)
+        self.assertEqual(rep["warnings"], [])
+        self.assertEqual(rep["notes"], [])
+
+        out = capture_print(mod.print_topology, bar, boot0, "turing")
+        self.assertIn("--- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---", out)
+        self.assertIn(
+            "GR_TOPO_409604 0x00409604 = 0x0b060006 "
+            "(gpc_count=6 bits[4:0], rop_partitions=6 bits[20:16], "
+            "fbio_slots=11 byte3, byte1=0x00 raw; "
+            "anchors 06030005/08040003/08040006)", out)
+        self.assertIn(
+            "STATUS_OPT_GPC 0x00021c1c = 0x00000000 disabled_mask=0x0 "
+            "active_mask=0x3f active_gpc=6/6 (full-die slots)", out)
+        self.assertIn("RING_ENUM_GPC 0x00120078 = 0x00000006 count=6", out)
+        self.assertIn("RING_ENUM_FBP 0x00120074 = 0x0000000b count=11", out)
+        self.assertIn("0x001200a4 = 0xffffff8f read_prot=0xf write_prot=0x8", out)
+        self.assertIn("GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): "
+                      "nonzero=0/12 (all zero)", out)
+        self.assertIn("GR_UNIT_TPC sum=36 (readable 6/6 GPCs)  "
+                      "STATUS_OPT_TPC_GPC active=36/36 (MATCH)", out)
+        self.assertIn("GR_GPC_WINDOW 0x00502608+0x8000*g", out)
+        self.assertIn("GPC0  UNITS 0x00502608=0x00040006 tpc=6 w4=4", out)
+        self.assertIn("RED_SWITCH 0x00502614=0x00000220 "
+                      "PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1", out)
+        self.assertIn("MYINDEX/GPCID 0x00502618=0x00000000", out)
+        self.assertIn("TOPO CHECK: GR/PTOP/ring/status GPC counts and "
+                      "GR-unit/status TPC counts consistent", out)
+
+    def test_tu102_t10_gpc_count_conflict_warnings(self):
+        mod = self.mod
+        boot0 = 0x1620_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0B06_0005,  # gpc=5 rop=6 fbio=11
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            mod.TURING_STATUS_OPT_GPC: 0,  # cleared -> active expected = 6
+            mod.TURING_OPT_GPC_DISABLE: 1,  # raw fuse GPC0 disable
+            mod.TURING_OPT_GPC_DEFECTIVE: 0,
+            mod.RING_ENUM_GPC: 5,
+            mod.RING_ENUM_FBP: 11,
+            mod.RING_ENUM_LTC: 16,
+            mod.RING_ENUM_SYS: 0x0010_0001,
+            mod.RING_GLOBAL_CTL: 0,
+            mod.RING_COMMAND: 0,
+            mod.RING_START_RESULTS: 1,
+            mod.RING_INTERRUPT_STATUS0: 0,
+            mod.RING_INTERRUPT_STATUS1: 0,
+            mod.RING_PRIV_LEVEL_MASK: 0xFFFF_FF8F,
+            mod.RING_RESET_PLM: 0xFFFF_FF8F,
+            mod.RING_DEBUG: 0,
+            mod.GR_GPC_UNIT_BASE: 0x0004_0000,  # GPC0 TPC_COUNT=0
+            mod.GR_GPC_RED_SWITCH_BASE: 0,  # GPC0 not powered/enabled
+            mod.GR_GPC_MYINDEX_BASE: 0,
+            mod.TURING_STATUS_OPT_TPC_GPC0: 0x3F,  # GPC0 all TPC off
+        }
+        for g in range(1, 6):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0004_0006
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0000_0220
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE * g] = g
+            regs[mod.TURING_STATUS_OPT_TPC_GPC0 + 4 * g] = 0
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "turing")
+        self.assertEqual(rep["gr_gpc_count"], 5)
+        self.assertEqual(rep["expected_active_gpc"], 6)
+        self.assertEqual(rep["opt_gpc_disable_raw"], 1)
+        self.assertEqual(rep["gr_tpc_sum"], 30)
+        self.assertEqual(rep["status_active_tpcs"], 30)
+        self.assertTrue(any(
+            "GR gpc_count=5 != PTOP full-die GPC count (0x22430)=6" in w
+            for w in rep["warnings"]))
+        self.assertTrue(any(
+            "GR gpc_count=5 != STATUS_OPT_GPC active GPC count=6/6" in w
+            for w in rep["warnings"]))
+        self.assertTrue(any(
+            "RING_ENUM_GPC (0x120078)=5 != STATUS_OPT_GPC active GPC count=6/6" in w
+            for w in rep["warnings"]))
+        self.assertTrue(any("GR unit GPC0 TPC_COUNT=0" in w for w in rep["warnings"]))
+        self.assertTrue(any("GPC0 RED_SWITCH" in w and "POWER_GPC=0 ENABLE_GPC=0" in w
+                            for w in rep["warnings"]))
+        self.assertEqual(rep["gr_units"][0]["power_gpc"], False)
+        self.assertEqual(rep["gr_units"][0]["enable_gpc"], False)
+        self.assertEqual(rep["gr_units"][1]["power_gpc"], True)
+        self.assertTrue(any(
+            "GR gpc_count=5 and RING_ENUM_GPC=5 agree" in n for n in rep["notes"]))
+        out = capture_print(mod.print_topology, bar, boot0, "turing")
+        self.assertIn("TOPO WARN: GR gpc_count=5 != PTOP full-die GPC count (0x22430)=6", out)
+        self.assertIn("TOPO WARN: GR unit GPC0 TPC_COUNT=0", out)
+        self.assertIn("TOPO WARN: GPC0 RED_SWITCH", out)
+        self.assertIn("TOPO NOTE: GR gpc_count=5 and RING_ENUM_GPC=5 agree", out)
+
+    def test_gpc_window_buckets_badf_fields(self):
+        mod = self.mod
+        boot0 = 0x1620_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0B06_0006,
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            mod.TURING_STATUS_OPT_GPC: 0,
+            mod.TURING_OPT_GPC_DISABLE: 0,
+            mod.TURING_OPT_GPC_DEFECTIVE: 0,
+            mod.RING_ENUM_GPC: 6,
+            mod.RING_START_RESULTS: 1,
+            mod.GR_GPC_RED_SWITCH_BASE: 0xBADF_5040,
+            mod.GR_GPC_MYINDEX_BASE: 0xFFFF_FFFF,
+        }
+        for g in range(6):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0004_0006
+            regs[mod.TURING_STATUS_OPT_TPC_GPC0 + 4 * g] = 0
+            if g != 0:
+                regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0000_0220
+                regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE * g] = g
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "turing")
+        self.assertFalse(rep["gr_units"][0]["red_switch_readable"])
+        self.assertFalse(rep["gr_units"][0]["myindex_readable"])
+        self.assertTrue(rep["gr_units"][1]["red_switch_readable"])
+        self.assertTrue(any(
+            "GPC0 RED_SWITCH 0x00502614 unreadable [PRIV_VIOLATION]" in w
+            for w in rep["warnings"]))
+        self.assertTrue(any(
+            "GPC0 MYINDEX/GPCID 0x00502618 unreadable [ALL_ONES_UNREADABLE]" in w
+            for w in rep["warnings"]))
+        out = capture_print(mod.print_topology, bar, boot0, "turing")
+        self.assertIn("GPC0  UNITS 0x00502608=0x00040006 tpc=6 w4=4", out)
+        self.assertIn("RED_SWITCH 0x00502614=0xbadf5040 [PRIV_VIOLATION]", out)
+
+    def test_unknown_die_uses_ptop_and_badf_renders_safely(self):
+        mod = self.mod
+        boot0 = 0x1230_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0805_0004,
+            mod.PTOP_SCAL_NUM_GPCS: 4,
+            mod.PTOP_SCAL_TPC_GPC: 5,
+            mod.RING_ENUM_GPC: 4,
+            mod.RING_START_RESULTS: 1,
+        }
+        for g in range(4):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0004_0005
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0000_0220
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE * g] = g
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "unknown")
+        self.assertEqual(rep["geometry"]["source"], "PTOP")
+        self.assertEqual(rep["geometry"]["widths"], (5, 5, 5, 5))
+        self.assertIsNone(rep["status_gpc_addr"])
+        self.assertIsNone(rep["expected_active_gpc"])
+        self.assertEqual(rep["gr_tpc_sum"], 20)
+        self.assertIsNone(rep["status_active_tpcs"])
+        self.assertTrue(any("STATUS_OPT_GPC address not mapped" in n
+                            for n in rep["notes"]))
+        self.assertEqual(rep["warnings"], [])
+        out = capture_print(mod.print_topology, bar, boot0, "unknown")
+        self.assertIn("DIE topology: die-0x123 = 4 GPC x 5 TPC x 2 SM "
+                      "(4 GPC slots; source=PTOP)", out)
+        self.assertIn("STATUS_OPT_GPC: address not mapped for family unmapped", out)
+
+        # All-badf words must bucket instead of decoding nonsense.
+        rep = mod.analyze_topology(BadfBar(), boot0, "unknown")
+        self.assertIsNone(rep["geometry"])
+        self.assertEqual(rep["gr_units"], [])
+        self.assertIsNone(rep["gr_gpc_count"])
+        self.assertEqual(rep["warnings"], [])
+        out = capture_print(mod.print_topology, BadfBar(), boot0, "unknown")
+        self.assertIn("[PRIV_VIOLATION]", out)
+        self.assertIn("GR_UNIT_TPC 0x00502608+0x8000*g: skipped", out)
+        out_ones = capture_print(mod.print_topology, BadfBar(0xFFFF_FFFF),
+                                 boot0, "unknown")
+        self.assertIn("[ALL_ONES_UNREADABLE]", out_ones)
+
+    def test_ring_decode_helpers_match_hwref_fields(self):
+        mod = self.mod
+        self.assertEqual(mod.ring_cmd_name(0), "NO_CMD")
+        self.assertEqual(mod.ring_cmd_name(1), "START_RING")
+        self.assertEqual(mod.ring_cmd_name(5), "NO_TAG_ENUMERATE_AND_START_RING")
+        self.assertEqual(mod.ring_cmd_name(9), "UNKNOWN")
+        self.assertEqual(mod.ring_bc_grp_name(1), "GPC")
+        self.assertEqual(mod.ring_bc_grp_name(4), "L2")
+        self.assertEqual(mod.ring_bc_grp_name(14), "NO_TAG_SYSC")
+        self.assertEqual(mod.ring_bc_grp_name(15), "UNKNOWN")
+
+        self.assertEqual(mod.decode_ring_intr0(0), "faults=none")
+        faults = mod.decode_ring_intr0((1 << 0) | (1 << 2) | (1 << 8) | (1 << 16))
+        self.assertIn("RING_START_CONN_FAULT", faults)
+        self.assertIn("OVERFLOW_FAULT", faults)
+        self.assertIn("GBL_WRITE_ERROR_SYS", faults)
+        self.assertIn("GBL_WRITE_ERROR_FBP=0x0001", faults)
+
+        dbg0 = mod.decode_ring_debug(0)
+        self.assertIn("gpc_rs_map_status=0x000 (INVALID)", dbg0)
+        self.assertIn("rs_map_state=0 (INVALID)", dbg0)
+        self.assertIn("rs_map_timeout=0", dbg0)
+        dbg = mod.decode_ring_debug(0x005 | (3 << 24) | (2 << 28))
+        self.assertIn("gpc_rs_map_status=0x005", dbg)
+        self.assertIn("rs_map_state=2 (raw)", dbg)
+        self.assertIn("rs_map_timeout=3", dbg)
+
+        plm = mod.decode_ring_plm_fields(0xFFFF_FF8F)
+        self.assertIn("read_prot=0xf", plm)
+        self.assertIn("write_prot=0x8", plm)
+        self.assertIn("src_en=0xfffff", plm)
+
+        entry = mod.decode_gpc_rs_map_entry(0x8000_0001)
+        self.assertIn("smc_en=1", entry)
+        self.assertIn("local_cluster=1", entry)
+
+        self.assertEqual(
+            mod.decode_gpc_red_switch(0x0000_0220),
+            "PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1")
+        rs = mod.decode_gpc_red_switch(0x0000_0A22 | 0x0000_1000)
+        self.assertIn("PAUSE_GPC=1", rs)
+        self.assertIn("POWER_GPC=1", rs)
+        self.assertIn("ENABLE_GPC=1", rs)
+        self.assertIn("UNK11=1", rs)
+        self.assertIn("other=0x00001000 raw", rs)
+
+        # 0xffffffff is a valid OPEN PLM, not an unreadable word.
+        self.assertIsNone(mod._topo_badf_only(0xFFFF_FFFF))
+        self.assertEqual(mod._topo_unreadable_label(0xFFFF_FFFF), "ALL_ONES_UNREADABLE")
+
+    def test_default_report_prints_topology_block(self):
+        mod = self.mod
+        boot0 = 0x1620_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0B06_0006,
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            mod.TURING_STATUS_OPT_GPC: 0,
+            mod.TURING_OPT_GPC_DISABLE: 0,
+            mod.TURING_OPT_GPC_DEFECTIVE: 0,
+            mod.RING_ENUM_GPC: 6,
+            mod.RING_START_RESULTS: 1,
+        }
+        for g in range(6):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0004_0006
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0x0000_0220
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE * g] = g
+        out = capture_print(mod.report, FakeBar(regs), "turing")
+        self.assertIn("--- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---", out)
+        self.assertIn("GR_TOPO_409604 0x00409604 = 0x0b060006", out)
+
+        # Unknown non-degenerate die gets the diagnosis-only topology block;
+        # recognized families without FEAT mappings also get it (ssdiag
+        # dump_debug parity); the degenerate D3 branch must not probe.
+        unk = FakeBar({
+            0x0000_0000: 0x1F00_00A1,
+            mod.GR_TOPO_UNITS: 0x0805_0004,
+            mod.PTOP_SCAL_NUM_GPCS: 4,
+            mod.PTOP_SCAL_TPC_GPC: 5,
+            mod.RING_START_RESULTS: 1,
+        })
+        out_unk = capture_print(mod.report, unk, "unknown")
+        self.assertIn("unknown die; diagnosis-only pass", out_unk)
+        self.assertIn("--- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---", out_unk)
+
+        nofeat = FakeBar({
+            0x0000_0000: 0x1230_00A1,  # maxwell2 family, FEAT unmapped
+            mod.GR_TOPO_UNITS: 0x0805_0004,
+            mod.PTOP_SCAL_NUM_GPCS: 4,
+            mod.PTOP_SCAL_TPC_GPC: 5,
+            mod.RING_START_RESULTS: 1,
+        })
+        out_nofeat = capture_print(mod.report, nofeat, "maxwell2")
+        self.assertIn("FEAT addresses not mapped for this family", out_nofeat)
+        self.assertIn("--- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---",
+                      out_nofeat)
+
+        out_d3 = capture_print(mod.report, FakeBar({0x0000_0000: 0xFFFF_FFFF}))
+        self.assertIn("device likely D3 / MEM decode off", out_d3)
+        self.assertNotIn("--- topology", out_d3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -423,7 +423,11 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    第三格补齐（同日）：closed PLM 后普通寄存器同拒（GFW_SCRATCH 0x118234←0 读回
    0x3ff）+ GR_TOPO 0x409604 host 写拒（可读不可写）——写域四格矩阵闭合：PLM
    寄存器 closed=拒/open=部分 sticky（0xef erratum）；普通寄存器 open 门后=粘/
-   closed 门后=拒。
+   closed 门后=拒。**2026-12-25 T10 补格**：heavy-secure L3 payload 直写
+   `GR_TOPO 0x409604=0x08040006` 与 `RING_ENUM_GPC 0x120078=6` 也全部弹回
+   （8 门全开、payload 执行完成；host GPC/TPC fuse-shadow 同一轮仍生效）——
+   两字是复位/DevInit 锁存的只读结果字，无 fuse shadow/写入口，非权限问题；
+   证据 `docs/evidence/tu102-t10-gpc0-topology-1225/`。
 10. **PLM 写方向单向（2026-12-03 增补）**：PLM 的使能位不是普通 RW——GA102
     台架的 `PLM_FUSEWDATA` 写 `0xffffffff` 读回 `0xfffffe8e`（bits 0/8 清，
     保护位不动），写回原值不恢复；FEAT_OVR_PLM 则是反方向 sticky（bits 5:6

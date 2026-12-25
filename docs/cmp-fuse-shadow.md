@@ -863,6 +863,78 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   不接受自动模式或空值。显式 lock 优先于自动模式：`tpc_unlock = all-off` +
   `tpc_lock = GPCx.TPCy` = 自动解锁全部 OFF，但保留该位置关闭；只有显式
   unlock token 与 lock token 选中同一位置才是冲突（零写拒绝）。
+- `gpc_unlock` / `\tx-gpc-unlock.txt`：**整 GPC 可用性试验臂（纯 GPC
+  级）**，显式列出 `GPCx`（`+def`/`:def` 后缀已拒收）。目标 GPC 必须在
+  `STATUS_OPT_GPC` 中为关闭态，否则 `InvalidSelection` 零写；执行时只写
+  GPC 级 fuse-shadow（按 GA100 寄存器图减 `0x7FF000` 推导的
+  `OPT_GPC_DISABLE 0x021350`、`OPT_GPC_DISABLE_CP 0x02122c`、
+  `OPT_GPC_DEFECTIVE 0x0215c4`、`CTRL_OPT_GPC 0x02181c`，保留其他 GPC 位；
+  **T10 2026-12-25 日志实测该卡 `OPT_GPC_DEFECTIVE` 本就读 0，只有
+  `OPT_GPC_DISABLE=0x1`**），**不触碰任何 TPC 影子**。单独
+  `gpc_unlock = GPC0` 时 GPC0 的全部 6 个 TPC 槽位保持原样（T10 应仍
+  `0x3f`、活动 TPC 保持 28/56），只把 GPC0 的可用性锁存清掉。要启用该 GPC
+  内的 TPC，必须另配 `tpc_unlock`（如 `tpc_unlock = all-off` 打开健康
+  TPC1..5 → 33 TPC/66 SM；`all-off-def` 连 DEF TPC0 → 36/72）；当
+  `gpc_unlock` 已选中某 GPC 时，`tpc_unlock`/`tpc_lock` 显式位置才允许选中
+  该 GPC 的 TPC 位（未配 `gpc_unlock` 时仍 `InvalidSelection` 零写）。
+  读回记录四组 GPC 级寄存器与 `PTOP_FS_STATUS(0x022470)`，要求
+  `STATUS_OPT_GPC` 对应位清零，并按期望 TPC 影子核对 `STATUS_OPT_TPC_GPCx`
+  与活动数；同时核对 `GR_TOPO 0x409604`（bits[4:0] GPC_COUNT）与
+  `RING_ENUM_GPC 0x120078`（bits[4:0]）是否等于预期活动 GPC 数（纯 GPC0
+  应为 6，即使活动 TPC 仍是 28）；不等则 `RingCountStale` 失败并回滚，避免把
+  `STATUS_OPT_GPC` 已清但拓扑锁存仍旧的 Code-43 形态交给 Windows。若 GPC 级
+  写被硬件忽略/只读或锁存位不清零 → `WriteFailed`/`GpcStillOff`，按快照恢复
+  GPC 级影子并失败。不需要新 payload：仍用 8 门 `all-gates` 12 写金标。
+  **T10 历史观测与勘误（2026-12-25，20:45 build 日志）**：旧实现把
+  `gpc_unlock = GPC0` 与该 GPC 的非 DEF TPC 影子解锁耦合，因此当时虽未配置
+  `tpc_unlock`，实际仍打开了健康 TPC1..5（`STATUS OPT` 0x3f→0x1，活动
+  28→33 TPC / 56→66 SM，`GPC-LEVEL DEF=0x0`），未启用任何 DEF TPC，但
+  `GR_TOPO 0x409604=0x08040005` 与 `RING_ENUM_GPC 0x120078=5` 仍旧 → Windows
+  仍 Code 43。该结果坐实故障变量是**旧的拓扑锁存/枚举计数**（`STATUS_OPT_GPC`
+  与 GR/ring 不一致），而不是已打开的逻辑单元存在缺陷。现已拆成
+  “纯 GPC 可用性”（`gpc_unlock`，零 TPC 写）与“TPC 解锁”（`tpc_unlock`）
+  两个独立臂，用于对比纯打开 GPC0 不解锁任何 TPC 的结果；本臂仍强制核对
+  两个拓扑字并要求 `ring_enum` 刷新，否则以 `RingCountStale` 失败回滚。
+  **纯 GPC 零活 TPC 的非合法交接态（2026-12-25 实测）**：纯
+  `gpc_unlock = GPC0` 不清任何 TPC 时，GPC0 虽然 `STATUS_OPT_GPC` 清零，
+  但其 6 个 TPC 全关（GPC 期望活动 TPC=0）；进入 Windows 后**硬挂死**
+  （与“存在一个没有活 TPC 的 GPC”形态一致）。因此本臂现在在 GPC 级
+  写回、读回、拓扑核对和 `ring_enum` 诊断全部执行之后，若任一被
+  `gpc_unlock` 选中的 GPC 期望活动 TPC 仍为 0，则以新增的
+  `GpcWithoutTpc` 失败并回滚 GPC 级锁存，**不再交棒 Windows**。要让
+  GPC0 成为可用交接态，必须同时配 `tpc_unlock`（最小 `GPC0.TPC1` →
+  31 TPC/62 SM；或 `all-off` → 33 TPC/66 SM）；`all-off-def` → 36/72 SM
+  仍带 DEF TPC 风险。**拓扑锁存结论（2026-12-25）**：T10 上 GPC0 的
+  `STATUS_OPT_GPC` 可以清、TPC 可以开，但 `GR_TOPO`/`RING_ENUM_GPC` 在
+  host PL0、PRI ring 命令（`0x43`/`0x04`）和 heavy-secure L3 payload
+  直写下都保持原厂 5；结论是拓扑字在复位/DevInit 时锁存、EFI 阶段无写入口，
+  GPC0 不能在预驱动阶段加入拓扑（见
+  `docs/evidence/tu102-t10-gpc0-topology-1225/README.md`）。
+- `ring_enum` / `\tx-ring-enum.txt`：**门控 PRI-ring 重枚举实验臂**（仅
+  Turing，必须与 `gpc_unlock` 同用）。在 GPC 影子编辑后若 `GR_TOPO` 与
+  `RING_ENUM_GPC` 已匹配预期活动 GPC 数则自动跳过；否则按配置的命名命令序列
+  （`gpc3`=`0x43` 枚举 GPC 站、`gpc3_notag`=`0x243`、`all3`=`0x03`、
+  `start4`=`0x04` 枚举并启动环、`gpc5`=`0x45`、`all5`=`0x05`，最多 4 步）
+  逐笔写 `RING_COMMAND 0x12004c`，有界轮询 CMD bits[5:0] 自清，读回
+  `RING_START_RESULTS 0x120050`、`RING_INTERRUPT_STATUS0/1 0x120058/5c`、
+  `RING_ENUM_GPC/FBP/LTC/SYS`、`GR_TOPO`、`RING_DEBUG 0x120068` 与
+  `GPC_RS_MAP 0x1200c0..`；每步完成后写 0 恢复 BC_GRP bits[9:6] 并读回确认。
+  group-selector 读回不符 → `RingRejected`（host/PL0 写被拒的判据）；超时
+  `RingTimeout`（不写 selector、不继续）；中断故障或 start connectivity fail →
+  `RingFault`（不自动 ACK、不重试）；最终计数仍不符 → `RingCountStale`。
+  所有失败走上层 `ETpcEdit` unwind（无同会话重试）。该臂不写 `RING_GLOBAL_CTL`
+  复位门/`RING_PRIV_LEVEL_MASK`；`0x409604` 是 PGRAPH CTXCTL HUB `UNITS`
+  （`GPC_COUNT` bits[4:0] / `ROP_COUNT` bits[20:16]，envytools
+  `gf100_pgraph/ctxctl.xml`），host/PL0 写被拒有 TU106 实测
+  （`docs/evidence/tu106-gen2-policy-probe/round3-clamp.txt`，当时
+  `FEAT_PLM 0x409650=0xffffffff`）；**TU102 T10 P2 实测（2026-12-25）**：
+  all-gates 12 写 + `0x409604=0x08040006`、`0x120078=6` 的 14 写 payload
+  在 heavy-secure L3 执行完成（8 门全开、`WPR2_HI=0`），但 `GR_TOPO` /
+  `RING_ENUM_GPC` before/after 仍为 `0x08040005` / `5`；同一轮 host GPC/TPC
+  fuse-shadow 仍成功把活动数改到 33 TPC / 66 SM。说明不是权限/PLM 问题：
+  这两个字是复位/DevInit 计算后锁存的只读结果字（普通 GR/PRI MMIO，无 fuse
+  shadow 入口），不能把 host 写失败等同于“换个特权级就能写”。证据见
+  `docs/evidence/tu102-t10-gpc0-topology-1225/`。
 - **无 PCI ID / 型号 gate**：按 `PMC_BOOT_0[31:20]` 识别 die（TU102 6×6、
   TU104 6×4、TU106 3×6、TU116 3×4、TU117 2×4）并从活体 `STATUS_OPT_TPC_GPC`
   读取分类；不依赖 `10de:1f07`，任意 Turing die 均可使用。旧 `\tx-tpc-probe.txt`
@@ -877,15 +949,17 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   - `DEF` = `OPT_TPC_GPCn_DEFECTIVE | OPT_TPC_GPCn_DISABLE_CP` 置位位；
   - `OFF` = STATUS 置位但非 DEF；
   - 4-TPC/GPC die（TU104/TU116/TU117）保留 `STATUS[5:4]` 硬连线高两位。
-  - `tpc_lock` 选择的目标若包含在 GPC 整体禁用位（`FUSE_STATUS_OPT_GPC`）下，
-    或越出 die 几何、显式 unlock+lock 选同一位置、或会把任一活 GPC 的全部 TPC
-    关空（`WouldEmptyGpc`）→ 零写拒绝。
+  - 显式 `tpc_unlock`/`tpc_lock` 选择的目标若包含在 GPC 整体禁用位
+    （`FUSE_STATUS_OPT_GPC`）下、且该 GPC 未同时被 `gpc_unlock` 选中，或越出
+    die 几何、显式 unlock+lock 选同一位置、或会把任一活 GPC 的全部 TPC 关空
+    （`WouldEmptyGpc`）→ 零写拒绝。
 - **执行与读回**：无变更计划直接返回零写；有变更时快照 `0x021100..0x021ffc`
   960 个 fuse-shadow、执行 Row-0 sense 并恢复非屏蔽影子（两个不可覆盖影子
   `PRIVKEY_ACC_DIS`/`SFK_ACC_DIS` 保持为 0、`EN_SW_OVERRIDE=1` 保持），只写目标
   OPT/CTRL/DEFECTIVE/DISABLE_CP 差异寄存器，逐寄存器读回严格比对；再验证
-  `STATUS_OPT_TPC_GPCn` 低宽度位等于期望、活动 TPC×2 等于期望 SM、8 门保持 open、
-  `FUSE_WDATA=0`。失败路径按快照恢复目标四类寄存器并记录 `target_error_restored`，
+  `STATUS_OPT_TPC_GPCn` 低宽度位等于期望、活动 TPC×2 等于期望 SM（整 GPC 关闭时
+  不计入活动数）、8 门保持 open、`FUSE_WDATA=0`。`gpc_unlock` 另外要求
+  `STATUS_OPT_GPC` 目标位清零，否则 `GpcStillOff` 失败并回滚。失败路径按快照恢复目标四类寄存器并记录 `target_error_restored`，
   sense 后保持 `EN_SW_OVERRIDE=1`；随后走 `ETpcEdit` 统一 unwind，同会话不重试。
 - **绝不**写 `FUSE_WDATA` 或发 `CMD_WRITE`；只走 Row-0 sense 的软件影子窗。
 
@@ -900,6 +974,15 @@ tpc_unlock = all-off
 # tpc_lock = GPC0.TPC5
 # 风险臂：连 DEF 一起解锁
 # tpc_unlock = all-off-def
+# 整 GPC 试验臂：纯 GPC 级可用性（只清 GPC 级锁存，绝不写 TPC 影子；
+# 纯 GPC0 会先跑拓扑/ring 诊断，再因零活 TPC 以 GpcWithoutTpc 拒绝交棒并回滚）
+# gpc_unlock = GPC0
+# 对比臂：再配合 tpc_unlock 才会打开该 GPC 内的 TPC（最小 GPC0.TPC1=31 TPC；
+# all-off=33 TPC；all-off-def=36 TPC 含 DEF 风险）
+# tpc_unlock = GPC0.TPC1
+# tpc_unlock = all-off
+# 拓扑锁存未自动跟随时的门控 ring 重枚举（最多 4 步，一序列一次）
+# ring_enum = gpc3
 ```
 
 ```text

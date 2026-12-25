@@ -1546,12 +1546,23 @@ pub fn run_tpc_probe(
 // the live TPC registers, so every known Turing die uses the same path.
 //
 // A TPC bit that the effective STATUS word says is off is classified exactly
-// like ssdiag --pipeline-check: OPT_TPC_GPC_DEFECTIVE or OPT_TPC_GPC_DISABLE_CP
+// like ssdiag's pipeline check: OPT_TPC_GPC_DEFECTIVE or OPT_TPC_GPC_DISABLE_CP
 // set = protected defect `[DEF]`; otherwise active/SKU/OPT+CTRL disable
 // `[OFF]`. `all-off` clears only OFF bits. `all-off-def` also clears DEF bits
 // (and their DEFECTIVE/DISABLE_CP shadows) - explicitly risky, operator opt-in.
 // Explicit `GPCx.TPCy` selections may unlock any non-GPC-disabled TPC,
 // including DEF ones; `tpc_lock` writes the OPT/CTRL disable bits back.
+// The experimental `gpc_unlock` arm is the only path allowed to target a
+// STATUS_OPT_GPC-disabled group. It is pure GPC availability: `GPCx` clears
+// only the GPC-level disable/CP/DEF/CTRL latches and never writes TPC
+// shadows; TPCs inside that GPC are enabled separately via `tpc_unlock`
+// (or `tpc_lock`), which may target the group only when `gpc_unlock` also
+// selects it. It fails GpcStillOff unless STATUS_OPT_GPC clears, and fails
+// RingCountStale unless GR_TOPO 0x409604 and RING_ENUM_GPC 0x120078 reflect
+// the expected active GPC count. T10 field log (2026-12-25, old coupled
+// implementation): GPC-level DEF was already 0, DISABLE cleared 0x1->0,
+// GPC0.TPC1..5 opened (28->33 TPC), yet GR_TOPO/RING stayed 5 -> Code 43:
+// the stale topology latch, not a DEF TPC, is the failure.
 // Every write is followed by a read-back; FUSE_WDATA is never written and
 // CMD_WRITE is never issued.
 
@@ -1578,6 +1589,98 @@ pub const TPC_EDIT_DISABLE_CP: [u32; TPC_EDIT_MAX_GPC] = [
     0x0002_14cc,
 ];
 pub const FUSE_STATUS_OPT_GPC: u32 = 0x0002_1c1c;
+/// Turing GPC-level fuse shadows, derived from the GA100 offsets with the
+/// same -0x7FF000 bank shift as the confirmed TPC/status fields.
+/// `STATUS_OPT_GPC` (0x21c1c) is the status readback for this group.
+pub const FUSE_OPT_GPC_DISABLE: u32 = 0x0002_1350;
+pub const FUSE_OPT_GPC_DISABLE_CP: u32 = 0x0002_122c;
+pub const FUSE_OPT_GPC_DEFECTIVE: u32 = 0x0002_15c4;
+pub const FUSE_CTRL_OPT_GPC: u32 = 0x0002_181c;
+/// PTOP floorsweep status (read-only diagnostic; Turing `0x0002_2470`).
+pub const PTOP_FS_STATUS: u32 = 0x0002_2470;
+/// GR topology readout (`0x0040_9604` = PGRAPH.CTXCTL HUB UNITS): bits[4:0]
+/// active GPC count, bits[20:16] ROP count, byte3 FBIO slots in field anchors.
+/// A host/PL0 write was measured rejected on TU106 with FEAT_PLM open; log it
+/// around fuse-shadow edits to see whether the GR block follows the GPC latch
+/// or stays boot-latched. That host test does not prove hardware read-only at
+/// L3 (payload heavy-secure write untested).
+pub const GR_TOPO_STATUS: u32 = 0x0040_9604;
+/// Per-GPC GR unit word: TPC count is `raw & 0x1f` (envytools `nva`:
+/// `0x500000 + gpc*0x8000 + 0x2608`). Read-only diagnostic.
+pub const GR_GPC_UNIT_BASE: u32 = 0x0050_2608;
+pub const GR_GPC_UNIT_STRIDE: u32 = 0x0000_8000;
+/// Ring-enumerated GPC count (`0x0012_0078 & 0x1f`). The NVIDIA GR init
+/// path reads this word as its logical GPC count while the GPC mask comes
+/// from the fuse query; a mismatch can make SM-id mapping fail at driver
+/// start (Code 43). Historically only read as a diagnostic; the optional
+/// gated `ring_enum` arm may issue bounded PRI-ring enumeration commands.
+pub const RING_ENUM_GPC: u32 = 0x0012_0078;
+/// PRI ringmaster register set (offsets shared with nvgpu tu104/gm20b and
+/// the public Ada `dev_pri_ringmaster.h`). `command` bits[5:0] = CMD,
+/// bits[9:6] = broadcast group; `cmd` bits are self-clearing on completion
+/// while group bits persist until written back to 0.
+pub const RING_COMMAND_DATA: u32 = 0x0012_0048;
+pub const RING_COMMAND: u32 = 0x0012_004c;
+pub const RING_START_RESULTS: u32 = 0x0012_0050;
+pub const RING_INTERRUPT_STATUS0: u32 = 0x0012_0058;
+pub const RING_INTERRUPT_STATUS1: u32 = 0x0012_005c;
+pub const RING_GLOBAL_CTL: u32 = 0x0012_0060;
+pub const RING_DEBUG: u32 = 0x0012_0068;
+pub const RING_ENUM_LTC: u32 = 0x0012_006c;
+pub const RING_ENUM_SYS: u32 = 0x0012_0070;
+pub const RING_ENUM_FBP: u32 = 0x0012_0074;
+pub const RING_RESET_PRIV_LEVEL_MASK: u32 = 0x0012_00a0;
+pub const RING_PRIV_LEVEL_MASK: u32 = 0x0012_00a4;
+pub const RING_GPC_RS_MAP_BASE: u32 = 0x0012_00c0;
+pub const RING_GPC_RS_MAP_COUNT: usize = 12;
+pub const RING_ENUM_MAX_STEPS: usize = 4;
+pub const RING_COMMAND_POLLS: u32 = 300;
+pub const RING_COMMAND_POLL_US: u32 = 100;
+pub const RING_TOPOLOGY_POLLS: u32 = 100;
+
+/// Decoded `GR_TOPO_STATUS` (`0x0040_9604` = PGRAPH.CTXCTL HUB UNITS):
+/// bits[4:0] GPC_COUNT, bits[20:16] ROP_COUNT (envytools gf100_pctxctl
+/// UNITS); byte3 tracks FBIO slots in the field-calibrated anchors.
+pub const fn gr_topo_gpc_count(v: u32) -> u32 {
+    v & 0x1f
+}
+pub const fn gr_topo_rop_count(v: u32) -> u32 {
+    (v >> 16) & 0x1f
+}
+pub const fn gr_topo_fbio_slots(v: u32) -> u32 {
+    (v >> 24) & 0xff
+}
+pub const fn ring_enum_count(v: u32) -> u32 {
+    v & 0x1f
+}
+pub const fn ring_command_cmd(v: u32) -> u32 {
+    v & 0x3f
+}
+pub const fn ring_command_group(v: u32) -> u32 {
+    (v >> 6) & 0x0f
+}
+
+// PRI ringmaster RING_COMMAND encodings (nvgpu hw_pri_ringmaster_tu104.h
+// and public Ada dev_pri_ringmaster.h). Only explicit tokens are accepted by
+// the parser; raw arbitrary command words are deliberately not accepted.
+pub const RING_CMD_START_RING: u32 = 0x01;
+pub const RING_CMD_ACK_INTERRUPT: u32 = 0x02;
+pub const RING_CMD_ENUMERATE_STATIONS: u32 = 0x03;
+pub const RING_CMD_ENUMERATE_AND_START_RING: u32 = 0x04;
+pub const RING_CMD_NO_TAG_ENUMERATE_AND_START_RING: u32 = 0x05;
+pub const RING_BC_GRP_ALL: u32 = 0;
+pub const RING_BC_GRP_GPC: u32 = 1;
+pub const RING_BC_GRP_NO_TAG_GPC: u32 = 9;
+pub const RING_CMD_GPC_ENUMERATE: u32 =
+    RING_CMD_ENUMERATE_STATIONS | (RING_BC_GRP_GPC << 6);
+pub const RING_CMD_GPC_ENUMERATE_NO_TAG: u32 =
+    RING_CMD_ENUMERATE_STATIONS | (RING_BC_GRP_NO_TAG_GPC << 6);
+pub const RING_CMD_ALL_ENUMERATE: u32 =
+    RING_CMD_ENUMERATE_STATIONS | (RING_BC_GRP_ALL << 6);
+pub const RING_CMD_ALL_ENUMERATE_START: u32 =
+    RING_CMD_ENUMERATE_AND_START_RING | (RING_BC_GRP_ALL << 6);
+pub const RING_CMD_GPC_NO_TAG_ENUMERATE_START: u32 =
+    RING_CMD_NO_TAG_ENUMERATE_AND_START_RING | (RING_BC_GRP_GPC << 6);
 
 /// Ada AD10x fuse-controller bank (base 0x0082_0000). The fuse-shadow mirror
 /// is the same 0x100..0x1000 window relative to the controller base: 960
@@ -1834,11 +1937,43 @@ impl TpcAutoUnlock {
     }
 }
 
+/// Optional gated PRI-ring re-enumeration sequence (`ring_enum`).
+/// Each entry is a full `RING_COMMAND` word (CMD + BC_GRP). The parser only
+/// accepts named tokens so arbitrary command words cannot be armed by typo.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RingEnumConfig {
+    pub commands: [u32; RING_ENUM_MAX_STEPS],
+    pub count: u8,
+}
+
+impl RingEnumConfig {
+    pub const fn empty() -> Self {
+        Self {
+            commands: [0; RING_ENUM_MAX_STEPS],
+            count: 0,
+        }
+    }
+
+    pub const fn has_steps(&self) -> bool {
+        self.count != 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TpcEditConfig {
     pub auto: Option<TpcAutoUnlock>,
     pub unlock: [u32; TPC_EDIT_MAX_GPC],
     pub lock: [u32; TPC_EDIT_MAX_GPC],
+    /// Experimental whole-GPC availability arm (`gpc_unlock`): target a GPC
+    /// currently flagged in `STATUS_OPT_GPC`. Only the GPC-level presence
+    /// latches (`OPT_GPC_DISABLE`, `OPT_GPC_DISABLE_CP`, `OPT_GPC_DEFECTIVE`,
+    /// `CTRL_OPT_GPC`) are cleared; TPC shadows are never touched by this
+    /// arm. TPCs inside the opened GPC are enabled separately via
+    /// `tpc_unlock` / `tpc_lock`.
+    pub gpc_unlock: [bool; TPC_EDIT_MAX_GPC],
+    /// Optional bounded PRI-ring re-enumeration after the GPC shadow edit.
+    /// Only valid together with `gpc_unlock` on a Turing die.
+    pub ring_enum: RingEnumConfig,
 }
 
 impl TpcEditConfig {
@@ -1847,7 +1982,13 @@ impl TpcEditConfig {
             auto: None,
             unlock: [0; TPC_EDIT_MAX_GPC],
             lock: [0; TPC_EDIT_MAX_GPC],
+            gpc_unlock: [false; TPC_EDIT_MAX_GPC],
+            ring_enum: RingEnumConfig::empty(),
         }
+    }
+
+    pub fn has_gpc_unlock(&self) -> bool {
+        self.gpc_unlock.iter().any(|&v| v)
     }
 }
 
@@ -1896,6 +2037,12 @@ fn parse_tpc_only(token: &[u8]) -> Option<u32> {
     let rest = strip_prefix_ci(t, b"tpc")?;
     let tpc = parse_dec_u32(rest)?;
     (tpc < TPC_EDIT_MAX_WIDTH).then_some(tpc)
+}
+
+/// Parse a whole-GPC token for `gpc_unlock`: `GPC0`..`GPC5`. This arm is
+/// pure GPC availability; TPC unlocking is selected only by `tpc_unlock`.
+fn parse_gpc_unlock_token(token: &[u8]) -> Option<usize> {
+    parse_gpc_only(token)
 }
 
 fn parse_tpc_mode(token: &[u8]) -> Option<TpcAutoUnlock> {
@@ -1982,6 +2129,97 @@ fn parse_tpc_source(
     Ok(any)
 }
 
+/// Parse `gpc_unlock` source into the config. Tokens are `GPCx`;
+/// empty/comment-only source is refused (no bare-default).
+fn parse_gpc_unlock_source(
+    raw: &[u8],
+    cfg: &mut TpcEditConfig,
+) -> Result<bool, TpcConfigError> {
+    let mut tokens: [&[u8]; 128] = [&[]; 128];
+    let mut n = 0usize;
+    let mut any = false;
+    for line in raw.split(|&b| b == b'\n') {
+        let body = line_body(line);
+        if body.is_empty() {
+            continue;
+        }
+        for tok in body.split(|&b| b == b',' || b == b';' || b.is_ascii_whitespace()) {
+            if tok.is_empty() {
+                continue;
+            }
+            if n >= tokens.len() {
+                return Err(TpcConfigError::InvalidSelection);
+            }
+            tokens[n] = tok;
+            n += 1;
+            any = true;
+        }
+    }
+    for tok in &tokens[..n] {
+        let gpc = parse_gpc_unlock_token(tok).ok_or(TpcConfigError::InvalidSelection)?;
+        cfg.gpc_unlock[gpc] = true;
+    }
+    Ok(any)
+}
+
+fn parse_ring_enum_token(token: &[u8]) -> Option<u32> {
+    let t = trim_ascii(token);
+    const TOKENS: [(&[u8], u32); 8] = [
+        (b"gpc", RING_CMD_GPC_ENUMERATE),
+        (b"gpc3", RING_CMD_GPC_ENUMERATE),
+        (b"gpc_notag", RING_CMD_GPC_ENUMERATE_NO_TAG),
+        (b"gpc3_notag", RING_CMD_GPC_ENUMERATE_NO_TAG),
+        (b"all", RING_CMD_ALL_ENUMERATE),
+        (b"all3", RING_CMD_ALL_ENUMERATE),
+        (b"start", RING_CMD_ALL_ENUMERATE_START),
+        (b"start4", RING_CMD_ALL_ENUMERATE_START),
+    ];
+    for (name, value) in TOKENS {
+        if eq_ci(t, name) {
+            return Some(value);
+        }
+    }
+    if eq_ci(t, b"gpc5") || eq_ci(t, b"gpc_notag_start") {
+        return Some(RING_CMD_GPC_NO_TAG_ENUMERATE_START);
+    }
+    if eq_ci(t, b"all4") {
+        return Some(RING_CMD_ALL_ENUMERATE_START);
+    }
+    if eq_ci(t, b"all5") {
+        return Some(RING_CMD_NO_TAG_ENUMERATE_AND_START_RING);
+    }
+    None
+}
+
+/// Parse `ring_enum` source into the config. Tokens are comma/semicolon/
+/// whitespace-separated named ring commands; empty/comment-only is refused.
+fn parse_ring_enum_source(raw: &[u8], cfg: &mut TpcEditConfig) -> Result<bool, TpcConfigError> {
+    let mut any = false;
+    for line in raw.split(|&b| b == b'\n') {
+        let body = line_body(line);
+        if body.is_empty() {
+            continue;
+        }
+        for tok in body.split(|&b| b == b',' || b == b';' || b.is_ascii_whitespace()) {
+            if tok.is_empty() {
+                continue;
+            }
+            let cmd = parse_ring_enum_token(tok).ok_or(TpcConfigError::InvalidSelection)?;
+            if cfg.ring_enum.commands[..cfg.ring_enum.count as usize].contains(&cmd) {
+                return Err(TpcConfigError::Conflict);
+            }
+            let index = cfg.ring_enum.count as usize;
+            if index >= RING_ENUM_MAX_STEPS {
+                return Err(TpcConfigError::InvalidSelection);
+            }
+            cfg.ring_enum.commands[index] = cmd;
+            cfg.ring_enum.count += 1;
+            any = true;
+        }
+    }
+    Ok(any)
+}
+
 /// Parse the optional unlock and lock sources (`tx.ini` values or legacy
 /// marker contents). `None` = source not configured. An empty unlock source
 /// (e.g. a zero-byte `\tx-tpc-unlock.txt`) means the safe `all-off` default;
@@ -1990,6 +2228,30 @@ fn parse_tpc_source(
 pub fn parse_tpc_edit_config(
     unlock: Option<&[u8]>,
     lock: Option<&[u8]>,
+) -> Result<TpcEditConfig, TpcConfigError> {
+    parse_tpc_edit_config_with_gpc(unlock, lock, None)
+}
+
+/// Full parser including the experimental `gpc_unlock` source. `GPCx`
+/// clears only GPC-level availability latches (never TPC shadows). The
+/// runtime still bounds the target to the die geometry and requires the GPC
+/// to be flagged in `STATUS_OPT_GPC`.
+pub fn parse_tpc_edit_config_with_gpc(
+    unlock: Option<&[u8]>,
+    lock: Option<&[u8]>,
+    gpc_unlock: Option<&[u8]>,
+) -> Result<TpcEditConfig, TpcConfigError> {
+    parse_tpc_edit_config_with_gpc_ring(unlock, lock, gpc_unlock, None)
+}
+
+/// Full parser including both the experimental `gpc_unlock` and optional
+/// bounded `ring_enum` sequence. The runtime requires `ring_enum` to be
+/// paired with a `gpc_unlock` on a Turing die before any write.
+pub fn parse_tpc_edit_config_with_gpc_ring(
+    unlock: Option<&[u8]>,
+    lock: Option<&[u8]>,
+    gpc_unlock: Option<&[u8]>,
+    ring_enum: Option<&[u8]>,
 ) -> Result<TpcEditConfig, TpcConfigError> {
     let mut cfg = TpcEditConfig::empty();
     if let Some(raw) = unlock {
@@ -2001,6 +2263,16 @@ pub fn parse_tpc_edit_config(
     if let Some(raw) = lock {
         let any = parse_tpc_source(raw, false, &mut cfg)?;
         if !any {
+            return Err(TpcConfigError::Empty);
+        }
+    }
+    if let Some(raw) = gpc_unlock {
+        if !parse_gpc_unlock_source(raw, &mut cfg)? {
+            return Err(TpcConfigError::Empty);
+        }
+    }
+    if let Some(raw) = ring_enum {
+        if !parse_ring_enum_source(raw, &mut cfg)? {
             return Err(TpcConfigError::Empty);
         }
     }
@@ -2027,7 +2299,15 @@ pub enum TpcEditError {
     ShadowVerify,
     WriteFailed,
     VerifyTarget,
+    GpcStillOff,
+    GpcWithoutTpc,
     AdaPayloadNotApplied,
+    RingUnsupported,
+    RingRejected,
+    RingTimeout,
+    RingFault,
+    RingSelectorRestore,
+    RingCountStale,
 }
 
 impl TpcEditError {
@@ -2037,7 +2317,7 @@ impl TpcEditError {
                 "preflight: recognised TPC die (PMC_BOOT_0), BAR ready, required PLM gates open, FUSE_CTRL IDLE+CMD=0, FUSE_WDATA=0"
             }
             TpcEditError::InvalidSelection => {
-                "selection targets a GPC/TPC beyond this die, a GPC-disabled group, or a malformed token"
+                "selection targets a GPC/TPC beyond this die, a GPC-disabled group (use gpc_unlock for that), a non-disabled gpc_unlock target, or a malformed token"
             }
             TpcEditError::Conflict => {
                 "the same TPC is selected by both unlock and lock, or two auto modes conflict"
@@ -2066,8 +2346,32 @@ impl TpcEditError {
             TpcEditError::VerifyTarget => {
                 "post-write STATUS_OPT_TPC active count did not match the requested unlock/lock plan"
             }
+            TpcEditError::GpcStillOff => {
+                "post-write STATUS_OPT_GPC still marks the requested GPC disabled (TPC shadows did not open the GPC latch)"
+            }
+            TpcEditError::GpcWithoutTpc => {
+                "post-edit active GPC has zero live TPCs (GPC_UNIT TPC_COUNT=0) - refused handoff (observed Windows hard hang)"
+            }
             TpcEditError::AdaPayloadNotApplied => {
                 "Ada payload lock not effective: STATUS_OPT_TPC mirror/CTRL_OPT or OPT_TPC disable bit missing (host L0 writes are DSOV-blocked)"
+            }
+            TpcEditError::RingUnsupported => {
+                "ring_enum requires a Turing die and an armed gpc_unlock edit"
+            }
+            TpcEditError::RingRejected => {
+                "PRI RING_COMMAND write did not latch (group selector readback mismatch or badf) - likely PLM/access blocked"
+            }
+            TpcEditError::RingTimeout => {
+                "PRI RING_COMMAND CMD bits did not self-clear within the bounded poll budget"
+            }
+            TpcEditError::RingFault => {
+                "PRI ring reported a fault (pre-existing/started interrupt status or failed start-results connectivity)"
+            }
+            TpcEditError::RingSelectorRestore => {
+                "PRI RING_COMMAND selector could not be restored to 0 after the probe"
+            }
+            TpcEditError::RingCountStale => {
+                "post-edit topology latches do not reflect the expected active GPC count (GR_TOPO/RING_ENUM_GPC still stale)"
             }
         }
     }
@@ -2140,6 +2444,112 @@ pub struct TpcEditOptions {
     pub config: TpcEditConfig,
 }
 
+/// Read-only snapshot of the PRI ringmaster + GR/ring topology words.
+/// Every read is bucketed through the normal read32 path; badf stays raw so
+/// the host logger can classify it and the core never decodes poison bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RingSnapshot {
+    pub command: u32,
+    pub command_data: u32,
+    pub start_results: u32,
+    pub interrupt_status0: u32,
+    pub interrupt_status1: u32,
+    pub global_ctl: u32,
+    pub debug: u32,
+    pub enum_gpc: u32,
+    pub enum_fbp: u32,
+    pub enum_ltc: u32,
+    pub enum_sys: u32,
+    pub reset_priv_level_mask: u32,
+    pub priv_level_mask: u32,
+    pub gr_topo: u32,
+    pub gpc_rs_map: [u32; RING_GPC_RS_MAP_COUNT],
+}
+
+impl RingSnapshot {
+    pub const fn empty() -> Self {
+        Self {
+            command: 0,
+            command_data: 0,
+            start_results: 0,
+            interrupt_status0: 0,
+            interrupt_status1: 0,
+            global_ctl: 0,
+            debug: 0,
+            enum_gpc: 0,
+            enum_fbp: 0,
+            enum_ltc: 0,
+            enum_sys: 0,
+            reset_priv_level_mask: 0,
+            priv_level_mask: 0,
+            gr_topo: 0,
+            gpc_rs_map: [0; RING_GPC_RS_MAP_COUNT],
+        }
+    }
+}
+
+fn read_ring_snapshot(io: &mut impl CmpIo) -> RingSnapshot {
+    let mut snap = RingSnapshot::empty();
+    snap.command = io.read32(RING_COMMAND);
+    snap.command_data = io.read32(RING_COMMAND_DATA);
+    snap.start_results = io.read32(RING_START_RESULTS);
+    snap.interrupt_status0 = io.read32(RING_INTERRUPT_STATUS0);
+    snap.interrupt_status1 = io.read32(RING_INTERRUPT_STATUS1);
+    snap.global_ctl = io.read32(RING_GLOBAL_CTL);
+    snap.debug = io.read32(RING_DEBUG);
+    snap.enum_gpc = io.read32(RING_ENUM_GPC);
+    snap.enum_fbp = io.read32(RING_ENUM_FBP);
+    snap.enum_ltc = io.read32(RING_ENUM_LTC);
+    snap.enum_sys = io.read32(RING_ENUM_SYS);
+    snap.reset_priv_level_mask = io.read32(RING_RESET_PRIV_LEVEL_MASK);
+    snap.priv_level_mask = io.read32(RING_PRIV_LEVEL_MASK);
+    snap.gr_topo = io.read32(GR_TOPO_STATUS);
+    for index in 0..RING_GPC_RS_MAP_COUNT {
+        snap.gpc_rs_map[index] =
+            io.read32(RING_GPC_RS_MAP_BASE + (index as u32) * 4);
+    }
+    snap
+}
+
+/// One bounded `RING_COMMAND` step. `cmd` is the full value written
+/// (CMD | BC_GRP); `write_readback` is the immediate RING_COMMAND readback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RingStepResult {
+    pub cmd: u32,
+    pub write_readback: u32,
+    pub polls: u32,
+    pub timeout: bool,
+    pub accepted: bool,
+    pub start_results: u32,
+    pub interrupt_status0: u32,
+    pub interrupt_status1: u32,
+    pub enum_gpc: u32,
+    pub enum_fbp: u32,
+    pub gr_topo: u32,
+    pub selector_restore_rb: u32,
+    pub selector_restore_ok: bool,
+}
+
+impl RingStepResult {
+    pub const fn empty() -> Self {
+        Self {
+            cmd: 0,
+            write_readback: 0,
+            polls: 0,
+            timeout: false,
+            accepted: false,
+            start_results: 0,
+            interrupt_status0: 0,
+            interrupt_status1: 0,
+            enum_gpc: 0,
+            enum_fbp: 0,
+            gr_topo: 0,
+            selector_restore_rb: 0,
+            selector_restore_ok: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TpcEditReport {
     pub result: Result<(), TpcEditError>,
@@ -2152,6 +2562,52 @@ pub struct TpcEditReport {
     pub requested_lock: [u32; TPC_EDIT_MAX_GPC],
     pub resolved_unlock: [u32; TPC_EDIT_MAX_GPC],
     pub resolved_lock: [u32; TPC_EDIT_MAX_GPC],
+    pub requested_gpc_unlock: [bool; TPC_EDIT_MAX_GPC],
+    pub stat_gpc_before: u32,
+    pub stat_gpc_after: u32,
+    pub ptop_fs_before: u32,
+    pub ptop_fs_after: u32,
+    /// Read-only GR topology snapshot (`0x0040_9604` and per-GPC unit TPC
+    /// counts) around the fuse-shadow edit. Diagnostic only; not a verdict.
+    pub gr_topo_before: u32,
+    pub gr_topo_after: u32,
+    pub readback_gr_topo: u32,
+    pub ring_enum_gpc_before: u32,
+    pub ring_enum_gpc_after: u32,
+    pub readback_ring_enum_gpc: u32,
+    /// PRI ringmaster / topology experiment arm state.
+    pub ring_requested: RingEnumConfig,
+    pub ring_expected_active_gpcs: u32,
+    pub ring_before: RingSnapshot,
+    pub ring_after_edit: RingSnapshot,
+    pub ring_final: RingSnapshot,
+    pub ring_steps: [RingStepResult; RING_ENUM_MAX_STEPS],
+    pub ring_steps_run: u8,
+    pub ring_ran: bool,
+    pub ring_skipped_already: bool,
+    pub ring_selector_restored: bool,
+    pub gr_tpc_before: [u32; TPC_EDIT_MAX_GPC],
+    pub gr_tpc_after: [u32; TPC_EDIT_MAX_GPC],
+    pub readback_gr_tpc: [u32; TPC_EDIT_MAX_GPC],
+    /// Raw readback captured before a failure rollback overwrites the
+    /// `*_after` fields; `readback_valid` says the snapshot was taken.
+    pub readback_status: [u32; TPC_EDIT_MAX_GPC],
+    pub readback_stat_gpc: u32,
+    pub readback_ptop_fs: u32,
+    pub readback_gpc_disable: u32,
+    pub readback_gpc_disable_cp: u32,
+    pub readback_gpc_defective: u32,
+    pub readback_gpc_ctrl: u32,
+    pub readback_valid: bool,
+    pub gpc_disable_before: u32,
+    pub gpc_disable_after: u32,
+    pub gpc_disable_cp_before: u32,
+    pub gpc_disable_cp_after: u32,
+    pub gpc_defective_before: u32,
+    pub gpc_defective_after: u32,
+    pub gpc_ctrl_before: u32,
+    pub gpc_ctrl_after: u32,
+    pub gpc_level_touched: bool,
     pub status_before: [u32; TPC_EDIT_MAX_GPC],
     pub status_after: [u32; TPC_EDIT_MAX_GPC],
     pub opt_before: [u32; TPC_EDIT_MAX_GPC],
@@ -2219,6 +2675,47 @@ impl TpcEditReport {
             requested_lock: [0; TPC_EDIT_MAX_GPC],
             resolved_unlock: [0; TPC_EDIT_MAX_GPC],
             resolved_lock: [0; TPC_EDIT_MAX_GPC],
+            requested_gpc_unlock: [false; TPC_EDIT_MAX_GPC],
+            stat_gpc_before: 0,
+            stat_gpc_after: 0,
+            ptop_fs_before: 0,
+            ptop_fs_after: 0,
+            gr_topo_before: 0,
+            gr_topo_after: 0,
+            readback_gr_topo: 0,
+            ring_enum_gpc_before: 0,
+            ring_enum_gpc_after: 0,
+            readback_ring_enum_gpc: 0,
+            ring_requested: RingEnumConfig::empty(),
+            ring_expected_active_gpcs: 0,
+            ring_before: RingSnapshot::empty(),
+            ring_after_edit: RingSnapshot::empty(),
+            ring_final: RingSnapshot::empty(),
+            ring_steps: [RingStepResult::empty(); RING_ENUM_MAX_STEPS],
+            ring_steps_run: 0,
+            ring_ran: false,
+            ring_skipped_already: false,
+            ring_selector_restored: false,
+            gr_tpc_before: [0; TPC_EDIT_MAX_GPC],
+            gr_tpc_after: [0; TPC_EDIT_MAX_GPC],
+            readback_gr_tpc: [0; TPC_EDIT_MAX_GPC],
+            readback_status: [0; TPC_EDIT_MAX_GPC],
+            readback_stat_gpc: 0,
+            readback_ptop_fs: 0,
+            readback_gpc_disable: 0,
+            readback_gpc_disable_cp: 0,
+            readback_gpc_defective: 0,
+            readback_gpc_ctrl: 0,
+            readback_valid: false,
+            gpc_disable_before: 0,
+            gpc_disable_after: 0,
+            gpc_disable_cp_before: 0,
+            gpc_disable_cp_after: 0,
+            gpc_defective_before: 0,
+            gpc_defective_after: 0,
+            gpc_ctrl_before: 0,
+            gpc_ctrl_after: 0,
+            gpc_level_touched: false,
             status_before: [0; TPC_EDIT_MAX_GPC],
             status_after: [0; TPC_EDIT_MAX_GPC],
             opt_before: [0; TPC_EDIT_MAX_GPC],
@@ -2459,10 +2956,17 @@ fn probe_ada_fuse_controller(
     }
 }
 
-fn tpc_active_tpcs(layout: TpcDieLayout, status: &[u32; TPC_EDIT_MAX_GPC]) -> u32 {
+fn tpc_active_tpcs(
+    layout: TpcDieLayout,
+    status: &[u32; TPC_EDIT_MAX_GPC],
+    stat_gpc: u32,
+) -> u32 {
     let wmask = layout.width_mask();
     let mut active = 0u32;
     for gpc in 0..layout.gpcs {
+        if (stat_gpc >> gpc) & 1 != 0 {
+            continue;
+        }
         active += layout.tpcs_per_gpc - (status[gpc] & wmask).count_ones();
     }
     active
@@ -2494,12 +2998,195 @@ fn tpc_edit_read_state(
     report.ctrl_after = report.ctrl_before;
     report.def_after = report.def_before;
     report.cp_after = report.cp_before;
-    let active = tpc_active_tpcs(layout, &report.status_before);
+    let active = tpc_active_tpcs(layout, &report.status_before, report.stat_gpc_before);
     report.active_tpcs_before = active;
     report.active_tpcs_after = active;
     report.active_sms_before = active * 2;
     report.active_sms_after = active * 2;
     Ok(())
+}
+
+fn poll_ring_topology(
+    io: &mut impl CmpIo,
+    expected_active_gpcs: u32,
+) -> (u32, u32) {
+    let mut gr_topo = io.read32(GR_TOPO_STATUS);
+    let mut enum_gpc = io.read32(RING_ENUM_GPC);
+    for _ in 0..RING_TOPOLOGY_POLLS {
+        if !bad(gr_topo)
+            && !bad(enum_gpc)
+            && gr_topo_gpc_count(gr_topo) == expected_active_gpcs
+            && ring_enum_count(enum_gpc) == expected_active_gpcs
+        {
+            break;
+        }
+        io.delay_us(RING_COMMAND_POLL_US);
+        gr_topo = io.read32(GR_TOPO_STATUS);
+        enum_gpc = io.read32(RING_ENUM_GPC);
+    }
+    (gr_topo, enum_gpc)
+}
+
+fn ring_topology_matches(snap: &RingSnapshot, expected_active_gpcs: u32) -> bool {
+    !bad(snap.gr_topo)
+        && !bad(snap.enum_gpc)
+        && gr_topo_gpc_count(snap.gr_topo) == expected_active_gpcs
+        && ring_enum_count(snap.enum_gpc) == expected_active_gpcs
+}
+
+/// Re-enumerate the PRI ring only after the GPC fuse-shadow edit has opened
+/// the target GPC. Host/PL0 `RING_COMMAND` writes are self-clearing; group
+/// selectors persist and are always restored to 0 after a completed step.
+/// This is a strict one-shot sequence: no loop retries and no automatic ACK
+/// on a fault. If `RING_COMMAND` is blocked by a PLM the first group-selector
+/// readback mismatches and the stage fails with `RingRejected`.
+fn execute_ring_refresh(
+    io: &mut impl CmpIo,
+    layout: TpcDieLayout,
+    expected_active_gpcs: u32,
+    config: RingEnumConfig,
+    report: &mut TpcEditReport,
+) -> Result<(), TpcEditError> {
+    if layout.bank != TpcBankKind::Turing {
+        return Err(TpcEditError::RingUnsupported);
+    }
+    report.ring_requested = config;
+    report.ring_expected_active_gpcs = expected_active_gpcs;
+    report.ring_after_edit = read_ring_snapshot(io);
+    let (mut gr_topo, mut enum_gpc) =
+        poll_ring_topology(io, expected_active_gpcs);
+    report.ring_final = read_ring_snapshot(io);
+    report.readback_gr_topo = gr_topo;
+    report.readback_ring_enum_gpc = enum_gpc;
+
+    if ring_topology_matches(&report.ring_final, expected_active_gpcs) {
+        report.ring_skipped_already = config.has_steps();
+        report.ring_selector_restored = true;
+        return Ok(());
+    }
+    if !config.has_steps() {
+        return Err(TpcEditError::RingCountStale);
+    }
+
+    // Pre-command safety/readback: the command register must be idle, the
+    // ring not held in reset, and no pre-existing interrupt fault present.
+    let pre = report.ring_final;
+    if bad(pre.command) {
+        return Err(TpcEditError::RingRejected);
+    }
+    if ring_command_cmd(pre.command) != 0 {
+        return Err(TpcEditError::RingTimeout);
+    }
+    if (!bad(pre.global_ctl) && (pre.global_ctl & 1) != 0)
+        || (!bad(pre.interrupt_status0) && pre.interrupt_status0 != 0)
+    {
+        return Err(TpcEditError::RingFault);
+    }
+
+    let count = usize::from(config.count).min(RING_ENUM_MAX_STEPS);
+    for index in 0..count {
+        let cmd = config.commands[index];
+        let idle = io.read32(RING_COMMAND);
+        if bad(idle) {
+            return Err(TpcEditError::RingRejected);
+        }
+        if ring_command_cmd(idle) != 0 {
+            return Err(TpcEditError::RingTimeout);
+        }
+
+        let mut step = RingStepResult::empty();
+        step.cmd = cmd;
+        report.ring_ran = true;
+        report.ring_steps_run = (index + 1) as u8;
+
+        io.write32(RING_COMMAND, cmd);
+        let write_rb = io.read32(RING_COMMAND);
+        step.write_readback = write_rb;
+        let group = cmd & 0x3f0;
+        step.accepted = !bad(write_rb)
+            && (group == 0 || (write_rb & 0x3f0) == group)
+            && (ring_command_cmd(write_rb) == 0
+                || ring_command_cmd(write_rb) == ring_command_cmd(cmd));
+        if !step.accepted {
+            step.start_results = io.read32(RING_START_RESULTS);
+            step.interrupt_status0 = io.read32(RING_INTERRUPT_STATUS0);
+            step.interrupt_status1 = io.read32(RING_INTERRUPT_STATUS1);
+            step.enum_gpc = io.read32(RING_ENUM_GPC);
+            step.enum_fbp = io.read32(RING_ENUM_FBP);
+            step.gr_topo = io.read32(GR_TOPO_STATUS);
+            report.ring_steps[index] = step;
+            report.ring_final = read_ring_snapshot(io);
+            return Err(TpcEditError::RingRejected);
+        }
+
+        let mut polls = 0u32;
+        let mut command_rb = write_rb;
+        while polls < RING_COMMAND_POLLS {
+            command_rb = io.read32(RING_COMMAND);
+            polls += 1;
+            if bad(command_rb) || ring_command_cmd(command_rb) == 0 {
+                break;
+            }
+            io.delay_us(RING_COMMAND_POLL_US);
+        }
+        step.polls = polls;
+        step.timeout = bad(command_rb) || ring_command_cmd(command_rb) != 0;
+
+        step.start_results = io.read32(RING_START_RESULTS);
+        step.interrupt_status0 = io.read32(RING_INTERRUPT_STATUS0);
+        step.interrupt_status1 = io.read32(RING_INTERRUPT_STATUS1);
+        step.enum_gpc = io.read32(RING_ENUM_GPC);
+        step.enum_fbp = io.read32(RING_ENUM_FBP);
+        step.gr_topo = io.read32(GR_TOPO_STATUS);
+
+        if step.timeout {
+            // CMD bits never self-cleared: do not write the selector or send
+            // another command; capture and abort this session's ring arm.
+            report.ring_steps[index] = step;
+            report.ring_final = read_ring_snapshot(io);
+            return Err(TpcEditError::RingTimeout);
+        }
+
+        // Group-selector bits persist after CMD self-clears; write 0 and
+        // verify the whole low command field is clean before the next step.
+        io.write32(RING_COMMAND, 0);
+        let selector_rb = io.read32(RING_COMMAND);
+        step.selector_restore_rb = selector_rb;
+        step.selector_restore_ok = !bad(selector_rb) && selector_rb == 0;
+        report.ring_steps[index] = step;
+        report.ring_selector_restored = step.selector_restore_ok;
+        if !step.selector_restore_ok {
+            report.ring_final = read_ring_snapshot(io);
+            return Err(TpcEditError::RingSelectorRestore);
+        }
+
+        let cmd_bits = ring_command_cmd(cmd);
+        let is_start = cmd_bits == RING_CMD_ENUMERATE_AND_START_RING
+            || cmd_bits == RING_CMD_NO_TAG_ENUMERATE_AND_START_RING;
+        let fault = (!bad(step.interrupt_status0) && step.interrupt_status0 != 0)
+            || (!bad(step.interrupt_status1) && step.interrupt_status1 != 0)
+            || (is_start
+                && !bad(step.start_results)
+                && (step.start_results & 1) == 0);
+        if fault {
+            report.ring_final = read_ring_snapshot(io);
+            return Err(TpcEditError::RingFault);
+        }
+
+        let (gr, rg) = poll_ring_topology(io, expected_active_gpcs);
+        gr_topo = gr;
+        enum_gpc = rg;
+        report.ring_final = read_ring_snapshot(io);
+        report.readback_gr_topo = gr_topo;
+        report.readback_ring_enum_gpc = enum_gpc;
+        if ring_topology_matches(&report.ring_final, expected_active_gpcs) {
+            return Ok(());
+        }
+    }
+
+    report.readback_gr_topo = gr_topo;
+    report.readback_ring_enum_gpc = enum_gpc;
+    Err(TpcEditError::RingCountStale)
 }
 
 fn execute_tpc_edit(
@@ -2518,6 +3205,8 @@ fn execute_tpc_edit(
     report.auto_unlock = options.config.auto;
     report.requested_unlock = options.config.unlock;
     report.requested_lock = options.config.lock;
+    report.requested_gpc_unlock = options.config.gpc_unlock;
+    report.ring_requested = options.config.ring_enum;
 
     let ctrl_reg = io.read32(bank.fuse_ctrl);
     let orig_dbg = io.read32(bank.fuse_debugctrl);
@@ -2531,9 +3220,16 @@ fn execute_tpc_edit(
     // fuse layer still wins); unlocking TPCs on Ada is not supported in this
     // cut. Explicit tpc_lock is the AD107 path.
     if layout.bank == TpcBankKind::Ada
-        && (options.config.auto.is_some() || options.config.unlock.iter().any(|&m| m != 0))
+        && (options.config.auto.is_some()
+            || options.config.unlock.iter().any(|&m| m != 0)
+            || options.config.has_gpc_unlock())
     {
         return Err(TpcEditError::UnlockUnsupported);
+    }
+    if options.config.ring_enum.has_steps()
+        && (layout.bank != TpcBankKind::Turing || !options.config.has_gpc_unlock())
+    {
+        return Err(TpcEditError::RingUnsupported);
     }
 
     if !bank
@@ -2555,14 +3251,59 @@ fn execute_tpc_edit(
     if bad(stat_gpc) {
         return Err(TpcEditError::Preflight);
     }
+    report.stat_gpc_before = stat_gpc;
+    report.stat_gpc_after = stat_gpc;
+    if layout.bank == TpcBankKind::Turing {
+        report.ptop_fs_before = io.read32(PTOP_FS_STATUS);
+        report.ptop_fs_after = report.ptop_fs_before;
+        report.gr_topo_before = io.read32(GR_TOPO_STATUS);
+        report.gr_topo_after = report.gr_topo_before;
+        report.ring_enum_gpc_before = io.read32(RING_ENUM_GPC);
+        report.ring_enum_gpc_after = report.ring_enum_gpc_before;
+        for gpc in 0..layout.gpcs {
+            report.gr_tpc_before[gpc] = io.read32(
+                GR_GPC_UNIT_BASE + (gpc as u32) * GR_GPC_UNIT_STRIDE,
+            );
+        }
+        report.gr_tpc_after = report.gr_tpc_before;
+        report.gpc_disable_before = io.read32(FUSE_OPT_GPC_DISABLE);
+        report.gpc_disable_cp_before = io.read32(FUSE_OPT_GPC_DISABLE_CP);
+        report.gpc_defective_before = io.read32(FUSE_OPT_GPC_DEFECTIVE);
+        report.gpc_ctrl_before = io.read32(FUSE_CTRL_OPT_GPC);
+        report.gpc_disable_after = report.gpc_disable_before;
+        report.gpc_disable_cp_after = report.gpc_disable_cp_before;
+        report.gpc_defective_after = report.gpc_defective_before;
+        report.gpc_ctrl_after = report.gpc_ctrl_before;
+        if options.config.has_gpc_unlock() || options.config.ring_enum.has_steps() {
+            report.ring_before = read_ring_snapshot(io);
+        }
+        if options.config.has_gpc_unlock()
+            && (bad(report.gpc_disable_before)
+                || bad(report.gpc_disable_cp_before)
+                || bad(report.gpc_defective_before)
+                || bad(report.gpc_ctrl_before))
+        {
+            return Err(TpcEditError::Preflight);
+        }
+    }
     tpc_edit_read_state(io, layout, report)?;
 
     // Reject config bits outside this die's physical geometry (and explicit
     // targets inside a GPC that STATUS_OPT_GPC says is itself fused off).
+    // `gpc_unlock` is the only arm allowed to target a GPC-disabled group;
+    // once armed, explicit TPC unlock/lock bits in that group are accepted
+    // (the GPC arm itself never touches TPC shadows). The target GPC must
+    // currently be flagged in STATUS_OPT_GPC.
     let wmask = layout.width_mask();
+    let mut expected_stat_gpc = stat_gpc;
+    let mut gpc_unlock_mask = 0u32;
     for gpc in 0..TPC_EDIT_MAX_GPC {
+        let gpc_unlock_req = options.config.gpc_unlock[gpc];
         if gpc >= layout.gpcs {
-            if options.config.unlock[gpc] != 0 || options.config.lock[gpc] != 0 {
+            if options.config.unlock[gpc] != 0
+                || options.config.lock[gpc] != 0
+                || gpc_unlock_req
+            {
                 return Err(TpcEditError::InvalidSelection);
             }
             continue;
@@ -2571,9 +3312,41 @@ fn execute_tpc_edit(
             return Err(TpcEditError::InvalidSelection);
         }
         let gpc_off = (stat_gpc >> gpc) & 1 != 0;
-        if gpc_off && (options.config.unlock[gpc] != 0 || options.config.lock[gpc] != 0) {
+        if gpc_off
+            && !gpc_unlock_req
+            && (options.config.unlock[gpc] != 0 || options.config.lock[gpc] != 0)
+        {
             return Err(TpcEditError::InvalidSelection);
         }
+        if gpc_unlock_req {
+            if !gpc_off {
+                return Err(TpcEditError::InvalidSelection);
+            }
+            expected_stat_gpc &= !(1u32 << gpc);
+            gpc_unlock_mask |= 1u32 << gpc;
+        }
+    }
+    let expected_active_gpcs = (0..layout.gpcs)
+        .filter(|&gpc| ((expected_stat_gpc >> gpc) & 1) == 0)
+        .count() as u32;
+    report.ring_expected_active_gpcs = expected_active_gpcs;
+
+    let mut want_gpc_disable = report.gpc_disable_before;
+    let mut want_gpc_disable_cp = report.gpc_disable_cp_before;
+    let mut want_gpc_defective = report.gpc_defective_before;
+    let mut want_gpc_ctrl = report.gpc_ctrl_before;
+    let mut gpc_level_change = false;
+    if layout.bank == TpcBankKind::Turing && gpc_unlock_mask != 0 {
+        // Pure GPC availability: clear the GPC-level presence latches only.
+        // TPC shadows are never touched by `gpc_unlock`; TPCs inside the
+        // opened GPC are enabled separately by `tpc_unlock`/`tpc_lock`.
+        // On the T10 field log the GPC-level DEFECTIVE word was already 0 -
+        // the stale GR/ring count remained the Code-43 variable.
+        want_gpc_disable &= !gpc_unlock_mask;
+        want_gpc_disable_cp &= !gpc_unlock_mask;
+        want_gpc_defective &= !gpc_unlock_mask;
+        want_gpc_ctrl &= !gpc_unlock_mask;
+        gpc_level_change = true;
     }
 
     let mut want_opt = report.opt_before;
@@ -2581,7 +3354,7 @@ fn execute_tpc_edit(
     let mut want_def = report.def_before;
     let mut want_cp = report.cp_before;
     let mut expected_status = report.status_before;
-    let mut any_change = false;
+    let mut any_change = gpc_level_change;
     let mut ada_lock_ok = true;
     for gpc in 0..layout.gpcs {
         let gpc_off = (stat_gpc >> gpc) & 1 != 0;
@@ -2591,7 +3364,11 @@ fn execute_tpc_edit(
         // Explicit lock wins over the automatic modes: `all-off` plus a lock
         // at GPCx.TPCy means "unlock all OFF except that position". Explicit
         // unlock+lock overlap at the same bit is still a parse-time conflict.
-        let auto_mask = if gpc_off {
+        let gpc_unlock_req = options.config.gpc_unlock[gpc];
+        // `gpc_unlock` is pure availability: it contributes no TPC bits by
+        // itself. Auto modes may cover the newly available GPC only when the
+        // caller also armed `tpc_unlock`.
+        let auto_mask = if gpc_off && !gpc_unlock_req {
             0
         } else {
             match options.config.auto {
@@ -2686,7 +3463,24 @@ fn execute_tpc_edit(
     }
     report.changed = any_change;
     if !any_change {
+        report.stat_gpc_after = io.read32(bank.status_opt_gpc);
+        if bad(report.stat_gpc_after) {
+            return Err(TpcEditError::VerifyTarget);
+        }
+        if layout.bank == TpcBankKind::Turing {
+            report.ptop_fs_after = io.read32(PTOP_FS_STATUS);
+            report.gr_topo_after = io.read32(GR_TOPO_STATUS);
+            report.ring_enum_gpc_after = io.read32(RING_ENUM_GPC);
+            for gpc in 0..layout.gpcs {
+                report.gr_tpc_after[gpc] = io.read32(
+                    GR_GPC_UNIT_BASE + (gpc as u32) * GR_GPC_UNIT_STRIDE,
+                );
+            }
+        }
         for gpc in 0..layout.gpcs {
+            if options.config.gpc_unlock[gpc] && (report.stat_gpc_after >> gpc) & 1 != 0 {
+                return Err(TpcEditError::GpcStillOff);
+            }
             if (report.status_before[gpc] & wmask) != (expected_status[gpc] & wmask) {
                 return Err(TpcEditError::VerifyTarget);
             }
@@ -2802,12 +3596,34 @@ fn execute_tpc_edit(
     }
 
     report.target_changed = true;
+    if gpc_level_change {
+        report.gpc_level_touched = true;
+        if want_gpc_disable != report.gpc_disable_before {
+            io.write32(FUSE_OPT_GPC_DISABLE, want_gpc_disable);
+        }
+        if want_gpc_disable_cp != report.gpc_disable_cp_before {
+            io.write32(FUSE_OPT_GPC_DISABLE_CP, want_gpc_disable_cp);
+        }
+        if want_gpc_defective != report.gpc_defective_before {
+            io.write32(FUSE_OPT_GPC_DEFECTIVE, want_gpc_defective);
+        }
+        // Match the TPC path: write the control shadow even when its target
+        // value is already zero so the disable change is committed/visible.
+        io.write32(FUSE_CTRL_OPT_GPC, want_gpc_ctrl);
+    }
     for gpc in 0..layout.gpcs {
         let (opt_off, def_off, cp_off, ctrl_off, _) = tpc_edit_regs_for(layout, gpc);
+        let gpc_changed = want_opt[gpc] != report.opt_before[gpc]
+            || want_ctrl[gpc] != report.ctrl_before[gpc]
+            || want_def[gpc] != report.def_before[gpc]
+            || want_cp[gpc] != report.cp_before[gpc];
         if want_opt[gpc] != report.opt_before[gpc] {
             io.write32(opt_off, want_opt[gpc]);
         }
-        if want_ctrl[gpc] != report.ctrl_before[gpc] {
+        // Upstream nvgpu / CMPunlocker writes CTRL_OPT_TPC_GPC even when the
+        // target value is already 0; that write is what commits/polls the
+        // STATUS transition. Do not skip it just because CTRL is unchanged.
+        if gpc_changed {
             io.write32(ctrl_off, want_ctrl[gpc]);
         }
         if want_def[gpc] != report.def_before[gpc] {
@@ -2828,6 +3644,21 @@ fn execute_tpc_edit(
             io.delay_us(100);
         }
     }
+    if options.config.has_gpc_unlock() {
+        for _ in 0..50 {
+            let sg = io.read32(bank.status_opt_gpc);
+            if bad(sg) {
+                break;
+            }
+            let pending = (0..layout.gpcs).any(|gpc| {
+                options.config.gpc_unlock[gpc] && (sg >> gpc) & 1 != 0
+            });
+            if !pending {
+                break;
+            }
+            io.delay_us(100);
+        }
+    }
     for gpc in 0..layout.gpcs {
         let (opt_off, def_off, cp_off, ctrl_off, status_off) = tpc_edit_regs_for(layout, gpc);
         report.opt_after[gpc] = io.read32(opt_off);
@@ -2836,7 +3667,33 @@ fn execute_tpc_edit(
         report.cp_after[gpc] = io.read32(cp_off);
         report.status_after[gpc] = io.read32(status_off);
     }
-    let after = tpc_active_tpcs(layout, &report.status_after);
+    report.stat_gpc_after = io.read32(bank.status_opt_gpc);
+    if layout.bank == TpcBankKind::Turing {
+        report.ptop_fs_after = io.read32(PTOP_FS_STATUS);
+        report.gr_topo_after = io.read32(GR_TOPO_STATUS);
+        report.ring_enum_gpc_after = io.read32(RING_ENUM_GPC);
+        for gpc in 0..layout.gpcs {
+            report.gr_tpc_after[gpc] = io.read32(
+                GR_GPC_UNIT_BASE + (gpc as u32) * GR_GPC_UNIT_STRIDE,
+            );
+        }
+        report.gpc_disable_after = io.read32(FUSE_OPT_GPC_DISABLE);
+        report.gpc_disable_cp_after = io.read32(FUSE_OPT_GPC_DISABLE_CP);
+        report.gpc_defective_after = io.read32(FUSE_OPT_GPC_DEFECTIVE);
+        report.gpc_ctrl_after = io.read32(FUSE_CTRL_OPT_GPC);
+    }
+    report.readback_status = report.status_after;
+    report.readback_stat_gpc = report.stat_gpc_after;
+    report.readback_ptop_fs = report.ptop_fs_after;
+    report.readback_gr_topo = report.gr_topo_after;
+    report.readback_ring_enum_gpc = report.ring_enum_gpc_after;
+    report.readback_gr_tpc = report.gr_tpc_after;
+    report.readback_gpc_disable = report.gpc_disable_after;
+    report.readback_gpc_disable_cp = report.gpc_disable_cp_after;
+    report.readback_gpc_defective = report.gpc_defective_after;
+    report.readback_gpc_ctrl = report.gpc_ctrl_after;
+    report.readback_valid = true;
+    let after = tpc_active_tpcs(layout, &report.status_after, report.stat_gpc_after);
     report.active_tpcs_after = after;
     report.active_sms_after = after * 2;
     report.en_sw = io.read32(bank.fuse_en_sw_override);
@@ -2847,6 +3704,17 @@ fn execute_tpc_edit(
     report.sec2_scp = io.read32(SEC2_SCP_CTL_STAT);
     report.gsp_scp = io.read32(GSP_SCP_CTL_STAT);
 
+    if bad(report.stat_gpc_after) {
+        return Err(TpcEditError::VerifyTarget);
+    }
+    if gpc_level_change
+        && (report.gpc_disable_after != want_gpc_disable
+            || report.gpc_disable_cp_after != want_gpc_disable_cp
+            || report.gpc_defective_after != want_gpc_defective
+            || report.gpc_ctrl_after != want_gpc_ctrl)
+    {
+        return Err(TpcEditError::WriteFailed);
+    }
     for gpc in 0..layout.gpcs {
         if report.opt_after[gpc] != want_opt[gpc]
             || report.ctrl_after[gpc] != want_ctrl[gpc]
@@ -2855,11 +3723,18 @@ fn execute_tpc_edit(
         {
             return Err(TpcEditError::WriteFailed);
         }
+    }
+    for gpc in 0..layout.gpcs {
+        if options.config.gpc_unlock[gpc] && (report.stat_gpc_after >> gpc) & 1 != 0 {
+            return Err(TpcEditError::GpcStillOff);
+        }
+    }
+    for gpc in 0..layout.gpcs {
         if (report.status_after[gpc] & wmask) != (expected_status[gpc] & wmask) {
             return Err(TpcEditError::VerifyTarget);
         }
     }
-    let expected_active = tpc_active_tpcs(layout, &expected_status);
+    let expected_active = tpc_active_tpcs(layout, &expected_status, expected_stat_gpc);
     if after != expected_active {
         return Err(TpcEditError::VerifyTarget);
     }
@@ -2889,6 +3764,37 @@ fn execute_tpc_edit(
             .all(|g| gate_open(io.read32(g.addr)))
     {
         return Err(TpcEditError::ShadowVerify);
+    }
+    if options.config.has_gpc_unlock() {
+        // Always enforce the topology latch after a GPC-shadow unlock, even
+        // when ring_enum is not configured: handing Windows a cleared
+        // STATUS_OPT_GPC with stale GR_TOPO/RING_ENUM_GPC is the measured
+        // Code-43 shape. Failure takes the normal ETpcEdit unwind (no retry).
+        execute_ring_refresh(
+            io,
+            layout,
+            expected_active_gpcs,
+            options.config.ring_enum,
+            report,
+        )?;
+        // T10 field observation (2026-12-25): clearing GPC0 availability
+        // while leaving every GPC0 TPC off (GPC_UNIT TPC_COUNT=0) reached
+        // Windows and hard-hung it. A present GPC with zero live TPCs is not
+        // a valid handoff topology; keep the ring diagnostics above, then
+        // refuse and let the normal unwind restore the pre-edit latches.
+        for gpc in 0..layout.gpcs {
+            if options.config.gpc_unlock[gpc] {
+                let gpc_present = ((report.stat_gpc_after >> gpc) & 1) == 0;
+                let active_tpcs = if gpc_present {
+                    layout.tpcs_per_gpc - (report.status_after[gpc] & wmask).count_ones()
+                } else {
+                    0
+                };
+                if active_tpcs == 0 {
+                    return Err(TpcEditError::GpcWithoutTpc);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -2922,6 +3828,32 @@ pub fn run_tpc_edit(
         if report.target_changed {
             let mut ok = true;
             if let Some(layout) = layout {
+                if layout.bank == TpcBankKind::Turing && report.gpc_level_touched {
+                    for (off, pre, slot) in [
+                        (FUSE_OPT_GPC_DISABLE, report.gpc_disable_before, 0usize),
+                        (FUSE_OPT_GPC_DISABLE_CP, report.gpc_disable_cp_before, 1),
+                        (FUSE_OPT_GPC_DEFECTIVE, report.gpc_defective_before, 2),
+                        (FUSE_CTRL_OPT_GPC, report.gpc_ctrl_before, 3),
+                    ] {
+                        if bad(pre) {
+                            ok = false;
+                            continue;
+                        }
+                        if io.read32(off) != pre {
+                            io.write32(off, pre);
+                        }
+                        let rb = io.read32(off);
+                        match slot {
+                            0 => report.gpc_disable_after = rb,
+                            1 => report.gpc_disable_cp_after = rb,
+                            2 => report.gpc_defective_after = rb,
+                            _ => report.gpc_ctrl_after = rb,
+                        }
+                        if rb != pre {
+                            ok = false;
+                        }
+                    }
+                }
                 for gpc in 0..layout.gpcs {
                     let (opt_off, def_off, cp_off, ctrl_off, status_off) =
                         tpc_edit_regs_for(layout, gpc);
@@ -2951,7 +3883,19 @@ pub fn run_tpc_edit(
                     }
                     report.status_after[gpc] = io.read32(status_off);
                 }
-                let active = tpc_active_tpcs(layout, &report.status_after);
+                report.stat_gpc_after = io.read32(tpc_bank(layout.bank).status_opt_gpc);
+                if layout.bank == TpcBankKind::Turing {
+                    report.ptop_fs_after = io.read32(PTOP_FS_STATUS);
+                    report.gr_topo_after = io.read32(GR_TOPO_STATUS);
+                    report.ring_enum_gpc_after = io.read32(RING_ENUM_GPC);
+                    for gpc in 0..layout.gpcs {
+                        report.gr_tpc_after[gpc] = io.read32(
+                            GR_GPC_UNIT_BASE + (gpc as u32) * GR_GPC_UNIT_STRIDE,
+                        );
+                    }
+                }
+                let active =
+                    tpc_active_tpcs(layout, &report.status_after, report.stat_gpc_after);
                 report.active_tpcs_after = active;
                 report.active_sms_after = active * 2;
             } else {

@@ -111,7 +111,8 @@ INT8         FAIL | iters=       0 | wall=    1.9s | compute=   0.0s | eff=   0%
 本轮归档有用户粘贴的控制台输出、事件原文与两张 ssdiag 截图，以下现场工件仍未提供：
 
 - `loader.log`、`tx.ini`（确认选用的 DEF 模式：`all-off-def`、显式位置或
-  `gpc_unlock = GPCx+def`）与本次引导的 U 盘配置；
+  当时的 `gpc_unlock = GPCx+def`；该旧语法现已拆分废弃，DEF TPC 由
+  `tpc_unlock = all-off-def`/显式位置承担）与本次引导的 U 盘配置；
 - 卡身份：具体 PCI ID（Tesla T10 兼容表为 `10de:1e35` 或 `1e37`）、BDF、
   VBIOS 版本、子系统 ID（`PMC_BOOT_0` 与 die 已由截图确认）；
 - 驱动完整版本（输出仅 `driver-api=13000`，未给 `nvidia-smi` 的

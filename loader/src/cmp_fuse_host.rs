@@ -464,6 +464,46 @@ pub fn run_tpc_probe(
     }
 }
 
+fn log_ring_snapshot(prefix: &str, snap: &cf::RingSnapshot) {
+    info!(
+        "TPC-EDIT: {prefix} RING_COMMAND={:#x} CMD={:#x} BC_GRP={:#x} DATA={:#x} START={:#x} INTR0={:#x} INTR1={:#x} GCTL={:#x} DEBUG={:#x} rs_map_state={} rs_map_timeout={} rs_map_status={:#x} ENUM_GPC={:#x} ENUM_FBP={:#x} ENUM_LTC={:#x} ENUM_SYS={:#x} RING_PLM={:#x} RING_RESET_PLM={:#x} GR_TOPO={:#x}",
+        snap.command,
+        cf::ring_command_cmd(snap.command),
+        cf::ring_command_group(snap.command),
+        snap.command_data,
+        snap.start_results,
+        snap.interrupt_status0,
+        snap.interrupt_status1,
+        snap.global_ctl,
+        snap.debug,
+        (snap.debug >> 28) & 0x7,
+        (snap.debug >> 24) & 0xf,
+        snap.debug & 0xfff,
+        snap.enum_gpc,
+        snap.enum_fbp,
+        snap.enum_ltc,
+        snap.enum_sys,
+        snap.priv_level_mask,
+        snap.reset_priv_level_mask,
+        snap.gr_topo
+    );
+    info!(
+        "TPC-EDIT: {prefix} GPC_RS_MAP=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+        snap.gpc_rs_map[0],
+        snap.gpc_rs_map[1],
+        snap.gpc_rs_map[2],
+        snap.gpc_rs_map[3],
+        snap.gpc_rs_map[4],
+        snap.gpc_rs_map[5],
+        snap.gpc_rs_map[6],
+        snap.gpc_rs_map[7],
+        snap.gpc_rs_map[8],
+        snap.gpc_rs_map[9],
+        snap.gpc_rs_map[10],
+        snap.gpc_rs_map[11]
+    );
+}
+
 fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     let auto = report.auto_unlock.map(|a| a.label()).unwrap_or("none");
     info!(
@@ -505,7 +545,28 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.changed
     );
     info!(
-        "TPC-EDIT: STATUS before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] active_tpcs={}->{} active_sms={}->{}",
+        "TPC-EDIT: GPC-UNLOCK requested=[{},{},{},{},{},{}] (pure GPC-level availability; no TPC shadows written)",
+        report.requested_gpc_unlock[0],
+        report.requested_gpc_unlock[1],
+        report.requested_gpc_unlock[2],
+        report.requested_gpc_unlock[3],
+        report.requested_gpc_unlock[4],
+        report.requested_gpc_unlock[5]
+    );
+    info!(
+        "TPC-EDIT: GPC-LEVEL DISABLE before={:#x} after={:#x} CP before={:#x} after={:#x} DEF before={:#x} after={:#x} CTRL before={:#x} after={:#x} touched={}",
+        report.gpc_disable_before,
+        report.gpc_disable_after,
+        report.gpc_disable_cp_before,
+        report.gpc_disable_cp_after,
+        report.gpc_defective_before,
+        report.gpc_defective_after,
+        report.gpc_ctrl_before,
+        report.gpc_ctrl_after,
+        report.gpc_level_touched
+    );
+    info!(
+        "TPC-EDIT: STATUS before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] active_tpcs={}->{} active_sms={}->{} STAT_GPC before={:#x} after={:#x} PTOP_FS before={:#x} after={:#x}",
         report.status_before[0],
         report.status_before[1],
         report.status_before[2],
@@ -521,8 +582,95 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.active_tpcs_before,
         report.active_tpcs_after,
         report.active_sms_before,
-        report.active_sms_after
+        report.active_sms_after,
+        report.stat_gpc_before,
+        report.stat_gpc_after,
+        report.ptop_fs_before,
+        report.ptop_fs_after
     );
+    info!(
+        "TPC-EDIT: GR-TOPO 0x409604 before={:#x} after={:#x} RING_ENUM_GPC before={:#x} after={:#x} GPC_UNIT_TPC before=[{},{},{},{},{},{}] after=[{},{},{},{},{},{}] readback_topo={:#x}",
+        report.gr_topo_before,
+        report.gr_topo_after,
+        report.ring_enum_gpc_before,
+        report.ring_enum_gpc_after,
+        report.gr_tpc_before[0] & 0x1f,
+        report.gr_tpc_before[1] & 0x1f,
+        report.gr_tpc_before[2] & 0x1f,
+        report.gr_tpc_before[3] & 0x1f,
+        report.gr_tpc_before[4] & 0x1f,
+        report.gr_tpc_before[5] & 0x1f,
+        report.gr_tpc_after[0] & 0x1f,
+        report.gr_tpc_after[1] & 0x1f,
+        report.gr_tpc_after[2] & 0x1f,
+        report.gr_tpc_after[3] & 0x1f,
+        report.gr_tpc_after[4] & 0x1f,
+        report.gr_tpc_after[5] & 0x1f,
+        report.readback_gr_topo
+    );
+    if report.ring_before.command != 0
+        || report.ring_before.gr_topo != 0
+        || report.ring_requested.has_steps()
+        || report.ring_ran
+    {
+        log_ring_snapshot("RING-BEFORE", &report.ring_before);
+        if report.ring_ran || report.ring_skipped_already || report.ring_after_edit.gr_topo != 0 {
+            log_ring_snapshot("RING-AFTER-EDIT", &report.ring_after_edit);
+        }
+        for step in 0..usize::from(report.ring_steps_run) {
+            let s = &report.ring_steps[step];
+            info!(
+                "TPC-EDIT: RING-STEP {} cmd={:#x} write_rb={:#x} accepted={} polls={} timeout={} START={:#x} INTR0={:#x} INTR1={:#x} ENUM_GPC={:#x} ENUM_FBP={:#x} GR_TOPO={:#x} selector_rb={:#x} selector_ok={}",
+                step + 1,
+                s.cmd,
+                s.write_readback,
+                s.accepted,
+                s.polls,
+                s.timeout,
+                s.start_results,
+                s.interrupt_status0,
+                s.interrupt_status1,
+                s.enum_gpc,
+                s.enum_fbp,
+                s.gr_topo,
+                s.selector_restore_rb,
+                s.selector_restore_ok
+            );
+        }
+        log_ring_snapshot("RING-FINAL", &report.ring_final);
+        info!(
+            "TPC-EDIT: RING-RESULT expected_active_gpcs={} requested_steps={} ran={} skipped_already={} steps_run={} selector_restored={} final_gr_topo={:#x} final_enum_gpc={:#x} final_gr_gpc_count={} final_enum_gpc_count={}",
+            report.ring_expected_active_gpcs,
+            report.ring_requested.count,
+            report.ring_ran,
+            report.ring_skipped_already,
+            report.ring_steps_run,
+            report.ring_selector_restored,
+            report.readback_gr_topo,
+            report.readback_ring_enum_gpc,
+            cf::gr_topo_gpc_count(report.readback_gr_topo),
+            cf::ring_enum_count(report.readback_ring_enum_gpc)
+        );
+    }
+    if report.readback_valid {
+        info!(
+            "TPC-EDIT: READBACK pre-rollback status=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] STAT_GPC={:#x} PTOP_FS={:#x} GR_TOPO={:#x} RING_ENUM_GPC={:#x} GPC_DISABLE={:#x} GPC_CP={:#x} GPC_DEF={:#x} GPC_CTRL={:#x}",
+            report.readback_status[0],
+            report.readback_status[1],
+            report.readback_status[2],
+            report.readback_status[3],
+            report.readback_status[4],
+            report.readback_status[5],
+            report.readback_stat_gpc,
+            report.readback_ptop_fs,
+            report.readback_gr_topo,
+            report.readback_ring_enum_gpc,
+            report.readback_gpc_disable,
+            report.readback_gpc_disable_cp,
+            report.readback_gpc_defective,
+            report.readback_gpc_ctrl
+        );
+    }
     info!(
         "TPC-EDIT: REGS OPT before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] CTRL before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
         report.opt_before[0],
@@ -736,7 +884,7 @@ pub fn run_tpc_edit(
     options: cf::TpcEditOptions,
 ) -> Result<(), crate::tx::TxError> {
     info!(
-        "TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open)"
+        "TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; gpc_unlock experimental arm clears GPC-level availability latches only and never touches TPC shadows, requires STATUS_OPT_GPC to clear and topology latches to match; ring_enum is a bounded opt-in PRI RING_COMMAND probe)"
     );
     let mut io = DirectMmio(gpu);
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
