@@ -27,7 +27,7 @@
 | 消费 RTX 20 桌面 | RTX 2060 12GB（`1f03/1f42/1f47`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 与 2060 Super 同 die/同形态，按卡读回为准 |
 | 消费 RTX 20 桌面 | RTX 2060 6GB（`1f08`） | TU106 | 30 / 36 | 3 TPC（6 SM） | 理论最高 36 SM；3 个缺口都在活动 GPC 内，通常为良率切割，DEF 概率较高，必须逐卡看 OFF/DEF |
 | 消费 RTX 20 桌面 | RTX 2060 KO（TU104-150，`1e89`） | TU104 | 30 / 48 | 9 TPC（18 SM） | 已有只读熔丝图：GPC3 整 GPC 关闭 + 其余 5 个活 GPC 各关 TPC0。当前阶段最多只能尝试恢复 5 个活 GPC 的 TPC0（若 `DEF/CP=0`，约 30→40 SM）；GPC3 的 4 个 TPC 当前路径无法恢复 |
-| 工作站/企业级 | **Tesla T10 / T10-2/T10-4/T10-8**（`1e35/1e37`） | TU102 | 56 / 72（28/36 TPC） | 8 TPC（16 SM） | **四卡实测**：四张均为 28/36 TPC；每卡恰好 1 个整 GPC 被 GPC 级熔丝禁用（位置分别为 GPC0/0/4/5）+ 2 个活动 GPC 内缺口。`all-off` 跳过整 GPC 行，只回收活动内健康 OFF：三张分别回收 1/1/2 TPC（28→29/29/30 TPC；56→58/58/60 SM，CUDA 负载可运行），旧 T10 两活动缺口均 DEF → 0 收益；DEF 始终保留，开 DEF 会 `CUDA_ERROR_ILLEGAL_ADDRESS`。整 GPC 无法补回；四卡详情见 [tu102-t10-tpc-unlock-samples-1225](evidence/tu102-t10-tpc-unlock-samples-1225/README.md) |
+| 工作站/企业级 | **Tesla T10 / T10-2/T10-4/T10-8**（`1e35/1e37`） | TU102 | 56 / 72（28/36 TPC） | 8 TPC（16 SM） | **五卡实测**：五张均为 28/36 TPC；每张恰好 1 个整 GPC 被 GPC 级熔丝禁用（位置为 GPC0/0/4/5/2）+ 2 个活动 GPC 内缺口。`all-off` 跳过整 GPC 行，只回收活动内健康 OFF：三张分别回收 1/1/2 TPC（28→29/29/30 TPC；56→58/58/60 SM，CUDA 负载可运行），旧 T10 与 2026-12-26 第 5 张（GPC3.TPC2/GPC4.TPC2 双 DEF）两活动缺口均 DEF → 0 收益；DEF 始终保留，开 DEF 会 `CUDA_ERROR_ILLEGAL_ADDRESS`。整 GPC 无法补回；前四卡详情见 [tu102-t10-tpc-unlock-samples-1225](evidence/tu102-t10-tpc-unlock-samples-1225/README.md)，第 5 张见 [tu102-t10-1226-def-tpc](evidence/tu102-t10-1226-def-tpc/README.md) |
 | 工作站/企业级 | Tesla T40 24GB（`1e38`） | TU102 | 72 / 72 | 0 | 满 die（4608 CUDA），无 TPC 可解 |
 | 工作站/企业级 | Quadro RTX 8000（`1e30/1e78`） | TU102 | 72 / 72 | 0 | 满 die，无 TPC 可解 |
 | 工作站/企业级 | Quadro RTX 6000（`1e30/1e36/1e78/1e3c`） | TU102 | 72 / 72 | 0 | 满 die，无 TPC 可解 |
