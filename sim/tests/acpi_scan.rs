@@ -1984,16 +1984,14 @@ fn real_y9000k_arm_seg_auto_call_graph() {
 }
 
 #[test]
-fn real_y9000k_arm_seg_pr3_gate() {
+fn real_y9000k_guard() {
     use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
-    let load = || -> Vec<TableScan> { load_y9000k_tables() };
-
-    let mut tables = load();
+    let mut tables = load_y9000k_tables();
     let plan = plan_auto_with_method(
         &mut tables,
         1,
         PlanMode::All,
-        PatchMethod::ArmSegPr3,
+        PatchMethod::Guard,
         &[],
     );
     assert!(
@@ -2006,6 +2004,7 @@ fn real_y9000k_arm_seg_pr3_gate() {
     names.sort();
     assert_eq!(names, vec!["GC6I", "POFF", "_OFF"]);
 
+    // Public target gate + one explicit redirect; _PR0/_PR3 are untouched.
     let mut edits: Vec<(usize, usize, usize)> = plan
         .tables
         .iter()
@@ -2015,116 +2014,81 @@ fn real_y9000k_arm_seg_pr3_gate() {
     assert_eq!(
         edits,
         vec![
-            (0, 0x67391, 11),
-            (11, 0x441a, 15),
-            (11, 0x4436, 15),
-            (11, 0x4da5, 15),
-            (11, 0x4dc1, 15),
-            (11, 0x60c9, 15),
-            (11, 0x60e5, 15),
-            (11, 0x6d04, 15),
-            (11, 0x6d20, 15),
-            // L1.5 gate: PEG1._PR0 and PEG1._PR3 Return(Package(1){PXP_})
-            // -> Return(Package(0)) in ssdt-0a. Both lists must be gated:
-            // entering D3hot releases the previous state's _PR0 resource.
-            (11, 0x7d19, 8),
-            (11, 0x7d28, 8),
-            (13, 0x86c, 23),
-            (13, 0x12a1, 15),
-            (13, 0x12ca, 15),
-            (17, 0xd7, 19),
+            // PXP_._OFF (@0x7739, 467 B) and PEG1.POFF (@0x7c02, 272 B)
+            (11, 0x7739, 467),
+            (11, 0x7c02, 272),
+            // GC6I (@0xe00, 138 B) and _EJ0 -> PXP_._OFF final NameSeg
+            (13, 0xe00, 138),
+            (13, 0x2c9c, 4),
         ]
     );
-    for method in ["_PR0", "_PR3"] {
+    for forbidden in [0x7d19usize, 0x7d28] {
         assert!(
-            plan.notes.iter().any(|n| n.contains("PR GATE")
-                && n.contains(&format!("PEG1.{method}"))
-                && n.contains("Return(Package(1){PXP_})")
-                && n.contains("PEG1.PXP_._OFF")),
-            "missing {method} gate note: {:?}",
-            plan.notes
+            !plan
+                .tables
+                .iter()
+                .flat_map(|tp| tp.edits.iter())
+                .any(|e| e.off == forbidden),
+            "_PRx list @{forbidden:#x} must remain factory-intact under guard"
         );
     }
-    assert!(
-        !plan
-            .warnings
-            .iter()
-            .any(|w| w.contains("IMPLICIT ENTRY") && w.contains("rule-a")),
-        "rule-a implicit-entry warning should be replaced by the gate: {:?}",
-        plan.warnings
-    );
-    assert!(
-        plan.warnings
-            .iter()
-            .any(|w| w.contains("IMPLICIT ENTRY") && w.contains("rule-c") && w.contains("GC6I")),
-        "rule-c implicit-entry warning must remain: {:?}",
-        plan.warnings
-    );
-
-    for (off, method) in [(0x7d19usize, "_PR0"), (0x7d28, "_PR3")] {
-        let edit = plan
-            .tables
-            .iter()
-            .flat_map(|tp| tp.edits.iter().map(move |e| (tp.table, e)))
-            .find(|(ti, e)| *ti == 11 && e.off == off)
-            .map(|(_, e)| e)
-            .unwrap_or_else(|| panic!("{method} gate edit"));
-        assert_eq!(edit.len, 8);
-        assert_eq!(
-            &edit.old[..8],
-            &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]
-        );
-        assert_eq!(
-            &edit.new[..8],
-            &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]
-        );
+    for tp in &plan.tables {
+        let ti = tp.table;
+        for e in &tp.edits {
+            if e.len == 4 && ti == 13 && e.off == 0x2c9c {
+                assert_eq!(&e.old[..4], b"_OFF");
+                assert_eq!(&e.new[..4], b"G000");
+            } else {
+                assert_eq!(&e.new[..2], &[0xA4, 0x00]);
+                assert!(e.new[2..e.len].iter().all(|&b| b == 0xA3));
+                assert_eq!(&e.old[..e.len], &tables[ti].buf[e.off..e.off + e.len]);
+            }
+        }
     }
 
-    // The explicit _EJ0 -> PXP._OFF -> POFF/GC6I edges remain untouched.
-    for forbidden in [
-        (13usize, 0x2c89usize),
-        (11, 0x789d),
-        (11, 0x7908),
-        (11, 0x7840),
-        (11, 0x785c),
-    ] {
-        assert!(
-            !edits.iter().any(|&(t, off, _)| (t, off) == forbidden),
-            "explicit edge {forbidden:?} was patched; edits={edits:?}"
-        );
-    }
+    let g = plan.guard.as_ref().expect("Y9000K guard helpers");
+    assert_eq!(g.helpers.len(), 3);
+    let got: Vec<_> = g
+        .helpers
+        .iter()
+        .map(|h| {
+            (
+                h.method_path.join("."),
+                h.scope_path.join("."),
+                h.private_seg.clone(),
+                h.body_len,
+                h.internal_redirects,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                String::from("_SB_.PC00.PEG1.PXP_._OFF"),
+                String::from("_SB_.PC00.PEG1.PXP_"),
+                String::from("G000"),
+                467,
+                4
+            ),
+            (
+                String::from("_SB_.PC00.PEG1.POFF"),
+                String::from("_SB_.PC00.PEG1"),
+                String::from("G001"),
+                272,
+                0
+            ),
+            (
+                String::from("_SB_.PC00.GC6I"),
+                String::from("_SB_.PC00"),
+                String::from("G002"),
+                138,
+                0
+            ),
+        ]
+    );
 
-    // Plain ArmSeg leaves every _PRx list alone and keeps the rule-a warning.
-    let mut tables = load();
-    let plain = plan_auto_with_method(&mut tables, 1, PlanMode::All, PatchMethod::ArmSeg, &[]);
-    assert!(plain.refusal.is_none(), "refusal: {:?}", plain.refusal);
-    assert!(
-        !plain
-            .tables
-            .iter()
-            .flat_map(|tp| tp.edits.iter())
-            .any(|e| e.off == 0x7d19 || e.off == 0x7d28),
-        "plain arm_seg must not edit _PR0/_PR3"
-    );
-    assert!(
-        plain
-            .warnings
-            .iter()
-            .any(|w| w.contains("IMPLICIT ENTRY") && w.contains("rule-a") && w.contains("PXP_._OFF")),
-        "plain arm_seg must report the rule-a implicit-entry warning: {:?}",
-        plain.warnings
-    );
-
-    // Apply the full ArmSegPr3 plan through the real patch engine.
-    let mut tables = load();
-    let plan = plan_auto_with_method(
-        &mut tables,
-        1,
-        PlanMode::All,
-        PatchMethod::ArmSegPr3,
-        &[],
-    );
-    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    // Apply every planned edit through the real patch engine.
     for tp in &plan.tables {
         let ti = tp.table;
         acpi_patch_core::verify_edits(&tables[ti].buf, &tp.edits).unwrap();
@@ -2133,148 +2097,582 @@ fn real_y9000k_arm_seg_pr3_gate() {
         acpi_patch_core::verify_applied(&tables[ti].buf, &sig, &tp.edits).unwrap();
         assert!(acpi_patch_core::checksum_ok(&tables[ti].buf));
     }
+    for range in [0x7739..0x7739 + 467, 0x7c02..0x7c02 + 272] {
+        assert_eq!(&tables[11].buf[range.start..range.start + 2], &[0xA4, 0x00]);
+        assert!(tables[11].buf[range.start + 2..range.end]
+            .iter()
+            .all(|&b| b == 0xA3));
+    }
+    // _PR0/_PR3 survive untouched byte-for-byte.
     for range in [0x7d19..0x7d21, 0x7d28..0x7d30] {
         assert_eq!(
             &tables[11].buf[range],
-            &[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]
+            &[0xA4, 0x12, 0x06, 0x01, 0x50, 0x58, 0x50, 0x5F]
         );
     }
 
-    // Same-scope already-empty _PR3 is accepted as already gated while the
-    // live _PR0 reference still gets its gate edit.
-    let mut tables = load();
-    let mut b = tables[11].buf.clone();
-    b[0x7d28..0x7d30].copy_from_slice(&[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
-    acpi_patch_core::fix_checksum(&mut b);
-    tables[11] = TableScan::new(b).expect("mutated table ok");
-    let already = plan_auto_with_method(
-        &mut tables,
-        1,
-        PlanMode::All,
-        PatchMethod::ArmSegPr3,
-        &[],
-    );
-    assert!(already.refusal.is_none(), "refusal: {:?}", already.refusal);
+    // Append the helper AML to the last SSDT copy and verify the generated
+    // ACPI table parses and carries the private copies with their original
+    // body lengths and redirected internal calls.
+    let host_ti = tables.len() - 1;
+    let host_edits: Vec<_> = plan
+        .tables
+        .iter()
+        .filter(|tp| tp.table == host_ti)
+        .flat_map(|tp| tp.edits.iter().cloned())
+        .collect();
+    let new_host = acpi_patch_core::build_appended_table(
+        &tables[host_ti].buf,
+        &host_edits,
+        &g.helper_aml,
+    )
+    .expect("host table with helpers builds");
+    assert!(acpi_patch_core::checksum_ok(&new_host));
+    let scan = TableScan::new(new_host).expect("appended helper table scans");
+    let paths = scan.all_method_paths().expect("helper paths");
+    let want_paths = vec![
+        vec!["_SB_", "PC00", "PEG1", "PXP_", "G000"],
+        vec!["_SB_", "PC00", "PEG1", "G001"],
+        vec!["_SB_", "PC00", "G002"],
+    ];
+    for want in &want_paths {
+        let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+        assert!(paths.iter().any(|p| p == &want), "missing helper {want:?}: {paths:?}");
+    }
+    let g000_path: Vec<String> = want_paths[0].iter().map(|s| s.to_string()).collect();
+    let g000 = scan
+        .methods
+        .iter()
+        .find_map(|m| {
+            (scan.method_path_at(m.op_off).ok().as_deref()
+                == Some(g000_path.as_slice()))
+            .then_some(m)
+        })
+        .expect("private G000 method");
+    assert_eq!(g000.body_end - g000.body_start, 467);
+    let hb = &scan.buf[g000.body_start..g000.body_end];
+    assert_eq!(hb.windows(4).filter(|w| *w == b"G001").count(), 2);
+    assert_eq!(hb.windows(4).filter(|w| *w == b"G002").count(), 2);
     assert!(
-        already
-            .notes
-            .iter()
-            .any(|n| n.contains("PR GATE") && n.contains("already returns empty Package")),
-        "missing already-gated note: {:?}",
-        already.notes
-    );
-    assert!(
-        !already
-            .tables
-            .iter()
-            .flat_map(|tp| tp.edits.iter())
-            .any(|e| e.off == 0x7d28),
-        "already-gated _PR3 must not be edited again"
-    );
-    assert!(
-        already
-            .tables
-            .iter()
-            .flat_map(|tp| tp.edits.iter())
-            .any(|e| e.off == 0x7d19),
-        "live _PR0 must still be gated when _PR3 is already empty"
-    );
-
-    // Both same-scope lists already empty: fully idempotent, no PR gate edits.
-    let mut tables = load();
-    let mut b = tables[11].buf.clone();
-    b[0x7d19..0x7d21].copy_from_slice(&[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
-    b[0x7d28..0x7d30].copy_from_slice(&[0xA4, 0x12, 0x02, 0x00, 0xA3, 0xA3, 0xA3, 0xA3]);
-    acpi_patch_core::fix_checksum(&mut b);
-    tables[11] = TableScan::new(b).expect("mutated table ok");
-    let already = plan_auto_with_method(
-        &mut tables,
-        1,
-        PlanMode::All,
-        PatchMethod::ArmSegPr3,
-        &[],
-    );
-    assert!(already.refusal.is_none(), "refusal: {:?}", already.refusal);
-    assert!(
-        !already
-            .tables
-            .iter()
-            .flat_map(|tp| tp.edits.iter())
-            .any(|e| e.off == 0x7d19 || e.off == 0x7d28),
-        "both already-gated _PRx lists must not be edited again"
-    );
-
-    // Fail-closed: _PR0/_PR3 naming some other resource leaves rule-a ungated.
-    let mut tables = load();
-    let mut b = tables[11].buf.clone();
-    b[0x7d1d..0x7d21].copy_from_slice(b"NVPR");
-    b[0x7d2c..0x7d30].copy_from_slice(b"NVPR");
-    acpi_patch_core::fix_checksum(&mut b);
-    tables[11] = TableScan::new(b).expect("mutated table ok");
-    let refused = plan_auto_with_method(
-        &mut tables,
-        1,
-        PlanMode::All,
-        PatchMethod::ArmSegPr3,
-        &[],
-    );
-    assert!(
-        refused
-            .refusal
-            .as_deref()
-            .map(|r| r.contains("PR GATE") && r.contains("PXP_._OFF"))
-            .unwrap_or(false),
-        "expected PR GATE refusal, got {:?}",
-        refused.refusal
-    );
-
-    // Fail-closed: a non-Package _PR3 body that still mentions PXP_.
-    let mut tables = load();
-    let mut b = tables[11].buf.clone();
-    b[0x7d28..0x7d30].copy_from_slice(&[0xA4, 0x00, 0xA3, 0xA3, 0x50, 0x58, 0x50, 0x5F]);
-    acpi_patch_core::fix_checksum(&mut b);
-    tables[11] = TableScan::new(b).expect("mutated table ok");
-    let refused = plan_auto_with_method(
-        &mut tables,
-        1,
-        PlanMode::All,
-        PatchMethod::ArmSegPr3,
-        &[],
-    );
-    assert!(
-        refused
-            .refusal
-            .as_deref()
-            .map(|r| r.contains("PR GATE") && r.contains("Return(Package)"))
-            .unwrap_or(false),
-        "expected PR GATE shape refusal, got {:?}",
-        refused.refusal
-    );
-
-    // Fail-closed: the same shape rejection applies to _PR0.
-    let mut tables = load();
-    let mut b = tables[11].buf.clone();
-    b[0x7d19..0x7d21].copy_from_slice(&[0xA4, 0x00, 0xA3, 0xA3, 0x50, 0x58, 0x50, 0x5F]);
-    acpi_patch_core::fix_checksum(&mut b);
-    tables[11] = TableScan::new(b).expect("mutated table ok");
-    let refused = plan_auto_with_method(
-        &mut tables,
-        1,
-        PlanMode::All,
-        PatchMethod::ArmSegPr3,
-        &[],
-    );
-    assert!(
-        refused
-            .refusal
-            .as_deref()
-            .map(|r| r.contains("PR GATE") && r.contains("Return(Package)"))
-            .unwrap_or(false),
-        "expected _PR0 PR GATE shape refusal, got {:?}",
-        refused.refusal
+        g.helper_aml.len() < 2048,
+        "helper AML should stay compact: {}",
+        g.helper_aml.len()
     );
 }
 
+/// Synthetic table modeling the L2 guard class: anchored PEG1 with rule-a
+/// PXP_._OFF (calls PEG1.POFF + PC00.GC6I), rule-b PEG1.POFF (duplicate in
+/// PEG2), rule-c PC00.GC6I called from the anchored PXP_._OFF, an explicit
+/// `_EJ0` calling PXP_._OFF, and an ambient `_PS3` also calling it.
+fn build_guard_table() -> Vec<u8> {
+    let call_poff = call_name(0, &["POFF"]);
+    let call_gc6 = call_name_abs(&["_SB_", "PC00", "GC6I"]);
+    let mut pxp_off_body = Vec::new();
+    pxp_off_body.extend_from_slice(&call_poff);
+    pxp_off_body.extend_from_slice(&call_gc6);
+    let pxp = power_res("PXP_", &method("_OFF", &pxp_off_body));
+    let call_pxp = call_name(0, &["PXP_", "_OFF"]);
+    let ej0 = method("_EJ0", &call_pxp);
+    let ps3 = method("_PS3", &call_pxp);
+    let poff = method("POFF", &[0xA3, 0xA3]);
+    let poff_other = method("POFF", &[0xA3, 0xA3]);
+    let gc6 = method("GC6I", &[0xA3, 0xA3]);
+    // One top-level term per pkg1 packet so every synthetic package stays
+    // within the test helper's one-byte PkgLength limit; repeated Scope
+    // blocks extend the same ACPI scopes.
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &name_dword("_ADR", 0x0001_0000)),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ej0),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ps3),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &poff),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &pxp),
+        &scope_abs(&["_SB_", "PC00", "PEG2"], &poff_other),
+        &scope_abs(&["_SB_", "PC00"], &gc6),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    t
+}
+
+#[test]
+fn auto_guard_public_gate_private_helpers_and_explicit_redirect() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    let mut tables = vec![TableScan::new(build_guard_table()).expect("table ok")];
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::Guard,
+        &[],
+    );
+    assert!(
+        plan.refusal.is_none(),
+        "refusal: {:?}; notes: {:?}",
+        plan.refusal,
+        plan.notes
+    );
+    let mut names: Vec<_> = plan.targets.iter().map(|t| t.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec!["GC6I", "POFF", "_OFF"]);
+
+    let edits: Vec<_> = plan
+        .tables
+        .iter()
+        .flat_map(|tp| tp.edits.iter())
+        .collect();
+    assert_eq!(edits.len(), 4, "3 public gate edits + 1 explicit rename: {:?}", plan.notes);
+    let g = plan.guard.as_ref().expect("guard helpers");
+    assert_eq!(g.helpers.len(), 3);
+    assert_eq!(g.helpers[0].private_seg, "G000");
+    assert_eq!(g.helpers[0].internal_redirects, 2);
+    assert_eq!(g.helpers[1].private_seg, "G001");
+    assert_eq!(g.helpers[2].private_seg, "G002");
+
+    // Ambient _PS3 call stays pointed at public no-op target; only the
+    // explicit _EJ0 call gets the 4-byte final-NameSeg rename.
+    let renames: Vec<_> = edits
+        .iter()
+        .filter(|e| e.len == 4)
+        .map(|e| (e.old[..4].to_vec(), e.new[..4].to_vec()))
+        .collect();
+    assert_eq!(renames, vec![(b"_OFF".to_vec(), b"G000".to_vec())]);
+
+    // Apply all edits to a fresh copy and build the appended helper table.
+    let mut tables2 = vec![TableScan::new(build_guard_table()).expect("table2 ok")];
+    for tp in &plan.tables {
+        let ti = tp.table;
+        acpi_patch_core::verify_edits(&tables2[ti].buf, &tp.edits).unwrap();
+        acpi_patch_core::apply(&mut tables2[ti].buf, &tp.edits);
+        let sig: [u8; 4] = tables2[ti].buf[..4].try_into().unwrap();
+        acpi_patch_core::verify_applied(&tables2[ti].buf, &sig, &tp.edits).unwrap();
+    }
+    let new_host = acpi_patch_core::build_appended_table(
+        &tables2[0].buf,
+        &[],
+        &g.helper_aml,
+    )
+    .expect("guard host append builds");
+    let scan = TableScan::new(new_host).expect("helper table scans");
+    let paths = scan.all_method_paths().expect("helper paths");
+    let want_paths = vec![
+        vec!["_SB_", "PC00", "PEG1", "PXP_", "G000"],
+        vec!["_SB_", "PC00", "PEG1", "G001"],
+        vec!["_SB_", "PC00", "G002"],
+    ];
+    for want in &want_paths {
+        let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+        assert!(paths.iter().any(|p| p == &want), "missing {want:?}: {paths:?}");
+    }
+    let g000_path: Vec<String> = want_paths[0].iter().map(|s| s.to_string()).collect();
+    let g000 = scan
+        .methods
+        .iter()
+        .find_map(|m| {
+            (scan.method_path_at(m.op_off).ok().as_deref()
+                == Some(g000_path.as_slice()))
+            .then_some(m)
+        })
+        .expect("G000 helper");
+    let body = &scan.buf[g000.body_start..g000.body_end];
+    assert_eq!(body.windows(4).filter(|w| *w == b"G001").count(), 1);
+    assert_eq!(body.windows(4).filter(|w| *w == b"G002").count(), 1);
+    // Structural resolution inside the generated table: the private
+    // copy's internal calls resolve to the sibling helpers, and the
+    // explicit _EJ0 call resolves to G000 (ambient _PS3 stays on public).
+    let g000_calls = scan
+        .calls_in_named_method("G000", None, None)
+        .expect("G000 internal calls parse");
+    let g000_resolved: Vec<String> = g000_calls
+        .iter()
+        .map(|c| c.resolved_path.join("."))
+        .collect();
+    assert!(
+        g000_resolved.iter().any(|p| p == "_SB_.PC00.PEG1.G001"),
+        "G000 -> G001 unresolved: {g000_resolved:?}"
+    );
+    assert!(
+        g000_resolved.iter().any(|p| p == "_SB_.PC00.G002"),
+        "G000 -> G002 unresolved: {g000_resolved:?}"
+    );
+    let ej_calls = scan
+        .calls_in_named_method("_EJ0", None, None)
+        .expect("_EJ0 call parses");
+    assert_eq!(ej_calls.len(), 1);
+    assert_eq!(
+        ej_calls[0].resolved_path.join("."),
+        "_SB_.PC00.PEG1.PXP_.G000"
+    );
+    let ps3_calls = scan
+        .calls_in_named_method("_PS3", None, None)
+        .expect("_PS3 call parses");
+    assert_eq!(ps3_calls.len(), 1);
+    assert_eq!(
+        ps3_calls[0].resolved_path.join("."),
+        "_SB_.PC00.PEG1.PXP_._OFF"
+    );
+}
+
+#[test]
+fn auto_guard_redirects_expression_call_in_explicit_closure() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    // _EJ0 calls the target inside Return(...) (expression position, not
+    // a standalone zero-arg call statement). Guard's final-NameSeg rename
+    // works in both positions.
+    let call_pxp = call_name(0, &["PXP_", "_OFF"]);
+    let mut ej_body = vec![0xA4]; // Return(PXP_._OFF())
+    ej_body.extend_from_slice(&call_pxp);
+    let ej0 = method("_EJ0", &ej_body);
+    let pxp = power_res("PXP_", &method("_OFF", &[0xA3, 0xA3]));
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &name_dword("_ADR", 0x0001_0000)),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ej0),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &pxp),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::Guard,
+        &[],
+    );
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    let g = plan.guard.as_ref().expect("explicit expression path crossed target");
+    assert_eq!(g.helpers.len(), 1);
+    assert_eq!(g.helpers[0].private_seg, "G000");
+    let edits: Vec<_> = plan
+        .tables
+        .iter()
+        .flat_map(|tp| tp.edits.iter())
+        .collect();
+    assert_eq!(edits.len(), 2, "public body gate + explicit rename");
+    let rename = edits.iter().find(|e| e.len == 4).expect("rename edit");
+    assert_eq!(&rename.old[..4], b"_OFF");
+    assert_eq!(&rename.new[..4], b"G000");
+}
+
+#[test]
+fn auto_guard_without_explicit_root_is_full_nop_equivalent() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    // Same class but no _EJ0 root: guard warns and gates public bodies,
+    // with no helper table copy needed.
+    let call_pxp = call_name(0, &["PXP_", "_OFF"]);
+    let ps3 = method("_PS3", &call_pxp);
+    let pxp = power_res("PXP_", &method("_OFF", &call_pxp));
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &name_dword("_ADR", 0x0001_0000)),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ps3),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &pxp),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::Guard,
+        &[],
+    );
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("no GPU-anchored _EJ* explicit path")),
+        "missing no-root guard warning: {:?}",
+        plan.warnings
+    );
+    assert!(plan.guard.is_none(), "no explicit path => no private helpers");
+    assert_eq!(
+        plan.tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter())
+            .count(),
+        1
+    );
+    let e = &plan.tables[0].edits[0];
+    assert_eq!(&e.new[..2], &[0xA4, 0x00]);
+}
+
+#[test]
+fn auto_guard_explicit_path_bypass_needs_no_helpers() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    // ASUS G614JV-like topology: _EJ0 calls PEG1.POFF directly and never
+    // reaches the classified PXP_._OFF / GC6I targets. Guard must public-
+    // gate both targets and need no private helper copy (no table copy).
+    let call_gc6 = call_name_abs(&["_SB_", "PC00", "GC6I"]);
+    let pxp = power_res("PXP_", &method("_OFF", &call_gc6));
+    let poff = method("POFF", &[0xA3, 0xA3]);
+    let ej0 = method("_EJ0", &call_name(0, &["POFF"]));
+    let gc6 = scope_abs(&["_SB_", "PC00"], &method("GC6I", &[0xA3, 0xA3]));
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &name_dword("_ADR", 0x0001_0000)),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &poff),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ej0),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &pxp),
+        &gc6,
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::Guard,
+        &[],
+    );
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    let mut names: Vec<_> = plan.targets.iter().map(|t| t.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec!["GC6I", "_OFF"]);
+    assert!(
+        plan.guard.is_none(),
+        "explicit path bypasses targets => no helper table injection needed"
+    );
+    assert_eq!(
+        plan.tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter())
+            .count(),
+        2,
+        "only two public target body gates"
+    );
+    assert!(
+        plan.notes
+            .iter()
+            .any(|n| n.contains("no target crossed") && n.contains("no private helper")),
+        "missing bypass note: {:?}",
+        plan.notes
+    );
+    // Explicit _EJ0 -> POFF call stays untouched (POFF is not a target and
+    // is not renamed).
+    assert!(
+        !plan
+            .tables
+            .iter()
+            .flat_map(|tp| tp.edits.iter())
+            .any(|e| e.len == 4),
+        "no explicit rename expected"
+    );
+}
+
+#[test]
+fn auto_guard_skips_colliding_helper_names() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    let call_pxp = call_name(0, &["PXP_", "_OFF"]);
+    let ej0 = method("_EJ0", &call_pxp);
+    let pxp = power_res("PXP_", &method("_OFF", &[0xA3, 0xA3]));
+    // Existing non-method name G000 in the target scope must force the
+    // helper allocator to pick the next free NameSeg (G001).
+    let existing = name_value("G000", &[0x00]);
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &name_dword("_ADR", 0x0001_0000)),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &existing),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ej0),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &pxp),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::All,
+        PatchMethod::Guard,
+        &[],
+    );
+    assert!(plan.refusal.is_none(), "refusal: {:?}", plan.refusal);
+    let g = plan.guard.as_ref().expect("helpers");
+    assert_eq!(g.helpers[0].private_seg, "G001");
+    let rename = plan
+        .tables
+        .iter()
+        .flat_map(|tp| tp.edits.iter())
+        .find(|e| e.len == 4)
+        .expect("explicit rename");
+    assert_eq!(&rename.old[..4], b"_OFF");
+    assert_eq!(&rename.new[..4], b"G001");
+}
+
+#[test]
+fn auto_guard_shared_intermediate_method_stays_ambient_safe_in_gc6_mode() {
+    use acpi_auto_core::{plan_auto_with_method, PatchMethod, PlanMode};
+    // Explicit _EJ0 -> WRAP -> GC6I, while ambient _PS3 -> WRAP also calls
+    // WRAP. In GC6-only mode PXP_._OFF is not selected; copied methods are
+    // GC6I (target) and WRAP (shared intermediate). WRAP's original body
+    // must stay untouched so ambient _PS3 -> WRAP still reaches public
+    // GC6I no-op; only the explicit root redirects to private copies.
+    let wrap = method("WRAP", &call_name(0, &["GC6I"]));
+    let ej0 = method("_EJ0", &call_name(0, &["WRAP"]));
+    let ps3 = method("_PS3", &call_name(0, &["WRAP"]));
+    let gc6 = method("GC6I", &[0xA3, 0xA3]);
+    let body = cat(&[
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &name_dword("_ADR", 0x0001_0000)),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &wrap),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ej0),
+        &scope_abs(&["_SB_", "PC00", "PEG1"], &ps3),
+        &scope_abs(&["_SB_", "PC00"], &gc6),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    acpi_patch_core::fix_checksum(&mut t);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let wrap_body_before = {
+        let w = tables[0].methods.iter().find(|m| m.name == "WRAP").unwrap();
+        tables[0].buf[w.body_start..w.body_end].to_vec()
+    };
+    let plan = plan_auto_with_method(
+        &mut tables,
+        1,
+        PlanMode::Gc6,
+        PatchMethod::Guard,
+        &[],
+    );
+    assert!(
+        plan.refusal.is_none(),
+        "refusal: {:?}; notes: {:?}",
+        plan.refusal,
+        plan.notes
+    );
+    let names: Vec<_> = plan.targets.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names, vec!["GC6I"]);
+    let g = plan.guard.as_ref().expect("helpers");
+    let helpers: Vec<_> = g
+        .helpers
+        .iter()
+        .map(|h| (h.method_path.join("."), h.private_seg.clone()))
+        .collect();
+    assert_eq!(
+        helpers,
+        vec![
+            (String::from("_SB_.PC00.GC6I"), String::from("G000")),
+            (String::from("_SB_.PC00.PEG1.WRAP"), String::from("G001")),
+        ],
+        "target copy first, intermediate copy second: {:?}",
+        plan.notes
+    );
+    let edits: Vec<_> = plan
+        .tables
+        .iter()
+        .flat_map(|tp| tp.edits.iter())
+        .collect();
+    assert_eq!(edits.len(), 2, "public GC6I gate + root _EJ0 -> WRAP redirect");
+    let rename = edits.iter().find(|e| e.len == 4).expect("root redirect");
+    assert_eq!(&rename.old[..4], b"WRAP");
+    assert_eq!(&rename.new[..4], b"G001");
+
+    // Apply source edits; WRAP's original body must stay byte-identical.
+    let mut tables2 = vec![TableScan::new({
+        let mut t = header(b"SSDT", body.len());
+        t.extend_from_slice(&body);
+        acpi_patch_core::fix_checksum(&mut t);
+        t
+    })
+    .expect("table2 ok")];
+    for tp in &plan.tables {
+        let ti = tp.table;
+        acpi_patch_core::verify_edits(&tables2[ti].buf, &tp.edits).unwrap();
+        acpi_patch_core::apply(&mut tables2[ti].buf, &tp.edits);
+        let sig: [u8; 4] = tables2[ti].buf[..4].try_into().unwrap();
+        acpi_patch_core::verify_applied(&tables2[ti].buf, &sig, &tp.edits).unwrap();
+    }
+    let w = tables2[0].methods.iter().find(|m| m.name == "WRAP").unwrap();
+    assert_eq!(
+        &tables2[0].buf[w.body_start..w.body_end],
+        wrap_body_before.as_slice(),
+        "shared intermediate original body must remain untouched"
+    );
+
+    let new_host =
+        acpi_patch_core::build_appended_table(&tables2[0].buf, &[], &g.helper_aml)
+            .expect("append helpers");
+    let scan = TableScan::new(new_host).expect("helper table scans");
+    // Ambient _PS3 -> WRAP -> public GC6I stays on the public path.
+    let ps3_calls = scan
+        .calls_in_named_method("_PS3", None, None)
+        .expect("_PS3 calls");
+    assert_eq!(ps3_calls[0].resolved_path.join("."), "_SB_.PC00.PEG1.WRAP");
+    let wrap_calls = scan
+        .calls_in_named_method("WRAP", None, None)
+        .expect("WRAP calls");
+    assert_eq!(wrap_calls[0].resolved_path.join("."), "_SB_.PC00.GC6I");
+    // Explicit _EJ0 -> private WRAP copy -> private GC6I copy.
+    let ej_calls = scan
+        .calls_in_named_method("_EJ0", None, None)
+        .expect("_EJ0 calls");
+    assert_eq!(ej_calls[0].resolved_path.join("."), "_SB_.PC00.PEG1.G001");
+    let g001_calls = scan
+        .calls_in_named_method("G001", None, None)
+        .expect("G001 calls");
+    assert_eq!(g001_calls[0].resolved_path.join("."), "_SB_.PC00.G000");
+}
+
+#[test]
+fn guard_table_copy_and_xsdt_entry_edit_roundtrip() {
+    // Synthetic host SSDT with one public target; build_appended_table
+    // appends AML, updates length/checksum; tree_entry_edit updates an
+    // XSDT entry in place and rollback restores the exact tree bytes.
+    let mut tables = vec![TableScan::new(build_guard_table()).expect("table ok")];
+    let plan = acpi_auto_core::plan_auto_with_method(
+        &mut tables,
+        1,
+        acpi_auto_core::PlanMode::All,
+        acpi_auto_core::PatchMethod::Guard,
+        &[],
+    );
+    let g = plan.guard.as_ref().expect("guard helpers");
+    let host_edits: Vec<_> = plan
+        .tables
+        .iter()
+        .filter(|tp| tp.table == 0)
+        .flat_map(|tp| tp.edits.iter().cloned())
+        .collect();
+    let original = tables[0].buf.clone();
+    let new_host = acpi_patch_core::build_appended_table(
+        &original,
+        &host_edits,
+        &g.helper_aml,
+    )
+    .expect("append builds");
+    assert_eq!(
+        u32::from_le_bytes(new_host[4..8].try_into().unwrap()) as usize,
+        new_host.len()
+    );
+    assert!(acpi_patch_core::checksum_ok(&new_host));
+    assert_eq!(&new_host[..4], b"SSDT");
+
+    // Synthetic XSDT: 36-byte header + one 8-byte entry.
+    let mut xsdt = header(b"XSDT", 8);
+    let old_ptr = 0x1234_5000u64;
+    xsdt.extend_from_slice(&old_ptr.to_le_bytes());
+    acpi_patch_core::fix_checksum(&mut xsdt);
+    let before = xsdt.clone();
+    let new_ptr = new_host.as_ptr() as usize as u64;
+    let edit = acpi_patch_core::tree_entry_edit(&xsdt, 36, 8, new_ptr).expect("tree edit");
+    acpi_patch_core::verify_edits(&xsdt, &[edit]).unwrap();
+    acpi_patch_core::apply(&mut xsdt, &[edit]);
+    acpi_patch_core::verify_applied(&xsdt, b"XSDT", &[edit]).unwrap();
+    assert_eq!(
+        u64::from_le_bytes(xsdt[36..44].try_into().unwrap()),
+        new_ptr
+    );
+    acpi_patch_core::rollback(&mut xsdt, &[edit]);
+    assert_eq!(xsdt, before);
+    // Mismatched old pointer / bad alignment refuses.
+    let mut bad = before.clone();
+    bad[36..44].copy_from_slice(&0x9999u64.to_le_bytes());
+    acpi_patch_core::fix_checksum(&mut bad);
+    assert!(acpi_patch_core::verify_edits(&bad, &[edit]).is_err());
+    assert!(acpi_patch_core::tree_entry_edit(&xsdt, 37, 8, new_ptr).is_err());
+}
 
 #[test]
 fn warning_arm_y9000k_flags_explicit_hotswitch_path() {

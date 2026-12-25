@@ -28,6 +28,11 @@
 #                     `all` anywhere wins; `localhost` inside a list is unioned
 #                     with the explicit members; a list runs the Turing GSP gate
 #                     strict, same as a single explicit family.
+#   --tu10x-payload G TU10x V67 golden (requires the tu10x family in the
+#                     build): all-gates (default) = 12-write SS + Gen3/TPC/
+#                     PMGR gates, required by tpc_unlock/tpc_lock and
+#                     tx-tpc-probe; ss = historical 2-write SS-only golden
+#                     (FEAT_PLM + WPR2_HI, host writes SS0/SS1)
 #   --out DIR         output root (default ./usbroot)
 #   --work DIR        download/verify work dir (default ./inputs)
 #   --assets PATH     assets pipeline binary. Resolution order: this flag /
@@ -110,6 +115,9 @@
 set -euo pipefail
 
 FAMILY="localhost"
+# TU10x V67 golden: all-gates (default 12-write) | ss (historical 2-write).
+TU10X_PAYLOAD="all-gates"
+TU10X_PAYLOAD_EXPLICIT=0
 OUT="./usbroot"
 WORK="./inputs"
 ASSETS_BIN="${ASSETS_BIN:-}"
@@ -252,6 +260,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --family)          FAMILY="${2:?missing value for $1}"; shift 2 ;;
         --family=*)        FAMILY="${1#*=}"; shift ;;
+        --tu10x-payload)   TU10X_PAYLOAD="${2:?missing value for $1}"; TU10X_PAYLOAD_EXPLICIT=1; shift 2 ;;
+        --tu10x-payload=*) TU10X_PAYLOAD="${1#*=}"; TU10X_PAYLOAD_EXPLICIT=1; shift ;;
         --out)             OUT="${2:?missing value for $1}"; shift 2 ;;
         --out=*)           OUT="${1#*=}"; shift ;;
         --work)            WORK="${2:?missing value for $1}"; shift 2 ;;
@@ -286,6 +296,11 @@ while [ $# -gt 0 ]; do
 done
 
 FAMILY="${FAMILY,,}"
+TU10X_PAYLOAD="${TU10X_PAYLOAD,,}"
+case "$TU10X_PAYLOAD" in
+    all-gates|ss) ;;
+    *) die "--tu10x-payload must be all-gates or ss (got: '$TU10X_PAYLOAD')" ;;
+esac
 
 # ---------- device id -> build family (same ranges as loader/src/main.rs) ----------
 family_of_dev() { # $1 = device id accepted by $(( )); echoes family or nothing
@@ -437,6 +452,15 @@ this machine. Use an explicit --family (ad102 | ga102 | tu10x | tu11x) or --fami
 fi
 if [ "$WANT_LOCAL" -eq 0 ] || [ "$WANT_ALL" -eq 1 ]; then
     warn_local_family_coverage
+fi
+if [ "$TU10X_PAYLOAD_EXPLICIT" -eq 1 ]; then
+    _has_tu10x=0
+    for _f in "${FAMILIES[@]}"; do
+        if [ "$_f" = "tu10x" ]; then _has_tu10x=1; fi
+    done
+    if [ "$_has_tu10x" -ne 1 ]; then
+        die "--tu10x-payload '$TU10X_PAYLOAD' was given, but this build does not include the tu10x family (selected: ${FAMILIES[*]-})"
+    fi
 fi
 
 # ---------- tools ----------
@@ -694,7 +718,14 @@ if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 # - update the two lists together with the payload patch tables.
 V67_PAYLOAD_PINS__ga102="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
 V67_PAYLOAD_PINS__ad102="44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
-V67_PAYLOAD_PINS__tu10x="91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"
+# TU10x has two pinned goldens; the staged filename stays historical. The
+# selected variant (--tu10x-payload) picks the pin used for readback.
+V67_PAYLOAD_PINS__tu10x_all_gates="91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"
+V67_PAYLOAD_PINS__tu10x_ss="b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41"
+case "$TU10X_PAYLOAD" in
+    all-gates) V67_PAYLOAD_PINS__tu10x="$V67_PAYLOAD_PINS__tu10x_all_gates" ;;
+    ss)        V67_PAYLOAD_PINS__tu10x="$V67_PAYLOAD_PINS__tu10x_ss" ;;
+esac
 V67_PAYLOAD_PINS__tu10x_cmp="237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
 V67_PAYLOAD_PINS__tu11x="a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"
 
@@ -1086,8 +1117,8 @@ for fam in "${FAMILIES[@]}"; do
             log "[extract] fwimage / fwsignature sections (tu10x ELF: $TU_SIG_FAMILIES)"
             # shellcheck disable=SC2086  # controlled single-word tokens
             assets_run gsp-sections "$OUT/gsp_tu10x.bin" "$OUT" $TU_SIG_FAMILIES
-            log "[generate] V67 TU10x payload"
-            assets_run generate-tu10x "$OUT/v67-tu10x-four-plm.bin"
+            log "[generate] V67 TU10x payload (golden: $TU10X_PAYLOAD)"
+            assets_run generate-tu10x --golden "$TU10X_PAYLOAD" "$OUT/v67-tu10x-four-plm.bin"
             confirm_staged_payload tu10x v67-tu10x-four-plm.bin
             log "[generate] CMP 40HX (10de:1f0b) six-write Gen3 fuse-shadow payload"
             assets_run generate-cmp-gen3 "$OUT/v67-cmp40hx-gen3.bin"
@@ -1465,8 +1496,15 @@ done
 # route (badge = host installed driver, version pin waived | arch | run |
 # cachyos | cachyos4), the driver version where parseable, and the staged
 # GSP ELF SHA-256s - "badge or pinned?" stays answerable after the fact.
-printf '{\n  "project": "nv-uefi-unlocker",\n  "maker": "make-usbroot.sh",\n  "families": "%s",\n  "built": "%s",\n  "markers": [%s],\n  "fw_source": {"route": %s, "driver": %s, "elf_sha256": {"gsp_ga10x.bin": %s, "gsp_tu10x.bin": %s}}\n}\n' \
-    "${FAMILIES[*]}" "$(date -Is)" "$markers_json" \
+# "tu10x_payload" records the selected TU10x V67 golden ("all-gates" | "ss";
+# null when the build does not include the tu10x family).
+if [[ " ${FAMILIES[*]} " == *" tu10x "* ]]; then
+    TU10X_PAYLOAD_JSON=$(json_str "$TU10X_PAYLOAD")
+else
+    TU10X_PAYLOAD_JSON=null
+fi
+printf '{\n  "project": "nv-uefi-unlocker",\n  "maker": "make-usbroot.sh",\n  "families": "%s",\n  "built": "%s",\n  "markers": [%s],\n  "tu10x_payload": %s,\n  "fw_source": {"route": %s, "driver": %s, "elf_sha256": {"gsp_ga10x.bin": %s, "gsp_tu10x.bin": %s}}\n}\n' \
+    "${FAMILIES[*]}" "$(date -Is)" "$markers_json" "$TU10X_PAYLOAD_JSON" \
     "$(json_str "${FW_ROUTE:-}")" "$(json_str "${FW_DRIVER:-}")" \
     "$(json_str "${FW_SHA_GA10X:-}")" "$(json_str "${FW_SHA_TU10X:-}")" > "$OUT/nvuu-stick.json"
 

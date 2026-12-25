@@ -27,6 +27,7 @@
 //! Old and new must be the same non-zero length (AML is length-prefixed:
 //! a length change would corrupt every following object).
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
@@ -285,33 +286,128 @@ pub fn synth_noop_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, Patch
     Ok(Edit { off, old, new, len })
 }
 
-/// Build the same-length `Return(Package(0))` + NoOp fill edit for a
-/// `_PR0.._PR3` power-resource contract gate (L1.5): the method body
-/// becomes `A4 12 02 00` (`Return(Package())`, verified empty-package
-/// encoding) followed by `0xA3` NoOp fill. Preserves signature/body
-/// length so the existing verify/read-back/rollback transaction engine
-/// applies it unchanged; anything shorter than 4 bytes or longer than
-/// `MAX_EDIT_BYTES` is refused.
-pub fn synth_pr_gate_edit(tbl: &[u8], off: usize, end: usize) -> Result<Edit, PatchError> {
-    if off < HDR + 1 || off == CKSUM_OFF || end > tbl.len() || end <= off {
+/// Build a same-length rename of the final 4-byte NameSeg of a method
+/// invocation NameString (L2 guard explicit-path redirect): only the
+/// last four bytes at `name_end - 4 .. name_end` change, so every root /
+/// parent / multi-name prefix and all call arguments stay intact. The
+/// helper method lives in the target's parent scope, so the same prefix
+/// resolves to the private copy.
+pub fn synth_seg_rename_edit(
+    tbl: &[u8],
+    name_end: usize,
+    new_seg: &[u8; 4],
+) -> Result<Edit, PatchError> {
+    let off = name_end
+        .checked_sub(4)
+        .ok_or(PatchError::OutOfBounds { idx: 0 })?;
+    let end = off + 4;
+    if off < HDR + 1 || off == CKSUM_OFF || end > tbl.len() {
         return Err(PatchError::OutOfBounds { idx: 0 });
-    }
-    let len = end - off;
-    if len < 4 || len > MAX_EDIT_BYTES {
-        return Err(PatchError::InvalidBody { len });
     }
     let mut old = [0u8; MAX_EDIT_BYTES];
     let mut new = [0u8; MAX_EDIT_BYTES];
-    old[..len].copy_from_slice(&tbl[off..end]);
-    // Return(Package(0)) is ACPI AML `A4 12 02 00`; pad with NoOp.
-    new[0] = 0xA4;
-    new[1] = 0x12;
-    new[2] = 0x02;
-    new[3] = 0x00;
-    for b in new[4..len].iter_mut() {
-        *b = 0xA3;
+    old[..4].copy_from_slice(&tbl[off..end]);
+    new[..4].copy_from_slice(new_seg);
+    Ok(Edit {
+        off,
+        old,
+        new,
+        len: 4,
+    })
+}
+
+/// Build the replacement table bytes for L2 guard helper injection:
+/// apply the host table's same-length edits to a copy, append the
+/// generated helper AML, update the header length and recompute the
+/// checksum. The original table bytes are never mutated. Caps mirror the
+/// candidate walker (`valid_table_len`, `MAX_TABLE_LEN`).
+pub fn build_appended_table(
+    original: &[u8],
+    edits: &[Edit],
+    appended: &[u8],
+) -> Result<Vec<u8>, String> {
+    if original.len() < HDR || original.len() > MAX_TABLE_LEN {
+        return Err(String::from("host table length outside ACPI range"));
     }
-    Ok(Edit { off, old, new, len })
+    let declared = u32::from_le_bytes([original[4], original[5], original[6], original[7]]) as usize;
+    if declared != original.len() {
+        return Err(format!(
+            "host table header length {declared} != buffer length {}",
+            original.len()
+        ));
+    }
+    verify_edits(original, edits).map_err(|e| format!("host table edit verify failed: {e:?}"))?;
+    let new_len = original
+        .len()
+        .checked_add(appended.len())
+        .ok_or_else(|| String::from("host table length overflow"))?;
+    if !valid_table_len(new_len) || new_len > u32::MAX as usize {
+        return Err(format!(
+            "host table appended length {new_len} outside ACPI table cap"
+        ));
+    }
+    let mut out = Vec::with_capacity(new_len);
+    out.extend_from_slice(original);
+    apply(&mut out, edits);
+    out.extend_from_slice(appended);
+    out[4..8].copy_from_slice(&(new_len as u32).to_le_bytes());
+    fix_checksum(&mut out);
+    if !checksum_ok(&out) {
+        return Err(String::from("host table checksum failed after append"));
+    }
+    Ok(out)
+}
+
+/// Build one same-length edit for a table-tree entry (XSDT/RSDT), used
+/// by L2 guard host-table redirection. `apply` updates the tree checksum
+/// in place; the caller verifies/read-backs/rolls back through the same
+/// transaction primitives as table edits.
+pub fn tree_entry_edit(
+    tree: &[u8],
+    entry_off: usize,
+    width: usize,
+    new_ptr: u64,
+) -> Result<Edit, String> {
+    if tree.len() < HDR || !valid_table_len(tree.len()) {
+        return Err(String::from("table tree length outside ACPI range"));
+    }
+    if width != 4 && width != 8 {
+        return Err(String::from("table tree entry width invalid"));
+    }
+    let expected: &[u8; 4] = if width == 8 { b"XSDT" } else { b"RSDT" };
+    if &tree[..4] != expected {
+        return Err(format!(
+            "table tree signature mismatch (want {}, got {:?})",
+            core::str::from_utf8(expected).unwrap_or("?"),
+            &tree[..4]
+        ));
+    }
+    if entry_off < HDR || (entry_off - HDR) % width != 0 {
+        return Err(String::from("table tree entry offset misaligned"));
+    }
+    let end = entry_off
+        .checked_add(width)
+        .ok_or_else(|| String::from("table tree entry offset overflow"))?;
+    if end > tree.len() {
+        return Err(String::from("table tree entry past end"));
+    }
+    if width == 4 && new_ptr > u32::MAX as u64 {
+        return Err(String::from("new table pointer does not fit RSDT entry"));
+    }
+    let mut old = [0u8; MAX_EDIT_BYTES];
+    let mut new = [0u8; MAX_EDIT_BYTES];
+    old[..width].copy_from_slice(&tree[entry_off..end]);
+    if width == 4 {
+        new[..4].copy_from_slice(&(new_ptr as u32).to_le_bytes());
+    } else {
+        new[..8].copy_from_slice(&new_ptr.to_le_bytes());
+    }
+    Ok(Edit {
+        off: entry_off,
+        old,
+        new,
+        len: width,
+    })
 }
 
 /// Build the same-length NoOp-only edit for a standalone zero-argument

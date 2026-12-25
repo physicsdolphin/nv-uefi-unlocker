@@ -687,7 +687,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                         return CardOutcome::NotAttempted;
                     }
                     info!(
-                        "TPC-PROBE: ARMED for 10de:{device_id:04x} (local RTX 2070 TU106, marker \\tx-tpc-probe.txt): reverse TPC shadow probe 36 -> {} SM masks=[{:#x},{:#x},{:#x}]; requires the 8-gate \\v67-tu10x-four-plm.bin payload",
+                        "TPC-PROBE: ARMED for 10de:{device_id:04x} (local RTX 2070 TU106, marker \\tx-tpc-probe.txt): reverse TPC shadow probe 36 -> {} SM masks=[{:#x},{:#x},{:#x}]; requires the all-gates 12-write \\v67-tu10x-four-plm.bin golden (ss 2-write refused before transaction)",
                         tpc_cfg.target_sms,
                         tpc_cfg.masks[0],
                         tpc_cfg.masks[1],
@@ -707,9 +707,15 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // TPC unlock / lock-back configuration (tx.ini `tpc_unlock` / `tpc_lock`
     // or legacy markers `\tx-tpc-unlock.txt` / `\tx-tpc-lock.txt`). No PCI
     // ID gate: the host stage identifies the die from PMC_BOOT_0 and the
-    // live TPC registers. All 8 PLM gates must be open (20-series default
-    // 12-write payload). Mutually exclusive with the legacy reverse probe
-    // and with the CMP 40HX fuse-shadow stage.
+    // live TPC registers. Turing TU10x/16xx needs the all-gates 12-write
+    // golden (the historical tu10x ss 2-write golden is refused before any
+    // GPU transaction); Ada AD107 round 6 needs the six-write payload that
+    // writes WPRCFG/WPR/FEAT plus `CTRL_OPT_TPC_GPC0/1` (heavy-secure) and
+    // a heavy-secure `SECURE_FUSE_RESENSE_DISABLE=0` probe (0x821058).
+    // Round 4 proved host L0 target writes are DSOV-blocked and CMD_SENSE_CTRL
+    // is a no-op on Ada, so the host stage is verify-only for Ada and only
+    // reads the resense-gate probe back. Mutually exclusive with the legacy
+    // reverse probe and with the CMP 40HX fuse-shadow stage.
     let tpc_edit_plan = {
         let unlock = config::tpc_unlock_bytes();
         let lock = config::tpc_lock_bytes();
@@ -745,7 +751,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     return CardOutcome::NotAttempted;
                 }
                 info!(
-                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; requires the 8-gate 20-series default payload)",
+                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0)",
                     g.device_id,
                     cfg.auto.map(|a| a.label()),
                     cfg.unlock[0],
@@ -1238,8 +1244,9 @@ so no transaction was attempted and nothing was written"
     let gsp_image = must_asset!("fwimage", tx::read_asset_fmt("\\fwimage_{}.bin", family));
     let stock_sig = must_asset!("fwsignature", tx::read_asset_fmt("\\fwsignature_{}.bin", family));
     // \v67-direct-ss.bin override (issues #17/#62): the family-pinned default
-    // payload (TU10x: 12-write all-gates 91065d95…; historical four-plm
-    // b0ec9029…) and the CMP-lineage direct-SS payload (de7288bc…, xrip
+    // payload (TU10x: 12-write all-gates 91065d95… default, or the maker's
+    // conservative historical 2-write ss golden b0ec9029…; both are pinned
+    // below) and the CMP-lineage direct-SS payload (de7288bc…, xrip
     // cmp50hx-unlock blobs/v67_payload.bin — the SAME word table the C
     // reference ran and PR #49's compat path verified on the #17 card)
     // differ byte-wise; everything else in the two chains is hash-identical
@@ -1258,10 +1265,16 @@ so no transaction was attempted and nothing was written"
     // (update together with the payload patch tables).
     const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8...
     const FNV_AD102: u32 = 0xeee8_6a93; // sha256 44c36b2d...
-    const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates 20-series default)
+    const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates default)
+    const FNV_TU10X_SS: u32 = 0xeaaa_cf5a; // sha256 b0ec9029... (historical 2-write ss-only)
     const FNV_TU11X: u32 = 0xde64_10ef; // sha256 a09fd699... (0.3.3 two-d27 EFI-green golden)
     const FNV_DIRECT_SS: u32 = 0xa672_ccc5; // sha256 de7288bc... (cmp50hx lineage)
     const FNV_CMP_GEN3: u32 = 0xab0614e5; // sha256 237cb5b0... (falcgen --gate cmp40hx)
+    #[derive(Clone, Copy)]
+    enum PayloadPin {
+        Single { label: &'static str, fnv: u32 },
+        Tu10x,
+    }
     let (v67, v67_pinned) = if cmp_fuse_plan.is_some() {
         // CMP 40HX default: use the falcgen TU10x six-write --gate cmp40hx full-unlock (SS+gen3) payload. It is a
         // separate asset from both the family payload and \v67-direct-ss.bin
@@ -1285,7 +1298,7 @@ so no transaction was attempted and nothing was written"
                     v.len(),
                     FNV_CMP_GEN3
                 );
-                (Some(v), Some(FNV_CMP_GEN3))
+                (Some(v), Some(PayloadPin::Single { label: "cmp40hx-gen3", fnv: FNV_CMP_GEN3 }))
             }
             Ok(None) => {
                 info!("CMP-FUSE: REFUSED - cmp_gen3 requires \\v67-cmp40hx-gen3.bin (falcgen --gate cmp40hx six-write full-unlock payload); missing on this stick - zero writes, card skipped");
@@ -1307,14 +1320,14 @@ so no transaction was attempted and nothing was written"
                     info!("TX: \\v67-direct-ss.bin is TU10x-only (family {family}) - refusing to mix die-keyed material, remove the marker");
                     return CardOutcome::NotAttempted;
                 }
-                (Some(v), Some(FNV_DIRECT_SS))
+                (Some(v), Some(PayloadPin::Single { label: "direct-ss", fnv: FNV_DIRECT_SS }))
             }
             Ok(None) => {
                 let pinned = match family {
-                    "ga102" => Some(FNV_GA102),
-                    "ad102" => Some(FNV_AD102),
-                    "tu10x" => Some(FNV_TU10X),
-                    "tu11x" => Some(FNV_TU11X),
+                    "ga102" => Some(PayloadPin::Single { label: "ga102", fnv: FNV_GA102 }),
+                    "ad102" => Some(PayloadPin::Single { label: "ad102", fnv: FNV_AD102 }),
+                    "tu10x" => Some(PayloadPin::Tu10x),
+                    "tu11x" => Some(PayloadPin::Single { label: "tu11x", fnv: FNV_TU11X }),
                     _ => None,
                 };
                 let loaded = must_asset!("v67 payload", tx::read_asset_fmt("\\v67-{}-four-plm.bin", family));
@@ -1356,13 +1369,38 @@ so no transaction was attempted and nothing was written"
             v.len(),
             h
         );
+        // The historical TU10x `ss` golden only opens FEAT_PLM/WPR2_HI and
+        // leaves the 8-gate fuse-shadow block closed. TPC unlock/lock-back
+        // (and the legacy reverse probe) require the all-gates 12-write
+        // golden; refuse BEFORE any GPU transaction rather than firing the
+        // booter and failing at the post-boot gate preflight.
+        if family == "tu10x"
+            && h == FNV_TU10X_SS
+            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some())
+        {
+            info!(
+                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
+            );
+            return CardOutcome::NotAttempted;
+        }
         match v67_pinned {
-            Some(pinned) if pinned == h => {
-                info!("TX: payload fnv1a32={h:#010x} matches the pinned image");
+            Some(PayloadPin::Single { label, fnv }) if fnv == h => {
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image ({label})");
             }
-            Some(pinned) => {
+            Some(PayloadPin::Tu10x) if h == FNV_TU10X => {
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (tu10x all-gates 12-write)");
+            }
+            Some(PayloadPin::Tu10x) if h == FNV_TU10X_SS => {
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (tu10x ss 2-write historical; legacy FEAT_PLM+WPR2 unlock)");
+            }
+            Some(PayloadPin::Single { label, fnv }) => {
                 log::warn!(
-                    "TX: payload fnv1a32={h:#010x} != pinned image {pinned:#010x} - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
+                    "TX: payload fnv1a32={h:#010x} != pinned image {fnv:#010x} ({label}) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
+                );
+            }
+            Some(PayloadPin::Tu10x) => {
+                log::warn!(
+                    "TX: payload fnv1a32={h:#010x} != pinned TU10x images {FNV_TU10X:#010x} (all-gates 12-write) / {FNV_TU10X_SS:#010x} (ss 2-write historical) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
                 );
             }
             None => {}

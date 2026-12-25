@@ -23,25 +23,36 @@
    `_EJ0` 路径原厂完整（ASUS 可继续热切换，Y9000K 的 `_EJ0 → PXP._OFF → POFF`
    也在），只需新增 AML 调用语句解析/边界判定与非目标调用点拒收。
 3. **要真正统一覆盖"ACPI 核心直接调 PowerResource._OFF"、以及 Y9000K 这种
-   explicit 路径依赖内部状态（`M239`/`HTPL` 门）的机器，需要条件/守卫手术**：
-   给原方法加"仅在 explicit 上下文/用户模式已请求时放行"的守卫。在保持表长不变
-   的纪律下，通用做法是 **注入一张小 SSDT + 同长跳板**：
-   - 新 SSDT 在**同一个 ACPI scope** 里定义 helper（复制原方法体 + 前置守卫），
-     相对名字解析保持一致；
-   - 原方法体等长改写成 `Return(Helper(args...))`（不足处 NoOp 填充）；
-   - helper 守卫可用标准事件驱动：如 `_EJ0` 置一次性许可旗标、断轨原语查旗标；
-     或者按厂商模式位（Y9000K `IGPM`、ASUS 的 EC 模式状态等）放行。
-   这等于给 AML 做通用 **function interposition**，机制上可跨 OEM；但工程面和
-   风险显著高于纯字节 no-op。
+   显式路径依赖内部状态（`M239`/`HTPL` 门）的机器，需要条件/守卫手术**。
+   2026-12-25 已落地 **`acpi_patch_method = guard`**（L2 静态允许路径）：
+   - 每个分类靶的公开方法体等长改为 `Return(0)+NoOp`，于是 ambient/ACPI 核心
+     隐式入口（`_PRx`、`_OS`、`_PS3`、驱动 GC6）调用公开靶时全部被拦；
+   - **`_PR0.._PR3` 与 `_ON` 保持原厂不动**：早先 rc4 清空 `_PRx` 会让
+     `PowerResource.PXP` 引用计数归零，被 OS 当作未使用电源资源关闭或缺少
+     `_ON` 上电路径，最终 GPU 从总线上消失（issue #331 `CM_PROB_PHANTOM`）。
+   - 对 GPU 强锚 `_EJ*` 显式 eject 闭包内**到达选中靶的路径上的非根方法**
+     （靶本身及共享中间方法），把原方法体复制为同作用域私有 helper
+     （`G000`..）；**非根原方法体不改**，只有显式根把调用点（含表达式/带参
+     调用）末段 NameSeg 等长改指私有副本，私有副本内部对其它副本的调用也
+     同步重定向；公开靶仍是 no-op。这样共享中间方法的 ambient 调用者仍走
+     原体→公开 no-op，而显式根走完整私有链。
+   - 实现上不是运行时令牌（AML 没有 try/finally，`_EJ*` 提前 `Return` 会把
+     令牌永久留开），而是**静态允许路径 + 私有副本**，语义等价且无令牌清理
+     漏洞。只在需要私有副本时复制 XSDT 中最后一张 SSDT 到 ACPI reclaim
+     内存、追加 helper AML 并重指向 XSDT 条目；原表不覆写，读回/回滚沿用
+     既有事务纪律。没有 `_EJ*` 根的机器退化为 full_nop 等价并告警；没有
+     XSDT/SSDT、目标本身是 `_EJ*` 根、形状/解析失败均 fail-closed 零写。
+   - 非标准显式入口（不经 `_EJ*` 的 OEM WMI/SMI 直接断电）不在自动保护范围，
+     属于下一节的不可统一部分。
 4. **还有一类更轻的通用旋钮是标准 ACPI 电源契约**：`_PR3`/`_PS3`/`_S0W`/`_DSM`
    能力位。例如阻断 OS D3 对 `PXP._OFF` 的自动调用、让 GC6 `_DSM` 报告不支持，
    不碰厂商断轨方法本体。这类是"改策略广告"而非"删执行体"，但会改变 OS 电源
    管理契约，必须逐机消融；且单独用不能覆盖 `_OSC → PEGP._OFF` 这种绕开
    `_PR3` 的直呼路径（v2.2.3-acpi.7 的 `_PR3`/`_S0W` 门控已因误判回退，不能
-   当作已验证方案）。2026-12-18 起以 **`acpi_patch_method = arm_seg+pr3`** 窄化
-   落地 `_PR3` 单资源门（仅 rule-a、只改简单 `Return(Package(1){<resource>})`
-   为 `Return(Package(0))`，与 L1 调用边手术组合，见 §7.1）；它是待真机消融的
-   实验档，不是默认档。
+   当作已验证方案）。2026-12-18 曾以 **`acpi_patch_method = arm_seg+pr3`** 落地
+   `_PRx` 契约门，但 rc3/rc4 在 Y9000K 现场先复测不生效、后导致 GPU 消失；
+   2026-12-25 起该门已撤销，旧键值仅作为 `guard` 的兼容别名。`_PR0.._PR3`
+   清空路线不再使用，详见 §7.1。
 5. **无法承诺 100% 统一**：有些机器热切换不经 `_EJ0`（WMI 直接写 EC/SMI 断电、
    或 BIOS 模式切换必须重启）、有些 EC 有自己的断轨逻辑、有些方法体短到容不下
    跳板、有些模式门变量语义无法自动推断。可统一的是**框架和原则**（锚定+调用
@@ -92,54 +103,79 @@ ambient 上下文的独立调用语句等长替换为 NoOp（`0xA3` 填充），
   仍可能在 HTPL 第一阶段返回 0。需要在策略层识别这类"状态副作用"（或 L2 守卫
   一并处理）。
 
-### 2.2 L1.5：标准电源契约门（`_PR0.._PR3` / `_PS3` / `_S0W` / `_DSM` 能力位）
+### 2.2 L1.5：已撤销的 `_PRx` 电源契约门（rc3/rc4 负结果，勿用）
 
-**做法**：不动厂商断轨方法体，改 ACPI 设备电源协商面：
+原方案不动断轨方法体，而改 ACPI 设备电源协商面：让设备 `_PR0.._PR3` 返回
+空包、让 `_DSM` 报告 GC6 不支持等。2026-12-18 曾以
+`acpi_patch_method = arm_seg+pr3` 落地 rule-a 单资源 `_PRx` 门；现场结果说明
+该路线有致命副作用：
 
-- 让 GPU 设备／所属根口的 `_PR0.._PR3` 不再把 `PXP` 暴露为状态资源（均返回
-  空包），使 OS 任何电源状态切换都不会释放该资源并触发
-  `PowerResource.PXP._OFF`（只改 `_PR3` 不够：D0→D3hot 会释放旧 `_PR0`）；
-- 让 `_DSM`（如 NVIDIA `NVJT`）的 GC6 能力位/CAPS 报告不支持，使驱动不调用
-  `GC6I`；
-- 保留 `_EJ0`/OEM WMI 热切换所需的真实断电方法。
+- **rc3（只清 `_PR3`，留 `_PR0={PXP}`）**：D0→D3hot 释放旧状态 `_PR0`，ACPI
+  核心仍隐式调用 `PXP._OFF`，Y9000K 解锁回锁；
+- **rc4（同时清 `_PR0.._PR3`）**：`PowerResource.PXP` 不再被任何 `_PRx`
+  引用，引用计数归零；OS 的未使用电源资源清理（Linux 对应
+  `acpi_turn_off_unused_power_resources()`）或缺少 `_ON` 上电路径会让 GPU
+  掉总线（issue #331 `Present: False`、`CM_PROB_PHANTOM`、无 BAR 范围）。
+  `_PRx` 不是单纯的"隐式触发清单"，它同时是 ACPI 核心的电源资源引用协议。
 
-**优点**：目标是跨厂商标准方法名，语义清晰；无需注入表。
-**风险/边界**：
-- 会改变 OS 对 GPU 的电源状态管理（D3hot/cold 行为、驱动运行时电源管理、
-  `_S0W` 唤醒能力），可能影响待机/唤醒/驱动加载；必须逐机消融；
-- 不能覆盖所有路径（如 Y9000K `_OSC → PEGP._OFF` 不经 `_PR3`）；
-- v2.2.3-acpi.7 曾把 `_PR3`→`XPR3` + `_S0W`→`Return(0)` 当通用能力门，后因
-  TDR 误判与业主指令整体回退——它**未被证明**是安全通用方案，只能作为候选
-  消融项，不能默认开启。
+结论：**`_PR0.._PR3` 清空路线整体废弃**。`arm_seg+pr3` 不能再改 `_PRx`，其
+配置值现在兼容映射到 L2 `guard`（见 §2.3 / §7.2）。V2.2.3-acpi.7 的
+`_PR3`→`XPR3` + `_S0W`→`Return(0)` 同样已回退，不再使用。
 
-### 2.3 L2：守卫/条件手术（guarded interposition）
+### 2.3 L2：`guard` 守卫/条件手术（已实现，2026-12-25）
 
-**语义**：保留原方法体，只在满足条件时执行（否则立即 `Return(0)`）。这一层
-能表达"只允许 explicit 用户请求触发断轨"：
+**语义**：公开靶方法只做"默认拒绝"，显式 `_EJ*` 路径拿到私有原厂实现：
 
-- **发票据（allow-token）模式**：
-  - 找到标准显式入口（首选 `_EJ0`，因为 WMI/Eject Request 最终落到它）；
-  - 入口执行期间置一个全局/设备级许可标志（或调用守卫 helper）；
-  - 断轨原语（`PXP._OFF`/`POFF`/`GC6I`）入口检查许可，未许可直接返回；
-  - 这样 ambient（`_OSC`/`_PR3`/`VDOF`/驱动 DSM）无许可被拦；`_EJ0` 路径
-    在许可窗口内完整执行（Y9000K 的 `PXP._OFF → POFF` 链、ASUS 的
-    `_EJ0 → PEG1.POFF` 都保留）。
-- **模式状态门**：不依赖 `_EJ0`，而用厂商的"用户已请求纯核显"状态位
-  （Y9000K `IGPM=1`、ASUS 的 EC 模式位等）作为守卫条件；`_EJ0` 置位前的
-  ambient 断电一律拒绝。更贴近硬件事务，但每厂商变量不同。
+- 分类靶（`PXP._OFF`/`POFF`/`GC6I` 等）的**公开方法体**等长变成
+  `Return(0)+NoOp`；ACPI 核心/OS 的任何隐式或 ambient 调用都被拦；
+- `_PR0.._PR3`、`_ON` 和 `_STA` 保持原厂，不断开 PowerResource 引用协议，
+  因此 GPU 不会像 rc4 那样被判为未使用资源而掉总线；
+- 只对 GPU 强锚 `_EJ*` 显式闭包内**到达选中靶的路径上的非根方法**生成
+  **私有副本**：靶本身必复制；若显式根经由一个也被 ambient 调用的共享中间
+  方法到达靶（例如 Gc6-only 档的 `PXP._OFF`），中间方法也复制。把原方法体
+  逐字节复制到同 ACPI scope 的唯一 helper 方法（`G000`..`GFFF`，避开所有
+  现有表字节），原方法 flags（ArgCount/Serialized）保持不变；
+- **非根原方法体永不改写**：只有显式根方法的调用点被等长改名到私有副本；
+  若任意非根原体被原地改指私有 helper，它的 ambient 调用者就会获得放行
+  路径（旧设计缺陷），所以中间方法必须保留原 body（ambient 调到公开 no-op）；
+- 显式根调用点末段 4 字节 NameSeg 改成私有 helper 名：独立零参调用、表达式
+  调用、带参调用都支持（前缀 `\`/`^`/多段保持不变，因此 scope 解析一致）；
+  私有副本内部对其它副本的调用也做同样重定向（Y9000K `PXP_.G000` 的 2 处
+  `GC6I` + 2 处 `POFF` 共 4 处）；
+- **静态允许路径替代运行时令牌**：AML 没有 try/finally，若用入口置令牌的
+  方案，`_EJ*` 中途 `Return` 会留下永久许可。静态改调用点没有令牌状态，也
+  不需要改写 `_EJ*` 方法体；等价于"仅 explicit 调用图可到达私有副本"；
+- 显式路径绕过靶的机器（如 G614JV `_EJ0 → PEG1.POFF`，不经过
+  `PXP_._OFF`/`GC6I`）只需要公开体门，**不需要 helper 表复制**；
+- 没有 GPU 强锚 `_EJ*` 根时退化为 full_nop 等价并发出 WARNING（显式热切换
+  无法保留）；目标本身是 `_EJ*` 根、调用图/AML 解析失败、名称/scope 冲突、
+  helper 超 cap、XSDT/SSDT 缺失、目标表体异常都 fail-closed 零写。
 
-**实现难点（也是需要单独立项的原因）**：
-- **同长约束下无法在方法体里直接加前缀**；通用做法是注入 helper SSDT +
-  原地跳板：原方法体改成 `Return(HELPER(Args...))`，helper 放在**原方法同一
-  scope**并内嵌原方法体字节，前置守卫；helper 内部相对名字解析与原方法一致。
-- 需要在 UEFI 下：分配 ACPI 可回收内存、生成合法 SSDT、插入 XSDT（必要时复制
-  XSDT 并更新 RSDP 校验）、处理表签名/校验和/表长不变性；Windows ACPI 解析器
-  与固件/驱动兼容性都要验证，surface 远大于原位字节 edit。
-- AML 没有 try/finally：许可标志在提前 `Return`/异常路径上如何清理要设计
-  （简单入口无提前 Return 可直接包；复杂入口需改写所有 Return 或拒绝）。
-- helper 名称/scope 冲突、MethodFlags/参数个数、Serialized 语义、递归重入都要
-  fail-closed；需要完整 AML parser + 合成器（host 端先生成再通过 descriptor
-  投递，或 boot 期合成但必须先在 sim/OVMF 全绿）。
+**UEFI 注入面（比早先设想的更小）**：
+
+- 不新造独立 helper SSDT，也不改 RSDP/XSDT 长度：选择 XSDT 中**最后一张
+  有效 SSDT** 作为 host，复制其整表到 `EfiACPIReclaimMemory`（先尝试
+  `AllocatePages(MaxAddress <4G)`，失败回退 AnyPages），在副本上应用该表
+  自身的同长 edit、追加 helper `Scope(\...).Method(...)` AML、更新表头长度
+  与校验和；原 host 表不覆写；
+- 用同长 edit 把 XSDT 中指向 host 的条目改成新副本地址并重算 XSDT 校验和
+  （`tree_entry_edit`；只支持 XSDT，RSDT-only 直接拒绝）；条目索引/长度不变，
+  Windows 仍按原顺序加载表，最后一张 SSDT 加载时目标 scope 已存在；
+- 读回校验：新副本整表 SHA/长度/签名/校验和核对；其余表仍走原位
+  `apply` + `verify_applied`；提交顺序为"先准备并核验 host 副本 → 应用并
+  校验其它表 → 最后重指向 XSDT 并校验"，任一步失败按逆序回滚已改表并恢复
+  XSDT/释放副本，回滚验证失败则停机不链载；
+- 仍保持易失、每引导重放、仅在 CONFIRM 后执行。真机尚未验证，宿主测试覆盖
+  合成表 + Y9000K 19 表金标 + 复制/追加/XSDT 往返。
+
+**边界**：
+- 纯核显热切换不经 `_EJ*`（WMI/SMI/EC 直断）的机型不在保护范围；
+- 模式门/状态副作用（`M239`/`IGPM` 等）不自动猜测；静态 helper 只为显式
+  路径保留原行为，ambient 被拦后不会执行状态清理；
+- 私有副本是原方法体的静态快照；若原表本身还依赖其它表的后续修补，需要
+  在规划阶段一并核对；
+- helper 复制/追加/XSDT 重指向仅由 `tx` 构建启用，仍受强锚、caps、先验
+  旧字节与回滚纪律约束。
 
 ## 3. 这些层级能"统一"到什么程度
 
@@ -169,25 +205,22 @@ ambient 上下文的独立调用语句等长替换为 NoOp（`0xA3` 填充），
   `not_unlocked` 一致）。精细手术的目标是**让热切换动作本身能执行**，不是
   让断电后仍保留解锁；切换回来仍需下次 loader 重放解锁。
 
-## 4. Y9000K 上"精细版"的示意方案（尚未实现/未验证）
+## 4. Y9000K 上"精细版"的实现状态（2026-12-25）
 
-若要同时保混合解锁 + 纯核显热切换，相对当前 all/D3 的改动大致是：
+`acpi_patch_method = guard` 的静态允许路径已能表达前述方案的核心语义：
 
-1. **不再 no-op `PXP._OFF` 与 `PEG1.POFF`**（保留 `M239` 清理、`POFF` GPIO 序列）；
-2. L1 调用边：
-   - 去掉 DSDT `_SB._OSC` 对 305B `PEGP._OFF` 的调用（或 no-op 305B 包装方法，
-     若确认该包装只被 `_OSC` 调用）；
-   - 去掉 DSDT `VDOF` 的 PEG1.POFF 调用边；
-   - 继续封/绕过 `GC6I`（或关 `NVJT` `_DSM` GC6 能力）;
-3. 阻断**无调用边的 ACPI 核心 D3 断电**（`PEG1._PR3` → `PXP._OFF` 的自动
-   PowerResource `_OFF`）：候选是 `_PR3`/`_PS3` 策略门，或 L2 守卫（`_EJ0`
-   许可窗口/模式位）；
-4. 处理 Y9000K `HTPL` 的 `M239 == 0` 前置门（守卫/状态位调整），否则
-   `SetIGPUModeStatus(1)` 在第一阶段不会发 Eject Request。
-
-注意第 3/4 步不是纯字节 no-op 能表达的；第 1 步把 `PXP._OFF` 恢复原厂后，
-原始 ambient 路径也会恢复，所以必须由 L1/L1.5/L2 覆盖住——这正是"精细手术"
-的复杂度所在，也说明为什么先做 **scan-only 调用图报告** 是低风险起点。
+1. 公开 `PXP._OFF`、`PEG1.POFF`、`PC00.GC6I` 全部变成 `Return(0)+NoOp`，
+   ambient/ACPI 核心路径无法再触发断轨，且 `_PR0.._PR3`/`_ON` 原厂保留；
+2. 强锚显式 `_EJ0` 闭包仍执行原厂逻辑：`_EJ0` 对 `PXP_._OFF` 的调用末段
+   改指 `PXP_.G000`，`G000` 内 2 处 `POFF`、2 处 `GC6I` 改指 `G001`/
+   `G002`，原方法体字节完整复制；
+3. Y9000K 19 表规划金标验证：4 条源表 edit（3 条公开体门 + 1 条 `_EJ0`
+   重定向）+ 954 B helper AML（3 个 helper，追加到最后一张 SSDT），
+   `_PR0`/`_PR3` 零改动；helper 表经 `TableScan` 解析并通过调用解析验证
+   `G000 → G001/G002` 与 `_EJ0 → G000`；
+4. 第 4 步 `HTPL` 的 `M239 == 0` 前置门不再被 ambient 路径误清，显式
+   `_EJ0 → G000` 仍按原厂执行 `M239 = Zero`/`HTPL`；现场效果仍待 #331
+   真机复测确认。
 
 ## 5. 建议的演进路线（按风险递增）
 
@@ -196,7 +229,7 @@ ambient 上下文的独立调用语句等长替换为 NoOp（`0xA3` 填充），
 | S0（已落地，2026-12-16） | 扩展 scan：解析方法体内 TermList 调用点、构建 call graph，把每个靶的 caller 分类为 ambient（`_OSC`/`_PR3`/`_PS3`/`VDOF`/`_DSM`/`_PTS`/`_WAK`）或 explicit（`_EJ0`/WMI/eject 链），报告"explicit 路径是否穿过靶" | 否（只读报告） | Y9000K 应报 explicit 穿过 `PXP._OFF`/`POFF`；ASUS 报 `_EJ0` 直呼 `PEG1.POFF` 绕过 `PXP_._OFF`；可作为新机型自动预判"可能冲突"（见 §8） |
 | S1 | 加 `edit call ... noop` 原语：仅对“独立调用语句”做等长 NoOp 填充（需 TermList parser、参数个数/边界/嵌套验证，歧义拒收）；配 `mode split` 实验档或 v2 描述符扩展 | 是（实验） | 先在 OVMF 冒烟 + 宿主 sim 金标；Y9000K/G614JV 做只读或消融验证；保留原方法体给 explicit 路径 |
 | S2 | 标准电源契约门（`_PR3`/`_PS3`/`_DSM` 能力位）作为可选操作，与 S1 组合消融 | 是（实验） | 验证能否拦 ACPI 核心 D3 触发、是否影响驱动/待机/热切换；默认关闭，fail-closed |
-| S3（单独立项） | 注入 helper SSDT + 同长跳板（AML function interposition），支持 guarded 方法（allow-token/模式位） | 是（大表面） | 需新 UEFI 内存/表注入/RSDP-XSDT 处理、AML assembler、sim/OVMF 全覆盖；只有在前两层无法统一解决 Y9000K 类时才投入 |
+| S3（部分落地，2026-12-25） | 复制 XSDT 最后一张 SSDT 到 ACPI reclaim + 追加 helper AML + 同长 XSDT 重指向，L2 `guard` 以静态允许路径/私有副本实现 interposition；独立新 SSDT/RSDP 改写与模式位谓词仍未做 | 是（受控副本） | 宿主测试已覆盖合成表、Y9000K 19 表金标、G614JV 式绕过、表达式调用、helper 解析、XSDT 往返；真机效果待 #415/#331 复测；无 XSDT/SSDT 或目标为 `_EJ*` 根时 fail-closed |
 
 **原则不变**：任何新原语都保持"整表 hash 或强锚 + 全部先验后写 + 逐表读回 +
 失败全 boot 回滚 + 默认 off + 每引导重放"，精细档只是在策略层减少误伤，不放松
@@ -285,7 +318,8 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `_EJ0`..`_EJ9` 显式 eject 方法做 call-graph BFS，闭包内方法（含
   `_EJ0 → PXP._OFF → POFF/GC6I`）的调用边全部保留；其余对分类靶的独立零参
   调用语句（`_OSC`/`VDOF`/`_PS3`/`NVJT` 等）生成同长 NoOp `edit call`。
-  `arm_seg+pr3` 在其上追加 §7.1 的 `_PR0.._PR3` 电源契约门。
+  `guard` 是独立的 L2 方法（公开体门 + 显式路径私有 helper 重定向）；旧的
+  `arm_seg+pr3` 键仅兼容映射到 `guard`，不再改 `_PR0.._PR3`。
 - 开发者可用 `acpi_patch_method = arm_seg:_PS3,VDOF,NVJT` 或独立
   `arm_seg = _PS3,VDOF,NVJT`（4 字符调用者 NameSeg）钉死选臂；与显式
   `full_nop` 冲突、列表非法/重复、inline 与独立键同时给出均为 INI 拒绝。
@@ -301,8 +335,8 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `IMPLICIT ENTRY: rule-{a,c} ... arm_seg covers AML call sites only; target body
   remains live for ACPI-core/OS implicit triggers`（进 notes + `ACPI-AUTO:
   WARNING:`）；scan 报告也输出同一 NOTE/WARNING。不要把它误读为“调用边已裁 =
-  路径已断”。`arm_seg+pr3` 会以 `_PR0.._PR3` 契约门消除 rule-a 的隐式入口并
-  替代该告警，详见 §7.1；rule-c 仍保留告警。
+  路径已断”。`guard` 用公开体门同时盖住 rule-a/rule-c 隐式入口；旧的
+  `arm_seg+pr3` 已改为兼容映射到 `guard`，不再改 `_PRx`。
 - **表达式/带参调用 fail-closed**：非 explicit 调用者以表达式或带参数形式调用
   靶方法时，`edit call` 的独立零参 NoOp 原语无法删除该边，plan 拒绝并给出
   `has an unpatchable expression/argument call in non-explicit caller ... -
@@ -335,44 +369,70 @@ edit call CALLEE in CALLER [via SEG] [caller-parent SEG] [caller-pick N] [pick N
   `PXP._OFF → POFF`、`PXP._OFF → GC6I` 等显式闭包边保留。隐式 `_PR3`、
   `M239`/`HTPL` 状态副作用仍不在 L1 能力内（见 §2/§4）。
 
-### 7.1 L1.5 `_PR0.._PR3` 电源契约门（`arm_seg+pr3`，2026-12-18；2026-12-23 修正）
+### 7.1 已撤销的 L1.5 `_PR0.._PR3` 电源契约门（rc3/rc4 负结果）
 
-- **目标**：`arm_seg` 无法裁剪 ACPI 核心隐式电源资源入口——设备 `_PRx` 返回
-  `Package(1){<PowerResource>}` 时，OS 在电源状态切换中会释放旧状态清单的资源
-  并直接调用该 PowerResource 的 `_OFF`，AML 中没有调用边可删。新增
-  `acpi_patch_method = arm_seg+pr3`（或带调用者列表的
-  `arm_seg+pr3:<list>`）在 L1 调用边手术之上增加一步契约门。
-- **rc3 的缺陷（issue #331 现场）**：ACPI 电源资源模型里 `_PR0` 是 D0 所需资源，
-  `_PR3` 是 D3hot 所需资源；从 D0 进入 D3hot 时核心先 reference 目标 `_PR3`、
-  再 dereference 旧状态 `_PR0`（Linux `acpi_power_transition` 同此语义）。原厂
-  `_PR0={PXP}`、`_PR3={PXP}` 在 D0→D3hot 保持引用，到 D3cold 才释放 `_PR3`；rc3
-  只清 `_PR3` 而保留 `_PR0={PXP}`，使 D0→D3hot 释放 `_PR0` 仍直接调用
-  `PXP._OFF`，与意图相反。因此必须清空该靶在 `_PR0.._PR3` 中的**全部**引用。
-- **edit**：对每个 rule-a `PowerResource._OFF` 靶，扫描 `_PR0`/`_PR1`/`_PR2`/
-  `_PR3` 中返回该 PowerResource 且体为简单
-  `Return(Package(1){<NameString>})` 的方法，等长改写为
-  `Return(Package(0))+NoOp`（`A4 12 02 00` + `A3` 填充）。Y9000K 实测/金标：
-  `\_SB_.PC00.PEG1._PR0`（`0x7d19..0x7d21`）与 `\_SB_.PC00.PEG1._PR3`
-  （`0x7d28..0x7d30`）均从 `A4 12 06 01 50 58 50 5F` 改为
-  `A4 12 02 00 A3 A3 A3 A3`，在 13 条 L1 调用边 edit 之外新增 2 条，共 15 条
-  edit；`_EJ0 → PXP._OFF` 与 `PXP._OFF → POFF/GC6I` 显式边保持原厂。
-- **语义**：ACPI 核心的隐式 `_PR0.._PR3 → PEG1.PXP_._OFF` 入口全部被移除；
-  显式 `_EJ0` 路径仍可执行原厂热切换链。`+pr3` 模式不再对 rule-a 发
-  `IMPLICIT ENTRY` 告警（改为 `PR GATE` NOTE），rule-c `GC6I` 的隐式告警保留
-  （GC6 契约门不在本档）。副作用边界：清空 `_PR0` 也移除了 ACPI 核心在 D0
-  切换时对 `PXP._ON` 的隐式调用；目标机 GPU 由上电/固件/loader 事务上电，若
-  需要休眠唤醒后由 `_PR0` 上电的机器应在现场单独验证。
-- **fail-closed**：rule-a 靶找不到任何匹配 `_PR0.._PR3` 引用（例如机器没有
-  `_PRx` 隐式入口）、任一 `_PRx` 提及资源但不是简单单元素
-  `Return(Package)`（多资源/条件/表达式）、或同一清单方法命中多个 rule-a 靶，
-  整 plan 拒绝零写；同作用域已返回空包的 `_PRx` 视为已门控，其它作用域的空
-  清单不掩盖本靶。仍复用强锚、全表先验后写、读回、失败全 boot 回滚与
-  `MAX_EDITS` 上限。
-- **验证范围**：语法/冲突/档位告警见 `txini` 测试；Y9000K 19 表金标（`_PR0` +
-  `_PR3` 双 edit）、plain `arm_seg` 不碰任一 `_PRx`、完整 patch engine 读回、
-  `_PR0`/`_PR3` 改名/变形拒收与已门控幂等见
-  `sim/tests/acpi_scan.rs::real_y9000k_arm_seg_pr3_gate`。rc4 真机效果待现场
-  复测。
+- 2026-12-18 引入 `acpi_patch_method = arm_seg+pr3`：在 L1 调用边手术上把
+  rule-a 靶对应的简单 `_PRx` 返回包改为空包，试图去掉 ACPI 核心隐式
+  `PowerResource._OFF` 入口。
+- **rc3（issue #331 现场）**：只清 `_PR3`、留下 `_PR0={PXP}`；D0→D3hot 释放
+  旧 `_PR0` 仍调用 `PXP._OFF`，解锁回锁。
+- **rc4（issue #331 现场）**：同时清 `_PR0.._PR3`；`PXP` 引用计数归零，被 OS
+  未使用电源资源清理/缺少 `_ON` 关断，GPU 从总线消失（`CM_PROB_PHANTOM`，
+  无 BAR 范围）。见 `docs/evidence/` 与 issue #331 回传日志。
+- 结论：该门整体撤销，`synth_pr_gate_edit`/`plan_pr_gate` 已删除；旧配置值
+  `arm_seg+pr3` 现在仅作为 `guard` 的兼容别名（`arm_seg+pr3:<list>` 显式
+  拒收）。历史金标测试改为 `sim/tests/acpi_scan.rs::real_y9000k_guard`。
+- 2026-12-25 新方案 **`guard`** 见 §7.2。
+
+### 7.2 L2 `guard`：公开体门 + 静态显式路径私有副本（2026-12-25）
+
+- **配置**：`acpi_patch_method = guard`（旧值 `arm_seg+pr3` 兼容映射到
+  `guard`；`guard:<list>` / `arm_seg+pr3:<list>` 拒收；`guard` 与 `arm_seg`
+  独立键同时出现拒收）。`all`/`D3`/`GC6` 三档均可使用，仅 CONFIRM 后执行。
+- **规划**（`acpi_auto_core::plan_guard`）：
+  - 每个分类靶生成 `synth_noop_edit`（`Return(0)+NoOp`），`_PRx`/`_ON` 不编辑；
+  - 构建强锚 `_EJ*` 显式闭包，并对显式边做反向可达：从选中且被闭包到达的
+    靶出发，收集所有非根显式调用者路径（中间共享方法也计入）；只为这些
+    非根方法分配 `G000`.. 私有 helper 名（扫描所有表字节避免任何现有 4 字节
+    序列碰撞，顺序为选中靶优先、其余按显式 BFS 序），按原方法 byte-for-byte
+    复制方法体到同 scope helper（保留 flags），并把 helper 内对其它副本的调用
+    末段 NameSeg 改名；
+  - **非根原方法体零改动**；只对显式根的调用点把被调用的副本方法末段 4 字节
+    改名，支持独立零参调用与表达式/带参调用（`synth_seg_rename_edit`）；
+    ambient 调用者及共享中间方法的 ambient 路径保持原 body→公开 no-op；
+  - 显式路径绕过所有靶时 `guard = None`（不复制表）；无 `_EJ*` 根时退化为
+    full_nop 等价并告警；目标本身是 `_EJ*` 根、调用解析失败、名称碰撞耗尽、
+    helper AML 超 256 KiB、总 edit 超 `MAX_EDITS` 等全部拒绝零写。
+- **UEFI 写入**（`acpi_patch.rs::run_auto` guard 分支）：
+  - 选择 XSDT 中最后一张有效 SSDT（按树顺序，保证最后加载时 scope 已存在）；
+  - 校验 XSDT 宽度 8 / 签名 / 条目指向 host 原表 / 目标表编辑先验；
+  - 复制 host 到 `ACPI_RECLAIM`（`AllocatePages(MaxAddress <4G)` 优先，
+    AnyPages 回退），应用 host edits、追加 helper AML、更新长度/校验和；
+    读回整表比对、校验和/长度/签名；
+  - 其余表逐表原位 apply + 读回；最后 `tree_entry_edit` 改 XSDT 条目 +
+    `apply` 重算 XSDT 校验和并读回；任一失败逆序恢复原位表、XSDT 与释放
+    副本；回滚验证失败 `halt_unrecoverable`；
+  - 日志：`GUARD:` NOTE（helper/内部重定向/显式重定向/汇总）、`GUARD HELPER`
+    行、`PASS <host> copied ...`、`PASS XSDT entry[k] ...`、`FINAL ...`；
+  - 易失、每引导重放；原 host 表与其它表不持久化修改。
+- **验证**：`txini` 解析/冲突/兼容别名测试；`sim/tests/acpi_scan.rs`：
+  - `real_y9000k_guard`：Y9000K 19 表金标（4 条源 edit、3 helper/G000-G002、
+    4 处内部重定向、954 B helper AML、`_PR0`/`_PR3` 未动、helper 表可解析、
+    `G000` 内部调用解析到 `G001`/`G002`、`_EJ0` 重定向到 `G000`）；
+  - 合成 `auto_guard_public_gate_private_helpers_and_explicit_redirect`
+    （独立调用 + 表达式调用 + ambient 保留）；
+  - `auto_guard_explicit_path_bypass_needs_no_helpers`（G614JV 式绕过）；
+  - `auto_guard_without_explicit_root_is_full_nop_equivalent`；
+  - `auto_guard_redirects_expression_call_in_explicit_closure`（表达式调用重定向）；
+  - `auto_guard_skips_colliding_helper_names`（helper 名与现有 NameSeg 冲突时跳过）；
+  - `auto_guard_shared_intermediate_method_stays_ambient_safe_in_gc6_mode`
+    （共享中间方法本体不改，ambient 仍走公开 no-op，显式根走私有副本链）；
+  - `guard_table_copy_and_xsdt_entry_edit_roundtrip`（表追加/长度/校验和 +
+    XSDT 改指向/回读/回滚）。
+  - 真机/OVMF 正向注入待现场验证（QEMU 无 GPU 负控不触发 guard 写入）。
+- **边界**：非标准显式入口（不经 `_EJ*`）不自动放行；`_EJ*` 私有副本是静态
+  字节复制；RSDT-only/无 SSDT 机器拒绝 helper 注入（普通 full_nop 仍可用）；
+  仍需现场确认 Windows ACPI 对 ACPI reclaim 副本与 XSDT 重指向的接受度。
 
 
 ## 8. S0 只读预警臂落地（2026-12-16）

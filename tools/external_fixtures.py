@@ -242,6 +242,9 @@ def main() -> int:
         ("generate-tu11x", "v67-tu11x.bin"),
     ):
         run([assets, sub, derived / out])
+    # Both TU10x goldens: default all-gates (above) and the historical
+    # ss two-write image via the explicit selector.
+    run([assets, "generate-tu10x", "--golden", "ss", derived / "v67-tu10x-ss.bin"])
     gsp43 = derived / "gsp43"
     run([assets, "fw", utils_43, gsp43])
     run([assets, "gsp-sections", gsp43 / "gsp_ga10x.bin", derived / "sections43"])

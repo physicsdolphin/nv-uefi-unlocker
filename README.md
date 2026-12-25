@@ -191,6 +191,8 @@ bash make-usbroot.sh
 
 在另一台机器上制作时显式指定代际：40 系 `-Family 40`，30 系 `30`，20 系 `20`，16 系（GTX 16 / `tu11x`）须显式 opt-in 用 `-Family 16`；**一台机器里有多个代际的卡时把代际逗号并列**（如 `-Family 30,40`，只打这两代、不拖无关资产；跨代含 16 系则如 `-Family 16,30,40`），`-Family all` 只覆盖 20/30/40 三代、**不含 GTX 16**。漏掉某一代，那张卡启动时会被跳过并在 `loader.log` 里点名。
 
+20 系 TU10x 制盘时可选两套已钉金标：默认 `-Tu10xPayload all-gates` / `--tu10x-payload all-gates`（12 写，含 SS0/SS1、Gen3/TPC/PMGR PLM 门与 WPR2；`tpc_unlock`/`tpc_lock` 必需），或用 `ss` 选历史 2 写保守金标（`FEAT_PLM`+`WPR2_HI`，host 再写 SS0/SS1；不需要任何额外 PLM 门，但不能与 TPC 阶段同用，否则 loader 在事务前拒绝）。选择结果记录在 `nvuu-stick.json` 的 `tu10x_payload`；40 系没有此选项，保持原四写 payload。
+
 Windows 需要 PowerShell 5+；Linux 版需要 glibc ≥ 2.34（如 Ubuntu 22.04+ / Debian 12+）。首次生成需要联网，下载或校验失败时先处理错误，不要换固件版本。
 
 生成的文件位于本地 `usbroot/`，其中已含 `EFI/BOOT/BOOTX64.EFI`，且只包含运行所需的文件。把 `usbroot/` 的**内容**复制到 U 盘根目录即可（不要连目录一起拷成 `U:\usbroot\`）。

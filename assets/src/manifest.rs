@@ -170,8 +170,10 @@ pub mod tu10x_610 {
     /// firmware/artifacts-610.43.03.json ("tu102_payload", generator
     /// firmware/generate_v67.py). Two chained writes (FEAT_PLM=0xffffffff,
     /// WPR2_HI=0) plus the ACR mutex-3 release tokens; fill 0x4a7, guard
-    /// 0x6140. Kept as the falcgen `--gate ss` golden; the 20-series
-    /// default payload is now the 12-write all-gates image below.
+    /// 0x6140. FNV-1a32 0xeaaacf5a. Kept as the falcgen `--gate ss` golden
+    /// and the maker's conservative `-Tu10xPayload ss` / `--tu10x-payload ss`
+    /// option; the 20-series default remains the 12-write all-gates image
+    /// below.
     pub const V67_TU10X_SS_PAYLOAD_SHA256: &str =
         "b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41";
 

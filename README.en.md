@@ -176,6 +176,8 @@ Legacy users can skip this step. Linux Turing targets likewise no longer have a 
 
 Run from the extracted package directory. With no `-Family` the script detects this machine's cards and builds exactly the families it finds. Building on another host: `40` for the 40 series, `30` for the 30 series, `20` for the 20 series, and `16` (`tu11x`) for the 16 series (GTX 16 is explicit opt-in). **When one machine holds cards from several generations, comma-list them** (`-Family 30,40` builds exactly those two without dragging unrelated assets; for a mix that includes GTX 16 use e.g. `-Family 16,30,40`); `-Family all` puts all three 20/30/40 generations on one stick and does **not** include GTX 16. A generation left off the stick is skipped at boot and named in `loader.log`. The maker probes for `BOOTX64.EFI` both next to itself and under its `EFI/BOOT/` subdirectory (release zips ship the latter layout, a repo checkout the former; if neither exists the error names both candidates).
 
+For the 20-series TU10x family the maker can select either pinned golden: default `-Tu10xPayload all-gates` / `--tu10x-payload all-gates` (12 writes: SS0/SS1, Gen3/TPC/PMGR PLM gates and WPR2; required by `tpc_unlock`/`tpc_lock`), or `ss` for the conservative historical 2-write golden (`FEAT_PLM`+`WPR2_HI`, host writes SS0/SS1; no extra gates, and if armed with a TPC stage the loader refuses before any GPU transaction). The selection is recorded as `tu10x_payload` in `nvuu-stick.json`; the 40-series maker path has no such option and keeps its original four-write payload.
+
 Windows PowerShell:
 
 ```powershell

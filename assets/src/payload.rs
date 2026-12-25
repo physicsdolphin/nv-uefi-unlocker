@@ -160,10 +160,12 @@ pub const PATCHED_WORDS_TU102: &[(usize, u32)] = &[
 
 use crate::manifest::tu10x_610::{V67_TU10X_PAYLOAD_SHA256, V67_TU10X_SS_PAYLOAD_SHA256};
 
-/// Historical TU102 `--gate ss` payload (sha256 b0ec9029…, fill 0x4a7,
-/// two writes FEAT_PLM + WPR2_HI). Kept byte-identical for the falcgen
-/// `--gate ss` golden and historical replay tests; the 20-series stick
-/// default is `build_pinned_tu102()` below.
+/// Historical TU102 `--gate ss` payload (sha256 b0ec9029…, FNV-1a32
+/// 0xeaaacf5a, fill 0x4a7, two writes FEAT_PLM + WPR2_HI). Kept
+/// byte-identical for the falcgen `--gate ss` golden, the maker's
+/// conservative `-Tu10xPayload ss` / `--tu10x-payload ss` option, and
+/// historical replay tests; the 20-series stick default is
+/// `build_pinned_tu102()` below.
 pub fn build_pinned_tu102_ss() -> Result<Vec<u8>, String> {
     let payload = build_payload(FILL_DWORD_TU102, PAYLOAD_SIZE, PATCHED_WORDS_TU102);
     let digest = sha256_hex(&payload);
@@ -494,6 +496,15 @@ pub fn build_pinned_cmp40_gen3() -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    fn fnv1a32(data: &[u8]) -> u32 {
+        let mut h: u32 = 0x811c_9dc5;
+        for &b in data {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+        h
+    }
+
     #[test]
     fn cmp40_gen3_payload_reproduces_pinned_sha256() {
         let payload = build_pinned_cmp40_gen3().expect("pinned CMP six-write payload must reproduce");
@@ -547,6 +558,8 @@ mod tests {
         assert_eq!(&payload[0xF944..0xF948], &0x0040_9650_u32.to_le_bytes());
         assert_eq!(&payload[0xF95C..0xF960], &0x001F_A828_u32.to_le_bytes());
         assert_eq!(&payload[0xF97C..0xF980], &0x0CBD_u32.to_le_bytes());
+        // Mirrors loader/src/main.rs FNV_TU10X_SS.
+        assert_eq!(fnv1a32(&payload), 0xeaaa_cf5a);
     }
 
     #[test]
@@ -580,6 +593,8 @@ mod tests {
         assert!(payload
             .windows(4)
             .any(|w| w == 0x8888_8888u32.to_le_bytes()));
+        // Mirrors loader/src/main.rs FNV_TU10X.
+        assert_eq!(fnv1a32(&payload), 0xa3e4_9685);
     }
 
     #[test]

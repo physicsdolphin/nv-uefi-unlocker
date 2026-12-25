@@ -599,7 +599,8 @@ pub fn acpi_patch_tier() -> Option<crate::acpi_patch_core::ArmMode> {
 /// Descriptor-free (`all`/`d3`/`gc6`) patch strategy and optional
 /// developer-pinned caller list. Absent key = `FullNop` (whole-method
 /// Return(0)+NoOp) with no list; `arm_seg` with no list selects automatic
-/// call-graph ambient-caller edge patching.
+/// call-graph ambient-caller edge patching; `guard` selects the L2 public
+/// body gate plus static explicit-path private-helper allowlist.
 #[cfg(feature = "tx")]
 pub fn acpi_patch_method() -> (crate::acpi_auto_core::PatchMethod, Vec<String>) {
     ini()
@@ -607,7 +608,7 @@ pub fn acpi_patch_method() -> (crate::acpi_auto_core::PatchMethod, Vec<String>) 
             let method = match r.acpi_patch_method {
                 txini::AcpiPatchMethod::FullNop => crate::acpi_auto_core::PatchMethod::FullNop,
                 txini::AcpiPatchMethod::ArmSeg => crate::acpi_auto_core::PatchMethod::ArmSeg,
-                txini::AcpiPatchMethod::ArmSegPr3 => crate::acpi_auto_core::PatchMethod::ArmSegPr3,
+                txini::AcpiPatchMethod::Guard => crate::acpi_auto_core::PatchMethod::Guard,
             };
             (method, r.arm_seg.clone())
         })

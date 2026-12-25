@@ -345,29 +345,98 @@ pub struct Report {
     pub en_sw_error_restored: Option<bool>,
 }
 
-fn fuse_sense_ctrl(io: &mut impl CmpIo) -> Result<(), Error> {
-    if io.read32(FUSE_WDATA) != 0 {
-        return Err(Error::WdataNonZero);
+#[derive(Clone, Copy, Debug, Default)]
+struct SenseTrace {
+    ctrl_after_cmd: u32,
+    ctrl_at_idle: u32,
+    saw_nonidle: bool,
+    polls: u32,
+    exit_wdata: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CmdTrace {
+    ctrl_after_cmd: u32,
+    ctrl_at_idle: u32,
+    saw_nonidle: bool,
+    polls: u32,
+}
+
+/// Issue one fuse-controller command (`cmd` in FUSE_CTRL[1:0]), poll until
+/// the controller reports IDLE with CMD=0, clear the command bits, then read
+/// FUSERDATA (`fuse_ctrl + 8`). `CMD_SENSE_CTRL` and `CMD_READ` go through
+/// this same bounded path; `FUSE_WDATA` must be zero before and after and is
+/// never written. The six-poll grace matches the Turing reference and
+/// prevents accepting a stale pre-command IDLE read as completion.
+fn fuse_cmd_at_trace(
+    io: &mut impl CmpIo,
+    fuse_ctrl: u32,
+    fuse_wdata: u32,
+    cmd: u32,
+) -> (Result<u32, Error>, CmdTrace) {
+    let mut trace = CmdTrace::default();
+    if io.read32(fuse_wdata) != 0 {
+        return (Err(Error::WdataNonZero), trace);
     }
-    io.write32(FUSE_CTRL, FUSE_CTRL_CMD_SENSE_CTRL);
+    io.write32(fuse_ctrl, cmd);
     for i in 0..5000u32 {
-        let ctrl = io.read32(FUSE_CTRL);
-        if bad(ctrl) {
-            io.write32(FUSE_CTRL, 0);
-            return Err(Error::SenseFailed);
+        let ctrl = io.read32(fuse_ctrl);
+        trace.polls = i + 1;
+        if i == 0 {
+            trace.ctrl_after_cmd = ctrl;
         }
-        if i > 5 && (ctrl & FUSE_CTRL_STATE_MASK) == FUSE_CTRL_STATE_IDLE {
-            io.write32(FUSE_CTRL, 0);
-            return if io.read32(FUSE_WDATA) == 0 {
-                Ok(())
-            } else {
-                Err(Error::WdataNonZero)
-            };
+        if bad(ctrl) {
+            io.write32(fuse_ctrl, 0);
+            return (Err(Error::SenseFailed), trace);
+        }
+        let idle = (ctrl & FUSE_CTRL_STATE_MASK) == FUSE_CTRL_STATE_IDLE
+            && (ctrl & FUSE_CTRL_CMD_MASK) == 0;
+        if !idle {
+            trace.saw_nonidle = true;
+        }
+        if i >= 5 && idle {
+            trace.ctrl_at_idle = ctrl;
+            io.write32(fuse_ctrl, 0);
+            let w = io.read32(fuse_wdata);
+            if w != 0 {
+                return (Err(Error::WdataNonZero), trace);
+            }
+            let data = io.read32(fuse_ctrl + 8);
+            return (Ok(data), trace);
         }
         io.delay_us(10);
     }
-    io.write32(FUSE_CTRL, 0);
-    Err(Error::SenseTimeout)
+    io.write32(fuse_ctrl, 0);
+    (Err(Error::SenseTimeout), trace)
+}
+
+fn fuse_sense_ctrl_at_trace(
+    io: &mut impl CmpIo,
+    fuse_ctrl: u32,
+    fuse_wdata: u32,
+) -> (Result<(), Error>, SenseTrace) {
+    let (result, cmd_trace) =
+        fuse_cmd_at_trace(io, fuse_ctrl, fuse_wdata, FUSE_CTRL_CMD_SENSE_CTRL);
+    let trace = SenseTrace {
+        ctrl_after_cmd: cmd_trace.ctrl_after_cmd,
+        ctrl_at_idle: cmd_trace.ctrl_at_idle,
+        saw_nonidle: cmd_trace.saw_nonidle,
+        polls: cmd_trace.polls,
+        exit_wdata: io.read32(fuse_wdata),
+    };
+    (result.map(|_| ()), trace)
+}
+
+fn fuse_sense_ctrl_at(
+    io: &mut impl CmpIo,
+    fuse_ctrl: u32,
+    fuse_wdata: u32,
+) -> Result<(), Error> {
+    fuse_sense_ctrl_at_trace(io, fuse_ctrl, fuse_wdata).0
+}
+
+fn fuse_sense_ctrl(io: &mut impl CmpIo) -> Result<(), Error> {
+    fuse_sense_ctrl_at(io, FUSE_CTRL, FUSE_WDATA)
 }
 
 fn pcie_cap_offset(io: &mut impl CmpIo, target: PciTarget) -> Option<u8> {
@@ -1148,8 +1217,8 @@ impl TpcProbeReport {
 
 fn non_overridable_slot(offset: u32) -> Option<usize> {
     match offset {
-        FUSE_OPT_PRIVKEY_ACC_DIS => Some(0),
-        FUSE_OPT_SFK_ACC_DIS => Some(1),
+        FUSE_OPT_PRIVKEY_ACC_DIS | ADA_FUSE_OPT_PRIVKEY_ACC_DIS => Some(0),
+        FUSE_OPT_SFK_ACC_DIS | ADA_FUSE_OPT_SFK_ACC_DIS => Some(1),
         _ => None,
     }
 }
@@ -1489,9 +1558,9 @@ pub fn run_tpc_probe(
 pub const TPC_EDIT_MAX_GPC: usize = 6;
 pub const TPC_EDIT_MAX_WIDTH: u32 = 6;
 
-/// Per-GPC TPC defect/CP shadows for GPC0..5. The first three match the
-/// existing TU106 constants; GPC3..5 come from the ssdiag Turing arrays
-/// (calibrated from the -0x7FF000 Turing bank).
+/// Per-GPC TPC defect/CP shadows for GPC0..5 in the Turing TU10x/16xx bank.
+/// GPC3..5 come from the ssdiag Turing arrays (calibrated from the
+/// -0x7FF000 Turing bank).
 pub const TPC_EDIT_DEFECTIVE: [u32; TPC_EDIT_MAX_GPC] = [
     FUSE_OPT_TPC_GPC0_DEFECTIVE,
     FUSE_OPT_TPC_GPC1_DEFECTIVE,
@@ -1510,12 +1579,180 @@ pub const TPC_EDIT_DISABLE_CP: [u32; TPC_EDIT_MAX_GPC] = [
 ];
 pub const FUSE_STATUS_OPT_GPC: u32 = 0x0002_1c1c;
 
+/// Ada AD10x fuse-controller bank (base 0x0082_0000). The fuse-shadow mirror
+/// is the same 0x100..0x1000 window relative to the controller base: 960
+/// words at 0x0082_0100..0x0082_0ffc. The TPC OPT/CTRL/STATUS cluster is the
+/// GA10x/Ada layout (also used by ssdiag's die-aware scan).
+pub const ADA_FUSE_CTRL: u32 = 0x0082_0000;
+pub const ADA_FUSE_ADDR: u32 = 0x0082_0004;
+pub const ADA_FUSE_DATA: u32 = 0x0082_0008;
+pub const ADA_FUSE_WDATA: u32 = 0x0082_000c;
+pub const ADA_FUSE_FUSETIME_RD1: u32 = 0x0082_0010;
+pub const ADA_FUSE_FUSETIME_RD2: u32 = 0x0082_0014;
+pub const ADA_FUSE_PRIV2INTFC: u32 = 0x0082_0028;
+pub const ADA_FUSE_EN_SW_OVERRIDE: u32 = 0x0082_0040;
+pub const ADA_FUSE_IFF_RECORD: u32 = 0x0082_0050;
+pub const ADA_FUSE_DEBUGCTRL: u32 = 0x0082_0060;
+pub const ADA_FUSE_CRC_STATUS: u32 = 0x0082_0070;
+pub const ADA_FUSE_ENABLE_FUSE_PROG_STATUS: u32 = 0x0082_0078;
+pub const ADA_FUSE_DISABLE_SW_OVERRIDE_STATUS: u32 = 0x0082_0084;
+pub const ADA_FUSE_OPT_DEBUG_FEAT_SW_OVR_EN: u32 = 0x0082_0148;
+pub const ADA_FUSE_OPT_FEATURE_FUSES_OVERRIDE_DISABLE: u32 = 0x0082_03f0;
+pub const ADA_FUSE_OPT_SECURE_WDATA_WR_SECURE: u32 = 0x0082_048c;
+pub const ADA_FUSE_OPT_SECURE_CTRL_WR_SECURE: u32 = 0x0082_05b4;
+pub const ADA_FUSE_OPT_SECURE_DEBUGCTRL_WR_SECURE: u32 = 0x0082_0b7c;
+pub const ADA_FUSE_OPT_DEBUG_SW_OVR_EN: u32 = 0x0082_0e20;
+pub const ADA_FUSE_OPT_SECURE_RESENSE_DISABLE: u32 = 0x0082_1058;
+pub const ADA_FUSE_SHADOW_START: u32 = 0x0082_0100;
+pub const ADA_FUSE_SHADOW_COUNT: usize =
+    (0x0082_1000usize - ADA_FUSE_SHADOW_START as usize) / 4;
+pub const ADA_FUSE_CMD_READ: u32 = 1;
+pub const ADA_FUSE_DEBUGCTRL_BIT22: u32 = 0x0040_0000;
+pub const ADA_FUSE_OPT_PRIVKEY_ACC_DIS: u32 = 0x0082_0324;
+pub const ADA_FUSE_OPT_SFK_ACC_DIS: u32 = 0x0082_05a8;
+pub const ADA_FUSE_OPT_PRIV_SEC_EN: u32 = 0x0082_0434;
+pub const ADA_FUSE_OPT_GSP_DEBUG_DIS: u32 = 0x0082_074c;
+pub const ADA_TPC_OPT_DISABLE_BASE: u32 = 0x0082_0760;
+pub const ADA_TPC_CTRL_OPT_BASE: u32 = 0x0082_0838;
+pub const ADA_TPC_STATUS_OPT_BASE: u32 = 0x0082_0c38;
+pub const ADA_FUSE_STATUS_OPT_GPC: u32 = 0x0082_0c1c;
+pub const ADA_TPC_DEFECTIVE: [u32; TPC_EDIT_MAX_GPC] = [
+    0x0082_05c8,
+    0x0082_0508,
+    0x0082_050c,
+    0,
+    0,
+    0,
+];
+pub const ADA_TPC_DISABLE_CP: [u32; TPC_EDIT_MAX_GPC] = [
+    0x0082_0230,
+    0x0082_0504,
+    0x0082_05f4,
+    0,
+    0,
+    0,
+];
+
+/// The 12-word Ada fuse controller PLM block at 0x8200d0..0x8200fc
+/// (KohakUnlock issue #16 address map; stock values d0/d8/dc/e0/e4/f4 =
+/// 0xffffff8f and d4/e8/ec/f0 = 0xfffffffc; f8/fc are stock open
+/// 0xffffffff). Diagnostics log all of them.
+///
+/// Per-word roles gathered from the GA10x/Ada PLM layout research: d0 is the
+/// TPC floor-sweep gate (guards OPT_TPC_GPCn_DISABLE / CTRL_OPT_TPC_GPCn /
+/// STATUS_OPT_TPC_GPCn), dc is the general floor-sweep gate, e0 is
+/// DEBUGCTRL_PLM (also guards PRIV2INTFC / IFF_RECORD), e4 is FUSETIME_PLM,
+/// f4 is FUSEWDATA_PLM, and f8/fc are FUSECTRL/FUSEOPT_PLM. Round 3 opened
+/// dc/e0/f4 and proved e0 is needed for the DEBUGCTRL write to latch
+/// (armed_rb=0x00400020), but omitted d0 (target OPT/CTRL writes were still
+/// PLM-blocked) and included f4 even though FUSEWDATA is never written.
+pub const ADA_OPTB_PLM_WORDS: [Gate; 12] = [
+    Gate { addr: 0x0082_00d0, name: "OPTB_D0_PLM" },
+    Gate { addr: 0x0082_00d4, name: "OPTB_D4_PLM" },
+    Gate { addr: 0x0082_00d8, name: "OPTB_D8_PLM" },
+    Gate { addr: 0x0082_00dc, name: "OPTB_DC_PLM" },
+    Gate { addr: 0x0082_00e0, name: "OPTB_E0_PLM" },
+    Gate { addr: 0x0082_00e4, name: "OPTB_E4_PLM" },
+    Gate { addr: 0x0082_00e8, name: "OPTB_E8_PLM" },
+    Gate { addr: 0x0082_00ec, name: "OPTB_EC_PLM" },
+    Gate { addr: 0x0082_00f0, name: "OPTB_F0_PLM" },
+    Gate { addr: 0x0082_00f4, name: "OPTB_F4_PLM" },
+    Gate { addr: 0x0082_00f8, name: "FUSECTRL_PLM" },
+    Gate { addr: 0x0082_00fc, name: "FUSEOPT_PLM" },
+];
+
+/// PLM gates the Ada TPC edit needs open after the six-write payload.
+/// Round 4 proved host L0 cannot clear `DISABLE_SW_OVERRIDE` on Ada:
+/// `CMD_SENSE_CTRL` is a no-op with `SECURE_FUSE_RESENSE_DISABLE=1` and
+/// `DSOV=1`, so every host target write is dropped. Round 5 has the six-write
+/// SEC2 payload write the TPC lock directly at heavy-secure privilege (GA100
+/// precedent: a high-secure `CTRL_OPT_TPC_GPC` write changes
+/// `STATUS_OPT_TPC_GPC` while `DSOV=1`), and the host stage is verify-only.
+/// It needs no fuse-controller write gates; only FEAT_OVR_PLM (for the SS
+/// selectors) must be open. Diagnostics still log the full 12-word OPTB block.
+pub const ADA_TPC_GATES: [Gate; 1] = [
+    Gate { addr: 0x0082_3804, name: "FEAT_OVR_PLM" },
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TpcBankKind {
+    Turing,
+    Ada,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TpcBank {
+    pub kind: TpcBankKind,
+    pub name: &'static str,
+    pub shadow_start: u32,
+    pub fuse_ctrl: u32,
+    pub fuse_wdata: u32,
+    pub fuse_en_sw_override: u32,
+    pub fuse_debugctrl: u32,
+    pub fuse_opt_privkey_acc_dis: u32,
+    pub fuse_opt_sfk_acc_dis: u32,
+    pub fuse_opt_priv_sec_en: u32,
+    pub fuse_opt_gsp_debug_dis: u32,
+    pub status_opt_gpc: u32,
+    pub opt_tpc_gpc_disable: u32,
+    pub ctrl_opt_tpc_gpc: u32,
+    pub status_opt_tpc_gpc: u32,
+    pub defective: [u32; TPC_EDIT_MAX_GPC],
+    pub disable_cp: [u32; TPC_EDIT_MAX_GPC],
+    pub required_gates: &'static [Gate],
+}
+
+pub const TURING_TPC_BANK: TpcBank = TpcBank {
+    kind: TpcBankKind::Turing,
+    name: "Turing",
+    shadow_start: FUSE_SHADOW_START,
+    fuse_ctrl: FUSE_CTRL,
+    fuse_wdata: FUSE_WDATA,
+    fuse_en_sw_override: FUSE_EN_SW_OVERRIDE,
+    fuse_debugctrl: FUSE_DEBUGCTRL,
+    fuse_opt_privkey_acc_dis: FUSE_OPT_PRIVKEY_ACC_DIS,
+    fuse_opt_sfk_acc_dis: FUSE_OPT_SFK_ACC_DIS,
+    fuse_opt_priv_sec_en: FUSE_OPT_PRIV_SEC_EN,
+    fuse_opt_gsp_debug_dis: FUSE_OPT_GSP_DEBUG_DIS,
+    status_opt_gpc: FUSE_STATUS_OPT_GPC,
+    opt_tpc_gpc_disable: FUSE_OPT_TPC_GPC0_DISABLE,
+    ctrl_opt_tpc_gpc: FUSE_CTRL_OPT_TPC_GPC0,
+    status_opt_tpc_gpc: FUSE_STATUS_OPT_TPC_GPC0,
+    defective: TPC_EDIT_DEFECTIVE,
+    disable_cp: TPC_EDIT_DISABLE_CP,
+    required_gates: &TPC_REQUIRED_GATES,
+};
+
+pub const ADA_TPC_BANK: TpcBank = TpcBank {
+    kind: TpcBankKind::Ada,
+    name: "Ada",
+    shadow_start: ADA_FUSE_SHADOW_START,
+    fuse_ctrl: ADA_FUSE_CTRL,
+    fuse_wdata: ADA_FUSE_WDATA,
+    fuse_en_sw_override: ADA_FUSE_EN_SW_OVERRIDE,
+    fuse_debugctrl: ADA_FUSE_DEBUGCTRL,
+    fuse_opt_privkey_acc_dis: ADA_FUSE_OPT_PRIVKEY_ACC_DIS,
+    fuse_opt_sfk_acc_dis: ADA_FUSE_OPT_SFK_ACC_DIS,
+    fuse_opt_priv_sec_en: ADA_FUSE_OPT_PRIV_SEC_EN,
+    fuse_opt_gsp_debug_dis: ADA_FUSE_OPT_GSP_DEBUG_DIS,
+    status_opt_gpc: ADA_FUSE_STATUS_OPT_GPC,
+    opt_tpc_gpc_disable: ADA_TPC_OPT_DISABLE_BASE,
+    ctrl_opt_tpc_gpc: ADA_TPC_CTRL_OPT_BASE,
+    status_opt_tpc_gpc: ADA_TPC_STATUS_OPT_BASE,
+    defective: ADA_TPC_DEFECTIVE,
+    disable_cp: ADA_TPC_DISABLE_CP,
+    required_gates: &ADA_TPC_GATES,
+};
+
+const _: () = assert!(ADA_FUSE_SHADOW_COUNT == FUSE_SHADOW_COUNT);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TpcDieLayout {
     pub name: &'static str,
     pub die_id: u32,
     pub gpcs: usize,
     pub tpcs_per_gpc: u32,
+    pub bank: TpcBankKind,
 }
 
 impl TpcDieLayout {
@@ -1531,11 +1768,18 @@ impl TpcDieLayout {
 }
 
 const TURING_TPC_LAYOUTS: [TpcDieLayout; 5] = [
-    TpcDieLayout { name: "TU102", die_id: 0x162, gpcs: 6, tpcs_per_gpc: 6 },
-    TpcDieLayout { name: "TU104", die_id: 0x164, gpcs: 6, tpcs_per_gpc: 4 },
-    TpcDieLayout { name: "TU106", die_id: 0x166, gpcs: 3, tpcs_per_gpc: 6 },
-    TpcDieLayout { name: "TU116", die_id: 0x168, gpcs: 3, tpcs_per_gpc: 4 },
-    TpcDieLayout { name: "TU117", die_id: 0x167, gpcs: 2, tpcs_per_gpc: 4 },
+    TpcDieLayout { name: "TU102", die_id: 0x162, gpcs: 6, tpcs_per_gpc: 6, bank: TpcBankKind::Turing },
+    TpcDieLayout { name: "TU104", die_id: 0x164, gpcs: 6, tpcs_per_gpc: 4, bank: TpcBankKind::Turing },
+    TpcDieLayout { name: "TU106", die_id: 0x166, gpcs: 3, tpcs_per_gpc: 6, bank: TpcBankKind::Turing },
+    TpcDieLayout { name: "TU116", die_id: 0x168, gpcs: 3, tpcs_per_gpc: 4, bank: TpcBankKind::Turing },
+    TpcDieLayout { name: "TU117", die_id: 0x167, gpcs: 2, tpcs_per_gpc: 4, bank: TpcBankKind::Turing },
+];
+
+/// First Ada die supported by the host TPC edit stage. AD107 is the local
+/// 4060 Laptop die; other Ada dies stay refused until validated (AD102 has
+/// unmapped high-GPC DEF/CP and AD103 has mixed GPC widths).
+const ADA_TPC_LAYOUTS: [TpcDieLayout; 1] = [
+    TpcDieLayout { name: "AD107", die_id: 0x197, gpcs: 3, tpcs_per_gpc: 4, bank: TpcBankKind::Ada },
 ];
 
 pub fn tpc_die_layout(boot0: u32) -> Option<TpcDieLayout> {
@@ -1545,19 +1789,32 @@ pub fn tpc_die_layout(boot0: u32) -> Option<TpcDieLayout> {
     let die_id = (boot0 >> 20) & 0xfff;
     TURING_TPC_LAYOUTS
         .iter()
+        .chain(ADA_TPC_LAYOUTS.iter())
         .copied()
         .find(|layout| layout.die_id == die_id)
 }
 
-pub fn tpc_edit_regs(gpc: usize) -> (u32, u32, u32, u32, u32) {
+pub fn tpc_bank(kind: TpcBankKind) -> &'static TpcBank {
+    match kind {
+        TpcBankKind::Turing => &TURING_TPC_BANK,
+        TpcBankKind::Ada => &ADA_TPC_BANK,
+    }
+}
+
+pub fn tpc_edit_regs_for(layout: TpcDieLayout, gpc: usize) -> (u32, u32, u32, u32, u32) {
+    let bank = tpc_bank(layout.bank);
     let off = 4 * gpc as u32;
     (
-        FUSE_OPT_TPC_GPC0_DISABLE + off,
-        TPC_EDIT_DEFECTIVE[gpc],
-        TPC_EDIT_DISABLE_CP[gpc],
-        FUSE_CTRL_OPT_TPC_GPC0 + off,
-        FUSE_STATUS_OPT_TPC_GPC0 + off,
+        bank.opt_tpc_gpc_disable + off,
+        bank.defective[gpc],
+        bank.disable_cp[gpc],
+        bank.ctrl_opt_tpc_gpc + off,
+        bank.status_opt_tpc_gpc + off,
     )
+}
+
+pub fn tpc_edit_regs(gpc: usize) -> (u32, u32, u32, u32, u32) {
+    tpc_edit_regs_for(TURING_TPC_LAYOUTS[0], gpc)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1761,20 +2018,23 @@ pub enum TpcEditError {
     InvalidSelection,
     Conflict,
     WouldEmptyGpc,
+    UnlockUnsupported,
     WdataNonZero,
     SenseFailed,
     SenseTimeout,
+    ProbeRestore,
     ShadowRestore,
     ShadowVerify,
     WriteFailed,
     VerifyTarget,
+    AdaPayloadNotApplied,
 }
 
 impl TpcEditError {
     pub const fn checkpoint(self) -> &'static str {
         match self {
             TpcEditError::Preflight => {
-                "preflight: recognised Turing die (PMC_BOOT_0), BAR ready, FEAT/DEBUGCTRL/FLOORSWEEP gates open, FUSE_CTRL IDLE+CMD=0, FUSE_WDATA=0"
+                "preflight: recognised TPC die (PMC_BOOT_0), BAR ready, required PLM gates open, FUSE_CTRL IDLE+CMD=0, FUSE_WDATA=0"
             }
             TpcEditError::InvalidSelection => {
                 "selection targets a GPC/TPC beyond this die, a GPC-disabled group, or a malformed token"
@@ -1785,9 +2045,15 @@ impl TpcEditError {
             TpcEditError::WouldEmptyGpc => {
                 "target state would disable every TPC of a live GPC - refused"
             }
+            TpcEditError::UnlockUnsupported => {
+                "unlock/auto modes are Turing-only; Ada AD107 supports explicit tpc_lock only"
+            }
             TpcEditError::WdataNonZero => "FUSE_WDATA(0x02100c) nonzero - refusing (no OTP writes)",
-            TpcEditError::SenseFailed => "FUSE_CTRL read badf during CMD_SENSE_CTRL",
+            TpcEditError::SenseFailed => "FUSE_CTRL read badf during fuse command",
             TpcEditError::SenseTimeout => "FUSE_CTRL did not return to IDLE within 5000 polls",
+            TpcEditError::ProbeRestore => {
+                "Ada fuse-controller probe failed to restore FUSEADDR/DEBUGCTRL/resense"
+            }
             TpcEditError::ShadowRestore => {
                 "writable non-masked 960-shadow restore failed read-back verification"
             }
@@ -1800,7 +2066,68 @@ impl TpcEditError {
             TpcEditError::VerifyTarget => {
                 "post-write STATUS_OPT_TPC active count did not match the requested unlock/lock plan"
             }
+            TpcEditError::AdaPayloadNotApplied => {
+                "Ada payload lock not effective: STATUS_OPT_TPC mirror/CTRL_OPT or OPT_TPC disable bit missing (host L0 writes are DSOV-blocked)"
+            }
         }
+    }
+}
+
+/// Read-only Ada fuse-controller probe results captured before any target
+/// edit. `FUSEADDR` is exercised with a temporary row latch, `CMD_READ`
+/// reads row 0 with stock debug, with DEBUGCTRL bit 5 set, with the Ada
+/// bit-22 cleared, and (when writable) with SECURE_FUSE_RESENSE_DISABLE
+/// cleared. Nothing here writes FUSE_WDATA or issues CMD_WRITE.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AdaFuseProbe {
+    pub ran: bool,
+    pub fuse_ctrl_before: u32,
+    pub fuse_addr_before: u32,
+    pub fuse_addr_write_rb: u32,
+    pub fuse_addr_row0_rb: u32,
+    pub fuse_addr_restored: u32,
+    pub fuse_data_before: u32,
+    pub fuse_time_rd1: u32,
+    pub fuse_time_rd2: u32,
+    pub priv2intfc: u32,
+    pub iff_record: u32,
+    pub crc_status: u32,
+    pub enable_fuse_prog: u32,
+    pub disable_sw_override: u32,
+    pub feature_ovr_dis: u32,
+    pub wdata_wr_secure: u32,
+    pub ctrl_wr_secure: u32,
+    pub debugctrl_wr_secure: u32,
+    pub resense_disable: u32,
+    pub resense_write0_rb: u32,
+    pub resense_restored: u32,
+    pub debug_feat_sw_ovr_en: u32,
+    pub debug_sw_ovr_en: u32,
+    pub read_ctrl_after_cmd: u32,
+    pub read_ctrl_at_idle: u32,
+    pub read_saw_nonidle: bool,
+    pub read_polls: u32,
+    pub read_data: u32,
+    pub zero_debugctrl_rb: u32,
+    pub zero_read_data: u32,
+    pub debugctrl_restored: u32,
+    pub bit22_clear_rb: u32,
+    pub zero_min_read_data: u32,
+    pub resense0_zero_read_data: u32,
+    pub resense0_probed: bool,
+}
+
+impl AdaFuseProbe {
+    fn resense_clearable(&self) -> bool {
+        self.resense_disable != 0 && self.resense_write0_rb == 0
+    }
+    fn zero_read_works(&self) -> bool {
+        self.read_data != 0 && self.zero_read_data == 0
+    }
+    fn zero_read_works_bit22_clear(&self) -> bool {
+        (self.bit22_clear_rb & ADA_FUSE_DEBUGCTRL_BIT22) == 0
+            && self.read_data != 0
+            && self.zero_min_read_data == 0
     }
 }
 
@@ -1843,12 +2170,25 @@ pub struct TpcEditReport {
     pub target_changed: bool,
     pub shadows_restored: u32,
     pub shadow_restore_failed: u32,
+    pub shadows_changed_by_sense: u32,
+    pub debugctrl_before: u32,
+    pub debugctrl_armed: u32,
+    pub debugctrl_sense_used: u32,
+    pub debugctrl_after: u32,
+    pub fuse_ctrl_after_cmd: u32,
+    pub fuse_ctrl_at_idle: u32,
+    pub fuse_ctrl_sense_saw_nonidle: bool,
+    pub fuse_ctrl_sense_polls: u32,
+    pub resense_cleared_for_sense: bool,
+    pub resense_restore_ok: Option<bool>,
+    pub ada_probe: AdaFuseProbe,
     pub non_overridable_after: [u32; TPC_NON_OVERRIDABLE_COUNT],
     pub non_overridable_dropped: u32,
     pub restore_failures: [TpcShadowFailure; TPC_MAX_LOGGED_RESTORE_FAILURES],
     pub restore_failure_count: u32,
     pub en_sw_before: u32,
     pub en_sw: u32,
+    pub dis_sw_override: u32,
     pub wdata: u32,
     pub priv_sec_en: u32,
     pub gsp_dbg_dis: u32,
@@ -1857,6 +2197,13 @@ pub struct TpcEditReport {
     pub en_sw_forced: bool,
     pub target_error_restored: Option<bool>,
     pub en_sw_error_safe: Option<bool>,
+    pub ada_payload_lock: bool,
+    /// Round-6 probe readback: `SECURE_FUSE_RESENSE_DISABLE` (0x821058) and
+    /// fuse-controller state after the payload's heavy-secure write. 0 would
+    /// mean the resense gate is clear; 1 means it stayed locked.
+    pub ada_resense_disable: u32,
+    pub ada_fuse_ctrl: u32,
+    pub ada_debugctrl: u32,
 }
 
 impl TpcEditReport {
@@ -1890,6 +2237,18 @@ impl TpcEditReport {
             target_changed: false,
             shadows_restored: 0,
             shadow_restore_failed: 0,
+            shadows_changed_by_sense: 0,
+            debugctrl_before: 0,
+            debugctrl_armed: 0,
+            debugctrl_sense_used: 0,
+            debugctrl_after: 0,
+            fuse_ctrl_after_cmd: 0,
+            fuse_ctrl_at_idle: 0,
+            fuse_ctrl_sense_saw_nonidle: false,
+            fuse_ctrl_sense_polls: 0,
+            resense_cleared_for_sense: false,
+            resense_restore_ok: None,
+            ada_probe: AdaFuseProbe::default(),
             non_overridable_after: [0; TPC_NON_OVERRIDABLE_COUNT],
             non_overridable_dropped: 0,
             restore_failures: [TpcShadowFailure { offset: 0, pre: 0, after: 0 };
@@ -1897,6 +2256,7 @@ impl TpcEditReport {
             restore_failure_count: 0,
             en_sw_before: 0,
             en_sw: 0,
+            dis_sw_override: 0,
             wdata: 0,
             priv_sec_en: 0,
             gsp_dbg_dis: 0,
@@ -1905,7 +2265,197 @@ impl TpcEditReport {
             en_sw_forced: false,
             target_error_restored: None,
             en_sw_error_safe: None,
+            ada_payload_lock: false,
+            ada_resense_disable: 0,
+            ada_fuse_ctrl: 0,
+            ada_debugctrl: 0,
         }
+    }
+}
+
+fn map_fuse_cmd_error(e: Error) -> TpcEditError {
+    match e {
+        Error::WdataNonZero => TpcEditError::WdataNonZero,
+        Error::SenseFailed => TpcEditError::SenseFailed,
+        Error::SenseTimeout => TpcEditError::SenseTimeout,
+        _ => TpcEditError::Preflight,
+    }
+}
+
+/// Ada fuse-controller diagnostic probe. Strictly read-class: writes only
+/// FUSEADDR (temporary row select, restored), DEBUGCTRL (temporary bit-5 /
+/// bit-22 mask, restored), and CMD_READ (1) to FUSE_CTRL, plus a reversible
+/// 0/restore probe of SECURE_FUSE_RESENSE_DISABLE. FUSE_WDATA is never
+/// written and CMD_WRITE is never issued. Every touched register is restored
+/// and verified before returning; any command error stops further commands.
+fn probe_ada_fuse_controller(
+    io: &mut impl CmpIo,
+    bank: &TpcBank,
+    report: &mut TpcEditReport,
+) -> Result<(), TpcEditError> {
+    let orig_dbg = report.debugctrl_before;
+    let mut p = AdaFuseProbe::default();
+    p.ran = true;
+    p.fuse_ctrl_before = io.read32(bank.fuse_ctrl);
+    let addr_before = io.read32(ADA_FUSE_ADDR);
+    p.fuse_addr_before = addr_before;
+    p.fuse_data_before = io.read32(ADA_FUSE_DATA);
+    p.fuse_time_rd1 = io.read32(ADA_FUSE_FUSETIME_RD1);
+    p.fuse_time_rd2 = io.read32(ADA_FUSE_FUSETIME_RD2);
+    p.priv2intfc = io.read32(ADA_FUSE_PRIV2INTFC);
+    p.iff_record = io.read32(ADA_FUSE_IFF_RECORD);
+    p.crc_status = io.read32(ADA_FUSE_CRC_STATUS);
+    p.enable_fuse_prog = io.read32(ADA_FUSE_ENABLE_FUSE_PROG_STATUS);
+    p.disable_sw_override = io.read32(ADA_FUSE_DISABLE_SW_OVERRIDE_STATUS);
+    p.feature_ovr_dis = io.read32(ADA_FUSE_OPT_FEATURE_FUSES_OVERRIDE_DISABLE);
+    p.wdata_wr_secure = io.read32(ADA_FUSE_OPT_SECURE_WDATA_WR_SECURE);
+    p.ctrl_wr_secure = io.read32(ADA_FUSE_OPT_SECURE_CTRL_WR_SECURE);
+    p.debugctrl_wr_secure = io.read32(ADA_FUSE_OPT_SECURE_DEBUGCTRL_WR_SECURE);
+    p.debug_feat_sw_ovr_en = io.read32(ADA_FUSE_OPT_DEBUG_FEAT_SW_OVR_EN);
+    p.debug_sw_ovr_en = io.read32(ADA_FUSE_OPT_DEBUG_SW_OVR_EN);
+    let resense_before = io.read32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE);
+    p.resense_disable = resense_before;
+    p.resense_write0_rb = resense_before;
+    p.resense_restored = resense_before;
+
+    let mut error: Option<TpcEditError> = None;
+    let mut row0_ready = false;
+
+    // FUSEADDR latch probe: write a value different from the resting
+    // address, read it back, then select row 0 for the CMD_READ probes.
+    if !bad(addr_before) {
+        let probe_row = if addr_before == 2 { 3 } else { 2 };
+        io.write32(ADA_FUSE_ADDR, probe_row);
+        p.fuse_addr_write_rb = io.read32(ADA_FUSE_ADDR);
+        if p.fuse_addr_write_rb == probe_row {
+            io.write32(ADA_FUSE_ADDR, 0);
+            p.fuse_addr_row0_rb = io.read32(ADA_FUSE_ADDR);
+            row0_ready = p.fuse_addr_row0_rb == 0;
+        }
+    }
+
+    if row0_ready && error.is_none() {
+        let (res, trace) = fuse_cmd_at_trace(
+            io,
+            bank.fuse_ctrl,
+            bank.fuse_wdata,
+            ADA_FUSE_CMD_READ,
+        );
+        p.read_ctrl_after_cmd = trace.ctrl_after_cmd;
+        p.read_ctrl_at_idle = trace.ctrl_at_idle;
+        p.read_saw_nonidle = trace.saw_nonidle;
+        p.read_polls = trace.polls;
+        match res {
+            Ok(data) => p.read_data = data,
+            Err(e) => error = Some(map_fuse_cmd_error(e)),
+        }
+    }
+
+    // Arm DEBUGCTRL bit 5 and verify the latch; if the row read worked,
+    // re-read row 0 to test the Turing-style zero-read path.
+    if error.is_none() {
+        io.write32(bank.fuse_debugctrl, orig_dbg | FUSE_DEBUGCTRL_SENSE_ZERO);
+        p.zero_debugctrl_rb = io.read32(bank.fuse_debugctrl);
+        if row0_ready
+            && (p.zero_debugctrl_rb & FUSE_DEBUGCTRL_SENSE_ZERO) != 0
+        {
+            let (res, _trace) = fuse_cmd_at_trace(
+                io,
+                bank.fuse_ctrl,
+                bank.fuse_wdata,
+                ADA_FUSE_CMD_READ,
+            );
+            match res {
+                Ok(data) => p.zero_read_data = data,
+                Err(e) => error = Some(map_fuse_cmd_error(e)),
+            }
+        }
+        io.write32(bank.fuse_debugctrl, orig_dbg);
+        p.debugctrl_restored = io.read32(bank.fuse_debugctrl);
+    } else {
+        p.debugctrl_restored = orig_dbg;
+    }
+
+    // Ada-specific DEBUGCTRL bit 22 (stock 0x00400000): write it clear
+    // together with bit 5 and see whether the hardware accepts the clear
+    // and whether the zero-read result changes.
+    if error.is_none() {
+        let dbg_no22 =
+            (orig_dbg & !ADA_FUSE_DEBUGCTRL_BIT22) | FUSE_DEBUGCTRL_SENSE_ZERO;
+        io.write32(bank.fuse_debugctrl, dbg_no22);
+        p.bit22_clear_rb = io.read32(bank.fuse_debugctrl);
+        if row0_ready && (p.bit22_clear_rb & ADA_FUSE_DEBUGCTRL_BIT22) == 0 {
+            let (res, _trace) = fuse_cmd_at_trace(
+                io,
+                bank.fuse_ctrl,
+                bank.fuse_wdata,
+                ADA_FUSE_CMD_READ,
+            );
+            match res {
+                Ok(data) => p.zero_min_read_data = data,
+                Err(e) => error = Some(map_fuse_cmd_error(e)),
+            }
+        } else {
+            p.zero_min_read_data = p.zero_read_data;
+        }
+        io.write32(bank.fuse_debugctrl, orig_dbg);
+        p.debugctrl_restored = io.read32(bank.fuse_debugctrl);
+    }
+
+    // SECURE_FUSE_RESENSE_DISABLE (0x821058, stock 1 on Ada): check whether
+    // writing 0 sticks. If it does, test the bit-5 zero-read with resense
+    // enabled, then restore the stock value immediately.
+    if error.is_none() && !bad(resense_before) && resense_before != u32::MAX {
+        io.write32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE, 0);
+        p.resense_write0_rb = io.read32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE);
+        if p.resense_write0_rb == 0 && row0_ready {
+            io.write32(bank.fuse_debugctrl, orig_dbg | FUSE_DEBUGCTRL_SENSE_ZERO);
+            let armed_rb = io.read32(bank.fuse_debugctrl);
+            if (armed_rb & FUSE_DEBUGCTRL_SENSE_ZERO) != 0 {
+                let (res, _trace) = fuse_cmd_at_trace(
+                    io,
+                    bank.fuse_ctrl,
+                    bank.fuse_wdata,
+                    ADA_FUSE_CMD_READ,
+                );
+                p.resense0_probed = true;
+                match res {
+                    Ok(data) => p.resense0_zero_read_data = data,
+                    Err(e) => error = Some(map_fuse_cmd_error(e)),
+                }
+            }
+            io.write32(bank.fuse_debugctrl, orig_dbg);
+            p.debugctrl_restored = io.read32(bank.fuse_debugctrl);
+        }
+        io.write32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE, resense_before);
+        p.resense_restored = io.read32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE);
+    } else {
+        p.debugctrl_restored = io.read32(bank.fuse_debugctrl);
+        p.resense_restored = resense_before;
+    }
+
+    if !bad(addr_before) {
+        io.write32(ADA_FUSE_ADDR, addr_before);
+        p.fuse_addr_restored = io.read32(ADA_FUSE_ADDR);
+    } else {
+        p.fuse_addr_restored = addr_before;
+    }
+
+    if error.is_none() {
+        let mut restore_ok = p.fuse_addr_restored == p.fuse_addr_before
+            && p.debugctrl_restored == orig_dbg;
+        if !bad(p.resense_disable) && p.resense_disable != u32::MAX {
+            restore_ok &= p.resense_restored == p.resense_disable;
+        }
+        if !restore_ok {
+            error = Some(TpcEditError::ProbeRestore);
+        }
+    }
+
+    report.ada_probe = p;
+    match error {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 
@@ -1924,7 +2474,7 @@ fn tpc_edit_read_state(
     report: &mut TpcEditReport,
 ) -> Result<(), TpcEditError> {
     for gpc in 0..layout.gpcs {
-        let (opt_off, def_off, cp_off, ctrl_off, status_off) = tpc_edit_regs(gpc);
+        let (opt_off, def_off, cp_off, ctrl_off, status_off) = tpc_edit_regs_for(layout, gpc);
         let status = io.read32(status_off);
         let opt = io.read32(opt_off);
         let ctrl = io.read32(ctrl_off);
@@ -1960,6 +2510,7 @@ fn execute_tpc_edit(
 ) -> Result<(), TpcEditError> {
     let boot0 = io.read32(0);
     let layout = tpc_die_layout(boot0).ok_or(TpcEditError::Preflight)?;
+    let bank = tpc_bank(layout.bank);
     report.die_name = layout.name;
     report.die_id = layout.die_id;
     report.gpcs = layout.gpcs;
@@ -1968,13 +2519,25 @@ fn execute_tpc_edit(
     report.requested_unlock = options.config.unlock;
     report.requested_lock = options.config.lock;
 
-    let ctrl_reg = io.read32(FUSE_CTRL);
-    let orig_dbg = io.read32(FUSE_DEBUGCTRL);
-    let en_sw_before = io.read32(FUSE_EN_SW_OVERRIDE);
-    let wdata = io.read32(FUSE_WDATA);
+    let ctrl_reg = io.read32(bank.fuse_ctrl);
+    let orig_dbg = io.read32(bank.fuse_debugctrl);
+    let en_sw_before = io.read32(bank.fuse_en_sw_override);
+    let wdata = io.read32(bank.fuse_wdata);
     report.en_sw_before = en_sw_before;
+    report.debugctrl_before = orig_dbg;
     report.wdata = wdata;
-    if !TPC_REQUIRED_GATES
+
+    // Ada floor-sweep evidence only shows software can add disables (the
+    // fuse layer still wins); unlocking TPCs on Ada is not supported in this
+    // cut. Explicit tpc_lock is the AD107 path.
+    if layout.bank == TpcBankKind::Ada
+        && (options.config.auto.is_some() || options.config.unlock.iter().any(|&m| m != 0))
+    {
+        return Err(TpcEditError::UnlockUnsupported);
+    }
+
+    if !bank
+        .required_gates
         .iter()
         .all(|g| gate_open(io.read32(g.addr)))
         || poison(ctrl_reg)
@@ -1988,7 +2551,7 @@ fn execute_tpc_edit(
     if wdata != 0 {
         return Err(TpcEditError::WdataNonZero);
     }
-    let stat_gpc = io.read32(FUSE_STATUS_OPT_GPC);
+    let stat_gpc = io.read32(bank.status_opt_gpc);
     if bad(stat_gpc) {
         return Err(TpcEditError::Preflight);
     }
@@ -2019,6 +2582,7 @@ fn execute_tpc_edit(
     let mut want_cp = report.cp_before;
     let mut expected_status = report.status_before;
     let mut any_change = false;
+    let mut ada_lock_ok = true;
     for gpc in 0..layout.gpcs {
         let gpc_off = (stat_gpc >> gpc) & 1 != 0;
         let status_off = report.status_before[gpc] & wmask;
@@ -2051,6 +2615,23 @@ fn execute_tpc_edit(
         let pre_c = report.ctrl_before[gpc];
         let pre_d = report.def_before[gpc];
         let pre_cp = report.cp_before[gpc];
+        if layout.bank == TpcBankKind::Ada {
+            // Round 5: the six-write SEC2 payload writes the TPC lock at
+            // heavy-secure privilege (GA100 precedent: CTRL_OPT_TPC_GPC is
+            // accepted there even with DSOV=1). Round 4 proved the host L0
+            // path is dead: CMD_SENSE_CTRL is a no-op under
+            // SECURE_FUSE_RESENSE_DISABLE=1, so all L0 target writes drop.
+            // Verify the effective STATUS mirror and that CTRL_OPT (or OPT)
+            // holds every requested lock bit; never write targets here.
+            let status_low = report.status_before[gpc] & wmask;
+            let expected_low = expected_status[gpc] & wmask;
+            let ctrl_has_lock = (pre_c & lock) == lock;
+            let opt_has_lock = (pre_o & lock) == lock;
+            if status_low != expected_low || (!ctrl_has_lock && !opt_has_lock) {
+                ada_lock_ok = false;
+            }
+            continue;
+        }
         // Unlock clears the disable/override bits and any DEFECTIVE/CP marker
         // on the selected bits; lock sets the OPT and CTRL disable bits.
         let new_o = (pre_o & !wmask) | ((pre_o & wmask & !unlock) | lock);
@@ -2065,6 +2646,44 @@ fn execute_tpc_edit(
             any_change = true;
         }
     }
+    if layout.bank == TpcBankKind::Ada {
+        report.changed = !ada_lock_ok;
+        report.ada_payload_lock = ada_lock_ok;
+        report.en_sw = io.read32(bank.fuse_en_sw_override);
+        report.dis_sw_override = io.read32(bank.fuse_ctrl + 0x84);
+        report.wdata = io.read32(bank.fuse_wdata);
+        report.priv_sec_en = io.read32(bank.fuse_opt_priv_sec_en);
+        report.gsp_dbg_dis = io.read32(bank.fuse_opt_gsp_debug_dis);
+        report.ada_resense_disable = io.read32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE);
+        report.ada_fuse_ctrl = io.read32(bank.fuse_ctrl);
+        report.ada_debugctrl = io.read32(bank.fuse_debugctrl);
+        report.sec2_scp = io.read32(SEC2_SCP_CTL_STAT);
+        report.gsp_scp = io.read32(GSP_SCP_CTL_STAT);
+        if !ada_lock_ok {
+            return Err(TpcEditError::AdaPayloadNotApplied);
+        }
+        if report.wdata != 0 {
+            return Err(TpcEditError::WdataNonZero);
+        }
+        let scp_debug = |v: u32| !bad(v) && (v & SCP_CTL_STAT_DEBUG_MODE) != 0;
+        // Ada's SCP_CTL_STAT sits behind the SEC2/GSP engine-domain gate at
+        // this pre-driver phase (0xbadf5620 even with Row 0 intact, as the
+        // first AD107 field run showed); reject only a readable value with
+        // DEBUG_MODE set.
+        let scp_failed = scp_debug(report.sec2_scp) || scp_debug(report.gsp_scp);
+        if report.en_sw != 1
+            || report.priv_sec_en != 1
+            || report.gsp_dbg_dis != 1
+            || scp_failed
+            || !bank
+                .required_gates
+                .iter()
+                .all(|g| gate_open(io.read32(g.addr)))
+        {
+            return Err(TpcEditError::ShadowVerify);
+        }
+        return Ok(());
+    }
     report.changed = any_change;
     if !any_change {
         for gpc in 0..layout.gpcs {
@@ -2075,28 +2694,80 @@ fn execute_tpc_edit(
         return Ok(());
     }
 
-    for (index, slot) in shadows.iter_mut().enumerate() {
-        *slot = io.read32(FUSE_SHADOW_START + (index as u32) * 4);
+    if layout.bank == TpcBankKind::Ada {
+        probe_ada_fuse_controller(io, bank, report)?;
     }
-    io.write32(FUSE_DEBUGCTRL, orig_dbg | FUSE_DEBUGCTRL_SENSE_ZERO);
-    let sense_result = fuse_sense_ctrl(io);
-    io.write32(FUSE_DEBUGCTRL, orig_dbg);
-    sense_result.map_err(|e| match e {
-        Error::WdataNonZero => TpcEditError::WdataNonZero,
-        Error::SenseFailed => TpcEditError::SenseFailed,
-        Error::SenseTimeout => TpcEditError::SenseTimeout,
-        _ => TpcEditError::Preflight,
-    })?;
 
-    io.write32(FUSE_EN_SW_OVERRIDE, 1);
+    for (index, slot) in shadows.iter_mut().enumerate() {
+        *slot = io.read32(bank.shadow_start + (index as u32) * 4);
+    }
+    let mut sense_dbg = orig_dbg | FUSE_DEBUGCTRL_SENSE_ZERO;
+    if layout.bank == TpcBankKind::Ada && report.ada_probe.zero_read_works_bit22_clear() {
+        // If bit 5 alone did not zero the OTP read but clearing Ada's bit 22
+        // together with bit 5 did, use that value for the one sense attempt.
+        if !report.ada_probe.zero_read_works() {
+            sense_dbg = (orig_dbg & !ADA_FUSE_DEBUGCTRL_BIT22)
+                | FUSE_DEBUGCTRL_SENSE_ZERO;
+        }
+    }
+    report.debugctrl_sense_used = sense_dbg;
+    if layout.bank == TpcBankKind::Ada
+        && report.ada_probe.resense_clearable()
+    {
+        // If the probe showed SECURE_FUSE_RESENSE_DISABLE accepts 0, clear
+        // it for the sense attempt; the restore below puts it back.
+        io.write32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE, 0);
+        report.resense_cleared_for_sense =
+            io.read32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE) == 0;
+    }
+    io.write32(bank.fuse_debugctrl, sense_dbg);
+    report.debugctrl_armed = io.read32(bank.fuse_debugctrl);
+    let (sense_result, sense_trace) =
+        fuse_sense_ctrl_at_trace(io, bank.fuse_ctrl, bank.fuse_wdata);
+    report.fuse_ctrl_after_cmd = sense_trace.ctrl_after_cmd;
+    report.fuse_ctrl_at_idle = sense_trace.ctrl_at_idle;
+    report.fuse_ctrl_sense_saw_nonidle = sense_trace.saw_nonidle;
+    report.fuse_ctrl_sense_polls = sense_trace.polls;
+    io.write32(bank.fuse_debugctrl, orig_dbg);
+    report.debugctrl_after = io.read32(bank.fuse_debugctrl);
+    if layout.bank == TpcBankKind::Ada
+        && !bad(report.ada_probe.resense_disable)
+        && report.ada_probe.resense_disable != u32::MAX
+    {
+        // SECURE_FUSE_RESENSE_DISABLE (0x821058) sits outside the 960-shadow
+        // window. A successful Row-0 sense may zero it, and the probe may
+        // have cleared it before the sense; restore the pre-probe value on
+        // every path where it changed.
+        let wanted = report.ada_probe.resense_disable;
+        if io.read32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE) != wanted {
+            io.write32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE, wanted);
+        }
+        let rb = io.read32(ADA_FUSE_OPT_SECURE_RESENSE_DISABLE);
+        report.resense_restore_ok = Some(rb == wanted);
+        if rb != wanted {
+            return Err(TpcEditError::ProbeRestore);
+        }
+    }
+    sense_result.map_err(map_fuse_cmd_error)?;
+
+    let mut changed_by_sense = 0u32;
+    for (index, &pre) in shadows.iter().enumerate() {
+        let offset = bank.shadow_start + (index as u32) * 4;
+        if io.read32(offset) != pre {
+            changed_by_sense = changed_by_sense.saturating_add(1);
+        }
+    }
+    report.shadows_changed_by_sense = changed_by_sense;
+
+    io.write32(bank.fuse_en_sw_override, 1);
     report.en_sw_forced = true;
-    if io.read32(FUSE_EN_SW_OVERRIDE) != 1 {
+    if io.read32(bank.fuse_en_sw_override) != 1 {
         return Err(TpcEditError::ShadowVerify);
     }
     let mut restored = 0u32;
     let mut restore_failed = 0u32;
     for (index, &pre) in shadows.iter().enumerate() {
-        let offset = FUSE_SHADOW_START + (index as u32) * 4;
+        let offset = bank.shadow_start + (index as u32) * 4;
         if let Some(slot) = non_overridable_slot(offset) {
             let after = io.read32(offset);
             report.non_overridable_after[slot] = after;
@@ -2132,7 +2803,7 @@ fn execute_tpc_edit(
 
     report.target_changed = true;
     for gpc in 0..layout.gpcs {
-        let (opt_off, def_off, cp_off, ctrl_off, _) = tpc_edit_regs(gpc);
+        let (opt_off, def_off, cp_off, ctrl_off, _) = tpc_edit_regs_for(layout, gpc);
         if want_opt[gpc] != report.opt_before[gpc] {
             io.write32(opt_off, want_opt[gpc]);
         }
@@ -2146,8 +2817,19 @@ fn execute_tpc_edit(
             io.write32(cp_off, want_cp[gpc]);
         }
     }
+    // Let the shadow update settle before the readback (nvgpu writes CTRL
+    // and polls STATUS until equal; the same bounded poll is cheap insurance).
     for gpc in 0..layout.gpcs {
-        let (opt_off, def_off, cp_off, ctrl_off, status_off) = tpc_edit_regs(gpc);
+        let (_, _, _, _, status_off) = tpc_edit_regs_for(layout, gpc);
+        for _ in 0..50 {
+            if (io.read32(status_off) & wmask) == (expected_status[gpc] & wmask) {
+                break;
+            }
+            io.delay_us(100);
+        }
+    }
+    for gpc in 0..layout.gpcs {
+        let (opt_off, def_off, cp_off, ctrl_off, status_off) = tpc_edit_regs_for(layout, gpc);
         report.opt_after[gpc] = io.read32(opt_off);
         report.ctrl_after[gpc] = io.read32(ctrl_off);
         report.def_after[gpc] = io.read32(def_off);
@@ -2157,10 +2839,11 @@ fn execute_tpc_edit(
     let after = tpc_active_tpcs(layout, &report.status_after);
     report.active_tpcs_after = after;
     report.active_sms_after = after * 2;
-    report.en_sw = io.read32(FUSE_EN_SW_OVERRIDE);
-    report.wdata = io.read32(FUSE_WDATA);
-    report.priv_sec_en = io.read32(FUSE_OPT_PRIV_SEC_EN);
-    report.gsp_dbg_dis = io.read32(FUSE_OPT_GSP_DEBUG_DIS);
+    report.en_sw = io.read32(bank.fuse_en_sw_override);
+    report.dis_sw_override = io.read32(bank.fuse_ctrl + 0x84);
+    report.wdata = io.read32(bank.fuse_wdata);
+    report.priv_sec_en = io.read32(bank.fuse_opt_priv_sec_en);
+    report.gsp_dbg_dis = io.read32(bank.fuse_opt_gsp_debug_dis);
     report.sec2_scp = io.read32(SEC2_SCP_CTL_STAT);
     report.gsp_scp = io.read32(GSP_SCP_CTL_STAT);
 
@@ -2183,14 +2866,27 @@ fn execute_tpc_edit(
     if report.wdata != 0 {
         return Err(TpcEditError::WdataNonZero);
     }
+    let scp_debug = |v: u32| !bad(v) && (v & SCP_CTL_STAT_DEBUG_MODE) != 0;
+    // Ada's SCP_CTL_STAT sits behind the SEC2/GSP engine-domain gate at this
+    // pre-driver phase (0xbadf5620 even with Row 0 intact, as the first AD107
+    // field run showed); reject only a readable value with DEBUG_MODE set.
+    // Turing keeps the strict readability requirement.
+    let scp_failed = if layout.bank == TpcBankKind::Ada {
+        scp_debug(report.sec2_scp) || scp_debug(report.gsp_scp)
+    } else {
+        bad(report.sec2_scp)
+            || bad(report.gsp_scp)
+            || scp_debug(report.sec2_scp)
+            || scp_debug(report.gsp_scp)
+    };
     if report.en_sw != 1
         || report.priv_sec_en != 1
         || report.gsp_dbg_dis != 1
-        || bad(report.sec2_scp)
-        || bad(report.gsp_scp)
-        || (report.sec2_scp & SCP_CTL_STAT_DEBUG_MODE) != 0
-        || (report.gsp_scp & SCP_CTL_STAT_DEBUG_MODE) != 0
-        || !TPC_REQUIRED_GATES.iter().all(|g| gate_open(io.read32(g.addr)))
+        || scp_failed
+        || !bank
+            .required_gates
+            .iter()
+            .all(|g| gate_open(io.read32(g.addr)))
     {
         return Err(TpcEditError::ShadowVerify);
     }
@@ -2222,12 +2918,13 @@ pub fn run_tpc_edit(
     let mut report = TpcEditReport::new();
     let work = execute_tpc_edit(io, shadows, options, &mut report);
     if work.is_err() {
+        let layout = tpc_die_layout(io.read32(0));
         if report.target_changed {
-            let layout = tpc_die_layout(io.read32(0));
             let mut ok = true;
             if let Some(layout) = layout {
                 for gpc in 0..layout.gpcs {
-                    let (opt_off, def_off, cp_off, ctrl_off, status_off) = tpc_edit_regs(gpc);
+                    let (opt_off, def_off, cp_off, ctrl_off, status_off) =
+                        tpc_edit_regs_for(layout, gpc);
                     for (off, pre, slot) in [
                         (opt_off, report.opt_before[gpc], 0usize),
                         (ctrl_off, report.ctrl_before[gpc], 1),
@@ -2263,18 +2960,22 @@ pub fn run_tpc_edit(
             report.target_error_restored = Some(ok);
         }
         let en_sw_before = report.en_sw_before;
+        let en_sw_reg = match layout {
+            Some(layout) => tpc_bank(layout.bank).fuse_en_sw_override,
+            None => FUSE_EN_SW_OVERRIDE,
+        };
         if report.en_sw_forced {
-            if io.read32(FUSE_EN_SW_OVERRIDE) != 1 {
-                io.write32(FUSE_EN_SW_OVERRIDE, 1);
+            if io.read32(en_sw_reg) != 1 {
+                io.write32(en_sw_reg, 1);
             }
-            let after = io.read32(FUSE_EN_SW_OVERRIDE);
+            let after = io.read32(en_sw_reg);
             report.en_sw = after;
             report.en_sw_error_safe = Some(after == 1);
         } else if !poison(en_sw_before) && en_sw_before != u32::MAX {
-            let current = io.read32(FUSE_EN_SW_OVERRIDE);
+            let current = io.read32(en_sw_reg);
             if current != en_sw_before {
-                io.write32(FUSE_EN_SW_OVERRIDE, en_sw_before);
-                let after = io.read32(FUSE_EN_SW_OVERRIDE);
+                io.write32(en_sw_reg, en_sw_before);
+                let after = io.read32(en_sw_reg);
                 report.en_sw = after;
                 report.en_sw_error_safe = Some(after == en_sw_before);
             } else {

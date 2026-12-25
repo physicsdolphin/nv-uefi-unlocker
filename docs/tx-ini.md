@@ -80,8 +80,9 @@ CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 ma
 > selector 阶段写 SS0/SS1、FEAT_PLM 保持 open（keep-open 交棒，不写回），然后重感应
 > Row0/1、清三条 Gen3 禁用影子、写 Gen3 策略与 LnkCtl2.TLS、读回验证；四扇 PLM 门
 > 全部保持 open（不关门写）；不写 FUSE_WDATA、不烧 OTP。本 cut 明确 deferred：FLOORSWEEP_PLM/+2 SM/TPC、
-> RT/TTU、SM speed-select、DEVID swap（无 `cmp_devid_swap` 键）。详见
-> [cmp-fuse-shadow.md](cmp-fuse-shadow.md)。
+> RT/TTU、SM speed-select、DEVID swap（无 `cmp_devid_swap` 键）。该阶段使用
+> 独立的 `v67-cmp40hx-gen3.bin`，与 20 系制盘的 `-Tu10xPayload all-gates|ss`
+> 选择无关。详见 [cmp-fuse-shadow.md](cmp-fuse-shadow.md)。
 
 （`rebar_place` / `rebar_expand` 键已于 2026-12-16 移除并改名为
 `rebar_realloc = shift-only|best-effort`：旧键出现即 `INI-REFUSED`（零 GPU 写，
@@ -159,12 +160,12 @@ profile 专用）。
 | `rebar_route` | `mmio` / `ecam` | `tx-rebar-ecam.txt` | — |
 | `rebar_realloc` | `shift-only` / `best-effort` | **无 marker（刻意 ini-only）** | **Stage B 重分配策略（2026-12-16 取代旧 `rebar_place` / `rebar_expand` 键；旧键=INI-REFUSED）**：`shift-only` = 只在 live 父窗口内 InPlace/Move 找对齐洞（仅写 BAR1 配置，零桥写；ceiling 禁用，放不下/无洞零写拒绝；与 `rebar_place_at` 冲突）；`best-effort` = 单一自动梯：一次只读规划按最小侵入选 **InPlace**（仅写 pair）→ **Move**（只写 BAR1 配置，零桥写）→ **Expand**（允许**改写父根口 prefetch 窗口寄存器** `0x24`/`0x26`/`0x28`/`0x2c`，disable-first 写序，把窗口扩到容纳目标孔径）。**需求口径**：规划/见证/InPlace/Move/Expand 均按 **OS demand = max(select, advertise-top)**（`advertise field n -> top size_idx n+6`；`11/9` demand=32 GiB、`11/5`=2 GiB、`13/7`=8 GiB、`15/9`=32 GiB），不是只按 select；#335 的 2.75 GiB 窗口对 `11/9` 无足够 ceiling 即零写拒绝。ceiling 采信两源：**prefetchable** EFI root-bridge 描述符 / **只读 AML 求值**得到并通过 shape/RAM/OSYS 校验的 `_CRS` 池（2026-12-16 起 `acpi_crs_core` 可求值根桥 `_CRS` Method，支持 NVS `M64B/M64L` 字段与 Windows `OSYS=0x07DF` 覆盖，失败才回退静态模板，静态回退上限 Medium/log-only 且不入 Stage B；evaluated 池 prefetchable=High，non-prefetchable=Medium，两者都作为自动 ceiling 候选）；两者都是上界而非容量承诺（EFI 描述符是已分配值；`_CRS` 求值成功且给出校验通过的 64-bit 高窗时取两者较大者为 ceiling，仍可能保守欠扩），都读不到即 fail-closed 拒绝（退回 move 档/按 demand 拒绝）。舞步（暂存 GPU/BAR1/桥 cmd+PF/每个被迁 sibling 的 cmd+BAR→GPU 与额外 sibling 函数清 MEM|BME→关桥 MSE→disable-first 写窗→写 BAR1 先高后低→逐项读回→复 decode；任一失败全量回滚并验证，回滚验证失败**停机不进 Windows**）在 **SBR 后、XVE pair 前**执行——pair 读到的已是新基址，尺寸选择写永远不会制造越窗解码（#335 `9/7+` 硬死锁形状就此消除）。**舞步前守卫**：32 位 sibling BAR 目标基址 >4G、跨链拓扑/根口校验失败（含单级链）、BAR bookkeeping walk 与活体配置类型位交叉校验失败、活体窗口与规划快照不一致，均零写拒绝。**pair 在 placement 保存的同一事务作用域内执行**：witness/pair/mask 失败回滚同一保存事务并逐项读回验证（验证失败停机），`Outcome::RolledBack`；写入前拒绝才是零写 `Refused`。多级桥链（PCIe 交换机）现支持 InPlace/Move/逐级 Expand：Expand 逐级扩窗并保留各层 peer 桥窗口/占用，内层 sibling BAR 随迁；事务保存/写/读回/回滚覆盖整条链（拓扑不合法或链顶非根口零写拒绝）。多级链仅经 host/sim 测试（`sim/tests/rebar_chain.rs`），真机待测。拒绝 = 整臂零 XVE 写。无 `rebar` 臂时无效。算法与现场数据见 [platform-window-preflight.md](platform-window-preflight.md) §8 |
 | `rebar_place_at` | `<base>/<len>` 或 `<bdf>=<base>/<len>` 映射（**每侧为字节数**：`0x<hex>` 或人类可读 `<十进制>GB` / `<十进制>MB`，二进单位 1GB=2^30、1MB=2^20；非零不溢出）。例：`128GB/64GB` = `0x2000000000/0x1000000000` = base 128 GiB / len 64 GiB → ceiling `[0x2000000000, 0x2fffffffff]`；不是目标 BAR1 基址也不是孔径大小。多卡映射语法同 `rebar`：`rebar_place_at = 01:00.0=128GB/64GB, 02:00.0=0x3000000000/0x1000000000`（可逗号或多行；可另加一个不带 BDF 的默认 ceiling；`bdf=0/0` 表示该卡不钉 ceiling；按 PciIo 枚举 BDF 匹配，不受 TX 解锁代际限制，不能跑 TX 的 GPU 仍可作为 ReBAR 目标）。**不要求 2^n**：任意合法 base/len 范围均可，planner 在其中找 size 对齐洞并按 1MiB 粒度外舍窗口；放不下则零写拒绝 | **无 marker（刻意 ini-only）** | 操作者**钉死的 host 解码池**（扩窗 ceiling）：EFI 读不到容量而现场已证时的手工通道——只钉该机系统内实测过的 64-bit MMIO 池（见下方“别照抄”说明；Z170-A 实测 64G @ `0x2000000000`，故可写 `128GB/64GB` 或 `0x2000000000/0x1000000000`）。每卡可独立钉 ceiling（`01:00.0=...`），未列出的卡用默认 ceiling（若有）或自动 ceiling；`bdf=0/0` 显式覆盖为无 pin。有任意 pin 时隐含单一 Stage B 档（与 `rebar_realloc = shift-only` 冲突）；实际只把窗口扩到覆盖目标孔径 + 被迁兄弟 BAR 所需（本例 32G 孔径 → 窗口 `[0x2000000000, 0x28020fffff]`）。**钉硬件不解码的窗口 = BAR1 进黑洞**（配置读回仍会全绿——读写走 BAR0——失败只在 Windows 枚举时表现为 Code 12/43/A5/黑屏，CSMWrap 先例）。**实测反例（2026-12-16）**：Z170-A 上 `96GB/64GB` 通过全部解析/规划/配置读回，但 base 96 GiB 落在主机高 MMIO 解码池起点 128 GiB 之下（未解码空洞）；`rebar_gop` 在 `connect_controller` 绑 console 到 GOP 子句柄时首次访问 BAR1/framebuffer 即硬挂死（背光亮、CAD 无效）——[证据](evidence/rebar-place-96g-hang-1216/README.md)。**“不要求 2^n”只表示地址格式/对齐允许，不表示任意地址可放**：ceiling 的 base/len 必须完整落在该机实测解码池内，pin 从解码池起点开始（planner 取 ceiling 内最低对齐空洞；把池外低地址包进 ceiling 会选中黑洞）。**`_CRS` 交叉校验（2026-12-16 修复）**：若只读求值的 `_CRS` 产出 shape-valid 64-bit memory 声明窗口（prefetchable 或 non-prefetchable 均算，如 Z170-A 求值出 `64G@128G`），pin 必须完整落在其中之一，否则舞步前零写拒绝（`96GB/64GB` 形状被挡住）；求值成功但完全没有 declared 64-bit 窗口时仅打印 UNVERIFIED WARNING；自动 ceiling 现同时接受经 shape/RAM/OSYS 校验的 Medium non-prefetchable `_CRS` 池，declared 窗口始终用于 pin 反证。拒绝/回滚纪律同 `rebar_realloc = best-effort` |
-| `acpi_patch` | `scan` / `patch` / `all` / `D3` / `GC6`（`d3`/`gc6`/`ALL` 大小写均可；旧 `auto` 已移除并拒收） | `tx-acpi-patch.txt`（**门控不替代**——文件仍是描述符载体，键只钉档位；`all`/`D3`/`GC6` 档可用仅含对应 `mode` 行的空描述符文件开启） | 键与文件在臂点语义合并：**无 `acpi_patch` 键且无 `\tx-acpi-patch.txt` 文件 = 整臂惰性直接返回，不扫描、不做 ACPI dump、不创建 `\acpi\` 目录或任何 dump 文件**；`scan`+无文件=只读档照跑（扫描不需要内容；扫描同时把原始 DSDT/SSDT + 关键词索引转储到 `\acpi\`，仍在 CONFIRM 通过后执行）；`patch`+无文件=拒（写档需要描述符）；`all`+无文件=描述符-free 全靶写档（强 `_ADR` 锚 → classify 规则 a/b/c 全靶）；`D3`+无文件=消融档，只打 D3/断轨靶（rule-a `PowerResource._OFF` + rule-b 断轨助手，跳过 rule-c `GC6I`）；`GC6`+无文件=消融档，只打 GC6 靶（rule-c `GC6I`，跳过 rule-a/b）；三档默认**整方法 `Return(0)+NoOp`**（`acpi_patch_method = full_nop`），可选 `arm_seg` 分支调用边手术或 `arm_seg+pr3`（附带 L1.5 `_PR0.._PR3` 电源契约门）；均强 `_ADR` 锚 only、全表先验后写、读回/回滚；键档位与文件 `mode` 行不一致=拒（零表写零 GPU 写，`ACPI-PATCH: INI-REFUSED` 日志行）。刻意**不进** marker 冲突表——与归并族不同，键和文件合法共存（`acpi_patch = patch` + 描述符文件；`acpi_patch = all` + `mode all` 空描述符文件）。`acpi_patch_method`/`arm_seg` 与 `scan`/`patch` 同设时解析告警并忽略（它们只作用于描述符-free 档） |
-| `acpi_patch_method` | `full_nop`（默认）/ `arm_seg` / `arm_seg:<SEG>[,<SEG>...]` / `arm_seg+pr3` / `arm_seg+pr3:<SEG>[,<SEG>...]`（4 字符 ACPI NameSeg 调用者列表） | 无 marker（ini-only） | 仅作用于描述符-free 的 `all` / `D3` / `GC6` 写档（`scan`/`patch` 同设时告警并忽略）。`full_nop` = 既有整方法 `Return(0)+NoOp` 基线。`arm_seg` = L1 调用边手术：保留断轨原语方法体，只把目标方法的独立零参调用语句等长换成 NoOp。**裸 `arm_seg` 默认自动 call-graph 选臂**（`_EJ0`..`_EJ9` 且位于强 `_ADR` 锚下的显式 eject 方法及其调用闭包中的方法视为 explicit，保留其调用边；其余调用边视为 ambient 并裁剪）；开发者可用内联 `arm_seg:_OSC,VDOF,...` 或独立 `arm_seg = _OSC,VDOF,...` 键（独立键在未写 `acpi_patch_method` 时隐含 `arm_seg`；与显式 `full_nop` 冲突 = 拒）钉死调用者 NameSeg 列表，只裁这些调用者的目标调用边。`arm_seg+pr3` = 在 `arm_seg` 之上追加 **L1.5 电源契约门**：对每个 rule-a `PowerResource._OFF` 靶，扫描 `_PR0.._PR3`（ACPI 各电源状态的资源清单），凡简单 `Return(Package(1){<resource>})` 且解析到该资源的方法均等长改写成 `Return(Package(0))+NoOp`（`A4 12 02 00` + `A3` 填充），去除 ACPI 核心在电源状态切换时释放旧状态资源清单所触发的隐式 `PowerResource._OFF` 入口，同时保留 `_EJ*` 显式调用链。**必须同时清 `_PR0` 与 `_PR3`**：只清 `_PR3` 而留下 `_PR0={resource}` 时，D0→D3hot 释放旧状态 `_PR0` 仍会调用该资源 `_OFF`。同作用域已返回空包的 `_PRx` 视为已门控；找不到任何匹配 `_PR0.._PR3`、任一清单提及该资源但形状不是简单单元素包、或同一清单方法命中多个靶 = 全拒零写入（fail-closed，此时可退回普通 `arm_seg`）。`+pr3` 模式下 rule-a 的 `IMPLICIT ENTRY` 告警由实际门控 edit/note 替代，rule-c `GC6I` 的隐式告警仍保留。任一选中靶没有可裁调用边、非 explicit 表达式/带参调用、auto 模式在裁剪后的图里仍有残余 ambient 可达路径、列表条目未命中任何靶调用点、调用图解析失败/歧义/超 cap、或总 edit 超 `MAX_EDITS` = 全拒零写入（fail-closed）；同一列表条目命中多个完整 caller 路径会告警列出 `\path`；`classify` 截断（方法/靶 cap）在档位过滤前即拒。仍遵守强锚、先验后写、读回/回滚、仅 CONFIRM 后执行。`arm_seg`（不含 `+pr3`）只覆盖 AML 调用点，**无法**删 ACPI 核心隐式 `PowerResource._OFF`（`_PR3`/`_PS3`）或 OS 直接求值 `GC6I`——rule-a/rule-c 靶会输出 `IMPLICIT ENTRY: ... arm_seg covers AML call sites only` 的 NOTE + `ACPI-AUTO: WARNING:`；也不能解决共享状态副作用 |
-| `arm_seg` | 逗号分隔 4 字符 NameSeg 列表（如 `_PS3,VDOF,NVJT`；每项首字符 `A-Z`/`_`，其余 `A-Z`/`0-9`/`_`） | 无 marker（ini-only） | `acpi_patch_method` 的独立列表键（等价于内联 `arm_seg:<列表>` 或 `arm_seg+pr3:<列表>`，两者同时给 = 拒）。未写 `acpi_patch_method` 时隐含 `arm_seg` 档；显式 `acpi_patch_method = full_nop` + `arm_seg` = 拒；空项/重复/非法 NameSeg = 拒；裸 `arm_seg` 或缺值 = 拒；`acpi_patch_method`/`arm_seg` 重复行由 parser 以 `DuplicateKey`（真实行号）拒绝 |
+| `acpi_patch` | `scan` / `patch` / `all` / `D3` / `GC6`（`d3`/`gc6`/`ALL` 大小写均可；旧 `auto` 已移除并拒收） | `tx-acpi-patch.txt`（**门控不替代**——文件仍是描述符载体，键只钉档位；`all`/`D3`/`GC6` 档可用仅含对应 `mode` 行的空描述符文件开启） | 键与文件在臂点语义合并：**无 `acpi_patch` 键且无 `\tx-acpi-patch.txt` 文件 = 整臂惰性直接返回，不扫描、不做 ACPI dump、不创建 `\acpi\` 目录或任何 dump 文件**；`scan`+无文件=只读档照跑（扫描不需要内容；扫描同时把原始 DSDT/SSDT + 关键词索引转储到 `\acpi\`，仍在 CONFIRM 通过后执行）；`patch`+无文件=拒（写档需要描述符）；`all`+无文件=描述符-free 全靶写档（强 `_ADR` 锚 → classify 规则 a/b/c 全靶）；`D3`+无文件=消融档，只打 D3/断轨靶（rule-a `PowerResource._OFF` + rule-b 断轨助手，跳过 rule-c `GC6I`）；`GC6`+无文件=消融档，只打 GC6 靶（rule-c `GC6I`，跳过 rule-a/b）；三档默认**整方法 `Return(0)+NoOp`**（`acpi_patch_method = full_nop`），可选 `arm_seg` 分支调用边手术或 `guard`（L2 公开靶门 + 显式路径私有 helper 重定向；旧值 `arm_seg+pr3` 兼容映射到 `guard`）；均强 `_ADR` 锚 only、全表先验后写、读回/回滚；键档位与文件 `mode` 行不一致=拒（零表写零 GPU 写，`ACPI-PATCH: INI-REFUSED` 日志行）。刻意**不进** marker 冲突表——与归并族不同，键和文件合法共存（`acpi_patch = patch` + 描述符文件；`acpi_patch = all` + `mode all` 空描述符文件）。`acpi_patch_method`/`arm_seg` 与 `scan`/`patch` 同设时解析告警并忽略（它们只作用于描述符-free 档） |
+| `acpi_patch_method` | `full_nop`（默认）/ `arm_seg` / `arm_seg:<SEG>[,<SEG>...]` / `guard`（旧值 `arm_seg+pr3` 为兼容别名） | 无 marker（ini-only） | 仅作用于描述符-free 的 `all` / `D3` / `GC6` 写档（`scan`/`patch` 同设时告警并忽略）。`full_nop` = 既有整方法 `Return(0)+NoOp` 基线。`arm_seg` = L1 调用边手术：保留断轨原语方法体，只把目标方法的独立零参调用语句等长换成 NoOp；裸 `arm_seg` 自动从强 `_ADR` 锚下 `_EJ0`..`_EJ9` 显式闭包推导并保留 explicit 边，其余调用边作 ambient 裁掉；`arm_seg:<list>` 或独立 `arm_seg = <list>` 固定调用者 NameSeg 列表（每个条目必须命中至少一个靶调用点）。`guard` = L2 公开体门 + 静态 explicit 允许路径：所有分类靶公开方法体等长改为 `Return(0)+NoOp`，`_PR0.._PR3`/`_ON` 保持原厂不动（不再清 `_PRx`，避免 rc4 的 GPU 掉总线）；GPU 强锚 `_EJ*` 显式闭包内到达选中靶路径上的非根方法（靶及共享中间方法）会在 XSDT 最后一张 SSDT 的 ACPI reclaim 副本中生成同 scope 私有 helper（原方法体逐字节复制，内部调用改指其它 helper）；**非根原方法体不改**，只把显式根的调用点末段 NameSeg 改名（支持独立零参、表达式、带参调用），ambient 调用者与共享中间方法的 ambient 路径仍落到公开 no-op。需要 helper 时复制 host SSDT、更新长度/校验和并同长改 XSDT 条目后读回，失败按逆序回滚原位表和 XSDT；无 `_EJ*` 根退化为 full_nop 等价并告警；无 XSDT/SSDT、目标本身为 `_EJ*` 根、解析/名称碰撞/超 cap 等 fail-closed 零写。旧值 `arm_seg+pr3` 兼容映射到 `guard`（L1.5 `_PRx` 清空路线已因 rc3 回锁、rc4 GPU 消失撤销）；`arm_seg+pr3:<list>`、`guard:<list>` 与 `guard`+独立 `arm_seg` 均拒收。`arm_seg`/`guard` 仍只覆盖可规划路径，不解决共享状态副作用；`arm_seg` 对 rule-a/rule-c 隐式入口保留 `IMPLICIT ENTRY` WARNING，`guard` 以公开体门覆盖隐式入口。仍遵守强锚、先验后写、读回/回滚、仅 CONFIRM 后执行 |
+| `arm_seg` | 逗号分隔 4 字符 NameSeg 列表（如 `_PS3,VDOF,NVJT`；每项首字符 `A-Z`/`_`，其余 `A-Z`/`0-9`/`_`） | 无 marker（ini-only） | `acpi_patch_method` 的独立列表键（等价于内联 `arm_seg:<列表>`；仅适用于 `arm_seg`，与 `full_nop`/`guard`/旧 `arm_seg+pr3` 同设 = 拒）。未写 `acpi_patch_method` 时隐含 `arm_seg` 档；空项/重复/非法 NameSeg = 拒；裸 `arm_seg` 或缺值 = 拒；`acpi_patch_method`/`arm_seg` 重复行由 parser 以 `DuplicateKey`（真实行号）拒绝 |
 | `wpr` | `small` / `big` | `tx-small-wpr.txt`、`tx-big-wpr.txt` | ini 严格（枚举两值；与本表两 marker 任一同设 = 拒）。**语义（2026-11-30 起）**：small-WPR（960 KiB heap，Cyridd 40HX 配方）是 **Turing 默认**——attempt8 legacy 系统内接受（`GSP Firmware=N/A`，TU106 台架）；attempt7 的 GSP-ON 仅 loader 交棒级证据（无系统内 ssdiag，2026-12-02 勘误）。**2026-12-02：small-WPR×GSP 首次系统内测试（六写 stocktail 载荷）拒收；同日 B 轮同栈换 field-proven 10 写 pivot 载荷 → 接受，几何排除，拒收变量=六写载荷终端（首要嫌疑=跳过 `0xD27` PRI 清理）；B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿，写集/`0xD27` 终端均被接受；B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`，FF38 派发不变 + 完整 `0xD27` 清理）——H2 定谳；small-WPR 可用于 GSP，六写用 `--gate six`（=stackpivot），stocktail 终端勿用**；`wpr = big` / `\tx-big-wpr.txt` 恢复 driver-exact 大堆（TU11x 判别或回归对照用）；`wpr = small` / `\tx-small-wpr.txt` 在 GA/AD 上强制小堆（无实证，实验臂）。两 marker 同时在盘 = 拒跑（loader init 二义检查，ini 机制之外） |
-| `tpc_unlock` | `all-off`（裸键/空值等价）/ `all-off-def`（别名 `all-off+def`、`all`）/ 显式位置列表（如 `GPC1.TPC4,GPC2.TPC0`，可与自动模式逗号混写） | `\tx-tpc-unlock.txt`（空文件 = `all-off`） | **20 系全系 TPC fuse-shadow 解锁（2026-12-25）**：`all-off` 只解锁 `STATUS_OPT_TPC_GPC` 置位且 `DEFECTIVE`/`DISABLE_CP` 为 0 的主动屏蔽位（黄 `[OFF]`），保护缺陷位（红 `[DEF]`）；`all-off-def`/`all-off+def`/`all` **连同 DEF 一起解锁（明确有风险，显式允许）**。显式 `GPCx.TPCy` 解锁该位置（清 `OPT_TPC_GPCx_DISABLE`/`CTRL_OPT_TPC_GPCx`/`OPT_TPC_GPCx_DEFECTIVE`/`OPT_TPC_GPCx_DISABLE_CP` 对应位，含 DEF 位置）。**无 PCI ID / 型号 gate**：按 `PMC_BOOT_0` 芯片 ID 选 TU102/TU104/TU106/TU116/TU117 几何，直接读活体寄存器；要求 `--features tx` 与 20 系默认 12 写全门 payload（`v67-tu10x-four-plm.bin`，SHA-256 `91065d95…`，8 扇 PLM 门全开）。位置语法大小写不敏感：`GPC1.TPC4`、`GPC1/TPC4`、`GPC1:TPC4`、`1.4`、`GPC1,TPC4`、`GPC1 TPC4`；marker 内容支持 `#` 注释。非法 token、模式冲突、越出 die 几何、与 `tpc_lock` 同位冲突、或会把某个活 GPC 的 TPC 全关空的计划 = 零写拒绝。与旧 `\tx-tpc-probe.txt` 及 `cmp_gen3` 互斥；无变更计划零写返回。Row-0 sense/恢复、读回验证与错误回滚同 `cmp-fuse-shadow.md` §11；绝不写 `FUSE_WDATA`/`CMD_WRITE` |
-| `tpc_lock` | 显式位置列表（`GPC1.TPC4,...`；不接受模式，空值/裸键拒绝） | `\tx-tpc-lock.txt` | **TPC 锁回（2026-12-25）**：对选定位置置 `OPT_TPC_GPCx_DISABLE` 与 `CTRL_OPT_TPC_GPCx` 对应位（读回要求 `STATUS` 对应位变 1、活动 TPC 数按预期下降）。与 `tpc_unlock` 同一事务内合并执行：**显式 `tpc_lock` 优先于自动模式**（`tpc_unlock = all-off` + `tpc_lock = GPC1.TPC4` = 自动解锁所有 OFF，但保留 GPC1.TPC4 关闭）；同一位置的显式 unlock token 与 lock token 冲突 = 零写拒绝；若计划会把某活 GPC 的全部 TPC 关空 = `WouldEmptyGpc` 零写拒绝。接受与 `tpc_unlock` 相同的位置语法、同样无 PCI ID gate、同样要求 8 门默认 payload；legacy marker 空文件拒绝 |
+| `tpc_unlock` | `all-off`（裸键/空值等价）/ `all-off-def`（别名 `all-off+def`、`all`）/ 显式位置列表（如 `GPC1.TPC4,GPC2.TPC0`，可与自动模式逗号混写） | `\tx-tpc-unlock.txt`（空文件 = `all-off`） | **20 系全系 TPC fuse-shadow 解锁（2026-12-25）**：`all-off` 只解锁 `STATUS_OPT_TPC_GPC` 置位且 `DEFECTIVE`/`DISABLE_CP` 为 0 的主动屏蔽位（黄 `[OFF]`），保护缺陷位（红 `[DEF]`）；`all-off-def`/`all-off+def`/`all` **连同 DEF 一起解锁（明确有风险，显式允许）**。显式 `GPCx.TPCy` 解锁该位置（清 `OPT_TPC_GPCx_DISABLE`/`CTRL_OPT_TPC_GPCx`/`OPT_TPC_GPCx_DEFECTIVE`/`OPT_TPC_GPCx_DISABLE_CP` 对应位，含 DEF 位置）。**无 PCI ID / 型号 gate**：按 `PMC_BOOT_0` 芯片 ID 选 TU102/TU104/TU106/TU116/TU117 几何，直接读活体寄存器；要求 `--features tx` 与 20 系 `all-gates` 金标 payload（`v67-tu10x-four-plm.bin`，SHA-256 `91065d95…`，8 扇 PLM 门全开；制盘默认即 `all-gates`，`-Tu10xPayload ss`/`--tu10x-payload ss` 的历史 2 写金标不带门，若与 TPC 阶段同用，loader 会在任何 GPU 事务前直接拒绝该卡）。位置语法大小写不敏感：`GPC1.TPC4`、`GPC1/TPC4`、`GPC1:TPC4`、`1.4`、`GPC1,TPC4`、`GPC1 TPC4`；marker 内容支持 `#` 注释。非法 token、模式冲突、越出 die 几何、与 `tpc_lock` 同位冲突、或会把某个活 GPC 的 TPC 全关空的计划 = 零写拒绝。与旧 `\tx-tpc-probe.txt` 及 `cmp_gen3` 互斥；无变更计划零写返回。Row-0 sense/恢复、读回验证与错误回滚同 `cmp-fuse-shadow.md` §11；绝不写 `FUSE_WDATA`/`CMD_WRITE` |
+| `tpc_lock` | 显式位置列表（`GPC1.TPC4,...`；不接受模式，空值/裸键拒绝） | `\tx-tpc-lock.txt` | **TPC 锁回（2026-12-25）**：对选定位置置 `OPT_TPC_GPCx_DISABLE` 与 `CTRL_OPT_TPC_GPCx` 对应位（读回要求 `STATUS` 对应位变 1、活动 TPC 数按预期下降）。与 `tpc_unlock` 同一事务内合并执行：**显式 `tpc_lock` 优先于自动模式**（`tpc_unlock = all-off` + `tpc_lock = GPC1.TPC4` = 自动解锁所有 OFF，但保留 GPC1.TPC4 关闭）；同一位置的显式 unlock token 与 lock token 冲突 = 零写拒绝；若计划会把某活 GPC 的全部 TPC 关空 = `WouldEmptyGpc` 零写拒绝。接受与 `tpc_unlock` 相同的位置语法、同样无 PCI ID gate、同样要求 8 门 `all-gates` payload（`ss` 旧金标会被 loader 在事务前拒绝）；legacy marker 空文件拒绝 |
 
 > **尺寸写法（2026-12-16）**：`rebar` 两侧与 `rebar_place_at` 两侧都接受人类可读
 > 二进制尺寸 `MB`/`GB`（大小写不敏感；1MB=2^20、1GB=2^30 字节）。`rebar` 左 =
@@ -318,7 +319,7 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
   描述符-free
   写档——同引导内 loader 自己扫表 → 强 `_ADR` 锚门（弱锚/无锚永不写，只读
   scan 档仍可看）→ 复用规则 a/b/c 分类 → 默认每靶合成同长 `Return(0)+NoOp`
-  edit（`acpi_patch_method = arm_seg` 时改为 L1 调用边 NoOp 手术，见下）→
+  edit（`acpi_patch_method = arm_seg` 时改为 L1 调用边 NoOp 手术；`guard` 时公开体门 + helper 注入，见下）→
   **全部目标表先 `verify_edits`（旧字节+越界）通过后才开始写** → 逐表
   `apply` + 读回（新字节+签名+校验和）→ 任一失败把本 boot 已改表全部回滚并
   验证；靶数超 `MAX_EDITS`/触顶 `MAX_TARGETS`、同表字节重复候选、体窗非法
@@ -375,29 +376,36 @@ OVMF 三档冒烟（[acpi-patch-tiers-ovmf](evidence/acpi-patch-tiers-ovmf/READM
     body remains live for ACPI-core/OS implicit triggers`（NOTE + runtime
     `WARNING`）。它也不处理 `M239`/`HTPL` 等共享状态副作用；降低整方法 no-op
     的误伤面，但不保证单靠它解决混合本热切换，仍需逐机消融。
-- **`acpi_patch_method = arm_seg+pr3`（L1.5 电源契约门，2026-12-18；2026-12-23 修正为 `_PR0.._PR3` 全清；`all`/`d3`/`gc6` 共用）**：
-  在 `arm_seg` 全部调用边手术之上，额外对 rule-a `PowerResource._OFF` 靶消除
-  ACPI 核心的隐式电源资源入口：
-  - 定位：对每个选中的 rule-a 靶（目标路径末段 `_OFF`），去掉末段得到
-    PowerResource 路径；扫描全表有效 `_PR0`、`_PR1`、`_PR2`、`_PR3` 方法，只接受
-    体为 `Return(Package(1){<NameString>})` 且该 NameString 解析到同一
-    PowerResource 的候选（支持 `\`/`^^`/相对 Namespace 解析）。**同一靶的所有
-    引用清单都要清**，不能只清 `_PR3`。
-  - 改写：方法体等长变为 `Return(Package(0))+NoOp`（`A4 12 02 00` + `A3` 填充，
-    `synth_pr_gate_edit`），经同一 `verify_edits`/`apply`/读回/回滚事务引擎。
-  - 语义：ACPI 电源状态切换时，核心会先 reference 目标状态清单、再 dereference
-    旧状态清单；原厂 `_PR0={PXP}`/`_PR3={PXP}` 在 D0→D3hot 保持引用、D3cold 才
-    释放 `_PR3`。只把 `_PR3` 清空而保留 `_PR0` 会让 D0→D3hot 释放旧 `_PR0`，反而
-    触发 `PXP._OFF`（rc3 在 Y9000K 复测未生效的原因）。同时清空全部引用清单后，
-    ACPI 核心不再隐式触发 `PXP._OFF`；`_EJ0` 等显式 eject 路径仍直接调用原厂
-    `PXP._OFF`，`PXP._OFF` 及其内部 `POFF`/`GC6I` 保持原厂（显式热切换不被本次
-    门控破坏）。
-  - fail-closed：rule-a 靶找不到任何匹配 `_PR0.._PR3` 引用、任一 `_PRx` 体提及
-    该资源但不是简单单元素 `Return(Package)`（如多资源包/表达式）、或同一清单
-    方法同时命中多个靶 → 整 plan 拒绝零写；同作用域已返回空包的 `_PRx` 视为已
-    门控；其它作用域的空清单不会掩盖本靶。`+pr3` 只替代 rule-a 的
-    `IMPLICIT ENTRY` 告警，rule-c `GC6I` 告警仍需关注（GC6 契约门不在本档范围
-    内）。
+- **`acpi_patch_method = guard`（L2 公开体门 + 静态 explicit 允许路径，2026-12-25；`all`/`d3`/`gc6` 共用）**：
+  旧值 `acpi_patch_method = arm_seg+pr3` 现在仅作为 `guard` 的兼容别名；旧 L1.5
+  `_PR0.._PR3` 清空路线已撤销（rc3 只清 `_PR3` 仍回锁，rc4 全清使 PowerResource
+  引用计数归零、GPU 掉总线 `CM_PROB_PHANTOM`），不再编辑任何 `_PRx`/`_ON`。
+  - 公开门：所有分类靶（rule-a `_OFF`、rule-b `POFF`、rule-c `GC6I`）的公开
+    方法体等长改为 `Return(0)+NoOp`；ambient、ACPI 核心隐式入口全部被拦，
+    `_PR0.._PR3` 与 `_ON` 原厂保留，OS 仍持有 PowerResource 引用。
+  - 静态 explicit allowlist：按强 `_ADR` 锚构建 `_EJ0`..`_EJ9` 调用闭包，
+    并对显式边从选中靶反向可达，收集所有到达靶的非根方法（靶本身 + 共享
+    中间方法）。只为这些方法分配唯一 `G000`.. helper 名（扫描全部表字节避免
+    碰撞），把原方法体按字节复制到**同 scope** 的 helper Method（保留原
+    MethodFlags），并把 helper 内对其它私有副本的调用末段 NameSeg 改写。
+    **非根原方法体一律不改**；只把显式根对私有副本的调用改成末段 4 字节改名
+    （独立零参调用、表达式调用、带参调用均支持，前缀 `\`/`^`/多段保持不变）。
+    这样 ambient 调用者与共享中间方法的 ambient 路径仍走原体→公开 no-op，
+    不会被私有 helper 误放行。不使用运行时 allow-token（AML 无 try/finally，
+    提前 `Return` 会残留许可）。
+  - 表写入：需要 helper 时选 XSDT 中最后一张有效 SSDT 复制到
+    `EfiACPIReclaimMemory`（`AllocatePages(MaxAddress <4G)` 优先，AnyPages
+    回退），在副本应用该表同长 edit、追加 `Scope(...).Method(...)` helper AML、
+    更新长度/校验和，读回整表；其它表原位 apply/读回；最后用同长 edit 把
+    XSDT 条目改为副本地址并重算 XSDT 校验和、读回；失败按逆序恢复原位表与
+    XSDT 并释放副本，回滚验证失败则停机不链载。原 host 表不覆写；仅支持
+    XSDT（RSDT-only 拒绝 helper 注入）。
+  - fail-closed/边界：显式路径绕过靶（G614JV 型）只做公开门、不复制表；无
+    `_EJ*` 根时退化为 full_nop 等价并告警；目标本身是 `_EJ*` 根、调用图/AML
+    解析失败、helper 名耗尽或超 256 KiB、plan 超 `MAX_EDITS`、无 SSDT/XSDT
+    等 = 整 plan 拒绝零写。非标准显式入口（不经 `_EJ*` 的 WMI/SMI/EC 直断）
+    不自动放行；`M239`/`HTPL` 等模式状态不自动推断。易失、每引导重放。
+  - 代码/测试：`acpi_auto_core::plan_guard`、`acpi_patch_core::{synth_seg_rename_edit,build_appended_table,tree_entry_edit}`、`acpi_patch::run_auto` guard 分支；`sim/tests/acpi_scan.rs` 覆盖 Y9000K 19 表金标（`real_y9000k_guard`）、合成 helper/重定向/表达式调用、共享中间方法 Gc6 模式 ambient 安全、G614JV 型绕过、无根退化与 XSDT 往返。真机/OVMF 正向注入待现场验证。
 
 这些只在 evidence 指引里点名出现；写成 ini 键会得到 unknown-key 警告。
 零字节文件本身就是"你得知道它存在才能设"的使用门槛，保留。

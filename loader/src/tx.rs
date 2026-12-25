@@ -2007,6 +2007,21 @@ pub fn run_transaction(
         let flr_expect_unlock = payload_mode && booter_ok;
         tb::flr_phase(gpu, assets.family, flr_expect_unlock)?;
         info!("POST-FLR: verified{}", if flr_expect_unlock { " (selectors survive AON)" } else { "" });
+        if assets.tpc_edit.is_some() && !family_is_turing(assets.family) {
+            let g0 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0c38);
+            let g1 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0c3c);
+            let g2 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0c40);
+            let ctrl0 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0838);
+            let ctrl1 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_083c);
+            let opt0 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0760);
+            let opt1 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0764);
+            let d0_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00d0);
+            let dc_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00dc);
+            let e0_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00e0);
+            info!(
+                "POST-FLR: TPC STATUS GPC0={g0:#010x} GPC1={g1:#010x} GPC2={g2:#010x} CTRL0={ctrl0:#x} CTRL1={ctrl1:#x} OPT0={opt0:#x} OPT1={opt1:#x} OPTB_D0={d0_plm:#010x} OPTB_DC={dc_plm:#010x} OPTB_E0={e0_plm:#010x} (Ada lock-back survival readback: STATUS low bits set = TPC disabled; CTRL/OPT show which payload write survived FLR)"
+            );
+        }
         if payload_mode && booter_ok && tx_relock {
             // GA10x/Ada arm of \tx-relock.txt: close the gate AFTER the FLR
             // verdict so the unbenched read-gating question (do SS reads

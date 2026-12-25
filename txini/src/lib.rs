@@ -531,18 +531,20 @@ pub enum AcpiTier {
 ///   `_EJ*` explicit-eject roots are preserved); developers can pin an
 ///   explicit caller NameSeg list with `acpi_patch_method =
 ///   arm_seg:_OSC,VDOF,...` or the separate `arm_seg = ...` key.
-/// - `ArmSegPr3`: `ArmSeg` plus the L1.5 standard power-contract gate
-///   (`arm_seg+pr3` / `arm_seg+pr3:<list>`): rewrite every rule-a
-///   PowerResource target's `_PR0.._PR3` list that references the
-///   resource from `Return(Package(1){res})` to `Return(Package(0))` so
-///   ACPI-core power transitions do not invoke the resource `_OFF`
-///   implicitly, while the explicit `_EJ*` path stays live.
+/// - `Guard`: L2 public-body gate + static explicit-path allowlist
+///   (`guard`; legacy config value `arm_seg+pr3` is accepted as a
+///   compatibility alias): public target bodies become `Return(0)+NoOp`
+///   while `_PR0.._PR3` and `_ON` stay factory-intact; targets crossed by
+///   the GPU-anchored `_EJ*` explicit-eject closure get private copies of
+///   their original bodies appended to a copied host SSDT, and only the
+///   explicit closure's call sites are redirected to those copies. No
+///   runtime token, no `_PRx` rewrite, no caller list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AcpiPatchMethod {
     #[default]
     FullNop,
     ArmSeg,
-    ArmSegPr3,
+    Guard,
 }
 
 /// Stage B reallocation policy (`rebar_realloc = <mode>`, ini-only):
@@ -1362,20 +1364,21 @@ pub fn resolve(
                         r.acpi_patch_method = AcpiPatchMethod::FullNop;
                     } else if v == "arm_seg" {
                         r.acpi_patch_method = AcpiPatchMethod::ArmSeg;
-                    } else if v == "arm_seg+pr3" {
-                        r.acpi_patch_method = AcpiPatchMethod::ArmSegPr3;
-                    } else if let Some(list) = v.strip_prefix("arm_seg+pr3:") {
-                        inline_arm_seg_seen = true;
-                        r.acpi_patch_method = AcpiPatchMethod::ArmSegPr3;
-                        if arm_seg_key_seen {
-                            errs.push(format!(
-                                "{INI_PATH} line {}: caller list given both inline (arm_seg+pr3:<list>) and via the separate 'arm_seg' key - keep one",
-                                e.line
-                            ));
-                        }
-                        if let Some(segs) = parse_arm_seg_list(list, e.line, &mut errs) {
-                            r.arm_seg = segs;
-                        }
+                    } else if v == "guard" || v == "arm_seg+pr3" {
+                        // arm_seg+pr3 is the frozen compatibility spelling
+                        // from rc3/rc4; its broken _PRx rewrite is gone and
+                        // the value now selects the L2 guard implementation.
+                        r.acpi_patch_method = AcpiPatchMethod::Guard;
+                    } else if v.starts_with("arm_seg+pr3:") {
+                        errs.push(format!(
+                            "{INI_PATH} line {}: 'arm_seg+pr3:<list>' is removed (the L1.5 _PRx gate was replaced by the L2 guard); use 'arm_seg:<list>' or plain 'guard'",
+                            e.line
+                        ));
+                    } else if v.starts_with("guard:") {
+                        errs.push(format!(
+                            "{INI_PATH} line {}: 'guard' takes no caller list (it is a public-body gate plus static explicit-path allowlist); use plain 'guard' or 'arm_seg:<list>'",
+                            e.line
+                        ));
                     } else if let Some(list) = v.strip_prefix("arm_seg:") {
                         inline_arm_seg_seen = true;
                         r.acpi_patch_method = AcpiPatchMethod::ArmSeg;
@@ -1390,7 +1393,7 @@ pub fn resolve(
                         }
                     } else {
                         errs.push(format!(
-                            "{INI_PATH} line {}: acpi_patch_method wants 'full_nop', 'arm_seg', 'arm_seg+pr3', or '<arm_seg|arm_seg+pr3>:<SEG>[,<SEG>...]', got '{v}'",
+                            "{INI_PATH} line {}: acpi_patch_method wants 'full_nop', 'arm_seg', 'guard' (legacy alias 'arm_seg+pr3'), or 'arm_seg:<SEG>[,<SEG>...]', got '{v}'",
                             e.line
                         ));
                     }
@@ -1520,10 +1523,14 @@ pub fn resolve(
     }
     if arm_seg_key_seen
         && method_key_seen
-        && r.acpi_patch_method == AcpiPatchMethod::FullNop
+        && matches!(
+            r.acpi_patch_method,
+            AcpiPatchMethod::FullNop | AcpiPatchMethod::Guard
+        )
     {
         errs.push(format!(
-            "{INI_PATH}: 'arm_seg' conflicts with acpi_patch_method = full_nop - remove arm_seg or set acpi_patch_method = arm_seg (or arm_seg+pr3)"
+            "{INI_PATH}: 'arm_seg' conflicts with acpi_patch_method = {:?} - 'guard' takes no caller list; remove arm_seg or use acpi_patch_method = arm_seg",
+            r.acpi_patch_method
         ));
     }
     if (method_key_seen || arm_seg_key_seen)
@@ -2052,16 +2059,18 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSeg);
         assert_eq!(r.arm_seg, ["_PS3"]);
 
-        // L1.5 power-contract gate: arm_seg+pr3 with auto or pinned list.
-        let r = resolve_ok("acpi_patch_method = arm_seg+pr3");
-        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSegPr3);
+        // L2 guard: new spelling and frozen legacy arm_seg+pr3 alias
+        // both select Guard (no caller list, no _PRx rewrite).
+        let r = resolve_ok("acpi_patch_method = guard");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::Guard);
         assert!(r.arm_seg.is_empty());
-        let r = resolve_ok("acpi_patch_method = arm_seg+pr3:_PS3,VDOF");
-        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSegPr3);
-        assert_eq!(r.arm_seg, ["_PS3", "VDOF"]);
-        let r = resolve_ok("arm_seg = _PS3\nacpi_patch_method = arm_seg+pr3");
-        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::ArmSegPr3);
-        assert_eq!(r.arm_seg, ["_PS3"]);
+        let r = resolve_ok("acpi_patch_method = arm_seg+pr3");
+        assert_eq!(r.acpi_patch_method, AcpiPatchMethod::Guard);
+        assert!(r.arm_seg.is_empty());
+        assert!(!resolve_err("acpi_patch_method = guard:_PS3").is_empty());
+        assert!(!resolve_err("acpi_patch_method = arm_seg+pr3:_PS3,VDOF").is_empty());
+        assert!(!resolve_err("arm_seg = _PS3\nacpi_patch_method = guard").is_empty());
+        assert!(!resolve_err("arm_seg = _PS3\nacpi_patch_method = arm_seg+pr3").is_empty());
 
         // Refusals: bare/unknown method value, malformed list, duplicate
         // entry, conflicting full_nop + arm_seg, double list definition.
@@ -2074,10 +2083,8 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert!(!resolve_err("acpi_patch_method = arm_seg+pr3:").is_empty());
         assert!(!resolve_err("acpi_patch_method = arm_seg+pr3:OSC").is_empty());
         assert!(!resolve_err("acpi_patch_method = arm_seg+pr3:_OSC,").is_empty());
-        assert!(!resolve_err(
-            "acpi_patch_method = arm_seg+pr3:_OSC\narm_seg = VDOF"
-        )
-        .is_empty());
+        assert!(!resolve_err("acpi_patch_method = guard:").is_empty());
+        assert!(!resolve_err("acpi_patch_method = l2_guard").is_empty());
         assert!(!resolve_err("arm_seg = _OSC,_OSC").is_empty());
         assert!(!resolve_err("acpi_patch_method = full_nop\narm_seg = _OSC").is_empty());
         assert!(!resolve_err(
@@ -2153,7 +2160,7 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             "acpi_patch = scan\nacpi_patch_method = arm_seg+pr3\n",
             "acpi_patch = patch\nacpi_patch_method = full_nop\n",
             "acpi_patch = patch\narm_seg = _OSC\n",
-            "acpi_patch = patch\nacpi_patch_method = arm_seg+pr3:_PS3\n",
+            "acpi_patch = patch\nacpi_patch_method = guard\n",
         ] {
             let mut ws = StdVec::new();
             let es = entries(raw);
@@ -2169,7 +2176,7 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             "acpi_patch = d3\narm_seg = _OSC\n",
             "acpi_patch = d3\nacpi_patch_method = arm_seg+pr3\n",
             "acpi_patch = gc6\nacpi_patch_method = arm_seg\n",
-            "acpi_patch = gc6\nacpi_patch_method = arm_seg+pr3:_PS3\n",
+            "acpi_patch = gc6\nacpi_patch_method = guard\n",
         ] {
             let mut ws = StdVec::new();
             let es = entries(raw);

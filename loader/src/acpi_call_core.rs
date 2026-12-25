@@ -1414,39 +1414,34 @@ impl<'a> TableCallIndex<'a> {
         out
     }
 
-    /// Effective methods whose final NameSeg is `seg`, with resolved full
-    /// paths (non-method External shadows excluded). Used by the L1.5
-    /// `_PR0.._PR3` power-contract gate to locate candidate methods without
-    /// rebuilding the per-table index.
-    pub(crate) fn named_methods(&self, seg: &str) -> Result<Vec<(Vec<String>, &Method)>, String> {
-        let mut out: Vec<(Vec<String>, &Method)> = Vec::new();
-        for m in &self.methods {
-            let (_, _, segs) = split_name_str(&m.name);
-            if segs.last().map(String::as_str) != Some(seg) {
-                continue;
-            }
-            let path = method_full_path(self.t, m).map_err(String::from)?;
-            if is_shadowed(&path, &self.shadow) {
-                continue;
-            }
-            out.push((path, m));
-        }
-        Ok(out)
-    }
-
-    /// Resolve a NameString that appears inside method `m`'s body to its
-    /// canonical namespace path (relative to `m`'s enclosing scope, with
-    /// root/`^` prefixes). Used by the `_PR3` package element matcher.
-    pub(crate) fn resolve_name_in_method(
+    /// Resolve one canonical method path to its scanned Method header
+    /// (explicit-path private-copy planning). Returns Ok(None) when the
+    /// path has no definition in this table; multiple matching definitions
+    /// fail closed.
+    pub(crate) fn method_for_path(
         &self,
-        m: &Method,
-        name: &str,
-    ) -> Result<Vec<String>, &'static str> {
-        let (abs, parents, segs) = split_name_str(name);
-        if segs.is_empty() {
-            return Err("empty name");
+        path: &[String],
+    ) -> Result<Option<&Method>, String> {
+        let Some(last) = path.last() else {
+            return Ok(None);
+        };
+        let mut found: Option<&Method> = None;
+        for m in &self.methods {
+            if method_final_seg(m) != *last {
+                continue;
+            }
+            let p = method_full_path(self.t, m).map_err(String::from)?;
+            if p == path && !is_shadowed(&p, &self.shadow) {
+                if found.is_some() {
+                    return Err(format!(
+                        "ambiguous method definition for {}",
+                        path.join(".")
+                    ));
+                }
+                found = Some(m);
+            }
         }
-        definition_path(method_container_segs(self.t, m), abs, parents, &segs)
+        Ok(found)
     }
 
     pub(crate) fn method_call_scan_by_path(

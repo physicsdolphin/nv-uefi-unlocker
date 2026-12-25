@@ -2010,3 +2010,406 @@ fn tpc_edit_parse_accepts_tx_ini_style_values_and_empty_unlock_default() {
     assert_eq!(cfg.auto, Some(cf::TpcAutoUnlock::OffOnly));
     assert_eq!(cfg.unlock, [0, 0x10, 0, 0, 0, 0]);
 }
+
+// ---- Ada AD107 TPC lock-back core (fuse-shadow mirror extends to 0x82xxxx) --
+
+struct FakeAdaTpcEdit {
+    layout: cf::TpcDieLayout,
+    mmio: BTreeMap<u32, u32>,
+    cmd_polls: u32,
+    row0_zeroed: bool,
+    sense_zero_works: bool,
+    resense_readonly: bool,
+    wrote_wdata: bool,
+    wrote_cmd_write: bool,
+    writes: Vec<(u32, u32)>,
+}
+
+impl FakeAdaTpcEdit {
+    const SECURITY_SHADOWS: [u32; 7] = [
+        0x0082_0410,
+        0x0082_0434,
+        0x0082_063c,
+        0x0082_0640,
+        0x0082_0644,
+        0x0082_06fc,
+        0x0082_074c,
+    ];
+    const RESTING_ADDR: u32 = 0x033f;
+    const ROW0: u32 = 0x24d5_5e87;
+
+    fn new() -> Self {
+        let layout = cf::tpc_die_layout(0x1970_00a1).expect("AD107 layout");
+        let mut mmio = BTreeMap::new();
+        mmio.insert(0, 0x1970_00a1);
+        for gate in cf::ADA_TPC_GATES {
+            mmio.insert(gate.addr, 0xffff_ffff);
+        }
+        // Stock-open controller PLMs (not required gates; logged by loader).
+        mmio.insert(0x0082_00f8, 0xffff_ffff);
+        mmio.insert(0x0082_00fc, 0xffff_ffff);
+        mmio.insert(cf::ADA_FUSE_CTRL, cf::FUSE_CTRL_STATE_IDLE);
+        mmio.insert(cf::ADA_FUSE_ADDR, Self::RESTING_ADDR);
+        mmio.insert(cf::ADA_FUSE_DATA, 0);
+        mmio.insert(cf::ADA_FUSE_WDATA, 0);
+        mmio.insert(cf::ADA_FUSE_FUSETIME_RD1, 0x0003_0303);
+        mmio.insert(cf::ADA_FUSE_FUSETIME_RD2, 0x0000_001e);
+        mmio.insert(cf::ADA_FUSE_PRIV2INTFC, 0);
+        mmio.insert(cf::ADA_FUSE_IFF_RECORD, 0x033f_02ff);
+        mmio.insert(cf::ADA_FUSE_CRC_STATUS, 0x0000_4555);
+        mmio.insert(cf::ADA_FUSE_ENABLE_FUSE_PROG_STATUS, 1);
+        mmio.insert(cf::ADA_FUSE_DISABLE_SW_OVERRIDE_STATUS, 1);
+        mmio.insert(cf::ADA_FUSE_OPT_DEBUG_FEAT_SW_OVR_EN, 0);
+        mmio.insert(cf::ADA_FUSE_OPT_FEATURE_FUSES_OVERRIDE_DISABLE, 0);
+        mmio.insert(cf::ADA_FUSE_OPT_SECURE_WDATA_WR_SECURE, 1);
+        mmio.insert(cf::ADA_FUSE_OPT_SECURE_CTRL_WR_SECURE, 0);
+        mmio.insert(cf::ADA_FUSE_OPT_SECURE_DEBUGCTRL_WR_SECURE, 0);
+        mmio.insert(cf::ADA_FUSE_OPT_DEBUG_SW_OVR_EN, 0);
+        mmio.insert(cf::ADA_FUSE_OPT_SECURE_RESENSE_DISABLE, 1);
+        mmio.insert(cf::ADA_FUSE_EN_SW_OVERRIDE, 1);
+        mmio.insert(cf::ADA_FUSE_DEBUGCTRL, 0x0040_0000);
+        mmio.insert(cf::ADA_FUSE_STATUS_OPT_GPC, 0xff8);
+        for off in Self::SECURITY_SHADOWS {
+            mmio.insert(off, 1);
+        }
+        mmio.insert(cf::ADA_FUSE_OPT_PRIVKEY_ACC_DIS, 4);
+        mmio.insert(cf::ADA_FUSE_OPT_SFK_ACC_DIS, 1);
+        mmio.insert(cf::SEC2_SCP_CTL_STAT, 0x0000_0002);
+        mmio.insert(cf::GSP_SCP_CTL_STAT, 0x0000_0002);
+        for gpc in 0..layout.gpcs {
+            let (opt, def, cp, ctrl, status) = cf::tpc_edit_regs_for(layout, gpc);
+            mmio.insert(opt, 0);
+            mmio.insert(def, 0);
+            mmio.insert(cp, 0);
+            mmio.insert(ctrl, 0);
+            // AD107 reports the 4-TPC sentinel bits [5:4] in every GPC.
+            mmio.insert(status, 0x30);
+        }
+        Self {
+            layout,
+            mmio,
+            cmd_polls: 0,
+            row0_zeroed: false,
+            sense_zero_works: true,
+            resense_readonly: false,
+            wrote_wdata: false,
+            wrote_cmd_write: false,
+            writes: Vec::new(),
+        }
+    }
+
+    fn refresh_status(&mut self, gpc: usize) {
+        let (opt, def, cp, ctrl, status) = cf::tpc_edit_regs_for(self.layout, gpc);
+        let wmask = self.layout.width_mask();
+        let o = *self.mmio.get(&opt).unwrap_or(&0);
+        let c = *self.mmio.get(&ctrl).unwrap_or(&0);
+        let d = *self.mmio.get(&def).unwrap_or(&0);
+        let p = *self.mmio.get(&cp).unwrap_or(&0);
+        let low = (o | c | d | p) & wmask;
+        self.mmio.insert(status, (0x30 & !wmask) | low);
+    }
+
+    /// Model the six-write SEC2 payload's heavy-secure writes before the
+    /// verify-only host stage: OPT_TPC_GPC0_DISABLE=opt0, CTRL_OPT GPC0/1.
+    fn apply_payload_lock(&mut self, opt0: u32, ctrl0: u32, ctrl1: u32) {
+        self.mmio.insert(cf::ADA_TPC_OPT_DISABLE_BASE, opt0);
+        self.mmio.insert(cf::ADA_TPC_CTRL_OPT_BASE, ctrl0);
+        self.mmio.insert(cf::ADA_TPC_CTRL_OPT_BASE + 4, ctrl1);
+        self.refresh_status(0);
+        self.refresh_status(1);
+    }
+
+    fn read(&mut self, offset: u32) -> u32 {
+        if offset == cf::ADA_FUSE_CTRL && self.cmd_polls > 0 {
+            self.cmd_polls -= 1;
+            if self.cmd_polls == 0 {
+                self.mmio.insert(cf::ADA_FUSE_CTRL, cf::FUSE_CTRL_STATE_IDLE);
+            }
+        }
+        *self.mmio.get(&offset).unwrap_or(&0)
+    }
+
+    fn write(&mut self, offset: u32, value: u32) {
+        self.writes.push((offset, value));
+        if offset == cf::ADA_FUSE_WDATA {
+            self.wrote_wdata = true;
+        }
+        if offset == cf::ADA_FUSE_CTRL && (value & cf::FUSE_CTRL_CMD_MASK) == FUSE_CTRL_CMD_WRITE {
+            self.wrote_cmd_write = true;
+        }
+        if offset == cf::ADA_FUSE_CTRL {
+            if value == 0 {
+                self.cmd_polls = 0;
+                self.mmio.insert(offset, cf::FUSE_CTRL_STATE_IDLE);
+                return;
+            }
+            if value == cf::ADA_FUSE_CMD_READ {
+                let addr = *self.mmio.get(&cf::ADA_FUSE_ADDR).unwrap_or(&0);
+                let dbg = *self.mmio.get(&cf::ADA_FUSE_DEBUGCTRL).unwrap_or(&0);
+                let data = if dbg & cf::FUSE_DEBUGCTRL_SENSE_ZERO != 0 {
+                    0
+                } else if addr == 0 {
+                    Self::ROW0
+                } else {
+                    0x4000_0000 ^ addr
+                };
+                self.mmio.insert(cf::ADA_FUSE_DATA, data);
+                self.cmd_polls = 8;
+                self.mmio.insert(offset, 0x0001_0001);
+                return;
+            }
+            if value == cf::FUSE_CTRL_CMD_SENSE_CTRL {
+                let dbg = *self.mmio.get(&cf::ADA_FUSE_DEBUGCTRL).unwrap_or(&0);
+                if self.sense_zero_works && dbg & cf::FUSE_DEBUGCTRL_SENSE_ZERO != 0 {
+                    for off in Self::SECURITY_SHADOWS {
+                        self.mmio.insert(off, 0);
+                    }
+                    self.mmio.insert(cf::ADA_FUSE_OPT_PRIVKEY_ACC_DIS, 0);
+                    self.mmio.insert(cf::ADA_FUSE_OPT_SFK_ACC_DIS, 0);
+                    self.mmio.insert(cf::ADA_FUSE_OPT_SECURE_RESENSE_DISABLE, 0);
+                    self.mmio
+                        .insert(cf::ADA_FUSE_DISABLE_SW_OVERRIDE_STATUS, 0);
+                    self.row0_zeroed = true;
+                    self.mmio
+                        .insert(cf::SEC2_SCP_CTL_STAT, cf::SCP_CTL_STAT_DEBUG_MODE | 2);
+                    self.mmio
+                        .insert(cf::GSP_SCP_CTL_STAT, cf::SCP_CTL_STAT_DEBUG_MODE | 2);
+                }
+                self.cmd_polls = 8;
+                self.mmio.insert(offset, 0x0001_0003);
+                return;
+            }
+        }
+        // Before the Row-0/1 sense (DSOV=1) a read-only resense shadow drops
+        // the probe's write-0; after the sense the override is live, so the
+        // loader's restore-to-1 is accepted.
+        if offset == cf::ADA_FUSE_OPT_SECURE_RESENSE_DISABLE
+            && self.resense_readonly
+            && value == 0
+        {
+            return;
+        }
+        if self.row0_zeroed
+            && matches!(
+                offset,
+                cf::ADA_FUSE_OPT_PRIVKEY_ACC_DIS | cf::ADA_FUSE_OPT_SFK_ACC_DIS
+            )
+        {
+            return;
+        }
+        let mut edited_gpc = None;
+        for gpc in 0..self.layout.gpcs {
+            let (opt, def, cp, ctrl, _) = cf::tpc_edit_regs_for(self.layout, gpc);
+            if offset == opt || offset == ctrl || offset == def || offset == cp {
+                edited_gpc = Some(gpc);
+            }
+        }
+        // DSOV=1 (no successful Row-0/1 sense) silently drops the TPC shadow
+        // writes on silicon; model that so a failed sense cannot look green.
+        if edited_gpc.is_some() && !self.row0_zeroed {
+            return;
+        }
+        self.mmio.insert(offset, value);
+        if let Some(gpc) = edited_gpc {
+            self.refresh_status(gpc);
+        }
+        if self.mmio.get(&cf::ADA_FUSE_OPT_PRIV_SEC_EN).copied() == Some(1)
+            && self.mmio.get(&cf::ADA_FUSE_OPT_GSP_DEBUG_DIS).copied() == Some(1)
+        {
+            self.mmio.insert(cf::SEC2_SCP_CTL_STAT, 0x0000_0002);
+            self.mmio.insert(cf::GSP_SCP_CTL_STAT, 0x0000_0002);
+        }
+    }
+}
+
+impl cf::MmioIo for FakeAdaTpcEdit {
+    fn read32(&mut self, offset: u32) -> u32 {
+        self.read(offset)
+    }
+    fn write32(&mut self, offset: u32, value: u32) {
+        self.write(offset, value);
+    }
+}
+
+impl cf::CmpIo for FakeAdaTpcEdit {
+    fn config_read(&mut self, _target: cf::PciTarget, _offset: u8) -> u32 {
+        u32::MAX
+    }
+    fn config_write16(&mut self, _target: cf::PciTarget, _offset: u8, _value: u16) -> bool {
+        false
+    }
+    fn delay_us(&mut self, _microseconds: u32) {}
+}
+
+fn run_tpc_edit_ada(hw: &mut FakeAdaTpcEdit, config: cf::TpcEditConfig) -> cf::TpcEditReport {
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    cf::run_tpc_edit(hw, &mut shadows, cf::TpcEditOptions { config })
+}
+
+#[test]
+fn tpc_edit_ad107_accepts_payload_applied_ctrl_lock_verify_only() {
+    let mut hw = FakeAdaTpcEdit::new();
+    assert_eq!(cf::FUSE_SHADOW_COUNT, 960);
+    assert_eq!(
+        cf::tpc_edit_regs_for(hw.layout, 0),
+        (
+            cf::ADA_TPC_OPT_DISABLE_BASE,
+            cf::ADA_TPC_DEFECTIVE[0],
+            cf::ADA_TPC_DISABLE_CP[0],
+            cf::ADA_TPC_CTRL_OPT_BASE,
+            cf::ADA_TPC_STATUS_OPT_BASE,
+        )
+    );
+    // Round-5 payload shape: GPC0 gets both OPT and CTRL bits, GPC1 gets
+    // the CTRL_OPT bit. STATUS mirrors the OR of both planes.
+    hw.apply_payload_lock(0x4, 0x4, 0x4);
+    let cfg = cf::parse_tpc_edit_config(None, Some(b"GPC0.TPC2,GPC1.TPC2")).unwrap();
+    let report = run_tpc_edit_ada(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.die_name, "AD107");
+    assert_eq!(report.gpcs, 3);
+    assert_eq!(report.width, 4);
+    assert_eq!(report.resolved_unlock, [0, 0, 0, 0, 0, 0]);
+    assert_eq!(report.resolved_lock, [0x4, 0x4, 0, 0, 0, 0]);
+    assert_eq!(report.status_before, [0x34, 0x34, 0x30, 0, 0, 0]);
+    assert_eq!(report.status_after, [0x34, 0x34, 0x30, 0, 0, 0]);
+    assert_eq!(report.opt_before, [0x4, 0, 0, 0, 0, 0]);
+    assert_eq!(report.ctrl_before, [0x4, 0x4, 0, 0, 0, 0]);
+    assert_eq!(report.active_tpcs_before, 10);
+    assert_eq!(report.active_tpcs_after, 10);
+    assert_eq!(report.active_sms_before, 20);
+    assert_eq!(report.active_sms_after, 20);
+    assert!(!report.changed);
+    assert!(report.ada_payload_lock);
+    assert_eq!(report.en_sw, 1);
+    assert_eq!(report.wdata, 0);
+    assert_eq!(report.priv_sec_en, 1);
+    assert_eq!(report.gsp_dbg_dis, 1);
+    assert_eq!(report.dis_sw_override, 1);
+    assert_eq!(report.ada_resense_disable, 1);
+    assert_eq!(report.ada_fuse_ctrl, cf::FUSE_CTRL_STATE_IDLE);
+    assert_eq!(report.ada_debugctrl, 0x0040_0000);
+    assert!(!report.ada_probe.ran);
+    assert!(hw.writes.is_empty()); // verify-only: zero host writes
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+    assert_eq!(hw.mmio.get(&cf::ADA_FUSE_CTRL), Some(&cf::FUSE_CTRL_STATE_IDLE));
+    assert_eq!(hw.mmio.get(&cf::ADA_FUSE_DEBUGCTRL), Some(&0x0040_0000));
+    let gate_addrs: Vec<u32> = cf::ADA_TPC_GATES.iter().map(|g| g.addr).collect();
+    assert_eq!(gate_addrs, vec![0x0082_3804]);
+    for gate in cf::ADA_TPC_GATES {
+        assert_eq!(hw.mmio.get(&gate.addr), Some(&0xffff_ffff));
+        assert!(hw.writes.iter().all(|&(a, _)| a != gate.addr));
+    }
+}
+
+#[test]
+fn tpc_edit_ad107_accepts_ctrl_only_payload_write() {
+    let mut hw = FakeAdaTpcEdit::new();
+    // Without the OPT A/B write, the CTRL_OPT plane alone must satisfy the
+    // proof and mirror into STATUS for both GPCs.
+    hw.apply_payload_lock(0, 0x4, 0x4);
+    let cfg = cf::parse_tpc_edit_config(None, Some(b"GPC0.TPC2,GPC1.TPC2")).unwrap();
+    let report = run_tpc_edit_ada(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.status_before, [0x34, 0x34, 0x30, 0, 0, 0]);
+    assert_eq!(report.opt_before, [0, 0, 0, 0, 0, 0]);
+    assert_eq!(report.ctrl_before, [0x4, 0x4, 0, 0, 0, 0]);
+    assert!(report.ada_payload_lock);
+    assert!(hw.writes.is_empty());
+}
+
+#[test]
+fn tpc_edit_ad107_reads_resense_disable_probe_without_gating() {
+    // Round-6 payload adds a heavy-secure 0x821058=0 write in place of the
+    // inert OPT A/B probe. The host stage only reads it back: a 0 or 1 must
+    // neither satisfy nor fail the TPC lock proof, and no host writes occur.
+    let mut hw = FakeAdaTpcEdit::new();
+    hw.apply_payload_lock(0, 0x4, 0x4);
+    hw.mmio.insert(cf::ADA_FUSE_OPT_SECURE_RESENSE_DISABLE, 0);
+    let cfg = cf::parse_tpc_edit_config(None, Some(b"GPC0.TPC2,GPC1.TPC2")).unwrap();
+    let report = run_tpc_edit_ada(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert!(report.ada_payload_lock);
+    assert_eq!(report.ada_resense_disable, 0);
+    assert_eq!(report.ada_fuse_ctrl, cf::FUSE_CTRL_STATE_IDLE);
+    assert_eq!(report.ada_debugctrl, 0x0040_0000);
+    assert!(hw.writes.is_empty());
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_ad107_rejects_partial_or_unproven_payload_lock() {
+    // GPC1 never got the payload write: STATUS stays 0x30 and the host stage
+    // must report AdaPayloadNotApplied without attempting a sense or write.
+    let mut hw = FakeAdaTpcEdit::new();
+    hw.apply_payload_lock(0x4, 0x4, 0);
+    let cfg = cf::parse_tpc_edit_config(None, Some(b"GPC0.TPC2,GPC1.TPC2")).unwrap();
+    let report = run_tpc_edit_ada(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::AdaPayloadNotApplied));
+    assert_eq!(report.status_before, [0x34, 0x30, 0x30, 0, 0, 0]);
+    assert_eq!(report.status_after, [0x34, 0x30, 0x30, 0, 0, 0]);
+    assert_eq!(report.active_tpcs_after, 11);
+    assert!(report.changed);
+    assert!(!report.ada_payload_lock);
+    assert!(!report.ada_probe.ran);
+    assert!(hw.writes.is_empty());
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+
+    // STATUS mirror set but neither CTRL nor OPT carries the lock bit: not
+    // accepted as payload proof (readback is the only verdict).
+    let mut hw = FakeAdaTpcEdit::new();
+    hw.mmio.insert(cf::ADA_TPC_STATUS_OPT_BASE, 0x34);
+    hw.mmio.insert(cf::ADA_TPC_STATUS_OPT_BASE + 4, 0x34);
+    let cfg = cf::parse_tpc_edit_config(None, Some(b"GPC0.TPC2,GPC1.TPC2")).unwrap();
+    let report = run_tpc_edit_ada(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::AdaPayloadNotApplied));
+    assert!(hw.writes.is_empty());
+}
+
+#[test]
+fn tpc_edit_ad107_zero_sense_noop_does_not_green_targets() {
+    // Historical round-4 failure mode: DSOV=1 drops host target writes and
+    // CMD_SENSE_CTRL is a no-op. The verify-only Ada stage must not write at
+    // all and must refuse the missing payload lock.
+    let mut hw = FakeAdaTpcEdit::new();
+    hw.sense_zero_works = false;
+    let cfg = cf::parse_tpc_edit_config(None, Some(b"GPC0.TPC2,GPC1.TPC2")).unwrap();
+    let report = run_tpc_edit_ada(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::AdaPayloadNotApplied));
+    assert_eq!(report.dis_sw_override, 1);
+    assert_eq!(report.status_after, [0x30, 0x30, 0x30, 0, 0, 0]);
+    assert_eq!(report.active_tpcs_after, 12);
+    assert_eq!(hw.mmio.get(&cf::ADA_TPC_OPT_DISABLE_BASE), Some(&0));
+    assert_eq!(hw.mmio.get(&cf::ADA_TPC_CTRL_OPT_BASE), Some(&0));
+    assert_eq!(hw.mmio.get(&cf::ADA_FUSE_CTRL), Some(&cf::FUSE_CTRL_STATE_IDLE));
+    assert!(hw.writes.is_empty());
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_ad107_refuses_unlock_and_closed_gates_zero_write() {
+    let mut hw = FakeAdaTpcEdit::new();
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit_ada(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::UnlockUnsupported));
+    assert!(hw.writes.is_empty());
+
+    let cfg = cf::parse_tpc_edit_config(None, Some(b"GPC0.TPC2")).unwrap();
+    for gate in cf::ADA_TPC_GATES {
+        let mut hw = FakeAdaTpcEdit::new();
+        hw.mmio.insert(gate.addr, 0xffff_ff8f); // required PLM stock-closed
+        let report = run_tpc_edit_ada(&mut hw, cfg);
+        assert_eq!(
+            report.result,
+            Err(cf::TpcEditError::Preflight),
+            "gate {} {:#x}",
+            gate.name,
+            gate.addr
+        );
+        assert!(hw.writes.is_empty(), "gate {} {:#x}", gate.name, gate.addr);
+    }
+}

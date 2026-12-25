@@ -24,8 +24,8 @@ falcgen 是一个**离线研究工具**（Rust，脱离根 workspace 的独立 c
 
 | die | 命令 | SHA-256 | 对照物 |
 |---|---|---|---|
-| TU102（历史 `--gate ss`） | `synth --writes 0x409650=0xffffffff,0x1fa828=0` | `b0ec9029…` | 本地再生成（pinned 包 / `build_pinned_tu102_ss`） |
-| TU102（20 系默认全门） | `preset_tu10x_default()`（12 写，见 §4.2） | `91065d95…` | `v67-tu10x-four-plm.bin`（loader 默认 pin） |
+| TU102（历史 `--gate ss`） | `synth --writes 0x409650=0xffffffff,0x1fa828=0` | `b0ec9029…` | 本地再生成（pinned 包 / `build_pinned_tu102_ss`；制盘 `ss` 选项） |
+| TU102（20 系默认全门） | `preset_tu10x_default()`（12 写，见 §4.2） | `91065d95…` | `v67-tu10x-four-plm.bin`（loader 默认 pin / 制盘 `all-gates` 默认） |
 | GA102 | `synth --family ga102 --writes 0x823804=0xffffffff` | `2a0aa1f8…` | `assets/out/v67-ga102.bin` |
 | AD102 | `synth --family ad102 --writes 0x1fa7cc=…,0x9a0148=…,0x1fa7c4=…,0x823804=…` | `44c36b2d…` | `assets/out/v67-ad102-four-plm.bin` |
 
@@ -432,8 +432,11 @@ falcgen synth [--family tu102|tu11x|ga102|ad102]
   `preset_tu10x_default()` 产出 12 写（`FEAT_PLM` + `SS0` + `SS1` +
   `DEBUGCTRL_PLM`/`XVE_B_PLM`/`XP3G_PLM0`/`FLOORSWEEP_PLM` + 3 个 PMGR PLM 门 +
   WPR2 HI/LO），SHA-256 `91065d95…`，作为 loader 的 20 系默认
-  `v67-tu10x-four-plm.bin`。旧 `--gate ss`（`b0ec9029…`）保留为历史金标与
-  `build_pinned_tu102_ss` 对照。
+  `v67-tu10x-four-plm.bin`（制盘 `-Tu10xPayload all-gates` 默认）。旧
+  `--gate ss`（`b0ec9029…`，FNV-1a32 `0xeaaacf5a`）保留为历史金标、
+  `build_pinned_tu102_ss` 对照与制盘 `ss` 保守选项；`assets generate-tu10x
+  --golden all-gates|ss` 可输出任一金标，但 `tpc_unlock`/`tpc_lock` 需要
+  `all-gates`。
 - `--gate bar1 --bar1-size <GiB>`：AD102 BAR1 构造（仅 ad102）。尺寸走
   **2^n 尺寸表**（64MiB<<i：TU106 0x02=256MiB、AD102 0x9=32GiB、0xa=64GiB 三点
   交叉验证；CYA=(index-4)<<3 两点拟合）。**只有 64G 有实证**（marker 0x67b00004

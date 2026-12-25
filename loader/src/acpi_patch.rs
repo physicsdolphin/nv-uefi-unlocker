@@ -62,6 +62,10 @@ use crate::acpi_dump::{
 use crate::acpi_patch_core::{self as pc, ArmMode};
 #[cfg(feature = "tx")]
 use crate::acpi_patch_core::{Desc, Edit, EditSpec, PatchError};
+#[cfg(feature = "tx")]
+use uefi::boot::{allocate_pages, free_pages, AllocateType};
+#[cfg(feature = "tx")]
+use uefi::mem::memory_map::MemoryType;
 use crate::acpi_scan_core::{classify_checked_buses, ScanError, TableScan};
 use crate::pci::FoundGpu;
 
@@ -78,6 +82,20 @@ struct Candidate {
     refused: Option<&'static str>,
     /// Table signature (best-effort; "????" for an unreadable tree node).
     sig: [u8; 4],
+    /// Address of the XSDT/RSDT entry that points at this candidate, or
+    /// None for the FACP DSDT fallback / malformed placeholders. L2 guard
+    /// host-table redirection uses this to repoint one SSDT entry.
+    #[allow(dead_code)] // read-only builds carry no XSDT repoint path
+    tree_entry: Option<usize>,
+}
+
+/// ACPI table-of-tables metadata validated by collect_candidates.
+#[cfg(feature = "tx")]
+#[derive(Clone, Copy)]
+struct AcpiTreeInfo {
+    ptr: *mut u8,
+    width: usize,
+    len: usize,
 }
 
 /// Q94A: candidate walk result including tree-level truncation (a partial
@@ -85,6 +103,8 @@ struct Candidate {
 struct CandidateWalk {
     cands: Vec<Candidate>,
     tree_truncated: bool,
+    #[cfg(feature = "tx")]
+    tree: Option<AcpiTreeInfo>,
 }
 
 /// Per-candidate scan metadata, in candidate (TABLE report) order.
@@ -313,6 +333,7 @@ fn run_scan(gpus: &[FoundGpu]) {
     let CandidateWalk {
         cands,
         tree_truncated,
+        ..
     } = walk;
     if !crate::ultrafast() {
         info!("ACPI-SCAN: {} candidate DSDT/SSDT table(s) walked", cands.len());
@@ -722,15 +743,8 @@ fn run_auto(
                 )
             }
         }
-        crate::acpi_auto_core::PatchMethod::ArmSegPr3 => {
-            if arm_seg.is_empty() {
-                String::from("method arm_seg+pr3 (auto call-graph ambient call-edge NoOp; _EJ* explicit path preserved; L1.5 _PR0.._PR3 PowerResource gate)")
-            } else {
-                format!(
-                    "method arm_seg+pr3 (explicit caller list {:?}; target call-edge NoOp; L1.5 _PR0.._PR3 PowerResource gate)",
-                    arm_seg
-                )
-            }
+        crate::acpi_auto_core::PatchMethod::Guard => {
+            String::from("method guard (L2 public target body Return(0)+NoOp; _PR0.._PR3/_ON factory-intact; explicit _EJ* roots redirected to private copies of target/intermediate path methods)")
         }
     };
     info!("ACPI-AUTO: tier armed ({mode_note}; {method_note}): descriptor-free same-boot scan + classify + patch (volatile, replay-per-boot)");
@@ -756,6 +770,7 @@ fn run_auto(
     let CandidateWalk {
         cands,
         tree_truncated,
+        tree,
     } = walk;
     if !crate::ultrafast() {
         info!("ACPI-AUTO: {} candidate DSDT/SSDT table(s) walked", cands.len());
@@ -891,6 +906,303 @@ fn run_auto(
         }
     }
 
+    // L2 guard helper injection: one SSDT is copied to ACPI reclaim
+    // memory with its own same-length edits plus the generated private
+    // helper Scope/Method terms appended; its XSDT entry is repointed
+    // last. The original host SSDT is never mutated; all other in-place
+    // edits remain in their original tables and use the same read-back /
+    // cross-table rollback discipline as the non-guard path.
+    if let Some(g) = &plan.guard {
+        if g.helper_aml.is_empty() || g.helpers.is_empty() {
+            info!("ACPI-AUTO: REFUSED: guard plan has no helper AML - zero table writes");
+            return;
+        }
+        if !crate::ultrafast() {
+            for h in &g.helpers {
+                info!(
+                    "ACPI-AUTO: GUARD HELPER \\{}.{} method \\{} body={} internal_redirects={}",
+                    h.scope_path.join("."),
+                    h.private_seg,
+                    h.method_path.join("."),
+                    h.body_len,
+                    h.internal_redirects
+                );
+            }
+        }
+        let Some(tree_info) = tree else {
+            info!("ACPI-AUTO: REFUSED: guard helper injection needs an ACPI table tree - zero table writes");
+            return;
+        };
+        if tree_info.width != 8 {
+            info!(
+                "ACPI-AUTO: REFUSED: guard helper injection requires XSDT (RSDT-only tree width={}) - zero table writes",
+                tree_info.width
+            );
+            return;
+        }
+        let tree_live = unsafe { tbl_slice(tree_info.ptr, tree_info.len) };
+        if tree_live.len() < pc::HDR || &tree_live[..4] != b"XSDT" {
+            info!("ACPI-AUTO: REFUSED: guard helper injection table tree is not a validated XSDT - zero table writes");
+            return;
+        }
+
+        // Pick the last scanned SSDT that lives in the XSDT (tree order
+        // is load order, so appended Scope terms can extend earlier
+        // scopes; the DSDT is normally reached through FACP, not XSDT).
+        let mut host: Option<(usize, usize, usize)> = None;
+        for (ti, &ci) in ss.scan_cand.iter().enumerate() {
+            let c = &cands[ci];
+            if c.refused.is_some() || c.sig != *b"SSDT" {
+                continue;
+            }
+            let Some(entry) = c.tree_entry else {
+                continue;
+            };
+            let base = tree_info.ptr as usize;
+            if entry < base {
+                continue;
+            }
+            let off = entry - base;
+            if off + 8 > tree_info.len {
+                continue;
+            }
+            host = Some((ti, ci, off));
+        }
+        let Some((host_ti, host_ci, entry_off)) = host else {
+            info!("ACPI-AUTO: REFUSED: guard helper injection found no XSDT-referenced SSDT host table - zero table writes");
+            return;
+        };
+        let hc = &cands[host_ci];
+        let old_entry =
+            unsafe { read_u64(tree_info.ptr.add(entry_off) as *const u8) };
+        if old_entry != hc.ptr as usize as u64 {
+            info!(
+                "ACPI-AUTO: REFUSED: XSDT entry @{entry_off:#x} points to {old_entry:#x}, not host SSDT {:#p} - zero table writes",
+                hc.ptr
+            );
+            return;
+        }
+        let host_old = unsafe { tbl_slice(hc.ptr, hc.len) };
+        let host_edits: &[Edit] = plan
+            .tables
+            .iter()
+            .find(|tp| tp.table == host_ti)
+            .map(|tp| tp.edits.as_slice())
+            .unwrap_or(&[]);
+        let new_host = match pc::build_appended_table(host_old, host_edits, &g.helper_aml) {
+            Ok(v) => v,
+            Err(e) => {
+                info!("ACPI-AUTO: REFUSED: host SSDT helper build failed: {e} - zero table writes");
+                return;
+            }
+        };
+        let pages = (new_host.len() + 4095) / 4096;
+        if pages == 0 {
+            info!("ACPI-AUTO: REFUSED: host SSDT copy length is zero - zero table writes");
+            return;
+        }
+        // Prefer below 4 GiB for maximum ACPI consumer compatibility;
+        // fall back to any page if firmware cannot satisfy MaxAddress.
+        let alloc = allocate_pages(
+            AllocateType::MaxAddress(0xFFFF_FFFF),
+            MemoryType::ACPI_RECLAIM,
+            pages,
+        )
+        .or_else(|_| {
+            allocate_pages(
+                AllocateType::AnyPages,
+                MemoryType::ACPI_RECLAIM,
+                pages,
+            )
+        });
+        let alloc = match alloc {
+            Ok(p) => p,
+            Err(e) => {
+                info!("ACPI-AUTO: REFUSED: ACPI_RECLAIM helper copy allocation ({pages} page(s)) failed: {e:?} - zero table writes");
+                return;
+            }
+        };
+        let new_ptr = alloc.as_ptr();
+        unsafe {
+            core::ptr::copy_nonoverlapping(new_host.as_ptr(), new_ptr, new_host.len());
+        }
+        let rb = unsafe { core::slice::from_raw_parts(new_ptr, new_host.len()) };
+        if rb != new_host.as_slice()
+            || !pc::checksum_ok(rb)
+            || rb.len() < pc::HDR
+            || &rb[..4] != b"SSDT"
+            || u32::from_le_bytes([rb[4], rb[5], rb[6], rb[7]]) as usize != rb.len()
+        {
+            unsafe {
+                let _ = free_pages(alloc, pages);
+            }
+            info!("ACPI-AUTO: FAIL host SSDT copy read-back verification failed - allocation freed, zero table writes");
+            return;
+        }
+        let host_ident = table_ident(&ss.scans[host_ti]);
+        let old_host_hash = hash_str(&pc::sha256_of(host_old));
+        let new_host_hash = hash_str(&pc::sha256_of(rb));
+        info!(
+            "ACPI-AUTO: PASS {host_ident} copied to ACPI_RECLAIM @{new_ptr:p} len {}->{} helper(s) {} sha256 {old_host_hash}->{new_host_hash}, {} host edit(s) + {} helper AML byte(s), verified by read-back",
+            host_old.len(),
+            new_host.len(),
+            g.helpers.len(),
+            host_edits.len(),
+            g.helper_aml.len()
+        );
+
+        let tree_edit = match pc::tree_entry_edit(
+            tree_live,
+            entry_off,
+            tree_info.width,
+            new_ptr as usize as u64,
+        ) {
+            Ok(e) => e,
+            Err(e) => {
+                unsafe {
+                    let _ = free_pages(alloc, pages);
+                }
+                info!("ACPI-AUTO: REFUSED: XSDT entry edit build failed: {e} - zero table writes");
+                return;
+            }
+        };
+        if let Err(e) = pc::verify_edits(tree_live, &[tree_edit]) {
+            unsafe {
+                let _ = free_pages(alloc, pages);
+            }
+            info!("ACPI-AUTO: REFUSED: XSDT entry pre-verify failed ({e:?}) - zero table writes");
+            return;
+        }
+        let tree_old_sha = pc::sha256_of(tree_live);
+        let tree_entry_idx = (entry_off - pc::HDR) / tree_info.width;
+
+        // Save in-place originals (host table is only modified in its copy).
+        let in_place: Vec<usize> = (0..plan.tables.len())
+            .filter(|&pi| plan.tables[pi].table != host_ti)
+            .collect();
+        let originals: Vec<[u8; 32]> = in_place
+            .iter()
+            .map(|&pi| {
+                let ti = plan.tables[pi].table;
+                let ci = ss.scan_cand[ti];
+                let c = &cands[ci];
+                pc::sha256_of(unsafe { tbl_slice(c.ptr, c.len) })
+            })
+            .collect();
+        let mut applied: Vec<usize> = Vec::new(); // indexes into in_place
+        for (k, &pi) in in_place.iter().enumerate() {
+            let tp = &plan.tables[pi];
+            let ti = tp.table;
+            let ci = ss.scan_cand[ti];
+            let c = &cands[ci];
+            let ident = table_ident(&ss.scans[ti]);
+            let old_sha = originals[k];
+            let old_hash = hash_str(&old_sha);
+            let sig: [u8; 4] = unsafe { core::ptr::read(c.ptr as *const [u8; 4]) };
+            pc::apply(unsafe { tbl_slice_mut(c.ptr, c.len) }, &tp.edits);
+            let live = unsafe { tbl_slice(c.ptr, c.len) };
+            if let Err(e) = pc::verify_applied(live, &sig, &tp.edits) {
+                let mut rb_ok = true;
+                pc::rollback(unsafe { tbl_slice_mut(c.ptr, c.len) }, &tp.edits);
+                let restored = unsafe { tbl_slice(c.ptr, c.len) };
+                if !pc::restore_matches_original(&old_sha, restored, &tp.edits) {
+                    rb_ok = false;
+                    info!(
+                        "ACPI-AUTO: rollback verify FAILED {ident}: restored full-table SHA does not match pre-apply original"
+                    );
+                }
+                for &ak in applied.iter().rev() {
+                    let ptp = &plan.tables[in_place[ak]];
+                    let pti = ptp.table;
+                    let pci = ss.scan_cand[pti];
+                    let pcnd = &cands[pci];
+                    pc::rollback(unsafe { tbl_slice_mut(pcnd.ptr, pcnd.len) }, &ptp.edits);
+                    let prest = unsafe { tbl_slice(pcnd.ptr, pcnd.len) };
+                    if !pc::restore_matches_original(&originals[ak], prest, &ptp.edits) {
+                        rb_ok = false;
+                        info!(
+                            "ACPI-AUTO: rollback verify FAILED table {pti}: restored full-table SHA does not match pre-apply original"
+                        );
+                    }
+                }
+                unsafe {
+                    let _ = free_pages(alloc, pages);
+                }
+                let n = applied.len() + 1;
+                if rb_ok {
+                    info!("ACPI-AUTO: FAIL {ident}: {e:?} read-back failed - rolled back all {n} in-place table(s) (rollback verified), host copy freed (XSDT untouched) - this boot is NOT patched");
+                } else {
+                    info!("ACPI-AUTO: FAIL {ident}: {e:?} read-back failed AND rollback did not verify - table state unknown; halting without chain-load");
+                    halt_unrecoverable("ACPI-AUTO guard rollback verification failed");
+                }
+                return;
+            }
+            applied.push(k);
+            let new_hash = hash_str(&pc::sha256_of(live));
+            info!(
+                "ACPI-AUTO: PASS {ident} sha256 {old_hash}->{new_hash}, {} edit(s), verified by read-back",
+                tp.edits.len()
+            );
+        }
+
+        // Commit point: repoint XSDT to the helper copy. Any read-back
+        // failure restores the tree and every in-place table.
+        pc::apply(
+            unsafe { tbl_slice_mut(tree_info.ptr, tree_info.len) },
+            &[tree_edit],
+        );
+        let tree_now = unsafe { tbl_slice(tree_info.ptr, tree_info.len) };
+        if let Err(e) = pc::verify_applied(tree_now, b"XSDT", &[tree_edit]) {
+            pc::rollback(
+                unsafe { tbl_slice_mut(tree_info.ptr, tree_info.len) },
+                &[tree_edit],
+            );
+            let restored_tree = unsafe { tbl_slice(tree_info.ptr, tree_info.len) };
+            let mut rb_ok = pc::restore_matches_original(
+                &tree_old_sha,
+                restored_tree,
+                &[tree_edit],
+            );
+            if !rb_ok {
+                info!("ACPI-AUTO: rollback verify FAILED XSDT: restored tree SHA does not match pre-apply original");
+            }
+            for &ak in applied.iter().rev() {
+                let ptp = &plan.tables[in_place[ak]];
+                let pti = ptp.table;
+                let pci = ss.scan_cand[pti];
+                let pcnd = &cands[pci];
+                pc::rollback(unsafe { tbl_slice_mut(pcnd.ptr, pcnd.len) }, &ptp.edits);
+                let prest = unsafe { tbl_slice(pcnd.ptr, pcnd.len) };
+                if !pc::restore_matches_original(&originals[ak], prest, &ptp.edits) {
+                    rb_ok = false;
+                    info!(
+                        "ACPI-AUTO: rollback verify FAILED table {pti}: restored full-table SHA does not match pre-apply original"
+                    );
+                }
+            }
+            if rb_ok {
+                unsafe {
+                    let _ = free_pages(alloc, pages);
+                }
+                info!("ACPI-AUTO: FAIL XSDT@{entry_off:#x}: {e:?} read-back failed - restored XSDT and rolled back all {} in-place table(s) (rollback verified), host copy freed - this boot is NOT patched", applied.len());
+            } else {
+                info!("ACPI-AUTO: FAIL XSDT@{entry_off:#x}: {e:?} read-back failed AND rollback did not verify - table state unknown; halting without chain-load");
+                halt_unrecoverable("ACPI-AUTO guard XSDT rollback verification failed");
+            }
+            return;
+        }
+        let new_tree_hash = hash_str(&pc::sha256_of(tree_now));
+        info!(
+            "ACPI-AUTO: PASS XSDT entry[{tree_entry_idx}] @{entry_off:#x} -> @{new_ptr:p}, sha256 {}->{new_tree_hash}, verified by read-back",
+            hash_str(&tree_old_sha),
+        );
+        info!(
+            "ACPI-AUTO: FINAL {} in-place table(s) + 1 host SSDT helper copy + 1 XSDT repoint patched and verified by read-back",
+            applied.len()
+        );
+        return;
+    }
+
     // Q71: save every table's full-table SHA before any write so rollback
     // verification compares the complete restored bytes, not only the
     // edited ranges + checksum.
@@ -985,6 +1297,7 @@ fn run_patch(descs: Vec<Desc>) {
     let CandidateWalk {
         cands,
         tree_truncated,
+        ..
     } = walk;
     if !crate::ultrafast() {
         info!("ACPI-PATCH: {} candidate DSDT/SSDT table(s) walked", cands.len());
@@ -1439,6 +1752,7 @@ fn collect_candidates() -> Option<CandidateWalk> {
                 len: 0,
                 refused: Some("pointer outside readable memory map"),
                 sig: *b"????",
+                tree_entry: None,
             });
             continue;
         }
@@ -1460,7 +1774,8 @@ fn collect_candidates() -> Option<CandidateWalk> {
             saw_dsdt = true;
         }
         let sig4 = [s[0], s[1], s[2], s[3]];
-        push_candidate(&mut out, t, sig4, &mem);
+        let entry_addr = unsafe { tree.add(36 + i * width) } as usize;
+        push_candidate(&mut out, t, sig4, &mem, Some(entry_addr));
     }
 
     if !saw_dsdt {
@@ -1480,11 +1795,12 @@ fn collect_candidates() -> Option<CandidateWalk> {
                         len: 0,
                         refused: Some("DSDT pointer outside readable memory map"),
                         sig: *b"DSDT",
+                        tree_entry: None,
                     });
                 } else {
                     let t = d as *mut u8;
                     if unsafe { tbl_slice(t, 4) } == b"DSDT" {
-                        push_candidate(&mut out, t, *b"DSDT", &mem);
+                        push_candidate(&mut out, t, *b"DSDT", &mem, None);
                     }
                 }
             }
@@ -1493,10 +1809,22 @@ fn collect_candidates() -> Option<CandidateWalk> {
     Some(CandidateWalk {
         cands: out,
         tree_truncated,
+        #[cfg(feature = "tx")]
+        tree: Some(AcpiTreeInfo {
+            ptr: tree as *mut u8,
+            width,
+            len,
+        }),
     })
 }
 
-fn push_candidate(out: &mut Vec<Candidate>, t: *mut u8, sig: [u8; 4], mem: &AcpiMemMap) {
+fn push_candidate(
+    out: &mut Vec<Candidate>,
+    t: *mut u8,
+    sig: [u8; 4],
+    mem: &AcpiMemMap,
+    tree_entry: Option<usize>,
+) {
     let (sig_s, _) = crate::acpi_patch_core::sanitize_meta_ascii(&sig);
     if !mem.ptr_ok(t as *const u8, 36) {
         info!(
@@ -1508,6 +1836,7 @@ fn push_candidate(out: &mut Vec<Candidate>, t: *mut u8, sig: [u8; 4], mem: &Acpi
             len: 0,
             refused: Some("pointer outside readable memory map"),
             sig,
+            tree_entry,
         });
         return;
     }
@@ -1522,6 +1851,7 @@ fn push_candidate(out: &mut Vec<Candidate>, t: *mut u8, sig: [u8; 4], mem: &Acpi
             len,
             refused: Some("table length outside 36..=MAX_TABLE"),
             sig,
+            tree_entry,
         });
         return;
     }
@@ -1535,6 +1865,7 @@ fn push_candidate(out: &mut Vec<Candidate>, t: *mut u8, sig: [u8; 4], mem: &Acpi
             len,
             refused: Some("table range outside readable memory map"),
             sig,
+            tree_entry,
         });
         return;
     }
@@ -1548,6 +1879,7 @@ fn push_candidate(out: &mut Vec<Candidate>, t: *mut u8, sig: [u8; 4], mem: &Acpi
             len,
             refused: Some("bad checksum"),
             sig,
+            tree_entry,
         });
         return;
     }
@@ -1556,5 +1888,6 @@ fn push_candidate(out: &mut Vec<Candidate>, t: *mut u8, sig: [u8; 4], mem: &Acpi
         len,
         refused: None,
         sig,
+        tree_entry,
     });
 }

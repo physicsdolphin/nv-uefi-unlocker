@@ -1089,7 +1089,17 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
         // SS0/SS1 selectors follow host-side from the open PLM (issue #6).
         return Ok(());
     }
-    if wprcfg != 0xffff_f0ff || wpr != 0xffff_ffff {
+    // Opt-in FEAT-only payload test (\tx-ada-feat-only.txt): the payload
+    // carries only the FEAT_OVR_PLM write (six-padded to the grammar's six
+    // slots); WPRCFG/WPR stay at their stock PLM values. The normal Ada
+    // verdict (WPRCFG/WPR readback) would reject it here; under this marker
+    // FEAT_PLM + marker remain required and the stock values are logged so
+    // the run answers whether the OS driver accepts the FEAT-only handoff.
+    if crate::tx::probe_file("\\tx-ada-feat-only.txt") {
+        info!(
+            "POST-BOOT: FEAT-ONLY arm present - WPRCFG/WPR stock readback accepted (wprcfg={wprcfg:#x} wpr={wpr:#x}); FEAT_PLM + marker verdict follows"
+        );
+    } else if wprcfg != 0xffff_f0ff || wpr != 0xffff_ffff {
         return Err(TxError::EIO);
     }
     // FBPA is observational: on every AD10x card tested (2705/2805/

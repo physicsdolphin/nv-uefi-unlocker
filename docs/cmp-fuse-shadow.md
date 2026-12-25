@@ -794,19 +794,41 @@ S3/S4）；③ 写入完成进入 Windows 后直接完成读回与 CUDA 校验�
 
 ## 11. 20 系默认全门 payload 与 TPC 解锁/锁回配置（2026-12-25）
 
-### 11.1 默认 payload 晋升
+### 11.1 默认与可选金标（TU10x）
 
 TU106 台架 24 SM 全流程验证通过（`STATUS/OPT/CTRL=[0x5,0x5,0x5]`，12 个活动 TPC
 = 24 SM，6 个主动屏蔽位与 0 个缺陷位，SS/PLM/ReBAR 全 PASS）后，**12 写全门载荷**
 （历史文件 `v67-tu10x-four-plm.bin`，SHA-256 `91065d95…`，FNV-1a32 `0xa3e49685`，
-fill `0x00000cbd`）成为 20 系（TU102/TU104/TU106/TU116/TU117）默认 payload：
+fill `0x00000cbd`）成为 20 系 `tu10x` 族（TU102/TU104/TU106）的默认 payload；
+TU116/TU117 属独立 `tu11x` route，仍用自有的 `v67-tu11x-four-plm.bin`。
+
+制盘仍允许选两套已钉金标之一（`release/make-usbroot.{ps1,sh}` 的
+`-Tu10xPayload all-gates|ss` / `--tu10x-payload all-gates|ss`）：
+
+- `all-gates`（默认）：12 写全门镜像 `91065d95…`，`tpc_unlock`/`tpc_lock` 与
+  `tx-tpc-probe.txt` 必需（8 扇 PLM 门全开，其中 TPC 阶段强校验 `FEAT_PLM`/
+  `DEBUGCTRL_PLM`/`FLOORSWEEP_PLM`）。
+- `ss`（保守选项）：历史 `--gate ss` 2 写镜像 `b0ec9029…`，FNV-1a32
+  `0xeaaacf5a`，只写 `FEAT_PLM=0xffffffff` + `WPR2_HI=0`；不打开额外 PLM 门，
+  由 host 写 SS0/SS1（loader shape B）。
+
+接线点：
 
 - `falcgen`：`TU10X_DEFAULT_SECONDARY_WRITES` / `preset_tu10x_default()` /
-  `synth_tu10x_default()`；`tests/goldens.rs` 钉死 SHA 与 12 写顺序。
+  `synth_tu10x_default()`；`tests/goldens.rs` 钉死两套金标的 SHA 与写链顺序。
 - `assets`：`V67_TU10X_PAYLOAD_SHA256` 指向 `91065d95…`，`build_pinned_tu102()`
   逐字节重建该镜像（159 个差异字）；旧 `--gate ss` 镜像 `b0ec9029…` 保留为
-  `V67_TU10X_SS_PAYLOAD_SHA256` 历史金标与 `build_pinned_tu102_ss()`。
-- `release/make-usbroot.{sh,ps1}` 与 loader `FNV_TU10X` 同步更新。
+  `V67_TU10X_SS_PAYLOAD_SHA256` 历史金标与 `build_pinned_tu102_ss()`；
+  `assets generate-tu10x [--golden all-gates|ss] [out.bin]` 输出所选镜像，
+  文件名仍为 `v67-tu10x-four-plm.bin`。
+- `release/make-usbroot.{sh,ps1}`：按所选金标生成并回读校验对应 pin，选择写入
+  `nvuu-stick.json` 的 `tu10x_payload` 字段；显式指定变体但构建族不含 `tu10x`
+  时报错。
+- loader：`FNV_TU10X=0xa3e49685` 与 `FNV_TU10X_SS=0xeaaacf5a` 双 pin，日志标明
+  匹配的是哪套金标；若 `tpc_unlock`/`tpc_lock`/`tx-tpc-probe.txt` 已武装而盘上
+  是 `ss` 旧金标，loader 在**任何 GPU 事务前**直接 `REFUSED` 并跳过该卡。
+- `cmp_gen3` 使用独立的 `v67-cmp40hx-gen3.bin`（`237cb5b0…`），不受该选项影响；
+  40 系 `ad102` 路径没有金标选项，保持原四写 `v67-ad102-four-plm.bin`。
 
 写链（执行顺序）：
 
@@ -843,9 +865,11 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   TU104 6×4、TU106 3×6、TU116 3×4、TU117 2×4）并从活体 `STATUS_OPT_TPC_GPC`
   读取分类；不依赖 `10de:1f07`，任意 Turing die 均可使用。旧 `\tx-tpc-probe.txt`
   仍保留为 1f07 门控的本地反向探针；新路径与它及 `cmp_gen3` 互斥。
-- **门控/依赖**：需要 `--features tx` 与 8 门默认 payload；预检要求
-  `FEAT_PLM`/`DEBUGCTRL_PLM`/`FLOORSWEEP_PLM`（及全局 8 门）open、
-  `FUSE_CTRL` IDLE/CMD=0、`DEBUGCTRL`/`EN_SW` 可读、`FUSE_WDATA=0`。
+- **门控/依赖**：需要 `--features tx` 与 `all-gates` 金标 payload（8 门全开；
+  `ss` 旧金标会被 loader 在 GPU 事务前拒绝）；预检要求
+  `FEAT_PLM`/`DEBUGCTRL_PLM`/`FLOORSWEEP_PLM` 三门 open（其余 5 门由 all-gates
+  金标保持 open 并在读回中记录）、`FUSE_CTRL` IDLE/CMD=0、`DEBUGCTRL`/`EN_SW`
+  可读、`FUSE_WDATA=0`。
 - **分类与目标**：
   - 读 `STATUS_OPT_TPC_GPCn`、`OPT_TPC_GPCn_DISABLE`、`CTRL_OPT_TPC_GPCn`；
   - `DEF` = `OPT_TPC_GPCn_DEFECTIVE | OPT_TPC_GPCn_DISABLE_CP` 置位位；

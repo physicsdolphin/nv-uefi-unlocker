@@ -464,9 +464,69 @@ fn locate_rom_start(raw: &[u8]) -> usize {
     romcore::walk::locate_start(raw)
 }
 
+fn generate_tu10x(args: &[String]) -> Result<(), String> {
+    // Two pinned TU10x goldens: all-gates (default, 12-write SS +
+    // Gen3/TPC/PMGR gates) and the historical `ss` two-write SS-only
+    // image. The filename stays the historical four-plm name; the
+    // selected bytes are SHA-pinned in payload.rs.
+    let mut golden = "all-gates";
+    let mut out: Option<PathBuf> = None;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--golden" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| "--golden requires a value (all-gates | ss)".to_string())?;
+                golden = v.as_str();
+            }
+            s if s.starts_with("--golden=") => {
+                golden = &s["--golden=".len()..];
+            }
+            s if s.starts_with("--") => {
+                return Err(format!("generate-tu10x: unknown option '{s}'"));
+            }
+            s => {
+                if out.is_some() {
+                    return Err("generate-tu10x: more than one output path".to_string());
+                }
+                out = Some(PathBuf::from(s));
+            }
+        }
+        i += 1;
+    }
+    let out = out.unwrap_or_else(|| PathBuf::from("v67-tu10x-four-plm.bin"));
+    let (payload, label) = match golden {
+        "all-gates" => (
+            assets::payload::build_pinned_tu102()?,
+            "all-gates 12-write",
+        ),
+        "ss" => (
+            assets::payload::build_pinned_tu102_ss()?,
+            "ss 2-write historical",
+        ),
+        other => {
+            return Err(format!(
+                "generate-tu10x: unknown --golden '{other}' (expected all-gates | ss)"
+            ))
+        }
+    };
+    std::fs::write(&out, &payload).map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        c_step(&format!(
+            "[generate] wrote {} ({} bytes, SHA-256 verified; golden {label})",
+            out.display(),
+            payload.len()
+        ))
+    );
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: assets <generate [out.bin] | generate-ad102 [out.bin] | generate-tu10x [out.bin] | generate-tu11x [out.bin] | generate-cmp-gen3|generate-cmp40hx [out.bin] | extract <src.tar.xz> <outdir> | extract-ad102 <src.tar.xz> <outdir> | extract-tu10x <src.tar.xz> <outdir> | extract-tu11x <src.tar.xz> <outdir> | extract-scrub <src.tar.xz> <outdir> | slice-proven-rm-boot <gsp_rm_boot_dbg.bin> <outdir> [tu10x|tu11x] | fw <pkg.tar.zst> <outdir> | fw-run <NVIDIA-*.run> <outdir> | gsp-sections <gsp.bin> <outdir> [all | family...] | vbios <rom>>";
+    let usage = "usage: assets <generate [out.bin] | generate-ad102 [out.bin] | generate-tu10x [--golden all-gates|ss] [out.bin] | generate-tu11x [out.bin] | generate-cmp-gen3|generate-cmp40hx [out.bin] | extract <src.tar.xz> <outdir> | extract-ad102 <src.tar.xz> <outdir> | extract-tu10x <src.tar.xz> <outdir> | extract-tu11x <src.tar.xz> <outdir> | extract-scrub <src.tar.xz> <outdir> | slice-proven-rm-boot <gsp_rm_boot_dbg.bin> <outdir> [tu10x|tu11x] | fw <pkg.tar.zst> <outdir> | fw-run <NVIDIA-*.run> <outdir> | gsp-sections <gsp.bin> <outdir> [all | family...] | vbios <rom>>";
     let result = match args.get(1).map(String::as_str) {
         Some("generate") => {
             let out: PathBuf = args
@@ -492,18 +552,7 @@ fn main() {
                 Ok(())
             })
         }
-        Some("generate-tu10x") => {
-            let out: PathBuf = args
-                .get(2)
-                .cloned()
-                .unwrap_or_else(|| "v67-tu10x-four-plm.bin".into())
-                .into();
-            assets::payload::build_pinned_tu102().and_then(|payload| {
-                std::fs::write(&out, &payload).map_err(|e| e.to_string())?;
-                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified)", out.display(), payload.len())));
-                Ok(())
-            })
-        }
+        Some("generate-tu10x") => generate_tu10x(&args),
         Some("generate-tu11x") => {
             let out: PathBuf = args
                 .get(2)

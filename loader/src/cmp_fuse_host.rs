@@ -325,6 +325,24 @@ fn log_all_gates(gpu: &TxGpu, prefix: &str) {
     }
 }
 
+fn log_ada_gates(gpu: &TxGpu, prefix: &str) {
+    for gate in cf::ADA_OPTB_PLM_WORDS {
+        let value = gpu.read32_raw(gate.addr);
+        info!(
+            "{prefix}: ADA_GATE {} addr={:#010x} value={:#010x} open_bit={}",
+            gate.name,
+            gate.addr,
+            value,
+            cf::gate_open(value)
+        );
+    }
+    let feat = gpu.read32_raw(0x0082_3804);
+    info!(
+        "{prefix}: ADA_GATE FEAT_OVR_PLM addr=0x00823804 value={feat:#010x} open_bit={}",
+        cf::gate_open(feat)
+    );
+}
+
 fn log_tpc_report(report: &cf::TpcProbeReport) {
     info!(
         "TPC-PROBE: TARGET sms={} disabled_tpcs={} masks=[{:#x},{:#x},{:#x}]",
@@ -559,8 +577,91 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.cp_after[4],
         report.cp_after[5]
     );
+    if report.debugctrl_armed != 0
+        || report.debugctrl_after != 0
+        || report.fuse_ctrl_sense_polls != 0
+    {
+        info!(
+            "TPC-EDIT: SENSE DEBUGCTRL before={:#010x} armed_rb={:#010x} used={:#010x} after_rb={:#010x} FUSE_CTRL after_cmd={:#010x} at_idle={:#010x} nonidle={} polls={} shadows_changed={} resense_cleared={} resense_restore_ok={:?}",
+            report.debugctrl_before,
+            report.debugctrl_armed,
+            report.debugctrl_sense_used,
+            report.debugctrl_after,
+            report.fuse_ctrl_after_cmd,
+            report.fuse_ctrl_at_idle,
+            report.fuse_ctrl_sense_saw_nonidle,
+            report.fuse_ctrl_sense_polls,
+            report.shadows_changed_by_sense,
+            report.resense_cleared_for_sense,
+            report.resense_restore_ok
+        );
+    }
+    if report.ada_probe.ran {
+        let p = &report.ada_probe;
+        info!(
+            "TPC-EDIT: ADA-PROBE CTRL={:#010x} ADDR saved={:#010x} wr_rb={:#010x} row0_rb={:#010x} restored={:#010x} DATA before={:#010x} read0={:#010x} zero0={:#010x} zero_min0={:#010x} zero_rb={:#010x} bit22_rb={:#010x} debugctrl_restored={:#010x} resense0_read0={:#010x} resense0_probed={}",
+            p.fuse_ctrl_before,
+            p.fuse_addr_before,
+            p.fuse_addr_write_rb,
+            p.fuse_addr_row0_rb,
+            p.fuse_addr_restored,
+            p.fuse_data_before,
+            p.read_data,
+            p.zero_read_data,
+            p.zero_min_read_data,
+            p.zero_debugctrl_rb,
+            p.bit22_clear_rb,
+            p.debugctrl_restored,
+            p.resense0_zero_read_data,
+            p.resense0_probed
+        );
+        info!(
+            "TPC-EDIT: ADA-PROBE REGS rd1={:#010x} rd2={:#010x} priv2intfc={:#010x} iff={:#010x} crc={:#010x} efp={:#010x} dsov={:#010x} feat_ovr_dis={:#010x} wsec_wdata={:#010x} wsec_ctrl={:#010x} wsec_dbg={:#010x} resense={:#010x} resense_wr0_rb={:#010x} resense_restored={:#010x} dbg_feat_ovr={:#010x} dbg_ovr={:#010x}",
+            p.fuse_time_rd1,
+            p.fuse_time_rd2,
+            p.priv2intfc,
+            p.iff_record,
+            p.crc_status,
+            p.enable_fuse_prog,
+            p.disable_sw_override,
+            p.feature_ovr_dis,
+            p.wdata_wr_secure,
+            p.ctrl_wr_secure,
+            p.debugctrl_wr_secure,
+            p.resense_disable,
+            p.resense_write0_rb,
+            p.resense_restored,
+            p.debug_feat_sw_ovr_en,
+            p.debug_sw_ovr_en
+        );
+        info!(
+            "TPC-EDIT: ADA-PROBE CMD read_after={:#010x} read_idle={:#010x} read_nonidle={} read_polls={}",
+            p.read_ctrl_after_cmd,
+            p.read_ctrl_at_idle,
+            p.read_saw_nonidle,
+            p.read_polls
+        );
+    }
+    if report.ada_payload_lock {
+        info!(
+            "TPC-EDIT: ADA-PAYLOAD verify-only lock pre-applied by the six-write SEC2 payload (no host Row-0 sense and no host target writes); STATUS=[{:#x},{:#x},{:#x}] OPT=[{:#x},{:#x},{:#x}] CTRL=[{:#x},{:#x},{:#x}]",
+            report.status_before[0],
+            report.status_before[1],
+            report.status_before[2],
+            report.opt_before[0],
+            report.opt_before[1],
+            report.opt_before[2],
+            report.ctrl_before[0],
+            report.ctrl_before[1],
+            report.ctrl_before[2]
+        );
+        info!(
+            "TPC-EDIT: ADA-RESENSE SECURE_FUSE_RESENSE_DISABLE(0x821058)={:#010x} (payload heavy-secure clear probe: 0=gate cleared, 1=still locked) FUSE_CTRL={:#010x} DEBUGCTRL={:#010x}",
+            report.ada_resense_disable, report.ada_fuse_ctrl, report.ada_debugctrl
+        );
+    }
     info!(
-        "TPC-EDIT: SHADOWS restored={} failed={} non_overridable_dropped={} non_overridable_after=[{:#x},{:#x}] EN_SW {:#x} -> {:#x} (forced={}) SECURITY priv_sec={:#x} gsp_dbg={:#x} sec2_scp={:#010x} gsp_scp={:#010x} wdata={:#x} en_sw_error_safe={:?} target_error_restore={:?}",
+        "TPC-EDIT: SHADOWS restored={} failed={} non_overridable_dropped={} non_overridable_after=[{:#x},{:#x}] EN_SW {:#x} -> {:#x} DSOV={:#x} (forced={}) SECURITY priv_sec={:#x} gsp_dbg={:#x} sec2_scp={:#010x} gsp_scp={:#010x} wdata={:#x} en_sw_error_safe={:?} target_error_restore={:?}",
         report.shadows_restored,
         report.shadow_restore_failed,
         report.non_overridable_dropped,
@@ -568,6 +669,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.non_overridable_after[1],
         report.en_sw_before,
         report.en_sw,
+        report.dis_sw_override,
         report.en_sw_forced,
         report.priv_sec_en,
         report.gsp_dbg_dis,
@@ -596,7 +698,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     }
     match report.result {
         Ok(()) => info!(
-            "TPC-EDIT: RESULT OK - active TPC {} -> {}, SM {} -> {}; EN_SW_OVERRIDE=1 and all 8 PLM gates stay open for OS handoff",
+            "TPC-EDIT: RESULT OK - active TPC {} -> {}, SM {} -> {}; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff",
             report.active_tpcs_before,
             report.active_tpcs_after,
             report.active_sms_before,
@@ -609,26 +711,42 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     }
 }
 
-/// Run the opt-in Turing TPC unlock / lock-back host stage after the
+/// Run the opt-in TPC unlock / lock-back host stage after the
 /// payload/selector verification, before signature restore and handoff.
 /// No PCI ID gate: the pure logic selects the die layout from PMC_BOOT_0
-/// and reads every GPC register up to that die's physical width. Success
-/// leaves the requested state in the volatile fuse shadow with
-/// EN_SW_OVERRIDE=1 and all 8 PLM gates open; never writes FUSE_WDATA and
-/// never issues CMD_WRITE. Failure restores the target OPT/CTRL/DEFECTIVE/
-/// DISABLE_CP shadows; after Row-0/1 sense it keeps EN_SW_OVERRIDE=1.
+/// and reads every GPC register up to that die's physical width. Turing
+/// uses the 0x0002_xxxx fuse bank (unlock and lock-back, 8 gates); Ada
+/// AD107 uses the 0x0082_xxxx bank (explicit lock-back only). Round 4
+/// proved Ada host L0 writes are dropped under DSOV=1 and `CMD_SENSE_CTRL`
+/// is a no-op with `SECURE_FUSE_RESENSE_DISABLE=1`; round 5 proved the
+/// six-write SEC2 payload can write `CTRL_OPT_TPC_GPC0/1` at heavy-secure
+/// privilege while the OPT plane write was dropped. Round 6 keeps the lock
+/// writes and swaps the inert OPT write for a heavy-secure
+/// `SECURE_FUSE_RESENSE_DISABLE` (0x821058) clear probe; this host stage
+/// verifies the readback only (no sense, no target writes on Ada) and logs
+/// the probe value. It still requires FEAT_OVR_PLM open, EN_SW_OVERRIDE=1
+/// and FUSE_WDATA=0.
+/// Success leaves the requested state in the volatile fuse shadow with
+/// EN_SW_OVERRIDE=1 and the required PLM gates open; never writes
+/// FUSE_WDATA and never issues CMD_WRITE. Failure restores the target
+/// OPT/CTRL/DEFECTIVE/DISABLE_CP shadows; after Row-0/1 sense it keeps
+/// EN_SW_OVERRIDE=1.
 pub fn run_tpc_edit(
     gpu: &TxGpu,
     options: cf::TpcEditOptions,
 ) -> Result<(), crate::tx::TxError> {
     info!(
-        "TPC-EDIT: BEGIN Turing TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; all 8 PLM gates stay open)"
+        "TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open)"
     );
     let mut io = DirectMmio(gpu);
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
     let report = cf::run_tpc_edit(&mut io, &mut shadows, options);
     log_tpc_edit_report(&report);
-    log_all_gates(gpu, "TPC-EDIT");
+    if report.die_name == "AD107" {
+        log_ada_gates(gpu, "TPC-EDIT");
+    } else {
+        log_all_gates(gpu, "TPC-EDIT");
+    }
     match report.result {
         Ok(()) => Ok(()),
         Err(_) => Err(crate::tx::TxError::ETpcEdit),

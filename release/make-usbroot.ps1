@@ -9,6 +9,11 @@
 #   .\make-usbroot.ps1 -Family all         (every RTX 20/30/40 family)
 #   .\make-usbroot.ps1 -Family 30,40       (comma list - a mixed 30/40 rig
 #                     needs exactly these two, without dragging Turing assets)
+#   .\make-usbroot.ps1 -Family tu10x -Tu10xPayload ss
+#                     (20-series payload golden choice: all-gates = default
+#                     12-write SS+Gen3/TPC/PMGR gates, required for tpc_unlock/
+#                     tpc_lock and tx-tpc-probe; ss = historical 2-write
+#                     SS-only golden, conservative FEAT_PLM+WPR2 unlock)
 #   .\make-usbroot.ps1 -UtilsSource run    (pin the nvidia-utils transport:
 #                     auto = local DriverStore (badge mode) -> Arch archive
 #                     -> first-party .run -> CachyOS cache, first that lands;
@@ -108,6 +113,12 @@ param(
     # One token or a comma/space/semicolon list (validated below against
     # $validFamilyTokens - ValidateSet cannot express the list form).
     [string[]]$Family = @("localhost"),
+    # 20-series TU10x V67 payload golden (requires the tu10x family in the
+    # build): all-gates = default 12-write SS + Gen3/TPC/PMGR gates, needed by
+    # tpc_unlock/tpc_lock and tx-tpc-probe; ss = historical 2-write SS-only
+    # golden (FEAT_PLM + WPR2_HI, host writes SS0/SS1).
+    [ValidateSet("all-gates", "ss")]
+    [string]$Tu10xPayload = "all-gates",
     # Default to the copies shipped next to this script.
     [string]$AssetsExe = "",
     [string]$BootEfi = "",
@@ -507,6 +518,11 @@ this machine. Use an explicit -Family (ad102 | ga102 | tu10x | tu11x) or -Family
     $Families = @("tu10x", "tu11x", "ga102", "ad102") | Where-Object { $wanted -contains $_ }
 }
 if (-not $useLocal -or $useAll) { Show-LocalFamilyCoverage $Families }
+
+if ($PSBoundParameters.ContainsKey("Tu10xPayload") -and ($Families -notcontains "tu10x")) {
+    throw ("-Tu10xPayload '{0}' was given, but this build does not include the tu10x family (selected: {1})" -f
+           $Tu10xPayload, ($Families -join ", "))
+}
 
 # Pinned public inputs (see AGENTS.md / assets/src/manifest.rs). The
 # SHA-256 pin is the only authority: a mirror serving byte-identical bytes
@@ -1171,13 +1187,18 @@ function Write-GspGateRecord {
 # looked like a first-of-family platform bug. Pins MIRROR
 # assets/src/manifest.rs (ga102_610/ad102_610/tu10x_610/tu11x_610) - update
 # the two lists together with the payload patch tables, never one alone.
+$script:V67Tu10xPayloadPins = @{
+    "all-gates" = "91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"
+    "ss"        = "b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41"
+}
 $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
     "v67-ad102-four-plm.bin" = "44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
-    "v67-tu10x-four-plm.bin" = "91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"
     "v67-cmp40hx-gen3.bin" = "237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
     "v67-tu11x-four-plm.bin" = "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"
 }
+# The staged filename stays historical; the selected variant chooses the pin.
+$script:V67PayloadPins["v67-tu10x-four-plm.bin"] = $script:V67Tu10xPayloadPins[$Tu10xPayload]
 
 # Readback verification: hash what actually LANDED on the staging volume,
 # not what the generator held in memory.
@@ -1258,8 +1279,8 @@ foreach ($fam in $Families) {
                 if ($LASTEXITCODE) { throw "gsp-sections failed" }
                 $tuSectionsDone = $true
             }
-            Write-Step "[generate] V67 TU10x payload"
-            & $AssetsExe generate-tu10x (Join-Path $Out "v67-tu10x-four-plm.bin")
+            Write-Step ("[generate] V67 TU10x payload (golden: {0})" -f $Tu10xPayload)
+            & $AssetsExe generate-tu10x --golden $Tu10xPayload (Join-Path $Out "v67-tu10x-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate-tu10x failed" }
             Confirm-StagedPayload "v67-tu10x-four-plm.bin"
             Write-Step "[generate] CMP 40HX (10de:1f0b) six-write Gen3 fuse-shadow payload"
@@ -1668,12 +1689,16 @@ $script:MarkerFiles = @(Invoke-MarkerOffer)
 # route (badge = host installed driver, version pin waived | arch | run |
 # cachyos | cachyos4), the driver version where parseable, and the staged
 # GSP ELF SHA-256s - "badge or pinned?" stays answerable after the fact.
+# tu10x_payload records the selected TU10x V67 golden ("all-gates" | "ss";
+# null when the build does not include the tu10x family).
+$tu10xPayloadRecord = if ($Families -contains "tu10x") { $Tu10xPayload } else { $null }
 @{
     project  = "nv-uefi-unlocker"
     maker    = "make-usbroot.ps1"
     families = ($Families -join ",")
     built    = (Get-Date -Format o)
     markers  = $script:MarkerFiles
+    tu10x_payload = $tu10xPayloadRecord
     fw_source = @{
         route      = $UtilsInput.Route
         driver     = $UtilsInput.Ver
