@@ -77,6 +77,48 @@
   protected defect DEF, 5 TPC in GPC-disabled rows`。`STAT_GPC=0x00000001`
   未变（GPC0 整行禁用不变）。
 
+## 四卡解锁后总报告与“整 GPC 裁切”判读
+
+`four-card-post-unlock-report.txt` 是四张 T10 在同一台机器上的解锁后
+`ssdiag inventory v0.8.40` 全量报告（2592 行，203270 B）。四卡身份完全一致：
+`10de:1e37` / `SUBSYS 137010DE` / VBIOS `90.02.41.00.01` / driver `581.94`
+（LEGACY 模式），BDF 04/01/02/03:00.0，BAR1 均 16384 MiB。报告状态：
+四卡均 `EN_SW_OVERRIDE=1`、`FEAT_PLM=0xffffffff`、`SS0=0x88888888`、
+`SS1=0x8`、`READOUT=0`、7/8 PLM OPEN（`XP3G_PLM0` 为 OS 读回毒值
+`0xbadf1100`）、`CANARY intact`、`VERDICT [turing]: UNLOCKED`。
+
+| 报告 GPU / BDF | 对应样本 | `STATUS_OPT_GPC` / `OPT_GPC_DISABLE` | 整 GPC 禁用位置 | 解锁后活动 TPC / SM | 活动 GPC 内剩余 DEF |
+|---|---|---|---|---|---|
+| GPU 1 / 04:00.0 | 样本 3 | `0x01` / `0x01` | GPC0（行 `STATUS/OPT=0x3f`，`DEF/CP=0x02`） | **30 / 60** | 0（GPC0 行内另有 1 个 DEF，但整 GPC disabled） |
+| GPU 2 / 01:00.0 | 旧 T10（对照） | `0x01` / `0x01` | GPC0（行 `STATUS/OPT=0x3f`，`DEF/CP=0x01`） | **28 / 56** | 2（GPC1.TPC4、GPC5.TPC1；`all-off` 无 OFF 可回收） |
+| GPU 3 / 02:00.0 | 样本 2 | `0x20` / `0x20` | GPC5（行 `STATUS/OPT/DEF/CP=0x3f`） | **29 / 58** | 1（GPC2.TPC3；其余 DEF 在禁用 GPC5 行） |
+| GPU 4 / 03:00.0 | 样本 1 | `0x10` / `0x10` | GPC4（行 `STATUS/OPT/DEF/CP=0x3f`） | **29 / 58** | 1（GPC0.TPC3；其余 DEF 在禁用 GPC4 行） |
+
+**“切掉一个整 GPC 是故意的”判读：**
+
+- **四卡 4/4 都恰好只有一个整 GPC 被 GPC 级熔丝关闭**：`OPT_GPC_DISABLE`
+  分别是单 bit `0x01/0x01/0x20/0x10`，与 `STATUS_OPT_GPC` 的 disabled mask
+  逐位一致；对应整行 TPC 的 `STATUS/OPT` 均为 `0x3f`。
+- **拓扑完全一致**：四卡 `GR_TOPO 0x00409604=0x08040005`（GPC_COUNT=5）、
+  `RING_ENUM_GPC 0x00120078=5`、`PTOP=6 GPC × 6 TPC/GPC`、
+  `RING_ENUM_FBP=4`、`RING_ENUM_LTC=8`、`PTOP_FS_STATUS 0x022470=0x3f`。
+  每卡都是从 6 个物理 GPC 中固定裁掉 1 个，而不是随机出现 0/2 个 GPC
+  丢失或不同 GPC 数。四卡基线也恒为 28 TPC（5×6 − 2 个活动 TPC 缺口），
+  支持“整 GPC + 2 TPC = 28 TPC 基线”是 SKU/产品化裁切配置，而非偶发缺陷。
+- **禁用位置会变，但形式不变**：禁用位置分别为 GPC0、GPC0、GPC5、GPC4；
+  禁用行的 `DEF/CP` 有的是整行 `0x3f`（样本 1/2），有的只有单个 DEF 位
+  （样本 3 为 TPC1、旧 T10 为 TPC0），说明“整 GPC 关闭”由独立的 GPC 级
+  mask 决定，不是由 TPC DEF 位推出来的。活动 GPC 内另外 2 个 TPC 缺口的
+  OFF/DEF 组成则因卡而异（旧 T10 2 DEF、样本 1/2 各 1 OFF+1 DEF、
+  样本 3 2 OFF），正好解释 `all-off` 可回收 0/1/1/2 个 TPC。
+- **工程边界**：无论这是明确的 SKU 分级还是同批统一的 fuse 配置，结论相同：
+  每卡都有且只有一个整 GPC 被 GPC 级熔丝禁用，EFI/运行时无法把它加入
+  GR/PRI 拓扑（见 `../tu102-t10-gpc0-topology-1225/`），可回收的只有活动
+  GPC 内的健康 `[OFF]`。四卡总报告中的 `GPC fuse masks` 行仍是 0.8.40 的
+  旧地址误读（`0x00020350/0x000205c4` 显示 badf）；真实 GPC mask 见同报告
+  `--- turing mirror probe ---` 的 `OPT_GPC_DISABLE` 行
+  （0x21350）。
+
 ## 证据文件
 
 | 文件 | 内容 | 尺寸/字节 | SHA-256 |
@@ -88,6 +130,7 @@
 | [`sample3-pre-all-off.png`](sample3-pre-all-off.png) | 样本 3 原厂 TPC 矩阵（28 TPC / 56 SM） | 1393×729 / 418742 B | `9c181163f5956f3c748bb45bcd2b7d0bff9e1086e8316059f8ec8c581b03f730` |
 | [`sample3-post-all-off.png`](sample3-post-all-off.png) | 样本 3 `all-off` 后 TPC 矩阵（30 TPC / 60 SM） | 1414×451 / 276281 B | `cd16b458e96a1e4ee6831279362f00a02ec47039298632182af8423dc831db9d` |
 | [`cuda-stressor-post-all-off.png`](cuda-stressor-post-all-off.png) | 开核后现场 CUDA stressor 截图：GPU0–GPU3 四卡并行 FP16 GEMM 2048，`inst≈52–57 TFLOPS(eqv)`，resident L2 verify 与 FP16 validate 全 `OK` | 1280×786 / 1050297 B | `ce462bbcfeea68542290ea3bc3922b98c61b49594ca821ba81cb7147cf295dfa` |
+| [`four-card-post-unlock-report.txt`](four-card-post-unlock-report.txt) | 四卡解锁后 `ssdiag inventory v0.8.40` 全量总报告（四卡身份、GPC/TPC 矩阵、PLM/SS/拓扑/ReBAR；2592 行） | 2592 行 / 203270 B | `074409be36e615ef8f3b1bcafc602cb8a690c47a080c382796e6c09a5b4f38b6` |
 
 ## 判读
 
