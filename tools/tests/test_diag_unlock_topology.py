@@ -184,6 +184,116 @@ class TopologyTests(unittest.TestCase):
         self.assertIn("TOPO WARN: GPC0 RED_SWITCH", out)
         self.assertIn("TOPO NOTE: GR gpc_count=5 and RING_ENUM_GPC=5 agree", out)
 
+    def test_tu102_t10_dense_gr_units_map_active_gpcs(self):
+        # Sample T10 #1: GPC4 whole disabled (STATUS_OPT_GPC=0x10), active
+        # physical GPCs 0,1,2,3,5; dense GR units 0..4 map to 5,5,6,6,6.
+        mod = self.mod
+        boot0 = 0x1620_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0804_0005,
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            mod.TURING_STATUS_OPT_GPC: 0x10,
+            0x0002_1350: 0x10,  # OPT_GPC_DISABLE (correct Turing address)
+            0x0002_15C4: 0,     # OPT_GPC_DEFECTIVE
+            mod.RING_ENUM_GPC: 5,
+            mod.RING_ENUM_FBP: 8,
+            mod.RING_ENUM_LTC: 16,
+            mod.RING_ENUM_SYS: 0x0010_0001,
+            mod.RING_GLOBAL_CTL: 0,
+            mod.RING_COMMAND: 0,
+            mod.RING_START_RESULTS: 1,
+            mod.RING_INTERRUPT_STATUS0: 0,
+            mod.RING_INTERRUPT_STATUS1: 0,
+            mod.RING_PRIV_LEVEL_MASK: 0xFFFF_FF8F,
+            mod.RING_RESET_PLM: 0xFFFF_FF8F,
+            mod.RING_DEBUG: 0,
+            mod.TURING_STATUS_OPT_TPC_GPC0: 0x08,       # GPC0.TPC3 DEF
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 4: 0x01,   # GPC1.TPC0 OFF
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 8: 0,
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 12: 0,
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 16: 0x3F,  # GPC4 row all off
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 20: 0,
+            mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * 5: 0xBADF_2025,
+        }
+        for unit, count in enumerate([5, 5, 6, 6, 6]):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * unit] = 0x0004_0000 | count
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE * unit] = 0x0000_0220
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE * unit] = [0, 1, 2, 3, 5][unit]
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "turing")
+        self.assertEqual(rep["opt_gpc_disable_addr"], 0x0002_1350)
+        self.assertEqual(rep["opt_gpc_defective_addr"], 0x0002_15C4)
+        self.assertEqual(rep["opt_gpc_disable_raw"], 0x10)
+        self.assertEqual(rep["status_active_mask"], 0x2F)
+        self.assertEqual(rep["expected_active_gpc"], 5)
+        self.assertEqual(len(rep["gr_units"]), 5)
+        self.assertEqual([u["gpc"] for u in rep["gr_units"]], [0, 1, 2, 3, 5])
+        self.assertEqual(rep["gr_tpc_sum"], 28)
+        self.assertEqual(rep["status_active_tpcs"], 28)
+        self.assertEqual(rep["warnings"], [])
+        self.assertTrue(any(
+            "GR_GPC_WINDOW units are dense over active GPCs (0..5)" in n
+            and "active_mask=0x2f" in n and "unit4->GPC5" in n
+            for n in rep["notes"]))
+        self.assertTrue(any(
+            "GR gpc_count=5 matches STATUS_OPT_GPC active GPC count=5/6" in n
+            for n in rep["notes"]))
+        out = capture_print(mod.print_topology, bar, boot0, "turing")
+        self.assertIn("OPT_GPC_DISABLE 0x00021350 = 0x00000010", out)
+        self.assertIn("OPT_GPC_DEFECTIVE 0x000215c4 = 0x00000000", out)
+        self.assertIn("unit4->GPC5", out)
+
+    def test_tu102_t10_gpc0_disabled_maps_units_1_to_5(self):
+        # Sample T10 #3: GPC0 whole disabled, active physical GPCs 1..5.
+        mod = self.mod
+        boot0 = 0x1620_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0804_0005,
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            mod.TURING_STATUS_OPT_GPC: 0x01,
+            mod.TURING_OPT_GPC_DISABLE: 0x01,
+            mod.TURING_OPT_GPC_DEFECTIVE: 0,
+            mod.RING_ENUM_GPC: 5,
+            mod.RING_ENUM_FBP: 8,
+            mod.RING_ENUM_LTC: 16,
+            mod.RING_ENUM_SYS: 0x0010_0001,
+            mod.RING_GLOBAL_CTL: 0,
+            mod.RING_COMMAND: 0,
+            mod.RING_START_RESULTS: 1,
+            mod.RING_INTERRUPT_STATUS0: 0,
+            mod.RING_INTERRUPT_STATUS1: 0,
+            mod.RING_PRIV_LEVEL_MASK: 0xFFFF_FF8F,
+            mod.RING_RESET_PLM: 0xFFFF_FF8F,
+            mod.RING_DEBUG: 0,
+            mod.TURING_STATUS_OPT_TPC_GPC0: 0x3F,
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 4: 0x01,
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 8: 0x01,
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 12: 0,
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 16: 0,
+            mod.TURING_STATUS_OPT_TPC_GPC0 + 20: 0,
+        }
+        for unit, count in enumerate([5, 5, 6, 6, 6]):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * unit] = 0x0004_0000 | count
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE * unit] = 0x0000_0220
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE * unit] = [1, 2, 3, 4, 5][unit]
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "turing")
+        self.assertEqual(len(rep["gr_units"]), 5)
+        self.assertEqual([u["gpc"] for u in rep["gr_units"]], [1, 2, 3, 4, 5])
+        self.assertEqual(rep["gr_tpc_sum"], 28)
+        self.assertEqual(rep["status_active_tpcs"], 28)
+        self.assertEqual(rep["warnings"], [])
+        self.assertTrue(any(
+            "GR_GPC_WINDOW units are dense over active GPCs (0..5)" in n
+            and "unit0->GPC1" in n and "unit4->GPC5" in n
+            for n in rep["notes"]))
+        out = capture_print(mod.print_topology, bar, boot0, "turing")
+        self.assertIn("unit0->GPC1", out)
+
     def test_gpc_window_buckets_badf_fields(self):
         mod = self.mod
         boot0 = 0x1620_00A1

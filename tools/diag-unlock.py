@@ -1672,7 +1672,9 @@ def read_tpc_scan(bar):
     is_turing = known is not None and known["family"] == "turing"
     if is_turing:
         status_base, opt_base, ctrl_base = 0x0002_1C38, 0x0002_1760, 0x0002_1838
-        stat_gpc_reg, gpc_dis_reg, gpc_def_reg = 0x0002_1C1C, 0x0002_0350, 0x0002_05C4
+        stat_gpc_reg = 0x0002_1C1C
+        gpc_dis_reg = TURING_OPT_GPC_DISABLE
+        gpc_def_reg = TURING_OPT_GPC_DEFECTIVE
         def_addrs = [0x0002_15C8, 0x0002_1508, 0x0002_150C,
                      0x0002_1514, 0x0002_1564, 0x0002_15AC]
         cp_addrs = [0x0002_1230, 0x0002_1504, 0x0002_15F4,
@@ -2194,8 +2196,10 @@ GR_GPC_MYINDEX_BASE = 0x0050_2618
 GR_GPC_UNIT_STRIDE = 0x0000_8000
 TURING_STATUS_OPT_GPC = 0x0002_1C1C
 TURING_STATUS_OPT_TPC_GPC0 = 0x0002_1C38
-TURING_OPT_GPC_DISABLE = 0x0002_0350
-TURING_OPT_GPC_DEFECTIVE = 0x0002_05C4
+# Turing OPT maps GA100-class 0x820xxx - 0x7FF000 -> 0x21xxx:
+# 0x820350 -> 0x21350 and 0x8205c4 -> 0x215c4 (loader cmp_fuse_core.rs).
+TURING_OPT_GPC_DISABLE = 0x0002_1350
+TURING_OPT_GPC_DEFECTIVE = 0x0002_15C4
 AMPADA_STATUS_OPT_GPC = 0x0082_0C1C
 RING_COMMAND = 0x0012_004C
 RING_START_RESULTS = 0x0012_0050
@@ -2471,8 +2475,30 @@ def analyze_topology(bar, boot0, fam):
     status_active_tpcs_partial = False
     status_active_per_gpc = []
     if geometry is not None:
-        for g in range(geometry["full_gpcs"]):
-            addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g
+        # nvdriver's GR init loops `index in 0..RING_ENUM_GPC` and resolves
+        # each dense GR unit index to a physical GPC via the nth set bit of
+        # the active-GPC fuse mask (`gr_init.rs` `_nv033435rm`). Reading all
+        # full-die windows instead makes units past the active count look
+        # like floor-swept "missing GPCs" and mislabels shifted masks.
+        if expected_active_gpc is not None:
+            scan_count = min(expected_active_gpc, geometry["full_gpcs"])
+        elif gr_gpc_count is not None:
+            scan_count = min(gr_gpc_count, geometry["full_gpcs"]) if gr_gpc_count > 0 else 0
+        else:
+            scan_count = geometry["full_gpcs"]
+
+        def physical_gpc_for_unit(unit):
+            if status_active_mask is not None:
+                seen = 0
+                for bit in range(32):
+                    if (status_active_mask >> bit) & 1:
+                        if seen == unit:
+                            return bit
+                        seen += 1
+            return unit
+
+        for unit in range(scan_count):
+            addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * unit
             raw = bar.rd(addr)
             readable = _topo_readable(raw)
             tpc_count = (raw & 0x1F) if readable else None
@@ -2481,17 +2507,19 @@ def analyze_topology(bar, boot0, fam):
                 gr_tpc_sum_readable += tpc_count
             else:
                 gr_tpc_partial = True
-            rs_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g
+            rs_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * unit
             rs_raw = bar.rd(rs_addr)
             rs_readable = _topo_readable(rs_raw)
             pause_gpc = ((rs_raw >> 1) & 1 != 0) if rs_readable else None
             power_gpc = ((rs_raw >> 5) & 1 != 0) if rs_readable else None
             enable_gpc = ((rs_raw >> 9) & 1 != 0) if rs_readable else None
-            idx_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g
+            idx_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * unit
             idx_raw = bar.rd(idx_addr)
             idx_readable = _topo_readable(idx_raw)
             gr_units.append({
-                "gpc": g, "addr": addr, "raw": raw,
+                "unit": unit,
+                "gpc": physical_gpc_for_unit(unit),
+                "addr": addr, "raw": raw,
                 "readable": readable, "tpc_count": tpc_count,
                 "word4": word4,
                 "red_switch_addr": rs_addr,
@@ -2572,9 +2600,12 @@ def analyze_topology(bar, boot0, fam):
         if gr_gpc_count == 0:
             warnings.append("GR gpc_count=0 (no active GPC reported)")
         if ptop_gpc is not None and gr_gpc_count != ptop_gpc:
-            warnings.append(
-                f"GR gpc_count={gr_gpc_count} != PTOP full-die GPC count "
-                f"(0x22430)={ptop_gpc}")
+            active_matches = (expected_active_gpc == gr_gpc_count
+                              and gr_gpc_count < ptop_gpc)
+            if not active_matches:
+                warnings.append(
+                    f"GR gpc_count={gr_gpc_count} != PTOP full-die GPC count "
+                    f"(0x22430)={ptop_gpc}")
         if ring_gpc is not None and gr_gpc_count != ring_gpc:
             warnings.append(
                 f"GR gpc_count={gr_gpc_count} != RING_ENUM_GPC "
@@ -2591,7 +2622,9 @@ def analyze_topology(bar, boot0, fam):
                 f"RING_ENUM_GPC (0x120078)={ring_gpc} != STATUS_OPT_GPC active GPC count="
                 f"{expected_active_gpc}/{full}")
         if (ptop_gpc is not None and ring_gpc != ptop_gpc
-                and (gr_gpc_count is None or gr_gpc_count != ring_gpc)):
+                and (gr_gpc_count is None or gr_gpc_count != ring_gpc)
+                and not (expected_active_gpc == ring_gpc
+                         and ring_gpc < ptop_gpc)):
             warnings.append(
                 f"RING_ENUM_GPC (0x120078)={ring_gpc} != PTOP full-die GPC count "
                 f"(0x22430)={ptop_gpc}")
@@ -2610,6 +2643,17 @@ def analyze_topology(bar, boot0, fam):
             f"{expected_active_gpc}/{geometry['full_gpcs']} "
             f"(disabled mask 0x{status_disabled_mask or 0:x}); below PTOP full-die GPC "
             f"count={ptop_gpc} as expected for disabled GPC slots")
+    if (expected_active_gpc is not None and status_active_mask is not None
+            and geometry is not None):
+        full = geometry["full_gpcs"]
+        full_mask = ((1 << full) - 1) if 0 < full < 32 else (0 if full == 0 else 0xFFFF_FFFF)
+        if expected_active_gpc < full or status_active_mask != full_mask:
+            map_txt = ",".join(
+                f"unit{u['unit']}->GPC{u['gpc']}" for u in gr_units)
+            notes.append(
+                f"GR_GPC_WINDOW units are dense over active GPCs "
+                f"(0..{expected_active_gpc}); mapped via STATUS_OPT_GPC "
+                f"active_mask=0x{status_active_mask:x} ({map_txt})")
 
     if gr_units:
         for u in gr_units:
@@ -2921,7 +2965,8 @@ def print_topology(bar, boot0, fam):
         print("  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)")
     else:
         print("  GR_GPC_WINDOW 0x00502608+0x8000*g "
-              "(UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; "
+              "(dense active-GPC unit index per nvdriver; "
+              "UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; "
               "+0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):")
         units = rep["gr_units"]
         for u in units:
@@ -2945,7 +2990,9 @@ def print_topology(bar, boot0, fam):
                 tag = _topo_unreadable_label(u["myindex_raw"]) or "UNREADABLE"
                 idx = (f"MYINDEX/GPCID {u['myindex_addr']:#010x}="
                        f"{u['myindex_raw']:#010x} [{tag}]")
-            print(f"     GPC{u['gpc']}  {unit}  {rs}  {idx}")
+            label = (f"GPC{u['gpc']}" if u["unit"] == u["gpc"]
+                     else f"unit{u['unit']}->GPC{u['gpc']}")
+            print(f"     {label}  {unit}  {rs}  {idx}")
         readable_count = sum(1 for u in units if u["readable"])
         full_tpcs = (sum(geom["widths"]) if geom is not None else 0)
         if rep["status_active_tpcs"] is not None:

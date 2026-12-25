@@ -7145,8 +7145,8 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
                 0x0002_1760u32,
                 0x0002_1838u32,
                 0x0002_1c1cu32,
-                0x0002_0350u32,
-                0x0002_05c4u32,
+                TURING_OPT_GPC_DISABLE,
+                TURING_OPT_GPC_DEFECTIVE,
             )
         } else {
             (
@@ -8139,8 +8139,10 @@ const GR_GPC_UNIT_STRIDE: u32 = 0x0000_8000;
 
 const TURING_STATUS_OPT_GPC: u32 = 0x0002_1c1c;
 const TURING_STATUS_OPT_TPC_GPC0: u32 = 0x0002_1c38;
-const TURING_OPT_GPC_DISABLE: u32 = 0x0002_0350;
-const TURING_OPT_GPC_DEFECTIVE: u32 = 0x0002_05c4;
+// Turing OPT maps GA100-class 0x820xxx - 0x7FF000 -> 0x21xxx:
+// 0x820350 -> 0x21350 and 0x8205c4 -> 0x215c4 (loader cmp_fuse_core.rs).
+const TURING_OPT_GPC_DISABLE: u32 = 0x0002_1350;
+const TURING_OPT_GPC_DEFECTIVE: u32 = 0x0002_15c4;
 const AMPADA_STATUS_OPT_GPC: u32 = 0x0082_0c1c;
 
 const RING_COMMAND: u32 = 0x0012_004c;
@@ -8185,6 +8187,10 @@ struct TopoGeometry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TopoGrUnit {
+    /// Dense GR unit ordinal (register window index).
+    unit: usize,
+    /// Physical GPC index resolved via the STATUS_OPT_GPC active mask (equals
+    /// `unit` when no mask is available or the mask is dense/full).
     gpc: usize,
     addr: u32,
     raw: u32,
@@ -8575,8 +8581,40 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
     let mut status_active_per_gpc: Vec<Option<u32>> = Vec::new();
 
     if let Some(geom) = &geometry {
-        for g in 0..geom.full_gpcs {
-            let addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g as u32;
+        // nvdriver's GR init loops `index in 0..RING_ENUM_GPC` and resolves
+        // each dense GR unit index to a physical GPC via the nth set bit of
+        // the active-GPC fuse mask (`gr_init.rs` `_nv033435rm`). Reading all
+        // full-die windows instead makes units past the active count look
+        // like floor-swept "missing GPCs" and mislabels shifted masks.
+        let scan_count = if let Some(active) = expected_active_gpc {
+            (active as usize).min(geom.full_gpcs)
+        } else if let Some(gr_n) = gr_gpc_count {
+            if gr_n > 0 {
+                (gr_n as usize).min(geom.full_gpcs)
+            } else {
+                0
+            }
+        } else {
+            geom.full_gpcs
+        };
+        let physical_gpc_for_unit = |unit: usize| -> usize {
+            if let Some(mask) = status_active_mask {
+                let mut seen = 0usize;
+                for bit in 0..32u32 {
+                    if (mask >> bit) & 1 != 0 {
+                        if seen == unit {
+                            return bit as usize;
+                        }
+                        seen += 1;
+                    }
+                }
+                unit
+            } else {
+                unit
+            }
+        };
+        for unit in 0..scan_count {
+            let addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * unit as u32;
             let raw = rd(addr);
             let readable = topo_plain_readable(raw);
             let (tpc_count, word4) = if readable {
@@ -8589,7 +8627,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             } else {
                 gr_tpc_partial = true;
             }
-            let red_switch_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * g as u32;
+            let red_switch_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * unit as u32;
             let red_switch_raw = rd(red_switch_addr);
             let red_switch_readable = topo_plain_readable(red_switch_raw);
             let (pause_gpc, power_gpc, enable_gpc) = if red_switch_readable {
@@ -8601,11 +8639,12 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             } else {
                 (None, None, None)
             };
-            let myindex_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * g as u32;
+            let myindex_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * unit as u32;
             let myindex_raw = rd(myindex_addr);
             let myindex_readable = topo_plain_readable(myindex_raw);
             gr_units.push(TopoGrUnit {
-                gpc: g,
+                unit,
+                gpc: physical_gpc_for_unit(unit),
                 addr,
                 raw,
                 readable,
@@ -8723,7 +8762,8 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             warnings.push("GR gpc_count=0 (no active GPC reported)".to_string());
         }
         if let Some(ptop) = ptop_gpc {
-            if gr_gpc != ptop {
+            let active_matches = expected_active_gpc == Some(gr_gpc) && gr_gpc < ptop;
+            if gr_gpc != ptop && !active_matches {
                 warnings.push(format!(
                     "GR gpc_count={gr_gpc} != PTOP full-die GPC count (0x22430)={ptop}"
                 ));
@@ -8755,7 +8795,11 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             }
         }
         if let Some(ptop) = ptop_gpc {
-            if rg != ptop && gr_gpc_count.map_or(true, |g| g != rg) {
+            let active_matches = expected_active_gpc == Some(rg) && rg < ptop;
+            if rg != ptop
+                && gr_gpc_count.map_or(true, |g| g != rg)
+                && !active_matches
+            {
                 warnings.push(format!(
                     "RING_ENUM_GPC (0x120078)={rg} != PTOP full-die GPC count (0x22430)={ptop}"
                 ));
@@ -8788,6 +8832,27 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
                     ));
                 }
             }
+        }
+    }
+    if let (Some(active), Some(mask), Some(geom)) =
+        (expected_active_gpc, status_active_mask, geometry.as_ref())
+    {
+        let full_mask = if geom.full_gpcs >= 32 {
+            u32::MAX
+        } else if geom.full_gpcs == 0 {
+            0
+        } else {
+            (1u32 << geom.full_gpcs) - 1
+        };
+        if active < geom.full_gpcs as u32 || mask != full_mask {
+            let map_txt = gr_units
+                .iter()
+                .map(|u| format!("unit{}->GPC{}", u.unit, u.gpc))
+                .collect::<Vec<_>>()
+                .join(",");
+            notes.push(format!(
+                "GR_GPC_WINDOW units are dense over active GPCs (0..{active}); mapped via STATUS_OPT_GPC active_mask=0x{mask:x} ({map_txt})"
+            ));
         }
     }
 
@@ -9253,7 +9318,7 @@ fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
         println!("  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)");
     } else {
         println!(
-            "  GR_GPC_WINDOW 0x00502608+0x8000*g (UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; +0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):"
+            "  GR_GPC_WINDOW 0x00502608+0x8000*g (dense active-GPC unit index per nvdriver; UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; +0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):"
         );
         for u in &rep.gr_units {
             let unit = if let (Some(t), Some(w4)) = (u.tpc_count, u.word4) {
@@ -9304,7 +9369,12 @@ fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
                     red(tag)
                 )
             };
-            println!("     GPC{}  {unit}  {rs}  {idx}", u.gpc);
+            let label = if u.unit == u.gpc {
+                format!("GPC{}", u.gpc)
+            } else {
+                format!("unit{}->GPC{}", u.unit, u.gpc)
+            };
+            println!("     {label}  {unit}  {rs}  {idx}");
         }
         let readable_count = rep.gr_units.iter().filter(|u| u.readable).count();
         let full_tpcs: u32 = rep
@@ -13867,7 +13937,7 @@ mod tests {
 
     #[test]
     fn fuserows_precondition_failure_performs_zero_writes() {
-        let mut m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
+        let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
         m.mem.borrow_mut().insert(fuse_crc(FUSE_BASE_GA100_LAYOUT), 0x54); // guard breaks
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
@@ -13912,7 +13982,7 @@ mod tests {
         // live run + GA102/AD103/AD107/AD102 archived), FUSEDEBUG 0x400000
         // on Ada. 0.8.7's first real run aborted on GA106's 0x4555 because
         // the equality was GA100-tuned.
-        let mut m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
+        let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
         m.mem.borrow_mut().insert(fuse_crc(FUSE_BASE_GA100_LAYOUT), 0x0000_4555);
         m.mem.borrow_mut().insert(fuse_debug(FUSE_BASE_GA100_LAYOUT), 0x0040_0000);
         let rd = |off: u32| m.rd(off);
@@ -13924,7 +13994,7 @@ mod tests {
 
     #[test]
     fn fuserows_unknown_debug_state_rejects_with_zero_writes() {
-        let mut m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
+        let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
         m.mem.borrow_mut().insert(fuse_debug(FUSE_BASE_GA100_LAYOUT), 0x1); // not 0, not the Ada constant
         let rd = |off: u32| m.rd(off);
         let wr = |off: u32, v: u32| m.wr(off, v);
@@ -13939,7 +14009,7 @@ mod tests {
         // The observed 2070 shifted-base state: CRC_STATUS badf (guard off,
         // announced), IFF badf (explicit range mandatory). Latch + two-pass
         // + restore stay active.
-        let mut m = FuseMock::new(FUSE_BASE_TURING, 0xff, 0x2ff, 1);
+        let m = FuseMock::new(FUSE_BASE_TURING, 0xff, 0x2ff, 1);
         m.mem.borrow_mut().insert(fuse_crc(FUSE_BASE_TURING), 0xbadf_5040);
         m.mem.borrow_mut().insert(fuse_iff(FUSE_BASE_TURING), 0xbadf_5040);
         let rd = |off: u32| m.rd(off);
@@ -13953,7 +14023,7 @@ mod tests {
 
     #[test]
     fn fuserows_turing_iff_unreadable_requires_explicit_range() {
-        let mut m = FuseMock::new(FUSE_BASE_TURING, 0xff, 0x2ff, 1);
+        let m = FuseMock::new(FUSE_BASE_TURING, 0xff, 0x2ff, 1);
         m.mem.borrow_mut().insert(fuse_crc(FUSE_BASE_TURING), 0xbadf_5040);
         m.mem.borrow_mut().insert(fuse_iff(FUSE_BASE_TURING), 0xbadf_5040);
         let rd = |off: u32| m.rd(off);
@@ -14939,6 +15009,157 @@ mod tests {
             .notes
             .iter()
             .any(|n| n.contains("GR gpc_count=5 and RING_ENUM_GPC=5 agree")));
+        print_topology_diag(&rd, "turing");
+    }
+
+    #[test]
+    fn topology_tu102_t10_dense_gr_units_map_active_gpcs() {
+        // Sample T10 #1 (2026-12-25): physical GPC4 fused off
+        // (STATUS_OPT_GPC=0x10), active GPCs 0,1,2,3,5. The five GR unit
+        // windows are dense 0..4 and nvdriver resolves them through the
+        // active mask to physical 0,1,2,3,5 (TPC counts 5,5,6,6,6 = 28).
+        // Active cuts: GPC0.TPC3 defect + GPC1.TPC0 OFF. Unit5 must not be
+        // scanned (past RING_ENUM_GPC -> FLOORSWEPT), and PTOP's full-die 6
+        // is expected, not a conflict.
+        let boot0 = 0x1620_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x0804_0005), // gpc=5 rop=4 fbio=8
+            (PTOP_SCAL_NUM_GPCS, 6),
+            (PTOP_SCAL_TPC_GPC, 6),
+            (TURING_STATUS_OPT_GPC, 0x10), // GPC4 whole disabled
+            (TURING_OPT_GPC_DISABLE, 0x10),
+            (TURING_OPT_GPC_DEFECTIVE, 0),
+            (RING_ENUM_GPC, 5),
+            (RING_ENUM_FBP, 8),
+            (RING_ENUM_LTC, 16),
+            (RING_ENUM_SYS, 0x0010_0001),
+            (RING_GLOBAL_CTL, 0),
+            (RING_COMMAND, 0),
+            (RING_START_RESULTS, 1),
+            (RING_INTERRUPT_STATUS0, 0),
+            (RING_INTERRUPT_STATUS1, 0),
+            (RING_PRIV_LEVEL_MASK, 0xffff_ff8f),
+            (RING_RESET_PLM, 0xffff_ff8f),
+            (RING_DEBUG, 0),
+        ];
+        // Per-physical-GPC STATUS_OPT_TPC_GPC: GPC0.TPC3 DEF, GPC1.TPC0 OFF.
+        regs.push((TURING_STATUS_OPT_TPC_GPC0, 0x08));
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 4, 0x01));
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 8, 0));
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 12, 0));
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 16, 0x3f)); // GPC4 row all off
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 20, 0));
+        let dense_counts = [5u32, 5, 6, 6, 6];
+        for (unit, &count) in dense_counts.iter().enumerate() {
+            let u = unit as u32;
+            regs.push((
+                GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * u,
+                0x0004_0000 | count,
+            ));
+            regs.push((GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * u, 0x0000_0220));
+            regs.push((
+                GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * u,
+                [0u32, 1, 2, 3, 5][unit],
+            ));
+        }
+        regs.push((
+            GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * 5,
+            0xbadf_2025, // unit beyond active count: FLOORSWEPT, must not be read
+        ));
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "turing");
+        assert_eq!(rep.opt_gpc_disable_addr, Some(0x0002_1350));
+        assert_eq!(rep.opt_gpc_defective_addr, Some(0x0002_15c4));
+        assert_eq!(rep.opt_gpc_disable_raw, 0x10);
+        assert_eq!(rep.status_active_mask, Some(0x2f));
+        assert_eq!(rep.expected_active_gpc, Some(5));
+        assert_eq!(rep.gr_units.len(), 5, "unit5 past active count must be skipped");
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.gpc).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 5]
+        );
+        assert_eq!(rep.gr_tpc_sum, Some(28));
+        assert_eq!(rep.status_active_tpcs, Some(28));
+        assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
+        assert!(rep.notes.iter().any(|n| n.contains(
+            "GR_GPC_WINDOW units are dense over active GPCs (0..5)"
+        ) && n.contains("active_mask=0x2f")
+            && n.contains("unit4->GPC5")));
+        assert!(rep.notes.iter().any(|n| n.contains(
+            "GR gpc_count=5 matches STATUS_OPT_GPC active GPC count=5/6"
+        )));
+        print_topology_diag(&rd, "turing");
+    }
+
+    #[test]
+    fn topology_tu102_t10_gpc0_disabled_maps_units_1_to_5() {
+        // Sample T10 #3: GPC0 whole disabled (mask 0x01), active physical
+        // GPCs 1..5; active OFF cuts GPC1.TPC0 + GPC2.TPC0 -> 5,5,6,6,6.
+        let boot0 = 0x1620_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x0804_0005),
+            (PTOP_SCAL_NUM_GPCS, 6),
+            (PTOP_SCAL_TPC_GPC, 6),
+            (TURING_STATUS_OPT_GPC, 0x01),
+            (TURING_OPT_GPC_DISABLE, 0x01),
+            (TURING_OPT_GPC_DEFECTIVE, 0),
+            (RING_ENUM_GPC, 5),
+            (RING_ENUM_FBP, 8),
+            (RING_ENUM_LTC, 16),
+            (RING_ENUM_SYS, 0x0010_0001),
+            (RING_GLOBAL_CTL, 0),
+            (RING_COMMAND, 0),
+            (RING_START_RESULTS, 1),
+            (RING_INTERRUPT_STATUS0, 0),
+            (RING_INTERRUPT_STATUS1, 0),
+            (RING_PRIV_LEVEL_MASK, 0xffff_ff8f),
+            (RING_RESET_PLM, 0xffff_ff8f),
+            (RING_DEBUG, 0),
+        ];
+        regs.push((TURING_STATUS_OPT_TPC_GPC0, 0x3f)); // GPC0 row all off
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 4, 0x01)); // GPC1.TPC0 OFF
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 8, 0x01)); // GPC2.TPC0 OFF
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 12, 0));
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 16, 0));
+        regs.push((TURING_STATUS_OPT_TPC_GPC0 + 20, 0));
+        for (unit, &count) in [5u32, 5, 6, 6, 6].iter().enumerate() {
+            let u = unit as u32;
+            regs.push((
+                GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * u,
+                0x0004_0000 | count,
+            ));
+            regs.push((GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * u, 0x0000_0220));
+            regs.push((
+                GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * u,
+                [1u32, 2, 3, 4, 5][unit],
+            ));
+        }
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "turing");
+        assert_eq!(rep.gr_units.len(), 5);
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.gpc).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(rep.gr_tpc_sum, Some(28));
+        assert_eq!(rep.status_active_tpcs, Some(28));
+        assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
+        assert!(rep.notes.iter().any(|n| n.contains(
+            "GR_GPC_WINDOW units are dense over active GPCs (0..5)"
+        ) && n.contains("unit0->GPC1")
+            && n.contains("unit4->GPC5")));
         print_topology_diag(&rd, "turing");
     }
 
