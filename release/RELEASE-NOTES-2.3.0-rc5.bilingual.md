@@ -24,7 +24,7 @@
 | `BOOTX64.EFI.readonly.2.3.0-rc5` | 只读负控版（638,976 B） | `d0e2dcdce4ff7ecbe1a3f318c78fd2e453f7a62c4444d0c7d32bfc163410bea3` |
 | `nv-uefi-unlocker-v2.3.0-rc5.zip` | 全家桶（8 成员；`EFI/BOOT/BOOTX64.EFI` 为上述 TX 版；1,660,791 B） | `4456ffb4526dbe35a93a926cc3ee9695808239876ef16f52a493c64b561517fd` |
 | `ssdiag-x86_64-windows-0.8.40.exe` | 系统内诊断（749,568 B；按 rc5 workspace 重建） | `e05e72a122a8ba41a3e5209180e0a52de70208f6f03cd74fa0dc9c11a7374a1c` |
-| `SHA256SUMS.2.3.0-rc5` | 上述四项的校验和（382 B） | `02bd8ec89eed1c553c5e5acf6c2e065cae1ba3744589edc4f034bf4a03c5e635` |
+| `SHA256SUMS.2.3.0-rc5` | 上述四项的校验和（386 B） | `f8e406d0694587920d7d39a17f6b6457f76b6417b5feb571f1c5d3122dcc13e0` |
 
 zip 的 8 个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_64-linux`、`assets-x86_64-windows.exe`、`make-usbroot.ps1`、`make-usbroot.sh`、`EFI/BOOT/BOOTX64.EFI`；内层 `SHA256SUMS.txt` 覆盖其余 7 个成员，解压后 `sha256sum -c SHA256SUMS.txt` 全部通过。
 
@@ -64,7 +64,7 @@ zip 的 8 个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_
 | `BOOTX64.EFI.readonly.2.3.0-rc5` | Read-only negative-control build (638,976 B) | `d0e2dcdce4ff7ecbe1a3f318c78fd2e453f7a62c4444d0c7d32bfc163410bea3` |
 | `nv-uefi-unlocker-v2.3.0-rc5.zip` | Bundle (8 members; `EFI/BOOT/BOOTX64.EFI` is the TX build above; 1,660,791 B) | `4456ffb4526dbe35a93a926cc3ee9695808239876ef16f52a493c64b561517fd` |
 | `ssdiag-x86_64-windows-0.8.40.exe` | In-OS diagnostic (749,568 B; rebuilt with the rc5 workspace) | `e05e72a122a8ba41a3e5209180e0a52de70208f6f03cd74fa0dc9c11a7374a1c` |
-| `SHA256SUMS.2.3.0-rc5` | Checksums for the four assets above (382 B) | `02bd8ec89eed1c553c5e5acf6c2e065cae1ba3744589edc4f034bf4a03c5e635` |
+| `SHA256SUMS.2.3.0-rc5` | Checksums for the four assets above (386 B) | `f8e406d0694587920d7d39a17f6b6457f76b6417b5feb571f1c5d3122dcc13e0` |
 
 The zip's eight members are `LICENSE`, `README.md`, `SHA256SUMS.txt`, `assets-x86_64-linux`, `assets-x86_64-windows.exe`, `make-usbroot.ps1`, `make-usbroot.sh`, `EFI/BOOT/BOOTX64.EFI`; the inner `SHA256SUMS.txt` covers the other seven members and `sha256sum -c SHA256SUMS.txt` passes after extraction.
 
