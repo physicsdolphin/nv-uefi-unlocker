@@ -20,9 +20,14 @@
   只清活动 GPC 内的健康 `[OFF]` 位，保护 `[DEF]`，跳过 `STATUS_OPT_GPC`
   标记为整 GPC 禁用的行。
 - 读回工具：Windows 侧 `ssdiag 0.9.0`（`tpc` 矩阵截图；两处截图裁切仅保留
-  矩阵/活跃计数）。操作者实测：解锁后 CUDA 负载可以正常运行；本轮未附
-  CUDA 控制台输出/具体吞吐数值、`loader.log` 或 `tx.ini`，因此此处把
-  “CUDA 负载可运行”记为操作者现场报告，读回矩阵作为主要执行证据。
+  矩阵/活跃计数）。解锁后 CUDA 运行证据：操作者确认 CUDA 负载可以正常运行，
+  另附现场 stressor 截图 `cuda-stressor-post-all-off.png`：GPU0–GPU3 四卡
+  并行 FP16 GEMM 2048×2048，`inst≈52–57 TFLOPS(eqv)`，GPU0/1/2/3 均出现
+  `[VERIFY] resident check #1: 8 MiB compared (L2-derived block)` 与
+  `[FP16] validate | abs=6.961e-2 | rel=1.311e2 | OK`（截图未标注每张卡与
+  样本编号的对应关系，也未附 `loader.log`/`tx.ini`）。同时操作者确认：
+  DEF 风险臂（打开 `[DEF]`）会很快暴死，与既有 `CUDA_ERROR_ILLEGAL_ADDRESS`
+  失败证据一致。
 
 ## 三卡结果汇总
 
@@ -82,6 +87,7 @@
 | [`sample2-post-all-off.png`](sample2-post-all-off.png) | 样本 2 `all-off` 后 TPC 矩阵（29 TPC / 58 SM） | 1422×463 / 272219 B | `461f9ccc5a07443b0037c3c80326be6e388fa6d26e8368e1d54fa0a97b9cab1e` |
 | [`sample3-pre-all-off.png`](sample3-pre-all-off.png) | 样本 3 原厂 TPC 矩阵（28 TPC / 56 SM） | 1393×729 / 418742 B | `9c181163f5956f3c748bb45bcd2b7d0bff9e1086e8316059f8ec8c581b03f730` |
 | [`sample3-post-all-off.png`](sample3-post-all-off.png) | 样本 3 `all-off` 后 TPC 矩阵（30 TPC / 60 SM） | 1414×451 / 276281 B | `cd16b458e96a1e4ee6831279362f00a02ec47039298632182af8423dc831db9d` |
+| [`cuda-stressor-post-all-off.png`](cuda-stressor-post-all-off.png) | 开核后现场 CUDA stressor 截图：GPU0–GPU3 四卡并行 FP16 GEMM 2048，`inst≈52–57 TFLOPS(eqv)`，resident L2 verify 与 FP16 validate 全 `OK` | 1280×786 / 1050297 B | `ce462bbcfeea68542290ea3bc3922b98c61b49594ca821ba81cb7147cf295dfa` |
 
 ## 判读
 
@@ -109,7 +115,12 @@
    unit 按 active GPC 稠密编号并经 active mask 映射物理 GPC。TPC 矩阵、
    `[OFF]`/`[DEF]` 分类与 active/cut 计数不受影响；同一提交已修正
    `tools/ssdiag/main.rs` 与 `tools/diag-unlock.py` 并补充回归测试。
-5. **易失与恢复。** 解锁状态仅本上电周期有效（FLR 后存活、断电即失），每次
+5. **CUDA 可运行、DEF 不可运行。** 开核后现场 stressor 四卡并行跑 FP16
+   GEMM 与 L2 resident verify，吞吐约 52–57 TFLOPS(eqv)、validate 全 `OK`；
+   操作者同时确认打开 `[DEF]` 的风险臂会很快暴死，与旧 T10 的
+   `CUDA_ERROR_ILLEGAL_ADDRESS`（`../tu102-t10-def-tpc-1225/`）一致。结论：
+   `all-off` 回收健康 `[OFF]` 可用于实际负载，`all-off-def` 仍只能诊断。
+6. **易失与恢复。** 解锁状态仅本上电周期有效（FLR 后存活、断电即失），每次
    引导需重放；实验结束后正常重启/断电即恢复原厂 28/36 TPC。不要在同会话
    反复重试失败/未验证 FLR 的事务。
 
@@ -117,7 +128,7 @@
 
 - 未附每块卡具体的 PCI ID/BDF、VBIOS 版本与子系统 ID（三块均只由 ssdiag
   读回确认 TU102 die 与 `PMC_BOOT_0`）；
-- 未附 `loader.log`/`tx.ini`/U 盘配置以及 CUDA 负载的控制台输出（操
-  作者口述“CUDA 负载可以运行”；`%smid`/驱动 SM 数与吞吐数值未落盘）；
-- 补全这些工件后可升级为完整全链证据；当前结论由读回矩阵与操作者实测共同
-  支撑。
+- 未附 `loader.log`/`tx.ini`/U 盘配置；stressor 仅有截图，未附完整控制台
+  文本/每 GPU 与样本编号的映射，也未记录 CUDA `%smid`/驱动报告 SM 数；
+- 补全这些工件后可升级为完整全链证据；当前结论由读回矩阵、CUDA stressor
+  截图与操作者现场确认共同支撑。
