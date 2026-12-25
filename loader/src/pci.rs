@@ -215,6 +215,20 @@ impl PciIo {
         v
     }
 
+    /// DWORD config read that distinguishes a firmware-rejected access from
+    /// a legal value: `None` on any non-SUCCESS status. Used by the CMP
+    /// fuse-shadow PCIe capability walk / LnkCtl2 read-back.
+    #[cfg(feature = "tx")]
+    pub fn config_try_read_u32(&self, offset: u32) -> Option<u32> {
+        let mut v = 0u32;
+        let st = self.config_read_raw(PciWidth::Uint32, offset, 1, &mut v as *mut _ as *mut c_void);
+        if st != Status::SUCCESS {
+            log::error!("cfg_read32({:#06x}) status {:?}", offset, st);
+            return None;
+        }
+        Some(v)
+    }
+
     pub fn config_read_u8(&self, offset: u32) -> u8 {
         let mut v = 0u8;
         let st = self.config_read_raw(PciWidth::Uint8, offset, 1, &mut v as *mut _ as *mut c_void);
@@ -366,6 +380,28 @@ impl PciIo {
         unsafe {
             let _ = (self.0.pci.write)(&self.0 as *const _ as *mut _, PciWidth::Uint16, offset, 1, &v as *const _ as *mut c_void);
         }
+    }
+
+    /// Checked WORD config write: returns whether the firmware accepted the
+    /// store (CMP fuse-shadow LnkCtl2.TLS seeding records this; callers still
+    /// read back the value as the verdict). Strictly a WORD store — never a
+    /// DWORD write that could clobber the adjacent W1C Link Status 2 word.
+    #[cfg(feature = "tx")]
+    pub fn cfg_write_u16_checked(&self, offset: u32, v: u16) -> bool {
+        // Safety: exclusively borrowed protocol; offset must be 2-aligned.
+        let st = unsafe {
+            (self.0.pci.write)(
+                &self.0 as *const _ as *mut _,
+                PciWidth::Uint16,
+                offset,
+                1,
+                &v as *const _ as *mut c_void,
+            )
+        };
+        if st != Status::SUCCESS {
+            log::error!("cfg_write16({:#06x}) status {:?}", offset, st);
+        }
+        st == Status::SUCCESS
     }
 
     /// Walk the legacy capability list for the Power Management capability

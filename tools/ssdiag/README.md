@@ -238,8 +238,99 @@ ssdiag --fuserows --fuse-window --fuse-json fuse.json
                                     # + full 0x820000..0x825fff sweep, archived per card
 ssdiag --reapply                    # + SS0=0x88888888 SS1=0x8 per card where the gate is open
 ssdiag --target-offset 0x409664 --value 0x88888888   # arbitrary write + readback (works with the driver failed; see help)
+ssdiag --cmp40hx-gen3               # CMP 40HX (10de:1f0b) OS-side Gen3 activation (see below)
+ssdiag --pipeline-check             # Turing read-only checklist: SS + 8 PLM gates + die layout + TPC block matrix + ReBAR
 ssdiag --select 1F07                # narrow to functions whose DeviceID matches
 ```
+
+`--pipeline-check[=N]` is a read-only Turing summary (normal pmxdrv/BAR0 probe
+path, no writes): it prints PASS/FAIL lines for FEAT SS unlock, the eight PLM
+gates (`FEAT_PLM`, `DEBUGCTRL_PLM`, `XVE_B_PLM`, `XP3G_PLM0`, `FLOORSWEEP_PLM`,
+`PMGR_E5C8_PLM`, `PMGR_E2B0_PLM`, `PMGR_E2B4_PLM`), the reverse TPC fuse shadow
+(active TPC/SM count, per-GPC status/OPT/CTRL masks, `EN_SW_OVERRIDE=1`), the
+live ReBAR BAR1 aperture via ECAM, and a per-GPC x per-TPC block matrix of the
+floorsweep state.
+
+The TPC section identifies the Turing die from `PMC_BOOT_0[31:20]` and applies
+that die's full-die layout (all Turing dies use 2 SM per TPC):
+
+| die | PMC_BOOT_0 die | GPC | TPC/GPC | full TPC | full SM | notes |
+|---|---:|---:|---:|---:|---:|---|
+| TU102 | `0x162` | 6 | 6 | 36 | 72 | Titan RTX / 2080 Ti class |
+| TU104 | `0x164` | 6 | 4 | 24 | 48 | 4-TPC/GPC: STATUS[5:4] hardwired 1, ignored |
+| TU106 | `0x166` | 3 | 6 | 18 | 36 | RTX 2070 / CMP 40HX class (local bench) |
+| TU116 | `0x168` | 3 | 4 | 12 | 24 | GTX 1660 Ti / 1660 Super class |
+| TU117 | `0x167` | 2 | 4 | 8 | 16 | GTX 1650 / 1630 class |
+
+Example (TU106, 18-SM reverse target: `[7,7,7]` disables TPC0..2 in every
+GPC; `[ ON]` = active TPC = 2 SM, yellow `[OFF]` = active/SKU/OPT+CTRL
+disable, red `[DEF]` = protected defect):
+
+```text
+       TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0 [OFF] [OFF] [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
+  GPC1 [OFF] [OFF] [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
+  GPC2 [OFF] [OFF] [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
+  total: 9/18 TPC active = 18/36 SM (TU106: 3 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 9 active-disable OFF, 0 protected defect DEF
+```
+
+Cell classification follows upstream CMP 40HX: its TPC unlock preserves
+`safe = opt_dis & (defective | disable_cp)` and clears only non-defective,
+non-CP bits. Accordingly, when the effective `STATUS_OPT_TPC_GPC` bit is set
+(TPC off):
+- a bit in `OPT_TPC_GPCn_DEFECTIVE` (0x0215c8/0x021508/0x02150c/0x021514/0x021564/0x0215ac
+  for GPC0..5) or `OPT_TPC_GPCn_DISABLE_CP` (0x021230/0x021504/0x0215f4/0x0215a0/0x0214c4/0x0214cc)
+  is a protected defect -> red `[DEF]`;
+- otherwise it is an active disable (factory SKU binning, or the loader's
+  volatile reverse shadow writing OPT/CTRL) -> yellow `[OFF]`.
+The raw `DEFECTIVE=[...] DISABLE_CP=[...]` words are printed above the matrix.
+
+The mutating loader marker supports `sm=34` (default, GPC0.TPC0 disabled) or
+`sm=18` (3 TPCs disabled in each of GPC0..2); bare `--pipeline-check` accepts
+any consistent reverse-shadow target, while `--pipeline-check=18` (or `34`)
+asserts the exact active SM count. `N` is accepted as any even SM count in
+`6..=72`. A `badf*` gate read (for example `0xbadf1100`, UNDECODED) is
+reported as `UNREADABLE`, not `CLOSED`: OS-side readback poison is not a
+hardware closed PLM, and the EFI handoff readback is authoritative for those
+gates.
+
+## CMP 40HX OS-side PCIe Gen3 activation (`--cmp40hx-gen3`)
+
+This is the user-mode half of the CMP 40HX (`10de:1f0b`, TU106) PCIe Gen3
+path; it is **not** the pre-driver fuse-shadow stage. It runs as a standalone
+Administrator-only path before any pmxdrv/probe work: it loads no kernel
+driver, maps no BAR0, performs **zero BAR0/fuse writes**, edits no ESP file
+and creates no scheduled task. A normal Windows boot with closed PLM gates
+cannot be unlocked this way - boot through the pre-driver EFI cmp_gen3 stage
+first, then run this command after the NVIDIA driver has loaded.
+
+What it does, in order:
+
+1. strict PnP identity gate: only `VEN_10DE&DEV_1F0B` is acted on; every other
+   selected adapter prints an explicit refusal with zero writes (no
+   `10de:1f0b` selected => exit 2, zero writes);
+2. `RMPcieLinkSpeed=0x5` (Gen2+Gen3 policy) is written to the adapter's
+   validated `Control\Class` key after checking `MatchingDeviceId` names
+   `VEN_10DE&DEV_1F0B`, and read back (already `0x5` = no write). This is a
+   load-time `nvlddmkm`/RM policy: a newly written value only affects the next
+   driver load, so the same-boot RM request below may return `0x56` until a
+   reboot (through the EFI cmp_gen3 stage) reloads the driver;
+3. `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`) speed 2 then 3 is
+   issued through the loaded `nvlddmkm.sys` via `\\.\NvAdminDevice`
+   (`0x08DE0004` enum adapters, `0x08DE0008` escape, NVOS21/NVOS62/NVOS63
+   envelopes), with a `D3DKMTEscape` fallback. The card is matched through RM
+   IDs (`NV2080_CTRL_CMD_BUS_GET_PCI_INFO` devID `0x1F0B10DE`), transient RM
+   statuses (`0x03`/`0x55`/`0x63`, and `0x56` only while speed changes are
+   not disabled) are retried, and the before/after link speed and width from
+   `NV2080_CTRL_CMD_BUS_GET_INFO_V2` are read back and printed as the verdict.
+
+Exit codes: `0` registry + RM verdict verified, `1` registry/RM incomplete,
+`2` identity/admin/usage refusal (zero writes). The EFI cmp_gen3 fuse-shadow
+unlock is volatile per boot and this command performs no BAR0/fuse writes;
+rerun the pre-driver EFI stage every boot. BAR0/PLM gate read-back is skipped
+on this path deliberately (no pmxdrv load). Only `--select` may accompany
+`--cmp40hx-gen3`; other action flags are refused up front.
 
 BAR0 is discovered from the OS for each GPU. Manually supplied physical bases are not accepted; the mapping can differ between EFI, Windows and subsequent boots. An unstarted/parked card may have no PnP BAR0-class window; a full run retries BAR0 from config space after the transport is up, before the BAR0 gate. `--dry-run` reports that case but cannot recover (no transport).
 
@@ -267,7 +358,11 @@ one command line.
   can hang the box; recovery = hard reset), `--fuserows[=A-B]` runs the
   guarded physical fuse-row capture, and `--bar1-scan-write` flips dwords in
   live driver VRAM. All are explicit, user-approved and read-back-verified;
-  none is part of a default run.
+  none is part of a default run. `--cmp40hx-gen3` is a separate user-mode
+  path (Administrator, 10de:1f0b only): it writes one adapter registry DWORD
+  (`RMPcieLinkSpeed=0x5`) with read-back and asks nvlddmkm RM for PCIe Gen3;
+  it performs no BAR0/fuse writes and has no effect without the pre-driver EFI
+  cmp_gen3 stage having run this boot.
 - BYOVD caveat applies (cmp50hx precedent): some anti-cheats frown on kernel
   driver use — this one lives for the duration of the probe only, but a
   simultaneous anti-cheat session may still complain.

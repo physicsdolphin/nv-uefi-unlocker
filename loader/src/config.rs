@@ -132,6 +132,13 @@ fn read_marker(path: &str) -> Option<Vec<u8>> {
     crate::chainload::boot_volume_read(&p)
 }
 
+/// Public read-only marker bytes for marker files whose optional key=value
+/// content matters (e.g. `	x-tpc-probe.txt` `sm=18`). `None` means the file
+/// could not be read (absent or filesystem error).
+pub(crate) fn marker_bytes(path: &str) -> Option<Vec<u8>> {
+    read_marker(path)
+}
+
 // ---------------------------------------------------------------------------
 // init + diagnostics
 // ---------------------------------------------------------------------------
@@ -365,6 +372,7 @@ pub enum FlagArm {
     NoAssetCache,
     SmallWpr,
     BigWpr,
+    CmpGen3,
 }
 
 impl FlagArm {
@@ -384,6 +392,7 @@ impl FlagArm {
             Self::NoAssetCache => "\\tx-no-asset-cache.txt",
             Self::SmallWpr => "\\tx-small-wpr.txt",
             Self::BigWpr => "\\tx-big-wpr.txt",
+            Self::CmpGen3 => "\\tx-cmp-gen3.txt",
         }
     }
 
@@ -405,6 +414,7 @@ impl FlagArm {
             // from_ini here can never contradict a marker on the stick.
             Self::SmallWpr => matches!(r.wpr, Some(txini::Wpr::Small)),
             Self::BigWpr => matches!(r.wpr, Some(txini::Wpr::Big)),
+            Self::CmpGen3 => r.cmp_gen3,
         }
     }
 }
@@ -414,6 +424,14 @@ impl FlagArm {
 /// fall-through probe can never contradict an ini value.
 pub fn flag(arm: FlagArm) -> bool {
     ini().is_some_and(|r| arm.from_ini(r)) || probe(arm.marker())
+}
+
+/// Opt-in CMP 40HX volatile fuse-shadow stage (`cmp_gen3` / `\tx-cmp-gen3.txt`).
+/// Default OFF; the identity gate in `main.rs` refuses any non-`10de:1f0b`
+/// card with zero writes even when armed.
+#[cfg(feature = "diag")]
+pub fn cmp_gen3() -> bool {
+    flag(FlagArm::CmpGen3)
 }
 
 /// Stage B reallocation policy (`rebar_realloc = shift-only|best-effort`,
@@ -524,6 +542,40 @@ pub fn content(arm: ContentArm) -> Option<Vec<u8>> {
         return Some(b);
     }
     read_marker(arm.marker())
+}
+
+/// Tri-state TPC config source: `Ok(Some(bytes))` from tx.ini or a readable
+/// legacy marker, `Ok(None)` when neither is configured, `Err(())` when a
+/// marker exists but cannot be read (the caller refuses the card, zero
+/// writes). The ini-vs-marker conflict is already enforced by txini::resolve.
+#[cfg(feature = "diag")]
+fn tpc_config_source(ini_value: Option<&String>, marker_path: &str) -> Result<Option<Vec<u8>>, ()> {
+    if let Some(v) = ini_value {
+        return Ok(Some(v.as_bytes().to_vec()));
+    }
+    if probe(marker_path) {
+        return match read_marker(marker_path) {
+            Some(b) => Ok(Some(b)),
+            None => Err(()),
+        };
+    }
+    Ok(None)
+}
+
+#[cfg(feature = "diag")]
+pub(crate) fn tpc_unlock_bytes() -> Result<Option<Vec<u8>>, ()> {
+    tpc_config_source(
+        ini().and_then(|r| r.tpc_unlock.as_ref()),
+        "\\tx-tpc-unlock.txt",
+    )
+}
+
+#[cfg(feature = "diag")]
+pub(crate) fn tpc_lock_bytes() -> Result<Option<Vec<u8>>, ()> {
+    tpc_config_source(
+        ini().and_then(|r| r.tpc_lock.as_ref()),
+        "\\tx-tpc-lock.txt",
+    )
 }
 
 /// tx.ini `acpi_patch` tier gate (`scan` = read-only tier, `patch` =

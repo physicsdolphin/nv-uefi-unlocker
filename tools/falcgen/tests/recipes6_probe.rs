@@ -512,6 +512,85 @@ fn synth_six_tu102_stackpivot_replays_green() {
     );
 }
 
+/// CMP 40HX full unlock (SS + Gen3) six-write payload (`--gate cmp40hx`,
+/// aliases `40hx`/`cmp-gen3`): six-write stackpivot grammar. Verifies the
+/// six writes in order (no SS0/SS1, no FEAT close, no FLOORSWEEP) and that
+/// the D27/1CDD/7C43 terminal cleanup does not touch FEAT_PLM or any of the
+/// three gates.
+#[test]
+#[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn cmp40hx_six_write_replays_and_leaves_feat_and_gates_open() {
+    let w = falcgen::synth::CMP40HX_WRITES;
+    let payload = falcgen::synth::synth_cmp40hx();
+    assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
+    let ip = run_six_regs(
+        "TU102_run.bin",
+        None,
+        payload,
+        0x10B9,
+        0xFF50,
+        0x4A7,
+        w[0].0,
+        w[0].1,
+        2_000_000,
+    );
+    eprintln!(
+        "cmp40hx-six: halted={} reason={} steps={} pc={:#x} sp={:#x} io_w={}",
+        ip.halted, ip.exit_reason, ip.steps, ip.pc, ip.sp, ip.io_writes.len()
+    );
+    let decoded = fold(&ip.io_writes);
+    assert_eq!(decoded, w.to_vec(), "six CMP writes in chain order");
+    assert!(
+        !decoded.iter().any(|&(a, _)| a == 0x409664 || a == 0x40966c),
+        "SS0/SS1 are host-side writes in the loader selector phase"
+    );
+    assert!(
+        !decoded.iter().any(|&(a, v)| a == 0x409650 && v == 0xffff_ff8f),
+        "the FEAT stock close is host-side after the selector phase"
+    );
+    assert!(
+        !decoded.iter().any(|&(a, _)| a == 0x210dc),
+        "FLOORSWEEP_PLM is not opened in the minimal Gen3 cut"
+    );
+    let service: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0xD200 || a == 0xD100)
+        .collect();
+    assert_eq!(
+        service,
+        vec![
+            (0xD200, 0),
+            (0xD100, 0x8E18),
+            (0xD200, 0xC2),
+            (0xD100, 0x8E08),
+        ],
+        "0xD27 PRI cleanup"
+    );
+    let tail: Vec<(u32, u32)> = ip
+        .io_writes
+        .iter()
+        .copied()
+        .filter(|&(a, _)| a == 0x1000 || a == 0x10100)
+        .collect();
+    assert_eq!(tail, vec![(0x1000, 0), (0x10100, 0x101)]);
+    let touched = [0x409650u32, 0x210e0, 0x88ab4, 0x8e1b0];
+    for &(a, v) in &ip.io_writes {
+        if a == 0x1C100 || a == 0x1C200 || a == 0x1C000 {
+            continue;
+        }
+        assert!(
+            !touched.contains(&a) && !touched.contains(&v),
+            "terminal cleanup touched FEAT/gate: ({a:#x}, {v:#x})"
+        );
+    }
+    assert_eq!(
+        ip.exit_reason, "step budget exhausted",
+        "interp stops inside the park handshake loop"
+    );
+}
+
 /// Pin the six-stackpivot payload for the M3 write set (TU106 six-PLM
 /// recipe). Payloads never enter git; the digest pins the layout so any
 /// drift in the secondary-stack block or the frame-5 link is caught
@@ -935,23 +1014,24 @@ fn synth_six_tu11x_replays_green() {
 
 #[test]
 #[ignore = "V67 replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
-fn synth_ss_tu11x_stock_terminal_replays_green() {
-    // The TU11x ss golden (e33c2c23): the V67 2-write fill-sled dispatch
-    // (byte-identical to the historical c79208ac) with the terminal word
-    // re-anchored 0x7E9A -> 0x7E62, the stock-completion entry. The old park
-    // terminal landed AFTER D27 and skipped the PRI/service release (it read
-    // the 0x8E18 slot but never released it) -> unlock-green on silicon but
-    // rejected by BOTH legacy and GSP drivers (#286/#246/#280). The fix runs
-    // the native D66/CCB/D27 release then exits cleanly at 0x7EC6. Strict
-    // single variable: only file offset 0xF9EC differs from c79208ac.
+fn synth_ss_tu11x_d27_golden_replays_green() {
+    // The TU11x ss golden (a09fd699, 0.3.3): the field-proven `$r3` entry +
+    // the WRITE-ONLY 0xD27 terminal. It replaces the 0x7E62 stock-completion
+    // golden e33c2c23, whose first D66 0x8E04 read starved on the pre-driver
+    // read doorbell (TU117/TU116 5 s CPUCTL timeout -> loader ETimeout;
+    // #286/#348). The D27 terminal issues no read-type service query, so it
+    // halts cleanly at 0x7EC6 under total read starvation (stall_reads_after=0).
     let w = falcgen::synth::preset_ss("tu11x").unwrap();
-    let payload = falcgen::synth::synth(&w, &falcgen::synth::Geometry::tu11x());
+    let payload = falcgen::synth::synth_four_tu11x_d27(&w);
     assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
     assert_eq!(
         falcgen::synth::sha256_hex(&payload),
-        "e33c2c2323f5a61a764bedb83d6badc13c5a23574b7bee12e6618fd54ab71647"
+        "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"
     );
-    assert_eq!(&payload[0xF9EC..0xF9F0], &0x7E62u32.to_le_bytes());
+    // $r3 entry at 0xF938=0x6140, terminal pc 0xF97C=0xD27, exit 0xF9BC=0x7EC6.
+    assert_eq!(&payload[0xF938..0xF93C], &0x6140u32.to_le_bytes());
+    assert_eq!(&payload[0xF97C..0xF980], &0x0D27u32.to_le_bytes());
+    assert_eq!(&payload[0xF9BC..0xF9C0], &0x7EC6u32.to_le_bytes());
 
     let dir = PathBuf::from(std::env::var("FALCGEN_SEC_DIR").expect("FALCGEN_SEC_DIR"));
     let img = std::fs::read(dir.join("TU116_image_dbg.bin")).unwrap();
@@ -962,37 +1042,32 @@ fn synth_ss_tu11x_stock_terminal_replays_green() {
     ip.max_steps = 2_000_000;
     ip.stop_after_dma = false;
     ip.trace = std::env::var("FALCGEN_TRACE").is_ok();
+    ip.stall_reads_after = 0; // total read starvation: the D27 lane must not care
     ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
-    // V67 post-live-frame-pop entry (live frame @0xFF38): r0 = A1, r1 = V1.
+    // $r3 entry, post-pop at the write body: r0 = A1, r1 = V1, r3 = 0x6140.
     ip.regs[0] = w[0].0;
     ip.regs[1] = w[0].1;
     ip.regs[3] = 0x6140;
     ip.regs[9] = 0x4A7;
     ip.pc = 0x10B9;
     ip.sp = 0xFF50;
-    ip.param_values.push((0x8E04, 1));
     ip.run(&booter, 0);
     eprintln!(
         "recipes6-tu11x-ss: halted={} reason={} steps={} io_w={}",
         ip.halted, ip.exit_reason, ip.steps, ip.io_writes.len()
     );
-    // The two policy writes ride the 0x1C000 service mailbox (V67 write body):
-    // exactly two triplets before the terminal's service traffic.
-    let chain_end = ip
-        .io_writes
-        .iter()
-        .position(|(a, _)| *a == 0xD100)
-        .expect("stock completion issued no service traffic");
-    assert_eq!(chain_end, 6, "two policy-write triplets before the terminal");
-    assert_eq!(fold(&ip.io_writes[..chain_end]), w, "two policy writes in chain order");
-    // The D27 release the old park terminal skipped: the 0x8E18 slot release
-    // (D100<-0x8E18, not merely the 0x18E18 read), the table-header read and
-    // the 0x8E08 value write.
-    assert!(ip.io_writes.contains(&(0xD100, 0x18E04)), "0x8e04 table-header read missing");
-    assert!(ip.io_writes.contains(&(0xD100, 0x8E18)), "0x8e18 PRI release missing (the c79208ac defect)");
+    // Two policy writes in chain order, then the two write-only D27 submits.
+    assert_eq!(fold(&ip.io_writes), w, "two policy writes in chain order");
+    assert!(ip.io_writes.contains(&(0xD200, 0)), "D27 first submit value missing");
+    assert!(ip.io_writes.contains(&(0xD100, 0x8E18)), "0x8e18 PRI release missing");
+    assert!(ip.io_writes.contains(&(0xD200, 0xC2)), "D27 second submit value missing");
     assert!(ip.io_writes.contains(&(0xD100, 0x8E08)), "0x8e08 release write missing");
+    assert!(
+        !ip.io_writes.contains(&(0xD100, 0x18E04)),
+        "the stock-completion 0x8e04 read must not run on the D27 lane"
+    );
     assert_eq!(ip.exit_reason, "exit", "reason={}", ip.exit_reason);
-    assert!(ip.halted, "stock completion must halt at 0x7EC6");
+    assert!(ip.halted, "D27 terminal must halt at 0x7EC6");
     let mbox0 = ip
         .io_writes
         .iter()
@@ -1000,7 +1075,7 @@ fn synth_ss_tu11x_stock_terminal_replays_green() {
         .find(|(a, _)| *a == 0x1000)
         .map(|(_, v)| *v)
         .expect("no mbox0 publish");
-    assert_eq!(mbox0, 5, "stock completion status");
+    assert_eq!(mbox0, 0, "0x1CDD publishes mbox0=0");
 }
 
 #[test]

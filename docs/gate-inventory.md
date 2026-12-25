@@ -21,9 +21,9 @@
 | CMP PCIe Gen2 | 配置层 | Turing CMP（50HX 实证） | 链路 Gen1→Gen2 2× | 研究档：Turing 帧预算 2 写封顶，第三写（XP3G）进不去——突破=pivot 重排（数周级） |
 | Turing BAR1 (ReBAR) | strap 层 | tu10x/tu11x | BAR1 至 64GiB | **已交付（2026-11-24 TU106 实机全链）**：loader `\tx-rebar.txt`（claim+SBR 窗口内 XVE 镜像写 0x610 advertise+0xBC0 select，NV_30_DXE 模板）→ Windows 仲裁器按 advertisement 取最大可容纳档（TU106 8GB 卡实测拿到 idx15=32G，#211 GA102 同形终态）——PSTRAPS DXE 路线之外的第二载具，免 BIOS 改、每次引导重放；发布公告 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)。**平台窗口预检（2026-12-10，Stage A）**：claim/SBR 之前只读解析父桥 64-bit prefetch 窗口 + `_CRS` 提示 + 占用，`reswin` 计划器按广告需求窗给出可放置档（预检固定只读；旧 `rebar_fit` 已移除）；拒绝码/算法见 [platform-window-preflight.md](platform-window-preflight.md)；in-OS 镜像：`ssdiag` 默认输出的 PLATFORM-* 块 |
 | XP3G 域 | 配置层 | GA102 拒写 / TU102 可开 | 未定 | 采样登记（OQ#12） |
-| TPC/L2 影子复活 | 熔丝层 | 全族 | — | 关闭：eff=熔丝\|软件，软件只能**加**禁用（aajax L2 复活实验失败） |
-| SM 数量 | 熔丝层 | 全族 | — | 关闭（PR #55 无证据；论文三轴也不含它） |
-| PCIe Gen3/4 | 熔丝层+DevInit 抑制+RM 重推导 | 全族 | — | 关闭（四重独立墙，每重有实测） |
+| TPC/L2 影子复活 | 熔丝层 | 全族（TU106 CMP 40HX 例外） | — | GA100/AD102 等关闭：eff=熔丝\|软件，软件只能**加**禁用（aajax L2 复活实验失败）；**TU106 CMP 40HX** 2026-12-24 上游实机 +2 SM/TPC 34→36（FLOORSWEEP 门 + EN_SW_OVERRIDE；Cyridd/cmpunlocker）；本仓 deferred、未实现 |
+| SM 数量 | 熔丝层（TU106 CMP 40HX 为易失 fuse-shadow 例外） | 全族；TU106 CMP 40HX 单列 | TU106 CMP: 34→36 SM（2304 CUDA） | GA100 PR #55/AD102 等关闭（无公开验证/旧反证）；**TU106 CMP 40HX** 2026-12-24 上游实机 36/36 SM + CUDA FMA 验证（Cyridd/cmpunlocker）；本仓 deferred、未实现 |
+| PCIe Gen3/4 | 熔丝层+DevInit 抑制+RM 重推导 | 全族（TU106 CMP 40HX 例外） | TU106 CMP: Gen3 x16 | 其余族关闭（四重独立墙，每重有实测）；**TU106 CMP 40HX** 上游 2026-12-19/24 实机 Gen3 x16（volatile fuse-shadow：3 门基础，4 门扩展含 FLOORSWEEP）；本仓仅离线最小 Gen3 阶段实现，待 1f0b 实机门控验证（[cmp-fuse-shadow](cmp-fuse-shadow.md)） |
 | Blackwell GB20x | PL3-only 门 `0xfffffb8f` | GB20x | — | 关闭：引导链**无 SEC2 段**，载具不存在 |
 | 专业卡模板 | FEAT_OVR_PLM 写使能 nibble [7:4]=0 | pro AD102（#237） | — | 结构性关闭：载荷写不能 latch；等第二张 pro 卡对照 |
 | Pascal（10 系） | FWSEC=V1 描述符；无 FEAT selector 记载 | GP1x | 未定 | 未来研究行（见 §5） |
@@ -162,8 +162,19 @@ booter 自己的指令（ROP 只是重排调用序）。
 - 机制已完整实证（Turing 侧，cmp50hx patch 04 + [cmp-gen2 §1](cmp-gen2-sm-unlock-assessment.md)）：
   载荷内开 **XP3G PLM 0x8e1b0** ← 0xffffffff，主机侧 7 项策略写
   （0x8841c/0x8e120/0x8e110/0x88610/0x8c2c0/0x8c040/0x8c1c0）+ LTSSM kick 0x8872c←6 +
-  配置空间 LNKCTL2 TLS=Gen2；**LnkSta 才是判据**（LnkCap 会说谎）。首步开门
-  无免 payload 替代——PLM 寄存器 host 直写已实测全拒（边界 9）。
+  配置空间 LNKCTL2 TLS=Gen2；**LnkSta 才是判据**（LnkCap 会说谎）。
+  **2026-12-09 新证据（xrip/cmp50hx-unlock#78，CMP 50HX Windows/B760/621.47，BYOVD）**：
+  XP3G_PLM0 在 user-mode 始终 `0xffffff8f`（150 s / 107,852 次 1 ms 轮询 + 驱动重启后
+  55,186 次，0 个 open 窗口；唯一 all-ones 是 PnP teardown 时 BAR0 未映射，BOOT_0 也
+  全 F），且未写 XP3G_VAL0/OVR0；实测生效序列 = pnputil **D3→D0**（清 `PL_LINK_RATE`
+  bit20/bit16 latch、重新武装 one-shot）→ 5 项 policy（0x8841c/0x88610/0x8c2c0/
+  0x8c040/0x8c1c0）+ 两端 TLS=2/retrain → kick **0x8872c=6**（capability adoption：
+  LnkCap 0x453d01→0x453d02、LnkCap2 2→6）→ TLS=2+retrain → Gen2 x16，3/3 复现。
+  **修正旧论断**：①“载荷内先开 XP3G 门”只对 XP3G VAL/OVR 写成立，50HX 的 policy+kick
+  路线不需要门开（XP3G PLM 保护寄存器 host 直写仍全拒——边界 9；policy 寄存器本身 host
+  可写）；②“slot0=矿卡 50HX 抬限 override”工作假设降权（该轮未用 slot0）；③ kick 必须在
+  D3 重初始化之后发，无 D3 先 kick 会烧掉本上电周期 one-shot（写清 latch 位无效，须断电
+  重来）；④ `PLM0==0xffffffff` 判 OPEN 必须同时校验 `PMC_BOOT_0` 有效（ssdiag 已加守卫）。
 - 收益：矿卡 Gen1→Gen2 2× 链路带宽（P104-100 先例 p104-gen2-unlock 同理 2×；
   该先例走 PCI 配置空间+PL 内部寄存器运行期写——**正交车道**，不经 PLM）。
 - 卡点：Turing 帧预算 2 写封顶，XP3G 第三写进不去——**falcgen 的预算校验把这条
@@ -179,9 +190,9 @@ booter 自己的指令（ROP 只是重排调用序）。
   PCIE_MAGIC_D/XP3G_STATUS3 值，非 A100 的 0x200000——"VAL3=MAGIC_D 值"模式逐
   die 映射）+ kick → **链路上限被钳到 Gen2**。"无压低机制/no gen3 override
   register"（170HX #978 谱系）**不迁移到 Turing consumer**：slot3 就是活体 gen3
-  天花板旋钮。工作假设（待更多 die 验证）：slot0=Gen2 侧 override（矿卡 50HX 抬
-  限用它）、slot3=Gen3 侧 override（consumer 压限用它）——两方向旋钮都真实存在，
-  前一轮"方向反转"解读作废。可逆性（OVR3←0+kick 是否回 Gen3）与跨重启持久性
+  天花板旋钮。工作假设（待更多 die 验证；2026-12-09 降权）：slot0=Gen2 侧 override
+  （#78 的 50HX 未写 slot0 即经 policy+kick 抬限成功，slot0 作用待重评）、slot3=Gen3
+  侧 override（consumer 压限用它，TU106 实证）。可逆性（OVR3←0+kick 是否回 Gen3）与跨重启持久性
   待测。evidence：docs/evidence/tu106-gen2-policy-probe/（三轮全录）。原生开归因
   （本卡冷态纯读）与 40HX 对照仍待 Phase 0。
   **轮四（同日）**：可逆性负结果——OVR3←0+kick 不回 Gen3，禁用-启用设备也不行
@@ -211,6 +222,61 @@ booter 自己的指令（ROP 只是重排调用序）。
   MAX_RATE=11b 顶在 Gen3 硅顶）。evidence：docs/evidence/tu106-gen2-
   policy-probe/（八轮全录）。
 
+### 2.3b TU106 CMP 40HX 最小 Gen3 fuse-shadow（2026-12-25 入树；上游实机证据；本仓待 1f0b）
+
+- 机制：CMP 40HX（`10de:1f0b`）三条 Gen3 禁用 fuse-shadow（`0x021250`
+  `OPT_DISABLE_GEN3_SPEED`、`0x02157c` `OPT_PCIE_BOOT_GEN23_DISABLE`、`0x021580`
+  `OPT_PCIE_BOOT_GEN3_DISABLE`）stock 读 `1`，受 `DISABLE_SW_OVERRIDE` 锁存；
+  `DEBUGCTRL`（`0x021060`）bit 5（`0x20`）触发 fuse Row 0/1 以零重感应清锁存，
+  `EN_SW_OVERRIDE`（`0x021040`）=1 使软件影子覆盖生效。宿主阶段先快照 960 个
+  影子（`0x021100..0x021ffc`），在 `EN_SW_OVERRIDE=1` 下恢复非屏蔽影子（跳过
+  `0xbadf*`/`0xffffffff`），只清上述三条禁用影子；安全影子读回要求
+  `PRIV_SEC_EN 0x021434=1`、`GSP_DEBUG_DIS 0x02174c=1`、SEC2/GSP
+  `SCP_CTL_STAT` bit20 `DEBUG_MODE=0`，且 `FUSE_WDATA 0x02100c` 始终为 0
+  （永不写 WDATA、不发 `CMD_WRITE`）。
+- 门集合（最小 3 门）：`DEBUGCTRL_PLM 0x000210e0`、`XVE_B_PLM 0x00088ab4`、
+  `XP3G_PLM0 0x0008e1b0` ← `0xffffffff`（falcgen 载荷开；**host 不关门**，
+  FEAT_PLM 与三扇 Gen3 门全部保持 open 交棒）。**本 cut 不开 `FLOORSWEEP_PLM 0x000210dc`**，也不做
+  TPC/+2 SM、RT/TTU、SM_SPEED_SELECT、DEVID swap。
+- 宿主侧：Booter 原生完成/selector 校验后、原厂签名复原与交棒前执行。六写载荷
+  只开 `FEAT_PLM` 供宿主 selector 阶段写 SS0/SS1；既有 selector 阶段写完后，
+  宿主不写回 `FEAT_PLM`（keep-open 交棒，open `0xffffffff` 读回判据），再进入 fuse-shadow 阶段。Gen3 策略写
+  `0x088610=(hier&~(1<<12))|1`、`0x08841c=0x60b4ad00`、`0x08e120=0`、
+  `0x08e110=1`、`0x08c2c0=cya&~((1<<2)|(1<<3))`、`0x08c040=(cfg&~0xc0000)|0xc0000`、
+  `0x08c1c0=(pl&~0x60000)|0x60000`，+200 us；然后两端 PCIe cap
+  `LnkCtl2.TLS=3`（`cap+0x30`，GPU 端点 + 上游端口；端口要求 LnkCap max>=3 且
+  LnkCap2 bit3 置位，否则跳过）。读回判据：WDATA=0 / EN_SW=1 / 三禁用=0 /
+  PRIV_SEC_EN=1 / GSP_DEBUG_DIS=1 / SCP_DEBUG_MODE=0 / XVE LCAP 0x088084
+  low4>=3 & LCAP2 0x0880a4 bit3!=0 / native FULL（SS0=0x88888888、SS1=8、
+  WPR2_HI=0、WPR2_LO=0x1ffffe00、SEC2 CPU halt、mbox0=0、
+  FEAT_PLM=0xffffffff、GSP CPU halt）。宿主阶段对四扇 PLM 门均**不做关门写**
+  （成功/失败均保持 open，keep-open）；失败路径还恢复 `EN_SW_OVERRIDE` 到入口值并复原原厂签名、按普通
+  失败退出，不半交棒、不同会话重试。
+- 载荷：falcgen `--gate cmp40hx`（别名 `40hx`/`cmp-gen3`）最小六写 TU102 six-stackpivot 全解锁（SS+Gen3）payload（3 门），
+  64000B，SHA-256 `237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa`，
+  FNV-1a32 `0xab0614e5`，fill `0x4A7`。六写 = FEAT_PLM open（0x409650，宿主 selector 阶段写 SS0/SS1）、
+  DEBUGCTRL_PLM（0x0210e0）、XVE_B_PLM（0x088ab4）、XP3G_PLM0（0x08e1b0）、
+  WPR2_HI=0、WPR2_LO=0x1ffffe00；**无 SS0/SS1、无 FEAT stock close、无
+  FLOORSWEEP**。proven six-stackpivot 终端 D27/1CDD/7C43 只做 PRI cleanup +
+  mailbox + halt，不触碰 FEAT_PLM 与三扇门（falcgen golden + ignored
+  recipes6_probe 六写 replay + sim 链测试验证）。
+- 门控：tx.ini `cmp_gen3`（marker `\tx-cmp-gen3.txt`），默认 OFF；键+marker 同设 =
+  `INI-REFUSED`；仅 `10de:1f0b`，其他设备（含 consumer TU106 `1f06`/`1f07`/
+  `2189`）零写拒绝；armed 需 tx 构建 + `\v67-cmp40hx-gen3.bin` 长度/SHA pin，缺失/
+  不符/不可读零写拒绝。未 armed 时 `plan=Off`，既有 payload 选择、FEAT 期望与
+  路径不变。
+- 上游证据：Cyridd/cmpunlocker HEAD `5ab796e`（MIT）
+  `windows/efi-rust/core/src/gen3.rs` + `docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`
+  （2026-12-19 Gen3 x16；2026-12-24 扩展 4 门：FLOORSWEEP +2 SM/TPC、RT/TTU、
+  speed-select、可选 DEVID swap；16 份 dump 中 14 份 `GPC0.TPC0` 为 binning，
+  34→36 SM/2304 CUDA，CUDA FMA 36/36，VBIOS `90.06.67.00.06`，Linux 620.70.06 /
+  Windows 621.01）。
+- 本仓状态：**仅离线实现**（`loader/src/cmp_fuse_core.rs` + `cmp_fuse_host.rs`，
+  16 个 host/mock 测试全绿）；**未接触真机**；自产 `237cb5b0…` 载荷与宿主阶段
+  待门控 10de:1f0b 硅片验证。**明确 deferred**：FLOORSWEEP_PLM/+2 SM/TPC、RT/TTU、
+  SM_SPEED_SELECT、DEVID swap、驱动侧策略、Linux preboot。设计/裁决/风险见
+  [cmp-fuse-shadow](cmp-fuse-shadow.md)。
+
 ### 2.4 Turing BAR1 ReBAR（strap 层，不需要载荷）
 
 PSTRAPS SET0[15:14]+SET1[22:20]（BAR0+0x101000/0x10100c，和值编码 0=64MiB…10=64GiB）
@@ -238,10 +304,16 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
 - **TPC/L2 floorsweep 复活**（OQ#13/#19）：Ada 熔丝控制器 12 个 PLM 实址已定位、
   V67 开的 PLM 过 FLR 存活；GA100 先例（170hx-rir-tool）有 `_CP` 影子易失改写——
   但 aajax 在 AD102 上的 L2 复活实验**失败**：effective disable = 熔丝层|软件掩码，
-  软件只能加禁用。关闭。
-- **SM 数量**：PR #55 "+4 SM" 无公开验证；GA100 专属机制；决定性反证同上。关闭。
-- **PCIe Gen3/4**：四重独立墙（无写端口熔丝反射 / RM 每次重训练重推导 / 签名 DevInit
-  抑制位 / GSP-RM 策略层），24 条被驳方法目录在 cmp-gen2 §7。关闭。
+  软件只能加禁用，**GA100/AD102 等族关闭**。**TU106 CMP 40HX 例外**：上游
+  2026-12-24 在 FLOORSWEEP 门下实证 TPC 非缺陷开核 34→36 SM（见 §2.3b）；本仓
+  deferred、未实现。
+- **SM 数量**：PR #55 "+4 SM" 无公开验证；GA100 专属机制；决定性反证同上。关闭
+  （GA100/AD102 等）。**TU106 CMP 40HX 例外**：上游 2026-12-24 实证 34→36 SM
+  （2304 CUDA cores，CUDA FMA 36/36）+ 可选 DEVID swap；本仓 deferred、未实现。
+- **PCIe Gen3/4**：其余族四重独立墙（无写端口熔丝反射 / RM 每次重训练重推导 /
+  签名 DevInit 抑制位 / GSP-RM 策略层），24 条被驳方法目录在 cmp-gen2 §7。关闭。
+  **TU106 CMP 40HX 例外**：volatile fuse-shadow 路径上游 2026-12-19/24 实机 Gen3 x16
+  （见 §2.3b）；本仓仅离线实现最小 3 门 Gen3 阶段，待 1f0b 硅片验证。
 - **Blackwell GB20x**：门全测绘（FEAT_OVR_PLM=0xfffffb8f，PL3-only）但引导链
   FSP→GSP BootROM→FMC→GSP-RM **没有 SEC2 段**，签名 booter 溢出载具不存在；
   debug FMC 与 prod 逐字节同密文、MD5-IV 置换族 16! 全搜负结果。详见
@@ -251,7 +323,10 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
 
 1. **层级尺**（cmp-gen2 §7）：配置层钳制（DevInit 落进可重写寄存器）→ 可破
    （SS 速率 ✓ / Gen2 ✓ / 170HX 显存几何 ✓）；熔丝层配置（无写端口反射 / 签名固件 /
-   RM 运行期重推导）→ 不可破（SM 数量 ✗ / Gen3-4 ✗ / L2 切片 ✗）。
+   RM 运行期重推导）→ 不可破（SM 数量 ✗ / Gen3-4 ✗ / L2 切片 ✗）。**例外
+   （2026-12-25）**：TU106 CMP 40HX 的 Gen3/TPC/TTU/DEVID 走**易失 fuse-shadow**
+   层（Row 0/1 重感应清 `DISABLE_SW_OVERRIDE` + `EN_SW_OVERRIDE=1`，三条/四条
+   影子覆盖），上游实机已破（§2.3b）；不改变其余族熔丝层边界。
 2. **PLM 写使能 nibble**：冷读 FEAT_OVR_PLM [7:4] 必须 =8（L3-write-only）；=0 是
    专业卡模板（#237 Willian-Zhang AD102）——载荷写不能 latch，结构性关闭。已进
    manifest 前置条件行。
@@ -303,7 +378,13 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    FF40 硬编码 r3=0x6140，现改为 `r3=w(0xF938)` 并默认复现该失败。0.3.3
    重锚场证 **$r3 入口**（r3@`0xF938`、V1@`0xF940`、A1@`0xF944`）：two-d27
    `a09fd699`、four-d27 `65688370`，全读饿死 sim 仍绿（`tests/sim_lane.rs`）；
-   FIELD-UNPROVEN；回锁×GSP：活/SS 完好时
+   **2026-12-09/10 TU116 21c4 实机（C1/W2/D1/D2）：$r3 入口 4/4、D1/D2 clean halt
+   `mbox0=0`、PLM=`0xffffffff`、WPR2_HI=0、selectors/canary/POST-GOP/HANDOFF
+   全绿（[evidence](evidence/tu116-21c4-d27-1210/README.md)）；TU117 #286
+   comment-14 同样派发开火+干净 halt+release 提交 → `a09fd699` 自 2026-12-10 起为
+   TU11x EFI-green 金标（`--gate ss` 输出即它；旧 e33c2c23 降级为 FIELD-DEAD/回卷
+   基线），four-d27 `65688370` 仅 sim 未上硅；Windows 驱动接受仍 RED（TU116
+   legacy 死锁 / GSP Code 43）；回锁×GSP：活/SS 完好时
    保留（#99 家族），TU11x Code 43（#280，TU116 21c4）；开门×legacy：**大
    WPR=Code 43（TU106 台架两载具代一致）/ 小 WPR=接受（attempt8，2026-11-30：
    TU106 2070，legacy 621.01，`GSP Firmware=N/A`，不关门终态跨 init 存活 +
@@ -358,7 +439,8 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
 
 ```bash
 # 各族 SS 解锁链（四预设被钉 SHA 逐字节验收）
-falcgen synth --family tu11x --gate ss            # = e33c2c23…（pinned；0x7E62 stock 终端修复，原 c79208ac park 尾 OS 全拒）
+falcgen synth --family tu11x --gate ss            # = a09fd699…（pinned；0.3.3 $r3 入口 + 写型 D27 终端，EFI-green；Windows 仍 Code 43）
+falcgen synth --family tu11x --gate four-d27 --writes 0x409650=0xffffffff,0x1fa828=0  # 同一份 a09fd699…（等价命令）
 # AD102 BAR1 64G（= cf3566d0… 八卡工件，PROVEN）
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out v67-bar1-64g.bin
 # 128G 实验构造（UNPROVEN：CFG=0x8000000b/CYA=0x38，manifest 明示）
@@ -393,6 +475,9 @@ falcgen synth --family tu102 --writes 0x8e1b0=0xffffffff,0x409650=0xffffffff,0x1
   候选门：①PCIe Gen2（P104 先例=配置空间+PL 寄存器运行期写，正交车道，无需
   SEC2 载荷）；②FP64 速率机理未知。先做只读词典轮（ssdiag GA100VFI 词典路径），
   再谈载体。
+- **TU106 CMP 40HX 扩展 fuse-shadow**（本仓 deferred，2026-12-25）：+2 SM/TPC
+  （FLOORSWEEP_PLM）、RT/TTU、SM_SPEED_SELECT、DEVID swap 上游已有实机证据
+  （§2.3b），但本仓当前 cut 只做最小 Gen3；扩展需单独立项并先过 10de:1f0b 门控验证。
 - **Gen2 pivot**（§1.2 路径 1）：envdis 审计 cmp50hx stockflow 载荷 + falcgen pivot
   文法，单独立项。
 - **FLR 间隔多发**（§1.2 路径 2）：需守卫语义分级 + 全 parity 干净收尾先行，单独立项。
@@ -404,5 +489,6 @@ falcgen synth --family tu102 --writes 0x8e1b0=0xffffffff,0x409650=0xffffffff,0x1
 实测：本仓 evidence 树（per-issue/die 捕获）、bar1-64g-report（八卡）、#246/#237/
 #168 issue 记录、ssdiag 0.8.x 寄存器面。社区/reference：cmp50hx-unlock（Gen2 实证）、
 gpu-unlock-bar1（BAR1 构造）、p104-gen2-unlock（Pascal Gen2 先例）、cmp170hx +
-*Canary in the Crypto Mine*（机制层）。裁决顺序照任务书 §10：
+*Canary in the Crypto Mine*（机制层）、Cyridd/cmpunlocker（HEAD `5ab796e`，
+TU106 CMP 40HX volatile fuse-shadow Gen3/扩展实机证据，MIT）。裁决顺序照任务书 §10：
 open-gpu-kernel-modules > 参考仓库实现 > 文档 > 记忆。

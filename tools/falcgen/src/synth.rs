@@ -118,22 +118,19 @@ impl Geometry {
         }
     }
 
-    /// TU11x (TU116/117) — the TU102 frame grammar with the TU116 booter's
-    /// STOCK-COMPLETION terminal. The golden terminates at 0x7E62 (the
-    /// completion block entry: `r10=3; r11=sp+0xf; lcall 0xd66`), whose
-    /// lcall descent lets the native D66/CCB/D27 PRI/service release run
-    /// (0x8e04/0x8e14/0x8e18/0x8e08) before the 0x7e9a park and 0x7ec6 exit.
-    /// This is the single-word fix (0xF9EC: 0x7E9A -> 0x7E62) over the
-    /// historical park terminal c79208ac: that port re-anchored TU102's
-    /// 0x7EA4 park to TU116's 0x7E9A lbra site, which lands AFTER D27 and so
-    /// skipped the whole service release - unlock-green but rejected by both
-    /// legacy and GSP drivers (#286/#246/#280). The scanner still derives the
-    /// park gadget gad_park = 0x7E9A ([ParkSelf, LBra] on TU116_sec_plain);
-    /// the completion path reaches it internally after the release. Golden
-    /// pin e33c2c23…; replay-green (recipes6_probe), FIELD-UNPROVEN on silicon.
+    /// TU11x (TU116/117) — HISTORICAL stock-completion lane (golden e33c2c23).
+    /// The chain terminates at the booter's 0x7E62 stock-completion entry
+    /// (`r10=3; r11=sp+0xf; lcall 0xd66`), which runs the native D66/CCB/D27
+    /// release — but D66's first 0x8E04 read starves on the pre-driver read
+    /// doorbell (TU117 1f83/1f95 + TU116 21c4: 5 s CPUCTL timeout -> loader
+    /// ETimeout, #286/#348). It is FIELD-DEAD on TU11x silicon and is kept
+    /// only for historical golden reconstruction. The current TU11x golden is
+    /// `synth_four_tu11x_d27(&preset_ss("tu11x"))` = a09fd699… (field-proven
+    /// `$r3` entry + write-only 0xD27 terminal; EFI-GREEN on TU116 21c4
+    /// 2026-12-09/10 and TU117 0.3.3; Windows driver acceptance still RED).
     pub fn tu11x() -> Self {
         let mut g = Self::tu102();
-        g.tail.b6c = 0x7E62; // stock-completion entry (full D27 release)
+        g.tail.b6c = 0x7E62; // historical stock-completion entry (read-starved)
         g.gad_park = 0x7E9A; // scanner-derived park gadget (reached after D27)
         g
     }
@@ -1850,7 +1847,9 @@ pub fn budget_table() -> String {
 
 /// Gate preset "ss": the stock per-family unlock write chains. Each list
 /// reproduces its pinned payload table byte-for-byte (tests/goldens.rs):
-/// tu102 → b0ec9029…, tu11x → e33c2c23…, ga102 → 2a0aa1f8…, ad102 → 44c36b2d….
+/// tu102 → b0ec9029…, tu11x → a09fd699… (via synth_four_tu11x_d27; the old
+/// 0x7E62 stock-completion golden e33c2c23 is FIELD-DEAD on silicon),
+/// ga102 → 2a0aa1f8…, ad102 → 44c36b2d….
 /// Turing: open the FEAT PLM (0x409650) then clear WPR2_HI (0x1fa828).
 /// GA10x: open FEAT_OVR_PLM (0x823804); SS0/SS1 are host-side writes after.
 /// Ada: the WPR_CFG → FBPA → WPR → FEAT four-write chain.
@@ -1866,6 +1865,103 @@ pub fn preset_ss(family: &str) -> Option<Vec<(u32, u32)>> {
         ]),
         _ => None,
     }
+}
+
+/// Turing CMP 40HX (`10de:1f0b`) full-unlock (SS + Gen3) payload on the
+/// proven TU102 six-write stackpivot grammar (the same `--gate six`
+/// construction used on the TU106 bench, 2026-12-03):
+///  - write 1 opens FEAT_PLM (`0x409650 <- 0xffffffff`) so the loader can
+///    write SS0/SS1 host-side and later close FEAT_PLM itself;
+///  - writes 2..4 open the three fuse/PCIe PLM gates the host Gen3 stage
+///    needs (`DEBUGCTRL_PLM`, `XVE_B_PLM`, `XP3G_PLM0`; FLOORSWEEP_PLM is
+///    intentionally NOT opened in this cut);
+///  - writes 5..6 bring WPR2 down (`WPR2_HI <- 0`, `WPR2_LO <- 0x1ffffe00`).
+/// SS0/SS1 do not consume payload slots: once FEAT_PLM is open the loader's
+/// existing selector phase writes SS0/SS1 host-side and then closes
+/// FEAT_PLM to stock `0xffffff8f` with readback before the fuse-shadow host
+/// phase. The stackpivot terminal (0xD27/0x1CDD/0x7C43) performs only PRI
+/// cleanup + mailbox publish + halt; it does not touch FEAT_PLM or any of
+/// the three gates, so they stay open for the host side.
+///
+/// Canonical CLI preset: `--gate cmp40hx` (aliases: `40hx`, `cmp-gen3`).
+pub const CMP40HX_WRITES: [(u32, u32); 6] = [
+    (0x0040_9650, 0xffff_ffff), // FEAT_PLM open (host writes SS0/SS1 + closes)
+    (0x0002_10e0, 0xffff_ffff), // DEBUGCTRL_PLM
+    (0x0008_8ab4, 0xffff_ffff), // XVE_B_PLM
+    (0x0008_e1b0, 0xffff_ffff), // XP3G_PLM0
+    (0x001f_a828, 0x0000_0000), // WPR2_HI down
+    (0x001f_a824, 0x1fff_fe00), // WPR2_LO down (8 GiB FRTS window)
+];
+
+/// Backward-compatible alias for the original Gen3-cut constant name.
+pub const CMP_GEN3_WRITES: [(u32, u32); 6] = CMP40HX_WRITES;
+
+/// Logical write chain of the CMP 40HX full-unlock (SS + Gen3) payload (six
+/// writes, in execution order).
+pub fn preset_cmp40hx() -> Vec<(u32, u32)> {
+    CMP40HX_WRITES.to_vec()
+}
+
+/// Backward-compatible alias.
+pub fn preset_cmp_gen3() -> Vec<(u32, u32)> {
+    preset_cmp40hx()
+}
+
+/// Synthesize the CMP 40HX full-unlock (SS + Gen3) payload on the TU102
+/// six-write stackpivot grammar (`--gate six` construction, proven
+/// six-stackpivot terminal). `--gate cmp40hx` (aliases `40hx`, `cmp-gen3`)
+/// emits exactly these bytes; the loader pins its SHA-256 (see
+/// assets/src/manifest.rs and loader/src/cmp_fuse_core.rs) and refuses any
+/// other payload when `cmp_gen3` / the CMP 40HX stage is armed.
+pub fn synth_cmp40hx() -> Vec<u8> {
+    synth_six_tu102(&CMP40HX_WRITES)
+}
+
+/// Backward-compatible alias.
+pub fn synth_cmp_gen3() -> Vec<u8> {
+    synth_cmp40hx()
+}
+
+/// Turing 20-series (TU10x) default payload write chain - the 12-write
+/// all-gates pivot construction promoted on 2026-12-25 after the TU106
+/// reverse TPC probe and 24 SM run proved the 8-gate form end-to-end.
+/// The pivot's fixed window prefix performs the first two writes
+/// (FEAT_PLM open + SS0); these ten secondary-slot writes carry SS1, the
+/// seven gate opens (DEBUGCTRL / XVE_B / XP3G / FLOORSWEEP / PMGR E5C8 /
+/// E2B0 / E2B4), and the WPR2 HI/LO teardown. Total = 12 writes.
+///
+/// Opening all eight PLM gates is what lets any 20-series card use the
+/// host TPC unlock/lock-back stage (the TPC shadows live behind
+/// FLOORSWEEP_PLM and the sense control behind DEBUGCTRL_PLM).
+pub const TU10X_DEFAULT_SECONDARY_WRITES: [(u32, u32); 10] = [
+    (0x0040_966c, 0x0000_0008), // SS1
+    (0x0002_10e0, 0xffff_ffff), // DEBUGCTRL_PLM
+    (0x0008_8ab4, 0xffff_ffff), // XVE_B_PLM
+    (0x0008_e1b0, 0xffff_ffff), // XP3G_PLM0
+    (0x0002_10dc, 0xffff_ffff), // FLOORSWEEP_PLM (TPC/TTU shadows)
+    (0x0000_e5c4, 0xffff_ffff), // PMGR_E5C8_PLM
+    (0x0000_e2b0, 0xffff_ffff), // PMGR_E2B0_PLM
+    (0x0000_e2b4, 0xffff_ffff), // PMGR_E2B4_PLM
+    (0x001f_a828, 0x0000_0000), // WPR2_HI down
+    (0x001f_a824, 0x1fff_fe00), // WPR2_LO down
+];
+
+/// Full 12-write chain in execution order (fixed FEAT_PLM + SS0 prefix then
+/// the ten secondary writes).
+pub fn preset_tu10x_default() -> Vec<(u32, u32)> {
+    let mut w = Vec::with_capacity(12);
+    w.push((0x0040_9650, 0xffff_ffff)); // fixed pivot prefix: FEAT_PLM
+    w.push((0x0040_9664, 0x8888_8888)); // fixed pivot prefix: SS0
+    w.extend_from_slice(&TU10X_DEFAULT_SECONDARY_WRITES);
+    w
+}
+
+/// Synthesize the 20-series default payload (sha256 91065d95…, FNV-1a32
+/// 0xa3e49685). This is the same 12-write all-gates image the loader now
+/// pins as `v67-tu10x-four-plm.bin` (the historical filename is kept for
+/// release/stick compatibility).
+pub fn synth_tu10x_default() -> Vec<u8> {
+    synth_pivot_writes(&TU10X_DEFAULT_SECONDARY_WRITES)
 }
 
 /// Gate preset "four": the N-stop paradigm's 4-write research set - the
@@ -2233,7 +2329,7 @@ mod tests {
         // generator must never need it.
         let geo = Geometry::tu102();
         assert_eq!(synth(&preset_ss("tu102").unwrap(), &geo).len(), V67_SIZE);
-        assert_eq!(synth(&preset_ss("tu11x").unwrap(), &Geometry::tu11x()).len(), V67_SIZE);
+        assert_eq!(synth_four_tu11x_d27(&preset_ss("tu11x").unwrap()).len(), V67_SIZE);
         assert_eq!(synth_ga102(&preset_ss("ga102").unwrap()).len(), V67_SIZE);
         assert_eq!(synth_ad102(&preset_ss("ad102").unwrap(), MARKER_AD102).len(), V67_SIZE);
         assert_eq!(synth_pivot().len(), V67_SIZE);

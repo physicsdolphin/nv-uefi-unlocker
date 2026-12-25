@@ -117,6 +117,11 @@ fn help_text(p: &Paint) -> String {
         "  {}",
         p.example("falcgen synth --family tu102 --gate pivot --writes 0x409650=0xffffffff,0x1fa828=0x0 --out pivot.bin")
     ));
+    l(&format!(
+        "  {}",
+        p.example("falcgen synth --gate cmp40hx --out v67-cmp40hx-gen3.bin")
+    ));
+    l("  #   CMP 40HX (10de:1f0b) full unlock (SS host-side + Gen3) six-write preset.");
     l("");
     l("  # Replay that family's booter against the generated payload:");
     l(&format!(
@@ -181,7 +186,7 @@ fn help_text(p: &Paint) -> String {
     ));
     l(&opt(
         "--gate <name>",
-        "Named chain preset: ss | pivot | pivot-cycle | six | bar1",
+        "Named chain preset: ss | pivot | pivot-cycle | six | cmp40hx | bar1",
     ));
     l("                      (see GATES).");
     l(&opt(
@@ -203,8 +208,8 @@ fn help_text(p: &Paint) -> String {
     ));
     l("                      (write chain, expected readbacks, preconditions).");
     l("");
-    l("  Plain --writes capacity is mechanical: tu102/tu11x = 2, ga102 = 1,");
-    l("  ad102 = 4 writes. The six/pivot gates admit their own longer chains.");
+    l("  Plain --writes capacity is mechanical: tu102 = 2, tu11x = 4 (0xD27");
+    l("  lane), ga102 = 1, ad102 = 4 writes. The six/pivot gates admit their own longer chains.");
     l("");
     l(&p.section("SIM - replay a booter against a payload"));
     l(&format!(
@@ -295,8 +300,10 @@ fn help_text(p: &Paint) -> String {
     l("");
     l(&p.section("GATES - --gate presets for synth"));
     l("  ss             Factory unlock chain (FEAT PLM + WPR2_HI); ad102 = 4 writes.");
-    l("                 Pinned goldens: tu102 b0ec9029, tu11x e33c2c23,");
+    l("                 Pinned goldens: tu102 b0ec9029, tu11x a09fd699,");
     l("                 ga102 2a0aa1f8, ad102 44c36b2d.");
+    l("                 tu11x = $r3 entry + write-only 0xD27 terminal (EFI-green;");
+    l("                 Windows driver acceptance still RED).");
     l("  pivot          CMP50 stack-pivot chain; tu102 2..=328, ga102 2..=59 writes.");
     l("  six            6-write recipes chain + the family's own terminal. ga102/");
     l("                 ad102 FIELD-PROVEN; tu102 FIELD-PROVEN with pivot-terminal");
@@ -310,6 +317,15 @@ fn help_text(p: &Paint) -> String {
     l("                 0xCBD -> 0x1CDD -> exit. No D66 header read / CCB ack");
     l("                 wait, so it halts under total read starvation (#286).");
     l("  pivot-cycle    Cycle-valued pivot chain (--cycle-count N).");
+    l("  cmp40hx        tu102 only: CMP 40HX (10de:1f0b) full unlock (SS + Gen3)");
+    l("                 payload on the six-write stackpivot grammar: FEAT_PLM open");
+    l("                 (host writes SS0/SS1 selector phase), DEBUGCTRL_PLM/");
+    l("                 XVE_B_PLM/XP3G_PLM0 open, WPR2_HI=0, WPR2_LO=0x1ffffe00.");
+    l("                 The terminal (D27/1CDD/7C43) leaves FEAT + the three gates");
+    l("                 open for the loader host phase; loader closes FEAT_PLM after");
+    l("                 the selector phase and runs the fuse-shadow stage. Aliases:");
+    l("                 `cmp-gen3` (original name) and `40hx`. Interp-replay green;");
+    l("                 FIELD-UNPROVEN pending 10de:1f0b silicon.");
     l("  bar1           ad102 BAR1 construction (--bar1-size <GiB>).");
     l("");
     l(&p.section("NOTES"));
@@ -462,6 +478,13 @@ fn cmd_synth(args: &[String]) {
             }
         }
     }
+    // Canonical full-unlock preset name is `cmp40hx`; keep the earlier
+    // `cmp-gen3` name and the short `40hx` alias for compatibility.
+    if let Some(g) = gate.as_deref() {
+        if matches!(g, "cmp-gen3" | "40hx") {
+            gate = Some("cmp40hx".to_string());
+        }
+    }
     if !falcgen::synth::FAMILIES.contains(&family.as_str()) {
         eprintln!(
             "falcgen synth: unknown family '{family}' ({})",
@@ -486,7 +509,11 @@ fn cmd_synth(args: &[String]) {
     let gate_desc: String;
     let writes: Vec<(u32, u32)> = match gate.as_deref() {
         Some("ss") => {
-            gate_desc = "ss (stock per-family unlock chain)".to_string();
+            gate_desc = if family == "tu11x" {
+                "ss tu11x (EFI-green golden a09fd699: field-proven $r3 entry + WRITE-ONLY 0xD27 terminal - FEAT_PLM + WPR2_HI + 0x8E18<-0/0x8E08<-0xC2 -> 0xCBD -> 0x1CDD -> exit; no read-type service query; EFI-GREEN on TU116 21c4 2026-12-09/10, TU117 0.3.3; Windows driver acceptance still RED)".to_string()
+            } else {
+                "ss (stock per-family unlock chain)".to_string()
+            };
             falcgen::synth::preset_ss(&family).expect("ss preset exists for every family")
         }
         Some("pivot-cycle") => {
@@ -618,7 +645,7 @@ fn cmd_synth(args: &[String]) {
             }
             gate_desc = if d27 {
                 format!(
-                    "four-d27 tu11x (WRITE-ONLY terminal on the field-proven $r3 entry: {} writes + the 0xD27 0x8E18/0x8E08 service submits -> 0xCBD -> 0x1CDD -> exit; skips the D66 header read and the CCB ack wait, so it halts under total read starvation. 0.3.2's FF40-$r2 entry was falsified on TU117 (#286: r3=fill -> canary fail, mbox0=0x47, no write); replay-green, FIELD-UNPROVEN)",
+                    "four-d27 tu11x (WRITE-ONLY terminal on the field-proven $r3 entry: {} writes + the 0xD27 0x8E18/0x8E08 service submits -> 0xCBD -> 0x1CDD -> exit; skips the D66 header read and the CCB ack wait, so it halts under total read starvation. 0.3.2's FF40-$r2 entry was falsified on TU117 (#286: r3=fill -> canary fail, mbox0=0x47, no write); EFI-GREEN on TU116 21c4 2026-12-09/10 (D1/D2 clean halt mbox0=0, PLM=0xffffffff, WPR2_HI=0) and TU117 0.3.3 (#286 comment-14: dispatch fired, clean halt, release submitted); Windows driver acceptance still RED (legacy deadlock / GSP Code 43))",
                     four_writes.len()
                 )
             } else {
@@ -627,8 +654,28 @@ fn cmd_synth(args: &[String]) {
                     four_writes.len()
                 )
             };
-            proven = false;
+            // The two-d27 golden invocation (`--gate four-d27 --writes
+            // 0x409650=0xffffffff,0x1fa828=0`) is the EFI-green TU11x golden
+            // (a09fd699); any other custom chain stays UNPROVEN.
+            let tu11x_d27_golden = d27
+                && family == "tu11x"
+                && falcgen::synth::preset_ss("tu11x").map(|p| p == four_writes).unwrap_or(false);
+            if tu11x_d27_golden {
+                custom_gate_writes = false;
+                proven = true;
+            } else {
+                proven = false;
+            }
             four_writes
+        }
+        Some("cmp40hx") => {
+            if family != "tu102" {
+                eprintln!("falcgen synth: --gate cmp40hx is tu102-only (the CMP 40HX full-unlock payload rides the TU102 six-write stackpivot grammar)");
+                std::process::exit(2);
+            }
+            proven = false;
+            gate_desc = "cmp40hx tu102 (CMP 40HX 10de:1f0b full unlock SS+Gen3 six-write payload on the proven six-stackpivot grammar: 0x409650 FEAT_PLM<-0xffffffff, 0x0210e0 DEBUGCTRL_PLM<-0xffffffff, 0x088ab4 XVE_B_PLM<-0xffffffff, 0x08e1b0 XP3G_PLM0<-0xffffffff, 0x1fa828 WPR2_HI<-0, 0x1fa824 WPR2_LO<-0x1ffffe00; aliases cmp-gen3/40hx; NO SS0/SS1 and NO FEAT close in the payload - loader writes SS0/SS1 under the open FEAT_PLM, closes FEAT_PLM to 0xffffff8f with readback, then runs the Gen3 fuse-shadow host phase; FLOORSWEEP_PLM is not opened; terminal D27/1CDD/7C43 leaves FEAT + the three gates open; interp-replay green, FIELD-UNPROVEN pending 10de:1f0b silicon)".to_string();
+            falcgen::synth::preset_cmp40hx()
         }
         Some("bar1") => {
             if family != "ad102" {
@@ -657,7 +704,7 @@ fn cmd_synth(args: &[String]) {
             w
         }
         Some(other) => {
-            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-cycle|six|four|bar1)");
+            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-cycle|six|four|cmp40hx|cmp-gen3|40hx|bar1)");
             std::process::exit(2);
         }
         None => {
@@ -707,7 +754,7 @@ fn cmd_synth(args: &[String]) {
     let budget = falcgen::synth::write_budget(&family);
     if !matches!(
         gate.as_deref(),
-        Some("pivot") | Some("pivot-cycle") | Some("six") | Some("four") | Some("four-d27")
+        Some("pivot") | Some("pivot-cycle") | Some("six") | Some("four") | Some("four-d27") | Some("cmp40hx")
     ) && writes.len() > budget
     {
         eprintln!(
@@ -730,6 +777,7 @@ fn cmd_synth(args: &[String]) {
                 falcgen::synth::synth_pivot_writes(&writes)
             }
         }
+        "tu102" if gate.as_deref() == Some("cmp40hx") => falcgen::synth::synth_cmp40hx(),
         "ga102" if gate.as_deref() == Some("pivot-cycle") => {
             falcgen::synth::synth_ga102_pivot(&writes)
         }
@@ -758,7 +806,17 @@ fn cmd_synth(args: &[String]) {
             falcgen::synth::synth_six(family.as_str(), &writes)
         }
         "tu102" => falcgen::synth::synth(&writes, &geo),
-        "tu11x" => falcgen::synth::synth(&writes, &falcgen::synth::Geometry::tu11x()),
+        "tu11x" => {
+            if writes.len() > falcgen::synth::FOUR_MAX_WRITES {
+                eprintln!(
+                    "falcgen synth: tu11x carries 1..={} writes on the $r3 write-only-D27 lane (got {})",
+                    falcgen::synth::FOUR_MAX_WRITES,
+                    writes.len()
+                );
+                std::process::exit(2);
+            }
+            falcgen::synth::synth_four_tu11x_d27(&writes)
+        }
         "ga102" => falcgen::synth::synth_ga102(&writes),
         "ad102" => falcgen::synth::synth_ad102(&writes, marker),
         _ => unreachable!("family validated above"),
@@ -889,7 +947,7 @@ fn manifest_text(
         m.push_str(&format!("  marker:  {marker:#x}\n"));
     }
     m.push_str(&format!("  sha256:  {sha}\n"));
-    if family == "tu102" && writes.len() > 10 {
+    if family == "tu102" && writes.len() > 10 && !gate_desc.starts_with("cmp40hx") {
         let level = if writes.len() <= 328 {
             "FIELD-PROVEN (attempt10: depth-328 completed, CANARY-PRE a=0xc0de101d = the last cycle value - silicon has no write-count wall; 328 is the geometric bound, the pitch grid must end below the primary window at 0xF910; the INTERP still stalls past ~pitch 30, a known model gap documented in tests/chain_replay.rs)"
         } else {
@@ -899,9 +957,18 @@ fn manifest_text(
     }
     m.push_str("  preconditions:\n");
     m.push_str("    - cold FEAT PLM write-enable nibble [7:4] must read 8 (0 = professional template: the payload write cannot latch, issue #237)\n");
+    if gate_desc.starts_with("cmp40hx") {
+        m.push_str("    - CMP 40HX only (10de:1f0b; the loader's cmp_gen3 identity gate refuses every other device with zero writes)\n");
+        m.push_str("    - full-unlock (SS+Gen3) six-write payload: FEAT_PLM open + three Gen3 gates open + WPR2_HI/LO down; no SS0/SS1 and no FEAT close in payload\n");
+        m.push_str("    - loader after payload: writes SS0/SS1 host-side under open FEAT_PLM (existing selector phase), closes FEAT_PLM to stock 0xffffff8f with read-back, then runs the fuse-shadow host phase: BAR ready, three gates open, FUSE_CTRL IDLE/CMD=0, FUSE_WDATA=0; never writes FUSE_WDATA / never issues CMD_WRITE; snaps + restores shadows, clears the three Gen3 disable shadows, applies Gen3 policy + TLS, verifies read-back, closes the three gates. Deferred in this cut: FLOORSWEEP_PLM (+2 SM/TPC), RT/TTU, SM speed-select, DEVID swap\n");
+        m.push_str("    - interp replay verifies six writes in order + terminal leaves FEAT + the three gates open (does not touch them); FIELD-UNPROVEN pending 10de:1f0b silicon\n");
+    }
     match (family, gate_desc.starts_with("bar1")) {
-        ("tu102", _) | ("tu11x", _) => {
-            m.push_str("    - Turing handoff: GSP-RM rejects the unlock state on TU11x in BOTH shapes (open #246; relocked 0xffffffef #280) - the relock tail is proven on TU102 only (#103/#240); note the relock already writes factory 0xffffff8f (the 0xffffffef readback is silicon stickiness, board-variable), so the TU11x legacy-driver lane is the open discriminator\n");
+        ("tu102", _) => {
+            m.push_str("    - Turing handoff: GSP-RM rejects the unlock state on TU11x in BOTH shapes (open #246; relocked 0xffffffef #280) - the relock tail is proven on TU102 only (#103/#240); note the relock already writes factory 0xffffff8f (the 0xffffffef readback is silicon stickiness, board-variable)\n");
+        }
+        ("tu11x", _) => {
+            m.push_str("    - TU11x golden (a09fd699…): EFI-GREEN on silicon - TU116 21c4 2026-12-09/10 (C1/W2/D1/D2 entry 4/4; D1/D2 clean halt mbox0=0, PLM=0xffffffff, WPR2_HI=0, selectors/canary/POST-GOP/HANDOFF all green; docs/evidence/tu116-21c4-d27-1210/); TU117 0.3.3 two-d27 (#286 comment-14: dispatch fired, clean halt, release submitted, unlock survived driver init). Windows driver acceptance is still RED (TU116: legacy kernel deadlock / GSP Code 43) - NOT an OS-accepted unlock\n");
         }
         ("ga102", _) => {
             m.push_str("    - GA10x verdict is the wait-PLM flip; SS0=0x88888888 / SS1 low nibble 8 are HOST-side writes after the flip\n");

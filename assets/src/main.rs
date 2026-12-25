@@ -466,7 +466,7 @@ fn locate_rom_start(raw: &[u8]) -> usize {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: assets <generate [out.bin] | generate-ad102 [out.bin] | generate-tu10x [out.bin] | generate-tu11x [out.bin] | extract <src.tar.xz> <outdir> | extract-ad102 <src.tar.xz> <outdir> | extract-tu10x <src.tar.xz> <outdir> | extract-tu11x <src.tar.xz> <outdir> | extract-scrub <src.tar.xz> <outdir> | slice-proven-rm-boot <gsp_rm_boot_dbg.bin> <outdir> [tu10x|tu11x] | fw <pkg.tar.zst> <outdir> | fw-run <NVIDIA-*.run> <outdir> | gsp-sections <gsp.bin> <outdir> [all | family...] | vbios <rom>>";
+    let usage = "usage: assets <generate [out.bin] | generate-ad102 [out.bin] | generate-tu10x [out.bin] | generate-tu11x [out.bin] | generate-cmp-gen3|generate-cmp40hx [out.bin] | extract <src.tar.xz> <outdir> | extract-ad102 <src.tar.xz> <outdir> | extract-tu10x <src.tar.xz> <outdir> | extract-tu11x <src.tar.xz> <outdir> | extract-scrub <src.tar.xz> <outdir> | slice-proven-rm-boot <gsp_rm_boot_dbg.bin> <outdir> [tu10x|tu11x] | fw <pkg.tar.zst> <outdir> | fw-run <NVIDIA-*.run> <outdir> | gsp-sections <gsp.bin> <outdir> [all | family...] | vbios <rom>>";
     let result = match args.get(1).map(String::as_str) {
         Some("generate") => {
             let out: PathBuf = args
@@ -512,7 +512,19 @@ fn main() {
                 .into();
             assets::payload::build_pinned_tu116().and_then(|payload| {
                 std::fs::write(&out, &payload).map_err(|e| e.to_string())?;
-                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; RE-derived, not field-proven - issue #151)", out.display(), payload.len())));
+                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; EFI-green TU11x golden, Windows driver acceptance still open)", out.display(), payload.len())));
+                Ok(())
+            })
+        }
+        Some("generate-cmp-gen3") | Some("generate-cmp40hx") => {
+            let out: PathBuf = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| "v67-cmp40hx-gen3.bin".into())
+                .into();
+            assets::payload::build_pinned_cmp40_gen3().and_then(|payload| {
+                std::fs::write(&out, &payload).map_err(|e| e.to_string())?;
+                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; falcgen cmp40hx full-unlock SS+gen3 six-write payload)", out.display(), payload.len())));
                 Ok(())
             })
         }
@@ -591,7 +603,6 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1);
     }
-
 
 fn extract_ad102(source: &Path, outdir: &Path) -> Result<(), String> {
     use assets::booter::{build_bundle, build_gsp_boot};

@@ -27,10 +27,13 @@ cargo test                   # unit + pinned-SHA golden self-tests (always run)
 
 # Per-family SS unlock-chain presets (outputs pinned byte-for-byte by
 # tests/goldens.rs against the pinned SHAs)
-falcgen synth --family tu11x --gate ss                 # = e33c2c23… (pinned; old c79208ac… is history from the 0x7E9A terminal)
+falcgen synth --family tu11x --gate ss                 # = a09fd699… (pinned; 0.3.3 $r3 entry + write-only D27 terminal, EFI-green; Windows still Code 43)
 # AD102 BAR1 64G (= cf3566d0…, the eight-card artifact, PROVEN; other 2^n
 # sizes emit an UNPROVEN manifest flag)
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
+# CMP 40HX (10de:1f0b) full-unlock (SS+Gen3) default six-write payload
+# (pinned; aliases 40hx/cmp-gen3; requires the loader host phase)
+falcgen synth --family tu102 --gate cmp40hx --out v67-cmp40hx-gen3.bin
 # Raw write chain (passes the frame-budget check; over-budget chains are
 # refused with the per-die limit table)
 falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
@@ -71,10 +74,13 @@ on a stick is a user-gated decision; executing it on hardware is another.
 - **G2** Golden tables reproduced byte-for-byte: TU102 `b0ec9029…` /
   GA102 `2a0aa1f8…` / AD102 `44c36b2d…`.
 - **G3** TU116, the first fully first-principles die (`--gate ss` now pins
-  `e33c2c23…`, the 0x7E62 stock terminal, 2026-12-03; the old 0x7E9A park
-  tail `c79208ac…` is history only — it read 0x8E18 without releasing,
-  #286/#246/#280) + the first novel product: a direct SS0/SS1 chain (old
-  `1db35f51…` is likewise history from the 0x7E9A era).
+  `a09fd699…`, the 0.3.3 `$r3` entry + write-only 0xD27 terminal, since
+  2026-12-10; EFI-GREEN on TU116 21c4 / TU117 0.3.3, Windows driver still
+  Code 43. History: `e33c2c23…` (0x7E62 stock terminal) is FIELD-DEAD from
+  pre-driver read-doorbell starvation; `c79208ac…` (0x7E9A park tail)
+  skipped the D27 release and was OS-rejected) + the first novel product: a
+  direct SS0/SS1 chain (old `1db35f51…` is likewise history from the 0x7E9A
+  era).
 - **Golden self-tests need no golden files**: synth is a pure function, so
   `tests/goldens.rs` pins the preset outputs to the pinned SHAs — the digest
   is the proof.

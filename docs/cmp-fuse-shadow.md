@@ -1,0 +1,895 @@
+# CMP 40HX 最小 PCIe Gen3 volatile fuse-shadow 阶段（TU106，2026-12-25）
+
+
+
+> **状态：离线实现 + host/mock 测试全绿；未接触真机；实机验证待门控的 10de:1f0b 硅片轮。**
+
+> 上游 Cyridd/cmpunlocker 的 Gen3/fuse-shadow 路径有实机证据，但**本仓自产的
+
+> falcgen 六写（six-write stackpivot）3-gate 载荷（SHA-256 `237cb5b0…`）与本
+
+> loader 宿主阶段尚未在 1f0b 上点火**。本项目按安全宪法：默认关闭、仅 `10de:1f0b`、
+
+> 写后读回、FEAT 与三扇 PLM 门全部保持打开（不关门）、失败不交棒、绝不在同会话重试。
+
+>
+
+> 本轮**严格收窄范围**：只做最小 PCIe Gen3 fuse-shadow 阶段。**明确 deferred
+
+> （本 cut 不实现）**：FLOORSWEEP_PLM、+2 SM / TPC 开核、RT/TTU、SM_SPEED_SELECT
+
+> 清零、PCI Device ID swap、Windows/Linux 驱动侧策略。上述 deferred 项在代码与
+
+> 测试里都保持"只恢复快照、不挪用"。
+
+
+
+## 0. 一句话
+
+
+
+CMP 40HX（`10de:1f0b`，TU106）在 `DISABLE_SW_OVERRIDE` 锁存下把三条 Gen3 禁用
+
+fuse-shadow 读作 `1`，主机直写无效；先用 falcgen 的六写 payload 在 heavy-secure
+
+Booter 里打开 `FEAT_PLM`（供宿主写 selector）和 `DEBUGCTRL_PLM` / `XVE_B_PLM` /
+
+`XP3G_PLM0`，并把 WPR2 放倒。Booter 完成后，loader 沿用既有 selector 阶段在
+
+`FEAT_PLM` 下写 SS0/SS1 并读回，随后按本仓 2026-11-08 keep-open 默认保持
+
+`FEAT_PLM` 打开交棒（不写关闭；旧重锁曾诱发 #99 驱动 init PF FLR）；随后在交棒之前运行 fuse-shadow 宿主阶段：重感应 Row 0/1 清锁存、设
+
+`EN_SW_OVERRIDE=1`、恢复安全影子、把三条 Gen3 禁用影子清 0、写 XVE/XP/XP3G
+
+Gen3 策略与 `LnkCtl2.TLS=3`，全部读回验证；所有 PLM 门（FEAT + 三扇 Gen3 门）保持打开交棒（不执行关门写）。
+
+全程不写 `FUSE_WDATA`（`0x02100c`）、不发 `CMD_WRITE`（2），不烧 OTP。
+
+
+
+## 1. 范围与 defer 清单
+
+
+
+**本轮在范围内：**
+
+
+
+- EFI loader 的宿主阶段（`loader/src/cmp_fuse_core.rs` 纯逻辑 +
+
+  `loader/src/cmp_fuse_host.rs` UEFI 适配）与最小 Gen3 流程。
+
+- falcgen `--gate cmp40hx`（别名 `40hx`/`cmp-gen3`）TU102 六写（six-write stackpivot）全解锁（SS+Gen3）载荷
+
+  及其 pin（falcgen golden / assets 差分表 / release maker）。
+
+- 配置臂 `cmp_gen3`（tx.ini / marker）、仅 `10de:1f0b` 的身份门、默认路径不动；armed 时默认 payload 固定为上述 TU10x 六写 `\v67-cmp40hx-gen3.bin`。
+
+- 最小测试矩阵：happy path、预检拒写、sense 超时/坏 ctrl、影子恢复失败、
+
+  shadow verify 失败、policy 不可读、capability 不持久、native 完成态不符、
+
+  TLS 条件、宿主阶段与错误路径均不写任何 PLM 门（keep-open 交棒）、六写
+
+  payload 链不改 FEAT/门、终端 cleanup 不重锁。
+
+
+
+**明确 deferred（不在本 cut，禁止顺手带入）：**
+
+
+
+- `FLOORSWEEP_PLM`（`0x0210dc`）不开、不读、不做 +2 SM / TPC 开核
+
+  （`OPT_TPC_GPCx_DISABLE`、`DEFECTIVE`、`DISABLE_CP`、`CTRL_OPT` 影子保持原值）。
+
+- RT/TTU：不写 `OPT_SM_TTU_EN`（`0x021168`），保持快照恢复后的原值。
+
+- `OPT_SM_SPEED_SELECT_*`（`0x0217d4..0x0217ec`）：不清零，保持原值。
+
+- PCI Device ID swap（`OPT_DEVID_SW_OVR_DIS` / `OPT_PCIE_DEVIDA/B`）：不写，
+
+  不引入 `cmp_devid_swap` 配置键。
+
+- 驱动侧策略（RMPcieLinkSpeed / Linux modparam / GSP 策略等）：不做。
+
+- Linux `linux/preboot/` 路径、共享 crate / 新 workspace 成员：不做。
+
+
+
+## 2. 上游来源与许可
+
+
+
+行为移植自 **Cyridd/cmpunlocker**（HEAD `5ab796e`，MIT）：
+
+`windows/efi-rust/core/src/gen3.rs`、`core/src/state.rs`、
+
+`core/src/transaction.rs`、`app/src/unlock.rs`、`app/src/gen3.rs`、
+
+`core/tests/gen3.rs`，以及研究档 `docs/how-it-works.md`（§ PCIe Gen3 unlock）、
+
+`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`、`docs/rt-cores.md`。
+
+
+
+本项目整体 GPL-2.0-only；本模块为独立 Rust 实现 + 行为等价移植，不复制上游
+
+代码文件。上游最新 `gen3.rs` 把 Gen3 扩展成 4 门（含 `FLOORSWEEP_PLM`）并包含
+
+RT/TTU、speed-select、+2 SM/TPC、DEVID swap；本仓按业主本轮指示**只取最小
+
+Gen3 核心**，对应上游研究档中 Gen3 基础序列的 3 门集合
+
+（`0x0210e0`/`0x088ab4`/`0x08e1b0`）。
+
+
+
+## 3. 机制与门集合
+
+
+
+主机在 `DISABLE_SW_OVERRIDE` 锁存下无法直接改写 Gen3 禁用影子。三条禁用影子：
+
+
+
+| 影子 | 偏移 | stock CMP 40HX |
+
+|---|---|---|
+
+| `OPT_DISABLE_GEN3_SPEED` | `0x021250` | `1` |
+
+| `OPT_PCIE_BOOT_GEN23_DISABLE` | `0x02157c` | `1` |
+
+| `OPT_PCIE_BOOT_GEN3_DISABLE` | `0x021580` | `1` |
+
+
+
+`DEBUGCTRL`（`0x021060`）bit 5 = `0x20` 触发 fuse Row 0/1 以零重感应（清
+
+`DISABLE_SW_OVERRIDE` 锁存），随后 `EN_SW_OVERRIDE`（`0x021040`）= `1` 使软件
+
+覆盖生效；重感应会清掉一些安全影子，所以宿主阶段必须先快照 960 个影子
+
+（`0x021100..0x021ffc`），在 `EN_SW_OVERRIDE=1` 下按快照恢复，再只清三条
+
+Gen3 禁用影子。
+
+
+
+三扇 PLM 门（falcgen 载荷在 heavy-secure 里写 `0xffffffff`；host 不关门，
+
+保持 open）：
+
+
+
+| 门 | 偏移 | 作用 |
+
+|---|---|---|
+
+| `DEBUGCTRL_PLM` | `0x000210e0` | 保护 `FUSE_DEBUGCTRL` / sense 控制 |
+
+| `XVE_B_PLM` | `0x00088ab4` | XVE/XP Gen3 策略与链路寄存器 |
+
+| `XP3G_PLM0` | `0x0008e1b0` | XP3G 域 |
+
+
+
+**本 cut 不开 `FLOORSWEEP_PLM`（`0x000210dc`）**，因此 floorsweep 影子
+
+（TPC/TTU 等）不纳入覆盖写范围。`FEAT_PLM`（`0x00409650`）由同一六写载荷打开
+
+（写 1），供宿主 selector 阶段写 SS0/SS1；随后保持 open 交棒（不写回）
+
+且读回验证。
+
+
+
+## 4. falcgen 全解锁（SS+Gen3）默认六写载荷
+
+
+
+**默认 payload 类型选择**：CMP 40HX（`10de:1f0b`）使用 **TU10x 六写
+
+（six-write stackpivot）** 作为 gen3/全解锁阶段的默认 payload 类型。生成
+
+命令（离线、纯函数，可直接生成）：
+
+
+
+```bash
+
+cd tools/falcgen
+
+cargo run -- synth --gate cmp40hx --out v67-cmp40hx-gen3.bin
+
+```
+
+
+
+`--gate cmp40hx`（别名 `40hx`、`cmp-gen3`；`--family` 默认即 tu102）复用
+
+proven TU102 `--gate six` 文法（six-stackpivot 终端，TU106 台架 2026-12-03
+
+FIELD-GREEN），恰好六写，使用
+
+`synth_six_tu102(&CMP_GEN3_WRITES)`。产物固定为 `0xFA00`（64000）字节，
+
+fill dword `0x4A7`：
+
+
+
+- **SHA-256**：`237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa`
+
+- **FNV-1a32**（loader 日志用）：`0xab0614e5`
+
+- 与 `assets generate-cmp-gen3` 产物逐字节一致；`tools/falcgen/tests/goldens.rs`
+
+  钉 SHA + 6 写链，`tests/recipes6_probe.rs` 的 ignored
+
+  `cmp_gen3_six_write_replays_and_leaves_feat_and_gates_open` 用解释器验证六写
+
+  顺序、D27 PRI cleanup、终端不碰 FEAT/三扇门；`assets/src/payload.rs` 存 50 个
+
+  差分字（fill `0x4A7`），`build_pinned_cmp40_gen3()` 自校验 SHA。
+
+
+
+完整写链（**仅六写**；无 SS0/SS1、无 FEAT stock close、无 FLOORSWEEP）：
+
+
+
+```text
+
+0x00409650 <- 0xffffffff   # FEAT_PLM open（宿主随后写 SS0/SS1，保持 open 交棒）
+
+0x000210e0 <- 0xffffffff   # DEBUGCTRL_PLM
+
+0x00088ab4 <- 0xffffffff   # XVE_B_PLM
+
+0x0008e1b0 <- 0xffffffff   # XP3G_PLM0
+
+0x001fa828 <- 0x00000000   # WPR2_HI down
+
+0x001fa824 <- 0x1ffffe00   # WPR2_LO down（8 GiB FRTS 窗）
+
+```
+
+
+
+说明：
+
+
+
+- 写 1 打开 `FEAT_PLM`；写 2..4 打开三扇 Gen3 门；写 5..6 放倒 WPR2。
+
+- **SS0/SS1 不占 payload 槽位**：`FEAT_PLM` 打开后宿主可写 selector；既有
+
+  loader selector 阶段写 `SS0=0x88888888` / `SS1=8` 并读回验证，随后
+
+  `FEAT_PLM` 保持打开（本仓默认门开交棒，三扇 Gen3 门也不关；见 §9.6），满足
+
+  `check_native_full` / `probe_post_console` 的 open 期望。`verify_execution_tu10x`
+
+  走既有 shape B（payload 只开 PLM 未写 selector → 宿主 selector 阶段写）。
+
+- 六写使用 proven six-stackpivot 终端（`0x5FF -> 0xD27 -> 0x1CDD -> 0x7C43/0x7D34`）：
+
+  只做 PRI cleanup（`0xD200=0`, `0xD100=0x8E18`, `0xD200=0xC2`, `0xD100=0x8E08`,
+
+  `0x1000=0`, `0x10100=0x101`）+ mailbox 发布 + halt；**不触碰 `FEAT_PLM`，也不
+
+  触碰三扇门**，四者均保持 `0xffffffff` 并原样交棒。ignored
+
+  recipes6_probe replay 与 `sim/tests/cmp_fuse.rs` 都显式验证。
+
+- **本 cut 不开 `FLOORSWEEP_PLM`（`0x000210dc`）**；`assets` 测试显式断言该地址
+
+  及 SS0/SS1 不出现在 payload 中。
+
+
+
+## 5. 配置与身份门
+
+
+
+- tx.ini 布尔键 `cmp_gen3`（等价 marker `\tx-cmp-gen3.txt`），**默认 OFF**。
+
+  键与 marker 同时出现 = `INI-REFUSED`（txini 冲突表）。
+
+- **仅 `10de:1f0b`**：`cmp_gen3` armed 时若枚举到的 GPU 不是 `1f0b`
+
+  （包括 consumer TU106 `1f06`/`1f07`、`2189` 等），日志打印
+
+  `CMP-FUSE: REFUSED - ... not the CMP 40HX (10de:1f0b); zero writes`，该卡
+
+  `NotAttempted`，零写跳过。未 armed 时 `plan` 返回 `Off`，不产生任何额外 I/O。
+
+- 还需 `--features tx` 构建、asset family 为 `tu10x`；diag-only 构建 armed 时
+
+  拒绝（`requires the tx build`），零写跳过。
+
+- armed 时**只**从 U 盘根读取 `\v67-cmp40hx-gen3.bin`，要求长度恰为 `0xFA00`
+
+  且 SHA-256 等于上面的 pin；缺失、不可读、长度/SHA 不符一律拒绝、零 GPU 写。
+
+  默认（未 armed）路径完全不变：仍按既有规则选 `\tu10x-no-ss.txt` /
+
+  `\tx-relock.txt` / `\v67-direct-ss.bin` / `v67-{family}-four-plm.bin`，不碰
+
+  CMP 载荷。
+
+- 本 cut **没有** `cmp_devid_swap` 键/marker（出现时 txini 按未知键 warning）。
+
+
+
+## 6. 事务集成位置
+
+
+
+`loader/src/tx.rs`：
+
+
+
+1. claim/guards 之后、Booter 点火之前：不抓门快照（本实现不对门做任何关闭写）。
+
+2. Booter 运行 + `verify_execution_tu10x`（六写 payload 只开 FEAT_PLM、未写
+
+   selector → 走既有 shape B：PLM open、SS factory，返回 Ok，由后续宿主 selector
+
+   阶段写 SS0/SS1）。
+
+3. 既有 selector 阶段在打开的 `FEAT_PLM` 下写 `SS0=0x88888888` / `SS1=8`
+
+   （`write_selector` 逐笔读回判定）；随后既有 Turing FEAT sweep 在 PLM 仍开时
+
+   采样 0x4096xx 块。
+
+4. **FEAT 与三扇 Gen3 门全部保持打开（不关门）**：按本仓 2026-11-08
+
+   keep-open bench 的默认交棒形态，CMP armed 在 selector 阶段之后不写
+
+   `FEAT_PLM`，也不对三扇 Gen3 门做任何关闭写；历史 #99 反证轮表明旧重锁写
+
+   （`0x409650 <- 0xffffff8f`，硅上 sticky 读回 `0xffffffef`）会诱发驱动 init
+
+   的 PF FLR。`check_native_full` 与 `probe_post_console` 统一期望 open
+
+   `0xffffffff`（默认路径本来的判据）。
+
+5. **fuse-shadow 宿主阶段**：调用 `cmp_fuse_host::run` → `cmp_fuse_core::run`。
+
+   `run` 的 preflight 要求三扇 Gen3 门仍 open、`FEAT_PLM` 为 open handoff
+
+   （native 判据）；成功/失败都不写门；失败时恢复原厂签名后返回 `ECmpFuse`，
+
+   不产生半写交棒、不在同会话重试。
+
+6. **失败/异常路径**（Booter 发射失败、staging 回退、Booter 校验失败、
+
+   `force_continue`、selector 写失败等）：不做任何关门或快照恢复写；PLM 门
+
+   保持 payload 打开后的 open 形态（与成功路径同一 keep-open 语义）。
+
+7. 默认（未 armed）时 `cmp_fuse` 为 `None`，既有 payload 选择、FEAT 期望、
+
+   legacy relock 路径逐位不变；CMP armed 时既有 `\tx-relock.txt` 的 legacy
+
+   FEAT relock 被跳过（CMP 路径统一 keep-open）。
+
+
+
+日志前缀统一 `CMP-FUSE:`（英文）：`BEGIN`、`PAYLOAD`、`SHADOWS`、
+
+`RESULT`、`GATE_KEEP_OPEN`、`CHECK FAILED`、`REFUSED`/`ARMED`。
+
+
+
+## 7. 宿主阶段流程与读回判据
+
+
+
+`cmp_fuse_core::run`（纯逻辑）在 loader 完成 selector 写回且 `FEAT_PLM` 保持
+
+open（`0x409650` 读回 `0xffffffff`，keep-open 交棒）之后运行，按以下顺序执行；**每一步写后读回，
+
+读回是唯一成功判据**。
+
+
+
+1. **预检**（任一失败 = `Preflight`，零 fuse 窗口写）：
+
+   - `RunOptions.device_id == 0x1f0b`；
+
+   - `PMC_BOOT_0` 有效：`!bad(boot0)` 且 `(boot0 >> 20) & 0x1ff == 0x166`
+
+     （`bad` = `0xffffffff` 或 `0xbadfxxxx`）；
+
+   - 三扇门全部 `gate_open`（非 poison 且 `v & 0x10 != 0`）；
+
+   - `FUSE_CTRL`（`0x021000`）非 poison、state = IDLE（`(c & 0x1f0000) == 4<<16`）、
+
+     cmd = 0（`c & 3 == 0`）；
+
+   - `FUSE_DEBUGCTRL` 非 poison；
+
+   - `FUSE_WDATA`（`0x02100c`）必须为 0，否则 `WdataNonZero`。
+
+2. **快照 960 个影子**：`0x021100..0x021ffc` 存入调用者提供的
+
+   `shadows: &mut [u32; 960]`。
+
+3. **Row 0/1 重感应**：`DEBUGCTRL |= 0x20`；`FUSE_CTRL = 3`
+
+   （`CMD_SENSE_CTRL`）；轮询 `FUSE_CTRL` 直到 `i > 5` 且 state IDLE，每轮
+
+   `delay_us(10)`，最多 5000 轮；读 `FUSE_CTRL` 为 bad 则 `SenseFailed`，超时
+
+   `SenseTimeout`；成功后写 `FUSE_CTRL = 0` 并要求 `FUSE_WDATA == 0`（否则
+
+   `WdataNonZero`）。**无论 sense 成败**都恢复原 `DEBUGCTRL`。
+
+4. **`EN_SW_OVERRIDE = 1`**。
+
+5. **恢复未屏蔽影子**：遍历 960 个偏移；跳过屏蔽集合（本 cut 仅
+
+   `0x021250`/`0x02157c`/`0x021580`）；跳过 pre 为 `0xbadf*` 或 `0xffffffff`
+
+   的快照；若当前读 != pre，则写 pre 并读回：相等计 `restored`，不等计
+
+   `restore_failed`。`restore_failed != 0` 直接 `ShadowRestore`（严格于上游仅
+
+   计数的簿记——本项目以读回为唯一裁决）。pre 为 0 是合法值：只有 current !=
+
+   pre 时才写回，不因 pre 为 0 而跳过。
+
+6. **清三条 Gen3 禁用影子**：`0x021250 <- 0`、`0x02157c <- 0`、`0x021580 <- 0`。
+
+   **不写** TTU/TPC/speed-select/DEVID 影子；它们已在第 5 步按快照恢复。
+
+7. **读回验证**（不满足 = `ShadowVerify`）：
+
+   - `FUSE_WDATA == 0`；
+
+   - `FUSE_EN_SW_OVERRIDE == 1`；
+
+   - `0x021250 == 0`、`0x02157c == 0`、`0x021580 == 0`；
+
+   - `PRIV_SEC_EN`（`0x021434`）== 1；
+
+   - `GSP_DEBUG_DIS`（`0x02174c`）== 1；
+
+   - `SEC2_SCP_CTL_STAT`（`0x0840408`）与 `GSP_SCP_CTL_STAT`（`0x0110408`）
+
+     可读（非 bad）且 bit 20（`DEBUG_MODE`）== 0（SEC2/GSP 保持生产模式）。
+
+8. **Gen3 策略写**：先读 `XVE_VSEC_HIERARCHY`（`0x088610`）、
+
+   `XP_PL_CYA0`（`0x08c2c0`）、`XP_LINK_CFG0`（`0x08c040`）、
+
+   `XP_PL_LINK_RATE`（`0x08c1c0`）；任一 bad = `PolicyUnreadable`。然后写：
+
+   - `0x088610 = (hier & ~(1 << 12)) | 1`
+
+   - `0x08841c = 0x60b4_ad00`
+
+   - `0x08e120 = 0`
+
+   - `0x08e110 = 1`
+
+   - `0x08c2c0 = cya & ~((1 << 2) | (1 << 3))`
+
+   - `0x08c040 = (cfg & ~0x000c0000) | 0x000c0000`
+
+   - `0x08c1c0 = (pl & ~0x00060000) | 0x00060000`
+
+   - `delay_us(200)`。
+
+9. **LnkCtl2.TLS = 3**（配置空间，GPU 端点 + 上游端口）：
+
+   - 用 legacy capability list 找 PCI Express cap（ID `0x10`、版本 >= 2、
+
+     偏移 <= 0xcc、最大 48 步、循环检测）；读 `cap + 0x30` 的低 16 位。
+
+   - GPU 端点：若 `old & 0x410 != 0` 则拒绝写、返回未设置；若低 4 位已为 3
+
+     视为成功；否则 `write16(cap+0x30, (old & !0xf) | 3)` 并读回验证低 4 位
+
+     == 3（写失败/读回不粘均返回 false）。
+
+   - 上游端口：额外要求 `LnkCap`（`cap+0x0c`）低 4 位 >= 3 且 `LnkCap2`
+
+     （`cap+0x2c`）bit 3（`0x8`）!= 0，否则跳过不写（`port_tls_set=false`）。
+
+   - 与上游一致：GPU/端口 TLS 未设成**不失败整个阶段**（仅报告 bool）；上游
+
+     端口 Gen2-only 时保持不动。本实现比上游多了写后读回验证。
+
+10. **不关闭任何 PLM 门**：`run` 不对 `GATES` 或 `FEAT_PLM` 做写操作；宿主
+
+    阶段结束时四扇门保持 `0xffffffff`（host 日志以 `GATE_KEEP_OPEN` 逐门读回
+
+    记录）。
+
+11. **最终能力/原生态验证**（四扇门保持 open）：
+
+    - `XVE LCAP`（`0x088084`）可读且低 4 位 >= 3；`XVE LCAP2`（`0x0880a4`）
+
+      可读且 `& 0x8 != 0`，否则 `CapabilityNotPersistent`；
+
+    - `check_native_full`：BAR 仍 ready；`FEAT_SS0`（`0x409664`）==
+
+      `0x88888888`；`FEAT_SS1`（`0x40966c`）== 8；`WPR2_HI`（`0x1fa828`）== 0；
+
+      `WPR2_LO`（`0x1fa824`）== `0x1ffffe00`；`SEC2_CPU`（`0x840100`）bit 4
+
+      halt 置位；`SEC2_MBOX0`（`0x840040`）== 0；`FEAT_PLM`（`0x409650`）==
+
+      `0xffffffff`（open keep-open 交棒，非 poison）；`GSP_CPU`（`0x110100`）非
+
+      bad 且 bit 4 halt 置位；任一不符 = `NativeState`。
+
+12. **错误路径额外恢复**：`run` 在执行体出错时，只把 `EN_SW_OVERRIDE` 恢复到
+
+    入口值（镜像 Linux `audit_recover_gates`；读回并记
+
+    `en_sw_error_restored: Option<bool>`）；不写任何 PLM 门。成功时
+
+    `EN_SW_OVERRIDE` 保持 1（供后续驱动使用），由 `ShadowVerify` 的读回确认。
+
+
+
+**错误码一览**：`Preflight`、`WdataNonZero`、`SenseFailed`、`SenseTimeout`、
+
+`ShadowRestore`、`ShadowVerify`、`PolicyUnreadable`、
+
+`CapabilityNotPersistent`、`NativeState`。`Error::checkpoint()` 提供英文
+
+loader 日志描述。
+
+
+
+## 8. 测试与复现
+
+
+
+- 纯逻辑 host 测试：`sim/tests/cmp_fuse.rs` 以 `#[path]` 直接 include
+
+  `loader/src/cmp_fuse_core.rs`（无新 crate、无新 workspace 成员）。16 个测试
+
+  覆盖：配置/身份门、载荷 SHA 门、happy path（sense/恢复/三写/策略/TLS/延迟）、
+
+  deferred 影子只恢复不挪用、TLS 条件、预检拒写（门/设备/FUSE_CTRL）、
+
+  WDATA 非零、sense 超时/坏 ctrl、影子恢复失败、ShadowVerify 失败、policy
+
+  坏读、capability 不持久、native 态失败、native 态 FEAT_PLM 必须 open
+
+  （closed/sticky 均拒绝）、宿主阶段与错误路径均不写任何 PLM 门（keep-open
+
+  交棒）、bar_ready、falcgen 六写链 + 终端 cleanup 不重锁 FEAT/三扇门。
+
+- 载荷 pin 自测：
+
+  - `tools/falcgen`：`cargo test`（golden `cmp40hx` SHA + 六写链；ignored
+
+    `recipes6_probe::cmp40hx_six_write_replays_and_leaves_feat_and_gates_open`
+
+    需 `FALCGEN_SEC_DIR` 指向解密 booter 工作区）。
+
+  - `assets`：`cargo test -p assets`（50 词差分表重建 pin SHA）；`assets
+
+    generate-cmp-gen3 out.bin` 与 falcgen 产物逐字节同 SHA。
+
+- 配置测试：`txini` 的 `cmp_fuse_key_default_off_and_fights_its_marker`；
+
+  loader `cargo check -p loader --target x86_64-unknown-uefi --features
+
+  {diag,tx}` 全绿（diag 拒绝 armed，tx 编译宿主阶段）。
+
+- 本仓本轮**未运行任何真机/硬件写入/提权脚本/提交**。
+
+
+
+## 9. 设计裁决与已知风险
+
+
+
+**裁决（open-gpu-kernel-modules > 上游实现 > 文档 > 记忆）：**
+
+
+
+1. **不采用上游 direct-SS 载荷派生**：按业主 2026-12-25 指示改用本仓 falcgen
+
+   的 `--gate cmp40hx`（别名 `40hx`/`cmp-gen3`）全解锁六写 TU102 six-stackpivot 载荷（3 门），loader 只做
+
+   宿主写入，不引入共享 crate/新 workspace 成员，也不在内存里改上游载荷。SS0/SS1
+
+   移到宿主 selector 阶段；`FEAT_PLM` 保持 open 交棒（本仓 keep-open 默认，不采
+
+   上游 stock close 形态）。
+
+2. **3 门最小集合**：保留 `DEBUGCTRL_PLM` / `XVE_B_PLM` / `XP3G_PLM0`，不开
+
+   `FLOORSWEEP_PLM`，不写 TPC/TTU/speed-select/DEVID 影子；deferred 项在测试里
+
+   断言"只恢复不挪用"。
+
+3. **读回严格性**：上游对非屏蔽影子恢复只计数不判失败；本实现要求每笔恢复
+
+   读回相等，任一不符即 `ShadowRestore`。TLS 写入也加读回验证（上游仅看
+
+   `write16` 返回值）。
+
+4. **错误时 EN_SW_OVERRIDE 归位**：上游 Windows 失败路径主要靠门关闭；本实现
+
+   在出错时先把 `EN_SW_OVERRIDE` 还原到入口值（镜像 Linux
+
+   `audit_recover_gates`），不写任何 PLM 门，成功则保持 1。
+
+5. **端口 TLS 非致命**：与上游 `seed_tls_gen3` 一致，GPU/端口未设成不使
+
+   阶段失败（仅 `gpu_tls_set`/`port_tls_set` 报告）；上游端口 Gen2-only 且
+
+   `LnkCap2` 不声明 Gen3 时跳过不写。
+
+6. **所有 PLM 门保持 open（不关门）**：六写 payload 打开 FEAT_PLM 与三扇
+
+   Gen3 门，不写 SS0/SS1；loader 在 selector 阶段之后不写 FEAT_PLM，宿主阶段
+
+   也不对三扇 Gen3 门做关闭写，四扇门均保持 `0xffffffff` 交棒。理由：
+
+   (a) 本仓三族主线已默认门开交棒并经 POST-GOP/系统内读回验证；(b) #99 反证轮
+
+   证明旧 FEAT 重锁写会诱发驱动 init 的 PF FLR，且 Turing 上关 readback 会变成
+
+   sticky `0xffffffef`；(c) 上游关门只是恢复 stock 权限面，不是 override 生效
+
+   的必要条件。`probe_post_console` 与 native check 对 open `0xffffffff` 判定，
+
+   closed/sticky/poison 均报 `NativeState`/NOT intact。风险：XVE_B/DEBUGCTRL/
+
+   XP3G 门开交棒后宿主驱动可写受保护策略/fuse 控制面，首个 1f0b 硅片轮需以
+
+   读回与驱动健康为准（本机 1f07 验证轮先测此形态）。
+
+7. **默认路径保护**：未 armed 时 `plan=Off`，不读 CMP 载荷、不写任何门、不碰
+
+   既有 payload 选择与 FEAT 期望。
+
+
+
+**风险 / 未完成：**
+
+
+
+- **无真机验证**：本 cut 全部为离线 + host fake 测试；`237cb5b0…` 六写载荷与
+
+  宿主流程尚未在 10de:1f0b 上执行。上游 Gen3 实机证据（3 门基础序列 + 4 门扩展
+
+  的 2026-12-19/24 测试）只支撑机制正确性，不构成对本仓新 payload/代码的已验证
+
+  背书。
+
+- **UEFI 适配层仅编译通过**：`PciIo` 配置空间 DWORD 读 / WORD 写
+
+  （`config_try_read_u32`、`cfg_write_u16_checked`）和上游端口发现（leaf-bus
+
+  检查、capability walk）只在 host fake 上测过；真机固件可能拒绝某些访问，
+
+  届时 TLS 仅降级为 `false`、上游端口可能跳过（不失败阶段），需在日志核对
+
+  `gpu_tls`/`port_tls`。
+
+- **真机失败语义**：任何 `CHECK FAILED` 后门保持 open（不做关门写）、原厂签名
+
+  已复原、事务按普通失败退出；遵守宪法 STOP/异常后完全断电，不在同会话重试。
+
+- **后续扩展**：+2 SM/TPC、RT/TTU、SM_SPEED_SELECT、DEVID swap 需在独立范围
+
+  决定后重新加入（会涉及 `FLOORSWEEP_PLM` 门、对应 payload 槽位/新 SHA 与
+
+  更多读回判据），本 cut 刻意未预留任何启用写入。
+
+
+## 10. 本地 RTX 2070 反向 TPC 探针（opt-in，2026-12-25）
+
+新增一个**默认关闭**的本地 `10de:1f07`（RTX 2070 TU106）反向 TPC fuse-shadow
+探针，用于在系统内只读核验 `--pipeline-check` 的 36→34 SM 判据。开关为 U 盘
+根目录 `\tx-tpc-probe.txt`；未 armed 时路径不变，非 `1f07` 在零写预检阶段直接
+拒绝。它要求已由 8 门组合 payload（`FEAT_PLM` + 3 Gen3 + `FLOORSWEEP_PLM` +
+3 PMGR，SHA-256 `91065d95…`；2026-12-25 起为 **20 系默认 payload**
+`v67-tu10x-four-plm.bin`）打开全部 8 扇 PLM 门。
+
+流程与上游 `PCIE_GEN3_CMP40HX_RESEARCH.md` 的 Row-0 分析对齐：
+
+1. 预检：`BAR` ready、所需 PLM 门 open、`FUSE_CTRL` IDLE/CMD=0、`DEBUGCTRL`
+   可读、`FUSE_WDATA=0`；要求基线的 `STATUS_OPT_TPC_GPC0..2` 给出 18 TPC /
+   36 SM 且 GPC0.TPC0 未关。
+2. 快照 `0x021100..0x021ffc` 共 960 个 32 位 fuse-shadow 寄存器。
+3. `DEBUGCTRL |= 0x20` + `FUSE_CTRL=3`（`CMD_SENSE_CTRL`）重感应 Row 0/1 为
+   零，随后恢复 `DEBUGCTRL`、置 `EN_SW_OVERRIDE=1` 并立即读回确认。
+4. 恢复非屏蔽影子。**两个不可覆盖的 Row-0 影子** `PRIVKEY_ACC_DIS`
+   （`0x021324`，stock 0x4）与 `SFK_ACC_DIS`（`0x0215a8`，stock 0x1）会被
+   sense 清为 0，且在 `EN_SW_OVERRIDE=1` 下写回被硬件忽略；上游实测此状态为
+   预期且驱动可正常初始化。探针只读回核对这两个地址的零值，不把它们写成
+   恢复失败；其余非屏蔽影子仍严格读回，不一致即 `ShadowRestore` 并记录失败
+   的 `offset/pre/after`。8 个 Row-0 安全影子（含 `PRIV_SEC_EN`、`GSP_DEBUG_DIS`）
+   必须恢复为原值。
+5. 目标反向写：`OPT_TPC_GPC0_DISABLE`（`0x021760`）与 `CTRL_OPT_TPC_GPC0`
+   （`0x021838`）的 bit0 置 1；读回要求 `STATUS_OPT_TPC_GPC0` 低 6 位由 0
+   变 1、GPC1/GPC2 不变、活动 TPC 18→17（SM 36→34）、`FUSE_WDATA=0`、
+   `EN_SW_OVERRIDE=1`、`PRIV_SEC_EN=1`、`GSP_DEBUG_DIS=1`、SEC2/GSP
+   `SCP_CTL_STAT.DEBUG_MODE=0`，8 扇 PLM 门保持 open。
+6. 错误路径：回滚目标 OPT/CTRL 影子并读回；Row-0 sense 之后**保持
+   `EN_SW_OVERRIDE=1`**（写回 0 会把已恢复的安全影子打回 sensed-zero 状态），
+   sense 之前失败才恢复入口值；随后走 `ETpcProbe` 统一 unwind，同会话不重试。
+
+**首轮真机（2026-12-25）**：8 门 payload 与 SS 解锁全绿后，探针在步骤 4 报
+`ShadowRestore`（`restored=8 failed=2`），未执行目标 TPC 写。日志数字与上游
+21 个变化偏移完全吻合：8 个安全影子恢复成功、7 个 `badf*` 与 4 个 `0xffffffff`
+被跳过、2 个不可覆盖影子（`0x021324=0x4→0`、`0x0215a8=0x1→0`）被旧代码误判为
+写回失败。修复后 host fake 覆盖 8 安全影子、2 个不可覆盖影子、失败偏移日志及
+sense 后 `EN_SW_OVERRIDE` 保持；`sim` 全测试通过，loader tx EFI 重建部署
+（SHA-256 `82c3af1b…`）。该轮失败后 FLR 读回未证实，按宪法需完全断电后再做
+下一轮实机验证。
+
+**第二真机（2026-12-25，修复后全重启）**：8 门 payload、SS 解锁、反向 TPC
+探针与 Windows 接管全绿；GPC0.TPC0 关闭后活动 TPC 18→17 / SM 36→34，
+`EN_SW_OVERRIDE=1`、8 安全影子恢复、2 不可覆盖影子为 0，8 门全部保持 open。
+系统内 CUDA 驱动属性与 PTX `%smid` 执行覆盖均认证 `driver_sm_count=34` /
+`distinct_smid_count=34`（`tools/bench/cuda_sm_probe.py`）；ssdiag 0.8.36 起
+把 OS 侧 `0xbadf1100`（`XP3G_PLM0`）归为 `UNREADABLE`，不判 `CLOSED`，EFI 阶段
+读回仍为 `0xffffffff`。
+
+**可变目标（`sm=N`）**：`\tx-tpc-probe.txt` 支持在说明文字之外加入一行
+`sm=<N>`（默认 34）。N 必须为 `18..=34` 的偶数；探针按
+`disabled_tpcs=(36-N)/2` 将禁用 TPC 均匀分配到 GPC0..2，每 GPC 用低
+`n` 个 TPC 的掩码 `(1<<n)-1` 写入对应的 `OPT_TPC_GPCx_DISABLE` 与
+`CTRL_OPT_TPC_GPCx`。例如：
+- `sm=34` → `masks=[1,0,0]`，1 个 TPC 禁用，17 TPC / 34 SM；
+- `sm=18` → `masks=[7,7,7]`，9 个 TPC 禁用，9 TPC / 18 SM；
+- `sm=20` → `masks=[7,7,3]`，8 个 TPC 禁用，10 TPC / 20 SM。
+
+读回判据改为逐 GPC 核对：`STATUS_OPT_TPC_GPCx[5:0] ==
+(OPT|CTRL)[5:0]`、各 GPC 的 `after + disabled == before`、总活动 TPC×2 等于
+目标 SM；任一项不符即 `VerifyTarget` 并回滚三个 GPC 的掩码。无 `sm=` 键的旧
+marker 文本保持默认 34 SM。`ssdiag --pipeline-check` 接受任一一致的反向目标，
+`--pipeline-check=18`（或 `34` 等偶数）则进一步断言精确活动 SM 数。
+
+**TU10x die 布局与矩阵视图（ssdiag 0.8.38/0.8.39，2026-12-25）**：Turing 共五种
+die，全部为 1 TPC = 2 SM，但分两种 GPC 宽度：TU102 `0x162` = 6 GPC×6 TPC
+= 72 SM、TU104 `0x164` = 6×4 = 48 SM、TU106 `0x166` = 3×6 = 36 SM、TU116
+`0x168` = 3×4 = 24 SM、TU117 `0x167` = 2×4 = 16 SM。`ssdiag --pipeline-check`
+现按 `PMC_BOOT_0[31:20]` 识别 die，读取该 die 的全部物理 GPC，并按
+`STATUS_OPT_GPC`/`STATUS_OPT_TPC_GPC` 输出每个 GPC×TPC 的方块矩阵
+（4-TPC/GPC 的 TU104/TU116/TU117 忽略恒置 1 的 STATUS[5:4]），同时保留
+`OPT/CTRL` 原值与 `PTOP_FS_STATUS(0x022470)` 只读读回。`--pipeline-check=N`
+的目标断言范围同步扩到 `6..=72` 偶数。
+
+**OFF 与 DEF 分类（0.8.39，2026-12-25）**：分类规则照上游 CMP 40HX 的
+`safe = opt_dis & (defective | disable_cp)`——上游解锁只清 `opt_dis` 中
+`DEFECTIVE|DISABLE_CP` 为 0 的位。故 `STATUS_OPT_TPC_GPC` 置位（TPC 关）时：
+命中 `OPT_TPC_GPCn_DEFECTIVE` 或 `OPT_TPC_GPCn_DISABLE_CP` 的位是受保护缺陷，
+矩阵显红 `[DEF]`；否则为主动/SKU/OPT+CTRL 屏蔽，显黄 `[OFF]`。矩阵上方同时
+打印 `DEFECTIVE=[...] DISABLE_CP=[...]` 原值。TU106 当前 stock 36 SM 样本
+三个 GPC 全 `[ ON]`；18 SM 反向样本 `STATUS/OPT/CTRL=[7,7,7]` 且
+DEFECTIVE/DISABLE_CP 全 0，应显示 9 个黄 `[OFF]`、0 个 `[DEF]`。
+
+**18 SM 实测观察（2026-12-25）**：EFI 阶段 `masks=[7,7,7]` 写入与读回均成功
+（GPC0..2 的 `STATUS/OPT/CTRL=0x7`，9 TPC / 18 SM，8 门 open，Windows 链式
+交棒完成），但进入 Windows 后显示驱动无法正常初始化（偶见部分锁屏/鼠标指针）。
+矩阵视图直接显示该 mask 是每个 GPC 关闭连续低三位 `TPC0..2`、保留 `TPC3..5`；
+需进一步核对 Turing 的 TPC→PES/PPC 映射/拓扑寄存器（如 `0x502608`/`0x500c30`）
+及是否出现空 PES 路径，尚未定因。
+
+**休眠/睡眠边界（2026-12-25 实测风险）**：反向 TPC fuse-shadow 与 8 门/SS
+解锁一样是**易失状态**，不做休眠恢复契约。业主在 36→34 SM 状态下休眠恢复时
+出现内核态卡死、GPU 多次 TDR 失败并蓝屏重启。因此实验轮必须：① 只在完整
+关机/冷启动后重放；② 测试期间禁用睡眠/休眠（`powercfg /h off` 或至少不触发
+S3/S4）；③ 写入完成进入 Windows 后直接完成读回与 CUDA 校验，随后完整重启恢复
+原厂 36 SM，不在降 SM 状态下长期运行或休眠。该限制只影响易失实验状态，不改变
+固件/NVRAM。
+
+## 11. 20 系默认全门 payload 与 TPC 解锁/锁回配置（2026-12-25）
+
+### 11.1 默认 payload 晋升
+
+TU106 台架 24 SM 全流程验证通过（`STATUS/OPT/CTRL=[0x5,0x5,0x5]`，12 个活动 TPC
+= 24 SM，6 个主动屏蔽位与 0 个缺陷位，SS/PLM/ReBAR 全 PASS）后，**12 写全门载荷**
+（历史文件 `v67-tu10x-four-plm.bin`，SHA-256 `91065d95…`，FNV-1a32 `0xa3e49685`，
+fill `0x00000cbd`）成为 20 系（TU102/TU104/TU106/TU116/TU117）默认 payload：
+
+- `falcgen`：`TU10X_DEFAULT_SECONDARY_WRITES` / `preset_tu10x_default()` /
+  `synth_tu10x_default()`；`tests/goldens.rs` 钉死 SHA 与 12 写顺序。
+- `assets`：`V67_TU10X_PAYLOAD_SHA256` 指向 `91065d95…`，`build_pinned_tu102()`
+  逐字节重建该镜像（159 个差异字）；旧 `--gate ss` 镜像 `b0ec9029…` 保留为
+  `V67_TU10X_SS_PAYLOAD_SHA256` 历史金标与 `build_pinned_tu102_ss()`。
+- `release/make-usbroot.{sh,ps1}` 与 loader `FNV_TU10X` 同步更新。
+
+写链（执行顺序）：
+
+1. 固定 pivot 前缀：`FEAT_PLM 0x00409650 = 0xffffffff`、`SS0 0x00409664 = 0x88888888`
+2. 次级 10 写：`SS1 0x0040966c = 0x8`、`DEBUGCTRL_PLM 0x000210e0 = 0xffffffff`、
+   `XVE_B_PLM 0x00088ab4 = 0xffffffff`、`XP3G_PLM0 0x0008e1b0 = 0xffffffff`、
+   `FLOORSWEEP_PLM 0x000210dc = 0xffffffff`、`PMGR_E5C8_PLM 0x0000e5c4 = 0xffffffff`、
+   `PMGR_E2B0_PLM 0x0000e2b0 = 0xffffffff`、`PMGR_E2B4_PLM 0x0000e2b4 = 0xffffffff`、
+   `WPR2_HI 0x001fa828 = 0`、`WPR2_LO 0x001fa824 = 0x1ffffe00`
+
+即 8 扇 PLM 门全开 + SS0/SS1 + WPR2 关闭；host 侧 SS 选择器阶段沿用原逻辑。
+
+**参考出处**：TU102 V67 载荷几何承自 `nlzy/turing-unlock` 金标
+`b0ec9029…`（`--gate ss`，保留于 `build_pinned_tu102_ss`）；12 写扩展链由本仓
+`falcgen` 离线合成（`preset_tu10x_default`），并经 TU106 台架 2026-12-25
+24 SM 全流程读回验证。上游 `Cyridd/cmpunlocker`（HEAD `5ab796e`，MIT）提供
+CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）。
+
+### 11.2 TPC 解锁/锁回
+
+新增 host 侧 TPC fuse-shadow 编辑阶段（`cmp_fuse_core::run_tpc_edit`），
+支持 `tx.ini` 与 legacy marker：
+
+- `tpc_unlock` / `\tx-tpc-unlock.txt`：
+  - `all-off`（或空 marker）= 只解锁主动/SKU 屏蔽 `[OFF]`，保留缺陷 `[DEF]`；
+  - `all-off-def` / `all-off+def` / `all` = 连同 `[DEF]` 一起解锁（显式风险臂）；
+  - 显式位置如 `GPC1.TPC4,GPC2.TPC0` = 只解锁这些位置（清 OPT/CTRL/DEFECTIVE/
+    DISABLE_CP 对应位，含 DEF 位置）；可与自动模式混写。
+- `tpc_lock` / `\tx-tpc-lock.txt`：显式位置列表，只锁回（置 OPT/CTRL 禁止位），
+  不接受自动模式或空值。显式 lock 优先于自动模式：`tpc_unlock = all-off` +
+  `tpc_lock = GPCx.TPCy` = 自动解锁全部 OFF，但保留该位置关闭；只有显式
+  unlock token 与 lock token 选中同一位置才是冲突（零写拒绝）。
+- **无 PCI ID / 型号 gate**：按 `PMC_BOOT_0[31:20]` 识别 die（TU102 6×6、
+  TU104 6×4、TU106 3×6、TU116 3×4、TU117 2×4）并从活体 `STATUS_OPT_TPC_GPC`
+  读取分类；不依赖 `10de:1f07`，任意 Turing die 均可使用。旧 `\tx-tpc-probe.txt`
+  仍保留为 1f07 门控的本地反向探针；新路径与它及 `cmp_gen3` 互斥。
+- **门控/依赖**：需要 `--features tx` 与 8 门默认 payload；预检要求
+  `FEAT_PLM`/`DEBUGCTRL_PLM`/`FLOORSWEEP_PLM`（及全局 8 门）open、
+  `FUSE_CTRL` IDLE/CMD=0、`DEBUGCTRL`/`EN_SW` 可读、`FUSE_WDATA=0`。
+- **分类与目标**：
+  - 读 `STATUS_OPT_TPC_GPCn`、`OPT_TPC_GPCn_DISABLE`、`CTRL_OPT_TPC_GPCn`；
+  - `DEF` = `OPT_TPC_GPCn_DEFECTIVE | OPT_TPC_GPCn_DISABLE_CP` 置位位；
+  - `OFF` = STATUS 置位但非 DEF；
+  - 4-TPC/GPC die（TU104/TU116/TU117）保留 `STATUS[5:4]` 硬连线高两位。
+  - `tpc_lock` 选择的目标若包含在 GPC 整体禁用位（`FUSE_STATUS_OPT_GPC`）下，
+    或越出 die 几何、显式 unlock+lock 选同一位置、或会把任一活 GPC 的全部 TPC
+    关空（`WouldEmptyGpc`）→ 零写拒绝。
+- **执行与读回**：无变更计划直接返回零写；有变更时快照 `0x021100..0x021ffc`
+  960 个 fuse-shadow、执行 Row-0 sense 并恢复非屏蔽影子（两个不可覆盖影子
+  `PRIVKEY_ACC_DIS`/`SFK_ACC_DIS` 保持为 0、`EN_SW_OVERRIDE=1` 保持），只写目标
+  OPT/CTRL/DEFECTIVE/DISABLE_CP 差异寄存器，逐寄存器读回严格比对；再验证
+  `STATUS_OPT_TPC_GPCn` 低宽度位等于期望、活动 TPC×2 等于期望 SM、8 门保持 open、
+  `FUSE_WDATA=0`。失败路径按快照恢复目标四类寄存器并记录 `target_error_restored`，
+  sense 后保持 `EN_SW_OVERRIDE=1`；随后走 `ETpcEdit` 统一 unwind，同会话不重试。
+- **绝不**写 `FUSE_WDATA` 或发 `CMD_WRITE`；只走 Row-0 sense 的软件影子窗。
+
+配置语法允许大小写不敏感的位置 token：`GPC1.TPC4`、`GPC1/TPC4`、`GPC1:TPC4`、
+`1.4`、`GPC1,TPC4`、`GPC1 TPC4`；legacy marker 里 `#` 开头为注释。示例：
+
+```ini
+# \tx.ini
+tpc_unlock = all-off
+# 或显式解锁两个位置 + 自动解锁所有 OFF
+# tpc_unlock = all-off,GPC1.TPC4,GPC2.TPC0
+# tpc_lock = GPC0.TPC5
+# 风险臂：连 DEF 一起解锁
+# tpc_unlock = all-off-def
+```
+
+```text
+\根目录\tx-tpc-unlock.txt
+# 空文件等价 all-off；也可写显式位置
+GPC1.TPC4
+GPC2.TPC0
+```
+
+**回滚/休眠**：TPC fuse-shadow 修改与 SS/PLM 解锁同为易失状态，断电即失，
+FLR 后仍在；不构成休眠恢复契约（降 SM 状态休眠曾导致 TDR/蓝屏）。实验后完整
+断电或正常重启恢复原厂 TPC 状态。
+
+**参考出处**：Row-0 sense / fuse-shadow 窗口 / `OPT_TPC_GPCx_DISABLE` 与
+`DEFECTIVE`/`DISABLE_CP` 分类方法学参考上游 `Cyridd/cmpunlocker`（HEAD
+`5ab796e`，MIT，`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md` 等）以及本仓
+`ssdiag 0.8.39` 的 OFF/DEF 判别；TPC 编辑状态机、解析器、无 PCI ID gate 的
+die 几何分发与读回/回滚均为本仓独立 Rust 实现，并经 TU106 台架 2026-12-25
+（36/34/24 SM 轮）实证。

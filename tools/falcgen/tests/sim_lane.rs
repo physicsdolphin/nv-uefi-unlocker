@@ -19,8 +19,10 @@ const W6: [(u32, u32); 6] = [
     (0x1488, 0xC0DE_0001),
 ];
 
-/// The TU11x ss write set (FEAT PLM + WPR2_HI) = the e33c2c23 chain, so the
-/// two-d27 probe is a single-variable terminal contrast against that golden.
+/// The TU11x ss write set (FEAT PLM + WPR2_HI) = the e33c2c23 chain;
+/// two-d27 (a09fd699) carries the same writes with the write-only D27
+/// terminal and is now the TU11x EFI-green golden (the e33c2c23
+/// stock-completion lane starves on the pre-driver read doorbell).
 const SS_TU11X: [(u32, u32); 2] = [(0x409650, 0xffff_ffff), (0x1FA828, 0x0)];
 
 #[test]
@@ -123,8 +125,9 @@ fn tu11x_four_d27_pins_write_only_terminal() {
     // The first 2026-12-09 field round used the FF40-$r2 entry (r3=fill) and
     // died in the canary-fail spin (mbox0=0x47, PLM 0xffffff8f, no halt);
     // #286 comment-13 is that round, and the honest detect_lane now models it.
-    // two-d27 (2 writes) is the cleanest contrast to the e33c2c23 ss golden:
-    // same PLM + WPR2_HI write set, only the terminal (and entry contract).
+    // two-d27 (2 writes) is the cleanest contrast to the retired e33c2c23
+    // stock-completion golden: same PLM + WPR2_HI write set, only the
+    // terminal (and entry contract).
     for (writes, sha) in [
         (&SS_TU11X[..], "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"),
         (&W6[..4], "65688370240f5a19b9612acf06183f611744ea244a93943d48eb96bf0d7b9064"),

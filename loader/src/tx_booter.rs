@@ -1115,7 +1115,12 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
 /// is gone in Windows puts the driver pass back on the hook. Never fails the
 /// transaction - the reconnect itself is already delivered by this point.
 #[cfg(feature = "tx")]
-pub fn probe_post_console(gpu: &TxGpu, family: &str, payload_mode: bool, tx_relock: bool) {
+pub fn probe_post_console(
+    gpu: &TxGpu,
+    family: &str,
+    payload_mode: bool,
+    tx_relock: bool,
+) {
     let (plm_at, ss0_at, ss1_at, readout_at) = if crate::tx::family_is_turing(family) {
         (TU10X_FEAT_PLM, TU10X_FEAT_SS0, TU10X_FEAT_SS1, TU10X_FEAT_READOUT)
     } else {
@@ -1252,6 +1257,19 @@ pub fn verify_execution_tu10x(gpu: &TxGpu, payload_mode: bool, meta: &[u8]) -> R
         info!("POST-BOOT: replay verdict ok (no exception, WPR2 up, PLM stays locked)");
         return Ok(());
     }
+    // Extra PLM gates opened by the full-unlock payload (Gen3 + FLOORSWEEP
+    // + PMGR display gates; host stage never closes them): read them back
+    // so the loader.log carries the readback proof alongside the SS verdict.
+    let debugctrl_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0002_10e0);
+    let xve_b_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0008_8ab4);
+    let xp3g_plm0 = gpu.pci.bar_read_u32(gpu.bar, 0x0008_e1b0);
+    let floorsweep_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0002_10dc);
+    let pmgr_e5c8_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0000_e5c4);
+    let pmgr_e2b0_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0000_e2b0);
+    let pmgr_e2b4_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0000_e2b4);
+    info!(
+        "POST-BOOT: EXTRA_PLM DEBUGCTRL_PLM={debugctrl_plm:#010x} XVE_B_PLM={xve_b_plm:#010x} XP3G_PLM0={xp3g_plm0:#010x} FLOORSWEEP_PLM={floorsweep_plm:#010x} PMGR_E5C8_PLM={pmgr_e5c8_plm:#010x} PMGR_E2B0_PLM={pmgr_e2b0_plm:#010x} PMGR_E2B4_PLM={pmgr_e2b4_plm:#010x} (readback after payload)"
+    );
     // Verdict on the selectors, not on the PLM latch (issue #74, round 33).
     // TU102 `1e04` over TB4 completes the payload - SS0 reads 0x88888888 and
     // SS1 0x8 - while 0x409650 reads back 0xffffff8f, the same value tx.rs

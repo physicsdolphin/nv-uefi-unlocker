@@ -89,6 +89,18 @@ pub enum TxError {
     /// + release survive into the OS. The wedged booter is left for the driver
     /// to reset (it re-runs its own FWSEC anyway).
     ESpinTolerated,
+    /// CMP 40HX volatile fuse-shadow host phase failed (PLM gates stay open,
+    /// project keep-open shape; canonical failure unwind follows - no
+    /// same-session retry).
+    ECmpFuse,
+    /// Local TU106 1f07 reverse TPC fuse-shadow probe failed (target shadows
+    /// and EN_SW_OVERRIDE restored best-effort; PLM gates stay open; canonical
+    /// failure unwind follows - no same-session retry).
+    ETpcProbe,
+    /// TPC unlock / lock-back fuse-shadow stage failed (target shadows and
+    /// EN_SW_OVERRIDE restored best-effort; PLM gates stay open; canonical
+    /// failure unwind follows - no same-session retry).
+    ETpcEdit,
 }
 
 /// Handoff hygiene: clear endpoint bus-master enable while preserving
@@ -982,6 +994,24 @@ pub struct TxAssets {
     /// Generic falcon BL (sec2_bl_tu10x.bin, 768B) - Turing FWSEC
     /// BOOT_WITH_LOADER only; the GA10x/Ada HS path ignores it.
     pub bl: Option<alloc::vec::Vec<u8>>,
+    /// CMP 40HX volatile fuse-shadow plan (`cmp_gen3` armed, identity gate
+    /// passed). `None` = stage inert; the default path is byte-for-byte
+    /// unchanged. `Some` requires the pinned falcgen six-write full-unlock
+    /// (SS+Gen3) payload
+    /// (`\v67-cmp40hx-gen3.bin`) in `v67`.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub cmp_fuse: Option<crate::cmp_fuse_core::RunOptions>,
+    /// Local TU106 1f07 reverse TPC shadow probe (`\tx-tpc-probe.txt`
+    /// armed, identity gate passed). `None` = inert; the default path is
+    /// unchanged.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub tpc_probe: Option<crate::cmp_fuse_core::TpcProbeOptions>,
+    /// TPC unlock / lock-back plan (`tpc_unlock`/`tpc_lock` in tx.ini or
+    /// the legacy `\tx-tpc-unlock.txt`/`\tx-tpc-lock.txt` markers). No PCI
+    /// ID gate; the pure stage keys off PMC_BOOT_0's die layout and the
+    /// live TPC registers. `None` = inert.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub tpc_edit: Option<crate::cmp_fuse_core::TpcEditOptions>,
 }
 
 /// Asset size validation BEFORE any GPU interaction (issue #4.3): the DMA
@@ -1136,6 +1166,11 @@ pub fn run_transaction(
     // accepts, warm-driver residue refuses). The pre-FLR "self-induced"
     // input retired with the pre-flr experiment (2026-11-25).
     claim_guards(gpu, assets.family)?;
+
+    // CMP 40HX fuse-shadow stage (armed only): the falcgen six-write payload
+    // opens FEAT_PLM and the three Gen3 gates; no gate-close snapshot or
+    // recovery writes are performed (all gates stay open at handoff).
+    // Default (None) adds zero reads/writes.
 
     // Differential authority map while both engines sit in the as-booted
     // state: localizes the SEC2 start-authority gate before any reset.
@@ -1460,6 +1495,8 @@ pub fn run_transaction(
                 "BOOTER-FAIL-WITNESS(ss): {}={:#010x} {}={:#010x} {}={:#010x} {}={:#010x} (pre-FLR - plm=0xffffffff => write 1 landed before the stall; plm=0xffffff8f => the chain never fired)",
                 ss_wit[0].0, plm_rb, ss_wit[1].0, ss0_rb, ss_wit[2].0, ss1_rb, ss_wit[3].0, wpr2hi_rb
             );
+            // CMP fuse-shadow error path: PLM gates stay open (keep-open
+            // shape, no gate-close writes).
             let meta = unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
             tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -1695,6 +1732,7 @@ pub fn run_transaction(
     if booter_ok {
         info!("TX: execution verified");
     } else {
+        // CMP fuse-shadow error path: PLM gates stay open (keep-open shape).
         // FORCE-CONTINUE theory of the experiment: the payload ROP sits
         // strictly downstream of wpr_desc_validate (validate meta -> THEN
         // signature DMA -> stack smash -> four writes), so a 0x89 means the
@@ -1722,8 +1760,25 @@ pub fn run_transaction(
                 info!("SELECTOR RESULT: SS writes SKIPPED (tu10x-no-ss isolation marker) - PLM open only");
             }
             if !no_ss {
-                tb::write_selector(gpu, "SS0", ss0_at, tb::SS0_UNLOCK)?;
-                tb::write_selector(gpu, "SS1", ss1_at, tb::SS1_UNLOCK)?;
+                let selectors = tb::write_selector(gpu, "SS0", ss0_at, tb::SS0_UNLOCK)
+                    .and_then(|_| tb::write_selector(gpu, "SS1", ss1_at, tb::SS1_UNLOCK));
+                if let Err(e) = selectors {
+                    // CMP fuse-shadow error path: PLM gates stay open;
+                    // restore the stock signature slot before the canonical
+                    // failure unwind when the stage is armed.
+                    if assets.cmp_fuse.is_some()
+                        || assets.tpc_probe.is_some()
+                        || assets.tpc_edit.is_some()
+                    {
+                        let meta = unsafe {
+                            core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                        };
+                        tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                        info!("TX: stock signature restored (FUSE-STAGE selector-fail unwind)");
+                    }
+                    return Err(e);
+                }
                 info!("SELECTOR RESULT: SS0={:#x} SS1={:#x}", tb::SS0_UNLOCK, tb::SS1_UNLOCK);
             }
             // Turing: with the payload's PLM open, sweep the real FEAT block
@@ -1743,6 +1798,58 @@ pub fn run_transaction(
                     }
                 }
             }
+            // CMP 40HX volatile fuse-shadow host phase (armed only): after
+            // Booter/selector verification, before signature restore /
+            // relock / handoff. The six-write payload leaves FEAT_PLM and the
+            // three Gen3 gates open (0xffffffff); this project keeps all PLM
+            // gates open at handoff (2026-11-08 keep-open bench; #99 showed
+            // the old FEAT relock induced a driver-init PF FLR). The host
+            // phase's native FULL check expects the open FEAT read-back and
+            // performs no gate-close writes; failure restores the stock
+            // signature and returns ECmpFuse for the canonical failure unwind.
+            if let Some(options) = assets.cmp_fuse {
+                if let Err(e) = crate::cmp_fuse_host::run(gpu, options) {
+                    let meta = unsafe {
+                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                    };
+                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                    info!("TX: stock signature restored (CMP-FUSE failure unwind)");
+                    return Err(e);
+                }
+            }
+            // Local TU106 1f07 reverse TPC probe (armed only): same phase
+            // placement as the CMP stage. All 8 PLM gates stay open; failure
+            // restores the target shadow + EN_SW_OVERRIDE inside the stage,
+            // restores the stock signature here, then takes the canonical
+            // failure unwind (no same-session retry).
+            if let Some(options) = assets.tpc_probe {
+                if let Err(e) = crate::cmp_fuse_host::run_tpc_probe(gpu, options) {
+                    let meta = unsafe {
+                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                    };
+                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                    info!("TX: stock signature restored (TPC-PROBE failure unwind)");
+                    return Err(e);
+                }
+            }
+            // Turing TPC unlock / lock-back stage (armed only): same phase
+            // placement as the probe/CMP stages. No PCI ID gate; all 8 PLM
+            // gates stay open; failure restores the target shadows +
+            // EN_SW_OVERRIDE inside the stage, restores the stock signature
+            // here, then takes the canonical failure unwind.
+            if let Some(options) = assets.tpc_edit {
+                if let Err(e) = crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
+                    let meta = unsafe {
+                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                    };
+                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                    info!("TX: stock signature restored (TPC-EDIT failure unwind)");
+                    return Err(e);
+                }
+            }
             // Stock signature restore BEFORE FLR.
             let meta = unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
             {
@@ -1759,7 +1866,15 @@ pub fn run_transaction(
     // 0x4096xx (cmp50hx lines 294-296). The GA10x/Ada arm of the marker
     // fires post-FLR instead (see the FLR else-branch below) - never
     // benched either way, so its readback line is the record.
-    if booter_ok && tx_relock && family_is_turing(assets.family) {
+    // CMP armed keeps FEAT_PLM open end-to-end (same keep-open default), so
+    // the legacy relock marker is intentionally ignored on that path.
+    if booter_ok
+        && tx_relock
+        && family_is_turing(assets.family)
+        && assets.cmp_fuse.is_none()
+        && assets.tpc_probe.is_none()
+        && assets.tpc_edit.is_none()
+    {
         gpu.pci.bar_write_u32(0, 0x0040_9650 as u64, 0xffff_ff8f);
         let plm_rb = gpu.pci.bar_read_u32(0, 0x0040_9650 as u64);
         let ss0_rb = gpu.pci.bar_read_u32(0, 0x0040_9664 as u64);

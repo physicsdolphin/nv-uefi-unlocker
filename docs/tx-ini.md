@@ -64,11 +64,24 @@
 `no_log`、`no_console`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
 `host_probe`、`gop_no_reorder`、`rebar_gop`、
-`rebar_then_tx`、`no_asset_cache`
+`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`
 
 （`acpi_dump` 键与 `\tx-acpi-dump.txt` 控制臂已于 2026-12-16 移除；原始表
 转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
 CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 marker 无效果。）
+
+> **`cmp_gen3`（2026-12-25，可选 CMP 40HX 最小 Gen3 阶段）**：默认 OFF；
+> 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。只对
+> `10de:1f0b`（CMP 40HX/TU106）生效，armed 时其他设备（含 `1f06`/`1f07`/`2189`）
+> 零写拒绝；需要 `--features tx` 构建与 U 盘根 `\v67-cmp40hx-gen3.bin`
+> （falcgen `--gate cmp40hx` 全解锁（SS+Gen3）六写 TU102 载荷，别名 `40hx`/`cmp-gen3`，3 门，SHA-256 `237cb5b0…`，
+> 缺失/不符零写拒绝）。行为=最小 volatile PCIe Gen3 fuse-shadow：载荷六写
+> （FEAT_PLM 开 + DEBUGCTRL_PLM/XVE_B_PLM/XP3G_PLM0 开 + WPR2 HI/LO），宿主
+> selector 阶段写 SS0/SS1、FEAT_PLM 保持 open（keep-open 交棒，不写回），然后重感应
+> Row0/1、清三条 Gen3 禁用影子、写 Gen3 策略与 LnkCtl2.TLS、读回验证；四扇 PLM 门
+> 全部保持 open（不关门写）；不写 FUSE_WDATA、不烧 OTP。本 cut 明确 deferred：FLOORSWEEP_PLM/+2 SM/TPC、
+> RT/TTU、SM speed-select、DEVID swap（无 `cmp_devid_swap` 键）。详见
+> [cmp-fuse-shadow.md](cmp-fuse-shadow.md)。
 
 （`rebar_place` / `rebar_expand` 键已于 2026-12-16 移除并改名为
 `rebar_realloc = shift-only|best-effort`：旧键出现即 `INI-REFUSED`（零 GPU 写，
@@ -150,6 +163,8 @@ profile 专用）。
 | `acpi_patch_method` | `full_nop`（默认）/ `arm_seg` / `arm_seg:<SEG>[,<SEG>...]` / `arm_seg+pr3` / `arm_seg+pr3:<SEG>[,<SEG>...]`（4 字符 ACPI NameSeg 调用者列表） | 无 marker（ini-only） | 仅作用于描述符-free 的 `all` / `D3` / `GC6` 写档（`scan`/`patch` 同设时告警并忽略）。`full_nop` = 既有整方法 `Return(0)+NoOp` 基线。`arm_seg` = L1 调用边手术：保留断轨原语方法体，只把目标方法的独立零参调用语句等长换成 NoOp。**裸 `arm_seg` 默认自动 call-graph 选臂**（`_EJ0`..`_EJ9` 且位于强 `_ADR` 锚下的显式 eject 方法及其调用闭包中的方法视为 explicit，保留其调用边；其余调用边视为 ambient 并裁剪）；开发者可用内联 `arm_seg:_OSC,VDOF,...` 或独立 `arm_seg = _OSC,VDOF,...` 键（独立键在未写 `acpi_patch_method` 时隐含 `arm_seg`；与显式 `full_nop` 冲突 = 拒）钉死调用者 NameSeg 列表，只裁这些调用者的目标调用边。`arm_seg+pr3` = 在 `arm_seg` 之上追加 **L1.5 电源契约门**：对每个 rule-a `PowerResource._OFF` 靶，扫描 `_PR0.._PR3`（ACPI 各电源状态的资源清单），凡简单 `Return(Package(1){<resource>})` 且解析到该资源的方法均等长改写成 `Return(Package(0))+NoOp`（`A4 12 02 00` + `A3` 填充），去除 ACPI 核心在电源状态切换时释放旧状态资源清单所触发的隐式 `PowerResource._OFF` 入口，同时保留 `_EJ*` 显式调用链。**必须同时清 `_PR0` 与 `_PR3`**：只清 `_PR3` 而留下 `_PR0={resource}` 时，D0→D3hot 释放旧状态 `_PR0` 仍会调用该资源 `_OFF`。同作用域已返回空包的 `_PRx` 视为已门控；找不到任何匹配 `_PR0.._PR3`、任一清单提及该资源但形状不是简单单元素包、或同一清单方法命中多个靶 = 全拒零写入（fail-closed，此时可退回普通 `arm_seg`）。`+pr3` 模式下 rule-a 的 `IMPLICIT ENTRY` 告警由实际门控 edit/note 替代，rule-c `GC6I` 的隐式告警仍保留。任一选中靶没有可裁调用边、非 explicit 表达式/带参调用、auto 模式在裁剪后的图里仍有残余 ambient 可达路径、列表条目未命中任何靶调用点、调用图解析失败/歧义/超 cap、或总 edit 超 `MAX_EDITS` = 全拒零写入（fail-closed）；同一列表条目命中多个完整 caller 路径会告警列出 `\path`；`classify` 截断（方法/靶 cap）在档位过滤前即拒。仍遵守强锚、先验后写、读回/回滚、仅 CONFIRM 后执行。`arm_seg`（不含 `+pr3`）只覆盖 AML 调用点，**无法**删 ACPI 核心隐式 `PowerResource._OFF`（`_PR3`/`_PS3`）或 OS 直接求值 `GC6I`——rule-a/rule-c 靶会输出 `IMPLICIT ENTRY: ... arm_seg covers AML call sites only` 的 NOTE + `ACPI-AUTO: WARNING:`；也不能解决共享状态副作用 |
 | `arm_seg` | 逗号分隔 4 字符 NameSeg 列表（如 `_PS3,VDOF,NVJT`；每项首字符 `A-Z`/`_`，其余 `A-Z`/`0-9`/`_`） | 无 marker（ini-only） | `acpi_patch_method` 的独立列表键（等价于内联 `arm_seg:<列表>` 或 `arm_seg+pr3:<列表>`，两者同时给 = 拒）。未写 `acpi_patch_method` 时隐含 `arm_seg` 档；显式 `acpi_patch_method = full_nop` + `arm_seg` = 拒；空项/重复/非法 NameSeg = 拒；裸 `arm_seg` 或缺值 = 拒；`acpi_patch_method`/`arm_seg` 重复行由 parser 以 `DuplicateKey`（真实行号）拒绝 |
 | `wpr` | `small` / `big` | `tx-small-wpr.txt`、`tx-big-wpr.txt` | ini 严格（枚举两值；与本表两 marker 任一同设 = 拒）。**语义（2026-11-30 起）**：small-WPR（960 KiB heap，Cyridd 40HX 配方）是 **Turing 默认**——attempt8 legacy 系统内接受（`GSP Firmware=N/A`，TU106 台架）；attempt7 的 GSP-ON 仅 loader 交棒级证据（无系统内 ssdiag，2026-12-02 勘误）。**2026-12-02：small-WPR×GSP 首次系统内测试（六写 stocktail 载荷）拒收；同日 B 轮同栈换 field-proven 10 写 pivot 载荷 → 接受，几何排除，拒收变量=六写载荷终端（首要嫌疑=跳过 `0xD27` PRI 清理）；B' 轮（pivot-6w-nofill `f7cd0778`）系统内绿，写集/`0xD27` 终端均被接受；B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`，FF38 派发不变 + 完整 `0xD27` 清理）——H2 定谳；small-WPR 可用于 GSP，六写用 `--gate six`（=stackpivot），stocktail 终端勿用**；`wpr = big` / `\tx-big-wpr.txt` 恢复 driver-exact 大堆（TU11x 判别或回归对照用）；`wpr = small` / `\tx-small-wpr.txt` 在 GA/AD 上强制小堆（无实证，实验臂）。两 marker 同时在盘 = 拒跑（loader init 二义检查，ini 机制之外） |
+| `tpc_unlock` | `all-off`（裸键/空值等价）/ `all-off-def`（别名 `all-off+def`、`all`）/ 显式位置列表（如 `GPC1.TPC4,GPC2.TPC0`，可与自动模式逗号混写） | `\tx-tpc-unlock.txt`（空文件 = `all-off`） | **20 系全系 TPC fuse-shadow 解锁（2026-12-25）**：`all-off` 只解锁 `STATUS_OPT_TPC_GPC` 置位且 `DEFECTIVE`/`DISABLE_CP` 为 0 的主动屏蔽位（黄 `[OFF]`），保护缺陷位（红 `[DEF]`）；`all-off-def`/`all-off+def`/`all` **连同 DEF 一起解锁（明确有风险，显式允许）**。显式 `GPCx.TPCy` 解锁该位置（清 `OPT_TPC_GPCx_DISABLE`/`CTRL_OPT_TPC_GPCx`/`OPT_TPC_GPCx_DEFECTIVE`/`OPT_TPC_GPCx_DISABLE_CP` 对应位，含 DEF 位置）。**无 PCI ID / 型号 gate**：按 `PMC_BOOT_0` 芯片 ID 选 TU102/TU104/TU106/TU116/TU117 几何，直接读活体寄存器；要求 `--features tx` 与 20 系默认 12 写全门 payload（`v67-tu10x-four-plm.bin`，SHA-256 `91065d95…`，8 扇 PLM 门全开）。位置语法大小写不敏感：`GPC1.TPC4`、`GPC1/TPC4`、`GPC1:TPC4`、`1.4`、`GPC1,TPC4`、`GPC1 TPC4`；marker 内容支持 `#` 注释。非法 token、模式冲突、越出 die 几何、与 `tpc_lock` 同位冲突、或会把某个活 GPC 的 TPC 全关空的计划 = 零写拒绝。与旧 `\tx-tpc-probe.txt` 及 `cmp_gen3` 互斥；无变更计划零写返回。Row-0 sense/恢复、读回验证与错误回滚同 `cmp-fuse-shadow.md` §11；绝不写 `FUSE_WDATA`/`CMD_WRITE` |
+| `tpc_lock` | 显式位置列表（`GPC1.TPC4,...`；不接受模式，空值/裸键拒绝） | `\tx-tpc-lock.txt` | **TPC 锁回（2026-12-25）**：对选定位置置 `OPT_TPC_GPCx_DISABLE` 与 `CTRL_OPT_TPC_GPCx` 对应位（读回要求 `STATUS` 对应位变 1、活动 TPC 数按预期下降）。与 `tpc_unlock` 同一事务内合并执行：**显式 `tpc_lock` 优先于自动模式**（`tpc_unlock = all-off` + `tpc_lock = GPC1.TPC4` = 自动解锁所有 OFF，但保留 GPC1.TPC4 关闭）；同一位置的显式 unlock token 与 lock token 冲突 = 零写拒绝；若计划会把某活 GPC 的全部 TPC 关空 = `WouldEmptyGpc` 零写拒绝。接受与 `tpc_unlock` 相同的位置语法、同样无 PCI ID gate、同样要求 8 门默认 payload；legacy marker 空文件拒绝 |
 
 > **尺寸写法（2026-12-16）**：`rebar` 两侧与 `rebar_place_at` 两侧都接受人类可读
 > 二进制尺寸 `MB`/`GB`（大小写不敏感；1MB=2^20、1GB=2^30 字节）。`rebar` 左 =
@@ -487,7 +502,7 @@ output = ultrafast
 ## 实现说明
 
 - 解析器/模式表在 workspace 成员 `txini/`（no_std + alloc，romcore 模式），
-  host 测试直接跑真码（34 用例：BOM/编码/行尾/CRLF 行号/重复键含
+  host 测试直接跑真码（38 用例：BOM/编码/行尾/CRLF 行号/重复键含
   `acpi_patch_method`/冲突/档位告警/越界/rebar 形状）。
 - loader 侧 `loader/src/config.rs`：boot 最先 `config::init()`（logger 之前，
   静默采集），logger 起来后回放 `INI-WARNING:` / `INI-REFUSED:`；拒绝 =

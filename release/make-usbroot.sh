@@ -694,8 +694,9 @@ if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 # - update the two lists together with the payload patch tables.
 V67_PAYLOAD_PINS__ga102="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
 V67_PAYLOAD_PINS__ad102="44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
-V67_PAYLOAD_PINS__tu10x="b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41"
-V67_PAYLOAD_PINS__tu11x="e33c2c2323f5a61a764bedb83d6badc13c5a23574b7bee12e6618fd54ab71647"
+V67_PAYLOAD_PINS__tu10x="91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"
+V67_PAYLOAD_PINS__tu10x_cmp="237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
+V67_PAYLOAD_PINS__tu11x="a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"
 
 # Readback verification: hash what actually LANDED on the staging volume,
 # not what the generator held in memory.
@@ -1088,13 +1089,16 @@ for fam in "${FAMILIES[@]}"; do
             log "[generate] V67 TU10x payload"
             assets_run generate-tu10x "$OUT/v67-tu10x-four-plm.bin"
             confirm_staged_payload tu10x v67-tu10x-four-plm.bin
+            log "[generate] CMP 40HX (10de:1f0b) six-write Gen3 fuse-shadow payload"
+            assets_run generate-cmp-gen3 "$OUT/v67-cmp40hx-gen3.bin"
+            confirm_staged_payload tu10x_cmp v67-cmp40hx-gen3.bin
 
             proven_slice tu10x
 
             expected+=(booter_load_tu10x.bin gsp_boot_desc_tu10x.bin gsp_boot_tu10x.bin
                        fwimage_tu10x.bin fwsignature_tu10x.bin sec2_bl_tu10x.bin
-                       v67-tu10x-four-plm.bin)
-            unlock_files+=("v67-tu10x-four-plm.bin")
+                       v67-tu10x-four-plm.bin v67-cmp40hx-gen3.bin)
+            unlock_files+=("v67-tu10x-four-plm.bin" "v67-cmp40hx-gen3.bin")
             write_gate_record tu10x
             ;;
         tu11x)

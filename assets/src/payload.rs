@@ -158,84 +158,248 @@ pub const PATCHED_WORDS_TU102: &[(usize, u32)] = &[
     (0xF9F8, 0x0000_0000), // main SP + 8
 ];
 
-use crate::manifest::tu10x_610::V67_TU10X_PAYLOAD_SHA256;
+use crate::manifest::tu10x_610::{V67_TU10X_PAYLOAD_SHA256, V67_TU10X_SS_PAYLOAD_SHA256};
 
-pub fn build_pinned_tu102() -> Result<Vec<u8>, String> {
+/// Historical TU102 `--gate ss` payload (sha256 b0ec9029…, fill 0x4a7,
+/// two writes FEAT_PLM + WPR2_HI). Kept byte-identical for the falcgen
+/// `--gate ss` golden and historical replay tests; the 20-series stick
+/// default is `build_pinned_tu102()` below.
+pub fn build_pinned_tu102_ss() -> Result<Vec<u8>, String> {
     let payload = build_payload(FILL_DWORD_TU102, PAYLOAD_SIZE, PATCHED_WORDS_TU102);
     let digest = sha256_hex(&payload);
-    if digest != V67_TU10X_PAYLOAD_SHA256 {
-        return Err(format!("TU102 payload differs from pinned SHA-256 ({digest})"));
+    if digest != V67_TU10X_SS_PAYLOAD_SHA256 {
+        return Err(format!("TU102 ss payload differs from pinned SHA-256 ({digest})"));
     }
     Ok(payload)
 }
 
-/// TU116/TU117 (GTX 16 series / CMP 30HX) V67 signature image — issue #151.
-/// GPL-2.0-only behavioral port of the TU102 frame table (same lineage as
-/// nlzy/turing-unlock and cmpunlocker cpu-rm generate_v67.py: fill 0x4a7,
-/// guard 0x6140, chained FEAT_PLM/WPR2_HI writes through the 0x10B9
-/// mid-entry, ACR mutex-3 release tail) with ONE re-anchored terminal word
-/// from our own TU116 audit: the chain terminates at the booter's stock
-/// completion block entry 0x7E62 (`r10=3; r11=sp+0xf; lcall 0xd66`), whose
-/// lcall descent runs the native D66/CCB/D27 PRI/service release
-/// (0x8e04/0x8e14/0x8e18/0x8e08) before the 0x7E9A park and 0x7EC6 exit.
-/// History: the original #151 port re-anchored TU102's 0x7EA4 park to the
-/// TU116 park self-loop (`lbra`) at 0x7E9A (golden c79208ac). That site lands
-/// AFTER D27, so the cascade read the 0x8E18 slot but never released it —
-/// unlock-green on silicon but rejected by BOTH legacy and GSP drivers
-/// (#286/#246/#280). The 0x7E9A -> 0x7E62 single-word fix (golden e33c2c23)
-/// restores the full release; the V67 dispatch is byte-identical. Every other
-/// referenced entry site was checked against the decrypted TU116 debug secure
-/// segment (key family #6): 0x10B9 and 0x1F89 byte-identical, 0xC95
-/// byte-identical, 0xCBD/0xE85 entry-identical (only in-function lcall
-/// immediates differ, and the payload never executes those bytes), canary
-/// address 0x6140 identical, DMEM data segments 99.3% identical (176/25344
-/// bytes). The booter image and its 16B prod signature are die-specific
-/// (manifest::tu11x_610, pinned TU116 archive). The terminal fix is
-/// replay-green (falcgen sim, full D27 release + clean 0x7EC6 exit) but
-/// FIELD-UNPROVEN for OS acceptance on TU11x silicon — read-back is the only
-/// verdict; issue #286 is the verification path.
+/// TU102/TU10x 20-series default payload (2026-12-25): the 12-write
+/// all-gates pivot image (sha256 91065d95…, FNV-1a32 0xa3e49685, fill
+/// 0xcbd). Fixed pivot prefix writes FEAT_PLM + SS0; the secondary stack
+/// writes SS1, opens all five remaining gate blocks (DEBUGCTRL_PLM,
+/// XVE_B_PLM, XP3G_PLM0, FLOORSWEEP_PLM, PMGR E5C8/E2B0/E2B4), and drops
+/// WPR2 HI/LO. Table generated from the field-verified falcgen
+/// `synth_tu10x_default()` output; twice-pinned in
+/// tools/falcgen/tests/goldens.rs and manifest.rs.
+pub const FILL_DWORD_TU102_ALL_GATES: u32 = 0x0000_0CBD;
+pub const PATCHED_WORDS_TU102_ALL_GATES: &[(usize, u32)] = &[
+    (0x0000, 0x00020001),
+    (0x0880, 0x00000344),
+    (0x0884, 0x00000001),
+    (0x1100, 0x0000000F),
+    (0xBB04, 0x000005FF),
+    (0xBB08, 0x0000FF3C),
+    (0xBB0C, 0x00000000),
+    (0xBB10, 0x00000000),
+    (0xBB14, 0x00000000),
+    (0xBB18, 0x00000000),
+    (0xBB1C, 0x00000000),
+    (0xBB20, 0x00000008),
+    (0xBB2C, 0x00000000),
+    (0xBB30, 0x00000000),
+    (0xBB34, 0x00000000),
+    (0xBB38, 0x0040966C),
+    (0xBB40, 0x00001F89),
+    (0xBB44, 0x00000000),
+    (0xBB48, 0x00000000),
+    (0xBB4C, 0xFFFFFFFF),
+    (0xBB54, 0x000010AA),
+    (0xBB5C, 0x00000000),
+    (0xBB60, 0x00000000),
+    (0xBB64, 0x00000000),
+    (0xBB68, 0x000210E0),
+    (0xBB70, 0x00001F89),
+    (0xBB74, 0x00000000),
+    (0xBB78, 0x00000000),
+    (0xBB7C, 0xFFFFFFFF),
+    (0xBB84, 0x000010AA),
+    (0xBB8C, 0x00000000),
+    (0xBB90, 0x00000000),
+    (0xBB94, 0x00000000),
+    (0xBB98, 0x00088AB4),
+    (0xBBA0, 0x00001F89),
+    (0xBBA4, 0x00000000),
+    (0xBBA8, 0x00000000),
+    (0xBBAC, 0xFFFFFFFF),
+    (0xBBB4, 0x000010AA),
+    (0xBBBC, 0x00000000),
+    (0xBBC0, 0x00000000),
+    (0xBBC4, 0x00000000),
+    (0xBBC8, 0x0008E1B0),
+    (0xBBD0, 0x00001F89),
+    (0xBBD4, 0x00000000),
+    (0xBBD8, 0x00000000),
+    (0xBBDC, 0xFFFFFFFF),
+    (0xBBE4, 0x000010AA),
+    (0xBBEC, 0x00000000),
+    (0xBBF0, 0x00000000),
+    (0xBBF4, 0x00000000),
+    (0xBBF8, 0x000210DC),
+    (0xBC00, 0x00001F89),
+    (0xBC04, 0x00000000),
+    (0xBC08, 0x00000000),
+    (0xBC0C, 0xFFFFFFFF),
+    (0xBC14, 0x000010AA),
+    (0xBC1C, 0x00000000),
+    (0xBC20, 0x00000000),
+    (0xBC24, 0x00000000),
+    (0xBC28, 0x0000E5C4),
+    (0xBC30, 0x00001F89),
+    (0xBC34, 0x00000000),
+    (0xBC38, 0x00000000),
+    (0xBC3C, 0xFFFFFFFF),
+    (0xBC44, 0x000010AA),
+    (0xBC4C, 0x00000000),
+    (0xBC50, 0x00000000),
+    (0xBC54, 0x00000000),
+    (0xBC58, 0x0000E2B0),
+    (0xBC60, 0x00001F89),
+    (0xBC64, 0x00000000),
+    (0xBC68, 0x00000000),
+    (0xBC6C, 0xFFFFFFFF),
+    (0xBC74, 0x000010AA),
+    (0xBC7C, 0x00000000),
+    (0xBC80, 0x00000000),
+    (0xBC84, 0x00000000),
+    (0xBC88, 0x0000E2B4),
+    (0xBC90, 0x00001F89),
+    (0xBC94, 0x00000000),
+    (0xBC98, 0x00000000),
+    (0xBC9C, 0x00000000),
+    (0xBCA4, 0x000010AA),
+    (0xBCAC, 0x00000000),
+    (0xBCB0, 0x00000000),
+    (0xBCB4, 0x00000000),
+    (0xBCB8, 0x001FA828),
+    (0xBCC0, 0x00001F89),
+    (0xBCC4, 0x00000000),
+    (0xBCC8, 0x00000000),
+    (0xBCCC, 0x1FFFFE00),
+    (0xBCD4, 0x000010AA),
+    (0xBCDC, 0x00000000),
+    (0xBCE0, 0x00000000),
+    (0xBCE4, 0x00000000),
+    (0xBCE8, 0x001FA824),
+    (0xBCF0, 0x00001F89),
+    (0xBCF4, 0x00000000),
+    (0xBCF8, 0x00000000),
+    (0xBCFC, 0x00000000),
+    (0xBD04, 0x000010AA),
+    (0xBD08, 0x000005FF),
+    (0xBD0C, 0x00000000),
+    (0xBD10, 0x00000000),
+    (0xBD14, 0x00000000),
+    (0xBD18, 0x00008E18),
+    (0xBD1C, 0x000000C2),
+    (0xBD20, 0x00000000),
+    (0xBD24, 0x00000000),
+    (0xBD2C, 0x00000D27),
+    (0xBD30, 0x00000000),
+    (0xBD34, 0x00000000),
+    (0xBD38, 0x00000000),
+    (0xBD3C, 0x00000000),
+    (0xBD40, 0x00000000),
+    (0xBD44, 0x00000000),
+    (0xBD48, 0x00000000),
+    (0xBD54, 0x00000000),
+    (0xBD58, 0x00000000),
+    (0xBD5C, 0x00000000),
+    (0xBD60, 0x00000000),
+    (0xBD68, 0x00001CDD),
+    (0xBD6C, 0x00007C43),
+    (0xF910, 0x00003988),
+    (0xF940, 0x00001D62),
+    (0xF944, 0x00000000),
+    (0xF94C, 0x00000CC8),
+    (0xF950, 0x00000000),
+    (0xF954, 0x00000000),
+    (0xF958, 0x00000000),
+    (0xF95C, 0xFFFFFFFF),
+    (0xF968, 0x00000000),
+    (0xF96C, 0x00000000),
+    (0xF970, 0x00000000),
+    (0xF974, 0x00409650),
+    (0xF97C, 0x00001F89),
+    (0xF980, 0x00000000),
+    (0xF984, 0x00000000),
+    (0xF988, 0x88888888),
+    (0xF990, 0x000010AA),
+    (0xF998, 0x00007D34),
+    (0xF99C, 0x00000000),
+    (0xF9A0, 0x00000000),
+    (0xF9A4, 0x00409664),
+    (0xF9AC, 0x00001F89),
+    (0xF9B0, 0x00000000),
+    (0xF9B4, 0x00000000),
+    (0xF9B8, 0x00000000),
+    (0xF9C0, 0x000010AA),
+    (0xF9C4, 0x000005FF),
+    (0xF9C8, 0x0000C100),
+    (0xF9CC, 0x00000000),
+    (0xF9D0, 0x00000000),
+    (0xF9D4, 0x00000000),
+    (0xF9D8, 0x00000000),
+    (0xF9DC, 0x00000000),
+    (0xF9E0, 0x00000000),
+    (0xF9E8, 0x000064EC),
+];
+
+pub fn build_pinned_tu102() -> Result<Vec<u8>, String> {
+    let payload = build_payload(
+        FILL_DWORD_TU102_ALL_GATES,
+        PAYLOAD_SIZE,
+        PATCHED_WORDS_TU102_ALL_GATES,
+    );
+    let digest = sha256_hex(&payload);
+    if digest != V67_TU10X_PAYLOAD_SHA256 {
+        return Err(format!("TU10x default payload differs from pinned SHA-256 ({digest})"));
+    }
+    Ok(payload)
+}
+
+/// TU116/TU117 (GTX 16 series / CMP 30HX) V67 signature image — the
+/// 2026-12-10 EFI-green golden (falcgen 0.3.3 `--gate four-d27`, two-d27,
+/// sha256 a09fd699…). Same two policy writes as the historical e33c2c23
+/// golden (FEAT_PLM <- 0xffffffff, WPR2_HI <- 0), but on the field-proven
+/// `$r3` fill-sled entry (r3@0xF938=0x6140, V1@0xF940, A1@0xF944,
+/// pc@0xF94C) with the WRITE-ONLY 0xD27 terminal:
+///   0x8E18 <- 0, 0x8E08 <- 0xC2  (two 0xB9C fire-and-forget PRI submits)
+///   -> 0xCBD token -> 0x1CDD mailbox publish -> exit @0x7EC6.
+/// The terminal issues no read-type service query, so it halts under the
+/// pre-driver read-doorbell starvation that killed the 0x7E62
+/// stock-completion golden e33c2c23 (D66's first 0x8E04 read never answers
+/// -> 5 s CPUCTL timeout -> loader ETimeout; TU117 1f83/1f95 + TU116 21c4).
+/// History: c79208ac = TU116 park terminal (skipped D27, OS-rejected);
+/// e33c2c23 = 0x7E9A -> 0x7E62 single-word fix (full native D66/CCB/D27
+/// release, but read-starved in the pre-driver window). Field status of
+/// a09fd699: EFI-GREEN on TU116 21c4 2026-12-09/10 — C1/W2/D1/D2 entry 4/4,
+/// D1/D2 clean halt mbox0=0, POST-BOOT FEAT_PLM=0xffffffff + WPR2_HI=0,
+/// loader selectors SS0=0x88888888/SS1=0x8 read back, stock signature
+/// restored, FLR skipped, canary intact, POST-GOP intact, HANDOFF
+/// unlock=true (docs/evidence/tu116-21c4-d27-1210/); TU117 0.3.3 two-d27
+/// (#286 comment-14): dispatch fired, clean halt, release submitted, unlock
+/// survived driver init, driver still Code 43. Windows driver acceptance is
+/// still RED (TU116: legacy kernel deadlock / GSP Code 43) — read-back is
+/// the only verdict.
 pub const PATCHED_WORDS_TU11X: &[(usize, u32)] = &[
     (0x1100, 0x0000_0007), // f100 restore
-    (0xF938, 0x0000_6140), // guard
-    (0xF940, 0xFFFF_FFFF), // write value #1 (FEAT_PLM open)
-    (0xF944, 0x0040_9650), // addr #1 FEAT_PLM
-    (0xF94C, 0x0000_10B9), // write mid-entry
-    (0xF950, 0x0000_6140), // guard (chained frame 0)
-    (0xF958, 0x0000_0000), // write value #2 (WPR2_HI=0)
-    (0xF95C, 0x001F_A828), // addr #2 WPR2_HI
-    (0xF964, 0x0000_10B9), // write mid-entry
-    (0xF968, 0x0000_6140), // guard (chained frame 1)
-    (0xF974, 0x0000_0000),
-    (0xF97C, 0x0000_0CBD), // mutex token
-    (0xF980, 0x0000_0001),
-    (0xF984, 0x0000_0000),
-    (0xF988, 0x0000_8E18),
-    (0xF98C, 0x0000_0000),
-    (0xF990, 0x0000_04A7), // fill
-    (0xF994, 0x0000_0C95),
-    (0xF998, 0x0000_6140),
-    (0xF99C, 0x0000_0000),
-    (0xF9A0, 0x0000_0000),
-    (0xF9A4, 0x0000_0001),
-    (0xF9A8, 0x0000_04A7), // fill
-    (0xF9AC, 0x0000_1F89),
-    (0xF9B0, 0x0000_6140),
-    (0xF9B4, 0x0000_6140),
-    (0xF9B8, 0x0000_FFFF), // token = main SP 0xFFF0 + 0xF
-    (0xF9BC, 0x0000_04A7), // fill
-    (0xF9C0, 0x0000_1F89),
-    (0xF9C4, 0x0000_6140),
-    (0xF9C8, 0x0000_6140),
-    (0xF9CC, 0x0000_0000),
-    (0xF9D0, 0x0000_04A7), // fill
-    (0xF9D4, 0x0000_0E85),
-    (0xF9D8, 0x0000_1F89),
-    (0xF9DC, 0x0000_6140),
-    (0xF9E0, 0x0000_6140),
-    (0xF9E4, 0x0000_0000),
-    (0xF9E8, 0x0000_04A7), // fill
-    (0xF9EC, 0x0000_7E62), // stock-completion entry (full D27 release; was 0x7E9A park)
-    (0xF9F8, 0x0000_0000), // main SP + 8
+    (0xF938, 0x0000_6140), // $r3 entry: canary pointer (guard)
+    (0xF940, 0xFFFF_FFFF), // entry r1 = V1 (FEAT_PLM open)
+    (0xF944, 0x0040_9650), // entry r0 = A1 (FEAT_PLM)
+    (0xF94C, 0x0000_10B9), // entry pc -> write body
+    (0xF950, 0x0000_6140), // frame 1 r3 (guard)
+    (0xF958, 0x0000_0000), // V2 = WPR2_HI <- 0
+    (0xF95C, 0x001F_A828), // A2 = WPR2_HI
+    (0xF964, 0x0000_10B9), // pc -> write body
+    (0xF968, 0x0000_8E18), // terminal r3 = first service id (0xD27)
+    (0xF96C, 0x0000_00C2), // terminal r2 = release value (0x8E08 <- 0xC2)
+    (0xF970, 0x0000_0000), // terminal r1 = second-id << 6 term
+    (0xF974, 0x0000_0000), // terminal r0 (0xD27 overwrites it; dead)
+    (0xF97C, 0x0000_0D27), // pc -> write-only PRI cleanup
+    (0xF994, 0x0000_0000), // 0xD27 epilogue r0 pop -> 0xCBD r10 = mbox0 value 0
+    (0xF9A0, 0x0000_0CBD), // 0xD27 epilogue pc -> token
+    (0xF9B8, 0x0000_1CDD), // 0xCBD pop4 pc -> publisher
+    (0xF9BC, 0x0000_7EC6), // 0x1CDD return pc -> exit
 ];
 
 use crate::manifest::tu11x_610::V67_TU11X_PAYLOAD_SHA256;
@@ -249,9 +413,118 @@ pub fn build_pinned_tu116() -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
+
+/// CMP 40HX (`10de:1f0b`) full-unlock (SS+Gen3) six-write payload
+/// (falcgen `--gate cmp40hx`, aliases `40hx`/`cmp-gen3`; TU102 six-write
+/// stackpivot grammar): differential words over the 0x4A7 fill, generated
+/// from the falcgen preset output and pinned in
+/// manifest::tu10x_610::V67_CMP40_GEN3_PAYLOAD_SHA256. Writes FEAT_PLM open
+/// (0x409650), the three Gen3 PLM gates DEBUGCTRL_PLM (0x0210e0), XVE_B_PLM
+/// (0x088ab4), XP3G_PLM0 (0x08e1b0), and WPR2_HI/LO down. No SS0/SS1 and no
+/// FEAT close live in the payload (host selector phase + host FEAT close);
+/// FLOORSWEEP_PLM is intentionally not opened in this cut. The stackpivot
+/// terminal (D27/1CDD/7C43) leaves FEAT + the three gates open for the host.
+/// Keep in sync with tools/falcgen/src/synth.rs `CMP_GEN3_WRITES`.
+pub const FILL_DWORD_CMP40_GEN3: u32 = 0x0000_04A7;
+pub const PATCHED_WORDS_CMP40_GEN3: &[(usize, u32)] = &[
+(0x1100, 0x00000007), // 0x1100
+(0xBB04, 0x000005FF), // 0xbb04
+(0xBB20, 0x1FFFFE00), // 0xbb20
+(0xBB28, 0x00000CBD), // 0xbb28
+(0xBB38, 0x001FA824), // 0xbb38
+(0xBB40, 0x00001F89), // 0xbb40
+(0xBB54, 0x000010AA), // 0xbb54
+(0xBB58, 0x000005FF), // 0xbb58
+(0xBB64, 0x00000000), // 0xbb64
+(0xBB68, 0x00008E18), // 0xbb68
+(0xBB6C, 0x000000C2), // 0xbb6c
+(0xBB70, 0x00000000), // 0xbb70
+(0xBB7C, 0x00000D27), // 0xbb7c
+(0xBB80, 0x00000000), // 0xbb80
+(0xBB84, 0x00000000), // 0xbb84
+(0xBB88, 0x00000000), // 0xbb88
+(0xBB8C, 0x00000000), // 0xbb8c
+(0xBB90, 0x00000000), // 0xbb90
+(0xBB94, 0x00000000), // 0xbb94
+(0xBBA0, 0x00000CBD), // 0xbba0
+(0xBBA4, 0x00000000), // 0xbba4
+(0xBBA8, 0x00000000), // 0xbba8
+(0xBBAC, 0x00000000), // 0xbbac
+(0xBBB0, 0x00000000), // 0xbbb0
+(0xBBB8, 0x00001CDD), // 0xbbb8
+(0xBBBC, 0x00007C43), // 0xbbbc
+(0xF938, 0x00006140), // 0xf938
+(0xF940, 0xFFFFFFFF), // 0xf940
+(0xF944, 0x00409650), // 0xf944
+(0xF94C, 0x000010B9), // 0xf94c
+(0xF950, 0x00006140), // 0xf950
+(0xF958, 0xFFFFFFFF), // 0xf958
+(0xF95C, 0x000210E0), // 0xf95c
+(0xF964, 0x000010B9), // 0xf964
+(0xF968, 0x00006140), // 0xf968
+(0xF970, 0xFFFFFFFF), // 0xf970
+(0xF974, 0x00088AB4), // 0xf974
+(0xF97C, 0x000010B9), // 0xf97c
+(0xF980, 0x00006140), // 0xf980
+(0xF988, 0xFFFFFFFF), // 0xf988
+(0xF98C, 0x0008E1B0), // 0xf98c
+(0xF994, 0x000010B9), // 0xf994
+(0xF998, 0x00006140), // 0xf998
+(0xF9A0, 0x00000000), // 0xf9a0
+(0xF9A4, 0x001FA828), // 0xf9a4
+(0xF9AC, 0x000010B9), // 0xf9ac
+(0xF9B0, 0x00006140), // 0xf9b0
+(0xF9C4, 0x000005FF), // 0xf9c4
+(0xF9C8, 0x0000C100), // 0xf9c8
+(0xF9E8, 0x000064EC), // 0xf9e8
+];
+
+use crate::manifest::tu10x_610::V67_CMP40_GEN3_PAYLOAD_SHA256;
+
+pub fn build_pinned_cmp40_gen3() -> Result<Vec<u8>, String> {
+    let payload = build_payload(FILL_DWORD_CMP40_GEN3, PAYLOAD_SIZE, PATCHED_WORDS_CMP40_GEN3);
+    let digest = sha256_hex(&payload);
+    if digest != V67_CMP40_GEN3_PAYLOAD_SHA256 {
+        return Err(format!("CMP 40HX gen3 payload differs from pinned SHA-256 ({digest})"));
+    }
+    Ok(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmp40_gen3_payload_reproduces_pinned_sha256() {
+        let payload = build_pinned_cmp40_gen3().expect("pinned CMP six-write payload must reproduce");
+        assert_eq!(payload.len(), 0xFA00);
+        // In-window six-write frames carry writes 1..5:
+        // FEAT_PLM open, DEBUGCTRL_PLM, XVE_B_PLM, XP3G_PLM0, WPR2_HI.
+        assert_eq!(&payload[0xF940..0xF944], &0xFFFF_FFFF_u32.to_le_bytes());
+        assert_eq!(&payload[0xF944..0xF948], &0x0040_9650_u32.to_le_bytes());
+        assert_eq!(&payload[0xF958..0xF95C], &0xFFFF_FFFF_u32.to_le_bytes());
+        assert_eq!(&payload[0xF95C..0xF960], &0x0002_10E0_u32.to_le_bytes());
+        assert_eq!(&payload[0xF970..0xF974], &0xFFFF_FFFF_u32.to_le_bytes());
+        assert_eq!(&payload[0xF974..0xF978], &0x0008_8AB4_u32.to_le_bytes());
+        assert_eq!(&payload[0xF988..0xF98C], &0xFFFF_FFFF_u32.to_le_bytes());
+        assert_eq!(&payload[0xF98C..0xF990], &0x0008_E1B0_u32.to_le_bytes());
+        assert_eq!(&payload[0xF9A0..0xF9A4], &0x0000_0000_u32.to_le_bytes());
+        assert_eq!(&payload[0xF9A4..0xF9A8], &0x001F_A828_u32.to_le_bytes());
+        // Write 6 on the CMP50 secondary stack: WPR2_LO down.
+        assert_eq!(&payload[0xBB20..0xBB24], &0x1FFF_FE00_u32.to_le_bytes());
+        assert_eq!(&payload[0xBB38..0xBB3C], &0x001F_A824_u32.to_le_bytes());
+        // No SS0/SS1, no FEAT close, no FLOORSWEEP in the payload.
+        for absent in [0x0002_10DC_u32, 0x0040_9664, 0x0040_966C] {
+            assert!(
+                !payload.windows(4).any(|w| w == absent.to_le_bytes()),
+                "unexpected word {absent:#x}"
+            );
+        }
+        assert!(!payload
+            .windows(8)
+            .any(|w| w[..4] == 0x0040_9650_u32.to_le_bytes()
+                && w[4..] == 0xFFFF_FF8F_u32.to_le_bytes()));
+    }
 
     #[test]
     fn ga102_reference_payload_reproduces_pinned_sha256() {
@@ -264,10 +537,10 @@ mod tests {
     }
 
     #[test]
-    fn tu102_reference_payload_reproduces_pinned_sha256() {
-        // nlzy/turing-unlock generate_v67.py ground truth (pinned sha in
-        // manifest::tu10x_610) — validates the hand-transcribed patch table.
-        let payload = build_pinned_tu102().expect("pinned payload must reproduce");
+    fn tu102_ss_reference_payload_reproduces_pinned_sha256() {
+        // nlzy/turing-unlock generate_v67.py ground truth (historical
+        // `--gate ss` golden) — validates the hand-transcribed patch table.
+        let payload = build_pinned_tu102_ss().expect("pinned ss payload must reproduce");
         assert_eq!(payload.len(), 0xFA00);
         assert_eq!(&payload[0..4], &0x4A7_u32.to_le_bytes());
         assert_eq!(&payload[0xF940..0xF944], &0xFFFF_FFFF_u32.to_le_bytes());
@@ -277,26 +550,69 @@ mod tests {
     }
 
     #[test]
-    fn tu116_payload_reproduces_pinned_sha256() {
-        // TU102 table with the terminal word re-anchored to the TU116 stock
-        // completion entry (0x7EA4 -> 0x7E62); sha pinned in manifest::tu11x_610.
-        // Replay-green, FIELD-UNPROVEN for OS acceptance — issue #286 verifies.
-        let payload = build_pinned_tu116().expect("pinned payload must reproduce");
+    fn tu102_all_gates_default_payload_reproduces_pinned_sha256() {
+        let payload = build_pinned_tu102().expect("pinned 20-series default must reproduce");
         assert_eq!(payload.len(), 0xFA00);
-        assert_eq!(&payload[0..4], &0x4A7_u32.to_le_bytes());
-        assert_eq!(&payload[0xF944..0xF948], &0x0040_9650_u32.to_le_bytes());
-        assert_eq!(&payload[0xF9EC..0xF9F0], &0x7E62_u32.to_le_bytes());
+        assert_eq!(&payload[0..4], &0x0002_0001_u32.to_le_bytes());
+        assert_eq!(&payload[0x1100..0x1104], &0x0000_000Fu32.to_le_bytes());
+        assert_eq!(PATCHED_WORDS_TU102_ALL_GATES.len(), 159);
+        // All eight PLM gates + SS0/SS1 + WPR2 values are present in the
+        // generated bytes (adversarial hand-edit check is the SHA above).
+        for word in [
+            0x0040_9650u32,
+            0x0040_9664,
+            0x0040_966c,
+            0x0002_10e0,
+            0x0008_8ab4,
+            0x0008_e1b0,
+            0x0002_10dc,
+            0x0000_e5c4,
+            0x0000_e2b0,
+            0x0000_e2b4,
+            0x001f_a828,
+            0x001f_a824,
+        ] {
+            assert!(
+                payload.windows(4).any(|w| w == word.to_le_bytes()),
+                "missing chain address {word:#x}"
+            );
+        }
+        assert!(payload
+            .windows(4)
+            .any(|w| w == 0x8888_8888u32.to_le_bytes()));
     }
 
     #[test]
-    fn tu11x_table_differs_from_tu10x_by_terminal_word_only() {
-        assert_eq!(PATCHED_WORDS_TU102.len(), PATCHED_WORDS_TU11X.len());
-        let diffs: Vec<_> = PATCHED_WORDS_TU102
-            .iter()
-            .zip(PATCHED_WORDS_TU11X.iter())
-            .filter(|(a, b)| a.0 != b.0 || a.1 != b.1)
-            .collect();
-        assert_eq!(diffs, [(&{ (0xF9EC, 0x0000_7EA4u32) }, &{ (0xF9EC, 0x0000_7E62u32) })]);
+    fn tu116_payload_reproduces_pinned_sha256() {
+        // 0.3.3 two-d27 EFI-green golden (a09fd699…): $r3 entry + write-only
+        // 0xD27 terminal; sha pinned in manifest::tu11x_610.
+        let payload = build_pinned_tu116().expect("pinned payload must reproduce");
+        assert_eq!(payload.len(), 0xFA00);
+        assert_eq!(&payload[0..4], &0x4A7_u32.to_le_bytes());
+        assert_eq!(&payload[0xF938..0xF93C], &0x6140_u32.to_le_bytes());
+        assert_eq!(&payload[0xF944..0xF948], &0x0040_9650_u32.to_le_bytes());
+        assert_eq!(&payload[0xF97C..0xF980], &0x0D27_u32.to_le_bytes());
+        assert_eq!(&payload[0xF9A0..0xF9A4], &0x0CBD_u32.to_le_bytes());
+        assert_eq!(&payload[0xF9BC..0xF9C0], &0x7EC6_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn tu11x_table_is_the_d27_two_write_golden() {
+        // $r3 entry ($r3 guard at 0xF938) + the 0xD27 write-only terminal
+        // (0x8E18<-0, 0x8E08<-0xC2 -> 0xCBD -> 0x1CDD -> exit).
+        assert_eq!(PATCHED_WORDS_TU11X.len(), 18);
+        for &(off, v) in &[
+            (0xF938, 0x0000_6140u32),
+            (0xF958, 0),
+            (0xF95C, 0x001F_A828),
+            (0xF968, 0x0000_8E18),
+            (0xF96C, 0x0000_00C2),
+            (0xF97C, 0x0000_0D27),
+            (0xF9B8, 0x0000_1CDD),
+            (0xF9BC, 0x0000_7EC6),
+        ] {
+            assert!(PATCHED_WORDS_TU11X.contains(&(off, v)), "missing {off:#x}={v:#x}");
+        }
     }
 
     #[test]

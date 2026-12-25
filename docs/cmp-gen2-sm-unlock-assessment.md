@@ -7,6 +7,17 @@
 > 但 TU102 pivot 车道 `--gate pivot` 支持 2..=328 写（`tools/falcgen/src/main.rs:300,530-533`；
 > pivot-research.md:105-109），第三写不再被 2 写窗口封顶。
 
+> **状态更新（2026-12-25）**：**TU106 CMP 40HX（`10de:1f0b`）是例外**——上游
+> Cyridd/cmpunlocker（HEAD `5ab796e`，MIT）的 volatile fuse-shadow 路径有硅片证据：
+> 2026-12-19 Gen3 x16，2026-12-24 扩展 +2 SM（34→36 SM / 2304 CUDA cores）、RT/TTU、
+> SM speed-select 与可选 DEVID swap（`1f07`/`1f06`），测试卡 ASUS CMP 40HX
+> （VBIOS `90.06.67.00.06`，Linux 620.70.06 / Windows 621.01）。因此本文 §1/§2/§7
+> 中"Gen3 不可破 / SM 数量不能落地"的旧判定只继续适用于 GA100/AD102/consumer 等
+> 未验证族；TU106 CMP 40HX 按 fuse-shadow 路径单列。**本仓 2026-12-25 只离线实现
+> 了最小 PCIe Gen3 阶段**（3 门 `DEBUGCTRL_PLM`/`XVE_B_PLM`/`XP3G_PLM0`，不含
+> FLOORSWEEP/TTU/TPC/speed-select/DEVID），未接触真机，详见
+> [cmp-fuse-shadow.md](cmp-fuse-shadow.md)。
+
 三个新功能方向的可行性判定。来源参考：本地 `reference/cmp170hx`（机制百科）、`reference/cmp50hx-unlock`（Turing 实证链）、`reference/cmp90hx-unlock`（GA102 分析）、`reference/ga100-fuse-re`（熔丝布局）、`amoghmunikote/cmpunlocker`（PR #55）、`aajax.top` AD102 L2 研究。判定纪律：读回是唯一判据；改常量不构成已验证移植。
 
 ## 1. CMP 矿卡 PCIe Gen2 解锁 —— 落地但需探索（本轮不开 PR）
@@ -18,6 +29,16 @@
 - LTSSM kick `0x8872c`←6；配置空间 LNKCTL2 TLS=Gen2（GPU+上游桥）→ 上游桥 RL bit → 轮询 LNKSTA CLS（**LnkSta 才是判据，LnkCap 会说谎**）；
 - Turing 的 VAL3/OVR3（0x8e12c/0x8e11c）经 A/B 冷启动证明**不需要**。
 
+> **2026-12-09 修正（xrip/cmp50hx-unlock#78，CMP 50HX Windows/B760/621.47，BYOVD）**：
+> 50HX 上 policy+kick 路线在 XP3G_PLM0 始终 `0xffffff8f` closed、XP3G_VAL0/OVR0 未写的
+> 情况下 3/3 达成 Gen2 x16：先 `pnputil disable/enable`（D3→D0，清 `PL_LINK_RATE`
+> bit20/bit16、重武装 one-shot），再做 5 项 policy（0x8841c/0x88610/0x8c2c0/0x8c040/
+> 0x8c1c0）+ 两端 TLS=2/retrain，`0x8872c=6` capability adoption，再 TLS=2/retrain；
+> 无 D3 先 kick 会烧掉本上电周期 one-shot。故上述 patch04 门开路线保留为一种路线；
+> “XP3G 门必须由载荷打开”仅对 XP3G VAL/OVR 写成立，不是 policy+kick 路线的必要条件。
+> 诊断注意：`PLM0==0xffffffff` 可能是 PnP teardown 时 BAR0 未映射（`BOOT_0` 也全 F），
+> 必须配 `PMC_BOOT_0` 有效检查。
+
 **我们 loader 的架构优势**：pre-OS 窗口无 Linux 侧的 transient-window/hammer 竞态；Turing 尾段**无 FLR**（FEAT PLM 不过 FLR，v2.1.8 已证），策略写放在 relock 后、handoff 前即可整体持久进 Windows。170HX 的锤击先例证明"窗口期内训练成 Gen2 的链路在窗口关闭后保持训练态"。
 
 **卡点（本轮不可落地的原因）**：XP3G 门必须由载荷内的链式写打开，而 nlzy 链帧布局在 0xFA00 载荷内**无 24 字节余量**——帧区 dmem 0xFF38–0xFFF8 共 192B 已用 184B，尾部被钉在栈顶 0x10000 之下，第三帧必与尾部碰撞。cmp50hx 的 stockflow 载荷用的是 pivot 重排（帧挪到 0xBB00 区 + stack-safe pivot 0x64EC + 自带 verifier 尾），是另一套 ROP 结构，整包移植需要逐 gadget 审计（宪法 §9.1）。双发 booter 在 AD102 上有第二次调用超时先例（bar1 报告），不能默认可行。
@@ -27,6 +48,31 @@
 **平台依赖**：BIOS 槽速需设 Gen2（PL_LINK_RATE bit20 上电态决定能力能否活过 GSP boot，X79 实证）；pre-OS retrain 在部分 Intel X99/X299 有挂死先例（cmp50hx issue #25）→ marker 门控+文档化回滚。
 
 ## 2. SM 开核（amoghmunikote/cmpunlocker PR #55 "+4 more SMs"）—— 不能落地
+
+> **2026-12-25 修订（TU106 CMP 40HX 例外，上游实机证据）**：下面"不能落地"的旧判定
+> 继续适用于 PR #55 的 GA100 机制、AD102 L2 复活等原始论据，**不再适用于 TU106 CMP
+> 40HX**。Cyridd/cmpunlocker 于 2026-12-24 在 CMP 40HX 上实测（HEAD `5ab796e`，
+> `windows/efi-rust/core/src/gen3.rs`；研究档
+> `reference/cmpunlocker/docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md` § Extended
+> volatile fuse-shadow unlocks）：
+> - 16 份 CMP 40HX dump 中 14 份为 `GPC0.TPC0` 被 SKU binning 禁用
+>   （`OPT_TPC_GPC0_DISABLE 0x021760 = 1`，`DEFECTIVE`/`DISABLE_CP` = 0），非硅缺陷；
+> - 打开 `FLOORSWEEP_PLM 0x0210dc` 并置 `EN_SW_OVERRIDE=1` 后，按
+>   `safe = dis & (defective | disable_cp)` 保留缺陷 TPC、只清被 binning 的 TPC，
+>   测试卡从 34 SM 变 36 SM（2304 CUDA cores）；CUDA FP32 FMA 内核 `%smid` 验证
+>   SM 0..35 全部命中，零 mismatch、零 Xid/AER；Linux 620.70.06 CPU-RM/GSP-ON 与
+>   Windows 621.01 均正常初始化，Gen3 x16 生效；
+> - 可选 DEVID swap：`OPT_PCIE_DEVIDA 0x0214d8` / `OPT_PCIE_DEVIDB 0x02156c` 置
+>   `0x1f07`/`0x1f47`（36 SM）或 `0x1f06`/`0x1f46`（34 SM）并清
+>   `OPT_DEVID_SW_OVR_DIS 0x021584 = 0`，`NV_XVE_ID 0x088000` 立即变为
+>   `(devida << 16) | 10de`，同卡实测 Vulkan/NVENC/Gen3 x16 全绿；
+> - 边界：这是 **Row 0/1 重感应 + `EN_SW_OVERRIDE` + FLOORSWEEP 门的易失
+>   fuse-shadow 路径**，不是 PR #55 的 GA100 per-GPC override；只对已识别的 40HX
+>   SKU 形态成立；OTP/熔丝永久改写仍未做；consumer TU106、AD102 等仍按旧结论关闭。
+>
+> **本仓状态**：当前 cut 明确 deferred +2 SM/TPC、RT/TTU、SM_SPEED_SELECT、DEVID swap，
+> 只实现最小 PCIe Gen3 阶段（3 门）；deferred 项需独立范围决定与 `10de:1f0b` 实机门控
+> 验证。[cmp-fuse-shadow.md](cmp-fuse-shadow.md) 记录本轮实现与边界。
 
 1. **PR #55 本身无公开验证**：README "What Gets Unlocked" 表没有 SM 行；无 issue 跟踪实测；blanket 0xff 写 8 个 GPC 被其 Copilot 评审标 high（无 SM 数校验）；PR 空描述、次日由仓库所有者自合。
 2. **机制是 GA100 专属**：写 `0x820a40+gpc*4`（per-GPC OPT shadow override）、读 `0x820c38+gpc*4`、开 `0x8200d8` RECONFIG_PLM——GA100 fuse-block 布局，20–40 系不通用（Turing FEAT 在 0x4096xx）。

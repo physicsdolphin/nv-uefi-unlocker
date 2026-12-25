@@ -1,3 +1,24 @@
+//! ssdiag v0.8.39 (2026-12-25): `--pipeline-check` TPC block matrix now
+//! distinguishes active/software/SKU disables from protected defects using
+//! the upstream CMP 40HX rule `safe = opt_dis & (defective | disable_cp)`:
+//! STATUS-off with OPT_TPC_DEFECTIVE or OPT_TPC_DISABLE_CP clear is a yellow
+//! `OFF`, while a bit in either protected mask is a red `DEF`. Raw
+//! DEFECTIVE/DISABLE_CP words are printed alongside STATUS/OPT/CTRL.
+//! ssdiag v0.8.38 (2026-12-25): `--pipeline-check` identifies the Turing die
+//! from PMC_BOOT_0 (TU102/TU104/TU106/TU116/TU117), reads all of that die's
+//! GPCs with the correct 4- or 6-TPC mask width, and prints a per-GPC x per-TPC
+//! block matrix of active/disabled TPCs plus the active TPC/SM totals. The
+//! optional target SM assertion widens to 6..=72 for the 72-SM TU102.
+//! ssdiag v0.8.34 (2026-12-25): adds opt-in `--cmp40hx-gen3`, the OS-side
+//! CMP 40HX (10de:1f0b) PCIe Gen3 activation that genuinely works in user
+//! mode after the pre-driver EFI cmp_gen3 stage: strict 1f0b PnP identity
+//! gate, read-back-verified RMPcieLinkSpeed=0x5 on the adapter Control\Class
+//! key, and NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED (0x20801805) speed 2 then 3
+//! through nvlddmkm.sys via \\.\NvAdminDevice (D3DKMTEscape fallback),
+//! matching the card by RM IDs and retrying transient RM statuses. It is a
+//! standalone user-mode path: no pmxdrv, no BAR0/fuse writes, no third-party
+//! driver, no scheduled tasks and no ESP edits; the EFI cmp_gen3 stage stays
+//! the volatile pre-driver fuse-shadow source.
 //! ssdiag v0.8.33 (2026-12-18): inventory device-ID family verdict now splits
 //! Turing at 0x1F80 like the loader (0x1E02..=0x1F80 = tu10x, 0x1F81..=0x1FFF
 //! and 0x2182..=0x21D1 = tu11x) so GTX 16 cards such as 10de:1f95 report
@@ -320,6 +341,8 @@ use sha2::{Digest, Sha256};
 use std::ptr;
 
 mod fuse_decode;
+mod cmp_gen3;
+mod rm_pcie;
 
 // ---------------------------------------------------------------- embedded driver
 
@@ -531,6 +554,13 @@ mod reg {
             data: *const u16,
             cb: u32,
         ) -> i32;
+        pub fn RegOpenKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            options: u32,
+            sam: u32,
+            out: *mut isize,
+        ) -> i32;
         pub fn RegDeleteTreeW(hkey: isize, subkey: *const u16) -> i32;
         pub fn RegCloseKey(hkey: isize) -> i32;
     }
@@ -734,6 +764,47 @@ fn hklm_dword(subkey: &str, value: &str) -> Option<u32> {
         Some(data)
     } else {
         None
+    }
+}
+
+/// Write one HKLM DWORD under an existing key (RegOpenKeyExW, never creates a
+/// key) and verify the value by read-back. Used by the opt-in CMP 40HX Gen3
+/// path for the NVIDIA RM `RMPcieLinkSpeed` policy; a read-back mismatch is
+/// an error, never a silent success.
+fn hklm_set_dword_verified(subkey: &str, value: &str, data: u32) -> Result<(), String> {
+    let sub = wide(subkey);
+    let val = wide(value);
+    let mut hk: isize = 0;
+    let rc = unsafe {
+        reg::RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.as_ptr(), 0, KEY_WRITE, &mut hk)
+    };
+    if rc != 0 {
+        return Err(format!("RegOpenKeyEx({subkey}) failed: win32 {rc}"));
+    }
+    let rc = unsafe {
+        reg::RegSetValueExW(
+            hk,
+            val.as_ptr(),
+            0,
+            REG_DWORD,
+            (&data as *const u32).cast(),
+            4,
+        )
+    };
+    unsafe {
+        reg::RegCloseKey(hk);
+    }
+    if rc != 0 {
+        return Err(format!("RegSetValueEx({subkey}\\{value}) failed: win32 {rc}"));
+    }
+    match hklm_dword(subkey, value) {
+        Some(got) if got == data => Ok(()),
+        Some(got) => Err(format!(
+            "read-back mismatch for {subkey}\\{value}: got {got:#x}, want {data:#x}"
+        )),
+        None => Err(format!(
+            "read-back missing for {subkey}\\{value} after write"
+        )),
     }
 }
 
@@ -1187,13 +1258,22 @@ fn rtd3_verdict(v: Option<u32>) -> String {
     }
 }
 
-fn card_driver(instance: &str, devinst: u32) -> Option<CardDriver> {
+/// The adapter's Control\Class driver key this boot (same resolution as
+/// card_driver: the driver's bound list first, otherwise the devnode's own
+/// Driver property). Used by the read-only driver facts and by the opt-in
+/// CMP 40HX RMPcieLinkSpeed write.
+fn driver_class_key(instance: &str, devinst: u32) -> Option<String> {
     let slot = if nvlddmkm_bound().iter().any(|b| b.eq_ignore_ascii_case(instance)) {
         hklm_string(&format!(r"{ENUM_ROOT}\{instance}"), "Driver")
     } else {
         cm_string(devinst, cm::CM_DRP_DRIVER)
+            .or_else(|| hklm_string(&format!(r"{ENUM_ROOT}\{instance}"), "Driver"))
     }?;
-    let key = format!(r"{CLASS_ROOT}\{slot}");
+    Some(format!(r"{CLASS_ROOT}\{slot}"))
+}
+
+fn card_driver(instance: &str, devinst: u32) -> Option<CardDriver> {
+    let key = driver_class_key(instance, devinst)?;
     let version = hklm_string(&key, "DriverVersion")?;
     Some(CardDriver {
         version,
@@ -2444,6 +2524,7 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
 const KEY_WRITE: u32 = 0x0002_0006;
 const REG_SZ: u32 = 1;
+const REG_DWORD: u32 = 4;
 const REG_OPTION_NON_VOLATILE: u32 = 0;
 const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 const RRF_RT_REG_EXPAND_SZ: u32 = 0x0000_0004;
@@ -3052,6 +3133,7 @@ impl PhysWindow<'_> {
             WindowBackend::ThrottleStop { drv } => drv.write32(self.base + off as u64, val),
         }
     }
+
 }
 
 impl Drop for PhysWindow<'_> {
@@ -5459,6 +5541,203 @@ fn bar1_scan_probe(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>)
     println!("BAR1-SCAN: authoritative aperture = the control 0xbc0 readback above; content samples are informational only (field-proven: +384 MiB inside a 512 MiB aperture read all-ff while +31 GiB beyond it read non-ff)");
 }
 
+/// PCIe capability pointer: standard capability chain (0x34) first, then
+/// the extended chain (0x100..0xffc, all-FF terminated) as fallback.
+fn find_pcie_cap_off(rd: &dyn Fn(u32) -> u32) -> Option<u32> {
+    let mut p = (rd(0x34) & 0xFF) as u32;
+    for _ in 0..48 {
+        if p == 0 || p > 0xFC {
+            break;
+        }
+        let hdr = rd(p);
+        if hdr == 0xFFFF_FFFF {
+            break;
+        }
+        let id = hdr & 0xFF;
+        let next = (hdr >> 8) & 0xFF;
+        if id == 0x10 {
+            return Some(p);
+        }
+        p = next;
+    }
+    let mut off: u32 = 0x100;
+    for _ in 0..48 {
+        let hdr = rd(off);
+        let cid = (hdr & 0xffff) as u16;
+        if cid == 0 || cid == 0xffff {
+            break;
+        }
+        if cid == 0x0010 {
+            return Some(off);
+        }
+        let next = (hdr >> 20) & 0xfff;
+        if next < 0x100 || next > 0xffc {
+            break;
+        }
+        off = next;
+    }
+    None
+}
+
+/// One decoded PCIe link-caps line (endpoint or upstream port), including
+/// the raw four config words so readers can compare against field logs.
+fn print_link_caps_line(rd: &dyn Fn(u32) -> u32, poff: u32, label: &str) {
+    let lnkcap = rd(poff + 0x0C);
+    let ctl_sta = rd(poff + 0x10);
+    let cap2 = rd(poff + 0x2C);
+    let ctl2_sta2 = rd(poff + 0x30);
+    let mls = lnkcap & 0xF;
+    let mlw = (lnkcap >> 4) & 0x3F;
+    let dlllarc = lnkcap & (1 << 20) != 0;
+    let sta = (ctl_sta >> 16) & 0xFFFF;
+    let cls = sta & 0xF;
+    let nlw = (sta >> 4) & 0x3F;
+    let tls = ctl2_sta2 & 0xF;
+    let mut speeds = String::new();
+    for bit in 1..=7u32 {
+        if cap2 & (1 << bit) != 0 {
+            if !speeds.is_empty() {
+                speeds.push(',');
+            }
+            speeds.push_str(&gen_name(bit));
+        }
+    }
+    if speeds.is_empty() {
+        speeds = "none".into();
+    }
+    let downgrade = if nlw != 0 && nlw != mlw { " (downgraded)" } else { "" };
+    let cap_s = format!(
+        "{} x{mlw}{}",
+        gen_name(mls),
+        if dlllarc { " DLLLARC+" } else { "" }
+    );
+    let sta_s = format!("{} x{nlw}{downgrade}", gen_name(cls));
+    let sta_c = if downgrade.is_empty() {
+        green(&sta_s)
+    } else {
+        red(&sta_s)
+    };
+    println!(
+        "{} LnkCap max {} | LnkSta {} | LnkCap2 [{}] | LnkCtl2 TLS {} | raw lnkcap={lnkcap:#010x} lnkctl/sta={ctl_sta:#010x} lnkcap2={cap2:#010x} lnkctl2/sta2={ctl2_sta2:#010x}",
+        tag(&format!("config-space link caps ({label}):")),
+        paint("36", &cap_s),
+        sta_c,
+        paint("36", &speeds),
+        paint("36", &gen_name(tls)),
+    );
+}
+
+/// Upstream port (parent bridge) config-space link caps, immediately after
+/// the endpoint line. xrip/cmp50hx-unlock#78 (2026-12-09) showed Gen2
+/// adoption needs TLS=2 on both ends and the upstream bridge can retain a
+/// Gen2 mirror after a GPU-side restore - this line makes that visible.
+fn print_root_port_link(drv: &dyn Phys, devinst: u32, gpu_bdf: Option<(u32, u32, u32)>) {
+    let parents = parent_chain_bdfs(devinst);
+    if parents.is_empty() {
+        println!(
+            "{} {}",
+            tag("config-space link caps (upstream port):"),
+            yellow("no parent bridge devnode - skipped")
+        );
+        return;
+    }
+    let mut had_bridge = false;
+    for (bus, dev, func) in parents {
+        if Some((bus, dev, func)) == gpu_bdf {
+            continue;
+        }
+        had_bridge = true;
+        let Some(mcfg) = mcfg_base_for(bus) else {
+            continue;
+        };
+        let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
+        let win = match drv.map_physical(ecam, 1) {
+            Ok(w) => w,
+            Err(_) => continue,
+        };
+        let rd = |off: u32| win.read32(off);
+        let idword = rd(0);
+        let vid = idword & 0xffff;
+        if idword == 0xFFFF_FFFF || vid == 0xffff || vid == 0 {
+            continue;
+        }
+        let Some(poff) = find_pcie_cap_off(&rd) else {
+            continue;
+        };
+        print_link_caps_line(
+            &rd,
+            poff,
+            &format!("upstream port bus {bus} dev {dev} fn {func}"),
+        );
+        return;
+    }
+    if had_bridge {
+        println!(
+            "{} {}",
+            tag("config-space link caps (upstream port):"),
+            yellow("no PCIe capability (0x10) on parent bridge(s) - skipped")
+        );
+    } else {
+        println!(
+            "{} {}",
+            tag("config-space link caps (upstream port):"),
+            yellow("no parent bridge devnode - skipped")
+        );
+    }
+}
+
+/// All-ones PLM is also the signature of an unmapped BAR0 (PnP teardown /
+/// D3 window): verify PMC_BOOT_0 still reads the same non-degenerate chip
+/// constant before trusting any PLM/capability verdict or doing writes.
+fn bar0_alive(rd: &dyn Fn(u32) -> u32, boot0: u32) -> bool {
+    let now = rd(0);
+    now != 0xFFFF_FFFF && now != 0 && now == boot0
+}
+
+/// PL_LINK_RATE (0x8C1C0) decode from xrip/cmp50hx-unlock#78 (2026-12-09):
+/// bits[18:17] rate selector (Gen2=2), bit20 policy latch, bit16 gen1 latch.
+/// A 0x8872C=6 adoption kick while either latch is set adopts the locked set
+/// and burns the one-shot for the power cycle; a full D3->D0 clears them.
+fn decode_pl_link_rate(v: u32) -> String {
+    let rate = (v >> 17) & 0x3;
+    let bit20 = (v >> 20) & 1;
+    let bit16 = (v >> 16) & 1;
+    let mut s = format!("rate_sel={rate}(Gen2=2) bit20_latch={bit20} bit16_latch={bit16}");
+    if bit20 != 0 || bit16 != 0 {
+        s.push_str(" - latch set: 0x8872c=6 kick would adopt locked set / burn one-shot (D3->D0 first)");
+    }
+    s
+}
+
+/// XVE_OVR_LTSSM (0x8872C) decode; 6 is the one-shot capability-adoption
+/// kick whose latch survives until the next power cycle (#78).
+fn decode_xve_ovr_ltssm(v: u32) -> String {
+    match v {
+        6 => "XVE_LTSSM=6: capability-adoption kick latched (one-shot per power cycle)".into(),
+        0 => "no kick latched".into(),
+        _ => format!("XVE_LTSSM={v} (6=adoption kick)"),
+    }
+}
+
+/// TU106 Gen2 clamp recipe (docs/evidence/tu106-gen2-policy-probe):
+/// VAL3 must equal this card's XP3G_STATUS3 / PCIE_MAGIC_D value.
+fn xp3g_val3_hint(status3: u32, val3: u32) -> String {
+    if status3 == 0 && val3 == 0 {
+        return String::new();
+    }
+    if badf_bucket(status3).is_some() || badf_bucket(val3).is_some() {
+        return String::new();
+    }
+    format!(
+        "XP3G_VAL3 ({val3:#010x}) vs XP3G_STATUS3/PCIE_MAGIC_D ({status3:#010x}) - {}",
+        if status3 == val3 {
+            "match".to_string()
+        } else {
+            "differ (TU106 Gen2 clamp recipe uses VAL3 := this card's STATUS3 value)".to_string()
+        }
+    )
+}
+
 /// offers physical map/unmap, and config space on every modern x64 machine
 /// IS memory-mapped (MCFG/ECAM), so the probe needs no new driver surface:
 /// it maps exactly one 4 KiB page - the target function's own config space
@@ -5625,70 +5904,13 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
     // LnkCap2 +0x2C, LnkCtl2|LnkSta2 +0x30 (Sta2 in high word).
     // The PCIe capability usually lives in STANDARD space on NVIDIA (0x78,
     // not 0x60 - cmp170hx pcie-subsystem) - the extended walk above never
-    // sees it. Walk the standard chain from the 0x34 pointer as fallback;
-    // relative offsets (LnkCap +0x0C .. LnkCtl2 +0x30) are identical.
+    // sees it. find_pcie_cap_off walks the standard chain first and the
+    // extended chain as fallback; relative offsets are identical.
     if pcie_off.is_none() {
-        let mut p = (rd(0x34) & 0xFF) as u32;
-        for _ in 0..24 {
-            if p == 0 || p > 0xFC {
-                break;
-            }
-            let hdr = rd(p);
-            let id = hdr & 0xFF;
-            let next = (hdr >> 8) & 0xFF;
-            if id == 0x10 {
-                pcie_off = Some(p);
-                break;
-            }
-            p = next;
-        }
+        pcie_off = find_pcie_cap_off(&rd);
     }
     if let Some(poff) = pcie_off {
-        let lnkcap = rd(poff + 0x0C);
-        let ctl_sta = rd(poff + 0x10);
-        let cap2 = rd(poff + 0x2C);
-        let ctl2_sta2 = rd(poff + 0x30);
-        let mls = lnkcap & 0xF;
-        let mlw = (lnkcap >> 4) & 0x3F;
-        let dlllarc = lnkcap & (1 << 20) != 0;
-        let sta = (ctl_sta >> 16) & 0xFFFF;
-        let cls = sta & 0xF;
-        let nlw = (sta >> 4) & 0x3F;
-        let tls = ctl2_sta2 & 0xF;
-        let mut speeds = String::new();
-        for bit in 1..=7u32 {
-            if cap2 & (1 << bit) != 0 {
-                if !speeds.is_empty() {
-                    speeds.push(',');
-                }
-                speeds.push_str(&gen_name(bit));
-            }
-        }
-        if speeds.is_empty() {
-            speeds = "none".into();
-        }
-        let downgrade = if nlw != 0 && nlw != mlw { " (downgraded)" } else { "" };
-        let cap_s = format!(
-            "{} x{mlw}{}",
-            gen_name(mls),
-            if dlllarc { " DLLLARC+" } else { "" }
-        );
-        let sta_s = format!("{} x{nlw}{downgrade}", gen_name(cls));
-        let sta_c = if downgrade.is_empty() {
-            green(&sta_s)
-        } else {
-            red(&sta_s)
-        };
-        println!(
-            "{} LnkCap max {} | LnkSta {} | LnkCap2 [{}] | LnkCtl2 TLS {}",
-            tag(&format!(
-                "config-space link caps (bus {bus} dev {dev} fn {func}):"
-            )),
-            paint("36", &cap_s),
-            sta_c,
-            paint("36", &speeds),
-            paint("36", &gen_name(tls)),
-        );
+        print_link_caps_line(&rd, poff, &format!("bus {bus} dev {dev} fn {func}"));
     } else {
         println!(
             "{} {}",
@@ -6250,9 +6472,13 @@ const AMPADA_SWEEP: [u32; 9] = [
 /// PCIe link block, BAR0 mirrors of XVE config space (field round 3 union:
 /// cmp50hx patch04 + cmpunlocker 0007 + gpu-unlock-bar1 + AD102 L2 research).
 /// XVE shadow base 0x88000, so config CAP_EXP+0x0C (LnkCap) maps to 0x88084
-/// and so on; the policy registers are the endpoint-side half of the CMP
-/// mining-card Gen2 unlock (docs/cmp-gen2-sm-unlock-assessment.md §1). On a
-/// consumer die these read stock/benign - that IS the family answer.
+/// and so on; the policy registers are the endpoint-side half of CMP Gen2
+/// upgrades (docs/cmp-gen2-sm-unlock-assessment.md §1). 2026-12-09
+/// xrip/cmp50hx-unlock#78 added the capability-adoption semantics:
+/// XVE_OVR_LTSSM=6 is a one-shot kick, PL_LINK_RATE bit20/bit16 are latches
+/// cleared by a full D3->D0, and the XP3G gate is not required for the
+/// policy+kick route. On a consumer die these read stock/benign - that IS
+/// the family answer.
 const PCIE_LINK_ROWS: [(&str, u32); 16] = [
     ("LNKCAP", 0x0008_8084),
     ("LNKCTL_LNKSTA", 0x0008_8088),
@@ -6272,8 +6498,11 @@ const PCIE_LINK_ROWS: [(&str, u32); 16] = [
     ("CYA_0_DISG2", 0x0008_C2C0),
 ];
 /// XP3G fuse-override block: status base 0x8e100, override-enable 0x8e110,
-/// value 0x8e120 (slot n at base+4n), PLMs 0x8e1b0..bc. The Gen2 capability
-/// layer - XP3G_PLM0 must read OPEN before any policy write can land.
+/// value 0x8e120 (slot n at base+4n), PLMs 0x8e1b0..bc. XP3G_PLM0 gates the
+/// XP3G VAL/OVR writes only: xrip/cmp50hx-unlock#78 (2026-12-09) showed the
+/// 50HX policy+kick adoption succeeds with XP3G_PLM0 closed and VAL0/OVR0
+/// untouched (the gate never opened in user-mode). An all-ones PLM read
+/// during a PnP teardown is an unmapped BAR0, not OPEN - check BOOT_0.
 const XP3G_ROWS: [(&str, u32); 10] = [
     ("XP3G_STATUS0", 0x0008_E100),
     ("XP3G_STATUS3", 0x0008_E10C),
@@ -6912,6 +7141,401 @@ fn decode_ss(v: u32, width: u32) -> String {
         .join(" ")
 }
 
+
+/// A Turing die layout. Turing ships five silicon dies; all use 2 SM per TPC
+/// but split into two GPC widths (6 TPC/GPC on TU102/TU106, 4 TPC/GPC on
+/// TU104/TU116/TU117). The die id is PMC_BOOT_0 bits [31:20].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TuringDie {
+    name: &'static str,
+    die_id: u32,
+    gpcs: usize,
+    tpcs_per_gpc: u32,
+}
+
+impl TuringDie {
+    fn full_tpcs(self) -> usize {
+        self.gpcs * self.tpcs_per_gpc as usize
+    }
+
+    fn full_sms(self) -> u32 {
+        (self.full_tpcs() * 2) as u32
+    }
+
+    fn tpc_mask(self) -> u32 {
+        (1u32 << self.tpcs_per_gpc) - 1
+    }
+}
+
+/// Fallback for a Turing die whose PMC_BOOT_0 id is not one of the five known
+/// parts. Keep the historical TU106 3x6 window so old logs remain comparable.
+const TURING_FALLBACK: TuringDie = TuringDie {
+    name: "TU10x-unknown",
+    die_id: 0,
+    gpcs: 3,
+    tpcs_per_gpc: 6,
+};
+
+/// TU102=0x162, TU104=0x164, TU106=0x166, TU116=0x168, TU117=0x167.
+/// Layouts are the full-die configurations: 6/6/3/3/2 GPCs and 6/4/6/4/4
+/// TPCs per GPC, i.e. 72/48/36/24/16 SMs (envytools GPU table; field
+/// anchors: TU106 0x166=36 SM, TU104 0x164 KO 30 of 48 SM, TU116 0x168
+/// 1660 Super 22 of 24 SM, TU117 0x167 GTX 1630 8 of 16 SM).
+const TURING_DIES: [TuringDie; 5] = [
+    TuringDie { name: "TU102", die_id: 0x162, gpcs: 6, tpcs_per_gpc: 6 },
+    TuringDie { name: "TU104", die_id: 0x164, gpcs: 6, tpcs_per_gpc: 4 },
+    TuringDie { name: "TU106", die_id: 0x166, gpcs: 3, tpcs_per_gpc: 6 },
+    TuringDie { name: "TU116", die_id: 0x168, gpcs: 3, tpcs_per_gpc: 4 },
+    TuringDie { name: "TU117", die_id: 0x167, gpcs: 2, tpcs_per_gpc: 4 },
+];
+
+/// Turing per-GPC TPC defect words (`OPT_TPC_GPCn_DEFECTIVE`) and their
+/// CP shadows (`OPT_TPC_GPCn_DISABLE_CP`). Offsets are non-contiguous and were
+/// calibrated from the -0x7FF000 Turing bank (verified readable on TU106:
+/// 0x215c8/0x21508/0x2150c/0x21514/0x21564/0x215ac and
+/// 0x21230/0x21504/0x215f4/0x215a0/0x214c4/0x214cc).
+const TURING_TPC_DEFECTIVE: [u32; 6] = [
+    0x0002_15c8,
+    0x0002_1508,
+    0x0002_150c,
+    0x0002_1514,
+    0x0002_1564,
+    0x0002_15ac,
+];
+const TURING_TPC_DISABLE_CP: [u32; 6] = [
+    0x0002_1230,
+    0x0002_1504,
+    0x0002_15f4,
+    0x0002_15a0,
+    0x0002_14c4,
+    0x0002_14cc,
+];
+
+fn turing_die(boot0: u32) -> Option<TuringDie> {
+    let die_id = (boot0 >> 20) & 0xFFF;
+    TURING_DIES.iter().copied().find(|d| d.die_id == die_id)
+}
+
+/// Pure matrix-builder for the TPC floorsweep view: one row per GPC, one
+/// column per TPC of the die. Cell classification follows upstream CMP 40HX:
+/// its unlock keeps `safe = opt_dis & (defective | disable_cp)` and clears
+/// only non-defective/non-CP bits, so a bit in OPT_TPC_DEFECTIVE or
+/// OPT_TPC_DISABLE_CP is a protected defect (`[DEF]`, red), while an active
+/// STATUS bit without either is an active/SKU/override disable (`[OFF]`,
+/// yellow). `gpc_disable_mask` is STATUS_OPT_GPC (bit set = whole GPC off).
+struct TpcMatrix {
+    lines: Vec<String>,
+    active_tpcs: u32,
+    active_sms: u32,
+    bad_gpcs: usize,
+}
+
+fn build_tpc_matrix(
+    die: TuringDie,
+    status: &[u32],
+    defective: &[u32],
+    disable_cp: &[u32],
+    gpc_disable_mask: u32,
+) -> TpcMatrix {
+    let width = die.tpcs_per_gpc;
+    let wmask = die.tpc_mask();
+    let mut lines = Vec::new();
+    let mut header = String::from("       ");
+    for t in 0..width {
+        header.push_str(&format!("TPC{t:<2} "));
+    }
+    header.push_str(" active");
+    lines.push(header);
+
+    let mut active_tpcs = 0u32;
+    let mut bad_gpcs = 0usize;
+    let mut disable_off_tpcs = 0u32;
+    let mut defect_tpcs = 0u32;
+    for gpc in 0..die.gpcs {
+        let s = status.get(gpc).copied().unwrap_or(0);
+        let def = defective.get(gpc).copied().unwrap_or(0);
+        let cp = disable_cp.get(gpc).copied().unwrap_or(0);
+        let protected = (def | cp) & wmask;
+        let gpc_off = (gpc_disable_mask >> gpc) & 1 != 0;
+        // A whole-GPC cut in STATUS_OPT_GPC dominates any per-TPC word (an
+        // absent slot may even read badf); show the row as off, not unreadable.
+        let bad = !gpc_off && (s == u32::MAX || badf_bucket(s).is_some());
+        if bad {
+            bad_gpcs += 1;
+        }
+        let mut row = format!("  GPC{gpc} ");
+        let mut active = 0u32;
+        for t in 0..width {
+            let bit = 1u32 << t;
+            let off = bad || gpc_off || (s & bit) != 0;
+            let cell = if bad {
+                format!("[{}]", yellow("?? "))
+            } else if !off {
+                active += 1;
+                format!("[{}]", green(" ON"))
+            } else if protected & bit != 0 {
+                defect_tpcs += 1;
+                format!("[{}]", red("DEF"))
+            } else {
+                disable_off_tpcs += 1;
+                format!("[{}]", yellow("OFF"))
+            };
+            row.push_str(&cell);
+            row.push(' ');
+        }
+        active_tpcs += active;
+        if bad {
+            row.push_str(" unreadable");
+        } else if gpc_off {
+            row.push_str("  0 TPC / 0 SM (GPC disabled)");
+        } else {
+            row.push_str(&format!("  {active} TPC / {} SM", active * 2));
+        }
+        lines.push(row);
+    }
+
+    lines.push(format!(
+        "  total: {}/{} TPC active = {}/{} SM ({}: {} GPC x {} TPC x 2 SM; 1 TPC = 2 SM)",
+        active_tpcs,
+        die.full_tpcs(),
+        active_tpcs * 2,
+        die.full_sms(),
+        die.name,
+        die.gpcs,
+        die.tpcs_per_gpc
+    ));
+    lines.push(format!(
+        "  cuts: {disable_off_tpcs} active-disable OFF, {defect_tpcs} protected defect DEF"
+    ));
+    lines.push(
+        "  cells: [ ON]=active TPC, [OFF]=active/SKU/OPT+CTRL disable (yellow), [DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red), [?? ]=unreadable badf status"
+            .to_string(),
+    );
+    if die.tpcs_per_gpc == 4 {
+        lines.push(
+            "  note: 4-TPC/GPC die - STATUS bits [5:4] are hardwired 1 and ignored"
+                .to_string(),
+        );
+    }
+
+    TpcMatrix {
+        lines,
+        active_tpcs,
+        active_sms: active_tpcs * 2,
+        bad_gpcs,
+    }
+}
+
+/// Read-only one-shot Turing pipeline checklist: SS unlock + ReBAR aperture +
+/// 8 PLM gates + reverse TPC fuse shadow (variable target SM, 6..=72 even).
+/// Prints PASS/FAIL per item plus the per-die GPC x TPC block matrix; writes
+/// nothing.
+fn print_turing_pipeline_check(
+    rd: &dyn Fn(u32) -> u32,
+    drv: &dyn Phys,
+    g: &Gpu,
+    expected_sms: Option<u32>,
+) {
+    println!("--- turing one-shot pipeline check (read-only) ---");
+    const GATES: [(&str, u32); 8] = [
+        ("FEAT_PLM", 0x0040_9650),
+        ("DEBUGCTRL_PLM", 0x0002_10e0),
+        ("XVE_B_PLM", 0x0008_8ab4),
+        ("XP3G_PLM0", 0x0008_8e1b0),
+        ("FLOORSWEEP_PLM", 0x0002_10dc),
+        ("PMGR_E5C8_PLM", 0x0000_e5c4),
+        ("PMGR_E2B0_PLM", 0x0000_e2b0),
+        ("PMGR_E2B4_PLM", 0x0000_e2b4),
+    ];
+    let ok = |b: bool| if b { green("PASS") } else { red("FAIL") };
+
+    let plm = rd(0x0040_9650);
+    let ss0 = rd(0x0040_9664);
+    let ss1 = rd(0x0040_966c);
+    let readout = rd(0x0040_9668);
+    let ss_ok = plm == 0xffff_ffff && ss0 == SS0_UNLOCK && ss1 == SS1_UNLOCK;
+    println!(
+        "  [{}] SS: FEAT_PLM={} SS0={} SS1={} READOUT={}",
+        ok(ss_ok),
+        hx32(plm),
+        hx32(ss0),
+        hx32(ss1),
+        hx32(readout)
+    );
+
+    let mut open = 0u32;
+    let mut unreadable = 0u32;
+    let mut closed = 0u32;
+    let mut gate_s = String::new();
+    for (name, off) in GATES {
+        let v = rd(off);
+        let is_open = v == 0xffff_ffff || ((v & 0xffff_0000) != 0xbadf_0000 && (v & 0x10) != 0);
+        let label = if is_open {
+            open += 1;
+            "OPEN".to_string()
+        } else if let Some(bucket) = badf_bucket(v) {
+            // badf* is a bus/decode readback poison (e.g. 0xbadf1100
+            // UNDECODED), not a hardware PLM closed value. The EFI handoff
+            // readback is authoritative; OS-side we can only mark it
+            // unreadable.
+            unreadable += 1;
+            format!("UNREADABLE:{bucket}")
+        } else {
+            closed += 1;
+            "CLOSED".to_string()
+        };
+        if !gate_s.is_empty() {
+            gate_s.push(' ');
+        }
+        gate_s.push_str(&format!("{name}={} [{label}]", hx32(v)));
+    }
+    let gates_ok = closed == 0 && open + unreadable == GATES.len() as u32 && open > 0;
+    println!(
+        "  [{}] PLM gates ({open}/8 OPEN, {unreadable} UNREADABLE, {closed} CLOSED): {gate_s}",
+        ok(gates_ok)
+    );
+    if unreadable > 0 {
+        println!(
+            "      note: UNREADABLE = badf* OS readback poison (e.g. 0xbadf1100 UNDECODED), NOT a closed PLM; the EFI handoff readback is authoritative for those gates"
+        );
+    }
+
+    let boot0 = rd(0);
+    let die_id = (boot0 >> 20) & 0xFFF;
+    let die = match turing_die(boot0) {
+        Some(d) => d,
+        None => {
+            println!(
+                "  note: PMC_BOOT_0={} die 0x{die_id:03x} is not one of TU102/TU104/TU106/TU116/TU117; using the legacy 3 GPC x 6 TPC layout",
+                hx32(boot0)
+            );
+            TURING_FALLBACK
+        }
+    };
+    println!(
+        "  TPC die: {} (PMC_BOOT_0={} die=0x{die_id:03x}; {} GPC x {} TPC x 2 SM = {} TPC / {} SM full die)",
+        die.name,
+        hx32(boot0),
+        die.gpcs,
+        die.tpcs_per_gpc,
+        die.full_tpcs(),
+        die.full_sms()
+    );
+
+    let mut st = Vec::with_capacity(die.gpcs);
+    let mut opt = Vec::with_capacity(die.gpcs);
+    let mut ctrl = Vec::with_capacity(die.gpcs);
+    let mut defective = Vec::with_capacity(die.gpcs);
+    let mut disable_cp = Vec::with_capacity(die.gpcs);
+    for gpc in 0..die.gpcs {
+        let off = 4 * gpc as u32;
+        st.push(rd(0x0002_1c38 + off));
+        opt.push(rd(0x0002_1760 + off));
+        ctrl.push(rd(0x0002_1838 + off));
+        defective.push(rd(TURING_TPC_DEFECTIVE[gpc]));
+        disable_cp.push(rd(TURING_TPC_DISABLE_CP[gpc]));
+    }
+    let st_bad = st
+        .iter()
+        .any(|&v| v == u32::MAX || badf_bucket(v).is_some());
+    let en_sw = rd(0x0002_1040);
+    let stat_gpc_raw = rd(0x0002_1c1c);
+    let stat_gpc_bad = stat_gpc_raw == u32::MAX || badf_bucket(stat_gpc_raw).is_some();
+    let stat_gpc = if stat_gpc_bad { 0 } else { stat_gpc_raw };
+    let matrix = build_tpc_matrix(die, &st, &defective, &disable_cp, stat_gpc);
+    let active_tpcs = matrix.active_tpcs;
+    let active_sms = matrix.active_sms;
+    let wmask = die.tpc_mask();
+    let masks_consistent = !st_bad
+        && !stat_gpc_bad
+        && (0..die.gpcs).all(|gpc| {
+            let gpc_off = (stat_gpc >> gpc) & 1 != 0;
+            gpc_off || (st[gpc] & wmask) == ((opt[gpc] | ctrl[gpc]) & wmask)
+        });
+    let reverse_shadow = active_sms > 0 && active_sms < die.full_sms();
+    let tpc_consistent = masks_consistent
+        && en_sw == 1
+        && active_sms >= 6
+        && active_sms % 2 == 0
+        // The local TU106 reverse probe historically requires a cut below the
+        // 36-SM full die. Other dies may be factory-binned below full SM; for
+        // them the matrix is still read-only evidence even if already cut.
+        && (die.die_id != 0x166 || reverse_shadow);
+    let target_ok = expected_sms.map_or(true, |e| active_sms == e);
+    let tpc_ok = tpc_consistent && target_ok;
+    let expected_note = match expected_sms {
+        Some(e) => format!(" expected {} SM", e),
+        None => String::new(),
+    };
+    let hx_list = |v: &[u32]| {
+        v.iter()
+            .map(|&x| hx32(x))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!(
+        "  [{}] TPC reverse shadow: active_tpcs={} active_sms={}{} (EN_SW_OVERRIDE={}; {} full-die baseline {} SM)",
+        ok(tpc_ok),
+        active_tpcs,
+        active_sms,
+        expected_note,
+        hx32(en_sw),
+        die.name,
+        die.full_sms()
+    );
+    println!(
+        "      STATUS=[{}] OPT=[{}] CTRL=[{}] STAT_GPC={}{}",
+        hx_list(&st),
+        hx_list(&opt),
+        hx_list(&ctrl),
+        hx32(stat_gpc_raw),
+        if stat_gpc_bad { " [unreadable]" } else { "" }
+    );
+    println!(
+        "      DEFECTIVE=[{}] DISABLE_CP=[{}]",
+        hx_list(&defective),
+        hx_list(&disable_cp)
+    );
+    let ptop_fs = rd(0x0002_2470);
+    println!(
+        "      PTOP_FS_STATUS(0x022470)={}{}",
+        hx32(ptop_fs),
+        badf_bucket(ptop_fs)
+            .map(|b| format!(" [{}]", red(b)))
+            .unwrap_or_default()
+    );
+    for line in &matrix.lines {
+        println!("{line}");
+    }
+    if matrix.bad_gpcs > 0 {
+        println!(
+            "  note: {} GPC status word(s) unreadable; active_tpcs is a lower-bound/partial count",
+            matrix.bad_gpcs
+        );
+    }
+
+    let mut rebar_ok = false;
+    let mut rebar_detail = String::from("no bdf / ECAM unavailable");
+    if let Some(bdf) = g.bdf {
+        if let Some(w) = ecam_page(drv, bdf) {
+            let ctl = w.read32(0xbc0);
+            let lo = w.read32(0x14);
+            let hi = w.read32(0x18);
+            let base = ((hi as u64) << 32) | (lo as u64 & 0xffff_fff0);
+            let cap = rebar_bar1(&w);
+            let ctl_idx = (ctl >> 8) & 0x1f;
+            let (cap_cur, cap_top) = cap.map(|(c, t, _)| (u32::from(c), u32::from(t))).unwrap_or((0, 0));
+            let live_idx = if ctl_idx > 0 { ctl_idx } else { cap_cur };
+            let aperture_mib = if live_idx < 24 { 1u64 << live_idx } else { 0 };
+            rebar_ok = base != 0 && aperture_mib >= 8192;
+            rebar_detail = format!(
+                "BAR1 base={base:#x} aperture={aperture_mib} MiB live_idx={live_idx} (0xbc0={ctl:#010x} cap_idx={cap_cur}/{cap_top})"
+            );
+        }
+    }
+    println!("  [{}] ReBAR: {rebar_detail}", ok(rebar_ok));
+}
+
 fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     // PMC_BOOT_0 (BAR0 offset 0) gates the GA100-only read-only verdicts.
     let die_id = (rd(0) >> 20) & 0xfff;
@@ -7072,12 +7696,24 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         let v = rd(*off);
         let note = match *name {
             n if n.ends_with("_PLM") || n.ends_with("PLM0") => format!("{}", paint_plm(v)),
+            "PL_LINK_RATE" => match badf_bucket(v) {
+                Some(b) => format!(" [{}]", red(b)),
+                None => format!(" [{}]", decode_pl_link_rate(v)),
+            },
+            "XVE_OVR_LTSSM" => match badf_bucket(v) {
+                Some(b) => format!(" [{}]", red(b)),
+                None => format!(" [{}]", decode_xve_ovr_ltssm(v)),
+            },
             _ => match badf_bucket(v) {
                 Some(b) => format!(" [{}]", red(b)),
                 None => String::new(),
             },
         };
         println!("  {name:<18} {}= {}{note}", off_h(*off), hx32(v));
+    }
+    let val3_hint = xp3g_val3_hint(rd(0x0008_E10C), rd(0x0008_E12C));
+    if !val3_hint.is_empty() {
+        println!("  note: {val3_hint}");
     }
     // GA100 PR#55 SM banks: 8 dwords per row, badf values colored red (no
     // per-cell bucket text - columns stay aligned). On consumer dies the
@@ -8581,8 +9217,47 @@ fn validate_prom_bit_flags(
     Ok(())
 }
 
+/// `--cmp40hx-gen3` is deliberately a standalone user-mode OS-side path
+/// (registry + RM only; no pmxdrv, no BAR0 access, no other probe modes), so
+/// mixing it with another action flag is refused up front.
+fn validate_cmp40hx_gen3_flags(
+    cmp40hx_gen3: bool,
+    prom_bit: bool,
+    reapply: bool,
+    fuserows: bool,
+    has_pokes: bool,
+    bar1_scan_write: bool,
+    dry: bool,
+    inv_only: bool,
+    read_offset: bool,
+    bar1_scan: bool,
+    fuse_window: bool,
+    fuse_json: bool,
+    safeboot: bool,
+) -> Result<(), &'static str> {
+    if !cmp40hx_gen3 {
+        return Ok(());
+    }
+    if prom_bit || reapply || fuserows || has_pokes || bar1_scan_write {
+        return Err("--cmp40hx-gen3 is standalone and cannot be combined with --prom-bit, --reapply, --fuserows, --target-offset/--value, or --bar1-scan-write");
+    }
+    if dry
+        || inv_only
+        || read_offset
+        || bar1_scan
+        || fuse_window
+        || fuse_json
+        || safeboot
+    {
+        return Err("--cmp40hx-gen3 is standalone (only optional --select) and cannot be combined with --dry-run, --inventory, --read-offset, --bar1-scan, --fuse-window, --fuse-json, or --safeboot-*; it loads no pmxdrv and performs no BAR0 access");
+    }
+    Ok(())
+}
+
 fn run() -> i32 {
     let mut reapply = false;
+    let mut cmp40hx_gen3 = false;
+    let mut pipeline_check: Option<Option<u32>> = None;
     let mut prom_bit = false;
     let mut bar1_scan = false;
     let mut bar1_scan_write_flag = false;
@@ -8609,6 +9284,23 @@ fn run() -> i32 {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--reapply" => reapply = true,
+            "--cmp40hx-gen3" => cmp40hx_gen3 = true,
+            "--pipeline-check" => pipeline_check = Some(None),
+            other if other.starts_with("--pipeline-check=") => {
+                let spec = &other["--pipeline-check=".len()..];
+                let parsed = if let Some(h) = spec.strip_prefix("0x").or_else(|| spec.strip_prefix("0X")) {
+                    u32::from_str_radix(h, 16)
+                } else {
+                    spec.parse::<u32>()
+                };
+                match parsed {
+                    Ok(v) if (6..=72).contains(&v) && v % 2 == 0 => pipeline_check = Some(Some(v)),
+                    _ => {
+                        eprintln!("bad --pipeline-check target {spec:?}; need an even SM count in 6..=72 (e.g. --pipeline-check=18)");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--prom-bit" => prom_bit = true,
             "--bar1-scan" => bar1_scan = true,
             "--bar1-scan-write" => bar1_scan_write_flag = true,
@@ -8746,11 +9438,36 @@ USAGE:
   ssdiag [--reapply] [--prom-bit] [--target-offset A --value V ...] [--select <substr>]
          [--safeboot-arm|--safeboot-disarm]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
+  ssdiag --cmp40hx-gen3 [--select <substr>]
 
 OPTIONS:
   --reapply        per card with an OPEN FEAT gate: write SS0=0x88888888, SS1=0x8 and verify by
                    read-back (separate-lock method - restores an unlock the driver re-derived,
                    no reboot)
+  --pipeline-check[=N]
+                   READ-ONLY Turing one-shot checklist: prints PASS/FAIL for FEAT SS unlock,
+                   all 8 PLM gates (Gen3 + FLOORSWEEP + 3 PMGR), reverse TPC fuse shadow
+                   (variable target SM, e.g. 34 or 18; EN_SW_OVERRIDE=1), the die layout
+                   (TU102 6x6=72 SM, TU104 6x4=48 SM, TU106 3x6=36 SM, TU116 3x4=24 SM,
+                   TU117 2x4=16 SM) and a per-GPC x per-TPC block matrix of active/disabled
+                   TPCs, plus live ReBAR BAR1 aperture via ECAM. Optional N (even SM in
+                   6..=72) asserts the exact active SM count, e.g. --pipeline-check=18.
+                   Writes nothing; runs alongside the normal probe.
+  --cmp40hx-gen3   CMP 40HX (10de:1f0b, TU106) OS-side PCIe Gen3 activation, opt-in and
+                   10de:1f0b-only (other cards refused, zero writes). Runs in user mode BEFORE
+                   any pmxdrv/probe path: loads no driver, maps no BAR0, performs NO BAR0/fuse
+                   writes, edits no ESP and creates no tasks. Administrator required.
+                   After the pre-driver EFI cmp_gen3 stage unlocked the volatile fuse-shadow
+                   state this boot: (1) writes RMPcieLinkSpeed=0x5 to the adapter's validated
+                   Control\Class key and reads it back (MatchingDeviceId must name 10de:1f0b;
+                   only that key is touched), (2) issues NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED
+                   (0x20801805) speed 2 then 3 through the loaded nvlddmkm.sys via
+                   \\.\NvAdminDevice (D3DKMTEscape fallback), matching the CMP 40HX by RM IDs
+                   (NV2080_CTRL_CMD_BUS_GET_PCI_INFO devID 0x1f0b10de), retrying transient RM
+                   statuses, and prints the before/after link speed and width read-backs.
+                   The EFI fuse-shadow unlock remains volatile per boot - rerun the EFI stage
+                   each boot; this command cannot substitute for it on a normal boot.
+                   Standalone: only --select may be combined with it
   --prom-bit       READ-ONLY per card: read BAR0+0x300000 (1 MiB NV_PROM) and walk PCI ROM
                    headers -> BIT -> token 0x70 v2 ucode table; prints structural metadata only
                    (app/target IDs, descriptor version/size/enc bit2, stored_size, empty/OOB
@@ -8906,6 +9623,32 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     ) {
         eprintln!("{msg}");
         return 2;
+    }
+    if let Err(msg) = validate_cmp40hx_gen3_flags(
+        cmp40hx_gen3,
+        prom_bit,
+        reapply,
+        fuserows.is_some(),
+        !pokes.is_empty(),
+        bar1_scan_write_flag,
+        dry,
+        inv_only,
+        !read_offsets.is_empty(),
+        bar1_scan,
+        fuse_window,
+        fuse_json.is_some(),
+        sb_arm || sb_disarm,
+    ) {
+        eprintln!("{msg}");
+        return 2;
+    }
+
+    // CMP 40HX OS-side Gen3 activation is a standalone user-mode path:
+    // PnP identity gate + RMPcieLinkSpeed registry policy + RM speed request
+    // through the loaded nvlddmkm.sys. It never maps BAR0, never loads
+    // pmxdrv, and never touches the ESP/tasks/third-party drivers.
+    if cmp40hx_gen3 {
+        return cmp_gen3::run_standalone(select.as_deref());
     }
 
     // safe-mode staging commands run before every other path - they touch
@@ -9085,6 +9828,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         // works even for a parked card (config space answers regardless of
         // D0/MEM decode) - hence before the BAR0 walk, not after
         print_config_rebar(drv.as_ref(), &g.id, g.bdf);
+        print_root_port_link(drv.as_ref(), g.devinst, g.bdf);
         print_xve_reset_ctrl(drv.as_ref(), &g.id, g.bdf);
         if bar1_scan {
             bar1_scan_probe(drv.as_ref(), &g.id, g.bdf);
@@ -9136,6 +9880,21 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         let rd = |off: u32| win.read32(off);
         let wr = |off: u32, v: u32| win.write32(off, v);
 
+        // PnP teardown / D3 window: BAR0 unmaps and every read becomes
+        // all-ones (including PMC_BOOT_0), which would otherwise masquerade
+        // as PLM OPEN / capability state (#78 diagnostic note). Re-verify
+        // PMC_BOOT_0 before trusting any probe or write.
+        if !bar0_alive(&rd, boot0) {
+            println!(
+                "{}: PMC_BOOT_0 now reads {} (expected {}; all-ones = BAR0 unmapped / PnP teardown) - skipping card, values would be fill",
+                red("BAR0 LOST"),
+                hx32(rd(0)),
+                hx32(boot0)
+            );
+            rc = 1;
+            continue;
+        }
+
         // SR-IOV VF shape (geforce-sriov / vfio-pci guests): the window serves
         // a synthetic chipset id on BOOT0 and hard-wired zeros on every other
         // page. Reads succeed but carry no state - the badf encoder lives on
@@ -9166,6 +9925,23 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             continue;
         };
         dump_debug(&rd, fam_name);
+
+        if !bar0_alive(&rd, boot0) {
+            println!(
+                "{}: BAR0 went away during the debug dump (PMC_BOOT_0 now {}, expected {}) - verdict skipped",
+                red("BAR0 LOST"),
+                hx32(rd(0)),
+                hx32(boot0)
+            );
+            rc = 1;
+            continue;
+        }
+
+        if let Some(expected) = pipeline_check {
+            if fam_name == "turing" {
+                print_turing_pipeline_check(&rd, drv.as_ref(), g, expected);
+            }
+        }
 
         if regs.is_empty() {
             println!(
@@ -9223,6 +9999,13 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                     red("reapply REFUSED")
                 );
                 rc = 1;
+            } else if !bar0_alive(&rd, boot0) {
+                println!(
+                    "{}: BAR0 unmapped/teardown (PMC_BOOT_0={}) - refusing to write",
+                    red("reapply REFUSED"),
+                    hx32(rd(0))
+                );
+                rc = 1;
             } else if plm != 0xFFFF_FFFF {
                 println!("{}: FEAT PLM gate is closed - re-run the USB unlock instead", red("reapply REFUSED"));
                 rc = 1;
@@ -9257,7 +10040,23 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                 pokes.len()
             );
             for &(off, val) in &pokes {
+                if !bar0_alive(&rd, boot0) {
+                    println!(
+                        "poke {off:#x} <- {val:#x} REFUSED: BAR0 unmapped/teardown (PMC_BOOT_0={})",
+                        hx32(rd(0))
+                    );
+                    rc = 1;
+                    break;
+                }
                 wr(off, val);
+                if !bar0_alive(&rd, boot0) {
+                    println!(
+                        "poke {off:#x} <- {val:#x} readback INVALID: BAR0 unmapped/teardown after write (PMC_BOOT_0={})",
+                        hx32(rd(0))
+                    );
+                    rc = 1;
+                    break;
+                }
                 let rb = rd(off);
                 let ok = rb == val;
                 println!(
@@ -9274,7 +10073,18 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         if !read_offsets.is_empty() {
             println!("read: {} offset(s), read-only", read_offsets.len());
             for &off in &read_offsets {
-                println!("read {:#x} = {}", off, hx32(rd(off)));
+                let alive = bar0_alive(&rd, boot0);
+                let v = rd(off);
+                if !alive {
+                    println!(
+                        "read {off:#x} = {} [BAR0 UNMAPPED/TEARDOWN: PMC_BOOT_0={} - fill, not silicon state]",
+                        hx32(v),
+                        hx32(rd(0))
+                    );
+                    rc = 1;
+                } else {
+                    println!("read {:#x} = {}", off, hx32(v));
+                }
             }
         }
         // Per-card fuse capture outputs, filled by --fuserows and shared with
@@ -10406,6 +11216,76 @@ mod tests {
     }
 
     #[test]
+    fn boot0_liveness_rejects_all_ones_teardown() {
+        let expected = 0x1660_00a1;
+        let rd_ok = |_off: u32| expected;
+        let rd_ff = |_off: u32| 0xFFFF_FFFF;
+        let rd_changed = |_off: u32| expected ^ 1;
+        let rd_zero = |_off: u32| 0u32;
+        assert!(bar0_alive(&rd_ok, expected));
+        assert!(!bar0_alive(&rd_ff, expected));
+        assert!(!bar0_alive(&rd_changed, expected));
+        assert!(!bar0_alive(&rd_zero, expected));
+    }
+
+    #[test]
+    fn pcie_cap_finder_handles_standard_and_extended_chains() {
+        // Standard chain: 0x40 PM -> 0x50 PCIe (cap id 0x10).
+        let rd = |off: u32| match off {
+            0x34 => 0x40,
+            0x40 => 0x0000_0001 | (0x50 << 8),
+            0x50 => 0x0000_0010,
+            _ => 0,
+        };
+        assert_eq!(find_pcie_cap_off(&rd), Some(0x50));
+        // Root ports whose PCIe cap lives in the extended chain.
+        let rd_ext = |off: u32| match off {
+            0x34 => 0,
+            0x100 => 0x0000_0013 | (0x200 << 20), // extended cap 0x0013 -> next 0x200
+            0x200 => 0x0000_0010,                 // PCIe extended cap
+            _ => 0,
+        };
+        assert_eq!(find_pcie_cap_off(&rd_ext), Some(0x200));
+        // All-FF teardown window must terminate without looping.
+        let rd_ff = |_off: u32| 0xFFFF_FFFF;
+        assert_eq!(find_pcie_cap_off(&rd_ff), None);
+    }
+
+    #[test]
+    fn pl_link_rate_and_kick_decode() {
+        // 50HX #78 cold 0x310036: rate_sel=0, bit20/bit16 latches set.
+        let cold = decode_pl_link_rate(0x0031_0036);
+        assert!(cold.contains("rate_sel=0"));
+        assert!(cold.contains("bit20_latch=1"));
+        assert!(cold.contains("bit16_latch=1"));
+        assert!(cold.contains("burn one-shot"));
+        // #78 post-D3 0x220036: latches clear, rate_sel=1.
+        let d3 = decode_pl_link_rate(0x0022_0036);
+        assert!(d3.contains("rate_sel=1"));
+        assert!(d3.contains("bit20_latch=0"));
+        assert!(d3.contains("bit16_latch=0"));
+        assert!(!d3.contains("burn one-shot"));
+        // #78 post-policy 0x240036: Gen2 selector 2.
+        let gen2 = decode_pl_link_rate(0x0024_0036);
+        assert!(gen2.contains("rate_sel=2(Gen2=2)"));
+        assert!(gen2.contains("bit20_latch=0"));
+        // TU106 stock 0x130036 has the same cold latches, rate_sel=1.
+        let tu106 = decode_pl_link_rate(0x0013_0036);
+        assert!(tu106.contains("rate_sel=1"));
+        assert!(tu106.contains("bit20_latch=1"));
+        assert!(tu106.contains("bit16_latch=1"));
+
+        assert!(decode_xve_ovr_ltssm(6).contains("one-shot per power cycle"));
+        assert_eq!(decode_xve_ovr_ltssm(0), "no kick latched");
+        assert!(decode_xve_ovr_ltssm(2).contains("XVE_LTSSM=2"));
+
+        assert!(xp3g_val3_hint(0x1648_0000, 0x1648_0000).contains("match"));
+        assert!(xp3g_val3_hint(0x1648_0000, 0x200000).contains("differ"));
+        assert!(xp3g_val3_hint(0, 0).is_empty());
+        assert!(xp3g_val3_hint(0xbadf_5040, 0).is_empty());
+    }
+
+    #[test]
     fn blackwell_dump_renders_without_panicking() {
         // The two PR-added side-evidence rows must stay in BLACKWELL_ROWS
         // (docs/blackwell-gb20x-status.md lists both; they went missing from
@@ -10450,6 +11330,166 @@ mod tests {
             _ => 0,
         };
         dump_tpc(&rd);
+    }
+
+    #[test]
+    fn turing_die_layouts_cover_all_five_silicon_dies() {
+        let cases = [
+            (0x162u32, "TU102", 6usize, 6u32, 36usize, 72u32),
+            (0x164, "TU104", 6, 4, 24, 48),
+            (0x166, "TU106", 3, 6, 18, 36),
+            (0x168, "TU116", 3, 4, 12, 24),
+            (0x167, "TU117", 2, 4, 8, 16),
+        ];
+        for (id, name, gpcs, tpc, full_tpc, full_sm) in cases {
+            let d = turing_die((id << 20) | 0x00a1).expect(name);
+            assert_eq!(d.name, name);
+            assert_eq!(d.die_id, id);
+            assert_eq!(d.gpcs, gpcs);
+            assert_eq!(d.tpcs_per_gpc, tpc);
+            assert_eq!(d.full_tpcs(), full_tpc);
+            assert_eq!(d.full_sms(), full_sm);
+        }
+        // 0x160 is not one of the five production Turing dies.
+        assert!(turing_die(0x1600_00a1).is_none());
+    }
+
+    #[test]
+    fn tpc_matrix_marks_tu106_18sm_reverse_shadow() {
+        let die = turing_die(0x1660_00a1).unwrap();
+        let m = build_tpc_matrix(die, &[7, 7, 7], &[], &[], 0x38);
+        assert_eq!(m.active_tpcs, 9);
+        assert_eq!(m.active_sms, 18);
+        assert_eq!(m.bad_gpcs, 0);
+        let rows: Vec<&str> = m
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("  GPC"))
+            .collect();
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            assert_eq!(row.matches("[OFF]").count(), 3, "{row}");
+            assert_eq!(row.matches("[ ON]").count(), 3, "{row}");
+            assert!(row.contains("3 TPC / 6 SM"), "{row}");
+        }
+        assert!(m.lines.iter().any(|l| l.contains("TU106: 3 GPC x 6 TPC")));
+        assert!(m.lines.iter().any(|l| l.contains("9/18 TPC active = 18/36 SM")));
+        assert!(m
+            .lines
+            .iter()
+            .any(|l| l.contains("cuts: 9 active-disable OFF, 0 protected defect DEF")));
+    }
+
+    #[test]
+    fn tpc_matrix_marks_tu106_34sm_reverse_shadow() {
+        let die = turing_die(0x1660_00a1).unwrap();
+        let m = build_tpc_matrix(die, &[1, 0, 0], &[], &[], 0x38);
+        assert_eq!(m.active_tpcs, 17);
+        assert_eq!(m.active_sms, 34);
+        let rows: Vec<&str> = m
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("  GPC"))
+            .collect();
+        assert_eq!(rows[0].matches("[OFF]").count(), 1);
+        assert_eq!(rows[0].matches("[ ON]").count(), 5);
+        assert_eq!(rows[1].matches("[OFF]").count(), 0);
+        assert_eq!(rows[2].matches("[OFF]").count(), 0);
+    }
+
+    #[test]
+    fn tpc_matrix_handles_four_tpc_dies_and_high_mask_bits() {
+        // TU104 KO: 5 live GPCs each lose TPC0; GPC3 is disabled at GPC level.
+        let tu104 = turing_die(0x1640_00a1).unwrap();
+        let m = build_tpc_matrix(
+            tu104,
+            &[0x31, 0x31, 0x31, 0x3f, 0x31, 0x31],
+            &[],
+            &[],
+            0x08,
+        );
+        assert_eq!(m.active_tpcs, 15);
+        assert_eq!(m.active_sms, 30);
+        assert!(m.lines[0].contains("TPC3"));
+        assert!(!m.lines[0].contains("TPC4"));
+        assert!(m.lines.iter().any(|l| l.contains("4-TPC/GPC die")));
+        let gpc3 = m
+            .lines
+            .iter()
+            .find(|l| l.starts_with("  GPC3"))
+            .expect("GPC3 row");
+        assert_eq!(gpc3.matches("[OFF]").count(), 4, "{gpc3}");
+        assert!(gpc3.contains("GPC disabled"));
+
+        // TU116 GFX 1660 Super: 0x31/0x30/0x30 -> 11 active TPC = 22 SM.
+        let tu116 = turing_die(0x1680_00a1).unwrap();
+        let m = build_tpc_matrix(tu116, &[0x31, 0x30, 0x30], &[], &[], 0x38);
+        assert_eq!(m.active_tpcs, 11);
+        assert_eq!(m.active_sms, 22);
+
+        // TU117 GTX 1630: GPC1 disabled, GPC0 has all 4 TPC active.
+        let tu117 = turing_die(0x1670_00a1).unwrap();
+        let m = build_tpc_matrix(tu117, &[0x30, 0x3f], &[], &[], 0x3e);
+        assert_eq!(m.active_tpcs, 4);
+        assert_eq!(m.active_sms, 8);
+
+        // TU102 2080 Ti-shaped: GPC5 loses two TPCs -> 34 TPC / 68 SM.
+        let tu102 = turing_die(0x1620_00a1).unwrap();
+        let m = build_tpc_matrix(tu102, &[0, 0, 0, 0, 0, 3], &[], &[], 0);
+        assert_eq!(m.active_tpcs, 34);
+        assert_eq!(m.active_sms, 68);
+    }
+
+    #[test]
+    fn tpc_matrix_marks_unreadable_gpc_status() {
+        let die = turing_die(0x1660_00a1).unwrap();
+        let m = build_tpc_matrix(die, &[0, 0xbadf_5040, 0], &[], &[], 0x38);
+        assert_eq!(m.active_tpcs, 12);
+        assert_eq!(m.active_sms, 24);
+        assert_eq!(m.bad_gpcs, 1);
+        let row = m
+            .lines
+            .iter()
+            .find(|l| l.starts_with("  GPC1"))
+            .expect("GPC1 row");
+        assert_eq!(row.matches("[?? ]").count(), 6, "{row}");
+        assert!(row.contains("unreadable"));
+    }
+
+    #[test]
+    fn tpc_matrix_separates_active_disable_from_defect_cut() {
+        let die = turing_die(0x1660_00a1).unwrap();
+        // Status says 9 TPC off; GPC0.TPC0 is a protected defect and
+        // GPC2.TPC2 is a CP-shadow-protected defect; the other 7 are active
+        // disable (our reverse probe) -> 7 yellow OFF, 2 red DEF.
+        let m = build_tpc_matrix(
+            die,
+            &[7, 7, 7],
+            &[0x01, 0x00, 0x00],
+            &[0x00, 0x00, 0x04],
+            0x38,
+        );
+        assert_eq!(m.active_tpcs, 9);
+        assert_eq!(m.active_sms, 18);
+        let rows: Vec<&str> = m
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("  GPC"))
+            .collect();
+        assert_eq!(rows[0].matches("[DEF]").count(), 1, "{}", rows[0]);
+        assert_eq!(rows[0].matches("[OFF]").count(), 2, "{}", rows[0]);
+        assert_eq!(rows[0].matches("[ ON]").count(), 3, "{}", rows[0]);
+        assert_eq!(rows[1].matches("[DEF]").count(), 0, "{}", rows[1]);
+        assert_eq!(rows[1].matches("[OFF]").count(), 3, "{}", rows[1]);
+        assert_eq!(rows[2].matches("[DEF]").count(), 1, "{}", rows[2]);
+        assert_eq!(rows[2].matches("[OFF]").count(), 2, "{}", rows[2]);
+        assert!(m
+            .lines
+            .iter()
+            .any(|l| l.contains("cuts: 7 active-disable OFF, 2 protected defect DEF")));
     }
 
     #[test]
@@ -11050,6 +12090,31 @@ mod tests {
         assert!(validate_prom_bit_flags(true, false, false, false, true).is_err());
         // and write modes among themselves stay unaffected by the guard
         assert!(validate_prom_bit_flags(false, true, false, true, false).is_ok());
+
+        // --cmp40hx-gen3 is standalone: only --select may accompany it.
+        // Args: cmp, prom_bit, reapply, fuserows, pokes, bar1_write, dry,
+        //       inv_only, read_offset, bar1_scan, fuse_window, fuse_json, safeboot
+        assert!(validate_cmp40hx_gen3_flags(
+            false, true, true, true, true, true, true, true, true, true, true, true, true
+        )
+        .is_ok());
+        assert!(validate_cmp40hx_gen3_flags(
+            true, false, false, false, false, false, false, false, false, false, false, false, false
+        )
+        .is_ok());
+        for idx in 1..13 {
+            let mut flags = [false; 13];
+            flags[0] = true;
+            flags[idx] = true;
+            assert!(
+                validate_cmp40hx_gen3_flags(
+                    flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], flags[6],
+                    flags[7], flags[8], flags[9], flags[10], flags[11], flags[12]
+                )
+                .is_err(),
+                "flag {idx} must not combine with --cmp40hx-gen3"
+            );
+        }
         // bounded points stay inside aperture and OS range, page-aligned,
         // and each page covers the +0x800 probe offset inside the aperture
         let ranges = [(0x10_0000_0000u64, 0x10_8FFF_FFFFu64)];

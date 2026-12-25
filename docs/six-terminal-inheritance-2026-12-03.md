@@ -204,3 +204,13 @@ release 或在 GSP-RM 起来后重放）。回归：`tests/sim_lane.rs`
 （`tu11x_four_d27_pins_write_only_terminal` +
 `detected_tu11x_d27_walks_green_under_read_starvation` +
 `detected_tu11x_ff40_entry_reproduces_the_canary_fail`）。
+
+**2026-12-10 实机结果与金标切换**：TU116 21c4 四轮（C1/W2/D1/D2）确认 0.3.3
+`$r3` 入口 4/4 开火；D1 `9c7c8c64`（`0x8E08=1`）与 D2 `a09fd699`（`0x8E08=0xC2`）
+均 clean halt `mbox0=0x0`、PLM=`0xffffffff`、WPR2_HI=0，loader selectors/
+canary/POST-GOP/HANDOFF 全绿（`unlock=true`）→ **`a09fd699` 定为 TU11x EFI-green
+金标**（`V67_TU11X_PAYLOAD_SHA256`、loader `FNV_TU11X=0xde6410ef`、falcgen
+`--gate ss` 同步切换；`e33c2c23` 降级为 FIELD-DEAD/回卷基线）。Windows 仍拒绝
+（D1/D2 legacy 内核死锁，D1×GSP Code 43，失败点在驱动 FWSEC 之后/驱动 booter
+之前），TU117 #286 comment-14 同样 EFI 开火+干净 halt+release 提交而驱动 Code 43。
+证据：[tu116-21c4-d27-1210](evidence/tu116-21c4-d27-1210/README.md)。

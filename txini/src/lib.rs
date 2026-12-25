@@ -594,6 +594,19 @@ pub struct Resolved {
     pub rebar_gop: Option<bool>,
     pub rebar_then_tx: Option<bool>,
     pub no_asset_cache: bool,
+    /// Opt-in Turing CMP 40HX minimal volatile PCIe Gen3 fuse-shadow stage
+    /// (default off; only `10de:1f0b` admitted, refused with zero writes on
+    /// any other ID).
+    pub cmp_gen3: bool,
+    /// Opt-in Turing TPC unlock selection (`tpc_unlock` /
+    /// `\tx-tpc-unlock.txt`): `all-off`, `all-off-def`/`all`, or explicit
+    /// `GPCx.TPCy` positions. Stored raw; the loader's shared parser
+    /// (`cmp_fuse_core::parse_tpc_edit_config`) validates it before any GPU
+    /// write. Bare `tpc_unlock` means the safe `all-off` mode.
+    pub tpc_unlock: Option<String>,
+    /// Opt-in TPC lock-back selection (`tpc_lock` / `\tx-tpc-lock.txt`):
+    /// explicit `GPCx.TPCy` positions to disable. Stored raw.
+    pub tpc_lock: Option<String>,
     /// `Some` = armed; the WPR-geometry family (small/big).
     pub wpr: Option<Wpr>,
     // single-value arms
@@ -738,6 +751,9 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_place_at" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
+        "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
+        "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
+        "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
         "ignore_key" => &["\\tx-ignore-key.txt"],
         "input_reset" => &["\\input-reset.txt"],
@@ -1401,6 +1417,18 @@ pub fn resolve(
                 }
             }
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
+            "cmp_gen3" => r.cmp_gen3 = flag_value(e, &mut errs).unwrap_or(false),
+            "tpc_unlock" => {
+                // Bare key / empty value = safe all-off default; explicit
+                // value is parsed by the loader's shared TPC parser.
+                r.tpc_unlock = Some(match e.value.as_deref() {
+                    None | Some("") => "all-off".to_string(),
+                    Some(v) => v.to_string(),
+                });
+            }
+            "tpc_lock" => {
+                r.tpc_lock = need_value(e, &mut errs).map(str::to_string);
+            }
             "wpr" => {
                 r.wpr = enum_value(e, &["small", "big"], &mut errs).map(|s| match s {
                     "big" => Wpr::Big,
@@ -2355,5 +2383,71 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             resolve(&entries(&raw), &mut no_markers, &mut w).expect("resolve");
             assert_eq!(w.len(), 1, "{k} should be unknown");
         }
+    }
+
+    // ---- CMP 40HX volatile fuse-shadow keys ---------------------------
+
+    #[test]
+    fn cmp_fuse_key_default_off_and_fights_its_marker() {
+        let r = resolve_ok("");
+        assert!(!r.cmp_gen3);
+
+        let r = resolve_ok("cmp_gen3\n");
+        assert!(r.cmp_gen3);
+
+        let r = resolve_ok("cmp_gen3 = true\n");
+        assert!(r.cmp_gen3);
+
+        let r = resolve_ok("cmp_gen3 = false\n");
+        assert!(!r.cmp_gen3);
+
+        assert_eq!(markers_for("cmp_gen3"), &["\\tx-cmp-gen3.txt"]);
+
+        let es = entries("cmp_gen3\n");
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-cmp-gen3.txt";
+        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-cmp-gen3.txt")));
+    }
+
+    // ---- TPC unlock / lock-back keys ----------------------------------
+
+    #[test]
+    fn tpc_unlock_and_lock_keys_resolve_and_fight_markers() {
+        let r = resolve_ok("");
+        assert_eq!(r.tpc_unlock, None);
+        assert_eq!(r.tpc_lock, None);
+
+        // Bare key / empty value => safe all-off default.
+        assert_eq!(resolve_ok("tpc_unlock\n").tpc_unlock.as_deref(), Some("all-off"));
+        assert_eq!(resolve_ok("tpc_unlock =\n").tpc_unlock.as_deref(), Some("all-off"));
+        assert_eq!(
+            resolve_ok("tpc_unlock = all-off-def\n").tpc_unlock.as_deref(),
+            Some("all-off-def")
+        );
+        assert_eq!(
+            resolve_ok("tpc_unlock = GPC1.TPC4,GPC2.TPC0\n").tpc_unlock.as_deref(),
+            Some("GPC1.TPC4,GPC2.TPC0")
+        );
+        assert_eq!(
+            resolve_ok("tpc_lock = GPC1.TPC4\n").tpc_lock.as_deref(),
+            Some("GPC1.TPC4")
+        );
+        assert!(!resolve_err("tpc_lock\n").is_empty());
+
+        assert_eq!(markers_for("tpc_unlock"), &["\\tx-tpc-unlock.txt"]);
+        assert_eq!(markers_for("tpc_lock"), &["\\tx-tpc-lock.txt"]);
+
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-tpc-unlock.txt";
+        let errs = resolve(&entries("tpc_unlock = all-off\n"), &mut set, &mut w)
+            .expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-tpc-unlock.txt")));
+
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-tpc-lock.txt";
+        let errs = resolve(&entries("tpc_lock = GPC0.TPC0\n"), &mut set, &mut w)
+            .expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-tpc-lock.txt")));
     }
 }

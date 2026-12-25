@@ -50,6 +50,10 @@ mod gop_order;
 #[cfg(feature = "tx")]
 mod claim_plm;
 #[cfg(feature = "diag")]
+mod cmp_fuse_core;
+#[cfg(feature = "tx")]
+mod cmp_fuse_host;
+#[cfg(feature = "diag")]
 mod tx_fwsec;
 #[cfg(feature = "diag")]
 mod tx_booter;
@@ -609,6 +613,158 @@ fn resolve_rebar_auto(gpu: &tx::TxGpu, g: &pci::FoundGpu) -> Option<(u32, u32)> 
 /// `FINAL: 0 card(s) unlocked` verdict (issue #139).
 #[cfg(feature = "diag")]
 fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
+    // Turing CMP 40HX volatile fuse-shadow stage: configuration + identity
+    // gate runs BEFORE any GPU interaction (including ReBAR arms). Default
+    // OFF => `ArmPlan::Off`, no I/O, unchanged path. Armed on anything other
+    // than 10de:1f0b refuses with zero writes.
+    let cmp_fuse_plan = {
+        let armed = config::cmp_gen3();
+        match cmp_fuse_core::plan(armed, g.device_id) {
+            cmp_fuse_core::ArmPlan::Off => None,
+            cmp_fuse_core::ArmPlan::Refused(cmp_fuse_core::Refuse::UnsupportedDevice(id)) => {
+                info!(
+                    "CMP-FUSE: REFUSED - cmp_gen3 is armed but 10de:{id:04x} is not the CMP 40HX (10de:1f0b); zero writes, card skipped"
+                );
+                return CardOutcome::NotAttempted;
+            }
+            cmp_fuse_core::ArmPlan::Allowed { device_id } => {
+                if !cfg!(feature = "tx") {
+                    info!("CMP-FUSE: REFUSED - cmp_gen3 requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
+                    return CardOutcome::NotAttempted;
+                }
+                if asset_family(device_id) != Some("tu10x") {
+                    info!(
+                        "CMP-FUSE: REFUSED - 10de:{device_id:04x} is not on the tu10x asset family; zero writes, card skipped"
+                    );
+                    return CardOutcome::NotAttempted;
+                }
+                info!(
+                    "CMP-FUSE: ARMED for 10de:{device_id:04x} (CMP 40HX, TU106); requires \\v67-cmp40hx-gen3.bin (falcgen --gate cmp40hx six-write full-unlock payload)"
+                );
+                Some(cmp_fuse_core::RunOptions { device_id })
+            }
+        }
+    };
+    // Local RTX 2070 (`10de:1f07`) reverse TPC probe: marker-gated and
+    // strictly 1f07-only; default OFF = unchanged path. Armed on any other
+    // card refuses with zero writes before any GPU interaction.
+    let tpc_probe_plan = {
+        let armed = config::probe("\\tx-tpc-probe.txt");
+        if armed {
+            let content = match config::marker_bytes("\\tx-tpc-probe.txt") {
+                Some(bytes) => bytes,
+                None => {
+                    info!("TPC-PROBE: REFUSED - \\tx-tpc-probe.txt is present but unreadable; zero writes, card skipped");
+                    return CardOutcome::NotAttempted;
+                }
+            };
+            let tpc_cfg = match cmp_fuse_core::parse_tpc_probe_marker(&content) {
+                Ok(v) => v,
+                Err(e) => {
+                    info!(
+                        "TPC-PROBE: REFUSED - \\tx-tpc-probe.txt invalid config ({e:?}); need even sm=N in 18..=34, or cut=GPCx.TPCy,... / mask=GPCn:0x...; zero writes, card skipped"
+                    );
+                    return CardOutcome::NotAttempted;
+                }
+            };
+            match cmp_fuse_core::plan_tpc_probe(true, g.device_id) {
+                cmp_fuse_core::TpcArmPlan::Off => None,
+                cmp_fuse_core::TpcArmPlan::Refused(cmp_fuse_core::Refuse::UnsupportedDevice(id)) => {
+                    info!(
+                        "TPC-PROBE: REFUSED - \\tx-tpc-probe.txt is armed but 10de:{id:04x} is not the local RTX 2070 target (10de:1f07); zero writes, card skipped"
+                    );
+                    return CardOutcome::NotAttempted;
+                }
+                cmp_fuse_core::TpcArmPlan::Allowed { device_id } => {
+                    if !cfg!(feature = "tx") {
+                        info!("TPC-PROBE: REFUSED - \\tx-tpc-probe.txt requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
+                        return CardOutcome::NotAttempted;
+                    }
+                    if asset_family(device_id) != Some("tu10x") {
+                        info!(
+                            "TPC-PROBE: REFUSED - 10de:{device_id:04x} is not on the tu10x asset family; zero writes, card skipped"
+                        );
+                        return CardOutcome::NotAttempted;
+                    }
+                    info!(
+                        "TPC-PROBE: ARMED for 10de:{device_id:04x} (local RTX 2070 TU106, marker \\tx-tpc-probe.txt): reverse TPC shadow probe 36 -> {} SM masks=[{:#x},{:#x},{:#x}]; requires the 8-gate \\v67-tu10x-four-plm.bin payload",
+                        tpc_cfg.target_sms,
+                        tpc_cfg.masks[0],
+                        tpc_cfg.masks[1],
+                        tpc_cfg.masks[2]
+                    );
+                    Some(cmp_fuse_core::TpcProbeOptions {
+                        device_id,
+                        target_sms: tpc_cfg.target_sms,
+                        masks: tpc_cfg.masks,
+                    })
+                }
+            }
+        } else {
+            None
+        }
+    };
+    // TPC unlock / lock-back configuration (tx.ini `tpc_unlock` / `tpc_lock`
+    // or legacy markers `\tx-tpc-unlock.txt` / `\tx-tpc-lock.txt`). No PCI
+    // ID gate: the host stage identifies the die from PMC_BOOT_0 and the
+    // live TPC registers. All 8 PLM gates must be open (20-series default
+    // 12-write payload). Mutually exclusive with the legacy reverse probe
+    // and with the CMP 40HX fuse-shadow stage.
+    let tpc_edit_plan = {
+        let unlock = config::tpc_unlock_bytes();
+        let lock = config::tpc_lock_bytes();
+        match (unlock, lock) {
+            (Err(()), _) | (_, Err(())) => {
+                info!("TPC-EDIT: REFUSED - a TPC unlock/lock marker is present but unreadable; zero writes, card skipped");
+                return CardOutcome::NotAttempted;
+            }
+            (Ok(None), Ok(None)) => None,
+            (Ok(unlock), Ok(lock)) => {
+                let cfg = match cmp_fuse_core::parse_tpc_edit_config(
+                    unlock.as_deref(),
+                    lock.as_deref(),
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        info!(
+                            "TPC-EDIT: REFUSED - invalid TPC unlock/lock config ({e:?}); unlock accepts all-off | all-off-def | all | GPCx.TPCy list, lock accepts GPCx.TPCy list; zero writes, card skipped"
+                        );
+                        return CardOutcome::NotAttempted;
+                    }
+                };
+                if tpc_probe_plan.is_some() {
+                    info!("TPC-EDIT: REFUSED - \\tx-tpc-probe.txt and TPC unlock/lock config are mutually exclusive; zero writes, card skipped");
+                    return CardOutcome::NotAttempted;
+                }
+                if cmp_fuse_plan.is_some() {
+                    info!("TPC-EDIT: REFUSED - cmp_gen3 and TPC unlock/lock config are mutually exclusive; zero writes, card skipped");
+                    return CardOutcome::NotAttempted;
+                }
+                if !cfg!(feature = "tx") {
+                    info!("TPC-EDIT: REFUSED - TPC unlock/lock requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
+                    return CardOutcome::NotAttempted;
+                }
+                info!(
+                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; requires the 8-gate 20-series default payload)",
+                    g.device_id,
+                    cfg.auto.map(|a| a.label()),
+                    cfg.unlock[0],
+                    cfg.unlock[1],
+                    cfg.unlock[2],
+                    cfg.unlock[3],
+                    cfg.unlock[4],
+                    cfg.unlock[5],
+                    cfg.lock[0],
+                    cfg.lock[1],
+                    cfg.lock[2],
+                    cfg.lock[3],
+                    cfg.lock[4],
+                    cfg.lock[5]
+                );
+                Some(cmp_fuse_core::TpcEditOptions { config: cfg })
+            }
+        }
+    };
     use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
     let proto = unsafe {
         boot::open_protocol::<pci::PciIo>(
@@ -1081,8 +1237,9 @@ so no transaction was attempted and nothing was written"
     let gsp_boot = must_asset!("gsp_boot", tx::read_asset_fmt("\\gsp_boot_{}.bin", family));
     let gsp_image = must_asset!("fwimage", tx::read_asset_fmt("\\fwimage_{}.bin", family));
     let stock_sig = must_asset!("fwsignature", tx::read_asset_fmt("\\fwsignature_{}.bin", family));
-    // \v67-direct-ss.bin override (issues #17/#62): the four-plm payload
-    // (b0ec9029…) and the CMP-lineage direct-SS payload (de7288bc…, xrip
+    // \v67-direct-ss.bin override (issues #17/#62): the family-pinned default
+    // payload (TU10x: 12-write all-gates 91065d95…; historical four-plm
+    // b0ec9029…) and the CMP-lineage direct-SS payload (de7288bc…, xrip
     // cmp50hx-unlock blobs/v67_payload.bin — the SAME word table the C
     // reference ran and PR #49's compat path verified on the #17 card)
     // differ byte-wise; everything else in the two chains is hash-identical
@@ -1101,35 +1258,72 @@ so no transaction was attempted and nothing was written"
     // (update together with the payload patch tables).
     const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8...
     const FNV_AD102: u32 = 0xeee8_6a93; // sha256 44c36b2d...
-    const FNV_TU10X: u32 = 0xeaaa_cf5a; // sha256 b0ec9029...
-    const FNV_TU11X: u32 = 0x0f12_44fc; // sha256 e33c2c23...
+    const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates 20-series default)
+    const FNV_TU11X: u32 = 0xde64_10ef; // sha256 a09fd699... (0.3.3 two-d27 EFI-green golden)
     const FNV_DIRECT_SS: u32 = 0xa672_ccc5; // sha256 de7288bc... (cmp50hx lineage)
-    let (v67, v67_pinned) = match tx::read_asset("\\v67-direct-ss.bin") {
-        Ok(Some(v)) => {
-            // The direct-SS payload is the TU10x-lineage word table (xrip
-            // cmp50hx-unlock). On any other family it is material
-            // mismatch by construction - issue #151's lesson: refusing is
-            // the only safe behavior, never feed it across die lines.
-            if family != "tu10x" {
-                info!("TX: \\v67-direct-ss.bin is TU10x-only (family {family}) - refusing to mix die-keyed material, remove the marker");
+    const FNV_CMP_GEN3: u32 = 0xab0614e5; // sha256 237cb5b0... (falcgen --gate cmp40hx)
+    let (v67, v67_pinned) = if cmp_fuse_plan.is_some() {
+        // CMP 40HX default: use the falcgen TU10x six-write --gate cmp40hx full-unlock (SS+gen3) payload. It is a
+        // separate asset from both the family payload and \v67-direct-ss.bin
+        // so the default path stays byte-for-byte untouched. Missing,
+        // unreadable or hash-mismatched payloads refuse before any GPU touch.
+        if family != "tu10x" {
+            info!("CMP-FUSE: REFUSED - family '{family}' is not tu10x; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        match tx::read_asset("\\v67-cmp40hx-gen3.bin") {
+            Ok(Some(v)) => {
+                if !cmp_fuse_core::payload_sha256_matches(&v) {
+                    info!(
+                        "CMP-FUSE: REFUSED - \\v67-cmp40hx-gen3.bin is {} bytes but does not match the pinned SHA-256 237cb5b0... (falcgen synth --gate cmp40hx; alias cmp-gen3); zero writes, card skipped",
+                        v.len()
+                    );
+                    return CardOutcome::NotAttempted;
+                }
+                info!(
+                    "CMP-FUSE: PAYLOAD \\v67-cmp40hx-gen3.bin sha256=237cb5b0... bytes={} fnv1a32={:#010x} (falcgen --gate cmp40hx full-unlock SS+gen3 six-write payload: FEAT_PLM open + DEBUGCTRL_PLM/XVE_B_PLM/XP3G_PLM0 open + WPR2 down; loader writes SS0/SS1 under FEAT_PLM and leaves it open for keep-open handoff; FLOORSWEEP_PLM not opened)",
+                    v.len(),
+                    FNV_CMP_GEN3
+                );
+                (Some(v), Some(FNV_CMP_GEN3))
+            }
+            Ok(None) => {
+                info!("CMP-FUSE: REFUSED - cmp_gen3 requires \\v67-cmp40hx-gen3.bin (falcgen --gate cmp40hx six-write full-unlock payload); missing on this stick - zero writes, card skipped");
                 return CardOutcome::NotAttempted;
             }
-            (Some(v), Some(FNV_DIRECT_SS))
+            Err(()) => {
+                info!("CMP-FUSE: REFUSED - \\v67-cmp40hx-gen3.bin is present but unreadable (damaged stick or pulled media) - aborting before any GPU interaction");
+                return CardOutcome::NotAttempted;
+            }
         }
-        Ok(None) => {
-            let pinned = match family {
-                "ga102" => Some(FNV_GA102),
-                "ad102" => Some(FNV_AD102),
-                "tu10x" => Some(FNV_TU10X),
-                "tu11x" => Some(FNV_TU11X),
-                _ => None,
-            };
-            let loaded = must_asset!("v67 payload", tx::read_asset_fmt("\\v67-{}-four-plm.bin", family));
-            (loaded, pinned)
-        }
-        Err(()) => {
-            info!("TX: \\v67-direct-ss.bin is present but unreadable (damaged stick or pulled media) - aborting before any GPU interaction");
-            return CardOutcome::NotAttempted;
+    } else {
+        match tx::read_asset("\\v67-direct-ss.bin") {
+            Ok(Some(v)) => {
+                // The direct-SS payload is the TU10x-lineage word table (xrip
+                // cmp50hx-unlock). On any other family it is material
+                // mismatch by construction - issue #151's lesson: refusing is
+                // the only safe behavior, never feed it across die lines.
+                if family != "tu10x" {
+                    info!("TX: \\v67-direct-ss.bin is TU10x-only (family {family}) - refusing to mix die-keyed material, remove the marker");
+                    return CardOutcome::NotAttempted;
+                }
+                (Some(v), Some(FNV_DIRECT_SS))
+            }
+            Ok(None) => {
+                let pinned = match family {
+                    "ga102" => Some(FNV_GA102),
+                    "ad102" => Some(FNV_AD102),
+                    "tu10x" => Some(FNV_TU10X),
+                    "tu11x" => Some(FNV_TU11X),
+                    _ => None,
+                };
+                let loaded = must_asset!("v67 payload", tx::read_asset_fmt("\\v67-{}-four-plm.bin", family));
+                (loaded, pinned)
+            }
+            Err(()) => {
+                info!("TX: \\v67-direct-ss.bin is present but unreadable (damaged stick or pulled media) - aborting before any GPU interaction");
+                return CardOutcome::NotAttempted;
+            }
         }
     };
     let bl = if tx::family_is_turing(family) {
@@ -1185,7 +1379,19 @@ so no transaction was attempted and nothing was written"
     // falcon BL, BOOT_DIRECT booter fire, replay verdict mbox0==0 + WPR2.
     // First fire = chain-replay (no V67 at root) unless the payload file is
     // staged deliberately.
-    let assets = tx::TxAssets { family, booter, boot_desc, gsp_boot, gsp_image, stock_sig, v67, bl };
+    let assets = tx::TxAssets {
+        family,
+        booter,
+        boot_desc,
+        gsp_boot,
+        gsp_image,
+        stock_sig,
+        v67,
+        bl,
+        cmp_fuse: cmp_fuse_plan,
+        tpc_probe: tpc_probe_plan,
+        tpc_edit: tpc_edit_plan,
+    };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged
     // stick must be refused here - the DMA copies use fixed windows.
     if let Err(e) = tx::validate_asset_sizes(&assets) {
