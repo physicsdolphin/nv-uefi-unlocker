@@ -4,6 +4,7 @@
 RTX 4050 Laptop（10de:28e1 / 17aa:3c92，96-bit 6 GiB，20 SM，Lenovo 82Y9）与
 RTX 4070 SUPER（10de:2783 / 1043:8974，192-bit 12 GiB，56 SM，ASUS）。
 本 README 为 repo 侧逐项验证记录（对附件捕获逐寄存器核对 + 与在库存档交叉）。
+2026-12-25 增补第二张 4070S 的矩阵截图（§5）。
 
 ## 1. OPT（0x00820760+4g）与 RECONF（0x00820788+4g）确为两层——证实
 
@@ -78,3 +79,35 @@ FBPA_TRIM 词数随活跃 FBP 数缩放（本轮实测）：AD104 3 词（0x20/0
 0.8.19 变更=L2 pred walker + L2_DEF_FBP 解码行 + 版本恢复 + 0.8.17 存量
 测试契约更新（fuserow latch 失败时 row 0 假通过仍入 gathered prefix，
 cmd_read=1——0.8.7 的"零 CMD_READ"断言随行为变更一并过期）。
+
+## 5. 4070S 第二样本（2026-12-25 截图）：两处 OFF 修型，0 DEF
+
+![4070S AD104 2 OFF matrix](4070s-2off-ssdiag-20261225.png)
+
+来源：业主 2026-12-25 提供的 ssdiag `tpc` 矩阵尾部截图（1105×237，PNG
+SHA-256 `c8432cd96cfa5dadcb21a706f694fc9ecd7482c6d39778d6c5131af770f18a62`）。
+画面与 ssdiag 0.8.40 的矩阵格式一致；截图未包含 ssdiag 头部、`PMC_BOOT_0`、
+原始 `STATUS/OPT/CTRL/DEFECTIVE/DISABLE_CP` 行，故设备身份与两处 OFF 的
+OPT/RECONF 层归属不能由本图独立钉死。矩阵自身打印：
+
+```text
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+GPC1  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+total: 28/30 TPC active = 56/60 SM (AD104: 5 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+cuts: 2 active-disable OFF, 0 protected defect DEF
+```
+
+- 本样本为 AD104（5 GPC × 6 TPC × 2 SM = 30 TPC / 60 SM）的 56 SM 形态；
+  两处裁剪在 `GPC0.TPC0` 与 `GPC1.TPC0`，矩阵标签均为 `[OFF]`，汇总为
+  `0 protected defect DEF`（AD104 的 DEF/CP 表覆盖 GPC0..4，故这两处不带
+  DEF/CP 保护位）。
+- 与 §1 的上一张 4070S（`GPC0.TPC0` RECONF + `GPC4.TPC2` OPT/DEF/CP=0x04，
+  同样 56 SM）对比：同为 56/60 SM，但裁剪组成不同——上一张是“1 RECONF +
+  1 晶圆缺陷 DEF”，本张是“2 处非 DEF 主动屏蔽 OFF，GPC4 完整”。这说明
+  4070S 56 SM 至少存在这两种 binning 形态；不能把上一张的 `GPC4.TPC2`
+  缺陷模式套到所有 4070S，也不能据本图断言两处 OFF 一定是 OPT 或 RECONF
+  层（需完整 ssdiag raw 行或新抓取补齐）。
