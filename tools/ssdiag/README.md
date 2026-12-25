@@ -103,12 +103,15 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   issue #168). Also: the Ada four-write targets, the AD10x 64G-BAR1 line
   (CYA/CFG/XVE/BAR1 cap mirror), the cmp170hx 26-register PLM survey, and
   the Ampere/Ada FEAT sweep.
-- TPC floorsweep on Ampere/Ada (issue #169): per-GPC `STATUS_OPT_TPC_GPC`
-  (`0x820c38+4g`, bit n = TPC n, the *effective fused* mask) with CTRL
-  (`0x820838+4g`, the writable override nvgpu drives), the GPC-level
-  `OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` masks, and the raw OPT/DEFECT banks.
-  A verdict says whether the fused-off TPCs sit on GPCs without a defect bit
-  (override candidates; the write path itself is out of scope).
+- TPC floorsweep on Ampere/Ada (issue #169, 0.8.40): per-GPC
+  `STATUS_OPT_TPC_GPC` (`0x820c38+4g`, bit n = TPC n, the *effective fused*
+  mask) with CTRL (`0x820838+4g`, the writable override nvgpu drives), the
+  GPC-level `OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` masks, and the raw
+  OPT/DEFECT banks. Dies are identified from `PMC_BOOT_0` (GA100/102/103/104/
+  106/107, AD102/103/104/106/107) with per-GPC physical TPC widths; the block
+  matrix marks active `[ ON]`, non-defect cuts `[OFF]`, protected defects
+  `[DEF]` and unreadable/absent slots, and separates protection-unmapped high
+  GPCs (AD102 GPC8..11). The write path itself is out of scope.
 - fuse/array evidence (0.8.23, clean-room from public MIT bench data): PDI_0/
   PDI_1, a `FINGERPRINT PDI=... rows_sha256=...` line from `--fuserows`
   (digest defined over rows 0x000..0x2ff), the GA10x array tail
@@ -239,20 +242,27 @@ ssdiag --fuserows --fuse-window --fuse-json fuse.json
 ssdiag --reapply                    # + SS0=0x88888888 SS1=0x8 per card where the gate is open
 ssdiag --target-offset 0x409664 --value 0x88888888   # arbitrary write + readback (works with the driver failed; see help)
 ssdiag --cmp40hx-gen3               # CMP 40HX (10de:1f0b) OS-side Gen3 activation (see below)
-ssdiag --pipeline-check             # Turing read-only checklist: SS + 8 PLM gates + die layout + TPC block matrix + ReBAR
+ssdiag --pipeline-check             # family-aware read-only checklist: Turing SS/gates/TPC matrix; Ampere/Ada GPC/TPC matrix + experimentability; ReBAR
 ssdiag --select 1F07                # narrow to functions whose DeviceID matches
 ```
 
-`--pipeline-check[=N]` is a read-only Turing summary (normal pmxdrv/BAR0 probe
-path, no writes): it prints PASS/FAIL lines for FEAT SS unlock, the eight PLM
-gates (`FEAT_PLM`, `DEBUGCTRL_PLM`, `XVE_B_PLM`, `XP3G_PLM0`, `FLOORSWEEP_PLM`,
-`PMGR_E5C8_PLM`, `PMGR_E2B0_PLM`, `PMGR_E2B4_PLM`), the reverse TPC fuse shadow
-(active TPC/SM count, per-GPC status/OPT/CTRL masks, `EN_SW_OVERRIDE=1`), the
-live ReBAR BAR1 aperture via ECAM, and a per-GPC x per-TPC block matrix of the
-floorsweep state.
+`--pipeline-check[=N]` is a read-only family-aware summary (normal pmxdrv/BAR0
+probe path, no writes). On Turing it prints PASS/FAIL lines for FEAT SS unlock,
+the eight PLM gates (`FEAT_PLM`, `DEBUGCTRL_PLM`, `XVE_B_PLM`, `XP3G_PLM0`,
+`FLOORSWEEP_PLM`, `PMGR_E5C8_PLM`, `PMGR_E2B0_PLM`, `PMGR_E2B4_PLM`), the
+reverse TPC fuse shadow (active TPC/SM count, per-GPC status/OPT/CTRL masks,
+`EN_SW_OVERRIDE=1`), the live ReBAR BAR1 aperture via ECAM, and a per-GPC x
+per-TPC block matrix of the floorsweep state. On Ampere (GA10x/GA100) and Ada
+(AD10x) it prints FEAT SS state, fuse controller/PLM reads, the die-aware
+per-GPC x per-TPC matrix, an experimentability summary (OFF candidates vs
+protected defects) and the same ReBAR aperture line.
 
-The TPC section identifies the Turing die from `PMC_BOOT_0[31:20]` and applies
-that die's full-die layout (all Turing dies use 2 SM per TPC):
+The default `ssdiag` dump on Ampere/Ada also prints the same die-aware `tpc`
+scan instead of the old fixed 8-GPC raw window, so a normal run already gives
+the complete GPC/TPC map.
+
+The TPC section identifies the die from `PMC_BOOT_0[31:20]` and applies that
+die's full-die layout (all dies use 2 SM per TPC). Turing:
 
 | die | PMC_BOOT_0 die | GPC | TPC/GPC | full TPC | full SM | notes |
 |---|---:|---:|---:|---:|---:|---|
@@ -261,6 +271,31 @@ that die's full-die layout (all Turing dies use 2 SM per TPC):
 | TU106 | `0x166` | 3 | 6 | 18 | 36 | RTX 2070 / CMP 40HX class (local bench) |
 | TU116 | `0x168` | 3 | 4 | 12 | 24 | GTX 1660 Ti / 1660 Super class |
 | TU117 | `0x167` | 2 | 4 | 8 | 16 | GTX 1650 / 1630 class |
+
+Ampere (30 series) and Ada (40 series):
+
+| die | PMC_BOOT_0 die | GPC x TPC/GPC | full TPC | full SM | field anchors / notes |
+|---|---:|---|---:|---:|---|
+| GA100 | `0x170` | 8 x 8 | 64 | 128 | compute die; GPC7 DEF/CP pair is GA100-only |
+| GA102 | `0xB72` | 7 x 6 | 42 | 84 | 3090 82 SM = GPC6 one TPC cut |
+| GA103 | `0xB73` | 6 x 5 | 30 | 60 | 3080 Ti Laptop 58 SM = GPC2.TPC2 defect; STATUS bit 5 sentinel |
+| GA104 | `0xB74` | 6 x 4 | 24 | 48 | 3070 46 SM = GPC4.TPC0 cut; STATUS[5:4] sentinel |
+| GA106 | `0xB76` | 3 x 5 | 15 | 30 | 3060 12GB 28 SM = GPC0.TPC3 defect (DEF/CP=0x8); STATUS bit 5 sentinel |
+| GA107 | `0xB77` | 2 x 5 | 10 | 20 | 3050 Laptop 16 SM = GPC0.TPC2 defect + GPC1.TPC0 trim; STATUS bit 5 sentinel |
+| AD102 | `0x192` | 12 x 6 | 72 | 144 | 4090 128 SM = GPC0 whole cut + GPC1/2 one TPC each; GPC8..11 DEF/CP unmapped |
+| AD103 | `0x193` | `6/6/6/4/6/6/6` | 40 | 80 | mixed width: GPC3 has 4 TPC; 4080 76 SM, 4070 Ti Super 66 SM |
+| AD104 | `0x194` | 5 x 6 | 30 | 60 | 4070 Super 56 SM = GPC0.TPC0 trim + GPC4.TPC2 defect |
+| AD106 | `0x196` | 3 x 6 | 18 | 36 | 4070 Laptop 36 SM full; 4060 Ti 34 SM cut |
+| AD107 | `0x197` | 3 x 4 | 12 | 24 | 4060 Laptop 24 SM full; 4050 Laptop 20 SM = GPC0/1 one TPC each; STATUS[5:4] sentinel |
+
+On GA10x/Ada the per-GPC DEF/CP words are the same eight-slot family used by
+the GA100 dictionary (`0x8205c8/0x820508/0x82050c/0x820514/0x820564/0x8205ac/
+0x820b84` and `0x820230/0x820504/0x8205f4/0x8205a0/0x8204c4/0x8204cc/0x820b8c`);
+the GPC7 word (`0x820b80/0x820b88`) is GA100-only (badf on consumer dies), and
+AD102 GPC8..11 DEF/CP offsets are not located yet. The matrix marks cuts in
+those unmapped GPCs as `[DEF/CP map n/a]` and counts them separately instead of
+claiming they are defect-free candidates. Absent GPC slots beyond the die
+domain are never scanned (`STAT_GPC` whole-GPC disables dominate the row).
 
 Example (TU106, 18-SM reverse target: `[7,7,7]` disables TPC0..2 in every
 GPC; `[ ON]` = active TPC = 2 SM, yellow `[OFF]` = active/SKU/OPT+CTRL
@@ -279,21 +314,26 @@ Cell classification follows upstream CMP 40HX: its TPC unlock preserves
 `safe = opt_dis & (defective | disable_cp)` and clears only non-defective,
 non-CP bits. Accordingly, when the effective `STATUS_OPT_TPC_GPC` bit is set
 (TPC off):
-- a bit in `OPT_TPC_GPCn_DEFECTIVE` (0x0215c8/0x021508/0x02150c/0x021514/0x021564/0x0215ac
-  for GPC0..5) or `OPT_TPC_GPCn_DISABLE_CP` (0x021230/0x021504/0x0215f4/0x0215a0/0x0214c4/0x0214cc)
-  is a protected defect -> red `[DEF]`;
+- a bit in `OPT_TPC_GPCn_DEFECTIVE` (Turing 0x0215c8/0x021508/0x02150c/0x021514/0x021564/0x0215ac
+  for GPC0..5; GA10x/Ada 0x8205c8/0x820508/0x82050c/0x820514/0x820564/0x8205ac/0x820b84)
+  or `OPT_TPC_GPCn_DISABLE_CP` (Turing 0x021230/0x021504/0x0215f4/0x0215a0/0x0214c4/0x0214cc;
+  GA10x/Ada 0x820230/0x820504/0x8205f4/0x8205a0/0x8204c4/0x8204cc/0x820b8c) is a protected
+  defect -> red `[DEF]`;
 - otherwise it is an active disable (factory SKU binning, or the loader's
   volatile reverse shadow writing OPT/CTRL) -> yellow `[OFF]`.
+  If the DEF/CP word is unreadable (badf) or unlocated (AD102 GPC8..11), the
+  OFF cell is flagged as protection-unmapped and excluded from the proven
+  candidate count.
 The raw `DEFECTIVE=[...] DISABLE_CP=[...]` words are printed above the matrix.
 
 The mutating loader marker supports `sm=34` (default, GPC0.TPC0 disabled) or
 `sm=18` (3 TPCs disabled in each of GPC0..2); bare `--pipeline-check` accepts
 any consistent reverse-shadow target, while `--pipeline-check=18` (or `34`)
 asserts the exact active SM count. `N` is accepted as any even SM count in
-`6..=72`. A `badf*` gate read (for example `0xbadf1100`, UNDECODED) is
-reported as `UNREADABLE`, not `CLOSED`: OS-side readback poison is not a
-hardware closed PLM, and the EFI handoff readback is authoritative for those
-gates.
+`6..=144` (covers the 144-SM AD102; e.g. `--pipeline-check=128` for a 4090).
+A `badf*` gate read (for example `0xbadf1100`, UNDECODED) is reported as
+`UNREADABLE`, not `CLOSED`: OS-side readback poison is not a hardware closed
+PLM, and the EFI handoff readback is authoritative for those gates.
 
 ## CMP 40HX OS-side PCIe Gen3 activation (`--cmp40hx-gen3`)
 

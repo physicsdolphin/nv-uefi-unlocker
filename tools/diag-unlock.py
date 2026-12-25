@@ -37,6 +37,16 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.8.40 parity (2026-12-25): the default Ampere/Ada TPC block is now
+die-aware, matching ssdiag: PMC_BOOT_0 selects GA100/GA102/GA103/GA104/GA106/
+GA107 or AD102/AD103/AD104/AD106/AD107 (per-GPC physical TPC widths, AD103
+GPC3=4), hardwired STATUS sentinel bits and absent GPC slots are ignored,
+STAT_GPC whole-GPC disables dominate the row, and the GPC x TPC block matrix
+separates active [ ON], non-defect [OFF], protected [DEF] and unreadable
+[?? ] cells using the eight-word DEF/CP tables. AD102 GPC8..11 (and consumer
+GPC7's badf pair) are flagged DEF/CP-unmapped instead of being called
+defect-free candidates; the experimentability summary prints the counts.
+
 ssdiag 0.8.33 parity (2026-12-18): inventory device-ID family verdict splits
 Turing at 0x1F80 like the loader (0x1E02..=0x1F80 = tu10x; 0x1F81..=0x1FFF
 and 0x2182..=0x21D1 = tu11x), so GTX 16 cards such as 10de:1f95 report tu11x,
@@ -305,6 +315,41 @@ TPC_BANK_B = 0x0082_05C0
 OPT_GPC_DISABLE = 0x0082_0350
 OPT_GPC_DEFECTIVE = 0x0082_05C4
 TPC_MAX_GPC = 8
+# ssdiag 0.8.40 parity: die layout tables (PMC_BOOT_0 bits [31:20]).
+# widths[g] = physical TPC count of GPC g; every TPC is 2 SM.
+TURING_DIES = [
+    {"name": "TU102", "die_id": 0x162, "family": "turing", "widths": (6,) * 6},
+    {"name": "TU104", "die_id": 0x164, "family": "turing", "widths": (4,) * 6},
+    {"name": "TU106", "die_id": 0x166, "family": "turing", "widths": (6,) * 3},
+    {"name": "TU116", "die_id": 0x168, "family": "turing", "widths": (4,) * 3},
+    {"name": "TU117", "die_id": 0x167, "family": "turing", "widths": (4,) * 2},
+]
+AMPERE_DIES = [
+    {"name": "GA100", "die_id": 0x170, "family": "ampere", "widths": (8,) * 8},
+    {"name": "GA102", "die_id": 0xB72, "family": "ampere", "widths": (6,) * 7},
+    {"name": "GA103", "die_id": 0xB73, "family": "ampere", "widths": (5,) * 6},
+    {"name": "GA104", "die_id": 0xB74, "family": "ampere", "widths": (4,) * 6},
+    {"name": "GA106", "die_id": 0xB76, "family": "ampere", "widths": (5,) * 3},
+    {"name": "GA107", "die_id": 0xB77, "family": "ampere", "widths": (5,) * 2},
+]
+ADA_DIES = [
+    {"name": "AD102", "die_id": 0x192, "family": "ada", "widths": (6,) * 12},
+    {"name": "AD103", "die_id": 0x193, "family": "ada",
+     "widths": (6, 6, 6, 4, 6, 6, 6)},
+    {"name": "AD104", "die_id": 0x194, "family": "ada", "widths": (6,) * 5},
+    {"name": "AD106", "die_id": 0x196, "family": "ada", "widths": (6,) * 3},
+    {"name": "AD107", "die_id": 0x197, "family": "ada", "widths": (4,) * 3},
+]
+# GA10x/Ada per-GPC TPC defect words and CP shadows (8 slots; GPC7 pair is
+# GA100-only and AD102 GPC8..11 are not located - see read_tpc_scan).
+AMPADA_TPC_DEFECTIVE = [
+    0x0082_05C8, 0x0082_0508, 0x0082_050C, 0x0082_0514,
+    0x0082_0564, 0x0082_05AC, 0x0082_0B84, 0x0082_0B80,
+]
+AMPADA_TPC_DISABLE_CP = [
+    0x0082_0230, 0x0082_0504, 0x0082_05F4, 0x0082_05A0,
+    0x0082_04C4, 0x0082_04CC, 0x0082_0B8C, 0x0082_0B88,
+]
 PLM_SURVEY = [
     0x0082_00D0, 0x0082_00D4, 0x0082_00D8, 0x0082_00DC, 0x0082_00E0, 0x0082_00E4,
     0x0082_00E8, 0x0082_00EC, 0x0082_00F0, 0x0082_00F4, 0x0082_00FC,
@@ -1436,53 +1481,309 @@ def decode_readout1(v):
     return " ".join(str((v >> s) & 7) for s in READOUT1_SHIFT)
 
 
-def decode_tpc_bits(v):
-    """Bit names for a per-GPC TPC mask (bit n = TPC n)."""
-    return " ".join(f"TPC{b}" for b in range(8) if v & (1 << b))
+def layout_desc(widths):
+    """Human-readable topology description (uniform or mixed-width die)."""
+    if not widths:
+        return "no GPC layout"
+    if all(w == widths[0] for w in widths):
+        return f"{len(widths)} GPC x {widths[0]} TPC x 2 SM"
+    listed = "/".join(str(w) for w in widths)
+    return f"{len(widths)} GPC ({listed} TPC/GPC) x 2 SM"
+
+
+def die_by_boot0(boot0):
+    die_id = (boot0 >> 20) & 0xFFF
+    for d in TURING_DIES + AMPERE_DIES + ADA_DIES:
+        if d["die_id"] == die_id:
+            return d
+    return None
+
+
+def _tpc_unreadable(v):
+    return v == 0xFFFF_FFFF or badf_bucket(v) is not None
+
+
+def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
+                           gpc_disable_mask):
+    """Die-aware GPC x TPC matrix (ssdiag 0.8.40 parity).
+
+    Same rules as ssdiag: STATUS bit n set = TPC n fused off; a bit in
+    DEFECTIVE or DISABLE_CP is protected [DEF], otherwise active/SKU/OPT+CTRL
+    disable [OFF]; whole-GPC cuts (STAT_GPC) dominate the row; GPCs with no
+    located or unreadable DEF/CP pair are flagged DEF/CP-unmapped instead of
+    being counted as proven candidates.
+    """
+    max_width = max(widths) if widths else 0
+    lines = []
+    header = "        " + "".join(f"TPC{t:<2} " for t in range(max_width)) + " active"
+    lines.append(header)
+    active_tpcs = 0
+    bad_gpcs = 0
+    disable_off_tpcs = 0
+    defect_tpcs = 0
+    gpc_disabled_tpcs = 0
+    unknown_prot_tpcs = 0
+    for gpc, width in enumerate(widths):
+        wmask = (1 << width) - 1
+        s = status[gpc] if gpc < len(status) else 0
+        gpc_off = bool((gpc_disable_mask >> gpc) & 1)
+        bad = (not gpc_off) and _tpc_unreadable(s)
+        if bad:
+            bad_gpcs += 1
+        if not defective and not disable_cp:
+            defv, cpv, prot_known = 0, 0, True
+        elif gpc < len(defective) and gpc < len(disable_cp):
+            d, c = defective[gpc], disable_cp[gpc]
+            db, cb = _tpc_unreadable(d), _tpc_unreadable(c)
+            defv = 0 if db else d
+            cpv = 0 if cb else c
+            prot_known = (not db) and (not cb)
+        else:
+            defv, cpv, prot_known = 0, 0, False
+        protected = (defv | cpv) & wmask
+        row = f"  GPC{gpc:<2} "
+        active = 0
+        row_unknown_off = False
+        for t in range(width):
+            bit = 1 << t
+            off = bad or gpc_off or bool(s & bit)
+            if bad:
+                cell = f"[{yellow('?? ')}]"
+            elif not off:
+                active += 1
+                cell = f"[{green(' ON')}]"
+            elif protected & bit:
+                defect_tpcs += 1
+                cell = f"[{red('DEF')}]"
+            elif gpc_off:
+                gpc_disabled_tpcs += 1
+                cell = f"[{yellow('OFF')}]"
+            elif prot_known:
+                disable_off_tpcs += 1
+                cell = f"[{yellow('OFF')}]"
+            else:
+                unknown_prot_tpcs += 1
+                row_unknown_off = True
+                cell = f"[{yellow('OFF')}]"
+            row += cell + " "
+        row += "      " * (max_width - width)
+        active_tpcs += active
+        if bad:
+            row += " unreadable"
+        elif gpc_off:
+            row += "  0 TPC / 0 SM (GPC disabled)"
+        elif row_unknown_off:
+            row += f"  {active} TPC / {active * 2} SM  [DEF/CP map n/a]"
+        else:
+            row += f"  {active} TPC / {active * 2} SM"
+        lines.append(row)
+
+    full_tpcs = sum(widths)
+    full_sms = full_tpcs * 2
+    lines.append(
+        f"  total: {active_tpcs}/{full_tpcs} TPC active = {active_tpcs * 2}/{full_sms} SM "
+        f"({name}: {layout_desc(widths)}; 1 TPC = 2 SM)")
+    cuts = f"  cuts: {disable_off_tpcs} active-disable OFF, {defect_tpcs} protected defect DEF"
+    if gpc_disabled_tpcs > 0:
+        cuts += f", {gpc_disabled_tpcs} TPC in GPC-disabled rows"
+    if unknown_prot_tpcs > 0:
+        cuts += f", {unknown_prot_tpcs} OFF in DEF/CP-unmapped GPCs"
+    lines.append(cuts)
+    lines.append(
+        "  cells: [ ON]=active TPC, [OFF]=active/SKU/OPT+CTRL disable (yellow), "
+        "[DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red), "
+        "[?? ]=unreadable badf status")
+    if unknown_prot_tpcs > 0:
+        lines.append(
+            "  note: OFF cells in DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 pair "
+            "is GA100-only) are NOT proven defect-free candidates")
+    if widths and all(w == 4 for w in widths):
+        lines.append(
+            "  note: 4-TPC/GPC die - STATUS bits [5:4] are hardwired 1 and ignored")
+    elif widths and all(w == 5 for w in widths):
+        lines.append(
+            "  note: 5-TPC/GPC die - STATUS bit 5 is hardwired 1 and ignored")
+    else:
+        for gpc, w in enumerate(widths):
+            if w == 4:
+                lines.append(
+                    f"  note: GPC{gpc} has 4 TPC - STATUS bits [5:4] are hardwired 1 and ignored")
+            elif w == 5:
+                lines.append(
+                    f"  note: GPC{gpc} has 5 TPC - STATUS bit 5 is hardwired 1 and ignored")
+    return {
+        "lines": lines,
+        "active_tpcs": active_tpcs,
+        "active_sms": active_tpcs * 2,
+        "bad_gpcs": bad_gpcs,
+        "disable_off_tpcs": disable_off_tpcs,
+        "defect_tpcs": defect_tpcs,
+        "gpc_disabled_tpcs": gpc_disabled_tpcs,
+        "unknown_prot_tpcs": unknown_prot_tpcs,
+    }
+
+
+def read_tpc_scan(bar):
+    """Read-only die-aware GPC/TPC scan (ssdiag 0.8.40 parity)."""
+    boot0 = bar.rd(0)
+    die_id = (boot0 >> 20) & 0xFFF
+    known = die_by_boot0(boot0)
+    if known is not None:
+        name = known["name"]
+        widths = list(known["widths"])
+        layout_note = None
+    else:
+        gpc = bar.rd(0x0002_2430)
+        tpc = bar.rd(0x0002_2434)
+        sane = (1 <= gpc <= 16 and 1 <= tpc <= 8
+                and badf_bucket(gpc) is None and badf_bucket(tpc) is None)
+        if sane:
+            name = f"die-0x{die_id:03x}"
+            widths = [tpc] * gpc
+            layout_note = (
+                f"PMC_BOOT_0={boot0:#010x} die=0x{die_id:03x} is not in the known "
+                f"Turing/Ampere/Ada table; using PTOP topology GPC={gpc} TPC/GPC={tpc}")
+        else:
+            name = "die-unknown"
+            widths = [6] * 8
+            layout_note = (
+                f"PMC_BOOT_0={boot0:#010x} die=0x{die_id:03x} unknown and PTOP topology "
+                f"unreadable (GPC={gpc:#010x} TPC/GPC={tpc:#010x}); using legacy 8 GPC x 6 TPC window")
+    is_turing = known is not None and known["family"] == "turing"
+    if is_turing:
+        status_base, opt_base, ctrl_base = 0x0002_1C38, 0x0002_1760, 0x0002_1838
+        stat_gpc_reg, gpc_dis_reg, gpc_def_reg = 0x0002_1C1C, 0x0002_0350, 0x0002_05C4
+        def_addrs = [0x0002_15C8, 0x0002_1508, 0x0002_150C,
+                     0x0002_1514, 0x0002_1564, 0x0002_15AC]
+        cp_addrs = [0x0002_1230, 0x0002_1504, 0x0002_15F4,
+                    0x0002_15A0, 0x0002_14C4, 0x0002_14CC]
+    else:
+        status_base, opt_base, ctrl_base = TPC_STATUS_BASE, GA100_TPC_DISABLE_BASE, TPC_CTRL_BASE
+        stat_gpc_reg, gpc_dis_reg, gpc_def_reg = 0x0082_0C1C, OPT_GPC_DISABLE, OPT_GPC_DEFECTIVE
+        def_addrs = AMPADA_TPC_DEFECTIVE
+        cp_addrs = AMPADA_TPC_DISABLE_CP
+    status, opt, ctrl, defective, disable_cp = [], [], [], [], []
+    for gpc in range(len(widths)):
+        off = 4 * gpc
+        status.append(bar.rd(status_base + off))
+        opt_addr = opt_base + off
+        if known is not None and known["die_id"] == 0x192 and gpc == 10:
+            opt_addr = 0x0082_0BA0
+        elif known is not None and known["die_id"] == 0x192 and gpc == 11:
+            opt_addr = 0x0082_0BA4
+        opt.append(bar.rd(opt_addr))
+        ctrl.append(bar.rd(ctrl_base + off))
+        if gpc < len(def_addrs) and gpc < len(cp_addrs):
+            defective.append(bar.rd(def_addrs[gpc]))
+            disable_cp.append(bar.rd(cp_addrs[gpc]))
+    stat_gpc_raw = bar.rd(stat_gpc_reg)
+    stat_gpc_bad = _tpc_unreadable(stat_gpc_raw)
+    stat_gpc = 0 if stat_gpc_bad else stat_gpc_raw
+    matrix = build_tpc_matrix_named(name, widths, status, defective,
+                                    disable_cp, stat_gpc)
+    full_tpcs = sum(widths)
+    bank_a = [] if is_turing else [bar.rd(TPC_BANK_A + 4 * g) for g in range(TPC_MAX_GPC)]
+    bank_b = [] if is_turing else [bar.rd(TPC_BANK_B + 4 * g) for g in range(TPC_MAX_GPC)]
+    return {
+        "boot0": boot0,
+        "die_id": die_id,
+        "name": name,
+        "widths": widths,
+        "known": known,
+        "layout_note": layout_note,
+        "is_turing": is_turing,
+        "status": status,
+        "opt": opt,
+        "ctrl": ctrl,
+        "defective": defective,
+        "disable_cp": disable_cp,
+        "stat_gpc_raw": stat_gpc_raw,
+        "stat_gpc_bad": stat_gpc_bad,
+        "opt_gpc_disable": bar.rd(gpc_dis_reg),
+        "opt_gpc_defective": bar.rd(gpc_def_reg),
+        "matrix": matrix,
+        "full_tpcs": full_tpcs,
+        "full_sms": full_tpcs * 2,
+        "bank_a": bank_a,
+        "bank_b": bank_b,
+    }
+
+
+def print_tpc_scan(scan, print_raw_banks=True):
+    widths = scan["widths"]
+    print(f"  TPC die: {scan['name']} (PMC_BOOT_0={hx32(scan['boot0'])} "
+          f"die=0x{scan['die_id']:03x}; {layout_desc(widths)} = "
+          f"{scan['full_tpcs']} TPC / {scan['full_sms']} SM full die)")
+    if scan["layout_note"]:
+        print(f"  note: {scan['layout_note']}")
+    hx_list = lambda vals: ", ".join(hx32(v) for v in vals)
+    print(f"      STATUS=[{hx_list(scan['status'])}] OPT=[{hx_list(scan['opt'])}] "
+          f"CTRL=[{hx_list(scan['ctrl'])}] STAT_GPC={hx32(scan['stat_gpc_raw'])}"
+          f"{' [unreadable]' if scan['stat_gpc_bad'] else ''}")
+    unmapped = ""
+    if len(widths) > len(scan["defective"]):
+        unmapped = f"  (GPC{len(scan['defective'])}..{len(widths) - 1} DEF/CP map n/a)"
+    print(f"      DEFECTIVE=[{hx_list(scan['defective'])}] "
+          f"DISABLE_CP=[{hx_list(scan['disable_cp'])}]{unmapped}")
+    print(f"      OPT_GPC_DISABLE={hx32(scan['opt_gpc_disable'])} (bit per GPC)  "
+          f"OPT_GPC_DEFECTIVE={hx32(scan['opt_gpc_defective'])} (bit per GPC)")
+    if scan["stat_gpc_bad"]:
+        print("      note: STAT_GPC unreadable - whole-GPC disables could not be applied; "
+              "active count may be high")
+    if scan["die_id"] == 0x192 and len(widths) >= 12:
+        print("      note: AD102 OPT_TPC_GPC10/11 raw disable relocated to 0x820BA0/0x820BA4; "
+              "GPC8/9 raw disable offsets are not located (0x820780/84 read 0)")
+    matrix = scan["matrix"]
+    for line in matrix["lines"]:
+        print(line)
+    if matrix["bad_gpcs"] > 0:
+        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
+              "active_tpcs is a lower-bound/partial count")
+    if print_raw_banks and not scan["is_turing"]:
+        print(f"  bank A {TPC_BANK_A:#010x}..: " +
+              " ".join(hx32(v) for v in scan["bank_a"]))
+        print(f"  bank B {TPC_BANK_B:#010x}.. (+4 = OPT_GPC_DEFECTIVE above): " +
+              " ".join(hx32(v) for v in scan["bank_b"]))
+    full = scan["full_tpcs"]
+    active = matrix["active_tpcs"]
+    if matrix["bad_gpcs"] > 0:
+        print(f"  verdict: {matrix['bad_gpcs']} GPC status word(s) unreadable - "
+              "active count is partial, rerun before judging")
+    elif active == full:
+        print(f"  verdict: full die active - {active}/{full} TPC = "
+              f"{active * 2}/{scan['full_sms']} SM; no TPC cut")
+    else:
+        extra = ""
+        if matrix["gpc_disabled_tpcs"] > 0:
+            extra += f", {matrix['gpc_disabled_tpcs']} in GPC-disabled rows"
+        if matrix["unknown_prot_tpcs"] > 0:
+            extra += f", {matrix['unknown_prot_tpcs']} OFF with DEF/CP map n/a"
+        print(f"  verdict: {active}/{full} TPC active = {active * 2}/{scan['full_sms']} SM; "
+              f"{matrix['disable_off_tpcs']} OFF (no defect marker), "
+              f"{matrix['defect_tpcs']} DEF (protected){extra}")
+        if matrix["disable_off_tpcs"] > 0:
+            print(f"  candidate note: {matrix['disable_off_tpcs']} TPC(s) are STATUS-off "
+                  "with no DEF/CP marker - surface candidates for a reverse-shadow experiment "
+                  "(read-only scan; DEFECT=0 is not a defect-free certificate, write path out of scope)")
+        if matrix["defect_tpcs"] > 0 and matrix["disable_off_tpcs"] == 0:
+            print("  candidate note: every per-TPC cut carries a DEF/CP marker - "
+                  "no non-defect candidate in this scan")
+        if matrix["unknown_prot_tpcs"] > 0:
+            print(f"  caveat: {matrix['unknown_prot_tpcs']} OFF TPC(s) sit in GPCs whose "
+                  "DEF/CP masks are unlocated (AD102 GPC8..11; GPC7 pair is GA100-only) "
+                  "- NOT proven candidates")
 
 
 def dump_tpc(bar):
-    """Read-only per-GPC TPC floorsweep survey (open question #13)."""
-    print("  --- tpc (per-GPC floorsweep; STATUS bit set = TPC fused OFF; SM-count verified 5-die 2026-11-21) ---")
-    off_total = 0
-    off_mask = 0
-    statuses = []
-    for gpc in range(TPC_MAX_GPC):
-        ctrl = bar.rd(TPC_CTRL_BASE + 4 * gpc)
-        status = bar.rd(TPC_STATUS_BASE + 4 * gpc)
-        statuses.append(status)
-        b = badf_bucket(status)
-        if b:
-            note = f" [{b}]"
-            n = 0
-        else:
-            note = f" [{decode_tpc_bits(status)}]"
-            n = bin(status).count("1")
-        off_total += n
-        if n:
-            off_mask |= 1 << gpc
-        print(f"  GPC{gpc} CTRL={ctrl:#010x} STATUS={status:#010x}{note}")
-    dis = bar.rd(OPT_GPC_DISABLE)
-    defv = bar.rd(OPT_GPC_DEFECTIVE)
-    print(f"  OPT_GPC_DISABLE={dis:#010x} (bit per GPC)  OPT_GPC_DEFECTIVE={defv:#010x} (bit per GPC)")
-    a = " ".join(f"{bar.rd(TPC_BANK_A + 4 * g):#010x}" for g in range(TPC_MAX_GPC))
-    b = " ".join(f"{bar.rd(TPC_BANK_B + 4 * g):#010x}" for g in range(TPC_MAX_GPC))
-    print(f"  bank A {TPC_BANK_A:#010x}..: {a}")
-    print(f"  bank B {TPC_BANK_B:#010x}.. (+4 = OPT_GPC_DEFECTIVE above): {b}")
-    if off_total == 0:
-        print("  verdict: no TPC fused off in the STATUS masks (full for this GPC count)")
-    elif defv & off_mask == 0:
-        print(f"  verdict: {off_total} TPC(s) fused off in {bin(off_mask).count('1')} GPC(s),"
-              " no defect bit on them - override candidates (write path out of scope)")
-    else:
-        print(f"  verdict: {off_total} TPC(s) fused off; affected GPCs also carry defect bits"
-              f" (mask {defv & off_mask:#x})")
-    # Reference map from the field (issue #169): byte-identical STATUS vectors
-    # seen on independent machines, so a future report self-classifies.
-    if statuses == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x3F, 0x00]:
+    """Read-only die-aware per-GPC TPC floorsweep survey (ssdiag 0.8.40 parity)."""
+    print("  --- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---")
+    scan = read_tpc_scan(bar)
+    print_tpc_scan(scan, True)
+    if (scan["known"] is not None and scan["known"]["name"] == "GA104"
+            and scan["status"] == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30]):
         print("  ref: STATUS vector matches the standard RTX 3070 (2484) binning map"
               " - byte-identical on two independent samples (#169 aston89, #54 GWASDW123);"
-              " 19 TPCs off, 23 active = the 46-SM SKU")
+              " 1 TPC cut (GPC4.TPC0) -> 23 active = the 46-SM SKU (STATUS[5:4] sentinel ignored)")
 
 
 def badf_bucket(v):
@@ -4670,7 +4971,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.8.33"
+TOOL_VERSION = "0.8.40"
 
 
 def fuse_window_base(fam):

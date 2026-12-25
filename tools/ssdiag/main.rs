@@ -1,3 +1,14 @@
+//! ssdiag v0.8.40 (2026-12-25): the default `tpc` section and
+//! `--pipeline-check` now cover Ampere GA10x/GA100 and Ada AD10x, not just
+//! Turing. Die layouts from PMC_BOOT_0: GA100 8x8, GA102 7x6, GA103 6x5,
+//! GA104 6x4, GA106 3x5, GA107 2x5, AD102 12x6, AD103 mixed 6/6/6/4/6/6/6,
+//! AD104 5x6, AD106 3x6, AD107 3x4 (2 SM/TPC). Per-GPC widths honor the
+//! hardwired STATUS sentinels (4-TPC bits[5:4], 5-TPC bit5), whole-GPC cuts
+//! (STAT_GPC) and absent GPC slots. OFF/DEF classification uses the 8-word
+//! GA10x/Ada DEF/CP tables; AD102 GPC8..11 (and consumer GPC7) are flagged
+//! protection-unmapped instead of being called defect-free candidates.
+//! `--pipeline-check=N` accepts even 6..=144 (144-SM AD102); Ampere/Ada runs
+//! print FEAT SS, fuse PLM state, the matrix and an experimentability summary.
 //! ssdiag v0.8.39 (2026-12-25): `--pipeline-check` TPC block matrix now
 //! distinguishes active/software/SKU disables from protected defects using
 //! the upstream CMP 40HX rule `safe = opt_dis & (defective | disable_cp)`:
@@ -7039,83 +7050,421 @@ fn decode_readout1(v: u32) -> String {
         .join(" ")
 }
 
-/// Bit names for a per-GPC TPC mask (bit n = TPC n).
-fn decode_tpc_bits(v: u32) -> String {
-    (0..8)
-        .filter(|b| v & (1 << b) != 0)
-        .map(|b| format!("TPC{b}"))
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Die-aware read-only GPC/TPC scan shared by the default `tpc` section
+/// (Ampere/Ada) and `--pipeline-check` (Ampere/Ada). Reads only STATUS, OPT,
+/// CTRL, the per-GPC DEFECTIVE/DISABLE_CP pair and STAT_GPC; never writes.
+struct TpcScan {
+    boot0: u32,
+    die_id: u32,
+    name: String,
+    widths: Vec<u8>,
+    known: Option<DieLayout>,
+    layout_note: Option<String>,
+    is_turing: bool,
+    status: Vec<u32>,
+    opt: Vec<u32>,
+    ctrl: Vec<u32>,
+    defective: Vec<u32>,
+    disable_cp: Vec<u32>,
+    stat_gpc_raw: u32,
+    stat_gpc_bad: bool,
+    opt_gpc_disable: u32,
+    opt_gpc_defective: u32,
+    matrix: TpcMatrix,
+    full_tpcs: usize,
+    full_sms: u32,
+    bank_a: Vec<u32>,
+    bank_b: Vec<u32>,
+}
+
+fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
+    let boot0 = rd(0);
+    let die_id = (boot0 >> 20) & 0xFFF;
+    let known = die_by_boot0(boot0);
+    let (name, widths, layout_note) = match known {
+        Some(d) => (d.name.to_string(), d.widths.to_vec(), None),
+        None => {
+            // Unknown die id: fall back to the read-only PTOP topology
+            // (0x22430 GPC count, 0x22434 TPC/GPC) instead of inventing a
+            // layout. If that is unreadable too, scan the legacy 8x6 window
+            // and say so loudly.
+            let gpc = rd(0x0002_2430);
+            let tpc = rd(0x0002_2434);
+            let sane = (1..=16).contains(&gpc)
+                && (1..=8).contains(&tpc)
+                && badf_bucket(gpc).is_none()
+                && badf_bucket(tpc).is_none();
+            if sane {
+                (
+                    format!("die-0x{die_id:03x}"),
+                    vec![tpc as u8; gpc as usize],
+                    Some(format!(
+                        "PMC_BOOT_0={} die=0x{die_id:03x} is not in the known Turing/Ampere/Ada table; using PTOP topology GPC={} TPC/GPC={}",
+                        hx32(boot0),
+                        gpc,
+                        tpc
+                    )),
+                )
+            } else {
+                (
+                    "die-unknown".to_string(),
+                    vec![6u8; 8],
+                    Some(format!(
+                        "PMC_BOOT_0={} die=0x{die_id:03x} unknown and PTOP topology unreadable (GPC={} TPC/GPC={}); using legacy 8 GPC x 6 TPC window",
+                        hx32(boot0),
+                        hx32(gpc),
+                        hx32(tpc)
+                    )),
+                )
+            }
+        }
+    };
+    let is_turing = matches!(known.map(|d| d.family), Some(DieFamily::Turing));
+    let (status_base, opt_base, ctrl_base, stat_gpc_reg, gpc_dis_reg, gpc_def_reg) =
+        if is_turing {
+            (
+                0x0002_1c38u32,
+                0x0002_1760u32,
+                0x0002_1838u32,
+                0x0002_1c1cu32,
+                0x0002_0350u32,
+                0x0002_05c4u32,
+            )
+        } else {
+            (
+                TPC_STATUS_BASE,
+                GA100_TPC_DISABLE_BASE,
+                TPC_CTRL_BASE,
+                0x0082_0c1c,
+                OPT_GPC_DISABLE,
+                OPT_GPC_DEFECTIVE,
+            )
+        };
+    let (def_addrs, cp_addrs): (&[u32], &[u32]) = if is_turing {
+        (&TURING_TPC_DEFECTIVE[..], &TURING_TPC_DISABLE_CP[..])
+    } else {
+        (&AMPADA_TPC_DEFECTIVE[..], &AMPADA_TPC_DISABLE_CP[..])
+    };
+    let mut status = Vec::with_capacity(widths.len());
+    let mut opt = Vec::with_capacity(widths.len());
+    let mut ctrl = Vec::with_capacity(widths.len());
+    let mut defective = Vec::with_capacity(widths.len().min(def_addrs.len()));
+    let mut disable_cp = Vec::with_capacity(widths.len().min(cp_addrs.len()));
+    for gpc in 0..widths.len() {
+        let off = 4 * gpc as u32;
+        status.push(rd(status_base + off));
+        // AD102 relocation (ad102-fuse-map / issue #328): GPC10/11 raw
+        // OPT_TPC_GPCn_DISABLE live at 0x820BA0/0x820BA4 because 0x820788/
+        // 0x82078C are GPC0/1 _RECONFIG on Ada; GPC8/9 raw fuses stay at
+        // 0x820780/84 but their real offsets are still unlocated.
+        let opt_addr = if known.map(|d| d.die_id) == Some(0x192) && gpc == 10 {
+            0x0082_0ba0
+        } else if known.map(|d| d.die_id) == Some(0x192) && gpc == 11 {
+            0x0082_0ba4
+        } else {
+            opt_base + off
+        };
+        opt.push(rd(opt_addr));
+        ctrl.push(rd(ctrl_base + off));
+        if gpc < def_addrs.len() && gpc < cp_addrs.len() {
+            defective.push(rd(def_addrs[gpc]));
+            disable_cp.push(rd(cp_addrs[gpc]));
+        }
+    }
+    let stat_gpc_raw = rd(stat_gpc_reg);
+    let stat_gpc_bad = stat_gpc_raw == u32::MAX || badf_bucket(stat_gpc_raw).is_some();
+    let stat_gpc = if stat_gpc_bad { 0 } else { stat_gpc_raw };
+    let matrix = build_tpc_matrix_named(
+        &name,
+        &widths,
+        &status,
+        &defective,
+        &disable_cp,
+        stat_gpc,
+    );
+    let full_tpcs: usize = widths.iter().map(|&w| w as usize).sum();
+    let (bank_a, bank_b) = if is_turing {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            (0..TPC_MAX_GPC).map(|g| rd(TPC_BANK_A + g * 4)).collect(),
+            (0..TPC_MAX_GPC).map(|g| rd(TPC_BANK_B + g * 4)).collect(),
+        )
+    };
+    TpcScan {
+        boot0,
+        die_id,
+        name,
+        widths,
+        known,
+        layout_note,
+        is_turing,
+        status,
+        opt,
+        ctrl,
+        defective,
+        disable_cp,
+        stat_gpc_raw,
+        stat_gpc_bad,
+        opt_gpc_disable: rd(gpc_dis_reg),
+        opt_gpc_defective: rd(gpc_def_reg),
+        matrix,
+        full_tpcs,
+        full_sms: (full_tpcs * 2) as u32,
+        bank_a,
+        bank_b,
+    }
+}
+
+fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
+    println!(
+        "  TPC die: {} (PMC_BOOT_0={} die=0x{:03x}; {} = {} TPC / {} SM full die)",
+        scan.name,
+        hx32(scan.boot0),
+        scan.die_id,
+        layout_desc(&scan.widths),
+        scan.full_tpcs,
+        scan.full_sms
+    );
+    if let Some(note) = &scan.layout_note {
+        println!("  note: {note}");
+    }
+    let hx_list = |v: &[u32]| {
+        v.iter()
+            .map(|&x| hx32(x))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!(
+        "      STATUS=[{}] OPT=[{}] CTRL=[{}] STAT_GPC={}{}",
+        hx_list(&scan.status),
+        hx_list(&scan.opt),
+        hx_list(&scan.ctrl),
+        hx32(scan.stat_gpc_raw),
+        if scan.stat_gpc_bad { " [unreadable]" } else { "" }
+    );
+    let unmapped = if scan.widths.len() > scan.defective.len() {
+        format!(
+            "  (GPC{}..{} DEF/CP map n/a)",
+            scan.defective.len(),
+            scan.widths.len() - 1
+        )
+    } else {
+        String::new()
+    };
+    println!(
+        "      DEFECTIVE=[{}] DISABLE_CP=[{}]{}",
+        hx_list(&scan.defective),
+        hx_list(&scan.disable_cp),
+        unmapped
+    );
+    println!(
+        "      OPT_GPC_DISABLE={} (bit per GPC)  OPT_GPC_DEFECTIVE={} (bit per GPC)",
+        hx32(scan.opt_gpc_disable),
+        hx32(scan.opt_gpc_defective)
+    );
+    if scan.stat_gpc_bad {
+        println!(
+            "      note: STAT_GPC unreadable - whole-GPC disables could not be applied; active count may be high"
+        );
+    }
+    if scan.die_id == 0x192 && scan.widths.len() >= 12 {
+        println!(
+            "      note: AD102 OPT_TPC_GPC10/11 raw disable relocated to 0x820BA0/0x820BA4; GPC8/9 raw disable offsets are not located (0x820780/84 read 0)"
+        );
+    }
+    for line in &scan.matrix.lines {
+        println!("{line}");
+    }
+    if scan.matrix.bad_gpcs > 0 {
+        println!(
+            "  note: {} GPC status word(s) unreadable; active_tpcs is a lower-bound/partial count",
+            scan.matrix.bad_gpcs
+        );
+    }
+    if print_raw_banks && !scan.is_turing {
+        print!("  bank A {:#010x}..:", TPC_BANK_A);
+        for v in &scan.bank_a {
+            print!(" {}", hx32(*v));
+        }
+        println!();
+        print!("  bank B {:#010x}.. (+4 = OPT_GPC_DEFECTIVE above):", TPC_BANK_B);
+        for v in &scan.bank_b {
+            print!(" {}", hx32(*v));
+        }
+        println!();
+    }
+    let full = scan.full_tpcs as u32;
+    let active = scan.matrix.active_tpcs;
+    if scan.matrix.bad_gpcs > 0 {
+        println!(
+            "  verdict: {} GPC status word(s) unreadable - active count is partial, rerun before judging",
+            scan.matrix.bad_gpcs
+        );
+    } else if active == full {
+        println!(
+            "  verdict: full die active - {active}/{full} TPC = {}/{} SM; no TPC cut",
+            active * 2,
+            scan.full_sms
+        );
+    } else {
+        let mut extra = String::new();
+        if scan.matrix.gpc_disabled_tpcs > 0 {
+            extra.push_str(&format!(
+                ", {} in GPC-disabled rows",
+                scan.matrix.gpc_disabled_tpcs
+            ));
+        }
+        if scan.matrix.unknown_prot_tpcs > 0 {
+            extra.push_str(&format!(
+                ", {} OFF with DEF/CP map n/a",
+                scan.matrix.unknown_prot_tpcs
+            ));
+        }
+        println!(
+            "  verdict: {active}/{full} TPC active = {}/{} SM; {} OFF (no defect marker), {} DEF (protected){extra}",
+            active * 2,
+            scan.full_sms,
+            scan.matrix.disable_off_tpcs,
+            scan.matrix.defect_tpcs
+        );
+        if scan.matrix.disable_off_tpcs > 0 {
+            println!(
+                "  candidate note: {} TPC(s) are STATUS-off with no DEF/CP marker - surface candidates for a reverse-shadow experiment (read-only scan; DEFECT=0 is not a defect-free certificate, write path out of scope)",
+                scan.matrix.disable_off_tpcs
+            );
+        }
+        if scan.matrix.defect_tpcs > 0 && scan.matrix.disable_off_tpcs == 0 {
+            println!(
+                "  candidate note: every per-TPC cut carries a DEF/CP marker - no non-defect candidate in this scan"
+            );
+        }
+        if scan.matrix.unknown_prot_tpcs > 0 {
+            println!(
+                "  caveat: {} OFF TPC(s) sit in GPCs whose DEF/CP masks are unlocated (AD102 GPC8..11; GPC7 pair is GA100-only) - NOT proven candidates",
+                scan.matrix.unknown_prot_tpcs
+            );
+        }
+    }
 }
 
 /// Read-only per-GPC TPC floorsweep survey (open question #13): which TPCs
 /// are fused off per GPC, and whether the affected GPC carries a defect bit.
 /// Nothing is written; the CTRL override path is out of scope.
 fn dump_tpc(rd: &dyn Fn(u32) -> u32) {
-    println!("--- tpc (per-GPC floorsweep; STATUS bit set = TPC fused OFF; SM-count verified 5-die 2026-11-21) ---");
-    let mut off_total = 0u32;
-    let mut off_mask = 0u32;
-    let mut statuses = [0u32; TPC_MAX_GPC as usize];
-    for gpc in 0..TPC_MAX_GPC {
-        let ctrl = rd(TPC_CTRL_BASE + gpc * 4);
-        let status = rd(TPC_STATUS_BASE + gpc * 4);
-        statuses[gpc as usize] = status;
-        let b = badf_bucket(status);
-        let (note, n) = match b {
-            Some(b) => (format!(" [{}]", red(b)), 0),
-            None => (format!(" [{}]", decode_tpc_bits(status)), status.count_ones()),
-        };
-        off_total += n;
-        if n > 0 {
-            off_mask |= 1 << gpc;
-        }
+    println!("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---");
+    let scan = read_tpc_scan(rd);
+    print_tpc_scan(&scan, true);
+    if scan.known.map(|d| d.name) == Some("GA104")
+        && scan.status.len() == 6
+        && scan.status[..] == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30]
+    {
         println!(
-            "  GPC{gpc} CTRL={} STATUS={}{}",
-            hx32(ctrl),
-            hx32(status),
-            note
+            "  ref: STATUS vector matches the standard RTX 3070 (2484) binning map - byte-identical on two independent samples (#169 aston89, #54 GWASDW123); 1 TPC cut (GPC4.TPC0) -> 23 active = the 46-SM SKU (STATUS[5:4] sentinel ignored)"
         );
     }
-    let dis = rd(OPT_GPC_DISABLE);
-    let def = rd(OPT_GPC_DEFECTIVE);
+}
+
+/// Read-only one-shot Ampere/Ada GPC/TPC checklist: FEAT SS state, fuse
+/// controller/PLM reads, die-aware GPC x TPC matrix, fault-injection-free
+/// experimentability summary and ReBAR aperture. Prints PASS/FAIL for the
+/// scan integrity and optional target SM count; writes nothing.
+fn print_ampada_pipeline_check(
+    rd: &dyn Fn(u32) -> u32,
+    drv: &dyn Phys,
+    g: &Gpu,
+    expected_sms: Option<u32>,
+) {
+    println!("--- ampere/ada one-shot GPC/TPC check (read-only) ---");
+    let ok = |b: bool| if b { green("PASS") } else { red("FAIL") };
+    let plm = rd(0x0082_3804);
+    let ss0 = rd(0x0082_381c);
+    let ss1 = rd(0x0082_3820);
+    let readout = rd(0x0082_3818);
+    let ss_ok = plm == 0xffff_ffff && ss0 == SS0_UNLOCK && ss1 == SS1_UNLOCK;
     println!(
-        "  OPT_GPC_DISABLE={} (bit per GPC)  OPT_GPC_DEFECTIVE={} (bit per GPC)",
-        hx32(dis),
-        hx32(def)
+        "  [{}] SS: FEAT_PLM={} SS0={} SS1={} READOUT_1={}",
+        ok(ss_ok),
+        hx32(plm),
+        hx32(ss0),
+        hx32(ss1),
+        hx32(readout)
     );
-    print!("  bank A {:#010x}..:", TPC_BANK_A);
-    for gpc in 0..TPC_MAX_GPC {
-        print!(" {}", hx32(rd(TPC_BANK_A + gpc * 4)));
+    println!(
+        "  FUSE state: EN_SW_OVERRIDE(0x820040)={} OPT_FEATURE_FUSES_OVERRIDE_DISABLE(0x8203f0)={} FUSECTRL={} FUSEADDR={}",
+        hx32(rd(0x0082_0040)),
+        hx32(rd(0x0082_03f0)),
+        hx32(rd(0x0082_0000)),
+        hx32(rd(0x0082_0004))
+    );
+    let wdata_plm = rd(0x0082_00f4);
+    let fctrl_plm = rd(0x0082_00f8);
+    let fopt_plm = rd(0x0082_00fc);
+    println!(
+        "  FUSE PLM: FUSEWDATA(0x8200f4)={}{} FUSECTRL(0x8200f8)={}{} FUSEOPT/FUSE_SS(0x8200fc)={}{}",
+        hx32(wdata_plm),
+        paint_plm(wdata_plm),
+        hx32(fctrl_plm),
+        paint_plm(fctrl_plm),
+        hx32(fopt_plm),
+        paint_plm(fopt_plm)
+    );
+    println!("  FUSE PLM block 0x8200d0..0x8200f0 (9 OPTB words; per-word guards mostly undocumented, raw read-only):");
+    for chunk in (0..9u32).step_by(4) {
+        print!("   ");
+        for i in chunk..(chunk + 4).min(9) {
+            let off = 0x0082_00d0 + i * 4;
+            let v = rd(off);
+            print!(" {}={} ({})", off_h(off), hx32(v), decode_plm(v));
+        }
+        println!();
     }
-    println!();
-    print!("  bank B {:#010x}.. (+4 = OPT_GPC_DEFECTIVE above):", TPC_BANK_B);
-    for gpc in 0..TPC_MAX_GPC {
-        print!(" {}", hx32(rd(TPC_BANK_B + gpc * 4)));
-    }
-    println!();
-    if off_total == 0 {
-        println!("  verdict: no TPC fused off in the STATUS masks (full for this GPC count)");
-    } else if def & off_mask == 0 {
+
+    println!("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---");
+    let scan = read_tpc_scan(rd);
+    print_tpc_scan(&scan, true);
+    let active_sms = scan.matrix.active_sms;
+    let expected_ok = expected_sms.map_or(true, |e| active_sms == e);
+    let scan_ok = scan.matrix.bad_gpcs == 0 && expected_ok;
+    let expected_note = match expected_sms {
+        Some(e) => format!(" expected {} SM", e),
+        None => String::new(),
+    };
+    println!(
+        "  [{}] TPC scan: active={}/{} TPC = {}/{} SM{} ({}; {})",
+        ok(scan_ok),
+        scan.matrix.active_tpcs,
+        scan.full_tpcs,
+        active_sms,
+        scan.full_sms,
+        expected_note,
+        scan.name,
+        layout_desc(&scan.widths)
+    );
+    if scan.matrix.bad_gpcs > 0 {
         println!(
-            "  verdict: {off_total} TPC(s) fused off in {} GPC(s), no defect bit on them - override candidates (write path out of scope)",
-            off_mask.count_ones()
-        );
-    } else {
-        println!(
-            "  verdict: {off_total} TPC(s) fused off; affected GPCs also carry defect bits (mask {:#x})",
-            def & off_mask
+            "      note: {} GPC status word(s) unreadable; totals are partial, rerun before judging",
+            scan.matrix.bad_gpcs
         );
     }
-    // Reference maps from the field (issue #169): byte-identical STATUS
-    // vectors seen on independent machines. Matching is on the vector alone
-    // so a future report self-classifies without a verdict re-derivation.
-    const RTX3070_MAP: [u32; TPC_MAX_GPC as usize] =
-        [0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x3f, 0x00];
-    if statuses == RTX3070_MAP {
+    println!(
+        "  experimentability: {} OFF candidate(s), {} DEF protected, {} TPC in GPC-disabled rows, {} DEF/CP-unmapped",
+        scan.matrix.disable_off_tpcs,
+        scan.matrix.defect_tpcs,
+        scan.matrix.gpc_disabled_tpcs,
+        scan.matrix.unknown_prot_tpcs
+    );
+    if scan.matrix.disable_off_tpcs > 0 {
         println!(
-            "  ref: STATUS vector matches the standard RTX 3070 (2484) binning map - byte-identical on two independent samples (#169 aston89, #54 GWASDW123); 19 TPCs off, 23 active = the 46-SM SKU"
+            "      OFF = STATUS-off TPC with no DEF/CP marker -> candidate surface; read-only verdict, no write path in scope (DEFECT=0 is not a defect-free certificate)"
         );
     }
+    if scan.matrix.unknown_prot_tpcs > 0 {
+        println!(
+            "      DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 badf on consumer dies): those OFF cells cannot be counted as candidates without a located defect/CP word"
+        );
+    }
+    print_rebar_check(drv, g);
 }
 
 fn decode_ss(v: u32, width: u32) -> String {
@@ -7142,38 +7491,73 @@ fn decode_ss(v: u32, width: u32) -> String {
 }
 
 
-/// A Turing die layout. Turing ships five silicon dies; all use 2 SM per TPC
-/// but split into two GPC widths (6 TPC/GPC on TU102/TU106, 4 TPC/GPC on
-/// TU104/TU116/TU117). The die id is PMC_BOOT_0 bits [31:20].
+/// Silicon die layout shared by Turing, Ampere GA10x and Ada AD10x.
+/// `widths[g]` is the physical TPC count of GPC g; every TPC is 2 SM on all
+/// three families. Die id = PMC_BOOT_0 bits [31:20]. Uniform-width dies are
+/// described by one number; AD103 is mixed (GPC3 has 4 TPC, six GPCs have 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TuringDie {
-    name: &'static str,
-    die_id: u32,
-    gpcs: usize,
-    tpcs_per_gpc: u32,
+enum DieFamily {
+    Turing,
+    Ampere,
+    Ada,
 }
 
-impl TuringDie {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DieLayout {
+    name: &'static str,
+    die_id: u32,
+    family: DieFamily,
+    widths: &'static [u8],
+}
+
+impl DieLayout {
+    fn gpcs(self) -> usize {
+        self.widths.len()
+    }
+
+    fn width(self, gpc: usize) -> u32 {
+        self.widths[gpc] as u32
+    }
+
+    fn tpc_mask(self, gpc: usize) -> u32 {
+        (1u32 << self.width(gpc)) - 1
+    }
+
     fn full_tpcs(self) -> usize {
-        self.gpcs * self.tpcs_per_gpc as usize
+        self.widths.iter().map(|&w| w as usize).sum()
     }
 
     fn full_sms(self) -> u32 {
         (self.full_tpcs() * 2) as u32
     }
 
-    fn tpc_mask(self) -> u32 {
-        (1u32 << self.tpcs_per_gpc) - 1
+}
+
+/// Human-readable topology description ("3 GPC x 6 TPC x 2 SM" for a uniform
+/// die, "7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM" for a mixed-width die).
+fn layout_desc(widths: &[u8]) -> String {
+    let Some(&first) = widths.first() else {
+        return "no GPC layout".to_string();
+    };
+    if widths.iter().all(|&w| w == first) {
+        format!("{} GPC x {} TPC x 2 SM", widths.len(), first)
+    } else {
+        let list = widths
+            .iter()
+            .map(|w| w.to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("{} GPC ({} TPC/GPC) x 2 SM", widths.len(), list)
     }
 }
 
 /// Fallback for a Turing die whose PMC_BOOT_0 id is not one of the five known
 /// parts. Keep the historical TU106 3x6 window so old logs remain comparable.
-const TURING_FALLBACK: TuringDie = TuringDie {
+const TURING_FALLBACK: DieLayout = DieLayout {
     name: "TU10x-unknown",
     die_id: 0,
-    gpcs: 3,
-    tpcs_per_gpc: 6,
+    family: DieFamily::Turing,
+    widths: &[6, 6, 6],
 };
 
 /// TU102=0x162, TU104=0x164, TU106=0x166, TU116=0x168, TU117=0x167.
@@ -7181,12 +7565,50 @@ const TURING_FALLBACK: TuringDie = TuringDie {
 /// TPCs per GPC, i.e. 72/48/36/24/16 SMs (envytools GPU table; field
 /// anchors: TU106 0x166=36 SM, TU104 0x164 KO 30 of 48 SM, TU116 0x168
 /// 1660 Super 22 of 24 SM, TU117 0x167 GTX 1630 8 of 16 SM).
-const TURING_DIES: [TuringDie; 5] = [
-    TuringDie { name: "TU102", die_id: 0x162, gpcs: 6, tpcs_per_gpc: 6 },
-    TuringDie { name: "TU104", die_id: 0x164, gpcs: 6, tpcs_per_gpc: 4 },
-    TuringDie { name: "TU106", die_id: 0x166, gpcs: 3, tpcs_per_gpc: 6 },
-    TuringDie { name: "TU116", die_id: 0x168, gpcs: 3, tpcs_per_gpc: 4 },
-    TuringDie { name: "TU117", die_id: 0x167, gpcs: 2, tpcs_per_gpc: 4 },
+const TURING_DIES: [DieLayout; 5] = [
+    DieLayout { name: "TU102", die_id: 0x162, family: DieFamily::Turing, widths: &[6, 6, 6, 6, 6, 6] },
+    DieLayout { name: "TU104", die_id: 0x164, family: DieFamily::Turing, widths: &[4, 4, 4, 4, 4, 4] },
+    DieLayout { name: "TU106", die_id: 0x166, family: DieFamily::Turing, widths: &[6, 6, 6] },
+    DieLayout { name: "TU116", die_id: 0x168, family: DieFamily::Turing, widths: &[4, 4, 4] },
+    DieLayout { name: "TU117", die_id: 0x167, family: DieFamily::Turing, widths: &[4, 4] },
+];
+
+/// Ampere consumer/compute dies (PMC_BOOT_0 ids):
+/// GA100=0x170 (8 GPC x 8 TPC = 64 TPC / 128 SM, field anchor 0x170000a1);
+/// GA102=0xB72 (7 x 6 = 42 / 84 SM; 3090 82 SM = GPC6 one TPC cut, PTOP
+/// GPC=7 TPC/GPC=6); GA103=0xB73 (6 x 5 = 30 / 60 SM; RTX 3080 Ti Laptop
+/// 58 SM = GPC2 one TPC cut, STAT_GPC=0x40, PTOP GPC=6 TPC/GPC=5);
+/// GA104=0xB74 (6 x 4 = 24 / 48 SM; 3070 STATUS vector 0x30/0x31 evidence,
+/// STATUS[5:4] hardwired sentinel); GA106=0xB76 (3 x 5 = 15 / 30 SM;
+/// 3060 12GB 28 SM = GPC0.TPC3 defect, TPC_DEF/CP=0x8, STATUS[5] sentinel);
+/// GA107=0xB77 (2 x 5 = 10 / 20 SM; 3050 Laptop 16 SM = GPC0.TPC2 defect +
+/// GPC1.TPC0 trim, STAT_GPC=0x7c, STATUS[5] sentinel).
+const AMPERE_DIES: [DieLayout; 6] = [
+    DieLayout { name: "GA100", die_id: 0x170, family: DieFamily::Ampere, widths: &[8, 8, 8, 8, 8, 8, 8, 8] },
+    DieLayout { name: "GA102", die_id: 0xB72, family: DieFamily::Ampere, widths: &[6, 6, 6, 6, 6, 6, 6] },
+    DieLayout { name: "GA103", die_id: 0xB73, family: DieFamily::Ampere, widths: &[5, 5, 5, 5, 5, 5] },
+    DieLayout { name: "GA104", die_id: 0xB74, family: DieFamily::Ampere, widths: &[4, 4, 4, 4, 4, 4] },
+    DieLayout { name: "GA106", die_id: 0xB76, family: DieFamily::Ampere, widths: &[5, 5, 5] },
+    DieLayout { name: "GA107", die_id: 0xB77, family: DieFamily::Ampere, widths: &[5, 5] },
+];
+
+/// Ada dies (PMC_BOOT_0 ids):
+/// AD102=0x192 (12 GPC x 6 TPC = 72 / 144 SM; 4090 128 SM = GPC0 whole-GPC
+/// cut + GPC1/2 one TPC each, STAT_GPC=1, PTOP GPC=7 quirk on some dumps);
+/// AD103=0x193 (7 GPCs, GPC3 physically 4 TPC, six GPCs 6 TPC = 40 / 80 SM;
+/// 4080 76 SM = GPC0/1 one TPC each, GPC3 reads 0x30 sentinel; 4070 Ti
+/// Super 66 SM = GPC3 whole cut (STAT_GPC bit3) + GPC0/1/6 one each);
+/// AD104=0x194 (5 x 6 = 30 / 60 SM; 4070 Super 56 SM = GPC0.TPC0 trim +
+/// GPC4.TPC2 defect DEF/CP=0x4, STAT_GPC=0xfe0);
+/// AD106=0x196 (3 x 6 = 18 / 36 SM; 4070 Laptop GPC0-2=0, STAT_GPC=0xff8);
+/// AD107=0x197 (3 x 4 = 12 / 24 SM; 4060 Laptop 24 SM full, 4050 Laptop
+/// 20 SM = GPC0/1 one TPC each, STATUS[5:4] sentinel 0x30).
+const ADA_DIES: [DieLayout; 5] = [
+    DieLayout { name: "AD102", die_id: 0x192, family: DieFamily::Ada, widths: &[6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6] },
+    DieLayout { name: "AD103", die_id: 0x193, family: DieFamily::Ada, widths: &[6, 6, 6, 4, 6, 6, 6] },
+    DieLayout { name: "AD104", die_id: 0x194, family: DieFamily::Ada, widths: &[6, 6, 6, 6, 6] },
+    DieLayout { name: "AD106", die_id: 0x196, family: DieFamily::Ada, widths: &[6, 6, 6] },
+    DieLayout { name: "AD107", die_id: 0x197, family: DieFamily::Ada, widths: &[4, 4, 4] },
 ];
 
 /// Turing per-GPC TPC defect words (`OPT_TPC_GPCn_DEFECTIVE`) and their
@@ -7211,37 +7633,102 @@ const TURING_TPC_DISABLE_CP: [u32; 6] = [
     0x0002_14cc,
 ];
 
-fn turing_die(boot0: u32) -> Option<TuringDie> {
+/// GA10x/Ada per-GPC TPC defect words and CP shadows (same addresses as the
+/// GA100 dictionary tables, verified across GA102/GA106/AD102/AD103/AD107).
+/// Only 8 slots exist here: GPC7's pair is GA100-only (badf on consumer
+/// dies), and OPT_TPC_GPC8..11_DEFECTIVE/_DISABLE_CP have no located offset
+/// on AD102 (ad102-fuse-map open question 1). The matrix therefore marks
+/// cuts in those high GPCs as protection-unmapped instead of pretending they
+/// are defect-free.
+const AMPADA_TPC_DEFECTIVE: [u32; 8] = [
+    0x0082_05c8,
+    0x0082_0508,
+    0x0082_050c,
+    0x0082_0514,
+    0x0082_0564,
+    0x0082_05ac,
+    0x0082_0b84,
+    0x0082_0b80,
+];
+const AMPADA_TPC_DISABLE_CP: [u32; 8] = [
+    0x0082_0230,
+    0x0082_0504,
+    0x0082_05f4,
+    0x0082_05a0,
+    0x0082_04c4,
+    0x0082_04cc,
+    0x0082_0b8c,
+    0x0082_0b88,
+];
+
+fn die_by_boot0(boot0: u32) -> Option<DieLayout> {
+    let die_id = (boot0 >> 20) & 0xFFF;
+    TURING_DIES
+        .iter()
+        .chain(AMPERE_DIES.iter())
+        .chain(ADA_DIES.iter())
+        .copied()
+        .find(|d| d.die_id == die_id)
+}
+
+fn turing_die(boot0: u32) -> Option<DieLayout> {
     let die_id = (boot0 >> 20) & 0xFFF;
     TURING_DIES.iter().copied().find(|d| d.die_id == die_id)
 }
 
+
 /// Pure matrix-builder for the TPC floorsweep view: one row per GPC, one
-/// column per TPC of the die. Cell classification follows upstream CMP 40HX:
+/// column per physical TPC of that GPC (per-die widths; AD103 GPC3 is 4 while
+/// its six siblings are 6). Cell classification follows upstream CMP 40HX:
 /// its unlock keeps `safe = opt_dis & (defective | disable_cp)` and clears
 /// only non-defective/non-CP bits, so a bit in OPT_TPC_DEFECTIVE or
 /// OPT_TPC_DISABLE_CP is a protected defect (`[DEF]`, red), while an active
 /// STATUS bit without either is an active/SKU/override disable (`[OFF]`,
 /// yellow). `gpc_disable_mask` is STATUS_OPT_GPC (bit set = whole GPC off).
+/// DEF/CP words beyond the mapped array length (AD102 GPC8..11), or a badf
+/// word (GPC7 on consumer dies), are treated as protection-unmapped: the cut
+/// is shown as OFF but never counted as a proven candidate.
 struct TpcMatrix {
     lines: Vec<String>,
     active_tpcs: u32,
     active_sms: u32,
     bad_gpcs: usize,
+    disable_off_tpcs: u32,
+    defect_tpcs: u32,
+    gpc_disabled_tpcs: u32,
+    unknown_prot_tpcs: u32,
 }
 
 fn build_tpc_matrix(
-    die: TuringDie,
+    die: DieLayout,
     status: &[u32],
     defective: &[u32],
     disable_cp: &[u32],
     gpc_disable_mask: u32,
 ) -> TpcMatrix {
-    let width = die.tpcs_per_gpc;
-    let wmask = die.tpc_mask();
+    build_tpc_matrix_named(
+        die.name,
+        die.widths,
+        status,
+        defective,
+        disable_cp,
+        gpc_disable_mask,
+    )
+}
+
+fn build_tpc_matrix_named(
+    name: &str,
+    widths: &[u8],
+    status: &[u32],
+    defective: &[u32],
+    disable_cp: &[u32],
+    gpc_disable_mask: u32,
+) -> TpcMatrix {
+    let unreadable = |v: u32| v == u32::MAX || badf_bucket(v).is_some();
+    let max_width = widths.iter().copied().max().unwrap_or(0) as u32;
     let mut lines = Vec::new();
-    let mut header = String::from("       ");
-    for t in 0..width {
+    let mut header = String::from("        ");
+    for t in 0..max_width {
         header.push_str(&format!("TPC{t:<2} "));
     }
     header.push_str(" active");
@@ -7251,20 +7738,41 @@ fn build_tpc_matrix(
     let mut bad_gpcs = 0usize;
     let mut disable_off_tpcs = 0u32;
     let mut defect_tpcs = 0u32;
-    for gpc in 0..die.gpcs {
+    let mut gpc_disabled_tpcs = 0u32;
+    let mut unknown_prot_tpcs = 0u32;
+    for gpc in 0..widths.len() {
+        let width = widths[gpc] as u32;
+        let wmask = (1u32 << width) - 1;
         let s = status.get(gpc).copied().unwrap_or(0);
-        let def = defective.get(gpc).copied().unwrap_or(0);
-        let cp = disable_cp.get(gpc).copied().unwrap_or(0);
-        let protected = (def | cp) & wmask;
         let gpc_off = (gpc_disable_mask >> gpc) & 1 != 0;
         // A whole-GPC cut in STATUS_OPT_GPC dominates any per-TPC word (an
         // absent slot may even read badf); show the row as off, not unreadable.
-        let bad = !gpc_off && (s == u32::MAX || badf_bucket(s).is_some());
+        let bad = !gpc_off && unreadable(s);
         if bad {
             bad_gpcs += 1;
         }
-        let mut row = format!("  GPC{gpc} ");
+        // Empty arrays in unit tests / callers that only supply STATUS mean
+        // "no defect markers known"; a short array means the high GPCs have
+        // no located DEF/CP offsets.
+        let (def, cp, prot_known) = if defective.is_empty() && disable_cp.is_empty() {
+            (0u32, 0u32, true)
+        } else {
+            match (
+                defective.get(gpc).copied(),
+                disable_cp.get(gpc).copied(),
+            ) {
+                (Some(d), Some(c)) => {
+                    let db = unreadable(d);
+                    let cb = unreadable(c);
+                    (if db { 0 } else { d }, if cb { 0 } else { c }, !db && !cb)
+                }
+                _ => (0, 0, false),
+            }
+        };
+        let protected = (def | cp) & wmask;
+        let mut row = format!("  GPC{gpc:<2} ");
         let mut active = 0u32;
+        let mut row_unknown_off = false;
         for t in 0..width {
             let bit = 1u32 << t;
             let off = bad || gpc_off || (s & bit) != 0;
@@ -7276,46 +7784,91 @@ fn build_tpc_matrix(
             } else if protected & bit != 0 {
                 defect_tpcs += 1;
                 format!("[{}]", red("DEF"))
-            } else {
+            } else if gpc_off {
+                gpc_disabled_tpcs += 1;
+                format!("[{}]", yellow("OFF"))
+            } else if prot_known {
                 disable_off_tpcs += 1;
+                format!("[{}]", yellow("OFF"))
+            } else {
+                unknown_prot_tpcs += 1;
+                row_unknown_off = true;
                 format!("[{}]", yellow("OFF"))
             };
             row.push_str(&cell);
             row.push(' ');
+        }
+        for _ in width..max_width {
+            row.push_str("      ");
         }
         active_tpcs += active;
         if bad {
             row.push_str(" unreadable");
         } else if gpc_off {
             row.push_str("  0 TPC / 0 SM (GPC disabled)");
+        } else if row_unknown_off {
+            row.push_str(&format!("  {active} TPC / {} SM  [DEF/CP map n/a]", active * 2));
         } else {
             row.push_str(&format!("  {active} TPC / {} SM", active * 2));
         }
         lines.push(row);
     }
 
+    let full_tpcs: usize = widths.iter().map(|&w| w as usize).sum();
+    let full_sms = (full_tpcs * 2) as u32;
     lines.push(format!(
-        "  total: {}/{} TPC active = {}/{} SM ({}: {} GPC x {} TPC x 2 SM; 1 TPC = 2 SM)",
+        "  total: {}/{} TPC active = {}/{} SM ({}: {}; 1 TPC = 2 SM)",
         active_tpcs,
-        die.full_tpcs(),
+        full_tpcs,
         active_tpcs * 2,
-        die.full_sms(),
-        die.name,
-        die.gpcs,
-        die.tpcs_per_gpc
+        full_sms,
+        name,
+        layout_desc(widths)
     ));
-    lines.push(format!(
+    let mut cuts = format!(
         "  cuts: {disable_off_tpcs} active-disable OFF, {defect_tpcs} protected defect DEF"
-    ));
+    );
+    if gpc_disabled_tpcs > 0 {
+        cuts.push_str(&format!(", {gpc_disabled_tpcs} TPC in GPC-disabled rows"));
+    }
+    if unknown_prot_tpcs > 0 {
+        cuts.push_str(&format!(
+            ", {unknown_prot_tpcs} OFF in DEF/CP-unmapped GPCs"
+        ));
+    }
+    lines.push(cuts);
     lines.push(
         "  cells: [ ON]=active TPC, [OFF]=active/SKU/OPT+CTRL disable (yellow), [DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red), [?? ]=unreadable badf status"
             .to_string(),
     );
-    if die.tpcs_per_gpc == 4 {
+    if unknown_prot_tpcs > 0 {
+        lines.push(
+            "  note: OFF cells in DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 pair is GA100-only) are NOT proven defect-free candidates"
+                .to_string(),
+        );
+    }
+    let all_width = |w: u8| !widths.is_empty() && widths.iter().all(|&x| x == w);
+    if all_width(4) {
         lines.push(
             "  note: 4-TPC/GPC die - STATUS bits [5:4] are hardwired 1 and ignored"
                 .to_string(),
         );
+    } else if all_width(5) {
+        lines.push(
+            "  note: 5-TPC/GPC die - STATUS bit 5 is hardwired 1 and ignored".to_string(),
+        );
+    } else {
+        for (gpc, &w) in widths.iter().enumerate() {
+            if w == 4 {
+                lines.push(format!(
+                    "  note: GPC{gpc} has 4 TPC - STATUS bits [5:4] are hardwired 1 and ignored"
+                ));
+            } else if w == 5 {
+                lines.push(format!(
+                    "  note: GPC{gpc} has 5 TPC - STATUS bit 5 is hardwired 1 and ignored"
+                ));
+            }
+        }
     }
 
     TpcMatrix {
@@ -7323,11 +7876,15 @@ fn build_tpc_matrix(
         active_tpcs,
         active_sms: active_tpcs * 2,
         bad_gpcs,
+        disable_off_tpcs,
+        defect_tpcs,
+        gpc_disabled_tpcs,
+        unknown_prot_tpcs,
     }
 }
 
 /// Read-only one-shot Turing pipeline checklist: SS unlock + ReBAR aperture +
-/// 8 PLM gates + reverse TPC fuse shadow (variable target SM, 6..=72 even).
+/// 8 PLM gates + reverse TPC fuse shadow (variable target SM, 6..=144 even).
 /// Prints PASS/FAIL per item plus the per-die GPC x TPC block matrix; writes
 /// nothing.
 fn print_turing_pipeline_check(
@@ -7413,21 +7970,20 @@ fn print_turing_pipeline_check(
         }
     };
     println!(
-        "  TPC die: {} (PMC_BOOT_0={} die=0x{die_id:03x}; {} GPC x {} TPC x 2 SM = {} TPC / {} SM full die)",
+        "  TPC die: {} (PMC_BOOT_0={} die=0x{die_id:03x}; {} = {} TPC / {} SM full die)",
         die.name,
         hx32(boot0),
-        die.gpcs,
-        die.tpcs_per_gpc,
+        layout_desc(die.widths),
         die.full_tpcs(),
         die.full_sms()
     );
 
-    let mut st = Vec::with_capacity(die.gpcs);
-    let mut opt = Vec::with_capacity(die.gpcs);
-    let mut ctrl = Vec::with_capacity(die.gpcs);
-    let mut defective = Vec::with_capacity(die.gpcs);
-    let mut disable_cp = Vec::with_capacity(die.gpcs);
-    for gpc in 0..die.gpcs {
+    let mut st = Vec::with_capacity(die.gpcs());
+    let mut opt = Vec::with_capacity(die.gpcs());
+    let mut ctrl = Vec::with_capacity(die.gpcs());
+    let mut defective = Vec::with_capacity(die.gpcs());
+    let mut disable_cp = Vec::with_capacity(die.gpcs());
+    for gpc in 0..die.gpcs() {
         let off = 4 * gpc as u32;
         st.push(rd(0x0002_1c38 + off));
         opt.push(rd(0x0002_1760 + off));
@@ -7445,11 +8001,11 @@ fn print_turing_pipeline_check(
     let matrix = build_tpc_matrix(die, &st, &defective, &disable_cp, stat_gpc);
     let active_tpcs = matrix.active_tpcs;
     let active_sms = matrix.active_sms;
-    let wmask = die.tpc_mask();
     let masks_consistent = !st_bad
         && !stat_gpc_bad
-        && (0..die.gpcs).all(|gpc| {
+        && (0..die.gpcs()).all(|gpc| {
             let gpc_off = (stat_gpc >> gpc) & 1 != 0;
+            let wmask = die.tpc_mask(gpc);
             gpc_off || (st[gpc] & wmask) == ((opt[gpc] | ctrl[gpc]) & wmask)
         });
     let reverse_shadow = active_sms > 0 && active_sms < die.full_sms();
@@ -7514,6 +8070,13 @@ fn print_turing_pipeline_check(
         );
     }
 
+    print_rebar_check(drv, g);
+}
+
+/// Shared ReBAR aperture read-only line (same ECAM/BAR1 probe for Turing and
+/// Ampere/Ada checklists).
+fn print_rebar_check(drv: &dyn Phys, g: &Gpu) {
+    let ok = |b: bool| if b { green("PASS") } else { red("FAIL") };
     let mut rebar_ok = false;
     let mut rebar_detail = String::from("no bdf / ECAM unavailable");
     if let Some(bdf) = g.bdf {
@@ -9294,9 +9857,9 @@ fn run() -> i32 {
                     spec.parse::<u32>()
                 };
                 match parsed {
-                    Ok(v) if (6..=72).contains(&v) && v % 2 == 0 => pipeline_check = Some(Some(v)),
+                    Ok(v) if (6..=144).contains(&v) && v % 2 == 0 => pipeline_check = Some(Some(v)),
                     _ => {
-                        eprintln!("bad --pipeline-check target {spec:?}; need an even SM count in 6..=72 (e.g. --pipeline-check=18)");
+                        eprintln!("bad --pipeline-check target {spec:?}; need an even SM count in 6..=144 (e.g. --pipeline-check=18)");
                         std::process::exit(2);
                     }
                 }
@@ -9445,14 +10008,18 @@ OPTIONS:
                    read-back (separate-lock method - restores an unlock the driver re-derived,
                    no reboot)
   --pipeline-check[=N]
-                   READ-ONLY Turing one-shot checklist: prints PASS/FAIL for FEAT SS unlock,
-                   all 8 PLM gates (Gen3 + FLOORSWEEP + 3 PMGR), reverse TPC fuse shadow
-                   (variable target SM, e.g. 34 or 18; EN_SW_OVERRIDE=1), the die layout
-                   (TU102 6x6=72 SM, TU104 6x4=48 SM, TU106 3x6=36 SM, TU116 3x4=24 SM,
-                   TU117 2x4=16 SM) and a per-GPC x per-TPC block matrix of active/disabled
-                   TPCs, plus live ReBAR BAR1 aperture via ECAM. Optional N (even SM in
-                   6..=72) asserts the exact active SM count, e.g. --pipeline-check=18.
-                   Writes nothing; runs alongside the normal probe.
+                   READ-ONLY family-aware one-shot checklist. Turing: prints PASS/FAIL for
+                   FEAT SS unlock, all 8 PLM gates (Gen3 + FLOORSWEEP + 3 PMGR), reverse
+                   TPC fuse shadow (EN_SW_OVERRIDE=1), die layout (TU102 6x6=72 SM,
+                   TU104 6x4=48 SM, TU106 3x6=36 SM, TU116 3x4=24 SM, TU117 2x4=16 SM)
+                   and the GPC x TPC block matrix. Ampere/Ada (30/40 series): prints FEAT
+                   SS state, fuse controller/PLM reads, die layout from PMC_BOOT_0
+                   (GA100/GA102/GA103/GA104/GA106/GA107, AD102/AD103/AD104/AD106/AD107;
+                   GA10x/Ada per-GPC TPC widths and sentinel bits honored), the GPC x TPC
+                   block matrix with OFF vs DEF separation, and an experimentability summary.
+                   Both print live ReBAR BAR1 aperture via ECAM. Optional N (even SM in
+                   6..=144) asserts the exact active SM count, e.g. --pipeline-check=18
+                   or --pipeline-check=128. Writes nothing; runs alongside the normal probe.
   --cmp40hx-gen3   CMP 40HX (10de:1f0b, TU106) OS-side PCIe Gen3 activation, opt-in and
                    10de:1f0b-only (other cards refused, zero writes). Runs in user mode BEFORE
                    any pmxdrv/probe path: loads no driver, maps no BAR0, performs NO BAR0/fuse
@@ -9938,8 +10505,12 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         }
 
         if let Some(expected) = pipeline_check {
-            if fam_name == "turing" {
-                print_turing_pipeline_check(&rd, drv.as_ref(), g, expected);
+            match fam_name {
+                "turing" => print_turing_pipeline_check(&rd, drv.as_ref(), g, expected),
+                "ampere" | "ada" => {
+                    print_ampada_pipeline_check(&rd, drv.as_ref(), g, expected)
+                }
+                _ => {}
             }
         }
 
@@ -11313,23 +11884,288 @@ mod tests {
     }
 
     #[test]
-    fn tpc_bits_decode() {
-        assert_eq!(decode_tpc_bits(0x30), "TPC4 TPC5");
-        assert_eq!(decode_tpc_bits(0), "");
-        assert_eq!(decode_tpc_bits(0x81), "TPC0 TPC7");
-    }
-
-    #[test]
     fn tpc_dump_renders_without_panicking() {
-        // 4080-shaped: GPC0/GPC1 one TPC off, GPC3 two, no defect bits.
+        // 4080-shaped (AD103): GPC0/GPC1 one TPC off, GPC3 4-TPC sentinel, absent
+        // GPC7..11 reads 0x3f. The die-aware scan must ignore the absent slots.
         let rd = |off: u32| match off {
+            0x0000_0000 => 0x1930_00a1,
             0x0082_0C38 => 1,
             0x0082_0C3C => 1,
             0x0082_0C44 => 0x30,
-            0x0082_0C54 => 0x3F,
+            0x0082_0C1C => 0x0000_0f80,
+            0x0082_0C54..=0x0082_0C60 => 0x3f,
             _ => 0,
         };
         dump_tpc(&rd);
+    }
+
+    #[test]
+    fn ampere_and_ada_die_layouts_cover_ga10x_and_ad10x() {
+        let cases: [(u32, &str, usize, usize, u32); 11] = [
+            (0x170, "GA100", 8, 64, 128),
+            (0xB72, "GA102", 7, 42, 84),
+            (0xB73, "GA103", 6, 30, 60),
+            (0xB74, "GA104", 6, 24, 48),
+            (0xB76, "GA106", 3, 15, 30),
+            (0xB77, "GA107", 2, 10, 20),
+            (0x192, "AD102", 12, 72, 144),
+            (0x193, "AD103", 7, 40, 80),
+            (0x194, "AD104", 5, 30, 60),
+            (0x196, "AD106", 3, 18, 36),
+            (0x197, "AD107", 3, 12, 24),
+        ];
+        for (id, name, gpcs, full_tpc, full_sm) in cases {
+            let d = die_by_boot0((id << 20) | 0x00a1).expect(name);
+            assert_eq!(d.name, name);
+            assert_eq!(d.die_id, id);
+            assert_eq!(d.gpcs(), gpcs, "{name}");
+            assert_eq!(d.full_tpcs(), full_tpc, "{name}");
+            assert_eq!(d.full_sms(), full_sm, "{name}");
+        }
+        // AD103 is the mixed-width die: GPC3 has 4 TPC, the six others 6.
+        let ad103 = die_by_boot0(0x1930_00a1).unwrap();
+        assert_eq!(ad103.widths, &[6, 6, 6, 4, 6, 6, 6]);
+        assert_eq!(layout_desc(ad103.widths), "7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM");
+        // Family tags stay disjoint across the shared die-id lookup.
+        assert_eq!(die_by_boot0(0xB720_00a1).unwrap().family, DieFamily::Ampere);
+        assert_eq!(die_by_boot0(0x1920_00a1).unwrap().family, DieFamily::Ada);
+        assert_eq!(die_by_boot0(0x1660_00a1).unwrap().family, DieFamily::Turing);
+    }
+
+    #[test]
+    fn tpc_matrix_ad107_ignores_sentinel_and_absent_gpcs() {
+        // 4060 Laptop stock: 3 GPC x 4 TPC, STATUS 0x30 = bits[5:4] sentinel.
+        // This is the case the old 8-GPC raw scanner misread as 36 TPCs off.
+        let ad107 = die_by_boot0(0x1970_00a1).unwrap();
+        let m = build_tpc_matrix(
+            ad107,
+            &[0x30, 0x30, 0x30],
+            &[0, 0, 0],
+            &[0, 0, 0],
+            0x0000_0ff8,
+        );
+        assert_eq!(m.active_tpcs, 12);
+        assert_eq!(m.active_sms, 24);
+        assert_eq!(m.disable_off_tpcs, 0);
+        assert_eq!(m.defect_tpcs, 0);
+        assert!(m.lines.iter().any(|l| l.contains("AD107: 3 GPC x 4 TPC")));
+        assert!(m.lines.iter().any(|l| l.contains("4-TPC/GPC die")));
+        assert!(m.lines.iter().any(|l| l.contains("12/12 TPC active = 24/24 SM")));
+
+        // 4050 Laptop: GPC0.TPC0 SKU trim (DEF/CP=0) + GPC1.TPC0 RECONF cut.
+        let m = build_tpc_matrix(
+            ad107,
+            &[0x31, 0x31, 0x30],
+            &[0, 0, 0],
+            &[0, 0, 0],
+            0x0000_0ff8,
+        );
+        assert_eq!(m.active_tpcs, 10);
+        assert_eq!(m.active_sms, 20);
+        assert_eq!(m.disable_off_tpcs, 2);
+        assert_eq!(m.defect_tpcs, 0);
+    }
+
+    #[test]
+    fn tpc_matrix_ga104_3070_sentinel_and_cut() {
+        // RTX 3070 (2484) standard vector; GPC4.TPC0 is the only physical cut.
+        let ga104 = die_by_boot0(0xB740_00a1).unwrap();
+        let m = build_tpc_matrix(
+            ga104,
+            &[0x30, 0x30, 0x30, 0x30, 0x31, 0x30],
+            &[0; 6],
+            &[0; 6],
+            0x0000_0040,
+        );
+        assert_eq!(m.active_tpcs, 23);
+        assert_eq!(m.active_sms, 46);
+        assert_eq!(m.disable_off_tpcs, 1);
+        assert_eq!(m.defect_tpcs, 0);
+        let gpc4 = m.lines.iter().find(|l| l.starts_with("  GPC4")).unwrap();
+        assert_eq!(gpc4.matches("[OFF]").count(), 1, "{gpc4}");
+        assert_eq!(gpc4.matches("[ ON]").count(), 3, "{gpc4}");
+        assert!(m.lines.iter().any(|l| l.contains("GA104: 6 GPC x 4 TPC")));
+    }
+
+    #[test]
+    fn tpc_matrix_ga106_3060_marks_defect_and_ignores_bit5() {
+        // 3060 12GB: GPC0=0x28 (TPC3 off + bit5 sentinel), GPC1/2=0x20 sentinel;
+        // GPC0.TPC3 is a true defect (DEF=CP=0x8).
+        let ga106 = die_by_boot0(0xB760_00a1).unwrap();
+        let m = build_tpc_matrix(
+            ga106,
+            &[0x28, 0x20, 0x20],
+            &[0x08, 0, 0],
+            &[0x08, 0, 0],
+            0x0000_0078,
+        );
+        assert_eq!(m.active_tpcs, 14);
+        assert_eq!(m.active_sms, 28);
+        assert_eq!(m.defect_tpcs, 1);
+        assert_eq!(m.disable_off_tpcs, 0);
+        let gpc0 = m.lines.iter().find(|l| l.starts_with("  GPC0")).unwrap();
+        assert_eq!(gpc0.matches("[DEF]").count(), 1, "{gpc0}");
+        assert_eq!(gpc0.matches("[ ON]").count(), 4, "{gpc0}");
+        assert!(m.lines.iter().any(|l| l.contains("GA106: 3 GPC x 5 TPC")));
+        assert!(m.lines.iter().any(|l| l.contains("5-TPC/GPC die")));
+    }
+
+    #[test]
+    fn tpc_matrix_ga102_ga103_and_ga107_cases() {
+        // 3090: GPC6=0x04 one TPC cut; 7 GPC x 6 TPC = 84 SM full, 82 SM SKU.
+        let ga102 = die_by_boot0(0xB720_00a1).unwrap();
+        let m = build_tpc_matrix(ga102, &[0, 0, 0, 0, 0, 0, 4], &[0; 7], &[0; 7], 0);
+        assert_eq!(m.active_tpcs, 41);
+        assert_eq!(m.active_sms, 82);
+        assert_eq!(m.disable_off_tpcs, 1);
+
+        // GA103 RTX 3080 Ti Laptop (58 SM): GPC2.TPC2 defect (DEF=CP=4);
+        // STATUS 0x20 sentinel bit5, 0x24 = TPC2 off + sentinel.
+        let ga103 = die_by_boot0(0xB730_00a1).unwrap();
+        let m = build_tpc_matrix(
+            ga103,
+            &[0x20, 0x20, 0x24, 0x20, 0x20, 0x20],
+            &[0, 0, 4, 0, 0, 0],
+            &[0, 0, 4, 0, 0, 0],
+            0x0000_0040,
+        );
+        assert_eq!(m.active_tpcs, 29);
+        assert_eq!(m.active_sms, 58);
+        assert_eq!(m.defect_tpcs, 1);
+        assert_eq!(m.disable_off_tpcs, 0);
+
+        // GA107 3050 Laptop (16 SM): GPC0.TPC2 defect + GPC1.TPC0 trim.
+        let ga107 = die_by_boot0(0xB770_00a1).unwrap();
+        let m = build_tpc_matrix(
+            ga107,
+            &[0x24, 0x21],
+            &[4, 0],
+            &[4, 0],
+            0x0000_007c,
+        );
+        assert_eq!(m.active_tpcs, 8);
+        assert_eq!(m.active_sms, 16);
+        assert_eq!(m.defect_tpcs, 1);
+        assert_eq!(m.disable_off_tpcs, 1);
+    }
+
+    #[test]
+    fn tpc_matrix_ad103_mixed_width_4080_and_4070tis() {
+        // 4080: GPC0/GPC1 one TPC each; GPC3 has 4 TPC and reads 0x30 sentinel;
+        // GPC0..6 domains only (absent GPC7.. read 0x3f, not included).
+        let ad103 = die_by_boot0(0x1930_00a1).unwrap();
+        let m = build_tpc_matrix(
+            ad103,
+            &[1, 1, 0, 0x30, 0, 0, 0],
+            &[0; 7],
+            &[0; 7],
+            0x0000_0f80,
+        );
+        assert_eq!(m.active_tpcs, 38);
+        assert_eq!(m.active_sms, 76);
+        assert_eq!(m.disable_off_tpcs, 2);
+        let gpc3 = m.lines.iter().find(|l| l.starts_with("  GPC3")).unwrap();
+        assert_eq!(gpc3.matches("[ ON]").count(), 4, "{gpc3}");
+        assert!(!gpc3.contains("TPC4"), "{gpc3}");
+        assert!(m.lines.iter().any(|l| l.contains("AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC)")));
+        assert!(m.lines.iter().any(|l| l.contains("GPC3 has 4 TPC")));
+
+        // 4070 Ti Super: GPC3 whole-GPC disabled (STAT_GPC bit3), GPC0/1/6
+        // one TPC each -> 33 TPC / 66 SM.
+        let m = build_tpc_matrix(
+            ad103,
+            &[1, 1, 0, 0x3f, 0, 0, 2],
+            &[0; 7],
+            &[0; 7],
+            0x0000_0f88,
+        );
+        assert_eq!(m.active_tpcs, 33);
+        assert_eq!(m.active_sms, 66);
+        assert_eq!(m.disable_off_tpcs, 3);
+        assert_eq!(m.gpc_disabled_tpcs, 4);
+        let gpc3 = m.lines.iter().find(|l| l.starts_with("  GPC3")).unwrap();
+        assert_eq!(gpc3.matches("[OFF]").count(), 4, "{gpc3}");
+        assert!(gpc3.contains("GPC disabled"));
+    }
+
+    #[test]
+    fn tpc_matrix_ad104_4070super_trim_and_defect() {
+        // 4070 Super: GPC0.TPC0 SKU trim (RECONF), GPC4.TPC2 factory defect
+        // (OPT/DEF/CP=4) -> 28 TPC / 56 SM.
+        let ad104 = die_by_boot0(0x1940_00a1).unwrap();
+        let m = build_tpc_matrix(
+            ad104,
+            &[1, 0, 0, 0, 4],
+            &[0, 0, 0, 0, 4],
+            &[0, 0, 0, 0, 4],
+            0x0000_0fe0,
+        );
+        assert_eq!(m.active_tpcs, 28);
+        assert_eq!(m.active_sms, 56);
+        assert_eq!(m.disable_off_tpcs, 1);
+        assert_eq!(m.defect_tpcs, 1);
+        let gpc4 = m.lines.iter().find(|l| l.starts_with("  GPC4")).unwrap();
+        assert_eq!(gpc4.matches("[DEF]").count(), 1, "{gpc4}");
+        assert!(m.lines.iter().any(|l| l.contains("AD104: 5 GPC x 6 TPC")));
+    }
+
+    #[test]
+    fn tpc_matrix_ad102_4090_and_high_gpc_unmapped_caveat() {
+        // 4090: GPC0 whole-GPC cut (STAT_GPC bit0), GPC1/2 one TPC each ->
+        // 64 TPC / 128 SM. DEF/CP arrays cover GPC0..7 only; cuts in GPC1/2
+        // are still in the mapped range and count as known OFF.
+        let ad102 = die_by_boot0(0x1920_00a1).unwrap();
+        let mut st = [0u32; 12];
+        st[0] = 0x3f;
+        st[1] = 1;
+        st[2] = 1;
+        let m = build_tpc_matrix(ad102, &st, &[0; 8], &[0; 8], 1);
+        assert_eq!(m.active_tpcs, 64);
+        assert_eq!(m.active_sms, 128);
+        assert_eq!(m.disable_off_tpcs, 2);
+        assert_eq!(m.gpc_disabled_tpcs, 6);
+        assert_eq!(m.unknown_prot_tpcs, 0);
+        assert!(m.lines.iter().any(|l| l.contains("AD102: 12 GPC x 6 TPC")));
+
+        // A cut in GPC11 cannot be classified: no located DEF/CP word on
+        // AD102. It must be counted as protection-unmapped, not as a proven
+        // OFF candidate.
+        let mut st = [0u32; 12];
+        st[0] = 0x3f;
+        st[1] = 1;
+        st[2] = 1;
+        st[11] = 1;
+        let m = build_tpc_matrix(ad102, &st, &[0; 8], &[0; 8], 1);
+        assert_eq!(m.active_tpcs, 63);
+        assert_eq!(m.active_sms, 126);
+        assert_eq!(m.disable_off_tpcs, 2);
+        assert_eq!(m.unknown_prot_tpcs, 1);
+        let gpc11 = m.lines.iter().find(|l| l.starts_with("  GPC11")).unwrap();
+        assert!(gpc11.contains("[DEF/CP map n/a]"), "{gpc11}");
+        assert!(m
+            .lines
+            .iter()
+            .any(|l| l.contains("DEF/CP-unmapped GPCs")));
+    }
+
+    #[test]
+    fn tpc_scan_reads_ad107_4060l_from_registers() {
+        // End-to-end scan read path with the 4060L stock register values:
+        // PMC_BOOT_0=0x197000a1, statuses 0x30 x3, STAT_GPC=0xff8.
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0x1970_00a1,
+            0x0082_0C38..=0x0082_0C40 => 0x30,
+            0x0082_0C1C => 0x0000_0ff8,
+            0x0082_05C8..=0x0082_05D0 => 0,
+            0x0082_0230..=0x0082_0238 => 0,
+            _ => 0,
+        };
+        let scan = read_tpc_scan(&rd);
+        assert_eq!(scan.name, "AD107");
+        assert_eq!(scan.matrix.active_tpcs, 12);
+        assert_eq!(scan.matrix.active_sms, 24);
+        assert_eq!(scan.matrix.disable_off_tpcs, 0);
+        assert_eq!(scan.matrix.defect_tpcs, 0);
     }
 
     #[test]
@@ -11345,8 +12181,8 @@ mod tests {
             let d = turing_die((id << 20) | 0x00a1).expect(name);
             assert_eq!(d.name, name);
             assert_eq!(d.die_id, id);
-            assert_eq!(d.gpcs, gpcs);
-            assert_eq!(d.tpcs_per_gpc, tpc);
+            assert_eq!(d.gpcs(), gpcs);
+            assert!(d.widths.iter().all(|&w| w == tpc as u8));
             assert_eq!(d.full_tpcs(), full_tpc);
             assert_eq!(d.full_sms(), full_sm);
         }
