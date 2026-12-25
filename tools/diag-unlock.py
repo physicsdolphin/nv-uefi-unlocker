@@ -37,7 +37,7 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
-ssdiag 0.8.40 parity (2026-12-25): the default Ampere/Ada TPC block is now
+ssdiag 0.9.0 parity (2026-12-25): the default Ampere/Ada TPC block is now
 die-aware, matching ssdiag: PMC_BOOT_0 selects GA100/GA102/GA103/GA104/GA106/
 GA107 or AD102/AD103/AD104/AD106/AD107 (per-GPC physical TPC widths, AD103
 GPC3=4), hardwired STATUS sentinel bits and absent GPC slots are ignored,
@@ -47,7 +47,7 @@ separates active [ ON], non-defect [OFF], protected [DEF] and unreadable
 GPC7's badf pair) are flagged DEF/CP-unmapped instead of being called
 defect-free candidates; the experimentability summary prints the counts.
 
-Topology parity (2026-12-25, ssdiag 0.8.40): the default report prints a
+Topology parity (2026-12-25, ssdiag 0.9.0): the default report prints a
 read-only topology block replacing the single GR_TOPO anchor print. GR_TOPO
 0x409604 is decoded as envytools gf100_hub_ctxctl UNITS (gpc_count bits[4:0],
 rop_partitions bits[20:16], FBIO slots byte3, byte1 raw) and cross-checked
@@ -335,7 +335,7 @@ TPC_BANK_B = 0x0082_05C0
 OPT_GPC_DISABLE = 0x0082_0350
 OPT_GPC_DEFECTIVE = 0x0082_05C4
 TPC_MAX_GPC = 8
-# ssdiag 0.8.40 parity: die layout tables (PMC_BOOT_0 bits [31:20]).
+# ssdiag 0.9.0 parity: die layout tables (PMC_BOOT_0 bits [31:20]).
 # widths[g] = physical TPC count of GPC g; every TPC is 2 SM.
 TURING_DIES = [
     {"name": "TU102", "die_id": 0x162, "family": "turing", "widths": (6,) * 6},
@@ -1525,7 +1525,7 @@ def _tpc_unreadable(v):
 
 def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
                            gpc_disable_mask):
-    """Die-aware GPC x TPC matrix (ssdiag 0.8.40 parity).
+    """Die-aware GPC x TPC matrix (ssdiag 0.9.0 parity).
 
     Same rules as ssdiag: STATUS bit n set = TPC n fused off; a bit in
     DEFECTIVE or DISABLE_CP is protected [DEF], otherwise active/SKU/OPT+CTRL
@@ -1644,7 +1644,7 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
 
 
 def read_tpc_scan(bar):
-    """Read-only die-aware GPC/TPC scan (ssdiag 0.8.40 parity)."""
+    """Read-only die-aware GPC/TPC scan (ssdiag 0.9.0 parity)."""
     boot0 = bar.rd(0)
     die_id = (boot0 >> 20) & 0xFFF
     known = die_by_boot0(boot0)
@@ -1799,7 +1799,7 @@ def print_tpc_scan(scan, print_raw_banks=True):
 
 
 def dump_tpc(bar):
-    """Read-only die-aware per-GPC TPC floorsweep survey (ssdiag 0.8.40 parity)."""
+    """Read-only die-aware per-GPC TPC floorsweep survey (ssdiag 0.9.0 parity)."""
     print("  --- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---")
     scan = read_tpc_scan(bar)
     print_tpc_scan(scan, True)
@@ -5797,7 +5797,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.8.40"
+TOOL_VERSION = "0.9.0"
 
 
 def fuse_window_base(fam):

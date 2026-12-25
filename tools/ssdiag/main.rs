@@ -1,8 +1,8 @@
-//! ssdiag layout/CLI follow-up (2026-12-25): the one-shot pipeline check is
+//! ssdiag v0.9.0 layout/CLI (2026-12-25): the one-shot pipeline check is
 //! now part of the default per-card probe output; `--pipeline-check` and its
 //! `=N` target assertion were removed (old invocations print a removal hint
 //! and exit 2). Unreadable badf* gate/TPC states are rendered red.
-//! ssdiag v0.8.40 (2026-12-25): the default `tpc` section and
+//! ssdiag v0.9.0 TPC/topology matrix (2026-12-25): the default `tpc` section and
 //! `--pipeline-check` now cover Ampere GA10x/GA100 and Ada AD10x, not just
 //! Turing. Die layouts from PMC_BOOT_0: GA100 8x8, GA102 7x6, GA103 6x5,
 //! GA104 6x4, GA106 3x5, GA107 2x5, AD102 12x6, AD103 mixed 6/6/6/4/6/6/6,

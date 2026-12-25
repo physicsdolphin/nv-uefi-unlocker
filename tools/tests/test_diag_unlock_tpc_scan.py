@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Offline tests for the diag-unlock.py die-aware GPC/TPC scan (ssdiag 0.8.40
+"""Offline tests for the diag-unlock.py die-aware GPC/TPC scan (ssdiag 0.9.0
 parity): die layouts, per-GPC widths/sentinels, OFF vs DEF classification,
 whole-GPC disables, AD102 high-GPC caveat and the default dump output."""
 

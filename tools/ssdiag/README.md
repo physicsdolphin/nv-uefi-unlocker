@@ -103,7 +103,7 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   issue #168). Also: the Ada four-write targets, the AD10x 64G-BAR1 line
   (CYA/CFG/XVE/BAR1 cap mirror), the cmp170hx 26-register PLM survey, and
   the Ampere/Ada FEAT sweep.
-- TPC floorsweep on Ampere/Ada (issue #169, 0.8.40): per-GPC
+- TPC floorsweep on Ampere/Ada (issue #169, 0.9.0): per-GPC
   `STATUS_OPT_TPC_GPC` (`0x820c38+4g`, bit n = TPC n, the *effective fused*
   mask) with CTRL (`0x820838+4g`, the writable override nvgpu drives), the
   GPC-level `OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` masks, and the raw

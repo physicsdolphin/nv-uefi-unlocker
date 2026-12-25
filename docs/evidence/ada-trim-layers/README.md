@@ -86,7 +86,7 @@ cmd_read=1——0.8.7 的"零 CMD_READ"断言随行为变更一并过期）。
 
 来源：业主 2026-12-25 提供的 ssdiag `tpc` 矩阵尾部截图（1105×237，PNG
 SHA-256 `c8432cd96cfa5dadcb21a706f694fc9ecd7482c6d39778d6c5131af770f18a62`）。
-画面与 ssdiag 0.8.40 的矩阵格式一致；截图未包含 ssdiag 头部、`PMC_BOOT_0`、
+画面与 ssdiag 0.9.0 的矩阵格式一致；截图未包含 ssdiag 头部、`PMC_BOOT_0`、
 原始 `STATUS/OPT/CTRL/DEFECTIVE/DISABLE_CP` 行，故设备身份与两处 OFF 的
 OPT/RECONF 层归属不能由本图独立钉死。矩阵自身打印：
 

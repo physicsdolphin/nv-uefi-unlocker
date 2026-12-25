@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Offline tests for the diag-unlock.py read-only topology block (ssdiag
-0.8.40 parity): GR_TOPO/PTOP/PRI ringmaster decodes, GPC/TPC cross-checks,
+0.9.0 parity): GR_TOPO/PTOP/PRI ringmaster decodes, GPC/TPC cross-checks,
 T10-style GPC-count conflict warnings, badf bucketing and default output."""
 
 import contextlib
