@@ -180,6 +180,8 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertIn("cuts: 0 active-disable OFF, 1 protected defect DEF", text)
         self.assertIn("every per-TPC cut carries a DEF/CP marker", text)
         self.assertIn("5-TPC/GPC die - STATUS bit 5 is hardwired 1 and ignored", text)
+        self.assertIn("layers: STATUS = OPT | (RECONF & ~OVR)", text)
+        self.assertIn("TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada)", text)
 
     def test_dump_tpc_ga104_3070_ref_line(self):
         regs = {

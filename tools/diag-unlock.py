@@ -1747,6 +1747,10 @@ def print_tpc_scan(scan, print_raw_banks=True):
           f"DISABLE_CP=[{hx_list(scan['disable_cp'])}]{unmapped}")
     print(f"      OPT_GPC_DISABLE={hx32(scan['opt_gpc_disable'])} (bit per GPC)  "
           f"OPT_GPC_DEFECTIVE={hx32(scan['opt_gpc_defective'])} (bit per GPC)")
+    if not scan["is_turing"]:
+        print("      layers: STATUS = OPT | (RECONF & ~OVR); OFF with OPT/CTRL=0 may be RECONF - "
+              "see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + RECONF-cancel OVR island "
+              "0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM")
     if scan["stat_gpc_bad"]:
         print("      note: STAT_GPC unreadable - whole-GPC disables could not be applied; "
               "active count may be high")

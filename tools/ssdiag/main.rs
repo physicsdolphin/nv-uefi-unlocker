@@ -6688,9 +6688,9 @@ const GA100_TPC_STATUS_BASE: u32 = 0x0082_0C38;
 /// 6-page capture; docs/evidence/ad103-2704/): GPC-indexed arrays run
 /// gpc = 0..11 on AD102-class dies (12 GPC slots) - all GPC arrays here now
 /// sweep 12. New faces, disassembly-sourced: per-GPC ROP mask (Graphics-
-/// Manager +0x138, query type 10), TPC RECONFIG RAM (RPR v2; note our old
-/// GA100-table guess 0x820788+4g was the GA100 layout - the Ada/595 layout
-/// is 0x822800+4g, per-FBP words already covered), the VF/Speedo trims
+/// Manager +0x138, query type 10), TPC RECONFIG RAM (RPR v2: the Ada RPR
+/// layout is 0x822800+4g; 0x820788+4g is the separate RECONF fuse layer,
+/// live on Ada GPC0/1, per #237's OPT/RECONF/OVR model), the VF/Speedo trims
 /// (ClockManager +0x2f0, 10-bit words = signed 6-bit + 4-bit fields - the
 /// UV-relevant knobs, issue #147), the VBIOS app08 override-pair region
 /// (0x6ae4 writes 64 (Data, Control|=1) pairs at PL2 after checking
@@ -7281,6 +7281,11 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
         hx32(scan.opt_gpc_disable),
         hx32(scan.opt_gpc_defective)
     );
+    if !scan.is_turing {
+        println!(
+            "      layers: STATUS = OPT | (RECONF & ~OVR); OFF with OPT/CTRL=0 may be RECONF - see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
+        );
+    }
     if scan.stat_gpc_bad {
         println!(
             "      note: STAT_GPC unreadable - whole-GPC disables could not be applied; active count may be high"
@@ -9677,11 +9682,11 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         ("LTC_FBP", GA100_LTC_FBP_STATUS_BASE, 16u32),
         ("TPC_GPC", GA100_TPC_STATUS_BASE, 32u32),
         ("TPC_DIS", GA100_TPC_DISABLE_BASE, 12u32),
-        // #237 round 4 label: GA100-layout base; on Ada this reads badf and
-        // the real RECONFIG RAM is the TPC_RECFG_ADA row right below.
+        // #237: 0x820788+4g is the RECONF fuse layer of
+        // STATUS = OPT | (RECONF & ~OVR), live on Ada GPC0/1 (0x820788/
+        // 0x82078c); tail slots beyond the die domain hold other data.
+        // 0x822800+4g below is the separate Ada RPR RECONFIG RAM.
         ("TPC_RECFG_G100", GA100_TPC_RECONFIG_BASE, 12u32),
-        // #237: the Ada/595 TPC RECONFIG RAM base (0x822800+4g) - our old
-        // table carried the GA100-layout guess at 0x820788.
         ("TPC_RECFG_ADA", AD10X_TPC_RECONFIG_BASE, 12u32),
         // #237: per-GPC ROP mask - a different face from the per-FBP group
         // mask (0x820d70+4f, ROP_L2_FBP above).

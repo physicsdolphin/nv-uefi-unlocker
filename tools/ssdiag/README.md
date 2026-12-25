@@ -112,6 +112,14 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   matrix marks active `[ ON]`, non-defect cuts `[OFF]`, protected defects
   `[DEF]` and unreadable/absent slots, and separates protection-unmapped high
   GPCs (AD102 GPC8..11). The write path itself is out of scope.
+  The matrix classifies `STATUS_OPT_TPC_GPC` off cells as `[OFF]` or
+  `[DEF]`; it does not resolve the `STATUS = OPT | (RECONF & ~OVR)` layer.
+  The `tpc` block therefore prints a `layers:` note, and the default dump
+  carries the raw `TPC_RECFG_G100` (`0x820788+4g`; live RECONF GPC0/1 on
+  Ada, tail slots beyond the die domain are other data), `TPC_RECFG_ADA`
+  (`0x822800+4g`, Ada RPR RECONFIG RAM) and `GA100_SM_OVR_RGN`
+  (`0x820a40+4g`, RECONF-cancel OVR island) rows. An `[OFF]` cell with
+  `OPT/CTRL=0` can be a RECONF cut, not an OPT shadow one.
 - topology block (default, read-only): `GR_TOPO` `0x409604` decoded as the
   envytools `gf100_hub_ctxctl UNITS` word (`gpc_count` bits[4:0],
   `rop_partitions` bits[20:16], byte3 FBIO slots, byte1 raw) and
