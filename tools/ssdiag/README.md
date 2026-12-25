@@ -242,20 +242,22 @@ ssdiag --fuserows --fuse-window --fuse-json fuse.json
 ssdiag --reapply                    # + SS0=0x88888888 SS1=0x8 per card where the gate is open
 ssdiag --target-offset 0x409664 --value 0x88888888   # arbitrary write + readback (works with the driver failed; see help)
 ssdiag --cmp40hx-gen3               # CMP 40HX (10de:1f0b) OS-side Gen3 activation (see below)
-ssdiag --pipeline-check             # family-aware read-only checklist: Turing SS/gates/TPC matrix; Ampere/Ada GPC/TPC matrix + experimentability; ReBAR
 ssdiag --select 1F07                # narrow to functions whose DeviceID matches
 ```
 
-`--pipeline-check[=N]` is a read-only family-aware summary (normal pmxdrv/BAR0
-probe path, no writes). On Turing it prints PASS/FAIL lines for FEAT SS unlock,
-the eight PLM gates (`FEAT_PLM`, `DEBUGCTRL_PLM`, `XVE_B_PLM`, `XP3G_PLM0`,
-`FLOORSWEEP_PLM`, `PMGR_E5C8_PLM`, `PMGR_E2B0_PLM`, `PMGR_E2B4_PLM`), the
-reverse TPC fuse shadow (active TPC/SM count, per-GPC status/OPT/CTRL masks,
-`EN_SW_OVERRIDE=1`), the live ReBAR BAR1 aperture via ECAM, and a per-GPC x
-per-TPC block matrix of the floorsweep state. On Ampere (GA10x/GA100) and Ada
-(AD10x) it prints FEAT SS state, fuse controller/PLM reads, the die-aware
-per-GPC x per-TPC matrix, an experimentability summary (OFF candidates vs
-protected defects) and the same ReBAR aperture line.
+The one-shot pipeline check is part of the default `ssdiag` probe output
+(read-only, normal pmxdrv/BAR0 path, no writes); the old `--pipeline-check`
+flag and its `=N` exact-SM target assertion were removed (an old invocation
+prints a removal hint and exits 2). On Turing it prints PASS/FAIL lines for
+FEAT SS unlock, the eight PLM gates (`FEAT_PLM`, `DEBUGCTRL_PLM`, `XVE_B_PLM`,
+`XP3G_PLM0`, `FLOORSWEEP_PLM`, `PMGR_E5C8_PLM`, `PMGR_E2B0_PLM`,
+`PMGR_E2B4_PLM`), the reverse TPC fuse shadow (active TPC/SM count,
+per-GPC status/OPT/CTRL masks, `EN_SW_OVERRIDE=1`), the live ReBAR BAR1
+aperture via ECAM, and a per-GPC x per-TPC block matrix of the floorsweep
+state. On Ampere (GA10x/GA100) and Ada (AD10x) it prints FEAT SS state, fuse
+controller/PLM reads, the die-aware per-GPC x per-TPC matrix, an
+experimentability summary (OFF candidates vs protected defects) and the same
+ReBAR aperture line.
 
 The default `ssdiag` dump on Ampere/Ada also prints the same die-aware `tpc`
 scan instead of the old fixed 8-GPC raw window, so a normal run already gives
@@ -324,16 +326,15 @@ non-CP bits. Accordingly, when the effective `STATUS_OPT_TPC_GPC` bit is set
   If the DEF/CP word is unreadable (badf) or unlocated (AD102 GPC8..11), the
   OFF cell is flagged as protection-unmapped and excluded from the proven
   candidate count.
-The raw `DEFECTIVE=[...] DISABLE_CP=[...]` words are printed above the matrix.
+The raw per-GPC `STATUS`/`OPT`/`CTRL`/`DEFECTIVE`/`DISABLE_CP` words are printed as an aligned table above the matrix (one row per GPC), followed by `STAT_GPC` and `PTOP_FS_STATUS`.
 
 The mutating loader marker supports `sm=34` (default, GPC0.TPC0 disabled) or
-`sm=18` (3 TPCs disabled in each of GPC0..2); bare `--pipeline-check` accepts
-any consistent reverse-shadow target, while `--pipeline-check=18` (or `34`)
-asserts the exact active SM count. `N` is accepted as any even SM count in
-`6..=144` (covers the 144-SM AD102; e.g. `--pipeline-check=128` for a 4090).
+`sm=18` (3 TPCs disabled in each of GPC0..2); the default ssdiag pipeline
+check reports any consistent reverse-shadow target (the old
+`--pipeline-check=N` exact-active-SM assertion was removed with the flag).
 A `badf*` gate read (for example `0xbadf1100`, UNDECODED) is reported as
-`UNREADABLE`, not `CLOSED`: OS-side readback poison is not a hardware closed
-PLM, and the EFI handoff readback is authoritative for those gates.
+`UNREADABLE` in red, not `CLOSED`: OS-side readback poison is not a hardware
+closed PLM, and the EFI handoff readback is authoritative for those gates.
 
 ## CMP 40HX OS-side PCIe Gen3 activation (`--cmp40hx-gen3`)
 

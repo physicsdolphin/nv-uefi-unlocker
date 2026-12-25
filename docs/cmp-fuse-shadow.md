@@ -696,7 +696,7 @@ loader 日志描述。
 ## 10. 本地 RTX 2070 反向 TPC 探针（opt-in，2026-12-25）
 
 新增一个**默认关闭**的本地 `10de:1f07`（RTX 2070 TU106）反向 TPC fuse-shadow
-探针，用于在系统内只读核验 `--pipeline-check` 的 36→34 SM 判据。开关为 U 盘
+探针，用于在系统内只读核验默认 one-shot pipeline check 的 36→34 SM 判据。开关为 U 盘
 根目录 `\tx-tpc-probe.txt`；未 armed 时路径不变，非 `1f07` 在零写预检阶段直接
 拒绝。它要求已由 8 门组合 payload（`FEAT_PLM` + 3 Gen3 + `FLOORSWEEP_PLM` +
 3 PMGR，SHA-256 `91065d95…`；2026-12-25 起为 **20 系默认 payload**
@@ -755,25 +755,27 @@ sense 后 `EN_SW_OVERRIDE` 保持；`sim` 全测试通过，loader tx EFI 重建
 读回判据改为逐 GPC 核对：`STATUS_OPT_TPC_GPCx[5:0] ==
 (OPT|CTRL)[5:0]`、各 GPC 的 `after + disabled == before`、总活动 TPC×2 等于
 目标 SM；任一项不符即 `VerifyTarget` 并回滚三个 GPC 的掩码。无 `sm=` 键的旧
-marker 文本保持默认 34 SM。`ssdiag --pipeline-check` 接受任一一致的反向目标，
-`--pipeline-check=18`（或 `34` 等偶数）则进一步断言精确活动 SM 数。
+marker 文本保持默认 34 SM。默认 `ssdiag` one-shot pipeline check 接受任一一致的
+反向目标；原 `--pipeline-check=18`（或 `34` 等偶数）的精确活动 SM 数断言已随
+`--pipeline-check` 选项移除。
 
 **TU10x die 布局与矩阵视图（ssdiag 0.8.38/0.8.39，2026-12-25）**：Turing 共五种
 die，全部为 1 TPC = 2 SM，但分两种 GPC 宽度：TU102 `0x162` = 6 GPC×6 TPC
 = 72 SM、TU104 `0x164` = 6×4 = 48 SM、TU106 `0x166` = 3×6 = 36 SM、TU116
-`0x168` = 3×4 = 24 SM、TU117 `0x167` = 2×4 = 16 SM。`ssdiag --pipeline-check`
-现按 `PMC_BOOT_0[31:20]` 识别 die，读取该 die 的全部物理 GPC，并按
-`STATUS_OPT_GPC`/`STATUS_OPT_TPC_GPC` 输出每个 GPC×TPC 的方块矩阵
-（4-TPC/GPC 的 TU104/TU116/TU117 忽略恒置 1 的 STATUS[5:4]），同时保留
-`OPT/CTRL` 原值与 `PTOP_FS_STATUS(0x022470)` 只读读回。`--pipeline-check=N`
-的目标断言范围同步扩到 `6..=72` 偶数。
+`0x168` = 3×4 = 24 SM、TU117 `0x167` = 2×4 = 16 SM。默认 `ssdiag`
+one-shot pipeline check 现按 `PMC_BOOT_0[31:20]` 识别 die，读取该 die 的全部
+物理 GPC，并按 `STATUS_OPT_GPC`/`STATUS_OPT_TPC_GPC` 输出每个 GPC×TPC 的方块
+矩阵（4-TPC/GPC 的 TU104/TU116/TU117 忽略恒置 1 的 STATUS[5:4]），同时保留
+`OPT/CTRL` 原值与 `PTOP_FS_STATUS(0x022470)` 只读读回；原 `--pipeline-check=N`
+选项及其目标断言已移除。
 
 **OFF 与 DEF 分类（0.8.39，2026-12-25）**：分类规则照上游 CMP 40HX 的
 `safe = opt_dis & (defective | disable_cp)`——上游解锁只清 `opt_dis` 中
 `DEFECTIVE|DISABLE_CP` 为 0 的位。故 `STATUS_OPT_TPC_GPC` 置位（TPC 关）时：
 命中 `OPT_TPC_GPCn_DEFECTIVE` 或 `OPT_TPC_GPCn_DISABLE_CP` 的位是受保护缺陷，
-矩阵显红 `[DEF]`；否则为主动/SKU/OPT+CTRL 屏蔽，显黄 `[OFF]`。矩阵上方同时
-打印 `DEFECTIVE=[...] DISABLE_CP=[...]` 原值。TU106 当前 stock 36 SM 样本
+矩阵显红 `[DEF]`；否则为主动/SKU/OPT+CTRL 屏蔽，显黄 `[OFF]`。矩阵上方以
+逐 GPC 对齐表打印 `STATUS`/`OPT`/`CTRL`/`DEFECTIVE`/`DISABLE_CP` 原值（每行
+一个 GPC，其后为 `STAT_GPC` 与 `PTOP_FS_STATUS`）。TU106 当前 stock 36 SM 样本
 三个 GPC 全 `[ ON]`；18 SM 反向样本 `STATUS/OPT/CTRL=[7,7,7]` 且
 DEFECTIVE/DISABLE_CP 全 0，应显示 9 个黄 `[OFF]`、0 个 `[DEF]`。
 

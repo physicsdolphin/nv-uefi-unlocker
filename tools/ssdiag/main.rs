@@ -1,3 +1,7 @@
+//! ssdiag layout/CLI follow-up (2026-12-25): the one-shot pipeline check is
+//! now part of the default per-card probe output; `--pipeline-check` and its
+//! `=N` target assertion were removed (old invocations print a removal hint
+//! and exit 2). Unreadable badf* gate/TPC states are rendered red.
 //! ssdiag v0.8.40 (2026-12-25): the default `tpc` section and
 //! `--pipeline-check` now cover Ampere GA10x/GA100 and Ada AD10x, not just
 //! Turing. Die layouts from PMC_BOOT_0: GA100 8x8, GA102 7x6, GA103 6x5,
@@ -2702,6 +2706,15 @@ fn off_h(off: u32) -> String {
     format!("{}{}", paint("96", "0x"), paint("93", &format!("{off:08x}")))
 }
 
+fn red_hex(v: u32) -> String {
+    if COLOR_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        // bright red over the whole 10-char cell (0x + digits)
+        format!("[91m0x{v:08x}[0m")
+    } else {
+        format!("{v:#010x}") // plain: the badf value itself is the marker
+    }
+}
+
 fn cell_val(v: u32) -> String {
     if v == 0xFFFF_FFFF {
         // all-ones = OPEN marker on the value itself (green), so a
@@ -2709,14 +2722,19 @@ fn cell_val(v: u32) -> String {
         // breaking the gap
         green(&format!("{v:#010x}"))
     } else if badf_bucket(v).is_some() {
-        if COLOR_ON.load(std::sync::atomic::Ordering::Relaxed) {
-            // bright red over the whole 10-char cell (0x + digits)
-            format!("[91m0x{v:08x}[0m")
-        } else {
-            format!("{v:#010x}") // plain: the badf value itself is the marker
-        }
+        red_hex(v)
     } else {
         hx32(v) // normal values keep the house yellow-0x + cyan-digits style
+    }
+}
+
+/// TPC register-table value: unlike `cell_val`, all-ones is unreadable in this
+/// context too, so both badf* poison and 0xffffffff are red.
+fn cell_val_unreadable(v: u32) -> String {
+    if v == 0xFFFF_FFFF || badf_bucket(v).is_some() {
+        red_hex(v)
+    } else {
+        hx32(v)
     }
 }
 
@@ -7777,7 +7795,7 @@ fn build_tpc_matrix_named(
             let bit = 1u32 << t;
             let off = bad || gpc_off || (s & bit) != 0;
             let cell = if bad {
-                format!("[{}]", yellow("?? "))
+                format!("[{}]", red("?? "))
             } else if !off {
                 active += 1;
                 format!("[{}]", green(" ON"))
@@ -7837,10 +7855,13 @@ fn build_tpc_matrix_named(
         ));
     }
     lines.push(cuts);
-    lines.push(
-        "  cells: [ ON]=active TPC, [OFF]=active/SKU/OPT+CTRL disable (yellow), [DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red), [?? ]=unreadable badf status"
-            .to_string(),
-    );
+    lines.push(format!(
+        "  cells: [{}]=active TPC, [{}]=active/SKU/OPT+CTRL disable (yellow), [{}]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red), [{}]=unreadable badf status (red)",
+        green(" ON"),
+        yellow("OFF"),
+        red("DEF"),
+        red("?? ")
+    ));
     if unknown_prot_tpcs > 0 {
         lines.push(
             "  note: OFF cells in DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 pair is GA100-only) are NOT proven defect-free candidates"
@@ -7923,34 +7944,46 @@ fn print_turing_pipeline_check(
     let mut open = 0u32;
     let mut unreadable = 0u32;
     let mut closed = 0u32;
-    let mut gate_s = String::new();
+    let mut gate_lines = Vec::with_capacity(GATES.len());
     for (name, off) in GATES {
         let v = rd(off);
         let is_open = v == 0xffff_ffff || ((v & 0xffff_0000) != 0xbadf_0000 && (v & 0x10) != 0);
-        let label = if is_open {
+        let (label, is_unreadable) = if is_open {
             open += 1;
-            "OPEN".to_string()
+            ("OPEN".to_string(), false)
         } else if let Some(bucket) = badf_bucket(v) {
             // badf* is a bus/decode readback poison (e.g. 0xbadf1100
             // UNDECODED), not a hardware PLM closed value. The EFI handoff
             // readback is authoritative; OS-side we can only mark it
             // unreadable.
             unreadable += 1;
-            format!("UNREADABLE:{bucket}")
+            (format!("UNREADABLE:{bucket}"), true)
         } else {
             closed += 1;
-            "CLOSED".to_string()
+            ("CLOSED".to_string(), false)
         };
-        if !gate_s.is_empty() {
-            gate_s.push(' ');
-        }
-        gate_s.push_str(&format!("{name}={} [{label}]", hx32(v)));
+        // One gate per aligned row (name width = longest gate name,
+        // FLOORSWEEP_PLM): readable and diffable instead of one long line.
+        // Keep the main-body hex coloring: all-ones OPEN is green, badf*
+        // readback poison is bright red over the whole 10-char hex (0x
+        // included), normal values are yellow-0x + cyan-digits.
+        let value = cell_val(v);
+        let state = format!("[{label}]");
+        let state_s = if is_unreadable || label == "CLOSED" {
+            red(&state)
+        } else {
+            green(&state)
+        };
+        gate_lines.push(format!("      {name:<14} = {value} {state_s}"));
     }
     let gates_ok = closed == 0 && open + unreadable == GATES.len() as u32 && open > 0;
     println!(
-        "  [{}] PLM gates ({open}/8 OPEN, {unreadable} UNREADABLE, {closed} CLOSED): {gate_s}",
+        "  [{}] PLM gates ({open}/8 OPEN, {unreadable} UNREADABLE, {closed} CLOSED):",
         ok(gates_ok)
     );
+    for line in gate_lines {
+        println!("{line}");
+    }
     if unreadable > 0 {
         println!(
             "      note: UNREADABLE = badf* OS readback poison (e.g. 0xbadf1100 UNDECODED), NOT a closed PLM; the EFI handoff readback is authoritative for those gates"
@@ -8023,12 +8056,6 @@ fn print_turing_pipeline_check(
         Some(e) => format!(" expected {} SM", e),
         None => String::new(),
     };
-    let hx_list = |v: &[u32]| {
-        v.iter()
-            .map(|&x| hx32(x))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
     println!(
         "  [{}] TPC reverse shadow: active_tpcs={} active_sms={}{} (EN_SW_OVERRIDE={}; {} full-die baseline {} SM)",
         ok(tpc_ok),
@@ -8040,22 +8067,29 @@ fn print_turing_pipeline_check(
         die.full_sms()
     );
     println!(
-        "      STATUS=[{}] OPT=[{}] CTRL=[{}] STAT_GPC={}{}",
-        hx_list(&st),
-        hx_list(&opt),
-        hx_list(&ctrl),
-        hx32(stat_gpc_raw),
-        if stat_gpc_bad { " [unreadable]" } else { "" }
+        "      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}",
+        "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"
     );
+    for gpc in 0..die.gpcs() {
+        println!(
+            "      {:<5}  {}  {}  {}  {}  {}",
+            format!("GPC{gpc}"),
+            cell_val_unreadable(st[gpc]),
+            cell_val_unreadable(opt[gpc]),
+            cell_val_unreadable(ctrl[gpc]),
+            cell_val_unreadable(defective[gpc]),
+            cell_val_unreadable(disable_cp[gpc])
+        );
+    }
     println!(
-        "      DEFECTIVE=[{}] DISABLE_CP=[{}]",
-        hx_list(&defective),
-        hx_list(&disable_cp)
+        "      STAT_GPC={}{}",
+        cell_val_unreadable(stat_gpc_raw),
+        if stat_gpc_bad { " [unreadable]" } else { "" }
     );
     let ptop_fs = rd(0x0002_2470);
     println!(
         "      PTOP_FS_STATUS(0x022470)={}{}",
-        hx32(ptop_fs),
+        cell_val_unreadable(ptop_fs),
         badf_bucket(ptop_fs)
             .map(|b| format!(" [{}]", red(b)))
             .unwrap_or_default()
@@ -9820,7 +9854,6 @@ fn validate_cmp40hx_gen3_flags(
 fn run() -> i32 {
     let mut reapply = false;
     let mut cmp40hx_gen3 = false;
-    let mut pipeline_check: Option<Option<u32>> = None;
     let mut prom_bit = false;
     let mut bar1_scan = false;
     let mut bar1_scan_write_flag = false;
@@ -9848,21 +9881,13 @@ fn run() -> i32 {
         match a.as_str() {
             "--reapply" => reapply = true,
             "--cmp40hx-gen3" => cmp40hx_gen3 = true,
-            "--pipeline-check" => pipeline_check = Some(None),
+            "--pipeline-check" => {
+                eprintln!("--pipeline-check was removed: the one-shot pipeline check is now part of the default ssdiag output (no flag needed; the old =N target assertion is gone)");
+                return 2;
+            }
             other if other.starts_with("--pipeline-check=") => {
-                let spec = &other["--pipeline-check=".len()..];
-                let parsed = if let Some(h) = spec.strip_prefix("0x").or_else(|| spec.strip_prefix("0X")) {
-                    u32::from_str_radix(h, 16)
-                } else {
-                    spec.parse::<u32>()
-                };
-                match parsed {
-                    Ok(v) if (6..=144).contains(&v) && v % 2 == 0 => pipeline_check = Some(Some(v)),
-                    _ => {
-                        eprintln!("bad --pipeline-check target {spec:?}; need an even SM count in 6..=144 (e.g. --pipeline-check=18)");
-                        std::process::exit(2);
-                    }
-                }
+                eprintln!("--pipeline-check was removed: the one-shot pipeline check is now part of the default ssdiag output (no flag needed; the old =N target assertion is gone)");
+                return 2;
             }
             "--prom-bit" => prom_bit = true,
             "--bar1-scan" => bar1_scan = true,
@@ -10007,19 +10032,6 @@ OPTIONS:
   --reapply        per card with an OPEN FEAT gate: write SS0=0x88888888, SS1=0x8 and verify by
                    read-back (separate-lock method - restores an unlock the driver re-derived,
                    no reboot)
-  --pipeline-check[=N]
-                   READ-ONLY family-aware one-shot checklist. Turing: prints PASS/FAIL for
-                   FEAT SS unlock, all 8 PLM gates (Gen3 + FLOORSWEEP + 3 PMGR), reverse
-                   TPC fuse shadow (EN_SW_OVERRIDE=1), die layout (TU102 6x6=72 SM,
-                   TU104 6x4=48 SM, TU106 3x6=36 SM, TU116 3x4=24 SM, TU117 2x4=16 SM)
-                   and the GPC x TPC block matrix. Ampere/Ada (30/40 series): prints FEAT
-                   SS state, fuse controller/PLM reads, die layout from PMC_BOOT_0
-                   (GA100/GA102/GA103/GA104/GA106/GA107, AD102/AD103/AD104/AD106/AD107;
-                   GA10x/Ada per-GPC TPC widths and sentinel bits honored), the GPC x TPC
-                   block matrix with OFF vs DEF separation, and an experimentability summary.
-                   Both print live ReBAR BAR1 aperture via ECAM. Optional N (even SM in
-                   6..=144) asserts the exact active SM count, e.g. --pipeline-check=18
-                   or --pipeline-check=128. Writes nothing; runs alongside the normal probe.
   --cmp40hx-gen3   CMP 40HX (10de:1f0b, TU106) OS-side PCIe Gen3 activation, opt-in and
                    10de:1f0b-only (other cards refused, zero writes). Runs in user mode BEFORE
                    any pmxdrv/probe path: loads no driver, maps no BAR0, performs NO BAR0/fuse
@@ -10132,7 +10144,13 @@ WHAT IT DOES:
          static DSDT _CRS template hint (no AML eval), ReBAR ceiling via the shared reswin
          planner, and per-card PLATFORM-REBAR advice (usable FB probe, needs/can_rebar,
          in-place/move/expand + rebar_realloc hint, recommend_auto, manual `rebar = s/a`)
-  4. unlock verdict: FEAT SS0/SS1 == 0x88888888/0x8 => UNLOCKED (field-proven to persist in
+  4. one-shot pipeline check (default, read-only; old --pipeline-check flag removed): Turing
+     prints PASS/FAIL for FEAT SS unlock, all 8 PLM gates (Gen3 + FLOORSWEEP + 3 PMGR),
+     reverse TPC fuse shadow (EN_SW_OVERRIDE=1), die layout and the GPC x TPC block matrix
+     (OFF/DEF separated). Ampere/Ada (30/40 series) prints FEAT SS state, fuse controller/
+     PLM reads, die layout from PMC_BOOT_0, the GPC x TPC matrix and an experimentability
+     summary. Both print the live ReBAR BAR1 aperture via ECAM; writes nothing.
+  5. unlock verdict: FEAT SS0/SS1 == 0x88888888/0x8 => UNLOCKED (field-proven to persist in
      Windows on the Turing relock chain)
 
 FAMILIES: maxwell..rubin recognized (incl. the GA10x 0xb7xx00a1 BOOT_0 quirk); FEAT verdict
@@ -10504,14 +10522,12 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             continue;
         }
 
-        if let Some(expected) = pipeline_check {
-            match fam_name {
-                "turing" => print_turing_pipeline_check(&rd, drv.as_ref(), g, expected),
-                "ampere" | "ada" => {
-                    print_ampada_pipeline_check(&rd, drv.as_ref(), g, expected)
-                }
-                _ => {}
-            }
+        // Default output: the one-shot pipeline check is no longer an opt-in
+        // flag (--pipeline-check removed). No SM target assertion by default.
+        match fam_name {
+            "turing" => print_turing_pipeline_check(&rd, drv.as_ref(), g, None),
+            "ampere" | "ada" => print_ampada_pipeline_check(&rd, drv.as_ref(), g, None),
+            _ => {}
         }
 
         if regs.is_empty() {
