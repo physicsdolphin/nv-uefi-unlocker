@@ -198,5 +198,111 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertIn("23/24 TPC active = 46/48 SM", text)
 
 
+class TuringTpcScanTests(unittest.TestCase):
+    """TU102 T10 evidence card: 28/36 TPC stock (GPC0 whole-off, DEF at
+    GPC1.TPC4 + GPC5.TPC1), 30/36 with the two DEF TPCs enabled."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+        regs = {
+            0x0000_0000: 0x1620_00A1,  # TU102
+            0x0002_1040: 1,            # EN_SW_OVERRIDE
+            0x0002_1C1C: 0x01,         # STAT_GPC: GPC0 whole disabled
+            0x0002_2470: 0x0000_1234,  # PTOP_FS_STATUS
+        }
+        status = [0x3F, 0x10, 0, 0, 0, 0x02]
+        defective = [0x01, 0x10, 0, 0, 0, 0x02]
+        for gpc in range(6):
+            regs[0x0002_1C38 + 4 * gpc] = status[gpc]
+            regs[0x0002_1760 + 4 * gpc] = 0 if gpc == 0 else status[gpc]
+            regs[0x0002_1838 + 4 * gpc] = 0
+            regs[cls.mod.TURING_TPC_DEFECTIVE[gpc]] = defective[gpc]
+            regs[cls.mod.TURING_TPC_DISABLE_CP[gpc]] = defective[gpc]
+        cls.regs = regs
+
+    def test_read_tpc_scan_tu102_stock_matrix(self):
+        scan = self.mod.read_tpc_scan(FakeBar(self.regs))
+        self.assertTrue(scan["is_turing"])
+        self.assertEqual(scan["name"], "TU102")
+        self.assertEqual(scan["full_tpcs"], 36)
+        self.assertEqual(scan["full_sms"], 72)
+        m = scan["matrix"]
+        self.assertEqual(m["active_tpcs"], 28)
+        self.assertEqual(m["active_sms"], 56)
+        self.assertEqual(m["defect_tpcs"], 3)
+        self.assertEqual(m["gpc_disabled_tpcs"], 5)
+        self.assertEqual(m["disable_off_tpcs"], 0)
+        self.assertEqual(scan["en_sw_override"], 1)
+        self.assertEqual(scan["ptop_fs_status"], 0x1234)
+        self.assertTrue(scan["masks_consistent"])
+        self.assertTrue(scan["reverse_shadow"])
+        self.assertTrue(scan["tpc_consistent"])
+        gpc0 = next(l for l in m["lines"] if l.startswith("  GPC0"))
+        self.assertIn("GPC disabled", gpc0)
+        self.assertEqual(gpc0.count("[DEF]"), 1)
+        self.assertEqual(gpc0.count("[OFF]"), 5)
+
+    def test_dump_tpc_tu102_ssdiag_table_and_reverse_shadow(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.mod.dump_tpc(FakeBar(self.regs))
+        text = out.getvalue()
+        self.assertIn("TPC die: TU102", text)
+        self.assertIn("GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP",
+                      text)
+        self.assertIn("GPC1   0x00000010", text)
+        self.assertIn("STAT_GPC=0x00000001", text)
+        self.assertIn("PTOP_FS_STATUS(0x022470)=0x00001234", text)
+        self.assertIn("[PASS] TPC reverse shadow: active_tpcs=28 active_sms=56 "
+                      "(EN_SW_OVERRIDE=0x00000001; TU102 full-die baseline 72 SM)", text)
+        self.assertIn("total: 28/36 TPC active = 56/72 SM", text)
+        self.assertIn("cuts: 0 active-disable OFF, 3 protected defect DEF, "
+                      "5 TPC in GPC-disabled rows", text)
+
+    def test_report_turing_invokes_tpc_matrix(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.mod.report(FakeBar(self.regs))
+        text = out.getvalue()
+        self.assertIn("--- turing one-shot pipeline check (read-only) ---", text)
+        self.assertIn("TPC die: TU102", text)
+        self.assertIn("total: 28/36 TPC active = 56/72 SM", text)
+        self.assertIn("PTOP_FS_STATUS(0x022470)=0x00001234", text)
+
+    def test_report_section_order_matches_windows_ssdiag(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.mod.report(FakeBar(self.regs))
+        text = out.getvalue()
+        headings = [
+            "  --- core/debug block ---",
+            "  --- FEAT cluster (all mapped families, cross-visibility) ---",
+            "  --- family-specific lines (safe reads; badf on the wrong die is expected) ---",
+            "  --- pcie/gen2 probe (field round 3 union: cmp50hx patch04 + cmpunlocker 0007 + bar1 + L2) ---",
+            "  --- ampere/ada FEAT sweep (M1 cluster) ---",
+            "  --- PLM survey (cmp170hx 26-register union) ---",
+            "  --- ga100 vfi dictionary (kate-land/ga100vfi; read-only, cross-die probe) ---",
+            "  --- i237 disassembly round (595.44.15-sourced; read-only) ---",
+            "  --- ga100-ff-tools cross round (kprinssu map; read-only) ---",
+            "  --- turing fuse bank (ga100 dictionary at -0x7FF000; #13 / cold-values TU104) ---",
+            "  --- turing mirror probe (0x820xxx vs -0x800000 vs -0x7FF000; open-questions #13) ---",
+            "  --- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---",
+            "  --- turing one-shot pipeline check (read-only) ---",
+            "  VERDICT:",
+            "  CANARY:",
+        ]
+        positions = [text.find(h) for h in headings]
+        for h, pos in zip(headings, positions):
+            self.assertGreaterEqual(pos, 0, f"missing section head: {h}")
+        self.assertEqual(positions, sorted(positions),
+                         "report section order must match Windows ssdiag")
+
+    def test_hx32_source_has_no_literal_esc_control_bytes(self):
+        raw = TOOL_PATH.read_bytes()
+        self.assertNotIn(b"\x1b", raw,
+                         "hx32/paint must use portable \\x1b escapes, not raw ESC bytes")
+
+
 if __name__ == "__main__":
     unittest.main()

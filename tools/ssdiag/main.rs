@@ -2709,7 +2709,7 @@ fn off_h(off: u32) -> String {
 fn red_hex(v: u32) -> String {
     if COLOR_ON.load(std::sync::atomic::Ordering::Relaxed) {
         // bright red over the whole 10-char cell (0x + digits)
-        format!("[91m0x{v:08x}[0m")
+        format!("\x1b[91m0x{v:08x}\x1b[0m")
     } else {
         format!("{v:#010x}") // plain: the badf value itself is the marker
     }

@@ -119,7 +119,9 @@ Usage:
   sudo python3 diag-unlock.py --bdf 0000:01:00.0
   sudo python3 diag-unlock.py --reapply       # SS0=0x88888888 SS1=0x8 when open
   sudo python3 diag-unlock.py --force-diag    # IO_STRICT_DEVMEM boxes: auto
-                                              # unbind/re-bind around the run
+                                              # stop services, unbind/re-bind
+  sudo ./tools/enable-iomem-relaxed.sh        # persistent: add iomem=relaxed
+                                              # to the bootloader, then reboot
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 \
        --target-offset 0x409664 --value 0x88888888 --target-offset 0x40966c --value 0x8
   sudo python3 diag-unlock.py --read-offset 0x820c3c          # arbitrary read
@@ -131,13 +133,17 @@ Usage:
 """
 
 import argparse
+import atexit
 import hashlib
 import json
 import mmap
 import os
 import platform
+import shutil
+import signal
 import subprocess
 import sys
+import time
 
 SS0_UNLOCK = 0x8888_8888
 SS1_UNLOCK = 0x8
@@ -187,7 +193,7 @@ def cyan(text):
 def hx32(v):
     if not _COLOR_ON:
         return f"{v:#010x}"
-    return f"[33m0x[36m{v:08x}[0m"
+    return f"\x1b[33m0x\x1b[36m{v:08x}\x1b[0m"
 
 
 def inv_line(line):
@@ -370,6 +376,19 @@ AMPADA_TPC_DISABLE_CP = [
     0x0082_0230, 0x0082_0504, 0x0082_05F4, 0x0082_05A0,
     0x0082_04C4, 0x0082_04CC, 0x0082_0B8C, 0x0082_0B88,
 ]
+# Turing per-GPC TPC defect words and CP shadows (the -0x7FF000 bank;
+# calibrated on TU106 and mirrored from ssdiag's Turing tables).
+TURING_TPC_DEFECTIVE = [
+    0x0002_15C8, 0x0002_1508, 0x0002_150C,
+    0x0002_1514, 0x0002_1564, 0x0002_15AC,
+]
+TURING_TPC_DISABLE_CP = [
+    0x0002_1230, 0x0002_1504, 0x0002_15F4,
+    0x0002_15A0, 0x0002_14C4, 0x0002_14CC,
+]
+TURING_EN_SW_OVERRIDE = 0x0002_1040
+AMPADA_EN_SW_OVERRIDE = 0x0082_0040
+PTOP_FS_STATUS = 0x0002_2470
 PLM_SURVEY = [
     0x0082_00D0, 0x0082_00D4, 0x0082_00D8, 0x0082_00DC, 0x0082_00E0, 0x0082_00E4,
     0x0082_00E8, 0x0082_00EC, 0x0082_00F0, 0x0082_00F4, 0x0082_00FC,
@@ -1363,6 +1382,276 @@ def inventory():
 # run, re-bound automatically at exit (strict-DEVMEM boxes; #246).
 _FORCE_DIAG_UNBOUND = []
 
+# Active service units that hold /dev/nvidia* fds or NVML handles are the
+# classic reason an unbind blocks forever (usage count never reaches zero).
+# Ported from NVOC's auto-optimizer/test/linux_oc_recover.sh
+# (quiesce_persistenced / quiesce_nv_hostengine / quiesce_display_manager),
+# extended to the other standard NVIDIA daemons that can pin the driver.
+_FORCE_DIAG_SERVICE_UNITS = (
+    "nvidia-persistenced",
+    "nv-hostengine",
+    "nvidia-fabricmanager",
+    "nvidia-dcgm",
+    "nvidia-dcgm-exporter",
+    "nvidia-mps",
+    "nvidia-imex",
+    "nvidia-powerd",
+)
+_FORCE_DIAG_SERVICE_TIMEOUT = 15  # NVOC TIMEOUT_SYSFS parity
+# NVOC linux_oc_recover.sh defaults: kill /dev/nvidiaN holder processes
+# (SIGKILL) and stop GPU Docker containers before the unbind. Opt out with
+# --no-kill-holders: holders are then reported and the unbind is refused.
+_FORCE_DIAG_KILL_HOLDERS = True
+_FORCE_DIAG_KILL_WAIT = 3.0  # nvoc's sleep 3 after fuser -k -KILL
+_FORCE_DIAG_KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _systemctl_found():
+    return shutil.which("systemctl") is not None
+
+
+def _systemctl_quiet(*args, timeout=_FORCE_DIAG_SERVICE_TIMEOUT):
+    """Run systemctl quiet; returns (rc, timed_out); rc None if it could not run."""
+    try:
+        r = subprocess.run(
+            ["systemctl", *args],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+        return r.returncode, False
+    except subprocess.TimeoutExpired:
+        return None, True
+    except OSError:
+        return None, False
+
+
+def _unit_active(unit):
+    rc, timed_out = _systemctl_quiet("is-active", "--quiet", unit)
+    if timed_out:
+        return True  # fail closed: an unresponsive systemd is not proof of "stopped"
+    return rc == 0
+
+
+def _proc_ancestors():
+    """PIDs of our parent chain (excluding self and init)."""
+    out = []
+    try:
+        pid = os.getppid()
+    except OSError:
+        return out
+    for _ in range(16):
+        if pid <= 1:
+            break
+        out.append(pid)
+        ppid = None
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                for line in f:
+                    if line.startswith("PPid:"):
+                        ppid = int(line.split()[1])
+                        break
+        except (OSError, ValueError):
+            break
+        if ppid is None:
+            break
+        pid = ppid
+    return out
+
+
+def _docker_cmd(*args, timeout=10):
+    try:
+        return subprocess.run(
+            ["docker", *args], capture_output=True, text=True, timeout=timeout
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _docker_gpu_containers():
+    """Running Docker containers with nvidia device requests (nvoc parity)."""
+    if shutil.which("docker") is None:
+        return []
+    r = _docker_cmd("ps", "-q")
+    if r is None or r.returncode != 0:
+        return []
+    found = []
+    for cid in r.stdout.split():
+        r2 = _docker_cmd(
+            "inspect", "-f",
+            "{{json .HostConfig.DeviceRequests}} {{json .HostConfig.Devices}}", cid,
+        )
+        if r2 is None or r2.returncode != 0 or "nvidia" not in r2.stdout.lower():
+            continue
+        r3 = _docker_cmd("inspect", "-f", "{{.Name}}", cid)
+        name = r3.stdout.strip() if r3 is not None and r3.returncode == 0 else ""
+        found.append((cid, name or cid[:12]))
+    return found
+
+
+def _docker_running(cid):
+    r = _docker_cmd("inspect", "-f", "{{.State.Running}}", cid)
+    return r is not None and r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def _docker_stop(cid, name):
+    print(f"  force-diag: stopping GPU container {cid[:12]} {name}")
+    r = _docker_cmd("stop", "-t", "10", cid, timeout=30)
+    if r is None or r.returncode != 0:
+        print(f"  force-diag: WARNING: docker stop {cid[:12]} failed/timed out")
+        return False
+    return True
+
+
+def _docker_start(cid, name):
+    if _docker_running(cid):
+        return True
+    print(f"  force-diag: restarting GPU container {cid[:12]} {name}")
+    r = _docker_cmd("start", cid, timeout=30)
+    if r is None or r.returncode != 0:
+        print(f"  force-diag: WARNING: docker start {cid[:12]} failed - start it manually")
+        return False
+    return True
+
+
+class _ForceDiagServices:
+    """Stop related services/containers before an unbind; restore at exit."""
+
+    def __init__(self):
+        self.stopped = []
+        self.stopped_containers = []
+        self._done = False
+
+    def quiesce(self):
+        if self._done:
+            return
+        if not _systemctl_found():
+            print("  force-diag: systemctl unavailable - no related services stopped")
+        else:
+            active = [u for u in _FORCE_DIAG_SERVICE_UNITS if _unit_active(u)]
+            if _unit_active("display-manager"):
+                print("  force-diag: display-manager is active (graphical console session "
+                      "dies; restarted after diag)")
+                active.append("display-manager")
+            if not active:
+                print("  force-diag: no active related NVIDIA services to stop")
+            else:
+                print("  force-diag: stopping related services before unbind: "
+                      + ", ".join(active))
+                failed = []
+                for unit in active:
+                    if self._stop_unit(unit):
+                        self.stopped.append(unit)
+                    else:
+                        failed.append(unit)
+                if failed:
+                    restored = self.restore()
+                    msg = ("cannot stop related service(s) before unbind: "
+                           + ", ".join(failed)
+                           + " - refusing to risk a hanging unbind")
+                    if not restored:
+                        msg += " (some already-stopped services also failed to restart)"
+                    raise RuntimeError(msg)
+        if _FORCE_DIAG_KILL_HOLDERS:
+            containers = _docker_gpu_containers()
+            if containers:
+                print("  force-diag: stopping GPU Docker containers: "
+                      + ", ".join(f"{cid[:12]} {name}" for cid, name in containers))
+                for cid, name in containers:
+                    if _docker_stop(cid, name):
+                        self.stopped_containers.append((cid, name))
+        self._done = True
+
+    def _stop_unit(self, unit):
+        print(f"  force-diag: stopping {unit} (restarted after diag)")
+        rc, timed_out = _systemctl_quiet("stop", unit)
+        if timed_out:
+            print(f"  force-diag: WARNING: systemctl stop {unit} timed out after "
+                  f"{_FORCE_DIAG_SERVICE_TIMEOUT}s")
+        elif rc is None:
+            print(f"  force-diag: WARNING: systemctl stop {unit} could not run")
+            return False
+        elif rc != 0:
+            print(f"  force-diag: WARNING: systemctl stop {unit} returned {rc}")
+        if _unit_active(unit):
+            print(f"  force-diag: WARNING: {unit} is still active after stop")
+            return False
+        return True
+
+    def restore(self):
+        ok = True
+        for unit in reversed(self.stopped):
+            if _unit_active(unit):
+                continue
+            print(f"  force-diag: restarting {unit}")
+            rc, timed_out = _systemctl_quiet("start", unit)
+            if timed_out:
+                print(f"  force-diag: WARNING: systemctl start {unit} timed out after "
+                      f"{_FORCE_DIAG_SERVICE_TIMEOUT}s")
+                ok = False
+            elif rc is None:
+                print(f"  force-diag: WARNING: systemctl start {unit} could not run")
+                ok = False
+            elif rc != 0:
+                print(f"  force-diag: WARNING: could not restart {unit} "
+                      f"(systemctl returned {rc}); start it manually")
+                ok = False
+        self.stopped = []
+        for cid, name in self.stopped_containers:
+            if not _docker_start(cid, name):
+                ok = False
+        self.stopped_containers = []
+        self._done = False
+        return ok
+
+    def verify_clean(self):
+        """Re-check that every related service/container is stopped before unbind."""
+        ok = True
+        if _systemctl_found():
+            units = list(dict.fromkeys(_FORCE_DIAG_SERVICE_UNITS
+                                       + tuple(self.stopped)
+                                       + ("display-manager",)))
+            for unit in units:
+                if not _unit_active(unit):
+                    continue
+                print(f"  force-diag: WARNING: {unit} is active again before unbind "
+                      "- stopping it again")
+                if self._stop_unit(unit):
+                    if unit not in self.stopped:
+                        self.stopped.append(unit)
+                else:
+                    ok = False
+        if _FORCE_DIAG_KILL_HOLDERS:
+            for cid, name in _docker_gpu_containers():
+                print(f"  force-diag: WARNING: GPU container {cid[:12]} {name} is "
+                      "running again before unbind - stopping it again")
+                if _docker_stop(cid, name):
+                    if (cid, name) not in self.stopped_containers:
+                        self.stopped_containers.append((cid, name))
+                else:
+                    ok = False
+        return ok
+
+
+_FORCE_DIAG_SERVICES = _ForceDiagServices()
+
+
+def _force_diag_cleanup():
+    """Re-bind unbound drivers, then restart only the services we stopped."""
+    rc = 0
+    while _FORCE_DIAG_UNBOUND:
+        devpath, drv = _FORCE_DIAG_UNBOUND.pop()
+        print(f"  force-diag: re-binding {drv} to {os.path.basename(devpath)}")
+        try:
+            _driver_io(drv, "bind", devpath)
+        except OSError as e:
+            print(f"  force-diag WARNING: re-bind failed ({e}) - bind manually via "
+                  f"/sys/bus/pci/drivers/{drv}/bind", file=sys.stderr)
+            rc = 1
+    if not _FORCE_DIAG_SERVICES.restore():
+        rc = 1
+    return rc
+
 
 def _bound_driver_name(devpath):
     try:
@@ -1374,6 +1663,164 @@ def _bound_driver_name(devpath):
 def _driver_io(name, action, devpath):
     with open(os.path.join("/sys/bus/pci/drivers", name, action), "w") as f:
         f.write(os.path.basename(devpath))
+
+
+def _nvidia_device_nodes(devpath):
+    """Return (holder nodes for this GPU, resolved minor or None).
+
+    The driver's unbind path waits for this GPU's usage_count to reach zero
+    (nv_pci_remove_helper + os_delay(500) in open-gpu-kernel-modules). That
+    counter is incremented by opens of /dev/nvidiaN. Resolve the minor from
+    /proc/driver/nvidia/gpus/<bdf>/information like NVOC's recover script; if
+    it cannot be resolved, fall back to every /dev/nvidia* node (NVOC's
+    `fuser -k -KILL /dev/nvidia*` fallback).
+    """
+    bdf = os.path.basename(os.path.realpath(devpath))
+    minor = None
+    info = f"/proc/driver/nvidia/gpus/{bdf}/information"
+    try:
+        with open(info) as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith("Device Minor:") or s.startswith("Minor:"):
+                    minor = s.split()[-1]
+                    break
+    except OSError:
+        pass
+    if minor is not None:
+        node = f"/dev/nvidia{minor}"
+        return ([node] if os.path.exists(node) else []), minor
+    nodes = []
+    try:
+        for name in sorted(os.listdir("/dev")):
+            p = os.path.join("/dev", name)
+            if name.startswith("nvidia") and os.path.exists(p) and not os.path.isdir(p):
+                nodes.append(p)
+    except OSError:
+        pass
+    return nodes, None
+
+
+def _pid_cmdline(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            parts = [p.decode("utf-8", "replace") for p in f.read().split(b"\0") if p]
+        if parts:
+            return " ".join(parts)[:160]
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return "?"
+
+
+def _force_diag_holders(devpath):
+    """Return sorted [(pid, [nodes...]), ...] holding this GPU's nodes open."""
+    nodes, minor = _nvidia_device_nodes(devpath)
+    if not nodes:
+        return [], minor
+    targets = set(nodes)
+    holders = {}
+    me = os.getpid()
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return [], minor
+    for pid_s in pids:
+        pid = int(pid_s)
+        if pid == me:
+            continue
+        fddir = f"/proc/{pid}/fd"
+        try:
+            fds = os.listdir(fddir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fddir, fd))
+            except OSError:
+                continue
+            if target in targets:
+                holders.setdefault(pid, set()).add(target)
+    return sorted((pid, sorted(ns)) for pid, ns in holders.items()), minor
+
+
+def _force_diag_kill_holders(devpath):
+    """Port of NVOC linux_oc_recover.sh's kill-holders gate.
+
+    SIGKILL holders of this GPU's /dev/nvidiaN node (other GPUs untouched;
+    /dev/nvidia* fallback when the minor is unresolvable), wait 3 s, then
+    re-check. Survivors (D-state clients / our own ancestors) abort the
+    unbind instead of spinning in nv_pci_remove()'s usage_count wait.
+    """
+    holders, minor = _force_diag_holders(devpath)
+    if not holders:
+        return
+    node_desc = f"/dev/nvidia{minor}" if minor is not None else "/dev/nvidia*"
+    print(f"  force-diag: {len(holders)} process(es) hold {node_desc} open:")
+    for pid, nodes in holders[:16]:
+        print(f"    pid {pid} [{', '.join(nodes)}]: {_pid_cmdline(pid)}")
+    if len(holders) > 16:
+        print(f"    ... and {len(holders) - 16} more")
+    if not _FORCE_DIAG_KILL_HOLDERS:
+        raise RuntimeError(
+            "--no-kill-holders: refusing unbind while GPU holder process(es) remain "
+            "(writing driver/unbind would block in nv_pci_remove()'s usage_count "
+            "wait); close them or rerun without --no-kill-holders"
+        )
+    protected = set(_proc_ancestors()) | {os.getpid()}
+    killed = 0
+    skipped = []
+    for pid, nodes in holders:
+        if pid <= 1 or pid in protected:
+            skipped.append(pid)
+            continue
+        try:
+            os.kill(pid, _FORCE_DIAG_KILL_SIGNAL)
+            killed += 1
+        except ProcessLookupError:
+            pass
+        except OSError as e:
+            print(f"  force-diag: WARNING: SIGKILL pid {pid} failed: {e}")
+            skipped.append(pid)
+    print(f"  force-diag: sent SIGKILL to {killed} GPU holder process(es) "
+          f"(nvoc kill-holders policy); waiting {_FORCE_DIAG_KILL_WAIT:g}s...")
+    if skipped:
+        print("  force-diag: WARNING: protected/unkillable pid(s): "
+              + ", ".join(map(str, skipped)))
+    if _FORCE_DIAG_KILL_WAIT > 0:
+        time.sleep(_FORCE_DIAG_KILL_WAIT)
+    survivors, _ = _force_diag_holders(devpath)
+    if survivors:
+        for pid, nodes in survivors[:16]:
+            print(f"    survivor pid {pid} [{', '.join(nodes)}]: {_pid_cmdline(pid)}")
+        if len(survivors) > 16:
+            print(f"    ... and {len(survivors) - 16} more")
+        raise RuntimeError(
+            "GPU holder process(es) survived SIGKILL (D-state or protected) - "
+            "refusing unbind; release them manually or reboot (never SIGKILL a "
+            "blocked unbind itself: it turns the kernel sleep into a CPU spin)"
+        )
+
+
+def _force_diag_prepare_unbind(devpath):
+    """Both gates must be clean immediately before writing driver/unbind:
+    all related services/GPU containers stopped AND no /dev/nvidiaN holders."""
+    for attempt in range(3):
+        _FORCE_DIAG_SERVICES.quiesce()
+        _force_diag_kill_holders(devpath)
+        clean = _FORCE_DIAG_SERVICES.verify_clean()
+        holders, minor = _force_diag_holders(devpath)
+        if clean and not holders:
+            return
+        if holders:
+            node_desc = f"/dev/nvidia{minor}" if minor is not None else "/dev/nvidia*"
+            print(f"  force-diag: WARNING: {len(holders)} GPU holder(s) reappeared on "
+                  f"{node_desc} after cleanup")
+        print(f"  force-diag: cleanup pass {attempt + 1} incomplete - retrying before unbind")
+    raise RuntimeError(
+        "could not reach a clean unbind state after 3 cleanup passes "
+        "(holders/services still active) - refusing unbind"
+    )
 
 
 class Bar0:
@@ -1400,9 +1847,11 @@ class Bar0:
                 raise RuntimeError(
                     "mmap(resource0) EINVAL - this kernel maps driver-claimed BARs "
                     "exclusively (CONFIG_IO_STRICT_DEVMEM=y, Arch/Manjaro-style "
-                    "configs): boot with iomem=relaxed, or re-run with --force-diag "
-                    "(auto unbind/re-bind; read the risk note in --help first), or "
-                    "check zgrep IO_STRICT_DEVMEM /boot/config-$(uname -r)"
+                    "configs): run tools/enable-iomem-relaxed.sh (adds iomem=relaxed "
+                    "to the bootloader; reboot required), or re-run with --force-diag "
+                    "(auto stop services + unbind/re-bind; read the risk note in "
+                    "--help first), or check zgrep IO_STRICT_DEVMEM "
+                    "/boot/config-$(uname -r)"
                 ) from e
             drv = _bound_driver_name(devpath)
             if not drv:
@@ -1410,9 +1859,13 @@ class Bar0:
                     "mmap(resource0) EINVAL with nothing bound - not the strict-DEVMEM "
                     "claim; check the device state"
                 ) from e
+            if drv == "nvidia":
+                _force_diag_prepare_unbind(devpath)
             print(f"  force-diag: unbinding {drv} from {os.path.basename(devpath)} "
                   "(auto-restore at exit; known risk: driver unbind can hang - "
-                  "recovery = hard reset)")
+                  "recovery = hard reset; do NOT SIGKILL a blocked unbind - a pending "
+                  "signal turns the driver's TASK_INTERRUPTIBLE sleep loop into a "
+                  "100% single-core spin)")
             _driver_io(drv, "unbind", devpath)
             self.bound_driver = drv
             f = open(os.path.join(devpath, "resource0"), "r+b", 0)
@@ -1675,15 +2128,15 @@ def read_tpc_scan(bar):
         stat_gpc_reg = 0x0002_1C1C
         gpc_dis_reg = TURING_OPT_GPC_DISABLE
         gpc_def_reg = TURING_OPT_GPC_DEFECTIVE
-        def_addrs = [0x0002_15C8, 0x0002_1508, 0x0002_150C,
-                     0x0002_1514, 0x0002_1564, 0x0002_15AC]
-        cp_addrs = [0x0002_1230, 0x0002_1504, 0x0002_15F4,
-                    0x0002_15A0, 0x0002_14C4, 0x0002_14CC]
+        def_addrs = TURING_TPC_DEFECTIVE
+        cp_addrs = TURING_TPC_DISABLE_CP
+        en_sw_addr = TURING_EN_SW_OVERRIDE
     else:
         status_base, opt_base, ctrl_base = TPC_STATUS_BASE, GA100_TPC_DISABLE_BASE, TPC_CTRL_BASE
         stat_gpc_reg, gpc_dis_reg, gpc_def_reg = 0x0082_0C1C, OPT_GPC_DISABLE, OPT_GPC_DEFECTIVE
         def_addrs = AMPADA_TPC_DEFECTIVE
         cp_addrs = AMPADA_TPC_DISABLE_CP
+        en_sw_addr = AMPADA_EN_SW_OVERRIDE
     status, opt, ctrl, defective, disable_cp = [], [], [], [], []
     for gpc in range(len(widths)):
         off = 4 * gpc
@@ -1704,6 +2157,24 @@ def read_tpc_scan(bar):
     matrix = build_tpc_matrix_named(name, widths, status, defective,
                                     disable_cp, stat_gpc)
     full_tpcs = sum(widths)
+    full_sms = full_tpcs * 2
+    en_sw = bar.rd(en_sw_addr)
+    ptop_fs = bar.rd(PTOP_FS_STATUS)
+    # Turing one-shot pipeline-check parity: STATUS must equal OPT|CTRL on
+    # every GPC that is not whole-GPC disabled, and EN_SW_OVERRIDE must be 1.
+    st_bad = any(_tpc_unreadable(v) for v in status)
+    masks_consistent = (not st_bad and not stat_gpc_bad
+                        and len(opt) == len(widths) and len(ctrl) == len(widths)
+                        and all(
+                            ((stat_gpc >> gpc) & 1) != 0
+                            or (status[gpc] & ((1 << widths[gpc]) - 1))
+                            == ((opt[gpc] | ctrl[gpc]) & ((1 << widths[gpc]) - 1))
+                            for gpc in range(len(widths))))
+    active_sms = matrix["active_sms"]
+    reverse_shadow = 0 < active_sms < full_sms
+    tpc_consistent = (masks_consistent and en_sw == 1
+                      and active_sms >= 6 and active_sms % 2 == 0
+                      and (die_id != 0x166 or reverse_shadow))
     bank_a = [] if is_turing else [bar.rd(TPC_BANK_A + 4 * g) for g in range(TPC_MAX_GPC)]
     bank_b = [] if is_turing else [bar.rd(TPC_BANK_B + 4 * g) for g in range(TPC_MAX_GPC)]
     return {
@@ -1723,9 +2194,14 @@ def read_tpc_scan(bar):
         "stat_gpc_bad": stat_gpc_bad,
         "opt_gpc_disable": bar.rd(gpc_dis_reg),
         "opt_gpc_defective": bar.rd(gpc_def_reg),
+        "en_sw_override": en_sw,
+        "ptop_fs_status": ptop_fs,
+        "masks_consistent": masks_consistent,
+        "reverse_shadow": reverse_shadow,
+        "tpc_consistent": tpc_consistent,
         "matrix": matrix,
         "full_tpcs": full_tpcs,
-        "full_sms": full_tpcs * 2,
+        "full_sms": full_sms,
         "bank_a": bank_a,
         "bank_b": bank_b,
     }
@@ -1738,15 +2214,31 @@ def print_tpc_scan(scan, print_raw_banks=True):
           f"{scan['full_tpcs']} TPC / {scan['full_sms']} SM full die)")
     if scan["layout_note"]:
         print(f"  note: {scan['layout_note']}")
-    hx_list = lambda vals: ", ".join(hx32(v) for v in vals)
-    print(f"      STATUS=[{hx_list(scan['status'])}] OPT=[{hx_list(scan['opt'])}] "
-          f"CTRL=[{hx_list(scan['ctrl'])}] STAT_GPC={hx32(scan['stat_gpc_raw'])}"
-          f"{' [unreadable]' if scan['stat_gpc_bad'] else ''}")
-    unmapped = ""
+    matrix = scan["matrix"]
+    if scan["is_turing"]:
+        ok = "PASS" if scan["tpc_consistent"] else "FAIL"
+        print(f"  [{ok}] TPC reverse shadow: active_tpcs={matrix['active_tpcs']} "
+              f"active_sms={matrix['active_sms']} "
+              f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; "
+              f"{scan['name']} full-die baseline {scan['full_sms']} SM)")
+    print("      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}".format(
+        "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"))
+    for gpc in range(len(widths)):
+        defv = (hx32(scan["defective"][gpc])
+                if gpc < len(scan["defective"]) else "n/a")
+        cpv = (hx32(scan["disable_cp"][gpc])
+               if gpc < len(scan["disable_cp"]) else "n/a")
+        print(f"      {'GPC' + str(gpc):<5}  {hx32(scan['status'][gpc]):<10}  "
+              f"{hx32(scan['opt'][gpc]):<10}  {hx32(scan['ctrl'][gpc]):<10}  "
+              f"{defv:<10}  {cpv:<10}")
     if len(widths) > len(scan["defective"]):
-        unmapped = f"  (GPC{len(scan['defective'])}..{len(widths) - 1} DEF/CP map n/a)"
-    print(f"      DEFECTIVE=[{hx_list(scan['defective'])}] "
-          f"DISABLE_CP=[{hx_list(scan['disable_cp'])}]{unmapped}")
+        print(f"      (GPC{len(scan['defective'])}..{len(widths) - 1} DEF/CP map n/a)")
+    print(f"      STAT_GPC={hx32(scan['stat_gpc_raw'])}"
+          f"{' [unreadable]' if scan['stat_gpc_bad'] else ''}")
+    ptop_bucket = badf_bucket(scan["ptop_fs_status"])
+    ptop_tag = f" [{ptop_bucket}]" if ptop_bucket else ""
+    print(f"      PTOP_FS_STATUS(0x{PTOP_FS_STATUS:06x})="
+          f"{hx32(scan['ptop_fs_status'])}{ptop_tag}")
     print(f"      OPT_GPC_DISABLE={hx32(scan['opt_gpc_disable'])} (bit per GPC)  "
           f"OPT_GPC_DEFECTIVE={hx32(scan['opt_gpc_defective'])} (bit per GPC)")
     if not scan["is_turing"]:
@@ -1759,7 +2251,6 @@ def print_tpc_scan(scan, print_raw_banks=True):
     if scan["die_id"] == 0x192 and len(widths) >= 12:
         print("      note: AD102 OPT_TPC_GPC10/11 raw disable relocated to 0x820BA0/0x820BA4; "
               "GPC8/9 raw disable offsets are not located (0x820780/84 read 0)")
-    matrix = scan["matrix"]
     for line in matrix["lines"]:
         print(line)
     if matrix["bad_gpcs"] > 0:
@@ -1850,7 +2341,7 @@ def rrow(bar, rows, plm_suffix="PLM"):
         note = f" ({decode_plm(v)})" if name.endswith(plm_suffix) else ""
         b = badf_bucket(v)
         tag = f" [{b}]" if b else ""
-        print(f"  {name:<22} = {v:#010x}{note}{tag}")
+        print(f"  {name:<22} = {hx32(v)}{note}{tag}")
 
 
 def _cfg_read(devpath):
@@ -2801,7 +3292,7 @@ def print_topology(bar, boot0, fam):
 
     def ptop_fmt(raw, dec, name):
         if dec is not None:
-            return f"{name}={dec} (raw={raw:#010x})"
+            return f"{name}={dec} (raw={hx32(raw)})"
         return f"{name}=n/a ({_topo_fmt(raw)})"
 
     print(
@@ -2866,8 +3357,8 @@ def print_topology(bar, boot0, fam):
     def fmt_ring(name, off, raw, decoded):
         b = _topo_unreadable_label(raw)
         if b:
-            return f"{name} {off:#010x} = {raw:#010x} [{b}]"
-        return f"{name} {off:#010x} = {raw:#010x} {decoded}"
+            return f"{name} {hx32(off)} = {hx32(raw)} [{b}]"
+        return f"{name} {hx32(off)} = {hx32(raw)} {decoded}"
 
     ring = rep["ring"]
     gpc_dec = f"count={ring['enum_gpc'] & 0x1F}"
@@ -2919,10 +3410,10 @@ def print_topology(bar, boot0, fam):
     ):
         b = _topo_badf_only(raw)
         if b:
-            print(f"    {name:<22} {off:#010x} = {raw:#010x} [{b}]")
+            print(f"    {name:<22} {hx32(off)} = {hx32(raw)} [{b}]")
         else:
             print(
-                f"    {name:<22} {off:#010x} = {raw:#010x} "
+                f"    {name:<22} {hx32(off)} = {hx32(raw)} "
                 f"{decode_ring_plm_fields(raw)} ({decode_plm(raw)})")
 
     print(f"    {fmt_ring('RING_DEBUG', RING_DEBUG, ring['debug'], decode_ring_debug(ring['debug']))}")
@@ -2957,7 +3448,7 @@ def print_topology(bar, boot0, fam):
         for i, v in enumerate(map_words):
             if _topo_readable(v) and v != 0:
                 addr = GPC_RS_MAP_BASE + 4 * i
-                print(f"      GPC_RS_MAP[{i}] {addr:#010x} = {v:#010x} "
+                print(f"      GPC_RS_MAP[{i}] {hx32(addr)} = {hx32(v)} "
                       f"{decode_gpc_rs_map_entry(v)}")
 
     if not rep["gr_units"]:
@@ -3023,15 +3514,210 @@ def print_topology(bar, boot0, fam):
                   "(see notes for skipped checks)")
 
 
+_TURING_PIPELINE_GATES = (
+    ("FEAT_PLM", 0x0040_9650),
+    ("DEBUGCTRL_PLM", 0x0002_10E0),
+    ("XVE_B_PLM", 0x0008_8AB4),
+    ("XP3G_PLM0", 0x0008_E1B0),
+    ("FLOORSWEEP_PLM", 0x0002_10DC),
+    ("PMGR_E5C8_PLM", 0x0000_E5C4),
+    ("PMGR_E2B0_PLM", 0x0000_E2B0),
+    ("PMGR_E2B4_PLM", 0x0000_E2B4),
+)
+
+
+def _print_feat_cluster(bar, fam, blackwell):
+    """Windows ssdiag dump_debug FEAT cluster (both banks, cross-family)."""
+    print("  --- FEAT cluster (all mapped families, cross-visibility) ---")
+    clusters = (
+        ("turing 0x4096xx",
+         (("PLM", 0x0040_9650), ("SS0", 0x0040_9664),
+          ("READOUT", 0x0040_9668), ("SS1", 0x0040_966C))),
+        ("0x823xxx amp/ada/gb",
+         (("PLM", 0x0082_3804), ("SS0", 0x0082_381C),
+          ("SS1", 0x0082_3820), ("READOUT_1", 0x0082_3818))),
+    )
+    for label, rows in clusters:
+        for name, off in rows:
+            v = bar.rd(off)
+            if name == "PLM":
+                note = f" ({decode_plm(v)})"
+            elif name == "SS0":
+                note = f" [{decode_ss(v, 8)}]"
+            elif name == "SS1":
+                note = f" [{decode_ss(v, 1)}]"
+            else:
+                b = badf_bucket(v)
+                if b:
+                    note = f" [{b}]"
+                elif v == 0:
+                    note = " [full speed]"
+                elif blackwell:
+                    note = f" [fields {decode_readout1(v)} - not rates]"
+                else:
+                    note = ""
+            print(f"  {label:<20} {name:<9} {hx32(off)}= {hx32(v)}{note}")
+
+
+def _print_pipeline_rebar(devpath):
+    if not devpath:
+        return
+    cfg = _cfg_read(devpath)
+    if isinstance(cfg, OSError):
+        return
+    ctl = _u32(cfg, 0xBC0) or 0
+    lo = _u32(cfg, 0x14) or 0
+    hi = _u32(cfg, 0x18) or 0
+    base = ((hi & 0xFFFF_FFFF) << 32) | (lo & 0xFFFF_FFF0)
+    cap = _rebar_bar1(cfg)
+    cap_cur, cap_top = (cap[0], cap[1]) if cap else (0, 0)
+    ctl_idx = (ctl >> 8) & 0x1F
+    live = ctl_idx if ctl_idx > 0 else cap_cur
+    ap_mib = (1 << live) if live < 24 else 0
+    ok = base != 0 and ap_mib >= 8192
+    print(f"  [{'PASS' if ok else 'FAIL'}] ReBAR: BAR1 base={base:#x} "
+          f"aperture={ap_mib} MiB live_idx={live} (0xbc0={ctl:#010x} "
+          f"cap_idx={cap_cur}/{cap_top})")
+
+
+def print_turing_pipeline_check(bar, devpath=None):
+    """Windows ssdiag default Turing one-shot pipeline check (read-only)."""
+    print("  --- turing one-shot pipeline check (read-only) ---")
+    plm = bar.rd(0x0040_9650)
+    ss0 = bar.rd(0x0040_9664)
+    ss1 = bar.rd(0x0040_966C)
+    readout = bar.rd(0x0040_9668)
+    ss_ok = plm == 0xFFFF_FFFF and ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
+    print(f"  [{'PASS' if ss_ok else 'FAIL'}] SS: FEAT_PLM={hx32(plm)} "
+          f"SS0={hx32(ss0)} SS1={hx32(ss1)} READOUT={hx32(readout)}")
+    open_n = unread_n = closed_n = 0
+    gate_lines = []
+    for name, off in _TURING_PIPELINE_GATES:
+        v = bar.rd(off)
+        is_open = v == 0xFFFF_FFFF or (
+            (v & 0xFFFF_0000) != 0xBADF_0000 and (v & 0x10) != 0)
+        if is_open:
+            open_n += 1
+            label, bad = "OPEN", False
+        elif badf_bucket(v):
+            unread_n += 1
+            label, bad = f"UNREADABLE:{badf_bucket(v)}", True
+        else:
+            closed_n += 1
+            label, bad = "CLOSED", False
+        state = f"[{label}]"
+        state_s = red(state) if bad or label == "CLOSED" else green(state)
+        gate_lines.append(f"      {name:<14} = {hx32(v)} {state_s}")
+    gates_ok = (closed_n == 0 and open_n + unread_n == len(_TURING_PIPELINE_GATES)
+                and open_n > 0)
+    print(f"  [{'PASS' if gates_ok else 'FAIL'}] PLM gates "
+          f"({open_n}/8 OPEN, {unread_n} UNREADABLE, {closed_n} CLOSED):")
+    for line in gate_lines:
+        print(line)
+    if unread_n > 0:
+        print("      note: UNREADABLE = badf* OS readback poison "
+              "(e.g. 0xbadf1100 UNDECODED), NOT a closed PLM; the EFI handoff "
+              "readback is authoritative for those gates")
+    scan = read_tpc_scan(bar)
+    widths = scan["widths"]
+    matrix = scan["matrix"]
+    print(f"  TPC die: {scan['name']} (PMC_BOOT_0={hx32(scan['boot0'])} "
+          f"die=0x{scan['die_id']:03x}; {layout_desc(widths)} = "
+          f"{scan['full_tpcs']} TPC / {scan['full_sms']} SM full die)")
+    if scan["layout_note"]:
+        print(f"  note: {scan['layout_note']}")
+    print(f"  [{'PASS' if scan['tpc_consistent'] else 'FAIL'}] TPC reverse shadow: "
+          f"active_tpcs={matrix['active_tpcs']} active_sms={matrix['active_sms']} "
+          f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; {scan['name']} "
+          f"full-die baseline {scan['full_sms']} SM)")
+    print("      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}".format(
+        "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"))
+    for gpc in range(len(widths)):
+        defv = (hx32(scan["defective"][gpc])
+                if gpc < len(scan["defective"]) else "n/a")
+        cpv = (hx32(scan["disable_cp"][gpc])
+               if gpc < len(scan["disable_cp"]) else "n/a")
+        print(f"      {'GPC' + str(gpc):<5}  {hx32(scan['status'][gpc])}  "
+              f"{hx32(scan['opt'][gpc])}  {hx32(scan['ctrl'][gpc])}  "
+              f"{defv}  {cpv}")
+    if len(widths) > len(scan["defective"]):
+        print(f"      (GPC{len(scan['defective'])}..{len(widths) - 1} DEF/CP map n/a)")
+    print(f"      STAT_GPC={hx32(scan['stat_gpc_raw'])}"
+          f"{' [unreadable]' if scan['stat_gpc_bad'] else ''}")
+    ptop_bucket = badf_bucket(scan["ptop_fs_status"])
+    ptop_tag = f" [{ptop_bucket}]" if ptop_bucket else ""
+    print(f"      PTOP_FS_STATUS(0x{PTOP_FS_STATUS:06x})="
+          f"{hx32(scan['ptop_fs_status'])}{ptop_tag}")
+    for line in matrix["lines"]:
+        print(line)
+    if matrix["bad_gpcs"] > 0:
+        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
+              "active_tpcs is a lower-bound/partial count")
+    _print_pipeline_rebar(devpath)
+
+
+def print_ampada_pipeline_check(bar, devpath=None):
+    """Windows ssdiag default Ampere/Ada one-shot GPC/TPC check (read-only)."""
+    print("  --- ampere/ada one-shot GPC/TPC check (read-only) ---")
+    plm = bar.rd(0x0082_3804)
+    ss0 = bar.rd(0x0082_381C)
+    ss1 = bar.rd(0x0082_3820)
+    readout = bar.rd(0x0082_3818)
+    ss_ok = plm == 0xFFFF_FFFF and ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
+    print(f"  [{'PASS' if ss_ok else 'FAIL'}] SS: FEAT_PLM={hx32(plm)} "
+          f"SS0={hx32(ss0)} SS1={hx32(ss1)} READOUT_1={hx32(readout)}")
+    print(f"  FUSE state: EN_SW_OVERRIDE(0x820040)={hx32(bar.rd(0x0082_0040))} "
+          f"OPT_FEATURE_FUSES_OVERRIDE_DISABLE(0x8203f0)={hx32(bar.rd(0x0082_03F0))} "
+          f"FUSECTRL={hx32(bar.rd(0x0082_0000))} FUSEADDR={hx32(bar.rd(0x0082_0004))}")
+    wdata = bar.rd(0x0082_00F4)
+    fctrl = bar.rd(0x0082_00F8)
+    fopt = bar.rd(0x0082_00FC)
+    print(f"  FUSE PLM: FUSEWDATA(0x8200f4)={hx32(wdata)} ({decode_plm(wdata)}) "
+          f"FUSECTRL(0x8200f8)={hx32(fctrl)} ({decode_plm(fctrl)}) "
+          f"FUSEOPT/FUSE_SS(0x8200fc)={hx32(fopt)} ({decode_plm(fopt)})")
+    print("  FUSE PLM block 0x8200d0..0x8200f0 (9 OPTB words; per-word guards "
+          "mostly undocumented, raw read-only):")
+    for chunk in range(0, 9, 4):
+        parts = []
+        for i in range(chunk, min(chunk + 4, 9)):
+            off = 0x0082_00D0 + i * 4
+            v = bar.rd(off)
+            parts.append(f"{hx32(off)}={hx32(v)} ({decode_plm(v)})")
+        print("   " + " ".join(parts))
+    print("  --- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---")
+    scan = read_tpc_scan(bar)
+    print_tpc_scan(scan, True)
+    matrix = scan["matrix"]
+    scan_ok = matrix["bad_gpcs"] == 0
+    print(f"  [{'PASS' if scan_ok else 'FAIL'}] TPC scan: active={matrix['active_tpcs']}/"
+          f"{scan['full_tpcs']} TPC = {matrix['active_sms']}/{scan['full_sms']} SM "
+          f"({scan['name']}; {layout_desc(scan['widths'])})")
+    if matrix["bad_gpcs"] > 0:
+        print(f"      note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
+              "totals are partial, rerun before judging")
+    print(f"  experimentability: {matrix['disable_off_tpcs']} OFF candidate(s), "
+          f"{matrix['defect_tpcs']} DEF protected, {matrix['gpc_disabled_tpcs']} TPC "
+          f"in GPC-disabled rows, {matrix['unknown_prot_tpcs']} DEF/CP-unmapped")
+    if matrix["disable_off_tpcs"] > 0:
+        print("      OFF = STATUS-off TPC with no DEF/CP marker -> candidate surface; "
+              "read-only verdict, no write path in scope (DEFECT=0 is not a "
+              "defect-free certificate)")
+    if matrix["unknown_prot_tpcs"] > 0:
+        print("      DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 badf on consumer dies): "
+              "those OFF cells cannot be counted as candidates without a located "
+              "defect/CP word")
+    _print_pipeline_rebar(devpath)
+
+
 def report(bar, tag="", devpath=None):
     boot0 = bar.rd(0x0)
     fam, regs = family_of(boot0)
     if fam is None:
         if boot0 in (0, 0xFFFFFFFF):
             state = "all zeros" if boot0 == 0 else "all ones"
-            print(f"  PMC_BOOT_0={boot0:#010x} [{state}] - device likely D3 / MEM decode off; nothing to diagnose")
+            print(f"  PMC_BOOT_0={hx32(boot0)} [{state}] - device likely D3 / MEM decode off; nothing to diagnose")
         else:
-            print(f"  PMC_BOOT_0={boot0:#010x} - NVIDIA-class unknown die; diagnosis-only pass (FEAT addresses unmapped)")
+            print(f"  PMC_BOOT_0={hx32(boot0)} - NVIDIA-class unknown die; diagnosis-only pass (FEAT addresses unmapped)")
             print_topology(bar, boot0, "unknown")
         return None
     if regs is None:
@@ -3041,27 +3727,21 @@ def report(bar, tag="", devpath=None):
     plm = bar.rd(regs["plm"])
     ss0 = bar.rd(regs["ss0"])
     ss1 = bar.rd(regs["ss1"])
-    print(f"  PMC_BOOT_0={boot0:#010x} family={fam} {tag}")
     blackwell = fam.startswith("blackwell")
-    print(f"  FEAT_PLM  = {plm:#010x} ({decode_plm(plm)})")
-    print(f"  FEAT_SS0  = {ss0:#010x} [{decode_ss(ss0, 8)}]")
-    print(f"  FEAT_SS1  = {ss1:#010x} [{decode_ss(ss1, 1)}]")
-    if "readout" in regs:
-        ro = bar.rd(regs["readout"])
-        note = "PLM-blocked" if (ro & 0xFFFF0000) == 0xBADF0000 else ("full speed" if ro == 0 else "")
-        if blackwell and ro and note != "PLM-blocked":
-            note = f"fields {decode_readout1(ro)} - not rates"
-        print(f"  READOUT_1 = {ro:#010x} {note}")
 
     def rd_tagged(name, off):
         v = bar.rd(off)
         b = badf_bucket(v)
         return v, (f" [{b}]" if b else "")
 
-    print("  --- core/debug block (ssdiag 0.6.4 surface) ---")
+    # --- Windows ssdiag dump_debug order ---------------------------------
+    print("  --- core/debug block ---")
     for name, off in CORE_ROWS:
         v, t = rd_tagged(name, off)
-        print(f"  {name:<22} = {v:#010x}{t}")
+        print(f"  {name:<22} = {hx32(v)}{t}")
+    can = canary_state(bar)
+    print(f"  CANARY_A/B (loader-written)  = {hx32(bar.rd(CANARY_A))}/"
+          f"{hx32(bar.rd(CANARY_B))} -> {can}")
     # PSTRAPS decode (loader sample.rs fields, NvStrapsReBar-verified)
     s0, s1 = bar.rd(0x0010_1000), bar.rd(0x0010_100C)
     bar1_idx = ((s0 >> 14) & 3) + ((s1 >> 20) & 7)
@@ -3080,7 +3760,7 @@ def report(bar, tag="", devpath=None):
 
         def _topo(v):
             b = badf_bucket(v)
-            return f"{v:#010x} [{b}]" if b else str(v)
+            return f"{hx32(v)} [{b}]" if b else str(v)
 
         print("  PTOP topology (0x22430/34/38/3c) "
               f"GPC={_topo(gpc)} TPC/GPC={_topo(tpc)} "
@@ -3089,21 +3769,17 @@ def report(bar, tag="", devpath=None):
             print("    topology: GA102-class (7 GPC x 6 TPC)")
         if _reg_readable(bar.rd(0x0082_0000)):
             lo, hi = bar.rd(0x0082_0344), bar.rd(0x0082_0348)
-            print(f"  PDI (0x820344/48)      = {lo:#010x}/{hi:#010x} -> "
+            print(f"  PDI (0x820344/48)      = {hx32(lo)}/{hx32(hi)} -> "
                   f"{((hi & 0xFFFFFFFF) << 32) | (lo & 0xFFFFFFFF):#018x}")
         ps18 = bar.rd(0x0011_802C)
         b = badf_bucket(ps18)
-        print(f"  FUSEPS18_CTRL          {0x0011_802C:#010x}= {ps18:#010x}"
+        print(f"  FUSEPS18_CTRL          {0x0011_802C:#010x}= {hx32(ps18)}"
               f"{f' [{b}]' if b else ''}")
-    print("  --- privileged (badf at PL0 is the norm, still data) ---")
-    rrow(bar, PRIV_ROWS)
-    print("  --- family-specific / survey (badf on the wrong die is expected) ---")
-    rrow(bar, ADA_ROWS)
-    rrow(bar, AD1X_ROWS)
+    _print_feat_cluster(bar, fam, blackwell)
     if blackwell:
         print("  --- blackwell fuse/aux block (read-only; selectors are fuse mirrors) ---")
         # GB20x TPC CTRL overrides (0x820838+4g, 12 GPCs; ssdiag 0.7.7 parity, discussion #216).
-        tpc_ctrl = " ".join(f"{bar.rd(TPC_CTRL_BASE + 4 * g):#010x}" for g in range(12))
+        tpc_ctrl = " ".join(f"{hx32(bar.rd(TPC_CTRL_BASE + 4 * g))}" for g in range(12))
         print(f"  TPC_CTRL (0x820838+4g, 12 GPCs): {tpc_ctrl}")
         rrow(bar, BLACKWELL_ROWS)
         print(f"  READOUT_1 fields (imla0 fmla16 fmla32 ffma imla1 imla2 imla3 imla4 DP) ="
@@ -3111,57 +3787,35 @@ def report(bar, tag="", devpath=None):
         print("  note: on Blackwell selector 3 measures ~HALF rate, not the Ada 1/8 - trust the raw word")
         print("  note: FUSE_EN_SW_OVERRIDE=0 gates CTRL_OPT floorsweep only; FUSE_FEAT_OVR_DIS=0 leaves the"
               " override path open; FUSE_SS_PLM is NOT the effective gate")
-        # GB20x HAL 67-71 relocated faces (0x820dbc/0x820e34 are GA100-era):
-        # PES/PPC 0x822a78+4g, OFA 0x822a68, per-FBP LTC 0x822900+4f (#237).
-        print("  GB20X faces (HAL 67-71):")
-        print("   PES_STATUS " + " ".join(
-            f"{bar.rd(GB20X_PES_STATUS_BASE + 4 * g):#010x}" for g in range(12)))
-        v = bar.rd(GB20X_OFA_DISABLE)
-        b = badf_bucket(v)
-        print(f"   OFA_DISABLE {v:#010x}" + (f" [{b}]" if b else ""))
-        print("   FBP_LTC    " + " ".join(
-            f"{bar.rd(0x0082_2900 + 4 * f):#010x}" for f in range(8)))
+    print("  --- family-specific lines (safe reads; badf on the wrong die is expected) ---")
+    rrow(bar, ADA_ROWS)
+    rrow(bar, AD1X_ROWS)
+    rrow(bar, ADA_FUSE_ROWS)
     if fam in ("ampere", "ada"):
-        rrow(bar, ADA_FUSE_ROWS)
         dump_tpc(bar)
-        rrow(bar, OPT_FUSE_ROWS)
-        if fam == "ampere":
-            gpc, tpc = bar.rd(0x0002_2430), bar.rd(0x0002_2434)
-            if 1 <= gpc <= 16 and 1 <= tpc <= 32:
-                mask = 0xFFFF_FFFF if tpc == 32 else (1 << tpc) - 1
-                off_tpc = 0
-                readable = True
-                for g in range(gpc):
-                    m = bar.rd(GA100_TPC_STATUS_BASE + g * 4)
-                    if not _reg_readable(m):
-                        readable = False
-                        break
-                    off_tpc += (m & mask).bit_count()
-                if readable:
-                    total_tpc = gpc * tpc
-                    enabled_tpc = max(0, total_tpc - off_tpc)
-                    print("  CAPABILITY (fuse-domain): "
-                          f"SM enabled={enabled_tpc * 2} die-full={total_tpc * 2} "
-                          f"delta={(total_tpc - enabled_tpc) * 2} "
-                          f"[{enabled_tpc} TPC on, {off_tpc} off; STATUS bit set = "
-                          "TPC fused off; SS unlock does not add SMs]")
-        print("  --- GA100-style per-GPC SM banks (badf elsewhere = absent) ---")
-        # Round 6: full OVR region sweep (guard/island/tail). The island IS
-        # the OVR layer of `STATUS = OPT | (RECONF & ~OVR)` (cmpunlocker
-        # #55/#58 wrote 0x820a40+4g to cancel RECONF cuts on GA100, +4 SM).
-        print(f"  GA100_SM_OVR_RGN {GA100_SM_OVR_BASE:#010x}..{GA100_SM_OVR_BASE + 4 * (GA100_SM_OVR_REGION_WORDS - 1):#010x} (island 0x820a40+4g = RECONF-cancel OVR per cmpunlocker#55/#58)")
-        for chunk in range(0, GA100_SM_OVR_REGION_WORDS, 8):
-            start = GA100_SM_OVR_BASE + 4 * chunk
-            zone = "guard" if start < GA100_SM_OVR_ISLAND else ("island" if start < GA100_SM_OVR_ISLAND + 32 * 4 else "tail")
-            cells = " ".join(f"{bar.rd(GA100_SM_OVR_BASE + 4 * i):#010x}"
-                             for i in range(chunk, min(chunk + 8, GA100_SM_OVR_REGION_WORDS)))
-            print(f"    [{zone}] {start:#010x} {cells}")
-        stat = "  ".join(f"{bar.rd(GA100_SM_STATUS_BASE + 4 * g):#010x}" for g in range(GA100_GPCS))
-        print(f"  GA100_SM_STAT {stat}")
-        print("  --- PCIe link block (XVE shadows; consumer dies read stock/benign) ---")
-        rrow(bar, PCIE_LINK_ROWS)
-        print("  --- XP3G fuse-override block (Gen2 capability layer) ---")
-        rrow(bar, XP3G_ROWS)
+    print("  --- pcie/gen2 probe (field round 3 union: cmp50hx patch04 + cmpunlocker 0007 + bar1 + L2) ---")
+    rrow(bar, PCIE_LINK_ROWS)
+    rrow(bar, XP3G_ROWS)
+    rrow(bar, OPT_FUSE_ROWS)
+    # GA100 PR#55 SM banks / OVR region (read-only; every family, badf is data).
+    print(f"  GA100_SM_OVR_RGN {hx32(GA100_SM_OVR_BASE)}..{GA100_SM_OVR_BASE + 4 * (GA100_SM_OVR_REGION_WORDS - 1):#010x} (island 0x820a40+4g = RECONF-cancel OVR per cmpunlocker#55/#58)")
+    for chunk in range(0, GA100_SM_OVR_REGION_WORDS, 8):
+        start = GA100_SM_OVR_BASE + 4 * chunk
+        zone = "guard" if start < GA100_SM_OVR_ISLAND else ("island" if start < GA100_SM_OVR_ISLAND + 32 * 4 else "tail")
+        cells = " ".join(f"{hx32(bar.rd(GA100_SM_OVR_BASE + 4 * i))}"
+                         for i in range(chunk, min(chunk + 8, GA100_SM_OVR_REGION_WORDS)))
+        print(f"    [{zone}] {hx32(start)} {cells}")
+    stat = "  ".join(f"{hx32(bar.rd(GA100_SM_STATUS_BASE + 4 * g))}" for g in range(GA100_GPCS))
+    print(f"  GA100_SM_STAT {stat}")
+    print("  --- ampere/ada FEAT sweep (M1 cluster) ---")
+    for i in range(0, len(AMPADA_SWEEP), 5):
+        row = AMPADA_SWEEP[i:i+5]
+        print("  " + "  ".join(f"{o:#09x}={hx32(bar.rd(o))}" for o in row))
+    print("  --- PLM survey (cmp170hx 26-register union) ---")
+    for i in range(0, len(PLM_SURVEY), 4):
+        row = PLM_SURVEY[i:i+4]
+        print("  " + "  ".join(f"{o:#09x}={hx32(bar.rd(o))}" for o in row))
+    rrow(bar, PRIV_ROWS)
     print("  --- ga100 vfi dictionary (kate-land/ga100vfi; read-only, cross-die probe) ---")
     die_id = (boot0 >> 20) & 0xFFF
     ga100_probe = []
@@ -3181,7 +3835,7 @@ def report(bar, tag="", devpath=None):
                 ga100_probe.append((name, v))
             note = f" ({decode_plm(v)})" if name.endswith("PLM") else ""
             b = badf_bucket(v)
-            tag = f" [{b}]" if b else ""
+            tag_s = f" [{b}]" if b else ""
             # Round 4 label, corrected round 6: bank A is NOT the GPC0
             # disable mask - 4090/4080 read identical 1,0,1,0 despite
             # different GPC0 masks (0x3f vs 0x01), a proven coincidence -
@@ -3192,7 +3846,7 @@ def report(bar, tag="", devpath=None):
                     ada_note = " [Ada bank A: die-constant, NOT GPC0 disable]"
                 elif name in ("TPC_GPC7_DEFECTIVE", "TPC_GPC7_DISABLE_CP"):
                     ada_note = " [GA100-only]"
-            print(f"  {label:<10} {name:<26} = {v:#010x}{note}{tag}{ada_note}")
+            print(f"  {label:<10} {name:<26} = {hx32(v)}{note}{tag_s}{ada_note}")
     if fam == "ampere" and die_id == 0x170:
         _goldilocks_verdict(ga100_probe)
     elif fam == "ampere":
@@ -3210,8 +3864,7 @@ def report(bar, tag="", devpath=None):
             cells = []
             for i in range(chunk, min(chunk + 8, count)):
                 v = bar.rd(base + 4 * i)
-                b = badf_bucket(v)
-                cells.append(f"{v:#010x}")
+                cells.append(f"{hx32(v)}")
             print(f"  {label:<10} [{chunk:>2}] " + " ".join(cells))
     if fam == "ada":
         # AD102 relocation (ad102-fuse-map, issue #328): GPC10/11's raw
@@ -3222,8 +3875,186 @@ def report(bar, tag="", devpath=None):
         # too - the GPC8/9 raw fuses are not located yet). Validated on two
         # external 2689 dies (each carries 0x3F here exactly when its
         # STATUS_OPT_TPC_GPC10/11 shows the cut).
-        cells = " ".join(f"{bar.rd(0x0082_0BA0 + 4 * i):#010x}" for i in range(2))
+        cells = " ".join(f"{hx32(bar.rd(0x0082_0BA0 + 4 * i))}" for i in range(2))
         print(f"  TPC_DIS_ADA [ 0] {cells}  (GPC10/11 raw disable, relocated)")
+    if fam == "ampere":
+        gpc, tpc = bar.rd(0x0002_2430), bar.rd(0x0002_2434)
+        if 1 <= gpc <= 16 and 1 <= tpc <= 32:
+            mask = 0xFFFF_FFFF if tpc == 32 else (1 << tpc) - 1
+            off_tpc = 0
+            readable = True
+            for g in range(gpc):
+                m = bar.rd(GA100_TPC_STATUS_BASE + g * 4)
+                if not _reg_readable(m):
+                    readable = False
+                    break
+                off_tpc += (m & mask).bit_count()
+            if readable:
+                total_tpc = gpc * tpc
+                enabled_tpc = max(0, total_tpc - off_tpc)
+                print("  CAPABILITY (fuse-domain): "
+                      f"SM enabled={enabled_tpc * 2} die-full={total_tpc * 2} "
+                      f"delta={(total_tpc - enabled_tpc) * 2} "
+                      f"[{enabled_tpc} TPC on, {off_tpc} off; STATUS bit set = "
+                      "TPC fused off; SS unlock does not add SMs]")
+    # i237 disassembly round: clock trims, VBIOS override pairs, PLM bits.
+    print("  --- i237 disassembly round (595.44.15-sourced; read-only) ---")
+    print("  CLK_TRIMS (10-bit words: bits[5:0] signed-6 temp, bits[9:6] signed-4 volt)")
+    for t in CLK_VF_SPEEDO_TRIMS:
+        v = bar.rd(t)
+        b = badf_bucket(v)
+        if b:
+            print(f"    {hx32(t)} = {hx32(v)} [{b}]")
+            continue
+        t6 = (v & 0x3F) - 64 if v & 0x20 else (v & 0x3F)
+        hi = (v >> 6) & 0xF
+        v4 = hi - 16 if hi & 0x8 else hi
+        print(f"    {hx32(t)} = {hx32(v)} temp={t6:+} volt={v4:+}")
+    for base, pairs in VBIOS_OVR_PAIR_REGIONS:
+        printed = 0
+        for chunk in range(pairs):
+            off = base + chunk * 8
+            d, c = bar.rd(off), bar.rd(off + 4)
+            if d == 0 and c == 0:
+                continue
+            if printed % 4 == 0:
+                if printed > 0:
+                    print()
+                # row header = this line's first pair address (pairs step +8)
+                print(f"  OVR_PAIRS  {hx32(off)}", end="")
+            print(f" d={hx32(d)} c={hx32(c)}", end="")
+            printed += 1
+        if printed > 0:
+            print()
+    # #237 round 4: the per-FBP L2 arrays on Ada + the packing identity.
+    ltc_fbp = [bar.rd(GA100_ROP_L2_STATUS_BASE + 4 * f) for f in range(6)]
+
+    def _ltc_nibble(k):
+        v = bar.rd(LTS_LTC0_SLICE + k * LTS_LTC_STRIDE)
+        return None if badf_bucket(v) is not None else lts_disable_nibble(v)
+
+    preds = l2_pred_fbps(ltc_fbp, _ltc_nibble)
+    print("  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred = active-LTC walk over LTC_FBP enable bits, disabled slot nibble 0xf)")
+    for f in range(6):
+        c = bar.rd(AD10X_L2_CAND_FBP + 4 * f)
+        s = bar.rd(AD10X_L2_SW_FBP + 4 * f)
+        e = bar.rd(AD10X_L2_EFF_FBP + 4 * f)
+        pr = preds[f]
+        if pr is not None:
+            marks = ""
+            for nm, w in (("cand", c), ("eff", e)):
+                if badf_bucket(w) is None:
+                    tag_s = "pack" if w == pr else f"!=pack({pr:#04x})"
+                    marks += f" {nm}={tag_s}"
+            pred_s = f"{pr:#04x}"
+        else:
+            pred_s, marks = "n/a", ""
+        print(f"    FBP[{f}] {AD10X_L2_CAND_FBP + 4 * f:#010x} cand={hx32(c)} sw={hx32(s)} eff={hx32(e)} pred={pred_s}{marks}")
+    cp = [bar.rd(0x0082_1220 + 4 * f) for f in range(8)]
+    df = [bar.rd(0x0082_1240 + 4 * f) for f in range(8)]
+    print("  L2_CP_FBP 0x821220+4f (per-FBP slice chip-probe disable copy): " + " ".join(f"{hx32(v)}" for v in cp))
+    print("  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): " + " ".join(f"{hx32(v)}" for v in df))
+    print("  OBJFUSE_248 (0x557bd4 paths: 0x821224; fbp<2 0x8220c0/c4; fbp>=2 0x822100+4f)")
+    for name, off in OBJFUSE_248_ROWS:
+        v = bar.rd(off)
+        b = badf_bucket(v)
+        tag_s = f" [{b}]" if b else ""
+        print(f"    {name:<14} {hx32(off)} = {hx32(v)}{tag_s}")
+    print("  FBPA_TRIM (0x8211c0..0x821240; per-FBPA mem/PHY trim fuses, ex-L2_DEF_SCAN; DEF hunt stays at OBJFUSE +0x248)")
+    for chunk in range(0, AD10X_FBPA_TRIM_WORDS, 8):
+        cells = " ".join(f"{hx32(bar.rd(AD10X_FBPA_TRIM_BASE + 4 * i))}"
+                         for i in range(chunk, min(chunk + 8, AD10X_FBPA_TRIM_WORDS)))
+        print(f"    {AD10X_FBPA_TRIM_BASE + 4 * chunk:#010x} {cells}")
+    for name, base, words in (
+        ("APP08_SRC_A", APP08_SRC_A_BASE, APP08_SRC_A_WORDS),
+        ("APP08_SRC_B", APP08_SRC_B_BASE, APP08_SRC_B_WORDS),
+    ):
+        print(f"  {name} ({base + 4 * (words - 1):#010x} end, {words} words)")
+        for chunk in range(0, words, 8):
+            cells = " ".join(f"{hx32(bar.rd(base + 4 * i))}"
+                             for i in range(chunk, min(chunk + 8, words)))
+            print(f"    {base + 4 * chunk:#010x} {cells}")
+    pl0we = bar.rd(PLM_PL0_WE)
+    print(f"  PLM_PL0_WE {hx32(PLM_PL0_WE)} = {hx32(pl0we)} bit4={(pl0we >> 4) & 1} (FUSECTRL_PLM bit4; 1=host-level writes enabled)")
+    q1 = bar.rd(APP08_GATE_Q1)
+    q5 = bar.rd(APP08_GATE_Q5)
+    print(f"  APP08_GATE_Q1 {hx32(APP08_GATE_Q1)} = {hx32(q1)} bit0={q1 & 1} (OBJFUSE query 0xff000001; retail 0)")
+    print(f"  APP08_GATE_Q5 {hx32(APP08_GATE_Q5)} = {hx32(q5)} bit0={q5 & 1} (OBJFUSE query 0xff000005; retail 1)")
+    pl2_bits = []
+    for p in PLM_PL2_WE:
+        v = bar.rd(p)
+        pl2_bits.append(None if badf_bucket(v) else (v >> 6) & 1)
+    if badf_bucket(q1) or badf_bucket(q5):
+        helper, gate = "?", "?"
+    else:
+        h = (q1 & 1) != 0 or (q5 & 1) == 0
+        helper = "PASS" if h else "BLOCK"
+        if not h:
+            gate = "CLOSED"
+        elif pl2_bits == [1, 1]:
+            gate = "OPEN"
+        elif any(b is None for b in pl2_bits):
+            gate = "?"
+        else:
+            gate = "CLOSED"
+    print(f"  APP08_HELPER_944C = {helper} ((q1&1)!=0 || (q5&1)==0)")
+    for p, b6 in zip(PLM_PL2_WE, pl2_bits):
+        v = bar.rd(p)
+        print(f"  PLM_PL2_WE {hx32(p)} = {hx32(v)} bit6={'?' if b6 is None else b6} (VBIOS app08 gate)")
+    print(f"  APP08_WRITE_GATE = {gate} (PL2 pair bit6=1/1 + helper 0x944c; DMEM8[0x646]/[0x64d] are ROM-internal)")
+    print("  --- ga100-ff-tools cross round (kprinssu map; read-only) ---")
+    # IFF_RECORD row range + MAGIC_D dual bits.
+    iff = bar.rd(0x0082_0050)
+    b = badf_bucket(iff)
+    if b:
+        print(f"  IFF_RECORD {0x0082_0050:#010x} = {hx32(iff)} [{b}] (row-range decode needs a plain word; TU106 PL0-blocks it)")
+    else:
+        start, last = iff_decode(iff)
+        fa = bar.rd(0x0082_0004)
+        agree = ""
+        if badf_bucket(fa) is None and fa == last:
+            agree = " ; == FUSE_ADDR"
+        print(f"  IFF_RECORD {0x0082_0050:#010x} = {hx32(iff)} rows={start}..{last} ({last + 1} rows; GA100 domain 222..511 - consumer dies extend{agree})")
+    magic = bar.rd(0x0082_0520)
+    b = badf_bucket(magic)
+    if b:
+        print(f"  MAGIC_D_BITS {0x0082_0520:#010x} = {hx32(magic)} [{b}] (bit decode needs a plain word)")
+    else:
+        print(f"  MAGIC_D_BITS {0x0082_0520:#010x} = {hx32(magic)} bit21(app08 target)={(magic >> 21) & 1} bit25(gen4 restriction)={(magic >> 25) & 1}")
+    if blackwell:
+        print("  GB20X_PES   (HAL 67-71 relocated face)")
+        print("   PES_STATUS " + " ".join(
+            f"{hx32(bar.rd(GB20X_PES_STATUS_BASE + 4 * g))}" for g in range(12)))
+        v = bar.rd(GB20X_OFA_DISABLE)
+        b = badf_bucket(v)
+        print(f"   OFA_DISABLE {hx32(v)}" + (f" [{b}]" if b else ""))
+        print("   FBP_LTC    " + " ".join(
+            f"{hx32(bar.rd(0x0082_2900 + 4 * f))}" for f in range(8)))
+    # #237 round 3: per-LTC LTS (L2 slice) masks - flat BAR0, every family.
+    print("  LTS_L2SLICE (per-LTC 4-bit slice mask = (~val>>10)&0xf; flat 0x14002c + 0x2000*K)")
+    for k in range(LTS_LTC_SLOTS):
+        a = LTS_LTC0_SLICE + k * LTS_LTC_STRIDE
+        v = bar.rd(a)
+        b = badf_bucket(v)
+        if b:
+            print(f"    LTC[{k:>2}] {hx32(a)} = {hx32(v)} [{b}]")
+            continue
+        active = (~(v >> 10)) & 0xF
+        print(f"    LTC[{k:>2}] {hx32(a)} = {hx32(v)} slices={active:04b} ({active.bit_count()}/4)")
+    v = bar.rd(LTS_BROADCAST)
+    b = badf_bucket(v)
+    if b:
+        print(f"    BCAST     {hx32(LTS_BROADCAST)} = {hx32(v)} [{b}]")
+    else:
+        active = (~(v >> 10)) & 0xF
+        print(f"    BCAST     {hx32(LTS_BROADCAST)} = {hx32(v)} slices={active:04b} ({active.bit_count()}/4)")
+    for name, off in (("LTCNT_LO", LTS_BCAST_LOW), ("LTCNT_HI", LTS_BCAST_HIGH), ("LTCNT_SRC", RING_LTC_COUNT)):
+        v = bar.rd(off)
+        b = badf_bucket(v)
+        if b:
+            print(f"    {name:<9} {hx32(off)} = {hx32(v)} [{b}]")
+        else:
+            print(f"    {name:<9} {hx32(off)} = {hx32(v)} ltcnt={v & 0x1f}")
     print("  note: ga100 offsets, NV_FUSE_OPT_ prefix dropped; badf5040 = PL0-blocked (exists-behind-PLM OR")
     print("  cross-block absence - the filter precedes decode); plain value = GA100 semantics;"
           " ffffffff/badf1100 = not decoded here")
@@ -3250,23 +4081,25 @@ def report(bar, tag="", devpath=None):
                 v = bar.rd(off - 0x7FF_000)
                 note = f" ({decode_plm(v)})" if name.endswith("PLM") else ""
                 b = badf_bucket(v)
-                tag = f" [{b}]" if b else ""
-                print(f"  {label:<10} {name:<26} = {v:#010x}{note}{tag}")
+                tag_s = f" [{b}]" if b else ""
+                print(f"  {label:<10} {name:<26} = {hx32(v)}{note}{tag_s}")
+        # FEATURE_FUSES_OVERRIDE_DISABLE is not in the dictionary list; the
+        # shifted 0x213f0 is the live copy on Turing (0 = override domain open).
+        v = bar.rd(0x0082_03F0 - 0x7FF_000)
+        b = badf_bucket(v)
+        tag_s = f" [{b}]" if b else ""
+        print(f"  {'opt-dis':<10} {'FEATURE_FUSES_OVERRIDE_DISABLE':<26} = "
+              f"{hx32(v)}{tag_s}")
         for label, base, count in [
             ("PES_GPC", GA100_PES_STATUS_BASE, 12),
-            ("ROP_L2_FBP", GA100_ROP_L2_STATUS_BASE, 16),
+            ("LTC_FBP", GA100_ROP_L2_STATUS_BASE, 16),
             ("TPC_GPC", GA100_TPC_STATUS_BASE, 32),
-            ("TPC_DIS", GA100_TPC_DISABLE_BASE, 12),
-            ("TPC_RECFG_G100", GA100_TPC_RECONFIG_BASE, 12),
-            ("TPC_RECFG_ADA", AD10X_TPC_RECONFIG_BASE, 12),
-            ("ROP_GPC_ADA", AD10X_ROP_PER_GPC_BASE, 12),
         ]:
             for chunk in range(0, count, 8):
                 cells = []
                 for i in range(chunk, min(chunk + 8, count)):
                     v = bar.rd(base - 0x7FF_000 + 4 * i)
-                    b = badf_bucket(v)
-                    cells.append(f"{v:#010x}")
+                    cells.append(f"{hx32(v)}")
                 print(f"  {label:<10} [{chunk:>2}] " + " ".join(cells))
     print("  --- turing mirror probe (0x820xxx vs -0x800000 vs -0x7FF000; open-questions #13) ---")
     print("  {:<24} {:>13} {:>13} {:>13}".format("word", "0x820xxx", "-0x800000", "-0x7FF000"))
@@ -3274,211 +4107,17 @@ def report(bar, tag="", devpath=None):
         cells = []
         for base in (0, 0x800_000, 0x7FF_000):
             v = bar.rd(off - base)
-            b = badf_bucket(v)
-            cells.append(f"{v:#010x}")
+            cells.append(f"{hx32(v)}")
         print(f"  {name:<24} " + " ".join(f"{c:>13}" for c in cells))
     print("  note: mirror == primary means a bit-23 alias (both addresses valid); mirror badf while")
     print("  primary is plain means 0x820xxx exclusive; different plain values in two columns = two live banks")
-    # i237 disassembly round: clock trims, VBIOS override pairs, PLM bits.
-    print("  --- i237 disassembly round (595.44.15-sourced; read-only) ---")
-    print("  CLK_TRIMS (10-bit words: bits[5:0] signed-6 temp, bits[9:6] signed-4 volt)")
-    for t in CLK_VF_SPEEDO_TRIMS:
-        v = bar.rd(t)
-        b = badf_bucket(v)
-        if b:
-            print(f"    {t:#010x} = {v:#010x} [{b}]")
-            continue
-        t6 = (v & 0x3F) - 64 if v & 0x20 else (v & 0x3F)
-        hi = (v >> 6) & 0xF
-        v4 = hi - 16 if hi & 0x8 else hi
-        print(f"    {t:#010x} = {v:#010x} temp={t6:+} volt={v4:+}")
-    for base, pairs in VBIOS_OVR_PAIR_REGIONS:
-        printed = 0
-        for chunk in range(pairs):
-            off = base + chunk * 8
-            d, c = bar.rd(off), bar.rd(off + 4)
-            if d == 0 and c == 0:
-                continue
-            if printed % 4 == 0:
-                if printed > 0:
-                    print()
-                # row header = this line's first pair address (pairs step +8)
-                print(f"  OVR_PAIRS  {off:#010x}", end="")
-            print(f" d={d:#010x} c={c:#010x}", end="")
-            printed += 1
-        if printed > 0:
-            print()
-    # #237 round 4: the per-FBP L2 arrays on Ada + the packing identity.
-    # cand 0x821200+4f = OPT_ROP_L2_DISABLE_FBP (stage-1 fuse), sw
-    # 0x822080+4f = CTRL_OPT_ROP_L2_FBP (RPR 37-42, OBJFUSE +0x228), eff
-    # 0x822900+4f = STATUS_OPT_ROP_L2_FBP (OBJFUSE +0x270); the 4090
-    # capture predicts 0x81/0x42/0x24/0x18/0x81/0x42 for cand+eff.
-    # Round-12 pred (JeusChrit, MemorySystem +0x940): a single active-LTC
-    # index K walks the FBPs and advances only on ENABLED bits of
-    # LTC_FBP[fbp] (0x820d70+4f); a disabled slot contributes nibble 0xf
-    # and consumes no LTC - the 4050L half-FBP capture predicts 0xf0 where
-    # the old fixed-index form printed !=pack(0xf0).
-    ltc_fbp = [bar.rd(GA100_ROP_L2_STATUS_BASE + 4 * f) for f in range(6)]
-
-    def _ltc_nibble(k):
-        v = bar.rd(LTS_LTC0_SLICE + k * LTS_LTC_STRIDE)
-        return None if badf_bucket(v) is not None else lts_disable_nibble(v)
-
-    preds = l2_pred_fbps(ltc_fbp, _ltc_nibble)
-    print("  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred = active-LTC walk over LTC_FBP enable bits, disabled slot nibble 0xf)")
-    for f in range(6):
-        c = bar.rd(AD10X_L2_CAND_FBP + 4 * f)
-        s = bar.rd(AD10X_L2_SW_FBP + 4 * f)
-        e = bar.rd(AD10X_L2_EFF_FBP + 4 * f)
-        pr = preds[f]
-        if pr is not None:
-            marks = ""
-            for nm, w in (("cand", c), ("eff", e)):
-                if badf_bucket(w) is None:
-                    tag = "pack" if w == pr else f"!=pack({pr:#04x})"
-                    marks += f" {nm}={tag}"
-            pred_s = f"{pr:#04x}"
-        else:
-            pred_s, marks = "n/a", ""
-        print(f"    FBP[{f}] {AD10X_L2_CAND_FBP + 4 * f:#010x} cand={c:#010x} sw={s:#010x} eff={e:#010x} pred={pred_s}{marks}")
-    # Round 12 (4050L capture): slice mask array immediately after the
-    # 0x821200 DISABLE_FBP words - 4050L FBP0 reads 0x20 (bit 5 = slice 1
-    # inside the half-FBP dead-LTC nibble bits[7:4]=0xf0); L2-clean parts
-    # (4090/4080/4070S/4060L) read all-zero.
-    # 2026-12-07 calibration (ad102-fuse-map, issue #328): 0x821220 is the
-    # chip-probe DISABLE copy, not the defect bank - the Gigabyte 2689 whose
-    # FBP3 was probe-disabled reads 0xFF here while the DEF bank at 0x821240
-    # stays zero. The earlier "DEF" label was a GA100-era carry-over; both
-    # banks are printed now, DEF as a candidate (its populated cases so far
-    # are a 4090 FBP5 slice and a 2689 GPC11 cut, both defect-driven).
-    cp = [bar.rd(0x0082_1220 + 4 * f) for f in range(8)]
-    df = [bar.rd(0x0082_1240 + 4 * f) for f in range(8)]
-    print("  L2_CP_FBP 0x821220+4f (per-FBP slice chip-probe disable copy): " + " ".join(f"{v:#010x}" for v in cp))
-    print("  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): " + " ".join(f"{v:#010x}" for v in df))
-    # #237 round 6: OBJFUSE +0x248 companion words (0x557bd4 dispatch on
-    # fbp) - nonzero on the 4090/3060 would make them the DEF-array
-    # candidate that round 4 failed to find at the DEF window.
-    print("  OBJFUSE_248 (0x557bd4 paths: 0x821224; fbp<2 0x8220c0/c4; fbp>=2 0x822100+4f)")
-    for name, off in OBJFUSE_248_ROWS:
-        v = bar.rd(off)
-        b = badf_bucket(v)
-        tag = f" [{b}]" if b else ""
-        print(f"    {name:<14} {off:#010x} = {v:#010x}{tag}")
-    # Round-5 solve: FBPA_TRIM - the nonzero core 0x8211e8..0x8211fc is
-    # per-FBPA mem/PHY trim fuses (app08 consumer copy merges into
-    # NV_PFB_FBPA_n + 0x3d50), NOT the DEFective array - that stays hunted
-    # at OBJFUSE +0x248. Trim words are per-card data; compare same-die only.
-    print("  FBPA_TRIM (0x8211c0..0x821240; per-FBPA mem/PHY trim fuses, ex-L2_DEF_SCAN; DEF hunt stays at OBJFUSE +0x248)")
-    for chunk in range(0, AD10X_FBPA_TRIM_WORDS, 8):
-        cells = " ".join(f"{bar.rd(AD10X_FBPA_TRIM_BASE + 4 * i):#010x}"
-                         for i in range(chunk, min(chunk + 8, AD10X_FBPA_TRIM_WORDS)))
-        print(f"    {AD10X_FBPA_TRIM_BASE + 4 * chunk:#010x} {cells}")
-    # #237 round 4 sweep: the app08 0x6ae4 SOURCE tables (what it would write
-    # if the four gates pass) - 4090 slice pattern or the AD103 values?
-    for name, base, words in (
-        ("APP08_SRC_A", APP08_SRC_A_BASE, APP08_SRC_A_WORDS),
-        ("APP08_SRC_B", APP08_SRC_B_BASE, APP08_SRC_B_WORDS),
-    ):
-        print(f"  {name} ({base + 4 * (words - 1):#010x} end, {words} words)")
-        for chunk in range(0, words, 8):
-            cells = " ".join(f"{bar.rd(base + 4 * i):#010x}"
-                             for i in range(chunk, min(chunk + 8, words)))
-            print(f"    {base + 4 * chunk:#010x} {cells}")
-    pl0we = bar.rd(PLM_PL0_WE)
-    print(f"  PLM_PL0_WE {PLM_PL0_WE:#010x} = {pl0we:#010x} bit4={(pl0we >> 4) & 1} (FUSECTRL_PLM bit4; 1=host-level writes enabled)")
-    # #237 round 4: the complete app08 0x6ae4 write gate. Helper 0x944c tests
-    # two OBJFUSE query words: pass iff (q1&1)!=0 || (q5&1)==0 (retail q1=0,
-    # q5=1 -> BLOCK unless overridden); plus both PL2 write-enable bits.
-    # DMEM8[0x646]/[0x64d] are ROM-internal.
-    q1 = bar.rd(APP08_GATE_Q1)
-    q5 = bar.rd(APP08_GATE_Q5)
-    print(f"  APP08_GATE_Q1 {APP08_GATE_Q1:#010x} = {q1:#010x} bit0={q1 & 1} (OBJFUSE query 0xff000001; retail 0)")
-    print(f"  APP08_GATE_Q5 {APP08_GATE_Q5:#010x} = {q5:#010x} bit0={q5 & 1} (OBJFUSE query 0xff000005; retail 1)")
-    # bit6 read from a badf word is the POISON's bit, not the register's
-    # (0xbadf5040 bit6 = 1 - caught on the 2026-11-20 stock TU106 dump):
-    # degrade to "?" and never let a poison bit decide the gate.
-    pl2_bits = []
-    for p in PLM_PL2_WE:
-        v = bar.rd(p)
-        pl2_bits.append(None if badf_bucket(v) else (v >> 6) & 1)
-    if badf_bucket(q1) or badf_bucket(q5):
-        helper, gate = "?", "?"
-    else:
-        h = (q1 & 1) != 0 or (q5 & 1) == 0
-        helper = "PASS" if h else "BLOCK"
-        if not h:
-            gate = "CLOSED"
-        elif pl2_bits == [1, 1]:
-            gate = "OPEN"
-        elif any(b is None for b in pl2_bits):
-            gate = "?"
-        else:
-            gate = "CLOSED"
-    print(f"  APP08_HELPER_944C = {helper} ((q1&1)!=0 || (q5&1)==0)")
-    for p, b6 in zip(PLM_PL2_WE, pl2_bits):
-        v = bar.rd(p)
-        print(f"  PLM_PL2_WE {p:#010x} = {v:#010x} bit6={'?' if b6 is None else b6} (VBIOS app08 gate)")
-    print(f"  APP08_WRITE_GATE = {gate} (PL2 pair bit6=1/1 + helper 0x944c; DMEM8[0x646]/[0x64d] are ROM-internal)")
-    # #237 round 3: per-LTC LTS (L2 slice) masks - flat BAR0, every family.
-    print("  LTS_L2SLICE (per-LTC 4-bit slice mask = (~val>>10)&0xf; flat 0x14002c + 0x2000*K)")
-    for k in range(LTS_LTC_SLOTS):
-        a = LTS_LTC0_SLICE + k * LTS_LTC_STRIDE
-        v = bar.rd(a)
-        b = badf_bucket(v)
-        if b:
-            print(f"    LTC[{k:>2}] {a:#010x} = {v:#010x} [{b}]")
-            continue
-        active = (~(v >> 10)) & 0xF
-        print(f"    LTC[{k:>2}] {a:#010x} = {v:#010x} slices={active:04b} ({active.bit_count()}/4)")
-    v = bar.rd(LTS_BROADCAST)
-    b = badf_bucket(v)
-    if b:
-        print(f"    BCAST     {LTS_BROADCAST:#010x} = {v:#010x} [{b}]")
-    else:
-        active = (~(v >> 10)) & 0xF
-        print(f"    BCAST     {LTS_BROADCAST:#010x} = {v:#010x} slices={active:04b} ({active.bit_count()}/4)")
-    # #237 round 4: the other two LTC broadcast words - app08 65b1..6647
-    # copies 0x12006c low 5 bits (active LTC count) into both; GSP
-    # MemorySystem +0x740/+0x638 also read/write bits[4:0] of 0x17e27c.
-    for name, off in (("LTCNT_LO", LTS_BCAST_LOW), ("LTCNT_HI", LTS_BCAST_HIGH), ("LTCNT_SRC", RING_LTC_COUNT)):
-        v = bar.rd(off)
-        b = badf_bucket(v)
-        if b:
-            print(f"    {name:<9} {off:#010x} = {v:#010x} [{b}]")
-        else:
-            print(f"    {name:<9} {off:#010x} = {v:#010x} ltcnt={v & 0x1f}")
-    # ga100-ff-tools cross round: IFF_RECORD row range + MAGIC_D dual bits.
-    iff = bar.rd(0x0082_0050)
-    b = badf_bucket(iff)
-    if b:
-        print(f"  IFF_RECORD {0x0082_0050:#010x} = {iff:#010x} [{b}] (row-range decode needs a plain word; TU106 PL0-blocks it)")
-    else:
-        start, last = iff_decode(iff)
-        fa = bar.rd(0x0082_0004)
-        agree = ""
-        if badf_bucket(fa) is None and fa == last:
-            agree = " ; == FUSE_ADDR"
-        print(f"  IFF_RECORD {0x0082_0050:#010x} = {iff:#010x} rows={start}..{last} ({last + 1} rows; GA100 domain 222..511 - consumer dies extend{agree})")
-    magic = bar.rd(0x0082_0520)
-    b = badf_bucket(magic)
-    if b:
-        print(f"  MAGIC_D_BITS {0x0082_0520:#010x} = {magic:#010x} [{b}] (bit decode needs a plain word)")
-    else:
-        print(f"  MAGIC_D_BITS {0x0082_0520:#010x} = {magic:#010x} bit21(app08 target)={(magic >> 21) & 1} bit25(gen4 restriction)={(magic >> 25) & 1}")
-    # Topology block replaces the old single-word GR_TOPO anchor print
-    # (anchors 06030005/08040003/08040006 remain in the decoded line).
+    # Topology block (Windows dump_debug ends with print_topology_diag).
     print_topology(bar, boot0, fam)
-    for i in range(0, len(PLM_SURVEY), 4):
-        row = PLM_SURVEY[i:i+4]
-        print("  " + "  ".join(f"{o:#09x}={bar.rd(o):#010x}" for o in row))
-    print("  --- ampere/ada FEAT sweep ---")
-    for i in range(0, len(AMPADA_SWEEP), 5):
-        row = AMPADA_SWEEP[i:i+5]
-        print("  " + "  ".join(f"{o:#09x}={bar.rd(o):#010x}" for o in row))
-    can = canary_state(bar)
-    print(f"  CANARY_A/B = {bar.rd(CANARY_A):#010x}/{bar.rd(CANARY_B):#010x} -> {can}")
+    if fam == "turing":
+        print_turing_pipeline_check(bar, devpath)
+    elif fam in ("ampere", "ada"):
+        print_ampada_pipeline_check(bar, devpath)
     unlocked = ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
-
     print(f"  VERDICT: {'UNLOCKED (override values live)' if unlocked else 'not unlocked'}"
           f"{' - reapply available (door open)' if not unlocked and plm == 0xFFFF_FFFF else ''}")
     if blackwell:
@@ -3486,6 +4125,20 @@ def report(bar, tag="", devpath=None):
               " on this die; the FEAT block is read-only here (docs/blackwell-gb20x-status.md)")
         print("  FAMILY NOTE: nonzero SS0/SS1 are pre-driver shadow state, not an unlock -"
               " enable bits clear means the fused selectors are in force")
+    can_messages = {
+        ("intact", True): "intact + SS live - no reset, nothing rewrote the state after handoff",
+        ("intact", False): "intact + SS gone - no reset; something WROTE the FEAT block (driver init / devinit replay, not a power event)",
+        ("cleared", True): "cleared + SS live - a reset happened but the AON island survived it (FLR/SBR class, not a rail-off)",
+        ("cleared", False): "cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)",
+        ("partial", True): "partial - narrow-domain reset, or a devinit rewrote one of the two words",
+        ("other", True): "rewritten to third values - a devinit/BIOS pass ran over the pair",
+    }
+    can_msg = can_messages.get((can, unlocked),
+                               "unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)")
+    if can == "cleared" and unlocked and plm == 0xFFFF_FFFF:
+        can_msg = ("0/0 with an OPEN gate - most likely the loader never armed it "
+                   "(\\tx-no-canary.txt / arm-skipped run), NOT a reset; check the loader log's CANARY lines")
+    print(f"  CANARY: {can_msg}")
     return fam, regs, plm, unlocked
 
 
@@ -5972,6 +6625,7 @@ def write_fuse_json(base_path, gpu_index, total, data):
 
 
 def main():
+    global _FORCE_DIAG_KILL_HOLDERS
     ap = argparse.ArgumentParser()
     ap.add_argument("--bdf", help="only this PCI address, e.g. 0000:01:00.0")
     ap.add_argument("--reapply", action="store_true",
@@ -6029,15 +6683,25 @@ def main():
                          "does not cover the register you need")
     ap.add_argument("--force-diag", action="store_true",
                     help="IO_STRICT_DEVMEM boxes only: on EINVAL from the BAR0 mmap, "
-                         "automatically UNBIND the NVIDIA driver, run, and RE-BIND at "
-                         "exit (root). Explicit opt-in because a driver unbind can "
-                         "hang (D-state history); the safer route is iomem=relaxed "
-                         "on the kernel cmdline")
+                         "stop active related NVIDIA services and GPU Docker containers, "
+                         "SIGKILL holders of the GPU's /dev/nvidiaN node (nvoc "
+                         "kill-holders policy; services/containers restarted after diag), "
+                         "verify both are clean, then UNBIND the NVIDIA driver, run, and "
+                         "RE-BIND at exit (root). Explicit opt-in because a driver "
+                         "unbind can still hang on unkillable D-state holders (D-state "
+                         "history); never SIGKILL a blocked unbind; the persistent route "
+                         "is iomem=relaxed on the kernel cmdline "
+                         "(tools/enable-iomem-relaxed.sh)")
+    ap.add_argument("--no-kill-holders", action="store_true",
+                    help="with --force-diag: do NOT SIGKILL GPU client processes or "
+                         "stop GPU Docker containers (nvoc --no-kill-holders); if any "
+                         "/dev/nvidiaN holder remains, refuse the unbind instead")
     ap.add_argument("--inventory", action="store_true",
                     help="print the unelevated read-only hardware inventory "
                          "block (OS/CPU/board/BIOS/chassis/per-GPU family "
                          "verdict + advisories) and exit - no root needed")
     args = ap.parse_args()
+    _FORCE_DIAG_KILL_HOLDERS = not args.no_kill_holders
     _color_init()
 
     pokes = []
@@ -6158,6 +6822,9 @@ def main():
 
     # ssdiag 0.7.0 parity: a full dump opens with its own platform block
     inventory_block()
+
+    if args.force_diag:
+        atexit.register(_force_diag_cleanup)
 
     rc = 0
     total = len(devs)
@@ -6328,14 +6995,8 @@ def main():
                 rc = 1
         if args.prom_bit:
             dump_prom_bit(bar)
-    for devpath, drv in reversed(_FORCE_DIAG_UNBOUND):
-        print(f"  force-diag: re-binding {drv} to {os.path.basename(devpath)}")
-        try:
-            _driver_io(drv, "bind", devpath)
-        except OSError as e:
-            print(f"  force-diag WARNING: re-bind failed ({e}) - bind manually via "
-                  f"/sys/bus/pci/drivers/{drv}/bind", file=sys.stderr)
-            rc = 1
+    if _force_diag_cleanup():
+        rc = 1
     return rc
 
 
