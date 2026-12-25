@@ -44,7 +44,7 @@
 
 ## 设备矩阵
 
-> Turing TPC 解锁潜力与逐卡缺口表（含 T10、工作站/企业级/移动端）见 [turing-tpc-unlock-matrix.md](turing-tpc-unlock-matrix.md)。
+> Turing TPC 解锁潜力与逐卡缺口表（含 T10、工作站/企业级/移动端）见 [turing-tpc-unlock-matrix.md](turing-tpc-unlock-matrix.md)。2026-12-26 追加 RTX 2080 Ti 实机个例（**不代表所有 2080 Ti 都是缺陷屏蔽**）：`GPC1.TPC3` / `GPC4.TPC3` 均为 `[DEF]`（34/36 TPC = 68/72 SM，`all-off` 不可回收），见 [tu102-2080ti-def-tpc-1226](evidence/tu102-2080ti-def-tpc-1226/README.md)。
 
 | 家族 | 型号 / device ID | 证据与例外 |
 | --- | --- | --- |
