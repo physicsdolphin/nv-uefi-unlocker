@@ -1006,6 +1006,15 @@ sticky error，印证 `DEFECTIVE|DISABLE_CP` 是真实硅缺陷而非 SKU 屏蔽
 `all-off` 保护 DEF 的边界成立。原始输出、事件原文与 ssdiag 截图见
 [evidence/tu102-t10-def-tpc-1225](evidence/tu102-t10-def-tpc-1225/README.md)。
 
+**三卡 `all-off` 实测（2026-12-25）**：另取三张原厂 28/36 TPC 的 Tesla T10
+（TU102），`tpc_unlock = all-off` 分别读回活动 **28→29、28→29、28→30 TPC**
+（56→58、56→58、56→60 SM），新增 `[ON]` 正好对应原厂健康 `[OFF]`
+（1/1/2 个），全部 `[DEF]` 保持保护、整 GPC 禁用行（GPC4/GPC5/GPC0）与
+`STAT_GPC` 不变；操作者实测解锁后 CUDA 负载可运行。与旧 T10 的“2 个活动
+DEF、0 个活动 OFF”对照，说明同 SKU 的可回收 TPC 数取决于熔丝缺口构成。
+读回矩阵与说明见
+[evidence/tu102-t10-tpc-unlock-samples-1225](evidence/tu102-t10-tpc-unlock-samples-1225/README.md)。
+
 **参考出处**：Row-0 sense / fuse-shadow 窗口 / `OPT_TPC_GPCx_DISABLE` 与
 `DEFECTIVE`/`DISABLE_CP` 分类方法学参考上游 `Cyridd/cmpunlocker`（HEAD
 `5ab796e`，MIT，`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md` 等）以及本仓
