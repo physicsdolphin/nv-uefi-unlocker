@@ -24,7 +24,7 @@
 | `BOOTX64.EFI.readonly.2.3.0-rc5` | Read-only negative-control build (638,976 B) | `d0e2dcdce4ff7ecbe1a3f318c78fd2e453f7a62c4444d0c7d32bfc163410bea3` |
 | `nv-uefi-unlocker-v2.3.0-rc5.zip` | Bundle (8 members; `EFI/BOOT/BOOTX64.EFI` is the TX build above; 1,660,791 B) | `4456ffb4526dbe35a93a926cc3ee9695808239876ef16f52a493c64b561517fd` |
 | `ssdiag-x86_64-windows-0.8.40.exe` | In-OS diagnostic (749,568 B; rebuilt with the rc5 workspace) | `e05e72a122a8ba41a3e5209180e0a52de70208f6f03cd74fa0dc9c11a7374a1c` |
-| `SHA256SUMS.2.3.0-rc5` | Checksums for the four assets above (414 B) | `91c7cdc44879c36a9a93da03ab2b13dd725007f43f6915995996c9f252e57ab3` |
+| `SHA256SUMS.2.3.0-rc5` | Checksums for the four assets above (382 B) | `02bd8ec89eed1c553c5e5acf6c2e065cae1ba3744589edc4f034bf4a03c5e635` |
 
 The zip's eight members are `LICENSE`, `README.md`, `SHA256SUMS.txt`, `assets-x86_64-linux`, `assets-x86_64-windows.exe`, `make-usbroot.ps1`, `make-usbroot.sh`, `EFI/BOOT/BOOTX64.EFI`; the inner `SHA256SUMS.txt` covers the other seven members and `sha256sum -c SHA256SUMS.txt` passes after extraction.
 
