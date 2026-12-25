@@ -6,10 +6,13 @@
 extern crate alloc;
 
 #[path = "../../loader/src/acpi_scan_core.rs"]
+#[allow(dead_code, unused_imports)]
 mod acpi_scan_core;
 #[path = "../../loader/src/acpi_patch_core.rs"]
+#[allow(dead_code)]
 mod acpi_patch_core;
 #[path = "../../loader/src/acpi_auto_core.rs"]
+#[allow(dead_code)]
 mod acpi_auto_core;
 use acpi_scan_core::{classify, ScanError, TableScan};
 
@@ -485,7 +488,7 @@ fn synthetic_method_adr_form_anchors() {
     let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&pr, &adr]));
     let mut t = header(b"SSDT", scope.len());
     t.extend_from_slice(&scope);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let adr = t.adr_map();
     let want_key: Vec<String> = vec![
         String::from("_SB_"),
@@ -525,7 +528,7 @@ fn synthetic_vmd_port_collision_refused() {
     let body = [real, vmd].concat();
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     assert_eq!(targets.len(), 1, "targets: {targets:?}");
     assert_eq!(targets[0].parent.as_deref(), Some("PXP_"));
@@ -552,7 +555,7 @@ fn synthetic_weak_anchor_ambiguity_refused() {
     let body = [s1, s2].concat();
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     assert!(targets.is_empty(), "weak ambiguity must refuse: {targets:?}");
     assert!(notes.iter().any(|n| n.contains("ambiguous")), "notes: {notes:?}");
@@ -571,7 +574,7 @@ fn synthetic_no_anchor_refused() {
     let s = scope_abs(&["_SB_", "PC00", "RP01"], &pr);
     let mut t = header(b"SSDT", s.len());
     t.extend_from_slice(&s);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     assert!(targets.is_empty());
     assert!(notes.iter().any(|n| n.contains("no GPU anchor")));
@@ -603,7 +606,7 @@ fn synthetic_rule_b_signature_gate() {
     let body = [s1, s0].concat();
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     let poffs: Vec<_> = targets.iter().filter(|r| r.name == "POFF").collect();
     assert_eq!(poffs.len(), 1, "targets: {targets:?}");
@@ -687,7 +690,7 @@ fn synthetic_rule_c_anchored_caller() {
     let body = [peg1, root_gc6i].concat();
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     // debug: what does the caller chain look like?
     for m in &t.methods {
         let chain = t.chain_for(m.op_off);
@@ -717,7 +720,7 @@ fn synthetic_neutralized_skipped() {
     let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &cat(&[&pr, &adr]));
     let mut t = header(b"SSDT", scope.len());
     t.extend_from_slice(&scope);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     assert!(targets.is_empty(), "neutralized must skip: {targets:?}");
     assert!(notes.iter().any(|n| n.contains("SKIP neutralized")));
@@ -816,7 +819,7 @@ fn real_tu106_ground_truth() {
     let bytes = std::fs::read(path)
         .unwrap_or_else(|e| panic!("tracked evidence table must be readable: {path:?} err={e:?}"));
     let bytes2 = bytes.clone();
-    let mut t = TableScan::new(bytes).expect("table ok");
+    let t = TableScan::new(bytes).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     assert_eq!(targets.len(), 3, "weak-anchor parity: {targets:?} notes: {notes:?}");
     for r in &targets {
@@ -3055,7 +3058,7 @@ fn method_adr_unresolved_call_false_anchor_fails_closed_with_warning() {
     let scope = scope_abs(&["_SB_", "PCI0", "PEG1"], &adr);
     let mut t = header(b"SSDT", scope.len());
     t.extend_from_slice(&scope);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     assert!(
         t.adr_map().is_empty(),
         "unresolved call arg leaked into _ADR: {:?}",
@@ -3179,7 +3182,7 @@ fn empty_gpu_buses_weak_anchor_observation_parity() {
     let body = scope;
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let anchors = acpi_scan_core::find_anchors_buses(std::slice::from_ref(&t), &[]);
     assert!(!anchors.strong);
     assert!(
@@ -3215,7 +3218,7 @@ fn rule_c_tolerates_caller_parse_failure_when_anchored_caller_resolves() {
     let body = cat(&[&peg1, &bad_scope, &root_gc6i]);
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     assert!(
         targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
@@ -3244,7 +3247,7 @@ fn rule_c_refuses_when_no_caller_resolves_and_parse_failed() {
     let body = cat(&[&peg1, &bad_scope, &root_gc6i]);
     let mut t = header(b"SSDT", body.len());
     t.extend_from_slice(&body);
-    let mut t = TableScan::new(t).expect("table ok");
+    let t = TableScan::new(t).expect("table ok");
     let (targets, notes) = classify(&mut [t], 1);
     assert!(
         !targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),

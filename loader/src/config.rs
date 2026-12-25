@@ -135,6 +135,7 @@ fn read_marker(path: &str) -> Option<Vec<u8>> {
 /// Public read-only marker bytes for marker files whose optional key=value
 /// content matters (e.g. `	x-tpc-probe.txt` `sm=18`). `None` means the file
 /// could not be read (absent or filesystem error).
+#[cfg(feature = "diag")]
 pub(crate) fn marker_bytes(path: &str) -> Option<Vec<u8>> {
     read_marker(path)
 }

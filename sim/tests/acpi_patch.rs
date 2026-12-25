@@ -14,6 +14,7 @@
 
 extern crate alloc;
 #[path = "../../loader/src/acpi_patch_core.rs"]
+#[allow(dead_code)]
 mod acpi_patch_core;
 use acpi_patch_core::*;
 

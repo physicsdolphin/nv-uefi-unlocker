@@ -14,8 +14,10 @@
 extern crate alloc;
 
 #[path = "../../loader/src/acpi_scan_core.rs"]
+#[allow(dead_code, unused_imports)]
 mod acpi_scan_core;
 #[path = "../../loader/src/acpi_crs_core.rs"]
+#[allow(dead_code)]
 mod acpi_crs_core;
 
 use acpi_crs_core::{

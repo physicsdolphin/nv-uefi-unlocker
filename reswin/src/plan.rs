@@ -1584,7 +1584,7 @@ mod tests {
     // ---- multi-level chain planner (PCIe switch topology) ----
 
     use super::{
-        plan_placement_chain, ChainPlacement, ChainPlan, LevelPlan,
+        plan_placement_chain, ChainPlacement,
     };
 
     fn w32(start: u64, len_mib: u64) -> Window {

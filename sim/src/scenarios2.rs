@@ -422,13 +422,6 @@ fn t33_dma_free_failure_reports_unwind_phase() {
 // sub-4GB lock mirror class), a corrupt host page, LOW already staged, or a
 // second failure - must go straight to the canonical failure path.
 
-fn run_high(faults: Faults) -> Result<crate::transaction::Report, PhaseError> {
-    let mut gpu = FakeGpu::new_locked_cold(None);
-    let mut tx = Transaction::new(&mut gpu, faults);
-    tx.staging_high = true;
-    tx.run()
-}
-
 /// The #74/#156/#191 class: HIGH band staged, >=4GiB reads undelivered.
 /// Attempt 1 records 0x89 + HALT, the fallback fires exactly once, attempt 2
 /// in the LOW band verifies, and the transaction completes with a clean
