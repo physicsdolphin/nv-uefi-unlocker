@@ -1,0 +1,17 @@
+{
+    "markers":  [
+
+                ],
+    "fw_source":  {
+                      "elf_sha256":  {
+                                         "gsp_ga10x.bin":  "d91091e03c2ebc69aee5c4a971aad1e9bf1ab1ed5bd71eb4eb37ca6be7667a47",
+                                         "gsp_tu10x.bin":  "57168abbf4eaf186019136a4a5e71242c04e4200b444226a65bbc36cc5b88b3f"
+                                     },
+                      "driver":  "12/30/2025, 32.0.15.9174",
+                      "route":  "badge"
+                  },
+    "maker":  "make-usbroot.ps1",
+    "built":  "2026-12-26T13:56:32.2980963+08:00",
+    "families":  "ad102",
+    "project":  "nv-uefi-unlocker"
+}
