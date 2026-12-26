@@ -807,9 +807,11 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     //   discipline: never touch the card with firmware drivers bound - the
     //   first run hung there), then the NV_30_DXE pair with the route from
     //   config::rebar_route():
-    //     default:       XVE MMIO mirrors (PciIo extended config is
+    //     default/xve_pair: XVE MMIO mirrors (PciIo extended config is
     //                    UNSUPPORTED on this firmware - rung-2 round proved
     //                    it fail-closed)
+    //     cya_cfg:       XVE MMIO CYA/CFG activation route (0x88724/0x88dcc
+    //                    + 0x88bc0 select; no SKU allowlist, readback-gated)
     //     ecam:          ECAM-direct config access (RSDP->XSDT->MCFG)
     //   SBR is BUILT-IN (2026-11-25): disciplined Secondary Bus Reset inside
     //   the claimed window before anything touches the XVE page (display
@@ -960,12 +962,15 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // owned a console child - otherwise issue #261's guard skips the TX
     // tail rebuild and the handoff stays dark.
     if let Some((rebar_idx, rebar_adv)) = rebar_pair {
-        let ecam_route = matches!(config::rebar_route(), txini::RebarRoute::Ecam);
+        let rebar_route = config::rebar_route();
+        let route_label = match rebar_route {
+            txini::RebarRoute::Ecam => "ECAM-direct (xve_pair)",
+            txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
+            txini::RebarRoute::XvePair => "XVE-MMIO pair",
+        };
         info!(
             "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
-            rebar_idx,
-            rebar_adv,
-            if ecam_route { "ECAM-direct" } else { "XVE-MMIO mirror" }
+            rebar_idx, rebar_adv, route_label
         );
         match crate::tx_detach::detach_and_claim(g.handle) {
             Ok(claim) => {
@@ -1018,11 +1023,13 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                              ignores all rebar risk checks and forces the plain Stage A XVE \
                              pair write on the current BAR1 config)"
                         );
-                        pair_result = if ecam_route {
-                            tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
-                        } else {
-                            tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
-                        };
+                        pair_result = tx::run_rebar_with_route(
+                            &gpu,
+                            &pci,
+                            rebar_idx,
+                            rebar_adv,
+                            rebar_route,
+                        );
                     } else if rebar_idx != 0
                         && (config::rebar_realloc().is_some()
                             || config::rebar_place_at_for(g).is_some())
@@ -1036,11 +1043,13 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             rebar_adv as u8,
                             realloc_mode,
                             || {
-                                if ecam_route {
-                                    tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
-                                } else {
-                                    tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
-                                }
+                                tx::run_rebar_with_route(
+                                    &gpu,
+                                    &pci,
+                                    rebar_idx,
+                                    rebar_adv,
+                                    rebar_route,
+                                )
                             },
                         );
                         match arm.outcome {
@@ -1114,11 +1123,13 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                         // current BAR1 config (0 on a side = that write is
                         // skipped; the ECAM route never carried an advertise
                         // field, so target=0 degrades to claim+SBR-only).
-                        pair_result = if ecam_route {
-                            tx::run_rebar_ecam(&pci, rebar_idx, rebar_adv)
-                        } else {
-                            tx::run_rebar_mmio(&gpu, rebar_idx, rebar_adv)
-                        };
+                        pair_result = tx::run_rebar_with_route(
+                            &gpu,
+                            &pci,
+                            rebar_idx,
+                            rebar_adv,
+                            rebar_route,
+                        );
                     }
                     match pair_result {
                         Ok(()) => {

@@ -975,12 +975,13 @@ mod rebar_marker_tests {
 
 #[cfg(feature = "diag")]
 pub fn rebar_route() -> RebarRoute {
-    if ini().and_then(|r| r.rebar_route) == Some(RebarRoute::Ecam) {
-        return RebarRoute::Ecam;
+    if let Some(route) = ini().and_then(|r| r.rebar_route) {
+        return route;
     }
     if probe("\\tx-rebar-ecam.txt") {
         RebarRoute::Ecam
     } else {
-        RebarRoute::Mmio
+        // Default: the XVE ReBAR pair (0x88610 advertise + 0x88bc0 select).
+        RebarRoute::XvePair
     }
 }

@@ -2913,6 +2913,220 @@ fn restore_rebar_mmio_or_halt(
     }
 }
 
+/// Select the active ReBAR activation route (`rebar_route` in tx.ini).
+/// `XvePair` is the default 0x88610 advertisement + 0x88bc0 selection pair;
+/// `CyaCfg` is the Cyridd/cmpunlocker XVE activation-register route; `Ecam`
+/// keeps the legacy ECAM-direct XVE pair route.
+pub fn run_rebar_with_route(
+    gpu: &TxGpu,
+    pci: &PciIo,
+    size_idx: u32,
+    adv_field: u32,
+    route: txini::RebarRoute,
+) -> Result<(), TxError> {
+    match route {
+        txini::RebarRoute::XvePair => run_rebar_mmio(gpu, size_idx, adv_field),
+        txini::RebarRoute::CyaCfg => run_rebar_cya_cfg(gpu, size_idx, adv_field),
+        txini::RebarRoute::Ecam => run_rebar_ecam(pci, size_idx, adv_field),
+    }
+}
+
+/// CFG activation route on the XVE MMIO page (Cyridd/cmpunlocker route,
+/// name kept): CYA 0x88724 is read for the log only and never written
+/// (1f07 bench: host write 0x30 reads back stock 0x08); CFG 0x88dcc =
+/// enable | (size_idx - 6), then the standard ReBAR control 0x88bc0 selects
+/// the actual size. No SKU allowlist: every card is attempted, every write
+/// is read back, and any mismatch restores the stock values (or halts when
+/// restore verification fails).
+pub fn run_rebar_cya_cfg(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), TxError> {
+    const CYA_OFF: u32 = 0x0008_8724;
+    const CFG_OFF: u32 = 0x0008_8dcc;
+    const CAP_OFF: u32 = 0x0008_8bbc;
+    const CTL_OFF: u32 = 0x0008_8bc0;
+    // CTRL[12:8] is five bits; mask 0x1f00 only (bit13 is reserved).
+    const SZ_MASK: u32 = 0x0000_1f00;
+
+    let Some(selector) = txini::rebar_cfg_selector(size_idx) else {
+        info!(
+            "REBAR: REFUSED before write - cya_cfg route needs size_idx 6..=21 \
+             (CFG 4-bit selector = size_idx - 6); got {size_idx}; zero writes"
+        );
+        return Err(TxError::EInval);
+    };
+    // The CFG value preserves the stock non-selector bits: read old CFG before
+    // computing the write value.
+    info!(
+        "REBAR: BEGIN (CFG activation via XVE, CYA left untouched, size_idx {size_idx} = {} MiB, \
+         CFG selector {selector}, advertise field {adv_field} NOT written; \
+         no SKU allowlist; readback each write)",
+        1u32 << size_idx
+    );
+
+    let bar1_lo = gpu.pci.config_read_u32(0x14);
+    let bar1_hi = gpu.pci.config_read_u32(0x18);
+    let bar1_base = ((bar1_hi as u64) << 32) | u64::from(bar1_lo & 0xffff_fff0);
+    info!("REBAR: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    let guard = rebar_guard_bars(gpu.pci);
+    rebar_check_target(bar1_base, size_idx, &guard)?;
+
+    // CYA is read for the log only and never written: the 1f07 bench
+    // showed CYA 0x88724 write 0x30 reads back stock 0x08, while the
+    // following CFG write alone widened CAP and selected CTL; the
+    // CMP40/CMP50 reference routes likewise never assert CYA readback.
+    let old_cya = gpu.read32(CYA_OFF).unwrap_or(0xffff_ffff);
+    let old_cfg = gpu.read32(CFG_OFF)?;
+    let old_ctl = gpu.read32(CTL_OFF)?;
+    let old_cap = gpu.read32(CAP_OFF)?;
+    let new_cfg = match txini::rebar_cfg_value(old_cfg, selector) {
+        Some(v) => v,
+        None => {
+            info!("REBAR: REFUSED before write - CFG selector {selector} is outside 0..=15; zero writes");
+            return Err(TxError::EInval);
+        }
+    };
+    info!(
+        "REBAR: pre-write CYA 0x88724={old_cya:#010x} CFG 0x88dcc={old_cfg:#010x} \
+         CAP 0x88bbc={old_cap:#010x} CTL 0x88bc0={old_ctl:#010x}"
+    );
+
+    // 1. CYA is intentionally NOT written: on 1f07 the host write is a
+    //    no-op (reads back stock 0x08) and CFG+CAP+CTL completed the
+    //    activation; skipping it removes an ineffective GPU write.
+    info!(
+        "REBAR: CYA 0x88724={old_cya:#010x} left untouched (1f07 host write is a no-op; \
+         CFG/CAP/CTL readback is the verdict)"
+    );
+
+    // 2. CFG enable + selector, read back enable|selector (reserved bits may
+    //    be strap-dependent, so compare the architected key field).
+    gpu.write32(CFG_OFF, new_cfg);
+    let rb_cfg = match gpu.read32(CFG_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "CFG readback error");
+            return Err(e);
+        }
+    };
+    let cfg_key = txini::REBAR_CFG_ENABLE | selector;
+    let cfg_ok = rb_cfg & (txini::REBAR_CFG_ENABLE | txini::REBAR_CFG_SEL_MASK) == cfg_key;
+    info!(
+        "REBAR: CFG 0x88dcc wrote {new_cfg:#010x} -> readback {rb_cfg:#010x} {}",
+        if cfg_ok { "OK" } else { "MISMATCH" }
+    );
+    if !cfg_ok {
+        restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "CFG readback mismatch");
+        return Err(TxError::EIO);
+    }
+
+    // 3. Supported-mask guard after CFG has widened the offered list.
+    let mask = match gpu.read32(CAP_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "supported-mask read error");
+            return Err(e);
+        }
+    };
+    info!("REBAR: CAP 0x88bbc BAR1 supported mask {mask:#010x} ({} sizes advertised)", mask.count_ones());
+    if !rebar_mask_supports(mask, size_idx) {
+        if crate::config::flag(crate::config::FlagArm::RebarForce) {
+            info!(
+                "REBAR: FORCE - supported-mask guard bypassed: size_idx {size_idx} ({} MiB) \
+                 is not advertised in mask {mask:#010x} (bit {} clear); forcing the control \
+                 write anyway (readback-green/handoff-dead risk accepted)",
+                1u32 << size_idx,
+                size_idx + 4
+            );
+        } else {
+            info!(
+                "REBAR: REFUSED before the control write - size_idx {size_idx} ({} MiB) is not \
+                 advertised in the BAR1 mask {mask:#010x} (bit {} clear); CFG restored",
+                1u32 << size_idx,
+                size_idx + 4
+            );
+            restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "supported-mask refusal");
+            return Err(TxError::EInval);
+        }
+    }
+
+    // 4. Control size select (same register/field as the XVE pair route).
+    let new_ctl = (old_ctl & !SZ_MASK) | (size_idx << 8);
+    info!("REBAR: CTL 0x88bc0 read {old_ctl:#010x} (pre-write)");
+    gpu.write32(CTL_OFF, new_ctl);
+    let rb_ctl = match gpu.read32(CTL_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_cfg_or_halt(gpu, true, old_ctl, true, old_cfg, "control readback error");
+            return Err(e);
+        }
+    };
+    let ctl_ok = rb_ctl == new_ctl;
+    info!(
+        "REBAR: CTL 0x88bc0 wrote {new_ctl:#010x} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}",
+        if ctl_ok { "OK" } else { "MISMATCH" }
+    );
+    if !ctl_ok {
+        restore_rebar_cfg_or_halt(gpu, true, old_ctl, true, old_cfg, "control readback mismatch");
+        return Err(TxError::EIO);
+    }
+
+    let mask2 = match gpu.read32(CAP_OFF) {
+        Ok(v) => v,
+        Err(e) => {
+            restore_rebar_cfg_or_halt(gpu, true, old_ctl, true, old_cfg, "final supported-mask read error");
+            return Err(e);
+        }
+    };
+    info!(
+        "REBAR: FINAL mask {mask:#010x} -> {mask2:#010x}, ctl {rb_ctl:#010x} \
+         (cya_cfg route: CFG_selector={selector}, CYA left {old_cya:#010x}) - live \
+         activation+selection handed to Windows boot enumeration"
+    );
+    Ok(())
+}
+
+/// Restore CFG/CONTROL after a partial CFG activation write. Restore order is
+/// control -> CFG (reverse of the write order); CYA is never written on this
+/// route. Any restore whose readback cannot be verified halts before Windows.
+fn restore_rebar_cfg_or_halt(
+    gpu: &TxGpu,
+    wrote_ctl: bool,
+    old_ctl: u32,
+    wrote_cfg: bool,
+    old_cfg: u32,
+    why: &str,
+) {
+    const CFG_OFF: u32 = 0x0008_8dcc;
+    const CTL_OFF: u32 = 0x0008_8bc0;
+    let mut ok = true;
+    if wrote_ctl {
+        gpu.write32(CTL_OFF, old_ctl);
+        let rb = gpu.read32(CTL_OFF).unwrap_or(0xffff_ffff);
+        let ctl_ok = rb == old_ctl;
+        info!(
+            "REBAR: restored 0x88bc0={old_ctl:#010x} after {why} (readback {rb:#010x}) {}",
+            if ctl_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= ctl_ok;
+    }
+    if wrote_cfg {
+        gpu.write32(CFG_OFF, old_cfg);
+        let rb = gpu.read32(CFG_OFF).unwrap_or(0xffff_ffff);
+        let cfg_ok = rb == old_cfg;
+        info!(
+            "REBAR: restored 0x88dcc={old_cfg:#010x} after {why} (readback {rb:#010x}) {}",
+            if cfg_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= cfg_ok;
+    }
+    if !ok {
+        info!(
+            "REBAR: CRITICAL - XVE CFG restore verification failed after {why}; halting without chain-load \
+             (power off completely, boot normally without the stick; do NOT retry this session)"
+        );
+        crate::rebar_place::halt_unrecoverable();
+    }
+}
+
 /// \tx-rebar rung with \\tx-rebar-ecam.txt - ECAM-direct route: the same
 /// config registers through the memory-mapped ECAM region (MCFG, found by
 /// walking RSDP->XSDT), bypassing BOTH the PciIo extended-config refusal and

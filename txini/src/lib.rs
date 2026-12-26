@@ -257,8 +257,61 @@ pub enum AgitateStage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebarRoute {
-    Mmio,
+    /// Default: the XVE ReBAR pair (0x88610 advertisement override +
+    /// 0x88bc0 size select) through the XVE MMIO mirror. The legacy
+    /// spelling `mmio` maps to this variant.
+    XvePair,
+    /// Cyridd/cmpunlocker activation-register route on the XVE MMIO page:
+    /// CFG 0x88dcc = enable | selector (size_idx - 6), then the same
+    /// 0x88bc0 size select. CYA 0x88724 is read for the log only (1f07
+    /// bench: host CYA write 0x30 reads back stock 0x08; CFG alone widened
+    /// CAP). No SKU allowlist: every SKU is attempted and every CFG/CTL
+    /// write is read back; any mismatch restores and refuses.
+    CyaCfg,
+    /// Legacy ECAM-direct XVE pair route (kept for existing sticks and the
+    /// `\tx-rebar-ecam.txt` marker). Not combinable with `CyaCfg`.
     Ecam,
+}
+
+/// `CYA/CFG` activation-route field definitions (Cyridd/cmpunlocker, TU106
+/// 40HX evidence; read from the XVE page / extended config mirror).
+pub const REBAR_CFG_ENABLE: u32 = 0x8000_0000;
+pub const REBAR_CFG_SEL_MASK: u32 = 0x0000_000f;
+pub const REBAR_CYA_UNLOCK: u32 = 0x30;
+
+/// CFG selector for a ReBAR `size_idx`: CFG offers sizes `64 MiB << s`
+/// (top rung = `size_idx = s + 6`), and the selector is a 4-bit field, so
+/// the usable domain is size_idx 6..=21.
+pub fn rebar_cfg_selector(size_idx: u32) -> Option<u32> {
+    if (6..=21).contains(&size_idx) {
+        Some(size_idx - 6)
+    } else {
+        None
+    }
+}
+
+/// New CFG value preserving the stock reserved/high bits: bit31 enable plus
+/// the low-nibble selector. `old_cfg` may carry other strap bits (e.g. the
+/// TU106 1f07 stock `0x02`).
+pub fn rebar_cfg_value(old_cfg: u32, selector: u32) -> Option<u32> {
+    if selector <= REBAR_CFG_SEL_MASK {
+        Some((old_cfg & !REBAR_CFG_SEL_MASK) | REBAR_CFG_ENABLE | selector)
+    } else {
+        None
+    }
+}
+
+/// CAP supported-size bitmap a selector is expected to open: bit (n+4) =
+/// 2^n MiB. selector 7 -> 0x3fc00 (64 MiB..8 GiB), selector 8 -> 0x7fc00
+/// (..16 GiB), selector 9 -> 0xffc00 (..32 GiB), selector 10 -> 0x1ffc00
+/// (..64 GiB). Note Cyridd's C comment/model writes 0x7fc00 for selector 7;
+/// the loader never trusts a computed mask, it reads CAP back.
+pub fn rebar_mask_for_selector(selector: u32) -> Option<u32> {
+    if selector <= REBAR_CFG_SEL_MASK {
+        Some(((1u32 << (selector + 1)) - 1) << 10)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1501,11 +1554,17 @@ pub fn resolve(
             "select_bdf" => r.select_bdf = need_value(e, &mut errs).map(str::to_string),
             "native_gop" => r.native_gop = need_value(e, &mut errs).map(str::to_string),
             "rebar_route" => {
-                r.rebar_route =
-                    enum_value(e, &["mmio", "ecam"], &mut errs).map(|s| match s {
-                        "ecam" => RebarRoute::Ecam,
-                        _ => RebarRoute::Mmio,
-                    });
+                r.rebar_route = enum_value(
+                    e,
+                    &["xve_pair", "cya_cfg", "ecam", "mmio"],
+                    &mut errs,
+                )
+                .map(|s| match s {
+                    "xve_pair" | "mmio" => RebarRoute::XvePair,
+                    "cya_cfg" => RebarRoute::CyaCfg,
+                    "ecam" => RebarRoute::Ecam,
+                    _ => unreachable!("enum_value only returns listed values"),
+                });
             }
             "rebar" => {
                 // Accumulated after the loop so comma-separated entries
@@ -1751,6 +1810,20 @@ mod tests {
         );
         assert_eq!(resolve_ok("rebar = 0/0").rebar, None);
         assert_eq!(resolve_ok("rebar_route = ecam").rebar_route, Some(RebarRoute::Ecam));
+        assert_eq!(
+            resolve_ok("rebar_route = xve_pair").rebar_route,
+            Some(RebarRoute::XvePair)
+        );
+        assert_eq!(
+            resolve_ok("rebar_route = cya_cfg").rebar_route,
+            Some(RebarRoute::CyaCfg)
+        );
+        // Legacy spelling stays accepted and maps to the default pair route.
+        assert_eq!(
+            resolve_ok("rebar_route = mmio").rebar_route,
+            Some(RebarRoute::XvePair)
+        );
+        assert!(!resolve_err("rebar_route = cya").is_empty());
         // bare / half-slash forms are refusals now (spell 0 explicitly)
         assert!(!resolve_err("rebar = 11").is_empty());
         assert!(!resolve_err("rebar = 9/").is_empty());
@@ -1758,6 +1831,35 @@ mod tests {
         assert!(!resolve_err("rebar = 11/16").is_empty());
         assert!(!resolve_err("rebar = 20/9").is_empty());
         assert!(!resolve_err("rebar = a/b").is_empty());
+    }
+
+    #[test]
+    fn cya_cfg_route_encoding() {
+        // size_idx -> CFG low-nibble selector = size_idx - 6 (64 MiB base).
+        assert_eq!(rebar_cfg_selector(6), Some(0)); // 64 MiB
+        assert_eq!(rebar_cfg_selector(8), Some(2)); // 256 MiB (1f07 stock)
+        assert_eq!(rebar_cfg_selector(13), Some(7)); // 8 GiB (40HX target)
+        assert_eq!(rebar_cfg_selector(14), Some(8)); // 16 GiB
+        assert_eq!(rebar_cfg_selector(15), Some(9)); // 32 GiB
+        assert_eq!(rebar_cfg_selector(16), Some(10)); // 64 GiB
+        assert_eq!(rebar_cfg_selector(21), Some(15));
+        assert_eq!(rebar_cfg_selector(5), None);
+        assert_eq!(rebar_cfg_selector(22), None);
+
+        // Preserve stock non-selector bits; set enable and selector.
+        assert_eq!(rebar_cfg_value(0x0000_0002, 7), Some(0x8000_0007));
+        assert_eq!(rebar_cfg_value(0x0000_0000, 7), Some(0x8000_0007));
+        assert_eq!(rebar_cfg_value(0x8000_0009, 10), Some(0x8000_000a));
+        assert_eq!(rebar_cfg_value(0x0000_0002, 16), None);
+
+        // CAP bitmap: bit (n+4) = 2^n MiB.
+        assert_eq!(rebar_mask_for_selector(0), Some(0x0000_0400)); // 64 MiB
+        assert_eq!(rebar_mask_for_selector(2), Some(0x0000_1c00)); // ..256 MiB
+        assert_eq!(rebar_mask_for_selector(7), Some(0x0003_fc00)); // ..8 GiB
+        assert_eq!(rebar_mask_for_selector(8), Some(0x0007_fc00)); // ..16 GiB
+        assert_eq!(rebar_mask_for_selector(9), Some(0x000f_fc00)); // ..32 GiB
+        assert_eq!(rebar_mask_for_selector(10), Some(0x001f_fc00)); // ..64 GiB
+        assert_eq!(rebar_mask_for_selector(16), None);
     }
 
     #[test]

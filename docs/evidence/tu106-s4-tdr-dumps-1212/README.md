@@ -149,3 +149,13 @@ if ( (*(... + 184))(v17) ) {
 
 - dump 只读分析；原始 `.dmp` 不入 git。
 - 没有改 GPU/固件/ESP/NVRAM；没有在同一挂死会话重试。
+
+## 后续同签名复现（2026-12-26，S3）
+
+2026-12-26 该台架出现一次 **S3 恢复失败**（进入 S3 成功），dump 与上述五份
+逐项同签名（`nvlddmkm+0x198be40` / `0xC000009A` / `Arg4=4` /
+`TimeoutReason=9`，驱动 SHA-256 `3F8D3349…A8BA2AB4`）。当轮配置为当前
+`tx.ini`（`rebar = auto` 8 GiB + `rebar_realloc = best-effort` +
+`acpi_patch = all` + SS 解锁），无 TPC-PROBE；业主判断为 **S3 丢 XVE**
+（S3 不跑 loader，XVE 页 ReBAR pair 回厂而 Windows PnP 仍 8 GiB BAR1）。
+日志/配置/签名见 [tu106-s3-xve-loss-1226](../tu106-s3-xve-loss-1226/README.md)。

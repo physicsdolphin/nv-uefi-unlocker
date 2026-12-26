@@ -353,6 +353,13 @@ EFI 时放好（如 bench：`rebar_place_at = 0x2000000000/0x1000000000` +
 `rebar_place_at` 保留为手工 fallback）；MS 实测
 pci.sys "子设备放得下就信任现状、从不主动扩窗"——Windows 不再重仲裁，
 明交棒与 S4 的"看似健康即跳过修复"路径拿到的是真正健康的状态。
+**S3 不在上述覆盖内（2026-12-26）**：S3 恢复不经过 UEFI/loader，不重放
+Stage B + 激活寄存器；`rebar = auto` 8 GiB 在同台架进入 S3 成功后恢复
+触发 0x116（业主判断 S3 丢 XVE：XVE 页回 stock 256 MiB，Windows PnP
+仍 8 GiB BAR1）。**`rebar_route = cya_cfg`（CFG+CTL）路线同样实测 S3 挂死**
+（同一断电后 BAR 失配问题），即 ReBAR 解锁不兼容 S3 睡眠。S3 稳定需
+`rebar = 0/0` 或改用 S4；证据
+[tu106-s3-xve-loss-1226](evidence/tu106-s3-xve-loss-1226/README.md)。
 bench 序列：暗交棒 32G 高位 → 明交棒（rebar-gop）→ S4 循环（三档已完成，
 见下）；
 #335 reporter 序列在 demand 修复前曾用 `rebar = 9/7` → `10/9`/`11/9`（当时按
@@ -539,6 +546,16 @@ locked、硬件不解码、Windows 拒绝——此时文档给 ReBarUEFI/UEFIPat
   `13/7` = 8GB/8GB；`rebar_realloc = best-effort` 下 Stage B 扩父口 PF 窗、
   BAR1 移至 `0x2000000000`、3 个 sibling BAR 同迁，pair 写读回通过，本机
   ReBAR 自动挡完全成功。
+- **S3 负结果（2026-12-26，Z170-A + TU106）**：同一 `rebar = auto` 8 GiB
+  配方冷启动全绿、进入 S3 成功，恢复 0x116 VIDEO_TDR_FAILURE（与 12-12
+  S4 dump 同签名：`nvlddmkm+0x198be40` / `0xC000009A` / `TimeoutReason=9`，
+  驱动 SHA-256 `3F8D3349…A8BA2AB4`）。业主判断 = **S3 丢 XVE**
+  （S3 不跑 loader，XVE 页 ReBAR 状态回厂而 PnP 仍 8 GiB）。**后续实测
+  `rebar_route = cya_cfg`（实际生效 CFG+CTL）路线 S3 同样挂死**，确认是
+  断电后 BAR 布局失配的共性问题——**ReBAR 解锁不兼容 S3 睡眠**。S4 恢复
+  boot 会重放 loader，故 12-16 的 Stage B 修复覆盖 S4 但不覆盖 S3；S3 需
+  `rebar = 0/0` 或改用 S4。证据：
+  `docs/evidence/tu106-s3-xve-loss-1226/`。
 - Stage B 多级桥链执行器（2026-12-16，v2.2.4-place.8）：`plan_placement_chain`
   宿主单测（单级委托/交集 Move/内层扩窗/外层绕 peer 扩窗/内层 BAR 重定位/
   拒绝矩阵/`avoid` 空洞封锁/宽度守卫/跨窗重叠）+
@@ -566,6 +583,9 @@ locked、硬件不解码、Windows 拒绝——此时文档给 ReBarUEFI/UEFIPat
   ini 坏值拒跑；v2.2.4-place.1）
 - `docs/evidence/rebar-place-bench-1216/`（Stage B Z170-A 台架 6 轮：
   4 拒绝/回滚 → 暗交棒 32G → 明交棒 32G 首次成功；v2.2.4-place.5）
+- `docs/evidence/tu106-s3-xve-loss-1226/`（2026-12-26 S3 恢复 0x116：
+  `rebar = auto` 8 GiB 冷启全绿 + 进 S3 成功，业主判断 S3 丢 XVE；
+  dump/日志/配置归档）
 - `docs/evidence/platform-window-qemu-smoke/`（QEMU/OVMF 负控）
 - `sim/tests/acpi_crs.rs`（2026-12-16，ACPI `_CRS` 受限求值器 host 测试矩阵；
   真实 DSDT/SSDT-01 金标 + 合成 NVS/静态 Name/失败闭合 + 区域越界/OSYS 来源/

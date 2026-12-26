@@ -97,6 +97,22 @@ PnP 态一致（不再有 EFI 1G 低基址 vs 系统 32G 的几何差），S4 �
 拿到真正健康的状态。业主判读：**可以升级为正确彻底解决了 rebar 问题**。
 原话存档：[raw/owner-report-20261216.txt](raw/owner-report-20261216.txt)。
 
+> **S3 不在本修复覆盖内（2026-12-26）**：S3 恢复不经过 UEFI/loader，不会
+> 重放本页的 Stage B 放置 + XVE pair。当前 `rebar = auto`（8 GiB）+
+> `rebar_realloc = best-effort` 在同一台架上进入 S3 成功后恢复 0x116
+> （与 12-12 S4 dump 同 TDR 签名）；业主判断为 **S3 丢 XVE**（XVE 页
+> ReBAR pair 回厂，Windows PnP 仍按 8 GiB BAR1 访问）。S3 稳定需
+> `rebar = 0/0` 或改用 S4；证据
+> [tu106-s3-xve-loss-1226](../tu106-s3-xve-loss-1226/README.md)。
+>
+> **S4 休眠恢复补充（2026-12-26，业主实测）**：`rebar_route = cya_cfg`
+> （实测有效寄存器是 CFG `0x88dcc` + CTL `0x88bc0`；CYA 写读回不变）模式下，
+> **S4 休眠→恢复同样正常**，前提是恢复 boot 重放出的 BAR1/BAR 窗口布局与休眠
+> 时一致（本机 `13/7` 8 GiB + Stage B `best-effort` 固定重放同一 base/窗口）。
+> **S3 仍不兼容**：该路线在 S3 恢复同样挂死（CFG/CTL 等 XVE 页易失状态无法
+> 重放；同一断电后 BAR 布局失配问题），即 **ReBAR 解锁（xve_pair 或 cya_cfg
+> 任一激活路线）不兼容 S3 睡眠**。
+
 三份连续 boot 日志均归档（`PRESERVE-LOG` 链互证）：
 
 | boot | 日志 | 说明 |

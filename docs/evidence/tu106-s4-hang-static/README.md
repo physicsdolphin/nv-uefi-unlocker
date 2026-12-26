@@ -5,10 +5,14 @@
 > 本文只做静态反编译与现场只读证据；没有 GPU 写、没有改引导项。
 > Windows 二进制/PDB 不入 git，工作目录 `D:\tmp\s4-hang\`。
 >
-> **2026-12-16 后续（已解决）**：Stage B 把 BAR1/父口窗口在 EFI 时放到
+> **2026-12-16 后续（S4 已解决）**：Stage B 把 BAR1/父口窗口在 EFI 时放到
 > 与 Windows/hiberfile PnP 态一致的 32G 高位几何后，明交棒 32G 态连续
 > 两次 S4 休眠恢复 normal；证据
 > [rebar-place-bench-1216](../rebar-place-bench-1216/README.md)。
+>
+> **S3 不在这条修复覆盖内（2026-12-26）**：S3 恢复不经过 UEFI/loader，
+> 不会重放几何；当前 `rebar = auto` 8 GiB 配置进 S3 成功后恢复 0x116，
+> 业主判断=S3 丢 XVE；见 [tu106-s3-xve-loss-1226](../tu106-s3-xve-loss-1226/README.md)。
 
 ## 0. 输入与版本
 
@@ -506,8 +510,11 @@ CHAIN-BOUNDARY: StartImage enter
 - **(stock → SS+ReBAR)**：待重跑（16:30 负控 typo，SS 未执行）。
 - **(SS+ReBAR → 单ReBAR)**：workaround 直接判据。活 = S4 恢复只重放
   ReBAR、不重放 SS；恢复后 32G 在、SS 性能丢失，需要 SS 时再冷启动。
-- **S3 sleep**：SS+ReBAR 冷启动 → 睡眠/唤醒；S3 不跑 loader，若活，
-  是保留 SS 性能的现实 workaround。
+- **S3 sleep（2026-12-26 已测 = 死，不再是 workaround）**：`rebar = auto`
+  8 GiB + `rebar_realloc = best-effort` + `acpi_patch = all` + SS 冷启动
+  全绿，进 S3 成功，恢复 0x116（与 12-12 S4 dump 同 TDR 签名）；业主判断
+  **S3 丢 XVE**（S3 不跑 loader，XVE 页 ReBAR pair 回厂而 PnP 仍 8 GiB）。
+  见 [tu106-s3-xve-loss-1226](../tu106-s3-xve-loss-1226/README.md)。
 
 ## 4.7 3×4 矩阵回填：哪些槽位已填，下一格在哪
 
@@ -647,8 +654,9 @@ WSL/GPU-PV 是否在场，不要只归因到“有没有 SS”或“最终孔径
    `CrashDumpEnabled=2`/`CrashOnCtrlScroll` 已配置但未重启激活。
    **(stock → 单 ReBAR)** 从 stock 可复现（pair-only，无 SS），是最便宜
    的 dump 场景；先修 `rebar_then_tx` 再考虑补真正的 SS+ReBAR 负控。
-6. **S3 sleep**：SS+ReBAR 冷启动 → 睡眠/唤醒；S3 不跑 loader，若活，
-   是保留 SS 性能的现实 workaround。
+6. **S3 sleep**：已测**死**（2026-12-26，`rebar = auto` 8 GiB，恢复
+   0x116，业主判断 S3 丢 XVE）；不要再当作保留 SS 性能的 workaround，
+   见 [tu106-s3-xve-loss-1226](../tu106-s3-xve-loss-1226/README.md)。
 
 ## 4.8 五份 minidump：同一 TDR 复位失败签名（2026-12-12）
 
