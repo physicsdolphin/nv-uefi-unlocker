@@ -47,15 +47,23 @@ pub fn decode_port_state(
     pmcsr: Option<u16>,
     lnkctl: Option<u16>,
     lnksta: Option<u16>,
+    lnkcap: Option<u32>,
     sec_bus: u8,
     dead_recorded_bus: Option<u8>,
 ) -> PortState {
     let d_state = (pmcsr.unwrap_or(0) & 0x3) as u8;
     let link_disable = lnkctl.map(|v| v & 0x10 != 0).unwrap_or(false);
-    // DLLLA = LnkSta bit 14 (0x4000); bit 13 is Link Bandwidth Management
-    // Status. Field-caught on the TU106 bench (00:01.0, lnksta=0xD101, link
-    // verifiably up) - see the loader copy for the full note.
-    let link_active = lnksta.map(|v| v & 0x4000 != 0).unwrap_or(true);
+    // DLLLA = LnkSta bit 13 (0x2000); bit 14 (0x4000) is Link Bandwidth
+    // Management Status. DL_ACT is only populated when LnkCap advertises
+    // DLLLA reporting (bit 20, 0x100000); on other ports it stays clear on
+    // live links (Intel PEG 0xD101), so fall back to trained geometry
+    // (width != 0, Link Training clear). Mirrors the loader copy - keep the
+    // bodies identical.
+    let link_active = match (lnksta, lnkcap) {
+        (None, _) => true,
+        (Some(v), Some(c)) if c & 0x0010_0000 != 0 => v & 0x2000 != 0,
+        (Some(v), _) => v & 0x0800 == 0 && (v >> 4) & 0x3f != 0,
+    };
     let speed = (lnksta.unwrap_or(0) & 0xf) as u8;
     let width = ((lnksta.unwrap_or(0) >> 4) & 0x3f) as u8;
     let relocated = link_active && dead_recorded_bus.map(|b| b != sec_bus).unwrap_or(false);
@@ -109,14 +117,18 @@ mod tests {
     const D3HOT: Option<u16> = Some(0x0003);
     const LNKCTL_CLEAN: Option<u16> = Some(0x0040); // common clock, no disable
     const LNKCTL_DISABLED: Option<u16> = Some(0x0050); // + Link Disable (bit 4)
-    // Gen3 x16, link active: DLLLA bit14 + width[9:4]=16 + speed 3.
-    const LNKSTA_UP_X16: Option<u16> = Some(0x4103);
+    // Gen3 x16, link active: DLLLA bit13 (0x2000) + SLC bit12 + width[9:4]=16 + speed 3.
+    const LNKSTA_UP_X16: Option<u16> = Some(0x3103);
+    // Root-port LnkCap low-16 values observed in field logs (the old u16
+    // read lost the upper half; high half zeroed here -> DLLLARC clear):
+    const LNKCAP_INTEL_X4: Option<u32> = Some(0x0000_6044);
+    const LNKCAP_Z390_PEG: Option<u32> = Some(0x0000_AD03);
     // LA clear, speed/width stale-looking zero.
     const LNKSTA_DOWN: Option<u16> = Some(0x0000);
 
     #[test]
     fn d3hot_port_takes_pmcsr_d0_first() {
-        let st = decode_port_state(D3HOT, LNKCTL_DISABLED, LNKSTA_DOWN, 0x02, Some(0x02));
+        let st = decode_port_state(D3HOT, LNKCTL_DISABLED, LNKSTA_DOWN, None, 0x02, Some(0x02));
         // The D-state outranks the Link Disable: a parked port stops its
         // LTSSM, so parking it back comes first and the ladder re-decodes.
         assert_eq!(st.d_state, 3);
@@ -127,7 +139,7 @@ mod tests {
 
     #[test]
     fn link_disable_takes_the_clear() {
-        let st = decode_port_state(D0, LNKCTL_DISABLED, LNKSTA_DOWN, 0x02, Some(0x02));
+        let st = decode_port_state(D0, LNKCTL_DISABLED, LNKSTA_DOWN, None, 0x02, Some(0x02));
         assert!(st.link_disable);
         assert!(!st.link_active);
         assert_eq!(st.lever, ReviveLever::ClearLinkDisable);
@@ -137,7 +149,7 @@ mod tests {
     fn inactive_clean_link_takes_the_sbr() {
         // The expected #89/#276 "stuck L2/L3-Ready" shape: D0, no software
         // disable, link simply not active.
-        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_DOWN, 0x02, Some(0x02));
+        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_DOWN, None, 0x02, Some(0x02));
         assert_eq!(st.d_state, 0);
         assert!(!st.link_disable);
         assert!(!st.link_active);
@@ -149,7 +161,7 @@ mod tests {
         // Port's secondary bus was renumbered 0x02 -> 0x43 while the dead
         // function's handle still records 0x02: the device is alive on the
         // new bus (memory windows still route); never "revive" it.
-        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_UP_X16, 0x43, Some(0x02));
+        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_UP_X16, None, 0x43, Some(0x02));
         assert!(st.link_active);
         assert!(st.relocated);
         assert_eq!(st.speed, 3);
@@ -159,7 +171,7 @@ mod tests {
 
     #[test]
     fn link_up_same_bus_is_anomalous_no_lever() {
-        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_UP_X16, 0x02, Some(0x02));
+        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_UP_X16, None, 0x02, Some(0x02));
         assert!(st.link_active);
         assert!(!st.relocated);
         assert_eq!(st.lever, ReviveLever::NoneHealthy);
@@ -170,7 +182,7 @@ mod tests {
         // A cap-less port decodes as healthy defaults (D0 / not disabled /
         // link ASSUMED ACTIVE): the arm must not hammer a port it cannot
         // read state from.
-        let st = decode_port_state(None, None, None, 0x02, Some(0x02));
+        let st = decode_port_state(None, None, None, None, 0x02, Some(0x02));
         assert_eq!(st.lever, ReviveLever::NoneHealthy);
         assert!(st.link_active);
         assert_eq!(st.width, 0);
@@ -180,7 +192,7 @@ mod tests {
     fn no_recorded_bus_never_reads_as_relocated() {
         // PORT-DIAG (enumerate-time) calls with None - the snapshot alone
         // must not claim relocation.
-        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_UP_X16, 0x43, None);
+        let st = decode_port_state(D0, LNKCTL_CLEAN, LNKSTA_UP_X16, None, 0x43, None);
         assert!(st.link_active);
         assert!(!st.relocated);
         assert_eq!(st.lever, ReviveLever::NoneHealthy);
@@ -249,14 +261,15 @@ mod tests {
     }
 
     #[test]
-    fn bench_capture_d101_is_link_active() {
-        // Field-pinned regression (TU106 bench, SLOT-REVIVE build round
-        // 2026-11-22): the TU106's own PEG port 00:01.0 read lnksta=0xD101
-        // with the link verifiably up (the transaction ran green on it).
-        // DLLLA is bit 14 - bit 13 is Link Bandwidth Management Status and
-        // reads 0 here, which the first draft misused and reported LA=0.
-        let st = decode_port_state(Some(0x0008), Some(0x0043), Some(0xD101), 0x01, None);
-        assert!(st.link_active, "0xD101 bit 14 is set: the link is active");
+    fn bench_capture_d101_is_link_active_via_fallback() {
+        // Field-pinned regression (TU106 bench, SLOT-REVIVE round 2026-11-22):
+        // the TU106's PEG port 00:01.0 read lnksta=0xD101 with the link
+        // verifiably up. Bit 13 (DL_ACT) is clear and bit 14 (LBMS, sticky
+        // after a retrain) is set; the old bit-14 test was a misread.
+        // With DLLLARC clear the fallback (width != 0, not training) recovers
+        // the active link. Captured on the Z390/TU106 bench.
+        let st = decode_port_state(Some(0x0008), Some(0x0043), Some(0xD101), LNKCAP_Z390_PEG, 0x01, None);
+        assert!(st.link_active, "DLLLARC=0 fallback: width x16 + not training = active");
         assert_eq!(st.d_state, 0);
         assert!(!st.link_disable);
         assert_eq!(st.speed, 1); // idle down-train, normal on Intel PEG
@@ -264,10 +277,37 @@ mod tests {
     }
 
     #[test]
+    fn issue360_live_port_is_active() {
+        // Issue #360 (RTX 4070 Ti SUPER @ TGX): root port 00:06.0 (8086:7e4d)
+        // LnkSta 0x3044 = Gen4 x4, SLC+DLLLA (bit 13=1) set, LBMS (bit 14)
+        // clear. The bit-14 decode printed LA=0 on a live link. Whether or
+        // not the port advertises DLLLARC, both paths must say active.
+        let st = decode_port_state(Some(0x0000), Some(0x0040), Some(0x3044), LNKCAP_INTEL_X4, 0x02, None);
+        assert!(st.link_active);
+        assert_eq!(st.speed, 4);
+        assert_eq!(st.width, 4);
+        let st_dllla = decode_port_state(
+            Some(0x0000), Some(0x0040), Some(0x3044), Some(0x0010_6044), 0x02, None,
+        );
+        assert!(st_dllla.link_active, "DLLLARC set -> bit 13 (DL_ACT) is authoritative");
+    }
+
+    #[test]
+    fn dlllarc_port_uses_dllla_bit13_not_lbms() {
+        // A port that advertises DLLLARC: LBMS alone must not read as
+        // link-active, and DLLLA (bit 13) alone must.
+        let cap = Some(0x0014_7904); // LnkCap with DLLLARC bit 20 set
+        let lbms_only = decode_port_state(D0, LNKCTL_CLEAN, Some(0x4104), cap, 0x02, None);
+        assert!(!lbms_only.link_active, "bit 14 is LBMS, not DLLLA");
+        let dllla = decode_port_state(D0, LNKCTL_CLEAN, Some(0x3104), cap, 0x02, None);
+        assert!(dllla.link_active, "bit 13 is DLLLA");
+    }
+
+    #[test]
     fn empty_port_fingerprint_is_la0_width0() {
         // The natural negative control from the same bench round: 00:1b.0
         // (no device downstream) read lnksta=0x1001 - LA clear, width x0.
-        let st = decode_port_state(D0, LNKCTL_CLEAN, Some(0x1001), 0x02, None);
+        let st = decode_port_state(D0, LNKCTL_CLEAN, Some(0x1001), None, 0x02, None);
         assert!(!st.link_active);
         assert_eq!(st.width, 0);
         assert_eq!(st.lever, ReviveLever::SecondaryBusReset);

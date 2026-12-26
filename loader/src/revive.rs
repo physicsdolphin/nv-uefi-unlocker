@@ -231,6 +231,7 @@ pub fn revive_dead_slots(gpus: &[FoundGpu]) -> alloc::vec::Vec<FoundGpu> {
             diag.pmcsr,
             diag.lnkctl,
             diag.lnksta,
+            diag.lnkcap,
             p.sec,
             Some(d.loc.1 as u8),
         );
@@ -328,6 +329,7 @@ pub fn revive_dead_slots(gpus: &[FoundGpu]) -> alloc::vec::Vec<FoundGpu> {
                     diag.pmcsr,
                     diag.lnkctl,
                     diag.lnksta,
+                    diag.lnkcap,
                     ((diag.buses >> 8) & 0xff) as u8,
                     Some(d.loc.1 as u8),
                 );
@@ -459,6 +461,7 @@ pub fn revive_dead_slots(gpus: &[FoundGpu]) -> alloc::vec::Vec<FoundGpu> {
                 diag2.pmcsr,
                 diag2.lnkctl,
                 diag2.lnksta,
+                diag2.lnkcap,
                 p.sec,
                 Some(d.loc.1 as u8),
             );

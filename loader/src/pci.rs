@@ -791,7 +791,7 @@ pub struct PortDiagRaw {
     /// 0x18: primary/secondary/subordinate bus numbers, as programmed NOW.
     pub buses: u32,
     pub pmcsr: Option<u16>,
-    pub lnkcap: Option<u16>,
+    pub lnkcap: Option<u32>,
     pub lnkctl: Option<u16>,
     pub lnksta: Option<u16>,
     pub bcr: Option<u16>,
@@ -805,7 +805,9 @@ pub fn read_port_diag(pci: &PciIo) -> PortDiagRaw {
     let pmcsr = pci.pm_cap().map(|c| pci.pmcsr(c));
     let (lnkcap, lnkctl, lnksta) = match pci.pcie_cap() {
         Some(c) => (
-            Some(pci.config_read_u16(c as u32 + 0x0c)),
+            // Link Capabilities is a 32-bit register (bits 23:16 carry ClockPM
+            // / DLLLA-reporting / LBNC; a u16 read lost them - issue #360).
+            Some(pci.config_read_u32(c as u32 + 0x0c)),
             Some(pci.config_read_u16(c as u32 + 0x10)),
             Some(pci.config_read_u16(c as u32 + 0x12)),
         ),
@@ -876,18 +878,30 @@ pub fn decode_port_state(
     pmcsr: Option<u16>,
     lnkctl: Option<u16>,
     lnksta: Option<u16>,
+    lnkcap: Option<u32>,
     sec_bus: u8,
     dead_recorded_bus: Option<u8>,
 ) -> PortState {
     let d_state = (pmcsr.unwrap_or(0) & 0x3) as u8;
     let link_disable = lnkctl.map(|v| v & 0x10 != 0).unwrap_or(false);
-    // DLLLA (Data Link Layer Link Active) is LnkSta bit 14 (0x4000) - the
-    // field round on 2026-11-22 (TU106 bench, loader.log of the SLOT-REVIVE
-    // build) caught the first draft reading bit 13 (0x2000, Link Bandwidth
-    // Management Status): the TU106's own PEG port 00:01.0 - link verifiably
-    // up, the transaction ran green on it - decoded LA=0 there while bit 14
-    // read 1 (lnksta=0xD101).
-    let link_active = lnksta.map(|v| v & 0x4000 != 0).unwrap_or(true);
+    // DLLLA (Data Link Layer Link Active) is LnkSta bit 13 (0x2000); bit 14
+    // (0x4000) is Link Bandwidth Management Status (PCIe spec; Linux
+    // pci_regs.h PCI_EXP_LNKSTA_DLLLA/LBMS, pciutils and EDK2 all agree).
+    // The bit-14 test added 2026-11-22 was a misdiagnosis: the TU106 PEG
+    // port read 0xD101 (link verifiably up) with bit 13 clear and bit 14
+    // (LBMS, sticky after a retrain) set. DL_ACT is only populated when the
+    // port advertises DLLLA reporting (LnkCap bit 20, 0x100000); the old
+    // u16 lnkcap read could not even see that bit. Issue #360 (2026-12-26,
+    // RTX 4070 Ti SUPER root port 00:06.0) read LnkSta 0x3044 - Gen4 x4,
+    // SLC + DLLLA bit 13 set, LBMS clear - and the bit-14 test printed LA=0
+    // on a live link. So: use bit 13 when DLLLARC is advertised, otherwise
+    // fall back to trained geometry (negotiated width != 0, Link Training
+    // bit 11 clear).
+    let link_active = match (lnksta, lnkcap) {
+        (None, _) => true,
+        (Some(v), Some(c)) if c & 0x0010_0000 != 0 => v & 0x2000 != 0,
+        (Some(v), _) => v & 0x0800 == 0 && (v >> 4) & 0x3f != 0,
+    };
     let speed = (lnksta.unwrap_or(0) & 0xf) as u8;
     let width = ((lnksta.unwrap_or(0) >> 4) & 0x3f) as u8;
     let relocated = link_active && dead_recorded_bus.map(|b| b != sec_bus).unwrap_or(false);
@@ -1038,6 +1052,7 @@ pub fn enumerate() -> alloc::vec::Vec<FoundGpu> {
                 d.pmcsr,
                 d.lnkctl,
                 d.lnksta,
+                d.lnkcap,
                 ((d.buses >> 8) & 0xff) as u8,
                 None,
             );
