@@ -6,8 +6,8 @@
 ## 结论先行
 
 - 官方 **v2.3.0-rc5** 在 Dell G7 7790 的 **RTX 2060 Mobile（TU106 `10de:1f11`，6 GiB）** 上完成 EFI 事务并交棒同一块盘的既有 Windows 10；EFI topology read-back 报 **active TPCs 15→17、SMs 30→34**，同 boot 的 Windows `ssdiag 0.9.0` 报 **17 TPC / 34 SM**、BAR1 **8192 MiB**、`VERDICT: UNLOCKED`，`nvidia-smi -q` BAR1 8192 MiB，Windows 设备状态 `OK` / `ConfigManagerErrorCode = 0`。
-- 这是本仓归档的 **首个 `10de:1f11` EFI/TX 路径 `tpc_unlock` 现场报告**（[#342](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/342) 的 30→36 SM 是 Windows 宿主工具移植路径）。`1f11` 标称 15 TPC / 30 SM，TU106 满 die 18 TPC / 36 SM；本次 EFI 读回回收 **2 TPC / 4 SM**，仍留 1 TPC / 2 SM 缺口。
-- 公开附件是报告者**脱敏副本**（保留原行号与顺序，敏感值替换为 `[REDACTED: ...]`，部分行改写为 `[Public read-back summary]`），不含完整寄存器值、逐 GPC TPC 矩阵与 `tx.ini`；因此**无法从公开件判断剩余缺口是 `[DEF]`（`all-off` 自动保留）还是未选中的 `[OFF]`**。对照 #342 的同 ID 样本为 `OPT/STATUS 1/1/1`、`DEFECTIVE=0`、`DISABLE_CP=0`，Windows 宿主路径可达 18 TPC / 36 SM；#359 的 17 TPC 不能仅据公开件归因，需要未脱敏 `ssdiag` 矩阵或报告者确认。
+- 这是本仓归档的 **首个 `10de:1f11` EFI/TX 路径 `tpc_unlock` 现场报告**（[#342](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/342) 的 30→36 SM 是 Windows 宿主工具移植路径）。`1f11` 标称 15 TPC / 30 SM，TU106 满 die 18 TPC / 36 SM；本次 EFI 读回回收 **2 TPC / 4 SM**，仍留 1 TPC / 2 SM 缺口。**业主判读（2026-12-26）：缺口构成是两个健康 `[OFF]` + 一个 `[DEF]`**——`all-off` 回收了两个健康 OFF，`[DEF]` 按设计保护保留，所以 15→17 TPC / 30→34 SM；这不是“可回收却未回收”。
+- 公开附件是报告者**脱敏副本**（保留原行号与顺序，敏感值替换为 `[REDACTED: ...]`，部分行改写为 `[Public read-back summary]`），不含完整寄存器值、逐 GPC TPC 矩阵与 `tx.ini`；因此具体位图不能从公开件直接复核（上述 2 OFF + 1 DEF 是按回收计数与 `all-off` 语义的判读；若有未脱敏 `ssdiag` 矩阵可作最终逐位核对）。对照 #342 的同 ID 样本为 `OPT/STATUS 1/1/1`、`DEFECTIVE=0`、`DISABLE_CP=0`（三处均为健康 OFF），Windows 宿主路径可达 18 TPC / 36 SM；本条因有一个 DEF，17 TPC / 34 SM 是 `all-off` 的正确上限。
 - 报告正文称运行期还执行了 `SSDT/OptTabl` 的 ACPI 补丁读回：**FINAL 1/1，two edits**；脱敏日志仅保留 `Runtime SSDT/OptTabl read-back: PASS` 与 `ACPI runtime read-back: FINAL 1/1`，被改方法名、档位与两处编辑内容不可见。该臂与 TPC 解锁按两条独立记录看待，不把 ACPI patch 当作 TPC 结果的因果解释。
 - 报告表单的性能对比为空；尚无锁定态基线、性能 A/B、S3/S4 睡眠恢复、热重启或长稳数据。已回复欢迎补性能对比，并建议若需隔离 TPC 与速率解锁的各自贡献，可在同一速率解锁态下做 `tpc_unlock` on/off 对照。
 
@@ -36,7 +36,7 @@
 - ACPI 补丁：`Runtime SSDT/OptTabl read-back: PASS.`，`ACPI runtime read-back: FINAL 1/1.`；报告正文称 `SSDT/OptTabl` 有两处编辑（two edits recorded），但脱敏日志未保留方法名/偏移。
 - 交棒：`Windows Boot Manager selected.`；`EFI reached the Windows boot image handoff. The subsequent Windows diagnostics are in ssdiag.txt.`；`HANDOFF-PCI` 段保留 `1f1110de` 与子系统 `1028:08ec`、PCIe cap `lnkcap=0x454d03`/`lnksta=0x1083` 等基础枚举结果，最终 VGA/bridge 状态记录到 `HANDOFF-VGA-FINAL`。
 
-> **关于 `tpc_unlock` 模式**：公开日志未保留 `tx.ini` 或逐 GPC TPC 矩阵，报告正文只给出 EFI topology 前后计数；从 15→17 TPC 可确认 EFI 路径成功回收 2 个 TPC，但具体是 `tpc_unlock = all-off` 自动选择还是显式 `GPCx.TPCy` 列表、剩余 1 个缺口是 `[DEF]` 还是 `[OFF]`，均需未脱敏件补充。
+> **关于 `tpc_unlock` 模式**：公开日志未保留 `tx.ini` 或逐 GPC TPC 矩阵，报告正文只给出 EFI topology 前后计数；从 15→17 TPC 可确认 EFI 路径回收了 2 个 TPC。按业主判读，缺口构成为 **2 个健康 `[OFF]` 已回收 + 1 个 `[DEF]` 被 `all-off` 保留**；具体 `tx.ini` 写法（`tpc_unlock = all-off` 或显式列表）与逐 GPC 位图未在公开件中直接显示。
 
 ## 系统内读回（`ssdiag 0.9.0` 公开副本）
 
@@ -55,9 +55,9 @@
 ## 解读与边界
 
 1. **TPC 收益已由两路读回互证**：EFI 侧 `active TPCs 15 to 17, SMs 30 to 34`，Windows 侧 `ssdiag 0.9.0` 公共摘要 `17 TPCs and 34 SMs`；这满足“写后读回”的项目判据，而不仅是事务返回成功。`VERDICT: UNLOCKED` 同时表明速率解锁/FEAT 路径在 Windows 中存活，但 TPC 计数与速率判定是不同层，不能互相替代。
-2. **为何是 17 而不是 18 TPC**：TU106 满 die 为 18 TPC / 36 SM，`1f11` 标称 15 TPC / 30 SM（缺 3 TPC）。EFI 读回回收了其中 2 个；公开 ssdiag 脱敏了逐 GPC TPC 矩阵，无法区分“第 3 个 TPC 是 `[DEF]`，被 `all-off` 正确保留”与“第 3 个是健康 `[OFF]` 但未被本次目标选中/其他原因”。#342 的同 ID 样本 `OPT/STATUS 1/1/1`、`DEF=CP=0`，Windows 宿主工具达成 18 TPC / 36 SM；因此本条的 17 TPC 不应外推为所有 `1f11` 的上限，也不能在未看矩阵前断言是缺陷屏蔽。
+2. **为何是 17 而不是 18 TPC**：TU106 满 die 为 18 TPC / 36 SM，`1f11` 标称 15 TPC / 30 SM（缺 3 TPC）。本次 EFI 读回回收了其中 2 个；**业主判读缺口构成为 2 个健康 `[OFF]` + 1 个 `[DEF]`**——`all-off` 只回收 `DEF=CP=0` 的健康 OFF，回收 2 个即到 17 TPC / 34 SM，剩余 DEF 按设计保留。公开 ssdiag 脱敏了逐 GPC TPC 矩阵，上述具体位图不能从公开件直接复核（未脱敏矩阵可补证）。#342 的同 ID 样本 `OPT/STATUS 1/1/1`、`DEF=CP=0`（三处均为健康 OFF），Windows 宿主工具达成 18 TPC / 36 SM；因此 18 TPC 取决于熔丝里是否有 DEF，本条 17 TPC 是存在一个 DEF 时的正确结果，不是回收失败。
 3. **ACPI 两处编辑**：报告正文给出 `SSDT/OptTabl` FINAL 1/1 与 two edits；公开日志确认该表读回 PASS，但没有方法名/偏移/`tx.ini` 档位。它可能与混合本断电/保留路径有关，也可能是其他 `OptTabl` 目标；本条仅按报告如实记录，不把它计入 TPC 解锁的证明链，也不声称两者的因果关系。
-4. **证据为脱敏公开件**：两份附件保留原行号和顺序，但大量关键寄存器值、TPC 矩阵、完整事务阶段细节被替换为 `[REDACTED: ...]` 或 `[Public read-back summary]`；不能从本目录复核 `payload` hash、`FEAT_PLM`/SS/READOUT 具体值、`STATUS_OPT_TPC_GPC` 等。原报告称未脱敏版本含本地标识符与底层固件实现细节，故公开件是当前可归档边界。
+4. **证据为脱敏公开件**：两份附件保留原行号和顺序，但大量关键寄存器值、TPC 矩阵、完整事务阶段细节被替换为 `[REDACTED: ...]` 或 `[Public read-back summary]`；不能从本目录复核 `payload` hash、`FEAT_PLM`/SS/READOUT 具体值或逐位 `STATUS_OPT_TPC_GPC`/`DEFECTIVE` 矩阵（2 OFF + 1 DEF 为按回收计数与 `all-off` 语义的业主判读）。原报告称未脱敏版本含本地标识符与底层固件实现细节，故公开件是当前可归档边界。
 5. **未测项**：无锁定态基线 `ssdiag`（只有解锁后一次），无性能对比（报告表单为 `-`），无 S3/S4 睡眠/休眠恢复、热重启持久性、长稳、游戏或计算负载数据；单机、单次解锁 boot。TPC 与 FEAT/SS 覆盖均为易失、断电即失，需每引导重放。
 6. **速率解锁 vs TPC 解锁的性能归因**：v2.3.0-rc5 默认 all-gates 12 写载荷同时覆盖 FEAT/SS 速率解锁与 `tpc_unlock`；若后续补性能对比，可同时报告 stock→unlocked 的总差，以及保持速率解锁不变、仅切换 `tpc_unlock`（或反之）的对照，避免把 30→34 SM 的 TPC 增量与 FP16×FP32-accumulate 半速钳解除的收益混为一个数字。
 
