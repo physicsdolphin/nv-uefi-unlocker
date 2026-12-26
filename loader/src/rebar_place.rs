@@ -39,11 +39,16 @@
 //! transaction and rollback restores every level.
 
 use alloc::vec::Vec;
+use core::mem;
 use log::info;
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::table::cfg::ConfigTableEntry;
+use uefi::{system, Status};
+use uefi_raw::table::Header;
 
 use crate::pci::{FoundGpu, PciIo};
 use reswin::bridge::{encode_prefetch_window, prefetch_window};
+use reswin::gcd::GcdDescriptor;
 
 /// Per-step dance detail (saved state, every write/readback, rollback
 /// internals) is file-only in the normal profile and skipped entirely in
@@ -851,6 +856,82 @@ fn rollback_after_commit(
     info!("REBAR-PLACE: rollback verified - pre-dance config state restored");
 }
 
+type GcdDescribe = unsafe extern "efiapi" fn(u64, *mut GcdDescriptor) -> Status;
+
+/// Prefix of PI `EFI_DXE_SERVICES` through `GetMemorySpaceDescriptor`.
+/// Only the read-only `describe` slot is called; the other slots stay
+/// opaque pointers so the layout is checked below.
+#[repr(C)]
+struct DxeServicesPrefix {
+    header: Header,
+    _add_memory_space: usize,
+    _allocate_memory_space: usize,
+    _free_memory_space: usize,
+    _remove_memory_space: usize,
+    describe: Option<GcdDescribe>,
+}
+
+const _: () = assert!(mem::size_of::<Header>() == 24);
+const _: () = assert!(mem::size_of::<DxeServicesPrefix>() == 64);
+const _: () = assert!(mem::offset_of!(DxeServicesPrefix, describe) == 56);
+const _: () = assert!(mem::offset_of!(GcdDescriptor, image) == 40);
+const _: () = assert!(mem::size_of::<GcdDescriptor>() == 56);
+
+fn gcd_describe_service() -> Option<GcdDescribe> {
+    system::with_config_table(|tables| {
+        let entry = tables
+            .iter()
+            .find(|entry| entry.guid == ConfigTableEntry::DXE_SERVICES_GUID)?;
+        let address = entry.address;
+        if address.is_null() || !address.cast::<DxeServicesPrefix>().is_aligned() {
+            return None;
+        }
+        // SAFETY: configuration-table entry points at firmware memory;
+        // validate the common header before trusting the service table.
+        let header = unsafe { &*address.cast::<Header>() };
+        if header.signature != u64::from_le_bytes(*b"DXE_SERV")
+            || (header.size as usize) < mem::size_of::<DxeServicesPrefix>()
+        {
+            return None;
+        }
+        // SAFETY: signature/header size match the PI DXE Services prefix;
+        // copy only the optional function pointer out.
+        let table = unsafe { &*address.cast::<DxeServicesPrefix>() };
+        table.describe
+    })
+}
+
+fn gcd_read_descriptor(describe: GcdDescribe, base: u64) -> Result<GcdDescriptor, Status> {
+    let mut desc = GcdDescriptor::default();
+    // SAFETY: live DXE Services entry point; `desc` is writable and sized
+    // for EFI_GCD_MEMORY_SPACE_DESCRIPTOR.
+    let status = unsafe { describe(base, &mut desc) };
+    if status == Status::SUCCESS {
+        Ok(desc)
+    } else {
+        Err(status)
+    }
+}
+
+/// Read-only query of the unallocated MMIO GCD descriptor containing
+/// `base`. Never calls Add/Allocate/FreeMemorySpace.
+fn gcd_free_at(base: u64) -> Option<(GcdDescriptor, Window)> {
+    let describe = gcd_describe_service()?;
+    let desc = gcd_read_descriptor(describe, base).ok()?;
+    let free = desc.free_mmio_window()?;
+    free.contains(base).then_some((desc, free))
+}
+
+fn window_intersection(a: Window, b: Window) -> Option<Window> {
+    Window::new(a.start.max(b.start), a.end.min(b.end))
+}
+
+struct GcdTarget {
+    window: Window,
+    descriptor: GcdDescriptor,
+    source: &'static str,
+}
+
 /// Stage B arm: plan/execute the placement, then run `pair` while the
 /// saved placement transaction is still held. Any failure after the
 /// committed dance (witness or pair callback) rolls back that same saved
@@ -994,12 +1075,82 @@ where
         None
     };
 
-    // The expansion ceiling: the operator-pinned pool first (field-proven
-    // decode), else the EFI root-bridge descriptors / an evaluated _CRS
-    // candidate (High or Medium confidence). These are ALLOCATIONS, not
-    // capacity - using them only ever under-expands, which is the safe
-    // direction.
-    let ceiling: Option<Window> = if !expand_armed {
+    // GCD free MMIO is the High-confidence Stage B expansion target
+    // criterion (read-only GetMemorySpaceDescriptor; never an allocation).
+    // - pinned ceiling: intersect with the free descriptor at the pin base;
+    // - validated _CRS pool: intersect with the free descriptor at its base
+    //   (Z170-A: _CRS 64 GiB vs GCD 63.5 GiB -> last 512 MiB excluded);
+    // - otherwise an EFI host pool whose base is free MMIO contributes the
+    //   full GCD descriptor as the High-confidence host-decode target.
+    let mut gcd_target: Option<GcdTarget> = None;
+    if expand_armed {
+        if let Some((b, l)) = pinned {
+            if let Some(pin) = Window::from_start_len(b, l) {
+                if let Some((desc, gcd_win)) = gcd_free_at(pin.start) {
+                    if let Some(window) = window_intersection(pin, gcd_win) {
+                        gcd_target = Some(GcdTarget {
+                            window,
+                            descriptor: desc,
+                            source: "pinned ceiling",
+                        });
+                    }
+                }
+            }
+        }
+        if gcd_target.is_none() && pinned.is_none() {
+            if let Some(crs) = crs_ceiling {
+                if let Some((desc, gcd_win)) = gcd_free_at(crs.start) {
+                    if let Some(window) = window_intersection(crs, gcd_win) {
+                        gcd_target = Some(GcdTarget {
+                            window,
+                            descriptor: desc,
+                            source: "evaluated _CRS",
+                        });
+                    }
+                }
+            }
+            if gcd_target.is_none() {
+                for pool in &scan.host_pools {
+                    if let Some((desc, gcd_win)) = gcd_free_at(pool.start) {
+                        if gcd_target
+                            .as_ref()
+                            .is_none_or(|t| gcd_win.len() > t.window.len())
+                        {
+                            gcd_target = Some(GcdTarget {
+                                window: gcd_win,
+                                descriptor: desc,
+                                source: "EFI host pool",
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(t) = &gcd_target {
+        info!(
+            "REBAR-PLACE: GCD free MMIO [{:#x},{:#x}] (confidence High, source {}) \
+             desc=[{:#x}+{:#x}] caps={:#x} attrs={:#x} - Stage B expansion target criterion{}",
+            t.window.start,
+            t.window.end,
+            t.source,
+            t.descriptor.base,
+            t.descriptor.length,
+            t.descriptor.capabilities,
+            t.descriptor.attributes,
+            if t.window.len() < t.descriptor.length {
+                " (intersected with source ceiling)"
+            } else {
+                ""
+            }
+        );
+    }
+
+    // Legacy ceiling: the operator-pinned pool first (field-proven decode),
+    // else the EFI root-bridge descriptors / an evaluated _CRS candidate
+    // (High or Medium confidence). These are ALLOCATIONS, not capacity -
+    // using them only ever under-expands, which is the safe direction.
+    let legacy_ceiling: Option<Window> = if !expand_armed {
         None
     } else if let Some((b, l)) = pinned {
         match Window::from_start_len(b, l) {
@@ -1080,17 +1231,17 @@ where
     } else {
         let mut best: Option<Window> = None;
         let mut best_src = "none";
-        for p in &scan.host_pools {
-            if best.is_none_or(|b| p.len() > b.len()) {
-                best = Some(*p);
-                best_src = "EFI descriptors";
+        let mut consider = |cand: Window, src: &'static str| {
+            if best.is_none_or(|b| cand.len() > b.len()) {
+                best = Some(cand);
+                best_src = src;
             }
+        };
+        for p in &scan.host_pools {
+            consider(*p, "EFI descriptors");
         }
         if let Some(p) = crs_ceiling {
-            if best.is_none_or(|b| p.len() > b.len()) {
-                best = Some(p);
-                best_src = "evaluated _CRS";
-            }
+            consider(p, "evaluated _CRS");
             detail_log!(
                 "REBAR-PLACE: evaluated _CRS ceiling candidate {p:?} (confidence {:?})",
                 scan.crs_conf
@@ -1105,6 +1256,29 @@ where
         }
         best
     };
+
+    // Preferred GCD free-MMIO ceiling (High confidence). The legacy
+    // ceiling above stays as the validated fallback: GCD is firmware
+    // bookkeeping and may be conservative/incomplete (Z170-A: GCD ends
+    // at 191.5 GiB while _CRS and field history cover 192 GiB). If the
+    // GCD target cannot host the demand/window, retry against the
+    // validated _CRS/legacy ceiling before refusing.
+    let mut fallback_ceiling: Option<Window> = None;
+    let mut gcd_active = false;
+    let mut ceiling = legacy_ceiling;
+    if expand_armed {
+        if let Some(t) = &gcd_target {
+            fallback_ceiling = legacy_ceiling;
+            ceiling = Some(t.window);
+            gcd_active = true;
+            detail_log!(
+                "REBAR-PLACE: ceiling prioritized from GCD free MMIO (High) = {:?} (source {}); fallback {:?}",
+                t.window,
+                t.source,
+                fallback_ceiling
+            );
+        }
+    }
     if mode == txini::RebarRealloc::ShiftOnly {
         detail_log!("REBAR-PLACE: shift-only mode - ceiling disabled, only InPlace/Move inside the live parent window allowed");
     }
@@ -1127,7 +1301,7 @@ where
     );
 
     let reloc_windows: Vec<Window> = scan.behind_bars.iter().map(|b| b.win).collect();
-    let placement = plan_placement_chain(
+    let mut placement = plan_placement_chain(
         bar1,
         demand,
         &chain_windows,
@@ -1136,6 +1310,37 @@ where
         &scan.avoid,
         &reloc_windows,
     );
+    if placement.is_none() && gcd_active {
+        if let Some(fb) = fallback_ceiling {
+            let retry = plan_placement_chain(
+                bar1,
+                demand,
+                &chain_windows,
+                &scan.used,
+                Some(fb),
+                &scan.avoid,
+                &reloc_windows,
+            );
+            if let Some(t) = &gcd_target {
+                if retry.is_some() {
+                    info!(
+                        "REBAR-PLACE: WARNING - GCD free MMIO target {:?} (confidence High, source {}) \
+                         cannot host demand {demand:#x}; falling back to validated _CRS/legacy ceiling \
+                         {fb:?} and re-checking",
+                        t.window, t.source
+                    );
+                } else {
+                    info!(
+                        "REBAR-PLACE: WARNING - GCD free MMIO target {:?} (confidence High, source {}) \
+                         cannot host demand {demand:#x}; fallback ceiling {fb:?} also cannot host it",
+                        t.window, t.source
+                    );
+                }
+            }
+            placement = retry;
+            gcd_active = false;
+        }
+    }
     match placement {
         Some(ChainPlacement::InPlace) => {
             if let Some(pool_crs) = crs_ceiling {
@@ -1187,6 +1392,37 @@ where
                         scan.crs_conf
                     );
                     return refused();
+                }
+            }
+            if gcd_active {
+                if let Some(gcd) = &gcd_target {
+                    let Some(a) = Window::from_start_len(base, demand) else {
+                        info!(
+                            "REBAR-PLACE: REFUSED - planned aperture at {base:#x} + {demand:#x} \
+                             overflows the address space; zero writes"
+                        );
+                        return refused();
+                    };
+                    if !gcd.window.contains_window(&a) {
+                        let fallback_ok =
+                            fallback_ceiling.is_some_and(|fb| fb.contains_window(&a));
+                        if fallback_ok {
+                            info!(
+                                "REBAR-PLACE: WARNING - planned move aperture {a:?} is outside \
+                                 GCD free MMIO target {:?} (confidence High, source {}); falling \
+                                 back to validated _CRS/legacy ceiling {fallback_ceiling:?}",
+                                gcd.window, gcd.source
+                            );
+                        } else {
+                            info!(
+                                "REBAR-PLACE: REFUSED - planned aperture {a:?} is not contained \
+                                 in the GCD free MMIO target {:?} (confidence High, source {}) \
+                                 nor the fallback ceiling {fallback_ceiling:?}; zero writes",
+                                gcd.window, gcd.source
+                            );
+                            return refused();
+                        }
+                    }
                 }
             }
             if let Err(e) = crate::tx::precheck_rebar_target(gpu.pci, base, size_idx as u32) {
@@ -1307,6 +1543,26 @@ where
                         plan.base, scan.crs_conf
                     );
                     return refused();
+                }
+            }
+            if gcd_active {
+                if let Some(gcd) = &gcd_target {
+                    let aperture_ok = Window::from_start_len(plan.base, demand)
+                        .is_some_and(|a| gcd.window.contains_window(&a));
+                    let windows_ok = plan
+                        .levels
+                        .iter()
+                        .filter(|l| l.old != Some(l.new))
+                        .all(|l| gcd.window.contains_window(&l.new));
+                    if !aperture_ok || !windows_ok {
+                        info!(
+                            "REBAR-PLACE: REFUSED - planned aperture/window at base {:#x} demand \
+                             {demand:#x} is not contained in the GCD free MMIO target {:?} \
+                             (confidence High, source {}); zero writes",
+                            plan.base, gcd.window, gcd.source
+                        );
+                        return refused();
+                    }
                 }
             }
             if let Err(e) = crate::tx::precheck_rebar_target(gpu.pci, plan.base, size_idx as u32) {

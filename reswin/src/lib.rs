@@ -33,6 +33,7 @@ extern crate alloc;
 pub mod bridge;
 pub mod crs;
 pub mod desc;
+pub mod gcd;
 pub mod map;
 pub mod plan;
 pub mod rebar;
@@ -43,6 +44,7 @@ pub use desc::{
     parse_efi_descriptor, parse_efi_descriptor_list, parse_template, parse_template_checked,
     MemKind, ResType, Resource, TemplateParse,
 };
+pub use gcd::{classify_pool, GcdDescriptor, PoolState};
 pub use map::{
     aligned_hole, free_holes, largest_hole, largest_pow2_factor, merge_windows, Window,
 };

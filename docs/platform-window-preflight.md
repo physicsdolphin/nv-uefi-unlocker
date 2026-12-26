@@ -119,10 +119,11 @@ loader/src/platform.rs
   non-prefetchable（specific `0x01`），求值得到 64G@128G raw 窗口，经 shape/
   RAM/OSYS 校验后为 Medium 并成为自动 ceiling 候选（与实测 pin
   `0x2000000000/0x1000000000` 一致；实机台架待跑）。
-- Stage B `rebar_realloc = best-effort` 自动 ceiling 采信 **prefetchable EFI host 描述符** 或上述
-  **校验通过的 evaluated `_CRS` 池（High prefetchable 或 Medium non-prefetchable）**；
-  静态回退/未校验池永不进入 `PlacementScan.crs_pool`，无 ceiling 时 fail-closed
-  退回 move-only/拒绝。
+- Stage B `rebar_realloc = best-effort` 自动 ceiling 优先采信 Stage B 内只读查询的
+  **GCD free-MMIO 目标（High；与 `_CRS` 池/pin 基址求交）**；GCD 放不下时回退到
+  **prefetchable EFI host 描述符 / 校验通过的 evaluated `_CRS` 池（High prefetchable
+  或 Medium non-prefetchable）** 重新规划/检查，再不行才拒绝；静态回退/未校验池永不进入
+  `PlacementScan.crs_pool`，无 ceiling 时 fail-closed 退回 move-only/拒绝。
 - **占用排除目标 BAR1 自身**：计划要替换它，不能把它当作障碍。
 - Stage A 在 `detach_and_claim` **之前**运行：拒绝的代价是零写、零 SBR、零黑屏。
 
@@ -265,6 +266,24 @@ ceiling 时零写拒绝；有足够 ceiling 时扩窗必须包含完整 32 GiB d
 Z170-A 289M 教训；CSMWrap 后-EBS 搬移在 `_CRS` 之外 = Win7-11 全灭 A5
 的先例）。
 
+**GCD free-MMIO 目标判据（High confidence，`rebar_place.rs` 内只读）**：
+best-effort 扩窗时在 Stage B 内调用 PI `EFI_DXE_SERVICES` 的
+`GetMemorySpaceDescriptor()`（只读，不调用 `AddMemorySpace` /
+`AllocateMemorySpace` / `SetMemorySpaceAttributes`，不产生跨 OS 保留）：
+- 校验通过的 evaluated `_CRS` 池存在时，取池基址所在的 free MMIO descriptor
+  与 `_CRS` 池求交，作为优先 High-confidence ceiling；Z170-A 实测 `_CRS` 64 GiB、
+  GCD free descriptor `0x2000000000+0xfe0000000`（63.5 GiB）；
+- `rebar_place_at` pin 存在时，pin 与 pin 基址所在 free descriptor 求交；
+- 无 `_CRS` 时，EFI host pool 基址上的 free MMIO descriptor 可作为 High 候选。
+**GCD 是优先判据而非硬边界**：若 GCD 目标放不下 demand 或计划窗口，Stage B
+回退到已验证的 `_CRS`/legacy ceiling 重新规划/检查（Z170-A `_CRS` 上界 192 GiB，
+与 160 GiB 基址 + 32 GiB 窗口的历史留档上界一致；GCD 只到 191.5 GiB，不能据其
+末 512 MiB 否定 `_CRS` 已放下的历史配置）；只有 GCD 与 CRS/legacy 回退都放不下
+才零写拒绝。InPlace 不要求 GCD free（现窗口已在解码中）。日志为
+`REBAR-PLACE: GCD free MMIO ... (confidence High, source ...)` 及
+`falling back to validated _CRS/legacy ceiling ...`。注意 GCD free-mmio 仍不是
+ACPI 路由证明，最终判据仍是配置读回、BAR0 witness 与 Windows 枚举。
+
 多级桥链（PCIe 交换机拓扑）由 `reswin::plan::plan_placement_chain` 规划：
 `windows` 以最内层父桥（DSP）→ 最外层（USP/根口）顺序传入；InPlace/Move
 只用所有在链窗口的交集（Move 仍零桥写），Expand 在 ceiling 内找对齐空洞，
@@ -319,7 +338,7 @@ floor"的顺序在 pair 与交棒之间留了一个越窗解码态）。
 | 键 | 层 |
 |---|---|
 | `rebar_realloc = shift-only`（ini-only） | **仅找洞/移位**：一次只读规划按最小侵入自动选 InPlace（仅 pair）或 Move（仅 BAR1 配置，**零桥写**）；ceiling 禁用、不扩任何父窗口；放不下/无对齐洞零写拒绝。`rebar_place_at` 与其冲突（INI-REFUSED） |
-| `rebar_realloc = best-effort`（ini-only） | **自动逐级梯**：一次只读规划按最小侵入自动选 InPlace（仅 pair）→ Move（仅 BAR1 配置，零桥写）→ Expand（父桥窗 + sibling BAR + pair，在 ceiling 内做完整高 MMIO 重分配）；ceiling = max(prefetchable EFI host 描述符, 校验通过的 evaluated `_CRS` 池：High prefetchable 或 Medium non-prefetchable)；静态回退/未校验池不入池；都读不到 fail-closed 退回 move-only/拒绝。旧 `rebar_place` / `rebar_expand` 键与 `\tx-rebar-place.txt` 已移除（旧键 INI-REFUSED、旧 marker 无效果） |
+| `rebar_realloc = best-effort`（ini-only） | **自动逐级梯**：一次只读规划按最小侵入自动选 InPlace（仅 pair）→ Move（仅 BAR1 配置，零桥写）→ Expand（父桥窗 + sibling BAR + pair，在 ceiling 内做完整高 MMIO 重分配）；优先 ceiling = GCD free-MMIO 目标（High，在 `_CRS` 池/pin 基址处求交、无 `_CRS` 时取 EFI host 池基址的 free descriptor），放不下时回退到 prefetchable EFI host 描述符 / 校验通过的 evaluated `_CRS` 池（High prefetchable 或 Medium non-prefetchable）重新规划/检查，再不行零写拒绝；静态回退/未校验池不入池；都读不到 fail-closed 退回 move-only/拒绝。旧 `rebar_place` / `rebar_expand` 键与 `\tx-rebar-place.txt` 已移除（旧键 INI-REFUSED、旧 marker 无效果） |
 | `rebar_place_at = <hex>/<hex>`（ini-only） | 钉死 ceiling（只钉 `ssdiag` 默认输出 PLATFORM-* 实测池）；隐含 `best-effort`。交叉校验：若 `_CRS` 求值产出 shape-valid 64-bit memory 窗口（含 non-prefetchable declared 窗口），pin 必须完整落在其中之一，否则零写拒绝（Z170-A `96GB/64GB` 形状）；自动 ceiling 现同时接受校验通过的 Medium 非预取 `_CRS` 池 |
 
 **Stage B 拒绝/回滚补充（2026-12-16 修复轮）**：① 规划/见证 demand =
