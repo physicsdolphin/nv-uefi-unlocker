@@ -262,11 +262,14 @@ pub enum RebarRoute {
     /// spelling `mmio` maps to this variant.
     XvePair,
     /// Cyridd/cmpunlocker activation-register route on the XVE MMIO page:
-    /// CFG 0x88dcc = enable | selector (size_idx - 6), then the same
-    /// 0x88bc0 size select. CYA 0x88724 is read for the log only (1f07
+    /// CFG 0x88dcc is the advertisement write, so its selector comes from
+    /// the right-hand `advertise` field (top size_idx = advertise + 6,
+    /// selector = top - 6 = advertise); the same 0x88bc0 control selects
+    /// the left-hand `size_idx`. CYA 0x88724 is read for the log only (1f07
     /// bench: host CYA write 0x30 reads back stock 0x08; CFG alone widened
-    /// CAP). No SKU allowlist: every SKU is attempted and every CFG/CTL
-    /// write is read back; any mismatch restores and refuses.
+    /// CAP). A zero advertise side skips CFG; a zero select side skips CTL.
+    /// No SKU allowlist: every SKU is attempted and every CFG/CTL write is
+    /// read back; any mismatch restores and refuses.
     CyaCfg,
     /// Legacy ECAM-direct XVE pair route (kept for existing sticks and the
     /// `\tx-rebar-ecam.txt` marker). Not combinable with `CyaCfg`.
@@ -279,9 +282,10 @@ pub const REBAR_CFG_ENABLE: u32 = 0x8000_0000;
 pub const REBAR_CFG_SEL_MASK: u32 = 0x0000_000f;
 pub const REBAR_CYA_UNLOCK: u32 = 0x30;
 
-/// CFG selector for a ReBAR `size_idx`: CFG offers sizes `64 MiB << s`
+/// CFG selector for a ReBAR top `size_idx`: CFG offers sizes `64 MiB << s`
 /// (top rung = `size_idx = s + 6`), and the selector is a 4-bit field, so
-/// the usable domain is size_idx 6..=21.
+/// the usable domain is size_idx 6..=21. `cya_cfg` calls this with
+/// `advertise + 6` (the right-hand field's top rung), so selector = advertise.
 pub fn rebar_cfg_selector(size_idx: u32) -> Option<u32> {
     if (6..=21).contains(&size_idx) {
         Some(size_idx - 6)
@@ -1842,6 +1846,9 @@ mod tests {
         assert_eq!(rebar_cfg_selector(14), Some(8)); // 16 GiB
         assert_eq!(rebar_cfg_selector(15), Some(9)); // 32 GiB
         assert_eq!(rebar_cfg_selector(16), Some(10)); // 64 GiB
+        // cya_cfg derives the selector from the right-hand advertise field:
+        // advertise 9 -> top size_idx 15 -> selector 9 (= advertise).
+        assert_eq!(rebar_cfg_selector(9 + 6), Some(9));
         assert_eq!(rebar_cfg_selector(21), Some(15));
         assert_eq!(rebar_cfg_selector(5), None);
         assert_eq!(rebar_cfg_selector(22), None);

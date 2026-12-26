@@ -38,7 +38,7 @@
 | 移动端 RTX 20 | RTX 2080 Mobile / Max-Q | TU104 | 46 / 48 | 1 TPC（2 SM） | 同桌面 RTX 2080；单 TPC 缺口，取决于 DEF/CP；公开移动端 dump 不足，逐卡读回 |
 | 移动端 RTX 20 | RTX 2070 Super Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同桌面 RTX 2070 Super：典型整 GPC 裁切当前不可恢复；活 GPC 内分散 OFF 才可 `all-off` |
 | 移动端 RTX 20 | RTX 2070 Mobile / Max-Q | TU106 | 36 / 36 | 0 | 满 die，无 TPC 可解 |
-| 移动端 RTX 20 | RTX 2060 Mobile / Max-Q | TU106 | 30 / 36 | 3 TPC（6 SM） | 与桌面 2060 6GB 同 30 SM；3 个缺口在活动 GPC 内，逐卡 OFF/DEF。**issue #342 的 `1f11` 已在 Windows 内实测成功**：@avada-z 用自签名宿主驱动移植（legacy CPU-RM 592.00 + 12 写 all-gates payload，无需 UEFI 阶段）首次即达成 `OPT/STATUS 1/1/1 → 0/0/0`、**30→36 SM**；驱动 `nvlddmkm` 启动后读回不变，CUDA 报告 36 SM、36 个不同 `%smid`，FP16/INT/FP32 校验一致。细节与 Optimus D3 注意事项见下文“Windows 宿主工具成功样本” |
+| 移动端 RTX 20 | RTX 2060 Mobile / Max-Q | TU106 | 30 / 36 | 3 TPC（6 SM） | 与桌面 2060 6GB 同 30 SM；3 个缺口在活动 GPC 内，逐卡 OFF/DEF。**issue #342 的 `1f11` 已在 Windows 内实测成功**：@avada-z 用自签名宿主驱动移植（legacy CPU-RM 592.00 + 12 写 all-gates payload，无需 UEFI 阶段）首次即达成 `OPT/STATUS 1/1/1 → 0/0/0`、**30→36 SM**；驱动 `nvlddmkm` 启动后读回不变，CUDA 报告 36 SM、36 个不同 `%smid`，FP16/INT/FP32 校验一致。细节与 Optimus D3 注意事项见下文“Windows 宿主工具成功样本”。**issue #359 同 ID 的 EFI/TX 路径现场样本（v2.3.0-rc5，Dell G7 7790）EFI 读回 15→17 TPC / 30→34 SM**，Windows `ssdiag 0.9.0` 报 17 TPC / 34 SM、BAR1 8192 MiB、`UNLOCKED`；回收 2/3 缺口，公开脱敏件未含逐 GPC 矩阵，见下文“EFI 现场样本” |
 | 移动端工作站 | Quadro RTX 6000 Mobile | TU102 | 72 / 72 | 0 | 满 die（4608 CUDA），无 TPC 可解 |
 | 移动端工作站 | Quadro RTX 5000 Mobile / Max-Q | TU104 | 48 / 48 | 0 | 满 die（3072 CUDA），无 TPC 可解 |
 | 移动端工作站 | Quadro RTX 4000 Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同 RTX 2070 Super Mobile 形态；先确认是否整 GPC 裁切，整 GPC 不可恢复 |
@@ -84,6 +84,15 @@
   - `nvlddmkm` 启动后读回相同；CUDA `CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT = 36`，测得 36 个不同 `%smid`（0..35）；INT/FP32 kernel 在每个 SM 上结果一致；3.6M 个 FP16 256×256 乘积逐位一致，抽样与 CPU FP64 参考误差 ≤0.031。
   - 同 ~88 W 限制下（两列均开 tensor 解锁，36 SM 仅一轮）：transformer block training FP16 autocast 45.0–45.6→48.8 it/s，FP32 GEMM 4.0→4.5 TF，FP16 GEMM FP16acc 25.9–26.9→30.4 TF；受功耗墙影响时钟下降。
 - 边界：Optimus 笔记本空闲时 dGPU 会进 D3，操作者预计在按 36 SM 配置的驱动下可能回退到 30 SM，因此工具保持一个小 CUDA context 保活，并设计为退出前恢复 cut（退出路径尚未测试）。该验证证明 **Windows 宿主工具移植可行**（至少 TU106 + legacy CPU-RM 592.00），不等于所有 16 系/移动平台已经可用；TU11x 仍需新的 TPC payload 与驱动接受验证。
+
+## EFI 现场样本（2026-12-25，issue #359）
+
+- 归档：[`docs/evidence/issue359-1f11-dell-g7-tpc/`](evidence/issue359-1f11-dell-g7-tpc/README.md)。
+- 卡：RTX 2060 Mobile（TU106，`10de:1f11`，标称 15 TPC / 30 SM，6 GiB；Dell G7 7790，BIOS 1.11.1，Windows 10 22H2，legacy 621.47）。
+- 工具：官方 **v2.3.0-rc5**，EFI 预驱动路径；报告公开件未含 `tx.ini`，具体 `tpc_unlock` 模式（`all-off` 或显式 `GPCx.TPCy`）未载。
+- 读回：EFI `active TPCs 15→17, SMs 30→34`；同 boot Windows `ssdiag 0.9.0` 公共摘要 `17 TPCs and 34 SMs`、BAR1 8192 MiB、`VERDICT: UNLOCKED`。EFI 回收 2 TPC / 4 SM，剩 1 TPC / 2 SM 缺口；公开脱敏件未含逐 GPC 矩阵，不能区分 `[DEF]` 保留或未选中 `[OFF]`。
+- 同 ID 对照：#342 的 Windows 宿主工具样本三处缺口均为健康 OFF（`1/1/1`、`DEF=CP=0`），可达 18 TPC / 36 SM；#359 的 17 TPC 说明逐卡熔丝/目标不同，不能把 18 TPC 视为所有 `1f11` 的必然结果。
+- 边界：公开日志脱敏；无锁定态基线、无性能对比、无 S3/S4/长稳。报告另称运行期 `SSDT/OptTabl` ACPI 补丁 `FINAL 1/1`（two edits），与 TPC 解锁分开记录，被改方法名在公开件中不可见。
 
 ## 读回与验证要点
 

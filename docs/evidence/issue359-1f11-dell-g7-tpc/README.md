@@ -1,0 +1,77 @@
+# Issue #359 — Dell G7 7790 / RTX 2060 Mobile（TU106 `1f11`）：v2.3.0-rc5 EFI `tpc_unlock` 15→17 TPC / 30→34 SM + 8 GiB BAR1
+
+来源：[issue #359](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/359)（2026-12-25 报，报告者 `gggltt`）
+归档日期：2026-12-26
+
+## 结论先行
+
+- 官方 **v2.3.0-rc5** 在 Dell G7 7790 的 **RTX 2060 Mobile（TU106 `10de:1f11`，6 GiB）** 上完成 EFI 事务并交棒同一块盘的既有 Windows 10；EFI topology read-back 报 **active TPCs 15→17、SMs 30→34**，同 boot 的 Windows `ssdiag 0.9.0` 报 **17 TPC / 34 SM**、BAR1 **8192 MiB**、`VERDICT: UNLOCKED`，`nvidia-smi -q` BAR1 8192 MiB，Windows 设备状态 `OK` / `ConfigManagerErrorCode = 0`。
+- 这是本仓归档的 **首个 `10de:1f11` EFI/TX 路径 `tpc_unlock` 现场报告**（[#342](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/342) 的 30→36 SM 是 Windows 宿主工具移植路径）。`1f11` 标称 15 TPC / 30 SM，TU106 满 die 18 TPC / 36 SM；本次 EFI 读回回收 **2 TPC / 4 SM**，仍留 1 TPC / 2 SM 缺口。
+- 公开附件是报告者**脱敏副本**（保留原行号与顺序，敏感值替换为 `[REDACTED: ...]`，部分行改写为 `[Public read-back summary]`），不含完整寄存器值、逐 GPC TPC 矩阵与 `tx.ini`；因此**无法从公开件判断剩余缺口是 `[DEF]`（`all-off` 自动保留）还是未选中的 `[OFF]`**。对照 #342 的同 ID 样本为 `OPT/STATUS 1/1/1`、`DEFECTIVE=0`、`DISABLE_CP=0`，Windows 宿主路径可达 18 TPC / 36 SM；#359 的 17 TPC 不能仅据公开件归因，需要未脱敏 `ssdiag` 矩阵或报告者确认。
+- 报告正文称运行期还执行了 `SSDT/OptTabl` 的 ACPI 补丁读回：**FINAL 1/1，two edits**；脱敏日志仅保留 `Runtime SSDT/OptTabl read-back: PASS` 与 `ACPI runtime read-back: FINAL 1/1`，被改方法名、档位与两处编辑内容不可见。该臂与 TPC 解锁按两条独立记录看待，不把 ACPI patch 当作 TPC 结果的因果解释。
+- 报告表单的性能对比为空；尚无锁定态基线、性能 A/B、S3/S4 睡眠恢复、热重启或长稳数据。已回复欢迎补性能对比，并建议若需隔离 TPC 与速率解锁的各自贡献，可在同一速率解锁态下做 `tpc_unlock` on/off 对照。
+
+## 平台与身份
+
+| 项 | 值 |
+| --- | --- |
+| 报告者 | `gggltt` |
+| 机器 | Dell G7 7790，board `0T3CD6`，BIOS `1.11.1`（2019-11-11），UEFI 启动 |
+| CPU / RAM | Intel Core i7-8750H（6C/12T，2.20 GHz 基频）；32580 MiB 物理内存（2×16 GiB @ 2667 MT/s） |
+| iGPU | Intel UHD Graphics 630（`8086:3e9b`），与 dGPU 同时枚举；具体显示输出模式未报 |
+| GPU | NVIDIA GeForce RTX 2060 Mobile（TU106），6 GiB VRAM，`10de:1f11`，SUBSYS `08ec1028`，BDF `01:00.0`，REV A1，VBIOS `90.06.2d.00.bd` |
+| OS / 驱动 | Windows 10 22H2 `19045.7943`；NVIDIA `32.0.16.2147`（621.47，2026-11-28）；`EnableGpuFirmware` 未设 → **legacy CPU-RM 模式**；`nvidia-smi` 报 GSP firmware `N/A` |
+| 平台设置 | Secure Boot **OFF**；HVCI runtime clear；VBS status unverified（注册表值缺失）；SDEV table absent |
+| 电源策略 | `EnableRuntimePowerManagement = 0`（RTD3 suppressed）；power mapping `S0→D0, S3→D3, S4→D3, S5→D3`，caps `0x0000001b`；系统内 GPU 与根口 `00:01.0` 均在 D0 |
+| 工具 | 官方 **v2.3.0-rc5**；系统内 `ssdiag 0.9.0`（inventory `v0.9.0`） |
+| 进入方式 | 从 U 盘/一次性引导进入 v2.3.0-rc5 EFI，链回既有 Windows 安装；未报告常驻引导项 |
+
+## EFI 结果（公开 `loader.log` 保留行）
+
+公开日志共 790 行，banner 为 `nv-uefi-unlocker v2.3.0-rc5`；保留的 `PLATFORM-*` 资源结果与公共摘要如下（逐行细节不可见处按脱敏件记录）：
+
+- 启动/平台：`VRAM: 6144 MiB. Requested and selected BAR1 aperture: 8192 MiB.`；`PLATFORM-ROOTBRIDGE` 检出 32 位与 64 位内存窗口（含 prefetchable 范围）；`PLATFORM-WINDOW` 报 `GPU 0000:01:00.0 bus 1` 目标 BAR1 窗口；`PLATFORM-FIT`：`requested select 13 advertise 7 -> static select 13 advertise 7 aperture 8192 MiB`，静态窗口 `fits=false limit=WindowTooSmall`，但 `PLATFORM-FIT-OS` 按 EFI 可见 host aperture 评估 `fits=true enforceable=true limit=None place_base=Some(420906795008)`（`0x6200000000`）；随后 EFI 选中并读回 8192 MiB（具体重放置/扩容阶段在公开脱敏件中不可见，Windows 内 OS 最终把 BAR1 放到 `0x7c00000000`）。
+- BAR1：`Selected BAR1 size: 8192 MiB.`，`BAR1 read-back: OK.`
+- **Turing TPC 解锁**：`EFI topology read-back: active TPCs 15 to 17, SMs 30 to 34.`（报告正文同此；即 2 个 TPC / 4 个 SM 的 EFI 读回增量）。
+- ACPI 补丁：`Runtime SSDT/OptTabl read-back: PASS.`，`ACPI runtime read-back: FINAL 1/1.`；报告正文称 `SSDT/OptTabl` 有两处编辑（two edits recorded），但脱敏日志未保留方法名/偏移。
+- 交棒：`Windows Boot Manager selected.`；`EFI reached the Windows boot image handoff. The subsequent Windows diagnostics are in ssdiag.txt.`；`HANDOFF-PCI` 段保留 `1f1110de` 与子系统 `1028:08ec`、PCIe cap `lnkcap=0x454d03`/`lnksta=0x1083` 等基础枚举结果，最终 VGA/bridge 状态记录到 `HANDOFF-VGA-FINAL`。
+
+> **关于 `tpc_unlock` 模式**：公开日志未保留 `tx.ini` 或逐 GPC TPC 矩阵，报告正文只给出 EFI topology 前后计数；从 15→17 TPC 可确认 EFI 路径成功回收 2 个 TPC，但具体是 `tpc_unlock = all-off` 自动选择还是显式 `GPCx.TPCy` 列表、剩余 1 个缺口是 `[DEF]` 还是 `[OFF]`，均需未脱敏件补充。
+
+## 系统内读回（`ssdiag 0.9.0` 公开副本）
+
+- 身份/平台：`Dell Inc. G7 7790`，BIOS `1.11.1`，Windows 10 22H2 `19045.7943`，`GPU 1: NVIDIA GeForce RTX 2060`，`GPU 1 PCI: 10de:1f11 SUBSYS 08EC1028 BDF 01:00.0`，family `tu10x`，VBIOS `90.06.2d.00.bd`，driver `32.0.16.2147 (621.47)`，`EnableGpuFirmware unset (LEGACY mode)`。
+- 电源：`EnableRuntimePowerManagement = 0 (suppressed)`；card PMCSR D0；root port `00:01.0` PMCSR D0；`S3→D3, S4→D3, S5→D3`。
+- BAR1 / ReBAR：
+  - config-space ReBAR cap @`0x0bb0`，3 个 resizable BAR；BAR0 `16 MiB (size_idx 4)`，BAR3 `32 MiB (size_idx 5)`；
+  - BAR1 supported `[256M/128M/64M]`，**current 8192 MiB (size_idx 13)**；stock cap top 256 MiB (size_idx 8)；
+  - 资源范围含 `7c00000000-7dffffffff (8192 MiB)`；`PLATFORM-WINDOW`：BAR1 base `0x7c00000000`，live aperture 8192 MiB (size_idx 13)，stock cap top 256 MiB；
+  - `PLATFORM-REBAR`：usable FB `6144 MiB`（`LOCAL_MEMORY_RANGE 0x00000307`），`needs_rebar=no`（live BAR1 8192 MiB vs usable FB 6144 MiB；target pair 13/7 = 8192 MiB）；
+  - `PLATFORM-FIT`：base factor `0x400000000` → ceiling 8192 MiB，`fits=true manageable=true limit=None`；公共摘要：`ReBAR read-back: BAR1 = 8192 MiB (PASS)`。
+- TPC/SM：公共摘要 `The diagnostic topology reports 17 TPCs and 34 SMs.`（与 EFI topology read-back 的 17/34 互证）。
+- 解锁裁决：公共摘要 `VERDICT: UNLOCKED.`；报告正文另述 `nvidia-smi -q` 报 BAR1 Total 8192 MiB，`Win32_VideoController` Status OK / ConfigManagerErrorCode 0。
+- 其他观测：link `LnkCap max Gen3 x16 | LnkSta Gen1 x8 (downgraded)`；`XVE-RESET (config 0x700) = 0x00020ffe bit17=1 (coupling bit set)`；`PSTRAPS: BAR1 index 0 = 64MiB BAR0 = 16MiB BAR3 = 2xBAR0 override_en = 0 LTC/FBP(PTOP 0x22450) = 2`。这些是平台/链路观察，报告未将其与解锁结果关联。
+
+## 解读与边界
+
+1. **TPC 收益已由两路读回互证**：EFI 侧 `active TPCs 15 to 17, SMs 30 to 34`，Windows 侧 `ssdiag 0.9.0` 公共摘要 `17 TPCs and 34 SMs`；这满足“写后读回”的项目判据，而不仅是事务返回成功。`VERDICT: UNLOCKED` 同时表明速率解锁/FEAT 路径在 Windows 中存活，但 TPC 计数与速率判定是不同层，不能互相替代。
+2. **为何是 17 而不是 18 TPC**：TU106 满 die 为 18 TPC / 36 SM，`1f11` 标称 15 TPC / 30 SM（缺 3 TPC）。EFI 读回回收了其中 2 个；公开 ssdiag 脱敏了逐 GPC TPC 矩阵，无法区分“第 3 个 TPC 是 `[DEF]`，被 `all-off` 正确保留”与“第 3 个是健康 `[OFF]` 但未被本次目标选中/其他原因”。#342 的同 ID 样本 `OPT/STATUS 1/1/1`、`DEF=CP=0`，Windows 宿主工具达成 18 TPC / 36 SM；因此本条的 17 TPC 不应外推为所有 `1f11` 的上限，也不能在未看矩阵前断言是缺陷屏蔽。
+3. **ACPI 两处编辑**：报告正文给出 `SSDT/OptTabl` FINAL 1/1 与 two edits；公开日志确认该表读回 PASS，但没有方法名/偏移/`tx.ini` 档位。它可能与混合本断电/保留路径有关，也可能是其他 `OptTabl` 目标；本条仅按报告如实记录，不把它计入 TPC 解锁的证明链，也不声称两者的因果关系。
+4. **证据为脱敏公开件**：两份附件保留原行号和顺序，但大量关键寄存器值、TPC 矩阵、完整事务阶段细节被替换为 `[REDACTED: ...]` 或 `[Public read-back summary]`；不能从本目录复核 `payload` hash、`FEAT_PLM`/SS/READOUT 具体值、`STATUS_OPT_TPC_GPC` 等。原报告称未脱敏版本含本地标识符与底层固件实现细节，故公开件是当前可归档边界。
+5. **未测项**：无锁定态基线 `ssdiag`（只有解锁后一次），无性能对比（报告表单为 `-`），无 S3/S4 睡眠/休眠恢复、热重启持久性、长稳、游戏或计算负载数据；单机、单次解锁 boot。TPC 与 FEAT/SS 覆盖均为易失、断电即失，需每引导重放。
+6. **速率解锁 vs TPC 解锁的性能归因**：v2.3.0-rc5 默认 all-gates 12 写载荷同时覆盖 FEAT/SS 速率解锁与 `tpc_unlock`；若后续补性能对比，可同时报告 stock→unlocked 的总差，以及保持速率解锁不变、仅切换 `tpc_unlock`（或反之）的对照，避免把 30→34 SM 的 TPC 增量与 FP16×FP32-accumulate 半速钳解除的收益混为一个数字。
+
+## 与既有记录的关系
+
+- 同 ID `1f11` 的 [issue #342](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/342)（[证据档](../tu106-1f11-windows-tpc-1225/README.md)）：Windows 自签名宿主工具移植，legacy CPU-RM 592.00 + 12 写 all-gates payload，无 UEFI 阶段，30→36 SM；#359 是 **EFI 预驱动路径**在 `1f11` 上的独立现场样本，达成 30→34 SM。
+- 同 die 桌面 `1f08` 的 [#349](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/349)（[证据档](../issue349-evga-1f08-z390-rebar/README.md)）：v2.3.0-rc3 ReBAR 8192 MiB + 速率解锁 + 锁/解锁 ssdiag + A/B；本条同样把 BAR1 扩到 8192 MiB，但为笔记本 `1f11` 且附加 Turing TPC 解锁。
+- Turing TPC 缺口与实机样本汇总见 [`docs/turing-tpc-unlock-matrix.md`](../../turing-tpc-unlock-matrix.md)；`1f11` 行与“EFI 现场样本”节已补入 #359。
+
+## 附件说明
+
+公开副本由报告者在 issue 中提供；附件保留原始行序与行号（`[REDACTED: ...]`/`[Public read-back summary]` 为脱敏标记）。
+
+| 文件 | 字节 | 行数 | SHA-256 | 说明 |
+| --- | ---: | ---: | --- | --- |
+| `loader.log` | 52043 | 790 | `48d36e0d4e9d6ac6c15ecc2681438af4a0211dff53d88c4efdfa83220aac42f7` | v2.3.0-rc5 EFI 日志公开脱敏副本 |
+| `ssdiag.txt` | 44062 | 681 | `dff8aec8c1a97f273a75ca26d33a192fe60a75b4796dc106d97a78d710e6b557` | `ssdiag 0.9.0` 系统内输出公开脱敏副本 |

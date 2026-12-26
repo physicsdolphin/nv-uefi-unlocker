@@ -2933,11 +2933,13 @@ pub fn run_rebar_with_route(
 
 /// CFG activation route on the XVE MMIO page (Cyridd/cmpunlocker route,
 /// name kept): CYA 0x88724 is read for the log only and never written
-/// (1f07 bench: host write 0x30 reads back stock 0x08); CFG 0x88dcc =
-/// enable | (size_idx - 6), then the standard ReBAR control 0x88bc0 selects
-/// the actual size. No SKU allowlist: every card is attempted, every write
-/// is read back, and any mismatch restores the stock values (or halts when
-/// restore verification fails).
+/// (1f07 bench: host write 0x30 reads back stock 0x08); CFG 0x88dcc is the
+/// advertisement/construction write, so its selector comes from the
+/// right-hand advertise field: top size_idx = advertise + 6, selector =
+/// top - 6 = advertise. Then the standard ReBAR control 0x88bc0 selects the
+/// left-hand `size_idx` aperture. No SKU allowlist: every card is attempted,
+/// every write is read back, and any mismatch restores the stock values (or
+/// halts when restore verification fails).
 pub fn run_rebar_cya_cfg(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(), TxError> {
     const CYA_OFF: u32 = 0x0008_8724;
     const CFG_OFF: u32 = 0x0008_8dcc;
@@ -2946,20 +2948,57 @@ pub fn run_rebar_cya_cfg(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(
     // CTRL[12:8] is five bits; mask 0x1f00 only (bit13 is reserved).
     const SZ_MASK: u32 = 0x0000_1f00;
 
-    let Some(selector) = txini::rebar_cfg_selector(size_idx) else {
+    let write_sel = size_idx != 0;
+    let write_cfg = adv_field != 0;
+    if write_sel && !(6..=21).contains(&size_idx) {
         info!(
-            "REBAR: REFUSED before write - cya_cfg route needs size_idx 6..=21 \
-             (CFG 4-bit selector = size_idx - 6); got {size_idx}; zero writes"
+            "REBAR: REFUSED before write - cya_cfg route needs select size_idx 6..=21; \
+             got {size_idx}; zero writes"
         );
         return Err(TxError::EInval);
+    }
+    if !write_cfg && !write_sel {
+        info!("REBAR: REFUSED before write - cya_cfg route has neither select nor advertise (0/0); zero writes");
+        return Err(TxError::EInval);
+    }
+    // CFG is the advertisement write: derive its selector from the right-hand
+    // advertise field. advertise field v means top size_idx v+6, and the CFG
+    // selector is top-6 = v; a zero advertise side means "do not write CFG".
+    let (selector, top_size_idx) = if write_cfg {
+        let Some(top) = adv_field.checked_add(6) else {
+            info!("REBAR: REFUSED before write - advertise field {adv_field} overflows size_idx; zero writes");
+            return Err(TxError::EInval);
+        };
+        let Some(sel) = txini::rebar_cfg_selector(top) else {
+            info!(
+                "REBAR: REFUSED before write - advertise field {adv_field} (top size_idx {top}) \
+                 is outside CFG's 4-bit selector domain (1..=15); zero writes"
+            );
+            return Err(TxError::EInval);
+        };
+        (sel, top)
+    } else {
+        (0, 0)
     };
+
     // The CFG value preserves the stock non-selector bits: read old CFG before
     // computing the write value.
+    let size_note = if write_sel {
+        alloc::format!("select size_idx {size_idx} = {} MiB", 1u32 << size_idx)
+    } else {
+        alloc::string::String::from("select SKIPPED (0)")
+    };
+    let cfg_note = if write_cfg {
+        alloc::format!(
+            "advertise field {adv_field} -> top size_idx {top_size_idx} = {} MiB, CFG selector {selector}",
+            1u32 << top_size_idx
+        )
+    } else {
+        alloc::string::String::from("advertise 0 -> CFG SKIPPED")
+    };
     info!(
-        "REBAR: BEGIN (CFG activation via XVE, CYA left untouched, size_idx {size_idx} = {} MiB, \
-         CFG selector {selector}, advertise field {adv_field} NOT written; \
-         no SKU allowlist; readback each write)",
-        1u32 << size_idx
+        "REBAR: BEGIN (CFG activation via XVE, CYA left untouched, {size_note}, {cfg_note}; \
+         no SKU allowlist; readback each write)"
     );
 
     let bar1_lo = gpu.pci.config_read_u32(0x14);
@@ -2977,12 +3016,16 @@ pub fn run_rebar_cya_cfg(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(
     let old_cfg = gpu.read32(CFG_OFF)?;
     let old_ctl = gpu.read32(CTL_OFF)?;
     let old_cap = gpu.read32(CAP_OFF)?;
-    let new_cfg = match txini::rebar_cfg_value(old_cfg, selector) {
-        Some(v) => v,
-        None => {
-            info!("REBAR: REFUSED before write - CFG selector {selector} is outside 0..=15; zero writes");
-            return Err(TxError::EInval);
+    let new_cfg = if write_cfg {
+        match txini::rebar_cfg_value(old_cfg, selector) {
+            Some(v) => Some(v),
+            None => {
+                info!("REBAR: REFUSED before write - CFG selector {selector} is outside 0..=15; zero writes");
+                return Err(TxError::EInval);
+            }
         }
+    } else {
+        None
     };
     info!(
         "REBAR: pre-write CYA 0x88724={old_cya:#010x} CFG 0x88dcc={old_cfg:#010x} \
@@ -2997,37 +3040,42 @@ pub fn run_rebar_cya_cfg(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(
          CFG/CAP/CTL readback is the verdict)"
     );
 
-    // 2. CFG enable + selector, read back enable|selector (reserved bits may
-    //    be strap-dependent, so compare the architected key field).
-    gpu.write32(CFG_OFF, new_cfg);
-    let rb_cfg = match gpu.read32(CFG_OFF) {
-        Ok(v) => v,
-        Err(e) => {
-            restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "CFG readback error");
-            return Err(e);
+    // 2. CFG enable + selector (from the right-hand advertise field), read
+    //    back enable|selector (reserved bits may be strap-dependent, so
+    //    compare the architected key field). advertise=0 leaves CFG alone.
+    if let Some(new_cfg) = new_cfg {
+        gpu.write32(CFG_OFF, new_cfg);
+        let rb_cfg = match gpu.read32(CFG_OFF) {
+            Ok(v) => v,
+            Err(e) => {
+                restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "CFG readback error");
+                return Err(e);
+            }
+        };
+        let cfg_key = txini::REBAR_CFG_ENABLE | selector;
+        let cfg_ok = rb_cfg & (txini::REBAR_CFG_ENABLE | txini::REBAR_CFG_SEL_MASK) == cfg_key;
+        info!(
+            "REBAR: CFG 0x88dcc wrote {new_cfg:#010x} -> readback {rb_cfg:#010x} {}",
+            if cfg_ok { "OK" } else { "MISMATCH" }
+        );
+        if !cfg_ok {
+            restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "CFG readback mismatch");
+            return Err(TxError::EIO);
         }
-    };
-    let cfg_key = txini::REBAR_CFG_ENABLE | selector;
-    let cfg_ok = rb_cfg & (txini::REBAR_CFG_ENABLE | txini::REBAR_CFG_SEL_MASK) == cfg_key;
-    info!(
-        "REBAR: CFG 0x88dcc wrote {new_cfg:#010x} -> readback {rb_cfg:#010x} {}",
-        if cfg_ok { "OK" } else { "MISMATCH" }
-    );
-    if !cfg_ok {
-        restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "CFG readback mismatch");
-        return Err(TxError::EIO);
+    } else {
+        info!("REBAR: CFG 0x88dcc left untouched (advertise field 0: that side is NOT written)");
     }
 
     // 3. Supported-mask guard after CFG has widened the offered list.
     let mask = match gpu.read32(CAP_OFF) {
         Ok(v) => v,
         Err(e) => {
-            restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "supported-mask read error");
+            restore_rebar_cfg_or_halt(gpu, false, 0, write_cfg, old_cfg, "supported-mask read error");
             return Err(e);
         }
     };
     info!("REBAR: CAP 0x88bbc BAR1 supported mask {mask:#010x} ({} sizes advertised)", mask.count_ones());
-    if !rebar_mask_supports(mask, size_idx) {
+    if write_sel && !rebar_mask_supports(mask, size_idx) {
         if crate::config::flag(crate::config::FlagArm::RebarForce) {
             info!(
                 "REBAR: FORCE - supported-mask guard bypassed: size_idx {size_idx} ({} MiB) \
@@ -3039,45 +3087,56 @@ pub fn run_rebar_cya_cfg(gpu: &TxGpu, size_idx: u32, adv_field: u32) -> Result<(
         } else {
             info!(
                 "REBAR: REFUSED before the control write - size_idx {size_idx} ({} MiB) is not \
-                 advertised in the BAR1 mask {mask:#010x} (bit {} clear); CFG restored",
+                 advertised in the BAR1 mask {mask:#010x} (bit {} clear); CFG {}",
                 1u32 << size_idx,
-                size_idx + 4
+                size_idx + 4,
+                if write_cfg { "restored" } else { "was untouched" }
             );
-            restore_rebar_cfg_or_halt(gpu, false, 0, true, old_cfg, "supported-mask refusal");
+            restore_rebar_cfg_or_halt(gpu, false, 0, write_cfg, old_cfg, "supported-mask refusal");
             return Err(TxError::EInval);
         }
     }
 
     // 4. Control size select (same register/field as the XVE pair route).
-    let new_ctl = (old_ctl & !SZ_MASK) | (size_idx << 8);
-    info!("REBAR: CTL 0x88bc0 read {old_ctl:#010x} (pre-write)");
-    gpu.write32(CTL_OFF, new_ctl);
-    let rb_ctl = match gpu.read32(CTL_OFF) {
-        Ok(v) => v,
-        Err(e) => {
-            restore_rebar_cfg_or_halt(gpu, true, old_ctl, true, old_cfg, "control readback error");
-            return Err(e);
+    let mut rb_ctl = old_ctl;
+    if write_sel {
+        let new_ctl = (old_ctl & !SZ_MASK) | (size_idx << 8);
+        info!("REBAR: CTL 0x88bc0 read {old_ctl:#010x} (pre-write)");
+        gpu.write32(CTL_OFF, new_ctl);
+        rb_ctl = match gpu.read32(CTL_OFF) {
+            Ok(v) => v,
+            Err(e) => {
+                restore_rebar_cfg_or_halt(gpu, true, old_ctl, write_cfg, old_cfg, "control readback error");
+                return Err(e);
+            }
+        };
+        let ctl_ok = rb_ctl == new_ctl;
+        info!(
+            "REBAR: CTL 0x88bc0 wrote {new_ctl:#010x} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}",
+            if ctl_ok { "OK" } else { "MISMATCH" }
+        );
+        if !ctl_ok {
+            restore_rebar_cfg_or_halt(gpu, true, old_ctl, write_cfg, old_cfg, "control readback mismatch");
+            return Err(TxError::EIO);
         }
-    };
-    let ctl_ok = rb_ctl == new_ctl;
-    info!(
-        "REBAR: CTL 0x88bc0 wrote {new_ctl:#010x} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}",
-        if ctl_ok { "OK" } else { "MISMATCH" }
-    );
-    if !ctl_ok {
-        restore_rebar_cfg_or_halt(gpu, true, old_ctl, true, old_cfg, "control readback mismatch");
-        return Err(TxError::EIO);
+    } else {
+        info!("REBAR: CTL 0x88bc0 left untouched (select 0: that side is NOT written)");
     }
 
     let mask2 = match gpu.read32(CAP_OFF) {
         Ok(v) => v,
         Err(e) => {
-            restore_rebar_cfg_or_halt(gpu, true, old_ctl, true, old_cfg, "final supported-mask read error");
+            restore_rebar_cfg_or_halt(gpu, write_sel, old_ctl, write_cfg, old_cfg, "final supported-mask read error");
             return Err(e);
         }
     };
+    let final_note = if write_sel {
+        alloc::format!("ctl {rb_ctl:#010x}")
+    } else {
+        alloc::format!("ctl untouched {old_ctl:#010x}")
+    };
     info!(
-        "REBAR: FINAL mask {mask:#010x} -> {mask2:#010x}, ctl {rb_ctl:#010x} \
+        "REBAR: FINAL mask {mask:#010x} -> {mask2:#010x}, {final_note} \
          (cya_cfg route: CFG_selector={selector}, CYA left {old_cya:#010x}) - live \
          activation+selection handed to Windows boot enumeration"
     );
