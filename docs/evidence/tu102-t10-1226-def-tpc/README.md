@@ -82,6 +82,32 @@ GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]  6 TPC / 12 SM
 4. **整 GPC 禁用与 DEF 是两层不同边界。** GPC2 由 `STAT_GPC` 整 GPC 关闭，拓扑锁存无法在 EFI/运行时补回；两次单点强开只作用于活动 GPC 内的 DEF 位置。
 5. **易失与恢复纪律。** Boot 3 已触发 BMC Watchdog2 硬重启；按安全宪法，故障/STOP 后不在同会话重试，完整断电后从原厂态重新开始。TPC fuse-shadow 状态易失，冷启动恢复原厂 28/36 TPC。不要在生产卡上复现 DEF 强开。
 
+## Xid 官方定义（NVIDIA Xid Catalog）
+
+来源：NVIDIA《XID Errors》文档 [Analyzing Xid Errors with the Xid Catalog](https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html)（页面标注 Last updated Dec 22, 2026；查阅于 2026-12-26）。以下保留官方英文原文并附中文摘要。
+
+- **Xid 31 — `ROBUST_CHANNEL_FIFO_ERROR_MMU_ERR_FLT`**
+  - 官方描述：**"GPU memory page fault"**。
+  - 官方说明：*"This event is logged when a fault is reported by the MMU, such as when an illegal address access is made by an applicable unit on the chip. Typically these are application-level bugs, but can also be driver bugs or hardware bugs."*（MMU 报告 fault 时记录，例如芯片上某单元访问非法地址；通常是应用级 bug，但也可能是驱动或硬件 bug。）
+  - 官方动作：`RESTART_APP`；按 `WORKFLOW_XID_31` 排查（`cuda-gdb` / Compute Sanitizer memcheck，或 `CUDA_DEVICE_WAITS_ON_EXCEPTION=1` 后 attach；仍无结论则报 bug）。
+- **Xid 119 — `GSP_RPC_TIMEOUT`**
+  - 官方描述：**"GSP RPC Timeout"**。
+  - 官方说明：*"These events (119/120) may be logged when an error occurs in code running on the GSP core of the GPU and/or a timeout occurs while waiting for the GSP core of the GPU to respond to an RPC message. If this condition persists or recurs, CONTACT_SUPPORT."* 条目并注明：*"XID 154 is generated if 3 RPC timeout happens in a row."*（119/120 在 GSP 核代码错误和/或等待 GSP 核响应 RPC 超时时记录；连续 3 次 RPC timeout 会生成 Xid 154。）
+  - 官方动作：`RESET_GPU`；`REPORT_ISSUE`。
+- **Xid 120 — `GSP_ERROR`**
+  - 官方描述：**"GSP Error"**。
+  - 官方说明：与 Xid 119 共用同一条 GSP 核错误 / RPC 响应超时说明（见上）。
+  - 官方动作：`RESET_GPU`；`INVESTIGATE_SW`。
+- **Xid 154 — `GPU_RECOVERY_ACTION_CHANGED`**
+  - 官方描述：**"GPU Recovery Action Changed"**。
+  - 官方说明：*"Xid 154 will be seen in conjunction with other Xids and summarizes the recovery action required for other Xids. The string will be similar to \"Xid 154 GPU recovery action changed from 0x0 (none) to 0x2 (node Reboot Required)\" where the expected values of the text are: \"none\", \"Drain P2P\", \"Drain and Reset\", \"GPU Reset Required\", \"node Reboot Required\"."*（与其他 Xid 同时出现，汇总其他 Xid 所需的恢复动作；不是独立的硬件错误。）
+  - 官方动作：按 Xid 154 报告文本执行（`XID_154`）。
+
+对应本页实验：
+
+- **Boot 2 的 Xid 31** 官方定义即 MMU fault（GPU memory page fault）。本卡仅在强开 `GPC3.TPC2` 后出现 FP16 NaN/Inf、FP32 误差 51.74 与 Xid 31，原厂 56 SM 无 Xid；这与该 TPC 的 MMU/数据通路物理缺陷一致，不是普通应用越界。
+- **Boot 3 的 Xid 120 → Xid 119 ×3 → Xid 154** 按官方定义分别对应 `GSP_ERROR`、`GSP_RPC_TIMEOUT`、`GPU_RECOVERY_ACTION_CHANGED`。现场是驱动在 `GSP_RM_ALLOC (0xc597)` 因 PRI 读超时 `0xbadf2025` 卡住，GSP 无响应导致 RPC 超时；连续 3 次 RPC timeout 生成 Xid 154（恢复动作汇总），随后触发 BMC Watchdog2 60s 硬重启。
+
 ## 证据与缺失项
 
 - 首份读回来源：2026-12-26 操作者提供的 ssdiag TPC 矩阵文本（本目录初始记录；无截图/loader.log）。
