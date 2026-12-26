@@ -23,6 +23,7 @@ mod acpi_auto_core;
 mod banner;
 mod chainload;
 mod config;
+mod console_auto_core;
 mod ebswatch;
 mod file_verified;
 mod gop;
@@ -111,7 +112,8 @@ fn main() -> Status {
     let commit = config::log_commit();
     set_ultrafast(config::ultrafast());
     logging::set_log_disabled(config::flag(config::FlagArm::NoLog));
-    logging::set_console_off(config::flag(config::FlagArm::NoConsole));
+    logging::set_console_mode(config::console_mode());
+    logging::set_console_auto_threshold_ms(config::console_auto_ms());
     logging::set_preserve_log(config::flag(config::FlagArm::PreserveLog));
     logging::set_log_commit(commit as usize);
     logging::init(VERSION);
@@ -126,7 +128,7 @@ fn main() -> Status {
     // no-console cannot silence a refusal; quiet is not active yet at this
     // point (it is enabled later, after this check).
     if config::refused() {
-        logging::set_console_off(false);
+        logging::force_console_on();
         config::log_diagnostics();
         info!(
             "FINAL: \\tx.ini refused - nothing was written to the GPU; fix the lines above and reboot. Handing the machine back to the firmware boot manager."
@@ -139,6 +141,14 @@ fn main() -> Status {
         "BOOT: diag7 log-commit={} (0=v2.1.9 default, 1=+marker Close, 2=+create Close; auto-degrades to 0 if the reopen chain refuses)",
         logging::log_commit()
     );
+    // Issue #360 console policy: armed boots never show an interactive
+    // prompt, so a slow-GOP auto-mute trigger may mute from the start;
+    // interactive boots stay deferred until Confirm::Proceed below so the
+    // prompt remains visible.
+    let armed_secs = config::armed();
+    if armed_secs.is_some() {
+        logging::allow_console_auto_mute();
+    }
     // Phase: QUIET gate (issue #38). The stick opts in via the marker;
     // refused when the log file could not be opened (console = only
     // record, it must stay complete).
@@ -245,7 +255,7 @@ fn main() -> Status {
     // CSM presence via EFI_LEGACY_BIOS_PROTOCOL. Borrowed UX from
     // universal-gpu-unlock's live menu checks; see preflight.rs.
     preflight::csm_line();
-    let confirmed = if let Some(secs) = config::armed() {
+    let confirmed = if let Some(secs) = armed_secs {
         info!(
             "CONFIRM: armed mode (i_know_what_i_am_doing, marker or tx.ini) - {secs}s countdown auto-runs, ANY key aborts"
         );
@@ -261,6 +271,13 @@ fn main() -> Status {
         info!("CONFIRM: no armed marker - Space/Enter/{CONFIRM_WAIT}s confirm semantics");
         keywait::wait_confirm(CONFIRM_WAIT)
     };
+
+    // Issue #360: the interactive confirm prompt has now been answered.
+    // Release a deferred slow-console auto-mute trigger (if one accumulated
+    // while the prompt was on screen) before any further work logs.
+    if matches!(confirmed, keywait::Confirm::Proceed) {
+        logging::allow_console_auto_mute();
+    }
 
     // Phase: ENUMERATE (read-only). ALL NVIDIA display adapters, in
     // firmware enumeration order. The armed prep (TX builds) already ran

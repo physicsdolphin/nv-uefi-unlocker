@@ -368,3 +368,4 @@ pub mod booter_diag;
 pub mod gop_order;
 pub mod ebswatch_gate;
 pub mod port_diag;
+pub mod console_auto;

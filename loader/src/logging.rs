@@ -18,6 +18,10 @@ use uefi::proto::media::file::{
 use uefi::runtime::Time;
 use uefi::{cstr16, system, CStr16, CString16};
 
+use crate::console_auto_core::{
+    mirror_enabled, should_mirror, ConsoleAuto, ConsoleMode, WINDOW_LINES,
+};
+
 pub const LOG_PATH: &CStr16 = cstr16!(r"\loader.log");
 
 /// Close-and-reopen every marker line, Flush() on the count cadence.
@@ -127,6 +131,11 @@ const FLUSH_MARKERS: &[&str] = &[
     // SLOT-REVIVE is the marker-gated revival ladder - both must survive a
     // mid-run freeze with their evidence on the stick.
     "PORT-DIAG", "SLOT-REVIVE", "GPU-SBR",
+    // #360 slow-console auto-mute: the durable record of why the console
+    // mirror went dark must reach the stick even on a default-cadence run
+    // (it is written directly at the trigger, this list is defense-in-depth
+    // for any marker-based path).
+    "CONSOLE-AUTO",
 ];
 
 /// Ultrafast speed profile (`\tx-ultrafast.txt`): marker flushes are the
@@ -166,6 +175,8 @@ const ULTRAFAST_FLUSH_MARKERS: &[&str] = &[
     "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
     "REBAR-PLACE: CRITICAL", "REBAR-PLACE: rollback verified",
     "REBAR-PLACE: placed",
+    // #360 slow-console auto-mute durable record (see FLUSH_MARKERS).
+    "CONSOLE-AUTO",
 ];
 
 /// Console whitelist for quiet mode (issue #38): with `\tx-quiet.txt` on
@@ -229,6 +240,32 @@ fn quiet_effective(request: bool, file_open: bool) -> bool {
     request && file_open
 }
 
+/// Notice printed when the file log dies mid-run (the console becomes the
+/// only record; quiet is cleared). Not a mirrored log line - never timed.
+fn console_notice(notice: &str) {
+    if let Ok(s) = CString16::try_from(notice) {
+        system::with_stdout(|out| {
+            let _ = out.output_string_lossy(&s);
+        });
+    }
+}
+
+/// Durable CONSOLE-AUTO record line (issue #360). Carries the
+/// `CONSOLE-AUTO:` marker so it flushes via the marker lists; callers write
+/// it straight to the file handle so no log macro re-enters `log()`.
+fn console_auto_note(median_ms: u64, threshold_ms: u64) -> alloc::string::String {
+    let body = format!(
+        "CONSOLE-AUTO: slow console detected - median {median_ms} ms/line over {WINDOW_LINES} mirrored console lines (threshold {threshold_ms} ms); console mirror disabled for the rest of this run (same effect as console = off); \\loader.log continues on disk"
+    );
+    match crate::timing::ms_since_entry() {
+        Some(ms) => format!(
+            "[{ms:>7}ms] {:5}: loader::logging: {body}\r\n",
+            Level::Info
+        ),
+        None => format!("[{:5}] loader::logging: {body}\r\n", Level::Info),
+    }
+}
+
 struct DualLogger {
     file: UnsafeCell<Option<RegularFile>>,
     // set after a failed open so we log the reason exactly once
@@ -240,8 +277,20 @@ struct DualLogger {
     console_enabled: UnsafeCell<bool>,
     // \tx-no-log.txt: no \loader.log this boot - console is the only output
     log_disabled: UnsafeCell<bool>,
-    // \tx-no-console.txt: no console mirror at all (silent run)
-    console_off: UnsafeCell<bool>,
+    // #360 console mirror policy: on / auto / off (tx.ini `console`,
+    // legacy `no_console`, legacy \tx-no-console.txt marker). Default auto.
+    console_mode: UnsafeCell<ConsoleMode>,
+    // #360 slow-console sliding-window detector (pure core logic)
+    console_auto: UnsafeCell<ConsoleAuto>,
+    // #360 latched CONSOLE-AUTO mute: once set, never cleared and never
+    // undone by unmute_console (the console is not probed again).
+    auto_muted: UnsafeCell<bool>,
+    // #360 trigger observed while muting was deferred for the interactive
+    // confirm prompt (median ms/line); applied by allow_console_auto_mute.
+    auto_pending: UnsafeCell<Option<u64>>,
+    // #360 whether a trigger may mute now: true from early main for armed
+    // boots, only after Confirm::Proceed for interactive boots.
+    auto_mute_allowed: UnsafeCell<bool>,
 }
 
 static LOGGER: DualLogger = DualLogger {
@@ -251,12 +300,47 @@ static LOGGER: DualLogger = DualLogger {
     quiet: UnsafeCell::new(false),
     console_enabled: UnsafeCell::new(true),
     log_disabled: UnsafeCell::new(false),
-    console_off: UnsafeCell::new(false),
+    console_mode: UnsafeCell::new(ConsoleMode::Auto),
+    console_auto: UnsafeCell::new(ConsoleAuto::new()),
+    auto_muted: UnsafeCell::new(false),
+    auto_pending: UnsafeCell::new(None),
+    auto_mute_allowed: UnsafeCell::new(false),
 };
 
 // Safety: UEFI applications are single-threaded during boot services.
 unsafe impl Sync for DualLogger {}
 unsafe impl Send for DualLogger {}
+
+impl DualLogger {
+    /// Write a durable line straight to `\loader.log` and commit it:
+    /// write + Flush, plus the marker close/reopen dirent commit when
+    /// `log_commit >= 1`. Used for the CONSOLE-AUTO record so no log macro
+    /// re-enters `log()`. Returns false when the handle is absent or the
+    /// write/flush/reopen failed (caller marks the file lost).
+    unsafe fn write_durable_note(&self, note: &str) -> bool {
+        let Some(f) = (*self.file.get()).as_mut() else {
+            return false;
+        };
+        if f.write(note.as_bytes()).is_err() {
+            return false;
+        }
+        if f.flush().is_err() {
+            return false;
+        }
+        *self.lines.get() += 1;
+        if log_commit() >= 1 {
+            let _ = (*self.file.get()).take();
+            match reopen_log() {
+                Some(f) => *self.file.get() = Some(f),
+                None => {
+                    *self.file.get() = None;
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
 
 impl Log for DualLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
@@ -340,23 +424,73 @@ impl Log for DualLogger {
 
         // Console mirror. Quiet mode (issue #38) keeps verdict-class lines
         // only; the console-detached gate (#170 diag) suppresses the mirror
-        // entirely between detach and reconnect. The file mirror ran first.
+        // entirely between detach and reconnect; console mode (#360) gates
+        // on/auto/off and the latched CONSOLE-AUTO mute. The file mirror
+        // ran first.
         let quiet = unsafe { *self.quiet.get() };
         let console_enabled = unsafe { *self.console_enabled.get() };
-        let console_off = unsafe { *self.console_off.get() };
-        if file_lost && console_enabled && !console_off {
-            let notice = "LOG: file log lost during run - quiet cleared; console now carries the complete record\r\n";
-            if let Ok(s) = CString16::try_from(notice) {
+        let mode = unsafe { *self.console_mode.get() };
+        let auto_muted = unsafe { *self.auto_muted.get() };
+        let detach_muted = !console_enabled;
+        if file_lost && mirror_enabled(mode, detach_muted, auto_muted) {
+            console_notice(
+                "LOG: file log lost during run - quiet cleared; console now carries the complete record\r\n",
+            );
+        }
+        let mut console_ms: Option<u64> = None;
+        if should_mirror(mode, detach_muted, auto_muted, quiet, console_visible(&line)) {
+            if let Ok(s) = CString16::try_from(line.as_str()) {
+                // Issue #360: time ONLY the console mirror call. File
+                // write/flush, formatting and quiet-suppressed lines are
+                // not samples; an uncalibrated rdtsc clock yields None and
+                // disables detection.
+                let t0 = crate::timing::sample();
                 system::with_stdout(|out| {
                     let _ = out.output_string_lossy(&s);
                 });
+                console_ms = crate::timing::elapsed_ms(t0);
             }
         }
-        if console_enabled && !console_off && (!quiet || console_visible(&line)) {
-            if let Ok(s) = CString16::try_from(line.as_str()) {
-                system::with_stdout(|out| {
-                    let _ = out.output_string_lossy(&s);
-                });
+        // Issue #360 slow-console auto detection: only actually-mirrored
+        // lines while the file log is healthy are fed to the 16-sample
+        // window. Mode Off never mirrors; On skips detection entirely; Auto
+        // latches the trigger once the median exceeds the threshold. The
+        // durable record is written straight to the file handle (no log
+        // macro -> no reentrant log), then the console is muted for the
+        // rest of the run (never re-enabled).
+        if mode == ConsoleMode::Auto && !auto_muted && !file_lost {
+            if let Some(ms) = console_ms {
+                let file_ok = unsafe { (*self.file.get()).is_some() };
+                if file_ok {
+                    let triggered = unsafe { (*self.console_auto.get()).record(ms) };
+                    if let Some(median) = triggered {
+                        let threshold = unsafe { (*self.console_auto.get()).threshold_ms() };
+                        let mute_allowed = unsafe { *self.auto_mute_allowed.get() };
+                        if mute_allowed {
+                            let note = console_auto_note(median, threshold);
+                            // Safety: single-threaded boot services.
+                            let ok = unsafe { self.write_durable_note(&note) };
+                            if ok {
+                                unsafe { *self.auto_muted.get() = true; }
+                            } else {
+                                unsafe {
+                                    *self.file.get() = None;
+                                    *self.quiet.get() = false;
+                                }
+                                if mirror_enabled(mode, detach_muted, false) {
+                                    console_notice(
+                                        "LOG: file log lost during run - quiet cleared; console now carries the complete record\r\n",
+                                    );
+                                }
+                            }
+                        } else {
+                            // Interactive boot: the confirm prompt must stay
+                            // visible. Hold the trigger; main calls
+                            // allow_console_auto_mute() after Proceed.
+                            unsafe { *self.auto_pending.get() = Some(median); }
+                        }
+                    }
+                }
             }
         }
     }
@@ -396,8 +530,25 @@ pub fn init(version: &str) {
         log::info!("{note}");
     }
     log::info!("nv-uefi-unlocker v{version} (tx builds carry the gated transaction; readonly = console output only)");
-    if console_off() {
-        log::info!("CONSOLE: \\tx-no-console.txt present - console mirror off (fully silent run; combine with the armed marker)");
+    let mode = unsafe { *LOGGER.console_mode.get() };
+    match mode {
+        ConsoleMode::Off => log::info!(
+            "CONSOLE: console = off (tx.ini console = off or legacy \\tx-no-console.txt) - console mirror off from boot (fully silent run; combine with the armed marker)"
+        ),
+        ConsoleMode::On => log::info!(
+            "CONSOLE: console = on - console mirror always on (slow-GOP auto detection disabled)"
+        ),
+        ConsoleMode::Auto => {
+            let threshold = unsafe { (*LOGGER.console_auto.get()).threshold_ms() };
+            log::info!(
+                "CONSOLE: console = auto - slow-GOP auto detection armed (median > {threshold} ms/line over {WINDOW_LINES} mirrored console lines switches the mirror off; file log continues)"
+            );
+            if !file_open() {
+                log::info!(
+                    "CONSOLE: console = auto detection disabled - no file log (console is the only record)"
+                );
+            }
+        }
     }
 }
 
@@ -563,20 +714,107 @@ fn preserve_previous(root: &mut Directory) -> alloc::string::String {
     )
 }
 
-/// `\tx-no-console.txt` speed knob: suppress the console mirror entirely
-/// (the GOP text output that costs minutes on slow panels, issue #38).
-/// Set once from main before [`init`]. Invisible run - combine with the
-/// armed marker so the confirm needs no screen.
-pub fn set_console_off(v: bool) {
+/// Set the console mirror policy once from main before [`init`] (#360):
+/// `On` (always mirror, slow-GOP detection disabled), `Auto` (mirror on,
+/// 16-line median auto-mute armed) or `Off` (old `no_console = true`
+/// behavior: never mirror from boot). Source: tx.ini `console`/legacy
+/// `no_console`, or the legacy `\tx-no-console.txt` marker.
+pub fn set_console_mode(mode: ConsoleMode) {
     // Safety: single-threaded boot services; called before any logging.
     unsafe {
-        *LOGGER.console_off.get() = v;
+        *LOGGER.console_mode.get() = mode;
+        (*LOGGER.console_auto.get()).set_mode(mode);
     }
 }
 
+/// Set the slow-GOP auto-mute threshold (ms/line, tx.ini `console_auto_ms`;
+/// default 100). Called before [`init`].
+pub fn set_console_auto_threshold_ms(threshold_ms: u64) {
+    // Safety: single-threaded boot services; called before any logging.
+    unsafe {
+        (*LOGGER.console_auto.get()).set_threshold_ms(threshold_ms);
+    }
+}
+
+/// Force the console mirror ON and auto detection OFF (tx.ini refusal path
+/// in main): refusal output must be visible even when the ini asked for
+/// `console = off`.
+pub fn force_console_on() {
+    // Safety: single-threaded boot services; called before any detach.
+    unsafe {
+        *LOGGER.console_mode.get() = ConsoleMode::On;
+        (*LOGGER.console_auto.get()).set_mode(ConsoleMode::On);
+        *LOGGER.auto_muted.get() = false;
+        *LOGGER.auto_pending.get() = None;
+        *LOGGER.auto_mute_allowed.get() = true;
+    }
+}
+
+/// Permit a detected slow-console trigger to mute the console from now on.
+/// Armed boots call this early in main (no interactive prompt); interactive
+/// boots call it after `Confirm::Proceed`. A trigger observed while muting
+/// was deferred is applied here with the durable `CONSOLE-AUTO:` line -
+/// only while the file log is healthy, otherwise the console stays as the
+/// only complete record.
+pub fn allow_console_auto_mute() {
+    // Safety: single-threaded boot services; main calls this between log
+    // lines, never from inside DualLogger::log.
+    unsafe {
+        *LOGGER.auto_mute_allowed.get() = true;
+    }
+    apply_pending_console_auto();
+}
+
+/// True once a CONSOLE-AUTO trigger muted the mirror (sticky latch).
 #[cfg_attr(not(feature = "tx"), allow(dead_code))]
-fn console_off() -> bool {
-    unsafe { *LOGGER.console_off.get() }
+pub fn auto_console_muted() -> bool {
+    // Safety: single-threaded boot services.
+    unsafe { *LOGGER.auto_muted.get() }
+}
+
+fn apply_pending_console_auto() {
+    // Safety: single-threaded boot services; called from main context.
+    let Some(median) = (unsafe { *LOGGER.auto_pending.get() }) else {
+        return;
+    };
+    let mode = unsafe { *LOGGER.console_mode.get() };
+    if mode != ConsoleMode::Auto {
+        unsafe { *LOGGER.auto_pending.get() = None; }
+        return;
+    }
+    if unsafe { *LOGGER.auto_muted.get() } {
+        unsafe { *LOGGER.auto_pending.get() = None; }
+        return;
+    }
+    if !file_open() {
+        // Safety gate (#360): no file log - console is the only record, do
+        // not auto-mute it.
+        unsafe { *LOGGER.auto_pending.get() = None; }
+        return;
+    }
+    let threshold = unsafe { (*LOGGER.console_auto.get()).threshold_ms() };
+    let note = console_auto_note(median, threshold);
+    // Safety: single-threaded boot services; direct file write (no log
+    // macro -> no reentrancy; the note itself is not console-mirrored).
+    let ok = unsafe { LOGGER.write_durable_note(&note) };
+    if ok {
+        unsafe {
+            *LOGGER.auto_muted.get() = true;
+            *LOGGER.auto_pending.get() = None;
+        }
+    } else {
+        unsafe {
+            *LOGGER.file.get() = None;
+            *LOGGER.quiet.get() = false;
+            *LOGGER.auto_pending.get() = None;
+        }
+        let detach_muted = unsafe { !*LOGGER.console_enabled.get() };
+        if mirror_enabled(mode, detach_muted, false) {
+            console_notice(
+                "LOG: file log lost during run - quiet cleared; console now carries the complete record\r\n",
+            );
+        }
+    }
 }
 
 /// Stop mirroring to the console (#122/#170 diag, issue #170).

@@ -11,7 +11,7 @@
 //! switches to.
 //!
 //! `init()` runs at the very top of `main`, before the logger exists:
-//! several arms (log-commit, no-log, no-console, ultrafast) must be known
+//! several arms (log-commit, no-log, console mode, ultrafast) must be known
 //! before `logging::init`. Nothing in here logs; refusals and warnings
 //! are collected as strings and replayed by `log_diagnostics()` once the
 //! logger is up. A refused config stops the boot BEFORE any GPU touch:
@@ -246,6 +246,34 @@ pub fn quiet() -> bool {
         || ultrafast()
 }
 
+/// Console mirror policy (issue #360): `console = on|auto|off` in tx.ini,
+/// legacy `no_console` folded into `Resolved::console` by txini, or the
+/// legacy `\tx-no-console.txt` marker (`off`). Default is `Auto` (mirror on,
+/// slow-GOP auto-mute armed). Marker-vs-ini combinations are refused by
+/// `txini::resolve` before this is consulted.
+pub fn console_mode() -> crate::console_auto_core::ConsoleMode {
+    use crate::console_auto_core::ConsoleMode;
+    if let Some(m) = ini().and_then(|r| r.console) {
+        return match m {
+            txini::ConsoleMode::On => ConsoleMode::On,
+            txini::ConsoleMode::Auto => ConsoleMode::Auto,
+            txini::ConsoleMode::Off => ConsoleMode::Off,
+        };
+    }
+    if probe("\\tx-no-console.txt") {
+        return ConsoleMode::Off;
+    }
+    ConsoleMode::Auto
+}
+
+/// Slow-GOP auto-mute threshold in ms/line (`console_auto_ms`, ini-only,
+/// range 20..=5000 enforced by txini); default 100 ms.
+pub fn console_auto_ms() -> u64 {
+    ini()
+        .and_then(|r| r.console_auto_ms)
+        .unwrap_or(crate::console_auto_core::DEFAULT_THRESHOLD_MS)
+}
+
 /// Reconnect family, reduced to the one question the sites ask: skip the
 /// native-GOP rebuild (dark handoff - bootmgfw self-establishes its
 /// console) or run it. Precedence: explicit ini value, then the
@@ -360,7 +388,6 @@ pub fn exit_fw() -> bool {
 #[derive(Clone, Copy)]
 pub enum FlagArm {
     NoLog,
-    NoConsole,
     PreserveLog,
     Relock,
     ForceContinue,
@@ -380,7 +407,6 @@ impl FlagArm {
     fn marker(self) -> &'static str {
         match self {
             Self::NoLog => "\\tx-no-log.txt",
-            Self::NoConsole => "\\tx-no-console.txt",
             Self::PreserveLog => "\\tx-preserve-log.txt",
             Self::Relock => "\\tx-relock.txt",
             Self::ForceContinue => "\\tx-force-continue.txt",
@@ -400,7 +426,6 @@ impl FlagArm {
     fn from_ini(self, r: &Resolved) -> bool {
         match self {
             Self::NoLog => r.no_log,
-            Self::NoConsole => r.no_console,
             Self::PreserveLog => r.preserve_log,
             Self::Relock => r.relock,
             Self::ForceContinue => r.force_continue,

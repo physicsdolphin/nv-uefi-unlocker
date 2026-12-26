@@ -31,6 +31,7 @@
 |---|---|---|
 | `output` | `normal` / `quiet` / `ultrafast` | `tx-quiet.txt`、`tx-ultrafast.txt` |
 | `log_commit` | `full` / `lines` / `off` | `tx-log-commit.txt`、`tx-log-commit-lines.txt` |
+| `console` | `on` / `auto`（默认）/ `off` | `tx-no-console.txt`（旧 marker 仍是 `off` 的别名；旧布尔键 `no_console` 仍接受：`true` → `off`、`false` → `on`，与 `console` 同设 = `INI-REFUSED`）。`on` = 始终回显，慢速 GOP 自动检测关闭；`auto` = 开机回显，16 条实际回显日志行的中位数超过 `console_auto_ms`（默认 100 ms/行）后**本轮永久关闭 console 镜像**（等同 `off`），文件日志照常继续；`off` = 从开机起不回显（旧 `no_console = true` 行为，确认提示不可见，需配 armed）。触发时写入带 `CONSOLE-AUTO:` 的持久文件行（marker flush 列表，含完整中位/阈值与"文件日志继续写盘"说明）。交互确认提示始终保留：非 armed 启动的自动触发会先挂起，`Confirm::Proceed` 后才生效；armed 启动可从一开始静音。文件日志不可用/运行中丢失、或 rdtsc 校准不可用时，自动检测禁用（console 是唯一记录）；`quiet` 白名单仍决定哪些行真正回显/采样 |
 | `reconnect` | `on` / `off` | `tx-no-reconnect.txt` | off=跳过 native-GOP 重建，暗交棒；**默认 on（所有 boot，含 rebar 臂）**：组合 `rebar_then_tx` 默认路径只保留 **TX 尾部**一次 native-GOP 重建（rebar 与 TX 之间的中间重建已去掉；rebar 臂的 target-GOP 观测会 seeded 进 TX claim，保证 #261 守卫不会跳过尾重建）；`rebar_gop` 只控制 rebar-only 臂的中间明交棒。组合路径要暗交棒显式写 `reconnect = off`；rebar-only 臂还可用 `rebar_gop = false` |
 
 > **`log_commit` 已知限制（2026-12-23，#349）**：默认 `off`（level 0）为单句柄 + 周期/关键点 `Flush`；`lines`（level 1）在每个 marker 行后 `Close`+reopen，`full`（level 2）还额外做创建即 Close+reopen。该高频 close/reopen 路径在部分固件上会失败一次并让文件日志永久停止（console 仍继续，事务本身可成功）；#349 首帖 `lines` 日志停在 169 行，移除后默认 `off` 得到完整 753 行。分析见 [issue349 README](evidence/issue349-evga-1f08-z390-rebar/README.md)；日常使用保持默认 `off`，不要在受影响固件上使用 `lines`/`full`。
@@ -61,10 +62,15 @@
 
 ### 布尔臂（`= true` 可省略）
 
-`no_log`、`no_console`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
+`no_log`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
 `host_probe`、`gop_no_reorder`、`rebar_gop`、
 `rebar_then_tx`、`no_asset_cache`、`cmp_gen3`
+
+（旧布尔键 `no_console` 已由 `console = on|auto|off` 家族取代，但**仍向后兼容接受**：
+`no_console = true`/裸键 → `console = off`，`no_console = false` → `console = on`；
+`console` 与 `no_console` 同设 = `INI-REFUSED`（无静默优先级），旧 marker
+`\tx-no-console.txt` 仍是 `console = off` 的别名，与任一 console 键同设同样拒绝。）
 
 （`acpi_dump` 键与 `\tx-acpi-dump.txt` 控制臂已于 2026-12-16 移除；原始表
 转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
@@ -155,6 +161,7 @@ profile 专用）。
 | `fb_gb` | GiB 1..=64 | `tu10x-fb-gb.txt` | ini 严格 |
 | `native_gop` | 卷上 GOP 模块路径 | `tx-native-gop.txt` | 站点探测 |
 | `flush_lines` | 0..=4096 | `tx-flush-lines.txt` | ini 严格 |
+| `console_auto_ms` | 20..=5000（毫秒/行，默认 100） | 无 marker（ini-only） | 慢速 GOP 自动静音阈值（[#360](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/360)）：仅 `console = auto` 生效；16 条实际回显日志行的滑动窗口满后取中位数，`> 阈值` 才触发（严格大于；单个慢尖峰不影响中位数）。正常 console ~1-10 ms/行；#360 的 3072×1920 iGPU GOP 约 422 ms/行（面板填满后）。超出范围/非十进制 = `INI-REFUSED` |
 | `rebar` | `read` / `scan` / `auto`（仅 ini）/ `<target>/<advertise>`（如 `11/9` 或人类可读 `2GB/32GB`；两侧可写 `size_idx` 或 `MB`/`GB` 尺寸：左=选定孔径、右=广告顶档；**恒斜杠形，0=该侧不写，`0/0`=整臂跳过**；裸 `11`/半斜杠拒跑） | `tx-rebar.txt`、`tx-rebar-read.txt`、`tx-rebar-scan.txt` | ini 严格（target 0..=19，advertise 0..=15）；**`auto`（2026-12-16）**：按每卡只读 usable FB 选择覆盖整块显存的**最小 2 的幂档**，select 与 advertise 顶档同档（8G→`13/7`=8GB/8GB、12G→`14/8`=16GB/16GB、20G→`15/9`=32GB/32GB；公式 `ceil(log2(usable_fb_mib))`，最小 advertise field 1）；这样 OS demand 等于该档而不是固定 32G（#315 的 12G 卡 16G 需求不再虚高到 32G）。探测源与事务 layout 同源但**严格无 SKU 默认猜测**：GA/Ada 读 `FB_SIZE_MIB 0x1183a4`，Turing 读 `LOCAL_MEMORY_RANGE 0x100ce0`；都不可读时仅接受显式 `fb_gb` 覆盖，仍无来源则 claim/SBR 前打印 `REBAR-AUTO: REFUSED`、零 rebar 写跳过（`rebar_then_tx` 时解锁事务仍继续）。**不静默降级**：目标档不在 supported mask 或被 Stage B 拒绝时按既有护栏恢复/回滚，不自动改小档、不在同会话重试；扩窗仍须显式 `rebar_realloc = best-effort`（`auto` 只选 pair，不接管桥窗口写权限）。`rebar = auto` 仅 ini 写法，legacy marker 不支持。**多 GPU 手动参数（2026-12-17）**：`rebar` 键与 legacy `\tx-rebar.txt` 都接受按 BDF 映射：`<bdf>=<select>/<advertise>`（BDF 语法同 `select_bdf`：`bb:dd.f` 或 `dddd:bb:dd.f`，十六进制）。同一条 key 内可用逗号分隔多个项，tx.ini 也可重复多行 `rebar = ...`；另可给一个不带 BDF 的 `<select>/<advertise>` 作为未列 GPU 的默认值，`<bdf>=0/0` 显式跳过该卡（可覆盖默认）；未列且无默认的 GPU 不跑 ReBAR 臂。匹配只按 PciIo 枚举的 BDF 进行，**不受 TX 解锁代际表限制——不能跑 TX 的 GPU 仍可作为 ReBAR 目标**。BDF 重复、多个默认项、把 `auto`/`read`/`scan` 放进映射项、畸形 BDF 或参数均拒绝（ini = 启动拒绝零写；legacy = `REBAR-MARKER: REFUSED` 零写）。legacy 值仍保持十进制契约（不接受 MB/GB 写法）。**legacy `\tx-rebar.txt` 也严格解析**：仅接受十进制 `<select>/<advertise>`（含 0 侧；`0/0` 整臂跳过；select 0..=19、advertise 0..=15；人类可读尺寸写法仅属 ini），格式错误/越界/不可读时打印 `REBAR-MARKER: REFUSED ...` 且零 rebar 写跳过，不再静默回退任何默认档（有效 `11/9` 保持）。**SBR 内建**：所有 rebar 臂自动先跑纪律窗 SBR（XVE 页 reset-gated，无 SBR=硬死锁），`sbr_gpu` 臂已随内建化退役。**`read` + `rebar_then_tx`（2026-12-10）**：rung-0 只读探针跑完后不再交棒，而是落入**原样的解锁事务**（探针零 rebar 写）——同 boot 既测 rebar 只读面又保留 SS 解锁；单独 `read` 仍是"探针后直接交棒"。TU106 实测绿：四个 XVE MMIO 读全存活且与 SAMPLE 逐位一致，SS0/SS1 与终态不变（[证据](evidence/tu106-rebar-read-tx-1210/README.md)）。**基址对齐（2026-12-10 修订）**：可用尺寸受 BAR1 基址的最大 2 的幂因子约束，但规则不是"必须整除"——两条 rebar 路由（`xve_pair`/`ecam`；`cya_cfg` 同）在**任何写之前**读 BAR1 base（cfg `0x14`/`0x18`），计算硬件 floor `base & !(size-1)`，**只拒绝 floor==0**（D#324 `0x50000000`+2G：BAR 变未分配、交棒挂死；广告与控制器均零写）。floor 非零一律放行：Z170-A 现场 `0xc0000000`+11/9 floor 到 `0x80000000`，Windows 仍交付 32G 且同 boot SS 事务全绿（整除反例；旧规则会误杀已证配方）。floor 窗口包住本卡 BAR0/BAR3 时只打印 note 不拒绝，被遮挡的 BAR0 由事务第一次 READBACK 抓住。**平台窗口预检（2026-12-10，Stage A）**：claim/SBR 之前新增只读预检——父桥 64-bit prefetch 窗口（config `0x24`/`0x26`/`0x28`/`0x2c`，权威；**低 4 位是 64-bit 标志，按 `0xfff0` 掩码解码**，否则窗口整体上移 4 GiB）、ACPI `_CRS` 提示、PCI 占用与 BAR1 基址因子一起进 `reswin` 计划器，打印 `PLATFORM-WINDOW`/`PLATFORM-BRIDGE`/`PLATFORM-ROOTBRIDGE`/`PLATFORM-ACPI`/`PLATFORM-FIT`/`PLATFORM-FIT-OS`/`PLATFORM-LIMIT`。需求按**广告最大档的对齐窗**计算（不是 select）；static（已分配窗口）与 OS（host aperture，`PciRootBridgeIo` 描述符，允许重放置）两个计划分开。**注意 EFI 时这些描述符仍是当前分配，不是容量**（Z170-A 实测 OS 计划把 `10/9` 压到 256M/`WindowTooSmall`，同一 boot 的 Windows 仍交付 32G）——预检固定只读。拒绝码与算法见 [platform-window-preflight.md](platform-window-preflight.md)。（旧 `rebar_fit` 键与 `\tx-rebar-fit-enforce.txt` 已于 2026-12-16 移除；预检固定只读，旧键/旧 marker 无效果。）**非 D0 入口不拒绝 ReBAR（2026-12-17 移除旧门）**：S4 休眠恢复/快速启动交接入口上 pair/Stage B 必须照常重放同一 BAR 配置——Z170-A 实测休眠前后 BAR 配置必须一致才能开机，旧 2026-12-10 的 PMCSR 非 D0 `REBAR: REFUSED ... state=Dx` 零写门已移除（`rebar = scan` 同理不再提前拒绝）。若同时启用 `rebar_then_tx`，解锁事务自己的 `pm_preflight` 仍按原逻辑请求并读回 D0。**D#324 2026-12-07 现场**：低基址（`0x50000000`）下 `8/9`/`8/6` 安全不挂但设备管理器 Code 43（4G 以下空间不足，Windows 不搬）；BIOS 隐藏项 `Above 4GB MMIO BIOS assignment`（独立于 `Above 4G Decoding`）开启后 BAR1 到 `0x6000000000`，`11/9` 正常工作并由 Windows arbiter 扩到 32G（size_idx 15）；`15/9` 仍交棒失败——**EFI 侧 target 别直接设 15**，用 2G target + 广告 9（9+6=idx15）让 OS 接球 |
 | `rebar_force` | 布尔（裸键/`true`） | `tx-rebar-force.txt` | **总强制诊断臂（2026-12-16 语义澄清）**：无视所有 rebar 风险判据，强制走 Stage A 的**纯 XVE pair 写**（`0x88610` advertise + `0x88bc0` select，ECAM 路由同理）——跳过 Stage B 放置/扩窗（不搬 BAR/不写桥窗口，直接在当前 BAR1 配置上写 pair）、跳过 `floor==0` 与 supported-mask 护栏（pair 字段本身的 5-bit `size_idx <= 31` 合法性检查仍生效，超域零写拒绝）；日志打印 `REBAR: FORCE`。**仅用于隔离判据/抢救诊断**：可能挂死，挂了完全断电、不在同会话重试。无 `rebar` 臂时无效。**注意**：`rebar_fit` 已移除（2026-12-16）——fit 检测（`PLATFORM-*` 预检）固定常开只读，不是控制项；`rebar_force` 不改预检输出，只负责无视风险强制写 |
 | `rebar_route` | `xve_pair`（默认）/ `cya_cfg`；兼容别名 `mmio`→`xve_pair`、`ecam`→旧 ECAM-direct pair | `tx-rebar-ecam.txt` | **激活寄存器路线选择（2026-12-26）**：`xve_pair` = 现有 XVE 页 pair（`0x88610` advertise + `0x88bc0` select）；`cya_cfg` = Cyridd/cmpunlocker 激活路线（保留旧名；实测 CYA 在 1f07 上是主机写无效的 key 寄存器，故**不写 CYA**；**本质写的是 CFG**）：读 `CYA 0x88724` 仅记录；**CFG selector 从右侧 advertise 字段推导**：top size_idx = advertise + 6，CFG `0x88dcc=(stock&~0xf)|0x80000000|((advertise+6)-6)`（即 selector = advertise，4-bit 域 1..=15；`advertise=0` 表示不写 CFG，镜像 `0=该侧不写`）→ 写后读回 → 读 CAP 掩码 guard → 写 `CTL 0x88bc0` 左侧 select `size_idx` 并读回（`select=0` 表示不写 CTL；两侧皆 0 零写拒绝）。**不做 SKU 门控**：所有卡都尝试，靠写后读回判定；**硬判据是 CFG enable/selector 读回、CAP 掩码包含目标档、CTL size_idx 读回**（1f07 实测：CYA 写 0x30 读回仍 0x08，但 CFG 写 0x80000007 读回 OK、CAP 0x1c00→0x3fc00、CTL 0x801→0xd01，整链成功；`rebar = 14/8` 实测同样解锁到 16 GiB BAR1：CFG `0x80000008`、CAP `0x7fc00`、CTL `0xe01`，右侧 advertise=8 → top size_idx 14 = 16 GiB 吻合；非对称如 `11/9`：selector=9（广告到 32 GiB）、CTL select=11（当前 2 GiB））；这些失败时按逆序恢复（CTL→CFG）并验证，恢复验证失败停机不链载。`cya_cfg` 只用 XVE MMIO 页（不能与 `ecam` 组合；`0x88610` advertise 字段不写，CFG selector 4-bit 域 1..=15，select size_idx 6..=21）。`\tx-rebar-ecam.txt` 仍等价旧 ECAM-direct pair。 |
@@ -527,8 +534,9 @@ output = ultrafast
 ## 实现说明
 
 - 解析器/模式表在 workspace 成员 `txini/`（no_std + alloc，romcore 模式），
-  host 测试直接跑真码（38 用例：BOM/编码/行尾/CRLF 行号/重复键含
-  `acpi_patch_method`/冲突/档位告警/越界/rebar 形状）。
+  host 测试直接跑真码（43 用例：BOM/编码/行尾/CRLF 行号/重复键含
+  `acpi_patch_method`/冲突/档位告警/越界/rebar 形状/console 家族与
+  `console_auto_ms` 边界/旧 `no_console` 折叠与冲突）。
 - loader 侧 `loader/src/config.rs`：boot 最先 `config::init()`（logger 之前，
   静默采集），logger 起来后回放 `INI-WARNING:` / `INI-REFUSED:`；拒绝 =
   GPU 零写入、交回固件 boot manager。

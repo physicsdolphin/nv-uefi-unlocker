@@ -46,3 +46,22 @@ pub fn ms_since_entry() -> Option<u64> {
     let c = unsafe { (*CLOCK.0.get()).as_ref() }?;
     Some(unsafe { _rdtsc() }.wrapping_sub(c.t0) / c.ticks_per_ms)
 }
+
+/// Raw rdtsc sample for measuring a single call, or `None` before
+/// calibration / when calibration produced a nonsense rate (callers treat
+/// `None` as "timing unavailable" - e.g. the #360 console auto-detector is
+/// disabled). Pair with [`elapsed_ms`].
+pub fn sample() -> Option<u64> {
+    // Safety: single-threaded boot services; set once by init().
+    let _ = unsafe { (*CLOCK.0.get()).as_ref() }?;
+    Some(unsafe { _rdtsc() })
+}
+
+/// Milliseconds elapsed since a [`sample`] start, or `None` when the clock
+/// is not calibrated or no start sample was taken.
+pub fn elapsed_ms(start: Option<u64>) -> Option<u64> {
+    // Safety: single-threaded boot services; set once by init().
+    let c = unsafe { (*CLOCK.0.get()).as_ref() }?;
+    let start = start?;
+    Some(unsafe { _rdtsc() }.wrapping_sub(start) / c.ticks_per_ms)
+}

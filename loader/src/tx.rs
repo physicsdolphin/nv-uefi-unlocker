@@ -2096,7 +2096,11 @@ pub fn run_transaction(
     // write is the H1 probe: a hang here (screen frozen, log line absent)
     // says the console OBJECT kills, not the disconnect's Stop() calls.
     crate::logging::unmute_console();
-    info!("CONSOLE: mirror re-enabled after reconnect");
+    if crate::logging::auto_console_muted() {
+        info!("CONSOLE: mirror stays off after reconnect (CONSOLE-AUTO latched; log continues on disk)");
+    } else {
+        info!("CONSOLE: mirror re-enabled after reconnect");
+    }
 
     // POST-GOP readback (issue #164): the reconnect/native-GOP rebuild above
     // StartImage'd the card's own driver AFTER the POST-FLR verify (the
@@ -2388,7 +2392,11 @@ fn agitate_stages(
         crate::pci::diag_bridge_routing("HANDOFF-VGA-FINAL");
     }
     crate::logging::unmute_console();
-    info!("CONSOLE: mirror re-enabled after reconnect (agitate)");
+    if crate::logging::auto_console_muted() {
+        info!("CONSOLE: mirror stays off after reconnect (CONSOLE-AUTO latched; log continues on disk; agitate)");
+    } else {
+        info!("CONSOLE: mirror re-enabled after reconnect (agitate)");
+    }
     Ok(())
 }
 
@@ -3541,7 +3549,11 @@ pub fn handoff_out(pci: &crate::pci::PciIo) {
     // failure is visible (the probe line is the unmute site's own report).
     if crate::logging::console_muted() {
         crate::logging::unmute_console();
-        info!("CONSOLE: mirror re-enabled at handoff (detach path did not reconnect)");
+        if crate::logging::auto_console_muted() {
+            info!("CONSOLE: mirror stays off at handoff (CONSOLE-AUTO latched; log continues on disk)");
+        } else {
+            info!("CONSOLE: mirror re-enabled at handoff (detach path did not reconnect)");
+        }
     }
     let rd = |off: u32| pci.bar_read_u32(0, off as u64);
     let (ss0, ss1) = (rd(regs::FEAT_SS0), rd(regs::FEAT_SS1));

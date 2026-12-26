@@ -54,6 +54,15 @@ pub const REPEATABLE_KEYS: &[&str] = &["ignore_key", "input_reset", "gop_hide", 
 /// config is under 1 KiB, so anything near this is the wrong file.
 pub const MAX_RAW_BYTES: usize = 64 * 1024;
 
+/// `console_auto_ms` bounds/default (issue #360 slow-GOP auto-mute): the
+/// 16-line median console mirror duration threshold in milliseconds. The
+/// documented range is 20..=5000 (normal consoles measure ~1-10 ms/line,
+/// #360's slow iGPU GOP measured a 422 ms/line median after the panel
+/// filled); values outside the range are refusals in the ini.
+pub const CONSOLE_AUTO_MS_DEFAULT: u64 = 100;
+pub const CONSOLE_AUTO_MS_MIN: u64 = 20;
+pub const CONSOLE_AUTO_MS_MAX: u64 = 5000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub key: String,
@@ -188,6 +197,21 @@ pub enum Output {
 pub enum LogCommit {
     Full,
     Lines,
+    Off,
+}
+
+/// Console mirror policy (issue #360): replaces the boolean `no_console`
+/// arm with one family. `On` = always mirror (auto slow-GOP detection
+/// disabled); `Auto` (default) = mirror on, a 16-line median above the
+/// threshold (`console_auto_ms`, default 100 ms) switches the mirror off
+/// for the rest of the run while the file log continues; `Off` = never
+/// mirror from boot (the old `no_console = true` / `\tx-no-console.txt`).
+/// Legacy `no_console` folds into this family in [`resolve`] (`true` ->
+/// `Off`, `false` -> `On`); setting both keys is a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleMode {
+    On,
+    Auto,
     Off,
 }
 
@@ -638,6 +662,9 @@ pub struct Resolved {
     pub exit_fw: bool,
     // booleans
     pub no_log: bool,
+    /// Legacy `no_console` key only: it folds into [`Resolved::console`]
+    /// (`true` -> `Off`, `false` -> `On`); kept for callers/tests that
+    /// still inspect the legacy field.
     pub no_console: bool,
     pub preserve_log: bool,
     pub relock: bool,
@@ -683,6 +710,15 @@ pub struct Resolved {
     // single-value arms
     /// `Some` = armed; the value is the countdown in seconds (0..=30).
     pub i_know: Option<u64>,
+    /// Console mirror policy (`console = on|auto|off` or legacy
+    /// `no_console`). `None` = neither key set -> loader defaults to
+    /// [`ConsoleMode::Auto`] (or the legacy `\tx-no-console.txt` marker ->
+    /// `Off`).
+    pub console: Option<ConsoleMode>,
+    /// Slow-console auto-mute threshold in ms/line, 20..=5000 (ini-only,
+    /// `console_auto_ms`); `None` = default
+    /// [`CONSOLE_AUTO_MS_DEFAULT`] (100).
+    pub console_auto_ms: Option<u64>,
     /// Count-based log-flush cadence, 0..=4096 lines (0 = marker lines
     /// only).
     pub flush_lines: Option<u64>,
@@ -803,6 +839,8 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "fwsec_only" => &["\\tx-fwsec-only.txt"],
         "exit_fw" => &["\\tx-exit-fw.txt"],
         "no_log" => &["\\tx-no-log.txt"],
+        "console" => &["\\tx-no-console.txt"],
+        "console_auto_ms" => &[],
         "no_console" => &["\\tx-no-console.txt"],
         "preserve_log" => &["\\tx-preserve-log.txt"],
         "relock" => &["\\tx-relock.txt"],
@@ -1285,6 +1323,8 @@ pub fn resolve(
     let mut method_key_seen = false;
     let mut arm_seg_key_seen = false;
     let mut inline_arm_seg_seen = false;
+    let mut console_key_line: Option<u32> = None;
+    let mut no_console_key_line: Option<u32> = None;
     let mut rebar_entries: Vec<&Entry> = Vec::new();
     let mut rebar_place_entries: Vec<&Entry> = Vec::new();
     for e in entries {
@@ -1375,7 +1415,38 @@ pub fn resolve(
             "fwsec_only" => r.fwsec_only = flag_value(e, &mut errs).unwrap_or(false),
             "exit_fw" => r.exit_fw = flag_value(e, &mut errs).unwrap_or(false),
             "no_log" => r.no_log = flag_value(e, &mut errs).unwrap_or(false),
-            "no_console" => r.no_console = flag_value(e, &mut errs).unwrap_or(false),
+            "console" => {
+                console_key_line = Some(e.line);
+                r.console = enum_value(e, &["on", "auto", "off"], &mut errs).map(|s| match s {
+                    "on" => ConsoleMode::On,
+                    "auto" => ConsoleMode::Auto,
+                    _ => ConsoleMode::Off,
+                });
+            }
+            "console_auto_ms" => {
+                r.console_auto_ms = num_value(
+                    e,
+                    CONSOLE_AUTO_MS_MIN,
+                    CONSOLE_AUTO_MS_MAX,
+                    &mut errs,
+                );
+            }
+            "no_console" => {
+                // Legacy key (issue #360 fielded sticks): folds into the
+                // console family. `true` -> Off, `false` -> On (explicit
+                // opt-out of the old suppression). Both keys set in the
+                // same ini is a refusal below.
+                no_console_key_line = Some(e.line);
+                let v = flag_value(e, &mut errs);
+                r.no_console = v.unwrap_or(false);
+                if let Some(v) = v {
+                    r.console = Some(if v {
+                        ConsoleMode::Off
+                    } else {
+                        ConsoleMode::On
+                    });
+                }
+            }
             "preserve_log" => r.preserve_log = flag_value(e, &mut errs).unwrap_or(false),
             "relock" => r.relock = flag_value(e, &mut errs).unwrap_or(false),
             "force_continue" => r.force_continue = flag_value(e, &mut errs).unwrap_or(false),
@@ -1597,6 +1668,11 @@ pub fn resolve(
             )),
         }
     }
+    if let (Some(console_line), Some(legacy_line)) = (console_key_line, no_console_key_line) {
+        errs.push(format!(
+            "{INI_PATH} lines {console_line} and {legacy_line}: 'console' and legacy 'no_console' both set the console arm - keep 'console' only (no silent precedence)"
+        ));
+    }
     resolve_rebar_entries(&rebar_entries, &mut r, &mut errs);
     resolve_rebar_place_entries(&rebar_place_entries, &mut r, &mut errs);
     // A separate `arm_seg` list implies arm_seg mode when the method key
@@ -1744,6 +1820,82 @@ mod tests {
         let r = resolve_ok("preserve_log\n");
         assert!(r.preserve_log);
         assert!(!r.no_log && !r.no_console);
+    }
+
+    // ---- resolver: console family (#360) ------------------------------
+
+    #[test]
+    fn console_mode_family_and_threshold() {
+        assert_eq!(resolve_ok("").console, None);
+        assert_eq!(resolve_ok("console = on\n").console, Some(ConsoleMode::On));
+        assert_eq!(resolve_ok("console = auto\n").console, Some(ConsoleMode::Auto));
+        assert_eq!(resolve_ok("console = off\n").console, Some(ConsoleMode::Off));
+        // Bare / unknown values are refusals.
+        assert!(!resolve_err("console\n").is_empty());
+        assert!(!resolve_err("console = ON\n").is_empty());
+        assert!(!resolve_err("console = fast\n").is_empty());
+
+        // Threshold is ini-only with strict 20..=5000 bounds.
+        assert_eq!(resolve_ok("").console_auto_ms, None);
+        assert_eq!(resolve_ok("console_auto_ms = 20\n").console_auto_ms, Some(20));
+        assert_eq!(resolve_ok("console_auto_ms = 100\n").console_auto_ms, Some(100));
+        assert_eq!(resolve_ok("console_auto_ms = 5000\n").console_auto_ms, Some(5000));
+        assert_eq!(
+            resolve_ok("console = auto\nconsole_auto_ms = 250\n").console,
+            Some(ConsoleMode::Auto)
+        );
+        assert!(!resolve_err("console_auto_ms = 19\n").is_empty());
+        assert!(!resolve_err("console_auto_ms = 5001\n").is_empty());
+        assert!(!resolve_err("console_auto_ms = junk\n").is_empty());
+        assert!(!resolve_err("console_auto_ms\n").is_empty());
+        assert_eq!(markers_for("console"), &["\\tx-no-console.txt"]);
+        assert!(markers_for("console_auto_ms").is_empty());
+    }
+
+    #[test]
+    fn legacy_no_console_folds_into_console_mode() {
+        let r = resolve_ok("no_console\n");
+        assert!(r.no_console);
+        assert_eq!(r.console, Some(ConsoleMode::Off));
+        let r = resolve_ok("no_console = true\n");
+        assert!(r.no_console);
+        assert_eq!(r.console, Some(ConsoleMode::Off));
+        let r = resolve_ok("no_console = false\n");
+        assert!(!r.no_console);
+        assert_eq!(r.console, Some(ConsoleMode::On));
+        assert!(!resolve_err("no_console = maybe\n").is_empty());
+
+        // Both the new key and the legacy key on one stick is a refusal
+        // (no silent precedence), regardless of values.
+        let errs = resolve_err("console = auto\nno_console = true\n");
+        assert!(
+            errs.iter().any(|e| e.contains("both set the console arm")),
+            "{errs:?}"
+        );
+        let errs = resolve_err("console = off\nno_console = false\n");
+        assert!(
+            errs.iter().any(|e| e.contains("both set the console arm")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn console_arm_fights_the_legacy_marker() {
+        for raw in [
+            "console = auto\n",
+            "console = on\n",
+            "no_console = false\n",
+            "no_console = true\n",
+        ] {
+            let es = entries(raw);
+            let mut w = StdVec::new();
+            let mut set = |p: &str| p == "\\tx-no-console.txt";
+            let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+            assert!(
+                errs.iter().any(|e| e.contains("\\tx-no-console.txt")),
+                "{raw}: {errs:?}"
+            );
+        }
     }
 
     // ---- resolver: families ------------------------------------------
