@@ -334,12 +334,18 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
   先证了机制，其对首版实现的源码复审抓出了 `EFI_DECOMPRESS` 协议结构体的字段错位
   （#128 冻结点真因，`edecba5`）。发布说明同列署名；该方法是行为借鉴、代码独立
   实现（其仓库无许可头）。
-- **[Cyridd](https://github.com/Cyridd/cmpunlocker)（cmpunlocker）**：Turing
+- **[cmpunlocker](https://github.com/Cyridd/cmpunlocker)（Cyridd）**：Turing
   无 GSP（CPU-RM）路径的首个双 OS、可复现实证——40HX 用 960 KiB（Windows）/
   1 MiB（Linux）小堆把 WPR 起址抬出原生 ACR 落点；本仓库 2026-11-30 的
   small-WPR 默认化直接以该几何为先验（TU106 attempt8 legacy 系统内接受），
   `wpr = big` 是对这份先验的显式回退口。差距考察与几何对照见
   [docs/turing-cpu-rm-gsp-off-2026-11-30.md](docs/turing-cpu-rm-gsp-off-2026-11-30.md)。
+  本仓库还参考了其另一条 CYA/CFG ReBAR 激活路线作为备选
+  （`rebar_route = cya_cfg`）；ReBAR Stage B 在 ACPI `_CRS` 之外，也借用其
+  DXE GCD 空闲 MMIO 分配探测作为可用放置空间的另一种探测方法；TPC 解锁参考其
+  fuse-row re-sense 方法学，并用本仓库 `falcgen` 生成的 12 写 pivot/all-gates
+  负载优化攻击预算、稳定解锁流程，厘清 TPC/GPC 的 `[DEF]`/`[OFF]` 屏蔽机制，
+  验证并推广到整个 TU10X GPU 家族。
 
 开发期实际研读与引用的仓库已 clone 至本地 `reference/`（不入库），按作用分组：
 

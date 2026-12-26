@@ -90,6 +90,11 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   B''-stackpivot 单变量轮 2026-12-03 系统内绿（`six-stackpivot`：FF38 派发不变 +
   完整 `0xD27` 清理；**H2 定谳**，见 [evidence](evidence/tu106-six-stackpivot-1203/report.md)）。只使用其
   公开几何事实与实验结果，未复制其代码/载荷（混合许可，MIT + GPL-2.0 + 第三方 fork）。
+  另参考其替代 CYA/CFG ReBAR 激活路线（本仓 `rebar_route = cya_cfg` 备选）、
+  DXE GCD 空闲 MMIO 分配探测（ReBAR Stage B 在 ACPI `_CRS` 之外的放置空间
+  探测来源）与 fuse-row re-sense 方法学；本仓用 `falcgen` 生成 12 写
+  pivot/all-gates 负载优化攻击预算、稳定解锁流程，厘清 TPC/GPC `[DEF]`/`[OFF]`
+  屏蔽机制，并验证推广到整个 TU10X GPU 家族。
 
 ## 3b. 解锁后性能研究（软件栈适配）
 
