@@ -93,6 +93,8 @@
 - 读回：EFI `active TPCs 15→17, SMs 30→34`；同 boot Windows `ssdiag 0.9.0` 公共摘要 `17 TPCs and 34 SMs`、BAR1 8192 MiB、`VERDICT: UNLOCKED`。EFI 回收 2 TPC / 4 SM；**业主判读缺口=2 个健康 `[OFF]` + 1 个 `[DEF]`**，`all-off` 回收两个 OFF、按设计保留 DEF，所以 15→17 / 30→34 正确；公开脱敏件未含逐 GPC 位图，具体位图不可见。
 - 同 ID 对照：#342 的 Windows 宿主工具样本三处缺口均为健康 OFF（`1/1/1`、`DEF=CP=0`），可达 18 TPC / 36 SM；#359 含一个 DEF，17 TPC 是由熔丝构成决定的上限，不能把 18 TPC 视为所有 `1f11` 的必然结果。
 - 边界：公开日志脱敏；无锁定态基线、无性能对比、无 S3/S4/长稳。报告另称运行期 `SSDT/OptTabl` ACPI 补丁 `FINAL 1/1`（two edits），与 TPC 解锁分开记录，被改方法名在公开件中不可见。
+- **混合模式判读（2026-12-26）**：i7-8750H 时代平台 + UHD 630 同机，大概率无独显直连（混合输出）；`SSDT/OptTabl` ACPI 补丁两处编辑（加 `EnableRuntimePowerManagement=0`）很可能也解决了混合模式解锁保留问题（无单变量拆分）。
+- **S3 警告**：本机 stock BAR1 cap top 256 MiB，8 GiB 为 loader 易失 XVE/ReBAR 覆盖；无原生大 ReBAR 时 S3 恢复不经过 loader，可能触发 BAR 失配 `0x116` 恢复挂死（同族 TU106 台架实测）。避免 S3；优先 S4（恢复引导经过 loader 重放）或 `rebar = 0/0`。
 
 ## 读回与验证要点
 

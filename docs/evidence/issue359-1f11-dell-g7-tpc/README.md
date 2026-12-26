@@ -8,8 +8,8 @@
 - 官方 **v2.3.0-rc5** 在 Dell G7 7790 的 **RTX 2060 Mobile（TU106 `10de:1f11`，6 GiB）** 上完成 EFI 事务并交棒同一块盘的既有 Windows 10；EFI topology read-back 报 **active TPCs 15→17、SMs 30→34**，同 boot 的 Windows `ssdiag 0.9.0` 报 **17 TPC / 34 SM**、BAR1 **8192 MiB**、`VERDICT: UNLOCKED`，`nvidia-smi -q` BAR1 8192 MiB，Windows 设备状态 `OK` / `ConfigManagerErrorCode = 0`。
 - 这是本仓归档的 **首个 `10de:1f11` EFI/TX 路径 `tpc_unlock` 现场报告**（[#342](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/342) 的 30→36 SM 是 Windows 宿主工具移植路径）。`1f11` 标称 15 TPC / 30 SM，TU106 满 die 18 TPC / 36 SM；本次 EFI 读回回收 **2 TPC / 4 SM**，仍留 1 TPC / 2 SM 缺口。**业主判读（2026-12-26）：缺口构成是两个健康 `[OFF]` + 一个 `[DEF]`**——`all-off` 回收了两个健康 OFF，`[DEF]` 按设计保护保留，所以 15→17 TPC / 30→34 SM；这不是“可回收却未回收”。
 - 公开附件是报告者**脱敏副本**（保留原行号与顺序，敏感值替换为 `[REDACTED: ...]`，部分行改写为 `[Public read-back summary]`），不含完整寄存器值、逐 GPC TPC 矩阵与 `tx.ini`；因此具体位图不能从公开件直接复核（上述 2 OFF + 1 DEF 是按回收计数与 `all-off` 语义的判读；若有未脱敏 `ssdiag` 矩阵可作最终逐位核对）。对照 #342 的同 ID 样本为 `OPT/STATUS 1/1/1`、`DEFECTIVE=0`、`DISABLE_CP=0`（三处均为健康 OFF），Windows 宿主路径可达 18 TPC / 36 SM；本条因有一个 DEF，17 TPC / 34 SM 是 `all-off` 的正确上限。
-- 报告正文称运行期还执行了 `SSDT/OptTabl` 的 ACPI 补丁读回：**FINAL 1/1，two edits**；脱敏日志仅保留 `Runtime SSDT/OptTabl read-back: PASS` 与 `ACPI runtime read-back: FINAL 1/1`，被改方法名、档位与两处编辑内容不可见。该臂与 TPC 解锁按两条独立记录看待，不把 ACPI patch 当作 TPC 结果的因果解释。
-- 报告表单的性能对比为空；尚无锁定态基线、性能 A/B、S3/S4 睡眠恢复、热重启或长稳数据。已回复欢迎补性能对比，并建议若需隔离 TPC 与速率解锁的各自贡献，可在同一速率解锁态下做 `tpc_unlock` on/off 对照。
+- 报告正文称运行期还执行了 `SSDT/OptTabl` 的 ACPI 补丁读回：**FINAL 1/1，two edits**；脱敏日志仅保留 `Runtime SSDT/OptTabl read-back: PASS` 与 `ACPI runtime read-back: FINAL 1/1`，被改方法名、档位与两处编辑内容不可见。**平台代际判读（2026-12-26）：Dell G7 7790 为 i7-8750H（2018/2019）移动平台且同机枚举 UHD 630，大概率没有独显直连/MUX，属混合输出；因此 `SSDT/OptTabl` ACPI 补丁很可能也承担了阻断混合模式断电/回锁路径、保住解锁的作用**（报告同时设置 `EnableRuntimePowerManagement=0`，两者贡献未拆开，具体被改方法名不可见）。
+- 报告表单的性能对比为空；尚无锁定态基线、性能 A/B、S3/S4 睡眠恢复、热重启或长稳数据。已回复欢迎补性能对比，并建议若需隔离 TPC 与速率解锁的各自贡献，可在同一速率解锁态下做 `tpc_unlock` on/off 对照。**S3 风险提示**：该机 stock BAR1 cap top 仅 256 MiB（BIOS 1.11.1 为 2019 年固件），8 GiB BAR1 来自 loader 的易失 XVE/ReBAR 覆盖而非原生大 BAR；S3 恢复不经过 UEFI/loader，可能导致 BAR 恢复挂死（详见下文补充判读）。
 
 ## 平台与身份
 
@@ -56,10 +56,16 @@
 
 1. **TPC 收益已由两路读回互证**：EFI 侧 `active TPCs 15 to 17, SMs 30 to 34`，Windows 侧 `ssdiag 0.9.0` 公共摘要 `17 TPCs and 34 SMs`；这满足“写后读回”的项目判据，而不仅是事务返回成功。`VERDICT: UNLOCKED` 同时表明速率解锁/FEAT 路径在 Windows 中存活，但 TPC 计数与速率判定是不同层，不能互相替代。
 2. **为何是 17 而不是 18 TPC**：TU106 满 die 为 18 TPC / 36 SM，`1f11` 标称 15 TPC / 30 SM（缺 3 TPC）。本次 EFI 读回回收了其中 2 个；**业主判读缺口构成为 2 个健康 `[OFF]` + 1 个 `[DEF]`**——`all-off` 只回收 `DEF=CP=0` 的健康 OFF，回收 2 个即到 17 TPC / 34 SM，剩余 DEF 按设计保留。公开 ssdiag 脱敏了逐 GPC TPC 矩阵，上述具体位图不能从公开件直接复核（未脱敏矩阵可补证）。#342 的同 ID 样本 `OPT/STATUS 1/1/1`、`DEF=CP=0`（三处均为健康 OFF），Windows 宿主工具达成 18 TPC / 36 SM；因此 18 TPC 取决于熔丝里是否有 DEF，本条 17 TPC 是存在一个 DEF 时的正确结果，不是回收失败。
-3. **ACPI 两处编辑**：报告正文给出 `SSDT/OptTabl` FINAL 1/1 与 two edits；公开日志确认该表读回 PASS，但没有方法名/偏移/`tx.ini` 档位。它可能与混合本断电/保留路径有关，也可能是其他 `OptTabl` 目标；本条仅按报告如实记录，不把它计入 TPC 解锁的证明链，也不声称两者的因果关系。
+3. **ACPI 两处编辑**：报告正文给出 `SSDT/OptTabl` FINAL 1/1 与 two edits；公开日志确认该表读回 PASS，但没有方法名/偏移/`tx.ini` 档位。结合平台代际（8750H、UHD 630 同时枚举、大概率无独显直连）与 `OptTabl` 常见于 Optimus/混合形态，**该补丁应也解决了混合模式解锁保留问题**：混合模式下 dGPU 断电路径由平台 AML 控制，阻断它可避免解锁/AON 状态被洗掉；报告同时设置 `EnableRuntimePowerManagement=0`（RTD3 suppressed），两者都指向混合保留，但无单变量 A/B 可拆分贡献。具体被改方法名不可见，本条不把它计入 TPC 解锁的证明链，也不声称两者的因果关系。
 4. **证据为脱敏公开件**：两份附件保留原行号和顺序，但大量关键寄存器值、TPC 矩阵、完整事务阶段细节被替换为 `[REDACTED: ...]` 或 `[Public read-back summary]`；不能从本目录复核 `payload` hash、`FEAT_PLM`/SS/READOUT 具体值或逐位 `STATUS_OPT_TPC_GPC`/`DEFECTIVE` 矩阵（2 OFF + 1 DEF 为按回收计数与 `all-off` 语义的业主判读）。原报告称未脱敏版本含本地标识符与底层固件实现细节，故公开件是当前可归档边界。
 5. **未测项**：无锁定态基线 `ssdiag`（只有解锁后一次），无性能对比（报告表单为 `-`），无 S3/S4 睡眠/休眠恢复、热重启持久性、长稳、游戏或计算负载数据；单机、单次解锁 boot。TPC 与 FEAT/SS 覆盖均为易失、断电即失，需每引导重放。
 6. **速率解锁 vs TPC 解锁的性能归因**：v2.3.0-rc5 默认 all-gates 12 写载荷同时覆盖 FEAT/SS 速率解锁与 `tpc_unlock`；若后续补性能对比，可同时报告 stock→unlocked 的总差，以及保持速率解锁不变、仅切换 `tpc_unlock`（或反之）的对照，避免把 30→34 SM 的 TPC 增量与 FP16×FP32-accumulate 半速钳解除的收益混为一个数字。
+
+## 补充判读：混合模式与 S3 风险（2026-12-26 业主补充）
+
+- **大概率无独显直连 / 混合输出**：Dell G7 7790 是 i7-8750H（2018/2019）平台，`ssdiag` 同时列出 Intel UHD Graphics 630 与 RTX 2060 Mobile，报告里的 ACPI 表名为 `SSDT/OptTabl`（Optimus/混合形态常见）。该代移动平台大概率没有 MUX/独显直连；报告未提供 MUX/走线确认，这里是按平台代际与设备枚举的判读。
+- **ACPI 补丁很可能解决混合模式解锁保留**：混合本 dGPU 供电/断电链由平台 AML 管理，若不禁用断轨，驱动/平台进入 D3cold 或 `_OFF` 可能把解锁洗掉。本次运行期补丁对 `SSDT/OptTabl` 两处编辑、读回 PASS（FINAL 1/1），且报告同时设置 `EnableRuntimePowerManagement=0`（RTD3 suppressed）。二者共同构成混合模式解锁保留的现场证据；因没有 `acpi_patch` 开/关或 RTD3 单变量对照，无法拆分各自贡献，被改方法名也在脱敏日志中不可见。可将其记为 Dell Turing 混合平台 + ACPI 补丁 + TPC/8 GiB BAR1 同时存活的样本（经验同 G614JV/Y9000K 混合保留族）。
+- **无原生 ReBAR 时避免 S3 睡眠**：本机 BIOS `1.11.1`（2019-11-11），配置空间 BAR1 仅 advertise `[256M/128M/64M]`、stock cap top 256 MiB；8192 MiB BAR1 是 loader 经易失 XVE/ReBAR 覆盖得到，不是 BIOS 原生大 BAR 分配（报告也没有声明 BIOS ReBAR 选项）。ReBAR 几何写在 GPU 易失 XVE 页，**S3 恢复不经过 UEFI/loader，无法重放**：恢复后 XVE 回 stock 256 MiB，而 Windows PnP 仍按 8192 MiB BAR1 访问，同族 TU106 台架已实测会触发 `0x116 VIDEO_TDR_FAILURE` / BAR 恢复挂死（见 [tu106-s3-xve-loss-1226](../tu106-s3-xve-loss-1226/README.md)；本机尚未做 S3 测试）。因此在本机验证 S3 前应**避免使用 S3 睡眠**；需要睡眠时优先用 S4 休眠并确保恢复引导仍经过 loader 重放，或 `rebar = 0/0` 跳过 ReBAR 臂只做解锁（S3 仍会丢易失解锁但避免 BAR 几何失配）；若必须测试 S3，应预期黑屏/0x116 并准备强制断电恢复。
 
 ## 与既有记录的关系
 
