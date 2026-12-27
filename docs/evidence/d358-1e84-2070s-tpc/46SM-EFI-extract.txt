@@ -1,0 +1,3 @@
+[  90555ms] INFO : loader::tx: TX: execution verified
+[  94475ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESULT OK - active TPC 20 -> 23, SM 40 -> 46; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff
+[  96885ms] INFO : loader::tx: CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok (armed after the last reset in the chain)

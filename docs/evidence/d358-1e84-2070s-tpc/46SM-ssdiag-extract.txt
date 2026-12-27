@@ -1,0 +1,24 @@
+  STATUS_OPT_GPC 0x00021c1c = 0x00000000 disabled_mask=0x0 active_mask=0x3f active_gpc=6/6 (full-die slots)
+  GPC fuse masks: OPT_GPC_DISABLE 0x00020350 = 0xbadf5040 [PRIV_VIOLATION]   OPT_GPC_DEFECTIVE 0x000205c4 = 0xbadf5108 [BADF]
+  GR_UNIT_TPC sum=23 (readable 6/6 GPCs)  STATUS_OPT_TPC_GPC active=23/24 (MATCH)
+  TOPO CHECK: GR/PTOP/ring/status GPC counts and GR-unit/status TPC counts consistent
+  [PASS] SS: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x00000008 READOUT=0x00000000
+  [PASS] PLM gates (7/8 OPEN, 1 UNREADABLE, 0 CLOSED):
+  [PASS] TPC reverse shadow: active_tpcs=23 active_sms=46 (EN_SW_OVERRIDE=0x00000001; TU104 full-die baseline 48 SM)
+      GPC0   0x00000038  0x00000008  0x00000000  0x00000008  0x00000008
+      GPC1   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      STAT_GPC=0x00000000
+  GPC0  [ ON] [ ON] [ ON] [DEF]   3 TPC / 6 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  total: 23/24 TPC active = 46/48 SM (TU104: 6 GPC x 4 TPC x 2 SM; 1 TPC = 2 SM)
+VERDICT [turing]: UNLOCKED (override values live)
+CANARY: intact + SS live - no reset, nothing rewrote the state after handoff
+SM Count: 46

@@ -1,0 +1,106 @@
+=================================================================
+RTX 2070 SUPER - RC5 STABILITY TEST
+=================================================================
+GPU: NVIDIA GeForce RTX 2070 SUPER
+SM: 46
+PyTorch: 2.14.1+cu130
+Duration: 60 seconds (corrected header)
+Temperature limit: 83
+Log: Stability-RC5-20261227-181400.csv
+
+Initial CPU/GPU accuracy checks...
+Initial accuracy: PASS
+     1/60s | FP16 |  63.50 TFLOPS | 43.9 C |  210.5 W | 1725 MHz
+     2/60s | FP32 |  10.07 TFLOPS | 51.4 C |  175.3 W | 1920 MHz
+     3/60s | FP16 |  64.44 TFLOPS | 52.9 C |  174.2 W | 1710 MHz
+     4/60s | FP32 |  10.08 TFLOPS | 53.8 C |  210.6 W | 1800 MHz
+     5/60s | FP16 |  64.26 TFLOPS | 54.1 C |  212.5 W | 1845 MHz
+     6/60s | FP32 |  10.03 TFLOPS | 55.0 C |  211.1 W | 1800 MHz
+     6/60s | FP16 |  64.43 TFLOPS | 55.2 C |  214.4 W | 1710 MHz
+     7/60s | FP32 |   9.95 TFLOPS | 54.9 C |  163.7 W | 1800 MHz
+     8/60s | FP16 |  64.22 TFLOPS | 55.5 C |  168.0 W | 1695 MHz
+     9/60s | FP32 |  10.03 TFLOPS | 56.3 C |  214.2 W | 1800 MHz
+    10/60s | FP16 |  64.31 TFLOPS | 56.0 C |  213.5 W | 1710 MHz
+    11/60s | FP32 |  10.01 TFLOPS | 56.5 C |  213.7 W | 1800 MHz
+    12/60s | FP16 |  64.40 TFLOPS | 56.5 C |  214.6 W | 1710 MHz
+    13/60s | FP32 |  10.00 TFLOPS | 57.0 C |  180.8 W | 1800 MHz
+    14/60s | FP16 |  64.14 TFLOPS | 56.8 C |  186.5 W | 1710 MHz
+    15/60s | FP32 |  10.02 TFLOPS | 57.4 C |  213.3 W | 1785 MHz
+    16/60s | FP16 |  64.21 TFLOPS | 57.5 C |  216.8 W | 1710 MHz
+    17/60s | FP32 |  10.00 TFLOPS | 57.5 C |  198.8 W | 1785 MHz
+    18/60s | FP16 |  64.03 TFLOPS | 54.8 C |  212.3 W | 1680 MHz
+    19/60s | FP32 |  10.00 TFLOPS | 58.0 C |  211.4 W | 1800 MHz
+    20/60s | FP16 |  63.03 TFLOPS | 58.2 C |  158.3 W | 1695 MHz
+    20/60s | FP32 |   9.99 TFLOPS | 58.5 C |  211.1 W | 1770 MHz
+    21/60s | FP16 |  63.74 TFLOPS | 58.3 C |  204.3 W | 1695 MHz
+    22/60s | FP32 |  10.00 TFLOPS | 58.8 C |  210.3 W | 1800 MHz
+    23/60s | FP16 |  63.78 TFLOPS | 58.5 C |  207.8 W | 1695 MHz
+    24/60s | FP32 |  10.00 TFLOPS | 58.7 C |  164.8 W | 1800 MHz
+    25/60s | FP16 |  63.79 TFLOPS | 59.0 C |  163.5 W | 1710 MHz
+    26/60s | FP32 |   9.57 TFLOPS | 59.0 C |  215.0 W | 1785 MHz
+    27/60s | FP16 |  63.19 TFLOPS | 59.1 C |  145.3 W | 1710 MHz
+    28/60s | FP32 |   9.98 TFLOPS | 59.2 C |  208.8 W | 1785 MHz
+    29/60s | FP16 |  61.42 TFLOPS | 59.3 C |  215.7 W | 1725 MHz
+    30/60s | FP32 |   9.97 TFLOPS | 59.5 C |  157.0 W | 1770 MHz
+    31/60s | FP16 |  63.22 TFLOPS | 59.4 C |  168.2 W | 1695 MHz
+CPU/GPU accuracy: PASS
+    32/60s | FP32 |   9.89 TFLOPS | 59.6 C |  211.3 W | 1770 MHz
+    33/60s | FP16 |  63.78 TFLOPS | 59.5 C |  208.1 W | 1695 MHz
+    34/60s | FP32 |   9.74 TFLOPS | 57.6 C |  180.3 W | 1785 MHz
+    35/60s | FP16 |  63.78 TFLOPS | 59.9 C |  185.1 W | 1695 MHz
+    36/60s | FP32 |   9.93 TFLOPS | 60.0 C |  212.2 W | 1785 MHz
+    36/60s | FP16 |  63.73 TFLOPS | 58.8 C |  211.2 W | 1680 MHz
+    37/60s | FP32 |   9.94 TFLOPS | 60.2 C |  211.6 W | 1770 MHz
+    38/60s | FP16 |  63.69 TFLOPS | 59.8 C |  211.4 W | 1695 MHz
+    39/60s | FP32 |   9.94 TFLOPS | 60.5 C |  213.8 W | 1785 MHz
+    40/60s | FP16 |  63.78 TFLOPS | 60.2 C |  214.2 W | 1680 MHz
+    41/60s | FP32 |   9.93 TFLOPS | 60.5 C |  213.7 W | 1785 MHz
+    42/60s | FP16 |  63.74 TFLOPS | 60.4 C |  208.5 W | 1680 MHz
+    43/60s | FP32 |   9.93 TFLOPS | 61.0 C |  196.0 W | 1785 MHz
+    44/60s | FP16 |  63.80 TFLOPS | 60.4 C |  198.3 W | 1680 MHz
+    45/60s | FP32 |   9.94 TFLOPS | 60.7 C |  215.1 W | 1785 MHz
+    46/60s | FP16 |  63.72 TFLOPS | 60.5 C |  209.4 W | 1680 MHz
+    47/60s | FP32 |   9.95 TFLOPS | 59.6 C |  211.4 W | 1785 MHz
+    48/60s | FP16 |  63.68 TFLOPS | 60.7 C |  214.1 W | 1680 MHz
+    49/60s | FP32 |   9.94 TFLOPS | 61.1 C |  213.2 W | 1785 MHz
+    49/60s | FP16 |  63.57 TFLOPS | 61.0 C |  208.9 W | 1695 MHz
+    50/60s | FP32 |   9.95 TFLOPS | 57.8 C |  212.3 W | 1875 MHz
+    51/60s | FP16 |  63.51 TFLOPS | 61.0 C |  209.8 W | 1695 MHz
+    52/60s | FP32 |   9.94 TFLOPS | 60.8 C |  214.2 W | 1770 MHz
+    53/60s | FP16 |  60.99 TFLOPS | 61.3 C |  211.5 W | 1725 MHz
+    54/60s | FP32 |   9.95 TFLOPS | 61.0 C |  212.0 W | 1785 MHz
+    55/60s | FP16 |  63.50 TFLOPS | 61.4 C |  207.7 W | 1680 MHz
+    56/60s | FP32 |   9.95 TFLOPS | 61.4 C |  194.7 W | 1785 MHz
+    57/60s | FP16 |  63.50 TFLOPS | 61.5 C |  212.9 W | 1695 MHz
+    58/60s | FP32 |   9.94 TFLOPS | 58.8 C |  214.8 W | 1860 MHz
+    59/60s | FP16 |  63.67 TFLOPS | 61.4 C |  184.9 W | 1695 MHz
+    60/60s | FP32 |   9.94 TFLOPS | 61.8 C |  213.1 W | 1770 MHz
+    61/60s | FP16 |  63.16 TFLOPS | 61.7 C |  116.8 W | 1785 MHz
+
+=================================================================
+STABILITY TEST COMPLETE
+=================================================================
+Duration: 60.9 seconds
+Maximum temperature: 61.8 C
+Average temperature: 58.44 C
+Maximum sampled power: 216.82 W
+Average sampled power: 199.98 W
+Average GPU clock: 1750 MHz
+Accuracy checks: 6
+
+FP16
+Minimum: 60.988 TFLOPS
+Median: 63.737 TFLOPS
+Maximum: 64.442 TFLOPS
+First 10: 64.196
+Last 10: 63.31
+
+FP32
+Minimum: 9.57 TFLOPS
+Median: 9.95 TFLOPS
+Maximum: 10.084 TFLOPS
+First 10: 10.019
+Last 10: 9.942
+
+RESULT: PASS
+CSV: Stability-RC5-20261227-181400.csv
