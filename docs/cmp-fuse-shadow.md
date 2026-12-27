@@ -1021,3 +1021,48 @@ DEF、0 个活动 OFF”对照，说明同 SKU 的可回收 TPC 数取决于熔�
 `ssdiag 0.8.39` 的 OFF/DEF 判别；TPC 编辑状态机、解析器、无 PCI ID gate 的
 die 几何分发与读回/回滚均为本仓独立 Rust 实现，并经 TU106 台架 2026-12-25
 （36/34/24 SM 轮）实证。
+
+## 12. Row-0/1 re-sense 闸门：Turing 可用，30/40 系被阻止（2026-12-28）
+
+### 12.1 Turing 的 re-sense 链路
+
+Turing 的 `tpc_unlock` 依赖 Row-0/1 重感应清掉 `DISABLE_SW_OVERRIDE`
+（DSOV）锁存：
+
+1. `DEBUGCTRL`（`0x021060`）置 bit5（`0x20`）；
+2. `FUSE_CTRL = 3`（`CMD_SENSE_CTRL`）触发 fuse controller 重新感应 Row 0/1；
+3. 重感应后 fuse shadow 解锁，随后写 `EN_SW_OVERRIDE = 1` 允许改写
+   `OPT_TPC_GPCx_DISABLE` / `CTRL_OPT_TPC_GPCx` 等影子字段；
+4. 宿主阶段先快照 `0x021100..0x021ffc` 共 960 个影子，重感应后只恢复/改写
+   目标影子；不写 `FUSE_WDATA`、不发 `CMD_WRITE`，不碰 OTP。
+
+机制细节见 §3、§7、§11.2。
+
+### 12.2 40 系 AD107 实测：L0 与 heavy-secure 均被拒
+
+2026-12-25 在 AD107（RTX 4060 Laptop，`10de:28e0`）上做了可逆只读探针与
+heavy-secure payload 探针：
+
+- stock `SECURE_FUSE_RESENSE_DISABLE`（`0x821058`）= `1`；
+- 宿主写 `FUSE_CTRL=3` 后 `FUSE_CTRL` 仍读回 IDLE `0xe0040000`，
+  `nonidle=false`、`shadows_changed=0`、`DSOV` 保持 `1`：`CMD_SENSE_CTRL`
+  是完整 no-op；
+- `DEBUGCTRL` bit5（`0x20`）置位只会让 `CMD_READ` 走 zero-read 返回 0，
+  不是 fuse shadow 重感应，也不能清 `DSOV`；清 `DEBUGCTRL` bit22
+  （`0x00400000`）不改变结果；
+- 向 `0x821058` 写 0：宿主 L0 写被丢弃（读回仍为 1）；六写 heavy-secure
+  payload 中 `0x821058=0` 也读回 1，而同一写链其余五个写全部落地——说明
+  `OPT_SECURE` 平面连 heavy-secure 也拒写；
+- `DSOV=1` 下 `OPT_TPC_GPCx_DISABLE` 等 OPT 影子写全部被丢弃；heavy-secure
+  可以写 `CTRL_OPT_TPC_GPC`（用于 lock-back 实验），但不能打开 OPT 平面，
+  无法完成 Turing 式 `all-off` TPC 解锁；
+- 结论：AD107 上软件可及的 re-sense 路径已闭合；剩余只有完整复位（重新从
+  OTP 载入，不会改写 OTP）或硬件 glitch，不在本仓软件路线内。
+
+### 12.3 30 系（GA10x）现状
+
+本仓归档的 30 系只读样本（GA106 / GA102 / GA104 等）中
+`SECURE_FUSE_RESENSE_DISABLE` 同样读 `1`；按同一 DSOV 门机制，30 系理论上
+也会阻止 Row-0/1 re-sense。**尚未在 30 系上实测 `CMD_SENSE_CTRL` 和
+heavy-secure 清 0 探针**，待实机验证；在验证前不把 30 系 TPC 解锁列为可用
+功能。
