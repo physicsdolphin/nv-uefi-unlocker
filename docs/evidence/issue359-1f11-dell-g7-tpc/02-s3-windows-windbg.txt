@@ -1,0 +1,78 @@
+Dell G7 7790 / RTX 2060 Mobile (10DE:1F11) / issue #359
+S3 sleep and resume | December 26-27, 2026
+
+Unlocked tests: rc5, driver 621.47, 80 W, tpc_unlock = all-off,
+rebar = 0/0 (256 MiB BAR1), acpi_patch = all / full_nop, EnableRuntimePowerManagement = 0.
+Method: S3 wake bypassed the loader in both tests.
+
+UNLOCKED CYCLE 1 | December 26
+The system woke from S3 after an S4-resumed unlocked boot. Firmware FullResume was 1892 ms.
+Windows recorded 0x133 DPC_WATCHDOG_VIOLATION about 5-6 minutes after wake and rebooted.
+Windows System: Microsoft-Windows-WER-SystemErrorReporting, Event ID 1001, bugcheck 0x00000133.
+The first minidump was unavailable. Driver attribution is available only for cycle 2.
+
+STOCK CONTROL | December 27
+Booted directly into Windows from the internal SSD. Slept approximately 32 minutes.
+Firmware FullResume was 1894 ms. Windows resumed cleanly in this control.
+VERDICT [turing]: NOT_UNLOCKED
+total: 15/18 TPC active = 30/36 SM
+BAR1 aperture=256 MiB
+CANARY: cleared + SS gone
+Post-resume stock FP16 burst 64: 17.95 TFLOP/s at median 1260 MHz.
+
+UNLOCKED CYCLE 2 | December 27
+Pre-sleep ssdiag:
+VERDICT [turing]: UNLOCKED
+total: 17/18 TPC active = 34/36 SM
+BAR1 aperture=256 MiB
+CANARY: intact + SS live
+Sleep lasted about 20 seconds. Firmware FullResume was 1896 ms.
+Wake is time zero below. Offsets are relative to the wake time in the saved timeline.
+Windows System log: nvlddmkm Event 153, Error occurred on GPUID: 100.
+  Seconds    Provider     Event
+  +10.72     nvlddmkm     153
+  +15.02     nvlddmkm     153
+  +19.31     nvlddmkm     153
+  +23.59     nvlddmkm     153
+  +27.89     nvlddmkm     153
+  +32.19     nvlddmkm     153
+  +36.48     nvlddmkm     153
+  +40.78     nvlddmkm     153
+  +45.07     nvlddmkm     153
+  +49.37     nvlddmkm     153
+The screen froze. The dump records the watchdog approximately 126 s after wake.
+Windows System: Microsoft-Windows-WER-SystemErrorReporting, Event ID 1001, bugcheck 0x00000133.
+Windows automatically rebooted. This is the post-reboot read-back:
+VERDICT [turing]: NOT_UNLOCKED
+total: 15/18 TPC active = 30/36 SM
+BAR1 aperture=256 MiB
+CANARY: cleared + SS gone
+
+WINDBG !analyze -v | selected original lines
+DPC_WATCHDOG_VIOLATION (133)
+BUGCHECK_CODE:  133
+BUGCHECK_P1: 1
+BUGCHECK_P2: 1e00
+BUGCHECK_P4: 0
+DPC_TIMEOUT_TYPE:  DPC_QUEUE_EXECUTION_TIMEOUT_EXCEEDED
+SYMBOL_NAME:  nvlddmkm+1084ef
+MODULE_NAME: nvlddmkm
+IMAGE_NAME:  nvlddmkm.sys
+FAILURE_BUCKET_ID:  0x133_ISR_nvlddmkm!unknown_function
+
+STACK_TEXT | symbol and module offsets only, in original order
+nt!KeBugCheckEx
+nt!KeAccumulateTicks+0x211f0c
+nt!KeClockInterruptNotify+0x453
+nt!HalpTimerClockIpiRoutine+0x1a
+nt!KiCallInterruptServiceRoutine+0xa5
+nt!KiInterruptSubDispatchNoLockNoEtw+0xfa
+nt!KiInterruptDispatchNoLockNoEtw+0x37
+nt!EtwpEventWriteFull+0x121a
+nt!EtwWriteEx+0x1a2
+nt!EtwWrite+0x2c
+nvlddmkm+0x1084ef
+nt!KiInitialThread
+
+The original minidump, absolute addresses, machine-specific paths, and debugger metadata are omitted.
+The 30-SM state above was checked after the reboot. No pre-crash topology was captured after wake.

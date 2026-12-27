@@ -1,0 +1,301 @@
+Dell G7 7790 / RTX 2060 Mobile (10DE:1F11) / issue #359
+Benchmark evidence | December 26-27, 2026
+
+BIOS 1.11.1; Windows 10 22H2 19045.7943; NVIDIA 621.47; rc5 loader on non-stock configurations.
+Source: cli-stressor-cuda-rs v0.3.1-alpha.1 output and nvidia-smi telemetry.
+These are the original run summaries with local output paths changed to bare filenames.
+The companion ZIP contains the JSON and console logs and the CSV telemetry with its wall-clock column removed.
+The tool uses the tflops field for both floating-point and INT8 operation rates.
+Throughput runs disabled numerical verification. Separate verify60 runs used the tool verifier.
+The launcher printed an empty exit= field. The recorded status is the JSON result.
+
+PRIMARY MATRIX | burst 64 and separate 60 s mixed verification at 80 W
+
+[stock-80w-fp16-b64]
+TAG=stock-80w-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out stock-80w-fp16-b64.json --no-verify
+exit= wall_s=32.25 samples=100 loaded_samples=100
+load_power_w: median=77.5 min=30.58 max=97.85
+load_sm_mhz: median=1245 min=960 max=1875
+load_temp_c: median=63.7 max=66.7
+JSON precision=FP16 supported=True tflops=17.7 iters=3072 compute_s=23.853 elapsed_s=30.6 val_fail=0 max_rel=0.0 errors=0 checked=184549376
+JSON result=pass classification=none coverage=0.2292 self_test=
+inst_tflops: n=48 p10=17.1 median=17.4 p90=18.69 max=18.96
+
+[stock-80w-fp32-b64]
+TAG=stock-80w-fp32-b64 args=--duration 20 --precisions fp32 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out stock-80w-fp32-b64.json --no-verify
+exit= wall_s=22.8 samples=71 loaded_samples=71
+load_power_w: median=77.5 min=51.55 max=107.84
+load_sm_mhz: median=975 min=915 max=1905
+load_temp_c: median=66.8 max=68.6
+JSON precision=FP32 supported=True tflops=3.66 iters=512 compute_s=19.21 elapsed_s=22.04 val_fail=0 max_rel=0.0 errors=0 checked=100663296
+JSON result=pass classification=none coverage=0.75 self_test=
+inst_tflops: n=8 p10=3.32 median=3.7 p90=4.26 max=4.26
+
+[stock-80w-int8-b64]
+TAG=stock-80w-int8-b64 args=--duration 15 --precisions int8 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out stock-80w-int8-b64.json --no-verify
+exit= wall_s=15.68 samples=49 loaded_samples=49
+load_power_w: median=77.3 min=49.75 max=98.44
+load_sm_mhz: median=1110 min=705 max=1905
+load_temp_c: median=67.3 max=68.9
+JSON precision=INT8 supported=True tflops=17.45 iters=1536 compute_s=12.098 elapsed_s=15.08 val_fail=0 max_rel=0.0 errors=0 checked=100663296
+JSON result=pass classification=none coverage=0.25 self_test=
+inst_tflops: n=24 p10=15.13 median=15.9 p90=41.63 max=42.33
+
+[stock-80w-verify60]
+TAG=stock-80w-verify60 args=--duration 60 --precisions fp16,int8,fp32 --matrix-sizes 4096 --kernel-types gemm,memcpy,elementwise,reduction,atomic,intalu --warmup-iters 3 --burst-iters 8 --validate-interval 5 --minor-mixture-rate 0 --json-out stock-80w-verify60.json
+exit= wall_s=60.77 samples=186 loaded_samples=185
+load_power_w: median=70.5 min=31.54 max=129.42
+load_sm_mhz: median=1320 min=450 max=1890
+load_temp_c: median=68.7 max=71.3
+JSON precision=FP16 supported=True tflops=15.22 iters=1632 compute_s=3.47 elapsed_s=60.07 val_fail=0 max_rel=410.4902038574219 errors=0 checked=805313024
+JSON precision=INT8 supported=True tflops=15.53 iters=2152 compute_s=3.573 elapsed_s=60.07 val_fail=0 max_rel=0.0 errors=0 checked=427878400
+JSON precision=FP32 supported=True tflops=3.55 iters=1720 compute_s=17.334 elapsed_s=60.07 val_fail=0 max_rel=2.1855628490448 errors=0 checked=1291853312
+JSON result=pass classification=none coverage=0.2188 self_test=True
+inst_tflops: n=688 p10=0.05 median=0.1 p90=16.45 max=73.5
+
+[rateonly-80w-fp16-b64]
+TAG=rateonly-80w-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out rateonly-80w-fp16-b64.json --no-verify
+exit= wall_s=31.77 samples=97 loaded_samples=96
+load_power_w: median=77.6 min=29.83 max=106.05
+load_sm_mhz: median=870 min=360 max=1860
+load_temp_c: median=62.7 max=67.6
+JSON precision=FP16 supported=True tflops=22.7 iters=3840 compute_s=23.252 elapsed_s=30.31 val_fail=0 max_rel=0.0 errors=0 checked=218103808
+JSON result=pass classification=none coverage=0.2167 self_test=
+inst_tflops: n=60 p10=20.97 median=22.5 p90=25.1 max=25.9
+
+[rateonly-80w-fp32-b64]
+TAG=rateonly-80w-fp32-b64 args=--duration 20 --precisions fp32 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out rateonly-80w-fp32-b64.json --no-verify
+exit= wall_s=22.63 samples=70 loaded_samples=70
+load_power_w: median=77.4 min=34.39 max=96.4
+load_sm_mhz: median=975 min=930 max=1785
+load_temp_c: median=67.2 max=68.1
+JSON precision=FP32 supported=True tflops=3.65 iters=512 compute_s=19.266 elapsed_s=22.1 val_fail=0 max_rel=0.0 errors=0 checked=100663296
+JSON result=pass classification=none coverage=0.75 self_test=
+inst_tflops: n=8 p10=3.31 median=3.7 p90=4.22 max=4.22
+
+[rateonly-80w-int8-b64]
+TAG=rateonly-80w-int8-b64 args=--duration 15 --precisions int8 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out rateonly-80w-int8-b64.json --no-verify
+exit= wall_s=15.83 samples=49 loaded_samples=49
+load_power_w: median=77.5 min=48.67 max=101.87
+load_sm_mhz: median=1110 min=810 max=1890
+load_temp_c: median=67.3 max=68.1
+JSON precision=INT8 supported=True tflops=17.49 iters=1536 compute_s=12.07 elapsed_s=15.07 val_fail=0 max_rel=0.0 errors=0 checked=100663296
+JSON result=pass classification=none coverage=0.25 self_test=
+inst_tflops: n=24 p10=15.28 median=15.8 p90=42.44 max=42.6
+
+[rateonly-80w-verify60]
+TAG=rateonly-80w-verify60 args=--duration 60 --precisions fp16,int8,fp32 --matrix-sizes 4096 --kernel-types gemm,memcpy,elementwise,reduction,atomic,intalu --warmup-iters 3 --burst-iters 8 --validate-interval 5 --minor-mixture-rate 0 --json-out rateonly-80w-verify60.json
+exit= wall_s=60.75 samples=185 loaded_samples=184
+load_power_w: median=70.3 min=31.14 max=108.03
+load_sm_mhz: median=1500 min=360 max=1905
+load_temp_c: median=67.3 max=71.4
+JSON precision=FP16 supported=True tflops=25.66 iters=1656 compute_s=2.101 elapsed_s=60.01 val_fail=0 max_rel=776.6129760742188 errors=0 checked=822090240
+JSON precision=INT8 supported=True tflops=15.77 iters=2184 compute_s=3.729 elapsed_s=60.01 val_fail=0 max_rel=0.0 errors=0 checked=411102208
+JSON precision=FP32 supported=True tflops=3.57 iters=1728 compute_s=17.276 elapsed_s=60.01 val_fail=0 max_rel=2.1855628490448 errors=0 checked=1308630528
+JSON result=pass classification=none coverage=0.2177 self_test=True
+inst_tflops: n=696 p10=0.05 median=0.1 p90=17.21 max=73.86
+
+[unlocked-80w-fp16-b64]
+TAG=unlocked-80w-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-80w-fp16-b64.json --no-verify
+exit= wall_s=30.77 samples=96 loaded_samples=95
+load_power_w: median=77.7 min=31.6 max=125.14
+load_sm_mhz: median=750 min=390 max=1845
+load_temp_c: median=65.7 max=67.9
+JSON precision=FP16 supported=True tflops=22.97 iters=3840 compute_s=22.98 elapsed_s=30.14 val_fail=0 max_rel=0.0 errors=0 checked=218103808
+JSON result=pass classification=none coverage=0.2167 self_test=
+inst_tflops: n=60 p10=21.26 median=22.5 p90=26.61 max=26.76
+
+[unlocked-80w-fp32-b64]
+TAG=unlocked-80w-fp32-b64 args=--duration 20 --precisions fp32 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-80w-fp32-b64.json --no-verify
+exit= wall_s=22.35 samples=73 loaded_samples=72
+load_power_w: median=77.5 min=31.94 max=99.88
+load_sm_mhz: median=1020 min=885 max=1320
+load_temp_c: median=66.5 max=67
+JSON precision=FP32 supported=True tflops=4.22 iters=576 compute_s=18.745 elapsed_s=21.64 val_fail=0 max_rel=0.0 errors=0 checked=117440512
+JSON result=pass classification=none coverage=0.7778 self_test=
+inst_tflops: n=9 p10=4.12 median=4.1 p90=4.52 max=4.52
+
+[unlocked-80w-int8-b64]
+TAG=unlocked-80w-int8-b64 args=--duration 15 --precisions int8 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-80w-int8-b64.json --no-verify
+exit= wall_s=15.53 samples=51 loaded_samples=51
+load_power_w: median=77.3 min=39.78 max=105.35
+load_sm_mhz: median=1035 min=645 max=1860
+load_temp_c: median=67 max=68.6
+JSON precision=INT8 supported=True tflops=18.3 iters=1600 compute_s=12.017 elapsed_s=15.04 val_fail=0 max_rel=0.0 errors=0 checked=83886080
+JSON result=pass classification=none coverage=0.2 self_test=
+inst_tflops: n=25 p10=15.87 median=16.7 p90=44.97 max=45.45
+
+[unlocked-80w-verify60]
+TAG=unlocked-80w-verify60 args=--duration 60 --precisions fp16,int8,fp32 --matrix-sizes 4096 --kernel-types gemm,memcpy,elementwise,reduction,atomic,intalu --warmup-iters 3 --burst-iters 8 --validate-interval 5 --minor-mixture-rate 0 --json-out unlocked-80w-verify60.json
+exit= wall_s=60.79 samples=194 loaded_samples=193
+load_power_w: median=70.3 min=31.74 max=109.4
+load_sm_mhz: median=1380 min=405 max=1905
+load_temp_c: median=68 max=71.8
+JSON precision=FP16 supported=True tflops=27.96 iters=1760 compute_s=2.085 elapsed_s=60.02 val_fail=0 max_rel=776.6129760742188 errors=0 checked=855645184
+JSON precision=INT8 supported=True tflops=16.95 iters=2296 compute_s=3.536 elapsed_s=60.02 val_fail=0 max_rel=0.0 errors=0 checked=444659712
+JSON precision=FP32 supported=True tflops=3.9 iters=1784 compute_s=16.632 elapsed_s=60.02 val_fail=0 max_rel=11.670071601867676 errors=0 checked=1291853312
+JSON result=pass classification=none coverage=0.2117 self_test=True
+inst_tflops: n=730 p10=0.05 median=0.1 p90=19.54 max=80.61
+
+[rebaroff-80w-fp16-b64]
+TAG=rebaroff-80w-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out rebaroff-80w-fp16-b64.json --no-verify
+exit= wall_s=32.05 samples=99 loaded_samples=99
+load_power_w: median=78.1 min=30.84 max=114.48
+load_sm_mhz: median=765 min=330 max=1860
+load_temp_c: median=63.5 max=64.9
+JSON precision=FP16 supported=True tflops=23.24 iters=3904 compute_s=23.091 elapsed_s=30.41 val_fail=0 max_rel=0.0 errors=0 checked=218103808
+JSON result=pass classification=none coverage=0.2131 self_test=
+inst_tflops: n=61 p10=21.58 median=22.7 p90=27.12 max=27.88
+
+[rebaroff-80w-fp32-b64]
+TAG=rebaroff-80w-fp32-b64 args=--duration 20 --precisions fp32 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out rebaroff-80w-fp32-b64.json --no-verify
+exit= wall_s=22.32 samples=70 loaded_samples=70
+load_power_w: median=77.4 min=51.22 max=89.72
+load_sm_mhz: median=1020 min=885 max=1890
+load_temp_c: median=66 max=66.6
+JSON precision=FP32 supported=True tflops=4.22 iters=576 compute_s=18.765 elapsed_s=21.57 val_fail=0 max_rel=0.0 errors=0 checked=117440512
+JSON result=pass classification=none coverage=0.7778 self_test=
+inst_tflops: n=9 p10=4.11 median=4.2 p90=4.52 max=4.52
+
+[rebaroff-80w-int8-b64]
+TAG=rebaroff-80w-int8-b64 args=--duration 15 --precisions int8 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out rebaroff-80w-int8-b64.json --no-verify
+exit= wall_s=16.11 samples=50 loaded_samples=50
+load_power_w: median=77.2 min=49.56 max=104.71
+load_sm_mhz: median=1035 min=675 max=1890
+load_temp_c: median=66.6 max=68.7
+JSON precision=INT8 supported=True tflops=18.22 iters=1664 compute_s=12.549 elapsed_s=15.62 val_fail=0 max_rel=0.0 errors=0 checked=83886080
+JSON result=pass classification=none coverage=0.1923 self_test=
+inst_tflops: n=26 p10=16 median=16.6 p90=45.23 max=47.13
+
+[rebaroff-80w-verify60]
+TAG=rebaroff-80w-verify60 args=--duration 60 --precisions fp16,int8,fp32 --matrix-sizes 4096 --kernel-types gemm,memcpy,elementwise,reduction,atomic,intalu --warmup-iters 3 --burst-iters 8 --validate-interval 5 --minor-mixture-rate 0 --json-out rebaroff-80w-verify60.json
+exit= wall_s=60.82 samples=184 loaded_samples=183
+load_power_w: median=69.1 min=31.96 max=104.32
+load_sm_mhz: median=1425 min=540 max=1890
+load_temp_c: median=68.5 max=71.4
+JSON precision=FP16 supported=True tflops=28.09 iters=1760 compute_s=2.075 elapsed_s=60.05 val_fail=0 max_rel=66.96990203857422 errors=0 checked=872422400
+JSON precision=INT8 supported=True tflops=17.08 iters=2296 compute_s=3.509 elapsed_s=60.05 val_fail=0 max_rel=0.0 errors=0 checked=444659712
+JSON precision=FP32 supported=True tflops=3.86 iters=1784 compute_s=16.815 elapsed_s=60.05 val_fail=0 max_rel=11.670071601867676 errors=0 checked=1291853312
+JSON result=pass classification=none coverage=0.213 self_test=True
+inst_tflops: n=730 p10=0.05 median=0.1 p90=19.61 max=80.65
+
+[unlocked-100w-fp16-b64]
+TAG=unlocked-100w-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-100w-fp16-b64.json --no-verify
+exit= wall_s=30.89 samples=96 loaded_samples=95
+load_power_w: median=96.8 min=30.18 max=126.57
+load_sm_mhz: median=1065 min=885 max=1875
+load_temp_c: median=63.7 max=69
+JSON precision=FP16 supported=True tflops=31.12 iters=4864 compute_s=21.485 elapsed_s=30.2 val_fail=0 max_rel=0.0 errors=0 checked=218103808
+JSON result=pass classification=none coverage=0.1711 self_test=
+inst_tflops: n=76 p10=29.56 median=30.8 p90=33.62 max=35.15
+
+[unlocked-100w-fp32-b64]
+TAG=unlocked-100w-fp32-b64 args=--duration 20 --precisions fp32 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-100w-fp32-b64.json --no-verify
+exit= wall_s=22.05 samples=69 loaded_samples=69
+load_power_w: median=97.7 min=52.57 max=114.83
+load_sm_mhz: median=1245 min=1050 max=1890
+load_temp_c: median=71.7 max=73
+JSON precision=FP32 supported=True tflops=5.2 iters=704 compute_s=18.623 elapsed_s=21.56 val_fail=0 max_rel=0.0 errors=0 checked=83886080
+JSON result=pass classification=none coverage=0.4545 self_test=
+inst_tflops: n=11 p10=5.06 median=5.1 p90=5.51 max=5.51
+
+[unlocked-100w-int8-b64]
+TAG=unlocked-100w-int8-b64 args=--duration 15 --precisions int8 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-100w-int8-b64.json --no-verify
+exit= wall_s=16.04 samples=51 loaded_samples=51
+load_power_w: median=97 min=40.28 max=118.64
+load_sm_mhz: median=1275 min=990 max=1830
+load_temp_c: median=72.5 max=74
+JSON precision=INT8 supported=True tflops=22.21 iters=1920 compute_s=11.881 elapsed_s=15.38 val_fail=0 max_rel=0.0 errors=0 checked=100663296
+JSON result=pass classification=none coverage=0.2 self_test=
+inst_tflops: n=30 p10=19.84 median=20.6 p90=55.71 max=56
+
+SUPPLEMENTAL RUNS | burst 8 and post-resume checks
+
+[unlocked-80w-fp16]
+TAG=unlocked-80w-fp16 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 3 --burst-iters 8 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-80w-fp16.json --no-verify
+exit= wall_s=30.98 samples=94 loaded_samples=93
+load_power_w: median=62.5 min=30.78 max=82.01
+load_sm_mhz: median=1245 min=465 max=1590
+load_temp_c: median=60.6 max=63.9
+JSON precision=FP16 supported=True tflops=34.46 iters=1784 compute_s=7.115 elapsed_s=30.09 val_fail=0 max_rel=0.0 errors=0 checked=234881024
+JSON result=pass classification=none coverage=0.0628 self_test=
+inst_tflops: n=223 p10=29.12 median=35.1 p90=41.26 max=44.99
+
+[unlocked-80w-fp32]
+TAG=unlocked-80w-fp32 args=--duration 20 --precisions fp32 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 3 --burst-iters 8 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-80w-fp32.json --no-verify
+exit= wall_s=21.08 samples=65 loaded_samples=64
+load_power_w: median=77.1 min=31.49 max=102.37
+load_sm_mhz: median=1035 min=555 max=1770
+load_temp_c: median=65.4 max=67.5
+JSON precision=FP32 supported=True tflops=4.23 iters=408 compute_s=13.246 elapsed_s=20.38 val_fail=0 max_rel=0.0 errors=0 checked=150994944
+JSON result=pass classification=none coverage=0.1765 self_test=
+inst_tflops: n=51 p10=3.91 median=4.3 p90=4.49 max=4.51
+
+[unlocked-80w-int8]
+TAG=unlocked-80w-int8 args=--duration 15 --precisions int8 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 3 --burst-iters 8 --validate-interval 0 --minor-mixture-rate 0 --json-out unlocked-80w-int8.json --no-verify
+exit= wall_s=15.52 samples=49 loaded_samples=49
+load_power_w: median=68.2 min=41.62 max=100.95
+load_sm_mhz: median=1380 min=570 max=1905
+load_temp_c: median=67.1 max=69.9
+JSON precision=INT8 supported=True tflops=21.46 iters=800 compute_s=5.123 elapsed_s=15.03 val_fail=0 max_rel=0.0 errors=0 checked=117440512
+JSON result=pass classification=none coverage=0.07 self_test=
+inst_tflops: n=100 p10=17.25 median=18.3 p90=77.82 max=79.75
+
+[s3-wake-stock-fp16-b64]
+TAG=s3-wake-stock-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out s3-wake-stock-fp16-b64.json --no-verify
+exit= wall_s=33.27 samples=104 loaded_samples=103
+load_power_w: median=77.5 min=29.89 max=105.1
+load_sm_mhz: median=1260 min=960 max=1905
+load_temp_c: median=62.3 max=66.5
+JSON precision=FP16 supported=True tflops=17.95 iters=3008 compute_s=23.033 elapsed_s=30.56 val_fail=0 max_rel=0.0 errors=0 checked=184549376
+JSON result=pass classification=none coverage=0.234 self_test=
+inst_tflops: n=47 p10=17.27 median=17.9 p90=18.83 max=19.3
+
+[s4-resume-fp16-b64]
+TAG=s4-resume-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out s4-resume-fp16-b64.json --no-verify
+exit= wall_s=30.95 samples=96 loaded_samples=96
+load_power_w: median=77.8 min=42.25 max=108.67
+load_sm_mhz: median=735 min=435 max=1890
+load_temp_c: median=68.3 max=69.2
+JSON precision=FP16 supported=True tflops=22.54 iters=3840 compute_s=23.418 elapsed_s=30.31 val_fail=0 max_rel=0.0 errors=0 checked=218103808
+JSON result=pass classification=none coverage=0.2167 self_test=
+inst_tflops: n=60 p10=21.05 median=22 p90=26.43 max=26.72
+
+[s4-resume-verify60]
+TAG=s4-resume-verify60 args=--duration 60 --precisions fp16,int8,fp32 --matrix-sizes 4096 --kernel-types gemm,memcpy,elementwise,reduction,atomic,intalu --warmup-iters 3 --burst-iters 8 --validate-interval 5 --minor-mixture-rate 0 --json-out s4-resume-verify60.json
+exit= wall_s=61.78 samples=189 loaded_samples=188
+load_power_w: median=70 min=30.32 max=109.91
+load_sm_mhz: median=1470 min=450 max=1920
+load_temp_c: median=67.3 max=70.1
+JSON precision=FP16 supported=True tflops=28.69 iters=1800 compute_s=2.07 elapsed_s=60.04 val_fail=0 max_rel=548.4366455078125 errors=0 checked=830479872
+JSON precision=INT8 supported=True tflops=16.92 iters=2320 compute_s=3.542 elapsed_s=60.04 val_fail=0 max_rel=0.0 errors=0 checked=448854016
+JSON precision=FP32 supported=True tflops=3.95 iters=1816 compute_s=17.542 elapsed_s=60.04 val_fail=0 max_rel=11.670071601867676 errors=0 checked=1375739904
+JSON result=pass classification=none coverage=0.2133 self_test=True
+inst_tflops: n=742 p10=0.05 median=0.1 p90=19.54 max=80.87
+
+CUDA SM PROBE | selected output lines
+
+[stock]
+dev=NVIDIA GeForce RTX 2060 cc=7.5 attr_SM_count=30
+distinct_smid=30 blocks=2048 threads=256
+min=0 max=29
+
+[rateonly]
+dev=NVIDIA GeForce RTX 2060 cc=7.5 attr_SM_count=30
+distinct_smid=30 blocks=2048 threads=256
+min=0 max=29
+
+[unlocked]
+dev=NVIDIA GeForce RTX 2060 cc=7.5 attr_SM_count=34
+distinct_smid=34 blocks=2048 threads=256
+min=0 max=33
+
+[rebaroff]
+dev=NVIDIA GeForce RTX 2060 cc=7.5 attr_SM_count=34
+distinct_smid=34 blocks=2048 threads=256
+min=0 max=33
+
+[unlocked-100w]
+dev=NVIDIA GeForce RTX 2060 cc=7.5 attr_SM_count=34
+distinct_smid=34 blocks=2048 threads=256
+min=0 max=33

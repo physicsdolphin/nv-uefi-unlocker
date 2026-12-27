@@ -1,0 +1,51 @@
+Dell G7 7790 / RTX 2060 Mobile (10DE:1F11) / issue #359
+S4 hibernate and resume via USB loader | December 26, 2026
+
+Configuration: rc5, driver 621.47, 80 W, tpc_unlock = all-off,
+rebar = 0/0 (256 MiB BAR1), acpi_patch = all / full_nop, EnableRuntimePowerManagement = 0.
+One completed S4 cycle. Absolute wall-clock times are omitted.
+
+PRE-HIBERNATION READ-BACK | ssdiag
+VERDICT [turing]: UNLOCKED
+total: 17/18 TPC active = 34/36 SM
+BAR1 aperture=256 MiB
+CANARY: intact + SS live
+
+RESUME RECORDS
+The hibernation file was updated and the USB loader ran again on resume.
+TPC-EDIT: RESULT OK - active TPC 15 -> 17, SM 30 -> 34
+ACPI-AUTO: FINAL 1/1 table(s) patched and verified by read-back
+The loader log contains no REBAR: FINAL line for this cycle.
+Windows System: Microsoft-Windows-Kernel-Boot, Event ID 27, BootType = 2 (0x2).
+LastBootUpTime remained at the pre-hibernation boot.
+
+POST-RESUME READ-BACK | ssdiag
+VERDICT [turing]: UNLOCKED
+total: 17/18 TPC active = 34/36 SM
+BAR1 aperture=256 MiB
+CANARY: intact + SS live
+
+POST-RESUME FP16 BURST 64 | original benchmark summary with local path removed
+TAG=s4-resume-fp16-b64 args=--duration 30 --precisions fp16 --matrix-sizes 4096 --kernel-types gemm --warmup-iters 8 --burst-iters 64 --validate-interval 0 --minor-mixture-rate 0 --json-out s4-resume-fp16-b64.json --no-verify
+exit= wall_s=30.95 samples=96 loaded_samples=96
+load_power_w: median=77.8 min=42.25 max=108.67
+load_sm_mhz: median=735 min=435 max=1890
+load_temp_c: median=68.3 max=69.2
+JSON precision=FP16 supported=True tflops=22.54 iters=3840 compute_s=23.418 elapsed_s=30.31 val_fail=0 max_rel=0.0 errors=0 checked=218103808
+JSON result=pass classification=none coverage=0.2167 self_test=
+inst_tflops: n=60 p10=21.05 median=22 p90=26.43 max=26.72
+
+POST-RESUME 60 S MIXED VERIFICATION | original benchmark summary with local path removed
+TAG=s4-resume-verify60 args=--duration 60 --precisions fp16,int8,fp32 --matrix-sizes 4096 --kernel-types gemm,memcpy,elementwise,reduction,atomic,intalu --warmup-iters 3 --burst-iters 8 --validate-interval 5 --minor-mixture-rate 0 --json-out s4-resume-verify60.json
+exit= wall_s=61.78 samples=189 loaded_samples=188
+load_power_w: median=70 min=30.32 max=109.91
+load_sm_mhz: median=1470 min=450 max=1920
+load_temp_c: median=67.3 max=70.1
+JSON precision=FP16 supported=True tflops=28.69 iters=1800 compute_s=2.07 elapsed_s=60.04 val_fail=0 max_rel=548.4366455078125 errors=0 checked=830479872
+JSON precision=INT8 supported=True tflops=16.92 iters=2320 compute_s=3.542 elapsed_s=60.04 val_fail=0 max_rel=0.0 errors=0 checked=448854016
+JSON precision=FP32 supported=True tflops=3.95 iters=1816 compute_s=17.542 elapsed_s=60.04 val_fail=0 max_rel=11.670071601867676 errors=0 checked=1375739904
+JSON result=pass classification=none coverage=0.2133 self_test=True
+inst_tflops: n=742 p10=0.05 median=0.1 p90=19.54 max=80.87
+
+Pre-S4 FP16 was 23.24 TFLOP/s at 765 MHz. Post-S4 FP16 was 22.54 TFLOP/s at 735 MHz.
+The saved post-resume event check found no nvlddmkm errors or bugcheck in the observation window.
