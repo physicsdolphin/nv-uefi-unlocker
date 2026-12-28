@@ -1,4 +1,4 @@
-# 双卡 H200（GH100，`10de:2335`）只读扫描——家族识别、完整只读面与 fuserows 评估（业主采集，2026-12-28）
+# 双卡 H200（GH100，`10de:2335`）只读扫描——家族识别、完整只读面、0.9.7 复扫与 fuserows 评估（业主采集，2026-12-28）
 
 环境：Ubuntu 24.04.5 LTS（kernel `7.0.0-44-generic` x86_64）/
 2 × Intel Xeon Platinum 8568Y+（96C/192T）/ 2 TiB RAM /
@@ -12,6 +12,8 @@ NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
 - 完整只读扫描（Hopper 映射后，两卡各一份，共 1284 行；业主原始
   `H200_full.txt` 去掉 shell 提示行）：
   [diag-unlock-full-2x.txt](diag-unlock-full-2x.txt)
+- 0.9.7 修正后复扫（两卡，共 1269 行；0.9.7 现场验证）：
+  [diag-unlock-0.9.7-2x.txt](diag-unlock-0.9.7-2x.txt)
 
 ## 首采要点（两卡逐字节一致）
 
@@ -29,7 +31,7 @@ NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
 | XVE reset window | config `0x700 = 0x00000000` | 无 XVE reset-control 窗口 |
 | 电源 | 两卡 PMCSR D0，root port 15:01.0 / 37:01.0 D0 | 导轨在位；Linux `power/control=auto`，`DynamicPowerManagement=3`（RTD3 提示照常打印；本卡无解锁态可丢） |
 
-## 完整只读扫描要点（0.9.6，两卡）
+## 完整只读扫描要点（两卡；0.9.6 首轮与 0.9.7 复扫一致）
 
 ### 家族与身份
 
@@ -93,8 +95,45 @@ NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
   `GR_UNIT_TPC sum=103` 与 `STATUS_OPT_TPC_GPC active=66` 假 MISMATCH。
 - 判读：GH100 的 GR_GPC_WINDOW 用 **物理槽 `0x10000` 步长**（8 GPC 槽），
   不是 dense `0x8000`；`gr_plan` 同样回到 legacy `0x10000` 8 槽布局。
-  同日 0.9.7 修正并加了回归测试；下一次采集可验证全部 8 个物理槽与
-  `STATUS_OPT_TPC_GPC` 的逐 GPC `MATCH`。
+  同日 0.9.7 修正并加了回归测试。
+
+### 0.9.7 复扫验证（2026-12-28）
+
+八个物理槽均读到可信记录（两卡逐字节一致）：
+
+| 槽 | 地址 | UNITS | tpc | MYINDEX/GPCID |
+|---|---|---|---|---|
+| GPC0 | `0x00502608` | `0x44244869` | 9 | `0x00000000` |
+| GPC1 | `0x00512608` | `0x30004808` | 8 | `0x00000101` |
+| GPC2 | `0x00522608` | `0x30004808` | 8 | `0x00002202` |
+| GPC3 | `0x00532608` | `0x30004808` | 8 | `0x00002303` |
+| GPC4 | `0x00542608` | `0x30004808` | 8 | `0x00002404` |
+| GPC5 | `0x00552608` | `0x30004808` | 8 | `0x00000505` |
+| GPC6 | `0x00562608` | `0x30004808` | 8 | `0x00000606` |
+| GPC7 | `0x00572608` | `0x30004809` | 9 | `0x00002707` |
+
+- 全部 `RED_SWITCH = 0x00000a20`（POWER_GPC=1, ENABLE_GPC=1, UNK11=1）；
+  原先奇数 dense 槽的垃圾读数消失（`sum=103` 不再出现）。
+- 合计：`GR_UNIT_TPC sum=66 (readable 8/8 GPCs)` 与
+  `STATUS_OPT_TPC_GPC active=66/72` **MATCH**；两卡完全一致。
+- 仍保留两条逐 GPC 警告（两卡同样）：
+  `GR unit GPC5 TPC_COUNT=8 != STATUS_OPT_TPC_GPC active=9`；
+  `GR unit GPC7 TPC_COUNT=9 != STATUS_OPT_TPC_GPC active=8`。
+  即 GR 窗口计数向量 `[9,8,8,8,8,8,8,9]` 与 STATUS 向量
+  `[9,8,8,8,8,9,8,8]` 只在 GPC5/GPC7 两槽互换：GPC5 的 GR 比 STATUS
+  少 1，GPC7 的 GR 比 STATUS 多 1，总数 66 一致。可能是 GH100 的
+  GR 窗口与 OPT/STATUS 数组存在 5↔7 的 GPC 编号置换，或 Hopper
+  特有的槽位映射；仅凭只读面尚不足以裁决，不把它判成缺陷。
+  两张卡同型同值，不是随机故障。
+- 0.9.7 其余输出修正均现场确认：
+  `FUSEOPT_PLM 0xffffffff (OPEN)` 不再带 `[NO_DECODE]`；
+  `FUSEROWS PRECHECK` 行出现（`FUSECTRL_PLM 0x008200f8=0xffffff8f bit4=0
+  -> host FUSEADDR writes CLOSED (PLM-gated): row dump cannot latch`）；
+  `CANARY` 变为 `rewritten to third values ... (no unlock was armed on this
+  boot)`；`gr_plan` 输出 8 个物理槽（`gate 0x500420+0x10000*slot` 仅
+  slot0=`0x80000000`，其余 `badf2500`）；`GR_UNIT_TPC` 无 total 假 MISMATCH。
+  ReBAR pipeline 的 `[FAIL] ... BAR1 ... aperture=1 MiB` 仍为 BAR1-only
+  已知限制（config-space 解码仍正确显示 BAR2 256 GiB）。
 
 ### 其他观测与工具瑕疵（均已在 0.9.7 修正或记为已知限制）
 
@@ -148,7 +187,9 @@ NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
 - 回归：Python `tools/tests` 172 项全绿；Rust `cargo test` 141 项全绿
   （含 Hopper 8 物理槽、TPC 合计 66 对 STATUS 66 的新测试）。
 
-**下一轮采集**（可选，只读）：在 H200 上用 0.9.7 重跑 `sudo python3
-tools/diag-unlock.py`，确认 `GR_GPC_WINDOW 0x00502608+0x10000*g` 八个
-物理槽与 `STATUS_OPT_TPC_GPC active=66/72 (MATCH)`、无 TOPO WARN；并观察
-`FUSEROWS PRECHECK` 行输出。不要传 `--fuserows`。
+**本日结论**：0.9.7 复扫已确认 `0x10000` 物理槽步长与全部只读输出修正；
+两卡 H200 只读状态稳定一致（FEAT PLM closed、READOUT_1=0、66/72 TPC、
+FUSECTRL idle、`FUSECTRL_PLM` bit4=0）。无需再重复只读扫描。尚待解释的
+只有 GPC5/GPC7 的逐 GPC 计数置换；它不影响总数 66（132 SM），也不改变
+Hopper 没有解锁事务路径的结论。若要追根，需要 Hopper 侧驱动/GPC map
+读数；本仓只读扫描到此为止，不要传 `--fuserows`。
