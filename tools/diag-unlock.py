@@ -2533,8 +2533,11 @@ def dump_tpc(bar):
 # (c.lui a5,8 at FO 0x61181a). The #237 reject is SEC2 AHESASC MBOX0=0x9F,
 # before GSP-RM GR init (see issue #237 comment 8139534532).
 GR_PLAN_SLOT_STRIDE = 0x0001_0000
-GR_PLAN_SLOT_STRIDE = 0x0001_0000
 GR_PLAN_SLOTS = 8
+# Dense Turing/Ada windows are indexed over active GPCs: AD102 has 12 GPCs
+# (the 621 image's 12-slot Ada capture variant), so the dense sweep must not
+# inherit the legacy 8-slot Ampere cap.
+GR_PLAN_DENSE_SLOTS = 12
 # Turing and Ada GR per-GPC window stride: 0x8000 dense over the active GPCs
 # (same window GR_GPC_WINDOW uses; field-proven: TU106 0x512608=GPC2 tpc=6
 # while 0x522608 is the first floorswept window; AD107 4060 shows the same
@@ -2604,12 +2607,12 @@ def _dense_gr_plan_cols(bar, status_gpc_addr):
         if 1 <= n <= 8:
             ptop_tpc = n
     geometry = _topology_geometry(boot0, ptop_gpc, ptop_tpc)
-    full = geometry["full_gpcs"] if geometry is not None else GR_PLAN_SLOTS
+    full = geometry["full_gpcs"] if geometry is not None else GR_PLAN_DENSE_SLOTS
     full_mask = ((1 << full) - 1) if full < 32 else 0xFFFF_FFFF
     status_gpc = bar.rd(status_gpc_addr)
     mask_known = _topo_readable(status_gpc)
     active_mask = (full_mask & ~status_gpc) if mask_known else full_mask
-    active = min(bin(active_mask).count("1"), GR_PLAN_SLOTS)
+    active = min(bin(active_mask).count("1"), GR_PLAN_DENSE_SLOTS)
     cols = []
     for bit in range(32):
         if len(cols) == active:

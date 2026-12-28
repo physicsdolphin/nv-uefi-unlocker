@@ -567,6 +567,28 @@ class TopologyTests(unittest.TestCase):
         self.assertIn("slot1(GPC2):", out2)
         self.assertNotIn("slot2(GPC", out2)
 
+    def test_gr_plan_ada_dense_covers_all_12_gpcs(self):
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0x1920_00A1,  # AD102: 12 GPC x 6 TPC full die
+            mod.AMPADA_STATUS_OPT_GPC: 0,
+            mod.GR_PLAN_UNITS_OFF: 0x0044_0006,
+        }
+        out = capture_print(mod.dump_gr_plan, FakeBar(regs), "ada")
+        self.assertIn("active_mask=0xfff active=12/12", out)
+        self.assertIn("slot11(GPC11):", out)
+        self.assertIn("cols = dense unit0..11", out)
+
+        # One whole-GPC disabled (GPC4, mask 0x10): 11 active dense units must
+        # map around the hole through slot10 -> GPC11 (not stop at 8 slots).
+        regs[mod.AMPADA_STATUS_OPT_GPC] = 0x10
+        out2 = capture_print(mod.dump_gr_plan, FakeBar(regs), "ada")
+        self.assertIn("active_mask=0xfef active=11/12", out2)
+        self.assertIn("slot4(GPC5):", out2)
+        self.assertIn("slot10(GPC11):", out2)
+        self.assertNotIn("slot11(GPC", out2)
+        self.assertIn("cols = dense unit0..10", out2)
+
 
 if __name__ == "__main__":
     unittest.main()

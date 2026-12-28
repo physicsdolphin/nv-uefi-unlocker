@@ -7549,7 +7549,12 @@ const GR_PLAN_SLOT_STRIDE: u32 = 0x0001_0000;
 /// tpc=6 while 0x522608 is the first floorswept window; TU102 MYINDEX runs
 /// 0..active-1. NOT the 0x10000 Ampere/Ada physical-slot stride.
 const GR_PLAN_TURING_STRIDE: u32 = GR_GPC_UNIT_STRIDE;
+/// Legacy Ampere physical-slot sweep width.
 const GR_PLAN_SLOTS: usize = 8;
+/// Dense Turing/Ada windows are indexed over active GPCs: AD102 has 12 GPCs
+/// (the 621 image's 12-slot Ada capture variant), so the dense sweep must not
+/// inherit the legacy 8-slot Ampere cap.
+const GR_PLAN_DENSE_SLOTS: usize = 12;
 const GR_PLAN_UNITS_OFF: u32 = 0x0050_2608; // GPC+0x2608 UNITS, low5 = TPC_COUNT
 const GR_PLAN_GATE_OFF: u32 = 0x0050_0420; // branch gate read before the block
 const GR_PLAN_STATUS_BASE: u32 = TPC_STATUS_BASE; // 0x00820c38
@@ -7626,7 +7631,7 @@ fn dense_gr_plan_cols(
         None
     };
     let geometry = topology_geometry(boot0, ptop_gpc, ptop_tpc);
-    let full = geometry.as_ref().map_or(GR_PLAN_SLOTS, |g| g.full_gpcs);
+    let full = geometry.as_ref().map_or(GR_PLAN_DENSE_SLOTS, |g| g.full_gpcs);
     let full_mask = if full >= 32 {
         u32::MAX
     } else if full == 0 {
@@ -7641,7 +7646,7 @@ fn dense_gr_plan_cols(
     } else {
         full_mask
     };
-    let active = (active_mask.count_ones() as usize).min(GR_PLAN_SLOTS);
+    let active = (active_mask.count_ones() as usize).min(GR_PLAN_DENSE_SLOTS);
     let mut cols: Vec<(usize, usize)> = Vec::new();
     for bit in 0..32u32 {
         if cols.len() == active {
@@ -16033,6 +16038,37 @@ mod tests {
             dense_gr_plan_cols(&rd_masked, AMPADA_STATUS_OPT_GPC);
         assert_eq!(active_mask2, 0x6);
         assert_eq!(cols2, vec![(0usize, 1usize), (1, 2)]);
+        dump_gr_plan(&rd_masked, "ada");
+    }
+
+    #[test]
+    fn gr_plan_ada_dense_covers_all_12_gpcs() {
+        // AD102 4090 shape: 12 GPCs. Dense columns must span all active GPCs,
+        // not inherit the legacy 8-slot Ampere cap.
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0x1920_00A1,
+            0x0082_0C1C => 0,
+            0x0050_2608 => 0x0044_0006,
+            _ => 0,
+        };
+        let (cols, status_gpc, mask_known, active_mask, full) =
+            dense_gr_plan_cols(&rd, AMPADA_STATUS_OPT_GPC);
+        assert_eq!((status_gpc, mask_known, active_mask, full), (0, true, 0xfff, 12));
+        assert_eq!(cols.len(), 12);
+        assert_eq!(cols[11], (11, 11));
+
+        // One whole-GPC disabled (GPC4, mask 0x10): 11 active dense units map
+        // around the hole and must still reach slot10 -> GPC11.
+        let rd_masked = |off: u32| match off {
+            0x0082_0C1C => 0x10,
+            _ => rd(off),
+        };
+        let (cols2, _, _, active_mask2, _) =
+            dense_gr_plan_cols(&rd_masked, AMPADA_STATUS_OPT_GPC);
+        assert_eq!(active_mask2, 0xfef);
+        assert_eq!(cols2.len(), 11);
+        assert_eq!(cols2[4], (4, 5));
+        assert_eq!(cols2[10], (10, 11));
         dump_gr_plan(&rd_masked, "ada");
     }
 
