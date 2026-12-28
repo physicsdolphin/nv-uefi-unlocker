@@ -309,6 +309,7 @@ class ColorTests(unittest.TestCase):
             self.assertEqual(mod.hx32(0x1234),
                              "\x1b[33m0x\x1b[36m00001234\x1b[0m")
             self.assertEqual(mod.yellow("x"), "\x1b[93mx\x1b[0m")
+            self.assertEqual(mod.orange("REC"), "\x1b[38;5;208mREC\x1b[0m")
         finally:
             mod._COLOR_ON = False
 

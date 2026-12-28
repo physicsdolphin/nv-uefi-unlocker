@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Offline tests for the diag-unlock.py die-aware GPC/TPC scan (ssdiag 0.9.0
-parity): die layouts, per-GPC widths/sentinels, OFF vs DEF classification,
-whole-GPC disables, AD102 high-GPC caveat and the default dump output."""
+"""Offline tests for the diag-unlock.py die-aware GPC/TPC scan (ssdiag 0.9.1
+parity): die layouts, per-GPC widths/sentinels, fuse-OFF vs RECONF-OFF vs DEF
+classification, whole-GPC disables, AD102 high-GPC caveat and the default dump
+output."""
 
 import contextlib
 import importlib.util
@@ -142,6 +143,93 @@ class TpcMatrixTests(unittest.TestCase):
         self.assertIn("[DEF/CP map n/a]", gpc11)
         self.assertTrue(any("DEF/CP-unmapped" in l for l in m["lines"]))
 
+    def test_def_cell_orange_brackets_only_when_reconf_also_active(self):
+        mod = self.mod
+        old_color = mod._COLOR_ON
+        mod._COLOR_ON = True
+        try:
+            m = mod.build_tpc_matrix_named(
+                "AD-test", (6,), [1], [1], [1], 0x300,
+                opt=[0], ctrl=[0], reconf=[1], ovr=[0])
+            row = next(l for l in m["lines"] if l.startswith("  GPC0"))
+            self.assertIn(
+                "\x1b[38;5;208m[\x1b[0m\x1b[91mDEF\x1b[0m"
+                "\x1b[38;5;208m]\x1b[0m", row)
+            self.assertEqual(m["defect_tpcs"], 1)
+            self.assertEqual(m["reconf_off_tpcs"], 0)
+            self.assertEqual(m["fuse_off_tpcs"], 0)
+
+            # OVR=1 masks RECONF -> red DEF keeps plain brackets.
+            m_ovr = mod.build_tpc_matrix_named(
+                "AD-test", (6,), [1], [1], [1], 0x300,
+                opt=[0], ctrl=[0], reconf=[1], ovr=[1])
+            row_ovr = next(l for l in m_ovr["lines"]
+                           if l.startswith("  GPC0"))
+            self.assertIn("[\x1b[91mDEF\x1b[0m]", row_ovr)
+            self.assertNotIn("\x1b[38;5;208m[", row_ovr)
+
+            # Protection marker with no RECONF bit -> plain brackets too.
+            m_def = mod.build_tpc_matrix_named(
+                "AD-test", (6,), [1], [1], [1], 0x300,
+                opt=[0], ctrl=[0], reconf=[0], ovr=[0])
+            row_def = next(l for l in m_def["lines"]
+                           if l.startswith("  GPC0"))
+            self.assertEqual(row_def, row_ovr)
+        finally:
+            mod._COLOR_ON = old_color
+
+    def test_off_vs_reconf_ovr_masking_and_tail_noise(self):
+        mod = self.mod
+        widths = (6, 6, 6, 4, 6, 6, 6)
+        status = [1, 1, 0, 0x30, 0, 0, 0]
+        opt = [1, 0, 0, 0, 0, 0, 0]
+        ctrl = [0] * 7
+        reconf = [0, 1, 0, 0, 0, 0, 0]
+        ovr = [0] * 7
+        m = mod.build_tpc_matrix_named(
+            "AD103", widths, status, [0] * 7, [0] * 7, 0x0F80,
+            opt=opt, ctrl=ctrl, reconf=reconf, ovr=ovr)
+        self.assertEqual(m["active_tpcs"], 38)
+        self.assertEqual(m["disable_off_tpcs"], 2)
+        self.assertEqual(m["fuse_off_tpcs"], 1)
+        self.assertEqual(m["reconf_off_tpcs"], 1)
+        gpc0 = next(l for l in m["lines"] if l.startswith("  GPC0"))
+        self.assertEqual(gpc0.count("[OFF]"), 1)
+        self.assertEqual(gpc0.count("[REC]"), 0)
+        gpc1 = next(l for l in m["lines"] if l.startswith("  GPC1"))
+        self.assertEqual(gpc1.count("[REC]"), 1)
+        self.assertEqual(gpc1.count("[OFF]"), 0)
+        self.assertTrue(any(
+            "cuts: 1 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF"
+            in l for l in m["lines"]))
+        self.assertTrue(any("[REC]=RECONF cut (orange)" in l for l in m["lines"]))
+
+        # OVR=1 masks RECONF in STATUS = OPT | (RECONF & ~OVR) | CTRL.
+        m = mod.build_tpc_matrix_named(
+            "AD-test", (6, 6), [1, 0], [0, 0], [0, 0], 0x300,
+            opt=[0, 0], ctrl=[0, 0], reconf=[1, 0], ovr=[1, 0])
+        self.assertEqual((m["fuse_off_tpcs"], m["reconf_off_tpcs"]), (1, 0))
+        gpc0 = next(l for l in m["lines"] if l.startswith("  GPC0"))
+        self.assertEqual(gpc0.count("[OFF]"), 1)
+        self.assertEqual(gpc0.count("[REC]"), 0)
+
+        # OPT_DISABLE shares the bit with RECONF: fuse/OPT precedence (yellow).
+        m = mod.build_tpc_matrix_named(
+            "AD-test", (6, 6), [1, 0], [0, 0], [0, 0], 0x300,
+            opt=[1, 0], ctrl=[0, 0], reconf=[1, 0], ovr=[0, 0])
+        self.assertEqual((m["fuse_off_tpcs"], m["reconf_off_tpcs"]), (1, 0))
+
+        # AD103 GPC6 tail word 0x00010301 has bits above the 6-bit mask:
+        # it must not turn an OFF cell orange.
+        m = mod.build_tpc_matrix_named(
+            "AD-test", (6, 6), [1, 0], [0, 0], [0, 0], 0x300,
+            opt=[0, 0], ctrl=[0, 0], reconf=[0x0001_0301, 0], ovr=[0, 0])
+        self.assertEqual((m["fuse_off_tpcs"], m["reconf_off_tpcs"]), (1, 0))
+        m = mod.build_tpc_matrix_named(
+            "AD-test", (6, 6), [1, 0], [0, 0], [0, 0], 0x300,
+            opt=[0, 0], ctrl=[0, 0], reconf=[1, 0], ovr=[0, 0])
+        self.assertEqual((m["fuse_off_tpcs"], m["reconf_off_tpcs"]), (0, 1))
+
 
 class TpcScanReadTests(unittest.TestCase):
     @classmethod
@@ -160,6 +248,37 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertEqual(scan["matrix"]["active_tpcs"], 12)
         self.assertEqual(scan["matrix"]["active_sms"], 24)
         self.assertEqual(scan["matrix"]["disable_off_tpcs"], 0)
+        self.assertEqual(scan["reconf"], [0, 0, 0])
+        self.assertEqual(scan["ovr"], [0, 0, 0])
+
+    def test_read_tpc_scan_ad103_reconf_and_ovr_planes(self):
+        regs = {
+            0x0000_0000: 0x1930_00A1,
+            0x0082_0C38: 1,
+            0x0082_0C3C: 1,
+            0x0082_0C44: 0x30,
+            0x0082_0C1C: 0x0000_0F80,
+            0x0082_0760: 1,            # OPT_DISABLE GPC0
+            0x0082_078C: 1,            # RECONF GPC1
+            0x0082_07A0: 0x0001_0301,  # GPC6 tail slot (ignored)
+        }
+        scan = self.mod.read_tpc_scan(FakeBar(regs))
+        self.assertEqual(scan["name"], "AD103")
+        m = scan["matrix"]
+        self.assertEqual(m["active_tpcs"], 38)
+        self.assertEqual(m["disable_off_tpcs"], 2)
+        self.assertEqual(m["fuse_off_tpcs"], 1)
+        self.assertEqual(m["reconf_off_tpcs"], 1)
+        self.assertEqual(len(scan["reconf"]), 7)
+        self.assertEqual(len(scan["ovr"]), 7)
+        self.assertEqual(scan["reconf"][1], 1)
+        self.assertEqual(scan["reconf"][6], 0x0001_0301)
+        self.assertEqual(scan["ovr"][0], 0)
+        gpc0 = next(l for l in m["lines"] if l.startswith("  GPC0"))
+        gpc1 = next(l for l in m["lines"] if l.startswith("  GPC1"))
+        self.assertEqual(gpc0.count("[OFF]"), 1)
+        self.assertEqual(gpc0.count("[REC]"), 0)
+        self.assertEqual(gpc1.count("[REC]"), 1)
 
     def test_dump_tpc_ga106_3060_output(self):
         regs = {
@@ -177,7 +296,8 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertIn("TPC die: GA106", text)
         self.assertIn("14/15 TPC active = 28/30 SM", text)
         self.assertIn("[DEF]", text)
-        self.assertIn("cuts: 0 active-disable OFF, 1 protected defect DEF", text)
+        self.assertIn("cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), "
+                      "1 protected defect DEF", text)
         self.assertIn("every per-TPC cut carries a DEF/CP marker", text)
         self.assertIn("5-TPC/GPC die - STATUS bit 5 is hardwired 1 and ignored", text)
         self.assertIn("layers: STATUS = OPT | (RECONF & ~OVR)", text)
@@ -235,6 +355,10 @@ class TuringTpcScanTests(unittest.TestCase):
         self.assertEqual(m["disable_off_tpcs"], 0)
         self.assertEqual(scan["en_sw_override"], 1)
         self.assertEqual(scan["ptop_fs_status"], 0x1234)
+        self.assertEqual(scan["reconf"], [])
+        self.assertEqual(scan["ovr"], [])
+        rows = [l for l in m["lines"] if l.startswith("  GPC")]
+        self.assertNotIn("[REC]", "\n".join(rows))
         self.assertTrue(scan["masks_consistent"])
         self.assertTrue(scan["reverse_shadow"])
         self.assertTrue(scan["tpc_consistent"])
@@ -257,8 +381,8 @@ class TuringTpcScanTests(unittest.TestCase):
         self.assertIn("[PASS] TPC reverse shadow: active_tpcs=28 active_sms=56 "
                       "(EN_SW_OVERRIDE=0x00000001; TU102 full-die baseline 72 SM)", text)
         self.assertIn("total: 28/36 TPC active = 56/72 SM", text)
-        self.assertIn("cuts: 0 active-disable OFF, 3 protected defect DEF, "
-                      "5 TPC in GPC-disabled rows", text)
+        self.assertIn("cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), "
+                      "3 protected defect DEF, 5 TPC in GPC-disabled rows", text)
 
     def test_report_turing_invokes_tpc_matrix(self):
         out = io.StringIO()

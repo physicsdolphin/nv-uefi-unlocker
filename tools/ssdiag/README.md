@@ -109,17 +109,43 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   GPC-level `OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` masks, and the raw
   OPT/DEFECT banks. Dies are identified from `PMC_BOOT_0` (GA100/102/103/104/
   106/107, AD102/103/104/106/107) with per-GPC physical TPC widths; the block
-  matrix marks active `[ ON]`, non-defect cuts `[OFF]`, protected defects
+  matrix marks active `[ ON]`, non-defect cuts `[OFF]` (yellow; fuse/OPT/CTRL),
+  RECONF cuts `[REC]` (orange; Ampere/Ada `RECONF & ~OVR`), protected defects
   `[DEF]` and unreadable/absent slots, and separates protection-unmapped high
   GPCs (AD102 GPC8..11). The write path itself is out of scope.
-  The matrix classifies `STATUS_OPT_TPC_GPC` off cells as `[OFF]` or
-  `[DEF]`; it does not resolve the `STATUS = OPT | (RECONF & ~OVR)` layer.
-  The `tpc` block therefore prints a `layers:` note, and the default dump
-  carries the raw `TPC_RECFG_G100` (`0x820788+4g`; live RECONF GPC0/1 on
-  Ada, tail slots beyond the die domain are other data), `TPC_RECFG_ADA`
-  (`0x822800+4g`, Ada RPR RECONFIG RAM) and `GA100_SM_OVR_RGN`
-  (`0x820a40+4g`, RECONF-cancel OVR island) rows. An `[OFF]` cell with
-  `OPT/CTRL=0` can be a RECONF cut, not an OPT shadow one.
+  The matrix resolves the `STATUS = OPT | (RECONF & ~OVR) | CTRL` layer for
+  Ampere/Ada by reading per-GPC `OPT_TPC_GPC_RECONFIG` (`0x820788+4g`) and
+  `GPC_OVR` (`0x820a40+4g`) alongside STATUS/OPT/CTRL. A tail slot with bits
+  above the die's TPC width (AD103 GPC6 reads `0x00010301`) is rejected rather
+  than turning cells orange; unreadable RECONF/OVR words fall back to yellow.
+  An OFF cell is orange only when its OPT/CTRL bit is clear and the unmasked
+  RECONF bit explains it; OPT/CTRL precedence stays yellow. A protected
+  `[DEF]` cell keeps red `DEF` text, but its outer brackets turn orange when
+  the same TPC also has an active RECONF bit (`RECONF & ~OVR`); it is still
+  counted as a protected defect, never as a RECONF unlock candidate. Turing
+  has no
+  mapped RECONF/OVR plane (`STATUS = OPT | CTRL`), so its non-defect OFF cells
+  stay yellow and no RECONF/OVR registers are read. The `tpc` block prints
+  raw `RECONF=[...] OVR=[...]` rows on Ampere/Ada, a `layers:` note, and the
+  raw `TPC_RECFG_G100`, `TPC_RECFG_ADA` (`0x822800+4g`, Ada RPR RECONFIG RAM)
+  and `GA100_SM_OVR_RGN` words.
+- GR planning plane (issue #237 follow-up, read-only): the `gr_plan` block
+  dumps the per-GPC-slot PGRAPH planning-plane words of the 621 gsp_ga10x
+  register-capture HAL loop (per-slot UNITS/STATUS_TPC/PES/gate summary plus
+  the main-path 35 offsets and the gated 63-offset conditional cluster, all
+  extracted from the `0x6126xx` disassembly). The `0x6126xx` function is a
+  trace-only capture routine (values serialized to GSP trace buffers, never
+  compared), not a fuse-vs-planning consistency check; the #237 reject is
+  SEC2 `AHESASC` `MBOX0=0x9F`, which fires before GSP-RM GR init.
+  On Turing and Ada the GR per-GPC windows are 0x8000 dense over the active
+  GPCs (field proof: TU106 and AD107 both read `0x512608`=GPC2 while
+  `0x522608` is the first floorswept window; the 621 image's Ada 12-slot
+  capture variant advances the base by 0x8000, `c.lui a5,8` at FO
+  `0x61181a`). Both branches walk dense units `0..active-1`, map each to its
+  physical GPC via `STATUS_OPT_GPC` (0x00021c1c Turing / 0x00820c1c Ada),
+  and read `STATUS_OPT_TPC_GPC` per physical GPC (0x00021c38 / 0x00820c38;
+  Turing skips PES, Ada reads PES at 0x00820dbc+4*g). Ampere keeps the
+  legacy 0x10000 8-slot sweep until a GA10x sample decides its stride.
 - topology block (default, read-only): `GR_TOPO` `0x409604` decoded as the
   envytools `gf100_hub_ctxctl UNITS` word (`gpc_count` bits[4:0],
   `rop_partitions` bits[20:16], byte3 FBIO slots, byte1 raw) and
@@ -330,8 +356,8 @@ claiming they are defect-free candidates. Absent GPC slots beyond the die
 domain are never scanned (`STAT_GPC` whole-GPC disables dominate the row).
 
 Example (TU106, 18-SM reverse target: `[7,7,7]` disables TPC0..2 in every
-GPC; `[ ON]` = active TPC = 2 SM, yellow `[OFF]` = active/SKU/OPT+CTRL
-disable, red `[DEF]` = protected defect):
+GPC; `[ ON]` = active TPC = 2 SM, yellow `[OFF]` = fuse/OPT/CTRL disable,
+orange `[REC]` = RECONF cut (Ampere/Ada only), red `[DEF]` = protected defect):
 
 ```text
        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
@@ -339,7 +365,7 @@ disable, red `[DEF]` = protected defect):
   GPC1 [OFF] [OFF] [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
   GPC2 [OFF] [OFF] [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
   total: 9/18 TPC active = 18/36 SM (TU106: 3 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
-  cuts: 9 active-disable OFF, 0 protected defect DEF
+  cuts: 9 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
 ```
 
 Cell classification follows upstream CMP 40HX: its TPC unlock preserves
@@ -351,12 +377,15 @@ non-CP bits. Accordingly, when the effective `STATUS_OPT_TPC_GPC` bit is set
   or `OPT_TPC_GPCn_DISABLE_CP` (Turing 0x021230/0x021504/0x0215f4/0x0215a0/0x0214c4/0x0214cc;
   GA10x/Ada 0x820230/0x820504/0x8205f4/0x8205a0/0x8204c4/0x8204cc/0x820b8c) is a protected
   defect -> red `[DEF]`;
-- otherwise it is an active disable (factory SKU binning, or the loader's
-  volatile reverse shadow writing OPT/CTRL) -> yellow `[OFF]`.
+- otherwise, on Ampere/Ada, if the OPT/CTRL bit is clear and the unmasked
+  `RECONF` bit (`RECONF & ~OVR`) is set -> orange `[REC]` (the cut is in the
+  RECONF plane, not an OPT/CTRL shadow);
+- otherwise it is an active fuse/OPT/CTRL disable (factory SKU binning, or the
+  loader's volatile reverse shadow writing OPT/CTRL) -> yellow `[OFF]`.
   If the DEF/CP word is unreadable (badf) or unlocated (AD102 GPC8..11), the
   OFF cell is flagged as protection-unmapped and excluded from the proven
   candidate count.
-The raw per-GPC `STATUS`/`OPT`/`CTRL`/`DEFECTIVE`/`DISABLE_CP` words are printed as an aligned table above the matrix (one row per GPC), followed by `STAT_GPC` and `PTOP_FS_STATUS`.
+The raw per-GPC `STATUS`/`OPT`/`CTRL`/`DEFECTIVE`/`DISABLE_CP` words are printed as an aligned table above the matrix (one row per GPC); Ampere/Ada also prints `RECONF=[...] OVR=[...]`, followed by `STAT_GPC` and `PTOP_FS_STATUS`.
 
 The mutating loader marker supports `sm=34` (default, GPC0.TPC0 disabled) or
 `sm=18` (3 TPCs disabled in each of GPC0..2); the default ssdiag pipeline
@@ -403,6 +432,56 @@ rerun the pre-driver EFI stage every boot. BAR0/PLM gate read-back is skipped
 on this path deliberately (no pmxdrv load). Only `--select` may accompany
 `--cmp40hx-gen3`; other action flags are refused up front.
 
+## Timed OVR race (`--ovr-race`, Ada AD10x, issue #237)
+
+`--ovr-race` is a standalone timed write mode for the Ada TPC RECONF unlock
+mechanism. It assumes the loader left `RECONFIG_PLM` (`0x8200d8`) open and the
+card booted with stock `OVR=0`. On Ada:
+
+`STATUS_OPT_TPC_GPC = OPT_TPC_GPC_DISABLE | (OPT_TPC_GPC_RECONFIG & ~GPC_OVR) | CTRL_OPT_TPC_GPC`
+
+The tool auto-selects the single plain stock RECONF-cut GPC (or takes
+`--gpc N` / `--ovr-mask HEX`), prints the 12-slot scan, then performs:
+
+1. **Phase 1 (pre-probe arm):** write `GPC_OVR = RECONF` and verify both
+   `OVR` and the toggled `STATUS` bits by read-back. This makes OBJGRMGR /
+   OBJGR cache the expanded TPC topology.
+2. **Trigger:** default `pnputil /restart-device <instance>` (override with
+   `--trigger-cmd`). `--sync-wpr` polls both `WPR_ALLOW_READ` (`0x1fa814`)
+   and `WPR_ALLOW_WRITE` (`0x1fa818`) for the `T_gsp` marker `0x08000800`
+   (from #237: ~352 ms before AHESASC). On a local Windows RTX 2070 legacy
+   restart the READ register reported `0x08000f00` while WRITE reported
+   `0x08000800` at `T_gsp`, and lock was `0x08000f80` / `0x08000880`; the
+   matcher accepts the observed WPR2-nibble variant `0x08000f00` but rejects
+   the Ada pre-`T_gsp` transient `0x08000e00`. It drops `GPC_OVR=0` at
+   `T_gsp + --drop-ms` (default **340 ms**), then restores `GPC_OVR=RECONF`
+   at WPR1 lock (sync bits still set plus lock bit `0x80`; `0x08000880` or
+   `0x08000f80`) + `--restore-ms` (default **1 ms**). Blind mode instead uses
+   `--drop-ms D --restore-ms R` (both absolute from trigger spawn) or
+   `--hold-ms H`.
+3. **Phase 2 (AHESASC window):** read-back verifies `OVR=0` and the restored
+   stock `STATUS` bits; signed SEC2 `AHESASC` then sees a stock topology
+   instead of returning `SEC2_MBOX0=0x9F`.
+4. **Phase 3 (post-lock restore):** read-back verifies `OVR=RECONF` and the
+   expanded `STATUS` bits before OBJGR loads FECS/GPCCS.
+
+Every phase re-checks `PMC_BOOT_0` (no blind writes when BAR0 is unmapped or
+all-ones). Any failure or timeout restores the original OVR and reports
+`RESULT=FAIL`; success leaves `OVR=RECONF` in place for the running driver and
+reports `RESULT=RACE-OK`. That verdict covers only the timing/write read-backs
+- driver acceptance (Device Manager / `nvidia-smi` / CUDA SM count) must be
+checked separately. The Windows polling thread is raised to
+`HIGH_PRIORITY_CLASS` + `THREAD_PRIORITY_TIME_CRITICAL`; the pnputil restart
+still runs in the kernel/PnP worker, whose scheduling is not controlled by
+this process. A blind run also prints the observed WPR timeline so the next
+run can tune delays or switch to `--sync-wpr`.
+
+The Linux twin (`tools/diag-unlock.py --ovr-race`) implements the same plan,
+timing modes, read-backs and output; it requires `--trigger-cmd` (e.g.
+`modprobe -C /dev/null nvidia`) so BAR0 stays mapped while the probe runs, and
+raises itself to `SCHED_FIFO:80` (falling back to `nice -20`) with
+sleep/spin waits to respect the default RT bandwidth cap.
+
 BAR0 is discovered from the OS for each GPU. Manually supplied physical bases are not accepted; the mapping can differ between EFI, Windows and subsequent boots. An unstarted/parked card may have no PnP BAR0-class window; a full run retries BAR0 from config space after the transport is up, before the BAR0 gate. `--dry-run` reports that case but cannot recover (no transport).
 
 ## Build
@@ -429,7 +508,21 @@ one command line.
   can hang the box; recovery = hard reset), `--fuserows[=A-B]` runs the
   guarded physical fuse-row capture, and `--bar1-scan-write` flips dwords in
   live driver VRAM. All are explicit, user-approved and read-back-verified;
-  none is part of a default run. `--cmp40hx-gen3` is a separate user-mode
+  none is part of a default run. `--raw-io` (standalone with
+  `--target-offset/--value` and/or `--read-offset`) is the timing-sensitive
+  fast path: it skips the inventory, platform gates, full register dump and
+  pipeline poll, maps BAR0 once and executes only the requested raw
+  writes/reads with buffered output. Every write still keeps its own
+  read-back, and PMC_BOOT_0 is verified once before any write (no blind
+  writes when BAR0 is unmapped/all-ones; a disable/enable may move BAR0, so
+  re-discover and read back instead of assuming the old mapping). `--raw-watch <ms>` is the read-only companion: map BAR0 once and poll the
+  requested `--read-offset` words, printing every value change with an
+  elapsed-ms timestamp (used to observe restart-device / driver-init
+  timelines without the full dump). `--ovr-race` is the timed Ada OVR
+  sandwich mode (see the section above): it requires loader-opened
+  `RECONFIG_PLM`, writes/read-back-verifies `GPC_OVR` in three phases around a
+  driver probe, and leaves `GPC_OVR=RECONF` on `RESULT=RACE-OK` (failure
+  restores the original OVR). `--cmp40hx-gen3` is a separate user-mode
   path (Administrator, 10de:1f0b only): it writes one adapter registry DWORD
   (`RMPcieLinkSpeed=0x5`) with read-back and asks nvlddmkm RM for PCIe Gen3;
   it performs no BAR0/fuse writes and has no effect without the pre-driver EFI

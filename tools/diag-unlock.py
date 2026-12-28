@@ -37,6 +37,33 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.1 parity (2026-12-28): timed OVR race mode for Ada AD10x TPC
+RECONF unlock (issue #237): `--ovr-race` performs the 3-phase GPC_OVR
+sandwich around a driver probe (Phase 1 arm OVR=RECONF&~OVR for OBJGRMGR/
+OBJGR; Phase 2 drop OVR=0 for SEC2 AHESASC; Phase 3 restore OVR=target
+before OBJGR loads FECS/GPCCS). Blind mode uses --drop-ms/--restore-ms (or
+--hold-ms) from trigger spawn; `--sync-wpr` polls WPR_ALLOW_READ (0x1fa814)
+and WPR_ALLOW_WRITE (0x1fa818) for T_gsp (0x08000800; observed WPR2-nibble
+variant 0x08000f00 accepted, pre-T_gsp 0x08000e00 rejected) then WPR1 lock
+(sync bits + bit 0x80: 0x08000880/0x08000f80) with T_gsp+340ms / lock+1ms
+defaults. Requires loader-opened RECONFIG_PLM (0x8200d8), Ada only,
+and Linux `--trigger-cmd` to start the probe while BAR0 stays mapped; writes
+are read-back verified, every phase re-checks PMC_BOOT_0/STATUS, failure
+restores the original OVR, and the process raises itself to SCHED_FIFO:80
+(+ nice -20 fallback) while sleeping between polls to avoid RT bandwidth
+throttling.
+
+ssdiag 0.9.1 parity (2026-12-28): TPC matrix distinguishes fuse/OPT/CTRL OFF
+from RECONF cuts on Ampere/Ada. It reads per-GPC RECONF (0x820788+4g) and
+GPC_OVR (0x820a40+4g), marks `RECONF & ~OVR` OFF cells orange `[REC]` and
+remaining non-defect OFF cells yellow `[OFF]`, and prints raw RECONF/OVR rows.
+A protected `[DEF]` cell keeps red text but gets orange outer brackets if the
+same TPC also has an active RECONF bit (still counted as protected defect, not
+a RECONF candidate). OPT/CTRL precedence stays yellow, tail slots with bits
+above the die width (AD103 GPC6 0x00010301) are rejected, and unreadable
+RECONF/OVR falls back to yellow. Turing has no mapped RECONF/OVR plane
+(STATUS = OPT | CTRL), so all Turing non-defect OFF cells remain yellow.
+
 ssdiag 0.9.0 parity (2026-12-25): the default Ampere/Ada TPC block is now
 die-aware, matching ssdiag: PMC_BOOT_0 selects GA100/GA102/GA103/GA104/GA106/
 GA107 or AD102/AD103/AD104/AD106/AD107 (per-GPC physical TPC widths, AD103
@@ -130,6 +157,14 @@ Usage:
   sudo python3 diag-unlock.py --platform-window              # Stage A mirror
   sudo python3 diag-unlock.py --bar1-scan                    # read-only BAR1 probe
   python3 diag-unlock.py --inventory          # unelevated hardware snapshot
+  # Ada OVR sandwich (issue #237): doors open + OVR=0 at boot, BAR0 mapped
+  # while the probe is triggered separately; auto WPR timing defaults:
+  sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
+       --trigger-cmd 'modprobe -C /dev/null nvidia'
+  # blind timing: both delays absolute from trigger spawn (ms)
+  sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race \\
+       --drop-ms 340 --restore-ms 357 \\
+       --trigger-cmd 'modprobe -C /dev/null nvidia'
 """
 
 import argparse
@@ -180,6 +215,20 @@ def red(text):
 
 def yellow(text):
     return paint("93", text)
+
+
+def orange(text):
+    """256-color orange for RECONF cuts (vs yellow fuse/OPT/CTRL disables)."""
+    return paint("38;5;208", text)
+
+
+def tpc_def_cell(also_reconf):
+    """Protected-defect cell: red DEF, orange outer brackets when the same
+    TPC also has an active RECONF bit (RECONF & ~OVR)."""
+    inner = red("DEF")
+    if also_reconf:
+        return f"{orange('[')}{inner}{orange(']')}"
+    return f"[{inner}]"
 
 
 def tag(text):
@@ -1977,15 +2026,23 @@ def _tpc_unreadable(v):
 
 
 def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
-                           gpc_disable_mask):
-    """Die-aware GPC x TPC matrix (ssdiag 0.9.0 parity).
+                           gpc_disable_mask, opt=None, ctrl=None,
+                           reconf=None, ovr=None):
+    """Die-aware GPC x TPC matrix (ssdiag 0.9.1 parity).
 
     Same rules as ssdiag: STATUS bit n set = TPC n fused off; a bit in
-    DEFECTIVE or DISABLE_CP is protected [DEF], otherwise active/SKU/OPT+CTRL
-    disable [OFF]; whole-GPC cuts (STAT_GPC) dominate the row; GPCs with no
-    located or unreadable DEF/CP pair are flagged DEF/CP-unmapped instead of
-    being counted as proven candidates.
+    DEFECTIVE or DISABLE_CP is protected [DEF], otherwise an OFF cell is
+    attributed to the fuse/OPT/CTRL plane (yellow [OFF]) unless the active
+    RECONF plane (`RECONF & ~OVR`) explains it (orange [REC]); whole-GPC cuts
+    (STAT_GPC) dominate the row; GPCs with no located or unreadable DEF/CP
+    pair are flagged DEF/CP-unmapped instead of being counted as proven
+    candidates. `reconf`/`ovr` are optional raw per-GPC words; Turing has no
+    mapped RECONF/OVR bank and passes none.
     """
+    opt_l = opt or []
+    ctrl_l = ctrl or []
+    reconf_l = reconf or []
+    ovr_l = ovr or []
     max_width = max(widths) if widths else 0
     lines = []
     header = "        " + "".join(f"TPC{t:<2} " for t in range(max_width)) + " active"
@@ -1993,6 +2050,8 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
     active_tpcs = 0
     bad_gpcs = 0
     disable_off_tpcs = 0
+    fuse_off_tpcs = 0
+    reconf_off_tpcs = 0
     defect_tpcs = 0
     gpc_disabled_tpcs = 0
     unknown_prot_tpcs = 0
@@ -2014,6 +2073,33 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
         else:
             defv, cpv, prot_known = 0, 0, False
         protected = (defv | cpv) & wmask
+        optv = opt_l[gpc] if gpc < len(opt_l) else 0
+        if _tpc_unreadable(optv):
+            optv = 0
+        optv &= wmask
+        ctrlv = ctrl_l[gpc] if gpc < len(ctrl_l) else 0
+        if _tpc_unreadable(ctrlv):
+            ctrlv = 0
+        ctrlv &= wmask
+        # Trust a RECONF row only when readable and free of bits above this
+        # GPC's TPC width (AD103 slot 6 tail reads 0x00010301).
+        rec_raw = reconf_l[gpc] if gpc < len(reconf_l) else 0
+        if _tpc_unreadable(rec_raw) or (rec_raw & ~wmask):
+            recv = 0
+        else:
+            recv = rec_raw
+        # STATUS = OPT | (RECONF & ~OVR) | CTRL. If an OVR word is unreadable,
+        # conservatively suppress RECONF attribution (cell stays yellow).
+        if ovr_l:
+            if gpc < len(ovr_l):
+                ov = ovr_l[gpc]
+                ovrv = wmask if _tpc_unreadable(ov) else (ov & wmask)
+            else:
+                ovrv = wmask
+        else:
+            ovrv = 0
+        rec_eff = recv & ~ovrv
+        fuse_eff = optv | ctrlv
         row = f"  GPC{gpc:<2} "
         active = 0
         row_unknown_off = False
@@ -2021,19 +2107,24 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
             bit = 1 << t
             off = bad or gpc_off or bool(s & bit)
             if bad:
-                cell = f"[{yellow('?? ')}]"
+                cell = f"[{red('?? ')}]"
             elif not off:
                 active += 1
                 cell = f"[{green(' ON')}]"
             elif protected & bit:
                 defect_tpcs += 1
-                cell = f"[{red('DEF')}]"
+                cell = tpc_def_cell(bool(rec_eff & bit))
             elif gpc_off:
                 gpc_disabled_tpcs += 1
                 cell = f"[{yellow('OFF')}]"
             elif prot_known:
                 disable_off_tpcs += 1
-                cell = f"[{yellow('OFF')}]"
+                if (rec_eff & bit) and not (fuse_eff & bit):
+                    reconf_off_tpcs += 1
+                    cell = f"[{orange('REC')}]"
+                else:
+                    fuse_off_tpcs += 1
+                    cell = f"[{yellow('OFF')}]"
             else:
                 unknown_prot_tpcs += 1
                 row_unknown_off = True
@@ -2056,16 +2147,19 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
     lines.append(
         f"  total: {active_tpcs}/{full_tpcs} TPC active = {active_tpcs * 2}/{full_sms} SM "
         f"({name}: {layout_desc(widths)}; 1 TPC = 2 SM)")
-    cuts = f"  cuts: {disable_off_tpcs} active-disable OFF, {defect_tpcs} protected defect DEF"
+    cuts = (f"  cuts: {fuse_off_tpcs} fuse/OFF (yellow), "
+            f"{reconf_off_tpcs} RECONF (orange), "
+            f"{defect_tpcs} protected defect DEF")
     if gpc_disabled_tpcs > 0:
         cuts += f", {gpc_disabled_tpcs} TPC in GPC-disabled rows"
     if unknown_prot_tpcs > 0:
         cuts += f", {unknown_prot_tpcs} OFF in DEF/CP-unmapped GPCs"
     lines.append(cuts)
     lines.append(
-        "  cells: [ ON]=active TPC, [OFF]=active/SKU/OPT+CTRL disable (yellow), "
-        "[DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red), "
-        "[?? ]=unreadable badf status")
+        "  cells: [ ON]=active TPC, [OFF]=fuse/OPT/CTRL disable (yellow), "
+        "[REC]=RECONF cut (orange), "
+        "[DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red; orange brackets "
+        "if RECONF also active), [?? ]=unreadable badf status")
     if unknown_prot_tpcs > 0:
         lines.append(
             "  note: OFF cells in DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 pair "
@@ -2090,6 +2184,8 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
         "active_sms": active_tpcs * 2,
         "bad_gpcs": bad_gpcs,
         "disable_off_tpcs": disable_off_tpcs,
+        "fuse_off_tpcs": fuse_off_tpcs,
+        "reconf_off_tpcs": reconf_off_tpcs,
         "defect_tpcs": defect_tpcs,
         "gpc_disabled_tpcs": gpc_disabled_tpcs,
         "unknown_prot_tpcs": unknown_prot_tpcs,
@@ -2097,7 +2193,7 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
 
 
 def read_tpc_scan(bar):
-    """Read-only die-aware GPC/TPC scan (ssdiag 0.9.0 parity)."""
+    """Read-only die-aware GPC/TPC scan (ssdiag 0.9.1 parity)."""
     boot0 = bar.rd(0)
     die_id = (boot0 >> 20) & 0xFFF
     known = die_by_boot0(boot0)
@@ -2154,8 +2250,16 @@ def read_tpc_scan(bar):
     stat_gpc_raw = bar.rd(stat_gpc_reg)
     stat_gpc_bad = _tpc_unreadable(stat_gpc_raw)
     stat_gpc = 0 if stat_gpc_bad else stat_gpc_raw
+    if is_turing:
+        reconf, ovr = [], []
+    else:
+        reconf = [bar.rd(GA100_TPC_RECONFIG_BASE + 4 * gpc)
+                  for gpc in range(len(widths))]
+        ovr = [bar.rd(GA100_SM_OVR_ISLAND + 4 * gpc)
+               for gpc in range(len(widths))]
     matrix = build_tpc_matrix_named(name, widths, status, defective,
-                                    disable_cp, stat_gpc)
+                                    disable_cp, stat_gpc, opt=opt, ctrl=ctrl,
+                                    reconf=reconf, ovr=ovr)
     full_tpcs = sum(widths)
     full_sms = full_tpcs * 2
     en_sw = bar.rd(en_sw_addr)
@@ -2188,6 +2292,8 @@ def read_tpc_scan(bar):
         "status": status,
         "opt": opt,
         "ctrl": ctrl,
+        "reconf": reconf,
+        "ovr": ovr,
         "defective": defective,
         "disable_cp": disable_cp,
         "stat_gpc_raw": stat_gpc_raw,
@@ -2233,6 +2339,9 @@ def print_tpc_scan(scan, print_raw_banks=True):
               f"{defv:<10}  {cpv:<10}")
     if len(widths) > len(scan["defective"]):
         print(f"      (GPC{len(scan['defective'])}..{len(widths) - 1} DEF/CP map n/a)")
+    if not scan["is_turing"]:
+        print("      RECONF=[" + ", ".join(hx32(v) for v in scan["reconf"]) +
+              "] OVR=[" + ", ".join(hx32(v) for v in scan["ovr"]) + "]")
     print(f"      STAT_GPC={hx32(scan['stat_gpc_raw'])}"
           f"{' [unreadable]' if scan['stat_gpc_bad'] else ''}")
     ptop_bucket = badf_bucket(scan["ptop_fs_status"])
@@ -2242,9 +2351,10 @@ def print_tpc_scan(scan, print_raw_banks=True):
     print(f"      OPT_GPC_DISABLE={hx32(scan['opt_gpc_disable'])} (bit per GPC)  "
           f"OPT_GPC_DEFECTIVE={hx32(scan['opt_gpc_defective'])} (bit per GPC)")
     if not scan["is_turing"]:
-        print("      layers: STATUS = OPT | (RECONF & ~OVR); OFF with OPT/CTRL=0 may be RECONF - "
-              "see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + RECONF-cancel OVR island "
-              "0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM")
+        print("      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow "
+              "fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF "
+              "on Ada) + RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the "
+              "Ada RPR RECONFIG RAM")
     if scan["stat_gpc_bad"]:
         print("      note: STAT_GPC unreadable - whole-GPC disables could not be applied; "
               "active count may be high")
@@ -2276,12 +2386,14 @@ def print_tpc_scan(scan, print_raw_banks=True):
         if matrix["unknown_prot_tpcs"] > 0:
             extra += f", {matrix['unknown_prot_tpcs']} OFF with DEF/CP map n/a"
         print(f"  verdict: {active}/{full} TPC active = {active * 2}/{scan['full_sms']} SM; "
-              f"{matrix['disable_off_tpcs']} OFF (no defect marker), "
+              f"{matrix['fuse_off_tpcs']} fuse/OFF, {matrix['reconf_off_tpcs']} RECONF, "
               f"{matrix['defect_tpcs']} DEF (protected){extra}")
         if matrix["disable_off_tpcs"] > 0:
             print(f"  candidate note: {matrix['disable_off_tpcs']} TPC(s) are STATUS-off "
-                  "with no DEF/CP marker - surface candidates for a reverse-shadow experiment "
-                  "(read-only scan; DEFECT=0 is not a defect-free certificate, write path out of scope)")
+                  f"with no DEF/CP marker ({matrix['fuse_off_tpcs']} fuse/OFF yellow, "
+                  f"{matrix['reconf_off_tpcs']} RECONF orange) - surface candidates for an "
+                  "OPT/OVR experiment (read-only scan; DEFECT=0 is not a defect-free "
+                  "certificate, write path out of scope)")
         if matrix["defect_tpcs"] > 0 and matrix["disable_off_tpcs"] == 0:
             print("  candidate note: every per-TPC cut carries a DEF/CP marker - "
                   "no non-defect candidate in this scan")
@@ -2301,6 +2413,210 @@ def dump_tpc(bar):
         print("  ref: STATUS vector matches the standard RTX 3070 (2484) binning map"
               " - byte-identical on two independent samples (#169 aston89, #54 GWASDW123);"
               " 1 TPC cut (GPC4.TPC0) -> 23 active = the 46-SM SKU (STATUS[5:4] sentinel ignored)")
+
+
+# ---------------------------------------------------------------- GR plan plane
+# PGRAPH GPC planning-plane read-only face (issue #237 follow-up; ssdiag parity).
+#
+# The 621.01 gsp_ga10x.bin register-capture HAL instance at ~0x6126a0..0x613c00
+# (capstone RISC-V disasm) loops over 8 GPC slots: each iteration adds 0x10000
+# (0x613324 c.lui a5,0x10; 0x613330 c.add s3,a5) and reads fuse words
+# STATUS_OPT_TPC_GPC (0x820c38+4*slot) / PES_GPC (0x820dbc+4*slot) plus a
+# PGRAPH per-slot block rooted at 0x500000 + 0x10000*slot. The offsets below
+# are the exact constants the loop adds to s3 (mechanically extracted).
+# Note: this is a trace-only capture routine (read values are serialized to
+# the GSP trace/log buffers, never compared; deep-dive result 2026-12-28);
+# it is NOT a fuse-vs-planning consistency check. The Ada 12-slot capture
+# variant in the same image advances the window base by 0x8000 instead
+# (c.lui a5,8 at FO 0x61181a). The #237 reject is SEC2 AHESASC MBOX0=0x9F,
+# before GSP-RM GR init (see issue #237 comment 8139534532).
+GR_PLAN_SLOT_STRIDE = 0x0001_0000
+GR_PLAN_SLOT_STRIDE = 0x0001_0000
+GR_PLAN_SLOTS = 8
+# Turing and Ada GR per-GPC window stride: 0x8000 dense over the active GPCs
+# (same window GR_GPC_WINDOW uses; field-proven: TU106 0x512608=GPC2 tpc=6
+# while 0x522608 is the first floorswept window; AD107 4060 shows the same
+# 0x522608=floorswept / 0x512608=GPC2 aliasing under a 0x10000 sweep). The
+# 621 gsp_ga10x image has a 12-slot Ada capture variant that advances the
+# window base by 0x8000 (c.lui a5,8 at FO 0x61181a). Ampere keeps the legacy
+# 0x10000 8-slot layout until a GA10x sample decides its stride.
+GR_PLAN_TURING_STRIDE = 0x0000_8000  # == GR_GPC_UNIT_STRIDE (defined below)
+GR_PLAN_UNITS_OFF = 0x0050_2608
+GR_PLAN_GATE_OFF = 0x0050_0420
+GR_PLAN_STATUS_BASE = 0x0082_0C38
+GR_PLAN_PES_BASE = 0x0082_0DBC
+
+# Unconditional per-slot reads of the loop (sorted).
+GR_PLAN_MAIN = [
+    0x0050_0324, 0x0050_0420, 0x0050_0880, 0x0050_0884, 0x0050_0888, 0x0050_0890, 0x0050_0894,
+    0x0050_0898, 0x0050_089c, 0x0050_08a0, 0x0050_08a4, 0x0050_08a8, 0x0050_08b0, 0x0050_08bc,
+    0x0050_0c00, 0x0050_0c04, 0x0050_0c08, 0x0050_0c74, 0x0050_1024, 0x0050_1028, 0x0050_2400,
+    0x0050_2608, 0x0050_2800, 0x0050_28c0, 0x0050_2c04, 0x0050_2c80, 0x0050_2c84, 0x0050_2c88,
+    0x0050_2c8c, 0x0050_2c90, 0x0050_2c98, 0x0050_2c9c, 0x0050_2ca0, 0x0050_2ca4, 0x0050_2cac,
+]
+
+# Reads taken when the per-slot gate word 0x500420+0x10000*slot is nonzero
+# (0x6128ce bnez a0 -> 0x6135f4); listed on the same per-slot base.
+GR_PLAN_COND = [
+    0x0050_0400, 0x0050_0404, 0x0050_0408, 0x0050_040c, 0x0050_0410, 0x0050_0414, 0x0050_0418,
+    0x0050_041c, 0x0050_0434, 0x0050_0438, 0x0050_0454, 0x0050_0460, 0x0050_0464, 0x0050_046c,
+    0x0050_0470, 0x0050_0480, 0x0050_0484, 0x0050_0488, 0x0050_048c, 0x0050_0490, 0x0050_0494,
+    0x0050_0498, 0x0050_04a0, 0x0050_04d0, 0x0050_04d4, 0x0050_0500, 0x0050_0504, 0x0050_0600,
+    0x0050_0604, 0x0050_060c, 0x0050_0680, 0x0050_0684, 0x0050_0688, 0x0050_068c, 0x0050_0814,
+    0x0050_0818, 0x0050_081c, 0x0050_0824, 0x0050_0828, 0x0050_082c, 0x0050_0900, 0x0050_090c,
+    0x0050_0910, 0x0050_0970, 0x0050_0974, 0x0050_0b00, 0x0050_0bb8, 0x0050_0bbc, 0x0050_0c80,
+    0x0050_0c84, 0x0050_0c88, 0x0050_0c90, 0x0050_0c94, 0x0050_0c98, 0x0050_0c9c, 0x0050_0cf0,
+    0x0050_0cf4, 0x0050_0d00, 0x0050_0d10, 0x0050_0d14, 0x0050_0d18, 0x0050_0d1c, 0x0050_0d20,
+]
+
+
+def _gr_plan_cell(v):
+    if badf_bucket(v) is not None or v == 0xFFFF_FFFF:
+        return red(f"{v:08x}")
+    return f"{v:08x}"
+
+
+def _print_gr_plan_matrix(bar, offs, stride=GR_PLAN_SLOT_STRIDE, cols=GR_PLAN_SLOTS):
+    print("    off      " + " ".join(f"s{s:<7d}" for s in range(cols)))
+    for off in offs:
+        cells = " ".join(_gr_plan_cell(bar.rd(off + stride * s))
+                         for s in range(cols))
+        print(f"    {off:08x} {cells}")
+
+
+def _dense_gr_plan_cols(bar, status_gpc_addr):
+    """(cols, status_gpc_raw, mask_known, active_mask, full_gpcs) for the
+    dense GR plan: (dense unit, physical GPC) mapped via STATUS_OPT_GPC
+    (0x00021c1c Turing / 0x00820c1c Ada), same as GR_GPC_WINDOW."""
+    boot0 = bar.rd(0)
+    ptop_gpc_raw = bar.rd(PTOP_SCAL_NUM_GPCS)
+    ptop_tpc_raw = bar.rd(PTOP_SCAL_TPC_GPC)
+    ptop_gpc = None
+    if _topo_readable(ptop_gpc_raw):
+        n = ptop_gpc_raw & 0x1F
+        if 1 <= n <= 16:
+            ptop_gpc = n
+    ptop_tpc = None
+    if _topo_readable(ptop_tpc_raw):
+        n = ptop_tpc_raw & 0x1F
+        if 1 <= n <= 8:
+            ptop_tpc = n
+    geometry = _topology_geometry(boot0, ptop_gpc, ptop_tpc)
+    full = geometry["full_gpcs"] if geometry is not None else GR_PLAN_SLOTS
+    full_mask = ((1 << full) - 1) if full < 32 else 0xFFFF_FFFF
+    status_gpc = bar.rd(status_gpc_addr)
+    mask_known = _topo_readable(status_gpc)
+    active_mask = (full_mask & ~status_gpc) if mask_known else full_mask
+    active = min(bin(active_mask).count("1"), GR_PLAN_SLOTS)
+    cols = []
+    for bit in range(32):
+        if len(cols) == active:
+            break
+        if (active_mask >> bit) & 1:
+            cols.append((len(cols), bit))
+    return cols, status_gpc, mask_known, active_mask, full
+
+
+def dump_gr_plan(bar, fam="ada"):
+    """Read-only PGRAPH planning-plane per-slot sweep.
+
+    Turing and Ada use 0x8000 dense GR windows over the active GPCs (same
+    index as GR_GPC_WINDOW), with dense units mapped to physical GPCs via
+    STATUS_OPT_GPC; STATUS_TPC is read per physical GPC (Ada also reads PES
+    at 0x00820dbc+4*g). The 621 gsp_ga10x image has a 12-slot Ada capture
+    variant advancing the window base by 0x8000 alongside the 8-slot 0x10000
+    variant the offsets were extracted from (~0x6126xx, trace-only capture).
+    Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
+    its stride.
+    """
+    if fam in ("turing", "ada"):
+        turing = fam == "turing"
+        if turing:
+            fam_label = "Turing"
+            status_base = TURING_STATUS_OPT_TPC_GPC0
+            status_gpc_addr = TURING_STATUS_OPT_GPC
+            pes_base = None
+        else:
+            fam_label = "Ada"
+            status_base = GR_PLAN_STATUS_BASE
+            status_gpc_addr = AMPADA_STATUS_OPT_GPC
+            pes_base = GR_PLAN_PES_BASE
+        cols, status_gpc, mask_known, active_mask, full = _dense_gr_plan_cols(bar, status_gpc_addr)
+        active = len(cols)
+        print(f"  --- gr_plan (PGRAPH planning plane per active GPC, {fam_label} dense 0x8000 stride; read-only) ---")
+        print(f"  note: word = base + 0x8000*unit; {fam_label} GR per-GPC windows are dense over the active GPCs")
+        print("  (GR_GPC_WINDOW index; observed AD107/TU106: 0x512608=GPC2, 0x522608=unit4 floorswept). Columns")
+        amtxt = (f" active_mask=0x{active_mask:x} active={active}/{full}"
+                 if mask_known else " [unreadable; assuming full die]")
+        print(f"  are dense units mapped to physical GPCs via STATUS_OPT_GPC(0x{status_gpc_addr:08x})={hx32(status_gpc)}{amtxt}.")
+        print("  note: the 0x50xxxx offsets come from the 621 gsp_ga10x GR register-capture HAL loop")
+        print("  (~0x6126xx; trace-only reads, not a fuse/planning consistency check); STATUS_TPC read per")
+        pes_txt = ", PES at 0x00820dbc+4*g" if pes_base is not None else ""
+        print(f"  physical GPC at 0x{status_base:08x}+4*g{pes_txt}.")
+        if not cols:
+            print("  note: STATUS_OPT_GPC active_mask=0 - no active GPC window to dump")
+            return
+        gate_any = False
+        for slot, gpc in cols:
+            s = GR_PLAN_TURING_STRIDE * slot
+            units = bar.rd(GR_PLAN_UNITS_OFF + s)
+            gate = bar.rd(GR_PLAN_GATE_OFF + s)
+            status_addr = status_base + 4 * gpc
+            status = bar.rd(status_addr)
+            if gate not in (0, 0xFFFF_FFFF) and badf_bucket(gate) is None:
+                gate_any = True
+            if units == 0xFFFF_FFFF or badf_bucket(units) is not None:
+                tpc = "??"
+            else:
+                tpc = f"{units & 0x1f}"
+            if pes_base is not None:
+                pes_addr = pes_base + 4 * gpc
+                pes = bar.rd(pes_addr)
+                print(f"  slot{slot}(GPC{gpc}): UNITS 0x{GR_PLAN_UNITS_OFF + s:08x}={hx32(units)} tpc={tpc}  "
+                      f"STATUS_TPC 0x{status_addr:08x}={hx32(status)}  "
+                      f"PES 0x{pes_addr:08x}={hx32(pes)}  "
+                      f"gate 0x{GR_PLAN_GATE_OFF + s:08x}={hx32(gate)}")
+            else:
+                print(f"  slot{slot}(GPC{gpc}): UNITS 0x{GR_PLAN_UNITS_OFF + s:08x}={hx32(units)} tpc={tpc}  "
+                      f"STATUS_TPC 0x{status_addr:08x}={hx32(status)}  "
+                      f"gate 0x{GR_PLAN_GATE_OFF + s:08x}={hx32(gate)}")
+        print(f"  plan words, main path (row = offset, cols = dense unit0..{active - 1}; "
+              "8 hex nibbles; badf/0xffffffff red in color mode):")
+        _print_gr_plan_matrix(bar, GR_PLAN_MAIN, GR_PLAN_TURING_STRIDE, active)
+        if gate_any:
+            print("  plan words, branch-taken path (gate 0x500420+0x8000*unit nonzero on some unit):")
+            _print_gr_plan_matrix(bar, GR_PLAN_COND, GR_PLAN_TURING_STRIDE, active)
+        else:
+            print("  note: gate(0x500420+0x8000*unit)=0 on all units - RM takes the main path, conditional cluster not dumped")
+        return
+    status_base = GR_PLAN_STATUS_BASE
+    print("  --- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; legacy Ampere layout; read-only) ---")
+    print("  note: word = base + 0x10000*slot (8 slots); the 0x50xxxx/0x820c38/0x820dbc reads are the")
+    print("  621 gsp_ga10x register-capture HAL footprint (trace-only, not a consistency check).")
+    gate_any = False
+    for slot in range(GR_PLAN_SLOTS):
+        s = GR_PLAN_SLOT_STRIDE * slot
+        units = bar.rd(GR_PLAN_UNITS_OFF + s)
+        gate = bar.rd(GR_PLAN_GATE_OFF + s)
+        status = bar.rd(status_base + 4 * slot)
+        if gate not in (0, 0xFFFF_FFFF) and badf_bucket(gate) is None:
+            gate_any = True
+        if units == 0xFFFF_FFFF or badf_bucket(units) is not None:
+            tpc = "??"
+        else:
+            tpc = f"{units & 0x1f}"
+        pes = bar.rd(GR_PLAN_PES_BASE + 4 * slot)
+        print(f"  slot{slot}: UNITS 0x{GR_PLAN_UNITS_OFF + s:08x}={hx32(units)} tpc={tpc}  "
+              f"STATUS_TPC 0x{status_base + 4 * slot:08x}={hx32(status)}  "
+              f"PES 0x{GR_PLAN_PES_BASE + 4 * slot:08x}={hx32(pes)}  "
+              f"gate 0x{GR_PLAN_GATE_OFF + s:08x}={hx32(gate)}")
+    print("  plan words, main path (row = offset, cols = slot0..slot7; 8 hex nibbles; badf/0xffffffff red in color mode):")
+    _print_gr_plan_matrix(bar, GR_PLAN_MAIN)
+    if gate_any:
+        print("  plan words, branch-taken path (gate 0x500420+0x10000*slot nonzero on some slot):")
+        _print_gr_plan_matrix(bar, GR_PLAN_COND)
+    else:
+        print("  note: gate(0x500420+0x10000*slot)=0 on all slots - RM takes the main path, conditional cluster not dumped")
 
 
 def badf_bucket(v):
@@ -3695,7 +4011,8 @@ def print_ampada_pipeline_check(bar, devpath=None):
     if matrix["bad_gpcs"] > 0:
         print(f"      note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
               "totals are partial, rerun before judging")
-    print(f"  experimentability: {matrix['disable_off_tpcs']} OFF candidate(s), "
+    print(f"  experimentability: {matrix['disable_off_tpcs']} OFF candidate(s) "
+          f"[{matrix['fuse_off_tpcs']} fuse/OFF yellow, {matrix['reconf_off_tpcs']} RECONF orange], "
           f"{matrix['defect_tpcs']} DEF protected, {matrix['gpc_disabled_tpcs']} TPC "
           f"in GPC-disabled rows, {matrix['unknown_prot_tpcs']} DEF/CP-unmapped")
     if matrix["disable_off_tpcs"] > 0:
@@ -3792,7 +4109,12 @@ def report(bar, tag="", devpath=None):
     rrow(bar, AD1X_ROWS)
     rrow(bar, ADA_FUSE_ROWS)
     if fam in ("ampere", "ada"):
-        dump_tpc(bar)
+        # The per-GPC TPC matrix is printed once by the default one-shot
+        # pipeline check (print_ampada_pipeline_check); printing dump_tpc here
+        # too duplicated it right before gr_plan on 4060.
+        dump_gr_plan(bar, fam)
+    elif fam == "turing":
+        dump_gr_plan(bar, fam)
     print("  --- pcie/gen2 probe (field round 3 union: cmp50hx patch04 + cmpunlocker 0007 + bar1 + L2) ---")
     rrow(bar, PCIE_LINK_ROWS)
     rrow(bar, XP3G_ROWS)
@@ -6497,7 +6819,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.0"
+TOOL_VERSION = "0.9.1"
 
 
 def fuse_window_base(fam):
@@ -6624,6 +6946,609 @@ def write_fuse_json(base_path, gpu_index, total, data):
     return path
 
 
+# ---- timed OVR race mode (issue #237, Ada AD10x TPC RECONF unlock) ----
+# STATUS_OPT_TPC_GPC = OPT_DISABLE | (RECONF & ~OVR) | CTRL on Ada.  The
+# 3-phase sandwich sets OVR=1 for OBJGRMGR/OBJGR, drops OVR=0 while SEC2
+# AHESASC runs (it returns 0x9F when the readout overlay disagrees with stock
+# topology), and restores OVR=1 before OBJGR loads FECS/GPCCS.  Requires the
+# loader to leave RECONFIG_PLM (0x8200d8) open.
+OVR_GPC_MAX = 12
+OVR_GPC_BASE = 0x0082_0A40
+OVR_RECONF_BASE = 0x0082_0788
+OVR_OPT_DISABLE_BASE = 0x0082_0760
+OVR_CTRL_BASE = 0x0082_0838
+OVR_STATUS_BASE = 0x0082_0C38
+OVR_RECONFIG_PLM = 0x0082_00D8
+OVR_WPR_ALLOW_READ = 0x001F_A814
+OVR_WPR_ALLOW_WRITE = 0x001F_A818
+OVR_WPR1_LO = 0x001F_A824
+OVR_DEFAULT_SYNC_VALUE = 0x0800_0800
+OVR_DEFAULT_LOCK_MASK = 0x80
+
+
+def _ovr_word_readable(v):
+    return v != 0xFFFF_FFFF and (v & 0xFFFF_0000) != 0xBADF_0000
+
+
+def ovr_status_word(opt, reconf, ovr, ctrl):
+    return opt | (reconf & ~ovr) | ctrl
+
+
+def read_gpc_ovr_regs(bar, gpc):
+    d = 4 * gpc
+    return {
+        "gpc": gpc,
+        "reconf": bar.rd(OVR_RECONF_BASE + d),
+        "ctrl": bar.rd(OVR_CTRL_BASE + d),
+        "ovr": bar.rd(OVR_GPC_BASE + d),
+        "status": bar.rd(OVR_STATUS_BASE + d),
+        "opt": bar.rd(OVR_OPT_DISABLE_BASE + d),
+    }
+
+
+def build_ovr_plan(r, mask_override=None):
+    gpc = r["gpc"]
+    if gpc >= OVR_GPC_MAX:
+        raise ValueError(f"GPC{gpc} is outside the {OVR_GPC_MAX}-slot scan")
+    for name, key in (("RECONF", "reconf"), ("CTRL", "ctrl"), ("OVR", "ovr"),
+                      ("STATUS", "status"), ("OPT_DISABLE", "opt")):
+        v = r[key]
+        if not _ovr_word_readable(v):
+            raise ValueError(f"GPC{gpc} {name}={v:#010x} is unreadable (badf/all-ones)")
+    reconf = r["reconf"]
+    if reconf & ~0x3F:
+        raise ValueError(
+            f"GPC{gpc} RECONF={reconf:#010x} has bits outside the 6-TPC mask - "
+            "this slot is not a plain Ada RECONF row")
+    if r["ovr"] & reconf:
+        raise ValueError(
+            f"GPC{gpc} OVR={r['ovr']:#x} already overrides RECONF={reconf:#x} bits; "
+            "restart/clear OVR before a fresh race")
+    if mask_override is not None:
+        if mask_override == 0:
+            raise ValueError(f"GPC{gpc} --ovr-mask must be nonzero")
+        if mask_override & ~reconf:
+            raise ValueError(
+                f"GPC{gpc} --ovr-mask {mask_override:#x} is not a subset of RECONF {reconf:#x}")
+        mask = mask_override
+    else:
+        mask = reconf
+    if mask == 0:
+        raise ValueError(
+            f"GPC{gpc} has no RECONF-disabled TPC bits (RECONF=0); nothing to enable via OVR")
+    # Compare only the bits being toggled: non-full GPCs can carry sentinel
+    # bits above their physical TPC width (AD103 GPC3 reads STATUS=0x30 with
+    # OPT/RECONF/CTRL=0 - reading-notes 6o).
+    expected_orig = ovr_status_word(r["opt"], reconf, r["ovr"], r["ctrl"])
+    if (r["status"] & mask) != (expected_orig & mask):
+        raise ValueError(
+            f"GPC{gpc} stock STATUS&{mask:#x}={r['status'] & mask:#010x} != "
+            f"(OPT|(RECONF&~OVR)|CTRL)&{mask:#x}={expected_orig & mask:#010x} "
+            f"(STATUS={r['status']:#010x} OPT={r['opt']:#x} RECONF={reconf:#x} "
+            f"OVR={r['ovr']:#x} CTRL={r['ctrl']:#x}); refusing to assume the OVR layer layout for these bits")
+    drop_ovr = r["ovr"] & ~mask
+    target_ovr = r["ovr"] | mask
+    return {
+        "gpc": gpc,
+        "reconf": reconf,
+        "ovr_orig": r["ovr"],
+        "opt": r["opt"],
+        "ctrl": r["ctrl"],
+        "status_orig": r["status"],
+        "mask": mask,
+        "drop_ovr": drop_ovr,
+        "target_ovr": target_ovr,
+        "status_drop": ovr_status_word(r["opt"], reconf, drop_ovr, r["ctrl"]),
+        "status_target": ovr_status_word(r["opt"], reconf, target_ovr, r["ctrl"]),
+    }
+
+
+def select_ovr_plan(regs, requested=None, mask_override=None):
+    if requested is not None:
+        r = next((x for x in regs if x["gpc"] == requested), None)
+        if r is None:
+            raise ValueError(f"GPC{requested} not present in scan (0..{OVR_GPC_MAX - 1})")
+        return build_ovr_plan(r, mask_override)
+    candidates = []
+    for r in regs:
+        try:
+            build_ovr_plan(r, mask_override)
+        except ValueError:
+            continue
+        candidates.append(r)
+    if not candidates:
+        raise ValueError(
+            "no GPC with a plain stock RECONF cut found (need readable RECONF/OVR/STATUS "
+            "matching the formula); pass --gpc if you know the target slot")
+    if len(candidates) > 1:
+        names = ", ".join(f"GPC{r['gpc']}" for r in candidates)
+        raise ValueError(f"multiple GPCs have a RECONF cut ({names}) - pass --gpc N to choose one")
+    return build_ovr_plan(candidates[0], mask_override)
+
+
+def resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms):
+    if sync_wpr:
+        if hold_ms is not None:
+            raise ValueError(
+                "--hold-ms is blind-mode only; with --sync-wpr use --restore-ms "
+                "(delay after WPR1 lock)")
+        return {
+            "mode": "sync",
+            "drop_after_tgsp_ms": 340 if drop_ms is None else drop_ms,
+            "restore_after_lock_ms": 1 if restore_ms is None else restore_ms,
+        }
+    if drop_ms is None:
+        raise ValueError(
+            "blind --ovr-race requires --drop-ms D and --restore-ms R (or --hold-ms H), "
+            "or use --sync-wpr for automatic T_gsp/WPR1-lock timing")
+    if restore_ms is not None and hold_ms is not None:
+        raise ValueError("--restore-ms and --hold-ms are mutually exclusive")
+    if restore_ms is not None:
+        restore = restore_ms
+    elif hold_ms is not None:
+        if hold_ms <= 0:
+            raise ValueError("--hold-ms must be greater than 0")
+        restore = drop_ms + hold_ms
+    else:
+        raise ValueError(
+            "blind --ovr-race requires --restore-ms R (absolute from trigger) or --hold-ms H")
+    if restore <= drop_ms:
+        raise ValueError("blind --ovr-race requires restore later than drop")
+    return {"mode": "blind", "drop_ms": drop_ms, "restore_ms": restore}
+
+
+class _OvrTimeline:
+    POLL_S = 0.0005
+
+    def __init__(self, t0, sync_offset, sync_start, sync2=None, wpr1_start=0):
+        self.t0 = t0
+        self.sync_offset = sync_offset
+        self.last_sync = sync_start
+        # Default sync polls the adjacent WPR_ALLOW_WRITE register too: on
+        # Windows Turing legacy the READ register reports 0x08000f00 at T_gsp
+        # while WRITE reports 0x08000800, and lock is 0xf80 / 0x880.
+        if sync2 is None:
+            self.sync2_offset = None
+            self.last_sync2 = None
+        else:
+            self.sync2_offset, self.last_sync2 = sync2
+        self.wpr1_lo = wpr1_start
+        self.next_poll = t0
+        self.events = []
+
+    def rel(self, now):
+        return f"[+{(now - self.t0) * 1000.0:.3f}ms]"
+
+    def note(self, now, msg):
+        self.events.append(f"{self.rel(now)} {msg}")
+
+    def poll(self, bar, now):
+        if now < self.next_poll:
+            return
+        self.next_poll = now + self.POLL_S
+        v = bar.rd(self.sync_offset)
+        if v != self.last_sync:
+            old = self.last_sync
+            self.last_sync = v
+            self.note(now, f"WPR sync reg({self.sync_offset:#x}) {old:#010x} -> {v:#010x}")
+        if self.sync2_offset is not None:
+            v2 = bar.rd(self.sync2_offset)
+            if v2 != self.last_sync2:
+                old = self.last_sync2
+                self.last_sync2 = v2
+                self.note(
+                    now, f"WPR_ALLOW_WRITE({self.sync2_offset:#x}) {old:#010x} -> {v2:#010x}")
+        lo = bar.rd(OVR_WPR1_LO)
+        if lo != self.wpr1_lo:
+            old = self.wpr1_lo
+            self.wpr1_lo = lo
+            self.note(now, f"WPR1_LO({OVR_WPR1_LO:#x}) {old:#010x} -> {lo:#010x}")
+
+    def wait_until(self, bar, deadline):
+        # Linux timers are high-resolution: sleep until 2 ms before the
+        # deadline, then spin the final 2 ms for write precision. Sleeping
+        # also keeps SCHED_FIFO CPU runtime under the default RT bandwidth
+        # cap (950 ms per 1 s) on longer probes.
+        while True:
+            now = time.perf_counter()
+            rem = deadline - now
+            if rem <= 0:
+                break
+            self.poll(bar, now)
+            if rem > 0.002:
+                time.sleep(min(rem - 0.002, 0.005))
+            else:
+                break
+        while time.perf_counter() < deadline:
+            pass
+        self.poll(bar, time.perf_counter())
+
+    def wait_for_tgsp(self, bar, deadline, target, start, start2=None):
+        start_match = _ovr_tgsp_seen(start, target)
+        saw_nonmatch = not start_match
+        start2_match = (start2 is not None and _ovr_tgsp_seen(start2, target))
+        saw_nonmatch2 = (start2 is None or not start2_match)
+        while True:
+            now = time.perf_counter()
+            if now >= deadline:
+                self.poll(bar, now)
+                return None
+            self.poll(bar, now)
+            m1 = _ovr_tgsp_seen(self.last_sync, target)
+            if m1 and (not start_match or saw_nonmatch):
+                return now
+            if not m1:
+                saw_nonmatch = True
+            if self.last_sync2 is not None:
+                m2 = _ovr_tgsp_seen(self.last_sync2, target)
+                if m2 and (not start2_match or saw_nonmatch2):
+                    return now
+                if not m2:
+                    saw_nonmatch2 = True
+            time.sleep(self.POLL_S)
+
+    def lock_seen(self, sync_value, lock_mask):
+        if _ovr_lock_seen(self.last_sync, sync_value, lock_mask):
+            return True
+        return (self.last_sync2 is not None
+                and _ovr_lock_seen(self.last_sync2, sync_value, lock_mask))
+
+    def wait_for_lock(self, bar, deadline, sync_value, lock_mask):
+        while True:
+            now = time.perf_counter()
+            self.poll(bar, now)
+            if self.lock_seen(sync_value, lock_mask):
+                return now
+            if now >= deadline:
+                return None
+            time.sleep(self.POLL_S)
+
+
+def _ovr_tgsp_seen(v, target):
+    """T_gsp marker match. Exact --sync-value always matches; the default
+    0x08000800 also accepts the WPR2 secure-nibble variants observed on
+    Windows: Turing legacy READ reports 0x08000f00 while WRITE reports
+    0x08000800 (Ada Linux READ reports 0x08000800 directly). The pre-T_gsp
+    Ada transient 0x08000e00 has nibble 0xe and is deliberately NOT matched."""
+    if v == target:
+        return True
+    return (
+        target == 0x0800_0800
+        and _ovr_word_readable(v)
+        and (v & 0x80) == 0
+        and ((v & 0x0F00) == 0x0800 or (v & 0x0F00) == 0x0F00)
+    )
+
+
+def _ovr_lock_seen(v, sync_value, lock_mask):
+    """WPR1 lock match: sync_value bits still present + lock_mask set.
+    Accepts 0x08000880 and Turing READ 0x08000f80; rejects 0x08000080 and
+    0x08000e00."""
+    need = sync_value | lock_mask
+    return _ovr_word_readable(v) and (v & need) == need
+
+
+def _ovr_write_verified(bar, boot0, ovr_addr, status_addr, status_mask, value,
+                        expected_status):
+    cur_boot0 = bar.rd(0)
+    if cur_boot0 != boot0:
+        raise RuntimeError(
+            f"BAR0 unmapped/teardown before write (PMC_BOOT_0={hx32(cur_boot0)})")
+    bar.wr(ovr_addr, value)
+    ovr_rb = bar.rd(ovr_addr)
+    status_rb = bar.rd(status_addr)
+    if ovr_rb != value:
+        raise RuntimeError(
+            f"OVR write {value:#010x} readback {ovr_rb:#010x} MISMATCH "
+            "(PLM filter? RECONFIG_PLM closed?)")
+    if (status_rb & status_mask) != (expected_status & status_mask):
+        raise RuntimeError(
+            f"STATUS after OVR={value:#010x} readback {status_rb:#010x}, "
+            f"expected&{status_mask:#x}={expected_status & status_mask:#010x}")
+    return ovr_rb, status_rb
+
+
+def _restore_original_ovr(bar, boot0, ovr_addr, orig):
+    cur_boot0 = bar.rd(0)
+    if cur_boot0 != boot0:
+        return (f"cleanup: BAR0 unmapped/teardown (PMC_BOOT_0={hx32(cur_boot0)}) - "
+                "OVR not restored")
+    bar.wr(ovr_addr, orig)
+    rb = bar.rd(ovr_addr)
+    if rb == orig:
+        return f"cleanup: OVR restored to {orig:#010x} (readback {rb:#010x})"
+    return f"cleanup: OVR restore MISMATCH wrote {orig:#010x}, readback {rb:#010x}"
+
+
+def _raise_race_priority():
+    notes = []
+    try:
+        if hasattr(os, "setpriority"):
+            os.setpriority(os.PRIO_PROCESS, 0, -20)
+            notes.append("nice=-20")
+    except OSError as e:
+        notes.append(f"nice failed(errno {e.errno})")
+    try:
+        if hasattr(os, "sched_setscheduler") and hasattr(os, "SCHED_FIFO"):
+            os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(80))
+            notes.append("SCHED_FIFO:80")
+    except OSError as e:
+        notes.append(f"SCHED_FIFO failed(errno {e.errno})")
+    return ", ".join(notes) if notes else "unchanged"
+
+
+def _run_ovr_race(devs, cfg):
+    if len(devs) != 1:
+        print(
+            f"REFUSED: --ovr-race needs exactly one card but {len(devs)} matched - "
+            "pass --bdf or --select", file=sys.stderr)
+        return 2
+    bdf, devpath = devs[0]
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError) as e:
+        print(f"BAR0 unavailable: {e}", file=sys.stderr)
+        return 1
+    boot0 = bar.rd(0)
+    if boot0 in (0, 0xFFFF_FFFF):
+        print(
+            f"ovr-race: BAR0 reads {'all zeros' if boot0 == 0 else 'all ones'} - "
+            "device not accessible (D3 / MEM decode off / disabled); no blind write",
+            file=sys.stderr)
+        return 1
+    fam, _ = family_of(boot0)
+    if fam != "ada":
+        print(
+            f"ovr-race: family={fam} supported only on Ada AD10x "
+            "(STATUS_OPT_TPC_GPC = OPT | (RECONF & ~OVR) | CTRL layout)",
+            file=sys.stderr)
+        return 2
+    plm = bar.rd(OVR_RECONFIG_PLM)
+    regs = [read_gpc_ovr_regs(bar, g) for g in range(OVR_GPC_MAX)]
+    print(
+        f"ovr-race: {bdf} PMC_BOOT_0={hx32(boot0)} family={fam} "
+        f"RECONFIG_PLM({OVR_RECONFIG_PLM:#010x})={hx32(plm)} ({decode_plm(plm)})")
+    print(
+        "  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     "
+        "[0x820760/0x820788/0x820838/0x820a40/0x820c38 +4g]")
+    for r in regs:
+        print(
+            f"  GPC{r['gpc']:>2}  {r['opt']:#010x} {r['reconf']:#010x} "
+            f"{r['ctrl']:#010x} {r['ovr']:#010x} {r['status']:#010x}")
+    if plm != 0xFFFF_FFFF:
+        print("  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 "
+              "first or Phase 1 read-back will refuse")
+    try:
+        plan = select_ovr_plan(regs, cfg["gpc"], cfg["mask"])
+    except ValueError as e:
+        print(f"ovr-race REFUSED: {e}", file=sys.stderr)
+        return 1
+    ovr_addr = OVR_GPC_BASE + 4 * plan["gpc"]
+    status_addr = OVR_STATUS_BASE + 4 * plan["gpc"]
+    print(
+        f"  plan: GPC{plan['gpc']} mask={plan['mask']:#x} OVR {plan['ovr_orig']:#x} -> "
+        f"drop {plan['drop_ovr']:#x} / target {plan['target_ovr']:#x} | "
+        f"STATUS {plan['status_orig']:#x} -> drop {plan['status_drop']:#x} / "
+        f"target {plan['status_target']:#x}")
+
+    if bar.rd(0) != boot0:
+        print("ovr-race: BAR0 identity changed before Phase 1", file=sys.stderr)
+        return 1
+    bar.wr(ovr_addr, plan["target_ovr"])
+    p1_ovr = bar.rd(ovr_addr)
+    p1_status = bar.rd(status_addr)
+    p1_ok = (p1_ovr == plan["target_ovr"]
+             and (p1_status & plan["mask"]) == (plan["status_target"] & plan["mask"]))
+    print(
+        f"  PHASE 1 arm: GPC{plan['gpc']} OVR <- {plan['target_ovr']:#x} "
+        f"readback={hx32(p1_ovr)} STATUS={hx32(p1_status)} -> "
+        f"{'OK' if p1_ok else 'MISMATCH'}")
+    if not p1_ok:
+        if p1_ovr != plan["ovr_orig"]:
+            print(f"  {_restore_original_ovr(bar, boot0, ovr_addr, plan['ovr_orig'])}")
+        print(
+            "ovr-race REFUSED: Phase 1 read-back failed (PLM filter/RECONFIG_PLM closed "
+            "or unexpected STATUS); trigger not started", file=sys.stderr)
+        return 1
+
+    prio = _raise_race_priority()
+    timing = cfg["timing"]
+    if timing["mode"] == "blind":
+        timing_desc = (
+            f"BLIND trigger-anchored drop=+{timing['drop_ms']}ms "
+            f"restore=+{timing['restore_ms']}ms")
+    else:
+        timing_desc = (
+            f"WPR-SYNC T_gsp+{timing['drop_after_tgsp_ms']}ms -> drop, "
+            f"WPR1-lock+{timing['restore_after_lock_ms']}ms -> restore "
+            f"(offset {cfg['sync_offset']:#x}, value {cfg['sync_value']:#010x}, "
+            f"lock_mask {cfg['sync_lock_mask']:#x}, timeout {cfg['sync_timeout_ms']}ms)")
+    print(f"  timing: {timing_desc}")
+    print(f"  priority: {prio} (Linux CFS/RT preemption can still interrupt polling)")
+    print(f"  trigger: {cfg['trigger_cmd']}")
+    sys.stdout.flush()
+
+    sync_start = bar.rd(cfg["sync_offset"])
+    sync2 = (None if cfg["sync_offset"] != OVR_WPR_ALLOW_READ
+             else (OVR_WPR_ALLOW_WRITE, bar.rd(OVR_WPR_ALLOW_WRITE)))
+    sync2_start = sync2[1] if sync2 is not None else None
+    wpr1_start = bar.rd(OVR_WPR1_LO)
+    try:
+        proc = subprocess.Popen(cfg["trigger_cmd"], shell=True)
+    except OSError as e:
+        msg = _restore_original_ovr(bar, boot0, ovr_addr, plan["ovr_orig"])
+        print(f"ovr-race: trigger failed: {e}; {msg}", file=sys.stderr)
+        return 1
+    t0 = time.perf_counter()
+    tl = _OvrTimeline(t0, cfg["sync_offset"], sync_start, sync2, wpr1_start)
+    tl.note(t0, f"trigger spawned: {cfg['trigger_cmd']}")
+    if sync2 is not None:
+        baseline = (
+            f"WPR baseline: READ({cfg['sync_offset']:#x})={sync_start:#010x} "
+            f"WRITE({sync2[0]:#x})={sync2[1]:#010x} WPR1_LO={wpr1_start:#010x}")
+    else:
+        baseline = (
+            f"WPR baseline: sync({cfg['sync_offset']:#x})={sync_start:#010x} "
+            f"WPR1_LO={wpr1_start:#010x}")
+    tl.note(t0, baseline)
+
+    failure = None
+    timing_ok = False
+    if timing["mode"] == "blind":
+        drop_at = t0 + timing["drop_ms"] / 1000.0
+        tl.wait_until(bar, drop_at)
+        now = time.perf_counter()
+        if tl.lock_seen(cfg["sync_value"], cfg["sync_lock_mask"]):
+            tl.note(
+                now,
+                f"PHASE 2 WARN: WPR1 lock bits already set at blind drop time "
+                f"(sync_read={tl.last_sync:#010x}); still firing")
+        try:
+            rb, st = _ovr_write_verified(
+                bar, boot0, ovr_addr, status_addr, plan["mask"],
+                plan["drop_ovr"], plan["status_drop"])
+            tl.note(
+                now,
+                f"PHASE 2 drop: OVR <- {plan['drop_ovr']:#x} readback={hx32(rb)} "
+                f"STATUS={hx32(st)} OK")
+        except RuntimeError as e:
+            failure = f"Phase 2 drop failed: {e}"
+        if failure is None:
+            restore_at = t0 + timing["restore_ms"] / 1000.0
+            tl.wait_until(bar, restore_at)
+            now = time.perf_counter()
+            try:
+                rb, st = _ovr_write_verified(
+                    bar, boot0, ovr_addr, status_addr, plan["mask"],
+                    plan["target_ovr"], plan["status_target"])
+                timing_ok = True
+                tl.note(
+                    now,
+                    f"PHASE 3 restore: OVR <- {plan['target_ovr']:#x} readback="
+                    f"{hx32(rb)} STATUS={hx32(st)} OK")
+            except RuntimeError as e:
+                failure = f"Phase 3 restore failed: {e}"
+    else:
+        timeout_at = t0 + cfg["sync_timeout_ms"] / 1000.0
+        gsp_at = tl.wait_for_tgsp(
+            bar, timeout_at, cfg["sync_value"], sync_start, sync2_start)
+        if gsp_at is None:
+            failure = (
+                f"T_gsp marker WPR_ALLOW_READ({cfg['sync_offset']:#x})=="
+                f"{cfg['sync_value']:#010x} not detected before --sync-timeout-ms "
+                f"{cfg['sync_timeout_ms']} (read={tl.last_sync:#010x} "
+                f"write={tl.last_sync2 if tl.last_sync2 is not None else 0:#010x})")
+        else:
+            if sync2 is not None:
+                det = (
+                    f"T_gsp DETECTED: WPR_ALLOW_READ({cfg['sync_offset']:#x})="
+                    f"{tl.last_sync:#010x} WRITE({sync2[0]:#x})="
+                    f"{tl.last_sync2 if tl.last_sync2 is not None else 0:#010x}")
+            else:
+                det = (f"T_gsp DETECTED: sync({cfg['sync_offset']:#x})="
+                       f"{tl.last_sync:#010x}")
+            tl.note(gsp_at, det)
+            drop_at = gsp_at + timing["drop_after_tgsp_ms"] / 1000.0
+            if drop_at >= timeout_at:
+                failure = (
+                    f"T_gsp+{timing['drop_after_tgsp_ms']}ms drop point exceeds "
+                    f"--sync-timeout-ms {cfg['sync_timeout_ms']}")
+            else:
+                tl.wait_until(bar, drop_at)
+                now = time.perf_counter()
+                if tl.lock_seen(cfg["sync_value"], cfg["sync_lock_mask"]):
+                    failure = (
+                        f"WPR1 lock observed before scheduled drop "
+                        f"(read={tl.last_sync:#010x} write={tl.last_sync2}) - timing too late, "
+                        "detection/restore not attempted")
+                else:
+                    try:
+                        rb, st = _ovr_write_verified(
+                            bar, boot0, ovr_addr, status_addr, plan["mask"],
+                            plan["drop_ovr"], plan["status_drop"])
+                        tl.note(
+                            now,
+                            f"PHASE 2 drop (T_gsp+{(now - gsp_at) * 1000.0:.3f}ms): "
+                            f"OVR <- {plan['drop_ovr']:#x} readback={hx32(rb)} "
+                            f"STATUS={hx32(st)} OK")
+                    except RuntimeError as e:
+                        failure = f"Phase 2 drop failed: {e}"
+            if failure is None:
+                lock_at = tl.wait_for_lock(
+                    bar, timeout_at, cfg["sync_value"], cfg["sync_lock_mask"])
+                if lock_at is None:
+                    failure = (
+                        f"WPR1 lock not detected before --sync-timeout-ms "
+                        f"{cfg['sync_timeout_ms']} (read={tl.last_sync:#010x} "
+                        f"write={tl.last_sync2 if tl.last_sync2 is not None else 0:#010x})")
+                else:
+                    tl.note(
+                        lock_at,
+                        f"WPR1 LOCK DETECTED: WPR_ALLOW_READ({cfg['sync_offset']:#x})="
+                        f"{tl.last_sync:#010x} WRITE="
+                        f"{tl.last_sync2 if tl.last_sync2 is not None else 0:#010x} "
+                        f"(drop->lock margin {(lock_at - drop_at) * 1000.0:.3f}ms)")
+                    restore_at = lock_at + timing["restore_after_lock_ms"] / 1000.0
+                    tl.wait_until(bar, restore_at)
+                    now = time.perf_counter()
+                    try:
+                        rb, st = _ovr_write_verified(
+                            bar, boot0, ovr_addr, status_addr, plan["mask"],
+                            plan["target_ovr"], plan["status_target"])
+                        timing_ok = True
+                        tl.note(
+                            now,
+                            f"PHASE 3 restore (WPR1-lock+{(now - lock_at) * 1000.0:.3f}ms): "
+                            f"OVR <- {plan['target_ovr']:#x} readback={hx32(rb)} "
+                            f"STATUS={hx32(st)} OK")
+                    except RuntimeError as e:
+                        failure = f"Phase 3 restore failed: {e}"
+
+    try:
+        rc = proc.wait()
+        trig_exit = f"exit={rc}"
+        trig_ok = rc == 0
+    except Exception as e:
+        trig_exit = f"wait error: {e}"
+        trig_ok = False
+    tl.note(time.perf_counter(), f"trigger exit: {trig_exit}")
+
+    if not timing_ok:
+        msg = _restore_original_ovr(bar, boot0, ovr_addr, plan["ovr_orig"])
+        tl.note(time.perf_counter(), msg)
+
+    for line in tl.events:
+        print(f"  {line}")
+    final_ovr = bar.rd(ovr_addr)
+    final_status = bar.rd(status_addr)
+    final_boot0 = bar.rd(0)
+    final_ok = (
+        final_boot0 == boot0
+        and final_ovr == plan["target_ovr"]
+        and (final_status & plan["mask"]) == (plan["status_target"] & plan["mask"]))
+    print(
+        f"  final: OVR={hx32(final_ovr)} STATUS={hx32(final_status)} "
+        f"PMC_BOOT_0={hx32(final_boot0)} {'OK' if final_ok else 'MISMATCH'}")
+    driver = _bound_driver_name(devpath) or "(none)"
+    print(f"  final driver binding: {driver}")
+    if trig_ok and timing_ok and final_ok:
+        print(
+            "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check "
+            "nvidia-smi / dmesg for driver acceptance)")
+        return 0
+    if failure is not None:
+        print(f"ovr-race: FAIL: {failure}", file=sys.stderr)
+    if not trig_ok:
+        print(f"ovr-race: trigger exit was {trig_exit} (expected exit=0)", file=sys.stderr)
+    if not final_ok:
+        print(
+            f"ovr-race: final read-back mismatch (expected OVR={plan['target_ovr']:#x} "
+            f"STATUS&{plan['mask']:#x}={plan['status_target'] & plan['mask']:#x}, "
+            f"PMC_BOOT_0={boot0:#x})", file=sys.stderr)
+    print("ovr-race: RESULT=FAIL")
+    return 1
+
+
 def main():
     global _FORCE_DIAG_KILL_HOLDERS
     ap = argparse.ArgumentParser()
@@ -6681,6 +7606,45 @@ def main():
                          "range form A-B is inclusive with word step, capped at 512 words. "
                          "Writes nothing; the escape hatch when the fixed report surface "
                          "does not cover the register you need")
+    ap.add_argument("--ovr-race", action="store_true",
+                    help="TIMED WRITE MODE (Ada AD10x, issue #237): 3-phase GPC_OVR sandwich "
+                         "around a driver probe. Phase 1 sets OVR=RECONF&~OVR (read-back "
+                         "verified) so OBJGRMGR/OBJGR caches the expanded topology; Phase 2 "
+                         "drops OVR=0 for SEC2 AHESASC; Phase 3 restores OVR=target before "
+                         "OBJGR loads FECS/GPCCS. Requires loader-opened RECONFIG_PLM "
+                         "(0x8200d8). Standalone; needs --trigger-cmd on Linux")
+    ap.add_argument("--gpc", type=lambda x: int(x, 0), default=None, metavar="N",
+                    help="with --ovr-race: GPC index 0..=11 (default auto-picks the single GPC "
+                         "with a plain stock RECONF cut)")
+    ap.add_argument("--ovr-mask", default=None, metavar="HEX",
+                    help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF)")
+    ap.add_argument("--drop-ms", type=int, default=None, metavar="MS",
+                    help="with --ovr-race: blind = delay from trigger spawn to OVR=0 write; "
+                         "--sync-wpr = delay after T_gsp (default 340)")
+    ap.add_argument("--restore-ms", type=int, default=None, metavar="MS",
+                    help="with --ovr-race: blind = absolute delay from trigger spawn to "
+                         "OVR=target restore (must be > --drop-ms); --sync-wpr = delay after "
+                         "WPR1 lock (default 1)")
+    ap.add_argument("--hold-ms", type=int, default=None, metavar="MS",
+                    help="blind only: hold OVR=0 for MS after the drop (restore at D+H)")
+    ap.add_argument("--sync-wpr", action="store_true",
+                    help="use WPR_ALLOW_READ/WRITE transitions as automatic probe timing "
+                         "anchors (polls 0x1fa814 and 0x1fa818 at the default offset) instead "
+                         "of blind fixed delays")
+    ap.add_argument("--sync-offset", default=None, metavar="HEX",
+                    help="with --ovr-race: WPR_ALLOW_READ offset for --sync-wpr/timeline "
+                         "(default 0x1fa814; adjacent 0x1fa818 WPR_ALLOW_WRITE also polled)")
+    ap.add_argument("--sync-value", default=None, metavar="HEX",
+                    help="with --ovr-race: T_gsp marker (default 0x08000800; also accepts "
+                         "observed WPR2-nibble variant 0x08000f00 at the default; custom exact)")
+    ap.add_argument("--sync-lock-mask", default=None, metavar="HEX",
+                    help="with --ovr-race: WPR1 lock bit mask added on top of --sync-value "
+                         "bits (default 0x80; 0x08000880/0x08000f80 accepted)")
+    ap.add_argument("--sync-timeout-ms", type=int, default=None, metavar="MS",
+                    help="with --ovr-race: T_gsp/lock timeout from trigger spawn (default 15000)")
+    ap.add_argument("--trigger-cmd", default=None, metavar="CMD",
+                    help="with --ovr-race (Linux): shell command that starts the driver probe "
+                         "while BAR0 stays mapped, e.g. 'modprobe -C /dev/null nvidia'")
     ap.add_argument("--force-diag", action="store_true",
                     help="IO_STRICT_DEVMEM boxes only: on EINVAL from the BAR0 mmap, "
                          "stop active related NVIDIA services and GPU Docker containers, "
@@ -6792,6 +7756,101 @@ def main():
                 print("bad range; use A-B, hex or decimal (e.g. --fuserows=0x2ff-0x33f)", file=sys.stderr)
                 return 2
 
+    ovr_tuning_given = any([
+        args.gpc is not None,
+        args.ovr_mask is not None,
+        args.drop_ms is not None,
+        args.restore_ms is not None,
+        args.hold_ms is not None,
+        args.sync_wpr,
+        args.sync_offset is not None,
+        args.sync_value is not None,
+        args.sync_lock_mask is not None,
+        args.sync_timeout_ms is not None,
+        args.trigger_cmd is not None,
+    ])
+    ovr_cfg = None
+    if args.ovr_race or ovr_tuning_given:
+        if not args.ovr_race:
+            print("--gpc/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/"
+                  "--trigger-cmd require --ovr-race", file=sys.stderr)
+            return 2
+        conflict = bool(
+            pokes or reads or args.reapply or args.prom_bit or fuserows is not None
+            or args.fuse_window or args.fuse_json or args.bar1_scan
+            or args.bar1_scan_write or args.force_diag or args.inventory
+            or args.platform_window)
+        if conflict:
+            print("--ovr-race is a standalone timed write mode: only --bdf/--select, "
+                  "--gpc/--ovr-mask, timing flags and --trigger-cmd may accompany it",
+                  file=sys.stderr)
+            return 2
+        if args.gpc is not None and not (0 <= args.gpc < OVR_GPC_MAX):
+            print(f"bad --gpc {args.gpc}; need 0..={OVR_GPC_MAX - 1}", file=sys.stderr)
+            return 2
+        for name, val in (("--drop-ms", args.drop_ms),
+                          ("--restore-ms", args.restore_ms),
+                          ("--hold-ms", args.hold_ms)):
+            if val is None:
+                continue
+            lo = 1 if name == "--hold-ms" else 0
+            if not (lo <= val <= 60000):
+                print(f"bad {name} {val}; need milliseconds {lo}..=60000", file=sys.stderr)
+                return 2
+        if args.sync_timeout_ms is not None and not (100 <= args.sync_timeout_ms <= 60000):
+            print(f"bad --sync-timeout-ms {args.sync_timeout_ms}; need milliseconds 100..=60000",
+                  file=sys.stderr)
+            return 2
+        try:
+            mask = int(args.ovr_mask, 16) if args.ovr_mask is not None else None
+            sync_offset = (int(args.sync_offset, 16) if args.sync_offset is not None
+                           else OVR_WPR_ALLOW_READ)
+            sync_value = (int(args.sync_value, 16) if args.sync_value is not None
+                          else OVR_DEFAULT_SYNC_VALUE)
+            sync_lock_mask = (int(args.sync_lock_mask, 16)
+                              if args.sync_lock_mask is not None else OVR_DEFAULT_LOCK_MASK)
+        except ValueError:
+            print("bad hex value in --ovr-mask/--sync-offset/--sync-value/--sync-lock-mask",
+                  file=sys.stderr)
+            return 2
+        if mask is not None and not (0 <= mask <= 0xFFFF_FFFF):
+            print(f"bad --ovr-mask {args.ovr_mask!r}; need a 32-bit hex value", file=sys.stderr)
+            return 2
+        if not (0 <= sync_offset < 0x0100_0000):
+            print(f"bad --sync-offset {args.sync_offset!r}; need a BAR0-relative hex offset "
+                  "inside the 16 MiB aperture", file=sys.stderr)
+            return 2
+        if not (0 <= sync_value <= 0xFFFF_FFFF):
+            print(f"bad --sync-value {args.sync_value!r}; need a 32-bit hex value",
+                  file=sys.stderr)
+            return 2
+        if not (0 < sync_lock_mask <= 0xFFFF_FFFF):
+            print(f"bad --sync-lock-mask {args.sync_lock_mask!r}; need a nonzero 32-bit hex mask",
+                  file=sys.stderr)
+            return 2
+        try:
+            timing = resolve_ovr_race_timing(
+                args.sync_wpr, args.drop_ms, args.restore_ms, args.hold_ms)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        if not args.trigger_cmd or not args.trigger_cmd.strip():
+            print("--ovr-race on Linux requires --trigger-cmd to start the driver probe "
+                  "(e.g. --trigger-cmd 'modprobe -C /dev/null nvidia')", file=sys.stderr)
+            return 2
+        ovr_cfg = {
+            "gpc": args.gpc,
+            "mask": mask,
+            "timing": timing,
+            "sync_wpr": args.sync_wpr,
+            "sync_offset": sync_offset,
+            "sync_value": sync_value,
+            "sync_lock_mask": sync_lock_mask,
+            "sync_timeout_ms": (15000 if args.sync_timeout_ms is None
+                                else args.sync_timeout_ms),
+            "trigger_cmd": args.trigger_cmd,
+        }
+
     if args.inventory:
         return inventory()
 
@@ -6819,6 +7878,9 @@ def main():
             file=sys.stderr,
         )
         return 2
+
+    if ovr_cfg is not None:
+        return _run_ovr_race(devs, ovr_cfg)
 
     # ssdiag 0.7.0 parity: a full dump opens with its own platform block
     inventory_block()

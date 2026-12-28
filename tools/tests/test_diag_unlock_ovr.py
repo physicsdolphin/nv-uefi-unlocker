@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Offline tests for diag-unlock.py timed OVR race planning (issue #237,
+Ada AD10x): RECONF/OVR/STATUS plan math, GPC auto-selection, timing
+resolution and read-back verification."""
+
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+TOOL_PATH = Path(__file__).resolve().parents[1] / "diag-unlock.py"
+
+
+def load_diag_unlock():
+    spec = importlib.util.spec_from_file_location("diag_unlock_ovr", TOOL_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeBar:
+    def __init__(self, regs):
+        self.regs = regs
+
+    def rd(self, off):
+        return self.regs.get(off, 0)
+
+    def wr(self, off, val):
+        self.regs[off] = val
+
+
+def ad103_regs():
+    boot0 = 0x1930_00A1  # AD103 (4080)
+    regs = {0: boot0}
+    # #237 AD103 post-compute table: GPC0 DISABLE cut, GPC1 RECONF cut,
+    # GPC3 4-TPC high-bit sentinel 0x30, GPC6 tail slot 0x00010301.
+    regs[0x0082_0760] = 0x1          # OPT_DISABLE GPC0
+    regs[0x0082_0C38] = 0x1          # STATUS GPC0
+    regs[0x0082_078C] = 0x1          # RECONF GPC1
+    regs[0x0082_0C3C] = 0x1          # STATUS GPC1
+    regs[0x0082_0C44] = 0x30         # STATUS GPC3 sentinel
+    regs[0x0082_07A0] = 0x0001_0301  # GPC6 tail slot (0x820788 + 4*6)
+    regs[0x0082_00D8] = 0xFFFF_FFFF  # RECONFIG_PLM open
+    return boot0, regs
+
+
+class OvrRaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+
+    def test_ad103_plan_selects_gpc1_and_matches_status_formula(self):
+        mod = self.mod
+        _, regs = ad103_regs()
+        bar = FakeBar(regs)
+        rows = [mod.read_gpc_ovr_regs(bar, g) for g in range(mod.OVR_GPC_MAX)]
+        plan = mod.select_ovr_plan(rows)
+        self.assertEqual(plan["gpc"], 1)
+        self.assertEqual(plan["mask"], 0x1)
+        self.assertEqual(plan["ovr_orig"], 0)
+        self.assertEqual(plan["drop_ovr"], 0)
+        self.assertEqual(plan["target_ovr"], 1)
+        self.assertEqual(plan["status_orig"], 0x1)
+        self.assertEqual(plan["status_drop"], 0x1)
+        self.assertEqual(plan["status_target"], 0x0)
+        self.assertEqual(mod.select_ovr_plan(rows, requested=1, mask_override=1), plan)
+
+    def test_plan_rejects_bad_masks_non_reconf_and_multiple_candidates(self):
+        mod = self.mod
+        _, regs = ad103_regs()
+        bar = FakeBar(regs)
+        rows = [mod.read_gpc_ovr_regs(bar, g) for g in range(mod.OVR_GPC_MAX)]
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plan(rows, requested=1, mask_override=0x2)
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plan(rows, requested=1, mask_override=0)
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plan(rows, requested=0)
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plan(rows, requested=6)
+        # Make GPC2 a second RECONF cut: auto selection must demand --gpc.
+        regs[0x0082_07A0] = 0  # clear GPC6 tail noise first
+        regs[0x0082_0788 + 8] = 0x1
+        regs[0x0082_0C38 + 8] = 0x1
+        bar2 = FakeBar(regs)
+        rows2 = [mod.read_gpc_ovr_regs(bar2, g) for g in range(mod.OVR_GPC_MAX)]
+        with self.assertRaises(ValueError) as cm:
+            mod.select_ovr_plan(rows2)
+        self.assertIn("multiple GPCs", str(cm.exception))
+        self.assertIn("GPC1", str(cm.exception))
+        self.assertIn("GPC2", str(cm.exception))
+
+    def test_gpc_sentinel_high_bits_are_ignored_outside_mask(self):
+        mod = self.mod
+        _, regs = ad103_regs()
+        bar = FakeBar(regs)
+        r = mod.read_gpc_ovr_regs(bar, 1)
+        r["status"] = 0x31  # high sentinel + TPC0 disabled
+        plan = mod.build_ovr_plan(r)
+        self.assertEqual(plan["status_orig"], 0x31)
+        self.assertEqual(plan["status_target"], 0x0)
+        r["status"] = 0x0  # RECONF bit missing from stock STATUS -> refuse
+        with self.assertRaises(ValueError):
+            mod.build_ovr_plan(r)
+
+    def test_timing_resolution_blind_and_sync(self):
+        mod = self.mod
+        self.assertEqual(
+            mod.resolve_ovr_race_timing(True, None, None, None),
+            {"mode": "sync", "drop_after_tgsp_ms": 340, "restore_after_lock_ms": 1})
+        self.assertEqual(
+            mod.resolve_ovr_race_timing(True, 300, 2, None),
+            {"mode": "sync", "drop_after_tgsp_ms": 300, "restore_after_lock_ms": 2})
+        self.assertEqual(
+            mod.resolve_ovr_race_timing(False, 1000, 1020, None),
+            {"mode": "blind", "drop_ms": 1000, "restore_ms": 1020})
+        self.assertEqual(
+            mod.resolve_ovr_race_timing(False, 1000, None, 20),
+            {"mode": "blind", "drop_ms": 1000, "restore_ms": 1020})
+        for args in (
+            (True, None, None, 5),
+            (False, None, 20, None),
+            (False, 20, 20, None),
+            (False, 20, None, 0),
+            (False, 20, 30, 10),
+        ):
+            with self.assertRaises(ValueError):
+                mod.resolve_ovr_race_timing(*args)
+
+    def test_write_verification_and_restore_use_readback(self):
+        mod = self.mod
+        boot0 = 0x1930_00A1
+        ovr_addr = mod.OVR_GPC_BASE + 4
+        status_addr = mod.OVR_STATUS_BASE + 4
+        bar = FakeBar({0: boot0, ovr_addr: 0, status_addr: 0x31})
+        orig_wr = bar.wr
+
+        def wr(off, val):
+            orig_wr(off, val)
+            if off == ovr_addr:
+                bar.regs[status_addr] = 0x30 if (val & 1) else 0x31
+
+        bar.wr = wr
+        rb, st = mod._ovr_write_verified(
+            bar, boot0, ovr_addr, status_addr, 0x1, 0x1, 0x0)
+        self.assertEqual((rb, st), (1, 0x30))
+        with self.assertRaises(RuntimeError) as cm:
+            mod._ovr_write_verified(bar, boot0, ovr_addr, status_addr, 0x1, 0x0, 0x0)
+        self.assertIn("STATUS after", str(cm.exception))
+        bar.regs[0] = 0xFFFF_FFFF
+        with self.assertRaises(RuntimeError) as cm:
+            mod._ovr_write_verified(bar, boot0, ovr_addr, status_addr, 0x1, 0x1, 0x0)
+        self.assertIn("unmapped", str(cm.exception))
+        bar.regs[0] = boot0
+        msg = mod._restore_original_ovr(bar, boot0, ovr_addr, 0)
+        self.assertIn("restored", msg)
+        self.assertEqual(bar.rd(ovr_addr), 0)
+
+    def test_wpr_markers_match_ada_and_windows_turing_observations(self):
+        mod = self.mod
+        target = 0x0800_0800
+        mask = 0x80
+        # Ada Linux #237: 0x08000e00 transient must NOT match T_gsp.
+        self.assertFalse(mod._ovr_tgsp_seen(0x0800_0000, target))
+        self.assertFalse(mod._ovr_tgsp_seen(0x0800_0E00, target))
+        self.assertTrue(mod._ovr_tgsp_seen(0x0800_0800, target))
+        self.assertFalse(mod._ovr_tgsp_seen(0x0800_0880, target))
+        self.assertFalse(mod._ovr_lock_seen(0x0800_0800, target, mask))
+        self.assertTrue(mod._ovr_lock_seen(0x0800_0880, target, mask))
+        # Windows Turing legacy local watch: READ 0x08000f00 -> 0x08000f80,
+        # WRITE 0x08000800 -> 0x08000880.
+        self.assertFalse(mod._ovr_tgsp_seen(0x0800_0080, target))
+        self.assertTrue(mod._ovr_tgsp_seen(0x0800_0F00, target))
+        self.assertFalse(mod._ovr_lock_seen(0x0800_0080, target, mask))
+        self.assertFalse(mod._ovr_lock_seen(0x0800_0E00, target, mask))
+        self.assertTrue(mod._ovr_lock_seen(0x0800_0F80, target, mask))
+        self.assertTrue(mod._ovr_lock_seen(0x0800_0880, target, mask))
+        self.assertFalse(mod._ovr_tgsp_seen(0xBADF_5040, target))
+        self.assertFalse(mod._ovr_lock_seen(0xBADF_5040, target, mask))
+        # Custom exact --sync-value keeps exact semantic for T_gsp.
+        self.assertTrue(mod._ovr_tgsp_seen(0x1234_5678, 0x1234_5678))
+        self.assertFalse(mod._ovr_tgsp_seen(0x0800_0F00, 0x1234_5678))
+
+
+if __name__ == "__main__":
+    unittest.main()

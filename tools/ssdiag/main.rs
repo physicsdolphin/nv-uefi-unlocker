@@ -1,3 +1,20 @@
+//! ssdiag v0.9.1 (2026-12-28): timed OVR race mode for Ada AD10x TPC
+//! RECONF unlock (issue #237) plus timing-safe raw helpers. `--ovr-race`
+//! performs the 3-phase GPC_OVR sandwich around a driver probe: Phase 1 arms
+//! OVR=RECONF&~OVR (read-back + STATUS verified) so OBJGRMGR/OBJGR caches the
+//! expanded topology; Phase 2 drops OVR=0 so signed SEC2 AHESASC sees stock
+//! topology; Phase 3 restores OVR=target before OBJGR loads FECS/GPCCS.
+//! Blind mode uses --drop-ms/--restore-ms (or --hold-ms) from trigger spawn;
+//! `--sync-wpr` polls WPR_ALLOW_READ (0x1fa814) for the T_gsp marker
+//! 0x08000800 then WPR1 lock (bit 0x80) and uses T_gsp+340ms / lock+1ms
+//! defaults. Requires loader-opened RECONFIG_PLM (0x8200d8); only Ada is
+//! accepted, GPC auto-selection rejects non-plain/tail slots (AD103 0x8207a0
+//! reads 0x10301), writes are read-back verified and every phase re-checks
+//! PMC_BOOT_0. Windows trigger defaults to `pnputil /restart-device <id>`
+//! (optionally overridden by --trigger-cmd); the polling thread is raised to
+//! HIGH_PRIORITY_CLASS + TIME_CRITICAL. `--raw-io` skips the full diagnostic
+//! dump for explicit raw writes/reads with per-write read-back; `--raw-watch`
+//! is the read-only timestamped register-change probe.
 //! ssdiag v0.9.0 layout/CLI (2026-12-25): the one-shot pipeline check is
 //! now part of the default per-card probe output; `--pipeline-check` and its
 //! `=N` target assertion were removed (old invocations print a removal hint
@@ -501,6 +518,10 @@ mod win {
             buffer: *mut u8,
             return_length: *mut u32,
         ) -> i32;
+        pub fn GetCurrentProcess() -> Handle;
+        pub fn GetCurrentThread() -> Handle;
+        pub fn SetPriorityClass(hProcess: Handle, priority_class: u32) -> i32;
+        pub fn SetThreadPriority(hThread: Handle, priority: i32) -> i32;
     }
 
     /// Field layout matches winnt.h SYSTEM_INFO for x64 (ULONG_PTR fields
@@ -740,6 +761,14 @@ mod cm {
             regtype: *mut u32,
             buf: *mut c_void,
             len: *mut u32,
+            flags: u32,
+        ) -> ConfigRet;
+        // PnP devnode state/problem code (Device Manager Code 43 etc.) after
+        // a restart-device trigger.
+        pub fn CM_Get_DevNode_Status(
+            status: *mut u32,
+            problem: *mut u32,
+            devinst: DevInst,
             flags: u32,
         ) -> ConfigRet;
         // device -> its disk interface paths (\\?\scsi#...), the documented
@@ -2582,12 +2611,16 @@ fn color_init() {
     COLOR_ON.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn paint(code: &str, s: &str) -> String {
-    if COLOR_ON.load(std::sync::atomic::Ordering::Relaxed) {
+fn paint_with(on: bool, code: &str, s: &str) -> String {
+    if on {
         format!("\x1b[{code}m{s}\x1b[0m")
     } else {
         s.to_string()
     }
+}
+
+fn paint(code: &str, s: &str) -> String {
+    paint_with(COLOR_ON.load(std::sync::atomic::Ordering::Relaxed), code, s)
 }
 
 /// The --help renderer: section headers cyan, option names yellow, the
@@ -2809,6 +2842,35 @@ fn red(s: &str) -> String {
 
 fn yellow(s: &str) -> String {
     paint("93", s)
+}
+
+/// 256-color orange used by the TPC matrix to separate RECONF cuts from
+/// plain yellow fuse/OPT/CTRL disables.
+fn orange(s: &str) -> String {
+    paint("38;5;208", s)
+}
+
+/// Protected-defect cell: red `DEF` text; when the same TPC also has an
+/// active RECONF bit (`RECONF & ~OVR`), the outer brackets turn orange.
+fn tpc_def_cell_colored(also_reconf: bool, on: bool) -> String {
+    let inner = paint_with(on, "91", "DEF");
+    if also_reconf {
+        format!(
+            "{}{}{}",
+            paint_with(on, "38;5;208", "["),
+            inner,
+            paint_with(on, "38;5;208", "]")
+        )
+    } else {
+        format!("[{inner}]")
+    }
+}
+
+fn tpc_def_cell(also_reconf: bool) -> String {
+    tpc_def_cell_colored(
+        also_reconf,
+        COLOR_ON.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 // ---------------------------------------------------------------- NVAPI GC6 wake
@@ -7069,8 +7131,9 @@ fn decode_readout1(v: u32) -> String {
 }
 
 /// Die-aware read-only GPC/TPC scan shared by the default `tpc` section
-/// (Ampere/Ada) and `--pipeline-check` (Ampere/Ada). Reads only STATUS, OPT,
-/// CTRL, the per-GPC DEFECTIVE/DISABLE_CP pair and STAT_GPC; never writes.
+/// (Ampere/Ada) and `--pipeline-check` (Ampere/Ada). Reads STATUS, OPT,
+/// CTRL, the per-GPC DEFECTIVE/DISABLE_CP pair, STAT_GPC, and (Ampere/Ada)
+/// RECONF/OVR; never writes.
 struct TpcScan {
     boot0: u32,
     die_id: u32,
@@ -7082,6 +7145,10 @@ struct TpcScan {
     status: Vec<u32>,
     opt: Vec<u32>,
     ctrl: Vec<u32>,
+    /// Raw OPT_TPC_GPC_RECONFIG (0x820788+4g) per GPC; empty on Turing.
+    reconf: Vec<u32>,
+    /// Raw GPC_OVR (0x820a40+4g) per GPC; empty on Turing.
+    ovr: Vec<u32>,
     defective: Vec<u32>,
     disable_cp: Vec<u32>,
     stat_gpc_raw: u32,
@@ -7192,13 +7259,29 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
     let stat_gpc_raw = rd(stat_gpc_reg);
     let stat_gpc_bad = stat_gpc_raw == u32::MAX || badf_bucket(stat_gpc_raw).is_some();
     let stat_gpc = if stat_gpc_bad { 0 } else { stat_gpc_raw };
-    let matrix = build_tpc_matrix_named(
+    let (reconf, ovr) = if is_turing {
+        (Vec::new(), Vec::new())
+    } else {
+        let mut reconf = Vec::with_capacity(widths.len());
+        let mut ovr = Vec::with_capacity(widths.len());
+        for gpc in 0..widths.len() {
+            let off = 4 * gpc as u32;
+            reconf.push(rd(GA100_TPC_RECONFIG_BASE + off));
+            ovr.push(rd(GA100_SM_OVR_ISLAND + off));
+        }
+        (reconf, ovr)
+    };
+    let matrix = build_tpc_matrix_with_planes(
         &name,
         &widths,
         &status,
         &defective,
         &disable_cp,
         stat_gpc,
+        &opt,
+        &ctrl,
+        &reconf,
+        &ovr,
     );
     let full_tpcs: usize = widths.iter().map(|&w| w as usize).sum();
     let (bank_a, bank_b) = if is_turing {
@@ -7220,6 +7303,8 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
         status,
         opt,
         ctrl,
+        reconf,
+        ovr,
         defective,
         disable_cp,
         stat_gpc_raw,
@@ -7276,6 +7361,13 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
         hx_list(&scan.disable_cp),
         unmapped
     );
+    if !scan.is_turing {
+        println!(
+            "      RECONF=[{}] OVR=[{}]",
+            hx_list(&scan.reconf),
+            hx_list(&scan.ovr)
+        );
+    }
     println!(
         "      OPT_GPC_DISABLE={} (bit per GPC)  OPT_GPC_DEFECTIVE={} (bit per GPC)",
         hx32(scan.opt_gpc_disable),
@@ -7283,7 +7375,7 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
     );
     if !scan.is_turing {
         println!(
-            "      layers: STATUS = OPT | (RECONF & ~OVR); OFF with OPT/CTRL=0 may be RECONF - see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
+            "      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
         );
     }
     if scan.stat_gpc_bad {
@@ -7345,16 +7437,19 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
             ));
         }
         println!(
-            "  verdict: {active}/{full} TPC active = {}/{} SM; {} OFF (no defect marker), {} DEF (protected){extra}",
+            "  verdict: {active}/{full} TPC active = {}/{} SM; {} fuse/OFF, {} RECONF, {} DEF (protected){extra}",
             active * 2,
             scan.full_sms,
-            scan.matrix.disable_off_tpcs,
+            scan.matrix.fuse_off_tpcs,
+            scan.matrix.reconf_off_tpcs,
             scan.matrix.defect_tpcs
         );
         if scan.matrix.disable_off_tpcs > 0 {
             println!(
-                "  candidate note: {} TPC(s) are STATUS-off with no DEF/CP marker - surface candidates for a reverse-shadow experiment (read-only scan; DEFECT=0 is not a defect-free certificate, write path out of scope)",
-                scan.matrix.disable_off_tpcs
+                "  candidate note: {} TPC(s) are STATUS-off with no DEF/CP marker ({} fuse/OFF yellow, {} RECONF orange) - surface candidates for an OPT/OVR experiment (read-only scan; DEFECT=0 is not a defect-free certificate, write path out of scope)",
+                scan.matrix.disable_off_tpcs,
+                scan.matrix.fuse_off_tpcs,
+                scan.matrix.reconf_off_tpcs
             );
         }
         if scan.matrix.defect_tpcs > 0 && scan.matrix.disable_off_tpcs == 0 {
@@ -7371,20 +7466,291 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
     }
 }
 
-/// Read-only per-GPC TPC floorsweep survey (open question #13): which TPCs
-/// are fused off per GPC, and whether the affected GPC carries a defect bit.
-/// Nothing is written; the CTRL override path is out of scope.
-fn dump_tpc(rd: &dyn Fn(u32) -> u32) {
-    println!("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---");
-    let scan = read_tpc_scan(rd);
-    print_tpc_scan(&scan, true);
-    if scan.known.map(|d| d.name) == Some("GA104")
-        && scan.status.len() == 6
-        && scan.status[..] == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30]
-    {
+// ---------------------------------------------------------------- GR plan plane
+//
+// GSP-RM GR-init planning-plane read-only face (issue #237 follow-up).
+//
+// The Ampere/Ada floorsweep HAL instance of 621.01 gsp_ga10x.bin (capstone
+// RISC-V disasm, file offsets ~0x6126a0..0x613c00) loops over 8 GPC slots:
+// each iteration advances s3 by 0x10000 (0x613324 c.lui a5,0x10; 0x613330
+// c.add s3,a5) and reads the fuse-plane words STATUS_OPT_TPC_GPC
+// (0x820c38+4*slot) / PES_GPC (0x820dbc+4*slot) plus a PGRAPH per-slot block
+// rooted at 0x500000 + 0x10000*slot. The offsets below are the exact
+// constants the loop adds to s3 (mechanically extracted from the disasm).
+//
+// Why this exists: after an OVR write (0x820a40+4g) the fuse-plane readout
+// moves (STATUS = OPT | (RECONF & ~OVR): 33 -> 34 TPC on AD103) while a
+// pre-existing planning-plane word can still hold the stock layout; the
+// #237 AD103 / RTX 4080 reports show GSP-RM aborting in software
+// (GMCAPI_CMD_GSP_INIT -> 0xFFFF) before FECS is started (FECS_CPUCTL=0x10).
+// Dumping the same words the RM reads, stock vs OVR, makes the disagreeing
+// register visible. Read-only. The RM slot stride is 0x10000 physical-slot
+// addressing, NOT the 0x8000 GR_GPC_WINDOW dense index.
+const GR_PLAN_SLOT_STRIDE: u32 = 0x0001_0000;
+/// Turing GR per-GPC window stride: 0x8000 dense over the active GPCs (same
+/// window GR_GPC_WINDOW uses). Field-proven: TU106 0x512608 reads GPC2 at
+/// tpc=6 while 0x522608 is the first floorswept window; TU102 MYINDEX runs
+/// 0..active-1. NOT the 0x10000 Ampere/Ada physical-slot stride.
+const GR_PLAN_TURING_STRIDE: u32 = GR_GPC_UNIT_STRIDE;
+const GR_PLAN_SLOTS: usize = 8;
+const GR_PLAN_UNITS_OFF: u32 = 0x0050_2608; // GPC+0x2608 UNITS, low5 = TPC_COUNT
+const GR_PLAN_GATE_OFF: u32 = 0x0050_0420; // branch gate read before the block
+const GR_PLAN_STATUS_BASE: u32 = TPC_STATUS_BASE; // 0x00820c38
+const GR_PLAN_PES_BASE: u32 = 0x0082_0dbc; // PES_GPC (Ampere/Ada layout)
+
+/// Unconditional per-slot reads of the loop (sorted).
+const GR_PLAN_MAIN: &[u32] = &[
+    0x0050_0324, 0x0050_0420, 0x0050_0880, 0x0050_0884, 0x0050_0888, 0x0050_0890, 0x0050_0894,
+    0x0050_0898, 0x0050_089c, 0x0050_08a0, 0x0050_08a4, 0x0050_08a8, 0x0050_08b0, 0x0050_08bc,
+    0x0050_0c00, 0x0050_0c04, 0x0050_0c08, 0x0050_0c74, 0x0050_1024, 0x0050_1028, 0x0050_2400,
+    0x0050_2608, 0x0050_2800, 0x0050_28c0, 0x0050_2c04, 0x0050_2c80, 0x0050_2c84, 0x0050_2c88,
+    0x0050_2c8c, 0x0050_2c90, 0x0050_2c98, 0x0050_2c9c, 0x0050_2ca0, 0x0050_2ca4, 0x0050_2cac,
+];
+
+/// Reads taken when the per-slot gate word 0x500420+0x10000*slot is nonzero
+/// (0x6128ce bnez a0 -> 0x6135f4); listed on the same per-slot base.
+const GR_PLAN_COND: &[u32] = &[
+    0x0050_0400, 0x0050_0404, 0x0050_0408, 0x0050_040c, 0x0050_0410, 0x0050_0414, 0x0050_0418,
+    0x0050_041c, 0x0050_0434, 0x0050_0438, 0x0050_0454, 0x0050_0460, 0x0050_0464, 0x0050_046c,
+    0x0050_0470, 0x0050_0480, 0x0050_0484, 0x0050_0488, 0x0050_048c, 0x0050_0490, 0x0050_0494,
+    0x0050_0498, 0x0050_04a0, 0x0050_04d0, 0x0050_04d4, 0x0050_0500, 0x0050_0504, 0x0050_0600,
+    0x0050_0604, 0x0050_060c, 0x0050_0680, 0x0050_0684, 0x0050_0688, 0x0050_068c, 0x0050_0814,
+    0x0050_0818, 0x0050_081c, 0x0050_0824, 0x0050_0828, 0x0050_082c, 0x0050_0900, 0x0050_090c,
+    0x0050_0910, 0x0050_0970, 0x0050_0974, 0x0050_0b00, 0x0050_0bb8, 0x0050_0bbc, 0x0050_0c80,
+    0x0050_0c84, 0x0050_0c88, 0x0050_0c90, 0x0050_0c94, 0x0050_0c98, 0x0050_0c9c, 0x0050_0cf0,
+    0x0050_0cf4, 0x0050_0d00, 0x0050_0d10, 0x0050_0d14, 0x0050_0d18, 0x0050_0d1c, 0x0050_0d20,
+];
+
+fn gr_plan_cell(v: u32) -> String {
+    if badf_bucket(v).is_some() || v == 0xFFFF_FFFF {
+        red(&format!("{v:08x}"))
+    } else {
+        format!("{v:08x}")
+    }
+}
+
+fn print_gr_plan_matrix(rd: &dyn Fn(u32) -> u32, offs: &[u32], stride: u32, cols: usize) {
+    print!("    off     ");
+    for slot in 0..cols {
+        print!(" s{slot}      ");
+    }
+    println!();
+    for &off in offs {
+        print!("    {off:08x}");
+        for slot in 0..cols {
+            print!(" {}", gr_plan_cell(rd(off + stride * slot as u32)));
+        }
+        println!();
+    }
+}
+
+/// Turing GR-plan columns: (dense unit, physical GPC) plus the fuse-plane
+/// STATUS_OPT_GPC read. Returns (cols, status_gpc_raw, mask_known, active_mask,
+/// full_gpcs). Dense units map to physical GPCs through the active-GPC mask,
+/// exactly like GR_GPC_WINDOW in the topology block. `status_gpc_addr` is
+/// 0x00021c1c on Turing and 0x00820c1c on Ada/Ampere.
+fn dense_gr_plan_cols(
+    rd: &dyn Fn(u32) -> u32,
+    status_gpc_addr: u32,
+) -> (Vec<(usize, usize)>, u32, bool, u32, usize) {
+    let boot0 = rd(0);
+    let ptop_gpc_raw = rd(PTOP_SCAL_NUM_GPCS);
+    let ptop_tpc_raw = rd(PTOP_SCAL_TPC_GPC);
+    let ptop_gpc = if topo_plain_readable(ptop_gpc_raw) {
+        let n = ptop_gpc_raw & 0x1f;
+        (1..=16).contains(&n).then_some(n)
+    } else {
+        None
+    };
+    let ptop_tpc = if topo_plain_readable(ptop_tpc_raw) {
+        let n = ptop_tpc_raw & 0x1f;
+        (1..=8).contains(&n).then_some(n)
+    } else {
+        None
+    };
+    let geometry = topology_geometry(boot0, ptop_gpc, ptop_tpc);
+    let full = geometry.as_ref().map_or(GR_PLAN_SLOTS, |g| g.full_gpcs);
+    let full_mask = if full >= 32 {
+        u32::MAX
+    } else if full == 0 {
+        0
+    } else {
+        (1u32 << full) - 1
+    };
+    let status_gpc = rd(status_gpc_addr);
+    let mask_known = topo_plain_readable(status_gpc);
+    let active_mask = if mask_known {
+        full_mask & !status_gpc
+    } else {
+        full_mask
+    };
+    let active = (active_mask.count_ones() as usize).min(GR_PLAN_SLOTS);
+    let mut cols: Vec<(usize, usize)> = Vec::new();
+    for bit in 0..32u32 {
+        if cols.len() == active {
+            break;
+        }
+        if (active_mask >> bit) & 1 != 0 {
+            cols.push((cols.len(), bit as usize));
+        }
+    }
+    (cols, status_gpc, mask_known, active_mask, full)
+}
+
+/// Read-only PGRAPH planning-plane per-slot sweep. Nothing is written; see
+/// the block comment above the tables for provenance.
+///
+/// Turing and Ada use 0x8000 dense GR windows over the active GPCs (same
+/// index as GR_GPC_WINDOW), with dense units mapped to physical GPCs via
+/// STATUS_OPT_GPC. The 621 gsp_ga10x image has a 12-slot Ada capture variant
+/// advancing the window base by 0x8000 (c.lui a5,8 at FO 0x61181a) alongside
+/// the 8-slot 0x10000 variant the offsets were extracted from (~0x6126xx,
+/// a trace-only register-capture loop). Field proof on AD107: a 0x10000 sweep
+/// reads 0x502608 (GPC0), 0x512608 (dense unit2 = GPC2) and 0x522608 (dense
+/// unit4 beyond 3 active GPCs = floorswept), exactly the TU106 aliasing.
+/// Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
+/// its stride.
+fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
+    if fam == "turing" || fam == "ada" {
+        let turing = fam == "turing";
+        let (fam_label, status_base, status_gpc_addr, pes_base) = if turing {
+            (
+                "Turing",
+                TURING_STATUS_OPT_TPC_GPC0,
+                TURING_STATUS_OPT_GPC,
+                None,
+            )
+        } else {
+            (
+                "Ada",
+                GR_PLAN_STATUS_BASE,
+                AMPADA_STATUS_OPT_GPC,
+                Some(GR_PLAN_PES_BASE),
+            )
+        };
+        let (cols, status_gpc, mask_known, active_mask, full) =
+            dense_gr_plan_cols(rd, status_gpc_addr);
+        let active = cols.len();
+        println!("--- gr_plan (PGRAPH planning plane per active GPC, {fam_label} dense 0x8000 stride; read-only) ---");
+        println!("  note: word = base + 0x8000*unit; {fam_label} GR per-GPC windows are dense over the active GPCs");
+        println!("  (GR_GPC_WINDOW index; observed AD107/TU106: 0x512608=GPC2, 0x522608=unit4 floorswept). Columns");
         println!(
-            "  ref: STATUS vector matches the standard RTX 3070 (2484) binning map - byte-identical on two independent samples (#169 aston89, #54 GWASDW123); 1 TPC cut (GPC4.TPC0) -> 23 active = the 46-SM SKU (STATUS[5:4] sentinel ignored)"
+            "  are dense units mapped to physical GPCs via STATUS_OPT_GPC(0x{:08x})={}{}.",
+            status_gpc_addr,
+            hx32(status_gpc),
+            if mask_known {
+                format!(" active_mask=0x{active_mask:x} active={active}/{full}")
+            } else {
+                " [unreadable; assuming full die]".to_string()
+            }
         );
+        println!("  note: the 0x50xxxx offsets come from the 621 gsp_ga10x GR register-capture HAL loop");
+        println!("  (~0x6126xx; trace-only reads, not a fuse/planning consistency check); STATUS_TPC read per");
+        println!(
+            "  physical GPC at 0x{:08x}+4*g{}.",
+            status_base,
+            if pes_base.is_some() {
+                ", PES at 0x00820dbc+4*g"
+            } else {
+                ""
+            }
+        );
+        if cols.is_empty() {
+            println!("  note: STATUS_OPT_GPC active_mask=0 - no active GPC window to dump");
+            return;
+        }
+        let mut gate_any = false;
+        for &(slot, gpc) in &cols {
+            let s = GR_PLAN_TURING_STRIDE * slot as u32;
+            let units = rd(GR_PLAN_UNITS_OFF + s);
+            let gate = rd(GR_PLAN_GATE_OFF + s);
+            let status_addr = status_base + 4 * gpc as u32;
+            let status = rd(status_addr);
+            if gate != 0 && gate != 0xFFFF_FFFF && badf_bucket(gate).is_none() {
+                gate_any = true;
+            }
+            let tpc = if units == 0xFFFF_FFFF || badf_bucket(units).is_some() {
+                "??".to_string()
+            } else {
+                format!("{}", units & 0x1f)
+            };
+            if let Some(pb) = pes_base {
+                let pes_addr = pb + 4 * gpc as u32;
+                let pes = rd(pes_addr);
+                println!(
+                    "  slot{slot}(GPC{gpc}): UNITS 0x{:08x}={} tpc={tpc}  STATUS_TPC 0x{:08x}={}  PES 0x{:08x}={}  gate 0x{:08x}={}",
+                    GR_PLAN_UNITS_OFF + s,
+                    hx32(units),
+                    status_addr,
+                    hx32(status),
+                    pes_addr,
+                    hx32(pes),
+                    GR_PLAN_GATE_OFF + s,
+                    hx32(gate)
+                );
+            } else {
+                println!(
+                    "  slot{slot}(GPC{gpc}): UNITS 0x{:08x}={} tpc={tpc}  STATUS_TPC 0x{:08x}={}  gate 0x{:08x}={}",
+                    GR_PLAN_UNITS_OFF + s,
+                    hx32(units),
+                    status_addr,
+                    hx32(status),
+                    GR_PLAN_GATE_OFF + s,
+                    hx32(gate)
+                );
+            }
+        }
+        println!(
+            "  plan words, main path (row = offset, cols = dense unit0..{}; 8 hex nibbles; badf/0xffffffff red in color mode):",
+            active - 1
+        );
+        print_gr_plan_matrix(rd, GR_PLAN_MAIN, GR_PLAN_TURING_STRIDE, active);
+        if gate_any {
+            println!("  plan words, branch-taken path (gate 0x500420+0x8000*unit nonzero on some unit):");
+            print_gr_plan_matrix(rd, GR_PLAN_COND, GR_PLAN_TURING_STRIDE, active);
+        } else {
+            println!("  note: gate(0x500420+0x8000*unit)=0 on all units - RM takes the main path, conditional cluster not dumped");
+        }
+        return;
+    }
+    let status_base = GR_PLAN_STATUS_BASE;
+    println!("--- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; legacy Ampere layout; read-only) ---");
+    println!("  note: word = base + 0x10000*slot (8 slots); the 0x50xxxx/0x820c38/0x820dbc reads are the");
+    println!("  621 gsp_ga10x register-capture HAL footprint (trace-only, not a consistency check).");
+    let mut gate_any = false;
+    for slot in 0..GR_PLAN_SLOTS {
+        let s = GR_PLAN_SLOT_STRIDE * slot as u32;
+        let units = rd(GR_PLAN_UNITS_OFF + s);
+        let gate = rd(GR_PLAN_GATE_OFF + s);
+        let status = rd(status_base + 4 * slot as u32);
+        if gate != 0 && gate != 0xFFFF_FFFF && badf_bucket(gate).is_none() {
+            gate_any = true;
+        }
+        let tpc = if units == 0xFFFF_FFFF || badf_bucket(units).is_some() {
+            "??".to_string()
+        } else {
+            format!("{}", units & 0x1f)
+        };
+        let pes = rd(GR_PLAN_PES_BASE + 4 * slot as u32);
+        println!(
+            "  slot{slot}: UNITS 0x{:08x}={} tpc={tpc}  STATUS_TPC 0x{:08x}={}  PES 0x{:08x}={}  gate 0x{:08x}={}",
+            GR_PLAN_UNITS_OFF + s,
+            hx32(units),
+            status_base + 4 * slot as u32,
+            hx32(status),
+            GR_PLAN_PES_BASE + 4 * slot as u32,
+            hx32(pes),
+            GR_PLAN_GATE_OFF + s,
+            hx32(gate)
+        );
+    }
+    println!("  plan words, main path (row = offset, cols = slot0..slot7; 8 hex nibbles; badf/0xffffffff red in color mode):");
+    print_gr_plan_matrix(rd, GR_PLAN_MAIN, GR_PLAN_SLOT_STRIDE, GR_PLAN_SLOTS);
+    if gate_any {
+        println!("  plan words, branch-taken path (gate 0x500420+0x10000*slot nonzero on some slot):");
+        print_gr_plan_matrix(rd, GR_PLAN_COND, GR_PLAN_SLOT_STRIDE, GR_PLAN_SLOTS);
+    } else {
+        println!("  note: gate(0x500420+0x10000*slot)=0 on all slots - RM takes the main path, conditional cluster not dumped");
     }
 }
 
@@ -7446,6 +7812,14 @@ fn print_ampada_pipeline_check(
     println!("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---");
     let scan = read_tpc_scan(rd);
     print_tpc_scan(&scan, true);
+    if scan.known.map(|d| d.name) == Some("GA104")
+        && scan.status.len() == 6
+        && scan.status[..] == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30]
+    {
+        println!(
+            "  ref: STATUS vector matches the standard RTX 3070 (2484) binning map - byte-identical on two independent samples (#169 aston89, #54 GWASDW123); 1 TPC cut (GPC4.TPC0) -> 23 active = the 46-SM SKU (STATUS[5:4] sentinel ignored)"
+        );
+    }
     let active_sms = scan.matrix.active_sms;
     let expected_ok = expected_sms.map_or(true, |e| active_sms == e);
     let scan_ok = scan.matrix.bad_gpcs == 0 && expected_ok;
@@ -7471,8 +7845,10 @@ fn print_ampada_pipeline_check(
         );
     }
     println!(
-        "  experimentability: {} OFF candidate(s), {} DEF protected, {} TPC in GPC-disabled rows, {} DEF/CP-unmapped",
+        "  experimentability: {} OFF candidate(s) [{} fuse/OFF yellow, {} RECONF orange], {} DEF protected, {} TPC in GPC-disabled rows, {} DEF/CP-unmapped",
         scan.matrix.disable_off_tpcs,
+        scan.matrix.fuse_off_tpcs,
+        scan.matrix.reconf_off_tpcs,
         scan.matrix.defect_tpcs,
         scan.matrix.gpc_disabled_tpcs,
         scan.matrix.unknown_prot_tpcs
@@ -7716,7 +8092,12 @@ struct TpcMatrix {
     active_tpcs: u32,
     active_sms: u32,
     bad_gpcs: usize,
+    /// Total non-defect, non-GPC-disabled, protection-mapped OFF TPCs.
     disable_off_tpcs: u32,
+    /// Subset of `disable_off_tpcs`: yellow fuse/OPT/CTRL (or unknown) disable.
+    fuse_off_tpcs: u32,
+    /// Subset of `disable_off_tpcs`: orange RECONF cut (`RECONF & ~OVR`).
+    reconf_off_tpcs: u32,
     defect_tpcs: u32,
     gpc_disabled_tpcs: u32,
     unknown_prot_tpcs: u32,
@@ -7747,6 +8128,32 @@ fn build_tpc_matrix_named(
     disable_cp: &[u32],
     gpc_disable_mask: u32,
 ) -> TpcMatrix {
+    build_tpc_matrix_with_planes(
+        name,
+        widths,
+        status,
+        defective,
+        disable_cp,
+        gpc_disable_mask,
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+}
+
+fn build_tpc_matrix_with_planes(
+    name: &str,
+    widths: &[u8],
+    status: &[u32],
+    defective: &[u32],
+    disable_cp: &[u32],
+    gpc_disable_mask: u32,
+    opt: &[u32],
+    ctrl: &[u32],
+    reconf: &[u32],
+    ovr: &[u32],
+) -> TpcMatrix {
     let unreadable = |v: u32| v == u32::MAX || badf_bucket(v).is_some();
     let max_width = widths.iter().copied().max().unwrap_or(0) as u32;
     let mut lines = Vec::new();
@@ -7760,6 +8167,8 @@ fn build_tpc_matrix_named(
     let mut active_tpcs = 0u32;
     let mut bad_gpcs = 0usize;
     let mut disable_off_tpcs = 0u32;
+    let mut fuse_off_tpcs = 0u32;
+    let mut reconf_off_tpcs = 0u32;
     let mut defect_tpcs = 0u32;
     let mut gpc_disabled_tpcs = 0u32;
     let mut unknown_prot_tpcs = 0u32;
@@ -7793,6 +8202,41 @@ fn build_tpc_matrix_named(
             }
         };
         let protected = (def | cp) & wmask;
+        let opt_v = opt
+            .get(gpc)
+            .copied()
+            .filter(|&v| !unreadable(v))
+            .unwrap_or(0)
+            & wmask;
+        let ctrl_v = ctrl
+            .get(gpc)
+            .copied()
+            .filter(|&v| !unreadable(v))
+            .unwrap_or(0)
+            & wmask;
+        // Trust a RECONF row only when it is readable and has no bits above
+        // this GPC's TPC width. AD103 slot 6 (0x8207a0) reads 0x00010301 as a
+        // tail/other-register value and must not turn OFF cells orange.
+        let rec_v = if reconf.is_empty() {
+            0
+        } else {
+            match reconf.get(gpc).copied() {
+                Some(v) if !unreadable(v) && (v & !wmask) == 0 => v,
+                _ => 0,
+            }
+        };
+        // OVR masks RECONF in STATUS = OPT | (RECONF & ~OVR) | CTRL. If the
+        // OVR word is unreadable, conservatively suppress RECONF attribution.
+        let ovr_v = if ovr.is_empty() {
+            0
+        } else {
+            match ovr.get(gpc).copied() {
+                Some(v) if !unreadable(v) => v & wmask,
+                _ => wmask,
+            }
+        };
+        let rec_eff = rec_v & !ovr_v;
+        let fuse_eff = opt_v | ctrl_v;
         let mut row = format!("  GPC{gpc:<2} ");
         let mut active = 0u32;
         let mut row_unknown_off = false;
@@ -7806,13 +8250,19 @@ fn build_tpc_matrix_named(
                 format!("[{}]", green(" ON"))
             } else if protected & bit != 0 {
                 defect_tpcs += 1;
-                format!("[{}]", red("DEF"))
+                tpc_def_cell((rec_eff & bit) != 0)
             } else if gpc_off {
                 gpc_disabled_tpcs += 1;
                 format!("[{}]", yellow("OFF"))
             } else if prot_known {
                 disable_off_tpcs += 1;
-                format!("[{}]", yellow("OFF"))
+                if (rec_eff & bit) != 0 && (fuse_eff & bit) == 0 {
+                    reconf_off_tpcs += 1;
+                    format!("[{}]", orange("REC"))
+                } else {
+                    fuse_off_tpcs += 1;
+                    format!("[{}]", yellow("OFF"))
+                }
             } else {
                 unknown_prot_tpcs += 1;
                 row_unknown_off = true;
@@ -7849,7 +8299,7 @@ fn build_tpc_matrix_named(
         layout_desc(widths)
     ));
     let mut cuts = format!(
-        "  cuts: {disable_off_tpcs} active-disable OFF, {defect_tpcs} protected defect DEF"
+        "  cuts: {fuse_off_tpcs} fuse/OFF (yellow), {reconf_off_tpcs} RECONF (orange), {defect_tpcs} protected defect DEF"
     );
     if gpc_disabled_tpcs > 0 {
         cuts.push_str(&format!(", {gpc_disabled_tpcs} TPC in GPC-disabled rows"));
@@ -7861,9 +8311,10 @@ fn build_tpc_matrix_named(
     }
     lines.push(cuts);
     lines.push(format!(
-        "  cells: [{}]=active TPC, [{}]=active/SKU/OPT+CTRL disable (yellow), [{}]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red), [{}]=unreadable badf status (red)",
+        "  cells: [{}]=active TPC, [{}]=fuse/OPT/CTRL disable (yellow), [{}]=RECONF cut (orange), [{}]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red; orange brackets if RECONF also active), [{}]=unreadable badf status (red)",
         green(" ON"),
         yellow("OFF"),
+        orange("REC"),
         red("DEF"),
         red("?? ")
     ));
@@ -7903,6 +8354,8 @@ fn build_tpc_matrix_named(
         active_sms: active_tpcs * 2,
         bad_gpcs,
         disable_off_tpcs,
+        fuse_off_tpcs,
+        reconf_off_tpcs,
         defect_tpcs,
         gpc_disabled_tpcs,
         unknown_prot_tpcs,
@@ -9600,7 +10053,12 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         }
     }
     if fam == "ampere" || fam == "ada" {
-        dump_tpc(rd);
+        // The per-GPC TPC matrix is printed once by the default one-shot
+        // pipeline check (print_ampada_pipeline_check); printing it here as
+        // well duplicated it right before gr_plan on 4060.
+        dump_gr_plan(rd, fam);
+    } else if fam == "turing" {
+        dump_gr_plan(rd, fam);
     }
     println!("--- pcie/gen2 probe (field round 3 union: cmp50hx patch04 + cmpunlocker 0007 + bar1 + L2) ---");
     for (name, off) in PCIE_LINK_ROWS
@@ -11114,6 +11572,293 @@ fn fuse_rir_read(
     Ok(out)
 }
 
+// ---- timed OVR race mode (issue #237, AD10x TPC RECONF unlock) ----
+//
+// STATUS_OPT_TPC_GPC = OPT_DISABLE | (RECONF & ~OVR) | CTRL on Ada.  The
+// 3-phase sandwich leaves OVR=1 for OBJGRMGR (so the driver caches the
+// expanded topology), drops OVR=0 while AHESASC runs (SEC2 HS binary 0x0f
+// returns 0x9F when the readout overlay disagrees with stock topology), and
+// restores OVR=1 before OBJGR loads FECS/GPCCS.  The write itself is only
+// possible because the loader left RECONFIG_PLM (0x8200d8) open.
+const OVR_GPC_MAX: usize = 12;
+const OVR_GPC_BASE: u32 = 0x0082_0A40; // GPC_OVR[g]
+const OVR_RECONF_BASE: u32 = 0x0082_0788; // OPT_TPC_GPC_RECONFIG[g]
+const OVR_OPT_DISABLE_BASE: u32 = 0x0082_0760; // OPT_TPC_GPC_DISABLE[g]
+const OVR_CTRL_BASE: u32 = 0x0082_0838; // CTRL_OPT_TPC_GPC[g]
+const OVR_STATUS_BASE: u32 = 0x0082_0C38; // STATUS_OPT_TPC_GPC[g]
+const OVR_RECONFIG_PLM: u32 = 0x0082_00D8;
+const OVR_WPR_ALLOW_READ: u32 = 0x001F_A814;
+const OVR_WPR_ALLOW_WRITE: u32 = 0x001F_A818;
+const OVR_WPR1_LO: u32 = 0x001F_A824;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GpcOvrRegs {
+    gpc: usize,
+    reconf: u32,
+    ctrl: u32,
+    ovr: u32,
+    status: u32,
+    opt: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OvrPlan {
+    gpc: usize,
+    reconf: u32,
+    ovr_orig: u32,
+    opt: u32,
+    ctrl: u32,
+    status_orig: u32,
+    mask: u32,
+    drop_ovr: u32,
+    target_ovr: u32,
+    status_drop: u32,
+    status_target: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OvrRaceTiming {
+    /// Delays are measured from trigger spawn start.
+    Blind { drop_ms: u64, restore_ms: u64 },
+    /// Drop is measured from the detected T_gsp marker; restore from WPR1 lock.
+    Sync { drop_after_tgsp_ms: u64, restore_after_lock_ms: u64 },
+}
+
+#[derive(Clone, Debug)]
+struct OvrRaceCfg {
+    timing: OvrRaceTiming,
+    sync_wpr: bool,
+    gpc: Option<usize>,
+    mask: Option<u32>,
+    sync_offset: u32,
+    sync_value: u32,
+    sync_lock_mask: u32,
+    sync_timeout_ms: u64,
+    trigger_cmd: Option<String>,
+}
+
+fn ovr_word_readable(v: u32) -> bool {
+    v != 0xFFFF_FFFF && (v & 0xFFFF_0000) != 0xBADF_0000
+}
+
+fn ovr_status_word(opt: u32, reconf: u32, ovr: u32, ctrl: u32) -> u32 {
+    opt | (reconf & !ovr) | ctrl
+}
+
+fn read_gpc_ovr_regs(rd: &dyn Fn(u32) -> u32, gpc: usize) -> GpcOvrRegs {
+    let d = 4 * gpc as u32;
+    GpcOvrRegs {
+        gpc,
+        reconf: rd(OVR_RECONF_BASE + d),
+        ctrl: rd(OVR_CTRL_BASE + d),
+        ovr: rd(OVR_GPC_BASE + d),
+        status: rd(OVR_STATUS_BASE + d),
+        opt: rd(OVR_OPT_DISABLE_BASE + d),
+    }
+}
+
+fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan, String> {
+    if r.gpc >= OVR_GPC_MAX {
+        return Err(format!("GPC{} is outside the {OVR_GPC_MAX}-slot scan", r.gpc));
+    }
+    for (name, v) in [
+        ("RECONF", r.reconf),
+        ("CTRL", r.ctrl),
+        ("OVR", r.ovr),
+        ("STATUS", r.status),
+        ("OPT_DISABLE", r.opt),
+    ] {
+        if !ovr_word_readable(v) {
+            return Err(format!("GPC{} {name}={v:#010x} is unreadable (badf/all-ones)", r.gpc));
+        }
+    }
+    if r.reconf & !0x3F != 0 {
+        return Err(format!(
+            "GPC{} RECONF={:#010x} has bits outside the 6-TPC mask - this slot is not a plain Ada RECONF row",
+            r.gpc, r.reconf
+        ));
+    }
+    if r.ovr & r.reconf != 0 {
+        return Err(format!(
+            "GPC{} OVR={:#x} already overrides RECONF={:#x} bits; restart/clear OVR before a fresh race",
+            r.gpc, r.ovr, r.reconf
+        ));
+    }
+    let mask = match mask_override {
+        Some(m) => {
+            if m == 0 {
+                return Err(format!("GPC{} --ovr-mask must be nonzero", r.gpc));
+            }
+            if m & !r.reconf != 0 {
+                return Err(format!(
+                    "GPC{} --ovr-mask {m:#x} is not a subset of RECONF {:#x}",
+                    r.gpc, r.reconf
+                ));
+            }
+            m
+        }
+        None => r.reconf,
+    };
+    if mask == 0 {
+        return Err(format!(
+            "GPC{} has no RECONF-disabled TPC bits (RECONF=0); nothing to enable via OVR",
+            r.gpc
+        ));
+    }
+    // Compare only the bits being toggled: non-full GPCs can carry sentinel
+    // bits above their physical TPC width (AD103 GPC3 reads STATUS=0x30 with
+    // OPT/RECONF/CTRL=0 - see reading-notes 6o).
+    let expected_orig = ovr_status_word(r.opt, r.reconf, r.ovr, r.ctrl);
+    if (r.status & mask) != (expected_orig & mask) {
+        return Err(format!(
+            "GPC{} stock STATUS&{:#x}={:#010x} != (OPT|(RECONF&~OVR)|CTRL)&{:#x}={:#010x} (STATUS={:#010x} OPT={:#x} RECONF={:#x} OVR={:#x} CTRL={:#x}); refusing to assume the OVR layer layout for these bits",
+            r.gpc, mask, r.status & mask, mask, expected_orig & mask,
+            r.status, r.opt, r.reconf, r.ovr, r.ctrl
+        ));
+    }
+    let drop_ovr = r.ovr & !mask;
+    let target_ovr = r.ovr | mask;
+    let status_drop = ovr_status_word(r.opt, r.reconf, drop_ovr, r.ctrl);
+    let status_target = ovr_status_word(r.opt, r.reconf, target_ovr, r.ctrl);
+    Ok(OvrPlan {
+        gpc: r.gpc,
+        reconf: r.reconf,
+        ovr_orig: r.ovr,
+        opt: r.opt,
+        ctrl: r.ctrl,
+        status_orig: r.status,
+        mask,
+        drop_ovr,
+        target_ovr,
+        status_drop,
+        status_target,
+    })
+}
+
+/// Pick the target GPC. With no explicit --gpc, accept a GPC only when it is
+/// a plain stock RECONF cut: readable regs, <=6-bit RECONF nonzero, STATUS
+/// matching the documented formula, and no OVR override already set. This
+/// rejects the AD103 GPC6 slot (0x8207a0 reads 0x00010301 on a 7-GPC die) and
+/// any protection-unmapped slots.
+fn select_ovr_plan(
+    regs: &[GpcOvrRegs],
+    requested: Option<usize>,
+    mask_override: Option<u32>,
+) -> Result<OvrPlan, String> {
+    if let Some(g) = requested {
+        let r = regs
+            .iter()
+            .find(|r| r.gpc == g)
+            .ok_or_else(|| format!("GPC{g} not present in scan (0..{})", OVR_GPC_MAX - 1))?;
+        return build_ovr_plan(r, mask_override);
+    }
+    let mut candidates: Vec<&GpcOvrRegs> = Vec::new();
+    for r in regs {
+        if build_ovr_plan(r, mask_override).is_ok() {
+            candidates.push(r);
+        }
+    }
+    match candidates.len() {
+        0 => Err(
+            "no GPC with a plain stock RECONF cut found (need readable RECONF/OVR/STATUS matching the formula); pass --gpc if you know the target slot"
+                .to_string(),
+        ),
+        1 => build_ovr_plan(candidates[0], mask_override),
+        _ => Err(format!(
+            "multiple GPCs have a RECONF cut ({}) - pass --gpc N to choose one",
+            candidates
+                .iter()
+                .map(|r| format!("GPC{}", r.gpc))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn resolve_ovr_race_timing(
+    sync_wpr: bool,
+    drop_ms: Option<u64>,
+    restore_ms: Option<u64>,
+    hold_ms: Option<u64>,
+) -> Result<OvrRaceTiming, &'static str> {
+    if sync_wpr {
+        if hold_ms.is_some() {
+            return Err("--hold-ms is blind-mode only; with --sync-wpr use --restore-ms (delay after WPR1 lock)");
+        }
+        Ok(OvrRaceTiming::Sync {
+            drop_after_tgsp_ms: drop_ms.unwrap_or(340),
+            restore_after_lock_ms: restore_ms.unwrap_or(1),
+        })
+    } else {
+        let d = drop_ms.ok_or(
+            "blind --ovr-race requires --drop-ms D and --restore-ms R (or --hold-ms H), or use --sync-wpr for automatic T_gsp/WPR1-lock timing",
+        )?;
+        let r = match (restore_ms, hold_ms) {
+            (Some(_), Some(_)) => {
+                return Err("--restore-ms and --hold-ms are mutually exclusive");
+            }
+            (Some(r), None) => r,
+            (None, Some(h)) => {
+                if h == 0 {
+                    return Err("--hold-ms must be greater than 0");
+                }
+                d.checked_add(h)
+                    .ok_or("--drop-ms + --hold-ms overflows")?
+            }
+            (None, None) => {
+                return Err(
+                    "blind --ovr-race requires --restore-ms R (absolute from trigger) or --hold-ms H",
+                );
+            }
+        };
+        if r <= d {
+            return Err("blind --ovr-race requires restore later than drop");
+        }
+        Ok(OvrRaceTiming::Blind {
+            drop_ms: d,
+            restore_ms: r,
+        })
+    }
+}
+
+fn validate_ovr_race_flags(
+    ovr_race: bool,
+    tuning_given: bool,
+    has_conflict: bool,
+    sync_wpr: bool,
+    drop_ms: Option<u64>,
+    restore_ms: Option<u64>,
+    hold_ms: Option<u64>,
+) -> Result<Option<OvrRaceTiming>, &'static str> {
+    if !ovr_race {
+        if tuning_given {
+            return Err("--gpc/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/--trigger-cmd require --ovr-race");
+        }
+        return Ok(None);
+    }
+    if has_conflict {
+        return Err("--ovr-race is a standalone timed write mode: only --select, --timing, --gpc/--ovr-mask, timing flags and --trigger-cmd may accompany it");
+    }
+    resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms).map(Some)
+}
+
+fn parse_dec_or_hex_u64(s: &str) -> Option<u64> {
+    let t = s.trim();
+    if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u64::from_str_radix(h, 16).ok()
+    } else {
+        t.parse::<u64>().ok()
+    }
+}
+
+fn parse_hex_u32(s: &str) -> Option<u32> {
+    let t = s
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X");
+    u32::from_str_radix(t, 16).ok()
+}
+
 fn validate_prom_bit_flags(
     prom_bit: bool,
     reapply: bool,
@@ -11164,9 +11909,135 @@ fn validate_cmp40hx_gen3_flags(
     Ok(())
 }
 
+/// `--raw-io` is the timing-sensitive fast path: it skips the full diagnostic
+/// dump and pipeline poll and executes only the requested raw BAR0
+/// writes/reads. It is standalone except for --select and --timing.
+fn validate_raw_io_flags(
+    raw_io: bool,
+    has_pokes: bool,
+    has_reads: bool,
+    reapply: bool,
+    cmp40hx_gen3: bool,
+    prom_bit: bool,
+    fuserows: bool,
+    bar1_scan: bool,
+    bar1_scan_write: bool,
+    fuse_window: bool,
+    fuse_json: bool,
+    safeboot: bool,
+    dry: bool,
+    inv_only: bool,
+) -> Result<(), &'static str> {
+    if !raw_io {
+        return Ok(());
+    }
+    if !has_pokes && !has_reads {
+        return Err("--raw-io requires at least one --target-offset/--value or --read-offset");
+    }
+    if reapply
+        || cmp40hx_gen3
+        || prom_bit
+        || fuserows
+        || bar1_scan
+        || bar1_scan_write
+        || fuse_window
+        || fuse_json
+        || safeboot
+        || dry
+        || inv_only
+    {
+        return Err("--raw-io is standalone: only --select and --timing may accompany it (no --reapply/--prom-bit/--fuserows/--bar1-*/--fuse-*/--safeboot-*/--dry-run/--inventory/--cmp40hx-gen3)");
+    }
+    Ok(())
+}
+
+/// `--raw-watch` is the read-only timeline probe for the raw fast path:
+/// map BAR0 once, poll the requested --read-offset words and print changes
+/// with elapsed timestamps. Standalone except for --select/--timing.
+fn validate_raw_watch_flags(
+    raw_watch: bool,
+    raw_io: bool,
+    has_reads: bool,
+    has_pokes: bool,
+    reapply: bool,
+    cmp40hx_gen3: bool,
+    prom_bit: bool,
+    fuserows: bool,
+    bar1_scan: bool,
+    bar1_scan_write: bool,
+    fuse_window: bool,
+    fuse_json: bool,
+    safeboot: bool,
+    dry: bool,
+    inv_only: bool,
+) -> Result<(), &'static str> {
+    if !raw_watch {
+        return Ok(());
+    }
+    if raw_io {
+        return Err("--raw-watch cannot be combined with --raw-io");
+    }
+    if !has_reads {
+        return Err("--raw-watch requires at least one --read-offset");
+    }
+    if has_pokes
+        || reapply
+        || cmp40hx_gen3
+        || prom_bit
+        || fuserows
+        || bar1_scan
+        || bar1_scan_write
+        || fuse_window
+        || fuse_json
+        || safeboot
+        || dry
+        || inv_only
+    {
+        return Err("--raw-watch is read-only standalone: only --read-offset, --select and --timing may accompany it");
+    }
+    Ok(())
+}
+
+/// Fast capability gate shared by the full probe and the raw-io fast path:
+/// deploying the driver needs SC_MANAGER_CREATE_SERVICE access, and this is
+/// the very call deploy_driver() makes. A borrowing PMXDRV-class device needs
+/// no SCM access.
+fn require_admin_or_borrowed() -> Result<(), i32> {
+    if PmxDrv::try_open().is_some() {
+        return Ok(());
+    }
+    let mgr = unsafe { win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE) };
+    if mgr.is_null() {
+        eprintln!(
+            "OpenSCManager failed (admin required): win32 {} - re-run from an elevated prompt",
+            last_err()
+        );
+        return Err(2);
+    }
+    unsafe {
+        win::CloseServiceHandle(mgr);
+    }
+    Ok(())
+}
+
 fn run() -> i32 {
     let mut reapply = false;
     let mut cmp40hx_gen3 = false;
+    let mut raw_io = false;
+    let mut raw_watch_ms: Option<u64> = None;
+    let mut ovr_race = false;
+    let mut ovr_tuning_given = false;
+    let mut ovr_gpc: Option<usize> = None;
+    let mut ovr_mask: Option<u32> = None;
+    let mut ovr_drop_ms: Option<u64> = None;
+    let mut ovr_restore_ms: Option<u64> = None;
+    let mut ovr_hold_ms: Option<u64> = None;
+    let mut ovr_sync_wpr = false;
+    let mut ovr_sync_offset: Option<u32> = None;
+    let mut ovr_sync_value: Option<u32> = None;
+    let mut ovr_sync_lock_mask: Option<u32> = None;
+    let mut ovr_sync_timeout_ms: Option<u64> = None;
+    let mut ovr_trigger_cmd: Option<String> = None;
     let mut prom_bit = false;
     let mut bar1_scan = false;
     let mut bar1_scan_write_flag = false;
@@ -11194,6 +12065,173 @@ fn run() -> i32 {
         match a.as_str() {
             "--reapply" => reapply = true,
             "--cmp40hx-gen3" => cmp40hx_gen3 = true,
+            "--raw-io" => raw_io = true,
+            "--raw-watch" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--raw-watch requires a duration in milliseconds, e.g. --raw-watch 5000");
+                    std::process::exit(2);
+                });
+                match v.parse::<u64>() {
+                    Ok(ms) if (1..=60000).contains(&ms) => raw_watch_ms = Some(ms),
+                    _ => {
+                        eprintln!("bad --raw-watch {v:?}; need milliseconds 1..=60000");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            other if other.starts_with("--raw-watch=") => {
+                let v = &other["--raw-watch=".len()..];
+                match v.parse::<u64>() {
+                    Ok(ms) if (1..=60000).contains(&ms) => raw_watch_ms = Some(ms),
+                    _ => {
+                        eprintln!("bad --raw-watch {v:?}; need milliseconds 1..=60000");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--ovr-race" => ovr_race = true,
+            "--gpc" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--gpc requires a GPC index (e.g. --gpc 1)");
+                    std::process::exit(2);
+                });
+                match parse_dec_or_hex_u64(&v) {
+                    Some(n) if n < OVR_GPC_MAX as u64 => ovr_gpc = Some(n as usize),
+                    _ => {
+                        eprintln!("bad --gpc {v:?}; need 0..={}", OVR_GPC_MAX - 1);
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--ovr-mask" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--ovr-mask requires a hex TPC mask (e.g. --ovr-mask 0x1)");
+                    std::process::exit(2);
+                });
+                match parse_hex_u32(&v) {
+                    Some(m) => ovr_mask = Some(m),
+                    None => {
+                        eprintln!("bad --ovr-mask {v:?}; need a 32-bit hex value");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--drop-ms" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--drop-ms requires milliseconds (0..=60000)");
+                    std::process::exit(2);
+                });
+                match v.parse::<u64>() {
+                    Ok(ms) if ms <= 60000 => ovr_drop_ms = Some(ms),
+                    _ => {
+                        eprintln!("bad --drop-ms {v:?}; need milliseconds 0..=60000");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--restore-ms" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--restore-ms requires milliseconds (0..=60000)");
+                    std::process::exit(2);
+                });
+                match v.parse::<u64>() {
+                    Ok(ms) if ms <= 60000 => ovr_restore_ms = Some(ms),
+                    _ => {
+                        eprintln!("bad --restore-ms {v:?}; need milliseconds 0..=60000");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--hold-ms" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--hold-ms requires milliseconds (1..=60000)");
+                    std::process::exit(2);
+                });
+                match v.parse::<u64>() {
+                    Ok(ms) if (1..=60000).contains(&ms) => ovr_hold_ms = Some(ms),
+                    _ => {
+                        eprintln!("bad --hold-ms {v:?}; need milliseconds 1..=60000");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--sync-wpr" => {
+                ovr_tuning_given = true;
+                ovr_sync_wpr = true;
+            }
+            "--sync-offset" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--sync-offset requires a hex BAR0 offset (e.g. 0x1fa814)");
+                    std::process::exit(2);
+                });
+                match parse_hex_u32(&v) {
+                    Some(o) if o < 0x0100_0000 => ovr_sync_offset = Some(o),
+                    _ => {
+                        eprintln!("bad --sync-offset {v:?}; need a BAR0-relative hex offset inside the 16 MiB aperture");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--sync-value" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--sync-value requires a hex 32-bit value (e.g. 0x08000800)");
+                    std::process::exit(2);
+                });
+                match parse_hex_u32(&v) {
+                    Some(val) => ovr_sync_value = Some(val),
+                    None => {
+                        eprintln!("bad --sync-value {v:?}; need a 32-bit hex value");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--sync-lock-mask" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--sync-lock-mask requires a hex mask (e.g. 0x80)");
+                    std::process::exit(2);
+                });
+                match parse_hex_u32(&v) {
+                    Some(m) if m != 0 => ovr_sync_lock_mask = Some(m),
+                    _ => {
+                        eprintln!("bad --sync-lock-mask {v:?}; need a nonzero 32-bit hex mask");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--sync-timeout-ms" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--sync-timeout-ms requires milliseconds (100..=60000)");
+                    std::process::exit(2);
+                });
+                match v.parse::<u64>() {
+                    Ok(ms) if (100..=60000).contains(&ms) => ovr_sync_timeout_ms = Some(ms),
+                    _ => {
+                        eprintln!("bad --sync-timeout-ms {v:?}; need milliseconds 100..=60000");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--trigger-cmd" => {
+                ovr_tuning_given = true;
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--trigger-cmd requires a shell command");
+                    std::process::exit(2);
+                });
+                if v.trim().is_empty() {
+                    eprintln!("--trigger-cmd must not be empty");
+                    std::process::exit(2);
+                }
+                ovr_trigger_cmd = Some(v);
+            }
             "--pipeline-check" => {
                 eprintln!("--pipeline-check was removed: the one-shot pipeline check is now part of the default ssdiag output (no flag needed; the old =N target assertion is gone)");
                 return 2;
@@ -11338,6 +12376,9 @@ fn run() -> i32 {
 USAGE:
   ssdiag [--reapply] [--prom-bit] [--target-offset A --value V ...] [--select <substr>]
          [--safeboot-arm|--safeboot-disarm]
+  ssdiag --raw-io [--read-offset A] [--target-offset A --value V ...] [--select <substr>]
+  ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N] [--select <substr>]
+  ssdiag --ovr-race --sync-wpr [--drop-ms 340] [--restore-ms 1] [--gpc N] [--select <substr>]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
   ssdiag --cmp40hx-gen3 [--select <substr>]
 
@@ -11378,6 +12419,55 @@ OPTIONS:
                    also accepted (inclusive, 32-bit word step, cap 512, e.g. 0x8e110-0x8e140).
                    Same transport/risks class as --target-offset minus the write (reads at
                    parked/gated offsets return badf poison, never hangs)
+  --raw-io         TIMING-SENSITIVE FAST PATH: standalone with --target-offset/--value and/or
+                   --read-offset (plus --select/--timing). Skips inventory, platform gates,
+                   the full register dump and the one-shot pipeline poll; maps the transport/
+                   BAR0 once and executes only the requested raw writes/reads with buffered
+                   output. Every write keeps its own read-back; PMC_BOOT_0 is checked once
+                   before entering the sequence (no blind writes). Not combinable with
+                   --reapply/--prom-bit/--fuserows/--bar1-*/--fuse-*/--safeboot-*/--dry-run/
+                   --inventory/--cmp40hx-gen3
+  --raw-watch <ms> READ-ONLY timeline probe (standalone with --read-offset and optional
+                   --select/--timing): maps BAR0 once and polls the requested offsets,
+                   printing every value change with an elapsed-ms timestamp for the given
+                   duration. No writes; used to observe restart-device / driver-init timelines
+                   without the full diagnostic dump
+  --ovr-race       TIMED WRITE MODE (Ada AD10x, issue #237): 3-phase GPC_OVR sandwich around
+                   a driver probe. Phase 1 sets OVR=RECONF&~OVR (read-back verified) so
+                   OBJGRMGR/OBJGR caches the expanded TPC topology; Phase 2 drops OVR=0 so
+                   signed SEC2 AHESASC sees stock topology; Phase 3 restores OVR=target before
+                   OBJGR loads FECS/GPCCS. Requires the loader to have left RECONFIG_PLM
+                   (0x8200d8) OPEN. Writes are read-back verified; PMC_BOOT_0/STATUS checked
+                   at every phase. Blind mode: --drop-ms D --restore-ms R (both absolute delays
+                   from trigger spawn) or --hold-ms H. Automatic timing: --sync-wpr polls
+                   WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE (0x1fa818, default offset)
+                   for the T_gsp marker 0x08000800 (also accepts the observed WPR2-nibble
+                   variant 0x08000f00; the pre-T_gsp 0x08000e00 transient is rejected), drops
+                   OVR at T_gsp+--drop-ms (default 340ms), then restores at WPR1 lock (sync
+                   bits still set + lock bit 0x80; 0x08000880 or 0x08000f80) +--restore-ms
+                   (default 1ms). Standalone (only --select/--timing tuning flags); raises
+                   process/thread priority for the race
+  --gpc <N>        with --ovr-race: target GPC index 0..=11; default auto-picks the single
+                   GPC whose stock RECONF cut matches STATUS=OPT|(RECONF&~OVR)|CTRL
+  --ovr-mask <hex> with --ovr-race: TPC bits to toggle (subset of that GPC's RECONF);
+                   default = RECONF
+  --drop-ms <ms>   with --ovr-race: blind = delay from trigger spawn to OVR=0 write;
+                   --sync-wpr = delay after T_gsp (default 340ms in sync mode)
+  --restore-ms <ms> with --ovr-race: blind = absolute delay from trigger spawn to OVR=target
+                   restore (must be > --drop-ms); --sync-wpr = delay after WPR1 lock (default 1ms)
+  --hold-ms <ms>   blind only: hold OVR=0 for <ms> after the drop (restore at D+H)
+  --sync-wpr       use WPR_ALLOW_READ/WRITE transitions as automatic probe timing anchors
+                   (polls 0x1fa814 and 0x1fa818 when --sync-offset is the default) instead
+                   of blind fixed delays
+  --sync-offset <hex> default 0x1fa814 (WPR_ALLOW_READ); the adjacent 0x1fa818
+                   (WPR_ALLOW_WRITE) is also polled at the default offset
+  --sync-value <hex>  default 0x08000800 (T_gsp marker; also matches observed WPR2-nibble
+                   variant 0x08000f00 at the default; custom values are exact)
+  --sync-lock-mask <hex> default 0x80 (WPR1 lock bit added on top of --sync-value bits:
+                   0x08000880 or 0x08000f80 observed, 0x08000080/0x08000e00 rejected)
+  --sync-timeout-ms <ms> default 15000 (T_gsp/lock timeout from trigger spawn)
+  --trigger-cmd <cmd> override the default Windows pnputil /restart-device <instance>
+                   trigger with a cmd.exe /C command (e.g. a batch file)
   --bar1-scan      READ-ONLY: measure the real usable BAR1 - config control 0xBC0 (hardware
                    aperture) vs the 0xff-saturation boundary of the decoded region (16 dwords
                    read at 15 offsets from 256 MiB to 31 GiB through mapped BAR1 windows).
@@ -11541,6 +12631,79 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         return 2;
     }
 
+    if let Err(msg) = validate_raw_io_flags(
+        raw_io,
+        !pokes.is_empty(),
+        !read_offsets.is_empty(),
+        reapply,
+        cmp40hx_gen3,
+        prom_bit,
+        fuserows.is_some(),
+        bar1_scan,
+        bar1_scan_write_flag,
+        fuse_window,
+        fuse_json.is_some(),
+        sb_arm || sb_disarm,
+        dry,
+        inv_only,
+    ) {
+        eprintln!("{msg}");
+        return 2;
+    }
+
+    if let Err(msg) = validate_raw_watch_flags(
+        raw_watch_ms.is_some(),
+        raw_io,
+        !read_offsets.is_empty(),
+        !pokes.is_empty(),
+        reapply,
+        cmp40hx_gen3,
+        prom_bit,
+        fuserows.is_some(),
+        bar1_scan,
+        bar1_scan_write_flag,
+        fuse_window,
+        fuse_json.is_some(),
+        sb_arm || sb_disarm,
+        dry,
+        inv_only,
+    ) {
+        eprintln!("{msg}");
+        return 2;
+    }
+
+    let ovr_has_conflict = !pokes.is_empty()
+        || !read_offsets.is_empty()
+        || reapply
+        || cmp40hx_gen3
+        || prom_bit
+        || fuserows.is_some()
+        || bar1_scan
+        || bar1_scan_write_flag
+        || fuse_window
+        || fuse_json.is_some()
+        || sb_arm
+        || sb_disarm
+        || dry
+        || inv_only
+        || raw_io
+        || raw_watch_ms.is_some();
+    let ovr_timing = match validate_ovr_race_flags(
+        ovr_race,
+        ovr_tuning_given,
+        ovr_has_conflict,
+        ovr_sync_wpr,
+        ovr_drop_ms,
+        ovr_restore_ms,
+        ovr_hold_ms,
+    ) {
+        Ok(t) => t,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
+
     // CMP 40HX OS-side Gen3 activation is a standalone user-mode path:
     // PnP identity gate + RMPcieLinkSpeed registry policy + RM speed request
     // through the loaded nvlddmkm.sys. It never maps BAR0, never loads
@@ -11612,6 +12775,31 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         }
     }
 
+    if let Some(timing) = ovr_timing {
+        let cfg = OvrRaceCfg {
+            timing,
+            sync_wpr: ovr_sync_wpr,
+            gpc: ovr_gpc,
+            mask: ovr_mask,
+            sync_offset: ovr_sync_offset.unwrap_or(OVR_WPR_ALLOW_READ),
+            sync_value: ovr_sync_value.unwrap_or(0x0800_0800),
+            sync_lock_mask: ovr_sync_lock_mask.unwrap_or(0x80),
+            sync_timeout_ms: ovr_sync_timeout_ms.unwrap_or(15000),
+            trigger_cmd: ovr_trigger_cmd,
+        };
+        return run_ovr_race_fast(gpus, &cfg, select.is_some());
+    }
+
+    if raw_io {
+        // Timing-sensitive callers must not pay the full diagnostic dump and
+        // pipeline poll before every raw access. This path maps once and
+        // executes only the requested writes/reads.
+        return run_raw_io_fast(gpus, &pokes, &read_offsets, select.is_some());
+    }
+    if let Some(ms) = raw_watch_ms {
+        return run_raw_watch_fast(gpus, &read_offsets, ms);
+    }
+
     let inv = inventory_header(&gpus, &skipped);
     stage("inventory");
     if inv_only {
@@ -11627,17 +12815,9 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     // here predicts that failure exactly (same token, same access mask).
     // The borrow path (a PMXDRV-class driver already running) needs no SCM
     // access and stays open to a non-elevated run; --dry-run loads nothing.
-    if !dry && PmxDrv::try_open().is_none() {
-        let mgr = unsafe { win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE) };
-        if mgr.is_null() {
-            eprintln!(
-                "OpenSCManager failed (admin required): win32 {} - re-run from an elevated prompt",
-                last_err()
-            );
-            return 2;
-        }
-        unsafe {
-            win::CloseServiceHandle(mgr);
+    if !dry {
+        if let Err(code) = require_admin_or_borrowed() {
+            return code;
         }
     }
 
@@ -11926,65 +13106,14 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                 }
             }
         }
-        if !pokes.is_empty() {
-            // 0.8.9: arbitrary in-vivo writes through the same pmxdrv
-            // transport the diagnostics use - lands regardless of the
-            // NVIDIA driver's state (the #286 bench: Code 43 + basic
-            // display, gate open, SS/PLM editable). Read-back is the only
-            // success criterion (constitution #1); a mismatch means the
-            // write was dropped (PLM filter) or masked, never that it
-            // "probably worked".
-            println!(
-                "{}: {} write(s), executed in order - a wrong offset can hang the box (recovery = hard reset; unlock state survives reboots, rail-off clears)",
-                yellow("poke"),
-                pokes.len()
-            );
-            for &(off, val) in &pokes {
-                if !bar0_alive(&rd, boot0) {
-                    println!(
-                        "poke {off:#x} <- {val:#x} REFUSED: BAR0 unmapped/teardown (PMC_BOOT_0={})",
-                        hx32(rd(0))
-                    );
-                    rc = 1;
-                    break;
-                }
-                wr(off, val);
-                if !bar0_alive(&rd, boot0) {
-                    println!(
-                        "poke {off:#x} <- {val:#x} readback INVALID: BAR0 unmapped/teardown after write (PMC_BOOT_0={})",
-                        hx32(rd(0))
-                    );
-                    rc = 1;
-                    break;
-                }
-                let rb = rd(off);
-                let ok = rb == val;
-                println!(
-                    "poke {:#x} <- {:#x} -> readback {}",
-                    off,
-                    val,
-                    if ok { green("OK") } else { red(&format!("MISMATCH {rb:#x} (dropped or masked - PLM filter?)")) }
-                );
-                if !ok {
-                    rc = 1;
-                }
+        if !pokes.is_empty() || !read_offsets.is_empty() {
+            let (op_rc, lines) =
+                execute_raw_actions(&rd, &wr, boot0, &pokes, &read_offsets, true);
+            for line in lines {
+                println!("{line}");
             }
-        }
-        if !read_offsets.is_empty() {
-            println!("read: {} offset(s), read-only", read_offsets.len());
-            for &off in &read_offsets {
-                let alive = bar0_alive(&rd, boot0);
-                let v = rd(off);
-                if !alive {
-                    println!(
-                        "read {off:#x} = {} [BAR0 UNMAPPED/TEARDOWN: PMC_BOOT_0={} - fill, not silicon state]",
-                        hx32(v),
-                        hx32(rd(0))
-                    );
-                    rc = 1;
-                } else {
-                    println!("read {:#x} = {}", off, hx32(v));
-                }
+            if op_rc != 0 {
+                rc = 1;
             }
         }
         // Per-card fuse capture outputs, filled by --fuserows and shared with
@@ -12936,6 +14065,1104 @@ where
     dropped
 }
 
+/// Execute the explicitly requested raw BAR0 operations (in argument order
+/// for writes, then reads), collecting output so a timing-sensitive caller
+/// can run the sequence without console I/O in the middle. `guard_alive`
+/// keeps the historical per-operation PMC_BOOT_0 check for the full probe;
+/// the raw fast path verifies PMC_BOOT_0 once before entering and lets the
+/// per-write read-back catch a vanished window.
+fn execute_raw_actions(
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    boot0: u32,
+    pokes: &[(u32, u32)],
+    read_offsets: &[u32],
+    guard_alive: bool,
+) -> (i32, Vec<String>) {
+    let mut rc = 0;
+    let mut lines: Vec<String> = Vec::new();
+    if !pokes.is_empty() {
+        // 0.8.9: arbitrary in-vivo writes through the same pmxdrv transport
+        // the diagnostics use - lands regardless of the NVIDIA driver's state
+        // (the #286 bench: Code 43 + basic display, gate open, SS/PLM
+        // editable). Read-back is the only success criterion (constitution
+        // #1); a mismatch means the write was dropped (PLM filter) or masked,
+        // never that it "probably worked".
+        lines.push(format!(
+            "{}: {} write(s), executed in order - a wrong offset can hang the box (recovery = hard reset; unlock state survives reboots, rail-off clears)",
+            yellow("poke"),
+            pokes.len()
+        ));
+        for &(off, val) in pokes {
+            if guard_alive && !bar0_alive(rd, boot0) {
+                lines.push(format!(
+                    "poke {off:#x} <- {val:#x} REFUSED: BAR0 unmapped/teardown (PMC_BOOT_0={})",
+                    hx32(rd(0))
+                ));
+                rc = 1;
+                break;
+            }
+            wr(off, val);
+            if guard_alive && !bar0_alive(rd, boot0) {
+                lines.push(format!(
+                    "poke {off:#x} <- {val:#x} readback INVALID: BAR0 unmapped/teardown after write (PMC_BOOT_0={})",
+                    hx32(rd(0))
+                ));
+                rc = 1;
+                break;
+            }
+            let rb = rd(off);
+            let ok = rb == val;
+            lines.push(format!(
+                "poke {:#x} <- {:#x} -> readback {}",
+                off,
+                val,
+                if ok {
+                    green("OK")
+                } else {
+                    red(&format!("MISMATCH {rb:#x} (dropped or masked - PLM filter?)"))
+                }
+            ));
+            if !ok {
+                rc = 1;
+            }
+        }
+    }
+    if !read_offsets.is_empty() {
+        lines.push(format!("read: {} offset(s), read-only", read_offsets.len()));
+        for &off in read_offsets {
+            if guard_alive {
+                let alive = bar0_alive(rd, boot0);
+                let v = rd(off);
+                if !alive {
+                    lines.push(format!(
+                        "read {off:#x} = {} [BAR0 UNMAPPED/TEARDOWN: PMC_BOOT_0={} - fill, not silicon state]",
+                        hx32(v),
+                        hx32(rd(0))
+                    ));
+                    rc = 1;
+                } else {
+                    lines.push(format!("read {:#x} = {}", off, hx32(v)));
+                }
+            } else {
+                let v = rd(off);
+                lines.push(format!("read {:#x} = {}", off, hx32(v)));
+            }
+        }
+    }
+    (rc, lines)
+}
+
+/// Read-only raw timeline probe (`--raw-watch`): map BAR0 once and poll the
+/// requested --read-offset words, printing every value change with an elapsed
+/// millisecond timestamp. Used to observe driver-restart timelines without the
+/// full diagnostic dump; performs no writes.
+fn run_raw_watch_fast(mut gpus: Vec<Gpu>, read_offsets: &[u32], duration_ms: u64) -> i32 {
+    use std::io::Write;
+    if let Err(code) = require_admin_or_borrowed() {
+        return code;
+    }
+    let drv = match ensure_driver() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let dropped = recover_bar0_and_gate(&mut gpus, |g| {
+        bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
+        for id in &dropped {
+            eprintln!("  {id}: no BAR0-class range after config-space recovery");
+        }
+        return 2;
+    }
+    let mut rc = 0;
+    for g in gpus.iter_mut() {
+        let Some((bar0, win, boot0)) = walk_candidates(drv.as_ref(), g) else {
+            eprintln!("raw-watch: {}: no candidate range decoded as an NVIDIA PMC - skipped", g.id);
+            rc = 1;
+            continue;
+        };
+        if boot0 == 0xFFFF_FFFF || boot0 == 0 {
+            eprintln!(
+                "raw-watch: {}: BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled); no poll",
+                g.id,
+                if boot0 == 0 { "all zeros" } else { "all ones" }
+            );
+            rc = 1;
+            continue;
+        }
+        let rd = |off: u32| win.read32(off);
+        if !bar0_alive(&rd, boot0) {
+            eprintln!(
+                "raw-watch: {}: BAR0 identity changed (PMC_BOOT_0={}, expected {}) - skipped",
+                g.id,
+                hx32(rd(0)),
+                hx32(boot0)
+            );
+            rc = 1;
+            continue;
+        }
+        println!(
+            "raw-watch: {} BAR0={} PMC_BOOT_0={} duration={}ms offsets={}",
+            g.id,
+            hxaddr(bar0),
+            hx32(boot0),
+            duration_ms,
+            read_offsets.len()
+        );
+        let mut prev: Vec<u32> = read_offsets.iter().map(|&off| rd(off)).collect();
+        for (off, &v) in read_offsets.iter().zip(prev.iter()) {
+            println!("[+0.000ms] read 0x{off:08x} = {}", hx32(v));
+        }
+        let _ = std::io::stdout().flush();
+        let start = std::time::Instant::now();
+        let deadline = std::time::Duration::from_millis(duration_ms);
+        while start.elapsed() < deadline {
+            for (i, &off) in read_offsets.iter().enumerate() {
+                let v = rd(off);
+                if v != prev[i] {
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                    println!(
+                        "[+{elapsed:.3}ms] read 0x{off:08x} = {} (was {})",
+                        hx32(v),
+                        hx32(prev[i])
+                    );
+                    let _ = std::io::stdout().flush();
+                    prev[i] = v;
+                }
+            }
+            std::hint::spin_loop();
+        }
+        println!("raw-watch: done ({} ms)", duration_ms);
+    }
+    rc
+}
+
+/// Timing-sensitive raw fast path (`--raw-io`): skip inventory, platform
+/// gates, the full register dump and the one-shot pipeline poll; ensure the
+/// transport, recover/map BAR0 and execute only the requested raw writes and
+/// reads. Output is buffered across the action sequence so console I/O cannot
+/// skew the timing between operations. Every write still gets its own
+/// read-back, and the BAR0 identity is checked once at entry.
+fn run_raw_io_fast(
+    mut gpus: Vec<Gpu>,
+    pokes: &[(u32, u32)],
+    read_offsets: &[u32],
+    select_given: bool,
+) -> i32 {
+    if let Err(code) = require_admin_or_borrowed() {
+        return code;
+    }
+    let drv = match ensure_driver() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let dropped = recover_bar0_and_gate(&mut gpus, |g| {
+        bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
+        for id in &dropped {
+            eprintln!("  {id}: no BAR0-class range after config-space recovery");
+        }
+        return 2;
+    }
+    if !pokes.is_empty() && gpus.len() > 1 && !select_given {
+        eprintln!(
+            "REFUSED: {} NVIDIA GPUs discovered and no --select given - write modes would hit every card; pass --select <substr>",
+            gpus.len()
+        );
+        return 2;
+    }
+    let mut rc = 0;
+    for g in gpus.iter_mut() {
+        let Some((bar0, win, boot0)) = walk_candidates(drv.as_ref(), g) else {
+            eprintln!("raw-io: {}: no candidate range decoded as an NVIDIA PMC - skipped", g.id);
+            rc = 1;
+            continue;
+        };
+        if boot0 == 0xFFFF_FFFF || boot0 == 0 {
+            eprintln!(
+                "raw-io: {}: BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled); no blind write",
+                g.id,
+                if boot0 == 0 { "all zeros" } else { "all ones" }
+            );
+            rc = 1;
+            continue;
+        }
+        let rd = |off: u32| win.read32(off);
+        let wr = |off: u32, v: u32| win.write32(off, v);
+        if !bar0_alive(&rd, boot0) {
+            eprintln!(
+                "raw-io: {}: PMC_BOOT_0 now reads {} (expected {}) - BAR0 unmapped/teardown, skipping",
+                g.id,
+                hx32(rd(0)),
+                hx32(boot0)
+            );
+            rc = 1;
+            continue;
+        }
+        println!(
+            "raw-io: {} BAR0={} PMC_BOOT_0={}",
+            g.id,
+            hxaddr(bar0),
+            hx32(boot0)
+        );
+        let (op_rc, lines) = execute_raw_actions(&rd, &wr, boot0, pokes, read_offsets, false);
+        for line in lines {
+            println!("{line}");
+        }
+        if op_rc != 0 {
+            rc = 1;
+        }
+    }
+    rc
+}
+
+const HIGH_PRIORITY_CLASS: u32 = 0x0000_0080;
+const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+const THREAD_PRIORITY_HIGHEST: i32 = 2;
+
+/// Raise the polling/write thread for the sub-second OVR race. Windows'
+/// default client quantum can preempt a normal-priority user thread for
+/// several milliseconds; HIGH_PRIORITY_CLASS + TIME_CRITICAL keeps the
+/// busy-poll loop scheduled contiguously. This does not change kernel/PnP
+/// worker priority, so the timing margins still matter.
+fn raise_race_priority() -> String {
+    unsafe {
+        let p = win::SetPriorityClass(win::GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        let p_msg = if p != 0 {
+            "process=HIGH_PRIORITY_CLASS".to_string()
+        } else {
+            format!("process=HIGH failed(win32 {})", last_err())
+        };
+        let t = win::SetThreadPriority(win::GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        if t != 0 {
+            format!("{p_msg} thread=TIME_CRITICAL")
+        } else {
+            let e = last_err();
+            if win::SetThreadPriority(win::GetCurrentThread(), THREAD_PRIORITY_HIGHEST) != 0 {
+                format!("{p_msg} thread=HIGHEST (TIME_CRITICAL failed {e})")
+            } else {
+                format!("{p_msg} thread=priority failed({e})")
+            }
+        }
+    }
+}
+
+fn pnp_devnode_status_by_id(id: &str) -> Option<(u32, u32)> {
+    let mut idw = wide(id);
+    let mut devinst = 0u32;
+    let cr = unsafe { cm::CM_Locate_DevNodeW(&mut devinst, idw.as_mut_ptr(), 0) };
+    if cr != cm::CR_SUCCESS {
+        return None;
+    }
+    let mut status = 0u32;
+    let mut problem = 0u32;
+    let cr = unsafe { cm::CM_Get_DevNode_Status(&mut status, &mut problem, devinst, 0) };
+    if cr == cm::CR_SUCCESS {
+        Some((status, problem))
+    } else {
+        None
+    }
+}
+
+struct OvrTimeline {
+    t0: std::time::Instant,
+    sync_offset: u32,
+    last_sync: u32,
+    // Default sync polls the adjacent WPR_ALLOW_WRITE register too: on
+    // Windows Turing legacy the READ register reports 0x08000f00 at T_gsp
+    // while WRITE reports 0x08000800, and lock is 0xf80 / 0x880.
+    sync2_offset: Option<u32>,
+    last_sync2: Option<u32>,
+    wpr1_lo: u32,
+    next_poll: std::time::Instant,
+    events: Vec<String>,
+}
+
+impl OvrTimeline {
+    fn new(
+        t0: std::time::Instant,
+        sync_offset: u32,
+        sync_start: u32,
+        sync2: Option<(u32, u32)>,
+        wpr1_start: u32,
+    ) -> Self {
+        let (sync2_offset, last_sync2) = match sync2 {
+            Some((off, val)) => (Some(off), Some(val)),
+            None => (None, None),
+        };
+        Self {
+            t0,
+            sync_offset,
+            last_sync: sync_start,
+            sync2_offset,
+            last_sync2,
+            wpr1_lo: wpr1_start,
+            next_poll: t0,
+            events: Vec::new(),
+        }
+    }
+
+    fn rel(&self, at: std::time::Instant) -> String {
+        let ms = at.saturating_duration_since(self.t0).as_secs_f64() * 1000.0;
+        format!("[+{ms:.3}ms]")
+    }
+
+    fn note(&mut self, at: std::time::Instant, msg: String) {
+        let rel = self.rel(at);
+        self.events.push(format!("{rel} {msg}"));
+    }
+
+    fn poll(&mut self, rd: &dyn Fn(u32) -> u32, now: std::time::Instant) {
+        if now < self.next_poll {
+            return;
+        }
+        self.next_poll = now + std::time::Duration::from_micros(500);
+        let v = rd(self.sync_offset);
+        if v != self.last_sync {
+            let old = self.last_sync;
+            self.last_sync = v;
+            let msg = format!(
+                "WPR sync reg({:#x}) {:#010x} -> {:#010x}",
+                self.sync_offset, old, v
+            );
+            self.note(now, msg);
+        }
+        if let Some(off2) = self.sync2_offset {
+            let v2 = rd(off2);
+            if Some(v2) != self.last_sync2 {
+                let old = self.last_sync2.unwrap_or(0);
+                self.last_sync2 = Some(v2);
+                let msg = format!(
+                    "WPR_ALLOW_WRITE({off2:#x}) {old:#010x} -> {v2:#010x}"
+                );
+                self.note(now, msg);
+            }
+        }
+        let lo = rd(OVR_WPR1_LO);
+        if lo != self.wpr1_lo {
+            let old = self.wpr1_lo;
+            self.wpr1_lo = lo;
+            let msg = format!("WPR1_LO({OVR_WPR1_LO:#x}) {old:#010x} -> {lo:#010x}");
+            self.note(now, msg);
+        }
+    }
+
+    fn wait_until(
+        &mut self,
+        rd: &dyn Fn(u32) -> u32,
+        deadline: std::time::Instant,
+    ) {
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            self.poll(rd, now);
+            std::hint::spin_loop();
+        }
+        self.poll(rd, std::time::Instant::now());
+    }
+
+    fn wait_for_tgsp(
+        &mut self,
+        rd: &dyn Fn(u32) -> u32,
+        deadline: std::time::Instant,
+        target: u32,
+        start: u32,
+        start2: Option<u32>,
+    ) -> Option<std::time::Instant> {
+        let start_match = ovr_tgsp_seen(start, target);
+        let mut saw_nonmatch = !start_match;
+        let start2_match = start2.map_or(false, |v| ovr_tgsp_seen(v, target));
+        let mut saw_nonmatch2 = start2.map_or(true, |_| !start2_match);
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                self.poll(rd, now);
+                return None;
+            }
+            self.poll(rd, now);
+            let m1 = ovr_tgsp_seen(self.last_sync, target);
+            if m1 && (!start_match || saw_nonmatch) {
+                return Some(now);
+            }
+            if !m1 {
+                saw_nonmatch = true;
+            }
+            if let Some(v2) = self.last_sync2 {
+                let m2 = ovr_tgsp_seen(v2, target);
+                if m2 && (!start2_match || saw_nonmatch2) {
+                    return Some(now);
+                }
+                if !m2 {
+                    saw_nonmatch2 = true;
+                }
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    fn lock_seen(&self, sync_value: u32, lock_mask: u32) -> bool {
+        ovr_lock_seen(self.last_sync, sync_value, lock_mask)
+            || self
+                .last_sync2
+                .map_or(false, |v| ovr_lock_seen(v, sync_value, lock_mask))
+    }
+
+    fn wait_for_lock(
+        &mut self,
+        rd: &dyn Fn(u32) -> u32,
+        deadline: std::time::Instant,
+        sync_value: u32,
+        lock_mask: u32,
+    ) -> Option<std::time::Instant> {
+        loop {
+            let now = std::time::Instant::now();
+            self.poll(rd, now);
+            if self.lock_seen(sync_value, lock_mask) {
+                return Some(now);
+            }
+            if now >= deadline {
+                return None;
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
+
+/// T_gsp marker match. Exact --sync-value always matches; the default
+/// 0x08000800 also accepts the WPR2 secure-nibble variants observed on
+/// Windows: Turing legacy READ reports 0x08000f00 while WRITE reports
+/// 0x08000800 (Ada Linux READ reports 0x08000800 directly). The pre-T_gsp
+/// Ada transient 0x08000e00 has nibble 0xe and is deliberately NOT matched.
+fn ovr_tgsp_seen(v: u32, target: u32) -> bool {
+    if v == target {
+        return true;
+    }
+    target == 0x0800_0800
+        && ovr_word_readable(v)
+        && (v & 0x80) == 0
+        && ((v & 0x0F00) == 0x0800 || (v & 0x0F00) == 0x0F00)
+}
+
+/// WPR1-lock match: all bits of sync_value must still be present and the
+/// lock_mask bit(s) must be set. This accepts 0x08000880 and the Turing READ
+/// variant 0x08000f80 while rejecting 0x08000080 and 0x08000e00.
+fn ovr_lock_seen(v: u32, sync_value: u32, lock_mask: u32) -> bool {
+    let need = sync_value | lock_mask;
+    ovr_word_readable(v) && (v & need) == need
+}
+
+fn ovr_write_verified(
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    boot0: u32,
+    ovr_addr: u32,
+    status_addr: u32,
+    status_mask: u32,
+    value: u32,
+    expected_status: u32,
+) -> Result<(u32, u32), String> {
+    if !bar0_alive(rd, boot0) {
+        return Err(format!(
+            "BAR0 unmapped/teardown before write (PMC_BOOT_0={})",
+            hx32(rd(0))
+        ));
+    }
+    wr(ovr_addr, value);
+    let ovr_rb = rd(ovr_addr);
+    let status_rb = rd(status_addr);
+    if ovr_rb != value {
+        return Err(format!(
+            "OVR write {value:#010x} readback {ovr_rb:#010x} MISMATCH (PLM filter? RECONFIG_PLM closed?)"
+        ));
+    }
+    if (status_rb & status_mask) != (expected_status & status_mask) {
+        return Err(format!(
+            "STATUS after OVR={value:#010x} readback {status_rb:#010x}, expected&{:#x}={:#010x}",
+            status_mask,
+            expected_status & status_mask
+        ));
+    }
+    Ok((ovr_rb, status_rb))
+}
+
+fn restore_original_ovr(
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    boot0: u32,
+    ovr_addr: u32,
+    orig: u32,
+) -> String {
+    if !bar0_alive(rd, boot0) {
+        return format!(
+            "cleanup: BAR0 unmapped/teardown (PMC_BOOT_0={}) - OVR not restored",
+            hx32(rd(0))
+        );
+    }
+    wr(ovr_addr, orig);
+    let rb = rd(ovr_addr);
+    if rb == orig {
+        format!("cleanup: OVR restored to {orig:#010x} (readback {rb:#010x})")
+    } else {
+        format!("cleanup: OVR restore MISMATCH wrote {orig:#010x}, readback {rb:#010x}")
+    }
+}
+
+fn spawn_ovr_trigger(
+    instance: &str,
+    custom: Option<&str>,
+) -> Result<(std::process::Child, String), String> {
+    use std::process::{Command, Stdio};
+    let mut cmd;
+    let desc;
+    if let Some(c) = custom {
+        cmd = Command::new("cmd.exe");
+        cmd.args(["/C", c]);
+        desc = format!("cmd /C {c}");
+    } else {
+        let root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let pnputil = root.join("System32").join("pnputil.exe");
+        cmd = Command::new(&pnputil);
+        cmd.args(["/restart-device", instance]);
+        desc = format!("pnputil /restart-device {instance}");
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = cmd.spawn().map_err(|e| format!("spawn {desc}: {e}"))?;
+    Ok((child, desc))
+}
+
+fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -> i32 {
+    use std::io::Write;
+    if let Err(code) = require_admin_or_borrowed() {
+        return code;
+    }
+    let drv = match ensure_driver() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let dropped = recover_bar0_and_gate(&mut gpus, |g| {
+        bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
+        for id in &dropped {
+            eprintln!("  {id}: no BAR0-class range after config-space recovery");
+        }
+        return 2;
+    }
+    if gpus.len() > 1 {
+        if !select_given {
+            eprintln!(
+                "REFUSED: {} NVIDIA GPUs discovered and no --select given - --ovr-race is a write mode",
+                gpus.len()
+            );
+        } else {
+            eprintln!(
+                "REFUSED: --ovr-race needs exactly one card but {} matched --select - narrow it",
+                gpus.len()
+            );
+        }
+        return 2;
+    }
+    let g = &mut gpus[0];
+    let Some((bar0, win, boot0)) = walk_candidates(drv.as_ref(), g) else {
+        eprintln!("ovr-race: {}: no candidate range decoded as an NVIDIA PMC", g.id);
+        return 1;
+    };
+    if boot0 == 0xFFFF_FFFF || boot0 == 0 {
+        eprintln!(
+            "ovr-race: {}: BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled); no blind write",
+            g.id,
+            if boot0 == 0 { "all zeros" } else { "all ones" }
+        );
+        return 1;
+    }
+    let rd = |off: u32| win.read32(off);
+    let wr = |off: u32, v: u32| win.write32(off, v);
+    if !bar0_alive(&rd, boot0) {
+        eprintln!(
+            "ovr-race: {}: PMC_BOOT_0 now reads {} (expected {}) - BAR0 unmapped/teardown",
+            g.id,
+            hx32(rd(0)),
+            hx32(boot0)
+        );
+        return 1;
+    }
+    let fam = family_of(boot0).map(|f| f.0).unwrap_or("unknown");
+    if fam != "ada" {
+        eprintln!(
+            "ovr-race: {}: family={} supported only on Ada AD10x (STATUS_OPT_TPC_GPC = OPT | (RECONF & ~OVR) | CTRL layout)",
+            g.id, fam
+        );
+        return 2;
+    }
+
+    let plm = rd(OVR_RECONFIG_PLM);
+    let regs: Vec<GpcOvrRegs> = (0..OVR_GPC_MAX)
+        .map(|gpc| read_gpc_ovr_regs(&rd, gpc))
+        .collect();
+    println!(
+        "ovr-race: {} BAR0={} PMC_BOOT_0={} family={} RECONFIG_PLM({:#010x})={} ({})",
+        g.id,
+        hxaddr(bar0),
+        hx32(boot0),
+        fam,
+        OVR_RECONFIG_PLM,
+        hx32(plm),
+        decode_plm(plm)
+    );
+    println!(
+        "  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [0x820760/0x820788/0x820838/0x820a40/0x820c38 +4g]"
+    );
+    for r in &regs {
+        println!(
+            "  GPC{:>2}  {:>10} {:>10} {:>10} {:>10} {:>10}",
+            r.gpc,
+            format_args!("{:#010x}", r.opt),
+            format_args!("{:#010x}", r.reconf),
+            format_args!("{:#010x}", r.ctrl),
+            format_args!("{:#010x}", r.ovr),
+            format_args!("{:#010x}", r.status),
+        );
+    }
+    if plm != 0xFFFF_FFFF {
+        println!(
+            "  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 first or Phase 1 read-back will refuse"
+        );
+    }
+    let plan = match select_ovr_plan(&regs, cfg.gpc, cfg.mask) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("ovr-race REFUSED: {e}");
+            return 1;
+        }
+    };
+    let ovr_addr = OVR_GPC_BASE + 4 * plan.gpc as u32;
+    let status_addr = OVR_STATUS_BASE + 4 * plan.gpc as u32;
+    println!(
+        "  plan: GPC{} mask={:#x} OVR {} -> drop {} / target {} | STATUS {} -> drop {} / target {}",
+        plan.gpc,
+        plan.mask,
+        format_args!("{:#x}", plan.ovr_orig),
+        format_args!("{:#x}", plan.drop_ovr),
+        format_args!("{:#x}", plan.target_ovr),
+        format_args!("{:#x}", plan.status_orig),
+        format_args!("{:#x}", plan.status_drop),
+        format_args!("{:#x}", plan.status_target),
+    );
+
+    // Phase 1: arm OVR=target before the driver probe so OBJGRMGR/OBJGR
+    // caches the expanded topology.
+    if !bar0_alive(&rd, boot0) {
+        eprintln!("ovr-race: BAR0 identity changed before Phase 1");
+        return 1;
+    }
+    wr(ovr_addr, plan.target_ovr);
+    let p1_ovr = rd(ovr_addr);
+    let p1_status = rd(status_addr);
+    let p1_ok = p1_ovr == plan.target_ovr
+        && (p1_status & plan.mask) == (plan.status_target & plan.mask);
+    println!(
+        "  PHASE 1 arm: GPC{} OVR <- {:#x} readback={} STATUS={} -> {}",
+        plan.gpc,
+        plan.target_ovr,
+        hx32(p1_ovr),
+        hx32(p1_status),
+        if p1_ok { green("OK") } else { red("MISMATCH") }
+    );
+    if !p1_ok {
+        if p1_ovr != plan.ovr_orig {
+            let msg = restore_original_ovr(&rd, &wr, boot0, ovr_addr, plan.ovr_orig);
+            println!("  {msg}");
+        }
+        eprintln!(
+            "ovr-race REFUSED: Phase 1 read-back failed (PLM filter/RECONFIG_PLM closed or unexpected STATUS); trigger not started"
+        );
+        return 1;
+    }
+
+    let prio = raise_race_priority();
+    let timing_desc = match cfg.timing {
+        OvrRaceTiming::Blind { drop_ms, restore_ms } => format!(
+            "BLIND trigger-anchored drop=+{drop_ms}ms restore=+{restore_ms}ms"
+        ),
+        OvrRaceTiming::Sync {
+            drop_after_tgsp_ms,
+            restore_after_lock_ms,
+        } => format!(
+            "WPR-SYNC T_gsp+{drop_after_tgsp_ms}ms -> drop, WPR1-lock+{restore_after_lock_ms}ms -> restore (offset {:#x}, value {:#x}, lock_mask {:#x}, timeout {}ms)",
+            cfg.sync_offset, cfg.sync_value, cfg.sync_lock_mask, cfg.sync_timeout_ms
+        ),
+    };
+    println!("  timing: {timing_desc}");
+    if cfg.sync_wpr {
+        println!(
+            "  priority: {prio} (Windows quantum/preemption can still interrupt user-mode polling)"
+        );
+    } else {
+        println!("  priority: {prio}");
+    }
+    println!(
+        "  trigger: {}",
+        cfg.trigger_cmd
+            .as_deref()
+            .map(|c| format!("cmd /C {c}"))
+            .unwrap_or_else(|| format!("pnputil /restart-device {}", g.id))
+    );
+    let _ = std::io::stdout().flush();
+
+    // Baseline WPR state is captured immediately before spawning so the
+    // timeline logs the restart's actual register transitions.
+    let sync_start = rd(cfg.sync_offset);
+    let sync2 = if cfg.sync_offset == OVR_WPR_ALLOW_READ {
+        Some((OVR_WPR_ALLOW_WRITE, rd(OVR_WPR_ALLOW_WRITE)))
+    } else {
+        None
+    };
+    let sync2_start = sync2.map(|(_, v)| v);
+    let wpr1_start = rd(OVR_WPR1_LO);
+    let (mut child, trig_desc) = match spawn_ovr_trigger(&g.id, cfg.trigger_cmd.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = restore_original_ovr(&rd, &wr, boot0, ovr_addr, plan.ovr_orig);
+            eprintln!("ovr-race: trigger failed: {e}; {msg}");
+            return 1;
+        }
+    };
+    let t0 = std::time::Instant::now();
+    let mut tl = OvrTimeline::new(t0, cfg.sync_offset, sync_start, sync2, wpr1_start);
+    tl.note(t0, format!("trigger spawned: {trig_desc}"));
+    let baseline = match sync2 {
+        Some((off2, v2)) => format!(
+            "WPR baseline: READ({:#x})={:#010x} WRITE({off2:#x})={v2:#010x} WPR1_LO={:#010x}",
+            cfg.sync_offset, sync_start, wpr1_start
+        ),
+        None => format!(
+            "WPR baseline: sync({:#x})={:#010x} WPR1_LO={:#010x}",
+            cfg.sync_offset, sync_start, wpr1_start
+        ),
+    };
+    tl.note(t0, baseline);
+
+    let mut failure: Option<String> = None;
+    let mut timing_ok = false;
+    let mut drop_done = false;
+    let mut armed = false;
+
+    match cfg.timing {
+        OvrRaceTiming::Blind { drop_ms, restore_ms } => {
+            let drop_at = t0 + std::time::Duration::from_millis(drop_ms);
+            tl.wait_until(&rd, drop_at);
+            let now = std::time::Instant::now();
+            if !tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
+                match ovr_write_verified(
+                    &rd,
+                    &wr,
+                    boot0,
+                    ovr_addr,
+                    status_addr,
+                    plan.mask,
+                    plan.drop_ovr,
+                    plan.status_drop,
+                ) {
+                    Ok((rb, st)) => {
+                        drop_done = true;
+                        tl.note(
+                            now,
+                            format!(
+                                "PHASE 2 drop: OVR <- {:#x} readback={} STATUS={} OK",
+                                plan.drop_ovr,
+                                hx32(rb),
+                                hx32(st)
+                            ),
+                        );
+                    }
+                    Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
+                }
+            } else {
+                tl.note(
+                    now,
+                    format!(
+                        "PHASE 2 WARN: WPR1 lock bits already set at blind drop time (sync_read={:#010x}); still firing",
+                        tl.last_sync
+                    ),
+                );
+                match ovr_write_verified(
+                    &rd,
+                    &wr,
+                    boot0,
+                    ovr_addr,
+                    status_addr,
+                    plan.mask,
+                    plan.drop_ovr,
+                    plan.status_drop,
+                ) {
+                    Ok((rb, st)) => {
+                        drop_done = true;
+                        tl.note(
+                            now,
+                            format!(
+                                "PHASE 2 drop: OVR <- {:#x} readback={} STATUS={} OK",
+                                plan.drop_ovr,
+                                hx32(rb),
+                                hx32(st)
+                            ),
+                        );
+                    }
+                    Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
+                }
+            }
+            if failure.is_none() {
+                let restore_at = t0 + std::time::Duration::from_millis(restore_ms);
+                tl.wait_until(&rd, restore_at);
+                let now = std::time::Instant::now();
+                match ovr_write_verified(
+                    &rd,
+                    &wr,
+                    boot0,
+                    ovr_addr,
+                    status_addr,
+                    plan.mask,
+                    plan.target_ovr,
+                    plan.status_target,
+                ) {
+                    Ok((rb, st)) => {
+                        armed = true;
+                        timing_ok = true;
+                        tl.note(
+                            now,
+                            format!(
+                                "PHASE 3 restore: OVR <- {:#x} readback={} STATUS={} OK",
+                                plan.target_ovr,
+                                hx32(rb),
+                                hx32(st)
+                            ),
+                        );
+                    }
+                    Err(e) => failure = Some(format!("Phase 3 restore failed: {e}")),
+                }
+            }
+        }
+        OvrRaceTiming::Sync {
+            drop_after_tgsp_ms,
+            restore_after_lock_ms,
+        } => {
+            let timeout_at = t0 + std::time::Duration::from_millis(cfg.sync_timeout_ms);
+            let gsp_at =
+                tl.wait_for_tgsp(&rd, timeout_at, cfg.sync_value, sync_start, sync2_start);
+            if let Some(gsp_at) = gsp_at {
+                let note = match sync2 {
+                    Some((off2, _)) => format!(
+                        "T_gsp DETECTED: WPR_ALLOW_READ({:#x})={:#010x} WRITE({off2:#x})={:#010x}",
+                        cfg.sync_offset, tl.last_sync, tl.last_sync2.unwrap_or(0)
+                    ),
+                    None => format!(
+                        "T_gsp DETECTED: sync({:#x})={:#010x}",
+                        cfg.sync_offset, tl.last_sync
+                    ),
+                };
+                tl.note(gsp_at, note);
+                let drop_at = gsp_at + std::time::Duration::from_millis(drop_after_tgsp_ms);
+                if drop_at >= timeout_at {
+                    failure = Some(format!(
+                        "T_gsp+{drop_after_tgsp_ms}ms drop point exceeds --sync-timeout-ms {}",
+                        cfg.sync_timeout_ms
+                    ));
+                } else {
+                    tl.wait_until(&rd, drop_at);
+                    let now = std::time::Instant::now();
+                    if tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
+                        failure = Some(format!(
+                            "WPR1 lock observed before scheduled drop (read={:#010x} write={:?}) - timing too late, detection/restore not attempted",
+                            tl.last_sync, tl.last_sync2
+                        ));
+                    } else {
+                        match ovr_write_verified(
+                            &rd,
+                            &wr,
+                            boot0,
+                            ovr_addr,
+                            status_addr,
+                            plan.mask,
+                            plan.drop_ovr,
+                            plan.status_drop,
+                        ) {
+                            Ok((rb, st)) => {
+                                drop_done = true;
+                                tl.note(
+                                    now,
+                                    format!(
+                                        "PHASE 2 drop (T_gsp+{:.3}ms): OVR <- {:#x} readback={} STATUS={} OK",
+                                        now.saturating_duration_since(gsp_at).as_secs_f64() * 1000.0,
+                                        plan.drop_ovr,
+                                        hx32(rb),
+                                        hx32(st)
+                                    ),
+                                );
+                            }
+                            Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
+                        }
+                    }
+                }
+                if failure.is_none() {
+                    match tl.wait_for_lock(
+                        &rd,
+                        timeout_at,
+                        cfg.sync_value,
+                        cfg.sync_lock_mask,
+                    ) {
+                        Some(lock_at) => {
+                            tl.note(
+                                lock_at,
+                                format!(
+                                    "WPR1 LOCK DETECTED: WPR_ALLOW_READ({:#x})={:#010x} WRITE={:?} (drop->lock margin {:.3}ms)",
+                                    cfg.sync_offset,
+                                    tl.last_sync,
+                                    tl.last_sync2,
+                                    lock_at.saturating_duration_since(drop_at).as_secs_f64() * 1000.0
+                                ),
+                            );
+                            let restore_at = lock_at
+                                + std::time::Duration::from_millis(restore_after_lock_ms);
+                            tl.wait_until(&rd, restore_at);
+                            let now = std::time::Instant::now();
+                            match ovr_write_verified(
+                                &rd,
+                                &wr,
+                                boot0,
+                                ovr_addr,
+                                status_addr,
+                                plan.mask,
+                                plan.target_ovr,
+                                plan.status_target,
+                            ) {
+                                Ok((rb, st)) => {
+                                    armed = true;
+                                    timing_ok = true;
+                                    tl.note(
+                                        now,
+                                        format!(
+                                            "PHASE 3 restore (WPR1-lock+{:.3}ms): OVR <- {:#x} readback={} STATUS={} OK",
+                                            now.saturating_duration_since(lock_at).as_secs_f64() * 1000.0,
+                                            plan.target_ovr,
+                                            hx32(rb),
+                                            hx32(st)
+                                        ),
+                                    );
+                                }
+                                Err(e) => failure = Some(format!("Phase 3 restore failed: {e}")),
+                            }
+                        }
+                        None => {
+                            failure = Some(format!(
+                                "WPR1 lock not detected before --sync-timeout-ms {} (ALLOW_READ={:#010x})",
+                                cfg.sync_timeout_ms, tl.last_sync
+                            ));
+                        }
+                    }
+                }
+            } else {
+                failure = Some(format!(
+                    "T_gsp marker WPR_ALLOW_READ({:#x})=={:#010x} not detected before --sync-timeout-ms {} (last={:#010x})",
+                    cfg.sync_offset, cfg.sync_value, cfg.sync_timeout_ms, tl.last_sync
+                ));
+            }
+        }
+    }
+
+    // Wait for the trigger process after the timing sequence; pnputil may
+    // still be finishing the PnP restart while the driver probe window ran.
+    let (trig_exit, trig_success) = match child.wait() {
+        Ok(st) => (format!("{:?}", st.code()), st.success()),
+        Err(e) => (format!("wait error: {e}"), false),
+    };
+    tl.note(
+        std::time::Instant::now(),
+        format!("trigger exit: {trig_exit}"),
+    );
+
+    // On failure restore the original OVR so the next retry starts from the
+    // stock baseline; on success leave OVR=target for the running driver.
+    if !timing_ok {
+        let msg = restore_original_ovr(&rd, &wr, boot0, ovr_addr, plan.ovr_orig);
+        tl.note(std::time::Instant::now(), msg);
+    }
+    let _ = drop_done;
+    let _ = armed;
+
+    for line in &tl.events {
+        println!("  {line}");
+    }
+    let final_ovr = rd(ovr_addr);
+    let final_status = rd(status_addr);
+    let final_boot0 = rd(0);
+    let final_ok = final_boot0 == boot0
+        && final_ovr == plan.target_ovr
+        && (final_status & plan.mask) == (plan.status_target & plan.mask);
+    println!(
+        "  final: OVR={} STATUS={} PMC_BOOT_0={} {}",
+        hx32(final_ovr),
+        hx32(final_status),
+        hx32(final_boot0),
+        if final_ok {
+            green("OK")
+        } else {
+            red("MISMATCH")
+        }
+    );
+    if let Some((st, prob)) = pnp_devnode_status_by_id(&g.id) {
+        let note = if prob == 43 {
+            " (Code 43 = CM_PROB_FAILED_POST_START)"
+        } else if st & 0x0000_0400 != 0 {
+            " (DN_HAS_PROBLEM)"
+        } else {
+            ""
+        };
+        println!("  device PnP after trigger: status={st:#010x} problem={prob}{note}");
+    } else {
+        println!("  device PnP after trigger: unavailable");
+    }
+    if trig_success && timing_ok && final_ok {
+        println!(
+            "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)"
+        );
+        0
+    } else {
+        if let Some(f) = &failure {
+            eprintln!("ovr-race: FAIL: {f}");
+        }
+        if !trig_success {
+            eprintln!("ovr-race: trigger exit was {trig_exit} (expected Some(0))");
+        }
+        if !final_ok {
+            eprintln!(
+                "ovr-race: final read-back mismatch (expected OVR={:#x} STATUS={:#x}, PMC_BOOT_0={:#x})",
+                plan.target_ovr, plan.status_target, boot0
+            );
+        }
+        println!("ovr-race: RESULT=FAIL");
+        1
+    }
+}
+
 fn walk_candidates<'a>(drv: &'a dyn Phys, g: &Gpu) -> Option<(u64, PhysWindow<'a>, u32)> {
     let mut picked: Option<(u64, PhysWindow<'a>, u32)> = None; // (bar0, window, boot0)
     for bar0 in g.bar0_candidates() {
@@ -13225,7 +15452,95 @@ mod tests {
             0x0082_0C54..=0x0082_0C60 => 0x3f,
             _ => 0,
         };
-        dump_tpc(&rd);
+        let scan = read_tpc_scan(&rd);
+        print_tpc_scan(&scan, true);
+    }
+
+    #[test]
+    fn gr_plan_ampere_legacy_slots_render_without_panicking() {
+        // Legacy Ampere 0x10000 per-slot sweep: UNITS follows the fuse plane
+        // (5/5/6), gate 0 on all slots so only the main-path matrix is printed.
+        let rd = |off: u32| match off {
+            0x0050_2608 => 0x0044_0005,
+            0x0051_2608 => 0x0044_0005,
+            0x0052_2608 => 0x0044_0006,
+            0x0082_0C38 => 1,
+            0x0082_0C3C => 1,
+            _ => 0,
+        };
+        dump_gr_plan(&rd, "ampere");
+    }
+
+    #[test]
+    fn gr_plan_turing_uses_21c38_status_base_and_skips_pes() {
+        // TU106 full 2070 shape: 3 active GPCs, 0x8000 dense windows.
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0x1660_00A1,
+            0x0002_1C1C => 0,
+            0x0002_1C44 => 0x3f,
+            0x0050_2608 => 0x0004_0006,
+            0x0050_A608 => 0x0004_0006,
+            0x0051_2608 => 0x0004_0006,
+            0x0052_2608 => 0xBADF_2024,
+            _ => 0,
+        };
+        dump_gr_plan(&rd, "turing");
+        let (cols, status_gpc, mask_known, active_mask, full) =
+            dense_gr_plan_cols(&rd, TURING_STATUS_OPT_GPC);
+        assert_eq!((status_gpc, mask_known, active_mask, full), (0, true, 0x7, 3));
+        assert_eq!(cols, vec![(0usize, 0usize), (1, 1), (2, 2)]);
+        // Physical GPC0 disabled -> dense units 0/1 map to physical GPC1/GPC2.
+        let rd_masked = |off: u32| match off {
+            0x0002_1C1C => 0x1,
+            _ => rd(off),
+        };
+        let (cols2, _, _, active_mask2, _) =
+            dense_gr_plan_cols(&rd_masked, TURING_STATUS_OPT_GPC);
+        assert_eq!(active_mask2, 0x6);
+        assert_eq!(cols2, vec![(0usize, 1usize), (1, 2)]);
+        dump_gr_plan(&rd_masked, "turing");
+    }
+
+    #[test]
+    fn gr_plan_ada_uses_dense_8000_stride_and_reads_pes_per_physical_gpc() {
+        // AD107 full 4060 shape: 3 active GPC x 4 TPC, 0x8000 dense windows.
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0x1970_00A1,
+            0x0082_0C1C => 0,
+            0x0082_0C38 => 0x30,
+            0x0082_0C3C => 0x30,
+            0x0082_0C40 => 0x30,
+            0x0050_2608 => 0x0044_0004,
+            0x0050_A608 => 0x0044_0004,
+            0x0051_2608 => 0x0044_0004,
+            0x0052_2608 => 0xBADF_2024,
+            0x0082_0DBC => 4,
+            0x0082_0DC0 => 4,
+            0x0082_0DC4 => 4,
+            _ => 0,
+        };
+        dump_gr_plan(&rd, "ada");
+        let (cols, status_gpc, mask_known, active_mask, full) =
+            dense_gr_plan_cols(&rd, AMPADA_STATUS_OPT_GPC);
+        assert_eq!((status_gpc, mask_known, active_mask, full), (0, true, 0x7, 3));
+        assert_eq!(cols, vec![(0usize, 0usize), (1, 1), (2, 2)]);
+        let rd_masked = |off: u32| match off {
+            0x0082_0C1C => 0x1,
+            _ => rd(off),
+        };
+        let (cols2, _, _, active_mask2, _) =
+            dense_gr_plan_cols(&rd_masked, AMPADA_STATUS_OPT_GPC);
+        assert_eq!(active_mask2, 0x6);
+        assert_eq!(cols2, vec![(0usize, 1usize), (1, 2)]);
+        dump_gr_plan(&rd_masked, "ada");
+    }
+
+    #[test]
+    fn gr_plan_gate_taken_prints_conditional_cluster_and_tables_are_the_extracted_sets() {
+        assert_eq!(GR_PLAN_MAIN.len(), 35);
+        assert_eq!(GR_PLAN_COND.len(), 63);
+        let rd = |off: u32| if off == 0x0050_0420 { 1 } else { 0 };
+        dump_gr_plan(&rd, "ampere");
     }
 
     #[test]
@@ -13498,6 +15813,199 @@ mod tests {
     }
 
     #[test]
+    fn tpc_matrix_splits_fuse_off_from_reconf_cut() {
+        // AD103 4080 stock image: GPC0.TPC0 fused OPT_DISABLE (yellow),
+        // GPC1.TPC0 RECONF cut with OVR=0 (orange), GPC3 4-TPC sentinel.
+        let widths = [6u8, 6, 6, 4, 6, 6, 6];
+        let status = [1u32, 1, 0, 0x30, 0, 0, 0];
+        let opt = [1u32, 0, 0, 0, 0, 0, 0];
+        let ctrl = [0u32; 7];
+        let reconf = [0u32, 1, 0, 0, 0, 0, 0];
+        let ovr = [0u32; 7];
+        let m = build_tpc_matrix_with_planes(
+            "AD103",
+            &widths,
+            &status,
+            &[0; 7],
+            &[0; 7],
+            0x0f80,
+            &opt,
+            &ctrl,
+            &reconf,
+            &ovr,
+        );
+        assert_eq!(m.active_tpcs, 38);
+        assert_eq!(m.disable_off_tpcs, 2);
+        assert_eq!(m.fuse_off_tpcs, 1);
+        assert_eq!(m.reconf_off_tpcs, 1);
+        let gpc0 = m.lines.iter().find(|l| l.starts_with("  GPC0")).unwrap();
+        assert_eq!(gpc0.matches("[OFF]").count(), 1, "{gpc0}");
+        assert_eq!(gpc0.matches("[REC]").count(), 0, "{gpc0}");
+        let gpc1 = m.lines.iter().find(|l| l.starts_with("  GPC1")).unwrap();
+        assert_eq!(gpc1.matches("[REC]").count(), 1, "{gpc1}");
+        assert_eq!(gpc1.matches("[OFF]").count(), 0, "{gpc1}");
+        assert!(m.lines.iter().any(|l| l.contains(
+            "cuts: 1 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF"
+        )));
+        assert!(m.lines.iter().any(|l| l.contains("[REC]=RECONF cut (orange)")));
+    }
+
+    #[test]
+    fn tpc_def_cell_orange_brackets_only_when_reconf_also_active() {
+        assert_eq!(tpc_def_cell_colored(false, false), "[DEF]");
+        assert_eq!(tpc_def_cell_colored(true, false), "[DEF]");
+        assert_eq!(
+            tpc_def_cell_colored(false, true),
+            "[\x1b[91mDEF\x1b[0m]"
+        );
+        assert_eq!(
+            tpc_def_cell_colored(true, true),
+            "\x1b[38;5;208m[\x1b[0m\x1b[91mDEF\x1b[0m\x1b[38;5;208m]\x1b[0m"
+        );
+        // DEF + active RECONF stays a protected-defect count (not a RECONF
+        // unlock candidate); with OVR masking RECONF the cell is still DEF.
+        let m = build_tpc_matrix_with_planes(
+            "AD-test",
+            &[6],
+            &[1],
+            &[1],
+            &[1],
+            0x300,
+            &[0],
+            &[0],
+            &[1],
+            &[0],
+        );
+        assert_eq!(m.active_tpcs, 5);
+        assert_eq!(m.defect_tpcs, 1);
+        assert_eq!(m.reconf_off_tpcs, 0);
+        assert_eq!(m.fuse_off_tpcs, 0);
+        let row = m.lines.iter().find(|l| l.starts_with("  GPC0")).unwrap();
+        assert_eq!(row.matches("[DEF]").count(), 1, "{row}");
+        let m_ovr = build_tpc_matrix_with_planes(
+            "AD-test",
+            &[6],
+            &[1],
+            &[1],
+            &[1],
+            0x300,
+            &[0],
+            &[0],
+            &[1],
+            &[1],
+        );
+        assert_eq!(m_ovr.defect_tpcs, 1);
+        assert_eq!(m_ovr.reconf_off_tpcs, 0);
+    }
+
+    #[test]
+    fn tpc_matrix_reconf_respects_ovr_fuse_precedence_and_tail_noise() {
+        let widths = [6u8, 6];
+        let status = [1u32, 0];
+        let opt = [0u32; 2];
+        let ctrl = [0u32; 2];
+        let def = [0u32; 2];
+        let cp = [0u32; 2];
+        // OVR=1 masks RECONF in STATUS = OPT | (RECONF & ~OVR) | CTRL, so the
+        // OFF cell must not be attributed to RECONF.
+        let reconf = [1u32, 0];
+        let ovr = [1u32, 0];
+        let m = build_tpc_matrix_with_planes(
+            "AD-test", &widths, &status, &def, &cp, 0x300, &opt, &ctrl, &reconf, &ovr,
+        );
+        assert_eq!((m.fuse_off_tpcs, m.reconf_off_tpcs), (1, 0));
+        let gpc0 = m.lines.iter().find(|l| l.starts_with("  GPC0")).unwrap();
+        assert_eq!(gpc0.matches("[OFF]").count(), 1, "{gpc0}");
+        assert_eq!(gpc0.matches("[REC]").count(), 0, "{gpc0}");
+
+        // OPT_DISABLE shares the bit with RECONF: fuse-plane disable wins the
+        // yellow label (OR formula has both terms).
+        let reconf2 = [1u32, 0];
+        let ovr2 = [0u32; 2];
+        let opt2 = [1u32, 0];
+        let m2 = build_tpc_matrix_with_planes(
+            "AD-test", &widths, &status, &def, &cp, 0x300, &opt2, &ctrl, &reconf2, &ovr2,
+        );
+        assert_eq!((m2.fuse_off_tpcs, m2.reconf_off_tpcs), (1, 0));
+
+        // AD103 GPC6 tail word 0x00010301 has bits outside the 6-bit TPC mask;
+        // it is a tail/other-register read, not a RECONF row.
+        let reconf3 = [0x0001_0301u32, 0];
+        let ovr3 = [0u32; 2];
+        let status3 = [1u32, 0];
+        let m3 = build_tpc_matrix_with_planes(
+            "AD-test",
+            &widths,
+            &status3,
+            &def,
+            &cp,
+            0x300,
+            &opt,
+            &ctrl,
+            &reconf3,
+            &ovr3,
+        );
+        assert_eq!((m3.fuse_off_tpcs, m3.reconf_off_tpcs), (1, 0));
+        // The same TPC with a clean RECONF bit is orange.
+        let reconf4 = [1u32, 0];
+        let m4 = build_tpc_matrix_with_planes(
+            "AD-test",
+            &widths,
+            &status3,
+            &def,
+            &cp,
+            0x300,
+            &opt,
+            &ctrl,
+            &reconf4,
+            &ovr3,
+        );
+        assert_eq!((m4.fuse_off_tpcs, m4.reconf_off_tpcs), (0, 1));
+    }
+
+    #[test]
+    fn tpc_scan_reads_ad103_reconf_and_ovr_planes() {
+        // End-to-end AD103 scan: GPC0 OPT_DISABLE=1 (yellow), GPC1 RECONF=1
+        // (orange), GPC3 sentinel 0x30, GPC6 tail slot 0x00010301 ignored.
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0x1930_00a1,
+            0x0082_0c38 => 1,
+            0x0082_0c3c => 1,
+            0x0082_0c44 => 0x30,
+            0x0082_0c1c => 0x0000_0f80,
+            0x0082_0760 => 1,
+            0x0082_078c => 1,
+            0x0082_07a0 => 0x0001_0301,
+            _ => 0,
+        };
+        let scan = read_tpc_scan(&rd);
+        assert_eq!(scan.name, "AD103");
+        assert_eq!(scan.matrix.active_tpcs, 38);
+        assert_eq!(scan.matrix.disable_off_tpcs, 2);
+        assert_eq!(scan.matrix.fuse_off_tpcs, 1);
+        assert_eq!(scan.matrix.reconf_off_tpcs, 1);
+        assert_eq!(scan.reconf.len(), 7);
+        assert_eq!(scan.ovr.len(), 7);
+        assert_eq!(scan.reconf[1], 1);
+        assert_eq!(scan.reconf[6], 0x0001_0301);
+        assert_eq!(scan.ovr[0], 0);
+        let gpc0 = scan
+            .matrix
+            .lines
+            .iter()
+            .find(|l| l.starts_with("  GPC0"))
+            .unwrap();
+        assert_eq!(gpc0.matches("[OFF]").count(), 1, "{gpc0}");
+        let gpc1 = scan
+            .matrix
+            .lines
+            .iter()
+            .find(|l| l.starts_with("  GPC1"))
+            .unwrap();
+        assert_eq!(gpc1.matches("[REC]").count(), 1, "{gpc1}");
+    }
+
+    #[test]
     fn turing_die_layouts_cover_all_five_silicon_dies() {
         let cases = [
             (0x162u32, "TU102", 6usize, 6u32, 36usize, 72u32),
@@ -13543,7 +16051,7 @@ mod tests {
         assert!(m
             .lines
             .iter()
-            .any(|l| l.contains("cuts: 9 active-disable OFF, 0 protected defect DEF")));
+            .any(|l| l.contains("cuts: 9 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF")));
     }
 
     #[test]
@@ -13654,7 +16162,7 @@ mod tests {
         assert!(m
             .lines
             .iter()
-            .any(|l| l.contains("cuts: 7 active-disable OFF, 2 protected defect DEF")));
+            .any(|l| l.contains("cuts: 7 fuse/OFF (yellow), 0 RECONF (orange), 2 protected defect DEF")));
     }
 
     #[test]
@@ -15296,6 +17804,378 @@ mod tests {
         assert!(rs.contains("ENABLE_GPC=1"));
         assert!(rs.contains("UNK11=1"));
         assert!(rs.contains("other=0x00001000 raw"));
+    }
+
+
+    #[test]
+    fn raw_io_flags_are_standalone_and_need_an_action() {
+        // Non-raw-io invocations stay unaffected even with every other flag set.
+        assert!(validate_raw_io_flags(
+            false, false, false, true, true, true, true, true, true, true, true, true, true, true
+        )
+        .is_ok());
+        // raw-io needs at least one raw write or read.
+        assert!(validate_raw_io_flags(
+            true, false, false, false, false, false, false, false, false, false, false, false,
+            false, false
+        )
+        .is_err());
+        assert!(validate_raw_io_flags(
+            true, true, false, false, false, false, false, false, false, false, false, false,
+            false, false
+        )
+        .is_ok());
+        assert!(validate_raw_io_flags(
+            true, false, true, false, false, false, false, false, false, false, false, false,
+            false, false
+        )
+        .is_ok());
+        // Args after has_reads: reapply, cmp40hx_gen3, prom_bit, fuserows,
+        // bar1_scan, bar1_scan_write, fuse_window, fuse_json, safeboot, dry,
+        // inv_only. Each must be refused with raw-io.
+        for idx in 3..14 {
+            let mut flags = [false; 14];
+            flags[0] = true;
+            flags[1] = true;
+            flags[idx] = true;
+            assert!(
+                validate_raw_io_flags(
+                    flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], flags[6],
+                    flags[7], flags[8], flags[9], flags[10], flags[11], flags[12], flags[13]
+                )
+                .is_err(),
+                "flag {idx} must not combine with --raw-io"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_actions_execute_writes_in_order_then_reads_and_verify_readback() {
+        let boot0 = 0x1970_00a1u32;
+        let regs = std::cell::RefCell::new(vec![(0u32, boot0)]);
+        let writes = std::cell::RefCell::new(Vec::<(u32, u32)>::new());
+        let rd = |off: u32| {
+            regs.borrow()
+                .iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let wr = |off: u32, val: u32| {
+            writes.borrow_mut().push((off, val));
+            let mut regs = regs.borrow_mut();
+            if let Some(e) = regs.iter_mut().find(|(o, _)| *o == off) {
+                e.1 = val;
+            } else {
+                regs.push((off, val));
+            }
+        };
+        let pokes = [(0x820a44u32, 1u32), (0x82083c, 2)];
+        let reads = [0x82083cu32, 0x820a44];
+        let (rc, lines) = execute_raw_actions(&rd, &wr, boot0, &pokes, &reads, false);
+        assert_eq!(rc, 0);
+        assert_eq!(*writes.borrow(), vec![(0x820a44, 1), (0x82083c, 2)]);
+        assert!(lines.iter().any(|l| l.contains("poke 0x820a44 <- 0x1 -> readback")));
+        assert!(lines.iter().any(|l| l.contains("poke 0x82083c <- 0x2 -> readback")));
+        assert!(lines.iter().any(|l| l.contains("read 0x82083c = 0x00000002")));
+        assert!(lines.iter().any(|l| l.contains("read 0x820a44 = 0x00000001")));
+    }
+
+    #[test]
+    fn raw_actions_keep_readback_failure_as_error() {
+        let boot0 = 0x1970_00a1u32;
+        let rd = |off: u32| if off == 0 { boot0 } else { 0 };
+        let wr = |_off: u32, _val: u32| {}; // dropped write
+        let pokes = [(0x820a44u32, 1u32)];
+        let (rc, lines) = execute_raw_actions(&rd, &wr, boot0, &pokes, &[], false);
+        assert_eq!(rc, 1);
+        assert!(lines.iter().any(|l| l.contains("MISMATCH")));
+    }
+
+
+    #[test]
+    fn raw_watch_flags_require_reads_and_stay_read_only_standalone() {
+        // Args: raw_watch, raw_io, has_reads, has_pokes, reapply, cmp40hx,
+        // prom, fuserows, bar1_scan, bar1_write, fuse_window, fuse_json,
+        // safeboot, dry, inv_only
+        let base = [false; 15];
+        let mut ok = base;
+        ok[0] = true;
+        ok[2] = true;
+        assert!(validate_raw_watch_flags(
+            ok[0], ok[1], ok[2], ok[3], ok[4], ok[5], ok[6], ok[7], ok[8], ok[9], ok[10], ok[11],
+            ok[12], ok[13], ok[14]
+        )
+        .is_ok());
+        let mut no_read = base;
+        no_read[0] = true;
+        assert!(!validate_raw_watch_flags(
+            no_read[0], no_read[1], no_read[2], no_read[3], no_read[4], no_read[5], no_read[6],
+            no_read[7], no_read[8], no_read[9], no_read[10], no_read[11], no_read[12], no_read[13],
+            no_read[14]
+        )
+        .is_ok());
+        let mut with_raw_io = ok;
+        with_raw_io[1] = true;
+        assert!(!validate_raw_watch_flags(
+            with_raw_io[0], with_raw_io[1], with_raw_io[2], with_raw_io[3], with_raw_io[4],
+            with_raw_io[5], with_raw_io[6], with_raw_io[7], with_raw_io[8], with_raw_io[9],
+            with_raw_io[10], with_raw_io[11], with_raw_io[12], with_raw_io[13], with_raw_io[14]
+        )
+        .is_ok());
+        for idx in 3..15 {
+            let mut f = ok;
+            f[idx] = true;
+            assert!(
+                !validate_raw_watch_flags(
+                    f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11],
+                    f[12], f[13], f[14]
+                )
+                .is_ok(),
+                "flag {idx} must not combine with --raw-watch"
+            );
+        }
+    }
+
+    fn ad103_ovr_table() -> Vec<GpcOvrRegs> {
+        let mut regs: Vec<GpcOvrRegs> = (0..OVR_GPC_MAX)
+            .map(|gpc| GpcOvrRegs {
+                gpc,
+                reconf: 0,
+                ctrl: 0,
+                ovr: 0,
+                status: 0,
+                opt: 0,
+            })
+            .collect();
+        // #237 AD103 post-compute table: GPC0 DISABLE cut, GPC1 RECONF cut,
+        // GPC3 4-TPC high-bit sentinel 0x30, GPC6 tail slot 0x00010301.
+        regs[0].opt = 0x1;
+        regs[0].status = 0x1;
+        regs[1].reconf = 0x1;
+        regs[1].status = 0x1;
+        regs[3].status = 0x30;
+        regs[6].reconf = 0x0001_0301;
+        regs[6].status = 0;
+        regs
+    }
+
+    #[test]
+    fn ovr_plan_matches_ad103_table_and_selects_gpc1() {
+        let regs = ad103_ovr_table();
+        let plan = select_ovr_plan(&regs, None, None).expect("GPC1 is the single RECONF cut");
+        assert_eq!(plan.gpc, 1);
+        assert_eq!(plan.mask, 0x1);
+        assert_eq!(plan.ovr_orig, 0);
+        assert_eq!(plan.drop_ovr, 0);
+        assert_eq!(plan.target_ovr, 1);
+        assert_eq!(plan.status_orig, 0x1);
+        assert_eq!(plan.status_drop, 0x1);
+        assert_eq!(plan.status_target, 0x0);
+
+        let explicit = select_ovr_plan(&regs, Some(1), Some(0x1)).unwrap();
+        assert_eq!(explicit, plan);
+        // mask must be a subset of RECONF, never zero.
+        assert!(select_ovr_plan(&regs, Some(1), Some(0x2)).is_err());
+        assert!(select_ovr_plan(&regs, Some(1), Some(0)).is_err());
+        // GPC0 is not a RECONF cut, GPC6 has out-of-width RECONF bits.
+        assert!(select_ovr_plan(&regs, Some(0), None).is_err());
+        assert!(select_ovr_plan(&regs, Some(6), None).is_err());
+    }
+
+    #[test]
+    fn ovr_plan_rejects_multiple_candidates_and_accepts_sentinel_bits() {
+        let mut regs = ad103_ovr_table();
+        regs[2].reconf = 0x1;
+        regs[2].status = 0x1;
+        let err = select_ovr_plan(&regs, None, None).unwrap_err();
+        assert!(err.contains("multiple GPCs"), "{err}");
+        assert!(err.contains("GPC1") && err.contains("GPC2"), "{err}");
+
+        // AD103 GPC3-like high bits outside the mask must not veto a GPC
+        // whose toggled bits satisfy STATUS=OPT|(RECONF&~OVR)|CTRL.
+        let mut r = ad103_ovr_table()[1].clone();
+        r.status = 0x31;
+        let plan = build_ovr_plan(&r, None).unwrap();
+        assert_eq!(plan.status_orig, 0x31);
+        assert_eq!(plan.status_target, 0x0);
+    }
+
+    #[test]
+    fn ovr_wpr_markers_match_ada_and_windows_turing_observations() {
+        // Ada Linux #237: pre-T_gsp 0x08000e00 -> T_gsp 0x08000800 ->
+        // lock 0x08000880.
+        assert!(!ovr_tgsp_seen(0x0800_0000, 0x0800_0800));
+        assert!(!ovr_tgsp_seen(0x0800_0E00, 0x0800_0800));
+        assert!(ovr_tgsp_seen(0x0800_0800, 0x0800_0800));
+        assert!(!ovr_tgsp_seen(0x0800_0880, 0x0800_0800));
+        assert!(ovr_lock_seen(0x0800_0880, 0x0800_0800, 0x80));
+        // Windows Turing legacy local watch: READ 0x08000f00 -> 0x08000f80,
+        // WRITE 0x08000800 -> 0x08000880.
+        assert!(!ovr_tgsp_seen(0x0800_0080, 0x0800_0800));
+        assert!(ovr_tgsp_seen(0x0800_0F00, 0x0800_0800));
+        assert!(ovr_tgsp_seen(0x0800_0800, 0x0800_0800));
+        assert!(!ovr_lock_seen(0x0800_0080, 0x0800_0800, 0x80));
+        assert!(!ovr_lock_seen(0x0800_0E00, 0x0800_0800, 0x80));
+        assert!(ovr_lock_seen(0x0800_0F80, 0x0800_0800, 0x80));
+        assert!(ovr_lock_seen(0x0800_0880, 0x0800_0800, 0x80));
+        assert!(!ovr_tgsp_seen(0xBADF_5040, 0x0800_0800));
+        assert!(!ovr_lock_seen(0xBADF_5040, 0x0800_0800, 0x80));
+        // Custom exact --sync-value keeps exact semantics for the T_gsp match.
+        assert!(ovr_tgsp_seen(0x1234_5678, 0x1234_5678));
+        assert!(!ovr_tgsp_seen(0x0800_0F00, 0x1234_5678));
+    }
+
+    #[test]
+    fn ovr_timing_resolution_covers_blind_and_sync_modes() {
+        assert_eq!(
+            resolve_ovr_race_timing(true, None, None, None).unwrap(),
+            OvrRaceTiming::Sync {
+                drop_after_tgsp_ms: 340,
+                restore_after_lock_ms: 1
+            }
+        );
+        assert_eq!(
+            resolve_ovr_race_timing(true, Some(300), Some(2), None).unwrap(),
+            OvrRaceTiming::Sync {
+                drop_after_tgsp_ms: 300,
+                restore_after_lock_ms: 2
+            }
+        );
+        assert_eq!(
+            resolve_ovr_race_timing(false, Some(1000), Some(1020), None).unwrap(),
+            OvrRaceTiming::Blind {
+                drop_ms: 1000,
+                restore_ms: 1020
+            }
+        );
+        assert_eq!(
+            resolve_ovr_race_timing(false, Some(1000), None, Some(20)).unwrap(),
+            OvrRaceTiming::Blind {
+                drop_ms: 1000,
+                restore_ms: 1020
+            }
+        );
+        assert!(resolve_ovr_race_timing(true, None, None, Some(5)).is_err());
+        assert!(resolve_ovr_race_timing(false, None, Some(20), None).is_err());
+        assert!(resolve_ovr_race_timing(false, Some(20), Some(20), None).is_err());
+        assert!(resolve_ovr_race_timing(false, Some(20), None, Some(0)).is_err());
+        assert!(resolve_ovr_race_timing(false, Some(20), Some(30), Some(10)).is_err());
+    }
+
+    #[test]
+    fn ovr_race_flags_are_standalone_and_require_delays() {
+        // Tuning flags without --ovr-race are refused.
+        assert!(validate_ovr_race_flags(false, true, false, false, None, None, None).is_err());
+        assert_eq!(
+            validate_ovr_race_flags(false, false, true, false, None, None, None).unwrap(),
+            None
+        );
+        // Race cannot mix with other actions.
+        assert!(validate_ovr_race_flags(true, false, true, false, Some(10), Some(20), None).is_err());
+        assert_eq!(
+            validate_ovr_race_flags(true, false, false, true, None, None, None).unwrap(),
+            Some(OvrRaceTiming::Sync {
+                drop_after_tgsp_ms: 340,
+                restore_after_lock_ms: 1
+            })
+        );
+        assert!(validate_ovr_race_flags(true, false, false, false, None, None, None).is_err());
+        assert_eq!(
+            validate_ovr_race_flags(true, true, false, false, Some(10), Some(20), None).unwrap(),
+            Some(OvrRaceTiming::Blind {
+                drop_ms: 10,
+                restore_ms: 20
+            })
+        );
+    }
+
+    #[test]
+    fn ovr_write_verified_checks_readback_and_masked_status() {
+        let boot0 = 0x1930_00a1u32;
+        let ovr_addr = OVR_GPC_BASE + 4;
+        let status_addr = OVR_STATUS_BASE + 4;
+        let regs = std::cell::RefCell::new(vec![
+            (0u32, boot0),
+            (ovr_addr, 0u32),
+            (status_addr, 0x31u32), // sentinel high bits + TPC0 off
+        ]);
+        let rd = |off: u32| {
+            regs.borrow()
+                .iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let wr_ok = |off: u32, val: u32| {
+            let mut r = regs.borrow_mut();
+            if let Some(e) = r.iter_mut().find(|(o, _)| *o == off) {
+                e.1 = val;
+            } else {
+                r.push((off, val));
+            }
+            if off == ovr_addr {
+                let st = if val & 1 != 0 { 0x30 } else { 0x31 };
+                if let Some(e) = r.iter_mut().find(|(o, _)| *o == status_addr) {
+                    e.1 = st;
+                }
+            }
+        };
+        let (rb, st) = ovr_write_verified(
+            &rd,
+            &wr_ok,
+            boot0,
+            ovr_addr,
+            status_addr,
+            0x1,
+            0x1,
+            0x0,
+        )
+        .unwrap();
+        assert_eq!(rb, 1);
+        assert_eq!(st, 0x30);
+        assert!(ovr_write_verified(
+            &rd,
+            &wr_ok,
+            boot0,
+            ovr_addr,
+            status_addr,
+            0x1,
+            0x0,
+            0x1
+        )
+        .is_ok());
+
+        // A PLM-dropped write must be reported as MISMATCH.
+        let rd_drop = |off: u32| if off == 0 { boot0 } else { 0x0 };
+        let wr_drop = |_off: u32, _val: u32| {};
+        let err = ovr_write_verified(
+            &rd_drop,
+            &wr_drop,
+            boot0,
+            ovr_addr,
+            status_addr,
+            0x1,
+            0x1,
+            0x0,
+        )
+        .unwrap_err();
+        assert!(err.contains("MISMATCH"), "{err}");
+
+        // An unmapped/all-ones BAR0 window must refuse before the write.
+        let rd_dead = |_off: u32| 0xFFFF_FFFFu32;
+        let err = ovr_write_verified(
+            &rd_dead,
+            &wr_drop,
+            boot0,
+            ovr_addr,
+            status_addr,
+            0x1,
+            0x1,
+            0x0,
+        )
+        .unwrap_err();
+        assert!(err.contains("unmapped"), "{err}");
     }
 
 }

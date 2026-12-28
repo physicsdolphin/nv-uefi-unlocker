@@ -477,6 +477,96 @@ class TopologyTests(unittest.TestCase):
         self.assertIn("device likely D3 / MEM decode off", out_d3)
         self.assertNotIn("--- topology", out_d3)
 
+    def test_gr_plan_block_slots_gate_and_table_sizes(self):
+        mod = self.mod
+        regs = {
+            mod.GR_PLAN_UNITS_OFF: 0x0044_0005,
+            mod.GR_PLAN_UNITS_OFF + mod.GR_PLAN_SLOT_STRIDE: 0x0044_0005,
+            mod.GR_PLAN_UNITS_OFF + 2 * mod.GR_PLAN_SLOT_STRIDE: 0x0044_0006,
+            mod.GR_PLAN_STATUS_BASE: 1,
+            mod.GR_PLAN_STATUS_BASE + 4: 1,
+        }
+        out = capture_print(mod.dump_gr_plan, FakeBar(regs), "ampere")
+        self.assertIn("--- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; legacy Ampere layout", out)
+        self.assertIn("slot2: UNITS 0x00522608=0x00440006 tpc=6", out)
+        self.assertIn("conditional cluster not dumped", out)
+        self.assertNotIn("branch-taken path", out)
+
+        regs[mod.GR_PLAN_GATE_OFF] = 0x1
+        out2 = capture_print(mod.dump_gr_plan, FakeBar(regs), "ampere")
+        self.assertIn("branch-taken path", out2)
+        self.assertIn("00500400", out2)
+
+        # table sizes pin the disasm-extracted s3-add sets (main 35, cond 63)
+        self.assertEqual(len(mod.GR_PLAN_MAIN), 35)
+        self.assertEqual(len(mod.GR_PLAN_COND), 63)
+
+    def test_gr_plan_turing_uses_21c38_status_base_and_skips_pes(self):
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0x1660_00A1,  # TU106: 3 GPC x 6 TPC full die
+            mod.TURING_STATUS_OPT_GPC: 0,
+            0x0002_1C38: 0,
+            0x0002_1C3C: 0,
+            0x0002_1C40: 0,
+            0x0002_1C44: 0x3F,
+            mod.GR_PLAN_UNITS_OFF: 0x0004_0006,
+            mod.GR_PLAN_UNITS_OFF + 0x8000: 0x0004_0006,   # dense unit1 = GPC1
+            mod.GR_PLAN_UNITS_OFF + 0x10000: 0x0004_0006,  # dense unit2 = GPC2
+            0x0052_2608: 0xBADF_2024,                 # dense unit4 = floorswept
+        }
+        out = capture_print(mod.dump_gr_plan, FakeBar(regs), "turing")
+        self.assertIn("--- gr_plan (PGRAPH planning plane per active GPC", out)
+        self.assertIn("active_mask=0x7 active=3/3", out)
+        self.assertIn("slot0(GPC0): UNITS 0x00502608=0x00040006 tpc=6  "
+                      "STATUS_TPC 0x00021c38=0x00000000", out)
+        self.assertIn("slot2(GPC2): UNITS 0x00512608=0x00040006 tpc=6  "
+                      "STATUS_TPC 0x00021c40=0x00000000", out)
+        self.assertNotIn("slot3(GPC", out)
+        self.assertNotIn("PES 0x", out)
+        self.assertIn("00502608 00040006 00040006 00040006", out)
+
+        # Disabled physical GPC0 -> dense units map to GPC1/GPC2 (2 columns).
+        regs[mod.TURING_STATUS_OPT_GPC] = 0x1
+        out2 = capture_print(mod.dump_gr_plan, FakeBar(regs), "turing")
+        self.assertIn("active_mask=0x6 active=2/3", out2)
+        self.assertIn("slot0(GPC1):", out2)
+        self.assertIn("slot1(GPC2):", out2)
+        self.assertNotIn("slot2(GPC", out2)
+
+    def test_gr_plan_ada_uses_dense_8000_stride_and_pes_per_physical_gpc(self):
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0x1970_00A1,  # AD107: 3 GPC x 4 TPC full die
+            mod.AMPADA_STATUS_OPT_GPC: 0,
+            0x0082_0C38: 0x30,
+            0x0082_0C3C: 0x30,
+            0x0082_0C40: 0x30,
+            mod.GR_PLAN_UNITS_OFF: 0x0044_0004,
+            mod.GR_PLAN_UNITS_OFF + 0x8000: 0x0044_0004,   # dense unit1 = GPC1
+            mod.GR_PLAN_UNITS_OFF + 0x10000: 0x0044_0004,  # dense unit2 = GPC2
+            0x0052_2608: 0xBADF_2024,                 # dense unit4 = floorswept
+            0x0082_0DBC: 4,
+            0x0082_0DC0: 4,
+            0x0082_0DC4: 4,
+        }
+        out = capture_print(mod.dump_gr_plan, FakeBar(regs), "ada")
+        self.assertIn("Ada dense 0x8000 stride", out)
+        self.assertIn("active_mask=0x7 active=3/3", out)
+        self.assertIn("slot0(GPC0): UNITS 0x00502608=0x00440004 tpc=4  "
+                      "STATUS_TPC 0x00820c38=0x00000030  PES 0x00820dbc=0x00000004", out)
+        self.assertIn("slot2(GPC2): UNITS 0x00512608=0x00440004 tpc=4  "
+                      "STATUS_TPC 0x00820c40=0x00000030  PES 0x00820dc4=0x00000004", out)
+        self.assertNotIn("slot3(GPC", out)
+        self.assertIn("00502608 00440004 00440004 00440004", out)
+
+        regs[mod.AMPADA_STATUS_OPT_GPC] = 0x1
+        out2 = capture_print(mod.dump_gr_plan, FakeBar(regs), "ada")
+        self.assertIn("active_mask=0x6 active=2/3", out2)
+        self.assertIn("slot0(GPC1):", out2)
+        self.assertIn("slot1(GPC2):", out2)
+        self.assertNotIn("slot2(GPC", out2)
+
 
 if __name__ == "__main__":
     unittest.main()
