@@ -37,6 +37,10 @@ SUBSYS `16F310DE`），BDF 依次为
   `RIR ABORT: FUSEADDR 831 outside the 512-row address cap - controller
   not in the expected state`。行 dump 已完整完成并复原；后续只做行 dump
   可加 `--no-rir`。
+  说明：该次采集时 Linux `diag-unlock.py` 的 RIR 预检仍用 GA100 同时 512
+  上限（Rust `ssdiag` 早已改为 per-die IFF 域）；2026-12-28 已补齐 Python
+  同规则，AD102 的 832 行域（`0x033f02e3`）现在接受 FUSEADDR 831，RIR
+  是否实际读到宏仍需实机复采。原始输出保留不改。
 - 每卡 fuserow 只写 `FUSEADDR` 行号 + `FUSECTRL CMD_READ`（无编程命令）；
   保存的 `FUSEADDR` 原始值为 `831`（`0x33f`），不是 H100 捕获中的 0。
 

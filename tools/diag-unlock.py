@@ -44,6 +44,13 @@ fuse-row capture: Hopper --fuserows is allowed only when the device id is
 the approved H100 0x2330 AND FUSECTRL_PLM bit4=1 (host FUSEADDR writes
 open); H200 (10de:2335) and closed-PLM Hopper cards stay refused with
 zero writes.
+
+RIR resting-FUSEADDR cap parity (2026-12-28, ssdiag 0c698021): the default
+RIR read bounds FUSEADDR by the readable IFF domain (LAST+1), falling back
+to the GA100 512-row cap only when IFF is unreadable. AD102's 832-row IFF
+domain (0x033f02e3) now accepts the resting FUSEADDR 831 instead of
+aborting before any write; out-of-domain values still refuse with zero
+writes.
 ssdiag 0.9.7 parity (2026-12-28): H200 GH100 field-scan corrections:
 Hopper GR_GPC_WINDOW and gr_plan use the 0x10000 physical-slot stride
 (8 GPC; dense 0x8000 aliases onto garbage on odd slots), a Hopper
@@ -4776,8 +4783,19 @@ def fuse_rir_read(bar, base=FUSE_BASE_GA100_LAYOUT):
     if addr0 & 0xFFFF0000 == 0xBADF0000 or addr0 == 0xFFFF_FFFF:
         print(f"  RIR ABORT: FUSEADDR {addr0:#010x} unreadable - no RIR read performed")
         return None
-    if addr0 >= FUSE_MAX_ROWS:
-        print(f"  RIR ABORT: FUSEADDR {addr0} outside the {FUSE_MAX_ROWS}-row address cap - controller not in the expected state")
+    # The resting FUSEADDR bound follows the per-die IFF domain when the
+    # record is readable (ssdiag parity, commit 0c698021): the GA100 512-row
+    # fallback aborted the default RIR read on AD102 (FUSEADDR 831 in the
+    # 832-row IFF domain 0..0x33f). Same rule as the row dump's pre-check.
+    iff = bar.rd(fuse_iff(base))
+    iff_readable = not (iff & 0xFFFF0000 == 0xBADF0000 or iff == 0xFFFF_FFFF)
+    if iff_readable:
+        _, last = iff_decode(iff)
+        cap, cap_src = last + 1, "IFF domain"
+    else:
+        cap, cap_src = FUSE_MAX_ROWS, "GA100 fallback"
+    if addr0 >= cap:
+        print(f"  RIR ABORT: FUSEADDR {addr0} outside the {cap}-row address cap ({cap_src}) - controller not in the expected state")
         return None
     if dc0 & 0x2:
         # fuse_guard_ok already refuses unknown debug values; keep the

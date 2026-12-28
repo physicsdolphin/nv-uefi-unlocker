@@ -223,7 +223,9 @@ CMP 90HX（GA102）的 VFI 熔丝点火研究，**未解锁、未烧丝**，gold
      GA106 上不触发是对的（其 FF 池一直延伸到 0x21d）。同一轮还暴露了默认
      RIR 的静态 512 行上限：GA106 的驱动把 FUSEADDR 停在 IFF 末行 575，
      旧上限在写前就中止；现已改为读得到 IFF 时按每 die 域取上限（575 合法，
-     576 仍拒绝），与行 dump 的预检同一规则。
+     576 仍拒绝），与行 dump 的预检同一规则。Linux `diag-unlock.py` 同日补齐
+     同一 per-die 规则（2026-12-28）：AD102 的 832 行域接受 resting
+     FUSEADDR 831（IFF `0x033f02e3`）。
   2. **PDI_0/PDI_1 (0x820344/48)** 作为逐卡 64 位身份；`--fuserows` 输出
      `FINGERPRINT PDI=… rows_sha256=…`，摘要定义为
      `ssdiag-fuserows-v1\0` + 逐行 LE(row,value)（0x000..0x2ff）。

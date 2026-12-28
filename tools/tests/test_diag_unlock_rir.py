@@ -28,12 +28,14 @@ def load_diag_unlock():
 class FuseBar:
     """Minimal fuse-controller model for the RIR read path."""
 
-    def __init__(self, main_rows, rir_rows, latch_rwl=True):
+    def __init__(self, main_rows, rir_rows, latch_rwl=True,
+                 iff=0x023F_021E, addr=0):
         self.main = dict(enumerate(main_rows))
         self.rir = list(rir_rows)
         self.latch_rwl = latch_rwl
+        self.iff = iff
         self.dc = 0
-        self.addr = 0
+        self.addr = addr
         self.bad_ctrl = False
         self.writes = []
 
@@ -48,7 +50,7 @@ class FuseBar:
                 return self.rir[self.addr % 8]
             return self.main.get(self.addr, 0xFFFF_FFFF)
         if r == 0x50:
-            return 0x023F_021E
+            return self.iff
         if r == 0x60:
             return self.dc
         if r == 0x70:
@@ -88,6 +90,46 @@ class RirReadTests(unittest.TestCase):
         # last two writes are the restore pair
         self.assertEqual(bar.writes[-2][0] - BASE, 0x60)
         self.assertEqual(bar.writes[-1][0] - BASE, 0x4)
+
+    def test_ga10x_iff_end_address_passes_and_restores(self):
+        # Live GA106 2026-12-03: the driver rests FUSEADDR at the IFF end
+        # 575 (0x23f). The GA100 512 fallback aborted before any write.
+        bar = FuseBar([0] * 8, [0] * 8, iff=0x023F_021E, addr=575)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rows = self.mod.fuse_rir_read(bar, BASE)
+        self.assertIn("RIR OK: 8 rows read", buf.getvalue())
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(bar.addr, 575)
+
+    def test_ada_832_row_iff_end_address_passes_and_restores(self):
+        # AD102 rest state from the 8x RTX 4090 capture: IFF 0x033f02e3
+        # (rows 0..0x33f = 832 rows), resting FUSEADDR 831.
+        bar = FuseBar([0] * 8, [0] * 8, iff=0x033F_02E3, addr=831)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rows = self.mod.fuse_rir_read(bar, BASE)
+        self.assertIn("RIR OK: 8 rows read", buf.getvalue())
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(bar.addr, 831)
+
+    def test_one_past_iff_domain_aborts_with_zero_writes(self):
+        bar = FuseBar([0] * 8, [0] * 8, iff=0x033F_02E3, addr=832)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rows = self.mod.fuse_rir_read(bar, BASE)
+        self.assertIsNone(rows)
+        self.assertEqual(bar.writes, [])
+        self.assertIn("832-row address cap (IFF domain)", buf.getvalue())
+
+    def test_unreadable_iff_keeps_ga100_512_fallback(self):
+        bar = FuseBar([0] * 8, [0] * 8, iff=0xBADF5040, addr=512)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rows = self.mod.fuse_rir_read(bar, BASE)
+        self.assertIsNone(rows)
+        self.assertEqual(bar.writes, [])
+        self.assertIn("512-row address cap (GA100 fallback)", buf.getvalue())
 
     def test_guard_failure_performs_zero_writes(self):
         bar = FuseBar([0] * 8, [0] * 8)
