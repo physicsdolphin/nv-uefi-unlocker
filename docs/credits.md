@@ -232,6 +232,14 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   `EFI_DECOMPRESS_PROTOCOL` 的 `Revision` 字段错位（#128 第 12 轮冻结点
   的真因，`edecba5` 修复并把布局钉进编译期断言）。164608 字节已知答案
   成为提取链的跨机验证锚点；方法是 v2.1.10 默认行为的直接来源。
+- **[backaround](https://github.com/backaround)**（issue #237）：AD103
+  RTX 4080 实机验证 `GPC_OVR` 3 阶段 sandwich 并跑通 76→78 SM（含固定频率
+  76/78 SM A/B `+2.63%` 与 100-iter soak）；定位 0.9.1/0.9.2 的
+  `wait_for_tgsp` READ||WRITE OR 误触发（Ada booter-load 瞬态
+  `READ=0x08000e00 / WRITE=0x08000800` 提前约 105 ms）与 `WPR1_LO`
+  镜像误读 `WPR2_ADDR_LO 0x1fa824`（应为 `WPR1_ADDR_LO 0x1fa81c`），给出
+  最小补丁及 `SCHED_FIFO:80` 下 drop 默认 340→335 ms 的时序证据。ssdiag
+  0.9.3 / `tools/diag-unlock.py` 修复来源。
 
 硬件实测与报告（详表见[社区硬件记录](community-reports.md)与
 [兼容性矩阵](compatibility.md#reports)，按 issue 号引用；下表列出可具名的）：
