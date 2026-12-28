@@ -37,7 +37,7 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
-ssdiag 0.9.2 parity (2026-12-28): timed OVR race mode for Ada AD10x TPC
+ssdiag 0.9.3 parity (2026-12-28): timed OVR race mode for Ada AD10x TPC
 RECONF unlock (issue #237): `--ovr-race` performs the 3-phase GPC_OVR
 sandwich around a driver probe (Phase 1 arm OVR=RECONF&~OVR for OBJGRMGR/
 OBJGR; Phase 2 drop OVR=0 for SEC2 AHESASC; Phase 3 restore OVR=target
@@ -48,15 +48,22 @@ dropped/restored together in Phases 2/3, with any failure unwinding all
 target OVRs to their originals. A mask overlapping OPT_DISABLE/CTRL is
 rejected (OVR only cancels the RECONF term). Blind mode uses
 --drop-ms/--restore-ms (or --hold-ms) from trigger spawn; `--sync-wpr` polls
-WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE (0x1fa818) for T_gsp
-(0x08000800; observed WPR2-nibble variant 0x08000f00 accepted, pre-T_gsp
-0x08000e00 rejected) then WPR1 lock (sync bits + bit 0x80:
-0x08000880/0x08000f80) with T_gsp+340ms / lock+1ms defaults. Requires
-loader-opened RECONFIG_PLM (0x8200d8), Ada only, and Linux `--trigger-cmd`
-to start the probe while BAR0 stays mapped; writes are read-back verified,
-every phase re-checks PMC_BOOT_0/STATUS, failure restores the original OVR,
-and the process raises itself to SCHED_FIFO:80 (+ nice -20 fallback) while
-sleeping between polls to avoid RT bandwidth throttling.
+WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE (0x1fa818) for T_gsp, and
+requires BOTH registers to match (0x08000800; observed WPR2-nibble variant
+0x08000f00 accepted, pre-T_gsp transient 0x08000e00 rejected). Requiring
+both rejects Ada's early (READ=0x08000e00, WRITE=0x08000800) booter-load
+transient that previously false-triggered T_gsp ~105 ms early (backaround
+AD103 report). WPR1 mirror is WPR1_ADDR_LO 0x1fa81c (not WPR2 at 0x1fa824);
+WPR1 lock is sync bits + bit 0x80 (0x08000880/0x08000f80), with
+T_gsp+335ms / lock+1ms defaults. The drop default is 335ms (was 340ms):
+under SCHED_FIFO:80 the T_gsp->lock interval shortened to ~344ms, leaving
+340ms only ~4ms before lock; 335ms gives safer margin on both sides.
+Requires loader-opened RECONFIG_PLM (0x8200d8), Ada only, and Linux
+`--trigger-cmd` to start the probe while BAR0 stays mapped; writes are
+read-back verified, every phase re-checks PMC_BOOT_0/STATUS, failure
+restores the original OVR, and the process raises itself to SCHED_FIFO:80
+(+ nice -20 fallback) while sleeping between polls to avoid RT bandwidth
+throttling.
 
 ssdiag 0.9.1 parity (2026-12-28): TPC matrix distinguishes fuse/OPT/CTRL OFF
 from RECONF cuts on Ampere/Ada. It reads per-GPC RECONF (0x820788+4g) and
@@ -170,7 +177,7 @@ Usage:
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
        --all-rec --trigger-cmd 'modprobe -C /dev/null nvidia'
   # blind timing: both delays are absolute from trigger spawn (ms); calibrate
-  # your own T_gsp/WPR1-lock timestamps first (do NOT reuse sync-mode 340/1).
+  # your own T_gsp/WPR1-lock timestamps first (do NOT reuse sync-mode 335/1).
   # #237 AD103 example: T_gsp ~539 ms after spawn -> drop ~879, restore ~897.
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race \\
        --drop-ms 879 --restore-ms 897 \\
@@ -6829,7 +6836,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.2"
+TOOL_VERSION = "0.9.3"
 
 
 def fuse_window_base(fam):
@@ -6971,7 +6978,7 @@ OVR_STATUS_BASE = 0x0082_0C38
 OVR_RECONFIG_PLM = 0x0082_00D8
 OVR_WPR_ALLOW_READ = 0x001F_A814
 OVR_WPR_ALLOW_WRITE = 0x001F_A818
-OVR_WPR1_LO = 0x001F_A824
+OVR_WPR1_LO = 0x001F_A81C
 OVR_DEFAULT_SYNC_VALUE = 0x0800_0800
 OVR_DEFAULT_LOCK_MASK = 0x80
 
@@ -7122,7 +7129,7 @@ def resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms):
                 "(delay after WPR1 lock)")
         return {
             "mode": "sync",
-            "drop_after_tgsp_ms": 340 if drop_ms is None else drop_ms,
+            "drop_after_tgsp_ms": 335 if drop_ms is None else drop_ms,
             "restore_after_lock_ms": 1 if restore_ms is None else restore_ms,
         }
     if drop_ms is None:
@@ -7212,27 +7219,19 @@ class _OvrTimeline:
         self.poll(bar, time.perf_counter())
 
     def wait_for_tgsp(self, bar, deadline, target, start, start2=None):
-        start_match = _ovr_tgsp_seen(start, target)
+        start_match = _ovr_tgsp_pair_seen(start, start2, target)
         saw_nonmatch = not start_match
-        start2_match = (start2 is not None and _ovr_tgsp_seen(start2, target))
-        saw_nonmatch2 = (start2 is None or not start2_match)
         while True:
             now = time.perf_counter()
             if now >= deadline:
                 self.poll(bar, now)
                 return None
             self.poll(bar, now)
-            m1 = _ovr_tgsp_seen(self.last_sync, target)
-            if m1 and (not start_match or saw_nonmatch):
+            matched = _ovr_tgsp_pair_seen(self.last_sync, self.last_sync2, target)
+            if matched and (not start_match or saw_nonmatch):
                 return now
-            if not m1:
+            if not matched:
                 saw_nonmatch = True
-            if self.last_sync2 is not None:
-                m2 = _ovr_tgsp_seen(self.last_sync2, target)
-                if m2 and (not start2_match or saw_nonmatch2):
-                    return now
-                if not m2:
-                    saw_nonmatch2 = True
             time.sleep(self.POLL_S)
 
     def lock_seen(self, sync_value, lock_mask):
@@ -7250,6 +7249,16 @@ class _OvrTimeline:
             if now >= deadline:
                 return None
             time.sleep(self.POLL_S)
+
+
+def _ovr_tgsp_pair_seen(v1, v2, target):
+    """T_gsp match requires every polled WPR_ALLOW register to match.
+    When both READ and WRITE are polled, Ada's early booter-load transient
+    (READ=0x08000e00, WRITE=0x08000800) is not a T_gsp: only the later
+    (0x08000800, 0x08000800) pair is accepted (Turing Windows READ
+    0x08000f00 paired with WRITE 0x08000800 is also accepted)."""
+    return _ovr_tgsp_seen(v1, target) and (
+        v2 is None or _ovr_tgsp_seen(v2, target))
 
 
 def _ovr_tgsp_seen(v, target):
@@ -7733,7 +7742,7 @@ def main():
                     help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF)")
     ap.add_argument("--drop-ms", type=int, default=None, metavar="MS",
                     help="with --ovr-race: blind = delay from trigger spawn to OVR=0 write; "
-                         "--sync-wpr = delay after T_gsp (default 340)")
+                         "--sync-wpr = delay after T_gsp (default 335)")
     ap.add_argument("--restore-ms", type=int, default=None, metavar="MS",
                     help="with --ovr-race: blind = absolute delay from trigger spawn to "
                          "OVR=target restore (must be > --drop-ms); --sync-wpr = delay after "

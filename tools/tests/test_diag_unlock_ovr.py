@@ -212,7 +212,7 @@ class OvrRaceTests(unittest.TestCase):
         mod = self.mod
         self.assertEqual(
             mod.resolve_ovr_race_timing(True, None, None, None),
-            {"mode": "sync", "drop_after_tgsp_ms": 340, "restore_after_lock_ms": 1})
+            {"mode": "sync", "drop_after_tgsp_ms": 335, "restore_after_lock_ms": 1})
         self.assertEqual(
             mod.resolve_ovr_race_timing(True, 300, 2, None),
             {"mode": "sync", "drop_after_tgsp_ms": 300, "restore_after_lock_ms": 2})
@@ -285,6 +285,17 @@ class OvrRaceTests(unittest.TestCase):
         # Custom exact --sync-value keeps exact semantic for T_gsp.
         self.assertTrue(mod._ovr_tgsp_seen(0x1234_5678, 0x1234_5678))
         self.assertFalse(mod._ovr_tgsp_seen(0x0800_0F00, 0x1234_5678))
+        # Paired READ/WRITE matching (backaround AD103 report): Ada's early
+        # (READ=0x08000e00, WRITE=0x08000800) transient must NOT trigger;
+        # only the later (0x08000800, 0x08000800) pair is T_gsp.
+        self.assertFalse(mod._ovr_tgsp_pair_seen(0x0800_0E00, 0x0800_0800, target))
+        self.assertFalse(mod._ovr_tgsp_pair_seen(0x0800_0000, 0x0800_0800, target))
+        self.assertTrue(mod._ovr_tgsp_pair_seen(0x0800_0800, 0x0800_0800, target))
+        # Turing Windows legacy READ/WRITE pair and single-register custom.
+        self.assertTrue(mod._ovr_tgsp_pair_seen(0x0800_0F00, 0x0800_0800, target))
+        self.assertTrue(mod._ovr_tgsp_pair_seen(0x0800_0800, None, target))
+        self.assertFalse(mod._ovr_tgsp_pair_seen(0x0800_0E00, None, target))
+        self.assertEqual(mod.OVR_WPR1_LO, 0x001F_A81C)
 
 
 if __name__ == "__main__":

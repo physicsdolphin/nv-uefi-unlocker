@@ -1,4 +1,4 @@
-//! ssdiag v0.9.2 (2026-12-28): timed OVR race mode for Ada AD10x TPC
+//! ssdiag v0.9.3 (2026-12-28): timed OVR race mode for Ada AD10x TPC
 //! RECONF unlock (issue #237) plus timing-safe raw helpers. `--ovr-race`
 //! performs the 3-phase GPC_OVR sandwich around a driver probe: Phase 1 arms
 //! OVR=RECONF&~OVR (read-back + STATUS verified) so OBJGRMGR/OBJGR caches the
@@ -7,9 +7,12 @@
 //! Multiple targets: repeatable --gpc N or --all-rec selects every plain
 //! stock RECONF-cut GPC and sandwiches all of them in the same three phases.
 //! Blind mode uses --drop-ms/--restore-ms (or --hold-ms) from trigger spawn;
-//! `--sync-wpr` polls WPR_ALLOW_READ (0x1fa814) for the T_gsp marker
-//! 0x08000800 then WPR1 lock (bit 0x80) and uses T_gsp+340ms / lock+1ms
-//! defaults. Requires loader-opened RECONFIG_PLM (0x8200d8); only Ada is
+//! `--sync-wpr` polls WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE
+//! (0x1fa818) for the T_gsp marker 0x08000800 and requires BOTH to match
+//! (Ada's pre-T_gsp READ=0x08000e00/WRITE=0x08000800 transient is rejected),
+//! then WPR1 lock (bit 0x80) and uses T_gsp+335ms / lock+1ms defaults. The
+//! WPR1 mirror reads WPR1_ADDR_LO 0x1fa81c (not WPR2_ADDR_LO 0x1fa824).
+//! Requires loader-opened RECONFIG_PLM (0x8200d8); only Ada is
 //! accepted, GPC auto-selection rejects non-plain/tail slots (AD103 0x8207a0
 //! reads 0x10301), writes are read-back verified and every phase re-checks
 //! PMC_BOOT_0. Windows trigger defaults to `pnputil /restart-device <id>`
@@ -11591,7 +11594,7 @@ const OVR_STATUS_BASE: u32 = 0x0082_0C38; // STATUS_OPT_TPC_GPC[g]
 const OVR_RECONFIG_PLM: u32 = 0x0082_00D8;
 const OVR_WPR_ALLOW_READ: u32 = 0x001F_A814;
 const OVR_WPR_ALLOW_WRITE: u32 = 0x001F_A818;
-const OVR_WPR1_LO: u32 = 0x001F_A824;
+const OVR_WPR1_LO: u32 = 0x001F_A81C; // WPR1_ADDR_LO (WPR2_ADDR_LO is 0x1fa824)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GpcOvrRegs {
@@ -11843,7 +11846,7 @@ fn resolve_ovr_race_timing(
             return Err("--hold-ms is blind-mode only; with --sync-wpr use --restore-ms (delay after WPR1 lock)");
         }
         Ok(OvrRaceTiming::Sync {
-            drop_after_tgsp_ms: drop_ms.unwrap_or(340),
+            drop_after_tgsp_ms: drop_ms.unwrap_or(335),
             restore_after_lock_ms: restore_ms.unwrap_or(1),
         })
     } else {
@@ -12447,7 +12450,7 @@ USAGE:
          [--safeboot-arm|--safeboot-disarm]
   ssdiag --raw-io [--read-offset A] [--target-offset A --value V ...] [--select <substr>]
   ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N ... | --all-rec] [--select <substr>]
-  ssdiag --ovr-race --sync-wpr [--drop-ms 340] [--restore-ms 1] [--gpc N ... | --all-rec] [--select <substr>]
+  ssdiag --ovr-race --sync-wpr [--drop-ms 335] [--restore-ms 1] [--gpc N ... | --all-rec] [--select <substr>]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
   ssdiag --cmp40hx-gen3 [--select <substr>]
 
@@ -12512,7 +12515,7 @@ OPTIONS:
                    WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE (0x1fa818, default offset)
                    for the T_gsp marker 0x08000800 (also accepts the observed WPR2-nibble
                    variant 0x08000f00; the pre-T_gsp 0x08000e00 transient is rejected), drops
-                   OVR at T_gsp+--drop-ms (default 340ms), then restores at WPR1 lock (sync
+                   OVR at T_gsp+--drop-ms (default 335ms; both READ and WRITE must match for T_gsp), then restores at WPR1 lock (sync
                    bits still set + lock bit 0x80; 0x08000880 or 0x08000f80) +--restore-ms
                    (default 1ms). Multiple plain [REC] GPCs are sandwiched together with
                    repeatable --gpc N or --all-rec (e.g. AD102 GPC1+GPC2). Standalone (only
@@ -12526,7 +12529,7 @@ OPTIONS:
   --ovr-mask <hex> with --ovr-race: TPC bits to toggle (subset of each target GPC's RECONF);
                    default = that GPC's RECONF
   --drop-ms <ms>   with --ovr-race: blind = delay from trigger spawn to OVR=0 write;
-                   --sync-wpr = delay after T_gsp (default 340ms in sync mode)
+                   --sync-wpr = delay after T_gsp (default 335ms in sync mode)
   --restore-ms <ms> with --ovr-race: blind = absolute delay from trigger spawn to OVR=target
                    restore (must be > --drop-ms); --sync-wpr = delay after WPR1 lock (default 1ms)
   --hold-ms <ms>   blind only: hold OVR=0 for <ms> after the drop (restore at D+H)
@@ -14560,10 +14563,8 @@ impl OvrTimeline {
         start: u32,
         start2: Option<u32>,
     ) -> Option<std::time::Instant> {
-        let start_match = ovr_tgsp_seen(start, target);
+        let start_match = ovr_tgsp_pair_seen(start, start2, target);
         let mut saw_nonmatch = !start_match;
-        let start2_match = start2.map_or(false, |v| ovr_tgsp_seen(v, target));
-        let mut saw_nonmatch2 = start2.map_or(true, |_| !start2_match);
         loop {
             let now = std::time::Instant::now();
             if now >= deadline {
@@ -14571,21 +14572,12 @@ impl OvrTimeline {
                 return None;
             }
             self.poll(rd, now);
-            let m1 = ovr_tgsp_seen(self.last_sync, target);
-            if m1 && (!start_match || saw_nonmatch) {
+            let matched = ovr_tgsp_pair_seen(self.last_sync, self.last_sync2, target);
+            if matched && (!start_match || saw_nonmatch) {
                 return Some(now);
             }
-            if !m1 {
+            if !matched {
                 saw_nonmatch = true;
-            }
-            if let Some(v2) = self.last_sync2 {
-                let m2 = ovr_tgsp_seen(v2, target);
-                if m2 && (!start2_match || saw_nonmatch2) {
-                    return Some(now);
-                }
-                if !m2 {
-                    saw_nonmatch2 = true;
-                }
             }
             std::hint::spin_loop();
         }
@@ -14617,6 +14609,14 @@ impl OvrTimeline {
             std::hint::spin_loop();
         }
     }
+}
+
+/// T_gsp pair match: when both WPR_ALLOW_READ and WPR_ALLOW_WRITE are polled,
+/// every polled register must match. Ada's early booter-load transient
+/// (READ=0x08000e00, WRITE=0x08000800) must not trigger; the real pair is
+/// (0x08000800, 0x08000800) or Turing's (0x08000f00, 0x08000800).
+fn ovr_tgsp_pair_seen(v1: u32, v2: Option<u32>, target: u32) -> bool {
+    ovr_tgsp_seen(v1, target) && v2.map_or(true, |v| ovr_tgsp_seen(v, target))
 }
 
 /// T_gsp marker match. Exact --sync-value always matches; the default
@@ -18339,6 +18339,34 @@ mod tests {
         // Custom exact --sync-value keeps exact semantics for the T_gsp match.
         assert!(ovr_tgsp_seen(0x1234_5678, 0x1234_5678));
         assert!(!ovr_tgsp_seen(0x0800_0F00, 0x1234_5678));
+
+        // Paired READ/WRITE matching (backaround AD103 report): Ada's early
+        // (READ=0x08000e00, WRITE=0x08000800) transient must NOT trigger;
+        // only the later (0x08000800, 0x08000800) pair is T_gsp.
+        assert!(!ovr_tgsp_pair_seen(
+            0x0800_0E00,
+            Some(0x0800_0800),
+            0x0800_0800
+        ));
+        assert!(!ovr_tgsp_pair_seen(
+            0x0800_0000,
+            Some(0x0800_0800),
+            0x0800_0800
+        ));
+        assert!(ovr_tgsp_pair_seen(
+            0x0800_0800,
+            Some(0x0800_0800),
+            0x0800_0800
+        ));
+        // Turing Windows legacy READ/WRITE pair and single-register custom.
+        assert!(ovr_tgsp_pair_seen(
+            0x0800_0F00,
+            Some(0x0800_0800),
+            0x0800_0800
+        ));
+        assert!(ovr_tgsp_pair_seen(0x0800_0800, None, 0x0800_0800));
+        assert!(!ovr_tgsp_pair_seen(0x0800_0E00, None, 0x0800_0800));
+        assert_eq!(OVR_WPR1_LO, 0x001F_A81C);
     }
 
     #[test]
@@ -18346,7 +18374,7 @@ mod tests {
         assert_eq!(
             resolve_ovr_race_timing(true, None, None, None).unwrap(),
             OvrRaceTiming::Sync {
-                drop_after_tgsp_ms: 340,
+                drop_after_tgsp_ms: 335,
                 restore_after_lock_ms: 1
             }
         );
@@ -18391,7 +18419,7 @@ mod tests {
         assert_eq!(
             validate_ovr_race_flags(true, false, false, true, None, None, None).unwrap(),
             Some(OvrRaceTiming::Sync {
-                drop_after_tgsp_ms: 340,
+                drop_after_tgsp_ms: 335,
                 restore_after_lock_ms: 1
             })
         );

@@ -451,16 +451,23 @@ scan, then performs (for every selected target):
 2. **Trigger:** default `pnputil /restart-device <instance>` (override with
    `--trigger-cmd`). `--sync-wpr` polls both `WPR_ALLOW_READ` (`0x1fa814`)
    and `WPR_ALLOW_WRITE` (`0x1fa818`) for the `T_gsp` marker `0x08000800`
-   (from #237: ~352 ms before AHESASC). On a local Windows RTX 2070 legacy
-   restart the READ register reported `0x08000f00` while WRITE reported
-   `0x08000800` at `T_gsp`, and lock was `0x08000f80` / `0x08000880`; the
-   matcher accepts the observed WPR2-nibble variant `0x08000f00` but rejects
-   the Ada pre-`T_gsp` transient `0x08000e00`. It drops `GPC_OVR=0` at
-   `T_gsp + --drop-ms` (default **340 ms**), then restores `GPC_OVR=RECONF`
+   (from #237: ~352 ms before AHESASC) and requires **both** registers to
+   match. That rejects Ada's early booter-load transient
+   (`READ=0x08000e00`, `WRITE=0x08000800`) which otherwise false-triggers
+   `T_gsp` ~105 ms early (backaround AD103 report). On a local Windows RTX
+   2070 legacy restart the READ register reported `0x08000f00` while WRITE
+   reported `0x08000800` at `T_gsp`, and lock was `0x08000f80` /
+   `0x08000880`; the matcher accepts the observed WPR2-nibble variant
+   `0x08000f00` (paired with `0x08000800`) but rejects the pre-`T_gsp`
+   transient `0x08000e00`. The WPR1 mirror is `WPR1_ADDR_LO` (`0x1fa81c`),
+   not `WPR2_ADDR_LO` (`0x1fa824`). It drops `GPC_OVR=0` at
+   `T_gsp + --drop-ms` (default **335 ms**; lowered from 340 ms because
+   `SCHED_FIFO:80` shortens the `T_gsp`->lock interval to ~344 ms, leaving
+   340 ms only ~4 ms before lock), then restores `GPC_OVR=RECONF`
    at WPR1 lock (sync bits still set plus lock bit `0x80`; `0x08000880` or
    `0x08000f80`) + `--restore-ms` (default **1 ms**). Blind mode instead uses
    `--drop-ms D --restore-ms R` (both absolute from trigger spawn; calibrate
-   against your own `T_gsp`/lock timestamps - the sync-mode 340/1 ms defaults
+   against your own `T_gsp`/lock timestamps - the sync-mode 335/1 ms defaults
    are not spawn-relative and must not be copied into blind mode) or
    `--hold-ms H`.
 3. **Phase 2 (AHESASC window):** read-back verifies `OVR=0` and the restored
