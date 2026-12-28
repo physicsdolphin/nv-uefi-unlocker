@@ -5,7 +5,7 @@
 OEM T3DMG Rack Server（BIOS `T3DMG_2PE03.00`）/ Secure Boot OFF /
 NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
 （`10de:2330`，SUBSYS `16C110DE`，BDF `98:00.0` / `d8:00.0`），
-0.9.7 只读采集（`python3 diag-unlock.py`）无写入；卡2 另有 0.9.8
+0.9.7 只读采集（`python3 diag-unlock.py`）无写入；两卡另有 0.9.8
 owner-approved `--fuserows` 写模式实测（见下）。
 
 原始输出（1293 行，去掉 shell 提示行）：
@@ -13,6 +13,9 @@ owner-approved `--fuserows` 写模式实测（见下）。
 
 H100 卡2（PDI `0x0cff2dc8fbe1474e`，BDF `d8:00.0`）的 `--fuserows` 实测输出（990 行）：
 [fuserows-d8-card2.txt](fuserows-d8-card2.txt)
+
+H100 卡1（PDI `0x61cccab42dcd7767`，BDF `98:00.0`）的 `--fuserows` 实测输出（992 行）：
+[fuserows-98-card1.txt](fuserows-98-card1.txt)
 
 ## 两卡共同读数
 
@@ -84,43 +87,64 @@ GR_GPC_WINDOW 与 `STATUS_OPT_TPC_GPC` 数组在 GPC5/GPC7 存在固定槽位
   此前 0.9.7 对 Hopper 无条件拒绝；`diag-unlock-0.9.7-2x.txt` 本身不含
   `--fuserows` 写入。0.9.8 的 H100 实测结果见下节。
 
-## H100 `--fuserows` 实测（卡2 `d8:00.0`，2026-12-28）
+## H100 `--fuserows` 实测（两卡，2026-12-28）
 
-原始输出：[fuserows-d8-card2.txt](fuserows-d8-card2.txt)；指纹 PDI
-`0x0cff2dc8fbe1474e` 与卡2一致。
+原始输出：
+
+- 卡2 `d8:00.0`（PDI `0x0cff2dc8fbe1474e`）：
+  [fuserows-d8-card2.txt](fuserows-d8-card2.txt)
+- 卡1 `98:00.0`（PDI `0x61cccab42dcd7767`）：
+  [fuserows-98-card1.txt](fuserows-98-card1.txt)
+
+### 两卡共同结果
 
 - **行 dump 成功**：precheck `FUSECTRL_PLM 0xffffffff bit4=1`；
   domain 0..923（IFF_RECORD `0x039b038f`，saved FUSEADDR 0）；
   `FUSEROWS OK: both passes complete, address restored`；
   `post-dump FUSECTRL = 0xe0040000 (idle), FUSEADDR restored`；
-  `two passes match (924 rows)`。
-- **FINGERPRINT**：`PDI=0x0cff2dc8fbe1474e`，
-  `rows_sha256=552bbf179f0b13adc25eb658cfdcf59de2ab02ce3e27d68be9a0577d195c0661`，
-  `scope=full rows=768`（hash 覆盖行 0..0x2ff）。
-- **RIR 宏读取失败（非致命）**：默认 RIR 尝试写 `DEBUGCTRL.RWL` 后
+  `two passes match (924 rows)`。两卡均 924 行、两遍一致。
+- **RIR 宏读取失败（非致命，两卡相同）**：默认 RIR 尝试写
+  `DEBUGCTRL.RWL` 后
   `RIR ABORT: DEBUGCTRL.RWL did not latch (reads 0x00400000) - RIR dump unavailable`；
   `DEBUGCTRL=0x00400000` 的 bit1 在 H100 上没有锁存/可能使用不同
   RIR 控制位。行 dump 已完成并恢复；工具因此返回码为 1（RIR abort），
   下次只做行 dump 可加 `--no-rir`。
-- **capture 概况**：
-  - 0x000..0x05f 96/96 captured，82 nonzero；
-  - 0x060..0x0ee（generic FPF）143/143 captured，127 nonzero，最高
-    row 0x0ee.. 为 `0xffffffff`；
-  - 0x0ef..0x14f 为 97 行连续非零（generic FF 记录 222 条 / 13 type=1），
-    0x150..0x38e 全 0；
-  - IFF 0x38f..0x39b 13/13 captured，11 nonzero：
-    `0x38f=0x0091216c, 0x391=0x00000a07, 0x392=0x0021412d,
-    0x393=0x020588a5, 0x394=0x00212168, 0x395=0x00004000,
-    0x396=0x00004000, 0x397=0x212181ae, 0x398=0x605800ee,
-    0x399=0x00212168, 0x39a=0x00004000`（0x390/0x39b=0）。
-  - control row0/1 均为 `0x0eaabe87`；`row0=1`（fuse0 primary/
-    OPT_ENABLE_FUSE_PROGRAM）/ `row1=1`（redundant）。
-  - generic decode（die gate `other`，因 fuse_decode 尚未建 GH100 映射）
-    报 `PRI/RED` 119 对中 72 对相等、47 对不等：这是 GA100/消费卡
-    通用配对的假设，不应在缺少 GH100 厂商 fuse 表时直接判为损坏；
-    原始 924 行已完整保存。
-- 本目录同时保存双卡只读扫描与卡2 的 fuserows 实测；卡1（`98:00.0`，
-  PDI `0x61cccab42dcd7767`）尚未做 fuserows。
+- **control row0/1**：两卡均为 `0x0eaabe87/0x0eaabe87`（PRI/RED copies
+  equal）；`row0=1`（fuse0 primary/OPT_ENABLE_FUSE_PROGRAM）/
+  `row1=1`（redundant）。
+- **IFF 0x38f..0x39b**：两卡逐字一致，13/13 captured，11 nonzero：
+  `0x38f=0x0091216c, 0x391=0x00000a07, 0x392=0x0021412d,
+  0x393=0x020588a5, 0x394=0x00212168, 0x395=0x00004000,
+  0x396=0x00004000, 0x397=0x212181ae, 0x398=0x605800ee,
+  0x399=0x00212168, 0x39a=0x00004000`（0x390/0x39b=0）。
+- **generic decode（die gate `other`，因 fuse_decode 尚未建 GH100 映射）**：
+  `PRI/RED` 配对按 GA100/消费卡通用假设，卡1 报 71/119 对相等、卡2 报
+  72/119 对相等；不应在缺少 GH100 厂商 fuse 表时直接判为损坏。原始
+  924 行两卡均已完整保存。
+
+### 逐卡差异
+
+| 项目 | 卡1 `98:00.0` | 卡2 `d8:00.0` |
+|---|---|---|
+| PDI | `0x61cccab42dcd7767` | `0x0cff2dc8fbe1474e` |
+| `rows_sha256` | `ec469f9ba07219827d74ca043b6e950cf6ce2a975c431d54b07dfe6340a0b607` | `552bbf179f0b13adc25eb658cfdcf59de2ab02ce3e27d68be9a0577d195c0661` |
+| regular 0x000..0x05f nonzero | 77/96 | 82/96 |
+| FPF 0x060..0x0ee nonzero | 128/143 | 127/143 |
+| post-FPF 0x0ef..0x38e nonzero | 229/672 | 222/672 |
+| PRI/RED 0x000..0x0ee | 71/119 equal, 48 mismatch | 72/119 equal, 47 mismatch |
+| generic FF records / type=1 | 229 / 12 | 222 / 13 |
+| family differential 0x05a/0x05b | `0x0123a16f` / `0x370cd1b0` | `0x4f592665` / `0xe3b0ec87` |
+
+- 两卡 924 行中有 230 行数值不同（分布于 0x000..0x1fb 的若干区间，如
+  0x008..0x00f、0x058..0x06d、0x084..0x09e、0x0a3..0x0bc、0x189..0x1fb）；
+  其中 0x000..0x14f 有 114 行不同、222 行相同，0x150..0x1fb 有 116 行不同。
+  相同部分包括 control row0/1 与 IFF 0x38f..0x39b（逐字一致）。
+- post-FPF 非零分布（两卡同为两段）：0x0ef..0x14f 97 行连续非零；
+  第二段卡1 为 0x178..0x1fb（132 行）、卡2 为 0x178..0x1f4（125 行）；
+  0x150..0x177 与各自第二段之后至 0x38e 为 0。两卡 `0x150` 均为首个
+  全零行（FF used run 97 行），第二段是独立非零记录。
+- 本目录保存双卡只读扫描与两卡 `--fuserows` 实测（卡1
+  `fuserows-98-card1.txt`，卡2 `fuserows-d8-card2.txt`）。
 
 ## 其他工具观测
 
