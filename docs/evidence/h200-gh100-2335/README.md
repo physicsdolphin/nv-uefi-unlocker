@@ -171,6 +171,8 @@ NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
    `REFUSED`（`rc=1`，不执行任何写）；0.9.7 另在报告里打印
    `FUSEROWS PRECHECK: FUSECTRL_PLM 0x008200f8=0xffffff8f bit4=0 -> host
    FUSEADDR writes CLOSED (PLM-gated): row dump cannot latch (GB20x-style)`。
+   0.9.8 增加了按业主 2026-12-28 授权的 H100 例外（仅 `10de:2330` 且
+   `FUSECTRL_PLM` bit4=1）；H200 `10de:2335` 与 closed-PLM Hopper 仍拒绝。
 
 只读替代：完整 `--fuse-window`/PDI/只读 fuse 字典已由默认扫描覆盖；
 `--prom-bit` 只读取 VBIOS 镜像元数据，不能替代物理 fuse 行 dump。结论：

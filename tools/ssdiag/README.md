@@ -99,8 +99,10 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   full scan (GH100 8 GPC x 9 TPC layout; no unlock transaction path, and
   `--reapply` refuses; `0x2300..=0x23FF` inventory rows name it Hopper
   OUT-OF-SCOPE). 0.9.7 uses the 0x10000 physical-slot GR stride from the
-  H200 field scan and prints a FUSEROWS PRECHECK line (FUSECTRL_PLM bit4;
-  `--fuserows` stays refused). On Blackwell
+  H200 field scan and prints a FUSEROWS PRECHECK line (FUSECTRL_PLM bit4).
+  0.9.8 allows `--fuserows` only on the owner-approved H100 GH100
+  (10de:2330) with FUSECTRL_PLM bit4=1; H200 (10de:2335) and closed-PLM
+  Hopper cards stay refused. On Blackwell
   (GB20x) the bank is readable but host writes are dropped and no
   transaction exists, so the tool also prints the fuse selectors, the
   override master switch, the empty SEC2 PLM, and `FEAT_READOUT_1` decoded

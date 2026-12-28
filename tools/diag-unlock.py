@@ -39,6 +39,11 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.8 parity (2026-12-28): owner-approved H100 GH100 (10de:2330)
+fuse-row capture: Hopper --fuserows is allowed only when the device id is
+the approved H100 0x2330 AND FUSECTRL_PLM bit4=1 (host FUSEADDR writes
+open); H200 (10de:2335) and closed-PLM Hopper cards stay refused with
+zero writes.
 ssdiag 0.9.7 parity (2026-12-28): H200 GH100 field-scan corrections:
 Hopper GR_GPC_WINDOW and gr_plan use the 0x10000 physical-slot stride
 (8 GPC; dense 0x8000 aliases onto garbage on odd slots), a Hopper
@@ -4712,6 +4717,33 @@ def _fuse_guard_ok(bar, base, crc_readable=True):
     return None
 
 
+HOPPER_FUSEROWS_APPROVED_DEVIDS = (0x2330,)  # H100 GH100, owner-approved 2026-12-28
+HOPPER_FUSECTRL_PLM = 0x0082_00F8
+
+
+def hopper_fuserows_gate(bar, devid):
+    """Gate Hopper --fuserows (WRITE MODE): H100 only, host-write gate open.
+
+    The owner approved fuse-row scanning for H100 GH100 (10de:2330) on
+    2026-12-28. Keep H200 (10de:2335) and any other/closed-PLM Hopper
+    card refused with zero writes; return (allowed, reason).
+    """
+    fcp = bar.rd(HOPPER_FUSECTRL_PLM)
+    pl0_we = (fcp >> 4) & 1
+    if devid in HOPPER_FUSEROWS_APPROVED_DEVIDS:
+        if pl0_we:
+            return True, (f"FUSECTRL_PLM {hx32(fcp)} bit4={pl0_we} "
+                          "(host-write open; owner-approved H100 GH100 write mode)")
+        return False, (f"FUSECTRL_PLM {hx32(fcp)} bit4={pl0_we} - PL0-write "
+                       "CLOSED: FUSEADDR writes are PLM-gated, row dump blocked")
+    if devid == 0x2335:
+        return False, (f"H200 GH100 (10de:2335) remains refused; FUSECTRL_PLM "
+                       f"{hx32(fcp)} bit4={pl0_we}")
+    did_s = f"{devid:04x}" if isinstance(devid, int) else "unknown"
+    return False, (f"10de:{did_s} is not the owner-approved H100 (10de:2330) "
+                   f"for Hopper --fuserows; FUSECTRL_PLM {hx32(fcp)} bit4={pl0_we}")
+
+
 def _fuse_wait_idle(bar, base):
     for _ in range(FUSE_SPIN_LIMIT):
         ctrl = bar.rd(fuse_ctrl(base))
@@ -6997,7 +7029,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.7"
+TOOL_VERSION = "0.9.8"
 
 
 def fuse_window_base(fam):
@@ -7870,7 +7902,9 @@ def main():
                          " protocol: FUSEADDR row select + FUSECTRL CMD_READ only, guarded,"
                          " two passes, address restored). Range A-B hex/decimal;"
                          " default = whole IFF domain. Also reads the 8-row RIR macro"
-                         " by default (DEBUGCTRL.RWL, restored+verified)")
+                         " by default (DEBUGCTRL.RWL, restored+verified)."
+                         " Hopper: only owner-approved H100 GH100 (10de:2330)"
+                         " with FUSECTRL_PLM bit4=1; H200 (10de:2335) refused")
     ap.add_argument("--no-rir", action="store_true",
                     help="opt out of the default RIR macro read - keeps --fuserows to"
                          " the row-dump write set only (ssdiag 0.8.21 parity)")
@@ -8248,13 +8282,15 @@ def main():
             continue
         fam, regs, plm, unlocked = st
         if fam == "hopper" and fuserows is not None:
-            fcp = bar.rd(0x0082_00F8)
-            pl0_we = (fcp >> 4) & 1
-            print(f"  fuserows REFUSED: Hopper GH100 is read-only here - no unlock transaction path;"
-                  f" FUSECTRL_PLM {hx32(fcp)} bit4={pl0_we}"
-                  f" ({'host-write open' if pl0_we else 'PL0-write CLOSED: FUSEADDR writes are PLM-gated, row dump blocked'})")
-            fuserows = None
-            rc = 1
+            devid_s = _read(os.path.join(devpath, "device")) if devpath else ""
+            hopper_devid = int(devid_s, 16) if devid_s.startswith("0x") else None
+            allow, reason = hopper_fuserows_gate(bar, hopper_devid)
+            if allow:
+                print(f"  fuserows: H100 GH100 (10de:2330) precheck OPEN - {reason}; owner-approved write path")
+            else:
+                print(f"  fuserows REFUSED: {reason}; no write performed")
+                fuserows = None
+                rc = 1
         fuse_pdi = read_fuse_pdi(bar, fam)
         fuse_rows = []
         fuse_hash = None

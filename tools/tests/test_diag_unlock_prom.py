@@ -103,6 +103,40 @@ class DiagUnlockPromBitTests(unittest.TestCase):
         self.assertIn("FUSEROWS PRECHECK: FUSECTRL_PLM 0x008200f8=0x00000000 bit4=0", text)
         self.assertNotIn("reapply available", text)
 
+    def test_hopper_fuserows_gate_is_h100_only_and_requires_open_plm(self):
+        mod = self.mod
+
+        class PlmBar:
+            def __init__(self, v):
+                self.v = v
+
+            def rd(self, off):
+                assert off == 0x0082_00F8
+                return self.v
+
+        ok, msg = mod.hopper_fuserows_gate(PlmBar(0xFFFF_FFFF), 0x2330)
+        self.assertTrue(ok)
+        self.assertIn("host-write open", msg)
+        ok, msg = mod.hopper_fuserows_gate(PlmBar(0xFFFF_FFFF), 0x2335)
+        self.assertFalse(ok)
+        self.assertIn("H200", msg)
+        ok, msg = mod.hopper_fuserows_gate(PlmBar(0xFFFF_FF8F), 0x2330)
+        self.assertFalse(ok)
+        self.assertIn("PL0-write CLOSED", msg)
+        self.assertFalse(mod.hopper_fuserows_gate(PlmBar(0xFFFF_FF8F), 0x2335)[0])
+        self.assertFalse(mod.hopper_fuserows_gate(PlmBar(0xFFFF_FFFF), None)[0])
+
+        # H100 field guard words (FUSECTRL idle, CRC 0x54555555, DEBUG 0x400000).
+        class GuardBar:
+            def rd(self, off):
+                return {
+                    0x0082_0000: 0xE004_0000,
+                    0x0082_0070: 0x5455_5555,
+                    0x0082_0060: 0x0040_0000,
+                }.get(off, 0)
+
+        self.assertIsNone(mod._fuse_guard_ok(GuardBar(), 0x0082_0000))
+
     def test_blackwell_report_includes_aux_rows_and_tpc_ctrl_parity(self):
         rows = dict(self.mod.BLACKWELL_ROWS)
         self.assertEqual(rows["SM_ISSUE_RATE_MODIFIER"], 0x0050_4204)

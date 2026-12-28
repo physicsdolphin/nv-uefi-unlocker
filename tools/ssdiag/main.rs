@@ -1,3 +1,7 @@
+//! ssdiag v0.9.8 (2026-12-28): owner-approved H100 GH100 (10de:2330)
+//! fuse-row capture: Hopper --fuserows is allowed only when the device id
+//! is the approved H100 0x2330 AND FUSECTRL_PLM bit4=1; H200 (10de:2335)
+//! and closed-PLM Hopper cards stay refused with zero writes.
 //! ssdiag v0.9.7 (2026-12-28): H200 GH100 field-scan corrections: Hopper
 //! GR_GPC_WINDOW uses the 0x10000 physical-slot stride (the dense 0x8000
 //! stride aliases onto garbage on odd slots), Hopper gr_plan uses the
@@ -6832,6 +6836,40 @@ const CLK_VF_SPEEDO_TRIMS: [u32; 7] = [
 ];
 const VBIOS_OVR_PAIR_REGIONS: [(u32, u32); 2] = [(0x0082_2148, 23), (0x0082_2300, 41)];
 const PLM_PL0_WE: u32 = 0x0082_00F8; // bit4 = PL0 write enable
+const HOPPER_FUSEROWS_APPROVED_DEVID: u16 = 0x2330; // H100 GH100, owner-approved 2026-12-28
+
+/// Gate Hopper `--fuserows` (WRITE MODE): H100 only, host-write gate open.
+/// The owner approved fuse-row scanning for H100 GH100 (10de:2330) on
+/// 2026-12-28. Keep H200 (10de:2335) and other/closed-PLM Hopper cards
+/// refused with zero writes.
+fn hopper_fuserows_gate(fcp: u32, devid: Option<u16>) -> Result<(), String> {
+    let pl0_we = (fcp >> 4) & 1;
+    if devid == Some(HOPPER_FUSEROWS_APPROVED_DEVID) {
+        if pl0_we != 0 {
+            return Ok(());
+        }
+        return Err(format!(
+            "FUSECTRL_PLM {} bit4={} - PL0-write CLOSED: FUSEADDR writes are PLM-gated, row dump blocked",
+            hx32(fcp),
+            pl0_we
+        ));
+    }
+    let label = match devid {
+        Some(0x2335) => "H200 GH100 (10de:2335) remains refused".to_string(),
+        Some(d) => format!("10de:{d:04x} is not the owner-approved H100 (10de:2330)"),
+        None => "device id unknown; not the owner-approved H100 (10de:2330)".to_string(),
+    };
+    Err(format!(
+        "{label}; FUSECTRL_PLM {} bit4={} ({})",
+        hx32(fcp),
+        pl0_we,
+        if pl0_we != 0 {
+            "host-write open"
+        } else {
+            "PL0-write CLOSED: FUSEADDR writes are PLM-gated"
+        }
+    ))
+}
 const PLM_PL2_WE: [u32; 2] = [0x0082_3B24, 0x0082_3B28]; // bit6 = PL2 write enable
 /// GB20x PES/OFA moved house (HAL 67-71): 0x820dbc is GA100/Ampere/Ada
 /// only - which is exactly why our GB206 sweeps read all-badf there.
@@ -12832,7 +12870,8 @@ OPTIONS:
                    read_rows protocol (FUSEADDR row select + FUSECTRL CMD_READ only, latch
                    checks, two passes, original address restored+verified). Range A-B accepts
                    hex/decimal; default = whole IFF row domain. Guard failures abort with zero
-                   writes (#237 round 6)
+                   writes (#237 round 6). Hopper: only owner-approved H100 GH100 (10de:2330)
+                   with FUSECTRL_PLM bit4=1; H200 (10de:2335) and closed-PLM cards refuse
   --fusebase <hex> controller block base override (default: family-auto - Turing 0x21000,
                    GA10x+/Ada 0x820000; same block layout). Turing runs degraded: CRC_STATUS
                    unreadable at PL0 (CRC guard off, announced) and IFF unreadable (explicit
@@ -13520,20 +13559,24 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         }
         if fam_name == "hopper" && fuserows.is_some() {
             let fcp = rd(0x0082_00F8);
-            let pl0_we = (fcp >> 4) & 1;
-            println!(
-                "{}: Hopper GH100 is read-only here - no unlock transaction path; --fuserows performs no write; FUSECTRL_PLM {} bit4={} ({})",
-                red("fuserows REFUSED"),
-                hx32(fcp),
-                pl0_we,
-                if pl0_we != 0 {
-                    "host-write open"
-                } else {
-                    "PL0-write CLOSED: FUSEADDR writes are PLM-gated, row dump blocked"
+            match hopper_fuserows_gate(fcp, dev_id_from(&g.id)) {
+                Ok(()) => println!(
+                    "  fuserows: H100 GH100 (10de:2330) precheck OPEN - FUSECTRL_PLM {} bit4={} (host-write open; owner-approved write path)",
+                    hx32(fcp),
+                    (fcp >> 4) & 1
+                ),
+                Err(reason) => {
+                    println!(
+                        "{}: Hopper GH100 --fuserows refused: {}; no write performed",
+                        red("fuserows REFUSED"),
+                        reason
+                    );
+                    fuserows = None;
+                    rc = 1;
                 }
-            );
-            rc = 1;
-        } else if let Some(range) = fuserows {
+            }
+        }
+        if let Some(range) = fuserows {
             // 0.8.8: the fuse-controller block moved between generations -
             // Turing carries it at 0x21000 (envytools pfuse), GA10x+ at
             // 0x820000. Family-auto with --fusebase override (both bases
@@ -17051,6 +17094,16 @@ mod tests {
     }
 
     #[test]
+    fn hopper_fuserows_gate_allows_only_h100_with_open_plm() {
+        assert!(hopper_fuserows_gate(0xffff_ffff, Some(0x2330)).is_ok());
+        let e = hopper_fuserows_gate(0xffff_ffff, Some(0x2335)).unwrap_err();
+        assert!(e.contains("10de:2335"), "unexpected: {e}");
+        let e = hopper_fuserows_gate(0xffff_ff8f, Some(0x2330)).unwrap_err();
+        assert!(e.contains("PL0-write CLOSED"), "unexpected: {e}");
+        assert!(hopper_fuserows_gate(0xffff_ffff, None).is_err());
+    }
+
+    #[test]
     fn hopper_dump_renders_without_panicking() {
         let rd = |off: u32| match off {
             0x0000_0000 => 0x1800_00A1,
@@ -17226,6 +17279,20 @@ mod tests {
         let wr = |off: u32, v: u32| m.wr(off, v);
         let (rows, complete, _) = fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
         assert!(complete);
+        assert_eq!(rows.len(), 10);
+    }
+
+    #[test]
+    fn fuserows_h100_observed_guard_values_pass() {
+        let m = FuseMock::new(FUSE_BASE_GA100_LAYOUT, 8, 9, 1);
+        m.mem.borrow_mut().insert(fuse_crc(FUSE_BASE_GA100_LAYOUT), 0x5455_5555);
+        m.mem.borrow_mut().insert(fuse_debug(FUSE_BASE_GA100_LAYOUT), 0x0040_0000);
+        let rd = |off: u32| m.rd(off);
+        let wr = |off: u32, v: u32| m.wr(off, v);
+        let (rows, complete, passes_match) =
+            fuse_row_dump(&rd, &wr, None, FUSE_BASE_GA100_LAYOUT);
+        assert!(complete);
+        assert!(passes_match);
         assert_eq!(rows.len(), 10);
     }
 

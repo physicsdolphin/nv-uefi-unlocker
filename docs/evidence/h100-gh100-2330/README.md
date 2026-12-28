@@ -74,11 +74,12 @@ GR_GPC_WINDOW 与 `STATUS_OPT_TPC_GPC` 数组在 GPC5/GPC7 存在固定槽位
   仍 closed，SS0/SS1 均不是目标值，`READOUT_1=0`，`VERDICT: not unlocked`。
   因此“FUSECTRL_PLM 开放”不等于 FEAT 解锁；原因可能是 H100 默认熔丝
   策略或该机先前状态，只读取样无法区分，按原值记录。
-- 结论：H100 上 `--fuserows` 的 PLM 前置门不再阻断（理论上 host
-  `FUSEADDR` 写可进入），但 0.9.7 仍对 Hopper 无条件 `REFUSED`（策略门，
-  零写入），且本次采集未运行 `--fuserows`。若要真正做 fuse row capture，
-  需业主显式授权解除 Hopper 写类 gate，并沿用写模式守卫/读回纪律；
-  在此之前不要把“OPEN”当作已 dump 行。
+- 结论：业主已在 2026-12-28 授权扫描 H100 fuserow；0.9.8 起 `--fuserows`
+  仅对 H100 GH100（`10de:2330`，且 `FUSECTRL_PLM` bit4=1）放行，
+  H200（`10de:2335`）与其他 closed-PLM Hopper 卡仍 `REFUSED` 零写入。
+  此前 0.9.7 对 Hopper 无条件拒绝；本目录归档的扫描本身不含
+  `--fuserows` 写入，实际 row dump 需在 H100 上按 0.9.8 显式运行后
+  另行归档（写模式守则/两遍校验/地址复原由工具执行）。
 
 ## 其他工具观测
 
