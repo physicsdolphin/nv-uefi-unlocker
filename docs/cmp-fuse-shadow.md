@@ -1067,6 +1067,19 @@ heavy-secure payload 探针：
 heavy-secure 清 0 探针**，待实机验证；在验证前不把 30 系 TPC 解锁列为可用
 功能。
 
+**2026-12-29 GA102 实验臂（issue #169，代码已就绪，待实机读数）**：loader 为 GA102
+开放显式 `tpc_unlock`/`tpc_lock`（自动模式与 `gpc_unlock` 仍拒绝），并新增六写
+GA102 载荷（开 FEAT / RECONFIG / `0x8200d0` / `0x8200e0`，尝试 heavy-secure
+`0x821058=0` 与直写 `0x820760=0`）。宿主流程在 `0x821058` 读回非 0 时返回
+`ResenseBlocked`（零 sense、零目标写）；读回 0 才做 Row-0/1 sense，sense 后
+`DSOV (0x820084)` 仍非 0 时返回 `ResenseNoEffect`（零目标写）；只有 DSOV=0 才写
+`EN_SW_OVERRIDE=1` 并读回 STATUS。若载荷直写 `0x820760=0` 直接落地，loader 的
+目标位已处于启用状态（`STATUS` 读回确认，无需 sense）。FLR 前打印全部 7 GPC 与
+`OPTB_D0/D8/DC/E0`、`0x821058` 读回，POST-FLR 记录同一批寄存器的存活情况。
+GA102 的 OVR 探索同步由 `ssdiag 0.9.12 --ovr-race --gpc 0 --ovr-mask 0x1` 在
+Windows 侧做显式探针：写 target/drop OVR 并读回，若 masked STATUS 不随 OVR 变化
+则恢复 OVR 并输出 `RESULT=PROBE-OK`（不触发驱动绑定），不把无效果伪装成解锁。
+
 ## 13. #237 双平面假设与 Turing 为何不受影响（2026-12-28）
 
 ### 13.1 背景：第二份 AD103 复现 + GSP-RM 软件拒绝

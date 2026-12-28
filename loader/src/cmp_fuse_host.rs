@@ -464,6 +464,184 @@ pub fn run_tpc_probe(
     }
 }
 
+fn log_wdata_probe_report(report: &cf::WdataProbeReport) {
+    info!(
+        "WDATA-PROBE: DIE id=0x{:03x} | PRE CTRL={:#010x} DEBUGCTRL={:#010x} EN_SW={:#010x} WDATA={:#010x}",
+        report.die_id,
+        report.fuse_ctrl_before,
+        report.debugctrl_before,
+        report.en_sw_before,
+        report.wdata
+    );
+    info!(
+        "WDATA-PROBE: TARGET 0x2148c before={:#010x} write0_rb={:#010x} (accepted={}) restored={:#010x} (restored_ok={})",
+        report.wdata_wr_secure_before,
+        report.wdata_wr_secure_write0_rb,
+        report.write0_accepted,
+        report.wdata_wr_secure_restored,
+        report.restored
+    );
+    info!(
+        "WDATA-PROBE: PLM FUSEWDATA_PLM(0x210f4) before={:#010x} after_write0={:#010x} after_restore={:#010x} | FUSECTRL_PLM={:#010x} FUSEOPT_PLM={:#010x}",
+        report.wdata_plm_before,
+        report.wdata_plm_after_write0,
+        report.wdata_plm_after_restore,
+        report.ctrl_plm,
+        report.opt_plm
+    );
+    info!(
+        "WDATA-PROBE: STATE CTRL_WR_SECURE={:#010x} CRC={:#010x} EFP={:#010x} DFP={:#010x} DSOV={:#010x} | CTRL after={:#010x} DEBUGCTRL after={:#010x} EN_SW after={:#010x} WDATA after={:#010x}",
+        report.ctrl_wr_secure,
+        report.crc_status,
+        report.efp_status,
+        report.dfp_status,
+        report.dsov_status,
+        report.fuse_ctrl_after,
+        report.debugctrl_after,
+        report.en_sw,
+        report.wdata
+    );
+    // Read-only 0x210c0..0x210ff PLM-band scan, before and immediately after
+    // the write0. Bit i of the masks maps to register 0x210c0 + 4*i.
+    info!(
+        "WDATA-PROBE: PLMSCAN before [0x210c0..0x210ff] = {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} | {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x}",
+        report.plm_band_before[0],
+        report.plm_band_before[1],
+        report.plm_band_before[2],
+        report.plm_band_before[3],
+        report.plm_band_before[4],
+        report.plm_band_before[5],
+        report.plm_band_before[6],
+        report.plm_band_before[7],
+        report.plm_band_before[8],
+        report.plm_band_before[9],
+        report.plm_band_before[10],
+        report.plm_band_before[11],
+        report.plm_band_before[12],
+        report.plm_band_before[13],
+        report.plm_band_before[14],
+        report.plm_band_before[15]
+    );
+    info!(
+        "WDATA-PROBE: PLMSCAN after_write0 = {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} | {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x} {:#010x}",
+        report.plm_band_after_write0[0],
+        report.plm_band_after_write0[1],
+        report.plm_band_after_write0[2],
+        report.plm_band_after_write0[3],
+        report.plm_band_after_write0[4],
+        report.plm_band_after_write0[5],
+        report.plm_band_after_write0[6],
+        report.plm_band_after_write0[7],
+        report.plm_band_after_write0[8],
+        report.plm_band_after_write0[9],
+        report.plm_band_after_write0[10],
+        report.plm_band_after_write0[11],
+        report.plm_band_after_write0[12],
+        report.plm_band_after_write0[13],
+        report.plm_band_after_write0[14],
+        report.plm_band_after_write0[15]
+    );
+    let mut plm_like_mask = 0u16;
+    let mut changed_mask = 0u16;
+    for index in 0..cf::FUSE_PLM_BAND_WORDS {
+        if cf::plm_like(report.plm_band_before[index]) {
+            plm_like_mask |= 1 << index;
+        }
+        if report.plm_band_before[index] != report.plm_band_after_write0[index] {
+            changed_mask |= 1 << index;
+        }
+    }
+    info!(
+        "WDATA-PROBE: PLMSCAN plm_like_mask={:#06x} changed_after_write0_mask={:#06x} (bit i = word 0x210c0+4*i, band never written)",
+        plm_like_mask, changed_mask
+    );
+    info!(
+        "WDATA-PROBE: SHADOWS restored={} failed={} first_failure=[off={:#010x} pre={:#010x} after={:#010x}] en_sw_error_safe={:?} target_error_restored={:?}",
+        report.shadows_restored,
+        report.shadow_restore_failed,
+        report.restore_failure_offset,
+        report.restore_failure_pre,
+        report.restore_failure_after,
+        report.en_sw_error_safe,
+        report.target_error_restored
+    );
+    match report.result {
+        Ok(()) => info!(
+            "WDATA-PROBE: RESULT OK (write0_accepted={}) - FUSE_WDATA was never written, CMD_WRITE was never issued, 0x2148c restored to stock 1 and all targets are volatile shadow only",
+            report.write0_accepted
+        ),
+        Err(error) => info!(
+            "WDATA-PROBE: CHECK FAILED {} ({error:?})",
+            error.checkpoint()
+        ),
+    }
+}
+
+/// Scan the fuse block's non-band halves for any further PLM template word:
+/// low bank 0x21000..0x210bf and the 0x820xxx mirror 0x820000..0x8200ff.
+/// No write is issued here.
+fn log_plm_candidates(gpu: &TxGpu) {
+    let ranges: [(&str, u32, u32); 2] = [
+        ("LOW", 0x0002_1000, 0x0002_10c0),
+        ("HIGH", 0x0082_0000, 0x0082_0100),
+    ];
+    for (label, start, end) in ranges {
+        let mut hits = 0u32;
+        let mut readable = 0u32;
+        let mut priv_badf = 0u32;
+        let mut undecoded = 0u32;
+        let mut offset = start;
+        while offset < end {
+            let value = gpu.read32_raw(offset);
+            if cf::poison(value) {
+                if value == 0xbadf_5040 {
+                    priv_badf += 1;
+                } else if value == 0xbadf_1100 {
+                    undecoded += 1;
+                }
+            } else {
+                readable += 1;
+                if cf::plm_candidate(value) {
+                    hits += 1;
+                    info!(
+                        "WDATA-PROBE: PLMCAND {} off={:#010x} value={:#010x}",
+                        label, offset, value
+                    );
+                }
+            }
+            offset += 4;
+        }
+        info!(
+            "WDATA-PROBE: PLMCAND_SUMMARY {} range={:#010x}..{:#010x} readable={} plm_candidates={} badf5040={} badf1100={} (read-only)",
+            label, start, end - 4, readable, hits, priv_badf, undecoded
+        );
+    }
+    info!(
+        "WDATA-PROBE: PLMCAND_TARGET 0x210d0_after_payload={:#010x}",
+        gpu.read32_raw(0x0002_10d0)
+    );
+}
+
+/// Run the opt-in Turing-only `OPT_SECURE_FUSE_WDATA_WR_SECURE` probe:
+/// re-sense Row-0/1, write 0 to 0x2148c, read it back and observe
+/// `FUSEWDATA_PLM`, then restore 0x2148c=1. Never writes `FUSE_WDATA` and
+/// never issues `CMD_WRITE`; all changes are volatile shadows.
+pub fn run_wdata_probe(gpu: &TxGpu) -> Result<(), crate::tx::TxError> {
+    info!(
+        "WDATA-PROBE: BEGIN Turing fuse-shadow preflight (Row-0/1 re-sense -> 0x2148c=0 readback -> restore 1; FUSE_WDATA=0, no CMD_WRITE, no OTP write, all PLM gates stay open)"
+    );
+    let mut io = DirectMmio(gpu);
+    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+    let report = cf::run_wdata_probe(&mut io, &mut shadows);
+    log_wdata_probe_report(&report);
+    log_plm_candidates(gpu);
+    log_all_gates(gpu, "WDATA-PROBE");
+    match report.result {
+        Ok(()) => Ok(()),
+        Err(_) => Err(crate::tx::TxError::EWdataProbe),
+    }
+}
+
 fn log_ring_snapshot(prefix: &str, snap: &cf::RingSnapshot) {
     info!(
         "TPC-EDIT: {prefix} RING_COMMAND={:#x} CMD={:#x} BC_GRP={:#x} DATA={:#x} START={:#x} INTR0={:#x} INTR1={:#x} GCTL={:#x} DEBUG={:#x} rs_map_state={} rs_map_timeout={} rs_map_status={:#x} ENUM_GPC={:#x} ENUM_FBP={:#x} ENUM_LTC={:#x} ENUM_SYS={:#x} RING_PLM={:#x} RING_RESET_PLM={:#x} GR_TOPO={:#x}",
@@ -516,7 +694,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.gpcs as u32 * report.width * 2
     );
     info!(
-        "TPC-EDIT: PLAN auto={} requested_unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] requested_lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] resolved_unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] resolved_lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] changed={}",
+        "TPC-EDIT: PLAN auto={} requested_unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] requested_lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] resolved_unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] resolved_lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] changed={}",
         auto,
         report.requested_unlock[0],
         report.requested_unlock[1],
@@ -524,34 +702,39 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.requested_unlock[3],
         report.requested_unlock[4],
         report.requested_unlock[5],
+        report.requested_unlock[6],
         report.requested_lock[0],
         report.requested_lock[1],
         report.requested_lock[2],
         report.requested_lock[3],
         report.requested_lock[4],
         report.requested_lock[5],
+        report.requested_lock[6],
         report.resolved_unlock[0],
         report.resolved_unlock[1],
         report.resolved_unlock[2],
         report.resolved_unlock[3],
         report.resolved_unlock[4],
         report.resolved_unlock[5],
+        report.resolved_unlock[6],
         report.resolved_lock[0],
         report.resolved_lock[1],
         report.resolved_lock[2],
         report.resolved_lock[3],
         report.resolved_lock[4],
         report.resolved_lock[5],
+        report.resolved_lock[6],
         report.changed
     );
     info!(
-        "TPC-EDIT: GPC-UNLOCK requested=[{},{},{},{},{},{}] (pure GPC-level availability; no TPC shadows written)",
+        "TPC-EDIT: GPC-UNLOCK requested=[{},{},{},{},{},{},{}] (pure GPC-level availability; no TPC shadows written)",
         report.requested_gpc_unlock[0],
         report.requested_gpc_unlock[1],
         report.requested_gpc_unlock[2],
         report.requested_gpc_unlock[3],
         report.requested_gpc_unlock[4],
-        report.requested_gpc_unlock[5]
+        report.requested_gpc_unlock[5],
+        report.requested_gpc_unlock[6]
     );
     info!(
         "TPC-EDIT: GPC-LEVEL DISABLE before={:#x} after={:#x} CP before={:#x} after={:#x} DEF before={:#x} after={:#x} CTRL before={:#x} after={:#x} touched={}",
@@ -566,19 +749,21 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.gpc_level_touched
     );
     info!(
-        "TPC-EDIT: STATUS before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] active_tpcs={}->{} active_sms={}->{} STAT_GPC before={:#x} after={:#x} PTOP_FS before={:#x} after={:#x}",
+        "TPC-EDIT: STATUS before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] active_tpcs={}->{} active_sms={}->{} STAT_GPC before={:#x} after={:#x} PTOP_FS before={:#x} after={:#x}",
         report.status_before[0],
         report.status_before[1],
         report.status_before[2],
         report.status_before[3],
         report.status_before[4],
         report.status_before[5],
+        report.status_before[6],
         report.status_after[0],
         report.status_after[1],
         report.status_after[2],
         report.status_after[3],
         report.status_after[4],
         report.status_after[5],
+        report.status_after[6],
         report.active_tpcs_before,
         report.active_tpcs_after,
         report.active_sms_before,
@@ -589,7 +774,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.ptop_fs_after
     );
     info!(
-        "TPC-EDIT: GR-TOPO 0x409604 before={:#x} after={:#x} RING_ENUM_GPC before={:#x} after={:#x} GPC_UNIT_TPC before=[{},{},{},{},{},{}] after=[{},{},{},{},{},{}] readback_topo={:#x}",
+        "TPC-EDIT: GR-TOPO 0x409604 before={:#x} after={:#x} RING_ENUM_GPC before={:#x} after={:#x} GPC_UNIT_TPC before=[{},{},{},{},{},{},{}] after=[{},{},{},{},{},{},{}] readback_topo={:#x}",
         report.gr_topo_before,
         report.gr_topo_after,
         report.ring_enum_gpc_before,
@@ -600,12 +785,14 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.gr_tpc_before[3] & 0x1f,
         report.gr_tpc_before[4] & 0x1f,
         report.gr_tpc_before[5] & 0x1f,
+        report.gr_tpc_before[6] & 0x1f,
         report.gr_tpc_after[0] & 0x1f,
         report.gr_tpc_after[1] & 0x1f,
         report.gr_tpc_after[2] & 0x1f,
         report.gr_tpc_after[3] & 0x1f,
         report.gr_tpc_after[4] & 0x1f,
         report.gr_tpc_after[5] & 0x1f,
+        report.gr_tpc_after[6] & 0x1f,
         report.readback_gr_topo
     );
     if report.ring_before.command != 0
@@ -654,13 +841,14 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     }
     if report.readback_valid {
         info!(
-            "TPC-EDIT: READBACK pre-rollback status=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] STAT_GPC={:#x} PTOP_FS={:#x} GR_TOPO={:#x} RING_ENUM_GPC={:#x} GPC_DISABLE={:#x} GPC_CP={:#x} GPC_DEF={:#x} GPC_CTRL={:#x}",
+            "TPC-EDIT: READBACK pre-rollback status=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] STAT_GPC={:#x} PTOP_FS={:#x} GR_TOPO={:#x} RING_ENUM_GPC={:#x} GPC_DISABLE={:#x} GPC_CP={:#x} GPC_DEF={:#x} GPC_CTRL={:#x}",
             report.readback_status[0],
             report.readback_status[1],
             report.readback_status[2],
             report.readback_status[3],
             report.readback_status[4],
             report.readback_status[5],
+            report.readback_status[6],
             report.readback_stat_gpc,
             report.readback_ptop_fs,
             report.readback_gr_topo,
@@ -672,58 +860,66 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         );
     }
     info!(
-        "TPC-EDIT: REGS OPT before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] CTRL before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+        "TPC-EDIT: REGS OPT before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] CTRL before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
         report.opt_before[0],
         report.opt_before[1],
         report.opt_before[2],
         report.opt_before[3],
         report.opt_before[4],
         report.opt_before[5],
+        report.opt_before[6],
         report.opt_after[0],
         report.opt_after[1],
         report.opt_after[2],
         report.opt_after[3],
         report.opt_after[4],
         report.opt_after[5],
+        report.opt_after[6],
         report.ctrl_before[0],
         report.ctrl_before[1],
         report.ctrl_before[2],
         report.ctrl_before[3],
         report.ctrl_before[4],
         report.ctrl_before[5],
+        report.ctrl_before[6],
         report.ctrl_after[0],
         report.ctrl_after[1],
         report.ctrl_after[2],
         report.ctrl_after[3],
         report.ctrl_after[4],
-        report.ctrl_after[5]
+        report.ctrl_after[5],
+        report.ctrl_after[6]
     );
     info!(
-        "TPC-EDIT: DEFECTIVE before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] DISABLE_CP before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+        "TPC-EDIT: DEFECTIVE before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] DISABLE_CP before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
         report.def_before[0],
         report.def_before[1],
         report.def_before[2],
         report.def_before[3],
         report.def_before[4],
         report.def_before[5],
+        report.def_before[6],
         report.def_after[0],
         report.def_after[1],
         report.def_after[2],
         report.def_after[3],
         report.def_after[4],
         report.def_after[5],
+        report.def_after[6],
         report.cp_before[0],
         report.cp_before[1],
         report.cp_before[2],
         report.cp_before[3],
         report.cp_before[4],
         report.cp_before[5],
+        report.cp_before[6],
         report.cp_after[0],
         report.cp_after[1],
         report.cp_after[2],
         report.cp_after[3],
         report.cp_after[4],
-        report.cp_after[5]
+        report.cp_after[5],
+        report.cp_after[6]
     );
     if report.debugctrl_armed != 0
         || report.debugctrl_after != 0
@@ -808,6 +1004,15 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
             report.ada_resense_disable, report.ada_fuse_ctrl, report.ada_debugctrl
         );
     }
+    if report.die_name == "GA102" {
+        info!(
+            "TPC-EDIT: GA10X-RESENSE SECURE_FUSE_RESENSE_DISABLE(0x821058)={:#010x} (payload heavy-secure clear probe: 0=gate cleared, 1=still locked) FUSE_CTRL={:#010x} DEBUGCTRL={:#010x} DSOV={:#010x} (host Row-0/1 sense runs only when the gate reads 0 and a target shadow change is requested)",
+            report.ada_resense_disable,
+            report.ada_fuse_ctrl,
+            report.ada_debugctrl,
+            report.dis_sw_override
+        );
+    }
     info!(
         "TPC-EDIT: SHADOWS restored={} failed={} non_overridable_dropped={} non_overridable_after=[{:#x},{:#x}] EN_SW {:#x} -> {:#x} DSOV={:#x} (forced={}) SECURITY priv_sec={:#x} gsp_dbg={:#x} sec2_scp={:#010x} gsp_scp={:#010x} wdata={:#x} en_sw_error_safe={:?} target_error_restore={:?}",
         report.shadows_restored,
@@ -890,7 +1095,7 @@ pub fn run_tpc_edit(
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
     let report = cf::run_tpc_edit(&mut io, &mut shadows, options);
     log_tpc_edit_report(&report);
-    if report.die_name == "AD107" {
+    if report.die_name == "AD107" || report.die_name == "GA102" {
         log_ada_gates(gpu, "TPC-EDIT");
     } else {
         log_all_gates(gpu, "TPC-EDIT");

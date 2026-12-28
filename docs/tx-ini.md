@@ -176,6 +176,25 @@ profile 专用）。
 | `gpc_unlock` | 显式整 GPC 列表：`GPCx`（仅 `GPCx`；`+def`/`:def` 等后缀已拒收）；空值/裸键拒绝 | `\tx-gpc-unlock.txt` | **整 GPC 可用性试验臂（2026-12-25，纯 GPC 级，明确有风险）**：只能选 `STATUS_OPT_GPC` 当前置位的整 GPC（非关闭 GPC 会被拒绝）；**只写 GPC 级 fuse-shadow**（推理地址 `OPT_GPC_DISABLE 0x021350` / `OPT_GPC_DISABLE_CP 0x02122c` / `OPT_GPC_DEFECTIVE 0x0215c4` / `CTRL_OPT_GPC 0x02181c`，清目标位、保留其他 GPC 位；T10 日志实测 `OPT_GPC_DEFECTIVE=0`、只有 `OPT_GPC_DISABLE=0x1`），**任何情况下都不写 TPC 影子**：`gpc_unlock = GPC0` 单独使用时 GPC0 全部 6 个 TPC 槽位保持原样（T10 应仍 0x3f、活动 TPC 仍 28 / SM 仍 56）。要打开该 GPC 内的 TPC，必须另行配置 `tpc_unlock`（最小 `GPC0.TPC1` → 31 TPC / 62 SM；`all-off` 打开健康 TPC1..5 → 33 TPC / 66 SM；`all-off-def` 连 DEF TPC0 一起 → 36/72）；`gpc_unlock` 已选中的 GPC 允许 `tpc_unlock`/`tpc_lock` 显式位置选中其 TPC 位（否则 `InvalidSelection` 零写）。读回四组 GPC 级寄存器与 `PTOP_FS_STATUS 0x022470`，要求 `STATUS_OPT_GPC` 对应位清零，并核对拓扑锁存 `GR_TOPO 0x409604`（bits[4:0] GPC_COUNT）与 `RING_ENUM_GPC 0x120078`（bits[4:0]）是否等于预期活动 GPC 数；不等则 `RingCountStale` 失败并回滚（不再交棒 Code 43 形态）。**纯 GPC 零活 TPC 保护（2026-12-25）**：T10 实测纯 `gpc_unlock = GPC0`（无 `tpc_unlock`）会留下一个 `STATUS_OPT_GPC` 已清、但 6 个 TPC 全关的 GPC0，进入 Windows 硬挂死；因此 loader 在 `ring_enum`/拓扑诊断完成后若发现任一 `gpc_unlock` 目标 GPC 的期望活动 TPC=0，会返回新增的 `GpcWithoutTpc` 并按快照回滚 GPC 级锁存，不交棒 Windows；要得到可交棒状态必须同时配 `tpc_unlock`。**历史勘误**：20:45 build 的旧实现把 `gpc_unlock` 与该 GPC 的非 DEF TPC 影子解锁耦合，所以当时“只配 `gpc_unlock = GPC0`”实际也打开了健康 TPC1..5（28→33 TPC）；那个结果仍 Code 43 证明的是“GPC0 可用 + TPC 打开但拓扑锁存仍 5”失败。现已拆分为纯 GPC 可用性（本键）与 TPC 解锁（`tpc_unlock`），用于对比“纯打开 GPC0、不解锁任何 TPC”与“GPC0 + TPC 解锁”的差异。GPC 级写被忽略或锁存位不清零 → `WriteFailed`/`GpcStillOff`，按快照恢复 GPC 级影子并失败。**不需要新 payload**：仍用现有 8 门 `all-gates` 12 写金标，`ss` 金标照旧在事务前拒绝；与旧 `tx-tpc-probe.txt`/`cmp_gen3` 互斥；绝不写 `FUSE_WDATA`/`CMD_WRITE` |
 | `ring_enum` | 命名 token 序列（最多 4 步）：`gpc3`/`gpc`（CMD3 `ENUMERATE_STATIONS` + BC_GRP_GPC，值 `0x43`）、`gpc3_notag`（`0x243`）、`all3`/`all`（`0x03`）、`start4`/`all4`/`start`（CMD4 `ENUMERATE_AND_START_RING`，`0x04`）、`gpc5`/`gpc_notag_start`（CMD5 + GPC，`0x45`）、`all5`（`0x05`）；空值/裸键/未知 token/重复 token 拒绝 | `\tx-ring-enum.txt` | **门控 PRI-ring 重枚举实验臂（2026-12-25）**：仅 Turing 且必须同时配置 `gpc_unlock`，否则 `RingUnsupported` 零写拒绝。在 GPC 影子编辑与 STATUS/活动数验证完成后执行：先轮询 `GR_TOPO 0x409604` / `RING_ENUM_GPC 0x120078` 是否已自动达到预期活动 GPC 数，达到则跳过所有命令（`ring_skipped_already`）；未达到则逐步写 `RING_COMMAND 0x12004c`，每步有界轮询 CMD bits[5:0] 自清（300×100µs），读回 START_RESULTS/INTR0/INTR1/枚举计数，并在命令完成后写 0 恢复 BC_GRP bits[9:6]；group-selector 读回不符即 `RingRejected`（host/PL0 写被 PLM/权限阻挡的判据），超时 `RingTimeout` 且不写 selector，中断/连通性故障 `RingFault` 且停止后续步骤、不自动 ACK、不重试；最终计数仍不符 `RingCountStale`。每一次命令/结果/PLM/`GPC_RS_MAP` 都进 loader 日志；不写 `FUSE_WDATA`/`CMD_WRITE`，不改 `RING_GLOBAL_CTL` 复位门（需另开 `RING_RESET_PLM 0x1200a0`）。`0x409604` 是 PGRAPH CTXCTL HUB `UNITS`（GPC_COUNT bits[4:0]/ROP_COUNT bits[20:16]），host 写被拒实测见 `docs/evidence/tu106-gen2-policy-probe/round3-clamp.txt`；payload/L3 直写已实测（2026-12-25 T10：14 写 payload 完成、8 门全开，但 `GR_TOPO`/`RING_ENUM_GPC` 读回仍 `0x08040005`/`5`，非权限问题，见 `docs/evidence/tu102-t10-gpc0-topology-1225/`） |
 
+> **GA102 实验臂（30 系，2026-12-29，issue #169）**：loader 在 GA102（7 GPC × 6 TPC =
+> 42 TPC / 84 SM）上开放显式 `tpc_unlock` / `tpc_lock` 的 Row-0/1 re-sense 路线，但
+> **不支持自动模式与 `gpc_unlock`**（`all-off`/`all-off-def`/`GPCx` 会被零写拒绝）。
+> 需要一份 GA102 六写自定义载荷：
+>
+> `falcgen synth --family ga102 --gate six --writes 0x00823804=0xffffffff,0x008200d8=0xffffffff,0x008200d0=0xffffffff,0x008200e0=0xffffffff,0x00821058=0x0,0x00820760=0x0 --out v67-ga102-four-plm.bin`
+>
+> 六写依次开 `FEAT_OVR_PLM`、`RECONFIG_PLM`（OVR 门）、TPC floorsweep 门 `0x8200d0`、
+> `DEBUGCTRL` 门 `0x8200e0`，并尝试 heavy-secure 清 `SECURE_FUSE_RESENSE_DISABLE`
+> (`0x821058=0`) 与直写目标 `OPT_TPC_GPC0_DISABLE` (`0x820760=0`)。loader 的读回顺序：
+> ①若 payload 直写 `0x820760` 已落地（目标在 `STATUS` 中已显示启用），loader 无需 host
+> sense，读回确认即成功（40→41 TPC / 80→82 SM）；②否则若 `0x821058` 仍为 1，返回
+> `ResenseBlocked`，**零 host sense / 零目标写**；③若 `0x821058` 读 0，执行
+> `DEBUGCTRL` bit5 + `FUSE_CTRL=3` Row-0/1 sense、恢复 960 个影子，随后读
+> `DISABLE_SW_OVERRIDE` (`0x820084`, DSOV)；DSOV 仍非 0 返回 `ResenseNoEffect` 且不写目标；
+> 只有 DSOV=0 才写 `EN_SW_OVERRIDE=1` 与目标 `OPT_TPC_GPC0_DISABLE` 并读回 STATUS 验证。
+> FLR 前后会打印全部 7 个 GPC 的 STATUS/CTRL/OPT 与 `OPTB_D0/D8/DC/E0`、`0x821058` 存活读回。
+> 仍绝不写 `FUSE_WDATA` / `CMD_WRITE` / OTP；冷断电即恢复出厂状态。
+>
 > **ReBAR 与 S3（2026-12-26 现场，Z170-A + RTX 2070 TU106 `10de:1f07`）**：ReBAR pair 写在
 > GPU 的 XVE 页（`0x88610` advertise / `0x88bbc` mask / `0x88bc0` select，另有 Cyridd 路线
 > 的 CYA `0x88724` / CFG `0x88dcc`），是易失状态；**S3 恢复不经过 UEFI/loader，无法重放**。

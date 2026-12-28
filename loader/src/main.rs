@@ -772,7 +772,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     return CardOutcome::NotAttempted;
                 }
                 info!(
-                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] gpc=[{},{},{},{},{},{}] ring_steps={} ring_cmds=[{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is experimental pure GPC availability: clears GPC-level disable/CP/DEFECTIVE/CTRL only and never writes TPC shadows - combine with tpc_unlock to enable TPCs; requires STATUS_OPT_GPC + topology latches to match or the stage fails/restores; ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0)",
+                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] gpc=[{},{},{},{},{},{},{}] ring_steps={} ring_cmds=[{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is experimental pure GPC availability: clears GPC-level disable/CP/DEFECTIVE/CTRL only and never writes TPC shadows - combine with tpc_unlock to enable TPCs; requires STATUS_OPT_GPC + topology latches to match or the stage fails/restores; ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA102 experimental explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)",
                     g.device_id,
                     cfg.auto.map(|a| a.label()),
                     cfg.unlock[0],
@@ -781,18 +781,21 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     cfg.unlock[3],
                     cfg.unlock[4],
                     cfg.unlock[5],
+                    cfg.unlock[6],
                     cfg.lock[0],
                     cfg.lock[1],
                     cfg.lock[2],
                     cfg.lock[3],
                     cfg.lock[4],
                     cfg.lock[5],
+                    cfg.lock[6],
                     cfg.gpc_unlock[0],
                     cfg.gpc_unlock[1],
                     cfg.gpc_unlock[2],
                     cfg.gpc_unlock[3],
                     cfg.gpc_unlock[4],
                     cfg.gpc_unlock[5],
+                    cfg.gpc_unlock[6],
                     cfg.ring_enum.count,
                     cfg.ring_enum.commands[0],
                     cfg.ring_enum.commands[1],
@@ -802,6 +805,34 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                 Some(cmp_fuse_core::TpcEditOptions { config: cfg })
             }
         }
+    };
+    // Digital-only fuse write-gate probe (\tx-wdata-probe.txt): Row-0/1
+    // re-sense, write 0 to OPT_SECURE_FUSE_WDATA_WR_SECURE (0x2148c), read
+    // back, restore 1. Never writes FUSE_WDATA or issues CMD_WRITE.
+    let wdata_probe_plan = if config::probe("\\tx-wdata-probe.txt") {
+        if !cfg!(feature = "tx") {
+            info!("WDATA-PROBE: REFUSED - requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        let Some(family) = asset_family(g.device_id) else {
+            info!("WDATA-PROBE: REFUSED - 10de:{:04x} has no asset family; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        };
+        if family != "tu10x" {
+            info!("WDATA-PROBE: REFUSED - 10de:{:04x} is family '{family}', probe currently supports only the 20-series tu10x all-gates path; zero writes, card skipped", g.device_id);
+            return CardOutcome::NotAttempted;
+        }
+        if cmp_fuse_plan.is_some() || tpc_probe_plan.is_some() || tpc_edit_plan.is_some() {
+            info!("WDATA-PROBE: REFUSED - mutually exclusive with cmp_gen3 / TPC probe / TPC edit arms; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        info!(
+            "WDATA-PROBE: ARMED for 10de:{:04x} (Turing digital-only preflight: Row-0/1 re-sense -> OPT_SECURE_FUSE_WDATA_WR_SECURE 0x2148c=0 -> readback -> restore 1; FUSE_WDATA=0, no CMD_WRITE, no OTP; requires all-gates 12-write v67-tu10x-four-plm.bin)",
+            g.device_id
+        );
+        true
+    } else {
+        false
     };
     use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
     let proto = unsafe {
@@ -1419,10 +1450,10 @@ so no transaction was attempted and nothing was written"
         // booter and failing at the post-boot gate preflight.
         if family == "tu10x"
             && h == FNV_TU10X_SS
-            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some())
+            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan)
         {
             info!(
-                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
+                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
             );
             return CardOutcome::NotAttempted;
         }
@@ -1472,6 +1503,7 @@ so no transaction was attempted and nothing was written"
         cmp_fuse: cmp_fuse_plan,
         tpc_probe: tpc_probe_plan,
         tpc_edit: tpc_edit_plan,
+        wdata_probe: wdata_probe_plan,
     };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged
     // stick must be refused here - the DMA copies use fixed windows.

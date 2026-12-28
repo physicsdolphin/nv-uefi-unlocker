@@ -107,6 +107,10 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   and prints the standalone die-aware TPC matrix block in the Blackwell
   default report (PTOP 7x6 GB203 -> 42 TPC / 84 SM; 5070 Ti status vector
   `ff/c1/c0..c0` + `STATUS_OPT_GPC=0x0f81` gives 35/42 TPC = 70/84 SM).
+  0.9.12 adds the experimental GA10x (RTX 30-series, die 0xb7x) OPT-plane
+  OVR probe for issue #169 (`--ovr-race --gpc N --ovr-mask M`; explicit only,
+  target/drop OVR measured before any driver trigger, clean `RESULT=PROBE-OK`
+  when STATUS is unchanged). See the timed OVR section below.
   0.9.11 adds the consumer Blackwell GB20x die table (`GB202` 12x8 =
   96 TPC/192 SM, `GB203` 7x6 = 42/84, `GB205` 5x5 = 25/50, `GB206` 3x6 =
   18/36, `GB207` 2x5 = 10/20; the GB202 RM-dump form `0x21120000` is
@@ -479,7 +483,7 @@ rerun the pre-driver EFI stage every boot. BAR0/PLM gate read-back is skipped
 on this path deliberately (no pmxdrv load). Only `--select` may accompany
 `--cmp40hx-gen3`; other action flags are refused up front.
 
-## Timed OVR race (`--ovr-race`, Ada AD10x, issue #237)
+## Timed OVR race (`--ovr-race`, Ada AD10x / experimental GA10x, issue #237/#169)
 
 `--ovr-race` is a standalone timed write mode for the Ada TPC RECONF unlock
 mechanism. It assumes the loader left `RECONFIG_PLM` (`0x8200d8`) open and the
@@ -566,6 +570,34 @@ checked separately. The Windows polling thread is raised to
 enable-device still runs in the kernel/PnP worker, whose scheduling is not
 controlled by this process. A blind run also prints the observed WPR timeline
 so the next run can tune delays or switch to `--sync-wpr`.
+
+### Experimental GA10x (RTX 30-series) OPT-plane probe (issue #169)
+
+GA10x consumer dies (`PMC_BOOT_0` die `0xb7x`) have `RECONF=0` in every
+archived sample, so the documented Ada formula
+`STATUS = OPT | (RECONF & ~OVR) | CTRL` predicts that OVR cannot cancel an
+`OPT_TPC_GPC_DISABLE` cut. Because the hardware headers still name
+`0x820a40` `RECONF_OVERRIDE_OPT_TPC_GPC`, ssdiag 0.9.12 accepts GA10x on
+`--ovr-race` as an **explicit-only probe**:
+
+- `--gpc N --ovr-mask M` are both required; `--all-rec` and implicit/default
+  selection remain Ada-only and are refused on GA10x.
+- The mask must be a nonzero 6-bit TPC mask, a subset of `OPT_DISABLE`, with
+  no overlap against `OPT_TPC_DEFECTIVE`/`DISABLE_CP` or `CTRL_OPT_TPC_GPC`;
+  the masked bits must currently show disabled in `STATUS`.
+- Before Phase 1 and before any driver trigger, the tool writes the target
+  `OVR`, reads back `OVR` and `STATUS`, writes the drop `OVR`, and reads both
+  back again. Both OVR writes must latch (PLM/RECONFIG gate open).
+- If the masked `STATUS` bits differ between target and drop, the measured
+  statuses become the Phase 1/2/3 expectations and the normal timed sandwich
+  proceeds (`RESULT=RACE-OK`/`FAIL`).
+- If the masked `STATUS` bits are identical in both states, the tool restores
+  the original OVR, re-enables the card if it auto-disabled it, prints
+  `GA10X-OVR-PROBE NO-STATUS-EFFECT ...` and exits `RESULT=PROBE-OK` without
+  starting the driver trigger. This is a successful **measurement** (OVR write
+  latched, signed OPT cut unaffected), not an unlock claim.
+- Failure to latch either OVR write restores all OVRs and exits `REFUSED`
+  (usually `RECONFIG_PLM` closed or `RECONFIG_PLM` reset by FLR).
 
 The Linux twin (`tools/diag-unlock.py --ovr-race`) implements the same plan,
 timing modes, read-backs and output; it keeps the GSP-RM READ+WRITE pair and

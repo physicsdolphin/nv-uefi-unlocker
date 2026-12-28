@@ -319,6 +319,60 @@ class OvrRaceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.build_ovr_plan(r)
 
+    def test_ga10x_ovr_probe_plan_and_family_gate(self):
+        mod = self.mod
+        self.assertEqual(mod.ovr_family_kind(0x1930_00A1), "ada")
+        self.assertEqual(mod.ovr_family_kind(0xB720_00A1), "ga10x")
+        self.assertEqual(mod.ovr_family_kind(0xB760_00A1), "ga10x")
+        self.assertIsNone(mod.ovr_family_kind(0x1700_00A1))  # GA100
+        self.assertIsNone(mod.ovr_family_kind(0x1660_00A1))  # TU106
+        r = {
+            "gpc": 0, "reconf": 0, "ctrl": 0, "ovr": 0, "status": 1, "opt": 1,
+            "defective": 0, "disable_cp": 0, "def_cp_known": True,
+            "gpc_disabled": False, "gpc_disable_known": True,
+        }
+        plan = mod.build_ga10x_ovr_probe_plan(r, 1)
+        self.assertTrue(plan["experimental_opt"])
+        self.assertEqual(
+            (plan["mask"], plan["ovr_orig"], plan["drop_ovr"],
+             plan["target_ovr"]), (1, 0, 0, 1))
+        self.assertEqual(
+            (plan["status_orig"], plan["status_drop"], plan["status_target"]),
+            (1, 1, 1))
+        self.assertFalse(mod.build_ovr_plan({
+            "gpc": 1, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0,
+            "defective": 0, "disable_cp": 0, "def_cp_known": True,
+            "gpc_disabled": False, "gpc_disable_known": True})["experimental_opt"])
+        for bad_mask in (None, 0, 2, 0x40):
+            with self.assertRaises(ValueError):
+                mod.build_ga10x_ovr_probe_plan(r, bad_mask)
+        for key, bad in (("ctrl", 1), ("defective", 1), ("disable_cp", 1),
+                         ("status", 0), ("gpc_disabled", True),
+                         ("def_cp_known", False)):
+            bad_r = dict(r)
+            bad_r[key] = bad
+            with self.assertRaises(ValueError):
+                mod.build_ga10x_ovr_probe_plan(bad_r, 1)
+        rows = []
+        for g in range(mod.OVR_GPC_MAX):
+            row = dict(r)
+            row["gpc"] = g
+            if g != 0:
+                row["opt"] = 0
+                row["status"] = 0
+            rows.append(row)
+        plans = mod.select_ga10x_ovr_probe_plans(rows, [0], False, 1)
+        self.assertEqual(len(plans), 1)
+        self.assertTrue(plans[0]["experimental_opt"])
+        with self.assertRaises(ValueError):
+            mod.select_ga10x_ovr_probe_plans(rows, [], False, 1)
+        with self.assertRaises(ValueError):
+            mod.select_ga10x_ovr_probe_plans(rows, [0], True, 1)
+        with self.assertRaises(ValueError):
+            mod.select_ga10x_ovr_probe_plans(rows, [0], False, None)
+        with self.assertRaises(ValueError):
+            mod.select_ga10x_ovr_probe_plans(rows, [0, 0], False, 1)
+
     def test_timing_resolution_blind_and_sync(self):
         mod = self.mod
         self.assertEqual(

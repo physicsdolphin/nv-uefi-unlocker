@@ -39,6 +39,15 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.12 parity (2026-12-29): experimental GA10x (RTX 30-series,
+die 0xb7x) OVR probe for issue #169. `--ovr-race` accepts GA10x only with
+explicit `--gpc N --ovr-mask M` (nonzero 6-bit subset of OPT_DISABLE, no
+DEF/CP/CTRL overlap; `--all-rec`/auto stay Ada-only). Before any driver
+trigger it writes target and drop OVR once, verifies OVR readback, and reads
+STATUS; if masked OPT STATUS bits do not follow OVR it restores OVR and exits
+`RESULT=PROBE-OK` without touching the driver; if they follow, the measured
+statuses seed the normal timed sandwich.
+
 ssdiag 0.9.11 parity (2026-12-29): the consumer Blackwell GB20x die table
 (GB202 12x8 = 96 TPC/192 SM, GB203 7x6 = 42/84, GB205 5x5 = 25/50,
 GB206 3x6 = 18/36, GB207 2x5 = 10/20; GB202 RM-dump form 0x211 normalized
@@ -7216,7 +7225,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.11"
+TOOL_VERSION = "0.9.12"
 
 
 def fuse_window_base(fam):
@@ -7370,6 +7379,18 @@ def ovr_status_word(opt, reconf, ovr, ctrl):
     return opt | (reconf & ~ovr) | ctrl
 
 
+def ovr_family_kind(boot0):
+    """OVR family gate: Ada AD10x is the field-proven RECONF path; GA10x
+    consumer 30-series (die 0xb7x) is the experimental OPT-plane probe."""
+    fam, _ = family_of(boot0)
+    if fam == "ada":
+        return "ada"
+    die = (boot0 >> 20) & 0xFFF
+    if fam == "ampere" and 0xB70 <= die <= 0xB7F:
+        return "ga10x"
+    return None
+
+
 def read_gpc_ovr_regs(bar, gpc):
     d = 4 * gpc
     if gpc < len(ADA_TPC_DEFECTIVE) and gpc < len(ADA_TPC_DISABLE_CP):
@@ -7488,7 +7509,118 @@ def build_ovr_plan(r, mask_override=None):
         "target_ovr": target_ovr,
         "status_drop": ovr_status_word(r["opt"], reconf, drop_ovr, r["ctrl"]),
         "status_target": ovr_status_word(r["opt"], reconf, target_ovr, r["ctrl"]),
+        "experimental_opt": False,
     }
+
+
+def build_ga10x_ovr_probe_plan(r, mask_override=None):
+    """GA10x experimental OVR probe plan: target currently disabled bits in the
+    OPT_DISABLE plane (RECONF is 0 on consumer 30-series samples). OVR has
+    never been observed to change an OPT cut; the probe measures the hardware
+    instead of assuming it. Explicit --gpc + --ovr-mask only; protected DEF/CP
+    bits and CTRL bits are refused."""
+    gpc = r["gpc"]
+    if gpc >= OVR_GPC_MAX:
+        raise ValueError(f"GPC{gpc} is outside the {OVR_GPC_MAX}-slot scan")
+    for name, key in (("RECONF", "reconf"), ("CTRL", "ctrl"), ("OVR", "ovr"),
+                      ("STATUS", "status"), ("OPT_DISABLE", "opt")):
+        v = r[key]
+        if not _ovr_word_readable(v):
+            raise ValueError(f"GPC{gpc} {name}={v:#010x} is unreadable (badf/all-ones)")
+    if not r.get("gpc_disable_known", False):
+        raise ValueError(
+            f"GPC{gpc} STATUS_OPT_GPC({OVR_STATUS_OPT_GPC:#x}) is unreadable; "
+            "cannot verify whole-GPC state")
+    if r.get("gpc_disabled", False):
+        raise ValueError(
+            f"GPC{gpc} is whole-GPC disabled (STATUS_OPT_GPC bit set); "
+            "OVR probe cannot touch whole-GPC cuts")
+    if not r.get("def_cp_known", False):
+        raise ValueError(
+            f"GPC{gpc} DEF/CP map unavailable for this slot; "
+            "refusing protection-unmapped TPCs")
+    defective = r.get("defective", 0)
+    disable_cp = r.get("disable_cp", 0)
+    if not _ovr_word_readable(defective) or not _ovr_word_readable(disable_cp):
+        raise ValueError(
+            f"GPC{gpc} DEFECTIVE/DISABLE_CP={defective:#010x}/{disable_cp:#010x} "
+            "is unreadable; refusing protected TPCs")
+    if mask_override is None:
+        raise ValueError(
+            f"GPC{gpc}: GA10x experimental OVR probe requires explicit "
+            "--gpc N --ovr-mask M (OPT-plane cut; no default selection)")
+    mask = mask_override
+    if mask == 0 or mask & ~0x3F:
+        raise ValueError(
+            f"GPC{gpc} --ovr-mask {mask:#x} must be a nonzero 6-bit TPC mask")
+    protected = (defective | disable_cp) & 0x3F
+    if mask & protected:
+        raise ValueError(
+            f"GPC{gpc} --ovr-mask {mask:#x} overlaps OPT_TPC_DEFECTIVE("
+            f"{defective:#x})/DISABLE_CP({disable_cp:#x}); refusing protected defects")
+    if mask & r["ctrl"]:
+        raise ValueError(
+            f"GPC{gpc} --ovr-mask {mask:#x} overlaps CTRL_OPT_TPC_GPC({r['ctrl']:#x}); "
+            "refusing software-disabled bits")
+    if mask & ~r["opt"]:
+        raise ValueError(
+            f"GPC{gpc} --ovr-mask {mask:#x} is not a subset of OPT_DISABLE({r['opt']:#x}); "
+            "GA10x probe targets OPT-plane cuts only")
+    if (r["status"] & mask) != mask:
+        raise ValueError(
+            f"GPC{gpc} STATUS={r['status']:#010x} does not show every masked OPT bit "
+            f"disabled (mask={mask:#x}); nothing to probe")
+    expected_orig = ovr_status_word(r["opt"], r["reconf"], r["ovr"], r["ctrl"])
+    if (r["status"] & mask) != (expected_orig & mask):
+        raise ValueError(
+            f"GPC{gpc} stock STATUS&{mask:#x}={r['status'] & mask:#010x} != "
+            f"(OPT|(RECONF&~OVR)|CTRL)&{mask:#x}={expected_orig & mask:#010x} "
+            f"(STATUS={r['status']:#010x} OPT={r['opt']:#x} RECONF={r['reconf']:#x} "
+            f"OVR={r['ovr']:#x} CTRL={r['ctrl']:#x}); refusing to assume the layer layout for these bits")
+    drop_ovr = r["ovr"] & ~mask
+    target_ovr = r["ovr"] | mask
+    return {
+        "gpc": gpc,
+        "reconf": r["reconf"],
+        "ovr_orig": r["ovr"],
+        "opt": r["opt"],
+        "ctrl": r["ctrl"],
+        "status_orig": r["status"],
+        "mask": mask,
+        "drop_ovr": drop_ovr,
+        "target_ovr": target_ovr,
+        # Nominal formula values; the runtime probe overwrites both with
+        # the measured STATUS readbacks before any trigger is started.
+        "status_drop": expected_orig,
+        "status_target": expected_orig,
+        "experimental_opt": True,
+    }
+
+
+def select_ga10x_ovr_probe_plans(regs, requested=None, all_rec=False, mask_override=None):
+    """Select explicit GA10x experimental OVR probe plans. No default/auto
+    selection: every target needs both --gpc and --ovr-mask."""
+    requested = list(requested or [])
+    if all_rec:
+        raise ValueError(
+            "--all-rec is Ada RECONF-only; GA10x experimental OVR probe needs "
+            "explicit --gpc N --ovr-mask M")
+    if not requested:
+        raise ValueError(
+            "GA10x experimental OVR probe requires explicit --gpc N --ovr-mask M "
+            "(no default selection; RECONF is 0 on 30-series)")
+    seen = set()
+    plans = []
+    for g in requested:
+        if g in seen:
+            raise ValueError(f"duplicate --gpc {g}")
+        seen.add(g)
+        r = next((x for x in regs if x["gpc"] == g), None)
+        if r is None:
+            raise ValueError(f"GPC{g} not present in scan (0..{OVR_GPC_MAX - 1})")
+        plans.append(build_ga10x_ovr_probe_plan(r, mask_override))
+    plans.sort(key=lambda p: p["gpc"])
+    return plans
 
 
 def select_ovr_plans(regs, requested=None, all_rec=False, mask_override=None):
@@ -7814,16 +7946,20 @@ def _run_ovr_race(devs, cfg):
             file=sys.stderr)
         return 1
     fam, _ = family_of(boot0)
-    if fam != "ada":
+    family_kind = ovr_family_kind(boot0)
+    if family_kind is None:
         print(
-            f"ovr-race: family={fam} supported only on Ada AD10x "
-            "(STATUS_OPT_TPC_GPC = OPT | (RECONF & ~OVR) | CTRL layout)",
+            f"ovr-race: family={fam} die={((boot0 >> 20) & 0xFFF):#05x} supported only "
+            "on Ada AD10x (RECONF path) or experimental GA10x 0xb7x (30-series OPT "
+            "probe; explicit --gpc N --ovr-mask M)",
             file=sys.stderr)
         return 2
+    ga10x_experimental = family_kind == "ga10x"
     plm = bar.rd(OVR_RECONFIG_PLM)
     regs = [read_gpc_ovr_regs(bar, g) for g in range(OVR_GPC_MAX)]
     print(
         f"ovr-race: {bdf} PMC_BOOT_0={hx32(boot0)} family={fam} "
+        f"mode={'ga10x-experimental-opt-probe' if ga10x_experimental else 'ada-reconf'} "
         f"RECONFIG_PLM({OVR_RECONFIG_PLM:#010x})={hx32(plm)} ({decode_plm(plm)})")
     print(
         "  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     "
@@ -7837,7 +7973,11 @@ def _run_ovr_race(devs, cfg):
         print("  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 "
               "first or Phase 1 read-back will refuse")
     try:
-        plans = select_ovr_plans(regs, cfg["gpc"], cfg["all_rec"], cfg["mask"])
+        if ga10x_experimental:
+            plans = select_ga10x_ovr_probe_plans(
+                regs, cfg["gpc"], cfg["all_rec"], cfg["mask"])
+        else:
+            plans = select_ovr_plans(regs, cfg["gpc"], cfg["all_rec"], cfg["mask"])
     except ValueError as e:
         print(f"ovr-race REFUSED: {e}", file=sys.stderr)
         return 1
@@ -7846,7 +7986,75 @@ def _run_ovr_race(devs, cfg):
             f"  plan: GPC{plan['gpc']} mask={plan['mask']:#x} OVR {plan['ovr_orig']:#x} -> "
             f"drop {plan['drop_ovr']:#x} / target {plan['target_ovr']:#x} | "
             f"STATUS {plan['status_orig']:#x} -> drop {plan['status_drop']:#x} / "
-            f"target {plan['status_target']:#x}")
+            f"target {plan['status_target']:#x} | "
+            f"experimental_opt={plan['experimental_opt']}")
+
+    # GA10x experimental OPT-plane probe: measure OVR target/drop STATUS
+    # readbacks before any driver trigger. The documented formula with
+    # RECONF=0 predicts no STATUS change (OVR cannot cancel an OPT cut); if
+    # the silicon instead changes STATUS on the masked OPT bits, the
+    # measured statuses become the timed-race expectations and the full
+    # sandwich proceeds. A no-effect probe restores OVR and exits cleanly
+    # without touching the driver.
+    if any(p["experimental_opt"] for p in plans):
+        no_effect = True
+        probe_failure = None
+        for plan in plans:
+            ovr_addr, status_addr = _ovr_plan_addrs(plan)
+            if bar.rd(0) != boot0:
+                probe_failure = "BAR0 identity changed before GA10x OVR probe"
+                break
+            bar.wr(ovr_addr, plan["target_ovr"])
+            t_ovr = bar.rd(ovr_addr)
+            t_status = bar.rd(status_addr)
+            if t_ovr != plan["target_ovr"] or not _ovr_word_readable(t_status):
+                probe_failure = (
+                    f"GPC{plan['gpc']} OVR probe write {plan['target_ovr']:#x} -> "
+                    f"readback {hx32(t_ovr)} MISMATCH (PLM filter/RECONFIG_PLM "
+                    f"closed or unreadable STATUS={hx32(t_status)})")
+                break
+            bar.wr(ovr_addr, plan["drop_ovr"])
+            d_ovr = bar.rd(ovr_addr)
+            d_status = bar.rd(status_addr)
+            if d_ovr != plan["drop_ovr"] or not _ovr_word_readable(d_status):
+                probe_failure = (
+                    f"GPC{plan['gpc']} OVR probe drop write {plan['drop_ovr']:#x} -> "
+                    f"readback {hx32(d_ovr)} MISMATCH (STATUS={hx32(d_status)})")
+                break
+            print(
+                f"  GA10X-OVR-PROBE: GPC{plan['gpc']} OVR write latched "
+                f"{plan['ovr_orig']:#x} -> {plan['target_ovr']:#x} "
+                f"(readback {hx32(t_ovr)}), drop -> {plan['drop_ovr']:#x} "
+                f"(readback {hx32(d_ovr)}); STATUS&{plan['mask']:#x}: "
+                f"stock={plan['status_orig'] & plan['mask']:#x} "
+                f"target(OVR={plan['target_ovr']:#x})={t_status & plan['mask']:#x} "
+                f"drop(OVR={plan['drop_ovr']:#x})={d_status & plan['mask']:#x}")
+            if (t_status & plan["mask"]) != (d_status & plan["mask"]):
+                no_effect = False
+                plan["status_target"] = (
+                    (plan["status_orig"] & ~plan["mask"]) | (t_status & plan["mask"]))
+                plan["status_drop"] = (
+                    (plan["status_orig"] & ~plan["mask"]) | (d_status & plan["mask"]))
+                print(
+                    "  GA10X-OVR-PROBE: OVR CHANGED STATUS on masked OPT bits - "
+                    f"override active; updated expectations drop={plan['status_drop']:#x} "
+                    f"target={plan['status_target']:#x}")
+            else:
+                bar.wr(ovr_addr, plan["ovr_orig"])
+        if probe_failure is not None:
+            print(f"  {_restore_original_ovrs(bar, boot0, plans)}")
+            print(f"ovr-race REFUSED: {probe_failure}", file=sys.stderr)
+            return 1
+        if no_effect:
+            print(f"  {_restore_original_ovrs(bar, boot0, plans)}")
+            print(
+                "ovr-race: GA10X-OVR-PROBE NO-STATUS-EFFECT: OVR write/readback "
+                "latched but masked STATUS bits are unchanged (OVR does not override "
+                "the OPT cut on this die; expected with RECONF=0) - no driver trigger started")
+            print(
+                "ovr-race: RESULT=PROBE-OK (OVR write/readback verified and restored; "
+                "OPT cut unchanged)")
+            return 0
 
     if bar.rd(0) != boot0:
         print("ovr-race: BAR0 identity changed before Phase 1", file=sys.stderr)
@@ -8132,12 +8340,16 @@ def main():
                          "Writes nothing; the escape hatch when the fixed report surface "
                          "does not cover the register you need")
     ap.add_argument("--ovr-race", action="store_true",
-                    help="TIMED WRITE MODE (Ada AD10x, issue #237): 3-phase GPC_OVR sandwich "
-                         "around a driver probe. Phase 1 sets OVR=RECONF&~OVR (read-back "
-                         "verified) so OBJGRMGR/OBJGR caches the expanded topology; Phase 2 "
-                         "drops OVR=0 for SEC2 AHESASC; Phase 3 restores OVR=target before "
-                         "OBJGR loads FECS/GPCCS. Requires loader-opened RECONFIG_PLM "
-                         "(0x8200d8). Standalone; needs --trigger-cmd on Linux")
+                    help="TIMED WRITE MODE (Ada AD10x RECONF path, issue #237; experimental "
+                         "GA10x 30-series OPT probe): 3-phase GPC_OVR sandwich around a driver "
+                         "probe. Phase 1 sets OVR=RECONF&~OVR (read-back verified) so "
+                         "OBJGRMGR/OBJGR caches the expanded topology; Phase 2 drops OVR=0 "
+                         "for SEC2 AHESASC; Phase 3 restores OVR=target before OBJGR loads "
+                         "FECS/GPCCS. GA10x requires explicit --gpc N --ovr-mask M, writes "
+                         "target/drop OVR once to measure STATUS before any trigger, and "
+                         "exits PROBE-OK with no STATUS effect instead of faking an unlock. "
+                         "Requires loader-opened RECONFIG_PLM (0x8200d8). Standalone; needs "
+                         "--trigger-cmd on Linux")
     ap.add_argument("--gpc", type=lambda x: int(x, 0), action="append", default=None,
                     metavar="N",
                     help="with --ovr-race: GPC index 0..=11; repeatable to sandwich several "
@@ -8149,7 +8361,8 @@ def main():
                          "all-plain-RECONF-GPC selection (e.g. AD102 GPC1+GPC2 on 4090, "
                          "multi-cut AD104 4070S); mutually exclusive with --gpc")
     ap.add_argument("--ovr-mask", default=None, metavar="HEX",
-                    help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF)")
+                    help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF; "
+                         "required on GA10x and must be a subset of OPT_DISABLE)")
     ap.add_argument("--drop-ms", type=int, default=None, metavar="MS",
                     help="with --ovr-race: blind = delay from trigger spawn to OVR=0 write; "
                          "--sync-wpr = delay after T_gsp (default 335)")

@@ -101,6 +101,10 @@ pub enum TxError {
     /// EN_SW_OVERRIDE restored best-effort; PLM gates stay open; canonical
     /// failure unwind follows - no same-session retry).
     ETpcEdit,
+    /// WDATA_WR_SECURE shadow probe failed (0x2148c restore/readback or
+    /// shadow safety verification; PLM gates stay open; canonical failure
+    /// unwind follows - no same-session retry).
+    EWdataProbe,
 }
 
 /// Handoff hygiene: clear endpoint bus-master enable while preserving
@@ -1012,6 +1016,10 @@ pub struct TxAssets {
     /// live TPC registers. `None` = inert.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub tpc_edit: Option<crate::cmp_fuse_core::TpcEditOptions>,
+    /// Digital-only `OPT_SECURE_FUSE_WDATA_WR_SECURE` probe marker
+    /// (`\tx-wdata-probe.txt`). Never writes FUSE_WDATA / CMD_WRITE.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub wdata_probe: bool,
 }
 
 /// Asset size validation BEFORE any GPU interaction (issue #4.3): the DMA
@@ -1769,6 +1777,7 @@ pub fn run_transaction(
                     if assets.cmp_fuse.is_some()
                         || assets.tpc_probe.is_some()
                         || assets.tpc_edit.is_some()
+                        || assets.wdata_probe
                     {
                         let meta = unsafe {
                             core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
@@ -1847,6 +1856,20 @@ pub fn run_transaction(
                     tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
                     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
                     info!("TX: stock signature restored (TPC-EDIT failure unwind)");
+                    return Err(e);
+                }
+            }
+            // Digital-only fuse write-gate probe (armed only): re-sense,
+            // write 0 to OPT_SECURE_FUSE_WDATA_WR_SECURE, read back, restore.
+            // Never writes FUSE_WDATA or issues CMD_WRITE.
+            if assets.wdata_probe {
+                if let Err(e) = crate::cmp_fuse_host::run_wdata_probe(gpu) {
+                    let meta = unsafe {
+                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                    };
+                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                    info!("TX: stock signature restored (WDATA-PROBE failure unwind)");
                     return Err(e);
                 }
             }
@@ -2008,18 +2031,25 @@ pub fn run_transaction(
         tb::flr_phase(gpu, assets.family, flr_expect_unlock)?;
         info!("POST-FLR: verified{}", if flr_expect_unlock { " (selectors survive AON)" } else { "" });
         if assets.tpc_edit.is_some() && !family_is_turing(assets.family) {
-            let g0 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0c38);
-            let g1 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0c3c);
-            let g2 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0c40);
-            let ctrl0 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0838);
-            let ctrl1 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_083c);
-            let opt0 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0760);
-            let opt1 = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0764);
+            let mut status = [0u32; 7];
+            let mut ctrl = [0u32; 7];
+            let mut opt = [0u32; 7];
+            for gpc in 0..7 {
+                let off = (gpc as u64) * 4;
+                status[gpc] = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0c38 + off);
+                ctrl[gpc] = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0838 + off);
+                opt[gpc] = gpu.pci.bar_read_u32(gpu.bar, 0x0082_0760 + off);
+            }
             let d0_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00d0);
+            let d8_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00d8);
             let dc_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00dc);
             let e0_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00e0);
+            let resense = gpu.pci.bar_read_u32(gpu.bar, 0x0082_1058);
             info!(
-                "POST-FLR: TPC STATUS GPC0={g0:#010x} GPC1={g1:#010x} GPC2={g2:#010x} CTRL0={ctrl0:#x} CTRL1={ctrl1:#x} OPT0={opt0:#x} OPT1={opt1:#x} OPTB_D0={d0_plm:#010x} OPTB_DC={dc_plm:#010x} OPTB_E0={e0_plm:#010x} (Ada lock-back survival readback: STATUS low bits set = TPC disabled; CTRL/OPT show which payload write survived FLR)"
+                "POST-FLR: TPC STATUS GPC0..6=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] CTRL0..6=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] OPT0..6=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] OPTB_D0={d0_plm:#010x} OPTB_D8={d8_plm:#010x} OPTB_DC={dc_plm:#010x} OPTB_E0={e0_plm:#010x} RESENSE_DISABLE(0x821058)={resense:#010x} (non-Turing TPC survival readback: STATUS low bits set = TPC disabled; CTRL/OPT/RESENSE show which payload/host-launched state survived the FLR)",
+                status[0], status[1], status[2], status[3], status[4], status[5], status[6],
+                ctrl[0], ctrl[1], ctrl[2], ctrl[3], ctrl[4], ctrl[5], ctrl[6],
+                opt[0], opt[1], opt[2], opt[3], opt[4], opt[5], opt[6]
             );
         }
         if payload_mode && booter_ok && tx_relock {

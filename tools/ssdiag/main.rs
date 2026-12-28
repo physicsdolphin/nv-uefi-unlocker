@@ -1,3 +1,11 @@
+//! ssdiag v0.9.12 (2026-12-29): experimental GA10x (RTX 30-series, die 0xb7x)
+//! OVR probe for issue #169. `--ovr-race` accepts GA10x only with explicit
+//! `--gpc N --ovr-mask M` (nonzero 6-bit subset of OPT_DISABLE, no DEF/CP/CTRL
+//! overlap; `--all-rec`/auto stay Ada-only). Before any driver trigger it
+//! writes target and drop OVR once, verifies OVR readback, and reads STATUS;
+//! if the masked OPT STATUS bits do not follow OVR it restores OVR and exits
+//! `RESULT=PROBE-OK` without touching the driver; if they follow, the
+//! measured statuses seed the normal timed sandwich.
 //! ssdiag v0.9.11 (2026-12-29): add the consumer Blackwell GB20x die table
 //! (GB202 12x8 = 96 TPC/192 SM, GB203 7x6 = 42/84, GB205 5x5 = 25/50,
 //! GB206 3x6 = 18/36, GB207 2x5 = 10/20; GB202 RM-dump form 0x211 is
@@ -12063,6 +12071,11 @@ struct OvrPlan {
     target_ovr: u32,
     status_drop: u32,
     status_target: u32,
+    /// Experimental GA10x (RTX 30-series) OPT-plane probe. RECONF is 0 on
+    /// these dies, so this plan is selected only with an explicit
+    /// `--gpc N --ovr-mask M`; the runtime measures whether the OVR write
+    /// changes STATUS on the masked OPT bits before starting any driver race.
+    experimental_opt: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12258,7 +12271,147 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
         target_ovr,
         status_drop,
         status_target,
+        experimental_opt: false,
     })
+}
+
+/// GA10x experimental OVR probe plan: target currently disabled bits in the
+/// OPT_DISABLE plane (RECONF is 0 on consumer 30-series samples). OVR has
+/// never been observed to change an OPT cut; the probe measures the hardware
+/// instead of assuming it. Explicit `--gpc` + `--ovr-mask` only; protected
+/// DEF/CP bits and CTRL bits are refused.
+fn build_ga10x_ovr_probe_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan, String> {
+    if r.gpc >= OVR_GPC_MAX {
+        return Err(format!("GPC{} is outside the {OVR_GPC_MAX}-slot scan", r.gpc));
+    }
+    for (name, v) in [
+        ("RECONF", r.reconf),
+        ("CTRL", r.ctrl),
+        ("OVR", r.ovr),
+        ("STATUS", r.status),
+        ("OPT_DISABLE", r.opt),
+    ] {
+        if !ovr_word_readable(v) {
+            return Err(format!("GPC{} {name}={v:#010x} is unreadable (badf/all-ones)", r.gpc));
+        }
+    }
+    if !r.gpc_disable_known {
+        return Err(format!(
+            "GPC{} STATUS_OPT_GPC({:#x}) is unreadable; cannot verify whole-GPC state",
+            r.gpc, OVR_STATUS_OPT_GPC
+        ));
+    }
+    if r.gpc_disabled {
+        return Err(format!(
+            "GPC{} is whole-GPC disabled (STATUS_OPT_GPC bit set); OVR probe cannot touch whole-GPC cuts",
+            r.gpc
+        ));
+    }
+    if !r.def_cp_known {
+        return Err(format!(
+            "GPC{} DEF/CP map unavailable for this slot; refusing protection-unmapped TPCs",
+            r.gpc
+        ));
+    }
+    if !ovr_word_readable(r.defective) || !ovr_word_readable(r.disable_cp) {
+        return Err(format!(
+            "GPC{} DEFECTIVE/DISABLE_CP={:#010x}/{:#010x} is unreadable; refusing protected TPCs",
+            r.gpc, r.defective, r.disable_cp
+        ));
+    }
+    let mask = mask_override.ok_or_else(|| {
+        format!(
+            "GPC{}: GA10x experimental OVR probe requires explicit --gpc N --ovr-mask M (OPT-plane cut; no default selection)",
+            r.gpc
+        )
+    })?;
+    if mask == 0 || mask & !0x3F != 0 {
+        return Err(format!(
+            "GPC{} --ovr-mask {mask:#x} must be a nonzero 6-bit TPC mask",
+            r.gpc
+        ));
+    }
+    let protected = (r.defective | r.disable_cp) & 0x3F;
+    if mask & protected != 0 {
+        return Err(format!(
+            "GPC{} --ovr-mask {mask:#x} overlaps OPT_TPC_DEFECTIVE({:#x})/DISABLE_CP({:#x}); refusing protected defects",
+            r.gpc, r.defective, r.disable_cp
+        ));
+    }
+    if mask & r.ctrl != 0 {
+        return Err(format!(
+            "GPC{} --ovr-mask {mask:#x} overlaps CTRL_OPT_TPC_GPC({:#x}); refusing software-disabled bits",
+            r.gpc, r.ctrl
+        ));
+    }
+    if mask & !r.opt != 0 {
+        return Err(format!(
+            "GPC{} --ovr-mask {mask:#x} is not a subset of OPT_DISABLE({:#x}); GA10x probe targets OPT-plane cuts only",
+            r.gpc, r.opt
+        ));
+    }
+    if (r.status & mask) != mask {
+        return Err(format!(
+            "GPC{} STATUS={:#010x} does not show every masked OPT bit disabled (mask={mask:#x}); nothing to probe",
+            r.gpc, r.status
+        ));
+    }
+    let expected_orig = ovr_status_word(r.opt, r.reconf, r.ovr, r.ctrl);
+    if (r.status & mask) != (expected_orig & mask) {
+        return Err(format!(
+            "GPC{} stock STATUS&{mask:#x}={:#010x} != (OPT|(RECONF&~OVR)|CTRL)&{mask:#x}={:#010x} (STATUS={:#010x} OPT={:#x} RECONF={:#x} OVR={:#x} CTRL={:#x}); refusing to assume the layer layout for these bits",
+            r.gpc, r.status & mask, expected_orig & mask,
+            r.status, r.opt, r.reconf, r.ovr, r.ctrl
+        ));
+    }
+    let drop_ovr = r.ovr & !mask;
+    let target_ovr = r.ovr | mask;
+    Ok(OvrPlan {
+        gpc: r.gpc,
+        reconf: r.reconf,
+        ovr_orig: r.ovr,
+        opt: r.opt,
+        ctrl: r.ctrl,
+        status_orig: r.status,
+        mask,
+        drop_ovr,
+        target_ovr,
+        // Nominal formula values; the runtime probe overwrites both with
+        // the measured STATUS readbacks before any trigger is started.
+        status_drop: expected_orig,
+        status_target: expected_orig,
+        experimental_opt: true,
+    })
+}
+
+/// Select explicit GA10x experimental OVR probe plans. No default/auto
+/// selection: every target needs both --gpc and --ovr-mask.
+fn select_ga10x_ovr_probe_plans(
+    regs: &[GpcOvrRegs],
+    requested: &[usize],
+    all_rec: bool,
+    mask_override: Option<u32>,
+) -> Result<Vec<OvrPlan>, String> {
+    if all_rec {
+        return Err("--all-rec is Ada RECONF-only; GA10x experimental OVR probe needs explicit --gpc N --ovr-mask M".to_string());
+    }
+    if requested.is_empty() {
+        return Err("GA10x experimental OVR probe requires explicit --gpc N --ovr-mask M (no default selection; RECONF is 0 on 30-series)".to_string());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut plans = Vec::new();
+    for &g in requested {
+        if !seen.insert(g) {
+            return Err(format!("duplicate --gpc {g}"));
+        }
+        let r = regs
+            .iter()
+            .find(|r| r.gpc == g)
+            .ok_or_else(|| format!("GPC{g} not present in scan (0..{})", OVR_GPC_MAX - 1))?;
+        plans.push(build_ga10x_ovr_probe_plan(r, mask_override)?);
+    }
+    plans.sort_by_key(|p| p.gpc);
+    Ok(plans)
 }
 
 /// Pick the target GPC(s). A plain stock RECONF cut has readable regs,
@@ -15450,6 +15603,20 @@ fn spawn_ovr_trigger(
     Ok((child, desc))
 }
 
+/// OVR family gate: Ada AD10x is the field-proven RECONF path; GA10x
+/// consumer 30-series (die 0xb7x) is the experimental OPT-plane probe.
+fn ovr_family_kind(boot0: u32) -> Option<&'static str> {
+    let fam = family_of(boot0).map(|f| f.0)?;
+    if fam == "ada" {
+        return Some("ada");
+    }
+    let die = (boot0 >> 20) & 0xfff;
+    if fam == "ampere" && (0xb70..=0xb7f).contains(&die) {
+        return Some("ga10x");
+    }
+    None
+}
+
 fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -> i32 {
     use std::io::Write;
     if let Err(code) = require_admin_or_borrowed() {
@@ -15511,24 +15678,31 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         return 1;
     }
     let fam = family_of(boot0).map(|f| f.0).unwrap_or("unknown");
-    if fam != "ada" {
-        eprintln!(
-            "ovr-race: {}: family={} supported only on Ada AD10x (STATUS_OPT_TPC_GPC = OPT | (RECONF & ~OVR) | CTRL layout)",
-            g.id, fam
-        );
-        return 2;
-    }
+    let family_kind = match ovr_family_kind(boot0) {
+        Some(k) => k,
+        None => {
+            eprintln!(
+                "ovr-race: {}: family={} die={:#05x} supported only on Ada AD10x (RECONF path) or experimental GA10x 0xb7x (30-series OPT probe; explicit --gpc N --ovr-mask M)",
+                g.id,
+                fam,
+                (boot0 >> 20) & 0xfff
+            );
+            return 2;
+        }
+    };
+    let ga10x_experimental = family_kind == "ga10x";
 
     let plm = rd(OVR_RECONFIG_PLM);
     let regs: Vec<GpcOvrRegs> = (0..OVR_GPC_MAX)
         .map(|gpc| read_gpc_ovr_regs(&rd, gpc))
         .collect();
     println!(
-        "ovr-race: {} BAR0={} PMC_BOOT_0={} family={} RECONFIG_PLM({:#010x})={} ({})",
+        "ovr-race: {} BAR0={} PMC_BOOT_0={} family={} mode={} RECONFIG_PLM({:#010x})={} ({})",
         g.id,
         hxaddr(bar0),
         hx32(boot0),
         fam,
+        if ga10x_experimental { "ga10x-experimental-opt-probe" } else { "ada-reconf" },
         OVR_RECONFIG_PLM,
         hx32(plm),
         decode_plm(plm)
@@ -15552,7 +15726,11 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             "  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 first or Phase 1 read-back will refuse"
         );
     }
-    let plans = match select_ovr_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask) {
+    let mut plans = match if ga10x_experimental {
+        select_ga10x_ovr_probe_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask)
+    } else {
+        select_ovr_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask)
+    } {
         Ok(p) => p,
         Err(e) => {
             eprintln!("ovr-race REFUSED: {e}");
@@ -15561,7 +15739,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     };
     for plan in &plans {
         println!(
-            "  plan: GPC{} mask={:#x} OVR {} -> drop {} / target {} | STATUS {} -> drop {} / target {}",
+            "  plan: GPC{} mask={:#x} OVR {} -> drop {} / target {} | STATUS {} -> drop {} / target {} | experimental_opt={}",
             plan.gpc,
             plan.mask,
             format_args!("{:#x}", plan.ovr_orig),
@@ -15570,6 +15748,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             format_args!("{:#x}", plan.status_orig),
             format_args!("{:#x}", plan.status_drop),
             format_args!("{:#x}", plan.status_target),
+            plan.experimental_opt,
         );
     }
 
@@ -15624,6 +15803,105 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                 g.id
             );
             return 2;
+        }
+    }
+
+    // GA10x experimental OPT-plane probe: measure OVR target/drop STATUS
+    // readbacks before any driver trigger. The documented formula with
+    // RECONF=0 predicts no STATUS change (OVR cannot cancel an OPT cut); if
+    // the silicon instead changes STATUS on the masked OPT bits, the
+    // measured statuses become the timed-race expectations and the full
+    // sandwich proceeds. A no-effect probe restores OVR and exits cleanly
+    // without touching the driver.
+    let ga10x_probe = plans.iter().any(|p| p.experimental_opt);
+    if ga10x_probe {
+        let mut no_effect = true;
+        let mut probe_failure: Option<String> = None;
+        for plan in plans.iter_mut() {
+            let (ovr_addr, status_addr) = ovr_plan_addrs(plan);
+            if !bar0_alive(&rd, boot0) {
+                probe_failure = Some(
+                    "BAR0 identity changed before GA10x OVR probe".to_string(),
+                );
+                break;
+            }
+            wr(ovr_addr, plan.target_ovr);
+            let t_ovr = rd(ovr_addr);
+            let t_status = rd(status_addr);
+            if t_ovr != plan.target_ovr || !ovr_word_readable(t_status) {
+                probe_failure = Some(format!(
+                    "GPC{} OVR probe write {:#x} -> readback {} MISMATCH (PLM filter/RECONFIG_PLM closed or unreadable STATUS={})",
+                    plan.gpc,
+                    plan.target_ovr,
+                    hx32(t_ovr),
+                    hx32(t_status)
+                ));
+                break;
+            }
+            wr(ovr_addr, plan.drop_ovr);
+            let d_ovr = rd(ovr_addr);
+            let d_status = rd(status_addr);
+            if d_ovr != plan.drop_ovr || !ovr_word_readable(d_status) {
+                probe_failure = Some(format!(
+                    "GPC{} OVR probe drop write {:#x} -> readback {} MISMATCH (STATUS={})",
+                    plan.gpc,
+                    plan.drop_ovr,
+                    hx32(d_ovr),
+                    hx32(d_status)
+                ));
+                break;
+            }
+            println!(
+                "  GA10X-OVR-PROBE: GPC{} OVR write latched {:#x} -> {:#x} (readback {}), drop -> {} (readback {}); STATUS&{:#x}: stock={:#x} target(OVR={:#x})={:#x} drop(OVR={:#x})={:#x}",
+                plan.gpc,
+                plan.ovr_orig,
+                plan.target_ovr,
+                hx32(t_ovr),
+                plan.drop_ovr,
+                hx32(d_ovr),
+                plan.mask,
+                plan.status_orig & plan.mask,
+                plan.target_ovr,
+                t_status & plan.mask,
+                plan.drop_ovr,
+                d_status & plan.mask,
+            );
+            if (t_status & plan.mask) != (d_status & plan.mask) {
+                no_effect = false;
+                plan.status_target = (plan.status_orig & !plan.mask) | (t_status & plan.mask);
+                plan.status_drop = (plan.status_orig & !plan.mask) | (d_status & plan.mask);
+                println!(
+                    "  GA10X-OVR-PROBE: OVR CHANGED STATUS on masked OPT bits - override active; updated expectations drop={:#x} target={:#x}",
+                    plan.status_drop, plan.status_target
+                );
+            } else {
+                wr(ovr_addr, plan.ovr_orig);
+            }
+        }
+        if let Some(err) = probe_failure {
+            let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
+            println!("  {msg}");
+            if auto_disabled && ovr_restore_message_ok(&msg) {
+                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                    println!("  {note}");
+                }
+            }
+            eprintln!("ovr-race REFUSED: {err}");
+            return 1;
+        }
+        if no_effect {
+            let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
+            println!("  {msg}");
+            if auto_disabled && ovr_restore_message_ok(&msg) {
+                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                    println!("  {note}");
+                }
+            }
+            println!(
+                "ovr-race: GA10X-OVR-PROBE NO-STATUS-EFFECT: OVR write/readback latched but masked STATUS bits are unchanged (OVR does not override the OPT cut on this die; expected with RECONF=0) - no driver trigger started"
+            );
+            println!("ovr-race: RESULT=PROBE-OK (OVR write/readback verified and restored; OPT cut unchanged)");
+            return 0;
         }
     }
 
@@ -19878,6 +20156,84 @@ mod tests {
                 restore_ms: 20
             })
         );
+    }
+
+    #[test]
+    fn ovr_family_gate_allows_ada_reconf_and_ga10x_experimental_probe() {
+        assert_eq!(ovr_family_kind(0x1930_00a1), Some("ada"));
+        assert_eq!(ovr_family_kind(0xb720_00a1), Some("ga10x"));
+        assert_eq!(ovr_family_kind(0xb760_00a1), Some("ga10x"));
+        assert_eq!(ovr_family_kind(0x1700_00a1), None); // GA100 is not 30-series
+        assert_eq!(ovr_family_kind(0x1f07_0000 | 0x1660_00a1), None);
+    }
+
+    #[test]
+    fn ga10x_ovr_probe_plan_requires_explicit_opt_mask() {
+        let mut r = GpcOvrRegs {
+            gpc: 0,
+            reconf: 0,
+            ctrl: 0,
+            ovr: 0,
+            status: 0x1,
+            opt: 0x1,
+            defective: 0,
+            disable_cp: 0,
+            def_cp_known: true,
+            gpc_disabled: false,
+            gpc_disable_known: true,
+        };
+        let plan = build_ga10x_ovr_probe_plan(&r, Some(0x1)).unwrap();
+        assert!(plan.experimental_opt);
+        assert_eq!(plan.mask, 0x1);
+        assert_eq!(plan.ovr_orig, 0);
+        assert_eq!(plan.drop_ovr, 0);
+        assert_eq!(plan.target_ovr, 1);
+        assert_eq!(plan.status_orig, 1);
+        assert_eq!(plan.status_drop, 1);
+        assert_eq!(plan.status_target, 1);
+
+        assert!(build_ga10x_ovr_probe_plan(&r, None).is_err());
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0)).is_err());
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x2)).is_err());
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x40)).is_err());
+        r.ctrl = 1;
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x1)).is_err());
+        r.ctrl = 0;
+        r.defective = 1;
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x1)).is_err());
+        r.defective = 0;
+        r.disable_cp = 1;
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x1)).is_err());
+        r.disable_cp = 0;
+        r.status = 0;
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x1)).is_err());
+        r.status = 1;
+        r.gpc_disabled = true;
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x1)).is_err());
+        r.gpc_disabled = false;
+        r.def_cp_known = false;
+        assert!(build_ga10x_ovr_probe_plan(&r, Some(0x1)).is_err());
+        r.def_cp_known = true;
+
+        let regs: Vec<GpcOvrRegs> = (0..OVR_GPC_MAX)
+            .map(|gpc| {
+                let mut x = r.clone();
+                x.gpc = gpc;
+                if gpc != 0 {
+                    x.opt = 0;
+                    x.status = 0;
+                }
+                x
+            })
+            .collect();
+        let plans = select_ga10x_ovr_probe_plans(&regs, &[0], false, Some(1)).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].gpc, 0);
+        assert!(plans[0].experimental_opt);
+        assert!(select_ga10x_ovr_probe_plans(&regs, &[], false, Some(1)).is_err());
+        assert!(select_ga10x_ovr_probe_plans(&regs, &[0], true, Some(1)).is_err());
+        assert!(select_ga10x_ovr_probe_plans(&regs, &[0], false, None).is_err());
+        assert!(select_ga10x_ovr_probe_plans(&regs, &[0, 0], false, Some(1)).is_err());
     }
 
     #[test]
