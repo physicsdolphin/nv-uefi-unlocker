@@ -121,10 +121,12 @@ NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
   `GR unit GPC7 TPC_COUNT=9 != STATUS_OPT_TPC_GPC active=8`。
   即 GR 窗口计数向量 `[9,8,8,8,8,8,8,9]` 与 STATUS 向量
   `[9,8,8,8,8,9,8,8]` 只在 GPC5/GPC7 两槽互换：GPC5 的 GR 比 STATUS
-  少 1，GPC7 的 GR 比 STATUS 多 1，总数 66 一致。可能是 GH100 的
-  GR 窗口与 OPT/STATUS 数组存在 5↔7 的 GPC 编号置换，或 Hopper
-  特有的槽位映射；仅凭只读面尚不足以裁决，不把它判成缺陷。
-  两张卡同型同值，不是随机故障。
+  少 1，GPC7 的 GR 比 STATUS 多 1，总数 66 一致。
+  H100 双卡扫描（[../h100-gh100-2330](../h100-gh100-2330/README.md)）
+  给出交叉证据：H100 卡2 同样只在 GPC5/GPC7 出现该差异，H100 卡1
+  因 GPC5/GPC7 同为 9 TPC 而不显现。三张卡共同支持 GH100 的
+  GR_GPC_WINDOW 与 `STATUS_OPT_TPC_GPC` 数组在 GPC5/GPC7 存在固定
+  槽位置换（或编号顺序差异），不是随机故障，也不影响 66/72 总数。
 - 0.9.7 其余输出修正均现场确认：
   `FUSEOPT_PLM 0xffffffff (OPEN)` 不再带 `[NO_DECODE]`；
   `FUSEROWS PRECHECK` 行出现（`FUSECTRL_PLM 0x008200f8=0xffffff8f bit4=0
@@ -189,7 +191,8 @@ NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
 
 **本日结论**：0.9.7 复扫已确认 `0x10000` 物理槽步长与全部只读输出修正；
 两卡 H200 只读状态稳定一致（FEAT PLM closed、READOUT_1=0、66/72 TPC、
-FUSECTRL idle、`FUSECTRL_PLM` bit4=0）。无需再重复只读扫描。尚待解释的
-只有 GPC5/GPC7 的逐 GPC 计数置换；它不影响总数 66（132 SM），也不改变
-Hopper 没有解锁事务路径的结论。若要追根，需要 Hopper 侧驱动/GPC map
-读数；本仓只读扫描到此为止，不要传 `--fuserows`。
+FUSECTRL idle、`FUSECTRL_PLM` bit4=0）。无需再重复只读扫描。
+GPC5/GPC7 的逐 GPC 计数差异已由 H100 双卡交叉验证（见上），归为 GH100
+固定槽位/编号置换，不是缺陷，也不影响总数 66（132 SM）。H200 与 H100
+的熔丝写门不同（H200 `FUSECTRL_PLM` closed/bit4=0，H100 open/bit4=1），
+详见 H100 证据目录。H200 上不要传 `--fuserows`。
