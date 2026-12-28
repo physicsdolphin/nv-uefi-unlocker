@@ -39,6 +39,12 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.11 parity (2026-12-29): the consumer Blackwell GB20x die table
+(GB202 12x8 = 96 TPC/192 SM, GB203 7x6 = 42/84, GB205 5x5 = 25/50,
+GB206 3x6 = 18/36, GB207 2x5 = 10/20; GB202 RM-dump form 0x211 normalized
+to 0x1B2) is included in die_by_boot0, so PTOP/TPC/gr_plan summaries name
+the die instead of falling back to "no die-table entry".
+
 ssdiag 0.9.10 parity (2026-12-28): the PTOP 0x22430/0x22434 dump_debug
 summary names known dies and their physical widths from the die table
 (AD103 7 GPC 6/6/6/4/6/6/6 = 40 TPC / 80 SM, not the uniform GA102-class
@@ -516,6 +522,17 @@ ADA_DIES = [
 # (die 0x180), PTOP 0x22430=8 GPC, 0x22434=9 TPC/GPC, GR_TOPO=0x180c0008.
 HOPPER_DIES = [
     {"name": "GH100", "die_id": 0x180, "family": "hopper", "widths": (9,) * 8},
+]
+# Blackwell consumer GB20x (RTX 50-series): 2 SM/TPC. GB202=0x1B2
+# (12 GPC x 8 TPC = 96 TPC / 192 SM; RM-dump form 0x211 normalized to
+# 0x1B2); GB203=0x1B3 (7 x 6 = 42/84); GB205=0x1B5 (5 x 5 = 25/50);
+# GB206=0x1B6 (3 x 6 = 18/36); GB207=0x1B7 (2 x 5 = 10/20).
+BLACKWELL_DIES = [
+    {"name": "GB202", "die_id": 0x1B2, "family": "blackwell", "widths": (8,) * 12},
+    {"name": "GB203", "die_id": 0x1B3, "family": "blackwell", "widths": (6,) * 7},
+    {"name": "GB205", "die_id": 0x1B5, "family": "blackwell", "widths": (5,) * 5},
+    {"name": "GB206", "die_id": 0x1B6, "family": "blackwell", "widths": (6,) * 3},
+    {"name": "GB207", "die_id": 0x1B7, "family": "blackwell", "widths": (5,) * 2},
 ]
 # GA100/GA10x per-GPC TPC defect words and CP shadows (8 slots; GPC0..6 shared
 # with Ada, GPC7 is the GA100 pair at 0x820B80/0x820B88). Ada dies use the
@@ -2200,7 +2217,12 @@ def ptop_topology_summary(boot0, blackwell, gpc, tpc):
 
 def die_by_boot0(boot0):
     die_id = (boot0 >> 20) & 0xFFF
-    for d in TURING_DIES + AMPERE_DIES + ADA_DIES + HOPPER_DIES:
+    # GB202 RM debug-dump form 0x21120000 carries the 0x211 die-id alias
+    # (nv_arch.h implementation 0x1B2).
+    if die_id == 0x211:
+        die_id = 0x1B2
+    for d in (TURING_DIES + AMPERE_DIES + ADA_DIES + HOPPER_DIES
+              + BLACKWELL_DIES):
         if d["die_id"] == die_id:
             return d
     return None
@@ -7194,7 +7216,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.10"
+TOOL_VERSION = "0.9.11"
 
 
 def fuse_window_base(fam):

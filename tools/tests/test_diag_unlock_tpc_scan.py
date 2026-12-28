@@ -48,6 +48,11 @@ class DieLayoutTests(unittest.TestCase):
             (0x194, "AD104", 5, 30, 60),
             (0x196, "AD106", 3, 18, 36),
             (0x197, "AD107", 3, 12, 24),
+            (0x1B2, "GB202", 12, 96, 192),
+            (0x1B3, "GB203", 7, 42, 84),
+            (0x1B5, "GB205", 5, 25, 50),
+            (0x1B6, "GB206", 3, 18, 36),
+            (0x1B7, "GB207", 2, 10, 20),
         ]
         for die_id, name, gpcs, full_tpc, full_sm in cases:
             with self.subTest(name=name):
@@ -62,6 +67,8 @@ class DieLayoutTests(unittest.TestCase):
         self.assertEqual(ad103["widths"], (6, 6, 6, 4, 6, 6, 6))
         self.assertEqual(mod.layout_desc(ad103["widths"]),
                          "7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM")
+        # GB202's RM debug-dump form 0x21120000 normalizes to the 0x1B2 die.
+        self.assertEqual(mod.die_by_boot0(0x2112_0000)["name"], "GB202")
         self.assertIsNone(mod.die_by_boot0(0x1F0700A1))
 
 
@@ -355,7 +362,7 @@ class TpcScanReadTests(unittest.TestCase):
             mod.dump_tpc(bar)
         text = out.getvalue()
         self.assertIn("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---", text)
-        self.assertIn("TPC die: die-0x1b3 (PMC_BOOT_0=0x1b3000a1 die=0x1b3; "
+        self.assertIn("TPC die: GB203 (PMC_BOOT_0=0x1b3000a1 die=0x1b3; "
                       "7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)", text)
         self.assertIn("total: 35/42 TPC active = 70/84 SM", text)
         self.assertIn("0 TPC / 0 SM (GPC disabled)", text)

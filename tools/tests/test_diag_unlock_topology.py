@@ -498,7 +498,7 @@ class TopologyTests(unittest.TestCase):
         # active_mask is full. The old 0x8000 sweep aliased odd slots and
         # produced a false sum=36 vs STATUS 42.
         mod = self.mod
-        boot0 = 0x1b30_00A1  # GB203-class die 0x1b3 (not in die table -> PTOP)
+        boot0 = 0x1b30_00A1  # GB203 die 0x1b3 (die table)
         regs = {
             0x0000_0000: boot0,
             mod.GR_TOPO_UNITS: 0x0804_0007,

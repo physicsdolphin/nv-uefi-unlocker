@@ -1,3 +1,8 @@
+//! ssdiag v0.9.11 (2026-12-29): add the consumer Blackwell GB20x die table
+//! (GB202 12x8 = 96 TPC/192 SM, GB203 7x6 = 42/84, GB205 5x5 = 25/50,
+//! GB206 3x6 = 18/36, GB207 2x5 = 10/20; GB202 RM-dump form 0x211 is
+//! normalized to 0x1B2) so PTOP/TPC/gr_plan summaries name the die instead
+//! of falling back to "no die-table entry".
 //! ssdiag v0.9.10 (2026-12-28): PTOP 0x22430/0x22434 summary in dump_debug
 //! now names the known die and its widths from the die table (AD103 prints
 //! 7 GPC 6/6/6/4/6/6/6 = 40 TPC / 80 SM instead of the misleading uniform
@@ -8151,6 +8156,7 @@ enum DieFamily {
     Ampere,
     Ada,
     Hopper,
+    Blackwell,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8297,6 +8303,20 @@ const HOPPER_DIES: [DieLayout; 1] = [
     DieLayout { name: "GH100", die_id: 0x180, family: DieFamily::Hopper, widths: &[9, 9, 9, 9, 9, 9, 9, 9] },
 ];
 
+/// Blackwell consumer GB20x (RTX 50-series) full-die layouts: 2 SM/TPC.
+/// GB202=0x1B2 (12 GPC x 8 TPC = 96 TPC / 192 SM; an RM debug dump can also
+/// report 0x21120000, normalized to 0x1B2 below); GB203=0x1B3 (7 x 6 = 42 /
+/// 84); GB205=0x1B5 (5 x 5 = 25 / 50); GB206=0x1B6 (3 x 6 = 18 / 36);
+/// GB207=0x1B7 (2 x 5 = 10 / 20). The field-confirmed GB203/GB206 samples
+/// (issue #168/#237) anchor the table; PTOP agrees 7x6 on GB203.
+const BLACKWELL_DIES: [DieLayout; 5] = [
+    DieLayout { name: "GB202", die_id: 0x1B2, family: DieFamily::Blackwell, widths: &[8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8] },
+    DieLayout { name: "GB203", die_id: 0x1B3, family: DieFamily::Blackwell, widths: &[6, 6, 6, 6, 6, 6, 6] },
+    DieLayout { name: "GB205", die_id: 0x1B5, family: DieFamily::Blackwell, widths: &[5, 5, 5, 5, 5] },
+    DieLayout { name: "GB206", die_id: 0x1B6, family: DieFamily::Blackwell, widths: &[6, 6, 6] },
+    DieLayout { name: "GB207", die_id: 0x1B7, family: DieFamily::Blackwell, widths: &[5, 5] },
+];
+
 /// Turing per-GPC TPC defect words (`OPT_TPC_GPCn_DEFECTIVE`) and their
 /// CP shadows (`OPT_TPC_GPCn_DISABLE_CP`). Offsets are non-contiguous and were
 /// calibrated from the -0x7FF000 Turing bank (verified readable on TU106:
@@ -8411,11 +8431,15 @@ const ADA_TPC_DISABLE: [u32; 12] = [
 
 fn die_by_boot0(boot0: u32) -> Option<DieLayout> {
     let die_id = (boot0 >> 20) & 0xFFF;
+    // The GB202 RM debug dump form 0x21120000 carries the 0x211 die-id
+    // alias; normalize it to the nv_arch.h GB202 implementation 0x1B2.
+    let die_id = if die_id == 0x211 { 0x1B2 } else { die_id };
     TURING_DIES
         .iter()
         .chain(AMPERE_DIES.iter())
         .chain(ADA_DIES.iter())
         .chain(HOPPER_DIES.iter())
+        .chain(BLACKWELL_DIES.iter())
         .copied()
         .find(|d| d.die_id == die_id)
 }
@@ -9121,7 +9145,10 @@ fn topology_family(boot0: u32, fam: &str) -> TopoFamily {
     if let Some(d) = die_by_boot0(boot0) {
         return match d.family {
             DieFamily::Turing => TopoFamily::Turing,
-            DieFamily::Ampere | DieFamily::Ada | DieFamily::Hopper => TopoFamily::AmpAda,
+            DieFamily::Ampere
+            | DieFamily::Ada
+            | DieFamily::Hopper
+            | DieFamily::Blackwell => TopoFamily::AmpAda,
         };
     }
     if fam == "turing" {
@@ -16303,6 +16330,7 @@ mod tests {
                 .unwrap_or(0)
         };
         let scan = read_tpc_scan(&rd);
+        assert_eq!(scan.name, "GB203");
         assert_eq!(scan.widths, vec![6u8; 7]);
         assert_eq!(scan.matrix.active_tpcs, 35);
         assert_eq!(scan.matrix.active_sms, 70);
@@ -17191,14 +17219,57 @@ mod tests {
         );
         assert_eq!(
             ptop_topology_summary(0x1b30_00a1, "blackwell-gb2", 7, 6).as_deref(),
-            Some("PTOP GPC=7 TPC/GPC=6 (Blackwell GB20x; no die-table entry)")
+            Some("GB203: 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die (die table)")
         );
         assert_eq!(
             ptop_topology_summary(0x1f00_00a1, "unknown", 4, 5).as_deref(),
             Some("PTOP GPC=4 TPC/GPC=5 (no die-table entry; per-GPC widths unknown)")
         );
-        assert_eq!(ptop_topology_summary(0x1b30_00a1, "blackwell-gb2", 0xbadf_1100, 6), None);
-        assert_eq!(ptop_topology_summary(0x1b30_00a1, "blackwell-gb2", 0, 0), None);
+        // Known dies resolve from the table even if PTOP is unreadable; an
+        // unknown die still needs readable nonzero PTOP fields.
+        assert_eq!(
+            ptop_topology_summary(0x1b30_00a1, "blackwell-gb2", 0xbadf_1100, 6).as_deref(),
+            Some("GB203: 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die (die table)")
+        );
+        assert_eq!(ptop_topology_summary(0x1f00_00a1, "unknown", 0xbadf_1100, 6), None);
+        assert_eq!(ptop_topology_summary(0x1f00_00a1, "unknown", 0, 0), None);
+    }
+
+    #[test]
+    fn blackwell_gb_dies_are_in_die_table() {
+        let cases = [
+            (0x1B2, "GB202", 12usize, 96usize, 192u32),
+            (0x1B3, "GB203", 7, 42, 84),
+            (0x1B5, "GB205", 5, 25, 50),
+            (0x1B6, "GB206", 3, 18, 36),
+            (0x1B7, "GB207", 2, 10, 20),
+        ];
+        for (die_id, name, gpcs, full_tpcs, full_sms) in cases {
+            let d = die_by_boot0((die_id << 20) | 0x00A1).unwrap();
+            assert_eq!(d.name, name);
+            assert_eq!(d.family, DieFamily::Blackwell);
+            assert_eq!(d.gpcs(), gpcs);
+            assert_eq!(d.full_tpcs(), full_tpcs);
+            assert_eq!(d.full_sms(), full_sms);
+            assert_eq!(
+                ptop_topology_summary((die_id << 20) | 0x00A1, "blackwell-gb2", gpcs as u32, 6),
+                Some(format!(
+                    "{name}: {} GPC x {} TPC x 2 SM = {} TPC / {} SM full die (die table)",
+                    gpcs,
+                    full_tpcs / gpcs,
+                    full_tpcs,
+                    full_sms
+                ))
+            );
+        }
+        // RM debug-dump form 0x21120000 normalizes to GB202 (nv_arch.h 0x1B2).
+        let rm = die_by_boot0(0x2112_0000).unwrap();
+        assert_eq!(rm.name, "GB202");
+        assert_eq!(rm.full_sms(), 192);
+        assert_eq!(
+            ptop_topology_summary(0x2112_0000, "blackwell-gb2", 12, 8).as_deref(),
+            Some("GB202: 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die (die table)")
+        );
     }
 
     #[test]
@@ -18813,7 +18884,7 @@ mod tests {
         // 42 TPC / 84 SM; dense slots 0..6 equal physical GPC0..6 when
         // active_mask is full. The old 0x8000 sweep aliased odd slots and
         // produced a false sum=36 vs STATUS 42.
-        let boot0 = 0x1b30_00a1; // GB203-class die 0x1b3 (not in die table -> PTOP)
+        let boot0 = 0x1b30_00a1; // GB203 die 0x1b3 (die table)
         let mut regs: Vec<(u32, u32)> = vec![
             (0x0000_0000, boot0),
             (GR_TOPO_UNITS, 0x0804_0007),

@@ -116,12 +116,26 @@ class DiagUnlockPromBitTests(unittest.TestCase):
             "GA102: 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die (die table)")
         self.assertEqual(
             mod.ptop_topology_summary(0x1B30_00A1, True, 7, 6),
-            "PTOP GPC=7 TPC/GPC=6 (Blackwell GB20x; no die-table entry)")
+            "GB203: 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die (die table)")
+        self.assertEqual(
+            mod.ptop_topology_summary(0x1B20_00A1, True, 12, 8),
+            "GB202: 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die (die table)")
+        self.assertEqual(
+            mod.ptop_topology_summary(0x1B60_00A1, True, 3, 6),
+            "GB206: 3 GPC x 6 TPC x 2 SM = 18 TPC / 36 SM full die (die table)")
+        self.assertEqual(
+            mod.ptop_topology_summary(0x2112_0000, True, 12, 8),
+            "GB202: 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die (die table)")
         self.assertEqual(
             mod.ptop_topology_summary(0x1F00_00A1, False, 4, 5),
             "PTOP GPC=4 TPC/GPC=5 (no die-table entry; per-GPC widths unknown)")
-        self.assertIsNone(mod.ptop_topology_summary(0x1B30_00A1, True, 0xBADF_5040, 6))
-        self.assertIsNone(mod.ptop_topology_summary(0x1B30_00A1, True, 0, 0))
+        # Known dies resolve from the table even if PTOP is unreadable; an
+        # unknown die still needs readable nonzero PTOP fields.
+        self.assertEqual(
+            mod.ptop_topology_summary(0x1B30_00A1, True, 0xBADF_5040, 6),
+            "GB203: 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die (die table)")
+        self.assertIsNone(mod.ptop_topology_summary(0x1F00_00A1, False, 0xBADF_5040, 6))
+        self.assertIsNone(mod.ptop_topology_summary(0x1F00_00A1, False, 0, 0))
 
     def test_hopper_fuserows_gate_is_h100_only_and_requires_open_plm(self):
         mod = self.mod

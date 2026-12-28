@@ -107,6 +107,12 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   and prints the standalone die-aware TPC matrix block in the Blackwell
   default report (PTOP 7x6 GB203 -> 42 TPC / 84 SM; 5070 Ti status vector
   `ff/c1/c0..c0` + `STATUS_OPT_GPC=0x0f81` gives 35/42 TPC = 70/84 SM).
+  0.9.11 adds the consumer Blackwell GB20x die table (`GB202` 12x8 =
+  96 TPC/192 SM, `GB203` 7x6 = 42/84, `GB205` 5x5 = 25/50, `GB206` 3x6 =
+  18/36, `GB207` 2x5 = 10/20; the GB202 RM-dump form `0x21120000` is
+  normalized to `0x1B2`), so PTOP/TPC/`gr_plan` summaries print the die name
+  and full-die widths instead of `(Blackwell GB20x; no die-table entry)`
+  (issue #237 comment 8156098230).
   0.9.10 replaces the PTOP 7x6 `GA102-class (7 GPC x 6 TPC)` summary with a
   die-table summary (AD103: 7 GPC 6/6/6/4/6/6/6 = 40 TPC / 80 SM) and falls
   back to the raw PTOP GPC/TPC fields for unknown dies; Blackwell GB20x
