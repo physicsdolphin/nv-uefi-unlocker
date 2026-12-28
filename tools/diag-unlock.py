@@ -39,6 +39,13 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.7 parity (2026-12-28): H200 GH100 field-scan corrections:
+Hopper GR_GPC_WINDOW and gr_plan use the 0x10000 physical-slot stride
+(8 GPC; dense 0x8000 aliases onto garbage on odd slots), a Hopper
+FUSEROWS PRECHECK line reports FUSECTRL_PLM bit4 and --fuserows refuses
+with the PLM state, PLM rows drop the spurious badf tag, and a canary
+state "other" without an unlock reports its real message instead of
+unreadable.
 ssdiag 0.9.6 parity (2026-12-28): Hopper GH100 (H100/H200, die 0x180,
 10de:2335) maps to the shared 0x823xxx FEAT bank with the GH100 8 GPC x 9 TPC
 layout for a read-only full scan (no unlock transaction path; --reapply
@@ -2663,18 +2670,13 @@ def dump_gr_plan(bar, fam="ada"):
     Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
     its stride.
     """
-    if fam in ("turing", "ada", "hopper"):
+    if fam in ("turing", "ada"):
         turing = fam == "turing"
         if turing:
             fam_label = "Turing"
             status_base = TURING_STATUS_OPT_TPC_GPC0
             status_gpc_addr = TURING_STATUS_OPT_GPC
             pes_base = None
-        elif fam == "hopper":
-            fam_label = "Hopper"
-            status_base = GR_PLAN_STATUS_BASE
-            status_gpc_addr = AMPADA_STATUS_OPT_GPC
-            pes_base = GR_PLAN_PES_BASE
         else:
             fam_label = "Ada"
             status_base = GR_PLAN_STATUS_BASE
@@ -2732,6 +2734,9 @@ def dump_gr_plan(bar, fam="ada"):
     print("  --- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; legacy Ampere layout; read-only) ---")
     print("  note: word = base + 0x10000*slot (8 slots); the 0x50xxxx/0x820c38/0x820dbc reads are the")
     print("  621 gsp_ga10x register-capture HAL footprint (trace-only, not a consistency check).")
+    if fam == "hopper":
+        print("  note: Hopper GH100 uses this 0x10000 physical-slot stride (H200 2026-12-28 field:")
+        print("  0x502608/0x512608/0x522608/0x532608 valid; the 0x8000 dense stride aliases onto garbage)")
     gate_any = False
     for slot in range(GR_PLAN_SLOTS):
         s = GR_PLAN_SLOT_STRIDE * slot
@@ -3137,6 +3142,10 @@ GR_TOPO_UNITS = 0x0040_9604
 PTOP_SCAL_NUM_GPCS = 0x0002_2430
 PTOP_SCAL_TPC_GPC = 0x0002_2434
 GR_GPC_UNIT_BASE = 0x0050_2608
+# Hopper GH100 uses the 0x10000 physical-slot stride for GR_GPC_WINDOW
+# (2026-12-28 H200 scan: 0x502608/0x512608/0x522608/0x532608 valid records;
+# the 0x8000 dense stride aliases onto 0x50a608/0x51a608/... garbage).
+GR_GPC_UNIT_STRIDE_HOPPER = 0x0001_0000
 GR_GPC_RED_SWITCH_BASE = 0x0050_2614
 GR_GPC_MYINDEX_BASE = 0x0050_2618
 GR_GPC_UNIT_STRIDE = 0x0000_8000
@@ -3420,13 +3429,19 @@ def analyze_topology(bar, boot0, fam):
     status_active_tpcs = None
     status_active_tpcs_partial = False
     status_active_per_gpc = []
+    hopper = fam == "hopper"
+    gr_unit_stride = GR_GPC_UNIT_STRIDE_HOPPER if hopper else GR_GPC_UNIT_STRIDE
     if geometry is not None:
         # nvdriver's GR init loops `index in 0..RING_ENUM_GPC` and resolves
         # each dense GR unit index to a physical GPC via the nth set bit of
         # the active-GPC fuse mask (`gr_init.rs` `_nv033435rm`). Reading all
         # full-die windows instead makes units past the active count look
         # like floor-swept "missing GPCs" and mislabels shifted masks.
-        if expected_active_gpc is not None:
+        if hopper:
+            # Hopper GR windows are physical-slot indexed (not dense over
+            # active GPCs), so scan every full-die slot and map unit == GPC.
+            scan_count = geometry["full_gpcs"]
+        elif expected_active_gpc is not None:
             scan_count = min(expected_active_gpc, geometry["full_gpcs"])
         elif gr_gpc_count is not None:
             scan_count = min(gr_gpc_count, geometry["full_gpcs"]) if gr_gpc_count > 0 else 0
@@ -3434,6 +3449,8 @@ def analyze_topology(bar, boot0, fam):
             scan_count = geometry["full_gpcs"]
 
         def physical_gpc_for_unit(unit):
+            if hopper:
+                return unit
             if status_active_mask is not None:
                 seen = 0
                 for bit in range(32):
@@ -3444,7 +3461,7 @@ def analyze_topology(bar, boot0, fam):
             return unit
 
         for unit in range(scan_count):
-            addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * unit
+            addr = GR_GPC_UNIT_BASE + gr_unit_stride * unit
             raw = bar.rd(addr)
             readable = _topo_readable(raw)
             tpc_count = (raw & 0x1F) if readable else None
@@ -3453,13 +3470,13 @@ def analyze_topology(bar, boot0, fam):
                 gr_tpc_sum_readable += tpc_count
             else:
                 gr_tpc_partial = True
-            rs_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * unit
+            rs_addr = GR_GPC_RED_SWITCH_BASE + gr_unit_stride * unit
             rs_raw = bar.rd(rs_addr)
             rs_readable = _topo_readable(rs_raw)
             pause_gpc = ((rs_raw >> 1) & 1 != 0) if rs_readable else None
             power_gpc = ((rs_raw >> 5) & 1 != 0) if rs_readable else None
             enable_gpc = ((rs_raw >> 9) & 1 != 0) if rs_readable else None
-            idx_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * unit
+            idx_addr = GR_GPC_MYINDEX_BASE + gr_unit_stride * unit
             idx_raw = bar.rd(idx_addr)
             idx_readable = _topo_readable(idx_raw)
             gr_units.append({
@@ -3589,8 +3606,8 @@ def analyze_topology(bar, boot0, fam):
             f"{expected_active_gpc}/{geometry['full_gpcs']} "
             f"(disabled mask 0x{status_disabled_mask or 0:x}); below PTOP full-die GPC "
             f"count={ptop_gpc} as expected for disabled GPC slots")
-    if (expected_active_gpc is not None and status_active_mask is not None
-            and geometry is not None):
+    if (not hopper and expected_active_gpc is not None
+            and status_active_mask is not None and geometry is not None):
         full = geometry["full_gpcs"]
         full_mask = ((1 << full) - 1) if 0 < full < 32 else (0 if full == 0 else 0xFFFF_FFFF)
         if expected_active_gpc < full or status_active_mask != full_mask:
@@ -3720,6 +3737,7 @@ def analyze_topology(bar, boot0, fam):
         "status_active_tpcs": status_active_tpcs,
         "status_active_tpcs_partial": status_active_tpcs_partial,
         "ring": ring,
+        "gr_unit_stride": gr_unit_stride,
         "warnings": warnings,
         "notes": notes,
     }
@@ -3910,8 +3928,13 @@ def print_topology(bar, boot0, fam):
         print("  GR_GPC_WINDOW 0x00502608/14/18+0x8000*g: skipped (die GPC count unknown)")
         print("  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)")
     else:
-        print("  GR_GPC_WINDOW 0x00502608+0x8000*g "
-              "(dense active-GPC unit index per nvdriver; "
+        stride = rep.get("gr_unit_stride", GR_GPC_UNIT_STRIDE)
+        if stride == GR_GPC_UNIT_STRIDE:
+            gr_desc = "dense active-GPC unit index per nvdriver"
+        else:
+            gr_desc = "physical-slot stride for Hopper GH100"
+        print(f"  GR_GPC_WINDOW 0x00502608+{stride:#06x}*g "
+              f"({gr_desc}; "
               "UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; "
               "+0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):")
         units = rep["gr_units"]
@@ -4295,7 +4318,7 @@ def report(bar, tag="", devpath=None):
             if die_id == 0x170 and label in ("fusectl", "sec-alias"):
                 ga100_probe.append((name, v))
             note = f" ({decode_plm(v)})" if name.endswith("PLM") else ""
-            b = badf_bucket(v)
+            b = None if name.endswith("PLM") else badf_bucket(v)
             tag_s = f" [{b}]" if b else ""
             # Round 4 label, corrected round 6: bank A is NOT the GPC0
             # disable mask - 4090/4080 read identical 1,0,1,0 despite
@@ -4545,7 +4568,7 @@ def report(bar, tag="", devpath=None):
                     continue  # not an option-bank row (the two RING words)
                 v = bar.rd(off - 0x7FF_000)
                 note = f" ({decode_plm(v)})" if name.endswith("PLM") else ""
-                b = badf_bucket(v)
+                b = None if name.endswith("PLM") else badf_bucket(v)
                 tag_s = f" [{b}]" if b else ""
                 print(f"  {label:<10} {name:<26} = {hx32(v)}{note}{tag_s}")
         # FEATURE_FUSES_OVERRIDE_DISABLE is not in the dictionary list; the
@@ -4595,13 +4618,20 @@ def report(bar, tag="", devpath=None):
     if fam == "hopper":
         print("  FAMILY NOTE: Hopper GH100 (H100/H200) has no supported unlock transaction path -"
               " this is a read-only diagnostic scan of the shared 0x823xxx FEAT/fuse surface")
+        fcp = bar.rd(0x0082_00F8)
+        pl0_we = (fcp >> 4) & 1
+        print(f"  FUSEROWS PRECHECK: FUSECTRL_PLM 0x008200f8={hx32(fcp)} bit4={pl0_we} -> "
+              + ("host FUSEADDR writes CLOSED (PLM-gated): row dump cannot latch (GB20x-style)" if not pl0_we
+                 else "host FUSEADDR writes OPEN"))
     can_messages = {
         ("intact", True): "intact + SS live - no reset, nothing rewrote the state after handoff",
         ("intact", False): "intact + SS gone - no reset; something WROTE the FEAT block (driver init / devinit replay, not a power event)",
         ("cleared", True): "cleared + SS live - a reset happened but the AON island survived it (FLR/SBR class, not a rail-off)",
         ("cleared", False): "cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)",
         ("partial", True): "partial - narrow-domain reset, or a devinit rewrote one of the two words",
+        ("partial", False): "partial - narrow-domain reset, or a devinit rewrote one of the two words",
         ("other", True): "rewritten to third values - a devinit/BIOS pass ran over the pair",
+        ("other", False): "rewritten to third values - a devinit/BIOS pass ran over the pair (no unlock was armed on this boot)",
     }
     can_msg = can_messages.get((can, unlocked),
                                "unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)")
@@ -6967,7 +6997,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.6"
+TOOL_VERSION = "0.9.7"
 
 
 def fuse_window_base(fam):
@@ -8218,7 +8248,11 @@ def main():
             continue
         fam, regs, plm, unlocked = st
         if fam == "hopper" and fuserows is not None:
-            print("  fuserows REFUSED: Hopper GH100 is read-only here - no unlock transaction path")
+            fcp = bar.rd(0x0082_00F8)
+            pl0_we = (fcp >> 4) & 1
+            print(f"  fuserows REFUSED: Hopper GH100 is read-only here - no unlock transaction path;"
+                  f" FUSECTRL_PLM {hx32(fcp)} bit4={pl0_we}"
+                  f" ({'host-write open' if pl0_we else 'PL0-write CLOSED: FUSEADDR writes are PLM-gated, row dump blocked'})")
             fuserows = None
             rc = 1
         fuse_pdi = read_fuse_pdi(bar, fam)

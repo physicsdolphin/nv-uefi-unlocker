@@ -1,3 +1,9 @@
+//! ssdiag v0.9.7 (2026-12-28): H200 GH100 field-scan corrections: Hopper
+//! GR_GPC_WINDOW uses the 0x10000 physical-slot stride (the dense 0x8000
+//! stride aliases onto garbage on odd slots), Hopper gr_plan uses the
+//! legacy 0x10000 layout, a FUSEROWS PRECHECK line reports FUSECTRL_PLM
+//! bit4, --fuserows refusal names the PLM state, and a canary "other" state
+//! without an unlock no longer prints as unreadable.
 //! ssdiag v0.9.6 (2026-12-28): Hopper GH100 (H100/H200, die 0x180) maps to
 //! the shared 0x823xxx FEAT bank with the GH100 8 GPC x 9 TPC layout for a
 //! read-only full scan; no unlock transaction path (inventory recognizes
@@ -7682,7 +7688,7 @@ fn dense_gr_plan_cols(
 /// Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
 /// its stride.
 fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
-    if fam == "turing" || fam == "ada" || fam == "hopper" {
+    if fam == "turing" || fam == "ada" {
         let turing = fam == "turing";
         let (fam_label, status_base, status_gpc_addr, pes_base) = if turing {
             (
@@ -7690,13 +7696,6 @@ fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 TURING_STATUS_OPT_TPC_GPC0,
                 TURING_STATUS_OPT_GPC,
                 None,
-            )
-        } else if fam == "hopper" {
-            (
-                "Hopper",
-                GR_PLAN_STATUS_BASE,
-                AMPADA_STATUS_OPT_GPC,
-                Some(GR_PLAN_PES_BASE),
             )
         } else {
             (
@@ -7795,6 +7794,10 @@ fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
     println!("--- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; legacy Ampere layout; read-only) ---");
     println!("  note: word = base + 0x10000*slot (8 slots); the 0x50xxxx/0x820c38/0x820dbc reads are the");
     println!("  621 gsp_ga10x register-capture HAL footprint (trace-only, not a consistency check).");
+    if fam == "hopper" {
+        println!("  note: Hopper GH100 uses this 0x10000 physical-slot stride (H200 2026-12-28 field:");
+        println!("  0x502608/0x512608/0x522608/0x532608 valid; the 0x8000 dense stride aliases onto garbage)");
+    }
     let mut gate_any = false;
     for slot in 0..GR_PLAN_SLOTS {
         let s = GR_PLAN_SLOT_STRIDE * slot as u32;
@@ -8738,6 +8741,10 @@ const GR_GPC_UNIT_BASE: u32 = 0x0050_2608;
 const GR_GPC_RED_SWITCH_BASE: u32 = 0x0050_2614;
 const GR_GPC_MYINDEX_BASE: u32 = 0x0050_2618;
 const GR_GPC_UNIT_STRIDE: u32 = 0x0000_8000;
+/// Hopper GH100 uses the 0x10000 physical-slot stride for GR_GPC_WINDOW
+/// (2026-12-28 H200 scan: 0x502608/0x512608/0x522608/0x532608 valid records;
+/// the 0x8000 dense stride aliases onto garbage on odd units).
+const GR_GPC_UNIT_STRIDE_HOPPER: u32 = 0x0001_0000;
 
 const TURING_STATUS_OPT_GPC: u32 = 0x0002_1c1c;
 const TURING_STATUS_OPT_TPC_GPC0: u32 = 0x0002_1c38;
@@ -8879,6 +8886,7 @@ struct TopologyReport {
     opt_gpc_defective_addr: Option<u32>,
     opt_gpc_defective_raw: u32,
     gr_units: Vec<TopoGrUnit>,
+    gr_unit_stride: u32,
     gr_tpc_sum_readable: u32,
     gr_tpc_sum: Option<u32>,
     status_active_tpcs: Option<u32>,
@@ -9181,6 +9189,12 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
     let mut status_active_tpcs = None;
     let mut status_active_tpcs_partial = false;
     let mut status_active_per_gpc: Vec<Option<u32>> = Vec::new();
+    let hopper = fam == "hopper";
+    let gr_unit_stride = if hopper {
+        GR_GPC_UNIT_STRIDE_HOPPER
+    } else {
+        GR_GPC_UNIT_STRIDE
+    };
 
     if let Some(geom) = &geometry {
         // nvdriver's GR init loops `index in 0..RING_ENUM_GPC` and resolves
@@ -9188,7 +9202,11 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
         // the active-GPC fuse mask (`gr_init.rs` `_nv033435rm`). Reading all
         // full-die windows instead makes units past the active count look
         // like floor-swept "missing GPCs" and mislabels shifted masks.
-        let scan_count = if let Some(active) = expected_active_gpc {
+        // Hopper GH100 is physical-slot indexed (not dense over active GPCs),
+        // so scan every full-die slot and map unit == GPC.
+        let scan_count = if hopper {
+            geom.full_gpcs
+        } else if let Some(active) = expected_active_gpc {
             (active as usize).min(geom.full_gpcs)
         } else if let Some(gr_n) = gr_gpc_count {
             if gr_n > 0 {
@@ -9200,6 +9218,9 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             geom.full_gpcs
         };
         let physical_gpc_for_unit = |unit: usize| -> usize {
+            if hopper {
+                return unit;
+            }
             if let Some(mask) = status_active_mask {
                 let mut seen = 0usize;
                 for bit in 0..32u32 {
@@ -9216,7 +9237,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             }
         };
         for unit in 0..scan_count {
-            let addr = GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * unit as u32;
+            let addr = GR_GPC_UNIT_BASE + gr_unit_stride * unit as u32;
             let raw = rd(addr);
             let readable = topo_plain_readable(raw);
             let (tpc_count, word4) = if readable {
@@ -9229,7 +9250,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             } else {
                 gr_tpc_partial = true;
             }
-            let red_switch_addr = GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE * unit as u32;
+            let red_switch_addr = GR_GPC_RED_SWITCH_BASE + gr_unit_stride * unit as u32;
             let red_switch_raw = rd(red_switch_addr);
             let red_switch_readable = topo_plain_readable(red_switch_raw);
             let (pause_gpc, power_gpc, enable_gpc) = if red_switch_readable {
@@ -9241,7 +9262,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             } else {
                 (None, None, None)
             };
-            let myindex_addr = GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE * unit as u32;
+            let myindex_addr = GR_GPC_MYINDEX_BASE + gr_unit_stride * unit as u32;
             let myindex_raw = rd(myindex_addr);
             let myindex_readable = topo_plain_readable(myindex_raw);
             gr_units.push(TopoGrUnit {
@@ -9436,25 +9457,27 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
             }
         }
     }
-    if let (Some(active), Some(mask), Some(geom)) =
-        (expected_active_gpc, status_active_mask, geometry.as_ref())
-    {
-        let full_mask = if geom.full_gpcs >= 32 {
-            u32::MAX
-        } else if geom.full_gpcs == 0 {
-            0
-        } else {
-            (1u32 << geom.full_gpcs) - 1
-        };
-        if active < geom.full_gpcs as u32 || mask != full_mask {
-            let map_txt = gr_units
-                .iter()
-                .map(|u| format!("unit{}->GPC{}", u.unit, u.gpc))
-                .collect::<Vec<_>>()
-                .join(",");
-            notes.push(format!(
-                "GR_GPC_WINDOW units are dense over active GPCs (0..{active}); mapped via STATUS_OPT_GPC active_mask=0x{mask:x} ({map_txt})"
-            ));
+    if !hopper {
+        if let (Some(active), Some(mask), Some(geom)) =
+            (expected_active_gpc, status_active_mask, geometry.as_ref())
+        {
+            let full_mask = if geom.full_gpcs >= 32 {
+                u32::MAX
+            } else if geom.full_gpcs == 0 {
+                0
+            } else {
+                (1u32 << geom.full_gpcs) - 1
+            };
+            if active < geom.full_gpcs as u32 || mask != full_mask {
+                let map_txt = gr_units
+                    .iter()
+                    .map(|u| format!("unit{}->GPC{}", u.unit, u.gpc))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                notes.push(format!(
+                    "GR_GPC_WINDOW units are dense over active GPCs (0..{active}); mapped via STATUS_OPT_GPC active_mask=0x{mask:x} ({map_txt})"
+                ));
+            }
         }
     }
 
@@ -9611,6 +9634,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
         opt_gpc_defective_addr,
         opt_gpc_defective_raw,
         gr_units,
+        gr_unit_stride,
         gr_tpc_sum_readable,
         gr_tpc_sum,
         status_active_tpcs,
@@ -9919,8 +9943,14 @@ fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
         println!("  GR_GPC_WINDOW 0x00502608/14/18+0x8000*g: skipped (die GPC count unknown)");
         println!("  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)");
     } else {
+        let gr_desc = if rep.gr_unit_stride == GR_GPC_UNIT_STRIDE {
+            "dense active-GPC unit index per nvdriver"
+        } else {
+            "physical-slot stride for Hopper GH100"
+        };
         println!(
-            "  GR_GPC_WINDOW 0x00502608+0x8000*g (dense active-GPC unit index per nvdriver; UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; +0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):"
+            "  GR_GPC_WINDOW 0x00502608+0x{:04x}*g ({gr_desc}; UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; +0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):",
+            rep.gr_unit_stride
         );
         for u in &rep.gr_units {
             let unit = if let (Some(t), Some(w4)) = (u.tpc_count, u.word4) {
@@ -13389,6 +13419,18 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                 "{}: Hopper GH100 (H100/H200) has no supported unlock transaction path - read-only scan of the shared 0x823xxx FEAT/fuse surface",
                 red("FAMILY NOTE")
             );
+            let fcp = rd(0x0082_00F8);
+            let pl0_we = (fcp >> 4) & 1;
+            println!(
+                "  FUSEROWS PRECHECK: FUSECTRL_PLM 0x008200f8={} bit4={} -> {}",
+                hx32(fcp),
+                pl0_we,
+                if pl0_we == 0 {
+                    "host FUSEADDR writes CLOSED (PLM-gated): row dump cannot latch (GB20x-style)"
+                } else {
+                    "host FUSEADDR writes OPEN"
+                }
+            );
         }
         let can_msg = match (canary_state(&rd), unlocked) {
             ("intact", true) => "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff",
@@ -13477,9 +13519,18 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             fuse_pdi = Some(((hi as u64) << 32) | lo as u64);
         }
         if fam_name == "hopper" && fuserows.is_some() {
+            let fcp = rd(0x0082_00F8);
+            let pl0_we = (fcp >> 4) & 1;
             println!(
-                "{}: Hopper GH100 is read-only here - no unlock transaction path; --fuserows performs no write",
-                red("fuserows REFUSED")
+                "{}: Hopper GH100 is read-only here - no unlock transaction path; --fuserows performs no write; FUSECTRL_PLM {} bit4={} ({})",
+                red("fuserows REFUSED"),
+                hx32(fcp),
+                pl0_we,
+                if pl0_we != 0 {
+                    "host-write open"
+                } else {
+                    "PL0-write CLOSED: FUSEADDR writes are PLM-gated, row dump blocked"
+                }
             );
             rc = 1;
         } else if let Some(range) = fuserows {
@@ -18347,6 +18398,70 @@ mod tests {
         ) && n.contains("unit0->GPC1")
             && n.contains("unit4->GPC5")));
         print_topology_diag(&rd, "turing");
+    }
+
+    #[test]
+    fn topology_hopper_gh100_uses_10000_physical_slot_stride() {
+        // H200 2026-12-28: Hopper GR_GPC_WINDOW windows are physical-slot
+        // indexed with 0x10000 stride (dense 0x8000 reads garbage on odd
+        // units). Active TPCs sum 66/72 = H200 132 SM.
+        let boot0 = 0x1800_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x180c_0008),
+            (PTOP_SCAL_NUM_GPCS, 8),
+            (PTOP_SCAL_TPC_GPC, 9),
+            (AMPADA_STATUS_OPT_GPC, 0),
+            (RING_ENUM_GPC, 8),
+            (RING_ENUM_FBP, 12),
+            (RING_ENUM_LTC, 24),
+            (RING_ENUM_SYS, 0x0010_0401),
+            (RING_START_RESULTS, 1),
+        ];
+        let active_per_gpc = [9u32, 8, 8, 8, 8, 9, 8, 8];
+        for (g, &active) in active_per_gpc.iter().enumerate() {
+            let g = g as u32;
+            regs.push((TPC_STATUS_BASE + 4 * g, if active == 9 { 0 } else { 1 }));
+            regs.push((
+                GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE_HOPPER * g,
+                0x0004_0000 | active,
+            ));
+            regs.push((
+                GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE_HOPPER * g,
+                0x0000_0220,
+            ));
+            regs.push((GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE_HOPPER * g, g));
+        }
+        // Garbage at the aliased dense odd-slot stride must not be read.
+        for g in [1u32, 3, 5, 7] {
+            regs.push((GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE * g, 0xbadf_5040));
+        }
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "hopper");
+        assert_eq!(rep.gr_unit_stride, GR_GPC_UNIT_STRIDE_HOPPER);
+        assert_eq!(rep.gr_units.len(), 8);
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.unit).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.gpc).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.tpc_count.unwrap()).collect::<Vec<_>>(),
+            active_per_gpc.to_vec()
+        );
+        assert_eq!(rep.gr_tpc_sum, Some(66));
+        assert_eq!(rep.status_active_tpcs, Some(66));
+        assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
+        assert!(!rep.notes.iter().any(|n| n.contains("dense over active GPCs")));
+        print_topology_diag(&rd, "hopper");
     }
 
     #[test]

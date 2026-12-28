@@ -448,6 +448,50 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual(rep["gr_rop_partitions"], 12)
         self.assertEqual(rep["gr_fbio_slots"], 24)
 
+    def test_hopper_gh100_uses_10000_physical_slot_stride(self):
+        # H200 2026-12-28: Hopper GR_GPC_WINDOW windows are physical-slot
+        # indexed with 0x10000 stride (dense 0x8000 reads garbage on odd
+        # units). Active TPCs sum 66/72 = H200 132 SM.
+        mod = self.mod
+        boot0 = 0x1800_00A1
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x180C_0008,
+            mod.PTOP_SCAL_NUM_GPCS: 8,
+            mod.PTOP_SCAL_TPC_GPC: 9,
+            mod.AMPADA_STATUS_OPT_GPC: 0,
+            mod.RING_ENUM_GPC: 8,
+            mod.RING_ENUM_FBP: 12,
+            mod.RING_ENUM_LTC: 24,
+            mod.RING_ENUM_SYS: 0x0010_0401,
+            mod.RING_START_RESULTS: 1,
+        }
+        active_per_gpc = [9, 8, 8, 8, 8, 9, 8, 8]
+        for g, active in enumerate(active_per_gpc):
+            regs[mod.TPC_STATUS_BASE + 4 * g] = 0 if active == 9 else 1
+            addr = mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE_HOPPER * g
+            regs[addr] = 0x0004_0000 | active
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE_HOPPER * g] = 0x0000_0220
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE_HOPPER * g] = g
+        # Garbage at the aliased dense odd-slot stride must not be read.
+        for g in (1, 3, 5, 7):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * g] = 0xBADF_5040
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "hopper")
+        self.assertEqual(rep["gr_unit_stride"], 0x0001_0000)
+        self.assertEqual(len(rep["gr_units"]), 8)
+        self.assertEqual([u["unit"] for u in rep["gr_units"]], list(range(8)))
+        self.assertEqual([u["gpc"] for u in rep["gr_units"]], list(range(8)))
+        self.assertEqual([u["tpc_count"] for u in rep["gr_units"]], active_per_gpc)
+        self.assertEqual(rep["gr_tpc_sum"], 66)
+        self.assertEqual(rep["status_active_tpcs"], 66)
+        self.assertEqual(rep["warnings"], [])
+        self.assertFalse(any("dense over active GPCs" in n for n in rep["notes"]))
+        out = capture_print(mod.print_topology, bar, boot0, "hopper")
+        self.assertIn("GR_GPC_WINDOW 0x00502608+0x10000*g (physical-slot stride for Hopper GH100", out)
+        self.assertIn("GR_UNIT_TPC sum=66 (readable 8/8 GPCs)  STATUS_OPT_TPC_GPC active=66/72 (MATCH)", out)
+        self.assertNotIn("TOPO WARN:", out)
+
     def test_default_report_prints_topology_block(self):
         mod = self.mod
         boot0 = 0x1620_00A1

@@ -98,7 +98,9 @@ class DiagUnlockPromBitTests(unittest.TestCase):
         self.assertIn("FAMILY NOTE: Hopper GH100", text)
         self.assertIn("ampere/ada/hopper one-shot GPC/TPC check", text)
         self.assertIn("tpc (per-GPC floorsweep", text)
-        self.assertIn("gr_plan (PGRAPH planning plane per active GPC, Hopper dense", text)
+        self.assertIn("gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; legacy Ampere layout", text)
+        self.assertIn("Hopper GH100 uses this 0x10000 physical-slot stride", text)
+        self.assertIn("FUSEROWS PRECHECK: FUSECTRL_PLM 0x008200f8=0x00000000 bit4=0", text)
         self.assertNotIn("reapply available", text)
 
     def test_blackwell_report_includes_aux_rows_and_tpc_ctrl_parity(self):
