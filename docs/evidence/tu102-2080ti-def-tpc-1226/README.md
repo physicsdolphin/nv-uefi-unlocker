@@ -27,7 +27,7 @@ total: 34/36 TPC active = 68/72 SM (TU102: 6 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
 
 - `[DEF]` 表示 `OPT_TPC_DEFECTIVE | DISABLE_CP` 保护位存在；`all-off` 的 `safe = opt_dis & (defective | disable_cp)` 会保留这些位，所以本卡 `tpc_unlock = all-off` **不能**从 34/36 提到 36/36（68→72 SM 不可行）。
 - 这与公开样本趋势不矛盾：公开 6 份 2080 Ti dump 中“至少有一个非缺陷禁用 TPC”是概率/样本观察，不是每张 2080 Ti 都保证可回收；本卡两个缺口均为 DEF，属个例，再次说明必须逐卡 `ssdiag` 读回 OFF/DEF。
-- `[DEF]` 是真实缺陷，不能用 `all-off-def` 强开作为可用 SM（既有 T10 证据：开 DEF 后 CUDA 首核 `CUDA_ERROR_ILLEGAL_ADDRESS`）。
+- `[DEF]` 通常代表真实缺陷，不能用 `all-off-def` 强开作为常规可用 SM（既有 T10 证据：开 DEF 后 CUDA 首核 `CUDA_ERROR_ILLEGAL_ADDRESS`）。**2026-12-27 补充个案**：D#358 评论 20808230 的 2 张 2080 Ti 中，1 个 DEF（GPU0 `GPC0.TPC3`）强开后 72 SM 测试通过，另 1 个 DEF（GPU1 `GPC4.TPC1`）压测约 37 s 报 Xid 13/43——极少数 DEF 可能可用但概率很小（出厂批量判定通常可靠），详见 [d358-1e07-2080ti-alloffdef-1227](../d358-1e07-2080ti-alloffdef-1227/README.md)；不改变“逐卡读回、`all-off` 为默认、`all-off-def` 仅诊断”的结论。
 
 ## 文件
 
