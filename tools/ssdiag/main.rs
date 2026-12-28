@@ -11818,6 +11818,7 @@ fn select_ovr_plans(
 }
 
 /// Single-target compatibility wrapper (existing tests/tooling).
+#[cfg(test)]
 fn select_ovr_plan(
     regs: &[GpcOvrRegs],
     requested: Option<usize>,
