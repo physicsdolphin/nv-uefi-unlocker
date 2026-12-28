@@ -261,6 +261,30 @@ class OvrRaceTests(unittest.TestCase):
         self.assertIn("restored", msg)
         self.assertEqual(bar.rd(ovr_addr), 0)
 
+    def test_sync_desc_single_and_pair(self):
+        mod = self.mod
+        single = mod._OvrTimeline(
+            0.0, mod.OVR_WPR_ALLOW_WRITE, 0x0800_0880, None, 0)
+        self.assertEqual(single.sync_desc(), "sync(0x1fa818)=0x08000880")
+        pair = mod._OvrTimeline(
+            0.0, mod.OVR_WPR_ALLOW_READ, 0x0800_0880,
+            (mod.OVR_WPR_ALLOW_WRITE, 0x0800_0880), 0)
+        self.assertEqual(
+            pair.sync_desc(),
+            "READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880")
+
+    def test_select_matches_device_id_substring_and_vendor_device(self):
+        mod = self.mod
+        match = mod.select_matches_device_id
+        self.assertTrue(match("2704", "0x2704"))
+        self.assertTrue(match("10de:2704", "0x2704"))
+        self.assertTrue(match("10DE:2704", "0x2704"))
+        self.assertFalse(match("2705", "0x2704"))
+        self.assertFalse(match("10de:2705", "0x2704"))
+        self.assertFalse(match("", "0x2704"))
+        self.assertFalse(match("10de:", "0x2704"))
+        self.assertFalse(match("10de:27040", "0x2704"))
+
     def test_wpr_markers_match_ada_and_windows_turing_observations(self):
         mod = self.mod
         target = 0x0800_0800

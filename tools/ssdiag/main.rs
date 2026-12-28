@@ -1,22 +1,29 @@
-//! ssdiag v0.9.3 (2026-12-28): timed OVR race mode for Ada AD10x TPC
+//! ssdiag v0.9.4 (2026-12-28): timed OVR race mode for Ada AD10x TPC
 //! RECONF unlock (issue #237) plus timing-safe raw helpers. `--ovr-race`
 //! performs the 3-phase GPC_OVR sandwich around a driver probe: Phase 1 arms
 //! OVR=RECONF&~OVR (read-back + STATUS verified) so OBJGRMGR/OBJGR caches the
-//! expanded topology; Phase 2 drops OVR=0 so signed SEC2 AHESASC sees stock
-//! topology; Phase 3 restores OVR=target before OBJGR loads FECS/GPCCS.
+//! expanded TPC topology; Phase 2 drops OVR=0 so signed SEC2 AHESASC sees
+//! stock topology; Phase 3 restores OVR=target before OBJGR loads FECS/GPCCS.
 //! Multiple targets: repeatable --gpc N or --all-rec selects every plain
 //! stock RECONF-cut GPC and sandwiches all of them in the same three phases.
-//! Blind mode uses --drop-ms/--restore-ms (or --hold-ms) from trigger spawn;
-//! `--sync-wpr` polls WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE
-//! (0x1fa818) for the T_gsp marker 0x08000800 and requires BOTH to match
-//! (Ada's pre-T_gsp READ=0x08000e00/WRITE=0x08000800 transient is rejected),
-//! then WPR1 lock (bit 0x80) and uses T_gsp+335ms / lock+1ms defaults. The
-//! WPR1 mirror reads WPR1_ADDR_LO 0x1fa81c (not WPR2_ADDR_LO 0x1fa824).
-//! Requires loader-opened RECONFIG_PLM (0x8200d8); only Ada is
-//! accepted, GPC auto-selection rejects non-plain/tail slots (AD103 0x8207a0
-//! reads 0x10301), writes are read-back verified and every phase re-checks
-//! PMC_BOOT_0. Windows trigger defaults to `pnputil /restart-device <id>`
-//! (optionally overridden by --trigger-cmd); the polling thread is raised to
+//! Blind mode uses --drop-ms/--restore-ms (or --hold-ms) from trigger spawn.
+//! Windows Legacy defaults: `--sync-wpr` anchors on WPR_ALLOW_WRITE
+//! (0x1fa818), whose 0x08000800 -> 0x08000880 transition is ~111.7 ms before
+//! WPR1 lock (READ goes 0x0e00 -> 0x0e80 and never hits 0x08000800 in
+//! Legacy); default drop is T_gsp+90ms (lock+1ms restore), leaving ~21ms
+//! before lock. Explicit `--sync-offset 0x1fa814` selects the GSP-RM
+//! READ+WRITE pair, requires BOTH registers to match the T_gsp marker
+//! (rejecting Ada's early READ=0x08000e00/WRITE=0x08000800 transient) and
+//! keeps the T_gsp+335ms default. The WPR1 mirror reads WPR1_ADDR_LO
+//! 0x1fa81c (not WPR2_ADDR_LO 0x1fa824). Requires loader-opened RECONFIG_PLM
+//! (0x8200d8); only Ada is accepted, GPC auto-selection rejects
+//! non-plain/tail slots (AD103 0x8207a0 reads 0x10301), writes are
+//! read-back verified and every phase re-checks PMC_BOOT_0. The default
+//! Windows trigger is `pnputil /enable-device <id>` and requires the card
+//! pre-disabled at stock OVR=0 (`pnputil /disable-device`); a live driver is
+//! refused before Phase 1 because restarting it after arming OVR froze
+//! Windows on AD103 (#237). `--trigger-cmd` overrides the trigger command but
+//! does not bypass the pre-disabled check; the polling thread is raised to
 //! HIGH_PRIORITY_CLASS + TIME_CRITICAL. `--raw-io` skips the full diagnostic
 //! dump for explicit raw writes/reads with per-write read-back; `--raw-watch`
 //! is the read-only timestamped register-change probe.
@@ -4141,6 +4148,29 @@ fn safeboot_disarm() -> i32 {
 
 
 // ---------------------------------------------------------------- BAR0 discovery
+
+/// --select matcher: substring of the Win32 PnP DeviceID (e.g. "2704" or
+/// "VEN_10DE&DEV_2704") or the common vendor:device shorthand "10de:2704"
+/// (Windows IDs spell that as VEN_10DE&DEV_2704, so a raw colon substring
+/// never matches).
+fn gpu_id_matches_select(id: &str, select: &str) -> bool {
+    let idu = id.to_ascii_uppercase();
+    let sel = select.trim().to_ascii_uppercase();
+    if sel.is_empty() {
+        return false;
+    }
+    if idu.contains(&sel) {
+        return true;
+    }
+    let Some((ven, dev)) = sel.split_once(':') else {
+        return false;
+    };
+    let hex4 = |t: &str| t.len() == 4 && t.bytes().all(|b| b.is_ascii_hexdigit());
+    if !(hex4(ven) && hex4(dev)) {
+        return false;
+    }
+    idu.contains(&format!("VEN_{ven}")) && idu.contains(&format!("&DEV_{dev}"))
+}
 
 /// One NVIDIA PCI function and its MMIO ranges this boot.
 struct Gpu {
@@ -11595,6 +11625,12 @@ const OVR_RECONFIG_PLM: u32 = 0x0082_00D8;
 const OVR_WPR_ALLOW_READ: u32 = 0x001F_A814;
 const OVR_WPR_ALLOW_WRITE: u32 = 0x001F_A818;
 const OVR_WPR1_LO: u32 = 0x001F_A81C; // WPR1_ADDR_LO (WPR2_ADDR_LO is 0x1fa824)
+// Windows Legacy (backaround AD103, #237): WRITE hits 0x08000800 and locks
+// 111.675 ms later; READ goes 0x08000e00 -> 0x08000e80 and never hits
+// 0x08000800, so Legacy defaults to the WRITE anchor with a 90 ms drop
+// (~21 ms before lock). The GSP-RM READ+WRITE pair keeps the 335 ms default.
+const OVR_DEFAULT_SYNC_DROP_MS_WRITE: u64 = 90;
+const OVR_DEFAULT_SYNC_DROP_MS_GSPRM: u64 = 335;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GpcOvrRegs {
@@ -11835,18 +11871,31 @@ fn select_ovr_plan(
         .ok_or_else(|| "no OVR plan selected".to_string())
 }
 
+fn default_ovr_sync_offset() -> u32 {
+    OVR_WPR_ALLOW_WRITE
+}
+
+fn default_ovr_sync_drop_ms(sync_offset: u32) -> u64 {
+    if sync_offset == OVR_WPR_ALLOW_WRITE {
+        OVR_DEFAULT_SYNC_DROP_MS_WRITE
+    } else {
+        OVR_DEFAULT_SYNC_DROP_MS_GSPRM
+    }
+}
+
 fn resolve_ovr_race_timing(
     sync_wpr: bool,
     drop_ms: Option<u64>,
     restore_ms: Option<u64>,
     hold_ms: Option<u64>,
+    default_drop_ms: u64,
 ) -> Result<OvrRaceTiming, &'static str> {
     if sync_wpr {
         if hold_ms.is_some() {
             return Err("--hold-ms is blind-mode only; with --sync-wpr use --restore-ms (delay after WPR1 lock)");
         }
         Ok(OvrRaceTiming::Sync {
-            drop_after_tgsp_ms: drop_ms.unwrap_or(335),
+            drop_after_tgsp_ms: drop_ms.unwrap_or(default_drop_ms),
             restore_after_lock_ms: restore_ms.unwrap_or(1),
         })
     } else {
@@ -11889,6 +11938,7 @@ fn validate_ovr_race_flags(
     drop_ms: Option<u64>,
     restore_ms: Option<u64>,
     hold_ms: Option<u64>,
+    default_drop_ms: u64,
 ) -> Result<Option<OvrRaceTiming>, &'static str> {
     if !ovr_race {
         if tuning_given {
@@ -11899,7 +11949,7 @@ fn validate_ovr_race_flags(
     if has_conflict {
         return Err("--ovr-race is a standalone timed write mode: only --select, --timing, --gpc/--all-rec/--ovr-mask, timing flags and --trigger-cmd may accompany it");
     }
-    resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms).map(Some)
+    resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms, default_drop_ms).map(Some)
 }
 
 fn parse_dec_or_hex_u64(s: &str) -> Option<u64> {
@@ -12450,7 +12500,7 @@ USAGE:
          [--safeboot-arm|--safeboot-disarm]
   ssdiag --raw-io [--read-offset A] [--target-offset A --value V ...] [--select <substr>]
   ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N ... | --all-rec] [--select <substr>]
-  ssdiag --ovr-race --sync-wpr [--drop-ms 335] [--restore-ms 1] [--gpc N ... | --all-rec] [--select <substr>]
+  ssdiag --ovr-race --sync-wpr [--drop-ms 90] [--restore-ms 1] [--gpc N ... | --all-rec] [--select <substr>]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
   ssdiag --cmp40hx-gen3 [--select <substr>]
 
@@ -12510,16 +12560,23 @@ OPTIONS:
                    signed SEC2 AHESASC sees stock topology; Phase 3 restores OVR=target before
                    OBJGR loads FECS/GPCCS. Requires the loader to have left RECONFIG_PLM
                    (0x8200d8) OPEN. Writes are read-back verified; PMC_BOOT_0/STATUS checked
-                   at every phase. Blind mode: --drop-ms D --restore-ms R (both absolute delays
-                   from trigger spawn) or --hold-ms H. Automatic timing: --sync-wpr polls
-                   WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE (0x1fa818, default offset)
-                   for the T_gsp marker 0x08000800 (also accepts the observed WPR2-nibble
-                   variant 0x08000f00; the pre-T_gsp 0x08000e00 transient is rejected), drops
-                   OVR at T_gsp+--drop-ms (default 335ms; both READ and WRITE must match for T_gsp), then restores at WPR1 lock (sync
-                   bits still set + lock bit 0x80; 0x08000880 or 0x08000f80) +--restore-ms
-                   (default 1ms). Multiple plain [REC] GPCs are sandwiched together with
-                   repeatable --gpc N or --all-rec (e.g. AD102 GPC1+GPC2). Standalone (only
-                   --select/--timing tuning flags); raises process/thread priority for the race
+                   at every phase. Windows workflow: disable the live card at stock OVR=0 first
+                   (pnputil /disable-device "<instance>"; BAR0 stays mapped while disabled);
+                   touching OVR while the driver is live causes a TPC-topology mismatch freeze
+                   (AD103 #237), so the tool refuses unless the card is disabled. The default
+                   trigger is pnputil /enable-device <instance>; --trigger-cmd overrides it but
+                   does not bypass the disabled check. Blind mode: --drop-ms D --restore-ms R
+                   (both absolute from trigger spawn) or --hold-ms H. Automatic timing:
+                   --sync-wpr on Windows defaults to WPR_ALLOW_WRITE (0x1fa818), whose
+                   0x08000800 -> 0x08000880 transition is ~111.7ms before WPR1 lock in Legacy
+                   mode (READ goes 0x0e00 -> 0x0e80 and never hits 0x08000800); drops OVR at
+                   T_gsp+--drop-ms (default 90ms with this anchor) and restores at WPR1 lock
+                   (lock bit 0x80) +--restore-ms (default 1ms). Explicit --sync-offset
+                   0x1fa814 selects the GSP-RM READ+WRITE pair (both must match 0x08000800,
+                   rejecting the READ=0x0e00 transient) with a 335ms drop default. Multiple
+                   plain [REC] GPCs are sandwiched together with repeatable --gpc N or
+                   --all-rec (e.g. AD102 GPC1+GPC2). Standalone (only --select/--timing tuning
+                   flags); raises process/thread priority for the race
   --gpc <N>        with --ovr-race: target GPC index 0..=11; repeatable to sandwich several
                    explicit GPCs. Default auto-picks the single GPC whose stock RECONF cut
                    matches STATUS=OPT|(RECONF&~OVR)|CTRL
@@ -12529,22 +12586,26 @@ OPTIONS:
   --ovr-mask <hex> with --ovr-race: TPC bits to toggle (subset of each target GPC's RECONF);
                    default = that GPC's RECONF
   --drop-ms <ms>   with --ovr-race: blind = delay from trigger spawn to OVR=0 write;
-                   --sync-wpr = delay after T_gsp (default 335ms in sync mode)
+                   --sync-wpr = delay after T_gsp (default 90ms with the default Windows
+                   Legacy WPR_ALLOW_WRITE anchor; 335ms with --sync-offset 0x1fa814 / GSP-RM)
   --restore-ms <ms> with --ovr-race: blind = absolute delay from trigger spawn to OVR=target
                    restore (must be > --drop-ms); --sync-wpr = delay after WPR1 lock (default 1ms)
   --hold-ms <ms>   blind only: hold OVR=0 for <ms> after the drop (restore at D+H)
-  --sync-wpr       use WPR_ALLOW_READ/WRITE transitions as automatic probe timing anchors
-                   (polls 0x1fa814 and 0x1fa818 when --sync-offset is the default) instead
-                   of blind fixed delays
-  --sync-offset <hex> default 0x1fa814 (WPR_ALLOW_READ); the adjacent 0x1fa818
-                   (WPR_ALLOW_WRITE) is also polled at the default offset
+  --sync-wpr       use WPR_ALLOW_WRITE transitions as the automatic probe timing anchor by
+                   default (Windows Legacy: 0x08000800 -> 0x08000880), or the READ+WRITE pair
+                   with --sync-offset 0x1fa814 (both must match; GSP-RM), instead of blind
+                   fixed delays
+  --sync-offset <hex> default 0x1fa818 (WPR_ALLOW_WRITE, Windows Legacy clean anchor);
+                   passing 0x1fa814 (WPR_ALLOW_READ) also polls the adjacent 0x1fa818 and
+                   requires BOTH registers to match the T_gsp marker (GSP-RM pair)
   --sync-value <hex>  default 0x08000800 (T_gsp marker; also matches observed WPR2-nibble
                    variant 0x08000f00 at the default; custom values are exact)
   --sync-lock-mask <hex> default 0x80 (WPR1 lock bit added on top of --sync-value bits:
                    0x08000880 or 0x08000f80 observed, 0x08000080/0x08000e00 rejected)
   --sync-timeout-ms <ms> default 15000 (T_gsp/lock timeout from trigger spawn)
-  --trigger-cmd <cmd> override the default Windows pnputil /restart-device <instance>
-                   trigger with a cmd.exe /C command (e.g. a batch file)
+  --trigger-cmd <cmd> override the default Windows pnputil /enable-device <instance>
+                   trigger with a cmd.exe /C command (e.g. a batch file); the card must
+                   still be pre-disabled at stock OVR=0 (the disabled check is not bypassed)
   --bar1-scan      READ-ONLY: measure the real usable BAR1 - config control 0xBC0 (hardware
                    aperture) vs the 0xff-saturation boundary of the decoded region (16 dwords
                    read at 15 offsets from 256 MiB to 31 GiB through mapped BAR1 windows).
@@ -12578,7 +12639,8 @@ OPTIONS:
   --fuse-json <p>  write one JSON object per selected card (schema nvuu-ssdiag-fuse/1: die,
                    device id, PDI, row hash, rows, optional window sweep). Multi-GPU runs insert
                    -gpuN before the extension. Raw rows may be device-unique
-  --select <s>     only cards whose DeviceID contains <s> (multi-GPU)
+  --select <s>     only cards whose DeviceID contains <s> (multi-GPU); also accepts
+                   vendor:device shorthand such as 10de:2704
   --safeboot-arm   stage the probe driver for Safe Mode: hash-checked copy to %ProgramData%,
                    persistent service, and SafeBoot Minimal+Network whitelist entries (elevated,
                    NORMAL mode; includes a start/stop proof round). Undo: --safeboot-disarm
@@ -12769,6 +12831,8 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         eprintln!("--all-rec and --gpc are mutually exclusive");
         return 2;
     }
+    let ovr_sync_offset_eff = ovr_sync_offset.unwrap_or_else(default_ovr_sync_offset);
+    let ovr_default_drop_ms = default_ovr_sync_drop_ms(ovr_sync_offset_eff);
     let ovr_timing = match validate_ovr_race_flags(
         ovr_race,
         ovr_tuning_given,
@@ -12777,6 +12841,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         ovr_drop_ms,
         ovr_restore_ms,
         ovr_hold_ms,
+        ovr_default_drop_ms,
     ) {
         Ok(t) => t,
         Err(msg) => {
@@ -12833,7 +12898,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         if !gpus.is_empty() {
             let mut dropped: Vec<String> = Vec::new();
             gpus.retain(|g| {
-                let keep = g.id.to_uppercase().contains(&sel.to_uppercase());
+                let keep = gpu_id_matches_select(&g.id, sel);
                 if !keep {
                     dropped.push(g.id.clone());
                 }
@@ -12863,7 +12928,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             gpc: ovr_gpc,
             all_rec: ovr_all_rec,
             mask: ovr_mask,
-            sync_offset: ovr_sync_offset.unwrap_or(OVR_WPR_ALLOW_READ),
+            sync_offset: ovr_sync_offset_eff,
             sync_value: ovr_sync_value.unwrap_or(0x0800_0800),
             sync_lock_mask: ovr_sync_lock_mask.unwrap_or(0x80),
             sync_timeout_ms: ovr_sync_timeout_ms.unwrap_or(15000),
@@ -14439,6 +14504,12 @@ fn raise_race_priority() -> String {
     }
 }
 
+const CM_PROB_DISABLED: u32 = 0x16;
+
+fn pnp_problem_is_disabled(problem: u32) -> bool {
+    problem == CM_PROB_DISABLED
+}
+
 fn pnp_devnode_status_by_id(id: &str) -> Option<(u32, u32)> {
     let mut idw = wide(id);
     let mut devinst = 0u32;
@@ -14502,6 +14573,19 @@ impl OvrTimeline {
     fn note(&mut self, at: std::time::Instant, msg: String) {
         let rel = self.rel(at);
         self.events.push(format!("{rel} {msg}"));
+    }
+
+    /// Human-readable polled sync state: pair mode names READ/WRITE, and
+    /// single/custom mode prints `sync(...)` instead of mislabelling the
+    /// offset as WPR_ALLOW_READ with a debug `WRITE=None`.
+    fn sync_status_desc(&self) -> String {
+        match (self.sync2_offset, self.last_sync2) {
+            (Some(off2), Some(v2)) => format!(
+                "READ({:#x})={:#010x} WRITE({off2:#x})={v2:#010x}",
+                self.sync_offset, self.last_sync
+            ),
+            _ => format!("sync({:#x})={:#010x}", self.sync_offset, self.last_sync),
+        }
     }
 
     fn poll(&mut self, rd: &dyn Fn(u32) -> u32, now: std::time::Instant) {
@@ -14771,8 +14855,8 @@ fn spawn_ovr_trigger(
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
         let pnputil = root.join("System32").join("pnputil.exe");
         cmd = Command::new(&pnputil);
-        cmd.args(["/restart-device", instance]);
-        desc = format!("pnputil /restart-device {instance}");
+        cmd.args(["/enable-device", instance]);
+        desc = format!("pnputil /enable-device {instance}");
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -14904,6 +14988,34 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         );
     }
 
+    // The default trigger is enable-device, not restart-device: Phase 1
+    // writes GPC_OVR before the trigger, and touching OVR while the driver is
+    // live caused an immediate TPC-topology mismatch freeze (AD103 #237).
+    // Require a pre-disabled card (disable at stock OVR=0 keeps BAR0 mapped;
+    // enable-device then lets the probe run with OVR armed). This check is not
+    // bypassed by --trigger-cmd because Phase 1 still writes before the trigger.
+    match pnp_devnode_status_by_id(&g.id) {
+        Some((status, problem)) if pnp_problem_is_disabled(problem) => {
+            println!(
+                "  device PnP before trigger: disabled (status={status:#010x} problem={problem}) - default trigger is pnputil /enable-device"
+            );
+        }
+        Some((status, problem)) => {
+            eprintln!(
+                "ovr-race REFUSED: {} is not disabled (status={status:#010x} problem={problem}). Phase 1 writes GPC_OVR before the trigger; touching OVR while the driver is live caused an immediate TPC-topology mismatch freeze (AD103 #237). Disable the card at stock OVR=0 first:\n  pnputil /disable-device \"{}\"\nthen rerun (BAR0 stays mapped while disabled; default trigger is pnputil /enable-device). --trigger-cmd does not bypass this check.",
+                g.id, g.id
+            );
+            return 2;
+        }
+        None => {
+            eprintln!(
+                "ovr-race REFUSED: cannot read PnP state for {} - refusing to arm OVR without confirming the card is disabled (run as Administrator / check PnP)",
+                g.id
+            );
+            return 2;
+        }
+    }
+
     // Phase 1: arm OVR=target before the driver probe so OBJGRMGR/OBJGR
     // caches the expanded topology. All selected GPCs are armed and read back
     // before the trigger starts.
@@ -14947,7 +15059,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             drop_after_tgsp_ms,
             restore_after_lock_ms,
         } => format!(
-            "WPR-SYNC T_gsp+{drop_after_tgsp_ms}ms -> drop, WPR1-lock+{restore_after_lock_ms}ms -> restore (offset {:#x}, value {:#x}, lock_mask {:#x}, timeout {}ms)",
+            "WPR-SYNC T_gsp+{drop_after_tgsp_ms}ms -> drop, WPR1-lock+{restore_after_lock_ms}ms -> restore (offset {:#x}, value {:#010x}, lock_mask {:#x}, timeout {}ms)",
             cfg.sync_offset, cfg.sync_value, cfg.sync_lock_mask, cfg.sync_timeout_ms
         ),
     };
@@ -14964,7 +15076,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         cfg.trigger_cmd
             .as_deref()
             .map(|c| format!("cmd /C {c}"))
-            .unwrap_or_else(|| format!("pnputil /restart-device {}", g.id))
+            .unwrap_or_else(|| format!("pnputil /enable-device {}", g.id))
     );
     let _ = std::io::stdout().flush();
 
@@ -15015,8 +15127,8 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                 tl.note(
                     now,
                     format!(
-                        "PHASE 2 WARN: WPR1 lock bits already set at blind drop time (sync_read={:#010x}); still firing",
-                        tl.last_sync
+                        "PHASE 2 WARN: WPR1 lock bits already set at blind drop time ({}); still firing",
+                        tl.sync_status_desc()
                     ),
                 );
             }
@@ -15071,16 +15183,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             let gsp_at =
                 tl.wait_for_tgsp(&rd, timeout_at, cfg.sync_value, sync_start, sync2_start);
             if let Some(gsp_at) = gsp_at {
-                let note = match sync2 {
-                    Some((off2, _)) => format!(
-                        "T_gsp DETECTED: WPR_ALLOW_READ({:#x})={:#010x} WRITE({off2:#x})={:#010x}",
-                        cfg.sync_offset, tl.last_sync, tl.last_sync2.unwrap_or(0)
-                    ),
-                    None => format!(
-                        "T_gsp DETECTED: sync({:#x})={:#010x}",
-                        cfg.sync_offset, tl.last_sync
-                    ),
-                };
+                let note = format!("T_gsp DETECTED: {}", tl.sync_status_desc());
                 tl.note(gsp_at, note);
                 let drop_at = gsp_at + std::time::Duration::from_millis(drop_after_tgsp_ms);
                 if drop_at >= timeout_at {
@@ -15093,8 +15196,8 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                     let now = std::time::Instant::now();
                     if tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
                         failure = Some(format!(
-                            "WPR1 lock observed before scheduled drop (read={:#010x} write={:?}) - timing too late, detection/restore not attempted",
-                            tl.last_sync, tl.last_sync2
+                            "WPR1 lock observed before scheduled drop ({}) - timing too late, detection/restore not attempted",
+                            tl.sync_status_desc()
                         ));
                     } else {
                         match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop) {
@@ -15127,13 +15230,11 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                         cfg.sync_lock_mask,
                     ) {
                         Some(lock_at) => {
+                            let sync_desc = tl.sync_status_desc();
                             tl.note(
                                 lock_at,
                                 format!(
-                                    "WPR1 LOCK DETECTED: WPR_ALLOW_READ({:#x})={:#010x} WRITE={:?} (drop->lock margin {:.3}ms)",
-                                    cfg.sync_offset,
-                                    tl.last_sync,
-                                    tl.last_sync2,
+                                    "WPR1 LOCK DETECTED: {sync_desc} (drop->lock margin {:.3}ms)",
                                     lock_at.saturating_duration_since(drop_at).as_secs_f64() * 1000.0
                                 ),
                             );
@@ -15166,16 +15267,19 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                         }
                         None => {
                             failure = Some(format!(
-                                "WPR1 lock not detected before --sync-timeout-ms {} (ALLOW_READ={:#010x})",
-                                cfg.sync_timeout_ms, tl.last_sync
+                                "WPR1 lock not detected before --sync-timeout-ms {} (last: {})",
+                                cfg.sync_timeout_ms,
+                                tl.sync_status_desc()
                             ));
                         }
                     }
                 }
             } else {
                 failure = Some(format!(
-                    "T_gsp marker WPR_ALLOW_READ({:#x})=={:#010x} not detected before --sync-timeout-ms {} (last={:#010x})",
-                    cfg.sync_offset, cfg.sync_value, cfg.sync_timeout_ms, tl.last_sync
+                    "T_gsp marker {:#010x} not detected before --sync-timeout-ms {} (last: {})",
+                    cfg.sync_value,
+                    cfg.sync_timeout_ms,
+                    tl.sync_status_desc()
                 ));
             }
         }
@@ -15257,6 +15361,8 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     if let Some((st, prob)) = pnp_devnode_status_by_id(&g.id) {
         let note = if prob == 43 {
             " (Code 43 = CM_PROB_FAILED_POST_START)"
+        } else if pnp_problem_is_disabled(prob) {
+            " (CM_PROB_DISABLED - device remains disabled; re-enable with pnputil /enable-device \"<instance>\")"
         } else if st & 0x0000_0400 != 0 {
             " (DN_HAS_PROBLEM)"
         } else {
@@ -18317,6 +18423,48 @@ mod tests {
     }
 
     #[test]
+    fn select_matcher_accepts_win_pnp_substrings_and_vendor_device() {
+        let id = r"PCI\VEN_10DE&DEV_2704&SUBSYS_89001043&REV_A1\4&d0bdf66&0&0009";
+        assert!(gpu_id_matches_select(id, "2704"));
+        assert!(gpu_id_matches_select(id, "10de:2704"));
+        assert!(gpu_id_matches_select(id, "10DE:2704"));
+        assert!(gpu_id_matches_select(id, r"VEN_10DE&DEV_2704"));
+        assert!(gpu_id_matches_select(id, "10de"));
+        assert!(!gpu_id_matches_select(id, "2705"));
+        assert!(!gpu_id_matches_select(id, "10de:2705"));
+        assert!(!gpu_id_matches_select(id, ""));
+        // Malformed colon selectors stay non-matching, not accidentally broad.
+        assert!(!gpu_id_matches_select(id, "10de:"));
+        assert!(!gpu_id_matches_select(id, "10de:27040"));
+    }
+
+    #[test]
+    fn pnp_disabled_problem_code_is_cm_prob_disabled() {
+        assert_eq!(CM_PROB_DISABLED, 0x16);
+        assert!(pnp_problem_is_disabled(CM_PROB_DISABLED));
+        assert!(!pnp_problem_is_disabled(0));
+        assert!(!pnp_problem_is_disabled(43));
+    }
+
+    #[test]
+    fn ovr_sync_status_desc_handles_single_and_pair_registers() {
+        let now = std::time::Instant::now();
+        let single = OvrTimeline::new(now, OVR_WPR_ALLOW_WRITE, 0x0800_0880, None, 0);
+        assert_eq!(single.sync_status_desc(), "sync(0x1fa818)=0x08000880");
+        let pair = OvrTimeline::new(
+            now,
+            OVR_WPR_ALLOW_READ,
+            0x0800_0880,
+            Some((OVR_WPR_ALLOW_WRITE, 0x0800_0880)),
+            0,
+        );
+        assert_eq!(
+            pair.sync_status_desc(),
+            "READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880"
+        );
+    }
+
+    #[test]
     fn ovr_wpr_markers_match_ada_and_windows_turing_observations() {
         // Ada Linux #237: pre-T_gsp 0x08000e00 -> T_gsp 0x08000800 ->
         // lock 0x08000880.
@@ -18371,61 +18519,88 @@ mod tests {
 
     #[test]
     fn ovr_timing_resolution_covers_blind_and_sync_modes() {
+        // Windows Legacy defaults to WPR_ALLOW_WRITE (0x1fa818) and its
+        // 90 ms drop; the GSP-RM READ pair keeps 335 ms.
+        assert_eq!(default_ovr_sync_offset(), OVR_WPR_ALLOW_WRITE);
+        assert_eq!(default_ovr_sync_drop_ms(OVR_WPR_ALLOW_WRITE), 90);
+        assert_eq!(default_ovr_sync_drop_ms(OVR_WPR_ALLOW_READ), 335);
         assert_eq!(
-            resolve_ovr_race_timing(true, None, None, None).unwrap(),
+            resolve_ovr_race_timing(true, None, None, None, 90).unwrap(),
+            OvrRaceTiming::Sync {
+                drop_after_tgsp_ms: 90,
+                restore_after_lock_ms: 1
+            }
+        );
+        assert_eq!(
+            resolve_ovr_race_timing(true, None, None, None, 335).unwrap(),
             OvrRaceTiming::Sync {
                 drop_after_tgsp_ms: 335,
                 restore_after_lock_ms: 1
             }
         );
         assert_eq!(
-            resolve_ovr_race_timing(true, Some(300), Some(2), None).unwrap(),
+            resolve_ovr_race_timing(true, Some(300), Some(2), None, 90).unwrap(),
             OvrRaceTiming::Sync {
                 drop_after_tgsp_ms: 300,
                 restore_after_lock_ms: 2
             }
         );
         assert_eq!(
-            resolve_ovr_race_timing(false, Some(1000), Some(1020), None).unwrap(),
+            resolve_ovr_race_timing(false, Some(1000), Some(1020), None, 90).unwrap(),
             OvrRaceTiming::Blind {
                 drop_ms: 1000,
                 restore_ms: 1020
             }
         );
         assert_eq!(
-            resolve_ovr_race_timing(false, Some(1000), None, Some(20)).unwrap(),
+            resolve_ovr_race_timing(false, Some(1000), None, Some(20), 90).unwrap(),
             OvrRaceTiming::Blind {
                 drop_ms: 1000,
                 restore_ms: 1020
             }
         );
-        assert!(resolve_ovr_race_timing(true, None, None, Some(5)).is_err());
-        assert!(resolve_ovr_race_timing(false, None, Some(20), None).is_err());
-        assert!(resolve_ovr_race_timing(false, Some(20), Some(20), None).is_err());
-        assert!(resolve_ovr_race_timing(false, Some(20), None, Some(0)).is_err());
-        assert!(resolve_ovr_race_timing(false, Some(20), Some(30), Some(10)).is_err());
+        assert!(resolve_ovr_race_timing(true, None, None, Some(5), 90).is_err());
+        assert!(resolve_ovr_race_timing(false, None, Some(20), None, 90).is_err());
+        assert!(resolve_ovr_race_timing(false, Some(20), Some(20), None, 90).is_err());
+        assert!(resolve_ovr_race_timing(false, Some(20), None, Some(0), 90).is_err());
+        assert!(resolve_ovr_race_timing(false, Some(20), Some(30), Some(10), 90).is_err());
     }
 
     #[test]
     fn ovr_race_flags_are_standalone_and_require_delays() {
         // Tuning flags without --ovr-race are refused.
-        assert!(validate_ovr_race_flags(false, true, false, false, None, None, None).is_err());
+        assert!(
+            validate_ovr_race_flags(false, true, false, false, None, None, None, 90).is_err()
+        );
         assert_eq!(
-            validate_ovr_race_flags(false, false, true, false, None, None, None).unwrap(),
+            validate_ovr_race_flags(false, false, true, false, None, None, None, 90).unwrap(),
             None
         );
         // Race cannot mix with other actions.
-        assert!(validate_ovr_race_flags(true, false, true, false, Some(10), Some(20), None).is_err());
+        assert!(
+            validate_ovr_race_flags(true, false, true, false, Some(10), Some(20), None, 90)
+                .is_err()
+        );
         assert_eq!(
-            validate_ovr_race_flags(true, false, false, true, None, None, None).unwrap(),
+            validate_ovr_race_flags(true, false, false, true, None, None, None, 90).unwrap(),
+            Some(OvrRaceTiming::Sync {
+                drop_after_tgsp_ms: 90,
+                restore_after_lock_ms: 1
+            })
+        );
+        assert_eq!(
+            validate_ovr_race_flags(true, false, false, true, None, None, None, 335).unwrap(),
             Some(OvrRaceTiming::Sync {
                 drop_after_tgsp_ms: 335,
                 restore_after_lock_ms: 1
             })
         );
-        assert!(validate_ovr_race_flags(true, false, false, false, None, None, None).is_err());
+        assert!(
+            validate_ovr_race_flags(true, false, false, false, None, None, None, 90).is_err()
+        );
         assert_eq!(
-            validate_ovr_race_flags(true, true, false, false, Some(10), Some(20), None).unwrap(),
+            validate_ovr_race_flags(true, true, false, false, Some(10), Some(20), None, 90)
+                .unwrap(),
             Some(OvrRaceTiming::Blind {
                 drop_ms: 10,
                 restore_ms: 20

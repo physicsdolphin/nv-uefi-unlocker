@@ -37,6 +37,15 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.4 parity (2026-12-28): Windows Legacy follow-up (Linux timing
+unchanged: default --sync-wpr still polls READ+WRITE with both required and
+T_gsp+335ms). Log lines for a custom single-register sync no longer label the
+offset as WPR_ALLOW_READ or print None; --select also accepts vendor:device
+shorthand such as 10de:2704 against the sysfs device id. On Windows Legacy
+ssdiag now defaults to WPR_ALLOW_WRITE (0x1fa818) with a 90ms drop and
+requires a pre-disabled card before arming OVR (disable-device -> enable-device;
+touching OVR while the driver is live froze Windows on AD103 #237).
+
 ssdiag 0.9.3 parity (2026-12-28): timed OVR race mode for Ada AD10x TPC
 RECONF unlock (issue #237): `--ovr-race` performs the 3-phase GPC_OVR
 sandwich around a driver probe (Phase 1 arm OVR=RECONF&~OVR for OBJGRMGR/
@@ -170,7 +179,9 @@ Usage:
   sudo python3 diag-unlock.py --bar1-scan                    # read-only BAR1 probe
   python3 diag-unlock.py --inventory          # unelevated hardware snapshot
   # Ada OVR sandwich (issue #237): doors open + OVR=0 at boot, BAR0 mapped
-  # while the probe is triggered separately; auto WPR timing defaults:
+  # while the probe is triggered separately; stop display-manager and unbind
+  # the card from pci-stub (or any driver) before invoking so the trigger can
+  # bind nvidia; auto WPR timing defaults (Linux GSP-RM READ+WRITE, 335ms):
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
        --trigger-cmd 'modprobe -C /dev/null nvidia'
   # multiple plain [REC] GPCs in one sandwich (e.g. AD102 GPC1+GPC2):
@@ -836,6 +847,27 @@ GA100_MIRROR_WORDS = [
     ("STAT_TPC_GPC0", 0x0082_0C38),
     ("SBFE", 0x0082_1108),
 ]
+
+
+def select_matches_device_id(selector, device_id):
+    """Match --select against a sysfs device id (e.g. 0x2704): substring or
+    vendor:device shorthand (10de:2704; find_gpus already restricts the
+    vendor to 0x10de, so only that vendor shorthand is accepted)."""
+    sel = selector.strip().upper()
+    dev = device_id.strip().upper()
+    if not sel:
+        return False
+    if sel in dev:
+        return True
+    if ':' not in sel:
+        return False
+    ven, d = sel.split(':', 1)
+    if ven != "10DE" or len(d) != 4 or any(c not in "0123456789ABCDEF" for c in d):
+        return False
+    try:
+        return int(dev, 16) == int(d, 16)
+    except ValueError:
+        return False
 
 
 def find_gpus():
@@ -6836,7 +6868,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.3"
+TOOL_VERSION = "0.9.4"
 
 
 def fuse_window_base(fam):
@@ -7177,6 +7209,13 @@ class _OvrTimeline:
     def note(self, now, msg):
         self.events.append(f"{self.rel(now)} {msg}")
 
+    def sync_desc(self):
+        if self.sync2_offset is not None:
+            v2 = self.last_sync2 if self.last_sync2 is not None else 0
+            return (f"READ({self.sync_offset:#x})={self.last_sync:#010x} "
+                    f"WRITE({self.sync2_offset:#x})={v2:#010x}")
+        return f"sync({self.sync_offset:#x})={self.last_sync:#010x}"
+
     def poll(self, bar, now):
         if now < self.next_poll:
             return
@@ -7502,7 +7541,7 @@ def _run_ovr_race(devs, cfg):
             tl.note(
                 now,
                 f"PHASE 2 WARN: WPR1 lock bits already set at blind drop time "
-                f"(sync_read={tl.last_sync:#010x}); still firing")
+                f"({tl.sync_desc()}); still firing")
         try:
             results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
             for plan, (rb, st) in zip(plans, results):
@@ -7532,20 +7571,10 @@ def _run_ovr_race(devs, cfg):
             bar, timeout_at, cfg["sync_value"], sync_start, sync2_start)
         if gsp_at is None:
             failure = (
-                f"T_gsp marker WPR_ALLOW_READ({cfg['sync_offset']:#x})=="
-                f"{cfg['sync_value']:#010x} not detected before --sync-timeout-ms "
-                f"{cfg['sync_timeout_ms']} (read={tl.last_sync:#010x} "
-                f"write={tl.last_sync2 if tl.last_sync2 is not None else 0:#010x})")
+                f"T_gsp marker {cfg['sync_value']:#010x} not detected before "
+                f"--sync-timeout-ms {cfg['sync_timeout_ms']} (last: {tl.sync_desc()})")
         else:
-            if sync2 is not None:
-                det = (
-                    f"T_gsp DETECTED: WPR_ALLOW_READ({cfg['sync_offset']:#x})="
-                    f"{tl.last_sync:#010x} WRITE({sync2[0]:#x})="
-                    f"{tl.last_sync2 if tl.last_sync2 is not None else 0:#010x}")
-            else:
-                det = (f"T_gsp DETECTED: sync({cfg['sync_offset']:#x})="
-                       f"{tl.last_sync:#010x}")
-            tl.note(gsp_at, det)
+            tl.note(gsp_at, f"T_gsp DETECTED: {tl.sync_desc()}")
             drop_at = gsp_at + timing["drop_after_tgsp_ms"] / 1000.0
             if drop_at >= timeout_at:
                 failure = (
@@ -7556,9 +7585,8 @@ def _run_ovr_race(devs, cfg):
                 now = time.perf_counter()
                 if tl.lock_seen(cfg["sync_value"], cfg["sync_lock_mask"]):
                     failure = (
-                        f"WPR1 lock observed before scheduled drop "
-                        f"(read={tl.last_sync:#010x} write={tl.last_sync2}) - timing too late, "
-                        "detection/restore not attempted")
+                        f"WPR1 lock observed before scheduled drop ({tl.sync_desc()}) - "
+                        "timing too late, detection/restore not attempted")
                 else:
                     try:
                         results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
@@ -7577,14 +7605,11 @@ def _run_ovr_race(devs, cfg):
                 if lock_at is None:
                     failure = (
                         f"WPR1 lock not detected before --sync-timeout-ms "
-                        f"{cfg['sync_timeout_ms']} (read={tl.last_sync:#010x} "
-                        f"write={tl.last_sync2 if tl.last_sync2 is not None else 0:#010x})")
+                        f"{cfg['sync_timeout_ms']} (last: {tl.sync_desc()})")
                 else:
                     tl.note(
                         lock_at,
-                        f"WPR1 LOCK DETECTED: WPR_ALLOW_READ({cfg['sync_offset']:#x})="
-                        f"{tl.last_sync:#010x} WRITE="
-                        f"{tl.last_sync2 if tl.last_sync2 is not None else 0:#010x} "
+                        f"WPR1 LOCK DETECTED: {tl.sync_desc()} "
                         f"(drop->lock margin {(lock_at - drop_at) * 1000.0:.3f}ms)")
                     restore_at = lock_at + timing["restore_after_lock_ms"] / 1000.0
                     tl.wait_until(bar, restore_at)
@@ -7705,7 +7730,8 @@ def main():
                     help="READ-ONLY Stage A platform mirror: parent bridge windows, PCI "
                          "occupancy, static DSDT _CRS hint, and ReBAR ceiling")
     ap.add_argument("--select", default=None, metavar="SUBSTR",
-                    help="only cards whose PCI DeviceID contains SUBSTR (e.g. 1F07)")
+                    help="only cards whose PCI DeviceID contains SUBSTR (e.g. 1F07); "
+                         "also accepts vendor:device shorthand such as 10de:2704")
     ap.add_argument("--target-offset", dest="target_offsets", action="append", default=None,
                     metavar="HEX",
                     help="ARBITRARY WRITE MODE, repeatable ordered pairs with --value: "
@@ -7766,7 +7792,9 @@ def main():
                     help="with --ovr-race: T_gsp/lock timeout from trigger spawn (default 15000)")
     ap.add_argument("--trigger-cmd", default=None, metavar="CMD",
                     help="with --ovr-race (Linux): shell command that starts the driver probe "
-                         "while BAR0 stays mapped, e.g. 'modprobe -C /dev/null nvidia'")
+                         "(stop display-manager and unbind the card from pci-stub/any driver "
+                         "first so the trigger can bind nvidia while BAR0 stays mapped; "
+                         "e.g. 'modprobe -C /dev/null nvidia'")
     ap.add_argument("--force-diag", action="store_true",
                     help="IO_STRICT_DEVMEM boxes only: on EINVAL from the BAR0 mmap, "
                          "stop active related NVIDIA services and GPU Docker containers, "
@@ -7997,9 +8025,9 @@ def main():
         print("no NVIDIA display controller found", file=sys.stderr)
         return 1
     if args.select:
-        sel = args.select.upper()
         devs = [(b, p) for (b, p) in devs
-                if sel in _read(os.path.join(p, "device")).upper()]
+                if select_matches_device_id(
+                    args.select, _read(os.path.join(p, "device")))]
         if not devs:
             print(f"--select {args.select!r}: no NVIDIA function matches", file=sys.stderr)
             return 2

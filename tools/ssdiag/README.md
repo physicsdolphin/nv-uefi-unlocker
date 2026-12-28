@@ -448,28 +448,45 @@ scan, then performs (for every selected target):
 1. **Phase 1 (pre-probe arm):** write `GPC_OVR = RECONF` to every target and
    verify both `OVR` and the toggled `STATUS` bits by read-back. This makes
    OBJGRMGR / OBJGR cache the expanded TPC topology.
-2. **Trigger:** default `pnputil /restart-device <instance>` (override with
-   `--trigger-cmd`). `--sync-wpr` polls both `WPR_ALLOW_READ` (`0x1fa814`)
-   and `WPR_ALLOW_WRITE` (`0x1fa818`) for the `T_gsp` marker `0x08000800`
-   (from #237: ~352 ms before AHESASC) and requires **both** registers to
-   match. That rejects Ada's early booter-load transient
-   (`READ=0x08000e00`, `WRITE=0x08000800`) which otherwise false-triggers
-   `T_gsp` ~105 ms early (backaround AD103 report). On a local Windows RTX
-   2070 legacy restart the READ register reported `0x08000f00` while WRITE
-   reported `0x08000800` at `T_gsp`, and lock was `0x08000f80` /
-   `0x08000880`; the matcher accepts the observed WPR2-nibble variant
-   `0x08000f00` (paired with `0x08000800`) but rejects the pre-`T_gsp`
-   transient `0x08000e00`. The WPR1 mirror is `WPR1_ADDR_LO` (`0x1fa81c`),
-   not `WPR2_ADDR_LO` (`0x1fa824`). It drops `GPC_OVR=0` at
-   `T_gsp + --drop-ms` (default **335 ms**; lowered from 340 ms because
-   `SCHED_FIFO:80` shortens the `T_gsp`->lock interval to ~344 ms, leaving
-   340 ms only ~4 ms before lock), then restores `GPC_OVR=RECONF`
-   at WPR1 lock (sync bits still set plus lock bit `0x80`; `0x08000880` or
-   `0x08000f80`) + `--restore-ms` (default **1 ms**). Blind mode instead uses
-   `--drop-ms D --restore-ms R` (both absolute from trigger spawn; calibrate
-   against your own `T_gsp`/lock timestamps - the sync-mode 335/1 ms defaults
-   are not spawn-relative and must not be copied into blind mode) or
-   `--hold-ms H`.
+2. **Trigger (Windows workflow: disable -> arm -> enable):** stop the live
+   driver BEFORE Phase 1 by disabling the card at stock `OVR=0`:
+   `pnputil /disable-device "<instance>"`. BAR0 stays mapped while the card is
+   disabled (AD103 #237), so ssdiag still maps/reads/writes it; do **not** use
+   `pnputil /restart-device` against a live driver: Phase 1 writes `GPC_OVR`
+   before the trigger, and touching OVR while the driver is live caused an
+   immediate TPC-topology mismatch freeze (AD103 #237). The default trigger is
+   now `pnputil /enable-device <instance>`; the tool checks the PnP problem
+   code and refuses before Phase 1 unless the card is disabled
+   (`CM_PROB_DISABLED` = 22). `--trigger-cmd` overrides the trigger command but
+   does not bypass the disabled check (Phase 1 still writes first). If a run
+   fails while the card stays disabled, restore it with
+   `pnputil /enable-device "<instance>"`. A blind run still prints the observed
+   WPR timeline so the next run can tune delays.
+   - **Windows Legacy automatic timing:** `--sync-wpr` defaults to
+     `WPR_ALLOW_WRITE` (`0x1fa818`). The #237 Legacy watch showed WRITE
+     `0x08000000 -> 0x08000800 -> 0x08000880` with `T_gsp -> WPR1 lock =
+     111.675 ms`, while READ went `0x08000000 -> 0x08000e00 -> 0x08000e80 ->
+     0x08000080` and never hit `0x08000800`. The tool drops at
+     `T_gsp + --drop-ms` (default **90 ms** for the WRITE anchor, ~21 ms
+     before lock) and restores `GPC_OVR=RECONF` at WPR1 lock (lock bit `0x80`)
+     + `--restore-ms` (default **1 ms**).
+   - **GSP-RM READ+WRITE pair:** passing `--sync-offset 0x1fa814` (also the
+     Linux twin's default) polls both `WPR_ALLOW_READ` (`0x1fa814`) and
+     `WPR_ALLOW_WRITE` (`0x1fa818`) and requires **both** registers to match
+     the `T_gsp` marker `0x08000800`. That rejects Ada's early booter-load
+     transient (`READ=0x08000e00`, `WRITE=0x08000800`, ~105 ms before real
+     `T_gsp`; backaround AD103 report) and keeps the **335 ms** default
+     (`SCHED_FIFO:80` shortens `T_gsp`->lock to ~344 ms, leaving only ~4 ms at
+     340 ms). On a local Windows RTX 2070 legacy restart READ reported
+     `0x08000f00` while WRITE reported `0x08000800`, lock `0x08000f80` /
+     `0x08000880`; the matcher accepts `0x08000f00` paired with `0x08000800`
+     but rejects `0x08000e00`.
+   - **WPR1 mirror:** `WPR1_ADDR_LO` (`0x1fa81c`), not `WPR2_ADDR_LO`
+     (`0x1fa824`).
+   - **Blind mode:** `--drop-ms D --restore-ms R` (both absolute from trigger
+     spawn; calibrate against your own `T_gsp`/lock timestamps - the sync-mode
+     defaults are not spawn-relative and must not be copied into blind mode) or
+     `--hold-ms H`.
 3. **Phase 2 (AHESASC window):** read-back verifies `OVR=0` and the restored
    stock `STATUS` bits for every target; signed SEC2 `AHESASC` then sees a
    stock topology instead of returning `SEC2_MBOX0=0x9F`.
@@ -484,16 +501,19 @@ all-ones). Any failure or timeout restores all original OVRs and reports
 reports `RESULT=RACE-OK`. That verdict covers only the timing/write read-backs
 - driver acceptance (Device Manager / `nvidia-smi` / CUDA SM count) must be
 checked separately. The Windows polling thread is raised to
-`HIGH_PRIORITY_CLASS` + `THREAD_PRIORITY_TIME_CRITICAL`; the pnputil restart
-still runs in the kernel/PnP worker, whose scheduling is not controlled by
-this process. A blind run also prints the observed WPR timeline so the next
-run can tune delays or switch to `--sync-wpr`.
+`HIGH_PRIORITY_CLASS` + `THREAD_PRIORITY_TIME_CRITICAL`; the pnputil
+enable-device still runs in the kernel/PnP worker, whose scheduling is not
+controlled by this process. A blind run also prints the observed WPR timeline
+so the next run can tune delays or switch to `--sync-wpr`.
 
 The Linux twin (`tools/diag-unlock.py --ovr-race`) implements the same plan,
-timing modes, read-backs and output; it requires `--trigger-cmd` (e.g.
-`modprobe -C /dev/null nvidia`) so BAR0 stays mapped while the probe runs, and
-raises itself to `SCHED_FIFO:80` (falling back to `nice -20`) with
-sleep/spin waits to respect the default RT bandwidth cap.
+timing modes, read-backs and output; it keeps the GSP-RM READ+WRITE pair and
+`T_gsp+335ms` default. Stop the display manager and unbind the card from
+`pci-stub` (or any other driver) before invoking it so the probe can bind
+`nvidia` while BAR0 stays mapped; it requires `--trigger-cmd` (e.g.
+`modprobe -C /dev/null nvidia`) and raises itself to `SCHED_FIFO:80`
+(falling back to `nice -20`) with sleep/spin waits to respect the default RT
+bandwidth cap.
 
 BAR0 is discovered from the OS for each GPU. Manually supplied physical bases are not accepted; the mapping can differ between EFI, Windows and subsequent boots. An unstarted/parked card may have no PnP BAR0-class window; a full run retries BAR0 from config space after the transport is up, before the BAR0 gate. `--dry-run` reports that case but cannot recover (no transport).
 
