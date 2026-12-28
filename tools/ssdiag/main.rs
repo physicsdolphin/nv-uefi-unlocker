@@ -12094,6 +12094,8 @@ struct OvrRaceCfg {
     gpc: Vec<usize>,
     /// Select all plain stock RECONF-cut GPCs (--all-rec).
     all_rec: bool,
+    /// Process every matching target card sequentially in one invocation.
+    all_cards: bool,
     mask: Option<u32>,
     sync_offset: u32,
     sync_value: u32,
@@ -12552,12 +12554,12 @@ fn validate_ovr_race_flags(
 ) -> Result<Option<OvrRaceTiming>, &'static str> {
     if !ovr_race {
         if tuning_given {
-            return Err("--gpc/--all-rec/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/--trigger-cmd require --ovr-race");
+            return Err("--gpc/--all-rec/--all-cards/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/--trigger-cmd require --ovr-race");
         }
         return Ok(None);
     }
     if has_conflict {
-        return Err("--ovr-race is a standalone timed write mode: only --select, --timing, --gpc/--all-rec/--ovr-mask, timing flags and --trigger-cmd may accompany it");
+        return Err("--ovr-race is a standalone timed write mode: only --select, --all-cards, --timing, --gpc/--all-rec/--ovr-mask, timing flags and --trigger-cmd may accompany it");
     }
     resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms, default_drop_ms).map(Some)
 }
@@ -12749,6 +12751,7 @@ fn run() -> i32 {
     let mut ovr_tuning_given = false;
     let mut ovr_gpc: Vec<usize> = Vec::new();
     let mut ovr_all_rec = false;
+    let mut ovr_all_cards = false;
     let mut ovr_mask: Option<u32> = None;
     let mut ovr_drop_ms: Option<u64> = None;
     let mut ovr_restore_ms: Option<u64> = None;
@@ -12835,6 +12838,10 @@ fn run() -> i32 {
             "--all-rec" => {
                 ovr_tuning_given = true;
                 ovr_all_rec = true;
+            }
+            "--all-cards" => {
+                ovr_tuning_given = true;
+                ovr_all_cards = true;
             }
             "--ovr-mask" => {
                 ovr_tuning_given = true;
@@ -13109,8 +13116,8 @@ USAGE:
   ssdiag [--reapply] [--prom-bit] [--target-offset A --value V ...] [--select <substr>]
          [--safeboot-arm|--safeboot-disarm]
   ssdiag --raw-io [--read-offset A] [--target-offset A --value V ...] [--select <substr>]
-  ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N ... | --all-rec] [--select <substr>]
-  ssdiag --ovr-race --sync-wpr [--drop-ms 90] [--restore-ms 1] [--gpc N ... | --all-rec] [--select <substr>]
+  ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N ... | --all-rec] [--all-cards] [--select <substr>]
+  ssdiag --ovr-race --sync-wpr [--drop-ms 90] [--restore-ms 1] [--gpc N ... | --all-rec] [--all-cards] [--select <substr>]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
   ssdiag --cmp40hx-gen3 [--select <substr>]
 
@@ -13189,8 +13196,15 @@ OPTIONS:
                    plain [REC] GPCs are sandwiched together by default (e.g. AD102
                    GPC1+GPC2); use repeatable --gpc N to select an explicit subset. Whole-GPC
                    disabled rows, DEF/CP-protected TPCs, OPT/CTRL overlaps and unreadable/
-                   protection-unmapped slots are excluded. Standalone (only --select/--timing
-                   tuning flags); raises process/thread priority for the race
+                   protection-unmapped slots are excluded. Standalone (only --select/--all-cards/
+                   --timing tuning flags); raises process/thread priority for the race.
+                   With --all-cards every matching card is processed sequentially in one
+                   invocation: all targets must pass read-only preflight before any BAR0
+                   write; each card then runs its own disable/arm/enable/race/verify
+                   transaction. On the first failure the batch stops, remaining cards are
+                   skipped, and earlier successful cards remain unlocked (no same-session
+                   retry). Discovery order is used; run headless or narrow with --select
+                   when a target card drives the primary display
   --gpc <N>        with --ovr-race: target GPC index 0..=11; repeatable to sandwich several
                    explicit GPCs. Without --gpc the default selects every GPC whose plain
                    stock RECONF cut matches STATUS=OPT|(RECONF&~OVR)|CTRL while excluding
@@ -13198,6 +13212,12 @@ OPTIONS:
   --all-rec        with --ovr-race: explicit compatibility spelling for the default all-plain-
                    RECONF-GPC selection (i.e. AD102 GPC1+GPC2 on 4090, multi-cut AD104 4070S);
                    mutually exclusive with --gpc
+  --all-cards      with --ovr-race: process every card matching --select (or all discovered
+                   NVIDIA GPU functions without --select) sequentially in one invocation.
+                   Each card gets its own read-only preflight, plan, PnP disable/enable,
+                   WPR race and result; any preflight failure refuses the whole batch before
+                   any BAR0 write. Without --all-cards multi-GPU still requires --select and
+                   exactly one matching card
   --ovr-mask <hex> with --ovr-race: TPC bits to toggle (subset of each target GPC's RECONF);
                    default = that GPC's RECONF
   --drop-ms <ms>   with --ovr-race: blind = delay from trigger spawn to OVR=0 write;
@@ -13220,7 +13240,10 @@ OPTIONS:
   --sync-timeout-ms <ms> default 15000 (T_gsp/lock timeout from trigger spawn)
   --trigger-cmd <cmd> override the default Windows pnputil /enable-device <instance>
                    trigger with a cmd.exe /C command (e.g. a batch file); a live card is
-                   still auto-disabled at stock OVR=0 before Phase 1
+                   still auto-disabled at stock OVR=0 before Phase 1. With --all-cards the
+                   custom command must be a per-card template containing {{instance}} or {{id}}
+                   (replaced by the current PnP device instance; quote it in the command,
+                   e.g. 'pnputil /enable-device "{{instance}}"')
   --bar1-scan      READ-ONLY: measure the real usable BAR1 - config control 0xBC0 (hardware
                    aperture) vs the 0xff-saturation boundary of the decoded region (16 dwords
                    read at 15 offsets from 256 MiB to 31 GiB through mapped BAR1 windows).
@@ -13255,7 +13278,8 @@ OPTIONS:
   --fuse-json <p>  write one JSON object per selected card (schema nvuu-ssdiag-fuse/1: die,
                    device id, PDI, row hash, rows, optional window sweep). Multi-GPU runs insert
                    -gpuN before the extension. Raw rows may be device-unique
-  --select <s>     only cards whose DeviceID contains <s> (multi-GPU); also accepts
+  --select <s>     only cards whose DeviceID contains <s> (multi-GPU; with --all-cards
+                   selects every matching card); also accepts
                    vendor:device shorthand such as 10de:2704
   --safeboot-arm   stage the probe driver for Safe Mode: hash-checked copy to %ProgramData%,
                    persistent service, and SafeBoot Minimal+Network whitelist entries (elevated,
@@ -13543,6 +13567,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             sync_wpr: ovr_sync_wpr,
             gpc: ovr_gpc,
             all_rec: ovr_all_rec,
+            all_cards: ovr_all_cards,
             mask: ovr_mask,
             sync_offset: ovr_sync_offset_eff,
             sync_value: ovr_sync_value.unwrap_or(0x0800_0800),
@@ -15579,6 +15604,35 @@ fn ovr_restore_message_ok(msg: &str) -> bool {
     !msg.contains("MISMATCH") && !msg.contains("not restored")
 }
 
+/// Validate `--trigger-cmd` for a batch invocation. In `--all-cards` mode a
+/// custom command must be a per-card template (`{instance}` or `{id}`), so one
+/// card's PnP enable can never silently re-trigger the whole set.
+fn validate_ovr_trigger_cmd(custom: Option<&str>, batch: bool) -> Result<(), String> {
+    if batch {
+        if let Some(c) = custom {
+            if !c.contains("{instance}") && !c.contains("{id}") {
+                return Err(
+                    "--all-cards with --trigger-cmd requires the {instance} or {id} placeholder so each card gets its own PnP enable; e.g. --trigger-cmd 'pnputil /enable-device \"{instance}\"'"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Expand the per-card trigger template. Single-card mode keeps a literal
+/// custom command unchanged (placeholders, if present, are still expanded);
+/// batch mode requires a placeholder via validate_ovr_trigger_cmd.
+fn ovr_expand_trigger_cmd(
+    instance: &str,
+    custom: Option<&str>,
+    batch: bool,
+) -> Result<Option<String>, String> {
+    validate_ovr_trigger_cmd(custom, batch)?;
+    Ok(custom.map(|c| c.replace("{instance}", instance).replace("{id}", instance)))
+}
+
 fn spawn_ovr_trigger(
     instance: &str,
     custom: Option<&str>,
@@ -15617,85 +15671,228 @@ fn ovr_family_kind(boot0: u32) -> Option<&'static str> {
     None
 }
 
-fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -> i32 {
-    use std::io::Write;
-    if let Err(code) = require_admin_or_borrowed() {
-        return code;
-    }
-    let drv = match ensure_driver() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OvrCardSnapshot {
+    boot0: u32,
+    fam: &'static str,
+    family_kind: &'static str,
+    plm: u32,
+    regs: Vec<GpcOvrRegs>,
+    plans: Vec<OvrPlan>,
+}
+
+#[derive(Clone, Debug)]
+struct OvrCardPreflight {
+    gpu_id: String,
+    bar0: u64,
+    snapshot: OvrCardSnapshot,
+}
+
+const OVR_BAR0_PAGES: u32 = 4096; // 16 MiB BAR0
+
+#[derive(Debug)]
+enum OvrSnapshotError {
+    Inaccessible(String),
+    Unsupported(String),
+    Plan(String),
+}
+
+impl OvrSnapshotError {
+    fn code(&self) -> i32 {
+        match self {
+            OvrSnapshotError::Inaccessible(_) | OvrSnapshotError::Plan(_) => 1,
+            OvrSnapshotError::Unsupported(_) => 2,
         }
-    };
-    let dropped = recover_bar0_and_gate(&mut gpus, |g| {
-        bar0_from_config(drv.as_ref(), &g.id, g.bdf)
-    });
-    if gpus.is_empty() {
-        eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
-        for id in &dropped {
-            eprintln!("  {id}: no BAR0-class range after config-space recovery");
-        }
-        return 2;
     }
-    if gpus.len() > 1 {
-        if !select_given {
-            eprintln!(
-                "REFUSED: {} NVIDIA GPUs discovered and no --select given - --ovr-race is a write mode",
-                gpus.len()
-            );
-        } else {
-            eprintln!(
-                "REFUSED: --ovr-race needs exactly one card but {} matched --select - narrow it",
-                gpus.len()
-            );
+
+    fn print(&self, id: &str) {
+        match self {
+            OvrSnapshotError::Inaccessible(m) | OvrSnapshotError::Unsupported(m) => {
+                eprintln!("ovr-race: {id}: {m}");
+            }
+            OvrSnapshotError::Plan(m) => {
+                eprintln!("ovr-race REFUSED: {id}: {m}");
+            }
         }
-        return 2;
     }
-    let g = &mut gpus[0];
-    let Some((bar0, win, boot0)) = walk_candidates(drv.as_ref(), g) else {
-        eprintln!("ovr-race: {}: no candidate range decoded as an NVIDIA PMC", g.id);
-        return 1;
-    };
+}
+
+/// Read one card's OVR-relevant state and select its plans. Read-only: used by
+/// preflight for every target before any BAR0 write, and re-run by the
+/// per-card executor to detect state changes between the two phases.
+fn read_ovr_card_snapshot(
+    rd: &dyn Fn(u32) -> u32,
+    cfg: &OvrRaceCfg,
+) -> Result<OvrCardSnapshot, OvrSnapshotError> {
+    let boot0 = rd(0);
     if boot0 == 0xFFFF_FFFF || boot0 == 0 {
-        eprintln!(
-            "ovr-race: {}: BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled); no blind write",
-            g.id,
+        return Err(OvrSnapshotError::Inaccessible(format!(
+            "BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled); no blind write",
             if boot0 == 0 { "all zeros" } else { "all ones" }
-        );
-        return 1;
+        )));
     }
+    let fam = family_of(boot0).map(|f| f.0).unwrap_or("unknown");
+    let family_kind = match ovr_family_kind(boot0) {
+        Some(k) => k,
+        None => {
+            return Err(OvrSnapshotError::Unsupported(format!(
+                "family={} die={:#05x} supported only on Ada AD10x (RECONF path) or experimental GA10x 0xb7x (30-series OPT probe; explicit --gpc N --ovr-mask M)",
+                fam,
+                (boot0 >> 20) & 0xfff
+            )));
+        }
+    };
+    let ga10x_experimental = family_kind == "ga10x";
+    let plm = rd(OVR_RECONFIG_PLM);
+    let regs: Vec<GpcOvrRegs> = (0..OVR_GPC_MAX)
+        .map(|gpc| read_gpc_ovr_regs(rd, gpc))
+        .collect();
+    let plans = match if ga10x_experimental {
+        select_ga10x_ovr_probe_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask)
+    } else {
+        select_ovr_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask)
+    } {
+        Ok(p) => p,
+        Err(e) => return Err(OvrSnapshotError::Plan(e)),
+    };
+    Ok(OvrCardSnapshot {
+        boot0,
+        fam,
+        family_kind,
+        plm,
+        regs,
+        plans,
+    })
+}
+
+/// Full-batch read-only preflight: every target must map BAR0, identify a
+/// supported family, select a valid plan, and (in --all-cards mode) have
+/// RECONFIG_PLM open. Any failure refuses the whole batch before any write.
+fn preflight_ovr_cards(
+    drv: &dyn Phys,
+    gpus: &[Gpu],
+    cfg: &OvrRaceCfg,
+) -> Result<Vec<OvrCardPreflight>, i32> {
+    let mut out = Vec::with_capacity(gpus.len());
+    let mut failed = 0usize;
+    let mut first_fail_code: Option<i32> = None;
+    for g in gpus {
+        let Some((bar0, win, _boot0)) = walk_candidates(drv, g) else {
+            eprintln!(
+                "ovr-race: {}: no candidate range decoded as an NVIDIA PMC",
+                g.id
+            );
+            failed += 1;
+            first_fail_code.get_or_insert(1);
+            continue;
+        };
+        let rd = |off: u32| win.read32(off);
+        let snapshot = match read_ovr_card_snapshot(&rd, cfg) {
+            Ok(s) => s,
+            Err(e) => {
+                e.print(&g.id);
+                failed += 1;
+                first_fail_code.get_or_insert(e.code());
+                continue;
+            }
+        };
+        if cfg.all_cards && snapshot.plm != 0xFFFF_FFFF {
+            eprintln!(
+                "ovr-race REFUSED: {}: RECONFIG_PLM({:#010x})={} is not OPEN - --all-cards requires loader-opened RECONFIG_PLM on every target before any write",
+                g.id,
+                OVR_RECONFIG_PLM,
+                hx32(snapshot.plm)
+            );
+            failed += 1;
+            first_fail_code.get_or_insert(2);
+            continue;
+        }
+        out.push(OvrCardPreflight {
+            gpu_id: g.id.clone(),
+            bar0,
+            snapshot,
+        });
+    }
+    if let Some(code) = first_fail_code {
+        if cfg.all_cards || gpus.len() > 1 {
+            eprintln!(
+                "ovr-race REFUSED: preflight failed for {} of {} target card(s) - zero GPU writes",
+                failed,
+                gpus.len()
+            );
+        }
+        return Err(code);
+    }
+    Ok(out)
+}
+
+fn run_ovr_card_race(
+    drv: &dyn Phys,
+    g: &Gpu,
+    pre: &OvrCardPreflight,
+    cfg: &OvrRaceCfg,
+    batch: bool,
+) -> i32 {
+    use std::io::Write;
+    let bar0 = pre.bar0;
+    let win = match drv.map_physical(bar0, OVR_BAR0_PAGES) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!(
+                "ovr-race: {}: map BAR0@{:#x} failed after preflight: {e}",
+                g.id, bar0
+            );
+            return 1;
+        }
+    };
     let rd = |off: u32| win.read32(off);
     let wr = |off: u32, v: u32| win.write32(off, v);
+    let boot0 = pre.snapshot.boot0;
     if !bar0_alive(&rd, boot0) {
         eprintln!(
-            "ovr-race: {}: PMC_BOOT_0 now reads {} (expected {}) - BAR0 unmapped/teardown",
+            "ovr-race: {}: BAR0 identity changed after preflight (PMC_BOOT_0={} expected {}) - refusing to arm OVR",
             g.id,
             hx32(rd(0)),
             hx32(boot0)
         );
         return 1;
     }
-    let fam = family_of(boot0).map(|f| f.0).unwrap_or("unknown");
-    let family_kind = match ovr_family_kind(boot0) {
-        Some(k) => k,
-        None => {
-            eprintln!(
-                "ovr-race: {}: family={} die={:#05x} supported only on Ada AD10x (RECONF path) or experimental GA10x 0xb7x (30-series OPT probe; explicit --gpc N --ovr-mask M)",
-                g.id,
-                fam,
-                (boot0 >> 20) & 0xfff
-            );
+    let snapshot = match read_ovr_card_snapshot(&rd, cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            e.print(&g.id);
+            return e.code();
+        }
+    };
+    if snapshot != pre.snapshot {
+        eprintln!(
+            "ovr-race REFUSED: {}: OVR/RECONFIG state changed after preflight - refusing to arm OVR",
+            g.id
+        );
+        return 1;
+    }
+    let OvrCardSnapshot {
+        fam,
+        family_kind,
+        plm,
+        regs,
+        plans,
+        ..
+    } = snapshot;
+    let mut plans = plans;
+    let ga10x_experimental = family_kind == "ga10x";
+    let trigger_custom = match ovr_expand_trigger_cmd(&g.id, cfg.trigger_cmd.as_deref(), batch) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ovr-race REFUSED: {e}");
             return 2;
         }
     };
-    let ga10x_experimental = family_kind == "ga10x";
-
-    let plm = rd(OVR_RECONFIG_PLM);
-    let regs: Vec<GpcOvrRegs> = (0..OVR_GPC_MAX)
-        .map(|gpc| read_gpc_ovr_regs(&rd, gpc))
-        .collect();
+    let trigger_desc = match &trigger_custom {
+        Some(c) => format!("cmd /C {c}"),
+        None => format!("pnputil /enable-device {}", g.id),
+    };
     println!(
         "ovr-race: {} BAR0={} PMC_BOOT_0={} family={} mode={} RECONFIG_PLM({:#010x})={} ({})",
         g.id,
@@ -15726,17 +15923,6 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             "  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 first or Phase 1 read-back will refuse"
         );
     }
-    let mut plans = match if ga10x_experimental {
-        select_ga10x_ovr_probe_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask)
-    } else {
-        select_ovr_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask)
-    } {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("ovr-race REFUSED: {e}");
-            return 1;
-        }
-    };
     for plan in &plans {
         println!(
             "  plan: GPC{} mask={:#x} OVR {} -> drop {} / target {} | STATUS {} -> drop {} / target {} | experimental_opt={}",
@@ -15965,13 +16151,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     } else {
         println!("  priority: {prio}");
     }
-    println!(
-        "  trigger: {}",
-        cfg.trigger_cmd
-            .as_deref()
-            .map(|c| format!("cmd /C {c}"))
-            .unwrap_or_else(|| format!("pnputil /enable-device {}", g.id))
-    );
+    println!("  trigger: {trigger_desc}");
     let _ = std::io::stdout().flush();
 
     // Baseline WPR state is captured immediately before spawning so the
@@ -15984,7 +16164,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     };
     let sync2_start = sync2.map(|(_, v)| v);
     let wpr1_start = rd(OVR_WPR1_LO);
-    let (mut child, trig_desc) = match spawn_ovr_trigger(&g.id, cfg.trigger_cmd.as_deref()) {
+    let (mut child, trig_desc) = match spawn_ovr_trigger(&g.id, trigger_custom.as_deref()) {
         Ok(v) => v,
         Err(e) => {
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
@@ -16298,6 +16478,124 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         }
         println!("ovr-race: RESULT=FAIL");
         1
+    }
+}
+
+fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -> i32 {
+    if let Err(msg) = validate_ovr_trigger_cmd(cfg.trigger_cmd.as_deref(), cfg.all_cards) {
+        eprintln!("ovr-race REFUSED: {msg}");
+        return 2;
+    }
+    if let Err(code) = require_admin_or_borrowed() {
+        return code;
+    }
+    let drv = match ensure_driver() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let dropped = recover_bar0_and_gate(&mut gpus, |g| {
+        bar0_from_config(drv.as_ref(), &g.id, g.bdf)
+    });
+    if gpus.is_empty() {
+        eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
+        for id in &dropped {
+            eprintln!("  {id}: no BAR0-class range after config-space recovery");
+        }
+        return 2;
+    }
+    if !cfg.all_cards && gpus.len() > 1 {
+        if !select_given {
+            eprintln!(
+                "REFUSED: {} NVIDIA GPUs discovered and no --select given - --ovr-race is a write mode",
+                gpus.len()
+            );
+        } else {
+            eprintln!(
+                "REFUSED: --ovr-race needs exactly one card but {} matched --select - narrow it",
+                gpus.len()
+            );
+        }
+        return 2;
+    }
+    if cfg.all_cards && !dropped.is_empty() {
+        for id in &dropped {
+            eprintln!(
+                "ovr-race REFUSED: {id}: no BAR0-class range after config-space recovery"
+            );
+        }
+        eprintln!(
+            "ovr-race REFUSED: --all-cards preflight failed for {} target(s) without BAR0 - zero GPU writes",
+            dropped.len()
+        );
+        return 2;
+    }
+    let preflights = match preflight_ovr_cards(drv.as_ref(), &gpus, cfg) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if cfg.all_cards {
+        let ids: Vec<&str> = preflights.iter().map(|p| p.gpu_id.as_str()).collect();
+        println!(
+            "ovr-race-batch: {} target card(s) in discovery order: {}",
+            preflights.len(),
+            ids.join(", ")
+        );
+    }
+    let total = preflights.len();
+    let mut ok = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    let mut first_fail_code = 0i32;
+    for (i, pre) in preflights.iter().enumerate() {
+        if cfg.all_cards && total > 1 {
+            println!();
+            println!("=== ovr-race-batch [{}/{}] {} ===", i + 1, total, pre.gpu_id);
+        }
+        let code = run_ovr_card_race(
+            drv.as_ref(),
+            &gpus[i],
+            pre,
+            cfg,
+            cfg.all_cards || total > 1,
+        );
+        if !cfg.all_cards {
+            return code;
+        }
+        if code == 0 {
+            ok += 1;
+            continue;
+        }
+        failed += 1;
+        first_fail_code = code;
+        for rem in &preflights[i + 1..] {
+            skipped += 1;
+            println!(
+                "ovr-race-batch: {} SKIPPED (batch stopped after {} failed)",
+                rem.gpu_id, pre.gpu_id
+            );
+        }
+        break;
+    }
+    println!();
+    println!(
+        "ovr-race-batch: {} target card(s): ok={} failed={} skipped={}",
+        total, ok, failed, skipped
+    );
+    if failed == 0 && skipped == 0 {
+        println!("ovr-race-batch: RESULT=ALL-OK");
+        0
+    } else {
+        if ok > 0 {
+            println!(
+                "ovr-race-batch: WARNING: {} earlier card(s) remain unlocked; no same-session retry",
+                ok
+            );
+        }
+        println!("ovr-race-batch: RESULT=FAIL");
+        first_fail_code
     }
 }
 
@@ -20156,6 +20454,102 @@ mod tests {
                 restore_ms: 20
             })
         );
+    }
+
+    #[test]
+    fn ovr_batch_trigger_template_requires_placeholder_and_expands() {
+        assert!(validate_ovr_trigger_cmd(None, false).is_ok());
+        assert!(validate_ovr_trigger_cmd(None, true).is_ok());
+        assert!(validate_ovr_trigger_cmd(Some("pnputil /enable-device X"), false).is_ok());
+        let err = validate_ovr_trigger_cmd(Some("pnputil /enable-device X"), true).unwrap_err();
+        assert!(err.contains("{instance}"), "{err}");
+        assert!(validate_ovr_trigger_cmd(
+            Some("pnputil /enable-device \"{instance}\""),
+            true
+        )
+        .is_ok());
+        assert!(validate_ovr_trigger_cmd(Some("echo {id}"), true).is_ok());
+
+        let inst = r"PCI\VEN_10DE&DEV_2704&SUBSYS_89001043\4&d0bdf66&0&0009";
+        let expanded = ovr_expand_trigger_cmd(
+            inst,
+            Some("pnputil /enable-device \"{instance}\""),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(expanded, format!("pnputil /enable-device \"{inst}\""));
+        let expanded_id = ovr_expand_trigger_cmd(inst, Some("echo {id}"), true)
+            .unwrap()
+            .unwrap();
+        assert!(expanded_id.contains(inst), "{expanded_id}");
+        assert_eq!(ovr_expand_trigger_cmd(inst, None, true).unwrap(), None);
+        // Single-card mode still accepts a literal command (and expands a
+        // placeholder if the user supplied one).
+        assert_eq!(
+            ovr_expand_trigger_cmd(inst, Some("pnputil /enable-device X"), false).unwrap(),
+            Some("pnputil /enable-device X".to_string())
+        );
+        assert_eq!(
+            ovr_expand_trigger_cmd(inst, Some("echo {instance}"), false).unwrap(),
+            Some(format!("echo {inst}"))
+        );
+    }
+
+    #[test]
+    fn ovr_card_snapshot_reads_plan_and_detects_state_changes() {
+        let cfg = OvrRaceCfg {
+            timing: OvrRaceTiming::Sync {
+                drop_after_tgsp_ms: 90,
+                restore_after_lock_ms: 1,
+            },
+            sync_wpr: true,
+            gpc: Vec::new(),
+            all_rec: false,
+            all_cards: true,
+            mask: None,
+            sync_offset: OVR_WPR_ALLOW_WRITE,
+            sync_value: 0x0800_0800,
+            sync_lock_mask: 0x80,
+            sync_timeout_ms: 15000,
+            trigger_cmd: None,
+        };
+        let rd_ad104 = |off: u32| match off {
+            0 => 0x1940_00a1,
+            OVR_RECONFIG_PLM => 0xFFFF_FFFF,
+            0x0082_0788 => 1, // GPC0 RECONF
+            0x0082_0C38 => 1, // GPC0 STATUS
+            0x0082_0C1C => 0, // no whole-GPC disable
+            _ => 0,
+        };
+        let snap = read_ovr_card_snapshot(&rd_ad104, &cfg).unwrap();
+        assert_eq!(snap.boot0, 0x1940_00a1);
+        assert_eq!(snap.fam, "ada");
+        assert_eq!(snap.family_kind, "ada");
+        assert_eq!(snap.plm, 0xFFFF_FFFF);
+        assert_eq!(snap.plans.len(), 1);
+        assert_eq!((snap.plans[0].gpc, snap.plans[0].mask), (0, 1));
+        assert_eq!(snap, read_ovr_card_snapshot(&rd_ad104, &cfg).unwrap());
+
+        // A changed OVR/STATUS layout yields a different snapshot, which is
+        // what makes the per-card executor refuse after a stale preflight.
+        let rd_changed = |off: u32| match off {
+            0x0082_0788 => 2,
+            0x0082_0C38 => 2,
+            _ => rd_ad104(off),
+        };
+        let changed = read_ovr_card_snapshot(&rd_changed, &cfg).unwrap();
+        assert_ne!(snap, changed);
+        assert_eq!((changed.plans[0].mask, changed.plans[0].status_drop), (2, 2));
+
+        let rd_turing = |_off: u32| 0x1660_00a1;
+        let err = read_ovr_card_snapshot(&rd_turing, &cfg).unwrap_err();
+        assert!(matches!(err, OvrSnapshotError::Unsupported(_)));
+        assert_eq!(err.code(), 2);
+        let rd_zero = |_off: u32| 0;
+        let err = read_ovr_card_snapshot(&rd_zero, &cfg).unwrap_err();
+        assert!(matches!(err, OvrSnapshotError::Inaccessible(_)));
+        assert_eq!(err.code(), 1);
     }
 
     #[test]

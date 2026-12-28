@@ -571,6 +571,55 @@ enable-device still runs in the kernel/PnP worker, whose scheduling is not
 controlled by this process. A blind run also prints the observed WPR timeline
 so the next run can tune delays or switch to `--sync-wpr`.
 
+### Multi-card Windows batch (`--all-cards`)
+
+`--all-cards` keeps the existing single-card default: without the flag,
+multi-GPU systems still require `--select` to match exactly one card. With the
+flag, one invocation processes **every matching card sequentially** (all
+discovered NVIDIA display functions, or all cards matching `--select`) in
+discovery order. Windows PnP is per-device, so each card keeps its own
+`pnputil /disable-device` -> Phase 1 arm -> `pnputil /enable-device` ->
+WPR-synced race -> final read-back transaction.
+
+Batch safety and output semantics:
+
+- **All-card read-only preflight before any BAR0 write.** Every target must map
+  BAR0, identify a supported family, select a valid plan, and (in
+  `--all-cards` mode) have `RECONFIG_PLM == 0xffffffff`. Any failure prints
+  per-card diagnostics, reports `preflight failed ... zero GPU writes`, and
+  exits nonzero without disabling or writing any card. Use `--select` to run
+  a subset.
+- **Per-card state revalidation.** Before disabling/writing a card, the tool
+  remaps its BAR0 and compares the fresh boot0/PLM/registers/plan snapshot
+  with preflight; a changed state refuses the card. Each card gets its own
+  plan, PnP state, WPR timeline and final read-back; no global "all cards
+  same cut" assumption.
+- **Stop on first failure.** The failing card restores its original OVRs and
+  best-effort re-enables itself if auto-disabled. Remaining cards are printed
+  as `SKIPPED` and are not touched. Earlier `RACE-OK` cards remain unlocked;
+  no same-session retry is attempted. The batch summary reports
+  `ok=... failed=... skipped=...` and ends with `RESULT=ALL-OK` or
+  `RESULT=FAIL`.
+- **Custom trigger template.** In batch mode `--trigger-cmd` must contain the
+  `{instance}` or `{id}` placeholder, which is replaced with that card's PnP
+  device instance and executed as `cmd.exe /C <expanded>`; e.g.
+  `--trigger-cmd 'pnputil /enable-device "{instance}"'`. A literal command
+  with no placeholder is refused so it cannot silently enable the wrong card
+  or all cards.
+- **Display-card ordering.** Cards run in discovery order; the tool does not
+  detect the primary display adapter. For a machine whose desktop is on a
+  target NVIDIA card, run headless/remote or narrow the target set with
+  `--select` (disabling a live display card can freeze the console). The
+  preflight prints the ordered target list before any write.
+
+The default trigger is still per-card `pnputil /enable-device <instance>`;
+`--all-cards` does not use Windows concurrent PnP probes. Example:
+
+```text
+ssdiag --ovr-race --sync-wpr --all-cards --select 2786
+ssdiag --ovr-race --sync-wpr --all-cards --select 10de:2704
+```
+
 ### Experimental GA10x (RTX 30-series) OPT-plane probe (issue #169)
 
 GA10x consumer dies (`PMC_BOOT_0` die `0xb7x`) have `RECONF=0` in every
