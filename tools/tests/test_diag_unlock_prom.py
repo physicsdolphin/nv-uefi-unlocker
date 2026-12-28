@@ -163,6 +163,9 @@ class DiagUnlockPromBitTests(unittest.TestCase):
         self.assertIn("SM_ISSUE_RATE_MODIFIER = 0x00000005", text)
         self.assertIn("SEC2_PLM               = 0x00000b0f", text)
         self.assertIn("fields 0 0 3 0 3 3 0 3 0 - not rates", text)
+        self.assertIn("gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; "
+                      "Blackwell GB20x layout", text)
+        self.assertIn("tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n", text)
 
     def test_prom_bit_blackwell_v6_with_ff_padding_bogus_55aa_null_slots_and_oob(self):
         rom = bytearray(b"\xff" * 0x4000)

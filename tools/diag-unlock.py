@@ -39,6 +39,15 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.9 parity (2026-12-28): Blackwell GB20x GR_GPC_WINDOW also uses
+the 0x10000 physical-slot stride (7 GPC x 6 TPC field scan read 36 TPC and
+false odd-slot GPC warnings under the dense 0x8000 sweep). The topology scan
+now covers all full-die slots with unit == GPC and labels the stride
+Blackwell GB20x; PTOP 7x6 on Blackwell is no longer labelled GA102-class.
+The Blackwell default report also enables gr_plan (PTOP GPC-slot count,
+0x10000 stride, PES at 0x822a78+4*slot) and a standalone die-aware TPC
+matrix block (PTOP geometry, 5070 Ti 35/42 status-vector regression).
+
 ssdiag 0.9.8 parity (2026-12-28): owner-approved H100 GH100 (10de:2330)
 fuse-row capture: Hopper --fuserows is allowed only when the device id is
 the approved H100 0x2330 AND FUSECTRL_PLM bit4=1 (host FUSEADDR writes
@@ -148,11 +157,12 @@ Ampere/Ada/Blackwell). The PRI ringmaster read-only words (RING_ENUM_*,
 RING_GLOBAL_CTL, RING_COMMAND, RING_START_RESULTS, RING_INTERRUPT_STATUS0/1,
 RING_PRIV_LEVEL_MASK, RING_RESET_PLM, RING_DEBUG, GPC_RS_MAP[0..11]) are
 decoded with badf bucketing, and per-GPC GR unit TPC counts
-(0x00502608+0x8000*g) are summed and compared with the STATUS_OPT_TPC_GPC
+(0x00502608+STRIDE*g; Turing/Ada 0x8000 dense, Hopper/Blackwell 0x10000
+physical slot) are summed and compared with the STATUS_OPT_TPC_GPC
 active TPC count (GPC disable mask applied). A GR_GPC_WINDOW block (P0 GPC0
-power/routing probe) prints each GPC's UNITS, RED_SWITCH (0x00502614+0x8000*g:
+power/routing probe) prints each GPC's UNITS, RED_SWITCH (0x00502614+STRIDE*g:
 PAUSE_GPC bit1, POWER_GPC bit5, ENABLE_GPC bit9, UNK11 bit11) and
-MYINDEX/GPCID (0x00502618+0x8000*g). Explicit TOPO WARN lines flag GPC-count
+MYINDEX/GPCID (0x00502618+STRIDE*g). Explicit TOPO WARN lines flag GPC-count
 disagreements, zero-GPC GR units, TPC-sum mismatches, unreadable per-GPC
 window words, RED_SWITCH not powered/enabled or paused, and ring
 reset/connectivity/fault bits; unknown dies and unreadable words are reported
@@ -2670,6 +2680,17 @@ def _dense_gr_plan_cols(bar, status_gpc_addr):
     return cols, status_gpc, mask_known, active_mask, full
 
 
+def _gr_plan_blackwell_slots(bar):
+    """Blackwell GB20x gr_plan slot count follows the full-die PTOP GPC count
+    (0x22430); fall back to the legacy 8-slot sweep when PTOP is unreadable."""
+    raw = bar.rd(PTOP_SCAL_NUM_GPCS)
+    if _topo_readable(raw):
+        n = raw & 0x1F
+        if 1 <= n <= 16:
+            return n
+    return GR_PLAN_SLOTS
+
+
 def dump_gr_plan(bar, fam="ada"):
     """Read-only PGRAPH planning-plane per-slot sweep.
 
@@ -2680,8 +2701,47 @@ def dump_gr_plan(bar, fam="ada"):
     variant advancing the window base by 0x8000 alongside the 8-slot 0x10000
     variant the offsets were extracted from (~0x6126xx, trace-only capture).
     Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
-    its stride.
+    its stride. Blackwell GB20x uses the same 0x10000 physical-slot stride as
+    Hopper, with PES relocated to 0x00822a78+4*slot (HAL 67-71).
     """
+    if fam.startswith("blackwell"):
+        slots = _gr_plan_blackwell_slots(bar)
+        pes_base = GB20X_PES_STATUS_BASE
+        print("  --- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; "
+              "Blackwell GB20x layout; read-only) ---")
+        print(f"  note: word = base + 0x10000*slot ({slots} GPC slots from PTOP 0x22430); "
+              f"PES at 0x{pes_base:08x}+4*slot")
+        print("  (0x00820dbc is GA100/Ampere/Ada); 0x50xxxx/0x820c38 reads are the "
+              "621 gsp_ga10x HAL footprint")
+        print("  (trace-only, not a consistency check).")
+        gate_any = False
+        for slot in range(slots):
+            s = GR_PLAN_SLOT_STRIDE * slot
+            units = bar.rd(GR_PLAN_UNITS_OFF + s)
+            gate = bar.rd(GR_PLAN_GATE_OFF + s)
+            status_addr = GR_PLAN_STATUS_BASE + 4 * slot
+            status = bar.rd(status_addr)
+            if gate not in (0, 0xFFFF_FFFF) and badf_bucket(gate) is None:
+                gate_any = True
+            if units == 0xFFFF_FFFF or badf_bucket(units) is not None:
+                tpc = "??"
+            else:
+                tpc = f"{units & 0x1f}"
+            pes_addr = pes_base + 4 * slot
+            pes = bar.rd(pes_addr)
+            print(f"  slot{slot}: UNITS 0x{GR_PLAN_UNITS_OFF + s:08x}={hx32(units)} tpc={tpc}  "
+                  f"STATUS_TPC 0x{status_addr:08x}={hx32(status)}  "
+                  f"PES 0x{pes_addr:08x}={hx32(pes)}  "
+                  f"gate 0x{GR_PLAN_GATE_OFF + s:08x}={hx32(gate)}")
+        print(f"  plan words, main path (row = offset, cols = slot0..slot{slots - 1}; "
+              "8 hex nibbles; badf/0xffffffff red in color mode):")
+        _print_gr_plan_matrix(bar, GR_PLAN_MAIN, GR_PLAN_SLOT_STRIDE, slots)
+        if gate_any:
+            print("  plan words, branch-taken path (gate 0x500420+0x10000*slot nonzero on some slot):")
+            _print_gr_plan_matrix(bar, GR_PLAN_COND, GR_PLAN_SLOT_STRIDE, slots)
+        else:
+            print("  note: gate(0x500420+0x10000*slot)=0 on all slots - RM takes the main path, conditional cluster not dumped")
+        return
     if fam in ("turing", "ada"):
         turing = fam == "turing"
         if turing:
@@ -3154,10 +3214,12 @@ GR_TOPO_UNITS = 0x0040_9604
 PTOP_SCAL_NUM_GPCS = 0x0002_2430
 PTOP_SCAL_TPC_GPC = 0x0002_2434
 GR_GPC_UNIT_BASE = 0x0050_2608
-# Hopper GH100 uses the 0x10000 physical-slot stride for GR_GPC_WINDOW
-# (2026-12-28 H200 scan: 0x502608/0x512608/0x522608/0x532608 valid records;
-# the 0x8000 dense stride aliases onto 0x50a608/0x51a608/... garbage).
-GR_GPC_UNIT_STRIDE_HOPPER = 0x0001_0000
+# Hopper GH100 and Blackwell GB20x use the 0x10000 physical-slot stride for
+# GR_GPC_WINDOW (2026-12-28 H200 and GB20x scans: 0x502608/0x512608/...
+# valid records; the 0x8000 dense stride aliases onto 0x50a608/0x51a608/...
+# garbage and misses the upper physical slots).
+GR_GPC_UNIT_STRIDE_PHYSICAL = 0x0001_0000
+GR_GPC_UNIT_STRIDE_HOPPER = GR_GPC_UNIT_STRIDE_PHYSICAL  # legacy alias
 GR_GPC_RED_SWITCH_BASE = 0x0050_2614
 GR_GPC_MYINDEX_BASE = 0x0050_2618
 GR_GPC_UNIT_STRIDE = 0x0000_8000
@@ -3218,6 +3280,12 @@ def _topology_family(boot0, fam):
     if fam in ("ampere", "ada", "hopper") or (fam and fam.startswith("blackwell")):
         return "ampada"
     return "unknown"
+
+
+def _gr_window_is_physical_slot(fam):
+    """Hopper GH100 and Blackwell GB20x address GR_GPC_WINDOW by physical GPC
+    slot (0x10000 stride, unit == GPC), unlike the 0x8000 dense index."""
+    return fam == "hopper" or bool(fam and fam.startswith("blackwell"))
 
 
 def _topology_family_label(family):
@@ -3441,17 +3509,19 @@ def analyze_topology(bar, boot0, fam):
     status_active_tpcs = None
     status_active_tpcs_partial = False
     status_active_per_gpc = []
-    hopper = fam == "hopper"
-    gr_unit_stride = GR_GPC_UNIT_STRIDE_HOPPER if hopper else GR_GPC_UNIT_STRIDE
+    physical_slots = _gr_window_is_physical_slot(fam)
+    gr_unit_stride = (GR_GPC_UNIT_STRIDE_PHYSICAL if physical_slots
+                      else GR_GPC_UNIT_STRIDE)
     if geometry is not None:
         # nvdriver's GR init loops `index in 0..RING_ENUM_GPC` and resolves
         # each dense GR unit index to a physical GPC via the nth set bit of
         # the active-GPC fuse mask (`gr_init.rs` `_nv033435rm`). Reading all
         # full-die windows instead makes units past the active count look
         # like floor-swept "missing GPCs" and mislabels shifted masks.
-        if hopper:
-            # Hopper GR windows are physical-slot indexed (not dense over
-            # active GPCs), so scan every full-die slot and map unit == GPC.
+        if physical_slots:
+            # Hopper/Blackwell GR windows are physical-slot indexed (not
+            # dense over active GPCs), so scan every full-die slot and map
+            # unit == GPC.
             scan_count = geometry["full_gpcs"]
         elif expected_active_gpc is not None:
             scan_count = min(expected_active_gpc, geometry["full_gpcs"])
@@ -3461,7 +3531,7 @@ def analyze_topology(bar, boot0, fam):
             scan_count = geometry["full_gpcs"]
 
         def physical_gpc_for_unit(unit):
-            if hopper:
+            if physical_slots:
                 return unit
             if status_active_mask is not None:
                 seen = 0
@@ -3618,7 +3688,7 @@ def analyze_topology(bar, boot0, fam):
             f"{expected_active_gpc}/{geometry['full_gpcs']} "
             f"(disabled mask 0x{status_disabled_mask or 0:x}); below PTOP full-die GPC "
             f"count={ptop_gpc} as expected for disabled GPC slots")
-    if (not hopper and expected_active_gpc is not None
+    if (not physical_slots and expected_active_gpc is not None
             and status_active_mask is not None and geometry is not None):
         full = geometry["full_gpcs"]
         full_mask = ((1 << full) - 1) if 0 < full < 32 else (0 if full == 0 else 0xFFFF_FFFF)
@@ -3937,14 +4007,20 @@ def print_topology(bar, boot0, fam):
                       f"{decode_gpc_rs_map_entry(v)}")
 
     if not rep["gr_units"]:
-        print("  GR_GPC_WINDOW 0x00502608/14/18+0x8000*g: skipped (die GPC count unknown)")
-        print("  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)")
+        stride = (GR_GPC_UNIT_STRIDE_PHYSICAL
+                  if _gr_window_is_physical_slot(fam) else GR_GPC_UNIT_STRIDE)
+        print(f"  GR_GPC_WINDOW 0x00502608/14/18+{stride:#06x}*g: skipped (die GPC count unknown)")
+        print(f"  GR_UNIT_TPC 0x00502608+{stride:#06x}*g: skipped (die GPC count unknown)")
     else:
         stride = rep.get("gr_unit_stride", GR_GPC_UNIT_STRIDE)
         if stride == GR_GPC_UNIT_STRIDE:
             gr_desc = "dense active-GPC unit index per nvdriver"
-        else:
+        elif fam == "hopper":
             gr_desc = "physical-slot stride for Hopper GH100"
+        elif fam and fam.startswith("blackwell"):
+            gr_desc = "physical-slot stride for Blackwell GB20x"
+        else:
+            gr_desc = "physical-slot stride"
         print(f"  GR_GPC_WINDOW 0x00502608+{stride:#06x}*g "
               f"({gr_desc}; "
               "UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; "
@@ -4257,7 +4333,10 @@ def report(bar, tag="", devpath=None):
               f"GPC={_topo(gpc)} TPC/GPC={_topo(tpc)} "
               f"FBP={_topo(fbp)} FBPA={_topo(fbpa)}")
         if gpc == 7 and tpc == 6:
-            print("    topology: GA102-class (7 GPC x 6 TPC)")
+            if blackwell:
+                print("    topology: 7 GPC x 6 TPC (Blackwell GB20x)")
+            else:
+                print("    topology: GA102-class (7 GPC x 6 TPC)")
         if _reg_readable(bar.rd(0x0082_0000)):
             lo, hi = bar.rd(0x0082_0344), bar.rd(0x0082_0348)
             print(f"  PDI (0x820344/48)      = {hx32(lo)}/{hx32(hi)} -> "
@@ -4282,7 +4361,7 @@ def report(bar, tag="", devpath=None):
     rrow(bar, ADA_ROWS)
     rrow(bar, AD1X_ROWS)
     rrow(bar, ADA_FUSE_ROWS)
-    if fam in ("ampere", "ada", "hopper"):
+    if fam in ("ampere", "ada", "hopper") or blackwell:
         # The per-GPC TPC matrix is printed once by the default one-shot
         # pipeline check (print_ampada_pipeline_check); printing dump_tpc here
         # too duplicated it right before gr_plan on 4060.
@@ -4617,6 +4696,8 @@ def report(bar, tag="", devpath=None):
         print_turing_pipeline_check(bar, devpath)
     elif fam in ("ampere", "ada", "hopper"):
         print_ampada_pipeline_check(bar, devpath)
+    elif blackwell:
+        dump_tpc(bar)
     unlocked = ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
     reapply_ok = (not unlocked and plm == 0xFFFF_FFFF
                   and fam != "hopper" and not blackwell)
@@ -7047,7 +7128,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.8"
+TOOL_VERSION = "0.9.9"
 
 
 def fuse_window_base(fam):

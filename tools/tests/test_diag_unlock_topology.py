@@ -492,6 +492,54 @@ class TopologyTests(unittest.TestCase):
         self.assertIn("GR_UNIT_TPC sum=66 (readable 8/8 GPCs)  STATUS_OPT_TPC_GPC active=66/72 (MATCH)", out)
         self.assertNotIn("TOPO WARN:", out)
 
+    def test_blackwell_gb20x_uses_10000_physical_slot_stride(self):
+        # 2026-12-28 GB20x field scan (7 GPC x 6 TPC = 42 TPC / 84 SM):
+        # GR_GPC_WINDOW is physical-slot indexed with the same 0x10000 stride
+        # as Hopper. The old dense 0x8000 sweep read slots 0..3 at
+        # 0x502608/0x512608/0x522608/0x532608 plus garbage at
+        # 0x50a608/0x51a608/0x52a608 (tpc 3/4/5, RED_SWITCH=0) and missed
+        # physical slots 4..6, producing a false sum=36 vs STATUS 42.
+        mod = self.mod
+        boot0 = 0x1b30_00A1  # GB203-class die 0x1b3 (not in die table -> PTOP)
+        regs = {
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x0804_0007,
+            mod.PTOP_SCAL_NUM_GPCS: 7,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            mod.AMPADA_STATUS_OPT_GPC: 0,
+            mod.RING_ENUM_GPC: 7,
+            mod.RING_ENUM_FBP: 8,
+            mod.RING_ENUM_LTC: 16,
+            mod.RING_ENUM_SYS: 0x0010_0401,
+            mod.RING_START_RESULTS: 1,
+        }
+        for g in range(7):
+            regs[mod.TPC_STATUS_BASE + 4 * g] = 0
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE_PHYSICAL * g] = 0x1444_18C6
+            regs[mod.GR_GPC_RED_SWITCH_BASE + mod.GR_GPC_UNIT_STRIDE_PHYSICAL * g] = 0x5209_0AA0
+            regs[mod.GR_GPC_MYINDEX_BASE + mod.GR_GPC_UNIT_STRIDE_PHYSICAL * g] = (g << 8) | g
+        # Garbage at the aliased dense odd-slot stride must not be read.
+        for g, raw in ((1, 0x23), (3, 0x24), (5, 0x25)):
+            regs[mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE * g] = raw
+        bar = FakeBar(regs)
+        rep = mod.analyze_topology(bar, boot0, "blackwell-gb2")
+        self.assertEqual(rep["gr_unit_stride"], mod.GR_GPC_UNIT_STRIDE_PHYSICAL)
+        self.assertEqual(len(rep["gr_units"]), 7)
+        self.assertEqual([u["unit"] for u in rep["gr_units"]], list(range(7)))
+        self.assertEqual([u["gpc"] for u in rep["gr_units"]], list(range(7)))
+        self.assertEqual(
+            [u["addr"] for u in rep["gr_units"]],
+            [mod.GR_GPC_UNIT_BASE + mod.GR_GPC_UNIT_STRIDE_PHYSICAL * g for g in range(7)])
+        self.assertEqual([u["tpc_count"] for u in rep["gr_units"]], [6] * 7)
+        self.assertEqual(rep["gr_tpc_sum"], 42)
+        self.assertEqual(rep["status_active_tpcs"], 42)
+        self.assertEqual(rep["warnings"], [])
+        self.assertFalse(any("dense over active GPCs" in n for n in rep["notes"]))
+        out = capture_print(mod.print_topology, bar, boot0, "blackwell-gb2")
+        self.assertIn("GR_GPC_WINDOW 0x00502608+0x10000*g (physical-slot stride for Blackwell GB20x", out)
+        self.assertIn("GR_UNIT_TPC sum=42 (readable 7/7 GPCs)  STATUS_OPT_TPC_GPC active=42/42 (MATCH)", out)
+        self.assertNotIn("TOPO WARN:", out)
+
     def test_default_report_prints_topology_block(self):
         mod = self.mod
         boot0 = 0x1620_00A1
@@ -543,6 +591,30 @@ class TopologyTests(unittest.TestCase):
         out_d3 = capture_print(mod.report, FakeBar({0x0000_0000: 0xFFFF_FFFF}))
         self.assertIn("device likely D3 / MEM decode off", out_d3)
         self.assertNotIn("--- topology", out_d3)
+
+    def test_gr_plan_blackwell_uses_ptop_slot_count_and_relocated_pes(self):
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0x1B30_00A1,
+            mod.PTOP_SCAL_NUM_GPCS: 7,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+        }
+        for g in range(7):
+            regs[mod.GR_PLAN_UNITS_OFF + mod.GR_PLAN_SLOT_STRIDE * g] = 0x1444_18C6
+            regs[mod.GB20X_PES_STATUS_BASE + 4 * g] = 4
+            regs[mod.GR_PLAN_STATUS_BASE + 4 * g] = 0
+        out = capture_print(mod.dump_gr_plan, FakeBar(regs), "blackwell-gb2")
+        self.assertIn("--- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; Blackwell GB20x layout", out)
+        self.assertIn("7 GPC slots from PTOP 0x22430", out)
+        self.assertIn("PES at 0x00822a78+4*slot", out)
+        self.assertIn("slot0: UNITS 0x00502608=0x144418c6 tpc=6  "
+                      "STATUS_TPC 0x00820c38=0x00000000  PES 0x00822a78=0x00000004", out)
+        self.assertIn("slot6: UNITS 0x00562608=0x144418c6 tpc=6  "
+                      "STATUS_TPC 0x00820c50=0x00000000  PES 0x00822a90=0x00000004", out)
+        self.assertIn("cols = slot0..slot6", out)
+        self.assertIn("00502608 144418c6 144418c6 144418c6 144418c6 144418c6 144418c6 144418c6", out)
+        self.assertNotIn("slot7", out)
+        self.assertNotIn("PES 0x00820dbc=", out)
 
     def test_gr_plan_block_slots_gate_and_table_sizes(self):
         mod = self.mod

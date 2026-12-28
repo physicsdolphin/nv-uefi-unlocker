@@ -325,6 +325,42 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertEqual(scan["matrix"]["reconf_off_tpcs"], 1)
         self.assertEqual(scan["matrix"]["defect_tpcs"], 6)
 
+    def test_read_tpc_scan_blackwell_gb203_5070ti_real_status_vector(self):
+        # Issue #237 comment 8155027215 (Gigabyte RTX 5070 Ti, 10de:2c05):
+        # 7 GPC x 6 TPC = 42/84 SM full die; STATUS_OPT_GPC=0x0f81 disables
+        # GPC0 (bit0; bits7..11 sentinel), STATUS_TPC=ff/c1/c0..c0 ->
+        # GPC1.TPC0 off, GPC2..6 full = 35/42 TPC = 70/84 SM.
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0x1B30_00A1,
+            mod.PTOP_SCAL_NUM_GPCS: 7,
+            mod.PTOP_SCAL_TPC_GPC: 6,
+            0x0082_0C1C: 0x0000_0F81,
+        }
+        for g, row in enumerate([0xFF, 0xC1, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0]):
+            regs[0x0082_0C38 + 4 * g] = row
+        for g in range(8):
+            regs[mod.AMPADA_TPC_DEFECTIVE[g]] = 0xBADF_5040
+            regs[mod.AMPADA_TPC_DISABLE_CP[g]] = 0xBADF_5040
+        bar = FakeBar(regs)
+        scan = mod.read_tpc_scan(bar)
+        self.assertEqual(scan["widths"], [6] * 7)
+        self.assertEqual(scan["matrix"]["active_tpcs"], 35)
+        self.assertEqual(scan["matrix"]["active_sms"], 70)
+        self.assertEqual(scan["matrix"]["gpc_disabled_tpcs"], 6)
+        self.assertEqual(scan["matrix"]["unknown_prot_tpcs"], 1)
+        self.assertEqual(scan["matrix"]["bad_gpcs"], 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.dump_tpc(bar)
+        text = out.getvalue()
+        self.assertIn("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---", text)
+        self.assertIn("TPC die: die-0x1b3 (PMC_BOOT_0=0x1b3000a1 die=0x1b3; "
+                      "7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)", text)
+        self.assertIn("total: 35/42 TPC active = 70/84 SM", text)
+        self.assertIn("0 TPC / 0 SM (GPC disabled)", text)
+        self.assertIn("[DEF/CP map n/a]", text)
+
     def test_dump_tpc_ga106_3060_output(self):
         regs = {
             0x0000_0000: 0xB760_00A1,
