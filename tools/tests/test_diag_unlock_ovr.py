@@ -78,17 +78,14 @@ class OvrRaceTests(unittest.TestCase):
             mod.select_ovr_plan(rows, requested=0)
         with self.assertRaises(ValueError):
             mod.select_ovr_plan(rows, requested=6)
-        # Make GPC2 a second RECONF cut: auto selection must demand --gpc.
+        # Make GPC2 a second RECONF cut: default now selects both GPCs.
         regs[0x0082_07A0] = 0  # clear GPC6 tail noise first
         regs[0x0082_0788 + 8] = 0x1
         regs[0x0082_0C38 + 8] = 0x1
         bar2 = FakeBar(regs)
         rows2 = [mod.read_gpc_ovr_regs(bar2, g) for g in range(mod.OVR_GPC_MAX)]
-        with self.assertRaises(ValueError) as cm:
-            mod.select_ovr_plan(rows2)
-        self.assertIn("multiple GPCs", str(cm.exception))
-        self.assertIn("GPC1", str(cm.exception))
-        self.assertIn("GPC2", str(cm.exception))
+        plans = mod.select_ovr_plans(rows2)
+        self.assertEqual([p["gpc"] for p in plans], [1, 2])
 
     def test_multi_plan_selection_all_rec_and_overlap_rejection(self):
         mod = self.mod
@@ -101,11 +98,8 @@ class OvrRaceTests(unittest.TestCase):
         plans = mod.select_ovr_plans(rows, all_rec=True)
         self.assertEqual([p["gpc"] for p in plans], [1, 2])
         self.assertEqual([p["target_ovr"] for p in plans], [1, 1])
-        with self.assertRaises(ValueError) as cm:
-            mod.select_ovr_plans(rows)
-        self.assertIn("--all-rec", str(cm.exception))
-        self.assertIn("GPC1", str(cm.exception))
-        self.assertIn("GPC2", str(cm.exception))
+        default_plans = mod.select_ovr_plans(rows)
+        self.assertEqual([p["gpc"] for p in default_plans], [1, 2])
         explicit = mod.select_ovr_plans(rows, requested=[2, 1])
         self.assertEqual([p["gpc"] for p in explicit], [1, 2])
         with self.assertRaises(ValueError):
@@ -129,9 +123,13 @@ class OvrRaceTests(unittest.TestCase):
         boot0 = 0x1930_00A1
         plans = [
             mod.build_ovr_plan({
-                "gpc": 1, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0}),
+                "gpc": 1, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0,
+                "defective": 0, "disable_cp": 0, "def_cp_known": True,
+                "gpc_disabled": False, "gpc_disable_known": True}),
             mod.build_ovr_plan({
-                "gpc": 2, "reconf": 2, "ctrl": 0, "ovr": 0, "status": 2, "opt": 0}),
+                "gpc": 2, "reconf": 2, "ctrl": 0, "ovr": 0, "status": 2, "opt": 0,
+                "defective": 0, "disable_cp": 0, "def_cp_known": True,
+                "gpc_disabled": False, "gpc_disable_known": True}),
         ]
         ovr1 = mod.OVR_GPC_BASE + 4
         ovr2 = mod.OVR_GPC_BASE + 8
@@ -165,9 +163,13 @@ class OvrRaceTests(unittest.TestCase):
         boot0 = 0x1930_00A1
         plans = [
             mod.build_ovr_plan({
-                "gpc": 1, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0}),
+                "gpc": 1, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0,
+                "defective": 0, "disable_cp": 0, "def_cp_known": True,
+                "gpc_disabled": False, "gpc_disable_known": True}),
             mod.build_ovr_plan({
-                "gpc": 2, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0}),
+                "gpc": 2, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0,
+                "defective": 0, "disable_cp": 0, "def_cp_known": True,
+                "gpc_disabled": False, "gpc_disable_known": True}),
         ]
         ovr1 = mod.OVR_GPC_BASE + 4
         ovr2 = mod.OVR_GPC_BASE + 8
@@ -194,6 +196,63 @@ class OvrRaceTests(unittest.TestCase):
         self.assertIn("GPC1 OVR restored", msg)
         self.assertIn("GPC2 OVR restored", msg)
         self.assertEqual((regs[ovr1], regs[st1], regs[ovr2]), (0, 1, 0))
+
+    def test_default_all_rec_excludes_def_cp_and_whole_gpc_disabled(self):
+        mod = self.mod
+        _, regs = ad103_regs()
+        # GPC2 RECONF bits 0+1; bit0 protected by DEF -> default targets bit1 only.
+        regs[0x0082_0788 + 8] = 0x3
+        regs[0x0082_0C38 + 8] = 0x3
+        regs[mod.AMPADA_TPC_DEFECTIVE[2]] = 0x1
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        plans = mod.select_ovr_plans(rows)
+        self.assertEqual([(p["gpc"], p["mask"]) for p in plans],
+                         [(1, 0x1), (2, 0x2)])
+        self.assertEqual(plans[1]["status_orig"], 0x3)
+        self.assertEqual(plans[1]["status_drop"], 0x3)
+        self.assertEqual(plans[1]["status_target"], 0x1)
+        with self.assertRaises(ValueError):
+            mod.build_ovr_plan(rows[2], mask_override=0x1)
+
+        # Protected bit1 too -> no plain RECONF bits; auto skips GPC2.
+        regs[mod.AMPADA_TPC_DISABLE_CP[2]] = 0x2
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        self.assertEqual([p["gpc"] for p in mod.select_ovr_plans(rows)], [1])
+        with self.assertRaises(ValueError) as cm:
+            mod.build_ovr_plan(rows[2])
+        self.assertIn("no plain RECONF bits", str(cm.exception))
+        regs[mod.AMPADA_TPC_DEFECTIVE[2]] = 0
+        regs[mod.AMPADA_TPC_DISABLE_CP[2]] = 0
+
+        # Whole-GPC disabled row: excluded from default, refused explicitly.
+        regs[mod.OVR_STATUS_OPT_GPC] = 1 << 2
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        self.assertEqual([p["gpc"] for p in mod.select_ovr_plans(rows)], [1])
+        with self.assertRaises(ValueError) as cm:
+            mod.build_ovr_plan(rows[2])
+        self.assertIn("whole-GPC disabled", str(cm.exception))
+        regs[mod.OVR_STATUS_OPT_GPC] = 0
+
+        # Missing DEF/CP map (high GPC), unreadable whole-GPC state, badf DEF.
+        regs[0x0082_0788 + 8] = 0x1
+        regs[0x0082_0C38 + 8] = 0x1
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        self.assertFalse(rows[8]["def_cp_known"])
+        regs[mod.OVR_STATUS_OPT_GPC] = 0xFFFFFFFF
+        rows_bad = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                    for g in range(mod.OVR_GPC_MAX)]
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plans(rows_bad)
+        self.assertEqual(rows[2]["gpc_disable_known"], True)
+        regs[mod.OVR_STATUS_OPT_GPC] = 0
+        regs[mod.AMPADA_TPC_DEFECTIVE[2]] = 0xBADF5040
+        rows_bad = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                    for g in range(mod.OVR_GPC_MAX)]
+        self.assertEqual([p["gpc"] for p in mod.select_ovr_plans(rows_bad)], [1])
 
     def test_gpc_sentinel_high_bits_are_ignored_outside_mask(self):
         mod = self.mod

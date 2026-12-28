@@ -39,9 +39,13 @@ gone by owner decision - the latch/restore checks are the guard.
 
 ssdiag 0.9.4 parity (2026-12-28): Windows Legacy follow-up (Linux timing
 unchanged: default --sync-wpr still polls READ+WRITE with both required and
-T_gsp+335ms). Log lines for a custom single-register sync no longer label the
-offset as WPR_ALLOW_READ or print None; --select also accepts vendor:device
-shorthand such as 10de:2704 against the sysfs device id. On Windows Legacy
+T_gsp+335ms). OVR race default (no --gpc/--all-rec) now selects every GPC
+with plain stock RECONF bits, excluding DEF/CP-protected bits, whole-GPC
+disabled rows, OPT/CTRL overlaps and protection-unmapped slots; --all-rec is
+kept as an explicit compatibility spelling. Log lines for a custom
+single-register sync no longer label the offset as WPR_ALLOW_READ or print
+None; --select also accepts vendor:device shorthand such as 10de:2704
+against the sysfs device id. On Windows Legacy
 ssdiag now defaults to WPR_ALLOW_WRITE (0x1fa818) with a 90ms drop and
 auto-prepares the safe card state: a live card is disabled at stock OVR=0 via
 pnputil /disable-device (waiting for CM_PROB_DISABLED), an already-disabled
@@ -7011,6 +7015,7 @@ OVR_OPT_DISABLE_BASE = 0x0082_0760
 OVR_CTRL_BASE = 0x0082_0838
 OVR_STATUS_BASE = 0x0082_0C38
 OVR_RECONFIG_PLM = 0x0082_00D8
+OVR_STATUS_OPT_GPC = 0x0082_0C1C  # bit set = whole GPC disabled
 OVR_WPR_ALLOW_READ = 0x001F_A814
 OVR_WPR_ALLOW_WRITE = 0x001F_A818
 OVR_WPR1_LO = 0x001F_A81C
@@ -7028,6 +7033,17 @@ def ovr_status_word(opt, reconf, ovr, ctrl):
 
 def read_gpc_ovr_regs(bar, gpc):
     d = 4 * gpc
+    if gpc < len(AMPADA_TPC_DEFECTIVE) and gpc < len(AMPADA_TPC_DISABLE_CP):
+        defective = bar.rd(AMPADA_TPC_DEFECTIVE[gpc])
+        disable_cp = bar.rd(AMPADA_TPC_DISABLE_CP[gpc])
+        def_cp_known = True
+    else:
+        defective = 0
+        disable_cp = 0
+        def_cp_known = False
+    status_gpc = bar.rd(OVR_STATUS_OPT_GPC)
+    gpc_disable_known = _ovr_word_readable(status_gpc)
+    gpc_disabled = gpc_disable_known and ((status_gpc >> gpc) & 1) != 0
     return {
         "gpc": gpc,
         "reconf": bar.rd(OVR_RECONF_BASE + d),
@@ -7035,6 +7051,11 @@ def read_gpc_ovr_regs(bar, gpc):
         "ovr": bar.rd(OVR_GPC_BASE + d),
         "status": bar.rd(OVR_STATUS_BASE + d),
         "opt": bar.rd(OVR_OPT_DISABLE_BASE + d),
+        "defective": defective,
+        "disable_cp": disable_cp,
+        "def_cp_known": def_cp_known,
+        "gpc_disabled": gpc_disabled,
+        "gpc_disable_known": gpc_disable_known,
     }
 
 
@@ -7056,24 +7077,52 @@ def build_ovr_plan(r, mask_override=None):
         raise ValueError(
             f"GPC{gpc} OVR={r['ovr']:#x} already overrides RECONF={reconf:#x} bits; "
             "restart/clear OVR before a fresh race")
+    if reconf == 0:
+        raise ValueError(
+            f"GPC{gpc} has no RECONF-disabled TPC bits (RECONF=0); nothing to enable via OVR")
+    if not r.get("gpc_disable_known", False):
+        raise ValueError(
+            f"GPC{gpc} STATUS_OPT_GPC({OVR_STATUS_OPT_GPC:#x}) is unreadable; "
+            "cannot verify whole-GPC state")
+    if r.get("gpc_disabled", False):
+        raise ValueError(
+            f"GPC{gpc} is whole-GPC disabled (STATUS_OPT_GPC bit set); "
+            "OVR cannot restore whole-GPC cuts")
+    if not r.get("def_cp_known", False):
+        raise ValueError(
+            f"GPC{gpc} DEF/CP map unavailable (high-GPC offset not located); "
+            "refusing protection-unmapped TPCs")
+    defective = r.get("defective", 0)
+    disable_cp = r.get("disable_cp", 0)
+    if not _ovr_word_readable(defective) or not _ovr_word_readable(disable_cp):
+        raise ValueError(
+            f"GPC{gpc} DEFECTIVE/DISABLE_CP={defective:#010x}/{disable_cp:#010x} "
+            "is unreadable; refusing to arm protected TPCs")
+    protected = (defective | disable_cp) & 0x3F
+    fused = (r["opt"] | r["ctrl"]) & 0x3F
+    usable = reconf & ~protected & ~fused
     if mask_override is not None:
         if mask_override == 0:
             raise ValueError(f"GPC{gpc} --ovr-mask must be nonzero")
         if mask_override & ~reconf:
             raise ValueError(
                 f"GPC{gpc} --ovr-mask {mask_override:#x} is not a subset of RECONF {reconf:#x}")
+        if mask_override & protected:
+            raise ValueError(
+                f"GPC{gpc} --ovr-mask {mask_override:#x} overlaps OPT_TPC_DEFECTIVE("
+                f"{defective:#x})/DISABLE_CP({disable_cp:#x}); refusing protected defects")
+        if mask_override & fused:
+            raise ValueError(
+                f"GPC{gpc} --ovr-mask {mask_override:#x} overlaps OPT_DISABLE({r['opt']:#x})/"
+                f"CTRL({r['ctrl']:#x}); OVR can only enable plain RECONF bits")
         mask = mask_override
     else:
-        mask = reconf
-    if mask == 0:
-        raise ValueError(
-            f"GPC{gpc} has no RECONF-disabled TPC bits (RECONF=0); nothing to enable via OVR")
-    # OVR only cancels the RECONF term in STATUS = OPT | (RECONF & ~OVR) |
-    # CTRL. A bit held off by OPT_DISABLE or CTRL cannot be enabled by OVR.
-    if (r["opt"] | r["ctrl"]) & mask:
-        raise ValueError(
-            f"GPC{gpc} mask {mask:#x} overlaps OPT_DISABLE({r['opt']:#x})/"
-            f"CTRL({r['ctrl']:#x}); OVR can only enable plain RECONF bits")
+        if usable == 0:
+            raise ValueError(
+                f"GPC{gpc} RECONF={reconf:#x} overlaps OPT_DISABLE({r['opt']:#x})/"
+                f"CTRL({r['ctrl']:#x}) or protected DEF/CP({protected:#x}); "
+                "no plain RECONF bits to target")
+        mask = usable
     # Compare only the bits being toggled: non-full GPCs can carry sentinel
     # bits above their physical TPC width (AD103 GPC3 reads STATUS=0x30 with
     # OPT/RECONF/CTRL=0 - reading-notes 6o).
@@ -7105,18 +7154,6 @@ def select_ovr_plans(regs, requested=None, all_rec=False, mask_override=None):
     requested = list(requested or [])
     if all_rec and requested:
         raise ValueError("--all-rec and --gpc are mutually exclusive")
-    if all_rec:
-        plans = []
-        for r in regs:
-            try:
-                plans.append(build_ovr_plan(r, mask_override))
-            except ValueError:
-                continue
-        if not plans:
-            raise ValueError(
-                "no GPC with a plain stock RECONF cut found for --all-rec (need readable "
-                "RECONF/OVR/STATUS matching the formula)")
-        return plans
     if requested:
         seen = set()
         plans = []
@@ -7130,23 +7167,22 @@ def select_ovr_plans(regs, requested=None, all_rec=False, mask_override=None):
             plans.append(build_ovr_plan(r, mask_override))
         plans.sort(key=lambda p: p["gpc"])
         return plans
-    candidates = []
+    # Default (and explicit --all-rec): every GPC with usable plain RECONF
+    # bits. build_ovr_plan excludes whole-GPC-disabled rows, DEF/CP-protected
+    # bits, OPT/CTRL overlaps, unreadable/tail slots and protection-unmapped
+    # high GPCs; each plan's mask is RECONF minus those excluded bits.
+    plans = []
     for r in regs:
         try:
-            build_ovr_plan(r, mask_override)
+            plans.append(build_ovr_plan(r, mask_override))
         except ValueError:
             continue
-        candidates.append(r)
-    if not candidates:
+    if not plans:
         raise ValueError(
             "no GPC with a plain stock RECONF cut found (need readable RECONF/OVR/STATUS "
-            "matching the formula); pass --gpc if you know the target slot")
-    if len(candidates) > 1:
-        names = ", ".join(f"GPC{r['gpc']}" for r in candidates)
-        raise ValueError(
-            f"multiple GPCs have a RECONF cut ({names}) - pass --all-rec to sandwich all "
-            "of them, or --gpc N (repeatable) to choose")
-    return [build_ovr_plan(candidates[0], mask_override)]
+            "matching the formula, no whole-GPC disable, and readable DEF/CP with no "
+            "protected overlap)")
+    return plans
 
 
 def select_ovr_plan(regs, requested=None, mask_override=None):
@@ -7761,12 +7797,13 @@ def main():
     ap.add_argument("--gpc", type=lambda x: int(x, 0), action="append", default=None,
                     metavar="N",
                     help="with --ovr-race: GPC index 0..=11; repeatable to sandwich several "
-                         "explicit GPCs (default auto-picks the single GPC with a plain stock "
-                         "RECONF cut)")
+                         "explicit GPCs. Without --gpc the default selects every GPC with "
+                         "plain stock RECONF bits, excluding DEF/CP-protected bits and "
+                         "whole-GPC-disabled rows")
     ap.add_argument("--all-rec", action="store_true",
-                    help="with --ovr-race: select every GPC with a plain stock RECONF cut "
-                         "(e.g. AD102 GPC1+GPC2 on 4090, multi-cut AD104 4070S) and sandwich "
-                         "all of them together; mutually exclusive with --gpc")
+                    help="with --ovr-race: explicit compatibility spelling for the default "
+                         "all-plain-RECONF-GPC selection (e.g. AD102 GPC1+GPC2 on 4090, "
+                         "multi-cut AD104 4070S); mutually exclusive with --gpc")
     ap.add_argument("--ovr-mask", default=None, metavar="HEX",
                     help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF)")
     ap.add_argument("--drop-ms", type=int, default=None, metavar="MS",

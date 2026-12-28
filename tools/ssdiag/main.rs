@@ -4,8 +4,11 @@
 //! OVR=RECONF&~OVR (read-back + STATUS verified) so OBJGRMGR/OBJGR caches the
 //! expanded TPC topology; Phase 2 drops OVR=0 so signed SEC2 AHESASC sees
 //! stock topology; Phase 3 restores OVR=target before OBJGR loads FECS/GPCCS.
-//! Multiple targets: repeatable --gpc N or --all-rec selects every plain
-//! stock RECONF-cut GPC and sandwiches all of them in the same three phases.
+//! Multiple targets: without --gpc the default selects every GPC with plain
+//! stock RECONF bits (RECONF minus DEF/CP and OPT/CTRL overlaps; whole-GPC
+//! disabled rows excluded) and sandwiches all of them in the same three
+//! phases; repeatable --gpc N selects an explicit subset, --all-rec is kept
+//! as an explicit compatibility spelling.
 //! Blind mode uses --drop-ms/--restore-ms (or --hold-ms) from trigger spawn.
 //! Windows Legacy defaults: `--sync-wpr` anchors on WPR_ALLOW_WRITE
 //! (0x1fa818), whose 0x08000800 -> 0x08000880 transition is ~111.7 ms before
@@ -11626,6 +11629,7 @@ const OVR_OPT_DISABLE_BASE: u32 = 0x0082_0760; // OPT_TPC_GPC_DISABLE[g]
 const OVR_CTRL_BASE: u32 = 0x0082_0838; // CTRL_OPT_TPC_GPC[g]
 const OVR_STATUS_BASE: u32 = 0x0082_0C38; // STATUS_OPT_TPC_GPC[g]
 const OVR_RECONFIG_PLM: u32 = 0x0082_00D8;
+const OVR_STATUS_OPT_GPC: u32 = 0x0082_0C1C; // bit set = whole GPC disabled
 const OVR_WPR_ALLOW_READ: u32 = 0x001F_A814;
 const OVR_WPR_ALLOW_WRITE: u32 = 0x001F_A818;
 const OVR_WPR1_LO: u32 = 0x001F_A81C; // WPR1_ADDR_LO (WPR2_ADDR_LO is 0x1fa824)
@@ -11644,6 +11648,11 @@ struct GpcOvrRegs {
     ovr: u32,
     status: u32,
     opt: u32,
+    defective: u32,
+    disable_cp: u32,
+    def_cp_known: bool,
+    gpc_disabled: bool,
+    gpc_disable_known: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11695,6 +11704,20 @@ fn ovr_status_word(opt: u32, reconf: u32, ovr: u32, ctrl: u32) -> u32 {
 
 fn read_gpc_ovr_regs(rd: &dyn Fn(u32) -> u32, gpc: usize) -> GpcOvrRegs {
     let d = 4 * gpc as u32;
+    let (defective, disable_cp, def_cp_known) = if gpc < AMPADA_TPC_DEFECTIVE.len()
+        && gpc < AMPADA_TPC_DISABLE_CP.len()
+    {
+        (
+            rd(AMPADA_TPC_DEFECTIVE[gpc]),
+            rd(AMPADA_TPC_DISABLE_CP[gpc]),
+            true,
+        )
+    } else {
+        (0, 0, false)
+    };
+    let status_gpc = rd(OVR_STATUS_OPT_GPC);
+    let gpc_disable_known = ovr_word_readable(status_gpc);
+    let gpc_disabled = gpc_disable_known && (status_gpc & (1u32 << gpc)) != 0;
     GpcOvrRegs {
         gpc,
         reconf: rd(OVR_RECONF_BASE + d),
@@ -11702,6 +11725,11 @@ fn read_gpc_ovr_regs(rd: &dyn Fn(u32) -> u32, gpc: usize) -> GpcOvrRegs {
         ovr: rd(OVR_GPC_BASE + d),
         status: rd(OVR_STATUS_BASE + d),
         opt: rd(OVR_OPT_DISABLE_BASE + d),
+        defective,
+        disable_cp,
+        def_cp_known,
+        gpc_disabled,
+        gpc_disable_known,
     }
 }
 
@@ -11732,6 +11760,39 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
             r.gpc, r.ovr, r.reconf
         ));
     }
+    if r.reconf == 0 {
+        return Err(format!(
+            "GPC{} has no RECONF-disabled TPC bits (RECONF=0); nothing to enable via OVR",
+            r.gpc
+        ));
+    }
+    if !r.gpc_disable_known {
+        return Err(format!(
+            "GPC{} STATUS_OPT_GPC({:#x}) is unreadable; cannot verify whole-GPC state",
+            r.gpc, OVR_STATUS_OPT_GPC
+        ));
+    }
+    if r.gpc_disabled {
+        return Err(format!(
+            "GPC{} is whole-GPC disabled (STATUS_OPT_GPC bit set); OVR cannot restore whole-GPC cuts",
+            r.gpc
+        ));
+    }
+    if !r.def_cp_known {
+        return Err(format!(
+            "GPC{} DEF/CP map unavailable (high-GPC offset not located); refusing protection-unmapped TPCs",
+            r.gpc
+        ));
+    }
+    if !ovr_word_readable(r.defective) || !ovr_word_readable(r.disable_cp) {
+        return Err(format!(
+            "GPC{} DEFECTIVE/DISABLE_CP={:#010x}/{:#010x} is unreadable; refusing to arm protected TPCs",
+            r.gpc, r.defective, r.disable_cp
+        ));
+    }
+    let protected = (r.defective | r.disable_cp) & 0x3F;
+    let fused = (r.opt | r.ctrl) & 0x3F;
+    let usable = r.reconf & !protected & !fused;
     let mask = match mask_override {
         Some(m) => {
             if m == 0 {
@@ -11743,25 +11804,30 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
                     r.gpc, r.reconf
                 ));
             }
+            if m & protected != 0 {
+                return Err(format!(
+                    "GPC{} --ovr-mask {m:#x} overlaps OPT_TPC_DEFECTIVE({:#x})/DISABLE_CP({:#x}); refusing protected defects",
+                    r.gpc, r.defective, r.disable_cp
+                ));
+            }
+            if m & fused != 0 {
+                return Err(format!(
+                    "GPC{} --ovr-mask {m:#x} overlaps OPT_DISABLE({:#x})/CTRL({:#x}); OVR can only enable plain RECONF bits",
+                    r.gpc, r.opt, r.ctrl
+                ));
+            }
             m
         }
-        None => r.reconf,
+        None => {
+            if usable == 0 {
+                return Err(format!(
+                    "GPC{} RECONF={:#x} overlaps OPT_DISABLE({:#x})/CTRL({:#x}) or protected DEF/CP({:#x}); no plain RECONF bits to target",
+                    r.gpc, r.reconf, r.opt, r.ctrl, protected
+                ));
+            }
+            usable
+        }
     };
-    if mask == 0 {
-        return Err(format!(
-            "GPC{} has no RECONF-disabled TPC bits (RECONF=0); nothing to enable via OVR",
-            r.gpc
-        ));
-    }
-    // OVR only cancels the RECONF term in STATUS = OPT | (RECONF & ~OVR) |
-    // CTRL. A bit that is also held off by OPT_DISABLE or CTRL cannot be
-    // enabled by OVR, so a plain RECONF target must not overlap them.
-    if (r.opt | r.ctrl) & mask != 0 {
-        return Err(format!(
-            "GPC{} mask {:#x} overlaps OPT_DISABLE({:#x})/CTRL({:#x}); OVR can only enable plain RECONF bits",
-            r.gpc, mask, r.opt, r.ctrl
-        ));
-    }
     // Compare only the bits being toggled: non-full GPCs can carry sentinel
     // bits above their physical TPC width (AD103 GPC3 reads STATUS=0x30 with
     // OPT/RECONF/CTRL=0 - see reading-notes 6o).
@@ -11794,8 +11860,10 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
 
 /// Pick the target GPC(s). A plain stock RECONF cut has readable regs,
 /// <=6-bit RECONF nonzero, STATUS matching the documented formula, no OVR
-/// override already set, and no overlap with OPT_DISABLE/CTRL on the toggled
-/// bits. This rejects the AD103 GPC6 slot (0x8207a0 reads 0x00010301 on a
+/// override already set, a readable DEF/CP pair with no protected overlap,
+/// and is not a whole-GPC-disabled row (STATUS_OPT_GPC). The default selects
+/// every such GPC; each mask is RECONF minus DEF/CP and OPT_DISABLE/CTRL
+/// overlap. This rejects the AD103 GPC6 slot (0x8207a0 reads 0x00010301 on a
 /// 7-GPC die) and any protection-unmapped slots.
 fn select_ovr_plans(
     regs: &[GpcOvrRegs],
@@ -11805,21 +11873,6 @@ fn select_ovr_plans(
 ) -> Result<Vec<OvrPlan>, String> {
     if all_rec && !requested.is_empty() {
         return Err("--all-rec and --gpc are mutually exclusive".to_string());
-    }
-    if all_rec {
-        let mut plans = Vec::new();
-        for r in regs {
-            if let Ok(p) = build_ovr_plan(r, mask_override) {
-                plans.push(p);
-            }
-        }
-        if plans.is_empty() {
-            return Err(
-                "no GPC with a plain stock RECONF cut found for --all-rec (need readable RECONF/OVR/STATUS matching the formula)"
-                    .to_string(),
-            );
-        }
-        return Ok(plans);
     }
     if !requested.is_empty() {
         let mut seen = std::collections::BTreeSet::new();
@@ -11837,27 +11890,24 @@ fn select_ovr_plans(
         plans.sort_by_key(|p| p.gpc);
         return Ok(plans);
     }
-    let mut candidates: Vec<&GpcOvrRegs> = Vec::new();
+    // Default (and explicit --all-rec): every GPC with usable plain RECONF
+    // bits. build_ovr_plan excludes whole-GPC-disabled rows, DEF/CP-protected
+    // bits, OPT/CTRL overlaps, unreadable/tail slots and protection-unmapped
+    // high GPCs; each plan's mask is RECONF minus those excluded bits.
+    let mut plans = Vec::new();
     for r in regs {
-        if build_ovr_plan(r, mask_override).is_ok() {
-            candidates.push(r);
+        if let Ok(p) = build_ovr_plan(r, mask_override) {
+            plans.push(p);
         }
     }
-    match candidates.len() {
-        0 => Err(
-            "no GPC with a plain stock RECONF cut found (need readable RECONF/OVR/STATUS matching the formula); pass --gpc if you know the target slot"
+    if plans.is_empty() {
+        return Err(
+            "no GPC with a plain stock RECONF cut found (need readable RECONF/OVR/STATUS matching the formula, no whole-GPC disable, and readable DEF/CP with no protected overlap)"
                 .to_string(),
-        ),
-        1 => Ok(vec![build_ovr_plan(candidates[0], mask_override)?]),
-        _ => Err(format!(
-            "multiple GPCs have a RECONF cut ({}) - pass --all-rec to sandwich all of them, or --gpc N (repeatable) to choose",
-            candidates
-                .iter()
-                .map(|r| format!("GPC{}", r.gpc))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+        );
     }
+    let _ = all_rec;
+    Ok(plans)
 }
 
 /// Single-target compatibility wrapper (existing tests/tooling).
@@ -12580,15 +12630,18 @@ OPTIONS:
                    (lock bit 0x80) +--restore-ms (default 1ms). Explicit --sync-offset
                    0x1fa814 selects the GSP-RM READ+WRITE pair (both must match 0x08000800,
                    rejecting the READ=0x0e00 transient) with a 335ms drop default. Multiple
-                   plain [REC] GPCs are sandwiched together with repeatable --gpc N or
-                   --all-rec (e.g. AD102 GPC1+GPC2). Standalone (only --select/--timing tuning
-                   flags); raises process/thread priority for the race
+                   plain [REC] GPCs are sandwiched together by default (e.g. AD102
+                   GPC1+GPC2); use repeatable --gpc N to select an explicit subset. Whole-GPC
+                   disabled rows, DEF/CP-protected TPCs, OPT/CTRL overlaps and unreadable/
+                   protection-unmapped slots are excluded. Standalone (only --select/--timing
+                   tuning flags); raises process/thread priority for the race
   --gpc <N>        with --ovr-race: target GPC index 0..=11; repeatable to sandwich several
-                   explicit GPCs. Default auto-picks the single GPC whose stock RECONF cut
-                   matches STATUS=OPT|(RECONF&~OVR)|CTRL
-  --all-rec        with --ovr-race: select every GPC with a plain stock RECONF cut (e.g.
-                   AD102 GPC1+GPC2 on 4090, multi-cut AD104 4070S) and sandwich all of them
-                   together; mutually exclusive with --gpc
+                   explicit GPCs. Without --gpc the default selects every GPC whose plain
+                   stock RECONF cut matches STATUS=OPT|(RECONF&~OVR)|CTRL while excluding
+                   DEF/CP-protected bits and whole-GPC-disabled rows
+  --all-rec        with --ovr-race: explicit compatibility spelling for the default all-plain-
+                   RECONF-GPC selection (i.e. AD102 GPC1+GPC2 on 4090, multi-cut AD104 4070S);
+                   mutually exclusive with --gpc
   --ovr-mask <hex> with --ovr-race: TPC bits to toggle (subset of each target GPC's RECONF);
                    default = that GPC's RECONF
   --drop-ms <ms>   with --ovr-race: blind = delay from trigger spawn to OVR=0 write;
@@ -18301,6 +18354,11 @@ mod tests {
                 ovr: 0,
                 status: 0,
                 opt: 0,
+                defective: 0,
+                disable_cp: 0,
+                def_cp_known: true,
+                gpc_disabled: false,
+                gpc_disable_known: true,
             })
             .collect();
         // #237 AD103 post-compute table: GPC0 DISABLE cut, GPC1 RECONF cut,
@@ -18339,13 +18397,15 @@ mod tests {
     }
 
     #[test]
-    fn ovr_plan_rejects_multiple_candidates_and_accepts_sentinel_bits() {
+    fn ovr_plan_selects_all_plain_rec_and_accepts_sentinel_bits() {
         let mut regs = ad103_ovr_table();
         regs[2].reconf = 0x1;
         regs[2].status = 0x1;
-        let err = select_ovr_plan(&regs, None, None).unwrap_err();
-        assert!(err.contains("multiple GPCs"), "{err}");
-        assert!(err.contains("GPC1") && err.contains("GPC2"), "{err}");
+        let plans = select_ovr_plans(&regs, &[], false, None).unwrap();
+        assert_eq!(
+            plans.iter().map(|p| p.gpc).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
 
         // AD103 GPC3-like high bits outside the mask must not veto a GPC
         // whose toggled bits satisfy STATUS=OPT|(RECONF&~OVR)|CTRL.
@@ -18354,6 +18414,72 @@ mod tests {
         let plan = build_ovr_plan(&r, None).unwrap();
         assert_eq!(plan.status_orig, 0x31);
         assert_eq!(plan.status_target, 0x0);
+    }
+
+    #[test]
+    fn ovr_default_all_rec_excludes_def_cp_and_whole_gpc_disabled() {
+        let mut regs = ad103_ovr_table();
+        // GPC2 has RECONF bits 0 and 1; bit0 is DEF/CP-protected, so the
+        // default plan must target only bit1.
+        regs[2].reconf = 0x3;
+        regs[2].status = 0x3;
+        regs[2].defective = 0x1;
+        let plans = select_ovr_plans(&regs, &[], false, None).unwrap();
+        assert_eq!(
+            plans.iter().map(|p| (p.gpc, p.mask)).collect::<Vec<_>>(),
+            vec![(1, 0x1), (2, 0x2)]
+        );
+        assert_eq!(plans[1].status_orig, 0x3);
+        assert_eq!(plans[1].status_drop, 0x3);
+        assert_eq!(plans[1].status_target, 0x1);
+        assert!(build_ovr_plan(&regs[2], Some(0x1)).is_err());
+
+        // Protected bits cannot be targeted explicitly; no plain bits left.
+        regs[2].disable_cp = 0x2;
+        let only_gpc1 = select_ovr_plans(&regs, &[], false, None).unwrap();
+        assert_eq!(only_gpc1.len(), 1);
+        assert_eq!(only_gpc1[0].gpc, 1);
+        let err = build_ovr_plan(&regs[2], None).unwrap_err();
+        assert!(err.contains("no plain RECONF bits"), "{err}");
+        regs[2].defective = 0;
+        regs[2].disable_cp = 0;
+
+        // Whole-GPC disabled row: excluded from default, refused explicitly.
+        regs[2].gpc_disabled = true;
+        let only_gpc1 = select_ovr_plans(&regs, &[], false, None).unwrap();
+        assert_eq!(only_gpc1.len(), 1);
+        let err = build_ovr_plan(&regs[2], None).unwrap_err();
+        assert!(err.contains("whole-GPC disabled"), "{err}");
+        regs[2].gpc_disabled = false;
+
+        // Unknown whole-GPC state, missing high-GPC DEF/CP map, and badf
+        // DEF/CP are all refused for explicit targets and skipped by default.
+        regs[2].gpc_disable_known = false;
+        assert_eq!(
+            select_ovr_plans(&regs, &[], false, None).unwrap().len(),
+            1
+        );
+        assert!(build_ovr_plan(&regs[2], None)
+            .unwrap_err()
+            .contains("STATUS_OPT_GPC"));
+        regs[2].gpc_disable_known = true;
+        regs[2].def_cp_known = false;
+        assert_eq!(
+            select_ovr_plans(&regs, &[], false, None).unwrap().len(),
+            1
+        );
+        assert!(build_ovr_plan(&regs[2], None)
+            .unwrap_err()
+            .contains("DEF/CP map unavailable"));
+        regs[2].def_cp_known = true;
+        regs[2].defective = 0xBADF_5040;
+        assert_eq!(
+            select_ovr_plans(&regs, &[], false, None).unwrap().len(),
+            1
+        );
+        assert!(build_ovr_plan(&regs[2], None)
+            .unwrap_err()
+            .contains("unreadable"));
     }
 
     #[test]
@@ -18369,9 +18495,12 @@ mod tests {
         );
         assert_eq!(all[0].target_ovr, 1);
         assert_eq!(all[1].target_ovr, 1);
-        let err = select_ovr_plans(&regs, &[], false, None).unwrap_err();
-        assert!(err.contains("--all-rec"), "{err}");
-        assert!(err.contains("GPC1") && err.contains("GPC2"), "{err}");
+        // Default (no --gpc/--all-rec) selects every plain RECONF GPC too.
+        let default_all = select_ovr_plans(&regs, &[], false, None).unwrap();
+        assert_eq!(
+            default_all.iter().map(|p| p.gpc).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
         let explicit = select_ovr_plans(&regs, &[2, 1], false, None).unwrap();
         assert_eq!(
             explicit.iter().map(|p| p.gpc).collect::<Vec<_>>(),
@@ -18400,6 +18529,11 @@ mod tests {
                     ovr: 0,
                     status: 1,
                     opt: 0,
+                    defective: 0,
+                    disable_cp: 0,
+                    def_cp_known: true,
+                    gpc_disabled: false,
+                    gpc_disable_known: true,
                 },
                 None,
             )
@@ -18412,6 +18546,11 @@ mod tests {
                     ovr: 0,
                     status: 2,
                     opt: 0,
+                    defective: 0,
+                    disable_cp: 0,
+                    def_cp_known: true,
+                    gpc_disabled: false,
+                    gpc_disable_known: true,
                 },
                 None,
             )
@@ -18479,6 +18618,11 @@ mod tests {
                     ovr: 0,
                     status: 1,
                     opt: 0,
+                    defective: 0,
+                    disable_cp: 0,
+                    def_cp_known: true,
+                    gpc_disabled: false,
+                    gpc_disable_known: true,
                 },
                 None,
             )
@@ -18491,6 +18635,11 @@ mod tests {
                     ovr: 0,
                     status: 1,
                     opt: 0,
+                    defective: 0,
+                    disable_cp: 0,
+                    def_cp_known: true,
+                    gpc_disabled: false,
+                    gpc_disable_known: true,
                 },
                 None,
             )

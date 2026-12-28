@@ -440,10 +440,14 @@ card booted with stock `OVR=0`. On Ada:
 
 `STATUS_OPT_TPC_GPC = OPT_TPC_GPC_DISABLE | (OPT_TPC_GPC_RECONFIG & ~GPC_OVR) | CTRL_OPT_TPC_GPC`
 
-The tool auto-selects the single plain stock RECONF-cut GPC, or takes
-repeatable `--gpc N` / `--all-rec` (e.g. AD102 GPC1+GPC2 on a 4090, or a
-multi-cut AD104 4070S) plus optional `--ovr-mask HEX`, prints the 12-slot
-scan, then performs (for every selected target):
+With no target flags the tool selects every GPC with plain stock RECONF bits:
+the mask is `RECONF` reduced by DEF/CP-protected bits and `OPT_DISABLE`/`CTRL`
+overlaps, while whole-GPC-disabled rows (`STATUS_OPT_GPC`, bit set = GPC off),
+unreadable/tail slots, and protection-unmapped high GPCs are excluded.
+Repeatable `--gpc N` selects an explicit subset; `--all-rec` is kept as an
+explicit compatibility spelling for the default all-plain-RECONF selection;
+optional `--ovr-mask HEX` narrows a mask (overlap with DEF/CP or OPT/CTRL is
+refused). It prints the 12-slot scan, then performs (for every selected target):
 
 1. **Phase 1 (pre-probe arm):** write `GPC_OVR = RECONF` to every target and
    verify both `OVR` and the toggled `STATUS` bits by read-back. This makes
@@ -497,8 +501,11 @@ scan, then performs (for every selected target):
 4. **Phase 3 (post-lock restore):** read-back verifies `OVR=RECONF` and the
    expanded `STATUS` bits for every target before OBJGR loads FECS/GPCCS.
 
-Only plain RECONF cuts are selected: a target whose mask overlaps
-`OPT_DISABLE`/`CTRL` is rejected (OVR only cancels the RECONF term). Every
+Only plain RECONF cuts are selected: whole-GPC-disabled rows and
+unreadable/unmapped DEF/CP slots are excluded; DEF/CP-protected bits and
+`OPT_DISABLE`/`CTRL` overlaps are removed from the default mask (an explicit
+`--ovr-mask` overlapping them is rejected; OVR only cancels the RECONF term).
+Every
 phase re-checks `PMC_BOOT_0` (no blind writes when BAR0 is unmapped or
 all-ones). Any failure or timeout restores all original OVRs and reports
 `RESULT=FAIL`; success leaves `OVR=RECONF` in place for the running driver and
