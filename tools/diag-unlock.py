@@ -43,8 +43,11 @@ T_gsp+335ms). Log lines for a custom single-register sync no longer label the
 offset as WPR_ALLOW_READ or print None; --select also accepts vendor:device
 shorthand such as 10de:2704 against the sysfs device id. On Windows Legacy
 ssdiag now defaults to WPR_ALLOW_WRITE (0x1fa818) with a 90ms drop and
-requires a pre-disabled card before arming OVR (disable-device -> enable-device;
-touching OVR while the driver is live froze Windows on AD103 #237).
+auto-prepares the safe card state: a live card is disabled at stock OVR=0 via
+pnputil /disable-device (waiting for CM_PROB_DISABLED), an already-disabled
+card is used directly, then Phase 1 arms OVR and the default trigger is
+pnputil /enable-device (touching OVR while the driver is live froze Windows on
+AD103 #237).
 
 ssdiag 0.9.3 parity (2026-12-28): timed OVR race mode for Ada AD10x TPC
 RECONF unlock (issue #237): `--ovr-race` performs the 3-phase GPC_OVR

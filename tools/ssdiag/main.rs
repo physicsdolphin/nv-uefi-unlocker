@@ -19,11 +19,15 @@
 //! (0x8200d8); only Ada is accepted, GPC auto-selection rejects
 //! non-plain/tail slots (AD103 0x8207a0 reads 0x10301), writes are
 //! read-back verified and every phase re-checks PMC_BOOT_0. The default
-//! Windows trigger is `pnputil /enable-device <id>` and requires the card
-//! pre-disabled at stock OVR=0 (`pnputil /disable-device`); a live driver is
-//! refused before Phase 1 because restarting it after arming OVR froze
-//! Windows on AD103 (#237). `--trigger-cmd` overrides the trigger command but
-//! does not bypass the pre-disabled check; the polling thread is raised to
+//! Windows workflow auto-prepares the safe window: if the card is live,
+//! ssdiag runs `pnputil /disable-device <id>` at stock OVR=0 and waits for
+//! `CM_PROB_DISABLED` (BAR0 stays mapped while disabled), then arms OVR and
+//! triggers `pnputil /enable-device <id>`; a card already disabled is used
+//! directly. A live card is never armed - touching OVR while the driver is
+//! live causes a TPC-topology mismatch freeze (AD103 #237), and
+//! `restart-device` offers no window between stop and the new probe.
+//! `--trigger-cmd` overrides only the trigger command. The polling thread is
+//! raised to
 //! HIGH_PRIORITY_CLASS + TIME_CRITICAL. `--raw-io` skips the full diagnostic
 //! dump for explicit raw writes/reads with per-write read-back; `--raw-watch`
 //! is the read-only timestamped register-change probe.
@@ -12560,12 +12564,14 @@ OPTIONS:
                    signed SEC2 AHESASC sees stock topology; Phase 3 restores OVR=target before
                    OBJGR loads FECS/GPCCS. Requires the loader to have left RECONFIG_PLM
                    (0x8200d8) OPEN. Writes are read-back verified; PMC_BOOT_0/STATUS checked
-                   at every phase. Windows workflow: disable the live card at stock OVR=0 first
-                   (pnputil /disable-device "<instance>"; BAR0 stays mapped while disabled);
-                   touching OVR while the driver is live causes a TPC-topology mismatch freeze
-                   (AD103 #237), so the tool refuses unless the card is disabled. The default
-                   trigger is pnputil /enable-device <instance>; --trigger-cmd overrides it but
-                   does not bypass the disabled check. Blind mode: --drop-ms D --restore-ms R
+                   at every phase. Windows workflow: if the card is live, the tool first
+                   disables it at stock OVR=0 with pnputil /disable-device "<instance>" and
+                   waits for CM_PROB_DISABLED (BAR0 stays mapped while disabled); an already
+                   disabled card is used directly. Touching OVR while the driver is live causes
+                   a TPC-topology mismatch freeze (AD103 #237), so a live card is never armed.
+                   The default trigger is pnputil /enable-device <instance>; --trigger-cmd
+                   overrides only the trigger command (auto-disable still applies when needed).
+                   Blind mode: --drop-ms D --restore-ms R
                    (both absolute from trigger spawn) or --hold-ms H. Automatic timing:
                    --sync-wpr on Windows defaults to WPR_ALLOW_WRITE (0x1fa818), whose
                    0x08000800 -> 0x08000880 transition is ~111.7ms before WPR1 lock in Legacy
@@ -12604,8 +12610,8 @@ OPTIONS:
                    0x08000880 or 0x08000f80 observed, 0x08000080/0x08000e00 rejected)
   --sync-timeout-ms <ms> default 15000 (T_gsp/lock timeout from trigger spawn)
   --trigger-cmd <cmd> override the default Windows pnputil /enable-device <instance>
-                   trigger with a cmd.exe /C command (e.g. a batch file); the card must
-                   still be pre-disabled at stock OVR=0 (the disabled check is not bypassed)
+                   trigger with a cmd.exe /C command (e.g. a batch file); a live card is
+                   still auto-disabled at stock OVR=0 before Phase 1
   --bar1-scan      READ-ONLY: measure the real usable BAR1 - config control 0xBC0 (hardware
                    aperture) vs the 0xff-saturation boundary of the decoded region (16 dwords
                    read at 15 offsets from 256 MiB to 31 GiB through mapped BAR1 windows).
@@ -14838,6 +14844,83 @@ fn restore_original_ovrs(
     format!("cleanup: {}", parts.join("; "))
 }
 
+const OVR_DISABLE_TIMEOUT_MS: u64 = 10000;
+
+fn pnputil_path() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    root.join("System32").join("pnputil.exe")
+}
+
+/// Auto-disable a live card at stock OVR=0 before arming, then wait until
+/// Windows reports CM_PROB_DISABLED. Returns the final (status, problem).
+fn disable_device_for_ovr_race(id: &str) -> Result<(u32, u32), String> {
+    use std::process::Command;
+    let pnputil = pnputil_path();
+    let status = Command::new(&pnputil)
+        .args(["/disable-device", id])
+        .status()
+        .map_err(|e| format!("spawn pnputil /disable-device failed: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "pnputil /disable-device exited with {:?}; refusing to arm OVR",
+            status.code()
+        ));
+    }
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(OVR_DISABLE_TIMEOUT_MS);
+    loop {
+        if let Some((st, prob)) = pnp_devnode_status_by_id(id) {
+            if pnp_problem_is_disabled(prob) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                return Ok((st, prob));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "device did not report CM_PROB_DISABLED within {OVR_DISABLE_TIMEOUT_MS} ms after pnputil /disable-device; refusing to arm OVR"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Best-effort cleanup after a failed auto-disabled run: only when the card
+/// is still disabled, issue pnputil /enable-device so the next boot is not
+/// left with a disabled display adapter. Returns a log line on success.
+fn reenable_device_if_disabled(id: &str) -> Option<String> {
+    let (st, prob) = pnp_devnode_status_by_id(id)?;
+    if !pnp_problem_is_disabled(prob) {
+        return None;
+    }
+    println!("  cleanup: device still disabled (status={st:#010x} problem={prob}); running pnputil /enable-device ...");
+    let pnputil = pnputil_path();
+    match std::process::Command::new(&pnputil)
+        .args(["/enable-device", id])
+        .status()
+    {
+        Ok(s) if s.success() => Some("cleanup: pnputil /enable-device succeeded".to_string()),
+        Ok(s) => {
+            eprintln!(
+                "  cleanup WARNING: pnputil /enable-device failed (exit {:?}); re-enable manually with pnputil /enable-device \"{id}\"",
+                s.code()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "  cleanup WARNING: spawn pnputil /enable-device failed: {e}; re-enable manually with pnputil /enable-device \"{id}\""
+            );
+            None
+        }
+    }
+}
+
+fn ovr_restore_message_ok(msg: &str) -> bool {
+    !msg.contains("MISMATCH") && !msg.contains("not restored")
+}
+
 fn spawn_ovr_trigger(
     instance: &str,
     custom: Option<&str>,
@@ -14850,10 +14933,7 @@ fn spawn_ovr_trigger(
         cmd.args(["/C", c]);
         desc = format!("cmd /C {c}");
     } else {
-        let root = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        let pnputil = root.join("System32").join("pnputil.exe");
+        let pnputil = pnputil_path();
         cmd = Command::new(&pnputil);
         cmd.args(["/enable-device", instance]);
         desc = format!("pnputil /enable-device {instance}");
@@ -14988,24 +15068,50 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         );
     }
 
-    // The default trigger is enable-device, not restart-device: Phase 1
-    // writes GPC_OVR before the trigger, and touching OVR while the driver is
-    // live caused an immediate TPC-topology mismatch freeze (AD103 #237).
-    // Require a pre-disabled card (disable at stock OVR=0 keeps BAR0 mapped;
-    // enable-device then lets the probe run with OVR armed). This check is not
-    // bypassed by --trigger-cmd because Phase 1 still writes before the trigger.
+    // Safe Windows window: never arm OVR while the driver is live (touching
+    // OVR under a live driver caused an immediate TPC-topology mismatch freeze
+    // on AD103 #237; pnputil /restart-device has no stop->arm window). If the
+    // card is already disabled, proceed directly; if live, disable it at stock
+    // OVR=0, wait for CM_PROB_DISABLED (BAR0 stays mapped while disabled), then
+    // arm and use the default enable-device trigger. Auto-disable is not
+    // skipped by --trigger-cmd because Phase 1 still writes before the trigger.
+    let mut auto_disabled = false;
     match pnp_devnode_status_by_id(&g.id) {
         Some((status, problem)) if pnp_problem_is_disabled(problem) => {
             println!(
-                "  device PnP before trigger: disabled (status={status:#010x} problem={problem}) - default trigger is pnputil /enable-device"
+                "  device PnP before trigger: already disabled (status={status:#010x} problem={problem}) - default trigger is pnputil /enable-device"
             );
         }
         Some((status, problem)) => {
-            eprintln!(
-                "ovr-race REFUSED: {} is not disabled (status={status:#010x} problem={problem}). Phase 1 writes GPC_OVR before the trigger; touching OVR while the driver is live caused an immediate TPC-topology mismatch freeze (AD103 #237). Disable the card at stock OVR=0 first:\n  pnputil /disable-device \"{}\"\nthen rerun (BAR0 stays mapped while disabled; default trigger is pnputil /enable-device). --trigger-cmd does not bypass this check.",
-                g.id, g.id
+            println!(
+                "  device PnP: live (status={status:#010x} problem={problem}); disabling at stock OVR=0 with pnputil /disable-device ..."
             );
-            return 2;
+            match disable_device_for_ovr_race(&g.id) {
+                Ok((st, prob)) => {
+                    auto_disabled = true;
+                    println!(
+                        "  device PnP before trigger: disabled (status={st:#010x} problem={prob}) - default trigger is pnputil /enable-device"
+                    );
+                }
+                Err(e) => {
+                    if let Some(note) = reenable_device_if_disabled(&g.id) {
+                        println!("  {note}");
+                    }
+                    eprintln!("ovr-race REFUSED: {e}; no OVR write was performed");
+                    return 2;
+                }
+            }
+            if !bar0_alive(&rd, boot0) {
+                eprintln!(
+                    "ovr-race: BAR0 identity changed after disable (PMC_BOOT_0={} expected {}) - refusing to arm OVR",
+                    hx32(rd(0)),
+                    hx32(boot0)
+                );
+                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                    println!("  {note}");
+                }
+                return 1;
+            }
         }
         None => {
             eprintln!(
@@ -15044,6 +15150,11 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     if !p1_ok {
         let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
         println!("  {msg}");
+        if auto_disabled && ovr_restore_message_ok(&msg) {
+            if let Some(note) = reenable_device_if_disabled(&g.id) {
+                println!("  {note}");
+            }
+        }
         eprintln!(
             "ovr-race REFUSED: Phase 1 read-back failed (PLM filter/RECONFIG_PLM closed or unexpected STATUS); trigger not started"
         );
@@ -15094,6 +15205,11 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         Ok(v) => v,
         Err(e) => {
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
+            if auto_disabled && ovr_restore_message_ok(&msg) {
+                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                    println!("  {note}");
+                }
+            }
             eprintln!("ovr-race: trigger failed: {e}; {msg}");
             return 1;
         }
@@ -15298,9 +15414,16 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
 
     // On failure restore the original OVR so the next retry starts from the
     // stock baseline; on success leave OVR=target for the running driver.
+    let mut restore_ok = true;
     if !timing_ok {
         let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
+        restore_ok = ovr_restore_message_ok(&msg);
         tl.note(std::time::Instant::now(), msg);
+    }
+    if auto_disabled && !timing_ok && restore_ok {
+        if let Some(note) = reenable_device_if_disabled(&g.id) {
+            tl.note(std::time::Instant::now(), note);
+        }
     }
     let _ = drop_done;
     let _ = armed;
@@ -18444,6 +18567,19 @@ mod tests {
         assert!(pnp_problem_is_disabled(CM_PROB_DISABLED));
         assert!(!pnp_problem_is_disabled(0));
         assert!(!pnp_problem_is_disabled(43));
+    }
+
+    #[test]
+    fn ovr_restore_message_ok_checks_readback_status() {
+        assert!(ovr_restore_message_ok(
+            "cleanup: GPC1 OVR restored to 0x0 (readback 0x0)"
+        ));
+        assert!(!ovr_restore_message_ok(
+            "cleanup: GPC1 OVR restore MISMATCH wrote 0x0, readback 0x1"
+        ));
+        assert!(!ovr_restore_message_ok(
+            "cleanup: BAR0 unmapped/teardown (PMC_BOOT_0=0xffffffff) - OVR not restored"
+        ));
     }
 
     #[test]

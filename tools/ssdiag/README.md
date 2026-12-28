@@ -448,20 +448,24 @@ scan, then performs (for every selected target):
 1. **Phase 1 (pre-probe arm):** write `GPC_OVR = RECONF` to every target and
    verify both `OVR` and the toggled `STATUS` bits by read-back. This makes
    OBJGRMGR / OBJGR cache the expanded TPC topology.
-2. **Trigger (Windows workflow: disable -> arm -> enable):** stop the live
-   driver BEFORE Phase 1 by disabling the card at stock `OVR=0`:
-   `pnputil /disable-device "<instance>"`. BAR0 stays mapped while the card is
-   disabled (AD103 #237), so ssdiag still maps/reads/writes it; do **not** use
-   `pnputil /restart-device` against a live driver: Phase 1 writes `GPC_OVR`
-   before the trigger, and touching OVR while the driver is live caused an
-   immediate TPC-topology mismatch freeze (AD103 #237). The default trigger is
-   now `pnputil /enable-device <instance>`; the tool checks the PnP problem
-   code and refuses before Phase 1 unless the card is disabled
-   (`CM_PROB_DISABLED` = 22). `--trigger-cmd` overrides the trigger command but
-   does not bypass the disabled check (Phase 1 still writes first). If a run
-   fails while the card stays disabled, restore it with
-   `pnputil /enable-device "<instance>"`. A blind run still prints the observed
-   WPR timeline so the next run can tune delays.
+2. **Trigger (Windows workflow: disable -> arm -> enable, automatic):** if the
+   card is live, the tool first disables it at stock `OVR=0` with
+   `pnputil /disable-device "<instance>"` and waits for `CM_PROB_DISABLED`
+   (= 22); if the card is already disabled, it proceeds directly. BAR0 stays
+   mapped while the card is disabled (AD103 #237), so ssdiag still
+   maps/reads/writes it; a live card is never armed. This is required because
+   touching OVR while the driver is live caused an immediate TPC-topology
+   mismatch freeze (AD103 #237), and `pnputil /restart-device` has no
+   user-space window to arm OVR between driver stop and the new probe. The
+   default trigger is `pnputil /enable-device <instance>`; `--trigger-cmd`
+   overrides only the trigger command (auto-disable still applies when the
+   card is live). If disable fails or the PnP state cannot be verified, the
+   tool refuses before Phase 1. On a failed run the original OVRs are restored
+   and, when the card was auto-disabled and is still disabled, the tool
+   best-effort re-enables it with `pnputil /enable-device`; the final PnP
+   line also prints the manual recovery command if it remains disabled. A
+   blind run still prints the observed WPR timeline so the next run can tune
+   delays.
    - **Windows Legacy automatic timing:** `--sync-wpr` defaults to
      `WPR_ALLOW_WRITE` (`0x1fa818`). The #237 Legacy watch showed WRITE
      `0x08000000 -> 0x08000800 -> 0x08000880` with `T_gsp -> WPR1 lock =
