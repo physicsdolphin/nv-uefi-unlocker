@@ -111,13 +111,14 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   106/107, AD102/103/104/106/107) with per-GPC physical TPC widths; the block
   matrix marks active `[ ON]`, non-defect cuts `[OFF]` (yellow; fuse/OPT/CTRL),
   RECONF cuts `[REC]` (orange; Ampere/Ada `RECONF & ~OVR`), protected defects
-  `[DEF]` and unreadable/absent slots, and separates protection-unmapped high
-  GPCs (AD102 GPC8..11). The write path itself is out of scope.
+  `[DEF]` and unreadable/absent slots, using the 12-slot Ada DEF/CP/RECONF map
+  (GPC7..11 relocated; see below). The write path itself is out of scope.
   The matrix resolves the `STATUS = OPT | (RECONF & ~OVR) | CTRL` layer for
-  Ampere/Ada by reading per-GPC `OPT_TPC_GPC_RECONFIG` (`0x820788+4g`) and
-  `GPC_OVR` (`0x820a40+4g`) alongside STATUS/OPT/CTRL. A tail slot with bits
-  above the die's TPC width (AD103 GPC6 reads `0x00010301`) is rejected rather
-  than turning cells orange; unreadable RECONF/OVR words fall back to yellow.
+  Ampere/Ada by reading per-GPC `OPT_TPC_GPC_RECONFIG` (`0x820788+4g` for
+  GPC0..5, then `0x820B94, 0x821218, 0x82121C, 0x821238, 0x82123C, 0x82125C`
+  for Ada GPC6..11) and `GPC_OVR` (`0x820a40+4g`) alongside STATUS/OPT/CTRL. A
+  tail slot with bits above the die's TPC width is rejected rather than turning
+  cells orange; unreadable RECONF/OVR words fall back to yellow.
   An OFF cell is orange only when its OPT/CTRL bit is clear and the unmasked
   RECONF bit explains it; OPT/CTRL precedence stays yellow. A protected
   `[DEF]` cell keeps red `DEF` text, but its outer brackets turn orange when
@@ -340,20 +341,34 @@ Ampere (30 series) and Ada (40 series):
 | GA104 | `0xB74` | 6 x 4 | 24 | 48 | 3070 46 SM = GPC4.TPC0 cut; STATUS[5:4] sentinel |
 | GA106 | `0xB76` | 3 x 5 | 15 | 30 | 3060 12GB 28 SM = GPC0.TPC3 defect (DEF/CP=0x8); STATUS bit 5 sentinel |
 | GA107 | `0xB77` | 2 x 5 | 10 | 20 | 3050 Laptop 16 SM = GPC0.TPC2 defect + GPC1.TPC0 trim; STATUS bit 5 sentinel |
-| AD102 | `0x192` | 12 x 6 | 72 | 144 | 4090 128 SM = GPC0 whole cut + GPC1/2 one TPC each; GPC8..11 DEF/CP unmapped |
+| AD102 | `0x192` | 12 x 6 | 72 | 144 | 4090 128 SM = GPC0 whole cut + GPC1/2 one TPC each; GPC7..11 DEF/CP + GPC6..11 RECONF mapped (ad102-fuse-map) |
 | AD103 | `0x193` | `6/6/6/4/6/6/6` | 40 | 80 | mixed width: GPC3 has 4 TPC; 4080 76 SM, 4070 Ti Super 66 SM |
 | AD104 | `0x194` | 5 x 6 | 30 | 60 | 4070 Super 56 SM = GPC0.TPC0 trim + GPC4.TPC2 defect |
 | AD106 | `0x196` | 3 x 6 | 18 | 36 | 4070 Laptop 36 SM full; 4060 Ti 34 SM cut |
 | AD107 | `0x197` | 3 x 4 | 12 | 24 | 4060 Laptop 24 SM full; 4050 Laptop 20 SM = GPC0/1 one TPC each; STATUS[5:4] sentinel |
 
-On GA10x/Ada the per-GPC DEF/CP words are the same eight-slot family used by
-the GA100 dictionary (`0x8205c8/0x820508/0x82050c/0x820514/0x820564/0x8205ac/
-0x820b84` and `0x820230/0x820504/0x8205f4/0x8205a0/0x8204c4/0x8204cc/0x820b8c`);
-the GPC7 word (`0x820b80/0x820b88`) is GA100-only (badf on consumer dies), and
-AD102 GPC8..11 DEF/CP offsets are not located yet. The matrix marks cuts in
-those unmapped GPCs as `[DEF/CP map n/a]` and counts them separately instead of
-claiming they are defect-free candidates. Absent GPC slots beyond the die
-domain are never scanned (`STAT_GPC` whole-GPC disables dominate the row).
+On GA10x/Ada GPC0..6 the per-GPC DEF/CP words are the shared GA100 dictionary
+family (`0x8205c8/0x820508/0x82050c/0x820514/0x820564/0x8205ac/0x820b84` and
+`0x820230/0x820504/0x8205f4/0x8205a0/0x8204c4/0x8204cc/0x820b8c`); the GA100
+GPC7 pair (`0x820b80/0x820b88`) is **not** the Ada slot. Ada uses the relocated
+12-slot tables from `binulahi/ad102-fuse-map` (cross-checked on public
+`nvmmonkey/ad102-fuse-map` dumps; `STATUS == DISABLE | RECONF` closes 12/12
+GPCs):
+
+| GPC | OPT_TPC_GPCn_DEFECTIVE | OPT_TPC_GPCn_DISABLE_CP | OPT_TPC_GPCn_RECONFIG | OPT_TPC_GPCn_DISABLE |
+|---:|---|---|---|---|
+| 0..5 | `0x8205c8/508/50c/514/564/5ac` | `0x820230/504/5f4/5a0/4c4/4cc` | `0x820788/78c/790/794/798/79c` | `0x820760+4g` |
+| 6 | `0x820b84` | `0x820b8c` | `0x820b94` | `0x820778` |
+| 7 | `0x8210a0` | `0x821260` | `0x821218` | `0x82077c` |
+| 8 | `0x8210a4` | `0x821264` | `0x82121c` | `0x820780` |
+| 9 | `0x8210a8` | `0x821268` | `0x821238` | `0x820784` |
+| 10 | `0x8210ac` | `0x82126c` | `0x82123c` | `0x820ba0` |
+| 11 | `0x8210b0` | `0x821270` | `0x82125c` | `0x820ba4` |
+
+Absent GPC slots beyond the die domain are never scanned (`STAT_GPC`
+whole-GPC disables dominate the row). Only an unreadable/unmapped DEF/CP word
+(unknown die or badf) is shown as `[DEF/CP map n/a]` and excluded from the
+proven candidate count.
 
 Example (TU106, 18-SM reverse target: `[7,7,7]` disables TPC0..2 in every
 GPC; `[ ON]` = active TPC = 2 SM, yellow `[OFF]` = fuse/OPT/CTRL disable,
@@ -372,17 +387,16 @@ Cell classification follows upstream CMP 40HX: its TPC unlock preserves
 `safe = opt_dis & (defective | disable_cp)` and clears only non-defective,
 non-CP bits. Accordingly, when the effective `STATUS_OPT_TPC_GPC` bit is set
 (TPC off):
-- a bit in `OPT_TPC_GPCn_DEFECTIVE` (Turing 0x0215c8/0x021508/0x02150c/0x021514/0x021564/0x0215ac
-  for GPC0..5; GA10x/Ada 0x8205c8/0x820508/0x82050c/0x820514/0x820564/0x8205ac/0x820b84)
-  or `OPT_TPC_GPCn_DISABLE_CP` (Turing 0x021230/0x021504/0x0215f4/0x0215a0/0x0214c4/0x0214cc;
-  GA10x/Ada 0x820230/0x820504/0x8205f4/0x8205a0/0x8204c4/0x8204cc/0x820b8c) is a protected
-  defect -> red `[DEF]`;
+- a bit in `OPT_TPC_GPCn_DEFECTIVE` or `OPT_TPC_GPCn_DISABLE_CP` is a
+  protected defect -> red `[DEF]` (Turing GPC0..5: `0x0215c8/0x021508/0x02150c/
+  0x021514/0x021564/0x0215ac` and `0x021230/0x021504/0x0215f4/0x0215a0/0x0214c4/
+  0x0214cc`; GA10x/Ada addresses in the table above);
 - otherwise, on Ampere/Ada, if the OPT/CTRL bit is clear and the unmasked
   `RECONF` bit (`RECONF & ~OVR`) is set -> orange `[REC]` (the cut is in the
   RECONF plane, not an OPT/CTRL shadow);
 - otherwise it is an active fuse/OPT/CTRL disable (factory SKU binning, or the
   loader's volatile reverse shadow writing OPT/CTRL) -> yellow `[OFF]`.
-  If the DEF/CP word is unreadable (badf) or unlocated (AD102 GPC8..11), the
+  If the DEF/CP word is unreadable (badf) or the die/GPC map is unknown, the
   OFF cell is flagged as protection-unmapped and excluded from the proven
   candidate count.
 The raw per-GPC `STATUS`/`OPT`/`CTRL`/`DEFECTIVE`/`DISABLE_CP` words are printed as an aligned table above the matrix (one row per GPC); Ampere/Ada also prints `RECONF=[...] OVR=[...]`, followed by `STAT_GPC` and `PTOP_FS_STATUS`.
@@ -443,7 +457,10 @@ card booted with stock `OVR=0`. On Ada:
 With no target flags the tool selects every GPC with plain stock RECONF bits:
 the mask is `RECONF` reduced by DEF/CP-protected bits and `OPT_DISABLE`/`CTRL`
 overlaps, while whole-GPC-disabled rows (`STATUS_OPT_GPC`, bit set = GPC off),
-unreadable/tail slots, and protection-unmapped high GPCs are excluded.
+unreadable/tail slots, and unreadable/unmapped DEF/CP slots are excluded. Ada
+GPC7..11 use the relocated DEF/CP/RECONF addresses (and GPC10/11 use relocated
+OPT_DISABLE at `0x820BA0/A4`), so high-GPC RECONF cuts are included like any
+other plain cut.
 Repeatable `--gpc N` selects an explicit subset; `--all-rec` is kept as an
 explicit compatibility spelling for the default all-plain-RECONF selection;
 optional `--ovr-mask HEX` narrows a mask (overlap with DEF/CP or OPT/CTRL is

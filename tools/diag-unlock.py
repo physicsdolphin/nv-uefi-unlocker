@@ -37,6 +37,15 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.5 parity (2026-12-28): Ada AD10x high-GPC fuse map from
+binulahi/ad102-fuse-map, cross-checked against public dumps. The TPC scan and
+OVR race reader use 12-slot Ada DEF/CP/RECONF/DISABLE tables: GPC7..11 DEF/CP
+(0x8210A0..0x8210B0 / 0x821260..0x821270), GPC6..11 RECONF (0x820B94,
+0x821218, 0x82121C, 0x821238, 0x82123C, 0x82125C), GPC8/9 DISABLE
+(0x820780/84) and GPC10/11 DISABLE (0x820BA0/A4). GPC7..11 cuts are now
+classified instead of showing `DEF/CP map n/a`, and high-GPC OVR targets are
+built from the correct RECONF/OPT/DEF/CP slots.
+
 ssdiag 0.9.4 parity (2026-12-28): Windows Legacy follow-up (Linux timing
 unchanged: default --sync-wpr still polls READ+WRITE with both required and
 T_gsp+335ms). OVR race default (no --gpc/--all-rec) now selects every GPC
@@ -82,15 +91,16 @@ restores the original OVR, and the process raises itself to SCHED_FIFO:80
 throttling.
 
 ssdiag 0.9.1 parity (2026-12-28): TPC matrix distinguishes fuse/OPT/CTRL OFF
-from RECONF cuts on Ampere/Ada. It reads per-GPC RECONF (0x820788+4g) and
-GPC_OVR (0x820a40+4g), marks `RECONF & ~OVR` OFF cells orange `[REC]` and
-remaining non-defect OFF cells yellow `[OFF]`, and prints raw RECONF/OVR rows.
-A protected `[DEF]` cell keeps red text but gets orange outer brackets if the
-same TPC also has an active RECONF bit (still counted as protected defect, not
-a RECONF candidate). OPT/CTRL precedence stays yellow, tail slots with bits
-above the die width (AD103 GPC6 0x00010301) are rejected, and unreadable
-RECONF/OVR falls back to yellow. Turing has no mapped RECONF/OVR plane
-(STATUS = OPT | CTRL), so all Turing non-defect OFF cells remain yellow.
+from RECONF cuts on Ampere/Ada. It reads per-GPC RECONF (0x820788+4g for
+GPC0..5; Ada GPC6..11 remapped to 0x820B94, 0x821218, 0x82121C, 0x821238,
+0x82123C, 0x82125C) and GPC_OVR (0x820a40+4g), marks `RECONF & ~OVR` OFF
+cells orange `[REC]` and remaining non-defect OFF cells yellow `[OFF]`, and
+prints raw RECONF/OVR rows. A protected `[DEF]` cell keeps red text but gets
+orange outer brackets if the same TPC also has an active RECONF bit (still
+counted as protected defect, not a RECONF candidate). OPT/CTRL precedence
+stays yellow, tail slots with bits above the die width are rejected, and
+unreadable RECONF/OVR falls back to yellow. Turing has no mapped RECONF/OVR
+plane (STATUS = OPT | CTRL), so all Turing non-defect OFF cells remain yellow.
 
 ssdiag 0.9.0 parity (2026-12-25): the default Ampere/Ada TPC block is now
 die-aware, matching ssdiag: PMC_BOOT_0 selects GA100/GA102/GA103/GA104/GA106/
@@ -98,9 +108,10 @@ GA107 or AD102/AD103/AD104/AD106/AD107 (per-GPC physical TPC widths, AD103
 GPC3=4), hardwired STATUS sentinel bits and absent GPC slots are ignored,
 STAT_GPC whole-GPC disables dominate the row, and the GPC x TPC block matrix
 separates active [ ON], non-defect [OFF], protected [DEF] and unreadable
-[?? ] cells using the eight-word DEF/CP tables. AD102 GPC8..11 (and consumer
-GPC7's badf pair) are flagged DEF/CP-unmapped instead of being called
-defect-free candidates; the experimentability summary prints the counts.
+[?? ] cells using the 8-word GA10x table and the 12-word Ada table (GPC7..11
+DEF/CP plus relocated RECONF from binulahi/ad102-fuse-map, validated against
+public dumps). Unreadable/unmapped DEF/CP slots are flagged instead of being
+called defect-free candidates; the experimentability summary prints the counts.
 
 Topology parity (2026-12-25, ssdiag 0.9.0): the default report prints a
 read-only topology block replacing the single GR_TOPO anchor print. GR_TOPO
@@ -450,8 +461,9 @@ ADA_DIES = [
     {"name": "AD106", "die_id": 0x196, "family": "ada", "widths": (6,) * 3},
     {"name": "AD107", "die_id": 0x197, "family": "ada", "widths": (4,) * 3},
 ]
-# GA10x/Ada per-GPC TPC defect words and CP shadows (8 slots; GPC7 pair is
-# GA100-only and AD102 GPC8..11 are not located - see read_tpc_scan).
+# GA100/GA10x per-GPC TPC defect words and CP shadows (8 slots; GPC0..6 shared
+# with Ada, GPC7 is the GA100 pair at 0x820B80/0x820B88). Ada dies use the
+# relocated 12-slot tables below instead.
 AMPADA_TPC_DEFECTIVE = [
     0x0082_05C8, 0x0082_0508, 0x0082_050C, 0x0082_0514,
     0x0082_0564, 0x0082_05AC, 0x0082_0B84, 0x0082_0B80,
@@ -459,6 +471,32 @@ AMPADA_TPC_DEFECTIVE = [
 AMPADA_TPC_DISABLE_CP = [
     0x0082_0230, 0x0082_0504, 0x0082_05F4, 0x0082_05A0,
     0x0082_04C4, 0x0082_04CC, 0x0082_0B8C, 0x0082_0B88,
+]
+# Ada (AD10x) per-GPC TPC fuse tables - 12 slots. GPC0..6 share the
+# GA100/GA10x DEF/CP entries; GPC7..11 come from binulahi/ad102-fuse-map and
+# are independently cross-checked against nvmmonkey/ad102-fuse-map public
+# dumps (STATUS == DISABLE | RECONF closes 12/12 GPCs; GPC10 DEF/CP nonzero on
+# 4090 81ca, GPC11 DISABLE+DEF/CP on 2689 addc/d245, GPC8/9 DISABLE 0x820780/84
+# confirmed on whole-cut 37c3).
+ADA_TPC_DEFECTIVE = [
+    0x0082_05C8, 0x0082_0508, 0x0082_050C, 0x0082_0514,
+    0x0082_0564, 0x0082_05AC, 0x0082_0B84, 0x0082_10A0,
+    0x0082_10A4, 0x0082_10A8, 0x0082_10AC, 0x0082_10B0,
+]
+ADA_TPC_DISABLE_CP = [
+    0x0082_0230, 0x0082_0504, 0x0082_05F4, 0x0082_05A0,
+    0x0082_04C4, 0x0082_04CC, 0x0082_0B8C, 0x0082_1260,
+    0x0082_1264, 0x0082_1268, 0x0082_126C, 0x0082_1270,
+]
+ADA_TPC_RECONFIG = [
+    0x0082_0788, 0x0082_078C, 0x0082_0790, 0x0082_0794,
+    0x0082_0798, 0x0082_079C, 0x0082_0B94, 0x0082_1218,
+    0x0082_121C, 0x0082_1238, 0x0082_123C, 0x0082_125C,
+]
+ADA_TPC_DISABLE = [
+    0x0082_0760, 0x0082_0764, 0x0082_0768, 0x0082_076C,
+    0x0082_0770, 0x0082_0774, 0x0082_0778, 0x0082_077C,
+    0x0082_0780, 0x0082_0784, 0x0082_0BA0, 0x0082_0BA4,
 ]
 # Turing per-GPC TPC defect words and CP shadows (the -0x7FF000 bank;
 # calibrated on TU106 and mirrored from ssdiag's Turing tables).
@@ -795,7 +833,8 @@ GA100_DEVID_ROWS = [
     ("PCIE_MAGIC_C", 0x0082_051C),
     ("PCIE_MAGIC_D", 0x0082_0520),
 ]
-# DISABLE contiguous 0x820760+4g, RECONFIG contiguous 0x820788+4g.
+# GA100: DISABLE contiguous 0x820760+4g, RECONFIG contiguous 0x820788+4g.
+# Ada uses ADA_TPC_DISABLE/ADA_TPC_RECONFIG instead (GPC6..11 relocated).
 GA100_TPC_DISABLE_BASE = 0x0082_0760
 GA100_TPC_RECONFIG_BASE = 0x0082_0788
 GA100_TPC_DEF_ROWS = [
@@ -2138,7 +2177,7 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
             ctrlv = 0
         ctrlv &= wmask
         # Trust a RECONF row only when readable and free of bits above this
-        # GPC's TPC width (AD103 slot 6 tail reads 0x00010301).
+        # GPC's TPC width (an out-of-width tail read is rejected).
         rec_raw = reconf_l[gpc] if gpc < len(reconf_l) else 0
         if _tpc_unreadable(rec_raw) or (rec_raw & ~wmask):
             recv = 0
@@ -2218,8 +2257,8 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
         "if RECONF also active), [?? ]=unreadable badf status")
     if unknown_prot_tpcs > 0:
         lines.append(
-            "  note: OFF cells in DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 pair "
-            "is GA100-only) are NOT proven defect-free candidates")
+            "  note: OFF cells in DEF/CP-unmapped GPCs (unreadable/unmapped "
+            "DEF/CP word) are NOT proven defect-free candidates")
     if widths and all(w == 4 for w in widths):
         lines.append(
             "  note: 4-TPC/GPC die - STATUS bits [5:4] are hardwired 1 and ignored")
@@ -2275,6 +2314,7 @@ def read_tpc_scan(bar):
                 f"PMC_BOOT_0={boot0:#010x} die=0x{die_id:03x} unknown and PTOP topology "
                 f"unreadable (GPC={gpc:#010x} TPC/GPC={tpc:#010x}); using legacy 8 GPC x 6 TPC window")
     is_turing = known is not None and known["family"] == "turing"
+    is_ada = known is not None and known["family"] == "ada"
     if is_turing:
         status_base, opt_base, ctrl_base = 0x0002_1C38, 0x0002_1760, 0x0002_1838
         stat_gpc_reg = 0x0002_1C1C
@@ -2286,18 +2326,19 @@ def read_tpc_scan(bar):
     else:
         status_base, opt_base, ctrl_base = TPC_STATUS_BASE, GA100_TPC_DISABLE_BASE, TPC_CTRL_BASE
         stat_gpc_reg, gpc_dis_reg, gpc_def_reg = 0x0082_0C1C, OPT_GPC_DISABLE, OPT_GPC_DEFECTIVE
-        def_addrs = AMPADA_TPC_DEFECTIVE
-        cp_addrs = AMPADA_TPC_DISABLE_CP
+        if is_ada:
+            def_addrs = ADA_TPC_DEFECTIVE
+            cp_addrs = ADA_TPC_DISABLE_CP
+        else:
+            def_addrs = AMPADA_TPC_DEFECTIVE
+            cp_addrs = AMPADA_TPC_DISABLE_CP
         en_sw_addr = AMPADA_EN_SW_OVERRIDE
     status, opt, ctrl, defective, disable_cp = [], [], [], [], []
     for gpc in range(len(widths)):
         off = 4 * gpc
         status.append(bar.rd(status_base + off))
-        opt_addr = opt_base + off
-        if known is not None and known["die_id"] == 0x192 and gpc == 10:
-            opt_addr = 0x0082_0BA0
-        elif known is not None and known["die_id"] == 0x192 and gpc == 11:
-            opt_addr = 0x0082_0BA4
+        opt_addr = (ADA_TPC_DISABLE[gpc]
+                    if is_ada and gpc < len(ADA_TPC_DISABLE) else opt_base + off)
         opt.append(bar.rd(opt_addr))
         ctrl.append(bar.rd(ctrl_base + off))
         if gpc < len(def_addrs) and gpc < len(cp_addrs):
@@ -2309,8 +2350,12 @@ def read_tpc_scan(bar):
     if is_turing:
         reconf, ovr = [], []
     else:
-        reconf = [bar.rd(GA100_TPC_RECONFIG_BASE + 4 * gpc)
-                  for gpc in range(len(widths))]
+        reconf = [
+            bar.rd(ADA_TPC_RECONFIG[gpc]
+                   if is_ada and gpc < len(ADA_TPC_RECONFIG)
+                   else GA100_TPC_RECONFIG_BASE + 4 * gpc)
+            for gpc in range(len(widths))
+        ]
         ovr = [bar.rd(GA100_SM_OVR_ISLAND + 4 * gpc)
                for gpc in range(len(widths))]
     matrix = build_tpc_matrix_named(name, widths, status, defective,
@@ -2409,14 +2454,16 @@ def print_tpc_scan(scan, print_raw_banks=True):
     if not scan["is_turing"]:
         print("      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow "
               "fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF "
-              "on Ada) + RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the "
+              "on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C "
+              "+ RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the "
               "Ada RPR RECONFIG RAM")
     if scan["stat_gpc_bad"]:
         print("      note: STAT_GPC unreadable - whole-GPC disables could not be applied; "
               "active count may be high")
-    if scan["die_id"] == 0x192 and len(widths) >= 12:
-        print("      note: AD102 OPT_TPC_GPC10/11 raw disable relocated to 0x820BA0/0x820BA4; "
-              "GPC8/9 raw disable offsets are not located (0x820780/84 read 0)")
+    if scan["known"] is not None and scan["known"]["family"] == "ada" and len(widths) >= 12:
+        print("      note: Ada GPC10/11 OPT_TPC_GPCn_DISABLE relocated to 0x820BA0/0x820BA4; "
+              "GPC8/9 DISABLE at 0x820780/84 (0x3F on a whole-cut GPC, 0 when cut via RECONF); "
+              "GPC6..11 RECONF mapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C")
     for line in matrix["lines"]:
         print(line)
     if matrix["bad_gpcs"] > 0:
@@ -2455,8 +2502,7 @@ def print_tpc_scan(scan, print_raw_banks=True):
                   "no non-defect candidate in this scan")
         if matrix["unknown_prot_tpcs"] > 0:
             print(f"  caveat: {matrix['unknown_prot_tpcs']} OFF TPC(s) sit in GPCs whose "
-                  "DEF/CP masks are unlocated (AD102 GPC8..11; GPC7 pair is GA100-only) "
-                  "- NOT proven candidates")
+                  "DEF/CP masks are unreadable or unmapped - NOT proven candidates")
 
 
 def dump_tpc(bar):
@@ -4076,7 +4122,7 @@ def print_ampada_pipeline_check(bar, devpath=None):
               "read-only verdict, no write path in scope (DEFECT=0 is not a "
               "defect-free certificate)")
     if matrix["unknown_prot_tpcs"] > 0:
-        print("      DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 badf on consumer dies): "
+        print("      DEF/CP-unmapped GPCs (unreadable/unmapped DEF/CP word): "
               "those OFF cells cannot be counted as candidates without a located "
               "defect/CP word")
     _print_pipeline_rebar(devpath)
@@ -4245,16 +4291,20 @@ def report(bar, tag="", devpath=None):
                 cells.append(f"{hx32(v)}")
             print(f"  {label:<10} [{chunk:>2}] " + " ".join(cells))
     if fam == "ada":
-        # AD102 relocation (ad102-fuse-map, issue #328): GPC10/11's raw
+        # ad102-fuse-map (issue #328 + high-GPC map): GPC10/11's raw
         # OPT_TPC_GPCn_DISABLE moved to 0x820BA0/0x820BA4 because 0x820788/
-        # 0x82078C are GPC0/1 _RECONFIG on AD10x; the contiguous 0x820760+4g
-        # TPC_DIS print above therefore reads 0 at the GPC10/11 slots even
-        # when those GPCs are cut (0x820780/84 at the GPC8/9 slots stay 0
-        # too - the GPC8/9 raw fuses are not located yet). Validated on two
-        # external 2689 dies (each carries 0x3F here exactly when its
-        # STATUS_OPT_TPC_GPC10/11 shows the cut).
+        # 0x82078C are GPC0/1 _RECONFIG on AD10x; GPC8/9 stay at 0x820780/84
+        # (0x3F on a whole-cut GPC, 0 when the cut is RECONFIG only). The
+        # contiguous 0x820760+4g TPC_DIS row above reads the GPC0/1 RECONF
+        # words at the GPC10/11 slots; GPC6..11 RECONF also moved off the
+        # contiguous 0x820788 array.
         cells = " ".join(f"{hx32(bar.rd(0x0082_0BA0 + 4 * i))}" for i in range(2))
         print(f"  TPC_DIS_ADA [ 0] {cells}  (GPC10/11 raw disable, relocated)")
+        cells = " ".join(hx32(bar.rd(ADA_TPC_RECONFIG[g])) for g in range(6))
+        print(f"  TPC_RECFG_MAP [0..5] {cells}  (GPC0..5 @0x820788+4g)")
+        cells = " ".join(hx32(bar.rd(ADA_TPC_RECONFIG[g])) for g in range(6, 12))
+        print("  TPC_RECFG_MAP [6..11] " + cells +
+              "  (GPC6..11 @0x820B94,0x821218,0x82121C,0x821238,0x82123C,0x82125C)")
     if fam == "ampere":
         gpc, tpc = bar.rd(0x0002_2430), bar.rd(0x0002_2434)
         if 1 <= gpc <= 16 and 1 <= tpc <= 32:
@@ -6875,7 +6925,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.4"
+TOOL_VERSION = "0.9.5"
 
 
 def fuse_window_base(fam):
@@ -7010,8 +7060,6 @@ def write_fuse_json(base_path, gpu_index, total, data):
 # loader to leave RECONFIG_PLM (0x8200d8) open.
 OVR_GPC_MAX = 12
 OVR_GPC_BASE = 0x0082_0A40
-OVR_RECONF_BASE = 0x0082_0788
-OVR_OPT_DISABLE_BASE = 0x0082_0760
 OVR_CTRL_BASE = 0x0082_0838
 OVR_STATUS_BASE = 0x0082_0C38
 OVR_RECONFIG_PLM = 0x0082_00D8
@@ -7033,9 +7081,9 @@ def ovr_status_word(opt, reconf, ovr, ctrl):
 
 def read_gpc_ovr_regs(bar, gpc):
     d = 4 * gpc
-    if gpc < len(AMPADA_TPC_DEFECTIVE) and gpc < len(AMPADA_TPC_DISABLE_CP):
-        defective = bar.rd(AMPADA_TPC_DEFECTIVE[gpc])
-        disable_cp = bar.rd(AMPADA_TPC_DISABLE_CP[gpc])
+    if gpc < len(ADA_TPC_DEFECTIVE) and gpc < len(ADA_TPC_DISABLE_CP):
+        defective = bar.rd(ADA_TPC_DEFECTIVE[gpc])
+        disable_cp = bar.rd(ADA_TPC_DISABLE_CP[gpc])
         def_cp_known = True
     else:
         defective = 0
@@ -7046,11 +7094,13 @@ def read_gpc_ovr_regs(bar, gpc):
     gpc_disabled = gpc_disable_known and ((status_gpc >> gpc) & 1) != 0
     return {
         "gpc": gpc,
-        "reconf": bar.rd(OVR_RECONF_BASE + d),
+        "reconf": (bar.rd(ADA_TPC_RECONFIG[gpc])
+                   if gpc < len(ADA_TPC_RECONFIG) else 0),
         "ctrl": bar.rd(OVR_CTRL_BASE + d),
         "ovr": bar.rd(OVR_GPC_BASE + d),
         "status": bar.rd(OVR_STATUS_BASE + d),
-        "opt": bar.rd(OVR_OPT_DISABLE_BASE + d),
+        "opt": (bar.rd(ADA_TPC_DISABLE[gpc])
+                if gpc < len(ADA_TPC_DISABLE) else 0),
         "defective": defective,
         "disable_cp": disable_cp,
         "def_cp_known": def_cp_known,
@@ -7090,7 +7140,7 @@ def build_ovr_plan(r, mask_override=None):
             "OVR cannot restore whole-GPC cuts")
     if not r.get("def_cp_known", False):
         raise ValueError(
-            f"GPC{gpc} DEF/CP map unavailable (high-GPC offset not located); "
+            f"GPC{gpc} DEF/CP map unavailable for this slot; "
             "refusing protection-unmapped TPCs")
     defective = r.get("defective", 0)
     disable_cp = r.get("disable_cp", 0)
@@ -7486,7 +7536,8 @@ def _run_ovr_race(devs, cfg):
         f"RECONFIG_PLM({OVR_RECONFIG_PLM:#010x})={hx32(plm)} ({decode_plm(plm)})")
     print(
         "  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     "
-        "[0x820760/0x820788/0x820838/0x820a40/0x820c38 +4g]")
+        "[OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, "
+        "CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]")
     for r in regs:
         print(
             f"  GPC{r['gpc']:>2}  {r['opt']:#010x} {r['reconf']:#010x} "

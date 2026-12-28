@@ -1,3 +1,10 @@
+//! ssdiag v0.9.5 (2026-12-28): 40-series (Ada AD10x) high-GPC fuse-map fix.
+//! Ada uses 12-slot tables: GPC7..11 DEF/CP, relocated RECONF for GPC6..11
+//! (0x820B94, 0x821218, 0x82121C, 0x821238, 0x82123C, 0x82125C), GPC8/9
+//! DISABLE at 0x820780/84 and GPC10/11 DISABLE at 0x820BA0/A4. The TPC
+//! matrix, raw sweep and --ovr-race scanner/selector now read those slots
+//! correctly instead of reading the old contiguous array or marking GPC8..11
+//! protection-unmapped.
 //! ssdiag v0.9.4 (2026-12-28): timed OVR race mode for Ada AD10x TPC
 //! RECONF unlock (issue #237) plus timing-safe raw helpers. `--ovr-race`
 //! performs the 3-phase GPC_OVR sandwich around a driver probe: Phase 1 arms
@@ -20,7 +27,7 @@
 //! keeps the T_gsp+335ms default. The WPR1 mirror reads WPR1_ADDR_LO
 //! 0x1fa81c (not WPR2_ADDR_LO 0x1fa824). Requires loader-opened RECONFIG_PLM
 //! (0x8200d8); only Ada is accepted, GPC auto-selection rejects
-//! non-plain/tail slots (AD103 0x8207a0 reads 0x10301), writes are
+//! non-plain/out-of-width slots (Ada GPC6..11 RECONF map applied), writes are
 //! read-back verified and every phase re-checks PMC_BOOT_0. The default
 //! Windows workflow auto-prepares the safe window: if the card is live,
 //! ssdiag runs `pnputil /disable-device <id>` at stock OVR=0 and waits for
@@ -45,8 +52,10 @@
 //! AD104 5x6, AD106 3x6, AD107 3x4 (2 SM/TPC). Per-GPC widths honor the
 //! hardwired STATUS sentinels (4-TPC bits[5:4], 5-TPC bit5), whole-GPC cuts
 //! (STAT_GPC) and absent GPC slots. OFF/DEF classification uses the 8-word
-//! GA10x/Ada DEF/CP tables; AD102 GPC8..11 (and consumer GPC7) are flagged
-//! protection-unmapped instead of being called defect-free candidates.
+//! GA10x table and the 12-word Ada table (GPC7..11 DEF/CP plus the relocated
+//! RECONF map from binulahi/ad102-fuse-map, independently cross-checked on
+//! public dumps where STATUS == DISABLE | RECONF closes 12/12 GPCs). Unreadable
+//! or unmapped DEF/CP words are flagged protection-unmapped.
 //! `--pipeline-check=N` accepts even 6..=144 (144-SM AD102); Ampere/Ada runs
 //! print FEAT SS, fuse PLM state, the matrix and an experimentability summary.
 //! ssdiag v0.8.39 (2026-12-25): `--pipeline-check` TPC block matrix now
@@ -253,7 +262,7 @@
 //! 0x8203f4/0x8204e4 + both PL2 write-enable bits), the two LTC broadcast
 //! words 0x17e000/0x17e27c (active-LTC-count copies of 0x12006c low 5 bits),
 //! and the stale-GA100-label fixes on Ada (SM_OVR/STAT banks, TPC_RECFG,
-//! SYS_PIPE -> TPC-disable bank A, GPC7 pair GA100-only, 0x8203f0 dedupe).
+//! SYS_PIPE -> TPC-disable bank A, Ada GPC7..11 relocated, 0x8203f0 dedupe).
 //! Same-version UI/inventory round (2026-11-13): all-ones cells render
 //! green everywhere so the PLM survey's OPEN marker needs no text tag and
 //! two-column rows keep their alignment, and --inventory now runs with no
@@ -7003,8 +7012,9 @@ const GA100_DEVID_ROWS: [(&str, u32); 6] = [
     ("PCIE_MAGIC_C", 0x0082_051C),
     ("PCIE_MAGIC_D", 0x0082_0520),
 ];
-/// Per-GPC TPC fuse words: DISABLE contiguous 0x820760+4g, RECONFIG
-/// contiguous 0x820788+4g, DEFECTIVE scattered (printed one by one).
+/// GA100 per-GPC TPC fuse words: DISABLE contiguous 0x820760+4g, RECONFIG
+/// contiguous 0x820788+4g, DEFECTIVE scattered (printed one by one). Ada
+/// uses ADA_TPC_DISABLE/RECONFIG/DEFECTIVE/DISABLE_CP above.
 const GA100_TPC_DISABLE_BASE: u32 = 0x0082_0760;
 const GA100_TPC_RECONFIG_BASE: u32 = 0x0082_0788;
 const GA100_TPC_DEF_ROWS: [(&str, u32); 8] = [
@@ -7187,7 +7197,7 @@ struct TpcScan {
     status: Vec<u32>,
     opt: Vec<u32>,
     ctrl: Vec<u32>,
-    /// Raw OPT_TPC_GPC_RECONFIG (0x820788+4g) per GPC; empty on Turing.
+    /// Raw OPT_TPC_GPC_RECONFIG per GPC (Ada GPC6..11 relocated); empty on Turing.
     reconf: Vec<u32>,
     /// Raw GPC_OVR (0x820a40+4g) per GPC; empty on Turing.
     ovr: Vec<u32>,
@@ -7247,6 +7257,7 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
         }
     };
     let is_turing = matches!(known.map(|d| d.family), Some(DieFamily::Turing));
+    let is_ada = matches!(known.map(|d| d.family), Some(DieFamily::Ada));
     let (status_base, opt_base, ctrl_base, stat_gpc_reg, gpc_dis_reg, gpc_def_reg) =
         if is_turing {
             (
@@ -7269,6 +7280,8 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
         };
     let (def_addrs, cp_addrs): (&[u32], &[u32]) = if is_turing {
         (&TURING_TPC_DEFECTIVE[..], &TURING_TPC_DISABLE_CP[..])
+    } else if is_ada {
+        (&ADA_TPC_DEFECTIVE[..], &ADA_TPC_DISABLE_CP[..])
     } else {
         (&AMPADA_TPC_DEFECTIVE[..], &AMPADA_TPC_DISABLE_CP[..])
     };
@@ -7280,14 +7293,11 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
     for gpc in 0..widths.len() {
         let off = 4 * gpc as u32;
         status.push(rd(status_base + off));
-        // AD102 relocation (ad102-fuse-map / issue #328): GPC10/11 raw
+        // ad102-fuse-map (issue #328 + high-GPC map): Ada GPC10/11 raw
         // OPT_TPC_GPCn_DISABLE live at 0x820BA0/0x820BA4 because 0x820788/
-        // 0x82078C are GPC0/1 _RECONFIG on Ada; GPC8/9 raw fuses stay at
-        // 0x820780/84 but their real offsets are still unlocated.
-        let opt_addr = if known.map(|d| d.die_id) == Some(0x192) && gpc == 10 {
-            0x0082_0ba0
-        } else if known.map(|d| d.die_id) == Some(0x192) && gpc == 11 {
-            0x0082_0ba4
+        // 0x82078C are GPC0/1 _RECONFIG on Ada; GPC8/9 stay at 0x820780/84.
+        let opt_addr = if is_ada && gpc < ADA_TPC_DISABLE.len() {
+            ADA_TPC_DISABLE[gpc]
         } else {
             opt_base + off
         };
@@ -7308,7 +7318,12 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
         let mut ovr = Vec::with_capacity(widths.len());
         for gpc in 0..widths.len() {
             let off = 4 * gpc as u32;
-            reconf.push(rd(GA100_TPC_RECONFIG_BASE + off));
+            let reconf_addr = if is_ada && gpc < ADA_TPC_RECONFIG.len() {
+                ADA_TPC_RECONFIG[gpc]
+            } else {
+                GA100_TPC_RECONFIG_BASE + off
+            };
+            reconf.push(rd(reconf_addr));
             ovr.push(rd(GA100_SM_OVR_ISLAND + off));
         }
         (reconf, ovr)
@@ -7417,7 +7432,7 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
     );
     if !scan.is_turing {
         println!(
-            "      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
+            "      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C + RECONF-cancel OVR island 0x820A40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
         );
     }
     if scan.stat_gpc_bad {
@@ -7427,7 +7442,7 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
     }
     if scan.die_id == 0x192 && scan.widths.len() >= 12 {
         println!(
-            "      note: AD102 OPT_TPC_GPC10/11 raw disable relocated to 0x820BA0/0x820BA4; GPC8/9 raw disable offsets are not located (0x820780/84 read 0)"
+            "      note: Ada GPC10/11 OPT_TPC_GPCn_DISABLE relocated to 0x820BA0/0x820BA4; GPC8/9 DISABLE at 0x820780/84 (0x3F on a whole-cut GPC, 0 when cut via RECONF); GPC6..11 RECONF mapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C"
         );
     }
     for line in &scan.matrix.lines {
@@ -7501,7 +7516,7 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
         }
         if scan.matrix.unknown_prot_tpcs > 0 {
             println!(
-                "  caveat: {} OFF TPC(s) sit in GPCs whose DEF/CP masks are unlocated (AD102 GPC8..11; GPC7 pair is GA100-only) - NOT proven candidates",
+                "  caveat: {} OFF TPC(s) sit in GPCs whose DEF/CP masks are unreadable or unmapped - NOT proven candidates",
                 scan.matrix.unknown_prot_tpcs
             );
         }
@@ -7902,7 +7917,7 @@ fn print_ampada_pipeline_check(
     }
     if scan.matrix.unknown_prot_tpcs > 0 {
         println!(
-            "      DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 badf on consumer dies): those OFF cells cannot be counted as candidates without a located defect/CP word"
+            "      DEF/CP-unmapped GPCs (unreadable/unmapped DEF/CP word): those OFF cells cannot be counted as candidates without a located defect/CP word"
         );
     }
     print_rebar_check(drv, g);
@@ -8074,13 +8089,9 @@ const TURING_TPC_DISABLE_CP: [u32; 6] = [
     0x0002_14cc,
 ];
 
-/// GA10x/Ada per-GPC TPC defect words and CP shadows (same addresses as the
-/// GA100 dictionary tables, verified across GA102/GA106/AD102/AD103/AD107).
-/// Only 8 slots exist here: GPC7's pair is GA100-only (badf on consumer
-/// dies), and OPT_TPC_GPC8..11_DEFECTIVE/_DISABLE_CP have no located offset
-/// on AD102 (ad102-fuse-map open question 1). The matrix therefore marks
-/// cuts in those high GPCs as protection-unmapped instead of pretending they
-/// are defect-free.
+/// GA100/GA10x per-GPC TPC defect words and CP shadows (8 slots; GPC0..6
+/// are shared with Ada, GPC7 is the GA100 pair at 0x820B80/0x820B88). Ada
+/// uses the relocated 12-slot tables below instead.
 const AMPADA_TPC_DEFECTIVE: [u32; 8] = [
     0x0082_05c8,
     0x0082_0508,
@@ -8100,6 +8111,72 @@ const AMPADA_TPC_DISABLE_CP: [u32; 8] = [
     0x0082_04cc,
     0x0082_0b8c,
     0x0082_0b88,
+];
+
+/// Ada (AD10x) per-GPC TPC fuse tables — 12 slots. GPC0..6 share the
+/// GA100/GA10x DEF/CP entries above; GPC7..11 were located by
+/// binulahi/ad102-fuse-map and independently checked against the public
+/// nvmmonkey/ad102-fuse-map dumps: STATUS == DISABLE | RECONF closes 12/12
+/// GPCs; GPC10 DEF/CP (0x8210AC/0x82126C) is nonzero on 4090 81ca, GPC11
+/// DISABLE+DEF/CP (0x820BA4/0x8210B0/0x821270) on 2689 addc/d245, and
+/// 0x820780/84 are GPC8/9 DISABLE (0x3F on whole-cut 37c3). RECONFIG is
+/// non-contiguous on Ada: 0x820788+4g for GPC0..5, then 0x820B94, 0x821218,
+/// 0x82121C, 0x821238, 0x82123C, 0x82125C for GPC6..11.
+const ADA_TPC_DEFECTIVE: [u32; 12] = [
+    0x0082_05c8,
+    0x0082_0508,
+    0x0082_050c,
+    0x0082_0514,
+    0x0082_0564,
+    0x0082_05ac,
+    0x0082_0b84,
+    0x0082_10a0,
+    0x0082_10a4,
+    0x0082_10a8,
+    0x0082_10ac,
+    0x0082_10b0,
+];
+const ADA_TPC_DISABLE_CP: [u32; 12] = [
+    0x0082_0230,
+    0x0082_0504,
+    0x0082_05f4,
+    0x0082_05a0,
+    0x0082_04c4,
+    0x0082_04cc,
+    0x0082_0b8c,
+    0x0082_1260,
+    0x0082_1264,
+    0x0082_1268,
+    0x0082_126c,
+    0x0082_1270,
+];
+const ADA_TPC_RECONFIG: [u32; 12] = [
+    0x0082_0788,
+    0x0082_078c,
+    0x0082_0790,
+    0x0082_0794,
+    0x0082_0798,
+    0x0082_079c,
+    0x0082_0b94,
+    0x0082_1218,
+    0x0082_121c,
+    0x0082_1238,
+    0x0082_123c,
+    0x0082_125c,
+];
+const ADA_TPC_DISABLE: [u32; 12] = [
+    0x0082_0760,
+    0x0082_0764,
+    0x0082_0768,
+    0x0082_076c,
+    0x0082_0770,
+    0x0082_0774,
+    0x0082_0778,
+    0x0082_077c,
+    0x0082_0780,
+    0x0082_0784,
+    0x0082_0ba0,
+    0x0082_0ba4,
 ];
 
 fn die_by_boot0(boot0: u32) -> Option<DieLayout> {
@@ -8126,8 +8203,8 @@ fn turing_die(boot0: u32) -> Option<DieLayout> {
 /// OPT_TPC_DISABLE_CP is a protected defect (`[DEF]`, red), while an active
 /// STATUS bit without either is an active/SKU/override disable (`[OFF]`,
 /// yellow). `gpc_disable_mask` is STATUS_OPT_GPC (bit set = whole GPC off).
-/// DEF/CP words beyond the mapped array length (AD102 GPC8..11), or a badf
-/// word (GPC7 on consumer dies), are treated as protection-unmapped: the cut
+/// DEF/CP words beyond the mapped array length (unknown die), or a badf
+/// word, are treated as protection-unmapped: the cut
 /// is shown as OFF but never counted as a proven candidate.
 struct TpcMatrix {
     lines: Vec<String>,
@@ -8257,8 +8334,8 @@ fn build_tpc_matrix_with_planes(
             .unwrap_or(0)
             & wmask;
         // Trust a RECONF row only when it is readable and has no bits above
-        // this GPC's TPC width. AD103 slot 6 (0x8207a0) reads 0x00010301 as a
-        // tail/other-register value and must not turn OFF cells orange.
+        // this GPC's TPC width (out-of-width/tail values must not turn OFF
+        // cells orange).
         let rec_v = if reconf.is_empty() {
             0
         } else {
@@ -8362,7 +8439,7 @@ fn build_tpc_matrix_with_planes(
     ));
     if unknown_prot_tpcs > 0 {
         lines.push(
-            "  note: OFF cells in DEF/CP-unmapped GPCs (AD102 GPC8..11; GPC7 pair is GA100-only) are NOT proven defect-free candidates"
+            "  note: OFF cells in DEF/CP-unmapped GPCs (unreadable/unmapped DEF/CP word) are NOT proven defect-free candidates"
                 .to_string(),
         );
     }
@@ -10223,7 +10300,8 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             // is NOT the GPC0 disable mask - 4090/4080 read identical
             // 1,0,1,0 despite different GPC0 masks (0x3f vs 0x01), a proven
             // coincidence - it is die-constant data of unknown role. The GPC7
-            // defective/CP pair is a GA100-only layout (badf on Ada).
+            // defective/CP pair at 0x820B80/88 is the GA100 layout; Ada's
+            // relocated GPC7..11 words are in the 12-slot tables.
             let ada_note = if fam == "ada" {
                 if (0x0082_03A0..=0x0082_03B8).contains(off) {
                     " [Ada bank A: die-constant, NOT GPC0 disable]"
@@ -10271,19 +10349,28 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         }
     }
     if fam == "ada" {
-        // AD102 relocation (ad102-fuse-map, issue #328): GPC10/11's raw
+        // ad102-fuse-map (issue #328 + high-GPC map): GPC10/11's raw
         // OPT_TPC_GPCn_DISABLE moved to 0x820BA0/0x820BA4 because 0x820788/
-        // 0x82078C are GPC0/1 _RECONFIG on AD10x; the contiguous 0x820760+4g
-        // TPC_DIS row above therefore reads 0 at the GPC10/11 slots even
-        // when those GPCs are cut (0x820780/84 at the GPC8/9 slots stay 0
-        // too - the GPC8/9 raw fuses are not located yet). Validated on two
-        // external 2689 dies (each carries 0x3F here exactly when its
-        // STATUS_OPT_TPC_GPC10/11 shows the cut).
+        // 0x82078C are GPC0/1 _RECONFIG on AD10x; GPC8/9 stay at
+        // 0x820780/84 (0x3F on a whole-cut GPC, 0 when the cut is RECONFIG
+        // only). The contiguous 0x820760+4g TPC_DIS row above therefore reads
+        // the GPC0/1 RECONF words at the GPC10/11 slots. GPC6..11 RECONF
+        // also moved off the contiguous 0x820788 array.
         print!("  TPC_DIS_ADA    {}", off_h(0x0082_0BA0));
         for i in 0..2u32 {
             print!(" {}", cell_val(rd(0x0082_0BA0 + i * 4)));
         }
         println!("  (GPC10/11 raw disable, relocated)");
+        print!("  TPC_RECFG_MAP");
+        for g in 0..6usize {
+            print!(" {}", cell_val(rd(ADA_TPC_RECONFIG[g])));
+        }
+        println!("  (GPC0..5 @0x820788+4g)");
+        print!("  TPC_RECFG_MAP");
+        for g in 6..12usize {
+            print!(" {}", cell_val(rd(ADA_TPC_RECONFIG[g])));
+        }
+        println!("  (GPC6..11 @0x820B94,0x821218,0x82121C,0x821238,0x82123C,0x82125C)");
     }
     if fam == "ampere" {
         // Fuse-domain capability summary (read-only). STATUS bit SET = TPC
@@ -11624,8 +11711,6 @@ fn fuse_rir_read(
 // possible because the loader left RECONFIG_PLM (0x8200d8) open.
 const OVR_GPC_MAX: usize = 12;
 const OVR_GPC_BASE: u32 = 0x0082_0A40; // GPC_OVR[g]
-const OVR_RECONF_BASE: u32 = 0x0082_0788; // OPT_TPC_GPC_RECONFIG[g]
-const OVR_OPT_DISABLE_BASE: u32 = 0x0082_0760; // OPT_TPC_GPC_DISABLE[g]
 const OVR_CTRL_BASE: u32 = 0x0082_0838; // CTRL_OPT_TPC_GPC[g]
 const OVR_STATUS_BASE: u32 = 0x0082_0C38; // STATUS_OPT_TPC_GPC[g]
 const OVR_RECONFIG_PLM: u32 = 0x0082_00D8;
@@ -11704,12 +11789,12 @@ fn ovr_status_word(opt: u32, reconf: u32, ovr: u32, ctrl: u32) -> u32 {
 
 fn read_gpc_ovr_regs(rd: &dyn Fn(u32) -> u32, gpc: usize) -> GpcOvrRegs {
     let d = 4 * gpc as u32;
-    let (defective, disable_cp, def_cp_known) = if gpc < AMPADA_TPC_DEFECTIVE.len()
-        && gpc < AMPADA_TPC_DISABLE_CP.len()
+    let (defective, disable_cp, def_cp_known) = if gpc < ADA_TPC_DEFECTIVE.len()
+        && gpc < ADA_TPC_DISABLE_CP.len()
     {
         (
-            rd(AMPADA_TPC_DEFECTIVE[gpc]),
-            rd(AMPADA_TPC_DISABLE_CP[gpc]),
+            rd(ADA_TPC_DEFECTIVE[gpc]),
+            rd(ADA_TPC_DISABLE_CP[gpc]),
             true,
         )
     } else {
@@ -11720,11 +11805,19 @@ fn read_gpc_ovr_regs(rd: &dyn Fn(u32) -> u32, gpc: usize) -> GpcOvrRegs {
     let gpc_disabled = gpc_disable_known && (status_gpc & (1u32 << gpc)) != 0;
     GpcOvrRegs {
         gpc,
-        reconf: rd(OVR_RECONF_BASE + d),
+        reconf: if gpc < ADA_TPC_RECONFIG.len() {
+            rd(ADA_TPC_RECONFIG[gpc])
+        } else {
+            0
+        },
         ctrl: rd(OVR_CTRL_BASE + d),
         ovr: rd(OVR_GPC_BASE + d),
         status: rd(OVR_STATUS_BASE + d),
-        opt: rd(OVR_OPT_DISABLE_BASE + d),
+        opt: if gpc < ADA_TPC_DISABLE.len() {
+            rd(ADA_TPC_DISABLE[gpc])
+        } else {
+            0
+        },
         defective,
         disable_cp,
         def_cp_known,
@@ -11780,7 +11873,7 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
     }
     if !r.def_cp_known {
         return Err(format!(
-            "GPC{} DEF/CP map unavailable (high-GPC offset not located); refusing protection-unmapped TPCs",
+            "GPC{} DEF/CP map unavailable for this slot; refusing protection-unmapped TPCs",
             r.gpc
         ));
     }
@@ -11863,8 +11956,8 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
 /// override already set, a readable DEF/CP pair with no protected overlap,
 /// and is not a whole-GPC-disabled row (STATUS_OPT_GPC). The default selects
 /// every such GPC; each mask is RECONF minus DEF/CP and OPT_DISABLE/CTRL
-/// overlap. This rejects the AD103 GPC6 slot (0x8207a0 reads 0x00010301 on a
-/// 7-GPC die) and any protection-unmapped slots.
+/// overlap. Non-plain/out-of-width slots and any protection-unmapped slots
+/// are rejected.
 fn select_ovr_plans(
     regs: &[GpcOvrRegs],
     requested: &[usize],
@@ -15082,7 +15175,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         decode_plm(plm)
     );
     println!(
-        "  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [0x820760/0x820788/0x820838/0x820a40/0x820c38 +4g]"
+        "  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]"
     );
     for r in &regs {
         println!(
@@ -16162,16 +16255,15 @@ mod tests {
     }
 
     #[test]
-    fn tpc_matrix_ad102_4090_and_high_gpc_unmapped_caveat() {
+    fn tpc_matrix_ad102_4090_and_high_gpc_located() {
         // 4090: GPC0 whole-GPC cut (STAT_GPC bit0), GPC1/2 one TPC each ->
-        // 64 TPC / 128 SM. DEF/CP arrays cover GPC0..7 only; cuts in GPC1/2
-        // are still in the mapped range and count as known OFF.
+        // 64 TPC / 128 SM. The 12-slot Ada DEF/CP tables cover GPC0..11 now.
         let ad102 = die_by_boot0(0x1920_00a1).unwrap();
         let mut st = [0u32; 12];
         st[0] = 0x3f;
         st[1] = 1;
         st[2] = 1;
-        let m = build_tpc_matrix(ad102, &st, &[0; 8], &[0; 8], 1);
+        let m = build_tpc_matrix(ad102, &st, &[0; 12], &[0; 12], 1);
         assert_eq!(m.active_tpcs, 64);
         assert_eq!(m.active_sms, 128);
         assert_eq!(m.disable_off_tpcs, 2);
@@ -16179,25 +16271,65 @@ mod tests {
         assert_eq!(m.unknown_prot_tpcs, 0);
         assert!(m.lines.iter().any(|l| l.contains("AD102: 12 GPC x 6 TPC")));
 
-        // A cut in GPC11 cannot be classified: no located DEF/CP word on
-        // AD102. It must be counted as protection-unmapped, not as a proven
-        // OFF candidate.
+        // A cut in GPC11 is now classifiable: zero DEF/CP makes it a known
+        // OFF candidate, not a protection-unmapped slot.
         let mut st = [0u32; 12];
         st[0] = 0x3f;
         st[1] = 1;
         st[2] = 1;
         st[11] = 1;
-        let m = build_tpc_matrix(ad102, &st, &[0; 8], &[0; 8], 1);
+        let m = build_tpc_matrix(ad102, &st, &[0; 12], &[0; 12], 1);
         assert_eq!(m.active_tpcs, 63);
         assert_eq!(m.active_sms, 126);
-        assert_eq!(m.disable_off_tpcs, 2);
-        assert_eq!(m.unknown_prot_tpcs, 1);
+        assert_eq!(m.disable_off_tpcs, 3);
+        assert_eq!(m.unknown_prot_tpcs, 0);
         let gpc11 = m.lines.iter().find(|l| l.starts_with("  GPC11")).unwrap();
-        assert!(gpc11.contains("[DEF/CP map n/a]"), "{gpc11}");
-        assert!(m
-            .lines
-            .iter()
-            .any(|l| l.contains("DEF/CP-unmapped GPCs")));
+        assert!(gpc11.contains("[OFF]"), "{gpc11}");
+        assert!(!gpc11.contains("n/a"), "{gpc11}");
+        assert!(!m.lines.iter().any(|l| l.contains("DEF/CP-unmapped GPCs")));
+
+        // The relocated GPC11 DEF/CP slot protects the same bit.
+        let mut def = [0u32; 12];
+        def[11] = 1;
+        let m = build_tpc_matrix(ad102, &st, &def, &[0; 12], 1);
+        assert_eq!(m.defect_tpcs, 1);
+        assert_eq!(m.disable_off_tpcs, 2);
+        let gpc11 = m.lines.iter().find(|l| l.starts_with("  GPC11")).unwrap();
+        assert!(gpc11.contains("[DEF]"), "{gpc11}");
+    }
+
+    #[test]
+    fn tpc_scan_reads_ad102_high_gpc_maps() {
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0x1920_00a1,
+            0x0082_0c1c => 0,          // no whole-GPC disable
+            0x0082_0788 => 1,          // GPC0 RECONFIG (low contiguous)
+            0x0082_07a0 => 0x0001_0301, // old wrong GPC6 slot - must not be read
+            0x0082_0b94 => 0,          // GPC6 RECONFIG relocated
+            0x0082_0c58 => 1,          // GPC8 STATUS
+            0x0082_121c => 1,          // GPC8 RECONFIG relocated
+            0x0082_0c60 => 0x3f,       // GPC10 STATUS
+            0x0082_0ba0 => 0x3f,       // GPC10 DISABLE relocated
+            0x0082_10ac => 0x3f,       // GPC10 DEFECTIVE relocated
+            0x0082_126c => 0x0c,       // GPC10 DISABLE_CP relocated
+            0x0082_0ba4 => 0x01,       // GPC11 DISABLE relocated
+            0x0082_10b0 => 0x02,       // GPC11 DEFECTIVE relocated
+            0x0082_1270 => 0x02,       // GPC11 DISABLE_CP relocated
+            _ => 0,
+        };
+        let scan = read_tpc_scan(&rd);
+        assert!(matches!(scan.known.map(|d| d.family), Some(DieFamily::Ada)));
+        assert_eq!(scan.reconf[0], 1);
+        assert_eq!(scan.reconf[6], 0, "GPC6 must read 0x820B94, not 0x8207A0");
+        assert_eq!(scan.reconf[8], 1);
+        assert_eq!(scan.opt[10], 0x3f);
+        assert_eq!(scan.defective[10], 0x3f);
+        assert_eq!(scan.disable_cp[10], 0x0c);
+        assert_eq!(scan.opt[11], 0x01);
+        assert_eq!(scan.defective[11], 0x02);
+        assert_eq!(scan.disable_cp[11], 0x02);
+        assert_eq!(scan.matrix.reconf_off_tpcs, 1);
+        assert_eq!(scan.matrix.defect_tpcs, 6); // GPC10 all six bits DEF
     }
 
     #[test]
@@ -16336,8 +16468,8 @@ mod tests {
         );
         assert_eq!((m2.fuse_off_tpcs, m2.reconf_off_tpcs), (1, 0));
 
-        // AD103 GPC6 tail word 0x00010301 has bits outside the 6-bit TPC mask;
-        // it is a tail/other-register read, not a RECONF row.
+        // An out-of-width RECONF word (e.g. legacy AD103 GPC6 tail read
+        // 0x00010301) has bits outside the 6-bit TPC mask and is rejected.
         let reconf3 = [0x0001_0301u32, 0];
         let ovr3 = [0u32; 2];
         let status3 = [1u32, 0];
@@ -16374,7 +16506,8 @@ mod tests {
     #[test]
     fn tpc_scan_reads_ad103_reconf_and_ovr_planes() {
         // End-to-end AD103 scan: GPC0 OPT_DISABLE=1 (yellow), GPC1 RECONF=1
-        // (orange), GPC3 sentinel 0x30, GPC6 tail slot 0x00010301 ignored.
+        // (orange), GPC3 sentinel 0x30, GPC6 mapped RECONF out-of-width
+        // sentinel 0x00010301 ignored (old 0x8207a0 slot must not be read).
         let rd = |off: u32| match off {
             0x0000_0000 => 0x1930_00a1,
             0x0082_0c38 => 1,
@@ -16383,7 +16516,8 @@ mod tests {
             0x0082_0c1c => 0x0000_0f80,
             0x0082_0760 => 1,
             0x0082_078c => 1,
-            0x0082_07a0 => 0x0001_0301,
+            0x0082_07a0 => 0xdead_beef,
+            0x0082_0b94 => 0x0001_0301,
             _ => 0,
         };
         let scan = read_tpc_scan(&rd);
@@ -18362,7 +18496,7 @@ mod tests {
             })
             .collect();
         // #237 AD103 post-compute table: GPC0 DISABLE cut, GPC1 RECONF cut,
-        // GPC3 4-TPC high-bit sentinel 0x30, GPC6 tail slot 0x00010301.
+        // GPC3 4-TPC high-bit sentinel 0x30, GPC6 out-of-width sentinel 0x00010301.
         regs[0].opt = 0x1;
         regs[0].status = 0x1;
         regs[1].reconf = 0x1;
@@ -18480,6 +18614,48 @@ mod tests {
         assert!(build_ovr_plan(&regs[2], None)
             .unwrap_err()
             .contains("unreadable"));
+    }
+
+    #[test]
+    fn ovr_high_gpc_addresses_and_selection() {
+        let rd = |off: u32| match off {
+            0x0082_0c1c => 0,          // no whole-GPC disable
+            0x0082_0788 => 1,          // GPC0 RECONF (must not leak into GPC10 opt)
+            0x0082_0ba0 => 0x3f,       // GPC10 OPT_DISABLE relocated
+            0x0082_0ba4 => 0x02,       // GPC11 OPT_DISABLE relocated
+            0x0082_0c58 => 1,          // GPC8 STATUS
+            0x0082_121c => 1,          // GPC8 RECONF relocated
+            0x0082_10a4 => 0,          // GPC8 DEFECTIVE relocated
+            0x0082_1264 => 0,          // GPC8 DISABLE_CP relocated
+            _ => 0,
+        };
+        let regs: Vec<_> = (0..OVR_GPC_MAX)
+            .map(|gpc| read_gpc_ovr_regs(&rd, gpc))
+            .collect();
+        assert_eq!(regs[8].reconf, 1);
+        assert!(regs[8].def_cp_known);
+        assert_eq!(regs[10].opt, 0x3f);
+        assert_eq!(regs[11].opt, 0x02);
+        assert_eq!(regs[8].defective, 0);
+        assert_eq!(regs[8].disable_cp, 0);
+        let plans = select_ovr_plans(&regs, &[], false, None).unwrap();
+        assert_eq!(plans.iter().map(|p| p.gpc).collect::<Vec<_>>(), vec![8]);
+        assert_eq!(plans[0].mask, 1);
+
+        // Relocated GPC8 DEF/CP protects the bit just like a low GPC.
+        let rd_def = |off: u32| {
+            if off == 0x0082_10a4 {
+                1
+            } else {
+                rd(off)
+            }
+        };
+        let regs_def: Vec<_> = (0..OVR_GPC_MAX)
+            .map(|gpc| read_gpc_ovr_regs(&rd_def, gpc))
+            .collect();
+        assert!(build_ovr_plan(&regs_def[8], None)
+            .unwrap_err()
+            .contains("no plain RECONF bits"));
     }
 
     #[test]

@@ -33,13 +33,15 @@ def ad103_regs():
     boot0 = 0x1930_00A1  # AD103 (4080)
     regs = {0: boot0}
     # #237 AD103 post-compute table: GPC0 DISABLE cut, GPC1 RECONF cut,
-    # GPC3 4-TPC high-bit sentinel 0x30, GPC6 tail slot 0x00010301.
+    # GPC3 4-TPC high-bit sentinel 0x30; GPC6 RECONF is mapped at 0x820B94
+    # (not the old contiguous 0x8207A0 slot) and holds an out-of-width
+    # sentinel here for the rejection test.
     regs[0x0082_0760] = 0x1          # OPT_DISABLE GPC0
     regs[0x0082_0C38] = 0x1          # STATUS GPC0
     regs[0x0082_078C] = 0x1          # RECONF GPC1
     regs[0x0082_0C3C] = 0x1          # STATUS GPC1
     regs[0x0082_0C44] = 0x30         # STATUS GPC3 sentinel
-    regs[0x0082_07A0] = 0x0001_0301  # GPC6 tail slot (0x820788 + 4*6)
+    regs[0x0082_0B94] = 0x0001_0301  # GPC6 mapped RECONF (out-of-width sentinel)
     regs[0x0082_00D8] = 0xFFFF_FFFF  # RECONFIG_PLM open
     return boot0, regs
 
@@ -79,7 +81,7 @@ class OvrRaceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.select_ovr_plan(rows, requested=6)
         # Make GPC2 a second RECONF cut: default now selects both GPCs.
-        regs[0x0082_07A0] = 0  # clear GPC6 tail noise first
+        regs[0x0082_0B94] = 0  # clear GPC6 out-of-width noise first
         regs[0x0082_0788 + 8] = 0x1
         regs[0x0082_0C38 + 8] = 0x1
         bar2 = FakeBar(regs)
@@ -236,12 +238,25 @@ class OvrRaceTests(unittest.TestCase):
         self.assertIn("whole-GPC disabled", str(cm.exception))
         regs[mod.OVR_STATUS_OPT_GPC] = 0
 
-        # Missing DEF/CP map (high GPC), unreadable whole-GPC state, badf DEF.
-        regs[0x0082_0788 + 8] = 0x1
-        regs[0x0082_0C38 + 8] = 0x1
+        # High GPC (GPC8) now has a located DEF/CP map and relocated RECONF.
+        regs[mod.ADA_TPC_RECONFIG[8]] = 1
+        regs[mod.OVR_STATUS_BASE + 4 * 8] = 1
         rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
                 for g in range(mod.OVR_GPC_MAX)]
-        self.assertFalse(rows[8]["def_cp_known"])
+        self.assertTrue(rows[8]["def_cp_known"])
+        self.assertEqual(rows[8]["reconf"], 1)
+        self.assertIn(8, [p["gpc"] for p in mod.select_ovr_plans(rows)])
+        regs[mod.ADA_TPC_DEFECTIVE[8]] = 1
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        self.assertNotIn(8, [p["gpc"] for p in mod.select_ovr_plans(rows)])
+        regs[mod.ADA_TPC_DEFECTIVE[8]] = 0
+        regs[mod.ADA_TPC_RECONFIG[8]] = 0
+        regs[mod.OVR_STATUS_BASE + 4 * 8] = 0
+
+        # Unreadable whole-GPC state and badf DEF are refused/skipped.
+        regs[0x0082_0788 + 8] = 0x1
+        regs[0x0082_0C38 + 8] = 0x1
         regs[mod.OVR_STATUS_OPT_GPC] = 0xFFFFFFFF
         rows_bad = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
                     for g in range(mod.OVR_GPC_MAX)]
@@ -253,6 +268,43 @@ class OvrRaceTests(unittest.TestCase):
         rows_bad = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
                     for g in range(mod.OVR_GPC_MAX)]
         self.assertEqual([p["gpc"] for p in mod.select_ovr_plans(rows_bad)], [1])
+
+    def test_high_gpc_relocated_addresses_and_selection(self):
+        mod = self.mod
+        regs = {0: 0x1920_00A1, mod.OVR_STATUS_OPT_GPC: 0,
+                mod.OVR_RECONFIG_PLM: 0xFFFF_FFFF}
+        # GPC8 RECONF/STATUS at the relocated addresses.
+        regs[mod.ADA_TPC_RECONFIG[8]] = 1
+        regs[mod.OVR_STATUS_BASE + 4 * 8] = 1
+        # GPC10 OPT_DISABLE relocated, while 0x820788 is GPC0 RECONF.
+        regs[mod.ADA_TPC_DISABLE[10]] = 0x3F
+        regs[0x0082_0788] = 1
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        self.assertEqual(rows[8]["reconf"], 1)
+        self.assertTrue(rows[8]["def_cp_known"])
+        self.assertEqual(rows[10]["opt"], 0x3F)
+        self.assertEqual(rows[11]["opt"], 0)
+        plans = mod.select_ovr_plans(rows)
+        self.assertEqual([p["gpc"] for p in plans], [8])
+        self.assertEqual(plans[0]["mask"], 1)
+
+        # Relocated GPC8 DEF/CP protects the bit.
+        regs[mod.ADA_TPC_DEFECTIVE[8]] = 1
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        with self.assertRaises(ValueError) as cm:
+            mod.build_ovr_plan(rows[8])
+        self.assertIn("no plain RECONF bits", str(cm.exception))
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plans(rows)
+
+        # GPC11 relocated OPT_DISABLE is read from 0x820BA4.
+        regs[mod.ADA_TPC_DEFECTIVE[8]] = 0
+        regs[mod.ADA_TPC_DISABLE[11]] = 0x02
+        rows = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                for g in range(mod.OVR_GPC_MAX)]
+        self.assertEqual(rows[11]["opt"], 0x02)
 
     def test_gpc_sentinel_high_bits_are_ignored_outside_mask(self):
         mod = self.mod

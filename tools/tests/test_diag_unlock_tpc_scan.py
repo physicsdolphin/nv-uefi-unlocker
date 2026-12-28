@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Offline tests for the diag-unlock.py die-aware GPC/TPC scan (ssdiag 0.9.2
 parity): die layouts, per-GPC widths/sentinels, fuse-OFF vs RECONF-OFF vs DEF
-classification, whole-GPC disables, AD102 high-GPC caveat and the default dump
+classification, whole-GPC disables, AD102 high-GPC maps and the default dump
 output."""
 
 import contextlib
@@ -125,23 +125,35 @@ class TpcMatrixTests(unittest.TestCase):
         gpc3 = next(l for l in m["lines"] if l.startswith("  GPC3"))
         self.assertIn("GPC disabled", gpc3)
 
-    def test_ad102_4090_and_high_gpc_unmapped(self):
-        mod = self.mod
+    def test_ad102_4090_and_high_gpc_located(self):
         st = [0] * 12
         st[0], st[1], st[2] = 0x3F, 1, 1
-        m = self._matrix("AD102", (6,) * 12, st, [0] * 8, [0] * 8, 1)
+        m = self._matrix("AD102", (6,) * 12, st, [0] * 12, [0] * 12, 1)
         self.assertEqual(m["active_tpcs"], 64)
         self.assertEqual(m["active_sms"], 128)
         self.assertEqual(m["disable_off_tpcs"], 2)
         self.assertEqual(m["gpc_disabled_tpcs"], 6)
         self.assertEqual(m["unknown_prot_tpcs"], 0)
+
+        # GPC11 cut is classifiable now: zero DEF/CP = known OFF candidate.
         st[11] = 1
-        m = self._matrix("AD102", (6,) * 12, st, [0] * 8, [0] * 8, 1)
+        m = self._matrix("AD102", (6,) * 12, st, [0] * 12, [0] * 12, 1)
         self.assertEqual(m["active_tpcs"], 63)
-        self.assertEqual(m["unknown_prot_tpcs"], 1)
+        self.assertEqual(m["disable_off_tpcs"], 3)
+        self.assertEqual(m["unknown_prot_tpcs"], 0)
         gpc11 = next(l for l in m["lines"] if l.startswith("  GPC11"))
-        self.assertIn("[DEF/CP map n/a]", gpc11)
-        self.assertTrue(any("DEF/CP-unmapped" in l for l in m["lines"]))
+        self.assertIn("[OFF]", gpc11)
+        self.assertNotIn("n/a", gpc11)
+        self.assertFalse(any("DEF/CP-unmapped" in l for l in m["lines"]))
+
+        # The relocated GPC11 DEF/CP slot protects the same bit.
+        de = [0] * 12
+        de[11] = 1
+        m = self._matrix("AD102", (6,) * 12, st, de, [0] * 12, 1)
+        self.assertEqual(m["defect_tpcs"], 1)
+        self.assertEqual(m["disable_off_tpcs"], 2)
+        gpc11 = next(l for l in m["lines"] if l.startswith("  GPC11"))
+        self.assertIn("[DEF]", gpc11)
 
     def test_def_cell_orange_brackets_only_when_reconf_also_active(self):
         mod = self.mod
@@ -219,8 +231,9 @@ class TpcMatrixTests(unittest.TestCase):
             opt=[1, 0], ctrl=[0, 0], reconf=[1, 0], ovr=[0, 0])
         self.assertEqual((m["fuse_off_tpcs"], m["reconf_off_tpcs"]), (1, 0))
 
-        # AD103 GPC6 tail word 0x00010301 has bits above the 6-bit mask:
-        # it must not turn an OFF cell orange.
+        # An out-of-width RECONF word (legacy AD103 GPC6 tail read
+        # 0x00010301) has bits above the 6-bit mask and must not turn an
+        # OFF cell orange.
         m = mod.build_tpc_matrix_named(
             "AD-test", (6, 6), [1, 0], [0, 0], [0, 0], 0x300,
             opt=[0, 0], ctrl=[0, 0], reconf=[0x0001_0301, 0], ovr=[0, 0])
@@ -260,7 +273,8 @@ class TpcScanReadTests(unittest.TestCase):
             0x0082_0C1C: 0x0000_0F80,
             0x0082_0760: 1,            # OPT_DISABLE GPC0
             0x0082_078C: 1,            # RECONF GPC1
-            0x0082_07A0: 0x0001_0301,  # GPC6 tail slot (ignored)
+            0x0082_07A0: 0xDEAD_BEEF,  # old wrong GPC6 slot (must be ignored)
+            0x0082_0B94: 0x0001_0301,  # GPC6 mapped RECONF (out-of-width sentinel)
         }
         scan = self.mod.read_tpc_scan(FakeBar(regs))
         self.assertEqual(scan["name"], "AD103")
@@ -279,6 +293,37 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertEqual(gpc0.count("[OFF]"), 1)
         self.assertEqual(gpc0.count("[REC]"), 0)
         self.assertEqual(gpc1.count("[REC]"), 1)
+
+    def test_read_tpc_scan_ad102_high_gpc_maps(self):
+        regs = {
+            0x0000_0000: 0x1920_00A1,
+            0x0082_0C1C: 0,              # no whole-GPC disable
+            0x0082_0788: 1,              # GPC0 RECONF (low contiguous)
+            0x0082_07A0: 0x0001_0301,    # old wrong GPC6 slot - ignored
+            0x0082_0B94: 0,              # GPC6 RECONF relocated
+            0x0082_0C58: 1,              # GPC8 STATUS
+            0x0082_121C: 1,              # GPC8 RECONF relocated
+            0x0082_0C60: 0x3F,           # GPC10 STATUS
+            0x0082_0BA0: 0x3F,           # GPC10 DISABLE relocated
+            0x0082_10AC: 0x3F,           # GPC10 DEFECTIVE relocated
+            0x0082_126C: 0x0C,           # GPC10 DISABLE_CP relocated
+            0x0082_0BA4: 0x01,           # GPC11 DISABLE relocated
+            0x0082_10B0: 0x02,           # GPC11 DEFECTIVE relocated
+            0x0082_1270: 0x02,           # GPC11 DISABLE_CP relocated
+        }
+        scan = self.mod.read_tpc_scan(FakeBar(regs))
+        self.assertEqual(scan["name"], "AD102")
+        self.assertEqual(scan["reconf"][0], 1)
+        self.assertEqual(scan["reconf"][6], 0)  # mapped 0x820B94, not 0x8207A0
+        self.assertEqual(scan["reconf"][8], 1)
+        self.assertEqual(scan["opt"][10], 0x3F)
+        self.assertEqual(scan["defective"][10], 0x3F)
+        self.assertEqual(scan["disable_cp"][10], 0x0C)
+        self.assertEqual(scan["opt"][11], 0x01)
+        self.assertEqual(scan["defective"][11], 0x02)
+        self.assertEqual(scan["disable_cp"][11], 0x02)
+        self.assertEqual(scan["matrix"]["reconf_off_tpcs"], 1)
+        self.assertEqual(scan["matrix"]["defect_tpcs"], 6)
 
     def test_dump_tpc_ga106_3060_output(self):
         regs = {
