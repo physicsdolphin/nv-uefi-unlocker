@@ -426,6 +426,42 @@ class OvrRaceTests(unittest.TestCase):
         self.assertIn("restored", msg)
         self.assertEqual(bar.rd(ovr_addr), 0)
 
+    def test_linux_ovr_preflight_guards_modules_driver_and_module_blacklist(self):
+        mod = self.mod
+        self.assertEqual(
+            mod._ovr_linux_preflight_problems(
+                ["amdgpu", "kvm"], None, [], bdf="0000:01:00.0"),
+            ([], [], []))
+        problems, loaded_nv, blocked_nv = mod._ovr_linux_preflight_problems(
+            ["nvidia_uvm", "nvidia", "amdgpu", "nvidia_modeset", "nvidia-drm"],
+            "pci-stub",
+            ["nvidia_drm", "nvidia", "amdgpu"],
+            bdf="0000:01:00.0")
+        self.assertEqual(
+            loaded_nv, ["nvidia", "nvidia-drm", "nvidia_modeset", "nvidia_uvm"])
+        self.assertEqual(blocked_nv, ["nvidia", "nvidia_drm"])
+        self.assertEqual(len(problems), 3)
+        self.assertIn("already loaded", problems[0])
+        self.assertIn("kmod 34.4", problems[0])
+        self.assertIn("pci-stub", problems[1])
+        self.assertIn("0000:01:00.0", problems[1])
+        self.assertIn("/sys/bus/pci/drivers/pci-stub/unbind", problems[1])
+        self.assertIn("module_blacklist", problems[2])
+        self.assertIn("EPERM", problems[2])
+
+        self.assertEqual(
+            mod._ovr_proc_module_names(
+                "nvidia-drm 123 0 - Live 0x0\namdgpu 456 1 - Live 0x0\n"),
+            ["nvidia-drm", "amdgpu"])
+        self.assertEqual(
+            mod._ovr_cmdline_module_blacklist(
+                "BOOT_IMAGE=/vmlinuz module_blacklist=nvidia,nvidia_drm quiet"),
+            ["nvidia", "nvidia_drm"])
+        self.assertEqual(
+            mod._ovr_cmdline_module_blacklist(
+                "modprobe.blacklist=nvidia module_blacklist=amdgpu"),
+            ["amdgpu"])
+
     def test_sync_desc_single_and_pair(self):
         mod = self.mod
         single = mod._OvrTimeline(

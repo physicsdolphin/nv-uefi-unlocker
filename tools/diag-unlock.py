@@ -270,6 +270,29 @@ Usage:
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race \\
        --drop-ms 879 --restore-ms 897 \\
        --trigger-cmd 'modprobe -C /dev/null nvidia'
+
+Linux OVR prep (field notes from CachyOS/Arch, issue #237 comment 8157925166):
+  - Run with nvidia/nvidia_modeset/nvidia_drm/nvidia_uvm UNLOADED and the
+    target function unbound; diag-unlock preflights both and refuses before
+    any BAR0 write. Verify: `cat /proc/modules | grep '^nvidia'` is empty and
+    `readlink /sys/bus/pci/devices/<BDF>/driver` fails (no driver symlink).
+  - Do NOT put `module_blacklist=nvidia` on the kernel cmdline: the kernel
+    rejects even `modprobe -C /dev/null nvidia` with EPERM for the whole boot.
+    Prefer `modprobe.blacklist=...` on a temporary boot entry plus an
+    /etc/modprobe.d/ file with `blacklist <mod>` + `alias <mod> off` for
+    nvidia, nvidia_modeset, nvidia_drm, nvidia_uvm, nouveau and
+    char-major-195-*. kmod 34.4 ignores `install <mod> /bin/false` when the
+    module has an embedded `softdep: pre:` (nvidia.ko is one), so the
+    alias-off form is the reliable block.
+  - Auto-loaders bypass modprobe.blacklist: setuid nvidia-modprobe is called
+    by EGL/GL consumers (plasmalogin/kwin_wayland) and by dlopen of
+    libnvidia-api.so.1 (e.g. openrgb); CachyOS's runtime
+    /run/modprobe.d/30-amdgpu-load-reorder.conf also softdeps
+    `amdgpu post: nvidia nvidia_drm nvidia_modeset nvidia_uvm`. Preflight
+    checks /proc/modules at startup and again before the first OVR write.
+  - If you staged a patched v67 payload via gpu-unlock firmware_class.path,
+    clear that sysfs parameter with a newline (`printf '\\n' > .../path`);
+    a 0-byte write is silently ignored and leaves the custom path active.
 """
 
 import argparse
@@ -7926,6 +7949,94 @@ def _raise_race_priority():
     return ", ".join(notes) if notes else "unchanged"
 
 
+def _ovr_proc_module_names(text):
+    names = []
+    for line in text.splitlines():
+        parts = line.split()
+        if parts:
+            names.append(parts[0])
+    return names
+
+
+def _ovr_proc_modules():
+    try:
+        with open("/proc/modules") as f:
+            return _ovr_proc_module_names(f.read())
+    except OSError:
+        return []
+
+
+def _ovr_cmdline_module_blacklist(cmdline):
+    names = []
+    for tok in cmdline.split():
+        if tok.startswith("module_blacklist="):
+            for name in tok.split("=", 1)[1].split(","):
+                name = name.strip()
+                if name:
+                    names.append(name)
+    return names
+
+
+def _is_nvidia_module(name):
+    return name == "nvidia" or name.startswith("nvidia_") or name.startswith("nvidia-")
+
+
+def _ovr_linux_preflight_problems(loaded_modules, bound_driver, blacklisted,
+                                  bdf="<bdf>"):
+    loaded_nv = sorted({m for m in loaded_modules if _is_nvidia_module(m)})
+    blocked_nv = sorted({m for m in blacklisted if _is_nvidia_module(m)})
+    problems = []
+    if loaded_nv:
+        problems.append(
+            "NVIDIA kernel module(s) already loaded: " + ", ".join(loaded_nv)
+            + " - --ovr-race requires them unloaded so --trigger-cmd performs the probe. "
+              "Stop the display manager / GPU clients and unload (`modprobe -r nvidia_uvm "
+              "nvidia_drm nvidia_modeset nvidia`), then confirm `cat /proc/modules | "
+              "grep '^nvidia'` is empty before re-running. Persistent autoload: avoid "
+              "kernel `module_blacklist=` (trigger gets EPERM); use modprobe.blacklist= "
+              "plus `alias <mod> off` + `blacklist <mod>` for nvidia* (kmod 34.4 ignores "
+              "`install ... /bin/false` on modules with embedded softdep pre); also check "
+              "setuid nvidia-modprobe callers (EGL/plasmalogin, libnvidia-api dlopen "
+              "like openrgb) and distro softdeps (CachyOS amdgpu post: nvidia).")
+    if bound_driver:
+        problems.append(
+            f"target {bdf} is bound to driver '{bound_driver}' - unbind it before the "
+            f"race (`echo {bdf} > /sys/bus/pci/drivers/{bound_driver}/unbind`) so the "
+            "trigger can bind nvidia while BAR0 stays mapped")
+    if blocked_nv:
+        problems.append(
+            "kernel cmdline module_blacklist= contains " + ", ".join(blocked_nv)
+            + " - the kernel rejects even `modprobe -C /dev/null nvidia` with EPERM for "
+              "the whole boot; remove module_blacklist= from the boot entry and use "
+              "modprobe.blacklist= / alias-off + blacklist in /etc/modprobe.d instead")
+    return problems, loaded_nv, blocked_nv
+
+
+def _linux_ovr_preflight(devpath):
+    loaded = _ovr_proc_modules()
+    bound = _bound_driver_name(devpath)
+    try:
+        with open("/proc/cmdline") as f:
+            cmdline = f.read()
+    except OSError:
+        cmdline = ""
+    blocked = _ovr_cmdline_module_blacklist(cmdline)
+    problems, loaded_nv, blocked_nv = _ovr_linux_preflight_problems(
+        loaded, bound, blocked, bdf=os.path.basename(devpath))
+    warnings = []
+    try:
+        with open("/sys/module/firmware_class/parameters/path") as f:
+            fw_path = f.read().strip()
+    except OSError:
+        fw_path = ""
+    if fw_path:
+        warnings.append(
+            f"firmware_class.path is set to {fw_path!r} - if you staged a patched v67 "
+            "payload, clear it with a newline (`printf '\\n' > "
+            "/sys/module/firmware_class/parameters/path`); a 0-byte write is ignored")
+    return problems, warnings, loaded_nv, bound, blocked_nv
+
+
 def _run_ovr_race(devs, cfg):
     if len(devs) != 1:
         print(
@@ -7933,6 +8044,18 @@ def _run_ovr_race(devs, cfg):
             "pass --bdf or --select", file=sys.stderr)
         return 2
     bdf, devpath = devs[0]
+    if sys.platform.startswith("linux"):
+        problems, warnings, loaded_nv, bound, blocked_nv = _linux_ovr_preflight(devpath)
+        for warning in warnings:
+            print(f"ovr-race WARNING: {warning}", file=sys.stderr)
+        if problems:
+            for problem in problems:
+                print(f"ovr-race REFUSED: {problem}", file=sys.stderr)
+            print("ovr-race: zero GPU writes - fix the Linux prep above and re-run",
+                  file=sys.stderr)
+            return 2
+        print("ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound "
+              "(trigger can perform the probe)")
     try:
         bar = Bar0(devpath, force_diag=False)
     except (PermissionError, RuntimeError) as e:
@@ -7988,6 +8111,15 @@ def _run_ovr_race(devs, cfg):
             f"STATUS {plan['status_orig']:#x} -> drop {plan['status_drop']:#x} / "
             f"target {plan['status_target']:#x} | "
             f"experimental_opt={plan['experimental_opt']}")
+
+    if sys.platform.startswith("linux"):
+        late_problems, _, _, _, _ = _linux_ovr_preflight(devpath)
+        if late_problems:
+            for problem in late_problems:
+                print(f"ovr-race REFUSED: {problem}", file=sys.stderr)
+            print("ovr-race: zero GPU writes - Linux module/driver state changed after "
+                  "startup preflight; re-run after fixing the above", file=sys.stderr)
+            return 2
 
     # GA10x experimental OPT-plane probe: measure OVR target/drop STATUS
     # readbacks before any driver trigger. The documented formula with
@@ -8262,6 +8394,10 @@ def _run_ovr_race(devs, cfg):
         f"{'OK' if final_ok else 'MISMATCH'}")
     driver = _bound_driver_name(devpath) or "(none)"
     print(f"  final driver binding: {driver}")
+    if driver != "nvidia":
+        print("  WARNING: final driver binding is not nvidia - the trigger may not have "
+              "completed the driver probe; check dmesg / nvidia-smi before trusting "
+              "the race", file=sys.stderr)
     if trig_ok and timing_ok and final_ok:
         print(
             "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check "
@@ -8389,9 +8525,10 @@ def main():
                     help="with --ovr-race: T_gsp/lock timeout from trigger spawn (default 15000)")
     ap.add_argument("--trigger-cmd", default=None, metavar="CMD",
                     help="with --ovr-race (Linux): shell command that starts the driver probe "
-                         "(stop display-manager and unbind the card from pci-stub/any driver "
-                         "first so the trigger can bind nvidia while BAR0 stays mapped; "
-                         "e.g. 'modprobe -C /dev/null nvidia'")
+                         "(nvidia modules must be unloaded and the target unbound before "
+                         "invoking - --ovr-race preflights both and refuses before any write; "
+                         "do not use kernel module_blacklist=, use modprobe.blacklist=/alias-off; "
+                         "e.g. 'modprobe -C /dev/null nvidia')")
     ap.add_argument("--force-diag", action="store_true",
                     help="IO_STRICT_DEVMEM boxes only: on EINVAL from the BAR0 mmap, "
                          "stop active related NVIDIA services and GPU Docker containers, "
