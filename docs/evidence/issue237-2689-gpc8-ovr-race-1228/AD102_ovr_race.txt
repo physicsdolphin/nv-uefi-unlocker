@@ -1,0 +1,42 @@
+Public sharing copy of the race output pasted into chat. PCI instance suffix redacted; command and diagnostic values preserved.
+.\ssdiag-x86_64-windows-0.9.5.exe --ovr-race --sync-wpr --select 2689 --gpc 8
+ovr-race: PCI\VEN_10DE&DEV_2689&SUBSYS_41621458&REV_A1\[REDACTED_INSTANCE_ID] BAR0=0xde000000 PMC_BOOT_0=0x192000a1 family=ada RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 1  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 2  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 3  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 4  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 5  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 6  0x00000001 0x00000000 0x00000000 0x00000000 0x00000001
+  GPC 7  0x00000001 0x00000000 0x00000000 0x00000000 0x00000001
+  GPC 8  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  plan: GPC8 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0
+  device PnP: live (status=0x0180200a problem=0); disabling at stock OVR=0 with pnputil /disable-device ...
+Microsoft PnP Utility
+
+Disabling device:          PCI\VEN_10DE&DEV_2689&SUBSYS_41621458&REV_A1\[REDACTED_INSTANCE_ID]
+Device disabled successfully.
+
+  device PnP before trigger: disabled (status=0x01802400 problem=22) - default trigger is pnputil /enable-device
+  PHASE 1 arm: GPC8 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+90ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa818, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: process=HIGH_PRIORITY_CLASS thread=TIME_CRITICAL (Windows quantum/preemption can still interrupt user-mode polling)
+  trigger: pnputil /enable-device PCI\VEN_10DE&DEV_2689&SUBSYS_41621458&REV_A1\[REDACTED_INSTANCE_ID]
+  [+0.000ms] trigger spawned: pnputil /enable-device PCI\VEN_10DE&DEV_2689&SUBSYS_41621458&REV_A1\[REDACTED_INSTANCE_ID]
+  [+0.000ms] WPR baseline: sync(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+822.542ms] WPR sync reg(0x1fa818) 0x08000000 -> 0x08000800
+  [+822.542ms] T_gsp DETECTED: sync(0x1fa818)=0x08000800
+  [+912.544ms] PHASE 2 drop (T_gsp+90.002ms): GPC8 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+934.542ms] WPR sync reg(0x1fa818) 0x08000800 -> 0x08000880
+  [+934.542ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x03fafe00
+  [+934.542ms] WPR1 LOCK DETECTED: sync(0x1fa818)=0x08000880 (drop->lock margin 22.000ms)
+  [+935.544ms] PHASE 3 restore (WPR1-lock+1.002ms): GPC8 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+935.556ms] trigger exit: Some(0)
+  final: OVR=0x00000001 STATUS=0x00000000 PMC_BOOT_0=0x192000a1 OK
+  device PnP after trigger: status=0x0180200a problem=0
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)
+driver service removed (remove-when-done)

@@ -1091,6 +1091,8 @@ EnableGpuFirmware=1 + EnableGpuFirmwareLogs=1 + EnableRuntimePowerManagement=0"�
 
 **2026-12-28 后续更新（issue #237 评论 8149908866）**：上述 mediaizy 的 Windows Code 43 发生在早期直接以 `OVR=1` 交棒的形态；同一报告者改用「纯 SS + 留开 `RECONFIG_PLM (0x8200d8)`，交棒时 `OVR=0`」并在 Windows Legacy 用 `ssdiag 0.9.4 --sync-wpr --select 2705 --ovr-race` 在驱动启用窗口做三阶段 OVR 写入后，4070 Ti SUPER（`2705`，`GPC2.TPC0`）回收成功：**66→68 SM / 33→34 TPC**，PnP `status=0x0180200a problem=0`、无 Code 43。说明 Windows Legacy 并非对 OVR 本身一律拒绝——至少存在「OVR=0 交棒 + 驱动窗口 sandwich」这一可被 Legacy 接受的形态；早期 Code 43 的归因需按该变量重新审视。证据：[issue237-2705-ovr-race-1228](evidence/issue237-2705-ovr-race-1228/README.md)。
 
+**2026-12-28 高 GPC 槽位实测更新（issue #237 评论 8155594357）**：rishi438 在 Gigabyte RTX 4070 Ti SUPER（AD102 `2689`，GPC8.TPC0 plain `[REC]`，`RECONF 0x82121C=1`、`OVR 0x820A60`、`DEF 0x8210A4=0`、`DISABLE_CP 0x821264=0`）上以 rc5 双门载荷 + `ssdiag 0.9.5 --ovr-race --sync-wpr --select 2689 --gpc 8`（Windows Legacy 621.47）成功回收，33→34 TPC / 66→68 SM、`RESULT=RACE-OK`、`problem=0`、drop→lock margin 22.000 ms；post-unlock 读回 `GR_UNIT_TPC sum=34`、`STATUS/OPT GPC8=0`、raw `RECONF[8]=OVR[8]=1`、`VERDICT [ada]: UNLOCKED`/canary intact，GPU-Z 8704 shaders。由此 `ssdiag 0.9.5` 的高位 GPC6..11 12 槽地址表至少对 **GPC8.TPC0** 完成首次写路径实机验证（rc5 发布说明此前标注高槽 OVR 写入无真机样本）；同卡另 2 个 OPT cut（GPC6/7.TPC0）与 6 个整 GPC 禁用行（GPC0–5）仍不可由 OVR 回收。证据：[issue237-2689-gpc8-ovr-race-1228](evidence/issue237-2689-gpc8-ovr-race-1228/README.md)。
+
 怀疑的机制（待 dump 验证）：GSP-RM 的 GR-init 同时读 fuse 平面
 （`STATUS_OPT_TPC_GPC` 0x820c38+4g、`PES_GPC` 0x820dbc+4g）与 PGRAPH 规划面
 （0x500000 + 0x10000*slot 的一组 per-GPC 寄存器）并对账。621.01
