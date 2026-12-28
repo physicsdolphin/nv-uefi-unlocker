@@ -5,10 +5,14 @@
 OEM T3DMG Rack Server（BIOS `T3DMG_2PE03.00`）/ Secure Boot OFF /
 NVIDIA UNIX 580.173.02（GSP firmware active）。两张同型卡
 （`10de:2330`，SUBSYS `16C110DE`，BDF `98:00.0` / `d8:00.0`），
-只读采集（`python3 diag-unlock.py`，0.9.7），无写入。
+0.9.7 只读采集（`python3 diag-unlock.py`）无写入；卡2 另有 0.9.8
+owner-approved `--fuserows` 写模式实测（见下）。
 
 原始输出（1293 行，去掉 shell 提示行）：
 [diag-unlock-0.9.7-2x.txt](diag-unlock-0.9.7-2x.txt)
+
+H100 卡2（PDI `0x0cff2dc8fbe1474e`，BDF `d8:00.0`）的 `--fuserows` 实测输出（990 行）：
+[fuserows-d8-card2.txt](fuserows-d8-card2.txt)
 
 ## 两卡共同读数
 
@@ -77,9 +81,46 @@ GR_GPC_WINDOW 与 `STATUS_OPT_TPC_GPC` 数组在 GPC5/GPC7 存在固定槽位
 - 结论：业主已在 2026-12-28 授权扫描 H100 fuserow；0.9.8 起 `--fuserows`
   仅对 H100 GH100（`10de:2330`，且 `FUSECTRL_PLM` bit4=1）放行，
   H200（`10de:2335`）与其他 closed-PLM Hopper 卡仍 `REFUSED` 零写入。
-  此前 0.9.7 对 Hopper 无条件拒绝；本目录归档的扫描本身不含
-  `--fuserows` 写入，实际 row dump 需在 H100 上按 0.9.8 显式运行后
-  另行归档（写模式守则/两遍校验/地址复原由工具执行）。
+  此前 0.9.7 对 Hopper 无条件拒绝；`diag-unlock-0.9.7-2x.txt` 本身不含
+  `--fuserows` 写入。0.9.8 的 H100 实测结果见下节。
+
+## H100 `--fuserows` 实测（卡2 `d8:00.0`，2026-12-28）
+
+原始输出：[fuserows-d8-card2.txt](fuserows-d8-card2.txt)；指纹 PDI
+`0x0cff2dc8fbe1474e` 与卡2一致。
+
+- **行 dump 成功**：precheck `FUSECTRL_PLM 0xffffffff bit4=1`；
+  domain 0..923（IFF_RECORD `0x039b038f`，saved FUSEADDR 0）；
+  `FUSEROWS OK: both passes complete, address restored`；
+  `post-dump FUSECTRL = 0xe0040000 (idle), FUSEADDR restored`；
+  `two passes match (924 rows)`。
+- **FINGERPRINT**：`PDI=0x0cff2dc8fbe1474e`，
+  `rows_sha256=552bbf179f0b13adc25eb658cfdcf59de2ab02ce3e27d68be9a0577d195c0661`，
+  `scope=full rows=768`（hash 覆盖行 0..0x2ff）。
+- **RIR 宏读取失败（非致命）**：默认 RIR 尝试写 `DEBUGCTRL.RWL` 后
+  `RIR ABORT: DEBUGCTRL.RWL did not latch (reads 0x00400000) - RIR dump unavailable`；
+  `DEBUGCTRL=0x00400000` 的 bit1 在 H100 上没有锁存/可能使用不同
+  RIR 控制位。行 dump 已完成并恢复；工具因此返回码为 1（RIR abort），
+  下次只做行 dump 可加 `--no-rir`。
+- **capture 概况**：
+  - 0x000..0x05f 96/96 captured，82 nonzero；
+  - 0x060..0x0ee（generic FPF）143/143 captured，127 nonzero，最高
+    row 0x0ee.. 为 `0xffffffff`；
+  - 0x0ef..0x14f 为 97 行连续非零（generic FF 记录 222 条 / 13 type=1），
+    0x150..0x38e 全 0；
+  - IFF 0x38f..0x39b 13/13 captured，11 nonzero：
+    `0x38f=0x0091216c, 0x391=0x00000a07, 0x392=0x0021412d,
+    0x393=0x020588a5, 0x394=0x00212168, 0x395=0x00004000,
+    0x396=0x00004000, 0x397=0x212181ae, 0x398=0x605800ee,
+    0x399=0x00212168, 0x39a=0x00004000`（0x390/0x39b=0）。
+  - control row0/1 均为 `0x0eaabe87`；`row0=1`（fuse0 primary/
+    OPT_ENABLE_FUSE_PROGRAM）/ `row1=1`（redundant）。
+  - generic decode（die gate `other`，因 fuse_decode 尚未建 GH100 映射）
+    报 `PRI/RED` 119 对中 72 对相等、47 对不等：这是 GA100/消费卡
+    通用配对的假设，不应在缺少 GH100 厂商 fuse 表时直接判为损坏；
+    原始 924 行已完整保存。
+- 本目录同时保存双卡只读扫描与卡2 的 fuserows 实测；卡1（`98:00.0`，
+  PDI `0x61cccab42dcd7767`）尚未做 fuserows。
 
 ## 其他工具观测
 
