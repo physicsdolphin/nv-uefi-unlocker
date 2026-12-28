@@ -94,7 +94,11 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   MMU PLM + lock window, GSP/SEC2 CPUCTL + mailboxes + EXCI, fuse
   rows — with `badf` bucketing (PRIV_VIOLATION / UNDECODED / FLOORSWEPT).
 - FEAT clusters of every mapped family on every chip: Turing gains READOUT
-  (0x409668, per nlzy); Ampere/Ada/Blackwell share 0x823xxx. On Blackwell
+  (0x409668, per nlzy); Ampere/Ada/Blackwell share 0x823xxx. Hopper GH100
+  (H100/H200, die 0x180, 0.9.6) maps to the same 0x823xxx bank for a read-only
+  full scan (GH100 8 GPC x 9 TPC layout; no unlock transaction path, and
+  `--reapply` refuses; `0x2300..=0x23FF` inventory rows name it Hopper
+  OUT-OF-SCOPE). On Blackwell
   (GB20x) the bank is readable but host writes are dropped and no
   transaction exists, so the tool also prints the fuse selectors, the
   override master switch, the empty SEC2 PLM, and `FEAT_READOUT_1` decoded

@@ -57,6 +57,50 @@ class DiagUnlockPromBitTests(unittest.TestCase):
             self.assertEqual(regs["plm"], 0x0082_3804)
             self.assertEqual(regs["readout"], 0x0082_3818)
 
+    def test_hopper_family_maps_to_823_bank_and_full_scan(self):
+        # Hopper GH100 (H100/H200, die 0x180) uses the shared 0x823xxx FEAT
+        # bank for the read-only full scan (2026-12-28 H200 10de:2335).
+        fam, regs = self.mod.family_of(0x1800_00A1)
+        self.assertEqual(fam, "hopper")
+        self.assertEqual(regs["plm"], 0x0082_3804)
+        self.assertEqual(regs["ss0"], 0x0082_381C)
+        self.assertEqual(regs["ss1"], 0x0082_3820)
+        self.assertEqual(regs["readout"], 0x0082_3818)
+        self.assertEqual(self.mod.family_verdict_by_devid(0x2335),
+                         ("hopper (GH100 H100/H200)", False))
+        d = self.mod.die_by_boot0(0x1800_00A1)
+        self.assertEqual(d["name"], "GH100")
+        self.assertEqual(len(d["widths"]), 8)
+        self.assertEqual(set(d["widths"]), {9})
+
+        class MockBar:
+            def rd(self, off):
+                return {
+                    0x0000_0000: 0x1800_00A1,
+                    0x0082_3804: 0xFFFF_FF8F,
+                    0x0082_3818: 0x0041_0080,
+                    0x0082_381C: 0x1234_5678,
+                    0x0082_3820: 0x0000_0005,
+                    0x0002_2430: 8,
+                    0x0002_2434: 9,
+                }.get(off, 0)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            st = self.mod.report(MockBar())
+        text = out.getvalue()
+        self.assertEqual(st[0], "hopper")
+        self.assertNotIn("FEAT addresses not mapped for this family", text)
+        self.assertIn("FEAT cluster (all mapped families, cross-visibility)", text)
+        self.assertIn("0x00823804= 0xffffff8f (closed (stock))", text)
+        self.assertIn("PTOP topology (0x22430/34/38/3c) GPC=8 TPC/GPC=9", text)
+        self.assertIn("DIE topology: GH100", text)
+        self.assertIn("FAMILY NOTE: Hopper GH100", text)
+        self.assertIn("ampere/ada/hopper one-shot GPC/TPC check", text)
+        self.assertIn("tpc (per-GPC floorsweep", text)
+        self.assertIn("gr_plan (PGRAPH planning plane per active GPC, Hopper dense", text)
+        self.assertNotIn("reapply available", text)
+
     def test_blackwell_report_includes_aux_rows_and_tpc_ctrl_parity(self):
         rows = dict(self.mod.BLACKWELL_ROWS)
         self.assertEqual(rows["SM_ISSUE_RATE_MODIFIER"], 0x0050_4204)

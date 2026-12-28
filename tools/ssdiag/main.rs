@@ -1,3 +1,7 @@
+//! ssdiag v0.9.6 (2026-12-28): Hopper GH100 (H100/H200, die 0x180) maps to
+//! the shared 0x823xxx FEAT bank with the GH100 8 GPC x 9 TPC layout for a
+//! read-only full scan; no unlock transaction path (inventory recognizes
+//! 0x2300..0x23FF as OUT-OF-SCOPE Hopper; --reapply refuses).
 //! ssdiag v0.9.5 (2026-12-28): 40-series (Ada AD10x) high-GPC fuse-map fix.
 //! Ada uses 12-slot tables: GPC7..11 DEF/CP, relocated RECONF for GPC6..11
 //! (0x820B94, 0x821218, 0x82121C, 0x821238, 0x82123C, 0x82125C), GPC8/9
@@ -1379,6 +1383,8 @@ fn family_verdict_by_devid(devid: u16) -> (&'static str, bool) {
         0x2200..=0x223F => ("ga102 (Ampere)", true),
         0x1E02..=0x1F80 => ("tu10x (Turing)", true),
         0x1F81..=0x1FFF | 0x2182..=0x21D1 => ("tu11x (Turing TU116/117)", true),
+        // Recognized read-only family (H100/H200 GH100); no unlock route.
+        0x2300..=0x23FF => ("hopper (GH100 H100/H200)", false),
         _ => ("outside the tu10x/ga10x/ad10x families", false),
     }
 }
@@ -6449,6 +6455,8 @@ const FEAT_AMPADA: [(&str, u32); 4] = [
     ("SS1", 0x0082_3820),
     ("READOUT_1", 0x0082_3818),
 ];
+/// Hopper GH100 (H100/H200, die 0x180) is mapped to this same bank for the
+/// read-only full scan (2026-12-28 H200 inventory, 10de:2335); no unlock path.
 /// Blackwell GB20x uses the *same* 0x823xxx bank as Ampere/Ada (issue #168,
 /// GB206 `10de:2d04`: PLM `0xfffffb8f`, SS0 `0x06277073`, SS1 `0x00025005`,
 /// READOUT_1 `0x00c36180`). Kept as its own table because the readout decode
@@ -7100,8 +7108,9 @@ fn family_of(boot0: u32) -> Option<(&'static str, &'static [(&'static str, u32)]
         // GA100 reads 0x170000a1 plainly (cmp170hx register-reference)
         Some(("ampere", &FEAT_AMPADA))
     } else if (0x180..=0x18F).contains(&die) {
-        // GH100=0x180
-        Some(("hopper", &FEAT_NONE))
+        // GH100=0x180 (H100/H200): read-only scan maps to the shared
+        // 0x823xxx FEAT bank (Ampere/Ada/Blackwell); no unlock path.
+        Some(("hopper", &FEAT_AMPADA))
     } else if (0x190..=0x19F).contains(&die) {
         // Ada is NV19x (AD106 field read 0x196000a1) - NOT 0x22x (device ids)
         Some(("ada", &FEAT_AMPADA))
@@ -7228,7 +7237,7 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
             let gpc = rd(0x0002_2430);
             let tpc = rd(0x0002_2434);
             let sane = (1..=16).contains(&gpc)
-                && (1..=8).contains(&tpc)
+                && (1..=16).contains(&tpc)
                 && badf_bucket(gpc).is_none()
                 && badf_bucket(tpc).is_none();
             if sane {
@@ -7626,7 +7635,7 @@ fn dense_gr_plan_cols(
     };
     let ptop_tpc = if topo_plain_readable(ptop_tpc_raw) {
         let n = ptop_tpc_raw & 0x1f;
-        (1..=8).contains(&n).then_some(n)
+        (1..=16).contains(&n).then_some(n)
     } else {
         None
     };
@@ -7673,7 +7682,7 @@ fn dense_gr_plan_cols(
 /// Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
 /// its stride.
 fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
-    if fam == "turing" || fam == "ada" {
+    if fam == "turing" || fam == "ada" || fam == "hopper" {
         let turing = fam == "turing";
         let (fam_label, status_base, status_gpc_addr, pes_base) = if turing {
             (
@@ -7681,6 +7690,13 @@ fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 TURING_STATUS_OPT_TPC_GPC0,
                 TURING_STATUS_OPT_GPC,
                 None,
+            )
+        } else if fam == "hopper" {
+            (
+                "Hopper",
+                GR_PLAN_STATUS_BASE,
+                AMPADA_STATUS_OPT_GPC,
+                Some(GR_PLAN_PES_BASE),
             )
         } else {
             (
@@ -7826,7 +7842,7 @@ fn print_ampada_pipeline_check(
     g: &Gpu,
     expected_sms: Option<u32>,
 ) {
-    println!("--- ampere/ada one-shot GPC/TPC check (read-only) ---");
+    println!("--- ampere/ada/hopper one-shot GPC/TPC check (read-only) ---");
     let ok = |b: bool| if b { green("PASS") } else { red("FAIL") };
     let plm = rd(0x0082_3804);
     let ss0 = rd(0x0082_381c);
@@ -7961,6 +7977,7 @@ enum DieFamily {
     Turing,
     Ampere,
     Ada,
+    Hopper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8070,6 +8087,13 @@ const ADA_DIES: [DieLayout; 5] = [
     DieLayout { name: "AD104", die_id: 0x194, family: DieFamily::Ada, widths: &[6, 6, 6, 6, 6] },
     DieLayout { name: "AD106", die_id: 0x196, family: DieFamily::Ada, widths: &[6, 6, 6] },
     DieLayout { name: "AD107", die_id: 0x197, family: DieFamily::Ada, widths: &[4, 4, 4] },
+];
+
+/// Hopper GH100: 8 GPC x 9 TPC x 2 SM = 72 TPC / 144 SM full die. Field
+/// anchors from the 2026-12-28 H200 10de:2335 scan: PMC_BOOT_0=0x180000a1
+/// (die 0x180), PTOP 0x22430=8 GPC, 0x22434=9 TPC/GPC, GR_TOPO=0x180c0008.
+const HOPPER_DIES: [DieLayout; 1] = [
+    DieLayout { name: "GH100", die_id: 0x180, family: DieFamily::Hopper, widths: &[9, 9, 9, 9, 9, 9, 9, 9] },
 ];
 
 /// Turing per-GPC TPC defect words (`OPT_TPC_GPCn_DEFECTIVE`) and their
@@ -8190,6 +8214,7 @@ fn die_by_boot0(boot0: u32) -> Option<DieLayout> {
         .iter()
         .chain(AMPERE_DIES.iter())
         .chain(ADA_DIES.iter())
+        .chain(HOPPER_DIES.iter())
         .copied()
         .find(|d| d.die_id == die_id)
 }
@@ -8748,7 +8773,7 @@ impl TopoFamily {
     fn label(self) -> &'static str {
         match self {
             TopoFamily::Turing => "turing",
-            TopoFamily::AmpAda => "ampere/ada/blackwell",
+            TopoFamily::AmpAda => "ampere/ada/blackwell/hopper",
             TopoFamily::Unknown => "unmapped",
         }
     }
@@ -8889,12 +8914,12 @@ fn topology_family(boot0: u32, fam: &str) -> TopoFamily {
     if let Some(d) = die_by_boot0(boot0) {
         return match d.family {
             DieFamily::Turing => TopoFamily::Turing,
-            DieFamily::Ampere | DieFamily::Ada => TopoFamily::AmpAda,
+            DieFamily::Ampere | DieFamily::Ada | DieFamily::Hopper => TopoFamily::AmpAda,
         };
     }
     if fam == "turing" {
         TopoFamily::Turing
-    } else if fam == "ampere" || fam == "ada" || fam.starts_with("blackwell") {
+    } else if fam == "ampere" || fam == "ada" || fam == "hopper" || fam.starts_with("blackwell") {
         TopoFamily::AmpAda
     } else {
         TopoFamily::Unknown
@@ -8918,7 +8943,7 @@ fn topology_geometry(
         });
     }
     let (g, t) = (ptop_gpc?, ptop_tpc?);
-    if !(1..=16).contains(&g) || !(1..=8).contains(&t) {
+    if !(1..=16).contains(&g) || !(1..=16).contains(&t) {
         return None;
     }
     Some(TopoGeometry {
@@ -9088,7 +9113,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
     };
     let ptop_tpc = if topo_plain_readable(ptop_tpc_raw) {
         let n = ptop_tpc_raw & 0x1f;
-        if (1..=8).contains(&n) { Some(n) } else { None }
+        if (1..=16).contains(&n) { Some(n) } else { None }
     } else {
         None
     };
@@ -10063,7 +10088,7 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         if s1 & 0x0080_0000 != 0 { 1 } else { 2 },
         s0 >> 31
     );
-    if fam == "ampere" || fam == "ada" || fam.starts_with("blackwell") {
+    if fam == "ampere" || fam == "ada" || fam == "hopper" || fam.starts_with("blackwell") {
         // PTOP topology counters (read-only). These gate die identity:
         // GA102 reads 7 GPC x 6 TPC, while GA100 and the smaller GA10x dies
         // differ, so a field map must never be applied without this line.
@@ -10176,7 +10201,7 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             println!("  {label:<15} {name:<22} {}= {}{note}", off_h(*off), hx32(v));
         }
     }
-    if fam == "ampere" || fam == "ada" {
+    if fam == "ampere" || fam == "ada" || fam == "hopper" {
         // The per-GPC TPC matrix is printed once by the default one-shot
         // pipeline check (print_ampada_pipeline_check); printing it here as
         // well duplicated it right before gr_plan on 4060.
@@ -13323,7 +13348,9 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         // flag (--pipeline-check removed). No SM target assertion by default.
         match fam_name {
             "turing" => print_turing_pipeline_check(&rd, drv.as_ref(), g, None),
-            "ampere" | "ada" => print_ampada_pipeline_check(&rd, drv.as_ref(), g, None),
+            "ampere" | "ada" | "hopper" => {
+                print_ampada_pipeline_check(&rd, drv.as_ref(), g, None)
+            }
             _ => {}
         }
 
@@ -13357,6 +13384,12 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             );
             println!("FAMILY NOTE: nonzero SS0/SS1 are pre-driver shadow state, not an unlock - enable bits clear means the fused selectors are in force");
         }
+        if fam_name == "hopper" {
+            println!(
+                "{}: Hopper GH100 (H100/H200) has no supported unlock transaction path - read-only scan of the shared 0x823xxx FEAT/fuse surface",
+                red("FAMILY NOTE")
+            );
+        }
         let can_msg = match (canary_state(&rd), unlocked) {
             ("intact", true) => "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff",
             ("intact", false) => "CANARY: intact + SS gone - no reset; something WROTE the FEAT block (driver init / devinit replay, not a power event)",
@@ -13377,7 +13410,13 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         println!("{can_msg}");
 
         if reapply {
-            if fam_name.starts_with("blackwell") {
+            if fam_name == "hopper" {
+                println!(
+                    "{}: Hopper GH100 is read-only here - no unlock transaction path; --reapply performs no write",
+                    red("reapply REFUSED")
+                );
+                rc = 1;
+            } else if fam_name.starts_with("blackwell") {
                 println!(
                     "{}: Blackwell has no SEC2 stage and no GB20x booter - the FEAT block is read-only on this die; --reapply performs no write",
                     red("reapply REFUSED")
@@ -13425,8 +13464,10 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         let mut fuse_rows: Vec<(u32, u32)> = Vec::new();
         let mut fuse_hash: Option<String> = None;
         let mut fuse_scope: &'static str = "partial";
-        let fuse_block =
-            fam_name == "ampere" || fam_name == "ada" || fam_name.starts_with("blackwell");
+        let fuse_block = fam_name == "ampere"
+            || fam_name == "ada"
+            || fam_name == "hopper"
+            || fam_name.starts_with("blackwell");
         // PDI_0/PDI_1: 64-bit per-card identity. Read once per card (2 MMIO
         // reads) so a JSON-only run still carries it; the die gate keeps
         // Turing's 0x21000 block away from these offsets.
@@ -13435,7 +13476,13 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             let (lo, hi) = (rd(0x0082_0344), rd(0x0082_0348));
             fuse_pdi = Some(((hi as u64) << 32) | lo as u64);
         }
-        if let Some(range) = fuserows {
+        if fam_name == "hopper" && fuserows.is_some() {
+            println!(
+                "{}: Hopper GH100 is read-only here - no unlock transaction path; --fuserows performs no write",
+                red("fuserows REFUSED")
+            );
+            rc = 1;
+        } else if let Some(range) = fuserows {
             // 0.8.8: the fuse-controller block moved between generations -
             // Turing carries it at 0x21000 (envytools pfuse), GA10x+ at
             // 0x820000. Family-auto with --fusebase override (both bases
@@ -14103,7 +14150,7 @@ fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
     const END: u32 = 0x0082_5FFC;
     const WORDS: usize = ((END - BASE) / 4 + 1) as usize;
     let turing = fam == "turing";
-    if !(turing || fam == "ampere" || fam == "ada" || fam.starts_with("blackwell")) {
+    if !(turing || fam == "ampere" || fam == "ada" || fam == "hopper" || fam.starts_with("blackwell")) {
         println!(
             "\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{:#010x} ---",
             END + 3
@@ -16082,7 +16129,7 @@ mod tests {
 
     #[test]
     fn ampere_and_ada_die_layouts_cover_ga10x_and_ad10x() {
-        let cases: [(u32, &str, usize, usize, u32); 11] = [
+        let cases: [(u32, &str, usize, usize, u32); 12] = [
             (0x170, "GA100", 8, 64, 128),
             (0xB72, "GA102", 7, 42, 84),
             (0xB73, "GA103", 6, 30, 60),
@@ -16094,6 +16141,7 @@ mod tests {
             (0x194, "AD104", 5, 30, 60),
             (0x196, "AD106", 3, 18, 36),
             (0x197, "AD107", 3, 12, 24),
+            (0x180, "GH100", 8, 72, 144),
         ];
         for (id, name, gpcs, full_tpc, full_sm) in cases {
             let d = die_by_boot0((id << 20) | 0x00a1).expect(name);
@@ -16111,6 +16159,8 @@ mod tests {
         assert_eq!(die_by_boot0(0xB720_00a1).unwrap().family, DieFamily::Ampere);
         assert_eq!(die_by_boot0(0x1920_00a1).unwrap().family, DieFamily::Ada);
         assert_eq!(die_by_boot0(0x1660_00a1).unwrap().family, DieFamily::Turing);
+        assert_eq!(die_by_boot0(0x1800_00a1).unwrap().family, DieFamily::Hopper);
+        assert_eq!(die_by_boot0(0x1800_00a1).unwrap().widths, &[9; 8]);
     }
 
     #[test]
@@ -16925,6 +16975,56 @@ mod tests {
         let (fam, regs) = family_of(0x166_000A1).unwrap();
         assert_eq!(fam, "turing");
         assert_eq!(regs[0].1, 0x0040_9650);
+    }
+
+    #[test]
+    fn hopper_maps_to_the_shared_823_bank_for_read_only_scan() {
+        // GH100 (H100/H200, die 0x180) read-only scan surface (2026-12-28 H200).
+        let (fam, regs) = family_of(0x180_000A1).unwrap();
+        assert_eq!(fam, "hopper");
+        assert_eq!(regs.len(), 4);
+        assert_eq!(regs[0], ("PLM", 0x0082_3804));
+        assert_eq!(regs[1], ("SS0", 0x0082_381C));
+        assert_eq!(regs[2], ("SS1", 0x0082_3820));
+        assert_eq!(regs[3], ("READOUT_1", 0x0082_3818));
+        assert_eq!(
+            family_verdict_by_devid(0x2335),
+            ("hopper (GH100 H100/H200)", false)
+        );
+        let d = die_by_boot0(0x1800_00a1).unwrap();
+        assert_eq!(d.name, "GH100");
+        assert_eq!(d.family, DieFamily::Hopper);
+        assert_eq!(d.full_tpcs(), 72);
+        assert_eq!(d.full_sms(), 144);
+        assert_eq!(layout_desc(d.widths), "8 GPC x 9 TPC x 2 SM");
+    }
+
+    #[test]
+    fn hopper_dump_renders_without_panicking() {
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0x1800_00A1,
+            0x0002_2430 => 8,
+            0x0002_2434 => 9,
+            0x0040_9604 => 0x180C_0008,
+            0x0012_0078 => 8,
+            0x0012_0074 => 12,
+            0x0012_006C => 24,
+            0x0012_0070 => 0x0010_0401,
+            0x0012_0050 => 1,
+            0x0012_00A4 => 0xFFFF_FF8F,
+            0x0012_00A0 => 0xFFFF_FF8F,
+            0x0082_3804 => 0xFFFF_FF8F,
+            0x0082_3818 => 0x0041_0080,
+            0x0082_381C => 0x1234_5678,
+            0x0082_3820 => 5,
+            _ => 0,
+        };
+        dump_debug(&rd, "hopper");
+        dump_gr_plan(&rd, "hopper");
+        let scan = read_tpc_scan(&rd);
+        assert!(scan.known.is_some_and(|d| d.name == "GH100"));
+        assert_eq!(scan.widths.len(), 8);
+        assert!(scan.widths.iter().all(|&w| w == 9));
     }
 
     /// Behavior-level fuse-controller mock (ff-tools capture_io's "tests

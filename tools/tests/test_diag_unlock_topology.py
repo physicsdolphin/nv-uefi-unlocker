@@ -425,6 +425,29 @@ class TopologyTests(unittest.TestCase):
         self.assertIsNone(mod._topo_badf_only(0xFFFF_FFFF))
         self.assertEqual(mod._topo_unreadable_label(0xFFFF_FFFF), "ALL_ONES_UNREADABLE")
 
+    def test_hopper_gh100_topology_die_table_and_ptop_tpc_nine(self):
+        mod = self.mod
+        boot0 = 0x1800_00A1
+        bar = FakeBar({
+            0x0000_0000: boot0,
+            mod.GR_TOPO_UNITS: 0x180C_0008,
+            mod.PTOP_SCAL_NUM_GPCS: 8,
+            mod.PTOP_SCAL_TPC_GPC: 9,
+            mod.RING_ENUM_GPC: 8,
+            mod.RING_ENUM_FBP: 12,
+            mod.RING_ENUM_LTC: 24,
+            mod.RING_ENUM_SYS: 0x0010_0401,
+            mod.RING_START_RESULTS: 1,
+        })
+        rep = mod.analyze_topology(bar, boot0, "hopper")
+        self.assertEqual(rep["geometry"]["label"], "GH100")
+        self.assertEqual(rep["geometry"]["full_gpcs"], 8)
+        self.assertEqual(set(rep["geometry"]["widths"]), {9})
+        self.assertEqual(rep["ptop_tpc"], 9)
+        self.assertEqual(rep["gr_gpc_count"], 8)
+        self.assertEqual(rep["gr_rop_partitions"], 12)
+        self.assertEqual(rep["gr_fbio_slots"], 24)
+
     def test_default_report_prints_topology_block(self):
         mod = self.mod
         boot0 = 0x1620_00A1

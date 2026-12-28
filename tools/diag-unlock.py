@@ -9,6 +9,8 @@ Families (PMC_BOOT_0 bits [31:20]):
   Ampere/Ada (0x170..0x17F, 0x220..0x22F, 0x100)  0x00823804 / 0x0082381C / 0x00823820
   (+ READOUT_1 0x00823818 on the 0x823xxx block; 0x00409668 on Turing, per
   nlzy/turing-unlock - same constant ssdiag carries, issue #42)
+  Hopper (0x180..0x18F) GH100 (H100/H200) shares the 0x823xxx FEAT bank;
+  read-only full-scan mapping added 2026-12-28 (no unlock transaction path).
   Blackwell (0x1A0..0x1BF, plus 0x210..0x21F for the GB202 RM-dump form)
   shares the 0x823xxx block and additionally prints
   its fuse selectors. Blackwell is READ-ONLY: no SEC2 stage, no GB20x booter,
@@ -37,6 +39,10 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.6 parity (2026-12-28): Hopper GH100 (H100/H200, die 0x180,
+10de:2335) maps to the shared 0x823xxx FEAT bank with the GH100 8 GPC x 9 TPC
+layout for a read-only full scan (no unlock transaction path; --reapply
+refuses; inventory labels 0x2300..0x23FF hopper OUT-OF-SCOPE).
 ssdiag 0.9.5 parity (2026-12-28): Ada AD10x high-GPC fuse map from
 binulahi/ad102-fuse-map, cross-checked against public dumps. The TPC scan and
 OVR race reader use 12-slot Ada DEF/CP/RECONF/DISABLE tables: GPC7..11 DEF/CP
@@ -326,6 +332,12 @@ GAADA = {
 # Separate table because the readout decode and the rate law differ, and no
 # transaction can run on the die (no GB20x SEC2 booter).
 BLACKWELL = dict(GAADA)
+# Hopper GH100 (H100/H200, die 0x180) has no unlock transaction path, but a
+# read-only scan on the 2026-12-28 H200 inventory (10de:2335) showed the die
+# is recognized without a FEAT map. Share the 0x823xxx bank with Ampere/Ada/
+# Blackwell so the full diagnostic sweep runs (verification pending the next
+# H200 scan; badf is data).
+HOPPER = dict(GAADA)
 BLACKWELL_ROWS = [
     ("FUSE_EN_SW_OVERRIDE", 0x0082_0040),
     ("FUSE_SS_PLM", 0x0082_00FC),
@@ -460,6 +472,12 @@ ADA_DIES = [
     {"name": "AD104", "die_id": 0x194, "family": "ada", "widths": (6,) * 5},
     {"name": "AD106", "die_id": 0x196, "family": "ada", "widths": (6,) * 3},
     {"name": "AD107", "die_id": 0x197, "family": "ada", "widths": (4,) * 3},
+]
+# Hopper GH100: 8 GPC x 9 TPC x 2 SM = 72 TPC / 144 SM full die. Field
+# anchors from the 2026-12-28 H200 10de:2335 scan: PMC_BOOT_0=0x180000a1
+# (die 0x180), PTOP 0x22430=8 GPC, 0x22434=9 TPC/GPC, GR_TOPO=0x180c0008.
+HOPPER_DIES = [
+    {"name": "GH100", "die_id": 0x180, "family": "hopper", "widths": (9,) * 8},
 ]
 # GA100/GA10x per-GPC TPC defect words and CP shadows (8 slots; GPC0..6 shared
 # with Ada, GPC7 is the GA100 pair at 0x820B80/0x820B88). Ada dies use the
@@ -951,10 +969,21 @@ INVENTORY_FAMILIES = [
 ]
 
 
+# Recognized but read-only / out-of-scope device-id families. Kept separate
+# from INVENTORY_FAMILIES so the IN-SCOPE verdict keeps meaning "unlock
+# transaction family".
+OUT_OF_SCOPE_FAMILIES = [
+    ((0x2300, 0x23FF), "hopper (GH100 H100/H200)"),
+]
+
+
 def family_verdict_by_devid(devid):
     for (lo, hi), name in INVENTORY_FAMILIES:
         if lo <= devid <= hi:
             return name, True
+    for (lo, hi), name in OUT_OF_SCOPE_FAMILIES:
+        if lo <= devid <= hi:
+            return name, False
     return "outside the tu10x/ga10x/ad10x families", False
 
 
@@ -2063,7 +2092,7 @@ def family_of(boot0):
     if 0x170 <= die <= 0x17F:  # GA100 reads 0x170000a1 plainly
         return "ampere", GAADA
     if 0x180 <= die <= 0x18F:  # GH100=0x180
-        return "hopper", None
+        return "hopper", HOPPER
     if 0x190 <= die <= 0x19F:  # Ada is NV19x, NOT 0x22x (device ids)
         return "ada", GAADA
     if 0x1A0 <= die <= 0x1AF:  # GB100=0x1A0, GB102=0x1A2
@@ -2110,7 +2139,7 @@ def layout_desc(widths):
 
 def die_by_boot0(boot0):
     die_id = (boot0 >> 20) & 0xFFF
-    for d in TURING_DIES + AMPERE_DIES + ADA_DIES:
+    for d in TURING_DIES + AMPERE_DIES + ADA_DIES + HOPPER_DIES:
         if d["die_id"] == die_id:
             return d
     return None
@@ -2604,7 +2633,7 @@ def _dense_gr_plan_cols(bar, status_gpc_addr):
     ptop_tpc = None
     if _topo_readable(ptop_tpc_raw):
         n = ptop_tpc_raw & 0x1F
-        if 1 <= n <= 8:
+        if 1 <= n <= 16:
             ptop_tpc = n
     geometry = _topology_geometry(boot0, ptop_gpc, ptop_tpc)
     full = geometry["full_gpcs"] if geometry is not None else GR_PLAN_DENSE_SLOTS
@@ -2634,13 +2663,18 @@ def dump_gr_plan(bar, fam="ada"):
     Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
     its stride.
     """
-    if fam in ("turing", "ada"):
+    if fam in ("turing", "ada", "hopper"):
         turing = fam == "turing"
         if turing:
             fam_label = "Turing"
             status_base = TURING_STATUS_OPT_TPC_GPC0
             status_gpc_addr = TURING_STATUS_OPT_GPC
             pes_base = None
+        elif fam == "hopper":
+            fam_label = "Hopper"
+            status_base = GR_PLAN_STATUS_BASE
+            status_gpc_addr = AMPADA_STATUS_OPT_GPC
+            pes_base = GR_PLAN_PES_BASE
         else:
             fam_label = "Ada"
             status_base = GR_PLAN_STATUS_BASE
@@ -3160,7 +3194,7 @@ def _topology_family(boot0, fam):
         return "turing" if known["family"] == "turing" else "ampada"
     if fam == "turing":
         return "turing"
-    if fam in ("ampere", "ada") or (fam and fam.startswith("blackwell")):
+    if fam in ("ampere", "ada", "hopper") or (fam and fam.startswith("blackwell")):
         return "ampada"
     return "unknown"
 
@@ -3169,7 +3203,7 @@ def _topology_family_label(family):
     # ssdiag TopoFamily::label() parity.
     return {
         "turing": "turing",
-        "ampada": "ampere/ada/blackwell",
+        "ampada": "ampere/ada/blackwell/hopper",
         "unknown": "unmapped",
     }.get(family, family)
 
@@ -3187,7 +3221,7 @@ def _topology_geometry(boot0, ptop_gpc, ptop_tpc):
             "source": "die table",
         }
     if ptop_gpc is not None and ptop_tpc is not None:
-        if 1 <= ptop_gpc <= 16 and 1 <= ptop_tpc <= 8:
+        if 1 <= ptop_gpc <= 16 and 1 <= ptop_tpc <= 16:
             return {
                 "label": f"die-0x{(boot0 >> 20) & 0xFFF:03x}",
                 "widths": tuple([ptop_tpc] * ptop_gpc),
@@ -3329,7 +3363,7 @@ def analyze_topology(bar, boot0, fam):
     ptop_tpc = None
     if _topo_readable(ptop_tpc_raw):
         n = ptop_tpc_raw & 0x1F
-        if 1 <= n <= 8:
+        if 1 <= n <= 16:
             ptop_tpc = n
     geometry = _topology_geometry(boot0, ptop_gpc, ptop_tpc)
 
@@ -4079,7 +4113,7 @@ def print_turing_pipeline_check(bar, devpath=None):
 
 def print_ampada_pipeline_check(bar, devpath=None):
     """Windows ssdiag default Ampere/Ada one-shot GPC/TPC check (read-only)."""
-    print("  --- ampere/ada one-shot GPC/TPC check (read-only) ---")
+    print("  --- ampere/ada/hopper one-shot GPC/TPC check (read-only) ---")
     plm = bar.rd(0x0082_3804)
     ss0 = bar.rd(0x0082_381C)
     ss1 = bar.rd(0x0082_3820)
@@ -4176,7 +4210,7 @@ def report(bar, tag="", devpath=None):
           f"   BAR0 = {16 << min(bar0_idx, 27)}MiB   "
           f"BAR3 = {1 if (s1 & 0x0080_0000) else 2}xBAR0   "
           f"override_en = {s0 >> 31}   LTC/FBP(PTOP 0x22450) = {ltc_per_fbp}")
-    if fam in ("ampere", "ada") or blackwell:
+    if fam in ("ampere", "ada", "hopper") or blackwell:
         gpc, tpc = bar.rd(0x0002_2430), bar.rd(0x0002_2434)
         fbp, fbpa = bar.rd(0x0002_2438), bar.rd(0x0002_243C)
 
@@ -4213,7 +4247,7 @@ def report(bar, tag="", devpath=None):
     rrow(bar, ADA_ROWS)
     rrow(bar, AD1X_ROWS)
     rrow(bar, ADA_FUSE_ROWS)
-    if fam in ("ampere", "ada"):
+    if fam in ("ampere", "ada", "hopper"):
         # The per-GPC TPC matrix is printed once by the default one-shot
         # pipeline check (print_ampada_pipeline_check); printing dump_tpc here
         # too duplicated it right before gr_plan on 4060.
@@ -4546,16 +4580,21 @@ def report(bar, tag="", devpath=None):
     print_topology(bar, boot0, fam)
     if fam == "turing":
         print_turing_pipeline_check(bar, devpath)
-    elif fam in ("ampere", "ada"):
+    elif fam in ("ampere", "ada", "hopper"):
         print_ampada_pipeline_check(bar, devpath)
     unlocked = ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
+    reapply_ok = (not unlocked and plm == 0xFFFF_FFFF
+                  and fam != "hopper" and not blackwell)
     print(f"  VERDICT: {'UNLOCKED (override values live)' if unlocked else 'not unlocked'}"
-          f"{' - reapply available (door open)' if not unlocked and plm == 0xFFFF_FFFF else ''}")
+          f"{' - reapply available (door open)' if reapply_ok else ''}")
     if blackwell:
         print("  FAMILY NOTE: no SEC2 stage and no GB20x booter on Blackwell - the transaction cannot run"
               " on this die; the FEAT block is read-only here (docs/blackwell-gb20x-status.md)")
         print("  FAMILY NOTE: nonzero SS0/SS1 are pre-driver shadow state, not an unlock -"
               " enable bits clear means the fused selectors are in force")
+    if fam == "hopper":
+        print("  FAMILY NOTE: Hopper GH100 (H100/H200) has no supported unlock transaction path -"
+              " this is a read-only diagnostic scan of the shared 0x823xxx FEAT/fuse surface")
     can_messages = {
         ("intact", True): "intact + SS live - no reset, nothing rewrote the state after handoff",
         ("intact", False): "intact + SS gone - no reset; something WROTE the FEAT block (driver init / devinit replay, not a power event)",
@@ -6928,7 +6967,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.5"
+TOOL_VERSION = "0.9.6"
 
 
 def fuse_window_base(fam):
@@ -6943,7 +6982,7 @@ def dump_fuse_window(bar, fam):
     BASE, END = 0x0082_0000, 0x0082_5FFC
     WORDS = (END - BASE) // 4 + 1
     turing = fam == "turing"
-    if not (turing or fam in ("ampere", "ada") or fam.startswith("blackwell")):
+    if not (turing or fam in ("ampere", "ada", "hopper") or fam.startswith("blackwell")):
         print(f"\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{END + 3:#010x} ---")
         print("  skipped: the 0x820000 fuse/FEAT aperture is not mapped on this family")
         return []
@@ -6994,7 +7033,7 @@ def dump_fuse_window(bar, fam):
 
 def read_fuse_pdi(bar, fam):
     """64-bit per-card identity; only where the GA100-layout block answers."""
-    if not (fam in ("ampere", "ada") or fam.startswith("blackwell")):
+    if not (fam in ("ampere", "ada", "hopper") or fam.startswith("blackwell")):
         return None
     if not _reg_readable(bar.rd(0x0082_0000)):
         return None
@@ -8178,13 +8217,20 @@ def main():
                 dump_fuse_window(bar, "unknown")
             continue
         fam, regs, plm, unlocked = st
+        if fam == "hopper" and fuserows is not None:
+            print("  fuserows REFUSED: Hopper GH100 is read-only here - no unlock transaction path")
+            fuserows = None
+            rc = 1
         fuse_pdi = read_fuse_pdi(bar, fam)
         fuse_rows = []
         fuse_hash = None
         fuse_scope = "partial"
         window_hits = []
         if args.reapply:
-            if plm != 0xFFFF_FFFF:
+            if fam == "hopper":
+                print("  reapply REFUSED: Hopper GH100 is read-only here - no unlock transaction path")
+                rc = 1
+            elif plm != 0xFFFF_FFFF:
                 if fam.startswith("blackwell"):
                     print("  reapply REFUSED: the PLM gate only opens from PL3 firmware and no GB20x payload"
                           " exists - nothing to re-apply, the EFI chain cannot open it either")

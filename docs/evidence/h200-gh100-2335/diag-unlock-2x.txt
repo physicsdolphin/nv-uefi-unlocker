@@ -1,0 +1,157 @@
+===== diag-unlock inventory (read-only; no root, no BAR0) =====
+OS:      Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic, x86_64)
+CPU:     INTEL(R) XEON(R) PLATINUM 8568Y+ (96 cores / 192 threads)
+BOARD:   Lenovo WA5480 G3 (system: Lenovo Lenovo WenTian WA5480 G3)
+BIOS:    t8e104u-1.86 (03/12/2026)
+CHASSIS: desktop/tower (SMBIOS chassis type 23)
+RAM:     2063870 MiB physical, 32 SMBIOS slots
+RAM SLOT: CPU0_A0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU0_B0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU0_C0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU0_D0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU0_E0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU0_F0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU0_G0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU0_H0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_A0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_B0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_C0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_D0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_E0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_F0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_G0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+RAM SLOT: CPU1_H0 131072 MiB @ 5600 MT/s (Samsung M321RAJA0MB0-CWMHY)
+DISK: #0 MR9560-8i - 7153.4 GiB  GUID=0f4656a9-5fb9-4f96-8949-b9af18f562d4
+PART: disk 0 @ 1 MiB size 1.0 GiB /boot/efi vfat free 1.0 GiB / 1.0 GiB  part1 GUID=21cbc7c4-3ded-4062-8dce-2183de123030
+PART: disk 0 @ 1.0 GiB size 7152.3 GiB / ext4 free 779.6 GiB / 7094.9 GiB  part2 GUID=9e4c6f47-47e5-4a58-8367-413f5bd27cb1
+PCI DEV: 1000:10e2 class 0x010400 BDF 0000:d8:00.0
+PCI DEV: 10de:2335 class 0x030200 BDF 0000:16:00.0
+PCI DEV: 10de:2335 class 0x030200 BDF 0000:38:00.0
+PCI DEV: 14e4:1657 class 0x020000 BDF 0000:98:00.0
+PCI DEV: 14e4:1657 class 0x020000 BDF 0000:98:00.1
+PCI DEV: 14e4:1657 class 0x020000 BDF 0000:98:00.2
+PCI DEV: 14e4:1657 class 0x020000 BDF 0000:98:00.3
+PCI DEV: 1a03:1150 class 0x060400 BDF 0000:01:00.0
+PCI DEV: 1a03:2000 class 0x030000 BDF 0000:02:00.0
+PCI DEV: 8086:0998 class 0x060000 BDF 0000:7e:00.3
+PCI DEV: 8086:0998 class 0x060000 BDF 0000:fe:00.3
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:00:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:15:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:26:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:37:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:48:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:59:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:6a:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:6f:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:74:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:79:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:80:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:97:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:a7:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:b7:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:c7:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:d7:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:e7:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:ec:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:f1:00.0
+PCI DEV: 8086:09a2 class 0x088000 BDF 0000:f6:00.0
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:00:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:15:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:26:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:37:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:48:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:59:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:6a:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:6f:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:74:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:79:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:80:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:97:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:a7:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:b7:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:c7:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:d7:00.2
+PCI DEV: 8086:09a3 class 0x088000 BDF 0000:e7:00.2
+PCI DEV: ... +422 more
+PLATFORM: Secure Boot = OFF
+NVIDIA driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.173.02  Tue Jun 23 08:38:17 UTC 2026
+PLATFORM: GSP firmware = active (nvidia-smi)
+GPU 1: unknown
+GPU 1 PCI: 10de:2335 SUBSYS 18BE10DE BDF 16:00.0
+GPU 1 family: outside the tu10x/ga10x/ad10x families - OUT-OF-SCOPE
+GPU 1 VBIOS: unknown (nvidia-smi unavailable)
+GPU 1 RTD3: Linux power/control = auto (runtime D3 allowed; D3cold clears the volatile unlock)
+GPU 1 power mapping: runtime_pm=auto/active, PMCSR=D0; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+GPU 2: unknown
+GPU 2 PCI: 10de:2335 SUBSYS 18BE10DE BDF 38:00.0
+GPU 2 family: outside the tu10x/ga10x/ad10x families - OUT-OF-SCOPE
+GPU 2 VBIOS: unknown (nvidia-smi unavailable)
+GPU 2 RTD3: Linux power/control = auto (runtime D3 allowed; D3cold clears the volatile unlock)
+GPU 2 power mapping: runtime_pm=auto/active, PMCSR=D0; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+===== end inventory =====
+ADVISORY: NVIDIA runtime D3 enabled (DynamicPowerManagement=3) - D3cold parks erase the volatile unlock after handoff (issue #9); fix: NVreg_DynamicPowerManagement=0x00 in modprobe.d, then reboot; one-shot fixer: sudo bash tools/disable-rtd3.sh (repo)
+USB4: Linux Thunderbolt/USB4 subsystem absent (no /sys/bus/thunderbolt/devices)
+0000:16:00.0:
+  config-space ReBAR (bus 16 dev 00 fn 0): cap @0x0134 - 1 resizable BAR(s)
+  BAR2 supported [256G/128G/64G/32G/16G/8G/4G/2G/1G/512M/256M/128M/64M] current 262144 MiB (size_idx 18)
+  config-space link caps (16:00.0): LnkCap max Gen5 x16 | LnkSta Gen5 x16 | LnkCap2 [Gen1,Gen2,Gen3,Gen4,Gen5] | LnkCtl2 TLS Gen5
+  XVE-RESET (config 0x700): = 0x00000000 (no XVE reset-control window)
+POWER: card PMCSR = D0 (0x0008)
+POWER: card power data: Linux runtime PM control=auto runtime_status=active (Linux sysfs; Windows CM_POWER_DATA Sx->Dx mapping has no direct kernel twin)
+POWER: root port 15:01.0 PMCSR = D0 (0x0008) -> rail intact (only D3cold of the port runs _OFF)
+POWER: RTD3 policy = runtime PM may park this card (D3cold clears the volatile unlock) (Linux power/control=auto, nvidia DynamicPowerManagement=3)
+  VERDICT: family recognized - FEAT addresses not mapped for this family (diagnosis only)
+  --- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---
+  GR_TOPO_409604 0x00409604 = 0x180c0008 (gpc_count=8 bits[4:0], rop_partitions=12 bits[20:16], fbio_slots=24 byte3, byte1=0x00 raw; anchors 06030005/08040003/08040006)
+  PTOP topology 0x00022430 / 0x00022434 = GPC=8 (raw=0x00000008) TPC/GPC=n/a (0x00000009)
+  DIE topology: unknown (PMC_BOOT_0=0x180000a1 die=0x180); GR unit scan skipped (conservative)
+  STATUS_OPT_GPC: address not mapped for family unmapped (active GPC count unavailable)
+  PRI ringmaster (0x0012xxxx; field decode from nvgpu PRI ringmaster hwref; badf bucketed):
+    RING_ENUM_GPC 0x00120078 = 0x00000008 count=8    RING_ENUM_FBP 0x00120074 = 0x0000000c count=12
+    RING_ENUM_LTC 0x0012006c = 0x00000018 count=24 (L2)    RING_ENUM_SYS 0x00120070 = 0x00100401 count=1 c_count=1
+    RING_GLOBAL_CTL 0x00120060 = 0x00000000 ring_reset=0 (DEASSERTED)
+    RING_COMMAND 0x0012004c = 0x00000000 cmd=0 (NO_CMD) bc_grp=0 (ALL)
+    RING_START_RESULTS 0x00120050 = 0x00000001 connectivity=1 (PASS)
+    RING_INTERRUPT_STATUS0 0x00120058 = 0x00000000 faults=none
+    RING_INTERRUPT_STATUS1 0x0012005c = 0x00000000 gbl_write_err_gpc=0x00000000 gpc_bits=none
+    RING_PRIV_LEVEL_MASK   0x001200a4 = 0xffffff8f read_prot=0xf write_prot=0x8 rd_viol=1 wr_viol=1 src_rd_ctrl=1 src_wr_ctrl=1 src_en=0xfffff (closed (stock))
+    RING_RESET_PLM         0x001200a0 = 0xffffff8f read_prot=0xf write_prot=0x8 rd_viol=1 wr_viol=1 src_rd_ctrl=1 src_wr_ctrl=1 src_en=0xfffff (closed (stock))
+    RING_DEBUG 0x00120068 = 0x00000000 gpc_rs_map_status=0x000 (INVALID) rs_map_state=0 (INVALID) rs_map_timeout=0
+    GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): nonzero=0/12 readable=8/12 unreadable=4/12 [PRIV_VIOLATION x4] idx=[8, 9, 10, 11]
+  GR_GPC_WINDOW 0x00502608/14/18+0x8000*g: skipped (die GPC count unknown)
+  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)
+  TOPO NOTE: STATUS_OPT_GPC address not mapped for family unmapped; active GPC/TPC count from status unavailable
+  TOPO NOTE: die layout unknown (PMC_BOOT_0=0x180000a1 die=0x180); GR unit TPC scan skipped (conservative)
+  TOPO CHECK: no explicit conflict among readable fields (see notes for skipped checks)
+0000:38:00.0:
+  config-space ReBAR (bus 38 dev 00 fn 0): cap @0x0134 - 1 resizable BAR(s)
+  BAR2 supported [256G/128G/64G/32G/16G/8G/4G/2G/1G/512M/256M/128M/64M] current 262144 MiB (size_idx 18)
+  config-space link caps (38:00.0): LnkCap max Gen5 x16 | LnkSta Gen5 x16 | LnkCap2 [Gen1,Gen2,Gen3,Gen4,Gen5] | LnkCtl2 TLS Gen5
+  XVE-RESET (config 0x700): = 0x00000000 (no XVE reset-control window)
+POWER: card PMCSR = D0 (0x0008)
+POWER: card power data: Linux runtime PM control=auto runtime_status=active (Linux sysfs; Windows CM_POWER_DATA Sx->Dx mapping has no direct kernel twin)
+POWER: root port 37:01.0 PMCSR = D0 (0x0008) -> rail intact (only D3cold of the port runs _OFF)
+POWER: RTD3 policy = runtime PM may park this card (D3cold clears the volatile unlock) (Linux power/control=auto, nvidia DynamicPowerManagement=3)
+  VERDICT: family recognized - FEAT addresses not mapped for this family (diagnosis only)
+  --- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---
+  GR_TOPO_409604 0x00409604 = 0x180c0008 (gpc_count=8 bits[4:0], rop_partitions=12 bits[20:16], fbio_slots=24 byte3, byte1=0x00 raw; anchors 06030005/08040003/08040006)
+  PTOP topology 0x00022430 / 0x00022434 = GPC=8 (raw=0x00000008) TPC/GPC=n/a (0x00000009)
+  DIE topology: unknown (PMC_BOOT_0=0x180000a1 die=0x180); GR unit scan skipped (conservative)
+  STATUS_OPT_GPC: address not mapped for family unmapped (active GPC count unavailable)
+  PRI ringmaster (0x0012xxxx; field decode from nvgpu PRI ringmaster hwref; badf bucketed):
+    RING_ENUM_GPC 0x00120078 = 0x00000008 count=8    RING_ENUM_FBP 0x00120074 = 0x0000000c count=12
+    RING_ENUM_LTC 0x0012006c = 0x00000018 count=24 (L2)    RING_ENUM_SYS 0x00120070 = 0x00100401 count=1 c_count=1
+    RING_GLOBAL_CTL 0x00120060 = 0x00000000 ring_reset=0 (DEASSERTED)
+    RING_COMMAND 0x0012004c = 0x00000000 cmd=0 (NO_CMD) bc_grp=0 (ALL)
+    RING_START_RESULTS 0x00120050 = 0x00000001 connectivity=1 (PASS)
+    RING_INTERRUPT_STATUS0 0x00120058 = 0x00000000 faults=none
+    RING_INTERRUPT_STATUS1 0x0012005c = 0x00000000 gbl_write_err_gpc=0x00000000 gpc_bits=none
+    RING_PRIV_LEVEL_MASK   0x001200a4 = 0xffffff8f read_prot=0xf write_prot=0x8 rd_viol=1 wr_viol=1 src_rd_ctrl=1 src_wr_ctrl=1 src_en=0xfffff (closed (stock))
+    RING_RESET_PLM         0x001200a0 = 0xffffff8f read_prot=0xf write_prot=0x8 rd_viol=1 wr_viol=1 src_rd_ctrl=1 src_wr_ctrl=1 src_en=0xfffff (closed (stock))
+    RING_DEBUG 0x00120068 = 0x00000000 gpc_rs_map_status=0x000 (INVALID) rs_map_state=0 (INVALID) rs_map_timeout=0
+    GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): nonzero=0/12 readable=8/12 unreadable=4/12 [PRIV_VIOLATION x4] idx=[8, 9, 10, 11]
+  GR_GPC_WINDOW 0x00502608/14/18+0x8000*g: skipped (die GPC count unknown)
+  GR_UNIT_TPC 0x00502608+0x8000*g: skipped (die GPC count unknown)
+  TOPO NOTE: STATUS_OPT_GPC address not mapped for family unmapped; active GPC/TPC count from status unavailable
+  TOPO NOTE: die layout unknown (PMC_BOOT_0=0x180000a1 die=0x180); GR unit TPC scan skipped (conservative)
+  TOPO CHECK: no explicit conflict among readable fields (see notes for skipped checks)

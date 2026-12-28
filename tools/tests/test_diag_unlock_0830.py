@@ -168,8 +168,16 @@ class FuseJsonWindowTests(unittest.TestCase):
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(self.mod.dump_fuse_window(WinBar(), "hopper"), [])
+            self.assertEqual(self.mod.dump_fuse_window(WinBar(), "volta"), [])
         self.assertIn("not mapped on this family", out.getvalue())
+
+        # Hopper now shares the 0x820000 fuse/FEAT window (2026-12-28 H200 scan).
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.mod.dump_fuse_window(WinBar(), "hopper"), [])
+        text = out.getvalue()
+        self.assertIn("FUSE WINDOW SWEEP (read-only) 0x00820000..0x00825fff", text)
+        self.assertNotIn("not mapped on this family", text)
 
 
 class PlatformPlannerTests(unittest.TestCase):
