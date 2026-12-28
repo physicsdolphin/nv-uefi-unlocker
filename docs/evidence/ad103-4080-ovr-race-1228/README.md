@@ -6,6 +6,8 @@ Hardware validation of the 3-phase `GPC_OVR` sandwich (`--ovr-race --sync-wpr`) 
 >
 > **Second AD103 SKU field confirmation (2026-12-28):** mediaizy validated the same OVR sandwich on an MSI RTX 4070 Ti SUPER (`10de:2705`, `GPC2.TPC0`, Windows Legacy driver 621.47) using a pure-SS + open `RECONFIG_PLM (0x8200d8)` handoff and `ssdiag 0.9.4 --ovr-race`, reaching 68 SM / 34 TPC with `problem=0` and no Code 43. See [issue237-2705-ovr-race-1228](../issue237-2705-ovr-race-1228/README.md).
 
+> **Two-cut 4080 field follow-up (2026-12-28):** grayexoc's ASUS RTX 4080 (`10de:2704`, SUBSYS `1043:88a1`, VBIOS `95.03.2b.40.48`, driver 621.01 DCH) moved from 38/40 TPC (76/80 SM) with two plain RECONF cuts (`GPC0.TPC0` + `GPC1.TPC0`) to 40/40 TPC / 80/80 SM after the OVR suggestion; GPU-Z confirms 10240 shaders / 320 TMUs. No raw race log or post-unlock ssdiag text was attached, and 80-SM execution/performance/soak remain unverified. See [d358-2704-4080-ovr-2cut-1228](../d358-2704-4080-ovr-2cut-1228/README.md).
+
 ## Hardware & Environment
 
 - **GPU:** ASUS GeForce RTX 4080 (`10de:2704`, subsys `1043:8900`, BDF `0000:01:00.0`, AD103 `PMC_BOOT_0 = 0x193000a1`, VBIOS `95.03.33.00.7d`)
