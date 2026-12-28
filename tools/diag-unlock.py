@@ -37,21 +37,26 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
-ssdiag 0.9.1 parity (2026-12-28): timed OVR race mode for Ada AD10x TPC
+ssdiag 0.9.2 parity (2026-12-28): timed OVR race mode for Ada AD10x TPC
 RECONF unlock (issue #237): `--ovr-race` performs the 3-phase GPC_OVR
 sandwich around a driver probe (Phase 1 arm OVR=RECONF&~OVR for OBJGRMGR/
 OBJGR; Phase 2 drop OVR=0 for SEC2 AHESASC; Phase 3 restore OVR=target
-before OBJGR loads FECS/GPCCS). Blind mode uses --drop-ms/--restore-ms (or
---hold-ms) from trigger spawn; `--sync-wpr` polls WPR_ALLOW_READ (0x1fa814)
-and WPR_ALLOW_WRITE (0x1fa818) for T_gsp (0x08000800; observed WPR2-nibble
-variant 0x08000f00 accepted, pre-T_gsp 0x08000e00 rejected) then WPR1 lock
-(sync bits + bit 0x80: 0x08000880/0x08000f80) with T_gsp+340ms / lock+1ms
-defaults. Requires loader-opened RECONFIG_PLM (0x8200d8), Ada only,
-and Linux `--trigger-cmd` to start the probe while BAR0 stays mapped; writes
-are read-back verified, every phase re-checks PMC_BOOT_0/STATUS, failure
-restores the original OVR, and the process raises itself to SCHED_FIFO:80
-(+ nice -20 fallback) while sleeping between polls to avoid RT bandwidth
-throttling.
+before OBJGR loads FECS/GPCCS). Multiple plain `[REC]` GPCs can be sandwiched
+together with repeatable `--gpc N` or `--all-rec` (e.g. AD102 GPC1+GPC2 /
+multi-cut AD104): all targets are armed/read back in Phase 1 and
+dropped/restored together in Phases 2/3, with any failure unwinding all
+target OVRs to their originals. A mask overlapping OPT_DISABLE/CTRL is
+rejected (OVR only cancels the RECONF term). Blind mode uses
+--drop-ms/--restore-ms (or --hold-ms) from trigger spawn; `--sync-wpr` polls
+WPR_ALLOW_READ (0x1fa814) and WPR_ALLOW_WRITE (0x1fa818) for T_gsp
+(0x08000800; observed WPR2-nibble variant 0x08000f00 accepted, pre-T_gsp
+0x08000e00 rejected) then WPR1 lock (sync bits + bit 0x80:
+0x08000880/0x08000f80) with T_gsp+340ms / lock+1ms defaults. Requires
+loader-opened RECONFIG_PLM (0x8200d8), Ada only, and Linux `--trigger-cmd`
+to start the probe while BAR0 stays mapped; writes are read-back verified,
+every phase re-checks PMC_BOOT_0/STATUS, failure restores the original OVR,
+and the process raises itself to SCHED_FIFO:80 (+ nice -20 fallback) while
+sleeping between polls to avoid RT bandwidth throttling.
 
 ssdiag 0.9.1 parity (2026-12-28): TPC matrix distinguishes fuse/OPT/CTRL OFF
 from RECONF cuts on Ampere/Ada. It reads per-GPC RECONF (0x820788+4g) and
@@ -161,6 +166,9 @@ Usage:
   # while the probe is triggered separately; auto WPR timing defaults:
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
        --trigger-cmd 'modprobe -C /dev/null nvidia'
+  # multiple plain [REC] GPCs in one sandwich (e.g. AD102 GPC1+GPC2):
+  sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
+       --all-rec --trigger-cmd 'modprobe -C /dev/null nvidia'
   # blind timing: both delays are absolute from trigger spawn (ms); calibrate
   # your own T_gsp/WPR1-lock timestamps first (do NOT reuse sync-mode 340/1).
   # #237 AD103 example: T_gsp ~539 ms after spawn -> drop ~879, restore ~897.
@@ -6821,7 +6829,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.1"
+TOOL_VERSION = "0.9.2"
 
 
 def fuse_window_base(fam):
@@ -7018,6 +7026,12 @@ def build_ovr_plan(r, mask_override=None):
     if mask == 0:
         raise ValueError(
             f"GPC{gpc} has no RECONF-disabled TPC bits (RECONF=0); nothing to enable via OVR")
+    # OVR only cancels the RECONF term in STATUS = OPT | (RECONF & ~OVR) |
+    # CTRL. A bit held off by OPT_DISABLE or CTRL cannot be enabled by OVR.
+    if (r["opt"] | r["ctrl"]) & mask:
+        raise ValueError(
+            f"GPC{gpc} mask {mask:#x} overlaps OPT_DISABLE({r['opt']:#x})/"
+            f"CTRL({r['ctrl']:#x}); OVR can only enable plain RECONF bits")
     # Compare only the bits being toggled: non-full GPCs can carry sentinel
     # bits above their physical TPC width (AD103 GPC3 reads STATUS=0x30 with
     # OPT/RECONF/CTRL=0 - reading-notes 6o).
@@ -7045,12 +7059,35 @@ def build_ovr_plan(r, mask_override=None):
     }
 
 
-def select_ovr_plan(regs, requested=None, mask_override=None):
-    if requested is not None:
-        r = next((x for x in regs if x["gpc"] == requested), None)
-        if r is None:
-            raise ValueError(f"GPC{requested} not present in scan (0..{OVR_GPC_MAX - 1})")
-        return build_ovr_plan(r, mask_override)
+def select_ovr_plans(regs, requested=None, all_rec=False, mask_override=None):
+    requested = list(requested or [])
+    if all_rec and requested:
+        raise ValueError("--all-rec and --gpc are mutually exclusive")
+    if all_rec:
+        plans = []
+        for r in regs:
+            try:
+                plans.append(build_ovr_plan(r, mask_override))
+            except ValueError:
+                continue
+        if not plans:
+            raise ValueError(
+                "no GPC with a plain stock RECONF cut found for --all-rec (need readable "
+                "RECONF/OVR/STATUS matching the formula)")
+        return plans
+    if requested:
+        seen = set()
+        plans = []
+        for g in requested:
+            if g in seen:
+                raise ValueError(f"duplicate --gpc {g}")
+            seen.add(g)
+            r = next((x for x in regs if x["gpc"] == g), None)
+            if r is None:
+                raise ValueError(f"GPC{g} not present in scan (0..{OVR_GPC_MAX - 1})")
+            plans.append(build_ovr_plan(r, mask_override))
+        plans.sort(key=lambda p: p["gpc"])
+        return plans
     candidates = []
     for r in regs:
         try:
@@ -7064,8 +7101,17 @@ def select_ovr_plan(regs, requested=None, mask_override=None):
             "matching the formula); pass --gpc if you know the target slot")
     if len(candidates) > 1:
         names = ", ".join(f"GPC{r['gpc']}" for r in candidates)
-        raise ValueError(f"multiple GPCs have a RECONF cut ({names}) - pass --gpc N to choose one")
-    return build_ovr_plan(candidates[0], mask_override)
+        raise ValueError(
+            f"multiple GPCs have a RECONF cut ({names}) - pass --all-rec to sandwich all "
+            "of them, or --gpc N (repeatable) to choose")
+    return [build_ovr_plan(candidates[0], mask_override)]
+
+
+def select_ovr_plan(regs, requested=None, mask_override=None):
+    """Single-target compatibility wrapper."""
+    req = [] if requested is None else [requested]
+    plans = select_ovr_plans(regs, req, False, mask_override)
+    return plans[0]
 
 
 def resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms):
@@ -7262,6 +7308,47 @@ def _restore_original_ovr(bar, boot0, ovr_addr, orig):
     return f"cleanup: OVR restore MISMATCH wrote {orig:#010x}, readback {rb:#010x}"
 
 
+def _ovr_plan_addrs(plan):
+    return OVR_GPC_BASE + 4 * plan["gpc"], OVR_STATUS_BASE + 4 * plan["gpc"]
+
+
+def _ovr_write_plans_phase(bar, boot0, plans, phase):
+    """Write drop/target OVR to every selected GPC and verify readback."""
+    results = []
+    for plan in plans:
+        ovr_addr, status_addr = _ovr_plan_addrs(plan)
+        if phase == "drop":
+            value, expected = plan["drop_ovr"], plan["status_drop"]
+        else:
+            value, expected = plan["target_ovr"], plan["status_target"]
+        try:
+            results.append(_ovr_write_verified(
+                bar, boot0, ovr_addr, status_addr, plan["mask"], value, expected))
+        except RuntimeError as e:
+            raise RuntimeError(f"GPC{plan['gpc']}: {e}") from e
+    return results
+
+
+def _restore_original_ovrs(bar, boot0, plans):
+    cur_boot0 = bar.rd(0)
+    if cur_boot0 != boot0:
+        return (f"cleanup: BAR0 unmapped/teardown (PMC_BOOT_0={hx32(cur_boot0)}) - "
+                "OVR not restored")
+    parts = []
+    for plan in plans:
+        ovr_addr, _ = _ovr_plan_addrs(plan)
+        orig = plan["ovr_orig"]
+        bar.wr(ovr_addr, orig)
+        rb = bar.rd(ovr_addr)
+        if rb == orig:
+            parts.append(f"GPC{plan['gpc']} OVR restored to {orig:#010x} "
+                         f"(readback {rb:#010x})")
+        else:
+            parts.append(f"GPC{plan['gpc']} OVR restore MISMATCH wrote {orig:#010x}, "
+                         f"readback {rb:#010x}")
+    return "cleanup: " + "; ".join(parts)
+
+
 def _raise_race_priority():
     notes = []
     try:
@@ -7321,33 +7408,35 @@ def _run_ovr_race(devs, cfg):
         print("  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 "
               "first or Phase 1 read-back will refuse")
     try:
-        plan = select_ovr_plan(regs, cfg["gpc"], cfg["mask"])
+        plans = select_ovr_plans(regs, cfg["gpc"], cfg["all_rec"], cfg["mask"])
     except ValueError as e:
         print(f"ovr-race REFUSED: {e}", file=sys.stderr)
         return 1
-    ovr_addr = OVR_GPC_BASE + 4 * plan["gpc"]
-    status_addr = OVR_STATUS_BASE + 4 * plan["gpc"]
-    print(
-        f"  plan: GPC{plan['gpc']} mask={plan['mask']:#x} OVR {plan['ovr_orig']:#x} -> "
-        f"drop {plan['drop_ovr']:#x} / target {plan['target_ovr']:#x} | "
-        f"STATUS {plan['status_orig']:#x} -> drop {plan['status_drop']:#x} / "
-        f"target {plan['status_target']:#x}")
+    for plan in plans:
+        print(
+            f"  plan: GPC{plan['gpc']} mask={plan['mask']:#x} OVR {plan['ovr_orig']:#x} -> "
+            f"drop {plan['drop_ovr']:#x} / target {plan['target_ovr']:#x} | "
+            f"STATUS {plan['status_orig']:#x} -> drop {plan['status_drop']:#x} / "
+            f"target {plan['status_target']:#x}")
 
     if bar.rd(0) != boot0:
         print("ovr-race: BAR0 identity changed before Phase 1", file=sys.stderr)
         return 1
-    bar.wr(ovr_addr, plan["target_ovr"])
-    p1_ovr = bar.rd(ovr_addr)
-    p1_status = bar.rd(status_addr)
-    p1_ok = (p1_ovr == plan["target_ovr"]
-             and (p1_status & plan["mask"]) == (plan["status_target"] & plan["mask"]))
-    print(
-        f"  PHASE 1 arm: GPC{plan['gpc']} OVR <- {plan['target_ovr']:#x} "
-        f"readback={hx32(p1_ovr)} STATUS={hx32(p1_status)} -> "
-        f"{'OK' if p1_ok else 'MISMATCH'}")
+    p1_ok = True
+    for plan in plans:
+        ovr_addr, status_addr = _ovr_plan_addrs(plan)
+        bar.wr(ovr_addr, plan["target_ovr"])
+        p1_ovr = bar.rd(ovr_addr)
+        p1_status = bar.rd(status_addr)
+        ok = (p1_ovr == plan["target_ovr"]
+              and (p1_status & plan["mask"]) == (plan["status_target"] & plan["mask"]))
+        print(
+            f"  PHASE 1 arm: GPC{plan['gpc']} OVR <- {plan['target_ovr']:#x} "
+            f"readback={hx32(p1_ovr)} STATUS={hx32(p1_status)} -> "
+            f"{'OK' if ok else 'MISMATCH'}")
+        p1_ok = p1_ok and ok
     if not p1_ok:
-        if p1_ovr != plan["ovr_orig"]:
-            print(f"  {_restore_original_ovr(bar, boot0, ovr_addr, plan['ovr_orig'])}")
+        print(f"  {_restore_original_ovrs(bar, boot0, plans)}")
         print(
             "ovr-race REFUSED: Phase 1 read-back failed (PLM filter/RECONFIG_PLM closed "
             "or unexpected STATUS); trigger not started", file=sys.stderr)
@@ -7378,7 +7467,7 @@ def _run_ovr_race(devs, cfg):
     try:
         proc = subprocess.Popen(cfg["trigger_cmd"], shell=True)
     except OSError as e:
-        msg = _restore_original_ovr(bar, boot0, ovr_addr, plan["ovr_orig"])
+        msg = _restore_original_ovrs(bar, boot0, plans)
         print(f"ovr-race: trigger failed: {e}; {msg}", file=sys.stderr)
         return 1
     t0 = time.perf_counter()
@@ -7406,13 +7495,12 @@ def _run_ovr_race(devs, cfg):
                 f"PHASE 2 WARN: WPR1 lock bits already set at blind drop time "
                 f"(sync_read={tl.last_sync:#010x}); still firing")
         try:
-            rb, st = _ovr_write_verified(
-                bar, boot0, ovr_addr, status_addr, plan["mask"],
-                plan["drop_ovr"], plan["status_drop"])
-            tl.note(
-                now,
-                f"PHASE 2 drop: OVR <- {plan['drop_ovr']:#x} readback={hx32(rb)} "
-                f"STATUS={hx32(st)} OK")
+            results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
+            for plan, (rb, st) in zip(plans, results):
+                tl.note(
+                    now,
+                    f"PHASE 2 drop: GPC{plan['gpc']} OVR <- {plan['drop_ovr']:#x} "
+                    f"readback={hx32(rb)} STATUS={hx32(st)} OK")
         except RuntimeError as e:
             failure = f"Phase 2 drop failed: {e}"
         if failure is None:
@@ -7420,14 +7508,13 @@ def _run_ovr_race(devs, cfg):
             tl.wait_until(bar, restore_at)
             now = time.perf_counter()
             try:
-                rb, st = _ovr_write_verified(
-                    bar, boot0, ovr_addr, status_addr, plan["mask"],
-                    plan["target_ovr"], plan["status_target"])
+                results = _ovr_write_plans_phase(bar, boot0, plans, "target")
                 timing_ok = True
-                tl.note(
-                    now,
-                    f"PHASE 3 restore: OVR <- {plan['target_ovr']:#x} readback="
-                    f"{hx32(rb)} STATUS={hx32(st)} OK")
+                for plan, (rb, st) in zip(plans, results):
+                    tl.note(
+                        now,
+                        f"PHASE 3 restore: GPC{plan['gpc']} OVR <- "
+                        f"{plan['target_ovr']:#x} readback={hx32(rb)} STATUS={hx32(st)} OK")
             except RuntimeError as e:
                 failure = f"Phase 3 restore failed: {e}"
     else:
@@ -7465,14 +7552,14 @@ def _run_ovr_race(devs, cfg):
                         "detection/restore not attempted")
                 else:
                     try:
-                        rb, st = _ovr_write_verified(
-                            bar, boot0, ovr_addr, status_addr, plan["mask"],
-                            plan["drop_ovr"], plan["status_drop"])
-                        tl.note(
-                            now,
-                            f"PHASE 2 drop (T_gsp+{(now - gsp_at) * 1000.0:.3f}ms): "
-                            f"OVR <- {plan['drop_ovr']:#x} readback={hx32(rb)} "
-                            f"STATUS={hx32(st)} OK")
+                        results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
+                        elapsed_ms = (now - gsp_at) * 1000.0
+                        for plan, (rb, st) in zip(plans, results):
+                            tl.note(
+                                now,
+                                f"PHASE 2 drop (T_gsp+{elapsed_ms:.3f}ms): "
+                                f"GPC{plan['gpc']} OVR <- {plan['drop_ovr']:#x} "
+                                f"readback={hx32(rb)} STATUS={hx32(st)} OK")
                     except RuntimeError as e:
                         failure = f"Phase 2 drop failed: {e}"
             if failure is None:
@@ -7494,15 +7581,15 @@ def _run_ovr_race(devs, cfg):
                     tl.wait_until(bar, restore_at)
                     now = time.perf_counter()
                     try:
-                        rb, st = _ovr_write_verified(
-                            bar, boot0, ovr_addr, status_addr, plan["mask"],
-                            plan["target_ovr"], plan["status_target"])
+                        results = _ovr_write_plans_phase(bar, boot0, plans, "target")
                         timing_ok = True
-                        tl.note(
-                            now,
-                            f"PHASE 3 restore (WPR1-lock+{(now - lock_at) * 1000.0:.3f}ms): "
-                            f"OVR <- {plan['target_ovr']:#x} readback={hx32(rb)} "
-                            f"STATUS={hx32(st)} OK")
+                        elapsed_ms = (now - lock_at) * 1000.0
+                        for plan, (rb, st) in zip(plans, results):
+                            tl.note(
+                                now,
+                                f"PHASE 3 restore (WPR1-lock+{elapsed_ms:.3f}ms): "
+                                f"GPC{plan['gpc']} OVR <- {plan['target_ovr']:#x} "
+                                f"readback={hx32(rb)} STATUS={hx32(st)} OK")
                     except RuntimeError as e:
                         failure = f"Phase 3 restore failed: {e}"
 
@@ -7516,21 +7603,40 @@ def _run_ovr_race(devs, cfg):
     tl.note(time.perf_counter(), f"trigger exit: {trig_exit}")
 
     if not timing_ok:
-        msg = _restore_original_ovr(bar, boot0, ovr_addr, plan["ovr_orig"])
+        msg = _restore_original_ovrs(bar, boot0, plans)
         tl.note(time.perf_counter(), msg)
 
     for line in tl.events:
         print(f"  {line}")
-    final_ovr = bar.rd(ovr_addr)
-    final_status = bar.rd(status_addr)
     final_boot0 = bar.rd(0)
-    final_ok = (
-        final_boot0 == boot0
-        and final_ovr == plan["target_ovr"]
-        and (final_status & plan["mask"]) == (plan["status_target"] & plan["mask"]))
+    final_ok = final_boot0 == boot0
+    final_parts = []
+    mismatch_parts = []
+    if final_boot0 != boot0:
+        mismatch_parts.append(
+            f"PMC_BOOT_0={hx32(final_boot0)} expected {hx32(boot0)}")
+    for plan in plans:
+        ovr_addr, status_addr = _ovr_plan_addrs(plan)
+        final_ovr = bar.rd(ovr_addr)
+        final_status = bar.rd(status_addr)
+        ok = (final_ovr == plan["target_ovr"]
+              and (final_status & plan["mask"])
+              == (plan["status_target"] & plan["mask"]))
+        if not ok:
+            final_ok = False
+            mismatch_parts.append(
+                f"GPC{plan['gpc']} expected OVR={plan['target_ovr']:#x} "
+                f"STATUS&{plan['mask']:#x}={plan['status_target'] & plan['mask']:#x}, "
+                f"got OVR={final_ovr:#x} STATUS={final_status:#x}")
+        if len(plans) == 1:
+            final_parts.append(f"OVR={hx32(final_ovr)} STATUS={hx32(final_status)}")
+        else:
+            final_parts.append(
+                f"GPC{plan['gpc']} OVR={hx32(final_ovr)} STATUS={hx32(final_status)} "
+                f"{'OK' if ok else 'MISMATCH'}")
     print(
-        f"  final: OVR={hx32(final_ovr)} STATUS={hx32(final_status)} "
-        f"PMC_BOOT_0={hx32(final_boot0)} {'OK' if final_ok else 'MISMATCH'}")
+        f"  final: {'; '.join(final_parts)} PMC_BOOT_0={hx32(final_boot0)} "
+        f"{'OK' if final_ok else 'MISMATCH'}")
     driver = _bound_driver_name(devpath) or "(none)"
     print(f"  final driver binding: {driver}")
     if trig_ok and timing_ok and final_ok:
@@ -7544,9 +7650,8 @@ def _run_ovr_race(devs, cfg):
         print(f"ovr-race: trigger exit was {trig_exit} (expected exit=0)", file=sys.stderr)
     if not final_ok:
         print(
-            f"ovr-race: final read-back mismatch (expected OVR={plan['target_ovr']:#x} "
-            f"STATUS&{plan['mask']:#x}={plan['status_target'] & plan['mask']:#x}, "
-            f"PMC_BOOT_0={boot0:#x})", file=sys.stderr)
+            f"ovr-race: final read-back mismatch ({'; '.join(mismatch_parts)})",
+            file=sys.stderr)
     print("ovr-race: RESULT=FAIL")
     return 1
 
@@ -7615,9 +7720,15 @@ def main():
                          "drops OVR=0 for SEC2 AHESASC; Phase 3 restores OVR=target before "
                          "OBJGR loads FECS/GPCCS. Requires loader-opened RECONFIG_PLM "
                          "(0x8200d8). Standalone; needs --trigger-cmd on Linux")
-    ap.add_argument("--gpc", type=lambda x: int(x, 0), default=None, metavar="N",
-                    help="with --ovr-race: GPC index 0..=11 (default auto-picks the single GPC "
-                         "with a plain stock RECONF cut)")
+    ap.add_argument("--gpc", type=lambda x: int(x, 0), action="append", default=None,
+                    metavar="N",
+                    help="with --ovr-race: GPC index 0..=11; repeatable to sandwich several "
+                         "explicit GPCs (default auto-picks the single GPC with a plain stock "
+                         "RECONF cut)")
+    ap.add_argument("--all-rec", action="store_true",
+                    help="with --ovr-race: select every GPC with a plain stock RECONF cut "
+                         "(e.g. AD102 GPC1+GPC2 on 4090, multi-cut AD104 4070S) and sandwich "
+                         "all of them together; mutually exclusive with --gpc")
     ap.add_argument("--ovr-mask", default=None, metavar="HEX",
                     help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF)")
     ap.add_argument("--drop-ms", type=int, default=None, metavar="MS",
@@ -7760,6 +7871,7 @@ def main():
 
     ovr_tuning_given = any([
         args.gpc is not None,
+        args.all_rec,
         args.ovr_mask is not None,
         args.drop_ms is not None,
         args.restore_ms is not None,
@@ -7774,7 +7886,7 @@ def main():
     ovr_cfg = None
     if args.ovr_race or ovr_tuning_given:
         if not args.ovr_race:
-            print("--gpc/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/"
+            print("--gpc/--all-rec/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/"
                   "--trigger-cmd require --ovr-race", file=sys.stderr)
             return 2
         conflict = bool(
@@ -7784,11 +7896,19 @@ def main():
             or args.platform_window)
         if conflict:
             print("--ovr-race is a standalone timed write mode: only --bdf/--select, "
-                  "--gpc/--ovr-mask, timing flags and --trigger-cmd may accompany it",
+                  "--gpc/--all-rec/--ovr-mask, timing flags and --trigger-cmd may accompany it",
                   file=sys.stderr)
             return 2
-        if args.gpc is not None and not (0 <= args.gpc < OVR_GPC_MAX):
-            print(f"bad --gpc {args.gpc}; need 0..={OVR_GPC_MAX - 1}", file=sys.stderr)
+        gpc_list = list(args.gpc or [])
+        if args.all_rec and gpc_list:
+            print("--all-rec and --gpc are mutually exclusive", file=sys.stderr)
+            return 2
+        for g in gpc_list:
+            if not (0 <= g < OVR_GPC_MAX):
+                print(f"bad --gpc {g}; need 0..={OVR_GPC_MAX - 1}", file=sys.stderr)
+                return 2
+        if len(set(gpc_list)) != len(gpc_list):
+            print("duplicate --gpc", file=sys.stderr)
             return 2
         for name, val in (("--drop-ms", args.drop_ms),
                           ("--restore-ms", args.restore_ms),
@@ -7841,7 +7961,8 @@ def main():
                   "(e.g. --trigger-cmd 'modprobe -C /dev/null nvidia')", file=sys.stderr)
             return 2
         ovr_cfg = {
-            "gpc": args.gpc,
+            "gpc": gpc_list,
+            "all_rec": args.all_rec,
             "mask": mask,
             "timing": timing,
             "sync_wpr": args.sync_wpr,

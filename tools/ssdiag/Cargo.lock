@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "ssdiag"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "reswin",
  "sha2",

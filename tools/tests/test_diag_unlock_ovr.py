@@ -90,6 +90,111 @@ class OvrRaceTests(unittest.TestCase):
         self.assertIn("GPC1", str(cm.exception))
         self.assertIn("GPC2", str(cm.exception))
 
+    def test_multi_plan_selection_all_rec_and_overlap_rejection(self):
+        mod = self.mod
+        _, regs = ad103_regs()
+        # Add a second plain RECONF cut on GPC2 (AD102/AD104 shape).
+        regs[0x0082_0788 + 8] = 1
+        regs[0x0082_0C38 + 8] = 1
+        bar = FakeBar(regs)
+        rows = [mod.read_gpc_ovr_regs(bar, g) for g in range(mod.OVR_GPC_MAX)]
+        plans = mod.select_ovr_plans(rows, all_rec=True)
+        self.assertEqual([p["gpc"] for p in plans], [1, 2])
+        self.assertEqual([p["target_ovr"] for p in plans], [1, 1])
+        with self.assertRaises(ValueError) as cm:
+            mod.select_ovr_plans(rows)
+        self.assertIn("--all-rec", str(cm.exception))
+        self.assertIn("GPC1", str(cm.exception))
+        self.assertIn("GPC2", str(cm.exception))
+        explicit = mod.select_ovr_plans(rows, requested=[2, 1])
+        self.assertEqual([p["gpc"] for p in explicit], [1, 2])
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plans(rows, requested=[1, 1])
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plans(rows, requested=[1], all_rec=True)
+        with self.assertRaises(ValueError):
+            mod.select_ovr_plans(rows, requested=[0])
+        # A RECONF bit held off by OPT_DISABLE cannot be enabled by OVR.
+        regs[0x0082_0760 + 8] = 1
+        rows2 = [mod.read_gpc_ovr_regs(FakeBar(regs), g)
+                 for g in range(mod.OVR_GPC_MAX)]
+        only_gpc1 = mod.select_ovr_plans(rows2, all_rec=True)
+        self.assertEqual([p["gpc"] for p in only_gpc1], [1])
+        with self.assertRaises(ValueError) as cm:
+            mod.select_ovr_plans(rows2, requested=[2])
+        self.assertIn("overlaps", str(cm.exception))
+
+    def test_multi_plan_phase_writes_and_restore(self):
+        mod = self.mod
+        boot0 = 0x1930_00A1
+        plans = [
+            mod.build_ovr_plan({
+                "gpc": 1, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0}),
+            mod.build_ovr_plan({
+                "gpc": 2, "reconf": 2, "ctrl": 0, "ovr": 0, "status": 2, "opt": 0}),
+        ]
+        ovr1 = mod.OVR_GPC_BASE + 4
+        ovr2 = mod.OVR_GPC_BASE + 8
+        st1 = mod.OVR_STATUS_BASE + 4
+        st2 = mod.OVR_STATUS_BASE + 8
+        regs = {0: boot0, ovr1: 0, st1: 1, ovr2: 0, st2: 2}
+        bar = FakeBar(regs)
+        orig_wr = bar.wr
+
+        def wr(off, val):
+            orig_wr(off, val)
+            if off == ovr1:
+                regs[st1] = 0 if (val & 1) else 1
+            elif off == ovr2:
+                regs[st2] = 0 if (val & 2) else 2
+
+        bar.wr = wr
+        res = mod._ovr_write_plans_phase(bar, boot0, plans, "target")
+        self.assertEqual(res, [(1, 0), (2, 0)])
+        self.assertEqual((regs[ovr1], regs[ovr2]), (1, 2))
+        res = mod._ovr_write_plans_phase(bar, boot0, plans, "drop")
+        self.assertEqual(res, [(0, 1), (0, 2)])
+        self.assertEqual((regs[ovr1], regs[ovr2]), (0, 0))
+        msg = mod._restore_original_ovrs(bar, boot0, plans)
+        self.assertIn("GPC1 OVR restored", msg)
+        self.assertIn("GPC2 OVR restored", msg)
+        self.assertEqual((regs[ovr1], regs[ovr2]), (0, 0))
+
+    def test_multi_plan_partial_failure_reports_gpc_and_restores_all(self):
+        mod = self.mod
+        boot0 = 0x1930_00A1
+        plans = [
+            mod.build_ovr_plan({
+                "gpc": 1, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0}),
+            mod.build_ovr_plan({
+                "gpc": 2, "reconf": 1, "ctrl": 0, "ovr": 0, "status": 1, "opt": 0}),
+        ]
+        ovr1 = mod.OVR_GPC_BASE + 4
+        ovr2 = mod.OVR_GPC_BASE + 8
+        st1 = mod.OVR_STATUS_BASE + 4
+        st2 = mod.OVR_STATUS_BASE + 8
+        regs = {0: boot0, ovr1: 0, st1: 1, ovr2: 0, st2: 1}
+        bar = FakeBar(regs)
+        orig_wr = bar.wr
+
+        def wr(off, val):
+            if off == ovr2:
+                return  # simulate a partial PLM filter on GPC2
+            orig_wr(off, val)
+            if off == ovr1:
+                regs[st1] = 0 if (val & 1) else 1
+
+        bar.wr = wr
+        with self.assertRaises(RuntimeError) as cm:
+            mod._ovr_write_plans_phase(bar, boot0, plans, "target")
+        self.assertIn("GPC2", str(cm.exception))
+        self.assertIn("MISMATCH", str(cm.exception))
+        self.assertEqual(regs[ovr1], 1)  # GPC1 had already been written
+        msg = mod._restore_original_ovrs(bar, boot0, plans)
+        self.assertIn("GPC1 OVR restored", msg)
+        self.assertIn("GPC2 OVR restored", msg)
+        self.assertEqual((regs[ovr1], regs[st1], regs[ovr2]), (0, 1, 0))
+
     def test_gpc_sentinel_high_bits_are_ignored_outside_mask(self):
         mod = self.mod
         _, regs = ad103_regs()

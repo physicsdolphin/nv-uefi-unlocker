@@ -1,9 +1,11 @@
-//! ssdiag v0.9.1 (2026-12-28): timed OVR race mode for Ada AD10x TPC
+//! ssdiag v0.9.2 (2026-12-28): timed OVR race mode for Ada AD10x TPC
 //! RECONF unlock (issue #237) plus timing-safe raw helpers. `--ovr-race`
 //! performs the 3-phase GPC_OVR sandwich around a driver probe: Phase 1 arms
 //! OVR=RECONF&~OVR (read-back + STATUS verified) so OBJGRMGR/OBJGR caches the
 //! expanded topology; Phase 2 drops OVR=0 so signed SEC2 AHESASC sees stock
 //! topology; Phase 3 restores OVR=target before OBJGR loads FECS/GPCCS.
+//! Multiple targets: repeatable --gpc N or --all-rec selects every plain
+//! stock RECONF-cut GPC and sandwiches all of them in the same three phases.
 //! Blind mode uses --drop-ms/--restore-ms (or --hold-ms) from trigger spawn;
 //! `--sync-wpr` polls WPR_ALLOW_READ (0x1fa814) for the T_gsp marker
 //! 0x08000800 then WPR1 lock (bit 0x80) and uses T_gsp+340ms / lock+1ms
@@ -11628,7 +11630,10 @@ enum OvrRaceTiming {
 struct OvrRaceCfg {
     timing: OvrRaceTiming,
     sync_wpr: bool,
-    gpc: Option<usize>,
+    /// Explicit target GPCs (repeatable --gpc); empty = auto.
+    gpc: Vec<usize>,
+    /// Select all plain stock RECONF-cut GPCs (--all-rec).
+    all_rec: bool,
     mask: Option<u32>,
     sync_offset: u32,
     sync_value: u32,
@@ -11705,6 +11710,15 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
             r.gpc
         ));
     }
+    // OVR only cancels the RECONF term in STATUS = OPT | (RECONF & ~OVR) |
+    // CTRL. A bit that is also held off by OPT_DISABLE or CTRL cannot be
+    // enabled by OVR, so a plain RECONF target must not overlap them.
+    if (r.opt | r.ctrl) & mask != 0 {
+        return Err(format!(
+            "GPC{} mask {:#x} overlaps OPT_DISABLE({:#x})/CTRL({:#x}); OVR can only enable plain RECONF bits",
+            r.gpc, mask, r.opt, r.ctrl
+        ));
+    }
     // Compare only the bits being toggled: non-full GPCs can carry sentinel
     // bits above their physical TPC width (AD103 GPC3 reads STATUS=0x30 with
     // OPT/RECONF/CTRL=0 - see reading-notes 6o).
@@ -11735,22 +11749,50 @@ fn build_ovr_plan(r: &GpcOvrRegs, mask_override: Option<u32>) -> Result<OvrPlan,
     })
 }
 
-/// Pick the target GPC. With no explicit --gpc, accept a GPC only when it is
-/// a plain stock RECONF cut: readable regs, <=6-bit RECONF nonzero, STATUS
-/// matching the documented formula, and no OVR override already set. This
-/// rejects the AD103 GPC6 slot (0x8207a0 reads 0x00010301 on a 7-GPC die) and
-/// any protection-unmapped slots.
-fn select_ovr_plan(
+/// Pick the target GPC(s). A plain stock RECONF cut has readable regs,
+/// <=6-bit RECONF nonzero, STATUS matching the documented formula, no OVR
+/// override already set, and no overlap with OPT_DISABLE/CTRL on the toggled
+/// bits. This rejects the AD103 GPC6 slot (0x8207a0 reads 0x00010301 on a
+/// 7-GPC die) and any protection-unmapped slots.
+fn select_ovr_plans(
     regs: &[GpcOvrRegs],
-    requested: Option<usize>,
+    requested: &[usize],
+    all_rec: bool,
     mask_override: Option<u32>,
-) -> Result<OvrPlan, String> {
-    if let Some(g) = requested {
-        let r = regs
-            .iter()
-            .find(|r| r.gpc == g)
-            .ok_or_else(|| format!("GPC{g} not present in scan (0..{})", OVR_GPC_MAX - 1))?;
-        return build_ovr_plan(r, mask_override);
+) -> Result<Vec<OvrPlan>, String> {
+    if all_rec && !requested.is_empty() {
+        return Err("--all-rec and --gpc are mutually exclusive".to_string());
+    }
+    if all_rec {
+        let mut plans = Vec::new();
+        for r in regs {
+            if let Ok(p) = build_ovr_plan(r, mask_override) {
+                plans.push(p);
+            }
+        }
+        if plans.is_empty() {
+            return Err(
+                "no GPC with a plain stock RECONF cut found for --all-rec (need readable RECONF/OVR/STATUS matching the formula)"
+                    .to_string(),
+            );
+        }
+        return Ok(plans);
+    }
+    if !requested.is_empty() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut plans = Vec::new();
+        for &g in requested {
+            if !seen.insert(g) {
+                return Err(format!("duplicate --gpc {g}"));
+            }
+            let r = regs
+                .iter()
+                .find(|r| r.gpc == g)
+                .ok_or_else(|| format!("GPC{g} not present in scan (0..{})", OVR_GPC_MAX - 1))?;
+            plans.push(build_ovr_plan(r, mask_override)?);
+        }
+        plans.sort_by_key(|p| p.gpc);
+        return Ok(plans);
     }
     let mut candidates: Vec<&GpcOvrRegs> = Vec::new();
     for r in regs {
@@ -11763,9 +11805,9 @@ fn select_ovr_plan(
             "no GPC with a plain stock RECONF cut found (need readable RECONF/OVR/STATUS matching the formula); pass --gpc if you know the target slot"
                 .to_string(),
         ),
-        1 => build_ovr_plan(candidates[0], mask_override),
+        1 => Ok(vec![build_ovr_plan(candidates[0], mask_override)?]),
         _ => Err(format!(
-            "multiple GPCs have a RECONF cut ({}) - pass --gpc N to choose one",
+            "multiple GPCs have a RECONF cut ({}) - pass --all-rec to sandwich all of them, or --gpc N (repeatable) to choose",
             candidates
                 .iter()
                 .map(|r| format!("GPC{}", r.gpc))
@@ -11773,6 +11815,20 @@ fn select_ovr_plan(
                 .join(", ")
         )),
     }
+}
+
+/// Single-target compatibility wrapper (existing tests/tooling).
+fn select_ovr_plan(
+    regs: &[GpcOvrRegs],
+    requested: Option<usize>,
+    mask_override: Option<u32>,
+) -> Result<OvrPlan, String> {
+    let req: Vec<usize> = requested.into_iter().collect();
+    let plans = select_ovr_plans(regs, &req, false, mask_override)?;
+    plans
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no OVR plan selected".to_string())
 }
 
 fn resolve_ovr_race_timing(
@@ -11832,12 +11888,12 @@ fn validate_ovr_race_flags(
 ) -> Result<Option<OvrRaceTiming>, &'static str> {
     if !ovr_race {
         if tuning_given {
-            return Err("--gpc/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/--trigger-cmd require --ovr-race");
+            return Err("--gpc/--all-rec/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/--trigger-cmd require --ovr-race");
         }
         return Ok(None);
     }
     if has_conflict {
-        return Err("--ovr-race is a standalone timed write mode: only --select, --timing, --gpc/--ovr-mask, timing flags and --trigger-cmd may accompany it");
+        return Err("--ovr-race is a standalone timed write mode: only --select, --timing, --gpc/--all-rec/--ovr-mask, timing flags and --trigger-cmd may accompany it");
     }
     resolve_ovr_race_timing(sync_wpr, drop_ms, restore_ms, hold_ms).map(Some)
 }
@@ -12027,7 +12083,8 @@ fn run() -> i32 {
     let mut raw_watch_ms: Option<u64> = None;
     let mut ovr_race = false;
     let mut ovr_tuning_given = false;
-    let mut ovr_gpc: Option<usize> = None;
+    let mut ovr_gpc: Vec<usize> = Vec::new();
+    let mut ovr_all_rec = false;
     let mut ovr_mask: Option<u32> = None;
     let mut ovr_drop_ms: Option<u64> = None;
     let mut ovr_restore_ms: Option<u64> = None;
@@ -12097,12 +12154,23 @@ fn run() -> i32 {
                     std::process::exit(2);
                 });
                 match parse_dec_or_hex_u64(&v) {
-                    Some(n) if n < OVR_GPC_MAX as u64 => ovr_gpc = Some(n as usize),
+                    Some(n) if n < OVR_GPC_MAX as u64 => {
+                        let g = n as usize;
+                        if ovr_gpc.contains(&g) {
+                            eprintln!("duplicate --gpc {g}");
+                            std::process::exit(2);
+                        }
+                        ovr_gpc.push(g);
+                    }
                     _ => {
                         eprintln!("bad --gpc {v:?}; need 0..={}", OVR_GPC_MAX - 1);
                         std::process::exit(2);
                     }
                 }
+            }
+            "--all-rec" => {
+                ovr_tuning_given = true;
+                ovr_all_rec = true;
             }
             "--ovr-mask" => {
                 ovr_tuning_given = true;
@@ -12377,8 +12445,8 @@ USAGE:
   ssdiag [--reapply] [--prom-bit] [--target-offset A --value V ...] [--select <substr>]
          [--safeboot-arm|--safeboot-disarm]
   ssdiag --raw-io [--read-offset A] [--target-offset A --value V ...] [--select <substr>]
-  ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N] [--select <substr>]
-  ssdiag --ovr-race --sync-wpr [--drop-ms 340] [--restore-ms 1] [--gpc N] [--select <substr>]
+  ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N ... | --all-rec] [--select <substr>]
+  ssdiag --ovr-race --sync-wpr [--drop-ms 340] [--restore-ms 1] [--gpc N ... | --all-rec] [--select <substr>]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
   ssdiag --cmp40hx-gen3 [--select <substr>]
 
@@ -12445,12 +12513,17 @@ OPTIONS:
                    variant 0x08000f00; the pre-T_gsp 0x08000e00 transient is rejected), drops
                    OVR at T_gsp+--drop-ms (default 340ms), then restores at WPR1 lock (sync
                    bits still set + lock bit 0x80; 0x08000880 or 0x08000f80) +--restore-ms
-                   (default 1ms). Standalone (only --select/--timing tuning flags); raises
-                   process/thread priority for the race
-  --gpc <N>        with --ovr-race: target GPC index 0..=11; default auto-picks the single
-                   GPC whose stock RECONF cut matches STATUS=OPT|(RECONF&~OVR)|CTRL
-  --ovr-mask <hex> with --ovr-race: TPC bits to toggle (subset of that GPC's RECONF);
-                   default = RECONF
+                   (default 1ms). Multiple plain [REC] GPCs are sandwiched together with
+                   repeatable --gpc N or --all-rec (e.g. AD102 GPC1+GPC2). Standalone (only
+                   --select/--timing tuning flags); raises process/thread priority for the race
+  --gpc <N>        with --ovr-race: target GPC index 0..=11; repeatable to sandwich several
+                   explicit GPCs. Default auto-picks the single GPC whose stock RECONF cut
+                   matches STATUS=OPT|(RECONF&~OVR)|CTRL
+  --all-rec        with --ovr-race: select every GPC with a plain stock RECONF cut (e.g.
+                   AD102 GPC1+GPC2 on 4090, multi-cut AD104 4070S) and sandwich all of them
+                   together; mutually exclusive with --gpc
+  --ovr-mask <hex> with --ovr-race: TPC bits to toggle (subset of each target GPC's RECONF);
+                   default = that GPC's RECONF
   --drop-ms <ms>   with --ovr-race: blind = delay from trigger spawn to OVR=0 write;
                    --sync-wpr = delay after T_gsp (default 340ms in sync mode)
   --restore-ms <ms> with --ovr-race: blind = absolute delay from trigger spawn to OVR=target
@@ -12688,6 +12761,10 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         || inv_only
         || raw_io
         || raw_watch_ms.is_some();
+    if ovr_all_rec && !ovr_gpc.is_empty() {
+        eprintln!("--all-rec and --gpc are mutually exclusive");
+        return 2;
+    }
     let ovr_timing = match validate_ovr_race_flags(
         ovr_race,
         ovr_tuning_given,
@@ -12780,6 +12857,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             timing,
             sync_wpr: ovr_sync_wpr,
             gpc: ovr_gpc,
+            all_rec: ovr_all_rec,
             mask: ovr_mask,
             sync_offset: ovr_sync_offset.unwrap_or(OVR_WPR_ALLOW_READ),
             sync_value: ovr_sync_value.unwrap_or(0x0800_0800),
@@ -14597,12 +14675,57 @@ fn ovr_write_verified(
     Ok((ovr_rb, status_rb))
 }
 
-fn restore_original_ovr(
+/// Write one phase value to every selected GPC OVR register and read back
+/// both OVR and the masked STATUS word. Multi-GPC phases stop on the first
+/// mismatch; the caller unwinds all targets to their original OVR on failure.
+#[derive(Clone, Copy)]
+enum OvrPhase {
+    Drop,
+    Target,
+}
+
+fn ovr_plan_addrs(plan: &OvrPlan) -> (u32, u32) {
+    (
+        OVR_GPC_BASE + 4 * plan.gpc as u32,
+        OVR_STATUS_BASE + 4 * plan.gpc as u32,
+    )
+}
+
+fn ovr_write_plans_phase(
     rd: &dyn Fn(u32) -> u32,
     wr: &dyn Fn(u32, u32),
     boot0: u32,
-    ovr_addr: u32,
-    orig: u32,
+    plans: &[OvrPlan],
+    phase: OvrPhase,
+) -> Result<Vec<(u32, u32)>, String> {
+    let mut results = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let (ovr_addr, status_addr) = ovr_plan_addrs(plan);
+        let (value, expected_status) = match phase {
+            OvrPhase::Drop => (plan.drop_ovr, plan.status_drop),
+            OvrPhase::Target => (plan.target_ovr, plan.status_target),
+        };
+        let res = ovr_write_verified(
+            rd,
+            wr,
+            boot0,
+            ovr_addr,
+            status_addr,
+            plan.mask,
+            value,
+            expected_status,
+        )
+        .map_err(|e| format!("GPC{}: {e}", plan.gpc))?;
+        results.push(res);
+    }
+    Ok(results)
+}
+
+fn restore_original_ovrs(
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    boot0: u32,
+    plans: &[OvrPlan],
 ) -> String {
     if !bar0_alive(rd, boot0) {
         return format!(
@@ -14610,13 +14733,24 @@ fn restore_original_ovr(
             hx32(rd(0))
         );
     }
-    wr(ovr_addr, orig);
-    let rb = rd(ovr_addr);
-    if rb == orig {
-        format!("cleanup: OVR restored to {orig:#010x} (readback {rb:#010x})")
-    } else {
-        format!("cleanup: OVR restore MISMATCH wrote {orig:#010x}, readback {rb:#010x}")
+    let mut parts = Vec::new();
+    for plan in plans {
+        let (ovr_addr, _) = ovr_plan_addrs(plan);
+        wr(ovr_addr, plan.ovr_orig);
+        let rb = rd(ovr_addr);
+        if rb == plan.ovr_orig {
+            parts.push(format!(
+                "GPC{} OVR restored to {:#x} (readback {:#x})",
+                plan.gpc, plan.ovr_orig, rb
+            ));
+        } else {
+            parts.push(format!(
+                "GPC{} OVR restore MISMATCH wrote {:#x}, readback {:#x}",
+                plan.gpc, plan.ovr_orig, rb
+            ));
+        }
     }
+    format!("cleanup: {}", parts.join("; "))
 }
 
 fn spawn_ovr_trigger(
@@ -14748,51 +14882,55 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             "  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 first or Phase 1 read-back will refuse"
         );
     }
-    let plan = match select_ovr_plan(&regs, cfg.gpc, cfg.mask) {
+    let plans = match select_ovr_plans(&regs, &cfg.gpc, cfg.all_rec, cfg.mask) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("ovr-race REFUSED: {e}");
             return 1;
         }
     };
-    let ovr_addr = OVR_GPC_BASE + 4 * plan.gpc as u32;
-    let status_addr = OVR_STATUS_BASE + 4 * plan.gpc as u32;
-    println!(
-        "  plan: GPC{} mask={:#x} OVR {} -> drop {} / target {} | STATUS {} -> drop {} / target {}",
-        plan.gpc,
-        plan.mask,
-        format_args!("{:#x}", plan.ovr_orig),
-        format_args!("{:#x}", plan.drop_ovr),
-        format_args!("{:#x}", plan.target_ovr),
-        format_args!("{:#x}", plan.status_orig),
-        format_args!("{:#x}", plan.status_drop),
-        format_args!("{:#x}", plan.status_target),
-    );
+    for plan in &plans {
+        println!(
+            "  plan: GPC{} mask={:#x} OVR {} -> drop {} / target {} | STATUS {} -> drop {} / target {}",
+            plan.gpc,
+            plan.mask,
+            format_args!("{:#x}", plan.ovr_orig),
+            format_args!("{:#x}", plan.drop_ovr),
+            format_args!("{:#x}", plan.target_ovr),
+            format_args!("{:#x}", plan.status_orig),
+            format_args!("{:#x}", plan.status_drop),
+            format_args!("{:#x}", plan.status_target),
+        );
+    }
 
     // Phase 1: arm OVR=target before the driver probe so OBJGRMGR/OBJGR
-    // caches the expanded topology.
+    // caches the expanded topology. All selected GPCs are armed and read back
+    // before the trigger starts.
     if !bar0_alive(&rd, boot0) {
         eprintln!("ovr-race: BAR0 identity changed before Phase 1");
         return 1;
     }
-    wr(ovr_addr, plan.target_ovr);
-    let p1_ovr = rd(ovr_addr);
-    let p1_status = rd(status_addr);
-    let p1_ok = p1_ovr == plan.target_ovr
-        && (p1_status & plan.mask) == (plan.status_target & plan.mask);
-    println!(
-        "  PHASE 1 arm: GPC{} OVR <- {:#x} readback={} STATUS={} -> {}",
-        plan.gpc,
-        plan.target_ovr,
-        hx32(p1_ovr),
-        hx32(p1_status),
-        if p1_ok { green("OK") } else { red("MISMATCH") }
-    );
+    let mut p1_ok = true;
+    for plan in &plans {
+        let (ovr_addr, status_addr) = ovr_plan_addrs(plan);
+        wr(ovr_addr, plan.target_ovr);
+        let p1_ovr = rd(ovr_addr);
+        let p1_status = rd(status_addr);
+        let ok = p1_ovr == plan.target_ovr
+            && (p1_status & plan.mask) == (plan.status_target & plan.mask);
+        println!(
+            "  PHASE 1 arm: GPC{} OVR <- {:#x} readback={} STATUS={} -> {}",
+            plan.gpc,
+            plan.target_ovr,
+            hx32(p1_ovr),
+            hx32(p1_status),
+            if ok { green("OK") } else { red("MISMATCH") }
+        );
+        p1_ok &= ok;
+    }
     if !p1_ok {
-        if p1_ovr != plan.ovr_orig {
-            let msg = restore_original_ovr(&rd, &wr, boot0, ovr_addr, plan.ovr_orig);
-            println!("  {msg}");
-        }
+        let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
+        println!("  {msg}");
         eprintln!(
             "ovr-race REFUSED: Phase 1 read-back failed (PLM filter/RECONFIG_PLM closed or unexpected STATUS); trigger not started"
         );
@@ -14842,7 +14980,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     let (mut child, trig_desc) = match spawn_ovr_trigger(&g.id, cfg.trigger_cmd.as_deref()) {
         Ok(v) => v,
         Err(e) => {
-            let msg = restore_original_ovr(&rd, &wr, boot0, ovr_addr, plan.ovr_orig);
+            let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
             eprintln!("ovr-race: trigger failed: {e}; {msg}");
             return 1;
         }
@@ -14872,32 +15010,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             let drop_at = t0 + std::time::Duration::from_millis(drop_ms);
             tl.wait_until(&rd, drop_at);
             let now = std::time::Instant::now();
-            if !tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
-                match ovr_write_verified(
-                    &rd,
-                    &wr,
-                    boot0,
-                    ovr_addr,
-                    status_addr,
-                    plan.mask,
-                    plan.drop_ovr,
-                    plan.status_drop,
-                ) {
-                    Ok((rb, st)) => {
-                        drop_done = true;
-                        tl.note(
-                            now,
-                            format!(
-                                "PHASE 2 drop: OVR <- {:#x} readback={} STATUS={} OK",
-                                plan.drop_ovr,
-                                hx32(rb),
-                                hx32(st)
-                            ),
-                        );
-                    }
-                    Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
-                }
-            } else {
+            if tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
                 tl.note(
                     now,
                     format!(
@@ -14905,57 +15018,45 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                         tl.last_sync
                     ),
                 );
-                match ovr_write_verified(
-                    &rd,
-                    &wr,
-                    boot0,
-                    ovr_addr,
-                    status_addr,
-                    plan.mask,
-                    plan.drop_ovr,
-                    plan.status_drop,
-                ) {
-                    Ok((rb, st)) => {
-                        drop_done = true;
+            }
+            match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop) {
+                Ok(results) => {
+                    drop_done = true;
+                    for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
                         tl.note(
                             now,
                             format!(
-                                "PHASE 2 drop: OVR <- {:#x} readback={} STATUS={} OK",
+                                "PHASE 2 drop: GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                plan.gpc,
                                 plan.drop_ovr,
-                                hx32(rb),
-                                hx32(st)
+                                hx32(*rb),
+                                hx32(*st)
                             ),
                         );
                     }
-                    Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
                 }
+                Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
             }
             if failure.is_none() {
                 let restore_at = t0 + std::time::Duration::from_millis(restore_ms);
                 tl.wait_until(&rd, restore_at);
                 let now = std::time::Instant::now();
-                match ovr_write_verified(
-                    &rd,
-                    &wr,
-                    boot0,
-                    ovr_addr,
-                    status_addr,
-                    plan.mask,
-                    plan.target_ovr,
-                    plan.status_target,
-                ) {
-                    Ok((rb, st)) => {
+                match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Target) {
+                    Ok(results) => {
                         armed = true;
                         timing_ok = true;
-                        tl.note(
-                            now,
-                            format!(
-                                "PHASE 3 restore: OVR <- {:#x} readback={} STATUS={} OK",
-                                plan.target_ovr,
-                                hx32(rb),
-                                hx32(st)
-                            ),
-                        );
+                        for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
+                            tl.note(
+                                now,
+                                format!(
+                                    "PHASE 3 restore: GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                    plan.gpc,
+                                    plan.target_ovr,
+                                    hx32(*rb),
+                                    hx32(*st)
+                                ),
+                            );
+                        }
                     }
                     Err(e) => failure = Some(format!("Phase 3 restore failed: {e}")),
                 }
@@ -14995,28 +15096,23 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                             tl.last_sync, tl.last_sync2
                         ));
                     } else {
-                        match ovr_write_verified(
-                            &rd,
-                            &wr,
-                            boot0,
-                            ovr_addr,
-                            status_addr,
-                            plan.mask,
-                            plan.drop_ovr,
-                            plan.status_drop,
-                        ) {
-                            Ok((rb, st)) => {
+                        match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop) {
+                            Ok(results) => {
                                 drop_done = true;
-                                tl.note(
-                                    now,
-                                    format!(
-                                        "PHASE 2 drop (T_gsp+{:.3}ms): OVR <- {:#x} readback={} STATUS={} OK",
-                                        now.saturating_duration_since(gsp_at).as_secs_f64() * 1000.0,
-                                        plan.drop_ovr,
-                                        hx32(rb),
-                                        hx32(st)
-                                    ),
-                                );
+                                let elapsed_ms =
+                                    now.saturating_duration_since(gsp_at).as_secs_f64() * 1000.0;
+                                for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
+                                    tl.note(
+                                        now,
+                                        format!(
+                                            "PHASE 2 drop (T_gsp+{elapsed_ms:.3}ms): GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                            plan.gpc,
+                                            plan.drop_ovr,
+                                            hx32(*rb),
+                                            hx32(*st)
+                                        ),
+                                    );
+                                }
                             }
                             Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
                         }
@@ -15044,29 +15140,25 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
                                 + std::time::Duration::from_millis(restore_after_lock_ms);
                             tl.wait_until(&rd, restore_at);
                             let now = std::time::Instant::now();
-                            match ovr_write_verified(
-                                &rd,
-                                &wr,
-                                boot0,
-                                ovr_addr,
-                                status_addr,
-                                plan.mask,
-                                plan.target_ovr,
-                                plan.status_target,
-                            ) {
-                                Ok((rb, st)) => {
+                            match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Target) {
+                                Ok(results) => {
                                     armed = true;
                                     timing_ok = true;
-                                    tl.note(
-                                        now,
-                                        format!(
-                                            "PHASE 3 restore (WPR1-lock+{:.3}ms): OVR <- {:#x} readback={} STATUS={} OK",
-                                            now.saturating_duration_since(lock_at).as_secs_f64() * 1000.0,
-                                            plan.target_ovr,
-                                            hx32(rb),
-                                            hx32(st)
-                                        ),
-                                    );
+                                    let elapsed_ms =
+                                        now.saturating_duration_since(lock_at).as_secs_f64()
+                                            * 1000.0;
+                                    for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
+                                        tl.note(
+                                            now,
+                                            format!(
+                                                "PHASE 3 restore (WPR1-lock+{elapsed_ms:.3}ms): GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                                plan.gpc,
+                                                plan.target_ovr,
+                                                hx32(*rb),
+                                                hx32(*st)
+                                            ),
+                                        );
+                                    }
                                 }
                                 Err(e) => failure = Some(format!("Phase 3 restore failed: {e}")),
                             }
@@ -15102,7 +15194,7 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     // On failure restore the original OVR so the next retry starts from the
     // stock baseline; on success leave OVR=target for the running driver.
     if !timing_ok {
-        let msg = restore_original_ovr(&rd, &wr, boot0, ovr_addr, plan.ovr_orig);
+        let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
         tl.note(std::time::Instant::now(), msg);
     }
     let _ = drop_done;
@@ -15111,16 +15203,49 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
     for line in &tl.events {
         println!("  {line}");
     }
-    let final_ovr = rd(ovr_addr);
-    let final_status = rd(status_addr);
     let final_boot0 = rd(0);
-    let final_ok = final_boot0 == boot0
-        && final_ovr == plan.target_ovr
-        && (final_status & plan.mask) == (plan.status_target & plan.mask);
+    let mut final_ok = final_boot0 == boot0;
+    let mut final_parts = Vec::new();
+    let mut mismatch_parts = Vec::new();
+    if final_boot0 != boot0 {
+        mismatch_parts.push(format!(
+            "PMC_BOOT_0={:#x} expected {:#x}",
+            final_boot0, boot0
+        ));
+    }
+    for plan in &plans {
+        let (ovr_addr, status_addr) = ovr_plan_addrs(plan);
+        let final_ovr = rd(ovr_addr);
+        let final_status = rd(status_addr);
+        let ok = final_ovr == plan.target_ovr
+            && (final_status & plan.mask) == (plan.status_target & plan.mask);
+        if !ok {
+            final_ok = false;
+            mismatch_parts.push(format!(
+                "GPC{} expected OVR={:#x} STATUS&{:#x}={:#x}, got OVR={:#x} STATUS={:#x}",
+                plan.gpc,
+                plan.target_ovr,
+                plan.mask,
+                plan.status_target & plan.mask,
+                final_ovr,
+                final_status
+            ));
+        }
+        if plans.len() == 1 {
+            final_parts.push(format!("OVR={} STATUS={}", hx32(final_ovr), hx32(final_status)));
+        } else {
+            final_parts.push(format!(
+                "GPC{} OVR={} STATUS={} {}",
+                plan.gpc,
+                hx32(final_ovr),
+                hx32(final_status),
+                if ok { "OK" } else { "MISMATCH" }
+            ));
+        }
+    }
     println!(
-        "  final: OVR={} STATUS={} PMC_BOOT_0={} {}",
-        hx32(final_ovr),
-        hx32(final_status),
+        "  final: {} PMC_BOOT_0={} {}",
+        final_parts.join("; "),
         hx32(final_boot0),
         if final_ok {
             green("OK")
@@ -15154,8 +15279,8 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         }
         if !final_ok {
             eprintln!(
-                "ovr-race: final read-back mismatch (expected OVR={:#x} STATUS={:#x}, PMC_BOOT_0={:#x})",
-                plan.target_ovr, plan.status_target, boot0
+                "ovr-race: final read-back mismatch ({})",
+                mismatch_parts.join("; ")
             );
         }
         println!("ovr-race: RESULT=FAIL");
@@ -17999,6 +18124,195 @@ mod tests {
         let plan = build_ovr_plan(&r, None).unwrap();
         assert_eq!(plan.status_orig, 0x31);
         assert_eq!(plan.status_target, 0x0);
+    }
+
+    #[test]
+    fn ovr_multi_plan_selection_selects_all_plain_rec_cuts() {
+        let mut regs = ad103_ovr_table();
+        // AD102/AD104-style second plain RECONF cut on GPC2.
+        regs[2].reconf = 0x1;
+        regs[2].status = 0x1;
+        let all = select_ovr_plans(&regs, &[], true, None).unwrap();
+        assert_eq!(
+            all.iter().map(|p| p.gpc).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(all[0].target_ovr, 1);
+        assert_eq!(all[1].target_ovr, 1);
+        let err = select_ovr_plans(&regs, &[], false, None).unwrap_err();
+        assert!(err.contains("--all-rec"), "{err}");
+        assert!(err.contains("GPC1") && err.contains("GPC2"), "{err}");
+        let explicit = select_ovr_plans(&regs, &[2, 1], false, None).unwrap();
+        assert_eq!(
+            explicit.iter().map(|p| p.gpc).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(select_ovr_plans(&regs, &[1, 1], false, None).is_err());
+        assert!(select_ovr_plans(&regs, &[1], true, None).is_err());
+        assert!(select_ovr_plans(&regs, &[0], false, None).is_err());
+        // A RECONF bit held off by OPT_DISABLE/CTRL cannot be enabled by OVR;
+        // --all-rec must exclude that GPC rather than report a fake plan.
+        regs[2].opt = 0x1;
+        let only_gpc1 = select_ovr_plans(&regs, &[], true, None).unwrap();
+        assert_eq!(only_gpc1.len(), 1);
+        assert_eq!(only_gpc1[0].gpc, 1);
+        assert!(select_ovr_plans(&regs, &[2], false, None).is_err());
+    }
+
+    #[test]
+    fn ovr_multi_plan_phase_writes_verify_and_restore() {
+        let plans = vec![
+            build_ovr_plan(
+                &GpcOvrRegs {
+                    gpc: 1,
+                    reconf: 1,
+                    ctrl: 0,
+                    ovr: 0,
+                    status: 1,
+                    opt: 0,
+                },
+                None,
+            )
+            .unwrap(),
+            build_ovr_plan(
+                &GpcOvrRegs {
+                    gpc: 2,
+                    reconf: 2,
+                    ctrl: 0,
+                    ovr: 0,
+                    status: 2,
+                    opt: 0,
+                },
+                None,
+            )
+            .unwrap(),
+        ];
+        let boot0 = 0x1930_00a1u32;
+        let ovr1 = OVR_GPC_BASE + 4;
+        let ovr2 = OVR_GPC_BASE + 8;
+        let st1 = OVR_STATUS_BASE + 4;
+        let st2 = OVR_STATUS_BASE + 8;
+        let regs = std::cell::RefCell::new(vec![
+            (0u32, boot0),
+            (ovr1, 0u32),
+            (st1, 1u32),
+            (ovr2, 0u32),
+            (st2, 2u32),
+        ]);
+        let rd = |off: u32| {
+            regs.borrow()
+                .iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let wr = |off: u32, val: u32| {
+            let mut r = regs.borrow_mut();
+            if let Some(e) = r.iter_mut().find(|(o, _)| *o == off) {
+                e.1 = val;
+            } else {
+                r.push((off, val));
+            }
+            if off == ovr1 {
+                if let Some(e) = r.iter_mut().find(|(o, _)| *o == st1) {
+                    e.1 = if val & 1 != 0 { 0 } else { 1 };
+                }
+            } else if off == ovr2 {
+                if let Some(e) = r.iter_mut().find(|(o, _)| *o == st2) {
+                    e.1 = if val & 2 != 0 { 0 } else { 2 };
+                }
+            }
+        };
+        let res = ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Target).unwrap();
+        assert_eq!(res, vec![(1, 0), (2, 0)]);
+        assert_eq!(rd(ovr1), 1);
+        assert_eq!(rd(ovr2), 2);
+        let res = ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop).unwrap();
+        assert_eq!(res, vec![(0, 1), (0, 2)]);
+        assert_eq!(rd(ovr1), 0);
+        assert_eq!(rd(ovr2), 0);
+        let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
+        assert!(msg.contains("GPC1 OVR restored"), "{msg}");
+        assert!(msg.contains("GPC2 OVR restored"), "{msg}");
+        assert_eq!(rd(ovr1), 0);
+        assert_eq!(rd(ovr2), 0);
+    }
+
+    #[test]
+    fn ovr_multi_plan_partial_failure_reports_gpc_and_restores_all() {
+        let plans = vec![
+            build_ovr_plan(
+                &GpcOvrRegs {
+                    gpc: 1,
+                    reconf: 1,
+                    ctrl: 0,
+                    ovr: 0,
+                    status: 1,
+                    opt: 0,
+                },
+                None,
+            )
+            .unwrap(),
+            build_ovr_plan(
+                &GpcOvrRegs {
+                    gpc: 2,
+                    reconf: 1,
+                    ctrl: 0,
+                    ovr: 0,
+                    status: 1,
+                    opt: 0,
+                },
+                None,
+            )
+            .unwrap(),
+        ];
+        let boot0 = 0x1930_00a1u32;
+        let ovr1 = OVR_GPC_BASE + 4;
+        let ovr2 = OVR_GPC_BASE + 8;
+        let st1 = OVR_STATUS_BASE + 4;
+        let st2 = OVR_STATUS_BASE + 8;
+        let regs = std::cell::RefCell::new(vec![
+            (0u32, boot0),
+            (ovr1, 0u32),
+            (st1, 1u32),
+            (ovr2, 0u32),
+            (st2, 1u32),
+        ]);
+        let rd = |off: u32| {
+            regs.borrow()
+                .iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        // GPC2 write is dropped (simulates a partial PLM filter).
+        let wr = |off: u32, val: u32| {
+            if off == ovr2 {
+                return;
+            }
+            let mut r = regs.borrow_mut();
+            if let Some(e) = r.iter_mut().find(|(o, _)| *o == off) {
+                e.1 = val;
+            } else {
+                r.push((off, val));
+            }
+            if off == ovr1 {
+                if let Some(e) = r.iter_mut().find(|(o, _)| *o == st1) {
+                    e.1 = if val & 1 != 0 { 0 } else { 1 };
+                }
+            }
+        };
+        let err = ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Target)
+            .unwrap_err();
+        assert!(err.contains("GPC2"), "{err}");
+        assert!(err.contains("MISMATCH"), "{err}");
+        assert_eq!(rd(ovr1), 1); // GPC1 had already been written
+        let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
+        assert!(msg.contains("GPC1 OVR restored"), "{msg}");
+        assert!(msg.contains("GPC2 OVR restored"), "{msg}");
+        assert_eq!(rd(ovr1), 0);
+        assert_eq!(rd(st1), 1);
+        assert_eq!(rd(ovr2), 0);
     }
 
     #[test]

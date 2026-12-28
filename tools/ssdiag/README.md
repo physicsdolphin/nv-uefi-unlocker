@@ -440,12 +440,14 @@ card booted with stock `OVR=0`. On Ada:
 
 `STATUS_OPT_TPC_GPC = OPT_TPC_GPC_DISABLE | (OPT_TPC_GPC_RECONFIG & ~GPC_OVR) | CTRL_OPT_TPC_GPC`
 
-The tool auto-selects the single plain stock RECONF-cut GPC (or takes
-`--gpc N` / `--ovr-mask HEX`), prints the 12-slot scan, then performs:
+The tool auto-selects the single plain stock RECONF-cut GPC, or takes
+repeatable `--gpc N` / `--all-rec` (e.g. AD102 GPC1+GPC2 on a 4090, or a
+multi-cut AD104 4070S) plus optional `--ovr-mask HEX`, prints the 12-slot
+scan, then performs (for every selected target):
 
-1. **Phase 1 (pre-probe arm):** write `GPC_OVR = RECONF` and verify both
-   `OVR` and the toggled `STATUS` bits by read-back. This makes OBJGRMGR /
-   OBJGR cache the expanded TPC topology.
+1. **Phase 1 (pre-probe arm):** write `GPC_OVR = RECONF` to every target and
+   verify both `OVR` and the toggled `STATUS` bits by read-back. This makes
+   OBJGRMGR / OBJGR cache the expanded TPC topology.
 2. **Trigger:** default `pnputil /restart-device <instance>` (override with
    `--trigger-cmd`). `--sync-wpr` polls both `WPR_ALLOW_READ` (`0x1fa814`)
    and `WPR_ALLOW_WRITE` (`0x1fa818`) for the `T_gsp` marker `0x08000800`
@@ -462,13 +464,15 @@ The tool auto-selects the single plain stock RECONF-cut GPC (or takes
    are not spawn-relative and must not be copied into blind mode) or
    `--hold-ms H`.
 3. **Phase 2 (AHESASC window):** read-back verifies `OVR=0` and the restored
-   stock `STATUS` bits; signed SEC2 `AHESASC` then sees a stock topology
-   instead of returning `SEC2_MBOX0=0x9F`.
+   stock `STATUS` bits for every target; signed SEC2 `AHESASC` then sees a
+   stock topology instead of returning `SEC2_MBOX0=0x9F`.
 4. **Phase 3 (post-lock restore):** read-back verifies `OVR=RECONF` and the
-   expanded `STATUS` bits before OBJGR loads FECS/GPCCS.
+   expanded `STATUS` bits for every target before OBJGR loads FECS/GPCCS.
 
-Every phase re-checks `PMC_BOOT_0` (no blind writes when BAR0 is unmapped or
-all-ones). Any failure or timeout restores the original OVR and reports
+Only plain RECONF cuts are selected: a target whose mask overlaps
+`OPT_DISABLE`/`CTRL` is rejected (OVR only cancels the RECONF term). Every
+phase re-checks `PMC_BOOT_0` (no blind writes when BAR0 is unmapped or
+all-ones). Any failure or timeout restores all original OVRs and reports
 `RESULT=FAIL`; success leaves `OVR=RECONF` in place for the running driver and
 reports `RESULT=RACE-OK`. That verdict covers only the timing/write read-backs
 - driver acceptance (Device Manager / `nvidia-smi` / CUDA SM count) must be
