@@ -193,7 +193,21 @@ profile 专用）。
 > `DISABLE_SW_OVERRIDE` (`0x820084`, DSOV)；DSOV 仍非 0 返回 `ResenseNoEffect` 且不写目标；
 > 只有 DSOV=0 才写 `EN_SW_OVERRIDE=1` 与目标 `OPT_TPC_GPC0_DISABLE` 并读回 STATUS 验证。
 > FLR 前后会打印全部 7 个 GPC 的 STATUS/CTRL/OPT 与 `OPTB_D0/D8/DC/E0`、`0x821058` 存活读回。
-> 仍绝不写 `FUSE_WDATA` / `CMD_WRITE` / OTP；冷断电即恢复出厂状态。
+> `TPC-EDIT` 阶段另有**只读** resense 区域 PLM 扫描：`PLMSCAN FUSE range=0x00820000..0x008200fc`
+> 与 `PLMSCAN RESENSE range=0x00821000..0x008210fc`（各 64 字，逐字读回；命中
+> `plm_candidate` 时打印 `PLMSCAN <label> off=... value=...`，并汇总
+> readable/plm_candidates/badf5040/badf1100），随后打印 `RESENSE-REGS
+> SECURE_FUSE_RESENSE_DISABLE(0x821058)=... XV2CLK_RETIME_DISABLE(0x821064)=...`；
+> 用于定位拒绝 resense 锁存写的尚未识别门。
+> 若六写载荷失败（`ResenseBlocked` / `ResenseNoEffect` / 目标未变），可选 **59 写全门 fallback**
+> （`falcgen synth --family ga102 --gate pivot --writes ...`，64,000 B：44 个已知
+> PLM/OPT_SECURE/电源/FB 几何门写、`0x82048c/5b4/b7c=0`、`0x821058=0`、
+> `EN_SW_OVERRIDE=1`/`OPT_FEATURE_FUSES_OVERRIDE_DISABLE=0`/`DSOV=0`/`0x821064=0`、
+> GPC0/GPC1 两个目标 OPT/CTRL 影子清 0、`SS0=0x88888888`/`SS1=0x8`，末尾重申
+> `RECONFIG_PLM 0x8200d8=0xffffffff`；以 stick 根目录固定文件名 `v67-ga102-four-plm.bin`
+> 替换六写载荷）。语法 lane（six / pivot）有 GA106 现场证据，具体操作数链仍是 `UNPROVEN`
+> （manifest 标注）；仅易失写，不写 `FUSE_WDATA`/`CMD_WRITE`/OTP；STOP/异常后必须完全断电，
+> 不在同会话重试。仍绝不写 `FUSE_WDATA` / `CMD_WRITE` / OTP；冷断电即恢复出厂状态。
 >
 > **ReBAR 与 S3（2026-12-26 现场，Z170-A + RTX 2070 TU106 `10de:1f07`）**：ReBAR pair 写在
 > GPU 的 XVE 页（`0x88610` advertise / `0x88bbc` mask / `0x88bc0` select，另有 Cyridd 路线

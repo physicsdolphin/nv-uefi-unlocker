@@ -343,6 +343,56 @@ fn log_ada_gates(gpu: &TxGpu, prefix: &str) {
     );
 }
 
+/// Read-only PLM-candidate scan over the fuse-controller and resense/OPT_SECURE
+/// windows (`0x820000..0x8200ff` and `0x821000..0x8210ff`). The 0x8210xx block
+/// hosts SECURE_FUSE_RESENSE_DISABLE (0x821058) and XV2CLK_RETIME_DISABLE
+/// (0x821064), which sit outside the 960-shadow window; a PLM-like word there
+/// may be the still-unidentified gate rejecting writes to the resense latch.
+/// Candidate hits and per-range read/badf counts are logged; nothing is written.
+fn log_resense_plm_scan(gpu: &TxGpu, prefix: &str) {
+    let ranges: [(&str, u32, usize); 2] = [
+        ("FUSE", 0x0082_0000, 64),
+        ("RESENSE", 0x0082_1000, 64),
+    ];
+    for (label, start, words) in ranges {
+        let end = start + (words as u32) * 4;
+        let mut hits = 0u32;
+        let mut readable = 0u32;
+        let mut priv_badf = 0u32;
+        let mut undecoded = 0u32;
+        let mut offset = start;
+        while offset < end {
+            let value = gpu.read32_raw(offset);
+            if cf::poison(value) {
+                if value == 0xbadf_5040 {
+                    priv_badf += 1;
+                } else if value == 0xbadf_1100 {
+                    undecoded += 1;
+                }
+            } else {
+                readable += 1;
+                if cf::plm_candidate(value) {
+                    hits += 1;
+                    info!(
+                        "{prefix}: PLMSCAN {label} off={:#010x} value={:#010x}",
+                        offset, value
+                    );
+                }
+            }
+            offset += 4;
+        }
+        info!(
+            "{prefix}: PLMSCAN {label} range={:#010x}..{:#010x} readable={} plm_candidates={} badf5040={} badf1100={} (read-only)",
+            start, end - 4, readable, hits, priv_badf, undecoded
+        );
+    }
+    info!(
+        "{prefix}: RESENSE-REGS SECURE_FUSE_RESENSE_DISABLE(0x821058)={:#010x} XV2CLK_RETIME_DISABLE(0x821064)={:#010x}",
+        gpu.read32_raw(0x0082_1058),
+        gpu.read32_raw(0x0082_1064)
+    );
+}
+
 fn log_tpc_report(report: &cf::TpcProbeReport) {
     info!(
         "TPC-PROBE: TARGET sms={} disabled_tpcs={} masks=[{:#x},{:#x},{:#x}]",
@@ -1097,6 +1147,7 @@ pub fn run_tpc_edit(
     log_tpc_edit_report(&report);
     if report.die_name == "AD107" || report.die_name == "GA102" {
         log_ada_gates(gpu, "TPC-EDIT");
+        log_resense_plm_scan(gpu, "TPC-EDIT");
     } else {
         log_all_gates(gpu, "TPC-EDIT");
     }
