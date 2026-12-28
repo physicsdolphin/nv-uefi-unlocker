@@ -161,9 +161,11 @@ Usage:
   # while the probe is triggered separately; auto WPR timing defaults:
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
        --trigger-cmd 'modprobe -C /dev/null nvidia'
-  # blind timing: both delays absolute from trigger spawn (ms)
+  # blind timing: both delays are absolute from trigger spawn (ms); calibrate
+  # your own T_gsp/WPR1-lock timestamps first (do NOT reuse sync-mode 340/1).
+  # #237 AD103 example: T_gsp ~539 ms after spawn -> drop ~879, restore ~897.
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race \\
-       --drop-ms 340 --restore-ms 357 \\
+       --drop-ms 879 --restore-ms 897 \\
        --trigger-cmd 'modprobe -C /dev/null nvidia'
 """
 

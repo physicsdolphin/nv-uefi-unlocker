@@ -457,7 +457,9 @@ The tool auto-selects the single plain stock RECONF-cut GPC (or takes
    `T_gsp + --drop-ms` (default **340 ms**), then restores `GPC_OVR=RECONF`
    at WPR1 lock (sync bits still set plus lock bit `0x80`; `0x08000880` or
    `0x08000f80`) + `--restore-ms` (default **1 ms**). Blind mode instead uses
-   `--drop-ms D --restore-ms R` (both absolute from trigger spawn) or
+   `--drop-ms D --restore-ms R` (both absolute from trigger spawn; calibrate
+   against your own `T_gsp`/lock timestamps - the sync-mode 340/1 ms defaults
+   are not spawn-relative and must not be copied into blind mode) or
    `--hold-ms H`.
 3. **Phase 2 (AHESASC window):** read-back verifies `OVR=0` and the restored
    stock `STATUS` bits; signed SEC2 `AHESASC` then sees a stock topology
