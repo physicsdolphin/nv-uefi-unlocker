@@ -100,13 +100,20 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `--reapply` refuses; `0x2300..=0x23FF` inventory rows name it Hopper
   OUT-OF-SCOPE). 0.9.7 uses the 0x10000 physical-slot GR stride from the
   H200 field scan and prints a FUSEROWS PRECHECK line (FUSECTRL_PLM bit4);
-  0.9.9 applies the same 0x10000 physical-slot GR stride to Blackwell GB20x
+  0.9.9 applies the same 0x10000 GR window stride to Blackwell GB20x
   (the GB20x field scan showed the dense 0x8000 sweep aliasing odd slots and
   reporting a false TPC mismatch), enables the Blackwell `gr_plan` block
   (PTOP GPC-slot count, stride 0x10000, relocated PES at `0x822a78+4*slot`),
   and prints the standalone die-aware TPC matrix block in the Blackwell
   default report (PTOP 7x6 GB203 -> 42 TPC / 84 SM; 5070 Ti status vector
   `ff/c1/c0..c0` + `STATUS_OPT_GPC=0x0f81` gives 35/42 TPC = 70/84 SM).
+  0.9.10 replaces the PTOP 7x6 `GA102-class (7 GPC x 6 TPC)` summary with a
+  die-table summary (AD103: 7 GPC 6/6/6/4/6/6/6 = 40 TPC / 80 SM) and falls
+  back to the raw PTOP GPC/TPC fields for unknown dies; Blackwell GB20x
+  `GR_GPC_WINDOW`/`gr_plan` at the 0x10000 stride now use dense active-GPC
+  slots mapped through `STATUS_OPT_GPC` (5070 Ti: active_mask=0x7e -> slots
+  0..5 = GPC1..6, slot6 floorswept), with `gr_plan` STATUS_TPC/PES read at
+  the physical GPC index.
   0.9.8 allows `--fuserows` only on the owner-approved H100 GH100
   (10de:2330) with FUSECTRL_PLM bit4=1; H200 (10de:2335) and closed-PLM
   Hopper cards stay refused. On Blackwell
@@ -162,9 +169,11 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   and read `STATUS_OPT_TPC_GPC` per physical GPC (0x00021c38 / 0x00820c38;
   Turing skips PES, Ada reads PES at 0x00820dbc+4*g). Ampere keeps the
   legacy 0x10000 8-slot sweep until a GA10x sample decides its stride.
-  Blackwell GB20x uses 0x10000 physical slots (`PTOP 0x22430` slot count,
-  PES relocated to `0x822a78+4*slot`); Hopper uses the same 0x10000 stride
-  with the legacy PES offset.
+  Blackwell GB20x uses the 0x10000 window stride with dense active-GPC
+  slots mapped through `STATUS_OPT_GPC` (5070 Ti: active_mask=0x7e -> slots
+  0..5 = GPC1..6), and PES relocated to `0x822a78+4*physical_gpc`; Hopper
+  keeps the 0x10000 stride with physical-slot ordering and the legacy PES
+  offset.
 - topology block (default, read-only): `GR_TOPO` `0x409604` decoded as the
   envytools `gf100_hub_ctxctl UNITS` word (`gpc_count` bits[4:0],
   `rop_partitions` bits[20:16], byte3 FBIO slots, byte1 raw) and
@@ -176,7 +185,7 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `RING_PRIV_LEVEL_MASK`, `RING_RESET_PLM`, `RING_DEBUG`, `GPC_RS_MAP[0..11]`)
   are decoded with badf bucketing, and per-GPC GR unit TPC counts
   (`0x00502608+STRIDE*g`; Turing/Ada 0x8000 dense, Hopper/Blackwell 0x10000
-  physical slot) are summed and compared with the `STATUS_OPT_TPC_GPC`
+  window stride; Blackwell dense active-GPC slots, Hopper physical slot) are summed and compared with the `STATUS_OPT_TPC_GPC`
   active TPC count (GPC disable mask applied). A `GR_GPC_WINDOW` block (P0
   GPC0 power/routing probe) prints every GPC's `UNITS`
   (`0x00502608+STRIDE*g`), `RED_SWITCH` (`0x00502614+STRIDE*g`: `PAUSE_GPC`

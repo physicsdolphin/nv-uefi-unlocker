@@ -1,3 +1,11 @@
+//! ssdiag v0.9.10 (2026-12-28): PTOP 0x22430/0x22434 summary in dump_debug
+//! now names the known die and its widths from the die table (AD103 prints
+//! 7 GPC 6/6/6/4/6/6/6 = 40 TPC / 80 SM instead of the misleading uniform
+//! "GA102-class (7 GPC x 6 TPC)" 42-TPC label); unknown dies fall back to
+//! the raw PTOP GPC/TPC fields. Blackwell GB20x GR_GPC_WINDOW/gr_plan at
+//! the 0x10000 stride use dense active-GPC slots mapped through
+//! STATUS_OPT_GPC (5070 Ti active_mask=0x7e: slots 0..5 -> GPC1..6), with
+//! gr_plan STATUS_TPC/PES read at the physical GPC index.
 //! ssdiag v0.9.9 (2026-12-28): Blackwell GB20x GR_GPC_WINDOW uses the
 //! 0x10000 physical-slot stride observed in the field (7 GPC x 6 TPC read
 //! 36 TPC/MISMATCH and false odd-slot GPC warnings under the dense 0x8000
@@ -7720,8 +7728,8 @@ fn dense_gr_plan_cols(
     (cols, status_gpc, mask_known, active_mask, full)
 }
 
-/// Blackwell GB20x gr_plan slot count follows the full-die PTOP GPC count
-/// (0x22430); fall back to the legacy 8-slot sweep when PTOP is unreadable.
+/// Blackwell GB20x gr_plan full-die slot count follows PTOP 0x22430; fall
+/// back to the legacy 8-slot sweep when PTOP is unreadable.
 fn gr_plan_blackwell_slots(rd: &dyn Fn(u32) -> u32) -> usize {
     let raw = rd(PTOP_SCAL_NUM_GPCS);
     if topo_plain_readable(raw) {
@@ -7731,6 +7739,37 @@ fn gr_plan_blackwell_slots(rd: &dyn Fn(u32) -> u32) -> usize {
         }
     }
     GR_PLAN_SLOTS
+}
+
+/// Blackwell GB20x gr_plan columns: (dense active slot, physical GPC).
+/// Window addresses advance by 0x10000 per dense active slot, while
+/// STATUS_TPC/PES are indexed by physical GPC (issue #237 5070 Ti).
+fn blackwell_gr_plan_cols(rd: &dyn Fn(u32) -> u32) -> Vec<(usize, usize)> {
+    let slots = gr_plan_blackwell_slots(rd);
+    let full_mask = if slots >= 32 {
+        u32::MAX
+    } else if slots == 0 {
+        0
+    } else {
+        (1u32 << slots) - 1
+    };
+    let status = rd(AMPADA_STATUS_OPT_GPC);
+    let active_mask = if topo_plain_readable(status) {
+        full_mask & !status
+    } else {
+        full_mask
+    };
+    let active = (active_mask.count_ones() as usize).min(slots);
+    let mut cols = Vec::new();
+    for bit in 0..32u32 {
+        if cols.len() == active {
+            break;
+        }
+        if (active_mask >> bit) & 1 != 0 {
+            cols.push((cols.len(), bit as usize));
+        }
+    }
+    cols
 }
 
 /// Read-only PGRAPH planning-plane per-slot sweep. Nothing is written; see
@@ -7745,22 +7784,36 @@ fn gr_plan_blackwell_slots(rd: &dyn Fn(u32) -> u32) -> usize {
 /// reads 0x502608 (GPC0), 0x512608 (dense unit2 = GPC2) and 0x522608 (dense
 /// unit4 beyond 3 active GPCs = floorswept), exactly the TU106 aliasing.
 /// Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
-/// its stride. Blackwell GB20x uses the same 0x10000 physical-slot stride as
-/// Hopper, with PES relocated to 0x00822a78+4*slot (HAL 67-71).
+/// its stride. Blackwell GB20x uses the 0x10000 window stride with dense
+/// active-GPC slots mapped through STATUS_OPT_GPC (5070 Ti active_mask=0x7e:
+/// slots 0..5 = GPC1..6) and PES relocated to 0x00822a78+4*physical_gpc
+/// (HAL 67-71).
 fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
     if fam.starts_with("blackwell") {
-        let slots = gr_plan_blackwell_slots(rd);
+        let cols = blackwell_gr_plan_cols(rd);
+        let slots = cols.len();
         let pes_base = GB20X_PES_STATUS_BASE;
-        println!("--- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; Blackwell GB20x layout; read-only) ---");
-        println!("  note: word = base + 0x10000*slot ({slots} GPC slots from PTOP 0x22430); PES at 0x{pes_base:08x}+4*slot");
+        println!("--- gr_plan (PGRAPH planning plane per active GPC slot, stride 0x10000; Blackwell GB20x layout; read-only) ---");
+        let map_txt = cols
+            .iter()
+            .map(|&(slot, gpc)| format!("slot{slot}->GPC{gpc}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "  note: word = base + 0x10000*slot ({slots} active GPC slot(s) via STATUS_OPT_GPC: {map_txt}); STATUS_TPC/PES use physical GPC index (PES at 0x{pes_base:08x}+4*gpc)"
+        );
         println!("  (0x00820dbc is GA100/Ampere/Ada); 0x50xxxx/0x820c38 reads are the 621 gsp_ga10x HAL footprint");
         println!("  (trace-only, not a consistency check).");
+        if cols.is_empty() {
+            println!("  note: STATUS_OPT_GPC active_mask=0 - no active GPC window to dump");
+            return;
+        }
         let mut gate_any = false;
-        for slot in 0..slots {
+        for &(slot, gpc) in &cols {
             let s = GR_PLAN_SLOT_STRIDE * slot as u32;
             let units = rd(GR_PLAN_UNITS_OFF + s);
             let gate = rd(GR_PLAN_GATE_OFF + s);
-            let status_addr = GR_PLAN_STATUS_BASE + 4 * slot as u32;
+            let status_addr = GR_PLAN_STATUS_BASE + 4 * gpc as u32;
             let status = rd(status_addr);
             if gate != 0 && gate != 0xFFFF_FFFF && badf_bucket(gate).is_none() {
                 gate_any = true;
@@ -7770,10 +7823,10 @@ fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
             } else {
                 format!("{}", units & 0x1f)
             };
-            let pes_addr = pes_base + 4 * slot as u32;
+            let pes_addr = pes_base + 4 * gpc as u32;
             let pes = rd(pes_addr);
             println!(
-                "  slot{slot}: UNITS 0x{:08x}={} tpc={tpc}  STATUS_TPC 0x{:08x}={}  PES 0x{:08x}={}  gate 0x{:08x}={}",
+                "  slot{slot}(GPC{gpc}): UNITS 0x{:08x}={} tpc={tpc}  STATUS_TPC 0x{:08x}={}  PES 0x{:08x}={}  gate 0x{:08x}={}",
                 GR_PLAN_UNITS_OFF + s,
                 hx32(units),
                 status_addr,
@@ -8146,6 +8199,34 @@ fn layout_desc(widths: &[u8]) -> String {
             .collect::<Vec<_>>()
             .join("/");
         format!("{} GPC ({} TPC/GPC) x 2 SM", widths.len(), list)
+    }
+}
+
+/// PTOP 0x22430/0x22434 summary for `dump_debug`: when PMC_BOOT_0 matches the
+/// die table, name the die and use its physical widths (AD103 is mixed
+/// 6/6/6/4/6/6/6 = 40 TPC / 80 SM, not a uniform 7x6 = 42 TPC GA102-class
+/// part). Unknown dies fall back to the raw PTOP fields when readable.
+fn ptop_topology_summary(boot0: u32, fam: &str, gpc: u32, tpc: u32) -> Option<String> {
+    if let Some(die) = die_by_boot0(boot0) {
+        return Some(format!(
+            "{}: {} = {} TPC / {} SM full die (die table)",
+            die.name,
+            layout_desc(die.widths),
+            die.full_tpcs(),
+            die.full_sms()
+        ));
+    }
+    if gpc == 0 || tpc == 0 || !topo_plain_readable(gpc) || !topo_plain_readable(tpc) {
+        return None;
+    }
+    if fam.starts_with("blackwell") {
+        Some(format!(
+            "PTOP GPC={gpc} TPC/GPC={tpc} (Blackwell GB20x; no die-table entry)"
+        ))
+    } else {
+        Some(format!(
+            "PTOP GPC={gpc} TPC/GPC={tpc} (no die-table entry; per-GPC widths unknown)"
+        ))
     }
 }
 
@@ -9052,10 +9133,22 @@ fn topology_family(boot0: u32, fam: &str) -> TopoFamily {
     }
 }
 
-/// Hopper GH100 and Blackwell GB20x address GR_GPC_WINDOW by physical GPC slot
-/// (0x10000 stride, unit == GPC), unlike the 0x8000 dense active-GPC index.
+/// GR_GPC_WINDOW window stride: Hopper GH100 and Blackwell GB20x use 0x10000
+/// window spacing instead of the Turing/Ada 0x8000 spacing.
+fn gr_window_stride(fam: &str) -> u32 {
+    if fam == "hopper" || fam.starts_with("blackwell") {
+        GR_GPC_UNIT_STRIDE_PHYSICAL
+    } else {
+        GR_GPC_UNIT_STRIDE
+    }
+}
+
+/// Only Hopper GH100 keeps physical-slot ordering (its field sample has all
+/// 8 GPCs active). Blackwell GB20x packs active GPCs densely into window
+/// slots 0..active-1 and maps them through STATUS_OPT_GPC (issue #237
+/// 5070 Ti active_mask=0x7e: slots 0..5 = GPC1..6, slot6 floorswept).
 fn gr_window_is_physical_slot(fam: &str) -> bool {
-    fam == "hopper" || fam.starts_with("blackwell")
+    fam == "hopper"
 }
 
 /// Known die table first (reuses die_by_boot0); otherwise a sane PTOP
@@ -9314,11 +9407,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
     let mut status_active_tpcs_partial = false;
     let mut status_active_per_gpc: Vec<Option<u32>> = Vec::new();
     let physical_slots = gr_window_is_physical_slot(fam);
-    let gr_unit_stride = if physical_slots {
-        GR_GPC_UNIT_STRIDE_PHYSICAL
-    } else {
-        GR_GPC_UNIT_STRIDE
-    };
+    let gr_unit_stride = gr_window_stride(fam);
 
     if let Some(geom) = &geometry {
         // nvdriver's GR init loops `index in 0..RING_ENUM_GPC` and resolves
@@ -9326,9 +9415,9 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
         // the active-GPC fuse mask (`gr_init.rs` `_nv033435rm`). Reading all
         // full-die windows instead makes units past the active count look
         // like floor-swept "missing GPCs" and mislabels shifted masks.
-        // Hopper GH100 and Blackwell GB20x are physical-slot indexed (not
-        // dense over active GPCs), so scan every full-die slot and map
-        // unit == GPC.
+        // Hopper GH100 keeps physical-slot indexing (all-active field
+        // sample); Blackwell GB20x packs active GPCs densely (5070 Ti
+        // active_mask=0x7e: slots 0..5 = GPC1..6, slot6 floorswept).
         let scan_count = if physical_slots {
             geom.full_gpcs
         } else if let Some(active) = expected_active_gpc {
@@ -10065,11 +10154,7 @@ fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
     }
 
     if rep.gr_units.is_empty() {
-        let stride = if gr_window_is_physical_slot(fam) {
-            GR_GPC_UNIT_STRIDE_PHYSICAL
-        } else {
-            GR_GPC_UNIT_STRIDE
-        };
+        let stride = gr_window_stride(fam);
         println!(
             "  GR_GPC_WINDOW 0x00502608/14/18+0x{stride:04x}*g: skipped (die GPC count unknown)"
         );
@@ -10082,7 +10167,7 @@ fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
         } else if fam == "hopper" {
             "physical-slot stride for Hopper GH100"
         } else if fam.starts_with("blackwell") {
-            "physical-slot stride for Blackwell GB20x"
+            "dense active-GPC index, 0x10000 stride for Blackwell GB20x"
         } else {
             "physical-slot stride"
         };
@@ -10273,12 +10358,8 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             topo_field(fbp),
             topo_field(fbpa)
         );
-        if gpc == 7 && tpc == 6 {
-            if fam.starts_with("blackwell") {
-                println!("    topology: 7 GPC x 6 TPC (Blackwell GB20x)");
-            } else {
-                println!("    topology: GA102-class (7 GPC x 6 TPC)");
-            }
+        if let Some(line) = ptop_topology_summary(rd(0), fam, gpc, tpc) {
+            println!("    topology: {line}");
         }
         // PDI_0/PDI_1: 64-bit per-card identity, only where the GA100-layout
         // fuse block actually answers. Nothing here keys off the value.
@@ -16252,20 +16333,27 @@ mod tests {
     }
 
     #[test]
-    fn gr_plan_blackwell_uses_ptop_slot_count_and_relocated_pes() {
-        // GB203 7-slot PTOP geometry: physical 0x10000 slots 0..6; PES comes
-        // from GB20x 0x822a78+4*slot, not the Ampere/Ada 0x820dbc.
+    fn gr_plan_blackwell_maps_active_slots_and_relocated_pes() {
+        // Issue #237 5070 Ti: PTOP 7 GPCs, STATUS_OPT_GPC=0x0f81 disables
+        // GPC0; dense window slots 0..5 map to GPC1..6. STATUS_TPC/PES use
+        // the physical GPC index (GB20x PES 0x822a78+4*gpc, not 0x820dbc).
         let rd = |off: u32| match off {
             0x0000_0000 => 0x1b30_00a1,
             PTOP_SCAL_NUM_GPCS => 7,
             PTOP_SCAL_TPC_GPC => 6,
-            o if (0..7u32).any(|g| o == GR_PLAN_UNITS_OFF + GR_GPC_UNIT_STRIDE_PHYSICAL * g) => {
+            AMPADA_STATUS_OPT_GPC => 0x0000_0f81,
+            GR_PLAN_UNITS_OFF => 0x1444_18a5,
+            o if (1..6u32).any(|s| o == GR_PLAN_UNITS_OFF + GR_PLAN_SLOT_STRIDE * s) => {
                 0x1444_18c6
             }
-            o if (0..7u32).any(|g| o == GB20X_PES_STATUS_BASE + 4 * g) => 4,
+            o if (1..=6u32).any(|g| o == GB20X_PES_STATUS_BASE + 4 * g) => 4,
             _ => 0,
         };
         assert_eq!(gr_plan_blackwell_slots(&rd), 7);
+        assert_eq!(
+            blackwell_gr_plan_cols(&rd),
+            vec![(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6)]
+        );
         dump_gr_plan(&rd, "blackwell-gb2");
     }
 
@@ -17089,6 +17177,28 @@ mod tests {
             _ => 0,
         };
         dump_debug(&rd, "ada");
+    }
+
+    #[test]
+    fn ptop_topology_summary_prefers_die_table_and_falls_back_to_ptop() {
+        assert_eq!(
+            ptop_topology_summary(0x1930_00a1, "ada", 7, 6).as_deref(),
+            Some("AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM = 40 TPC / 80 SM full die (die table)")
+        );
+        assert_eq!(
+            ptop_topology_summary(0xb720_00a1, "ampere", 7, 6).as_deref(),
+            Some("GA102: 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die (die table)")
+        );
+        assert_eq!(
+            ptop_topology_summary(0x1b30_00a1, "blackwell-gb2", 7, 6).as_deref(),
+            Some("PTOP GPC=7 TPC/GPC=6 (Blackwell GB20x; no die-table entry)")
+        );
+        assert_eq!(
+            ptop_topology_summary(0x1f00_00a1, "unknown", 4, 5).as_deref(),
+            Some("PTOP GPC=4 TPC/GPC=5 (no die-table entry; per-GPC widths unknown)")
+        );
+        assert_eq!(ptop_topology_summary(0x1b30_00a1, "blackwell-gb2", 0xbadf_1100, 6), None);
+        assert_eq!(ptop_topology_summary(0x1b30_00a1, "blackwell-gb2", 0, 0), None);
     }
 
     #[test]
@@ -18698,13 +18808,11 @@ mod tests {
     }
 
     #[test]
-    fn topology_blackwell_gb20x_uses_10000_physical_slot_stride() {
-        // 2026-12-28 GB20x field scan (7 GPC x 6 TPC = 42 TPC / 84 SM):
-        // GR_GPC_WINDOW is physical-slot indexed with the same 0x10000 stride
-        // as Hopper. The old dense 0x8000 sweep read slots 0..3 at
-        // 0x502608/0x512608/0x522608/0x532608 plus garbage at
-        // 0x50a608/0x51a608/0x52a608 (tpc 3/4/5, RED_SWITCH=0) and missed
-        // physical slots 4..6, producing a false sum=36 vs STATUS 42.
+    fn topology_blackwell_gb20x_full_die_uses_10000_dense_stride() {
+        // Full-die GB203 (RTX 5080 full scan): 7 active GPCs x 6 TPC =
+        // 42 TPC / 84 SM; dense slots 0..6 equal physical GPC0..6 when
+        // active_mask is full. The old 0x8000 sweep aliased odd slots and
+        // produced a false sum=36 vs STATUS 42.
         let boot0 = 0x1b30_00a1; // GB203-class die 0x1b3 (not in die table -> PTOP)
         let mut regs: Vec<(u32, u32)> = vec![
             (0x0000_0000, boot0),
@@ -18765,6 +18873,83 @@ mod tests {
         assert_eq!(rep.status_active_tpcs, Some(42));
         assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
         assert!(!rep.notes.iter().any(|n| n.contains("dense over active GPCs")));
+        print_topology_diag(&rd, "blackwell-gb2");
+    }
+
+    #[test]
+    fn topology_blackwell_gb20x_5070ti_dense_active_slots_map_gpc1_to_6() {
+        // Issue #237 comment 8155470735: 5070 Ti (PMC_BOOT_0=0x1b3000a1),
+        // STATUS_OPT_GPC=0x0f81 -> active_mask=0x7e (GPC0 disabled).
+        // GR_GPC_WINDOW slots 0..5 are dense GPC1..6 at 0x10000 stride
+        // (tpc 5,6,6,6,6,6); slot6 is floorswept. Old physical mapping
+        // flagged GPC6 unreadable and mismatched GPC0/GPC1.
+        let boot0 = 0x1b30_00a1;
+        let mut regs: Vec<(u32, u32)> = vec![
+            (0x0000_0000, boot0),
+            (GR_TOPO_UNITS, 0x0804_0006),
+            (PTOP_SCAL_NUM_GPCS, 7),
+            (PTOP_SCAL_TPC_GPC, 6),
+            (AMPADA_STATUS_OPT_GPC, 0x0000_0f81),
+            (RING_ENUM_GPC, 6),
+            (RING_ENUM_FBP, 8),
+            (RING_ENUM_LTC, 16),
+            (RING_ENUM_SYS, 0x0010_0401),
+            (RING_START_RESULTS, 1),
+            (TPC_STATUS_BASE, 0xff),
+            (TPC_STATUS_BASE + 4, 0xc1),
+            (TPC_STATUS_BASE + 8, 0xc0),
+            (TPC_STATUS_BASE + 12, 0xc0),
+            (TPC_STATUS_BASE + 16, 0xc0),
+            (TPC_STATUS_BASE + 20, 0xc0),
+            (TPC_STATUS_BASE + 24, 0xc0),
+            (GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE_PHYSICAL * 6, 0xbadf_2026),
+        ];
+        let tpc_by_slot = [5u32, 6, 6, 6, 6, 6];
+        for (slot, &tpc) in tpc_by_slot.iter().enumerate() {
+            let slot = slot as u32;
+            regs.push((
+                GR_GPC_UNIT_BASE + GR_GPC_UNIT_STRIDE_PHYSICAL * slot,
+                0x1444_1800 | tpc,
+            ));
+            regs.push((
+                GR_GPC_RED_SWITCH_BASE + GR_GPC_UNIT_STRIDE_PHYSICAL * slot,
+                0x5209_0aa0,
+            ));
+            regs.push((
+                GR_GPC_MYINDEX_BASE + GR_GPC_UNIT_STRIDE_PHYSICAL * slot,
+                (slot << 8) | slot,
+            ));
+        }
+        let rd = |off: u32| {
+            regs.iter()
+                .find(|&&(o, _)| o == off)
+                .map(|&(_, v)| v)
+                .unwrap_or(0)
+        };
+        let rep = analyze_topology(&rd, boot0, "blackwell-gb2");
+        assert_eq!(rep.gr_unit_stride, GR_GPC_UNIT_STRIDE_PHYSICAL);
+        assert_eq!(rep.gr_units.len(), 6);
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.unit).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.gpc).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(
+            rep.gr_units.iter().map(|u| u.tpc_count.unwrap()).collect::<Vec<_>>(),
+            vec![5, 6, 6, 6, 6, 6]
+        );
+        assert_eq!(rep.gr_tpc_sum, Some(35));
+        assert_eq!(rep.status_active_tpcs, Some(35));
+        assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
+        assert!(rep
+            .notes
+            .iter()
+            .any(|n| n.contains("dense over active GPCs (0..6)")
+                && n.contains("active_mask=0x7e")
+                && n.contains("unit0->GPC1")));
         print_topology_diag(&rd, "blackwell-gb2");
     }
 

@@ -94,6 +94,9 @@ class DiagUnlockPromBitTests(unittest.TestCase):
         self.assertIn("FEAT cluster (all mapped families, cross-visibility)", text)
         self.assertIn("0x00823804= 0xffffff8f (closed (stock))", text)
         self.assertIn("PTOP topology (0x22430/34/38/3c) GPC=8 TPC/GPC=9", text)
+        self.assertIn(
+            "topology: GH100: 8 GPC x 9 TPC x 2 SM = 72 TPC / 144 SM full die (die table)",
+            text)
         self.assertIn("DIE topology: GH100", text)
         self.assertIn("FAMILY NOTE: Hopper GH100", text)
         self.assertIn("ampere/ada/hopper one-shot GPC/TPC check", text)
@@ -102,6 +105,23 @@ class DiagUnlockPromBitTests(unittest.TestCase):
         self.assertIn("Hopper GH100 uses this 0x10000 physical-slot stride", text)
         self.assertIn("FUSEROWS PRECHECK: FUSECTRL_PLM 0x008200f8=0x00000000 bit4=0", text)
         self.assertNotIn("reapply available", text)
+
+    def test_ptop_summary_uses_die_table_and_ptop_fallback(self):
+        mod = self.mod
+        self.assertEqual(
+            mod.ptop_topology_summary(0x1930_00A1, False, 7, 6),
+            "AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM = 40 TPC / 80 SM full die (die table)")
+        self.assertEqual(
+            mod.ptop_topology_summary(0xB720_00A1, False, 7, 6),
+            "GA102: 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die (die table)")
+        self.assertEqual(
+            mod.ptop_topology_summary(0x1B30_00A1, True, 7, 6),
+            "PTOP GPC=7 TPC/GPC=6 (Blackwell GB20x; no die-table entry)")
+        self.assertEqual(
+            mod.ptop_topology_summary(0x1F00_00A1, False, 4, 5),
+            "PTOP GPC=4 TPC/GPC=5 (no die-table entry; per-GPC widths unknown)")
+        self.assertIsNone(mod.ptop_topology_summary(0x1B30_00A1, True, 0xBADF_5040, 6))
+        self.assertIsNone(mod.ptop_topology_summary(0x1B30_00A1, True, 0, 0))
 
     def test_hopper_fuserows_gate_is_h100_only_and_requires_open_plm(self):
         mod = self.mod
@@ -163,7 +183,7 @@ class DiagUnlockPromBitTests(unittest.TestCase):
         self.assertIn("SM_ISSUE_RATE_MODIFIER = 0x00000005", text)
         self.assertIn("SEC2_PLM               = 0x00000b0f", text)
         self.assertIn("fields 0 0 3 0 3 3 0 3 0 - not rates", text)
-        self.assertIn("gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; "
+        self.assertIn("gr_plan (PGRAPH planning plane per active GPC slot, stride 0x10000; "
                       "Blackwell GB20x layout", text)
         self.assertIn("tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n", text)
 

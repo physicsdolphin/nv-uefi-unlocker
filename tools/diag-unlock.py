@@ -39,6 +39,15 @@ captured rows. `--no-rir` opts out; an aborted or pass-disagreeing row dump
 skips the RIR read (no second write class after an abort). The die gate is
 gone by owner decision - the latch/restore checks are the guard.
 
+ssdiag 0.9.10 parity (2026-12-28): the PTOP 0x22430/0x22434 dump_debug
+summary names known dies and their physical widths from the die table
+(AD103 7 GPC 6/6/6/4/6/6/6 = 40 TPC / 80 SM, not the uniform GA102-class
+7x6 = 42 TPC label) and otherwise falls back to the raw PTOP fields.
+Blackwell GB20x GR_GPC_WINDOW/gr_plan at the 0x10000 stride use dense
+active-GPC slots mapped through STATUS_OPT_GPC (5070 Ti active_mask=0x7e:
+slots 0..5 -> GPC1..6), with gr_plan STATUS_TPC/PES read at the physical
+GPC index.
+
 ssdiag 0.9.9 parity (2026-12-28): Blackwell GB20x GR_GPC_WINDOW also uses
 the 0x10000 physical-slot stride (7 GPC x 6 TPC field scan read 36 TPC and
 false odd-slot GPC warnings under the dense 0x8000 sweep). The topology scan
@@ -2166,6 +2175,29 @@ def layout_desc(widths):
     return f"{len(widths)} GPC ({listed} TPC/GPC) x 2 SM"
 
 
+def ptop_topology_summary(boot0, blackwell, gpc, tpc):
+    """PTOP 0x22430/0x22434 summary for dump_debug (ssdiag 0.9.10 parity).
+
+    Known dies use the die-table name and physical widths (AD103 is mixed
+    6/6/6/4/6/6/6 = 40 TPC / 80 SM, not a uniform 7x6 GA102-class part).
+    Unknown dies fall back to the raw PTOP fields when readable.
+    """
+    die = die_by_boot0(boot0)
+    if die is not None:
+        widths = die["widths"]
+        full_tpcs = sum(widths)
+        return (f"{die['name']}: {layout_desc(widths)} = {full_tpcs} TPC / "
+                f"{full_tpcs * 2} SM full die (die table)")
+    if (not gpc or not tpc or not _reg_readable(gpc)
+            or not _reg_readable(tpc)):
+        return None
+    if blackwell:
+        return (f"PTOP GPC={gpc} TPC/GPC={tpc} "
+                "(Blackwell GB20x; no die-table entry)")
+    return (f"PTOP GPC={gpc} TPC/GPC={tpc} "
+            "(no die-table entry; per-GPC widths unknown)")
+
+
 def die_by_boot0(boot0):
     die_id = (boot0 >> 20) & 0xFFF
     for d in TURING_DIES + AMPERE_DIES + ADA_DIES + HOPPER_DIES:
@@ -2681,14 +2713,34 @@ def _dense_gr_plan_cols(bar, status_gpc_addr):
 
 
 def _gr_plan_blackwell_slots(bar):
-    """Blackwell GB20x gr_plan slot count follows the full-die PTOP GPC count
-    (0x22430); fall back to the legacy 8-slot sweep when PTOP is unreadable."""
+    """Blackwell GB20x gr_plan full-die slot count follows PTOP 0x22430;
+    fall back to the legacy 8-slot sweep when PTOP is unreadable."""
     raw = bar.rd(PTOP_SCAL_NUM_GPCS)
     if _topo_readable(raw):
         n = raw & 0x1F
         if 1 <= n <= 16:
             return n
     return GR_PLAN_SLOTS
+
+
+def _blackwell_gr_plan_cols(bar):
+    """Blackwell GB20x gr_plan columns: (dense active slot, physical GPC).
+    Window addresses advance by 0x10000 per dense active slot; STATUS_TPC/PES
+    are indexed by physical GPC (issue #237 5070 Ti)."""
+    slots = _gr_plan_blackwell_slots(bar)
+    full_mask = ((1 << slots) - 1) if slots < 32 else 0xFFFF_FFFF
+    if slots == 0:
+        full_mask = 0
+    status = bar.rd(AMPADA_STATUS_OPT_GPC)
+    active_mask = (full_mask & ~status) if _topo_readable(status) else full_mask
+    active = min(bin(active_mask).count("1"), slots)
+    cols = []
+    for bit in range(32):
+        if len(cols) == active:
+            break
+        if (active_mask >> bit) & 1:
+            cols.append((len(cols), bit))
+    return cols
 
 
 def dump_gr_plan(bar, fam="ada"):
@@ -2701,25 +2753,33 @@ def dump_gr_plan(bar, fam="ada"):
     variant advancing the window base by 0x8000 alongside the 8-slot 0x10000
     variant the offsets were extracted from (~0x6126xx, trace-only capture).
     Ampere keeps the legacy 0x10000 8-slot layout until a GA10x sample decides
-    its stride. Blackwell GB20x uses the same 0x10000 physical-slot stride as
-    Hopper, with PES relocated to 0x00822a78+4*slot (HAL 67-71).
+    its stride. Blackwell GB20x uses the 0x10000 window stride with dense
+    active-GPC slots mapped through STATUS_OPT_GPC (5070 Ti active_mask=0x7e:
+    slots 0..5 = GPC1..6) and PES relocated to 0x00822a78+4*physical_gpc
+    (HAL 67-71).
     """
     if fam.startswith("blackwell"):
-        slots = _gr_plan_blackwell_slots(bar)
+        cols = _blackwell_gr_plan_cols(bar)
+        slots = len(cols)
         pes_base = GB20X_PES_STATUS_BASE
-        print("  --- gr_plan (PGRAPH planning plane per GPC slot, stride 0x10000; "
+        print("  --- gr_plan (PGRAPH planning plane per active GPC slot, stride 0x10000; "
               "Blackwell GB20x layout; read-only) ---")
-        print(f"  note: word = base + 0x10000*slot ({slots} GPC slots from PTOP 0x22430); "
-              f"PES at 0x{pes_base:08x}+4*slot")
+        map_txt = ", ".join(f"slot{slot}->GPC{gpc}" for slot, gpc in cols)
+        print(f"  note: word = base + 0x10000*slot ({slots} active GPC slot(s) via "
+              f"STATUS_OPT_GPC: {map_txt}); STATUS_TPC/PES use physical GPC index "
+              f"(PES at 0x{pes_base:08x}+4*gpc)")
         print("  (0x00820dbc is GA100/Ampere/Ada); 0x50xxxx/0x820c38 reads are the "
               "621 gsp_ga10x HAL footprint")
         print("  (trace-only, not a consistency check).")
+        if not cols:
+            print("  note: STATUS_OPT_GPC active_mask=0 - no active GPC window to dump")
+            return
         gate_any = False
-        for slot in range(slots):
+        for slot, gpc in cols:
             s = GR_PLAN_SLOT_STRIDE * slot
             units = bar.rd(GR_PLAN_UNITS_OFF + s)
             gate = bar.rd(GR_PLAN_GATE_OFF + s)
-            status_addr = GR_PLAN_STATUS_BASE + 4 * slot
+            status_addr = GR_PLAN_STATUS_BASE + 4 * gpc
             status = bar.rd(status_addr)
             if gate not in (0, 0xFFFF_FFFF) and badf_bucket(gate) is None:
                 gate_any = True
@@ -2727,9 +2787,9 @@ def dump_gr_plan(bar, fam="ada"):
                 tpc = "??"
             else:
                 tpc = f"{units & 0x1f}"
-            pes_addr = pes_base + 4 * slot
+            pes_addr = pes_base + 4 * gpc
             pes = bar.rd(pes_addr)
-            print(f"  slot{slot}: UNITS 0x{GR_PLAN_UNITS_OFF + s:08x}={hx32(units)} tpc={tpc}  "
+            print(f"  slot{slot}(GPC{gpc}): UNITS 0x{GR_PLAN_UNITS_OFF + s:08x}={hx32(units)} tpc={tpc}  "
                   f"STATUS_TPC 0x{status_addr:08x}={hx32(status)}  "
                   f"PES 0x{pes_addr:08x}={hx32(pes)}  "
                   f"gate 0x{GR_PLAN_GATE_OFF + s:08x}={hx32(gate)}")
@@ -3282,10 +3342,20 @@ def _topology_family(boot0, fam):
     return "unknown"
 
 
+def _gr_window_stride(fam):
+    """GR_GPC_WINDOW window stride: Hopper/Blackwell use 0x10000 spacing,
+    Turing/Ada the 0x8000 spacing."""
+    return (GR_GPC_UNIT_STRIDE_PHYSICAL
+            if fam == "hopper" or (fam and fam.startswith("blackwell"))
+            else GR_GPC_UNIT_STRIDE)
+
+
 def _gr_window_is_physical_slot(fam):
-    """Hopper GH100 and Blackwell GB20x address GR_GPC_WINDOW by physical GPC
-    slot (0x10000 stride, unit == GPC), unlike the 0x8000 dense index."""
-    return fam == "hopper" or bool(fam and fam.startswith("blackwell"))
+    """Only Hopper GH100 keeps physical-slot ordering (all-active field
+    sample). Blackwell GB20x packs active GPCs densely into window slots
+    0..active-1 and maps them through STATUS_OPT_GPC (issue #237 5070 Ti
+    active_mask=0x7e: slots 0..5 = GPC1..6, slot6 floorswept)."""
+    return fam == "hopper"
 
 
 def _topology_family_label(family):
@@ -3510,8 +3580,7 @@ def analyze_topology(bar, boot0, fam):
     status_active_tpcs_partial = False
     status_active_per_gpc = []
     physical_slots = _gr_window_is_physical_slot(fam)
-    gr_unit_stride = (GR_GPC_UNIT_STRIDE_PHYSICAL if physical_slots
-                      else GR_GPC_UNIT_STRIDE)
+    gr_unit_stride = _gr_window_stride(fam)
     if geometry is not None:
         # nvdriver's GR init loops `index in 0..RING_ENUM_GPC` and resolves
         # each dense GR unit index to a physical GPC via the nth set bit of
@@ -3519,9 +3588,9 @@ def analyze_topology(bar, boot0, fam):
         # full-die windows instead makes units past the active count look
         # like floor-swept "missing GPCs" and mislabels shifted masks.
         if physical_slots:
-            # Hopper/Blackwell GR windows are physical-slot indexed (not
-            # dense over active GPCs), so scan every full-die slot and map
-            # unit == GPC.
+            # Hopper GH100 keeps physical-slot indexing (all-active field
+            # sample); Blackwell GB20x packs active GPCs densely (5070 Ti
+            # active_mask=0x7e: slots 0..5 = GPC1..6, slot6 floorswept).
             scan_count = geometry["full_gpcs"]
         elif expected_active_gpc is not None:
             scan_count = min(expected_active_gpc, geometry["full_gpcs"])
@@ -4007,8 +4076,7 @@ def print_topology(bar, boot0, fam):
                       f"{decode_gpc_rs_map_entry(v)}")
 
     if not rep["gr_units"]:
-        stride = (GR_GPC_UNIT_STRIDE_PHYSICAL
-                  if _gr_window_is_physical_slot(fam) else GR_GPC_UNIT_STRIDE)
+        stride = _gr_window_stride(fam)
         print(f"  GR_GPC_WINDOW 0x00502608/14/18+{stride:#06x}*g: skipped (die GPC count unknown)")
         print(f"  GR_UNIT_TPC 0x00502608+{stride:#06x}*g: skipped (die GPC count unknown)")
     else:
@@ -4018,7 +4086,7 @@ def print_topology(bar, boot0, fam):
         elif fam == "hopper":
             gr_desc = "physical-slot stride for Hopper GH100"
         elif fam and fam.startswith("blackwell"):
-            gr_desc = "physical-slot stride for Blackwell GB20x"
+            gr_desc = "dense active-GPC index, 0x10000 stride for Blackwell GB20x"
         else:
             gr_desc = "physical-slot stride"
         print(f"  GR_GPC_WINDOW 0x00502608+{stride:#06x}*g "
@@ -4332,11 +4400,9 @@ def report(bar, tag="", devpath=None):
         print("  PTOP topology (0x22430/34/38/3c) "
               f"GPC={_topo(gpc)} TPC/GPC={_topo(tpc)} "
               f"FBP={_topo(fbp)} FBPA={_topo(fbpa)}")
-        if gpc == 7 and tpc == 6:
-            if blackwell:
-                print("    topology: 7 GPC x 6 TPC (Blackwell GB20x)")
-            else:
-                print("    topology: GA102-class (7 GPC x 6 TPC)")
+        summary = ptop_topology_summary(boot0, blackwell, gpc, tpc)
+        if summary:
+            print(f"    topology: {summary}")
         if _reg_readable(bar.rd(0x0082_0000)):
             lo, hi = bar.rd(0x0082_0344), bar.rd(0x0082_0348)
             print(f"  PDI (0x820344/48)      = {hx32(lo)}/{hx32(hi)} -> "
@@ -7128,7 +7194,7 @@ def usb4_config():
     print(f"{tag('USB4:')} {yellow('Linux has no Usb4HostRouter/Usb4DeviceRouter service split - blacklist the thunderbolt driver or unbind the tunnel driver to suppress the takeover reset (FAQ: USB4/Thunderbolt)')}")
 
 
-TOOL_VERSION = "0.9.9"
+TOOL_VERSION = "0.9.10"
 
 
 def fuse_window_base(fam):
