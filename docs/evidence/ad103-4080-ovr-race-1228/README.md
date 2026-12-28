@@ -3,6 +3,8 @@
 Hardware validation of the 3-phase `GPC_OVR` sandwich (`--ovr-race --sync-wpr`) from issue `#237` on an ASUS GeForce RTX 4080 (AD103), covering signed `AHESASC` (`SEC2_MBOX0 = 0x9F`) isolation, Linux GSP-RM (`621.73.03`) validation and the `ssdiag 0.9.3` fixes, fixed-clock 76 vs. 78 SM A/B scaling, a 100-iteration P8 ↔ P0 boost soak, and Windows 11 WHQL `596.36` Legacy bring-up.
 
 > **Scope:** All writes are **volatile BAR0 registers only** (`FEAT_PLM`, `RECONFIG_PLM`, `GPC1_OVR`) and reset to stock on cold power-off; no eFuses or firmware images were modified. This is a pre-release bring-up evidence record, not a daily-driver stability claim.
+>
+> **Second AD103 SKU field confirmation (2026-12-28):** mediaizy validated the same OVR sandwich on an MSI RTX 4070 Ti SUPER (`10de:2705`, `GPC2.TPC0`, Windows Legacy driver 621.47) using a pure-SS + open `RECONFIG_PLM (0x8200d8)` handoff and `ssdiag 0.9.4 --ovr-race`, reaching 68 SM / 34 TPC with `problem=0` and no Code 43. See [issue237-2705-ovr-race-1228](../issue237-2705-ovr-race-1228/README.md).
 
 ## Hardware & Environment
 

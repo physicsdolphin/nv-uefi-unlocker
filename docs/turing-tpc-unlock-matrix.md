@@ -1,6 +1,6 @@
 # Turing TPC 解锁潜力表（T10 / 工作站 / 企业级 / 移动端）
 
-> 更新：2026-12-26。范围：只评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC；不评估 SS 速率解锁、BAR1、整 GPC 拓扑或 PCIe 链路解锁。
+> 更新：2026-12-28。范围：只评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC；不评估 SS 速率解锁、BAR1、整 GPC 拓扑或 PCIe 链路解锁。
 >
 > **读回是唯一判据**：表中“标称 SM”是按公开规格折算。任何卡上机前，必须先用 `ssdiag ... tpc`（或 `diag-unlock.py`）读取 `STATUS_OPT_TPC_GPC`、`OPT_TPC_GPCx_DISABLE`、`CTRL_OPT_TPC_GPCx`、`DEFECTIVE`、`DISABLE_CP` 与 `STATUS_OPT_GPC`；同型号不同批次/熔丝的缺口构成可能不同，以本卡读回为准。
 
@@ -51,7 +51,7 @@
 | 移动端 GTX 16 | GTX 1650 Ti Mobile（TU116 版，`2192`） | TU116 | 16 / 24 | 4 TPC（8 SM） | 4 TPC 缺口；TU11x 需新 payload/驱动接受未解，逐卡读回 |
 | GTX 16 桌面 | GTX 1660 Ti（`2182`） | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解（TU11x 驱动接受问题另论） |
 | GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；1660 Super `21c4` 冷读已见 GPC0 OFF 候选，但 TU11x 尚缺 TPC 门 payload、Windows Code 43 未解；逐卡读回 OFF/DEF |
-| GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；TU11x 需新 payload/驱动接受未解，逐卡读回 |
+| GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；TU11x 需新 payload/驱动接受未解，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
 | GTX 16 桌面 | GTX 1650（TU116 版，`2188`） | TU116 | 14 / 24 | 5 TPC（10 SM） | 5 TPC 缺口（896 CUDA）；TU11x 需新 payload/驱动接受未解，逐卡读回 |
 | GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 DEF/CP=0 可 `all-off` 回收；TU11x 需新 payload/驱动接受未解 |
 | GTX 16 桌面 | GTX 1630（`1f83`） | TU117 | 8 / 16 | 4 TPC（8 SM） | 512 CUDA = 8 SM；4 个缺口，低端切割，逐卡读回 |
