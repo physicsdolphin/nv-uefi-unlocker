@@ -1066,3 +1066,325 @@ heavy-secure payload 探针：
 也会阻止 Row-0/1 re-sense。**尚未在 30 系上实测 `CMD_SENSE_CTRL` 和
 heavy-secure 清 0 探针**，待实机验证；在验证前不把 30 系 TPC 解锁列为可用
 功能。
+
+## 13. #237 双平面假设与 Turing 为何不受影响（2026-12-28）
+
+### 13.1 背景：第二份 AD103 复现 + GSP-RM 软件拒绝
+
+两例 AD103 OVR 实验：mediaizy 的 RTX 4070 Ti SUPER（`0x820a48=1`，33→34 TPC /
+66→68 SM）与 backaround 的 RTX 4080（`0x820a44=1`，38→39 TPC / 76→78 SM）。
+两次 OVR 写都持久（FLR/GOP 后读回一致，`STATUS_OPT_TPC_GPC` 与 GR UNITS
+0x512608 5→6 都跟随），但 Linux `nvidia-open` 621.73.03 的 GSP-RM 都在
+`GMCAPI_CMD_GSP_INIT` 里返回 `0xFFFF`（`RmInitAdapter failed (0x62:0x40:2208)`），
+FECS 从未启动（`FECS_CPUCTL=0x10`、`PGRAPH_INTR=0`、`RING_START_RESULTS=1`），
+无任何 PRI/PGRAPH 硬件故障码。
+
+Windows 侧（mediaizy 621.47）：`Code 43`（`CM_PROB_FAILED_POST_START`）、
+0 MB VRAM、Basic Display Adapter——**legacy 与 GSP 两种驱动模式各 4 次冷启合同果**
+（"Reproduced on 4 cold boots today, both driver modes: LEGACY/RTD3-default, and
+EnableGpuFirmware=1 + EnableGpuFirmwareLogs=1 + EnableRuntimePowerManagement=0"）；
+`EnableGpuFirmwareLogs=1` 下 System 事件日志仍零 nvlddmkm/NVRM/GSP RPC 文本
+（只有 Kernel-PnP 1011）。Windows 侧拒绝的细节形态就是"静默 Code 43"；可读的
+细节只有 Linux nvidia-open 的 dmesg（`GMCAPI_CMD_GSP_INIT failed: 0xffff` @
+`kernel_gsp_tu102.c:424`、`RmInitAdapter failed! (0x62:0x40:2205/2208)`、
+`FECS_CPUCTL=0x10` 从未启动）。
+
+**2026-12-28 后续更新（issue #237 评论 8149908866）**：上述 mediaizy 的 Windows Code 43 发生在早期直接以 `OVR=1` 交棒的形态；同一报告者改用「纯 SS + 留开 `RECONFIG_PLM (0x8200d8)`，交棒时 `OVR=0`」并在 Windows Legacy 用 `ssdiag 0.9.4 --sync-wpr --select 2705 --ovr-race` 在驱动启用窗口做三阶段 OVR 写入后，4070 Ti SUPER（`2705`，`GPC2.TPC0`）回收成功：**66→68 SM / 33→34 TPC**，PnP `status=0x0180200a problem=0`、无 Code 43。说明 Windows Legacy 并非对 OVR 本身一律拒绝——至少存在「OVR=0 交棒 + 驱动窗口 sandwich」这一可被 Legacy 接受的形态；早期 Code 43 的归因需按该变量重新审视。证据：[issue237-2705-ovr-race-1228](evidence/issue237-2705-ovr-race-1228/README.md)。
+
+怀疑的机制（待 dump 验证）：GSP-RM 的 GR-init 同时读 fuse 平面
+（`STATUS_OPT_TPC_GPC` 0x820c38+4g、`PES_GPC` 0x820dbc+4g）与 PGRAPH 规划面
+（0x500000 + 0x10000*slot 的一组 per-GPC 寄存器）并对账。621.01
+`gsp_ga10x.bin` 的 Ampere/Ada floorsweep HAL 实例（capstone 反汇编 ~0x6126xx）
+在一个 8 槽循环里把两类字逐槽一并读取。OVR 只改了 fuse 平面的读出值，若 PGRAPH
+规划面仍有按 stock 布局锁存的旧值，两边就会不一致，随后 RM 在纯软件阶段
+（pre-FECS）拒绝。
+
+`gr_plan` 只读面（ssdiag 与 diag-unlock.py 同步新增）：把该捕获循环逐槽读取的
+同一组 PGRAPH 规划面字（main 35 个偏移 + 门控条件簇 63 个偏移，均从反汇编
+机械提取）在 stock 与 OVR 两次引导各 dump 一遍，逐字比对。注意 `0x6126xx`
+变体的逐槽步长是 0x10000（8 槽）；既有 `GR_GPC_WINDOW` 是 0x8000 密集索引，
+Turing/Ada 实测均为 0x8000 dense（下方 2026-12-28 更新）。
+
+2026-12-28 RTX 2070（TU106，10de:1f07）首轮 Turing 读取纠正了 Turing 的步长：
+Turing 的 GR per-GPC 窗口是 **0x8000 密集**（与 `GR_GPC_WINDOW` 同一索引），
+不是 Ampere/Ada HAL 的 0x10000 物理槽。第一版按 0x10000 读出的形态是：
+`0x502608=0x00040006`（GPC0，6 TPC）、`0x512608=0x00040006`（若 0x10000 应
+标成 GPC1，但按 0x8000 它是第三槽即 GPC2，MYINDEX/GR_GPC_WINDOW 索引行为
+一致）、`0x522608=0xbadf2024 [FLOORSWEPT]`（按 0x10000 会误标成 GPC2 本应
+存在；按 0x8000 是第 5 槽越出 3 个活动 GPC → floorswept）、`0x532608` 起
+`0xbadf1100 [UNDECODED]`。fuse 平面 `STATUS_OPT_TPC_GPC 0x21c38..54 =
+[0,0,0,0x3f,0x3f,0x3f,0,0]` 与既有 stock 2070 日志
+（`docs/evidence/tu106-1f07/ssdiag-083-stock-2070.log:502`）逐字一致：TU106 满
+die 3 GPC × 6 TPC，GPC3..5 的 fuse 槽标 0x3f（整行关），GPC0..2 无 TPC 被切
+（36 SM 满血）。规划面 gate `0x500420=0x80000000` 非零（RM 走 branch-taken
+条件簇）；条件簇里 `0x500494/0x5004d0/0x5004d4` 在 host PL0 读回
+`0xbadf5040 [PRIV_VIOLATION]`（PLM 门控，属合法读回分类）。两平面一致
+（fuse 平面 0 TPC 被关，规划面每 GPC UNITS=6 TPC），无 #237 型不一致。
+ssdiag/diag-unlock.py 的 Turing `gr_plan` 分支因此改为：0x8000 dense stride，
+dense unit 经 `STATUS_OPT_GPC`（0x21c1c）active mask 映射到物理 GPC 后读
+`STATUS_OPT_TPC_GPC` 0x21c38+4*g，列数=active GPC 数（TU106=3），PES 跳过。
+
+**2026-12-28 晚更新（issue #237 评论 8139534532 + 静态复核）：**
+
+1. **swap 实验排除了 TPC 总数上限**：backaround 在 AD103 RTX 4080 上用
+   `falcgen --family ad102 --gate six` 的 6 写载荷（64,000 B，SHA-256
+   `2a7993d5…`）写 `0x820a44=1`（OVR 开 GPC1.TPC0）+ `0x82083c=2`
+   （CTRL 关同 GPC 的 TPC1），保持 38 TPC 与 PES 分布 (1,2,2)；UEFI 三阶段
+   witness 全 PASS，但 Linux `nvidia-open 621.73.03` 仍
+   `GMCAPI_CMD_GSP_INIT failed: 0xffff` / `RmInitAdapter failed! (0x62:0x40:2208)`。
+2. **新根因：SEC2 AHESASC `SEC2_MBOX0=0x9f`**。reporter 用 kretprobe 抓
+   LOGINIT/LOGRM 显示 ACR Stage 1（signed HS SEC2 binary ID 0x0f = AHESASC）
+   干净停机（`SEC2_CPUCTL=0x10`、`SEC2_EXCI=0x00900100`、`SEC2_MBOX0=0x9f`），
+   Stage 2（ASB id 0x10）未启动；`acrCheckForError` 将 0x9f 映射到 0xffff
+   （`NV_ERR_GENERIC`），FECS/GPCCS 从未启动。`FLCN_ACR_DESC` 中没有
+   GPC/TPC/fuse 字段，`OBJLSFM`/`OBJACR` 也不碰 fuse/GR/GPC 寄存器；0x9f
+   的确切语义仍待 Ada `ACR_STATUS`/`ACR_ERROR_*` 枚举名。该路径位于 GSP-RM
+   GR init 之前，且 Windows legacy/GSP/Linux 都走它，解释了三种模式同形失败。
+3. **静态复核修正**：`0x6126xx` 的 8 槽循环是 GSP-RM 的寄存器捕获/trace HAL
+   （slot 117；读值送 trace/serializer，不做任何算术比较，返回 trace 状态），
+   不是 fuse 平面 vs PGRAPH 规划面的对账函数；因此"双平面不一致导致
+   GMCAPI_CMD_GSP_INIT 拒绝"目前没有静态证据支持——实际拒绝点在 SEC2
+   AHESASC 0x9f，早于 GSP-RM GR init。
+4. **Ada 步长**：同一 621 gsp_ga10x 镜像还有 12 槽的 Ada 捕获变体（函数
+   ~0x6104xx..0x6118xx），其 GPC 窗口基址按 **0x8000** 递增
+   （`0x61181a c.lui a5,8`），读 `STATUS_OPT_TPC_GPC 0x820c38+4g` /
+   `PES_GPC 0x820dbc+4g`（12 槽 = AD102 12 GPC 上限）。4060（AD107）按
+   0x10000 读出的 `0x512608=0x00440004`、`0x522608=0xbadf2024 [FLOORSWEPT]`
+   与 0x8000 密集索引完全吻合（0x512608=unit2/GPC2，0x522608=unit4 越出
+   3 个活动 GPC）；fuse 平面 `STATUS=[0x30,0x30,0x30]` = 3 GPC × 4 TPC =
+   12 TPC/24 SM，`PES=[4,4,4]` 一致。ssdiag/diag-unlock.py 的 Ada `gr_plan`
+   已改为 0x8000 dense + active mask + PES 随物理 GPC；Ampere 暂留 0x10000
+   8 槽旧布局，待 3060/GA10x 样本确认。
+   修正后 4060 复跑确认三列全部有效：`slot0/1/2(GPC0/1/2)` 均
+   `UNITS=0x00440004 tpc=4 STATUS_TPC=0x30 PES=4 gate=0x80000000`，活动列无
+   floorswept；`0x500480 = a9c00000 / 50600000 / b5a00000` 三个不同值证明是
+   三个真实 GPC 窗口。`STATUS_OPT_GPC(0x820c1c)=0x0ff8` 的高位（bits 3..11）
+   是 12 槽 fuse 数组的缺席尾槽，按 die 几何（3 GPC）掩码后 `active_mask=0x7
+   active=3/3`（与老 AD107 日志 `STAT_GPC=0x0ff8` 一致）。
+
+### 13.2 Turing 解锁为什么不存在"双平面不一致"
+
+Turing 的 TPC 解锁（all-off 28→29/30 TPC、TU106 24 SM 等）不经过这条缝，
+是机制性的：
+
+1. **Turing 改的是 fuse 影子本身**：Row-0/1 重感应清 `DISABLE_SW_OVERRIDE`
+   锁存、置 `EN_SW_OVERRIDE=1` 后**直写** `OPT_TPC_GPCx_DISABLE` /
+   `CTRL_OPT_TPC_GPCx` 等影子位。没有"读出覆盖"层：STATUS 由影子直接决定，
+   所有消费者同一时刻看到同一个新值，单源真相。
+2. **Turing 改完影子后没有"另一张表"要同意**：Turing 的验证路径是宿主
+   CPU-RM（legacy，`EnableGpuFirmware` 未设；#362 2080 Ti 610.88 LEGACY
+   实证），RM 在驱动加载时现读 fuse 影子（`fuse_read(0xc38+4*physical)` 给
+   TPC mask；nvdriver 重建版 `_nv033254rm` "accepts every GPC with its TPC
+   count"）与 GR UNITS 后才自己构造拓扑；没有独立期望拓扑表，编辑也发生在
+   驱动加载之前（open-gpu-kernel-modules 宿主侧亦已核实无 TPC 数量上限检查）。
+   **注意 "CPU-RM vs GSP-RM" 不是判别式**：Ada 上 mediaizy 的 Windows 621.47
+   在早期 `OVR=1` 交棒形态下 legacy 与 GSP 两种模式都 Code 43（静默、无 nvlddmkm 事件）；
+   GSP-RM 与 legacy RM 共享同一套 RM 逻辑（2026-12-28 改为 `OVR=0` 交棒 + race 后 Windows Legacy 已成功，见 §13.1 更新）。真正的差别在第 1 条：Turing 改的是影子本体。
+3. **Ada 的 OVR 是读出覆盖，不是影子编辑**：0x820a40+4g 只把 RECONF 位从
+   `STATUS = OPT | (RECONF & ~OVR)` 的公式里屏蔽掉，底层 OPT/RECONF 影子仍是
+   stock。任何不走这个公式的读取（或按 stock 影子算好/锁存的 PGRAPH 规划面
+   寄存器）仍会看到旧的 TPC 数——正是 `gr_plan` 面要查的东西。
+
+### 13.3 整组 GPC 复活失败是另一机制
+
+T10 的 GPC0 实验：GPC 级影子可改、TPC 数也动，但 `GR_TOPO` 0x409604 /
+`RING_ENUM_GPC` 0x120078 是复位/DevInit 计算并锁存的拓扑结果字——PL0 写被拒、
+PRI ring 重枚举被拒、heavy-secure L3 载荷直写执行完成后读回仍不变
+（写 `0x08040006`/6 未落，仍 `0x08040005`/5）→ 交棒后 Code 43。那是"锁存字
+不跟随"，与双平面不一致无关（证据
+`evidence/tu102-t10-gpc0-topology-1225/`）。
+
+## 14. `OPT_SECURE_FUSE_WDATA_WR_SECURE` 写 0 探测：TU106 接受（2026-12-28）
+
+### 14.1 实验设置与不变式
+
+业主指令："不碰真正的 fuse 烧写，做探测"。目标是回答 §12/§13 留下的最后一个
+**主机可见授权位**问题：在 PLM 全开 + 影子窗口（Row-0/1 重感应 +
+`EN_SW_OVERRIDE=1`）条件下，向 `OPT_SECURE_FUSE_WDATA_WR_SECURE`
+（0x2148c）写 0 是否被 OPT_SECURE 平面接受并读回 0。
+
+硬不变式（loader 代码强制，非约定）：
+
+- `FUSE_WDATA`（0x2100c）**零写入**；`CMD_WRITE`（2）**零发出**；
+- 目标 0x2148c 探测后**恢复 stock 1** 并逐位读回验证；
+- 960 个影子行探测前快照、恢复后逐行验证（8 行与 sense 后值不同，写回
+  pre 值，0 失败）；
+- 任何一步失败走统一 unwind（恢复 0x2148c pre 值 + 按 sense_done 决定
+  EN_SW 保持 1 或恢复入口值），同会话绝不重试。
+
+部署：loader.efi SHA-256
+`16294979fd154f2e3f7191b9be778ed34ba12f778d4119d4b7bd3de87e6ca56d`，
+U 盘 marker `\tx-wdata-probe.txt`，载荷 = all-gates 12 写
+`v67-tu10x-four-plm.bin`（FNV 0xa3e49685），卡 TU106 2070（10de:1f07），
+2026-12-28 冷启动。旧 EFI 备份
+`.usb-backup/H-EFI-BOOT-bootx64.efi.20261228-123614.bak`。
+
+### 14.2 读回事实（loader.log 原样）
+
+```
+DIE id=0x166 | PRE CTRL=0xc0040000 DEBUGCTRL=0x00000000 EN_SW=0x00000000 WDATA=0x00000000
+TARGET 0x2148c before=0x00000001 write0_rb=0x00000000 (accepted=true) restored=0x00000001 (restored_ok=true)
+PLM FUSEWDATA_PLM(0x210f4) before=0xffffff8f after_write0=0xffffffff after_restore=0xffffff8f | FUSECTRL_PLM=0xffffffff FUSEOPT_PLM=0xffffffff
+STATE CTRL_WR_SECURE=0x00000000 CRC=0xbadf5040 EFP=0xbadf5040 DFP=0xbadf5040 DSOV=0xbadf5040 | CTRL after=0xc0040000 DEBUGCTRL after=0x00000000 EN_SW after=0x00000001 WDATA after=0x00000000
+SHADOWS restored=8 failed=0
+RESULT OK (write0_accepted=true)
+```
+
+探测全程 ~5 ms；探测后 8 个 GATE_KEEP_OPEN（FEAT/DEBUGCTRL/XVE_B/XP3G/
+FLOORSWEEP/PMGR×3）读回仍全 0xffffffff，交棒链不受影响。
+
+### 14.3 新硅事实
+
+1. **0x2148c 写 0 被接受**：`write0_rb=0`。TU106 的 OPT_SECURE 平面在
+   PLM 开 + 影子窗口下**不**像 AD107 的 `SECURE_FUSE_RESENSE_DISABLE`
+   那样拒绝（§12 round-6：L0 与 heavy-secure 双层都丢弃）。主机可清
+   WDATA 写安全位——GA100 文档链的最后一位主机可见授权门在 Turing 上
+   同样可开。
+2. **FUSEWDATA_PLM 联动自动开**：`0xffffff8f → 0xffffffff →（恢复 1）
+   → 0xffffff8f`。写 0 联动把 0x210f4 写半字节（bits[6:4]）置 1，恢复
+   1 后回落——GA100 侧文档记载的配对行为首次在 Turing 硅上实测。模拟器
+   Fake2070 已按此事实建模（写 0x2148c 联动 0x210f4 | 0x70 / & !0x70）。
+3. **`CTRL_WR_SECURE`（0x215b4）stock=0**：本卡 FUSE_CTRL 路径没有置位
+   的 secure 影子门（只有 PLM，已被 all-gates 砸开）。
+4. **状态块仍不可读**：CRC（0x21070）/EFP（0x21078）/DFP（0x2107c）/
+   DSOV 状态（0x21084）全部 `0xbadf5040`——0x21070..0x210d0 状态块有
+   自己的 PLM，不在 12 写载荷的 8 个门里。PLM 寄存器带位置在
+   0x210c0..0x210ff 带（FLOORSWEEP 0x210dc、DEBUGCTRL 0x210e0、
+   FUSEWDATA 0x210f4、FUSECTRL 0x210f8、FUSEOPT 0x210fc），状态块 PLM
+   大概率也在此带内，尚未定位。
+
+### 14.4 结论与"完全可烧写状态"的边界
+
+**已证**（读回判据）：TU106 的全部主机可见**授权栈**——PLM 层
+（FUSECTRL/FUSEOPT 平面被载荷砸开；FUSEWDATA 平面由 WR_SECURE=0 自动
+开）、影子写入窗（重感应 + EN_SW_OVERRIDE=1）、安全写使能位（0x2148c
+可清可复原）——三层全部确认可开。这就是数字侧"临门一脚"：若继续，
+下一步动作就是写 `FUSE_WDATA` + `CMD_WRITE=2`。
+
+**未证**（读不到就是不知道）：烧写前置**状态**位一个都看不见。GA100
+链要求 CRC=0x55、EFP=1、SBFE=0、DSOV=0 四个前置全满足，而 Turing 上
+这四个寄存器全部 badf5040。特别地 **EFP（ENABLE_PROGRAM_STATUS）正是
+1.8V 编程电压在寄存器层的见证位**——"物理层面有没有 1.8V 进 fuse 阵
+列"这个问题，烧写与否都先别谈，把状态块 PLM 找出来砸开就能直接读 EFP
+回答：EFP=1 供电在位，EFP=0 供电不在位（2070 参考设计 U518 6-pin 载荷
+开关受 GPIO26_FP_FUSE 门控；ASUS CMP 40HX 该路 DNP）。因此本探测**不
+构成**"完全可烧写"的证明——它证明的是权限面清零，状态面仍黑盒。
+
+### 14.5 后续（均需另行门控）
+
+- **状态块 PLM 定位（已实现，待下次冷启动采样）**：probe v2（loader.efi
+  SHA-256 `0c9fda579047def3320e86e7a91a09b37c55080189391665454dd1603703e256`，
+  v1 备份
+  `.usb-backup/H-EFI-BOOT-bootx64.efi.20261228-132546.bak`）在 write0 前
+  与后各做一次 0x210c0..0x210ff 带的 16 字**只读扫描**（log 新增
+  `PLMSCAN before` / `PLMSCAN after_write0` 两行 + `plm_like_mask` /
+  `changed_after_write0_mask` 位掩码，bit i = 0x210c0+4*i；带内零写入，
+  有测试证明）。after−before 差分直接给出：哪些字是 PLM（`[3:0]=0xf`
+  启发式）、除 FUSEWDATA_PLM 外还有哪些 PLM 随 0x2148c=0 联动自开。
+  识别出状态块 PLM 后，falcgen 载荷加门砸开即可读 CRC/EFP/DFP/DSOV
+  ——328 写预算完全覆盖。
+- 读 EFP 直接回答 1.8V 编程供电在位性；读 CRC 可顺带验证影子完整性。
+- 真正的 `FUSE_WDATA` + `CMD_WRITE` 烧写**不在主线范围**：不可逆、需
+  板级供电、且只属于独立立项的垃圾卡实验（宪法 §1.7 写操作分级）。
+
+### 14.6 PLM 带扫描首采与扩展门探测载荷（2026-12-28，probe v2/v3）
+
+probe v2（loader.efi `0c9fda57…`）冷启动读回 `PLMSCAN before`
+（0x210c0..0x210ff，16 字，十六进制化后）：
+
+| 偏移 | 读回 | 判定 |
+|---|---|---|
+| 0x210c0..0x210d0（5 字） | `0xbadf5040` | PL0 读被挡（与状态块同桶） |
+| 0x210d4 | `0xfffffffc` | PLM 编码（L2/L3 可读类），未开 |
+| 0x210d8 | `0xffffff8f` | PLM，未开（名字未定） |
+| 0x210dc | `0xffffffff` | FLOORSWEEP_PLM，载荷已开 |
+| 0x210e0 | `0xffffffff` | DEBUGCTRL_PLM，载荷已开 |
+| 0x210e4 | `0xffffff8f` | FUSETIME_PLM（cmpunlocker 命名），未开 |
+| 0x210e8 / 0x210ec / 0x210f0 | `0xfffffffc` | PLM 编码（L2/L3 可读类），未开 |
+| 0x210f4 | `0xffffff8f` → `0xffffffff` | FUSEWDATA_PLM，write0 联动自开 |
+| 0x210f8 | `0xffffffff` | FUSECTRL_PLM，载荷已开 |
+| 0x210fc | `0xffffffff` | FUSEOPT_PLM，载荷已开 |
+
+- `plm_like_mask=0xe3c0`（bits 6/7/8/9/13/14/15）只命中 `[3:0]=0xf` 类；
+  4 个 `0xfffffffc` 也是 PLM（与 Cyridd/cmpunlocker 的 11-PLM 清单逐字
+  吻合）。启发式已改为同时识别 `0xfc` 低字节类，日志改十六进制。
+- `changed_after_write0_mask=0x2000` = 仅 bit13（0x210f4）：0x2148c=0 的
+  联动自开只作用于 FUSEWDATA_PLM，没有第二个配对 PLM。
+- 仍未开 PLM：`0x210d4/e8/ec/f0`（`0xfffffffc`，低半字节 c = PL0/L1 读
+  禁止——正好解释状态块 0x21070..0x21084 与带首 0x210c0..0x210d0 的
+  `badf5040` 读挡；`0xffffff8f` 门会允许 PL0 读，不像）与 `0x210d8/
+  0x210e4`（`0xffffff8f`，L0 写关）。
+- STATE 行 CRC/EFP/DFP/DSOV 仍全 `0xbadf5040`；本次未读 EFP。
+
+**probe v3 部署**：当前 H 盘载荷换成 falcgen pivot 自定义 18 写链——原
+all-gates 12 写 + 6 个剩余 PLM 门（0x210d4/d8/e4/e8/ec/f0 ← 0xffffffff，
+追加在 WPR2 之前）：
+
+- payload `d5dd2363438e1425ba1ced32c7928f983e0e8693726001b100381df152609105`
+  （FNV-1a32 `0xa231ef61`）；原 all-gates 金标备份
+  `.usb-backup/H-v67-tu10x-four-plm.bin.20261228-133649.bak`
+- loader.efi `8737e452d9d799b50ac39685ef892a422668b0857712f43882d6c33487c7c9a1`
+  （PLMSCAN 十六进制输出 + plm_like 含 0xfc 类；备份
+  `.usb-backup/H-EFI-BOOT-bootx64.efi.20261228-133649.bak`）
+- 自定义载荷 FNV 不在 loader 钉值内，loader 按既有设计打印
+  `PROVENANCE MISMATCH ... continuing for debug` 后继续；wdata probe 仍
+  在 preflight 校验 DEBUGCTRL_PLM 开、FUSE_CTRL IDLE、WDATA=0、
+  WDATA_WR_SECURE=1。
+- 判定：下次冷启动若 STATE 的 CRC/EFP/DFP/DSOV 出现非 badf 真值，则状态
+  块 PLM 在这 6 个门之内（后续可二分缩到最小门集）；若仍 `badf5040`，则
+  PLM 在 0x210c0..0x210ff 带之外。
+
+### 14.7 扩展 18 写载荷实测：全部 11 个可见 PLM 都开了，状态块仍 badf5040（2026-12-28）
+
+probe v3（loader.efi `8737e452…` + 自定义 18 写载荷
+`d5dd2363…`，FNV `0xa231ef61`）冷启动读回：
+
+```
+PLMSCAN before = 0xbadf5040 ×5 (0x210c0..0x210d0) | 0xffffffff ×8 (0x210d4..0x210f0) | 0xffffff8f (0x210f4) | 0xffffffff 0xffffffff
+PLMSCAN after_write0 = ... same except 0x210f4 = 0xffffffff
+plm_like_mask=0xffe0 changed_after_write0_mask=0x2000
+STATE CTRL_WR_SECURE=0x00000000 CRC=0xbadf5040 EFP=0xbadf5040 DFP=0xbadf5040 DSOV=0xbadf5040
+```
+
+- 6 个新门全部落地：`0x210d4/d8/e4/e8/ec/f0` 均读回 `0xffffffff`；
+  `plm_like_mask=0xffe0` = 带内 11 个 PLM 全部命中（bit5..15）。
+- `changed_after_write0_mask=0x2000` 仍只有 bit13：写 0x2148c=0 的联动
+  自开仍只命中 FUSEWDATA_PLM，没有第二个。
+- **状态块 0x21070..0x21084 与带首 0x210c0..0x210d0 在全部 11 个可见
+  fuse PLM 都是 0xffffffff 之后，仍全部 `0xbadf5040`。**
+- 结论：状态块不是 0x210c0..0x210ff 带内任何 PLM 保护的。与
+  Cyridd/cmpunlocker L3 audit 的 TU106 结论一致（"the GA10x status
+  registers do not decode as L0-readable words on TU106"）；在 Turing 上
+  0x21058/0x21064 等是 `badf1100`（未解码），而 0x21070..0x210d0 是
+  `badf5040`（有解码项但 PL0 不可读）——该块在 Turing 要么由带外机制
+  保护（非可见 PLM / secure 级），要么硬件不向主机暴露。DSOV=0 已由
+  re-sense 后影子可写**功能证明**；CRC/EFP（1.8V 供电见证位）在本路径
+  上读不到，需另寻寄存器或板级测量（VBIOS GPIO26_FP_FUSE / U518 回路）。
+- H 盘载荷已恢复为钉死金标 all-gates（`91065d95…`）；loader.efi 保持
+  `8737e452…`（十六进制 PLMSCAN + 0xfc 类启发式）。注意 H 盘 EFI 文件
+  尾部 slack 27 字节出现 `LOADER  LOG` 记录（引导后文件 SHA 变为
+  `5dfb351d…`，与构建产物仅差该尾块，非替换；写入方未查明）。
+
+### 14.8 第 19 写 `0x210d0` + 宽范围候选 PLM 扫描（2026-12-28 部署）
+
+针对 §14.7 的否定结果，一次引导同时做两件事：
+
+1. **falcgen 19 写自定义载荷**：在 18 写基础上追加 `0x210d0 = 0xffffffff`
+   （GA102 布局映射 `0x8200d0 = TPC_FLOORSWEEP_PRIV_LEVEL_MASK`，Turing
+   侧同相对槽，是唯一读回 `badf5040` 而非 PLM 值的槽位候选）。
+   SHA-256 `c1fe980d439c37d8cd78baca388bdb14e1b7a97dbdebca3ae845e92ebd7ef5e5`
+   （FNV `0x62335b18`）；原金标备份
+   `.usb-backup/H-v67-tu10x-four-plm.bin.20261228-135012.bak`。
+2. **loader 宽范围只读候选扫描**（`log_plm_candidates`）：扫
+   `0x21000..0x210bf`（低 bank）与 `0x820000..0x8200ff`（高 bank），
+   只读、零写；命中 `plm_candidate`（顶字节 `0xff` 且 `plm_like`）逐条打
+   `WDATA-PROBE: PLMCAND <range> off=… value=…`，并打
+   `PLMCAND_SUMMARY`（readable/plm_candidates/badf5040/badf1100 计数）与
+   `PLMCAND_TARGET 0x210d0_after_payload=…`。
+   loader.efi SHA-256
+   `ceca11d6687b5147ef281197b007c104fb7032f368c6f4551ee83e1bb79b0bad`
+   （备份 `.usb-backup/H-EFI-BOOT-bootx64.efi.20261228-135012.bak`）。
+
+判定：若 `PLMCAND_TARGET` 为 `0xffffffff` 且 STATE CRC/EFP/DFP/DSOV 变真值，
+则 0x210d0 就是状态块的门；若仍 `badf5040`，则带内 12 槽全否，剩带外
+PLM / secure-only / 寄存器不存在三种解释。
