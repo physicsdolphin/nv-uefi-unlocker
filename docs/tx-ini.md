@@ -65,7 +65,7 @@
 `no_log`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
 `host_probe`、`gop_no_reorder`、`rebar_gop`、
-`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`、`quadro`
+`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`, `quadro`
 
 （旧布尔键 `no_console` 已由 `console = on|auto|off` 家族取代，但**仍向后兼容接受**：
 `no_console = true`/裸键 → `console = off`，`no_console = false` → `console = on`；
@@ -76,18 +76,22 @@
 转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
 CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 marker 无效果。）
 
-> **`quadro`（可选 Ampere/Ada Quadro 硬件图形覆盖）**：默认 OFF；等价 marker
-> `\tx-quadro.txt`（两处同设 = `INI-REFUSED`）。复用既有已打开的 `FEAT_OVR_PLM`
-> （`0x823804`），**无需修改 V67 载荷**；在 `SS0`/`SS1` 写回成功后由宿主侧写
-> `NV_FUSE_FEATURE_OVERRIDE_QUADRO`（`0x823808 = 0x03900888`：开启
-> `SETUP_SMOOTHLINE`/`SETUP_POLYMODE`/`SETUP_TWOSIDED_LIGHT` 为 `QUADRO` 及
-> `TFQ`/`SM_TTU`），读回校验 `0x823808` 与 `FEAT_READOUT_0`（`0x823814 & 0x33f == 0x300`，
-> 保留高位 ECC 字段），并在 FLR 后复验 AON 存活；读回不符时恢复原 `0x823808` 并按普通
-> 失败回滚。Turing 卡（FEAT 簇位于 `0x4096xx`）或 `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`
-> （`0x8203f0`）非零时零写跳过。已在 GA102 RTX 3080 Ti FE（`10de:2208`，Windows 11 26H2，
-> 消费版驱动 `621.47`，同次启动 OpenGL 4.6 A/B：`GL_LINE_SMOOTH` 27.95×、`GL_LIGHT_MODEL_TWO_SIDE`
-> 25.68×、组合线框 30.50×，免 Quadro 驱动、免改 PCI ID）实机验证；其他 Ampere/Ada SKU
-> 尚未实机验证（[#169](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/169)）。
+> **`quadro` (opt-in Ampere/Ada Quadro hardware graphics override)**: Default OFF;
+> equivalent marker `\tx-quadro.txt` (setting both triggers `INI-REFUSED`). Reuses
+> the already-opened `FEAT_OVR_PLM` (`0x823804`) — **no V67 payload changes required**.
+> After `SS0`/`SS1` selector readback succeeds, the host writes
+> `NV_FUSE_FEATURE_OVERRIDE_QUADRO` (`0x823808 = 0x03900888`, setting
+> `SETUP_SMOOTHLINE`, `SETUP_POLYMODE`, and `SETUP_TWOSIDED_LIGHT` to `QUADRO` plus
+> enabling `TFQ` and `SM_TTU`), verifies both `0x823808` and masked `FEAT_READOUT_0`
+> (`0x823814 & 0x33f == 0x300`, preserving high ECC bits), and re-verifies AON
+> survival after FLR. On readback mismatch it restores the prior `0x823808` value
+> and follows the standard failure unwind. Skipped with zero writes on Turing
+> (`0x4096xx` FEAT block) or whenever `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`
+> (`0x8203f0`) is non-zero. Hardware-verified on GA102 RTX 3080 Ti FE (`10de:2208`,
+> Windows 11 26H2, consumer driver `621.47`, same-boot OpenGL 4.6 A/B: `GL_LINE_SMOOTH`
+> `27.95x`, `GL_LIGHT_MODEL_TWO_SIDE` `25.68x`, combined wireframe `30.50x`, no Quadro
+> driver and no PCI ID spoof); other Ampere/Ada SKUs are not yet hardware-verified
+> ([#169](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/169)).
 
 > **`cmp_gen3`（2026-12-25，可选 CMP 40HX 最小 Gen3 阶段）**：默认 OFF；
 > 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。只对
