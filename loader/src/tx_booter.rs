@@ -1039,14 +1039,15 @@ fn wpr_desc_rejected_hint(mbox0: u32, meta: &[u8]) {
 
 /// Execution verdict. Payload mode: family-dependent. GA102 (canonical V67,
 /// single FEAT PLM write + fill self-loop tail): the PLM flip is the whole
-/// verdict - no mailbox marker exists, and the WPRCFG/FBPA/WPR words are
-/// Ada-chain writes this blob does not carry. Ada (four-write chain): the
-/// four-PLM read-back plus the mailbox marker. Chain-replay mode (stock
-/// booter): the booter's own status (mailbox0 == 0, kernel
-/// s_executeBooterUcode semantics) plus WPR2 still up - the stock booter
-/// never touches the PLM selectors, so demanding unlock values here would
-/// fail a correct run. `meta` is the host view of the published WprMeta DMA
-/// page, for the failure-path readback in `wpr_desc_rejected_hint`.
+/// verdict - no mailbox marker exists. Ada (default FEAT_PLM + XVE_PLM +
+/// RECONFIG_PLM six-write payload): the FEAT read-back, both OVR/XVE gate
+/// read-backs and the mailbox marker; WPRCFG/FBPA/WPR stay stock and are
+/// informational only. Chain-replay mode (stock booter): the booter's own
+/// status (mailbox0 == 0, kernel s_executeBooterUcode semantics) plus WPR2
+/// still up - the stock booter never touches the PLM selectors, so demanding
+/// unlock values here would fail a correct run. `meta` is the host view of
+/// the published WprMeta DMA page, for the failure-path readback in
+/// `wpr_desc_rejected_hint`.
 #[cfg(feature = "tx")]
 pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u8]) -> Result<(), TxError> {
     let plm = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::FEAT_PLM as u64);
@@ -1090,14 +1091,14 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
         return Ok(());
     }
     if plm != 0xffff_ffff {
-        info!("POST-BOOT: PLM still locked - the payload's four writes did not happen");
+        info!("POST-BOOT: PLM still locked - the payload's gate writes did not happen");
         wpr_desc_rejected_hint(mbox0, meta);
         return Err(TxError::EIO);
     }
     let wprcfg = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::WPRCFG_PLM as u64);
     let fbpa = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::FBPA_PLM as u64);
     let wpr = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::WPR_PLM as u64);
-    info!("POST-BOOT: WPRCFG={wprcfg:#x} FBPA={fbpa:#x} WPR={wpr:#x}");
+    info!("POST-BOOT: WPRCFG={wprcfg:#x} FBPA={fbpa:#x} WPR={wpr:#x} (informational on Ada default)");
     if family == "ga102" {
         // GA102 canonical payload: ONE write (FEAT_OVR_PLM). The ga102
         // patched-word table (assets payload.rs) carries no marker and no
@@ -1105,23 +1106,21 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
         // SS0/SS1 selectors follow host-side from the open PLM (issue #6).
         return Ok(());
     }
-    // Opt-in FEAT-only payload test (\tx-ada-feat-only.txt): the payload
-    // carries only the FEAT_OVR_PLM write (six-padded to the grammar's six
-    // slots); WPRCFG/WPR stay at their stock PLM values. The normal Ada
-    // verdict (WPRCFG/WPR readback) would reject it here; under this marker
-    // FEAT_PLM + marker remain required and the stock values are logged so
-    // the run answers whether the OS driver accepts the FEAT-only handoff.
-    if crate::tx::probe_file("\\tx-ada-feat-only.txt") {
+    // Ada default payload: FEAT_PLM + XVE_PLM + RECONFIG_PLM (six-write
+    // grammar, three unique writes padded with RECONFIG_PLM + marker).
+    // The legacy WPR_CFG/FBPA/WPR/FEAT four-write chain and the former
+    // \tx-ada-feat-only.txt marker are retired; WPRCFG/FBPA/WPR are left at
+    // stock and are logged only.
+    let xve_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0008_8ff4);
+    let reconf_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00d8);
+    info!(
+        "POST-BOOT: Ada gates FEAT_PLM={plm:#x} XVE_PLM(0x88ff4)={xve_plm:#x} RECONFIG_PLM(0x8200d8)={reconf_plm:#x}"
+    );
+    if xve_plm != 0xffff_ffff || reconf_plm != 0xffff_ffff {
         info!(
-            "POST-BOOT: FEAT-ONLY arm present - WPRCFG/WPR stock readback accepted (wprcfg={wprcfg:#x} wpr={wpr:#x}); FEAT_PLM + marker verdict follows"
+            "POST-BOOT: Ada default payload must open FEAT_PLM+XVE_PLM+RECONFIG_PLM (got FEAT={plm:#x} XVE={xve_plm:#x} RECONFIG={reconf_plm:#x}) - regenerate the stick with the current assets (v67-ad102-four-plm.bin)"
         );
-    } else if wprcfg != 0xffff_f0ff || wpr != 0xffff_ffff {
-        return Err(TxError::EIO);
-    }
-    // FBPA is observational: on every AD10x card tested (2705/2805/
-    // 28e1 community data + our 28e0 cold value) the write sticks at
-    // 0xffffff0f - a flip is welcome, being stuck is NOT a failure.
-    if fbpa != 0xffff_ff0f && fbpa != 0xffff_ffff {
+        wpr_desc_rejected_hint(mbox0, meta);
         return Err(TxError::EIO);
     }
     if mbox0 != 0x67b0_0001 {

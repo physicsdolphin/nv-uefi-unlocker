@@ -1350,7 +1350,7 @@ so no transaction was attempted and nothing was written"
     // read-back remains the only verdict. Pins mirror assets/src/manifest.rs
     // (update together with the payload patch tables).
     const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8...
-    const FNV_AD102: u32 = 0xeee8_6a93; // sha256 44c36b2d...
+    const FNV_AD102: u32 = 0x8899_0799; // sha256 4964b490... (FEAT_PLM+XVE_PLM+RECONFIG_PLM default)
     const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates default)
     const FNV_TU10X_SS: u32 = 0xeaaa_cf5a; // sha256 b0ec9029... (historical 2-write ss-only)
     const FNV_TU11X: u32 = 0xe85c_5bef; // sha256 56e5addb... (standard four-gate golden: DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G)

@@ -57,37 +57,46 @@ pub fn build_pinned_ga102() -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
-/// AD102 four-write chain (gpu-unlock-ada generate_v67.py, TOTORONG-derived):
-/// ONE fire performs four chained PLM writes + the mailbox marker.
-/// Gadgets: 0x21b2, 0x33fc, 0x256f, 0x7a02 (+ tail 0x31b5/0x771e).
-/// Note WPR_CFG opens to 0xFFFFF0FF — bits [11:0] region deliberately not
-/// all-ones (cmp170hx caution); FBPA/WPR/FEAT go to 0xFFFFFFFF.
+/// AD102 / RTX 40-series default payload (2026-12-29): the six-write AD10x
+/// grammar carrying FEAT_PLM (0x823804), XVE_PLM (0x88ff4) and RECONFIG_PLM
+/// (0x8200d8), all opened to 0xFFFFFFFF, plus the stock mailbox marker
+/// 0x67B00001. This replaces the legacy WPR_CFG/FBPA/WPR/FEAT four-write
+/// chain (44c36b2d…) so the single default payload serves SS, the 40-series
+/// OVR race (RECONFIG_PLM), and the XVE/ReBAR paths (XVE_PLM) without the
+/// former \tx-ada-feat-only.txt marker. `--gate six` pads the three unique
+/// writes to six frames by repeating the last entry (0x8200d8 is written
+/// idempotently four times). WPRCFG/FBPA/WPR stay at their stock values.
 pub const PATCHED_WORDS_AD102: &[(usize, u32)] = &[
     (0x1100, 0x00000007),
-    (0xF948, 0xFFFFF0FF), // write value #1 (WPR_CFG)
-    (0xF950, 0x000021B2), // gadget
-    (0xF960, 0x001FA7CC), // addr #1 WPR_CFG
-    (0xF968, 0x000033FC), // gadget
-    (0xF974, 0xFFFFFFFF), // value #2 (FBPA)
-    (0xF97C, 0x0000256F), // gadget
-    (0xF980, 0x00007A02), // gadget
-    (0xF984, 0x009A0148), // addr #2 FBPA
-    (0xF98C, 0x000033FC),
-    (0xF998, 0xFFFFFFFF), // value #3 (WPR)
-    (0xF9A0, 0x0000256F),
-    (0xF9A4, 0x00007A02),
-    (0xF9A8, 0x001FA7C4), // addr #3 WPR
-    (0xF9B0, 0x000033FC),
-    (0xF9BC, 0xFFFFFFFF), // value #4 (FEAT)
-    (0xF9C4, 0x0000256F),
-    (0xF9C8, 0x00007A02),
-    (0xF9CC, 0x00823804), // addr #4 FEAT
-    (0xF9D4, 0x000033FC),
-    (0xF9E0, 0x67B00001), // mailbox marker
-    (0xF9E8, 0x0000256F),
-    (0xF9EC, 0x00007A02),
-    (0xF9F8, 0x000031B5),
-    (0xF9FC, 0x0000771E),
+    (0xF93C, 0x00005F50), // entry r3 = canary ptr
+    (0xF944, 0xFFFFFFFF), // write value #1 (FEAT_PLM)
+    (0xF948, 0x00823804), // addr #1 FEAT_PLM
+    (0xF950, 0x0000257E), // entry pc -> write body
+    (0xF954, 0x00005F50), // frame 1 r3
+    (0xF95C, 0xFFFFFFFF), // write value #2 (XVE_PLM)
+    (0xF960, 0x00088FF4), // addr #2 XVE_PLM
+    (0xF968, 0x0000257E), // frame 1 ret -> write body
+    (0xF96C, 0x00005F50), // frame 2 r3
+    (0xF974, 0xFFFFFFFF), // write value #3 (RECONFIG_PLM)
+    (0xF978, 0x008200D8), // addr #3 RECONFIG_PLM
+    (0xF980, 0x0000257E), // frame 2 ret -> write body
+    (0xF984, 0x00005F50), // frame 3 r3
+    (0xF98C, 0xFFFFFFFF), // padded repeat #4 (RECONFIG_PLM)
+    (0xF990, 0x008200D8),
+    (0xF998, 0x0000257E),
+    (0xF99C, 0x00005F50), // frame 4 r3
+    (0xF9A4, 0xFFFFFFFF), // padded repeat #5 (RECONFIG_PLM)
+    (0xF9A8, 0x008200D8),
+    (0xF9B0, 0x0000257E),
+    (0xF9B4, 0x00005F50), // frame 5 r3
+    (0xF9BC, 0xFFFFFFFF), // padded repeat #6 (RECONFIG_PLM)
+    (0xF9C0, 0x008200D8),
+    (0xF9C8, 0x0000257E),
+    (0xF9CC, 0x00005F50), // frame 6 r3
+    (0xF9D8, 0x67B00001), // completion marker
+    (0xF9E0, 0x00007A02), // marker gadget
+    (0xF9EC, 0x000031B5), // publish I[0x1000]
+    (0xF9F0, 0x0000771E), // HS clean exit
 ];
 
 use crate::manifest::ad102_610::V67_AD102_PAYLOAD_SHA256;

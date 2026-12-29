@@ -24,6 +24,7 @@ cargo test                   # 单元 + 金标钉 SHA 自测（无条件跑）
 # 各族 SS 解锁链预设（产物被 tests/goldens.rs 钉死在 pinned SHA 上逐字节验收）
 falcgen synth --family tu11x --gate ss                 # = 56e5addb…（pinned；标准四门金标：$r3 入口 + 写型 D27 终端 DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G；loader 走 fuse-shadow + clean FLR）
 # AD102 BAR1 64G（= cf3566d0… 八卡工件，PROVEN；其余 2^n 档产 manifest 标 UNPROVEN）
+falcgen synth --family ad102 --gate ss                 # = 4964b490…（默认金标：FEAT_PLM + XVE_PLM + RECONFIG_PLM 六写文法；服务 SS/OVR/XVE，旧 feat-only 标记退役）
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
 # CMP 40HX (10de:1f0b) 全解锁（SS+Gen3）默认六写 payload（pinned；别名 40hx/cmp-gen3；需 loader 宿主阶段）
 falcgen synth --family tu102 --gate cmp40hx --out v67-cmp40hx-gen3.bin
@@ -57,7 +58,7 @@ falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
   `--crypt`（`--fuc4` 切 fuc4 变体）。
 - **G1** 栈几何推导（窄解释器 trace）：活帧 0xFF38/40/44/4C、步长 0x18、拷贝基
   0x600、主 SP 0xFFF0 全部 trace 证明。
-- **G2** 金标逐字节复现：TU102 `b0ec9029…` / GA102 `2a0aa1f8…` / AD102 `44c36b2d…`。
+- **G2** 金标逐字节复现：TU102 `b0ec9029…` / GA102 `2a0aa1f8…` / AD102 `4964b490…`（2026-12-29 默认 FEAT+XVE+RECONF 六写金标；历史四写链 `44c36b2d…` 仍由 `synth_ad102` 逐字节复现）。
 - **G3** TU116 第一性原理首例（`--gate ss` 标准金标现钉 `56e5addb…`：`$r3` 入口 +
   写型 0xD27 终端，四门写链 DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0；
   下游 cmp30hx-unlocker 实测路径：本 payload 开四门 → loader 宿主 volatile
@@ -79,9 +80,9 @@ falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
    G0/G1 是前置。
 
 硬边界：没有破出 debug 明文的 die 没有生成器输入（TU=#6 族、GA=#37 族已破；
-AD/GA100 明文在库）。逐 die 写数预算（tu102=2、tu11x=4、ga102=1、ad102=4）是机械
-边界，更大写链走 `--gate pivot`（tu102 2..=328、ga102 2..=59，PIVOT_MAX_WRITES /
-GA102_PIVOT_MAX_WRITES）——见
+AD/GA100 明文在库）。逐 die 写数预算（tu102=2、tu11x=4、ga102=1、ad102 传统 4 写 /
+`--gate ss` 六写文法）是机械边界，更大写链走 `--gate pivot`（tu102 2..=328、
+ga102 2..=59，PIVOT_MAX_WRITES / GA102_PIVOT_MAX_WRITES）——见
 [门清单与砸烂边界总账](../../docs/gate-inventory.md)。
 
 ## 纪律

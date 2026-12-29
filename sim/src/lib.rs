@@ -38,6 +38,8 @@ pub mod regs {
     pub const FEAT_READOUT_0: u32 = 0x0082_3814;
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
+    pub const XVE_PLM: u32 = 0x0008_8ff4;
+    pub const RECONFIG_PLM: u32 = 0x0082_00d8;
     pub const OPT_FEATURE_FUSES_OVR_DIS: u32 = 0x0082_03f0;
 
     // Turing FECS FEATURE block (`0x4096xx`) and its master disable fuse.
@@ -436,12 +438,32 @@ pub fn run_payload_chain(gpu: &mut FakeGpu, writes: &[(u32, u32)]) -> Vec<(u32, 
 mod payload_chain {
     use super::*;
 
-    /// The falcgen preset_ss("ad102") / preset_bar1(64) chain (pinned to
-    /// 44c36b2d… / cf3566d0… on the falcgen side): must open the FEAT PLM
-    /// and hold every construction value on readback; the host SS pair
-    /// then lands only through the opened gate.
+    /// Default falcgen preset_ss("ad102") chain (pinned to 4964b490… on the
+    /// falcgen/assets side): six-write grammar carrying FEAT_PLM, XVE_PLM and
+    /// RECONFIG_PLM; every write must hold on readback and the host SS pair
+    /// still lands only through the opened FEAT gate.
     #[test]
-    fn ad102_bar1_chain_opens_both_plm_gates() {
+    fn ad102_default_chain_opens_feat_xve_reconfig_gates() {
+        let mut gpu = FakeGpu::new_locked_cold(None);
+        let chain: [(u32, u32); 3] = [
+            (regs::FEAT_PLM, 0xffff_ffff),
+            (regs::XVE_PLM, 0xffff_ffff),
+            (regs::RECONFIG_PLM, 0xffff_ffff),
+        ];
+        let rb = run_payload_chain(&mut gpu, &chain);
+        assert_eq!(rb, chain);
+        assert_eq!(gpu.read(regs::FEAT_PLM), 0xffff_ffff);
+        assert_eq!(gpu.read(regs::XVE_PLM), 0xffff_ffff);
+        assert_eq!(gpu.read(regs::RECONFIG_PLM), 0xffff_ffff);
+        write_verified(&mut gpu, regs::FEAT_SS0, 0x8888_8888).expect("SS0 after PLM open");
+        write_verified(&mut gpu, regs::FEAT_SS1, 0x8).expect("SS1 after PLM open");
+    }
+
+    /// Legacy gpu-unlock-ada four-write chain (44c36b2d…, still reproducible
+    /// through `synth_ad102` with literal writes; retained for comparison):
+    /// opens WPR_CFG/FBPA/WPR/FEAT and holds every construction value.
+    #[test]
+    fn legacy_ad102_four_write_chain_opens_wpr_and_feat_gates() {
         let mut gpu = FakeGpu::new_locked_cold(None);
         let bar1: [(u32, u32); 4] = [
             (0x001f_a7cc, 0xffff_f0ff), // WPR_CFG

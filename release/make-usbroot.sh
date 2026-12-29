@@ -719,7 +719,7 @@ if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 # Pins MIRROR assets/src/manifest.rs (ga102_610/ad102_610/tu10x_610/tu11x_610)
 # - update the two lists together with the payload patch tables.
 V67_PAYLOAD_PINS__ga102="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
-V67_PAYLOAD_PINS__ad102="44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
+V67_PAYLOAD_PINS__ad102="4964b4902b139bcf289a951a611a19227a05d8fe7140b7f9125495288fc9a994"
 # TU10x has two pinned goldens; the staged filename stays historical. The
 # selected variant (--tu10x-payload) picks the pin used for readback.
 V67_PAYLOAD_PINS__tu10x_all_gates="91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"
@@ -1077,7 +1077,7 @@ for fam in "${FAMILIES[@]}"; do
                 assets_run gsp-sections "$OUT/gsp_ga10x.bin" "$OUT" $GA_SIG_FAMILIES
                 ga10x_sections_done=1
             fi
-            log "[generate] V67 AD102 four-write payload"
+            log "[generate] V67 AD102 FEAT+XVE+RECONF payload"
             assets_run generate-ad102 "$OUT/v67-ad102-four-plm.bin"
             confirm_staged_payload ad102 v67-ad102-four-plm.bin
             # Naming bridge between two schemes: gsp-sections emits the ELF

@@ -3,6 +3,8 @@
 > 动机：#151（TU117 `1f82`）暴露"逐芯片几何"依赖人工 RE——上游没有 16 系 payload，我们手工做了单字重锚（`assets/src/payload.rs` PATCHED_WORDS_TU11X）。本调研回答：能否造一个**只吃解密 booter 明文、自动产出完整 payload** 的生成器（"fuc5 ROP 编译器"），以及它的边界在哪里。
 >
 > **黄金标准**：生成器在三张已钉的上游表上逐字节复现 SHA-256——GA102 `2a0aa1f8…`（Zagitta/gpu-unlock 谱系）、TU102 `b0ec9029…`（nlzy/turing-unlock）、AD102 `44c36b2d…`（gpu-unlock-ada）。三张全中 = 生成器被证明，此后新 die（TU116 已是第一个受益者）不再等上游。
+>
+> **2026-12-29 更新**：AD102 默认金标已切到 `falcgen synth --family ad102 --gate ss` = FEAT_PLM + XVE_PLM + RECONFIG_PLM 六写文法 `4964b490…`（loader 默认 payload；统一服务 SS/OVR/XVE）。下文的 `44c36b2d…` 为 2026-11-07 的 gpu-unlock-ada 四写历史金标，`synth_ad102` 仍按字面四写逐字节复现。
 
 ## 1. 结论摘要
 

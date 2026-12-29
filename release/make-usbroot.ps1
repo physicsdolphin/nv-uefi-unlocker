@@ -1194,7 +1194,7 @@ $script:V67Tu10xPayloadPins = @{
 }
 $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
-    "v67-ad102-four-plm.bin" = "44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
+    "v67-ad102-four-plm.bin" = "4964b4902b139bcf289a951a611a19227a05d8fe7140b7f9125495288fc9a994"
     "v67-cmp40hx-gen3.bin" = "237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
     "v67-tu11x-four-plm.bin" = "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"
 }
@@ -1227,7 +1227,7 @@ foreach ($fam in $Families) {
                 if ($LASTEXITCODE) { throw "gsp-sections failed" }
                 $ga10xSectionsDone = $true
             }
-            Write-Step "[generate] V67 AD102 four-write payload"
+            Write-Step "[generate] V67 AD102 FEAT+XVE+RECONF payload"
             & $AssetsExe generate-ad102 (Join-Path $Out "v67-ad102-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate-ad102 failed" }
             Confirm-StagedPayload "v67-ad102-four-plm.bin"
