@@ -134,6 +134,8 @@ ssdiag.exe --raw-io --target-offset 0x409654 --value 0x00100080 --select 1f07
    （`tx.ini` `quadro` / `\tx-quadro.txt`，默认 OFF；Turing 写
    `0x409654 = 0x03900888`、验证 `0x409660`、以 `0x213f0` 为总开关守卫，
    并在无 FLR 交棒前重新读回）。本轮 `0x409654`/`0x409660` 未做 FLR 单独测试。
+   （v2.3.0-rc6 起 Quadro override 改为默认 ON，`quadro = false` /
+   `\tx-no-quadro.txt` 显式关闭；本档案记录的是变更前的 opt-in 实证。）
 
 ## 贡献
 

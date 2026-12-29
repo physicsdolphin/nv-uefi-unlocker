@@ -65,7 +65,7 @@
 `no_log`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
 `host_probe`、`gop_no_reorder`、`rebar_gop`、
-`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`, `quadro`
+`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`、`quadro`（默认 ON；显式关闭用 `quadro = false` 或 `\tx-no-quadro.txt`）
 
 （旧布尔键 `no_console` 已由 `console = on|auto|off` 家族取代，但**仍向后兼容接受**：
 `no_console = true`/裸键 → `console = off`，`no_console = false` → `console = on`；
@@ -76,13 +76,18 @@
 转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
 CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 marker 无效果。）
 
-> **`quadro` (opt-in Quadro hardware graphics override — Ampere/Ada + Turing)**:
-> Default OFF; equivalent marker `\tx-quadro.txt` (setting both triggers
-> `INI-REFUSED`). Reuses the already-opened FEAT gate — **no V67 payload changes
-> required**. After `SS0`/`SS1` selector readback succeeds, the host writes the
-> family's override register to `0x03900888` (setting `SETUP_SMOOTHLINE`,
-> `SETUP_POLYMODE`, and `SETUP_TWOSIDED_LIGHT` to `QUADRO` plus enabling `TFQ`
-> and `SM_TTU`):
+> **`quadro` (default-on Quadro hardware graphics override — Ampere/Ada + Turing, rc6 reverse gate)**:
+> **Default ON since v2.3.0-rc6** (the previous opt-in grading is inverted):
+> on 20-series Turing and 30/40-series Ampere/Ada the host applies the Quadro
+> override automatically without any ini key or marker. Opt out with
+> `quadro = false` or the `\tx-no-quadro.txt` marker; the legacy
+> `\tx-quadro.txt` marker remains an explicit-on alias. Setting the `quadro`
+> key together with either marker, or both markers together, triggers
+> `INI-REFUSED` (no silent precedence). Reuses the already-opened FEAT gate —
+> **no V67 payload changes required**. After `SS0`/`SS1` selector readback
+> succeeds, the host writes the family's override register to `0x03900888`
+> (setting `SETUP_SMOOTHLINE`, `SETUP_POLYMODE`, and `SETUP_TWOSIDED_LIGHT` to
+> `QUADRO` plus enabling `TFQ` and `SM_TTU`):
 > - **Ampere/Ada**: `NV_FUSE_FEATURE_OVERRIDE_QUADRO` `0x823808` behind
 >   `FEAT_OVR_PLM` `0x823804`; verifies `0x823808` and masked `FEAT_READOUT_0`
 >   (`0x823814 & 0x33f == 0x300`, preserving high ECC bits), and re-verifies AON
@@ -99,6 +104,14 @@ CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 ma
 > On readback mismatch the host restores the prior override value and follows the
 > standard failure unwind. Skipped with zero writes when the family's master
 > disable fuse (`0x8203f0` Ampere/Ada, `0x213f0` Turing) is non-zero.
+> **16-series (GTX 16 / CMP 30HX)**: the standard TU11x flow skips the Quadro
+> override even with the default-on arm — the four-gate golden payload does not
+> open `FEAT_PLM` (`0x409650`), and `FEAT_OVR_QUADRO` (`0x409654`) is a FEAT
+> block register with no mapped `0x21xxx` fuse-shadow-row equivalent (the
+> shifted `SECURE_FEAT_OVR_QUADRO_WR` at `0x2138c` is a write-security alias,
+> not override data). Turing FEAT also does not survive the clean post-Gen3
+> FLR required by the TU11x acceptance path, so this override is not available
+> on 16-series in the current architecture.
 > Hardware-verified on GA102 RTX 3080 Ti FE (`10de:2208`, Windows 11 26H2,
 > consumer driver `621.47`, same-boot OpenGL 4.6 A/B: `GL_LINE_SMOOTH` `27.95x`,
 > `GL_LIGHT_MODEL_TWO_SIDE` `25.68x`, combined wireframe `30.50x`, no Quadro

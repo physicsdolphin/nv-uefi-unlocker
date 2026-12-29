@@ -195,7 +195,8 @@ pub struct Transaction<'a> {
     /// its accept/refuse verdict brackets the residue to the SEC2/booter
     /// stage vs the FWSEC stage.
     pub fwsec_only: bool,
-    /// Opt-in Ampere/Ada Quadro feature override (`quadro` / `\tx-quadro.txt`).
+    /// Default-on Ampere/Ada + Turing Quadro feature override (rc6 reverse
+    /// gating; `tx.quadro = false` models `quadro = false` / `\tx-no-quadro.txt`).
     pub quadro: bool,
     quadro_applied: bool,
     staging_fallback_used: bool,
@@ -236,7 +237,7 @@ impl<'a> Transaction<'a> {
             agitate_only: false,
             agitate_stage: 0,
             fwsec_only: false,
-            quadro: false,
+            quadro: true,
             quadro_applied: false,
             staging_high: false,
             staging_fallback_used: false,

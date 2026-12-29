@@ -178,6 +178,14 @@ pub fn init() {
             "\\tx-rebar-then-tx.txt and \\tx-rebar-only.txt both present - the combined rebar+tx arm and the rebar-only control arm are mutually exclusive; remove one of the two",
         ));
     }
+    // Quadro override (default ON since rc6, reverse gating): the legacy
+    // explicit-on marker and the opt-out marker are contradictory; both on
+    // one stick is a config error, not a precedence question.
+    if probe("\\tx-quadro.txt") && probe("\\tx-no-quadro.txt") {
+        refusals.push(String::from(
+            "\\tx-quadro.txt and \\tx-no-quadro.txt both present - the Quadro override arm is both enabled and disabled; remove one of the two",
+        ));
+    }
     // Safety: single-threaded boot services; init runs before all readers.
     unsafe {
         *STATE.0.get() = Some(State {
@@ -401,7 +409,6 @@ pub enum FlagArm {
     SmallWpr,
     BigWpr,
     CmpGen3,
-    Quadro,
 }
 
 impl FlagArm {
@@ -421,7 +428,6 @@ impl FlagArm {
             Self::SmallWpr => "\\tx-small-wpr.txt",
             Self::BigWpr => "\\tx-big-wpr.txt",
             Self::CmpGen3 => "\\tx-cmp-gen3.txt",
-            Self::Quadro => "\\tx-quadro.txt",
         }
     }
 
@@ -443,7 +449,6 @@ impl FlagArm {
             Self::SmallWpr => matches!(r.wpr, Some(txini::Wpr::Small)),
             Self::BigWpr => matches!(r.wpr, Some(txini::Wpr::Big)),
             Self::CmpGen3 => r.cmp_gen3,
-            Self::Quadro => r.quadro,
         }
     }
 }
@@ -461,6 +466,22 @@ pub fn flag(arm: FlagArm) -> bool {
 #[cfg(feature = "diag")]
 pub fn cmp_gen3() -> bool {
     flag(FlagArm::CmpGen3)
+}
+
+/// Volatile Quadro hardware-graphics override (Ampere/Ada `0x823808` behind
+/// `FEAT_OVR_PLM`; Turing `0x409654` behind `FEAT_PLM`). Default ON since rc6
+/// (reverse gating: the previous opt-in grading is inverted). `quadro = false`
+/// in tx.ini or the `\tx-no-quadro.txt` marker opts out; the legacy
+/// `\tx-quadro.txt` marker remains an explicit-on alias. An ini key and
+/// either marker together, or both markers together, are refused at init.
+/// The standard TU11x (GTX 16 / CMP 30HX) flow skips the override because it
+/// does not open FEAT_PLM and has no fuse-shadow-row equivalent.
+#[cfg(feature = "tx")]
+pub fn quadro() -> bool {
+    if let Some(v) = ini().and_then(|r| r.quadro) {
+        return v;
+    }
+    !probe("\\tx-no-quadro.txt")
 }
 
 /// Stage B reallocation policy (`rebar_realloc = shift-only|best-effort`,

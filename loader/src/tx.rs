@@ -1155,18 +1155,22 @@ pub fn run_transaction(
     } else if family_is_turing(assets.family) && !crate::ultrafast() {
         info!("TX: FEAT gate stays OPEN at handoff (default since 2026-11-08; the relock arm restores the legacy relock)");
     }
-    let tx_quadro = crate::config::flag(crate::config::FlagArm::Quadro);
-    if tx_quadro {
-        if family_is_turing(assets.family) {
-            info!(
-                "TX: quadro arm present - will write Turing FEAT_OVR_QUADRO (0x409654={:#010x}) behind FEAT_PLM (0x409650) and verify FECS_FEATURE_READOUT (0x409660)",
-                tb::QUADRO_UNLOCK
-            );
+    let tx_quadro = crate::config::quadro();
+    if !tu11x_standard {
+        if tx_quadro {
+            if family_is_turing(assets.family) {
+                info!(
+                    "TX: Quadro override enabled (default ON; opt out with quadro = false or \\tx-no-quadro.txt) - will write Turing FEAT_OVR_QUADRO (0x409654={:#010x}) behind FEAT_PLM (0x409650) and verify FECS_FEATURE_READOUT (0x409660)",
+                    tb::QUADRO_UNLOCK
+                );
+            } else {
+                info!(
+                    "TX: Quadro override enabled (default ON; opt out with quadro = false or \\tx-no-quadro.txt) - will write NV_FUSE_FEATURE_OVERRIDE_QUADRO (0x823808={:#010x}) behind FEAT_PLM and verify FEAT_READOUT_0 (0x823814)",
+                    tb::QUADRO_UNLOCK
+                );
+            }
         } else {
-            info!(
-                "TX: quadro arm present - will write NV_FUSE_FEATURE_OVERRIDE_QUADRO (0x823808={:#010x}) behind FEAT_PLM and verify FEAT_READOUT_0 (0x823814)",
-                tb::QUADRO_UNLOCK
-            );
+            info!("TX: Quadro override disabled (quadro = false or \\tx-no-quadro.txt) - no override write");
         }
     }
 
@@ -1808,7 +1812,9 @@ pub fn run_transaction(
                 // sweep, no relock.
                 info!("TX-TU11X: selector/Quadro/FEAT stages skipped (standard four-gate fuse-shadow flow; FEAT block is not the carrier)");
                 if tx_quadro {
-                    info!("TX-TU11X: Quadro arm ignored - FEAT gate is not opened by the standard TU11X flow");
+                    info!(
+                        "TX-TU11X: default-on Quadro override skipped - FEAT gate is not opened by the standard TU11X flow (no fuse-shadow-row equivalent)"
+                    );
                 }
                 let meta = unsafe {
                     core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
@@ -1874,13 +1880,14 @@ pub fn run_transaction(
                 }
                 info!("SELECTOR RESULT: SS0={:#x} SS1={:#x}", tb::SS0_UNLOCK, tb::SS1_UNLOCK);
 
-                // Opt-in Quadro hardware-graphics override behind the exact
+                // Default-on Quadro hardware-graphics override behind the exact
                 // same open FEAT gate: Ampere/Ada 0x823808 / readout 0x823814,
                 // Turing 0x409654 / readout 0x409660 (same field layout; the
                 // existing Turing SS block already opens 0x409650 and keeps
-                // it open). Pre-checks the family's master disable fuse, writes
-                // and verifies the override latch and masked readout, and
-                // restores the prior value + stock signature on mismatch.
+                // it open). `quadro = false` / \tx-no-quadro.txt opts out.
+                // Pre-checks the family's master disable fuse, writes and
+                // verifies the override latch and masked readout, and restores
+                // the prior value + stock signature on mismatch.
                 if tx_quadro {
                     match apply_quadro_override(gpu, family_is_turing(assets.family)) {
                         Ok(true) => quadro_applied = true,
@@ -2344,11 +2351,12 @@ pub fn run_transaction(
     Ok(())
 }
 
-/// Apply the opt-in Quadro hardware-graphics override behind the family's
-/// already-open FEAT gate. Returns `Ok(true)` when the override was written
-/// and verified, `Ok(false)` when the master disable fuse made it skip with
-/// zero writes. Mismatch/read failure restores the prior override value and
-/// returns `Err` (the caller restores the stock signature and unwinds).
+/// Apply the default-on Quadro hardware-graphics override behind the family's
+/// already-open FEAT gate (`quadro = false` / \tx-no-quadro.txt opts out).
+/// Returns `Ok(true)` when the override was written and verified, `Ok(false)`
+/// when the master disable fuse made it skip with zero writes. Mismatch/read
+/// failure restores the prior override value and returns `Err` (the caller
+/// restores the stock signature and unwinds).
 ///
 /// Ampere/Ada: `FEAT_OVR_QUADRO` 0x823808, `FEAT_READOUT_0` 0x823814,
 /// master disable 0x8203f0. Turing: `FEAT_OVR_QUADRO` 0x409654,

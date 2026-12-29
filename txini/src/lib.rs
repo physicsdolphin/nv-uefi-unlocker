@@ -684,13 +684,17 @@ pub struct Resolved {
     /// (default off; only `10de:1f0b` admitted, refused with zero writes on
     /// any other ID).
     pub cmp_gen3: bool,
-    /// Opt-in volatile Quadro hardware-graphics feature override: Ampere/Ada
+    /// Volatile Quadro hardware-graphics feature override: Ampere/Ada
     /// `NV_FUSE_FEATURE_OVERRIDE_QUADRO` 0x823808 = 0x03900888 behind the
     /// already-open FEAT_OVR_PLM 0x823804; Turing `FEAT_OVR_QUADRO` 0x409654
-    /// = 0x03900888 behind FEAT_PLM 0x409650. Default off; skipped with zero
-    /// writes when the family's master disable fuse is non-zero (`0x8203f0`
-    /// Ampere/Ada, `0x213f0` Turing).
-    pub quadro: bool,
+    /// = 0x03900888 behind FEAT_PLM 0x409650. Default ON since rc6 (reverse
+    /// gating): `None` = key absent (loader applies the default true),
+    /// `Some(false)` opts out, `Some(true)` is explicit on. The standard
+    /// TU11x (GTX 16 / CMP 30HX) flow skips it (FEAT_PLM is not opened and
+    /// there is no fuse-shadow-row equivalent). Skipped with zero writes when
+    /// the family's master disable fuse is non-zero (`0x8203f0` Ampere/Ada,
+    /// `0x213f0` Turing).
+    pub quadro: Option<bool>,
     /// Opt-in Turing TPC unlock selection (`tpc_unlock` /
     /// `\tx-tpc-unlock.txt`): `all-off`, `all-off-def`/`all`, or explicit
     /// `GPCx.TPCy` positions. Stored raw; the loader's shared parser
@@ -868,7 +872,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
-        "quadro" => &["\\tx-quadro.txt"],
+        "quadro" => &["\\tx-quadro.txt", "\\tx-no-quadro.txt"],
         "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
@@ -1571,7 +1575,7 @@ pub fn resolve(
             }
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
             "cmp_gen3" => r.cmp_gen3 = flag_value(e, &mut errs).unwrap_or(false),
-            "quadro" => r.quadro = flag_value(e, &mut errs).unwrap_or(false),
+            "quadro" => r.quadro = flag_value(e, &mut errs),
             "tpc_unlock" => {
                 // Bare key / empty value = safe all-off default; explicit
                 // value is parsed by the loader's shared TPC parser.
@@ -2707,30 +2711,36 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert!(errs.iter().any(|e| e.contains("\\tx-cmp-gen3.txt")));
     }
 
-    // ---- Ampere/Ada opt-in Quadro feature override --------------------
+    // ---- Ampere/Ada + Turing Quadro feature override (default ON) -----
 
     #[test]
-    fn quadro_key_default_off_and_fights_its_marker() {
+    fn quadro_key_defaults_on_and_fights_both_markers() {
+        // Absent = None; the loader folds None to default ON (reverse gate).
         let r = resolve_ok("");
-        assert!(!r.quadro);
+        assert_eq!(r.quadro, None);
 
         let r = resolve_ok("quadro\n");
-        assert!(r.quadro);
+        assert_eq!(r.quadro, Some(true));
 
         let r = resolve_ok("quadro = true\n");
-        assert!(r.quadro);
+        assert_eq!(r.quadro, Some(true));
 
         let r = resolve_ok("quadro = false\n");
-        assert!(!r.quadro);
+        assert_eq!(r.quadro, Some(false));
 
         assert!(!resolve_err("quadro = maybe\n").is_empty());
-        assert_eq!(markers_for("quadro"), &["\\tx-quadro.txt"]);
+        assert_eq!(
+            markers_for("quadro"),
+            &["\\tx-quadro.txt", "\\tx-no-quadro.txt"]
+        );
 
-        let es = entries("quadro\n");
-        let mut w = StdVec::new();
-        let mut set = |p: &str| p == "\\tx-quadro.txt";
-        let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
-        assert!(errs.iter().any(|e| e.contains("\\tx-quadro.txt")));
+        for marker in ["\\tx-quadro.txt", "\\tx-no-quadro.txt"] {
+            let es = entries("quadro\n");
+            let mut w = StdVec::new();
+            let mut set = |p: &str| p == marker;
+            let errs = resolve(&es, &mut set, &mut w).expect_err("conflict");
+            assert!(errs.iter().any(|e| e.contains(marker)), "errs={errs:?}");
+        }
     }
 
     // ---- TPC unlock / lock-back keys ----------------------------------

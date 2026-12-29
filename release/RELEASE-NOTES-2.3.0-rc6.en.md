@@ -1,6 +1,6 @@
 # v2.3.0-rc6 (2026-12-29) — pre-release: standard TU11x unlock flow for GTX 16 / CMP 30HX, ssdiag 0.9.13 fixes the 16-series verdict
 
-**This is an incremental pre-release on top of v2.3.0-rc5 (GitHub marks it Pre-release)**; **the latest stable release remains v2.2.1**. It formally brings the 16 series (GTX 16 / CMP 30HX, TU116/TU117) into the mainline standard flow: four-gate 64 KB golden payload + volatile fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR, with all four PLM gates kept OPEN; it also folds in main work since 2026-12-25 (Quadro override, slow-GOP auto mute, ReBAR fixes) and ssdiag 0.9.13. Release preparation performed zero GPU writes and zero real-hardware transactions.
+**This is an incremental pre-release on top of v2.3.0-rc5 (GitHub marks it Pre-release)**; **the latest stable release remains v2.2.1**. It formally brings the 16 series (GTX 16 / CMP 30HX, TU116/TU117) into the mainline standard flow: four-gate 64 KB golden payload + volatile fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR, with all four PLM gates kept OPEN; it also folds in main work since 2026-12-25 (slow-GOP auto mute, ReBAR fixes, ssdiag 0.9.13) and **turns the 20/30/40-series Quadro override ON by default (reverse gate)**. Release preparation performed zero GPU writes and zero real-hardware transactions.
 
 ## 1. What changed
 
@@ -17,15 +17,20 @@
   - The output explicitly notes that `OPT_SM_SPEED_SELECT_*` shadows do not mirror into SS0/SS1; readback proves the shadow state/write only and the **effective SM rate still needs a benchmark**.
   - The Turing shifted fuse dump now also prints `OPT_PCIE_BOOT_GEN23_DISABLE 0x02157c` / `OPT_PCIE_BOOT_GEN3_DISABLE 0x021580`.
   - `tools/diag-unlock.py` mirrors the same TU11x verdict, output and CANARY text.
+- **Quadro override default ON (rc6 reverse gate, 20/30/40 series)**:
+  - 20-series Turing (non-TU11x) and 30/40-series Ampere/Ada now apply the hardware Quadro override automatically without `quadro = true` or `\tx-quadro.txt`. Turing writes `FEAT_OVR_QUADRO 0x409654 = 0x03900888` and verifies `FECS_FEATURE_READOUT 0x409660` (masked `0x33f == 0x300`); Ampere/Ada writes `NV_FUSE_FEATURE_OVERRIDE_QUADRO 0x823808 = 0x03900888` and verifies `FEAT_READOUT_0 0x823814` (same mask), then re-verifies AON survival after FLR; Turing keeps the default no-FLR handoff and re-reads the override immediately before handoff.
+  - Explicit opt-out: `quadro = false` in `tx.ini`, or the `\tx-no-quadro.txt` marker at the stick root. The legacy `\tx-quadro.txt` marker remains an explicit-on alias (same as the default). The `quadro` key together with either marker, or both markers together, triggers `INI-REFUSED` (boot refused, zero GPU writes).
+  - A non-zero family master-disable fuse still skips with zero writes (Ampere/Ada `0x8203f0`; Turing shifted bank `0x213f0`, since `0x8203f0` is PLM-blocked on TU10x).
+  - **16 series (GTX 16 / CMP 30HX) does NOT apply the Quadro override**: the standard TU11x flow still skips it and logs why. The four-gate golden does not open `FEAT_PLM 0x409650`; `FEAT_OVR_QUADRO 0x409654` is a FEAT-block register, not a `0x21xxx` fuse-shadow row, and there is no mapped fuse-row equivalent (`0x2138c` in the shifted bank is the `SECURE_FEAT_OVR_QUADRO_WR` write-security alias, not override data); Turing FEAT also does not survive the clean post-Gen3 FLR required by the TU11x path. `quadro = false` / `\tx-no-quadro.txt` has no additional effect on 16 series.
 - **Other mainline changes since rc5**:
-  - Opt-in Quadro override arms: Turing `0x409654`, Ampere/Ada `0x823808` (off by default); ssdiag default dump covers the full Ampere/Ada FEAT tail and decodes raw override request bits.
+  - Quadro override (**default ON since rc6**, see above): Turing `0x409654`, Ampere/Ada `0x823808`; ssdiag default dump covers the full Ampere/Ada FEAT tail and decodes raw override request bits.
   - `console = on|auto|off`: slow-GOP auto mute (median/timeout detection, mutes only the screen mirror, file log continues) for slow-iGPU GOP hang reports.
   - ReBAR: `cya_cfg` activation route (CFG selector derived from advertise), prefer DXE GCD free-MMIO ceiling with `_CRS` fallback; `DLLLA` bit 13 and 32-bit LnkCap fixes.
   - ssdiag 0.9.1–0.9.13 folded in: OVR race multi-GPC/all-RECONF selection and `--all-cards` batch, Hopper GH100 read-only scan, Blackwell GB20x die table/dense slots/TPC matrix fixes, Windows Legacy trigger and `diag-unlock.py` driver-unloaded fixes; docs/evidence archives (e.g. issue #370).
 
 ## 2. Verification and build artifacts
 
-- **Host tests**: `cargo xt --offline` → **640 passed / 0 failed / 1 ignored**.
+- **Host tests**: `cargo xt --offline` → **641 passed / 0 failed / 1 ignored** (including the Quadro default-on / opt-out regressions).
 - **EFI builds**: `cargo efi --locked` and `cargo efi-tx --locked` both succeed with zero warnings; `check_efi.py` returns 2 (read-only, `VERDICT: read-only build`) and 0 (TX, `VERDICT: TX build (gated artifact)`); QEMU/OVMF no-GPU negative control **PASS** (read-only banner / enumerate / no-GPU negative / final line).
 - **ssdiag regression**: `cargo test --manifest-path tools/ssdiag/Cargo.toml --locked` → **162 passed / 0 failed**; `cargo build --release --manifest-path tools/ssdiag/Cargo.toml --locked` succeeds.
 - **Python regression**: `python -m unittest discover -s tools/tests -t tools/tests -p "test_*.py"` → **191 passed** (including new TU11x verdict regression tests).
@@ -34,21 +39,22 @@
 
 | Asset | Description | SHA-256 |
 |---|---|---|
-| `BOOTX64.EFI.2.3.0-rc6` | TX gated transaction build (1,700,352 B) | `eb0c41d12dec2595a253d0ff69042dea287f1a7f4b03f145eaefd65f5e861054` |
-| `BOOTX64.EFI.readonly.2.3.0-rc6` | Read-only negative-control build (647,680 B) | `cfc066aac926546dad62c94b71889963d735b4a2dc86c432e146641f22e29238` |
-| `nv-uefi-unlocker-v2.3.0-rc6.zip` | Bundle (8 members; `EFI/BOOT/BOOTX64.EFI` is the TX build above; 1,689,365 B) | `9382d05b1bd15e66ac3c27291a9cd3dffb2f95ff20328633681256bbb7e1961a` |
+| `BOOTX64.EFI.2.3.0-rc6` | TX gated transaction build (1,702,400 B; Quadro default ON) | `b9637ef19b936973194ea1954fec11bc3081b18d22d1c56f805ab7e7e1e2f98e` |
+| `BOOTX64.EFI.readonly.2.3.0-rc6` | Read-only negative-control build (647,680 B) | `dd054c1d00f0f1702b723c851ef5331b067f703dc00134fb2f01b52400126551` |
+| `nv-uefi-unlocker-v2.3.0-rc6.zip` | Bundle (8 members; `EFI/BOOT/BOOTX64.EFI` is the TX build above; 1,691,307 B) | `74222347cd92143918d725618789bc1cdd71950b0cf0be016837c6ba50789841` |
 | `ssdiag-x86_64-windows-0.9.13.exe` | In-OS diagnostic (933,376 B; TU11x verdict fix) | `12ba7dac7bbe6ba4884cdcb309c8c839687c47ee6b59ab131cb57f1f86b4ddea` |
-| `SHA256SUMS.2.3.0-rc6` | Checksums for the four assets above (382 B) | `661f01b68b9290f127e8600c6879a96cd607110ca557de951ef5613f1cda5c5e` |
+| `SHA256SUMS.2.3.0-rc6` | Checksums for the four assets above (382 B) | `d419a3ca9149f10056ce03a8d1e27c2b875fd5babf0352a7a61cc70ea52c95c2` |
 
 The zip's eight members are `LICENSE`, `README.md`, `SHA256SUMS.txt`, `assets-x86_64-linux`, `assets-x86_64-windows.exe`, `make-usbroot.ps1`, `make-usbroot.sh`, `EFI/BOOT/BOOTX64.EFI`; the inner `SHA256SUMS.txt` covers the other seven members and `sha256sum -c SHA256SUMS.txt` passes after extraction.
 
 ## 3. Usage and boundaries
 
 - **16-series users**: use the rc6 zip's `make-usbroot.ps1` / `make-usbroot.sh`; default `-Family all` now includes `tu11x` (or use `-Family 16`). Payloads are generated locally by `assets` or extracted from the pinned driver assets; `v67-tu11x-four-plm.bin` must match SHA-256 `56e5addb…`. Secure Boot requires re-signing the EFI. `tpc_unlock = all-off` is optional and card-dependent per the TPC matrix; `rebar = auto` / `rebar_then_tx` are supported and the verified ReBAR pair is re-applied after FLR.
+- **20/30/40-series Quadro default behavior**: the Quadro override (`0x409654` / `0x823808`) is applied automatically; no `quadro` key or `\tx-quadro.txt` is needed. To opt out, write `quadro = false` in `tx.ini` or place `\tx-no-quadro.txt`. The 16-series standard flow does not include Quadro (see above).
 - **In-OS verification**: use `ssdiag-x86_64-windows-0.9.13.exe`; a TU11x card should show `[PASS] TU11x fuse-shadow:`, `[PASS] TU11x Gen3 policy:` and the TPC matrix, with `VERDICT [turing]: UNLOCKED (TU11x fuse-shadow state live; ...)`. If TPC unlock was not armed but the fuse-shadow state is valid, the overall verdict still holds; `VERDICT` no longer requires FEAT SS0/SS1 or all 8 gates open.
 - **Known limitations**:
   - On the issue #382 host, default `bootmgfw.efi` chain-load hung black after `CHAIN-BOUNDARY: StartImage enter`; `exit_fw = true` handed back to firmware and booted Windows normally. `exit_fw` requires Windows Boot Manager before the loader in persistent `BootOrder`; `BootNext` auto-rearm is host-specific. The chain-load hang is tracked separately.
   - The actual SM-rate effect of the `OPT_SM_SPEED_SELECT_*` shadow edits has not been quantified by a benchmark in this repo; ssdiag verifies shadow/policy state only, not clock/throughput deltas.
   - All state (PLM gate changes, fuse-shadow overrides, TPC/Gen3 policy) is volatile and replayed by the loader every boot; a full power cycle restores stock. After STOP/fault/unverified FLR never retry in the same session; fully power off and boot Windows normally.
-  - Rollback: restore the previous `BOOTX64.EFI` (e.g. rc5) and remove/restore `tpc_unlock`/`rebar` entries in `tx.ini`; no ESP/VBIOS/NVRAM persistent configuration is changed.
+  - Rollback: restore the previous `BOOTX64.EFI` (e.g. rc5) and remove/restore `tpc_unlock`/`rebar` entries in `tx.ini`; to keep the earlier rc6 default, write `quadro = false` in `tx.ini` (or use `\tx-no-quadro.txt`); no ESP/VBIOS/NVRAM persistent configuration is changed.
 - This is a pre-release for validation and log collection, not recommended as the sole stable dependency.

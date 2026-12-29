@@ -885,17 +885,33 @@ fn t44_fwsec_only_handoff_residue_bracket() {
 }
 
 #[test]
-fn t49_quadro_default_off_never_touches_823808() {
+fn t49_quadro_default_on_writes_823808_and_survives_flr() {
     let mut gpu = FakeGpu::new_locked_cold(None);
     let mut tx = Transaction::new(&mut gpu, Faults::default());
-    let report = tx.run().expect("default unlock without quadro");
+    let report = tx.run().expect("default unlock with default-on quadro");
+    assert!(report.selectors_written && report.quadro_written && report.flr_done && report.unwind_clean);
+    drop(tx);
+    assert_eq!(gpu.read(regs::FEAT_QUADRO), regs::QUADRO_UNLOCK);
+    assert_eq!(gpu.read(regs::FEAT_READOUT_0), regs::QUADRO_READOUT_UNLOCK);
+    assert!(
+        gpu.writes.iter().any(|(off, _)| *off == regs::FEAT_QUADRO),
+        "default-on path must write FEAT_QUADRO (0x823808)"
+    );
+}
+
+#[test]
+fn t49b_quadro_opt_out_never_touches_823808() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = false;
+    let report = tx.run().expect("opt-out unlock without quadro");
     assert!(report.selectors_written && !report.quadro_written && report.unwind_clean);
     drop(tx);
     assert_eq!(gpu.read(regs::FEAT_QUADRO), regs::QUADRO_STOCK_OVR);
     assert_eq!(gpu.read(regs::FEAT_READOUT_0), regs::QUADRO_STOCK_READOUT_0);
     assert!(
         gpu.writes.iter().all(|(off, _)| *off != regs::FEAT_QUADRO),
-        "default path must never write FEAT_QUADRO (0x823808)"
+        "opt-out path must never write FEAT_QUADRO (0x823808)"
     );
 }
 
@@ -986,14 +1002,13 @@ fn t55_quadro_flr_aon_loss_caught_in_post_flr() {
 }
 
 #[test]
-fn t56_quadro_turing_opt_in_writes_409654_verifies_409660_and_skips_flr() {
+fn t56_quadro_turing_default_on_writes_409654_verifies_409660_and_skips_flr() {
     let mut gpu = FakeGpu::new_turing_locked_cold(None);
     // On a real Turing card 0x8203f0 (Ampere/Ada FFDO) is PLM-blocked; the
     // live master disable is 0x213f0. The wrong-bank value must not gate us.
     gpu.force_write(regs::OPT_FEATURE_FUSES_OVR_DIS, 0xbadf_5040);
     let mut tx = Transaction::new(&mut gpu, Faults::default());
-    tx.quadro = true;
-    let report = tx.run().expect("Turing quadro opt-in happy path");
+    let report = tx.run().expect("Turing default-on quadro happy path");
     assert!(report.selectors_written && report.quadro_written && report.unwind_clean);
     assert!(!report.flr_done, "Turing default handoff must skip FLR");
     assert!(
@@ -1015,17 +1030,18 @@ fn t56_quadro_turing_opt_in_writes_409654_verifies_409660_and_skips_flr() {
 }
 
 #[test]
-fn t57_quadro_turing_default_off_never_touches_409654() {
+fn t57_quadro_turing_opt_out_never_touches_409654() {
     let mut gpu = FakeGpu::new_turing_locked_cold(None);
     let mut tx = Transaction::new(&mut gpu, Faults::default());
-    let report = tx.run().expect("Turing default unlock without quadro");
+    tx.quadro = false;
+    let report = tx.run().expect("Turing opt-out unlock without quadro");
     assert!(report.selectors_written && !report.quadro_written && report.unwind_clean);
     drop(tx);
     assert_eq!(gpu.read(regs::TU10X_FEAT_QUADRO), regs::TU10X_QUADRO_STOCK_OVR);
     assert_eq!(gpu.read(regs::TU10X_FEAT_READOUT_0), regs::TU10X_QUADRO_STOCK_READOUT_0);
     assert!(
         gpu.writes.iter().all(|(off, _)| *off != regs::TU10X_FEAT_QUADRO),
-        "default path must never write FEAT_OVR_QUADRO (0x409654)"
+        "opt-out path must never write FEAT_OVR_QUADRO (0x409654)"
     );
 }
 
