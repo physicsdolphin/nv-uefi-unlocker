@@ -669,9 +669,31 @@ pub enum SbrOutcome {
 }
 
 pub fn sbr_gpu_in_transaction(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> SbrOutcome {
-    info!(
-        "GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)"
-    );
+    sbr_gpu_impl(gpu, baseline, false)
+}
+
+/// 40-series post-unlock SBR: same disciplined reset/restore as the
+/// pre-TX ReBAR arm, but the FEAT/XVE/RECONFIG unlock is already written
+/// and survives on the AON/PLM island. The caller MUST read the unlock
+/// state back after this returns before writing the XVE pair.
+pub fn sbr_gpu_after_unlock(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> SbrOutcome {
+    sbr_gpu_impl(gpu, baseline, true)
+}
+
+fn sbr_gpu_impl(
+    gpu: &crate::tx::TxGpu,
+    baseline: &[u32],
+    post_unlock: bool,
+) -> SbrOutcome {
+    if post_unlock {
+        info!(
+            "GPU-SBR: post-unlock 40-series ReBAR precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, unlock already written; unlock-survival readback follows)"
+        );
+    } else {
+        info!(
+            "GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)"
+        );
+    }
     // GetBarAttributes cross-check, taken while the device is alive: the
     // bookkeeping is host-side POST state, the claim baseline is the live
     // config. Element-wise agreement validates the bookkeeping as a BAR

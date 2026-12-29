@@ -491,6 +491,39 @@ mod payload_chain {
         run_payload_chain(&mut gpu, &ss);
         write_verified(&mut gpu, regs::FEAT_SS0, 0x8888_8888).expect("SS0 after PLM open");
     }
+
+    /// 40-series post-unlock SBR model (AON/PLM island survives; the
+    /// reset-domain scratch + XVE page pair state clear). The loader's
+    /// POST-REBAR readback is the field gate; this pins the modeled
+    /// invariant on which the deferred ReBAR ordering relies.
+    #[test]
+    fn ada_post_unlock_sbr_keeps_unlock_and_gates_while_clearing_pair_state() {
+        let mut gpu = FakeGpu::new_locked_cold(None);
+        let chain: [(u32, u32); 3] = [
+            (regs::FEAT_PLM, 0xffff_ffff),
+            (regs::XVE_PLM, 0xffff_ffff),
+            (regs::RECONFIG_PLM, 0xffff_ffff),
+        ];
+        run_payload_chain(&mut gpu, &chain);
+        write_verified(&mut gpu, regs::FEAT_SS0, 0x8888_8888).unwrap();
+        write_verified(&mut gpu, regs::FEAT_SS1, 0x8).unwrap();
+        gpu.force_write(0x0008_8610, 0x0000_1d01); // advertise field 10
+        gpu.force_write(0x0008_8bc0, 0x0000_0f01); // select stock 32G
+        gpu.force_write(0x0000_1480, 0x0164_c0de); // scratch canary
+        gpu.force_write(0x0000_1484, 0x0165_cafe);
+        // SBR resets the XVE page data + PBUS scratch (measured reset-domain
+        // behavior), while the AON FEAT block and PLM latches persist.
+        gpu.force_write(0x0008_8610, 0);
+        gpu.force_write(0x0008_8bc0, 0);
+        gpu.force_write(0x0000_1480, 0);
+        gpu.force_write(0x0000_1484, 0);
+        assert_eq!(gpu.read(regs::FEAT_PLM), 0xffff_ffff);
+        assert_eq!(gpu.read(regs::FEAT_SS0), 0x8888_8888);
+        assert_eq!(gpu.read(regs::FEAT_SS1), 0x8);
+        assert_eq!(gpu.read(regs::XVE_PLM), 0xffff_ffff);
+        assert_eq!(gpu.read(regs::RECONFIG_PLM), 0xffff_ffff);
+        write_verified(&mut gpu, 0x0008_8610, 0x0000_1d01).expect("pair after post-unlock SBR");
+    }
 }
 
 #[cfg(test)]

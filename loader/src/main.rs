@@ -615,6 +615,17 @@ fn resolve_rebar_auto(gpu: &tx::TxGpu, g: &pci::FoundGpu) -> Option<(u32, u32)> 
          advertise field {adv} (aperture {aperture_mib} MiB, advertised top {top_mib} MiB; \
          demand = max(select, advertise-top))"
     );
+    let stage_b_armed =
+        config::rebar_realloc().is_some() || config::rebar_place_at_for(g).is_some();
+    if select >= 16 && !stage_b_armed {
+        info!(
+            "REBAR-AUTO: NOTE - {aperture_mib} MiB demand with no Stage B placement armed; set \
+             rebar_realloc = best-effort (or rebar_place_at = <base>/<len>) so Stage B can move \
+             BAR1 into a size-aligned hole / expand the parent prefetch window inside the claim \
+             window. Without it the plain Stage A pair requires the current BAR1 base/window to \
+             already host the aperture"
+        );
+    }
     Some((select as u32, adv as u32))
 }
 
@@ -1020,13 +1031,63 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // runs a clean FLR which resets the XVE ReBAR advertisement/selection,
     // unlike the tu10x no-FLR chain.
     let mut rebar_verified_pair: Option<(u32, u32, txini::RebarRoute)> = None;
-    if let Some((rebar_idx, rebar_adv)) = rebar_pair {
-        let rebar_route = config::rebar_route();
-        let route_label = match rebar_route {
-            txini::RebarRoute::Ecam => "ECAM-direct (xve_pair)",
-            txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
-            txini::RebarRoute::XvePair => "XVE-MMIO pair",
-        };
+    let rebar_route = config::rebar_route();
+    let route_label = match rebar_route {
+        txini::RebarRoute::Ecam => "ECAM-direct (xve_pair)",
+        txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
+        txini::RebarRoute::XvePair => "XVE-MMIO pair",
+    };
+    // 40-series (AD10x) reverse ordering and route guard: the default Ada
+    // payload opens FEAT_PLM + XVE_PLM + RECONFIG_PLM inside the V67
+    // transaction, so the XVE pair cannot be written before the unlock
+    // (host writes are PLM-gated until XVE_PLM opens); host CYA/CFG writes
+    // are ignored on Ada and the default payload leaves CYA/CFG stock.
+    // Defer the active arm into the transaction's post-FLR tail instead of
+    // running the 16-30-series pre-TX ReBAR arm here.
+    let rebar_ada40 = asset_family(g.device_id) == Some("ad102");
+    let mut ada_post_unlock_rebar: Option<(u32, u32, txini::RebarRoute)> = None;
+    let mut rebar_pre_arm_skipped = false;
+    if let Some((select, advertise)) = rebar_pair.filter(|&(s, a)| s != 0 || a != 0) {
+        if rebar_ada40 {
+            if !rebar_route.supported_by_ada_default_payload() {
+                info!(
+                    "REBAR: REFUSED before write - rebar_route = cya_cfg is unsupported on \
+                     40-series (AD10x) with the default FEAT_PLM+XVE_PLM+RECONFIG_PLM payload: \
+                     host CYA/CFG writes are ignored on Ada and the payload leaves CYA/CFG \
+                     stock; use rebar_route = xve_pair (the default). Zero ReBAR writes"
+                );
+                if !rebar_then_tx {
+                    tx::handoff_out(&pci);
+                    return CardOutcome::Attempted;
+                }
+                info!(
+                    "REBAR: zero ReBAR writes; continuing the combined run with the 40-series \
+                     unlock transaction only (set rebar_route = xve_pair to enable ReBAR)"
+                );
+                rebar_pre_arm_skipped = true;
+            } else if !rebar_then_tx {
+                info!(
+                    "REBAR: REFUSED before write - 40-series rebar-only (rebar_then_tx = false) \
+                     cannot write the XVE pair: XVE_PLM is opened only by the default unlock \
+                     payload, so the unlock-first combined flow is required; enable \
+                     rebar_then_tx (default for active pair/auto arms). Zero ReBAR writes"
+                );
+                tx::handoff_out(&pci);
+                return CardOutcome::Attempted;
+            } else {
+                info!(
+                    "REBAR-DEFERRED: 40-series unlock-first ordering (XVE_PLM is PLM-locked \
+                     until the default payload runs): deferring ReBAR to the transaction tail - \
+                     unlock payload + FLR first, then claim-held SBR, unlock-survival readback, \
+                     Stage B placement + XVE pair, native-GOP reconnect, unlock recheck, handoff \
+                     (select={select}, advertise={advertise}, route {route_label})"
+                );
+                ada_post_unlock_rebar = Some((select, advertise, rebar_route));
+                rebar_pre_arm_skipped = true;
+            }
+        }
+    }
+    if let Some((rebar_idx, rebar_adv)) = rebar_pair.filter(|_| !rebar_pre_arm_skipped) {
         info!(
             "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
             rebar_idx, rebar_adv, route_label
@@ -1593,7 +1654,15 @@ so no transaction was attempted and nothing was written"
     // through the bridges). Skip-class errors never reach the enable point, so
     // the slot is None there and the arms below do nothing.
     let mut bridge_master = None;
-    match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master, rebar_gop_seen, rebar_initial_attrs, rebar_verified_pair) {
+    let post_unlock_rebar = ada_post_unlock_rebar.map(|(select, advertise, route)| {
+        tx::PostUnlockRebar {
+            g,
+            select,
+            advertise,
+            route,
+        }
+    });
+    match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master, rebar_gop_seen, rebar_initial_attrs, rebar_verified_pair, post_unlock_rebar) {
         Ok(()) => {
             info!("SELECTOR RESULT: transaction complete");
             tx::handoff_out(&pci);

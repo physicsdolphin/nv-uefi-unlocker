@@ -360,6 +360,36 @@ Stage B 拒绝后 pair 放弃、默认继续落入解锁事务（显式 `rebar_t
 或 `\tx-rebar-only.txt` 走 rebar-only 控制臂，直接交棒）；Stage A 预检始终只读
 日志（无 enforce 语义）。D#324 边界不变：低基址/无窗口/无 ceiling 仍拒绝。
 
+### 40 系（AD10x）反序：解锁 → SBR → Stage B/pair → GOP 重连（2026-12-29）
+
+40 系 XVE 页由 `XVE_PLM` 锁住，默认六写载荷（FEAT_PLM+XVE_PLM+RECONFIG_PLM）
+只在 V67 事务内打开它；因此 40 系不能在事务前写 XVE pair。Windows 需要 UEFI
+一次完成 ReBAR（`pci.sys` 不热重排）时，loader 对 40 系活动 ReBAR 臂自动反序：
+
+```
+TX exclusive claim（GOP 已断）→ payload → selectors/Quadro → FLR
+  → SBR（同一 claim 内）→ 读回解锁存活（FEAT/SS/Quadro/XVE_PLM/RECONFIG_PLM）
+  → Stage B 放置（搬 BAR1/扩父桥窗/迁 sibling；内部先放置后 pair）
+  → XVE pair（0x88610/0x88bc0）写读回 → 解锁复查
+  → native-GOP 重连 → POST-GOP 解锁/门读回 → 清 BME → 交棒
+```
+
+- **SBR 不丢解锁**：AON 岛（FEAT/SS/Quadro）与 PLM 门在 FLR/SBR 类复位下保持；
+  SBR 清的是 reset-domain（PBUS scratch/canary、XVE 页 pair 数据），故 pair 在
+  SBR 后写、canary 在 ReBAR 之后重新武装。GA102 运行时 FLR/SBR+驱动重初始化与
+  Ada 多卡 FLR 生存实测支持该模型；**Ada 解锁后 SBR 的直接现场读回尚待归档**，
+  loader 以 SBR 后读回为硬门控：不符则 `POST-REBAR: CRITICAL` 跳过 Stage B/pair
+  零写并返回错误走规范失败 unwind。
+- **路由**：40 系只支持 `xve_pair`；`cya_cfg` 在 claim/SBR 前零写拒绝（默认载荷
+  不写 CYA/CFG，Ada 主机 CYA/CFG 写无效）。40 系 rebar-only（`rebar_then_tx =
+  false`）同样零写拒绝（解锁前无法过 `XVE_PLM`）。
+- **4090 48G 64 GiB BAR1**：`rebar = auto` 从 `FB_SIZE_MIB=46068 MiB` 得到
+  `select=16, advertise=10`（64 GiB/64 GiB），Stage B demand=64 GiB。必须配
+  `rebar_realloc = best-effort`（或实测 `rebar_place_at = <base>/64GB`）才能
+  搬 BAR1/扩父窗；父窗/主机池放不下 64 GiB 时 Stage B 零写拒绝（如 issue #370
+  B760-I 的 32 GiB 窗），BAR1 保持 32 GiB。Linux 路线则在 UEFI 只开 `XVE_PLM`
+  解锁交棒（`rebar = 0/0` 或省略），系统内 unbind 后写 pair 并重排大 BAR 资源。
+
 ### 与明交棒/S4 的关系（bench 验证路线）
 
 现状配方靠 **Windows 重仲裁**把 BAR 搬到高位（Z170-A：EFI 窗口 288M →

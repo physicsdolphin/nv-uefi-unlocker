@@ -37,6 +37,7 @@ pub const CONSOLE_QUIET_MARKERS: &[&str] = &[
     "REBAR-AUTO", "REBAR: REFUSED", "REBAR: FORCE", "REBAR: Stage B",
     "REBAR: pair failed", "REBAR: BEGIN", "REBAR: FINAL", "REBAR: claimed",
     "REBAR: SBR complete", "REBAR: warm-entry gate",
+    "REBAR-DEFERRED", "POST-REBAR",
     "REBAR-ECAM: BEGIN", "REBAR-ECAM: FINAL", "REBAR-ECAM: REFUSED",
     "REBAR-ECAM: FORCE", "REBAR-ECAM: CRITICAL",
     "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
@@ -189,6 +190,12 @@ mod tests {
         ));
         assert!(console_visible(
             "[  3400ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline"
+        ));
+        assert!(console_visible(
+            "[  3100ms] INFO : loader: REBAR-DEFERRED: 40-series unlock-first ordering (XVE_PLM is PLM-locked until the default payload runs)"
+        ));
+        assert!(console_visible(
+            "[  6800ms] INFO : loader::tx: POST-REBAR: unlock survival after SBR: FEAT_PLM=0xffffffff SS0=0x88888888"
         ));
         assert!(console_visible(
             "[  5000ms] INFO : loader::acpi_patch: ACPI-AUTO: tier armed (tx.ini acpi_patch = D3 / mode d3: D3-only)"

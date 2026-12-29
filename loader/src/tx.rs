@@ -42,6 +42,12 @@ pub mod regs {
     pub const FEAT_SS1: u32 = 0x0082_3820;
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
     pub const FEAT_READOUT_1: u32 = 0x0082_3818;
+    /// Ada default payload gates: XVE PLM (ReBAR/XVE page write access) and
+    /// RECONFIG PLM (OVR race). Both stay open across the post-unlock SBR.
+    #[cfg(feature = "tx")]
+    pub const XVE_PLM: u32 = 0x0008_8ff4;
+    #[cfg(feature = "tx")]
+    pub const RECONFIG_PLM: u32 = 0x0082_00d8;
     /// Master disable fuse for the `0x8238xx` AON feature-override island.
     #[cfg(feature = "tx")]
     pub const OPT_FEATURE_FUSES_OVR_DIS: u32 = 0x0082_03f0;
@@ -1073,6 +1079,279 @@ pub fn validate_asset_sizes(assets: &TxAssets) -> Result<(), TxError> {
     Ok(())
 }
 
+/// Deferred ReBAR arm for 40-series (AD10x): the default Ada payload opens
+/// XVE_PLM only inside the V67 transaction, so the XVE pair cannot be written
+/// before unlock. `tx_one_card` passes the resolved pair here; the
+/// transaction runs this stage after its post-unlock FLR while the claim
+/// (GOP disconnected) is still held, then the normal tail rebuilds the
+/// console and probes post-GOP state before handoff.
+#[cfg(feature = "tx")]
+#[derive(Clone, Copy)]
+pub struct PostUnlockRebar<'a> {
+    pub g: &'a crate::pci::FoundGpu,
+    pub select: u32,
+    pub advertise: u32,
+    pub route: txini::RebarRoute,
+}
+
+/// 40-series post-unlock ReBAR stage: SBR (XVE page reset-gate) -> unlock
+/// survival readback (AON FEAT/SS/Quadro + XVE_PLM/RECONFIG_PLM gates) ->
+/// Stage B placement -> XVE pair -> unlock recheck. Runs inside the TX
+/// claim after FLR, before canary_arm and native-GOP reconnect. Any SBR
+/// failure halts; an unlock-loss readback skips all ReBAR writes and returns
+/// false so the canonical failure unwind runs (zero ReBAR writes). Stage B
+/// refusal/rollback is the same saved-config transaction used by the pre-TX
+/// arm.
+#[cfg(feature = "tx")]
+fn run_ada_post_unlock_rebar(
+    gpu: &TxGpu,
+    post: PostUnlockRebar<'_>,
+    claim: &crate::tx_detach::Claim,
+    quadro_applied: bool,
+    payload_mode: bool,
+    tx_relock: bool,
+) -> bool {
+    if !payload_mode {
+        info!(
+            "POST-REBAR: skipped - chain-replay mode has no default unlock payload to open \
+             XVE_PLM/RECONFIG_PLM on 40-series; zero ReBAR writes"
+        );
+        return true;
+    }
+    if tx_relock {
+        info!(
+            "POST-REBAR: skipped - \\tx-relock.txt closed FEAT_PLM; ReBAR pair skipped so the \
+             relock shape stays unpolluted; zero ReBAR writes"
+        );
+        return true;
+    }
+    info!(
+        "POST-REBAR: 40-series unlock-first ReBAR stage (default payload opened \
+         FEAT_PLM/XVE_PLM/RECONFIG_PLM and the post-unlock FLR completed; claim/GOP still held \
+         off): SBR -> unlock survival readback -> Stage B placement + XVE pair (select={}, \
+         advertise={}, route {:?})",
+        post.select, post.advertise, post.route
+    );
+    use crate::tx_booter as tb;
+    match crate::revive::sbr_gpu_after_unlock(gpu, &claim.baseline) {
+        crate::revive::SbrOutcome::Verified => info!(
+            "POST-REBAR: SBR complete, device verified alive, config restored from claim baseline"
+        ),
+        crate::revive::SbrOutcome::Skipped => info!(
+            "POST-REBAR: SBR skipped (no parent bridge/topology) - continuing inside the \
+             post-FLR reset state"
+        ),
+        crate::revive::SbrOutcome::Failed => {
+            info!(
+                "POST-REBAR: SBR left the device unverifiable - halting without chain-load \
+                 (power off completely, remove the stick, boot normally)"
+            );
+            crate::logging::finish();
+            loop {
+                boot::stall(Duration::from_millis(500));
+            }
+        }
+    }
+    let rd = |off: u32| gpu.pci.bar_read_u32(gpu.bar, off as u64);
+    let feat_plm = rd(regs::FEAT_PLM);
+    let ss0 = rd(regs::FEAT_SS0);
+    let ss1 = rd(regs::FEAT_SS1);
+    let readout1 = rd(regs::FEAT_READOUT_1);
+    let feat_quadro = rd(regs::FEAT_QUADRO);
+    let readout0 = rd(regs::FEAT_READOUT_0);
+    let xve_plm = rd(regs::XVE_PLM);
+    let reconf_plm = rd(regs::RECONFIG_PLM);
+    info!(
+        "POST-REBAR: unlock survival after SBR: FEAT_PLM={feat_plm:#010x} \
+         SS0={ss0:#010x} SS1={ss1:#010x} FEAT_QUADRO={feat_quadro:#010x} \
+         FEAT_READOUT_0={readout0:#010x} FEAT_READOUT_1={readout1:#010x} \
+         XVE_PLM(0x88ff4)={xve_plm:#010x} RECONFIG_PLM(0x8200d8)={reconf_plm:#010x}"
+    );
+    let quadro_ok = !quadro_applied
+        || (feat_quadro == tb::QUADRO_UNLOCK
+            && (readout0 & tb::QUADRO_READOUT_MASK) == tb::QUADRO_READOUT_UNLOCK);
+    let aon_ok = feat_plm == 0xffff_ffff
+        && ss0 == tb::SS0_UNLOCK
+        && ss1 == tb::SS1_UNLOCK
+        && quadro_ok;
+    let gates_ok = xve_plm == 0xffff_ffff && reconf_plm == 0xffff_ffff;
+    if !aon_ok || !gates_ok {
+        info!(
+            "POST-REBAR: CRITICAL - 40-series unlock state did not survive the post-unlock SBR \
+             (aon_ok={aon_ok} gates_ok={gates_ok}; readback above: FEAT_PLM/SS0/SS1/QUADRO/\
+             XVE_PLM/RECONFIG_PLM); skipping Stage B and XVE pair writes - zero ReBAR writes, \
+             returning an error to the canonical unwind; power off to retry, do NOT retry in \
+             this session"
+        );
+        return false;
+    }
+    info!(
+        "POST-REBAR: unlock survived SBR intact (AON FEAT/SS/Quadro + XVE_PLM/RECONFIG_PLM \
+         readback verified) - proceeding to Stage B placement and XVE pair"
+    );
+    let rebar_force = crate::config::flag(crate::config::FlagArm::RebarForce);
+    let mut pair_result: Result<(), TxError> = Ok(());
+    let mut pair_skipped = false;
+    let mut refused_before_write = false;
+    let mut rolled_back = false;
+    let mut placed_info: Option<(u64, bool)> = None;
+    if rebar_force {
+        info!(
+            "REBAR: FORCE - Stage B placement/expand bypassed (rebar_force ignores all rebar \
+             risk checks and forces the plain Stage A XVE pair write on the current BAR1 config)"
+        );
+        pair_result = run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route);
+    } else if post.select != 0
+        && (crate::config::rebar_realloc().is_some()
+            || crate::config::rebar_place_at_for(post.g).is_some())
+    {
+        let realloc_mode = crate::config::rebar_realloc()
+            .unwrap_or(txini::RebarRealloc::BestEffort);
+        let arm = crate::rebar_place::run_arm(
+            gpu,
+            post.g,
+            post.select as u8,
+            post.advertise as u8,
+            realloc_mode,
+            || run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route),
+        );
+        match arm.outcome {
+            crate::rebar_place::Outcome::InPlace => match arm.pair {
+                Some(Ok(())) => pair_result = Ok(()),
+                Some(Err(e)) => pair_result = Err(e),
+                None => {
+                    info!("REBAR: Stage B in-place arm did not invoke the pair - skipping (zero Stage B writes)");
+                    pair_skipped = true;
+                }
+            },
+            crate::rebar_place::Outcome::Placed { base, expanded } => {
+                info!(
+                    "REBAR: Stage B placed the aperture (base {base:#x}, expanded={expanded}) - \
+                     pair ran inside the saved placement transaction"
+                );
+                placed_info = Some((base, expanded));
+                match arm.pair {
+                    Some(Ok(())) => pair_result = Ok(()),
+                    Some(Err(e)) => pair_result = Err(e),
+                    None => {
+                        info!("REBAR: Stage B placed but returned no pair result - treating as failure");
+                        pair_skipped = true;
+                    }
+                }
+            }
+            crate::rebar_place::Outcome::Refused => {
+                refused_before_write = true;
+                pair_skipped = true;
+                info!(
+                    "REBAR: Stage B placement refused this geometry - skipping the pair (the \
+                     unplaced select would decode outside the parent window and hard-hang the \
+                     handoff, issue #335); zero rebar writes this boot"
+                );
+            }
+            crate::rebar_place::Outcome::RolledBack => {
+                rolled_back = true;
+                pair_skipped = true;
+                match arm.pair {
+                    Some(Err(e)) => {
+                        info!(
+                            "REBAR: pair failed ({e:?}) after Stage B placement - the placement \
+                             transaction was rolled back and verified; handing off on the restored \
+                             pre-dance config (no reset on this path, power-off clears any partial \
+                             pair write)"
+                        );
+                        info!(
+                            "SELECTOR RESULT: rebar pair FAILED - Stage B placement rolled back \
+                             and verified after the pair error"
+                        );
+                    }
+                    _ => {
+                        info!(
+                            "REBAR: Stage B placement failed after a write (dance/witness) - the \
+                             placement transaction was rolled back and verified; pair skipped, \
+                             handing off on the restored pre-dance config"
+                        );
+                        info!(
+                            "SELECTOR RESULT: rebar pair SKIPPED - Stage B placement rolled back \
+                             and verified (handoff on restored pre-dance config)"
+                        );
+                    }
+                }
+            }
+        }
+    } else {
+        if post.select >= 16 && !crate::ultrafast() {
+            info!(
+                "POST-REBAR: NOTE - size_idx {} ({} MiB) pair without Stage B placement armed; \
+                 ensure the current BAR1 base/window already hosts the aperture (set \
+                 rebar_realloc = best-effort to place/expand it transactionally)",
+                post.select,
+                1u64 << post.select.min(30)
+            );
+        }
+        pair_result = run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route);
+    }
+    match pair_result {
+        Ok(()) => {
+            if refused_before_write {
+                info!(
+                    "SELECTOR RESULT: rebar pair SKIPPED - Stage B placement refused the \
+                     geometry (zero rebar writes this boot; handoff unchanged)"
+                );
+            } else if pair_skipped || rolled_back {
+                // Logged in the arm match above; never claim a verified pair
+                // write or zero-write on rollback.
+            } else {
+                info!(
+                    "SELECTOR RESULT: rebar pair written and readback-verified - 40-series \
+                     post-unlock order (SBR + Stage B placement + XVE pair after the TX FLR)"
+                );
+            }
+        }
+        Err(e) => {
+            if placed_info.is_some() {
+                info!(
+                    "REBAR: pair failed ({e:?}) after Stage B placement - the placement \
+                     transaction was already rolled back and verified; handing off on the \
+                     restored pre-dance config"
+                );
+            } else {
+                info!(
+                    "REBAR: pair failed ({e:?}) - no Stage B config write to roll back; handing \
+                     off with only the pair's own restore path (no reset on this path, power-off \
+                     clears any partial write)"
+                );
+            }
+        }
+    }
+    let (plm2, ss0_2, ss1_2, xve2, reconf2) = (
+        rd(regs::FEAT_PLM),
+        rd(regs::FEAT_SS0),
+        rd(regs::FEAT_SS1),
+        rd(regs::XVE_PLM),
+        rd(regs::RECONFIG_PLM),
+    );
+    let fb_rb = rd(0x0008_8610);
+    let cap_rb = rd(0x0008_8bbc);
+    let ctl_rb = rd(0x0008_8bc0);
+    let intact2 = plm2 == 0xffff_ffff
+        && ss0_2 == tb::SS0_UNLOCK
+        && ss1_2 == tb::SS1_UNLOCK
+        && xve2 == 0xffff_ffff
+        && reconf2 == 0xffff_ffff;
+    info!(
+        "POST-REBAR: unlock recheck after pair attempt: FEAT_PLM={plm2:#010x} \
+         SS0={ss0_2:#010x} SS1={ss1_2:#010x} XVE_PLM={xve2:#010x} \
+         RECONFIG_PLM={reconf2:#010x} XVE(0x88610={fb_rb:#010x} 0x88bbc={cap_rb:#010x} \
+         0x88bc0={ctl_rb:#010x}) {}",
+        if intact2 {
+            "intact"
+        } else {
+            "CHANGED - investigate before handoff"
+        }
+    );
+    true
+}
+
 /// Transaction, phases mirror sim::transaction and the C reference:
 /// guards -> gfw -> layout -> FWSEC ignition (WPR2) -> [booter fire ->
 /// triad -> selectors -> signature restore -> FLR + post-FLR].
@@ -1107,6 +1386,7 @@ pub fn run_transaction(
     prior_target_gop_seen: bool,
     prior_initial_attrs: Option<Option<u64>>,
     tu11x_rebar: Option<(u32, u32, txini::RebarRoute)>,
+    post_unlock_rebar: Option<PostUnlockRebar<'_>>,
 ) -> Result<(), TxError> {
     info!("TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)");
 
@@ -2253,6 +2533,32 @@ pub fn run_transaction(
             let ss1_rb = gpu.pci.bar_read_u32(0, crate::tx::regs::FEAT_SS1 as u64);
             info!(
                 "FEAT PLM relock [ga10x/ada, post-FLR, shape never benched]: plm={plm_rb:#010x} SS0={ss0_rb:#010x} SS1={ss1_rb:#010x}"
+            );
+        }
+    }
+
+    // 40-series unlock-first ReBAR stage: the deferred arm runs here, after
+    // the payload opened XVE_PLM/RECONFIG_PLM and the FLR completed, while
+    // the claim still holds the GOP disconnected. It performs its own SBR
+    // and unlock-survival readback, then Stage B + the XVE pair. The normal
+    // tail below rebuilds the console once and probes the post-GOP state.
+    if let Some(post) = post_unlock_rebar {
+        if assets.family == "ad102" {
+            if !run_ada_post_unlock_rebar(
+                gpu,
+                post,
+                &claim,
+                quadro_applied,
+                payload_mode,
+                tx_relock,
+            ) {
+                return Err(TxError::EIO);
+            }
+        } else {
+            info!(
+                "POST-REBAR: skipped - deferred 40-series arm configured for non-Ada family \
+                 '{}'; zero ReBAR writes",
+                assets.family
             );
         }
     }

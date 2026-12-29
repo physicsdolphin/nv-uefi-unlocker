@@ -1229,6 +1229,18 @@ pub fn probe_post_console(
     );
     let can = crate::tx::canary_verdict(can_a, can_b);
     info!("POST-GOP: FEAT_PLM={plm:#x} SS0={ss0:#x} SS1={ss1:#x} READOUT_1={readout:#010x} WPR2_LO={wpr_lo:#010x} WPR2_HI={wpr_hi:#x} CANARY={can}({can_a:#010x}/{can_b:#010x}) (read-only, after the console rebuild)");
+    if family == "ad102" {
+        let xve_plm = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::XVE_PLM as u64);
+        let reconf_plm = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::RECONFIG_PLM as u64);
+        info!(
+            "POST-GOP: Ada gates XVE_PLM={xve_plm:#010x} RECONFIG_PLM={reconf_plm:#010x} ({})",
+            if xve_plm == 0xffff_ffff && reconf_plm == 0xffff_ffff {
+                "gates intact after GOP reconnect"
+            } else {
+                "gates NOT intact - XVE_PLM/RECONFIG_PLM changed during GOP reconnect or driver init"
+            }
+        );
+    }
     if !payload_mode {
         info!("POST-GOP: replay mode - the stock booter never opens the gate, so the booter status stays the verdict");
         return;

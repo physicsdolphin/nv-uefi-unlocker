@@ -300,6 +300,17 @@ pub enum RebarRoute {
     Ecam,
 }
 
+impl RebarRoute {
+    /// 40-series (AD10x) default payload compatibility: the rc6 default
+    /// FEAT_PLM+XVE_PLM+RECONFIG_PLM payload only opens gates and leaves
+    /// CYA/CFG stock; Ada ignores host CYA/CFG writes (gpu-unlock-bar1
+    /// eight-card evidence), so `cya_cfg` is refused before any ReBAR write.
+    /// The XVE pair route is the supported host-write path.
+    pub fn supported_by_ada_default_payload(self) -> bool {
+        !matches!(self, Self::CyaCfg)
+    }
+}
+
 /// `CYA/CFG` activation-route field definitions (Cyridd/cmpunlocker, TU106
 /// 40HX evidence; read from the XVE page / extended config mirror).
 pub const REBAR_CFG_ENABLE: u32 = 0x8000_0000;
@@ -1992,6 +2003,9 @@ mod tests {
             resolve_ok("rebar_route = mmio").rebar_route,
             Some(RebarRoute::XvePair)
         );
+        assert!(RebarRoute::XvePair.supported_by_ada_default_payload());
+        assert!(RebarRoute::Ecam.supported_by_ada_default_payload());
+        assert!(!RebarRoute::CyaCfg.supported_by_ada_default_payload());
         assert!(!resolve_err("rebar_route = cya").is_empty());
         // bare / half-slash forms are refusals now (spell 0 explicitly)
         assert!(!resolve_err("rebar = 11").is_empty());
