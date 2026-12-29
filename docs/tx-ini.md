@@ -92,6 +92,17 @@ CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 ma
 > `27.95x`, `GL_LIGHT_MODEL_TWO_SIDE` `25.68x`, combined wireframe `30.50x`, no Quadro
 > driver and no PCI ID spoof); other Ampere/Ada SKUs are not yet hardware-verified
 > ([#169](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/169)).
+>
+> **Turing 20 系对应物（2026-12-29 实证，尚未进 EFI arm）**：Turing 的 FECS
+> FEATURE 块在 `0x4096xx`；同角色门是 `FEAT_PLM` `0x409650`（本仓 SS 事务本就
+> 打开并保持），Quadro override 为 `0x409654`（与 `0x823808` 同字段布局），
+> 读出 `0x409660`（`FECS_FEATURE_READOUT`）。RTX 2070（TU106 `1f07`）实测：
+> 门开后宿主普通权限写 `0x409654 = 0x03900888` → `0x409660: 0x2f3 → 0x3c0`，
+> `GL_LINE_SMOOTH`/`GL_LIGHT_MODEL_TWO_SIDE`/CAD 组合 26–36×，控制项持平；
+> Turing 默认无 FLR 交棒（FEAT 块不活过 FLR），故该写不需 post-FLR 生存性。
+> 本 PR 当前在 Turing 上零写跳过（`0x4096xx` FEAT 块）；后续 arm 可在 selector
+> 阶段后加一笔普通权限写完成。证据：
+> [evidence](evidence/tu106-1f07/quadro-409654-20261229/README.md)。
 
 > **`cmp_gen3`（2026-12-25，可选 CMP 40HX 最小 Gen3 阶段）**：默认 OFF；
 > 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。只对

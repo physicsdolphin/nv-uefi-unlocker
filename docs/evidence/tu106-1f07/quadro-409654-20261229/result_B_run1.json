@@ -1,0 +1,32 @@
+{
+  "vendor": "NVIDIA Corporation",
+  "renderer": "NVIDIA GeForce RTX 2070/PCIe/SSE2",
+  "version": "4.6.0 NVIDIA 621.01",
+  "fbo": "1920x1080",
+  "tris": 640000,
+  "baseline_flat_tris": {
+    "fps": 1472.8,
+    "ms_per_frame": 0.679,
+    "mprims_per_s": 942.6
+  },
+  "smooth_lines_960k": {
+    "fps": 470.6,
+    "ms_per_frame": 2.125,
+    "mprims_per_s": 451.8
+  },
+  "polymode_wire_640k": {
+    "fps": 588.2,
+    "ms_per_frame": 1.7,
+    "mprims_per_s": 376.4
+  },
+  "twosided_lit_640k": {
+    "fps": 2000.4,
+    "ms_per_frame": 0.5,
+    "mprims_per_s": 1280.3
+  },
+  "cad_twosided_smooth_wire": {
+    "fps": 375.1,
+    "ms_per_frame": 2.666,
+    "mprims_per_s": 240.1
+  }
+}

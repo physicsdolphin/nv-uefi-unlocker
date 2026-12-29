@@ -1,0 +1,19 @@
+=== WRITE 0x409654=0x03900888 ===
+raw-io: PCI\VEN_10DE&DEV_1F07&SUBSYS_86711043&REV_A1\4&23b96b75&0&0008 BAR0=de000000 PMC_BOOT_0=0x166000a1
+poke: 1 write(s), executed in order - a wrong offset can hang the box (recovery = hard reset; unlock state survives reboots, rail-off clears)
+poke 0x409654 <- 0x3900888 -> readback OK
+driver service removed (remove-when-done)
+EXIT_WRITE=0
+=== READBACK ===
+raw-io: PCI\VEN_10DE&DEV_1F07&SUBSYS_86711043&REV_A1\4&23b96b75&0&0008 BAR0=de000000 PMC_BOOT_0=0x166000a1
+read: 8 offset(s), read-only
+read 0x409650 = 0xffffffff
+read 0x409654 = 0x03900888
+read 0x409658 = 0x00888888
+read 0x40965c = 0x002aaaaa
+read 0x409660 = 0x000003c0
+read 0x409664 = 0x88888888
+read 0x409668 = 0x00000000
+read 0x40966c = 0x00000008
+driver service removed (remove-when-done)
+EXIT_READ=0

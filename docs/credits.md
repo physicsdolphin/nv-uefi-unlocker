@@ -213,6 +213,17 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
 
 机制发现与修复：
 
+- **[hawtmale-oss](https://github.com/hawtmale-oss)**（issue #373、PR #372）：
+  发现并实机验证 `NV_FUSE_FEATURE_OVERRIDE_QUADRO`（`0x823808`）位于
+  `FEAT_OVR_PLM`（`0x823804`）门后，是工作站卡 SolidWorks/OpenGL 加速与
+  消费级 OpenGL 阉割的同一硬件机制；RTX 3080 Ti FE 上以同一消费驱动、无
+  Quadro 驱动/无 PCI ID 伪造完成同 boot A/B（`GL_LINE_SMOOTH` 27.95×、
+  `GL_LIGHT_MODEL_TWO_SIDE` 25.68×、CAD 组合 30.50×），并提供 opt-in
+  `quadro` / `\tx-quadro.txt` 的 loader/sim/ssdiag 实现（PR #372，合并
+  `70bea33d`）。本仓维护者随后在 RTX 2070（TU106 `1f07`）上补齐 Turing
+  同构块实证（`0x409654`，见
+  [evidence](evidence/tu106-1f07/quadro-409654-20261229/README.md)），
+  证明 20 系在 FEAT 门打开后普通权限多写一笔即可（与 SS0/SS1 同路径）。
 - **[8bit2qubit](https://github.com/8bit2qubit)**（PR #5）：booter 0x89
   真根因（上游桥 Bus Master 未使能）+ 第四验证卡（AD106 `2803` 桌面），
   台式机全倒之谜的闭环；issue #98 的记录勘误——核对全部 release tag 源码

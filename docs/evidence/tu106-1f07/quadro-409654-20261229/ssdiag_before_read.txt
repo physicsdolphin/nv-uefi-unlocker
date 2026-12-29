@@ -1,0 +1,11 @@
+raw-io: PCI\VEN_10DE&DEV_1F07&SUBSYS_86711043&REV_A1\4&23b96b75&0&0008 BAR0=de000000 PMC_BOOT_0=0x166000a1
+read: 7 offset(s), read-only
+read 0x409650 = 0xffffffff
+read 0x409654 = 0x00100080
+read 0x409658 = 0x00888888
+read 0x409660 = 0x000002f3
+read 0x409664 = 0x88888888
+read 0x409668 = 0x00000000
+read 0x40966c = 0x00000008
+driver service removed (remove-when-done)
+EXIT=0
