@@ -322,5 +322,80 @@ class ColorTests(unittest.TestCase):
             mod._COLOR_ON = False
 
 
+class InventoryDriverAutoloadTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+
+    def _run_inventory(self, nvrm_text, smi_rows=None, gsp_state="unknown"):
+        mod = self.mod
+        mod._COLOR_ON = False
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "device").write_text("0x2684\n")
+            Path(td, "subsystem_device").write_text("0x16f3\n")
+            Path(td, "subsystem_vendor").write_text("0x10de\n")
+            Path(td, "power").mkdir()
+            Path(td, "power", "control").write_text("on\n")
+            Path(td, "power", "runtime_status").write_text("active\n")
+            orig_read = mod._read
+
+            def fake_read(path):
+                if path == "/proc/driver/nvidia/version":
+                    return nvrm_text
+                if path.startswith("/sys/class/dmi/id"):
+                    return ""
+                return orig_read(path)
+
+            def guarded_subprocess_run(cmd, *args, **kwargs):
+                if cmd and cmd[0] == "nvidia-smi":
+                    raise AssertionError(f"unexpected nvidia-smi call: {cmd}")
+                return mock.Mock(returncode=1, stdout="")
+
+            out = io.StringIO()
+            smi_mock = mock.Mock(return_value=smi_rows or [])
+            gsp_mock = mock.Mock(return_value=gsp_state)
+            with contextlib.redirect_stdout(out), \
+                    mock.patch.object(mod, "_read", side_effect=fake_read), \
+                    mock.patch.object(mod, "find_gpus", return_value=[("0000:01:00.0", td)]), \
+                    mock.patch.object(mod, "_cfg_read", return_value=OSError("no cfg")), \
+                    mock.patch.object(mod, "_ram_summary_linux", return_value=(None, [])), \
+                    mock.patch.object(mod, "_disk_report_linux", return_value=[]), \
+                    mock.patch.object(mod, "_pci_lines_linux", return_value=[]), \
+                    mock.patch.object(mod, "usb4_config"):
+                if smi_rows is None:
+                    with mock.patch.object(mod.subprocess, "run", side_effect=guarded_subprocess_run):
+                        mod.inventory_block()
+                else:
+                    with mock.patch.object(mod.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")), \
+                            mock.patch.object(mod, "_nvidia_smi", smi_mock), \
+                            mock.patch.object(mod, "_gsp_runtime", gsp_mock):
+                        mod.inventory_block()
+            return out.getvalue(), smi_mock, gsp_mock
+
+    def test_inventory_skips_nvidia_smi_when_driver_unloaded(self):
+        text, _, _ = self._run_inventory(nvrm_text="", smi_rows=None)
+        self.assertIn("GPU 1: unknown", text)
+        self.assertIn("GPU 1 VBIOS: unknown (nvidia-smi unavailable)", text)
+        self.assertNotIn("NVIDIA driver:", text)
+        self.assertNotIn("PLATFORM: GSP firmware =", text)
+
+    def test_inventory_queries_nvidia_smi_when_driver_loaded(self):
+        self.assertEqual(self.mod._norm_pci_bdf("00000000:0A:00.0"), "0000:0a:00.0")
+        self.assertEqual(self.mod._norm_pci_bdf("00000001:01:00.0"), "0001:01:00.0")
+        self.assertEqual(self.mod._norm_pci_bdf("00010000:E0:17.0"), "10000:e0:17.0")
+        text, smi_mock, gsp_mock = self._run_inventory(
+            nvrm_text="NVRM version: NVIDIA UNIX x86_64 Kernel Module  595.71.05\n",
+            smi_rows=[["00000000:01:00.0", "NVIDIA GeForce RTX 4090", "95.02.3C.00.02", "595.71.05"]],
+            gsp_state="inactive",
+        )
+        smi_mock.assert_called_once_with("pci.bus_id,name,vbios_version,driver_version")
+        gsp_mock.assert_called_once_with()
+        self.assertIn("NVIDIA driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  595.71.05", text)
+        self.assertIn("GPU 1: NVIDIA GeForce RTX 4090", text)
+        self.assertIn("GPU 1 VBIOS: 95.02.3C.00.02 (nvidia-smi)", text)
+        self.assertIn("GPU 1 driver: 595.71.05 (nvidia-smi); GSP firmware = inactive", text)
+        self.assertIn("PLATFORM: GSP firmware = inactive (nvidia-smi)", text)
+
+
 if __name__ == "__main__":
     unittest.main()
