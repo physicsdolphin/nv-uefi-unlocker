@@ -984,3 +984,128 @@ fn t55_quadro_flr_aon_loss_caught_in_post_flr() {
     assert_eq!(err.phase, "post_flr");
     assert!(err.reason.contains("QUADRO lost after FLR"), "{err:?}");
 }
+
+#[test]
+fn t56_quadro_turing_opt_in_writes_409654_verifies_409660_and_skips_flr() {
+    let mut gpu = FakeGpu::new_turing_locked_cold(None);
+    // On a real Turing card 0x8203f0 (Ampere/Ada FFDO) is PLM-blocked; the
+    // live master disable is 0x213f0. The wrong-bank value must not gate us.
+    gpu.force_write(regs::OPT_FEATURE_FUSES_OVR_DIS, 0xbadf_5040);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = true;
+    let report = tx.run().expect("Turing quadro opt-in happy path");
+    assert!(report.selectors_written && report.quadro_written && report.unwind_clean);
+    assert!(!report.flr_done, "Turing default handoff must skip FLR");
+    assert!(
+        tx.log().iter().any(|l| l.contains("0x409654")),
+        "log must name the Turing override register: {:?}",
+        tx.log()
+    );
+    drop(tx);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_PLM), 0xffff_ffff);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_SS0), 0x8888_8888);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_SS1), 0x8);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_QUADRO), regs::QUADRO_UNLOCK);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_READOUT_0), regs::TU10X_QUADRO_READOUT_UNLOCK);
+    assert_eq!(
+        gpu.read(regs::FEAT_QUADRO),
+        regs::QUADRO_STOCK_OVR,
+        "the Ampere/Ada FEAT bank must stay untouched on Turing"
+    );
+}
+
+#[test]
+fn t57_quadro_turing_default_off_never_touches_409654() {
+    let mut gpu = FakeGpu::new_turing_locked_cold(None);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    let report = tx.run().expect("Turing default unlock without quadro");
+    assert!(report.selectors_written && !report.quadro_written && report.unwind_clean);
+    drop(tx);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_QUADRO), regs::TU10X_QUADRO_STOCK_OVR);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_READOUT_0), regs::TU10X_QUADRO_STOCK_READOUT_0);
+    assert!(
+        gpu.writes.iter().all(|(off, _)| *off != regs::TU10X_FEAT_QUADRO),
+        "default path must never write FEAT_OVR_QUADRO (0x409654)"
+    );
+}
+
+#[test]
+fn t58_quadro_turing_master_disable_213f0_skips_with_zero_write() {
+    let mut gpu = FakeGpu::new_turing_locked_cold(None);
+    gpu.force_write(regs::TU10X_OPT_FEATURE_FUSES_OVR_DIS, 1);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = true;
+    let report = tx.run().expect("SS succeeds while Turing QUADRO skips on 0x213f0 != 0");
+    assert!(report.selectors_written && !report.quadro_written && report.unwind_clean);
+    drop(tx);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_QUADRO), regs::TU10X_QUADRO_STOCK_OVR);
+    assert!(gpu.writes.iter().all(|(off, _)| *off != regs::TU10X_FEAT_QUADRO));
+}
+
+#[test]
+fn t59_quadro_turing_readout_mismatch_restores_original_and_unwinds() {
+    let mut gpu = FakeGpu::new_turing_locked_cold(None);
+    gpu.quadro_readout_stuck = true;
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = true;
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "selectors");
+    assert!(err.reason.contains("readout0 mismatch"), "{err:?}");
+    drop(tx);
+    assert_eq!(
+        gpu.read(regs::TU10X_FEAT_QUADRO),
+        regs::TU10X_QUADRO_STOCK_OVR,
+        "mismatch must restore original 0x409654 value"
+    );
+    assert_eq!(
+        gpu.read(regs::TU10X_FEAT_READOUT_0),
+        regs::TU10X_QUADRO_STOCK_READOUT_0
+    );
+}
+
+#[test]
+fn t60_quadro_turing_host_write_dropped_while_feat_plm_closed() {
+    let mut gpu = FakeGpu::new_turing_locked_cold(None);
+    assert!(crate::is_plm_protected(regs::TU10X_FEAT_QUADRO));
+    gpu.write(regs::TU10X_FEAT_QUADRO, regs::QUADRO_UNLOCK);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_QUADRO), regs::TU10X_QUADRO_STOCK_OVR);
+    assert_eq!(
+        gpu.read(regs::TU10X_FEAT_READOUT_0),
+        regs::TU10X_QUADRO_STOCK_READOUT_0
+    );
+    assert!(
+        gpu.writes.iter().any(|(off, _)| *off == regs::TU10X_FEAT_QUADRO),
+        "the dropped attempt must still be in the host-write ledger"
+    );
+}
+
+#[test]
+fn t61_quadro_turing_pre_handoff_loss_caught() {
+    let mut gpu = FakeGpu::new_turing_locked_cold(None);
+    let mut tx = Transaction::new(
+        &mut gpu,
+        Faults { quadro_lost_before_handoff: true, ..Default::default() },
+    );
+    tx.quadro = true;
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pre_handoff");
+    assert!(
+        err.reason.contains("NO-FLR: QUADRO FAILED pre-handoff readback"),
+        "{err:?}"
+    );
+    drop(tx);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_QUADRO), regs::TU10X_QUADRO_STOCK_OVR);
+}
+
+#[test]
+fn t62_quadro_turing_readout_mask_preserves_ecc_and_bits_6_7() {
+    let mut gpu = FakeGpu::new_turing_locked_cold(None);
+    // ECC bit 16 + the Turing stock pattern (bits 6/7 set, 0x2f3).
+    gpu.force_write(regs::TU10X_FEAT_READOUT_0, 0x0001_02f3);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = true;
+    let report = tx.run().expect("masked readout check must allow ECC and preserve bits 6/7");
+    assert!(report.quadro_written && report.unwind_clean);
+    drop(tx);
+    assert_eq!(gpu.read(regs::TU10X_FEAT_READOUT_0), 0x0001_03c0);
+}

@@ -11,7 +11,8 @@
 线框路径恢复为硬件快路径（GA102 RTX 3080 Ti FE 同 boot A/B：
 27.95× / 25.68× / 30.50×）。
 
-PR #372 当前在 Turing（`0x4096xx` FEAT 块）上**零写跳过**。本轮的问题：
+当时 PR #372 在 Turing（`0x4096xx` FEAT 块）上**零写跳过**（后续 Turing
+opt-in EFI arm 已接入主线，见结论第 2/4 条）。本轮的问题：
 Turing 是否存在同构 Quadro override，且能否在 EFI 阶段 FEAT 门打开后由
 普通权限（PL0）多写一笔完成——和 `SS0`/`SS1` 一样。
 
@@ -121,15 +122,18 @@ ssdiag.exe --raw-io --target-offset 0x409654 --value 0x00100080 --select 1f07
 2. **EFI 阶段实现方式和 SS0/SS1 完全相同**：`0x409650`（FEAT gate）打开后，
    在 selector 阶段由普通权限（PL0）多写一笔 `0x409654 = 0x03900888`，
    读回 `0x409660`（预期 `0x000003c0`，或按低 10 位掩码检查），不匹配则恢复
-   原值并回滚。**无需新 PLM、无需改 V67 载荷**，适用与 Ampere/Ada 相同的
-   `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`（`0x8203f0`）守卫。
+   原值并回滚。**无需新 PLM、无需改 V67 载荷**。Turing 的熔丝总开关活副本在
+   移位 bank `0x213f0`（冷态实测 `0`；`0x8203f0` 在 TU10x 被 PLM 挡
+   `badf5040`，不能作为 Turing 守卫）；Ampere/Ada 仍用 `0x8203f0`。
 3. **复位语义**：Turing FEAT 块不活过 FLR（FEAT PLM FLR 后回锁
    `0xffffff8f`；见 [`docs/faq.md`](../../../faq.md)），Turing loader 默认/
    自动路径跳过 FLR（no-FLR handoff），所以该写是 no-FLR-only 状态，本轮
    不需要也不应把 post-FLR 生存性当作判据；若走 `\tx-force-flr.txt` 控制臂，
    按回锁处理。
-4. PR #372 已合并（`70bea33d`），当前代码对 Turing 仍零写跳过；后续 EFI arm
-   可按第 2 条接入。本轮 `0x409654`/`0x409660` 未做 FLR 单独测试。
+4. PR #372 已合并（`70bea33d`）；Turing opt-in EFI arm 已按第 2 条接入主线
+   （`tx.ini` `quadro` / `\tx-quadro.txt`，默认 OFF；Turing 写
+   `0x409654 = 0x03900888`、验证 `0x409660`、以 `0x213f0` 为总开关守卫，
+   并在无 FLR 交棒前重新读回）。本轮 `0x409654`/`0x409660` 未做 FLR 单独测试。
 
 ## 贡献
 

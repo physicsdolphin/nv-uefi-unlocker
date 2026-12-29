@@ -106,6 +106,9 @@ pub struct Faults {
     /// Fault injection: FEAT_QUADRO loses its override across FLR (tests
     /// post-FLR AON survival verification).
     pub quadro_lost_after_flr: bool,
+    /// Fault injection: Turing Quadro state disappears between the selector
+    /// verification and the no-FLR pre-handoff readback.
+    pub quadro_lost_before_handoff: bool,
 }
 
 /// Payload return-path shape (canonical falcon_hs `wait_plm` split).
@@ -289,7 +292,7 @@ impl<'a> Transaction<'a> {
     /// Cold guards + identity + BME claim. BME dirty state (board firmware
     /// left it on) is recorded and re-cleared — task brief §9.3.
     fn claim(&mut self) -> Result<(), PhaseError> {
-        let plm = self.gpu.read(regs::FEAT_PLM);
+        let plm = self.gpu.read_feat_plm();
         if plm == 0xffff_ffff {
             return Err(PhaseError::new("claim", "EALREADY: PLM open"));
         }
@@ -571,7 +574,7 @@ impl<'a> Transaction<'a> {
                 crate::BootMode::Ga102SelfLoop
             };
         }
-        let plm_entry = self.gpu.read(regs::FEAT_PLM);
+        let plm_entry = self.gpu.read_feat_plm();
         self.gpu.write(regs::SEC2_CPUCTL, 1 << 1); // START = bit 1 (real chip)
         if !self.payload {
             // Replay verdict: the stock booter halts with mailbox0 == 0
@@ -591,7 +594,7 @@ impl<'a> Transaction<'a> {
             // projects bit 0x10 from it. Never store a recomputed value.
             let cpuctl = self.gpu.read(regs::SEC2_CPUCTL);
             let halt = cpuctl & 0x10 != 0;
-            let plm = self.gpu.read(regs::FEAT_PLM);
+            let plm = self.gpu.read_feat_plm();
             let wpr_hi = self.gpu.read(regs::WPR2_HI);
             if mbox0 != 0 {
                 return Err(PhaseError::new("verify", format!(
@@ -619,7 +622,7 @@ impl<'a> Transaction<'a> {
             // reads; the PLM cold->open transition is success; a HALT
             // observed before the flip is the FAILURE sign (the signature
             // DMA missed the stack - a stock run cannot open the PLM).
-            let plm = self.gpu.read(regs::FEAT_PLM);
+            let plm = self.gpu.read_feat_plm();
             let cpuctl = self.gpu.read(regs::SEC2_CPUCTL);
             let halted = cpuctl & 0x10 != 0;
             if plm == 0xffff_ffff && plm_entry != 0xffff_ffff {
@@ -650,7 +653,7 @@ impl<'a> Transaction<'a> {
         }
         let marker = self.gpu.read(SEC2_MAILBOX0);
         let cpuctl = self.gpu.read(regs::SEC2_CPUCTL);
-        let plm = self.gpu.read(regs::FEAT_PLM);
+        let plm = self.gpu.read_feat_plm();
         self.last_marker = Some(marker);
         self.last_cpuctl = Some(cpuctl);
         self.last_plm = Some(plm);
@@ -668,30 +671,50 @@ impl<'a> Transaction<'a> {
     }
 
     fn selectors(&mut self) -> Result<(), PhaseError> {
-        gpu_write_verified(self.gpu, regs::FEAT_SS0, 0x8888_8888)
+        let ss0_at = self.gpu.feat_ss0_addr();
+        let ss1_at = self.gpu.feat_ss1_addr();
+        gpu_write_verified(self.gpu, ss0_at, 0x8888_8888)
             .map_err(|e| PhaseError::new("selectors", format!("SS0: {e}")))?;
-        gpu_write_verified(self.gpu, regs::FEAT_SS1, 0x8)
+        gpu_write_verified(self.gpu, ss1_at, 0x8)
             .map_err(|e| PhaseError::new("selectors", format!("SS1: {e}")))?;
         self.note("selectors written and read back");
-        if self.quadro && !self.tu10x_entry {
-            let ffdo = self.gpu.read(regs::OPT_FEATURE_FUSES_OVR_DIS);
+        if self.quadro {
+            let turing = self.gpu.turing;
+            let (ovr_at, ro_at, ffdo_at, ovr_name, ro_name) = if turing {
+                (
+                    regs::TU10X_FEAT_QUADRO,
+                    regs::TU10X_FEAT_READOUT_0,
+                    regs::TU10X_OPT_FEATURE_FUSES_OVR_DIS,
+                    "0x409654",
+                    "0x409660",
+                )
+            } else {
+                (
+                    regs::FEAT_QUADRO,
+                    regs::FEAT_READOUT_0,
+                    regs::OPT_FEATURE_FUSES_OVR_DIS,
+                    "0x823808",
+                    "0x823814",
+                )
+            };
+            let ffdo = self.gpu.read(ffdo_at);
             if ffdo != 0 {
                 self.note(format!(
-                    "QUADRO skipped: OPT_FEATURE_FUSES_OVERRIDE_DISABLE={ffdo:#x} != 0"
+                    "QUADRO skipped: OPT_FEATURE_FUSES_OVERRIDE_DISABLE={ffdo:#x} != 0 ({})",
+                    if turing { "0x213f0" } else { "0x8203f0" }
                 ));
             } else {
-                let orig_ovr = self.gpu.read(regs::FEAT_QUADRO);
-                let orig_ro0 = self.gpu.read(regs::FEAT_READOUT_0);
-                if let Err(e) = gpu_write_verified(self.gpu, regs::FEAT_QUADRO, regs::QUADRO_UNLOCK)
-                {
-                    if self.gpu.read(regs::FEAT_QUADRO) != orig_ovr {
-                        self.gpu.write(regs::FEAT_QUADRO, orig_ovr);
+                let orig_ovr = self.gpu.read(ovr_at);
+                let orig_ro0 = self.gpu.read(ro_at);
+                if let Err(e) = gpu_write_verified(self.gpu, ovr_at, regs::QUADRO_UNLOCK) {
+                    if self.gpu.read(ovr_at) != orig_ovr {
+                        self.gpu.write(ovr_at, orig_ovr);
                     }
                     return Err(PhaseError::new("selectors", format!("QUADRO: {e}")));
                 }
-                let after_ro0 = self.gpu.read(regs::FEAT_READOUT_0);
+                let after_ro0 = self.gpu.read(ro_at);
                 if (after_ro0 & regs::QUADRO_READOUT_MASK) != regs::QUADRO_READOUT_UNLOCK {
-                    self.gpu.write(regs::FEAT_QUADRO, orig_ovr);
+                    self.gpu.write(ovr_at, orig_ovr);
                     return Err(PhaseError::new(
                         "selectors",
                         format!(
@@ -702,7 +725,7 @@ impl<'a> Transaction<'a> {
                 }
                 self.quadro_applied = true;
                 self.note(format!(
-                    "QUADRO written and verified: 0x823808={:#x} (was {orig_ovr:#x}) READOUT_0={orig_ro0:#x}->{after_ro0:#x}",
+                    "QUADRO written and verified: {ovr_name}={:#x} (was {orig_ovr:#x}) {ro_name}={orig_ro0:#x}->{after_ro0:#x}",
                     regs::QUADRO_UNLOCK
                 ));
             }
@@ -748,16 +771,24 @@ impl<'a> Transaction<'a> {
         }
         // Selectors survive FLR (FEAT island is AON — task brief §3.2);
         // replay never wrote them, so the check is payload-only.
-        if self.payload && self.gpu.read(regs::FEAT_SS0) != 0x8888_8888 {
+        let ss0_at = self.gpu.feat_ss0_addr();
+        if self.payload && self.gpu.read(ss0_at) != 0x8888_8888 {
             return Err(PhaseError::new("post_flr", "SS0 lost after FLR (expected AON survival)"));
         }
         if self.quadro_applied {
+            let ovr_at = self.gpu.feat_quadro_addr();
+            let ro_at = self.gpu.feat_readout0_addr();
             if self.faults.quadro_lost_after_flr {
-                self.gpu.force_write(regs::FEAT_QUADRO, regs::QUADRO_STOCK_OVR);
-                self.gpu.force_write(regs::FEAT_READOUT_0, regs::QUADRO_STOCK_READOUT_0);
+                let (stock_ovr, stock_ro0) = if self.gpu.turing {
+                    (regs::TU10X_QUADRO_STOCK_OVR, regs::TU10X_QUADRO_STOCK_READOUT_0)
+                } else {
+                    (regs::QUADRO_STOCK_OVR, regs::QUADRO_STOCK_READOUT_0)
+                };
+                self.gpu.force_write(ovr_at, stock_ovr);
+                self.gpu.force_write(ro_at, stock_ro0);
             }
-            let q_ovr = self.gpu.read(regs::FEAT_QUADRO);
-            let q_ro0 = self.gpu.read(regs::FEAT_READOUT_0);
+            let q_ovr = self.gpu.read(ovr_at);
+            let q_ro0 = self.gpu.read(ro_at);
             if q_ovr != regs::QUADRO_UNLOCK
                 || (q_ro0 & regs::QUADRO_READOUT_MASK) != regs::QUADRO_READOUT_UNLOCK
             {
@@ -768,6 +799,38 @@ impl<'a> Transaction<'a> {
             }
         }
         self.note("post-FLR verified");
+        Ok(())
+    }
+
+    /// Turing default handoff: the FEAT block does not survive FLR, so the
+    /// loader skips FLR. Verify the Quadro override/readout readback here
+    /// immediately before handoff (no post-FLR survival is expected/asserted).
+    fn turing_handoff(&mut self) -> Result<(), PhaseError> {
+        if self.quadro_applied {
+            let ovr_at = regs::TU10X_FEAT_QUADRO;
+            let ro_at = regs::TU10X_FEAT_READOUT_0;
+            if self.faults.quadro_lost_before_handoff {
+                self.gpu.force_write(ovr_at, regs::TU10X_QUADRO_STOCK_OVR);
+                self.gpu.force_write(ro_at, regs::TU10X_QUADRO_STOCK_READOUT_0);
+            }
+            let q_ovr = self.gpu.read(ovr_at);
+            let q_ro0 = self.gpu.read(ro_at);
+            if q_ovr != regs::QUADRO_UNLOCK
+                || (q_ro0 & regs::QUADRO_READOUT_MASK) != regs::QUADRO_READOUT_UNLOCK
+            {
+                return Err(PhaseError::new(
+                    "pre_handoff",
+                    format!(
+                        "NO-FLR: QUADRO FAILED pre-handoff readback: ovr={q_ovr:#x} readout0={q_ro0:#x}"
+                    ),
+                ));
+            }
+            self.note(format!(
+                "Turing no-FLR handoff: QUADRO={q_ovr:#x} READOUT_0={q_ro0:#x} pre-handoff verified"
+            ));
+        } else {
+            self.note("Turing no-FLR handoff: FLR skipped (FEAT block not FLR-durable)");
+        }
         Ok(())
     }
 
@@ -840,7 +903,11 @@ impl<'a> Transaction<'a> {
                     self.selectors()?;
                     self.signature_restore()?;
                 }
-                if self.no_flr {
+                if self.gpu.turing {
+                    // Loader Turing default: no FLR (FEAT block does not
+                    // survive FLR); verify Quadro pre-handoff instead.
+                    self.turing_handoff()?;
+                } else if self.no_flr {
                     // \tx-no-flr.txt ablation: the FLR is state cleanup on
                     // Ada/GA10x (unlock read back above; AON holds it across
                     // any reset) - skipping leaves WPR2/GFW live by design.
@@ -865,7 +932,7 @@ impl<'a> Transaction<'a> {
             selectors_written: self.payload && !self.fwsec_only,
             quadro_written: self.quadro_applied,
             bme_restored: !self.bme_set,
-            flr_done: !self.faults.fail_flr && !self.no_flr && !self.fwsec_only,
+            flr_done: !self.faults.fail_flr && !self.no_flr && !self.fwsec_only && !self.gpu.turing,
             signature_restored: !self.payload || !self.faults.signature_restore_fail,
             unwind_clean: self.dma_live == 0 && !self.bme_set,
         })

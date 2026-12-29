@@ -1221,6 +1221,12 @@ pub fn probe_post_console(
 /// locked block. Attempts 11/12 most likely FIRED (WPR2_HI=0 is payload
 /// write #2's target state) while we verified the wrong register.
 pub const TU10X_FEAT_PLM: u32 = 0x0040_9650;
+/// Turing `FEAT_OVR_QUADRO` (0x00409654; same field layout as Ampere/Ada
+/// 0x00823808; host-write verified on TU106 `1f07`, issue #373).
+pub const TU10X_FEAT_QUADRO: u32 = 0x0040_9654;
+/// Turing `FECS_FEATURE_READOUT` (0x00409660; Quadro/ECC readout, same role
+/// as Ampere/Ada 0x00823814). Distinct from the SS speed readout 0x409668.
+pub const TU10X_FEAT_READOUT_0: u32 = 0x0040_9660;
 pub const TU10X_FEAT_SS0: u32 = 0x0040_9664;
 pub const TU10X_FEAT_SS1: u32 = 0x0040_966c;
 /// Turing FEAT readout, same constant ssdiag carries (issue #42: the loader

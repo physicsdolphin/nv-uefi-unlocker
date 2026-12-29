@@ -76,33 +76,38 @@
 转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
 CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 marker 无效果。）
 
-> **`quadro` (opt-in Ampere/Ada Quadro hardware graphics override)**: Default OFF;
-> equivalent marker `\tx-quadro.txt` (setting both triggers `INI-REFUSED`). Reuses
-> the already-opened `FEAT_OVR_PLM` (`0x823804`) — **no V67 payload changes required**.
-> After `SS0`/`SS1` selector readback succeeds, the host writes
-> `NV_FUSE_FEATURE_OVERRIDE_QUADRO` (`0x823808 = 0x03900888`, setting
-> `SETUP_SMOOTHLINE`, `SETUP_POLYMODE`, and `SETUP_TWOSIDED_LIGHT` to `QUADRO` plus
-> enabling `TFQ` and `SM_TTU`), verifies both `0x823808` and masked `FEAT_READOUT_0`
-> (`0x823814 & 0x33f == 0x300`, preserving high ECC bits), and re-verifies AON
-> survival after FLR. On readback mismatch it restores the prior `0x823808` value
-> and follows the standard failure unwind. Skipped with zero writes on Turing
-> (`0x4096xx` FEAT block) or whenever `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`
-> (`0x8203f0`) is non-zero. Hardware-verified on GA102 RTX 3080 Ti FE (`10de:2208`,
-> Windows 11 26H2, consumer driver `621.47`, same-boot OpenGL 4.6 A/B: `GL_LINE_SMOOTH`
-> `27.95x`, `GL_LIGHT_MODEL_TWO_SIDE` `25.68x`, combined wireframe `30.50x`, no Quadro
-> driver and no PCI ID spoof); other Ampere/Ada SKUs are not yet hardware-verified
-> ([#169](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/169)).
+> **`quadro` (opt-in Quadro hardware graphics override — Ampere/Ada + Turing)**:
+> Default OFF; equivalent marker `\tx-quadro.txt` (setting both triggers
+> `INI-REFUSED`). Reuses the already-opened FEAT gate — **no V67 payload changes
+> required**. After `SS0`/`SS1` selector readback succeeds, the host writes the
+> family's override register to `0x03900888` (setting `SETUP_SMOOTHLINE`,
+> `SETUP_POLYMODE`, and `SETUP_TWOSIDED_LIGHT` to `QUADRO` plus enabling `TFQ`
+> and `SM_TTU`):
+> - **Ampere/Ada**: `NV_FUSE_FEATURE_OVERRIDE_QUADRO` `0x823808` behind
+>   `FEAT_OVR_PLM` `0x823804`; verifies `0x823808` and masked `FEAT_READOUT_0`
+>   (`0x823814 & 0x33f == 0x300`, preserving high ECC bits), and re-verifies AON
+>   survival after FLR. Master-disable guard: `0x8203f0`.
+> - **Turing 20-series**: `FEAT_OVR_QUADRO` `0x409654` behind `FEAT_PLM`
+>   `0x409650` (already opened/kept open by the existing Turing SS stage);
+>   verifies `0x409654` and masked `FECS_FEATURE_READOUT`
+>   (`0x409660 & 0x33f == 0x300`, preserving bits 6/7 and high ECC bits).
+>   Turing FEAT does not survive FLR and the loader's default path is no-FLR
+>   handoff, so the override is read back again immediately before handoff
+>   instead of post-FLR. Master-disable guard: `0x213f0` (the live shifted fuse
+>   bank; `0x8203f0` is PLM-blocked on TU10x).
 >
-> **Turing 20 系对应物（2026-12-29 实证，尚未进 EFI arm）**：Turing 的 FECS
-> FEATURE 块在 `0x4096xx`；同角色门是 `FEAT_PLM` `0x409650`（本仓 SS 事务本就
-> 打开并保持），Quadro override 为 `0x409654`（与 `0x823808` 同字段布局），
-> 读出 `0x409660`（`FECS_FEATURE_READOUT`）。RTX 2070（TU106 `1f07`）实测：
-> 门开后宿主普通权限写 `0x409654 = 0x03900888` → `0x409660: 0x2f3 → 0x3c0`，
-> `GL_LINE_SMOOTH`/`GL_LIGHT_MODEL_TWO_SIDE`/CAD 组合 26–36×，控制项持平；
-> Turing 默认无 FLR 交棒（FEAT 块不活过 FLR），故该写不需 post-FLR 生存性。
-> 本 PR 当前在 Turing 上零写跳过（`0x4096xx` FEAT 块）；后续 arm 可在 selector
-> 阶段后加一笔普通权限写完成。证据：
-> [evidence](evidence/tu106-1f07/quadro-409654-20261229/README.md)。
+> On readback mismatch the host restores the prior override value and follows the
+> standard failure unwind. Skipped with zero writes when the family's master
+> disable fuse (`0x8203f0` Ampere/Ada, `0x213f0` Turing) is non-zero.
+> Hardware-verified on GA102 RTX 3080 Ti FE (`10de:2208`, Windows 11 26H2,
+> consumer driver `621.47`, same-boot OpenGL 4.6 A/B: `GL_LINE_SMOOTH` `27.95x`,
+> `GL_LIGHT_MODEL_TWO_SIDE` `25.68x`, combined wireframe `30.50x`, no Quadro
+> driver and no PCI ID spoof; [#169](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/169))
+> and on RTX 2070 TU106 (`10de:1f07`, driver `621.01`, `0x409660: 0x2f3 -> 0x3c0`,
+> OpenGL `GL_LINE_SMOOTH` ~26–27× / `GL_LIGHT_MODEL_TWO_SIDE` ~32–36× / CAD
+> combined ~32–36×, controls flat; Turing evidence:
+> [evidence](evidence/tu106-1f07/quadro-409654-20261229/README.md)); other
+> Ampere/Ada/Turing SKUs are not yet hardware-verified.
 
 > **`cmp_gen3`（2026-12-25，可选 CMP 40HX 最小 Gen3 阶段）**：默认 OFF；
 > 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。只对

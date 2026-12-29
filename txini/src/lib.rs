@@ -684,10 +684,12 @@ pub struct Resolved {
     /// (default off; only `10de:1f0b` admitted, refused with zero writes on
     /// any other ID).
     pub cmp_gen3: bool,
-    /// Opt-in Ampere/Ada volatile Quadro hardware-graphics feature override
-    /// (`NV_FUSE_FEATURE_OVERRIDE_QUADRO` 0x823808 = 0x03900888 behind the
-    /// already-open FEAT_OVR_PLM 0x823804; default off; skipped with zero
-    /// writes on Turing or when OPT_FEATURE_FUSES_OVERRIDE_DISABLE != 0).
+    /// Opt-in volatile Quadro hardware-graphics feature override: Ampere/Ada
+    /// `NV_FUSE_FEATURE_OVERRIDE_QUADRO` 0x823808 = 0x03900888 behind the
+    /// already-open FEAT_OVR_PLM 0x823804; Turing `FEAT_OVR_QUADRO` 0x409654
+    /// = 0x03900888 behind FEAT_PLM 0x409650. Default off; skipped with zero
+    /// writes when the family's master disable fuse is non-zero (`0x8203f0`
+    /// Ampere/Ada, `0x213f0` Turing).
     pub quadro: bool,
     /// Opt-in Turing TPC unlock selection (`tpc_unlock` /
     /// `\tx-tpc-unlock.txt`): `all-off`, `all-off-def`/`all`, or explicit

@@ -6482,8 +6482,12 @@ const SS0_UNLOCK: u32 = 0x8888_8888;
 const SS1_UNLOCK: u32 = 0x8;
 
 // READOUT at 0x409668 per nlzy turing-unlock (TU_FEAT_READOUT).
-const FEAT_TURING: [(&str, u32); 4] = [
+// Turing Quadro override: 0x409654 = FEAT_OVR_QUADRO (same field layout as
+// Ampere/Ada 0x823808), 0x409660 = FECS_FEATURE_READOUT (same role as 0x823814).
+const FEAT_TURING: [(&str, u32); 6] = [
     ("PLM", 0x0040_9650),
+    ("QUADRO", 0x0040_9654),
+    ("READOUT_0", 0x0040_9660),
     ("SS0", 0x0040_9664),
     ("READOUT", 0x0040_9668),
     ("SS1", 0x0040_966C),
@@ -7264,9 +7268,11 @@ fn decode_readout1(v: u32) -> String {
         .join(" ")
 }
 
-/// Decode Ampere/Ada `NV_FUSE_FEATURE_READOUT` (0x00823814) Quadro graphics
-/// fields (ga102_dev_fuse.h: bits 1:0 SMOOTHLINE, 3:2 POLYMODE, 5:4
-/// TWOSIDED_LIGHT, 8 TFQ, 9 SM_TTU; 0 = QUADRO, 1..3 = CONSUMER1..3).
+/// Decode Ampere/Ada `NV_FUSE_FEATURE_READOUT` (0x00823814) and Turing
+/// `FECS_FEATURE_READOUT` (0x00409660) Quadro graphics fields (same layout:
+/// bits 1:0 SMOOTHLINE, 3:2 POLYMODE, 5:4 TWOSIDED_LIGHT, 8 TFQ, 9 SM_TTU;
+/// 0 = QUADRO, 1..3 = CONSUMER1..3). Turing bits 6/7 are outside the Quadro
+/// field mask and ignored here.
 fn decode_quadro_readout0(v: u32) -> String {
     let tier = |f: u32| match f & 3 {
         0 => "QUADRO",
@@ -10454,6 +10460,17 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 }
                 "SS0" => format!(" [{}]", decode_ss(v, 8)),
                 "SS1" => format!(" [{}]", decode_ss(v, 1)),
+                "READOUT_0" => match badf_bucket(v) {
+                    Some(b) => format!(" [{}]", red(b)),
+                    None => {
+                        let state = if (v & 0x0000_033f) == 0x0000_0300 {
+                            format!(" ({})", green("QUADRO"))
+                        } else {
+                            String::new()
+                        };
+                        format!(" [{}]{state}", decode_quadro_readout0(v))
+                    }
+                },
                 "READOUT" | "READOUT_1" => match badf_bucket(v) {
                     Some(b) => format!(" [{}]", red(b)),
                     None if v == 0 => format!(" [{}]", green("full speed")),
@@ -10598,6 +10615,23 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             };
             println!(
                 "  QUADRO 0x00823808={}  READOUT_0 0x00823814={} [{}]{state}",
+                hx32(q_ovr),
+                hx32(q_ro0),
+                decode_quadro_readout0(q_ro0),
+            );
+        }
+    }
+    if fam == "turing" {
+        let q_ovr = rd(0x0040_9654);
+        let q_ro0 = rd(0x0040_9660);
+        if badf_bucket(q_ro0).is_none() {
+            let state = if (q_ro0 & 0x0000_033f) == 0x0000_0300 {
+                format!(" ({})", green("QUADRO"))
+            } else {
+                String::new()
+            };
+            println!(
+                "  QUADRO 0x00409654={}  READOUT_0 0x00409660={} [{}]{state}",
                 hx32(q_ovr),
                 hx32(q_ro0),
                 decode_quadro_readout0(q_ro0),
@@ -20766,6 +20800,15 @@ mod tests {
         // ECC bits in [31:12] must not alter the Quadro field decode.
         assert_eq!(
             decode_quadro_readout0(0x0001_0300),
+            "smooth=QUADRO poly=QUADRO twosided=QUADRO tfq=ON ttu=ON"
+        );
+        // Turing stock 0x2f3 -> unlock 0x3c0 (bits 6/7 preserved, ignored).
+        assert_eq!(
+            decode_quadro_readout0(0x0000_02f3),
+            "smooth=C3 poly=QUADRO twosided=C3 tfq=off ttu=ON"
+        );
+        assert_eq!(
+            decode_quadro_readout0(0x0000_03c0),
             "smooth=QUADRO poly=QUADRO twosided=QUADRO tfq=ON ttu=ON"
         );
     }

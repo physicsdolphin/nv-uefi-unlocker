@@ -40,11 +40,25 @@ pub mod regs {
     pub const FEAT_SS1: u32 = 0x0082_3820;
     pub const OPT_FEATURE_FUSES_OVR_DIS: u32 = 0x0082_03f0;
 
+    // Turing FECS FEATURE block (`0x4096xx`) and its master disable fuse.
+    // Addresses mirror loader/src/tx_booter.rs + tx.rs.
+    pub const TU10X_FEAT_PLM: u32 = 0x0040_9650;
+    pub const TU10X_FEAT_QUADRO: u32 = 0x0040_9654;
+    pub const TU10X_FEAT_READOUT_0: u32 = 0x0040_9660;
+    pub const TU10X_FEAT_SS0: u32 = 0x0040_9664;
+    pub const TU10X_FEAT_READOUT: u32 = 0x0040_9668;
+    pub const TU10X_FEAT_SS1: u32 = 0x0040_966c;
+    pub const TU10X_OPT_FEATURE_FUSES_OVR_DIS: u32 = 0x0002_13f0;
+
     pub const QUADRO_UNLOCK: u32 = 0x0390_0888;
     pub const QUADRO_READOUT_MASK: u32 = 0x0000_033f;
     pub const QUADRO_READOUT_UNLOCK: u32 = 0x0000_0300;
     pub const QUADRO_STOCK_OVR: u32 = 0x0100_0182;
     pub const QUADRO_STOCK_READOUT_0: u32 = 0x0000_0233;
+    pub const TU10X_QUADRO_STOCK_OVR: u32 = 0x0010_0080;
+    pub const TU10X_QUADRO_STOCK_READOUT_0: u32 = 0x0000_02f3;
+    pub const TU10X_QUADRO_READOUT_UNLOCK: u32 = 0x0000_03c0;
+    pub const TU10X_QUADRO_STOCK_READOUT: u32 = 0x0040_0080;
 
     pub const GFW_BOOT_COMPLETED: u32 = 0xff;
     pub const CPUCTL_HALTED: u32 = 0x10;
@@ -60,10 +74,19 @@ pub fn is_plm_protected(off: u32) -> bool {
             | regs::FEAT_QUADRO
             | regs::FEAT_SS0
             | regs::FEAT_SS1
+            | regs::TU10X_FEAT_PLM
+            | regs::TU10X_FEAT_QUADRO
+            | regs::TU10X_FEAT_SS0
+            | regs::TU10X_FEAT_SS1
             | regs::WPRCFG_PLM
             | regs::WPR_PLM
             | regs::FBPA_PLM
     )
+}
+
+/// True for the Turing FECS FEATURE block registers.
+pub fn is_turing_feat(off: u32) -> bool {
+    (0x0040_9600..0x0040_9700).contains(&off)
 }
 
 /// What the fake SEC2 does when started.
@@ -93,6 +116,9 @@ pub enum BootMode {
 #[derive(Default)]
 pub struct FakeGpu {
     pub regs: Vec<u32>,
+    /// Turing/FECS-family transaction (FEAT block at 0x4096xx, FEAT not
+    /// FLR-durable -> the default handoff skips FLR; master disable 0x213f0).
+    pub turing: bool,
     /// Host-write ledger: EVERY attempted `write()` lands here, including
     /// writes the PLM privilege model silently drops - the zero-write
     /// contracts (agitate control, readonly rounds) assert against
@@ -136,6 +162,47 @@ impl FakeGpu {
         gpu.force_write(regs::WPR2_LO, 0x1fff_fe00); // disarmed window
         gpu.force_write(regs::WPR2_HI, 0);
         gpu
+    }
+
+    /// Turing (TU10x/TU11x) locked cold card: FEAT block at 0x4096xx,
+    /// Quadro override stock 0x00100080 / readout 0x2f3 as measured on
+    /// RTX 2070 TU106 `1f07`, master disable at the shifted fuse bank
+    /// 0x213f0 (0x8203f0 is PLM-blocked / wrong-bank on Turing).
+    pub fn new_turing_locked_cold(drift: Option<(u32, u32)>) -> Self {
+        let mut gpu = Self::new_locked_cold(drift);
+        gpu.turing = true;
+        gpu.force_write(regs::TU10X_FEAT_PLM, 0xffff_ff8f);
+        let (ss0, ss1) = drift.unwrap_or((0, 0));
+        gpu.force_write(regs::TU10X_FEAT_SS0, ss0);
+        gpu.force_write(regs::TU10X_FEAT_SS1, ss1 & 0xf);
+        gpu.force_write(regs::TU10X_FEAT_QUADRO, regs::TU10X_QUADRO_STOCK_OVR);
+        gpu.force_write(regs::TU10X_FEAT_READOUT_0, regs::TU10X_QUADRO_STOCK_READOUT_0);
+        gpu.force_write(regs::TU10X_FEAT_READOUT, regs::TU10X_QUADRO_STOCK_READOUT);
+        gpu.force_write(regs::TU10X_OPT_FEATURE_FUSES_OVR_DIS, 0);
+        gpu
+    }
+
+    pub fn feat_plm_addr(&self) -> u32 {
+        if self.turing { regs::TU10X_FEAT_PLM } else { regs::FEAT_PLM }
+    }
+    pub fn feat_ss0_addr(&self) -> u32 {
+        if self.turing { regs::TU10X_FEAT_SS0 } else { regs::FEAT_SS0 }
+    }
+    pub fn feat_ss1_addr(&self) -> u32 {
+        if self.turing { regs::TU10X_FEAT_SS1 } else { regs::FEAT_SS1 }
+    }
+    pub fn feat_quadro_addr(&self) -> u32 {
+        if self.turing { regs::TU10X_FEAT_QUADRO } else { regs::FEAT_QUADRO }
+    }
+    pub fn feat_readout0_addr(&self) -> u32 {
+        if self.turing { regs::TU10X_FEAT_READOUT_0 } else { regs::FEAT_READOUT_0 }
+    }
+    pub fn feat_ffdo_addr(&self) -> u32 {
+        if self.turing { regs::TU10X_OPT_FEATURE_FUSES_OVR_DIS } else { regs::OPT_FEATURE_FUSES_OVR_DIS }
+    }
+    pub fn read_feat_plm(&mut self) -> u32 {
+        let at = self.feat_plm_addr();
+        self.read(at)
     }
 
     pub fn new_unlocked_fixture() -> Self {
@@ -207,30 +274,37 @@ impl FakeGpu {
         // and M2 exists precisely to catch it.
         // Deliberately NOT filtered: WPR2_LO/HI (the reference re-arms them
         // from the host before every fire; they are GFW-owned, not PLM-gated).
-        let plm_open = self.regs[self.idx(regs::FEAT_PLM)] == 0xffff_ffff;
+        let plm_reg = if is_turing_feat(off) { regs::TU10X_FEAT_PLM } else { regs::FEAT_PLM };
+        let plm_open = self.regs[self.idx(plm_reg)] == 0xffff_ffff;
         if !plm_open && is_plm_protected(off) {
             return; // silently dropped, as the hardware does
         }
-        if off == regs::FEAT_SS0 && self.selector_bad == 1 {
+        if (off == regs::FEAT_SS0 || off == regs::TU10X_FEAT_SS0) && self.selector_bad == 1 {
             return;
         }
-        if off == regs::FEAT_SS1 {
+        if off == regs::FEAT_SS1 || off == regs::TU10X_FEAT_SS1 {
             if self.selector_bad == 2 {
                 return;
             }
             self.w32(off, v & 0xf); // 4-bit register, as on the card
             return;
         }
-        if off == regs::FEAT_QUADRO {
+        if off == regs::FEAT_QUADRO || off == regs::TU10X_FEAT_QUADRO {
             if self.quadro_bad {
                 return;
             }
             self.w32(off, v);
             if !self.quadro_readout_stuck {
-                // Project ga102_dev_fuse.h NV_FUSE_FEATURE_OVERRIDE_QUADRO
-                // override fields into NV_FUSE_FEATURE_READOUT while keeping
-                // ECC bits [31:12] and any non-overridden fields intact.
-                let mut ro0 = self.regs[self.idx(regs::FEAT_READOUT_0)];
+                // Project NV_FUSE_FEATURE_OVERRIDE_QUADRO override fields
+                // into the family's FEATURE_READOUT while keeping ECC bits
+                // [31:12], Turing bits 6/7, and any non-overridden fields
+                // intact (same field layout at 0x409654/0x409660).
+                let ro_addr = if off == regs::TU10X_FEAT_QUADRO {
+                    regs::TU10X_FEAT_READOUT_0
+                } else {
+                    regs::FEAT_READOUT_0
+                };
+                let mut ro0 = self.regs[self.idx(ro_addr)];
                 if (v >> 3) & 1 != 0 {
                     ro0 = (ro0 & !0x3) | (v & 0x3);
                 }
@@ -246,7 +320,7 @@ impl FakeGpu {
                 if (v >> 25) & 1 != 0 {
                     ro0 = (ro0 & !(1 << 9)) | (((v >> 24) & 1) << 9);
                 }
-                self.w32(regs::FEAT_READOUT_0, ro0);
+                self.w32(ro_addr, ro0);
             }
             return;
         }
@@ -283,7 +357,8 @@ impl FakeGpu {
         if off == regs::SEC2_CPUCTL && v & 2 != 0 { // START = bit 1 (real chip)
             match self.boot_mode {
                 BootMode::Full => {
-                    self.w32(regs::FEAT_PLM, 0xffff_ffff);
+                    let plm = if self.turing { regs::TU10X_FEAT_PLM } else { regs::FEAT_PLM };
+                    self.w32(plm, 0xffff_ffff);
                     self.w32(regs::SEC2_CPUCTL, regs::CPUCTL_HALTED);
                 }
                 BootMode::AdaFourWrite => {
