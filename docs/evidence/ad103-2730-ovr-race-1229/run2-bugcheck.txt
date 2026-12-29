@@ -1,0 +1,22 @@
+Run 2 bugcheck, from the Windows System log and the kernel minidump.
+
+Crash time (minidump): 2026-12-29 13:38:07 (UTC+9), system uptime 3 min 35 s
+System log 2026-12-29T13:40:51, id 1001, Microsoft-Windows-WER-SystemErrorReporting:
+  The computer has rebooted from a bugcheck. The bugcheck was: 0x0000010e (0x000000000000002d, 0xffff830053452c40, 0xffff83006d32b820, 0xffffa0041e7cd000). Report Id: [redacted].
+
+Stack from the minidump (WinDbg 10.0.26100, Microsoft public symbols; addresses removed):
+  00 nt!KeBugCheckEx
+  01 watchdog!WdLogSingleEntry5+0x156
+  02 dxgmms2!VIDMM_CPU_HOST_APERTURE::MapRange+0x34f
+  03 dxgmms2!VIDMM_PAGE_TABLE_BASE::GetCpuVisibleAddress+0x188
+  04 dxgmms2!VIDMM_PAGE_TABLE_BASE::GetDriverUpdateAddress+0x66
+  05 dxgmms2!VIDMM_PAGE_TABLE::UpdatePageTableInvalidate+0x50
+  06 dxgmms2!VIDMM_PAGE_TABLE::CommitVirtualAddressRange+0x563
+  07 dxgmms2!VIDMM_PAGE_DIRECTORY::CommitVirtualAddressRange+0xc93
+  08 dxgmms2!VIDMM_PAGE_DIRECTORY::CommitVirtualAddressRange+0xe4b
+  09 dxgmms2!CVirtualAddressAllocator::CommitVirtualAddressRange+0x972
+  0a dxgmms2!VIDMM_GLOBAL::InitPagingProcessVaSpace+0x205
+  0b dxgmms2!VIDMM_GLOBAL::ProcessSystemCommand+0x500
+
+No nvlddmkm or Display event was logged between the start of that boot and the crash.
+The minidump itself is not included, because it can contain unrelated memory contents.
