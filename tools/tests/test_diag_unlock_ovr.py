@@ -4,6 +4,7 @@ Ada AD10x): RECONF/OVR/STATUS plan math, GPC auto-selection, timing
 resolution and read-back verification."""
 
 import importlib.util
+import os
 from pathlib import Path
 import unittest
 
@@ -521,6 +522,30 @@ class OvrRaceTests(unittest.TestCase):
         self.assertTrue(mod._ovr_tgsp_pair_seen(0x0800_0800, None, target))
         self.assertFalse(mod._ovr_tgsp_pair_seen(0x0800_0E00, None, target))
         self.assertEqual(mod.OVR_WPR1_LO, 0x001F_A81C)
+
+
+class BoundDriverNameTest(unittest.TestCase):
+    """_bound_driver_name() on an unbound device (no 'driver' symlink)."""
+
+    def test_unbound_returns_none(self):
+        import tempfile
+        mod = load_diag_unlock()
+        with tempfile.TemporaryDirectory() as d:
+            # A sysfs device directory with no "driver" symlink is unbound;
+            # realpath() on the missing path returns the path itself and
+            # basename() would report the literal "driver".
+            self.assertIsNone(mod._bound_driver_name(d))
+
+    def test_bound_returns_driver_name(self):
+        import tempfile
+        mod = load_diag_unlock()
+        with tempfile.TemporaryDirectory() as d:
+            drv = os.path.join(d, "drv", "nvidia")
+            os.makedirs(drv)
+            dev = os.path.join(d, "dev")
+            os.mkdir(dev)
+            os.symlink(drv, os.path.join(dev, "driver"))
+            self.assertEqual(mod._bound_driver_name(dev), "nvidia")
 
 
 if __name__ == "__main__":
