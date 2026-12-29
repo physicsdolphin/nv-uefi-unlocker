@@ -1082,6 +1082,17 @@ def _read(path):
         return ""
 
 
+def _norm_pci_bdf(bdf):
+    """Normalize nvidia-smi (00000000:0A:00.0) and sysfs (0000:0a:00.0) BDFs."""
+    parts = bdf.strip().lower().split(":")
+    if len(parts) == 3:
+        try:
+            return f"{int(parts[0], 16):04x}:{parts[1]}:{parts[2]}"
+        except ValueError:
+            pass
+    return bdf.strip().lower()
+
+
 def _nvidia_smi(query):
     """Best-effort nvidia-smi CSV query -> list of row lists (no raise)."""
     try:
@@ -1548,14 +1559,16 @@ def inventory_block():
     nvrm = _read("/proc/driver/nvidia/version")
     if nvrm:
         print(inv_line(f"NVIDIA driver: {nvrm.splitlines()[0]}"))
-    # per-GPU rows keyed by nvidia-smi's PCI bus id suffix
+    # per-GPU rows keyed by normalized PCI BDF (domain:bus:dev.fn)
+    # (nvidia-smi autoloads an unloaded driver through setuid nvidia-modprobe,
+    # which then claims BAR0: skip the queries when no driver is loaded)
     smi = {}
-    for row in _nvidia_smi("pci.bus_id,name,vbios_version,driver_version"):
+    for row in _nvidia_smi("pci.bus_id,name,vbios_version,driver_version") if nvrm else []:
         if len(row) != 4:
             continue
         bus, name, vbios, drv = (c.strip() for c in row)
-        smi[bus.split(":")[-2] + ":" + bus.split(":")[-1]] = (name, vbios, drv)
-    gsp = _gsp_runtime()
+        smi[_norm_pci_bdf(bus)] = (name, vbios, drv)
+    gsp = _gsp_runtime() if nvrm else "unknown"
     if gsp != "unknown":
         print(inv_line(f"PLATFORM: GSP firmware = {gsp} (nvidia-smi)"))
 
@@ -1568,7 +1581,7 @@ def inventory_block():
         sub_dev = _read(os.path.join(p, "subsystem_device"))
         sub_ven = _read(os.path.join(p, "subsystem_vendor"))
         devid = int(devid_s, 16) if devid_s.startswith("0x") else 0
-        name, vbios, drv = smi.get(bdf, ("unknown", "", ""))
+        name, vbios, drv = smi.get(_norm_pci_bdf(bdf), ("unknown", "", ""))
         print(inv_line(f"GPU {i}: {name}"))
         pci = f"10de:{devid:04x}"
         if sub_dev.startswith("0x") and sub_ven.startswith("0x"):
