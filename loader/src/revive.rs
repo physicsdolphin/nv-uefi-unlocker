@@ -767,7 +767,7 @@ fn sbr_gpu_impl(
         }
     }
     // Location first (the card's PciIo is exclusively claimed here).
-    let Some((seg, gpu_bus, _, _)) = gpu.pci.get_location() else {
+    let Some((seg, gpu_bus, gpu_dev, gpu_fun)) = gpu.pci.get_location() else {
         info!("GPU-SBR: card location unavailable - SBR skipped, chain continues");
         return SbrOutcome::Skipped;
     };
@@ -819,6 +819,39 @@ fn sbr_gpu_impl(
         info!("GPU-SBR: no parent bridge found - SBR skipped, chain continues");
         return SbrOutcome::Skipped;
     };
+    // Disconnect firmware drivers bound to sibling PCI functions on the same
+    // multi-function GPU device `(seg, gpu_bus, gpu_dev)` (e.g., Turing USB-C
+    // xHCI fn 2 `10de:1ad6` owned by UEFI XhciDxe) BEFORE SBR clears their
+    // BARs/COMMAND and Stage B relocates them; otherwise XhciDxe's
+    // ExitBootServices() callback hangs polling a reset/unmapped BAR0 during
+    // OS bootloader handoff. Scoping strictly to `(seg, gpu_bus, gpu_dev)`
+    // avoids touching any peer devices/bridges behind a PCIe switch.
+    for handle in handles.iter() {
+        let loc_cls = unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams { handle: *handle, agent: boot::image_handle(), controller: None },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }
+        .ok()
+        .and_then(|p| {
+            let loc = p.get_location()?;
+            let cls = p.config_read_u32(0x08) >> 8;
+            let cmd = p.config_read_u16(0x04);
+            Some((loc, cls, cmd))
+        });
+        let Some(((hseg, hbus, hdev, hfun), cls, cmd)) = loc_cls else {
+            continue;
+        };
+        if hseg != seg || hbus != gpu_bus || hdev != gpu_dev || hfun == gpu_fun {
+            continue;
+        }
+        let st = boot::disconnect_controller(*handle, None, None);
+        info!(
+            "GPU-SBR: pre-SBR sibling disconnect {:04x}:{:02x}:{:02x}.{} class={cls:#08x} pre_cmd={cmd:#06x} -> {:?}",
+            hseg, hbus, hdev, hfun, st.map(|_| ())
+        );
+    }
     // Safety: GetProtocol, same as enumerate().
     let Ok(port) = (unsafe {
         boot::open_protocol::<PciIo>(
