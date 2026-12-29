@@ -1,6 +1,6 @@
 # v2.3.0-rc6（2026-12-29）—— 预发布：GTX 16 / CMP 30HX 正式入主线、Quadro 默认开启、40 系 OVR / ACPI L2 / ReBAR 双路径
 
-**本版是 v2.3.0-rc5 之后的增量预发布（GitHub 标记为 Pre-release）**，**最新稳定版仍是 v2.2.1**。本版正式把 16 系（GTX 16 / CMP 30HX，TU116/TU117）纳入主线标准流程：四门 64 KB 金标 payload + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR，四扇 PLM 门保持 OPEN；合入 2026-12-25 之后 main 的 slow-GOP 自适应静音、ReBAR 双路径与 ssdiag 0.9.13；**20/30/40 系 Quadro override 改为默认开启（门控反向）**；**40 系默认 payload 切换为 `FEAT_PLM + XVE_PLM + RECONFIG_PLM` 六写金标，旧 `\tx-ada-feat-only.txt` 标记退役**。本说明同时给出 16 系“此前不能”的本质与 resense 路径、Quadro / 40 系 OVR / ACPI L2 `guard` / ReBAR 双路径的机理、16 系 TPC 解锁矩阵，以及 30 系当前为何仍无法回收 TPC。发布准备零 GPU 写入、零真实硬事务。
+**本版是 v2.3.0-rc5 之后的增量预发布（GitHub 标记为 Pre-release）**，**最新稳定版仍是 v2.2.1**。本版正式把 16 系（GTX 16 / CMP 30HX，TU116/TU117）纳入主线标准流程：四门 64 KB 金标 payload + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR，四扇 PLM 门保持 OPEN；合入 2026-12-25 之后 main 的 slow-GOP 自适应静音、ReBAR 双路径（含 DXE GCD 空闲 MMIO 窗口判据）与 ssdiag 0.9.13；**20/30/40 系 Quadro override 改为默认开启（门控反向）**；**40 系默认 payload 切换为 `FEAT_PLM + XVE_PLM + RECONFIG_PLM` 六写金标，旧 `\tx-ada-feat-only.txt` 标记退役**。本说明同时给出 16 系“此前不能”的本质与 resense 路径、Quadro / 40 系 OVR / ACPI L2 `guard` / ReBAR 双路径的机理、16 系 TPC 解锁矩阵，以及 30 系当前为何仍无法回收 TPC。发布准备零 GPU 写入、零真实硬事务。
 
 ## 一、核心更新
 
@@ -30,7 +30,7 @@
 - **main 自 rc5 以来的其他合入**：
   - Quadro override（**rc6 起默认开启**，见上条）：Turing `0x409654`、Ampere/Ada `0x823808`，ssdiag 默认转储补齐 Ampere/Ada FEAT tail 并解码原始 override 请求位。
   - `console = on|auto|off`：慢 GOP 自动静音（超时/中位检测，仅关屏显镜像，文件日志保留），修复慢 iGPU GOP 挂起类报告。
-  - ReBAR：`cya_cfg` 激活路线（CFG selector 随 advertise 字段推导）、优先 DXE GCD 空闲 MMIO 上限回退 `_CRS`；`DLLLA` 位 13 与 32-bit LnkCap 修正。
+  - ReBAR：`cya_cfg` 激活路线（CFG selector 随 advertise 字段推导）、优先 DXE GCD 空闲 MMIO 上限回退 `_CRS`（新窗口判据，详见 §2.5）；`DLLLA` 位 13 与 32-bit LnkCap 修正。
   - ssdiag 0.9.1–0.9.13 合入：OVR race 多 GPC/全 RECONF 选择与 `--all-cards` 批处理、Hopper GH100 只读扫描、Blackwell GB20x die 表/密集槽位/TPC 矩阵修复、若干 Windows Legacy 触发与 driver 未加载时 `diag-unlock.py` 修复；文档与证据归档（issue #370 等）。
 
 ## 二、专题机理与边界
@@ -64,6 +64,7 @@
 ### 2.5 ReBAR 双激活路径：`xve_pair` 与 `cya_cfg`
 
 - **公共 Stage A / Stage B**：Stage A 是只读平台预检（父桥 64-bit prefetch 窗口、占用、ACPI `_CRS` 求值，`ssdiag PLATFORM-*`），不写寄存器。Stage B 是带事务回滚的 BAR1 重放置：`rebar_realloc = shift-only` 只做 InPlace/Move、零桥写；`best-effort` 依次尝试 InPlace → Move → Expand，必要时改写父桥 prefetch 窗口、重定位同卡 sibling BAR，disable-first 写序、逐项读回、失败回滚。`rebar = auto` 按可用显存选最小覆盖的 2 的幂档（8G→`13/7`、12G→`14/8`、20G→`15/9`；**48 GiB 改装 4090 的 46068 MiB usable FB → `16/10` = 64 GiB/64 GiB**），扩窗仍需显式 `rebar_realloc = best-effort`；`rebar_place_at` 可手工钉 ceiling，并由 `_CRS` 校验。
+- **DXE GCD 空闲 MMIO 窗口判据（新增，High confidence 优先 ceiling）**：Stage B 在 `best-effort` / `rebar_place_at` 规划时，通过 PI `EFI_DXE_SERVICES.GetMemorySpaceDescriptor()` **只读**查询池基址所在的未分配 MMIO GCD descriptor（不调用 `AddMemorySpace` / `AllocateMemorySpace` / `SetMemorySpaceAttributes`，不改变固件资源、不产生跨 OS 保留）：有校验通过的 evaluated `_CRS` 池时，取池基址所在 free descriptor 与 `_CRS` 池求交；有 `rebar_place_at` pin 时，取 pin 与 pin 基址所在 free descriptor 求交；无 `_CRS` 时，EFI host pool 基址上的 free MMIO descriptor 可作为 High 候选。结果作为优先 High-confidence ceiling，日志为 `REBAR-PLACE: GCD free MMIO ... (confidence High, source ...)`。**GCD 是优先判据而非硬边界**：若 GCD 目标放不下 demand 或计划窗口，Stage B 回退到已验证的 `_CRS`/legacy ceiling 重新规划/检查（日志 `falling back to validated _CRS/legacy ceiling ...`），只有 GCD 与 CRS/legacy 回退都放不下才零写拒绝；InPlace 不要求 GCD free（现窗口已在解码中）。实测 Z170-A `_CRS` 池 64 GiB、GCD free descriptor `0x2000000000+0xfe0000000`（63.5 GiB）；`_CRS` 上界 192 GiB 而 GCD 只到 191.5 GiB，不能据其末 512 MiB 否定 `_CRS` 已放下的历史配置。GCD free-mmio 仍不是 ACPI 路由证明，最终判据仍是配置读回、BAR0 witness 与 Windows 枚举。
 - **两条激活寄存器路径（`rebar_route`）**：
   - `xve_pair`（默认）：XVE 页 pair。`0x88610` advertise 字段 `(old & ~0xf80) | 0x800 | (adv_field << 7)`，`0x88bc0` select `(old & ~0x1f00) | (size_idx << 8)`；写前先查 `0x88bbc` 支持掩码的 `bit(size_idx+4)`，写后逐项读回，失败恢复。PciIo extended config >0x100 在固件上返回 UNSUPPORTED，所以走 MMIO 镜像。
   - `cya_cfg`（旧名保留；本质是 CFG 路线）：读 `CYA 0x88724` 仅记录（1f07 实测主机写 0x30 读回仍 0x08，主机写无效，不写 CYA）；写 `CFG 0x88dcc = (stock & ~0xf) | 0x80000000 | selector`，selector 从右侧 advertise 推导 = advertise（top size_idx = advertise + 6，4-bit 域 1..15；`advertise=0` 不写 CFG），写后读回；再查 `CAP 0x88bbc` 支持掩码；最后写 `CTL 0x88bc0` select `size_idx` 并读回（`select=0` 不写 CTL）；失败按 CTL→CFG 逆序恢复，恢复验证失败停机不链载。1f07（Turing）实测 `13/7`（8 GiB）与 `14/8`（16 GiB）整链成功。`\tx-rebar-ecam.txt` 保留为旧 ECAM-direct pair。**40 系（AD10x）例外**：默认六写载荷只打开 FEAT_PLM+XVE_PLM+RECONFIG_PLM、不写 CYA/CFG，且 Ada 上主机写 CYA/CFG 实测被硬件忽略（gpu-unlock-bar1 八卡证据：只有 SEC2 直写 CYA/CFG 有效）。因此 `rebar_route = cya_cfg` 在 40 系上由 loader 在**任何 claim/SBR/pair 写之前**拒绝（`REBAR: REFUSED before write ... use rebar_route = xve_pair`；若 `rebar_then_tx` 开启仍只执行解锁事务，ReBAR 零写；若 rebar-only 则直接交棒）；40 系必须使用 `xve_pair`（默认）。
@@ -120,7 +121,8 @@
 | `BOOTX64.EFI.readonly.2.3.0-rc6` | 只读负控版（647,680 B） | `2b8fdb0121e7688f901557c2b30157d9dd72f8b3cdb986195faae1ef755fa671` |
 | `nv-uefi-unlocker-v2.3.0-rc6.zip` | 全家桶（8 成员；`EFI/BOOT/BOOTX64.EFI` 为上述 TX 版；1,697,199 B） | `d5791793de5dd36eee5cfc8e539c4330c2cea7a3aad8136addcc870b05dabb7c` |
 | `ssdiag-x86_64-windows-0.9.13.exe` | 系统内诊断（933,376 B；TU11x 新判据） | `12ba7dac7bbe6ba4884cdcb309c8c839687c47ee6b59ab131cb57f1f86b4ddea` |
-| `SHA256SUMS.2.3.0-rc6` | 上述四项的校验和（382 B） | `bfd71598d6befedd95d6a0c42eadee8bfd8a71b8e284d6688ee47152ccda8091` |
+| `diag-unlock.py` | Linux 系统内诊断脚本（409,612 B；同步 TU11x 新判据、`python3 diag-unlock.py`） | `ede1fdc72203aeff2c0f8fde02df686f4df6310f6aa11ec44f380b928eed2b27` |
+| `SHA256SUMS.2.3.0-rc6` | 上述五项资产的校验和（463 B） | `5501d4fb5bc0d65ac46e14d03b5ab8d6b2460003068d8a526f49ebe9ae3d011f` |
 
 zip 的 8 个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_64-linux`、`assets-x86_64-windows.exe`、`make-usbroot.ps1`、`make-usbroot.sh`、`EFI/BOOT/BOOTX64.EFI`；内层 `SHA256SUMS.txt` 覆盖其余 7 个成员，解压后 `sha256sum -c SHA256SUMS.txt` 全部通过。
 
@@ -139,7 +141,7 @@ zip 的 8 个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_
 - **混合模式 ACPI 用户**：在 `tx.ini` 用 `acpi_patch = all` 搭配 `acpi_patch_method = guard`（默认仍为 `full_nop`）；先用 `acpi_patch = scan` 或 `ssdiag` 确认强 `_ADR` 锚和靶命中，再开启补丁。该路径易失、每引导重放，且仍需按机型回传日志验证。
 - **ReBAR 路线选择**：16~30 系可选 `rebar_route = xve_pair`（默认）或 `cya_cfg`；**40 系只支持 `xve_pair`**，`cya_cfg` 在零写阶段拒绝（默认载荷不写 CYA/CFG，Ada 主机 CYA/CFG 写被忽略）。扩父桥窗口仍需 `rebar_realloc = best-effort`（`rebar = auto` 只选档，不自动获得桥窗写权限）；S3 恢复不兼容，建议使用 S4 或跳过 ReBAR。Linux 4090 48G 大 BAR1 可走省预算路线：默认 Ada payload 已打开 `XVE_PLM 0x88ff4`（不写 CYA/CFG），UEFI 只解锁交棒、系统内 unbind 后写 XVE pair 并在 Linux 内重排资源（见 §2.5；issue #370 实测已证 64 GiB capability 翻转，该机 32 GiB 窗口故未做实际 64 GiB 放置）。
 - **30 系用户**：目前可用的仍是 SS / Quadro / ReBAR；TPC/SM 回收的 GA102 实验臂需实机读数，`--ovr-race` 仅作为显式探针，不要当作解锁功能。
-- **系统内验证**：使用 `ssdiag-x86_64-windows-0.9.13.exe`；TU11x 应看到 `[PASS] TU11x fuse-shadow:`、`[PASS] TU11x Gen3 policy:` 与 TPC 矩阵；`VERDICT [turing]: UNLOCKED (TU11x fuse-shadow state live; ...)`。若 TPC 未启用但 fuse-shadow 状态正常，整体 verdict 仍成立；`VERDICT` 不再要求 FEAT SS0/SS1 或 8 门全开。
+- **系统内验证**：Windows 使用 `ssdiag-x86_64-windows-0.9.13.exe`，Linux 使用 release 附件 `diag-unlock.py`（`python3 diag-unlock.py`，只读需 root）；TU11x 应看到 `[PASS] TU11x fuse-shadow:`、`[PASS] TU11x Gen3 policy:` 与 TPC 矩阵；`VERDICT [turing]: UNLOCKED (TU11x fuse-shadow state live; ...)`。若 TPC 未启用但 fuse-shadow 状态正常，整体 verdict 仍成立；`VERDICT` 不再要求 FEAT SS0/SS1 或 8 门全开。
 - **已知限制**：
   - issue #382 机器上默认 `bootmgfw.efi` 链载在 `CHAIN-BOUNDARY: StartImage enter` 后黑屏挂起，使用 `exit_fw = true` 交回固件可正常进 Windows；`exit_fw` 需要 persistent `BootOrder` 中 Windows Boot Manager 在 loader 前，`BootNext` 自动重放属于本机定制。该链载问题另行排查。
   - `OPT_SM_SPEED_SELECT_*` 影子行改写的实际 SM 速率提升尚未在本仓做基准量化；ssdiag 只验证影子/策略状态，不替代频率/吞吐基准。
