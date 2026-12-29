@@ -1,6 +1,6 @@
 # Turing TPC 解锁潜力表（T10 / 工作站 / 企业级 / 移动端）
 
-> 更新：2026-12-28。范围：只评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC；不评估 SS 速率解锁、BAR1、整 GPC 拓扑或 PCIe 链路解锁。
+> 更新：2026-12-29。范围：只评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC；不评估 SS 速率解锁、BAR1、整 GPC 拓扑或 PCIe 链路解锁。
 >
 > **读回是唯一判据**：表中“标称 SM”是按公开规格折算。任何卡上机前，必须先用 `ssdiag ... tpc`（或 `diag-unlock.py`）读取 `STATUS_OPT_TPC_GPC`、`OPT_TPC_GPCx_DISABLE`、`CTRL_OPT_TPC_GPCx`、`DEFECTIVE`、`DISABLE_CP` 与 `STATUS_OPT_GPC`；同型号不同批次/熔丝的缺口构成可能不同，以本卡读回为准。
 
@@ -10,7 +10,7 @@
 - `tpc_unlock = all-off` 只清**活动 GPC 内**、`DEFECTIVE=0 && DISABLE_CP=0` 的健康 `[OFF]`；`[DEF]` 自动保留。被 `STATUS_OPT_GPC` 标记的整 GPC 禁用行会被跳过，显式目标也会被拒绝；整 GPC 的拓扑锁存无法在 EFI/运行时刷新。
 - `缺失 TPC` 是标称总缺口，不等于可回收数。若缺口来自整 GPC 禁用，当前 `tpc_unlock` 无法恢复；只有活动 GPC 内的分散 OFF/DEF 才进入 `all-off` 的判定。
 - 满 die（缺失 0 TPC）只表示没有 TPC 可回收，不表示没有 SS 速率锁。
-- **TU116/TU117（`tu11x`）特别说明**：loader 的 TPC 阶段几何已包含 TU116/TU117，但 rc5 钉死的 `v67-tu11x-four-plm.bin`（`a09fd699…`）只开 `FEAT_PLM` + `WPR2_HI`；TPC 阶段还要求 `DEBUGCTRL_PLM 0x210e0` 与 `FLOORSWEEP_PLM 0x210dc`。因此 TU11x 需要一份新的 4 写 TPC payload（`0x409650/0x210e0/0x210dc=0xffffffff, 0x1fa828=0`）并更新 pin；且 16 系 FWSEC/booter 后 Windows Code 43 尚未解决。**表内 TU11x 行是硬件/几何可行性评估，不是已可用的交棒结论。**
+- **TU116/TU117（`tu11x`）标准流程（v2.3.0-rc6 起）**：`v67-tu11x-four-plm.bin`（SHA-256 `56e5addb…`，64,000 B）四写打开 `DEBUGCTRL_PLM 0x0210e0` / `FLOORSWEEP_PLM 0x0210dc` / `XVE_B_PLM 0x088ab4` / `XP3G_PLM0 0x08e1b0`（四门保持 OPEN；TPC 阶段只需前两门），宿主完成 Row-0/1 fuse-shadow re-sense 与目标影子改写后，以 `stock signature 复原 → clean post-Gen3 FLR` 交棒（与 30 系同构），不再依赖 FEAT SS / `FEAT_PLM`。表内行是硬件/几何评估；实际回收以逐卡 `ssdiag` 读回的 OFF/DEF 与 FLR 后状态为准。
 - 移动/工作站卡通常需要可进入预驱动 UEFI 窗口；也可走 Windows 宿主工具移植（Row-0/1 re-sense + 12 写 all-gates payload，已在 TU106 RTX 2060 Mobile #342 实测成功），但需独立实现并处理 Optimus 空闲 D3 / 驱动接受等平台条件。
 
 ## 完整表
@@ -46,20 +46,20 @@
 | 移动端工作站 | Quadro T2000 Mobile / Max-Q、Quadro T1200 Laptop、Quadro T550 Laptop、GeForce MX550、GTX 1650 Mobile / Max-Q、GTX 1650 Ti Mobile（TU117 版） | TU117 | 16 / 16 | 0 | 满 die（1024 CUDA = 16 SM），无 TPC 可解 |
 | 移动端工作站 | Quadro T1000 Mobile / Max-Q | TU117 | 12 / 16 | 2 TPC（4 SM） | 768 CUDA = 12 SM；2 个 TPC 缺口，按 OFF/DEF 逐卡（注意不是桌面 NVIDIA T1000 的 14 SM） |
 | 移动端工作站 | Quadro T600 Mobile / T600 Laptop、Quadro T500 Mobile / NVIDIA T500、GeForce MX450 | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 则 `all-off` 可回收（14→16 SM），逐卡读回 |
-| 移动端 GTX 16 | GTX 1660 Ti Mobile / Max-Q | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解（TU11x 驱动接受问题另论） |
-| 移动端 GTX 16 | GTX 1660 Laptop | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；TU11x 需 4 写 TPC payload 且驱动接受未解，先读回 OFF/DEF |
-| 移动端 GTX 16 | GTX 1650 Ti Mobile（TU116 版，`2192`） | TU116 | 16 / 24 | 4 TPC（8 SM） | 4 TPC 缺口；TU11x 需新 payload/驱动接受未解，逐卡读回 |
-| GTX 16 桌面 | GTX 1660 Ti（`2182`） | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解（TU11x 驱动接受问题另论） |
-| GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；1660 Super `21c4` 冷读已见 GPC0 OFF 候选，但 TU11x 尚缺 TPC 门 payload、Windows Code 43 未解；逐卡读回 OFF/DEF |
-| GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；TU11x 需新 payload/驱动接受未解，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
-| GTX 16 桌面 | GTX 1650（TU116 版，`2188`） | TU116 | 14 / 24 | 5 TPC（10 SM） | 5 TPC 缺口（896 CUDA）；TU11x 需新 payload/驱动接受未解，逐卡读回 |
-| GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 DEF/CP=0 可 `all-off` 回收；TU11x 需新 payload/驱动接受未解 |
+| 移动端 GTX 16 | GTX 1660 Ti Mobile / Max-Q | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
+| 移动端 GTX 16 | GTX 1660 Laptop | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；标准 TU11x 流程可用，先读回 OFF/DEF |
+| 移动端 GTX 16 | GTX 1650 Ti Mobile（TU116 版，`2192`） | TU116 | 16 / 24 | 4 TPC（8 SM） | 4 TPC 缺口；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1660 Ti（`2182`） | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
+| GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；1660 Super `21c4` 冷读已见 GPC0 OFF 候选；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；标准 TU11x 流程可用，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
+| GTX 16 桌面 | GTX 1650（TU116 版，`2188`） | TU116 | 14 / 24 | 5 TPC（10 SM） | 5 TPC 缺口（896 CUDA）；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口；**issue #382 实机 `all-off` 14→16 SM 成功**（clean post-FLR，系统内 8 TPC / 16 SM） |
 | GTX 16 桌面 | GTX 1630（`1f83`） | TU117 | 8 / 16 | 4 TPC（8 SM） | 512 CUDA = 8 SM；4 个缺口，低端切割，逐卡读回 |
 | 桌面低功耗工作站 | NVIDIA T1000 / T1000 8GB（`1fb0/1ff0`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 可 `all-off` 回收 |
 | 桌面低功耗工作站 | NVIDIA T600（`1fb1`） | TU117 | 10 / 16 | 3 TPC（6 SM） | 640 CUDA = 10 SM；3 TPC 缺口，逐卡读回 |
 | 桌面低功耗工作站 | NVIDIA T400 / T400 4GB / T400E（`1fb2/1ff2`） | TU117 | 6 / 16 | 5 TPC（10 SM） | 384 CUDA = 6 SM；低端切割，DEF/整 GPC 概率高，逐卡读回，不保证可补满 |
 | CMP 矿卡 | CMP 40HX（`1f0b`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 上游已有实机证据：14/16 dump 为 `GPC0.TPC0` SKU binning（`DEF=CP=0`），34→36 SM 且 CUDA `%smid` 36/36 验证通过；本仓通用 `tpc_unlock` 适用于该形态，但本仓尚未完成 `1f0b` 实机门控验证 |
-| CMP 矿卡 | CMP 30HX（`2189`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 按 1408 CUDA = 22 SM 折算；TU11x 需 4 写 TPC payload 且驱动接受未解；Gen3 解锁另属独立项目 |
+| CMP 矿卡 | CMP 30HX（`2189`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 按 1408 CUDA = 22 SM 折算；标准 TU11x 流程覆盖（含身份门）；Gen3 解锁另属独立项目，实机待回传 |
 | CMP 矿卡 | CMP 50HX（`1e09`） | TU102 | 56 / 72 | 8 TPC（16 SM） | 与 T10 同 56 SM（28/36 TPC）档；公开熔丝/拓扑资料不足，逐卡读回缺口构成；整 GPC 禁用行当前无法恢复，勿假设 `all-off` 一定能补满 |
 
 ## Windows 宿主工具成功样本（2026-12-25，issue #342）
@@ -83,7 +83,7 @@
     ```
   - `nvlddmkm` 启动后读回相同；CUDA `CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT = 36`，测得 36 个不同 `%smid`（0..35）；INT/FP32 kernel 在每个 SM 上结果一致；3.6M 个 FP16 256×256 乘积逐位一致，抽样与 CPU FP64 参考误差 ≤0.031。
   - 同 ~88 W 限制下（两列均开 tensor 解锁，36 SM 仅一轮）：transformer block training FP16 autocast 45.0–45.6→48.8 it/s，FP32 GEMM 4.0→4.5 TF，FP16 GEMM FP16acc 25.9–26.9→30.4 TF；受功耗墙影响时钟下降。
-- 边界：Optimus 笔记本空闲时 dGPU 会进 D3，操作者预计在按 36 SM 配置的驱动下可能回退到 30 SM，因此工具保持一个小 CUDA context 保活，并设计为退出前恢复 cut（退出路径尚未测试）。该验证证明 **Windows 宿主工具移植可行**（至少 TU106 + legacy CPU-RM 592.00），不等于所有 16 系/移动平台已经可用；TU11x 仍需新的 TPC payload 与驱动接受验证。
+- 边界：Optimus 笔记本空闲时 dGPU 会进 D3，操作者预计在按 36 SM 配置的驱动下可能回退到 30 SM，因此工具保持一个小 CUDA context 保活，并设计为退出前恢复 cut（退出路径尚未测试）。该验证证明 **Windows 宿主工具移植可行**（至少 TU106 + legacy CPU-RM 592.00），不等于所有 16 系/移动平台已经可用；TU11x 的标准 UEFI 流程已由 v2.3.0-rc6 的四门金标 + Row-0/1 fuse-shadow re-sense + clean post-Gen3 FLR 提供（见上）。
 
 ## 现场样本（EFI / Windows 读回，2026-12-25 起）
 
@@ -129,5 +129,5 @@
 
 - 先看 `STATUS_OPT_GPC` 的整 GPC 禁用 mask，再看每个活动 GPC 的 `STATUS_OPT_TPC_GPC` / `OPT_TPC_GPCx_DISABLE` / `DEFECTIVE` / `DISABLE_CP`；`all-off` 只对活动 GPC 内 `DEF=CP=0` 的 OFF 位生效。
 - 建议顺序：先由 `ssdiag tpc` 预测可回收数 → 记录前后矩阵 → EFI `tpc_unlock = all-off` → Windows 侧 `ssdiag tpc` 与 CUDA `%smid`/驱动 SM 数复核。`all-off-def` 仅诊断：打开 DEF 通常会出 CUDA 错误（T10 风险臂），但 D#358 评论 20808230 的 2 张 2080 Ti 中出现 1 个 DEF（GPU0 `GPC0.TPC3`）72 SM 通过测试、1 个 DEF（GPU1 `GPC4.TPC1`）37 s 内 Xid 13/43——部分 DEF 可能可用但概率很小，绝不能当日常解锁目标。
-- 本表是硬件潜力评估；TU11x 还需补齐 TPC payload 与驱动接受问题，工作站/移动端卡还需逐卡验证。
+- 本表是硬件潜力评估；TU11x 已于 v2.3.0-rc6 接入标准流程（具体回收以逐卡 OFF/DEF 为准），其他工作站/移动端卡仍需逐卡验证。
 - **读回成功 ≠ 算力可用**：第 5 张 T10 的 GPC3.TPC2 强开后 58 SM、58/58 `%smid`、INT32 PASS，但 FP16 出 NaN/Inf、FP32 最大误差 51.74 并触发 Xid 31；GPC4.TPC2 强开后则在 `GSP_RM_ALLOC` 触发 PRI 超时 `0xbadf2025`、Xid 120/119/154 与 BMC Watchdog2 硬重启。DEF 位不能当日常解锁目标；该卡原厂 `READOUT_1=0x00000000` 已全速，56/72 SM 即物理上限。
