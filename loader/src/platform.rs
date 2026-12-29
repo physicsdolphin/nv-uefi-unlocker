@@ -41,8 +41,37 @@ pub(crate) struct Bridge {
     pub(crate) primary: u8,
     pub(crate) secondary: u8,
     pub(crate) subordinate: u8,
+    pub(crate) is_root_port: bool,
     pub(crate) prefetch: Option<Window>,
     pub(crate) mem: Option<Window>,
+}
+
+/// Walk standard PCI capability list and return true when the PCI Express
+/// Capability (ID 0x10) reports Device/Port Type == 0x4 (Root Port of PCIe
+/// Root Complex). Used to recognize multi-root server root ports whose
+/// primary bus is non-zero (e.g., Xeon Scalable / EPYC).
+fn pcie_is_root_port(pci: &PciIo) -> bool {
+    let status = pci.config_read_u16(0x06);
+    if status & 0x0010 == 0 {
+        return false;
+    }
+    let mut ptr = pci.config_read_u8(0x34) & 0xFC;
+    for _ in 0..48 {
+        if ptr < 0x40 {
+            break;
+        }
+        let cap_id = pci.config_read_u8(u32::from(ptr));
+        let next = pci.config_read_u8(u32::from(ptr) + 1) & 0xFC;
+        if cap_id == 0x10 {
+            let pcie_caps = pci.config_read_u16(u32::from(ptr) + 2);
+            return ((pcie_caps >> 4) & 0x0F) == 4;
+        }
+        if next == ptr {
+            break;
+        }
+        ptr = next;
+    }
+    false
 }
 
 impl Bridge {
@@ -159,6 +188,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
             if let Some(w) = mem {
                 used.push(w);
             }
+            let is_root_port = pcie_is_root_port(&pci);
             bridges.push(Bridge {
                 seg,
                 bus,
@@ -168,6 +198,7 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
                 primary,
                 secondary,
                 subordinate,
+                is_root_port,
                 prefetch,
                 mem,
             });
@@ -274,7 +305,7 @@ pub(crate) fn chain_for(bridges: &[Bridge], seg: usize, bus: u8) -> Vec<Bridge> 
             .max_by_key(|b| b.secondary);
         let Some(b) = next else { break };
         chain.push(*b);
-        if b.primary == 0 || b.primary == cur {
+        if b.primary == 0 || b.is_root_port || b.primary == cur {
             break;
         }
         cur = b.primary;

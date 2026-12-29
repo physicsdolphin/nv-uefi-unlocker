@@ -1026,9 +1026,10 @@ where
     }
     // Validate topology/root reachability for ALL chain lengths (a lone
     // non-root DSP bridge must refuse too - every length reaches a root
-    // port at primary bus 0).
+    // port: either primary bus 0 on single-root hosts or a PCIe Root Port
+    // on multi-root server platforms such as Xeon Scalable / EPYC).
     if !crate::platform::chain_topology_valid(&scan.chain, g.seg, g.bus as u8)
-        || scan.chain.last().is_none_or(|b| b.primary != 0)
+        || scan.chain.last().is_none_or(|b| b.primary != 0 && !b.is_root_port)
     {
         info!(
             "REBAR-PLACE: REFUSED - bridge chain ({} level(s)) is not a valid root-reachable \
