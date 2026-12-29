@@ -1,0 +1,7 @@
+Run 3 observation window (Windows System log, providers nvlddmkm and Display)
+
+Windows started:   2026-12-29T13:54:34
+78 SM active from: 2026-12-29T13:55:24
+Checked until:     2026-12-29T15:02:13
+Events in window:  0
+Control:           the same query over 13:28-13:30 (run 1 TDR) returns 15 events
