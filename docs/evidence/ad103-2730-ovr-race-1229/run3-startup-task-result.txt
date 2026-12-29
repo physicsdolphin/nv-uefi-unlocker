@@ -1,0 +1,10 @@
+2026-12-29 13:55:17.687 === startup task running
+2026-12-29 13:55:20.004 task deleted, this will not run again
+2026-12-29 13:55:20.677 check rc=0 lock=0xffffffff status=0x00000001 override=0x00000000 defect=0x00000000 reconfig=0x00000001
+2026-12-29 13:55:20.907 GPU idle power-down off for this driver start
+2026-12-29 13:55:20.908 enabling GPC0 TPC0
+2026-12-29 13:55:24.454 step exit 0 : ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)
+2026-12-29 13:55:26.654 GPU status OK
+2026-12-29 13:55:26.669 power-down setting removed again: True
+2026-12-29 13:55:31.855 GPU driver errors so far: 0
+2026-12-29 13:55:31.855 === finished

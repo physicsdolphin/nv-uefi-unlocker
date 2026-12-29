@@ -1,0 +1,7 @@
+NVIDIA RTX 5000 Ada Generation Laptop GPU | driver reports 78 SMs | work ran on 78 different SMs (ids 0-77)
+  fp32    runs  46  wrong blocks 0  distinct results 244/256      202685 blocks/s at 1695 MHz   vs baseline +8.5% raw, +12.4% per MHz
+  fp64    runs  28  wrong blocks 0  distinct results 256/256      116285 blocks/s at 2355 MHz   vs baseline +6.8% raw, +6.1% per MHz
+  fp16    runs  30  wrong blocks 0  distinct results 35/256      127487 blocks/s at 2070 MHz   vs baseline +6.5% raw, +11.9% per MHz
+  int32   runs  30  wrong blocks 0  distinct results 256/256      123702 blocks/s at 1905 MHz   vs baseline +7.3% raw, +7.3% per MHz
+  tensor  runs  30  wrong blocks 0  distinct results 256/256      125912 blocks/s at 2340 MHz   vs baseline +4.8% raw, +4.1% per MHz
+RESULT: ALL CORRECT | golden eb742ee24deb

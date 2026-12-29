@@ -1,0 +1,15 @@
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics Exception: ESR 0x50d730=0x31 0x50d734=0x0 0x50d728=0x0 0x50d72c=0x30
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics SM Warp Exception on (GPC 1, TPC 2, SM 1): MMU NACK Errors
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics SM Warp Exception on (GPC 1, TPC 0, SM 1): MMU NACK Errors
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics Exception: ESR 0x50cfb0=0x10020 0x50cfb4=0x0 0x50cfa8=0x0 0x50cfac=0x1000
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics Exception: ESR 0x50c7b0=0x10020 0x50c7b4=0x0 0x50c7a8=0x0 0x50c7ac=0x1000
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics Exception: ESR 0x50cf30=0x31 0x50cf34=0x0 0x50cf28=0x0 0x50cf2c=0x20
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics SM Warp Exception on (GPC 1, TPC 1, SM 1): MMU NACK Errors
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics Exception: ESR 0x50e7b0=0x34 0x50e7b4=0x0 0x50e7a8=0x800 0x50e7ac=0x160
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics Exception: ESR 0x50d7b0=0x10020 0x50d7b4=0x0 0x50d7a8=0x800 0x50d7ac=0x1000
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics SM Warp Exception on (GPC 1, TPC 3, SM 1): MMU NACK Errors
+2026-12-29T13:28:56 id=13 \Device\Video12 | Graphics Exception: ESR 0x50dfb0=0x10020 0x50dfb4=0x0 0x50dfa8=0x800 0x50dfac=0x160
+2026-12-29T13:28:56 id=153 \Device\Video12 | Error occurred on GPUID: 100
+2026-12-29T13:29:00 id=153 \Device\Video12 | Resetting TDR occurred on GPUID:100
+2026-12-29T13:29:01 id=153 \Device\Video12 | Reset TDR occurred on GPUID:100
+2026-12-29T13:29:01 id=153 \Device\Video12 | Restarting TDR occurred on GPUID:100
