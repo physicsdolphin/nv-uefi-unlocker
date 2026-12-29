@@ -17,6 +17,7 @@
 | 门 | 层级 | 家族 | 收益 | 状态 |
 |---|---|---|---|---|
 | SS0/SS1 SM 速率 | 配置层 | tu10x/tu11x/ga102/ad102 | FP16/BF16/TF32 1.5–2.6× 实测 | **在树**（四族预设已进 falcgen `--gate ss`，钉 SHA 自测） |
+| Quadro hardware graphics (`0x823808`) | Config layer (reuses `FEAT_OVR_PLM 0x823804`, host write, 0 payload budget) | ga10x (verified) / ad10x (untested on silicon) | OpenGL `GL_LINE_SMOOTH` 27.95× / `GL_LIGHT_MODEL_TWO_SIDE` 25.68× / combined wireframe 30.50× (GA102 consumer driver `621.47`, same-boot A/B) | **Opt-in arm in tree** (`tx.ini` `quadro` / `\tx-quadro.txt`, default OFF; GA102 `10de:2208` verified `0x823814: 0x233->0x300` survives FLR, other SKUs untested; #169) |
 | AD102 BAR1 size（2^n） | 配置层 | ad102 | BAR1 上限 24/48G → 64G（vLLM TP8 实证） | 构造已并入 falcgen `--gate bar1`（64G=实证档；其余 2^n 档 UNPROVEN）；**实机仍欠 2684 卡验证（M5 门）** |
 | CMP PCIe Gen2 | 配置层 | Turing CMP（50HX 实证） | 链路 Gen1→Gen2 2× | 研究档：Turing 帧预算 2 写封顶，第三写（XP3G）进不去——突破=pivot 重排（数周级） |
 | Turing BAR1 (ReBAR) | strap 层 | tu10x/tu11x | BAR1 至 64GiB | **已交付（2026-11-24 TU106 实机全链）**：loader `\tx-rebar.txt`（claim+SBR 窗口内 XVE 镜像写 0x610 advertise+0xBC0 select，NV_30_DXE 模板）→ Windows 仲裁器按 advertisement 取最大可容纳档（TU106 8GB 卡实测拿到 idx15=32G，#211 GA102 同形终态）——PSTRAPS DXE 路线之外的第二载具，免 BIOS 改、每次引导重放；发布公告 [D#293](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/293)。**平台窗口预检（2026-12-10，Stage A）**：claim/SBR 之前只读解析父桥 64-bit prefetch 窗口 + `_CRS` 提示 + 占用，`reswin` 计划器按广告需求窗给出可放置档（预检固定只读；旧 `rebar_fit` 已移除）；拒绝码/算法见 [platform-window-preflight.md](platform-window-preflight.md)；in-OS 镜像：`ssdiag` 默认输出的 PLATFORM-* 块 |

@@ -34,8 +34,17 @@ pub mod regs {
     pub const SEC2_BOOTVEC: u32 = SEC2_BASE + 0x130;
     pub const SEC2_RESET: u32 = SEC2_BASE + 0x3c0;
     pub const FEAT_PLM: u32 = 0x0082_3804;
+    pub const FEAT_QUADRO: u32 = 0x0082_3808;
+    pub const FEAT_READOUT_0: u32 = 0x0082_3814;
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
+    pub const OPT_FEATURE_FUSES_OVR_DIS: u32 = 0x0082_03f0;
+
+    pub const QUADRO_UNLOCK: u32 = 0x0390_0888;
+    pub const QUADRO_READOUT_MASK: u32 = 0x0000_033f;
+    pub const QUADRO_READOUT_UNLOCK: u32 = 0x0000_0300;
+    pub const QUADRO_STOCK_OVR: u32 = 0x0100_0182;
+    pub const QUADRO_STOCK_READOUT_0: u32 = 0x0000_0233;
 
     pub const GFW_BOOT_COMPLETED: u32 = 0xff;
     pub const CPUCTL_HALTED: u32 = 0x10;
@@ -48,6 +57,7 @@ pub fn is_plm_protected(off: u32) -> bool {
     matches!(
         off,
         regs::FEAT_PLM
+            | regs::FEAT_QUADRO
             | regs::FEAT_SS0
             | regs::FEAT_SS1
             | regs::WPRCFG_PLM
@@ -94,6 +104,11 @@ pub struct FakeGpu {
     reset_pending: [Option<(usize, u32)>; 2], // (reg index, reads so far)
     /// Drop SS0 (1) / SS1 (2) host writes silently.
     pub selector_bad: u32,
+    /// Drop FEAT_QUADRO (0x823808) host writes silently.
+    pub quadro_bad: bool,
+    /// Latch FEAT_QUADRO writes but leave FEAT_READOUT_0 unchanged (models a
+    /// die/SKU where 0x823808 does not drive the expected 0x823814 readout).
+    pub quadro_readout_stuck: bool,
     /// What SEC2 start does.
     pub boot_mode: BootMode,
     /// FWSEC-FRTS WPR2 installed on GSP start: (lo, hi).
@@ -115,6 +130,9 @@ impl FakeGpu {
         let (ss0, ss1) = drift.unwrap_or((0x0000_0001, 0x0000_0001));
         gpu.force_write(regs::FEAT_SS0, ss0);
         gpu.force_write(regs::FEAT_SS1, ss1 & 0xf);
+        gpu.force_write(regs::FEAT_QUADRO, regs::QUADRO_STOCK_OVR);
+        gpu.force_write(regs::FEAT_READOUT_0, regs::QUADRO_STOCK_READOUT_0);
+        gpu.force_write(regs::OPT_FEATURE_FUSES_OVR_DIS, 0);
         gpu.force_write(regs::WPR2_LO, 0x1fff_fe00); // disarmed window
         gpu.force_write(regs::WPR2_HI, 0);
         gpu
@@ -201,6 +219,35 @@ impl FakeGpu {
                 return;
             }
             self.w32(off, v & 0xf); // 4-bit register, as on the card
+            return;
+        }
+        if off == regs::FEAT_QUADRO {
+            if self.quadro_bad {
+                return;
+            }
+            self.w32(off, v);
+            if !self.quadro_readout_stuck {
+                // Project ga102_dev_fuse.h NV_FUSE_FEATURE_OVERRIDE_QUADRO
+                // override fields into NV_FUSE_FEATURE_READOUT while keeping
+                // ECC bits [31:12] and any non-overridden fields intact.
+                let mut ro0 = self.regs[self.idx(regs::FEAT_READOUT_0)];
+                if (v >> 3) & 1 != 0 {
+                    ro0 = (ro0 & !0x3) | (v & 0x3);
+                }
+                if (v >> 7) & 1 != 0 {
+                    ro0 = (ro0 & !(0x3 << 2)) | (((v >> 4) & 0x3) << 2);
+                }
+                if (v >> 11) & 1 != 0 {
+                    ro0 = (ro0 & !(0x3 << 4)) | (((v >> 8) & 0x3) << 4);
+                }
+                if (v >> 23) & 1 != 0 {
+                    ro0 = (ro0 & !(1 << 8)) | (((v >> 20) & 1) << 8);
+                }
+                if (v >> 25) & 1 != 0 {
+                    ro0 = (ro0 & !(1 << 9)) | (((v >> 24) & 1) << 9);
+                }
+                self.w32(regs::FEAT_READOUT_0, ro0);
+            }
             return;
         }
 

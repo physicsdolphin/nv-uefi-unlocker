@@ -401,6 +401,7 @@ pub enum FlagArm {
     SmallWpr,
     BigWpr,
     CmpGen3,
+    Quadro,
 }
 
 impl FlagArm {
@@ -420,6 +421,7 @@ impl FlagArm {
             Self::SmallWpr => "\\tx-small-wpr.txt",
             Self::BigWpr => "\\tx-big-wpr.txt",
             Self::CmpGen3 => "\\tx-cmp-gen3.txt",
+            Self::Quadro => "\\tx-quadro.txt",
         }
     }
 
@@ -441,6 +443,7 @@ impl FlagArm {
             Self::SmallWpr => matches!(r.wpr, Some(txini::Wpr::Small)),
             Self::BigWpr => matches!(r.wpr, Some(txini::Wpr::Big)),
             Self::CmpGen3 => r.cmp_gen3,
+            Self::Quadro => r.quadro,
         }
     }
 }

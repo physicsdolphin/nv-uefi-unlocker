@@ -32,10 +32,19 @@ pub mod regs {
     pub const WPR2_LO: u32 = 0x001f_a824;
     pub const WPR2_HI: u32 = 0x001f_a828;
     pub const FEAT_PLM: u32 = 0x0082_3804;
+    /// Quadro hardware-graphics feature override (behind `FEAT_PLM` 0x823804).
+    #[cfg(feature = "tx")]
+    pub const FEAT_QUADRO: u32 = 0x0082_3808;
+    /// Effective Quadro/ECC feature readout (`NV_FUSE_FEATURE_READOUT`).
+    #[cfg(feature = "tx")]
+    pub const FEAT_READOUT_0: u32 = 0x0082_3814;
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
     pub const FEAT_READOUT_1: u32 = 0x0082_3818;
+    /// Master disable fuse for the `0x8238xx` AON feature-override island.
+    #[cfg(feature = "tx")]
+    pub const OPT_FEATURE_FUSES_OVR_DIS: u32 = 0x0082_03f0;
     /// PBUS software-scratch words, indexed by `NV_PBUS_SW_SCRATCH(i) =
     /// 0x1400 + i*4` (dev_bus.h, same formula on every family Turing..Ada).
     /// The open driver only ever writes index 0x1E
@@ -1125,6 +1134,20 @@ pub fn run_transaction(
     } else if family_is_turing(assets.family) && !crate::ultrafast() {
         info!("TX: FEAT gate stays OPEN at handoff (default since 2026-11-08; the relock arm restores the legacy relock)");
     }
+    let tx_quadro = crate::config::flag(crate::config::FlagArm::Quadro);
+    if tx_quadro {
+        if family_is_turing(assets.family) {
+            info!(
+                "TX: quadro arm present, but 0x823808 is Ampere/Ada AON only - skipping Quadro write on Turing ({})",
+                assets.family
+            );
+        } else {
+            info!(
+                "TX: quadro arm present - will write NV_FUSE_FEATURE_OVERRIDE_QUADRO (0x823808={:#010x}) behind FEAT_PLM and verify FEAT_READOUT_0 (0x823814)",
+                tb::QUADRO_UNLOCK
+            );
+        }
+    }
 
     // Resume-entry preflight FIRST, before anything is detached or written:
     // a non-D0 entry means the firmware did not POST this card (sleep/resume
@@ -1751,6 +1774,7 @@ pub fn run_transaction(
         info!("TX: FORCE-CONTINUE: booter failed but the marker file demands the unwind - selector probe under locked PLM follows (expected readback: fuse values unchanged; the payload ROP never ran)");
     }
 
+    let mut quadro_applied = false;
     if payload_mode {
         if booter_ok {
             // Isolation experiment (\tu10x-no-ss.txt): PLM open ONLY, no SS
@@ -1789,6 +1813,73 @@ pub fn run_transaction(
                     return Err(e);
                 }
                 info!("SELECTOR RESULT: SS0={:#x} SS1={:#x}", tb::SS0_UNLOCK, tb::SS1_UNLOCK);
+
+                // Opt-in Ampere/Ada Quadro hardware-graphics override behind
+                // the exact same open FEAT_PLM (0x823804). Pre-checks the
+                // master disable fuse 0x8203f0 == 0, verifies both 0x823808
+                // latch and masked FEAT_READOUT_0 (0x823814), and restores
+                // the prior 0x823808 value + stock signature on mismatch.
+                if tx_quadro && !family_is_turing(assets.family) {
+                    let ffdo = gpu.pci.bar_read_u32(gpu.bar, regs::OPT_FEATURE_FUSES_OVR_DIS as u64);
+                    if ffdo != 0 {
+                        info!(
+                            "SELECTOR RESULT: QUADRO skipped - OPT_FEATURE_FUSES_OVERRIDE_DISABLE (0x8203f0)={ffdo:#010x} != 0"
+                        );
+                    } else {
+                        let before_ovr = gpu.read32(regs::FEAT_QUADRO);
+                        let before_ro0 = gpu.read32(regs::FEAT_READOUT_0);
+                        let q_res = match (before_ovr, before_ro0) {
+                            (Ok(orig_ovr), Ok(orig_ro0)) => {
+                                tb::write_selector(gpu, "QUADRO", regs::FEAT_QUADRO, tb::QUADRO_UNLOCK)
+                                    .and_then(|_| {
+                                        let after_ro0 = gpu.read32(regs::FEAT_READOUT_0)?;
+                                        if (after_ro0 & tb::QUADRO_READOUT_MASK)
+                                            == tb::QUADRO_READOUT_UNLOCK
+                                        {
+                                            info!(
+                                                "SELECTOR RESULT: QUADRO={:#010x} (was {orig_ovr:#010x}) READOUT_0={orig_ro0:#010x}->{after_ro0:#010x}",
+                                                tb::QUADRO_UNLOCK
+                                            );
+                                            Ok(())
+                                        } else {
+                                            info!(
+                                                "SELECTOR RESULT: QUADRO FAILED readout0 mismatch: got {after_ro0:#010x} (masked {:#010x}, want {:#010x}) - restoring {orig_ovr:#010x}",
+                                                after_ro0 & tb::QUADRO_READOUT_MASK,
+                                                tb::QUADRO_READOUT_UNLOCK
+                                            );
+                                            gpu.write32(regs::FEAT_QUADRO, orig_ovr);
+                                            let rb = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
+                                            info!("SELECTOR RESULT: QUADRO restore readback={rb:#010x}");
+                                            Err(TxError::EIO)
+                                        }
+                                    })
+                                    .map_err(|e| {
+                                        let cur = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
+                                        if cur != orig_ovr {
+                                            gpu.write32(regs::FEAT_QUADRO, orig_ovr);
+                                            let rb = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
+                                            info!("SELECTOR RESULT: QUADRO error restore readback={rb:#010x}");
+                                        }
+                                        e
+                                    })
+                            }
+                            _ => {
+                                info!("SELECTOR RESULT: QUADRO FAILED pre-read of 0x823808/0x823814");
+                                Err(TxError::EIO)
+                            }
+                        };
+                        if let Err(e) = q_res {
+                            let meta = unsafe {
+                                core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                            };
+                            tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                            info!("TX: stock signature restored (QUADRO-fail unwind)");
+                            return Err(e);
+                        }
+                        quadro_applied = true;
+                    }
+                }
             }
             // Turing: with the payload's PLM open, sweep the real FEAT block
             // - the factory clamp state (open question #10) is readable here
@@ -1985,6 +2076,11 @@ pub fn run_transaction(
         info!(
             "NO-FLR: WPR2={wpr_lo:#x}/{wpr_hi:#x} (left live) SS0={ss0_rb:#x} SS1={ss1_rb:#x}"
         );
+        if quadro_applied {
+            let q_ovr = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
+            let q_ro0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+            info!("NO-FLR: QUADRO={q_ovr:#010x} READOUT_0={q_ro0:#010x}");
+        }
         // Host-side falcon cleanup, synthesizing the FLR's falcon-cleanup
         // effect without the FLR itself. The payload cannot clear its own
         // falcon remnants (the SEC2 fuse window cannot reach its own
@@ -2029,6 +2125,22 @@ pub fn run_transaction(
     } else {
         let flr_expect_unlock = payload_mode && booter_ok;
         tb::flr_phase(gpu, assets.family, flr_expect_unlock)?;
+        if quadro_applied {
+            let q_ovr = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
+            let q_ro0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+            info!("POST-FLR: QUADRO ovr={q_ovr:#010x} readout0={q_ro0:#010x}");
+            if q_ovr != tb::QUADRO_UNLOCK
+                || (q_ro0 & tb::QUADRO_READOUT_MASK) != tb::QUADRO_READOUT_UNLOCK
+            {
+                info!(
+                    "POST-FLR: QUADRO FAILED AON survival (ovr={q_ovr:#010x} want {:#010x}, readout0={q_ro0:#010x} masked {:#010x} want {:#010x})",
+                    tb::QUADRO_UNLOCK,
+                    q_ro0 & tb::QUADRO_READOUT_MASK,
+                    tb::QUADRO_READOUT_UNLOCK
+                );
+                return Err(TxError::EIO);
+            }
+        }
         info!("POST-FLR: verified{}", if flr_expect_unlock { " (selectors survive AON)" } else { "" });
         if assets.tpc_edit.is_some() && !family_is_turing(assets.family) {
             let mut status = [0u32; 7];

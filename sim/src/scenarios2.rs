@@ -883,3 +883,104 @@ fn t44_fwsec_only_handoff_residue_bracket() {
             || (0x0082_3800..0x0082_3830).contains(off)).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn t49_quadro_default_off_never_touches_823808() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    let report = tx.run().expect("default unlock without quadro");
+    assert!(report.selectors_written && !report.quadro_written && report.unwind_clean);
+    drop(tx);
+    assert_eq!(gpu.read(regs::FEAT_QUADRO), regs::QUADRO_STOCK_OVR);
+    assert_eq!(gpu.read(regs::FEAT_READOUT_0), regs::QUADRO_STOCK_READOUT_0);
+    assert!(
+        gpu.writes.iter().all(|(off, _)| *off != regs::FEAT_QUADRO),
+        "default path must never write FEAT_QUADRO (0x823808)"
+    );
+}
+
+#[test]
+fn t50_quadro_opt_in_ga102_and_ada_verify_readout_and_flr_survival() {
+    for is_ga102 in [false, true] {
+        let mut gpu = FakeGpu::new_locked_cold(None);
+        if is_ga102 {
+            gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+        }
+        let mut tx = if is_ga102 {
+            Transaction::new_ga102_payload(&mut gpu, Faults::default())
+        } else {
+            Transaction::new(&mut gpu, Faults::default())
+        };
+        tx.quadro = true;
+        let report = tx.run().expect("quadro opt-in happy path");
+        assert!(report.selectors_written && report.quadro_written && report.flr_done && report.unwind_clean);
+        drop(tx);
+        assert_eq!(gpu.read(regs::FEAT_QUADRO), regs::QUADRO_UNLOCK);
+        assert_eq!(gpu.read(regs::FEAT_READOUT_0), regs::QUADRO_READOUT_UNLOCK);
+    }
+}
+
+#[test]
+fn t51_quadro_readout_mask_preserves_ecc_bits() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    // Simulate a card with ECC bits enabled in FEAT_READOUT_0[31:12] (e.g. DRAM ECC bit 16).
+    gpu.force_write(regs::FEAT_READOUT_0, 0x0001_0233);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = true;
+    let report = tx.run().expect("masked readout check must allow ECC bits");
+    assert!(report.quadro_written && report.unwind_clean);
+    drop(tx);
+    assert_eq!(gpu.read(regs::FEAT_READOUT_0), 0x0001_0300);
+}
+
+#[test]
+fn t52_quadro_skipped_with_zero_write_when_master_disable_set() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.force_write(regs::OPT_FEATURE_FUSES_OVR_DIS, 1);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = true;
+    let report = tx.run().expect("SS succeeds while QUADRO skips cleanly on 0x8203f0 != 0");
+    assert!(report.selectors_written && !report.quadro_written && report.unwind_clean);
+    drop(tx);
+    assert_eq!(gpu.read(regs::FEAT_QUADRO), regs::QUADRO_STOCK_OVR);
+    assert!(gpu.writes.iter().all(|(off, _)| *off != regs::FEAT_QUADRO));
+}
+
+#[test]
+fn t53_quadro_host_write_dropped_while_feat_plm_closed() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    assert!(crate::is_plm_protected(regs::FEAT_QUADRO));
+    gpu.write(regs::FEAT_QUADRO, regs::QUADRO_UNLOCK);
+    assert_eq!(gpu.read(regs::FEAT_QUADRO), regs::QUADRO_STOCK_OVR);
+    assert_eq!(gpu.read(regs::FEAT_READOUT_0), regs::QUADRO_STOCK_READOUT_0);
+}
+
+#[test]
+fn t54_quadro_readout_mismatch_restores_original_and_unwinds() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.quadro_readout_stuck = true;
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.quadro = true;
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "selectors");
+    assert!(err.reason.contains("readout0 mismatch"), "{err:?}");
+    drop(tx);
+    assert_eq!(
+        gpu.read(regs::FEAT_QUADRO),
+        regs::QUADRO_STOCK_OVR,
+        "mismatch must restore original 0x823808 value"
+    );
+}
+
+#[test]
+fn t55_quadro_flr_aon_loss_caught_in_post_flr() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx = Transaction::new(
+        &mut gpu,
+        Faults { quadro_lost_after_flr: true, ..Default::default() },
+    );
+    tx.quadro = true;
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "post_flr");
+    assert!(err.reason.contains("QUADRO lost after FLR"), "{err:?}");
+}

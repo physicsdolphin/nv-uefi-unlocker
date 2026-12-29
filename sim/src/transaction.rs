@@ -103,6 +103,9 @@ pub struct Faults {
     /// read into a hard EIO, not a tolerated timeout, so falcon_reset
     /// aborts before the unlock - the #329 regression.
     pub dmactl_poll_before_bcr: bool,
+    /// Fault injection: FEAT_QUADRO loses its override across FLR (tests
+    /// post-FLR AON survival verification).
+    pub quadro_lost_after_flr: bool,
 }
 
 /// Payload return-path shape (canonical falcon_hs `wait_plm` split).
@@ -127,6 +130,7 @@ pub struct Report {
     pub halt_seen: bool,
     pub plm_open_verified: bool,
     pub selectors_written: bool,
+    pub quadro_written: bool,
     pub bme_restored: bool,
     pub flr_done: bool,
     pub signature_restored: bool,
@@ -188,6 +192,9 @@ pub struct Transaction<'a> {
     /// its accept/refuse verdict brackets the residue to the SEC2/booter
     /// stage vs the FWSEC stage.
     pub fwsec_only: bool,
+    /// Opt-in Ampere/Ada Quadro feature override (`quadro` / `\tx-quadro.txt`).
+    pub quadro: bool,
+    quadro_applied: bool,
     staging_fallback_used: bool,
     fwsec_fallback_used: bool,
     fwsec_vram_staged: bool,
@@ -226,6 +233,8 @@ impl<'a> Transaction<'a> {
             agitate_only: false,
             agitate_stage: 0,
             fwsec_only: false,
+            quadro: false,
+            quadro_applied: false,
             staging_high: false,
             staging_fallback_used: false,
             fwsec_fallback_used: false,
@@ -664,6 +673,40 @@ impl<'a> Transaction<'a> {
         gpu_write_verified(self.gpu, regs::FEAT_SS1, 0x8)
             .map_err(|e| PhaseError::new("selectors", format!("SS1: {e}")))?;
         self.note("selectors written and read back");
+        if self.quadro && !self.tu10x_entry {
+            let ffdo = self.gpu.read(regs::OPT_FEATURE_FUSES_OVR_DIS);
+            if ffdo != 0 {
+                self.note(format!(
+                    "QUADRO skipped: OPT_FEATURE_FUSES_OVERRIDE_DISABLE={ffdo:#x} != 0"
+                ));
+            } else {
+                let orig_ovr = self.gpu.read(regs::FEAT_QUADRO);
+                let orig_ro0 = self.gpu.read(regs::FEAT_READOUT_0);
+                if let Err(e) = gpu_write_verified(self.gpu, regs::FEAT_QUADRO, regs::QUADRO_UNLOCK)
+                {
+                    if self.gpu.read(regs::FEAT_QUADRO) != orig_ovr {
+                        self.gpu.write(regs::FEAT_QUADRO, orig_ovr);
+                    }
+                    return Err(PhaseError::new("selectors", format!("QUADRO: {e}")));
+                }
+                let after_ro0 = self.gpu.read(regs::FEAT_READOUT_0);
+                if (after_ro0 & regs::QUADRO_READOUT_MASK) != regs::QUADRO_READOUT_UNLOCK {
+                    self.gpu.write(regs::FEAT_QUADRO, orig_ovr);
+                    return Err(PhaseError::new(
+                        "selectors",
+                        format!(
+                            "QUADRO readout0 mismatch: {after_ro0:#x} (want masked {:#x})",
+                            regs::QUADRO_READOUT_UNLOCK
+                        ),
+                    ));
+                }
+                self.quadro_applied = true;
+                self.note(format!(
+                    "QUADRO written and verified: 0x823808={:#x} (was {orig_ovr:#x}) READOUT_0={orig_ro0:#x}->{after_ro0:#x}",
+                    regs::QUADRO_UNLOCK
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -707,6 +750,22 @@ impl<'a> Transaction<'a> {
         // replay never wrote them, so the check is payload-only.
         if self.payload && self.gpu.read(regs::FEAT_SS0) != 0x8888_8888 {
             return Err(PhaseError::new("post_flr", "SS0 lost after FLR (expected AON survival)"));
+        }
+        if self.quadro_applied {
+            if self.faults.quadro_lost_after_flr {
+                self.gpu.force_write(regs::FEAT_QUADRO, regs::QUADRO_STOCK_OVR);
+                self.gpu.force_write(regs::FEAT_READOUT_0, regs::QUADRO_STOCK_READOUT_0);
+            }
+            let q_ovr = self.gpu.read(regs::FEAT_QUADRO);
+            let q_ro0 = self.gpu.read(regs::FEAT_READOUT_0);
+            if q_ovr != regs::QUADRO_UNLOCK
+                || (q_ro0 & regs::QUADRO_READOUT_MASK) != regs::QUADRO_READOUT_UNLOCK
+            {
+                return Err(PhaseError::new(
+                    "post_flr",
+                    format!("QUADRO lost after FLR: ovr={q_ovr:#x} readout0={q_ro0:#x}"),
+                ));
+            }
         }
         self.note("post-FLR verified");
         Ok(())
@@ -804,6 +863,7 @@ impl<'a> Transaction<'a> {
             halt_seen: matches!(self.last_cpuctl, Some(c) if c & 0x10 != 0),
             plm_open_verified: self.last_plm == Some(0xffff_ffff),
             selectors_written: self.payload && !self.fwsec_only,
+            quadro_written: self.quadro_applied,
             bme_restored: !self.bme_set,
             flr_done: !self.faults.fail_flr && !self.no_flr && !self.fwsec_only,
             signature_restored: !self.payload || !self.faults.signature_restore_fail,
@@ -837,6 +897,7 @@ impl<'a> Transaction<'a> {
                 halt_seen: false,
                 plm_open_verified: false,
                 selectors_written: false,
+                quadro_written: false,
                 bme_restored: !self.bme_set,
                 flr_done: false,
                 signature_restored: true,
@@ -892,6 +953,7 @@ impl<'a> Transaction<'a> {
             halt_seen: false,
             plm_open_verified: false,
             selectors_written: false,
+            quadro_written: false,
             bme_restored: !self.bme_set,
             flr_done: false,
             signature_restored: true, // no payload ran - nothing to restore

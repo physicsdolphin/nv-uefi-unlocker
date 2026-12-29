@@ -65,7 +65,7 @@
 `no_log`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
 `host_probe`、`gop_no_reorder`、`rebar_gop`、
-`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`
+`rebar_then_tx`、`no_asset_cache`、`cmp_gen3`, `quadro`
 
 （旧布尔键 `no_console` 已由 `console = on|auto|off` 家族取代，但**仍向后兼容接受**：
 `no_console = true`/裸键 → `console = off`，`no_console = false` → `console = on`；
@@ -75,6 +75,23 @@
 （`acpi_dump` 键与 `\tx-acpi-dump.txt` 控制臂已于 2026-12-16 移除；原始表
 转储行为并入 `acpi_patch = scan` / `\tx-acpi-patch.txt mode scan`，仍只在
 CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 marker 无效果。）
+
+> **`quadro` (opt-in Ampere/Ada Quadro hardware graphics override)**: Default OFF;
+> equivalent marker `\tx-quadro.txt` (setting both triggers `INI-REFUSED`). Reuses
+> the already-opened `FEAT_OVR_PLM` (`0x823804`) — **no V67 payload changes required**.
+> After `SS0`/`SS1` selector readback succeeds, the host writes
+> `NV_FUSE_FEATURE_OVERRIDE_QUADRO` (`0x823808 = 0x03900888`, setting
+> `SETUP_SMOOTHLINE`, `SETUP_POLYMODE`, and `SETUP_TWOSIDED_LIGHT` to `QUADRO` plus
+> enabling `TFQ` and `SM_TTU`), verifies both `0x823808` and masked `FEAT_READOUT_0`
+> (`0x823814 & 0x33f == 0x300`, preserving high ECC bits), and re-verifies AON
+> survival after FLR. On readback mismatch it restores the prior `0x823808` value
+> and follows the standard failure unwind. Skipped with zero writes on Turing
+> (`0x4096xx` FEAT block) or whenever `OPT_FEATURE_FUSES_OVERRIDE_DISABLE`
+> (`0x8203f0`) is non-zero. Hardware-verified on GA102 RTX 3080 Ti FE (`10de:2208`,
+> Windows 11 26H2, consumer driver `621.47`, same-boot OpenGL 4.6 A/B: `GL_LINE_SMOOTH`
+> `27.95x`, `GL_LIGHT_MODEL_TWO_SIDE` `25.68x`, combined wireframe `30.50x`, no Quadro
+> driver and no PCI ID spoof); other Ampere/Ada SKUs are not yet hardware-verified
+> ([#169](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/169)).
 
 > **`cmp_gen3`（2026-12-25，可选 CMP 40HX 最小 Gen3 阶段）**：默认 OFF；
 > 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。只对

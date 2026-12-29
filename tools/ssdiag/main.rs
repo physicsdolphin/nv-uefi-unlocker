@@ -7264,6 +7264,24 @@ fn decode_readout1(v: u32) -> String {
         .join(" ")
 }
 
+/// Decode Ampere/Ada `NV_FUSE_FEATURE_READOUT` (0x00823814) Quadro graphics
+/// fields (ga102_dev_fuse.h: bits 1:0 SMOOTHLINE, 3:2 POLYMODE, 5:4
+/// TWOSIDED_LIGHT, 8 TFQ, 9 SM_TTU; 0 = QUADRO, 1..3 = CONSUMER1..3).
+fn decode_quadro_readout0(v: u32) -> String {
+    let tier = |f: u32| match f & 3 {
+        0 => "QUADRO",
+        1 => "C1",
+        2 => "C2",
+        _ => "C3",
+    };
+    let smooth = tier(v);
+    let poly = tier(v >> 2);
+    let twosided = tier(v >> 4);
+    let tfq = if (v >> 8) & 1 != 0 { "ON" } else { "off" };
+    let ttu = if (v >> 9) & 1 != 0 { "ON" } else { "off" };
+    format!("smooth={smooth} poly={poly} twosided={twosided} tfq={tfq} ttu={ttu}")
+}
+
 /// Die-aware read-only GPC/TPC scan shared by the default `tpc` section
 /// (Ampere/Ada) and `--pipeline-check` (Ampere/Ada). Reads STATUS, OPT,
 /// CTRL, the per-GPC DEFECTIVE/DISABLE_CP pair, STAT_GPC, and (Ampere/Ada)
@@ -10569,6 +10587,23 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         print!(" {}", hx32(rd(off)));
     }
     println!();
+    if !blackwell {
+        let q_ovr = rd(0x0082_3808);
+        let q_ro0 = rd(0x0082_3814);
+        if badf_bucket(q_ro0).is_none() {
+            let state = if (q_ro0 & 0x0000_033f) == 0x0000_0300 {
+                format!(" ({})", green("QUADRO"))
+            } else {
+                String::new()
+            };
+            println!(
+                "  QUADRO 0x00823808={}  READOUT_0 0x00823814={} [{}]{state}",
+                hx32(q_ovr),
+                hx32(q_ro0),
+                decode_quadro_readout0(q_ro0),
+            );
+        }
+    }
     println!("--- PLM survey (cmp170hx 26-register union) ---");
     // Two-column layout: same multi-column rule as the arrays - no bucket
     // text per cell; badf values marked red (ANSI on) / plain (no marker
@@ -20716,6 +20751,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("unmapped"), "{err}");
+    }
+
+    #[test]
+    fn quadro_readout0_decode_stock_unlocked_and_ecc() {
+        assert_eq!(
+            decode_quadro_readout0(0x0000_0233),
+            "smooth=C3 poly=QUADRO twosided=C3 tfq=off ttu=ON"
+        );
+        assert_eq!(
+            decode_quadro_readout0(0x0000_0300),
+            "smooth=QUADRO poly=QUADRO twosided=QUADRO tfq=ON ttu=ON"
+        );
+        // ECC bits in [31:12] must not alter the Quadro field decode.
+        assert_eq!(
+            decode_quadro_readout0(0x0001_0300),
+            "smooth=QUADRO poly=QUADRO twosided=QUADRO tfq=ON ttu=ON"
+        );
     }
 
 }
