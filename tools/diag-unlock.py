@@ -2005,8 +2005,15 @@ def _force_diag_cleanup():
 
 
 def _bound_driver_name(devpath):
+    link = os.path.join(devpath, "driver")
+    # An unbound device has no "driver" symlink at all; realpath() would return
+    # the nonexistent path itself and basename() would report the literal
+    # "driver" as if it were bound (regression in a1dbb0e).
+    if not os.path.exists(link):
+        return None
     try:
-        return os.path.basename(os.path.realpath(os.path.join(devpath, "driver")))
+        name = os.path.basename(os.path.realpath(link))
+        return None if name == "driver" else name
     except OSError:
         return None
 
