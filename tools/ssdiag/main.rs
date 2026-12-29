@@ -7307,6 +7307,35 @@ fn decode_quadro_readout0(v: u32) -> String {
     format!("smooth={smooth} poly={poly} twosided={twosided} tfq={tfq} ttu={ttu}")
 }
 
+/// Decode the raw Quadro override request register (`NV_FUSE_FEATURE_OVERRIDE_
+/// QUADRO` 0x00823808, Turing 0x00409654) - NOT the effective state. Each
+/// field is paired with its own override bit: SMOOTHLINE bit3, POLYMODE bit7,
+/// TWOSIDED_LIGHT bit11, TFQ bit23, SM_TTU bit25. A field value is ignored
+/// unless its override bit is ON; the resolved state is in READOUT_0 (0x823814
+/// / 0x409660). Prints `request:` so it cannot be mistaken for READOUT_0.
+fn decode_quadro_override(v: u32) -> String {
+    let tier = |f: u32| match f & 3 {
+        0 => "QUADRO",
+        1 => "C1",
+        2 => "C2",
+        _ => "C3",
+    };
+    let ovr = |bit: u32| if (v >> bit) & 1 != 0 { "ON" } else { "off" };
+    let smooth = tier(v);
+    let poly = tier(v >> 4);
+    let twosided = tier(v >> 8);
+    let tfq = if (v >> 20) & 1 != 0 { "ON" } else { "off" };
+    let ttu = if (v >> 24) & 1 != 0 { "ON" } else { "off" };
+    format!(
+        "request: smooth={smooth}(ovr={}) poly={poly}(ovr={}) twosided={twosided}(ovr={}) tfq={tfq}(ovr={}) ttu={ttu}(ovr={})",
+        ovr(3),
+        ovr(7),
+        ovr(11),
+        ovr(23),
+        ovr(25)
+    )
+}
+
 /// `NV_FUSE_FEATURE_OVERRIDE_GFX_SPEED_SELECT` / `FEATURE_READOUT_3` raster
 /// field (ga102 dev_fuse.h:7620-7633): 0 = SLOW_DOWN, 1/2/3 = reduced speed.
 fn decode_gfx_speed_raster(v: u32) -> &'static str {
@@ -10520,6 +10549,10 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 }
                 "SS0" => format!(" [{}]", decode_ss(v, 8)),
                 "SS1" => format!(" [{}]", decode_ss(v, 1)),
+                "QUADRO" => match badf_bucket(v) {
+                    Some(b) => format!(" [{}]", red(b)),
+                    None => format!(" [{}]", decode_quadro_override(v)),
+                },
                 "READOUT_0" => match badf_bucket(v) {
                     Some(b) => format!(" [{}]", red(b)),
                     None => {
@@ -10693,8 +10726,9 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 String::new()
             };
             println!(
-                "  QUADRO 0x00823808={}  READOUT_0 0x00823814={} [{}]{state}",
+                "  QUADRO 0x00823808={} [{}]  READOUT_0 0x00823814={} [{}]{state}",
                 hx32(q_ovr),
+                decode_quadro_override(q_ovr),
                 hx32(q_ro0),
                 decode_quadro_readout0(q_ro0),
             );
@@ -10710,8 +10744,9 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                 String::new()
             };
             println!(
-                "  QUADRO 0x00409654={}  READOUT_0 0x00409660={} [{}]{state}",
+                "  QUADRO 0x00409654={} [{}]  READOUT_0 0x00409660={} [{}]{state}",
                 hx32(q_ovr),
+                decode_quadro_override(q_ovr),
                 hx32(q_ro0),
                 decode_quadro_readout0(q_ro0),
             );
@@ -20905,6 +20940,21 @@ mod tests {
         assert_eq!(
             decode_quadro_readout0(0x0000_03c0),
             "smooth=QUADRO poly=QUADRO twosided=QUADRO tfq=ON ttu=ON"
+        );
+    }
+
+    #[test]
+    fn quadro_override_decode_request_bits() {
+        // Turing stock 0x409654 = 0x00100080: poly override ON (value QUADRO),
+        // tfq value ON but override OFF, other overrides OFF.
+        assert_eq!(
+            decode_quadro_override(0x0010_0080),
+            "request: smooth=QUADRO(ovr=off) poly=QUADRO(ovr=ON) twosided=QUADRO(ovr=off) tfq=ON(ovr=off) ttu=off(ovr=off)"
+        );
+        // Target 0x03900888: all five fields QUADRO/ON with overrides ON.
+        assert_eq!(
+            decode_quadro_override(0x0390_0888),
+            "request: smooth=QUADRO(ovr=ON) poly=QUADRO(ovr=ON) twosided=QUADRO(ovr=ON) tfq=ON(ovr=ON) ttu=ON(ovr=ON)"
         );
     }
 
