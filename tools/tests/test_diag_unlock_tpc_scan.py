@@ -406,6 +406,86 @@ class TpcScanReadTests(unittest.TestCase):
         self.assertIn("23/24 TPC active = 46/48 SM", text)
 
 
+class Tu11xUnlockVerdictTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+
+    def _regs(self, overrides=None):
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0x1670_00A1,  # TU117
+            0x0040_9650: 0xFFFF_FF8F,  # FEAT_PLM closed (not the carrier)
+            0x0040_9664: 0x6424_5144,  # factory SS0 (not the carrier)
+            0x0040_966C: 0x0000_0005,  # factory SS1 (not the carrier)
+            mod.TU11X_EN_SW_OVERRIDE: 1,
+            mod.TU11X_OPT_PRIV_SEC_EN: 1,
+            mod.TU11X_OPT_GSP_DEBUG_DIS: 1,
+            mod.TU11X_XP3G_OVR0: 1,
+            mod.TU11X_XVE_LINK_CAP: 0x0045_3D03,
+            mod.TU11X_XVE_LINK_CAP2: 0x0000_000E,
+            0x0002_1C38: 0x30,
+            0x0002_1C3C: 0x30,
+            0x0002_1C1C: 0,
+        }
+        if overrides:
+            regs.update(overrides)
+        return regs
+
+    def test_tu11x_fuse_state_accepts_unlocked_shape(self):
+        st = self.mod.tu11x_fuse_state(FakeBar(self._regs()))
+        self.assertTrue(st["shadows_ok"])
+        self.assertTrue(st["policy_ok"])
+        self.assertTrue(st["capability_ok"])
+        self.assertTrue(st["unlocked"])
+
+    def test_tu11x_fuse_state_rejects_stock_policy_despite_factory_ss(self):
+        regs = self._regs({
+            self.mod.TU11X_XP3G_OVR0: 0,
+            self.mod.TU11X_XVE_PRIV_MISC1: 0x2034_0500,
+        })
+        st = self.mod.tu11x_fuse_state(FakeBar(regs))
+        self.assertTrue(st["shadows_ok"])
+        self.assertFalse(st["policy_ok"])
+        self.assertFalse(st["unlocked"])
+
+    def test_tu11x_fuse_state_rejects_nonzero_or_poisoned_speed_row(self):
+        mod = self.mod
+        for row, val in (
+            (mod.TU11X_OPT_SM_SPEED_SELECT_START, 2),
+            (mod.TU11X_OPT_SM_SPEED_SELECT_START + 4 * 6 - 4, 0xBADF_5040),
+        ):
+            st = mod.tu11x_fuse_state(FakeBar(self._regs({row: val})))
+            self.assertFalse(st["shadows_ok"], f"row {row:#x} = {val:#x}")
+
+    def test_report_tu11x_unlocked_verdict_is_not_feat_ss_based(self):
+        regs = self._regs()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.mod.report(FakeBar(regs))
+        text = out.getvalue()
+        self.assertIn("[PASS] TU11x fuse-shadow:", text)
+        self.assertIn("[PASS] TU11x Gen3 policy:", text)
+        self.assertIn("[INFO] SS:", text)
+        self.assertIn("VERDICT: UNLOCKED (TU11x fuse-shadow state live", text)
+        self.assertNotIn("NOT_UNLOCKED", text)
+        self.assertNotIn("SS gone", text)
+        self.assertIn("effective SM rate needs a benchmark", text)
+
+    def test_report_tu11x_stock_policy_stays_not_unlocked(self):
+        regs = self._regs({
+            self.mod.TU11X_XP3G_OVR0: 0,
+            self.mod.TU11X_XVE_PRIV_MISC1: 0x2034_0500,
+        })
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.mod.report(FakeBar(regs))
+        text = out.getvalue()
+        self.assertIn("[PASS] TU11x fuse-shadow:", text)
+        self.assertIn("[FAIL] TU11x Gen3 policy:", text)
+        self.assertIn("VERDICT: not unlocked", text)
+
+
 class TuringTpcScanTests(unittest.TestCase):
     """TU102 T10 evidence card: 28/36 TPC stock (GPC0 whole-off, DEF at
     GPC1.TPC4 + GPC5.TPC1), 30/36 with the two DEF TPCs enabled."""

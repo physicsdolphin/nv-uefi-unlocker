@@ -1,3 +1,12 @@
+//! ssdiag v0.9.13 (2026-12-29): TU11x (GTX 16 / CMP 30HX, TU116/TU117)
+//! unlock verdict follows the standard four-gate fuse-shadow route: it checks
+//! the volatile fuse-shadow readback (EN_SW_OVERRIDE, three Gen3-disable
+//! shadows, seven OPT_SM_SPEED_SELECT_* shadows, safety shadows, FUSE_WDATA)
+//! plus the XVE/XP Gen3 policy/capability and TPC matrix, instead of the
+//! Turing FEAT SS0/SS1 values that never mirror those fuse rows. FEAT SS and
+//! PLM-gate states are printed as informational on TU11x; the output notes
+//! that SM rate effect needs a benchmark. The shifted fuse dump also prints
+//! OPT_PCIE_BOOT_GEN23_DISABLE / OPT_PCIE_BOOT_GEN3_DISABLE (0x2157c/580).
 //! ssdiag v0.9.12 (2026-12-29): experimental GA10x (RTX 30-series, die 0xb7x)
 //! OVR probe for issue #169. `--ovr-race` accepts GA10x only with explicit
 //! `--gpc N --ovr-mask M` (nonzero 6-bit subset of OPT_DISABLE, no DEF/CP/CTRL
@@ -6482,6 +6491,105 @@ fn print_rtd3_key(instance: &str, devinst: u32) {
 const SS0_UNLOCK: u32 = 0x8888_8888;
 const SS1_UNLOCK: u32 = 0x8;
 
+/// TU11x (TU116/TU117) standard unlock state lives in the volatile fuse
+/// shadow bank, not in Turing's `FEAT_OVR_SM_SPD` (SS0/SS1). The payload
+/// opens four PLM gates and the host stage re-senses Row 0/1, enables
+/// `EN_SW_OVERRIDE`, clears the three Gen3-disable shadows and the seven
+/// `OPT_SM_SPEED_SELECT_*` shadows, then applies the XVE/XP Gen3 policy and
+/// leaves the gates open. After the clean post-Gen3 FLR the FEAT block resets
+/// to factory values (SS0/SS1 never mirror the fuse rows), so the OS-side
+/// verdict must read the shadow/policy state instead.
+const TU11X_FUSE_WDATA: u32 = 0x0002_100C;
+const TU11X_EN_SW_OVERRIDE: u32 = 0x0002_1040;
+const TU11X_OPT_DISABLE_GEN3_SPEED: u32 = 0x0002_1250;
+const TU11X_OPT_PRIV_SEC_EN: u32 = 0x0002_1434;
+const TU11X_OPT_PCIE_BOOT_GEN23_DIS: u32 = 0x0002_157C;
+const TU11X_OPT_PCIE_BOOT_GEN3_DIS: u32 = 0x0002_1580;
+const TU11X_OPT_GSP_DEBUG_DIS: u32 = 0x0002_174C;
+const TU11X_OPT_SM_SPEED_SELECT_START: u32 = 0x0002_17D4;
+const TU11X_OPT_SM_SPEED_SELECT_COUNT: u32 = 7;
+const TU11X_XVE_PRIV_MISC1: u32 = 0x0008_841C;
+const TU11X_XVE_LINK_CAP: u32 = 0x0008_8084;
+const TU11X_XVE_LINK_CAP2: u32 = 0x0008_80A4;
+const TU11X_XP3G_OVR0: u32 = 0x0008_E110;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Tu11xFuseState {
+    en_sw: u32,
+    gen3_speed_disable: u32,
+    boot_gen23_dis: u32,
+    boot_gen3_dis: u32,
+    sm_speed_select_or: u32,
+    priv_sec_en: u32,
+    gsp_debug_dis: u32,
+    fuse_wdata: u32,
+    xp3g_ovr0: u32,
+    priv_misc1: u32,
+    lcap: u32,
+    lcap2: u32,
+}
+
+impl Tu11xFuseState {
+    fn shadows_ok(&self) -> bool {
+        let is = |v: u32, want: u32| reg_readable(v) && v == want;
+        is(self.fuse_wdata, 0)
+            && is(self.en_sw, 1)
+            && is(self.gen3_speed_disable, 0)
+            && is(self.boot_gen23_dis, 0)
+            && is(self.boot_gen3_dis, 0)
+            && reg_readable(self.sm_speed_select_or)
+            && self.sm_speed_select_or == 0
+            && is(self.priv_sec_en, 1)
+            && is(self.gsp_debug_dis, 1)
+    }
+
+    /// Gen3 policy witness: XP3G_OVR0=1 is written by the host policy stage
+    /// and survives the clean FLR/driver init on the #382 field sample; the
+    /// PRIV_MISC_1 policy bits (0x8800) are the fallback when OVR0 is
+    /// unreadable. Stock TU117 reads both 0 before the transaction.
+    fn policy_ok(&self) -> bool {
+        (reg_readable(self.xp3g_ovr0) && self.xp3g_ovr0 == 1)
+            || (reg_readable(self.priv_misc1)
+                && (self.priv_misc1 & 0x0000_8800) == 0x0000_8800)
+    }
+
+    fn capability_ok(&self) -> bool {
+        reg_readable(self.lcap)
+            && reg_readable(self.lcap2)
+            && (self.lcap & 0xF) >= 3
+            && (self.lcap2 & 0x8) != 0
+    }
+
+    fn unlocked(&self) -> bool {
+        self.shadows_ok() && self.policy_ok() && self.capability_ok()
+    }
+}
+
+fn tu11x_fuse_state(rd: &dyn Fn(u32) -> u32) -> Tu11xFuseState {
+    let mut sm_speed_select_or = 0u32;
+    for index in 0..TU11X_OPT_SM_SPEED_SELECT_COUNT {
+        sm_speed_select_or |= rd(TU11X_OPT_SM_SPEED_SELECT_START + index * 4);
+    }
+    Tu11xFuseState {
+        en_sw: rd(TU11X_EN_SW_OVERRIDE),
+        gen3_speed_disable: rd(TU11X_OPT_DISABLE_GEN3_SPEED),
+        boot_gen23_dis: rd(TU11X_OPT_PCIE_BOOT_GEN23_DIS),
+        boot_gen3_dis: rd(TU11X_OPT_PCIE_BOOT_GEN3_DIS),
+        sm_speed_select_or,
+        priv_sec_en: rd(TU11X_OPT_PRIV_SEC_EN),
+        gsp_debug_dis: rd(TU11X_OPT_GSP_DEBUG_DIS),
+        fuse_wdata: rd(TU11X_FUSE_WDATA),
+        xp3g_ovr0: rd(TU11X_XP3G_OVR0),
+        priv_misc1: rd(TU11X_XVE_PRIV_MISC1),
+        lcap: rd(TU11X_XVE_LINK_CAP),
+        lcap2: rd(TU11X_XVE_LINK_CAP2),
+    }
+}
+
+fn is_tu11x_die(boot0: u32) -> bool {
+    matches!(turing_die(boot0), Some(d) if d.name == "TU116" || d.name == "TU117")
+}
+
 // READOUT at 0x409668 per nlzy turing-unlock (TU_FEAT_READOUT).
 // Turing Quadro override: 0x409654 = FEAT_OVR_QUADRO (same field layout as
 // Ampere/Ada 0x823808), 0x409660 = FECS_FEATURE_READOUT (same role as 0x823814).
@@ -7073,7 +7181,7 @@ const GA100_MIRROR_WORDS: [(&str, u32); 16] = [
 /// Tegra legacy/FPF spares at 0x8242xx) - low cross-die value. HALF_FBPA/
 /// HALF_LTC are _ENABLE polarity (1=on). GPC pair skipped (already probed
 /// as OPT_GPC_DISABLE/DEFECTIVE in the mirror and OPT_FUSE tables).
-const GA100_OPT_DIS_ROWS: [(&str, u32); 34] = [
+const GA100_OPT_DIS_ROWS: [(&str, u32); 36] = [
     ("FBIO_DISABLE", 0x0082_036C),
     ("FBIO_DEFECTIVE", 0x0082_05D4),
     ("FBPA_DISABLE", 0x0082_0368),
@@ -7108,6 +7216,8 @@ const GA100_OPT_DIS_ROWS: [(&str, u32); 34] = [
     ("HALF_LTC_ENABLE", 0x0082_060C),
     ("FB_CONFIG", 0x0082_0328),
     ("GEN3_SPEED_DISABLE", 0x0082_0250),
+    ("OPT_PCIE_BOOT_GEN23_DISABLE", 0x0082_057C),
+    ("OPT_PCIE_BOOT_GEN3_DISABLE", 0x0082_0580),
 ];
 const GA100_DEVID_ROWS: [(&str, u32); 6] = [
     ("PCIE_DEVIDA", 0x0082_04D8),
@@ -8858,10 +8968,10 @@ fn build_tpc_matrix_with_planes(
     }
 }
 
-/// Read-only one-shot Turing pipeline checklist: SS unlock + ReBAR aperture +
-/// 8 PLM gates + reverse TPC fuse shadow (variable target SM, 6..=144 even).
-/// Prints PASS/FAIL per item plus the per-die GPC x TPC block matrix; writes
-/// nothing.
+/// Read-only one-shot Turing pipeline checklist: FEAT SS (TU10x) or the
+/// TU11x fuse-shadow/policy state + ReBAR aperture + reverse TPC fuse shadow
+/// (variable target SM, 6..=144 even). Prints PASS/FAIL per item plus the
+/// per-die GPC x TPC block matrix; writes nothing.
 fn print_turing_pipeline_check(
     rd: &dyn Fn(u32) -> u32,
     drv: &dyn Phys,
@@ -8869,6 +8979,7 @@ fn print_turing_pipeline_check(
     expected_sms: Option<u32>,
 ) {
     println!("--- turing one-shot pipeline check (read-only) ---");
+    let tu11x_route = is_tu11x_die(rd(0));
     const GATES: [(&str, u32); 8] = [
         ("FEAT_PLM", 0x0040_9650),
         ("DEBUGCTRL_PLM", 0x0002_10e0),
@@ -8886,14 +8997,24 @@ fn print_turing_pipeline_check(
     let ss1 = rd(0x0040_966c);
     let readout = rd(0x0040_9668);
     let ss_ok = plm == 0xffff_ffff && ss0 == SS0_UNLOCK && ss1 == SS1_UNLOCK;
-    println!(
-        "  [{}] SS: FEAT_PLM={} SS0={} SS1={} READOUT={}",
-        ok(ss_ok),
-        hx32(plm),
-        hx32(ss0),
-        hx32(ss1),
-        hx32(readout)
-    );
+    if tu11x_route {
+        println!(
+            "  [INFO] SS: FEAT_PLM={} SS0={} SS1={} READOUT={} - TU11x fuse-shadow route: FEAT SS is not the carrier (factory values expected; SS0/SS1 never mirror OPT_SM_SPEED_SELECT_*)",
+            hx32(plm),
+            hx32(ss0),
+            hx32(ss1),
+            hx32(readout)
+        );
+    } else {
+        println!(
+            "  [{}] SS: FEAT_PLM={} SS0={} SS1={} READOUT={}",
+            ok(ss_ok),
+            hx32(plm),
+            hx32(ss0),
+            hx32(ss1),
+            hx32(readout)
+        );
+    }
 
     let mut open = 0u32;
     let mut unreadable = 0u32;
@@ -8931,16 +9052,49 @@ fn print_turing_pipeline_check(
         gate_lines.push(format!("      {name:<14} = {value} {state_s}"));
     }
     let gates_ok = closed == 0 && open + unreadable == GATES.len() as u32 && open > 0;
-    println!(
-        "  [{}] PLM gates ({open}/8 OPEN, {unreadable} UNREADABLE, {closed} CLOSED):",
-        ok(gates_ok)
-    );
+    if tu11x_route {
+        println!(
+            "  [INFO] PLM gates ({open}/8 OPEN, {unreadable} UNREADABLE, {closed} CLOSED; post-FLR/OS state is informational - the TU11x fuse-shadow route has no gate-open requirement and the EFI handoff readback is authoritative):"
+        );
+    } else {
+        println!(
+            "  [{}] PLM gates ({open}/8 OPEN, {unreadable} UNREADABLE, {closed} CLOSED):",
+            ok(gates_ok)
+        );
+    }
     for line in gate_lines {
         println!("{line}");
     }
     if unreadable > 0 {
         println!(
             "      note: UNREADABLE = badf* OS readback poison (e.g. 0xbadf1100 UNDECODED), NOT a closed PLM; the EFI handoff readback is authoritative for those gates"
+        );
+    }
+
+    if tu11x_route {
+        let fs = tu11x_fuse_state(rd);
+        println!(
+            "  [{}] TU11x fuse-shadow: EN_SW_OVERRIDE={} GEN3_SPEED_DISABLE={} BOOT_GEN23_DIS={} BOOT_GEN3_DIS={} SM_SPEED_SELECT_OR={} PRIV_SEC_EN={} GSP_DEBUG_DIS={} FUSE_WDATA={}",
+            ok(fs.shadows_ok()),
+            hx32(fs.en_sw),
+            hx32(fs.gen3_speed_disable),
+            hx32(fs.boot_gen23_dis),
+            hx32(fs.boot_gen3_dis),
+            hx32(fs.sm_speed_select_or),
+            hx32(fs.priv_sec_en),
+            hx32(fs.gsp_debug_dis),
+            hx32(fs.fuse_wdata)
+        );
+        println!(
+            "  [{}] TU11x Gen3 policy: XP3G_OVR0={} PRIV_MISC_1={} LNKCAP={} LNKCAP2={}",
+            ok(fs.policy_ok() && fs.capability_ok()),
+            hx32(fs.xp3g_ovr0),
+            hx32(fs.priv_misc1),
+            hx32(fs.lcap),
+            hx32(fs.lcap2)
+        );
+        println!(
+            "      note: OPT_SM_SPEED_SELECT_* shadows do not mirror into FEAT_OVR_SM_SPD (SS0/SS1); read-back proves the shadow write/state only - effective SM rate needs a benchmark"
         );
     }
 
@@ -14014,8 +14168,25 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         let plm = rd(get("PLM"));
         let ss0 = rd(get("SS0"));
         let ss1 = rd(get("SS1"));
-        let unlocked = ss0 == SS0_UNLOCK && ss1 == SS1_UNLOCK;
-        let verdict = if unlocked {
+        let is_tu11x = is_tu11x_die(boot0);
+        let tu11x_state = if is_tu11x { Some(tu11x_fuse_state(&rd)) } else { None };
+        let unlocked = match tu11x_state {
+            Some(fs) => fs.unlocked(),
+            None => ss0 == SS0_UNLOCK && ss1 == SS1_UNLOCK,
+        };
+        let verdict = if let Some(fs) = tu11x_state {
+            if fs.unlocked() {
+                format!(
+                    "{} (TU11x fuse-shadow state live; FEAT SS0/SS1 are not the carrier; effective SM rate needs a benchmark)",
+                    green("UNLOCKED")
+                )
+            } else {
+                format!(
+                    "{} (TU11x fuse-shadow checklist incomplete; FEAT SS0/SS1 are not the verdict)",
+                    red("NOT_UNLOCKED")
+                )
+            }
+        } else if unlocked {
             format!("{} (override values live)", green("UNLOCKED"))
         } else {
             red("NOT_UNLOCKED")
@@ -14046,22 +14217,34 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                 }
             );
         }
-        let can_msg = match (canary_state(&rd), unlocked) {
-            ("intact", true) => "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff",
-            ("intact", false) => "CANARY: intact + SS gone - no reset; something WROTE the FEAT block (driver init / devinit replay, not a power event)",
-            // 0/0 is ambiguous between "a reset cleared an armed pair" and
-            // "the loader never armed it" (\tx-no-canary.txt, arm skipped) -
-            // issue #286 hit this false positive twice. Disambiguate when
-            // possible: an OPEN FEAT gate at 0/0 is the arm-skipped
-            // signature (the loader arms AFTER opening the gate, so
-            // gate-open + never-armed cannot happen on a real run).
-            ("cleared", true) if plm == 0xFFFF_FFFF =>
-                "CANARY: 0/0 with an OPEN gate - most likely the loader never armed it (\\tx-no-canary.txt / arm-skipped run), NOT a reset; check the loader log's CANARY lines",
-            ("cleared", true) => "CANARY: cleared + SS live - a reset happened but the AON island survived it (FLR/SBR class, not a rail-off)",
-            ("cleared", false) => "CANARY: cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)",
-            ("partial", _) => "CANARY: partial - narrow-domain reset, or a devinit rewrote one of the two words",
-            ("other", _) => "CANARY: rewritten to third values - a devinit/BIOS pass ran over the pair",
-            _ => "CANARY: unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)",
+        let can_msg = if is_tu11x {
+            match (canary_state(&rd), unlocked) {
+                ("intact", true) => "CANARY: intact + TU11x fuse-shadow state live - no reset since handoff; FEAT SS0/SS1 factory values are expected (not the carrier)",
+                ("intact", false) => "CANARY: intact - no reset since handoff; TU11x FEAT SS0/SS1 factory values are expected (not the carrier) - see the TU11x fuse-shadow checklist",
+                ("cleared", true) => "CANARY: cleared + TU11x fuse-shadow state live - a reset happened but the shadow overrides survived (FLR/SBR class, or arm-skipped run)",
+                ("cleared", false) => "CANARY: cleared + TU11x fuse-shadow state gone - a reset hit this boot after the EFI handoff (expected after power loss/relock)",
+                ("partial", _) => "CANARY: partial - narrow-domain reset, or a devinit rewrote one of the two words",
+                ("other", _) => "CANARY: rewritten to third values - a devinit/BIOS pass ran over the pair",
+                _ => "CANARY: unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)",
+            }
+        } else {
+            match (canary_state(&rd), unlocked) {
+                ("intact", true) => "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff",
+                ("intact", false) => "CANARY: intact + SS gone - no reset; something WROTE the FEAT block (driver init / devinit replay, not a power event)",
+                // 0/0 is ambiguous between "a reset cleared an armed pair" and
+                // "the loader never armed it" (	x-no-canary.txt, arm skipped) -
+                // issue #286 hit this false positive twice. Disambiguate when
+                // possible: an OPEN FEAT gate at 0/0 is the arm-skipped
+                // signature (the loader arms AFTER opening the gate, so
+                // gate-open + never-armed cannot happen on a real run).
+                ("cleared", true) if plm == 0xFFFF_FFFF =>
+                    "CANARY: 0/0 with an OPEN gate - most likely the loader never armed it (\tx-no-canary.txt / arm-skipped run), NOT a reset; check the loader log's CANARY lines",
+                ("cleared", true) => "CANARY: cleared + SS live - a reset happened but the AON island survived it (FLR/SBR class, not a rail-off)",
+                ("cleared", false) => "CANARY: cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)",
+                ("partial", _) => "CANARY: partial - narrow-domain reset, or a devinit rewrote one of the two words",
+                ("other", _) => "CANARY: rewritten to third values - a devinit/BIOS pass ran over the pair",
+                _ => "CANARY: unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)",
+            }
         };
         println!("{can_msg}");
 
@@ -18030,6 +18213,93 @@ mod tests {
             ptop_topology_summary(0x2112_0000, "blackwell-gb2", 12, 8).as_deref(),
             Some("GB202: 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die (die table)")
         );
+    }
+
+    fn tu11x_fake_regs(overrides: &'static [(u32, u32)]) -> impl Fn(u32) -> u32 {
+        let base = move |off: u32| match off {
+            TU11X_EN_SW_OVERRIDE => 1,
+            TU11X_OPT_PRIV_SEC_EN => 1,
+            TU11X_OPT_GSP_DEBUG_DIS => 1,
+            TU11X_XVE_LINK_CAP => 0x0045_3d03,
+            TU11X_XVE_LINK_CAP2 => 0x0000_000e,
+            TU11X_XP3G_OVR0 => 1,
+            TU11X_XVE_PRIV_MISC1 => 0x2034_0500,
+            _ => 0,
+        };
+        move |off: u32| {
+            overrides
+                .iter()
+                .find(|(o, _)| *o == off)
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| base(off))
+        }
+    }
+
+    #[test]
+    fn tu11x_fuse_state_accepts_shadow_and_gen3_policy_shape() {
+        let rd = tu11x_fake_regs(&[]);
+        let st = tu11x_fuse_state(&rd);
+        assert!(st.shadows_ok(), "{st:?}");
+        assert!(st.policy_ok(), "{st:?}");
+        assert!(st.capability_ok(), "{st:?}");
+        assert!(st.unlocked(), "{st:?}");
+    }
+
+    #[test]
+    fn tu11x_fuse_state_rejects_stock_policy_despite_factory_ss() {
+        // #286 stock TU117: shadows/EN_SW look like the unlocked shape, FEAT
+        // SS0/SS1 hold factory values (0x64245144/0x5) and XP3G_OVR0=0.
+        let rd = tu11x_fake_regs(&[
+            (TU11X_XP3G_OVR0, 0),
+            (TU11X_XVE_PRIV_MISC1, 0x2034_0500),
+        ]);
+        let st = tu11x_fuse_state(&rd);
+        assert!(st.shadows_ok(), "the stock shape must still satisfy the shadow fields: {st:?}");
+        assert!(!st.policy_ok(), "stock XP3G_OVR0=0 must fail the policy witness: {st:?}");
+        assert!(!st.unlocked(), "FEAT SS is not the TU11x carrier: {st:?}");
+    }
+
+    #[test]
+    fn tu11x_fuse_state_rejects_nonzero_or_poisoned_speed_rows() {
+        for (row, bad) in [
+            (TU11X_OPT_SM_SPEED_SELECT_START, 2u32),
+            (TU11X_OPT_SM_SPEED_SELECT_START + 4 * 3, 0x0000_0002),
+            (
+                TU11X_OPT_SM_SPEED_SELECT_START + 4 * (TU11X_OPT_SM_SPEED_SELECT_COUNT - 1),
+                0xbadf_5040,
+            ),
+        ] {
+            let overrides: &'static [(u32, u32)] = Box::leak(
+                vec![(row, bad)].into_boxed_slice(),
+            );
+            let rd = tu11x_fake_regs(overrides);
+            assert!(!tu11x_fuse_state(&rd).shadows_ok(), "row {row:#x} = {bad:#x}");
+        }
+    }
+
+    #[test]
+    fn tu11x_fuse_state_rejects_unreadable_policy_and_missing_capability() {
+        let rd_ovr0 = tu11x_fake_regs(&[
+            (TU11X_XP3G_OVR0, 0xbadf_5040),
+            (TU11X_XVE_PRIV_MISC1, 0x2034_0500),
+        ]);
+        assert!(!tu11x_fuse_state(&rd_ovr0).policy_ok());
+        let rd_misc = tu11x_fake_regs(&[
+            (TU11X_XP3G_OVR0, 0xbadf_5040),
+            (TU11X_XVE_PRIV_MISC1, 0x20b4_8d00),
+        ]);
+        assert!(tu11x_fuse_state(&rd_misc).policy_ok());
+        let rd_cap = tu11x_fake_regs(&[(TU11X_XVE_LINK_CAP, 0x0045_3d01)]);
+        assert!(!tu11x_fuse_state(&rd_cap).capability_ok());
+        assert!(!tu11x_fuse_state(&rd_cap).unlocked());
+    }
+
+    #[test]
+    fn tu11x_die_gate_matches_tu116_tu117_only() {
+        assert!(is_tu11x_die(0x1670_00a1));
+        assert!(is_tu11x_die(0x1680_00a1));
+        assert!(!is_tu11x_die(0x1660_00a1));
+        assert!(!is_tu11x_die(0x1620_00a1));
     }
 
     #[test]

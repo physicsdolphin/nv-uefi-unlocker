@@ -108,6 +108,19 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   and prints the standalone die-aware TPC matrix block in the Blackwell
   default report (PTOP 7x6 GB203 -> 42 TPC / 84 SM; 5070 Ti status vector
   `ff/c1/c0..c0` + `STATUS_OPT_GPC=0x0f81` gives 35/42 TPC = 70/84 SM).
+  0.9.13 fixes the TU11x (GTX 16 / CMP 30HX) unlock verdict: the standard
+  route writes volatile fuse-shadow rows (and touches neither FEAT_PLM nor
+  FEAT_OVR_SM_SPD), so SS0/SS1 stay at factory values and never mirror
+  `OPT_SM_SPEED_SELECT_*`. The verdict now checks the shifted fuse-shadow
+  readback (`EN_SW_OVERRIDE=1`, three Gen3-disable shadows = 0, seven
+  `OPT_SM_SPEED_SELECT_*` shadows = 0, `PRIV_SEC_EN=1`, `GSP_DEBUG_DIS=1`,
+  `FUSE_WDATA=0`), the XVE/XP Gen3 policy/capability (`XP3G_OVR0`,
+  `PRIV_MISC_1`, `LNKCAP`/`LNKCAP2`) and the TPC matrix; FEAT SS and PLM-gate
+  states print as informational on TU11x, the canary text no longer claims
+  "SS gone", and the output states that the shadow readback proves state only
+  - effective SM rate needs a benchmark. The shifted fuse dump also prints
+  `OPT_PCIE_BOOT_GEN23_DISABLE` / `OPT_PCIE_BOOT_GEN3_DISABLE`
+  (`0x2157c`/`0x21580`). `tools/diag-unlock.py` mirrors the same logic.
   0.9.12 adds the experimental GA10x (RTX 30-series, die 0xb7x) OPT-plane
   OVR probe for issue #169 (`--ovr-race --gpc N --ovr-mask M`; explicit only,
   target/drop OVR measured before any driver trigger, clean `RESULT=PROBE-OK`

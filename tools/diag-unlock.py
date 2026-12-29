@@ -311,6 +311,81 @@ import time
 SS0_UNLOCK = 0x8888_8888
 SS1_UNLOCK = 0x8
 
+# TU11x (TU116/TU117) standard unlock state lives in the volatile fuse-shadow
+# bank, not in Turing FEAT_OVR_SM_SPD (SS0/SS1). The four-gate payload + host
+# stage re-sense Row 0/1, enable EN_SW_OVERRIDE, clear the three Gen3-disable
+# and seven OPT_SM_SPEED_SELECT_* shadows, and apply the XVE/XP Gen3 policy;
+# after the clean post-Gen3 FLR the FEAT block resets to factory SS values,
+# so the OS-side verdict must inspect the shadow/policy state.
+TU11X_FUSE_WDATA = 0x0002_100C
+TU11X_EN_SW_OVERRIDE = 0x0002_1040
+TU11X_OPT_DISABLE_GEN3_SPEED = 0x0002_1250
+TU11X_OPT_PRIV_SEC_EN = 0x0002_1434
+TU11X_OPT_PCIE_BOOT_GEN23_DIS = 0x0002_157C
+TU11X_OPT_PCIE_BOOT_GEN3_DIS = 0x0002_1580
+TU11X_OPT_GSP_DEBUG_DIS = 0x0002_174C
+TU11X_OPT_SM_SPEED_SELECT_START = 0x0002_17D4
+TU11X_OPT_SM_SPEED_SELECT_COUNT = 7
+TU11X_XVE_PRIV_MISC1 = 0x0008_841C
+TU11X_XVE_LINK_CAP = 0x0008_8084
+TU11X_XVE_LINK_CAP2 = 0x0008_80A4
+TU11X_XP3G_OVR0 = 0x0008_E110
+
+
+def is_tu11x_boot0(boot0):
+    die = die_by_boot0(boot0)
+    return die is not None and die["name"] in ("TU116", "TU117")
+
+
+def _tu11x_readable(v):
+    return v != 0xFFFF_FFFF and badf_bucket(v) is None
+
+
+def tu11x_fuse_state(bar):
+    sm_or = 0
+    for i in range(TU11X_OPT_SM_SPEED_SELECT_COUNT):
+        sm_or |= bar.rd(TU11X_OPT_SM_SPEED_SELECT_START + 4 * i)
+    st = {
+        "en_sw": bar.rd(TU11X_EN_SW_OVERRIDE),
+        "gen3_speed_disable": bar.rd(TU11X_OPT_DISABLE_GEN3_SPEED),
+        "boot_gen23_dis": bar.rd(TU11X_OPT_PCIE_BOOT_GEN23_DIS),
+        "boot_gen3_dis": bar.rd(TU11X_OPT_PCIE_BOOT_GEN3_DIS),
+        "sm_speed_select_or": sm_or,
+        "priv_sec_en": bar.rd(TU11X_OPT_PRIV_SEC_EN),
+        "gsp_debug_dis": bar.rd(TU11X_OPT_GSP_DEBUG_DIS),
+        "fuse_wdata": bar.rd(TU11X_FUSE_WDATA),
+        "xp3g_ovr0": bar.rd(TU11X_XP3G_OVR0),
+        "priv_misc1": bar.rd(TU11X_XVE_PRIV_MISC1),
+        "lcap": bar.rd(TU11X_XVE_LINK_CAP),
+        "lcap2": bar.rd(TU11X_XVE_LINK_CAP2),
+    }
+    def is_val(v, want):
+        return _tu11x_readable(v) and v == want
+    st["shadows_ok"] = (
+        is_val(st["fuse_wdata"], 0)
+        and is_val(st["en_sw"], 1)
+        and is_val(st["gen3_speed_disable"], 0)
+        and is_val(st["boot_gen23_dis"], 0)
+        and is_val(st["boot_gen3_dis"], 0)
+        and _tu11x_readable(st["sm_speed_select_or"])
+        and st["sm_speed_select_or"] == 0
+        and is_val(st["priv_sec_en"], 1)
+        and is_val(st["gsp_debug_dis"], 1)
+    )
+    st["policy_ok"] = (
+        (_tu11x_readable(st["xp3g_ovr0"]) and st["xp3g_ovr0"] == 1)
+        or (_tu11x_readable(st["priv_misc1"])
+            and (st["priv_misc1"] & 0x8800) == 0x8800)
+    )
+    st["capability_ok"] = (
+        _tu11x_readable(st["lcap"])
+        and _tu11x_readable(st["lcap2"])
+        and (st["lcap"] & 0xF) >= 3
+        and (st["lcap2"] & 0x8) != 0
+    )
+    st["unlocked"] = st["shadows_ok"] and st["policy_ok"] and st["capability_ok"]
+    return st
+
 # Semantic ANSI colors (ssdiag 0.8.27-0.8.30 parity): auto on a real TTY,
 # plain on pipes, NO_COLOR forces off, SSDIAG_COLOR=force pins on.
 _COLOR_ON = False
@@ -929,6 +1004,8 @@ GA100_OPT_DIS_ROWS = [
     ("HALF_LTC_ENABLE", 0x0082_060C),
     ("FB_CONFIG", 0x0082_0328),
     ("GEN3_SPEED_DISABLE", 0x0082_0250),
+    ("OPT_PCIE_BOOT_GEN23_DISABLE", 0x0082_057C),
+    ("OPT_PCIE_BOOT_GEN3_DISABLE", 0x0082_0580),
 ]
 GA100_DEVID_ROWS = [
     ("PCIE_DEVIDA", 0x0082_04D8),
@@ -4285,13 +4362,20 @@ def _print_pipeline_rebar(devpath):
 def print_turing_pipeline_check(bar, devpath=None):
     """Windows ssdiag default Turing one-shot pipeline check (read-only)."""
     print("  --- turing one-shot pipeline check (read-only) ---")
+    tu11x_route = is_tu11x_boot0(bar.rd(0))
     plm = bar.rd(0x0040_9650)
     ss0 = bar.rd(0x0040_9664)
     ss1 = bar.rd(0x0040_966C)
     readout = bar.rd(0x0040_9668)
     ss_ok = plm == 0xFFFF_FFFF and ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
-    print(f"  [{'PASS' if ss_ok else 'FAIL'}] SS: FEAT_PLM={hx32(plm)} "
-          f"SS0={hx32(ss0)} SS1={hx32(ss1)} READOUT={hx32(readout)}")
+    if tu11x_route:
+        print(f"  [INFO] SS: FEAT_PLM={hx32(plm)} SS0={hx32(ss0)} "
+              f"SS1={hx32(ss1)} READOUT={hx32(readout)} - TU11x fuse-shadow "
+              "route: FEAT SS is not the carrier (factory values expected; "
+              "SS0/SS1 never mirror OPT_SM_SPEED_SELECT_*)")
+    else:
+        print(f"  [{'PASS' if ss_ok else 'FAIL'}] SS: FEAT_PLM={hx32(plm)} "
+              f"SS0={hx32(ss0)} SS1={hx32(ss1)} READOUT={hx32(readout)}")
     open_n = unread_n = closed_n = 0
     gate_lines = []
     for name, off in _TURING_PIPELINE_GATES:
@@ -4312,14 +4396,38 @@ def print_turing_pipeline_check(bar, devpath=None):
         gate_lines.append(f"      {name:<14} = {hx32(v)} {state_s}")
     gates_ok = (closed_n == 0 and open_n + unread_n == len(_TURING_PIPELINE_GATES)
                 and open_n > 0)
-    print(f"  [{'PASS' if gates_ok else 'FAIL'}] PLM gates "
-          f"({open_n}/8 OPEN, {unread_n} UNREADABLE, {closed_n} CLOSED):")
+    if tu11x_route:
+        print(f"  [INFO] PLM gates ({open_n}/8 OPEN, {unread_n} UNREADABLE, "
+              f"{closed_n} CLOSED; post-FLR/OS state is informational - the "
+              "TU11x fuse-shadow route has no gate-open requirement and the "
+              "EFI handoff readback is authoritative):")
+    else:
+        print(f"  [{'PASS' if gates_ok else 'FAIL'}] PLM gates "
+              f"({open_n}/8 OPEN, {unread_n} UNREADABLE, {closed_n} CLOSED):")
     for line in gate_lines:
         print(line)
     if unread_n > 0:
         print("      note: UNREADABLE = badf* OS readback poison "
               "(e.g. 0xbadf1100 UNDECODED), NOT a closed PLM; the EFI handoff "
               "readback is authoritative for those gates")
+    if tu11x_route:
+        fs = tu11x_fuse_state(bar)
+        print(f"  [{'PASS' if fs['shadows_ok'] else 'FAIL'}] TU11x fuse-shadow: "
+              f"EN_SW_OVERRIDE={hx32(fs['en_sw'])} "
+              f"GEN3_SPEED_DISABLE={hx32(fs['gen3_speed_disable'])} "
+              f"BOOT_GEN23_DIS={hx32(fs['boot_gen23_dis'])} "
+              f"BOOT_GEN3_DIS={hx32(fs['boot_gen3_dis'])} "
+              f"SM_SPEED_SELECT_OR={hx32(fs['sm_speed_select_or'])} "
+              f"PRIV_SEC_EN={hx32(fs['priv_sec_en'])} "
+              f"GSP_DEBUG_DIS={hx32(fs['gsp_debug_dis'])} "
+              f"FUSE_WDATA={hx32(fs['fuse_wdata'])}")
+        print(f"  [{'PASS' if fs['policy_ok'] and fs['capability_ok'] else 'FAIL'}] "
+              f"TU11x Gen3 policy: XP3G_OVR0={hx32(fs['xp3g_ovr0'])} "
+              f"PRIV_MISC_1={hx32(fs['priv_misc1'])} "
+              f"LNKCAP={hx32(fs['lcap'])} LNKCAP2={hx32(fs['lcap2'])}")
+        print("      note: OPT_SM_SPEED_SELECT_* shadows do not mirror into "
+              "FEAT_OVR_SM_SPD (SS0/SS1); read-back proves the shadow write/state "
+              "only - effective SM rate needs a benchmark")
     scan = read_tpc_scan(bar)
     widths = scan["widths"]
     matrix = scan["matrix"]
@@ -4832,10 +4940,23 @@ def report(bar, tag="", devpath=None):
         print_ampada_pipeline_check(bar, devpath)
     elif blackwell:
         dump_tpc(bar)
-    unlocked = ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
-    reapply_ok = (not unlocked and plm == 0xFFFF_FFFF
+    is_tu11x = is_tu11x_boot0(boot0)
+    if is_tu11x:
+        fs = tu11x_fuse_state(bar)
+        unlocked = fs["unlocked"]
+    else:
+        unlocked = ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK
+    reapply_ok = (not is_tu11x and not unlocked and plm == 0xFFFF_FFFF
                   and fam != "hopper" and not blackwell)
-    print(f"  VERDICT: {'UNLOCKED (override values live)' if unlocked else 'not unlocked'}"
+    if is_tu11x:
+        verdict = ("UNLOCKED (TU11x fuse-shadow state live; FEAT SS0/SS1 are not "
+                   "the carrier; effective SM rate needs a benchmark)"
+                   if unlocked else
+                   "not unlocked (TU11x fuse-shadow checklist incomplete; "
+                   "FEAT SS0/SS1 are not the verdict)")
+    else:
+        verdict = "UNLOCKED (override values live)" if unlocked else "not unlocked"
+    print(f"  VERDICT: {verdict}"
           f"{' - reapply available (door open)' if reapply_ok else ''}")
     if blackwell:
         print("  FAMILY NOTE: no SEC2 stage and no GB20x booter on Blackwell - the transaction cannot run"
@@ -4860,11 +4981,26 @@ def report(bar, tag="", devpath=None):
         ("other", True): "rewritten to third values - a devinit/BIOS pass ran over the pair",
         ("other", False): "rewritten to third values - a devinit/BIOS pass ran over the pair (no unlock was armed on this boot)",
     }
-    can_msg = can_messages.get((can, unlocked),
-                               "unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)")
-    if can == "cleared" and unlocked and plm == 0xFFFF_FFFF:
-        can_msg = ("0/0 with an OPEN gate - most likely the loader never armed it "
-                   "(\\tx-no-canary.txt / arm-skipped run), NOT a reset; check the loader log's CANARY lines")
+    if is_tu11x:
+        tu11x_messages = {
+            ("intact", True): "intact + TU11x fuse-shadow state live - no reset since handoff; FEAT SS0/SS1 factory values are expected (not the carrier)",
+            ("intact", False): "intact - no reset since handoff; TU11x FEAT SS0/SS1 factory values are expected (not the carrier) - see the TU11x fuse-shadow checklist",
+            ("cleared", True): "cleared + TU11x fuse-shadow state live - a reset happened but the shadow overrides survived (FLR/SBR class, or arm-skipped run)",
+            ("cleared", False): "cleared + TU11x fuse-shadow state gone - a reset hit this boot after the EFI handoff (expected after power loss/relock)",
+            ("partial", True): "partial - narrow-domain reset, or a devinit rewrote one of the two words",
+            ("partial", False): "partial - narrow-domain reset, or a devinit rewrote one of the two words",
+            ("other", True): "rewritten to third values - a devinit/BIOS pass ran over the pair",
+            ("other", False): "rewritten to third values - a devinit/BIOS pass ran over the pair",
+        }
+        can_msg = tu11x_messages.get(
+            (can, unlocked),
+            "unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)")
+    else:
+        can_msg = can_messages.get((can, unlocked),
+                                   "unreadable - BAR0 reads poisoned here (parked function / no MEM decode?)")
+        if can == "cleared" and unlocked and plm == 0xFFFF_FFFF:
+            can_msg = ("0/0 with an OPEN gate - most likely the loader never armed it "
+                       "(\tx-no-canary.txt / arm-skipped run), NOT a reset; check the loader log's CANARY lines")
     print(f"  CANARY: {can_msg}")
     return fam, regs, plm, unlocked
 

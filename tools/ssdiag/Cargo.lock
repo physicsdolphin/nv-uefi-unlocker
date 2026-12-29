@@ -64,7 +64,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "reswin"
-version = "2.3.0-rc-ampere-diag"
+version = "2.3.0-rc6"
 
 [[package]]
 name = "sha2"
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "ssdiag"
-version = "0.9.12"
+version = "0.9.13"
 dependencies = [
  "reswin",
  "sha2",
