@@ -1,0 +1,2362 @@
+# Full core, fuse and L2 maps
+
+Copied verbatim from the redacted logs in this folder, except grids marked as derived. Card numbers match the
+[tally](README.md). No unlock was run.
+
+- `[ ON]` active, `[OFF]` disabled without a readable defect mark, `[REC]` RECONF cut without a defect mark, `[DEF]` marked
+  `DEFECTIVE` or `DISABLE_CP`. One TPC is 2 SMs.
+- `STATUS = OPT | (RECONF & ~OVR) | CTRL`. `0xbadf5040` is a privilege violation: the word could not be read.
+- L2, full scans: `slices=` prints slice 3 first, so `0111` means slice 3 is off.
+- L2, light scans: `eff` is the per-FBP off mask, low nibble = even LTC, high nibble = odd LTC; `0xff` = no such FBP.
+
+## Card 1: RTX 5000 Ada Laptop `10de:2730`
+
+Source: `2730-ssdiag-0.9.12-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: AD103 (PMC_BOOT_0=0x193000a1 die=0x193; 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM = 40 TPC / 80 SM full die)
+      STATUS=[0x00000001, 0x00000000, 0x00000000, 0x00000031, 0x00000000, 0x00000000, 0x00000000] OPT=[0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000] CTRL=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] STAT_GPC=0x00000f80
+      DEFECTIVE=[0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000] DISABLE_CP=[0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000]
+      RECONF=[0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [DEF] [ ON] [ ON] [ ON]               3 TPC / 6 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 38/40 TPC active = 76/80 SM (AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 1 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         0x00820224= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       0x0082059c= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     0x008207d4= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     0x008207d8= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      0x008207dc= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      0x008207e0= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      0x008207e4= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      0x008207e8= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      0x008207ec= 0x00000000
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 2: RTX 6000 Ada `10de:26b1`
+
+Source: `26b1-x2-diag-unlock-redacted.txt`, BDF `16:00.0`.
+
+```text
+  TPC die: AD102 (PMC_BOOT_0=0x192000a1 die=0x192; 12 GPC x 6 TPC x 2 SM = 72 TPC / 144 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC7   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC8   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC9   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC10  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC11  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 71/72 TPC active = 142/144 SM (AD102: 12 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 3: RTX 6000 Ada `10de:26b1`
+
+Source: `26b1-x2-diag-unlock-redacted.txt`, BDF `34:00.0`.
+
+```text
+  TPC die: AD102 (PMC_BOOT_0=0x192000a1 die=0x192; 12 GPC x 6 TPC x 2 SM = 72 TPC / 144 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC7   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC8   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC9   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC10  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC11  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 71/72 TPC active = 142/144 SM (AD102: 12 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x0000001f 0x00000000
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 4: RTX 3090 `10de:2204`
+
+Source: `2204-x2-a-diag-unlock-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000001  0x00000001
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [DEF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 1 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 5: RTX 3090 `10de:2204`
+
+Source: `2204-x2-a-diag-unlock-redacted.txt`, BDF `03:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000008  0x00000008  0x00000000  0x00000008  0x00000008
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [ ON] [ ON] [ ON] [DEF] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 1 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 6: RTX 3090 `10de:2204`
+
+Source: `2204-x2-b-diag-unlock-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000010  0x00000010  0x00000000  0x00000010  0x00000010
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [DEF] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 1 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 7: RTX 3090 `10de:2204`
+
+Source: `2204-x2-b-diag-unlock-redacted.txt`, BDF `03:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000004  0x00000004  0x00000000  0x00000004  0x00000004
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [ ON] [ ON] [DEF] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 1 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 8: RTX 5080 `10de:2c02`
+
+Source: `2c02-a-diag-unlock-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GB203 (PMC_BOOT_0=0x1b3000a1 die=0x1b3; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC1   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC2   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC3   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC4   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC5   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC6   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000f80
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 42/42 TPC active = 84/84 SM (GB203: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00c36180 [fields 0 0 3 0 3 3 0 3 0 - not rates]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000003
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+    LTC[ 0] 0x0014002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 9: RTX 5080 `10de:2c02`
+
+Source: `2c02-b-diag-unlock-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GB203 (PMC_BOOT_0=0x1b3000a1 die=0x1b3; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC1   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC2   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC3   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC4   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC5   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC6   0x000000c0  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000f80
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 42/42 TPC active = 84/84 SM (GB203: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00c36180 [fields 0 0 3 0 3 3 0 3 0 - not rates]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000003
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+    LTC[ 0] 0x0014002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 10: RTX 4070 Ti SUPER `10de:2705`
+
+Source: `2705-a-diag-unlock-redacted.txt`, BDF `05:00.0`.
+
+```text
+  TPC die: AD103 (PMC_BOOT_0=0x193000a1 die=0x193; 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM = 40 TPC / 80 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x0000003f  0x0000000f  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000f88
+      PTOP_FS_STATUS(0x022470)=0x00000063
+      OPT_GPC_DISABLE=0x00000008 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC2  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC3  [OFF] [OFF] [OFF] [OFF]               0 TPC / 0 SM (GPC disabled)
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 33/40 TPC active = 66/80 SM (AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM; 1 TPC = 2 SM)
+  cuts: 2 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF, 4 TPC in GPC-disabled rows
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00410080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000080 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    LTC[ 0] 0x0014002c = 0x00001044 slices=1011 (3/4)
+    LTC[ 1] 0x0014202c = 0x00000844 slices=1101 (3/4)
+    LTC[ 2] 0x0014402c = 0x00002044 slices=0111 (3/4)
+    LTC[ 3] 0x0014602c = 0x00000444 slices=1110 (3/4)
+    LTC[ 4] 0x0014802c = 0x00000444 slices=1110 (3/4)
+    LTC[ 5] 0x0014a02c = 0x00002044 slices=0111 (3/4)
+    LTC[ 6] 0x0014c02c = 0x00000844 slices=1101 (3/4)
+    LTC[ 7] 0x0014e02c = 0x00001044 slices=1011 (3/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 11: RTX 4070 Ti SUPER `10de:2705`
+
+Source: `2705-b-diag-unlock-redacted.txt`, BDF `05:00.0`.
+
+```text
+  TPC die: AD103 (PMC_BOOT_0=0x193000a1 die=0x193; 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM = 40 TPC / 80 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x0000003f  0x0000000f  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000f88
+      PTOP_FS_STATUS(0x022470)=0x00000063
+      OPT_GPC_DISABLE=0x00000008 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC2  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC3  [OFF] [OFF] [OFF] [OFF]               0 TPC / 0 SM (GPC disabled)
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 33/40 TPC active = 66/80 SM (AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM; 1 TPC = 2 SM)
+  cuts: 2 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF, 4 TPC in GPC-disabled rows
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00410080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000020 0x00000000 0x00000000 0x00000000 0x00000000
+    LTC[ 0] 0x0014002c = 0x00002044 slices=0111 (3/4)
+    LTC[ 1] 0x0014202c = 0x00000444 slices=1110 (3/4)
+    LTC[ 2] 0x0014402c = 0x00000444 slices=1110 (3/4)
+    LTC[ 3] 0x0014602c = 0x00002044 slices=0111 (3/4)
+    LTC[ 4] 0x0014802c = 0x00000844 slices=1101 (3/4)
+    LTC[ 5] 0x0014a02c = 0x00001044 slices=1011 (3/4)
+    LTC[ 6] 0x0014c02c = 0x00001044 slices=1011 (3/4)
+    LTC[ 7] 0x0014e02c = 0x00000844 slices=1101 (3/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 12: RTX 5070 Ti `10de:2c05`
+
+Source: `2c05-ssdiag-0.9.12-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GB203 (PMC_BOOT_0=0x1b3000a1 die=0x1b3; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      STATUS=[0x000000c1, 0x000000c0, 0x000000ff, 0x000000c0, 0x000000c0, 0x000000c0, 0x000000c0] OPT=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040] CTRL=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] STAT_GPC=0x00000f84
+      DEFECTIVE=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040] DISABLE_CP=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040]
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [OFF] [OFF] [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 35/42 TPC active = 70/84 SM (GB203: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 6 TPC in GPC-disabled rows, 1 OFF in DEF/CP-unmapped GPCs
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00c36180 [fields 0 0 3 0 3 3 0 3 0 - not rates]
+  speed-sel  SM_SPEED_SELECT_DP         0x00820224= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       0x0082059c= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     0x008207d4= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     0x008207d8= 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA0      0x008207dc= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      0x008207e0= 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA2      0x008207e4= 0x00000003
+  speed-sel  SM_SPEED_SELECT_IMLA3      0x008207e8= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      0x008207ec= 0x00000003
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+    LTC[ 0] 0x0014002c = 0x0000c840 slices=1101 (3/4)
+    LTC[ 1] 0x0014202c = 0x0000c440 slices=1110 (3/4)
+    LTC[ 2] 0x0014402c = 0x0000c840 slices=1101 (3/4)
+    LTC[ 3] 0x0014602c = 0x0000c440 slices=1110 (3/4)
+    LTC[ 4] 0x0014802c = 0x0000c840 slices=1101 (3/4)
+    LTC[ 5] 0x0014a02c = 0x0000c440 slices=1110 (3/4)
+    LTC[ 6] 0x0014c02c = 0x0000c840 slices=1101 (3/4)
+    LTC[ 7] 0x0014e02c = 0x0000c440 slices=1110 (3/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 13: RTX 4060 Ti 16GB `10de:2805`
+
+Source: `2805-ssdiag-0.9.12-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: AD106 (PMC_BOOT_0=0x196000a1 die=0x196; 3 GPC x 6 TPC x 2 SM = 18 TPC / 36 SM full die)
+      STATUS=[0x00000001, 0x00000000, 0x00000000] OPT=[0x00000000, 0x00000000, 0x00000000] CTRL=[0x00000000, 0x00000000, 0x00000000] STAT_GPC=0x00000ff8
+      DEFECTIVE=[0x00000000, 0x00000000, 0x00000000] DISABLE_CP=[0x00000000, 0x00000000, 0x00000000]
+      RECONF=[0x00000001, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000]
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 17/18 TPC active = 34/36 SM (AD106: 3 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00410080
+  speed-sel  SM_SPEED_SELECT_DP         0x00820224= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       0x0082059c= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     0x008207d4= 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     0x008207d8= 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      0x008207dc= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      0x008207e0= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      0x008207e4= 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      0x008207e8= 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      0x008207ec= 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0xbadf2034 [FLOORSWEPT]
+    LTC[ 5] 0x0014a02c = 0xbadf2035 [FLOORSWEPT]
+    LTC[ 6] 0x0014c02c = 0xbadf2036 [FLOORSWEPT]
+    LTC[ 7] 0x0014e02c = 0xbadf2037 [FLOORSWEPT]
+    LTC[ 8] 0x0015002c = 0xbadf2038 [FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000004 ltcnt=4
+```
+
+## Card 14: RTX 3080 12GB `10de:220a`
+
+Source: `220a-full-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x0000003f  0x0000003f  0x00000000  0x0000003f  0x0000003f
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000002
+      PTOP_FS_STATUS(0x022470)=0x00000063
+      OPT_GPC_DISABLE=0x00000002 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000002 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [DEF] [DEF] [DEF] [DEF] [DEF] [DEF]   0 TPC / 0 SM (GPC disabled)
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 35/42 TPC active = 70/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 1 fuse/OFF (yellow), 0 RECONF (orange), 6 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 15: RTX PRO 6000 Blackwell Max-Q `10de:2bb4`
+
+Source: `2bb4-x4-full-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GB202 (PMC_BOOT_0=0x1b2000a1 die=0x1b2; 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC1   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC2   0x00000080  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC3   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC4   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC5   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC6   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC7   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC8   0x00000040  0xbadf5040  0x00000000  n/a         n/a
+      GPC9   0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC10  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC11  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      (GPC8..11 DEF/CP map n/a)
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000001] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5  TPC6  TPC7   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [OFF]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [OFF] [ ON]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  total: 94/96 TPC active = 188/192 SM (GB202: 12 GPC x 8 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 2 OFF in DEF/CP-unmapped GPCs
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+    LTC[ 0] 0x0014002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x0000c040 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x0000c040 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x0000c040 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x00000010 ltcnt=16
+```
+
+## Card 16: RTX PRO 6000 Blackwell Max-Q `10de:2bb4`
+
+Source: `2bb4-x4-full-redacted.txt`, BDF `21:00.0`.
+
+```text
+  TPC die: GB202 (PMC_BOOT_0=0x1b2000a1 die=0x1b2; 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC1   0x00000001  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC2   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC3   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC4   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC5   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC6   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC7   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC8   0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC9   0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC10  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC11  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      (GPC8..11 DEF/CP map n/a)
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000001] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5  TPC6  TPC7   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  total: 94/96 TPC active = 188/192 SM (GB202: 12 GPC x 8 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 2 OFF in DEF/CP-unmapped GPCs
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+    LTC[ 0] 0x0014002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x0000c040 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x0000c040 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x0000c040 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x00000010 ltcnt=16
+```
+
+## Card 17: RTX PRO 6000 Blackwell Max-Q `10de:2bb4`
+
+Source: `2bb4-x4-full-redacted.txt`, BDF `d1:00.0`.
+
+```text
+  TPC die: GB202 (PMC_BOOT_0=0x1b2000a1 die=0x1b2; 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC1   0x00000001  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC2   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC3   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC4   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC5   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC6   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC7   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC8   0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC9   0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC10  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC11  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      (GPC8..11 DEF/CP map n/a)
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000001] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5  TPC6  TPC7   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  total: 94/96 TPC active = 188/192 SM (GB202: 12 GPC x 8 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 2 OFF in DEF/CP-unmapped GPCs
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+    LTC[ 0] 0x0014002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x0000c040 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x0000c040 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x0000c040 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x00000010 ltcnt=16
+```
+
+## Card 18: RTX PRO 6000 Blackwell Max-Q `10de:2bb4`
+
+Source: `2bb4-x4-full-redacted.txt`, BDF `f1:00.0`.
+
+```text
+  TPC die: GB202 (PMC_BOOT_0=0x1b2000a1 die=0x1b2; 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC1   0x00000001  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC2   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC3   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC4   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC5   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC6   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC7   0x00000000  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC8   0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC9   0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC10  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      GPC11  0x00000000  0xbadf5040  0x00000000  n/a         n/a
+      (GPC8..11 DEF/CP map n/a)
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000001] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5  TPC6  TPC7   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   7 TPC / 14 SM  [DEF/CP map n/a]
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   8 TPC / 16 SM
+  total: 94/96 TPC active = 188/192 SM (GB202: 12 GPC x 8 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 2 OFF in DEF/CP-unmapped GPCs
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+    LTC[ 0] 0x0014002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x0000c040 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x0000c040 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x0000c040 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x0000c040 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x00000010 ltcnt=16
+```
+
+## Card 19: RTX 4070 Ti `10de:2782`
+
+Source: `2782-a-full-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: AD104 (PMC_BOOT_0=0x194000a1 die=0x194; 5 GPC x 6 TPC x 2 SM = 30 TPC / 60 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000fe0
+      PTOP_FS_STATUS(0x022470)=0x00000000
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 30/30 TPC active = 60/60 SM (AD104: 5 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00410080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0xbadf2036 [BADF_FLOORSWEPT]
+    LTC[ 7] 0x0014e02c = 0xbadf2037 [BADF_FLOORSWEPT]
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000006 ltcnt=6
+```
+
+## Card 20: RTX 3090 `10de:2204`
+
+Source: `2204-x2-c-full-redacted.txt`, BDF `21:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 1 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 21: RTX 3090 `10de:2204`
+
+Source: `2204-x2-c-full-redacted.txt`, BDF `49:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 1 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 22: RTX 3090 `10de:2204`
+
+Source: `2204-x2-d-full-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 1 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 23: RTX 3090 `10de:2204`
+
+Source: `2204-x2-d-full-redacted.txt`, BDF `02:00.0`.
+
+```text
+  TPC die: GA102 (PMC_BOOT_0=0xb72000a1 die=0xb72; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 1 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 9] 0x0015202c = 0x00000044 slices=1111 (4/4)
+    LTC[10] 0x0015402c = 0x00000044 slices=1111 (4/4)
+    LTC[11] 0x0015602c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x0000000c ltcnt=12
+```
+
+## Card 24: RTX 2080 SUPER `10de:1e81`
+
+Source: `1e81-x2-full-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: TU104 (PMC_BOOT_0=0x164000a1 die=0x164; 6 GPC x 4 TPC x 2 SM = 24 TPC / 48 SM full die)
+  [FAIL] TPC reverse shadow: active_tpcs=24 active_sms=48 (EN_SW_OVERRIDE=0x00000000; TU104 full-die baseline 48 SM)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000000
+        TPC0  TPC1  TPC2  TPC3   active
+  GPC0  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  total: 24/24 TPC active = 48/48 SM (TU104: 6 GPC x 4 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  turing 0x4096xx      READOUT   0x00409668= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 25: RTX 2080 SUPER `10de:1e81`
+
+Source: `1e81-x2-full-redacted.txt`, BDF `05:00.0`.
+
+```text
+  TPC die: TU104 (PMC_BOOT_0=0x164000a1 die=0x164; 6 GPC x 4 TPC x 2 SM = 24 TPC / 48 SM full die)
+  [FAIL] TPC reverse shadow: active_tpcs=24 active_sms=48 (EN_SW_OVERRIDE=0x00000000; TU104 full-die baseline 48 SM)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000000
+        TPC0  TPC1  TPC2  TPC3   active
+  GPC0  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  total: 24/24 TPC active = 48/48 SM (TU104: 6 GPC x 4 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  turing 0x4096xx      READOUT   0x00409668= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0xbadf5040 [PRIV_VIOLATION]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0x00000044 slices=1111 (4/4)
+    LTC[ 5] 0x0014a02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 6] 0x0014c02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 7] 0x0014e02c = 0x00000044 slices=1111 (4/4)
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    LTCNT_LO  0x0017e000 = 0x00000008 ltcnt=8
+```
+
+## Card 26: RTX 6000 Ada `10de:26b1`
+
+Source: `26b1-x2-b-light-redacted.txt`, BDF `16:00.0`.
+
+```text
+  TPC die: AD102 (PMC_BOOT_0=0x192000a1 die=0x192; 12 GPC x 6 TPC x 2 SM = 72 TPC / 144 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC7   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC8   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC9   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC10  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC11  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 71/72 TPC active = 142/144 SM (AD102: 12 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+    FBP[0] 0x00821200 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[1] 0x00821204 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[2] 0x00821208 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[3] 0x0082120c cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+```
+
+## Card 27: RTX 6000 Ada `10de:26b1`
+
+Source: `26b1-x2-b-light-redacted.txt`, BDF `34:00.0`.
+
+```text
+  TPC die: AD102 (PMC_BOOT_0=0x192000a1 die=0x192; 12 GPC x 6 TPC x 2 SM = 72 TPC / 144 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC7   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC8   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC9   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC10  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC11  0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000000
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 71/72 TPC active = 142/144 SM (AD102: 12 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+    FBP[0] 0x00821200 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[1] 0x00821204 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[2] 0x00821208 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[3] 0x0082120c cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000001 0x00000000
+```
+
+## Card 28: RTX 3060 12GB (GA104) `10de:2487`
+
+Source: `2487-light-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: GA104 (PMC_BOOT_0=0xb74000a1 die=0xb74; 6 GPC x 4 TPC x 2 SM = 24 TPC / 48 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x0000003f  0x0000000f  0x00000000  0x00000000  0x00000000
+      GPC1   0x0000003f  0x0000000f  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000031  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000031  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000043
+      PTOP_FS_STATUS(0x022470)=0x000000f7
+      OPT_GPC_DISABLE=0x00000003 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3   active
+  GPC0  [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC1  [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC2  [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
+  GPC3  [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  total: 14/24 TPC active = 28/48 SM (GA104: 6 GPC x 4 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 2 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 8 TPC in GPC-disabled rows
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+    FBP[0] 0x00821200 cand=0x00000081 sw=0x00000000 eff=0x00000081 pred=n/a
+    FBP[1] 0x00821204 cand=0x00000042 sw=0x00000000 eff=0x00000042 pred=n/a
+    FBP[2] 0x00821208 cand=0x00000024 sw=0x00000000 eff=0x00000024 pred=n/a
+    FBP[3] 0x0082120c cand=0x000000ff sw=0x00000000 eff=0x000000ff pred=0xff cand=pack eff=pack
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x000000ff 0x00000000 0x00000000 0xbadf5040 0xbadf5040
+```
+
+## Card 29: RTX 4070 Ti SUPER `10de:2705`
+
+Source: `2705-c-light-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: AD103 (PMC_BOOT_0=0x193000a1 die=0x193; 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM = 40 TPC / 80 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000012  0x00000012  0x00000000  0x00000012  0x00000012
+      GPC3   0x0000003f  0x0000000f  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000f88
+      PTOP_FS_STATUS(0x022470)=0x00000063
+      OPT_GPC_DISABLE=0x00000008 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [DEF] [ ON] [ ON] [DEF] [ ON]   4 TPC / 8 SM
+  GPC3  [OFF] [OFF] [OFF] [OFF]               0 TPC / 0 SM (GPC disabled)
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 33/40 TPC active = 66/80 SM (AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 2 protected defect DEF, 4 TPC in GPC-disabled rows
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00410080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+    FBP[0] 0x00821200 cand=0x00000081 sw=0x00000000 eff=0x00000081 pred=n/a
+    FBP[1] 0x00821204 cand=0x00000042 sw=0x00000000 eff=0x00000042 pred=n/a
+    FBP[2] 0x00821208 cand=0x00000024 sw=0x00000000 eff=0x00000024 pred=n/a
+    FBP[3] 0x0082120c cand=0x00000018 sw=0x00000000 eff=0x00000018 pred=n/a
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+```
+
+## Card 30: RTX 4070 Ti SUPER `10de:2705`
+
+Source: `2705-d-light-redacted.txt`, BDF `05:00.0`.
+
+```text
+  TPC die: AD103 (PMC_BOOT_0=0x193000a1 die=0x193; 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM = 40 TPC / 80 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC5   0x0000003f  0x0000003f  0x00000000  0x0000003f  0x0000003f
+      GPC6   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000fa0
+      PTOP_FS_STATUS(0x022470)=0x00000063
+      OPT_GPC_DISABLE=0x00000020 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000020 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON]               4 TPC / 8 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC5  [DEF] [DEF] [DEF] [DEF] [DEF] [DEF]   0 TPC / 0 SM (GPC disabled)
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 33/40 TPC active = 66/80 SM (AD103: 7 GPC (6/6/6/4/6/6/6 TPC/GPC) x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 6 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00410080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+    FBP[0] 0x00821200 cand=0x00000081 sw=0x00000000 eff=0x00000081 pred=n/a
+    FBP[1] 0x00821204 cand=0x00000042 sw=0x00000000 eff=0x00000042 pred=n/a
+    FBP[2] 0x00821208 cand=0x00000024 sw=0x00000000 eff=0x00000024 pred=n/a
+    FBP[3] 0x0082120c cand=0x00000018 sw=0x00000000 eff=0x00000018 pred=n/a
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+```
+
+## Card 31: RTX 4070 Ti `10de:2782`
+
+Source: `2782-b-light-redacted.txt`, BDF `01:00.0`.
+
+```text
+  TPC die: AD104 (PMC_BOOT_0=0x194000a1 die=0x194; 5 GPC x 6 TPC x 2 SM = 30 TPC / 60 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC3   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC4   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000fe0
+      PTOP_FS_STATUS(0x022470)=0x00000000
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 30/30 TPC active = 60/60 SM (AD104: 5 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00410080
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+```
+
+L2 slices:
+
+```text
+    FBP[0] 0x00821200 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[1] 0x00821204 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[2] 0x00821208 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[3] 0x0082120c cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+```
+
+## Card 32: RTX PRO 5000 Blackwell `10de:2bb3`
+
+Source: `2bb3-light-redacted.txt`, BDF `02:00.0`.
+
+```text
+  TPC die: GB202 (PMC_BOOT_0=0x1b2000a1 die=0x1b2; 12 GPC x 8 TPC x 2 SM = 96 TPC / 192 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000015  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC1   0x00000015  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC2   0x00000015  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC3   0x00000015  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC4   0x000000ff  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC5   0x00000015  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC6   0x00000005  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC7   0x00000005  0xbadf5040  0x00000000  0xbadf5040  0xbadf5040
+      GPC8   0x00000005  0xbadf5040  0x00000000  n/a         n/a
+      GPC9   0x00000005  0xbadf5040  0x00000000  n/a         n/a
+      GPC10  0x00000005  0xbadf5040  0x00000000  n/a         n/a
+      GPC11  0x000000ff  0xbadf5040  0x00000000  n/a         n/a
+      (GPC8..11 DEF/CP map n/a)
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000001] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000810
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5  TPC6  TPC7   active
+  GPC0  [OFF] [ ON] [OFF] [ ON] [OFF] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC1  [OFF] [ ON] [OFF] [ ON] [OFF] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC2  [OFF] [ ON] [OFF] [ ON] [OFF] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC3  [OFF] [ ON] [OFF] [ ON] [OFF] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC4  [OFF] [OFF] [OFF] [OFF] [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC5  [OFF] [ ON] [OFF] [ ON] [OFF] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC6  [OFF] [ ON] [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM  [DEF/CP map n/a]
+  GPC7  [OFF] [ ON] [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM  [DEF/CP map n/a]
+  GPC8  [OFF] [ ON] [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM  [DEF/CP map n/a]
+  GPC9  [OFF] [ ON] [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM  [DEF/CP map n/a]
+  GPC10 [OFF] [ ON] [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM  [DEF/CP map n/a]
+  GPC11 [OFF] [OFF] [OFF] [OFF] [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  total: 55/96 TPC active = 110/192 SM (GB202: 12 GPC x 8 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 16 TPC in GPC-disabled rows, 25 OFF in DEF/CP-unmapped GPCs
+```
+
+Rate fuses:
+
+```text
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000000
+```
+
+L2 slices:
+
+```text
+    FBP[0] 0x00821200 cand=0x00000001 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[1] 0x00821204 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[2] 0x00821208 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[3] 0x0082120c cand=0x00000003 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=n/a
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0xbadf510c 0x00000000 0x00000000 0x00000001
+```
+
+## Card 33: RTX PRO 6000 Blackwell Max-Q `10de:2bb4`
+
+Source: `2bb4-raw-io-redacted.txt`, BDF `02:00.0`.
+
+Raw words, then the map derived from them (`STATUS` is `0x820c38+4*GPC`, bit n = TPC n off):
+
+```text
+read 0x0 = 0x1b2000a1
+read 0x22430 = 0x0000000c
+read 0x22434 = 0x00000008
+read 0x22438 = 0x00000008
+read 0x2243c = 0x00000008
+read 0x820838 = 0x00000000
+read 0x82083c = 0x00000000
+read 0x820840 = 0x00000000
+read 0x820844 = 0x00000000
+read 0x820848 = 0x00000000
+read 0x82084c = 0x00000000
+read 0x820850 = 0x00000000
+read 0x820854 = 0x00000000
+read 0x820858 = 0x00000000
+read 0x82085c = 0x00000000
+read 0x820860 = 0x00000000
+read 0x820864 = 0x00000000
+read 0x820c1c = 0x00000000
+read 0x820c38 = 0x00000001
+read 0x820c3c = 0x00000004
+read 0x820c40 = 0x00000000
+read 0x820c44 = 0x00000000
+read 0x820c48 = 0x00000000
+read 0x820c4c = 0x00000000
+read 0x820c50 = 0x00000000
+read 0x820c54 = 0x00000000
+read 0x820c58 = 0x00000000
+read 0x820c5c = 0x00000000
+read 0x820c60 = 0x00000000
+read 0x820c64 = 0x00000000
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC1  [ ON] [ ON] [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC7  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC8  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC9  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC10 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC11 [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+```
+
+Rate fuses:
+
+```text
+read 0x820224 = 0x00000000
+read 0x82059c = 0x00000000
+read 0x8207d4 = 0x00000000
+read 0x8207d8 = 0x00000000
+read 0x8207dc = 0x00000000
+read 0x8207e0 = 0x00000000
+read 0x8207e4 = 0x00000000
+read 0x8207e8 = 0x00000000
+read 0x8207ec = 0x00000000
+read 0x823804 = 0xfffffb8f
+read 0x823818 = 0x00000000
+read 0x82381c = 0x66124071
+read 0x823820 = 0x00074003
+```
+
+L2 slices:
+
+```text
+read 0x822900 = 0x00000000
+read 0x822904 = 0x00000000
+read 0x822908 = 0x00000000
+read 0x82290c = 0x00000000
+read 0x822910 = 0x00000000
+read 0x822914 = 0x00000000
+```
+
+## Card 34: RTX 4070 Ti `10de:2782`
+
+Source: `2782-c-raw-io-redacted.txt`, BDF `01:00.0`.
+
+Raw words, then the map derived from them (`STATUS` is `0x820c38+4*GPC`, bit n = TPC n off):
+
+```text
+read 0x0 = 0x194000a1
+read 0x22430 = 0x00000005
+read 0x22434 = 0x00000006
+read 0x22438 = 0x00000003
+read 0x2243c = 0x00000003
+read 0x8200d8 = 0xffffff8f
+read 0x820230 = 0x00000000
+read 0x820350 = 0x00000000
+read 0x8203f0 = 0x00000000
+read 0x8204c4 = 0x00000000
+read 0x820504 = 0x00000000
+read 0x820508 = 0x00000000
+read 0x82050c = 0x00000000
+read 0x820514 = 0x00000000
+read 0x820564 = 0x00000000
+read 0x8205a0 = 0x00000000
+read 0x8205c4 = 0x00000000
+read 0x8205c8 = 0x00000000
+read 0x8205f4 = 0x00000000
+read 0x820838 = 0x00000000
+read 0x82083c = 0x00000000
+read 0x820840 = 0x00000000
+read 0x820844 = 0x00000000
+read 0x820848 = 0x00000000
+read 0x820a40 = 0x00000000
+read 0x820a44 = 0x00000000
+read 0x820a48 = 0x00000000
+read 0x820a4c = 0x00000000
+read 0x820a50 = 0x00000000
+read 0x820c1c = 0x00000fe0
+read 0x820c38 = 0x00000000
+read 0x820c3c = 0x00000000
+read 0x820c40 = 0x00000000
+read 0x820c44 = 0x00000000
+read 0x820c48 = 0x00000000
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+```
+
+Rate fuses:
+
+```text
+read 0x820224 = 0x00000000
+read 0x82059c = 0x00000000
+read 0x820760 = 0x00000000
+read 0x820764 = 0x00000000
+read 0x820768 = 0x00000000
+read 0x82076c = 0x00000000
+read 0x820770 = 0x00000000
+read 0x820788 = 0x00000000
+read 0x82078c = 0x00000000
+read 0x820790 = 0x00000000
+read 0x820794 = 0x00000000
+read 0x820798 = 0x00000000
+read 0x8207d4 = 0x00000000
+read 0x8207d8 = 0x00000001
+read 0x8207dc = 0x00000000
+read 0x8207e0 = 0x00000000
+read 0x8207e4 = 0x00000001
+read 0x8207e8 = 0x00000000
+read 0x8207ec = 0x00000001
+read 0x823804 = 0xffffff8f
+read 0x823818 = 0x00410080
+read 0x82381c = 0x00307136
+read 0x823820 = 0x00000000
+```
+
+L2 slices:
+
+```text
+read 0x821240 = 0x00000000
+read 0x821244 = 0x00000000
+read 0x821248 = 0x00000000
+read 0x82124c = 0x00000000
+read 0x821250 = 0x00000000
+read 0x821254 = 0x00000000
+read 0x822900 = 0x00000000
+read 0x822904 = 0x00000000
+read 0x822908 = 0x00000000
+read 0x82290c = 0x000000ff
+read 0x822910 = 0x000000ff
+read 0x822914 = 0x000000ff
+```
+
+## Card 35: RTX 3090 `10de:2204`
+
+Source: `2204-e-raw-io-redacted.txt`, BDF `0b:00.0`.
+
+Raw words, then the map derived from them (`STATUS` is `0x820c38+4*GPC`, bit n = TPC n off):
+
+```text
+read 0x0 = 0xb72000a1
+read 0x22430 = 0x00000007
+read 0x22434 = 0x00000006
+read 0x22438 = 0x00000006
+read 0x2243c = 0x00000006
+read 0x8200d8 = 0xffffff8f
+read 0x820230 = 0x00000000
+read 0x820350 = 0x00000000
+read 0x8203f0 = 0x00000000
+read 0x8204c4 = 0x00000000
+read 0x8204cc = 0x00000000
+read 0x820504 = 0x00000000
+read 0x820508 = 0x00000000
+read 0x82050c = 0x00000001
+read 0x820514 = 0x00000000
+read 0x820564 = 0x00000000
+read 0x8205a0 = 0x00000000
+read 0x8205ac = 0x00000000
+read 0x8205c4 = 0x00000000
+read 0x8205c8 = 0x00000000
+read 0x8205f4 = 0x00000001
+read 0x820838 = 0x00000000
+read 0x82083c = 0x00000000
+read 0x820840 = 0x00000000
+read 0x820844 = 0x00000000
+read 0x820848 = 0x00000000
+read 0x82084c = 0x00000000
+read 0x820850 = 0x00000000
+read 0x820a40 = 0x00000000
+read 0x820a44 = 0x00000000
+read 0x820a48 = 0x00000000
+read 0x820a4c = 0x00000000
+read 0x820a50 = 0x00000000
+read 0x820a54 = 0x00000000
+read 0x820a58 = 0x00000000
+read 0x820b84 = 0x00000000
+read 0x820b8c = 0x00000000
+read 0x820b94 = 0x00000000
+read 0x820c1c = 0x00000000
+read 0x820c38 = 0x00000000
+read 0x820c3c = 0x00000000
+read 0x820c40 = 0x00000001
+read 0x820c44 = 0x00000000
+read 0x820c48 = 0x00000000
+read 0x820c4c = 0x00000000
+read 0x820c50 = 0x00000000
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC2  [DEF] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+  GPC6  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]
+```
+
+Rate fuses:
+
+```text
+read 0x820224 = 0x00000000
+read 0x82059c = 0x00000000
+read 0x820760 = 0x00000000
+read 0x820764 = 0x00000000
+read 0x820768 = 0x00000001
+read 0x82076c = 0x00000000
+read 0x820770 = 0x00000000
+read 0x820774 = 0x00000000
+read 0x820778 = 0x00000000
+read 0x820788 = 0x00000000
+read 0x82078c = 0x00000000
+read 0x820790 = 0x00000000
+read 0x820794 = 0x00000000
+read 0x820798 = 0x00000000
+read 0x82079c = 0x00000000
+read 0x8207d4 = 0x00000000
+read 0x8207d8 = 0x00000001
+read 0x8207dc = 0x00000000
+read 0x8207e0 = 0x00000000
+read 0x8207e4 = 0x00000000
+read 0x8207e8 = 0x00000000
+read 0x8207ec = 0x00000001
+read 0x823804 = 0xffffff8f
+read 0x823818 = 0x00400080
+read 0x82381c = 0x13615036
+read 0x823820 = 0x00000007
+```
+
+L2 slices:
+
+```text
+read 0x821240 = 0x00000000
+read 0x821244 = 0x00000000
+read 0x821248 = 0x00000000
+read 0x82124c = 0x00000000
+read 0x821250 = 0x00000000
+read 0x821254 = 0x00000000
+read 0x822900 = 0x00000000
+read 0x822904 = 0x00000000
+read 0x822908 = 0x00000000
+read 0x82290c = 0x00000000
+read 0x822910 = 0x00000000
+read 0x822914 = 0x00000000
+```
