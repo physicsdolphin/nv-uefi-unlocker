@@ -6484,13 +6484,21 @@ const SS1_UNLOCK: u32 = 0x8;
 // READOUT at 0x409668 per nlzy turing-unlock (TU_FEAT_READOUT).
 // Turing Quadro override: 0x409654 = FEAT_OVR_QUADRO (same field layout as
 // Ampere/Ada 0x823808), 0x409660 = FECS_FEATURE_READOUT (same role as 0x823814).
-const FEAT_TURING: [(&str, u32); 6] = [
+// 0x409658/0x40965C are the ECC-shaped override words (same relative layout as
+// 0x82380C/0x823810). The last three have no public TU10x header name: 670/688
+// read 0xffffff8f (PLM-shaped) and 684 is per-card variable.
+const FEAT_TURING: [(&str, u32); 11] = [
     ("PLM", 0x0040_9650),
     ("QUADRO", 0x0040_9654),
+    ("ECC", 0x0040_9658),
+    ("ECC_1", 0x0040_965C),
     ("READOUT_0", 0x0040_9660),
     ("SS0", 0x0040_9664),
     ("READOUT", 0x0040_9668),
     ("SS1", 0x0040_966C),
+    ("UNK_670", 0x0040_9670),
+    ("UNK_684", 0x0040_9684),
+    ("UNK_688", 0x0040_9688),
 ];
 const FEAT_AMPADA: [(&str, u32); 4] = [
     ("PLM", 0x0082_3804),
@@ -6661,6 +6669,17 @@ const PLM_SURVEY: [u32; 26] = [
 const AMPADA_SWEEP: [u32; 9] = [
     0x0082_3800, 0x0082_3808, 0x0082_380C, 0x0082_3810, 0x0082_3814, 0x0082_3824,
     0x0082_3828, 0x0082_382C, 0x0082_3B00,
+];
+/// Ampere/Ada FEAT tail (ga102 dev_fuse.h:7618-7650): the GFX speed select,
+/// its readout, MEMQUAL and the two separate PLM gates (0x823b04/0x823b18).
+/// Printed by default so the full 0x823800..0x823838 block plus gates is
+/// covered without needing --fuse-window.
+const AMPADA_FEAT_TAIL: [(&str, u32); 5] = [
+    ("GFX_SPEED_SELECT", 0x0082_3830),
+    ("READOUT_3", 0x0082_3834),
+    ("MEMQUAL", 0x0082_3838),
+    ("GFX_SPEED_PLM", 0x0082_3B04),
+    ("MEMQUAL_PLM", 0x0082_3B18),
 ];
 /// PCIe link block, BAR0 mirrors of XVE config space (field round 3 union:
 /// cmp50hx patch04 + cmpunlocker 0007 + gpu-unlock-bar1 + AD102 L2 research).
@@ -7286,6 +7305,47 @@ fn decode_quadro_readout0(v: u32) -> String {
     let tfq = if (v >> 8) & 1 != 0 { "ON" } else { "off" };
     let ttu = if (v >> 9) & 1 != 0 { "ON" } else { "off" };
     format!("smooth={smooth} poly={poly} twosided={twosided} tfq={tfq} ttu={ttu}")
+}
+
+/// `NV_FUSE_FEATURE_OVERRIDE_GFX_SPEED_SELECT` / `FEATURE_READOUT_3` raster
+/// field (ga102 dev_fuse.h:7620-7633): 0 = SLOW_DOWN, 1/2/3 = reduced speed.
+fn decode_gfx_speed_raster(v: u32) -> &'static str {
+    match v & 3 {
+        0 => "SLOW_DOWN",
+        1 => "REDUCED_SPEED_32",
+        2 => "REDUCED_SPEED_64",
+        _ => "REDUCED_SPEED_128",
+    }
+}
+
+/// Ampere/Ada `NV_FUSE_FEATURE_OVERRIDE_GFX_SPEED_SELECT` (0x823830):
+/// RASTER[1:0] + RASTER_OVERRIDE bit2.
+fn decode_gfx_speed_select(v: u32) -> String {
+    format!(
+        "raster={} override={}",
+        decode_gfx_speed_raster(v),
+        if (v >> 2) & 1 != 0 { "TRUE" } else { "FALSE" }
+    )
+}
+
+/// Ampere/Ada `NV_FUSE_FEATURE_READOUT_3` (0x823834): effective GFX raster
+/// field [1:0] + MEMQUAL_GLOBAL_POISON bit2.
+fn decode_feat_readout3(v: u32) -> String {
+    format!(
+        "gfx_raster={} memqual_poison={}",
+        decode_gfx_speed_raster(v),
+        if (v >> 2) & 1 != 0 { "EN" } else { "DIS" }
+    )
+}
+
+/// Ampere/Ada `NV_FUSE_FEATURE_OVERRIDE_MEMQUAL` (0x823838):
+/// GLOBAL_POISON bit0 + override bit1.
+fn decode_memqual(v: u32) -> String {
+    format!(
+        "global_poison={} override={}",
+        if v & 1 != 0 { "EN" } else { "DIS" },
+        if (v >> 1) & 1 != 0 { "TRUE" } else { "FALSE" }
+    )
 }
 
 /// Die-aware read-only GPC/TPC scan shared by the default `tpc` section
@@ -10479,10 +10539,29 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
                     }
                     None => String::new(),
                 },
-                _ => String::new(),
+                _ => match badf_bucket(v) {
+                    Some(b) => format!(" [{}]", red(b)),
+                    None => String::new(),
+                },
             };
             println!("  {label:<20} {name:<9} {}= {}{note}", off_h(*off), hx32(v));
         }
+    }
+    println!("--- ampere/ada FEAT tail (0x823830..0x823838 + PLM gates) ---");
+    for (name, off) in AMPADA_FEAT_TAIL {
+        let v = rd(off);
+        let note = if let Some(b) = badf_bucket(v) {
+            format!(" [{}]", red(b))
+        } else {
+            match name {
+                "GFX_SPEED_SELECT" => format!(" [{}]", decode_gfx_speed_select(v)),
+                "READOUT_3" => format!(" [{}]", decode_feat_readout3(v)),
+                "MEMQUAL" => format!(" [{}]", decode_memqual(v)),
+                n if n.ends_with("_PLM") => paint_plm(v),
+                _ => String::new(),
+            }
+        };
+        println!("  {name:<20} {}= {}{note}", off_h(off), hx32(v));
     }
     if blackwell {
         println!("--- blackwell fuse/aux block (read-only; selectors are fuse mirrors) ---");
@@ -17935,6 +18014,22 @@ mod tests {
     }
 
     #[test]
+    fn default_feat_scan_covers_ampada_tail_and_turing_rows() {
+        for off in [0x0082_3830, 0x0082_3834, 0x0082_3838, 0x0082_3B04, 0x0082_3B18] {
+            assert!(
+                AMPADA_FEAT_TAIL.iter().any(|&(_, o)| o == off),
+                "default display misses Ampere/Ada FEAT address {off:#010x}"
+            );
+        }
+        for off in [0x0040_9658, 0x0040_965C, 0x0040_9670, 0x0040_9684, 0x0040_9688] {
+            assert!(
+                FEAT_TURING.iter().any(|&(_, o)| o == off),
+                "default display misses Turing FEAT address {off:#010x}"
+            );
+        }
+    }
+
+    #[test]
     fn trim_decode_matches_ad103_capture() {
         // #237 comment values (AD103 passive capture 0x8213a0..b8): every
         // word unpacks to a small signed trim, not arbitrary large ints.
@@ -20811,6 +20906,16 @@ mod tests {
             decode_quadro_readout0(0x0000_03c0),
             "smooth=QUADRO poly=QUADRO twosided=QUADRO tfq=ON ttu=ON"
         );
+    }
+
+    #[test]
+    fn gfx_speed_and_memqual_decoders_match_ga102_fields() {
+        assert_eq!(decode_gfx_speed_select(0x0000_0003), "raster=REDUCED_SPEED_128 override=FALSE");
+        assert_eq!(decode_gfx_speed_select(0x0000_0004), "raster=SLOW_DOWN override=TRUE");
+        assert_eq!(decode_feat_readout3(0x0000_0000), "gfx_raster=SLOW_DOWN memqual_poison=DIS");
+        assert_eq!(decode_feat_readout3(0x0000_0004), "gfx_raster=SLOW_DOWN memqual_poison=EN");
+        assert_eq!(decode_memqual(0x0000_0000), "global_poison=DIS override=FALSE");
+        assert_eq!(decode_memqual(0x0000_0003), "global_poison=EN override=TRUE");
     }
 
 }
