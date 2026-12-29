@@ -404,6 +404,7 @@ pub enum FlagArm {
     EbsSelftest,
     HostProbe,
     GopNoReorder,
+    GopNoMirror,
     RebarForce,
     NoAssetCache,
     SmallWpr,
@@ -423,6 +424,7 @@ impl FlagArm {
             Self::EbsSelftest => "\\tx-ebs-selftest.txt",
             Self::HostProbe => "\\tx-host-probe.txt",
             Self::GopNoReorder => "\\tx-gop-no-reorder.txt",
+            Self::GopNoMirror => "\\tx-gop-no-mirror.txt",
             Self::RebarForce => "\\tx-rebar-force.txt",
             Self::NoAssetCache => "\\tx-no-asset-cache.txt",
             Self::SmallWpr => "\\tx-small-wpr.txt",
@@ -442,6 +444,7 @@ impl FlagArm {
             Self::EbsSelftest => r.ebs_selftest,
             Self::HostProbe => r.host_probe,
             Self::GopNoReorder => r.gop_no_reorder,
+            Self::GopNoMirror => r.gop_no_mirror,
             Self::RebarForce => r.rebar_force,
             Self::NoAssetCache => r.no_asset_cache,
             // the wpr ini key fights BOTH markers (txini::markers_for), so

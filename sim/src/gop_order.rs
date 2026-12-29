@@ -1,9 +1,10 @@
 //! GOP ordering decision (issue #228 C621E 4x-GA102 handoff dark-screen
 //! class): reference matcher + shape tests.
 //!
-//! `loader/src/gop_order.rs`'s `decide`, `HideKey`, `parse_hide_line` and
-//! `parse_hide` must stay textually identical to the copies here (loader is
-//! UEFI-target-only and cannot run host tests; sim is the test bench).
+//! `loader/src/gop_order.rs`'s `decide`, `select_console_and_mirrors`,
+//! `HideKey`, `parse_hide_line` and `parse_hide` must stay textually
+//! identical to the copies here (loader is UEFI-target-only and cannot
+//! run host tests; sim is the test bench).
 //!
 //! Background: LocateHandleBuffer(GOP) order is creation order and every
 //! boot-graphics consumer (grub gfxterm, Linux efistub, bootmgr BGA) takes
@@ -13,8 +14,12 @@
 //! a sink-proven console child; anything ambiguous refuses.
 
 /// One GOP handle in LocateHandleBuffer order: (carries EDID, is the
-/// verified console child).
-pub type GopEntry = (bool, bool);
+/// verified console child, is another output of the console card itself).
+/// Several monitors on one card give the console child EDID-bearing
+/// siblings on the same PCI controller; they are never demoted (demoting
+/// one tears the console card's own controller) and their EDID is a
+/// second monitor, not an ambiguous topology.
+pub type GopEntry = (bool, bool, bool);
 
 #[derive(Debug, PartialEq)]
 pub enum OrderDecision {
@@ -40,8 +45,8 @@ pub fn decide(order: &[GopEntry]) -> OrderDecision {
         return OrderDecision::Noop;
     }
     let mut demote = Vec::new();
-    for (i, &(edid, _)) in order.iter().enumerate() {
-        if i == console {
+    for (i, &(edid, _, sibling)) in order.iter().enumerate() {
+        if i == console || sibling {
             continue;
         }
         if edid {
@@ -49,7 +54,43 @@ pub fn decide(order: &[GopEntry]) -> OrderDecision {
         }
         demote.push(i);
     }
+    if demote.is_empty() {
+        return OrderDecision::Noop;
+    }
     OrderDecision::Demote(demote)
+}
+
+/// Pick the primary console child and any mirror targets from the target
+/// card's enumerated GOP children `(lit, has_edid)`.
+///
+/// Preference: first lit output carrying EDID, else first lit output,
+/// else first output carrying EDID (drivers like NVIDIA's UEFI GOP on
+/// AD103 leave FrameBufferBase/Size zero until ConnectController/SetMode,
+/// so `lit` can be false even with a valid mode and EDID), else index 0.
+/// Mirrors are every other lit output, or - when none reports lit -
+/// every other output carrying EDID.
+/// Caller ensures `children` is non-empty.
+pub fn select_console_and_mirrors(children: &[(bool, bool)]) -> (usize, Vec<usize>, &'static str) {
+    let any_lit = children.iter().any(|&(lit, _)| lit);
+    let (pick, reason) = children
+        .iter()
+        .position(|&(lit, edid)| lit && edid)
+        .map(|i| (i, "first lit output with EDID"))
+        .or_else(|| children.iter().position(|&(lit, _)| lit).map(|i| (i, "first lit output")))
+        .or_else(|| {
+            children
+                .iter()
+                .position(|&(_, edid)| edid)
+                .map(|i| (i, "no output lit - first output with EDID"))
+        })
+        .unwrap_or((0, "no output lit or with EDID - first child"));
+    let mirrors = children
+        .iter()
+        .enumerate()
+        .filter(|&(i, &(lit, edid))| i != pick && if any_lit { lit } else { edid })
+        .map(|(i, _)| i)
+        .collect();
+    (pick, mirrors, reason)
 }
 
 /// One `\tx-gop-hide.txt` entry: a PCI location (seg, bus, dev, fun) or a
@@ -107,19 +148,19 @@ mod tests {
     // EDID-less competitor ahead of it.
     #[test]
     fn flip_demotes_the_headless_competitor() {
-        let order = [(false, false), (true, true)];
+        let order = [(false, false, false), (true, true, false)];
         assert_eq!(decide(&order), OrderDecision::Demote(vec![0]));
     }
 
     #[test]
     fn multiple_competitors_all_demoted() {
-        let order = [(false, false), (false, false), (true, true)];
+        let order = [(false, false, false), (false, false, false), (true, true, false)];
         assert_eq!(decide(&order), OrderDecision::Demote(vec![0, 1]));
     }
 
     #[test]
     fn console_first_is_a_noop() {
-        let order = [(true, true), (false, false)];
+        let order = [(true, true, false), (false, false, false)];
         assert_eq!(decide(&order), OrderDecision::Noop);
     }
 
@@ -127,7 +168,7 @@ mod tests {
     fn competitor_with_edid_refuses_the_whole_operation() {
         // Both heads carry sinks - ambiguous topology, operator must decide
         // via \tx-gop-hide.txt instead of the automatic path.
-        let order = [(true, false), (true, true)];
+        let order = [(true, false, false), (true, true, false)];
         assert_eq!(
             decide(&order),
             OrderDecision::Refuse("competitor carries EDID - ambiguous topology, use \\tx-gop-hide.txt")
@@ -136,7 +177,7 @@ mod tests {
 
     #[test]
     fn console_without_edid_refuses() {
-        let order = [(false, false), (false, true)];
+        let order = [(false, false, false), (false, true, false)];
         assert_eq!(
             decide(&order),
             OrderDecision::Refuse("console child carries no EDID - sink proof missing")
@@ -145,7 +186,7 @@ mod tests {
 
     #[test]
     fn console_not_enumerated_refuses() {
-        let order = [(false, false), (true, false)];
+        let order = [(false, false, false), (true, false, false)];
         assert_eq!(
             decide(&order),
             OrderDecision::Refuse("verified console child not enumerated")
@@ -154,8 +195,38 @@ mod tests {
 
     #[test]
     fn single_gop_console_first_never_writes() {
-        let order = [(true, true)];
+        let order = [(true, true, false)];
         assert_eq!(decide(&order), OrderDecision::Noop);
+    }
+
+    // Two monitors on the console card: the second output carries EDID too.
+    // It is a sibling, not an ambiguous competitor - the headless iGPU head
+    // ahead of the console is still demoted, the sibling never is.
+    #[test]
+    fn sibling_output_with_edid_does_not_refuse() {
+        let order = [(false, false, false), (true, true, false), (true, false, true)];
+        assert_eq!(decide(&order), OrderDecision::Demote(vec![0]));
+    }
+
+    #[test]
+    fn sibling_ahead_of_console_is_never_demoted() {
+        let order = [(true, false, true), (false, false, false), (true, true, false)];
+        assert_eq!(decide(&order), OrderDecision::Demote(vec![1]));
+    }
+
+    #[test]
+    fn only_siblings_ahead_is_a_noop() {
+        let order = [(false, false, true), (true, true, false), (true, false, true)];
+        assert_eq!(decide(&order), OrderDecision::Noop);
+    }
+
+    #[test]
+    fn foreign_edid_still_refuses_with_siblings_present() {
+        let order = [(true, false, false), (true, true, false), (true, false, true)];
+        assert_eq!(
+            decide(&order),
+            OrderDecision::Refuse("competitor carries EDID - ambiguous topology, use \\tx-gop-hide.txt")
+        );
     }
 
     #[test]
@@ -190,5 +261,46 @@ mod tests {
         // The loader refuses an empty usable list loudly ("refusing to
         // guess") - the parse layer just reports zero keys.
         assert!(parse_hide("\n# only comments\n").is_empty());
+    }
+
+    #[test]
+    fn select_console_and_mirrors_prefers_lit_then_edid() {
+        // Single lit child with EDID.
+        assert_eq!(select_console_and_mirrors(&[(true, true)]), (0, vec![], "first lit output with EDID"));
+        // Unlit EDID-less output before a lit EDID monitor.
+        assert_eq!(
+            select_console_and_mirrors(&[(false, false), (true, true)]),
+            (1, vec![], "first lit output with EDID")
+        );
+        // Two lit EDID monitors: first is console, second is mirrored.
+        assert_eq!(
+            select_console_and_mirrors(&[(true, true), (true, true)]),
+            (0, vec![1], "first lit output with EDID")
+        );
+        // Lit output without EDID still outranks an unlit EDID output.
+        assert_eq!(
+            select_console_and_mirrors(&[(false, true), (true, false)]),
+            (1, vec![], "first lit output")
+        );
+    }
+
+    #[test]
+    fn select_console_and_mirrors_falls_back_to_edid_when_none_lit() {
+        // RTX 4080 AD103 UEFI GOP leaves FrameBufferBase/Size zero until
+        // ConnectController/SetMode, so every child reads lit=false even
+        // with a valid mode and EDID.
+        assert_eq!(
+            select_console_and_mirrors(&[(false, true), (false, true)]),
+            (0, vec![1], "no output lit - first output with EDID")
+        );
+        assert_eq!(
+            select_console_and_mirrors(&[(false, false), (false, true), (false, true)]),
+            (1, vec![2], "no output lit - first output with EDID")
+        );
+        // Never mirror EDID-less ghost outputs when nothing is lit.
+        assert_eq!(
+            select_console_and_mirrors(&[(false, false), (false, false)]),
+            (0, vec![], "no output lit or with EDID - first child")
+        );
     }
 }
