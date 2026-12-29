@@ -6,6 +6,7 @@ resolution and read-back verification."""
 import importlib.util
 import os
 from pathlib import Path
+import tempfile
 import unittest
 
 
@@ -527,25 +528,39 @@ class OvrRaceTests(unittest.TestCase):
 class BoundDriverNameTest(unittest.TestCase):
     """_bound_driver_name() on an unbound device (no 'driver' symlink)."""
 
+    def setUp(self):
+        self.mod = load_diag_unlock()
+
+    def _symlink(self, target, link):
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            # Windows without Developer Mode / SeCreateSymbolicLinkPrivilege.
+            self.skipTest(f"directory symlink unavailable: {exc}")
+
     def test_unbound_returns_none(self):
-        import tempfile
-        mod = load_diag_unlock()
         with tempfile.TemporaryDirectory() as d:
             # A sysfs device directory with no "driver" symlink is unbound;
             # realpath() on the missing path returns the path itself and
             # basename() would report the literal "driver".
-            self.assertIsNone(mod._bound_driver_name(d))
+            self.assertIsNone(self.mod._bound_driver_name(d))
 
     def test_bound_returns_driver_name(self):
-        import tempfile
-        mod = load_diag_unlock()
         with tempfile.TemporaryDirectory() as d:
             drv = os.path.join(d, "drv", "nvidia")
             os.makedirs(drv)
             dev = os.path.join(d, "dev")
             os.mkdir(dev)
-            os.symlink(drv, os.path.join(dev, "driver"))
-            self.assertEqual(mod._bound_driver_name(dev), "nvidia")
+            self._symlink(drv, os.path.join(dev, "driver"))
+            self.assertEqual(self.mod._bound_driver_name(dev), "nvidia")
+
+    def test_dangling_driver_symlink_returns_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            dev = os.path.join(d, "dev")
+            os.mkdir(dev)
+            self._symlink(os.path.join(d, "missing", "nvidia"),
+                          os.path.join(dev, "driver"))
+            self.assertIsNone(self.mod._bound_driver_name(dev))
 
 
 if __name__ == "__main__":

@@ -2008,7 +2008,8 @@ def _bound_driver_name(devpath):
     link = os.path.join(devpath, "driver")
     # An unbound device has no "driver" symlink at all; realpath() would return
     # the nonexistent path itself and basename() would report the literal
-    # "driver" as if it were bound (regression in a1dbb0e).
+    # "driver" as if it were bound (the preflight refusal that made this
+    # visible landed in b06333ed; the helper itself dates to c231ac34).
     if not os.path.exists(link):
         return None
     try:
