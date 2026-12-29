@@ -16,6 +16,21 @@ pub const WPR_META_SIZE: usize = 256;
 pub const V67_SIZE: usize = 0xfa00;
 pub const SS0_UNLOCK: u32 = 0x8888_8888;
 pub const SS1_UNLOCK: u32 = 0x8;
+/// `NV_FUSE_FEATURE_OVERRIDE_QUADRO` (0x00823808, behind `FEAT_PLM` 0x00823804;
+/// ga102_dev_fuse.h): SMOOTHLINE/POLYMODE/TWOSIDED_LIGHT = QUADRO (0) with
+/// OVERRIDE = TRUE (bits 3, 7, 11) + TFQ = ENABLED/OVERRIDE (bits 20, 23) +
+/// SM_TTU = ENABLED/OVERRIDE (bits 24, 25).
+#[cfg(feature = "tx")]
+pub const QUADRO_UNLOCK: u32 = 0x0390_0888;
+/// `NV_FUSE_FEATURE_READOUT` (0x00823814) Quadro fields mask:
+/// SMOOTHLINE[1:0] | POLYMODE[3:2] | TWOSIDED_LIGHT[5:4] | TFQ[8] | SM_TTU[9].
+/// Excludes ECC bits [31:12] so ECC-enabled GPUs are never false-rejected.
+#[cfg(feature = "tx")]
+pub const QUADRO_READOUT_MASK: u32 = 0x0000_033f;
+/// Expected masked `NV_FUSE_FEATURE_READOUT` when `QUADRO_UNLOCK` takes effect:
+/// all three graphics paths QUADRO (0) + TFQ=1 (bit 8) + SM_TTU=1 (bit 9).
+#[cfg(feature = "tx")]
+pub const QUADRO_READOUT_UNLOCK: u32 = 0x0000_0300;
 pub const BTL1_MAGIC: u32 = 0x314C_5442;
 
 fn le32(d: &[u8], o: usize) -> u32 {
