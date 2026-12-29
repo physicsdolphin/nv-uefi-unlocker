@@ -2647,6 +2647,8 @@ const SERVICE_CONTROL_STOP: u32 = 1;
 const SERVICE_STOPPED: u32 = 1;
 #[cfg(not(feature = "throttlestop"))]
 const ERROR_NOT_SAFEBOOT_SERVICE: u32 = 1084;
+#[cfg(not(feature = "throttlestop"))]
+const ERROR_SERVICE_MARKED_FOR_DELETE: u32 = 1072;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
 const KEY_WRITE: u32 = 0x0002_0006;
@@ -3347,6 +3349,29 @@ fn service_stop_and_wait(svc: win::Handle) -> Result<(), String> {
     Err("stop still pending after 5s".into())
 }
 
+/// Remove a temp driver image, tolerating the short window in which the kernel
+/// still holds the image mapping after a stop or a failed StartService. A
+/// missing file returns at once: cleanup runs on failure paths that never
+/// wrote a file too, and must not burn the 2 s retry budget on them.
+fn remove_temp_sys(path: &std::path::Path) {
+    for attempt in 0..40 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                if attempt == 39 {
+                    eprintln!(
+                        "warning: could not remove temp driver {} ({e}) - delete it manually after reboot",
+                        path.display()
+                    );
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
+
 /// The embedded payload's pinned-hash gate, shared by the deploy path and the
 /// safe-mode staging (both refuse to touch anything on a mismatch).
 #[cfg(not(feature = "throttlestop"))]
@@ -3370,6 +3395,14 @@ fn verify_embedded_hash() -> Result<(), String> {
 #[cfg(not(feature = "throttlestop"))]
 fn deploy_driver() -> Result<(), String> {
     verify_embedded_hash()?;
+    // Arm the shared cleanup before the first filesystem/SCM touch: if
+    // StartService, CreateService or the write itself fails, main() still
+    // calls cleanup_driver() on this early return and removes the partial
+    // temp image and any service this attempt left behind (the old flag was
+    // set only after deploy_driver returned Ok, so every failure leaked
+    // %TEMP%\ssdiag-pmxdrv-<pid>.sys). ts::ensure() arms the same flag before
+    // its deploy for the same reason.
+    DRIVER_TOUCHED.store(true, std::sync::atomic::Ordering::Relaxed);
 
     let sys_path = std::env::temp_dir().join(format!("ssdiag-pmxdrv-{}.sys", std::process::id()));
     std::fs::write(&sys_path, PMXDRV_SYS)
@@ -3400,8 +3433,17 @@ fn deploy_driver() -> Result<(), String> {
         // leftover of our own previous run: stop, delete, wait
         let existing = win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
         if !existing.is_null() {
-            let _ = service_stop_and_wait(existing);
-            win::DeleteService(existing);
+            if let Err(e) = service_stop_and_wait(existing) {
+                eprintln!("warning: stop of leftover {SERVICE_NAME} failed: {e}");
+            }
+            if win::DeleteService(existing) == 0 {
+                let err = last_err();
+                if err != ERROR_SERVICE_MARKED_FOR_DELETE {
+                    eprintln!(
+                        "warning: DeleteService({SERVICE_NAME}) failed: win32 {err} (leftover service may block CreateService)"
+                    );
+                }
+            }
             win::CloseServiceHandle(existing);
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
@@ -3475,7 +3517,16 @@ fn deploy_driver() -> Result<(), String> {
             win::DeleteService(svc);
             win::CloseServiceHandle(svc);
             win::CloseServiceHandle(mgr);
-            return Err(format!("StartService failed: win32 {err}"));
+            let msg = match err {
+                1450 => format!(
+                    "StartService failed: win32 1450 (ERROR_NO_SYSTEM_RESOURCES) - kernel/SCM refused the driver start; check for a leftover {SERVICE_NAME} service or \\Device\\Pmxdrv / \\DosDevices\\PMXDRV, AV/EDR interference, or resource pressure (reboot and retry)"
+                ),
+                31 => format!(
+                    "StartService failed: win32 31 (ERROR_GEN_FAILURE) - pmxdrv DriverEntry failed (device/symlink name collision or loader refusal); check for a leftover \\Device\\Pmxdrv / \\DosDevices\\PMXDRV or another tool using PMXDRV"
+                ),
+                _ => format!("StartService failed: win32 {err}"),
+            };
+            return Err(msg);
         }
         win::CloseServiceHandle(svc);
         win::CloseServiceHandle(mgr);
@@ -3536,23 +3587,24 @@ fn cleanup_driver() {
                 let name_w = wide(SERVICE_NAME);
                 let svc = win::OpenServiceW(mgr, name_w.as_ptr(), SERVICE_ALL_ACCESS);
                 if !svc.is_null() {
-                    let _ = service_stop_and_wait(svc);
-                    win::DeleteService(svc);
+                    if let Err(e) = service_stop_and_wait(svc) {
+                        eprintln!("warning: stopping {SERVICE_NAME} during cleanup failed: {e}");
+                    }
+                    if win::DeleteService(svc) == 0 {
+                        let err = last_err();
+                        if err != ERROR_SERVICE_MARKED_FOR_DELETE {
+                            eprintln!(
+                                "warning: DeleteService({SERVICE_NAME}) during cleanup failed: win32 {err}"
+                            );
+                        }
+                    }
                     win::CloseServiceHandle(svc);
                 }
                 win::CloseServiceHandle(mgr);
             }
         }
         let sys_path = std::env::temp_dir().join(format!("ssdiag-pmxdrv-{}.sys", std::process::id()));
-        // 50 ms grain over the same 2 s worst-case budget - the kernel releases
-        // the image mapping with a small delay after the stop, and the coarse
-        // 200 ms steps used to pay that delay in multiples
-        for _ in 0..40 {
-            if std::fs::remove_file(&sys_path).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        remove_temp_sys(&sys_path);
         // Best-effort sweep of the legacy fixed name (pre-0.8.14 builds left it
         // behind when a racing invocation died before cleanup).
         let _ = std::fs::remove_file(std::env::temp_dir().join(TEMP_SYS));
@@ -3560,20 +3612,23 @@ fn cleanup_driver() {
 }
 
 #[cfg(not(feature = "throttlestop"))]
-fn ensure_pmx() -> Result<PmxDrv, String> {
+fn ensure_pmx(preopened: Option<PmxDrv>) -> Result<PmxDrv, String> {
     // Tier-2 refusal sits before the borrow path too: an already-running
     // PMXDRV-class driver would take the same ECAM read into the same
     // bugcheck, so borrowing is no safer than deploying here.
     if secure_pci_armed() {
         return Err(SECURE_PCI_REFUSAL.to_string());
     }
-    if let Some(d) = PmxDrv::try_open() {
+    // require_admin_or_borrowed() may already hold the device handle: the
+    // device is exclusive, so reusing it avoids a close/reopen race.
+    if let Some(d) = preopened.or_else(PmxDrv::try_open) {
         println!("PMXDRV device already running - borrowing it (no service changes)");
         DRIVER_TOUCHED.store(true, std::sync::atomic::Ordering::Relaxed);
         return Ok(d);
     }
     deploy_driver()?;
-    DRIVER_TOUCHED.store(true, std::sync::atomic::Ordering::Relaxed);
+    // DRIVER_TOUCHED is armed inside deploy_driver() before the first touch;
+    // any failure from here on still returns through main()'s cleanup.
     // the kernel can take a beat between StartService and the device symlink;
     // 50 ms grain keeps the same 2 s worst-case budget but stops paying
     // multiples of 200 ms for a symlink that shows up in tens of ms
@@ -3783,12 +3838,7 @@ mod ts {
         // reuse the name; the kernel also releases the image mapping lazily.
         std::thread::sleep(std::time::Duration::from_millis(300));
         let sys_path = temp_path();
-        for _ in 0..40 {
-            if std::fs::remove_file(&sys_path).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        remove_temp_sys(&sys_path);
     }
 
     fn deploy(bytes: &[u8]) -> Result<(), String> {
@@ -3905,7 +3955,7 @@ mod ts {
 /// One transport per build, exactly like the pmxdrv-only binary: the default
 /// build deploys the embedded pmxdrv, the `throttlestop` feature build deploys
 /// the embedded ThrottleStop copy. No selector flags.
-fn ensure_driver() -> Result<Box<dyn Phys>, String> {
+fn ensure_driver(preopened: Option<PmxDrv>) -> Result<Box<dyn Phys>, String> {
     // Tier-2 refusal sits before every transport: an already-running kernel
     // mapping of the same ECAM would take the same read into the same
     // bugcheck, so the fallback is no safer than pmxdrv here.
@@ -3914,11 +3964,14 @@ fn ensure_driver() -> Result<Box<dyn Phys>, String> {
     }
     #[cfg(feature = "throttlestop")]
     {
+        // The ThrottleStop build never uses the pmxdrv handle; the borrow gate
+        // returns None there, so this is only a type-level placeholder.
+        let _ = preopened;
         ts::ensure().map(|d| Box::new(d) as Box<dyn Phys>)
     }
     #[cfg(not(feature = "throttlestop"))]
     {
-        ensure_pmx().map(|d| Box::new(d) as Box<dyn Phys>)
+        ensure_pmx(preopened).map(|d| Box::new(d) as Box<dyn Phys>)
     }
 }
 
@@ -4120,7 +4173,7 @@ fn safeboot_arm() -> i32 {
     // safe-mode boot on a vehicle this machine would refuse anyway
     println!("proof round: deploy -> start -> the {ACTIVE_SERVICE_NAME} device (temp layout; removed on exit)");
     let mut start_ok = true;
-    match ensure_driver() {
+    match ensure_driver(None) {
         Ok(_) => println!("proof: driver started and the device opened (vehicle works on this machine)"),
         Err(e) => {
             println!("proof failed: {e}");
@@ -13062,9 +13115,16 @@ fn validate_raw_watch_flags(
 /// deploying the driver needs SC_MANAGER_CREATE_SERVICE access, and this is
 /// the very call deploy_driver() makes. A borrowing PMXDRV-class device needs
 /// no SCM access.
-fn require_admin_or_borrowed() -> Result<(), i32> {
-    if PmxDrv::try_open().is_some() {
-        return Ok(());
+///
+/// Returns the opened handle when a device is already running so ensure_pmx()
+/// can use it directly: pmxdrv creates the device with Exclusive=1, and
+/// opening/closing it here and reopening a moment later in ensure_pmx() can
+/// fail the second open. The ThrottleStop build never uses the pmxdrv
+/// transport, so it only performs the SCM admin gate and returns None.
+fn require_admin_or_borrowed() -> Result<Option<PmxDrv>, i32> {
+    #[cfg(not(feature = "throttlestop"))]
+    if let Some(d) = PmxDrv::try_open() {
+        return Ok(Some(d));
     }
     let mgr = unsafe { win::OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CREATE_SERVICE) };
     if mgr.is_null() {
@@ -13077,7 +13137,7 @@ fn require_admin_or_borrowed() -> Result<(), i32> {
     unsafe {
         win::CloseServiceHandle(mgr);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn run() -> i32 {
@@ -13941,9 +14001,11 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     // here predicts that failure exactly (same token, same access mask).
     // The borrow path (a PMXDRV-class driver already running) needs no SCM
     // access and stays open to a non-elevated run; --dry-run loads nothing.
+    let mut preopened = None;
     if !dry {
-        if let Err(code) = require_admin_or_borrowed() {
-            return code;
+        match require_admin_or_borrowed() {
+            Ok(d) => preopened = d,
+            Err(code) => return code,
         }
     }
 
@@ -13977,7 +14039,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     preflight();
     inventory_advisories(&gpus, &inv);
     stage("platform gates");
-    let drv = match ensure_driver() {
+    let drv = match ensure_driver(preopened) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -15362,10 +15424,11 @@ fn execute_raw_actions(
 /// full diagnostic dump; performs no writes.
 fn run_raw_watch_fast(mut gpus: Vec<Gpu>, read_offsets: &[u32], duration_ms: u64) -> i32 {
     use std::io::Write;
-    if let Err(code) = require_admin_or_borrowed() {
-        return code;
-    }
-    let drv = match ensure_driver() {
+    let preopened = match require_admin_or_borrowed() {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let drv = match ensure_driver(preopened) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -15457,10 +15520,11 @@ fn run_raw_io_fast(
     read_offsets: &[u32],
     select_given: bool,
 ) -> i32 {
-    if let Err(code) = require_admin_or_borrowed() {
-        return code;
-    }
-    let drv = match ensure_driver() {
+    let preopened = match require_admin_or_borrowed() {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let drv = match ensure_driver(preopened) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -16853,10 +16917,11 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
         eprintln!("ovr-race REFUSED: {msg}");
         return 2;
     }
-    if let Err(code) = require_admin_or_borrowed() {
-        return code;
-    }
-    let drv = match ensure_driver() {
+    let preopened = match require_admin_or_borrowed() {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let drv = match ensure_driver(preopened) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -21237,6 +21302,20 @@ mod tests {
         assert_eq!(decode_feat_readout3(0x0000_0004), "gfx_raster=SLOW_DOWN memqual_poison=EN");
         assert_eq!(decode_memqual(0x0000_0000), "global_poison=DIS override=FALSE");
         assert_eq!(decode_memqual(0x0000_0003), "global_poison=EN override=TRUE");
+    }
+
+    #[test]
+    fn temp_driver_removal_handles_present_and_missing_files() {
+        let path = std::env::temp_dir()
+            .join(format!("ssdiag-remove-test-{}.tmp", std::process::id()));
+        std::fs::write(&path, b"partial").unwrap();
+        remove_temp_sys(&path);
+        assert!(!path.exists());
+        // A deploy that failed before writing anything must not burn the
+        // retry budget on a missing file.
+        let start = std::time::Instant::now();
+        remove_temp_sys(&path);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
     }
 
 }
