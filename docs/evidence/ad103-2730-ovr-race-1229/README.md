@@ -9,6 +9,7 @@ Raw evidence for a hardware report: Dell Precision 5680, Windows 11 25H2, driver
 | `run1-race-redacted.txt`, `run1-driver-events.txt` | Run 1 (13:26): race output, then the driver events of the TDR at 13:28:56 |
 | `run2-race-redacted.txt` | Run 2 (13:37): race output, followed by bugcheck 0x10E |
 | `run3-*.txt`, `run3-startup-task.ps1` | Run 3 (13:55): pre-check, race output, task log, compute check, and the one-shot startup script |
+| `run3-mvolt-log.txt`, `run3-power-under-load.csv` | mVolt+ raising the GPU limit to 174 W at 78 SM, and power sampled under a compute load |
 | `gpuz-78sm.png`, `*-78sm-*.png` | GPU-Z and 3DMark in the run 3 boot |
 | `*-76sm-*-dec20.png` | Earlier 3DMark results at the stock 76 SM |
 

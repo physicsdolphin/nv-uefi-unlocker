@@ -1,0 +1,22 @@
+2026-12-29 14:02:07.226 pid=29184 elevated=0  === start === 
+2026-12-29 14:02:07.232 pid=29184 elevated=0  not elevated, relaunching elevated
+2026-12-29 14:02:08.788 pid=29184 elevated=0  relaunch requested, parent exiting
+2026-12-29 14:02:08.804 pid=29996 elevated=1  === start === --elevated
+2026-12-29 14:02:08.815 pid=29996 elevated=1  InitCommonControlsEx
+2026-12-29 14:02:08.816 pid=29996 elevated=1  NvapiVoltage::Initialize
+2026-12-29 14:02:08.860 pid=29996 elevated=1  GPU architecture: Ada
+2026-12-29 14:02:08.875 pid=29996 elevated=1  voltage ready, GPU: NVIDIA RTX 5000 Ada Generation Laptop GPU
+2026-12-29 14:02:08.937 pid=29996 elevated=1  GPU interface native board power: unavailable: Native board-power identities or bounds are incomplete.
+2026-12-29 14:02:08.940 pid=29996 elevated=1  GPU interface Core V/F: unavailable: The V/F mode and point mask do not match a supported layout.
+2026-12-29 14:02:08.951 pid=29996 elevated=1  GPU interface clock ratio: unavailable: The driver returned an empty clock propagation control block.
+2026-12-29 14:02:08.991 pid=29996 elevated=1  GPU interface thermal inputs: unavailable: Thermal input read failed (NVAPI -1).
+2026-12-29 14:02:08.991 pid=29996 elevated=1  GPU interface fan: unavailable: Legacy fan read failed (NVAPI -104).
+2026-12-29 14:02:08.996 pid=29996 elevated=1  GPU interface GPU fan curve: unavailable: Fan policy read failed (NVAPI -104).
+2026-12-29 14:02:09.018 pid=29996 elevated=1  optional module probes completed
+2026-12-29 14:02:09.033 pid=29996 elevated=1  start DPI 144, interface size 100%
+2026-12-29 14:02:09.276 pid=29996 elevated=1  native limits startup: Needs attention
+2026-12-29 14:02:18.035 pid=29996 elevated=1  apply: CPU+GPU power budget 145000 -> 204000 mW, GPU maximum 130000 -> 174000 mW, now 174000 mW
+2026-12-29 14:02:18.070 pid=29996 elevated=1  apply: GPU power request 115000 -> 174000 mW, now 158595 mW, maximum 175000 mW, budget 204000 mW, GPU maximum 174000 mW
+2026-12-29 14:02:18.106 pid=29996 elevated=1  interactive apply completed in 315 ms
+2026-12-29 14:02:20.009 pid=29996 elevated=1  interactive apply completed in 166 ms
+2026-12-29 14:02:26.634 pid=29996 elevated=1  interactive apply completed in 106 ms
