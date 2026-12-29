@@ -1015,23 +1015,26 @@ fn synth_six_tu11x_replays_green() {
 #[test]
 #[ignore = "V67 replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
 fn synth_ss_tu11x_d27_golden_replays_green() {
-    // The TU11x ss golden (a09fd699, 0.3.3): the field-proven `$r3` entry +
-    // the WRITE-ONLY 0xD27 terminal. It replaces the 0x7E62 stock-completion
-    // golden e33c2c23, whose first D66 0x8E04 read starved on the pre-driver
-    // read doorbell (TU117/TU116 5 s CPUCTL timeout -> loader ETimeout;
-    // #286/#348). The D27 terminal issues no read-type service query, so it
+    // The standard TU11x golden (56e5addb): the field-proven `$r3` entry +
+    // the WRITE-ONLY 0xD27 terminal over the four-gate write set. It replaces
+    // the 0x7E62 stock-completion golden e33c2c23, whose first D66 0x8E04
+    // read starved on the pre-driver read doorbell (TU117/TU116 5 s CPUCTL
+    // timeout -> loader ETimeout; #286/#348), and the two-d27 EFI-green golden
+    // a09fd699. The D27 terminal issues no read-type service query, so it
     // halts cleanly at 0x7EC6 under total read starvation (stall_reads_after=0).
     let w = falcgen::synth::preset_ss("tu11x").unwrap();
+    assert_eq!(w.len(), 4);
     let payload = falcgen::synth::synth_four_tu11x_d27(&w);
     assert_eq!(payload.len(), falcgen::synth::V67_SIZE);
     assert_eq!(
         falcgen::synth::sha256_hex(&payload),
-        "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"
+        "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"
     );
-    // $r3 entry at 0xF938=0x6140, terminal pc 0xF97C=0xD27, exit 0xF9BC=0x7EC6.
+    // $r3 entry at 0xF938=0x6140; N=4 terminal at s=0xF998: D27 at 0xF9AC,
+    // exit at 0xF9EC.
     assert_eq!(&payload[0xF938..0xF93C], &0x6140u32.to_le_bytes());
-    assert_eq!(&payload[0xF97C..0xF980], &0x0D27u32.to_le_bytes());
-    assert_eq!(&payload[0xF9BC..0xF9C0], &0x7EC6u32.to_le_bytes());
+    assert_eq!(&payload[0xF9AC..0xF9B0], &0x0D27u32.to_le_bytes());
+    assert_eq!(&payload[0xF9EC..0xF9F0], &0x7EC6u32.to_le_bytes());
 
     let dir = PathBuf::from(std::env::var("FALCGEN_SEC_DIR").expect("FALCGEN_SEC_DIR"));
     let img = std::fs::read(dir.join("TU116_image_dbg.bin")).unwrap();
@@ -1056,8 +1059,8 @@ fn synth_ss_tu11x_d27_golden_replays_green() {
         "recipes6-tu11x-ss: halted={} reason={} steps={} io_w={}",
         ip.halted, ip.exit_reason, ip.steps, ip.io_writes.len()
     );
-    // Two policy writes in chain order, then the two write-only D27 submits.
-    assert_eq!(fold(&ip.io_writes), w, "two policy writes in chain order");
+    // Four policy writes in chain order, then the two write-only D27 submits.
+    assert_eq!(fold(&ip.io_writes), w, "four policy writes in chain order");
     assert!(ip.io_writes.contains(&(0xD200, 0)), "D27 first submit value missing");
     assert!(ip.io_writes.contains(&(0xD100, 0x8E18)), "0x8e18 PRI release missing");
     assert!(ip.io_writes.contains(&(0xD200, 0xC2)), "D27 second submit value missing");

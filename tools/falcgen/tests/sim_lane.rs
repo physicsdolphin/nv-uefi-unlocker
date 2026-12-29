@@ -19,11 +19,16 @@ const W6: [(u32, u32); 6] = [
     (0x1488, 0xC0DE_0001),
 ];
 
-/// The TU11x ss write set (FEAT PLM + WPR2_HI) = the e33c2c23 chain;
-/// two-d27 (a09fd699) carries the same writes with the write-only D27
-/// terminal and is now the TU11x EFI-green golden (the e33c2c23
-/// stock-completion lane starves on the pre-driver read doorbell).
-const SS_TU11X: [(u32, u32); 2] = [(0x409650, 0xffff_ffff), (0x1FA828, 0x0)];
+/// The standard TU11x four-gate write set (DEBUGCTRL_PLM, FLOORSWEEP_PLM,
+/// XVE_B_PLM, XP3G_PLM0) on the `$r3` entry + write-only D27 terminal
+/// (`56e5addb…`). Replaces the EFI-green two-d27 golden `a09fd699…`; the
+/// host fuse-shadow stage + clean post-Gen3 FLR consume these gates.
+const SS_TU11X: [(u32, u32); 4] = [
+    (0x0002_10E0, 0xffff_ffff),
+    (0x0002_10DC, 0xffff_ffff),
+    (0x0008_8AB4, 0xffff_ffff),
+    (0x0008_E1B0, 0xffff_ffff),
+];
 
 #[test]
 fn family_of_maps_series_and_names() {
@@ -129,7 +134,7 @@ fn tu11x_four_d27_pins_write_only_terminal() {
     // stock-completion golden: same PLM + WPR2_HI write set, only the
     // terminal (and entry contract).
     for (writes, sha) in [
-        (&SS_TU11X[..], "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"),
+        (&SS_TU11X[..], "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"),
         (&W6[..4], "65688370240f5a19b9612acf06183f611744ea244a93943d48eb96bf0d7b9064"),
     ] {
         let p = synth_four_tu11x_d27(writes);
@@ -137,7 +142,7 @@ fn tu11x_four_d27_pins_write_only_terminal() {
         let l = detect_lane("tu11x", &p);
         assert_eq!((l.pc, l.sp), (0x10B9, 0xFF50));
         assert_eq!((l.r3, l.r9), (0x6140, 0x4A7), "FF40-$r2 entry contract");
-        assert_eq!((l.r0, l.r1), (W6[0].0, W6[0].1));
+        assert_eq!((l.r0, l.r1), (writes[0].0, writes[0].1));
         // Terminal frame: n writes -> s = 0xF950 + 0x18*(n-1).
         let s = 0xF950 + 0x18 * (writes.len() as u32 - 1) as usize;
         let w = |o: usize| u32::from_le_bytes(p[o..o + 4].try_into().unwrap());
@@ -256,7 +261,7 @@ fn detected_tu11x_d27_walks_green_under_read_starvation() {
     let sec = std::fs::read(dir.join("TU116_sec_plain.bin")).expect("TU116_sec_plain.bin");
     let mut booter = img[..0x100].to_vec();
     booter.extend_from_slice(&sec);
-    for (writes, label) in [(&SS_TU11X[..], "two-d27"), (&W6[..4], "four-d27")] {
+    for (writes, label) in [(&SS_TU11X[..], "standard-4gate"), (&W6[..4], "four-d27")] {
         let payload = synth_four_tu11x_d27(writes);
         let l = detect_lane("tu11x", &payload);
         let mut ip = falcgen::interp::Interp::new();

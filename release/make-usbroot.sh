@@ -9,7 +9,7 @@
 # Usage:
 #   ./make-usbroot.sh                          (localhost: detect this machine's GPUs)
 #   ./make-usbroot.sh --family tu10x --out /media/usb
-#   ./make-usbroot.sh --family all             (every RTX 20/30/40 family)
+#   ./make-usbroot.sh --family all             (every RTX 20/30/40/16 family)
 #   ./make-usbroot.sh --family 30,40           (comma list - a mixed 30/40 rig
 #                     needs exactly these two, without dragging Turing assets)
 #
@@ -23,8 +23,8 @@
 #                     localhost = enumerate the NVIDIA GPUs in THIS machine
 #                     (nvidia-smi, else lspci) and build exactly the families
 #                     found there; dies when no RTX 20/30/40/16 card is present.
-#                     all = build all three 20-40 series families on one stick
-#                     (tu11x excluded - explicit opt-in only).
+#                     all = build all four families (tu10x + tu11x + ga102 +
+#                     ad102) on one stick; GTX 16 series / CMP 30HX included.
 #                     `all` anywhere wins; `localhost` inside a list is unioned
 #                     with the explicit members; a list runs the Turing GSP gate
 #                     strict, same as a single explicit family.
@@ -93,12 +93,14 @@
 #                     old, or NVreg_EnableGpuFirmware=0 forced in a modprobe
 #                     config. Building for a DIFFERENT machine? Pass
 #                     --skip-gsp-check.
-#   tu11x  GTX 16 series (TU116/117)    - EXPERIMENTAL, same GSP gate.
-#                     RE-derived route (issue #151): die-keyed TU116 booter
-#                     archive + the TU102 frame table with the park word
-#                     re-anchored (0x7EA4 -> 0x7E9A). NOT field-proven;
-#                     read-back is the only verdict. Not part of --family all.
-#   all    tu10x + ga102 + ad102 payloads on one stick. The Turing GSP gate
+#   tu11x  GTX 16 series (TU116/117) + CMP 30HX (10de:2189) - standard route,
+#                     same GSP gate. Die-keyed TU116 booter archive + the
+#                     four-gate golden payload (56e5addb..., downstream
+#                     cmp30hx-unlocker-proven) + volatile fuse-shadow Gen3
+#                     host stage (Row-0/1 re-sense) + clean post-Gen3 FLR.
+#                     TPC unlock/lock-back follows the 20-series standard
+#                     stage. Included in --family all.
+#   all    tu10x + tu11x + ga102 + ad102 payloads on one stick. The Turing GSP gate
 #                     runs in lenient mode: still warns when a LOCAL Turing
 #                     card sits in legacy mode, but is silent when this host
 #                     has no Turing adapter at all.
@@ -307,8 +309,8 @@ family_of_dev() { # $1 = device id accepted by $(( )); echoes family or nothing
     local dv=$(( "$1" ))
     # Same split as the PowerShell twin's Get-UnlockFamily: tu10x is the
     # TU102/TU104/TU106 desktop range; 0x1F81..0x1FFF (TU116) and
-    # 0x2182..0x21D1 (mobile TU117 + 21xx variants) are the 16-series ->
-    # tu11x route (RE-derived, issue #151). Family 20 never produces tu11x.
+    # 0x2182..0x21D1 (mobile TU117 + 21xx variants, incl. CMP 30HX 0x2189)
+    # are the 16-series -> tu11x route. Family 20 never produces tu11x.
     if   (( dv >= 0x1E02 && dv <= 0x1F80 )); then echo "tu10x"
     elif (( dv >= 0x1F81 && dv <= 0x1FFF )) || (( dv >= 0x2182 && dv <= 0x21D1 )); then echo "tu11x"
     elif (( dv >= 0x2200 && dv <= 0x223F )) || (( dv >= 0x2400 && dv <= 0x25FF )); then echo "ga102"
@@ -418,9 +420,9 @@ if [ "${#WANTED[@]}" -eq 0 ] && [ "$WANT_ALL" -eq 0 ] && [ "$WANT_LOCAL" -eq 0 ]
     WANT_LOCAL=1
 fi
 if [ "$WANT_ALL" -eq 1 ]; then
-    # One stick with every 20-40 series family. May target a machine
+    # One stick with every 20/30/40/16-series family. May target a machine
     # other than this one, so the Turing GSP gate runs lenient below.
-    FAMILIES=(tu10x ga102 ad102)
+    FAMILIES=(tu10x tu11x ga102 ad102)
     GATE_STRICT=0
 else
     if [ "$WANT_LOCAL" -eq 1 ]; then
@@ -440,7 +442,7 @@ this machine. Use an explicit --family (ad102 | ga102 | tu10x | tu11x) or --fami
         done
         lstep "[localhost] building for: ${WANTED[*]-}"
         log "[localhost] full platform snapshot (board/BIOS/VBIOS/driver + advisories): python3 tools/diag-unlock.py --inventory"
-        if [ "${#WANTED[@]}" -lt 3 ]; then
+        if [ "${#WANTED[@]}" -lt 4 ]; then
             log "[localhost] NOTE: this stick will only carry ${WANTED[*]-} assets. Cards from other generations in the TARGET machine (e.g. a mixed 30/40-series rig) will be skipped at boot. For a multi-generation machine use the comma list (30,40) or --family all"
         fi
     elif [ "${#WANTED[@]}" -gt 1 ]; then
@@ -727,7 +729,7 @@ case "$TU10X_PAYLOAD" in
     ss)        V67_PAYLOAD_PINS__tu10x="$V67_PAYLOAD_PINS__tu10x_ss" ;;
 esac
 V67_PAYLOAD_PINS__tu10x_cmp="237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
-V67_PAYLOAD_PINS__tu11x="a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"
+V67_PAYLOAD_PINS__tu11x="56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"
 
 # Readback verification: hash what actually LANDED on the staging volume,
 # not what the generator held in memory.
@@ -1133,16 +1135,13 @@ for fam in "${FAMILIES[@]}"; do
             write_gate_record tu10x
             ;;
         tu11x)
-            log "[warn] TU11x route (GTX 16 series / CMP 30HX) is RE-derived and NOT"
-            log "[warn] field-proven (issue #151): die-keyed TU116 booter archive + the"
-            log "[warn] TU102 frame table with the park word re-anchored (0x7EA4 -> 0x7E9A)."
-            log "[warn] Read-back is the only verdict; a clean failure is an expected outcome."
+            log "[tu11x] standard TU116/TU117 (GTX 16 series / CMP 30HX) route: die-keyed TU116 booter archive + four-gate golden payload (56e5addb...) + volatile fuse-shadow Gen3 host stage + clean post-Gen3 FLR (downstream cmp30hx-unlocker-proven)"
             log "[extract] TU116/TU117 booter (BOOT_DIRECT, die-keyed) / shared Turing BL"
             assets_run extract-tu11x "$SRC_TAR" "$OUT"
             log "[extract] fwimage / fwsignature sections (tu10x ELF: $TU_SIG_FAMILIES)"
             # shellcheck disable=SC2086  # controlled single-word tokens
             assets_run gsp-sections "$OUT/gsp_tu10x.bin" "$OUT" $TU_SIG_FAMILIES
-            log "[generate] V67 TU11x payload (RE-derived, unproven)"
+            log "[generate] V67 TU11x golden payload (four-gate standard)"
             assets_run generate-tu11x "$OUT/v67-tu11x-four-plm.bin"
             confirm_staged_payload tu11x v67-tu11x-four-plm.bin
 

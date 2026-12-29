@@ -300,10 +300,10 @@ fn help_text(p: &Paint) -> String {
     l("");
     l(&p.section("GATES - --gate presets for synth"));
     l("  ss             Factory unlock chain (FEAT PLM + WPR2_HI); ad102 = 4 writes.");
-    l("                 Pinned goldens: tu102 b0ec9029, tu11x a09fd699,");
+    l("                 Pinned goldens: tu102 b0ec9029, tu11x 56e5addb,");
     l("                 ga102 2a0aa1f8, ad102 44c36b2d.");
-    l("                 tu11x = $r3 entry + write-only 0xD27 terminal (EFI-green;");
-    l("                 Windows driver acceptance still RED).");
+    l("                 tu11x = $r3 entry + write-only 0xD27 terminal (four");
+    l("                 Gen3/fuse PLM gates; host fuse-shadow + clean FLR).");
     l("  pivot          CMP50 stack-pivot chain; tu102 2..=328, ga102 2..=59 writes.");
     l("  six            6-write recipes chain + the family's own terminal. ga102/");
     l("                 ad102 FIELD-PROVEN; tu102 FIELD-PROVEN with pivot-terminal");
@@ -316,6 +316,7 @@ fn help_text(p: &Paint) -> String {
     l("                 WRITE-ONLY 0xD27 release (0x8E18<-0, 0x8E08<-0xC2) ->");
     l("                 0xCBD -> 0x1CDD -> exit. No D66 header read / CCB ack");
     l("                 wait, so it halts under total read starvation (#286).");
+    l("                 Standard golden opens DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G.");
     l("  pivot-cycle    Cycle-valued pivot chain (--cycle-count N).");
     l("  cmp40hx        tu102 only: CMP 40HX (10de:1f0b) full unlock (SS + Gen3)");
     l("                 payload on the six-write stackpivot grammar: FEAT_PLM open");
@@ -510,7 +511,7 @@ fn cmd_synth(args: &[String]) {
     let writes: Vec<(u32, u32)> = match gate.as_deref() {
         Some("ss") => {
             gate_desc = if family == "tu11x" {
-                "ss tu11x (EFI-green golden a09fd699: field-proven $r3 entry + WRITE-ONLY 0xD27 terminal - FEAT_PLM + WPR2_HI + 0x8E18<-0/0x8E08<-0xC2 -> 0xCBD -> 0x1CDD -> exit; no read-type service query; EFI-GREEN on TU116 21c4 2026-12-09/10, TU117 0.3.3; Windows driver acceptance still RED)".to_string()
+                "ss tu11x (56e5addb… standard golden: field-proven $r3 entry + WRITE-ONLY 0xD27 terminal - DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0 <- 0xffffffff + 0x8E18<-0/0x8E08<-0xC2 -> 0xCBD -> 0x1CDD -> exit; no read-type service query; downstream cmp30hx-unlocker standard 4-gate flow: host volatile fuse-shadow + clean post-Gen3 FLR before Windows handoff)".to_string()
             } else {
                 "ss (stock per-family unlock chain)".to_string()
             };
@@ -645,7 +646,7 @@ fn cmd_synth(args: &[String]) {
             }
             gate_desc = if d27 {
                 format!(
-                    "four-d27 tu11x (WRITE-ONLY terminal on the field-proven $r3 entry: {} writes + the 0xD27 0x8E18/0x8E08 service submits -> 0xCBD -> 0x1CDD -> exit; skips the D66 header read and the CCB ack wait, so it halts under total read starvation. 0.3.2's FF40-$r2 entry was falsified on TU117 (#286: r3=fill -> canary fail, mbox0=0x47, no write); EFI-GREEN on TU116 21c4 2026-12-09/10 (D1/D2 clean halt mbox0=0, PLM=0xffffffff, WPR2_HI=0) and TU117 0.3.3 (#286 comment-14: dispatch fired, clean halt, release submitted); Windows driver acceptance still RED (legacy deadlock / GSP Code 43))",
+                    "four-d27 tu11x (WRITE-ONLY terminal on the field-proven $r3 entry: {} writes + the 0xD27 0x8E18/0x8E08 service submits -> 0xCBD -> 0x1CDD -> exit; skips the D66 header read and the CCB ack wait, so it halts under total read starvation. 0.3.2's FF40-$r2 entry was falsified on TU117 (#286: r3=fill -> canary fail, mbox0=0x47, no write). Standard golden 56e5addb… opens the four fuse/PCIe PLM gates; downstream cmp30hx-unlocker standard flow applies the host volatile fuse-shadow overrides and clean post-Gen3 FLR before Windows handoff",
                     four_writes.len()
                 )
             } else {
@@ -654,9 +655,8 @@ fn cmd_synth(args: &[String]) {
                     four_writes.len()
                 )
             };
-            // The two-d27 golden invocation (`--gate four-d27 --writes
-            // 0x409650=0xffffffff,0x1fa828=0`) is the EFI-green TU11x golden
-            // (a09fd699); any other custom chain stays UNPROVEN.
+            // The four-gate invocation (`--gate four-d27 --writes 0x210e0=0xffffffff,0x210dc=0xffffffff,0x88ab4=0xffffffff,0x8e1b0=0xffffffff`)
+            // is the standard TU11x golden (56e5addb); any other custom chain stays UNPROVEN.
             let tu11x_d27_golden = d27
                 && family == "tu11x"
                 && falcgen::synth::preset_ss("tu11x").map(|p| p == four_writes).unwrap_or(false);
@@ -965,10 +965,10 @@ fn manifest_text(
     }
     match (family, gate_desc.starts_with("bar1")) {
         ("tu102", _) => {
-            m.push_str("    - Turing handoff: GSP-RM rejects the unlock state on TU11x in BOTH shapes (open #246; relocked 0xffffffef #280) - the relock tail is proven on TU102 only (#103/#240); note the relock already writes factory 0xffffff8f (the 0xffffffef readback is silicon stickiness, board-variable)\n");
+            m.push_str("    - Turing handoff: the relock tail is proven on TU102 only (#103/#240); note the relock already writes factory 0xffffff8f (the 0xffffffef readback is silicon stickiness, board-variable)\n");
         }
         ("tu11x", _) => {
-            m.push_str("    - TU11x golden (a09fd699…): EFI-GREEN on silicon - TU116 21c4 2026-12-09/10 (C1/W2/D1/D2 entry 4/4; D1/D2 clean halt mbox0=0, PLM=0xffffffff, WPR2_HI=0, selectors/canary/POST-GOP/HANDOFF all green; docs/evidence/tu116-21c4-d27-1210/); TU117 0.3.3 two-d27 (#286 comment-14: dispatch fired, clean halt, release submitted, unlock survived driver init). Windows driver acceptance is still RED (TU116: legacy kernel deadlock / GSP Code 43) - NOT an OS-accepted unlock\n");
+            m.push_str("    - TU11x standard golden (56e5addb…): four-gate payload (DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0) on the proven $r3 + write-only 0xD27 lane; downstream cmp30hx-unlocker standard flow: host volatile fuse-shadow (Row-0/1 re-sense, 3 Gen3 disables + 7 SM_SPEED_SELECT cleared), XVE/XP policy + TLS, four PLM gates left OPEN, restore stock signature, clean post-Gen3 FLR (30-series-isomorphic acceptance) before Windows handoff\n");
         }
         ("ga102", _) => {
             m.push_str("    - GA10x verdict is the wait-PLM flip; SS0=0x88888888 / SS1 low nibble 8 are HOST-side writes after the flip\n");

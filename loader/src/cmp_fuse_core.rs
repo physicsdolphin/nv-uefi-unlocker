@@ -117,6 +117,22 @@ pub const ALL_GATES: [Gate; ALL_GATE_COUNT] = [
 /// block the TPC edit if a display gate has a different accept mask.
 pub const TPC_REQUIRED_GATES: [Gate; 3] = [ALL_GATES[0], ALL_GATES[1], ALL_GATES[4]];
 
+/// Gates the standard TU11x four-gate golden (`56e5addb…`) opens for the TPC
+/// stage: DEBUGCTRL_PLM (fuse Row-0/1 re-sense) and FLOORSWEEP_PLM (TPC
+/// shadow writes). The TU11x flow does not open FEAT_PLM (its FEAT block is
+/// not the unlock carrier), so the TPC edit stage must not require it there.
+pub const TPC_TU11X_REQUIRED_GATES: [Gate; 2] = [ALL_GATES[1], ALL_GATES[4]];
+
+fn tpc_required_gates(layout: TpcDieLayout) -> &'static [Gate] {
+    if layout.bank == TpcBankKind::Turing
+        && matches!(layout.die_id, 0x168 | 0x167)
+    {
+        &TPC_TU11X_REQUIRED_GATES
+    } else {
+        tpc_bank(layout.bank).required_gates
+    }
+}
+
 pub const FUSE_SHADOW_START: u32 = 0x0002_1100;
 pub const FUSE_SHADOW_COUNT: usize = (0x0002_2000usize - FUSE_SHADOW_START as usize) / 4;
 
@@ -3706,8 +3722,7 @@ fn execute_tpc_edit(
         return Err(TpcEditError::RingUnsupported);
     }
 
-    if !bank
-        .required_gates
+    if !tpc_required_gates(layout)
         .iter()
         .all(|g| gate_open(io.read32(g.addr)))
         || poison(ctrl_reg)
@@ -4265,8 +4280,7 @@ fn execute_tpc_edit(
         || report.priv_sec_en != 1
         || report.gsp_dbg_dis != 1
         || scp_failed
-        || !bank
-            .required_gates
+        || !tpc_required_gates(layout)
             .iter()
             .all(|g| gate_open(io.read32(g.addr)))
     {

@@ -6,7 +6,7 @@
 # Usage:
 #   .\make-usbroot.ps1                     (localhost: detect this machine's GPUs)
 #   .\make-usbroot.ps1 -Family tu10x -Out E:\
-#   .\make-usbroot.ps1 -Family all         (every RTX 20/30/40 family)
+#   .\make-usbroot.ps1 -Family all         (every RTX 20/30/40/16 family)
 #   .\make-usbroot.ps1 -Family 30,40       (comma list - a mixed 30/40 rig
 #                     needs exactly these two, without dragging Turing assets)
 #   .\make-usbroot.ps1 -Family tu10x -Tu10xPayload ss
@@ -76,12 +76,13 @@
 #                        and nvidia-smi shows a running GSP firmware; the legacy
 #                        driver path TDR-loops on the unlocked card. Building on a
 #                        DIFFERENT machine than the target? Pass -SkipGspCheck.
-#   tu11x | rtx16 | 16   GTX 16 series (TU116/117)    - EXPERIMENTAL, same GSP gate.
-#                        RE-derived route (issue #151): die-keyed TU116 booter
-#                        archive + the TU102 frame table with the park word
-#                        re-anchored (0x7EA4 -> 0x7E9A). NOT field-proven;
-#                        read-back is the only verdict. Not part of -Family all:
-#                        explicit opt-in only.
+#   tu11x | rtx16 | 16   GTX 16 series (TU116/117) + CMP 30HX (10de:2189) -
+#                        standard route, same GSP gate. Die-keyed TU116 booter
+#                        archive + four-gate golden payload (56e5addb...,
+#                        downstream cmp30hx-unlocker-proven) + volatile
+#                        fuse-shadow Gen3 host stage (Row-0/1 re-sense) +
+#                        clean post-Gen3 FLR. TPC unlock/lock-back follows the
+#                        20-series standard stage. Included in -Family all.
 #   localhost            enumerate the NVIDIA GPUs in THIS machine and build
 #                        exactly the families found there; throws when no RTX
 #                        20/30/40 card is present. Detection reads the driver's
@@ -89,11 +90,11 @@
 #                        only registry structure PnP keeps free of card-swap
 #                        residue - so display-class keys orphaned by previously
 #                        removed cards (repair benches) are ignored, not built.
-#   all                  build all three proven 20-40 series families on one
-#                        stick (tu11x excluded - see above). The Turing GSP gate
-#                        runs lenient: still warns when a LOCAL Turing card sits
-#                        in legacy mode, but is silent when this host has no
-#                        Turing adapter at all.
+#   all                  build all four families (tu10x + tu11x + ga102 +
+#                        ad102) on one stick. The Turing GSP gate runs lenient:
+#                        still warns when a LOCAL Turing card sits in legacy
+#                        mode, but is silent when this host has no Turing
+#                        adapter at all.
 #   30,40                a comma (or space/semicolon) list builds exactly the
 #                        listed families on one stick - the mixed-generation rig
 #                        form (e.g. a 3060 + 4070 + 4090 box needs 30,40 and
@@ -469,9 +470,9 @@ $useAll = $normalizedTokens -contains "all"
 $useLocal = $normalizedTokens -contains "localhost"
 $explicit = @($normalizedTokens | Where-Object { $_ -ne "all" -and $_ -ne "localhost" })
 if ($useAll) {
-    # One stick with every 20-40 series family; may target a machine other
-    # than this one, so the Turing GSP gate runs lenient below.
-    $Families = @("tu10x", "ga102", "ad102")
+    # One stick with every 20/30/40/16-series family; may target a machine
+    # other than this one, so the Turing GSP gate runs lenient below.
+    $Families = @("tu10x", "tu11x", "ga102", "ad102")
     $gateStrict = $false
 } else {
     $wanted = @()
@@ -501,7 +502,7 @@ this machine. Use an explicit -Family (ad102 | ga102 | tu10x | tu11x) or -Family
         }
         Write-Step ("[localhost] building for: {0}" -f ($wanted -join ", "))
         Write-Step "[localhost] full platform snapshot (board/BIOS/VBIOS/driver + advisories): ssdiag --inventory"
-        if ($wanted.Count -lt 3) {
+        if ($wanted.Count -lt 4) {
             Write-WarnY ("[localhost] NOTE: this stick will only carry {0} assets. Cards from other" -f ($wanted -join "/") +
                         " generations in the TARGET machine (e.g. a mixed 30/40-series rig) will be skipped at boot." +
                         " For a multi-generation machine use the comma list (30,40) or -Family all")
@@ -1195,7 +1196,7 @@ $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
     "v67-ad102-four-plm.bin" = "44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb"
     "v67-cmp40hx-gen3.bin" = "237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
-    "v67-tu11x-four-plm.bin" = "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5"
+    "v67-tu11x-four-plm.bin" = "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"
 }
 # The staged filename stays historical; the selected variant chooses the pin.
 $script:V67PayloadPins["v67-tu10x-four-plm.bin"] = $script:V67Tu10xPayloadPins[$Tu10xPayload]
@@ -1298,10 +1299,7 @@ foreach ($fam in $Families) {
             Write-GspGateRecord @("tu10x")
         }
         "tu11x" {
-            Write-WarnY "[warn] TU11x route (GTX 16 series / CMP 30HX) is RE-derived and NOT"
-            Write-WarnY "[warn] field-proven (issue #151): die-keyed TU116 booter archive + the"
-            Write-WarnY "[warn] TU102 frame table with the park word re-anchored (0x7EA4 -> 0x7E9A)."
-            Write-WarnY "[warn] Read-back is the only verdict; a clean failure is an expected outcome."
+            Write-Step "[tu11x] standard TU116/TU117 (GTX 16 series / CMP 30HX) route: die-keyed TU116 booter archive + four-gate golden payload (56e5addb...) + volatile fuse-shadow Gen3 host stage + clean post-Gen3 FLR (downstream cmp30hx-unlocker-proven)"
             Write-Step "[extract] TU116/TU117 booter (BOOT_DIRECT, die-keyed) / shared Turing BL"
             & $AssetsExe extract-tu11x $SrcTar $Out
             if ($LASTEXITCODE) { throw "extract-tu11x failed" }
@@ -1311,7 +1309,7 @@ foreach ($fam in $Families) {
                 if ($LASTEXITCODE) { throw "gsp-sections failed" }
                 $tuSectionsDone = $true
             }
-            Write-Step "[generate] V67 TU11x payload (RE-derived, unproven)"
+            Write-Step "[generate] V67 TU11x golden payload (four-gate standard)"
             & $AssetsExe generate-tu11x (Join-Path $Out "v67-tu11x-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate-tu11x failed" }
             Confirm-StagedPayload "v67-tu11x-four-plm.bin"

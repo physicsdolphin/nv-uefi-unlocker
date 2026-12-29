@@ -7,6 +7,7 @@ use log::info;
 
 use crate::tx::{TxError, TxGpu};
 use crate::tx_fwsec::LayoutOut;
+use crate::tu11x_fuse_core as tf;
 
 #[path = "btl1_signature.rs"]
 mod btl1_signature;
@@ -1146,6 +1147,65 @@ pub fn probe_post_console(
     payload_mode: bool,
     tx_relock: bool,
 ) {
+    if family == "tu11x" {
+        // TU11x standard flow: the FEAT block is not the unlock carrier (the
+        // payload opens the four fuse-shadow PLM gates, the host stage keeps
+        // them OPEN and applies volatile shadow overrides + a clean FLR).
+        // Read the actual TU11x state instead of false-failing the tu10x
+        // FEAT selector check.
+        let gates = [
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[0].addr as u64),
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[1].addr as u64),
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[2].addr as u64),
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[3].addr as u64),
+        ];
+        let en_sw = gpu.pci.bar_read_u32(gpu.bar, tf::FUSE_EN_SW_OVERRIDE as u64);
+        let g3 = gpu.pci.bar_read_u32(gpu.bar, tf::FUSE_OPT_DISABLE_GEN3_SPEED as u64);
+        let g23 = gpu.pci.bar_read_u32(gpu.bar, tf::FUSE_OPT_PCIE_BOOT_GEN23_DIS as u64);
+        let bg3 = gpu.pci.bar_read_u32(gpu.bar, tf::FUSE_OPT_PCIE_BOOT_GEN3_DIS as u64);
+        let mut sm_or = 0u32;
+        for index in 0..tf::FUSE_OPT_SM_SPEED_SELECT_COUNT as u32 {
+            sm_or |= gpu.pci.bar_read_u32(
+                gpu.bar,
+                (tf::FUSE_OPT_SM_SPEED_SELECT_START + index * 4) as u64,
+            );
+        }
+        let lcap = gpu.pci.bar_read_u32(gpu.bar, tf::XVE_LINK_CAP as u64);
+        let lcap2 = gpu.pci.bar_read_u32(gpu.bar, tf::XVE_LINK_CAP2 as u64);
+        let wpr_lo = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::WPR2_LO as u64);
+        let wpr_hi = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::WPR2_HI as u64);
+        let (can_a, can_b) = (
+            gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::CANARY_A as u64),
+            gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::CANARY_B as u64),
+        );
+        let can = crate::tx::canary_verdict(can_a, can_b);
+        let gates_open = gates.iter().all(|&v| tf::gate_open(v));
+        let intact = payload_mode
+            && en_sw == 1
+            && g3 == 0
+            && g23 == 0
+            && bg3 == 0
+            && sm_or == 0
+            && !tf::bad(lcap)
+            && !tf::bad(lcap2)
+            && (lcap & 0xf) >= 3
+            && (lcap2 & 0x8) != 0;
+        info!(
+            "POST-GOP: TU11X-GEN3 gates=[{:#010x},{:#010x},{:#010x},{:#010x}] open={} (informational) en_sw={:#x} g3={:#x} g23={:#x} bg3={:#x} sm_speed_or={:#x} LCAP={:#010x} LCAP2={:#010x} WPR2={wpr_lo:#x}/{wpr_hi:#x} CANARY={can}({can_a:#010x}/{can_b:#010x}) (read-only, after the console rebuild)",
+            gates[0], gates[1], gates[2], gates[3], gates_open, en_sw, g3, g23, bg3, sm_or, lcap, lcap2
+        );
+        if !payload_mode {
+            info!("POST-GOP: TU11X replay mode - no fuse-shadow unlock expected");
+        } else if intact {
+            info!("POST-GOP: TU11X-GEN3 unlock intact after the console rebuild (shadows active, Gen3 capability present)");
+        } else {
+            info!(
+                "POST-GOP: TU11X-GEN3 unlock NOT intact after the console rebuild - suspect the card's own GOP StartImage/devinit, not the Windows driver"
+            );
+        }
+        let _ = tx_relock;
+        return;
+    }
     let (plm_at, ss0_at, ss1_at, readout_at) = if crate::tx::family_is_turing(family) {
         (TU10X_FEAT_PLM, TU10X_FEAT_SS0, TU10X_FEAT_SS1, TU10X_FEAT_READOUT)
     } else {
@@ -1234,7 +1294,12 @@ pub const TU10X_FEAT_SS1: u32 = 0x0040_966c;
 pub const TU10X_FEAT_READOUT: u32 = 0x0040_9668;
 
 #[cfg(feature = "tx")]
-pub fn verify_execution_tu10x(gpu: &TxGpu, payload_mode: bool, meta: &[u8]) -> Result<(), TxError> {
+pub fn verify_execution_tu10x(
+    gpu: &TxGpu,
+    family: &str,
+    payload_mode: bool,
+    meta: &[u8],
+) -> Result<(), TxError> {
     let plm = gpu.pci.bar_read_u32(gpu.bar, TU10X_FEAT_PLM as u64);
     let ss0 = gpu.pci.bar_read_u32(gpu.bar, TU10X_FEAT_SS0 as u64);
     let ss1 = gpu.pci.bar_read_u32(gpu.bar, TU10X_FEAT_SS1 as u64);
@@ -1264,6 +1329,30 @@ pub fn verify_execution_tu10x(gpu: &TxGpu, payload_mode: bool, meta: &[u8]) -> R
     let wit2 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_1488);
     let wit3 = gpu.pci.bar_read_u32(gpu.bar, 0x0000_148c);
     info!("POST-BOOT: WITNESS-TU10X 0x1480={wit0:#010x} 0x1484={wit1:#010x} 0x1488={wit2:#010x} 0x148c={wit3:#010x} (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)");
+    if payload_mode && family == "tu11x" {
+        // TU11x standard four-gate golden (56e5addb...): the payload's write
+        // set is DEBUGCTRL_PLM / FLOORSWEEP_PLM / XVE_B_PLM / XP3G_PLM0.
+        // The FEAT selectors are NOT part of this path (the host stage keeps
+        // the four gates OPEN and drives the volatile fuse shadows + clean
+        // post-Gen3 FLR).
+        let gates = [
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[0].addr as u64),
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[1].addr as u64),
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[2].addr as u64),
+            gpu.pci.bar_read_u32(gpu.bar, tf::GATES[3].addr as u64),
+        ];
+        info!(
+            "POST-BOOT: TU11X-GEN3 four gates DEBUGCTRL_PLM={:#010x} FLOORSWEEP_PLM={:#010x} XVE_B_PLM={:#010x} XP3G_PLM0={:#010x}",
+            gates[0], gates[1], gates[2], gates[3]
+        );
+        if gates.iter().all(|&v| tf::gate_open(v)) {
+            info!("POST-BOOT: TU11X-GEN3 four-gate payload verified (all four PLM gates open)");
+            return Ok(());
+        }
+        info!("POST-BOOT: TU11X-GEN3 four-gate payload did NOT land (one or more gates closed/poisoned)");
+        wpr_desc_rejected_hint(mbox0, meta);
+        return Err(TxError::EIO);
+    }
     if !payload_mode {
         // Turing BOOT_DIRECT: mailbox0/1 keep the meta INPUT (the address we
         // passed), not a status - the sixth fire proved mbox0 == meta dev

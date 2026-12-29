@@ -17,9 +17,12 @@ const TU102: &str = "b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd
 /// (`V67_TU10X_PAYLOAD_SHA256`) and loader/src/main.rs (FNV 0xa3e49685).
 const TU10X_DEFAULT: &str =
     "91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123";
-/// 0.3.3 two-d27 EFI-green TU11x golden: `$r3` entry + write-only 0xD27
-/// terminal (supersedes the read-starved stock-completion golden e33c2c23).
-const TU11X: &str = "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5";
+/// Standard TU11x golden: `$r3` entry + write-only 0xD27 terminal over the
+/// four-gate write set (DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G), matching the
+/// downstream cmp30hx-unlocker 64 KB payload (host fuse-shadow + clean FLR).
+/// Supersedes the read-starved stock-completion golden e33c2c23 and the
+/// two-d27 EFI-green golden a09fd699.
+const TU11X: &str = "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8";
 const GA102: &str = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197";
 const AD102: &str = "44c36b2d6b3424e53e18f3e55db85c833655de071ce66ce42749588a4a7dc8cb";
 /// gpu-unlock-bar1 eight-card 64G artifact (bar1-64g-report.md).

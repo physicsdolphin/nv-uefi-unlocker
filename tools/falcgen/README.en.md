@@ -27,7 +27,7 @@ cargo test                   # unit + pinned-SHA golden self-tests (always run)
 
 # Per-family SS unlock-chain presets (outputs pinned byte-for-byte by
 # tests/goldens.rs against the pinned SHAs)
-falcgen synth --family tu11x --gate ss                 # = a09fd699… (pinned; 0.3.3 $r3 entry + write-only D27 terminal, EFI-green; Windows still Code 43)
+falcgen synth --family tu11x --gate ss                 # = 56e5addb… (pinned; standard four-gate golden: $r3 entry + write-only D27 terminal DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G; loader runs fuse-shadow + clean FLR)
 # AD102 BAR1 64G (= cf3566d0…, the eight-card artifact, PROVEN; other 2^n
 # sizes emit an UNPROVEN manifest flag)
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
@@ -74,13 +74,15 @@ on a stick is a user-gated decision; executing it on hardware is another.
 - **G2** Golden tables reproduced byte-for-byte: TU102 `b0ec9029…` /
   GA102 `2a0aa1f8…` / AD102 `44c36b2d…`.
 - **G3** TU116, the first fully first-principles die (`--gate ss` now pins
-  `a09fd699…`, the 0.3.3 `$r3` entry + write-only 0xD27 terminal, since
-  2026-12-10; EFI-GREEN on TU116 21c4 / TU117 0.3.3, Windows driver still
-  Code 43. History: `e33c2c23…` (0x7E62 stock terminal) is FIELD-DEAD from
-  pre-driver read-doorbell starvation; `c79208ac…` (0x7E9A park tail)
-  skipped the D27 release and was OS-rejected) + the first novel product: a
-  direct SS0/SS1 chain (old `1db35f51…` is likewise history from the 0x7E9A
-  era).
+  the standard golden `56e5addb…`: `$r3` entry + write-only 0xD27 terminal,
+  four-gate chain DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0; the
+  downstream cmp30hx-unlocker-proven path has the payload open those four
+  gates, then the loader's volatile fuse-shadow Gen3 host stage (Row-0/1
+  re-sense) + clean post-Gen3 FLR reaches Windows acceptance. History:
+  `a09fd699…` (0.3.3 two-write SS chain, EFI-green but OS-side unresolved),
+  `e33c2c23…` (0x7E62 stock terminal) FIELD-DEAD from pre-driver
+  read-doorbell starvation, `c79208ac…` (0x7E9A park tail) skipped the D27
+  release, and old `1db35f51…`).
 - **Golden self-tests need no golden files**: synth is a pure function, so
   `tests/goldens.rs` pins the preset outputs to the pinned SHAs — the digest
   is the proof.
@@ -101,7 +103,7 @@ on a stick is a user-gated decision; executing it on hardware is another.
 
 Hard boundary: a die without a broken debug key has no generator input
 (TU = key family #6, GA = #37 are broken; AD/GA100 plaintexts on file). The
-per-die write budget (tu102/tu11x=2, ga102=1, ad102=4) is a mechanical
+per-die write budget (tu102=2, tu11x=4, ga102=1, ad102=4) is a mechanical
 boundary — larger chains go through `--gate pivot` (tu102 2..=328,
 ga102 2..=59, PIVOT_MAX_WRITES / GA102_PIVOT_MAX_WRITES); see the
 [gate inventory and smashing-boundary ledger](../../docs/gate-inventory.md).

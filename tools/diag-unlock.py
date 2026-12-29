@@ -1603,11 +1603,12 @@ def inventory_block():
             advisories.append("Turing adapter with GSP firmware NOT active (nvidia-smi reports N/A) - unlocking it WILL TDR; get GSP mode running first (FAQ: Turing)")
         if in_scope and fam.startswith("tu11x"):
             adv = ("GTX 16 / tu11x card - build the stick with the tu11x asset family "
-                   "(make-usbroot -Family 16 or make-usbroot.sh --family 16; omit "
+                   "(make-usbroot -Family 16 or make-usbroot.sh --family 16, or omit "
                    "-Family/--family on the target machine); -Family all / --family all "
-                   "excludes tu11x. GTX 16 is the die-keyed experimental route "
-                   "(issue #151) and no unlock method accepted by the system driver "
-                   "has been found yet (FAQ: Turing)")
+                   "now includes tu11x (GTX 16 / CMP 30HX). Standard flow: four-gate "
+                   "golden payload + volatile fuse-shadow Gen3 host stage (Row-0/1 "
+                   "re-sense) + clean post-Gen3 FLR before Windows handoff "
+                   "(downstream cmp30hx-unlocker-proven; FAQ: Turing)")
             if adv not in advisories:
                 advisories.append(adv)
     if chassis_word.startswith("laptop"):

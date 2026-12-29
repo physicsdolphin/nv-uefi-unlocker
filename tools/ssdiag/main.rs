@@ -126,7 +126,8 @@
 //! Turing at 0x1F80 like the loader (0x1E02..=0x1F80 = tu10x, 0x1F81..=0x1FFF
 //! and 0x2182..=0x21D1 = tu11x) so GTX 16 cards such as 10de:1f95 report
 //! `tu11x`, plus a GTX 16 advisory naming the `-Family 16` / `tu11x` stick
-//! requirement (`all` excludes tu11x) (issue #348).
+//! requirement (`all` now includes tu11x) and the standard four-gate +
+//! fuse-shadow + clean post-Gen3 FLR route (issue #348).
 //! ssdiag v0.8.32 (2026-12-18): inventory `DISK:`/`PART:` rows now carry the
 //! GPT disk GUID (`GUID=`) and partition GUID (`partN GUID=`), or the MBR
 //! disk signature (`MBR-SIG=`), read unelevated via
@@ -2565,7 +2566,7 @@ fn inventory_advisories(gpus: &[Gpu], inv: &InventorySummary) {
             println!(
                 "{}",
                 yellow(
-                    "ADVISORY: GTX 16 / tu11x card - build the stick with the tu11x asset family (make-usbroot -Family 16 or make-usbroot.sh --family 16; omit -Family/--family on the target machine); -Family all / --family all excludes tu11x. GTX 16 is the die-keyed experimental route (issue #151) and no unlock method accepted by the system driver has been found yet (FAQ: Turing)"
+                    "ADVISORY: GTX 16 / tu11x card - build the stick with the tu11x asset family (make-usbroot -Family 16 or make-usbroot.sh --family 16, or omit -Family/--family on the target machine); -Family all / --family all now includes tu11x (GTX 16 / CMP 30HX). Standard flow: four-gate golden payload + volatile fuse-shadow Gen3 host stage (Row-0/1 re-sense) + clean post-Gen3 FLR before Windows handoff (downstream cmp30hx-unlocker-proven; FAQ: Turing)"
                 )
             );
         }

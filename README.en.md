@@ -34,7 +34,7 @@ Unlock your NVIDIA GPU’s Tensor compute performance. Boot from a USB stick, un
 
 | Series | Support |
 | --- | --- |
-| GTX 16 · Turing | All models supported for unlock; OS-side driver acceptance pending verification |
+| GTX 16 · Turing | All models supported for unlock (CMP 30HX included): four-gate 64 KB golden + volatile fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR; ReBAR and 20-series-standard `tpc_unlock` available; downstream cmp30hx-unlocker field-proven route, mainline per-card records accumulating |
 | RTX 20 · Turing | Fully compatible, laptops and desktops |
 | RTX 30 · Ampere GA10x | Fully compatible, laptops and desktops |
 | RTX 40 · Ada | Fully compatible, laptops and desktops |
@@ -51,7 +51,7 @@ The table distinguishes before/after measurements, post-unlock-only screenshots 
 | RTX 2050 Laptop 4GB | Full EFI chain passes and Windows-side ssdiag reports UNLOCKED (PLM open, SS overrides live); preliminary PyTorch peaks FP16 25.13 / BF16 25.33 TFLOPS, no strict locked-state A/B yet | [#142](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/142) |
 | RTX 3050 Laptop 6GB (MUXless) | Second in-OS model of the GA107 family: v2.1.10 full chain and Windows ssdiag `UNLOCKED`; same-machine A/B FP16 16.03 → 29.14 (**+82%**), BF16 +75%, TF32 +72%, both FP32 controls flat; **survives driver init but S3/S5 clear it** - hybrid laptops should expect a per-boot replay | [#188](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/188) |
 | RTX 3050 Laptop 4GB (dGPU-direct) | First complete closure of `25a2` (75 W cap): full chain plus same-boot ssdiag `UNLOCKED`/canary intact/both D0; same-machine A/B TF32 1.76x (2.03x per GHz), BF16 1.77x, FP16 1.44–1.51x, FP32 control 1.00x; the new console-rebind NOT_FOUND deviation does not affect the unlock | [#236](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/236) |
-| GTX 1650 / 1660 SUPER (TU117/TU116) | First 16-series proof: the `1f82` die-keyed assets turn the full chain green once the placement root cause is fixed ([#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151)); `21c4` EFI triad green + in-OS UNLOCKED (v2.1.11 relock handoff) - OS-side driver acceptance is the open question (discriminator ladder running) | [#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151) · [#280](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/280) |
+| GTX 1650 / 1660 SUPER / CMP 30HX (TU117/TU116) | GTX 16 and CMP 30HX now use the standard TU11x route: four-gate 64 KB golden + volatile fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR (all four gates stay OPEN; ReBAR and 20-series-standard `tpc_unlock` available). Windows acceptance is field-proven by downstream [cmp30hx-unlocker](https://github.com/rommel193911-sudo/cmp30hx-unlocker); mainline's `1f82` placement proof and `21c4` EFI/in-OS records are in [#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151)/[#280](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/280), with per-card field records accumulating | [#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151) · [#280](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/280) |
 | RTX 2060 12GB | Passes after the fix; six single-variable rounds and offline PROM analysis placed staging exactly on the 4 GiB boundary (no performance numbers) | [#89](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/89) |
 | RTX 2060 Super 8GB | Full chain passes ([#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12)); same-die `1f06` second machine (Z390, 617.42/GSP 615.78.05) stays `UNLOCKED` through 12 min in-OS + a heavy ComfyUI diffusion run (1024²/30 steps) with 0 TDRs: 55 s → 33 s/image ≈ **1.67x** ([#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99)) | [#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12) · [#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99) |
 | RTX 2070 Laptop 8GB | Passes on v2.1.3; first Turing laptop success, and its cross-chip signature drove the >4G allocation fix (no performance numbers) | [#16](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/16) |
@@ -174,7 +174,7 @@ Legacy users can skip this step. Linux Turing targets likewise no longer have a 
 
 ### 2. Prepare the bootable USB stick
 
-Run from the extracted package directory. With no `-Family` the script detects this machine's cards and builds exactly the families it finds. Building on another host: `40` for the 40 series, `30` for the 30 series, `20` for the 20 series, and `16` (`tu11x`) for the 16 series (GTX 16 is explicit opt-in). **When one machine holds cards from several generations, comma-list them** (`-Family 30,40` builds exactly those two without dragging unrelated assets; for a mix that includes GTX 16 use e.g. `-Family 16,30,40`); `-Family all` puts all three 20/30/40 generations on one stick and does **not** include GTX 16. A generation left off the stick is skipped at boot and named in `loader.log`. The maker probes for `BOOTX64.EFI` both next to itself and under its `EFI/BOOT/` subdirectory (release zips ship the latter layout, a repo checkout the former; if neither exists the error names both candidates).
+Run from the extracted package directory. With no `-Family` the script detects this machine's cards and builds exactly the families it finds. Building on another host: `40` for the 40 series, `30` for the 30 series, `20` for the 20 series, and `16` (`tu11x`, including CMP 30HX) for the 16 series. **When one machine holds cards from several generations, comma-list them** (`-Family 30,40` builds exactly those two without dragging unrelated assets; for a mix that includes GTX 16 use e.g. `-Family 16,30,40`). `-Family all` puts all four families (`tu10x,tu11x,ga102,ad102`) on one stick. A generation left off the stick is skipped at boot and named in `loader.log`. The maker probes for `BOOTX64.EFI` both next to itself and under its `EFI/BOOT/` subdirectory (release zips ship the latter layout, a repo checkout the former; if neither exists the error names both candidates).
 
 For the 20-series TU10x family the maker can select either pinned golden: default `-Tu10xPayload all-gates` / `--tu10x-payload all-gates` (12 writes: SS0/SS1, Gen3/TPC/PMGR PLM gates and WPR2; required by `tpc_unlock`/`tpc_lock`), or `ss` for the conservative historical 2-write golden (`FEAT_PLM`+`WPR2_HI`, host writes SS0/SS1; no extra gates, and if armed with a TPC stage the loader refuses before any GPU transaction). The selection is recorded as `tu10x_payload` in `nvuu-stick.json`; the 40-series maker path has no such option and keeps its original four-write payload.
 
@@ -332,6 +332,11 @@ This project is a direct beneficiary and derivative of community work;
 full credits in [docs/credits.md](docs/credits.md) (verified against
 each item's actual role in the repo history).
 
+**Special thanks — GTX 16 / CMP 30HX Windows-acceptance path**:
+
+- **[cmp30hx-unlocker](https://github.com/rommel193911-sudo/cmp30hx-unlocker) (rommel193911)**:
+  the first public project to turn the TU116 / CMP 30HX Windows-acceptance path into a reproducible proof — the 64,000-byte four-gate V67 golden (`56e5addb…`: `DEBUGCTRL_PLM` / `FLOORSWEEP_PLM` / `XVE_B_PLM` / `XP3G_PLM0`, `$r3` entry + write-only D27 terminal), the host volatile fuse-shadow Row-0/1 re-sense (clears three Gen3 disables and seven `SM_SPEED_SELECT` shadows), the XVE/XP Gen3 policy and GPU/upstream-port TLS seeding, stock-signature restore, and the clean post-Gen3 FLR sequence. This project folded that route into the mainline on the 20-series standard (behavior-level independent Rust implementation, GPL-2.0-only; all four PLM gates remain OPEN per this project's default and the clean FLR is the acceptance criterion), without copying its code or assets. Its upstream methodology comes from **[Cyridd/cmpunlocker](https://github.com/Cyridd/cmpunlocker)**; the driver patcher it recommends is **[dartraiden/NVIDIA-patcher](https://github.com/dartraiden/NVIDIA-patcher)** (this project's flow does not require that patcher — credited as ecosystem context). See the 16-series section in [credits.md](docs/credits.md).
+
 **Three contributions get their own line** (the full list is [credits.md §6](docs/credits.md)):
 
 - **[8bit2qubit](https://github.com/8bit2qubit) (PR #5)**: diagnosed the true root cause of booter `0x89` — the GPU's upstream PCI bridge had Bus Master disabled, so device DMA got Master Aborts — and supplied the fix (`BridgeMaster`: enable before the transaction, restore on exit) plus a fourth verification card. The desktop-wide failure pattern closed there, and the guard is a mandatory precondition of every transaction to this day. The issue #98 record erratum is also theirs: they checked the source at every release tag and re-ran two builds on the same machine to pin the defect to `4b7e955` rather than the original implementation. See the [bridge-BME root-cause record](docs/bridge-bme-root-cause.md).
@@ -388,6 +393,11 @@ into a local, untracked `reference/` directory, grouped by role:
 
 **Prior Windows/UEFI work of the same kind**
 
+- [cmp30hx-unlocker](https://github.com/rommel193911-sudo/cmp30hx-unlocker)
+  (rommel193911) — field-proven TU116 / CMP 30HX Windows-acceptance path:
+  four-gate 64 KB golden, host volatile fuse-shadow Row-0/1 re-sense, and
+  clean post-Gen3 FLR; the behavior reference and special-thanks recipient
+  for this repo's standard 16-series flow
 - [rtx30-unlock](https://github.com/craftingmod/rtx30-unlock) — the
   Windows/UEFI port of the Zagitta kmod (GA10x predecessor)
 - [rtx30-unlock-windows-toolkit](https://github.com/Siselea/rtx30-unlock-windows-toolkit) —

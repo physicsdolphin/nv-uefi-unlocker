@@ -22,7 +22,7 @@ cargo build --release        # 产物 tools/falcgen/target/release/falcgen.exe
 cargo test                   # 单元 + 金标钉 SHA 自测（无条件跑）
 
 # 各族 SS 解锁链预设（产物被 tests/goldens.rs 钉死在 pinned SHA 上逐字节验收）
-falcgen synth --family tu11x --gate ss                 # = a09fd699…（pinned；0.3.3 $r3 入口 + 写型 D27 终端，EFI-green；Windows 仍 Code 43）
+falcgen synth --family tu11x --gate ss                 # = 56e5addb…（pinned；标准四门金标：$r3 入口 + 写型 D27 终端 DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G；loader 走 fuse-shadow + clean FLR）
 # AD102 BAR1 64G（= cf3566d0… 八卡工件，PROVEN；其余 2^n 档产 manifest 标 UNPROVEN）
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
 # CMP 40HX (10de:1f0b) 全解锁（SS+Gen3）默认六写 payload（pinned；别名 40hx/cmp-gen3；需 loader 宿主阶段）
@@ -58,11 +58,13 @@ falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
 - **G1** 栈几何推导（窄解释器 trace）：活帧 0xFF38/40/44/4C、步长 0x18、拷贝基
   0x600、主 SP 0xFFF0 全部 trace 证明。
 - **G2** 金标逐字节复现：TU102 `b0ec9029…` / GA102 `2a0aa1f8…` / AD102 `44c36b2d…`。
-- **G3** TU116 第一性原理首例（`--gate ss` 金标现钉 `a09fd699…`，0.3.3 `$r3` 入口 +
-  写型 0xD27 终端，2026-12-10 起；EFI-green on TU116 21c4 / TU117 0.3.3，Windows 驱动
-  仍 Code 43。历史：`e33c2c23…`（0x7E62 stock 终端）读型 doorbell 饥饿 FIELD-DEAD；
-  `c79208ac…`（0x7E9A park 尾）跳过 D27 释放、OS 全拒）+ 首个新产物：SS0/SS1 直接
-  写链（旧 `1db35f51…` 同属 0x7E9A 时代历史值）。
+- **G3** TU116 第一性原理首例（`--gate ss` 标准金标现钉 `56e5addb…`：`$r3` 入口 +
+  写型 0xD27 终端，四门写链 DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0；
+  下游 cmp30hx-unlocker 实测路径：本 payload 开四门 → loader 宿主 volatile
+  fuse-shadow Gen3 阶段（Row-0/1 re-sense）+ clean post-Gen3 FLR 后 Windows 接受。
+  历史：`a09fd699…`（0.3.3 两写 SS 链，EFI-green 但 OS 侧未解）、`e33c2c23…`
+  （0x7E62 stock 终端）读型 doorbell 饥饿 FIELD-DEAD、`c79208ac…`（0x7E9A park 尾）
+  跳过 D27 释放、`1db35f51…` 同属历史）。
 - **金标自测不需要金标文件**：synth 是纯函数，预设产物被 `tests/goldens.rs` 钉死在
   pinned SHA 上——digest 即证明。
 
@@ -77,7 +79,7 @@ falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
    G0/G1 是前置。
 
 硬边界：没有破出 debug 明文的 die 没有生成器输入（TU=#6 族、GA=#37 族已破；
-AD/GA100 明文在库）。逐 die 写数预算（tu102/tu11x=2、ga102=1、ad102=4）是机械
+AD/GA100 明文在库）。逐 die 写数预算（tu102=2、tu11x=4、ga102=1、ad102=4）是机械
 边界，更大写链走 `--gate pivot`（tu102 2..=328、ga102 2..=59，PIVOT_MAX_WRITES /
 GA102_PIVOT_MAX_WRITES）——见
 [门清单与砸烂边界总账](../../docs/gate-inventory.md)。

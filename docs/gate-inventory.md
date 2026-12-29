@@ -362,8 +362,8 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    第 4 写，终端改用各族自带 stock handoff（tu102 = 0x802F→0x7EA4 金标终端，
    tu11x = 0x1F89→0x7E9A 双胞胎，ad102 = 0x7A02→0x31B5→0x771E Ada marker 终端）；
    4 执行时终端帧在 DMEM 0xFF98（Ada 为 0xFF9C）、余量 0x4C/0x3C/0x40；
-   interp 三族绿（4 写 + 清理/marker + exit），16 系研究载荷（`--gate ss` 的 2 写只够
-   解锁）；**TU102 台架 FIELD-RED 2026-12-02**：四写全落（FEAT_PLM=0xffffffff +
+   interp 三族绿（4 写 + 清理/marker + exit）；16 系现行 `--gate ss` 为四门标准金标
+   `56e5addb…`（2026-12-29 起，配合宿主 fuse-shadow + clean post-Gen3 FLR）；**TU102 台架 FIELD-RED 2026-12-02**：四写全落（FEAT_PLM=0xffffffff +
    0x1480/0x1484/0x1488 三 witness）但 0x7EA4 的 0xCCB selector-3 读回与仍被
    booter 持有的 service slot 不符（mbox0=0x35），`0xD27` 四笔 release 未执行 →
    Windows GSP 拒收；金标终端自带 token 前缀，不可单独移植；interp 已修
@@ -382,10 +382,13 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    **2026-12-09/10 TU116 21c4 实机（C1/W2/D1/D2）：$r3 入口 4/4、D1/D2 clean halt
    `mbox0=0`、PLM=`0xffffffff`、WPR2_HI=0、selectors/canary/POST-GOP/HANDOFF
    全绿（[evidence](evidence/tu116-21c4-d27-1210/README.md)）；TU117 #286
-   comment-14 同样派发开火+干净 halt+release 提交 → `a09fd699` 自 2026-12-10 起为
-   TU11x EFI-green 金标（`--gate ss` 输出即它；旧 e33c2c23 降级为 FIELD-DEAD/回卷
-   基线），four-d27 `65688370` 仅 sim 未上硅；Windows 驱动接受仍 RED（TU116
-   legacy 死锁 / GSP Code 43）；回锁×GSP：活/SS 完好时
+   comment-14 同样派发开火+干净 halt+release 提交；这些是旧两写 SS 链
+   `a09fd699` 的历史证据。**2026-12-29 起 TU11x 标准金标改为四门 64 KB 载荷
+   `56e5addb…`**（DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0，`$r3` + 写型
+   0xD27 终端；`--gate ss` 现输出它）→ loader 宿主易失 fuse-shadow Row-0/1
+   re-sense + clean post-Gen3 FLR（四门保持 OPEN）；下游 cmp30hx-unlocker 实测打通
+   Windows 接受，旧路线的 Windows 拒绝（TU116 legacy 死锁 / GSP Code 43）仅为历史；
+   回锁×GSP：活/SS 完好时
    保留（#99 家族），TU11x Code 43（#280，TU116 21c4）；开门×legacy：**大
    WPR=Code 43（TU106 台架两载具代一致）/ 小 WPR=接受（attempt8，2026-11-30：
    TU106 2070，legacy 621.01，`GSP Firmware=N/A`，不关门终态跨 init 存活 +
@@ -444,8 +447,8 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
 
 ```bash
 # 各族 SS 解锁链（四预设被钉 SHA 逐字节验收）
-falcgen synth --family tu11x --gate ss            # = a09fd699…（pinned；0.3.3 $r3 入口 + 写型 D27 终端，EFI-green；Windows 仍 Code 43）
-falcgen synth --family tu11x --gate four-d27 --writes 0x409650=0xffffffff,0x1fa828=0  # 同一份 a09fd699…（等价命令）
+falcgen synth --family tu11x --gate ss            # = 56e5addb…（pinned；四门标准金标 DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G，$r3 入口 + 写型 D27 终端；loader 走 fuse-shadow + clean post-Gen3 FLR，四门保持 OPEN）
+falcgen synth --family tu11x --gate four-d27 --writes 0x210e0=0xffffffff,0x210dc=0xffffffff,0x88ab4=0xffffffff,0x8e1b0=0xffffffff  # 同一份 56e5addb…（等价命令）
 # AD102 BAR1 64G（= cf3566d0… 八卡工件，PROVEN）
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out v67-bar1-64g.bin
 # 128G 实验构造（UNPROVEN：CFG=0x8000000b/CYA=0x38，manifest 明示）

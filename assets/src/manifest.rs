@@ -231,26 +231,27 @@ pub mod tu11x_610 {
     pub const DERIVED_SEC2_BL: &str =
         "f21f1cfbb8fffa8067685314367fc4c50f3f84dd99eda7c19db4292d9269b9d9";
 
-    /// TU116/TU117 V67 signature image — the 0.3.3 EFI-green golden
-    /// (a09fd699…, see payload.rs): the field-proven `$r3` entry (r3@0xF938)
-    /// with the TU11x ss write set (FEAT_PLM=0xffffffff, WPR2_HI=0) and the
-    /// WRITE-ONLY 0xD27 PRI/service release (0x8E18<-0, 0x8E08<-0xC2 ->
-    /// 0xCBD -> 0x1CDD -> exit @0x7EC6). It never issues a read-type service
-    /// query, so it halts under the pre-driver read-doorbell starvation that
-    /// killed the previous 0x7E62 stock-completion golden e33c2c23 (D66's
-    /// first 0x8E04 read never answered -> 5 s CPUCTL timeout -> loader
-    /// ETimeout; TU117 1f83/1f95 + TU116 21c4).
+    /// TU116/TU117 V67 signature image — the standard four-gate golden
+    /// (56e5addb…, see payload.rs; byte-identical to downstream
+    /// cmp30hx-unlocker's v67-tu11x-four-plm.bin): the field-proven `$r3`
+    /// entry (r3@0xF938) with DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/
+    /// XP3G_PLM0 <- 0xffffffff and the WRITE-ONLY 0xD27 PRI/service release
+    /// (0x8E18<-0, 0x8E08<-0xC2 -> 0xCBD -> 0x1CDD -> exit @0x7EC6). It
+    /// never issues a read-type service query, so it halts under the
+    /// pre-driver read-doorbell starvation that killed the previous 0x7E62
+    /// stock-completion golden e33c2c23 (D66's first 0x8E04 read never
+    /// answered -> 5 s CPUCTL timeout -> loader ETimeout; TU117 1f83/1f95 +
+    /// TU116 21c4).
     ///
-    /// Field status: EFI-GREEN on TU116 21c4 2026-12-09/10 (C1/W2/D1/D2
-    /// entry 4/4; D1/D2 halt mbox0=0, PLM=0xffffffff, WPR2_HI=0, selectors,
-    /// canary, POST-GOP, HANDOFF unlock=true — docs/evidence/
-    /// tu116-21c4-d27-1210/) and on TU117 0.3.3 two-d27 (#286 comment-14:
-    /// dispatch fired, clean halt, release submitted, unlock survived driver
-    /// init). Windows driver acceptance is still RED (TU116: legacy kernel
-    /// deadlock / GSP Code 43) — this is the EFI-green golden, not an
-    /// OS-accepted unlock.
+    /// The loader's standard TU11x flow runs the downstream-proven host
+    /// volatile fuse-shadow stage (restore shadow state, clear the three Gen3
+    /// disables and seven SM_SPEED_SELECT shadows, apply XVE/XP Gen3 policy,
+    /// leave the four PLM gates OPEN), restores the stock signature, and
+    /// performs the clean post-Gen3 FLR before handing off to Windows (the
+    /// downstream cmp30hx-unlocker OS-acceptance path; TU116 21c4 / TU117
+    /// 0.3.3 EFI evidence plus downstream 30HX/GTX 16 Windows field evidence).
     pub const V67_TU11X_PAYLOAD_SHA256: &str =
-        "a09fd699d30a2c011880aa4e374087628a018c4fbff8e63c6af9e2199cb206d5";
+        "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8";
 }
 
 #[cfg(test)]

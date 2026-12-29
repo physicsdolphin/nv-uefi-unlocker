@@ -119,6 +119,14 @@ pub enum TxError {
     /// shadow safety verification; PLM gates stay open; canonical failure
     /// unwind follows - no same-session retry).
     EWdataProbe,
+    /// TU11x (GTX 16 / CMP 30HX) volatile fuse-shadow Gen3 host stage failed.
+    /// The host stage keeps the four PLM gates OPEN on both success and error
+    /// (project keep-open shape) and restores EN_SW_OVERRIDE best-effort;
+    /// canonical failure unwind follows (no same-session retry).
+    ETu11xFuse,
+    /// TU11x post-FLR read-back failed (fuse shadows/gates/Gen3 capability or
+    /// policy re-apply); canonical failure unwind follows - no retry.
+    ETu11xPostFlr,
 }
 
 /// Handoff hygiene: clear endpoint bus-master enable while preserving
@@ -528,10 +536,11 @@ pub fn falcon_authority_probe(gpu: &TxGpu, base: u32, name: &str) -> u32 {
 /// entries.
 
 /// Turing transaction families (issue #151 route split): "tu10x" =
-/// TU102/104/106, "tu11x" = TU116/117. Same FEAT block (0x4096xx —
-/// verified on TU102/TU106, same-family block assumed for TU116/117),
-/// same sequencing and no-FLR semantics; only the booter archive, patch
-/// signature and payload park word are die-specific.
+/// TU102/104/106, "tu11x" = TU116/117. Same booter archive family shape,
+/// but the unlock paths differ: tu10x is the FEAT/AON selector flow (no FLR
+/// semantics), while standard tu11x uses the four-gate payload + volatile
+/// fuse-shadow Gen3 host stage + clean post-Gen3 FLR (30-series-isomorphic
+/// acceptance). Geometry, patch signature and payload are die-specific.
 pub(crate) fn family_is_turing(family: &str) -> bool {
     family == "tu10x" || family == "tu11x"
 }
@@ -1097,6 +1106,7 @@ pub fn run_transaction(
     bridge_slot: &mut Option<crate::pci::BridgeMaster>,
     prior_target_gop_seen: bool,
     prior_initial_attrs: Option<Option<u64>>,
+    tu11x_rebar: Option<(u32, u32, txini::RebarRoute)>,
 ) -> Result<(), TxError> {
     info!("TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)");
 
@@ -1118,6 +1128,12 @@ pub fn run_transaction(
     crate::pci::set_high_staging(high_staging);
     if !crate::ultrafast() {
         info!("TX: >4GB staging gate: {high_staging} (family {})", assets.family);
+    }
+    let tu11x_standard = assets.family == "tu11x" && assets.v67.is_some();
+    if tu11x_standard {
+        info!(
+            "TX-TU11X: standard unlock flow (same policy level as 20-series): four-gate golden payload -> volatile fuse-shadow Gen3 host stage (four PLM gates kept OPEN) -> stock signature restore -> clean post-Gen3 FLR (acceptance mechanism, 30-series-isomorphic) -> post-FLR read-back; NO FEAT/SS selector writes, NO gate-close writes, NO FEAT relock"
+        );
     }
 
     // FEAT gate at handoff. DEFAULT (all families): the gate stays OPEN -
@@ -1581,7 +1597,7 @@ pub fn run_transaction(
 
     let meta_view = unsafe { core::slice::from_raw_parts(meta_dma.host, tb::WPR_META_SIZE) };
     let mut booter_ok = if family_is_turing(assets.family) {
-        tb::verify_execution_tu10x(gpu, payload_mode, meta_view).is_ok()
+        tb::verify_execution_tu10x(gpu, &assets.family, payload_mode, meta_view).is_ok()
     } else {
         tb::verify_execution(gpu, assets.family, payload_mode, meta_view).is_ok()
     };
@@ -1691,7 +1707,7 @@ pub fn run_transaction(
                                         core::slice::from_raw_parts(meta2.host, tb::WPR_META_SIZE)
                                     };
                                     booter_ok =
-                                        tb::verify_execution_tu10x(gpu, payload_mode, mv2).is_ok();
+                                        tb::verify_execution_tu10x(gpu, &assets.family, payload_mode, mv2).is_ok();
                                     if booter_ok {
                                         info!("STAGING-FALLBACK: LOW-band retry verified - staging rebound to the LOW buffers (staging=low(fallback))");
                                         // Hygiene (#146 class): the dead high-band
@@ -1782,6 +1798,45 @@ pub fn run_transaction(
     let mut quadro_applied = false;
     if payload_mode {
         if booter_ok {
+            if tu11x_standard {
+                // TU11x standard flow (GTX 16 series / CMP 30HX): downstream
+                // cmp30hx-unlocker order - restore the stock signature first,
+                // then run the volatile fuse-shadow host stage (fuse row
+                // re-sense, EN_SW_OVERRIDE, restore/clear shadows, XVE/XP
+                // Gen3 policy + TLS; all four PLM gates stay OPEN, project
+                // keep-open shape). No FEAT/SS selector writes, no FEAT
+                // sweep, no relock.
+                info!("TX-TU11X: selector/Quadro/FEAT stages skipped (standard four-gate fuse-shadow flow; FEAT block is not the carrier)");
+                if tx_quadro {
+                    info!("TX-TU11X: Quadro arm ignored - FEAT gate is not opened by the standard TU11X flow");
+                }
+                let meta = unsafe {
+                    core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                };
+                tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                info!("TX: stock signature restored (TU11X-GEN3)");
+                if let Err(e) = crate::tu11x_fuse_host::run(gpu) {
+                    info!(
+                        "TU11X-GEN3: host fuse-shadow stage failed ({e:?}) - canonical failure unwind follows (no same-session retry)"
+                    );
+                    return Err(e);
+                }
+                info!("TU11X-GEN3: host fuse-shadow stage verified; four PLM gates left OPEN (keep-open shape)");
+                // TPC unlock / lock-back follows the 20-series standard
+                // `run_tpc_edit` stage (same parser, same volatile shadow
+                // semantics, same re-sense). The TU11x four-gate payload
+                // keeps DEBUGCTRL_PLM + FLOORSWEEP_PLM open, which is all the
+                // Turing TPC stage consumes; FEAT_PLM is not required.
+                if let Some(options) = assets.tpc_edit {
+                    info!("TU11X-GEN3: running TPC-EDIT stage (20-series standard TPC unlock/lock-back on the volatile fuse shadows)");
+                    if let Err(e) = crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
+                        info!("TX: stock signature restored (TU11X-GEN3 TPC-EDIT failure unwind)");
+                        return Err(e);
+                    }
+                    info!("TU11X-GEN3: TPC-EDIT stage verified (target TPC shadows active; four PLM gates stay open)");
+                }
+            } else {
             // Isolation experiment (\tu10x-no-ss.txt): PLM open ONLY, no SS
             // writes - separates "PLM open" from "the 0x88888888/0x8 values"
             // as the Code-43 variable. Turing SS0/SS1 live at 0x409664/6c,
@@ -1969,6 +2024,7 @@ pub fn run_transaction(
         );
     }
             }
+            }
         } else {
             // Probe: the same two writes, but a readback mismatch is the
             // EXPECTED verdict under a locked PLM and must not abort the
@@ -1985,7 +2041,7 @@ pub fn run_transaction(
         }
     }
 
-    if family_is_turing(assets.family) && !crate::tx::probe_file("\\tx-force-flr.txt") {
+    if family_is_turing(assets.family) && !tu11x_standard && !crate::tx::probe_file("\\tx-force-flr.txt") {
         // NO FLR on Turing: the FEAT PLM does NOT survive FLR there (13th
         // fire 2026-10-27: post-FLR plm relocked to 0xffffff8f, unlike Ada
         // where the AON island holds the unlock across FLR). The booter's
@@ -2012,7 +2068,7 @@ pub fn run_transaction(
                 return Err(TxError::EIO);
             }
         }
-    } else if family_is_turing(assets.family) {
+    } else if family_is_turing(assets.family) && !tu11x_standard {
         // \tx-force-flr.txt: force-FLR control arm (#286 TU116 bench).
         // DXGKRNL 457/549 on both park and completion no-FLR handoffs matches
         // the GA10x B7 no-FLR shape. Tests whether the driver accepts the
@@ -2029,7 +2085,7 @@ pub fn run_transaction(
             let q_ro0 = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_READOUT_0 as u64);
             info!("FORCE-FLR Turing survival: quadro={q_ovr:#010x} readout0={q_ro0:#010x} (Turing FEAT block does not survive FLR - wiped/relocked expected; control arm does not assert)");
         }
-    } else if crate::tx::probe_file("\\tx-no-flr.txt") {
+    } else if !tu11x_standard && crate::tx::probe_file("\\tx-no-flr.txt") {
         // \tx-no-flr.txt: hand the unlocked Ada/GA10x device to the OS
         // WITHOUT the FLR. Per-family semantics settled 2026-12-01: Turing
         // skips the FLR unconditionally in the branch above (the FEAT PLM
@@ -2107,6 +2163,35 @@ pub fn run_transaction(
             gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x40) as u64),
         );
         info!("NO-FLR cleanup done: SEC2 CPUCTL={sec2_rb:#x} MBOX0={mbox_rb:#x} (want 0x10/0x0)");
+    } else if tu11x_standard {
+        // TU11x standard flow (GTX 16 / CMP 30HX): the clean post-Gen3 FLR is
+        // part of the unlock contract (the fuse-shadow overrides live across
+        // FLR, the old WPR2/FWSEC/booter residue does not). Mirrors the
+        // downstream cmp30hx-unlocker path.
+        if crate::tx::probe_file("\\tx-force-flr.txt") {
+            info!("TX-TU11X: \\tx-force-flr.txt present - redundant, the standard flow always runs the clean post-Gen3 FLR");
+        }
+        if crate::tx::probe_file("\\tx-no-flr.txt") {
+            info!("TX-TU11X: \\tx-no-flr.txt IGNORED - the standard TU11X unlock requires the clean post-Gen3 FLR before Windows handoff");
+        }
+        if tx_relock {
+            info!("TX-TU11X: \\tx-relock.txt IGNORED - the standard flow keeps all four PLM gates OPEN (no gate-close writes)");
+        }
+        info!("TU11X-GEN3: running clean post-Gen3 FLR to wipe FWSEC/Booter/WPR2 residue before Windows handoff (the FLR + persistent volatile fuse shadows are the acceptance path, 30-series-isomorphic)");
+        tb::flr_phase(gpu, assets.family, false)?;
+        crate::tu11x_fuse_host::post_flr_verify(gpu)?;
+        info!("POST-FLR: verified (clean FLR + TU11X-GEN3 fuse shadows active, Gen3 capability present; four PLM gates kept open)");
+        if let Some((select, advertise, route)) = tu11x_rebar {
+            // Combined rebar_then_tx on TU11x: the ReBAR pair ran before the
+            // transaction (claim + SBR + Stage B placement); the transaction's
+            // clean FLR resets the function-level XVE advertisement/selection
+            // state, so re-apply the same pair now and verify it by read-back.
+            // The Stage B BAR/bridge placement is preserved by flr_phase's
+            // config save/restore.
+            info!("TU11X-GEN3: re-applying the combined ReBAR pair after the clean FLR (select={select}, advertise={advertise})");
+            crate::tx::run_rebar_with_route(gpu, gpu.pci, select, advertise, route)?;
+            info!("TU11X-GEN3: ReBAR pair re-applied and readback-verified after FLR");
+        }
     } else {
         let flr_expect_unlock = payload_mode && booter_ok;
         tb::flr_phase(gpu, assets.family, flr_expect_unlock)?;

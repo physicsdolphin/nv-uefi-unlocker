@@ -34,7 +34,7 @@
 
 | 系列 | 支持情况 |
 | --- | --- |
-| GTX 16 · Turing | 全系支持解锁；OS 侧驱动接受待验证 |
+| GTX 16 · Turing | 全系支持解锁（含 CMP 30HX）：四门 64 KB 金标 + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR；ReBAR 与 20 系标准 `tpc_unlock` 可用；下游 cmp30hx-unlocker 实测路径，主线逐卡记录继续累积 |
 | RTX 20 · Turing | 全系兼容，支持笔记本与台式 |
 | RTX 30 · Ampere GA10x | 全系兼容，支持笔记本与台式 |
 | RTX 40 · Ada | 全系兼容，支持笔记本与台式 |
@@ -52,7 +52,7 @@
 | RTX 2050 Laptop 4GB | EFI 全链通过且 Windows ssdiag 判 UNLOCKED（PLM 全开、SS 覆盖值在效）；初步 PyTorch 峰值 FP16 25.13 / BF16 25.33 TFLOPS，尚无严格锁定态 A/B | [#142](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/142) |
 | RTX 3050 Laptop 6GB（MUXless） | GA107 家族第二个 in-OS 机型：v2.1.10 全链 + Windows ssdiag `UNLOCKED`；同机 A/B FP16 16.03 → 29.14（**+82%**）、BF16 +75%、TF32 +72%、FP32 双对照平；**驱动 init 存活但 S3/S5 清除**——混合本按"每引导重跑"使用 | [#188](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/188) |
 | RTX 3050 Laptop 4GB（独显直连） | `25a2` 首个完整闭环（75 W 墙）：全链绿 + 同引导 ssdiag `UNLOCKED`/canary intact/双 D0；同机 A/B TF32 1.76×（每 GHz 2.03×）、BF16 1.77×、FP16 1.44–1.51×，FP32 对照 1.00×；新偏差形态 console rebind NOT_FOUND 不影响解锁 | [#236](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/236) |
-| GTX 1650 / 1660 SUPER（TU117/TU116） | 16 系首证：`1f82` die 专属资产修复 placement 根因后全链绿（[#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151)）；`21c4` EFI 三证绿 + 系统内 UNLOCKED（v2.1.11 relock 交棒）——OS 侧驱动接受为开题（判别阶梯进行中） | [#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151) · [#280](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/280) |
+| GTX 1650 / 1660 SUPER / CMP 30HX（TU117/TU116） | 16 系与 CMP 30HX 现走标准 TU11x 路径：四门 64 KB 金标 + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR（四门保持 OPEN；ReBAR 与 20 系标准 `tpc_unlock` 可用）；Windows 接受已由下游 [cmp30hx-unlocker](https://github.com/rommel193911-sudo/cmp30hx-unlocker) 实测打通。本仓库主线的 `1f82` placement 首证与 `21c4` EFI/系统内记录见 [#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151)/[#280](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/280)，逐卡实机记录继续累积 | [#151](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/151) · [#280](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/280) |
 | RTX 2060 12GB | 修复后通过；六轮单变量与 PROM 离线分析把 staging 钉在 4 GiB 边界（未给性能数值） | [#89](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/89) |
 | RTX 2060 Super 8GB | 全链通过（[#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12)）；同 die `1f06` 第二台（Z390，617.42/GSP 615.78.05）进系统 12 min + ComfyUI 重载扩散（1024²/30 步）后 `UNLOCKED`、0 TDR：55 s → 33 s/图 ≈ **1.67×**（[#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99)） | [#12](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/12) · [#99](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/99) |
 | RTX 2070 Laptop 8GB | v2.1.3 通过；首个 Turing 笔记本成功记录，跨芯片同签名推动 >4G 分配修复（未给性能数值） | [#16](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/16) |
@@ -189,7 +189,7 @@ Linux / WSL / Git Bash：
 bash make-usbroot.sh
 ```
 
-在另一台机器上制作时显式指定代际：40 系 `-Family 40`，30 系 `30`，20 系 `20`，16 系（GTX 16 / `tu11x`）须显式 opt-in 用 `-Family 16`；**一台机器里有多个代际的卡时把代际逗号并列**（如 `-Family 30,40`，只打这两代、不拖无关资产；跨代含 16 系则如 `-Family 16,30,40`），`-Family all` 只覆盖 20/30/40 三代、**不含 GTX 16**。漏掉某一代，那张卡启动时会被跳过并在 `loader.log` 里点名。
+在另一台机器上制作时显式指定代际：40 系 `-Family 40`，30 系 `30`，20 系 `20`，16 系（GTX 16 / CMP 30HX / `tu11x`）用 `-Family 16`；**一台机器里有多个代际的卡时把代际逗号并列**（如 `-Family 30,40`，只打这两代、不拖无关资产；跨代含 16 系则如 `-Family 16,30,40`）。`-Family all` 覆盖全部四代（`tu10x,tu11x,ga102,ad102`）。漏掉某一代，那张卡启动时会被跳过并在 `loader.log` 里点名。
 
 20 系 TU10x 制盘时可选两套已钉金标：默认 `-Tu10xPayload all-gates` / `--tu10x-payload all-gates`（12 写，含 SS0/SS1、Gen3/TPC/PMGR PLM 门与 WPR2；`tpc_unlock`/`tpc_lock` 必需），或用 `ss` 选历史 2 写保守金标（`FEAT_PLM`+`WPR2_HI`，host 再写 SS0/SS1；不需要任何额外 PLM 门，但不能与 TPC 阶段同用，否则 loader 在事务前拒绝）。选择结果记录在 `nvuu-stick.json` 的 `tu10x_payload`；40 系没有此选项，保持原四写 payload。
 
@@ -319,6 +319,23 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
 本项目是社区工作的直接受益者与衍生者，完整致谢见
 [docs/credits.md](docs/credits.md)（按仓库历史中的实际作用核对归类）。
 
+**特别致谢 · 16 系（GTX 16 / CMP 30HX）Windows 接受路径**：
+
+- **[cmp30hx-unlocker](https://github.com/rommel193911-sudo/cmp30hx-unlocker)（rommel193911）**：
+  首个把 TU116 / CMP 30HX 的 Windows 接受路径做成可复现实证的公开项目——
+  64,000 字节四门 V67 金标（`56e5addb…`，四写
+  `DEBUGCTRL_PLM`/`FLOORSWEEP_PLM`/`XVE_B_PLM`/`XP3G_PLM0`，`$r3` 入口 +
+  写型 D27 终端）、宿主 volatile fuse-shadow Row-0/1 re-sense（清三个 Gen3
+  禁用与七个 `SM_SPEED_SELECT`）、XVE/XP Gen3 策略与 GPU/上游端口 TLS、
+  原厂签名复原、clean post-Gen3 FLR 的完整顺序。本项目按 20 系标准把它并入
+  主线（行为级独立 Rust 实现，GPL-2.0-only；四个 PLM 门按本项目默认保持
+  OPEN、以 clean FLR 为接受判据），未复制其代码或资产。其上游方法学来自
+  **[Cyridd/cmpunlocker](https://github.com/Cyridd/cmpunlocker)**；其 README
+  推荐的驱动补丁项目为
+  **[dartraiden/NVIDIA-patcher](https://github.com/dartraiden/NVIDIA-patcher)**
+  （本项目流程不依赖该补丁，仅作生态致谢）。详见
+  [credits.md](docs/credits.md) 16 系专节。
+
 **三处单独点名**（完整名单见 [credits.md §6](docs/credits.md)）：
 
 - **[8bit2qubit](https://github.com/8bit2qubit)（PR #5）**：确诊 booter `0x89`
@@ -383,6 +400,10 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
 
 **同类 Windows/UEFI 先行工作**
 
+- [cmp30hx-unlocker](https://github.com/rommel193911-sudo/cmp30hx-unlocker)
+  （rommel193911）——TU116 / CMP 30HX 的 Windows 接受路径实测：四门 64 KB
+  金标、宿主 volatile fuse-shadow Row-0/1 re-sense、clean post-Gen3 FLR；
+  本仓库 16 系标准流程的行为参照与特别致谢对象
 - [rtx30-unlock](https://github.com/craftingmod/rtx30-unlock)——Zagitta kmod 的
   Windows/UEFI 移植（GA10x 同类先行）
 - [rtx30-unlock-windows-toolkit](https://github.com/Siselea/rtx30-unlock-windows-toolkit)——

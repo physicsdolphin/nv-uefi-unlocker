@@ -2747,6 +2747,37 @@ fn tpc_edit_has_no_pci_id_gate_tu116_die_also_works() {
 }
 
 #[test]
+fn tpc_edit_tu116_four_gate_payload_shape_needs_only_debugctrl_and_floorsweep() {
+    // Standard TU11x golden (56e5addb...) opens only DEBUGCTRL_PLM,
+    // FLOORSWEEP_PLM, XVE_B_PLM and XP3G_PLM0. FEAT_PLM is NOT opened; the
+    // TPC edit stage must still run (it consumes only DEBUGCTRL + FLOORSWEEP).
+    let mut hw = FakeTpcEdit::tu116();
+    for gate in cf::ALL_GATES {
+        let open = matches!(gate.addr, 0x0002_10e0 | 0x0002_10dc | 0x0008_8ab4 | 0x0008_e1b0);
+        hw.mmio.insert(gate.addr, if open { 0xffff_ffff } else { 0xffff_ff8f });
+    }
+    hw.set_tpc_bits(2, 0x02, 0);
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.die_name, "TU116");
+    assert_eq!(report.active_tpcs_before, 11);
+    assert_eq!(report.active_tpcs_after, 12);
+
+    // Without the FLOORSWEEP gate the TPC stage must still refuse (zero target
+    // writes); the relaxation is TU11x-specific and not a blanket gate drop.
+    let mut hw = FakeTpcEdit::tu116();
+    for gate in cf::ALL_GATES {
+        let open = matches!(gate.addr, 0x0002_10e0 | 0x0008_8ab4 | 0x0008_e1b0);
+        hw.mmio.insert(gate.addr, if open { 0xffff_ffff } else { 0xffff_ff8f });
+    }
+    hw.set_tpc_bits(2, 0x02, 0);
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::Preflight));
+}
+
+#[test]
 fn tpc_edit_refusals_are_zero_write() {
     // Unknown die: no writes.
     let mut hw = FakeTpcEdit::new(0x172, 3, 6, 0);

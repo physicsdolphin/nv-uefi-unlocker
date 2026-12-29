@@ -55,6 +55,10 @@ mod cmp_fuse_core;
 #[cfg(feature = "tx")]
 mod cmp_fuse_host;
 #[cfg(feature = "diag")]
+mod tu11x_fuse_core;
+#[cfg(feature = "tx")]
+mod tu11x_fuse_host;
+#[cfg(feature = "diag")]
 mod tx_fwsec;
 #[cfg(feature = "diag")]
 mod tx_booter;
@@ -724,9 +728,12 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // TPC unlock / lock-back configuration (tx.ini `tpc_unlock` / `tpc_lock`
     // or legacy markers `\tx-tpc-unlock.txt` / `\tx-tpc-lock.txt`). No PCI
     // ID gate: the host stage identifies the die from PMC_BOOT_0 and the
-    // live TPC registers. Turing TU10x/16xx needs the all-gates 12-write
-    // golden (the historical tu10x ss 2-write golden is refused before any
-    // GPU transaction); Ada AD107 round 6 needs the six-write payload that
+    // live TPC registers. TU10x needs the all-gates 12-write golden (the
+    // historical tu10x ss 2-write golden is refused before any GPU
+    // transaction); TU11x uses the standard four-gate golden whose
+    // DEBUGCTRL_PLM + FLOORSWEEP_PLM gates are all the Turing TPC stage
+    // consumes (20-series standard `run_tpc_edit`); Ada AD107 round 6 needs
+    // the six-write payload that
     // writes WPRCFG/WPR/FEAT plus `CTRL_OPT_TPC_GPC0/1` (heavy-secure) and
     // a heavy-secure `SECURE_FUSE_RESENSE_DISABLE=0` probe (0x821058).
     // Round 4 proved host L0 target writes are DSOV-blocked and CMD_SENSE_CTRL
@@ -1009,6 +1016,10 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // rebuild, so the transaction claim must still remember that the target
     // owned a console child - otherwise issue #261's guard skips the TX
     // tail rebuild and the handoff stays dark.
+    // Verified pair for a post-FLR re-apply on TU11x: that standard flow
+    // runs a clean FLR which resets the XVE ReBAR advertisement/selection,
+    // unlike the tu10x no-FLR chain.
+    let mut rebar_verified_pair: Option<(u32, u32, txini::RebarRoute)> = None;
     if let Some((rebar_idx, rebar_adv)) = rebar_pair {
         let rebar_route = config::rebar_route();
         let route_label = match rebar_route {
@@ -1196,6 +1207,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                                 // seeded into the TX claim so the #261 guard
                                 // still runs that tail rebuild (default
                                 // reconnect = on; `reconnect = off` opts out).
+                                rebar_verified_pair = Some((rebar_idx, rebar_adv, rebar_route));
                                 let note = if config::reconnect_off() {
                                     "combined rebar_then_tx: intermediate console rebuild skipped; TX tail rebuild disabled (reconnect = off) - dark handoff"
                                 } else {
@@ -1244,7 +1256,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                 }
                 drop(claim);
                 if rebar_then_tx {
-                    info!("REBAR: rebar_then_tx arm - claim released, FALLING THROUGH to the full unlock transaction (fresh claim inside; Turing skips FLR so the pair survives the chain)");
+                    info!("REBAR: rebar_then_tx arm - claim released, FALLING THROUGH to the full unlock transaction (fresh claim inside; tu10x skips FLR so the pair survives the chain, TU11x re-applies the pair after its clean post-Gen3 FLR)");
                     // Fall through: no handoff_out, and NOT the match-tail
                     // return below - control must leave this whole if-block
                     // to reach the transaction code. The flag escapes the
@@ -1341,7 +1353,7 @@ so no transaction was attempted and nothing was written"
     const FNV_AD102: u32 = 0xeee8_6a93; // sha256 44c36b2d...
     const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates default)
     const FNV_TU10X_SS: u32 = 0xeaaa_cf5a; // sha256 b0ec9029... (historical 2-write ss-only)
-    const FNV_TU11X: u32 = 0xde64_10ef; // sha256 a09fd699... (0.3.3 two-d27 EFI-green golden)
+    const FNV_TU11X: u32 = 0xe85c_5bef; // sha256 56e5addb... (standard four-gate golden: DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G)
     const FNV_DIRECT_SS: u32 = 0xa672_ccc5; // sha256 de7288bc... (cmp50hx lineage)
     const FNV_CMP_GEN3: u32 = 0xab0614e5; // sha256 237cb5b0... (falcgen --gate cmp40hx)
     #[derive(Clone, Copy)]
@@ -1581,7 +1593,7 @@ so no transaction was attempted and nothing was written"
     // through the bridges). Skip-class errors never reach the enable point, so
     // the slot is None there and the arms below do nothing.
     let mut bridge_master = None;
-    match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master, rebar_gop_seen, rebar_initial_attrs) {
+    match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master, rebar_gop_seen, rebar_initial_attrs, rebar_verified_pair) {
         Ok(()) => {
             info!("SELECTOR RESULT: transaction complete");
             tx::handoff_out(&pci);

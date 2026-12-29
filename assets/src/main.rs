@@ -561,7 +561,7 @@ fn main() {
                 .into();
             assets::payload::build_pinned_tu116().and_then(|payload| {
                 std::fs::write(&out, &payload).map_err(|e| e.to_string())?;
-                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; EFI-green TU11x golden, Windows driver acceptance still open)", out.display(), payload.len())));
+                println!("{}", c_step(&format!("[generate] wrote {} ({} bytes, SHA-256 verified; standard TU11x four-gate golden)", out.display(), payload.len())));
                 Ok(())
             })
         }

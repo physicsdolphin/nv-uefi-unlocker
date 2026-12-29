@@ -111,6 +111,32 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   [theoretical-uplift](theoretical-uplift.md) §7 墙 4 外部实证与 §8 旁证、
   [FAQ 性能节](faq.md#gain)。
 
+## 3c. 16 系（TU116/TU117 / CMP 30HX）Windows 接受路径——特别致谢
+
+- **[cmp30hx-unlocker](https://github.com/rommel193911-sudo/cmp30hx-unlocker)**
+  （**rommel193911**）：把 TU116 / CMP 30HX 的 Windows 接受路径做成可复现实证
+  的公开项目，是本仓库 16 系标准流程的直接行为参照与特别致谢对象。其核心顺序：
+  64,000 字节四门 V67 金标（`56e5addb…`，`DEBUGCTRL_PLM` / `FLOORSWEEP_PLM` /
+  `XVE_B_PLM` / `XP3G_PLM0` 四写，`$r3` 入口 + 写型 `0xD27` 终端）→ 宿主
+  volatile fuse-shadow Row-0/1 re-sense（`FUSE_DEBUGCTRL.SENSE_ZERO` +
+  `CMD_SENSE_CTRL`，清三个 Gen3 禁用影子与七个 `SM_SPEED_SELECT` 影子）→
+  XVE/XP Gen3 策略与 GPU / 上游端口 `LnkCtl2 TLS=3` → 原厂签名复原 →
+  clean post-Gen3 FLR。该 FLR 清掉 FWSEC/Booter/WPR2 残留而保留易失
+  fuse-shadow 覆盖，是 Windows 侧接受的关键（与 30 系同构），不是靠关闭 PLM 门。
+  本仓库按 20 系标准并入主线：`loader/src/tu11x_fuse_core.rs` 行为级独立
+  Rust 实现（GPL-2.0-only）、`sim/tests/tu11x_fuse.rs` 假硬件测试；
+  按本项目默认**四个 PLM 门保持 OPEN**（不写门关闭），以 clean FLR +
+  post-FLR 读回作为成功判据；TPC 解锁沿用 20 系标准 `run_tpc_edit` 阶段
+  （TU11x 只需四门金标打开的 `DEBUGCTRL_PLM` + `FLOORSWEEP_PLM`），组合
+  ReBAR 在 clean FLR 后重放同一对 select/advertise 并经读回验证。未复制其
+  代码或资产；NVIDIA 固件与载荷均由本仓库钉哈希管线本地再生。
+  上游方法学与灵感来自 **[Cyridd/cmpunlocker](https://github.com/Cyridd/cmpunlocker)**
+  （见 §3 的 Turing 无 GSP / fuse-row re-sense 记录）；
+  `cmp30hx-unlocker` README 推荐的驱动补丁项目为
+  **[dartraiden/NVIDIA-patcher](https://github.com/dartraiden/NVIDIA-patcher)**
+  （本项目流程不依赖该补丁，仅作生态致谢；相关 CMP 分频史前史见 §4
+  `NVIDIA-patcher #73` 条目）。
+
 ## 4. BAR1 / 寄存器 / 熔丝侧线
 
 - **[ReBarUEFI](https://github.com/xCuri0/ReBarUEFI)**（xCuri0，MIT）：
