@@ -314,9 +314,17 @@ command）→（扩窗：桥 cmd 清 MSE → **disable-first** 写窗 `0x2c←0`
 
 多级链事务把上述舞步泛化为多桥事务：打开整条链的 PciIo，并先做拓扑校验
 （链非空、parent 覆盖 child、同 segment、桥 config bus == primary、**链顶
-必须为 primary=0 根口；单级链同样校验**；不满足则零写拒绝）；双读暂存 GPU /
+必须为有效根口——单 Root 平台 `primary=0`，或多 Root 服务器如 Xeon
+Scalable / EPYC 上经 PCIe Capability `ID 0x10` 校验为 Device/Port Type
+`0x4`（Root Port）的非 0 primary 根口；单级链同样校验，孤立 Switch DSP
+`0x6` / USP `0x5` 仍零写拒绝**）；双读暂存 GPU /
 BAR1 / 每个链桥 cmd+PF 寄存器 / 所有被迁 sibling BAR；写前逐级复核活体窗口
-与规划快照一致。修改层级按**最外层→最内层**清 MSE、按 disable-first 逐级
+与规划快照一致。在多 Root segment（多个 `PciRootBridgeIo` 或链顶
+`primary != 0`）下，`root_bridge_pools()` 与 `read_pci_config_rb()` /
+`read_root_bridge_config()` 按 `ResourceRangeType::Bus` 描述符限定在覆盖目标
+GPU bus 的根桥内；同 segment 兄弟 Root Complex 的池一律跳过，缺失 Bus
+描述符的句柄 fail-closed 排除，避免 `_CRS` 不可用时跨 Root Complex 借池。
+修改层级按**最外层→最内层**清 MSE、按 disable-first 逐级
 写窗并读回，再按最外层→最内层恢复桥 cmd；随后迁 sibling BAR、写 BAR1
 （先高后低）、恢复 decode。任一步失败回滚所有被改层级（先清所有被改桥 MSE，
 再按内→外恢复窗口、sibling BAR、BAR1、命令）并逐项读回；回滚验证失败仍
