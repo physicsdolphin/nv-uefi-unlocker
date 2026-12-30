@@ -239,6 +239,30 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
 
 机制发现与修复：
 
+- **[Tamat21](https://github.com/Tamat21)**（issue #415；外部仓库
+  [Tamat21/tu104-gpc0-software-unlock](https://github.com/Tamat21/tu104-gpc0-software-unlock)，
+  GPL-2.0）：**首个整组禁用 GPC 易失复活的实机证明**——TU104 RTX 2060
+  `10de:1e89` 上用两段式 PCIe FLR 复活 GPC0（30→44 SM / 6/6 GPC），给出
+  `EN_SW_OVERRIDE`/fuse-shadow 跨 FLR 保留、DevInit 重锁 `RING_ENUM_GPC`/
+  `GR_TOPO`、TU10x Pass 2 重新点火 FEAT/Booter 的完整读回链条与外部 patch/
+  源码/证据。主线据此把 `gpc_unlock` 正式化为通用 `GPCx` 两段式流程，补入
+  PES 字段按 TPC 几何推导、GPC/TPC 正交层（`gpc_unlock=GPCx|all-off` + 其后独立解析 `tpc_unlock`）、post-FLR 全量复核、
+  TU10x Pass 2、ReBAR/Quadro 重放与跨 FLR 失败回滚；2026-12-30 本机 TU106
+  满血 die 负控补齐了 FLR 保留 shadow + Pass 2 恢复 FEAT/SS 的真机验证。
+  特别致谢报告、完整日志与 patch（发布说明已按请求署名）。
+- **[mjb73](https://github.com/mjb73)**（PR #392、issue #391）：修复
+  `tools/diag-unlock.py` 的 `_bound_driver_name()` 回归——未绑定设备的
+  sysfs `driver` symlink 不存在时 `os.path.realpath` 返回原路径、导致
+  `--ovr-race` 误拒 `bound to driver 'driver'`；并给出 AD106 `2805`
+  Linux/CachyOS `gpu_unlock 1.3.4` + `diag-unlock.py --ovr-race` 现场：
+  `GPC0.TPC0` plain RECONF 34→36 SM，同 boot A/B FP16 45.8→73.1（+60%）/
+  BF16 44.8→74.0（+65%），Qwen-Image int8 +11%、量化 LLM 0%。
+- **[PabloBuilder](https://github.com/PabloBuilder)、[CaldurG](https://github.com/CaldurG)、[Altirix](https://github.com/Altirix)**（issue #404，另见 #421 交叉引用）：
+  GA10x OPT cut 负证据闭环——GA102 `2206`/`2216` 与 GA104 `2484` 上
+  6/27/59 写升级（doors59 13/13 OPTB+FEAT 门全开、`REGS OPT` 直写被丢）
+  均遇 `SECURE_FUSE_RESENSE_DISABLE (0x821058)=1` / `ResenseBlocked`，
+  跨两 die 证实 blocker 非 PLM 门而是 OPT plane 写忽略/硬 fuse；每轮
+  clean unwind、SS/Quadro 存活。
 - **[hawtmale-oss](https://github.com/hawtmale-oss)**（issue #373、PR #372）：
   发现并实机验证 `NV_FUSE_FEATURE_OVERRIDE_QUADRO`（`0x823808`）位于
   `FEAT_OVR_PLM`（`0x823804`）门后，是工作站卡 SolidWorks/OpenGL 加速与
