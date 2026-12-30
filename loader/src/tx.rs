@@ -3538,7 +3538,7 @@ pub fn apply_ecc_override_pre_gfw(gpu: &TxGpu, mode: txini::EccMode) -> Option<E
     // Wait briefly (up to 150ms) for GFW_BOOT to advance past 0x001 (hits 0x101
     // at ~127ms on GA102 while LMR is still 0x0).
     let mut gfw = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_BOOT as u64);
-    for _ in 0..150 {
+    for _ in 0..250 {
         gfw = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_BOOT as u64);
         if inaccessible(gfw) || (gfw & 0xff) == 0xff {
             break;
@@ -3547,7 +3547,7 @@ pub fn apply_ecc_override_pre_gfw(gpu: &TxGpu, mode: txini::EccMode) -> Option<E
         if !inaccessible(lmr_now) && lmr_now != 0 {
             break;
         }
-        if gfw > 0x001 {
+        if gfw > 0x001 && gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM_0 as u64) == u32::MAX {
             break;
         }
         stall(Duration::from_millis(1));

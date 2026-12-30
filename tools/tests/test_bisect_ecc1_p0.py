@@ -71,6 +71,50 @@ class BisectEcc1P0Tests(unittest.TestCase):
         )
         self.assertEqual(bad, [2, 9])
 
+    def test_loaded_nvidia_modules_ignores_wmi_backlight(self):
+        import tempfile
+        m = self.mod
+        with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+            tf.write(
+                "nvidia_wmi_ec_backlight 12288 0 - Live 0x0\n"
+                "amdgpu 12345 1 - Live 0x0\n"
+            )
+            p1 = tf.name
+        with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+            tf.write(
+                "nvidia_wmi_ec_backlight 12288 0 - Live 0x0\n"
+                "nvidia-drm 12345 1 - Live 0x0\n"
+                "nvidia_modeset 12345 1 - Live 0x0\n"
+                "nvidia 12345 1 - Live 0x0\n"
+            )
+            p2 = tf.name
+        try:
+            self.assertEqual(m.loaded_nvidia_modules(p1), [])
+            self.assertEqual(m.loaded_nvidia_modules(p2), ["nvidia-drm", "nvidia_modeset", "nvidia"])
+        finally:
+            import os
+            os.unlink(p1)
+            os.unlink(p2)
+
+    def test_pin_and_restore_power_control(self):
+        import tempfile
+        m = self.mod
+        with tempfile.TemporaryDirectory() as td:
+            root_pm = Path(td) / "power"
+            gpu_dir = Path(td) / "0000:01:00.0"
+            gpu_pm = gpu_dir / "power"
+            root_pm.mkdir(parents=True)
+            gpu_pm.mkdir(parents=True)
+            (root_pm / "control").write_text("auto\n")
+            (gpu_pm / "control").write_text("auto\n")
+            saved = m._pin_power_control_on(str(gpu_dir))
+            self.assertEqual(len(saved), 2)
+            self.assertEqual((root_pm / "control").read_text().strip(), "on")
+            self.assertEqual((gpu_pm / "control").read_text().strip(), "on")
+            m._restore_power_control(saved)
+            self.assertEqual((root_pm / "control").read_text().strip(), "auto")
+            self.assertEqual((gpu_pm / "control").read_text().strip(), "auto")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8338,8 +8338,13 @@ def _ovr_cmdline_module_blacklist(cmdline):
     return names
 
 
+_NVIDIA_GPU_MODULES = frozenset({
+    "nvidia", "nvidia_drm", "nvidia_modeset", "nvidia_uvm", "nvidia_peermem",
+})
+
+
 def _is_nvidia_module(name):
-    return name == "nvidia" or name.startswith("nvidia_") or name.startswith("nvidia-")
+    return name.replace("-", "_") in _NVIDIA_GPU_MODULES
 
 
 def _ovr_linux_preflight_problems(loaded_modules, bound_driver, blacklisted,
@@ -9131,8 +9136,8 @@ def _wait_bar0_ready(bar, timeout_s=3.0):
     return bar.rd(0)
 
 
-def _wait_gfw_pre_devinit(bar, timeout_s=0.15):
-    """After FLR, wait for GFW_BOOT to leave 0x0/0x1 (hits 0x101 at ~127ms on GA102 while LMR==0)."""
+def _wait_gfw_pre_devinit(bar, timeout_s=0.25):
+    """After FLR, wait for GFW_BOOT > 0x1 and FEAT_PLM_0 to finish any brief post-FLR AON restore transient while LMR==0."""
     deadline = time.monotonic() + timeout_s
     gfw = bar.rd(GFW_BOOT)
     while time.monotonic() < deadline:
@@ -9141,7 +9146,7 @@ def _wait_gfw_pre_devinit(bar, timeout_s=0.15):
             break
         if (gfw & 0xFF) == 0xFF or bar.rd(LOCAL_MEMORY_RANGE) != 0:
             break
-        if gfw > 0x001:
+        if gfw > 0x001 and bar.rd(FEAT_PLM_0) == 0xFFFF_FFFF:
             break
         time.sleep(0.002)
     return gfw

@@ -108,15 +108,65 @@ def active_services(candidates):
     return found
 
 
+NVIDIA_GPU_MODULES = frozenset({
+    "nvidia", "nvidia_drm", "nvidia_modeset", "nvidia_uvm", "nvidia_peermem",
+})
+
+
+def loaded_nvidia_modules(proc_modules_path="/proc/modules"):
+    """Return loaded NVIDIA GPU kernel modules, ignoring unrelated nvidia_* drivers (e.g. nvidia_wmi_ec_backlight)."""
+    found = []
+    with open(proc_modules_path) as f:
+        for ln in f:
+            parts = ln.split()
+            if not parts:
+                continue
+            if parts[0].replace("-", "_") in NVIDIA_GPU_MODULES:
+                found.append(parts[0])
+    return found
+
+
 def unload_nvidia():
     for _ in range(15):
-        if not any(ln.startswith("nvidia") for ln in open("/proc/modules")):
+        if not loaded_nvidia_modules():
             return
         sh(["modprobe", "-r", "nvidia_drm", "nvidia_uvm", "nvidia_modeset", "nvidia"])
         time.sleep(0.3)
     raise RuntimeError(
         "could not unload nvidia* kernel modules (stop display manager / GPU services first)"
     )
+
+
+def _pin_power_control_on(dev_dir):
+    """Pin GPU and parent PCIe root port power/control=on to prevent laptop ACPI _PR3 D3cold wiping volatile PLMs."""
+    saved = []
+    try:
+        real = os.path.realpath(dev_dir)
+    except OSError:
+        real = dev_dir
+    for d in (os.path.dirname(real), real):
+        p = os.path.join(d, "power", "control")
+        if not os.path.exists(p):
+            continue
+        try:
+            with open(p) as f:
+                orig = f.read().strip()
+            if orig != "on":
+                with open(p, "w") as f:
+                    f.write("on\n")
+                saved.append((p, orig))
+        except OSError:
+            pass
+    return saved
+
+
+def _restore_power_control(saved):
+    for p, orig in reversed(saved):
+        try:
+            with open(p, "w") as f:
+                f.write(f"{orig}\n")
+        except OSError:
+            pass
 
 
 def flr_and_wait(dev_dir):
@@ -272,6 +322,7 @@ def main(argv=None):
     stopped = active_services(candidates)
     if stopped:
         sh(["systemctl", "stop", *stopped])
+    saved_pm = _pin_power_control_on(dev_dir)
 
     try:
         unload_nvidia()
@@ -319,8 +370,9 @@ def main(argv=None):
                 args.settle_sec, keep_loaded=True,
             )
     finally:
-        if not any(ln.startswith("nvidia") for ln in open("/proc/modules")):
+        if not loaded_nvidia_modules():
             sh(["modprobe", "-a", "nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"])
+        _restore_power_control(saved_pm)
         if stopped:
             sh(["systemctl", "start", *stopped])
     return 0

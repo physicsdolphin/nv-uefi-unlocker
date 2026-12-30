@@ -349,10 +349,30 @@ class EccAndXveTests(unittest.TestCase):
              mock.patch.object(mod, "_bound_driver_name", return_value="nvidia"):
             probs = mod._linux_unbound_preflight("/sys/bus/pci/devices/0000:01:00.0", "--ecc-override")
             self.assertEqual(len(probs), 2)
-        with mock.patch.object(mod, "_ovr_proc_modules", return_value=["amdgpu", "ext4"]), \
+        with mock.patch.object(mod, "_ovr_proc_modules", return_value=["amdgpu", "ext4", "nvidia_wmi_ec_backlight"]), \
              mock.patch.object(mod, "_bound_driver_name", return_value=None):
             probs = mod._linux_unbound_preflight("/sys/bus/pci/devices/0000:01:00.0", "--ecc-override")
             self.assertEqual(probs, [])
+
+    def test_wait_gfw_pre_devinit_waits_for_plm0_transient(self):
+        mod = self.mod
+        class TransientBar:
+            def __init__(self):
+                self.step = 0
+            def rd(self, off):
+                if off == mod.GFW_BOOT:
+                    self.step += 1
+                    return 0x0000_0001 if self.step < 3 else 0x0000_0101
+                if off == mod.LOCAL_MEMORY_RANGE:
+                    return 0
+                if off == mod.FEAT_PLM_0:
+                    return 0x0004_ABCF if self.step < 4 else 0xFFFF_FFFF
+                return 0
+        tb = TransientBar()
+        gfw = mod._wait_gfw_pre_devinit(tb, timeout_s=0.5)
+        self.assertEqual(gfw, 0x0000_0101)
+        self.assertGreaterEqual(tb.step, 4)
+        self.assertEqual(tb.rd(mod.FEAT_PLM_0), 0xFFFF_FFFF)
 
     def test_cli_flag_mutual_exclusions(self):
         cases = [
