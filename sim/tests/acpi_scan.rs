@@ -580,6 +580,257 @@ fn synthetic_no_anchor_refused() {
     assert!(notes.iter().any(|n| n.contains("no GPU anchor")));
 }
 
+fn off_method_ev(ev: &[u8; 4]) -> Vec<u8> {
+    let mut b = vec![0x74, 0x0A, 0x02];
+    b.extend_from_slice(ev);
+    b.extend_from_slice(&[0x0A, 0x00]);
+    b
+}
+
+fn pegp_gpu_device() -> Vec<u8> {
+    // HP Victus: Device(PEGP) { Name(_ADR, Zero); Method(_DOD) {...} }
+    device(
+        "PEGP",
+        &cat(&[
+            &name_value("_ADR", &[0x00]),
+            &method("_DOD", &[0xA4, 0x00]),
+        ]),
+    )
+}
+
+fn root_pr_scope(port: &str, pr: &str, ev: &[u8; 4]) -> Vec<u8> {
+    scope_abs(
+        &["_SB_", "PCI0", port],
+        &power_res(pr, &method("_OFF", &off_method_ev(ev))),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Issue #409: root ports whose _ADR is device N / function != 0.
+// HP Victus: _SB.PCI0.GPP0._ADR = 0x00010001 for the GPU at bus 1, while
+// GPP1..GPP4 are functions 2..5 of the same composite device 1. The
+// device-number fallback must anchor only GPP0 (GPU marker PEGP) and must
+// fail closed on ambiguity / markerless / multi-_ADR composite scopes.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn root_port_device_number_fallback_anchors_function1() {
+    let body = cat(&[
+        &scope_abs(
+            &["_SB_", "PCI0", "GPP0"],
+            &cat(&[&name_dword("_ADR", 0x0001_0001), &pegp_gpu_device()]),
+        ),
+        &root_pr_scope("GPP0", "PG00", b"DL23"),
+    ]);
+    let mut body = body;
+    for (port, func, prn) in [
+        ("GPP1", 2u32, "P1PR"),
+        ("GPP2", 3u32, "P2PR"),
+        ("GPP3", 4u32, "P3PR"),
+        ("GPP4", 5u32, "P4PR"),
+    ] {
+        body.extend_from_slice(&scope_abs(
+            &["_SB_", "PCI0", port],
+            &name_dword("_ADR", 0x0001_0000 | func),
+        ));
+        body.extend_from_slice(&root_pr_scope(port, prn, b"DL23"));
+    }
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let anchors = acpi_scan_core::find_anchors_buses(&tables, &[1]);
+    assert!(anchors.strong, "anchors: {anchors:?}");
+    assert_eq!(
+        anchors.strong_paths,
+        vec![vec![
+            String::from("_SB_"),
+            String::from("PCI0"),
+            String::from("GPP0")
+        ]]
+    );
+    assert!(anchors.warning.is_none(), "warning: {:?}", anchors.warning);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert_eq!(
+        cls.targets
+            .iter()
+            .map(|x| (x.rule, x.parent.as_deref(), x.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(b'a', Some("PG00"), "_OFF")],
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn root_port_exact_match_wins_over_device_number_fallback() {
+    let body = cat(&[
+        &scope_abs(
+            &["_SB_", "PCI0", "PEG0"],
+            &cat(&[&name_dword("_ADR", 0x0001_0000), &power_res("PXP0", &method("_OFF", &off_method_ev(b"PGOF")))]),
+        ),
+        &scope_abs(
+            &["_SB_", "PCI0", "GPP0"],
+            &cat(&[&name_dword("_ADR", 0x0001_0001), &pegp_gpu_device()]),
+        ),
+        &root_pr_scope("GPP0", "PG00", b"DL23"),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let anchors = acpi_scan_core::find_anchors_buses(&tables, &[1]);
+    assert!(anchors.strong, "anchors: {anchors:?}");
+    assert_eq!(
+        anchors.strong_paths,
+        vec![vec![
+            String::from("_SB_"),
+            String::from("PCI0"),
+            String::from("PEG0")
+        ]]
+    );
+    assert!(anchors.warning.is_none(), "warning: {:?}", anchors.warning);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert_eq!(cls.targets.len(), 1, "targets: {:?} notes: {:?}", cls.targets, cls.notes);
+    assert_eq!(cls.targets[0].parent.as_deref(), Some("PXP0"));
+}
+
+#[test]
+fn root_port_device_number_ambiguous_candidates_refuse() {
+    let body = cat(&[
+        &scope_abs(
+            &["_SB_", "PCI0", "GPP0"],
+            &cat(&[&name_dword("_ADR", 0x0001_0001), &pegp_gpu_device()]),
+        ),
+        &root_pr_scope("GPP0", "PG00", b"DL23"),
+        &scope_abs(
+            &["_SB_", "PCI0", "GPP1"],
+            &cat(&[&name_dword("_ADR", 0x0001_0002), &pegp_gpu_device()]),
+        ),
+        &root_pr_scope("GPP1", "PG01", b"DL23"),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let anchors = acpi_scan_core::find_anchors_buses(&tables, &[1]);
+    assert!(!anchors.strong, "anchors: {anchors:?}");
+    assert!(anchors.strong_paths.is_empty());
+    let w = anchors.warning.as_deref().unwrap_or("");
+    assert!(w.contains("ambiguous"), "warning: {w}");
+    assert!(w.contains("fail-closed"), "warning: {w}");
+    assert!(w.contains("GPP0") && w.contains("GPP1"), "warning: {w}");
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(cls.targets.is_empty(), "targets: {:?}", cls.targets);
+    assert!(
+        cls.notes.iter().any(|n| n.contains("WARNING:") && n.contains("ambiguous")),
+        "notes: {:?}",
+        cls.notes
+    );
+    assert!(cls.notes.iter().any(|n| n.contains("no GPU anchor")), "notes: {:?}", cls.notes);
+}
+
+#[test]
+fn root_port_device_number_markerless_candidates_refuse() {
+    let body = cat(&[
+        &scope_abs(
+            &["_SB_", "PCI0", "GPP0"],
+            &name_dword("_ADR", 0x0001_0001),
+        ),
+        &root_pr_scope("GPP0", "PG00", b"DL23"),
+        &scope_abs(
+            &["_SB_", "PCI0", "GPP1"],
+            &name_dword("_ADR", 0x0001_0002),
+        ),
+        &root_pr_scope("GPP1", "PG01", b"DL23"),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let anchors = acpi_scan_core::find_anchors_buses(&tables, &[1]);
+    assert!(!anchors.strong, "anchors: {anchors:?}");
+    let w = anchors.warning.as_deref().unwrap_or("");
+    assert!(w.contains("none carries a GPU marker"), "warning: {w}");
+    assert!(w.contains("fail-closed"), "warning: {w}");
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(cls.targets.is_empty(), "targets: {:?}", cls.targets);
+    assert!(
+        cls.notes.iter().any(|n| n.contains("WARNING:") && n.contains("GPU marker")),
+        "notes: {:?}",
+        cls.notes
+    );
+    assert!(cls.notes.iter().any(|n| n.contains("no GPU anchor")), "notes: {:?}", cls.notes);
+}
+
+#[test]
+fn root_port_multi_adr_scope_never_anchors() {
+    // Y9000K PC00 pattern: a composite scope carrying two _ADR values,
+    // even with a PEGP descendant, must not be device-number anchored.
+    let body = cat(&[
+        &scope_abs(
+            &["_SB_", "PC00"],
+            &cat(&[
+                &name_dword("_ADR", 0x0001_0002),
+                &name_dword("_ADR", 0x0002_0000),
+                &device("PEGP", &name_value("_ADR", &[0x00])),
+            ]),
+        ),
+        &scope_abs(
+            &["_SB_", "PC00"],
+            &power_res("PX00", &method("_OFF", &off_method_ev(b"DL23"))),
+        ),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let anchors = acpi_scan_core::find_anchors_buses(&tables, &[1]);
+    assert!(!anchors.strong, "anchors: {anchors:?}");
+    let w = anchors.warning.as_deref().unwrap_or("");
+    assert!(w.contains("multiple _ADR values"), "warning: {w}");
+    assert!(w.contains("fail-closed"), "warning: {w}");
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(cls.targets.is_empty(), "targets: {:?}", cls.targets);
+    assert!(
+        cls.notes.iter().any(|n| n.contains("multiple _ADR values")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn root_port_method_adr_function1_and_dod_marker_anchor() {
+    let body = cat(&[
+        &scope_abs(
+            &["_SB_", "PCI0", "GPP0"],
+            &cat(&[
+                &method_adr_const(0x0001_0001),
+                &method("_DOD", &[0xA4, 0x00]),
+            ]),
+        ),
+        &root_pr_scope("GPP0", "PG00", b"DL23"),
+    ]);
+    let mut t = header(b"SSDT", body.len());
+    t.extend_from_slice(&body);
+    let mut tables = vec![TableScan::new(t).expect("table ok")];
+    let anchors = acpi_scan_core::find_anchors_buses(&tables, &[1]);
+    assert!(anchors.strong, "anchors: {anchors:?}");
+    assert_eq!(
+        anchors.strong_paths,
+        vec![vec![
+            String::from("_SB_"),
+            String::from("PCI0"),
+            String::from("GPP0")
+        ]]
+    );
+    assert!(anchors.warning.is_none(), "warning: {:?}", anchors.warning);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert_eq!(cls.targets.len(), 1, "targets: {:?} notes: {:?}", cls.targets, cls.notes);
+    assert_eq!(cls.targets[0].parent.as_deref(), Some("PG00"));
+}
+
 #[test]
 fn synthetic_rule_b_signature_gate() {
     // Two per-port POFF copies (PEG0/PEG1 with PEG1 anchored via _ADR):

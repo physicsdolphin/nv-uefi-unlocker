@@ -1168,6 +1168,182 @@ class AcpiHardeningQ93Q104Tests(unittest.TestCase):
         self.assertTrue(any("MAX_TARGETS" in n for n in notes), notes)
 
 
+class RootPortDeviceNumberAnchorTests(unittest.TestCase):
+    """Issue #409: root ports whose _ADR is device N / function != 0
+    (HP Victus: _SB.PCI0.GPP0._ADR = 0x00010001 for GPU bus 1). The
+    fallback must stay fail-closed on ambiguity / markerless / composite
+    multi-_ADR scopes; these fixtures model the HP table layout."""
+
+    def _scope(self, segs, body):
+        name = (b"\x5c\x2f" + bytes([len(segs)])
+                + b"".join(s.encode() for s in segs))
+        return b"\x10" + pkg1(name + body)
+
+    def _adr(self, val):
+        return b"\x08_ADR\x0c" + struct.pack("<I", val)
+
+    def _device(self, name, body=b""):
+        return b"\x5b\x82" + pkg1(name.encode() + body)
+
+    def _pr(self, name, evidence=b"DL23"):
+        off = method_bytes("_OFF", b"\x74\x0a\x02" + evidence + b"\x0a\x00")
+        return b"\x5b\x84" + pkg1(name.encode() + b"\x00" + b"\x00\x00" + off)
+
+    def _scan(self, mod, body):
+        tbl = make_table(body)
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "rootport_adr.aml")
+            with open(p, "wb") as f:
+                f.write(tbl)
+            return mod.TableScan(p)
+
+    def _hp_like_body(self):
+        body = b""
+        # _SB.PCI0.GPP0: device 1, function 1 (HP Victus _ADR=0x00010001),
+        # with PEGP graphics endpoint (Name(_ADR, Zero) + _DOD) and PG00.
+        body += self._scope(["_SB_", "PCI0", "GPP0"], self._adr(0x00010001))
+        pegp = self._device(
+            "PEGP", b"\x08_ADR\x00" + method_bytes("_DOD", b"\xa4\x00"))
+        body += self._scope(["_SB_", "PCI0", "GPP0"], pegp)
+        body += self._scope(["_SB_", "PCI0", "GPP0"], self._pr("PG00"))
+        # Sibling functions of composite device 1: GPP1..GPP4 = functions
+        # 2..5, each with its own PowerResource that must NOT be anchored.
+        for idx, fn in enumerate((2, 3, 4, 5), start=1):
+            body += self._scope(["_SB_", "PCI0", f"GPP{idx}"],
+                                self._adr(0x00010000 | fn))
+            body += self._scope(["_SB_", "PCI0", f"GPP{idx}"],
+                                self._pr(f"P{idx}PR"))
+        return body
+
+    def test_function1_root_port_anchors_via_device_number(self):
+        mod = load_autoscan()
+        scan = self._scan(mod, self._hp_like_body())
+        strong, weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertTrue(is_strong)
+        self.assertEqual(strong, {("_SB_", "PCI0", "GPP0")})
+        self.assertEqual(weak, ())
+        self.assertIsNone(warning)
+        targets, notes, truncated = mod.classify_checked(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertEqual(
+            [(t["rule"], t["pr"], t["method"].name) for t in targets],
+            [("a", "PG00", "_OFF")], notes)
+
+    def test_exact_function0_match_still_wins_over_fallback(self):
+        mod = load_autoscan()
+        body = self._scope(["_SB_", "PCI0", "PEG0"],
+                           self._adr(0x00010000) + self._pr("PXP0"))
+        body += self._scope(["_SB_", "PCI0", "GPP0"],
+                            self._adr(0x00010001)
+                            + self._device("PEGP", b"\x08_ADR\x00"))
+        body += self._scope(["_SB_", "PCI0", "GPP0"], self._pr("PG00"))
+        scan = self._scan(mod, body)
+        strong, _weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertTrue(is_strong)
+        self.assertEqual(strong, {("_SB_", "PCI0", "PEG0")})
+        self.assertIsNone(warning)
+        targets, notes, truncated = mod.classify_checked(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertEqual([(t["pr"], t["method"].name) for t in targets],
+                         [("PXP0", "_OFF")], notes)
+
+    def test_device_number_ambiguous_candidates_refuse_fail_closed(self):
+        mod = load_autoscan()
+        body = self._scope(["_SB_", "PCI0", "GPP0"],
+                           self._adr(0x00010001)
+                           + self._device("PEGP", b"\x08_ADR\x00"))
+        body += self._scope(["_SB_", "PCI0", "GPP0"], self._pr("PG00"))
+        body += self._scope(["_SB_", "PCI0", "GPP1"],
+                            self._adr(0x00010002)
+                            + self._device("PEGP", b"\x08_ADR\x00"))
+        body += self._scope(["_SB_", "PCI0", "GPP1"], self._pr("PG01"))
+        scan = self._scan(mod, body)
+        strong, weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(is_strong)
+        self.assertFalse(strong)
+        self.assertFalse(weak)
+        self.assertIsNotNone(warning)
+        self.assertIn("ambiguous", warning)
+        self.assertIn("fail-closed", warning)
+        self.assertIn("GPP0", warning)
+        self.assertIn("GPP1", warning)
+        targets, notes, truncated = mod.classify_checked(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertEqual(targets, [], notes)
+        self.assertTrue(any("WARNING:" in n and "ambiguous" in n
+                            for n in notes), notes)
+        self.assertTrue(any("no GPU anchor" in n for n in notes), notes)
+
+    def test_device_number_markerless_candidates_refuse(self):
+        mod = load_autoscan()
+        body = self._scope(["_SB_", "PCI0", "GPP0"],
+                           self._adr(0x00010001) + self._pr("PG00"))
+        body += self._scope(["_SB_", "PCI0", "GPP1"],
+                            self._adr(0x00010002) + self._pr("PG01"))
+        scan = self._scan(mod, body)
+        strong, _weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(is_strong)
+        self.assertFalse(strong)
+        self.assertIsNotNone(warning)
+        self.assertIn("none carries a GPU marker", warning)
+        self.assertIn("fail-closed", warning)
+        targets, notes, truncated = mod.classify_checked(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertEqual(targets, [], notes)
+        self.assertTrue(any("WARNING:" in n and "GPU marker" in n
+                            for n in notes), notes)
+        self.assertTrue(any("no GPU anchor" in n for n in notes), notes)
+
+    def test_multi_adr_values_on_one_scope_never_anchor(self):
+        mod = load_autoscan()
+        # Composite root-bridge-like scope (Y9000K PC00 pattern): two
+        # _ADR values on one scope, even with a PEGP descendant, must not
+        # be device-number anchored as a GPU root port.
+        body = self._scope(["_SB_", "PC00"],
+                           self._adr(0x00010002) + self._adr(0x00020000)
+                           + self._device("PEGP", b"\x08_ADR\x00"))
+        body += self._scope(["_SB_", "PC00"], self._pr("PX00"))
+        scan = self._scan(mod, body)
+        strong, _weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(is_strong)
+        self.assertFalse(strong)
+        self.assertIsNotNone(warning)
+        self.assertIn("multiple _ADR values", warning)
+        self.assertIn("fail-closed", warning)
+        targets, notes, truncated = mod.classify_checked(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertEqual(targets, [], notes)
+        self.assertTrue(any("multiple _ADR values" in n for n in notes), notes)
+
+    def test_method_adr_function1_and_dod_marker_anchor(self):
+        mod = load_autoscan()
+        adr_m = method_bytes("_ADR", b"\xa4\x0c" + struct.pack("<I", 0x00010001))
+        body = self._scope(["_SB_", "PCI0", "GPP0"],
+                           adr_m + method_bytes("_DOD", b"\xa4\x00"))
+        body += self._scope(["_SB_", "PCI0", "GPP0"], self._pr("PG00"))
+        scan = self._scan(mod, body)
+        strong, _weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertTrue(is_strong)
+        self.assertEqual(strong, {("_SB_", "PCI0", "GPP0")})
+        self.assertIsNone(warning)
+        targets, notes, truncated = mod.classify_checked(
+            [scan], [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertEqual([(t["pr"], t["method"].name) for t in targets],
+                         [("PG00", "_OFF")], notes)
+
+
 if __name__ == "__main__":
     unittest.main()
 

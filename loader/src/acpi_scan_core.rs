@@ -2477,10 +2477,91 @@ pub struct Anchors {
     pub warning: Option<String>,
 }
 
+fn join_path_dot(p: &[String]) -> String {
+    let mut s = String::new();
+    for (i, seg) in p.iter().enumerate() {
+        if i > 0 {
+            s.push('.');
+        }
+        s.push_str(seg);
+    }
+    s
+}
+
+/// Deterministic, bounded path list for anchor warnings (Python twin).
+fn fmt_anchor_paths(paths: &[Vec<String>]) -> String {
+    let mut ps: Vec<String> = paths.iter().map(|p| join_path_dot(p)).collect();
+    ps.sort();
+    ps.dedup();
+    let mut out = String::new();
+    for (i, p) in ps.iter().take(8).enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(p);
+    }
+    if ps.len() > 8 {
+        out.push_str(&format!(", +{} more", ps.len() - 8));
+    }
+    out
+}
+
+/// Fully-qualified paths carrying a GPU/display marker: a Device/Scope
+/// named PEGP (NVIDIA/AMD PCIe graphics endpoint convention), or a Method
+/// named _DOD/NVJT in the subtree. Used ONLY to disambiguate root-port
+/// device-number matches, never as a standalone anchor.
+fn gpu_marker_paths(tables: &[TableScan]) -> Vec<Vec<String>> {
+    let mut marks: Vec<Vec<String>> = Vec::new();
+    for t in tables {
+        for c in t.containers.iter() {
+            if matches!(c.kind, "Scope" | "Device") {
+                let segs = TableScan::chain_segs(&t.chain_for(c.start));
+                if segs.len() > 1 && segs.last().map(|s| s.as_str()) == Some("PEGP")
+                    && !marks.contains(&segs)
+                {
+                    marks.push(segs);
+                }
+            }
+        }
+        for (i, c) in t.raw_objs.iter().enumerate() {
+            if t.raw_bad[i] || !matches!(c.kind, "Scope" | "Device") {
+                continue;
+            }
+            let segs = TableScan::chain_segs(&t.chain_for(c.start));
+            if segs.len() > 1 && segs.last().map(|s| s.as_str()) == Some("PEGP")
+                && !marks.contains(&segs)
+            {
+                marks.push(segs);
+            }
+        }
+        for m in &t.methods {
+            if m.name == "_DOD" || m.name == "NVJT" {
+                let segs = TableScan::chain_segs(&t.chain_for(m.op_off));
+                if !segs.is_empty() && !marks.contains(&segs) {
+                    marks.push(segs);
+                }
+            }
+        }
+    }
+    marks
+}
+
+fn has_gpu_marker(path: &[String], marks: &[Vec<String>]) -> bool {
+    marks.iter().any(|m| m.len() >= path.len() && m.starts_with(path))
+}
+
 /// Strong anchor: scope path whose _ADR == (gpu_bus << 16) (flat-bus
-/// convention: GPU at bb:00.f hangs off the root port at device bb, so
-/// the port _ADR = bb<<16). Weak fallback: PEGx-named scopes, used ONLY
-/// when no strong anchor exists anywhere.
+/// function-0 convention: GPU at bb:00.f hangs off the root port at
+/// device bb, so the port _ADR = bb<<16), matched per bus and exclusive
+/// for that bus. When a bus has no exact function-0 match, fall back to
+/// root-port _ADR device-number matching (v>>16 == bus, any function,
+/// e.g. 0x00010001 on GPP0): only single-_ADR scopes whose subtree
+/// carries a GPU marker (PEGP Device or _DOD/NVJT Method), and only when
+/// exactly one such scope matches for the bus. Ambiguous / markerless /
+/// multi-_ADR composite matches refuse fail-closed with a warning
+/// instead of anchoring a guessed subtree (Python twin parity).
+/// Weak fallback: PEGx-named scopes, used ONLY when no strong anchor
+/// exists anywhere.
 ///
 /// Q62: multi-GPU variant takes every enumerated GPU bus and returns the
 /// union of all strong anchor paths. Rules a/b/c then classify any method
@@ -2489,10 +2570,14 @@ pub struct Anchors {
 /// has a strong anchor, the weak PEGx fallback is unchanged.
 pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
     let mut wants: Vec<u64> = Vec::new();
+    let mut buses: Vec<u16> = Vec::new();
     for &bus in gpu_buses {
         let want = (bus as u64) << 16;
         if !wants.contains(&want) {
             wants.push(want);
+        }
+        if !buses.contains(&bus) {
+            buses.push(bus);
         }
     }
     // Q88A: empty `gpu_buses` still performs the weak PEGx observation
@@ -2500,17 +2585,119 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
     // must still refuse writes.
     let mut strong_paths: Vec<Vec<String>> = Vec::new();
     let mut warning: Option<String> = None;
+    let mut exact_buses: Vec<u16> = Vec::new();
     for t in tables {
         for (path, vals) in t.adr_map() {
-            if vals.iter().any(|v| wants.contains(v)) && !strong_paths.contains(&path) {
-                if strong_paths.len() < MAX_ANCHORS {
-                    strong_paths.push(path);
-                } else if warning.is_none() {
-                    warning = Some(format!(
-                        "GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - extra strong anchor paths omitted; classification continues (may be incomplete)"
+            if vals.iter().any(|v| wants.contains(v)) {
+                for &bus in &buses {
+                    let exact = (bus as u64) << 16;
+                    if vals.contains(&exact) && !exact_buses.contains(&bus) {
+                        exact_buses.push(bus);
+                    }
+                }
+                if !strong_paths.contains(&path) {
+                    if strong_paths.len() < MAX_ANCHORS {
+                        strong_paths.push(path);
+                    } else if warning.is_none() {
+                        warning = Some(format!(
+                            "GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - extra strong anchor paths omitted; classification continues (may be incomplete)"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    // Device-number fallback only for buses with no exact function-0 match.
+    let mut fb_buses: Vec<u16> = buses
+        .iter()
+        .copied()
+        .filter(|b| !exact_buses.contains(b))
+        .collect();
+    fb_buses.sort();
+    fb_buses.dedup();
+    if !fb_buses.is_empty() {
+        let mut cand: Vec<(u16, Vec<Vec<String>>)> =
+            fb_buses.iter().map(|&b| (b, Vec::new())).collect();
+        let mut multi: Vec<(u16, Vec<Vec<String>>)> =
+            fb_buses.iter().map(|&b| (b, Vec::new())).collect();
+        for t in tables {
+            for (path, vals) in t.adr_map() {
+                if vals.len() != 1 {
+                    for &bus in &fb_buses {
+                        if vals.iter().any(|v| (v >> 16) == bus as u64) {
+                            let entry = multi.iter_mut().find(|(b, _)| *b == bus).unwrap();
+                            if !entry.1.contains(&path) {
+                                entry.1.push(path.clone());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let devno = vals[0] >> 16;
+                if let Some(&bus) = fb_buses.iter().find(|&&b| b as u64 == devno) {
+                    let entry = cand.iter_mut().find(|(b, _)| *b == bus).unwrap();
+                    if !entry.1.contains(&path) {
+                        entry.1.push(path.clone());
+                    }
+                }
+            }
+        }
+        let marks = if cand.iter().any(|(_, v)| !v.is_empty()) {
+            gpu_marker_paths(tables)
+        } else {
+            Vec::new()
+        };
+        let mut warnings: Vec<String> = Vec::new();
+        for &(bus, ref paths) in cand.iter() {
+            if !paths.is_empty() {
+                let marked: Vec<Vec<String>> = paths
+                    .iter()
+                    .filter(|p| has_gpu_marker(p, &marks))
+                    .cloned()
+                    .collect();
+                if marked.len() == 1 {
+                    let p = marked[0].clone();
+                    if !strong_paths.contains(&p) {
+                        if strong_paths.len() < MAX_ANCHORS {
+                            strong_paths.push(p);
+                        } else if warning.is_none() {
+                            warning = Some(format!(
+                                "GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - extra strong anchor paths omitted; classification continues (may be incomplete)"
+                            ));
+                        }
+                    }
+                } else if marked.len() > 1 {
+                    warnings.push(format!(
+                        "GPU device-number anchor match for bus {bus} is ambiguous: candidates [{}] - refusing fallback anchoring (fail-closed)",
+                        fmt_anchor_paths(&marked)
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "GPU device-number anchor match for bus {bus} found candidate scope(s) [{}] but none carries a GPU marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)",
+                        fmt_anchor_paths(paths)
+                    ));
+                }
+            } else if let Some((_, mp)) = multi.iter().find(|(b, _)| *b == bus) {
+                if !mp.is_empty() {
+                    warnings.push(format!(
+                        "GPU device-number anchor match for bus {bus}: skipped scope(s) with multiple _ADR values [{}] - refusing fallback anchoring (fail-closed)",
+                        fmt_anchor_paths(mp)
                     ));
                 }
             }
+        }
+        if !warnings.is_empty() {
+            let mut extra = String::new();
+            for (i, w) in warnings.iter().enumerate() {
+                if i > 0 {
+                    extra.push_str("; ");
+                }
+                extra.push_str(w);
+            }
+            warning = Some(match warning {
+                Some(w) if !w.is_empty() => format!("{w}; {extra}"),
+                _ => extra,
+            });
         }
     }
     if !strong_paths.is_empty() {
@@ -2543,7 +2730,7 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
         strong_paths: Vec::new(),
         weak_names,
         strong: false,
-        warning: None,
+        warning,
     }
 }
 

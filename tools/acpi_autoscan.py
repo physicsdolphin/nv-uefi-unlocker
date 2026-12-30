@@ -954,31 +954,143 @@ def load_set(paths):
 # Classification
 # ---------------------------------------------------------------------------
 
+def _fmt_anchor_paths(paths, limit=8):
+    """Deterministic, bounded path list for anchor warnings (Rust twin)."""
+    ps = sorted(".".join(p) for p in paths)
+    out = ", ".join(ps[:limit])
+    if len(ps) > limit:
+        out += f", +{len(ps) - limit} more"
+    return out
+
+
+def _gpu_marker_paths(tables):
+    """Fully-qualified paths carrying a GPU/display marker: a Device/Scope
+    named PEGP (NVIDIA/AMD PCIe graphics endpoint convention), or a
+    Method named _DOD/NVJT in the subtree. Used ONLY to disambiguate
+    root-port device-number matches, never as a standalone anchor."""
+    marks = set()
+    for t in tables:
+        for o in t.linear + t.tail:
+            if o.kind in ("Scope", "Device"):
+                segs = chain_segs(t.chain_for(o.start))
+                if len(segs) > 1 and segs[-1] == "PEGP":
+                    marks.add(segs)
+        for i, o in enumerate(t.raw_objs):
+            if t.raw_bad[i] or o.kind not in ("Scope", "Device"):
+                continue
+            segs = chain_segs(t.chain_for(o.start))
+            if len(segs) > 1 and segs[-1] == "PEGP":
+                marks.add(segs)
+        for m in t.methods:
+            if m.name in ("_DOD", "NVJT"):
+                segs = chain_segs(t.chain_for(m.op_off))
+                if segs:
+                    marks.add(segs)
+    return marks
+
+
+def _has_gpu_marker(path, marks):
+    plen = len(path)
+    for m in marks:
+        if len(m) >= plen and m[:plen] == path:
+            return True
+    return False
+
+
 def gpu_anchor_scans_detailed(tables, gpu_bdfs):
     """T1 anchor scan returning (strong_paths, weak_names, strong,
-    warning). Strong anchor: a scope whose _ADR == (dev<<16|fun) of an
-    enumerated GPU (flat-bus assumption: GPU bus == root-port device
-    number). Weak fallback (PEGx names), used ONLY when no strong anchor
-    exists anywhere - observation only unless --allow-weak is given at
+    warning). Strong anchor: a scope whose _ADR == (bus<<16) of an
+    enumerated GPU (flat-bus function-0 convention), matched per bus and
+    exclusive for that bus. When a bus has no exact function-0 match, fall
+    back to root-port _ADR device-number matching (v>>16 == bus, any
+    function, e.g. 0x00010001 on GPP0): only single-_ADR scopes whose
+    subtree carries a GPU marker (PEGP Device or _DOD/NVJT Method), and
+    only when exactly one such scope matches for the bus. Ambiguous /
+    markerless / multi-_ADR composite matches refuse fail-closed with a
+    warning instead of anchoring a guessed subtree (Rust twin parity).
+    Weak fallback (PEGx names), used ONLY when no strong anchor exists
+    anywhere - observation only unless --allow-weak is given at
     descriptor emission. Q77: strong paths capped at MAX_ANCHORS with a
     warning (classification continues, matching Rust)."""
     strong = set()
     warning = None
     want = set()
+    buses = []
     for seg, bus, dev, fun in gpu_bdfs:
         # Flat-bus convention: a GPU at bb:00.f hangs off the root port at
         # device bb (function 0) of bus 0, so the port _ADR = bb<<16.
         want.add((bus << 16) | 0)
+        if bus not in buses:
+            buses.append(bus)
+    exact_buses = set()
     for t in tables:
         for spath, vals in t.adr_map().items():
-            if vals & want and spath not in strong:
-                if len(strong) < MAX_ANCHORS:
-                    strong.add(spath)
-                elif warning is None:
-                    warning = (
-                        f"GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - "
-                        "extra strong anchor paths omitted; classification continues (may be incomplete)"
+            if vals & want:
+                for bus in buses:
+                    if (bus << 16) in vals:
+                        exact_buses.add(bus)
+                if spath not in strong:
+                    if len(strong) < MAX_ANCHORS:
+                        strong.add(spath)
+                    elif warning is None:
+                        warning = (
+                            f"GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - "
+                            "extra strong anchor paths omitted; classification continues (may be incomplete)"
+                        )
+    # Device-number fallback only for buses with no exact function-0 match.
+    fb_buses = sorted(b for b in set(buses) if b not in exact_buses)
+    if fb_buses:
+        warnings = []
+        cand = {b: set() for b in fb_buses}
+        multi = {b: set() for b in fb_buses}
+        for t in tables:
+            for spath, vals in t.adr_map().items():
+                if len(vals) != 1:
+                    for bus in fb_buses:
+                        if any((v >> 16) == bus for v in vals):
+                            multi[bus].add(spath)
+                    continue
+                v = next(iter(vals))
+                devno = v >> 16
+                for bus in fb_buses:
+                    if devno == bus:
+                        cand[bus].add(spath)
+        marks = _gpu_marker_paths(tables) if any(cand.values()) else set()
+        for bus in fb_buses:
+            paths = cand[bus]
+            if paths:
+                marked = {p for p in paths if _has_gpu_marker(p, marks)}
+                if len(marked) == 1:
+                    p = next(iter(marked))
+                    if p not in strong:
+                        if len(strong) < MAX_ANCHORS:
+                            strong.add(p)
+                        elif warning is None:
+                            warning = (
+                                f"GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - "
+                                "extra strong anchor paths omitted; classification continues (may be incomplete)"
+                            )
+                elif len(marked) > 1:
+                    warnings.append(
+                        f"GPU device-number anchor match for bus {bus} is ambiguous: "
+                        f"candidates [{_fmt_anchor_paths(marked)}] - refusing fallback "
+                        "anchoring (fail-closed)"
                     )
+                else:
+                    warnings.append(
+                        f"GPU device-number anchor match for bus {bus} found candidate "
+                        f"scope(s) [{_fmt_anchor_paths(paths)}] but none carries a GPU "
+                        "marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)"
+                    )
+            elif multi[bus]:
+                warnings.append(
+                    f"GPU device-number anchor match for bus {bus}: skipped scope(s) "
+                    f"with multiple _ADR values [{_fmt_anchor_paths(multi[bus])}] - "
+                    "refusing fallback anchoring (fail-closed)"
+                )
+        if warnings:
+            extra = "; ".join(warnings)
+            warning = f"{warning}; {extra}" if warning else extra
     if strong:
         return strong, (), True, warning
     weak = set()
@@ -986,7 +1098,7 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
         for o in t.linear + t.tail:
             if o.kind in ("Scope", "Device") and re.fullmatch(r"PEG[0-9]", o.name.lstrip("\\^").split(".")[-1]):
                 weak.add(o.name.lstrip("\\^").split(".")[-1])
-    return (), weak, False, None
+    return (), weak, False, warning
 
 
 def gpu_anchor_scans(tables, gpu_bdfs):
