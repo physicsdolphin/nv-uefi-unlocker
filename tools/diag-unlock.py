@@ -4528,6 +4528,164 @@ def print_ampada_pipeline_check(bar, devpath=None):
     _print_pipeline_rebar(devpath)
 
 
+# GA10x VFI conjunction constants (read-only), ported from ssdiag/main.rs.
+# Offsets are measurements cross-confirmed on GA102 cards by the 90hx-vfi scan
+# artifacts (MIT); names reuse the ssdiag vocabulary. They are NOT the GA100
+# table: on GA10x SECURED_BURN_FEAT_EN lives at 0x820314 (GA100: 0x821108) and
+# IST_DEBUG_FA 0x820158 does not exist. PRIVKEY_ACC_DIS is a 3-bit field; the
+# other aliases are 1-bit enables.
+GA10X_ALIAS_ROWS = [
+    ("DEBUG_FEAT_SW_OVR_EN", 0x0082_0148, 0x1),
+    ("PRIV_SEC_EN", 0x0082_0434, 0x1),
+    ("SECURE_PRI_SRC_ISO_EN", 0x0082_0410, 0x1),
+    ("PRIVKEY_ACC_DIS", 0x0082_0324, 0x7),
+    ("SFK_ACC_DIS", 0x0082_05A8, 0x1),
+    ("SECURE_PMU_DEBUG_DIS", 0x0082_0640, 0x1),
+    ("SECURE_SECENG_DEBUG_DIS", 0x0082_063C, 0x1),
+    ("SECURE_NVDEC_DEBUG_DIS", 0x0082_0644, 0x1),
+    ("SECURE_MINION_DEBUG_DIS", 0x0082_06FC, 0x1),
+    ("SECURE_GSP_DEBUG_DIS", 0x0082_074C, 0x1),
+    ("HDCP_RAM_ACCESS_DIS", 0x0082_07F4, 0x1),
+    ("DEBUG_SW_OVR_EN", 0x0082_0E20, 0x1),
+    ("XV2CLK_RETIME_DIS", 0x0082_1064, 0x1),
+    ("SECURE_FUSE_RESENSE_DIS", 0x0082_1058, 0x1),
+    ("SECURE_XUSB_DEBUG_DIS", 0x0082_0B98, 0x1),
+]
+GA10X_SBFE = 0x0082_0314
+GA10X_WDATA_WR_SECURE = 0x0082_048C
+
+
+def _goldilocks_verdict(vals):
+    """GA100VFI's Goldilocks success criterion as a read-only conjunction over
+    the words report() already probes (ported from ssdiag/main.rs)."""
+    lookup = {}
+    for name, val in vals:
+        if name not in lookup:
+            lookup[name] = val
+
+    def get(name):
+        return lookup.get(name)
+
+    def fmt_opt(v):
+        return f"{v:#010x}" if v is not None else "not captured"
+
+    nonzero = []
+    missing = []
+    for name, _ in GA100_SEC_ALIAS_ROWS[:17]:
+        v = get(name)
+        if v is None:
+            missing.append(name)
+        elif v != 0:
+            nonzero.append(f"{name}={v:#010x}")
+    aliases_ok = not nonzero and not missing
+    if missing:
+        aliases_detail = f"not captured: {','.join(missing)}"
+    elif nonzero:
+        aliases_detail = f"nonzero: {' '.join(nonzero)}"
+    else:
+        aliases_detail = "all 17 read 0"
+
+    plms = ("FUSEWDATA_PLM", "FUSECTRL_PLM", "FUSEOPT_PLM")
+    plm_ok = all(get(n) is not None and decode_plm(get(n)) == "OPEN" for n in plms)
+    plm_detail = " ".join(f"{n}={fmt_opt(get(n))}" for n in plms)
+
+    checks = [
+        ("17 row0/1-derived aliases all zero", aliases_ok, aliases_detail),
+        ("FUSECTRL = IDLE (0xe0040000)", get("FUSECTRL") == 0xE004_0000, fmt_opt(get("FUSECTRL"))),
+        ("CRC_STATUS = 0x55", get("CRC_STATUS") == 0x55, fmt_opt(get("CRC_STATUS"))),
+        ("DSOV = 0", get("DISABLE_SW_OVR_STAT") == 0, fmt_opt(get("DISABLE_SW_OVR_STAT"))),
+        ("SBFE = 0", get("SECURED_BURN_FEAT_EN") == 0, fmt_opt(get("SECURED_BURN_FEAT_EN"))),
+        ("EFP = 1", get("ENABLE_FUSE_PROG_STAT") == 1, fmt_opt(get("ENABLE_FUSE_PROG_STAT"))),
+        ("EN_SW_OVERRIDE = 1", get("EN_SW_OVERRIDE") == 1, fmt_opt(get("EN_SW_OVERRIDE"))),
+        ("three fuse PLMs OPEN", plm_ok, plm_detail),
+        (
+            "SECURE_FUSE_WDATA_WR_SECURE = 0",
+            get("SECURE_FUSE_WDATA_WR_SEC") == 0,
+            fmt_opt(get("SECURE_FUSE_WDATA_WR_SEC")),
+        ),
+    ]
+    met = sum(1 for _, ok, _ in checks if ok)
+    print(f"  GOLDILOCKS read-only conjunction (GA100VFI signature): {met}/{len(checks)} checks")
+    for label, ok, detail in checks:
+        print(f"    [{green('ok') if ok else red('--')}] {label} ({detail})")
+    print("    note: this is the VFI glitch-state signature, not a write recipe; readback remains the only success criterion")
+    return met
+
+
+def _ga10x_window_checks(dsov, crc, ctrl, plm):
+    """Window half of the GA10x conjunction: four hard gates a glitch must reach."""
+    return [
+        (
+            "DSOV bit0 == 0",
+            _reg_readable(dsov) and (dsov & 1) == 0,
+            f"{dsov:#010x} bit0={dsov & 1}",
+        ),
+        (
+            "CRC_STATUS bits[7:4] == 5",
+            _reg_readable(crc) and ((crc >> 4) & 0xF) == 5,
+            f"{crc:#010x} H0={(crc >> 4) & 0xF:#x}",
+        ),
+        (
+            "PLM_FUSECTRL == 0xffffffff",
+            plm == 0xFFFF_FFFF,
+            f"{plm:#010x}",
+        ),
+        (
+            "FUSECTRL idle (state=4, cmd=0)",
+            _reg_readable(ctrl) and ((ctrl >> 16) & 31) == 4 and (ctrl & 3) == 0,
+            f"{ctrl:#010x} state={(ctrl >> 16) & 31} cmd={ctrl & 3}",
+        ),
+    ]
+
+
+def _ga10x_burn_checks(aliases, wdata, sbfe):
+    """Burn-readiness half: every alias bit-masked to zero, WDATA_WR_SECURE and SBFE bit0 zero."""
+    out = []
+    for name, v, mask in aliases:
+        ok = _reg_readable(v) and (v & mask) == 0
+        out.append(("row0/1 security alias clear", ok, f"{name}={v:#010x} mask={mask:#x}"))
+    out.append((
+        "WDATA_WR_SECURE bit0 == 0",
+        _reg_readable(wdata) and (wdata & 1) == 0,
+        f"{wdata:#010x} bit0={wdata & 1}",
+    ))
+    out.append((
+        "SBFE bit0 == 0",
+        _reg_readable(sbfe) and (sbfe & 1) == 0,
+        f"{sbfe:#010x} bit0={sbfe & 1}",
+    ))
+    return out
+
+
+def _goldilocks_verdict_ga10x(bar):
+    """GA10x Goldilocks read-only verdict (ported from ssdiag/main.rs)."""
+    dsov = bar.rd(0x0082_0084)
+    crc = bar.rd(0x0082_0070)
+    ctrl = bar.rd(0x0082_0000)
+    plm = bar.rd(0x0082_00F8)
+    wdata = bar.rd(GA10X_WDATA_WR_SECURE)
+    sbfe = bar.rd(GA10X_SBFE)
+    alias_vals = [(name, bar.rd(off), mask) for name, off, mask in GA10X_ALIAS_ROWS]
+    window = _ga10x_window_checks(dsov, crc, ctrl, plm)
+    burn = _ga10x_burn_checks(alias_vals, wdata, sbfe)
+    wmet = sum(1 for _, ok, _ in window if ok)
+    bmet = sum(1 for _, ok, _ in burn if ok)
+    print(
+        f"  GOLDILOCKS GA10x profile (window {wmet}/{len(window)}): "
+        "read-only, GA102 bench-derived, unvalidated on this die"
+    )
+    for label, ok, detail in window:
+        print(f"    [{green('ok') if ok else red('--')}] {label} ({detail})")
+    print(f"    burn readiness: {bmet}/{len(burn)} (only meaningful once the window is met)")
+    for label, ok, detail in burn:
+        print(f"    [{green('ok') if ok else red('--')}] {label} ({detail})")
+    print(
+        "    note: offsets from a GA102 stock bench line (read-only, single line); "
+        "this is the VFI glitch-state signature, not a write recipe - readback remains the only success criterion"
+    )
+    return wmet
+
+
 def report(bar, tag="", devpath=None):
     boot0 = bar.rd(0x0)
     fam, regs = family_of(boot0)
