@@ -108,6 +108,15 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   and prints the standalone die-aware TPC matrix block in the Blackwell
   default report (PTOP 7x6 GB203 -> 42 TPC / 84 SM; 5070 Ti status vector
   `ff/c1/c0..c0` + `STATUS_OPT_GPC=0x0f81` gives 35/42 TPC = 70/84 SM).
+  0.9.14 adds the #418 SDEV+VBS WMI fallback (only when the registry value is
+  absent and the SDEV table is present: query
+  `Win32_DeviceGuard.VirtualizationBasedSecurityStatus` via an absolute
+  PowerShell path with a 4 s timeout, cached once per process; 0/1 clears the
+  gate, 2/unexpected/failed stays fail-closed, and the normal path never
+  queries WMI), cleans up failed temporary pmxdrv deploys and reuses the
+  already-opened exclusive handle (#388), adds human-readable `StartService`
+  error hints, and documents the BAR0 teardown workaround for headless /
+  hybrid / OCuLink / eGPU OVR-race attempts (#429).
   0.9.13 fixes the TU11x (GTX 16 / CMP 30HX) unlock verdict: the standard
   route writes volatile fuse-shadow rows (and touches neither FEAT_PLM nor
   FEAT_OVR_SM_SPD), so SS0/SS1 stay at factory values and never mirror
