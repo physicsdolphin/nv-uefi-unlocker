@@ -26,6 +26,11 @@ use uefi::Identify;
 
 use crate::pci::{FoundGpu, PciIo};
 use crate::acpi_crs_core::{self, CrsHost};
+use reswin::bridge::{
+    bridge_chain_indices, chain_root_reachable as reswin_chain_root_reachable,
+    chain_topology_valid as reswin_chain_topology_valid, match_root_bridge_bus,
+    root_bridge_match_allowed, BridgeNode, RootBridgeBusMatch,
+};
 use reswin::crs::{prefetch64_windows, Confidence};
 use reswin::map::{merge_windows, Window};
 use reswin::plan::{plan_rung, Limit, PlanInput, RungPlan};
@@ -46,37 +51,27 @@ pub(crate) struct Bridge {
     pub(crate) mem: Option<Window>,
 }
 
-/// Walk standard PCI capability list and return true when the PCI Express
-/// Capability (ID 0x10) reports Device/Port Type == 0x4 (Root Port of PCIe
-/// Root Complex). Used to recognize multi-root server root ports whose
-/// primary bus is non-zero (e.g., Xeon Scalable / EPYC).
+/// Walk standard PCI capability list (cycle-guarded, range-checked via
+/// `pci_cap_core`) and return true when the PCI Express Capability (ID 0x10)
+/// reports Device/Port Type == 0x4 (Root Port of PCIe Root Complex). Used to
+/// recognize multi-root server root ports whose primary bus is non-zero
+/// (e.g., Xeon Scalable / EPYC).
 fn pcie_is_root_port(pci: &PciIo) -> bool {
-    let status = pci.config_read_u16(0x06);
-    if status & 0x0010 == 0 {
-        return false;
-    }
-    let mut ptr = pci.config_read_u8(0x34) & 0xFC;
-    for _ in 0..48 {
-        if ptr < 0x40 {
-            break;
-        }
-        let cap_id = pci.config_read_u8(u32::from(ptr));
-        let next = pci.config_read_u8(u32::from(ptr) + 1) & 0xFC;
-        if cap_id == 0x10 {
-            let pcie_caps = pci.config_read_u16(u32::from(ptr) + 2);
-            return ((pcie_caps >> 4) & 0x0F) == 4;
-        }
-        if next == ptr {
-            break;
-        }
-        ptr = next;
-    }
-    false
+    crate::pci_cap_core::pcie_is_root_port(|off| pci.config_try_read_u32(u32::from(off)))
 }
 
 impl Bridge {
-    fn covers(&self, bus: u8) -> bool {
-        bus >= self.secondary && bus <= self.subordinate
+    fn as_node(&self) -> BridgeNode {
+        BridgeNode {
+            seg: self.seg,
+            bus: self.bus,
+            dev: self.dev,
+            fun: self.fun,
+            primary: self.primary,
+            secondary: self.secondary,
+            subordinate: self.subordinate,
+            is_root_port: self.is_root_port,
+        }
     }
 
     /// Same device (segment/bus/dev/fun) - used to keep the placement's
@@ -296,21 +291,11 @@ pub(crate) fn scan(target: &FoundGpu, target_bar1: Option<Window>) -> Scan {
 }
 
 pub(crate) fn chain_for(bridges: &[Bridge], seg: usize, bus: u8) -> Vec<Bridge> {
-    let mut chain = Vec::new();
-    let mut cur = bus;
-    for _ in 0..16 {
-        let next = bridges
-            .iter()
-            .filter(|b| b.seg == seg && b.covers(cur))
-            .max_by_key(|b| b.secondary);
-        let Some(b) = next else { break };
-        chain.push(*b);
-        if b.primary == 0 || b.is_root_port || b.primary == cur {
-            break;
-        }
-        cur = b.primary;
-    }
-    chain
+    let nodes: Vec<BridgeNode> = bridges.iter().map(Bridge::as_node).collect();
+    bridge_chain_indices(&nodes, seg, bus)
+        .into_iter()
+        .map(|i| bridges[i])
+        .collect()
 }
 
 /// Validate that `chain` (immediate parent first) is a real nested
@@ -319,26 +304,16 @@ pub(crate) fn chain_for(bridges: &[Bridge], seg: usize, bus: u8) -> Vec<Bridge> 
 /// bus/primary, the chain stays in one PCI segment, and each parent is
 /// strictly upstream of its child.
 pub(crate) fn chain_topology_valid(chain: &[Bridge], seg: usize, bus: u8) -> bool {
-    if chain.is_empty() || chain[0].seg != seg || !chain[0].covers(bus) {
-        return false;
-    }
-    for (i, b) in chain.iter().enumerate() {
-        if b.seg != seg || b.bus != b.primary as usize || b.bus > 255 {
-            return false;
-        }
-        if let Some(parent) = chain.get(i + 1) {
-            if parent.seg != b.seg {
-                return false;
-            }
-            if !parent.covers(b.bus as u8) || !parent.covers(b.primary) {
-                return false;
-            }
-            if parent.secondary >= b.secondary {
-                return false;
-            }
-        }
-    }
-    true
+    let nodes: Vec<BridgeNode> = chain.iter().map(Bridge::as_node).collect();
+    reswin_chain_topology_valid(&nodes, seg, bus)
+}
+
+/// Validate that `chain` is topologically valid AND anchored at a real root
+/// port (`primary == 0` on single-root hosts or PCIe Root Port `is_root_port`
+/// on multi-root server platforms).
+pub(crate) fn chain_root_reachable(chain: &[Bridge], seg: usize, bus: u8) -> bool {
+    let nodes: Vec<BridgeNode> = chain.iter().map(Bridge::as_node).collect();
+    reswin_chain_root_reachable(&nodes, seg, bus)
 }
 
 pub(crate) fn effective_pool(chain: &[Bridge]) -> Option<Window> {
@@ -763,8 +738,75 @@ impl CrsHost for EfiCrsHost<'_> {
     }
 }
 
-/// Snapshot a 256-byte PCI config space through PciRootBridgeIo's
-/// config access (preferred; covers arbitrary present BDFs).
+fn rb_bus_match(
+    rb: &uefi::proto::pci::root_bridge::PciRootBridgeIo,
+    target_bus: u8,
+) -> RootBridgeBusMatch {
+    use uefi::proto::pci::configuration::ResourceRangeType;
+    let Ok(descs) = rb.configuration() else {
+        return RootBridgeBusMatch::NoBusDescriptors;
+    };
+    let bus_ranges: Vec<(u64, u64, u64)> = descs
+        .into_iter()
+        .filter(|d| d.resource_range_type == ResourceRangeType::Bus)
+        .map(|d| (d.address_min, d.address_max, d.address_length))
+        .collect();
+    match_root_bridge_bus(&bus_ranges, target_bus)
+}
+
+fn count_segment_root_bridges(handles: &[uefi::Handle], seg: usize) -> usize {
+    use uefi::proto::pci::root_bridge::PciRootBridgeIo;
+    let mut count = 0usize;
+    for handle in handles {
+        let proto = unsafe {
+            boot::open_protocol::<PciRootBridgeIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        if let Ok(rb) = proto {
+            if rb.segment_nr() as usize == seg {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Find the base bus (`_BBN`) of the `PciRootBridgeIo` handle covering
+/// `target_bus` on segment `seg`, if declared via `ResourceRangeType::Bus`.
+fn covering_root_bridge_base_bus(seg: usize, target_bus: u8) -> Option<u8> {
+    use uefi::proto::pci::root_bridge::PciRootBridgeIo;
+    let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&PciRootBridgeIo::GUID)).ok()?;
+    for handle in handles.iter() {
+        let proto = unsafe {
+            boot::open_protocol::<PciRootBridgeIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        let Ok(rb) = proto else { continue };
+        if rb.segment_nr() as usize != seg {
+            continue;
+        }
+        if let RootBridgeBusMatch::Covered { base_bus } = rb_bus_match(&rb, target_bus) {
+            return Some(base_bus);
+        }
+    }
+    None
+}
+
+/// Snapshot a 256-byte PCI config space through the `PciRootBridgeIo`
+/// covering `bus` on segment `seg` (bus-scoped on multi-root platforms so
+/// requests never go through a sibling root complex).
 fn read_pci_config_rb(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 256]> {
     use uefi::proto::pci::root_bridge::PciRootBridgeIo;
     use uefi::proto::pci::PciIoAddress;
@@ -773,6 +815,7 @@ fn read_pci_config_rb(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 256]
         Ok(h) => h,
         Err(_) => return None,
     };
+    let multi_root = count_segment_root_bridges(&handles, seg) > 1;
     for handle in handles.iter() {
         let proto = unsafe {
             boot::open_protocol::<PciRootBridgeIo>(
@@ -786,6 +829,9 @@ fn read_pci_config_rb(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 256]
         };
         let Ok(mut rb) = proto else { continue };
         if rb.segment_nr() as usize != seg {
+            continue;
+        }
+        if !root_bridge_match_allowed(rb_bus_match(&rb, bus), multi_root) {
             continue;
         }
         let mut cfg = [0u8; 256];
@@ -807,7 +853,7 @@ fn read_pci_config_rb(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 256]
                 }
             }
         }
-        if ok {
+        if ok && u32::from_le_bytes([cfg[0], cfg[1], cfg[2], cfg[3]]) != u32::MAX {
             return Some(cfg);
         }
     }
@@ -843,7 +889,9 @@ fn read_pci_config_pciio(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8; 2
             cfg[off as usize..off as usize + 4].copy_from_slice(&v.to_le_bytes());
             off += 4;
         }
-        return Some(cfg);
+        if u32::from_le_bytes([cfg[0], cfg[1], cfg[2], cfg[3]]) != u32::MAX {
+            return Some(cfg);
+        }
     }
     None
 }
@@ -853,27 +901,50 @@ fn read_pci_config_snapshot(seg: usize, bus: u8, dev: u8, fun: u8) -> Option<[u8
         .or_else(|| read_pci_config_pciio(seg, bus, dev, fun))
 }
 
-/// Snapshot the root bridge's own 256-byte PCI config space (00:00.0).
-/// `_CRS` support methods read PXSZ/PM* fields from this config; the
-/// snapshot is read-only. PciRootBridgeIo is preferred; a direct PciIo
-/// handle for segment:00:00.0 is the fallback.
-fn read_root_bridge_config(seg: usize) -> Option<[u8; 256]> {
-    let (cfg, via) = if let Some(cfg) = read_pci_config_rb(seg, 0, 0, 0) {
-        (cfg, "PciRootBridgeIo")
-    } else if let Some(cfg) = read_pci_config_pciio(seg, 0, 0, 0) {
-        (cfg, "PciIo")
-    } else {
-        return None;
+/// Snapshot the covering root bridge's 256-byte PCI config space.
+///
+/// On single-root hosts (`root_bus == 0`), preloads `00:00.0` (so `_CRS`
+/// AML methods reading `PXSZ/PM*` on `PCI0` hit the snapshot). On multi-root
+/// servers, resolves the covering root bridge's base bus (`_BBN` from
+/// `PciRootBridgeIo` Bus descriptors, falling back to `root_bdf_hint.0`) and
+/// reads `(root_bus, 0, 0)` (falling back to `root_bdf_hint` if `:00.0` is
+/// unpopulated), caching the snapshot at its exact BDF rather than mislabeling
+/// a sibling root complex as `00:00.0`.
+fn read_root_bridge_config(
+    seg: usize,
+    target_bus: u8,
+    root_bdf_hint: (u8, u8, u8),
+) -> Option<((u8, u8, u8), [u8; 256])> {
+    let root_bus = covering_root_bridge_base_bus(seg, target_bus).unwrap_or(root_bdf_hint.0);
+    let primary_bdf = (root_bus, 0, 0);
+    let probe = |(b, d, f): (u8, u8, u8)| -> Option<((u8, u8, u8), [u8; 256], &'static str)> {
+        if let Some(cfg) = read_pci_config_rb(seg, b, d, f) {
+            Some(((b, d, f), cfg, "PciRootBridgeIo"))
+        } else if let Some(cfg) = read_pci_config_pciio(seg, b, d, f) {
+            Some(((b, d, f), cfg, "PciIo"))
+        } else {
+            None
+        }
     };
+    let (bdf, cfg, via) = probe(primary_bdf).or_else(|| {
+        if root_bus != 0 && root_bdf_hint != primary_bdf {
+            probe(root_bdf_hint)
+        } else {
+            None
+        }
+    })?;
     let d60 = u32::from_le_bytes([cfg[0x60], cfg[0x61], cfg[0x62], cfg[0x63]]);
     if !crate::ultrafast() {
         info!(
-            "PLATFORM-ACPI: root bridge 00:00.0 config preloaded via {via} (0x60={:#010x}, PXSZ={})",
+            "PLATFORM-ACPI: root bridge {:02x}:{:02x}.{} config preloaded via {via} (0x60={:#010x}, PXSZ={})",
+            bdf.0,
+            bdf.1,
+            bdf.2,
             d60,
             (d60 >> 1) & 0x3
         );
     }
-    Some(cfg)
+    Some((bdf, cfg))
 }
 
 fn static_crs_from_tables(
@@ -978,7 +1049,7 @@ fn force_low_for_bad_checksum(mut hint: CrsHint, tables_checksum_ok: bool) -> Cr
     hint
 }
 
-fn crs_hint_detail(seg: usize, bus: u8) -> CrsHint {
+fn crs_hint_detail(seg: usize, bus: u8, root_bdf_hint: (u8, u8, u8)) -> CrsHint {
     let (tables, tables_checksum_ok) = match collect_acpi_tables() {
         Ok(t) => t,
         Err(e) => {
@@ -993,11 +1064,11 @@ fn crs_hint_detail(seg: usize, bus: u8) -> CrsHint {
         }
     };
     let memmap = snapshot_memmap();
-    let cfg = read_root_bridge_config(seg);
+    let cfg = read_root_bridge_config(seg, bus, root_bdf_hint);
     let have_cfg = cfg.is_some();
     let mut pci_cfgs: BTreeMap<(u8, u8, u8), Option<[u8; 256]>> = BTreeMap::new();
-    if let Some(c) = cfg {
-        pci_cfgs.insert((0, 0, 0), Some(c));
+    if let Some((bdf, c)) = cfg {
+        pci_cfgs.insert(bdf, Some(c));
     }
     let mut host = EfiCrsHost {
         seg,
@@ -1202,14 +1273,26 @@ fn classify_hint(plan: &RungPlan) {
 }
 
 /// Host aperture from the PCI Root Bridge IO protocol's resource
-/// descriptors. A child bridge's programmed window is an *allocation*;
-/// these descriptors are the ranges the host bridge decodes - the pool
-/// the OS arbiter can grow into. Only prefetchable memory descriptors
-/// (ACPI memory type-specific bits [2:1] == 3, i.e. `type_specific_flags
-/// & 0x6 == 0x6`) are returned: Stage B's PF-window ceiling must never be
-/// built from non-prefetchable MMIO descriptors. All descriptors are still
-/// logged (non-prefetchable ones marked as excluded).
-pub(crate) fn root_bridge_pools(seg: usize) -> Vec<Window> {
+/// descriptors, scoped to the root bridge covering `target_bus`.
+///
+/// A child bridge's programmed window is an *allocation*; these descriptors
+/// are the ranges the host bridge decodes - the pool the OS arbiter can grow
+/// into. Only prefetchable memory descriptors (ACPI memory type-specific
+/// bits [2:1] == 3, i.e. `type_specific_flags & 0x6 == 0x6`) are returned:
+/// Stage B's PF-window ceiling must never be built from non-prefetchable
+/// MMIO descriptors.
+///
+/// Multi-root safety: when more than one `PciRootBridgeIo` exists in segment
+/// `seg` or the target chain originates on a non-zero primary bus
+/// (`multi_root_hint`), only handles whose `ResourceRangeType::Bus`
+/// descriptors cover `target_bus` contribute to `host_pools`; sibling root
+/// complexes are skipped and handles lacking Bus descriptors are refused
+/// fail-closed so Stage B never borrows a pool from another root complex.
+pub(crate) fn root_bridge_pools(
+    seg: usize,
+    target_bus: u8,
+    multi_root_hint: bool,
+) -> Vec<Window> {
     use uefi::proto::pci::configuration::ResourceRangeType;
     use uefi::proto::pci::root_bridge::PciRootBridgeIo;
 
@@ -1221,6 +1304,8 @@ pub(crate) fn root_bridge_pools(seg: usize) -> Vec<Window> {
             return Vec::new();
         }
     };
+    let seg_rb_count = count_segment_root_bridges(&handles, seg);
+    let multi_root = seg_rb_count > 1 || multi_root_hint;
     for handle in handles.iter() {
         let proto = unsafe {
             boot::open_protocol::<PciRootBridgeIo>(
@@ -1237,6 +1322,28 @@ pub(crate) fn root_bridge_pools(seg: usize) -> Vec<Window> {
             continue;
         }
         let Ok(descs) = rb.configuration() else { continue };
+        let bus_ranges: Vec<(u64, u64, u64)> = descs
+            .iter()
+            .filter(|d| d.resource_range_type == ResourceRangeType::Bus)
+            .map(|d| (d.address_min, d.address_max, d.address_length))
+            .collect();
+        let bus_match = match_root_bridge_bus(&bus_ranges, target_bus);
+        if !root_bridge_match_allowed(bus_match, multi_root) {
+            if !crate::ultrafast() {
+                match bus_match {
+                    RootBridgeBusMatch::NotCovered => info!(
+                        "PLATFORM-ROOTBRIDGE: segment {seg} handle skipped for bus {target_bus:#04x} \
+                         (sibling root complex bus range)"
+                    ),
+                    RootBridgeBusMatch::NoBusDescriptors => info!(
+                        "PLATFORM-ROOTBRIDGE: segment {seg} handle excluded for bus {target_bus:#04x} \
+                         (multi-root layout with no Bus descriptor - fail-closed)"
+                    ),
+                    RootBridgeBusMatch::Covered { .. } => unreachable!(),
+                }
+            }
+            continue;
+        }
         for d in descs {
             if d.resource_range_type != ResourceRangeType::Memory || d.address_length == 0 {
                 continue;
@@ -1248,8 +1355,8 @@ pub(crate) fn root_bridge_pools(seg: usize) -> Vec<Window> {
             let is_pref = d.type_specific_flags & 0x6 == 0x6;
             if !crate::ultrafast() {
                 info!(
-                    "PLATFORM-ROOTBRIDGE: segment {seg} memory {:#x}-{:#x} ({:#x} MiB) type_flags \
-                     {:#04x}{}",
+                    "PLATFORM-ROOTBRIDGE: segment {seg} bus {target_bus:#04x} memory {:#x}-{:#x} \
+                     ({:#x} MiB) type_flags {:#04x}{}",
                     d.address_min,
                     end,
                     d.address_length >> 20,
@@ -1354,8 +1461,13 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         .filter(|b| behind_pool.is_some_and(|p| b.win.overlaps(&p)))
         .copied()
         .collect();
-    let host_pools = root_bridge_pools(gpu.seg);
-    let hint = crs_hint_detail(gpu.seg, gpu.bus as u8);
+    let multi_root_chain = chain.last().is_some_and(|b| b.primary != 0);
+    let root_bdf_hint = chain
+        .last()
+        .map(|b| (b.primary, b.dev as u8, b.fun as u8))
+        .unwrap_or((0, 0, 0));
+    let host_pools = root_bridge_pools(gpu.seg, gpu.bus as u8, multi_root_chain);
+    let hint = crs_hint_detail(gpu.seg, gpu.bus as u8, root_bdf_hint);
     // PlacementScan carries validated evaluated `_CRS` results only: the
     // static fallback and unvalidated evaluated windows never reach Stage B.
     // An evaluated pool is exposed with its confidence (prefetchable High,
@@ -1410,7 +1522,12 @@ pub fn preflight(
     let scan = scan(gpu, target_bar1);
     let chain = chain_for(&scan.bridges, seg, bus as u8);
     let assigned = effective_pool(&chain);
-    let hint = crs_hint_detail(seg, bus as u8);
+    let multi_root_chain = chain.last().is_some_and(|b| b.primary != 0);
+    let root_bdf_hint = chain
+        .last()
+        .map(|b| (b.primary, b.dev as u8, b.fun as u8))
+        .unwrap_or((0, 0, 0));
+    let hint = crs_hint_detail(seg, bus as u8, root_bdf_hint);
     let (crs_conf, crs_pool, crs_evaluated, crs_note) =
         (hint.conf, hint.pool, hint.evaluated, hint.note);
 
@@ -1433,7 +1550,7 @@ pub fn preflight(
     } else {
         Confidence::Low
     };
-    let efi_pools = root_bridge_pools(seg);
+    let efi_pools = root_bridge_pools(seg, bus as u8, multi_root_chain);
     let mut host_pools = efi_pools.clone();
     if crs_evaluated && crs_conf >= Confidence::Medium {
         if let Some(p) = crs_pool {

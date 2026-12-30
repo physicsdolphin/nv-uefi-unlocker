@@ -475,37 +475,11 @@ fn fuse_sense_ctrl(io: &mut impl CmpIo) -> Result<(), Error> {
 }
 
 fn pcie_cap_offset(io: &mut impl CmpIo, target: PciTarget) -> Option<u8> {
-    let cap_ptr = io.config_read(target, 0x34);
-    if cap_ptr == u32::MAX {
-        return None;
-    }
-    let mut offset = (cap_ptr & 0xff) as u8;
-    let mut seen = 0u64;
-    for _ in 0..48 {
-        if offset == 0 {
-            break;
-        }
-        if !(0x40..=0xfc).contains(&offset) || offset & 3 != 0 {
-            return None;
-        }
-        let bit = 1u64 << (offset / 4);
-        if seen & bit != 0 {
-            return None;
-        }
-        seen |= bit;
-        let header = io.config_read(target, offset);
-        if header == u32::MAX {
-            return None;
-        }
-        if header & 0xff == 0x10 {
-            if offset > 0xcc || ((header >> 16) & 0xf) < 2 {
-                return None;
-            }
-            return Some(offset);
-        }
-        offset = ((header >> 8) & 0xff) as u8;
-    }
-    None
+    crate::pci_cap_core::pcie_cap_v2_info_unchecked_status(|off| {
+        let v = io.config_read(target, off);
+        (v != u32::MAX).then_some(v)
+    })
+    .map(|info| info.offset)
 }
 
 fn seed_tls_gen3(

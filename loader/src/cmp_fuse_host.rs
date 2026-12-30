@@ -73,31 +73,8 @@ fn cfg_word(pci: &PciIo, offset: u32) -> Option<u32> {
 /// guarded). Mirrors the pure module's walk; used only to validate that the
 /// bridge is a root port (type 4) or root complex event collector (type 6).
 fn pcie_cap_with_type(pci: &PciIo) -> Option<(u8, u8)> {
-    let cap_ptr = cfg_word(pci, 0x34)?;
-    let mut offset = (cap_ptr & 0xff) as u8;
-    let mut seen = 0u64;
-    for _ in 0..48 {
-        if offset == 0 {
-            break;
-        }
-        if !(0x40..=0xfc).contains(&offset) || offset & 3 != 0 {
-            return None;
-        }
-        let bit = 1u64 << (offset / 4);
-        if seen & bit != 0 {
-            return None;
-        }
-        seen |= bit;
-        let header = cfg_word(pci, u32::from(offset))?;
-        if header & 0xff == 0x10 {
-            if offset > 0xcc || ((header >> 16) & 0xf) < 2 {
-                return None;
-            }
-            return Some((offset, ((header >> 20) & 0xf) as u8));
-        }
-        offset = ((header >> 8) & 0xff) as u8;
-    }
-    None
+    crate::pci_cap_core::pcie_cap_v2_info_unchecked_status(|off| cfg_word(pci, u32::from(off)))
+        .map(|info| (info.offset, info.port_type))
 }
 
 /// Upstream bridge discovery guard: only the target GPU and its own functions

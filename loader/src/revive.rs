@@ -819,39 +819,8 @@ fn sbr_gpu_impl(
         info!("GPU-SBR: no parent bridge found - SBR skipped, chain continues");
         return SbrOutcome::Skipped;
     };
-    // Disconnect firmware drivers bound to sibling PCI functions on the same
-    // multi-function GPU device `(seg, gpu_bus, gpu_dev)` (e.g., Turing USB-C
-    // xHCI fn 2 `10de:1ad6` owned by UEFI XhciDxe) BEFORE SBR clears their
-    // BARs/COMMAND and Stage B relocates them; otherwise XhciDxe's
-    // ExitBootServices() callback hangs polling a reset/unmapped BAR0 during
-    // OS bootloader handoff. Scoping strictly to `(seg, gpu_bus, gpu_dev)`
-    // avoids touching any peer devices/bridges behind a PCIe switch.
-    for handle in handles.iter() {
-        let loc_cls = unsafe {
-            boot::open_protocol::<PciIo>(
-                OpenProtocolParams { handle: *handle, agent: boot::image_handle(), controller: None },
-                OpenProtocolAttributes::GetProtocol,
-            )
-        }
-        .ok()
-        .and_then(|p| {
-            let loc = p.get_location()?;
-            let cls = p.config_read_u32(0x08) >> 8;
-            let cmd = p.config_read_u16(0x04);
-            Some((loc, cls, cmd))
-        });
-        let Some(((hseg, hbus, hdev, hfun), cls, cmd)) = loc_cls else {
-            continue;
-        };
-        if hseg != seg || hbus != gpu_bus || hdev != gpu_dev || hfun == gpu_fun {
-            continue;
-        }
-        let st = boot::disconnect_controller(*handle, None, None);
-        info!(
-            "GPU-SBR: pre-SBR sibling disconnect {:04x}:{:02x}:{:02x}.{} class={cls:#08x} pre_cmd={cmd:#06x} -> {:?}",
-            hseg, hbus, hdev, hfun, st.map(|_| ())
-        );
-    }
+    // Open parent port BEFORE touching any sibling drivers so a skip/abort
+    // on open failure leaves every sibling firmware driver untouched.
     // Safety: GetProtocol, same as enumerate().
     let Ok(port) = (unsafe {
         boot::open_protocol::<PciIo>(
@@ -875,6 +844,78 @@ fn sbr_gpu_impl(
             (diag.lnksta.unwrap_or(0) & 0xf) as u8,
             ((diag.lnksta.unwrap_or(0) >> 4) & 0x3f) as u8,
         );
+    }
+    // Commit-point gate: disconnect firmware drivers bound to sibling PCI
+    // functions on the same multi-function GPU device `(seg, gpu_bus, gpu_dev)`
+    // (e.g., Turing USB-C xHCI fn 2 `10de:1ad6` owned by UEFI XhciDxe) right
+    // before `sbr_cycle(&port)` clears their BARs/COMMAND and Stage B
+    // relocates them; otherwise XhciDxe's ExitBootServices() callback hangs
+    // polling a reset/unmapped BAR0 during OS bootloader handoff.
+    //
+    // Fail closed: require both a non-failing DisconnectController status
+    // (SUCCESS or NOT_FOUND) AND positive detachment proof via a transient
+    // Exclusive PciIo open probe. If any sibling driver remains bound, abort
+    // SBR before resetting the bus.
+    let target_loc = (seg, gpu_bus, gpu_dev, gpu_fun);
+    for handle in handles.iter() {
+        let loc_cls = unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams { handle: *handle, agent: boot::image_handle(), controller: None },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }
+        .ok()
+        .and_then(|p| {
+            let loc = p.get_location()?;
+            let cls = p.config_read_u32(0x08) >> 8;
+            let cmd = p.config_read_u16(0x04);
+            Some((loc, cls, cmd))
+        });
+        let Some((cand_loc, cls, cmd)) = loc_cls else {
+            continue;
+        };
+        if !crate::pci_cap_core::is_sbr_sibling(target_loc, cand_loc) {
+            continue;
+        }
+        let (hseg, hbus, hdev, hfun) = cand_loc;
+        let st = boot::disconnect_controller(*handle, None, None);
+        let dc_status = match &st {
+            Ok(()) => crate::pci_cap_core::SiblingDisconnectStatus::Success,
+            Err(e) if e.status() == uefi::Status::NOT_FOUND => {
+                crate::pci_cap_core::SiblingDisconnectStatus::NotFound
+            }
+            Err(_) => crate::pci_cap_core::SiblingDisconnectStatus::Error,
+        };
+        let exclusive_probe = unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams {
+                    handle: *handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::Exclusive,
+            )
+        };
+        let exclusive_ok = exclusive_probe.is_ok();
+        let exclusive_st = exclusive_probe.as_ref().map(|_| ()).map_err(|e| e.status());
+        drop(exclusive_probe);
+        info!(
+            "GPU-SBR: pre-SBR sibling disconnect {:04x}:{:02x}:{:02x}.{} class={cls:#08x} pre_cmd={cmd:#06x} disconnect={:?} exclusive_probe={:?}",
+            hseg,
+            hbus,
+            hdev,
+            hfun,
+            st.map(|_| ()),
+            exclusive_st
+        );
+        if !crate::pci_cap_core::sbr_sibling_detached(dc_status, exclusive_ok) {
+            info!(
+                "GPU-SBR: REFUSED - sibling {:04x}:{:02x}:{:02x}.{} failed detachment verification \
+                 (pre_cmd={cmd:#06x}, exclusive_ok={exclusive_ok}); aborting SBR before bus reset",
+                hseg, hbus, hdev, hfun
+            );
+            return SbrOutcome::Failed;
+        }
     }
     if !sbr_cycle(&port) {
         info!(
