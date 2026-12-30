@@ -373,25 +373,32 @@ fn main() -> Status {
         None
     };
 
+    let tx_ran: bool;
     #[cfg(feature = "diag")]
-    if let keywait::Confirm::Proceed = confirmed {
-        // \tx-dry-run.txt (issue #146): skip the transaction entirely. Since
-        // preload went opt-in (#198) the residency control is the PAIR
-        // \tx-dry-run.txt + \tx-preload.txt: the loader is resident, but this
-        // path never reaches an asset read, so the cache stays EMPTY - "preload
-        // residency, zero GPU writes, no detach, no reconnect", not "full
-        // residency". (Measured: the dry-run log has no TX-ASSET-DIAG line.)
-        if config::dry_run() {
-            info!("TX-DRY-RUN: dry-run arm present (marker or tx.ini) - the GPU transaction is SKIPPED this boot (zero writes, no detach; preload residency control - assets are NOT read on this path, issue #146)");
+    {
+        tx_ran = if let keywait::Confirm::Proceed = confirmed {
+            // \tx-dry-run.txt (issue #146): skip the transaction entirely. Since
+            // preload went opt-in (#198) the residency control is the PAIR
+            // \tx-dry-run.txt + \tx-preload.txt: the loader is resident, but this
+            // path never reaches an asset read, so the cache stays EMPTY - "preload
+            // residency, zero GPU writes, no detach, no reconnect", not "full
+            // residency". (Measured: the dry-run log has no TX-ASSET-DIAG line.)
+            if config::dry_run() {
+                info!("TX-DRY-RUN: dry-run arm present (marker or tx.ini) - the GPU transaction is SKIPPED this boot (zero writes, no detach; preload residency control - assets are NOT read on this path, issue #146)");
+                false
+            } else {
+                tx_phase(&gpus);
+                true
+            }
         } else {
-            tx_phase(&gpus);
-        }
-    } else {
-        drop(confirmed);
+            drop(confirmed);
+            false
+        };
     }
     #[cfg(not(feature = "diag"))]
     {
         drop(confirmed);
+        tx_ran = false;
     }
 
     // The opt-in STOP-on-hard-failure halt (tx-stop-on-failure.txt) was
@@ -460,7 +467,11 @@ fn main() -> Status {
         Err(e) => info!("CHAIN: failed: {:?}", e.status()),
     }
 
-    info!("FINAL: read-only run complete; nothing was written to the GPU, nothing to restore. Safe to reboot.");
+    if tx_ran {
+        info!("FINAL: transaction ran this boot; chainload did not hand off to the OS. Check the TX/CHAIN lines above before rebooting.");
+    } else {
+        info!("FINAL: read-only run complete; nothing was written to the GPU, nothing to restore. Safe to reboot.");
+    }
     logging::finish();
     Status::SUCCESS
 }
