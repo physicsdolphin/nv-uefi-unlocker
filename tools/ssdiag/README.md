@@ -273,6 +273,21 @@ Architecture identification covers Maxwell through Rubin; the FEAT unlock verdic
 Elevation is required for the deploy path (`OpenSCManager`); borrowing an
 already-running driver works unelevated only if the device ACL allows it.
 
+### StartService error hints
+
+When service creation or start fails, ssdiag prints both the raw win32 code
+and an English explanation with common causes. Frequent codes: 1450
+(`ERROR_NO_SYSTEM_RESOURCES`: SCM/kernel refused to start the temporary probe
+driver; not a GPU/unlock failure and not necessarily a RAM shortage—check
+security-software vulnerable-driver blocking such as Huorong, add the pmxdrv
+SHA1 exception `9e5fcaea33c9a181c56f7d0e4d9c42f8edead252`, inspect stale
+service/device/temp files, or reboot), 31 (`ERROR_GEN_FAILURE`: DriverEntry
+or kernel load refusal—stale device/symlink/service, concurrent probe driver,
+or try the ThrottleStop build), 577 (`ERROR_INVALID_IMAGE_HASH`), 1275
+(`ERROR_DRIVER_BLOCKED`), 1084 (`ERROR_NOT_SAFEBOOT_SERVICE`; use
+`--safeboot-arm`/`--safeboot-disarm`), 5 (`ERROR_ACCESS_DENIED`), 1058
+(`ERROR_SERVICE_DISABLED`), and 2/3 (temporary image missing/quarantined).
+
 ### ThrottleStop fallback (`--features throttlestop`)
 
 pmxdrv's `DriverEntry` returns win32 31 on some machines. A separate, opt-in

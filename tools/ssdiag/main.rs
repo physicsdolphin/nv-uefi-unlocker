@@ -3579,6 +3579,64 @@ fn verify_embedded_hash() -> Result<(), String> {
     Ok(())
 }
 
+/// Human-readable English explanation for common Win32 `StartService` errors on
+/// the temporary probe driver. Pure so the mapping is unit-tested without
+/// touching the SCM.
+fn start_service_error_message(service: &str, err: u32) -> String {
+    let code = match err {
+        2 => "ERROR_FILE_NOT_FOUND",
+        3 => "ERROR_PATH_NOT_FOUND",
+        5 => "ERROR_ACCESS_DENIED",
+        31 => "ERROR_GEN_FAILURE",
+        577 => "ERROR_INVALID_IMAGE_HASH",
+        1058 => "ERROR_SERVICE_DISABLED",
+        1084 => "ERROR_NOT_SAFEBOOT_SERVICE",
+        1275 => "ERROR_DRIVER_BLOCKED",
+        1450 => "ERROR_NO_SYSTEM_RESOURCES",
+        _ => "",
+    };
+    let head = if code.is_empty() {
+        format!("StartService failed for {service}: win32 {err}")
+    } else {
+        format!("StartService failed for {service}: win32 {err} ({code})")
+    };
+    let hint = match err {
+        1450 => format!(
+            "Meaning: Windows SCM/kernel refused to start the temporary probe driver.\n\
+             This is not a GPU or unlock failure, and it is not necessarily a RAM shortage.\n\
+             Common causes and what to try:\n\
+             - Security software blocked the driver: e.g. Huorong's \"vulnerable-driver block\" can block ssdiag-pmxdrv-<pid>.sys; adding the exe/folder to its trust zone is not enough. Add the pmxdrv SHA1 exception 9e5fcaea33c9a181c56f7d0e4d9c42f8edead252 (SHA-256 b1a8ee1222eea5f199028d90b9b77c2acf46d6d84a9e125403b2888c6f681c72) and retry.\n\
+             - A leftover service or device from an earlier run: check `sc query {service}`, `%TEMP%\\ssdiag-pmxdrv-*.sys`, and the \\Device\\Pmxdrv / \\DosDevices\\PMXDRV device names (pmxdrv build).\n\
+             - Resource pressure: reboot and retry."
+        ),
+        31 => format!(
+            "Meaning: the driver's DriverEntry failed or the kernel refused to load it.\n\
+             Common causes and what to try:\n\
+             - A stale device/symlink or leftover service from an earlier crashed run: reboot to clear, check `sc query {service}`, then retry.\n\
+             - Another tool already owns the PMXDRV device/symlink; do not run concurrent probe drivers.\n\
+             - If pmxdrv DriverEntry consistently returns 31 on this machine, try the opt-in ThrottleStop build (`cargo build --release --features throttlestop`)."
+        ),
+        577 => "Meaning: Windows code-integrity policy rejected the driver signature (ERROR_INVALID_IMAGE_HASH).
+What to try: Secure Boot/code-integrity policy does not trust this exact driver image; use a host/policy that accepts the pinned driver or the signed normal build.".to_string(),
+        1275 => "Meaning: Windows or a security product blocked this driver (ERROR_DRIVER_BLOCKED).
+What to try: check Microsoft's vulnerable-driver blocklist, HVCI and AV/EDR quarantine logs; the opt-in ThrottleStop fallback is especially likely to be blocked by policy.".to_string(),
+        1084 => "Meaning: Windows refused the service in Safe Mode because it is not on the SafeBoot whitelist (ERROR_NOT_SAFEBOOT_SERVICE).
+What to try: run ssdiag from normal mode, or stage the Safe Mode whitelist with `ssdiag --safeboot-arm`, reboot to Safe Mode, then `ssdiag --safeboot-disarm` when done.".to_string(),
+        5 => "Meaning: access denied (ERROR_ACCESS_DENIED).
+What to try: run ssdiag from an elevated Administrator prompt; if already elevated, security policy or AV/EDR may be refusing the service start.".to_string(),
+        1058 => format!(
+            "Meaning: the service is disabled (ERROR_SERVICE_DISABLED).
+What to try: remove any stale {service} service and check service/driver policy before retrying."
+        ),
+        2 | 3 => "Meaning: the extracted temporary driver image was not found (ERROR_FILE_NOT_FOUND/ERROR_PATH_NOT_FOUND).
+What to try: check AV/EDR quarantine or temp-directory cleanup policies, then retry from an elevated prompt.".to_string(),
+        _ => "Meaning: Windows refused to start the temporary probe driver.
+What to try: check the service/driver state and AV/EDR logs, then retry from an elevated prompt.".to_string(),
+    };
+    format!("{head}
+{hint}")
+}
+
 /// Extract + service-create + start. Service name is OURS (SSDIAG_PMXDRV) so
 /// cleanup never touches a driver another tool deployed.
 ///
@@ -3711,16 +3769,7 @@ fn deploy_driver() -> Result<(), String> {
             win::DeleteService(svc);
             win::CloseServiceHandle(svc);
             win::CloseServiceHandle(mgr);
-            let msg = match err {
-                1450 => format!(
-                    "StartService failed: win32 1450 (ERROR_NO_SYSTEM_RESOURCES) - kernel/SCM refused the driver start; check for a leftover {SERVICE_NAME} service or \\Device\\Pmxdrv / \\DosDevices\\PMXDRV, AV/EDR interference, or resource pressure (reboot and retry)"
-                ),
-                31 => format!(
-                    "StartService failed: win32 31 (ERROR_GEN_FAILURE) - pmxdrv DriverEntry failed (device/symlink name collision or loader refusal); check for a leftover \\Device\\Pmxdrv / \\DosDevices\\PMXDRV or another tool using PMXDRV"
-                ),
-                _ => format!("StartService failed: win32 {err}"),
-            };
-            return Err(msg);
+            return Err(start_service_error_message(SERVICE_NAME, err));
         }
         win::CloseServiceHandle(svc);
         win::CloseServiceHandle(mgr);
@@ -4086,12 +4135,7 @@ mod ts {
                 win::DeleteService(svc);
                 win::CloseServiceHandle(svc);
                 win::CloseServiceHandle(mgr);
-                return Err(match err {
-                    577 => "ThrottleStop StartService failed: win32 577 (ERROR_INVALID_IMAGE_HASH) - signature rejected by policy".to_string(),
-                    1275 => "ThrottleStop StartService failed: win32 1275 (driver blocked) - Microsoft vulnerable-driver blocklist or EDR policy".to_string(),
-                    1084 => "ThrottleStop StartService failed: win32 1084 (safe mode) - the fallback is not staged for Safe Mode; run it from normal mode".to_string(),
-                    _ => format!("ThrottleStop StartService failed: win32 {err}"),
-                });
+                return Err(super::start_service_error_message(SERVICE_NAME, err));
             }
             win::CloseServiceHandle(svc);
             win::CloseServiceHandle(mgr);
@@ -21596,6 +21640,36 @@ mod tests {
         assert_eq!(decode_feat_readout3(0x0000_0004), "gfx_raster=SLOW_DOWN memqual_poison=EN");
         assert_eq!(decode_memqual(0x0000_0000), "global_poison=DIS override=FALSE");
         assert_eq!(decode_memqual(0x0000_0003), "global_poison=EN override=TRUE");
+    }
+
+    #[test]
+    fn start_service_error_messages_are_human_readable() {
+        let m1450 = start_service_error_message(SERVICE_NAME, 1450);
+        assert!(m1450.contains("ERROR_NO_SYSTEM_RESOURCES"), "{m1450}");
+        assert!(m1450.contains("not a GPU or unlock failure"), "{m1450}");
+        assert!(m1450.contains("Huorong"), "{m1450}");
+        assert!(m1450.contains("9e5fcaea33c9a181c56f7d0e4d9c42f8edead252"), "{m1450}");
+        assert!(m1450.contains("sc query SSDIAG_PMXDRV"), "{m1450}");
+
+        let m31 = start_service_error_message(SERVICE_NAME, 31);
+        assert!(m31.contains("ERROR_GEN_FAILURE"), "{m31}");
+        assert!(m31.contains("DriverEntry"), "{m31}");
+        assert!(m31.contains("ThrottleStop"), "{m31}");
+        assert!(m31.contains("sc query SSDIAG_PMXDRV"), "{m31}");
+
+        let m577 = start_service_error_message(SERVICE_NAME, 577);
+        assert!(m577.contains("ERROR_INVALID_IMAGE_HASH"), "{m577}");
+        let m1275 = start_service_error_message(SERVICE_NAME, 1275);
+        assert!(m1275.contains("ERROR_DRIVER_BLOCKED"), "{m1275}");
+        assert!(m1275.contains("blocklist"), "{m1275}");
+        let m1084 = start_service_error_message(SERVICE_NAME, 1084);
+        assert!(m1084.contains("ERROR_NOT_SAFEBOOT_SERVICE"), "{m1084}");
+        let m5 = start_service_error_message(SERVICE_NAME, 5);
+        assert!(m5.contains("ERROR_ACCESS_DENIED"), "{m5}");
+        let m999 = start_service_error_message("SSDIAG_TS", 999);
+        assert!(m999.contains("SSDIAG_TS"), "{m999}");
+        assert!(m999.contains("win32 999"), "{m999}");
+        assert!(m999.contains("Meaning:"), "{m999}");
     }
 
     #[test]
