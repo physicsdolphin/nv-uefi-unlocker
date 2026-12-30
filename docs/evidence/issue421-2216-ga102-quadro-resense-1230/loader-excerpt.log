@@ -1,0 +1,37 @@
+[    217ms] INFO : loader::logging: nv-uefi-unlocker v2.3.0-rc6 (tx builds carry the gated transaction; readonly = console output only)
+[    261ms] INFO : loader::config: INI: \tx.ini present and honored; marker files remain valid for every arm not set here (docs/tx-ini.md)
+[   1093ms] INFO : loader: CONFIRM: armed mode (i_know_what_i_am_doing, marker or tx.ini) - 5s countdown auto-runs, ANY key aborts
+[   6395ms] INFO : loader: TPC-EDIT: ARMED for 10de:2216: auto=None unlock=[0x0,0x1,0x1,0x0,0x0,0x0,0x0] lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] gpc=[false,false,false,false,false,false,false] ring_steps=0 ring_cmds=[0x0,0x0,0x0,0x0]
+[   6567ms] WARN : loader: TX: payload fnv1a32=0x03f94c46 != pinned image 0x0fe485ba (ga102) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict
+[   7855ms] INFO : loader::tx_fwsec: SCRUB: BSI_SCRATCH15=0x201009bf handoff=1 (DONE=3)
+[  12962ms] INFO : loader::tx_fwsec: SCRUB: SEC2 fired but handoff stuck at 1
+[  14781ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8
+[  14798ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x823808=0x03900888 (was 0x01000380) READOUT_0 0x823814=0x00000233->0x00000300
+[  14815ms] INFO : loader::cmp_fuse_host: TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; ...)
+[  14833ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DIE GA102 (die_id=0xb72) 7 GPC x 6 TPC = 42 TPC / 84 SM full-die
+[  14833ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLAN auto=none requested_unlock=[0x0,0x1,0x1,0x0,0x0,0x0,0x0] requested_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] resolved_unlock=[0x0,0x1,0x1,0x0,0x0,0x0,0x0] resolved_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] changed=false
+[  14833ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-LEVEL DISABLE before=0x0 after=0x0 CP before=0x0 after=0x0 DEF before=0x0 after=0x0 CTRL before=0x0 after=0x0 touched=false
+[  14833ms] INFO : loader::cmp_fuse_host: TPC-EDIT: STATUS before=[0x3f,0x1,0x0,0x0,0x0,0x8,0x0] after=[0x3f,0x1,0x0,0x0,0x0,0x8,0x0] active_tpcs=34->34 active_sms=68->68 STAT_GPC before=0x1 after=0x1 PTOP_FS before=0x0 after=0x0
+[  14873ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GR-TOPO 0x409604 before=0x0 after=0x0 RING_ENUM_GPC before=0x0 after=0x0 GPC_UNIT_TPC before=[0,0,0,0,0,0,0] after=[0,0,0,0,0,0,0] readback_topo=0x0
+[  14873ms] INFO : loader::cmp_fuse_host: TPC-EDIT: REGS OPT before=[0x3f,0x1,0x0,0x0,0x0,0x8,0x0] after=[0x3f,0x1,0x0,0x0,0x0,0x8,0x0] CTRL before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[  14873ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DEFECTIVE before=[0x2,0x0,0x0,0x0,0x0,0x8,0x0] after=[0x2,0x0,0x0,0x0,0x0,0x8,0x0] DISABLE_CP before=[0x2,0x0,0x0,0x0,0x0,0x8,0x0] after=[0x2,0x0,0x0,0x0,0x0,0x8,0x0]
+[  14873ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GA10X-RESENSE SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x00000001 (payload heavy-secure clear probe: 0=gate cleared, 1=still locked) FUSE_CTRL=0xe0040000 DEBUGCTRL=0x00000000 DSOV=0x00000001 (host Row-0/1 sense runs only when the gate reads 0 and a target shadow change is requested)
+[  14873ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SHADOWS restored=0 failed=0 non_overridable_dropped=0 non_overridable_after=[0x0,0x0] EN_SW 0x1 -> 0x1 DSOV=0x1 (forced=false) SECURITY priv_sec=0x1 gsp_dbg=0x1 sec2_scp=0x00000000 gsp_scp=0x00000000 wdata=0x0 en_sw_error_safe=Some(true) target_error_restore=None
+[  14873ms] INFO : loader::cmp_fuse_host: TPC-EDIT: CHECK FAILED GA102 experimental: SECURE_FUSE_RESENSE_DISABLE (0x821058) did not read 0 after the payload probe (heavy-secure clear rejected); host Row-0/1 sense and target writes were not attempted (ResenseBlocked)
+[  14890ms] INFO : loader::cmp_fuse_host: TPC-EDIT: ADA_GATE OPTB_D0_PLM addr=0x008200d0 value=0xffffffff open_bit=true
+[  14890ms] INFO : loader::cmp_fuse_host: TPC-EDIT: ADA_GATE OPTB_D8_PLM addr=0x008200d8 value=0xffffffff open_bit=true
+[  14890ms] INFO : loader::cmp_fuse_host: TPC-EDIT: ADA_GATE OPTB_E0_PLM addr=0x008200e0 value=0xffffffff open_bit=true
+[  14921ms] INFO : loader::cmp_fuse_host: TPC-EDIT: ADA_GATE FUSECTRL_PLM addr=0x008200f8 value=0xffffffff open_bit=true
+[  14921ms] INFO : loader::cmp_fuse_host: TPC-EDIT: ADA_GATE FUSEOPT_PLM addr=0x008200fc value=0xffffffff open_bit=true
+[  14921ms] INFO : loader::cmp_fuse_host: TPC-EDIT: ADA_GATE FEAT_OVR_PLM addr=0x00823804 value=0xffffffff open_bit=true
+[  14921ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLMSCAN FUSE range=0x00820000..0x008200fc readable=31 plm_candidates=12 badf5040=33 badf1100=0 (read-only)
+[  14961ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLMSCAN RESENSE range=0x00821000..0x008210fc readable=34 plm_candidates=0 badf5040=27 badf1100=0 (read-only)
+[  14961ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESENSE-REGS SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x00000001 XV2CLK_RETIME_DISABLE(0x821064)=0x00000000
+[  14961ms] INFO : loader::tx: TX: stock signature restored (TPC-EDIT failure unwind)
+[  14978ms] INFO : loader: TX: transaction failed: ETpcEdit - NOT retrying this session
+[  15156ms] INFO : loader::tx: PM: post-FLR PMCSR=0x0008 state=D0 (entry 0x0008)
+[  15207ms] INFO : loader::gop_native: NATIVE-GOP: recovery begin (default console rebuild)
+[  16558ms] INFO : loader::tx: TX-FAIL: BME already clear at handoff (cmd=0x0003)
+[  16593ms] INFO : loader::tx: HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=cleared(0x00000000/0x00000000) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xbadf5040 ss0=0xbadf5040 ss1=0xbadf5040 readout=0xbadf5040 | tu10x:unlock=false ga/ada:ss0_unlock=true ss1_unlock=true plm_open=true
+[  19870ms] INFO : loader::chainload: CHAIN-BOUNDARY: LoadImage ok - OS loader image resident
+[  19904ms] INFO : loader::chainload: CHAIN-BOUNDARY: StartImage enter - control passes to the OS loader; ...

@@ -1,0 +1,186 @@
+[    145ms] INFO : loader::logging: log file \loader.log opened on boot volume
+[    154ms] INFO : loader::logging: PRESERVE-LOG: previous log renamed to \loader-20261230-0740.log (24857 bytes)
+[    155ms] INFO : loader::logging: nv-uefi-unlocker v2.3.0-rc5 (tx builds carry the gated transaction; readonly = console output only)
+[    156ms] INFO : loader::logging: CONSOLE: console = auto - slow-GOP auto detection armed (median > 100 ms/line over 16 mirrored console lines switches the mirror off; file log continues)
+[    158ms] INFO : loader: BOOT: logger init returned, main continuing
+[    159ms] INFO : loader: ULTRAFAST: \tx-ultrafast.txt present - diagnostic probes skipped; quiet + no-canary + marker-only flush folded in; verdict readbacks unchanged
+[    160ms] INFO : loader::config: INI: \tx.ini present and honored; marker files remain valid for every arm not set here (docs/tx-ini.md)
+[    162ms] INFO : loader: BOOT: diag7 log-commit=0 (0=v2.1.9 default, 1=+marker Close, 2=+create Close; auto-degrades to 0 if the reopen chain refuses)
+[    163ms] INFO : loader: QUIET: quiet profile on (\tx-quiet.txt or \tx-ultrafast.txt) - console shows verdict lines only; every line still lands in \loader.log
+[    165ms] INFO : loader: WATCHDOG: disabled
+[    165ms] INFO : loader::banner: ==================================================
+[    165ms] INFO : loader::banner:  nv-uefi-unlocker v2.3.0-rc5 (built Mon 2026-12-28 13:49:47 +08:00)
+[    166ms] INFO : loader::banner:  ** TX BUILD: CONTAINS GPU-WRITE PATHS **
+[    166ms] INFO : loader::banner: PROMPT: armed \i_know_what_i_am_doing.txt = 5s auto-run, any key aborts; multi-GPU: all supported cards in order, \tx-select-bdf.txt (bb:dd.f) pins one; failure = emergency FLR (next card still runs)
+[    176ms] INFO : loader::banner: ==================================================
+[    176ms] INFO : loader::banner: PHASE: CONFIRM
+[    187ms] INFO : loader::chainload: EARLY: reconnect pass over 23 PciIo handles (NVIDIA display skipped)
+[    187ms] INFO : loader::chainload: EARLY: reconnect skipped on NVIDIA display Handle(0x3a1cf218)
+[    237ms] INFO : loader::chainload: EARLY: reconnect pass done
+[    240ms] INFO : loader: FLUSH: ultrafast - count-based flush off (stage-marker lines only)
+[    246ms] INFO : loader::keywait: INPUT-SETTLE: ConIn reset ok
+[    248ms] INFO : loader::keywait: INPUT-SETTLE: drained 0 buffered key(s)
+[    551ms] INFO : loader::keywait: INPUT-SETTLE: settle done after 300 ms, discarded 0 key(s), quiet 300 ms, 0 swallowed after suppression
+[    556ms] INFO : loader::preflight: PREFLIGHT: CSM not detected (pure UEFI boot)
+[    556ms] INFO : loader: CONFIRM: armed mode (i_know_what_i_am_doing, marker or tx.ini) - 0s countdown auto-runs, ANY key aborts
+[    561ms] INFO : loader::pci: PHASE: ENUMERATE (read-only)
+[    567ms] INFO : loader::pci: ENUMERATE: 23 PciIo handles
+[    567ms] INFO : loader::pci: PORT-DIAG: 0000:00:01.0 buses=0x00010100 pmcsr=Some(8) lnkctl=Some(67) lnksta=Some(53505) lnkcap=Some(39955715) bcr=Some(16) | D0 ldis=0 LA=1 spd=x1 w=x16 secbus=0x01
+[    567ms] INFO : loader::pci: PORT-DIAG: 0000:00:1b.0 buses=0x00020200 pmcsr=Some(0) lnkctl=Some(3) lnksta=Some(4097) lnkcap=Some(292650019) bcr=Some(16) | D0 ldis=0 LA=0 spd=x1 w=x0 secbus=0x02
+[    567ms] INFO : loader::pci: PORT-DIAG: 0000:00:1c.0 buses=0x00030300 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(28706) lnkcap=Some(24264739) bcr=Some(16) | D0 ldis=0 LA=1 spd=x2 w=x2 secbus=0x03
+[    567ms] INFO : loader::pci: PORT-DIAG: 0000:00:1c.2 buses=0x00050400 pmcsr=Some(0) lnkctl=Some(67) lnksta=Some(28689) lnkcap=Some(57822227) bcr=Some(16) | D0 ldis=0 LA=1 spd=x1 w=x1 secbus=0x04
+[    567ms] INFO : loader::pci: PORT-DIAG: 0000:04:00.0 buses=0x20050504 pmcsr=Some(8) lnkctl=Some(67) lnksta=Some(17) lnkcap=Some(16825361) bcr=Some(16) | D0 ldis=0 LA=1 spd=x1 w=x1 secbus=0x05
+[    568ms] INFO : loader::pci: PORT-DIAG: 0000:00:1c.5 buses=0x00060600 pmcsr=Some(0) lnkctl=Some(66) lnksta=Some(28690) lnkcap=Some(108153875) bcr=Some(16) | D0 ldis=0 LA=1 spd=x2 w=x1 secbus=0x06
+[    568ms] INFO : loader::pci: PORT-DIAG: 0000:00:1d.0 buses=0x00070700 pmcsr=Some(0) lnkctl=Some(66) lnksta=Some(28739) lnkcap=Some(158484547) bcr=Some(16) | D0 ldis=0 LA=1 spd=x3 w=x4 secbus=0x07
+[    573ms] INFO : loader::tx_prep: GOP-PROBE: ultrafast - skipped
+[    578ms] INFO : loader::tx_prep: SAMPLE: ultrafast - skipped
+[    589ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-select-bdf.txt absent
+[    764ms] INFO : loader::tx: TX-ASSET-DIAG: \v67-direct-ss.bin absent
+[    781ms] INFO : loader::tx_prep: CONFIRM: 0s armed countdown elapsed - PROCEED (marker file opted in)
+[    786ms] INFO : loader::preflight: PREFLIGHT: ReBAR is optional tuning - the unlock does not require it (per-GPU cap details above)
+[    790ms] INFO : loader::chainload: CHAIN-PRE: no preload arm (marker or tx.ini) - preload is opt-in since #198, legacy chain path
+[    805ms] INFO : loader::tx: TX-ROOT-DIR: ultrafast - skipped (stick-content dump is diagnostic-only)
+[    805ms] INFO : loader: TX: ===== target 1/1: 10de:1f07 @ 0000:01:00.0 =====
+[    821ms] INFO : loader: WDATA-PROBE: ARMED for 10de:1f07 (Turing digital-only preflight: Row-0/1 re-sense -> OPT_SECURE_FUSE_WDATA_WR_SECURE 0x2148c=0 -> readback -> restore 1; FUSE_WDATA=0, no CMD_WRITE, no OTP; requires all-gates 12-write v67-tu10x-four-plm.bin)
+[    828ms] INFO : loader: REBAR-AUTO: usable FB 8192 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 13, advertise field 7 (aperture 8192 MiB, advertised top 8192 MiB; demand = max(select, advertise-top))
+[    840ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 9 DSDT/SSDT table(s), all_ok=true
+[    894ms] INFO : loader::platform: PLATFORM-ACPI: Medium-confidence evaluated _CRS pool Window { start: 137438953472, end: 206158430207 } joins the host aperture candidates
+[    894ms] INFO : loader::platform: PLATFORM-WINDOW: GPU 0000:01:00.0 bus 1 chain 1 assigned pool Some(Window { start: 3221225472, end: 3524263935 }) host aperture Some(Window { start: 3221225472, end: 3524263935 }) occupancy 4 merged windows (target BAR1 Some(Window { start: 3221225472, end: 3489660927 }))
+[    894ms] INFO : loader::platform: PLATFORM-ACPI: _CRS confidence=Medium (method evaluated (root \_SB_.PCI0, 17 mem / 1 qword, template_clean=true, osys_override=Some(2015) used=true, steps=638); validated non-prefetchable 64-bit high pool (shape/RAM/OSYS ok; Medium-confidence auto ceiling candidate)) pool Some(Window { start: 137438953472, end: 206158430207 }) - hint only; config-space/root-bridge descriptors are authoritative
+[    894ms] INFO : loader::platform: PLATFORM-FIT: requested select 13 advertise 7 -> static select 13 advertise 7 aperture 8192 MiB fits=false limit=NoAbove4G adv_clamped=false select_clamped=false (base 0xc0000000 factor 0x40000000)
+[    894ms] INFO : loader::platform: PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place - fits=false is NOT a final verdict) -> select 13 advertise 7 aperture 8192 MiB fits=true enforceable=true limit=None place_base=Some(137438953472)
+[    894ms] INFO : loader::platform: PLATFORM-NOTE: BAR1 base 0xc0000000 is below 4G, but the host aperture can host the advertised demand - Windows may re-place the BAR during enumeration (the static placement at this base is not the final placement; field: base 0xc0000000 + 10/9 delivered 32G)
+[    894ms] INFO : loader: TX: rebar pair arm (target size_idx 13, advertise field 7, route XVE-MMIO CFG activate (CYA untouched), SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)
+[    911ms] INFO : loader::tx_detach: DETACH: console mirror MUTED until reconnect
+[    916ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[    916ms] INFO : loader: REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)
+[    922ms] INFO : loader::revive: GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)
+[    922ms] INFO : loader::revive: GPU-SBR: parent port 0000:00:01.0 (sec=0x01 sub=0x01)
+[    922ms] INFO : loader::revive: SLOT-REVIVE: SBR assert bcr 0x0010 -> 0x0050
+[   1022ms] INFO : loader::revive: SLOT-REVIVE: SBR de-assert bcr -> 0x0010; waiting 2 s for the link to retrain
+[   3022ms] INFO : loader::revive: GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config
+[   3022ms] INFO : loader::revive: GPU-SBR: ROM BAR restored 0xdf000000 (readback 0xdf000000)
+[   3022ms] INFO : loader::revive: GPU-SBR: command restored 0x0007 (readback 0x0007)
+[   3122ms] INFO : loader::revive: GPU-SBR: BAR0[0] read 0x166000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[   3122ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline
+[   3130ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 9 DSDT/SSDT table(s), all_ok=true
+[   3184ms] INFO : loader::rebar_place: REBAR-PLACE: GCD free MMIO [0x2000000000,0x2fdfffffff] (confidence High, source evaluated _CRS) desc=[0x2000000000+0xfe0000000] caps=0xc000000000000001 attrs=0x1 - Stage B expansion target criterion
+[   3187ms] INFO : loader::rebar_place: REBAR-PLACE: expanding parent pf [Some(Window { start: 3221225472, end: 3524263935 })] -> [0x2000000000,0x22020fffff], moving BAR1 0xc0000000 -> 0x2000000000 for demand 0x200000000, relocating 3 sibling BAR(s) 0xd0000000->0x2200000000 0xd2000000->0x2202000000 0xd2040000->0x2202040000
+[   3187ms] INFO : loader::rebar_place: REBAR-PLACE: BAR0[0] read 0x166000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[   3187ms] INFO : loader::rebar_place: REBAR-PLACE: placed base=0x2000000000 aperture=0x200000000 live window=Some(Window { start: 137438953472, end: 146063491071 }) expanded=true contained=true - the XVE pair may now select the size without flooring out of the window
+[   3193ms] INFO : loader::tx: REBAR: BEGIN (CFG activation via XVE, CYA left untouched, select size_idx 13 = 8192 MiB, advertise field 7 -> top size_idx 13 = 8192 MiB, CFG selector 7; no SKU allowlist; readback each write)
+[   3197ms] INFO : loader::tx: REBAR: BAR1 base 0x2000000000 (cfg 0x14=0x0000000c 0x18=0x00000020)
+[   3203ms] INFO : loader::tx: REBAR: pre-write CYA 0x88724=0x00000008 CFG 0x88dcc=0x00000002 CAP 0x88bbc=0x00001c00 CTL 0x88bc0=0x00000801
+[   3203ms] INFO : loader::tx: REBAR: CYA 0x88724=0x00000008 left untouched (1f07 host write is a no-op; CFG/CAP/CTL readback is the verdict)
+[   3203ms] INFO : loader::tx: REBAR: CFG 0x88dcc wrote 0x80000007 -> readback 0x80000007 OK
+[   3203ms] INFO : loader::tx: REBAR: CAP 0x88bbc BAR1 supported mask 0x0003fc00 (8 sizes advertised)
+[   3203ms] INFO : loader::tx: REBAR: CTL 0x88bc0 read 0x00000801 (pre-write)
+[   3203ms] INFO : loader::tx: REBAR: CTL 0x88bc0 wrote 0x00000d01 (BAR1, size_idx 13) -> readback 0x00000d01 OK
+[   3203ms] INFO : loader::tx: REBAR: FINAL mask 0x0003fc00 -> 0x0003fc00, ctl 0x00000d01 (cya_cfg route: CFG_selector=7, CYA left 0x00000008) - live activation+selection handed to Windows boot enumeration
+[   3207ms] INFO : loader: REBAR: Stage B placed the aperture (base 0x2000000000, expanded=true) - pair ran inside the saved placement transaction
+[   3215ms] INFO : loader: SELECTOR RESULT: rebar pair written and readback-verified - combined rebar_then_tx: intermediate console rebuild skipped - the TX tail rebuilds the console after the transaction (reconnect default ON)
+[   3220ms] INFO : loader: REBAR: rebar_then_tx arm - claim released, FALLING THROUGH to the full unlock transaction (fresh claim inside; Turing skips FLR so the pair survives the chain)
+[   3228ms] INFO : loader: TX: device 10de:1f07 -> asset family 'tu10x'
+[   3230ms] INFO : loader: TX: V67 present - unlock mode (family-specific write chain), payload 64000 bytes fnv1a32=0x62335b18
+[   3230ms] WARN : loader: TX: payload fnv1a32=0x62335b18 != pinned TU10x images 0xa3e49685 (all-gates 12-write) / 0xeaaacf5a (ss 2-write historical) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict
+[   3241ms] INFO : loader::tx: TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)
+[   3256ms] INFO : loader::tx_detach: PM: entry PMCSR=0x0008 state=D0 (cap@0x60)
+[   3256ms] INFO : loader::tx_detach: PM: D0 verified (PMCSR=0x0008)
+[   3260ms] INFO : loader::tx_detach: DETACH: no GOP handles (headless?) - console stages skipped
+[   3260ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[   3260ms] INFO : loader::tx: TX: detach+claim ok
+[   3260ms] INFO : loader::tx: AUTH-SCAN: ultrafast - skipped (pre-ignition differential probe is diagnostic-only)
+[   3269ms] INFO : loader::tx_fwsec: layout: fb=0x200000000 vga=0x1fff00000 frts=0x1ffe00000 wpr=[0x1fed00000,0x1fff00000]
+[   3269ms] INFO : loader::tx: TX: layout ok (frts=0x1ffe00000)
+[   3269ms] INFO : loader::tx: TX-tu10x: entry WPR2 lo=0x1ffffe00 hi=0x0 (cold) - FWSEC will be fired by the loader [fwsec=ran]
+[   3553ms] INFO : loader::pci: MEMMAP: ultrafast - skipped (low-memory forensics dump)
+[   3555ms] INFO : loader::tx: poll timeout tolerated: reg=0x1100f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[   3565ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP reset done: rm=0x166000a1 cpuctl=0x00000010 chip=0x166000a1
+[   3568ms] INFO : loader::tx_fwsec: FWSEC-TU10X: *** WPR2 UP lo=0x1ffe000 hi=0x1ffee00 after 3ms ***
+[   3738ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP-HALT gate: CPUCTL 0x00000000 -> halted=true after 161ms (exact WPR2 lo=0x1ffe000 hi=0x1ffee00)
+[   3743ms] INFO : loader::tx_fwsec: FWSEC-TU10X: FWSEC result (kernel shape): MAILBOX0=0x00000000 MAILBOX1=0x00000000 scratch0e=0x00000000 frts_err=0x0000
+[   3743ms] INFO : loader::tx_fwsec: FWSEC-TU10X: WPR2 verified (FRTS at 0x1ffe00000) [GSP-HALT gate]
+[   3743ms] INFO : loader::tx: TX: fwsec ok (WPR2 verified)
+[   3751ms] INFO : loader::pci: BRIDGE-BME: Some((0, 0, 1, 0)) already has bus master (command=0x0007)
+[   3753ms] INFO : loader::tx: poll timeout tolerated: reg=0x8400f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[   3763ms] INFO : loader::tx_booter: BOOTER-PLACE: ns 0x0+0x100 -> dest 0 tag 0x0 | sec 0x100+0x8400 -> dest 0x100 tag 0x100 (default dest 0x100, tag==dest: true) | bootvec 0x0 (ns stub)
+[   3765ms] INFO : loader::tx_booter: BOOTER-AUDIT: ns readback MATCH (fnv 0016580a21)
+[   3765ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec first mismatch at va 0x100: got 0xdead5ec1
+[   3775ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec readback MISMATCH (fnv 0056bc76c5, 8400 bytes walked) - Turing secure pages return the scrub pattern on NS reads (field-proven on success machines); not a verdict, ns/dmem lines are
+[   3780ms] INFO : loader::tx_booter: BOOTER-AUDIT: dmem readback MATCH (fnv 00dfde6ac5)
+[   3780ms] INFO : loader::tx_booter: BOOTER-DIRECT: fire meta dev=0x10001f000 mbox0=0x0001f000 mbox1=0x00000001
+[   3785ms] INFO : loader::tx_booter: BOOTER-DIRECT start-probe: pre=0x00000010 imm=0x00000000 +5ms=0x00000000
+[   3803ms] INFO : loader::tx_booter: BOOTER-DIRECT: halted, mailbox0=0x15 mailbox1=0x1 exci=0x00900100
+[   3810ms] INFO : loader::tx_booter: BOOTER: mailbox0 verdict: 0x15 - input-carrier residue or unknown
+[   3810ms] INFO : loader::tx: TX: booter fired
+[   3810ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 (Turing 0x4096xx block)
+[   3810ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00000000 (0 = full speed; badf5040 = PLM still closed)
+[   3810ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x00000015 WPR2_HI=0x1ffee00
+[   3810ms] INFO : loader::tx_booter: POST-BOOT: WITNESS-TU10X 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)
+[   3815ms] INFO : loader::tx_booter: POST-BOOT: EXTRA_PLM DEBUGCTRL_PLM=0xffffffff XVE_B_PLM=0xffffffff XP3G_PLM0=0xffffffff FLOORSWEEP_PLM=0xffffffff PMGR_E5C8_PLM=0xffffffff PMGR_E2B0_PLM=0xffffffff PMGR_E2B4_PLM=0xffffffff (readback after payload)
+[   3815ms] INFO : loader::tx: TX: execution verified
+[   3822ms] INFO : loader::tx_booter: selector read: SS0=0x88888888 expected_unlock=0x88888888
+[   3822ms] INFO : loader::tx_booter: selector read: SS1=0x8 expected_unlock=0x8
+[   3822ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8
+[   3827ms] INFO : loader::tx: TU10X FEAT sweep: ultrafast - skipped (quadruple still in HANDOFF-OUT)
+[   3834ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: BEGIN Turing fuse-shadow preflight (Row-0/1 re-sense -> 0x2148c=0 readback -> restore 1; FUSE_WDATA=0, no CMD_WRITE, no OTP write, all PLM gates stay open)
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: DIE id=0x166 | PRE CTRL=0xc0040000 DEBUGCTRL=0x00000000 EN_SW=0x00000000 WDATA=0x00000000
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: TARGET 0x2148c before=0x00000001 write0_rb=0x00000000 (accepted=true) restored=0x00000001 (restored_ok=true)
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLM FUSEWDATA_PLM(0x210f4) before=0xffffff8f after_write0=0xffffffff after_restore=0xffffff8f | FUSECTRL_PLM=0xffffffff FUSEOPT_PLM=0xffffffff
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: STATE CTRL_WR_SECURE=0x00000000 CRC=0xbadf5040 EFP=0xbadf5040 DFP=0xbadf5040 DSOV=0xbadf5040 | CTRL after=0xc0040000 DEBUGCTRL after=0x00000000 EN_SW after=0x00000001 WDATA after=0x00000000
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMSCAN before [0x210c0..0x210ff] = 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xffffffff 0xffffffff 0xffffffff | 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffff8f 0xffffffff 0xffffffff
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMSCAN after_write0 = 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xffffffff 0xffffffff 0xffffffff | 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMSCAN plm_like_mask=0xffe0 changed_after_write0_mask=0x2000 (bit i = word 0x210c0+4*i, band never written)
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: SHADOWS restored=8 failed=0 first_failure=[off=0x00000000 pre=0x00000000 after=0x00000000] en_sw_error_safe=None target_error_restored=None
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: RESULT OK (write0_accepted=true) - FUSE_WDATA was never written, CMD_WRITE was never issued, 0x2148c restored to stock 1 and all targets are volatile shadow only
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND_SUMMARY LOW range=0x00021000..0x000210bc readable=16 plm_candidates=0 badf5040=32 badf1100=0 (read-only)
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND HIGH off=0x008200e0 value=0xffffff8f
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND HIGH off=0x008200e4 value=0xffffff8f
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND HIGH off=0x008200f4 value=0xffffff8f
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND HIGH off=0x008200f8 value=0xffffffff
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND HIGH off=0x008200fc value=0xffffffff
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND_SUMMARY HIGH range=0x00820000..0x008200fc readable=18 plm_candidates=5 badf5040=46 badf1100=0 (read-only)
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: PLMCAND_TARGET 0x210d0_after_payload=0xbadf5040
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN FEAT_PLM addr=0x00409650 value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN DEBUGCTRL_PLM addr=0x000210e0 value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN XVE_B_PLM addr=0x00088ab4 value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN XP3G_PLM0 addr=0x0008e1b0 value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN FLOORSWEEP_PLM addr=0x000210dc value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN PMGR_E5C8_PLM addr=0x0000e5c4 value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN PMGR_E2B0_PLM addr=0x0000e2b0 value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::cmp_fuse_host: WDATA-PROBE: GATE_KEEP_OPEN PMGR_E2B4_PLM addr=0x0000e2b4 value=0xffffffff open_bit=true
+[   3841ms] INFO : loader::tx: TX: stock signature restored
+[   3848ms] INFO : loader::tx: TX-tu10x: FLR skipped (Turing FEAT PLM does not survive FLR - the unlock ships as-is; booter sanitize was the cleanup)
+[   3855ms] INFO : loader::tx: CANARY-PRE: a=0x00000000 b=0x00000000 ctrl_pmc_boot_0=0x166000a1 (as found before any write)
+[   3858ms] INFO : loader::tx: CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok (armed after the last reset in the chain)
+[   3864ms] INFO : loader::gop_native: NATIVE-GOP: recovery begin (default console rebuild)
+[   3868ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-native-gop.txt absent
+[   3873ms] INFO : loader::pci: NATIVE-GOP: PciIo RomImage slots raw: ptr=0x3a18b018 RomSize=131072 (0x20000)
+[   3962ms] INFO : loader::gop_native: NATIVE-GOP: verified GOP child Handle(0x39bac518) (3840x2160) after 0 probe(s)
+[   4495ms] INFO : loader::gop_native: NATIVE-GOP: console rebound to the native GOP child
+[   4496ms] INFO : loader::gop_native: NATIVE-GOP: pre-claim VGA subset empty (raw=0x300) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict
+[   4496ms] INFO : loader::gop_native: NATIVE-GOP: IO|MEM decode Enable=SUCCESS
+[   4496ms] INFO : loader::gop_native: NATIVE-GOP: BME clear for handoff (0x0007 -> 0x0003) readback=ok
+[   4496ms] INFO : loader::gop_native: NATIVE-GOP: complete (display path verified)
+[   4501ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-gop-hide.txt absent
+[   4504ms] INFO : loader::gop_order: GOP-REORDER: console child already first - nothing to do
+[   4504ms] INFO : loader::tx_detach: VGA-RESTORE: pre-claim VGA subset empty (raw=0x300) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict
+[   4504ms] INFO : loader::tx: TX: BME already clear at handoff (cmd=0x0003)
+[   4504ms] INFO : loader::tx: CONSOLE: mirror re-enabled after reconnect
+[   4504ms] INFO : loader::tx: TX: bridge BME restored (clean success tail)
+[   4507ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored
+[   4517ms] INFO : loader: SELECTOR RESULT: transaction complete
+[   4524ms] INFO : loader::tx: HANDOFF-OUT: ss0=0xbadf5040 ss1=0xbadf5040 readout1=0xbadf5040 feat_plm=0xbadf5040 wpr2_lo=0x01fec000 wpr2_hi=0x1ffee00 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xffffffff ss0=0x88888888 ss1=0x00000008 readout=0x00000000 | tu10x:unlock=true ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false
+[   4543ms] INFO : loader: TX: multi-GPU pass complete (1 target(s): 1 attempted, 0 skipped - per-card verdicts above)
+[   4560ms] INFO : loader::chainload: PHASE: CHAIN
+[   4569ms] INFO : loader::tx: TX-ASSET-CACHE: cleared 11 entries, 16827004 bytes handed back to the firmware allocator
+[   4572ms] INFO : loader::chainload: CHAIN-MEMMAP: ultrafast - skipped (low-memory forensics dump)
+[   4581ms] INFO : loader::chainload: CHAIN-BOOT: BootOrder 2 entries
+[   4585ms] INFO : loader::chainload: CHAIN-BOOT: firmware's first Windows target = [1] Boot0000
+[   4590ms] INFO : loader::chainload: CHAIN: reconnect pass skipped (ultrafast - nothing it binds was ever detached)
+[   4595ms] INFO : loader::chainload: CHAIN: 7 SimpleFileSystem handles
+[   4601ms] INFO : loader::chainload: CHAIN: chain-target.txt pins '\EFI\Microsoft\Boot\bootmgfw.efi' - trying it on every volume first
+[   4609ms] INFO : loader::chainload: CHAIN: pinned loader found on Handle(0x3a42e898) (vol=hd(part1,sig288b90c1-26d8-4bc0-bb96-9cc03997723e)): \EFI\Microsoft\Boot\bootmgfw.efi
+[   4617ms] INFO : loader::chainload: CHAIN: LoadImage (FromDevicePath)
+[   4623ms] INFO : loader::chainload: CHAIN-BOUNDARY: LoadImage ok - OS loader image resident
+[   4628ms] INFO : loader::chainload: CHAIN-BOUNDARY: StartImage enter - control passes to the OS loader; the next durable record (if any) comes from \ebs-watch.log with \tx-ebs-watch.txt armed, or from a later boot

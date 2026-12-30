@@ -1,0 +1,2 @@
+index, pci.bus_id, name, driver_version
+0, 00000000:0A:00.0, NVIDIA GeForce RTX 3060 Ti, 620.85.02

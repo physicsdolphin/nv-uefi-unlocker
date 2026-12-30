@@ -1,0 +1,76 @@
+===== diag-unlock inventory (read-only; no root, no BAR0) =====
+OS:      Omarchy (kernel 7.3.11-2-omarchy, x86_64)
+CPU:     AMD Ryzen 9 3900X 12-Core Processor (12 cores / 24 threads)
+BOARD:   Gigabyte Technology Co., Ltd. X470 AORUS ULTRA GAMING-CF (system: Gigabyte Technology Co., Ltd. X470 AORUS ULTRA GAMING)
+BIOS:    F64a (02/09/2023)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM:     48051 MiB physical
+RAM SLOT: none decoded (SMBIOS Type 17 absent or unreadable)
+DISK: #0 bcache0 - 3726.0 GiB
+DISK: #1 dm-0 - 929.4 GiB
+DISK: #2 WDC WDS100T2B0C-00PXH0 - 931.5 GiB  GUID=<partition-guid-redacted>
+PART: disk 2 @ 1 MiB size 2.0 GiB /boot vfat free 1.3 GiB / 1.9 GiB  part1 GUID=<partition-guid-redacted>
+PART: disk 2 @ 2.0 GiB size 929.5 GiB (unmounted) ?  part2 GUID=<partition-guid-redacted>
+DISK: #3 KINGSTON SA1000M8240G - 223.5 GiB
+DISK: #4 ST4000VN008-2DR1 - 3726.0 GiB
+DISK: #5 Samsung SSD 860 - 465.7 GiB
+PCI DEV: 1022:1440 class 0x060000 BDF 0000:00:18.0
+PCI DEV: 1022:1441 class 0x060000 BDF 0000:00:18.1
+PCI DEV: 1022:1442 class 0x060000 BDF 0000:00:18.2
+PCI DEV: 1022:1443 class 0x060000 BDF 0000:00:18.3
+PCI DEV: 1022:1444 class 0x060000 BDF 0000:00:18.4
+PCI DEV: 1022:1445 class 0x060000 BDF 0000:00:18.5
+PCI DEV: 1022:1446 class 0x060000 BDF 0000:00:18.6
+PCI DEV: 1022:1447 class 0x060000 BDF 0000:00:18.7
+PCI DEV: 1022:1480 class 0x060000 BDF 0000:00:00.0
+PCI DEV: 1022:1481 class 0x080600 BDF 0000:00:00.2
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:01.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:02.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:03.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:04.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:05.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:07.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:08.0
+PCI DEV: 1022:1483 class 0x060400 BDF 0000:00:01.1
+PCI DEV: 1022:1483 class 0x060400 BDF 0000:00:01.3
+PCI DEV: 1022:1483 class 0x060400 BDF 0000:00:03.1
+PCI DEV: 1022:1484 class 0x060400 BDF 0000:00:07.1
+PCI DEV: 1022:1484 class 0x060400 BDF 0000:00:08.1
+PCI DEV: 1022:1485 class 0x130000 BDF 0000:0c:00.0
+PCI DEV: 1022:1486 class 0x108000 BDF 0000:0c:00.1
+PCI DEV: 1022:1487 class 0x040300 BDF 0000:0c:00.4
+PCI DEV: 1022:148a class 0x130000 BDF 0000:0b:00.0
+PCI DEV: 1022:149c class 0x0c0330 BDF 0000:0c:00.3
+PCI DEV: 1022:43c6 class 0x060400 BDF 0000:02:00.2
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:03:00.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:03:01.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:03:02.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:03:03.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:03:04.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:03:09.0
+PCI DEV: 1022:43c8 class 0x010601 BDF 0000:02:00.1
+PCI DEV: 1022:43d0 class 0x0c0330 BDF 0000:02:00.0
+PCI DEV: 1022:790b class 0x0c0500 BDF 0000:00:14.0
+PCI DEV: 1022:790e class 0x060100 BDF 0000:00:14.3
+PCI DEV: 10de:228b class 0x040300 BDF 0000:0a:00.1
+PCI DEV: 10de:2486 class 0x030000 BDF 0000:0a:00.0
+PCI DEV: 15b7:5009 class 0x010802 BDF 0000:01:00.0
+PCI DEV: 1b21:1343 class 0x0c0330 BDF 0000:09:00.0
+PCI DEV: 2646:5008 class 0x010802 BDF 0000:08:00.0
+PCI DEV: 8086:1539 class 0x020000 BDF 0000:07:00.0
+PCI DEV: 8086:2723 class 0x028000 BDF 0000:04:00.0
+PLATFORM: Secure Boot = unknown
+NVIDIA driver: NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.85.02  Release Build  (builder@)  
+PLATFORM: GSP firmware = active (nvidia-smi)
+GPU 1: NVIDIA GeForce RTX 3060 Ti
+GPU 1 PCI: 10de:2486 SUBSYS 36633842 BDF 0a:00.0
+GPU 1 family: ga10x (Ampere GA103/104/106/107) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.04.38.80.6B (nvidia-smi)
+GPU 1 driver: 620.85.02 (nvidia-smi); GSP firmware = active
+GPU 1 RTD3: Linux power/control = on (runtime PM disabled - unlock-retaining shape)
+GPU 1 power mapping: runtime_pm=on/active, PMCSR=unknown; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+===== end inventory =====
+ADVISORY: none of the known pre-flight cautions apply
+USB4: Linux Thunderbolt/USB4 subsystem present but no devices enumerated
+inventory complete - read-only, nothing was written
+posting this block? review it and redact anything you consider personal first

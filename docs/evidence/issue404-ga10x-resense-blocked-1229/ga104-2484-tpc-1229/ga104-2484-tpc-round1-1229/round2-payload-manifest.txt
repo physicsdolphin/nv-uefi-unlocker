@@ -1,0 +1,9 @@
+payload manifest (offline artifact; hardware execution is a separately gated decision)
+  family:  ga102
+  gate:    pivot (GA102 base-pivot lane, FIELD-PROVEN on GA106 2026-11-30: the bendy2/90HX-stockflow chain + the -0x1344 popper pivot to the secondary grid @0xE074; capacity 59; attempt B6 depth59 delivered 59/59 with WITNESS 0xc0de2019 = the exact full-traversal value - the landing-height question closed; the B2/B4 canary zeros were the post-walk erase race, not non-delivery) [custom --writes: operands UNPROVEN]
+  writes:  0x823804=0xffffffff, 0x8200d8=0xffffffff, 0x8200d0=0xffffffff, 0x8200d4=0xffffffff, 0x8200dc=0xffffffff, 0x8200e0=0xffffffff, 0x8200e4=0xffffffff, 0x8200e8=0xffffffff, 0x8200ec=0xffffffff, 0x8200f0=0xffffffff, 0x8200f4=0xffffffff, 0x8200f8=0xffffffff, 0x8200fc=0xffffffff, 0x82048c=0x0, 0x8205b4=0x0, 0x820b7c=0x0, 0x821058=0x0, 0x821064=0x0, 0x820040=0x1, 0x8203f0=0x0, 0x820084=0x0, 0x820760=0x0, 0x820838=0x0, 0x82381c=0x88888888, 0x823820=0x8, 0x8200d8=0xffffffff
+  sha256:  320a819e93c01cf2cba3302020939ecd64b6fa7d5a107c59e1f089243a740e85
+  preconditions:
+    - cold FEAT PLM write-enable nibble [7:4] must read 8 (0 = professional template: the payload write cannot latch, issue #237)
+    - GA10x verdict is the wait-PLM flip; SS0=0x88888888 / SS1 low nibble 8 are HOST-side writes after the flip
+    - UNPROVEN: custom --writes operands supplied under a gate lane; the gate grammar's field evidence does not establish this exact chain (simulation-validated only)

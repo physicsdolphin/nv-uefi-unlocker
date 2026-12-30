@@ -1,0 +1,25 @@
+Round 3 (completeness run) - 2026-12-29
+========================================
+Payload: v67-ga102-pivot-doors59.bin (maintainer release, v2.3.0-rc-ampere-diag)
+  SHA-256: ede94c3573d9e951708a11208355052fe1ed94626c5717fb6d51e725af5378bc
+  FNV-1a32 (expected loader warning): 0x16c1113d
+  Staged as: E:\v67-ga102-four-plm.bin (drop-in filename), 64,000 B
+  Round-2 27-write payload backed up at: E:\v67-ga102-four-plm.bin.round2-27w.bak (SHA 320a819e...)
+tx.ini: tpc_unlock = GPC0.TPC0 (unchanged)
+Loader: GA104-extended BOOTX64.EFI (unchanged from rounds 1-2)
+
+59-write list (from release manifest, verified against SHA256SUMS):
+  44 gate opens (0xffffffff): 0x823804, 0x8200d0-d4-d8-dc-e0-e4-e8-ec-f0-f4-f8-fc,
+    0x823800, 0x823b00, 0x1fa7c4-c8, 0x1fa7cc=0xfffff0ff, 0x9a0008/0c, 0x9a0148/4c,
+    0x9a0168, 0x9a03f0, 0x9a0554, 0x88ab4, 0x88fe8/ec/f0/f8, 0x8e1b0-b4-b8-bc,
+    0x100b10/38/84/9c, 0x118128, 0x1200a0/a4, 0xe5c4, 0xe2b0, 0xe2b4
+  OPT_SECURE clears (=0): 0x82048c, 0x8205b4, 0x820b7c
+  Resense/latch: 0x821058=0, 0x821064=0
+  Override enables: 0x820040=1, 0x8203f0=0, 0x820084=0
+  Target clears (BOTH GPC0 and GPC1): 0x820760=0, 0x820764=0, 0x820838=0, 0x82083c=0
+  SS: 0x82381c=0x88888888, 0x823820=0x8
+  Terminal re-assert: 0x8200d8=0xffffffff
+
+Expected outcome (per prior analysis): 0x821058 stays 1 -> ResenseBlocked (definitive
+negative for the report). Watch items: 0x820760/0x820764 direct-write readback, PLMSCAN
+deltas, DSOV, EN_SW_OVERRIDE, STATUS, active TPC count (23 -> 23 or 23 -> 24).

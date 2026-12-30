@@ -1,0 +1,120 @@
+{
+  "schema": "nvuu-compat-profile/2",
+  "created_utc": "2026-12-29T23:57:15Z",
+  "sources": [
+    {
+      "file": "host-d-loader.log",
+      "sha256": "a621df0e38bdb1917a9c45c33ac1c641eff0fd6f76067088a137074b5ff1b48e"
+    },
+    {
+      "file": "host-d-inventory.txt",
+      "sha256": "df7eb418c39bc9806edefb95a2b216ba47330a6161043c4b1b0bab2bc27501cc"
+    }
+  ],
+  "platform": {
+    "os": "Omarchy (kernel 7.3.11-2-omarchy, x86_64)",
+    "cpu": "AMD Ryzen 9 5950X 16-Core Processor (16 cores / 32 threads)",
+    "board": "Micro-Star International Co., Ltd. MAG X570 TOMAHAWK WIFI (MS-7C84) (system: Micro-Star International Co., Ltd. MS-7C84)",
+    "bios": "1.K1 (09/10/2025)",
+    "chassis": "desktop/tower (SMBIOS chassis type 3)",
+    "ram": "48075 MiB physical",
+    "ram_slots": [
+      "none decoded (SMBIOS Type 17 absent or unreadable)"
+    ],
+    "disks": [
+      "#0 dm-0 - 951.8 GiB",
+      "#1 Samsung SSD 980 1TB - 931.5 GiB  GUID=<partition-guid-redacted>",
+      "#2 XPG GAMMIX S11 Pro - 953.8 GiB  GUID=<partition-guid-redacted>",
+      "#3 Cruzer Fit - 28.6 GiB  GUID=<partition-guid-redacted>"
+    ],
+    "partitions": [
+      "disk 1 @ 1 MiB size 1.0 GiB (unmounted) ?  part1 GUID=<partition-guid-redacted>",
+      "disk 1 @ 1.0 GiB size 898.5 GiB /mnt/data btrfs free 239.1 GiB / 898.5 GiB  part2 GUID=<partition-guid-redacted>",
+      "disk 1 @ 899.5 GiB size 31.9 GiB (unmounted) ?  part3 GUID=<partition-guid-redacted>",
+      "disk 2 @ 1 MiB size 2.0 GiB /boot vfat free 1.6 GiB / 1.9 GiB  part1 GUID=<partition-guid-redacted>",
+      "disk 2 @ 2.0 GiB size 951.8 GiB (unmounted) ?  part2 GUID=<partition-guid-redacted>",
+      "disk 3 @ 1 MiB size 28.6 GiB /run/media/<user>/Ventoy exfat free 16.7 GiB / 28.6 GiB  part1 GUID=<partition-guid-redacted>",
+      "disk 3 @ 28.6 GiB size 32 MiB /run/media/<user>/VTOYEFI vfat free 4 MiB / 31 MiB  part2 GUID=<partition-guid-redacted>"
+    ],
+    "pci_devices": [
+      "1022:1440 class 0x060000 BDF 0000:00:18.0",
+      "1022:1441 class 0x060000 BDF 0000:00:18.1",
+      "1022:1442 class 0x060000 BDF 0000:00:18.2",
+      "1022:1443 class 0x060000 BDF 0000:00:18.3",
+      "1022:1444 class 0x060000 BDF 0000:00:18.4",
+      "1022:1445 class 0x060000 BDF 0000:00:18.5",
+      "1022:1446 class 0x060000 BDF 0000:00:18.6",
+      "1022:1447 class 0x060000 BDF 0000:00:18.7",
+      "1022:1480 class 0x060000 BDF 0000:00:00.0",
+      "1022:1481 class 0x080600 BDF 0000:00:00.2",
+      "1022:1482 class 0x060000 BDF 0000:00:01.0",
+      "1022:1482 class 0x060000 BDF 0000:00:02.0",
+      "1022:1482 class 0x060000 BDF 0000:00:03.0",
+      "1022:1482 class 0x060000 BDF 0000:00:04.0",
+      "1022:1482 class 0x060000 BDF 0000:00:05.0",
+      "1022:1482 class 0x060000 BDF 0000:00:07.0",
+      "1022:1482 class 0x060000 BDF 0000:00:08.0",
+      "1022:1483 class 0x060400 BDF 0000:00:01.1",
+      "1022:1483 class 0x060400 BDF 0000:00:01.2",
+      "1022:1483 class 0x060400 BDF 0000:00:03.1",
+      "1022:1484 class 0x060400 BDF 0000:00:07.1",
+      "1022:1484 class 0x060400 BDF 0000:00:08.1",
+      "1022:1485 class 0x130000 BDF 0000:2a:00.0",
+      "1022:1485 class 0x130000 BDF 0000:2f:00.0",
+      "1022:1486 class 0x108000 BDF 0000:2f:00.1",
+      "1022:1487 class 0x040300 BDF 0000:2f:00.4",
+      "1022:148a class 0x130000 BDF 0000:2e:00.0",
+      "1022:149c class 0x0c0330 BDF 0000:2a:00.1",
+      "1022:149c class 0x0c0330 BDF 0000:2a:00.3",
+      "1022:149c class 0x0c0330 BDF 0000:2f:00.3",
+      "1022:57a3 class 0x060400 BDF 0000:21:01.0",
+      "1022:57a3 class 0x060400 BDF 0000:21:04.0",
+      "1022:57a3 class 0x060400 BDF 0000:21:06.0",
+      "1022:57a4 class 0x060400 BDF 0000:21:08.0",
+      "1022:57a4 class 0x060400 BDF 0000:21:09.0",
+      "1022:57a4 class 0x060400 BDF 0000:21:0a.0",
+      "1022:57ad class 0x060400 BDF 0000:20:00.0",
+      "1022:7901 class 0x010601 BDF 0000:2b:00.0",
+      "1022:7901 class 0x010601 BDF 0000:2c:00.0",
+      "1022:790b class 0x0c0500 BDF 0000:00:14.0",
+      "1022:790e class 0x060100 BDF 0000:00:14.3",
+      "10de:1aef class 0x040300 BDF 0000:2d:00.1",
+      "10de:2204 class 0x030000 BDF 0000:2d:00.0",
+      "10ec:8125 class 0x020000 BDF 0000:26:00.0",
+      "144d:a809 class 0x010802 BDF 0000:01:00.0",
+      "1cc1:8201 class 0x010802 BDF 0000:23:00.0",
+      "8086:2723 class 0x028000 BDF 0000:28:00.0"
+    ]
+  },
+  "platform_note": "",
+  "gpus": [
+    {
+      "device_id": "10de:2204",
+      "family": "ga102 (Ampere)",
+      "family_verdict": "IN-SCOPE",
+      "desc": "NVIDIA GeForce RTX 3090",
+      "subsys": "39783842",
+      "vbios": "",
+      "driver": "nvidia-smi",
+      "bdf": "2d:00.0",
+      "fields": {}
+    }
+  ],
+  "loader_verdicts": [
+    "[  11727ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x0 SS1=0x0",
+    "[  11727ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00400080 (0 = full speed; badf5040 = PLM still closed)",
+    "[  11727ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0xd85c0000 WPR2_HI=0x5ffee00",
+    "[  11727ms] INFO : loader::tx_booter: POST-BOOT: WITNESS 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)",
+    "[  11728ms] INFO : loader::tx_booter: POST-BOOT: WPRCFG=0x4cb8f FBPA=0xffffff0f WPR=0x4cb8f (informational on Ada default)",
+    "[  11729ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8",
+    "[  11730ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x823808=0x03900888 (was 0x01100080) READOUT_0 0x823814=0x00000233->0x00000300",
+    "[  12237ms] INFO : loader::tx_booter: POST-FLR: GFW halted the cores",
+    "[  12238ms] INFO : loader::tx_booter: POST-FLR: WPR2=0x1ffffe00/0x0",
+    "[  12251ms] INFO : loader::tx: POST-FLR: QUADRO ovr=0x03900888 readout0=0x00000300",
+    "[  12252ms] INFO : loader::tx: POST-FLR: verified (selectors survive AON)",
+    "[  13354ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored",
+    "[  13355ms] INFO : loader: SELECTOR RESULT: transaction complete",
+    "[  13356ms] INFO : loader::tx: HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xbadf5040 ss0=0xbadf5040 ss1=0xbadf5040 readout=0xbadf5040 | tu10x:unlock=false ga/ada:s"
+  ],
+  "note": ""
+}

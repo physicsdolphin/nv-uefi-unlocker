@@ -1,0 +1,583 @@
+{
+  "date": "2026-12-29T07:54:38.892654-05:00",
+  "label": "baseline",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "sm": 34,
+  "torch": "2.16.0+cu132",
+  "cuda": "13.2",
+  "n": 8192,
+  "initial": [
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "20",
+      "memory.free": "11685",
+      "temperature.gpu": "42.37",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "21.31"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "9",
+      "memory.free": "11685",
+      "temperature.gpu": "42.34",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "21.31"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "12",
+      "memory.free": "11687",
+      "temperature.gpu": "42.34",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "21.27"
+    }
+  ],
+  "metrics": {
+    "FP16_to_FP32": {
+      "median": 43.884,
+      "unit": "TFLOPS",
+      "runs": [
+        41.9,
+        44.158,
+        43.306,
+        43.336,
+        44.174,
+        44.283,
+        43.884
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "11038",
+        "temperature.gpu": "56.27",
+        "clocks.sm": "2700",
+        "clocks.mem": "9001",
+        "power.draw": "79.92"
+      },
+      "sample_max_abs_error": 0.0008541375282220542
+    },
+    "BF16_to_FP32": {
+      "median": 44.39,
+      "unit": "TFLOPS",
+      "runs": [
+        44.075,
+        44.792,
+        44.497,
+        44.39,
+        44.714,
+        43.877,
+        43.786
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "11013",
+        "temperature.gpu": "57.29",
+        "clocks.sm": "2715",
+        "clocks.mem": "9001",
+        "power.draw": "154.39"
+      },
+      "sample_max_abs_error": 0.0004363332409411669
+    },
+    "FP32": {
+      "median": 12.344,
+      "unit": "TFLOPS",
+      "runs": [
+        12.255,
+        12.344,
+        12.525,
+        12.401,
+        12.469,
+        12.247,
+        12.131
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "10501",
+        "temperature.gpu": "60.02",
+        "clocks.sm": "2310",
+        "clocks.mem": "9001",
+        "power.draw": "161.03"
+      },
+      "sample_max_abs_error": 0.0005480811536813235
+    },
+    "device_copy": {
+      "median": 243.905,
+      "unit": "GB/s",
+      "runs": [
+        243.905,
+        243.139,
+        248.556,
+        244.557,
+        239.793,
+        246.05,
+        238.967
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "54",
+        "memory.free": "10501",
+        "temperature.gpu": "53.43",
+        "clocks.sm": "2265",
+        "clocks.mem": "9001",
+        "power.draw": "153.35"
+      }
+    }
+  }
+}
+
+{
+  "date": "2026-12-29T07:54:48.735398-05:00",
+  "label": "check",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "sm": 34,
+  "torch": "2.16.0+cu132",
+  "cuda": "13.2",
+  "n": 8192,
+  "initial": [
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "11",
+      "memory.free": "11699",
+      "temperature.gpu": "43.88",
+      "clocks.sm": "240",
+      "clocks.mem": "9001",
+      "power.draw": "21.71"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "17",
+      "memory.free": "11703",
+      "temperature.gpu": "43.83",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "21.72"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "12",
+      "memory.free": "11702",
+      "temperature.gpu": "43.75",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "21.74"
+    }
+  ],
+  "metrics": {
+    "FP16_to_FP32": {
+      "median": 43.56,
+      "unit": "TFLOPS",
+      "runs": [
+        42.603,
+        44.032,
+        43.56,
+        43.568,
+        44.382,
+        43.211,
+        43.33
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "11045",
+        "temperature.gpu": "53.87",
+        "clocks.sm": "2700",
+        "clocks.mem": "9001",
+        "power.draw": "98.96"
+      },
+      "sample_max_abs_error": 0.0008541375282220542
+    },
+    "BF16_to_FP32": {
+      "median": 43.79,
+      "unit": "TFLOPS",
+      "runs": [
+        43.447,
+        43.79,
+        43.464,
+        44.005,
+        43.396,
+        45.387,
+        45.053
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "11023",
+        "temperature.gpu": "58.81",
+        "clocks.sm": "2730",
+        "clocks.mem": "9001",
+        "power.draw": "154.24"
+      },
+      "sample_max_abs_error": 0.0004363332409411669
+    },
+    "FP32": {
+      "median": 12.505,
+      "unit": "TFLOPS",
+      "runs": [
+        12.475,
+        12.505,
+        12.643,
+        12.56,
+        12.628,
+        12.331,
+        11.916
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "85",
+        "memory.free": "10517",
+        "temperature.gpu": "60.13",
+        "clocks.sm": "2235",
+        "clocks.mem": "9001",
+        "power.draw": "158.07"
+      },
+      "sample_max_abs_error": 0.0005480811536813235
+    },
+    "device_copy": {
+      "median": 235.3,
+      "unit": "GB/s",
+      "runs": [
+        240.086,
+        237.413,
+        232.322,
+        233.727,
+        242.876,
+        235.3,
+        231.032
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "99",
+        "memory.free": "10516",
+        "temperature.gpu": "49.32",
+        "clocks.sm": "2775",
+        "clocks.mem": "9001",
+        "power.draw": "148.17"
+      }
+    }
+  }
+}
+
+{
+  "date": "2026-12-29T08:21:05.968468-05:00",
+  "label": "check",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "sm": 36,
+  "torch": "2.16.0+cu132",
+  "cuda": "13.2",
+  "n": 8192,
+  "initial": [
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "7",
+      "memory.free": "14862",
+      "temperature.gpu": "38.70",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "20.66"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "11",
+      "memory.free": "14859",
+      "temperature.gpu": "38.70",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "20.65"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "16",
+      "memory.free": "14859",
+      "temperature.gpu": "38.72",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "20.83"
+    }
+  ],
+  "metrics": {
+    "FP16_to_FP32": {
+      "median": 62.739,
+      "unit": "TFLOPS",
+      "runs": [
+        62.951,
+        62.079,
+        62.739,
+        63.181,
+        63.85,
+        61.488,
+        61.445
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "14200",
+        "temperature.gpu": "52.05",
+        "clocks.sm": "2325",
+        "clocks.mem": "9001",
+        "power.draw": "59.49"
+      },
+      "sample_max_abs_error": 0.0005979378765914589
+    },
+    "BF16_to_FP32": {
+      "median": 62.185,
+      "unit": "TFLOPS",
+      "runs": [
+        32.125,
+        62.185,
+        62.63,
+        61.85,
+        62.805,
+        61.481,
+        63.674
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "14176",
+        "temperature.gpu": "53.48",
+        "clocks.sm": "2415",
+        "clocks.mem": "9001",
+        "power.draw": "130.03"
+      },
+      "sample_max_abs_error": 0.0005055014044046402
+    },
+    "FP32": {
+      "median": 15.771,
+      "unit": "TFLOPS",
+      "runs": [
+        15.843,
+        15.597,
+        15.673,
+        15.841,
+        15.814,
+        15.757,
+        15.771
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "13664",
+        "temperature.gpu": "55.88",
+        "clocks.sm": "2355",
+        "clocks.mem": "9001",
+        "power.draw": "154.60"
+      },
+      "sample_max_abs_error": 0.0012404398306102848
+    },
+    "device_copy": {
+      "median": 235.715,
+      "unit": "GB/s",
+      "runs": [
+        231.576,
+        232.639,
+        238.448,
+        236.521,
+        235.715,
+        234.624,
+        236.272
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "58",
+        "memory.free": "13664",
+        "temperature.gpu": "44.74",
+        "clocks.sm": "2655",
+        "clocks.mem": "9001",
+        "power.draw": "151.50"
+      }
+    }
+  }
+}
+
+{
+  "date": "2026-12-29T08:21:15.044964-05:00",
+  "label": "check",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "sm": 36,
+  "torch": "2.16.0+cu132",
+  "cuda": "13.2",
+  "n": 8192,
+  "initial": [
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "12",
+      "memory.free": "14863",
+      "temperature.gpu": "39.77",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "20.67"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "6",
+      "memory.free": "14859",
+      "temperature.gpu": "39.75",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "20.68"
+    },
+    {
+      "driver_version": "621.47",
+      "pci.device_id": "0x280510DE",
+      "pci.sub_device_id": "0x41231458",
+      "utilization.gpu": "16",
+      "memory.free": "14861",
+      "temperature.gpu": "39.72",
+      "clocks.sm": "210",
+      "clocks.mem": "9001",
+      "power.draw": "20.68"
+    }
+  ],
+  "metrics": {
+    "FP16_to_FP32": {
+      "median": 61.196,
+      "unit": "TFLOPS",
+      "runs": [
+        61.238,
+        59.811,
+        61.196,
+        63.426,
+        60.864,
+        61.142,
+        61.205
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "14202",
+        "temperature.gpu": "52.88",
+        "clocks.sm": "2355",
+        "clocks.mem": "9001",
+        "power.draw": "72.99"
+      },
+      "sample_max_abs_error": 0.0005979378765914589
+    },
+    "BF16_to_FP32": {
+      "median": 64.021,
+      "unit": "TFLOPS",
+      "runs": [
+        64.834,
+        63.801,
+        63.974,
+        63.951,
+        64.116,
+        64.785,
+        64.021
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "99",
+        "memory.free": "14178",
+        "temperature.gpu": "54.37",
+        "clocks.sm": "2385",
+        "clocks.mem": "9001",
+        "power.draw": "131.22"
+      },
+      "sample_max_abs_error": 0.0005055014044046402
+    },
+    "FP32": {
+      "median": 15.732,
+      "unit": "TFLOPS",
+      "runs": [
+        15.978,
+        15.724,
+        15.773,
+        15.207,
+        15.732,
+        15.801,
+        15.325
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "100",
+        "memory.free": "13671",
+        "temperature.gpu": "57.04",
+        "clocks.sm": "2355",
+        "clocks.mem": "9001",
+        "power.draw": "156.54"
+      },
+      "sample_max_abs_error": 0.0012404398306102848
+    },
+    "device_copy": {
+      "median": 238.241,
+      "unit": "GB/s",
+      "runs": [
+        231.627,
+        237.12,
+        243.47,
+        244.234,
+        241.981,
+        238.241,
+        229.356
+      ],
+      "after": {
+        "driver_version": "621.47",
+        "pci.device_id": "0x280510DE",
+        "pci.sub_device_id": "0x41231458",
+        "utilization.gpu": "54",
+        "memory.free": "13671",
+        "temperature.gpu": "46.09",
+        "clocks.sm": "2775",
+        "clocks.mem": "9001",
+        "power.draw": "150.91"
+      }
+    }
+  }
+}

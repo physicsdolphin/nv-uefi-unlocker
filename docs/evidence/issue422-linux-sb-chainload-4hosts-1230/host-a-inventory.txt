@@ -1,0 +1,68 @@
+===== diag-unlock inventory (read-only; no root, no BAR0) =====
+OS:      Omarchy (kernel 7.3.11-2-omarchy, x86_64)
+CPU:     AMD Ryzen 7 1700 Eight-Core Processor (8 cores / 16 threads)
+BOARD:   ASRock B450M-HDV R4.0 (system: To Be Filled By O.E.M. To Be Filled By O.E.M.)
+BIOS:    P4.80 (08/03/2021)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM:     32004 MiB physical
+RAM SLOT: none decoded (SMBIOS Type 17 absent or unreadable)
+DISK: #0 dm-0 - 236.4 GiB
+DISK: #1 ST1000DM010-2EP1 - 931.5 GiB  GUID=<partition-guid-redacted>
+PART: disk 1 @ 1 MiB size 931.5 GiB /srv/media btrfs free 604.4 GiB / 931.5 GiB  part1 GUID=<partition-guid-redacted>
+DISK: #2 Micron 1100 SATA - 238.4 GiB  GUID=<partition-guid-redacted>
+PART: disk 2 @ 1 MiB size 2.0 GiB /boot vfat free 1.5 GiB / 1.9 GiB  part1 GUID=<partition-guid-redacted>
+PART: disk 2 @ 2.0 GiB size 236.4 GiB (unmounted) ?  part2 GUID=<partition-guid-redacted>
+PCI DEV: 1022:1450 class 0x060000 BDF 0000:00:00.0
+PCI DEV: 1022:1451 class 0x080600 BDF 0000:00:00.2
+PCI DEV: 1022:1452 class 0x060000 BDF 0000:00:01.0
+PCI DEV: 1022:1452 class 0x060000 BDF 0000:00:02.0
+PCI DEV: 1022:1452 class 0x060000 BDF 0000:00:03.0
+PCI DEV: 1022:1452 class 0x060000 BDF 0000:00:04.0
+PCI DEV: 1022:1452 class 0x060000 BDF 0000:00:07.0
+PCI DEV: 1022:1452 class 0x060000 BDF 0000:00:08.0
+PCI DEV: 1022:1453 class 0x060400 BDF 0000:00:01.3
+PCI DEV: 1022:1453 class 0x060400 BDF 0000:00:03.1
+PCI DEV: 1022:1454 class 0x060400 BDF 0000:00:07.1
+PCI DEV: 1022:1454 class 0x060400 BDF 0000:00:08.1
+PCI DEV: 1022:1455 class 0x130000 BDF 0000:0a:00.0
+PCI DEV: 1022:1456 class 0x108000 BDF 0000:09:00.2
+PCI DEV: 1022:1457 class 0x040300 BDF 0000:0a:00.3
+PCI DEV: 1022:145a class 0x130000 BDF 0000:09:00.0
+PCI DEV: 1022:145c class 0x0c0330 BDF 0000:09:00.3
+PCI DEV: 1022:1460 class 0x060000 BDF 0000:00:18.0
+PCI DEV: 1022:1461 class 0x060000 BDF 0000:00:18.1
+PCI DEV: 1022:1462 class 0x060000 BDF 0000:00:18.2
+PCI DEV: 1022:1463 class 0x060000 BDF 0000:00:18.3
+PCI DEV: 1022:1464 class 0x060000 BDF 0000:00:18.4
+PCI DEV: 1022:1465 class 0x060000 BDF 0000:00:18.5
+PCI DEV: 1022:1466 class 0x060000 BDF 0000:00:18.6
+PCI DEV: 1022:1467 class 0x060000 BDF 0000:00:18.7
+PCI DEV: 1022:43c6 class 0x060400 BDF 0000:01:00.2
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:02:00.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:02:01.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:02:04.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:02:06.0
+PCI DEV: 1022:43c7 class 0x060400 BDF 0000:02:07.0
+PCI DEV: 1022:43c8 class 0x010601 BDF 0000:01:00.1
+PCI DEV: 1022:43d5 class 0x0c0330 BDF 0000:01:00.0
+PCI DEV: 1022:7901 class 0x010601 BDF 0000:0a:00.2
+PCI DEV: 1022:790b class 0x0c0500 BDF 0000:00:14.0
+PCI DEV: 1022:790e class 0x060100 BDF 0000:00:14.3
+PCI DEV: 10de:22be class 0x040300 BDF 0000:08:00.1
+PCI DEV: 10de:2882 class 0x030000 BDF 0000:08:00.0
+PCI DEV: 10ec:8168 class 0x020000 BDF 0000:07:00.0
+PLATFORM: Secure Boot = unknown
+NVIDIA driver: NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.85.02  Release Build  (builder@)  
+PLATFORM: GSP firmware = active (nvidia-smi)
+GPU 1: NVIDIA GeForce RTX 4060
+GPU 1 PCI: 10de:2882 SUBSYS 89031043 BDF 08:00.0
+GPU 1 family: ad10x (Ada) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 95.07.31.00.3F (nvidia-smi)
+GPU 1 driver: 620.85.02 (nvidia-smi); GSP firmware = active
+GPU 1 RTD3: Linux power/control = on (runtime PM disabled - unlock-retaining shape)
+GPU 1 power mapping: runtime_pm=on/active, PMCSR=unknown; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+===== end inventory =====
+ADVISORY: NVIDIA runtime D3 enabled (DynamicPowerManagement=3) - D3cold parks erase the volatile unlock after handoff (issue #9); fix: NVreg_DynamicPowerManagement=0x00 in modprobe.d, then reboot; one-shot fixer: sudo bash tools/disable-rtd3.sh (repo)
+USB4: Linux Thunderbolt/USB4 subsystem present but no devices enumerated
+inventory complete - read-only, nothing was written
+posting this block? review it and redact anything you consider personal first

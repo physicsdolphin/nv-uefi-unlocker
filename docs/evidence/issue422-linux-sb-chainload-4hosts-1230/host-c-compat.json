@@ -1,0 +1,137 @@
+{
+  "schema": "nvuu-compat-profile/2",
+  "created_utc": "2026-12-29T23:57:15Z",
+  "sources": [
+    {
+      "file": "host-c-loader.log",
+      "sha256": "fc9450e3206c64f11f19e1c22b285327402a0a15a067037e3af2abba238e63d1"
+    },
+    {
+      "file": "host-c-inventory.txt",
+      "sha256": "0adf177107dc041c455c5d1b061cc23dec949b8524cf6db24ad64a5733710ae3"
+    }
+  ],
+  "platform": {
+    "os": "Omarchy (kernel 7.3.11-2-omarchy, x86_64)",
+    "cpu": "Intel(R) Core(TM) i5-9500 CPU @ 3.00GHz (6 cores / 6 threads)",
+    "board": "Micro-Star International Co., Ltd. B360-F PRO (MS-7B25) (system: Micro-Star International Co., Ltd. MS-7B25)",
+    "bios": "1.C0 (07/10/2024)",
+    "chassis": "desktop/tower (SMBIOS chassis type 3)",
+    "ram": "15728 MiB physical",
+    "ram_slots": [
+      "none decoded (SMBIOS Type 17 absent or unreadable)"
+    ],
+    "disks": [
+      "#0 dm-0 - 236.4 GiB",
+      "#1 ADATA SU635 - 223.5 GiB  GUID=<partition-guid-redacted>",
+      "#2 TEAM T253X2256G - 238.4 GiB  GUID=<partition-guid-redacted>"
+    ],
+    "partitions": [
+      "disk 1 @ 1 MiB size 8.0 GiB (unmounted) ?  part1 GUID=<partition-guid-redacted>",
+      "disk 1 @ 8.0 GiB size 215.5 GiB /mnt/data1 btrfs free 144.0 GiB / 215.5 GiB  part2 GUID=<partition-guid-redacted>",
+      "disk 2 @ 1 MiB size 2.0 GiB /boot vfat free 1.5 GiB / 1.9 GiB  part1 GUID=<partition-guid-redacted>",
+      "disk 2 @ 2.0 GiB size 236.4 GiB (unmounted) ?  part2 GUID=<partition-guid-redacted>"
+    ],
+    "pci_devices": [
+      "10de:228b class 0x040300 BDF 0000:01:00.1",
+      "10de:22be class 0x040300 BDF 0000:0b:00.1",
+      "10de:22be class 0x040300 BDF 0000:0d:00.1",
+      "10de:2486 class 0x030000 BDF 0000:01:00.0",
+      "10de:2882 class 0x030000 BDF 0000:0b:00.0",
+      "10de:2882 class 0x030000 BDF 0000:0d:00.0",
+      "1b21:1187 class 0x060400 BDF 0000:02:00.0",
+      "1b21:1187 class 0x060400 BDF 0000:03:01.0",
+      "1b21:1187 class 0x060400 BDF 0000:03:02.0",
+      "1b21:1187 class 0x060400 BDF 0000:03:03.0",
+      "1b21:1187 class 0x060400 BDF 0000:03:04.0",
+      "1b21:1187 class 0x060400 BDF 0000:03:05.0",
+      "1b21:1187 class 0x060400 BDF 0000:03:06.0",
+      "1b21:1187 class 0x060400 BDF 0000:03:07.0",
+      "8086:15bc class 0x020000 BDF 0000:00:1f.6",
+      "8086:1901 class 0x060400 BDF 0000:00:01.0",
+      "8086:1911 class 0x088000 BDF 0000:00:08.0",
+      "8086:3e92 class 0x030000 BDF 0000:00:02.0",
+      "8086:3ec2 class 0x060000 BDF 0000:00:00.0",
+      "8086:a308 class 0x060100 BDF 0000:00:1f.0",
+      "8086:a323 class 0x0c0500 BDF 0000:00:1f.4",
+      "8086:a324 class 0x0c8000 BDF 0000:00:1f.5",
+      "8086:a330 class 0x060400 BDF 0000:00:1d.0",
+      "8086:a333 class 0x060400 BDF 0000:00:1d.3",
+      "8086:a33e class 0x060400 BDF 0000:00:1c.0",
+      "8086:a33f class 0x060400 BDF 0000:00:1c.7",
+      "8086:a352 class 0x010601 BDF 0000:00:17.0",
+      "8086:a360 class 0x078000 BDF 0000:00:16.0",
+      "8086:a36d class 0x0c0330 BDF 0000:00:14.0",
+      "8086:a36f class 0x050000 BDF 0000:00:14.2",
+      "8086:a379 class 0x118000 BDF 0000:00:12.0"
+    ]
+  },
+  "platform_note": "",
+  "gpus": [
+    {
+      "device_id": "10de:2486",
+      "family": "ga10x (Ampere GA103/104/106/107)",
+      "family_verdict": "IN-SCOPE",
+      "desc": "NVIDIA GeForce RTX 3060 Ti",
+      "subsys": "36633842",
+      "vbios": "",
+      "driver": "nvidia-smi",
+      "bdf": "01:00.0",
+      "fields": {}
+    },
+    {
+      "device_id": "10de:2882",
+      "family": "ad10x (Ada)",
+      "family_verdict": "IN-SCOPE",
+      "desc": "NVIDIA GeForce RTX 4060",
+      "subsys": "89031043",
+      "vbios": "",
+      "driver": "nvidia-smi",
+      "bdf": "0b:00.0",
+      "fields": {}
+    }
+  ],
+  "loader_verdicts": [
+    "[   6491ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x0 SS1=0x0",
+    "[   6491ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00400080 (0 = full speed; badf5040 = PLM still closed)",
+    "[   6491ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x22818000 WPR2_HI=0x1ffee00",
+    "[   6491ms] INFO : loader::tx_booter: POST-BOOT: WITNESS 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)",
+    "[   6496ms] INFO : loader::tx_booter: POST-BOOT: WPRCFG=0x4cb8f FBPA=0xffffff0f WPR=0x4cb8f (informational on Ada default)",
+    "[   6496ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8",
+    "[   6499ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x823808=0x03900888 (was 0x00100083) READOUT_0 0x823814=0x00000233->0x00000300",
+    "[   6877ms] INFO : loader::tx_booter: POST-FLR: GFW halted the cores",
+    "[   6879ms] INFO : loader::tx_booter: POST-FLR: WPR2=0x1ffffe00/0x0",
+    "[   6897ms] INFO : loader::tx: POST-FLR: QUADRO ovr=0x03900888 readout0=0x00000300",
+    "[   6902ms] INFO : loader::tx: POST-FLR: verified (selectors survive AON)",
+    "[   6911ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored",
+    "[   6913ms] INFO : loader: SELECTOR RESULT: transaction complete",
+    "[   6916ms] INFO : loader::tx: HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xbadf5040 ss0=0xbadf5040 ss1=0xbadf5040 readout=0xbadf5040 | tu10x:unlock=false ga/ada:s",
+    "[   7398ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x0 SS1=0x0",
+    "[   7398ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00410080 (0 = full speed; badf5040 = PLM still closed)",
+    "[   7398ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x67b00001 WPR2_HI=0x1ffae00",
+    "[   7398ms] INFO : loader::tx_booter: POST-BOOT: WITNESS 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)",
+    "[   7404ms] INFO : loader::tx_booter: POST-BOOT: WPRCFG=0x4cb8f FBPA=0xffffff0f WPR=0x4cb8f (informational on Ada default)",
+    "[   7404ms] INFO : loader::tx_booter: POST-BOOT: Ada gates FEAT_PLM=0xffffffff XVE_PLM(0x88ff4)=0xffffffff RECONFIG_PLM(0x8200d8)=0xffffffff",
+    "[   7404ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8",
+    "[   7406ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x823808=0x03900888 (was 0x01100281) READOUT_0 0x823814=0x00000233->0x00000300",
+    "[   7771ms] INFO : loader::tx_booter: POST-FLR: GFW halted the cores",
+    "[   7773ms] INFO : loader::tx_booter: POST-FLR: WPR2=0x1ffffe00/0x0",
+    "[   7791ms] INFO : loader::tx: POST-FLR: QUADRO ovr=0x03900888 readout0=0x00000300",
+    "[   7793ms] INFO : loader::tx: POST-FLR: verified (selectors survive AON)",
+    "[   7802ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored",
+    "[   7805ms] INFO : loader: SELECTOR RESULT: transaction complete",
+    "[   7807ms] INFO : loader::tx: HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xbadf5040 ss0=0xbadf5040 ss1=0xbadf5040 readout=0xbadf5040 | tu10x:unlock=false ga/ada:s",
+    "[   8289ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x0 SS1=0x0",
+    "[   8289ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00410080 (0 = full speed; badf5040 = PLM still closed)",
+    "[   8289ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x67b00001 WPR2_HI=0x1ffae00",
+    "[   8289ms] INFO : loader::tx_booter: POST-BOOT: WITNESS 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)",
+    "[   8291ms] INFO : loader::tx_booter: POST-BOOT: WPRCFG=0x4cb8f FBPA=0xffffff0f WPR=0x4cb8f (informational on Ada default)",
+    "[   8291ms] INFO : loader::tx_booter: POST-BOOT: Ada gates FEAT_PLM=0xffffffff XVE_PLM(0x88ff4)=0xffffffff RECONFIG_PLM(0x8200d8)=0xffffffff",
+    "[   8291ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8",
+    "[   8294ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x823808=0x03900888 (was 0x00100181) READOUT_0 0x823814=0x00000233->0x00000300",
+    "[   8662ms] INFO : loader::tx_booter: POST-FLR: GFW halted the cores",
+    "[   8665ms] INFO : loader::tx_booter: POST-FLR: WPR2=0x1ffffe00/0x0",
+    "[   8682ms] INFO : loader::tx: POST-FLR: QUADRO ovr=0x03900888 readout0=0x00000300"
+  ],
+  "note": ""
+}

@@ -1,0 +1,104 @@
+===== ssdiag inventory v0.9.13 (read-only; no admin, no driver) =====
+OS:      Windows 11 26H2 build 26300.10251
+CPU:     Intel(R) Core(TM) i9-14900HX (family 6 model 0xb7 stepping 1, 24 cores / 32 threads)
+BOARD:   Micro-Star International Co., Ltd. Raider GE78 HX 14VIG (board: Micro-Star International Co., Ltd. MS-17S1)
+BIOS:    E17S1IMS.713 (06/22/2026)
+CHASSIS: laptop/portable (SMBIOS chassis type 10)
+RAM: 48849 MiB physical, 2 SMBIOS slots
+RAM SLOT: Controller0-ChannelA-DIMM0 24576 MiB @ 6800 MT/s (0x0CAB B45DSCG95646B-HM2B)
+RAM SLOT: Controller1-ChannelA-DIMM0 24576 MiB @ 6800 MT/s (0x0CAB B45DSCG95646B-HM2B)
+DISK: #0 Samsung SSD 9100 PRO 8TB - 7452.0 GiB  GUID=9751ca68-86c1-4c21-9864-47f3f94c1a1f
+PART: disk 0 @ 1 MiB size 260 MiB (no letter) FAT32 "SYSTEM" free 220 MiB / 256 MiB  part1 GUID=fb33cf19-7c47-494d-989d-d8e6f2201aa5
+PART: disk 0 @ 277 MiB size 3064.9 GiB C: NTFS "Samsung 9100 PRO" free 2544.7 GiB / 3064.9 GiB  part3 GUID=65f56440-2c1d-4c2e-af25-eae67f9a7567
+PART: disk 0 @ 3065.2 GiB size 1.1 GiB (no letter) NTFS free 114 MiB / 1.1 GiB  part4 GUID=7836b5dd-ff28-40f6-9d71-cfff84b84d05
+PART: disk 0 @ 3066.4 GiB size 743 MiB (no letter) NTFS free 85 MiB / 742 MiB  part5 GUID=7b6ba717-5d80-48e7-8df6-12ffb6a7de7e
+PART: disk 0 @ 3067.1 GiB size 19.5 GiB (no letter) NTFS "RESTORE" free 4.3 GiB / 19.4 GiB  part6 GUID=52e18a7b-e599-4787-94ed-c083cff0af72
+PART: disk 0 @ 3086.6 GiB size 3620.1 GiB D: NTFS "Samsung 9100 PRO" free 1619.1 GiB / 3620.1 GiB  part7 GUID=19de72fe-21e0-11f1-b366-44af280f9032
+PART: disk 0 @ 6706.8 GiB size 1.0 GiB E: FAT32 "新加卷" free 992 MiB / 1020 MiB  part8 GUID=6ba4f1b1-7ab1-45d0-9dfe-9695d25557ab
+PCI DEV: High Definition Audio 控制器 (10de:22bb)
+PCI DEV: Intel(R) GNA Scoring Accelerator module (8086:a74f)
+PCI DEV: Intel(R) Innovation Platform Framework Processor Participant (8086:a71d)
+PCI DEV: Intel(R) LPC Controller/eSPI Controller - 7A0C (8086:7a0c)
+PCI DEV: Intel(R) Management Engine Interface #1 (8086:7a68)
+PCI DEV: Intel(R) PCI Express Root Port #14 - 7A35 (8086:7a35)
+PCI DEV: Intel(R) PCI Express Root Port #15 - 7A36 (8086:7a36)
+PCI DEV: Intel(R) PCI Express Root Port #17 - 7A40 (8086:7a40)
+PCI DEV: Intel(R) PCI Express Root Port #24 - 7A47 (8086:7a47)
+PCI DEV: Intel(R) PCI Express Root Port #9 - 7A30 (8086:7a30)
+PCI DEV: Intel(R) PCIe RC 010 G5 - A70D (8086:a70d)
+PCI DEV: Intel(R) PCIe RC 011 G5 - A72D (8086:a72d)
+PCI DEV: Intel(R) SMBus - 7A23 (8086:7a23)
+PCI DEV: Intel(R) SPI (flash) Controller - 7A24 (8086:7a24)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 7A4C (8086:7a4c)
+PCI DEV: Intel(R) Shared SRAM - 7A27 (8086:7a27)
+PCI DEV: Intel(R) UHD Graphics (8086:a788)
+PCI DEV: Killer E3100G 2.5 Gigabit Ethernet Controller (10ec:3000)
+PCI DEV: Killer(TM) Wi-Fi 7 BE1750x 320MHz Wireless Network Adapter (BE200NGW) (8086:272b)
+PCI DEV: NVIDIA GeForce RTX 4090 Laptop GPU (10de:2717)
+PCI DEV: PCI Express 上游交换机端口 (8086:1133)
+PCI DEV: PCI Express 下游交换机端口 (8086:1133)
+PCI DEV: PCI 标准主机 CPU 桥 (8086:a702)
+PCI DEV: Realtek PCIE CardReader (10ec:5261)
+PCI DEV: Thunderbolt(TM) Controller - 1134 (8086:1134)
+PCI DEV: 标准 NVM Express 控制器 (144d:a810)
+PCI DEV: 符合 USB xHCI 的主机控制器 (8086:1135)
+PCI DEV: 符合 USB xHCI 的主机控制器 (8086:7a60)
+PCI DEV: 英特尔® 智音技术总线 (8086:7a50)
+GPU 1: NVIDIA GeForce RTX 4090 Laptop GPU
+GPU 1 PCI: 10de:2717 SUBSYS 14261462 BDF 01:00.0
+GPU 1 family: ad10x (Ada) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 95.03.3e.00.0a (nvapi)
+GPU 1 driver: 32.0.16.1742 (617.42), dated 9-30-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed) - a cleared canary pairs with this line; fix = FAQ #relock-winrtd3 / tools/disable-rtd3.ps1
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000019
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = ON
+PLATFORM: core isolation (HVCI)       = OFF
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI may still say 2; fail-closed below)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = PRESENT - the documented secure-PCI trigger half
+PLATFORM: the "secure PCI" tier is armed (SDEV table + VBS RUNNING, per the docs).
+  In this tier a raw config-space read is NOT a denied map (win32 5): the
+  secure kernel blocks unsupported access (MCFG mapping named explicitly),
+  and the result is a whole-machine bugcheck 0x1EA
+  (SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION, issue #244).
+  The probe refuses before deploying anything; --inventory and the EFI-side
+  read-only sampler are the driver-free paths. The documented off-switch is
+  firmware (Enhanced Windows Biometric Security / Enhanced Sign-in
+  Security) - a Windows reinstall does not remove the SDEV table.
+PLATFORM: blocklist/HVCI gate is ON, but that alone refuses nothing here.
+  The pinned pmxdrv hash is NOT on the current Microsoft blocklist (checked
+  2026-11 against the OS-delivered and downloadable policies); it loads or
+  fails on the signature gate above, not on this one.
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: laptop chassis - the volatile unlock can drop on sleep/RTD3/MUX events; note the display mode (hybrid vs dGPU-direct) when reporting (FAQ: losing the unlock)
+REFUSED: the Windows "secure PCI" tier is armed on this machine - the documented
+trigger pair is present: an SDEV (Secure Devices) ACPI table plus VBS RUNNING
+(or, if the registry VBS status is absent, plus VBS state UNVERIFIED - refused
+fail-closed, since the value is absent on some VBS-running machines, issue #244).
+In this tier the secure kernel blocks unsupported PCI config-space access -
+parsing the MCFG table and mapping config space to virtual memory is named
+explicitly in the docs - and the access does not come back as a denied map
+(win32 5): it is a whole-machine bugcheck 0x1EA
+(SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION).
+This refusal has no override flag on purpose.
+  - `ssdiag --inventory` still works (PnP only: no driver, no config-space read);
+  - the SS/PLM readback belongs on the EFI side (the read-only sampler);
+  - to confirm the runtime VBS state independently, run:
+      Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard | Select-Object VirtualizationBasedSecurityStatus, SecurityServicesRunning
+    (2 = running; the registry read-back above is NOT the authority - it is
+    absent on some running machines). Only a definitive "VBS not running"
+    clears this gate;
+  - the documented off-switch is FIRMWARE: the UEFI option that publishes the
+    SDEV table (Enhanced Windows Biometric Security / Enhanced Sign-in
+    Security; on the Lenovo page it sits under Security > Virtualization).
+    Disabling it removes the SDEV+VBS restrictions; a Windows reinstall does
+    NOT - the table lives in firmware, so if the tier "disappeared" after a
+    reinstall, VBS is most likely no longer running.

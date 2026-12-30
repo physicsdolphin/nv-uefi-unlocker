@@ -1,0 +1,14 @@
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x196000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  ... GPC 3-11 STATUS=0x3f
+  PHASE 1 arm: GPC0 OVR <- 0x1
+  T_gsp DETECTED at +552.992ms
+  PHASE 2 drop (T_gsp+335.008ms)
+  WPR1 LOCK DETECTED ... drop->lock margin 33.139ms
+  PHASE 3 restore (WPR1-lock+1.008ms)
+  final: OVR=0x1 STATUS=0x0
+  ovr-race: RESULT=RACE-OK
+GR_UNIT_TPC sum=18 (readable 3/3 GPCs)  STATUS_OPT_TPC_GPC active=18/18 (MATCH)
+[PASS] SS: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x00000008 READOUT_1=0x00000000
+[PASS] TPC scan: active=18/18 TPC = 36/36 SM (AD106; 3 GPC x 6 TPC x 2 SM)
+VERDICT: UNLOCKED (override values live)

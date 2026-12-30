@@ -1,0 +1,14 @@
+  PMC_BOOT_0             = 0x196000a1
+  turing 0x4096xx      SS0       0x00409664= 0xbadf5040 [. r4 . r5 ?* ?* 1/4* 1/8*]
+  turing 0x4096xx      SS1       0x0040966c= 0xbadf5040 [.]
+  0x823xxx amp/ada/gb  SS0       0x0082381c= 0x88888888 [full* full* full* full* full* full* full* full*]
+  0x823xxx amp/ada/gb  SS1       0x00823820= 0x00000008 [full*]
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  STATUS_OPT_GPC 0x00820c1c = 0x00000ff8 disabled_mask=0x0 active_mask=0x7 active_gpc=3/3 (full-die slots; bits outside 3 die slots=0xff8 ignored)
+    RING_ENUM_GPC 0x00120078 = 0x00000003 count=3    RING_ENUM_FBP 0x00120074 = 0x00000002 count=2
+  GR_UNIT_TPC sum=17 (readable 3/3 GPCs)  STATUS_OPT_TPC_GPC active=17/18 (MATCH)
+  [PASS] SS: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x00000008 READOUT_1=0x00000000
+  TPC die: AD106 (PMC_BOOT_0=0x196000a1 die=0x196; 3 GPC x 6 TPC x 2 SM = 18 TPC / 36 SM full die)
+  [PASS] TPC scan: active=17/18 TPC = 34/36 SM (AD106; 3 GPC x 6 TPC x 2 SM)
+  VERDICT: UNLOCKED (override values live)
+

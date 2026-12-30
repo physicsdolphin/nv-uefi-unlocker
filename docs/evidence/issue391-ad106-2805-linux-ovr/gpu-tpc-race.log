@@ -1,0 +1,78 @@
+=== gpu-tpc-race 2026-12-29T10:31:12+00:00 ===
+--- attempt 1 ---
+ovr-race REFUSED: target 0000:01:00.0 is bound to driver 'driver' - unbind it before the race (`echo 0000:01:00.0 > /sys/bus/pci/drivers/driver/unbind`) so the trigger can bind nvidia while BAR0 stays mapped
+ovr-race: zero GPU writes - fix the Linux prep above and re-run
+attempt 1 exit=2
+--- attempt 2 ---
+ovr-race REFUSED: target 0000:01:00.0 is bound to driver 'driver' - unbind it before the race (`echo 0000:01:00.0 > /sys/bus/pci/drivers/driver/unbind`) so the trigger can bind nvidia while BAR0 stays mapped
+ovr-race: zero GPU writes - fix the Linux prep above and re-run
+attempt 2 exit=2
+--- attempt 3 ---
+ovr-race REFUSED: target 0000:01:00.0 is bound to driver 'driver' - unbind it before the race (`echo 0000:01:00.0 > /sys/bus/pci/drivers/driver/unbind`) so the trigger can bind nvidia while BAR0 stays mapped
+ovr-race: zero GPU writes - fix the Linux prep above and re-run
+attempt 3 exit=2
+RESULT: race failed after 3 attempts
+=== done 2026-12-29T10:31:22+00:00 ===
+=== gpu-tpc-race 2026-12-29T10:31:41+00:00 ===
+--- attempt 1 ---
+ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound (trigger can perform the probe)
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x196000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 2  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+335ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa814, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: nice=-20, SCHED_FIFO:80 (Linux CFS/RT preemption can still interrupt polling)
+  trigger: modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] trigger spawned: modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] WPR baseline: READ(0x1fa814)=0x08000000 WRITE(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+448.478ms] WPR sync reg(0x1fa814) 0x08000000 -> 0x08000e00
+  [+448.478ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000000 -> 0x08000800
+  [+552.992ms] WPR sync reg(0x1fa814) 0x08000e00 -> 0x08000800
+  [+552.992ms] T_gsp DETECTED: READ(0x1fa814)=0x08000800 WRITE(0x1fa818)=0x08000800
+  [+888.000ms] PHASE 2 drop (T_gsp+335.008ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+921.131ms] WPR sync reg(0x1fa814) 0x08000800 -> 0x08000880
+  [+921.131ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000800 -> 0x08000880
+  [+921.131ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x03f34000
+  [+921.131ms] WPR1 LOCK DETECTED: READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880 (drop->lock margin 33.139ms)
+  [+922.139ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1248.085ms] trigger exit: exit=0
+  final: OVR=0x00000001 STATUS=0x00000000 PMC_BOOT_0=0x196000a1 OK
+  final driver binding: nvidia
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check nvidia-smi / dmesg for driver acceptance)
+attempt 1 exit=0
+post-race modules: nvidia_drm nvidia_modeset nvidia_uvm nvidia 
+--- read-only verify ---
+  (GR_GPC_WINDOW index; observed AD107/TU106: 0x512608=GPC2, 0x522608=unit4 floorswept). Columns
+  opt-dis    SYS_PIPE_DISABLE           = 0x00000000 [Ada bank A: die-constant, NOT GPC0 disable]
+  opt-dis    SYS_PIPE_DEFECTIVE         = 0x00000000 [Ada bank A: die-constant, NOT GPC0 disable]
+  cp-shadow  SYS_PIPE_DISABLE_CP        = 0x00000001 [Ada bank A: die-constant, NOT GPC0 disable]
+  STAT_TPC_GPC0               0x00000000    0x00000000    0xbadf5040
+  GR_GPC_WINDOW 0x00502608+0x8000*g (dense active-GPC unit index per nvdriver; UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; +0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):
+     GPC0  UNITS 0x00502608=0x00440006 tpc=6 w4=4  RED_SWITCH 0x00502614=0x00000a20 PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1 UNK11=1  MYINDEX/GPCID 0x00502618=0x00000000
+     GPC1  UNITS 0x0050a608=0x00440006 tpc=6 w4=4  RED_SWITCH 0x0050a614=0x00000a20 PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1 UNK11=1  MYINDEX/GPCID 0x0050a618=0x00000101
+     GPC2  UNITS 0x00512608=0x00440006 tpc=6 w4=4  RED_SWITCH 0x00512614=0x00000a20 PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1 UNK11=1  MYINDEX/GPCID 0x00512618=0x00000202
+  GR_UNIT_TPC sum=18 (readable 3/3 GPCs)  STATUS_OPT_TPC_GPC active=18/18 (MATCH)
+  [PASS] SS: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x00000008 READOUT_1=0x00000000
+      GPC0   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  verdict: full die active - 18/18 TPC = 36/36 SM; no TPC cut
+  [PASS] TPC scan: active=18/18 TPC = 36/36 SM (AD106; 3 GPC x 6 TPC x 2 SM)
+  VERDICT: UNLOCKED (override values live)
+=== done 2026-12-29T10:31:43+00:00 ===
+

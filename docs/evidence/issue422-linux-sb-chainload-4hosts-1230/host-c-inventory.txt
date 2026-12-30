@@ -1,0 +1,75 @@
+===== diag-unlock inventory (read-only; no root, no BAR0) =====
+OS:      Omarchy (kernel 7.3.11-2-omarchy, x86_64)
+CPU:     Intel(R) Core(TM) i5-9500 CPU @ 3.00GHz (6 cores / 6 threads)
+BOARD:   Micro-Star International Co., Ltd. B360-F PRO (MS-7B25) (system: Micro-Star International Co., Ltd. MS-7B25)
+BIOS:    1.C0 (07/10/2024)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM:     15728 MiB physical
+RAM SLOT: none decoded (SMBIOS Type 17 absent or unreadable)
+DISK: #0 dm-0 - 236.4 GiB
+DISK: #1 ADATA SU635 - 223.5 GiB  GUID=<partition-guid-redacted>
+PART: disk 1 @ 1 MiB size 8.0 GiB (unmounted) ?  part1 GUID=<partition-guid-redacted>
+PART: disk 1 @ 8.0 GiB size 215.5 GiB /mnt/data1 btrfs free 144.0 GiB / 215.5 GiB  part2 GUID=<partition-guid-redacted>
+DISK: #2 TEAM T253X2256G - 238.4 GiB  GUID=<partition-guid-redacted>
+PART: disk 2 @ 1 MiB size 2.0 GiB /boot vfat free 1.5 GiB / 1.9 GiB  part1 GUID=<partition-guid-redacted>
+PART: disk 2 @ 2.0 GiB size 236.4 GiB (unmounted) ?  part2 GUID=<partition-guid-redacted>
+PCI DEV: 10de:228b class 0x040300 BDF 0000:01:00.1
+PCI DEV: 10de:22be class 0x040300 BDF 0000:0b:00.1
+PCI DEV: 10de:22be class 0x040300 BDF 0000:0d:00.1
+PCI DEV: 10de:2486 class 0x030000 BDF 0000:01:00.0
+PCI DEV: 10de:2882 class 0x030000 BDF 0000:0b:00.0
+PCI DEV: 10de:2882 class 0x030000 BDF 0000:0d:00.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:02:00.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:03:01.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:03:02.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:03:03.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:03:04.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:03:05.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:03:06.0
+PCI DEV: 1b21:1187 class 0x060400 BDF 0000:03:07.0
+PCI DEV: 8086:15bc class 0x020000 BDF 0000:00:1f.6
+PCI DEV: 8086:1901 class 0x060400 BDF 0000:00:01.0
+PCI DEV: 8086:1911 class 0x088000 BDF 0000:00:08.0
+PCI DEV: 8086:3e92 class 0x030000 BDF 0000:00:02.0
+PCI DEV: 8086:3ec2 class 0x060000 BDF 0000:00:00.0
+PCI DEV: 8086:a308 class 0x060100 BDF 0000:00:1f.0
+PCI DEV: 8086:a323 class 0x0c0500 BDF 0000:00:1f.4
+PCI DEV: 8086:a324 class 0x0c8000 BDF 0000:00:1f.5
+PCI DEV: 8086:a330 class 0x060400 BDF 0000:00:1d.0
+PCI DEV: 8086:a333 class 0x060400 BDF 0000:00:1d.3
+PCI DEV: 8086:a33e class 0x060400 BDF 0000:00:1c.0
+PCI DEV: 8086:a33f class 0x060400 BDF 0000:00:1c.7
+PCI DEV: 8086:a352 class 0x010601 BDF 0000:00:17.0
+PCI DEV: 8086:a360 class 0x078000 BDF 0000:00:16.0
+PCI DEV: 8086:a36d class 0x0c0330 BDF 0000:00:14.0
+PCI DEV: 8086:a36f class 0x050000 BDF 0000:00:14.2
+PCI DEV: 8086:a379 class 0x118000 BDF 0000:00:12.0
+PLATFORM: Secure Boot = unknown
+NVIDIA driver: NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.85.02  Release Build  (builder@)  
+PLATFORM: GSP firmware = active (nvidia-smi)
+GPU 1: NVIDIA GeForce RTX 3060 Ti
+GPU 1 PCI: 10de:2486 SUBSYS 36633842 BDF 01:00.0
+GPU 1 family: ga10x (Ampere GA103/104/106/107) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.04.38.80.6B (nvidia-smi)
+GPU 1 driver: 620.85.02 (nvidia-smi); GSP firmware = active
+GPU 1 RTD3: Linux power/control = on (runtime PM disabled - unlock-retaining shape)
+GPU 1 power mapping: runtime_pm=on/active, PMCSR=unknown; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+GPU 2: NVIDIA GeForce RTX 4060
+GPU 2 PCI: 10de:2882 SUBSYS 89031043 BDF 0b:00.0
+GPU 2 family: ad10x (Ada) - IN-SCOPE (unlock transaction family)
+GPU 2 VBIOS: 95.07.31.00.3F (nvidia-smi)
+GPU 2 driver: 620.85.02 (nvidia-smi); GSP firmware = active
+GPU 2 RTD3: Linux power/control = on (runtime PM disabled - unlock-retaining shape)
+GPU 2 power mapping: runtime_pm=on/active, PMCSR=unknown; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+GPU 3: NVIDIA GeForce RTX 4060
+GPU 3 PCI: 10de:2882 SUBSYS 89031043 BDF 0d:00.0
+GPU 3 family: ad10x (Ada) - IN-SCOPE (unlock transaction family)
+GPU 3 VBIOS: 95.07.31.00.3F (nvidia-smi)
+GPU 3 driver: 620.85.02 (nvidia-smi); GSP firmware = active
+GPU 3 RTD3: Linux power/control = on (runtime PM disabled - unlock-retaining shape)
+GPU 3 power mapping: runtime_pm=on/active, PMCSR=unknown; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+===== end inventory =====
+ADVISORY: none of the known pre-flight cautions apply
+USB4: Linux Thunderbolt/USB4 subsystem present but no devices enumerated
+inventory complete - read-only, nothing was written
+posting this block? review it and redact anything you consider personal first

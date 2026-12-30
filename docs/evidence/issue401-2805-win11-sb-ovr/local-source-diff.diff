@@ -1,0 +1,159 @@
+--- upstream/Cargo.toml
++++ local/Cargo.toml
+@@ -1,22 +1,13 @@
+ [workspace]
+ resolver = "2"
+-members = ["loader", "assets", "sim", "romcore", "txini", "reswin"]
+-# loader is an x86_64-unknown-uefi binary and cannot build for the host
+-# triple; plain `cargo build` therefore only covers the host-side crates.
+-# Build the EFI app with `cargo efi` (see .cargo/config.toml).
+-default-members = ["assets", "sim", "romcore", "txini", "reswin"]
+-# tools/ crates (ssdiag, falcgen, pe-sbat) are DETACHED on purpose: they ship
+-# on their own release cadence with their own version, Cargo.lock and target
+-# dir (empty [workspace] table + local /target gitignore in each crate).
+-# Build them explicitly, e.g.:
+-#   cargo build --release --manifest-path tools/ssdiag/Cargo.toml
+-#   cargo build --release --manifest-path tools/falcgen/Cargo.toml
+-#   cargo build --release --manifest-path tools/pe-sbat/Cargo.toml
+-
++members = ["loader", "romcore", "txini", "reswin"]
++default-members = ["romcore", "txini"]
+ [workspace.package]
+ version = "2.3.0-rc6"
+ edition = "2021"
+ license = "GPL-2.0-only"
+-
+ [profile.release]
+ lto = true
++codegen-units = 1
++opt-level = "s"
++strip = true
+--- upstream/loader/src/main.rs
++++ local/loader/src/main.rs
+@@ -512,14 +512,7 @@
+ #[cfg(feature = "diag")]
+ fn asset_family(dev: u16) -> Option<&'static str> {
+     match dev {
+-        0x2600..=0x28ff => Some("ad102"),
+-        0x2200..=0x223f | 0x2400..=0x25ff => Some("ga102"),
+-        // Turing splits per die-keyed booter archive (issue #151): the
+-        // driver ships TU102 (tu10x: TU102/104/106) and TU116 (tu11x:
+-        // TU116/117, GTX 16 series + CMP 30HX) BooterLoadUcode archives;
+-        // 1f81 is the first TU117 ID, so the 1exx span splits there.
+-        0x1e02..=0x1f80 => Some("tu10x"),
+-        0x1f81..=0x1fff | 0x2182..=0x21d1 => Some("tu11x"),
++        0x2805 => Some("ad102"),
+         _ => None,
+     }
+ }
+@@ -1803,3 +1796,12 @@
+     }
+     }
+ }
++
++/// All local configuration and asset reads stay inside this installation.
++pub(crate) fn local_path(path: &str) -> alloc::string::String {
++    if path.starts_with(r"\EFI\NV4060\") {
++        alloc::string::String::from(path)
++    } else {
++        alloc::format!(r"\EFI\NV4060\{}", path.trim_start_matches('\\'))
++    }
++}
+--- upstream/loader/src/pci.rs
++++ local/loader/src/pci.rs
+@@ -1068,7 +1068,10 @@
+             // Candidate = NVIDIA display adapter (class 03), function 0.
+             // Other NVIDIA functions (HDA audio, NICs) are logged but never
+             // selected - the old first-fun-0 rule could match those.
+-            if fun == 0 && class >> 8 == 0x03 {
++            if fun == 0 && class >> 8 == 0x03
++                && device == 0x2805 && pci.config_read_u32(0x2c) == 0x41231458
++                && seg == 0 && bus == 1 && dev == 0 {
++                info!("NV4060 LOCAL: verified 10de:2805 1458:4123 at 0000:01:00.0");
+                 candidates.push(FoundGpu {
+                     handle: *handle,
+                     device_id: device,
+--- upstream/loader/src/config.rs
++++ local/loader/src/config.rs
+@@ -29,7 +29,7 @@
+ use alloc::string::{String, ToString};
+ use alloc::vec::Vec;
+ 
+-const INI: &CStr16 = cstr16!(r"\tx.ini");
++const INI: &CStr16 = cstr16!(r"\EFI\NV4060\tx.ini");
+ 
+ struct State {
+     resolved: Option<Resolved>,
+@@ -110,6 +110,8 @@
+ /// this module stays ungated like its callers in read-only builds — the
+ /// D#297 chain-phase ablation knobs in main/chainload use it too).
+ pub(crate) fn probe(path: &str) -> bool {
++    let scoped = crate::local_path(path);
++    let path = scoped.as_str();
+     let Ok(path_c) = CString16::try_from(path) else {
+         return false;
+     };
+--- upstream/loader/src/chainload.rs
++++ local/loader/src/chainload.rs
+@@ -407,6 +407,9 @@
+ /// silent; volume-level failures are logged (they explain a marker that
+ /// "should have" engaged but did not).
+ pub fn boot_volume_read(path: &CStr16) -> Option<alloc::vec::Vec<u8>> {
++    let scoped = crate::local_path(&alloc::format!("{path}"));
++    let scoped = uefi::CString16::try_from(scoped.as_str()).ok()?;
++    let path: &CStr16 = &scoped;
+     let mut fs = match boot::get_image_file_system(boot::image_handle()) {
+         Ok(fs) => fs,
+         Err(e) => {
+--- upstream/loader/src/tx.rs
++++ local/loader/src/tx.rs
+@@ -779,6 +779,8 @@
+ /// content: the UI switches are zero-byte marker files by design, so
+ /// anything that treats "size 0" as "absent" silently disables them.
+ pub fn probe_file(path: &str) -> bool {
++    let scoped = crate::local_path(path);
++    let path = scoped.as_str();
+     let Ok(path_c) = uefi::CString16::try_from(path) else {
+         return false;
+     };
+@@ -932,6 +934,8 @@
+ }
+ 
+ fn read_boot_file_uncached(path: &str) -> Inner {
++    let scoped = crate::local_path(path);
++    let path = scoped.as_str();
+     // Runtime path: CString16::try_from (cstr16! only takes literals).
+     let path_c = match uefi::CString16::try_from(path) {
+         Ok(p) => p,
+--- upstream/loader/src/logging.rs
++++ local/loader/src/logging.rs
+@@ -22,7 +22,7 @@
+     mirror_enabled, should_mirror, ConsoleAuto, ConsoleMode, WINDOW_LINES,
+ };
+ 
+-pub const LOG_PATH: &CStr16 = cstr16!(r"\loader.log");
++pub const LOG_PATH: &CStr16 = cstr16!(r"\EFI\NV4060\loader.log");
+ 
+ /// Close-and-reopen every marker line, Flush() on the count cadence.
+ ///
+--- upstream/tools/ssdiag/main.rs
++++ local/tools/ssdiag/main.rs
+@@ -11765,6 +11765,18 @@
+ }
+ 
+ fn main() {
++    // Local-only build. Enforce the installed board before driver deployment.
++    let smi = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
++        .join("System32").join("nvidia-smi.exe");
++    let board = std::process::Command::new(smi)
++        .args(["--query-gpu=pci.device_id,pci.sub_device_id,pci.bus_id", "--format=csv,noheader"])
++        .output().expect("nvidia-smi unavailable");
++    let identity = String::from_utf8_lossy(&board.stdout);
++    if !board.status.success() ||
++        identity.trim() != "0x280510DE, 0x41231458, 00000000:01:00.0" {
++        eprintln!("RTX 4060 Ti local build: unexpected board or driver unavailable");
++        std::process::exit(3);
++    }
+     t0_set();
+     color_init();
+     install_crash_cleanup();
