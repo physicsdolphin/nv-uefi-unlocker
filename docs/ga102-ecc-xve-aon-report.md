@@ -126,6 +126,7 @@ Everything in this PR is **strictly opt-in** (disabled by default unless explici
      Add `ecc = sram` to `tx.ini`, boot, and report:
      - `PRE-GFW ECC` / `POST-FLR ECC` / `POST-GOP: ECC` lines from `loader.log` (especially whether `readout0` / `readout2` pass verification or auto-rollback!)
      - Idle P-state & wattage after 20 s (`nvidia-smi --query-gpu=memory.total,pstate,clocks.gr,clocks.mem,power.draw,clocks_event_reasons.gpu_idle --format=csv,noheader`) — **specifically checking whether `0x00fffeff` achieves `P8` idle on Ada or if Ada has a different `P0`-locking pair in `0x823810`!**
+     - If Ada hits `P0`, run `sudo python3 tools/bisect_ecc1_p0.py` (~2 min, auto-detects BDF + Ada stock `0x00aaaaaa`, zero reboots) to pinpoint the exact pair(s) and `safe_ecc1` mask.
    - **Test 3 (Optional `ecc = full` & `--xve-cold-reset`):**
      Confirm whether `ecc = full` boots cleanly with consistent `LMR`/`FBPA_CS`/`FBHUB` and idles at `P8` on GDDR6/GDDR6X Ada cards, and whether `--xve-cold-reset` (with `0x88ff8=0xffffffff`) resets AON cleanly.
 2. **Other Ampere (`GA104 / GA106 / GA107`, RTX 3060 / 3070 / 3080 / 3090):**
