@@ -16,9 +16,9 @@
 ## 判读与限制
 
 1. **第二个 `1e07` 2×健康 OFF → 36/36 TPC / 72 SM 的明确现场样本**（另一份为 #362，LEGACY 610.88、ReBAR 256 MiB）；本样本同时展示 rc6 的 `tpc_unlock=all-off` + 16 GiB ReBAR + Quadro override 三项共存于同一 boot。
-2. **Windows 侧 ssdiag 探针驱动失败**：`ssdiag 0.9.5 / 0.9.13` 提权运行报 `StartService failed: win32 1450`（签名 Valid Intel、Secure Boot/HVCI OFF、blocklist 未命中，原因未定）；故 TPC 矩阵取自 EFI `loader.log`，系统侧仅由 CUDA 驱动/`nvidia-smi` 交叉证实，无同 boot ssdiag UNLOCKED 读回。
+2. **Windows 侧 ssdiag 探针驱动失败**：`ssdiag 0.9.5 / 0.9.13` 提权运行报 `StartService failed: win32 1450`（签名 Valid Intel、Secure Boot/HVCI OFF、blocklist 未命中，报告者未确认根因）；故 TPC 矩阵取自 EFI `loader.log`，系统侧仅由 CUDA 驱动/`nvidia-smi` 交叉证实，无同 boot ssdiag UNLOCKED 读回。**维护者说明（2026-12-30）**：1450 是 `ERROR_NO_SYSTEM_RESOURCES`，含义是 Windows SCM/内核拒绝启动临时探针驱动，不是 GPU/解锁失败，也未必是内存不足；常见根因是安全软件的“驱动漏洞利用拦截”（如火绒会拦下 `ssdiag-pmxdrv-<pid>.sys`，信任 exe/目录不够，需给 pmxdrv SHA1 `9e5fcaea33c9a181c56f7d0e4d9c42f8edead252` 加信任例外），其余可查残留服务/设备、并发占用、AV/EDR 隔离日志或重启后再试。ssdiag 新版已把 1450/31/577/1275/1084 等 `StartService` 错误翻译为英文含义与排查提示。
 3. **无性能 A/B、无长稳/温度/功耗、无 S3/S4 测试**；报告者注明全部状态易失（断电 / S3 后需重放引导，ReBAR 亦不兼容 S3）。
-4. **不要用 `rebar=15/9`**：报告者引官方 D#324 记录 TU10x 22GB 低基址交棒失败；14/9（16 GiB 孔径 + 32 GiB 广告顶档）在本机稳定。TPC 逐卡看熔丝：本卡两处是干净 OFF，若为 DEF 则 `all-off` 无收益，切勿用 `all-off-def`。
+4. **`rebar=14/9` vs `15/9`（含维护者更正，2026-12-30）**：报告者认为不开 32G 是为了避免影响解锁，这是**误判**。SS/TPC/Quadro 解锁在 PLM/FEAT/TPC 事务阶段完成，与 ReBAR pair / Stage B 无因果；D#324 的低基址/高位失败都发生在 BAR1 放置与 Windows 交棒阶段，不是解锁阶段失败：低基址 `0x50000000` 下 `11/9` 扩容被对齐截断为 0，EFI 读回仍全绿（PLM `0xffffffff`/SS0 `0x88888888`），但 Windows 启动硬死锁；`Above 4GB MMIO BIOS assignment` 打开后 BAR1 到 `0x6000000000`，`11/9` 正常交棒并由 Windows arbiter 扩到 32G（size_idx 15）；一步 `15/9` 仍交棒失败。本机 `14/9` 已给 16 GiB 孔径并保留 32 GiB 广告顶档（`ctl 0x00000e01`），它规避的是交棒/BAR1 放置风险，而不是“32G 会破坏解锁”。TPC 逐卡看熔丝：本卡两处是干净 OFF，若为 DEF 则 `all-off` 无收益，切勿用 `all-off-def`。
 5. **免 U 盘引导分区**：属社区内部 FAT32 分区 + 固件启动项形态（非官方 installer，不背书、不承诺兼容）；常驻启动项风险模型由使用者自担，参见 `docs/community-reports.en.md` §Community no-USB tool records。
 6. 无原始 `loader.log`/`tx.ini` 文件附件，本目录为报告正文的归档摘要。
 
