@@ -99,7 +99,9 @@
 
 ## 归档说明
 
-本目录只有 `README.md`（issue 正文/评论内联摘录）；**无原始附件可下载**（报告者未附 `loader.log`/ssdiag/截图）。如后续收到原始文件，应补入并更新 SHA-256 清单。
+本目录含 `README.md`、issue 正文快照 [`issue-407-body.md`](issue-407-body.md) 与 [`SHA256SUMS.txt`](SHA256SUMS.txt)；**无原始附件可下载**（报告者未附 `loader.log`/ssdiag/截图）。如后续收到原始文件，应补入并更新 SHA-256 清单。
+
+维护者回复：<https://github.com/physicsdolphin/nv-uefi-unlocker/issues/407#issuecomment-8215981964>
 
 ## 关联
 
