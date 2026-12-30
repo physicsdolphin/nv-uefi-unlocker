@@ -297,6 +297,7 @@ Linux OVR prep (field notes from CachyOS/Arch, issue #237 comment 8157925166):
 
 import argparse
 import atexit
+import ctypes
 import errno
 import hashlib
 import json
@@ -2270,19 +2271,41 @@ class Bar0:
             print("  force-diag: mmap OK unbound - strict-DEVMEM refusal confirmed; "
                   "the driver is re-bound automatically at exit")
 
+    def _check_off(self, off):
+        if off < 0 or (off & 3) != 0:
+            raise ValueError(
+                f"BAR0 offset must be non-negative and 4-byte aligned, got {off:#x}"
+            )
+
     def rd(self, off):
         # Host-side last-resort net (ssdiag 0.7.4 parity, 2026-11-11 lesson):
         # every table offset lives inside the 16 MiB aperture; anything past
         # it is an arithmetic bug upstream (a shifted-base subtraction that
         # underflowed froze nothing but killed the Windows exe with an access
         # violation on unmapped user VA). Answer all-ones instead of reading.
+        # Uses explicit little-endian 32-bit typed MMIO load on writable
+        # resource0 mappings, falling back to slice read on read-only maps.
         if off >= 0x0100_0000:
             return 0xFFFF_FFFF
-        return int.from_bytes(self.map[off : off + 4], "little")
+        self._check_off(off)
+        try:
+            return ctypes.c_uint32.__ctype_le__.from_buffer(self.map, off).value
+        except TypeError:
+            return int.from_bytes(self.map[off : off + 4], "little")
 
     def wr(self, off, val):
-        if off < 0x0100_0000:
-            self.map[off : off + 4] = int.to_bytes(val, 4, "little")
+        # Explicit little-endian 32-bit typed MMIO store: Python mmap slice
+        # assignment (map[off:off+4] = bytes4) can lower through glibc memcpy
+        # without emitting a single aligned 32-bit PCIe write on UC resource0
+        # mappings, causing the GPU to silently drop writes (observed on
+        # Python 3.14 / glibc 2.44). Preserves OverflowError for out-of-range
+        # u32 values and drops out-of-aperture writes (>= 16 MiB).
+        if off >= 0x0100_0000:
+            return
+        self._check_off(off)
+        if val < 0 or val > 0xFFFF_FFFF:
+            raise OverflowError(f"BAR0 32-bit value out of range: {val:#x}")
+        ctypes.c_uint32.__ctype_le__.from_buffer(self.map, off).value = val
 
 
 def family_of(boot0):
