@@ -50,6 +50,15 @@ pub mod regs {
     pub const FEAT_READOUT_2: u32 = 0x0082_3828;
     #[cfg(feature = "tx")]
     pub const FEAT_OVR_ECC_2: u32 = 0x0082_382c;
+    /// Local memory range (`NV_PFB_PRI_MMU_LOCAL_MEMORY_RANGE`), programmed by GFW DevInit.
+    #[cfg(feature = "tx")]
+    pub const LOCAL_MEMORY_RANGE: u32 = 0x0010_0ce0;
+    /// FBHUB top-of-memory register, programmed by GFW DevInit.
+    #[cfg(feature = "tx")]
+    pub const FBHUB_TOP_0: u32 = 0x0010_0b18;
+    /// FBPA CSTATUS (effective FB partition size, reflects 1/16 in-band DRAM ECC).
+    #[cfg(feature = "tx")]
+    pub const FBPA_CSTATUS: u32 = 0x009a_020c;
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
@@ -2017,7 +2026,7 @@ pub fn run_transaction(
             info!("TX: ecc arm ({mode:?}) ignored on Turing (no 0x823800 FEAT_PLM_0 cluster)");
         } else {
             info!(
-                "TX: ecc arm present (ecc = {:?}) - will write 0x82380c/10/2c POST-FLR behind FEAT_PLM_0 (0x823800)",
+                "TX: ecc arm present (ecc = {:?}) - will write 0x82380c/10/2c in pre-DevInit FLR window behind FEAT_PLM_0 (0x823800)",
                 mode
             );
         }
@@ -3180,7 +3189,12 @@ pub fn run_transaction(
         }
     } else {
         let flr_expect_unlock = payload_mode && booter_ok;
-        tb::flr_phase(gpu, assets.family, flr_expect_unlock)?;
+        let flr_ecc = if flr_expect_unlock && !family_is_turing(assets.family) {
+            tx_ecc
+        } else {
+            None
+        };
+        ecc_applied = tb::flr_phase_with_ecc(gpu, assets.family, flr_expect_unlock, flr_ecc)?;
         if quadro_applied {
             let q_ovr = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
             let q_ro0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
@@ -3198,13 +3212,6 @@ pub fn run_transaction(
             }
         }
         info!("POST-FLR: verified{}", if flr_expect_unlock { " (selectors survive AON)" } else { "" });
-        if payload_mode && booter_ok && !family_is_turing(assets.family) {
-            if let Some(ecc_mode) = tx_ecc {
-                if apply_ecc_override_post_flr(gpu, ecc_mode) {
-                    ecc_applied = true;
-                }
-            }
-        }
         if assets.tpc_edit.is_some() && !family_is_turing(assets.family) {
             let mut status = [0u32; 7];
             let mut ctrl = [0u32; 7];
@@ -3349,8 +3356,11 @@ pub fn run_transaction(
         let e2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
         let r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
         let r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+        let lmr = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+        let fbpa = gpu.pci.bar_read_u32(gpu.bar, regs::FBPA_CSTATUS as u64);
+        let fbhub = gpu.pci.bar_read_u32(gpu.bar, regs::FBHUB_TOP_0 as u64);
         info!(
-            "POST-GOP: ECC plm0={plm0:#010x} ecc0={e0:#010x} ecc1={e1:#010x} ecc2={e2:#010x} readout0={r0:#010x} (dram_b16={}) readout2={r2:#010x}",
+            "POST-GOP: ECC plm0={plm0:#010x} ecc0={e0:#010x} ecc1={e1:#010x} ecc2={e2:#010x} readout0={r0:#010x} (dram_b16={}) readout2={r2:#010x} LMR={lmr:#010x} FBPA_CS={fbpa:#010x} FBHUB={fbhub:#010x}",
             (r0 >> 16) & 1
         );
     }
@@ -3460,36 +3470,77 @@ fn apply_quadro_override(gpu: &TxGpu, turing: bool) -> Result<bool, TxError> {
     }
 }
 
-/// 在 POST-FLR 后(此时 GFW app08 已复位 0x82380c/10/2c, 且 FEAT_PLM_0 0x823800
-/// 仍保持常开)应用 `tx.ini` 可选 ECC 覆写 (`ecc = sram|full`) 并严格回读验证。
-/// 前置检查失败或回读不匹配时恢复原值并返回 false, 不中断主解锁链路。
+/// Armed pre-DevInit ECC override state, verified again after GFW halts.
 #[cfg(feature = "tx")]
-fn apply_ecc_override_post_flr(gpu: &TxGpu, mode: txini::EccMode) -> bool {
+pub struct EccArmState {
+    pub label: &'static str,
+    pub want_e0: u32,
+    pub want_e1: u32,
+    pub want_e2: u32,
+    pub expect_dram: u32,
+}
+
+/// Apply optional `tx.ini` ECC override (`ecc = sram|full`) inside the post-FLR
+/// pre-DevInit window (after PCI state restore, before GFW DevInit programs
+/// `LOCAL_MEMORY_RANGE` 0x100ce0 and `FBHUB` 0x100b18).
+///
+/// Silicon evidence (GA102 10de:2208): writing `full` (`dram_b16=1`) after
+/// `GFW_BOOT==0xff` leaves `LMR=0x308` / `FBHUB=0x2effff` (12288 MiB) mismatched
+/// against `FBPA_CS=0x780` (11520 MiB), causing `kbusVerifyBar2_GM107: L2 evict
+/// failed` during OS driver init. Writing at `GFW_BOOT=0x101` (`LMR=0x0`, ~127ms
+/// post-FLR; ~338ms before `GFW_BOOT=0x303` programs `LMR`) survives GFW DevInit
+/// and yields consistent `LMR=0x2d8` / `FBHUB=0x2bffff` / `FBPA_CS=0x780`.
+#[cfg(feature = "tx")]
+pub fn apply_ecc_override_pre_gfw(gpu: &TxGpu, mode: txini::EccMode) -> Option<EccArmState> {
+    let (label, want_e0, want_e1, want_e2, expect_dram) = match mode {
+        txini::EccMode::Sram => ("sram", 0x0098_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 0u32),
+        txini::EccMode::Full => ("full", 0x0099_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 1u32),
+    };
+    // Wait briefly (up to 150ms) for GFW_BOOT to advance past 0x001 (hits 0x101
+    // at ~127ms on GA102 while LMR is still 0x0).
+    let mut gfw = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_BOOT as u64);
+    for _ in 0..150 {
+        gfw = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_BOOT as u64);
+        if inaccessible(gfw) || (gfw & 0xff) == 0xff {
+            break;
+        }
+        let lmr_now = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+        if !inaccessible(lmr_now) && lmr_now != 0 {
+            break;
+        }
+        if gfw > 0x001 {
+            break;
+        }
+        stall(Duration::from_millis(1));
+    }
     let ffdo = gpu
         .pci
         .bar_read_u32(gpu.bar, regs::OPT_FEATURE_FUSES_OVR_DIS as u64);
     if ffdo != 0 {
         info!(
-            "POST-FLR ECC: skipped - OPT_FEATURE_FUSES_OVERRIDE_DISABLE (0x8203f0)={ffdo:#010x} != 0"
+            "PRE-GFW ECC [{label}]: skipped - OPT_FEATURE_FUSES_OVERRIDE_DISABLE (0x8203f0)={ffdo:#010x} != 0"
         );
-        return false;
+        return None;
     }
     let plm0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM_0 as u64);
     if plm0 != u32::MAX {
         info!(
-            "POST-FLR ECC: skipped - FEAT_PLM_0 (0x823800)={plm0:#010x} CLOSED (need payload opening 0x823800=0xffffffff)"
+            "PRE-GFW ECC [{label}]: skipped - FEAT_PLM_0 (0x823800)={plm0:#010x} CLOSED (need payload opening 0x823800=0xffffffff)"
         );
-        return false;
+        return None;
+    }
+    let lmr = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+    if mode == txini::EccMode::Full && lmr != 0 {
+        info!(
+            "PRE-GFW ECC [full]: skipped - LMR (0x100ce0)={lmr:#010x} already programmed (GFW_BOOT={gfw:#x}); writing full post-DevInit causes L2 evict timeout"
+        );
+        return None;
     }
     let orig_e0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
     let orig_e1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
     let orig_e2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
     let orig_r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
     let orig_r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
-    let (label, want_e0, want_e1, want_e2, expect_dram) = match mode {
-        txini::EccMode::Sram => ("sram", 0x0098_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 0u32),
-        txini::EccMode::Full => ("full", 0x0099_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 1u32),
-    };
     gpu.write32(regs::FEAT_OVR_ECC, want_e0);
     gpu.write32(regs::FEAT_OVR_ECC_1, want_e1);
     gpu.write32(regs::FEAT_OVR_ECC_2, want_e2);
@@ -3506,18 +3557,50 @@ fn apply_ecc_override_post_flr(gpu: &TxGpu, mode: txini::EccMode) -> bool {
         && (r2 & 0x0000_000e) == 0x0000_000e;
     if ok {
         info!(
-            "POST-FLR ECC [{label}]: OK ecc0={rb0:#010x} ecc1={rb1:#010x} ecc2={rb2:#010x} readout0={orig_r0:#010x}->{r0:#010x} (dram_b16={dram_b16}) readout2={orig_r2:#010x}->{r2:#010x}"
+            "PRE-GFW ECC [{label}]: armed at GFW_BOOT={gfw:#x} LMR={lmr:#010x} ecc0={rb0:#010x} ecc1={rb1:#010x} ecc2={rb2:#010x} readout0={orig_r0:#010x}->{r0:#010x} (dram_b16={dram_b16}) readout2={orig_r2:#010x}->{r2:#010x}"
         );
-        true
+        Some(EccArmState {
+            label,
+            want_e0,
+            want_e1,
+            want_e2,
+            expect_dram,
+        })
     } else {
         info!(
-            "POST-FLR ECC [{label}]: FAILED readback mismatch (ecc0={rb0:#010x}/{want_e0:#010x} ecc1={rb1:#010x}/{want_e1:#010x} ecc2={rb2:#010x}/{want_e2:#010x} r0={r0:#010x} r2={r2:#010x}) - restoring originals"
+            "PRE-GFW ECC [{label}]: FAILED readback mismatch (ecc0={rb0:#010x}/{want_e0:#010x} ecc1={rb1:#010x}/{want_e1:#010x} ecc2={rb2:#010x}/{want_e2:#010x} r0={r0:#010x} r2={r2:#010x}) - restoring originals"
         );
         gpu.write32(regs::FEAT_OVR_ECC, orig_e0);
         gpu.write32(regs::FEAT_OVR_ECC_1, orig_e1);
         gpu.write32(regs::FEAT_OVR_ECC_2, orig_e2);
-        false
+        None
     }
+}
+
+/// Post-GFW readback check after DevInit finishes: confirms the pre-DevInit ECC
+/// override survived GFW boot and logs the resulting `LMR`/`FBPA_CS`/`FBHUB`.
+#[cfg(feature = "tx")]
+pub fn verify_ecc_override_post_gfw(gpu: &TxGpu, armed: &EccArmState) -> bool {
+    let rb0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+    let rb1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+    let rb2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+    let r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+    let r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+    let lmr = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+    let fbpa = gpu.pci.bar_read_u32(gpu.bar, regs::FBPA_CSTATUS as u64);
+    let fbhub = gpu.pci.bar_read_u32(gpu.bar, regs::FBHUB_TOP_0 as u64);
+    let dram_b16 = (r0 >> 16) & 1;
+    let ok = rb0 == armed.want_e0
+        && rb1 == armed.want_e1
+        && rb2 == armed.want_e2
+        && dram_b16 == armed.expect_dram
+        && (r2 & 0x0000_000e) == 0x0000_000e;
+    let label = armed.label;
+    info!(
+        "POST-FLR ECC [{label}]: {} ecc0={rb0:#010x} ecc1={rb1:#010x} ecc2={rb2:#010x} readout0={r0:#010x} (dram_b16={dram_b16}) readout2={r2:#010x} LMR={lmr:#010x} FBPA_CS={fbpa:#010x} FBHUB={fbhub:#010x}",
+        if ok { "OK" } else { "FAILED (post-GFW mismatch)" }
+    );
+    ok
 }
 
 /// Full-surgery ZERO-GPU-write negative control (`\tx-agitate-only.txt`,
