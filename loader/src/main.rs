@@ -374,6 +374,11 @@ fn main() -> Status {
     };
 
     #[cfg(feature = "diag")]
+    let mut tx_attempted = 0usize;
+    #[cfg(not(feature = "diag"))]
+    let tx_attempted = 0usize;
+
+    #[cfg(feature = "diag")]
     if let keywait::Confirm::Proceed = confirmed {
         // \tx-dry-run.txt (issue #146): skip the transaction entirely. Since
         // preload went opt-in (#198) the residency control is the PAIR
@@ -384,7 +389,7 @@ fn main() -> Status {
         if config::dry_run() {
             info!("TX-DRY-RUN: dry-run arm present (marker or tx.ini) - the GPU transaction is SKIPPED this boot (zero writes, no detach; preload residency control - assets are NOT read on this path, issue #146)");
         } else {
-            tx_phase(&gpus);
+            tx_attempted = tx_phase(&gpus);
         }
     } else {
         drop(confirmed);
@@ -460,7 +465,13 @@ fn main() -> Status {
         Err(e) => info!("CHAIN: failed: {:?}", e.status()),
     }
 
-    info!("FINAL: read-only run complete; nothing was written to the GPU, nothing to restore. Safe to reboot.");
+    if tx_attempted > 0 {
+        info!(
+            "FINAL: transaction phase ran ({tx_attempted} card(s) attempted) - see the TX verdict lines above; this was not a read-only run. Safe to reboot."
+        );
+    } else {
+        info!("FINAL: read-only run complete; nothing was written to the GPU, nothing to restore. Safe to reboot.");
+    }
     logging::finish();
     Status::SUCCESS
 }
@@ -536,7 +547,7 @@ enum CardOutcome {
 }
 
 #[cfg(feature = "diag")]
-fn tx_phase(gpus: &[pci::FoundGpu]) {
+fn tx_phase(gpus: &[pci::FoundGpu]) -> usize {
     // SLOT-REVIVE pre-pass (marker-gated, see revive.rs): revive dead
     // downstream slots through their root ports before target selection.
     // Inert without \tx-revive-dead-slot.txt (returns the input unchanged).
@@ -544,7 +555,7 @@ fn tx_phase(gpus: &[pci::FoundGpu]) {
     let targets = pci::select_tx_targets(&gpus);
     if targets.is_empty() {
         info!("TX: no transaction target (selection marker refused, or no supported GPU) - chain-loading unchanged Windows");
-        return;
+        return 0;
     }
     tx::list_root_entries();
     let mut attempted = 0usize;
@@ -581,6 +592,7 @@ nothing was written, nothing was detached"
     // (chainload::chain_load_bootmgfw -> tx::handoff_free_assets, default
     // since v2.1.11): the abort path and \tx-dry-run.txt need the same
     // hygiene, and CHAIN-MEMMAP logs the map after the free.
+    attempted
 }
 
 /// Resolve `rebar = auto` for one card: strict read-only usable-FB probe
