@@ -1,7 +1,8 @@
 # nv-uefi-unlocker: Revert Gimpvidia's limit · [FAQ](docs/faq.en.md)
 
-## UPDATE: 2026/11/12 UTC+8 Wait, how did Gimpvidia's job title get reverted too??!!
-## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 makes Gimpvidia resign, and writing 0x00000000 reinstates him
+## UPDATE: 2026/12/29 UTC+8 The Core-Unlock Contest officially kicks off today! (Full support for the 16/20/40 series — come try your luck in the silicon lottery!)
+## UPDATE: 2026/11/12 UTC+8 Bro, how did you even revert Gimpvidia's job title too??!!
+## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 to Gimpvidia makes him resign — writing 0x00000000 gets him reinstated
 
 [中文](README.md) | [English](README.en.md)
 
