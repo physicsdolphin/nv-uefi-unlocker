@@ -143,3 +143,22 @@ issue 的寄存器表自洽，主线已按行为独立实现并泛化，未复�
 5. **硬编码 GPC0 / 仅 TU102/104/106**：主线做通用 `GPCx`，并覆盖 TU116/TU117
    的标准 TU11x clean post-Gen3 FLR 路径；TU10x 另补 ReBAR 相关寄存器在 Pass 2
    后的回写与 Quadro 重放、selector 写失败检查。
+
+## v2.3.0-rc7 Official Mainline Field Validation (2026-12-30)
+
+Live cold-boot field validation of the official unmodified **`v2.3.0-rc7`** release on the same retail **Palit GeForce RTX 2060 GamingPro OC 6 GB** (`TU104-150-A1`, `10de:1e89`, VBIOS `90.04.63.00.F7`, `PCIe DEVCAP = 0x112c8de1` `FLReset+`, ASRock B460M Pro4 `P1.60` + `NvStrapsReBar` 8 GiB, Windows 11 25H2 `26200.9974`, NVIDIA `621.47` Legacy CPU-RM):
+
+- **Verified official binaries (`SHA256SUMS.2.3.0-rc7`):**
+  - `BOOTX64.EFI.2.3.0-rc7`: `c1530ce3368bf8eaeed102b04a52ae08f01097d2f79943904ad3bbeed1af3f47`
+  - `v67-tu10x-four-plm.bin` (`all-gates` 12-write via `assets-x86_64-windows.exe generate-tu10x --golden all-gates`): `91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123`
+  - `ssdiag-x86_64-windows-0.9.14.exe`: `28173cceedc35a68b2794d0096aad07b82b058e2dc90e999d8de49c0429a7c0c`
+- **Config (`tx.ini`):** `i_know_what_i_am_doing = 5`, `gpc_unlock = all-off`, `tpc_unlock = all-off`, `output = normal`, `preserve_log = true` (tested from full cold power-off via dedicated FAT32 USB stick chaining directly to `\EFI\Microsoft\Boot\bootmgfw.efi`).
+- **EFI readback (`rc7_official_loader.sanitized.log`):**
+  - `gpc_unlock = all-off` auto-resolved `GPC0` (`resolved=[true,false,false,false,false,false,false]`); orthogonal `tpc_unlock = all-off` resolved `[0xf,0x1,0x1,0x1,0x0,0x0,0x0]` (`15 -> 22 TPC`, `30 -> 44 SM`, both factory `[DEF]` TPCs `GPC4.TPC0` and `GPC5.TPC1` protected).
+  - `POST-FLR-TU10X`: `EN_SW=0x1`, `STAT_GPC=0x0`, `OPT_GPC=0x0`, `GR_TOPO=0x6030006`, `RING_ENUM_GPC=0x6`, `PES_OPT=0x0`, `PES_STATUS=[0x4×6]`, `GR_GPC_UNIT[5]@0x52a608=0xbadf1200 (present=true)`.
+  - `TU10X-PASS2`: BME `0x0003 -> 0x0007`, FWSEC `WPR2 UP` in `3 ms`, `FEAT_PLM=0xffffffff`, `SS0=0x88888888`, `SS1=0x8`, all 8 PLM gates `0xffffffff`, `QUADRO=0x03900888` (`READOUT_0=0x000003c0`, `ok=true`), `CANARY=intact(0x0164c0de/0x0165cafe)`, `NATIVE-GOP 1920x1080` complete.
+- **Windows readback (`rc7_official_ssdiag_0.9.14.sanitized.txt`) & live compute verification:**
+  - `ssdiag 0.9.14`: `VERDICT [turing]: UNLOCKED`, `CANARY: intact + SS live`, `TOPO CHECK` consistent, `22/24 TPC active = 44/48 SM`, `STAT_GPC=0x0`, `ReBAR 8192 MiB (live_idx=13)`, `0` `nvlddmkm` events.
+  - `GPU-Z 2.72.0`: `2816 Unified` / `48 / 176` ROPs/TMUs / `Resizable BAR Enabled`.
+  - CUDA (`nvcuda.dll`): `44 SM (2816 CUDA)`, `44/44` distinct `%smid` (`0..43`), `0` FP32 errs, `0.0` WMMA max_err, `0` NaN; FP32 `11.48 TFLOPS` (`+45.7%` vs stock `7.88`), WMMA FP16→FP32 `88.98 TFLOPS` (`+180.3%` vs stock OC `31.74`).
+- **Archived files:** `rc7_official_loader.sanitized.log`, `rc7_official_ssdiag_0.9.14.sanitized.txt`, `SHA256SUMS.txt`.
