@@ -106,7 +106,7 @@ Pass 1 核心编辑（`src/exp_gpc0.rs`）：
   （含 `GR_GPC_UNIT` sentinel 判定）测试；`cargo test -p sim` 全绿。
 - 真机负控（2026-12-30，本机 RTX 2070 TU106 `10de:1f07` 满血 die）：
   `\tx-gpc-two-pass-nc.txt` 零目标 shadow 写跑通完整 FLR + post-FLR 复核 +
-  Pass 2 + ReBAR/Quadro 重放 + 链载，拓扑保持 3 GPC / 18 TPC / 36 SM；
+  Pass 2 + ReBAR 寄存器回写/Quadro 重放 + 链载，拓扑保持 3 GPC / 18 TPC / 36 SM；
   FLR 保留 `EN_SW=0x1`/`STAT_GPC=0x38` 等 shadow，DevInit 重锁
   `GR_TOPO=0x08040003`/`RING_ENUM_GPC=0x3`，Pass 2 恢复 FEAT/SS。
   证据见 `docs/evidence/tu106-1f07-two-pass-nc-20261230/`。
@@ -141,5 +141,5 @@ issue 的寄存器表自洽，主线已按行为独立实现并泛化，未复�
    `RING_ENUM_GPC` 可能不一致，POST-FLR/POST-PASS2 的 `log_snap` 仍读
    `GR_UNIT0..5`，有 `0xbad00100` 风险；主线只在拓扑一致时读取。
 5. **硬编码 GPC0 / 仅 TU102/104/106**：主线做通用 `GPCx`，并覆盖 TU116/TU117
-   的标准 TU11x clean post-Gen3 FLR 路径；TU10x 另补 ReBAR/Quadro 的 Pass 2
-   后重放与 selector 写失败检查。
+   的标准 TU11x clean post-Gen3 FLR 路径；TU10x 另补 ReBAR 相关寄存器在 Pass 2
+   后的回写与 Quadro 重放、selector 写失败检查。

@@ -128,7 +128,7 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   按本项目默认**四个 PLM 门保持 OPEN**（不写门关闭），以 clean FLR +
   post-FLR 读回作为成功判据；TPC 解锁沿用 20 系标准 `run_tpc_edit` 阶段
   （TU11x 只需四门金标打开的 `DEBUGCTRL_PLM` + `FLOORSWEEP_PLM`），组合
-  ReBAR 在 clean FLR 后重放同一对 select/advertise 并经读回验证。未复制其
+  ReBAR 在 clean FLR 后回写同一对 select/advertise 相关寄存器并经读回验证。未复制其
   代码或资产；NVIDIA 固件与载荷均由本仓库钉哈希管线本地再生。
   上游方法学与灵感来自 **[Cyridd/cmpunlocker](https://github.com/Cyridd/cmpunlocker)**
   （见 §3 的 Turing 无 GSP / fuse-row re-sense 记录）；
@@ -247,7 +247,7 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   `GR_TOPO`、TU10x Pass 2 重新点火 FEAT/Booter 的完整读回链条与外部 patch/
   源码/证据。主线据此把 `gpc_unlock` 正式化为通用 `GPCx` 两段式流程，补入
   PES 字段按 TPC 几何推导、GPC/TPC 正交层（`gpc_unlock=GPCx|all-off` + 其后独立解析 `tpc_unlock`）、post-FLR 全量复核、
-  TU10x Pass 2、ReBAR/Quadro 重放与跨 FLR 失败回滚；2026-12-30 本机 TU106
+  TU10x Pass 2、ReBAR 相关寄存器回写/Quadro 重放与跨 FLR 失败回滚；2026-12-30 本机 TU106
   满血 die 负控补齐了 FLR 保留 shadow + Pass 2 恢复 FEAT/SS 的真机验证。
   特别致谢报告、完整日志与 patch（发布说明已按请求署名）。
 - **[mjb73](https://github.com/mjb73)**（PR #392、issue #391）：修复

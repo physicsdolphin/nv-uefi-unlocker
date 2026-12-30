@@ -2,10 +2,10 @@
 
 ## 结论先行
 
-- 本机（台式机 RTX 2070，TU106 满血 3 GPC × 6 TPC = 18 TPC / 36 SM，`10de:1f07` @ `0000:01:00.0`，VBIOS `90.06.18.00.ee`）用 `\tx-gpc-two-pass-nc.txt` 负控臂跑通了整条 **TPC-EDIT → PCIe FLR → post-FLR TU10x 拓扑复核 → Pass 2 FWSEC/Booter 再点火 → ReBAR/Quadro 重放 → Windows 交棒** 链路。
+- 本机（台式机 RTX 2070，TU106 满血 3 GPC × 6 TPC = 18 TPC / 36 SM，`10de:1f07` @ `0000:01:00.0`，VBIOS `90.06.18.00.ee`）用 `\tx-gpc-two-pass-nc.txt` 负控臂跑通了整条 **TPC-EDIT → PCIe FLR → post-FLR TU10x 拓扑复核 → Pass 2 FWSEC/Booter 再点火 → ReBAR 寄存器回写/Quadro 重放 → Windows 交棒** 链路。
 - **零目标 shadow 写**：`requested_unlock/lock` 与 `resolved_unlock/lock` 全 0；GPC 级 `OPT/CP/DEF/CTRL`、PES、TPC status 前后均 0；`active_tpcs=18→18`、`active_sms=36→36`；`STAT_GPC=0x38→0x38`、`GR_TOPO=0x08040003→0x08040003`、`RING_ENUM_GPC=0x3→0x3`。仅执行标准 Row-0/1 re-sense + `EN_SW_OVERRIDE=1`（`FUSE_WDATA=0`，无 OTP 写）。
 - **FLR 保留了软件覆盖态并触发 DevInit 重锁**：post-FLR `EN_SW=0x1`、`STAT_GPC=0x38`、全部 shadow 保持，`GR_TOPO=0x08040003`、`RING_ENUM_GPC=0x3`、最后一个 `GR_GPC_UNIT[2]@0x00512608=0xbadf1200`（预 OS IN_RESET，`present=true`）；复核 `active_gpcs=3` 通过。FLR 同时如预期清掉 `SS0/SS1`（`0x0/0x0`）与 `FEAT_PLM`（`WPR2=0x1ffffe00/0x0` 冷态）。
-- **Pass 2 二次点火成功**：BME `0x0003→0x0007`，FWSEC 再次拉高 WPR2，Booter `mailbox0=0x0`，`FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x8`；原厂签名在交棒前恢复；`ReBAR` pair（CFG `0x80000007` / CTL `0xd01`）与 Quadro（`0x409654=0x03900888` / READOUT_0 `0x3c0`）均在 Pass 2 后重新施加并读回验证。
+- **Pass 2 二次点火成功**：BME `0x0003→0x0007`，FWSEC 再次拉高 WPR2，Booter `mailbox0=0x0`，`FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x8`；原厂签名在交棒前恢复；`ReBAR` 相关寄存器（CFG `0x80000007` / CTL `0xd01`）在 Pass 2 后回写并读回验证，Quadro（`0x409654=0x03900888` / READOUT_0 `0x3c0`）在 Pass 2 后重放并验证。需要区分：两段式 reset 后读取到的是 CFG `0x00000002`、CAP `0x00001c00`（回到 stock）与 CTL `0x00000d01`（保留），所以这一步是**恢复 ReBAR 相关寄存器**，不是重跑整个 ReBAR/Stage B 流程（Stage B 放置保持不变）。
 - **最终交棒干净**：canary 完好，BME 清回 `0x0003`，`FINAL: transaction complete`，`HANDOFF-OUT ... tu10x:unlock=true`，`LoadImage`/`StartImage` 链入 `\EFI\Microsoft\Boot\bootmgfw.efi`。无 STOP、无回滚、无同会话重试。
 - Windows 启动后复核：`nvidia-smi` 报 `NVIDIA GeForce RTX 2070 / 621.01 / 8192 MiB`；PnP 设备 Status `OK`、ProblemCode `0`。业主在 OS 内用 `ssdiag-0.8.39.exe` 读回确认解锁有效，并确认该流程对 Turing 本身是干净的（负控未改拓扑；二次点火后解锁态正常交棒）。
 
@@ -34,7 +34,7 @@
 | FLR | `FLR: PCIe cap @0x78 DEVCAP=0x11908de1 advertises FLR`；`POST-FLR: WPR2=0x1ffffe00/0x0`；`POST-FLR selectors: ss0=0x0 ss1=0x0` |
 | post-FLR 复核 | `EN_SW=0x1 STAT_GPC=0x38 ... GR_TOPO=0x8040003 RING_ENUM_GPC=0x3 expected_gpcs=3 STATUS_TPC=[0,...] PES_OPT=0x0 ...`；`GR_GPC_UNIT[2]@0x00512608=0xbadf1200 present=true`；`GPC-TPO VERIFIED active_gpcs=3` |
 | Pass 2 | `GPU BME re-armed (cmd=0x0003 -> 0x0007)`；`FWSEC re-ignited, WPR2 up`；`Booter mailbox0=0x0`；`POST-PASS2 FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x00000008` |
-| ReBAR 重放 | `CFG 0x88dcc wrote 0x80000007 -> readback 0x80000007 OK`；`CTL 0x88bc0 wrote 0x00000d01 -> readback 0x00000d01 OK`；`CYA ... left untouched` |
+| ReBAR 寄存器回写 | reset 后 pre-write：`CFG 0x88dcc=0x00000002`、`CAP 0x88bbc=0x00001c00`、`CTL 0x88bc0=0x00000d01`；随后 `CFG 0x88dcc wrote 0x80000007 -> readback 0x80000007 OK`；`CTL 0x88bc0 wrote 0x00000d01 -> readback 0x00000d01 OK`；`CYA ... left untouched` |
 | Quadro 重放 | `SELECTOR RESULT: QUADRO 0x409654=0x03900888 ... READOUT_0 0x409660=0x000002f3->0x000003c0`；`ok=true` |
 | 终态 | `GPC-FLR: two-pass whole-GPC commit complete ...`；`CANARY-SET ... readback ok`；`FINAL: transaction complete`；`HANDOFF-OUT ... tu10x:unlock=true`；`CHAIN: ... StartImage enter` |
 

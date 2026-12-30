@@ -1824,10 +1824,12 @@ fn run_tu10x_gpc_two_pass(
         return Err(TxError::ETpcEdit);
     }
     if let Some((select, advertise, route)) = rebar_pair {
-        // Combined rebar_then_tx on TU10x two-pass: the pair ran before the
-        // transaction under the old "Turing skips FLR" assumption. This FLR
-        // resets the function-level XVE advertisement/selection, so re-apply
-        // the same pair and verify it by read-back (same as TU11x post-FLR).
+        // Combined rebar_then_tx on TU10x two-pass: the register pair ran
+        // before the transaction under the old "Turing skips FLR" assumption.
+        // The two-pass reset leaves the XVE ReBAR advertisement state reset
+        // (TU106 log: CFG/CAP back to stock, CTL retained), so restore the
+        // ReBAR-related registers and verify by read-back (same routine as
+        // TU11x post-FLR; Stage B placement is preserved, not a flow re-run).
         info!(
             "GPC-FLR: re-applying the combined ReBAR pair after the two-pass FLR (select={select}, advertise={advertise})"
         );
