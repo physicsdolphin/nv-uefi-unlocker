@@ -54,8 +54,21 @@ class FakeGa102Bar:
             0x0014_04F4: 0x0000_0000,
             0x0014_04F8: 0x0000_0000,
             0x0014_0588: 0x006F_0000,
-            0x0008_8FF8: xve_plm,
+            0x0008_80B4: 0x0114_0009,
+            0x0008_80C8: 0x0005_0011,
+            0x0008_841C: 0x20B6_0500,
             0x0008_8700: 0x0000_0FFE,
+            0x0008_871C: 0x00D0_0011,
+            0x0008_8724: 0x0000_0028,
+            0x0008_8BB0: 0xC1C1_0015,
+            0x0008_8BBC: 0x0007_FC00,
+            0x0008_8BC0: 0x0000_0E01,
+            0x0008_8BD8: 0x0010_0010,
+            0x0008_8DCC: 0x8000_0008,
+            0x0008_8ED0: 0xFFFF_FFCF,
+            0x0008_8FE8: 0xFFFF_FFCF,
+            0x0008_8FEC: 0xFFFF_FFCF,
+            0x0008_8FF8: xve_plm,
         }
         self.drop_ecc_writes = False
 
@@ -144,6 +157,54 @@ class EccAndXveTests(unittest.TestCase):
         self.assertIn("LMR(0x100ce0)=0x00000308", out)
         self.assertIn("LTC0_LTS0 ECC: STA=0x00040004", out)
         self.assertIn("XVE_C_PLM(0x088ff8)=0xffffffff", out)
+        self.assertIn("XVE_PLMs: D0(0x088fe8)=0xffffffcf D4(0x088fec)=0xffffffcf ED0(0x088ed0)=0xffffffcf", out)
+        self.assertIn("XVE MSI-X: PRIV_MISC_1(0x08841c)=0x20b60500 (HIDDEN) CAP_VNDR(0x0880b4)=0x01140009 (linked=NO) CAP_MSIX(0x0880c8)=0x00050011 (vecs=6)", out)
+        self.assertIn("XVE SR-IOV/ReBAR: 71C(0x08871c)=0x00d00011 (HIDDEN, linked=NO, totalVFs=16)", out)
+        self.assertIn("max=16384MiB", out)
+        self.assertIn("cur=16384MiB", out)
+
+    def test_decode_xve_caps_stock_vs_unhidden_and_badf(self):
+        mod = self.mod
+        bar = FakeGa102Bar()
+        st = mod.read_ampada_ecc_diag(bar)["xve_caps"]
+        self.assertTrue(st["msix_cap_present"])
+        self.assertEqual(st["msix_vectors"], 6)
+        self.assertTrue(st["msix_hidden"])
+        self.assertFalse(st["msix_linked"])
+        self.assertTrue(st["sriov_hidden"])
+        self.assertFalse(st["sriov_linked"])
+        self.assertEqual(st["sriov_total_vfs"], 16)
+        self.assertEqual(st["rebar_max_mb"], 16384)
+        self.assertEqual(st["rebar_cur_mb"], 16384)
+
+        # Simulate MSI-X unhidden (0x8841c b29=0 -> 0x880b4 next=0xc8),
+        # SR-IOV unhidden (0x8871c b0=0 -> 0x88bb0 next=0xbcc), 256G ReBAR cap.
+        bar.regs[0x0008_841C] = 0x00B6_0500
+        bar.regs[0x0008_80B4] = 0x0114_C809
+        bar.regs[0x0008_871C] = 0x00D0_0010
+        bar.regs[0x0008_8BB0] = 0xBCC1_0015
+        bar.regs[0x0008_8BBC] = 0x007F_FC00
+        bar.regs[0x0008_8BC0] = 0x0000_0801
+        un = mod.read_ampada_ecc_diag(bar)["xve_caps"]
+        self.assertFalse(un["msix_hidden"])
+        self.assertTrue(un["msix_linked"])
+        self.assertFalse(un["sriov_hidden"])
+        self.assertTrue(un["sriov_linked"])
+        self.assertEqual(un["rebar_max_mb"], 262144)
+        self.assertEqual(un["rebar_cur_mb"], 256)
+
+        # Unreadable (0xbadf5040) fields degrade gracefully without crashing
+        bar.regs[0x0008_841C] = 0xBADF_5040
+        bar.regs[0x0008_871C] = 0xBADF_5040
+        bar.regs[0x0008_80C8] = 0xBADF_5040
+        bar.regs[0x0008_8BBC] = 0xBADF_5040
+        bd = mod.read_ampada_ecc_diag(bar)["xve_caps"]
+        self.assertIsNone(bd["msix_hidden"])
+        self.assertIsNone(bd["sriov_hidden"])
+        self.assertFalse(bd["msix_cap_present"])
+        self.assertEqual(bd["msix_vectors"], 0)
+        self.assertEqual(bd["rebar_max_mb"], 0)
+        self.assertEqual(bar.writes, [])
 
     def test_apply_ecc_override_all_three_modes(self):
         mod = self.mod

@@ -8803,7 +8803,20 @@ LTC0_LTS0_ECC_COR = 0x0014_04F4
 LTC0_LTS0_ECC_UNC = 0x0014_04F8
 LTC0_LTS0_ECC_ADR = 0x0014_04FC
 LTC0_LTS0_INTR3 = 0x0014_0588
+XVE_CAP_VNDR = 0x0008_80B4        # [15:8]=next cap (0xc8 when MSI-X linked, 0x00 stock)
+XVE_CAP_MSIX = 0x0008_80C8        # [7:0]=0x11 (MSI-X ID), [26:16]=table_size-1 (6 vecs on GA102)
+XVE_PRIV_MISC_1 = 0x0008_841C     # b29 CYA_HIDE_MSIX_CAP (1=hidden, 0=visible; DevInit re-sets on FLR)
 XVE_RESET_CTRL = 0x0008_8700
+XVE_CYA_71C = 0x0008_871C         # b0=1 hides SR-IOV(0xbcc)+ARI(0xc14); gated by XVE_D4_PLM (0x88fec)
+XVE_CYA_724 = 0x0008_8724         # [5:0] BAR1 size override -> REBAR_CTL[12:8]; gated by XVE_D4_PLM
+XVE_ECAP_REBAR = 0x0008_8BB0      # [31:20]=next ext-cap (0xbcc SR-IOV unhidden, 0xc1c stock)
+XVE_REBAR_CAP = 0x0008_8BBC       # PCIe ReBAR advertised size bitmap (bit n+4 = 2^n MiB)
+XVE_REBAR_CTL = 0x0008_8BC0       # PCIe ReBAR active BAR1 size ([12:8] = log2 MiB)
+XVE_SRIOV_VFS = 0x0008_8BD8       # [15:0]=InitialVFs, [31:16]=TotalVFs (driven by 0x88ce4 / XVE_D0_PLM)
+XVE_CFG_DCC = 0x0008_8DCC         # [31]=EN, [3:0]=sel ReBAR max cap; gated by XVE_ED0_PLM (0x88ed0)
+XVE_ED0_PLM = 0x0008_8ED0         # GA102 exact single PLM gate for 0x88dcc (stock=0xffffffcf)
+XVE_D0_PLM = 0x0008_8FE8          # GA102 exact single PLM gate for 0x88ce4/0x8872c (stock=0xffffffcf)
+XVE_D4_PLM = 0x0008_8FEC          # GA102 exact single PLM gate for 0x8871c/0x88724 (stock=0xffffffcf)
 XVE_C_PLM = 0x0008_8FF8          # GA102 实测 0x88700 的精确单写 PLM 门控 (stock=0xffffff8f)
 XVE_COLD_RESET_ARM = 0x0002_0002 # bit17=1 + counter=1 -> 配合 reset_subordinate 触发完整 AON 复位
 
@@ -8866,12 +8879,50 @@ def decode_feat_ecc(r0, r2, r34=0):
     }
 
 
+def decode_xve_caps(d):
+    """只读解码 GA102/Ampere/Ada XVE 隐藏能力位 (MSI-X / SR-IOV / ReBAR)。"""
+    cap_vndr = d["xve_cap_vndr"]
+    cap_msix = d["xve_cap_msix"]
+    priv_misc_1 = d["xve_priv_misc_1"]
+    cya_71c = d["xve_cya_71c"]
+    ecap_rebar = d["xve_ecap_rebar"]
+    rebar_cap = d["xve_rebar_cap"]
+    rebar_ctl = d["xve_rebar_ctl"]
+    sriov_vfs = d["xve_sriov_vfs"]
+
+    msix_present = _reg_readable(cap_msix) and (cap_msix & 0xFF) == 0x11
+    msix_vectors = (((cap_msix >> 16) & 0x7FF) + 1) if msix_present else 0
+    msix_hidden = bool((priv_misc_1 >> 29) & 1) if _reg_readable(priv_misc_1) else None
+    msix_linked = _reg_readable(cap_vndr) and ((cap_vndr >> 8) & 0xFF) == 0xC8
+
+    sriov_hidden = bool(cya_71c & 1) if _reg_readable(cya_71c) else None
+    sriov_linked = _reg_readable(ecap_rebar) and ((ecap_rebar >> 20) & 0xFFF) == 0xBCC
+    sriov_total_vfs = ((sriov_vfs >> 16) & 0xFFFF) if _reg_readable(sriov_vfs) else 0
+
+    rebar_bits = (rebar_cap & 0x00FF_FFF0) if _reg_readable(rebar_cap) else 0
+    rebar_max_mb = (1 << (rebar_bits.bit_length() - 5)) if rebar_bits else 0
+    rebar_cur_idx = ((rebar_ctl >> 8) & 0x1F) if _reg_readable(rebar_ctl) else None
+    rebar_cur_mb = (1 << rebar_cur_idx) if rebar_cur_idx is not None and rebar_cur_idx <= 28 else 0
+
+    return {
+        "msix_cap_present": msix_present,
+        "msix_vectors": msix_vectors,
+        "msix_hidden": msix_hidden,
+        "msix_linked": msix_linked,
+        "sriov_hidden": sriov_hidden,
+        "sriov_linked": sriov_linked,
+        "sriov_total_vfs": sriov_total_vfs,
+        "rebar_max_mb": rebar_max_mb,
+        "rebar_cur_mb": rebar_cur_mb,
+    }
+
+
 def read_ampada_ecc_diag(bar):
-    """只读采集 Ampere/Ada FEAT ECC、READOUT_3、FBPA/FBHUB/LTC0 与 XVE_C_PLM 状态。"""
+    """只读采集 Ampere/Ada FEAT ECC、READOUT_3、FBPA/FBHUB/LTC0 与 XVE 能力/PLM 状态。"""
     r0 = bar.rd(FEAT_READOUT_0)
     r2 = bar.rd(FEAT_READOUT_2)
     r34 = bar.rd(FEAT_READOUT_3)
-    return {
+    d = {
         "feat_plm_0": bar.rd(FEAT_PLM_0),
         "opt_ecc_en": bar.rd(FUSE_OPT_ECC_EN),
         "opt_ovr_dis": bar.rd(FUSE_OPT_FEAT_OVR_DIS),
@@ -8893,15 +8944,30 @@ def read_ampada_ecc_diag(bar):
         "ltc0_unc": bar.rd(LTC0_LTS0_ECC_UNC),
         "ltc0_intr3": bar.rd(LTC0_LTS0_INTR3),
         "xve_c_plm": bar.rd(XVE_C_PLM),
+        "xve_d0_plm": bar.rd(XVE_D0_PLM),
+        "xve_d4_plm": bar.rd(XVE_D4_PLM),
+        "xve_ed0_plm": bar.rd(XVE_ED0_PLM),
         "xve_reset_ctrl": bar.rd(XVE_RESET_CTRL),
+        "xve_cap_vndr": bar.rd(XVE_CAP_VNDR),
+        "xve_cap_msix": bar.rd(XVE_CAP_MSIX),
+        "xve_priv_misc_1": bar.rd(XVE_PRIV_MISC_1),
+        "xve_cya_71c": bar.rd(XVE_CYA_71C),
+        "xve_cya_724": bar.rd(XVE_CYA_724),
+        "xve_ecap_rebar": bar.rd(XVE_ECAP_REBAR),
+        "xve_rebar_cap": bar.rd(XVE_REBAR_CAP),
+        "xve_rebar_ctl": bar.rd(XVE_REBAR_CTL),
+        "xve_sriov_vfs": bar.rd(XVE_SRIOV_VFS),
+        "xve_cfg_dcc": bar.rd(XVE_CFG_DCC),
         "decoded": decode_feat_ecc(r0, r2, r34) if _reg_readable(r0) and _reg_readable(r2) else None,
     }
+    d["xve_caps"] = decode_xve_caps(d)
+    return d
 
 
 def print_ampada_ecc_diag(bar, fam):
-    """打印只读 Ampere/Ada FEAT ECC / READOUT_3 / LTC0 与 XVE_C_PLM 诊断块。"""
+    """打印只读 Ampere/Ada FEAT ECC / READOUT_3 / LTC0 与 XVE 能力/PLM 诊断块。"""
     d = read_ampada_ecc_diag(bar)
-    print(f"  --- ampere/ada FEAT ECC / READOUT_3 / XVE_C_PLM ({fam}, read-only) ---")
+    print(f"  --- ampere/ada FEAT ECC / READOUT_3 / XVE ({fam}, read-only) ---")
     plm0 = d["feat_plm_0"]
     print(f"  FEAT_PLM_0(0x823800)={hx32(plm0)} ({decode_plm(plm0)}) "
           f"OPT_ECC_EN(0x820228)={hx32(d['opt_ecc_en'])} "
@@ -8923,6 +8989,19 @@ def print_ampada_ecc_diag(bar, fam):
     xplm = d["xve_c_plm"]
     print(f"  XVE_C_PLM(0x088ff8)={hx32(xplm)} ({decode_plm(xplm)}) "
           f"XVE_RESET_CTRL(0x088700)={hx32(d['xve_reset_ctrl'])}")
+    print(f"  XVE_PLMs: D0(0x088fe8)={hx32(d['xve_d0_plm'])} "
+          f"D4(0x088fec)={hx32(d['xve_d4_plm'])} ED0(0x088ed0)={hx32(d['xve_ed0_plm'])}")
+    xc = d["xve_caps"]
+    msix_st = "UNREADABLE" if xc["msix_hidden"] is None else ("HIDDEN" if xc["msix_hidden"] else "VISIBLE")
+    sriov_st = "UNREADABLE" if xc["sriov_hidden"] is None else ("HIDDEN" if xc["sriov_hidden"] else "VISIBLE")
+    print(f"  XVE MSI-X: PRIV_MISC_1(0x08841c)={hx32(d['xve_priv_misc_1'])} ({msix_st}) "
+          f"CAP_VNDR(0x0880b4)={hx32(d['xve_cap_vndr'])} (linked={'YES' if xc['msix_linked'] else 'NO'}) "
+          f"CAP_MSIX(0x0880c8)={hx32(d['xve_cap_msix'])} (vecs={xc['msix_vectors']})")
+    print(f"  XVE SR-IOV/ReBAR: 71C(0x08871c)={hx32(d['xve_cya_71c'])} ({sriov_st}, "
+          f"linked={'YES' if xc['sriov_linked'] else 'NO'}, totalVFs={xc['sriov_total_vfs']}) "
+          f"724={hx32(d['xve_cya_724'])} DCC={hx32(d['xve_cfg_dcc'])} "
+          f"REBAR_CAP={hx32(d['xve_rebar_cap'])} (max={xc['rebar_max_mb']}MiB) "
+          f"CTL={hx32(d['xve_rebar_ctl'])} (cur={xc['rebar_cur_mb']}MiB)")
 
 
 def apply_ecc_override(bar, mode, fam=None, check_lmr_for_full=False):
