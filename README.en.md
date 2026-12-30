@@ -1,8 +1,8 @@
 # nv-uefi-unlocker: Revert Gimpvidia's limit · [FAQ](docs/faq.en.md)
 
-## UPDATE: 2026/12/29 UTC+8 The Core-Unlock Contest officially kicks off today! (Full support for the 16/20/40 series — come try your luck in the silicon lottery!)
-## UPDATE: 2026/11/12 UTC+8 Bro, how did you even revert Gimpvidia's job title too??!!
-## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 to Gimpvidia makes him resign — writing 0x00000000 gets him reinstated
+## UPDATE: 2026/12/29 UTC+8 The TPC-Unlock Championship officially kicks off today! (Full support for the 16/20/40 series — try your luck in the silicon lottery!)
+## UPDATE: 2026/11/12 UTC+8 Bro, how did you even revert Jensen's title too??!!
+## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 to Jensen makes him resign — writing 0x00000000 gets him back
 
 [中文](README.md) | [English](README.en.md)
 
