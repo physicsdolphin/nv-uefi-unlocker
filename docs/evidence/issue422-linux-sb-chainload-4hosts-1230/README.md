@@ -11,8 +11,8 @@
   - **rc6 默认 Quadro override 开启**，6 卡全部读回：`QUADRO 0x823808=0x03900888`（写前值 A `0x00000283`；B `0x00100282`；C `0x00100083`/`0x01100281`/`0x00100181`；D `0x01100080`），`READOUT_0 0x823814=0x00000233->0x00000300`，`POST-FLR: QUADRO ovr=0x03900888 readout0=0x00000300`。
   - `chain_target_disk` 在 **双 ESP 的 host D** 上把扫描从 3 个 SimpleFileSystem 卷收窄到 1 个（`1 of 3 volume(s)`），A–C 为 `1 of 1`；随后 `LoadImage ok` / `StartImage enter`。
 - **系统内验证只做到“正常引导 + 驱动枚举”**，**没有 in-OS 寄存器读回**：`diag-unlock.py`（rc6 release asset）读完 inventory / PCI ReBAR caps / power 后停在 `BAR0 unavailable: [Errno 1] Operation not permitted`；报告者列出 `lockdown=integrity`、`CONFIG_STRICT_DEVMEM=y`、`CONFIG_IO_STRICT_DEVMEM=y`，但未隔离单一原因，也未把 EFI 读回当作系统内证明。
-- **RTD3 差异**：A、D 的 `diag-unlock.py` 报 `DynamicPowerManagement=3`（idle D3cold 可能清除易失态，#9，未实测）；B、C 为 `NVreg_DynamicPowerManagement=0x00` 且 `power/control=on`。
-- **无性能数据**：未做任何 A/B 基准、计算校验、长稳、S3/S4 或重复冷启测试；`rebar` 未使用/未测试（BIOS ReBAR 全开，BAR1 已是原生最大尺寸）。
+- **RTD3 差异**：初始快照 A、D 的 `diag-unlock.py` 报 `DynamicPowerManagement=3`（idle D3cold 可能清除易失态，#9，未实测）；B、C 为 `NVreg_DynamicPowerManagement=0x00` 且 `power/control=on`。**2026-12-30 补充评论更新**：`NVreg_DynamicPowerManagement=0x00` 现已在 **A、B、C** 生效；D 的该设置已 staged、待报告者下次重启生效。
+- **基准/正确性（2026-12-30 补充评论）**：用未改动的 rc6 TX build 跑 `nvu-bench --n 8192 --iters 7`（cuBLAS GEMM，FP16/BF16/TF32/FP32；3 次 warmup、7 次 median；计时前先做 N=256 对 double 参考的正确性检查），**5 张卡（A、B、C×3）四种精度正确性全 PASS**；D（RTX 3090）因是报告者桌面并承载在跑推理任务**未测**。该数据是 cuBLAS、非 PyTorch；**无锁定态 A/B 基线**，C 因矿卡 profile 把显存锁 810 MHz（A/B 为 5001 MHz）而不可与 A/B 横比。
 
 ## 平台与身份
 
@@ -49,9 +49,22 @@ console = off
 
 - 4 机均经 systemd-boot 正常进入 Linux，Secure Boot 保持 enabled；`nvidia-smi` 列出预期 GPU（A 1、B 1、C 3、D 1），驱动 `620.85.02`。
 - **in-OS BAR0 读回未完成**：`diag-unlock.py` 输出 `BAR0 unavailable: [Errno 1] Operation not permitted`。可能相关环境：cmdline `lockdown=integrity`、内核 `CONFIG_STRICT_DEVMEM=y`、`CONFIG_IO_STRICT_DEVMEM=y`；报告者未逐项消融，也未尝试卸载驱动后读 BAR0、`iomem=relaxed` 或其它 driver-free 路径。**SS/Quadro 是否活过驱动 init 和 RTD3 未有系统内读回证据**。
-- **RTD3**：A/D `DynamicPowerManagement=3`（运行时 D3 允许）；B/C `NVreg_DynamicPowerManagement=0x00`、`power/control=on`。A/D 的 idle D3cold 风险未测。
+- **RTD3**：初始快照 A/D `DynamicPowerManagement=3`（运行时 D3 允许）、B/C `NVreg_DynamicPowerManagement=0x00` + `power/control=on`；2026-12-30 评论更新为 **A/B/C 均为 `NVreg_DynamicPowerManagement=0x00`**，D staged 待下次重启。D 的 idle D3cold 风险仍未实测。
+- **基准/正确性（补充评论）**：`nvu-bench --n 8192 --iters 7` 为 cuBLAS GEMM（FP16/BF16/TF32/FP32），3 warmup + 7 次 median；N=256 对 double 参考检查在计时前运行。结果（TFLOPS median）：
+
+| alias | GPU | PCI | FP16 | BF16 | TF32 | FP32 |
+|---|---|---|---:|---:|---:|---:|
+| A | RTX 4060 8 GB | `0000:08:00.0` | 35.48 | 36.33 | 20.99 | 7.36 |
+| B | RTX 3060 Ti | `0000:0a:00.0` | 51.81 | 55.78 | 29.54 | 12.16 |
+| C | RTX 3060 Ti | `0000:01:00.0` | 5.35 | 12.21 | 3.10 | 7.87 |
+| C | RTX 4060 8 GB | `0000:0b:00.0` | 5.73 | 5.73 | 3.05 | 2.41 |
+| C | RTX 4060 8 GB | `0000:0d:00.0` | 5.73 | 5.73 | 3.04 | 2.41 |
+
+  - 正确性：FP16/BF16/TF32/FP32 在以上 5 张卡全部 PASS。
+  - 限制：C 运行矿卡 profile，显存锁 810 MHz（A/B 5001 MHz），其 GEMM 数字受显存时钟限制、不能与 A/B 比较；D（RTX 3090，`0000:2d:00.0`）是桌面推理工作机，未 benchmark（仅 loader log + telemetry 验证解锁）；这是 cuBLAS 而非 PyTorch；**无锁定态同负载 A/B**，不能算解锁增益倍数。
+- **重复重启/入口**：A、B 普通重复重启均落到 NVUnlock entry；C 的 AMI 固件在 POST 重置 BootOrder，需在 boot 后由用户态单元重新 arm BootNext 到 NVUnlock entry。
 - **Linux 特定证据**：`diag-unlock.py --inventory` 的 `PLATFORM: Secure Boot = unknown`（Linux 侧未识别 SB 状态），报告者另行确认固件中 SB enabled、使用本地 sbctl 密钥；`compat.json`/`inventory.txt` 为对应只读快照。
-- 未做：性能 A/B、计算正确性、多日/睡眠、重复冷启、ReBAR arm、display connection 记录、旧/新 loader 对照。
+- 未做：锁定态性能 A/B、D 的 benchmark、多日长稳/睡眠/S3/S4、重复冷启全矩阵、ReBAR arm、display connection 记录、旧/新 loader 对照；in-OS BAR0 读回仍缺。
 - 报告者脱敏声明：hostname、username、partition GUID 已移除，其它内容不变；本档复核未发现邮箱/用户目录路径/真实姓名；`gist-files.tsv` 中保留公开 GitHub handle `reverb256` 与 gist raw URL。
 
 ## 归档文件与哈希
@@ -78,8 +91,9 @@ console = off
 | [`host-d-nvidia-smi.csv`](host-d-nvidia-smi.csv) | `671b071bba269513c5b877600970b2f7e279c27061a4d013f3d2af14d169e68e` |
 | [`gist-files.tsv`](gist-files.tsv) | `dbe0bdb31914f4f865b09a1aa6448a8a7a04e49f8a4f9551c8206e3f0d901d75` |
 | [`issue-422-body.md`](issue-422-body.md) | `5b29e8ef1ec386f1aa5cebb87f835b37468f07243a2f9d84ee926ade8c224e30` |
+| [`comment-8215180081.md`](comment-8215180081.md) | `7aa9ce647bc8e865a294476271cc04f8a50dfd8ff5ca23ed2627df2279948e7b` |
 
-`SHA256SUMS.txt` 覆盖上述 18 个文件（不含 README/SHA256SUMS 自身）。
+`SHA256SUMS.txt` 覆盖上述 19 个文件（不含 README/SHA256SUMS 自身）。评论正文另在 issue 页：<https://github.com/physicsdolphin/nv-uefi-unlocker/issues/422#issuecomment-8215180081>。
 
 ## 关联
 

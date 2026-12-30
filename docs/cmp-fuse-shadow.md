@@ -1076,12 +1076,29 @@ heavy-secure payload 探针：
 ### 12.3 30 系（GA10x）现状
 
 本仓归档的 30 系只读样本（GA106 / GA102 / GA104 等）中
-`SECURE_FUSE_RESENSE_DISABLE` 同样读 `1`；按同一 DSOV 门机制，30 系理论上
-也会阻止 Row-0/1 re-sense。**尚未在 30 系上实测 `CMD_SENSE_CTRL` 和
-heavy-secure 清 0 探针**，待实机验证；在验证前不把 30 系 TPC 解锁列为可用
-功能。
+`SECURE_FUSE_RESENSE_DISABLE` 同样读 `1`；按同一 DSOV 门机制，30 系
+也会阻止 Row-0/1 re-sense。
 
-**2026-12-29 GA102 实验臂（issue #169，代码已就绪，待实机读数）**：loader 为 GA102
+**2026-12-30 GA104 `2484` 实机探针补齐（issue #169 评论 8216334856）**：
+Zotac RTX 3070（`10de:2484`，23/24 TPC = 46/48 SM，缺口为健康
+`GPC0.TPC0 [OFF]`，`SECURE_FUSE_RESENSE_DISABLE=1`、`DSOV=1`）上：
+- `GA10X-OVR-PROBE`：`RECONFIG_PLM` 打开时 `GPC0 OVR(0x820a40)` 写入读回
+  `0->1->0`，但 `STATUS(0x820c38)` 保持 `0x31`，`RESULT=PROBE-OK` /
+  `NO-STATUS-EFFECT`（OVR 不覆盖 `RECONF=0` 的 OPT cut）；
+- 宿主 `FUSE_CTRL=3`（`CMD_SENSE_CTRL`）：`FUSECTRL_PLM=0xffffffff`、
+  `OPT_SECURE_CTRL_WR_SECURE=0` 下，`CMD_READ` 832 行两遍一致成功，但
+  `0x820000 <- 0x3` 立即读回 `0xe0040000`（IDLE，cmd=0）——`CMD_SENSE_CTRL`
+  是 no-op，与 AD107 §12.2 一致；
+- 宿主 `DEBUGCTRL(0x820060) <- 0x20` 在 `0x8200e0=0xffffffff` 前后均读回
+  `0x0`（不锁存；`--fuserows` RIR 报 `DEBUGCTRL.RWL did not latch`），与
+  `OPT_SECURE_DEBUGCTRL_WR_SECURE(0x820b7c)=1` 和/或 `0x8200d0` 跨 FLR 复位一致。
+
+因此 30 系 OPT cut 的解锁路径在 GA104 上由“理论推断”升级为“实机
+`CMD_SENSE_CTRL` no-op + OVR 无 STATUS 效果”的闭合负证据；#404 的
+GA102/GA104 多写 `ResenseBlocked` 与直写丢弃为同一堵墙。在验证前不把
+30 系 TPC 解锁列为可用功能。
+
+**2026-12-29 GA102 实验臂（issue #169/#404；实测结果见 #404 归档与上段）**：loader 为 GA102
 开放显式 `tpc_unlock`/`tpc_lock`（自动模式与 `gpc_unlock` 仍拒绝），并新增六写
 GA102 载荷（开 FEAT / RECONFIG / `0x8200d0` / `0x8200e0`，尝试 heavy-secure
 `0x821058=0` 与直写 `0x820760=0`）。宿主流程在 `0x821058` 读回非 0 时返回
