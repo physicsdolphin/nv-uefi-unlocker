@@ -89,6 +89,9 @@ Blackwell 的码→速率律不同：
 
 ### 1.4 2026-12-03 三卡批次：GB203M（5080M）与 GB205（5070）
 
+> 同名桌面卡还有 [GB203 版 RTX 5070（`10de:2c09`）](evidence/gb203-2c09/README.md)。
+> 该样本启用 24/42 个 TPC，本节的 GB205（`10de:2f04`）样本启用 24/25 个 TPC。两者均为 48 个 SM。
+
 [#237 评论](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/237#issuecomment-7395924852)
 带来两份新的 50 系只读样本（同批另有 GA106M 3060M）；原始 dump 与完整判读见
 [证据档案](evidence/issue237-0821-batch/README.md)。两卡关键值：

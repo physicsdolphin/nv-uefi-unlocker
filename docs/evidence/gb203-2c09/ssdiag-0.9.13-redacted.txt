@@ -1,0 +1,20 @@
+  tpc-def    TPC_GPC1_DEFECTIVE         0x00820508= 0xbadf5040 [PRIV_VIOLATION]
+  TPC die: GB203 (PMC_BOOT_0=0x1b3000a1 die=0x1b3; 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full die)
+      STATUS=[0x000000ff, 0x000000c5, 0x000000c1, 0x000000ff, 0x000000c1, 0x000000c1, 0x000000c1] OPT=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040] CTRL=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] STAT_GPC=0x00000f89
+      DEFECTIVE=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040] DISABLE_CP=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040]
+      RECONF=[0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0xbadf5040, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      OPT_GPC_DISABLE=0xbadf5040 (bit per GPC)  OPT_GPC_DEFECTIVE=0xbadf5040 (bit per GPC)
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [OFF] [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC1  [OFF] [ ON] [OFF] [ ON] [ ON] [ ON]   4 TPC / 8 SM  [DEF/CP map n/a]
+  GPC2  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC3  [OFF] [OFF] [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC4  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC5  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  GPC6  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM  [DEF/CP map n/a]
+  total: 24/42 TPC active = 48/84 SM (GB203: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 12 TPC in GPC-disabled rows, 6 OFF in DEF/CP-unmapped GPCs
+  note: OFF cells in DEF/CP-unmapped GPCs (unreadable/unmapped DEF/CP word) are NOT proven defect-free candidates
+  verdict: 24/42 TPC active = 48/84 SM; 0 fuse/OFF, 0 RECONF, 0 DEF (protected), 12 in GPC-disabled rows, 6 OFF with DEF/CP map n/a
+  caveat: 6 OFF TPC(s) sit in GPCs whose DEF/CP masks are unreadable or unmapped - NOT proven candidates
+VERDICT [blackwell-gb2]: NOT_UNLOCKED
