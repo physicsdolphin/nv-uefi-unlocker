@@ -19,7 +19,7 @@
 | 类别 | 型号（device ID） | Die | SM（标称 / 满 die） | 缺失 TPC | 结论 |
 | --- | --- | --- | --- | --- | --- |
 | 消费 RTX 20 桌面 | Titan RTX（`1e02`） | TU102 | 72 / 72 | 0 | 满 die，无 TPC 可解 |
-| 消费 RTX 20 桌面 | RTX 2080 Ti（`1e07/1e04/1e06/1e03`） | TU102 | 68 / 72 | 2 TPC（4 SM） | 消费 20 系中公开样本可回收比例较高，但**不是每卡都干净，必须逐卡读回**。公开 6 份 dump 全部至少有一个非缺陷禁用 TPC：`GPC0.TPC0` 的 `DEFECTIVE=0 / DISABLE_CP=0`，只清 SKU/OPT 位可 68→70 SM；其中 3 份第二个禁用 TPC 也 `DEF=CP=0`，理论可到 72 SM。另 3 份的第二个 TPC 带 DEF/CP，`all-off` 会自动保留。**2026-12-26 实机个例（不代表所有 2080 Ti 都是缺陷屏蔽）**：`GPC1.TPC3` + `GPC4.TPC3` 均为 `[DEF]`，34/36 TPC = 68/72 SM，`all-off` 无回收；证据见 [tu102-2080ti-def-tpc-1226](evidence/tu102-2080ti-def-tpc-1226/README.md)。**2026-12-27 #362 原厂 2080 Ti `1e07` + rc5 `tpc_unlock=all-off`**：GPC0.TPC0 + GPC1.TPC0 两个健康 `[OFF]` 被回收，**34→36 TPC / 68→72 SM**（`DEF=0/CP=0`），同 boot ssdiag 36/36 TPC、CUDA SM 72；证据见 [issue362-1e07-2080ti-tpc-legacy](evidence/issue362-1e07-2080ti-tpc-legacy/README.md)。**2026-12-27 D#358 评论 20801892 + #363（2080 Ti，1 OFF + 1 DEF）**：GPC0.TPC0 健康 `[OFF]` 被回收、GPC5.TPC1 `[DEF]` 保留，**34→35 TPC / 68→70 SM**（CUDA 核心 4352→4480）；另条 issue #363 补 CUDA 8192² 短测 FP16-acc 95.76 / FP32-acc 94.41 TFLOPS（ratio 98.6%，无锁定基线）；证据见 [issue363-1e07-2080ti-1off-1def](evidence/issue363-1e07-2080ti-1off-1def/README.md)。**2026-12-27 D#358 评论 20808230（`all-off-def` 强开 DEF 核测试，2×2080 Ti）**：GPU0 的 `GPC0.TPC3 [DEF]` 强开后 72 SM 通过全部测试；GPU1 的 `GPC4.TPC1 [DEF]` 强开后压测约 37 s 报 Xid 13（GPC 4, TPC 1, SM 1, PC Overflow）+ Xid 43，配置回 70 SM 后无报错；ComfyUI 136 次生图 / vLLM 711 次补全无报错。DEF 核偶尔可能可用但概率很小（出厂批量判定通常可靠），`all-off-def` 仅作诊断、不作日常解锁目标；证据见 [d358-1e07-2080ti-alloffdef-1227](evidence/d358-1e07-2080ti-alloffdef-1227/README.md) |
+| 消费 RTX 20 桌面 | RTX 2080 Ti（`1e07/1e04/1e06/1e03`） | TU102 | 68 / 72 | 2 TPC（4 SM） | 消费 20 系中公开样本可回收比例较高，但**不是每卡都干净，必须逐卡读回**。公开 6 份 dump 全部至少有一个非缺陷禁用 TPC：`GPC0.TPC0` 的 `DEFECTIVE=0 / DISABLE_CP=0`，只清 SKU/OPT 位可 68→70 SM；其中 3 份第二个禁用 TPC 也 `DEF=CP=0`，理论可到 72 SM。另 3 份的第二个 TPC 带 DEF/CP，`all-off` 会自动保留。**2026-12-26 实机个例（不代表所有 2080 Ti 都是缺陷屏蔽）**：`GPC1.TPC3` + `GPC4.TPC3` 均为 `[DEF]`，34/36 TPC = 68/72 SM，`all-off` 无回收；证据见 [tu102-2080ti-def-tpc-1226](evidence/tu102-2080ti-def-tpc-1226/README.md)。**2026-12-27 #362 原厂 2080 Ti `1e07` + rc5 `tpc_unlock=all-off`**：GPC0.TPC0 + GPC1.TPC0 两个健康 `[OFF]` 被回收，**34→36 TPC / 68→72 SM**（`DEF=0/CP=0`），同 boot ssdiag 36/36 TPC、CUDA SM 72；证据见 [issue362-1e07-2080ti-tpc-legacy](evidence/issue362-1e07-2080ti-tpc-legacy/README.md)。**2026-12-27 D#358 评论 20801892 + #363（2080 Ti，1 OFF + 1 DEF）**：GPC0.TPC0 健康 `[OFF]` 被回收、GPC5.TPC1 `[DEF]` 保留，**34→35 TPC / 68→70 SM**（CUDA 核心 4352→4480）；另条 issue #363 补 CUDA 8192² 短测 FP16-acc 95.76 / FP32-acc 94.41 TFLOPS（ratio 98.6%，无锁定基线）；证据见 [issue363-1e07-2080ti-1off-1def](evidence/issue363-1e07-2080ti-1off-1def/README.md)。**2026-12-27 D#358 评论 20808230（`all-off-def` 强开 DEF 核测试，2×2080 Ti）**：GPU0 的 `GPC0.TPC3 [DEF]` 强开后 72 SM 通过全部测试；GPU1 的 `GPC4.TPC1 [DEF]` 强开后压测约 37 s 报 Xid 13（GPC 4, TPC 1, SM 1, PC Overflow）+ Xid 43，配置回 70 SM 后无报错；ComfyUI 136 次生图 / vLLM 711 次补全无报错。DEF 核偶尔可能可用但概率很小（出厂批量判定通常可靠），`all-off-def` 仅作诊断、不作日常解锁目标；证据见 [d358-1e07-2080ti-alloffdef-1227](evidence/d358-1e07-2080ti-alloffdef-1227/README.md)。**2026-12-29/30 新增 3 份**：D#358 评论 20887965（Gigabyte `1e07`，rc6 `tpc_unlock=all-off` + ssdiag 0.9.13，1 健康 OFF + 1 DEF → 34→35 TPC / 68→70 SM，Quadro + NvStrapsRebar 16 GiB 共存，证据 [d358-1e07-jokubasver-1off1def-1229](evidence/d358-1e07-jokubasver-1off1def-1229/README.md)）；D#428（`1e07` 22GB 魔改，rc6 `all-off` 2 OFF → 34→36 TPC / 68→72 SM + ReBAR 16 GiB + Quadro，证据 [discussion428-2080ti-22g-x570-1230](evidence/discussion428-2080ti-22g-x570-1230/README.md)）；D#358 评论 20878295（`1e04` 11GB，开核后 36/36 TPC / 72/72 SM；报告者称前 34/36，仅附开核后 ssdiag、工具版本未注明，证据 [d358-1e04-q1656016531-1229](evidence/d358-1e04-q1656016531-1229/README.md)） |
 | 消费 RTX 20 桌面 | RTX 2080 Super（`1e81`） | TU104 | 48 / 48 | 0 | 满 die，无 TPC 可解 |
 | 消费 RTX 20 桌面 | RTX 2080（`1e82/1e87`） | TU104 | 46 / 48 | 1 TPC（2 SM） | 取决于缺失 TPC 是否有 DEF/CP；公开 TU104 dump 不足，需要本卡 ssdiag 读回确认 |
 | 消费 RTX 20 桌面 | RTX 2070 Super（`1e84/1ec2/1ec7`） | TU104 | 40 / 48 | 4 TPC（8 SM） | 40 SM = 20 TPC。**2026-12-27 D#358 实测（MSI Gaming X `1e84`）**：6/6 GPC 全活，GPC1/2/3.TPC0 三个健康 `[OFF]` + GPC0.TPC3 一个 `[DEF]`；`all-off` 回收 3 个 OFF → **23/24 TPC = 46/48 SM**，DEF 保留，15 min 稳定 PASS，CUDA `%smid` 覆盖 0–45。说明 40 SM **并非只能整 GPC 裁切**，活 GPC 内分散 OFF 可回收；整 GPC 关闭仍不处理（`all-off` 跳过 GPC-off 行、显式目标被拒绝），必须逐卡读 `STATUS_OPT_GPC`/TPC 矩阵。证据见下文 EFI 现场样本 / [d358-1e84-2070s-tpc](evidence/d358-1e84-2070s-tpc/README.md) |
@@ -125,6 +125,30 @@
 - 解锁后：Windows ssdiag + CUDA + NVML 三方确认；SS 解除；GPC0.TPC0 OFF→ON、DEF 保持；**35/36 TPC = 70/72 SM**，CUDA 核心 4352→4480；显存位宽/容量不变（矩阵：GPC0–GPC4 全 ON，GPC5 仅 TPC1 DEF）。
 - 性能（Issue #363）：CUDA 12.9/cuBLAS 8192×8192，6 轮中位 **FP16 Tensor（FP16 累加）95.76 TFLOPS**、**FP16 Tensor（FP32 累加）94.41 TFLOPS**、普通 FP32 13.50 TFLOPS；最高采样 39 °C / 303.4 W；正确性抽检通过；无锁定态同条件基线（无法算倍率），长期稳定性待验证。
 - 意义：2080 Ti 第三类缺口形态——2 OFF（#362，34→36/72 SM）、1 OFF+1 DEF（本卡，34→35/70 SM）、2 DEF（`tu102-2080ti-def-tpc-1226`，无回收）；`all-off` 只回收健康 OFF。限制：无原始 `loader.log`/完整 ssdiag、无锁定 A/B/时钟/长稳、未提 ReBAR/BAR1。
+
+### D#358 评论 20887965（2026-12-29，Gigabyte RTX 2080 Ti `1e07` 1 OFF + 1 DEF）
+
+- 归档：[`docs/evidence/d358-1e07-jokubasver-1off1def-1229/`](evidence/d358-1e07-jokubasver-1off1def-1229/README.md)。
+- 卡：Gigabyte RTX 2080 Ti `10de:1e07`（SUBSYS `37AC1458`，`PMC_BOOT_0=0x162000a1`，VBIOS `90.02.0b.40.6b`）；ASUS TUF GAMING X570-PLUS (WI-FI)（BIOS 5044，改 NvStrapsRebar）+ Ryzen 9 5950X，Win11 26H2 `26300.10251`，驱动 621.47 GSP（`EnableGpuFirmware=1`），SB/HVCI OFF。
+- 工具：官方 **v2.3.0-rc6**（12 写 all-gates payload `fnv1a32=0xa3e49685`）+ `ssdiag 0.9.13`；`tx.ini`：`tpc_unlock = all-off`、`output = ultrafast`、`i_know_what_i_am_doing = 3`；SS/Quadro 默认 ON。
+- 厂态：34/36 TPC = 68/72 SM；`GPC0.TPC0` 健康 `[OFF]`，`GPC1.TPC4 [DEF]`（`STATUS/OPT/DEFECTIVE/DISABLE_CP=0x10`）。
+- 解锁后：`VERDICT turing UNLOCKED`、canary intact、SS `0x88888888/0x8`、READOUT 0；**35/36 TPC = 70/72 SM**，DEF 保留；Quadro `0x03900888`/READOUT_0 `0x3c0`；NvStrapsRebar 16 GiB BAR1（`base=0x7800000000`, `live_idx=14`, `0xbc0=0x00000e01`）交棒后保持；GPU-Z 4480 shaders。
+- 限制：单卡单次、无性能/长稳、仅 ssdiag 文本节选；默认日志慢速 USB 每次 FAT32 flush 约 1.47 s，`output=ultrafast` 整轮 23.7 s（含 3 s 倒计时）。
+
+### D#428（2026-12-30，RTX 2080 Ti 22GB `1e07` X570，rc6 免 U 盘）
+
+- 归档：[`docs/evidence/discussion428-2080ti-22g-x570-1230/`](evidence/discussion428-2080ti-22g-x570-1230/README.md)。
+- 卡：RTX 2080 Ti 22GB 魔改，TU102 `10de:1e07`（SUBSYS `11017377`，VBIOS `90.02.17.40.7c`，die `0x162`）；ASUS ROG CROSSHAIR VIII HERO (WI-FI) BIOS 5601 + Ryzen 9 5900X + 64 GB，Win11 Pro Insider `26320` + 驱动 621.47 GSP，SB/HVCI OFF。
+- 工具：官方 v2.3.0-rc6 + 12 写 all-gates payload（SHA `91065d95…`）；内置 1 GiB FAT32 分区免 U 盘引导；`tpc_unlock = all-off`、`rebar = 14/9`、`rebar_realloc = best-effort`、`rebar_then_tx = true`。
+- 结果：GPC0/GPC1 各 1 个干净 OFF → **34→36 TPC / 68→72 SM**；`SHADOWS restored=8 failed=0 non_overridable_dropped=2`、`EN_SW 0→1`；CUDA `MULTIPROCESSOR_COUNT=72`；ReBAR 16 GiB 孔径 + 32 GiB 广告顶档（`ctl 0x00000e01`，Stage B 重定位 `0x1800000000`）；Quadro `0x409654=0x03900888`/READOUT_0 `0x3c0`；canary intact。
+- 限制：Windows ssdiag 报 `StartService win32 1450`，TPC 矩阵取自 EFI `loader.log`；无性能/长稳/S3/S4；报告者提醒 `rebar=15/9` 不安全（14/9 稳定）、`all-off-def` 勿用；免 U 盘为社区非官方形态。
+
+### D#358 评论 20878295（2026-12-29，RTX 2080 Ti 11GB `1e04`）
+
+- 归档：[`docs/evidence/d358-1e04-q1656016531-1229/`](evidence/d358-1e04-q1656016531-1229/README.md)。
+- 卡：RTX 2080 Ti 11GB，TU102 `10de:1e04`（SUBSYS `8550103C`，11264 MiB，VBIOS `90.02.17.00.a4`），驱动 621.47；平台未给。
+- 开核后 `ssdiag 0.9.0`：`GR_TOPO=0x0b060006`、`STATUS_OPT_GPC=0`（`active_mask=0x3f`）、`GR_UNIT_TPC sum=36`、`STATUS_OPT_TPC_GPC 36/36 MATCH`、`EN_SW_OVERRIDE=1`、`VERDICT turing UNLOCKED`；`OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` 读回 `0xbadf…` 不可读。
+- 限制：报告者称前态 34/36 TPC = 68/72 SM（2 OFF、0 DEF），但**仅附开核后 ssdiag 节选**；工具版本/`tx.ini`/原厂矩阵/原始日志缺失；无长稳/性能。
 
 ## 读回与验证要点
 

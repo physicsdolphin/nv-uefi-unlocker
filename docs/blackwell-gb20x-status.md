@@ -120,6 +120,16 @@ Blackwell 的码→速率律不同：
 - 5070 在 **Secure Boot ON + Secure Launch PROVISIONED** 下读出全量 BAR0，
   再次支持"SB 开启也可能加载"的既有口径。
 
+### 1.5 桌面 GB206 Linux 595.99.02 只读样本（D#216 评论 20797059，2026-12-27）
+
+[D#216 评论 20797059](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/216#discussioncomment-20797059)
+（归档：[gb206-2d04-linux-595-1227](evidence/gb206-2d04-linux-595-1227/README.md)）在双 GPU Linux 主机上以非 root
+运行旧 `collect_gb206_comparison.py` 对桌面 RTX 5060 Ti `10de:2d04`（驱动 `595.99.02`，内核 `7.0.0-44-generic`，
+Zorin OS 18.1）做只读采样：控制字 `0x820c38/3c/40 = 0xc0/0xc0/0xc0`（status 0），候选字 `0x820838/3c/40`
+status `0x4`（valid partial-result 形态），`register_writes=false`；采集时 GPU 正在服务 LLM 推理，请求正常完成。
+这与 X99 #168 桌面 `2d04` 样本一致（同协议六值、候选 CTRL 非 SKU 变化）；报告者另指出多 GPU 主机需要把脚本的
+`identify()` 过滤到 GB206 ID。维护者已在 2026-12-28 回复请用 ssdiag 0.9.12 复跑，本条仅留档旧只读样本。
+
 ## 2. 真正的断点：引导链少了 SEC2 这一段
 
 Blackwell 的 reset→GSP-RM 链（本代公开内核文档与 nova-core 同述）：
