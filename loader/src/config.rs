@@ -506,6 +506,18 @@ pub fn msix() -> bool {
     ini().is_some_and(|r| r.msix)
 }
 
+/// Opt-in POST-FLR ReBAR capability ceiling expansion (`rebar_cap = 128MB..2TB|1..15`, ini-only).
+#[cfg(feature = "tx")]
+pub fn rebar_cap() -> Option<u32> {
+    ini().and_then(|r| r.rebar_cap)
+}
+
+/// Opt-in POST-FLR PCIe SR-IOV unhide and optional VF count (`sriov = true|1..16`, ini-only).
+#[cfg(feature = "tx")]
+pub fn sriov() -> Option<txini::SriovMode> {
+    ini().and_then(|r| r.sriov)
+}
+
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
 /// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
 /// the host-decode window the expansion

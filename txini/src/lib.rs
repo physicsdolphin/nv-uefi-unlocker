@@ -665,6 +665,15 @@ pub enum EccMode {
     Full,
 }
 
+/// POST-FLR PCIe SR-IOV 能力显露与 VF 数量配置 (`sriov = true|false|off|1..16`, 仅 tx.ini, 默认关闭):
+/// - `Unhide` (`sriov` / `true` / `on`): 清除 `XVE_71C (0x08871c)` bit0 (需载荷已开 `XVE_D4_PLM 0x088fec`), 保留原生 VF 数;
+/// - `Vfs(n)` (`1..=16`): 在显露 SR-IOV 的同时将 `XVE_CE4 (0x088ce4)` 设为 `n` (需载荷同时打开 `XVE_D0_PLM 0x088fe8`), 更新 `SRIOV_VFS (0x088bd8)`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SriovMode {
+    Unhide,
+    Vfs(u32),
+}
+
 /// Everything the ini said, in typed form. `None`/`false`/empty means
 /// "key not set" - the loader then falls back to the marker file, and the
 /// conflict check has already guaranteed the two never overlap.
@@ -726,6 +735,14 @@ pub struct Resolved {
     /// (`CYA_HIDE_MSIX_CAP`) after DevInit completes so the OS discovers
     /// `cfg 0xc8` (6-vector MSI-X on GA102) natively at boot without rescan.
     pub msix: bool,
+    /// Opt-in POST-FLR ReBAR capability ceiling expansion (`rebar_cap =
+    /// 128MB..2TB | 1..15 | off`, ini-only, default off). Writes
+    /// `XVE_CFG_DCC (0x088dcc)` behind `XVE_ED0_PLM (0x088ed0)` after FLR
+    /// so `REBAR_CAP (0x088bbc)` advertises up to the requested top size.
+    pub rebar_cap: Option<u32>,
+    /// Opt-in POST-FLR PCIe SR-IOV capability unhide and optional TotalVFs
+    /// count (`sriov = true|on|false|off|1..16`, ini-only, default off).
+    pub sriov: Option<SriovMode>,
     /// Opt-in Turing TPC unlock selection (`tpc_unlock` /
     /// `\tx-tpc-unlock.txt`): `all-off`, `all-off-def`/`all`, or explicit
     /// `GPCx.TPCy` positions. Stored raw; the loader's shared parser
@@ -906,6 +923,8 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "quadro" => &["\\tx-quadro.txt", "\\tx-no-quadro.txt"],
         "ecc" => &[],
         "msix" => &[],
+        "rebar_cap" => &[],
+        "sriov" => &[],
         "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
@@ -1619,6 +1638,54 @@ pub fn resolve(
                 });
             }
             "msix" => r.msix = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_cap" => {
+                match e.value.as_deref() {
+                    Some(v) if !v.is_empty() => {
+                        let low = v.to_ascii_lowercase();
+                        if matches!(low.as_str(), "off" | "false" | "0") {
+                            r.rebar_cap = None;
+                        } else {
+                            match parse_rebar_advertise(v) {
+                                Ok(0) => r.rebar_cap = None,
+                                Ok(sel) => r.rebar_cap = Some(sel),
+                                Err(why) => errs.push(format!(
+                                    "{INI_PATH} line {}: rebar_cap: {why}",
+                                    e.line
+                                )),
+                            }
+                        }
+                    }
+                    _ => errs.push(format!(
+                        "{INI_PATH} line {}: key 'rebar_cap' wants 'off', 1..=15, or a power-of-two size (128MB..=2048GB, e.g. 32GB, 256GB)",
+                        e.line
+                    )),
+                }
+            }
+            "sriov" => {
+                match e.value.as_deref() {
+                    None => r.sriov = Some(SriovMode::Unhide),
+                    Some(v) if !v.is_empty() => {
+                        let low = v.to_ascii_lowercase();
+                        match low.as_str() {
+                            "true" | "on" => r.sriov = Some(SriovMode::Unhide),
+                            "false" | "off" => r.sriov = None,
+                            _ => match low.parse::<u32>() {
+                                Ok(n) if (1..=16).contains(&n) => {
+                                    r.sriov = Some(SriovMode::Vfs(n));
+                                }
+                                _ => errs.push(format!(
+                                    "{INI_PATH} line {}: key 'sriov' wants true/on, false/off, or a VF count 1..=16, got '{v}'",
+                                    e.line
+                                )),
+                            },
+                        }
+                    }
+                    Some(_) => errs.push(format!(
+                        "{INI_PATH} line {}: key 'sriov' cannot be empty (use bare 'sriov', true/false/off, or 1..=16)",
+                        e.line
+                    )),
+                }
+            }
             "tpc_unlock" => {
                 // Bare key / empty value = safe all-off default; explicit
                 // value is parsed by the loader's shared TPC parser.
@@ -2812,6 +2879,49 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
         }
         assert_eq!(markers_for("msix"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn rebar_cap_key_sizes_and_rejections() {
+        assert_eq!(resolve_ok("").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = off\n").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = false\n").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = 0\n").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = 16GB\n").rebar_cap, Some(8));
+        assert_eq!(resolve_ok("rebar_cap = 32GB\n").rebar_cap, Some(9));
+        assert_eq!(resolve_ok("rebar_cap = 64GB\n").rebar_cap, Some(10));
+        assert_eq!(resolve_ok("rebar_cap = 256GB\n").rebar_cap, Some(12));
+        assert_eq!(resolve_ok("rebar_cap = 2048GB\n").rebar_cap, Some(15));
+        assert_eq!(resolve_ok("rebar_cap = 9\n").rebar_cap, Some(9));
+        for bad in [
+            "rebar_cap",
+            "rebar_cap =",
+            "rebar_cap = 64MB",
+            "rebar_cap = 4096GB",
+            "rebar_cap = 24GB",
+            "rebar_cap = 16",
+            "rebar_cap = bogus",
+        ] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("rebar_cap"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn sriov_key_modes_and_rejections() {
+        assert_eq!(resolve_ok("").sriov, None);
+        assert_eq!(resolve_ok("sriov = off\n").sriov, None);
+        assert_eq!(resolve_ok("sriov = false\n").sriov, None);
+        assert_eq!(resolve_ok("sriov\n").sriov, Some(SriovMode::Unhide));
+        assert_eq!(resolve_ok("sriov = true\n").sriov, Some(SriovMode::Unhide));
+        assert_eq!(resolve_ok("sriov = on\n").sriov, Some(SriovMode::Unhide));
+        assert_eq!(resolve_ok("sriov = 1\n").sriov, Some(SriovMode::Vfs(1)));
+        assert_eq!(resolve_ok("sriov = 4\n").sriov, Some(SriovMode::Vfs(4)));
+        assert_eq!(resolve_ok("sriov = 16\n").sriov, Some(SriovMode::Vfs(16)));
+        for bad in ["sriov =", "sriov = 0", "sriov = 17", "sriov = -1", "sriov = bogus"] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("sriov"), &[] as &[&str]);
     }
 
     // ---- TPC unlock / lock-back keys ----------------------------------
