@@ -1,0 +1,12 @@
+nv-uefi-unlocker v2.3.0-rc7, GTX 1650 TU106 10de:1f0a, Gentoo, driver 620.85.02 GSP
+Stick tx.ini: gpc_unlock = all-off ; tpc_unlock = all-off  (rc7 all-gates payload)
+Loader: TPC-EDIT RESULT OK - active TPC 7 -> 18, SM 14 -> 36; GPC0 unlocked; 3 GPC active; FLR + Pass2 verified; Quadro override applied.
+
+                       locked (stock boot)   unlocked (rc7 stick)
+CUDA SMs               14                    36      (x2.57)
+FP32 FFMA (raw)        3.24 TFLOPS           6.66    (x2.06)
+MMA m16n8k8 f32acc     0.79 TFLOPS           45.41   (x57)
+MMA m16n8k8 f16acc     0.79 TFLOPS           48.25   (x61)
+cuBLAS FP16->FP32 4k   0.41 TFLOPS           16.33   (x40)
+cuBLAS FP32 4k         1.89 TFLOPS           2.49
+cuBLAS 8k soak (30x)   -                     FP16 12.61 / FP32 4.66 TFLOPS, ~88-92 W, 52 C, no Xid

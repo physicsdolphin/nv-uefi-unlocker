@@ -1,0 +1,44 @@
+ovr-race: PCI\VEN_10DE&DEV_2684&SUBSYS_167C10DE&REV_A1\4&d3a5816&0&0008 BAR0=81000000 PMC_BOOT_0=0x192000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 1  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 2  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  plan: GPC1 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=false
+  plan: GPC2 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=false
+  device PnP: live (status=0x0180200a problem=0); disabling at stock OVR=0 with pnputil /disable-device ...
+Microsoft PnP 工具
+
+正在禁用设备:          PCI\VEN_10DE&DEV_2684&SUBSYS_167C10DE&REV_A1\4&d3a5816&0&0008
+已成功禁用设备。
+
+  device PnP before trigger: disabled (status=0x01802400 problem=22) - default trigger is pnputil /enable-device
+  PHASE 1 arm: GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  PHASE 1 arm: GPC2 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+90ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa818, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: process=HIGH_PRIORITY_CLASS thread=TIME_CRITICAL (Windows quantum/preemption can still interrupt user-mode polling)
+  trigger: pnputil /enable-device PCI\VEN_10DE&DEV_2684&SUBSYS_167C10DE&REV_A1\4&d3a5816&0&0008
+  [+0.000ms] trigger spawned: pnputil /enable-device PCI\VEN_10DE&DEV_2684&SUBSYS_167C10DE&REV_A1\4&d3a5816&0&0008
+  [+0.000ms] WPR baseline: sync(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+416.015ms] WPR sync reg(0x1fa818) 0x08000000 -> 0x08000800
+  [+416.015ms] T_gsp DETECTED: sync(0x1fa818)=0x08000800
+  [+506.017ms] PHASE 2 drop (T_gsp+90.002ms): GPC1 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+506.017ms] PHASE 2 drop (T_gsp+90.002ms): GPC2 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+523.515ms] WPR sync reg(0x1fa818) 0x08000800 -> 0x08000880
+  [+523.515ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x05f8b000
+  [+523.515ms] WPR1 LOCK DETECTED: sync(0x1fa818)=0x08000880 (drop->lock margin 17.500ms)
+  [+524.517ms] PHASE 3 restore (WPR1-lock+1.002ms): GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+524.517ms] PHASE 3 restore (WPR1-lock+1.002ms): GPC2 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+524.534ms] trigger exit: Some(0)
+  final: GPC1 OVR=0x00000001 STATUS=0x00000000 OK; GPC2 OVR=0x00000001 STATUS=0x00000000 OK PMC_BOOT_0=0x192000a1 OK
+  device PnP after trigger: status=0x0180200a problem=0
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)
+driver service removed (remove-when-done)
