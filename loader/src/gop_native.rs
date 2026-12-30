@@ -438,26 +438,64 @@ fn handle_protocol_raw(handle: Handle, guid: &uefi::Guid) -> Option<*mut DriverB
     }
 }
 
+/// Bounded post-Start GOP-child settlement (issue #425). On a no-iGPU
+/// single-GPU host the rebuild has detached the POST-time child, so the
+/// system legitimately has ZERO GraphicsOutput handles until the fresh
+/// child is published; `LocateHandleBuffer` returns EFI_NOT_FOUND for
+/// that state (not only "no match" but "no handle buffer"). Attempt 0 with
+/// an immediate hit adds no delay; only the wait/failure path pays the
+/// 7 x 250 ms = ~1750 ms ceiling before handing the console to bootmgfw.
+/// Bounded on purpose: a missing child is not recoverable from here, and
+/// the handoff must not stall indefinitely.
+const GOP_PROBE_ATTEMPTS: u32 = 8;
+const GOP_PROBE_SETTLE_MS: u64 = 250;
+
 /// Readback (constitution §1.1): the target GPU must now own a GOP handle
 /// whose device path extends the GPU's device path.
 ///
 /// The child may be installed a beat AFTER Start returns (notification-
-/// event paths inside the GOP driver), so this probes up to three times
-/// with a settle delay - Z170 run 2 saw Start=SUCCESS and then "no GOP
-/// child" 26 ms later with zero visibility into what the enumeration DID
-/// contain. Every probe now logs each GOP handle it saw (path length +
-/// belongs verdict); on the first probe non-belonging handles also dump a
-/// capped path hex, which separates "child exists but the path check
-/// rejects it" (a path-belongs_to bug, PR13-shaped) from "the driver
-/// really did not create a child" (timing/driver behavior) in one boot.
+/// event paths inside the GOP driver), so this probes up to
+/// [`GOP_PROBE_ATTEMPTS`] times with a settle delay - Z170 run 2 saw
+/// Start=SUCCESS and then "no GOP child" 26 ms later with zero visibility
+/// into what the enumeration DID contain. Issue #425: a zero-handle
+/// system-wide enumeration (EFI_NOT_FOUND, the normal transient state on
+/// no-iGPU single-GPU hosts) used to `?`-return on attempt 0 and bypass
+/// the retry loop entirely; it is now recorded as a failed probe with its
+/// status and retried like any other probe. Every probe logs each GOP
+/// handle it saw (path length + belongs verdict); on the first probe
+/// non-belonging handles also dump a capped path hex, which separates
+/// "child exists but the path check rejects it" (a path-belongs_to bug,
+/// PR13-shaped) from "the driver really did not create a child"
+/// (timing/driver behavior) in one boot.
 fn verify_gop_child(pci_handle: Handle) -> Result<Handle, &'static str> {
     let parent = device_path_bytes(pci_handle).unwrap_or_default();
-    for attempt in 0..3u32 {
+    let mut saw_any_handle = false;
+    let mut probes_run = 0u32;
+    for attempt in 0..GOP_PROBE_ATTEMPTS {
         if attempt > 0 {
-            boot::stall(core::time::Duration::from_millis(250));
+            boot::stall(core::time::Duration::from_millis(GOP_PROBE_SETTLE_MS));
         }
-        let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&GraphicsOutput::GUID))
-            .map_err(|_| "no gop handles after start")?;
+        probes_run = attempt + 1;
+        let handles = match boot::locate_handle_buffer(SearchType::ByProtocol(&GraphicsOutput::GUID)) {
+            Ok(h) => h,
+            Err(e) => {
+                // #425: EFI_NOT_FOUND is the expected transient state on a
+                // no-iGPU host after detach, not a terminal error. Treat any
+                // locate failure as an empty probe, keep the status in the
+                // unconditional failure trail, and let the bounded settle
+                // loop continue. (The final "no GOP child" line is a
+                // hard-stop flush marker, so this trail commits with it in
+                // ultrafast too.)
+                info!(
+                    "NATIVE-GOP: probe {attempt}: no GOP handles on the system ({:?})",
+                    e.status()
+                );
+                continue;
+            }
+        };
+        if !handles.is_empty() {
+            saw_any_handle = true;
+        }
         for i in 0..handles.len() {
             let gop = handles[i];
             let child_path = device_path_bytes(gop).unwrap_or_default();
@@ -531,8 +569,18 @@ fn verify_gop_child(pci_handle: Handle) -> Result<Handle, &'static str> {
             handles.len()
         );
     }
-    info!("NATIVE-GOP: no GOP child on the target after Start (3 probes, ~750 ms settle)");
-    Err("no gop child on target")
+    let settle_ms = (probes_run.saturating_sub(1)) as u64 * GOP_PROBE_SETTLE_MS;
+    if saw_any_handle {
+        info!(
+            "NATIVE-GOP: no GOP child on the target after Start ({probes_run} probes, ~{settle_ms} ms settle)"
+        );
+        Err("no gop child on target")
+    } else {
+        info!(
+            "NATIVE-GOP: no GOP child: 0 GOP handles on the system throughout after Start ({probes_run} probes, ~{settle_ms} ms settle)"
+        );
+        Err("no gop handles after start")
+    }
 }
 
 /// Restore the VGA forwarding subset + IO|MEM decode captured before the
