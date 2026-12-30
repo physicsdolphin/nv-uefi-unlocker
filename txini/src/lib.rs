@@ -720,6 +720,11 @@ pub struct Resolved {
     /// Opt-in Ampere/Ada POST-FLR ECC override (`ecc = sram|full`, ini-only,
     /// default off). Requires a payload that opens FEAT_PLM_0 (0x823800).
     pub ecc: Option<EccMode>,
+    /// Opt-in POST-FLR PCIe MSI-X capability unhide (`msix = true|false`,
+    /// ini-only, default off). Clears `NV_XVE_PRIV_MISC_1` (0x08841c) bit 29
+    /// (`CYA_HIDE_MSIX_CAP`) after DevInit completes so the OS discovers
+    /// `cfg 0xc8` (6-vector MSI-X on GA102) natively at boot without rescan.
+    pub msix: bool,
     /// Opt-in Turing TPC unlock selection (`tpc_unlock` /
     /// `\tx-tpc-unlock.txt`): `all-off`, `all-off-def`/`all`, or explicit
     /// `GPCx.TPCy` positions. Stored raw; the loader's shared parser
@@ -899,6 +904,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
         "quadro" => &["\\tx-quadro.txt", "\\tx-no-quadro.txt"],
         "ecc" => &[],
+        "msix" => &[],
         "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
@@ -1608,6 +1614,7 @@ pub fn resolve(
                     _ => EccMode::Sram,
                 });
             }
+            "msix" => r.msix = flag_value(e, &mut errs).unwrap_or(false),
             "tpc_unlock" => {
                 // Bare key / empty value = safe all-off default; explicit
                 // value is parsed by the loader's shared TPC parser.
@@ -2787,6 +2794,18 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
         }
         assert_eq!(markers_for("ecc"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn msix_key_default_off_and_rejections() {
+        assert!(!resolve_ok("").msix);
+        assert!(resolve_ok("msix\n").msix);
+        assert!(resolve_ok("msix = true\n").msix);
+        assert!(!resolve_ok("msix = false\n").msix);
+        for bad in ["msix = on", "msix = maybe", "msix = 1"] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("msix"), &[] as &[&str]);
     }
 
     // ---- TPC unlock / lock-back keys ----------------------------------

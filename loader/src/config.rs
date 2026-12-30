@@ -500,6 +500,12 @@ pub fn ecc() -> Option<txini::EccMode> {
     ini().and_then(|r| r.ecc)
 }
 
+/// Opt-in POST-FLR PCIe MSI-X capability unhide (`msix = true|false`, ini-only).
+#[cfg(feature = "tx")]
+pub fn msix() -> bool {
+    ini().is_some_and(|r| r.msix)
+}
+
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
 /// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
 /// the host-decode window the expansion

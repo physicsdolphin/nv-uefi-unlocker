@@ -59,6 +59,15 @@ pub mod regs {
     /// FBPA CSTATUS (effective FB partition size, reflects 1/16 in-band DRAM ECC).
     #[cfg(feature = "tx")]
     pub const FBPA_CSTATUS: u32 = 0x009a_020c;
+    /// PCIe vendor-specific cap header (`cfg 0xb4`; `[15:8]` = next cap, `0xc8` when MSI-X linked).
+    #[cfg(feature = "tx")]
+    pub const XVE_CAP_VNDR: u32 = 0x0008_80b4;
+    /// PCIe MSI-X cap header (`cfg 0xc8`; `[7:0]` = `0x11` ID, `[26:16]` = TableSize-1).
+    #[cfg(feature = "tx")]
+    pub const XVE_CAP_MSIX: u32 = 0x0008_80c8;
+    /// `NV_XVE_PRIV_MISC_1` (`0x08841c`): bit 29 = `CYA_HIDE_MSIX_CAP` (`1` hides `0xc8`, `0` exposes it).
+    #[cfg(feature = "tx")]
+    pub const XVE_PRIV_MISC_1: u32 = 0x0008_841c;
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
@@ -2031,6 +2040,12 @@ pub fn run_transaction(
             );
         }
     }
+    let tx_msix = crate::config::msix();
+    if tx_msix {
+        info!(
+            "TX: msix arm present - will clear NV_XVE_PRIV_MISC_1 (0x08841c) bit29 POST-FLR after DevInit and verify CAP_VNDR (0x0880b4) -> 0xc8"
+        );
+    }
 
     // Resume-entry preflight FIRST, before anything is detached or written:
     // a non-D0 entry means the firmware did not POST this card (sleep/resume
@@ -2699,6 +2714,7 @@ pub fn run_transaction(
 
     let mut quadro_applied = false;
     let mut ecc_applied = false;
+    let mut msix_applied = false;
     let mut turing_gpc_flr_done = false;
     let mut tpc_edit_report: Option<crate::cmp_fuse_core::TpcEditReport> = None;
     if payload_mode {
@@ -3276,6 +3292,14 @@ pub fn run_transaction(
         }
     }
 
+    // Opt-in PCIe MSI-X unhide MUST run AFTER the chain's last reset / DevInit
+    // (including any post-unlock Ada ReBAR SBR above, since DevInit re-sets
+    // NV_XVE_PRIV_MISC_1 bit 29 during reset on consumer SKUs per
+    // kern_gpu_tu102.c:506), and BEFORE HANDOFF-PCI / OS PCI enumeration.
+    if tx_msix && payload_mode && booter_ok {
+        msix_applied = apply_msix_unhide_post_flr(gpu);
+    }
+
     // Arm the reset canary here: after the chain's own last reset (the FLR
     // above, or its Turing skip) and before the console rebuild, so every
     // later readback attributes a change to someone other than us.
@@ -3362,6 +3386,17 @@ pub fn run_transaction(
         info!(
             "POST-GOP: ECC plm0={plm0:#010x} ecc0={e0:#010x} ecc1={e1:#010x} ecc2={e2:#010x} readout0={r0:#010x} (dram_b16={}) readout2={r2:#010x} LMR={lmr:#010x} FBPA_CS={fbpa:#010x} FBHUB={fbhub:#010x}",
             (r0 >> 16) & 1
+        );
+    }
+    if msix_applied {
+        let misc1 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_PRIV_MISC_1 as u64);
+        let vndr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_VNDR as u64);
+        let msix = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_MSIX as u64);
+        let linked = ((vndr >> 8) & 0xff) == 0xc8;
+        let vecs = ((msix >> 16) & 0x7ff) + 1;
+        info!(
+            "POST-GOP: MSIX misc1={misc1:#010x} (b29={}) cap_vndr={vndr:#010x} (linked={linked}) cap_msix={msix:#010x} (vecs={vecs})",
+            (misc1 >> 29) & 1
         );
     }
 
@@ -3601,6 +3636,54 @@ pub fn verify_ecc_override_post_gfw(gpu: &TxGpu, armed: &EccArmState) -> bool {
         if ok { "OK" } else { "FAILED (post-GFW mismatch)" }
     );
     ok
+}
+
+/// Apply optional `tx.ini` MSI-X unhide (`msix = true`) POST-FLR after GFW
+/// DevInit has finished. Clears `NV_XVE_PRIV_MISC_1` (`0x08841c`) bit 29
+/// (`CYA_HIDE_MSIX_CAP`) and readback-verifies that `CAP_VNDR` (`0x0880b4`)
+/// re-links its next-capability pointer to `0xc8` (PCIe MSI-X cap ID `0x11`).
+/// Restores the original register value on any mismatch.
+#[cfg(feature = "tx")]
+fn apply_msix_unhide_post_flr(gpu: &TxGpu) -> bool {
+    let cap_msix = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_MSIX as u64);
+    if inaccessible(cap_msix) || (cap_msix & 0xff) != 0x11 {
+        info!(
+            "POST-FLR MSIX: skipped - CAP_MSIX (0x0880c8)={cap_msix:#010x} has no MSI-X Cap ID 0x11"
+        );
+        return false;
+    }
+    let orig_misc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_PRIV_MISC_1 as u64);
+    let orig_vndr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_VNDR as u64);
+    if inaccessible(orig_misc) || inaccessible(orig_vndr) {
+        info!(
+            "POST-FLR MSIX: skipped - BAR0 unreadable (misc1={orig_misc:#010x} cap_vndr={orig_vndr:#010x})"
+        );
+        return false;
+    }
+    let vecs = ((cap_msix >> 16) & 0x7ff) + 1;
+    if (orig_misc & (1u32 << 29)) == 0 && ((orig_vndr >> 8) & 0xff) == 0xc8 {
+        info!(
+            "POST-FLR MSIX: already visible (misc1={orig_misc:#010x} cap_vndr={orig_vndr:#010x} cap_msix={cap_msix:#010x} vecs={vecs})"
+        );
+        return true;
+    }
+    let want_misc = orig_misc & !(1u32 << 29);
+    gpu.write32(regs::XVE_PRIV_MISC_1, want_misc);
+    let rb_misc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_PRIV_MISC_1 as u64);
+    let rb_vndr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_VNDR as u64);
+    let ok = (rb_misc & (1u32 << 29)) == 0 && ((rb_vndr >> 8) & 0xff) == 0xc8;
+    if ok {
+        info!(
+            "POST-FLR MSIX: OK misc1={orig_misc:#010x}->{rb_misc:#010x} cap_vndr={orig_vndr:#010x}->{rb_vndr:#010x} cap_msix={cap_msix:#010x} (vecs={vecs})"
+        );
+        true
+    } else {
+        info!(
+            "POST-FLR MSIX: FAILED readback mismatch (misc1={rb_misc:#010x} want={want_misc:#010x} cap_vndr={rb_vndr:#010x}) - restoring original"
+        );
+        gpu.write32(regs::XVE_PRIV_MISC_1, orig_misc);
+        false
+    }
 }
 
 /// Full-surgery ZERO-GPU-write negative control (`\tx-agitate-only.txt`,
