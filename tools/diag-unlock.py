@@ -5132,6 +5132,8 @@ def report(bar, tag="", devpath=None):
         print_turing_pipeline_check(bar, devpath)
     elif fam in ("ampere", "ada", "hopper"):
         print_ampada_pipeline_check(bar, devpath)
+        if fam in ("ampere", "ada"):
+            print_ampada_ecc_diag(bar, fam)
     elif blackwell:
         dump_tpc(bar)
     is_tu11x = is_tu11x_boot0(boot0)
@@ -8759,6 +8761,398 @@ def _run_ovr_race(devs, cfg):
     return 1
 
 
+# --- Ampere/Ada FEAT ECC + READOUT_3 解码与受控覆写 / XVE 冷复位 (GA102 10de:2208 实测) ---
+# 参考: open-gpu-kernel-modules (ga100/dev_fuse.h), OE4T/linux-nvgpu (ga10b hw_fuse/hw_ltc),
+# 以及 GA102 RTX 3080 Ti FE (10de:2208, PMC_BOOT_0=0xb72000a1) 逐位实测回读。
+FEAT_PLM_0 = 0x0082_3800
+FEAT_OVR_ECC = 0x0082_380C       # 6x [b3=OVR, b0=EN]: SM_LRF/L1_DATA/L1_TAG/LTC/DRAM/CBU
+FEAT_OVR_ECC_1 = 0x0082_3810     # 10 对 -> READOUT_0[18,19,23..27,29..31]; [23:22] -> R2[3]
+FEAT_READOUT_0 = 0x0082_3814
+FEAT_OVR_ROW_REMAP = 0x0082_3824 # 受 0x823b00 (SOURCE_ENABLE=0x4, SEC2 专用) 门控
+FEAT_READOUT_2 = 0x0082_3828
+FEAT_OVR_ECC_2 = 0x0082_382C     # 2 对 -> READOUT_2[2:1]
+FEAT_OVR_30 = 0x0082_3830        # [b2=OVR, b1:0=VAL] -> READOUT_3[1:0] (跨 FLR 保持)
+FEAT_READOUT_3 = 0x0082_3834     # RO, 由 0x823830 与 0x823838 驱动
+FEAT_OVR_38 = 0x0082_3838        # [b1=OVR, b0=VAL] -> READOUT_3[2] (跨 FLR 保持)
+FUSE_OPT_ECC_EN = 0x0082_0228
+FUSE_OPT_FEAT_OVR_DIS = 0x0082_03F0
+FBPA_CSTATUS = 0x009A_020C
+FBHUB_TOP_0 = 0x0010_0B18
+FBHUB_TOP_1 = 0x0010_0B24
+LTC0_LTS0_ECC_CTL = 0x0014_04EC
+LTC0_LTS0_ECC_STA = 0x0014_04F0
+LTC0_LTS0_ECC_COR = 0x0014_04F4
+LTC0_LTS0_ECC_UNC = 0x0014_04F8
+LTC0_LTS0_ECC_ADR = 0x0014_04FC
+LTC0_LTS0_INTR3 = 0x0014_0588
+XVE_RESET_CTRL = 0x0008_8700
+XVE_C_PLM = 0x0008_8FF8          # GA102 实测 0x88700 的精确单写 PLM 门控 (stock=0xffffff8f)
+XVE_COLD_RESET_ARM = 0x0002_0002 # bit17=1 + counter=1 -> 配合 reset_subordinate 触发完整 AON 复位
+
+_FEAT_ECC0_UNITS = (
+    (12, "SM_LRF"),
+    (13, "SM_L1_DATA"),
+    (14, "SM_L1_TAG"),
+    (15, "LTC"),
+    (16, "DRAM"),
+    (17, "SM_CBU"),
+)
+
+# GA102 (10de:2208) 3 模式实测验证表:
+# - stock: 恢复默认 ECC=OFF
+# - sram : dram_b16=0, 18 个 SRAM ECC 位置 1 (0 显存/带宽损失; L2 LTC 硬件校验实测激活)
+# - full : dram_b16=1, 带内 1/16 GDDR6X DRAM ECC + 18 SRAM 位 (12288->11520 MiB, -15.2% 带宽)
+ECC_OVERRIDE_MODES = {
+    "stock": {
+        "ecc0": 0x0088_8888,
+        "ecc1": 0x002A_AAAA,
+        "ecc2": 0x0000_0008,
+        "expect_dram": 0,
+        "expect_sram_any": False,
+        "desc": "stock ECC OFF",
+    },
+    "sram": {
+        "ecc0": 0x0098_9999,
+        "ecc1": 0x00FF_FFFF,
+        "ecc2": 0x0000_000F,
+        "expect_dram": 0,
+        "expect_sram_any": True,
+        "desc": "SRAM ECC ON (dram_b16=0, zero VRAM/BW loss on GA102 10de:2208)",
+    },
+    "full": {
+        "ecc0": 0x0099_9999,
+        "ecc1": 0x00FF_FFFF,
+        "ecc2": 0x0000_000F,
+        "expect_dram": 1,
+        "expect_sram_any": True,
+        "desc": "DRAM + SRAM ECC ON (dram_b16=1, 1/16 in-band parity on GA102 10de:2208)",
+    },
+}
+
+
+def decode_feat_ecc(r0, r2, r34=0):
+    """解码 FEAT_READOUT_0 (0x823814) / READOUT_2 (0x823828) / READOUT_3 (0x823834) 的 ECC 与扩展字段。"""
+    ecc_r0 = r0 & 0xFFFF_F000
+    dram = (r0 >> 16) & 1
+    ecc0_on = [name for bit, name in _FEAT_ECC0_UNITS if (r0 >> bit) & 1]
+    sram_r0_bits = (ecc_r0 & ~(1 << 16)).bit_count()
+    r2_bits = (r2 & 0xE).bit_count()
+    sram_total = sram_r0_bits + r2_bits
+    return {
+        "dram": bool(dram),
+        "ecc0_units": ecc0_on,
+        "sram_bits": sram_total,
+        "r0_ecc_mask": ecc_r0,
+        "r2_ecc_mask": r2 & 0xE,
+        "r34_val": r34 & 0x7,
+    }
+
+
+def read_ampada_ecc_diag(bar):
+    """只读采集 Ampere/Ada FEAT ECC、READOUT_3、FBPA/FBHUB/LTC0 与 XVE_C_PLM 状态。"""
+    r0 = bar.rd(FEAT_READOUT_0)
+    r2 = bar.rd(FEAT_READOUT_2)
+    r34 = bar.rd(FEAT_READOUT_3)
+    return {
+        "feat_plm_0": bar.rd(FEAT_PLM_0),
+        "opt_ecc_en": bar.rd(FUSE_OPT_ECC_EN),
+        "opt_ovr_dis": bar.rd(FUSE_OPT_FEAT_OVR_DIS),
+        "ecc0": bar.rd(FEAT_OVR_ECC),
+        "ecc1": bar.rd(FEAT_OVR_ECC_1),
+        "ecc2": bar.rd(FEAT_OVR_ECC_2),
+        "r0": r0,
+        "r2": r2,
+        "r34": r34,
+        "ovr30": bar.rd(FEAT_OVR_30),
+        "ovr38": bar.rd(FEAT_OVR_38),
+        "row_remap": bar.rd(FEAT_OVR_ROW_REMAP),
+        "fbpa_cstatus": bar.rd(FBPA_CSTATUS),
+        "fbhub_top_0": bar.rd(FBHUB_TOP_0),
+        "fbhub_top_1": bar.rd(FBHUB_TOP_1),
+        "ltc0_sta": bar.rd(LTC0_LTS0_ECC_STA),
+        "ltc0_cor": bar.rd(LTC0_LTS0_ECC_COR),
+        "ltc0_unc": bar.rd(LTC0_LTS0_ECC_UNC),
+        "ltc0_intr3": bar.rd(LTC0_LTS0_INTR3),
+        "xve_c_plm": bar.rd(XVE_C_PLM),
+        "xve_reset_ctrl": bar.rd(XVE_RESET_CTRL),
+        "decoded": decode_feat_ecc(r0, r2, r34) if _reg_readable(r0) and _reg_readable(r2) else None,
+    }
+
+
+def print_ampada_ecc_diag(bar, fam):
+    """打印只读 Ampere/Ada FEAT ECC / READOUT_3 / LTC0 与 XVE_C_PLM 诊断块。"""
+    d = read_ampada_ecc_diag(bar)
+    print(f"  --- ampere/ada FEAT ECC / READOUT_3 / XVE_C_PLM ({fam}, read-only) ---")
+    plm0 = d["feat_plm_0"]
+    print(f"  FEAT_PLM_0(0x823800)={hx32(plm0)} ({decode_plm(plm0)}) "
+          f"OPT_ECC_EN(0x820228)={hx32(d['opt_ecc_en'])} "
+          f"OPT_OVR_DIS(0x8203f0)={hx32(d['opt_ovr_dis'])}")
+    print(f"  ECC0(0x82380c)={hx32(d['ecc0'])} ECC1(0x823810)={hx32(d['ecc1'])} "
+          f"ECC2(0x82382c)={hx32(d['ecc2'])} ROW_REMAP(0x823824)={hx32(d['row_remap'])}")
+    print(f"  READOUT_0(0x823814)={hx32(d['r0'])} READOUT_2(0x823828)={hx32(d['r2'])} "
+          f"READOUT_3(0x823834)={hx32(d['r34'])} OVR30/38={hx32(d['ovr30'])}/{hx32(d['ovr38'])}")
+    dec = d["decoded"]
+    if dec is not None:
+        units = ",".join(dec["ecc0_units"]) if dec["ecc0_units"] else "none"
+        print(f"  ECC decoded: DRAM={'ON' if dec['dram'] else 'OFF'} "
+              f"SRAM_bits={dec['sram_bits']} ecc0_units=[{units}] R34={dec['r34_val']:#x}")
+    print(f"  FBPA_CSTATUS(0x9a020c)={hx32(d['fbpa_cstatus'])} "
+          f"FBHUB_TOP(0x100b18/24)={hx32(d['fbhub_top_0'])}/{hx32(d['fbhub_top_1'])}")
+    print(f"  LTC0_LTS0 ECC: STA={hx32(d['ltc0_sta'])} COR={hx32(d['ltc0_cor'])} "
+          f"UNC={hx32(d['ltc0_unc'])} INTR3={hx32(d['ltc0_intr3'])}")
+    xplm = d["xve_c_plm"]
+    print(f"  XVE_C_PLM(0x088ff8)={hx32(xplm)} ({decode_plm(xplm)}) "
+          f"XVE_RESET_CTRL(0x088700)={hx32(d['xve_reset_ctrl'])}")
+
+
+def apply_ecc_override(bar, mode, fam=None):
+    """在已开 FEAT_PLM_0 (0x823800) 且未禁用覆写前提下写入 ECC0/1/2 并严格回读验证。"""
+    if mode not in ECC_OVERRIDE_MODES:
+        raise ValueError(f"unknown ECC mode {mode!r} (expected stock, sram, or full)")
+    boot0 = bar.rd(0)
+    if fam is None:
+        fam, _ = family_of(boot0)
+    if fam not in ("ampere", "ada"):
+        raise ValueError(
+            f"--ecc-override supports Ampere/Ada 0x8238xx only (detected family={fam!r}; "
+            "Turing has no 0x823800 cluster, Blackwell/Hopper unsupported)")
+    ovr_dis = bar.rd(FUSE_OPT_FEAT_OVR_DIS)
+    if ovr_dis != 0:
+        raise RuntimeError(
+            f"OPT_FEATURE_FUSES_OVERRIDE_DISABLE (0x8203f0)={hx32(ovr_dis)} != 0; "
+            "zero GPU writes performed")
+    plm0 = bar.rd(FEAT_PLM_0)
+    if plm0 != 0xFFFF_FFFF:
+        raise RuntimeError(
+            f"FEAT_PLM_0 (0x823800)={hx32(plm0)} is CLOSED (need 0xffffffff opened by UEFI "
+            "SEC2 payload); zero GPU writes performed")
+    cfg = ECC_OVERRIDE_MODES[mode]
+    bar.wr(FEAT_OVR_ECC, cfg["ecc0"])
+    bar.wr(FEAT_OVR_ECC_1, cfg["ecc1"])
+    bar.wr(FEAT_OVR_ECC_2, cfg["ecc2"])
+    rb0 = bar.rd(FEAT_OVR_ECC)
+    rb1 = bar.rd(FEAT_OVR_ECC_1)
+    rb2 = bar.rd(FEAT_OVR_ECC_2)
+    r0 = bar.rd(FEAT_READOUT_0)
+    r2 = bar.rd(FEAT_READOUT_2)
+    dec = decode_feat_ecc(r0, r2)
+    reg_ok = (rb0 == cfg["ecc0"] and rb1 == cfg["ecc1"] and rb2 == cfg["ecc2"])
+    readout_ok = (
+        int(dec["dram"]) == cfg["expect_dram"]
+        and (dec["sram_bits"] > 0) == cfg["expect_sram_any"]
+    )
+    return {
+        "ok": reg_ok and readout_ok,
+        "reg_ok": reg_ok,
+        "readout_ok": readout_ok,
+        "fam": fam,
+        "boot0": boot0,
+        "mode": mode,
+        "ecc0": rb0,
+        "ecc1": rb1,
+        "ecc2": rb2,
+        "r0": r0,
+        "r2": r2,
+        "decoded": dec,
+    }
+
+
+def check_xve_cold_reset_gate(bar, fam=None):
+    """检查 XVE_C_PLM (0x088ff8) 与 XVE_RESET_CTRL (0x088700) 是否满足冷复位前置条件(纯只读)。"""
+    boot0 = bar.rd(0)
+    if fam is None:
+        fam, _ = family_of(boot0)
+    if fam not in ("ampere", "ada"):
+        raise ValueError(
+            f"--xve-cold-reset supports Ampere/Ada only (detected family={fam!r}; "
+            "Turing lacks 0x088ff8, Hopper/Blackwell unverified)")
+    xplm = bar.rd(XVE_C_PLM)
+    if xplm != 0xFFFF_FFFF:
+        raise RuntimeError(
+            f"XVE_C_PLM (0x088ff8)={hx32(xplm)} is CLOSED (need 0xffffffff opened by UEFI "
+            "SEC2 payload); zero GPU writes performed")
+    x700 = bar.rd(XVE_RESET_CTRL)
+    if not _reg_readable(x700):
+        raise RuntimeError(
+            f"NV_XVE_RESET_CTRL (0x088700)={hx32(x700)} unreadable; zero GPU writes performed")
+    return {"fam": fam, "boot0": boot0, "xve_c_plm": xplm, "xve_reset_ctrl": x700}
+
+
+def _find_parent_bridge_dir(devpath):
+    """定位目标 PCIe 设备的上游根端口/桥 sysfs 目录(含 reset_subordinate)。"""
+    parent = os.path.dirname(os.path.realpath(devpath))
+    if not parent or parent == "/":
+        return None
+    base = os.path.basename(parent)
+    parts = base.split(":")
+    if len(parts) != 3 or "." not in parts[2]:
+        return None
+    return parent
+
+
+def _linux_unbound_preflight(devpath, mode_label):
+    """确保所有 nvidia* 内核模块已卸载且目标设备未绑定驱动，避免带驱动复位/写入导致挂死。"""
+    loaded_nv = sorted({m for m in _ovr_proc_modules() if _is_nvidia_module(m)})
+    bound = _bound_driver_name(devpath)
+    problems = []
+    if loaded_nv:
+        problems.append(
+            f"NVIDIA kernel module(s) loaded: {', '.join(loaded_nv)} - {mode_label} requires "
+            "them unloaded (`modprobe -r nvidia_drm nvidia_uvm nvidia_modeset nvidia`)")
+    if bound:
+        problems.append(
+            f"target {os.path.basename(devpath)} is bound to driver '{bound}' - unbind before "
+            f"{mode_label}")
+    return problems
+
+
+def _wait_bar0_ready(bar, timeout_s=3.0):
+    """FLR/SBR 后轮询等待 PMC_BOOT_0 恢复有效值。"""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        v = bar.rd(0)
+        if v not in (0, 0xFFFF_FFFF) and _reg_readable(v):
+            return v
+        time.sleep(0.05)
+    return bar.rd(0)
+
+
+def _run_ecc_override(devs, mode, do_flr=False):
+    if len(devs) != 1:
+        print(
+            f"REFUSED: --ecc-override needs exactly one card but {len(devs)} matched - "
+            "pass --bdf or --select", file=sys.stderr)
+        return 2
+    bdf, devpath = devs[0]
+    if sys.platform.startswith("linux"):
+        problems = _linux_unbound_preflight(devpath, "--ecc-override")
+        if problems:
+            for p in problems:
+                print(f"ecc-override REFUSED: {p}", file=sys.stderr)
+            print("ecc-override: zero GPU writes performed", file=sys.stderr)
+            return 2
+    if do_flr:
+        reset_path = os.path.join(devpath, "reset")
+        if not os.path.exists(reset_path):
+            print(f"ecc-override REFUSED: sysfs FLR path missing ({reset_path})", file=sys.stderr)
+            return 2
+        try:
+            with open(reset_path, "w") as f:
+                f.write("1\n")
+        except OSError as e:
+            print(f"ecc-override REFUSED: FLR write failed: {e}", file=sys.stderr)
+            return 1
+        print(f"ecc-override: {bdf} FLR triggered (--ecc-flr)")
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError) as e:
+        print(f"BAR0 unavailable: {e}", file=sys.stderr)
+        return 1
+    if do_flr:
+        boot0 = _wait_bar0_ready(bar, timeout_s=3.0)
+        if boot0 in (0, 0xFFFF_FFFF):
+            print(f"ecc-override FAIL: PMC_BOOT_0 did not recover after FLR ({hx32(boot0)})",
+                  file=sys.stderr)
+            return 1
+    try:
+        res = apply_ecc_override(bar, mode)
+    except (ValueError, RuntimeError) as e:
+        print(f"ecc-override REFUSED: {e}", file=sys.stderr)
+        return 2
+    die_id = (res["boot0"] >> 20) & 0xFFF
+    if die_id != 0x172:
+        print(
+            f"ecc-override NOTE: field-proven on GA102 (die 0x172 / 10de:2208) only; "
+            f"detected die 0x{die_id:03x} ({res['fam']}) - verify VRAM/FBPA readback after modprobe")
+    dec = res["decoded"]
+    print(
+        f"ecc-override [{mode}]: {bdf} PMC={hx32(res['boot0'])} "
+        f"ECC0={hx32(res['ecc0'])} ECC1={hx32(res['ecc1'])} ECC2={hx32(res['ecc2'])} "
+        f"R0={hx32(res['r0'])} (dram_b16={int(dec['dram'])}, sram_bits={dec['sram_bits']}) "
+        f"R2={hx32(res['r2'])} -> {'OK' if res['ok'] else 'READBACK MISMATCH'}")
+    if not res["ok"]:
+        return 1
+    print(
+        "ecc-override: next load driver (`modprobe -a nvidia nvidia_modeset nvidia_uvm "
+        "nvidia_drm`). On consumer GeForce PCI IDs, nvidia-smi/CUDA suppress ECC reporting; "
+        "verify with `diag-unlock.py` (FBPA_CSTATUS 0x9a020c, FBHUB 0x100b18, LTC0 0x1404f0) "
+        "and VRAM total.")
+    return 0
+
+
+def _run_xve_cold_reset(devs):
+    if len(devs) != 1:
+        print(
+            f"REFUSED: --xve-cold-reset needs exactly one card but {len(devs)} matched - "
+            "pass --bdf or --select", file=sys.stderr)
+        return 2
+    bdf, devpath = devs[0]
+    if sys.platform.startswith("linux"):
+        problems = _linux_unbound_preflight(devpath, "--xve-cold-reset")
+        if problems:
+            for p in problems:
+                print(f"xve-cold-reset REFUSED: {p}", file=sys.stderr)
+            print("xve-cold-reset: zero GPU writes performed", file=sys.stderr)
+            return 2
+    bridge_dir = _find_parent_bridge_dir(devpath)
+    sub_reset = os.path.join(bridge_dir, "reset_subordinate") if bridge_dir else None
+    if not sub_reset or not os.path.exists(sub_reset):
+        print(
+            f"xve-cold-reset REFUSED: parent PCIe bridge reset_subordinate not found "
+            f"(bridge={bridge_dir!r}); zero GPU writes performed", file=sys.stderr)
+        return 2
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError) as e:
+        print(f"BAR0 unavailable: {e}", file=sys.stderr)
+        return 1
+    try:
+        pre = check_xve_cold_reset_gate(bar)
+    except (ValueError, RuntimeError) as e:
+        print(f"xve-cold-reset REFUSED: {e}", file=sys.stderr)
+        return 2
+    die_id = (pre["boot0"] >> 20) & 0xFFF
+    if die_id != 0x172:
+        print(
+            f"xve-cold-reset NOTE: field-proven on GA102 (die 0x172 / 10de:2208) only; "
+            f"detected die 0x{die_id:03x} ({pre['fam']})")
+    bar.wr(XVE_RESET_CTRL, XVE_COLD_RESET_ARM)
+    rb = bar.rd(XVE_RESET_CTRL)
+    if rb != XVE_COLD_RESET_ARM:
+        print(
+            f"xve-cold-reset REFUSED: NV_XVE_RESET_CTRL arm readback mismatch "
+            f"(wrote {hx32(XVE_COLD_RESET_ARM)}, read {hx32(rb)}); SBR not triggered",
+            file=sys.stderr)
+        return 1
+    print(f"xve-cold-reset: {bdf} armed XVE_RESET_CTRL={hx32(rb)}; triggering {sub_reset}")
+    t0 = time.monotonic()
+    try:
+        with open(sub_reset, "w") as f:
+            f.write("1\n")
+    except OSError as e:
+        print(f"xve-cold-reset FAIL: reset_subordinate write failed: {e}", file=sys.stderr)
+        return 1
+    boot0 = _wait_bar0_ready(bar, timeout_s=4.0)
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    xplm_post = bar.rd(XVE_C_PLM)
+    fplm_post = bar.rd(0x0082_3804)
+    plm0_post = bar.rd(FEAT_PLM_0)
+    ss0_post = bar.rd(0x0082_381C)
+    x700_post = bar.rd(XVE_RESET_CTRL)
+    ok = (
+        boot0 == pre["boot0"]
+        and xplm_post != 0xFFFF_FFFF
+        and fplm_post != 0xFFFF_FFFF
+        and ss0_post == 0
+    )
+    print(
+        f"xve-cold-reset: done in {elapsed_ms} ms PMC={hx32(boot0)} "
+        f"XVE_C_PLM={hx32(xplm_post)} FEAT_PLM={hx32(fplm_post)} "
+        f"FEAT_PLM_0={hx32(plm0_post)} SS0={hx32(ss0_post)} XVE700={hx32(x700_post)} "
+        f"-> {'COLD-STOCK-OK' if ok else 'INCOMPLETE'}")
+    return 0 if ok else 1
+
+
 def main():
     global _FORCE_DIAG_KILL_HOLDERS
     ap = argparse.ArgumentParser()
@@ -8888,6 +9282,21 @@ def main():
                     help="with --force-diag: do NOT SIGKILL GPU client processes or "
                          "stop GPU Docker containers (nvoc --no-kill-holders); if any "
                          "/dev/nvidiaN holder remains, refuse the unbind instead")
+    ap.add_argument("--ecc-override", choices=("stock", "sram", "full"), default=None,
+                    help="WRITE MODE (Ampere/Ada 0x8238xx; field-proven on GA102 10de:2208): "
+                         "write FEAT_OVR_ECC/ECC_1/ECC_2 behind UEFI-opened FEAT_PLM_0 "
+                         "(0x823800=0xffffffff) while nvidia modules are unloaded and GPU is "
+                         "unbound. stock=OFF, sram=18 SRAM ECC bits ON (dram_b16=0, 0 VRAM/BW "
+                         "loss), full=1/16 in-band DRAM + SRAM ECC ON (dram_b16=1). Standalone")
+    ap.add_argument("--ecc-flr", action="store_true",
+                    help="with --ecc-override: issue one PCIe FLR (sysfs reset) before writing "
+                         "0x82380c/10/2c so GFW resets clean prior to modprobe nvidia")
+    ap.add_argument("--xve-cold-reset", action="store_true",
+                    help="WRITE MODE (Ampere/Ada; field-proven on GA102 10de:2208): software "
+                         "full-AON cold-stock GPU reset without PSU cycle. Requires UEFI-opened "
+                         "XVE_C_PLM (0x088ff8=0xffffffff), unloaded nvidia modules, and unbound "
+                         "GPU; arms NV_XVE_RESET_CTRL (0x088700=0x00020002) and triggers parent "
+                         "bridge reset_subordinate. Standalone")
     ap.add_argument("--inventory", action="store_true",
                     help="print the unelevated read-only hardware inventory "
                          "block (OS/CPU/board/BIOS/chassis/per-GPU family "
@@ -9089,6 +9498,30 @@ def main():
             "trigger_cmd": args.trigger_cmd,
         }
 
+    if args.ecc_flr and args.ecc_override is None:
+        print("--ecc-flr requires --ecc-override", file=sys.stderr)
+        return 2
+
+    if args.ecc_override is not None and args.xve_cold_reset:
+        print("--ecc-override and --xve-cold-reset are mutually exclusive", file=sys.stderr)
+        return 2
+
+    if args.ecc_override is not None or args.xve_cold_reset:
+        mode_flag = "--ecc-override" if args.ecc_override is not None else "--xve-cold-reset"
+        conflict = bool(
+            pokes or reads or args.reapply or args.prom_bit or fuserows is not None
+            or args.fuse_window or args.fuse_json or args.bar1_scan
+            or args.bar1_scan_write or args.force_diag or args.inventory
+            or args.platform_window or args.ovr_race or ovr_tuning_given)
+        if conflict:
+            print(
+                f"{mode_flag} is a standalone write mode: only --bdf/--select"
+                + (" and --ecc-flr" if args.ecc_override is not None else "")
+                + " may accompany it",
+                file=sys.stderr,
+            )
+            return 2
+
     if args.inventory:
         return inventory()
 
@@ -9119,6 +9552,12 @@ def main():
 
     if ovr_cfg is not None:
         return _run_ovr_race(devs, ovr_cfg)
+
+    if args.ecc_override is not None:
+        return _run_ecc_override(devs, args.ecc_override, do_flr=args.ecc_flr)
+
+    if args.xve_cold_reset:
+        return _run_xve_cold_reset(devs)
 
     # ssdiag 0.7.0 parity: a full dump opens with its own platform block
     inventory_block()

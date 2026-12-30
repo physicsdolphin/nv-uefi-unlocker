@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""GA102/Ampere/Ada FEAT ECC 解码、受控覆写与 XVE_C_PLM 冷复位单元测试(全离线)。"""
+
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+
+TOOL_PATH = Path(__file__).resolve().parents[1] / "diag-unlock.py"
+
+
+def load_diag_unlock():
+    spec = importlib.util.spec_from_file_location("diag_unlock_ecc_xve", TOOL_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeGa102Bar:
+    """模拟 GA102 0x8238xx 寄存器写掩码与 READOUT_0/2 硬件回读行为。"""
+
+    def __init__(self, boot0=0xB720_00A1, plm0=0xFFFF_FFFF, ovr_dis=0, xve_plm=0xFFFF_FFFF):
+        self.writes = []
+        self.regs = {
+            0x0000_0000: boot0,
+            0x0082_0228: 0,
+            0x0082_03F0: ovr_dis,
+            0x0082_3800: plm0,
+            0x0082_3804: 0xFFFF_FFFF,
+            0x0082_3808: 0x0390_0888,
+            0x0082_380C: 0x0088_8888,
+            0x0082_3810: 0x002A_AAAA,
+            0x0082_3814: 0x0000_0300,
+            0x0082_3824: 0x0000_0001,
+            0x0082_3828: 0x0000_0000,
+            0x0082_382C: 0x0000_0008,
+            0x0082_3830: 0x0000_0003,
+            0x0082_3834: 0x0000_0000,
+            0x0082_3838: 0x0000_0000,
+            0x009A_020C: 0x0000_0800,
+            0x0010_0B18: 0x002E_FFFF,
+            0x0010_0B24: 0x002E_FFFF,
+            0x0014_04F0: 0x0000_0000,
+            0x0014_04F4: 0x0000_0000,
+            0x0014_04F8: 0x0000_0000,
+            0x0014_0588: 0x006F_0000,
+            0x0008_8FF8: xve_plm,
+            0x0008_8700: 0x0000_0FFE,
+        }
+        self.drop_ecc_writes = False
+
+    def _recompute_readouts(self):
+        ecc0 = self.regs[0x0082_380C]
+        ecc1 = self.regs[0x0082_3810]
+        ecc2 = self.regs[0x0082_382C]
+        r0 = 0x0000_0300
+        # GA102 实测映射: 0x82380c 6x [b3=OVR, b0=EN] -> R0[17:12]
+        for idx in range(6):
+            nib = (ecc0 >> (idx * 4)) & 0xF
+            if (nib & 0x8) and (nib & 0x1):
+                r0 |= 1 << (12 + idx)
+        # GA102 实测映射: 0x823810 10 对 -> R0[18,19,23..27,29..31]
+        ecc1_to_r0 = (
+            (0, 18), (2, 19), (4, 23), (6, 24), (8, 25),
+            (10, 26), (12, 27), (16, 29), (18, 30), (20, 31),
+        )
+        for src, dst in ecc1_to_r0:
+            pair = (ecc1 >> src) & 0x3
+            if pair == 0x3:
+                r0 |= 1 << dst
+        r2 = 0
+        if ((ecc1 >> 22) & 0x3) == 0x3:
+            r2 |= 1 << 3
+        if (ecc2 & 0x3) == 0x3:
+            r2 |= 1 << 1
+        if ((ecc2 >> 2) & 0x3) == 0x3:
+            r2 |= 1 << 2
+        self.regs[0x0082_3814] = r0
+        self.regs[0x0082_3828] = r2
+
+    def rd(self, off):
+        return self.regs.get(off, 0)
+
+    def wr(self, off, val):
+        self.writes.append((off, val))
+        if self.drop_ecc_writes and off in (0x0082_380C, 0x0082_3810, 0x0082_382C):
+            return
+        self.regs[off] = val & 0xFFFF_FFFF
+        if off in (0x0082_380C, 0x0082_3810, 0x0082_382C):
+            self._recompute_readouts()
+
+
+class EccAndXveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+
+    def test_decode_feat_ecc_stock_sram_full(self):
+        mod = self.mod
+        st = mod.decode_feat_ecc(0x0000_0300, 0x0000_0000, 0x0)
+        self.assertFalse(st["dram"])
+        self.assertEqual(st["sram_bits"], 0)
+        self.assertEqual(st["ecc0_units"], [])
+        self.assertEqual(st["r34_val"], 0)
+
+        sr = mod.decode_feat_ecc(0xEF8E_F300, 0x0000_000E, 0x7)
+        self.assertFalse(sr["dram"])
+        self.assertEqual(sr["sram_bits"], 18)
+        self.assertEqual(
+            sr["ecc0_units"],
+            ["SM_LRF", "SM_L1_DATA", "SM_L1_TAG", "LTC", "SM_CBU"],
+        )
+        self.assertEqual(sr["r34_val"], 7)
+
+        fu = mod.decode_feat_ecc(0xEF8F_F300, 0x0000_000E, 0x0)
+        self.assertTrue(fu["dram"])
+        self.assertEqual(fu["sram_bits"], 18)
+        self.assertIn("DRAM", fu["ecc0_units"])
+
+    def test_read_and_print_ampada_ecc_diag_is_read_only(self):
+        mod = self.mod
+        bar = FakeGa102Bar()
+        bar.regs[0x0082_3814] = 0xEF8E_F300
+        bar.regs[0x0082_3828] = 0x0000_000E
+        bar.regs[0x0014_04F0] = 0x0004_0004
+        bar.regs[0x0014_0588] = 0x006F_0100
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mod.print_ampada_ecc_diag(bar, "ampere")
+        out = buf.getvalue()
+        self.assertEqual(bar.writes, [])
+        self.assertIn("FEAT_PLM_0(0x823800)=0xffffffff", out)
+        self.assertIn("DRAM=OFF SRAM_bits=18", out)
+        self.assertIn("LTC0_LTS0 ECC: STA=0x00040004", out)
+        self.assertIn("XVE_C_PLM(0x088ff8)=0xffffffff", out)
+
+    def test_apply_ecc_override_all_three_modes(self):
+        mod = self.mod
+        bar = FakeGa102Bar()
+
+        r_sram = mod.apply_ecc_override(bar, "sram")
+        self.assertTrue(r_sram["ok"])
+        self.assertEqual(r_sram["r0"], 0xEF8E_F300)
+        self.assertEqual(r_sram["r2"], 0x0000_000E)
+        self.assertFalse(r_sram["decoded"]["dram"])
+        self.assertEqual(r_sram["decoded"]["sram_bits"], 18)
+
+        r_full = mod.apply_ecc_override(bar, "full")
+        self.assertTrue(r_full["ok"])
+        self.assertEqual(r_full["r0"], 0xEF8F_F300)
+        self.assertTrue(r_full["decoded"]["dram"])
+
+        r_stock = mod.apply_ecc_override(bar, "stock")
+        self.assertTrue(r_stock["ok"])
+        self.assertEqual(r_stock["r0"], 0x0000_0300)
+        self.assertEqual(r_stock["r2"], 0x0000_0000)
+        self.assertFalse(r_stock["decoded"]["dram"])
+        self.assertEqual(r_stock["decoded"]["sram_bits"], 0)
+
+    def test_apply_ecc_override_preflight_refusals_write_nothing(self):
+        mod = self.mod
+
+        # FEAT_PLM_0 关闭 -> 拒绝且 0 写
+        bar_closed = FakeGa102Bar(plm0=0xFFFF_FF8F)
+        with self.assertRaises(RuntimeError):
+            mod.apply_ecc_override(bar_closed, "sram")
+        self.assertEqual(bar_closed.writes, [])
+
+        # OPT_FEATURE_FUSES_OVERRIDE_DISABLE != 0 -> 拒绝且 0 写
+        bar_dis = FakeGa102Bar(ovr_dis=1)
+        with self.assertRaises(RuntimeError):
+            mod.apply_ecc_override(bar_dis, "full")
+        self.assertEqual(bar_dis.writes, [])
+
+        # 非 Ampere/Ada 架构(Turing / Blackwell / Hopper)-> 拒绝且 0 写
+        for boot0 in (0x1620_00A1, 0x1B20_00A1, 0x1800_00A1):
+            bar_other = FakeGa102Bar(boot0=boot0)
+            with self.assertRaises(ValueError):
+                mod.apply_ecc_override(bar_other, "sram")
+            self.assertEqual(bar_other.writes, [])
+
+        # 非法模式名
+        with self.assertRaises(ValueError):
+            mod.apply_ecc_override(FakeGa102Bar(), "bogus")
+
+        # 写被丢弃 -> 回读失配标记失败
+        bar_drop = FakeGa102Bar()
+        bar_drop.drop_ecc_writes = True
+        res = mod.apply_ecc_override(bar_drop, "full")
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["reg_ok"])
+
+    def test_xve_cold_reset_gate_checks(self):
+        mod = self.mod
+        bar_ok = FakeGa102Bar(xve_plm=0xFFFF_FFFF)
+        pre = mod.check_xve_cold_reset_gate(bar_ok)
+        self.assertEqual(pre["fam"], "ampere")
+        self.assertEqual(pre["xve_c_plm"], 0xFFFF_FFFF)
+        self.assertEqual(bar_ok.writes, [])
+
+        bar_closed = FakeGa102Bar(xve_plm=0xFFFF_FF8F)
+        with self.assertRaises(RuntimeError):
+            mod.check_xve_cold_reset_gate(bar_closed)
+        self.assertEqual(bar_closed.writes, [])
+
+        bar_badf = FakeGa102Bar(xve_plm=0xFFFF_FFFF)
+        bar_badf.regs[0x0008_8700] = 0xBADF_5040
+        with self.assertRaises(RuntimeError):
+            mod.check_xve_cold_reset_gate(bar_badf)
+
+        bar_turing = FakeGa102Bar(boot0=0x1620_00A1)
+        with self.assertRaises(ValueError):
+            mod.check_xve_cold_reset_gate(bar_turing)
+
+    def test_unbound_preflight_blocks_loaded_modules_or_bound_driver(self):
+        mod = self.mod
+        with mock.patch.object(mod, "_ovr_proc_modules", return_value=["nvidia", "nvidia_drm", "amdgpu"]), \
+             mock.patch.object(mod, "_bound_driver_name", return_value="nvidia"):
+            probs = mod._linux_unbound_preflight("/sys/bus/pci/devices/0000:01:00.0", "--ecc-override")
+            self.assertEqual(len(probs), 2)
+        with mock.patch.object(mod, "_ovr_proc_modules", return_value=["amdgpu", "ext4"]), \
+             mock.patch.object(mod, "_bound_driver_name", return_value=None):
+            probs = mod._linux_unbound_preflight("/sys/bus/pci/devices/0000:01:00.0", "--ecc-override")
+            self.assertEqual(probs, [])
+
+    def test_cli_flag_mutual_exclusions(self):
+        cases = [
+            ["--ecc-flr"],
+            ["--ecc-override", "sram", "--xve-cold-reset"],
+            ["--ecc-override", "full", "--reapply"],
+            ["--ecc-override", "stock", "--prom-bit"],
+            ["--xve-cold-reset", "--inventory"],
+            ["--xve-cold-reset", "--ovr-race", "--trigger-cmd", "true"],
+        ]
+        for argv in cases:
+            r = subprocess.run(
+                [sys.executable, str(TOOL_PATH)] + argv,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 2, f"argv={argv} stderr={r.stderr!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()
