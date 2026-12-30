@@ -2182,6 +2182,14 @@ def _force_diag_prepare_unbind(devpath):
     )
 
 
+def _lockdown_state():
+    try:
+        with open("/sys/kernel/security/lockdown") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 class Bar0:
     def __init__(self, devpath, force_diag=False):
         with open(os.path.join(devpath, "resource")) as f:
@@ -2195,6 +2203,24 @@ class Bar0:
             self.map = mmap.mmap(f.fileno(), 16 * 1024 * 1024)
         except OSError as e:
             f.close()
+            if e.errno == 1:
+                # Secure Boot + CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y keeps
+                # integrity lockdown on (LOCKDOWN_PCI_ACCESS) even when the
+                # cmdline says lockdown=none/iomem=relaxed; unbinding does not
+                # help (issue #435).
+                state = _lockdown_state()
+                state_txt = (
+                    f" (/sys/kernel/security/lockdown: {state})" if state else ""
+                )
+                raise RuntimeError(
+                    "mmap(resource0) EPERM - the kernel is locked down "
+                    f"(LOCKDOWN_PCI_ACCESS){state_txt}. Secure Boot with "
+                    "CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y forces integrity "
+                    "lockdown; lockdown=none on the cmdline cannot override it, "
+                    "and iomem=relaxed or --force-diag will not help. Boot with "
+                    "Secure Boot off and lockdown=integrity removed to read "
+                    "BAR0; the EFI loader log/readback is unaffected"
+                ) from e
             if e.errno != 22:
                 raise
             # #246: CONFIG_IO_STRICT_DEVMEM kernels (Arch/Manjaro-style

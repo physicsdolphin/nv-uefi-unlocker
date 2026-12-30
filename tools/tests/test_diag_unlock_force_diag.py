@@ -330,6 +330,33 @@ class ForceDiagServiceTests(unittest.TestCase):
                     self.mod.Bar0(td, force_diag=True)
         self.assertEqual(calls, [])
 
+    def test_bar0_eperm_reports_lockdown_without_unbind(self):
+        calls = []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            with open(os.path.join(td, "resource"), "w") as f:
+                f.write("0x1000 0x1000 0x0\n")
+            with open(os.path.join(td, "resource0"), "wb") as f:
+                f.write(b"")
+            with mock.patch.object(
+                    self.mod.mmap, "mmap",
+                    side_effect=[PermissionError(1, "Operation not permitted"),
+                                 PermissionError(1, "Operation not permitted")]), \
+                    mock.patch.object(self.mod, "_driver_io",
+                                      side_effect=lambda *a: calls.append(a)), \
+                    mock.patch.object(self.mod, "_bound_driver_name",
+                                      return_value="nvidia"), \
+                    mock.patch.object(self.mod, "_force_diag_prepare_unbind",
+                                      side_effect=lambda d: calls.append(("prepare", d))):
+                for force_diag in (False, True):
+                    with self.assertRaises(RuntimeError) as cm:
+                        self.mod.Bar0(td, force_diag=force_diag)
+                    msg = str(cm.exception)
+                    self.assertIn("EPERM", msg)
+                    self.assertIn("LOCKDOWN_PCI_ACCESS", msg)
+                    self.assertIn("Secure Boot", msg)
+                    self.assertIn("--force-diag", msg)
+        self.assertEqual(calls, [])
+
     def test_cleanup_rebinds_drivers_then_restores_services(self):
         order = []
         fake_svc = mock.Mock()
