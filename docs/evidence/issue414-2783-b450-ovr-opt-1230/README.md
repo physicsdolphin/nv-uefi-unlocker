@@ -72,6 +72,6 @@
 
 ## 关联
 
-- 同卡型 `2783`：[issue406-2783-gigabyte-moe-gguf-1230](../issue406-2783-gigabyte-moe-gguf-1230/README.md)、[issue419-2783-gigabyte-b650p-ovr-1230](../issue419-2783-gigabyte-b650p-ovr-1230/README.md)
+- 同卡型 `2783`：[issue406-2783-gigabyte-moe-gguf-1230](../issue406-2783-gigabyte-moe-gguf-1230/README.md)、[issue419-2783-gigabyte-b650p-ovr-1230](../issue419-2783-gigabyte-b650p-ovr-1230/README.md)、[d358-2783-relaynoir-ovr-1229](../d358-2783-relaynoir-ovr-1229/README.md)（D#358 评论 20888568）
 - AD104 OVR/机制：[issue237-2786-ad104-linux-ovr-1228](../issue237-2786-ad104-linux-ovr-1228/README.md)、#374、#396
 - 文档：`docs/compatibility.md` AD104 节、`docs/cmp-fuse-shadow.md` §13、`docs/tx-ini.md`（DSOV/resense）

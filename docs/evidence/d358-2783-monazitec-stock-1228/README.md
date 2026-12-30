@@ -24,4 +24,4 @@
 ## 关联
 
 - 文档：`docs/community-reports{,.en}.md`
-- 同卡型样本：#406、#414、#419、D#358 评论 20888568（`relaynoir`，同 #414）
+- 同卡型样本：#406、#414、#419、[D#358 评论 20888568](../d358-2783-relaynoir-ovr-1229/README.md)（`relaynoir`，同 #414）
