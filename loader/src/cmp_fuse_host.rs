@@ -734,10 +734,24 @@ fn log_ring_snapshot(prefix: &str, snap: &cf::RingSnapshot) {
 
 fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     let auto = report.auto_unlock.map(|a| a.label()).unwrap_or("none");
+    if report.die_name == "unknown" {
+        info!(
+            "TPC-EDIT: DIE unknown (die_id=0x{:03x} PMC_BOOT_0={:#010x}) - unsupported/unknown die: PMC_BOOT_0 die_id has no registered TPC-EDIT layout (supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102)",
+            report.die_id, report.pmc_boot_0
+        );
+        if let Err(error) = report.result {
+            info!(
+                "TPC-EDIT: CHECK FAILED {} ({error:?})",
+                error.checkpoint()
+            );
+        }
+        return;
+    }
     info!(
-        "TPC-EDIT: DIE {} (die_id=0x{:03x}) {} GPC x {} TPC = {} TPC / {} SM full-die",
+        "TPC-EDIT: DIE {} (die_id=0x{:03x} PMC_BOOT_0={:#010x}) {} GPC x {} TPC = {} TPC / {} SM full-die",
         report.die_name,
         report.die_id,
+        report.pmc_boot_0,
         report.gpcs,
         report.width,
         report.gpcs as u32 * report.width,
@@ -777,14 +791,22 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.changed
     );
     info!(
-        "TPC-EDIT: GPC-UNLOCK requested=[{},{},{},{},{},{},{}] (pure GPC-level availability; no TPC shadows written)",
+        "TPC-EDIT: GPC-UNLOCK requested=[{},{},{},{},{},{},{}] all_off={} resolved=[{},{},{},{},{},{},{}] (GPC layer: clear selected GPC-level + PES latches; TPC layer is orthogonal and resolved afterwards)",
         report.requested_gpc_unlock[0],
         report.requested_gpc_unlock[1],
         report.requested_gpc_unlock[2],
         report.requested_gpc_unlock[3],
         report.requested_gpc_unlock[4],
         report.requested_gpc_unlock[5],
-        report.requested_gpc_unlock[6]
+        report.requested_gpc_unlock[6],
+        report.gpc_unlock_all_off,
+        report.resolved_gpc_unlock[0],
+        report.resolved_gpc_unlock[1],
+        report.resolved_gpc_unlock[2],
+        report.resolved_gpc_unlock[3],
+        report.resolved_gpc_unlock[4],
+        report.resolved_gpc_unlock[5],
+        report.resolved_gpc_unlock[6]
     );
     info!(
         "TPC-EDIT: GPC-LEVEL DISABLE before={:#x} after={:#x} CP before={:#x} after={:#x} DEF before={:#x} after={:#x} CTRL before={:#x} after={:#x} touched={}",
@@ -798,6 +820,52 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.gpc_ctrl_after,
         report.gpc_level_touched
     );
+    if report.resolved_gpc_unlock.iter().any(|&v| v) {
+        info!(
+            "TPC-EDIT: PES OPT before={:#x} after={:#x} CP before={:#x} after={:#x} CTRL0..6=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]->[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] STATUS0..6=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]->[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] touched={}",
+            report.pes_opt_before,
+            report.pes_opt_after,
+            report.pes_opt_cp_before,
+            report.pes_opt_cp_after,
+            report.pes_ctrl_before[0],
+            report.pes_ctrl_before[1],
+            report.pes_ctrl_before[2],
+            report.pes_ctrl_before[3],
+            report.pes_ctrl_before[4],
+            report.pes_ctrl_before[5],
+            report.pes_ctrl_before[6],
+            report.pes_ctrl_after[0],
+            report.pes_ctrl_after[1],
+            report.pes_ctrl_after[2],
+            report.pes_ctrl_after[3],
+            report.pes_ctrl_after[4],
+            report.pes_ctrl_after[5],
+            report.pes_ctrl_after[6],
+            report.pes_status_before[0],
+            report.pes_status_before[1],
+            report.pes_status_before[2],
+            report.pes_status_before[3],
+            report.pes_status_before[4],
+            report.pes_status_before[5],
+            report.pes_status_before[6],
+            report.pes_status_after[0],
+            report.pes_status_after[1],
+            report.pes_status_after[2],
+            report.pes_status_after[3],
+            report.pes_status_after[4],
+            report.pes_status_after[5],
+            report.pes_status_after[6],
+            report.pes_touched
+        );
+        info!(
+            "TPC-EDIT: TOPOLOGY expected_active_gpcs={} GR_TOPO={:#x} RING_ENUM_GPC={:#x} ring_ran={} refresh_pending={} (pending => loader must FLR, re-latch and verify; TU10x Pass 2 required, TU11x standard FLR suffices)",
+            report.ring_expected_active_gpcs,
+            report.readback_gr_topo,
+            report.readback_ring_enum_gpc,
+            report.ring_ran,
+            report.topology_refresh_pending
+        );
+    }
     info!(
         "TPC-EDIT: STATUS before=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] after=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] active_tpcs={}->{} active_sms={}->{} STAT_GPC before={:#x} after={:#x} PTOP_FS before={:#x} after={:#x}",
         report.status_before[0],
@@ -1137,22 +1205,31 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
 pub fn run_tpc_edit(
     gpu: &TxGpu,
     options: cf::TpcEditOptions,
-) -> Result<(), crate::tx::TxError> {
+) -> Result<cf::TpcEditReport, crate::tx::TxError> {
     info!(
-        "TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; gpc_unlock experimental arm clears GPC-level availability latches only and never touches TPC shadows, requires STATUS_OPT_GPC to clear and topology latches to match; ring_enum is a bounded opt-in PRI RING_COMMAND probe)"
+        "TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; GPC and TPC layers are orthogonal: gpc_unlock targets GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC), clears only GPC-level + PES latches, and the TPC layer afterwards resolves tpc_unlock/tpc_lock across active plus resolved GPC targets; requires STATUS_OPT_GPC to clear; every Turing whole-GPC edit commits through the loader's two-pass FLR + post-FLR topology verification (TU10x re-ignites FWSEC/Booter); ring_enum is a bounded opt-in PRI RING_COMMAND probe)"
     );
     let mut io = DirectMmio(gpu);
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
     let report = cf::run_tpc_edit(&mut io, &mut shadows, options);
     log_tpc_edit_report(&report);
-    if report.die_name == "AD107" || report.die_name == "GA102" {
-        log_ada_gates(gpu, "TPC-EDIT");
-        log_resense_plm_scan(gpu, "TPC-EDIT");
-    } else {
-        log_all_gates(gpu, "TPC-EDIT");
+    match cf::tpc_die_layout(report.pmc_boot_0) {
+        Some(layout) => match layout.bank {
+            cf::TpcBankKind::Turing => log_all_gates(gpu, "TPC-EDIT"),
+            cf::TpcBankKind::Ada | cf::TpcBankKind::Ga10x => {
+                log_ada_gates(gpu, "TPC-EDIT");
+                log_resense_plm_scan(gpu, "TPC-EDIT");
+            }
+        },
+        None => {
+            info!(
+                "TPC-EDIT: unknown/unsupported die: no gate table read (PMC_BOOT_0={:#010x} die_id=0x{:03x})",
+                report.pmc_boot_0, report.die_id
+            );
+        }
     }
     match report.result {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(report),
         Err(_) => Err(crate::tx::TxError::ETpcEdit),
     }
 }

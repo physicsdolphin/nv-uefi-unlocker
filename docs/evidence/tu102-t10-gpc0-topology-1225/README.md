@@ -8,6 +8,15 @@
 > 这不是权限问题，而是两个寄存器是复位/DevInit 时由 fuse/strap 计算并锁存的只读结果字；
 > 它们没有 fuse shadow 入口。纯 GPC0（零活 TPC）进入 Windows 会硬挂死，因此 loader
 > 新增 `GpcWithoutTpc` 守卫，在拓扑诊断后拒绝交棒并回滚。
+>
+> **2026-12-30 修正（issue #415）**：本档的“原地写/ring 命令/L3 直写无效”结论仍成立；
+> 但“EFI 预驱动阶段无法刷新拓扑”需限定为**没有走两段式 FLR**。Turing FLR 会保留
+> `EN_SW_OVERRIDE=1` 与 fuse-shadow 覆盖值，并让 VBIOS GFW/DevInit 重新执行，按新
+> shadow 重新锁存 `RING_ENUM_GPC` / `GR_TOPO` / `PPRIV` / `THERM`——TU104 RTX 2060
+> `10de:1e89` 已实证 30→44 SM / 6 GPC（[issue415-tu104-gpc0-two-pass-flr](../issue415-tu104-gpc0-two-pass-flr/README.md)）。
+> 本档的 **T10 卡自身仍不适用**：其 `PCIe DEVCAP bit28=0`（不支持 FLR），且其失败
+> 日志全部落在 `EMERGENCY-FLR: UNVERIFIED`。支持 FLR 的 TU102/TU106/TU116/TU117 卡
+> 才是有 FLR 路径的候选。
 
 ## 目标卡与硬件状态
 

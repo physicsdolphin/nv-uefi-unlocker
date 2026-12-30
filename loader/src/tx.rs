@@ -121,6 +121,11 @@ pub enum TxError {
     /// EN_SW_OVERRIDE restored best-effort; PLM gates stay open; canonical
     /// failure unwind follows - no same-session retry).
     ETpcEdit,
+    /// TPC-EDIT request refused BEFORE any transaction write: the PMC_BOOT_0
+    /// die has no registered TPC-EDIT layout, or the requested unlock mode /
+    /// ring_enum is unsupported on that die. Skip-class: zero MMIO writes,
+    /// zero FLR, safe handoff like EBUSY/EWARM.
+    ETpcUnsupported,
     /// WDATA_WR_SECURE shadow probe failed (0x2148c restore/readback or
     /// shadow safety verification; PLM gates stay open; canonical failure
     /// unwind follows - no same-session retry).
@@ -1352,6 +1357,542 @@ fn run_ada_post_unlock_rebar(
     true
 }
 
+/// Post-FLR whole-GPC verification (issue #415 path). Reads the fuse-shadow
+/// state, `STATUS_OPT_GPC`, per-GPC TPC/PES status, `GR_TOPO` and
+/// `RING_ENUM_GPC`; only when every shadow/topology check passes does it read
+/// the last enabled GPC's `GR_GPC_UNIT` word (reading GR_UNIT across a
+/// status/topology mismatch stalls the PRI ring, 0xbad00100).
+#[cfg(feature = "tx")]
+fn turing_gpc_post_flr_verify(
+    gpu: &TxGpu,
+    layout: crate::cmp_fuse_core::TpcDieLayout,
+    report: &crate::cmp_fuse_core::TpcEditReport,
+    label: &str,
+) -> Result<(), &'static str> {
+    use crate::cmp_fuse_core as cf;
+    let bank = cf::tpc_bank(layout.bank);
+    let rd = |off: u32| gpu.read32_raw(off);
+    let mut regs = cf::TpcPostFlrRegs {
+        en_sw: rd(bank.fuse_en_sw_override),
+        stat_gpc: rd(bank.status_opt_gpc),
+        opt_gpc: rd(cf::FUSE_OPT_GPC_DISABLE),
+        opt_gpc_cp: rd(cf::FUSE_OPT_GPC_DISABLE_CP),
+        opt_gpc_def: rd(cf::FUSE_OPT_GPC_DEFECTIVE),
+        ctrl_gpc: rd(cf::FUSE_CTRL_OPT_GPC),
+        gr_topo: rd(cf::GR_TOPO_STATUS),
+        ring_enum_gpc: rd(cf::RING_ENUM_GPC),
+        status_tpc: [0; cf::TPC_EDIT_MAX_GPC],
+        pes_opt: rd(cf::FUSE_OPT_PES_DISABLE),
+        pes_opt_cp: rd(cf::FUSE_OPT_PES_DISABLE_CP),
+        pes_ctrl: [0; cf::TPC_EDIT_MAX_GPC],
+        pes_status: [0; cf::TPC_EDIT_MAX_GPC],
+    };
+    for gpc in 0..layout.gpcs {
+        let (_, _, _, _, status_off) = cf::tpc_edit_regs_for(layout, gpc);
+        regs.status_tpc[gpc] = rd(status_off);
+        let off = 4 * gpc as u32;
+        regs.pes_ctrl[gpc] = rd(cf::FUSE_CTRL_OPT_PES_GPC0 + off);
+        regs.pes_status[gpc] = rd(cf::FUSE_STATUS_OPT_PES_GPC0 + off);
+    }
+    info!(
+        "{label}: GPC-TPO EN_SW={:#x} STAT_GPC={:#x} OPT_GPC={:#x} CP={:#x} DEF={:#x} CTRL={:#x} GR_TOPO={:#x} RING_ENUM_GPC={:#x} expected_gpcs={} STATUS_TPC=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] PES_OPT={:#x} PES_CP={:#x} PES_CTRL=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] PES_STATUS=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+        regs.en_sw,
+        regs.stat_gpc,
+        regs.opt_gpc,
+        regs.opt_gpc_cp,
+        regs.opt_gpc_def,
+        regs.ctrl_gpc,
+        regs.gr_topo,
+        regs.ring_enum_gpc,
+        report.ring_expected_active_gpcs,
+        regs.status_tpc[0], regs.status_tpc[1], regs.status_tpc[2],
+        regs.status_tpc[3], regs.status_tpc[4], regs.status_tpc[5], regs.status_tpc[6],
+        regs.pes_opt, regs.pes_opt_cp,
+        regs.pes_ctrl[0], regs.pes_ctrl[1], regs.pes_ctrl[2],
+        regs.pes_ctrl[3], regs.pes_ctrl[4], regs.pes_ctrl[5], regs.pes_ctrl[6],
+        regs.pes_status[0], regs.pes_status[1], regs.pes_status[2],
+        regs.pes_status[3], regs.pes_status[4], regs.pes_status[5], regs.pes_status[6]
+    );
+    if let Err(reason) = cf::turing_post_flr_check(layout, report, &regs) {
+        info!(
+            "{label}: GPC-TPO MISMATCH reason={reason} (STAT_GPC={:#x} GR_TOPO_GPC={} RING_ENUM_GPC={} expected_gpcs={}); GR_GPC_UNIT NOT read (PRI ring stall guard)",
+            regs.stat_gpc,
+            cf::gr_topo_gpc_count(regs.gr_topo),
+            regs.ring_enum_gpc & 0x1f,
+            report.ring_expected_active_gpcs
+        );
+        return Err(reason);
+    }
+    let expected = report.ring_expected_active_gpcs;
+    let idx = expected - 1;
+    let last_off = cf::GR_GPC_UNIT_BASE + idx * cf::GR_GPC_UNIT_STRIDE;
+    let last = rd(last_off);
+    let present = cf::turing_last_gpc_unit_present(last);
+    info!(
+        "{label}: GPC-TPO GR_GPC_UNIT[{idx}]@{last_off:#010x}={last:#010x} present={present} (0xbadf1200 IN_RESET accepted pre-OS; 0xbadf2025 rejected)"
+    );
+    if !present {
+        return Err("last-gpc-unit");
+    }
+    info!(
+        "{label}: GPC-TPO VERIFIED active_gpcs={expected} (GR_TOPO={:#x} RING_ENUM_GPC={:#x} STAT_GPC={:#x} shadows preserved across reset)",
+        regs.gr_topo, regs.ring_enum_gpc, regs.stat_gpc
+    );
+    Ok(())
+}
+
+/// Restore the pre-edit GPC/PES/TPC fuse-shadow values after a failed
+/// post-FLR topology verification. Requires the payload-opened PLM gates to
+/// still be open; every write is read back and the caller gets false on any
+/// mismatch. Never touches FUSE_WDATA / CMD_WRITE.
+#[cfg(feature = "tx")]
+fn restore_tpc_edit_shadows_after_flr(
+    gpu: &TxGpu,
+    layout: crate::cmp_fuse_core::TpcDieLayout,
+    report: &crate::cmp_fuse_core::TpcEditReport,
+    label: &str,
+) -> bool {
+    use crate::cmp_fuse_core as cf;
+    let rd = |off: u32| gpu.read32_raw(off);
+    let mut failures = 0u32;
+    let mut writes = 0u32;
+    let restore = |off: u32, pre: u32, failures: &mut u32, writes: &mut u32| {
+        if cf::bad(pre) {
+            *failures += 1;
+            return;
+        }
+        if rd(off) != pre {
+            gpu.write32(off, pre);
+            *writes += 1;
+        }
+        if rd(off) != pre {
+            *failures += 1;
+        }
+    };
+    for (off, pre) in [
+        (cf::FUSE_OPT_GPC_DISABLE, report.gpc_disable_before),
+        (cf::FUSE_OPT_GPC_DISABLE_CP, report.gpc_disable_cp_before),
+        (cf::FUSE_OPT_GPC_DEFECTIVE, report.gpc_defective_before),
+        (cf::FUSE_CTRL_OPT_GPC, report.gpc_ctrl_before),
+    ] {
+        restore(off, pre, &mut failures, &mut writes);
+    }
+    if report.pes_touched {
+        for (off, pre) in [
+            (cf::FUSE_OPT_PES_DISABLE, report.pes_opt_before),
+            (cf::FUSE_OPT_PES_DISABLE_CP, report.pes_opt_cp_before),
+        ] {
+            restore(off, pre, &mut failures, &mut writes);
+        }
+        for gpc in 0..layout.gpcs {
+            restore(
+                cf::FUSE_CTRL_OPT_PES_GPC0 + 4 * gpc as u32,
+                report.pes_ctrl_before[gpc],
+                &mut failures,
+                &mut writes,
+            );
+        }
+    }
+    for gpc in 0..layout.gpcs {
+        let (opt_off, def_off, cp_off, ctrl_off, _) = cf::tpc_edit_regs_for(layout, gpc);
+        for (off, pre) in [
+            (opt_off, report.opt_before[gpc]),
+            (def_off, report.def_before[gpc]),
+            (cp_off, report.cp_before[gpc]),
+            (ctrl_off, report.ctrl_before[gpc]),
+        ] {
+            restore(off, pre, &mut failures, &mut writes);
+        }
+    }
+    let ok = failures == 0;
+    info!(
+        "{label}: ROLLBACK shadow restore writes={writes} failures={failures} ok={ok} (GPC/PES/TPC pre-edit values; no FUSE_WDATA/CMD_WRITE)"
+    );
+    ok
+}
+
+/// Fail-closed rollback after a failed post-FLR whole-GPC verification or
+/// Pass 2: restore the pre-edit shadows, issue one corrective FLR so DevInit
+/// re-latches the factory topology, and verify the active-GPC count returned
+/// to the pre-edit value. Never reads GR_GPC_UNIT across a mismatch.
+#[cfg(feature = "tx")]
+fn tpc_edit_fail_closed_rollback(
+    gpu: &TxGpu,
+    assets: &TxAssets,
+    layout: crate::cmp_fuse_core::TpcDieLayout,
+    report: &crate::cmp_fuse_core::TpcEditReport,
+    label: &str,
+    tu11x_post_flr: bool,
+) -> bool {
+    use crate::cmp_fuse_core as cf;
+    use crate::tx_booter as tb;
+    let pre_active = (0..layout.gpcs)
+        .filter(|&gpc| ((report.stat_gpc_before >> gpc) & 1) == 0)
+        .count() as u32;
+    info!(
+        "{label}: FAIL-CLOSED ROLLBACK begin pre_edit_active_gpcs={pre_active} (restoring shadows -> corrective FLR -> topology readback)"
+    );
+    let restored = restore_tpc_edit_shadows_after_flr(gpu, layout, report, label);
+    if !restored {
+        info!(
+            "{label}: ROLLBACK shadow restore incomplete (PLM gates may be closed) - a corrective FLR cannot relatch the pre-edit topology; canonical failure unwind follows"
+        );
+        return false;
+    }
+    let flr_res = tb::flr_phase(gpu, &assets.family, false);
+    if let Err(e) = flr_res {
+        info!("{label}: ROLLBACK corrective FLR failed ({e:?})");
+        return false;
+    }
+    if tu11x_post_flr {
+        if let Err(e) = crate::tu11x_fuse_host::post_flr_verify(gpu) {
+            info!("{label}: ROLLBACK TU11X post-FLR verify failed ({e:?}) - continuing rollback readback");
+        }
+    }
+    let gr_topo = gpu.read32_raw(cf::GR_TOPO_STATUS);
+    let ring_gpc = gpu.read32_raw(cf::RING_ENUM_GPC);
+    let stat_gpc = gpu.read32_raw(cf::FUSE_STATUS_OPT_GPC);
+    let gr_count = cf::gr_topo_gpc_count(gr_topo);
+    let ring_count = ring_gpc & 0x1f;
+    let ok = gr_count == pre_active
+        && ring_count == pre_active
+        && stat_gpc == report.stat_gpc_before;
+    info!(
+        "{label}: ROLLBACK readback GR_TOPO={gr_topo:#x} ({gr_count} GPC) RING_ENUM_GPC={ring_gpc:#x} ({ring_count}) STAT_GPC={stat_gpc:#x} want pre_active={pre_active}/STAT_GPC={:#x} relatched={ok}",
+        report.stat_gpc_before
+    );
+    ok
+}
+
+/// Pass 2 after the whole-GPC FLR (issue #415): re-arm GPU BME, re-ignite
+/// FWSEC when the FLR wiped WPR2, re-publish WprMeta on fresh DMA buffers,
+/// fire the same booter/V67 payload, verify execution, write SS0/SS1, and
+/// restore the stock signature on the host meta page before releasing.
+#[cfg(feature = "tx")]
+fn tu10x_pass2_reignite(
+    gpu: &TxGpu,
+    assets: &TxAssets,
+    layout: &crate::tx_fwsec::LayoutOut,
+    hdr: &crate::tx_booter::BooterHdr,
+    booter_view: &[u8],
+    boot: &crate::tx_booter::BootDesc,
+    sig_size: usize,
+    stock_dev: u64,
+) -> bool {
+    use crate::tx_booter as tb;
+    let cmd_pre = gpu.pci.config_read_u16(0x04);
+    gpu.pci.cfg_write_u16(0x04, cmd_pre | 0x0004);
+    let cmd_rb = gpu.pci.config_read_u16(0x04);
+    info!("TU10X-PASS2: GPU BME re-armed (cmd={cmd_pre:#06x} -> {cmd_rb:#06x})");
+    if cmd_rb & 0x0004 == 0 {
+        info!("TU10X-PASS2: BME did not stick - aborting before FWSEC/Booter");
+        return false;
+    }
+    let wpr_hi = gpu.read32_raw(crate::tx::regs::WPR2_HI);
+    if (wpr_hi >> 4) == 0 {
+        let Some(bl) = assets.bl.as_ref() else {
+            info!("TU10X-PASS2: \\sec2_bl_tu10x.bin missing - cannot re-ignite FWSEC");
+            return false;
+        };
+        if let Err(e) = crate::tx_fwsec::fwsec_ignite_tu10x(gpu, layout, bl, false) {
+            info!("TU10X-PASS2: FWSEC re-ignition failed ({e:?})");
+            return false;
+        }
+        info!("TU10X-PASS2: FWSEC re-ignited, WPR2 up");
+    } else {
+        info!("TU10X-PASS2: WPR2 already up (hi={wpr_hi:#x}) - skipping FWSEC");
+    }
+    let sig2 = gpu.pci.dma_alloc(sig_size.max(4096));
+    let meta2 = gpu.pci.dma_alloc(tb::WPR_META_SIZE);
+    let boot2 = gpu.pci.dma_alloc(assets.gsp_boot.len());
+    let radix2 = tb::radix_build(gpu, &assets.gsp_image);
+    let (mut sig2, mut meta2, mut boot2, mut radix2) = match (sig2, meta2, boot2, radix2) {
+        (Ok(s), Ok(m), Ok(b), Ok(r)) => (s, m, b, r),
+        (s, m, b, r) => {
+            info!(
+                "TU10X-PASS2: DMA alloc failed (sig={:?} meta={:?} boot={:?} radix={:?})",
+                s.as_ref().err(),
+                m.as_ref().err(),
+                b.as_ref().err(),
+                r.as_ref().err()
+            );
+            if let Ok(mut x) = s {
+                let _ = x.release(gpu.pci);
+            }
+            if let Ok(mut x) = m {
+                let _ = x.release(gpu.pci);
+            }
+            if let Ok(mut x) = b {
+                let _ = x.release(gpu.pci);
+            }
+            if let Ok(mut x) = r {
+                let _ = x.dma.release(gpu.pci);
+            }
+            return false;
+        }
+    };
+    unsafe {
+        match &assets.v67 {
+            Some(v67) => {
+                core::ptr::copy_nonoverlapping(v67.as_ptr(), sig2.host, tb::V67_SIZE)
+            }
+            None => core::ptr::copy_nonoverlapping(
+                assets.stock_sig.as_ptr(),
+                sig2.host,
+                assets.stock_sig.len(),
+            ),
+        }
+        core::ptr::copy_nonoverlapping(
+            assets.gsp_boot.as_ptr(),
+            boot2.host,
+            assets.gsp_boot.len(),
+        );
+    }
+    let packed = unsafe {
+        let m = core::slice::from_raw_parts_mut(meta2.host, tb::WPR_META_SIZE);
+        tb::wpr_meta_pack(
+            m,
+            layout,
+            assets.family,
+            1 << 20,
+            sig2.dev,
+            sig_size as u64,
+            radix2.level0,
+            assets.gsp_image.len() as u64,
+            boot2.dev,
+            boot,
+        )
+        .is_ok()
+    };
+    let mut ok = false;
+    if packed {
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        match tb::booter_fire_direct(gpu, hdr, booter_view, meta2.dev) {
+            Ok(()) => {
+                let mv2 = unsafe { core::slice::from_raw_parts(meta2.host, tb::WPR_META_SIZE) };
+                ok = tb::verify_execution_tu10x(gpu, &assets.family, true, mv2).is_ok();
+                if ok {
+                    info!("TU10X-PASS2: Booter verified");
+                    if let Err(e) = tb::write_selector(gpu, "SS0", tb::TU10X_FEAT_SS0, tb::SS0_UNLOCK) {
+                        info!("TU10X-PASS2: SS0 write failed ({e:?})");
+                        ok = false;
+                    }
+                    if let Err(e) = tb::write_selector(gpu, "SS1", tb::TU10X_FEAT_SS1, tb::SS1_UNLOCK) {
+                        info!("TU10X-PASS2: SS1 write failed ({e:?})");
+                        ok = false;
+                    }
+                } else {
+                    info!("TU10X-PASS2: Booter verification failed");
+                }
+            }
+            Err(e) => info!("TU10X-PASS2: booter fire failed ({e:?})"),
+        }
+        unsafe {
+            let m = core::slice::from_raw_parts_mut(meta2.host, tb::WPR_META_SIZE);
+            tb::signature_restore(m, stock_dev, assets.stock_sig.len() as u64);
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    } else {
+        info!("TU10X-PASS2: meta repack failed");
+    }
+    let _ = sig2.release(gpu.pci);
+    let _ = meta2.release(gpu.pci);
+    let _ = boot2.release(gpu.pci);
+    let _ = radix2.dma.release(gpu.pci);
+    if ok {
+        let plm = gpu.read32_raw(tb::TU10X_FEAT_PLM);
+        let ss0 = gpu.read32_raw(tb::TU10X_FEAT_SS0);
+        let ss1 = gpu.read32_raw(tb::TU10X_FEAT_SS1);
+        info!(
+            "TU10X-PASS2: POST-PASS2 FEAT_PLM={plm:#010x} SS0={ss0:#010x} SS1={ss1:#010x} (Booter verified & SS0/SS1 restored; stock signature restored on the Pass 2 meta page)"
+        );
+    }
+    ok
+}
+
+/// Whole-GPC two-pass driver (issue #415, TU10x): post-edit FLR (fuse
+/// shadows + EN_SW_OVERRIDE survive, DevInit re-latches topology) -> verify
+/// the requested active-GPC count and shadows -> Pass 2 FWSEC+Booter
+/// re-ignition to restore Turing FEAT_PLM/SS0/SS1 -> optional Quadro
+/// re-apply. Any miss runs the fail-closed rollback before returning Err.
+#[cfg(feature = "tx")]
+fn run_tu10x_gpc_two_pass(
+    gpu: &TxGpu,
+    assets: &TxAssets,
+    booter_layout: &crate::tx_fwsec::LayoutOut,
+    tpc_layout: crate::cmp_fuse_core::TpcDieLayout,
+    hdr: &crate::tx_booter::BooterHdr,
+    booter_view: &[u8],
+    boot: &crate::tx_booter::BootDesc,
+    report: &crate::cmp_fuse_core::TpcEditReport,
+    config_baseline: &[u32],
+    sig_size: usize,
+    stock_dev: u64,
+    tx_quadro: bool,
+    rebar_pair: Option<(u32, u32, txini::RebarRoute)>,
+) -> Result<bool, TxError> {
+    use crate::tx_booter as tb;
+    let sbr_test = crate::tx::probe_file("\\tx-gpc-sbr-test.txt");
+    let post_reset_label = if sbr_test { "POST-SBR-TU10X" } else { "POST-FLR-TU10X" };
+    let reset_kind = if sbr_test { "SBR" } else { "FLR" };
+    if sbr_test {
+        info!(
+            "GPC-SBR-TEST: \\tx-gpc-sbr-test.txt present - replacing the post-edit PCIe FLR with a parent-port Secondary Bus Reset (experimental: SBR is not FLR and may not re-run VBIOS GFW/DevInit)"
+        );
+    }
+    info!(
+        "GPC-FLR: TPC-EDIT pending (expected active GPCs={} on {}); restoring stock signature done, issuing {} (EN_SW_OVERRIDE + fuse shadows survive, DevInit re-latches RING_ENUM_GPC/GR_TOPO)",
+        report.ring_expected_active_gpcs,
+        report.die_name,
+        if sbr_test { "parent-port SBR test" } else { "PCIe FLR" }
+    );
+    if sbr_test {
+        let outcome = crate::revive::sbr_gpu_in_transaction(gpu, config_baseline);
+        info!("GPC-SBR-TEST: parent-port SBR outcome={outcome:?}");
+        if outcome != crate::revive::SbrOutcome::Verified {
+            info!(
+                "GPC-SBR-TEST: SBR did not verify ({outcome:?}) - fail-closed shadow rollback follows"
+            );
+            let _ = tpc_edit_fail_closed_rollback(
+                gpu,
+                assets,
+                tpc_layout,
+                report,
+                "GPC-SBR-TEST",
+                false,
+            );
+            return Err(TxError::ETpcEdit);
+        }
+        let feat_plm = gpu.read32_raw(tb::TU10X_FEAT_PLM);
+        let ss0 = gpu.read32_raw(tb::TU10X_FEAT_SS0);
+        let ss1 = gpu.read32_raw(tb::TU10X_FEAT_SS1);
+        let wpr_lo = gpu.read32_raw(regs::WPR2_LO);
+        let wpr_hi = gpu.read32_raw(regs::WPR2_HI);
+        info!(
+            "GPC-SBR-TEST: POST-SBR state FEAT_PLM={feat_plm:#010x} SS0={ss0:#010x} SS1={ss1:#010x} WPR2={wpr_lo:#x}/{wpr_hi:#x} (read before post-reset verification/Pass 2)"
+        );
+    } else if let Err(e) = tb::flr_phase(gpu, &assets.family, false) {
+        info!(
+            "GPC-FLR: FLR refused/failed ({e:?}) before the reset was issued - fail-closed shadow rollback follows"
+        );
+        let _ = tpc_edit_fail_closed_rollback(
+            gpu,
+            assets,
+            tpc_layout,
+            report,
+            "GPC-FLR-PRE",
+            false,
+        );
+        return Err(e);
+    }
+    let post_flr = turing_gpc_post_flr_verify(gpu, tpc_layout, report, post_reset_label);
+    match &post_flr {
+        Ok(()) => info!(
+            "GPC-FLR: post-reset topology verified under {post_reset_label} - Pass 2 FWSEC+Booter re-ignition required because the reset cleared FEAT_PLM/SS0/SS1"
+        ),
+        Err(reason) => info!(
+            "GPC-FLR: post-reset topology verification FAILED under {post_reset_label} ({reason}) - Pass 2 still runs to re-open the PLM gates so fail-closed shadow rollback can land"
+        ),
+    }
+    // Always run Pass 2 before the verdict (issue #415 order): FLR closes the
+    // fuse PLM gates too, so Pass 2 is what re-opens FEAT/DEBUG/FLOORSWEEP
+    // for selectors AND for the fail-closed shadow-restore rollback.
+    let pass2_ok = tu10x_pass2_reignite(
+        gpu,
+        assets,
+        booter_layout,
+        hdr,
+        booter_view,
+        boot,
+        sig_size,
+        stock_dev,
+    );
+    if post_flr.is_err() || !pass2_ok {
+        info!(
+            "GPC-FLR: two-pass verification failed (post_flr_ok={} pass2_ok={}) - fail-closed rollback follows",
+            post_flr.is_ok(),
+            pass2_ok
+        );
+        let _ = tpc_edit_fail_closed_rollback(
+            gpu,
+            assets,
+            tpc_layout,
+            report,
+            "GPC-FLR",
+            false,
+        );
+        return Err(TxError::ETpcEdit);
+    }
+    if let Some((select, advertise, route)) = rebar_pair {
+        // Combined rebar_then_tx on TU10x two-pass: the pair ran before the
+        // transaction under the old "Turing skips FLR" assumption. This FLR
+        // resets the function-level XVE advertisement/selection, so re-apply
+        // the same pair and verify it by read-back (same as TU11x post-FLR).
+        info!(
+            "GPC-FLR: re-applying the combined ReBAR pair after the two-pass FLR (select={select}, advertise={advertise})"
+        );
+        if let Err(e) = crate::tx::run_rebar_with_route(gpu, gpu.pci, select, advertise, route) {
+            info!("GPC-FLR: ReBAR re-apply after Pass 2 failed ({e:?}) - fail-closed rollback follows");
+            let _ = tpc_edit_fail_closed_rollback(
+                gpu,
+                assets,
+                tpc_layout,
+                report,
+                "GPC-FLR-REBAR",
+                false,
+            );
+            return Err(e);
+        }
+        info!("GPC-FLR: ReBAR pair re-applied and readback-verified after the two-pass FLR");
+    }
+    let mut quadro_now = false;
+    if tx_quadro {
+        match apply_quadro_override(gpu, true) {
+            Ok(v) => {
+                quadro_now = v;
+                if v {
+                    let q_ovr = gpu.read32_raw(tb::TU10X_FEAT_QUADRO);
+                    let q_ro0 = gpu.read32_raw(tb::TU10X_FEAT_READOUT_0);
+                    let q_ok = q_ovr == tb::QUADRO_UNLOCK
+                        && (q_ro0 & tb::QUADRO_READOUT_MASK) == tb::QUADRO_READOUT_UNLOCK;
+                    info!(
+                        "POST-PASS2: QUADRO={q_ovr:#010x} READOUT_0={q_ro0:#010x} ok={q_ok} (Turing FEAT block 0x409654/0x409660 re-applied after FLR)"
+                    );
+                    if !q_ok {
+                        info!("GPC-FLR: Pass 2 Quadro readback mismatch - fail-closed rollback follows");
+                        let _ = tpc_edit_fail_closed_rollback(
+                            gpu,
+                            assets,
+                            tpc_layout,
+                            report,
+                            "GPC-FLR-QUADRO",
+                            false,
+                        );
+                        return Err(TxError::EIO);
+                    }
+                }
+            }
+            Err(e) => {
+                info!("GPC-FLR: Pass 2 Quadro re-apply failed ({e:?}) - fail-closed rollback follows");
+                let _ = tpc_edit_fail_closed_rollback(
+                    gpu,
+                    assets,
+                    tpc_layout,
+                    report,
+                    "GPC-FLR-QUADRO",
+                    false,
+                );
+                return Err(e);
+            }
+        }
+    }
+    info!(
+        "GPC-FLR: two-pass whole-GPC commit complete (active GPCs={} verified after {reset_kind}; FEAT selectors restored by Pass 2; stock signature restored)",
+        report.ring_expected_active_gpcs
+    );
+    Ok(quadro_now)
+}
+
 /// Transaction, phases mirror sim::transaction and the C reference:
 /// guards -> gfw -> layout -> FWSEC ignition (WPR2) -> [booter fire ->
 /// triad -> selectors -> signature restore -> FLR + post-FLR].
@@ -1397,6 +1938,11 @@ pub fn run_transaction(
     let force_continue = crate::config::flag(crate::config::FlagArm::ForceContinue);
     if force_continue {
         info!("TX: force-continue arm present - booter-stage failures fall through to the selector probe");
+    }
+    if probe_file("\\tx-gpc-sbr-test.txt") {
+        info!(
+            "TX: \\tx-gpc-sbr-test.txt present - TU10x whole-GPC two-pass will replace the post-edit FLR with a parent-port SBR (experimental; requires gpc_unlock; SBR is not FLR)"
+        );
     }
 
     // Above-4GB staging gate (issues #14/#16): Turing booters exit 0x91 on
@@ -1489,6 +2035,46 @@ pub fn run_transaction(
         }
     };
     info!("TX: detach+claim ok");
+
+    // TPC-EDIT early gate (issues #395/#400/#430): reject an unsupported die
+    // or an illegal tpc_unlock/tpc_lock/gpc_unlock/ring_enum request BEFORE
+    // claim_guards / authority_scan / scrubber / layout / FWSEC / booter /
+    // selectors / SS. BAR0 is claimed and the card is in D0 here
+    // (detach_and_claim ran), so the raw PMC_BOOT_0 read is safe. An
+    // unreadable/poison PMC_BOOT_0 is deferred to the normal stage preflight
+    // instead of being misclassified as an unsupported die. A refusal issues
+    // zero MMIO writes and no FLR; the caller handles ETpcUnsupported as a
+    // skip-class outcome.
+    if let Some(options) = assets.tpc_edit {
+        let boot0 = gpu.read32_raw(0);
+        if crate::cmp_fuse_core::bad(boot0) {
+            info!(
+                "TPC-EDIT: early validation deferred - PMC_BOOT_0 raw read {boot0:#010x} is unreadable/poison; leaving the decision to the normal TPC-EDIT preflight"
+            );
+        } else {
+            match crate::cmp_fuse_core::validate_tpc_edit_for_boot0(boot0, &options.config) {
+                Ok(layout) => info!(
+                    "TPC-EDIT: early validation ok - die {} (die_id=0x{:03x} PMC_BOOT_0={boot0:#010x}) bank {:?}; continuing transaction",
+                    layout.name, layout.die_id, layout.bank
+                ),
+                Err(error) => {
+                    let die_id = (boot0 >> 20) & 0xfff;
+                    let cfg_id = gpu.pci.config_read_u32(0);
+                    info!(
+                        "TPC-EDIT: EARLY REFUSED - device 10de:{:04x} (family {}, cfg={cfg_id:#010x}) PMC_BOOT_0={boot0:#010x} die_id=0x{die_id:03x}: {error:?} ({})",
+                        cfg_id & 0xffff,
+                        assets.family,
+                        error.checkpoint()
+                    );
+                    info!(
+                        "TPC-EDIT: early refusal hint - {}; zero MMIO writes, no FLR, transaction skipped",
+                        crate::cmp_fuse_core::tpc_edit_refusal_hint(error)
+                    );
+                    return Err(TxError::ETpcUnsupported);
+                }
+            }
+        }
+    }
 
     // (The in-transaction SBR experiment arm retired 2026-11-25 together
     // with its \tx-sbr-gpu.txt marker: SBR is now BUILT INTO the rebar
@@ -2080,6 +2666,8 @@ pub fn run_transaction(
     }
 
     let mut quadro_applied = false;
+    let mut turing_gpc_flr_done = false;
+    let mut tpc_edit_report: Option<crate::cmp_fuse_core::TpcEditReport> = None;
     if payload_mode {
         if booter_ok {
             if tu11x_standard {
@@ -2116,11 +2704,16 @@ pub fn run_transaction(
                 // Turing TPC stage consumes; FEAT_PLM is not required.
                 if let Some(options) = assets.tpc_edit {
                     info!("TU11X-GEN3: running TPC-EDIT stage (20-series standard TPC unlock/lock-back on the volatile fuse shadows)");
-                    if let Err(e) = crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
-                        info!("TX: stock signature restored (TU11X-GEN3 TPC-EDIT failure unwind)");
-                        return Err(e);
+                    match crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
+                        Ok(report) => {
+                            tpc_edit_report = Some(report);
+                            info!("TU11X-GEN3: TPC-EDIT stage verified (target TPC shadows active; four PLM gates stay open)");
+                        }
+                        Err(e) => {
+                            info!("TX: stock signature restored (TU11X-GEN3 TPC-EDIT failure unwind)");
+                            return Err(e);
+                        }
                     }
-                    info!("TU11X-GEN3: TPC-EDIT stage verified (target TPC shadows active; four PLM gates stay open)");
                 }
             } else {
             // Isolation experiment (\tu10x-no-ss.txt): PLM open ONLY, no SS
@@ -2243,14 +2836,19 @@ pub fn run_transaction(
             // EN_SW_OVERRIDE inside the stage, restores the stock signature
             // here, then takes the canonical failure unwind.
             if let Some(options) = assets.tpc_edit {
-                if let Err(e) = crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
-                    let meta = unsafe {
-                        core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
-                    };
-                    tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
-                    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-                    info!("TX: stock signature restored (TPC-EDIT failure unwind)");
-                    return Err(e);
+                match crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
+                    Ok(report) => {
+                        tpc_edit_report = Some(report);
+                    }
+                    Err(e) => {
+                        let meta = unsafe {
+                            core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                        };
+                        tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                        info!("TX: stock signature restored (TPC-EDIT failure unwind)");
+                        return Err(e);
+                    }
                 }
             }
             // Digital-only fuse write-gate probe (armed only): re-sense,
@@ -2273,6 +2871,38 @@ pub fn run_transaction(
                 tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
                 core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
                 info!("TX: stock signature restored");
+                // Issue #415 whole-GPC two-pass path: the fuse-shadow edit
+                // cleared the GPC/PES/TPC latches, but in-place GR/RING
+                // topology writes do not land. Issue one PCIe FLR (EN_SW +
+                // shadows survive, DevInit re-latches the topology), verify
+                // the expected active-GPC count, then run Pass 2 because the
+                // FLR wipes Turing FEAT_PLM/SS0/SS1. Any miss rolls back to
+                // the pre-edit shadows + corrective FLR before returning Err.
+                if let Some(report) = tpc_edit_report.as_ref() {
+                    if report.topology_refresh_pending {
+                        let tpc_layout = crate::cmp_fuse_core::tpc_die_layout(gpu.read32_raw(0))
+                            .ok_or(TxError::ETpcEdit)?;
+                        let applied = run_tu10x_gpc_two_pass(
+                            gpu,
+                            assets,
+                            &layout,
+                            tpc_layout,
+                            &hdr,
+                            booter_view,
+                            &boot,
+                            report,
+                            &claim.baseline,
+                            sig_size,
+                            stock_dma.dev,
+                            tx_quadro,
+                            tu11x_rebar,
+                        )?;
+                        quadro_applied = applied;
+                        turing_gpc_flr_done = true;
+                    } else if report.requested_gpc_unlock.iter().any(|&v| v) {
+                        info!("GPC-EDIT: topology already followed in-place (ring_ran={}) - standard Turing no-FLR path unchanged", report.ring_ran);
+                    }
+                }
     // Legacy FEAT relock, Turing arm, now marker-gated (\tx-relock.txt) -
     // the default since the 2026-11-08 keep-open bench is to hand the gate
     // OPEN (see the gate note at the top of this function). The
@@ -2328,7 +2958,29 @@ pub fn run_transaction(
         }
     }
 
-    if family_is_turing(assets.family) && !tu11x_standard && !crate::tx::probe_file("\\tx-force-flr.txt") {
+    if family_is_turing(assets.family) && !tu11x_standard && turing_gpc_flr_done {
+        // The two-pass whole-GPC path already ran the post-edit FLR and
+        // verified the topology + Pass 2 FEAT selectors. Do NOT fall into
+        // the no-FLR or force-FLR branches (a second reset would wipe the
+        // Pass 2 FEAT_PLM/SS0/SS1 again).
+        info!("TX-tu10x: two-pass whole-GPC FLR already completed - skipping the no-FLR/force-FLR branches (Pass 2 restored FEAT_PLM/SS0/SS1)");
+        if quadro_applied {
+            let q_ovr = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_QUADRO as u64);
+            let q_ro0 = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_READOUT_0 as u64);
+            info!("NO-FLR: QUADRO={q_ovr:#010x} READOUT_0={q_ro0:#010x} (pre-handoff, Turing FEAT block 0x409654/0x409660; re-applied after Pass 2)");
+            if q_ovr != tb::QUADRO_UNLOCK
+                || (q_ro0 & tb::QUADRO_READOUT_MASK) != tb::QUADRO_READOUT_UNLOCK
+            {
+                info!(
+                    "NO-FLR: QUADRO FAILED pre-handoff readback (ovr={q_ovr:#010x} want {:#010x}, readout0={q_ro0:#010x} masked {:#010x} want {:#010x})",
+                    tb::QUADRO_UNLOCK,
+                    q_ro0 & tb::QUADRO_READOUT_MASK,
+                    tb::QUADRO_READOUT_UNLOCK
+                );
+                return Err(TxError::EIO);
+            }
+        }
+    } else if family_is_turing(assets.family) && !tu11x_standard && !crate::tx::probe_file("\\tx-force-flr.txt") {
         // NO FLR on Turing: the FEAT PLM does NOT survive FLR there (13th
         // fire 2026-10-27: post-FLR plm relocked to 0xffffff8f, unlike Ada
         // where the AON island holds the unlock across FLR). The booter's
@@ -2468,6 +3120,29 @@ pub fn run_transaction(
         tb::flr_phase(gpu, assets.family, false)?;
         crate::tu11x_fuse_host::post_flr_verify(gpu)?;
         info!("POST-FLR: verified (clean FLR + TU11X-GEN3 fuse shadows active, Gen3 capability present; four PLM gates kept open)");
+        if let Some(report) = tpc_edit_report.as_ref() {
+            if report.topology_refresh_pending {
+                let tpc_layout = crate::cmp_fuse_core::tpc_die_layout(gpu.read32_raw(0))
+                    .ok_or(TxError::ETpcEdit)?;
+                info!(
+                    "TU11X-GEN3: whole-GPC topology refresh pending (expected active GPCs={} on {}) - verifying post-FLR topology",
+                    report.ring_expected_active_gpcs, report.die_name
+                );
+                if let Err(reason) = turing_gpc_post_flr_verify(gpu, tpc_layout, report, "POST-FLR-TU11X") {
+                    info!("TU11X-GEN3: post-FLR topology verification FAILED ({reason}) - fail-closed rollback follows");
+                    let _ = tpc_edit_fail_closed_rollback(
+                        gpu,
+                        assets,
+                        tpc_layout,
+                        report,
+                        "TU11X-GEN3",
+                        true,
+                    );
+                    return Err(TxError::ETpcEdit);
+                }
+                info!("TU11X-GEN3: post-FLR whole-GPC topology verified; no Pass 2 needed (standard four-gate Gen3 flow has no FEAT selector restore)");
+            }
+        }
         if let Some((select, advertise, route)) = tu11x_rebar {
             // Combined rebar_then_tx on TU11x: the ReBAR pair ran before the
             // transaction (claim + SBR + Stage B placement); the transaction's

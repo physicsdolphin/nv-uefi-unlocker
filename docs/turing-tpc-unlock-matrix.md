@@ -1,16 +1,17 @@
 # Turing TPC 解锁潜力表（T10 / 工作站 / 企业级 / 移动端）
 
-> 更新：2026-12-29。范围：只评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC；不评估 SS 速率解锁、BAR1、整 GPC 拓扑或 PCIe 链路解锁。
+> 更新：2026-12-30。范围：评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC，并记录 #415 的整 GPC 两段式 FLR 路径；不评估 SS 速率解锁、BAR1 或 PCIe 链路解锁。
 >
 > **读回是唯一判据**：表中“标称 SM”是按公开规格折算。任何卡上机前，必须先用 `ssdiag ... tpc`（或 `diag-unlock.py`）读取 `STATUS_OPT_TPC_GPC`、`OPT_TPC_GPCx_DISABLE`、`CTRL_OPT_TPC_GPCx`、`DEFECTIVE`、`DISABLE_CP` 与 `STATUS_OPT_GPC`；同型号不同批次/熔丝的缺口构成可能不同，以本卡读回为准。
 
 ## 判定规则
 
 - 满 die：TU102 = 6 GPC × 6 TPC = **36 TPC / 72 SM**；TU104 = 6 × 4 = **24 TPC / 48 SM**；TU106 = 3 × 6 = **18 TPC / 36 SM**；TU116 = 3 × 4 = **12 TPC / 24 SM**；TU117 = 2 × 4 = **8 TPC / 16 SM**。1 TPC = 2 SM，缺失 TPC = (满 die SM − 标称 SM) / 2。
-- `tpc_unlock = all-off` 只清**活动 GPC 内**、`DEFECTIVE=0 && DISABLE_CP=0` 的健康 `[OFF]`；`[DEF]` 自动保留。被 `STATUS_OPT_GPC` 标记的整 GPC 禁用行会被跳过，显式目标也会被拒绝；整 GPC 的拓扑锁存无法在 EFI/运行时刷新。
-- `缺失 TPC` 是标称总缺口，不等于可回收数。若缺口来自整 GPC 禁用，当前 `tpc_unlock` 无法恢复；只有活动 GPC 内的分散 OFF/DEF 才进入 `all-off` 的判定。
+- `tpc_unlock = all-off` 只清**活动 GPC 内**、`DEFECTIVE=0 && DISABLE_CP=0` 的健康 `[OFF]`；`[DEF]` 自动保留。被 `STATUS_OPT_GPC` 标记的整 GPC 禁用行会被跳过，显式目标也会被拒绝。
+- **整 GPC 禁用行（2026-12-29 #415 修正）**：`GR_TOPO` / `RING_ENUM_GPC` 的**原地**写和 PRI ring 重枚举仍无效（T10 2026-12-25 负结果成立）；但 **Turing FLR 会保留 `EN_SW_OVERRIDE=1` 与全部 fuse-shadow 覆盖，并让 VBIOS GFW/DevInit 重新执行**，按新的 GPC/TPC shadow 重新锁存拓扑。故支持 FLR 的 Turing 卡（TU102/TU104/TU106/TU116/TU117）可走 **`gpc_unlock = GPCx` 或 `all-off`（GPC 层：自动选所有非全 DEF 的整行屏蔽 GPC；TPC 层随后独立配对 `tpc_unlock = all-off`）→ 原厂签名复原 → FLR 复核拓扑** 的两段式路径；TU10x 因 FLR 清掉 `FEAT_PLM`/`SS0`/`SS1` 还需 Pass 2 重新 FWSEC + Booter 点火，TU11x 标准流自带 clean post-Gen3 FLR、无需 FEAT 再点火。TU104 RTX 2060 `1e89` 已单卡实证 30→44 SM（[issue #415 证据档](evidence/issue415-tu104-gpc0-two-pass-flr/README.md)）；TU102/TU106/TU116/TU117 为候选，必须逐卡读回 `STATUS_OPT_GPC` / PES / TPC 矩阵并按 DEF/CP 保护边界验证。T10 无 FLR（`PCIe DEVCAP bit28=0`）仍不适用。
+- `缺失 TPC` 是标称总缺口，不等于可回收数。若缺口来自整 GPC 禁用，需先看该卡是否支持 FLR 且 `gpc_unlock` + `tpc_unlock` 能否在 FLR 后读出预期拓扑（见上）；只有活动 GPC 内的分散 OFF/DEF 才进入标准 `all-off` 的判定。
 - 满 die（缺失 0 TPC）只表示没有 TPC 可回收，不表示没有 SS 速率锁。
-- **TU116/TU117（`tu11x`）标准流程（v2.3.0-rc6 起）**：`v67-tu11x-four-plm.bin`（SHA-256 `56e5addb…`，64,000 B）四写打开 `DEBUGCTRL_PLM 0x0210e0` / `FLOORSWEEP_PLM 0x0210dc` / `XVE_B_PLM 0x088ab4` / `XP3G_PLM0 0x08e1b0`（四门保持 OPEN；TPC 阶段只需前两门），宿主完成 Row-0/1 fuse-shadow re-sense 与目标影子改写后，以 `stock signature 复原 → clean post-Gen3 FLR` 交棒（与 30 系同构），不再依赖 FEAT SS / `FEAT_PLM`。表内行是硬件/几何评估；实际回收以逐卡 `ssdiag` 读回的 OFF/DEF 与 FLR 后状态为准。
+- **TU116/TU117（`tu11x`）标准流程（v2.3.0-rc6 起）**：`v67-tu11x-four-plm.bin`（SHA-256 `56e5addb…`，64,000 B）四写打开 `DEBUGCTRL_PLM 0x0210e0` / `FLOORSWEEP_PLM 0x0210dc` / `XVE_B_PLM 0x088ab4` / `XP3G_PLM0 0x08e1b0`（四门保持 OPEN；TPC 阶段只需前两门），宿主完成 Row-0/1 fuse-shadow re-sense 与目标影子改写后，以 `stock signature 复原 → clean post-Gen3 FLR` 交棒（与 30 系同构），不再依赖 FEAT SS / `FEAT_PLM`。**16 系同样适用 #415 的整 GPC 路径**：若 `STATUS_OPT_GPC` 有整 GPC 禁用位，`gpc_unlock = GPCx` / `all-off`（配对 `tpc_unlock = all-off`）后的标准 clean post-Gen3 FLR 会重跑 DevInit 并刷新 `RING_ENUM_GPC`/`GR_TOPO`；无需 FEAT 二次点火（16 系载具是 fuse-shadow/Gen3，不是 FEAT）。TU116/TU117 上 PES 字段宽度（4 TPC/GPC 推导为 2 PES）需逐卡读回确认。表内行是硬件/几何评估；实际回收以逐卡 `ssdiag` 读回的 OFF/DEF 与 FLR 后状态为准。
 - 移动/工作站卡通常需要可进入预驱动 UEFI 窗口；也可走 Windows 宿主工具移植（Row-0/1 re-sense + 12 写 all-gates payload，已在 TU106 RTX 2060 Mobile #342 实测成功），但需独立实现并处理 Optimus 空闲 D3 / 驱动接受等平台条件。
 
 ## 完整表
@@ -26,41 +27,41 @@
 | 消费 RTX 20 桌面 | RTX 2060 Super（`1f06`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 混合。公开 3 份 dump：1 份 `GPC0.TPC0` 为 `DEF=CP=0`（34→36 可解）；2 份分别关 `GPC1.TPC3`、`GPC2.TPC3` 且带 DEF/CP（属缺陷，`all-off` 会跳过） |
 | 消费 RTX 20 桌面 | RTX 2060 12GB（`1f03/1f42/1f47`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 与 2060 Super 同 die/同形态，按卡读回为准 |
 | 消费 RTX 20 桌面 | RTX 2060 6GB（`1f08`） | TU106 | 30 / 36 | 3 TPC（6 SM） | 理论最高 36 SM；3 个缺口都在活动 GPC 内，通常为良率切割，DEF 概率较高，必须逐卡看 OFF/DEF |
-| 消费 RTX 20 桌面 | RTX 2060 KO（TU104-150，`1e89`） | TU104 | 30 / 48 | 9 TPC（18 SM） | 已有只读熔丝图：GPC3 整 GPC 关闭 + 其余 5 个活 GPC 各关 TPC0。当前阶段最多只能尝试恢复 5 个活 GPC 的 TPC0（若 `DEF/CP=0`，约 30→40 SM）；GPC3 的 4 个 TPC 当前路径无法恢复 |
-| 工作站/企业级 | **Tesla T10 / T10-2/T10-4/T10-8**（`1e35/1e37`） | TU102 | 56 / 72（28/36 TPC） | 8 TPC（16 SM） | **五卡实测**：五张均为 28/36 TPC；每张恰好 1 个整 GPC 被 GPC 级熔丝禁用（位置为 GPC0/0/4/5/2）+ 2 个活动 GPC 内缺口。`all-off` 跳过整 GPC 行，只回收活动内健康 OFF：三张分别回收 1/1/2 TPC（28→29/29/30 TPC；56→58/58/60 SM，CUDA 负载可运行），旧 T10 与 2026-12-26 第 5 张（GPC3.TPC2/GPC4.TPC2 双 DEF）两活动缺口均 DEF → 0 收益。第 5 张后续 Linux 单点强开证实两处 DEF 均为真实硅缺陷：GPC3.TPC2 可完成 UEFI/GSP-RM 初始化（58 SM、58/58 `%smid`、INT32 通过），但 FP16 NaN/Inf、FP32 最大误差 51.74、Xid 31 MMU Fault；GPC4.TPC2 在 `GSP_RM_ALLOC`（0xc597）触发 PRI 超时 `0xbadf2025` → Xid 120/119/154 → BMC Watchdog2 硬重启；原厂 `READOUT_1=0x00000000` 已全速，56 SM 即物理可用上限。DEF 始终保留，强开 DEF 会 CUDA 错误/驱动崩溃；整 GPC 无法补回。前四卡详情见 [tu102-t10-tpc-unlock-samples-1225](evidence/tu102-t10-tpc-unlock-samples-1225/README.md)，第 5 张及补充实验见 [tu102-t10-1226-def-tpc](evidence/tu102-t10-1226-def-tpc/README.md) |
+| 消费 RTX 20 桌面 | RTX 2060 KO（TU104-150，`1e89`） | TU104 | 30 / 48 | 9 TPC（18 SM） | 已有只读熔丝图（#187 EVGA）：GPC3 整 GPC 关闭 + 其余 5 个活 GPC 各关 TPC0；标准 `all-off` 最多回收 5 个活 GPC 的 TPC0（若 `DEF/CP=0`，约 30→40 SM）。**2026-12-29 #415（Palit GamingPro OC `1e89`，TU104-150-A1，GPC0 整洞）**：两段式 FLR 复活 GPC0 并回收活跃 GPC 健康 OFF，30→**44 SM / 22 TPC / 6 GPC**（28 个健康 TPC 中 22 个；`GPC4.TPC0`/`GPC5.TPC1` 工厂 DEF 保留），WMMA 29.76→77.83 TFLOPS，OCCT 0 errors；证据见 [issue415-tu104-gpc0-two-pass-flr](evidence/issue415-tu104-gpc0-two-pass-flr/README.md)。同 ID 不同卡整洞位置可能不同（GPC0 vs #187 的 GPC3），需逐卡读 `STATUS_OPT_GPC` 并选择目标 GPC |
+| 工作站/企业级 | **Tesla T10 / T10-2/T10-4/T10-8**（`1e35/1e37`） | TU102 | 56 / 72（28/36 TPC） | 8 TPC（16 SM） | **五卡实测**：五张均为 28/36 TPC；每张恰好 1 个整 GPC 被 GPC 级熔丝禁用（位置为 GPC0/0/4/5/2）+ 2 个活动 GPC 内缺口。`all-off` 跳过整 GPC 行，只回收活动内健康 OFF：三张分别回收 1/1/2 TPC（28→29/29/30 TPC；56→58/58/60 SM，CUDA 负载可运行），旧 T10 与 2026-12-26 第 5 张（GPC3.TPC2/GPC4.TPC2 双 DEF）两活动缺口均 DEF → 0 收益。第 5 张后续 Linux 单点强开证实两处 DEF 均为真实硅缺陷：GPC3.TPC2 可完成 UEFI/GSP-RM 初始化（58 SM、58/58 `%smid`、INT32 通过），但 FP16 NaN/Inf、FP32 最大误差 51.74、Xid 31 MMU Fault；GPC4.TPC2 在 `GSP_RM_ALLOC`（0xc597）触发 PRI 超时 `0xbadf2025` → Xid 120/119/154 → BMC Watchdog2 硬重启；原厂 `READOUT_1=0x00000000` 已全速，56 SM 即物理可用上限。DEF 始终保留，强开 DEF 会 CUDA 错误/驱动崩溃；整 GPC 无法补回（T10 无 FLR：`PCIe DEVCAP bit28=0`，不能走 #415 两段式 FLR；同 die 但有 FLR 的 TU102 卡另论）。前四卡详情见 [tu102-t10-tpc-unlock-samples-1225](evidence/tu102-t10-tpc-unlock-samples-1225/README.md)，第 5 张及补充实验见 [tu102-t10-1226-def-tpc](evidence/tu102-t10-1226-def-tpc/README.md) |
 | 工作站/企业级 | Tesla T40 24GB（`1e38`） | TU102 | 72 / 72 | 0 | 满 die（4608 CUDA），无 TPC 可解 |
 | 工作站/企业级 | Quadro RTX 8000（`1e30/1e78`） | TU102 | 72 / 72 | 0 | 满 die，无 TPC 可解 |
 | 工作站/企业级 | Quadro RTX 6000（`1e30/1e36/1e78/1e3c`） | TU102 | 72 / 72 | 0 | 满 die，无 TPC 可解 |
 | 工作站/企业级 | Quadro RTX 5000（`1eb0/1ef5`） | TU104 | 48 / 48 | 0 | 满 die，无 TPC 可解 |
-| 工作站/企业级 | Quadro RTX 4000（`1eb1`） | TU104 | 36 / 48 | 6 TPC（12 SM） | 6 TPC 缺口；公开资料不足以判断是整 GPC 裁切还是活 GPC 内分散 OFF，必须逐卡 ssdiag；若为整 GPC 禁用，当前路径无法恢复 |
-| 工作站/企业级 | Tesla T4 / T4G（`1eb8/1eb4`） | TU104 | 40 / 48 | 4 TPC（8 SM） | 与 RTX 2070 Super 同为 40 SM（20 TPC）；典型可能是 5 GPC 整 GPC 裁切，也可能活 GPC 内 4 个分散 TPC OFF；以 `STATUS_OPT_GPC` 与 TPC 矩阵为准，整 GPC 禁用不可恢复 |
+| 工作站/企业级 | Quadro RTX 4000（`1eb1`） | TU104 | 36 / 48 | 6 TPC（12 SM） | 6 TPC 缺口；公开资料不足以判断是整 GPC 裁切还是活 GPC 内分散 OFF，必须逐卡 ssdiag；若为整 GPC 禁用且支持 FLR，可试 `gpc_unlock` + FLR（#415 机制，TU104 已证） |
+| 工作站/企业级 | Tesla T4 / T4G（`1eb8/1eb4`） | TU104 | 40 / 48 | 4 TPC（8 SM） | 与 RTX 2070 Super 同为 40 SM（20 TPC）；可能是 5 GPC 整 GPC 裁切，也可能活 GPC 内 4 个分散 TPC OFF；以 `STATUS_OPT_GPC` 与 TPC 矩阵为准。活 GPC 内 OFF 走 `all-off`；有 FLR 的整 GPC 禁用卡走 `gpc_unlock` + FLR（#415 机制，TU104 已证） |
 | 移动端 RTX 20 | RTX 2080 Super Mobile / Max-Q | TU104 | 48 / 48 | 0 | 满 die，无 TPC 可解 |
 | 移动端 RTX 20 | RTX 2080 Mobile / Max-Q | TU104 | 46 / 48 | 1 TPC（2 SM） | 同桌面 RTX 2080；单 TPC 缺口，取决于 DEF/CP；公开移动端 dump 不足，逐卡读回 |
-| 移动端 RTX 20 | RTX 2070 Super Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同桌面 RTX 2070 Super：桌面 D#358 `1e84` 已实测 6/6 GPC 活 + 3 健康 OFF + 1 DEF（40→46 SM），说明 40 SM 缺口需逐卡读矩阵；整 GPC 裁切仍不可恢复，活 GPC 内分散 OFF 才可 `all-off` |
+| 移动端 RTX 20 | RTX 2070 Super Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同桌面 RTX 2070 Super：桌面 D#358 `1e84` 已实测 6/6 GPC 活 + 3 健康 OFF + 1 DEF（40→46 SM），说明 40 SM 缺口需逐卡读矩阵；活 GPC 内分散 OFF 走 `all-off`，整 GPC 禁用候选走 `gpc_unlock` + FLR（#415 机制，TU104 已证） |
 | 移动端 RTX 20 | RTX 2070 Mobile / Max-Q | TU106 | 36 / 36 | 0 | 满 die，无 TPC 可解 |
 | 移动端 RTX 20 | RTX 2060 Mobile / Max-Q | TU106 | 30 / 36 | 3 TPC（6 SM） | 与桌面 2060 6GB 同 30 SM；3 个缺口在活动 GPC 内，逐卡 OFF/DEF。**issue #342 的 `1f11` 已在 Windows 内实测成功**：@avada-z 用自签名宿主驱动移植（legacy CPU-RM 592.00 + 12 写 all-gates payload，无需 UEFI 阶段）首次即达成 `OPT/STATUS 1/1/1 → 0/0/0`、**30→36 SM**；驱动 `nvlddmkm` 启动后读回不变，CUDA 报告 36 SM、36 个不同 `%smid`，FP16/INT/FP32 校验一致。细节与 Optimus D3 注意事项见下文“Windows 宿主工具成功样本”。**issue #359 同 ID 的 EFI/TX 路径现场样本（v2.3.0-rc5，Dell G7 7790）EFI 读回 15→17 TPC / 30→34 SM**，Windows `ssdiag 0.9.0` 报 17 TPC / 34 SM、BAR1 8192 MiB、`UNLOCKED`；业主判读缺口=2 个健康 `[OFF]` 回收 + 1 个 `[DEF]` 保留（公开脱敏件未含逐 GPC 矩阵）。**追评（2026-12-27）**：S4 经 loader 重放通过；S3 即使 `rebar=0/0` 256 MiB 也两次 `0x133` DPC 超时（驱动登记 34 SM vs GPU 回 30 SM）；受控 4096³ 34 SM/8192 MiB FP16 22.97 vs stock 17.70；见下文“现场样本” |
 | 移动端工作站 | Quadro RTX 6000 Mobile | TU102 | 72 / 72 | 0 | 满 die（4608 CUDA），无 TPC 可解 |
 | 移动端工作站 | Quadro RTX 5000 Mobile / Max-Q | TU104 | 48 / 48 | 0 | 满 die（3072 CUDA），无 TPC 可解 |
-| 移动端工作站 | Quadro RTX 4000 Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同 RTX 2070 Super Mobile 形态；先确认是否整 GPC 裁切，整 GPC 不可恢复 |
+| 移动端工作站 | Quadro RTX 4000 Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同 RTX 2070 Super Mobile 形态；先确认是否整 GPC 裁切；整 GPC 禁用候选走 `gpc_unlock` + FLR（#415 机制，TU104 已证；需 FLR 支持） |
 | 移动端工作站 | Quadro RTX 3000 Mobile / Max-Q | TU106 | 36 / 36 | 0 | 满 die（2304 CUDA = 36 SM），无 TPC 可解 |
 | 移动端工作站 | Quadro T2000 Mobile / Max-Q、Quadro T1200 Laptop、Quadro T550 Laptop、GeForce MX550、GTX 1650 Mobile / Max-Q、GTX 1650 Ti Mobile（TU117 版） | TU117 | 16 / 16 | 0 | 满 die（1024 CUDA = 16 SM），无 TPC 可解 |
 | 移动端工作站 | Quadro T1000 Mobile / Max-Q | TU117 | 12 / 16 | 2 TPC（4 SM） | 768 CUDA = 12 SM；2 个 TPC 缺口，按 OFF/DEF 逐卡（注意不是桌面 NVIDIA T1000 的 14 SM） |
 | 移动端工作站 | Quadro T600 Mobile / T600 Laptop、Quadro T500 Mobile / NVIDIA T500、GeForce MX450 | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 则 `all-off` 可回收（14→16 SM），逐卡读回 |
 | 移动端 GTX 16 | GTX 1660 Ti Mobile / Max-Q | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
 | 移动端 GTX 16 | GTX 1660 Laptop | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；标准 TU11x 流程可用，先读回 OFF/DEF |
-| 移动端 GTX 16 | GTX 1650 Ti Mobile（TU116 版，`2192`） | TU116 | 16 / 24 | 4 TPC（8 SM） | 4 TPC 缺口；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
+| 移动端 GTX 16 | GTX 1650 Ti Mobile（TU116 版，`2192`） | TU116 | 16 / 24 | 4 TPC（8 SM） | 4 TPC 缺口（恰好一个 GPC 的规模）；先读 `STATUS_OPT_GPC` 区分整 GPC 禁用与活 GPC 内分散 OFF；前者走 `gpc_unlock` + 标准 FLR（#415 机制，TU11x 候选），后者走 `tpc_unlock = all-off`，逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1660 Ti（`2182`） | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
 | GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；1660 Super `21c4` 冷读已见 GPC0 OFF 候选；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；标准 TU11x 流程可用，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
-| GTX 16 桌面 | GTX 1650（TU116 版，`2188`） | TU116 | 14 / 24 | 5 TPC（10 SM） | 5 TPC 缺口（896 CUDA）；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1650（TU116 版，`2188`） | TU116 | 14 / 24 | 5 TPC（10 SM） | 5 TPC 缺口（896 CUDA）；可能 = 1 个整 GPC 禁用 + 1 个 TPC 缺口，先读 `STATUS_OPT_GPC`；整 GPC 走 `gpc_unlock` + 标准 FLR（#415 机制，TU11x 候选），其余走 `tpc_unlock = all-off`，逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口；**issue #382 实机 `all-off` 14→16 SM 成功**（clean post-FLR，系统内 8 TPC / 16 SM） |
 | GTX 16 桌面 | GTX 1630（`1f83`） | TU117 | 8 / 16 | 4 TPC（8 SM） | 512 CUDA = 8 SM；4 个缺口，低端切割，逐卡读回 |
 | 桌面低功耗工作站 | NVIDIA T1000 / T1000 8GB（`1fb0/1ff0`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 可 `all-off` 回收 |
 | 桌面低功耗工作站 | NVIDIA T600（`1fb1`） | TU117 | 10 / 16 | 3 TPC（6 SM） | 640 CUDA = 10 SM；3 TPC 缺口，逐卡读回 |
-| 桌面低功耗工作站 | NVIDIA T400 / T400 4GB / T400E（`1fb2/1ff2`） | TU117 | 6 / 16 | 5 TPC（10 SM） | 384 CUDA = 6 SM；低端切割，DEF/整 GPC 概率高，逐卡读回，不保证可补满 |
+| 桌面低功耗工作站 | NVIDIA T400 / T400 4GB / T400E（`1fb2/1ff2`） | TU117 | 6 / 16 | 5 TPC（10 SM） | 384 CUDA = 6 SM；低端切割，DEF/整 GPC 概率高；先读 `STATUS_OPT_GPC`，整 GPC 走 `gpc_unlock` + 标准 FLR（#415 机制，TU117 候选），其余逐卡读回 OFF/DEF，不保证可补满 |
 | CMP 矿卡 | CMP 40HX（`1f0b`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 上游已有实机证据：14/16 dump 为 `GPC0.TPC0` SKU binning（`DEF=CP=0`），34→36 SM 且 CUDA `%smid` 36/36 验证通过；本仓通用 `tpc_unlock` 适用于该形态，但本仓尚未完成 `1f0b` 实机门控验证 |
 | CMP 矿卡 | CMP 30HX（`2189`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 按 1408 CUDA = 22 SM 折算；标准 TU11x 流程覆盖（含身份门）；Gen3 解锁另属独立项目，实机待回传 |
-| CMP 矿卡 | CMP 50HX（`1e09`） | TU102 | 56 / 72 | 8 TPC（16 SM） | 与 T10 同 56 SM（28/36 TPC）档；公开熔丝/拓扑资料不足，逐卡读回缺口构成；整 GPC 禁用行当前无法恢复，勿假设 `all-off` 一定能补满 |
+| CMP 矿卡 | CMP 50HX（`1e09`） | TU102 | 56 / 72 | 8 TPC（16 SM） | 与 T10 同 56 SM（28/36 TPC）档；公开熔丝/拓扑资料不足，逐卡读回缺口构成；整 GPC 禁用行原地无法恢复，但支持 FLR 的 TU102 卡可试 `gpc_unlock` + `tpc_unlock` → FLR 复核（#415 机制，TU102 候选待实机），勿假设 `all-off` 一定能补满 |
 
 ## Windows 宿主工具成功样本（2026-12-25，issue #342）
 
