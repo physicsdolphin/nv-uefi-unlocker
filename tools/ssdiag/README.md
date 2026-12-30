@@ -314,6 +314,18 @@ failure is reported, not retried.
 Before any deploy, the tool prints three platform gates (also via
 `ssdiag --dry-run`, which loads nothing):
 
+- **tier-2 "secure PCI" (SDEV + VBS)** — the one pre-deploy hard refusal.
+  With the SDEV (Secure Devices) ACPI table present and VBS running (registry
+  `VirtualizationBasedSecurityStatus = 2`, or registry value absent and the
+  WMI `Win32_DeviceGuard.VirtualizationBasedSecurityStatus` fallback = 2), a
+  raw config-space read is a machine-wide bugcheck
+  `0x1EA SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION`, so the tool refuses before
+  deploying anything. When the registry value is absent and SDEV is present,
+  `preflight` queries that WMI field once (cached for the process, 4 s timeout)
+  and prints `WMI VBS status (fallback)`: `0` (off) / `1` (configured-not-
+  running) clears the gate, while `2`, an unexpected value, or a failed/
+  timed-out query stays fail-closed (issues #244/#418). The query runs only in
+  this rare fallback combination, never on the normal path.
 - **Secure Boot** — informational, not a refusal. The pinned `pmxdrv.sys` is
   Intel/COMODO cross-signed (leaf cert issued 2018-10-24, no Microsoft root),
   and under the older reading of DSE it fit none of the cross-signing
@@ -323,7 +335,7 @@ Before any deploy, the tool prints three platform gates (also via
   blocklist on; an SR-IOV VF guest 2026-11-10). The tool prints a "may not
   load, just try" warning and lets the load decide; the pass criterion is the
   trailing `driver service removed` plus non-badf MMIO reads, not the SB
-  state. The one pre-deploy hard refusal is the tier-2/SDEV gate below.
+  state.
 - **Vulnerable-driver blocklist / core isolation (HVCI)** — informational:
   the pinned hash is **not** on the current Microsoft blocklist (verified
   2026-11 against both the OS-delivered `driversipolicy.p7b` and the fuller
@@ -523,21 +535,30 @@ refused). It prints the 12-slot scan, then performs (for every selected target):
 2. **Trigger (Windows workflow: disable -> arm -> enable, automatic):** if the
    card is live, the tool first disables it at stock `OVR=0` with
    `pnputil /disable-device "<instance>"` and waits for `CM_PROB_DISABLED`
-   (= 22); if the card is already disabled, it proceeds directly. BAR0 stays
-   mapped while the card is disabled (AD103 #237), so ssdiag still
-   maps/reads/writes it; a live card is never armed. This is required because
-   touching OVR while the driver is live caused an immediate TPC-topology
-   mismatch freeze (AD103 #237), and `pnputil /restart-device` has no
-   user-space window to arm OVR between driver stop and the new probe. The
-   default trigger is `pnputil /enable-device <instance>`; `--trigger-cmd`
-   overrides only the trigger command (auto-disable still applies when the
-   card is live). If disable fails or the PnP state cannot be verified, the
-   tool refuses before Phase 1. On a failed run the original OVRs are restored
-   and, when the card was auto-disabled and is still disabled, the tool
-   best-effort re-enables it with `pnputil /enable-device`; the final PnP
-   line also prints the manual recovery command if it remains disabled. A
-   blind run still prints the observed WPR timeline so the next run can tune
-   delays.
+   (= 22); if the card is already disabled, it proceeds directly. BAR0 **only**
+   stays mapped while the card is disabled when the display path is active /
+   the device remains powered and the platform does not teardown it (the AD103
+   #237 original case), so ssdiag can still map/read/write it. On headless or
+   unconnected hybrid / OCuLink / eGPU topologies (and some hybrid laptops)
+   Windows PnP disable can clear MEM decode, power-gate the GPU or drop the
+   link, leaving BAR0 reading all-ones (#237 follow-up, #409, #429); the
+   `bar0_alive` / `PMC_BOOT_0` identity gate then refuses safely before Phase 1
+   and never writes blind. Workaround for OVR on those hosts: connect a display
+   to the NVIDIA physical port (discrete-graphics-only direct path, dummy plug,
+   or external monitor) so the display path stays active before retrying; the
+   platform limitation remains under investigation. A live card is never armed.
+   This is required because touching OVR while the driver is live caused an
+   immediate TPC-topology mismatch freeze (AD103 #237), and
+   `pnputil /restart-device` has no user-space window to arm OVR between driver
+   stop and the new probe. The default trigger is
+   `pnputil /enable-device <instance>`; `--trigger-cmd` overrides only the
+   trigger command (auto-disable still applies when the card is live). If
+   disable fails or the PnP state cannot be verified, the tool refuses before
+   Phase 1. On a failed run the original OVRs are restored and, when the card
+   was auto-disabled and is still disabled, the tool best-effort re-enables it
+   with `pnputil /enable-device`; the final PnP line also prints the manual
+   recovery command if it remains disabled. A blind run still prints the
+   observed WPR timeline so the next run can tune delays.
    - **Windows Legacy automatic timing:** `--sync-wpr` defaults to
      `WPR_ALLOW_WRITE` (`0x1fa818`). The #237 Legacy watch showed WRITE
      `0x08000000 -> 0x08000800 -> 0x08000880` with `T_gsp -> WPR1 lock =

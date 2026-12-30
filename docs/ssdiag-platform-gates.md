@@ -4,6 +4,7 @@
 > 2026-11-15 增补（#244 轮）：HVCI 措辞勘误（§2）+ tier-2「secure PCI」0x1EA 整机蓝屏分层（§2a）+ 平台门两新行（§3）+ **§3 Secure Boot 行勘误**（旧行"ON=无法加载+工具先行拒绝"两处皆错，见该行）。
 > 2026-11-15 第二轮查证更正：tier-2 的**文档化触发 = SDEV ACPI 表 + VBS running**（§2a 重写）；此前"SystemGuard 键 = 使能旋钮"无公开文档支持，**降级为保守二级信号**；ssdiag 0.8.1 同步改判据。
 > 2026-11-15 第三轮（#244 ASSESSMENT 在役闭环）：`DeviceGuard\VirtualizationBasedSecurityStatus` 注册表值在 VBS-running 机器上**可能缺席**（T14s 实测），0.8.0/0.8.1 的 `Some(2)` 正判据在该机上静默失效——0.8.2 改 **fail-closed**（SDEV 在场 + VBS 不可验证 → 拒）。
+> 2026-12-30 增补（#418 误拒闭环）：同一注册表值在 VBS-off 机器（ASUS ROG Flow Z13 GZ302EA + RTX 4090 Laptop USB4 eGPU，Win11 26H2 build 26300.10251，SVM disabled / HVCI off / VBS off）上**也可能缺席**；0.8.2+ 的 fail-closed 在 SDEV 在场时因此误拒。修复：**仅当** registry VBS 为 `None` 且 SDEV 在场时回退查询 WMI `Win32_DeviceGuard.VirtualizationBasedSecurityStatus`——`0/1` → 视为未运行放行，`2` / 非预期值 / 查询失败或超时 → 继续 fail-closed；查询结果（含失败）进程内缓存、4 s 超时并 kill+reap 子进程，其他分支不调用 WMI。
 
 ## 1. 三个实机案例（同签名、同根因、不同杀软形态）
 
@@ -44,6 +45,8 @@
 
 ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推翻后的 fail-closed 重写）：按 VBS 读取结果分支——`==2`（RUNNING）时 **SDEV 表在场或 SystemGuard 键在场 → 拒绝**；**注册表值缺席（unverified）时仅 SDEV 表在场 → 拒绝（fail-closed）**：#244 的 T14s 实测 WMI 报 2 而该注册表值**根本不存在**，0.8.0/0.8.1 都要求 `Some(2)` 正判据，在那台机器上闸门静默失效——"值缺席"不能当"VBS 关"读；`==0`（off）/`==1`（configured-not-running）→ 放行（无 hypervisor 即无强制面）。拒绝含借用路径、无覆盖旗标；`--inventory` 与 `--dry-run` 不受影响。SDEV 探测是只读固件表查询，本身不会触发蓝屏。
 
+**#418 修正后（0.9.13 之后的下一版）**：注册表值缺席在 VBS-off 机器上同样存在（#418 报告：Win11 26H2 `26300.10251`，SVM disabled，同 boot WMI `VirtualizationBasedSecurityStatus=0`、`SecurityServicesConfigured={0}`、`SecurityServicesRunning={0}`，SDEV 表存在），旧的"缺席 + SDEV 在场 → 拒绝"因此误拒。现在的判定精确限定：**仅当 registry VBS 为 `None` 且 SDEV 表在场时**，回退查询 WMI `root\Microsoft\Windows\DeviceGuard:Win32_DeviceGuard.VirtualizationBasedSecurityStatus`——`0`（off）/`1`（configured-not-running）→ 视为未运行，放行；`2`（running）/非 0/1/2 非预期值/查询失败/超时/输出不可解析（含 spawn 失败）→ 继续 fail-closed 拒绝。其余分支（registry `Some(0/1/2)`、SDEV absent/unknown）保持原行为且**不调用 WMI**。WMI 结果（含失败）进程内 `OnceLock` 缓存，preflight/ensure_driver/ensure_pmx 多次调用最多查询一次；超时 4 s 并 kill+reap 子进程；`preflight` 打印独立的 `WMI VBS status (fallback)` 行，与 `VBS status (kernel readback)` 注册表行可区分。拒绝文案同步说明 WMI 0/1 可清 gate、WMI 2 或查询失败/超时仍 fail-closed（#244/#418）。
+
 **在役发现三条（#244 ASSESSMENT，2026-11-15）**：① 该注册表值在 26300 VBS-running 机器上缺席（见上）；② `GetSystemFirmwareTable` sizing 调用（buffer=NULL）返回所需大小的同时 LastError 可能残留 122——是 sizing 语义不是读取失败；③ 该机 `SystemCodeIntegrityInformation` 报 HVCI clear 而 WMI `SecurityServicesRunning` 含 2（HVCI running）——两接口结论相反，机理待查（fail-closed 门不依赖 HVCI 位，不阻塞）。
 
 **为什么"重装后消失"（更正：SDEV 在固件里，重装不动它）**：消失必然出自 VBS 侧或固件选项侧，按可查性排序：① 重装后 VBS 实际没跑（**WMI `VirtualizationBasedSecurityStatus==2` 或 msinfo32 为准——注册表值在部分 VBS-running 机器上缺席，不能当反证**）；② BIOS ESS 类选项被重置/刷 BIOS 改动（关闭该选项即撤 SDEV 限制，排障页明示 workaround）；③ OS 侧未公开前置（ESS provisioning/生物识别 trustlet 等——纯假设）；④ OEM 镜像与重装 build 不同。待天选6 双态采样判别（配方见 FAQ 蓝屏节）。
@@ -55,9 +58,10 @@ ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推�
 | `vulnerable-driver blocklist` | registry `CI\Config\VulnerableDriverBlocklistEnable` | 配置态；本工具 hash 不在名单（已核对） |
 | `core isolation (HVCI)` | registry `HVCI\Scenario\Enabled` | **配置态**——Win11 默认启用的机器常缺省（打印 unknown） |
 | `HVCI runtime (CodeIntegrity)` | `NtQuerySystemInformation(103)` 0x10 位 | **运行态权威**；RUNNING=代码完整性门已升——HVCI 本身不拒 probe（在役反证见 §2 勘误），硬门看下两行 / CLEAR=无此层 / unknown=查询被拒（非判决） |
-| `VBS status (kernel readback)` | registry `DeviceGuard\VirtualizationBasedSecurityStatus` | 2=RUNNING / 1=configured-not-running / 0=off；**缺席≠off**（#244 T14s 实测 WMI 报 2 而值不存在）——unverified + SDEV 在场 = fail-closed 拒绝 |
+| `VBS status (kernel readback)` | registry `DeviceGuard\VirtualizationBasedSecurityStatus` | 2=RUNNING / 1=configured-not-running / 0=off；**缺席≠off**（#244 T14s 实测 WMI 报 2 而值不存在；#418 实测 VBS-off 机器也缺席）——缺席 + SDEV 在场时回退 WMI（0/1 放行；2/非预期/失败/超时 fail-closed 拒绝） |
+| `WMI VBS status (fallback)` | WMI `root\Microsoft\Windows\DeviceGuard:Win32_DeviceGuard.VirtualizationBasedSecurityStatus` | 仅在 registry VBS 缺席 + SDEV 在场时出现：OFF(0) / configured-not-running(1) → 放行；RUNNING(2) / 非预期值 / unverified（查询失败/超时/不可解析）→ fail-closed；进程内缓存 + 4 s 超时（#418） |
 | `Secure Launch (SystemGuard)` | registry `Scenarios\SystemGuard`（±`SecureLaunch` 别名）`Enabled` | **配置态二级信号（保守保留）**——与 secure PCI 无公开文档关联，同栈机器常齐；仅 VBS==2 正读时参与 armed（SDEV 缺席+VBS 未知不拒，否则误伤普通机器） |
-| `SDEV table (ACPI)` | `GetSystemFirmwareTable('ACPI','SDEV')` | **文档化触发的固件半**（secure kernel 解析强制，0x1EA）；在场 + VBS==2（或 VBS 不可验证）= tier-2 armed，probe 部署前拒绝（#244）；关闭 = BIOS ESS 类选项 |
+| `SDEV table (ACPI)` | `GetSystemFirmwareTable('ACPI','SDEV')` | **文档化触发的固件半**（secure kernel 解析强制，0x1EA）；在场 + VBS==2 = tier-2 armed；注册表缺席时在场 + WMI 2/非预期/失败/超时也 armed（fail-closed，#244/#418）；probe 部署前拒绝；关闭 = BIOS ESS 类选项 |
 | `Secure Boot` | registry `SecureBoot\State` | **配置态软门**（0.7.1 起措辞，2026-11-08 依在役数据软化）——ON 时 pinned pmxdrv **可能**拒载（#40 分析背景：Intel/COMODO 交叉签名、无 Microsoft 根、叶证书晚于 2015-07-29 切线，不符 DSE 豁免），但 SB-ON 全量 probe 载入运行已有在役实证（bailu974 记录：`28a0`/MEOW R15，警告照打、驱动实载、完整 MMIO 读数 + `VERDICT UNLOCKED`；机理未知，拒载仍是默认预期）——工具**只打黄字 "may not load, just try"，从不先行拒绝**；真拒载时查 CodeIntegrity 3077/3089，免驱动路径 = EFI 只读采样；0.8.0 起唯一的部署前硬拒是 tier-2（上行） |
 
 ## 4. 解锁判读的旁证增量（B 站例首证）
@@ -68,6 +72,6 @@ ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推�
 
 - `nvapi.dll not loadable` 在 0.6.4 前是 x64 加载名 bug（裸名只在 SysWOW64），GC6 wake 从不生效——0.6.4 起 `nvapi64.dll` 优先，parked 态卡才能真正拉出 D3 诊断；
 - 非 0.6.4 用户遇到 MAP error 5 时，升级本身可能就是修复（0.4.8 发现层的 17 MiB 合并候选是另一类假阳性，#118）。
-- 0.8.2 的 tier-2 判据 = **SDEV 表**（文档化触发的固件半，`GetSystemFirmwareTable` 只读探测）按 VBS 读取结果分支：`==2` 且（SDEV 表在场或 SystemGuard 键在场）→ 拒；**unverified（注册表值缺席）且 SDEV 在场 → 拒（fail-closed，#244 ASSESSMENT 闭环）**；`==0/==1` → 放行。WMI `SecurityServicesRunning` [3]/[4] 是背景判别位；[2]（HVCI running）与 `SystemCodeIntegrityInformation` 0x10 位在该机结论相反，两接口差异待查。残余漏检形态 = 「tier 在跑 + SDEV 探测阴性」——SDEV 探测签名校验失败会报 unknown 而非阴性，只有 `need==0` 才判 absent；待样本（拒绝文案带确认命令）。
+- tier-2 判据现状（#418 后）：**SDEV 表**（文档化触发的固件半，`GetSystemFirmwareTable` 只读探测）按 VBS 读取结果分支——`==2` 且（SDEV 表在场或 SystemGuard 键在场）→ 拒；注册表值缺席（unverified）且 SDEV 在场 → 回退 WMI `Win32_DeviceGuard.VirtualizationBasedSecurityStatus`，`0/1` → 放行，`2`/非预期值/查询失败/超时 → 拒（fail-closed，覆盖 #244 的 VBS-running 与 #418 的 VBS-off 两种缺席）；`==0/==1` → 放行；其余分支不调用 WMI。WMI `SecurityServicesRunning` [3]/[4] 是背景判别位；[2]（HVCI running）与 `SystemCodeIntegrityInformation` 0x10 位在该机结论相反，两接口差异待查。残余漏检形态 = 「tier 在跑 + SDEV 探测阴性」——SDEV 探测签名校验失败会报 unknown 而非阴性，只有 `need==0` 才判 absent；待样本（拒绝文案带确认命令）。
 - **在役反例（[#326](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/326) 249d，2026-12-06，0.8.21）**：`VBS status = unverified`（注册表值缺席）+ `SDEV = absent` → 0.8.21 正常产出 full dump（33,891 B / 489 行），确认 fail-closed 只由 SDEV 在场触发；单是 VBS 不可验证（注册表值缺席）不阻断。同机 blocklist/HVCI/Secure Boot 全 OFF、HVCI runtime clear，是 full-green 对照。另一例 [#323](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/323)（Z690/`2216`，0.8.24）是 **blocklist ON + HVCI 配置 ON、runtime clear**，同样正常出 full dump——再次说明配置态 ON 不等于运行态拒绝。
-- **tier-2 判据已有单元覆盖**：`secure_pci_armed_with` 注入闭包的 `secure_pci_gate_matrix` 矩阵测试（main.rs:10141-10191；SDEV 在场/缺席/未知 × VBS 0/1/2/缺席 × SystemGuard true/false/未知）+ `sdev_table_present` 解析分支 + 拒绝文案断言均已落地；剩余缺口 = OS registry/固件表调用注入（把真实 `vbs_status`/`sdev_present` 路径本身纳入故障注入），[#265](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/265) 跟踪。
+- **tier-2 判据已有单元覆盖**：`secure_pci_armed_with` 注入闭包的 `secure_pci_gate_matrix` 四输入矩阵测试（registry VBS None/0/1/2/7 × SDEV 在场/缺席/未知 × SystemGuard true/false/未知 × WMI 0/1/2/9/None，并断言 WMI 闭包仅在 registry None + SDEV 在场时调用一次）+ `parse_wmi_vbs_status_output` 输出解析（CRLF/空白/垃圾/空串/多余输出）+ `sdev_table_present` 解析分支 + 拒绝文案断言均已落地；剩余缺口 = OS registry/固件表/真实 WMI 调用注入（把真实 `vbs_status`/`sdev_present`/`wmi_vbs_status` 路径本身纳入故障注入），[#265](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/265) 跟踪。

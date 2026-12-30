@@ -83,11 +83,18 @@
 //! read-back verified and every phase re-checks PMC_BOOT_0. The default
 //! Windows workflow auto-prepares the safe window: if the card is live,
 //! ssdiag runs `pnputil /disable-device <id>` at stock OVR=0 and waits for
-//! `CM_PROB_DISABLED` (BAR0 stays mapped while disabled), then arms OVR and
-//! triggers `pnputil /enable-device <id>`; a card already disabled is used
-//! directly. A live card is never armed - touching OVR while the driver is
-//! live causes a TPC-topology mismatch freeze (AD103 #237), and
-//! `restart-device` offers no window between stop and the new probe.
+//! `CM_PROB_DISABLED`, then arms OVR and triggers `pnputil /enable-device
+//! <id>`; a card already disabled is used directly. BAR0 stays mapped while
+//! disabled only when the display path is active / the platform keeps the
+//! device powered and does not teardown it (AD103 #237); on headless,
+//! unconnected, hybrid or OCuLink/eGPU setups Windows PnP disable may clear
+//! MEM decode / power-gate the link so BAR0 reads all-ones (#237 follow-up,
+//! #409, #429). bar0_alive()/PMC_BOOT_0 refuses safely before Phase 1 in that
+//! case (never blind-writes); attach a display to the NVIDIA physical port
+//! (or use a dummy plug) to keep the display path active. A live card is
+//! never armed - touching OVR while the driver is live causes a TPC-topology
+//! mismatch freeze (AD103 #237), and `restart-device` offers no window
+//! between stop and the new probe.
 //! `--trigger-cmd` overrides only the trigger command. The polling thread is
 //! raised to
 //! HIGH_PRIORITY_CLASS + TIME_CRITICAL. `--raw-io` skips the full diagnostic
@@ -992,6 +999,135 @@ fn vbs_status() -> Option<u32> {
     hklm_dword(DEVICEGUARD_KEY, "VirtualizationBasedSecurityStatus")
 }
 
+/// WMI fallback for the registry-absent case (#244/#418): the registry value
+/// is missing on some machines whether VBS is running (#244) or genuinely off
+/// (#418), so when it is None AND the SDEV table is present, query the same
+/// `Win32_DeviceGuard` WMI class the user verification command reads.
+/// 0 = off, 1 = configured-not-running, 2 = running. Any spawn failure,
+/// timeout, non-zero exit, or unparseable/extra output yields None, which the
+/// gate treats as unverified and refuses (fail-closed).
+///
+/// This runs ONLY on the rare fallback branch (registry None + SDEV present),
+/// never on the normal platform-gate path. The answer (including failure) is
+/// cached for the process lifetime, so the repeated `secure_pci_armed()` calls
+/// in preflight / ensure_driver / ensure_pmx pay at most one PowerShell start.
+const WMI_VBS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
+const WMI_VBS_QUERY: &str = r#"$ErrorActionPreference='Stop'; (Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop).VirtualizationBasedSecurityStatus"#;
+
+static WMI_VBS_CACHE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+
+/// Parse the single integer printed by the WMI fallback query. `Some(v)` is a
+/// single parsed integer token (valid VBS values are 0/1/2; the gate refuses
+/// anything else); empty, whitespace-only, non-numeric, or multi-token/extra
+/// output is None (fail-closed).
+fn parse_wmi_vbs_status(out: &str) -> Option<u32> {
+    let mut tokens = out.split_whitespace();
+    let value = tokens.next()?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    value.parse::<u32>().ok()
+}
+
+/// Resolve PowerShell only through an absolute Windows system path: an
+/// elevated ssdiag run must not load a planted `powershell.exe` from its
+/// working directory or PATH. Returns None if neither SystemRoot nor windir
+/// yields an existing `System32\WindowsPowerShell\v1.0\powershell.exe`, and
+/// the caller fails closed instead of falling back to the bare name.
+fn powershell_exe() -> Option<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    for key in ["SystemRoot", "windir"] {
+        if let Some(raw) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            let p = std::path::PathBuf::from(raw);
+            if p.is_absolute() && !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    roots.into_iter().find_map(|root| {
+        let full = root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        full.is_file().then_some(full)
+    })
+}
+
+fn wmi_vbs_status() -> Option<u32> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let mut cmd = Command::new(powershell_exe()?);
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        WMI_VBS_QUERY,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    // Drain stdout on a helper thread so a hung query cannot fill the pipe and
+    // block the child (or us). The child itself is polled to a hard deadline.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = String::new();
+        let read_ok = stdout.read_to_string(&mut buf).is_ok();
+        let _ = tx.send(read_ok.then_some(buf));
+    });
+
+    let deadline = Instant::now() + WMI_VBS_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                // Timeout or wait error: terminate and reap, never leave a
+                // PowerShell process hanging behind a platform-gate check.
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let status = status?;
+    if !status.success() {
+        return None;
+    }
+    // The child has exited, so its stdout pipe normally reaches EOF at once;
+    // give the reader thread a short bounded grace period and fail closed if
+    // inherited handles keep the pipe open.
+    let out = rx
+        .recv_timeout(Duration::from_millis(500))
+        .ok()
+        .flatten()?;
+    parse_wmi_vbs_status(&out)
+}
+
+/// Process-wide cache for the WMI fallback. `OnceLock<Option<u32>>` caches
+/// failures/timeouts too (the inner None is a value, not "uninitialized").
+fn wmi_vbs_status_cached() -> Option<u32> {
+    *WMI_VBS_CACHE.get_or_init(wmi_vbs_status)
+}
+
 /// SDEV (Secure Devices) ACPI table present? This is the documented trigger
 /// half of the "secure PCI" tier: with the table present and VBS running,
 /// Windows restricts unsupported PCI config-space access - parsing the MCFG
@@ -1033,27 +1169,47 @@ fn sdev_table_present(need: u32, table: &[u8]) -> Option<bool> {
 /// trigger half: SDEV present + unreadable VBS state -> refuse. Only a
 /// definitive "VBS not running" (0, or 1 = configured-not-running) clears
 /// the gate, since without the hypervisor there is no enforcement face.
+/// Since #418, when the registry value is absent AND SDEV is present, the
+/// WMI `Win32_DeviceGuard.VirtualizationBasedSecurityStatus` field is queried
+/// as a fallback: WMI 0/1 clears the gate, while WMI 2, an unexpected value,
+/// or any query failure/timeout stays fail-closed. That query is only made in
+/// this exact combination and is cached once per process; none of the other
+/// branches call WMI.
 /// The SystemGuard/SecureLaunch keys stay as a conservative secondary
 /// signal, but only on a POSITIVE VBS=2 read - on an SDEV-less machine the
 /// documented condition cannot be met, so unknown VBS there must not refuse
 /// (that would misfire on ordinary machines).
 fn secure_pci_armed() -> bool {
-    secure_pci_armed_with(vbs_status, sdev_present, securelaunch_provisioned)
+    secure_pci_armed_with(
+        vbs_status,
+        sdev_present,
+        securelaunch_provisioned,
+        wmi_vbs_status_cached,
+    )
 }
 
 fn secure_pci_armed_with(
     vbs_status: impl FnOnce() -> Option<u32>,
     sdev_present: impl FnOnce() -> Option<bool>,
     securelaunch_provisioned: impl FnOnce() -> Option<bool>,
+    wmi_vbs_status: impl FnOnce() -> Option<u32>,
 ) -> bool {
     match vbs_status() {
         Some(2) => sdev_present() == Some(true) || securelaunch_provisioned() == Some(true),
-        None => sdev_present() == Some(true), // fail-closed: unverifiable + trigger half present
-        _ => false,                           // 0 = off, 1 = configured-not-running: no enforcement
+        // Registry value absent: keep #244 fail-closed on the SDEV trigger
+        // half, but resolve only that ambiguous combination with the WMI
+        // runtime field (#418). WMI 0/1 is a definitive "VBS not running";
+        // WMI 2, an unexpected value, or a failed/timeout query (None) stays
+        // armed. SDEV absent/unknown never queries WMI.
+        None => match sdev_present() {
+            Some(true) => !matches!(wmi_vbs_status(), Some(0) | Some(1)),
+            _ => false,
+        },
+        _ => false, // 0 = off, 1 = configured-not-running: no enforcement
     }
 }
 
-const SECURE_PCI_REFUSAL: &str = "REFUSED: the Windows \"secure PCI\" tier is armed on this machine - the documented\ntrigger pair is present: an SDEV (Secure Devices) ACPI table plus VBS RUNNING\n(or, if the registry VBS status is absent, plus VBS state UNVERIFIED - refused\nfail-closed, since the value is absent on some VBS-running machines, issue #244).\nIn this tier the secure kernel blocks unsupported PCI config-space access -\nparsing the MCFG table and mapping config space to virtual memory is named\nexplicitly in the docs - and the access does not come back as a denied map\n(win32 5): it is a whole-machine bugcheck 0x1EA\n(SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION).\nThis refusal has no override flag on purpose.\n  - `ssdiag --inventory` still works (PnP only: no driver, no config-space read);\n  - the SS/PLM readback belongs on the EFI side (the read-only sampler);\n  - to confirm the runtime VBS state independently, run:\n      Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard | Select-Object VirtualizationBasedSecurityStatus, SecurityServicesRunning\n    (2 = running; the registry read-back above is NOT the authority - it is\n    absent on some running machines). Only a definitive \"VBS not running\"\n    clears this gate;\n  - the documented off-switch is FIRMWARE: the UEFI option that publishes the\n    SDEV table (Enhanced Windows Biometric Security / Enhanced Sign-in\n    Security; on the Lenovo page it sits under Security > Virtualization).\n    Disabling it removes the SDEV+VBS restrictions; a Windows reinstall does\n    NOT - the table lives in firmware, so if the tier \"disappeared\" after a\n    reinstall, VBS is most likely no longer running.\n";
+const SECURE_PCI_REFUSAL: &str = "REFUSED: the Windows \"secure PCI\" tier is armed on this machine - the documented\ntrigger pair is present: an SDEV (Secure Devices) ACPI table plus VBS RUNNING\n(registry VirtualizationBasedSecurityStatus = 2, or the registry value is absent\nand the WMI Win32_DeviceGuard.VirtualizationBasedSecurityStatus fallback reports\n2). When the registry value is absent and SDEV is present, WMI 0/1 clears the\ngate, while WMI 2, an unexpected value, or a failed/timed-out query is refused\nfail-closed, since the value is absent on some VBS-running machines (issues\n#244/#418).\nIn this tier the secure kernel blocks unsupported PCI config-space access -\nparsing the MCFG table and mapping config space to virtual memory is named\nexplicitly in the docs - and the access does not come back as a denied map\n(win32 5): it is a whole-machine bugcheck 0x1EA\n(SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION).\nThis refusal has no override flag on purpose.\n  - `ssdiag --inventory` still works (PnP only: no driver, no config-space read);\n  - the SS/PLM readback belongs on the EFI side (the read-only sampler);\n  - to confirm the runtime VBS state independently, run:\n      Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard | Select-Object VirtualizationBasedSecurityStatus, SecurityServicesRunning\n    (2 = running, 0 = off, 1 = configured-not-running; the registry read-back\n    above is NOT the authority - it is absent on some running and off machines).\n    Only a definitive \"VBS not running\" clears this gate;\n  - the documented off-switch is FIRMWARE: the UEFI option that publishes the\n    SDEV table (Enhanced Windows Biometric Security / Enhanced Sign-in\n    Security; on the Lenovo page it sits under Security > Virtualization).\n    Disabling it removes the SDEV+VBS restrictions; a Windows reinstall does\n    NOT - the table lives in firmware, so if the tier \"disappeared\" after a\n    reinstall, VBS is most likely no longer running.\n";
 
 /// The platform gates that decide whether the pinned pmxdrv can load at all,
 /// plus what installing it looks like from the outside. All values are
@@ -1077,6 +1233,7 @@ fn preflight() {
     let secure_boot = hklm_dword(SECUREBOOT_STATE, "UEFISecureBootEnabled");
     let vbs = vbs_status();
     let securelaunch = securelaunch_provisioned();
+    let sdev = sdev_present();
     println!("{} vulnerable-driver blocklist = {}", tag("PLATFORM:"), gate_word_c(blocklist));
     println!("{} core isolation (HVCI)       = {}", tag("PLATFORM:"), gate_word_c(hvci));
     match hvci_runtime() {
@@ -1096,7 +1253,7 @@ fn preflight() {
             Some(2) => red("RUNNING"),
             Some(1) => yellow("configured, not running"),
             Some(0) => green("off"),
-            _ => yellow("unverified (registry value absent - WMI may still say 2; fail-closed below)"),
+            _ => yellow("unverified (registry value absent - WMI fallback decides when SDEV is present)"),
         }
     );
     println!(
@@ -1111,18 +1268,58 @@ fn preflight() {
     println!(
         "{} SDEV table (ACPI)             = {}",
         tag("PLATFORM:"),
-        match sdev_present() {
+        match sdev {
             Some(true) => red("PRESENT - the documented secure-PCI trigger half"),
             Some(false) => green("absent"),
             None => yellow("query failed"),
         }
     );
-    if secure_pci_armed() {
+    // #418: only the registry-absent + SDEV-present combination queries WMI;
+    // the result (including a failure/timeout) is cached process-wide so
+    // ensure_driver()/ensure_pmx() never pay a second query. Every other
+    // combination keeps the existing gate behavior and never starts PowerShell.
+    let wmi_fallback = if vbs.is_none() && sdev == Some(true) {
+        let result = wmi_vbs_status_cached();
+        let status = match result {
+            Some(0) => green("OFF (0) - VBS not running; gate cleared"),
+            Some(1) => green("configured, not running (1) - no enforcement; gate cleared"),
+            Some(2) => red("RUNNING (2) - gate stays armed"),
+            Some(v) => yellow(&format!(
+                "unexpected value {v} - fail-closed (gate stays armed)"
+            )),
+            None => yellow(
+                "unverified (query failed, timed out, or unparseable) - fail-closed (gate stays armed)",
+            ),
+        };
         println!(
-            "{} {}",
+            "{} WMI VBS status (fallback)      = {}",
             tag("PLATFORM:"),
-            yellow("the \"secure PCI\" tier is armed (SDEV table + VBS RUNNING, per the docs).")
+            status
         );
+        Some(result)
+    } else {
+        None
+    };
+    let armed = secure_pci_armed_with(
+        || vbs,
+        || sdev,
+        || securelaunch,
+        wmi_vbs_status_cached,
+    );
+    if armed {
+        if wmi_fallback.is_some() {
+            println!(
+                "{} {}",
+                tag("PLATFORM:"),
+                yellow("the \"secure PCI\" tier is armed (SDEV table PRESENT + registry VBS absent; the WMI fallback did not report VBS 0/1 - fail-closed).")
+            );
+        } else {
+            println!(
+                "{} {}",
+                tag("PLATFORM:"),
+                yellow("the \"secure PCI\" tier is armed (SDEV table + VBS RUNNING, per the docs).")
+            );
+        }
         println!("  In this tier a raw config-space read is NOT a denied map (win32 5): the");
         println!("  secure kernel blocks unsupported access (MCFG mapping named explicitly),");
         println!("  and the result is a whole-machine bugcheck 0x1EA");
@@ -1131,17 +1328,14 @@ fn preflight() {
         println!("  read-only sampler are the driver-free paths. The documented off-switch is");
         println!("  firmware (Enhanced Windows Biometric Security / Enhanced Sign-in");
         println!("  Security) - a Windows reinstall does not remove the SDEV table.");
-    } else if vbs.is_none() && sdev_present() == Some(true) {
+    } else if wmi_fallback.is_some() {
         println!(
             "{} {}",
             tag("PLATFORM:"),
-            yellow("SDEV table PRESENT + VBS state unverifiable - refusing fail-closed.")
+            green("SDEV table PRESENT + registry VBS absent, but the WMI fallback reports VBS not running (0/1) - gate cleared.")
         );
-        println!("  The registry VBS status is absent on some VBS-RUNNING machines (#244), so");
-        println!("  \"absent\" cannot be read as \"off\": with the SDEV table live, a raw");
-        println!("  config-space read is a whole-machine bugcheck 0x1EA. Confirm the runtime");
-        println!("  state with the WMI command printed by the refusal; only a definitive");
-        println!("  \"VBS off / not running\" re-enables the probe here.");
+        println!("  The WMI runtime field is authoritative for this fallback; a raw");
+        println!("  config-space read is safe only while VBS remains off / not running.");
     }
     if secure_boot == Some(1) {
         println!(
@@ -13577,9 +13771,14 @@ OPTIONS:
                    (0x8200d8) OPEN. Writes are read-back verified; PMC_BOOT_0/STATUS checked
                    at every phase. Windows workflow: if the card is live, the tool first
                    disables it at stock OVR=0 with pnputil /disable-device "<instance>" and
-                   waits for CM_PROB_DISABLED (BAR0 stays mapped while disabled); an already
-                   disabled card is used directly. Touching OVR while the driver is live causes
-                   a TPC-topology mismatch freeze (AD103 #237), so a live card is never armed.
+                   waits for CM_PROB_DISABLED. BAR0 stays mapped while disabled only when
+                   the display path is active / the platform does not teardown the device
+                   (AD103 #237); headless or unconnected hybrid/OCuLink/eGPU setups may
+                   clear MEM decode / power-gate the link and read all-ones after PnP
+                   disable (#409/#429) - bar0_alive/PMC_BOOT_0 refuses before Phase 1.
+                   An already disabled card is used directly. Touching OVR while the driver
+                   is live causes a TPC-topology mismatch freeze (AD103 #237), so a live
+                   card is never armed.
                    The default trigger is pnputil /enable-device <instance>; --trigger-cmd
                    overrides only the trigger command (auto-disable still applies when needed).
                    Blind mode: --drop-ms D --restore-ms R
@@ -16373,9 +16572,14 @@ fn run_ovr_card_race(
     // OVR under a live driver caused an immediate TPC-topology mismatch freeze
     // on AD103 #237; pnputil /restart-device has no stop->arm window). If the
     // card is already disabled, proceed directly; if live, disable it at stock
-    // OVR=0, wait for CM_PROB_DISABLED (BAR0 stays mapped while disabled), then
-    // arm and use the default enable-device trigger. Auto-disable is not
-    // skipped by --trigger-cmd because Phase 1 still writes before the trigger.
+    // OVR=0, wait for CM_PROB_DISABLED, then arm and use the default
+    // enable-device trigger. BAR0 stays mapped while disabled only when the
+    // display path is active / the platform does not teardown the device
+    // (AD103 #237); headless or unconnected hybrid/OCuLink/eGPU setups may
+    // clear MEM decode / power-gate the link so BAR0 reads all-ones (#237
+    // follow-up, #409, #429). bar0_alive() below refuses before Phase 1. Auto-
+    // disable is not skipped by --trigger-cmd because Phase 1 still writes
+    // before the trigger.
     let mut auto_disabled = false;
     match pnp_devnode_status_by_id(&g.id) {
         Some((status, problem)) if pnp_problem_is_disabled(problem) => {
@@ -17142,26 +17346,112 @@ mod tests {
 
     #[test]
     fn secure_pci_gate_matrix() {
-        // 预期拒绝结果依次对应 SystemGuard 为 true、false 和未知。
-        let cases = [
-            (Some(true), Some(2), [true; 3]),
-            (Some(true), None, [true; 3]), // #244：VBS 运行中，注册表状态仍缺失
-            (Some(true), Some(0), [false; 3]),
-            (Some(true), Some(1), [false; 3]),
-            (Some(false), None, [false; 3]),
-            (Some(false), Some(2), [true, false, false]),
-            // 既有盲点：SDEV 状态未知时，仅凭此项不会触发拒绝。
-            (None, Some(2), [true, false, false]),
-        ];
-        for (sdev, vbs, expected) in cases {
-            for (guard, refuse) in [Some(true), Some(false), None].into_iter().zip(expected) {
-                assert_eq!(
-                    secure_pci_armed_with(|| vbs, || sdev, || guard),
-                    refuse,
-                    "SDEV={sdev:?}, registry VBS={vbs:?}, SystemGuard={guard:?}"
-                );
+        // Four-input matrix: registry VBS × SDEV × SystemGuard × WMI fallback.
+        // Covers #244/#265/#267 fail-closed semantics plus the #418 WMI
+        // fallback: WMI is queried ONLY when registry VBS is None AND SDEV is
+        // Some(true); 0/1 clears the gate, 2/other/None stays armed.
+        let vbs_cases = [None, Some(0), Some(1), Some(2), Some(7)];
+        let sdev_cases = [Some(true), Some(false), None];
+        let guard_cases = [Some(true), Some(false), None];
+        let wmi_cases = [Some(0), Some(1), Some(2), Some(9), None];
+        for vbs in vbs_cases {
+            for sdev in sdev_cases {
+                for guard in guard_cases {
+                    for wmi in wmi_cases {
+                        let expected_armed = match vbs {
+                            Some(2) => sdev == Some(true) || guard == Some(true),
+                            Some(_) => false,
+                            None => {
+                                if sdev == Some(true) {
+                                    !matches!(wmi, Some(0) | Some(1))
+                                } else {
+                                    false
+                                }
+                            }
+                        };
+                        let expect_wmi_calls =
+                            u32::from(vbs.is_none() && sdev == Some(true));
+                        let wmi_calls = std::cell::Cell::new(0u32);
+                        let got = secure_pci_armed_with(
+                            || vbs,
+                            || sdev,
+                            || guard,
+                            || {
+                                wmi_calls.set(wmi_calls.get() + 1);
+                                wmi
+                            },
+                        );
+                        assert_eq!(
+                            got, expected_armed,
+                            "registry VBS={vbs:?}, SDEV={sdev:?}, SystemGuard={guard:?}, WMI={wmi:?}"
+                        );
+                        assert_eq!(
+                            wmi_calls.get(),
+                            expect_wmi_calls,
+                            "WMI closure calls for registry VBS={vbs:?}, SDEV={sdev:?}, SystemGuard={guard:?}, WMI={wmi:?}"
+                        );
+                    }
+                }
             }
         }
+        // Named regression anchors from the issue history.
+        // #244/#265: registry value absent + SDEV present + WMI unavailable
+        // (None) -> fail-closed regardless of SystemGuard.
+        for guard in [Some(true), Some(false), None] {
+            assert!(secure_pci_armed_with(|| None, || Some(true), || guard, || None));
+            assert!(secure_pci_armed_with(|| None, || Some(true), || guard, || Some(2)));
+            assert!(secure_pci_armed_with(|| None, || Some(true), || guard, || Some(9)));
+        }
+        // #418: registry value absent + SDEV present + WMI reports off (0) or
+        // configured-not-running (1) -> pass.
+        for wmi in [Some(0), Some(1)] {
+            for guard in [Some(true), Some(false), None] {
+                assert!(!secure_pci_armed_with(|| None, || Some(true), || guard, || wmi));
+            }
+        }
+        // #265/#267: registry 0/1 and SDEV absent/unknown branches never query WMI.
+        for vbs in [Some(0), Some(1), Some(2)] {
+            for sdev in [Some(false), None] {
+                let calls = std::cell::Cell::new(0u32);
+                let _ = secure_pci_armed_with(
+                    || vbs,
+                    || sdev,
+                    || Some(true),
+                    || {
+                        calls.set(calls.get() + 1);
+                        Some(0)
+                    },
+                );
+                assert_eq!(calls.get(), 0, "WMI queried for registry VBS={vbs:?}, SDEV={sdev:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn powershell_exe_is_absolute_if_found() {
+        if let Some(path) = powershell_exe() {
+            assert!(path.is_absolute(), "bare/path fallback not allowed: {path:?}");
+            assert!(path.is_file(), "resolved PowerShell must exist: {path:?}");
+        }
+    }
+
+    #[test]
+    fn parse_wmi_vbs_status_output() {
+        assert_eq!(parse_wmi_vbs_status("0"), Some(0));
+        assert_eq!(parse_wmi_vbs_status("0\r\n"), Some(0));
+        assert_eq!(parse_wmi_vbs_status(" 1 \r\n"), Some(1));
+        assert_eq!(parse_wmi_vbs_status("\t2\n"), Some(2));
+        // A single integer outside the documented 0/1/2 is parsed but the
+        // gate treats it as unexpected and stays armed.
+        assert_eq!(parse_wmi_vbs_status("9\n"), Some(9));
+        assert_eq!(parse_wmi_vbs_status(""), None);
+        assert_eq!(parse_wmi_vbs_status(" \r\n\t"), None);
+        assert_eq!(parse_wmi_vbs_status("garbage"), None);
+        assert_eq!(parse_wmi_vbs_status("VBS=0"), None);
+        assert_eq!(parse_wmi_vbs_status("-1"), None);
+        assert_eq!(parse_wmi_vbs_status("0 1"), None);
+        assert_eq!(parse_wmi_vbs_status("0\r\n2\r\n"), None);
+        assert_eq!(parse_wmi_vbs_status("0\r\ngarbage"), None);
     }
 
     #[test]
@@ -17184,6 +17474,10 @@ mod tests {
             "SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION",
             "SDEV (Secure Devices) ACPI table plus VBS RUNNING",
             "fail-closed",
+            "Win32_DeviceGuard.VirtualizationBasedSecurityStatus",
+            "WMI 0/1 clears the gate",
+            "failed/timed-out query is refused fail-closed",
+            "issues #244/#418",
             r"Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard | Select-Object VirtualizationBasedSecurityStatus, SecurityServicesRunning",
             "off-switch is FIRMWARE",
             "UEFI option that publishes the SDEV table",
