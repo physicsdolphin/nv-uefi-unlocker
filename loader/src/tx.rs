@@ -32,12 +32,24 @@ pub mod regs {
     pub const WPR2_LO: u32 = 0x001f_a824;
     pub const WPR2_HI: u32 = 0x001f_a828;
     pub const FEAT_PLM: u32 = 0x0082_3804;
+    /// FEAT row-0 PLM gating ECC/extended overrides (`0x82380c/10/2c/30/38`).
+    #[cfg(feature = "tx")]
+    pub const FEAT_PLM_0: u32 = 0x0082_3800;
     /// Quadro hardware-graphics feature override (behind `FEAT_PLM` 0x823804).
     #[cfg(feature = "tx")]
     pub const FEAT_QUADRO: u32 = 0x0082_3808;
+    /// Ampere/Ada ECC feature overrides (behind `FEAT_PLM_0` 0x823800).
+    #[cfg(feature = "tx")]
+    pub const FEAT_OVR_ECC: u32 = 0x0082_380c;
+    #[cfg(feature = "tx")]
+    pub const FEAT_OVR_ECC_1: u32 = 0x0082_3810;
     /// Effective Quadro/ECC feature readout (`NV_FUSE_FEATURE_READOUT`).
     #[cfg(feature = "tx")]
     pub const FEAT_READOUT_0: u32 = 0x0082_3814;
+    #[cfg(feature = "tx")]
+    pub const FEAT_READOUT_2: u32 = 0x0082_3828;
+    #[cfg(feature = "tx")]
+    pub const FEAT_OVR_ECC_2: u32 = 0x0082_382c;
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
@@ -1999,6 +2011,17 @@ pub fn run_transaction(
             info!("TX: Quadro override disabled (quadro = false or \\tx-no-quadro.txt) - no override write");
         }
     }
+    let tx_ecc = crate::config::ecc();
+    if let Some(mode) = tx_ecc {
+        if family_is_turing(assets.family) {
+            info!("TX: ecc arm ({mode:?}) ignored on Turing (no 0x823800 FEAT_PLM_0 cluster)");
+        } else {
+            info!(
+                "TX: ecc arm present (ecc = {:?}) - will write 0x82380c/10/2c POST-FLR behind FEAT_PLM_0 (0x823800)",
+                mode
+            );
+        }
+    }
 
     // Resume-entry preflight FIRST, before anything is detached or written:
     // a non-D0 entry means the firmware did not POST this card (sleep/resume
@@ -2666,6 +2689,7 @@ pub fn run_transaction(
     }
 
     let mut quadro_applied = false;
+    let mut ecc_applied = false;
     let mut turing_gpc_flr_done = false;
     let mut tpc_edit_report: Option<crate::cmp_fuse_core::TpcEditReport> = None;
     if payload_mode {
@@ -3174,6 +3198,13 @@ pub fn run_transaction(
             }
         }
         info!("POST-FLR: verified{}", if flr_expect_unlock { " (selectors survive AON)" } else { "" });
+        if payload_mode && booter_ok && !family_is_turing(assets.family) {
+            if let Some(ecc_mode) = tx_ecc {
+                if apply_ecc_override_post_flr(gpu, ecc_mode) {
+                    ecc_applied = true;
+                }
+            }
+        }
         if assets.tpc_edit.is_some() && !family_is_turing(assets.family) {
             let mut status = [0u32; 7];
             let mut ctrl = [0u32; 7];
@@ -3311,6 +3342,18 @@ pub fn run_transaction(
     if !crate::ultrafast() {
         tb::probe_post_console(gpu, &assets.family, payload_mode, tx_relock);
     }
+    if ecc_applied {
+        let plm0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM_0 as u64);
+        let e0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+        let e1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+        let e2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+        let r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+        let r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+        info!(
+            "POST-GOP: ECC plm0={plm0:#010x} ecc0={e0:#010x} ecc1={e1:#010x} ecc2={e2:#010x} readout0={r0:#010x} (dram_b16={}) readout2={r2:#010x}",
+            (r0 >> 16) & 1
+        );
+    }
 
     // Unwind: release every DMA buffer.
     let _ = booter_dma.release(gpu.pci);
@@ -3414,6 +3457,66 @@ fn apply_quadro_override(gpu: &TxGpu, turing: bool) -> Result<bool, TxError> {
     match q_res {
         Ok(()) => Ok(true),
         Err(e) => Err(e),
+    }
+}
+
+/// 在 POST-FLR 后(此时 GFW app08 已复位 0x82380c/10/2c, 且 FEAT_PLM_0 0x823800
+/// 仍保持常开)应用 `tx.ini` 可选 ECC 覆写 (`ecc = sram|full`) 并严格回读验证。
+/// 前置检查失败或回读不匹配时恢复原值并返回 false, 不中断主解锁链路。
+#[cfg(feature = "tx")]
+fn apply_ecc_override_post_flr(gpu: &TxGpu, mode: txini::EccMode) -> bool {
+    let ffdo = gpu
+        .pci
+        .bar_read_u32(gpu.bar, regs::OPT_FEATURE_FUSES_OVR_DIS as u64);
+    if ffdo != 0 {
+        info!(
+            "POST-FLR ECC: skipped - OPT_FEATURE_FUSES_OVERRIDE_DISABLE (0x8203f0)={ffdo:#010x} != 0"
+        );
+        return false;
+    }
+    let plm0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM_0 as u64);
+    if plm0 != u32::MAX {
+        info!(
+            "POST-FLR ECC: skipped - FEAT_PLM_0 (0x823800)={plm0:#010x} CLOSED (need payload opening 0x823800=0xffffffff)"
+        );
+        return false;
+    }
+    let orig_e0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+    let orig_e1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+    let orig_e2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+    let orig_r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+    let orig_r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+    let (label, want_e0, want_e1, want_e2, expect_dram) = match mode {
+        txini::EccMode::Sram => ("sram", 0x0098_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 0u32),
+        txini::EccMode::Full => ("full", 0x0099_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 1u32),
+    };
+    gpu.write32(regs::FEAT_OVR_ECC, want_e0);
+    gpu.write32(regs::FEAT_OVR_ECC_1, want_e1);
+    gpu.write32(regs::FEAT_OVR_ECC_2, want_e2);
+    let rb0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+    let rb1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+    let rb2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+    let r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+    let r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+    let dram_b16 = (r0 >> 16) & 1;
+    let ok = rb0 == want_e0
+        && rb1 == want_e1
+        && rb2 == want_e2
+        && dram_b16 == expect_dram
+        && (r2 & 0x0000_000e) == 0x0000_000e;
+    if ok {
+        info!(
+            "POST-FLR ECC [{label}]: OK ecc0={rb0:#010x} ecc1={rb1:#010x} ecc2={rb2:#010x} readout0={orig_r0:#010x}->{r0:#010x} (dram_b16={dram_b16}) readout2={orig_r2:#010x}->{r2:#010x}"
+        );
+        true
+    } else {
+        info!(
+            "POST-FLR ECC [{label}]: FAILED readback mismatch (ecc0={rb0:#010x}/{want_e0:#010x} ecc1={rb1:#010x}/{want_e1:#010x} ecc2={rb2:#010x}/{want_e2:#010x} r0={r0:#010x} r2={r2:#010x}) - restoring originals"
+        );
+        gpu.write32(regs::FEAT_OVR_ECC, orig_e0);
+        gpu.write32(regs::FEAT_OVR_ECC_1, orig_e1);
+        gpu.write32(regs::FEAT_OVR_ECC_2, orig_e2);
+        false
     }
 }
 

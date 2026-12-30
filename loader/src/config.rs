@@ -494,6 +494,12 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
     ini().and_then(|r| r.rebar_realloc)
 }
 
+/// Opt-in Ampere/Ada POST-FLR ECC override (`ecc = sram|full`, ini-only).
+#[cfg(feature = "tx")]
+pub fn ecc() -> Option<txini::EccMode> {
+    ini().and_then(|r| r.ecc)
+}
+
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
 /// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
 /// the host-decode window the expansion
