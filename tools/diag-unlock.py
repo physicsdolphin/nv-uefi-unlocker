@@ -297,6 +297,7 @@ Linux OVR prep (field notes from CachyOS/Arch, issue #237 comment 8157925166):
 
 import argparse
 import atexit
+import errno
 import hashlib
 import json
 import mmap
@@ -2203,25 +2204,26 @@ class Bar0:
             self.map = mmap.mmap(f.fileno(), 16 * 1024 * 1024)
         except OSError as e:
             f.close()
-            if e.errno == 1:
+            if e.errno == errno.EPERM:
                 # Secure Boot + CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y keeps
                 # integrity lockdown on (LOCKDOWN_PCI_ACCESS) even when the
                 # cmdline says lockdown=none/iomem=relaxed; unbinding does not
-                # help (issue #435).
+                # help (issue #435). EPERM can also come from another LSM or
+                # policy, so print the lockdown state instead of overclaiming.
                 state = _lockdown_state()
                 state_txt = (
                     f" (/sys/kernel/security/lockdown: {state})" if state else ""
                 )
                 raise RuntimeError(
-                    "mmap(resource0) EPERM - the kernel is locked down "
-                    f"(LOCKDOWN_PCI_ACCESS){state_txt}. Secure Boot with "
-                    "CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y forces integrity "
-                    "lockdown; lockdown=none on the cmdline cannot override it, "
-                    "and iomem=relaxed or --force-diag will not help. Boot with "
-                    "Secure Boot off and lockdown=integrity removed to read "
-                    "BAR0; the EFI loader log/readback is unaffected"
+                    "mmap(resource0) EPERM - denied by kernel lockdown "
+                    f"(LOCKDOWN_PCI_ACCESS) or another LSM/policy{state_txt}. "
+                    "On Secure Boot hosts with CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y "
+                    "the kernel forces integrity lockdown; lockdown=none on the "
+                    "cmdline cannot override it, and iomem=relaxed or --force-diag "
+                    "will not help. Boot with Secure Boot off and lockdown=integrity "
+                    "removed to read BAR0; the EFI loader log/readback is unaffected"
                 ) from e
-            if e.errno != 22:
+            if e.errno != errno.EINVAL:
                 raise
             # #246: CONFIG_IO_STRICT_DEVMEM kernels (Arch/Manjaro-style
             # configs) treat a driver-claimed BAR as exclusive - even for

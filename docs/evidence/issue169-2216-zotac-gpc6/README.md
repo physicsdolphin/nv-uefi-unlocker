@@ -38,3 +38,10 @@ Redactions applied to `ssdiag-0.8.24-fuse-window-redacted.txt`:
 - Removed `DISK:` / `PART:` inventory lines (volume labels / partition layout).
 - Redacted RAM DIMM part numbers (`(Micron [REDACTED])`).
 - No `--fuserows` / raw PDI dump is included.
+
+Encoding note: the raw evidence file is a mixed-encoding artifact as received. It starts
+with two UTF-8 replacement-character sequences (`ef bf bd ef bf bd`), followed by a
+UTF-16LE body and a trailing stray `0x0a` byte; Git therefore treats it as binary. The
+SHA-256 in the table above and in `SHA256SUMS.txt` is over the exact archived bytes
+(unchanged). To read it, strip the 6-byte prefix and the final byte, then decode the
+remainder as UTF-16LE.
