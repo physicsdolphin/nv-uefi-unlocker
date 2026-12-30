@@ -4,9 +4,11 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -45,6 +47,9 @@ class FakeGa102Bar:
             0x009A_020C: 0x0000_0800,
             0x0010_0B18: 0x002E_FFFF,
             0x0010_0B24: 0x002E_FFFF,
+            0x0010_0CE0: 0x0000_0308,
+            0x0011_8234: 0x0000_03FF,
+            0x0011_0100: 0x0000_0010,
             0x0014_04F0: 0x0000_0000,
             0x0014_04F4: 0x0000_0000,
             0x0014_04F8: 0x0000_0000,
@@ -136,6 +141,7 @@ class EccAndXveTests(unittest.TestCase):
         self.assertEqual(bar.writes, [])
         self.assertIn("FEAT_PLM_0(0x823800)=0xffffffff", out)
         self.assertIn("DRAM=OFF SRAM_bits=18", out)
+        self.assertIn("LMR(0x100ce0)=0x00000308", out)
         self.assertIn("LTC0_LTS0 ECC: STA=0x00040004", out)
         self.assertIn("XVE_C_PLM(0x088ff8)=0xffffffff", out)
 
@@ -195,6 +201,45 @@ class EccAndXveTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertFalse(res["reg_ok"])
 
+    def test_apply_ecc_override_full_lmr_guard_and_gfw_helpers(self):
+        mod = self.mod
+
+        # Post-DevInit LMR=0x308 with dram_b16=0 -> full must refuse with zero writes
+        bar_post = FakeGa102Bar()
+        bar_post.regs[0x0010_0CE0] = 0x0000_0308
+        with self.assertRaises(RuntimeError) as cm:
+            mod.apply_ecc_override(bar_post, "full", check_lmr_for_full=True)
+        self.assertIn("--ecc-flr", str(cm.exception))
+        self.assertEqual(bar_post.writes, [])
+
+        # sram is allowed post-DevInit (does not alter FB size / LMR)
+        res_sram = mod.apply_ecc_override(bar_post, "sram", check_lmr_for_full=True)
+        self.assertTrue(res_sram["ok"])
+
+        # Pre-DevInit LMR=0x0 -> full allowed
+        bar_pre = FakeGa102Bar()
+        bar_pre.regs[0x0010_0CE0] = 0x0
+        res_full = mod.apply_ecc_override(bar_pre, "full", check_lmr_for_full=True)
+        self.assertTrue(res_full["ok"])
+        self.assertTrue(res_full["decoded"]["dram"])
+
+        # _wait_gfw_pre_devinit advances from 0x1 to 0x101 while LMR==0
+        seq = iter([0x001, 0x001, 0x101])
+        class SeqBar(FakeGa102Bar):
+            def rd(self, off):
+                if off == 0x0011_8234:
+                    return next(seq, 0x101)
+                return super().rd(off)
+        sb = SeqBar()
+        sb.regs[0x0010_0CE0] = 0x0
+        self.assertEqual(mod._wait_gfw_pre_devinit(sb, timeout_s=0.1), 0x101)
+
+        # _wait_gfw_done returns True once GFW_BOOT&0xff==0xff and CPUCTL&0x10
+        ok, gfw, cpu = mod._wait_gfw_done(bar_pre, timeout_s=0.1)
+        self.assertTrue(ok)
+        self.assertEqual(gfw & 0xFF, 0xFF)
+        self.assertTrue(cpu & 0x10)
+
     def test_xve_cold_reset_gate_checks(self):
         mod = self.mod
         bar_ok = FakeGa102Bar(xve_plm=0xFFFF_FFFF)
@@ -216,6 +261,16 @@ class EccAndXveTests(unittest.TestCase):
         bar_turing = FakeGa102Bar(boot0=0x1620_00A1)
         with self.assertRaises(ValueError):
             mod.check_xve_cold_reset_gate(bar_turing)
+
+    def test_bound_driver_name_real_fs(self):
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as td:
+            # 未绑定(无 driver 符号链接)必须返回 None，不能误返 "driver"
+            self.assertIsNone(mod._bound_driver_name(td))
+            drv_dir = os.path.join(td, "fake_drivers", "nvidia")
+            os.makedirs(drv_dir)
+            os.symlink(drv_dir, os.path.join(td, "driver"))
+            self.assertEqual(mod._bound_driver_name(td), "nvidia")
 
     def test_unbound_preflight_blocks_loaded_modules_or_bound_driver(self):
         mod = self.mod

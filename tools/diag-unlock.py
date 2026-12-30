@@ -2198,12 +2198,13 @@ class Bar0:
         if start == 0:
             raise RuntimeError("BAR0 not assigned (device powered down?)")
         self.start = start
-        f = open(os.path.join(devpath, "resource0"), "r+b", 0)
+        self._file = open(os.path.join(devpath, "resource0"), "r+b", 0)
         self.bound_driver = None
         try:
-            self.map = mmap.mmap(f.fileno(), 16 * 1024 * 1024)
+            self.map = mmap.mmap(self._file.fileno(), 16 * 1024 * 1024)
         except OSError as e:
-            f.close()
+            self._file.close()
+            self._file = None
             if e.errno == errno.EPERM:
                 # Secure Boot + CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y keeps
                 # integrity lockdown on (LOCKDOWN_PCI_ACCESS) even when the
@@ -2255,13 +2256,14 @@ class Bar0:
                   "100% single-core spin)")
             _driver_io(drv, "unbind", devpath)
             self.bound_driver = drv
-            f = open(os.path.join(devpath, "resource0"), "r+b", 0)
+            self._file = open(os.path.join(devpath, "resource0"), "r+b", 0)
             try:
-                self.map = mmap.mmap(f.fileno(), 16 * 1024 * 1024)
+                self.map = mmap.mmap(self._file.fileno(), 16 * 1024 * 1024)
             except OSError as e2:
                 _driver_io(drv, "bind", devpath)
                 self.bound_driver = None
-                f.close()
+                self._file.close()
+                self._file = None
                 raise RuntimeError(
                     f"mmap(resource0) EINVAL even unbound ({e2}) - not the "
                     "strict-DEVMEM claim; driver re-bound"
@@ -2269,6 +2271,19 @@ class Bar0:
             _FORCE_DIAG_UNBOUND.append((devpath, drv))
             print("  force-diag: mmap OK unbound - strict-DEVMEM refusal confirmed; "
                   "the driver is re-bound automatically at exit")
+
+    def close(self):
+        m = getattr(self, "map", None)
+        if m is not None:
+            try:
+                m.close()
+            except BufferError:
+                pass
+            self.map = None
+        f = getattr(self, "_file", None)
+        if f is not None:
+            f.close()
+            self._file = None
 
     def rd(self, off):
         # Host-side last-resort net (ssdiag 0.7.4 parity, 2026-11-11 lesson):
@@ -8779,6 +8794,9 @@ FUSE_OPT_FEAT_OVR_DIS = 0x0082_03F0
 FBPA_CSTATUS = 0x009A_020C
 FBHUB_TOP_0 = 0x0010_0B18
 FBHUB_TOP_1 = 0x0010_0B24
+LOCAL_MEMORY_RANGE = 0x0010_0CE0
+GFW_BOOT = 0x0011_8234
+GFW_CPUCTL = 0x0011_0100
 LTC0_LTS0_ECC_CTL = 0x0014_04EC
 LTC0_LTS0_ECC_STA = 0x0014_04F0
 LTC0_LTS0_ECC_COR = 0x0014_04F4
@@ -8869,6 +8887,7 @@ def read_ampada_ecc_diag(bar):
         "fbpa_cstatus": bar.rd(FBPA_CSTATUS),
         "fbhub_top_0": bar.rd(FBHUB_TOP_0),
         "fbhub_top_1": bar.rd(FBHUB_TOP_1),
+        "local_mem_range": bar.rd(LOCAL_MEMORY_RANGE),
         "ltc0_sta": bar.rd(LTC0_LTS0_ECC_STA),
         "ltc0_cor": bar.rd(LTC0_LTS0_ECC_COR),
         "ltc0_unc": bar.rd(LTC0_LTS0_ECC_UNC),
@@ -8897,7 +8916,8 @@ def print_ampada_ecc_diag(bar, fam):
         print(f"  ECC decoded: DRAM={'ON' if dec['dram'] else 'OFF'} "
               f"SRAM_bits={dec['sram_bits']} ecc0_units=[{units}] R34={dec['r34_val']:#x}")
     print(f"  FBPA_CSTATUS(0x9a020c)={hx32(d['fbpa_cstatus'])} "
-          f"FBHUB_TOP(0x100b18/24)={hx32(d['fbhub_top_0'])}/{hx32(d['fbhub_top_1'])}")
+          f"FBHUB_TOP(0x100b18/24)={hx32(d['fbhub_top_0'])}/{hx32(d['fbhub_top_1'])} "
+          f"LMR(0x100ce0)={hx32(d['local_mem_range'])}")
     print(f"  LTC0_LTS0 ECC: STA={hx32(d['ltc0_sta'])} COR={hx32(d['ltc0_cor'])} "
           f"UNC={hx32(d['ltc0_unc'])} INTR3={hx32(d['ltc0_intr3'])}")
     xplm = d["xve_c_plm"]
@@ -8905,7 +8925,7 @@ def print_ampada_ecc_diag(bar, fam):
           f"XVE_RESET_CTRL(0x088700)={hx32(d['xve_reset_ctrl'])}")
 
 
-def apply_ecc_override(bar, mode, fam=None):
+def apply_ecc_override(bar, mode, fam=None, check_lmr_for_full=False):
     """在已开 FEAT_PLM_0 (0x823800) 且未禁用覆写前提下写入 ECC0/1/2 并严格回读验证。"""
     if mode not in ECC_OVERRIDE_MODES:
         raise ValueError(f"unknown ECC mode {mode!r} (expected stock, sram, or full)")
@@ -8926,6 +8946,15 @@ def apply_ecc_override(bar, mode, fam=None):
         raise RuntimeError(
             f"FEAT_PLM_0 (0x823800)={hx32(plm0)} is CLOSED (need 0xffffffff opened by UEFI "
             "SEC2 payload); zero GPU writes performed")
+    if check_lmr_for_full and mode == "full":
+        lmr = bar.rd(LOCAL_MEMORY_RANGE)
+        cur_r0 = bar.rd(FEAT_READOUT_0)
+        if lmr != 0 and ((cur_r0 >> 16) & 1) == 0:
+            raise RuntimeError(
+                f"LOCAL_MEMORY_RANGE (0x100ce0)={hx32(lmr)} already programmed by DevInit with "
+                "dram_b16=0; writing full post-DevInit causes kbusVerifyBar2_GM107 L2 evict "
+                "timeout - pass --ecc-flr to arm in the pre-DevInit GFW window; zero GPU writes "
+                "performed")
     cfg = ECC_OVERRIDE_MODES[mode]
     bar.wr(FEAT_OVR_ECC, cfg["ecc0"])
     bar.wr(FEAT_OVR_ECC_1, cfg["ecc1"])
@@ -9013,8 +9042,39 @@ def _wait_bar0_ready(bar, timeout_s=3.0):
         v = bar.rd(0)
         if v not in (0, 0xFFFF_FFFF) and _reg_readable(v):
             return v
-        time.sleep(0.05)
+        time.sleep(0.01)
     return bar.rd(0)
+
+
+def _wait_gfw_pre_devinit(bar, timeout_s=0.15):
+    """After FLR, wait for GFW_BOOT to leave 0x0/0x1 (hits 0x101 at ~127ms on GA102 while LMR==0)."""
+    deadline = time.monotonic() + timeout_s
+    gfw = bar.rd(GFW_BOOT)
+    while time.monotonic() < deadline:
+        gfw = bar.rd(GFW_BOOT)
+        if not _reg_readable(gfw):
+            break
+        if (gfw & 0xFF) == 0xFF or bar.rd(LOCAL_MEMORY_RANGE) != 0:
+            break
+        if gfw > 0x001:
+            break
+        time.sleep(0.002)
+    return gfw
+
+
+def _wait_gfw_done(bar, timeout_s=3.0):
+    """Wait for post-FLR GFW DevInit completion (GFW_BOOT&0xff==0xff and GFW_CPUCTL&0x10)."""
+    deadline = time.monotonic() + timeout_s
+    gfw = bar.rd(GFW_BOOT)
+    cpu = bar.rd(GFW_CPUCTL)
+    while time.monotonic() < deadline:
+        gfw = bar.rd(GFW_BOOT)
+        cpu = bar.rd(GFW_CPUCTL)
+        if _reg_readable(gfw) and _reg_readable(cpu):
+            if (gfw & 0xFF) == 0xFF and (cpu & 0x10) != 0:
+                return True, gfw, cpu
+        time.sleep(0.005)
+    return False, gfw, cpu
 
 
 def _run_ecc_override(devs, mode, do_flr=False):
@@ -9048,36 +9108,82 @@ def _run_ecc_override(devs, mode, do_flr=False):
     except (PermissionError, RuntimeError) as e:
         print(f"BAR0 unavailable: {e}", file=sys.stderr)
         return 1
-    if do_flr:
-        boot0 = _wait_bar0_ready(bar, timeout_s=3.0)
-        if boot0 in (0, 0xFFFF_FFFF):
-            print(f"ecc-override FAIL: PMC_BOOT_0 did not recover after FLR ({hx32(boot0)})",
-                  file=sys.stderr)
-            return 1
     try:
-        res = apply_ecc_override(bar, mode)
-    except (ValueError, RuntimeError) as e:
-        print(f"ecc-override REFUSED: {e}", file=sys.stderr)
-        return 2
-    die_id = (res["boot0"] >> 20) & 0xFFF
-    if die_id != 0x172:
+        if do_flr:
+            boot0 = _wait_bar0_ready(bar, timeout_s=3.0)
+            if boot0 in (0, 0xFFFF_FFFF):
+                print(f"ecc-override FAIL: PMC_BOOT_0 did not recover after FLR ({hx32(boot0)})",
+                      file=sys.stderr)
+                return 1
+            gfw_pre = _wait_gfw_pre_devinit(bar)
+            lmr_pre = bar.rd(LOCAL_MEMORY_RANGE)
+            print(f"ecc-override: pre-DevInit window GFW_BOOT={hx32(gfw_pre)} LMR={hx32(lmr_pre)}")
+        try:
+            res = apply_ecc_override(bar, mode, check_lmr_for_full=True)
+        except (ValueError, RuntimeError) as e:
+            print(f"ecc-override REFUSED: {e}", file=sys.stderr)
+            return 2
+        die_id = (res["boot0"] >> 20) & 0xFFF
+        if die_id not in (0x172, 0xB72):
+            print(
+                f"ecc-override NOTE: field-proven on GA102 (die 0x172/0xb72 / 10de:2208) only; "
+                f"detected die 0x{die_id:03x} ({res['fam']}) - verify VRAM/FBPA readback after modprobe")
+        if do_flr and res["ok"]:
+            gfw_ok, gfw_post, cpu_post = _wait_gfw_done(bar)
+            cfg = ECC_OVERRIDE_MODES[mode]
+            rb0 = bar.rd(FEAT_OVR_ECC)
+            rb1 = bar.rd(FEAT_OVR_ECC_1)
+            rb2 = bar.rd(FEAT_OVR_ECC_2)
+            r0 = bar.rd(FEAT_READOUT_0)
+            r2 = bar.rd(FEAT_READOUT_2)
+            lmr_post = bar.rd(LOCAL_MEMORY_RANGE)
+            fbpa_post = bar.rd(FBPA_CSTATUS)
+            fbhub_post = bar.rd(FBHUB_TOP_0)
+            dec_post = decode_feat_ecc(r0, r2)
+            survived = (
+                rb0 == cfg["ecc0"] and rb1 == cfg["ecc1"] and rb2 == cfg["ecc2"]
+                and int(dec_post["dram"]) == cfg["expect_dram"]
+                and (dec_post["sram_bits"] > 0) == cfg["expect_sram_any"]
+            )
+            res.update({
+                "ok": survived,
+                "ecc0": rb0, "ecc1": rb1, "ecc2": rb2,
+                "r0": r0, "r2": r2, "decoded": dec_post,
+            })
+            print(
+                f"ecc-override: post-GFW ({'OK' if gfw_ok else 'TIMEOUT'} GFW={hx32(gfw_post)} "
+                f"CPU={hx32(cpu_post)}) LMR={hx32(lmr_post)} FBPA_CS={hx32(fbpa_post)} "
+                f"FBHUB={hx32(fbhub_post)}")
+        dec = res["decoded"]
         print(
-            f"ecc-override NOTE: field-proven on GA102 (die 0x172 / 10de:2208) only; "
-            f"detected die 0x{die_id:03x} ({res['fam']}) - verify VRAM/FBPA readback after modprobe")
-    dec = res["decoded"]
-    print(
-        f"ecc-override [{mode}]: {bdf} PMC={hx32(res['boot0'])} "
-        f"ECC0={hx32(res['ecc0'])} ECC1={hx32(res['ecc1'])} ECC2={hx32(res['ecc2'])} "
-        f"R0={hx32(res['r0'])} (dram_b16={int(dec['dram'])}, sram_bits={dec['sram_bits']}) "
-        f"R2={hx32(res['r2'])} -> {'OK' if res['ok'] else 'READBACK MISMATCH'}")
-    if not res["ok"]:
-        return 1
-    print(
-        "ecc-override: next load driver (`modprobe -a nvidia nvidia_modeset nvidia_uvm "
-        "nvidia_drm`). On consumer GeForce PCI IDs, nvidia-smi/CUDA suppress ECC reporting; "
-        "verify with `diag-unlock.py` (FBPA_CSTATUS 0x9a020c, FBHUB 0x100b18, LTC0 0x1404f0) "
-        "and VRAM total.")
-    return 0
+            f"ecc-override [{mode}]: {bdf} PMC={hx32(res['boot0'])} "
+            f"ECC0={hx32(res['ecc0'])} ECC1={hx32(res['ecc1'])} ECC2={hx32(res['ecc2'])} "
+            f"R0={hx32(res['r0'])} (dram_b16={int(dec['dram'])}, sram_bits={dec['sram_bits']}) "
+            f"R2={hx32(res['r2'])} -> {'OK' if res['ok'] else 'READBACK MISMATCH'}")
+        if not res["ok"]:
+            return 1
+        print(
+            "ecc-override: next load driver (`modprobe -a nvidia nvidia_modeset nvidia_uvm "
+            "nvidia_drm`). On consumer GeForce PCI IDs, nvidia-smi/CUDA suppress ECC reporting; "
+            "verify with `diag-unlock.py` (FBPA_CSTATUS 0x9a020c, FBHUB 0x100b18, LMR 0x100ce0, "
+            "LTC0 0x1404f0) and VRAM total.")
+        return 0
+    finally:
+        bar.close()
+
+
+def _ensure_pci_mem_decode(devpath):
+    """SBR 后确保 PCI Command MEM_ENABLE(bit1) 为 1，避免无驱动设备 BAR0 全 F。"""
+    cfg = os.path.join(devpath, "config")
+    try:
+        with open(cfg, "r+b") as f:
+            f.seek(0x04)
+            cmd = int.from_bytes(f.read(2), "little")
+            if (cmd & 0x2) == 0:
+                f.seek(0x04)
+                f.write(int.to_bytes(cmd | 0x2, 2, "little"))
+    except OSError:
+        pass
 
 
 def _run_xve_cold_reset(devs):
@@ -9109,22 +9215,25 @@ def _run_xve_cold_reset(devs):
     try:
         pre = check_xve_cold_reset_gate(bar)
     except (ValueError, RuntimeError) as e:
+        bar.close()
         print(f"xve-cold-reset REFUSED: {e}", file=sys.stderr)
         return 2
     die_id = (pre["boot0"] >> 20) & 0xFFF
-    if die_id != 0x172:
+    if die_id not in (0x172, 0xB72):
         print(
-            f"xve-cold-reset NOTE: field-proven on GA102 (die 0x172 / 10de:2208) only; "
+            f"xve-cold-reset NOTE: field-proven on GA102 (die 0x172/0xb72 / 10de:2208) only; "
             f"detected die 0x{die_id:03x} ({pre['fam']})")
     bar.wr(XVE_RESET_CTRL, XVE_COLD_RESET_ARM)
     rb = bar.rd(XVE_RESET_CTRL)
     if rb != XVE_COLD_RESET_ARM:
+        bar.close()
         print(
             f"xve-cold-reset REFUSED: NV_XVE_RESET_CTRL arm readback mismatch "
             f"(wrote {hx32(XVE_COLD_RESET_ARM)}, read {hx32(rb)}); SBR not triggered",
             file=sys.stderr)
         return 1
     print(f"xve-cold-reset: {bdf} armed XVE_RESET_CTRL={hx32(rb)}; triggering {sub_reset}")
+    bar.close()
     t0 = time.monotonic()
     try:
         with open(sub_reset, "w") as f:
@@ -9132,13 +9241,23 @@ def _run_xve_cold_reset(devs):
     except OSError as e:
         print(f"xve-cold-reset FAIL: reset_subordinate write failed: {e}", file=sys.stderr)
         return 1
-    boot0 = _wait_bar0_ready(bar, timeout_s=4.0)
-    elapsed_ms = int((time.monotonic() - t0) * 1000)
-    xplm_post = bar.rd(XVE_C_PLM)
-    fplm_post = bar.rd(0x0082_3804)
-    plm0_post = bar.rd(FEAT_PLM_0)
-    ss0_post = bar.rd(0x0082_381C)
-    x700_post = bar.rd(XVE_RESET_CTRL)
+    time.sleep(0.5)
+    _ensure_pci_mem_decode(devpath)
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError) as e:
+        print(f"xve-cold-reset FAIL: BAR0 reopen after SBR failed: {e}", file=sys.stderr)
+        return 1
+    try:
+        boot0 = _wait_bar0_ready(bar, timeout_s=4.0)
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        xplm_post = bar.rd(XVE_C_PLM)
+        fplm_post = bar.rd(0x0082_3804)
+        plm0_post = bar.rd(FEAT_PLM_0)
+        ss0_post = bar.rd(0x0082_381C)
+        x700_post = bar.rd(XVE_RESET_CTRL)
+    finally:
+        bar.close()
     ok = (
         boot0 == pre["boot0"]
         and xplm_post != 0xFFFF_FFFF
