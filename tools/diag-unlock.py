@@ -8831,32 +8831,35 @@ _FEAT_ECC0_UNITS = (
 
 # GA102 (10de:2208) 3 模式实测验证表:
 # - stock: 恢复默认 ECC=OFF
-# - sram : dram_b16=0, 18 个 SRAM ECC 位置 1 (0 显存/带宽损失; L2 LTC 硬件校验实测激活)
-# - full : dram_b16=1, 带内 1/16 GDDR6X DRAM ECC + 18 SRAM 位 (12288->11520 MiB, -15.2% 带宽)
+# - sram : dram_b16=0, 17 个 P8 安全 SRAM ECC 位置 1 (排除 0x823810[9:8]->R0[25] P0 148W 锁频位;
+#          0 显存/带宽损失; L2 LTC 硬件校验实测激活; 实测 P8 8.13 W 空载)
+# - full : dram_b16=1, 带内 1/16 GDDR6X DRAM ECC + 17 P8 安全 SRAM 位 (12288->11520 MiB, -15.2% 带宽)
 ECC_OVERRIDE_MODES = {
     "stock": {
         "ecc0": 0x0088_8888,
         "ecc1": 0x002A_AAAA,
         "ecc2": 0x0000_0008,
+        "ada_ecc1": 0x00AA_AAAA,
+        "ada_ecc2": 0x0000_000A,
         "expect_dram": 0,
         "expect_sram_any": False,
         "desc": "stock ECC OFF",
     },
     "sram": {
         "ecc0": 0x0098_9999,
-        "ecc1": 0x00FF_FFFF,
+        "ecc1": 0x00FF_FEFF,
         "ecc2": 0x0000_000F,
         "expect_dram": 0,
         "expect_sram_any": True,
-        "desc": "SRAM ECC ON (dram_b16=0, zero VRAM/BW loss on GA102 10de:2208)",
+        "desc": "SRAM ECC ON (dram_b16=0, P8-safe 0x00fffeff excl R0[b25], zero VRAM/BW loss on GA102)",
     },
     "full": {
         "ecc0": 0x0099_9999,
-        "ecc1": 0x00FF_FFFF,
+        "ecc1": 0x00FF_FEFF,
         "ecc2": 0x0000_000F,
         "expect_dram": 1,
         "expect_sram_any": True,
-        "desc": "DRAM + SRAM ECC ON (dram_b16=1, 1/16 in-band parity on GA102 10de:2208)",
+        "desc": "DRAM + SRAM ECC ON (dram_b16=1, P8-safe 0x00fffeff excl R0[b25], 1/16 in-band parity)",
     },
 }
 
@@ -9035,16 +9038,19 @@ def apply_ecc_override(bar, mode, fam=None, check_lmr_for_full=False):
                 "timeout - pass --ecc-flr to arm in the pre-DevInit GFW window; zero GPU writes "
                 "performed")
     cfg = ECC_OVERRIDE_MODES[mode]
-    bar.wr(FEAT_OVR_ECC, cfg["ecc0"])
-    bar.wr(FEAT_OVR_ECC_1, cfg["ecc1"])
-    bar.wr(FEAT_OVR_ECC_2, cfg["ecc2"])
+    want_e0 = cfg["ecc0"]
+    want_e1 = cfg["ada_ecc1"] if (fam == "ada" and "ada_ecc1" in cfg) else cfg["ecc1"]
+    want_e2 = cfg["ada_ecc2"] if (fam == "ada" and "ada_ecc2" in cfg) else cfg["ecc2"]
+    bar.wr(FEAT_OVR_ECC, want_e0)
+    bar.wr(FEAT_OVR_ECC_1, want_e1)
+    bar.wr(FEAT_OVR_ECC_2, want_e2)
     rb0 = bar.rd(FEAT_OVR_ECC)
     rb1 = bar.rd(FEAT_OVR_ECC_1)
     rb2 = bar.rd(FEAT_OVR_ECC_2)
     r0 = bar.rd(FEAT_READOUT_0)
     r2 = bar.rd(FEAT_READOUT_2)
     dec = decode_feat_ecc(r0, r2)
-    reg_ok = (rb0 == cfg["ecc0"] and rb1 == cfg["ecc1"] and rb2 == cfg["ecc2"])
+    reg_ok = (rb0 == want_e0 and rb1 == want_e1 and rb2 == want_e2)
     readout_ok = (
         int(dec["dram"]) == cfg["expect_dram"]
         and (dec["sram_bits"] > 0) == cfg["expect_sram_any"]

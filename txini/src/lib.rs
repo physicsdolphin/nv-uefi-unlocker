@@ -653,11 +653,12 @@ pub enum RebarRealloc {
     BestEffort,
 }
 
-/// Ampere/Ada 常开岛 ECC 覆写模式 (`ecc = sram|full`, 仅 tx.ini, 默认关闭):
+/// Ampere/Ada 常开岛 ECC 覆写模式 (`ecc = sram|full|off|stock`, 仅 tx.ini, 默认关闭):
 /// 在 POST-FLR 后经由 UEFI SEC2 载荷已打开的 FEAT_PLM_0 (0x823800=0xffffffff)
 /// 写入 FEAT_OVR_ECC/ECC_1/ECC_2 (0x82380c/10/2c)。
-/// - `Sram`: dram_b16=0, 18 个 SRAM ECC 位置 1 (GA102 实测 0 显存/带宽损失);
-/// - `Full`: dram_b16=1, 1/16 带内 DRAM + 18 SRAM ECC (GA102 实测 12288->11520 MiB)。
+/// - `Sram`: dram_b16=0, 17 个 P8 安全 SRAM ECC 位置 1 (排除 0x823810[9:8]->R0[25] P0 锁频位, 0 显存/带宽损失);
+/// - `Full`: dram_b16=1, 1/16 带内 DRAM + 17 P8 安全 SRAM ECC (GA102 实测 12288->11520 MiB);
+/// - `off` / `stock`: 显式关闭覆写 (等同不设该键)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EccMode {
     Sram,
@@ -1609,9 +1610,12 @@ pub fn resolve(
             "cmp_gen3" => r.cmp_gen3 = flag_value(e, &mut errs).unwrap_or(false),
             "quadro" => r.quadro = flag_value(e, &mut errs),
             "ecc" => {
-                r.ecc = enum_value(e, &["sram", "full"], &mut errs).map(|s| match s {
-                    "full" => EccMode::Full,
-                    _ => EccMode::Sram,
+                r.ecc = enum_value(e, &["sram", "full", "off", "stock"], &mut errs).and_then(|s| {
+                    match s {
+                        "full" => Some(EccMode::Full),
+                        "sram" => Some(EccMode::Sram),
+                        _ => None,
+                    }
                 });
             }
             "msix" => r.msix = flag_value(e, &mut errs).unwrap_or(false),
@@ -2788,9 +2792,11 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
     #[test]
     fn ecc_key_modes_and_rejections() {
         assert_eq!(resolve_ok("").ecc, None);
+        assert_eq!(resolve_ok("ecc = off\n").ecc, None);
+        assert_eq!(resolve_ok("ecc = stock\n").ecc, None);
         assert_eq!(resolve_ok("ecc = sram\n").ecc, Some(EccMode::Sram));
         assert_eq!(resolve_ok("ecc = full\n").ecc, Some(EccMode::Full));
-        for bad in ["ecc", "ecc =", "ecc = true", "ecc = stock", "ecc = bogus"] {
+        for bad in ["ecc", "ecc =", "ecc = true", "ecc = bogus"] {
             assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
         }
         assert_eq!(markers_for("ecc"), &[] as &[&str]);

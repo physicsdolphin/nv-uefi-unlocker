@@ -3528,8 +3528,12 @@ pub struct EccArmState {
 #[cfg(feature = "tx")]
 pub fn apply_ecc_override_pre_gfw(gpu: &TxGpu, mode: txini::EccMode) -> Option<EccArmState> {
     let (label, want_e0, want_e1, want_e2, expect_dram) = match mode {
-        txini::EccMode::Sram => ("sram", 0x0098_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 0u32),
-        txini::EccMode::Full => ("full", 0x0099_9999u32, 0x00ff_ffffu32, 0x0000_000fu32, 1u32),
+        // GA102 (10de:2208) FLR-isolated bisect: FEAT_OVR_ECC_1 (0x823810) pair 4
+        // (bits 9:8 -> READOUT_0[25]) alone locks the GPU in P0 (~148 W, idle=Not Active)
+        // until FLR. Keeping pair 4 at stock 0b10 (0x00ff_feff) enables all 17 P8-safe
+        // SRAM ECC bits (R0=0xed8e_f300, R2=0x0f) with clean P8 (~8 W) idle.
+        txini::EccMode::Sram => ("sram", 0x0098_9999u32, 0x00ff_feffu32, 0x0000_000fu32, 0u32),
+        txini::EccMode::Full => ("full", 0x0099_9999u32, 0x00ff_feffu32, 0x0000_000fu32, 1u32),
     };
     // Wait briefly (up to 150ms) for GFW_BOOT to advance past 0x001 (hits 0x101
     // at ~127ms on GA102 while LMR is still 0x0).

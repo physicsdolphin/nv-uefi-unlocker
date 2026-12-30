@@ -212,14 +212,14 @@ class EccAndXveTests(unittest.TestCase):
 
         r_sram = mod.apply_ecc_override(bar, "sram")
         self.assertTrue(r_sram["ok"])
-        self.assertEqual(r_sram["r0"], 0xEF8E_F300)
+        self.assertEqual(r_sram["r0"], 0xED8E_F300)
         self.assertEqual(r_sram["r2"], 0x0000_000E)
         self.assertFalse(r_sram["decoded"]["dram"])
-        self.assertEqual(r_sram["decoded"]["sram_bits"], 18)
+        self.assertEqual(r_sram["decoded"]["sram_bits"], 17)
 
         r_full = mod.apply_ecc_override(bar, "full")
         self.assertTrue(r_full["ok"])
-        self.assertEqual(r_full["r0"], 0xEF8F_F300)
+        self.assertEqual(r_full["r0"], 0xED8F_F300)
         self.assertTrue(r_full["decoded"]["dram"])
 
         r_stock = mod.apply_ecc_override(bar, "stock")
@@ -228,6 +228,16 @@ class EccAndXveTests(unittest.TestCase):
         self.assertEqual(r_stock["r2"], 0x0000_0000)
         self.assertFalse(r_stock["decoded"]["dram"])
         self.assertEqual(r_stock["decoded"]["sram_bits"], 0)
+
+        # Ada (AD107 0x1970_00a1): stock restore writes Ada defaults (0x00aa_aaaa / 0x0a)
+        bar_ada = FakeGa102Bar(boot0=0x1970_00A1)
+        r_ada_sram = mod.apply_ecc_override(bar_ada, "sram")
+        self.assertTrue(r_ada_sram["ok"])
+        self.assertEqual(r_ada_sram["ecc1"], 0x00FF_FEFF)
+        r_ada_stock = mod.apply_ecc_override(bar_ada, "stock")
+        self.assertTrue(r_ada_stock["ok"])
+        self.assertEqual(r_ada_stock["ecc1"], 0x00AA_AAAA)
+        self.assertEqual(r_ada_stock["ecc2"], 0x0000_000A)
 
     def test_apply_ecc_override_preflight_refusals_write_nothing(self):
         mod = self.mod
