@@ -218,7 +218,7 @@ impl PciIo {
     /// DWORD config read that distinguishes a firmware-rejected access from
     /// a legal value: `None` on any non-SUCCESS status. Used by the CMP
     /// fuse-shadow PCIe capability walk / LnkCtl2 read-back.
-    #[cfg(feature = "tx")]
+    #[cfg(feature = "diag")]
     pub fn config_try_read_u32(&self, offset: u32) -> Option<u32> {
         let mut v = 0u32;
         let st = self.config_read_raw(PciWidth::Uint32, offset, 1, &mut v as *mut _ as *mut c_void);
@@ -409,19 +409,11 @@ impl PciIo {
     /// cannot be evaluated at all (the device is then assumed powered on).
     #[cfg(feature = "diag")]
     pub fn pm_cap(&self) -> Option<u8> {
-        if self.config_read_u16(0x06) & 0x10 == 0 {
-            return None; // STATUS.CAP_LIST absent
-        }
-        let mut ptr = self.config_read_u8(0x34) & 0xfc;
-        let mut guard = 0;
-        while ptr != 0 && guard < 48 {
-            if self.config_read_u8(ptr.into()) == 0x01 {
-                return Some(ptr);
-            }
-            ptr = self.config_read_u8(ptr as u32 + 1) & 0xfc;
-            guard += 1;
-        }
-        None
+        crate::pci_cap_core::find_cap(
+            |off| self.config_try_read_u32(u32::from(off)),
+            crate::pci_cap_core::CAP_ID_PM,
+        )
+        .map(|(off, _)| off)
     }
 
     /// Walk the legacy capability list for the PCI Express capability
@@ -429,23 +421,14 @@ impl PciIo {
     /// offset is right on every card measured here, but nothing guarantees it,
     /// and "Device Control bit 15" written into an unrelated dword is not a
     /// reset - it is an arbitrary config-space write that leaves the function
-    /// untouched. Same iteration guard as `pm_cap` (a self-referential chain
-    /// would otherwise hang the firmware app with no log line).
+    /// untouched. Cycle-guarded and range-checked via `pci_cap_core`.
     #[cfg(feature = "diag")]
     pub fn pcie_cap(&self) -> Option<u8> {
-        if self.config_read_u16(0x06) & 0x10 == 0 {
-            return None; // STATUS.CAP_LIST absent
-        }
-        let mut ptr = self.config_read_u8(0x34) & 0xfc;
-        let mut guard = 0;
-        while ptr != 0 && guard < 48 {
-            if self.config_read_u8(ptr.into()) == 0x10 {
-                return Some(ptr);
-            }
-            ptr = self.config_read_u8(ptr as u32 + 1) & 0xfc;
-            guard += 1;
-        }
-        None
+        crate::pci_cap_core::find_cap(
+            |off| self.config_try_read_u32(u32::from(off)),
+            crate::pci_cap_core::CAP_ID_PCIE,
+        )
+        .map(|(off, _)| off)
     }
 
     /// PMCSR read (PM capability + 4). Bits 1:0 = PowerState.

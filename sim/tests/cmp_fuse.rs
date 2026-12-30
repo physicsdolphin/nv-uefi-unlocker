@@ -23,6 +23,9 @@
 
 extern crate alloc;
 
+#[path = "../../loader/src/pci_cap_core.rs"]
+mod pci_cap_core;
+
 #[path = "../../loader/src/cmp_fuse_core.rs"]
 mod cmp_fuse_core;
 

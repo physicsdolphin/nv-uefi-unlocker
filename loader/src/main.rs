@@ -30,6 +30,7 @@ mod gop;
 mod keywait;
 mod logging;
 mod pci;
+mod pci_cap_core;
 #[cfg(feature = "diag")]
 mod platform;
 #[cfg(feature = "diag")]

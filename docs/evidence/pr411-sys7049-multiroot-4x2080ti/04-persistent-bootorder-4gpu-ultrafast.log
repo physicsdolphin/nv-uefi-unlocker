@@ -1,0 +1,678 @@
+[    103ms] INFO : loader::logging: log file \loader.log opened on boot volume
+[    106ms] INFO : loader::logging: PRESERVE-LOG: previous log renamed to \loader-20261229-1744.log (404461 bytes)
+[    106ms] INFO : loader::logging: nv-uefi-unlocker v2.3.0-rc6 (tx builds carry the gated transaction; readonly = console output only)
+[    106ms] INFO : loader::logging: CONSOLE: console = off (tx.ini console = off or legacy \tx-no-console.txt) - console mirror off from boot (fully silent run; combine with the armed marker)
+[    106ms] INFO : loader: BOOT: logger init returned, main continuing
+[    106ms] INFO : loader: ULTRAFAST: \tx-ultrafast.txt present - diagnostic probes skipped; quiet + no-canary + marker-only flush folded in; verdict readbacks unchanged
+[    106ms] INFO : loader::config: INI: \tx.ini present and honored; marker files remain valid for every arm not set here (docs/tx-ini.md)
+[    106ms] INFO : loader: BOOT: diag7 log-commit=0 (0=v2.1.9 default, 1=+marker Close, 2=+create Close; auto-degrades to 0 if the reopen chain refuses)
+[    106ms] INFO : loader: QUIET: quiet profile on (\tx-quiet.txt or \tx-ultrafast.txt) - console shows verdict lines only; every line still lands in \loader.log
+[    106ms] INFO : loader: WATCHDOG: disabled
+[    106ms] INFO : loader::banner: ==================================================
+[    106ms] INFO : loader::banner:  nv-uefi-unlocker v2.3.0-rc6 (built Wed 2026-12-30 01:26:18 +08:00)
+[    106ms] INFO : loader::banner:  ** TX BUILD: CONTAINS GPU-WRITE PATHS **
+[    107ms] INFO : loader::banner: PROMPT: armed \i_know_what_i_am_doing.txt = 5s auto-run, any key aborts; multi-GPU: all supported cards in order, \tx-select-bdf.txt (bb:dd.f) pins one; failure = emergency FLR (next card still runs)
+[    108ms] INFO : loader::banner: ==================================================
+[    108ms] INFO : loader::banner: PHASE: CONFIRM
+[    111ms] INFO : loader::chainload: EARLY: reconnect pass over 467 PciIo handles (NVIDIA display skipped)
+[    259ms] INFO : loader::chainload: EARLY: reconnect skipped on NVIDIA display Handle(0x62c38518)
+[    270ms] INFO : loader::chainload: EARLY: reconnect skipped on NVIDIA display Handle(0x62be1c98)
+[    308ms] INFO : loader::chainload: EARLY: reconnect skipped on NVIDIA display Handle(0x62b49618)
+[    320ms] INFO : loader::chainload: EARLY: reconnect skipped on NVIDIA display Handle(0x62a43418)
+[    334ms] INFO : loader::chainload: EARLY: reconnect pass done
+[    335ms] INFO : loader: FLUSH: ultrafast - count-based flush off (stage-marker lines only)
+[    335ms] INFO : loader::keywait: INPUT-SETTLE: ConIn reset ok
+[    335ms] INFO : loader::keywait: INPUT-SETTLE: drained 0 buffered key(s)
+[    636ms] INFO : loader::keywait: INPUT-SETTLE: settle done after 300 ms, discarded 0 key(s), quiet 300 ms, 0 swallowed after suppression
+[    636ms] INFO : loader::preflight: PREFLIGHT: CSM PRESENT (EFI_LEGACY_BIOS_PROTOCOL installed - legacy OpROMs may own the console; CSM failure shapes: docs/csm-compat.md)
+[    636ms] INFO : loader: CONFIRM: armed mode (i_know_what_i_am_doing, marker or tx.ini) - 2s countdown auto-runs, ANY key aborts
+[    636ms] INFO : loader::pci: PHASE: ENUMERATE (read-only)
+[    637ms] INFO : loader::pci: ENUMERATE: 467 PciIo handles
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:05.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:1c.0 buses=0x00010100 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(28739) lnkcap=Some(24264771) bcr=Some(19) | D0 ldis=0 LA=1 spd=x3 w=x4 secbus=0x01
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:1d.0 buses=0x00020200 pmcsr=Some(0) lnkctl=Some(0) lnksta=Some(6145) lnkcap=Some(158494739) bcr=Some(16) | D0 ldis=0 LA=0 spd=x1 w=x0 secbus=0x02
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:00:1d.1 buses=0x00040300 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(28690) lnkcap=Some(175259667) bcr=Some(27) | D0 ldis=0 LA=1 spd=x2 w=x1 secbus=0x03
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:03:00.0 buses=0x20040403 pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(4114) lnkcap=Some(56338) bcr=Some(27) | D0 ldis=0 LA=1 spd=x2 w=x1 secbus=0x04
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:00.0 buses=0x00181817 pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(45313) lnkcap=Some(24787203) bcr=Some(19) | D0 ldis=0 LA=1 spd=x1 w=x16 secbus=0x18
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:07.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:07.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:07.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:14.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    638ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:15.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:16.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:17.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:17.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:17.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:17.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    639ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:17:1f.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:00.0 buses=0x003b3b3a pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(45313) lnkcap=Some(91896067) bcr=Some(19) | D0 ldis=0 LA=1 spd=x1 w=x16 secbus=0x3b
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:07.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:07.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:07.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:08.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:3a:09.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:00.0 buses=0x005e5e5d pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(12419) lnkcap=Some(159004931) bcr=Some(19) | D0 ldis=0 LA=1 spd=x3 w=x8 secbus=0x5e
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:07.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:07.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:07.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:0e.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:0e.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:0f.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:10.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:10.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:12.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:12.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:12.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:15.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:16.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:16.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:5d:17.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:80:05.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:80:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:80:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:80:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:80:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:00.0 buses=0x00868685 pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(45313) lnkcap=Some(24787203) bcr=Some(19) | D0 ldis=0 LA=1 spd=x1 w=x16 secbus=0x86
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:07.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:07.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:07.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    640ms] INFO : loader::pci: PORT-DIAG: 0000:85:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:14.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:15.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:16.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:17.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:17.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:17.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:17.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.5 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:85:1f.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:00.0 buses=0x00afafae pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(45313) lnkcap=Some(91896067) bcr=Some(19) | D0 ldis=0 LA=1 spd=x1 w=x16 secbus=0xaf
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:07.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:07.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:07.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:08.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:ae:09.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    641ms] INFO : loader::pci: PORT-DIAG: 0000:d7:00.0 buses=0x00d8d8d7 pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(12419) lnkcap=Some(159004931) bcr=Some(19) | D0 ldis=0 LA=1 spd=x3 w=x8 secbus=0xd8
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:05.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:07.0 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:07.1 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:07.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:07.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:07.4 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:07.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:0e.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:0e.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:0f.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:10.2 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:10.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:12.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:12.6 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:12.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    642ms] INFO : loader::pci: PORT-DIAG: 0000:d7:15.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    643ms] INFO : loader::pci: PORT-DIAG: 0000:d7:16.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    643ms] INFO : loader::pci: PORT-DIAG: 0000:d7:16.7 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    643ms] INFO : loader::pci: PORT-DIAG: 0000:d7:17.3 DEAD (vendor 0xffff) - judged by SLOT-REVIVE only when \tx-revive-dead-slot.txt is armed
+[    643ms] INFO : loader::pci: ENUMERATE: 4 NVIDIA display adapters present:
+[    643ms] INFO : loader::pci: ENUMERATE:   candidate 0000:18:00.0 dev=10de:1e04
+[    643ms] INFO : loader::pci: ENUMERATE:   candidate 0000:3b:00.0 dev=10de:1e04
+[    643ms] INFO : loader::pci: ENUMERATE:   candidate 0000:86:00.0 dev=10de:1e04
+[    643ms] INFO : loader::pci: ENUMERATE:   candidate 0000:af:00.0 dev=10de:1e04
+[    693ms] INFO : loader::tx_prep: GOP-PROBE: ultrafast - skipped
+[    743ms] INFO : loader::tx_prep: SAMPLE: ultrafast - skipped
+[    796ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-select-bdf.txt absent
+[    797ms] INFO : loader::pci: ENUMERATE: no tx-select-bdf marker - every supported card runs, in enumeration order (4 found)
+[   1157ms] INFO : loader::tx: TX-ASSET-DIAG: \v67-direct-ss.bin absent
+[   2661ms] INFO : loader::tx_prep: CONFIRM: 2s armed countdown elapsed - PROCEED (marker file opted in)
+[   2661ms] INFO : loader::preflight: PREFLIGHT: ReBAR is optional tuning - the unlock does not require it (per-GPU cap details above)
+[   2662ms] INFO : loader::pci: ENUMERATE: no tx-select-bdf marker - every supported card runs, in enumeration order (4 found)
+[   2662ms] INFO : loader::tx: TX-ROOT-DIR: ultrafast - skipped (stick-content dump is diagnostic-only)
+[   2662ms] INFO : loader: TX: ===== target 1/4: 10de:1e04 @ 0000:18:00.0 =====
+[   2664ms] INFO : loader: TPC-EDIT: ARMED for 10de:1e04: auto=Some("all-off") unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] gpc=[false,false,false,false,false,false,false] ring_steps=0 ring_cmds=[0x0,0x0,0x0,0x0] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is experimental pure GPC availability: clears GPC-level disable/CP/DEFECTIVE/CTRL only and never writes TPC shadows - combine with tpc_unlock to enable TPCs; requires STATUS_OPT_GPC + topology latches to match or the stage fails/restores; ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA102 experimental explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)
+[   2665ms] INFO : loader: REBAR-AUTO: usable FB 22528 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 15, advertise field 9 (aperture 32768 MiB, advertised top 32768 MiB; demand = max(select, advertise-top))
+[   2671ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[   3188ms] INFO : loader::platform: PLATFORM-ACPI: Medium-confidence evaluated _CRS pool Window { start: 61847529062400, end: 62122406969343 } joins the host aperture candidates
+[   3188ms] INFO : loader::platform: PLATFORM-WINDOW: GPU 0000:18:00.0 bus 24 chain 1 assigned pool Some(Window { start: 62121870098432, end: 62122173136895 }) host aperture Some(Window { start: 61847516479488, end: 61847525916671 }) occupancy 16 merged windows (target BAR1 Some(Window { start: 62121870098432, end: 62122138533887 }))
+[   3188ms] INFO : loader::platform: PLATFORM-ACPI: _CRS confidence=Medium (method evaluated (root \_SB_.PC01, 3 mem / 1 qword, template_clean=true, osys_override=Some(2015) used=false, steps=206); validated non-prefetchable 64-bit high pool (shape/RAM/OSYS ok; Medium-confidence auto ceiling candidate)) pool Some(Window { start: 61847529062400, end: 62122406969343 }) - hint only; config-space/root-bridge descriptors are authoritative
+[   3188ms] INFO : loader::platform: PLATFORM-FIT: requested select 15 advertise 9 -> static select 15 advertise 9 aperture 32768 MiB fits=false limit=WindowTooSmall adv_clamped=false select_clamped=false (base 0x387fe0000000 factor 0x20000000)
+[   3188ms] INFO : loader::platform: PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place - fits=false is NOT a final verdict) -> select 15 advertise 9 aperture 32768 MiB fits=true enforceable=true limit=None place_base=Some(61847529062400)
+[   3189ms] INFO : loader: TX: rebar pair arm (target size_idx 15, advertise field 9, route XVE-MMIO pair, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)
+[   3191ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[   3191ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[   3191ms] INFO : loader: REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)
+[   3193ms] INFO : loader::revive: GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)
+[   3193ms] INFO : loader::revive: GPU-SBR: bookkeeping BAR3: base=0x5000 gran=32 vs config base=0x5000 gran=0 MISMATCH
+[   3195ms] INFO : loader::revive: GPU-SBR: parent port 0000:17:00.0 (sec=0x18 sub=0x18)
+[   3195ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:18:00.1 class=0x040300 pre_cmd=0x0146 -> Ok(())
+[   3196ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:18:00.2 class=0x0c0330 pre_cmd=0x0146 -> Ok(())
+[   3196ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:18:00.3 class=0x0c8000 pre_cmd=0x0146 -> Ok(())
+[   3196ms] INFO : loader::revive: SLOT-REVIVE: SBR assert bcr 0x0013 -> 0x0053
+[   3296ms] INFO : loader::revive: SLOT-REVIVE: SBR de-assert bcr -> 0x0013; waiting 2 s for the link to retrain
+[   5296ms] INFO : loader::revive: GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config
+[   5296ms] INFO : loader::revive: GPU-SBR: ROM BAR restored 0xaa000000 (readback 0xaa000000)
+[   5296ms] INFO : loader::revive: GPU-SBR: command restored 0x0147 (readback 0x0147)
+[   5396ms] INFO : loader::revive: GPU-SBR: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[   5396ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline
+[   5403ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[   5924ms] INFO : loader::rebar_place: REBAR-PLACE: GCD free MMIO [0x384000000000,0x387fdfffffff] (confidence High, source evaluated _CRS) desc=[0x383ffff38000+0x3fe00c8000] caps=0xc000000000000000 attrs=0x0 - Stage B expansion target criterion (intersected with source ceiling)
+[   5925ms] INFO : loader::rebar_place: REBAR-PLACE: expanding parent pf [Some(Window { start: 62121870098432, end: 62122173136895 })] -> [0x384000000000,0x3848020fffff], moving BAR1 0x387fe0000000 -> 0x384000000000 for demand 0x800000000, relocating 3 sibling BAR(s) 0x387ff0000000->0x384800000000 0x387ff2000000->0x384802000000 0x387ff2040000->0x384802040000
+[   5925ms] INFO : loader::rebar_place: REBAR-PLACE: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[   5925ms] INFO : loader::rebar_place: REBAR-PLACE: placed base=0x384000000000 aperture=0x800000000 live window=Some(Window { start: 61847529062400, end: 61881923403775 }) expanded=true contained=true - the XVE pair may now select the size without flooring out of the window
+[   5927ms] INFO : loader::tx: REBAR: BEGIN (MMIO-mirror pair via XVE, readback each; advertise field 9 (top size_idx 15), select size_idx 15 = 32768 MiB aperture)
+[   5929ms] INFO : loader::tx: REBAR: FINAL mask 0x000ffc00 -> 0x000ffc00, ctl 0x00000f01 - live override+selection handed to Windows boot enumeration
+[   5931ms] INFO : loader: REBAR: Stage B placed the aperture (base 0x384000000000, expanded=true) - pair ran inside the saved placement transaction
+[   5933ms] INFO : loader: SELECTOR RESULT: rebar pair written and readback-verified - combined rebar_then_tx: intermediate console rebuild skipped - the TX tail rebuilds the console after the transaction (reconnect default ON)
+[   5935ms] INFO : loader: REBAR: rebar_then_tx arm - claim released, FALLING THROUGH to the full unlock transaction (fresh claim inside; tu10x skips FLR so the pair survives the chain, TU11x re-applies the pair after its clean post-Gen3 FLR)
+[   5937ms] INFO : loader: TX: device 10de:1e04 -> asset family 'tu10x'
+[   5944ms] INFO : loader: TX: V67 present - unlock mode (family-specific write chain), payload 64000 bytes fnv1a32=0xa3e49685
+[   5944ms] INFO : loader: TX: payload fnv1a32=0xa3e49685 matches the pinned image (tu10x all-gates 12-write)
+[   5945ms] INFO : loader::tx: TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)
+[   5947ms] INFO : loader::tx: TX: Quadro override enabled (default ON; opt out with quadro = false or \tx-no-quadro.txt) - will write Turing FEAT_OVR_QUADRO (0x409654=0x03900888) behind FEAT_PLM (0x409650) and verify FECS_FEATURE_READOUT (0x409660)
+[   5948ms] INFO : loader::tx_detach: PM: entry PMCSR=0x0008 state=D0 (cap@0x60)
+[   5948ms] INFO : loader::tx_detach: PM: D0 verified (PMCSR=0x0008)
+[   5950ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[   5950ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[   5950ms] INFO : loader::tx: TX: detach+claim ok
+[   5950ms] INFO : loader::tx: AUTH-SCAN: ultrafast - skipped (pre-ignition differential probe is diagnostic-only)
+[   5952ms] INFO : loader::tx_fwsec: layout: fb=0x580000000 vga=0x57ff00000 frts=0x57fe00000 wpr=[0x57df00000,0x57ff00000]
+[   5952ms] INFO : loader::tx: TX: layout ok (frts=0x57fe00000)
+[   5952ms] INFO : loader::tx: TX-tu10x: entry WPR2 lo=0x1ffffe00 hi=0x0 (cold) - FWSEC will be fired by the loader [fwsec=ran]
+[   6229ms] INFO : loader::pci: MEMMAP: ultrafast - skipped (low-memory forensics dump)
+[   6230ms] INFO : loader::tx: poll timeout tolerated: reg=0x1100f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[   6240ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP reset done: rm=0x162000a1 cpuctl=0x00000010 chip=0x162000a1
+[   6243ms] INFO : loader::tx_fwsec: FWSEC-TU10X: *** WPR2 UP lo=0x57fe000 hi=0x57fee00 after 3ms ***
+[   6343ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP-HALT gate: CPUCTL 0x00000000 -> halted=true after 96ms (exact WPR2 lo=0x57fe000 hi=0x57fee00)
+[   6344ms] INFO : loader::tx_fwsec: FWSEC-TU10X: FWSEC result (kernel shape): MAILBOX0=0x00000000 MAILBOX1=0x00000000 scratch0e=0x00000000 frts_err=0x0000
+[   6344ms] INFO : loader::tx_fwsec: FWSEC-TU10X: WPR2 verified (FRTS at 0x57fe00000) [GSP-HALT gate]
+[   6345ms] INFO : loader::tx: TX: fwsec ok (WPR2 verified)
+[   6355ms] INFO : loader::pci: BRIDGE-BME: Some((0, 23, 0, 0)) already has bus master (command=0x0147)
+[   6357ms] INFO : loader::tx: poll timeout tolerated: reg=0x8400f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[   6367ms] INFO : loader::tx_booter: BOOTER-PLACE: ns 0x0+0x100 -> dest 0 tag 0x0 | sec 0x100+0x8400 -> dest 0x100 tag 0x100 (default dest 0x100, tag==dest: true) | bootvec 0x0 (ns stub)
+[   6369ms] INFO : loader::tx_booter: BOOTER-AUDIT: ns readback MATCH (fnv 0016580a21)
+[   6369ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec first mismatch at va 0x100: got 0xdead5ec1
+[   6379ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec readback MISMATCH (fnv 0056bc76c5, 8400 bytes walked) - Turing secure pages return the scrub pattern on NS reads (field-proven on success machines); not a verdict, ns/dmem lines are
+[   6381ms] INFO : loader::tx_booter: BOOTER-AUDIT: dmem readback MATCH (fnv 00dfde6ac5)
+[   6381ms] INFO : loader::tx_booter: BOOTER-DIRECT: fire meta dev=0x10001f000 mbox0=0x0001f000 mbox1=0x00000001
+[   6386ms] INFO : loader::tx_booter: BOOTER-DIRECT start-probe: pre=0x00000010 imm=0x00000000 +5ms=0x00000000
+[   6413ms] INFO : loader::tx_booter: BOOTER-DIRECT: halted, mailbox0=0x0 mailbox1=0x1 exci=0x00900100
+[   6415ms] INFO : loader::tx_booter: BOOTER: mailbox0 verdict: 0x0 - secure-stage success status (replay chains also end here)
+[   6415ms] INFO : loader::tx: TX: booter fired
+[   6415ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 (Turing 0x4096xx block)
+[   6415ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00000000 (0 = full speed; badf5040 = PLM still closed)
+[   6415ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x00000000 WPR2_HI=0x0
+[   6415ms] INFO : loader::tx_booter: POST-BOOT: WITNESS-TU10X 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)
+[   6417ms] INFO : loader::tx_booter: POST-BOOT: EXTRA_PLM DEBUGCTRL_PLM=0xffffffff XVE_B_PLM=0xffffffff XP3G_PLM0=0xffffffff FLOORSWEEP_PLM=0xffffffff PMGR_E5C8_PLM=0xffffffff PMGR_E2B0_PLM=0xffffffff PMGR_E2B4_PLM=0xffffffff (readback after payload)
+[   6417ms] INFO : loader::tx: TX: execution verified
+[   6418ms] INFO : loader::tx_booter: selector read: SS0=0x88888888 expected_unlock=0x88888888
+[   6418ms] INFO : loader::tx_booter: selector read: SS1=0x8 expected_unlock=0x8
+[   6418ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8
+[   6420ms] INFO : loader::tx_booter: selector read: QUADRO=0x1100080 expected_unlock=0x3900888
+[   6420ms] INFO : loader::tx_booter: selector write: QUADRO=0x3900888
+[   6420ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x409654=0x03900888 (was 0x01100080) READOUT_0 0x409660=0x000002f3->0x000003c0
+[   6424ms] INFO : loader::tx: TU10X FEAT sweep: ultrafast - skipped (quadruple still in HANDOFF-OUT)
+[   6425ms] INFO : loader::cmp_fuse_host: TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; gpc_unlock experimental arm clears GPC-level availability latches only and never touches TPC shadows, requires STATUS_OPT_GPC to clear and topology latches to match; ring_enum is a bounded opt-in PRI RING_COMMAND probe)
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DIE TU102 (die_id=0x162) 6 GPC x 6 TPC = 36 TPC / 72 SM full-die
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLAN auto=all-off requested_unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] requested_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] resolved_unlock=[0x1,0x0,0x0,0x0,0x0,0x0,0x0] resolved_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] changed=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-UNLOCK requested=[false,false,false,false,false,false,false] (pure GPC-level availability; no TPC shadows written)
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-LEVEL DISABLE before=0x0 after=0x0 CP before=0x0 after=0x0 DEF before=0x0 after=0x0 CTRL before=0x0 after=0x0 touched=false
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: STATUS before=[0x1,0x8,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x8,0x0,0x0,0x0,0x0,0x0] active_tpcs=34->35 active_sms=68->70 STAT_GPC before=0x0 after=0x0 PTOP_FS before=0x9 after=0x9
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GR-TOPO 0x409604 before=0xb060006 after=0xb060006 RING_ENUM_GPC before=0x6 after=0x6 GPC_UNIT_TPC before=[0,0,0,0,0,0,0] after=[0,0,0,0,0,0,0] readback_topo=0xb060006
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: READBACK pre-rollback status=[0x0,0x8,0x0,0x0,0x0,0x0,0x0] STAT_GPC=0x0 PTOP_FS=0x9 GR_TOPO=0xb060006 RING_ENUM_GPC=0x6 GPC_DISABLE=0x0 GPC_CP=0x0 GPC_DEF=0x0 GPC_CTRL=0x0
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: REGS OPT before=[0x1,0x8,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x8,0x0,0x0,0x0,0x0,0x0] CTRL before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DEFECTIVE before=[0x0,0x8,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x8,0x0,0x0,0x0,0x0,0x0] DISABLE_CP before=[0x0,0x8,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x8,0x0,0x0,0x0,0x0,0x0]
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SENSE DEBUGCTRL before=0x00000000 armed_rb=0x00000020 used=0x00000020 after_rb=0x00000000 FUSE_CTRL after_cmd=0xc0060000 at_idle=0xc0040000 nonidle=true polls=6 shadows_changed=21 resense_cleared=false resense_restore_ok=None
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SHADOWS restored=8 failed=0 non_overridable_dropped=2 non_overridable_after=[0x0,0x0] EN_SW 0x0 -> 0x1 DSOV=0xbadf5040 (forced=true) SECURITY priv_sec=0x1 gsp_dbg=0x1 sec2_scp=0x00000002 gsp_scp=0x00000002 wdata=0x0 en_sw_error_safe=None target_error_restore=None
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESULT OK - active TPC 34 -> 35, SM 68 -> 70; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FEAT_PLM addr=0x00409650 value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN DEBUGCTRL_PLM addr=0x000210e0 value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XVE_B_PLM addr=0x00088ab4 value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XP3G_PLM0 addr=0x0008e1b0 value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FLOORSWEEP_PLM addr=0x000210dc value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E5C8_PLM addr=0x0000e5c4 value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B0_PLM addr=0x0000e2b0 value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B4_PLM addr=0x0000e2b4 value=0xffffffff open_bit=true
+[   6431ms] INFO : loader::tx: TX: stock signature restored
+[   6434ms] INFO : loader::tx: TX-tu10x: FLR skipped (Turing FEAT PLM does not survive FLR - the unlock ships as-is; booter sanitize was the cleanup)
+[   6436ms] INFO : loader::tx: NO-FLR: QUADRO=0x03900888 READOUT_0=0x000003c0 (pre-handoff, Turing FEAT block 0x409654/0x409660)
+[   6438ms] INFO : loader::tx: CANARY-PRE: a=0x00000000 b=0x00000000 ctrl_pmc_boot_0=0x162000a1 (as found before any write)
+[   6439ms] INFO : loader::tx: CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok (armed after the last reset in the chain)
+[   6440ms] INFO : loader::tx: TX: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound); nothing to rebuild, console left as firmware established it
+[   6441ms] INFO : loader::tx_detach: VGA-RESTORE: pre-claim VGA subset empty (raw=0x2700) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict
+[   6441ms] INFO : loader::tx: TX: BME cleared for handoff (0x0147 -> 0x0143)
+[   6442ms] INFO : loader::tx: CONSOLE: mirror re-enabled after reconnect
+[   6444ms] INFO : loader::tx: TX: bridge BME restored (clean success tail)
+[   6444ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored
+[   6446ms] INFO : loader: SELECTOR RESULT: transaction complete
+[   6448ms] INFO : loader::tx: HANDOFF-OUT: ss0=0xbadf5040 ss1=0xbadf5040 readout1=0xbadf5040 feat_plm=0xbadf5040 wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xffffffff ss0=0x88888888 ss1=0x00000008 readout=0x00000000 | tu10x:unlock=true ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false
+[   6455ms] INFO : loader: TX: ===== target 2/4: 10de:1e04 @ 0000:3b:00.0 =====
+[   6456ms] INFO : loader: TPC-EDIT: ARMED for 10de:1e04: auto=Some("all-off") unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] gpc=[false,false,false,false,false,false,false] ring_steps=0 ring_cmds=[0x0,0x0,0x0,0x0] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is experimental pure GPC availability: clears GPC-level disable/CP/DEFECTIVE/CTRL only and never writes TPC shadows - combine with tpc_unlock to enable TPCs; requires STATUS_OPT_GPC + topology latches to match or the stage fails/restores; ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA102 experimental explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)
+[   6457ms] INFO : loader: REBAR-AUTO: usable FB 22528 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 15, advertise field 9 (aperture 32768 MiB, advertised top 32768 MiB; demand = max(select, advertise-top))
+[   6462ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[   6984ms] INFO : loader::platform: PLATFORM-ACPI: Medium-confidence evaluated _CRS pool Window { start: 62122406969344, end: 62397284876287 } joins the host aperture candidates
+[   6984ms] INFO : loader::platform: PLATFORM-WINDOW: GPU 0000:3b:00.0 bus 59 chain 1 assigned pool Some(Window { start: 62396748005376, end: 62397051043839 }) host aperture Some(Window { start: 61847516479488, end: 61847525916671 }) occupancy 17 merged windows (target BAR1 Some(Window { start: 62396748005376, end: 62397016440831 }))
+[   6984ms] INFO : loader::platform: PLATFORM-ACPI: _CRS confidence=Medium (method evaluated (root \_SB_.PC02, 3 mem / 1 qword, template_clean=true, osys_override=Some(2015) used=false, steps=238); validated non-prefetchable 64-bit high pool (shape/RAM/OSYS ok; Medium-confidence auto ceiling candidate)) pool Some(Window { start: 62122406969344, end: 62397284876287 }) - hint only; config-space/root-bridge descriptors are authoritative
+[   6985ms] INFO : loader::platform: PLATFORM-FIT: requested select 15 advertise 9 -> static select 15 advertise 9 aperture 32768 MiB fits=false limit=WindowTooSmall adv_clamped=false select_clamped=false (base 0x38bfe0000000 factor 0x20000000)
+[   6985ms] INFO : loader::platform: PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place - fits=false is NOT a final verdict) -> select 15 advertise 9 aperture 32768 MiB fits=true enforceable=true limit=None place_base=Some(62122406969344)
+[   6987ms] INFO : loader: TX: rebar pair arm (target size_idx 15, advertise field 9, route XVE-MMIO pair, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)
+[   6989ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[   6989ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[   6989ms] INFO : loader: REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)
+[   6991ms] INFO : loader::revive: GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)
+[   6991ms] INFO : loader::revive: GPU-SBR: bookkeeping BAR3: base=0x7000 gran=32 vs config base=0x7000 gran=0 MISMATCH
+[   6993ms] INFO : loader::revive: GPU-SBR: parent port 0000:3a:00.0 (sec=0x3b sub=0x3b)
+[   6994ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:3b:00.1 class=0x040300 pre_cmd=0x0146 -> Ok(())
+[   6994ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:3b:00.2 class=0x0c0330 pre_cmd=0x0146 -> Ok(())
+[   6994ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:3b:00.3 class=0x0c8000 pre_cmd=0x0146 -> Ok(())
+[   6994ms] INFO : loader::revive: SLOT-REVIVE: SBR assert bcr 0x0013 -> 0x0053
+[   7094ms] INFO : loader::revive: SLOT-REVIVE: SBR de-assert bcr -> 0x0013; waiting 2 s for the link to retrain
+[   9094ms] INFO : loader::revive: GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config
+[   9094ms] INFO : loader::revive: GPU-SBR: ROM BAR restored 0xb8000000 (readback 0xb8000000)
+[   9094ms] INFO : loader::revive: GPU-SBR: command restored 0x0147 (readback 0x0147)
+[   9194ms] INFO : loader::revive: GPU-SBR: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[   9194ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline
+[   9199ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[   9722ms] INFO : loader::rebar_place: REBAR-PLACE: GCD free MMIO [0x388000000000,0x38bfdfffffff] (confidence High, source evaluated _CRS) desc=[0x387ff2100000+0x3fedf00000] caps=0xc000000000000000 attrs=0x0 - Stage B expansion target criterion (intersected with source ceiling)
+[   9723ms] INFO : loader::rebar_place: REBAR-PLACE: expanding parent pf [Some(Window { start: 62396748005376, end: 62397051043839 })] -> [0x388000000000,0x3888020fffff], moving BAR1 0x38bfe0000000 -> 0x388000000000 for demand 0x800000000, relocating 3 sibling BAR(s) 0x38bff0000000->0x388800000000 0x38bff2000000->0x388802000000 0x38bff2040000->0x388802040000
+[   9723ms] INFO : loader::rebar_place: REBAR-PLACE: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[   9723ms] INFO : loader::rebar_place: REBAR-PLACE: placed base=0x388000000000 aperture=0x800000000 live window=Some(Window { start: 62122406969344, end: 62156801310719 }) expanded=true contained=true - the XVE pair may now select the size without flooring out of the window
+[   9725ms] INFO : loader::tx: REBAR: BEGIN (MMIO-mirror pair via XVE, readback each; advertise field 9 (top size_idx 15), select size_idx 15 = 32768 MiB aperture)
+[   9729ms] INFO : loader::tx: REBAR: FINAL mask 0x000ffc00 -> 0x000ffc00, ctl 0x00000f01 - live override+selection handed to Windows boot enumeration
+[   9731ms] INFO : loader: REBAR: Stage B placed the aperture (base 0x388000000000, expanded=true) - pair ran inside the saved placement transaction
+[   9733ms] INFO : loader: SELECTOR RESULT: rebar pair written and readback-verified - combined rebar_then_tx: intermediate console rebuild skipped - the TX tail rebuilds the console after the transaction (reconnect default ON)
+[   9735ms] INFO : loader: REBAR: rebar_then_tx arm - claim released, FALLING THROUGH to the full unlock transaction (fresh claim inside; tu10x skips FLR so the pair survives the chain, TU11x re-applies the pair after its clean post-Gen3 FLR)
+[   9737ms] INFO : loader: TX: device 10de:1e04 -> asset family 'tu10x'
+[   9745ms] INFO : loader: TX: V67 present - unlock mode (family-specific write chain), payload 64000 bytes fnv1a32=0xa3e49685
+[   9745ms] INFO : loader: TX: payload fnv1a32=0xa3e49685 matches the pinned image (tu10x all-gates 12-write)
+[   9746ms] INFO : loader::tx: TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)
+[   9747ms] INFO : loader::tx: TX: Quadro override enabled (default ON; opt out with quadro = false or \tx-no-quadro.txt) - will write Turing FEAT_OVR_QUADRO (0x409654=0x03900888) behind FEAT_PLM (0x409650) and verify FECS_FEATURE_READOUT (0x409660)
+[   9748ms] INFO : loader::tx_detach: PM: entry PMCSR=0x0008 state=D0 (cap@0x60)
+[   9748ms] INFO : loader::tx_detach: PM: D0 verified (PMCSR=0x0008)
+[   9749ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[   9749ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[   9749ms] INFO : loader::tx: TX: detach+claim ok
+[   9749ms] INFO : loader::tx: AUTH-SCAN: ultrafast - skipped (pre-ignition differential probe is diagnostic-only)
+[   9750ms] INFO : loader::tx_fwsec: layout: fb=0x580000000 vga=0x57ff00000 frts=0x57fe00000 wpr=[0x57df00000,0x57ff00000]
+[   9751ms] INFO : loader::tx: TX: layout ok (frts=0x57fe00000)
+[   9751ms] INFO : loader::tx: TX-tu10x: entry WPR2 lo=0x1ffffe00 hi=0x0 (cold) - FWSEC will be fired by the loader [fwsec=ran]
+[  10029ms] INFO : loader::tx: poll timeout tolerated: reg=0x1100f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  10039ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP reset done: rm=0x162000a1 cpuctl=0x00000010 chip=0x162000a1
+[  10042ms] INFO : loader::tx_fwsec: FWSEC-TU10X: *** WPR2 UP lo=0x57fe000 hi=0x57fee00 after 3ms ***
+[  10142ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP-HALT gate: CPUCTL 0x00000000 -> halted=true after 97ms (exact WPR2 lo=0x57fe000 hi=0x57fee00)
+[  10144ms] INFO : loader::tx_fwsec: FWSEC-TU10X: FWSEC result (kernel shape): MAILBOX0=0x00000000 MAILBOX1=0x00000000 scratch0e=0x00000000 frts_err=0x0000
+[  10144ms] INFO : loader::tx_fwsec: FWSEC-TU10X: WPR2 verified (FRTS at 0x57fe00000) [GSP-HALT gate]
+[  10144ms] INFO : loader::tx: TX: fwsec ok (WPR2 verified)
+[  10155ms] INFO : loader::pci: BRIDGE-BME: Some((0, 58, 0, 0)) already has bus master (command=0x0147)
+[  10156ms] INFO : loader::tx: poll timeout tolerated: reg=0x8400f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  10166ms] INFO : loader::tx_booter: BOOTER-PLACE: ns 0x0+0x100 -> dest 0 tag 0x0 | sec 0x100+0x8400 -> dest 0x100 tag 0x100 (default dest 0x100, tag==dest: true) | bootvec 0x0 (ns stub)
+[  10168ms] INFO : loader::tx_booter: BOOTER-AUDIT: ns readback MATCH (fnv 0016580a21)
+[  10168ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec first mismatch at va 0x100: got 0xdead5ec1
+[  10179ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec readback MISMATCH (fnv 0056bc76c5, 8400 bytes walked) - Turing secure pages return the scrub pattern on NS reads (field-proven on success machines); not a verdict, ns/dmem lines are
+[  10181ms] INFO : loader::tx_booter: BOOTER-AUDIT: dmem readback MATCH (fnv 00dfde6ac5)
+[  10181ms] INFO : loader::tx_booter: BOOTER-DIRECT: fire meta dev=0x10001f000 mbox0=0x0001f000 mbox1=0x00000001
+[  10186ms] INFO : loader::tx_booter: BOOTER-DIRECT start-probe: pre=0x00000010 imm=0x00000000 +5ms=0x00000000
+[  10213ms] INFO : loader::tx_booter: BOOTER-DIRECT: halted, mailbox0=0x0 mailbox1=0x1 exci=0x00900100
+[  10217ms] INFO : loader::tx_booter: BOOTER: mailbox0 verdict: 0x0 - secure-stage success status (replay chains also end here)
+[  10217ms] INFO : loader::tx: TX: booter fired
+[  10217ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 (Turing 0x4096xx block)
+[  10217ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00000000 (0 = full speed; badf5040 = PLM still closed)
+[  10217ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x00000000 WPR2_HI=0x0
+[  10217ms] INFO : loader::tx_booter: POST-BOOT: WITNESS-TU10X 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)
+[  10219ms] INFO : loader::tx_booter: POST-BOOT: EXTRA_PLM DEBUGCTRL_PLM=0xffffffff XVE_B_PLM=0xffffffff XP3G_PLM0=0xffffffff FLOORSWEEP_PLM=0xffffffff PMGR_E5C8_PLM=0xffffffff PMGR_E2B0_PLM=0xffffffff PMGR_E2B4_PLM=0xffffffff (readback after payload)
+[  10219ms] INFO : loader::tx: TX: execution verified
+[  10219ms] INFO : loader::tx_booter: selector read: SS0=0x88888888 expected_unlock=0x88888888
+[  10219ms] INFO : loader::tx_booter: selector read: SS1=0x8 expected_unlock=0x8
+[  10219ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8
+[  10221ms] INFO : loader::tx_booter: selector read: QUADRO=0x1100080 expected_unlock=0x3900888
+[  10221ms] INFO : loader::tx_booter: selector write: QUADRO=0x3900888
+[  10221ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x409654=0x03900888 (was 0x01100080) READOUT_0 0x409660=0x000002f3->0x000003c0
+[  10223ms] INFO : loader::tx: TU10X FEAT sweep: ultrafast - skipped (quadruple still in HANDOFF-OUT)
+[  10225ms] INFO : loader::cmp_fuse_host: TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; gpc_unlock experimental arm clears GPC-level availability latches only and never touches TPC shadows, requires STATUS_OPT_GPC to clear and topology latches to match; ring_enum is a bounded opt-in PRI RING_COMMAND probe)
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DIE TU102 (die_id=0x162) 6 GPC x 6 TPC = 36 TPC / 72 SM full-die
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLAN auto=all-off requested_unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] requested_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] resolved_unlock=[0x1,0x1,0x0,0x0,0x0,0x0,0x0] resolved_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] changed=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-UNLOCK requested=[false,false,false,false,false,false,false] (pure GPC-level availability; no TPC shadows written)
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-LEVEL DISABLE before=0x0 after=0x0 CP before=0x0 after=0x0 DEF before=0x0 after=0x0 CTRL before=0x0 after=0x0 touched=false
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: STATUS before=[0x1,0x1,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] active_tpcs=34->36 active_sms=68->72 STAT_GPC before=0x0 after=0x0 PTOP_FS before=0x9 after=0x8
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GR-TOPO 0x409604 before=0xb060006 after=0xb060006 RING_ENUM_GPC before=0x6 after=0x6 GPC_UNIT_TPC before=[0,0,0,0,0,0,0] after=[0,0,0,0,0,0,0] readback_topo=0xb060006
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: READBACK pre-rollback status=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] STAT_GPC=0x0 PTOP_FS=0x8 GR_TOPO=0xb060006 RING_ENUM_GPC=0x6 GPC_DISABLE=0x0 GPC_CP=0x0 GPC_DEF=0x0 GPC_CTRL=0x0
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: REGS OPT before=[0x1,0x1,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] CTRL before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DEFECTIVE before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] DISABLE_CP before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SENSE DEBUGCTRL before=0x00000000 armed_rb=0x00000020 used=0x00000020 after_rb=0x00000000 FUSE_CTRL after_cmd=0xc0060000 at_idle=0xc0040000 nonidle=true polls=6 shadows_changed=21 resense_cleared=false resense_restore_ok=None
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SHADOWS restored=8 failed=0 non_overridable_dropped=2 non_overridable_after=[0x0,0x0] EN_SW 0x0 -> 0x1 DSOV=0xbadf5040 (forced=true) SECURITY priv_sec=0x1 gsp_dbg=0x1 sec2_scp=0x00000002 gsp_scp=0x00000002 wdata=0x0 en_sw_error_safe=None target_error_restore=None
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESULT OK - active TPC 34 -> 36, SM 68 -> 72; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FEAT_PLM addr=0x00409650 value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN DEBUGCTRL_PLM addr=0x000210e0 value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XVE_B_PLM addr=0x00088ab4 value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XP3G_PLM0 addr=0x0008e1b0 value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FLOORSWEEP_PLM addr=0x000210dc value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E5C8_PLM addr=0x0000e5c4 value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B0_PLM addr=0x0000e2b0 value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B4_PLM addr=0x0000e2b4 value=0xffffffff open_bit=true
+[  10231ms] INFO : loader::tx: TX: stock signature restored
+[  10234ms] INFO : loader::tx: TX-tu10x: FLR skipped (Turing FEAT PLM does not survive FLR - the unlock ships as-is; booter sanitize was the cleanup)
+[  10236ms] INFO : loader::tx: NO-FLR: QUADRO=0x03900888 READOUT_0=0x000003c0 (pre-handoff, Turing FEAT block 0x409654/0x409660)
+[  10238ms] INFO : loader::tx: CANARY-PRE: a=0x00000000 b=0x00000000 ctrl_pmc_boot_0=0x162000a1 (as found before any write)
+[  10239ms] INFO : loader::tx: CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok (armed after the last reset in the chain)
+[  10239ms] INFO : loader::tx: TX: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound); nothing to rebuild, console left as firmware established it
+[  10241ms] INFO : loader::tx_detach: VGA-RESTORE: pre-claim VGA subset empty (raw=0x700) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict
+[  10241ms] INFO : loader::tx: TX: BME cleared for handoff (0x0147 -> 0x0143)
+[  10241ms] INFO : loader::tx: CONSOLE: mirror re-enabled after reconnect
+[  10244ms] INFO : loader::tx: TX: bridge BME restored (clean success tail)
+[  10244ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored
+[  10246ms] INFO : loader: SELECTOR RESULT: transaction complete
+[  10248ms] INFO : loader::tx: HANDOFF-OUT: ss0=0xbadf5040 ss1=0xbadf5040 readout1=0xbadf5040 feat_plm=0xbadf5040 wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xffffffff ss0=0x88888888 ss1=0x00000008 readout=0x00000000 | tu10x:unlock=true ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false
+[  10255ms] INFO : loader: TX: ===== target 3/4: 10de:1e04 @ 0000:86:00.0 =====
+[  10256ms] INFO : loader: TPC-EDIT: ARMED for 10de:1e04: auto=Some("all-off") unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] gpc=[false,false,false,false,false,false,false] ring_steps=0 ring_cmds=[0x0,0x0,0x0,0x0] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is experimental pure GPC availability: clears GPC-level disable/CP/DEFECTIVE/CTRL only and never writes TPC shadows - combine with tpc_unlock to enable TPCs; requires STATUS_OPT_GPC + topology latches to match or the stage fails/restores; ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA102 experimental explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)
+[  10259ms] INFO : loader: REBAR-AUTO: usable FB 22528 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 15, advertise field 9 (aperture 32768 MiB, advertised top 32768 MiB; demand = max(select, advertise-top))
+[  10264ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[  10789ms] INFO : loader::platform: PLATFORM-ACPI: Medium-confidence evaluated _CRS pool Window { start: 62947040690176, end: 63221918597119 } joins the host aperture candidates
+[  10789ms] INFO : loader::platform: PLATFORM-WINDOW: GPU 0000:86:00.0 bus 134 chain 1 assigned pool Some(Window { start: 63221381726208, end: 63221684764671 }) host aperture Some(Window { start: 61847516479488, end: 61847525916671 }) occupancy 18 merged windows (target BAR1 Some(Window { start: 63221381726208, end: 63221650161663 }))
+[  10789ms] INFO : loader::platform: PLATFORM-ACPI: _CRS confidence=Medium (method evaluated (root \_SB_.PC07, 3 mem / 1 qword, template_clean=true, osys_override=Some(2015) used=false, steps=394); validated non-prefetchable 64-bit high pool (shape/RAM/OSYS ok; Medium-confidence auto ceiling candidate)) pool Some(Window { start: 62947040690176, end: 63221918597119 }) - hint only; config-space/root-bridge descriptors are authoritative
+[  10789ms] INFO : loader::platform: PLATFORM-FIT: requested select 15 advertise 9 -> static select 15 advertise 9 aperture 32768 MiB fits=false limit=WindowTooSmall adv_clamped=false select_clamped=false (base 0x397fe0000000 factor 0x20000000)
+[  10789ms] INFO : loader::platform: PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place - fits=false is NOT a final verdict) -> select 15 advertise 9 aperture 32768 MiB fits=true enforceable=true limit=None place_base=Some(62947040690176)
+[  10790ms] INFO : loader: TX: rebar pair arm (target size_idx 15, advertise field 9, route XVE-MMIO pair, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)
+[  10793ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[  10793ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[  10793ms] INFO : loader: REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)
+[  10795ms] INFO : loader::revive: GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)
+[  10795ms] INFO : loader::revive: GPU-SBR: bookkeeping BAR3: base=0xd000 gran=32 vs config base=0xd000 gran=0 MISMATCH
+[  10797ms] INFO : loader::revive: GPU-SBR: parent port 0000:85:00.0 (sec=0x86 sub=0x86)
+[  10797ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:86:00.1 class=0x040300 pre_cmd=0x0146 -> Ok(())
+[  10798ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:86:00.2 class=0x0c0330 pre_cmd=0x0146 -> Ok(())
+[  10798ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:86:00.3 class=0x0c8000 pre_cmd=0x0146 -> Ok(())
+[  10798ms] INFO : loader::revive: SLOT-REVIVE: SBR assert bcr 0x0013 -> 0x0053
+[  10898ms] INFO : loader::revive: SLOT-REVIVE: SBR de-assert bcr -> 0x0013; waiting 2 s for the link to retrain
+[  12898ms] INFO : loader::revive: GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config
+[  12898ms] INFO : loader::revive: GPU-SBR: ROM BAR restored 0xe0000000 (readback 0xe0000000)
+[  12898ms] INFO : loader::revive: GPU-SBR: command restored 0x0147 (readback 0x0147)
+[  12998ms] INFO : loader::revive: GPU-SBR: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[  12998ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline
+[  13005ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[  13529ms] INFO : loader::rebar_place: REBAR-PLACE: GCD free MMIO [0x394000000000,0x397fdfffffff] (confidence High, source evaluated _CRS) desc=[0x393ffff20000+0x3fe00e0000] caps=0xc000000000000000 attrs=0x0 - Stage B expansion target criterion (intersected with source ceiling)
+[  13530ms] INFO : loader::rebar_place: REBAR-PLACE: expanding parent pf [Some(Window { start: 63221381726208, end: 63221684764671 })] -> [0x394000000000,0x3948020fffff], moving BAR1 0x397fe0000000 -> 0x394000000000 for demand 0x800000000, relocating 3 sibling BAR(s) 0x397ff0000000->0x394800000000 0x397ff2000000->0x394802000000 0x397ff2040000->0x394802040000
+[  13530ms] INFO : loader::rebar_place: REBAR-PLACE: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[  13530ms] INFO : loader::rebar_place: REBAR-PLACE: placed base=0x394000000000 aperture=0x800000000 live window=Some(Window { start: 62947040690176, end: 62981435031551 }) expanded=true contained=true - the XVE pair may now select the size without flooring out of the window
+[  13532ms] INFO : loader::tx: REBAR: BEGIN (MMIO-mirror pair via XVE, readback each; advertise field 9 (top size_idx 15), select size_idx 15 = 32768 MiB aperture)
+[  13534ms] INFO : loader::tx: REBAR: FINAL mask 0x000ffc00 -> 0x000ffc00, ctl 0x00000f01 - live override+selection handed to Windows boot enumeration
+[  13537ms] INFO : loader: REBAR: Stage B placed the aperture (base 0x394000000000, expanded=true) - pair ran inside the saved placement transaction
+[  13538ms] INFO : loader: SELECTOR RESULT: rebar pair written and readback-verified - combined rebar_then_tx: intermediate console rebuild skipped - the TX tail rebuilds the console after the transaction (reconnect default ON)
+[  13540ms] INFO : loader: REBAR: rebar_then_tx arm - claim released, FALLING THROUGH to the full unlock transaction (fresh claim inside; tu10x skips FLR so the pair survives the chain, TU11x re-applies the pair after its clean post-Gen3 FLR)
+[  13542ms] INFO : loader: TX: device 10de:1e04 -> asset family 'tu10x'
+[  13549ms] INFO : loader: TX: V67 present - unlock mode (family-specific write chain), payload 64000 bytes fnv1a32=0xa3e49685
+[  13549ms] INFO : loader: TX: payload fnv1a32=0xa3e49685 matches the pinned image (tu10x all-gates 12-write)
+[  13550ms] INFO : loader::tx: TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)
+[  13552ms] INFO : loader::tx: TX: Quadro override enabled (default ON; opt out with quadro = false or \tx-no-quadro.txt) - will write Turing FEAT_OVR_QUADRO (0x409654=0x03900888) behind FEAT_PLM (0x409650) and verify FECS_FEATURE_READOUT (0x409660)
+[  13553ms] INFO : loader::tx_detach: PM: entry PMCSR=0x0008 state=D0 (cap@0x60)
+[  13553ms] INFO : loader::tx_detach: PM: D0 verified (PMCSR=0x0008)
+[  13554ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[  13554ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[  13554ms] INFO : loader::tx: TX: detach+claim ok
+[  13554ms] INFO : loader::tx: AUTH-SCAN: ultrafast - skipped (pre-ignition differential probe is diagnostic-only)
+[  13555ms] INFO : loader::tx_fwsec: layout: fb=0x580000000 vga=0x57ff00000 frts=0x57fe00000 wpr=[0x57df00000,0x57ff00000]
+[  13555ms] INFO : loader::tx: TX: layout ok (frts=0x57fe00000)
+[  13556ms] INFO : loader::tx: TX-tu10x: entry WPR2 lo=0x1ffffe00 hi=0x0 (cold) - FWSEC will be fired by the loader [fwsec=ran]
+[  13848ms] INFO : loader::tx: poll timeout tolerated: reg=0x1100f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  13859ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP reset done: rm=0x162000a1 cpuctl=0x00000010 chip=0x162000a1
+[  13862ms] INFO : loader::tx_fwsec: FWSEC-TU10X: *** WPR2 UP lo=0x57fe000 hi=0x57fee00 after 3ms ***
+[  13961ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP-HALT gate: CPUCTL 0x00000000 -> halted=true after 94ms (exact WPR2 lo=0x57fe000 hi=0x57fee00)
+[  13963ms] INFO : loader::tx_fwsec: FWSEC-TU10X: FWSEC result (kernel shape): MAILBOX0=0x00000000 MAILBOX1=0x00000000 scratch0e=0x00000000 frts_err=0x0000
+[  13963ms] INFO : loader::tx_fwsec: FWSEC-TU10X: WPR2 verified (FRTS at 0x57fe00000) [GSP-HALT gate]
+[  13963ms] INFO : loader::tx: TX: fwsec ok (WPR2 verified)
+[  13974ms] INFO : loader::pci: BRIDGE-BME: Some((0, 133, 0, 0)) already has bus master (command=0x0147)
+[  13975ms] INFO : loader::tx: poll timeout tolerated: reg=0x8400f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  13985ms] INFO : loader::tx_booter: BOOTER-PLACE: ns 0x0+0x100 -> dest 0 tag 0x0 | sec 0x100+0x8400 -> dest 0x100 tag 0x100 (default dest 0x100, tag==dest: true) | bootvec 0x0 (ns stub)
+[  13989ms] INFO : loader::tx_booter: BOOTER-AUDIT: ns readback MATCH (fnv 0016580a21)
+[  13989ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec first mismatch at va 0x100: got 0xdead5ec1
+[  14000ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec readback MISMATCH (fnv 0056bc76c5, 8400 bytes walked) - Turing secure pages return the scrub pattern on NS reads (field-proven on success machines); not a verdict, ns/dmem lines are
+[  14002ms] INFO : loader::tx_booter: BOOTER-AUDIT: dmem readback MATCH (fnv 00dfde6ac5)
+[  14002ms] INFO : loader::tx_booter: BOOTER-DIRECT: fire meta dev=0x10001f000 mbox0=0x0001f000 mbox1=0x00000001
+[  14007ms] INFO : loader::tx_booter: BOOTER-DIRECT start-probe: pre=0x00000010 imm=0x00000000 +5ms=0x00000000
+[  14035ms] INFO : loader::tx_booter: BOOTER-DIRECT: halted, mailbox0=0x0 mailbox1=0x1 exci=0x00900100
+[  14037ms] INFO : loader::tx_booter: BOOTER: mailbox0 verdict: 0x0 - secure-stage success status (replay chains also end here)
+[  14037ms] INFO : loader::tx: TX: booter fired
+[  14037ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 (Turing 0x4096xx block)
+[  14037ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00000000 (0 = full speed; badf5040 = PLM still closed)
+[  14037ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x00000000 WPR2_HI=0x0
+[  14037ms] INFO : loader::tx_booter: POST-BOOT: WITNESS-TU10X 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)
+[  14039ms] INFO : loader::tx_booter: POST-BOOT: EXTRA_PLM DEBUGCTRL_PLM=0xffffffff XVE_B_PLM=0xffffffff XP3G_PLM0=0xffffffff FLOORSWEEP_PLM=0xffffffff PMGR_E5C8_PLM=0xffffffff PMGR_E2B0_PLM=0xffffffff PMGR_E2B4_PLM=0xffffffff (readback after payload)
+[  14039ms] INFO : loader::tx: TX: execution verified
+[  14040ms] INFO : loader::tx_booter: selector read: SS0=0x88888888 expected_unlock=0x88888888
+[  14040ms] INFO : loader::tx_booter: selector read: SS1=0x8 expected_unlock=0x8
+[  14040ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8
+[  14042ms] INFO : loader::tx_booter: selector read: QUADRO=0x1100080 expected_unlock=0x3900888
+[  14042ms] INFO : loader::tx_booter: selector write: QUADRO=0x3900888
+[  14042ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x409654=0x03900888 (was 0x01100080) READOUT_0 0x409660=0x000002f3->0x000003c0
+[  14044ms] INFO : loader::tx: TU10X FEAT sweep: ultrafast - skipped (quadruple still in HANDOFF-OUT)
+[  14046ms] INFO : loader::cmp_fuse_host: TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; gpc_unlock experimental arm clears GPC-level availability latches only and never touches TPC shadows, requires STATUS_OPT_GPC to clear and topology latches to match; ring_enum is a bounded opt-in PRI RING_COMMAND probe)
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DIE TU102 (die_id=0x162) 6 GPC x 6 TPC = 36 TPC / 72 SM full-die
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLAN auto=all-off requested_unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] requested_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] resolved_unlock=[0x1,0x0,0x0,0x0,0x0,0x0,0x0] resolved_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] changed=true
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-UNLOCK requested=[false,false,false,false,false,false,false] (pure GPC-level availability; no TPC shadows written)
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-LEVEL DISABLE before=0x0 after=0x0 CP before=0x0 after=0x0 DEF before=0x0 after=0x0 CTRL before=0x0 after=0x0 touched=false
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: STATUS before=[0x1,0x4,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x4,0x0,0x0,0x0,0x0,0x0] active_tpcs=34->35 active_sms=68->70 STAT_GPC before=0x0 after=0x0 PTOP_FS before=0x9 after=0x9
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GR-TOPO 0x409604 before=0xb060006 after=0xb060006 RING_ENUM_GPC before=0x6 after=0x6 GPC_UNIT_TPC before=[0,0,0,0,0,0,0] after=[0,0,0,0,0,0,0] readback_topo=0xb060006
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: READBACK pre-rollback status=[0x0,0x4,0x0,0x0,0x0,0x0,0x0] STAT_GPC=0x0 PTOP_FS=0x9 GR_TOPO=0xb060006 RING_ENUM_GPC=0x6 GPC_DISABLE=0x0 GPC_CP=0x0 GPC_DEF=0x0 GPC_CTRL=0x0
+[  14053ms] INFO : loader::cmp_fuse_host: TPC-EDIT: REGS OPT before=[0x1,0x4,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x4,0x0,0x0,0x0,0x0,0x0] CTRL before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DEFECTIVE before=[0x0,0x4,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x4,0x0,0x0,0x0,0x0,0x0] DISABLE_CP before=[0x0,0x4,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x4,0x0,0x0,0x0,0x0,0x0]
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SENSE DEBUGCTRL before=0x00000000 armed_rb=0x00000020 used=0x00000020 after_rb=0x00000000 FUSE_CTRL after_cmd=0xc0060000 at_idle=0xc0040000 nonidle=true polls=6 shadows_changed=21 resense_cleared=false resense_restore_ok=None
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SHADOWS restored=8 failed=0 non_overridable_dropped=2 non_overridable_after=[0x0,0x0] EN_SW 0x0 -> 0x1 DSOV=0xbadf5040 (forced=true) SECURITY priv_sec=0x1 gsp_dbg=0x1 sec2_scp=0x00000002 gsp_scp=0x00000002 wdata=0x0 en_sw_error_safe=None target_error_restore=None
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESULT OK - active TPC 34 -> 35, SM 68 -> 70; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FEAT_PLM addr=0x00409650 value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN DEBUGCTRL_PLM addr=0x000210e0 value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XVE_B_PLM addr=0x00088ab4 value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XP3G_PLM0 addr=0x0008e1b0 value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FLOORSWEEP_PLM addr=0x000210dc value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E5C8_PLM addr=0x0000e5c4 value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B0_PLM addr=0x0000e2b0 value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B4_PLM addr=0x0000e2b4 value=0xffffffff open_bit=true
+[  14054ms] INFO : loader::tx: TX: stock signature restored
+[  14055ms] INFO : loader::tx: TX-tu10x: FLR skipped (Turing FEAT PLM does not survive FLR - the unlock ships as-is; booter sanitize was the cleanup)
+[  14058ms] INFO : loader::tx: NO-FLR: QUADRO=0x03900888 READOUT_0=0x000003c0 (pre-handoff, Turing FEAT block 0x409654/0x409660)
+[  14060ms] INFO : loader::tx: CANARY-PRE: a=0x00000000 b=0x00000000 ctrl_pmc_boot_0=0x162000a1 (as found before any write)
+[  14061ms] INFO : loader::tx: CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok (armed after the last reset in the chain)
+[  14062ms] INFO : loader::tx: TX: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound); nothing to rebuild, console left as firmware established it
+[  14064ms] INFO : loader::tx_detach: VGA-RESTORE: pre-claim VGA subset empty (raw=0x700) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict
+[  14064ms] INFO : loader::tx: TX: BME cleared for handoff (0x0147 -> 0x0143)
+[  14064ms] INFO : loader::tx: CONSOLE: mirror re-enabled after reconnect
+[  14066ms] INFO : loader::tx: TX: bridge BME restored (clean success tail)
+[  14066ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored
+[  14068ms] INFO : loader: SELECTOR RESULT: transaction complete
+[  14070ms] INFO : loader::tx: HANDOFF-OUT: ss0=0xbadf5040 ss1=0xbadf5040 readout1=0xbadf5040 feat_plm=0xbadf5040 wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xffffffff ss0=0x88888888 ss1=0x00000008 readout=0x00000000 | tu10x:unlock=true ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false
+[  14077ms] INFO : loader: TX: ===== target 4/4: 10de:1e04 @ 0000:af:00.0 =====
+[  14078ms] INFO : loader: TPC-EDIT: ARMED for 10de:1e04: auto=Some("all-off") unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] gpc=[false,false,false,false,false,false,false] ring_steps=0 ring_cmds=[0x0,0x0,0x0,0x0] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is experimental pure GPC availability: clears GPC-level disable/CP/DEFECTIVE/CTRL only and never writes TPC shadows - combine with tpc_unlock to enable TPCs; requires STATUS_OPT_GPC + topology latches to match or the stage fails/restores; ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA102 experimental explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)
+[  14079ms] INFO : loader: REBAR-AUTO: usable FB 22528 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 15, advertise field 9 (aperture 32768 MiB, advertised top 32768 MiB; demand = max(select, advertise-top))
+[  14084ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[  14611ms] INFO : loader::platform: PLATFORM-ACPI: Medium-confidence evaluated _CRS pool Window { start: 63221918597120, end: 63496796504063 } joins the host aperture candidates
+[  14611ms] INFO : loader::platform: PLATFORM-WINDOW: GPU 0000:af:00.0 bus 175 chain 1 assigned pool Some(Window { start: 63496259633152, end: 63496562671615 }) host aperture Some(Window { start: 61847516479488, end: 61847525916671 }) occupancy 19 merged windows (target BAR1 Some(Window { start: 63496259633152, end: 63496528068607 }))
+[  14611ms] INFO : loader::platform: PLATFORM-ACPI: _CRS confidence=Medium (method evaluated (root \_SB_.PC08, 3 mem / 1 qword, template_clean=true, osys_override=Some(2015) used=false, steps=430); validated non-prefetchable 64-bit high pool (shape/RAM/OSYS ok; Medium-confidence auto ceiling candidate)) pool Some(Window { start: 63221918597120, end: 63496796504063 }) - hint only; config-space/root-bridge descriptors are authoritative
+[  14611ms] INFO : loader::platform: PLATFORM-FIT: requested select 15 advertise 9 -> static select 15 advertise 9 aperture 32768 MiB fits=false limit=WindowTooSmall adv_clamped=false select_clamped=false (base 0x39bfe0000000 factor 0x20000000)
+[  14611ms] INFO : loader::platform: PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place - fits=false is NOT a final verdict) -> select 15 advertise 9 aperture 32768 MiB fits=true enforceable=true limit=None place_base=Some(63221918597120)
+[  14614ms] INFO : loader: TX: rebar pair arm (target size_idx 15, advertise field 9, route XVE-MMIO pair, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)
+[  14615ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[  14616ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[  14616ms] INFO : loader: REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)
+[  14618ms] INFO : loader::revive: GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)
+[  14618ms] INFO : loader::revive: GPU-SBR: bookkeeping BAR3: base=0xe000 gran=32 vs config base=0xe000 gran=0 MISMATCH
+[  14620ms] INFO : loader::revive: GPU-SBR: parent port 0000:ae:00.0 (sec=0xaf sub=0xaf)
+[  14621ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:af:00.1 class=0x040300 pre_cmd=0x0146 -> Ok(())
+[  14621ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:af:00.2 class=0x0c0330 pre_cmd=0x0146 -> Ok(())
+[  14621ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:af:00.3 class=0x0c8000 pre_cmd=0x0146 -> Ok(())
+[  14621ms] INFO : loader::revive: SLOT-REVIVE: SBR assert bcr 0x0013 -> 0x0053
+[  14721ms] INFO : loader::revive: SLOT-REVIVE: SBR de-assert bcr -> 0x0013; waiting 2 s for the link to retrain
+[  16721ms] INFO : loader::revive: GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config
+[  16721ms] INFO : loader::revive: GPU-SBR: ROM BAR restored 0xee000000 (readback 0xee000000)
+[  16721ms] INFO : loader::revive: GPU-SBR: command restored 0x0147 (readback 0x0147)
+[  16822ms] INFO : loader::revive: GPU-SBR: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[  16822ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline
+[  16826ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 5 DSDT/SSDT table(s), all_ok=true
+[  17354ms] INFO : loader::rebar_place: REBAR-PLACE: GCD free MMIO [0x398000000000,0x39bfdfffffff] (confidence High, source evaluated _CRS) desc=[0x397ff2100000+0x3fedf00000] caps=0xc000000000000000 attrs=0x0 - Stage B expansion target criterion (intersected with source ceiling)
+[  17355ms] INFO : loader::rebar_place: REBAR-PLACE: expanding parent pf [Some(Window { start: 63496259633152, end: 63496562671615 })] -> [0x398000000000,0x3988020fffff], moving BAR1 0x39bfe0000000 -> 0x398000000000 for demand 0x800000000, relocating 3 sibling BAR(s) 0x39bff0000000->0x398800000000 0x39bff2000000->0x398802000000 0x39bff2040000->0x398802040000
+[  17355ms] INFO : loader::rebar_place: REBAR-PLACE: BAR0[0] read 0x162000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[  17355ms] INFO : loader::rebar_place: REBAR-PLACE: placed base=0x398000000000 aperture=0x800000000 live window=Some(Window { start: 63221918597120, end: 63256312938495 }) expanded=true contained=true - the XVE pair may now select the size without flooring out of the window
+[  17356ms] INFO : loader::tx: REBAR: BEGIN (MMIO-mirror pair via XVE, readback each; advertise field 9 (top size_idx 15), select size_idx 15 = 32768 MiB aperture)
+[  17358ms] INFO : loader::tx: REBAR: FINAL mask 0x000ffc00 -> 0x000ffc00, ctl 0x00000f01 - live override+selection handed to Windows boot enumeration
+[  17360ms] INFO : loader: REBAR: Stage B placed the aperture (base 0x398000000000, expanded=true) - pair ran inside the saved placement transaction
+[  17362ms] INFO : loader: SELECTOR RESULT: rebar pair written and readback-verified - combined rebar_then_tx: intermediate console rebuild skipped - the TX tail rebuilds the console after the transaction (reconnect default ON)
+[  17366ms] INFO : loader: REBAR: rebar_then_tx arm - claim released, FALLING THROUGH to the full unlock transaction (fresh claim inside; tu10x skips FLR so the pair survives the chain, TU11x re-applies the pair after its clean post-Gen3 FLR)
+[  17368ms] INFO : loader: TX: device 10de:1e04 -> asset family 'tu10x'
+[  17375ms] INFO : loader: TX: V67 present - unlock mode (family-specific write chain), payload 64000 bytes fnv1a32=0xa3e49685
+[  17375ms] INFO : loader: TX: payload fnv1a32=0xa3e49685 matches the pinned image (tu10x all-gates 12-write)
+[  17376ms] INFO : loader::tx: TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)
+[  17378ms] INFO : loader::tx: TX: Quadro override enabled (default ON; opt out with quadro = false or \tx-no-quadro.txt) - will write Turing FEAT_OVR_QUADRO (0x409654=0x03900888) behind FEAT_PLM (0x409650) and verify FECS_FEATURE_READOUT (0x409660)
+[  17379ms] INFO : loader::tx_detach: PM: entry PMCSR=0x0008 state=D0 (cap@0x60)
+[  17379ms] INFO : loader::tx_detach: PM: D0 verified (PMCSR=0x0008)
+[  17380ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x61e08c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[  17380ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[  17380ms] INFO : loader::tx: TX: detach+claim ok
+[  17380ms] INFO : loader::tx: AUTH-SCAN: ultrafast - skipped (pre-ignition differential probe is diagnostic-only)
+[  17381ms] INFO : loader::tx_fwsec: layout: fb=0x580000000 vga=0x57ff00000 frts=0x57fe00000 wpr=[0x57df00000,0x57ff00000]
+[  17381ms] INFO : loader::tx: TX: layout ok (frts=0x57fe00000)
+[  17381ms] INFO : loader::tx: TX-tu10x: entry WPR2 lo=0x1ffffe00 hi=0x0 (cold) - FWSEC will be fired by the loader [fwsec=ran]
+[  17673ms] INFO : loader::tx: poll timeout tolerated: reg=0x1100f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  17683ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP reset done: rm=0x162000a1 cpuctl=0x00000010 chip=0x162000a1
+[  17686ms] INFO : loader::tx_fwsec: FWSEC-TU10X: *** WPR2 UP lo=0x57fe000 hi=0x57fee00 after 3ms ***
+[  17786ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP-HALT gate: CPUCTL 0x00000000 -> halted=true after 97ms (exact WPR2 lo=0x57fe000 hi=0x57fee00)
+[  17788ms] INFO : loader::tx_fwsec: FWSEC-TU10X: FWSEC result (kernel shape): MAILBOX0=0x00000000 MAILBOX1=0x00000000 scratch0e=0x00000000 frts_err=0x0000
+[  17788ms] INFO : loader::tx_fwsec: FWSEC-TU10X: WPR2 verified (FRTS at 0x57fe00000) [GSP-HALT gate]
+[  17788ms] INFO : loader::tx: TX: fwsec ok (WPR2 verified)
+[  17799ms] INFO : loader::pci: BRIDGE-BME: Some((0, 174, 0, 0)) already has bus master (command=0x0147)
+[  17800ms] INFO : loader::tx: poll timeout tolerated: reg=0x8400f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  17810ms] INFO : loader::tx_booter: BOOTER-PLACE: ns 0x0+0x100 -> dest 0 tag 0x0 | sec 0x100+0x8400 -> dest 0x100 tag 0x100 (default dest 0x100, tag==dest: true) | bootvec 0x0 (ns stub)
+[  17813ms] INFO : loader::tx_booter: BOOTER-AUDIT: ns readback MATCH (fnv 0016580a21)
+[  17813ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec first mismatch at va 0x100: got 0xdead5ec1
+[  17824ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec readback MISMATCH (fnv 0056bc76c5, 8400 bytes walked) - Turing secure pages return the scrub pattern on NS reads (field-proven on success machines); not a verdict, ns/dmem lines are
+[  17826ms] INFO : loader::tx_booter: BOOTER-AUDIT: dmem readback MATCH (fnv 00dfde6ac5)
+[  17826ms] INFO : loader::tx_booter: BOOTER-DIRECT: fire meta dev=0x10001f000 mbox0=0x0001f000 mbox1=0x00000001
+[  17831ms] INFO : loader::tx_booter: BOOTER-DIRECT start-probe: pre=0x00000010 imm=0x00000000 +5ms=0x00000000
+[  17859ms] INFO : loader::tx_booter: BOOTER-DIRECT: halted, mailbox0=0x0 mailbox1=0x1 exci=0x00900100
+[  17861ms] INFO : loader::tx_booter: BOOTER: mailbox0 verdict: 0x0 - secure-stage success status (replay chains also end here)
+[  17861ms] INFO : loader::tx: TX: booter fired
+[  17861ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 (Turing 0x4096xx block)
+[  17861ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00000000 (0 = full speed; badf5040 = PLM still closed)
+[  17861ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x00000000 WPR2_HI=0x0
+[  17861ms] INFO : loader::tx_booter: POST-BOOT: WITNESS-TU10X 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)
+[  17865ms] INFO : loader::tx_booter: POST-BOOT: EXTRA_PLM DEBUGCTRL_PLM=0xffffffff XVE_B_PLM=0xffffffff XP3G_PLM0=0xffffffff FLOORSWEEP_PLM=0xffffffff PMGR_E5C8_PLM=0xffffffff PMGR_E2B0_PLM=0xffffffff PMGR_E2B4_PLM=0xffffffff (readback after payload)
+[  17865ms] INFO : loader::tx: TX: execution verified
+[  17866ms] INFO : loader::tx_booter: selector read: SS0=0x88888888 expected_unlock=0x88888888
+[  17866ms] INFO : loader::tx_booter: selector read: SS1=0x8 expected_unlock=0x8
+[  17866ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8
+[  17868ms] INFO : loader::tx_booter: selector read: QUADRO=0x1100080 expected_unlock=0x3900888
+[  17868ms] INFO : loader::tx_booter: selector write: QUADRO=0x3900888
+[  17868ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x409654=0x03900888 (was 0x01100080) READOUT_0 0x409660=0x000002f3->0x000003c0
+[  17869ms] INFO : loader::tx: TU10X FEAT sweep: ultrafast - skipped (quadruple still in HANDOFF-OUT)
+[  17871ms] INFO : loader::cmp_fuse_host: TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; gpc_unlock experimental arm clears GPC-level availability latches only and never touches TPC shadows, requires STATUS_OPT_GPC to clear and topology latches to match; ring_enum is a bounded opt-in PRI RING_COMMAND probe)
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DIE TU102 (die_id=0x162) 6 GPC x 6 TPC = 36 TPC / 72 SM full-die
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLAN auto=all-off requested_unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] requested_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] resolved_unlock=[0x1,0x0,0x0,0x0,0x0,0x0,0x0] resolved_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] changed=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-UNLOCK requested=[false,false,false,false,false,false,false] (pure GPC-level availability; no TPC shadows written)
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-LEVEL DISABLE before=0x0 after=0x0 CP before=0x0 after=0x0 DEF before=0x0 after=0x0 CTRL before=0x0 after=0x0 touched=false
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: STATUS before=[0x1,0x0,0x0,0x1,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x1,0x0,0x0,0x0] active_tpcs=34->35 active_sms=68->70 STAT_GPC before=0x0 after=0x0 PTOP_FS before=0x9 after=0x9
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GR-TOPO 0x409604 before=0xb060006 after=0xb060006 RING_ENUM_GPC before=0x6 after=0x6 GPC_UNIT_TPC before=[0,0,0,0,0,0,0] after=[0,0,0,0,0,0,0] readback_topo=0xb060006
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: READBACK pre-rollback status=[0x0,0x0,0x0,0x1,0x0,0x0,0x0] STAT_GPC=0x0 PTOP_FS=0x9 GR_TOPO=0xb060006 RING_ENUM_GPC=0x6 GPC_DISABLE=0x0 GPC_CP=0x0 GPC_DEF=0x0 GPC_CTRL=0x0
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: REGS OPT before=[0x1,0x0,0x0,0x1,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x1,0x0,0x0,0x0] CTRL before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DEFECTIVE before=[0x0,0x0,0x0,0x1,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x1,0x0,0x0,0x0] DISABLE_CP before=[0x0,0x0,0x0,0x1,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x1,0x0,0x0,0x0]
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SENSE DEBUGCTRL before=0x00000000 armed_rb=0x00000020 used=0x00000020 after_rb=0x00000000 FUSE_CTRL after_cmd=0xc0060000 at_idle=0xc0040000 nonidle=true polls=6 shadows_changed=21 resense_cleared=false resense_restore_ok=None
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SHADOWS restored=8 failed=0 non_overridable_dropped=2 non_overridable_after=[0x0,0x0] EN_SW 0x0 -> 0x1 DSOV=0xbadf5040 (forced=true) SECURITY priv_sec=0x1 gsp_dbg=0x1 sec2_scp=0x00000002 gsp_scp=0x00000002 wdata=0x0 en_sw_error_safe=None target_error_restore=None
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESULT OK - active TPC 34 -> 35, SM 68 -> 70; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FEAT_PLM addr=0x00409650 value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN DEBUGCTRL_PLM addr=0x000210e0 value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XVE_B_PLM addr=0x00088ab4 value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XP3G_PLM0 addr=0x0008e1b0 value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FLOORSWEEP_PLM addr=0x000210dc value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E5C8_PLM addr=0x0000e5c4 value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B0_PLM addr=0x0000e2b0 value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B4_PLM addr=0x0000e2b4 value=0xffffffff open_bit=true
+[  17877ms] INFO : loader::tx: TX: stock signature restored
+[  17880ms] INFO : loader::tx: TX-tu10x: FLR skipped (Turing FEAT PLM does not survive FLR - the unlock ships as-is; booter sanitize was the cleanup)
+[  17882ms] INFO : loader::tx: NO-FLR: QUADRO=0x03900888 READOUT_0=0x000003c0 (pre-handoff, Turing FEAT block 0x409654/0x409660)
+[  17884ms] INFO : loader::tx: CANARY-PRE: a=0x00000000 b=0x00000000 ctrl_pmc_boot_0=0x162000a1 (as found before any write)
+[  17885ms] INFO : loader::tx: CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok (armed after the last reset in the chain)
+[  17886ms] INFO : loader::tx: TX: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound); nothing to rebuild, console left as firmware established it
+[  17887ms] INFO : loader::tx_detach: VGA-RESTORE: pre-claim VGA subset empty (raw=0x700) - chain-2 cannot engage on this board; IO|MEMORY-only (0x300) is the usual shape, not proof of no legacy-VGA conflict
+[  17887ms] INFO : loader::tx: TX: BME cleared for handoff (0x0147 -> 0x0143)
+[  17888ms] INFO : loader::tx: CONSOLE: mirror re-enabled after reconnect
+[  17890ms] INFO : loader::tx: TX: bridge BME restored (clean success tail)
+[  17890ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored
+[  17892ms] INFO : loader: SELECTOR RESULT: transaction complete
+[  17894ms] INFO : loader::tx: HANDOFF-OUT: ss0=0xbadf5040 ss1=0xbadf5040 readout1=0xbadf5040 feat_plm=0xbadf5040 wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xffffffff ss0=0x88888888 ss1=0x00000008 readout=0x00000000 | tu10x:unlock=true ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false
+[  17901ms] INFO : loader: TX: multi-GPU pass complete (4 target(s): 4 attempted, 0 skipped - per-card verdicts above)
+[  17902ms] INFO : loader::chainload: PHASE: CHAIN
+[  17910ms] INFO : loader::tx: TX-ASSET-CACHE: cleared 9 entries, 30622532 bytes handed back to the firmware allocator
+[  17911ms] INFO : loader::chainload: CHAIN-MEMMAP: ultrafast - skipped (low-memory forensics dump)
+[  17911ms] INFO : loader::chainload: CHAIN: exit-fw arm present (marker or tx.ini) - exiting to the firmware boot manager (no chain)
+[  17911ms] INFO : loader: CHAIN: exit-to-fw marker - handed back to the firmware boot manager (expected)
+[  17911ms] INFO : loader: FINAL: read-only run complete; nothing was written to the GPU, nothing to restore. Safe to reboot.
