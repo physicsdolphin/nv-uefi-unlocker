@@ -59,4 +59,5 @@
 
 - GA102 同形负结果：#404（2206，同载荷 `ResenseBlocked`）、#169（Ampere TPC 诊断主题）、#368（TPC 请求）、#373（SS+Quadro）。
 - Quadro 机制与已有 A/B：`docs/credits.md`（hawtmale-oss #373/PR #372）；`docs/faq.md` Quadro 节。
-- 本次无共享文档改动；社区记录草稿见 triage 报告（不直接写入仓库）。
+- 共享文档：`docs/community-reports{,.en}.md`、`docs/compatibility{,.en}.md`（GA102 节）。
+- 维护者回复：[#421 comment 8213466871](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/421#issuecomment-8213466871)（2026-12-30：确认 `ResenseBlocked` 边界与 GPC0 整组/OPT 读法、Quadro A/B，说明火绒 1450 与 pmxdrv SHA1 例外）。
