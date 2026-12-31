@@ -16,7 +16,7 @@
 - [确认倒计时被“幽灵按键”中止（卡键）](#ghost-key)
 - [怎样在系统内检查或修复解锁？](#ssdiag)
 - [OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？](#ovr-code43)
-- [Turing 整 GPC 解锁后，为什么不能靠 Windows Hot Reset 找回 Gen3？](#turing-hot-reset)
+- [30HX / 40HX / 50HX 矿卡上，为什么不能靠 Windows Hot Reset 找回 Gen3？](#cmp-mining-hot-reset)
 - [pmxdrv.sys 的安全模型与权衡（必读披露）](#pmxdrv)
 - [杀毒软件报毒怎么办？](#av-fp)
 - [booter status 0x89 是什么？](#bridge-bme)
@@ -1025,14 +1025,14 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 - **已经 Code 43 的救回**：只要有基本显示输出，Code 43 的 PCI function/BAR0 通常仍映射，`RECONFIG_PLM` 仍在；管理员重新运行同一条 `ssdiag --ovr-race --sync-wpr --select <id>` 即可救回，成功判据是最终 `device PnP after trigger: ... problem=0` 与设备管理器/驱动正常。
 - **无法救回的情况**：若工具的预检拒绝（BAR0 identity 改变/映射丢失，或 `RECONFIG_PLM` 已关闭），不要反复开关；需重放 UEFI loader 事务重新打开 `RECONFIG_PLM` 并在 `OVR=0` 交棒后再跑 race。
 
-<a id="turing-hot-reset"></a>
+<a id="cmp-mining-hot-reset"></a>
 
-## Turing 整 GPC 解锁后，为什么不能靠 Windows Hot Reset 找回 Gen3？
+## 30HX / 40HX / 50HX 矿卡上，为什么不能靠 Windows Hot Reset 找回 Gen3？
 
-**现场警告（2026-12-31，[D#493](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/493)）：** 在 CMP 50HX（TU102 `1e09`）70/72 SM 整 GPC 解锁态上，UEFI 内清 3 个 Gen3 fuse shadows + BAR0 Gen3 policy + `XVE_LTSSM=6` 能在交棒前把 `LNKCAP` 提升到 `0x453d03 (Gen3)` / `LNKCAP2=0xe`；但 Windows 621.47 + `TuringGSP=ON` 加载后，GSP 在 `gsp-ready` 将 `PRIV_MISC_1`（`0x20342d00 → 0xe0b46d00`）、`FUSE_GEN23`（`0 → 1`）和 `LNKCAP`（`0x453d03 → 0x453d01`）回退，并消耗一次性 `XVE_LTSSM` adoption latch。
+**现场警告（2026-12-31，[D#493](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/493)）：** 在 30HX / 40HX / 50HX 矿卡上（本现场为 CMP 50HX，TU102 `1e09`，70/72 SM 整 GPC 解锁态），UEFI 内清 3 个 Gen3 fuse shadows + BAR0 Gen3 policy + `XVE_LTSSM=6` 能在交棒前把 `LNKCAP` 提升到 `0x453d03 (Gen3)` / `LNKCAP2=0xe`；但 Windows 621.47 + `TuringGSP=ON` 加载后，GSP 在 `gsp-ready` 将 `PRIV_MISC_1`（`0x20342d00 → 0xe0b46d00`）、`FUSE_GEN23`（`0 → 1`）和 `LNKCAP`（`0x453d03 → 0x453d01`）回退，并消耗一次性 `XVE_LTSSM` adoption latch。
 
-- **不要**在 6 GPC / 整 GPC 解锁态用 Windows Root Port Link Disable（Hot Reset）去“找回 Gen3”：该现场会得到 **Code 43**（`CM_PROB_FAILED_POST_START`），并在 WSL2/Hyper-V（`vmmemWSL`）活跃时可能触发 `Vid.sys` `0x1a (0x5100)` bugcheck。
-- 若需要 Gen3，应在 UEFI/loader 交棒前完成，或按对应驱动/GSP 行为另做验证；不要把 OS Hot Reset 当通用 workaround。该警告来自单卡/单平台现场（Windows 621.47、`TuringGSP=ON`、X99-TF），未外推到所有 Turing 驱动版本；完整数据与限制见 [D#493 归档](evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/README.md)。
+- **不要**在 30HX / 40HX / 50HX 矿卡上（尤其 6 GPC / 整 GPC 解锁态）用 Windows Root Port Link Disable（Hot Reset）去“找回 Gen3”：该现场会得到 **Code 43**（`CM_PROB_FAILED_POST_START`），并在 WSL2/Hyper-V（`vmmemWSL`）活跃时可能触发 `Vid.sys` `0x1a (0x5100)` bugcheck。
+- 若需要 Gen3，应在 UEFI/loader 交棒前完成，或按对应驱动/GSP 行为另做验证；不要把 OS Hot Reset 当通用 workaround。该警告来自单卡/单平台现场（Windows 621.47、`TuringGSP=ON`、X99-TF），未外推到所有 Turing 显卡或所有驱动版本；完整数据与限制见 [D#493 归档](evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/README.md)。
 
 <a id="rebar-window"></a>
 

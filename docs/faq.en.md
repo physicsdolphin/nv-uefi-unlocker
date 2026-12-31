@@ -16,7 +16,7 @@
 - [A ghost key aborts the confirm countdown (stuck keys)](#ghost-key)
 - [How do I check or repair the unlock in the OS?](#ssdiag)
 - [Why does a plain disable/enable after an OVR TPC unlock cause Code 43?](#ovr-code43)
-- [After a whole-GPC Turing unlock, why won't a Windows Hot Reset bring Gen3 back?](#turing-hot-reset)
+- [On 30HX / 40HX / 50HX mining cards, why won't a Windows Hot Reset bring Gen3 back?](#cmp-mining-hot-reset)
 - [The pmxdrv.sys security model and trade-off (required disclosure)](#pmxdrv)
 - [An antivirus flags the download - what now?](#av-fp)
 - [What does booter status 0x89 mean?](#bridge-bme)
@@ -1027,14 +1027,14 @@ ssdiag discovers BAR0 from the OS and accepts no manually supplied physical base
 - **Recovering an existing Code 43:** with basic display output, the Code 43 PCI function/BAR0 is usually still mapped and `RECONFIG_PLM` is still open; rerun the same `ssdiag --ovr-race --sync-wpr --select <id>` command as Administrator. The verdict is the final `device PnP after trigger: ... problem=0` plus a healthy Device Manager/driver.
 - **When it cannot be rescued in-OS:** if the race preflight refuses (BAR0 identity/mapping lost, or `RECONFIG_PLM` is closed), do not keep toggling; replay the UEFI loader transaction to reopen `RECONFIG_PLM` with `OVR=0` at handoff, then run the race again.
 
-<a id="turing-hot-reset"></a>
+<a id="cmp-mining-hot-reset"></a>
 
-## After a whole-GPC Turing unlock, why won't a Windows Hot Reset bring Gen3 back?
+## On 30HX / 40HX / 50HX mining cards, why won't a Windows Hot Reset bring Gen3 back?
 
-**Field warning (2026-12-31, [D#493](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/493)):** on a CMP 50HX (TU102 `1e09`) at 70/72 SM with whole-GPC unlock, clearing three Gen3 fuse shadows + BAR0 Gen3 policy + `XVE_LTSSM=6` in UEFI raises `LNKCAP` to `0x453d03 (Gen3)` / `LNKCAP2=0xe` before handoff; however, once Windows 621.47 with `TuringGSP=ON` loads, GSP at `gsp-ready` reverts `PRIV_MISC_1` (`0x20342d00 → 0xe0b46d00`), `FUSE_GEN23` (`0 → 1`) and `LNKCAP` (`0x453d03 → 0x453d01`), consuming the one-shot `XVE_LTSSM` adoption latch.
+**Field warning (2026-12-31, [D#493](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/493)):** on 30HX / 40HX / 50HX mining cards (this field case: CMP 50HX, TU102 `1e09`, 70/72 SM whole-GPC unlock state), clearing three Gen3 fuse shadows + BAR0 Gen3 policy + `XVE_LTSSM=6` in UEFI raises `LNKCAP` to `0x453d03 (Gen3)` / `LNKCAP2=0xe` before handoff; however, once Windows 621.47 with `TuringGSP=ON` loads, GSP at `gsp-ready` reverts `PRIV_MISC_1` (`0x20342d00 → 0xe0b46d00`), `FUSE_GEN23` (`0 → 1`) and `LNKCAP` (`0x453d03 → 0x453d01`), consuming the one-shot `XVE_LTSSM` adoption latch.
 
-- **Do not** use a Windows Root Port Link Disable (Hot Reset) on a 6-GPC / whole-GPC unlocked card to try to recover Gen3: this field case gave **Code 43** (`CM_PROB_FAILED_POST_START`) and, with WSL2/Hyper-V (`vmmemWSL`) active, could trigger a `Vid.sys` `0x1a (0x5100)` bugcheck.
-- If Gen3 is needed, achieve it before UEFI/loader handoff or verify the specific driver/GSP behavior separately; do not use OS Hot Reset as a generic workaround. This warning comes from one card/platform (Windows 621.47, `TuringGSP=ON`, X99-TF) and is not generalized to all Turing driver versions; see the [D#493 archive](evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/README.md) for full data and limits.
+- **Do not** use a Windows Root Port Link Disable (Hot Reset) on 30HX / 40HX / 50HX mining cards (especially in 6-GPC / whole-GPC unlock state) to try to recover Gen3: this field case gave **Code 43** (`CM_PROB_FAILED_POST_START`) and, with WSL2/Hyper-V (`vmmemWSL`) active, could trigger a `Vid.sys` `0x1a (0x5100)` bugcheck.
+- If Gen3 is needed, achieve it before UEFI/loader handoff or verify the specific driver/GSP behavior separately; do not use OS Hot Reset as a generic workaround. This warning comes from one card/platform (Windows 621.47, `TuringGSP=ON`, X99-TF) and is not generalized to all Turing cards or all driver versions; see the [D#493 archive](evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/README.md) for full data and limits.
 
 <a id="rebar-window"></a>
 
