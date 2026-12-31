@@ -1,0 +1,21 @@
+===== ssdiag TPC matrix excerpt (GA102 / RTX 3090) =====
+DIE GA102 (die_id=0xb72): 7 GPC x 6 TPC x 2 SM = 42 TPC / 84 SM full-die
+
+       TPC0   TPC1   TPC2   TPC3   TPC4   TPC5    active
+GPC0  [OFF]  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]    5 TPC / 10 SM
+GPC1  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]    6 TPC / 12 SM
+GPC2  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]    6 TPC / 12 SM
+GPC3  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]    6 TPC / 12 SM
+GPC4  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]    6 TPC / 12 SM
+GPC5  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]    6 TPC / 12 SM
+GPC6  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]  [ ON]    6 TPC / 12 SM
+
+total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+cuts: 1 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+
+cells:
+  [ ON] = active TPC
+  [OFF] = fuse/OPT/CTRL disable (yellow)
+  [REC] = RECONF cut (orange)
+  [DEF] = OPT_TPC_DEFECTIVE | DISABLE_CP protected defect (red)
+  [?? ] = unreadable badf status (red)
