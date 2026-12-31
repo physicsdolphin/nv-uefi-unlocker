@@ -155,10 +155,12 @@ Live cold-boot field validation of the official unmodified **`v2.3.0-rc7`** rele
 - **Config (`tx.ini`):** `i_know_what_i_am_doing = 5`, `gpc_unlock = all-off`, `tpc_unlock = all-off`, `output = normal`, `preserve_log = true` (tested from full cold power-off via dedicated FAT32 USB stick chaining directly to `\EFI\Microsoft\Boot\bootmgfw.efi`).
 - **EFI readback (`rc7_official_loader.sanitized.log`):**
   - `gpc_unlock = all-off` auto-resolved `GPC0` (`resolved=[true,false,false,false,false,false,false]`); orthogonal `tpc_unlock = all-off` resolved `[0xf,0x1,0x1,0x1,0x0,0x0,0x0]` (`15 -> 22 TPC`, `30 -> 44 SM`, both factory `[DEF]` TPCs `GPC4.TPC0` and `GPC5.TPC1` protected).
-  - `POST-FLR-TU10X`: `EN_SW=0x1`, `STAT_GPC=0x0`, `OPT_GPC=0x0`, `GR_TOPO=0x6030006`, `RING_ENUM_GPC=0x6`, `PES_OPT=0x0`, `PES_STATUS=[0x4×6]`, `GR_GPC_UNIT[5]@0x52a608=0xbadf1200 (present=true)`.
+  - `POST-FLR-TU10X`: `EN_SW=0x1`, `STAT_GPC=0x0`, `OPT_GPC=0x0`, `GR_TOPO=0x6030006`, `RING_ENUM_GPC=0x6`, `PES_OPT=0x0`, `PES_STATUS=[0x4,0x4,0x4,0x4,0x4,0x4,0x0]`, `GR_GPC_UNIT[5]@0x52a608=0xbadf1200 (present=true)`.
   - `TU10X-PASS2`: BME `0x0003 -> 0x0007`, FWSEC `WPR2 UP` in `3 ms`, `FEAT_PLM=0xffffffff`, `SS0=0x88888888`, `SS1=0x8`, all 8 PLM gates `0xffffffff`, `QUADRO=0x03900888` (`READOUT_0=0x000003c0`, `ok=true`), `CANARY=intact(0x0164c0de/0x0165cafe)`, `NATIVE-GOP 1920x1080` complete.
 - **Windows readback (`rc7_official_ssdiag_0.9.14.sanitized.txt`) & live compute verification:**
-  - `ssdiag 0.9.14`: `VERDICT [turing]: UNLOCKED`, `CANARY: intact + SS live`, `TOPO CHECK` consistent, `22/24 TPC active = 44/48 SM`, `STAT_GPC=0x0`, `ReBAR 8192 MiB (live_idx=13)`, `0` `nvlddmkm` events.
+  - `ssdiag 0.9.14`: `VERDICT [turing]: UNLOCKED`, `CANARY: intact + SS live`, `TOPO CHECK` consistent, `22/24 TPC active = 44/48 SM`, `STAT_GPC=0x0`, `ReBAR 8192 MiB (live_idx=13)`.
+  - `ssdiag` gate readback: `7/8 OPEN, 1 UNREADABLE`, `XP3G_PLM0=0xbadf1100 [UNREADABLE:UNDECODED]`. `badf1100` is OS-readback poison, not a closed gate; the EFI handoff readback above confirms all 8 gates `0xffffffff`.
   - `GPU-Z 2.72.0`: `2816 Unified` / `48 / 176` ROPs/TMUs / `Resizable BAR Enabled`.
-  - CUDA (`nvcuda.dll`): `44 SM (2816 CUDA)`, `44/44` distinct `%smid` (`0..43`), `0` FP32 errs, `0.0` WMMA max_err, `0` NaN; FP32 `11.48 TFLOPS` (`+45.7%` vs stock `7.88`), WMMA FP16→FP32 `88.98 TFLOPS` (`+180.3%` vs stock OC `31.74`).
+  - CUDA (`nvcuda.dll`): `44 SM (2816 CUDA)`, `44/44` distinct `%smid` (`0..43`), `0` FP32 errs, `0.0` WMMA max_err, `0` NaN; FP32 `11.48 TFLOPS` (`+45.7%` vs stock `7.88`), WMMA FP16→FP32 `88.98 TFLOPS` (`+180.3%` vs stock OC `31.74`); `0` `nvlddmkm` events since boot.
+  - GPU-Z and CUDA figures are quoted from the [#415 field-validation reply](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/415) (live CUDA summary); they are not part of the two archived logs.
 - **Archived files:** `rc7_official_loader.sanitized.log`, `rc7_official_ssdiag_0.9.14.sanitized.txt`, `SHA256SUMS.txt`.
