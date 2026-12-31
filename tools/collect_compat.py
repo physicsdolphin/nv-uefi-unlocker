@@ -311,10 +311,12 @@ def sha256_file(path: str) -> str:
 def open_log(path: str):
     """UTF-16-aware open: PowerShell 5.1 '>' redirects land here as
     UTF-16LE with a BOM, and every regex below would silently match
-    nothing against NUL-interleaved text."""
+    nothing against NUL-interleaved text. UTF-8 logs saved with a BOM
+    (Notepad, PowerShell 7 utf8BOM) need utf-8-sig so the BOM does not
+    break the anchored first-line inventory regexes."""
     with open(path, "rb") as f:
         head = f.read(2)
-    enc = "utf-16" if head in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+    enc = "utf-16" if head in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
     return open(path, "r", encoding=enc, errors="replace")
 
 
