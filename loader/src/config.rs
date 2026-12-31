@@ -494,6 +494,12 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
     ini().and_then(|r| r.rebar_realloc)
 }
 
+/// Opt-in bounded 2-pass GA10x/Ada smoke test (`multipass_smoke`,
+/// `pass1_marker`, `pass2_marker`; ini-only, default off).
+#[cfg(feature = "diag")]
+pub fn multipass_smoke() -> Option<txini::MultipassSmoke> {
+    ini().and_then(|r| r.multipass_smoke)
+}
 /// Operator-asserted Stage B ceiling pool (`rebar_place_at =
 /// <base>/<len>`; each side `0x` hex bytes or `<n>GB`/`<n>MB`, ini-only):
 /// the host-decode window the expansion

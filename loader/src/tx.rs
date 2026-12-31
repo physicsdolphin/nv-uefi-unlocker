@@ -1054,6 +1054,14 @@ pub struct TxAssets {
     /// (`\tx-wdata-probe.txt`). Never writes FUSE_WDATA / CMD_WRITE.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub wdata_probe: bool,
+    /// Optional Pass 2 V67 payload for bounded 2-pass GA10x/Ada smoke
+    /// (`\v67-{family}-pass2.bin`, exact V67_SIZE). `None` = inert.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub v67_pass2: Option<alloc::vec::Vec<u8>>,
+    /// Bounded 2-pass GA10x/Ada smoke test markers (`multipass_smoke`).
+    /// `None` = inert (default path unchanged).
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub multipass_smoke: Option<txini::MultipassSmoke>,
 }
 
 /// Asset size validation BEFORE any GPU interaction (issue #4.3): the DMA
@@ -1069,6 +1077,44 @@ pub fn validate_asset_sizes(assets: &TxAssets) -> Result<(), TxError> {
                 "TX: v67 payload is {} bytes, want exactly {} (0xfa00) - refusing to run (truncated or damaged stick?)",
                 v67.len(),
                 tb::V67_SIZE
+            );
+            return Err(TxError::EInval);
+        }
+    }
+    if let Some(v67_pass2) = &assets.v67_pass2 {
+        if v67_pass2.len() != tb::V67_SIZE {
+            info!(
+                "TX: v67_pass2 payload is {} bytes, want exactly {} (0xfa00) - refusing to run (truncated or damaged stick?)",
+                v67_pass2.len(),
+                tb::V67_SIZE
+            );
+            return Err(TxError::EInval);
+        }
+    }
+    if let Some(mp) = assets.multipass_smoke {
+        if family_is_turing(assets.family) {
+            info!(
+                "TX: multipass_smoke refused - family '{}' is Turing; bounded 2-pass smoke targets GA10x/Ada only",
+                assets.family
+            );
+            return Err(TxError::EInval);
+        }
+        if assets.v67.is_none() || assets.v67_pass2.is_none() {
+            info!(
+                "TX: multipass_smoke refused - Pass 1 (v67) and Pass 2 (v67_pass2) payloads are both required"
+            );
+            return Err(TxError::EInval);
+        }
+        if mp.marker_a == 0 || mp.marker_b == 0 || mp.marker_a == mp.marker_b {
+            info!(
+                "TX: multipass_smoke refused - witness markers must be non-zero and distinct (marker_a={:#010x} marker_b={:#010x})",
+                mp.marker_a, mp.marker_b
+            );
+            return Err(TxError::EInval);
+        }
+        if assets.v67.as_deref() == assets.v67_pass2.as_deref() {
+            info!(
+                "TX: multipass_smoke refused - Pass 1 and Pass 2 payloads are identical; distinct payloads are required to write distinct markers"
             );
             return Err(TxError::EInval);
         }
@@ -1708,6 +1754,230 @@ fn tu10x_pass2_reignite(
         );
     }
     ok
+}
+
+/// Bounded 2-pass GA10x/Ada smoke test: after Pass 1 has been verified
+/// and its stock signature restored, issue an inter-pass L1 PCIe FLR,
+/// re-ignite FWSEC if WPR2 was wiped, fire a fresh Pass 2 booter with a
+/// distinct witness marker, and verify the readback. Stock signature is
+/// restored on the Pass 2 meta page on every exit path. No same-session
+/// retry on any anomaly.
+#[cfg(feature = "tx")]
+fn run_ga10x_two_pass_smoke(
+    gpu: &TxGpu,
+    assets: &TxAssets,
+    layout: &crate::tx_fwsec::LayoutOut,
+    hdr: &crate::tx_booter::BooterHdr,
+    booter_view: &[u8],
+    boot: &crate::tx_booter::BootDesc,
+    sig_size: usize,
+    stock_dev: u64,
+    mp: txini::MultipassSmoke,
+    quadro_applied: bool,
+) -> Result<(), TxError> {
+    use crate::tx_booter as tb;
+    let v67_pass2 = assets.v67_pass2.as_ref().ok_or(TxError::EInval)?;
+    if v67_pass2.len() != tb::V67_SIZE {
+        info!(
+            "MULTIPASS-P2: v67_pass2 length {} != V67_SIZE {} - refusing",
+            v67_pass2.len(),
+            tb::V67_SIZE
+        );
+        return Err(TxError::EInval);
+    }
+
+    // (b) Inter-pass L1 PCIe FLR (Pass 1 stock signature already restored).
+    info!("MULTIPASS-P2: issuing inter-pass L1 PCIe FLR (Pass 1 stock signature restored)");
+    tb::flr_phase(gpu, assets.family, true)?;
+    let feat_plm = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM as u64);
+    let ss0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_SS0 as u64);
+    let ss1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_SS1 as u64);
+    let wpr2_lo = gpu.pci.bar_read_u32(gpu.bar, regs::WPR2_LO as u64);
+    let wpr2_hi = gpu.pci.bar_read_u32(gpu.bar, regs::WPR2_HI as u64);
+    let wit_post_flr = gpu.pci.bar_read_u32(gpu.bar, regs::CANARY_A as u64);
+    info!(
+        "MULTIPASS-P2: post-FLR AON FEAT_PLM={feat_plm:#010x} SS0={ss0:#010x} SS1={ss1:#010x} WPR2_LO={wpr2_lo:#010x} WPR2_HI={wpr2_hi:#010x} witness 0x1480={wit_post_flr:#010x}"
+    );
+
+    // (c) Re-arm GPU endpoint BME.
+    let cmd_pre = gpu.pci.config_read_u16(0x04);
+    gpu.pci.cfg_write_u16(0x04, cmd_pre | 0x0004);
+    let cmd_rb = gpu.pci.config_read_u16(0x04);
+    info!("MULTIPASS-P2: GPU BME re-armed (cmd={cmd_pre:#06x} -> {cmd_rb:#06x})");
+    if cmd_rb & 0x0004 == 0 {
+        info!("MULTIPASS-P2: GPU BME did not stick - aborting");
+        return Err(TxError::EIO);
+    }
+
+    // (d) Second fwsec_ignite when WPR2 is down (residual WPR2_LO check).
+    let wpr_lo = gpu.read32_raw(regs::WPR2_LO);
+    let wpr_hi = gpu.read32_raw(regs::WPR2_HI);
+    info!(
+        "MULTIPASS-P2: pre-fwsec WPR2_LO={wpr_lo:#010x} WPR2_HI={wpr_hi:#010x} (hi>>4={:#x}; testing fwsec_ignite with post-FLR residual WPR2_LO)",
+        wpr_hi >> 4
+    );
+    if (wpr_hi >> 4) == 0 {
+        if let Err(e) = crate::tx_fwsec::fwsec_ignite(gpu, layout) {
+            info!("MULTIPASS-P2: second fwsec_ignite FAILED ({e:?}) - stopping, no same-session retry");
+            return Err(e);
+        }
+        let wpr_lo2 = gpu.read32_raw(regs::WPR2_LO);
+        let wpr_hi2 = gpu.read32_raw(regs::WPR2_HI);
+        info!("MULTIPASS-P2: post-FWSEC WPR2_LO={wpr_lo2:#010x} WPR2_HI={wpr_hi2:#010x}");
+    } else {
+        info!("MULTIPASS-P2: WPR2 already up (hi={wpr_hi:#010x}) - skipping second fwsec_ignite");
+    }
+
+    // (e) Fresh Pass 2 DMA buffers.
+    let sig2 = gpu.pci.dma_alloc(v67_pass2.len());
+    let meta2 = gpu.pci.dma_alloc(tb::WPR_META_SIZE);
+    let boot2 = gpu.pci.dma_alloc(assets.gsp_boot.len());
+    let radix2 = tb::radix_build(gpu, &assets.gsp_image);
+    let (mut sig2, mut meta2, mut boot2, mut radix2) = match (sig2, meta2, boot2, radix2) {
+        (Ok(s), Ok(m), Ok(b), Ok(r)) => (s, m, b, r),
+        (s, m, b, r) => {
+            info!(
+                "MULTIPASS-P2: DMA alloc failed (sig={:?} meta={:?} boot={:?} radix={:?})",
+                s.as_ref().err(),
+                m.as_ref().err(),
+                b.as_ref().err(),
+                r.as_ref().err()
+            );
+            if let Ok(mut x) = s {
+                let _ = x.release(gpu.pci);
+            }
+            if let Ok(mut x) = m {
+                let _ = x.release(gpu.pci);
+            }
+            if let Ok(mut x) = b {
+                let _ = x.release(gpu.pci);
+            }
+            if let Ok(mut x) = r {
+                let _ = x.dma.release(gpu.pci);
+            }
+            return Err(TxError::EIO);
+        }
+    };
+    unsafe {
+        core::ptr::copy_nonoverlapping(v67_pass2.as_ptr(), sig2.host, tb::V67_SIZE);
+        core::ptr::copy_nonoverlapping(assets.gsp_boot.as_ptr(), boot2.host, assets.gsp_boot.len());
+    }
+    let packed = unsafe {
+        let m = core::slice::from_raw_parts_mut(meta2.host, tb::WPR_META_SIZE);
+        tb::wpr_meta_pack(
+            m,
+            layout,
+            assets.family,
+            1 << 20,
+            sig2.dev,
+            sig_size as u64,
+            radix2.level0,
+            assets.gsp_image.len() as u64,
+            boot2.dev,
+            boot,
+        )
+        .is_ok()
+    };
+    if !packed {
+        info!("MULTIPASS-P2: wpr_meta_pack failed - aborting before fire");
+        let _ = sig2.release(gpu.pci);
+        let _ = meta2.release(gpu.pci);
+        let _ = boot2.release(gpu.pci);
+        let _ = radix2.dma.release(gpu.pci);
+        return Err(TxError::EInval);
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+
+    // (f) Clear witness & fire Pass 2 booter (NEVER PlmFlip). Every exit
+    // path below restores the stock signature on meta2 and releases the
+    // Pass 2 DMA buffers.
+    let verdict: Result<(), TxError> = (|| {
+        if let Err(e) = tb::clear_witness(gpu, regs::CANARY_A, "MULTIPASS-P2") {
+            return Err(e);
+        }
+        let wait2 = if assets.family == "ga102" {
+            tb::BooterWait::Witness {
+                addr: regs::CANARY_A,
+                want: mp.marker_b,
+            }
+        } else {
+            tb::BooterWait::Halt
+        };
+        if let Err(e) = tb::booter_fire(gpu, hdr, booter_view, meta2.dev, wait2) {
+            let w0 = gpu.pci.bar_read_u32(gpu.bar, regs::CANARY_A as u64);
+            let w1 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 4) as u64);
+            let w2 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 8) as u64);
+            let w3 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 12) as u64);
+            info!(
+                "MULTIPASS-P2: BOOTER-FAIL-WITNESS 0x1480={w0:#010x} 0x1484={w1:#010x} 0x1488={w2:#010x} 0x148c={w3:#010x}"
+            );
+            return Err(e);
+        }
+
+        // (g) Pass 2 readback verdict.
+        let wit0 = gpu.pci.bar_read_u32(gpu.bar, regs::CANARY_A as u64);
+        let wit1 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 4) as u64);
+        let wit2 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 8) as u64);
+        let wit3 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 12) as u64);
+        let plm = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM as u64);
+        let ss0_rb = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_SS0 as u64);
+        let ss1_rb = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_SS1 as u64);
+        let readout1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_1 as u64);
+        let mbox0 = gpu.pci.bar_read_u32(gpu.bar, (crate::tx::eng::SEC2 + 0x40) as u64);
+        let wpr2_hi_rb = gpu.pci.bar_read_u32(gpu.bar, regs::WPR2_HI as u64);
+        info!(
+            "MULTIPASS-P2: readback 0x1480={wit0:#010x} 0x1484={wit1:#010x} 0x1488={wit2:#010x} 0x148c={wit3:#010x} FEAT_PLM={plm:#010x} SS0={ss0_rb:#010x} SS1={ss1_rb:#010x} FEAT_READOUT_1={readout1:#010x} SEC2_MBOX0={mbox0:#010x} WPR2_HI={wpr2_hi_rb:#010x}"
+        );
+        let mut ok = wit0 == mp.marker_b && plm == 0xffff_ffff;
+        if assets.family == "ad102" {
+            let xve_plm = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_PLM as u64);
+            let reconf_plm = gpu.pci.bar_read_u32(gpu.bar, regs::RECONFIG_PLM as u64);
+            info!(
+                "MULTIPASS-P2: ad102 readback XVE_PLM={xve_plm:#010x} RECONFIG_PLM={reconf_plm:#010x}"
+            );
+            ok &= mbox0 == 0x67b0_0001 && xve_plm == 0xffff_ffff && reconf_plm == 0xffff_ffff;
+        }
+        if quadro_applied {
+            let quadro_rb = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
+            let readout0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+            info!(
+                "MULTIPASS-P2: quadro readback FEAT_QUADRO={quadro_rb:#010x} FEAT_READOUT_0={readout0:#010x}"
+            );
+            ok &= quadro_rb == tb::QUADRO_UNLOCK
+                && (readout0 & tb::QUADRO_READOUT_MASK) == tb::QUADRO_READOUT_UNLOCK;
+        }
+        if ok {
+            Ok(())
+        } else {
+            info!(
+                "MULTIPASS-P2: readback verdict FAILED (wit0={wit0:#010x} want {:#010x} plm={plm:#010x}) - aborting without retry",
+                mp.marker_b
+            );
+            Err(TxError::EIO)
+        }
+    })();
+
+    // Restore stock signature on meta2 + release Pass 2 buffers on EVERY path.
+    unsafe {
+        let m2 = core::slice::from_raw_parts_mut(meta2.host, tb::WPR_META_SIZE);
+        tb::signature_restore(m2, stock_dev, assets.stock_sig.len() as u64);
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    let _ = sig2.release(gpu.pci);
+    let _ = meta2.release(gpu.pci);
+    let _ = boot2.release(gpu.pci);
+    let _ = radix2.dma.release(gpu.pci);
+
+    match verdict {
+        Ok(()) => {
+            info!(
+                "MULTIPASS-P2: VERIFIED (marker_a={:#010x} -> FLR -> fwsec_ignite -> marker_b={:#010x}; stock signature restored; proceeding to final FLR/handoff)",
+                mp.marker_a, mp.marker_b
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Whole-GPC two-pass driver (issue #415, TU10x): post-edit FLR (fuse
@@ -2450,12 +2720,38 @@ pub fn run_transaction(
         // the wait = failure). Ada payload halts with its marker (M4);
         // replay always halts. Issue #6: the GA106M run flipped the PLM but
         // died on this poll when it waited for HALT unconditionally.
-        let wait = if payload_mode && assets.family == "ga102" {
+        let wait = if let Some(mp) = assets.multipass_smoke {
+            if let Err(e) = tb::clear_witness(gpu, regs::CANARY_A, "MULTIPASS-P1") {
+                let meta =
+                    unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
+                tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                info!("TX: stock signature restored (multipass-P1 witness-clear unwind)");
+                return Err(e);
+            }
+            if payload_mode && assets.family == "ga102" {
+                tb::BooterWait::Witness {
+                    addr: regs::CANARY_A,
+                    want: mp.marker_a,
+                }
+            } else {
+                tb::BooterWait::Halt
+            }
+        } else if payload_mode && assets.family == "ga102" {
             tb::BooterWait::PlmFlip
         } else {
             tb::BooterWait::Halt
         };
         if let Err(e) = tb::booter_fire(gpu, &hdr, booter_view, meta_dma.dev, wait) {
+            if assets.multipass_smoke.is_some() {
+                let w0 = gpu.pci.bar_read_u32(gpu.bar, regs::CANARY_A as u64);
+                let w1 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 4) as u64);
+                let w2 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 8) as u64);
+                let w3 = gpu.pci.bar_read_u32(gpu.bar, (regs::CANARY_A + 12) as u64);
+                info!(
+                    "MULTIPASS-P1: BOOTER-FAIL-WITNESS 0x1480={w0:#010x} 0x1484={w1:#010x} 0x1488={w2:#010x} 0x148c={w3:#010x}"
+                );
+            }
             // Constitution §9.5 on the propagated-timeout path (see the
             // turing branch above for the full note).
             let meta = unsafe { core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE) };
@@ -2473,6 +2769,23 @@ pub fn run_transaction(
     } else {
         tb::verify_execution(gpu, assets.family, payload_mode, meta_view).is_ok()
     };
+
+    if booter_ok {
+        if let Some(mp) = assets.multipass_smoke {
+            let wit_p1 = gpu.pci.bar_read_u32(gpu.bar, regs::CANARY_A as u64);
+            if wit_p1 != mp.marker_a {
+                info!(
+                    "MULTIPASS-P1: witness readback mismatch (0x1480={wit_p1:#010x} want {:#010x}) - aborting without retry",
+                    mp.marker_a
+                );
+                booter_ok = false;
+            } else {
+                info!(
+                    "MULTIPASS-P1: VERIFIED (0x1480={wit_p1:#010x} matched marker_a)"
+                );
+            }
+        }
+    }
 
     // STAGING-FALLBACK (issues #74/#156/#191): a Turing payload run that dies
     // on SEC2 mailbox0 == 0x89 while the HOST view of the published meta page
@@ -2873,6 +3186,30 @@ pub fn run_transaction(
                 tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
                 core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
                 info!("TX: stock signature restored");
+                // Bounded 2-pass GA10x/Ada smoke test (multipass_smoke):
+                // Pass 1 is verified and its stock signature restored;
+                // run Pass 2 (inter-pass FLR + FWSEC re-ignite + fresh
+                // booter with a distinct witness marker) before the
+                // final FLR / handoff. Turing is excluded.
+                if let Some(mp) = assets.multipass_smoke {
+                    if !family_is_turing(assets.family) {
+                        run_ga10x_two_pass_smoke(
+                            gpu,
+                            assets,
+                            &layout,
+                            &hdr,
+                            booter_view,
+                            &boot,
+                            sig_size,
+                            stock_dma.dev,
+                            mp,
+                            quadro_applied,
+                        )?;
+                    }
+                }
+                if assets.multipass_smoke.is_some() && probe_file("\\tx-no-flr.txt") {
+                    info!("MULTIPASS: \\tx-no-flr.txt present - ignored for bounded 2-pass smoke; final FLR + native-GOP rebuild + handoff still run");
+                }
                 // Issue #415 whole-GPC two-pass path: the fuse-shadow edit
                 // cleared the GPC/PES/TPC latches, but in-place GR/RING
                 // topology writes do not land. Issue one PCIe FLR (EN_SW +
@@ -3026,7 +3363,7 @@ pub fn run_transaction(
             let q_ro0 = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_READOUT_0 as u64);
             info!("FORCE-FLR Turing survival: quadro={q_ovr:#010x} readout0={q_ro0:#010x} (Turing FEAT block does not survive FLR - wiped/relocked expected; control arm does not assert)");
         }
-    } else if !tu11x_standard && crate::tx::probe_file("\\tx-no-flr.txt") {
+    } else if !tu11x_standard && assets.multipass_smoke.is_none() && crate::tx::probe_file("\\tx-no-flr.txt") {
         // \tx-no-flr.txt: hand the unlocked Ada/GA10x device to the OS
         // WITHOUT the FLR. Per-family semantics settled 2026-12-01: Turing
         // skips the FLR unconditionally in the branch above (the FEAT PLM

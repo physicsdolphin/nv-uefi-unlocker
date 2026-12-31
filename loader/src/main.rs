@@ -1577,6 +1577,45 @@ so no transaction was attempted and nothing was written"
     // falcon BL, BOOT_DIRECT booter fire, replay verdict mbox0==0 + WPR2.
     // First fire = chain-replay (no V67 at root) unless the payload file is
     // staged deliberately.
+    let multipass_smoke = config::multipass_smoke();
+    let v67_pass2 = if let Some(mp) = multipass_smoke {
+        if tx::family_is_turing(family) {
+            info!("MULTIPASS-SMOKE: REFUSED - family '{family}' is Turing; bounded 2-pass smoke targets GA10x/Ada only; zero GPU writes");
+            return CardOutcome::NotAttempted;
+        }
+        if cmp_fuse_plan.is_some() || tpc_probe_plan.is_some() || tpc_edit_plan.is_some() || wdata_probe_plan {
+            info!("MULTIPASS-SMOKE: REFUSED - mutually exclusive with cmp_fuse/TPC/wdata stages; zero GPU writes");
+            return CardOutcome::NotAttempted;
+        }
+        if v67.is_none() {
+            info!("MULTIPASS-SMOKE: REFUSED - Pass 1 payload (\\v67-{family}-four-plm.bin) missing; zero GPU writes");
+            return CardOutcome::NotAttempted;
+        }
+        match tx::read_asset_fmt("\\v67-{}-pass2.bin", family) {
+            Ok(Some(v2)) => {
+                let mut hash: u32 = 0x811c_9dc5;
+                for &b in &v2 {
+                    hash ^= b as u32;
+                    hash = hash.wrapping_mul(0x0100_0193);
+                }
+                info!(
+                    "MULTIPASS-SMOKE: ARMED (family={family} pass1_marker={:#010x} pass2_marker={:#010x} pass2=\\v67-{family}-pass2.bin bytes={} fnv1a32={:#010x})",
+                    mp.marker_a, mp.marker_b, v2.len(), hash
+                );
+                Some(v2)
+            }
+            Ok(None) => {
+                info!("MULTIPASS-SMOKE: REFUSED - missing \\v67-{family}-pass2.bin; zero GPU writes");
+                return CardOutcome::NotAttempted;
+            }
+            Err(()) => {
+                info!("MULTIPASS-SMOKE: REFUSED - \\v67-{family}-pass2.bin unreadable (damaged stick?); zero GPU writes");
+                return CardOutcome::NotAttempted;
+            }
+        }
+    } else {
+        None
+    };
     let assets = tx::TxAssets {
         family,
         booter,
@@ -1585,6 +1624,8 @@ so no transaction was attempted and nothing was written"
         gsp_image,
         stock_sig,
         v67,
+        v67_pass2,
+        multipass_smoke,
         bl,
         cmp_fuse: cmp_fuse_plan,
         tpc_probe: tpc_probe_plan,
