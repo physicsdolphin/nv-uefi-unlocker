@@ -1,8 +1,14 @@
 # nv-uefi-unlocker: NVIDIA GPU için UEFI tabanlı kilit açma aracı
 
+## UPDATE: 2026/12/31 UTC+8 GTX 1650 (TU106 tabanlı `1f0a`) tam kapasiteli bir TU106'ya dönüştü: 14→36 SM (CUDA çekirdeklerinde **%157 artış**), 7→18 TPC, 3/3 GPC; Tensor/RT dizileri SM'lerle birlikte tamamen geri geldi ve Tensor yolu ölüden canlıya döndü (HMMA 0.79→45.41/61.43 TFLOPS; Cyberpunk DLSS/RT ×1.39–3.54) — bir GTX artık RTX! ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
+## UPDATE: 2026/12/29 UTC+8 Çekirdek Açma Şampiyonası bugün resmen başlıyor! (16/20/40 serilerinin tamamı destekleniyor — silikon piyangosunda şansınızı deneyin!)
+
+## UPDATE: 2026/11/12 UTC+8 Yok artık dostum, Jensen'in unvanını da mı geri aldınız??!!
+## UPDATE: 2026/11/24 UTC+8 Meğer Jensen'e 0x88888888 yazınca istifa ediyormuş, 0x00000000 yazınca da göreve iade ediliyormuş
+
 [中文](README.md) | [English](README.en.md) | **Türkçe**
 
-> **Türkçe dokümantasyon katkısı:** [TPC / Toplama Pc Forum](https://tpc.net.tr/forum/)  
+> **Türkçe dokümantasyon katkısı:** [TPC / Toplama PC Forum](https://tpc.net.tr/forum/)  
 > **Türkçe kullanım rehberi:** [NVIDIA Ekran Kartlarının Gizli Performans Kısıtlamalarını Kaldırma Rehberi](https://tpc.net.tr/forum/konu/nvidia-ekran-kartlarinin-gizli-performans-kisitlamalarini-kaldirma-rehberi-nv-uefi-unlocker.2861/)  
 > Bu dosya topluluk tarafından hazırlanmış Türkçe dokümantasyondur. Projenin kodu, teknik tasarımı ve sürüm kararları proje geliştiricisine aittir. Güncel teknik doğruluk için İngilizce ana dokümantasyonu, uyumluluk matrisini ve FAQ sayfasını esas alın.
 
@@ -33,7 +39,7 @@ Aşağıdaki tablo yalnızca hızlı bir genel bakıştır. Aynı ürün ailesin
 
 | GPU ailesi | Mimari / örnek yongalar | Genel durum ve sınırlar |
 |---|---|---|
-| GTX 16 | Turing TU116/TU117; CMP 30HX. TU106 tabanlı GTX 1650 `1f0a` özel durumdur. | Belirli geçici fuse-shadow / hız oranı işlemleri ve uygun kartlarda TPC işlemleri desteklenir. TU106 GTX 1650 `1f0a` için README'de ayrıca belgelenmiş özel sonuç vardır. Quadro donanım grafik yolu standart akışta desteklenmez. |
+| GTX 16 | Turing TU116/TU117; CMP 30HX. TU106 tabanlı GTX 1650 `1f0a` özel durumdur. | Belirli geçici fuse-shadow / hız oranı işlemleri ve uygun kartlarda TPC işlemleri desteklenir. **TU106 tabanlı GTX 1650 `1f0a` başarılı oldu: rc7 `gpc_unlock=all-off` + `tpc_unlock=all-off` ile GPC0'ın tamamı ve 5 ek TPC canlandı (14→36 SM, CUDA çekirdeklerinde %157 artış, 7→18 TPC, 3/3 GPC); Tensor/RT dizileri SM'lerle birlikte geri geldi (GTX→RTX yeteneği) ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))**; Quadro donanım grafik yolu standart akışta desteklenmez. |
 | RTX 20 | Turing TU102/TU104/TU106; bazı CMP kartları | `SS0/SS1` Tensor oran işlemleri desteklenir. Uygun kartlarda `tpc_unlock` ve belirli koşullarda iki aşamalı `gpc_unlock` denenebilir. Karttan karta değişir. |
 | RTX 30 | Ampere GA10x; bazı CMP kartları | FP16/BF16/TF32 Tensor oran işlemleri ve ReBAR yapılandırmaları desteklenir. Mevcut belgelerde TPC geri kazanımı desteklenmiyor. |
 | RTX 40 | Ada AD10x | FP16/BF16/TF32/FP8 Tensor oran işlemleri desteklenir. Bazı `[REC]` kesintileri için işletim sistemi içinden ek OVR işlemi bulunur. `tpc_unlock` ve tüm GPC'yi açma yöntemi bu aile için geçerli değildir. |
@@ -42,6 +48,7 @@ Aşağıdaki tablo yalnızca hızlı bir genel bakıştır. Aynı ürün ailesin
 **Özel durumlar ve sınırlar:**
 
 - GTX 16 adı taşıyan her kart aynı GPU yongasını kullanmaz. Örneğin TU106 tabanlı GTX 1650 `1f0a`, TU116/TU117 tabanlı GTX 1650 modellerinden farklı donanıma sahiptir. Ürün adına bakarak destek sonucu çıkarmayın.
+- **TU106 tabanlı GTX 1650 `1f0a` için özel not:** GTX 16 markasını taşır ama RTX 20 serisinin **TU106 yongasını** kullanır. rc7 `gpc_unlock=all-off` + `tpc_unlock=all-off`, GPC0'ın tamamını ve 5 ek TPC'yi canlandırır (14→36 SM, CUDA çekirdeklerinde **%157 artış**, 7→18 TPC, 3/3 GPC, 0 kesinti); her SM'deki Tensor dizileri ve 1 RT çekirdeği SM'lerle birlikte geri gelir ve tüketici sınıfı bir GTX kart ilk kez tam Tensor/RT donanım yeteneğine kavuşur (stokta Tensor yolu fiilen ölü: HMMA 0.79 TFLOPS, FP16 FP32'den 3.3× yavaş; kilit açıldıktan sonra HMMA 45–61 TFLOPS, Cyberpunk DLSS Transformer2 20.19→71.39 fps, RT Medium 11.87→32.41 fps). Kart hâlâ 4 GB / 90 W `10de:1f0a` GTX 1650 olarak tanınır; bu gizli donanım yalnızca TU106 tabanlı 1650 SKU'larında vardır, TU116/TU117'de gerçekten RT/Tensor yoktur ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449)).
 - `tpc_unlock` yalnızca sağlıklı olduğu belirlenen `[OFF]` TPC birimlerini hedefler. Fabrika tarafından `[DEF]` / `DISABLE_CP` olarak işaretlenmiş birimleri zorla açmak sürücü çökmesine veya geçersiz bellek erişimine yol açabilir.
 - RTX 30 ailesinde mevcut belgelenmiş yöntemle TPC geri kazanımı mümkün değildir.
 - RTX 40 ailesindeki OVR yöntemi yalnızca belgelenen `plain [REC]` kesintileri için geçerlidir. `[OPT]`, `[DEF]` veya tüm GPC'nin devre dışı bırakılması bu yöntemle geri alınamaz.
@@ -111,7 +118,7 @@ Birden fazla aile için virgülle ayırın:
 .\make-usbroot.ps1 -Family 16,30,40
 ```
 
-Dört aileyi aynı belleğe hazırlamak için:
+Dört aileyi aynı USB belleğe hazırlamak için:
 
 ```powershell
 .\make-usbroot.ps1 -Family all
@@ -178,7 +185,7 @@ Kalıcı FAT32 bölümüne kurulum yaptıysanız yalnızca USB'yi çıkarmak yet
 
 - **USB Boot Menu'de görünmüyor:** USB'nin FAT32 olduğunu, UEFI önyüklemenin etkin olduğunu ve `EFI/BOOT/BOOTX64.EFI` yolunun doğru olduğunu kontrol edin.
 - **Firmware indirme veya doğrulama hatası:** İnternet bağlantısını kontrol edin. Hash uyuşmazlığında başka sürüm dosyası kullanmayın; hata çıktısını saklayın.
-- **İşlem başlamadan iptal oldu:** Sürüm ekranında Space veya Enter ile zamanında onay verdiğinizden emin olun.
+- **İşlem başlamadan iptal edildi:** Sürüm ekranında Space veya Enter ile zamanında onay verdiğinizden emin olun.
 - **Siyah ekran veya sistem açılmıyor:** Gücü tamamen kesin, USB'yi çıkarın ve normal önyükleme yolunu deneyin. Tekrar tekrar işlem çalıştırmayın. `loader.log` ve hata bilgilerini saklayın.
 - **İşletim sistemi içi tanılama kilit açıldığını göstermiyor:** Loader kaydını, GPU kimliğini, sürüm uyumluluğunu ve tanılama aracının doğru sürümünü kontrol edin.
 - **Performans artışı görülmüyor:** Testin gerçekten ilgili Tensor hassasiyetini kullandığını doğrulayın. Güç limiti, sıcaklık, sürücü ve uygulama yolu sonucu etkiler.
@@ -187,9 +194,9 @@ Daha kapsamlı yanıtlar için [FAQ](docs/faq.en.md) sayfasındaki doğrulama, o
 
 ## Katkı ve geri bildirim
 
-Türkçe dokümantasyon, TPC / Toplama Pc Forum topluluğu tarafından hazırlanmıştır. Çeviri ve kullanım rehberi geri bildirimleri için:
+Türkçe dokümantasyon, TPC / Toplama PC Forum topluluğu tarafından hazırlanmıştır. Çeviri ve kullanım rehberi geri bildirimleri için:
 
-- **Topluluk:** [TPC / Toplama Pc Forum](https://tpc.net.tr/forum/)
+- **Topluluk:** [TPC / Toplama PC Forum](https://tpc.net.tr/forum/)
 - **Türkçe kullanım rehberi:** [nv-uefi-unlocker Türkçe rehberi](https://tpc.net.tr/forum/konu/nvidia-ekran-kartlarinin-gizli-performans-kisitlamalarini-kaldirma-rehberi-nv-uefi-unlocker.2861/)
 
 Kod, uyumluluk, güvenlik veya teknik davranışla ilgili hata bildirimlerini doğrudan [projenin GitHub Issues bölümüne](https://github.com/physicsdolphin/nv-uefi-unlocker/issues) iletin. Sorun raporuna GPU'nun tam modeli, PCI aygıt kimliği, kullanılan proje sürümü, `loader.log` ve tanılama çıktısını eklemek faydalıdır. Gizli kişisel verileri veya özel anahtarları paylaşmayın.
