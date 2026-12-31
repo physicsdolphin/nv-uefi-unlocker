@@ -4914,8 +4914,29 @@ fn bridge_windows(w: &PhysWindow<'_>) -> (Option<(u64, u64)>, Option<(u64, u64)>
     (np, pf)
 }
 
-/// Parent devnode chain's PCI BDFs, nearest first (CM_Get_Parent, same walk
-/// print_power_state uses for the root port).
+/// True when a devnode instance ID belongs to the PCI bus enumerator.
+/// ACPI root-bridge / HAL ancestors can expose `CM_DRP_BUSNUMBER` and
+/// `CM_DRP_ADDRESS` with non-BDF meanings; issue #492 showed that turning
+/// those into raw ECAM reads can lock an older root complex (X79).
+fn pci_ancestor_id(id: &str) -> bool {
+    id.len() >= 4 && id[..4].eq_ignore_ascii_case("PCI\\")
+}
+
+/// Decode a PCI devnode's `(CM_DRP_BUSNUMBER, CM_DRP_ADDRESS)` pair.
+/// Windows encodes the PCI address as `(device << 16) | function`; any bit
+/// outside those fields is not a PCI function address and is refused rather
+/// than probed through ECAM.
+fn pci_bdf_from_props(bus: Option<u32>, addr: Option<u32>) -> Option<(u32, u32, u32)> {
+    let (b, a) = (bus?, addr?);
+    if b > 0xff || a & !0x001f_0007 != 0 {
+        return None;
+    }
+    Some((b, (a >> 16) & 0x1f, a & 0x7))
+}
+
+/// PCI parent devnode chain's BDFs, nearest first (CM_Get_Parent, same walk
+/// print_power_state uses for the root port). Stops at the first non-PCI
+/// ancestor instead of treating ACPI root-complex/HAL nodes as PCI functions.
 fn parent_chain_bdfs(devinst: u32) -> Vec<(u32, u32, u32)> {
     let mut out = Vec::new();
     let mut cur = devinst;
@@ -4924,15 +4945,17 @@ fn parent_chain_bdfs(devinst: u32) -> Vec<(u32, u32, u32)> {
         if unsafe { cm::CM_Get_Parent(&mut parent, cur, 0) } != cm::CR_SUCCESS {
             break;
         }
-        let (Some(b), Some(a)) = (
+        let Some(id) = cm_device_id(parent) else { break };
+        if !pci_ancestor_id(&id) {
+            break;
+        }
+        let Some(bdf) = pci_bdf_from_props(
             cm_dword(parent, cm::CM_DRP_BUSNUMBER),
             cm_dword(parent, cm::CM_DRP_ADDRESS),
         ) else {
             break;
         };
-        if b <= 0xff {
-            out.push((b, (a >> 16) & 0x1f, a & 0xf));
-        }
+        out.push(bdf);
         cur = parent;
     }
     out
@@ -18646,6 +18669,26 @@ mod tests {
         let mut bad_len = good.clone();
         bad_len[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(parse_mcfg_base(&bad_len, 1), None);
+    }
+
+    #[test]
+    fn parent_chain_rejects_non_pci_ancestors_and_bad_bdfs() {
+        assert!(pci_ancestor_id("PCI\\VEN_8086&DEV_0E04&SUBSYS_00000000&REV_07\\4&1&0&0010"));
+        assert!(!pci_ancestor_id("ACPI\\PNP0A08\\0"));
+        assert!(!pci_ancestor_id("ACPI_HAL\\PNP0C08\\0"));
+        assert!(!pci_ancestor_id("ROOT\\ACPI_HAL\\0000"));
+        assert!(!pci_ancestor_id(""));
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0002_0000)), Some((0, 2, 0)));
+        assert_eq!(pci_bdf_from_props(Some(1), Some(0x0000_0000)), Some((1, 0, 0)));
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0000_0007)), Some((0, 0, 7)));
+        // out-of-range bus, function bit 3, device bit 5, and high junk bits
+        // must never become an ECAM address.
+        assert_eq!(pci_bdf_from_props(Some(0x100), Some(0)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0000_0008)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0x0020_0000)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), Some(0xffff_ffff)), None);
+        assert_eq!(pci_bdf_from_props(None, Some(0)), None);
+        assert_eq!(pci_bdf_from_props(Some(0), None), None);
     }
 
     // ---- ECAM rescue core (issue #472: CMD MEM/BME clear after PnP disable)
