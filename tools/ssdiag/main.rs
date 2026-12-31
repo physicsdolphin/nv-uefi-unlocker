@@ -17141,6 +17141,10 @@ fn run_ovr_card_race(
         println!(
             "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)"
         );
+        println!("ovr-race: IMPORTANT - this OVR TPC unlock is runtime-only and timing-sensitive:");
+        println!("ovr-race:   - Do NOT use S3 sleep/suspend while it is active (wake does not replay the loader; TPC topology mismatch can bugcheck/hang).");
+        println!("ovr-race:   - Do NOT plain disable/re-enable the device, run pnputil /restart-device, or update/reinstall/reload the driver; ANY driver re-initialization must rerun --ovr-race, or the driver sees OVR=1 during SEC2 AHESASC and fails (Windows Code 43).");
+        println!("ovr-race:   - If Code 43 appears with basic display output, rerun this same --ovr-race command to recover; if BAR0 is unmapped or RECONFIG_PLM is closed, replay the UEFI loader transaction.");
         0
     } else {
         if let Some(f) = &failure {
