@@ -14379,6 +14379,13 @@ OPTIONS:
                    card is never armed.
                    The default trigger is pnputil /enable-device <instance>; --trigger-cmd
                    overrides only the trigger command (auto-disable still applies when needed).
+                   Trigger/disable/reenable pnputil output is saved to
+                   %TEMP%\ssdiag-ovr-{{trigger,disable,reenable}}-<pid>-<n>.log and the trigger
+                   log path/tail is printed. The timing loop polls the trigger child for its
+                   real exit time/code and polls the card PnP state for transitions; a trigger
+                   that exits nonzero, or exits 0 with error text while the device is still
+                   CM_PROB_DISABLED (e.g. pnputil "Access is denied."), aborts the race early
+                   with that log path instead of reporting a misleading WPR timeout.
                    Blind mode: --drop-ms D --restore-ms R
                    (both absolute from trigger spawn) or --hold-ms H. Automatic timing:
                    --sync-wpr on Windows defaults to WPR_ALLOW_WRITE (0x1fa818), whose
@@ -16553,16 +16560,27 @@ impl OvrTimeline {
         &mut self,
         rd: &dyn Fn(u32) -> u32,
         deadline: std::time::Instant,
-    ) {
+        mon: &mut OvrMonitor,
+    ) -> Result<(), String> {
         loop {
             let now = std::time::Instant::now();
             if now >= deadline {
                 break;
             }
             self.poll(rd, now);
+            mon.poll(self, now);
+            if let Some(reason) = mon.abort_reason() {
+                return Err(reason);
+            }
             std::hint::spin_loop();
         }
-        self.poll(rd, std::time::Instant::now());
+        let now = std::time::Instant::now();
+        self.poll(rd, now);
+        mon.poll(self, now);
+        if let Some(reason) = mon.abort_reason() {
+            return Err(reason);
+        }
+        Ok(())
     }
 
     fn wait_for_tgsp(
@@ -16572,19 +16590,28 @@ impl OvrTimeline {
         target: u32,
         start: u32,
         start2: Option<u32>,
-    ) -> Option<std::time::Instant> {
+        mon: &mut OvrMonitor,
+    ) -> Result<Option<std::time::Instant>, String> {
         let start_match = ovr_tgsp_pair_seen(start, start2, target);
         let mut saw_nonmatch = !start_match;
         loop {
             let now = std::time::Instant::now();
             if now >= deadline {
                 self.poll(rd, now);
-                return None;
+                mon.poll(self, now);
+                if let Some(reason) = mon.abort_reason() {
+                    return Err(reason);
+                }
+                return Ok(None);
             }
             self.poll(rd, now);
+            mon.poll(self, now);
+            if let Some(reason) = mon.abort_reason() {
+                return Err(reason);
+            }
             let matched = ovr_tgsp_pair_seen(self.last_sync, self.last_sync2, target);
             if matched && (!start_match || saw_nonmatch) {
-                return Some(now);
+                return Ok(Some(now));
             }
             if !matched {
                 saw_nonmatch = true;
@@ -16606,18 +16633,262 @@ impl OvrTimeline {
         deadline: std::time::Instant,
         sync_value: u32,
         lock_mask: u32,
-    ) -> Option<std::time::Instant> {
+        mon: &mut OvrMonitor,
+    ) -> Result<Option<std::time::Instant>, String> {
         loop {
             let now = std::time::Instant::now();
             self.poll(rd, now);
+            mon.poll(self, now);
+            if let Some(reason) = mon.abort_reason() {
+                return Err(reason);
+            }
             if self.lock_seen(sync_value, lock_mask) {
-                return Some(now);
+                return Ok(Some(now));
             }
             if now >= deadline {
-                return None;
+                return Ok(None);
             }
             std::hint::spin_loop();
         }
+    }
+}
+
+struct OvrTriggerState {
+    child: std::process::Child,
+    /// Default pnputil trigger: parse known error text that can accompany exit
+    /// code 0. Custom --trigger-cmd wrappers are judged by exit code only.
+    pnputil: bool,
+    log_path: std::path::PathBuf,
+    exit: Option<std::process::ExitStatus>,
+    exit_at: Option<std::time::Instant>,
+    output: Option<String>,
+    hint: Option<&'static str>,
+    wait_error: Option<String>,
+    next_check: std::time::Instant,
+}
+
+impl OvrTriggerState {
+    fn new(
+        child: std::process::Child,
+        pnputil: bool,
+        log_path: std::path::PathBuf,
+        now: std::time::Instant,
+    ) -> Self {
+        Self {
+            child,
+            pnputil,
+            log_path,
+            exit: None,
+            exit_at: None,
+            output: None,
+            hint: None,
+            wait_error: None,
+            next_check: now,
+        }
+    }
+
+    fn load_output(&mut self) {
+        let text = std::fs::read_to_string(&self.log_path).unwrap_or_default();
+        if self.pnputil {
+            self.hint = pnputil_failure_hint(&text);
+        }
+        self.output = Some(text);
+    }
+
+    fn exited(&self) -> bool {
+        self.exit.is_some()
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        self.exit.as_ref().and_then(|st| st.code())
+    }
+
+    fn success(&self) -> bool {
+        self.exit.as_ref().map_or(false, |st| st.success())
+    }
+
+    fn poll(&mut self, now: std::time::Instant) -> Option<String> {
+        if self.exit.is_some() || self.wait_error.is_some() {
+            return None;
+        }
+        if now < self.next_check {
+            return None;
+        }
+        self.next_check = now + std::time::Duration::from_millis(2);
+        match self.child.try_wait() {
+            Ok(Some(st)) => {
+                self.exit = Some(st);
+                self.exit_at = Some(now);
+                self.load_output();
+                Some(format!(
+                    "trigger exit: {:?} (real exit detected during poll; success={})",
+                    st.code(),
+                    st.success()
+                ))
+            }
+            Ok(None) => None,
+            Err(e) => {
+                let msg = format!("trigger wait error: {e}");
+                self.wait_error = Some(msg.clone());
+                Some(msg)
+            }
+        }
+    }
+
+    fn wait_blocking(&mut self) -> Option<String> {
+        if self.exit.is_some() || self.wait_error.is_some() {
+            return None;
+        }
+        match self.child.wait() {
+            Ok(st) => {
+                self.exit = Some(st);
+                self.exit_at = Some(std::time::Instant::now());
+                self.load_output();
+                Some(format!(
+                    "trigger exit: {:?} (waited after timing loop; success={})",
+                    st.code(),
+                    st.success()
+                ))
+            }
+            Err(e) => {
+                let msg = format!("trigger wait error: {e}");
+                self.wait_error = Some(msg.clone());
+                Some(msg)
+            }
+        }
+    }
+}
+
+struct OvrMonitor {
+    t0: std::time::Instant,
+    id: String,
+    last_pnp: Option<(u32, u32)>,
+    next_pnp: std::time::Instant,
+    trigger: Option<OvrTriggerState>,
+    abort: Option<String>,
+}
+
+impl OvrMonitor {
+    fn new(
+        t0: std::time::Instant,
+        id: &str,
+        trigger: Option<OvrTriggerState>,
+        baseline_pnp: Option<(u32, u32)>,
+    ) -> Self {
+        Self {
+            t0,
+            id: id.to_string(),
+            last_pnp: baseline_pnp,
+            next_pnp: t0,
+            trigger,
+            abort: None,
+        }
+    }
+
+    fn poll_pnp(&mut self, tl: &mut OvrTimeline, now: std::time::Instant) {
+        let current = pnp_devnode_status_by_id(&self.id);
+        if current != self.last_pnp {
+            let old = self.last_pnp;
+            self.last_pnp = current;
+            tl.note(
+                now,
+                format!(
+                    "PnP state: {} -> {}",
+                    pnp_state_desc(old),
+                    pnp_state_desc(current)
+                ),
+            );
+        }
+    }
+
+    fn poll(&mut self, tl: &mut OvrTimeline, now: std::time::Instant) {
+        let mut trigger_event = None;
+        if let Some(t) = self.trigger.as_mut() {
+            trigger_event = t.poll(now);
+        }
+        if let Some(msg) = trigger_event {
+            tl.note(now, msg);
+            // Refresh PnP immediately when the trigger exits (or errors), and
+            // evaluate whether the exit is already a hard failure.
+            self.poll_pnp(tl, now);
+            self.next_pnp = now + std::time::Duration::from_millis(50);
+            if let Some(t) = self.trigger.as_ref() {
+                if let Some(err) = &t.wait_error {
+                    self.abort = Some(format!("{err}; log: {}", t.log_path.display()));
+                } else if t.exited() {
+                    let elapsed_ms = t
+                        .exit_at
+                        .map(|at| at.saturating_duration_since(self.t0).as_secs_f64() * 1000.0)
+                        .unwrap_or(0.0);
+                    if let Some(reason) = trigger_abort_reason(
+                        t.exit_code(),
+                        t.success(),
+                        t.hint,
+                        self.last_pnp,
+                        &t.log_path,
+                        elapsed_ms,
+                    ) {
+                        self.abort = Some(reason);
+                    }
+                }
+            }
+        } else if now >= self.next_pnp {
+            self.next_pnp = now + std::time::Duration::from_millis(50);
+            self.poll_pnp(tl, now);
+        }
+    }
+
+    fn abort_reason(&self) -> Option<String> {
+        self.abort.clone()
+    }
+
+    fn context(&self) -> String {
+        let pnp = pnp_state_desc(self.last_pnp);
+        let trigger = match &self.trigger {
+            Some(t) => {
+                let exit = if let Some(err) = &t.wait_error {
+                    format!("error ({err})")
+                } else if let Some(st) = &t.exit {
+                    let at_ms = t
+                        .exit_at
+                        .map(|at| at.saturating_duration_since(self.t0).as_secs_f64() * 1000.0)
+                        .unwrap_or(0.0);
+                    format!("exit {:?} at +{at_ms:.3}ms", st.code())
+                } else {
+                    "still running".to_string()
+                };
+                let hint = t.hint.map(|h| format!(", output hint={h}")).unwrap_or_default();
+                format!("; trigger: {exit}{hint}; log: {}", t.log_path.display())
+            }
+            None => String::new(),
+        };
+        format!("PnP: {pnp}{trigger}")
+    }
+
+    fn trigger_output(&self) -> Option<(std::path::PathBuf, String)> {
+        let t = self.trigger.as_ref()?;
+        let text = t.output.clone().unwrap_or_else(|| {
+            std::fs::read_to_string(&t.log_path).unwrap_or_default()
+        });
+        Some((t.log_path.clone(), text))
+    }
+
+    fn finish_trigger(&mut self, tl: &mut OvrTimeline) -> (String, bool) {
+        if let Some(t) = self.trigger.as_mut() {
+            if !t.exited() && t.wait_error.is_none() {
+                if let Some(msg) = t.wait_blocking() {
+                    let now = std::time::Instant::now();
+                    tl.note(now, msg);
+                }
+            }
+            if let Some(err) = &t.wait_error {
+                return (err.clone(), false);
+            }
+            if let Some(st) = &t.exit {
+                return (format!("{:?}", st.code()), st.success());
+            }
+        }
+        ("not spawned".to_string(), false)
     }
 }
 
@@ -16773,25 +17044,160 @@ fn pnputil_path() -> std::path::PathBuf {
     root.join("System32").join("pnputil.exe")
 }
 
+/// pnputil can print a failure such as "Access is denied." and still return
+/// exit code 0 (field report #484). Treat known failure text as a signal, not
+/// as a replacement for the PnP state query.
+fn pnputil_failure_hint(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if lower.contains("access is denied")
+        || text.contains("拒绝访问")
+        || lower.contains("отказано в доступе")
+    {
+        Some("access denied")
+    } else if lower.contains("failed to") || lower.contains("error:") {
+        Some("pnputil reported an error")
+    } else {
+        None
+    }
+}
+
+fn output_tail(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "(empty)".to_string();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut chars: Vec<char> = trimmed.chars().collect();
+    let start = chars.len().saturating_sub(max_chars);
+    chars.drain(..start);
+    format!("...{}", chars.into_iter().collect::<String>())
+}
+
+fn pnp_state_desc(state: Option<(u32, u32)>) -> String {
+    match state {
+        Some((status, problem)) if pnp_problem_is_disabled(problem) => {
+            format!("status={status:#010x} problem={problem} (CM_PROB_DISABLED)")
+        }
+        Some((status, problem)) => format!("status={status:#010x} problem={problem}"),
+        None => "unavailable".to_string(),
+    }
+}
+
+static OVR_LOG_SEQ: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+fn ovr_log_path(kind: &str) -> std::path::PathBuf {
+    let n = OVR_LOG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("ssdiag-{kind}-{}-{n}.log", std::process::id()))
+}
+
+fn write_ovr_log(kind: &str, header: &str, body: &str) -> std::path::PathBuf {
+    let path = ovr_log_path(kind);
+    let mut text = format!("# {header}\n");
+    text.push_str(body);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if let Err(e) = std::fs::write(&path, text) {
+        eprintln!("  WARNING: could not write {}: {e}", path.display());
+    }
+    path
+}
+
+fn combined_output(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(stdout).into_owned();
+    let err = String::from_utf8_lossy(stderr);
+    if !err.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    text
+}
+
+fn trigger_abort_reason(
+    exit_code: Option<i32>,
+    success: bool,
+    hint: Option<&str>,
+    pnp: Option<(u32, u32)>,
+    log_path: &std::path::Path,
+    elapsed_ms: f64,
+) -> Option<String> {
+    if !success {
+        return Some(format!(
+            "trigger exited with {exit_code:?} at +{elapsed_ms:.3}ms before the race timing completed; log: {}",
+            log_path.display()
+        ));
+    }
+    if let Some(hint) = hint {
+        if pnp.map_or(true, |(_, problem)| pnp_problem_is_disabled(problem)) {
+            return Some(format!(
+                "trigger exited 0 but its output reports {hint} and the device PnP state is still {} at +{elapsed_ms:.3}ms; log: {}",
+                pnp_state_desc(pnp),
+                log_path.display()
+            ));
+        }
+    }
+    None
+}
+
 /// Auto-disable a live card at stock OVR=0 before arming, then wait until
 /// Windows reports CM_PROB_DISABLED. Returns the final (status, problem).
+/// Captures pnputil output to a log file and does not trust exit code 0 alone
+/// (pnputil can fail with "Access is denied." and still exit 0).
 fn disable_device_for_ovr_race(id: &str) -> Result<(u32, u32), String> {
     use std::process::Command;
     let pnputil = pnputil_path();
-    let status = Command::new(&pnputil)
+    let out = Command::new(&pnputil)
         .args(["/disable-device", id])
-        .status()
+        .output()
         .map_err(|e| format!("spawn pnputil /disable-device failed: {e}"))?;
-    if !status.success() {
+    let text = combined_output(&out.stdout, &out.stderr);
+    let path = write_ovr_log(
+        "ovr-disable",
+        &format!(
+            "pnputil /disable-device {id} (exit {:?})",
+            out.status.code()
+        ),
+        &text,
+    );
+    if !out.stdout.is_empty() {
+        print!("{}", String::from_utf8_lossy(&out.stdout));
+    }
+    if !out.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let code = out.status.code();
+    if !out.status.success() {
         return Err(format!(
-            "pnputil /disable-device exited with {:?}; refusing to arm OVR",
-            status.code()
+            "pnputil /disable-device exited with {code:?}; log: {}; output: {}",
+            path.display(),
+            output_tail(&text, 400)
         ));
     }
-    let deadline = std::time::Instant::now()
-        + std::time::Duration::from_millis(OVR_DISABLE_TIMEOUT_MS);
+    let pnp_now = pnp_devnode_status_by_id(id);
+    if let Some((st, prob)) = pnp_now {
+        if pnp_problem_is_disabled(prob) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            return Ok((st, prob));
+        }
+    }
+    if let Some(hint) = pnputil_failure_hint(&text) {
+        return Err(format!(
+            "pnputil /disable-device reported {hint} (exit {code:?}) and the device is not CM_PROB_DISABLED (PnP: {}); log: {}; output: {}",
+            pnp_state_desc(pnp_now),
+            path.display(),
+            output_tail(&text, 400)
+        ));
+    }
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(OVR_DISABLE_TIMEOUT_MS);
     loop {
-        if let Some((st, prob)) = pnp_devnode_status_by_id(id) {
+        let pnp_now = pnp_devnode_status_by_id(id);
+        if let Some((st, prob)) = pnp_now {
             if pnp_problem_is_disabled(prob) {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 return Ok((st, prob));
@@ -16799,7 +17205,10 @@ fn disable_device_for_ovr_race(id: &str) -> Result<(u32, u32), String> {
         }
         if std::time::Instant::now() >= deadline {
             return Err(format!(
-                "device did not report CM_PROB_DISABLED within {OVR_DISABLE_TIMEOUT_MS} ms after pnputil /disable-device; refusing to arm OVR"
+                "device did not report CM_PROB_DISABLED within {OVR_DISABLE_TIMEOUT_MS} ms after pnputil /disable-device (last PnP: {}; pnputil exit {code:?} is not a success proof); log: {}; output: {}",
+                pnp_state_desc(pnp_now),
+                path.display(),
+                output_tail(&text, 400)
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -16809,6 +17218,8 @@ fn disable_device_for_ovr_race(id: &str) -> Result<(u32, u32), String> {
 /// Best-effort cleanup after a failed auto-disabled run: only when the card
 /// is still disabled, issue pnputil /enable-device so the next boot is not
 /// left with a disabled display adapter. Returns a log line on success.
+/// pnputil output is captured and the PnP state is re-checked because exit
+/// code 0 alone does not prove the device left CM_PROB_DISABLED.
 fn reenable_device_if_disabled(id: &str) -> Option<String> {
     let (st, prob) = pnp_devnode_status_by_id(id)?;
     if !pnp_problem_is_disabled(prob) {
@@ -16818,15 +17229,66 @@ fn reenable_device_if_disabled(id: &str) -> Option<String> {
     let pnputil = pnputil_path();
     match std::process::Command::new(&pnputil)
         .args(["/enable-device", id])
-        .status()
+        .output()
     {
-        Ok(s) if s.success() => Some("cleanup: pnputil /enable-device succeeded".to_string()),
-        Ok(s) => {
-            eprintln!(
-                "  cleanup WARNING: pnputil /enable-device failed (exit {:?}); re-enable manually with pnputil /enable-device \"{id}\"",
-                s.code()
+        Ok(out) => {
+            let text = combined_output(&out.stdout, &out.stderr);
+            let path = write_ovr_log(
+                "ovr-reenable",
+                &format!(
+                    "pnputil /enable-device {id} (exit {:?})",
+                    out.status.code()
+                ),
+                &text,
             );
-            None
+            if !out.status.success() {
+                if !out.stdout.is_empty() {
+                    print!("{}", String::from_utf8_lossy(&out.stdout));
+                }
+                if !out.stderr.is_empty() {
+                    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                }
+                eprintln!(
+                    "  cleanup WARNING: pnputil /enable-device failed (exit {:?}); log: {}; output: {}; re-enable manually with pnputil /enable-device \"{id}\"",
+                    out.status.code(),
+                    path.display(),
+                    output_tail(&text, 400)
+                );
+                return None;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut last = Some((st, prob));
+            loop {
+                if let Some((st2, prob2)) = pnp_devnode_status_by_id(id) {
+                    if prob2 == 0 {
+                        return Some(format!(
+                            "cleanup: pnputil /enable-device succeeded (status={st2:#010x} problem=0)"
+                        ));
+                    }
+                    last = Some((st2, prob2));
+                }
+                if std::time::Instant::now() >= deadline {
+                    if let Some((_, prob2)) = last {
+                        if !pnp_problem_is_disabled(prob2) {
+                            eprintln!(
+                                "  cleanup WARNING: pnputil /enable-device exited 0 and the device left CM_PROB_DISABLED but reports problem={prob2} ({}) - driver/device is not healthy; check Device Manager; log: {}; output: {}",
+                                pnp_state_desc(last),
+                                path.display(),
+                                output_tail(&text, 400)
+                            );
+                            return None;
+                        }
+                    }
+                    eprintln!(
+                        "  cleanup WARNING: pnputil /enable-device exited 0 but the device is still CM_PROB_DISABLED ({}); log: {}; output: {}; re-enable manually with pnputil /enable-device \"{id}\"",
+                        pnp_state_desc(last),
+                        path.display(),
+                        output_tail(&text, 400)
+                    );
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
         Err(e) => {
             eprintln!(
@@ -16873,7 +17335,7 @@ fn ovr_expand_trigger_cmd(
 fn spawn_ovr_trigger(
     instance: &str,
     custom: Option<&str>,
-) -> Result<(std::process::Child, String), String> {
+) -> Result<(std::process::Child, String, std::path::PathBuf), String> {
     use std::process::{Command, Stdio};
     let mut cmd;
     let desc;
@@ -16887,11 +17349,23 @@ fn spawn_ovr_trigger(
         cmd.args(["/enable-device", instance]);
         desc = format!("pnputil /enable-device {instance}");
     }
+    let path = write_ovr_log(
+        "ovr-trigger",
+        &format!("ssdiag OVR trigger: {desc} (pid {})", std::process::id()),
+        "",
+    );
+    let out = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open trigger log {}: {e}", path.display()))?;
+    let err = out
+        .try_clone()
+        .map_err(|e| format!("clone trigger log {}: {e}", path.display()))?;
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
     let child = cmd.spawn().map_err(|e| format!("spawn {desc}: {e}"))?;
-    Ok((child, desc))
+    Ok((child, desc, path))
 }
 
 /// OVR family gate: Ada AD10x is the field-proven RECONF path; GA10x
@@ -17313,7 +17787,8 @@ fn run_ovr_card_race(
     // is not skipped by --trigger-cmd because Phase 1 still writes before the
     // trigger.
     let mut auto_disabled = false;
-    match pnp_devnode_status_by_id(&g.id) {
+    let mut pre_trigger_pnp = pnp_devnode_status_by_id(&g.id);
+    match pre_trigger_pnp {
         Some((status, problem)) if pnp_problem_is_disabled(problem) => {
             println!(
                 "  device PnP before trigger: already disabled (status={status:#010x} problem={problem}) - default trigger is pnputil /enable-device"
@@ -17327,6 +17802,7 @@ fn run_ovr_card_race(
             match disable_device_for_ovr_race(&g.id) {
                 Ok((st, prob)) => {
                     auto_disabled = true;
+                    pre_trigger_pnp = Some((st, prob));
                     println!(
                         "  device PnP before trigger: disabled (status={st:#010x} problem={prob}) - default trigger is pnputil /enable-device"
                     );
@@ -17563,7 +18039,8 @@ fn run_ovr_card_race(
     };
     let sync2_start = sync2.map(|(_, v)| v);
     let wpr1_start = rd(OVR_WPR1_LO);
-    let (mut child, trig_desc) = match spawn_ovr_trigger(&g.id, trigger_custom.as_deref()) {
+    let t0 = std::time::Instant::now();
+    let (child, trig_desc, trig_log_path) = match spawn_ovr_trigger(&g.id, trigger_custom.as_deref()) {
         Ok(v) => v,
         Err(e) => {
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
@@ -17576,9 +18053,9 @@ fn run_ovr_card_race(
             return 1;
         }
     };
-    let t0 = std::time::Instant::now();
     let mut tl = OvrTimeline::new(t0, cfg.sync_offset, sync_start, sync2, wpr1_start);
     tl.note(t0, format!("trigger spawned: {trig_desc}"));
+    tl.note(t0, format!("trigger log: {}", trig_log_path.display()));
     let baseline = match sync2 {
         Some((off2, v2)) => format!(
             "WPR baseline: READ({:#x})={:#010x} WRITE({off2:#x})={v2:#010x} WPR1_LO={:#010x}",
@@ -17590,6 +18067,13 @@ fn run_ovr_card_race(
         ),
     };
     tl.note(t0, baseline);
+    let trigger_state = OvrTriggerState::new(
+        child,
+        trigger_custom.is_none(),
+        trig_log_path,
+        t0,
+    );
+    let mut mon = OvrMonitor::new(t0, &g.id, Some(trigger_state), pre_trigger_pnp);
 
     let mut failure: Option<String> = None;
     let mut timing_ok = false;
@@ -17599,57 +18083,73 @@ fn run_ovr_card_race(
     match cfg.timing {
         OvrRaceTiming::Blind { drop_ms, restore_ms } => {
             let drop_at = t0 + std::time::Duration::from_millis(drop_ms);
-            tl.wait_until(&rd, drop_at);
-            let now = std::time::Instant::now();
-            if tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
-                tl.note(
-                    now,
-                    format!(
-                        "PHASE 2 WARN: WPR1 lock bits already set at blind drop time ({}); still firing",
-                        tl.sync_status_desc()
-                    ),
-                );
-            }
-            match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop) {
-                Ok(results) => {
-                    drop_done = true;
-                    for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
+            match tl.wait_until(&rd, drop_at, &mut mon) {
+                Err(e) => failure = Some(e),
+                Ok(()) => {
+                    let now = std::time::Instant::now();
+                    if tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
                         tl.note(
                             now,
                             format!(
-                                "PHASE 2 drop: GPC{} OVR <- {:#x} readback={} STATUS={} OK",
-                                plan.gpc,
-                                plan.drop_ovr,
-                                hx32(*rb),
-                                hx32(*st)
+                                "PHASE 2 WARN: WPR1 lock bits already set at blind drop time ({}); still firing",
+                                tl.sync_status_desc()
                             ),
                         );
                     }
-                }
-                Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
-            }
-            if failure.is_none() {
-                let restore_at = t0 + std::time::Duration::from_millis(restore_ms);
-                tl.wait_until(&rd, restore_at);
-                let now = std::time::Instant::now();
-                match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Target) {
-                    Ok(results) => {
-                        armed = true;
-                        timing_ok = true;
-                        for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
-                            tl.note(
-                                now,
-                                format!(
-                                    "PHASE 3 restore: GPC{} OVR <- {:#x} readback={} STATUS={} OK",
-                                    plan.gpc,
-                                    plan.target_ovr,
-                                    hx32(*rb),
-                                    hx32(*st)
-                                ),
-                            );
+                    match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop) {
+                        Ok(results) => {
+                            drop_done = true;
+                            for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
+                                tl.note(
+                                    now,
+                                    format!(
+                                        "PHASE 2 drop: GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                        plan.gpc,
+                                        plan.drop_ovr,
+                                        hx32(*rb),
+                                        hx32(*st)
+                                    ),
+                                );
+                            }
+                        }
+                        Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
+                    }
+                    if failure.is_none() {
+                        let restore_at = t0 + std::time::Duration::from_millis(restore_ms);
+                        match tl.wait_until(&rd, restore_at, &mut mon) {
+                            Err(e) => failure = Some(e),
+                            Ok(()) => {
+                                let now = std::time::Instant::now();
+                                match ovr_write_plans_phase(
+                                    &rd,
+                                    &wr,
+                                    boot0,
+                                    &plans,
+                                    OvrPhase::Target,
+                                ) {
+                                    Ok(results) => {
+                                        armed = true;
+                                        timing_ok = true;
+                                        for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
+                                            tl.note(
+                                                now,
+                                                format!(
+                                                    "PHASE 3 restore: GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                                    plan.gpc,
+                                                    plan.target_ovr,
+                                                    hx32(*rb),
+                                                    hx32(*st)
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        failure = Some(format!("Phase 3 restore failed: {e}"))
+                                    }
+                                }
+                            }
                         }
                     }
-                    Err(e) => failure = Some(format!("Phase 3 restore failed: {e}")),
                 }
             }
         }
@@ -17658,121 +18158,145 @@ fn run_ovr_card_race(
             restore_after_lock_ms,
         } => {
             let timeout_at = t0 + std::time::Duration::from_millis(cfg.sync_timeout_ms);
-            let gsp_at =
-                tl.wait_for_tgsp(&rd, timeout_at, cfg.sync_value, sync_start, sync2_start);
-            if let Some(gsp_at) = gsp_at {
-                let note = format!("T_gsp DETECTED: {}", tl.sync_status_desc());
-                tl.note(gsp_at, note);
-                let drop_at = gsp_at + std::time::Duration::from_millis(drop_after_tgsp_ms);
-                if drop_at >= timeout_at {
+            match tl.wait_for_tgsp(
+                &rd,
+                timeout_at,
+                cfg.sync_value,
+                sync_start,
+                sync2_start,
+                &mut mon,
+            ) {
+                Err(e) => failure = Some(e),
+                Ok(None) => {
                     failure = Some(format!(
-                        "T_gsp+{drop_after_tgsp_ms}ms drop point exceeds --sync-timeout-ms {}",
-                        cfg.sync_timeout_ms
-                    ));
-                } else {
-                    tl.wait_until(&rd, drop_at);
-                    let now = std::time::Instant::now();
-                    if tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
-                        failure = Some(format!(
-                            "WPR1 lock observed before scheduled drop ({}) - timing too late, detection/restore not attempted",
-                            tl.sync_status_desc()
-                        ));
-                    } else {
-                        match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop) {
-                            Ok(results) => {
-                                drop_done = true;
-                                let elapsed_ms =
-                                    now.saturating_duration_since(gsp_at).as_secs_f64() * 1000.0;
-                                for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
-                                    tl.note(
-                                        now,
-                                        format!(
-                                            "PHASE 2 drop (T_gsp+{elapsed_ms:.3}ms): GPC{} OVR <- {:#x} readback={} STATUS={} OK",
-                                            plan.gpc,
-                                            plan.drop_ovr,
-                                            hx32(*rb),
-                                            hx32(*st)
-                                        ),
-                                    );
-                                }
-                            }
-                            Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
-                        }
-                    }
-                }
-                if failure.is_none() {
-                    match tl.wait_for_lock(
-                        &rd,
-                        timeout_at,
+                        "T_gsp marker {:#010x} not detected before --sync-timeout-ms {} (last: {}; {})",
                         cfg.sync_value,
-                        cfg.sync_lock_mask,
-                    ) {
-                        Some(lock_at) => {
-                            let sync_desc = tl.sync_status_desc();
-                            tl.note(
-                                lock_at,
-                                format!(
-                                    "WPR1 LOCK DETECTED: {sync_desc} (drop->lock margin {:.3}ms)",
-                                    lock_at.saturating_duration_since(drop_at).as_secs_f64() * 1000.0
-                                ),
-                            );
-                            let restore_at = lock_at
-                                + std::time::Duration::from_millis(restore_after_lock_ms);
-                            tl.wait_until(&rd, restore_at);
-                            let now = std::time::Instant::now();
-                            match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Target) {
+                        cfg.sync_timeout_ms,
+                        tl.sync_status_desc(),
+                        mon.context()
+                    ));
+                }
+                Ok(Some(gsp_at)) => {
+                    let note = format!("T_gsp DETECTED: {}", tl.sync_status_desc());
+                    tl.note(gsp_at, note);
+                    let drop_at = gsp_at + std::time::Duration::from_millis(drop_after_tgsp_ms);
+                    if drop_at >= timeout_at {
+                        failure = Some(format!(
+                            "T_gsp+{drop_after_tgsp_ms}ms drop point exceeds --sync-timeout-ms {}",
+                            cfg.sync_timeout_ms
+                        ));
+                    } else if let Err(e) = tl.wait_until(&rd, drop_at, &mut mon) {
+                        failure = Some(e);
+                    } else {
+                        let now = std::time::Instant::now();
+                        if tl.lock_seen(cfg.sync_value, cfg.sync_lock_mask) {
+                            failure = Some(format!(
+                                "WPR1 lock observed before scheduled drop ({}) - timing too late, detection/restore not attempted",
+                                tl.sync_status_desc()
+                            ));
+                        } else {
+                            match ovr_write_plans_phase(&rd, &wr, boot0, &plans, OvrPhase::Drop) {
                                 Ok(results) => {
-                                    armed = true;
-                                    timing_ok = true;
+                                    drop_done = true;
                                     let elapsed_ms =
-                                        now.saturating_duration_since(lock_at).as_secs_f64()
-                                            * 1000.0;
+                                        now.saturating_duration_since(gsp_at).as_secs_f64() * 1000.0;
                                     for (plan, (rb, st)) in plans.iter().zip(results.iter()) {
                                         tl.note(
                                             now,
                                             format!(
-                                                "PHASE 3 restore (WPR1-lock+{elapsed_ms:.3}ms): GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                                "PHASE 2 drop (T_gsp+{elapsed_ms:.3}ms): GPC{} OVR <- {:#x} readback={} STATUS={} OK",
                                                 plan.gpc,
-                                                plan.target_ovr,
+                                                plan.drop_ovr,
                                                 hx32(*rb),
                                                 hx32(*st)
                                             ),
                                         );
                                     }
                                 }
-                                Err(e) => failure = Some(format!("Phase 3 restore failed: {e}")),
+                                Err(e) => failure = Some(format!("Phase 2 drop failed: {e}")),
                             }
                         }
-                        None => {
-                            failure = Some(format!(
-                                "WPR1 lock not detected before --sync-timeout-ms {} (last: {})",
-                                cfg.sync_timeout_ms,
-                                tl.sync_status_desc()
-                            ));
+                    }
+                    if failure.is_none() {
+                        match tl.wait_for_lock(
+                            &rd,
+                            timeout_at,
+                            cfg.sync_value,
+                            cfg.sync_lock_mask,
+                            &mut mon,
+                        ) {
+                            Err(e) => failure = Some(e),
+                            Ok(None) => {
+                                failure = Some(format!(
+                                    "WPR1 lock not detected before --sync-timeout-ms {} (last: {}; {})",
+                                    cfg.sync_timeout_ms,
+                                    tl.sync_status_desc(),
+                                    mon.context()
+                                ));
+                            }
+                            Ok(Some(lock_at)) => {
+                                let sync_desc = tl.sync_status_desc();
+                                tl.note(
+                                    lock_at,
+                                    format!(
+                                        "WPR1 LOCK DETECTED: {sync_desc} (drop->lock margin {:.3}ms)",
+                                        lock_at.saturating_duration_since(drop_at).as_secs_f64()
+                                            * 1000.0
+                                    ),
+                                );
+                                let restore_at = lock_at
+                                    + std::time::Duration::from_millis(restore_after_lock_ms);
+                                if let Err(e) = tl.wait_until(&rd, restore_at, &mut mon) {
+                                    failure = Some(e);
+                                } else {
+                                    let now = std::time::Instant::now();
+                                    match ovr_write_plans_phase(
+                                        &rd,
+                                        &wr,
+                                        boot0,
+                                        &plans,
+                                        OvrPhase::Target,
+                                    ) {
+                                        Ok(results) => {
+                                            armed = true;
+                                            timing_ok = true;
+                                            let elapsed_ms = now
+                                                .saturating_duration_since(lock_at)
+                                                .as_secs_f64()
+                                                * 1000.0;
+                                            for (plan, (rb, st)) in
+                                                plans.iter().zip(results.iter())
+                                            {
+                                                tl.note(
+                                                    now,
+                                                    format!(
+                                                        "PHASE 3 restore (WPR1-lock+{elapsed_ms:.3}ms): GPC{} OVR <- {:#x} readback={} STATUS={} OK",
+                                                        plan.gpc,
+                                                        plan.target_ovr,
+                                                        hx32(*rb),
+                                                        hx32(*st)
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                        Err(e) => {
+                                            failure =
+                                                Some(format!("Phase 3 restore failed: {e}"))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            } else {
-                failure = Some(format!(
-                    "T_gsp marker {:#010x} not detected before --sync-timeout-ms {} (last: {})",
-                    cfg.sync_value,
-                    cfg.sync_timeout_ms,
-                    tl.sync_status_desc()
-                ));
             }
         }
     }
 
-    // Wait for the trigger process after the timing sequence; pnputil may
-    // still be finishing the PnP restart while the driver probe window ran.
-    let (trig_exit, trig_success) = match child.wait() {
-        Ok(st) => (format!("{:?}", st.code()), st.success()),
-        Err(e) => (format!("wait error: {e}"), false),
-    };
-    tl.note(
-        std::time::Instant::now(),
-        format!("trigger exit: {trig_exit}"),
-    );
+    // Use the real exit time observed while the timing loop was polling. If
+    // the trigger outlived the timing sequence, wait for it now and record
+    // that completion time instead of pretending it exited at the timeout.
+    let (trig_exit, trig_success) = mon.finish_trigger(&mut tl);
 
     // On failure restore the original OVR so the next retry starts from the
     // stock baseline; on success leave OVR=target for the running driver.
@@ -17799,6 +18323,33 @@ fn run_ovr_card_race(
     }
     for line in &tl.events {
         println!("  {line}");
+    }
+    if let Some((path, text)) = mon.trigger_output() {
+        println!("  trigger log: {}", path.display());
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            println!("  trigger output: (empty)");
+        } else {
+            let lines: Vec<&str> = trimmed.lines().collect();
+            let shown = lines.len().min(40);
+            if lines.len() > shown {
+                println!(
+                    "  trigger output (last {} of {} lines; full log at path above):",
+                    shown,
+                    lines.len()
+                );
+            } else {
+                println!("  trigger output:");
+            }
+            for line in &lines[lines.len() - shown..] {
+                let clipped: String = line.chars().take(400).collect();
+                if line.chars().count() > 400 {
+                    println!("    {clipped}...");
+                } else {
+                    println!("    {clipped}");
+                }
+            }
+        }
     }
     let final_boot0 = rd(0);
     let final_bar0 = tracker.borrow().base();
@@ -17881,7 +18432,10 @@ fn run_ovr_card_race(
             eprintln!("ovr-race: FAIL: {f}");
         }
         if !trig_success {
-            eprintln!("ovr-race: trigger exit was {trig_exit} (expected Some(0))");
+            eprintln!(
+                "ovr-race: trigger failed: exit {trig_exit} (expected Some(0)); {}",
+                mon.context()
+            );
         }
         if !final_ok {
             eprintln!(
@@ -22097,6 +22651,43 @@ mod tests {
         assert!(pnp_problem_is_disabled(CM_PROB_DISABLED));
         assert!(!pnp_problem_is_disabled(0));
         assert!(!pnp_problem_is_disabled(43));
+    }
+
+    #[test]
+    fn ovr_trigger_output_hints_and_tails() {
+        assert_eq!(
+            pnputil_failure_hint("Microsoft PnP Utility\nFailed to disable device: X\nAccess is denied.\n"),
+            Some("access denied")
+        );
+        assert_eq!(pnputil_failure_hint("拒绝访问。"), Some("access denied"));
+        assert_eq!(
+            pnputil_failure_hint("Failed to disable device"),
+            Some("pnputil reported an error")
+        );
+        assert!(pnputil_failure_hint("Microsoft PnP Utility\nSuccessfully enabled device").is_none());
+        assert_eq!(output_tail("", 10), "(empty)");
+        assert_eq!(output_tail("  short  ", 10), "short");
+        assert_eq!(output_tail("0123456789", 4), "...6789");
+        assert!(pnp_state_desc(Some((0x0180_2400, 22))).contains("CM_PROB_DISABLED"));
+        assert!(pnp_state_desc(None).contains("unavailable"));
+    }
+
+    #[test]
+    fn ovr_trigger_abort_distinguishes_exit_zero_access_denied() {
+        let p = std::path::Path::new(r"C:\tmp\ssdiag-ovr-trigger.log");
+        let nonzero = trigger_abort_reason(Some(1), false, None, Some((0, 22)), p, 12.0).unwrap();
+        assert!(nonzero.contains("exited with Some(1)"));
+        let denied =
+            trigger_abort_reason(Some(0), true, Some("access denied"), Some((0x0180_2400, 22)), p, 25.0)
+                .unwrap();
+        assert!(denied.contains("exited 0"));
+        assert!(denied.contains("access denied"));
+        assert!(denied.contains("CM_PROB_DISABLED"));
+        // Exit 0 + access-denied text is not an abort if the device actually left disabled,
+        // and exit 0 with no error hint keeps the normal WPR timeout path.
+        assert!(trigger_abort_reason(Some(0), true, Some("access denied"), Some((0x0180_2000, 0)), p, 25.0)
+            .is_none());
+        assert!(trigger_abort_reason(Some(0), true, None, Some((0x0180_2400, 22)), p, 25.0).is_none());
     }
 
     #[test]

@@ -126,6 +126,12 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   before Phase 1; on failure it prints the exact reason and stays fail-closed.
   The OVR race also tracks ECAM BAR0/CMD changes across `pnputil
   /enable-device` and remaps/verifies a relocated BAR0 automatically (#429).
+  OVR trigger/disable/cleanup pnputil output is captured to
+  `%TEMP%\ssdiag-ovr-{trigger,disable,reenable}-<pid>-<n>.log`; the race polls
+  the trigger child for its real exit time/code and polls the card's PnP state
+  through the trigger window. Exit-0 pnputil failures such as `Access is
+  denied.` (#484) are surfaced with the log path and abort the race early
+  instead of being misreported as a plain WPR timeout.
   0.9.13 fixes the TU11x (GTX 16 / CMP 30HX) unlock verdict: the standard
   route writes volatile fuse-shadow rows (and touches neither FEAT_PLM nor
   FEAT_OVR_SM_SPD), so SS0/SS1 stay at factory values and never mirror
@@ -603,13 +609,23 @@ refused). It prints the 12-slot scan, then performs (for every selected target):
    (AD103 #237), and `pnputil /restart-device` has no user-space window to arm
    OVR between driver stop and the new probe. The default trigger is
    `pnputil /enable-device <instance>`; `--trigger-cmd` overrides only the
-   trigger command (auto-disable still applies when the card is live). If
-   disable fails or the PnP state cannot be verified, the tool refuses before
-   Phase 1. On a failed run the original OVRs are restored and, when the card
-   was auto-disabled and is still disabled, the tool best-effort re-enables it
-   with `pnputil /enable-device`; the final PnP line also prints the manual
-   recovery command if it remains disabled. A blind run still prints the
-   observed WPR timeline so the next run can tune delays.
+   trigger command (auto-disable still applies when the card is live). Every
+   default pnputil call (trigger, auto-disable, cleanup re-enable) captures
+   stdout/stderr to `%TEMP%\ssdiag-ovr-{trigger,disable,reenable}-<pid>-<n>.log`
+   and prints the path; the trigger log is also echoed as a bounded tail after
+   the timeline. During the race the tool polls the trigger child (every ~2 ms)
+   to log its real exit time and exit code as soon as it happens, and polls the
+   card's PnP status (every ~50 ms) to log state transitions (`PnP state: ...
+   -> ...`). pnputil is not trusted by exit code alone: `Access is denied.`
+   plus an unchanged `CM_PROB_DISABLED` state (field report #484, where
+   pnputil printed the error but still exited 0) aborts the race immediately
+   with the captured output/log path instead of running to a WPR-timeout
+   message. If disable fails or the PnP state cannot be verified, the tool
+   refuses before Phase 1. On a failed run the original OVRs are restored and,
+   when the card was auto-disabled and is still disabled, the tool best-effort
+   re-enables it with `pnputil /enable-device`; the final PnP line also prints
+   the manual recovery command if it remains disabled. A blind run still prints
+   the observed WPR timeline so the next run can tune delays.
    - **Windows Legacy automatic timing:** `--sync-wpr` defaults to
      `WPR_ALLOW_WRITE` (`0x1fa818`). The #237 Legacy watch showed WRITE
      `0x08000000 -> 0x08000800 -> 0x08000880` with `T_gsp -> WPR1 lock =
