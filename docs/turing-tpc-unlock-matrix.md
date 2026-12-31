@@ -153,6 +153,14 @@
 - 结果：GPC0/GPC1 各 1 个干净 OFF → **34→36 TPC / 68→72 SM**；`SHADOWS restored=8 failed=0 non_overridable_dropped=2`、`EN_SW 0→1`；CUDA `MULTIPROCESSOR_COUNT=72`；ReBAR 16 GiB 孔径 + 32 GiB 广告顶档（`ctl 0x00000e01`，Stage B 重定位 `0x1800000000`）；Quadro `0x409654=0x03900888`/READOUT_0 `0x3c0`；canary intact。
 - 限制：Windows ssdiag 报 `StartService win32 1450`，TPC 矩阵取自 EFI `loader.log`；无性能/长稳/S3/S4；报告者提醒 `rebar=15/9` 不安全（14/9 稳定）、`all-off-def` 勿用；免 U 盘为社区非官方形态。
 
+### issue #474（2026-12-30，MSI RTX 2080 Ti Duke OC 11GB + X570）
+
+- 归档：[`docs/evidence/issue474-1e07-x570-70sm-1230/`](evidence/issue474-1e07-x570-70sm-1230/README.md)。
+- 卡：MSI GeForce RTX 2080 Ti Duke OC 11GB，TU102 `10de:1e07`（SUBSYS `37101462`，BDF `09:00.0`，VBIOS `90.02.17.00.2e`，`PMC_BOOT_0=0x162000a1`）；ASRock X570 Phantom Gaming 4（BIOS P5.60，2024-01-18）+ Ryzen 7 5800X3D + 32 GiB（2×16 GiB @3733），Win10 22H2 `19045.7943` + 驱动 621.47 LEGACY，`EnableRuntimePowerManagement=0`；主板 BIOS 经 NvStrapsReBar 魔改，ReBAR 16 GiB（`live_idx=14`）。
+- 工具：官方 **v2.3.0-rc7**；`tx.ini` `i_know_what_i_am_doing=5`、`tpc_unlock=all-off`、`preserve_log`（无 `rebar` 键）；ssdiag 0.9.14。
+- 结果：BEFORE 34/36 TPC = 68/72 SM（1 fuse/OFF + 1 DEF）→ AFTER **35/36 TPC = 70/72 SM**（0 fuse/OFF、0 RECONF、1 DEF 保留在 `GPC4.TPC3`，`GPC4 STATUS/OPT/DEFECTIVE/DISABLE_CP=0x8`）；`GR_UNIT_TPC sum=35`、`STATUS_OPT_TPC_GPC active=35/36 MATCH`、`EN_SW_OVERRIDE=1`；`VERDICT turing UNLOCKED`、canary intact、SS `0x88888888/0x8`/READOUT 0、Quadro `0x03900888`/READOUT_0 `0x3c0`；GPU-Z 4480 shaders、ReBAR Enabled。
+- 注记：报告者 `tx.ini` 未配置 `rebar`；无 ReBAR / NvStrapsReBAR 兼容为预期行为，已有 NvStrapsReBAR 时无需再使用本项目的 ReBAR 解锁臂。限制：无 EFI `loader.log`、无性能 A/B/长稳/S3/S4；BEFORE 仅正文摘要，AFTER 为 `ssdiag_log_2.txt` 全文。
+
 ### D#358 评论 20878295（2026-12-29，RTX 2080 Ti 11GB `1e04`）
 
 - 归档：[`docs/evidence/d358-1e04-q1656016531-1229/`](evidence/d358-1e04-q1656016531-1229/README.md)。
