@@ -14,7 +14,16 @@ The hard rule ([AGENTS.md §1.4](../AGENTS.md)) constrains **the tool**, not the
 | the OS administrator (a human, or a script a human wrote) | may create their own boot entry and use a one-shot `BootNext`. This is an **operator-managed recipe**; documenting it here does **not** make it an official installer. |
 | the firmware itself | writes NVRAM independently of us: in [#465](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/465) the firmware auto-created a USB UEFI entry and put it **first** in `BootOrder` (`BootCurrent=0002`) while the loader wrote nothing; in [#370](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/370) an ASUS BIOS auto-added a `UEFI OS` entry after the first unlock boot. |
 
-"the loader does not write NVRAM" therefore does **not** mean "this machine's NVRAM is unchanged". After the first run, diff `efibootmgr -v` before/after and **record the firmware-side side effects** instead of assuming there are none.
+"the loader does not write NVRAM" therefore does **not** mean "this machine's NVRAM is unchanged". After the first run, diff `efibootmgr -v` before/after and **record the firmware-side side effects** instead of assuming there are none. The #454 host is itself an example - after the stick was first booted, its `BootOrder` reads:
+
+```
+BootOrder: 0002,0003,0001
+Boot0001* nvuu-stick    ← created by the OS admin (efibootmgr -c), kept at the tail
+Boot0002* Ubuntu        ← still first: the normal path is untouched
+Boot0003* UEFI: WJCP SH2-16G 2427, Partition 1   ← the SAME stick, auto-created by the firmware
+```
+
+One volume, two entries: ours and the firmware's. That is exactly why the entry the tool never wrote still shows up in `BootOrder`.
 
 ## 1. Three entry shapes, only one of them is inside the discipline
 
@@ -40,6 +49,8 @@ sudo efibootmgr -n 0001 && sudo reboot              # BootNext is one-shot and s
 efibootmgr -v                                        # BootNext empty, BootOrder identical to before
 sudo python3 tools/diag-unlock.py                    # in-OS read-back, see FAQ #linux (IO_STRICT_DEVMEM needs iomem=relaxed or --force-diag)
 ```
+
+On the #454 host the post-replay listing shows `BootCurrent: 0001` while `BootOrder` still starts with `Ubuntu` and `BootNext` is gone from the listing: the one-shot entry ran, chained back, and consumed itself - no reordering was involved.
 
 Three prerequisites that are specific to unattended runs - miss one and the trip is wasted:
 

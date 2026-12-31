@@ -14,7 +14,16 @@
 | OS 管理员（人 / 人写的脚本） | 可以建自己的引导项、可以用一次性 `BootNext`。这是**操作员自管的配方**，本文把它写清楚，但**不等于官方安装器**。 |
 | 固件自己 | 也会写 NVRAM，与工具无关：[#465](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/465) 里固件自动把 U 盘项插到 `BootOrder` 首位（`BootCurrent=0002`），loader 一行 NVRAM 都没写；[#370](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/370) 里 ASUS BIOS 首次解锁引导后自动加了个 `UEFI OS` 项。 |
 
-所以「loader 不写 NVRAM」≠「这台机器的 NVRAM 不会被改」。第一次跑完必须 `efibootmgr -v` 前后对比，把固件侧的副作用**记下来**，而不是假设没有。
+所以「loader 不写 NVRAM」≠「这台机器的 NVRAM 不会被改」。第一次跑完必须 `efibootmgr -v` 前后对比，把固件侧的副作用**记下来**，而不是假设没有。#454 那台机器本身就是例子——U 盘首次引导之后它的 `BootOrder` 长这样：
+
+```
+BootOrder: 0002,0003,0001
+Boot0001* nvuu-stick    ← OS 管理员用 efibootmgr -c 建的，留在末尾
+Boot0002* Ubuntu        ← 仍然排第一：正常路径没被动过
+Boot0003* UEFI: WJCP SH2-16G 2427, Partition 1   ← 同一个 U 盘，固件自己加的
+```
+
+同一个卷、两条项：一条是我们建的，一条是固件建的。工具从未写过 NVRAM，可 U 盘还是出现在 `BootOrder` 里——这就是要区分三个主体的原因。
 
 ## 1. 三种进入形态，只有一种在纪律内
 
@@ -40,6 +49,8 @@ sudo efibootmgr -n 0001 && sudo reboot              # BootNext 一次性，用�
 efibootmgr -v                                        # BootNext 已空、BootOrder 与 before 一致
 sudo python3 tools/diag-unlock.py                    # 系统内读回，见 FAQ #linux（IO_STRICT_DEVMEM 要 iomem=relaxed 或 --force-diag）
 ```
+
+#454 那台机器重放后的 `efibootmgr -v` 是：`BootCurrent: 0001`，而 `BootOrder` 首位仍是 `Ubuntu`，列表里已经没有 `BootNext`——一次性项跑过一次、链回系统、自我消费，全程没有动过顺序。
 
 无人值守特有的三个前置条件，缺一个就白跑一趟：
 
