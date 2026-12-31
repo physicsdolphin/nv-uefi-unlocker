@@ -380,8 +380,61 @@ def scan_containers_raw(buf):
     return out
 
 
-def _skip_term_arg_py(buf, off, limit):
-    if off >= limit:
+# 表达式 TermArg 递归跳过深度上限，与 Rust 侧 TERM_ARG_DEPTH 保持一致。
+_TERM_ARG_DEPTH = 32
+_TERM_ARG_BIN_TARGET_OPS = frozenset((
+    0x72, 0x73, 0x74, 0x77, 0x79, 0x7A, 0x7B, 0x7C,
+    0x7D, 0x7E, 0x7F, 0x84, 0x85, 0x88, 0x9C,
+))
+_TERM_ARG_UNARY_TARGET_OPS = frozenset((
+    0x80, 0x81, 0x82, 0x96, 0x97, 0x98, 0x99,
+))
+_TERM_ARG_UNARY_SUPER_OPS = frozenset((0x71, 0x75, 0x76, 0x87, 0x8E))
+_TERM_ARG_LOGIC_BIN_OPS = frozenset((0x90, 0x91, 0x93, 0x94, 0x95))
+
+
+def _skip_target_inner_py(buf, off, limit, depth, marks):
+    """跳过一个 Target（NullName 0x00 或 SuperName）。"""
+    if depth >= _TERM_ARG_DEPTH or off >= limit:
+        return None
+    if buf[off] == 0x00:
+        return off + 1
+    return _skip_super_name_inner_py(buf, off, limit, depth, marks)
+
+
+def _skip_super_name_inner_py(buf, off, limit, depth, marks):
+    """跳过一个 SuperName（Local/Arg/Debug/RefOf/DerefOf/Index 或非空 NameString）。"""
+    if depth >= _TERM_ARG_DEPTH or off >= limit:
+        return None
+    b = buf[off]
+    if 0x60 <= b <= 0x6E:
+        e = off + 1
+    elif b == 0x5B:
+        if off + 2 <= limit and buf[off + 1] == 0x31:
+            e = off + 2
+        else:
+            return None
+    elif b == 0x71:
+        e = _skip_super_name_inner_py(buf, off + 1, limit, depth + 1, marks)
+    elif b == 0x83:
+        e = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+    elif b == 0x88:
+        e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e2 = _skip_term_arg_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+        e = _skip_target_inner_py(buf, e2, limit, depth + 1, marks) if e2 is not None else None
+    else:
+        nr = parse_name_parts(buf, off)
+        if not nr or nr.is_null:
+            return None
+        e = nr.end
+    if e is None or e > limit or e <= off:
+        return None
+    return e
+
+
+def _skip_term_arg_inner_py(buf, off, limit, depth, marks):
+    """在 [off, limit) 内递归跳过一个 TermArg，可选记录字符串/Buffer/Package 区间。"""
+    if depth >= _TERM_ARG_DEPTH or off >= limit:
         return None
     b = buf[off]
     if b == 0x0A:
@@ -396,8 +449,8 @@ def _skip_term_arg_py(buf, off, limit):
         e = off + 1
         while e < limit and buf[e] != 0x00:
             e += 1
-        e += 1 if e < limit else 0
-    elif b in (0x11, 0x12):
+        e = e + 1 if e < limit else None
+    elif b in (0x11, 0x12, 0x13):
         if off + 1 >= limit:
             return None
         try:
@@ -407,16 +460,62 @@ def _skip_term_arg_py(buf, off, limit):
         if plen <= 0:
             return None
         e = off + 1 + plen
-    elif b <= 0x06 or 0x60 <= b <= 0x6E:
+    elif b <= 0x06 or b == 0xFF or 0x60 <= b <= 0x6E:
         e = off + 1
-    elif b == 0x5B and off + 1 < limit and buf[off + 1] in (0x30, 0x31):
-        e = off + 2
+    elif b == 0x5B:
+        if off + 1 >= limit:
+            return None
+        sub = buf[off + 1]
+        if sub in (0x30, 0x31, 0x33):
+            e = off + 2
+        elif sub == 0x12:
+            e1 = _skip_super_name_inner_py(buf, off + 2, limit, depth + 1, marks)
+            e = _skip_target_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+        else:
+            return None
+    elif b in _TERM_ARG_BIN_TARGET_OPS:
+        e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e2 = _skip_term_arg_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+        e = _skip_target_inner_py(buf, e2, limit, depth + 1, marks) if e2 is not None else None
+    elif b == 0x78:
+        e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e2 = _skip_term_arg_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+        t1 = _skip_target_inner_py(buf, e2, limit, depth + 1, marks) if e2 is not None else None
+        e = _skip_target_inner_py(buf, t1, limit, depth + 1, marks) if t1 is not None else None
+    elif b in _TERM_ARG_UNARY_TARGET_OPS:
+        e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e = _skip_target_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+    elif b == 0x70:
+        e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e = _skip_super_name_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+    elif b in _TERM_ARG_UNARY_SUPER_OPS:
+        e = _skip_super_name_inner_py(buf, off + 1, limit, depth + 1, marks)
+    elif b == 0x83:
+        e = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+    elif b in _TERM_ARG_LOGIC_BIN_OPS:
+        e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e = _skip_term_arg_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+    elif b == 0x92:
+        e = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+    elif b == 0x9E:
+        e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e2 = _skip_term_arg_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
+        e3 = _skip_term_arg_inner_py(buf, e2, limit, depth + 1, marks) if e2 is not None else None
+        e = _skip_target_inner_py(buf, e3, limit, depth + 1, marks) if e3 is not None else None
     else:
         nr = parse_name_parts(buf, off)
-        if not nr:
+        if not nr or nr.is_null:
             return None
         e = nr.end
-    return e if e <= limit else None
+    if e is None or e > limit or e <= off:
+        return None
+    if marks is not None and b in (0x0D, 0x11, 0x12, 0x13):
+        marks.append((off, e))
+    return e
+
+
+def _skip_term_arg_py(buf, off, limit):
+    return _skip_term_arg_inner_py(buf, off, min(limit, len(buf)), 0, None)
 
 
 def _walk_containers_py(buf, start, end, depth, lenient, out):
@@ -487,7 +586,7 @@ def _walk_containers_py(buf, start, end, depth, lenient, out):
                         length, _p = pkg_length(buf, off + 2)
                     except IndexError:
                         length = 0
-                    if length <= 0:
+                    if length <= 0 or off + 2 + length > end:
                         degraded = True
                         if lenient:
                             off += 1
@@ -495,6 +594,7 @@ def _walk_containers_py(buf, start, end, depth, lenient, out):
                         break
                     off = off + 2 + length
             elif sub == 0x88:
+                # DataRegion(NameString, TermArg, TermArg, TermArg)（ACPI §20.2.5.2）。
                 nr = parse_name_parts(buf, off + 2)
                 if not nr or nr.is_null:
                     degraded = True
@@ -502,7 +602,29 @@ def _walk_containers_py(buf, start, end, depth, lenient, out):
                         off += 1
                         continue
                     break
-                off = nr.end
+                e = nr.end
+                for _ in range(3):
+                    e = _skip_term_arg_py(buf, e, end)
+                    if e is None:
+                        break
+                if e is None:
+                    degraded = True
+                    if lenient:
+                        off += 1
+                        continue
+                    break
+                off = e
+            elif sub in (0x01, 0x02):
+                # Mutex(NameString, SyncFlags) / Event(NameString)，与 Rust 侧对齐。
+                nr = parse_name_parts(buf, off + 2)
+                extra = 1 if sub == 0x01 else 0
+                if not nr or nr.is_null or nr.end + extra > end:
+                    degraded = True
+                    if lenient:
+                        off += 1
+                        continue
+                    break
+                off = nr.end + extra
             else:
                 degraded = True
                 if lenient:
@@ -563,7 +685,7 @@ def _walk_containers_py(buf, start, end, depth, lenient, out):
         elif x == 0x06:
             n1 = parse_name_parts(buf, off + 1)
             n2 = parse_name_parts(buf, n1.end) if n1 else None
-            if not n1 or not n2:
+            if not n1 or not n2 or n2.end > end:
                 degraded = True
                 if lenient:
                     off += 1
@@ -626,9 +748,14 @@ def collect_call_containers(buf):
     lin = []
     degraded = _walk_containers_py(buf, HDR, len(buf), 0, False, lin)
     if degraded:
-        tail_start = lin[-1]["end"] if lin else HDR
-        if tail_start < len(buf):
-            _walk_containers_py(buf, tail_start, len(buf), 0, True, lin)
+        # 同步 Rust 全表 lenient 重扫并按操作码偏移去重，避免容器中部降级漏扫。
+        seen_ops = {c["op"] for c in lin}
+        tail = []
+        _walk_containers_py(buf, HDR, len(buf), 0, True, tail)
+        for c in tail:
+            if c["op"] not in seen_ops:
+                seen_ops.add(c["op"])
+                lin.append(c)
     return lin + scan_containers_raw(buf)
 
 
@@ -737,54 +864,27 @@ class _OpaqueRanges(list):
     def __init__(self):
         super().__init__()
         self.truncated = False
+        # 去重集合：避免 strict 与 lenient 两趟扫描重复计入相同区间，与 Rust BTreeMap 行为对齐。
+        self._seen = set()
 
     def append(self, item):
-        if item[0] < item[1]:
+        if item[0] < item[1] and item not in self._seen:
             if len(self) < MAX_OPAQUE_RANGES:
+                self._seen.add(item)
                 super().append(item)
             else:
                 self.truncated = True
 
 
 def _skip_term_arg_marked_py(buf, off, stop, opaque):
-    if off >= stop:
+    # 仅在顶层表达式完整解析成功后才提交不透明区间，避免失败的半截表达式污染 opaque。
+    local_marks = []
+    end = _skip_term_arg_inner_py(buf, off, min(stop, len(buf)), 0, local_marks)
+    if end is None:
         return None
-    b = buf[off]
-    if b == 0x0A:
-        return off + 2 if off + 2 <= stop else None
-    if b == 0x0B:
-        return off + 3 if off + 3 <= stop else None
-    if b == 0x0C:
-        return off + 5 if off + 5 <= stop else None
-    if b == 0x0E:
-        return off + 9 if off + 9 <= stop else None
-    if b == 0x0D:
-        e = off + 1
-        while e < stop and buf[e] != 0:
-            e += 1
-        if e >= stop:
-            return None
-        e += 1
-        opaque.append((off, e))
-        return e
-    if b in (0x11, 0x12):
-        try:
-            plen, _p = pkg_length(buf, off + 1)
-        except IndexError:
-            return None
-        end = off + 1 + plen
-        if plen <= 0 or end > stop:
-            return None
-        opaque.append((off, end))
-        return end
-    if 0x00 <= b <= 0x06 or 0x60 <= b <= 0x6E:
-        return off + 1
-    if b == 0x5B and off + 1 < stop and buf[off + 1] in (0x30, 0x31):
-        return off + 2
-    nr = parse_name_parts(buf, off)
-    if not nr or nr.end > stop:
-        return None
-    return nr.end
+    for span in local_marks:
+        opaque.append(span)
+    return end
 
 
 def _predicate_end_py(buf, p, stop, arities=None):
