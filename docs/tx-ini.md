@@ -122,10 +122,14 @@ CONFIRM=Proceed 之后执行。旧键现在只得到 unknown-key 警告，旧 ma
 > [evidence](evidence/tu106-1f07/quadro-409654-20261229/README.md)); other
 > Ampere/Ada/Turing SKUs are not yet hardware-verified.
 
-> **`cmp_gen3`（2026-12-25，可选 CMP 40HX 最小 Gen3 阶段）**：默认 OFF；
-> 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。只对
-> `10de:1f0b`（CMP 40HX/TU106）生效，armed 时其他设备（含 `1f06`/`1f07`/`2189`）
-> 零写拒绝；需要 `--features tx` 构建与 U 盘根 `\v67-cmp40hx-gen3.bin`
+> **`cmp_gen3`（2026-12-25，可选 CMP 矿卡 Gen3 阶段；2026-12-31 扩围）**：默认 OFF；
+> 等价 marker `\tx-cmp-gen3.txt`（两处同设 = `INI-REFUSED`）。对
+> `10de:1f0b`（CMP 40HX/TU106）与 `10de:1e09`（CMP 50HX/TU102）走同一 TU10x
+> 六写 `v67-cmp40hx-gen3.bin` + 宿主 fuse-shadow 路径（同一 Turing fuse bank；
+> 50HX 的 `bar_ready` 接受 die `0x162`）；`10de:2189`（CMP 30HX/TU116）由标准
+> TU11x 四门 Gen3 流程承接（40HX 模式的泛化实现，不需要 TU10x 载荷），armed
+> 不再零写拒绝；其他设备（含 `1f06`/`1f07`/`1e04` 等）零写拒绝；
+需要 `--features tx` 构建与 U 盘根 `\v67-cmp40hx-gen3.bin`
 > （falcgen `--gate cmp40hx` 全解锁（SS+Gen3）六写 TU102 载荷，别名 `40hx`/`cmp-gen3`，3 门，SHA-256 `237cb5b0…`，
 > 缺失/不符零写拒绝）。行为=最小 volatile PCIe Gen3 fuse-shadow：载荷六写
 > （FEAT_PLM 开 + DEBUGCTRL_PLM/XVE_B_PLM/XP3G_PLM0 开 + WPR2 HI/LO），宿主

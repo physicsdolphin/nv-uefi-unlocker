@@ -1,5 +1,6 @@
-//! Host-side tests for the Turing CMP 40HX (`10de:1f0b`) minimal volatile
-//! PCIe Gen3 fuse-shadow stage.
+//! Host-side tests for the Turing CMP 40HX/50HX (`10de:1f0b` / `10de:1e09`)
+//! minimal volatile PCIe Gen3 fuse-shadow stage (CMP 30HX `2189` routes to
+//! the standard TU11x four-gate flow and is accepted by the identity gate).
 //!
 //! `loader` only builds for `x86_64-unknown-uefi` and has no test harness,
 //! so - same `#[path]` pattern as `identity.rs` - this test includes the real
@@ -337,14 +338,12 @@ impl cf::CmpIo for FakeHardware {
 }
 
 fn run_hw(hw: &mut FakeHardware) -> cf::Report {
+    run_hw_dev(hw, cf::CMP40_DEVICE_ID)
+}
+
+fn run_hw_dev(hw: &mut FakeHardware, device_id: u16) -> cf::Report {
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    cf::run(
-        hw,
-        &mut shadows,
-        cf::RunOptions {
-            device_id: cf::CMP40_DEVICE_ID,
-        },
-    )
+    cf::run(hw, &mut shadows, cf::RunOptions { device_id })
 }
 
 fn gate_values(hw: &FakeHardware) -> [u32; cf::GATE_COUNT] {
@@ -358,22 +357,57 @@ fn gate_values(hw: &FakeHardware) -> [u32; cf::GATE_COUNT] {
 // ---- config / identity gating -------------------------------------------
 
 #[test]
-fn plan_is_off_by_default_and_admits_only_1f0b() {
+fn plan_is_off_by_default_and_admits_the_three_cmp_mining_cards() {
     assert_eq!(cf::plan(false, cf::CMP40_DEVICE_ID), cf::ArmPlan::Off);
     assert_eq!(cf::plan(false, 0x1f07), cf::ArmPlan::Off);
-    assert_eq!(
-        cf::plan(true, cf::CMP40_DEVICE_ID),
-        cf::ArmPlan::Allowed {
-            device_id: cf::CMP40_DEVICE_ID
-        }
-    );
-    for other in [0x1f06u16, 0x1f07, 0x2189, 0x2504, 0x1f0b ^ 1] {
+    for allowed in [
+        cf::CMP40_DEVICE_ID,
+        cf::CMP50_DEVICE_ID,
+        cf::CMP30_DEVICE_ID,
+    ] {
+        assert_eq!(
+            cf::plan(true, allowed),
+            cf::ArmPlan::Allowed { device_id: allowed },
+            "CMP mining card {allowed:#06x} must be admitted"
+        );
+    }
+    for other in [0x1f06u16, 0x1f07, 0x1e04, 0x2504, 0x1f0b ^ 1] {
         assert_eq!(
             cf::plan(true, other),
             cf::ArmPlan::Refused(cf::Refuse::UnsupportedDevice(other)),
-            "non-1f0b device {other:#06x} must be refused with zero writes"
+            "non-CMP device {other:#06x} must be refused with zero writes"
         );
     }
+}
+
+#[test]
+fn cmp50hx_tu102_runs_the_shared_cmp_gen3_host_stage() {
+    // CMP 50HX is TU102 (die 0x162) and shares the TU10x six-write payload +
+    // host stage with CMP 40HX. The preflight accepts die 0x162, the three
+    // Gen3 gates, and the complete host flow succeeds with all checks.
+    let mut hw = FakeHardware::new();
+    hw.mmio.insert(0, 0x1620_00a1);
+    hw.gpu_cfg.insert(0x00, 0x1e09_10de);
+    hw.mmio.insert(DEFERRED_DEVIDA, 0x1e09);
+    let report = run_hw_dev(&mut hw, cf::CMP50_DEVICE_ID);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(
+        hw.mmio.get(&cf::FUSE_OPT_DISABLE_GEN3_SPEED).copied(),
+        Some(0)
+    );
+    assert_eq!(
+        hw.mmio.get(&cf::FUSE_OPT_PCIE_BOOT_GEN23_DIS).copied(),
+        Some(0)
+    );
+    assert_eq!(
+        hw.mmio.get(&cf::FUSE_OPT_PCIE_BOOT_GEN3_DIS).copied(),
+        Some(0)
+    );
+    assert_eq!(hw.mmio.get(&cf::XP3G_OVR0).copied(), Some(1));
+    assert_eq!(hw.mmio.get(&cf::XVE_LINK_CAP).copied(), Some(0x0045_3d03));
+    assert_eq!(hw.mmio.get(&cf::XVE_LINK_CAP2).copied(), Some(0x0000_000e));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
 }
 
 #[test]
@@ -571,7 +605,7 @@ fn tls_gpu_and_port_success_and_unsupported_conditions() {
 // ---- fault injection -----------------------------------------------------
 
 #[test]
-fn preflight_refuses_gates_not_all_open_and_non_1f0b_without_fuse_writes() {
+fn preflight_refuses_gates_not_all_open_and_unsupported_devices_without_fuse_writes() {
     // One gate still closed.
     let mut hw = FakeHardware::new();
     hw.mmio.insert(cf::GATES[2].addr, 0xffff_ff8f);
@@ -589,29 +623,32 @@ fn preflight_refuses_gates_not_all_open_and_non_1f0b_without_fuse_writes() {
     assert_eq!(*hw.mmio.get(&cf::GATES[2].addr).unwrap(), 0xffff_ff8f);
     assert!(!hw.debugctrl_sense_seen);
 
-    // Non-1f0b defense in depth: gates open, no fuse or gate writes.
-    let mut hw = FakeHardware::new();
-    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    let report = cf::run(
-        &mut hw,
-        &mut shadows,
-        cf::RunOptions { device_id: 0x1f07 },
-    );
-    assert_eq!(report.result, Err(cf::Error::Preflight));
-    assert!(
-        hw.writes
-            .iter()
-            .all(|&(a, _)| !(0x0002_1000..0x0002_2000).contains(&a)),
-        "no fuse-window writes on a refused device: {:x?}",
-        hw.writes
-    );
-    assert!(
-        hw.writes
-            .iter()
-            .all(|&(a, _)| !cf::GATES.iter().any(|g| g.addr == a)),
-        "no gate writes on a refused device: {:x?}",
-        hw.writes
-    );
+    // Unsupported device (GeForce TU106) and 30HX/TU116 direct-stage misuse
+    // defense in depth: gates open, no fuse or gate writes.
+    for refused in [0x1f07u16, cf::CMP30_DEVICE_ID] {
+        let mut hw = FakeHardware::new();
+        let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+        let report = cf::run(
+            &mut hw,
+            &mut shadows,
+            cf::RunOptions { device_id: refused },
+        );
+        assert_eq!(report.result, Err(cf::Error::Preflight), "device {refused:#06x}");
+        assert!(
+            hw.writes
+                .iter()
+                .all(|&(a, _)| !(0x0002_1000..0x0002_2000).contains(&a)),
+            "no fuse-window writes on a refused device: {:x?}",
+            hw.writes
+        );
+        assert!(
+            hw.writes
+                .iter()
+                .all(|&(a, _)| !cf::GATES.iter().any(|g| g.addr == a)),
+            "no gate writes on a refused device: {:x?}",
+            hw.writes
+        );
+    }
 
     // FUSE_CTRL busy / command nonzero refuses before any write.
     let mut hw = FakeHardware::new();
@@ -753,6 +790,7 @@ fn handoff_keeps_feat_plm_open_and_host_phase_never_writes_it() {
 #[test]
 fn bar_ready_classifies_expected_turing_boot0() {
     assert!(cf::bar_ready(0x1660_00a1));
+    assert!(cf::bar_ready(0x1620_00a1));
     assert!(!cf::bar_ready(0x1720_00a1));
     assert!(!cf::bar_ready(0xffff_ffff));
     assert!(!cf::bar_ready(0xbadf_5040));

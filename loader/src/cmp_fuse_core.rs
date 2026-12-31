@@ -33,9 +33,24 @@ use sha2::{Digest, Sha256};
 
 pub const PAYLOAD_BYTES: usize = 0xFA00;
 
-/// The CMP 40HX PCI device ID the stage is admitted for. GeForce TU106
-/// (`1f06`/`1f07` etc.) and other CMP dies are refused with zero writes.
+/// CMP mining-card PCI IDs admitted through the Turing fuse-shadow Gen3
+/// route: CMP 40HX (TU106, `1f0b`) and CMP 50HX (TU102, `1e09`) share the
+/// TU10x payload/host path; CMP 30HX (TU116, `2189`) is routed by the loader
+/// to the standard TU11x four-gate Gen3 flow (the generalized 40HX pattern).
+/// GeForce TU106/TU102 (`1f06`/`1f07`/`1e04` etc.) remain refused.
 pub const CMP40_DEVICE_ID: u16 = 0x1f0b;
+pub const CMP50_DEVICE_ID: u16 = 0x1e09;
+pub const CMP30_DEVICE_ID: u16 = 0x2189;
+
+pub fn is_cmp_gen3_device(device_id: u16) -> bool {
+    matches!(device_id, CMP40_DEVICE_ID | CMP50_DEVICE_ID | CMP30_DEVICE_ID)
+}
+
+/// The subset that runs this TU10x six-write host stage (40HX/50HX). The
+/// 30HX is a TU116/tu11x card and uses its own four-gate standard flow.
+pub fn is_tu10x_cmp_gen3_device(device_id: u16) -> bool {
+    matches!(device_id, CMP40_DEVICE_ID | CMP50_DEVICE_ID)
+}
 
 /// Pinned SHA-256 of the falcgen-generated six-write full-unlock (SS+Gen3)
 /// payload (`falcgen synth --gate cmp40hx` -> `v67-cmp40hx-gen3.bin`;
@@ -251,9 +266,9 @@ pub enum Refuse {
 pub enum ArmPlan {
     /// Not armed: the stage is inert (default path unchanged, zero extra I/O).
     Off,
-    /// Armed and the device ID is the CMP 40HX.
+    /// Armed and the device ID is one of the supported CMP mining cards.
     Allowed { device_id: u16 },
-    /// Armed on a non-1f0b card: refuse with zero writes.
+    /// Armed on an unsupported card: refuse with zero writes.
     Refused(Refuse),
 }
 
@@ -261,7 +276,7 @@ pub fn plan(armed: bool, device_id: u16) -> ArmPlan {
     if !armed {
         return ArmPlan::Off;
     }
-    if device_id != CMP40_DEVICE_ID {
+    if !is_cmp_gen3_device(device_id) {
         return ArmPlan::Refused(Refuse::UnsupportedDevice(device_id));
     }
     ArmPlan::Allowed { device_id }
@@ -307,7 +322,7 @@ pub fn gate_open(v: u32) -> bool {
 }
 
 pub fn bar_ready(boot0: u32) -> bool {
-    !bad(boot0) && ((boot0 >> 20) & 0x1ff) == 0x166
+    !bad(boot0) && matches!((boot0 >> 20) & 0x1ff, 0x162 | 0x166)
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +347,7 @@ impl Error {
     pub const fn checkpoint(self) -> &'static str {
         match self {
             Error::Preflight => {
-                "preflight: BAR ready/PMC_BOOT_0, three gates open, FUSE_CTRL IDLE+CMD=0, DEBUGCTRL readable, device 10de:1f0b"
+                "preflight: BAR ready/PMC_BOOT_0, three gates open, FUSE_CTRL IDLE+CMD=0, DEBUGCTRL readable, device 10de:1f0b/1e09 (CMP 40/50HX)"
             }
             Error::WdataNonZero => "FUSE_WDATA(0x02100c) nonzero - refusing (no OTP writes)",
             Error::SenseFailed => "FUSE_CTRL read badf during CMD_SENSE_CTRL",
@@ -651,7 +666,7 @@ fn execute_body(
     let wdata = io.read32(FUSE_WDATA);
     report.wdata = wdata;
 
-    if options.device_id != CMP40_DEVICE_ID
+    if !is_tu10x_cmp_gen3_device(options.device_id)
         || !bar_ready(io.read32(0))
         || !GATES.iter().all(|g| gate_open(io.read32(g.addr)))
         || poison(ctrl)
