@@ -48,13 +48,22 @@ import re
 import sys
 from datetime import datetime, timezone
 
+# 剥离终端捕获日志中的 ANSI SGR 颜色转义序列。
+ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+
 # loader.log SAMPLE lines carry 32-bit register reads: "SAMPLE <name> = 0x<value> [bucket]"
 SAMPLE_RE = re.compile(r"SAMPLE\s+(.+?)\s*=\s*(0x[0-9a-fA-F]{1,8})\b(?:\s*\[(\w+)\])?")
 # ssdiag-style lines: "<NAME> ... 0x<value>", "<NAME>: 0x<value>" or the
 # core/debug block's "<NAME> = 0x<value>" (the '=' separator is what real
 # ssdiag dumps print - without it in the class the whole block parsed as
-# zero fields)
-KV_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_ /.:-]{2,40}?)[\s:=]+(0x[0-9a-fA-F]{1,8})\b")
+# zero fields).
+# 兼容 `0x823xxx amp/ada/gb  SS0` 这类以寄存器簇地址前缀开头的 FEAT 行，同时排除纯十六进制转储行。
+KV_RE = re.compile(
+    r"^\s*("
+    r"(?:[A-Za-z][A-Za-z0-9_ /.:-]{2,40}?|"
+    r"0x[0-9a-fA-Fx]{3,8}\s+[A-Za-z][A-Za-z0-9_ /.:-]{1,32}?)"
+    r")[\s:=]+(0x[0-9a-fA-F]{1,8})\b"
+)
 # canonical fields worth surfacing (case-insensitive contains-match)
 CANONICAL = [
     "PMC_BOOT_0", "FEAT", "SS0", "SS1", "READOUT", "WPR2", "GSP_CPUCTL",
@@ -94,8 +103,15 @@ INV_PCI_RE = re.compile(
     r"(?:\s+BDF ([0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7])\b)?")
 INV_FAMILY_RE = re.compile(
     r"^GPU (\d+) family:\s+(.+?)\s+-\s+(IN-SCOPE|OUT-OF-SCOPE)")
-INV_VBIOS_RE = re.compile(r"^GPU (\d+) VBIOS:\s+(\S+?)(?:\s+\(nvapi\))?$")
-INV_DRIVER_RE = re.compile(r"^GPU (\d+) driver:\s+([0-9.]+)(?:\s+\(([^)]+)\))?")
+# 同时兼容 Windows ssdiag `(nvapi)` 与 Linux diag-unlock `(nvidia-smi)` 的 VBIOS 行；
+# 仅在括号内为点分数字版本号（如 Windows 营销版本号 `(617.14)`）时覆盖 driver 字段，避免被 `(nvidia-smi)` 误覆盖。
+INV_VBIOS_RE = re.compile(
+    r"^GPU (\d+) VBIOS:\s+(\S+?)(?:\s+\((?:nvapi|nvidia-smi)\))?$"
+)
+INV_DRIVER_RE = re.compile(
+    r"^GPU (\d+) driver:\s+([0-9]+(?:\.[0-9]+)+)(?![0-9A-Za-z._-])"
+    r"(?:\s+\(([0-9]+(?:\.[0-9]+)+)\))?"
+)
 # Loader enumeration lines carry the PCI class code:
 #   "PCI 0000:01:00.0 10de:1f07 class 000300"  (000300 = display controller)
 # NVIDIA GPUs are multifunction: fn0 = display (class 0300), fn1 = HDA audio
@@ -107,6 +123,13 @@ PCI_ENUM_RE = re.compile(
     rf"PCI\s+({FULL_BDF})"
     r"\s+10de:([0-9a-fA-F]{4})\s+class\s+([0-9a-fA-F]{6})\b")
 DISPLAY_CLASSES = {"000300", "000301", "000302"}
+# Linux diag-unlock inventory 中的 sysfs 24 位 class（base:sub:progif，例如 0x030000 / 0x040300）
+# 以及逐卡寄存器段落头（`<full_bdf>:`）。
+LINUX_PCI_DEV_RE = re.compile(
+    rf"^PCI DEV:\s+10de:([0-9a-fA-F]{{4}})\s+class\s+0x([0-9a-fA-F]{{6}})\s+BDF\s+({FULL_BDF})\b"
+)
+LINUX_DISPLAY_SUBCLASSES = {0x0300, 0x0301, 0x0302}
+LINUX_SECTION_RE = re.compile(rf"^\s*({FULL_BDF}):\s*$")
 # NVIDIA non-display function IDs seen in the field (audio fn / USB-C fn):
 # they share the die with a real GPU and must not become GPU rows.
 NON_DISPLAY_IDS = {"10f9", "10fa", "1ada", "1adb", "22ba", "22bb", "22be", "22bf",
@@ -138,7 +161,79 @@ def conflicts_with_non_display(devid: int, bdf: str, non_display_bdfs: dict) -> 
     return bdf in addresses
 
 
-def collect_inventory(path: str, platform: dict, gpus: dict, non_display_bdfs: dict) -> None:
+def clean_line(line: str) -> str:
+    # 剥离终端捕获日志中的 ANSI 颜色转义序列与行尾换行符，保持与纯文本管道输出一致。
+    return ANSI_SGR_RE.sub("", line.rstrip("\r\n"))
+
+
+def collect_pci_topology(path: str, display_ids: set, non_display_bdfs: dict,
+                         full_bdf_dids: dict) -> None:
+    # 预扫描全部日志中的 PCI 枚举、Linux inventory `PCI DEV:` 与带完整 BDF 的提示行，
+    # 以保证跨多文件、乱序 `--log` 输入时的非显示功能排除与逐卡 BDF 归属一致。
+    with open_log(path) as f:
+        for raw_line in f:
+            line = clean_line(raw_line)
+            em = PCI_ENUM_RE.search(line)
+            if em:
+                bdf = em.group(1).lower()
+                did = int(em.group(2), 16)
+                if em.group(3).lower() in DISPLAY_CLASSES:
+                    display_ids.add(did)
+                    full_bdf_dids.setdefault(bdf, set()).add(did)
+                else:
+                    non_display_bdfs.setdefault(did, set()).add(bdf)
+                continue
+            lm = LINUX_PCI_DEV_RE.match(line)
+            if lm:
+                did = int(lm.group(1), 16)
+                cls24 = int(lm.group(2), 16)
+                bdf = lm.group(3).lower()
+                if (cls24 >> 8) in LINUX_DISPLAY_SUBCLASSES:
+                    display_ids.add(did)
+                    full_bdf_dids.setdefault(bdf, set()).add(did)
+                else:
+                    non_display_bdfs.setdefault(did, set()).add(bdf)
+                continue
+            if re.search(r"GPU |selected |target |FOUND", line, re.I):
+                for m in DEVICE_RE.finditer(line):
+                    bdf = (m.group(2) or "").lower()
+                    if not bdf:
+                        continue
+                    did = int(m.group(1), 16)
+                    if f"{did:04x}" in NON_DISPLAY_IDS:
+                        continue
+                    full_bdf_dids.setdefault(bdf, set()).add(did)
+
+
+def resolve_linux_section_did(bdf: str, full_bdf_dids: dict,
+                              short_bdf_dids: dict,
+                              non_display_bdfs: dict) -> int | None:
+    # 优先使用完整域 BDF 精确映射；缺失时再回退到 inventory 的短 BDF（仅在无歧义时生效），
+    # 命中非显示功能、未知或歧义 BDF 时一律 fail-closed 返回 None，避免串写上一张卡的字段桶。
+    bdf = bdf.lower()
+    if any(bdf in addrs for addrs in non_display_bdfs.values()):
+        return None
+    full_cands = {
+        d for d in full_bdf_dids.get(bdf, ())
+        if not conflicts_with_non_display(d, bdf, non_display_bdfs)
+    }
+    if len(full_cands) == 1:
+        return next(iter(full_cands))
+    if len(full_cands) > 1:
+        return None
+    short = bdf.split(":", 1)[1]
+    short_cands = {
+        d for d in short_bdf_dids.get(short, ())
+        if not conflicts_with_non_display(d, bdf, non_display_bdfs)
+    }
+    if len(short_cands) == 1:
+        return next(iter(short_cands))
+    return None
+
+
+def collect_inventory(path: str, platform: dict, gpus: dict,
+                      non_display_bdfs: dict,
+                      short_bdf_dids: dict | None = None) -> None:
     """Parse the ssdiag 0.7.0 / diag-unlock inventory block out of one log.
 
     `gpus` maps device-id -> {desc, subsys, bdf, family, verdict, vbios,
@@ -147,8 +242,8 @@ def collect_inventory(path: str, platform: dict, gpus: dict, non_display_bdfs: d
     with open_log(path) as f:
         idx = {}  # GPU index n -> device id (from the PCI line)
         descs = {}  # Inventory indices are local to each log.
-        for line in f:
-            line = line.rstrip("\n")
+        for raw_line in f:
+            line = clean_line(raw_line)
             for key, rex in INV_PLATFORM_RES.items():
                 m = rex.match(line)
                 if m and key not in platform:
@@ -167,11 +262,14 @@ def collect_inventory(path: str, platform: dict, gpus: dict, non_display_bdfs: d
             m = INV_PCI_RE.match(line)
             if m:
                 n, devid = int(m.group(1)), m.group(2).lower()
-                if conflicts_with_non_display(int(devid, 16), (m.group(4) or "").lower(),
+                bdf_short = (m.group(4) or "").lower()
+                if conflicts_with_non_display(int(devid, 16), bdf_short,
                                               non_display_bdfs):
                     idx[n] = None
                     continue
                 idx[n] = devid
+                if bdf_short and short_bdf_dids is not None:
+                    short_bdf_dids.setdefault(bdf_short, set()).add(int(devid, 16))
                 g = gpus.setdefault(devid, {})
                 if descs.get(n):
                     g.setdefault("desc", descs[n])
@@ -188,7 +286,7 @@ def collect_inventory(path: str, platform: dict, gpus: dict, non_display_bdfs: d
                     g.setdefault("verdict", m.group(3))
                 continue
             m = INV_VBIOS_RE.match(line)
-            if m and m.group(2) != "unknown":
+            if m and m.group(2).lower() != "unknown":
                 devid = idx.get(int(m.group(1)))
                 if devid:
                     gpus.setdefault(devid, {}).setdefault("vbios", m.group(2))
@@ -221,21 +319,47 @@ def open_log(path: str):
 
 
 def collect(path: str, fields_by_device: dict, verdicts: list,
-            hints: set, display_ids: set, non_display_bdfs: dict) -> None:
+            hints: set, display_ids: set, non_display_bdfs: dict,
+            full_bdf_dids: dict | None = None,
+            short_bdf_dids: dict | None = None) -> None:
     # fields_by_device maps device id (int) -> field bucket; the None key is
     # the shared bucket for headerless logs (loader.log, pre-section dumps).
     current_did = None  # section context: per-file, reset between --log inputs
     with open_log(path) as f:
-        for line in f:
+        for raw_line in f:
+            line = clean_line(raw_line)
             em = PCI_ENUM_RE.search(line)
             if em:
                 # authoritative: enumeration line with class code
                 did = int(em.group(2), 16)
-                if em.group(3) in DISPLAY_CLASSES:
+                if em.group(3).lower() in DISPLAY_CLASSES:
                     display_ids.add(did)
                 else:
                     non_display_bdfs.setdefault(did, set()).add(em.group(1).lower())
                 continue  # non-display functions (audio/USB-C) never become GPUs
+            lm = LINUX_PCI_DEV_RE.match(line)
+            if lm:
+                # 与 PCI_ENUM_RE 同步：Linux inventory 的 `PCI DEV:` 行已在拓扑预扫描处理，
+                # 不应继续落入 DEVICE_RE / KV_RE。
+                did = int(lm.group(1), 16)
+                cls24 = int(lm.group(2), 16)
+                bdf = lm.group(3).lower()
+                if (cls24 >> 8) in LINUX_DISPLAY_SUBCLASSES:
+                    display_ids.add(did)
+                else:
+                    non_display_bdfs.setdefault(did, set()).add(bdf)
+                continue
+            sh = LINUX_SECTION_RE.match(line)
+            if sh:
+                # Linux diag-unlock.py 逐卡输出以 `<full_bdf>:` 开段；解析失败时重置为 None，
+                # 防止后续未知/非显示设备字段误归属到上一张卡。
+                current_did = resolve_linux_section_did(
+                    sh.group(1),
+                    full_bdf_dids or {},
+                    short_bdf_dids or {},
+                    non_display_bdfs,
+                )
+                continue
             # devid fallback for logs without enum-class lines: only trust
             # lines that explicitly reference a GPU (SAMPLE target / selection
             # / per-card headers) - bare 10de: mentions (assets, URLs) never
@@ -314,14 +438,23 @@ def main() -> int:
     hints: set = set()
     display_ids: set = set()
     non_display_bdfs: dict = {}
+    full_bdf_dids: dict = {}
+    short_bdf_dids: dict = {}
     inv_platform: dict = {}
     inv_gpus: dict = {}
     sources = []
+    # 三阶段顺序扫描，确保任意 `--log` 参数顺序下都能先收集完整 PCI 拓扑与 inventory 映射，
+    # 再完成 Linux `<full_bdf>:` 与 Windows 逐卡字段归属。
     for path in args.log:
-        collect(path, fields_by_device, verdicts, hints, display_ids, non_display_bdfs)
+        collect_pci_topology(path, display_ids, non_display_bdfs, full_bdf_dids)
     for path in args.log:
-        collect_inventory(path, inv_platform, inv_gpus, non_display_bdfs)
+        collect_inventory(path, inv_platform, inv_gpus, non_display_bdfs,
+                          short_bdf_dids=short_bdf_dids)
         sources.append({"file": path, "sha256": sha256_file(path)})
+    for path in args.log:
+        collect(path, fields_by_device, verdicts, hints, display_ids,
+                non_display_bdfs, full_bdf_dids=full_bdf_dids,
+                short_bdf_dids=short_bdf_dids)
     devids = display_ids | {int(d, 16) for d in inv_gpus}
     devids.update(did for did, bdf in hints
                   if not conflicts_with_non_display(did, bdf, non_display_bdfs))

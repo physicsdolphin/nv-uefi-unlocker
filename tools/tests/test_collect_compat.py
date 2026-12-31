@@ -219,6 +219,191 @@ class CollectCompatTests(unittest.TestCase):
         self.assertEqual(gpu["fields"], {})
         self.assertEqual(profile["loader_verdicts"], [])
 
+    def test_linux_inventory_parses_nvidia_smi_vbios_and_driver(self):
+        profile = self.profile([
+            "GPU 1: NVIDIA GeForce RTX 3060 Ti",
+            "GPU 1 PCI: 10de:2486 SUBSYS 36633842 BDF 01:00.0",
+            "GPU 1 family: ga10x (Ampere GA103/104/106/107) - IN-SCOPE (unlock transaction family)",
+            "GPU 1 VBIOS: 94.04.38.80.6B (nvidia-smi)",
+            "GPU 1 driver: 620.85.02 (nvidia-smi); GSP firmware = active",
+            "GPU 2: NVIDIA GeForce RTX 4060",
+            "GPU 2 PCI: 10de:2882 SUBSYS 89031043 BDF 0b:00.0",
+            "GPU 2 VBIOS: unknown (nvidia-smi unavailable)",
+            "GPU 2 driver: 32.0.16.1714 (617.14), dated 9-17-2026; EnableGpuFirmware unset (LEGACY mode)",
+            "GPU 3: Synthetic malformed driver",
+            "GPU 3 PCI: 10de:2684 BDF 0c:00.0",
+            "GPU 3 VBIOS: 95.02.3c.00.01 (nvapi)",
+            "GPU 3 driver: 32.0.16.1714junk",
+        ])
+        by_id = {g["device_id"]: g for g in profile["gpus"]}
+        self.assertEqual(by_id["10de:2486"]["vbios"], "94.04.38.80.6B")
+        self.assertEqual(by_id["10de:2486"]["driver"], "620.85.02")
+        self.assertEqual(by_id["10de:2882"]["vbios"], "")
+        self.assertEqual(by_id["10de:2882"]["driver"], "617.14")
+        self.assertEqual(by_id["10de:2684"]["vbios"], "95.02.3c.00.01")
+        self.assertEqual(by_id["10de:2684"]["driver"], "")
+
+    def test_linux_bdf_sections_attribute_fields_per_device_and_order_independently(self):
+        inv_with_pci_dev = [
+            "PCI DEV: 10de:2486 class 0x030000 BDF 0000:01:00.0",
+            "PCI DEV: 10de:2882 class 0x030000 BDF 0000:0b:00.0",
+            "GPU 1: NVIDIA GeForce RTX 3060 Ti",
+            "GPU 1 PCI: 10de:2486 SUBSYS 36633842 BDF 01:00.0",
+            "GPU 2: NVIDIA GeForce RTX 4060",
+            "GPU 2 PCI: 10de:2882 SUBSYS 89031043 BDF 0b:00.0",
+        ]
+        inv_redacted_pci_dev = [
+            "GPU 1: NVIDIA GeForce RTX 3060 Ti",
+            "GPU 1 PCI: 10de:2486 SUBSYS 36633842 BDF 01:00.0",
+            "GPU 2: NVIDIA GeForce RTX 4060",
+            "GPU 2 PCI: 10de:2882 SUBSYS 89031043 BDF 0b:00.0",
+        ]
+        reg_dump = [
+            "0000:01:00.0:",
+            "  PMC_BOOT_0             = 0x174000a1",
+            "  WPR2_LO                = 0x00000011",
+            "0000:0b:00.0:",
+            "  PMC_BOOT_0             = 0x197000a1",
+            "  WPR2_LO                = 0x00000022",
+        ]
+        cases = [
+            ("single-with-pci-dev", inv_with_pci_dev + reg_dump, ()),
+            ("single-redacted-pci-dev", inv_redacted_pci_dev + reg_dump, ()),
+            ("two-files-inv-first", inv_with_pci_dev, (reg_dump,)),
+            ("two-files-dump-first", reg_dump, (inv_with_pci_dev,)),
+            ("two-files-redacted-dump-first", reg_dump, (inv_redacted_pci_dev,)),
+        ]
+        for label, first, extra in cases:
+            with self.subTest(case=label):
+                profile = self.profile(first, additional_logs=extra)
+                by_id = {g["device_id"]: g for g in profile["gpus"]}
+                self.assertEqual(by_id["10de:2486"]["fields"]["PMC_BOOT_0"]["value"], 0x174000a1)
+                self.assertEqual(by_id["10de:2486"]["fields"]["WPR2_LO"]["value"], 0x11)
+                self.assertEqual(by_id["10de:2882"]["fields"]["PMC_BOOT_0"]["value"], 0x197000a1)
+                self.assertEqual(by_id["10de:2882"]["fields"]["WPR2_LO"]["value"], 0x22)
+
+    def test_linux_pci_dev_non_display_class_excluded_and_unknown_section_resets_context(self):
+        # 10de:228b 不在静态 NON_DISPLAY_IDS 中，但 PCI DEV 0x040300 明确声明其为音频功能。
+        profile = self.profile([
+            "PCI DEV: 10de:228b class 0x040300 BDF 0000:01:00.1",
+            "PCI DEV: 10de:2486 class 0x030000 BDF 0000:01:00.0",
+            "GPU 1: Synthetic audio",
+            "GPU 1 PCI: 10de:228b BDF 01:00.1",
+            "GPU 2: NVIDIA GeForce RTX 3060 Ti",
+            "GPU 2 PCI: 10de:2486 BDF 01:00.0",
+            "0000:01:00.0:",
+            "  WPR2_LO                = 0x00000011",
+            "0000:01:00.1:",
+            "  FEAT_OVR_PLM           = 0xffffffff",
+            "0000:99:00.0:",
+            "  WPR2_HI                = 0x00000099",
+        ])
+        self.assertEqual([g["device_id"] for g in profile["gpus"]], ["10de:2486"])
+        fields = profile["gpus"][0]["fields"]
+        self.assertEqual(fields["WPR2_LO"]["value"], 0x11)
+        # 音频段与未知段重置为共享桶而非覆盖已归属段；确认同键 WPR2_LO 仍以归属值优先。
+        self.assertIn("FEAT_OVR_PLM", fields)
+
+        # 多 PCI 域共享同一短 BDF 且缺少完整 BDF 映射时，必须 fail-closed 拒绝猜测归属。
+        ambiguous = self.profile([
+            "GPU 1 PCI: 10de:2486 BDF 01:00.0",
+            "GPU 2 PCI: 10de:2882 BDF 01:00.0",
+            "0000:01:00.0:",
+            "  WPR2_LO                = 0x00000011",
+            "0001:01:00.0:",
+            "  WPR2_LO                = 0x00000022",
+        ])
+        by_id = {g["device_id"]: g for g in ambiguous["gpus"]}
+        self.assertEqual(by_id["10de:2486"]["fields"]["WPR2_LO"]["value"], 0x11)
+        self.assertEqual(by_id["10de:2882"]["fields"]["WPR2_LO"]["value"], 0x11)
+
+    def test_ampere_ada_blackwell_0x823xxx_feat_lines_are_collected(self):
+        profile = self.profile([
+            r"===== GPU 1/1: PCI\VEN_10DE&DEV_2684&SUBSYS_000110DE =====",
+            "  0x823xxx amp/ada/gb  SS0       0x0082381c= 0x88888888 [full* full*]",
+            "  0x823xxx amp/ada/gb  SS1       0x00823820= 0x00000008 [full*]",
+            "  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]",
+            "  0x823xxx amp/ada/gb  READOUT_0 0x00823814= 0x00000300 [QUADRO]",
+            "  0x00820000: 0x40040000 0x00000000",
+            "    00500324 00000000 00000000",
+        ])
+        fields = profile["gpus"][0]["fields"]
+        self.assertEqual(fields["0x823xxx amp/ada/gb  SS0"]["value"], 0x88888888)
+        self.assertEqual(fields["0x823xxx amp/ada/gb  SS1"]["value"], 0x8)
+        self.assertEqual(fields["0x823xxx amp/ada/gb  READOUT_1"]["value"], 0x0)
+        self.assertEqual(fields["0x823xxx amp/ada/gb  READOUT_0"]["value"], 0x300)
+        self.assertNotIn("0x00820000", fields)
+
+        # 兼容无内联偏移量的旧版 ssdiag `= 0x...` 形态。
+        legacy = self.profile([
+            r"===== GPU 1/1: PCI\VEN_10DE&DEV_2D04&SUBSYS_53521462 =====",
+            "  0x823xxx amp/ada/gb  SS0       = 0x54637053 [r3 r5]",
+            "  0x823xxx amp/ada/gb  SS1       = 0x00026003 [r3]",
+            "  0x823xxx amp/ada/gb  READOUT_1 = 0x00c36180 [fields 0 0 3]",
+        ])
+        lfields = legacy["gpus"][0]["fields"]
+        self.assertEqual(lfields["0x823xxx amp/ada/gb  SS0"]["value"], 0x54637053)
+        self.assertEqual(lfields["0x823xxx amp/ada/gb  SS1"]["value"], 0x00026003)
+        self.assertEqual(lfields["0x823xxx amp/ada/gb  READOUT_1"]["value"], 0x00c36180)
+
+    def test_ansi_color_escapes_are_stripped_from_inventory_and_fields(self):
+        profile = self.profile([
+            "\x1b[1;36mOS:\x1b[0m      Arch Linux",
+            "\x1b[1;36mGPU 1:\x1b[0m NVIDIA GeForce RTX 4060",
+            "\x1b[1;36mGPU 1 PCI:\x1b[0m 10de:2882 SUBSYS 89031043 BDF 0b:00.0",
+            "\x1b[1;36mGPU 1 family:\x1b[0m ad10x (Ada) - \x1b[32mIN-SCOPE (unlock transaction family)\x1b[0m",
+            "\x1b[1;36mGPU 1 VBIOS:\x1b[0m 95.07.31.00.3F (nvidia-smi)",
+            "\x1b[1;36mGPU 1 driver:\x1b[0m 620.85.02 (nvidia-smi); GSP firmware = active",
+            "0000:0b:00.0:",
+            "  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [\x1b[32mfull speed\x1b[0m]",
+        ])
+        raw_json = json.dumps(profile)
+        self.assertNotIn("\x1b", raw_json)
+        self.assertEqual(profile["platform"]["os"], "Arch Linux")
+        gpu, = profile["gpus"]
+        self.assertEqual(gpu["family"], "ad10x (Ada)")
+        self.assertEqual(gpu["family_verdict"], "IN-SCOPE")
+        self.assertEqual(gpu["vbios"], "95.07.31.00.3F")
+        self.assertEqual(gpu["driver"], "620.85.02")
+        self.assertEqual(gpu["fields"]["0x823xxx amp/ada/gb  READOUT_1"]["value"], 0)
+
+    def test_archived_linux_evidence_logs_parse_vbios_and_driver(self):
+        repo = Path(__file__).resolve().parents[2]
+        host_c_inv = repo / "docs/evidence/issue422-linux-sb-chainload-4hosts-1230/host-c-inventory.txt"
+        host_c_ldr = repo / "docs/evidence/issue422-linux-sb-chainload-4hosts-1230/host-c-loader.log"
+        i449_diag = repo / "docs/evidence/issue449-1f0a-tu106-gpc-tpc-1230/diag-readback.txt"
+        if not (host_c_inv.exists() and host_c_ldr.exists() and i449_diag.exists()):
+            self.skipTest("archived Linux evidence fixtures absent")
+
+        with tempfile.TemporaryDirectory() as td:
+            out_c = Path(td) / "host-c.json"
+            subprocess.run(
+                [sys.executable, "-B", str(TOOL), "--log", str(host_c_ldr),
+                 "--log", str(host_c_inv), "--out", str(out_c)],
+                check=True, capture_output=True, text=True, encoding="utf-8",
+            )
+            prof_c = json.loads(out_c.read_text(encoding="utf-8"))
+            by_id = {g["device_id"]: g for g in prof_c["gpus"]}
+            self.assertEqual(sorted(by_id), ["10de:2486", "10de:2882"])
+            self.assertEqual(by_id["10de:2486"]["vbios"], "94.04.38.80.6B")
+            self.assertEqual(by_id["10de:2486"]["driver"], "620.85.02")
+            self.assertEqual(by_id["10de:2882"]["vbios"], "95.07.31.00.3F")
+            self.assertEqual(by_id["10de:2882"]["driver"], "620.85.02")
+
+            out_449 = Path(td) / "i449.json"
+            subprocess.run(
+                [sys.executable, "-B", str(TOOL), "--log", str(i449_diag),
+                 "--out", str(out_449)],
+                check=True, capture_output=True, text=True, encoding="utf-8",
+            )
+            prof_449 = json.loads(out_449.read_text(encoding="utf-8"))
+            gpu_449, = prof_449["gpus"]
+            self.assertEqual(gpu_449["device_id"], "10de:1f0a")
+            self.assertEqual(gpu_449["vbios"], "90.06.6F.00.13")
+            self.assertEqual(gpu_449["driver"], "620.85.02")
+            self.assertEqual(gpu_449["fields"]["PMC_BOOT_0"]["value"], 0x166000a1)
+            self.assertEqual(gpu_449["fields"]["0x823xxx amp/ada/gb  SS0"]["value"], 0xbadf5040)
+
 
 if __name__ == "__main__":
     unittest.main()
