@@ -1,7 +1,7 @@
-# Issue #404 — GA10x `tpc_unlock` 6/27/59 写升级均 `ResenseBlocked`：`SECURE_FUSE_RESENSE_DISABLE(0x821058)=1` 拒绝 heavy-secure 清除（GA102 `2206` / GA104 `2484` / `2216`；2026-12-29）
+# Issue #404 — GA10x `tpc_unlock` 6/27/59 写升级均 `ResenseBlocked`：`SECURE_FUSE_RESENSE_DISABLE(0x821058)=1` 拒绝 heavy-secure 清除（GA102 `2206` / GA104 `2484` / `2216`；2026-12-29，含 2026-12-30 补录）
 
 来源：[Issue #404](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/404)（报告者 `PabloBuilder`，2026-12-29T15:32:34Z 提交；归档日期 2026-12-30）
-评论数据点：`CaldurG`（GA104 `2484` 三轮，zip 附件）、`Altirix`（GA102 `2206` 59 写 fallback，loader.log 附件）、`13885542671laxy-commits`（交叉引用 GA102 `2216` → #421）。
+评论数据点：`CaldurG`（GA104 `2484` 三轮，zip 附件）、`Altirix`（GA102 `2206` 59 写 fallback，loader.log 附件）、`13885542671laxy-commits`（交叉引用 GA102 `2216` → #421）、`W1nCwC`（另一张 GA102 `2206` 六写+59 写均 `ResenseBlocked`，失败交棒后出现 Code 12 / `0xC0000018`，断电恢复）、`PabloBuilder`（补交干净冷启 `ssdiag 0.9.13` 全量输出）。
 
 ## 结论先行
 
@@ -16,6 +16,11 @@
   - Round 3：维护者 release `v67-ga102-pivot-doors59.bin`（`ede94c3573d9e951708a11208355052fe1ed94626c5717fb6d51e725af5378bc`，fnv `0x16c1113d`）→ 13/13（12 OPTB + FEAT）全 `0xffffffff`，~22.4 ms PLM 翻转；`0x821058=1`；**直接清 OPT shadow 也被丢弃**（`REGS OPT before=[0x1,0x0,…] after=[0x1,0x0,…]`，payload 的 `0x820760=0/0x820764=0/0x820838=0/0x82083c=0` 未落地）；`DSOV=0x1`、`EN_SW 0x1→0x1`、`STATUS=[0x31,0x30,0x30,0x30,0x30,0x30]` 不变；`PLMSCAN RESENSE readable=37, plm_candidates=0, badf5040=27`；23→23 TPC。每轮 clean unwind（原厂签名恢复、FLR VERIFIED、bridge BME 恢复、SS/Quadro 活）。
   - 评论结论：与 #169 的 GA102 3080 Ti doors59、GA104 3070 数据第三/独立互证；跨两 die 证实 blocker 不是任何已发现/未发现的 PLM，而是 OPT plane 之后的硬 fuse/OTP 状态或写忽略硬件；与 `docs/cmp-fuse-shadow.md` §12.2（AD107 heavy-secure 拒绝）一致。
 - **评论补充（GA102 `2206` 59 写 fallback）**：`Altirix` 在同一 `10de:2206` 上试 6 写 + 59 写，均失败；loader 日志 `0x821058=1`、`DSOV=1`、`CHECK FAILED GA102 experimental: SECURE_FUSE_RESENSE_DISABLE (0x821058) did not read 0 ... (ResenseBlocked)`；请求 `unlock=[0x0,0x1,0x1,0,0,0,0]`（GPC1.TPC0、GPC2.TPC0），payload fnv `0x16c1113d`（与 doors59 同）。
+- **评论补充（GA102 `2206` W1nCwC 六写 + 59 写 + Code 12 旁证，2026-12-30T07:25Z）**：i7-13700KF / ASUS PRIME Z690M-PLUS D4（BIOS 3401）+ Win11 26H2 `26300.10251` + NVIDIA 616.92 LEGACY；stock 34/42 TPC = 68/84 SM，切位 `GPC0.TPC0`、`GPC1.TPC0`（均健康 OPT）+ `GPC3` 整组 DEF（`OPT_GPC_DEFECTIVE=0x8`）。同一卡两次冷启：
+  - 先跑 rc6 + doors59（`ede94c35…`，fnv `0x16c1113d`），再冷启跑 `v2.3.0-rc-ampere-diag` + 六写（`d2a536b0…`，fnv `0x03f94c46`），均 `ResenseBlocked`、`0x821058=1`、`DSOV=1`、`STATUS/OPT before=after=[0x1,0x1,0,0x3f,0,0,0]`、`active_tpcs=34->34`、`active_sms=68->68`。四/六门打开（`OPTB_D0/D8/E0=0xffffffff`、`FEAT_OVR_PLM=0xffffffff`），`OPTB_D8`（RECONFIG_PLM）跨 FLR 仍 `0xffffffff`。
+  - **新观察：两次失败交棒后 Windows 均 Code 12**（`CM_PROB_NORMAL_CONFLICT`，ProblemStatus `0xC0000018` / `STATUS_CONFLICTING_ADDRESSES`；`nvidia-smi` NVML Not Found，桌面回落 Microsoft Basic Display Adapter）。devnode disable/enable 与 remove/rescan 不能清除（重新挂到 `nvldisp`/`oem72.inf` 仍 Code 12）；完整关机断电约 30 s 后恢复（驱动 616.92、Status OK、1920×1080、NVML 正常）。原因未定（`HANDOFF-OUT` 显示 `ss0=0x88888888 ss1=0x8`、`canary=cleared` 但驱动未起），作为归档观察记录。
+  - 冷启后 `ssdiag 0.8.24` 仍 `VERDICT [ampere]: NOT_UNLOCKED`、`SM enabled=68 die-full=84 delta=16`（34 on / 8 off）。
+- **评论补充（GA102 `2206` PabloBuilder 0.9.13 干净冷启读回，2026-12-30T10:43Z）**：在干净 stock 冷启（`NOT_UNLOCKED`）补交 `ssdiag 0.9.13` 全量输出（115,972 B）；矩阵仍 34/42 TPC，`GPC0.TPC0` 与 `GPC2.TPC0` 健康 `[OFF]`、`GPC1` 整组 `[DEF]`、0 RECONF。报告者询问 30 系 OPT cut 是否还有软件希望；维护者答复与 §12.3 一致：`0x821058=1`/`DSOV=1` 是硬件门，当前已无已知软件路径，不再建议重复烧写轮次。
 - **交叉引用**：`13885542671laxy-commits` 称另一个 GA102 `2216`（RTX 3080 10GB）用同一 6 写载荷（`d2a536b0…`，fnv `0x03f94c46`）遭遇同一 `0x821058=1` 墙；#421 给出该 ID 首份真实 TPC fuse 读回，以及 Quadro-locked / SS+Quadro / 失败 `ETpcEdit` 后的 AI GEMM 与 OpenGL A/B（SS + Quadro 在 unwind 后存活）。
 
 ## 机制判读（不公开发布，供维护者/用户）
@@ -43,13 +48,17 @@
 | [`ga104-2484-tpc-1229.zip`](ga104-2484-tpc-1229.zip) | `CaldurG` 评论原始 zip（三轮 loader + manifests + notes） | 52254 | `378ff67f2a06bf692c6aea4fd70d3ea3563950aa7afea51b51e934126013e002` |
 | [`ga104-2484-tpc-1229/.../loader.log`](ga104-2484-tpc-1229/) | zip 解出：round1/2/3 loader.log（3 份） | 72321 / 72203 / 72422 | 见 SHA256SUMS.txt |
 | [`altirix-2206-59w-loader.log`](altirix-2206-59w-loader.log) | `Altirix` 评论：GA102 `2206` 59 写 fallback loader.log（687 行） | 74956 | `0b092b4f965ed2ff3ad002cf8fffe381bb9da7ad25354a73d017b0a2a49e4a68` |
+| [`comment-8213565620.md`](comment-8213565620.md) | `W1nCwC` 2026-12-30 评论快照（GA102 `2206` 六写/59 写 `ResenseBlocked` + Code 12 观察） | 113790 | 见 `SHA256SUMS.txt` |
+| [`comment-8218284093.md`](comment-8218284093.md) | `PabloBuilder` 2026-12-30 后续评论 + 维护者答复快照 | 3345 | 见 `SHA256SUMS.txt` |
+| [`ssdiag-0.9.13-pablo-clean-stock.txt`](ssdiag-0.9.13-pablo-clean-stock.txt) | `PabloBuilder` 干净 stock 冷启 `ssdiag 0.9.13` 全量输出（`NOT_UNLOCKED`，34/42 TPC） | 115972 | 见 `SHA256SUMS.txt` |
 | [`SHA256SUMS.txt`](SHA256SUMS.txt) | 以上文件及 zip 解出文件 SHA-256 清单 | — | — |
 
 原始附件链接：
 [ssdiag.txt](https://github.com/user-attachments/files/36973015/ssdiag.txt)、
 [loader.log](https://github.com/user-attachments/files/36973014/loader.log)、
 [ga104-2484-tpc-1229.zip](https://github.com/user-attachments/files/36975799/ga104-2484-tpc-1229.zip)、
-[altirix loader.log](https://github.com/user-attachments/files/36988214/loader.log)。
+[altirix loader.log](https://github.com/user-attachments/files/36988214/loader.log)、
+[PabloBuilder ssdiag 0.9.13](https://github.com/user-attachments/files/37006478/ssdiag-0.9.13.txt)。
 
 zip 内还含 `ga104-2484-tpc-round1-1229/round2-payload-manifest.txt`、`ga104-2484-tpc-round2-1229/`（仅 loader.log）、`ga104-2484-tpc-round3-1229/{release-SHA256SUMS.txt,round3-payload-manifest.txt,round3-staging-notes.txt}`，均原样保留；哈希见 `SHA256SUMS.txt`。
 

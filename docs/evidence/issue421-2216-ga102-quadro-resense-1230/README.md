@@ -1,10 +1,12 @@
 # Issue #421 — GA102 RTX 3080 10GB（`10de:2216`）：rc6 SS + Quadro 读回、Quadro A/B 与六写 TPC `ResenseBlocked`
 
-来源：[issue #421](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/421)（2026-12-29T23:05:37Z 报，报告者 `13885542671laxy-commits`；正文自标「豆包AI生成」，无附件）
-归档日期：2026-12-30
+来源：[issue #421](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/421)（2026-12-29T23:05:37Z 报，报告者 `13885542671laxy-commits`；正文自标「豆包AI生成」，首帖无附件；2026-12-30 补录完整 loader.log、ssdiag 0.9.13 及 `AdaddaRx` 同 ID 独立样本）
+归档日期：2026-12-30（2026-12-31 补录）
 
 ## 结论先行
 
+- **2026-12-30 补录（报告者 `13885542671laxy-commits`）**：在火绒 6.0.13.5 给 `pmxdrv` SHA-1 `9e5fcaea33c9a181c56f7d0e4d9c42f8edead252` 加例外后，管理员 `ssdiag 0.9.13 --select 2216` 通过 `pmxdrv` 成功；补交完整六写 `loader-tpc-attempt2-sixwrite.log`（72,817 B）和 `ssdiag-0.9.13-10de2216-20261230.txt`（58,284 B）。ssdiag 读回：`VERDICT [ampere]: UNLOCKED`、active=34/42 TPC = 68/84 SM、1 fuse/OFF candidate、0 RECONF、2 DEF、5 TPC in GPC-disabled rows、`SECURE_FUSE_RESENSE_DIS=1`；GPC0 整组禁用（`TPC0 [OFF]`、`TPC1 [DEF]`、`TPC2–5 [OFF]`），`GPC1.TPC0` 为唯一健康候选，`GPC5.TPC3 [DEF]`；ReBAR 16384 MiB `live_idx=14`；`CANARY: 0/0 with an OPEN gate`（报告为 arm-skipped，不是 reset）。无后续 `tpc_unlock` 尝试。
+- **2026-12-30 补录（`AdaddaRx`，同 `10de:2216` 独立卡）**：同一 ID 另一张 RTX 3080 10GB（GA102 `die_id=0xb72`，SUBSYS `48973842`，Win11 单卡，Secure Boot ON 自签 shim+MOK），GPC0 整组禁用（`STAT_GPC=0x1`），**0 DEF/CP**，`GPC1.TPC0` 与 `GPC2.TPC0` 两个健康 OPT cut（理论 +2 TPC / +4 SM；release 假设的 `GPC0.TPC0` 在该卡为 InvalidSelection）。rc6 + `tpc_unlock=GPC1.TPC0,GPC2.TPC0`：SS 成功、Quadro 成功（readout 0x233→0x300）；六写（fnv `0x03f94c46`）与 59 写 doors59（fnv `0x16c1113d`）均 `ResenseBlocked`、`0x821058=1`、`DSOV=1`、`FUSE_CTRL=0xe0040000`、`DEBUGCTRL=0`、34→34 TPC；六写 RESENSE readable=34，59 写 13/13 gates 全开且 readable=37。`ssdiag 0.9.12 --ovr-race --gpc 1 --ovr-mask 0x1`：`PROBE-OK`/`NO-STATUS-EFFECT`，`RECONFIG_PLM` 进 Windows 后仍 OPEN。**64 字 RESENSE 窗口算术**：badf5040 恒 27；六写 34+27=61，59 写 37+27=64——差的 3 个 offset 推测是六写时读 all-ones `0xffffffff` 的已全开 mask 类寄存器（非隐藏 gate），59 写落地后读值改变。报告者另列冷态未开 PLM：`GFW_PLM 0x118128=0x8b8f`、`MMU_PLM 0x1fa7c8=0x45cb8f`、`WPR/WPRCFG_PLM=0x4cb8f`、`XVE_PLM 0x88ff4=0xffffff8f`、`XP3G PLM0=0xffffff8f/PLMC=0xffffffcf`、`FBPA_PLM=0xffffff0f`（与 resense 关联未验证）。附两份完整 loader.log。
 - **MSI GeForce RTX 3080 10GB（`10de:2216`，GA102 `die_id=0xb72`，68/84 SM，VBIOS `94.02.71.40.b4`）**，MSI B450M MORTAR MAX + Ryzen 5 5600，Windows 11 26H2 `26300.9974`，NVIDIA `32.0.16.2147`（621.47，LEGACY），Secure Boot OFF、HVCI ON、ReBAR ON（BAR1 16384 MiB）。
 - v2.3.0-rc6 release `BOOTX64.EFI`（SHA-256 `2fae1de296e2893abf3449875ff8a752cf6bb6e105afe693b906d12f354a67af`）完成事务；**SS + Quadro 写后读回成立**：
   - `SELECTOR RESULT: SS0=0x88888888 SS1=0x8`；
@@ -39,8 +41,8 @@
 
 ## 边界与未决
 
-- **无原始附件**：issue 没有上传完整 `loader.log`、ssdiag 输出或脚本；正文给出 72,817 B 冷启 `loader.log` 的节选（AUTH-SCAN/ROOT-DIR/DIAG 噪声已略），本档只归档正文快照与该节选。第一轮（release payload 预检失败）和异常重启的日志已被 U 盘只保留最新一轮的机制覆盖。
-- **无 ssdiag 内核读回**：AV 假阳性是独立已知问题（FAQ `av-fp`）；要确认 `VERDICT`/canary/readout 需白名单 `pmxdrv` 或 Linux `diag-unlock.py` 一类 driver-free 路径。
+- **首帖无附件，后续已补**：首帖只有正文节选；2026-12-30 报告者补交完整六写 loader.log（`loader-tpc-attempt2-sixwrite.log`，72,817 B）和 `ssdiag 0.9.13` 全量输出（58,284 B），本档一并归档。`AdaddaRx` 另附六写 + doors59 两份完整 loader.log；其自身 ssdiag dump 未附（仅文字摘要）。第一轮（release payload 预检失败）和异常重启的日志仍已被 U 盘只保留最新一轮的机制覆盖。
+- **ssdiag 内核读回已补（本卡与 AdaddaRx）**：报告者按维护者建议在火绒 6.0.13.5 给 `pmxdrv` SHA-1 `9e5fcaea33c9a181c56f7d0e4d9c42f8edead252` 加例外后，`ssdiag 0.9.13 --select 2216` 成功（只读，临时服务已清理）。`AdaddaRx` 附文字摘要但未附 dump；其 OVR 探针用的是 `ssdiag 0.9.12`。
 - **单轮代表性 + 短测**：无长稳/游戏/训练、无 S3/S4、无 59-write/pivot、无 `gpc_unlock`；`tx.ini` 回滚前未保留逐字副本（正文给出了 `i_know_what_i_am_doing = 5` 与 `tpc_unlock = GPC1.TPC0, GPC2.TPC0` 的描述与 ARMED 行）。
 - **TPC 结论是负结果**：GA102 `0x821058=1` 拒绝 heavy-secure clear 与 #404（2206 同六写）、#169（2208）及 #404 内 CaldurG 的 GA104 六写/pivot/59 写结果一致；不构成 GA10x 可开核证据。
 - **`GPC2.TPC0`**：请求中包含但本已 active；只有 `GPC1.TPC0` 是健康 OFF 切口；GPC0 整组缺位与 GPC5.TPC3 DEF+CP 未动。
@@ -52,8 +54,14 @@
 |---|---|---|
 | [`issue-421-body.md`](issue-421-body.md) | 公开 issue 正文快照（无附件） | `59432957f1c1213ac9d25ee9da2def202e381a11f4e1021acf31216271a701d7` |
 | [`loader-excerpt.log`](loader-excerpt.log) | 正文「原始证据」代码块逐字节选（六写冷启 boot） | `d245e1a02c5b7d26813668151432616c9df4bb21ca32c131f4c7ee1add4e4394` |
+| [`comment-8221607715.md`](comment-8221607715.md) | `13885542671laxy-commits` 2026-12-30 补交评论快照（附件链接 + ssdiag 摘要） | 见 `SHA256SUMS.txt` |
+| [`loader-tpc-attempt2-sixwrite.log`](loader-tpc-attempt2-sixwrite.log) | 报告者完整六写 loader.log（72,817 B） | 见 `SHA256SUMS.txt` |
+| [`ssdiag-0.9.13-10de2216-20261230.txt`](ssdiag-0.9.13-10de2216-20261230.txt) | 报告者 `ssdiag 0.9.13 --select 2216` 全量输出（58,284 B） | 见 `SHA256SUMS.txt` |
+| [`comment-8233490596.md`](comment-8233490596.md) | `AdaddaRx` 2026-12-30 评论快照（同 ID 独立卡；六写 + doors59 + OVR 探针） | 见 `SHA256SUMS.txt` |
+| [`loader-rc6-six-write-dual-target.log`](loader-rc6-six-write-dual-target.log) | `AdaddaRx` rc6 六写双目标完整 loader.log | 见 `SHA256SUMS.txt` |
+| [`loader-diag-doors59.log`](loader-diag-doors59.log) | `AdaddaRx` `v2.3.0-rc-ampere-diag` 59 写 doors59 完整 loader.log | 见 `SHA256SUMS.txt` |
 
-`SHA256SUMS.txt` 覆盖以上两文件。原始 issue：<https://github.com/physicsdolphin/nv-uefi-unlocker/issues/421>。
+`SHA256SUMS.txt` 覆盖以上全部归档文件。原始 issue：<https://github.com/physicsdolphin/nv-uefi-unlocker/issues/421>。
 
 ## 关联
 
@@ -61,3 +69,4 @@
 - Quadro 机制与已有 A/B：`docs/credits.md`（hawtmale-oss #373/PR #372）；`docs/faq.md` Quadro 节。
 - 共享文档：`docs/community-reports{,.en}.md`、`docs/compatibility{,.en}.md`（GA102 节）。
 - 维护者回复：[#421 comment 8213466871](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/421#issuecomment-8213466871)（2026-12-30：确认 `ResenseBlocked` 边界与 GPC0 整组/OPT 读法、Quadro A/B，说明火绒 1450 与 pmxdrv SHA1 例外）。
+- 后续附件原始链接：[loader-tpc-attempt2-sixwrite.log](https://github.com/user-attachments/files/37011498/loader-tpc-attempt2-sixwrite.log)、[ssdiag-0.9.13-10de2216-20261230.txt](https://github.com/user-attachments/files/37011499/ssdiag-0.9.13-10de2216-20261230.txt)、[loader-rc6-six-write-dual-target.log](https://github.com/user-attachments/files/37027716/loader-rc6-six-write-dual-target.log)、[loader-diag-doors59.log](https://github.com/user-attachments/files/37027715/loader-diag-doors59.log)。
