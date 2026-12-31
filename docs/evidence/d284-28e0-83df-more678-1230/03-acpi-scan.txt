@@ -1,0 +1,148 @@
+# ACPI-SCAN read-only report (scan tier; volatile, replay-per-boot)
+# gpu 0:01:00.0 10de:28e0
+# tables 18 scanned
+TABLE SSDT CB-01 sha256 cbd43168839f3052c11869e3196418ff7ea2bf371be8a61f9b101ff2b945817b len=20500
+TABLE SSDT CB-01 sha256 57ece37b8792220bdd075a4038a0fa3f9631eb55bfb827c15ee99da9b6fcbbe6 len=908
+TABLE SSDT CB-01 sha256 fdbafe946c16e0b04101ac11b7c659bdbf9c592b2c121b77352bbcc971eb68be len=23860
+TABLE SSDT CB-01 sha256 db05a60290995da0ccb4578b77cbcfe501f6fa2bea4a71597d011ae24c037aaf len=11304
+TABLE SSDT CB-01 sha256 c9c9eec355874e5fe3f520a882b9433663274966d6239950cc2d474067758845 len=13135
+TABLE SSDT CB-01 sha256 81f5e0c2607366c9ab2c504dad2572dad1c9eb7099f8bfd3f98e3d0eb89db08c len=1915
+TABLE SSDT CB-01 sha256 d8cc354f7e4abf322559e86b8bae6bf0cfc21e5a35f4be992074467e5cb7ca3c len=4514
+TABLE SSDT CB-01 sha256 bffb541dcf7288aa65489758e848ddc8e247679cad209d7d5234e66224914792 len=1343
+TABLE SSDT CB-01 sha256 35659ec878b2d65b3a0ab2f5b4fc7294b234438117e66447f8d8c7bd5b33153d len=9792
+TABLE SSDT CB-01 sha256 7dc07d8802c60de79127a5b00574a3e10326c2996dad7d41f74dfb40c5cdd735 len=2777
+TABLE SSDT CB-01 sha256 7fa1d24b916dc8274cbad30c730b5c4bccc67136e71bf8172481088d1eaeab0c len=30141
+TABLE SSDT CB-01 sha256 b82047f553d160396720c8c4aa5e84afa72a17a49455a0c05c60743c8d1d648d len=17371
+TABLE SSDT CB-01 sha256 5b1cf0515c22cc06f1c67e7e161f2672877ff792c2fa9c4e9509812cfcd7939e len=5426
+TABLE SSDT CB-01 sha256 1fdb11d39b8a24b94ebe3b4434942bfb29552547d8579054d7c9ba7ba9113784 len=14810
+TABLE SSDT CB-01 sha256 aa06f9cfb4e6fcc9762adb8e83cc086e151673fb570ba65511cb26f69f3a1416 len=14810
+TABLE SSDT CB-01 sha256 e9029366fc39dfb0dcde97c466b8bd6233b69d519543f70cee7aa07ed308068d len=305
+TABLE SSDT CB-01 sha256 6e5246f901a4cee3910fb11e02b8785c2545d1bc5be0d744b1529cb8c1bc9be9 len=248
+TABLE DSDT CB-01 sha256 3de119b8d1913f03760f1480f28b4668b35212a1f834a751e2557d1716c50b87 len=599521
+CAND rule=a table 8 method _OFF parent PXP_ pick 1 body 0x20b7..0x2225 path \Scope:\_SB_.PC00.PEG1.PowerRes:PXP_ ev=GC6I,DL23,POFF
+CAND rule=c table 11 method GC6I pick 1 body 0x11c6..0x1234 path \Scope:\_SB_.PC00 ev=GC6I,DL23,PIN_,RSTG
+CALLER target \_SB_.PC00.PEG1.PXP_._OFF caller \_SB_.PC00.PEG1.PEGP._PS3 class=ambient
+CALLER target \_SB_.PC00.GC6I caller \_SB_.PC00.PEG1.PEGP.NVJT class=ambient
+CALLER target \_SB_.PC00.GC6I caller \_SB_.PC00.PEG1.PXP_._OFF class=ambient
+EXPLICIT EDGE \_SB_.PC00.PEG1.PEGP._EJ0 -> \_SB_.PC00.PEG1.MEJ0 target=false
+EXPLICIT EDGE \_SB_.PC00.PEG1.PEGP._EJ0 -> \_SB_.PC00.LPCB.EC0_.WEJF target=false
+EXPLICIT CHECK target \_SB_.PC00.PEG1.PXP_._OFF crossed=false
+EXPLICIT CHECK target \_SB_.PC00.GC6I crossed=false
+EXPLICIT RESULT: no conflict - explicit _EJ* path bypasses rail-cut target(s)
+WARN IMPLICIT ENTRY: rule-a _OFF (\_SB_.PC00.PEG1.PXP_._OFF) has no AML call edge to cut - arm_seg covers AML call sites only; target body remains live for ACPI-core/OS implicit triggers
+WARN IMPLICIT ENTRY: rule-c GC6I (\_SB_.PC00.GC6I) has no AML call edge to cut - arm_seg covers AML call sites only; target body remains live for ACPI-core/OS implicit triggers
+NOTE rule-a REFUSE 8/PR SPR4._OFF (\Scope:\.PowerRes:SPR4): scope chain not GPU-anchored
+NOTE rule-a REFUSE 8/PR SPR5._OFF (\Scope:\.PowerRes:SPR5): scope chain not GPU-anchored
+NOTE rule-a REFUSE 8/PR SPR6._OFF (\Scope:\.PowerRes:SPR6): scope chain not GPU-anchored
+NOTE rule-a REFUSE 12/PR PDPG._OFF (\Scope:\_SB_.PC00.XHCI.PowerRes:PDPG): scope chain not GPU-anchored
+NOTE rule-a REFUSE 12/PR BTRT._OFF (\Scope:\_SB_.PC00.XHCI.RHUB.HS14.PowerRes:BTRT): scope chain not GPU-anchored
+NOTE rule-a REFUSE 12/PR DBTR._OFF (\Scope:\_SB_.PC00.XHCI.RHUB.HS14.PowerRes:DBTR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.CNVW.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP01.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP01.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP01.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP02.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP02.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP02.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP03.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP03.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP03.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP04.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP04.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP04.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP05.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP05.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP05.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP06.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP06.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP06.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP07.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP07.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP07.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP08.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP08.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP08.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP09.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP09.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP09.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP10.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP10.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP10.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP11.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP11.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP11.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP12.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP12.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP12.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP13.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP13.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP13.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP14.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP14.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP14.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP15.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP15.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP15.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP16.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP16.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP16.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP17.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP17.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP17.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP18.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP18.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP18.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP19.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP19.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP19.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP20.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP20.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP20.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP21.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP21.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP21.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP22.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP22.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP22.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP23.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP23.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP23.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP24.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP24.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP24.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP25.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP25.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP25.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP26.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP26.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP26.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP27.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP27.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP27.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR WRST._OFF (\Scope:_SB_.PC00.RP28.PXSX.PowerRes:WRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR MRST._OFF (\Scope:_SB_.PC00.RP28.PXSX.PowerRes:MRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DRST._OFF (\Scope:_SB_.PC00.RP28.PXSX.PowerRes:DRST): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR BTRT._OFF (\Scope:_SB_.PC00.XHCI.RHUB.HS10.PowerRes:BTRT): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DBTR._OFF (\Scope:_SB_.PC00.XHCI.RHUB.HS10.PowerRes:DBTR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR BTRT._OFF (\Scope:_SB_.PC00.XHCI.RHUB.HS14.PowerRes:BTRT): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR DBTR._OFF (\Scope:_SB_.PC00.XHCI.RHUB.HS14.PowerRes:DBTR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR PIN_._OFF (\Scope:\.PowerRes:PIN_): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR V0PR._OFF (\Scope:_SB_.PC00.Device:VMD0.Device:VOL0.PowerRes:V0PR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR V1PR._OFF (\Scope:_SB_.PC00.Device:VMD0.Device:VOL1.PowerRes:V1PR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR V2PR._OFF (\Scope:_SB_.PC00.Device:VMD0.Device:VOL2.PowerRes:V2PR): scope chain not GPU-anchored
+NOTE rule-a REFUSE 17/PR V3PR._OFF (\Scope:_SB_.PC00.Device:VMD0.Device:VOL3.PowerRes:V3PR): scope chain not GPU-anchored
+NOTE rule-b REFUSE CPRA: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE L23D: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE DL23: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PRES: 2 anchored definitions (ambiguous multi-GPU?)
+NOTE rule-b REFUSE HPME: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE HPEV: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PAHC: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE PNVM: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE ISGX: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE ISLN: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE ISDT: anchored per-port copy but no rail-cut signature
+NOTE rule-b REFUSE GRPT: anchored per-port copy but no rail-cut signature
+NOTE IMPLICIT ENTRY: rule-a _OFF (\_SB_.PC00.PEG1.PXP_._OFF) has no AML call edge to cut - arm_seg covers AML call sites only; target body remains live for ACPI-core/OS implicit triggers
+NOTE IMPLICIT ENTRY: rule-c GC6I (\_SB_.PC00.GC6I) has no AML call edge to cut - arm_seg covers AML call sites only; target body remains live for ACPI-core/OS implicit triggers
+# END tables 18 cands 2
