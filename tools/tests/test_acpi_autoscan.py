@@ -1251,6 +1251,81 @@ class RootPortDeviceNumberAnchorTests(unittest.TestCase):
         self.assertEqual([(t["pr"], t["method"].name) for t in targets],
                          [("PXP0", "_OFF")], notes)
 
+    def test_placeholder_function0_does_not_block_gpu_marked_fallback(self):
+        # Issue #507: Insyde placeholder SSDT defines P010 with _ADR=0x00010000
+        # and _STA only (no PowerResource, Method, or GPU marker). Real root
+        # port GPP0 (_ADR=0x00010001) has cross-table PEGP in another SSDT.
+        mod = load_autoscan()
+        dsdt = make_table(
+            self._scope(["_SB_", "PCI0", "GPP0"], self._adr(0x00010001))
+        )
+        ssdt_gpu = make_table(
+            self._scope(
+                ["_SB_", "PCI0", "GPP0"],
+                self._device("PEGP", b"\x08_ADR\x00") + self._pr("PG00"),
+            )
+        )
+        ssdt_stub = make_table(
+            self._scope(
+                ["_SB_", "PCI0"],
+                self._device("P010", self._adr(0x00010000) + b"\x08_STA\x0a\x0f"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as td:
+            scans = []
+            for name, blob in (
+                ("dsdt.aml", dsdt),
+                ("ssdt-04.aml", ssdt_gpu),
+                ("ssdt-07.aml", ssdt_stub),
+            ):
+                p = os.path.join(td, name)
+                with open(p, "wb") as f:
+                    f.write(blob)
+                scans.append(mod.TableScan(p))
+        strong, weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            scans, [(0, 1, 0, 0)])
+        self.assertTrue(is_strong)
+        self.assertEqual(strong, {("_SB_", "PCI0", "GPP0")})
+        self.assertEqual(weak, ())
+        self.assertIsNone(warning)
+        targets, notes, truncated = mod.classify_checked(
+            scans, [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertEqual([(t["pr"], t["method"].name) for t in targets],
+                         [("PG00", "_OFF")], notes)
+
+    def test_placeholder_function0_keeps_exact_when_fallback_ambiguous(self):
+        mod = load_autoscan()
+        body = self._scope(
+            ["_SB_", "PCI0"],
+            self._device("P010", self._adr(0x00010000) + b"\x08_STA\x0a\x0f"),
+        )
+        body += self._scope(["_SB_", "PCI0", "GPP0"],
+                            self._adr(0x00010001)
+                            + self._device("PEGP", b"\x08_ADR\x00"))
+        body += self._scope(["_SB_", "PCI0", "GPP1"],
+                            self._adr(0x00010002)
+                            + self._device("PEGP", b"\x08_ADR\x00"))
+        scan = self._scan(mod, body)
+        strong, _weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertTrue(is_strong)
+        self.assertEqual(strong, {("_SB_", "PCI0", "P010")})
+        self.assertIsNone(warning)
+
+    def test_placeholder_function0_keeps_exact_when_no_marked_fallback(self):
+        mod = load_autoscan()
+        body = self._scope(
+            ["_SB_", "PCI0"],
+            self._device("P010", self._adr(0x00010000) + b"\x08_STA\x0a\x0f"),
+        )
+        scan = self._scan(mod, body)
+        strong, _weak, is_strong, warning = mod.gpu_anchor_scans_detailed(
+            [scan], [(0, 1, 0, 0)])
+        self.assertTrue(is_strong)
+        self.assertEqual(strong, {("_SB_", "PCI0", "P010")})
+        self.assertIsNone(warning)
+
     def test_device_number_ambiguous_candidates_refuse_fail_closed(self):
         mod = load_autoscan()
         body = self._scope(["_SB_", "PCI0", "GPP0"],
