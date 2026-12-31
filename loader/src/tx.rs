@@ -32,12 +32,70 @@ pub mod regs {
     pub const WPR2_LO: u32 = 0x001f_a824;
     pub const WPR2_HI: u32 = 0x001f_a828;
     pub const FEAT_PLM: u32 = 0x0082_3804;
+    /// FEAT row-0 PLM gating ECC/extended overrides (`0x82380c/10/2c/30/38`).
+    #[cfg(feature = "tx")]
+    pub const FEAT_PLM_0: u32 = 0x0082_3800;
     /// Quadro hardware-graphics feature override (behind `FEAT_PLM` 0x823804).
     #[cfg(feature = "tx")]
     pub const FEAT_QUADRO: u32 = 0x0082_3808;
+    /// Ampere/Ada ECC feature overrides (behind `FEAT_PLM_0` 0x823800).
+    #[cfg(feature = "tx")]
+    pub const FEAT_OVR_ECC: u32 = 0x0082_380c;
+    #[cfg(feature = "tx")]
+    pub const FEAT_OVR_ECC_1: u32 = 0x0082_3810;
     /// Effective Quadro/ECC feature readout (`NV_FUSE_FEATURE_READOUT`).
     #[cfg(feature = "tx")]
     pub const FEAT_READOUT_0: u32 = 0x0082_3814;
+    #[cfg(feature = "tx")]
+    pub const FEAT_READOUT_2: u32 = 0x0082_3828;
+    #[cfg(feature = "tx")]
+    pub const FEAT_OVR_ECC_2: u32 = 0x0082_382c;
+    /// Local memory range (`NV_PFB_PRI_MMU_LOCAL_MEMORY_RANGE`), programmed by GFW DevInit.
+    #[cfg(feature = "tx")]
+    pub const LOCAL_MEMORY_RANGE: u32 = 0x0010_0ce0;
+    /// FBHUB top-of-memory register, programmed by GFW DevInit.
+    #[cfg(feature = "tx")]
+    pub const FBHUB_TOP_0: u32 = 0x0010_0b18;
+    /// FBPA CSTATUS (effective FB partition size, reflects 1/16 in-band DRAM ECC).
+    #[cfg(feature = "tx")]
+    pub const FBPA_CSTATUS: u32 = 0x009a_020c;
+    /// PCIe vendor-specific cap header (`cfg 0xb4`; `[15:8]` = next cap, `0xc8` when MSI-X linked).
+    #[cfg(feature = "tx")]
+    pub const XVE_CAP_VNDR: u32 = 0x0008_80b4;
+    /// PCIe MSI-X cap header (`cfg 0xc8`; `[7:0]` = `0x11` ID, `[26:16]` = TableSize-1).
+    #[cfg(feature = "tx")]
+    pub const XVE_CAP_MSIX: u32 = 0x0008_80c8;
+    /// `NV_XVE_PRIV_MISC_1` (`0x08841c`): bit 29 = `CYA_HIDE_MSIX_CAP` (`1` hides `0xc8`, `0` exposes it).
+    #[cfg(feature = "tx")]
+    pub const XVE_PRIV_MISC_1: u32 = 0x0008_841c;
+    /// `NV_XVE_PRIV_XV_0 / CYA_SRIOV` (`0x08871c`): bit 0 hides SR-IOV ext cap `0x0010` at `0x088bcc` (behind `XVE_D4_PLM`).
+    #[cfg(feature = "tx")]
+    pub const XVE_71C: u32 = 0x0008_871c;
+    /// PCIe Resizable BAR ext cap header (`cfg 0xbb0`; `[15:0]=0x0015`, `[31:20]` next cap = `0xbcc` when SR-IOV linked).
+    #[cfg(feature = "tx")]
+    pub const XVE_REBAR_HDR: u32 = 0x0008_8bb0;
+    /// PCIe Resizable BAR capability bitmap (`cfg 0xbbc`; bit `n+4` = `2^n MiB`).
+    #[cfg(feature = "tx")]
+    pub const XVE_REBAR_CAP: u32 = 0x0008_8bbc;
+    /// PCIe SR-IOV ext cap header (`cfg 0xbcc`; `[15:0]=0x0010` when visible).
+    #[cfg(feature = "tx")]
+    pub const XVE_SRIOV_HDR: u32 = 0x0008_8bcc;
+    /// PCIe SR-IOV `InitialVFs` `[15:0]` / `TotalVFs` `[31:16]` (`cfg 0xbd8`).
+    #[cfg(feature = "tx")]
+    pub const XVE_SRIOV_VFS: u32 = 0x0008_8bd8;
+    /// `NV_XVE_SRIOV_TOTAL_VFS` override (`0x088ce4`, behind `XVE_D0_PLM 0x088fe8`).
+    #[cfg(feature = "tx")]
+    pub const XVE_CE4: u32 = 0x0008_8ce4;
+    /// `NV_XVE_REBAR_CFG` (`0x088dcc`, `[3:0]` selector + bit 31 enable, behind `XVE_ED0_PLM 0x088ed0`).
+    #[cfg(feature = "tx")]
+    pub const XVE_CFG_DCC: u32 = 0x0008_8dcc;
+    /// XVE AON PLMs gating `XVE_CFG_DCC` (`0x088ed0`), `XVE_CE4` (`0x088fe8`), and `XVE_71C` (`0x088fec`).
+    #[cfg(feature = "tx")]
+    pub const XVE_ED0_PLM: u32 = 0x0008_8ed0;
+    #[cfg(feature = "tx")]
+    pub const XVE_D0_PLM: u32 = 0x0008_8fe8;
+    #[cfg(feature = "tx")]
+    pub const XVE_D4_PLM: u32 = 0x0008_8fec;
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
@@ -2001,6 +2059,55 @@ pub fn run_transaction(
             info!("TX: Quadro override disabled (quadro = false or \\tx-no-quadro.txt) - no override write");
         }
     }
+    let tx_ecc = crate::config::ecc();
+    if let Some(mode) = tx_ecc {
+        if family_is_turing(assets.family) {
+            info!("TX: ecc arm ({mode:?}) ignored on Turing (no 0x823800 FEAT_PLM_0 cluster)");
+        } else if assets.family != "ga102" {
+            info!(
+                "TX: ecc arm ({mode:?}) deferred on family '{}' - the AD10x default 6-write payload cannot open FEAT_PLM_0 (0x823800); Ampere GA10x only until multi-pass FLR/payload capacity work",
+                assets.family
+            );
+        } else {
+            info!(
+                "TX: ecc arm present (ecc = {:?}) - will write 0x82380c/10/2c in pre-DevInit FLR window behind FEAT_PLM_0 (0x823800) on all GA10x (Ampere) dies; readback is the verdict",
+                mode
+            );
+        }
+    }
+    let tx_msix = crate::config::msix();
+    if tx_msix {
+        info!(
+            "TX: msix arm present - will clear NV_XVE_PRIV_MISC_1 (0x08841c) bit29 POST-FLR after DevInit and verify CAP_VNDR (0x0880b4) -> 0xc8"
+        );
+    }
+    let tx_rebar_cap = crate::config::rebar_cap();
+    if let Some(sel) = tx_rebar_cap {
+        let top_mb = 1u64 << (sel + 6);
+        if assets.family == "ga102" {
+            info!(
+                "TX: rebar_cap arm present (sel={sel}, top={top_mb} MiB) - will write XVE_CFG_DCC (0x088dcc) POST-FLR behind XVE_ED0_PLM (0x088ed0)"
+            );
+        } else {
+            info!(
+                "TX: rebar_cap arm (sel={sel}, top={top_mb} MiB) deferred on family '{}' - needs an Ampere all-AON payload opening XVE_ED0_PLM (0x088ed0); Ada 6-write payload deferred",
+                assets.family
+            );
+        }
+    }
+    let tx_sriov = crate::config::sriov();
+    if let Some(mode) = tx_sriov {
+        if assets.family == "ga102" {
+            info!(
+                "TX: sriov arm present (sriov = {mode:?}) - will clear XVE_71C (0x08871c) bit0 POST-FLR behind XVE_D4_PLM (0x088fec) and verify REBAR_HDR -> 0xbcc"
+            );
+        } else {
+            info!(
+                "TX: sriov arm (sriov = {mode:?}) deferred on family '{}' - needs an Ampere all-AON payload opening XVE_D4/D0_PLM; Turing lacks the XVE D0/D4/C PLMs and Ada 6-write payload is deferred",
+                assets.family
+            );
+        }
+    }
 
     // Resume-entry preflight FIRST, before anything is detached or written:
     // a non-D0 entry means the firmware did not POST this card (sleep/resume
@@ -2668,6 +2775,10 @@ pub fn run_transaction(
     }
 
     let mut quadro_applied = false;
+    let mut ecc_applied = false;
+    let mut msix_applied = false;
+    let mut rebar_cap_applied = false;
+    let mut sriov_applied = false;
     let mut turing_gpc_flr_done = false;
     let mut tpc_edit_report: Option<crate::cmp_fuse_core::TpcEditReport> = None;
     if payload_mode {
@@ -3158,7 +3269,12 @@ pub fn run_transaction(
         }
     } else {
         let flr_expect_unlock = payload_mode && booter_ok;
-        tb::flr_phase(gpu, assets.family, flr_expect_unlock)?;
+        let flr_ecc = if flr_expect_unlock && assets.family == "ga102" {
+            tx_ecc
+        } else {
+            None
+        };
+        ecc_applied = tb::flr_phase_with_ecc(gpu, assets.family, flr_expect_unlock, flr_ecc)?;
         if quadro_applied {
             let q_ovr = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_QUADRO as u64);
             let q_ro0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
@@ -3240,6 +3356,24 @@ pub fn run_transaction(
         }
     }
 
+    // Opt-in PCIe MSI-X unhide MUST run AFTER the chain's last reset / DevInit
+    // (including any post-unlock Ada ReBAR SBR above, since DevInit re-sets
+    // NV_XVE_PRIV_MISC_1 bit 29 during reset on consumer SKUs per
+    // kern_gpu_tu102.c:506), and BEFORE HANDOFF-PCI / OS PCI enumeration.
+    if tx_msix && payload_mode && booter_ok {
+        msix_applied = apply_msix_unhide_post_flr(gpu);
+    }
+    if let Some(sel) = tx_rebar_cap {
+        if assets.family == "ga102" && payload_mode && booter_ok {
+            rebar_cap_applied = apply_rebar_cap_post_flr(gpu, sel);
+        }
+    }
+    if let Some(mode) = tx_sriov {
+        if assets.family == "ga102" && payload_mode && booter_ok {
+            sriov_applied = apply_sriov_post_flr(gpu, mode);
+        }
+    }
+
     // Arm the reset canary here: after the chain's own last reset (the FLR
     // above, or its Turing skip) and before the console rebuild, so every
     // later readback attributes a change to someone other than us.
@@ -3312,6 +3446,53 @@ pub fn run_transaction(
     // the FEAT block" apart from "the Windows driver pass did".
     if !crate::ultrafast() {
         tb::probe_post_console(gpu, &assets.family, payload_mode, tx_relock);
+    }
+    if ecc_applied {
+        let plm0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM_0 as u64);
+        let e0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+        let e1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+        let e2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+        let r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+        let r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+        let lmr = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+        let fbpa = gpu.pci.bar_read_u32(gpu.bar, regs::FBPA_CSTATUS as u64);
+        let fbhub = gpu.pci.bar_read_u32(gpu.bar, regs::FBHUB_TOP_0 as u64);
+        info!(
+            "POST-GOP: ECC plm0={plm0:#010x} ecc0={e0:#010x} ecc1={e1:#010x} ecc2={e2:#010x} readout0={r0:#010x} (dram_b16={}) readout2={r2:#010x} LMR={lmr:#010x} FBPA_CS={fbpa:#010x} FBHUB={fbhub:#010x}",
+            (r0 >> 16) & 1
+        );
+    }
+    if msix_applied {
+        let misc1 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_PRIV_MISC_1 as u64);
+        let vndr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_VNDR as u64);
+        let msix = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_MSIX as u64);
+        let linked = ((vndr >> 8) & 0xff) == 0xc8;
+        let vecs = ((msix >> 16) & 0x7ff) + 1;
+        info!(
+            "POST-GOP: MSIX misc1={misc1:#010x} (b29={}) cap_vndr={vndr:#010x} (linked={linked}) cap_msix={msix:#010x} (vecs={vecs})",
+            (misc1 >> 29) & 1
+        );
+    }
+    if rebar_cap_applied {
+        let dcc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CFG_DCC as u64);
+        let cap = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_CAP as u64);
+        info!(
+            "POST-GOP: REBAR_CAP dcc={dcc:#010x} (sel={}) rebar_cap={cap:#010x}",
+            dcc & txini::REBAR_CFG_SEL_MASK
+        );
+    }
+    if sriov_applied {
+        let x71c = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_71C as u64);
+        let ce4 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CE4 as u64);
+        let hdr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_HDR as u64);
+        let sriov_hdr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_SRIOV_HDR as u64);
+        let vfs = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_SRIOV_VFS as u64);
+        let linked = (hdr >> 20) == 0xbcc && (sriov_hdr & 0xffff) == 0x0010;
+        info!(
+            "POST-GOP: SRIOV 71c={x71c:#010x} (b0={}) ce4={ce4:#010x} rebar_hdr={hdr:#010x} sriov_hdr={sriov_hdr:#010x} (linked={linked}) vfs={vfs:#010x} (total={})",
+            x71c & 1,
+            (vfs >> 16) & 0xffff
+        );
     }
 
     // Unwind: release every DMA buffer.
@@ -3416,6 +3597,323 @@ fn apply_quadro_override(gpu: &TxGpu, turing: bool) -> Result<bool, TxError> {
     match q_res {
         Ok(()) => Ok(true),
         Err(e) => Err(e),
+    }
+}
+
+/// Armed pre-DevInit ECC override state, verified again after GFW halts.
+#[cfg(feature = "tx")]
+pub struct EccArmState {
+    pub label: &'static str,
+    pub want_e0: u32,
+    pub want_e1: u32,
+    pub want_e2: u32,
+    pub expect_dram: u32,
+}
+
+/// Apply optional `tx.ini` ECC override (`ecc = sram|full`) inside the post-FLR
+/// pre-DevInit window (after PCI state restore, before GFW DevInit programs
+/// `LOCAL_MEMORY_RANGE` 0x100ce0 and `FBHUB` 0x100b18).
+///
+/// Silicon evidence (GA102 10de:2208): writing `full` (`dram_b16=1`) after
+/// `GFW_BOOT==0xff` leaves `LMR=0x308` / `FBHUB=0x2effff` (12288 MiB) mismatched
+/// against `FBPA_CS=0x780` (11520 MiB), causing `kbusVerifyBar2_GM107: L2 evict
+/// failed` during OS driver init. Writing at `GFW_BOOT=0x101` (`LMR=0x0`, ~127ms
+/// post-FLR; ~338ms before `GFW_BOOT=0x303` programs `LMR`) survives GFW DevInit
+/// and yields consistent `LMR=0x2d8` / `FBHUB=0x2bffff` / `FBPA_CS=0x780`.
+#[cfg(feature = "tx")]
+pub fn apply_ecc_override_pre_gfw(gpu: &TxGpu, mode: txini::EccMode) -> Option<EccArmState> {
+    let (label, want_e0, want_e1, want_e2, expect_dram) = match mode {
+        // GA102 (10de:2208) FLR-isolated bisect: FEAT_OVR_ECC_1 (0x823810) pair 4
+        // (bits 9:8 -> READOUT_0[25]) alone locks the GPU in P0 (~148 W, idle=Not Active)
+        // until FLR. Keeping pair 4 at stock 0b10 (0x00ff_feff) enables all 17 P8-safe
+        // SRAM ECC bits (R0=0xed8e_f300, R2=0x0f) with clean P8 (~8 W) idle.
+        txini::EccMode::Sram => ("sram", 0x0098_9999u32, 0x00ff_feffu32, 0x0000_000fu32, 0u32),
+        txini::EccMode::Full => ("full", 0x0099_9999u32, 0x00ff_feffu32, 0x0000_000fu32, 1u32),
+    };
+    // Wait briefly (up to 150ms) for GFW_BOOT to advance past 0x001 (hits 0x101
+    // at ~127ms on GA102 while LMR is still 0x0).
+    let mut gfw = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_BOOT as u64);
+    for _ in 0..250 {
+        gfw = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_BOOT as u64);
+        if inaccessible(gfw) || (gfw & 0xff) == 0xff {
+            break;
+        }
+        let lmr_now = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+        if !inaccessible(lmr_now) && lmr_now != 0 {
+            break;
+        }
+        if gfw > 0x001 && gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM_0 as u64) == u32::MAX {
+            break;
+        }
+        stall(Duration::from_millis(1));
+    }
+    let ffdo = gpu
+        .pci
+        .bar_read_u32(gpu.bar, regs::OPT_FEATURE_FUSES_OVR_DIS as u64);
+    if ffdo != 0 {
+        info!(
+            "PRE-GFW ECC [{label}]: skipped - OPT_FEATURE_FUSES_OVERRIDE_DISABLE (0x8203f0)={ffdo:#010x} != 0"
+        );
+        return None;
+    }
+    let plm0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM_0 as u64);
+    if plm0 != u32::MAX {
+        info!(
+            "PRE-GFW ECC [{label}]: skipped - FEAT_PLM_0 (0x823800)={plm0:#010x} CLOSED (need payload opening 0x823800=0xffffffff)"
+        );
+        return None;
+    }
+    let lmr = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+    if mode == txini::EccMode::Full && lmr != 0 {
+        info!(
+            "PRE-GFW ECC [full]: skipped - LMR (0x100ce0)={lmr:#010x} already programmed (GFW_BOOT={gfw:#x}); writing full post-DevInit causes L2 evict timeout"
+        );
+        return None;
+    }
+    let orig_e0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+    let orig_e1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+    let orig_e2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+    let orig_r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+    let orig_r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+    gpu.write32(regs::FEAT_OVR_ECC, want_e0);
+    gpu.write32(regs::FEAT_OVR_ECC_1, want_e1);
+    gpu.write32(regs::FEAT_OVR_ECC_2, want_e2);
+    let rb0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+    let rb1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+    let rb2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+    let r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+    let r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+    let dram_b16 = (r0 >> 16) & 1;
+    let ok = rb0 == want_e0
+        && rb1 == want_e1
+        && rb2 == want_e2
+        && dram_b16 == expect_dram
+        && (r2 & 0x0000_000e) == 0x0000_000e;
+    if ok {
+        info!(
+            "PRE-GFW ECC [{label}]: armed at GFW_BOOT={gfw:#x} LMR={lmr:#010x} ecc0={rb0:#010x} ecc1={rb1:#010x} ecc2={rb2:#010x} readout0={orig_r0:#010x}->{r0:#010x} (dram_b16={dram_b16}) readout2={orig_r2:#010x}->{r2:#010x}"
+        );
+        Some(EccArmState {
+            label,
+            want_e0,
+            want_e1,
+            want_e2,
+            expect_dram,
+        })
+    } else {
+        info!(
+            "PRE-GFW ECC [{label}]: FAILED readback mismatch (ecc0={rb0:#010x}/{want_e0:#010x} ecc1={rb1:#010x}/{want_e1:#010x} ecc2={rb2:#010x}/{want_e2:#010x} r0={r0:#010x} r2={r2:#010x}) - restoring originals"
+        );
+        gpu.write32(regs::FEAT_OVR_ECC, orig_e0);
+        gpu.write32(regs::FEAT_OVR_ECC_1, orig_e1);
+        gpu.write32(regs::FEAT_OVR_ECC_2, orig_e2);
+        None
+    }
+}
+
+/// Post-GFW readback check after DevInit finishes: confirms the pre-DevInit ECC
+/// override survived GFW boot and logs the resulting `LMR`/`FBPA_CS`/`FBHUB`.
+#[cfg(feature = "tx")]
+pub fn verify_ecc_override_post_gfw(gpu: &TxGpu, armed: &EccArmState) -> bool {
+    let rb0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC as u64);
+    let rb1 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_1 as u64);
+    let rb2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_ECC_2 as u64);
+    let r0 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_0 as u64);
+    let r2 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_2 as u64);
+    let lmr = gpu.pci.bar_read_u32(gpu.bar, regs::LOCAL_MEMORY_RANGE as u64);
+    let fbpa = gpu.pci.bar_read_u32(gpu.bar, regs::FBPA_CSTATUS as u64);
+    let fbhub = gpu.pci.bar_read_u32(gpu.bar, regs::FBHUB_TOP_0 as u64);
+    let dram_b16 = (r0 >> 16) & 1;
+    let ok = rb0 == armed.want_e0
+        && rb1 == armed.want_e1
+        && rb2 == armed.want_e2
+        && dram_b16 == armed.expect_dram
+        && (r2 & 0x0000_000e) == 0x0000_000e;
+    let label = armed.label;
+    info!(
+        "POST-FLR ECC [{label}]: {} ecc0={rb0:#010x} ecc1={rb1:#010x} ecc2={rb2:#010x} readout0={r0:#010x} (dram_b16={dram_b16}) readout2={r2:#010x} LMR={lmr:#010x} FBPA_CS={fbpa:#010x} FBHUB={fbhub:#010x}",
+        if ok { "OK" } else { "FAILED (post-GFW mismatch)" }
+    );
+    ok
+}
+
+/// Apply optional `tx.ini` MSI-X unhide (`msix = true`) POST-FLR after GFW
+/// DevInit has finished. Clears `NV_XVE_PRIV_MISC_1` (`0x08841c`) bit 29
+/// (`CYA_HIDE_MSIX_CAP`) and readback-verifies that `CAP_VNDR` (`0x0880b4`)
+/// re-links its next-capability pointer to `0xc8` (PCIe MSI-X cap ID `0x11`).
+/// Restores the original register value on any mismatch.
+#[cfg(feature = "tx")]
+fn apply_msix_unhide_post_flr(gpu: &TxGpu) -> bool {
+    let cap_msix = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_MSIX as u64);
+    if inaccessible(cap_msix) || (cap_msix & 0xff) != 0x11 {
+        info!(
+            "POST-FLR MSIX: skipped - CAP_MSIX (0x0880c8)={cap_msix:#010x} has no MSI-X Cap ID 0x11"
+        );
+        return false;
+    }
+    let orig_misc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_PRIV_MISC_1 as u64);
+    let orig_vndr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_VNDR as u64);
+    if inaccessible(orig_misc) || inaccessible(orig_vndr) {
+        info!(
+            "POST-FLR MSIX: skipped - BAR0 unreadable (misc1={orig_misc:#010x} cap_vndr={orig_vndr:#010x})"
+        );
+        return false;
+    }
+    let vecs = ((cap_msix >> 16) & 0x7ff) + 1;
+    if (orig_misc & (1u32 << 29)) == 0 && ((orig_vndr >> 8) & 0xff) == 0xc8 {
+        info!(
+            "POST-FLR MSIX: already visible (misc1={orig_misc:#010x} cap_vndr={orig_vndr:#010x} cap_msix={cap_msix:#010x} vecs={vecs})"
+        );
+        return true;
+    }
+    let want_misc = orig_misc & !(1u32 << 29);
+    gpu.write32(regs::XVE_PRIV_MISC_1, want_misc);
+    let rb_misc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_PRIV_MISC_1 as u64);
+    let rb_vndr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CAP_VNDR as u64);
+    let ok = (rb_misc & (1u32 << 29)) == 0 && ((rb_vndr >> 8) & 0xff) == 0xc8;
+    if ok {
+        info!(
+            "POST-FLR MSIX: OK misc1={orig_misc:#010x}->{rb_misc:#010x} cap_vndr={orig_vndr:#010x}->{rb_vndr:#010x} cap_msix={cap_msix:#010x} (vecs={vecs})"
+        );
+        true
+    } else {
+        info!(
+            "POST-FLR MSIX: FAILED readback mismatch (misc1={rb_misc:#010x} want={want_misc:#010x} cap_vndr={rb_vndr:#010x}) - restoring original"
+        );
+        gpu.write32(regs::XVE_PRIV_MISC_1, orig_misc);
+        false
+    }
+}
+
+/// Apply optional `tx.ini` POST-FLR ReBAR capability ceiling expansion
+/// (`rebar_cap = 128MB..2TB | 1..15`). Writes `XVE_CFG_DCC (0x088dcc)` behind
+/// `XVE_ED0_PLM (0x088ed0)` and verifies `REBAR_CAP (0x088bbc)` advertises the
+/// expected supported-size bitmap; restores the original value on any mismatch.
+#[cfg(feature = "tx")]
+fn apply_rebar_cap_post_flr(gpu: &TxGpu, selector: u32) -> bool {
+    let hdr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_HDR as u64);
+    if inaccessible(hdr) || (hdr & 0xffff) != 0x0015 {
+        info!(
+            "POST-FLR REBAR_CAP: skipped - REBAR_HDR (0x088bb0)={hdr:#010x} has no ReBAR Cap ID 0x0015"
+        );
+        return false;
+    }
+    let ed0 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_ED0_PLM as u64);
+    if ed0 != u32::MAX {
+        info!(
+            "POST-FLR REBAR_CAP: skipped - XVE_ED0_PLM (0x088ed0)={ed0:#010x} CLOSED (need payload opening 0x88ed0=0xffffffff)"
+        );
+        return false;
+    }
+    let orig_dcc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CFG_DCC as u64);
+    let orig_cap = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_CAP as u64);
+    if inaccessible(orig_dcc) || inaccessible(orig_cap) {
+        info!(
+            "POST-FLR REBAR_CAP: skipped - BAR0 unreadable (dcc={orig_dcc:#010x} cap={orig_cap:#010x})"
+        );
+        return false;
+    }
+    let (Some(want_dcc), Some(want_mask)) = (
+        txini::rebar_cfg_value(orig_dcc, selector),
+        txini::rebar_mask_for_selector(selector),
+    ) else {
+        info!("POST-FLR REBAR_CAP: skipped - invalid selector {selector}");
+        return false;
+    };
+    gpu.write32(regs::XVE_CFG_DCC, want_dcc);
+    let rb_dcc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CFG_DCC as u64);
+    let rb_cap = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_CAP as u64);
+    let ok = rb_dcc == want_dcc && (rb_cap & want_mask) == want_mask;
+    let top_mb = 1u64 << (selector + 6);
+    if ok {
+        info!(
+            "POST-FLR REBAR_CAP: OK sel={selector} (top={top_mb} MiB) dcc={orig_dcc:#010x}->{rb_dcc:#010x} cap={orig_cap:#010x}->{rb_cap:#010x}"
+        );
+        true
+    } else {
+        info!(
+            "POST-FLR REBAR_CAP: FAILED readback mismatch (dcc={rb_dcc:#010x} want={want_dcc:#010x} cap={rb_cap:#010x} want_mask={want_mask:#010x}) - restoring original"
+        );
+        gpu.write32(regs::XVE_CFG_DCC, orig_dcc);
+        false
+    }
+}
+
+/// Apply optional `tx.ini` POST-FLR PCIe SR-IOV unhide and optional VF count
+/// override (`sriov = true | 1..16`). Clears `XVE_71C (0x08871c)` bit 0 behind
+/// `XVE_D4_PLM (0x088fec)` (and sets `XVE_CE4 (0x088ce4)` behind `XVE_D0_PLM
+/// (0x088fe8)` when a VF count is requested), verifying `REBAR_HDR` links to
+/// `0xbcc` (Cap ID `0x0010`) and `SRIOV_VFS` matches. Restores originals on
+/// any mismatch.
+#[cfg(feature = "tx")]
+fn apply_sriov_post_flr(gpu: &TxGpu, mode: txini::SriovMode) -> bool {
+    let hdr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_HDR as u64);
+    if inaccessible(hdr) || (hdr & 0xffff) != 0x0015 {
+        info!(
+            "POST-FLR SRIOV: skipped - REBAR_HDR (0x088bb0)={hdr:#010x} has no ReBAR Cap ID 0x0015"
+        );
+        return false;
+    }
+    let d4 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_D4_PLM as u64);
+    if d4 != u32::MAX {
+        info!(
+            "POST-FLR SRIOV: skipped - XVE_D4_PLM (0x088fec)={d4:#010x} CLOSED (need payload opening 0x88fec=0xffffffff)"
+        );
+        return false;
+    }
+    let want_vfs = match mode {
+        txini::SriovMode::Unhide => None,
+        txini::SriovMode::Vfs(n) => {
+            let d0 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_D0_PLM as u64);
+            if d0 != u32::MAX {
+                info!(
+                    "POST-FLR SRIOV: skipped - XVE_D0_PLM (0x088fe8)={d0:#010x} CLOSED for sriov={n} (need payload opening 0x88fe8=0xffffffff)"
+                );
+                return false;
+            }
+            Some(n)
+        }
+    };
+    let orig_71c = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_71C as u64);
+    let orig_ce4 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CE4 as u64);
+    if inaccessible(orig_71c) || (want_vfs.is_some() && inaccessible(orig_ce4)) {
+        info!(
+            "POST-FLR SRIOV: skipped - BAR0 unreadable (71c={orig_71c:#010x} ce4={orig_ce4:#010x})"
+        );
+        return false;
+    }
+    if let Some(n) = want_vfs {
+        gpu.write32(regs::XVE_CE4, n);
+    }
+    let want_71c = orig_71c & !1u32;
+    gpu.write32(regs::XVE_71C, want_71c);
+
+    let rb_71c = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_71C as u64);
+    let rb_ce4 = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CE4 as u64);
+    let rb_hdr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_HDR as u64);
+    let rb_sriov_hdr = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_SRIOV_HDR as u64);
+    let rb_vfs = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_SRIOV_VFS as u64);
+    let linked = (rb_hdr >> 20) == 0xbcc && (rb_sriov_hdr & 0xffff) == 0x0010;
+    let vfs_ok = match want_vfs {
+        None => true,
+        Some(n) => rb_ce4 == n && rb_vfs == ((n << 16) | n),
+    };
+    let ok = (rb_71c & 1) == 0 && linked && vfs_ok;
+    if ok {
+        info!(
+            "POST-FLR SRIOV: OK 71c={orig_71c:#010x}->{rb_71c:#010x} ce4={orig_ce4:#010x}->{rb_ce4:#010x} rebar_hdr={hdr:#010x}->{rb_hdr:#010x} sriov_hdr={rb_sriov_hdr:#010x} vfs={rb_vfs:#010x} (total={})",
+            (rb_vfs >> 16) & 0xffff
+        );
+        true
+    } else {
+        info!(
+            "POST-FLR SRIOV: FAILED readback mismatch (71c={rb_71c:#010x} ce4={rb_ce4:#010x} rebar_hdr={rb_hdr:#010x} sriov_hdr={rb_sriov_hdr:#010x} vfs={rb_vfs:#010x}) - restoring originals"
+        );
+        gpu.write32(regs::XVE_71C, orig_71c);
+        if want_vfs.is_some() {
+            gpu.write32(regs::XVE_CE4, orig_ce4);
+        }
+        false
     }
 }
 

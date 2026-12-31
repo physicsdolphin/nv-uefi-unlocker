@@ -1447,6 +1447,20 @@ pub fn verify_execution_tu10x(
 /// post-FLR GFW/WPR2/selector survival. PCI config via PciIo.
 #[cfg(feature = "tx")]
 pub fn flr_phase(gpu: &TxGpu, family: &str, payload_mode: bool) -> Result<(), TxError> {
+    flr_phase_with_ecc(gpu, family, payload_mode, None).map(|_| ())
+}
+
+/// FLR phase with optional pre-DevInit Ampere/Ada ECC override arming (written
+/// after PCI state restore and before GFW DevInit programs `LMR`/`FBHUB`, then
+/// verified post-GFW). Returns `true` iff the ECC override was armed and
+/// verified intact after GFW halt.
+#[cfg(feature = "tx")]
+pub fn flr_phase_with_ecc(
+    gpu: &TxGpu,
+    family: &str,
+    payload_mode: bool,
+    ecc_mode: Option<txini::EccMode>,
+) -> Result<bool, TxError> {
     // FEAT SS0/SS1 addresses are family-specific (Turing 0x409664/6c vs
     // GA10x/Ada 0x82381c/20) and PLM-locked at PL0 until a payload opens
     // the FEAT PLM - in replay the read failing is expected, not an error.
@@ -1555,6 +1569,14 @@ pub fn flr_phase(gpu: &TxGpu, family: &str, payload_mode: bool) -> Result<(), Tx
         }
     }
     info!("FLR: pci state restored and readback verified (cmd={cmd_rb:#06x})");
+    // Optional Ampere/Ada ECC override MUST be written here, before GFW DevInit
+    // programs LOCAL_MEMORY_RANGE (0x100ce0) and FBHUB (0x100b18) around
+    // GFW_BOOT=0x303; writing `full` post-GFW mismatches LMR vs FBPA_CS.
+    let ecc_armed = if payload_mode && !crate::tx::family_is_turing(family) {
+        ecc_mode.and_then(|mode| crate::tx::apply_ecc_override_pre_gfw(gpu, mode))
+    } else {
+        None
+    };
     // Post-FLR: the chip reboots itself; GFW_BOOT cycles through states and
     // the cores settle into HALT afterwards (observed: CPUCTL 0x0 while
     // rebooting - the immediate HALT check fired too early). Poll HALT
@@ -1590,5 +1612,8 @@ pub fn flr_phase(gpu: &TxGpu, family: &str, payload_mode: bool) -> Result<(), Tx
         return Err(TxError::EIO); // AON survival violated
     }
     crate::tx::pm_flr_post(gpu.pci, pm);
-    Ok(())
+    let ecc_applied = ecc_armed
+        .as_ref()
+        .is_some_and(|armed| crate::tx::verify_ecc_override_post_gfw(gpu, armed));
+    Ok(ecc_applied)
 }
