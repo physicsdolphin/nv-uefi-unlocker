@@ -15,6 +15,7 @@
 - [Secure Boot 开着能用吗？（自签）](#secureboot)
 - [确认倒计时被“幽灵按键”中止（卡键）](#ghost-key)
 - [怎样在系统内检查或修复解锁？](#ssdiag)
+- [OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？](#ovr-code43)
 - [pmxdrv.sys 的安全模型与权衡（必读披露）](#pmxdrv)
 - [杀毒软件报毒怎么办？](#av-fp)
 - [booter status 0x89 是什么？](#bridge-bme)
@@ -1012,6 +1013,16 @@ SS/PLM 读回请走 EFI 侧只读采样（#244 报告者即此安排：Windows �
 | 卡在设备管理器报 Code 12（`CM_PROB_NORMAL_CONFLICT`），loader/`HANDOFF-OUT` 全绿 | 开机时刻的资源仲裁 artifact（[#165](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/165) 十二轮定谳：条件=多卡在场+第一枚举位卡被解锁；A4G/devnode 残留/卡身份/足印改变均已排除）。**自救：设备管理器把冲突卡禁用→启用**——仲裁重触发即愈，且 PnP 重载不走 FLR，解锁态原样保留（[#196](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/196) 同操作的第二用途）；或预防性地解锁第二枚举位卡（多卡时） |
 
 ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊卡。内嵌的 `pmxdrv.sys` 经校验，以自有 `SSDIAG_PMXDRV` 服务临时加载，退出时清理；若 nvoc 等已有可用设备则借用。部署驱动通常需要管理员。**若直跑报 `OpenSCManager win32 5`**（本机安全策略拒绝服务管理器，[D#248](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/248) 实证）：先确认已提权；仍失败就手动把随包 `pmxdrv.sys` 装成服务并启动，再跑 ssdiag 走借用路径（读回正常、不受该策略影响）。其安全模型与权衡单独成节：[pmxdrv.sys 的安全模型与权衡](#pmxdrv)。更多寄存器范围及驱动说明见 [ssdiag 文档](../tools/ssdiag/README.md)。
+
+<a id="ovr-code43"></a>
+
+## OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？
+
+**安全使用警告（2026-12-31 补充，[#416](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/416#issuecomment-8242043662)）：** 在 Ada（AD102/AD103/AD104/AD107）或实验性 GA10x 上用 `ssdiag --ovr-race` 完成 TPC RECONF 解锁后，`GPC_OVR` 会留在 `RECONF`、`RECONFIG_PLM` 保持打开。此时若用设备管理器做**普通禁用→启用**、`pnputil /restart-device`、驱动重装/升级或任何让驱动重新初始化的操作，驱动启动时 `OVR=1` 已对签名 `SEC2 AHESASC` 可见；它会把扩展拓扑与 stock fuse 拓扑比对并失败（`SEC2_MBOX0=0x9F`），Windows 报 **Code 43**（`CM_PROB_FAILED_POST_START`）。这不是显卡损坏。
+
+- **正确做法**：解锁后的每一次禁用/启用、重启设备或驱动重初始化都必须用 `ssdiag --ovr-race --sync-wpr --select <id>`（Linux 对应 `diag-unlock.py --ovr-race`），由工具完成“禁用 → Phase 1 arm `OVR=1` → 启用 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`”的三段维护窗口；不要用设备管理器的普通开关。
+- **已经 Code 43 的救回**：只要有基本显示输出，Code 43 的 PCI function/BAR0 通常仍映射，`RECONFIG_PLM` 仍在；管理员重新运行同一条 `ssdiag --ovr-race --sync-wpr --select <id>` 即可救回，成功判据是最终 `device PnP after trigger: ... problem=0` 与设备管理器/驱动正常。
+- **无法救回的情况**：若工具的预检拒绝（BAR0 identity 改变/映射丢失，或 `RECONFIG_PLM` 已关闭），不要反复开关；需重放 UEFI loader 事务重新打开 `RECONFIG_PLM` 并在 `OVR=0` 交棒后再跑 race。
 
 <a id="rebar-window"></a>
 

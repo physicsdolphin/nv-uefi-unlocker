@@ -1,0 +1,29 @@
+﻿# ssdiag 0.9.13 excerpt (read-only, elevated) - taken 2026-12-30 01:36 JST after standard rc6 SS/Quadro unlock; personal disk/RAM inventory omitted
+OS:      Windows 11 26H2 build 26300.10253
+CPU:     AMD Ryzen 9 5900X 12-Core Processor             (family 25 model 0x21 stepping 0, 12 cores / 24 threads)
+BOARD:   ASUS System Product Name (board: ASUSTeK COMPUTER INC. ROG CROSSHAIR VIII DARK HERO)
+BIOS:    5302 (10/03/2025)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+GPU 1 PCI: 10de:2206 SUBSYS 87AC1043 BDF 0c:00.0
+GPU 1 family: ga102 (Ampere) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.02.42.00.d6 (nvapi)
+GPU 1 driver: 32.0.16.2147 (621.47), dated 11-28-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed) - a cleared canary pairs with this line; fix = FAQ #relock-winrtd3 / tools/disable-rtd3.ps1
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000019
+PLATFORM: core isolation (HVCI)       = ON
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI may still say 2; fail-closed below)
+  0x823xxx amp/ada/gb  SS0       0x0082381c= 0x88888888 [0* 0* 0* 0* 0* 0* 0* 0*]
+  0x823xxx amp/ada/gb  SS1       0x00823820= 0x00000008 [0*]
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  QUADRO 0x00823808=0x03900888 [request: smooth=QUADRO(ovr=ON) poly=QUADRO(ovr=ON) twosided=QUADRO(ovr=ON) tfq=ON(ovr=ON) ttu=ON(ovr=ON)]  READOUT_0 0x00823814=0x00000300 [smooth=QUADRO poly=QUADRO twosided=QUADRO tfq=ON ttu=ON] (QUADRO)
+  GPC fuse masks: OPT_GPC_DISABLE 0x00820350 = 0x00000020   OPT_GPC_DEFECTIVE 0x008205c4 = 0x00000020
+  GR_UNIT_TPC sum=34 (readable 6/6 GPCs)  STATUS_OPT_TPC_GPC active=34/42 (MATCH)
+      STATUS=[0x00000001, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x0000003f, 0x00000000] OPT=[0x00000001, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x0000003f, 0x00000000] CTRL=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000] STAT_GPC=0x00000020
+      DEFECTIVE=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0000003f, 0x00000000] DISABLE_CP=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0000003f, 0x00000000]
+      RECONF=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00010301] OVR=[0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000]
+      OPT_GPC_DISABLE=0x00000020 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000020 (bit per GPC)
+  verdict: 34/42 TPC active = 68/84 SM; 2 fuse/OFF, 0 RECONF, 6 DEF (protected)
+VERDICT [ampere]: UNLOCKED (override values live)
+CANARY: intact + SS live - no reset, nothing rewrote the state after handoff

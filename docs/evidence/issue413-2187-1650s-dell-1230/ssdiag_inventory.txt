@@ -1,0 +1,65 @@
+===== ssdiag inventory v0.8.24 (read-only; no admin, no driver) =====
+OS:      Windows 11 26H2 build 26300.10251
+CPU:     11th Gen Intel(R) Core(TM) i5-11400 @ 2.60GHz (family 6 model 0xa7 stepping 1, 6 cores / 12 threads)
+BOARD:   To Be Filled By O.E.M. B560M-ITX/ac (board: ASRock B560M-ITX/ac)
+BIOS:    P2.10 (12/31/2025)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM: 16165 MiB physical, 2 SMBIOS slots
+RAM SLOT: Controller0-ChannelA-DIMM0 8192 MiB @ 3200 MT/s (Kingston K9CXF2-MIE)
+RAM SLOT: Controller0-ChannelB-DIMM0 8192 MiB @ 3200 MT/s (Kingston 99P5752-E06.A00G)
+DISK: #0 Samsung SSD 990 PRO 1TB - 931.5 GiB
+DISK: #1 BR25 UDISK USB Device - size unknown
+PART: disk 0 @ 1 MiB size 100 MiB (no letter) FAT32 free 25 MiB / 96 MiB
+PART: disk 0 @ 117 MiB size 670.0 GiB C: NTFS "新加卷" free 267.7 GiB / 670.0 GiB
+PART: disk 0 @ 670.1 GiB size 1.0 GiB (no letter) NTFS free 114 MiB / 1.0 GiB
+PART: disk 0 @ 927.1 GiB size 2.0 GiB D: FAT32 "EFI" free 1.9 GiB / 1.9 GiB
+PART: disk 0 @ 930.0 GiB size 1.4 GiB (no letter) NTFS "DELLSUPPORT" free 356 MiB / 1.4 GiB
+PCI DEV: High Definition Audio 控制器 (10de:1aeb)
+PCI DEV: High Definition Audio 控制器 (8086:43c8)
+PCI DEV: Intel(R) Dynamic Tuning Processor Participant (8086:4c03)
+PCI DEV: Intel(R) Ethernet Connection (14) I219-V (8086:15fa)
+PCI DEV: Intel(R) GNA Scoring Accelerator module (8086:4c11)
+PCI DEV: Intel(R) Host Bridge/DRAM Registers - 4C53 (8086:4c53)
+PCI DEV: Intel(R) Management Engine Interface #1 (8086:43e0)
+PCI DEV: Intel(R) PEG10 - 4C01 (8086:4c01)
+PCI DEV: Intel(R) PEG60 - 4C09 (8086:4c09)
+PCI DEV: Intel(R) UHD Graphics 730 (8086:4c8b)
+PCI DEV: Intel(R) Wi-Fi 7 BE200 320MHz (8086:272b)
+PCI DEV: NVIDIA GeForce GTX 1650 SUPER (10de:2187)
+PCI DEV: NVIDIA USB Type-C Port Policy Controller (10de:1aed)
+PCI DEV: PCI 標準 ISA 橋接器 (8086:4387)
+PCI DEV: PCI 標準 RAM 控制器 (8086:43ef)
+PCI DEV: PCI 裝置 (8086:43a4)
+PCI DEV: PCI-to-PCI 橋接器 (8086:43b2)
+PCI DEV: SM 匯流排控制器 (8086:43a3)
+PCI DEV: Standard SATA AHCI Controller (8086:43d2)
+PCI DEV: USB xHCI 相容的主機控制器 (10de:1aec)
+PCI DEV: USB xHCI 相容的主機控制器 (8086:43ed)
+PCI DEV: 標準 NVM Express 控制器 (144d:a80c)
+GPU 1: NVIDIA GeForce GTX 1650 SUPER
+GPU 1 PCI: 10de:2187 SUBSYS 13651028 BDF 01:00.0
+GPU 1 family: tu11x (Turing TU116/117) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 90.16.46.40.26 (nvapi)
+GPU 1 driver: 32.0.16.1060 (610.60), dated 6-9-2026; EnableGpuFirmware = 1 (GSP firmware mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = 0 (suppressed) - the driver will not park this card; the unlock-retaining shape (#254/#266)
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = ON
+PLATFORM: core isolation (HVCI)       = ON
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI may still say 2; fail-closed below)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+PLATFORM: blocklist/HVCI gate is ON, but that alone refuses nothing here.
+  The pinned pmxdrv hash is NOT on the current Microsoft blocklist (checked
+  2026-11 against the OS-delivered and downloadable policies); it loads or
+  fails on the signature gate above, not on this one.
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: none of the known pre-flight cautions apply
+inventory complete - read-only, nothing was loaded or written
+posting this block? review it and redact anything you consider personal first

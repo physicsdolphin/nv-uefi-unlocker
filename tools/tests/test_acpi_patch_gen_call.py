@@ -300,6 +300,58 @@ class AcpiPatchGenCallTests(unittest.TestCase):
             start = tbl.rfind(call2)
             self.assertIn("@0x%x..0x%x" % (start, start + len(call2)), r2.stdout)
 
+    def test_opregion_arithmetic_offset_and_degraded_scope_lenient_rescan(self):
+        # 验证 acpi_patch_gen 与 Rust 侧一致：能严格跳过 #464 算术偏移 OpRegion，
+        # 且在外层 Scope 中部降级并后接兄弟 Scope 至表尾时仍可找回内部容器。
+        def pkg_any(payload):
+            if len(payload) + 1 <= 0x3F:
+                return bytes([len(payload) + 1]) + payload
+            total = len(payload) + 2
+            return bytes([0x40 | (total & 0x0F), total >> 4]) + payload
+
+        rpcx_opregion = bytes.fromhex(
+            "5b 80 52 50 43 58 00 72 72 5c 50 45 42 53 79 7a"
+            "7b 5c 2f 04 5f 53 42 5f 50 43 49 30 47 50 50 30"
+            "5f 41 44 52 0c 00 00 ff 00 00 0a 10 00 0a 0f 00"
+            "00 79 7b 5c 2f 04 5f 53 42 5f 50 43 49 30 47 50"
+            "50 30 5f 41 44 52 0a ff 00 0a 0c 00 00 0b 00 10"
+        )
+        pg00 = b"\x5b\x84" + pkg_any(b"PG00\x00\x00\x00" + method("_OFF", b"\xa4\x00"))
+        gpp0_name = b"\x5c\x2f\x03_SB_PCI0GPP0"
+        trailing_sb = b"\x10" + pkg_any(b"\x5c_SB_\x08DUMY\x00")
+
+        # 情况 1：完整 AMD Optimus 算术偏移 OpRegion，不触发降级。
+        tbl_ok = header(
+            b"\x10" + pkg_any(gpp0_name + rpcx_opregion + pg00) + trailing_sb
+        )
+        lin = []
+        degraded = self.mod._walk_containers_py(tbl_ok, 36, len(tbl_ok), 0, False, lin)
+        self.assertFalse(degraded)
+        self.assertTrue(any(c["kind"] == "PowerRes" and c["segs"] == ["PG00"] for c in lin))
+        found, _named, _ntrunc, _otrunc, data_segs = self.mod.scan_structure(tbl_ok)
+        self.assertIn("RPCX", data_segs)
+        self.assertTrue(any(m[1].segs == ["_OFF"] for m in found))
+
+        # 情况 2：Scope 中部出现未知 opcode 降级且尾部兄弟 Scope 达 EOF，
+        # collect_call_containers 全表 lenient 重扫必须找回内层 PG00。
+        tbl_deg = header(
+            b"\x10" + pkg_any(gpp0_name + b"\x5b\x80\xfe\x00" + pg00) + trailing_sb
+        )
+        containers = self.mod.collect_call_containers(tbl_deg)
+        lin_prs = [c for c in containers if c["lin"] and c["kind"] == "PowerRes" and c["segs"] == ["PG00"]]
+        self.assertEqual(len(lin_prs), 1)
+
+        # 情况 3：失败的半截复合表达式不得向 opaque 写入残留区间。
+        # Concatenate("ABCD", <非法 opcode 0xFE>, NullName)
+        bad_concat = b"\x73\x0dABCD\x00\xfe\x00"
+        opaque = []
+        self.assertIsNone(self.mod._skip_term_arg_marked_py(bad_concat, 0, len(bad_concat), opaque))
+        self.assertEqual(opaque, [])
+
+        # 情况 4：DerefOf(0x83) 的操作数必须是 SuperName，ByteConst 不能放行。
+        self.assertIsNone(self.mod._skip_term_arg_py(b"\x83\x0a\x01", 0, 3))
+        self.assertEqual(self.mod._skip_term_arg_py(b"\x83\x60", 0, 2), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

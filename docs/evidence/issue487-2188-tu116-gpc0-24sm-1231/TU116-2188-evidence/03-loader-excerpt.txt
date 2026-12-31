@@ -1,0 +1,10 @@
+[    232ms] INFO : loader::logging: nv-uefi-unlocker v2.3.0-rc7 (tx builds carry the gated transaction; readonly = console output only)
+[   6340ms] INFO : loader::pci: PCI 0000:01:00.0 10de:2188 class 000300
+[  14054ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DIE TU116 (die_id=0x168 PMC_BOOT_0=0x168000a1) 3 GPC x 4 TPC = 12 TPC / 24 SM full-die
+[  14088ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-LEVEL DISABLE before=0x1 after=0x0 CP before=0x0 after=0x0 DEF before=0x0 after=0x0 CTRL before=0x0 after=0x0 touched=true
+[  14123ms] INFO : loader::cmp_fuse_host: TPC-EDIT: STATUS before=[0x3f,0x31,0x30,0x0,0x0,0x0,0x0] after=[0x30,0x30,0x30,0x0,0x0,0x0,0x0] active_tpcs=7->12 active_sms=14->24 STAT_GPC before=0x39 after=0x38 PTOP_FS before=0x3f after=0x1c
+[  14129ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GR-TOPO 0x409604 before=0x4020002 after=0x4020002 RING_ENUM_GPC before=0x2 after=0x2 GPC_UNIT_TPC before=[0,0,2,0,0,0,0] after=[0,0,2,0,0,0,0] readback_topo=0x4020002
+[  14255ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESULT OK - active TPC 7 -> 12, SM 14 -> 24; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff
+[  15025ms] INFO : loader::tx: POST-FLR-TU11X: GPC-TPO EN_SW=0x1 STAT_GPC=0x38 OPT_GPC=0x0 CP=0x0 DEF=0x0 CTRL=0x0 GR_TOPO=0x4020003 RING_ENUM_GPC=0x3 expected_gpcs=3 STATUS_TPC=[0x30,0x30,0x30,0x0,0x0,0x0,0x0] PES_OPT=0x0 PES_CP=0x0 PES_CTRL=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] PES_STATUS=[0x4,0x4,0x4,0x0,0x0,0x0,0x0]
+[  15055ms] INFO : loader::tx: POST-FLR-TU11X: GPC-TPO VERIFIED active_gpcs=3 (GR_TOPO=0x4020003 RING_ENUM_GPC=0x3 STAT_GPC=0x38 shadows preserved across reset)
+[  15631ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored

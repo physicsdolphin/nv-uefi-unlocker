@@ -8768,6 +8768,10 @@ def _run_ovr_race(devs, cfg):
         print(
             "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check "
             "nvidia-smi / dmesg for driver acceptance)")
+        print("ovr-race: IMPORTANT - this OVR TPC unlock is runtime-only and timing-sensitive:")
+        print("ovr-race:   - Do NOT use S3 sleep/suspend while it is active (wake does not replay the loader; TPC topology mismatch can crash/hang).")
+        print("ovr-race:   - Do NOT plain disable/re-enable the device, restart the PCI device, or unload/reload/update/reinstall the driver; ANY driver re-initialization must rerun --ovr-race, or the driver sees OVR=1 during SEC2 AHESASC and fails (Windows Code 43).")
+        print("ovr-race:   - If the driver fails to initialize then rerun this same --ovr-race command to recover; if BAR0 is unmapped or RECONFIG_PLM is closed, replay the UEFI loader transaction.")
         return 0
     if failure is not None:
         print(f"ovr-race: FAIL: {failure}", file=sys.stderr)

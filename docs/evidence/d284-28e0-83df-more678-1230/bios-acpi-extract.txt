@@ -1,0 +1,95 @@
+83DF Lenovo Legion Y9000P IRX9 (N0CN24WW/N0CN32WW) static ACPI extraction
+Date: 2026-12-31
+Tooling: UEFIExtract (UEFITool) + iasl 20260408; binaries are untrusted data and
+were only extracted/disassembled, never executed.
+
+Sources (official Lenovo download):
+  https://download.lenovo.com/consumer/mobiles/n0cn24ww.exe
+    size 11261040  sha256 059b2b8e845547b5bd24a202468f93a98492e8f408eb2100c2eb95e3d3bf906e
+  https://download.lenovo.com/consumer/mobiles/n0cn32ww.exe
+    size 11268880  sha256 d0610f11e2f0c50dbfc409135580a9fbcce76a629b897577fe07e4f86e6ae6b9
+
+Unpacked BIOS images (7z SFX payload inside the .exe):
+  WinN0CN24WW.fd  size 27217352  sha256 358232f736a95c7d197f11da420150cb6dd51e65df768ff2a4e8d82ab677c05f
+  WinN0CN32WW.fd  size 27217120  sha256 a5aec98cab2e3486a8ab375198209e001ed232af8ebc881e502a8820ef41e6a7
+
+ACPI store extraction:
+  54 tables per BIOS image.
+  53 non-DSDT tables are byte-identical between N0CN24WW and N0CN32WW.
+  Only DSDT differs:
+    N0CN24WW DSDT size 599521 sha256 dcac7fbdc9c99a111bf407e70183148b73d97d986a9cc5a0997c1ba6121b83c0
+    N0CN32WW DSDT size 606042 sha256 085b26d53d564284ba9c115012a5150cf690c338514fe2e6ec5339f5df83a345
+
+Relevant static tables (N0CN24WW; identical in N0CN32WW):
+  SSDT RplSBRvp  size 9792   sha256 fd0bd594340e7f3cff5cb0efe3e3dd735282a78953bcaed07385af3317cf95ad
+  SSDT NvdTable  size 17371  sha256 458d96f99d8253e63ee871ab5418dfe49cdb0cf55727b9af7f9f7923a9e25f94
+  SSDT HgPeg     size 305    sha256 44d7f660ec630a045aff85e0fb205a0af907039223cc3f1d6ff1b22fd6e0768c
+
+Live-vs-static cross check (reporter 03-acpi-scan.txt vs extracted tables):
+  - live scan exposes 18 tables, all with OEM ID CB-01; all live table sha256
+    values differ from the static table bytes (live_vs_static.csv hash_match=no).
+  - Static key-method offsets/lengths match the reporter's live iasl findings:
+      RplSBRvp PEG1.PXP_._OFF op 0x20af, body 0x20b7..0x2225 (366 B)
+      RplSBRvp PEG1.POFF      op 0x2486, body 0x248e..0x252e (160 B)
+      NvdTable PC00.GC6I      op 0x11be, body 0x11c6..0x1234 (110 B)
+    This confirms the static table layout is the same template, but the live
+    tables must still be dumped to verify exact runtime bytes/namespace.
+
+Static method map (opcode offset / body window / body length):
+  RplSBRvp:
+    _SB.PC00.PEG1.PXP_._ON_  op 0x1e4c body 0x1e54..0x20af (603 B)
+    _SB.PC00.PEG1.PXP_._OFF  op 0x20af body 0x20b7..0x2225 (366 B) [3-edit]
+    _SB.PC00.PEG1.PON_       op 0x236c body 0x2374..0x2486 (274 B)
+    _SB.PC00.PEG1.POFF       op 0x2486 body 0x248e..0x252e (160 B) [3-edit]
+    _SB.PC00.PEG1._PR0/_PR3  return Package(PXP_) (PowerResource)
+  NvdTable:
+    _SB.PC00.PEG1.PEGP._PS0  op 0xac3 body 0xaca..0xb02 (56 B)
+    _SB.PC00.PEG1.PEGP._PS3  op 0xb02 body 0xb0a..0xb49 (63 B)
+    _SB.PC00.PEG1.PEGP._DSM  op 0x96e body 0x976..0xaa3 (301 B)
+    _SB.PC00.PEG1.PEGP.NVOP  op 0xb62 body 0xb6a..0xd83 (537 B)
+    _SB.PC00.PEG1.PEGP.GPS_  op 0xe17 body 0xe1f..0x119b (892 B)
+    _SB.PC00.PEG1.PEGP.NVJT  op 0x1330 body 0x1338..0x17d3 (1179 B)
+    _SB.PC00.GC6I            op 0x11be body 0x11c6..0x1234 (110 B) [3-edit]
+    _SB.PC00.GC6O            op 0x1234 body 0x123c..0x131a (222 B)
+  HgPeg:
+    _SB.PC00.PEG1.PEGP._ON_  op 0xa5 body 0xac..0xd0 (36 B)
+    _SB.PC00.PEG1.PEGP._OFF  op 0xd0 body 0xd7..0xfb (36 B)
+    _SB.PC00.PEG1.PEGP.SGPO  op 0xfb body 0x102..0x131 (47 B)
+  DSDT:
+    _SB.PC00.VMD0.VDOF       op 0x8f8a1 body 0x8f8a9..0x900a5 (2044 B)
+
+PIN/PWRG/RSTG call audit (4 GPU tables: DSDT + RplSBRvp + NvdTable + HgPeg):
+  - POFF:      PIN.ON(RSTG), PIN.OFF(PWRG) -> reset assert + rail cut [patched]
+  - PXP_._OFF: GC6I + POFF (+ EC GATY=0/HTPL) [patched]
+  - GC6I:      PIN.ON(RSTG) + DL23 -> reset assert [patched]
+  - PXP_._ON_: GC6O + PON_ (+ L23D) -> power-up
+  - PON_:      PIN.ON(PWRG), PIN.OFF(RSTG) (+ SHPO(WAKG,1), CAGS, DHDW, PSD0, GGIV)
+  - GC6O:      PIN.OFF(RSTG), L23D, CMDR|=4, D0ST=0, LREN, CEDR=1
+  - PSTA:      PIN.STA(RSTG) (read-only)
+  No other method in these tables calls PIN.OFF(PWRG) or PIN.ON(RSTG).
+  Polarity: POFF/GC6I use PIN.ON(RSTG) (reset asserted); PON_/GC6O use
+  PIN.OFF(RSTG) (reset released). PIN.ON(PWRG) enables rail; PIN.OFF(PWRG)
+  cuts rail. Therefore GC6O is wake/release-reset, not a rail-cut path.
+
+Other path notes:
+  - PEG1.MEJ0: DL23 + POFF [POFF patched]; _EJ0 calls MEJ0 + EC0.WEJF(4,1);
+    _RMV returns 0 (no automatic eject).
+  - PEGP._OFF (HgPeg): POFF [patched] + Notify(PEG1,0) Bus Check.
+  - PEGP._PS3 (NvdTable): PXP_._OFF [patched] + saves VGAB, sets OMPR/DGPS.
+  - PEGP._PS0 (NvdTable): PXP_._ON_ (power-on).
+  - NVJT GPPC=1/2 calls GC6I [patched]; GPPC=3/4 calls GC6O (wake).
+  - DSDT VDOF/PEG1.VPOF/VMD0/PEG1.VPOF all reach PEG1.POFF [patched];
+    VMD0/VLON/VLOF call VPOF/VPON, with PRLD/PSD3 for VMD RP slots.
+  - SPR4/5/6 (RplSBRvp) are SATA-ish power resources (STMC/STMS using
+    \SATM/\GPRV), not PEG1/PIN/PWRG/RSTG.
+  - SHPO other DSDT callers use non-GPU GPIOs (T010/T011/GBTI/GBTK/GFPI/GFPS);
+    PSD3/PRLD/PRUN target VMD RSPI slots, not PEG1.
+
+Static namespace caveat:
+  In the 18-table live set mapped from static BIOS, RplSBRvp/NvdTable declare
+  External methods DL23, L23D, DHDW, EHDW; definitions exist in other static
+  board variants (e.g. RplSBUp*, AdlP/S*) but not in these 18 tables.
+  DHDW/EHDW are CondRefOf-guarded; DL23/L23D are called unguarded by
+  GC6I/GC6O/PXP_._OFF/MEJ0. A live G:\acpi dump is needed to confirm whether
+  runtime firmware/dynamic SSDTs provide them; their absence would abort the
+  method, not add a new rail-cut path.

@@ -30,6 +30,7 @@ mod gop;
 mod keywait;
 mod logging;
 mod pci;
+mod pci_cap_core;
 #[cfg(feature = "diag")]
 mod platform;
 #[cfg(feature = "diag")]
@@ -657,17 +658,21 @@ fn resolve_rebar_auto(gpu: &tx::TxGpu, g: &pci::FoundGpu) -> Option<(u32, u32)> 
 /// `FINAL: 0 card(s) unlocked` verdict (issue #139).
 #[cfg(feature = "diag")]
 fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
-    // Turing CMP 40HX volatile fuse-shadow stage: configuration + identity
-    // gate runs BEFORE any GPU interaction (including ReBAR arms). Default
-    // OFF => `ArmPlan::Off`, no I/O, unchanged path. Armed on anything other
-    // than 10de:1f0b refuses with zero writes.
+    // Turing CMP mining-card volatile fuse-shadow stage: configuration +
+    // identity gate runs BEFORE any GPU interaction (including ReBAR arms).
+    // Default OFF => `ArmPlan::Off`, no I/O, unchanged path. Armed on a
+    // supported CMP mining card (40HX 1f0b, 50HX 1e09, 30HX 2189) is admitted;
+    // anything else refuses with zero writes. 40HX/50HX share the TU10x
+    // six-write payload + host stage; 30HX is TU116/tu11x and is dispatched
+    // to the standard TU11x four-gate Gen3 flow (the generalized 40HX
+    // pattern), which is already active for that card.
     let cmp_fuse_plan = {
         let armed = config::cmp_gen3();
         match cmp_fuse_core::plan(armed, g.device_id) {
             cmp_fuse_core::ArmPlan::Off => None,
             cmp_fuse_core::ArmPlan::Refused(cmp_fuse_core::Refuse::UnsupportedDevice(id)) => {
                 info!(
-                    "CMP-FUSE: REFUSED - cmp_gen3 is armed but 10de:{id:04x} is not the CMP 40HX (10de:1f0b); zero writes, card skipped"
+                    "CMP-FUSE: REFUSED - cmp_gen3 is armed but 10de:{id:04x} is not a supported CMP mining card (40HX 1f0b / 50HX 1e09 / 30HX 2189); zero writes, card skipped"
                 );
                 return CardOutcome::NotAttempted;
             }
@@ -676,16 +681,28 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     info!("CMP-FUSE: REFUSED - cmp_gen3 requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
                     return CardOutcome::NotAttempted;
                 }
-                if asset_family(device_id) != Some("tu10x") {
+                if device_id == cmp_fuse_core::CMP30_DEVICE_ID {
                     info!(
-                        "CMP-FUSE: REFUSED - 10de:{device_id:04x} is not on the tu10x asset family; zero writes, card skipped"
+                        "CMP-FUSE: ACCEPTED for 10de:{device_id:04x} (CMP 30HX, TU116) - standard TU11x four-gate Gen3 flow already implements the generalized 40HX pattern; TU10x CMP-FUSE host stage not used"
                     );
-                    return CardOutcome::NotAttempted;
+                    None
+                } else {
+                    if asset_family(device_id) != Some("tu10x") {
+                        info!(
+                            "CMP-FUSE: REFUSED - 10de:{device_id:04x} is not on the tu10x asset family; zero writes, card skipped"
+                        );
+                        return CardOutcome::NotAttempted;
+                    }
+                    let card_name = if device_id == cmp_fuse_core::CMP50_DEVICE_ID {
+                        "CMP 50HX, TU102"
+                    } else {
+                        "CMP 40HX, TU106"
+                    };
+                    info!(
+                        "CMP-FUSE: ARMED for 10de:{device_id:04x} ({card_name}); requires \\v67-cmp40hx-gen3.bin (falcgen --gate cmp40hx six-write full-unlock payload; TU10x family shared with CMP 50HX)"
+                    );
+                    Some(cmp_fuse_core::RunOptions { device_id })
                 }
-                info!(
-                    "CMP-FUSE: ARMED for 10de:{device_id:04x} (CMP 40HX, TU106); requires \\v67-cmp40hx-gen3.bin (falcgen --gate cmp40hx six-write full-unlock payload)"
-                );
-                Some(cmp_fuse_core::RunOptions { device_id })
             }
         }
     };
@@ -802,7 +819,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     return CardOutcome::NotAttempted;
                 }
                 info!(
-                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] gpc=[{},{},{},{},{},{},{}] ring_steps={} ring_cmds=[{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is the GPC layer of the formal two-pass unlock: explicit GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC) clears the resolved GPC-level disable/CP/DEFECTIVE/CTRL latches and PES shadows; the orthogonal TPC layer is then resolved via tpc_unlock/tpc_lock (pair gpc_unlock=all-off with tpc_unlock=all-off for the full all-OFF unlock); every Turing whole-GPC edit commits through the loader's post-edit FLR + post-FLR topology verification (TU10x runs FLR then Pass 2 FWSEC/Booter to restore FEAT/SS; TU11x standard flow verifies after its clean post-Gen3 FLR; fail-closed shadow restore + corrective FLR on miss); ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA102 experimental explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)",
+                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] gpc=[{},{},{},{},{},{},{}] ring_steps={} ring_cmds=[{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is the GPC layer of the formal two-pass unlock: explicit GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC) clears the resolved GPC-level disable/CP/DEFECTIVE/CTRL latches and PES shadows; the orthogonal TPC layer is then resolved via tpc_unlock/tpc_lock (pair gpc_unlock=all-off with tpc_unlock=all-off for the full all-OFF unlock); every Turing whole-GPC edit commits through the loader's post-edit FLR + post-FLR topology verification (TU10x runs FLR then Pass 2 FWSEC/Booter to restore FEAT/SS; TU11x standard flow verifies after its clean post-Gen3 FLR; fail-closed shadow restore + corrective FLR on miss); ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA10x experimental (GA102/GA103/GA104/GA106/GA107) explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)",
                     g.device_id,
                     cfg.auto.map(|a| a.label()),
                     cfg.unlock[0],

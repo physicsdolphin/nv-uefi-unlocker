@@ -2,7 +2,12 @@
 
 
 
-> **状态：离线实现 + host/mock 测试全绿；未接触真机；实机验证待门控的 10de:1f0b 硅片轮。**
+> **状态：离线实现 + host/mock 测试全绿；未接触真机；实机验证待门控的 10de:1f0b / 1e09 硅片轮。**
+>
+> **2026-12-31 扩围（#488 后续）**：`cmp_gen3` 的身份门从 40HX-only 扩到
+> CMP 40HX `1f0b` + CMP 50HX `1e09`（同 TU10x 六写载荷/宿主路径，`bar_ready`
+> 接受 TU102 die `0x162`）；CMP 30HX `2189` 由标准 TU11x 四门 Gen3 流程承接
+> （不需要 TU10x 载荷）。三者之外的设备仍零写拒绝。
 
 > 上游 Cyridd/cmpunlocker 的 Gen3/fuse-shadow 路径有实机证据，但**本仓自产的
 
@@ -863,6 +868,12 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   不接受自动模式或空值。显式 lock 优先于自动模式：`tpc_unlock = all-off` +
   `tpc_lock = GPCx.TPCy` = 自动解锁全部 OFF，但保留该位置关闭；只有显式
   unlock token 与 lock token 选中同一位置才是冲突（零写拒绝）。
+  **整路 GPC 关空自动走两段式 FLR（2026-12-31）**：在 Turing 上若 `tpc_lock` 把某个
+  活动 GPC 的全部 TPC 关空（至少还剩一个活动 GPC 有可用 TPC），核心记录
+  `lock_emptied_gpcs` 并置 `topology_refresh_pending`，`ring_expected_active_gpcs`
+  扣除被关空 GPC；loader 按正常两段式路径执行原厂签名复原→PCIe FLR→
+  post-FLR 拓扑复核（并 TU10x Pass 2），失败走 fail-closed 回滚。非 Turing
+  或会把所有活动 GPC 都关空仍 `WouldEmptyGpc` 零写拒绝。
 - `gpc_unlock` / `\tx-gpc-unlock.txt`：**整 GPC 层解锁（正式两段式路径，2026-12-30）**，
   接受显式 `GPCx` 列表或 `all-off`（`+def`/`:def` 后缀已拒收，空值拒绝）；GPC 与 TPC
   两层正交：本臂只处理 GPC/PES 层，`tpc_unlock`/`tpc_lock` 在其后按解析出的 GPC mask
@@ -890,9 +901,11 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
     `gpc_unlock` 时仍 `InvalidSelection` 零写）。
   - **两段式正式提交**：核心读回四组 GPC 级寄存器、`PTOP_FS_STATUS`、PES、
     `STATUS_OPT_TPC_GPCx` 与活动数，要求 `STATUS_OPT_GPC` 对应位清零；每个
-    实际解析出非空 GPC target mask 的 Turing `gpc_unlock` 编辑恒置
-    `topology_refresh_pending`（不再把原地 `GR_TOPO`/`RING_ENUM_GPC` 读回当
-    最终判据；全 die 无 eligible 整 GPC 时 mask 为空，不单独触发两段式）。TU10x loader 随后：原厂签名
+    实际解析出非空 GPC target mask 的 Turing `gpc_unlock` 编辑，以及会把
+    活动 GPC 的 TPC 全关空的 Turing `tpc_lock` 编辑（`lock_emptied_gpcs`），
+    恒置 `topology_refresh_pending`（后者的期望活动 GPC 数扣除被关空 GPC；
+    不再把原地 `GR_TOPO`/`RING_ENUM_GPC` 读回当最终判据；全 die 无 eligible
+    整 GPC 时 mask 为空，不单独触发两段式）。TU10x loader 随后：原厂签名
     复原 → PCIe FLR（`EN_SW_OVERRIDE=1` 与 fuse-shadow 跨 FLR 保留，DevInit
     重跑并按新 shadow 锁存 `RING_ENUM_GPC`/`GR_TOPO`/`PPRIV`/`THERM`）→
     post-FLR 复核 `EN_SW/STAT_GPC/OPT/CP/DEF/CTRL/STATUS_TPC/PES/GR_TOPO/
@@ -960,8 +973,9 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   - 4-TPC/GPC die（TU104/TU116/TU117）保留 `STATUS[5:4]` 硬连线高两位。
   - 显式 `tpc_unlock`/`tpc_lock` 选择的目标若包含在 GPC 整体禁用位
     （`FUSE_STATUS_OPT_GPC`）下、且该 GPC 未同时被 `gpc_unlock` 选中，或越出
-    die 几何、显式 unlock+lock 选同一位置、或会把任一活 GPC 的全部 TPC 关空
-    （`WouldEmptyGpc`）→ 零写拒绝。
+    die 几何、显式 unlock+lock 选同一位置 → 零写拒绝；Turing 上 `tpc_lock`
+    把某个活动 GPC 的全部 TPC 关空但仍有其他活动 GPC → 允许并走两段式 FLR
+    （见上）；非 Turing 或关空后没有任何活动 GPC → `WouldEmptyGpc` 零写拒绝。
 - **执行与读回**：无变更计划直接返回零写；有变更时快照 `0x021100..0x021ffc`
   960 个 fuse-shadow、执行 Row-0 sense 并恢复非屏蔽影子（两个不可覆盖影子
   `PRIVKEY_ACC_DIS`/`SFK_ACC_DIS` 保持为 0、`EN_SW_OVERRIDE=1` 保持），只写目标
@@ -1076,12 +1090,19 @@ heavy-secure payload 探针：
 ### 12.3 30 系（GA10x）现状
 
 本仓归档的 30 系只读样本（GA106 / GA102 / GA104 等）中
-`SECURE_FUSE_RESENSE_DISABLE` 同样读 `1`；按同一 DSOV 门机制，30 系理论上
-也会阻止 Row-0/1 re-sense。**尚未在 30 系上实测 `CMD_SENSE_CTRL` 和
-heavy-secure 清 0 探针**，待实机验证；在验证前不把 30 系 TPC 解锁列为可用
-功能。
+`SECURE_FUSE_RESENSE_DISABLE` 同样读 `1`；按同一 DSOV 门机制，30 系
+也会阻止 Row-0/1 re-sense。
 
-**2026-12-29 GA102 实验臂（issue #169，代码已就绪，待实机读数）**：loader 为 GA102
+**2026-12-30 GA10x 实机探针补齐（issue #169 深评论 8168575759/8173854297/8177155243/8183484512/8184263852/8199533223/8204458122、#404 补录、#421 补录、#470）**：
+- **DEBUGCTRL 全 32-bit walk（GA102 `2208`）**：PL0 开 `0x8200e0=0xffffffff` 后与 SEC2 L3 均得精确 11-bit wired mask `0x0001f89d`（bits `0,2,3,4,7,11,12,13,14,15,16`）；bit1（RWL）、**bit5（Turing SENSE_ZERO）**、bit22 未在 GA102 硅片实现，不是 `0x820b7c=1` 或 FLR 复位挡写。bits 11–14 为 `RESENSE_NORMAL/FPF/RECORD/KFUSE`。GA104 `2484` 本地扩展 loader 同样见 bit5 不锁存、bits 11–14 可锁存，CTRL 阳性对照 `0x820838 0→2→0` 使 STATUS `0x31→0x33→0x31` / active 46→44→46 SM（写路径本身有效）。
+- **`0x821058=1` 的选择性门控**：绕过 `ResenseBlocked` 直接写 `DEBUGCTRL` + `FUSE_CTRL=3`，`RESENSE_NORMAL`/`RESENSE_RECORD` 被硬件门控（控制器保持 IDLE、DSOV/OPT 不动）；`RESENSE_FPF`/`KFUSE` 仍执行，但只清 `CRC_STATUS 0x4555` 并改 `KFUSE_KEYSET_STATUS`（`0x064112ea→0x02410000`），**0/960 OTP shadows 改变**。
+- **旧判读更正**：早先 `DEBUGCTRL <- 0x20` 不锁存不能再归因于 `0x820b7c=1` 和/或 `0x8200d0` 跨 FLR 复位——bit5 本身未布线。
+- **SW-IFF / XVE / 盲区**：`IFF_RECORD` 扩展与 `IFF_SW_FUSING=0x820088` 可锁存，但所有 latch 顺序下 `FUSECTRL` 保持 IDLE、`CMD_READ(540)=0`（`SRAM_BLOCKED_AT_DSOV1`）；`DEBUGCTRL.bit7=0x80` 跨 FLR/SBR/SW_RESET/D3hot/Link Disable 存活，但 coupled fundamental SBR（`XVE 0x88700 bit17=1, count>=1`）在 Row0/1 sense 前清 0 并完整冷复位 AON（可作不断电冷重置原语，但重置后仍 `DSOV=1`/`RESENSE=1`/`0x821058=1`）。GA102 最早 UEFI 样本已 `handoff=1`，无 pre-scrubber 窗口；Row0/1 sense 与 DSOV/RESENSE 由硬件 POR FSM 在 BROM/FWSEC/DevInit 之前锁存。开满 22/22 NV_FUSE PLM、59 写 doors59 13/13 gates 全开后仍无隐藏 fuse/floorsweep bank；`FBPA 0x9a0148` heavy-secure 写被拒（保持 `0xffffff0f`），`0/57` read-blocked PLM 跨 FLR 存活；`RED_SWITCH` 打开也没用，cut TPC slots 读写仍 `0xbadf1300`，PRI ring 重枚举按 DSOV 锁定的 STATUS 再次剪枝。
+- **多卡复现**：GA102 `2206`/`2216`/`2208`、GA104 `2484` 的 6/27/59 写均 `ResenseBlocked`；#470 另一张 `2206` 六写与 59 写均 34→34 TPC（13/13 gates 全开）；#404 补录的 `W1nCwC` 同卡两次失败交棒后出现 Code 12（`0xC0000018`，断电 ~30 s 恢复，原因未定），#421 `AdaddaRx` 双健康 OPT cut 仍 34→34；`ssdiag 0.9.13` 干净冷启仍 `NOT_UNLOCKED`/34 TPC。
+
+因此 30 系 OPT cut 的软件路径已由“理论推断”闭合为实机负证据（硬件门 + POR 锁存 + 洞写的 write-ignore）；#404/#421/#470 的多写 `ResenseBlocked` 与直写丢弃为同一堵墙。在验证前不把 30 系 TPC 解锁列为可用功能；plain RECONF cut 的 Ada OVR 路线不受影响（GA10x 消费卡缺口为 OPT，不是 RECONF）。
+
+**2026-12-29 GA102 实验臂（issue #169/#404；实测结果见 #404 归档与上段）**：loader 为 GA102
 开放显式 `tpc_unlock`/`tpc_lock`（自动模式与 `gpc_unlock` 仍拒绝），并新增六写
 GA102 载荷（开 FEAT / RECONFIG / `0x8200d0` / `0x8200e0`，尝试 heavy-secure
 `0x821058=0` 与直写 `0x820760=0`）。宿主流程在 `0x821058` 读回非 0 时返回

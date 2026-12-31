@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<gpuz_dump>
+  <version>2.72.0</version>
+  <card>
+    <location>47:0:0</location>
+    <cardname>NVIDIA GeForce GTX 1660 SUPER</cardname>
+    <vendor>NVIDIA</vendor>
+    <vendorid>10DE</vendorid>
+    <gpuname>TU116</gpuname>
+    <diesize>284</diesize>
+    <transistors>6600</transistors>
+    <processsize>12</processsize>
+    <releasedate>Oct 29, 2019</releasedate>
+    <deviceid>21C4</deviceid>
+    <subsysid>13D3</subsysid>
+    <subvendor>NVIDIA</subvendor>
+    <subvendorid>10DE</subvendorid>
+    <gpurevision>A1</gpurevision>
+    <biosversion>90.16.42.00.01</biosversion>
+    <biosuefi>1</biosuefi>
+    <businterface>PCIe x16 3.0 @ x16 3.0</businterface>
+    <directxsupport>12 (12_1)</directxsupport>
+    <memtype>GDDR6</memtype>
+    <memvendor>Micron</memvendor>
+    <membuswidth>192</membuswidth>
+    <memsize>6144</memsize>
+    <numrops>48</numrops>
+    <numtmus>96</numtmus>
+    <numshadersvertex></numshadersvertex>
+    <numshaderspixel></numshaderspixel>
+    <numshadersunified>1536</numshadersunified>
+    <driverversion>32.0.16.1714 (NVIDIA 617.14) / Win11 64</driverversion>
+    <whql>WHQL</whql>
+    <driverdate>Sep 17, 2026</driverdate>
+    <fillratepixel>85.7</fillratepixel>
+    <fillratetexel>171.4</fillratetexel>
+    <membandwidth>336.0</membandwidth>
+    <clockgpu>1530</clockgpu>
+    <clockmem>1750</clockmem>
+    <clockshader></clockshader>
+    <clockgpudefault>1530</clockgpudefault>
+    <clockmemdefault>1750</clockmemdefault>
+    <clockshaderdefault></clockshaderdefault>
+    <clockgpuboost>1785</clockgpuboost>
+    <clockgpuboostdefault>1785</clockgpuboostdefault>
+    <multigpuname>NVIDIA SLI</multigpuname>
+    <multigpu0>Disabled </multigpu0>
+    <cuda>1</cuda>
+    <opencl>1</opencl>
+    <dxcompute>1</dxcompute>
+    <physx>1</physx>
+    <dxr>1</dxr>
+    <directml>1</directml>
+    <opengl>1</opengl>
+    <resizablebar>Disabled</resizablebar>
+  </card>
+</gpuz_dump>

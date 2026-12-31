@@ -1,0 +1,34 @@
+progress elapsed=60s launches=84883 blocks_verified=65190144 mismatches=0 smids=24
+progress elapsed=120s launches=162595 blocks_verified=124872960 mismatches=0 smids=24
+progress elapsed=180s launches=238718 blocks_verified=183335424 mismatches=0 smids=24
+progress elapsed=240s launches=314707 blocks_verified=241694976 mismatches=0 smids=24
+progress elapsed=300s launches=390678 blocks_verified=300040704 mismatches=0 smids=24
+progress elapsed=360s launches=466519 blocks_verified=358286592 mismatches=0 smids=24
+progress elapsed=420s launches=543136 blocks_verified=417128448 mismatches=0 smids=24
+progress elapsed=480s launches=621033 blocks_verified=476953344 mismatches=0 smids=24
+progress elapsed=540s launches=696878 blocks_verified=535202304 mismatches=0 smids=24
+progress elapsed=600s launches=772744 blocks_verified=593467392 mismatches=0 smids=24
+progress elapsed=660s launches=848598 blocks_verified=651723264 mismatches=0 smids=24
+progress elapsed=720s launches=924203 blocks_verified=709787904 mismatches=0 smids=24
+progress elapsed=780s launches=1002707 blocks_verified=770078976 mismatches=0 smids=24
+progress elapsed=840s launches=1079758 blocks_verified=829254144 mismatches=0 smids=24
+progress elapsed=900s launches=1151088 blocks_verified=884035584 mismatches=0 smids=24
+progress elapsed=960s launches=1228974 blocks_verified=943852032 mismatches=0 smids=24
+progress elapsed=1020s launches=1307135 blocks_verified=1003879680 mismatches=0 smids=24
+progress elapsed=1080s launches=1381340 blocks_verified=1060869120 mismatches=0 smids=24
+progress elapsed=1140s launches=1457839 blocks_verified=1119620352 mismatches=0 smids=24
+progress elapsed=1200s launches=1534013 blocks_verified=1178121984 mismatches=0 smids=24
+progress elapsed=1260s launches=1614067 blocks_verified=1239603456 mismatches=0 smids=24
+progress elapsed=1320s launches=1695295 blocks_verified=1301986560 mismatches=0 smids=24
+progress elapsed=1380s launches=1776287 blocks_verified=1364188416 mismatches=0 smids=24
+progress elapsed=1440s launches=1856603 blocks_verified=1425871104 mismatches=0 smids=24
+progress elapsed=1500s launches=1937915 blocks_verified=1488318720 mismatches=0 smids=24
+progress elapsed=1560s launches=2019016 blocks_verified=1550604288 mismatches=0 smids=24
+progress elapsed=1620s launches=2100536 blocks_verified=1613211648 mismatches=0 smids=24
+progress elapsed=1680s launches=2181515 blocks_verified=1675403520 mismatches=0 smids=24
+progress elapsed=1740s launches=2259739 blocks_verified=1735479552 mismatches=0 smids=24
+device=NVIDIA GeForce GTX 1650 sm_count=24 grid=768 threads=128
+launches=2332687 blocks_verified=1791503616 iterations_per_lane=2048 elapsed=1800.0s
+integer_mismatches=0 fp32_mismatches=0
+distinct_smid_count=24 smids=0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
+PASS: integer and FP32 outputs matched the host reference bit-for-bit on every launched block

@@ -433,47 +433,123 @@ fn occ_ok_after_resize(
     })
 }
 
+#[derive(Clone, Copy)]
+enum PackOrder {
+    After,
+    Before,
+}
+
+fn fixed_blockers(occ: &[Window], keep0: &[Window], movers: &[Window]) -> alloc::vec::Vec<Window> {
+    let mut fixed = alloc::vec::Vec::new();
+    for o in occ.iter().chain(keep0.iter()) {
+        if !movers.iter().any(|m| m == o) {
+            push_unique(&mut fixed, *o);
+        }
+    }
+    fixed
+}
+
+/// Pack every relocatable sibling next to `want` inside `ceiling`.
+/// `After` preserves the historical layout (movers ascending after the
+/// aperture). `Before` mirrors it descending below the aperture: the
+/// issue #446 top-slot case needs the 32 MiB sibling at 0x77FE000000
+/// because the 32 GiB aperture ends exactly at the ceiling. `fixed` is
+/// every occupancy that must not be overlapped (all occ entries except
+/// the movers' own vacated slots, plus keep0).
+fn pack_movers(
+    want: Window,
+    movers: &[Window],
+    fixed: &[Window],
+    order: PackOrder,
+    ceiling: Window,
+) -> Option<(alloc::vec::Vec<(Window, u64)>, alloc::vec::Vec<Window>)> {
+    let mut reloc = alloc::vec::Vec::with_capacity(movers.len());
+    let mut placed: alloc::vec::Vec<Window> = alloc::vec::Vec::with_capacity(movers.len());
+    match order {
+        PackOrder::After => {
+            let mut cursor = want.end.checked_add(1)?;
+            for m in movers {
+                let len = m.len();
+                if len == 0 {
+                    return None;
+                }
+                let mut at = align_up(cursor, len)?;
+                let mut tries = 0usize;
+                loop {
+                    let me = window_at(at, len)?;
+                    if !ceiling.contains_window(&me) {
+                        return None;
+                    }
+                    if let Some(block) = fixed.iter().chain(placed.iter()).find(|b| b.overlaps(&me)) {
+                        cursor = block.end.checked_add(1)?;
+                        at = align_up(cursor, len)?;
+                        tries += 1;
+                        if tries > 256 {
+                            return None;
+                        }
+                    } else {
+                        reloc.push((*m, at));
+                        placed.push(me);
+                        break;
+                    }
+                }
+            }
+        }
+        PackOrder::Before => {
+            let mut limit_end = want.start.checked_sub(1)?;
+            let last = movers.len().saturating_sub(1);
+            for (i, m) in movers.iter().enumerate() {
+                let len = m.len();
+                if len == 0 {
+                    return None;
+                }
+                let mut tries = 0usize;
+                loop {
+                    let end_excl = limit_end.checked_add(1)?;
+                    let aligned_excl = end_excl - (end_excl % len);
+                    let at = aligned_excl.checked_sub(len)?;
+                    let me = window_at(at, len)?;
+                    if !ceiling.contains_window(&me) {
+                        return None;
+                    }
+                    if let Some(block) = fixed.iter().chain(placed.iter()).find(|b| b.overlaps(&me)) {
+                        limit_end = block.start.checked_sub(1)?;
+                        tries += 1;
+                        if tries > 256 {
+                            return None;
+                        }
+                    } else {
+                        reloc.push((*m, at));
+                        placed.push(me);
+                        if i < last {
+                            limit_end = me.start.checked_sub(1)?;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Some((reloc, placed))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn build_single_plan(
+fn build_single_plan_packed(
     base: u64,
     want: Window,
     old0: Option<Window>,
     occ: &[Window],
     keep0: &[Window],
     movers: &[Window],
+    reloc: &[(Window, u64)],
+    placed: &[Window],
     relocate: bool,
     ceiling: Window,
 ) -> Option<ChainPlan> {
-    let mut reloc = alloc::vec::Vec::new();
     let mut cover0: alloc::vec::Vec<Window> = keep0.to_vec();
+    cover0.extend_from_slice(placed);
     let mut start = want.start;
     let mut end = want.end;
-    if relocate {
-        let mut cursor = want.end.checked_add(1)?;
-        for m in movers {
-            let len = m.len();
-            let mut at = align_up(cursor, len)?;
-            let mut tries = 0usize;
-            loop {
-                let me = window_at(at, len)?;
-                if let Some(block) = keep0.iter().find(|b| b.overlaps(&me)) {
-                    cursor = block.end.checked_add(1)?;
-                    at = align_up(cursor, len)?;
-                    tries += 1;
-                    if tries > 64 {
-                        return None;
-                    }
-                } else {
-                    reloc.push((*m, at));
-                    cover0.push(me);
-                    start = start.min(me.start);
-                    end = end.max(me.end);
-                    cursor = me.end.checked_add(1)?;
-                    break;
-                }
-            }
-        }
-    }
     for c in &cover0 {
         start = start.min(c.start);
         end = end.max(c.end);
@@ -492,8 +568,40 @@ fn build_single_plan(
     Some(ChainPlan {
         base,
         levels: alloc::vec![LevelPlan { old: old0, new: n0 }],
-        reloc,
+        reloc: reloc.to_vec(),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_single_plan(
+    base: u64,
+    want: Window,
+    old0: Option<Window>,
+    occ: &[Window],
+    keep0: &[Window],
+    movers: &[Window],
+    relocate: bool,
+    ceiling: Window,
+) -> Option<ChainPlan> {
+    if !relocate {
+        return build_single_plan_packed(
+            base, want, old0, occ, keep0, movers, &[], &[], false, ceiling,
+        );
+    }
+    let fixed = fixed_blockers(occ, keep0, movers);
+    let orders = [PackOrder::After, PackOrder::Before];
+    let n_orders = if movers.is_empty() { 1 } else { 2 };
+    for &order in &orders[..n_orders] {
+        let Some((reloc, placed)) = pack_movers(want, movers, &fixed, order, ceiling) else {
+            continue;
+        };
+        if let Some(plan) = build_single_plan_packed(
+            base, want, old0, occ, keep0, movers, &reloc, &placed, true, ceiling,
+        ) {
+            return Some(plan);
+        }
+    }
+    None
 }
 
 /// Shared single-level planner. `plan_placement` (legacy public API) and
@@ -733,52 +841,29 @@ fn push_unique(out: &mut alloc::vec::Vec<Window>, w: Window) {
 /// windows level 0 must cover at their current positions (keep mode:
 /// every window over the old innermost window; relocate mode: only the
 /// non-relocatable fixed occupants). In relocate mode `movers` are
-/// packed after the new aperture, skipping `keep0`.
+/// packed next to the new aperture, after first then before (issue #446:
+/// the top-slot aperture ends at the ceiling, so the sibling must sit
+/// below it).
 #[allow(clippy::too_many_arguments)]
-fn build_chain_plan(
+fn build_chain_plan_packed(
     base: u64,
     want: Window,
     wins: &[Window],
     occ: &[Window],
     keep0: &[Window],
     movers: &[Window],
+    reloc: &[(Window, u64)],
+    placed: &[Window],
     relocate: bool,
     ceiling: Window,
 ) -> Option<ChainPlan> {
     let old0 = wins[0];
     let relocated_old: &[Window] = if relocate { movers } else { &[] };
     let mut levels = alloc::vec::Vec::with_capacity(wins.len());
-    let mut reloc = alloc::vec::Vec::new();
     let mut cover0: alloc::vec::Vec<Window> = keep0.to_vec();
+    cover0.extend_from_slice(placed);
     let mut start = want.start;
     let mut end = want.end;
-
-    if relocate {
-        let mut cursor = want.end.checked_add(1)?;
-        for m in movers {
-            let len = m.len();
-            let mut at = align_up(cursor, len)?;
-            let mut tries = 0usize;
-            loop {
-                let me = window_at(at, len)?;
-                if let Some(block) = keep0.iter().find(|b| b.overlaps(&me)) {
-                    cursor = block.end.checked_add(1)?;
-                    at = align_up(cursor, len)?;
-                    tries += 1;
-                    if tries > 64 {
-                        return None;
-                    }
-                } else {
-                    reloc.push((*m, at));
-                    cover0.push(me);
-                    start = start.min(me.start);
-                    end = end.max(me.end);
-                    cursor = me.end.checked_add(1)?;
-                    break;
-                }
-            }
-        }
-    }
     for c in &cover0 {
         start = start.min(c.start);
         end = end.max(c.end);
@@ -839,7 +924,43 @@ fn build_chain_plan(
     if levels.iter().all(|l| l.old == Some(l.new)) {
         return None;
     }
-    Some(ChainPlan { base, levels, reloc })
+    Some(ChainPlan {
+        base,
+        levels,
+        reloc: reloc.to_vec(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_chain_plan(
+    base: u64,
+    want: Window,
+    wins: &[Window],
+    occ: &[Window],
+    keep0: &[Window],
+    movers: &[Window],
+    relocate: bool,
+    ceiling: Window,
+) -> Option<ChainPlan> {
+    if !relocate {
+        return build_chain_plan_packed(
+            base, want, wins, occ, keep0, movers, &[], &[], false, ceiling,
+        );
+    }
+    let fixed = fixed_blockers(occ, keep0, movers);
+    let orders = [PackOrder::After, PackOrder::Before];
+    let n_orders = if movers.is_empty() { 1 } else { 2 };
+    for &order in &orders[..n_orders] {
+        let Some((reloc, placed)) = pack_movers(want, movers, &fixed, order, ceiling) else {
+            continue;
+        };
+        if let Some(plan) = build_chain_plan_packed(
+            base, want, wins, occ, keep0, movers, &reloc, &placed, true, ceiling,
+        ) {
+            return Some(plan);
+        }
+    }
+    None
 }
 
 /// Plan placement across a bridge chain (`windows` ordered innermost
@@ -1985,6 +2106,59 @@ mod tests {
             &[],
         );
         assert!(got.is_none());
+    }
+
+    #[test]
+    fn issue446_top_slot_relocates_sibling_before_the_aperture() {
+        // Issue #446 (MSI B660M MORTAR + 2x modded RTX 3080 20GB):
+        // host _CRS 256 GiB [0x40_0000_0000, 0x7f_ffff_ffff]; iGPU BAR2
+        // occupies the lower 128 GiB; all 32G-aligned slots except the
+        // top one are occupied. The top slot's 32G aperture ends exactly
+        // at the ceiling, so the target's own 32M BAR3 (old 0x60_1000_0000,
+        // in the target's 288M parent PF window) must be relocated BELOW
+        // the aperture to 0x77_fe00_0000. This used to be refused because
+        // sibling packing only searched after want.end.
+        let ceiling = Window::new(0x40_0000_0000, 0x7f_ffff_ffff).unwrap();
+        let pf = Window::new(0x60_0000_0000, 0x60_11ff_ffff).unwrap(); // 288M
+        let igpu_bar2 = Window::new(0x40_0000_0000, 0x5f_ffff_ffff).unwrap();
+        let igpu_bar0 = w(0x60_3300_0000, 256 << 20);
+        let cluster = Window::new(0x60_3410_0000, 0x60_3412_bfff).unwrap();
+        let gpu0_win = Window::new(0x68_0000_0000, 0x70_01ff_ffff).unwrap();
+        let gpu0_bar1 = w(0x68_0000_0000, 32 << 30);
+        let gpu0_bar3 = w(0x70_0000_0000, 32 << 20);
+        let gpu1_bar3 = w(0x60_1000_0000, 32 << 20);
+        let used = [
+            igpu_bar2,
+            igpu_bar0,
+            cluster,
+            gpu0_win,
+            gpu0_bar1,
+            gpu0_bar3,
+            gpu1_bar3,
+        ];
+        let got = plan_placement_chain(
+            Some(w(0x60_0000_0000, 256 << 20)),
+            32 << 30,
+            &[Some(pf)],
+            &used,
+            Some(ceiling),
+            &[gpu0_win],
+            &[gpu1_bar3],
+        )
+        .expect("top slot must host GPU1 with its BAR3 below");
+        let ChainPlacement::Expand(p) = got else {
+            panic!("expected Expand, got {got:?}");
+        };
+        assert_eq!(p.base, 0x78_0000_0000);
+        assert_eq!(p.levels.len(), 1);
+        assert_eq!(p.levels[0].old, Some(pf));
+        assert_eq!(
+            p.levels[0].new,
+            Window::new(0x77_fe00_0000, 0x7f_ffff_ffff).unwrap()
+        );
+        assert_eq!(p.reloc, alloc::vec![(gpu1_bar3, 0x77_fe00_0000)]);
+        assert!(p.levels[0].new.contains_window(&Window::from_start_len(0x78_0000_0000, 32 << 30).unwrap()));
+        assert!(p.levels[0].new.contains_window(&w(0x77_fe00_0000, 32 << 20)));
     }
 
 }

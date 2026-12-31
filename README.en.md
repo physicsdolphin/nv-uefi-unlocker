@@ -1,7 +1,9 @@
 # nv-uefi-unlocker: Revert Gimpvidia's limit · [FAQ](docs/faq.en.md)
 
-## UPDATE: 2026/11/12 UTC+8 Wait, how did Gimpvidia's job title get reverted too??!!
-## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 makes Gimpvidia resign, and writing 0x00000000 reinstates him
+## UPDATE: 2026/12/31 UTC+8 GTX 1650 (TU106 build `1f0a`) unlocks to a full TU106: 14→36 SM (**+157% CUDA cores**), 7→18 TPC, 3/3 GPC; the Tensor/RT arrays come back with the SMs and the Tensor path goes from dead to alive (HMMA 0.79→45.41/61.43 TFLOPS; Cyberpunk DLSS/RT ×1.39–3.54) — a GTX becomes RTX! ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
+## UPDATE: 2026/12/29 UTC+8 The TPC-Unlock Championship officially kicks off today! (Full support for the 16/20/40 series — try your luck in the silicon lottery!)
+## UPDATE: 2026/11/12 UTC+8 Bro, how did you even revert Jensen's title too??!!
+## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 to Jensen makes him resign — writing 0x00000000 gets him back
 
 [中文](README.md) | [English](README.en.md)
 
@@ -9,7 +11,7 @@
 
 ## **["U SAY WHAT? — Gimpvidia's limit can be reverted???"](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html)**
 
-[![version](https://img.shields.io/badge/version-2.3.0--rc6-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.3.0-rc6)
+[![version](https://img.shields.io/badge/version-2.3.0--rc7-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.3.0-rc7)
 [![GeForce](https://img.shields.io/badge/GeForce-GTX%2016%20%7C%20RTX%2020%2F30%2F40-green)](docs/compatibility.en.md)
 [![platform](https://img.shields.io/badge/platform-UEFI%20pre%20driver%20%7C%20Win%20%2F%20Linux%20%2F%20Hackintosh-blue)](docs/faq.en.md)
 [![license](https://img.shields.io/badge/license-GPL--2.0-blue)](LICENSE)
@@ -32,13 +34,26 @@ Unlock your NVIDIA GPU’s Tensor compute performance. Boot from a USB stick, un
 
 ## Compatibility at a glance
 
-| Series | Support |
-| --- | --- |
-| GTX 16 · Turing | All models supported for unlock (CMP 30HX included): four-gate 64 KB golden + volatile fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR; ReBAR and 20-series-standard `tpc_unlock` available; downstream cmp30hx-unlocker field-proven route, mainline per-card records accumulating |
-| RTX 20 · Turing | Fully compatible, laptops and desktops |
-| RTX 30 · Ampere GA10x | Fully compatible, laptops and desktops |
-| RTX 40 · Ada | Fully compatible, laptops and desktops |
-| Pascal and older / GA100 / RTX 50 | Unsupported |
+> Unlock compatibility table: what each generation can unlock and where the boundaries still are (all four families cover laptops and desktops). Per-card evidence and limitations live in the [full compatibility matrix](docs/compatibility.en.md).
+
+| Series · family | Compute rate (SM / Tensor) | Core unlock (SM / TPC / GPC) | Quadro hardware graphics | ReBAR / large BAR1 |
+| --- | --- | --- | --- | --- |
+| **GTX 16** · Turing TU116/TU117 (incl. CMP 30HX); exception: TU106-based GTX 1650 `1f0a` | ✅ Volatile fuse-shadow clear of `OPT_SM_SPEED_SELECT_*` (readback proven; measured throughput gain pending benchmark) | ✅ `tpc_unlock` recovers healthy `[OFF]` TPCs (GTX 1650 14→16 SM; 1650 SUPER 20→24 SM); whole-GPC two-pass `gpc_unlock` is a candidate; **TU106-based GTX 1650 `1f0a` succeeded: rc7 whole-GPC0 + all TPCs revived 14→36 SM (+157% CUDA cores), Tensor/RT arrays restored with the full TU106 (GTX→RTX capability), [#449]** | ❌ Not supported (standard flow skips it) | ✅ Loader XVE pair (Turing ReBAR, `rebar = auto`) |
+| **RTX 20** · Turing TU102/TU104/TU106 (incl. CMP 40HX/50HX) | ✅ FEAT `SS0/SS1`: FP16·FP32acc tensor half-rate lifted (up to ~2×) | ✅ `tpc_unlock` (2080 Ti 34→36 TPC / 68→72 SM; 2060 Mobile 30→34 SM); ✅ whole-GPC two-pass FLR `gpc_unlock` (RTX 2060 30→44 SM first proof; other TU102/TU106 per-card candidates, non-FLR cards excluded) | ✅ Default ON (RTX 2070 OpenGL paths 26–36×) | ✅ Loader XVE pair, BAR1 up to 64 GiB |
+| **RTX 30** · Ampere GA10x (incl. CMP 90HX) | ✅ FEAT `SS0/SS1`: FP16/BF16/TF32 half-rate lifted (up to ~2×) | ❌ Not recoverable today (DSOV blocks Row-0/1 re-sense; GA102 experimental arm has no silicon success, field readback is `ResenseBlocked`) | ✅ Default ON (3080 Ti FE 27.95×, etc.) | ✅ Native ReBAR; loader can place/expand the window |
+| **RTX 40** · Ada AD10x | ✅ FEAT `SS0/SS1`: FP16/BF16/TF32/FP8 half-rate lifted (up to ~2×) | ⚠️ Plain `[REC]` cuts only: in-OS `ssdiag --ovr-race` three-phase OVR revival (4050 20→24 SM, 4080 76→80 SM, 4090 128→130 SM, etc.); `tpc_unlock`/whole-GPC not applicable | ✅ Default ON (same register path as 30 series; Ada silicon verification pending) | ✅ Native ReBAR; reversed-order XVE pair after the unlock transaction (4090 48G can try the 64 GiB tier when the platform window allows) |
+| Pascal and older / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — |
+
+**Table notes**
+
+- **Special note for the TU106-based GTX 1650 `1f0a`**: it carries the GTX 16 brand but uses the RTX 20-series **TU106 die**. rc7 `gpc_unlock=all-off` + `tpc_unlock=all-off` revives the whole GPC0 row plus 5 extra TPCs (14→36 SM, **+157% CUDA cores**, 3/3 GPC, 0 cuts); the per-SM Tensor arrays and 1 RT core per SM come back with the SMs, giving a consumer GTX card full Tensor/RT hardware capability for the first time (stock Tensor path is effectively dead: HMMA 0.79 TFLOPS, FP16 3.3× slower than FP32; unlocked HMMA 45–61 TFLOPS, Cyberpunk DLSS Transformer2 20.19→71.39 fps, RT Medium 11.87→32.41 fps). The card still identifies as a 4 GB / 90 W `10de:1f0a` GTX 1650; only TU106-based 1650 SKUs have this hidden hardware, and TU116/TU117 really lack RT/Tensor cores ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449)).
+
+- Every unlock state is volatile, replayed by the loader on each boot and cleared by a full power-off. `tpc_unlock`/`gpc_unlock` and ReBAR topology changes are incompatible with S3 (S3 resume bypasses the loader) — use S4 or a cold boot.
+- Compute rate: on 20/30/40 series the unlock lifts the factory-half-rate FP32-accumulate tensor paths; FP16 (FP16acc) / INT8 / INT16 / INT32 / FP32 / FP64 are full-rate from the factory and are not unlock targets. CMP mining cards additionally carry ÷32 clamps on all paths (32× ceiling).
+- Core unlock recovers only healthy `[OFF]` TPCs and preserves factory `[DEF]`/DISABLE_CP; forcing `[DEF]` crashes the driver or raises illegal-address errors (see the [Turing TPC unlock matrix](docs/turing-tpc-unlock-matrix.md)). Ada OVR is run in-OS by `ssdiag --ovr-race` (Linux `diag-unlock.py --ovr-race`) inside the driver-enable window, and only cancels plain `[REC]` cuts; `[OPT]`/`[DEF]`/whole-GPC disables are not recoverable.
+- The 16-series standard flow = four-gate 64 KB golden + volatile fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR (four gates stay OPEN; Windows acceptance proven by downstream cmp30hx-unlocker), also clearing the three Gen3-disable shadows and applying the XVE/XP Gen3 policy/TLS. CMP 40HX's separate Gen3 stage is default-OFF and offline-only (+2 SM/TPC extension deferred), and CMP 50HX Gen2 is research-tier.
+- Quadro override is default ON (20/30/40 series; 16 series skips it) and only affects specific hardware paths such as `GL_LINE_SMOOTH`, `GL_LIGHT_MODEL_TWO_SIDE` and CAD wireframe (~26–39×), not general compute; disable it with `quadro = false` or `\tx-no-quadro.txt`.
+- Unsupported families: Pascal and older / GA100 / Hopper / RTX 50. Blackwell (RTX 50) has no SEC2 segment in its boot chain, so no carrier exists.
 
 ## Community success reports and reproductions
 

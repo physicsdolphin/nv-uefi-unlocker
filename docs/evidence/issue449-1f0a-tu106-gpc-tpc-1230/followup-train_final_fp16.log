@@ -1,0 +1,93 @@
+torch 2.14.1+cu126 (CUDA 12.6), NVIDIA GeForce GTX 1650
+optimizations: {'cudnn.benchmark': True, 'cudnn.deterministic': False, 'cudnn.allow_tf32': True, 'matmul.allow_tf32': True, 'float32_matmul_precision': 'high', 'matmul.fp32_precision': 'tf32', 'cudnn.conv.fp32_precision': 'tf32', 'gpu': 'NVIDIA GeForce GTX 1650', 'compute_capability': '7.5', 'sm_count': 36, 'tf32_hardware': False}
+model: 3.017M params | layer=4 head=4 kv_head=2 embd=256 ffn=704 block=256
+architecture: RoPE, RMSNorm, SwiGLU(hidden=704), GQA(4q/2kv), QK-Norm, value-residual(layer0), tied-embeddings, no-bias
+data: WikiText-103 raw | train=541.1 MB | val=1.15 MB
+budget: 6000 steps x 8192 tokens = 49.15M unique tokens (9.08% of train split, 16.3 tokens/param)
+compile=reduce-overhead fullgraph=True | precision=auto->float16 autocast=True scaler=True | optimizer=AdamW(fused) | lr=0.001 warmup=150
+trainable params: 3,017,475 | eval batches: 32
+[eval] step=0 val_loss=5.6204 ppl=276.0 bpb=8.1085
+[train] step=  100 loss=3.1664 lr=6.67e-04 tok/s=  310403 elapsed=   5.4s
+[train] step=  200 loss=1.8998 lr=1.00e-03 tok/s=  318805 elapsed=   8.0s
+[train] step=  300 loss=1.6549 lr=9.99e-04 tok/s=  314787 elapsed=  10.6s
+[train] step=  400 loss=1.5658 lr=9.96e-04 tok/s=  312469 elapsed=  13.2s
+[train] step=  500 loss=1.5152 lr=9.92e-04 tok/s=  317966 elapsed=  15.8s
+[eval ] step=  500 val_loss=1.4835 ppl=4.4 bpb=2.1402
+[train] step=  600 loss=1.4789 lr=9.87e-04 tok/s=  325088 elapsed=  19.1s
+[train] step=  700 loss=1.4570 lr=9.81e-04 tok/s=  325135 elapsed=  21.7s
+[train] step=  800 loss=1.4314 lr=9.73e-04 tok/s=  312916 elapsed=  24.3s
+[train] step=  900 loss=1.4156 lr=9.64e-04 tok/s=  321666 elapsed=  26.8s
+[train] step= 1000 loss=1.3969 lr=9.54e-04 tok/s=  331493 elapsed=  29.3s
+[eval ] step= 1000 val_loss=1.3791 ppl=4.0 bpb=1.9896
+[train] step= 1100 loss=1.3838 lr=9.43e-04 tok/s=  331455 elapsed=  32.0s
+[train] step= 1200 loss=1.3759 lr=9.30e-04 tok/s=  331717 elapsed=  34.5s
+[train] step= 1300 loss=1.3668 lr=9.17e-04 tok/s=  331661 elapsed=  36.9s
+[train] step= 1400 loss=1.3528 lr=9.03e-04 tok/s=  331610 elapsed=  39.4s
+[train] step= 1500 loss=1.3465 lr=8.87e-04 tok/s=  331701 elapsed=  41.9s
+[eval ] step= 1500 val_loss=1.3313 ppl=3.8 bpb=1.9206
+[train] step= 1600 loss=1.3427 lr=8.70e-04 tok/s=  331525 elapsed=  44.6s
+[train] step= 1700 loss=1.3210 lr=8.53e-04 tok/s=  319546 elapsed=  47.2s
+[train] step= 1800 loss=1.3225 lr=8.35e-04 tok/s=  328103 elapsed=  49.7s
+[train] step= 1900 loss=1.3172 lr=8.16e-04 tok/s=  330925 elapsed=  52.1s
+[train] step= 2000 loss=1.3100 lr=7.96e-04 tok/s=  331249 elapsed=  54.6s
+[eval ] step= 2000 val_loss=1.2940 ppl=3.6 bpb=1.8668
+[train] step= 2100 loss=1.3045 lr=7.75e-04 tok/s=  330260 elapsed=  57.3s
+[train] step= 2200 loss=1.3016 lr=7.54e-04 tok/s=  331219 elapsed=  59.8s
+[train] step= 2300 loss=1.2965 lr=7.32e-04 tok/s=  330878 elapsed=  62.3s
+[train] step= 2400 loss=1.2839 lr=7.10e-04 tok/s=  331094 elapsed=  64.7s
+[train] step= 2500 loss=1.2837 lr=6.87e-04 tok/s=  330876 elapsed=  67.2s
+[eval ] step= 2500 val_loss=1.2671 ppl=3.6 bpb=1.8280
+[train] step= 2600 loss=1.2746 lr=6.64e-04 tok/s=  330763 elapsed=  69.9s
+[train] step= 2700 loss=1.2684 lr=6.40e-04 tok/s=  331414 elapsed=  72.4s
+[train] step= 2800 loss=1.2622 lr=6.16e-04 tok/s=  331113 elapsed=  74.9s
+[train] step= 2900 loss=1.2620 lr=5.92e-04 tok/s=  330992 elapsed=  77.4s
+[train] step= 3000 loss=1.2616 lr=5.68e-04 tok/s=  330838 elapsed=  79.8s
+[eval ] step= 3000 val_loss=1.2421 ppl=3.5 bpb=1.7920
+[train] step= 3100 loss=1.2560 lr=5.44e-04 tok/s=  330232 elapsed=  82.5s
+[train] step= 3200 loss=1.2498 lr=5.20e-04 tok/s=  330536 elapsed=  85.0s
+[train] step= 3300 loss=1.2466 lr=4.96e-04 tok/s=  330774 elapsed=  87.5s
+[train] step= 3400 loss=1.2430 lr=4.72e-04 tok/s=  330100 elapsed=  90.0s
+[train] step= 3500 loss=1.2401 lr=4.48e-04 tok/s=  330667 elapsed=  92.5s
+[eval ] step= 3500 val_loss=1.2220 ppl=3.4 bpb=1.7630
+[train] step= 3600 loss=1.2364 lr=4.25e-04 tok/s=  330743 elapsed=  95.2s
+[train] step= 3700 loss=1.2341 lr=4.02e-04 tok/s=  330845 elapsed=  97.6s
+[train] step= 3800 loss=1.2280 lr=3.79e-04 tok/s=  330736 elapsed= 100.1s
+[train] step= 3900 loss=1.2211 lr=3.57e-04 tok/s=  330655 elapsed= 102.6s
+[train] step= 4000 loss=1.2194 lr=3.36e-04 tok/s=  330541 elapsed= 105.1s
+[eval ] step= 4000 val_loss=1.2072 ppl=3.3 bpb=1.7415
+[train] step= 4100 loss=1.2182 lr=3.15e-04 tok/s=  330271 elapsed= 107.8s
+[train] step= 4200 loss=1.2136 lr=2.95e-04 tok/s=  330730 elapsed= 110.3s
+[train] step= 4300 loss=1.2055 lr=2.75e-04 tok/s=  330249 elapsed= 112.8s
+[train] step= 4400 loss=1.2025 lr=2.56e-04 tok/s=  330715 elapsed= 115.2s
+[train] step= 4500 loss=1.2013 lr=2.38e-04 tok/s=  330428 elapsed= 117.7s
+[eval ] step= 4500 val_loss=1.1917 ppl=3.3 bpb=1.7193
+[train] step= 4600 loss=1.2022 lr=2.21e-04 tok/s=  315175 elapsed= 120.5s
+[train] step= 4700 loss=1.2034 lr=2.05e-04 tok/s=  320667 elapsed= 123.1s
+[train] step= 4800 loss=1.1991 lr=1.90e-04 tok/s=  331167 elapsed= 125.6s
+[train] step= 4900 loss=1.1982 lr=1.76e-04 tok/s=  319528 elapsed= 128.1s
+[train] step= 5000 loss=1.1906 lr=1.63e-04 tok/s=  304420 elapsed= 130.8s
+[eval ] step= 5000 val_loss=1.1799 ppl=3.3 bpb=1.7022
+[train] step= 5100 loss=1.1965 lr=1.52e-04 tok/s=  318178 elapsed= 133.7s
+[train] step= 5200 loss=1.1916 lr=1.41e-04 tok/s=  318824 elapsed= 136.2s
+[train] step= 5300 loss=1.1818 lr=1.32e-04 tok/s=  311475 elapsed= 138.9s
+[train] step= 5400 loss=1.1844 lr=1.23e-04 tok/s=  302094 elapsed= 141.6s
+[train] step= 5500 loss=1.1836 lr=1.16e-04 tok/s=  306930 elapsed= 144.2s
+[eval ] step= 5500 val_loss=1.1717 ppl=3.2 bpb=1.6905
+[train] step= 5600 loss=1.1819 lr=1.10e-04 tok/s=  309428 elapsed= 147.1s
+[train] step= 5700 loss=1.1820 lr=1.06e-04 tok/s=  304386 elapsed= 149.8s
+[train] step= 5800 loss=1.1809 lr=1.03e-04 tok/s=  328289 elapsed= 152.3s
+[train] step= 5900 loss=1.1732 lr=1.01e-04 tok/s=  331829 elapsed= 154.8s
+[train] step= 6000 loss=1.1768 lr=1.00e-04 tok/s=  331938 elapsed= 157.3s
+[eval ] step= 6000 val_loss=1.1671 ppl=3.2 bpb=1.6838
+
+--- sample ---
+The history of an outdoor between the politician East Mining in 16 – 1 . 
+
+ A series of four @-@ hours of the live base at the town , as made several parallels to the final time . In the 1930s , the season was instead received by the Swedish activity for all striterion . Research populations in the employee and the 19th border , the islands have been placed for interest in a lack of running . 
+
+ A form on the fighter , Monte was delayed by both the positions in low and implicit history , espending him , dev
+--- end sample ---
+
+done: steps=6000 tokens=49.15M | compile+first_step=2.8s | steady=25.21 ms/step | steady tok/s=324914 | train_wall=157.5s | total_wall=162.0s | peak_vram=400 MiB
+checkpoint: /home/akula/Projects/mini-transformer-train/outputs/final_fp16_checkpoint.pt
+metrics: /home/akula/Projects/mini-transformer-train/outputs/final_fp16_metrics.json

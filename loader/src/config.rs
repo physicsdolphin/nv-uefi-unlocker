@@ -460,9 +460,11 @@ pub fn flag(arm: FlagArm) -> bool {
     ini().is_some_and(|r| arm.from_ini(r)) || probe(arm.marker())
 }
 
-/// Opt-in CMP 40HX volatile fuse-shadow stage (`cmp_gen3` / `\tx-cmp-gen3.txt`).
-/// Default OFF; the identity gate in `main.rs` refuses any non-`10de:1f0b`
-/// card with zero writes even when armed.
+/// Opt-in CMP mining-card volatile fuse-shadow Gen3 stage (`cmp_gen3` /
+/// `\tx-cmp-gen3.txt`). Default OFF; the identity gate admits CMP 40HX
+/// (`1f0b`) and CMP 50HX (`1e09`) on the shared TU10x six-write payload/host
+/// path and CMP 30HX (`2189`) via the standard TU11x four-gate flow. Any
+/// other card is refused with zero writes even when armed.
 #[cfg(feature = "diag")]
 pub fn cmp_gen3() -> bool {
     flag(FlagArm::CmpGen3)

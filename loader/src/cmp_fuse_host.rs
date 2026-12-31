@@ -73,31 +73,8 @@ fn cfg_word(pci: &PciIo, offset: u32) -> Option<u32> {
 /// guarded). Mirrors the pure module's walk; used only to validate that the
 /// bridge is a root port (type 4) or root complex event collector (type 6).
 fn pcie_cap_with_type(pci: &PciIo) -> Option<(u8, u8)> {
-    let cap_ptr = cfg_word(pci, 0x34)?;
-    let mut offset = (cap_ptr & 0xff) as u8;
-    let mut seen = 0u64;
-    for _ in 0..48 {
-        if offset == 0 {
-            break;
-        }
-        if !(0x40..=0xfc).contains(&offset) || offset & 3 != 0 {
-            return None;
-        }
-        let bit = 1u64 << (offset / 4);
-        if seen & bit != 0 {
-            return None;
-        }
-        seen |= bit;
-        let header = cfg_word(pci, u32::from(offset))?;
-        if header & 0xff == 0x10 {
-            if offset > 0xcc || ((header >> 16) & 0xf) < 2 {
-                return None;
-            }
-            return Some((offset, ((header >> 20) & 0xf) as u8));
-        }
-        offset = ((header >> 8) & 0xff) as u8;
-    }
-    None
+    crate::pci_cap_core::pcie_cap_v2_info_unchecked_status(|off| cfg_word(pci, u32::from(off)))
+        .map(|info| (info.offset, info.port_type))
 }
 
 /// Upstream bridge discovery guard: only the target GPU and its own functions
@@ -736,7 +713,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     let auto = report.auto_unlock.map(|a| a.label()).unwrap_or("none");
     if report.die_name == "unknown" {
         info!(
-            "TPC-EDIT: DIE unknown (die_id=0x{:03x} PMC_BOOT_0={:#010x}) - unsupported/unknown die: PMC_BOOT_0 die_id has no registered TPC-EDIT layout (supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102)",
+            "TPC-EDIT: DIE unknown (die_id=0x{:03x} PMC_BOOT_0={:#010x}) - unsupported/unknown die: PMC_BOOT_0 die_id has no registered TPC-EDIT layout (supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102/GA103/GA104/GA106/GA107)",
             report.die_id, report.pmc_boot_0
         );
         if let Err(error) = report.result {
@@ -808,6 +785,14 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.resolved_gpc_unlock[5],
         report.resolved_gpc_unlock[6]
     );
+    if report.lock_emptied_gpcs != 0 {
+        info!(
+            "TPC-EDIT: LOCK-EMPTY GPC mask={:#x} expected_active_gpcs={} refresh_pending={} (tpc_lock left whole live GPC(s) with zero live TPCs; Turing commits through two-pass FLR + post-FLR topology verification)",
+            report.lock_emptied_gpcs,
+            report.ring_expected_active_gpcs,
+            report.topology_refresh_pending
+        );
+    }
     info!(
         "TPC-EDIT: GPC-LEVEL DISABLE before={:#x} after={:#x} CP before={:#x} after={:#x} DEF before={:#x} after={:#x} CTRL before={:#x} after={:#x} touched={}",
         report.gpc_disable_before,
@@ -857,9 +842,12 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
             report.pes_status_after[6],
             report.pes_touched
         );
+    }
+    if report.resolved_gpc_unlock.iter().any(|&v| v) || report.lock_emptied_gpcs != 0 {
         info!(
-            "TPC-EDIT: TOPOLOGY expected_active_gpcs={} GR_TOPO={:#x} RING_ENUM_GPC={:#x} ring_ran={} refresh_pending={} (pending => loader must FLR, re-latch and verify; TU10x Pass 2 required, TU11x standard FLR suffices)",
+            "TPC-EDIT: TOPOLOGY expected_active_gpcs={} lock_emptied_gpcs={:#x} GR_TOPO={:#x} RING_ENUM_GPC={:#x} ring_ran={} refresh_pending={} (pending => loader must FLR, re-latch and verify; TU10x Pass 2 required, TU11x standard FLR suffices)",
             report.ring_expected_active_gpcs,
+            report.lock_emptied_gpcs,
             report.readback_gr_topo,
             report.readback_ring_enum_gpc,
             report.ring_ran,
@@ -1122,7 +1110,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
             report.ada_resense_disable, report.ada_fuse_ctrl, report.ada_debugctrl
         );
     }
-    if report.die_name == "GA102" {
+    if matches!(cf::tpc_die_layout(report.pmc_boot_0).map(|l| l.bank), Some(cf::TpcBankKind::Ga10x)) {
         info!(
             "TPC-EDIT: GA10X-RESENSE SECURE_FUSE_RESENSE_DISABLE(0x821058)={:#010x} (payload heavy-secure clear probe: 0=gate cleared, 1=still locked) FUSE_CTRL={:#010x} DEBUGCTRL={:#010x} DSOV={:#010x} (host Row-0/1 sense runs only when the gate reads 0 and a target shadow change is requested)",
             report.ada_resense_disable,
@@ -1169,11 +1157,14 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     }
     match report.result {
         Ok(()) => info!(
-            "TPC-EDIT: RESULT OK - active TPC {} -> {}, SM {} -> {}; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff",
+            "TPC-EDIT: RESULT OK - active TPC {} -> {}, SM {} -> {}, expected_active_gpcs={} lock_emptied_gpcs={:#x} refresh_pending={}; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff",
             report.active_tpcs_before,
             report.active_tpcs_after,
             report.active_sms_before,
-            report.active_sms_after
+            report.active_sms_after,
+            report.ring_expected_active_gpcs,
+            report.lock_emptied_gpcs,
+            report.topology_refresh_pending
         ),
         Err(error) => info!(
             "TPC-EDIT: CHECK FAILED {} ({error:?})",

@@ -1,6 +1,6 @@
 # Turing TPC 解锁潜力表（T10 / 工作站 / 企业级 / 移动端）
 
-> 更新：2026-12-30。范围：评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC，并记录 #415 的整 GPC 两段式 FLR 路径；不评估 SS 速率解锁、BAR1 或 PCIe 链路解锁。
+> 更新：2026-12-31。范围：评估 Turing `tpc_unlock` / `tpc_lock`（Row-0/1 re-sense + volatile fuse-shadow）能从熔丝缺口回收多少 TPC，并记录 #415 的整 GPC 两段式 FLR 路径；不评估 SS 速率解锁、BAR1 或 PCIe 链路解锁。
 >
 > **读回是唯一判据**：表中“标称 SM”是按公开规格折算。任何卡上机前，必须先用 `ssdiag ... tpc`（或 `diag-unlock.py`）读取 `STATUS_OPT_TPC_GPC`、`OPT_TPC_GPCx_DISABLE`、`CTRL_OPT_TPC_GPCx`、`DEFECTIVE`、`DISABLE_CP` 与 `STATUS_OPT_GPC`；同型号不同批次/熔丝的缺口构成可能不同，以本卡读回为准。
 
@@ -22,12 +22,12 @@
 | 消费 RTX 20 桌面 | RTX 2080 Ti（`1e07/1e04/1e06/1e03`） | TU102 | 68 / 72 | 2 TPC（4 SM） | 消费 20 系中公开样本可回收比例较高，但**不是每卡都干净，必须逐卡读回**。公开 6 份 dump 全部至少有一个非缺陷禁用 TPC：`GPC0.TPC0` 的 `DEFECTIVE=0 / DISABLE_CP=0`，只清 SKU/OPT 位可 68→70 SM；其中 3 份第二个禁用 TPC 也 `DEF=CP=0`，理论可到 72 SM。另 3 份的第二个 TPC 带 DEF/CP，`all-off` 会自动保留。**2026-12-26 实机个例（不代表所有 2080 Ti 都是缺陷屏蔽）**：`GPC1.TPC3` + `GPC4.TPC3` 均为 `[DEF]`，34/36 TPC = 68/72 SM，`all-off` 无回收；证据见 [tu102-2080ti-def-tpc-1226](evidence/tu102-2080ti-def-tpc-1226/README.md)。**2026-12-27 #362 原厂 2080 Ti `1e07` + rc5 `tpc_unlock=all-off`**：GPC0.TPC0 + GPC1.TPC0 两个健康 `[OFF]` 被回收，**34→36 TPC / 68→72 SM**（`DEF=0/CP=0`），同 boot ssdiag 36/36 TPC、CUDA SM 72；证据见 [issue362-1e07-2080ti-tpc-legacy](evidence/issue362-1e07-2080ti-tpc-legacy/README.md)。**2026-12-27 D#358 评论 20801892 + #363（2080 Ti，1 OFF + 1 DEF）**：GPC0.TPC0 健康 `[OFF]` 被回收、GPC5.TPC1 `[DEF]` 保留，**34→35 TPC / 68→70 SM**（CUDA 核心 4352→4480）；另条 issue #363 补 CUDA 8192² 短测 FP16-acc 95.76 / FP32-acc 94.41 TFLOPS（ratio 98.6%，无锁定基线）；证据见 [issue363-1e07-2080ti-1off-1def](evidence/issue363-1e07-2080ti-1off-1def/README.md)。**2026-12-27 D#358 评论 20808230（`all-off-def` 强开 DEF 核测试，2×2080 Ti）**：GPU0 的 `GPC0.TPC3 [DEF]` 强开后 72 SM 通过全部测试；GPU1 的 `GPC4.TPC1 [DEF]` 强开后压测约 37 s 报 Xid 13（GPC 4, TPC 1, SM 1, PC Overflow）+ Xid 43，配置回 70 SM 后无报错；ComfyUI 136 次生图 / vLLM 711 次补全无报错。DEF 核偶尔可能可用但概率很小（出厂批量判定通常可靠），`all-off-def` 仅作诊断、不作日常解锁目标；证据见 [d358-1e07-2080ti-alloffdef-1227](evidence/d358-1e07-2080ti-alloffdef-1227/README.md)。**2026-12-29/30 新增 3 份**：D#358 评论 20887965（Gigabyte `1e07`，rc6 `tpc_unlock=all-off` + ssdiag 0.9.13，1 健康 OFF + 1 DEF → 34→35 TPC / 68→70 SM，Quadro + NvStrapsRebar 16 GiB 共存，证据 [d358-1e07-jokubasver-1off1def-1229](evidence/d358-1e07-jokubasver-1off1def-1229/README.md)）；D#428（`1e07` 22GB 魔改，rc6 `all-off` 2 OFF → 34→36 TPC / 68→72 SM + ReBAR 16 GiB + Quadro，证据 [discussion428-2080ti-22g-x570-1230](evidence/discussion428-2080ti-22g-x570-1230/README.md)）；D#358 评论 20878295（`1e04` 11GB，开核后 36/36 TPC / 72/72 SM；报告者称前 34/36，仅附开核后 ssdiag、工具版本未注明，证据 [d358-1e04-q1656016531-1229](evidence/d358-1e04-q1656016531-1229/README.md)） |
 | 消费 RTX 20 桌面 | RTX 2080 Super（`1e81`） | TU104 | 48 / 48 | 0 | 满 die，无 TPC 可解 |
 | 消费 RTX 20 桌面 | RTX 2080（`1e82/1e87`） | TU104 | 46 / 48 | 1 TPC（2 SM） | 取决于缺失 TPC 是否有 DEF/CP；公开 TU104 dump 不足，需要本卡 ssdiag 读回确认 |
-| 消费 RTX 20 桌面 | RTX 2070 Super（`1e84/1ec2/1ec7`） | TU104 | 40 / 48 | 4 TPC（8 SM） | 40 SM = 20 TPC。**2026-12-27 D#358 实测（MSI Gaming X `1e84`）**：6/6 GPC 全活，GPC1/2/3.TPC0 三个健康 `[OFF]` + GPC0.TPC3 一个 `[DEF]`；`all-off` 回收 3 个 OFF → **23/24 TPC = 46/48 SM**，DEF 保留，15 min 稳定 PASS，CUDA `%smid` 覆盖 0–45。说明 40 SM **并非只能整 GPC 裁切**，活 GPC 内分散 OFF 可回收；整 GPC 关闭仍不处理（`all-off` 跳过 GPC-off 行、显式目标被拒绝），必须逐卡读 `STATUS_OPT_GPC`/TPC 矩阵。证据见下文 EFI 现场样本 / [d358-1e84-2070s-tpc](evidence/d358-1e84-2070s-tpc/README.md) |
+| 消费 RTX 20 桌面 | RTX 2070 Super（`1e84/1ec2/1ec7`） | TU104 | 40 / 48 | 4 TPC（8 SM） | 40 SM = 20 TPC。**2026-12-27 D#358 实测（MSI Gaming X `1e84`）**：6/6 GPC 全活，GPC1/2/3.TPC0 三个健康 `[OFF]` + GPC0.TPC3 一个 `[DEF]`；`all-off` 回收 3 个 OFF → **23/24 TPC = 46/48 SM**，DEF 保留，15 min 稳定 PASS，CUDA `%smid` 覆盖 0–45。说明 40 SM **并非只能整 GPC 裁切**，活 GPC 内分散 OFF 可回收；整 GPC 关闭仍不处理（`all-off` 跳过 GPC-off 行、显式目标被拒绝），必须逐卡读 `STATUS_OPT_GPC`/TPC 矩阵。证据见下文 EFI 现场样本 / [d358-1e84-2070s-tpc](evidence/d358-1e84-2070s-tpc/README.md)。**2026-12-30 D#358 评论 20905591（MSI 2070 SUPER `1e84`，rc6 `all-off`）**：4 个健康 `[OFF]`、0 DEF（GPC0–3.TPC0），6/6 GPC 活；20→24 TPC / 40→48 SM 满血，CUDA 48 SM、Time Spy 显卡 10211→11279（+10.46%），完整脱敏 loader/ssdiag gist；证据见 [d358-1e84-truelysia02-4off-1230](evidence/d358-1e84-truelysia02-4off-1230/README.md)；**2026-12-30 D#358 评论 20901887**：MSI Gaming X `1e84` 复涂 MX-7/80% 风扇下 Stock 20/40 → RC5 23/46 TPC/SM（3 健康 OFF 回收、1 DEF 保留；BAR1 256→8192 MiB 同时变化，FP16 +67.5% 不可单因归因），证据 [d358-1e84-2070s-20901887-1230](evidence/d358-1e84-2070s-20901887-1230/README.md) |
 | 消费 RTX 20 桌面 | RTX 2070（`1f07/1f02`） | TU106 | 36 / 36 | 0 | 满 die，无 TPC 可解 |
 | 消费 RTX 20 桌面 | RTX 2060 Super（`1f06`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 混合。公开 3 份 dump：1 份 `GPC0.TPC0` 为 `DEF=CP=0`（34→36 可解）；2 份分别关 `GPC1.TPC3`、`GPC2.TPC3` 且带 DEF/CP（属缺陷，`all-off` 会跳过） |
 | 消费 RTX 20 桌面 | RTX 2060 12GB（`1f03/1f42/1f47`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 与 2060 Super 同 die/同形态，按卡读回为准 |
 | 消费 RTX 20 桌面 | RTX 2060 6GB（`1f08`） | TU106 | 30 / 36 | 3 TPC（6 SM） | 理论最高 36 SM；3 个缺口都在活动 GPC 内，通常为良率切割，DEF 概率较高，必须逐卡看 OFF/DEF |
-| 消费 RTX 20 桌面 | RTX 2060 KO（TU104-150，`1e89`） | TU104 | 30 / 48 | 9 TPC（18 SM） | 已有只读熔丝图（#187 EVGA）：GPC3 整 GPC 关闭 + 其余 5 个活 GPC 各关 TPC0；标准 `all-off` 最多回收 5 个活 GPC 的 TPC0（若 `DEF/CP=0`，约 30→40 SM）。**2026-12-29 #415（Palit GamingPro OC `1e89`，TU104-150-A1，GPC0 整洞）**：两段式 FLR 复活 GPC0 并回收活跃 GPC 健康 OFF，30→**44 SM / 22 TPC / 6 GPC**（28 个健康 TPC 中 22 个；`GPC4.TPC0`/`GPC5.TPC1` 工厂 DEF 保留），WMMA 29.76→77.83 TFLOPS，OCCT 0 errors；证据见 [issue415-tu104-gpc0-two-pass-flr](evidence/issue415-tu104-gpc0-two-pass-flr/README.md)。同 ID 不同卡整洞位置可能不同（GPC0 vs #187 的 GPC3），需逐卡读 `STATUS_OPT_GPC` 并选择目标 GPC |
+| 消费 RTX 20 桌面 | RTX 2060 KO（TU104-150，`1e89`） | TU104 | 30 / 48 | 9 TPC（18 SM） | 已有只读熔丝图（#187 EVGA）：GPC3 整 GPC 关闭 + 其余 5 个活 GPC 各关 TPC0；标准 `all-off` 最多回收 5 个活 GPC 的 TPC0（若 `DEF/CP=0`，约 30→40 SM）。**2026-12-29 #415（Palit GamingPro OC `1e89`，TU104-150-A1，GPC0 整洞）**：两段式 FLR 复活 GPC0 并回收活跃 GPC 健康 OFF，30→**44 SM / 22 TPC / 6 GPC**（28 个健康 TPC 中 22 个；`GPC4.TPC0`/`GPC5.TPC1` 工厂 DEF 保留），WMMA 29.76→77.83 TFLOPS，OCCT 0 errors；证据见 [issue415-tu104-gpc0-two-pass-flr](evidence/issue415-tu104-gpc0-two-pass-flr/README.md)。同 ID 不同卡整洞位置可能不同（GPC0 vs #187 的 GPC3），需逐卡读 `STATUS_OPT_GPC` 并选择目标 GPC。**2026-12-30 #469（ASUS RTX 2060 6GB `1e89` + Z390，rc7）**：正文内联 EFI 摘录 `active TPC 15 -> 24, SM 30 -> 48`、`GPC-TPO VERIFIED active_gpcs=6`，系统内 CUDA 48 SM，为 24/24 TPC、6/6 GPC 满回收报告（报告者称补充 #415 的不同板卡样本）；正文未给 `tx.ini`、DEF/CP 矩阵、`ssdiag`、解锁开关或 30 SM 性能基线，无法复核 9 个缺失 TPC 的回收路径（[证据档](evidence/issue469-tu104-1e89-48sm-timespy-1230/README.md)）；**2026-12-31 D#358 评论 20934856**：Galaxy `1e89`（630.20 Beta）截图 24/24 TPC = 48/48 SM、`UNLOCKED`、canary intact、ReBAR FAIL 256 MiB；仅两图、来源不可判，证据 [d358-1e89-2060-galaxy-20934856-1231](evidence/d358-1e89-2060-galaxy-20934856-1231/README.md) |
 | 工作站/企业级 | **Tesla T10 / T10-2/T10-4/T10-8**（`1e35/1e37`） | TU102 | 56 / 72（28/36 TPC） | 8 TPC（16 SM） | **五卡实测**：五张均为 28/36 TPC；每张恰好 1 个整 GPC 被 GPC 级熔丝禁用（位置为 GPC0/0/4/5/2）+ 2 个活动 GPC 内缺口。`all-off` 跳过整 GPC 行，只回收活动内健康 OFF：三张分别回收 1/1/2 TPC（28→29/29/30 TPC；56→58/58/60 SM，CUDA 负载可运行），旧 T10 与 2026-12-26 第 5 张（GPC3.TPC2/GPC4.TPC2 双 DEF）两活动缺口均 DEF → 0 收益。第 5 张后续 Linux 单点强开证实两处 DEF 均为真实硅缺陷：GPC3.TPC2 可完成 UEFI/GSP-RM 初始化（58 SM、58/58 `%smid`、INT32 通过），但 FP16 NaN/Inf、FP32 最大误差 51.74、Xid 31 MMU Fault；GPC4.TPC2 在 `GSP_RM_ALLOC`（0xc597）触发 PRI 超时 `0xbadf2025` → Xid 120/119/154 → BMC Watchdog2 硬重启；原厂 `READOUT_1=0x00000000` 已全速，56 SM 即物理可用上限。DEF 始终保留，强开 DEF 会 CUDA 错误/驱动崩溃；整 GPC 无法补回（T10 无 FLR：`PCIe DEVCAP bit28=0`，不能走 #415 两段式 FLR；同 die 但有 FLR 的 TU102 卡另论）。前四卡详情见 [tu102-t10-tpc-unlock-samples-1225](evidence/tu102-t10-tpc-unlock-samples-1225/README.md)，第 5 张及补充实验见 [tu102-t10-1226-def-tpc](evidence/tu102-t10-1226-def-tpc/README.md) |
 | 工作站/企业级 | Tesla T40 24GB（`1e38`） | TU102 | 72 / 72 | 0 | 满 die（4608 CUDA），无 TPC 可解 |
 | 工作站/企业级 | Quadro RTX 8000（`1e30/1e78`） | TU102 | 72 / 72 | 0 | 满 die，无 TPC 可解 |
@@ -44,16 +44,16 @@
 | 移动端工作站 | Quadro RTX 5000 Mobile / Max-Q | TU104 | 48 / 48 | 0 | 满 die（3072 CUDA），无 TPC 可解 |
 | 移动端工作站 | Quadro RTX 4000 Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同 RTX 2070 Super Mobile 形态；先确认是否整 GPC 裁切；整 GPC 禁用候选走 `gpc_unlock` + FLR（#415 机制，TU104 已证；需 FLR 支持） |
 | 移动端工作站 | Quadro RTX 3000 Mobile / Max-Q | TU106 | 36 / 36 | 0 | 满 die（2304 CUDA = 36 SM），无 TPC 可解 |
-| 移动端工作站 | Quadro T2000 Mobile / Max-Q、Quadro T1200 Laptop、Quadro T550 Laptop、GeForce MX550、GTX 1650 Mobile / Max-Q、GTX 1650 Ti Mobile（TU117 版） | TU117 | 16 / 16 | 0 | 满 die（1024 CUDA = 16 SM），无 TPC 可解 |
+| 移动端工作站 | Quadro T2000 Mobile / Max-Q、Quadro T1200 Laptop、Quadro T550 Laptop、GeForce MX550、GTX 1650 Mobile / Max-Q、GTX 1650 Ti Mobile（TU117 版） | TU117 | 16 / 16 | 0 | 满 die（1024 CUDA = 16 SM）为上限；**移动 1f9d 现场实测 14/16（`GPC0.TPC0` 健康 OFF），`all-off` 14→16 SM 成功（#478）**——移动 SKU 非必然满装，逐卡读回 |
 | 移动端工作站 | Quadro T1000 Mobile / Max-Q | TU117 | 12 / 16 | 2 TPC（4 SM） | 768 CUDA = 12 SM；2 个 TPC 缺口，按 OFF/DEF 逐卡（注意不是桌面 NVIDIA T1000 的 14 SM） |
 | 移动端工作站 | Quadro T600 Mobile / T600 Laptop、Quadro T500 Mobile / NVIDIA T500、GeForce MX450 | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 则 `all-off` 可回收（14→16 SM），逐卡读回 |
 | 移动端 GTX 16 | GTX 1660 Ti Mobile / Max-Q | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
 | 移动端 GTX 16 | GTX 1660 Laptop | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；标准 TU11x 流程可用，先读回 OFF/DEF |
 | 移动端 GTX 16 | GTX 1650 Ti Mobile（TU116 版，`2192`） | TU116 | 16 / 24 | 4 TPC（8 SM） | 4 TPC 缺口（恰好一个 GPC 的规模）；先读 `STATUS_OPT_GPC` 区分整 GPC 禁用与活 GPC 内分散 OFF；前者走 `gpc_unlock` + 标准 FLR（#415 机制，TU11x 候选），后者走 `tpc_unlock = all-off`，逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1660 Ti（`2182`） | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
-| GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；1660 Super `21c4` 冷读已见 GPC0 OFF 候选；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 → 24 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；**issue #490 实机成功**：1660 Super `21c4` 仅 `GPC0.TPC0` 健康 OFF（`STATUS=0x31`、`OPT=1`），rc7 标准 TU11x `tpc_unlock=GPC0.TPC0` 回收至 12/12 TPC = 24/24 SM，同启动 ssdiag `UNLOCKED` + CUDA `%smid` 24/24，跨启动 FurMark +6.3% / Time Spy +4.6% / FP32 GEMM +5.4–6.6%；逐卡读回 OFF/DEF；**2026-12-30 D#358 评论 20914798**：GTX 1660 `2184` 为 GPC2.TPC3 单受保护 DEF（22/24 SM），标准 rc7 保持；`all-off-def` 强开 EFI 24/24 SM 后 Windows Event 153 挂死，删 tx.ini 重启恢复；仅诊断，证据 [d358-2184-1660-def-20914798-1230](evidence/d358-2184-1660-def-20914798-1230/README.md) |
 | GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；标准 TU11x 流程可用，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
-| GTX 16 桌面 | GTX 1650（TU116 版，`2188`） | TU116 | 14 / 24 | 5 TPC（10 SM） | 5 TPC 缺口（896 CUDA）；可能 = 1 个整 GPC 禁用 + 1 个 TPC 缺口，先读 `STATUS_OPT_GPC`；整 GPC 走 `gpc_unlock` + 标准 FLR（#415 机制，TU11x 候选），其余走 `tpc_unlock = all-off`，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1650（TU116 版，`2188`，4 GB 普通版） | TU116 | 14 → 24 / 24 | 5 TPC（10 SM） | 896 CUDA = 14 SM；**issue #487 实机成功**：原厂 `STATUS_OPT_GPC=0x39`（GPC0 整组关闭 4 TPC，`OPT_GPC_DISABLE=1`）+ `GPC1.TPC0` 健康 OPT cut（`OPT=1`），rc7 两段流程一次回收 7→12 TPC / 14→24 SM，post-FLR GR/RING=3 GPC，Windows 24 SM + 30 min CUDA 0 mismatch；其余卡仍逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口；**issue #382 实机 `all-off` 14→16 SM 成功**（clean post-FLR，系统内 8 TPC / 16 SM） |
 | GTX 16 桌面 | GTX 1630（`1f83`） | TU117 | 8 / 16 | 4 TPC（8 SM） | 512 CUDA = 8 SM；4 个缺口，低端切割，逐卡读回 |
 | 桌面低功耗工作站 | NVIDIA T1000 / T1000 8GB（`1fb0/1ff0`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 可 `all-off` 回收 |
@@ -117,6 +117,16 @@
 - Phase 2（SS+TPC，46 SM）：`all-off` 回收 3/3 健康 OFF → **23/24 TPC = 46/48 SM**，GPC0.TPC3 DEF 保留；EFI `TPC-EDIT: RESULT OK - active TPC 20 -> 23, SM 40 -> 46`、canary intact；同 boot ssdiag `GR_UNIT_TPC sum=23`、`STATUS_OPT_TPC_GPC active=23/24 MATCH`、`UNLOCKED`；CUDA SM 46，`%smid` 首轮覆盖 0–45（8 轮 0 mismatch/0 ID 变化）；60 s 6/6 PASS、15 min 900.9 s/957 采样/62/62 PASS。4096² 对 stock：FP16 **+66.5%**、FP32 **+9.9%**；对 SS-only：FP16 **+5.8%**、FP32 **+11.2%**。46-SM 耐久 HWiNFO hotspot 95 °C（100% 风扇）；更长时/AI 推理待测，n=1。
 - **ReBAR 尚未启用**：BAR1 仍 256 MiB，`tx.ini` 无 `rebar`；已建议在保留 `tpc_unlock = all-off` 基础上加 `rebar = auto`、`rebar_realloc = best-effort`（usable FB 8192 MiB → 8 GiB 13/7），BIOS 开 Above 4G/Re-Size BAR，验证 BAR1 8192 MiB，失败回 `rebar = 0/0`；易失 XVE，注意 S3、优先 S4。
 
+### D#358 评论 20905591（2026-12-30，MSI RTX 2070 SUPER `1e84` 4 OFF 0 DEF → 48 SM）
+
+- 归档：[`docs/evidence/d358-1e84-truelysia02-4off-1230/`](evidence/d358-1e84-truelysia02-4off-1230/README.md)。
+- 卡：MSI RTX 2070 SUPER 8GB，TU104 `10de:1e84`（SUBSYS `C7261462`，`PMC_BOOT_0=0x164000a1`，VBIOS `90.04.76.40.90`，PCIe Gen3 x16）；ASUS TUF GAMING B660M-PLUS WIFI D4（BIOS 4003）+ i7-12700 + 32 GB DDR4，Win11 25H2 `26200.9168` + 驱动 616.56 LEGACY（`EnableGpuFirmware` 未设），纯 UEFI，SB off（before/after 日志差异见证据档）。
+- 工具：官方 **v2.3.0-rc6**（all-gates 12 写 `fnv1a32=0xa3e49685`，SHA `91065d95…`）+ `ssdiag 0.9.13`；`tx.ini`：`tpc_unlock = all-off`、`i_know_what_i_am_doing = 3`；未启用 ReBAR。
+- 厂态：6/6 GPC 活动，**20/24 TPC = 40/48 SM**；`GPC0.TPC0`–`GPC3.TPC0` 四个健康 `[OFF]`（`OPT=1, CTRL=0, DEF=0, CP=0`），0 DEF/0 RECONF。
+- 解锁后：`TPC-EDIT RESULT OK - active TPC 20 -> 24, SM 40 -> 48; EN_SW_OVERRIDE=1`；Windows `ssdiag 0.9.13`：`GR_UNIT_TPC sum=24 MATCH`、`VERDICT [turing]: UNLOCKED`、canary intact、6 GPC 全 `4 TPC / 8 SM`；CUDA Driver API 40→48 SM（2560→3072 CUDA）；Quadro `0x409654=0x03900888`/READOUT_0 `0x3c0`、SS `0x88888888/0x8/READOUT=0` 同 boot 生效。
+- 性能（报告者自述，无原始 3DMark 文件）：受控 Time Spy A/B（215 W、默认频率）显卡 10,211→11,279（+10.46%）、总分 10,697→11,684（+9.23%）、CPU +0.16%。无 Tensor FP16 GEMM A/B、无 `%smid`、无长稳/S3/S4；两次引导保持 48 SM。
+- 与 [d358-1e84-2070s-tpc](evidence/d358-1e84-2070s-tpc/README.md)（3 OFF + 1 DEF，40→46 SM）同型号但缺口构成不同，说明 40 SM 必须逐卡读回。
+
 ### D#358 评论 20801892 + issue #363（2026-12-27，RTX 2080 Ti 1 OFF + 1 DEF）
 
 - 归档：[`docs/evidence/issue363-1e07-2080ti-1off-1def/`](evidence/issue363-1e07-2080ti-1off-1def/README.md)。
@@ -143,12 +153,70 @@
 - 结果：GPC0/GPC1 各 1 个干净 OFF → **34→36 TPC / 68→72 SM**；`SHADOWS restored=8 failed=0 non_overridable_dropped=2`、`EN_SW 0→1`；CUDA `MULTIPROCESSOR_COUNT=72`；ReBAR 16 GiB 孔径 + 32 GiB 广告顶档（`ctl 0x00000e01`，Stage B 重定位 `0x1800000000`）；Quadro `0x409654=0x03900888`/READOUT_0 `0x3c0`；canary intact。
 - 限制：Windows ssdiag 报 `StartService win32 1450`，TPC 矩阵取自 EFI `loader.log`；无性能/长稳/S3/S4；报告者提醒 `rebar=15/9` 不安全（14/9 稳定）、`all-off-def` 勿用；免 U 盘为社区非官方形态。
 
+### issue #474（2026-12-30，MSI RTX 2080 Ti Duke OC 11GB + X570）
+
+- 归档：[`docs/evidence/issue474-1e07-x570-70sm-1230/`](evidence/issue474-1e07-x570-70sm-1230/README.md)。
+- 卡：MSI GeForce RTX 2080 Ti Duke OC 11GB，TU102 `10de:1e07`（SUBSYS `37101462`，BDF `09:00.0`，VBIOS `90.02.17.00.2e`，`PMC_BOOT_0=0x162000a1`）；ASRock X570 Phantom Gaming 4（BIOS P5.60，2024-01-18）+ Ryzen 7 5800X3D + 32 GiB（2×16 GiB @3733），Win10 22H2 `19045.7943` + 驱动 621.47 LEGACY，`EnableRuntimePowerManagement=0`；主板 BIOS 经 NvStrapsReBar 魔改，ReBAR 16 GiB（`live_idx=14`）。
+- 工具：官方 **v2.3.0-rc7**；`tx.ini` `i_know_what_i_am_doing=5`、`tpc_unlock=all-off`、`preserve_log`（无 `rebar` 键）；ssdiag 0.9.14。
+- 结果：BEFORE 34/36 TPC = 68/72 SM（1 fuse/OFF + 1 DEF）→ AFTER **35/36 TPC = 70/72 SM**（0 fuse/OFF、0 RECONF、1 DEF 保留在 `GPC4.TPC3`，`GPC4 STATUS/OPT/DEFECTIVE/DISABLE_CP=0x8`）；`GR_UNIT_TPC sum=35`、`STATUS_OPT_TPC_GPC active=35/36 MATCH`、`EN_SW_OVERRIDE=1`；`VERDICT turing UNLOCKED`、canary intact、SS `0x88888888/0x8`/READOUT 0、Quadro `0x03900888`/READOUT_0 `0x3c0`；GPU-Z 4480 shaders、ReBAR Enabled。
+- 注记：报告者 `tx.ini` 未配置 `rebar`；无 ReBAR / NvStrapsReBAR 兼容为预期行为，已有 NvStrapsReBAR 时无需再使用本项目的 ReBAR 解锁臂。限制：无 EFI `loader.log`、无性能 A/B/长稳/S3/S4；BEFORE 仅正文摘要，AFTER 为 `ssdiag_log_2.txt` 全文。
+
 ### D#358 评论 20878295（2026-12-29，RTX 2080 Ti 11GB `1e04`）
 
 - 归档：[`docs/evidence/d358-1e04-q1656016531-1229/`](evidence/d358-1e04-q1656016531-1229/README.md)。
 - 卡：RTX 2080 Ti 11GB，TU102 `10de:1e04`（SUBSYS `8550103C`，11264 MiB，VBIOS `90.02.17.00.a4`），驱动 621.47；平台未给。
 - 开核后 `ssdiag 0.9.0`：`GR_TOPO=0x0b060006`、`STATUS_OPT_GPC=0`（`active_mask=0x3f`）、`GR_UNIT_TPC sum=36`、`STATUS_OPT_TPC_GPC 36/36 MATCH`、`EN_SW_OVERRIDE=1`、`VERDICT turing UNLOCKED`；`OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` 读回 `0xbadf…` 不可读。
 - 限制：报告者称前态 34/36 TPC = 68/72 SM（2 OFF、0 DEF），但**仅附开核后 ssdiag 节选**；工具版本/`tx.ini`/原厂矩阵/原始日志缺失；无长稳/性能。
+
+### issue #478（2026-12-31，移动 GTX 1650 `1f9d` TU117M + Lenovo 82K1 / Fedora 45）
+
+- 归档：[`docs/evidence/issue478-1f9d-tu117m-fedora-16sm-1231/`](evidence/issue478-1f9d-tu117m-fedora-16sm-1231/README.md)。
+- 卡：NVIDIA GeForce GTX 1650 Mobile / Max-Q，TU117M `10de:1f9d`（SUBSYS `17aa:3a5b`，`PMC_BOOT_0=0x167000a1`，VBIOS `90.17.7C.00.09`，4 GB GDDR6，原厂未改）；Lenovo `82K1`（`LNVNB161216`）+ i5-11300H + 24 GB DDR4 @3200，BIOS `H4CN37WW(V2.06)`（2024-06-18）；Fedora 45 / kernel `7.3.11-300.fc45` / NVIDIA Open 620.85.02（GSP active）；混合/MUXless（Intel Iris Xe 主显 + headless dGPU）；F12 U 盘启动，Secure Boot OFF，ReBAR OFF（BAR1 256 MiB）。
+- 工具：官方 `v2.3.0-rc7`（zip SHA-256 `679641cc…`）；`tx.ini`：`tpc_unlock=all-off`、`preserve_log=true`、`select_bdf=0000:01:00.0`；无 ReBAR 臂。
+- 读回：BEFORE 7/8 TPC = 14/16 SM（仅 `GPC0.TPC0` 健康 OFF，`OPT=0x01`，CTRL/DEF/DISABLE_CP=0；GPC1 4/4；0 RECONF/DEF；L2 4/4；无速率钳制）。EFI 两轮全绿：`STATUS [0x31,0x30]→[0x30,0x30]`、`active_tpcs 7→8`、`active_sms 14→16`、`PTOP_FS 1→0`、`EN_SW_OVERRIDE=1`；`POST-FLR verified`、`POST-GOP gates=[0xffffffff,0xffffff8f,0xffffffff,0xffffffff] open=false (informational)`、canary intact、FINAL clean。
+- 系统内验证：Run #1（RTD3 ON，`NVreg_DynamicPowerManagement=3`）驱动正常但 CUDA 报 14 SM/7 TPC/896（dGPU 进 D3cold 后易失覆盖被洗）；Run #2（RTD3 OFF，`NVreg_DynamicPowerManagement=0x00` + `dracut -f`）CUDA `SM_COUNT=16, TPC_COUNT=8, CUDA_CORES=1024`；PTX `%smid` 2,048 blocks 唯一 SMID 0..15 各 128 blocks、100,000 次 LCG `MATH_MISMATCHES=0`；FP32 soak 3.67–3.68 TFLOPS @1785/6000 MHz（~33 W，peak 45.1°C，0 mismatch）。
+- 观察项：post-FLR `XVE_B_PLM` 回到 `0xffffff8f` 而另三门保持 `0xffffffff`，仍通过验证且 16 SM 上线。限制：无 Windows/ssdiag、无解锁后 BAR0 dump、无 ReBAR/S3/长游戏/VRAM 压测；仅正文节选 `loader.log`（报告者愿补全）；无同会话锁定基线/Tensor Core。
+
+### issue #487（2026-12-31，GTX 1650 4 GB TU116 `2188` 外接 + MetaCube M11）
+
+- 归档：[`docs/evidence/issue487-2188-tu116-gpc0-24sm-1231/`](evidence/issue487-2188-tu116-gpc0-24sm-1231/README.md)。
+- 卡：NVIDIA GeForce GTX 1650 4 GB（非 SUPER），TU116 A1 `10de:2188`（SUBSYS `218810DE`，BDF `01:00.0`，VBIOS `90.16.5b.00.82`，PCIe 3.0 ×4 外接）；METAPHYUNI MetaCube M11 Series-PHX + Ryzen 7 7840HS / Radeon 780M；Win11 26H2 `26300.10251` + 驱动 621.40 LEGACY。
+- 工具：官方 `v2.3.0-rc7` U 盘 + `ssdiag 0.9.14`。
+- 读回：stock **7/12 TPC = 14/24 SM**（`STATUS_OPT_GPC=0x39` disabled 0x1 / active 0x6；`OPT_GPC_DISABLE=0x1` 使 GPC0 整组 4 TPC 关闭；`GPC1.TPC0` `OPT=1` 健康 cut；GPC2 4/4；0 DEF/CP/RECONF；`GR_TOPO=0x04020002` gpc_count=2、`RING_ENUM_GPC=2`）。另一独立 boot 为 8/12 TPC=16/24 SM（仅 GPC1.TPC0 回收，无该次日志）。rc7 主 boot：`GPC-LEVEL DISABLE 0x1→0x0`、`STATUS [0x3f,0x31,0x30]→[0x30,0x30,0x30]`、`active_tpcs 7→12`、`active_sms 14→24`、`STAT_GPC 0x39→0x38`、`PTOP_FS 0x3f→0x1c`、`RESULT OK`；`POST-FLR-TU11X GPC-TPO VERIFIED active_gpcs=3`（`GR_TOPO=0x4020003`、`RING_ENUM_GPC=3`、`STAT_GPC=0x38`）、`FINAL complete`。
+- 系统内：Windows 测试前后 `ssdiag` 均 3/3 GPC、12/12 TPC、24/24 SM、`VERDICT UNLOCKED`，CUDA 24 SM；30 分钟 CUDA 校验 2,332,687 launches / 1,791,503,616 blocks、SMID 0–23 全覆盖、整数/FP32 0 mismatch、PASS；ReBAR FAIL（BAR1 256 MiB）。
+- 限制：无性能 A/B；仅脱敏摘录，无完整 `loader.log`/原始 full ssdiag/tx.ini（GPC 级清除与 `gpc_unlock` + `tpc_unlock` 两段流程一致）；单卡/单负载/外接 PCIe 3.0 ×4。
+
+### issue #490（2026-12-31，GTX 1660 SUPER `21c4` + MSI X570 GODLIKE）
+
+- 归档：[`docs/evidence/issue490-21c4-1660s-22to24sm-1231/`](evidence/issue490-21c4-1660s-22to24sm-1231/README.md)。
+- 卡：NVIDIA GeForce GTX 1660 SUPER，TU116 A1 `10de:21c4`（SUBSYS `13D310DE`，BDF `2f:00.0`，VBIOS `90.16.42.00.01`，6144 MiB GDDR6 192-bit，125 W 墙）；AMD Ryzen 9 5950X / MSI MEG X570 GODLIKE（MS-7C34，BIOS `1.L0`）/ 32,685 MiB；Win11 26H2 `26300.10251` + 617.14 LEGACY；SB OFF / HVCI ON / ReBAR OFF（BAR1 256 MiB）。
+- 工具：官方 `v2.3.0-rc7` tu11x 四门金标（fnv `0xe85c5bef`）；`tx.ini`：`quadro=false`、`tpc_unlock=GPC0.TPC0`；内部 NVMe FAT32 数据分区 `F:` + MSI F11 一次性菜单，未改 NVRAM/ESP。
+- 读回：stock 11/12 TPC = 22/24 SM，仅 `GPC0.TPC0` 健康 OFF（`STATUS=0x31`、`OPT=1`、DEF/CP=0）；rc7 `STATUS [0x31,0x30,0x30]→[0x30,0x30,0x30]`、`active_tpcs 11→12`、`active_sms 22→24`、`PTOP_FS 1→0`、`GR_TOPO=0x06030003`/`RING_ENUM_GPC=3` 保持、`RESULT OK`；`POST-FLR verified`、canary intact、`POST-GOP intact`、FINAL/链载成功。同启动 Windows CUDA 24 SM / `%smid` 0–23 全覆盖；`ssdiag 0.9.14` `VERDICT UNLOCKED`、`EN_SW_OVERRIDE=1`、`GEN3_SPEED_DISABLE=0`、`XP3G_OVR0=1`、`LCAP=0x00453d03`/`LCAP2=0x0e`、12/12 MATCH、canary intact；GPU-Z 1408→1536 shaders / 88→96 TMU。
+- A/B（跨启动，同驱动/BIOS/125 W）：FurMark 均值 4902.5→5212（+6.31%）；Time Spy 总分 6405→6698（+4.57%）、graphics 5970→6279（+5.18%）、CPU 对照 -1.31%；PyTorch FP32 4096³ +6.57%、8192³ +5.38%、D2D 持平；次日普通启动回 22 SM 确认易失。
+- 限制：单卡/单平台/单次成功，A/B 跨启动；未测 S3/S4/长稳/逐 SM/GSP/SB ON/ReBAR/OC；完整日志/GPU-Z/3DMark/图表/`compat-profile.json` 已归档。
+
+### D#358 评论 20914798（2026-12-30，GTX 1660 TU116 `2184` 单 DEF）
+
+- 归档：[`docs/evidence/d358-2184-1660-def-20914798-1230/`](evidence/d358-2184-1660-def-20914798-1230/README.md)。
+- 卡：GTX 1660，TU116 A1 `10de:2184`（VBIOS `90.16.25.00.5a`），Win10 22H2 + 617.42（GSP 615.78.05）。
+- 读回：原厂 11/12 TPC = 22/24 SM，GPC2.TPC3 为受保护 `[DEF]`（`STATUS [0x30,0x30,0x38]`；`DEFECTIVE 0x2150c=0x8`、`DISABLE_CP 0x215f4=0x8`）；标准 rc7 TU11x 稳定保持 22/24 SM。
+- 诊断 `tpc_unlock=all-off-def`：EFI 清 DEF 位得 12/12 TPC = 24/24 SM，但 Windows `nvlddmkm` Event 153 每约 5 s、黑屏挂死并强制关机；删 tx.ini 重启恢复 22/24 SM、无持久损伤。结论：`all-off-def` 仅诊断，受保护 DEF 不得作为日常目标。
+- 同卡标准解锁 A/B（RTD3=0）无实测张量增益（cuBLAS FP16 GEMM 0.580 vs 0.511 TFLOPS、mma.sync f32acc 0.984 vs 0.877；SIMT FP16 11.2 / FP32 5.6）；GTX 1660/TU116 无 Tensor/RT Core，标准 Tensor 收益不适用。
+
+### D#358 评论 20901887（2026-12-30，MSI RTX 2070 SUPER `1e84` 3 OFF + 1 DEF → 46 SM）
+
+- 归档：[`docs/evidence/d358-1e84-2070s-20901887-1230/`](evidence/d358-1e84-2070s-20901887-1230/README.md)。
+- 卡：MSI RTX 2070 SUPER Gaming X，TU104 `10de:1e84`（VBIOS `90.04.86.00.62`），驱动 621.47；MX-7 复涂、双风扇 80%。
+- 读回（附件 `stock-matrix.txt` / `unlocked-matrix.txt`）：Stock 20/24 TPC = 40/48 SM（GPC0.TPC3 `[DEF]` + GPC1–3.TPC0 健康 `[OFF]`）；RC5 `all-off` 回收 3 个健康 OFF，GPC0 DEF 保留，**23/24 TPC = 46/48 SM**；BAR1 同时从 256 MiB 变为 8192 MiB。
+- 性能（15 min 配对 + 独立矩阵基准）：FP32 +11.8%（9.125→10.200），FP16 +67.5%（38.639→64.702）；矩阵基准 FP32 +7.2–14.8%、FP16 +67.9–84.2%。SM +15% 但 BAR1/SM 同时变化，不能归因单一变量；stock 数据为 console 转录，仅 RC5 有逐次运行/遥测；单卡、无长稳/S3/S4/推理。
+- 与 [D#358 评论 20905591](evidence/d358-1e84-truelysia02-4off-1230/README.md)（4 OFF/0 DEF→48 SM）同为 `1e84` 不同卡形。
+
+### D#358 评论 20934856（2026-12-31，Galaxy RTX 2060 TU104 `1e89` 48/48 SM 截图）
+
+- 归档：[`docs/evidence/d358-1e89-2060-galaxy-20934856-1231/`](evidence/d358-1e89-2060-galaxy-20934856-1231/README.md)。
+- 卡：Galaxy RTX 2060，TU104 A1 `10de:1e89`（SUBSYS `1B4C:134D`，VBIOS `90.04.63.40.DE`），驱动 `32.0.16.3020` / 630.20 Beta，ReBAR Disabled。
+- 截图读回：`TPC die TU104`、`PMC_BOOT_0=0x164000a1`、24/24 TPC = 48/48 SM、GPC0–5 全 `[ON]`、`STATUS=0x30`/`OPT/CTRL/DEF/CP=0`、`EN_SW_OVERRIDE=1`、`VERDICT [turing]: UNLOCKED`、canary intact；`[FAIL] ReBAR 256 MiB live_idx=8`。
+- 限制：只有 GPU-Z 与 ssdiag 两张截图，无 loader.log/ssdiag 原文/tx.ini/loader 版本/解锁前矩阵/性能；无法判定 48/48 SM 的来源。与 #137/#201/#219/#415/#469 同 ID 不同板卡。
 
 ## 读回与验证要点
 

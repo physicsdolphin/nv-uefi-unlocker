@@ -38,7 +38,11 @@ pub mod map;
 pub mod plan;
 pub mod rebar;
 
-pub use bridge::{encode_prefetch_window, mem_window, prefetch_window};
+pub use bridge::{
+    bridge_chain_indices, chain_root_reachable, chain_topology_valid, encode_prefetch_window,
+    match_root_bridge_bus, mem_window, prefetch_window, root_bridge_match_allowed, BridgeNode,
+    RootBridgeBusMatch,
+};
 pub use crs::{best_static_crs, Confidence, CrsFind};
 pub use desc::{
     parse_efi_descriptor, parse_efi_descriptor_list, parse_template, parse_template_checked,

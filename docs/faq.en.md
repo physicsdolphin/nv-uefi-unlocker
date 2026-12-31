@@ -15,6 +15,7 @@
 - [Does it work with Secure Boot on? (self-signing)](#secureboot)
 - [A ghost key aborts the confirm countdown (stuck keys)](#ghost-key)
 - [How do I check or repair the unlock in the OS?](#ssdiag)
+- [Why does a plain disable/enable after an OVR TPC unlock cause Code 43?](#ovr-code43)
 - [The pmxdrv.sys security model and trade-off (required disclosure)](#pmxdrv)
 - [An antivirus flags the download - what now?](#av-fp)
 - [What does booter status 0x89 mean?](#bridge-bme)
@@ -1014,6 +1015,16 @@ For no gain after handoff, use these read-back patterns to guide diagnosis. Conf
 | Card shows Code 12 (`CM_PROB_NORMAL_CONFLICT`) in Device Manager while loader/`HANDOFF-OUT` are all green | A boot-time Windows resource-arbitration artifact ([#165](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/165), closed after twelve rounds: the condition is multiple cards present + the first-position card being the unlocked one; A4G / devnode residue / card identity / footprint change all excluded). **Self-remedy: disable -> re-enable the conflicted card in Device Manager** — the arbitration re-trigger fixes it, and the PnP reload takes no FLR so the unlock survives intact ([#196](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/196), the same operation's second use); or preventively unlock the second-position card in multi-card setups |
 
 ssdiag discovers BAR0 from the OS and accepts no manually supplied physical base; it wakes parked GPUs as needed. Its embedded, verified `pmxdrv.sys` uses a temporary `SSDIAG_PMXDRV` service with cleanup on exit, or borrows an existing device such as nvoc's. Driver deployment normally needs administrator privileges. **If a direct run reports `OpenSCManager win32 5`** (the machine's security policy denying the service manager; [D#248](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/248) sample): confirm elevation first; if it still fails, install the bundled `pmxdrv.sys` as a service and start it manually, then run ssdiag through the borrow path (the read-back works normally and is unaffected by the policy). Its security model and trade-off have their own section: [The pmxdrv.sys security model and trade-off](#pmxdrv). See the [ssdiag reference](../tools/ssdiag/README.md) for the register surface and driver details.
+
+<a id="ovr-code43"></a>
+
+## Why does a plain disable/enable after an OVR TPC unlock cause Code 43?
+
+**Safety warning (added 2026-12-31, [#416](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/416#issuecomment-8242043662)):** after a successful `ssdiag --ovr-race` TPC RECONF unlock on Ada (AD102/AD103/AD104/AD107) or experimental GA10x, `GPC_OVR` stays at `RECONF` and `RECONFIG_PLM` remains open. If you then use a plain Device Manager disable -> enable, `pnputil /restart-device`, a driver update/reinstall, or any other driver re-initialization, the driver starts with `OVR=1` already visible to the signed `SEC2 AHESASC` check. AHESASC compares the overridden topology with the stock fuse topology, fails (`SEC2_MBOX0=0x9F`), and Windows reports **Code 43** (`CM_PROB_FAILED_POST_START`). This is not a dead GPU.
+
+- **Correct usage:** every disable/enable, device restart or driver re-initialization after an OVR unlock must go through `ssdiag --ovr-race --sync-wpr --select <id>` (Linux: `diag-unlock.py --ovr-race`), which performs the three-phase window: disable -> Phase 1 arm `OVR=1` -> enable -> Phase 2 drop `OVR=0` -> Phase 3 restore `OVR=1` after WPR1 lock. Do not use the plain Device Manager toggle.
+- **Recovering an existing Code 43:** with basic display output, the Code 43 PCI function/BAR0 is usually still mapped and `RECONFIG_PLM` is still open; rerun the same `ssdiag --ovr-race --sync-wpr --select <id>` command as Administrator. The verdict is the final `device PnP after trigger: ... problem=0` plus a healthy Device Manager/driver.
+- **When it cannot be rescued in-OS:** if the race preflight refuses (BAR0 identity/mapping lost, or `RECONFIG_PLM` is closed), do not keep toggling; replay the UEFI loader transaction to reopen `RECONFIG_PLM` with `OVR=0` at handoff, then run the race again.
 
 <a id="rebar-window"></a>
 

@@ -1,0 +1,119 @@
+=== UPTIME & KERNEL ===
+ 15:47:59 up 1 min,  0 users,  load average: 0.98, 0.52, 0.20
+6.8.0-149-generic
+=== EFIBOOTMGR ===
+BootCurrent: 0004
+Timeout: 1 seconds
+BootOrder: 0000,0004,0007,0008,0009,000A,000B,000C,000D,000E,0003
+Boot0000* nv-uefi-unlocker
+Boot0003* UEFI: Built-in EFI Shell
+Boot0004* ubuntu
+=== DRIVER & GPUS ===
+index, pci.bus_id, name, vbios_version, memory.total [MiB], pcie.link.gen.current, pcie.link.width.current
+0, 00000000:18:00.0, NVIDIA GeForce RTX 2080 Ti, 90.02.30.00.39, 22528 MiB, 1, 16
+1, 00000000:3B:00.0, NVIDIA GeForce RTX 2080 Ti, 90.02.30.00.39, 22528 MiB, 1, 16
+2, 00000000:86:00.0, NVIDIA GeForce RTX 2080 Ti, 90.02.30.00.39, 22528 MiB, 1, 16
+3, 00000000:AF:00.0, NVIDIA GeForce RTX 2080 Ti, 90.02.30.00.39, 22528 MiB, 1, 16
+=== BAR1 ===
+        Total                                          : 22528 MiB
+    BAR1 Memory Usage
+        Total                                          : 32768 MiB
+--
+        Total                                          : 22528 MiB
+    BAR1 Memory Usage
+        Total                                          : 32768 MiB
+--
+        Total                                          : 22528 MiB
+    BAR1 Memory Usage
+        Total                                          : 32768 MiB
+--
+        Total                                          : 22528 MiB
+    BAR1 Memory Usage
+        Total                                          : 32768 MiB
+=== ROOT PORTS ===
+--- Root Port 17:00.0 ---
+17:00.0 PCI bridge: Intel Corporation Sky Lake-E PCI Express Root Port A (rev 07) (prog-if 00 [Normal decode])
+	Bus: primary=17, secondary=18, subordinate=18, sec-latency=0
+	Prefetchable memory behind bridge: 0000384000000000-00003848020fffff [size=32801M]
+	Capabilities: [40] Subsystem: Super Micro Computer Inc Sky Lake-E PCI Express Root Port A
+	Capabilities: [90] Express (v2) Root Port (Slot+), MSI 00
+	Capabilities: [250 v1] Secondary PCI Express
+--- Root Port 3a:00.0 ---
+3a:00.0 PCI bridge: Intel Corporation Sky Lake-E PCI Express Root Port A (rev 07) (prog-if 00 [Normal decode])
+	Bus: primary=3a, secondary=3b, subordinate=3b, sec-latency=0
+	Prefetchable memory behind bridge: 0000388000000000-00003888020fffff [size=32801M]
+	Capabilities: [40] Subsystem: Super Micro Computer Inc Sky Lake-E PCI Express Root Port A
+	Capabilities: [90] Express (v2) Root Port (Slot+), MSI 00
+	Capabilities: [250 v1] Secondary PCI Express
+--- Root Port 85:00.0 ---
+85:00.0 PCI bridge: Intel Corporation Sky Lake-E PCI Express Root Port A (rev 07) (prog-if 00 [Normal decode])
+	Bus: primary=85, secondary=86, subordinate=86, sec-latency=0
+	Prefetchable memory behind bridge: 0000394000000000-00003948020fffff [size=32801M]
+	Capabilities: [40] Subsystem: Super Micro Computer Inc Sky Lake-E PCI Express Root Port A
+	Capabilities: [90] Express (v2) Root Port (Slot+), MSI 00
+	Capabilities: [250 v1] Secondary PCI Express
+--- Root Port ae:00.0 ---
+ae:00.0 PCI bridge: Intel Corporation Sky Lake-E PCI Express Root Port A (rev 07) (prog-if 00 [Normal decode])
+	Bus: primary=ae, secondary=af, subordinate=af, sec-latency=0
+	Prefetchable memory behind bridge: 0000398000000000-00003988020fffff [size=32801M]
+	Capabilities: [40] Subsystem: Super Micro Computer Inc Sky Lake-E PCI Express Root Port A
+	Capabilities: [90] Express (v2) Root Port (Slot+), MSI 00
+	Capabilities: [250 v1] Secondary PCI Express
+=== GPUS & SIBLINGS ===
+--- GPU 18:00.0 ---
+18:00.0 VGA compatible controller: NVIDIA Corporation TU102 [GeForce RTX 2080 Ti] (rev a1) (prog-if 00 [VGA controller])
+	Region 1: Memory at 384000000000 (64-bit, prefetchable) [size=32G]
+		BAR 1: current size: 32GB, supported: 64MB 128MB 256MB
+--- GPU 3b:00.0 ---
+3b:00.0 VGA compatible controller: NVIDIA Corporation TU102 [GeForce RTX 2080 Ti] (rev a1) (prog-if 00 [VGA controller])
+	Region 1: Memory at 388000000000 (64-bit, prefetchable) [size=32G]
+		BAR 1: current size: 32GB, supported: 64MB 128MB 256MB
+--- GPU 86:00.0 ---
+86:00.0 VGA compatible controller: NVIDIA Corporation TU102 [GeForce RTX 2080 Ti] (rev a1) (prog-if 00 [VGA controller])
+	Region 1: Memory at 394000000000 (64-bit, prefetchable) [size=32G]
+		BAR 1: current size: 32GB, supported: 64MB 128MB 256MB
+--- GPU af:00.0 ---
+af:00.0 VGA compatible controller: NVIDIA Corporation TU102 [GeForce RTX 2080 Ti] (rev a1) (prog-if 00 [VGA controller])
+	Region 1: Memory at 398000000000 (64-bit, prefetchable) [size=32G]
+		BAR 1: current size: 32GB, supported: 64MB 128MB 256MB
+18:00.1 Audio device: NVIDIA Corporation TU102 High Definition Audio Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 High Definition Audio Controller
+	Kernel driver in use: snd_hda_intel
+	Kernel modules: snd_hda_intel
+18:00.2 USB controller: NVIDIA Corporation TU102 USB 3.1 Host Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 USB 3.1 Host Controller
+	Kernel driver in use: xhci_hcd
+	Kernel modules: xhci_pci
+--
+3b:00.1 Audio device: NVIDIA Corporation TU102 High Definition Audio Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 High Definition Audio Controller
+	Kernel driver in use: snd_hda_intel
+	Kernel modules: snd_hda_intel
+3b:00.2 USB controller: NVIDIA Corporation TU102 USB 3.1 Host Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 USB 3.1 Host Controller
+	Kernel driver in use: xhci_hcd
+	Kernel modules: xhci_pci
+--
+86:00.1 Audio device: NVIDIA Corporation TU102 High Definition Audio Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 High Definition Audio Controller
+	Kernel driver in use: snd_hda_intel
+	Kernel modules: snd_hda_intel
+86:00.2 USB controller: NVIDIA Corporation TU102 USB 3.1 Host Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 USB 3.1 Host Controller
+	Kernel driver in use: xhci_hcd
+	Kernel modules: xhci_pci
+--
+af:00.1 Audio device: NVIDIA Corporation TU102 High Definition Audio Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 High Definition Audio Controller
+	Kernel driver in use: snd_hda_intel
+	Kernel modules: snd_hda_intel
+af:00.2 USB controller: NVIDIA Corporation TU102 USB 3.1 Host Controller (rev a1)
+	Subsystem: NVIDIA Corporation TU102 USB 3.1 Host Controller
+	Kernel driver in use: xhci_hcd
+	Kernel modules: xhci_pci
+=== DMESG ERRORS ===
+=== CUDA SM COUNT ===
+CUDA 0 (0000:3B:00.0): NVIDIA GeForce RTX 2080 Ti | SM=72 | VRAM=21.48 GiB
+CUDA 1 (0000:18:00.0): NVIDIA GeForce RTX 2080 Ti | SM=70 | VRAM=21.48 GiB
+CUDA 2 (0000:86:00.0): NVIDIA GeForce RTX 2080 Ti | SM=70 | VRAM=21.48 GiB
+CUDA 3 (0000:AF:00.0): NVIDIA GeForce RTX 2080 Ti | SM=70 | VRAM=21.48 GiB

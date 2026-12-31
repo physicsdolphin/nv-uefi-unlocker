@@ -1,0 +1,88 @@
+<html>
+<body>
+<!--StartFragment--><p></p><h3><span>Tool version</span></h3><ul><li><p><code><span>ssdiag</span></code><span> version </span><code><span>0.9.14</span></code><span>.</span></p></li><li><p><span>Project: </span><code><span>physicsdolphin/nv-uefi-unlocker</span></code><span>.</span></p></li><li><p><span>Latest builder-generated USB installation; 10 files, approximately 19.3 MB.</span></p></li><li><p><span>USB payload SHA-256 verification completed by the builder.</span></p></li><li><p><span>No manual modifications to the generated payload reported.</span></p></li><li><p><span>Exact release archive version and SHA-256: not recorded.</span></p></li></ul><h3><span>GPU and platform</span></h3><ul><li><p><strong><span>GPU model, PCI ID, VRAM, modifications:</span></strong><span> NVIDIA GeForce RTX 4050 Laptop GPU (</span><code><span>AD107</span></code><span>, </span><code><span>10DE:28A1</span></code><span>, MSI subsystem vendor </span><code><span>1462</span></code><span>, subsystem device </span><code><span>13B6</span></code><span>), 6 GB GDDR6, stock VBIOS and hardware.</span></p><ul><li><p><strong><span>VBIOS:</span></strong><span> </span><code><span>95.07.16.00.e4</span></code><span>.</span></p></li><li><p><strong><span>Pre-unlock baseline:</span></strong><span> </span><code><span>10/12 TPC = 20/24 SM = 2,560 CUDA cores</span></code><span>.</span></p></li><li><p><span>Two healthy TPC reconfiguration candidates:</span></p><ul><li><p><code><span>GPC0.TPC0</span></code></p></li><li><p><code><span>GPC1.TPC0</span></code></p></li></ul></li><li><p><span>Initial topology:</span></p><ul><li><p><code><span>RECONF=[0x1,0x1,0x0]</span></code></p></li><li><p><code><span>OVR=[0x0,0x0,0x0]</span></code></p></li><li><p><code><span>STATUS=[0x31,0x31,0x30]</span></code></p></li></ul></li><li><p><span>No protected defective TPCs:</span></p><ul><li><p><code><span>DEFECTIVE=[0,0,0]</span></code></p></li><li><p><code><span>DISABLE_CP=[0,0,0]</span></code></p></li></ul></li><li><p><code><span>OPT_GPC_DISABLE=0</span></code><span>.</span></p></li><li><p><code><span>OPT_GPC_DEFECTIVE=0</span></code><span>.</span></p></li><li><p><span>All three GPCs enabled.</span></p></li><li><p><strong><span>Post-unlock topology:</span></strong><span> </span><code><span>12/12 TPC = 24/24 SM = 3,072 CUDA cores</span></code><span>.</span></p></li><li><p><span>Final topology:</span></p><ul><li><p><code><span>RECONF=[0x1,0x1,0x0]</span></code></p></li><li><p><code><span>OVR=[0x1,0x1,0x0]</span></code></p></li><li><p><code><span>STATUS=[0x30,0x30,0x30]</span></code></p></li></ul></li><li><p><span>Recovered: </span><strong><span>512 CUDA cores (+20%)</span></strong><span>.</span></p></li></ul></li><li><p><strong><span>VBIOS:</span></strong><span> </span><code><span>95.07.16.00.e4</span></code><span>.</span></p></li><li><p><strong><span>CPU, board or system model, BIOS:</span></strong><span> MSI Thin GF63 12VE. i5-12450H with BIOS E16R8IMS.111.</span></p></li><li><p><strong><span>RAM:</span></strong><span> 40GB DDR4-3200MHZ.</span></p></li><li><p><strong><span>OS, driver version:</span></strong><span> Windows 11, NVIDIA driver </span><code><span>621.47</span></code><span> (Legacy mode).<span></span></strong><span> Laptop configuration. GPU previously reported as </span><code><span>Display Attached: No</span></code><span>; exact display routing and iGPU configuration not recorded.</span></p></li><li><p><strong><span>Boot entry method, Secure Boot, CSM, ReBAR:</span></strong></p><ul><li><p><span>Boot entry: FAT32 USB, </span><code><span>F:\</span></code><span>, Disk 2 partition 2.</span></p></li><li><p><span>EFI executable: </span><code><span>\EFI\BOOT\BOOTX64.EFI</span></code><span>.</span></p></li><li><p><span>Secure Boot: Disabled (</span><code><span>Confirm-SecureBootUEFI</span></code><span> returned </span><code><span>False</span></code><span>).</span></p></li><li><p><span>BitLocker: Fully decrypted; protection off; no key protectors.</span></p></li><li><p><span>ReBAR: BAR1 aperture </span><code><span>8192 MiB</span></code><span>.</span></p></li><li><p><code><span>VBS</span></code><span> and </span><code><span>SDEV</span></code><span>: not confirmed.</span></p></li><li><p><span>HVCI / Memory Integrity: Disabled.</span></p></li><li><p><span>Vulnerable driver blocklist: Enabled.</span></p></li><li><p><span>RTD3: Runtime power management disabled through </span><code><span>disable-rtd3.ps1</span></code><span>, setting </span><code><span>EnableRuntimePowerManagement=0</span></code><span>.</span></p></li></ul></li></ul><h3><span>Procedure</span></h3><ul><li><p><span>Prepared the USB installation using the project's builder.</span></p></li><li><p><span>Builder generated 10 files totaling approximately 19.3 MB.</span></p></li><li><p><span>FAT32 target probe identified:</span></p><ul><li><p><span>USB: </span><code><span>F:\</span></code></p></li><li><p><span>Capacity: 2 GB.</span></p></li><li><p><span>Disk: 2, partition 2.</span></p></li><li><p><span>MBR signature: </span><code><span>67b2ff06</span></code><span>.</span></p></li></ul></li><li><p><span>Installed the generated EFI environment onto the separate USB drive.</span></p></li><li><p><span>Disabled RTD3 runtime power management using:</span></p></li></ul><pre><code><span>.\tools\disable-rtd3.ps1</span></code></pre><ul><li><p><span>Verified the runtime power management setting was changed successfully.</span></p></li><li><p><span>Completed the standard Ada shader-set unlock.</span></p></li><li><p><span>Ran the Ada OVR-race recovery procedure in Windows:</span></p></li></ul><pre><code><span>.\ssdiag-x86_64-windows-0.9.14.exe --ovr-race --sync-wpr --select 10de:28a1</span></code></pre><ul><li><p><code><span>--sync-wpr</span></code><span> used for Windows Legacy driver lifecycle synchronization.</span></p></li><li><p><code><span>--select 10de:28a1</span></code><span> explicitly selected the target RTX 4050.</span></p></li><li><p><span>Automatic selection targeted the two plain RECONF candidates in GPC0 and GPC1.</span></p></li><li><p><code><span>RECONFIG_PLM</span></code><span> at </span><code><span>0x8200d8</span></code><span> was open (</span><code><span>0xffffffff</span></code><span>), satisfying the required Ada OVR-race condition.</span></p></li><li><p><span>The diagnostic completed successfully and removed its temporary driver service afterward.</span></p></li></ul><h3><span>EFI execution result</span></h3><p><span>The initial standard Ada unlock succeeded, followed by the Windows OVR-race recovery procedure.</span></p><p><span>Final diagnostic output:</span></p><pre><code><span>FUSE PLM block 0x8200d0..0x8200f0:
+0x008200d0=0xffffff8f
+0x008200d4=0xfffffffc
+0x008200d8=0xffffffff
+0x008200dc=0xffffff8f
+0x008200e0=0xffffff8f
+0x008200e4=0xffffff8f
+0x008200e8=0xfffffffc
+0x008200ec=0xfffffffc
+0x008200f0=0xfffffffc
+
+STATUS=[0x00000030, 0x00000030, 0x00000030]
+OPT=[0,0,0]
+CTRL=[0,0,0]
+STAT_GPC=0x00000ff8
+
+DEFECTIVE=[0,0,0]
+DISABLE_CP=[0,0,0]
+
+RECONF=[0x00000001, 0x00000001, 0x00000000]
+OVR=[0x00000001, 0x00000001, 0x00000000]
+
+OPT_GPC_DISABLE=0
+OPT_GPC_DEFECTIVE=0
+
+GPC0 [ON][ON][ON][ON] 4 TPC / 8 SM
+GPC1 [ON][ON][ON][ON] 4 TPC / 8 SM
+GPC2 [ON][ON][ON][ON] 4 TPC / 8 SM
+
+total: 12/12 TPC active = 24/24 SM
+
+cuts: 0 fuse/OFF, 0 RECONF, 0 DEF protected defect
+
+[PASS] TPC scan: active=12/12 TPC = 24/24 SM
+
+[PASS] ReBAR:
+BAR1 base=0x6000000000
+aperture=8192 MiB
+live_idx=13
+
+VERDICT [ada]: UNLOCKED (override values live)
+
+<img width="388" height="539" alt="RTX4050" src="https://github.com/user-attachments/assets/52a8b0b6-a53d-49b9-8fbf-4853c659b930" />
+
+<img width="377" height="471" alt="image" src="https://github.com/user-attachments/assets/80b135f2-f62c-4d47-a3aa-a167535afd97" />
+
+CANARY: intact + SS live
+- no reset
+- nothing rewrote the state after handoff
+
+driver service removed (remove-when-done)</span></code></pre><ul><li><p><span>Both previously disabled TPCs were successfully overridden.</span></p></li><li><p><span>All three GPCs now report four active TPCs each.</span></p></li><li><p><span>Final configuration: 12/12 TPC and 24/24 SM.</span></p></li><li><p><span>The required </span><code><span>RECONFIG_PLM</span></code><span> gate remained open.</span></p></li><li><p><span>No defective TPC markers were reported.</span></p></li><li><p><span>ReBAR remained operational with an 8192 MiB BAR1 aperture.</span></p></li><li><p><span>Canary verification confirmed that the override state remained intact after handoff.</span></p></li></ul><h3><span>In-OS verification</span></h3><ul><li><p><strong><span>GPU-Z verification:</span></strong><span> Successful.</span></p><ul><li><p><span>GPU-Z reports </span><code><span>3072 Unified</span></code><span> shaders.</span></p></li><li><p><span>This independently confirms that the Windows driver exposes the full 3,072-shader configuration.</span></p></li></ul></li><li><p><strong><span>Register-level verification:</span></strong><span> Successful.</span></p><ul><li><p><code><span>12/12 TPC = 24/24 SM</span></code><span>.</span></p></li><li><p><code><span>VERDICT [ada]: UNLOCKED</span></code><span>.</span></p></li><li><p><code><span>CANARY: intact + SS live</span></code><span>.</span></p></li></ul></li><li><p><strong><span>NVIDIA driver:</span></strong><span> Windows driver </span><code><span>621.47</span></code><span>, Legacy mode.</span></p></li><li><p><strong><span>CUDA application verification:</span></strong><span> Not yet independently performed.</span></p></li><li><p><strong><span>Post-unlock CUDA workload correctness:</span></strong><span> Not yet tested.</span></p></li><li><p><strong><span>Extended gaming stability:</span></strong><span> Not yet verified.</span></p></li></ul><h3><span>Raw evidence</span></h3><p><span>Final </span><code><span>ssdiag</span></code><span> output:</span></p><pre><code><span>TPC die: AD107
+
+STATUS=[0x00000030, 0x00000030, 0x00000030]
+OPT=[0,0,0]
+CTRL=[0,0,0]
+
+DEFECTIVE=[0,0,0]
+DISABLE_CP=[0,0,0]
+
+RECONF=[0x00000001, 0x00000001, 0x00000000]
+OVR=[0x00000001, 0x00000001, 0x00000000]
+
+GPC0 [ON][ON][ON][ON] 4 TPC / 8 SM
+GPC1 [ON][ON][ON][ON] 4 TPC / 8 SM
+GPC2 [ON][ON][ON][ON] 4 TPC / 8 SM
+
+total: 12/12 TPC active = 24/24 SM
+
+[PASS] TPC scan: active=12/12 TPC = 24/24 SM
+
+VERDICT [ada]: UNLOCKED (override values live)
+
+CANARY: intact + SS live</span></code></pre><p><span>GPU-Z independently reported:</span></p><pre><code><span>NVIDIA GeForce RTX 4050 Laptop GPU
+GPU: AD107
+Shaders: 3072 Unified
+Memory: 6144 MB GDDR6</span></code></pre><h3><span>Performance comparison</span></h3><p><span>No controlled stock-versus-unlocked gaming benchmark has been recorded yet.</span></p><p><span>Theoretical shader configuration:</span></p>
+Specification | Stock | Unlocked
+-- | -- | --
+CUDA cores | 2,560 | 3,072
+SMs | 20 | 24
+TPCs | 10 | 12
+Shader increase | — | +20%
+
+<p><span>Other GPU specifications remain unchanged:</span></p><ul><li><p><span>6 GB GDDR6.</span></p></li><li><p><span>96-bit memory interface.</span></p></li><li><p><span>192 GB/s memory bandwidth.</span></p></li><li><p><span>96 TMUs.</span></p></li><li><p><span>48 ROPs.</span></p></li></ul><p><span>
+</body>
+</html>
