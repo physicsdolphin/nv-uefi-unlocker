@@ -2166,6 +2166,82 @@ fn tpc_edit_explicit_lock_overrides_auto_unlock_carve_out() {
 }
 
 #[test]
+fn tpc_edit_lock_empties_live_gpc_defers_to_two_pass_flr() {
+    // tpc_lock all six TPCs of live GPC0: allowed on Turing, sets the
+    // two-pass pending contract, and expects one fewer active GPC in the
+    // DevInit re-latched topology (FLR + post-FLR check). No GPC-level or
+    // PES shadow is touched; no FUSE_WDATA/CMD_WRITE.
+    let mut hw = FakeTpcEdit::tu106();
+    let cfg = cf::parse_tpc_edit_config(
+        None,
+        Some(b"GPC0.TPC0,GPC0.TPC1,GPC0.TPC2,GPC0.TPC3,GPC0.TPC4,GPC0.TPC5"),
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert!(report.changed);
+    assert!(report.topology_refresh_pending);
+    assert_eq!(report.lock_emptied_gpcs, 0x1);
+    assert_eq!(report.ring_expected_active_gpcs, 2);
+    assert_eq!(report.resolved_lock, [0x3f, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(report.resolved_unlock, [0; 7]);
+    assert_eq!(report.status_before, [0; 7]);
+    assert_eq!(report.status_after[0], 0x3f);
+    assert_eq!(report.opt_after[0], 0x3f);
+    assert_eq!(report.ctrl_after[0], 0x3f);
+    assert_eq!(report.def_after[0], 0);
+    assert_eq!(report.cp_after[0], 0);
+    assert_eq!(report.stat_gpc_before, 0);
+    assert_eq!(report.stat_gpc_after, 0);
+    assert_eq!(report.gpc_disable_after, 0);
+    assert_eq!(report.gpc_disable_cp_after, 0);
+    assert_eq!(report.gpc_defective_after, 0);
+    assert_eq!(report.gpc_ctrl_after, 0);
+    assert!(!report.gpc_level_touched);
+    assert!(!report.pes_touched);
+    assert_eq!(report.active_tpcs_before, 18);
+    assert_eq!(report.active_tpcs_after, 12);
+    assert_eq!(report.active_sms_after, 24);
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_TPC_GPC0_DISABLE), Some(&0x3f));
+    assert_eq!(hw.mmio.get(&cf::FUSE_CTRL_OPT_TPC_GPC0), Some(&0x3f));
+    assert_eq!(hw.mmio.get(&cf::FUSE_STATUS_OPT_TPC_GPC0), Some(&0x3f));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+
+    // The post-FLR topology check expects the reduced active-GPC count and
+    // keeps all other shadow checks strict.
+    let tu106 = cf::tpc_die_layout(0x1660_0000).unwrap();
+    let regs = cf::TpcPostFlrRegs {
+        en_sw: 1,
+        stat_gpc: report.stat_gpc_after,
+        opt_gpc: report.gpc_disable_after,
+        opt_gpc_cp: report.gpc_disable_cp_after,
+        opt_gpc_def: report.gpc_defective_after,
+        ctrl_gpc: report.gpc_ctrl_after,
+        gr_topo: 0x0804_0002,
+        ring_enum_gpc: 2,
+        status_tpc: report.status_after,
+        pes_opt: report.pes_opt_after,
+        pes_opt_cp: report.pes_opt_cp_after,
+        pes_ctrl: report.pes_ctrl_after,
+        pes_status: report.pes_status_after,
+    };
+    assert_eq!(cf::turing_post_flr_check(tu106, &report, &regs), Ok(()));
+    let mut stale = regs;
+    stale.gr_topo = 0x0804_0003;
+    assert_eq!(
+        cf::turing_post_flr_check(tu106, &report, &stale),
+        Err("gr-topo")
+    );
+    let mut stale = regs;
+    stale.status_tpc[0] = 0x0;
+    assert_eq!(
+        cf::turing_post_flr_check(tu106, &report, &stale),
+        Err("status-tpc")
+    );
+}
+
+#[test]
 fn tpc_edit_all_off_def_unlocks_defects_too() {
     let mut hw = FakeTpcEdit::tu106();
     hw.set_tpc_bits(0, 0x01, 0);
@@ -3169,8 +3245,21 @@ fn tpc_edit_refusals_are_zero_write() {
     assert_eq!(report.result, Err(cf::TpcEditError::InvalidSelection));
     assert!(hw.writes.is_empty());
 
-    // Lock that would empty a live GPC: zero writes.
+    // Locking all active GPCs empty leaves no usable GPC: zero writes.
     let mut hw = FakeTpcEdit::tu106();
+    let mut cfg = cf::TpcEditConfig::empty();
+    cfg.lock[0] = 0x3f;
+    cfg.lock[1] = 0x3f;
+    cfg.lock[2] = 0x3f;
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::WouldEmptyGpc));
+    assert!(hw.writes.is_empty());
+
+    // Locking the only remaining live GPC empty is also refused zero-write.
+    let mut hw = FakeTpcEdit::tu106();
+    hw.set_gpc_off(1, 0x3f);
+    hw.set_gpc_off(2, 0x3f);
+    hw.refresh_gpc_status();
     let mut cfg = cf::TpcEditConfig::empty();
     cfg.lock[0] = 0x3f;
     let report = run_tpc_edit(&mut hw, cfg);

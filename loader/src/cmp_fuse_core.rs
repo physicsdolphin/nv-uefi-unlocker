@@ -2828,7 +2828,7 @@ impl TpcEditError {
                 "the same TPC is selected by both unlock and lock, or two auto modes conflict"
             }
             TpcEditError::WouldEmptyGpc => {
-                "target state would disable every TPC of a live GPC - refused"
+                "target state would empty a live GPC on a bank without the Turing FLR path, or leave no active GPC - refused"
             }
             TpcEditError::UnlockUnsupported => {
                 "auto-unlock and gpc_unlock are Turing-only; Ada AD107 supports explicit tpc_lock only; experimental GA102 supports explicit tpc_unlock/tpc_lock only"
@@ -3136,6 +3136,11 @@ pub struct TpcEditReport {
     /// non-all-DEF `STATUS_OPT_GPC`-disabled GPC rows.
     pub gpc_unlock_all_off: bool,
     pub resolved_gpc_unlock: [bool; TPC_EDIT_MAX_GPC],
+    /// Live (GPC-level active) GPCs whose TPC mask is fully disabled by the
+    /// resolved `tpc_lock` plan. On Turing at least one other active GPC must
+    /// remain; the loader commits through the same two-pass FLR path as
+    /// `gpc_unlock` so DevInit re-latches the reduced topology.
+    pub lock_emptied_gpcs: u32,
     pub stat_gpc_before: u32,
     pub stat_gpc_after: u32,
     pub ptop_fs_before: u32,
@@ -3159,16 +3164,17 @@ pub struct TpcEditReport {
     pub ring_ran: bool,
     pub ring_skipped_already: bool,
     pub ring_selector_restored: bool,
-    /// True for every Turing `gpc_unlock` edit (formal two-pass commit).
-    /// The loader must restore the stock signature, issue a PCIe FLR (which
-    /// preserves the fuse-shadow overrides and lets DevInit relatch the
-    /// topology), and then verify `ring_expected_active_gpcs`; TU10x also
-    /// needs the Pass 2 FWSEC+Booter re-ignition because FLR resets
-    /// FEAT_PLM/SS0/SS1. An in-place `GR_TOPO`/`RING_ENUM_GPC` match is only
-    /// recorded diagnostically, never treated as the final commit point.
-    /// The core stage never hands this state to the OS silently: the loader
-    /// treats a pending flag as a required two-pass contract and rolls back
-    /// if the post-FLR readback misses.
+    /// True for every Turing `gpc_unlock` edit and for a Turing `tpc_lock`
+    /// edit that empties one or more whole live GPCs (formal two-pass
+    /// commit). The loader must restore the stock signature, issue a PCIe
+    /// FLR (which preserves the fuse-shadow overrides and lets DevInit
+    /// relatch the topology), and then verify `ring_expected_active_gpcs`;
+    /// TU10x also needs the Pass 2 FWSEC+Booter re-ignition because FLR
+    /// resets FEAT_PLM/SS0/SS1. An in-place `GR_TOPO`/`RING_ENUM_GPC` match
+    /// is only recorded diagnostically, never treated as the final commit
+    /// point. The core stage never hands this state to the OS silently: the
+    /// loader treats a pending flag as a required two-pass contract and
+    /// rolls back if the post-FLR readback misses.
     pub topology_refresh_pending: bool,
     pub gr_tpc_before: [u32; TPC_EDIT_MAX_GPC],
     pub gr_tpc_after: [u32; TPC_EDIT_MAX_GPC],
@@ -3276,6 +3282,7 @@ impl TpcEditReport {
             requested_gpc_unlock: [false; TPC_EDIT_MAX_GPC],
             gpc_unlock_all_off: false,
             resolved_gpc_unlock: [false; TPC_EDIT_MAX_GPC],
+            lock_emptied_gpcs: 0,
             stat_gpc_before: 0,
             stat_gpc_after: 0,
             ptop_fs_before: 0,
@@ -4075,11 +4082,6 @@ fn execute_tpc_edit(
         // write instead of running an unattached ring sequence.
         return Err(TpcEditError::RingUnsupported);
     }
-    let expected_active_gpcs = (0..layout.gpcs)
-        .filter(|&gpc| ((expected_stat_gpc >> gpc) & 1) == 0)
-        .count() as u32;
-    report.ring_expected_active_gpcs = expected_active_gpcs;
-
     // Whole-GPC unlock also has to clear the target GPC's PES disable
     // bits. The PES shadows live outside the four GPC-level latches and
     // the TPC masks; issue #415 measured the TU104 GPC0 whole-disable as
@@ -4151,6 +4153,7 @@ fn execute_tpc_edit(
     let mut expected_status = report.status_before;
     let mut any_change = gpc_level_change;
     let mut ada_lock_ok = true;
+    let mut lock_emptied_gpcs = 0u32;
     for gpc in 0..layout.gpcs {
         let gpc_off = (stat_gpc >> gpc) & 1 != 0;
         let status_off = report.status_before[gpc] & wmask;
@@ -4182,7 +4185,15 @@ fn execute_tpc_edit(
         }
         let expected = (status_off & !unlock) | lock;
         if !gpc_off && expected == wmask && status_off != wmask {
-            return Err(TpcEditError::WouldEmptyGpc);
+            // tpc_lock leaving a live GPC with zero usable TPCs is a
+            // topology change on Turing: allow it and route through the same
+            // post-edit FLR + DevInit topology re-latch as gpc_unlock. Other
+            // banks and a plan that would empty every active GPC keep the
+            // zero-write refusal.
+            if layout.bank != TpcBankKind::Turing || lock == 0 {
+                return Err(TpcEditError::WouldEmptyGpc);
+            }
+            lock_emptied_gpcs |= 1u32 << gpc;
         }
         expected_status[gpc] = (report.status_before[gpc] & !wmask) | expected;
         let pre_o = report.opt_before[gpc];
@@ -4220,6 +4231,22 @@ fn execute_tpc_edit(
             any_change = true;
         }
     }
+    // A lock-emptied GPC is excluded from the expected active-GPC topology:
+    // the post-edit FLR re-runs DevInit, which drops zero-TPC GPCs from
+    // GR_TOPO/RING_ENUM_GPC. Refuse a plan that would leave no active GPC
+    // with at least one usable TPC before any target write.
+    let expected_active_gpcs = (0..layout.gpcs)
+        .filter(|&gpc| {
+            ((expected_stat_gpc >> gpc) & 1) == 0
+                && (lock_emptied_gpcs & (1u32 << gpc)) == 0
+        })
+        .count() as u32;
+    if lock_emptied_gpcs != 0 && expected_active_gpcs == 0 {
+        return Err(TpcEditError::WouldEmptyGpc);
+    }
+    report.lock_emptied_gpcs = lock_emptied_gpcs;
+    report.ring_expected_active_gpcs = expected_active_gpcs;
+
     if layout.bank == TpcBankKind::Ada {
         report.changed = !ada_lock_ok;
         report.ada_payload_lock = ada_lock_ok;
@@ -4729,6 +4756,13 @@ fn execute_tpc_edit(
                 }
             }
         }
+    }
+    if layout.bank == TpcBankKind::Turing && lock_emptied_gpcs != 0 {
+        // `tpc_lock` emptied whole live GPC(s): commit through the loader's
+        // two-pass FLR + post-FLR topology verification, exactly like the
+        // formal gpc_unlock path. Without the reset GR_TOPO/RING_ENUM_GPC
+        // would stay latched with the old GPC count (measured on Turing).
+        report.topology_refresh_pending = true;
     }
     Ok(())
 }

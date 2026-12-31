@@ -785,6 +785,14 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
         report.resolved_gpc_unlock[5],
         report.resolved_gpc_unlock[6]
     );
+    if report.lock_emptied_gpcs != 0 {
+        info!(
+            "TPC-EDIT: LOCK-EMPTY GPC mask={:#x} expected_active_gpcs={} refresh_pending={} (tpc_lock left whole live GPC(s) with zero live TPCs; Turing commits through two-pass FLR + post-FLR topology verification)",
+            report.lock_emptied_gpcs,
+            report.ring_expected_active_gpcs,
+            report.topology_refresh_pending
+        );
+    }
     info!(
         "TPC-EDIT: GPC-LEVEL DISABLE before={:#x} after={:#x} CP before={:#x} after={:#x} DEF before={:#x} after={:#x} CTRL before={:#x} after={:#x} touched={}",
         report.gpc_disable_before,
@@ -834,9 +842,12 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
             report.pes_status_after[6],
             report.pes_touched
         );
+    }
+    if report.resolved_gpc_unlock.iter().any(|&v| v) || report.lock_emptied_gpcs != 0 {
         info!(
-            "TPC-EDIT: TOPOLOGY expected_active_gpcs={} GR_TOPO={:#x} RING_ENUM_GPC={:#x} ring_ran={} refresh_pending={} (pending => loader must FLR, re-latch and verify; TU10x Pass 2 required, TU11x standard FLR suffices)",
+            "TPC-EDIT: TOPOLOGY expected_active_gpcs={} lock_emptied_gpcs={:#x} GR_TOPO={:#x} RING_ENUM_GPC={:#x} ring_ran={} refresh_pending={} (pending => loader must FLR, re-latch and verify; TU10x Pass 2 required, TU11x standard FLR suffices)",
             report.ring_expected_active_gpcs,
+            report.lock_emptied_gpcs,
             report.readback_gr_topo,
             report.readback_ring_enum_gpc,
             report.ring_ran,
@@ -1146,11 +1157,14 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     }
     match report.result {
         Ok(()) => info!(
-            "TPC-EDIT: RESULT OK - active TPC {} -> {}, SM {} -> {}; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff",
+            "TPC-EDIT: RESULT OK - active TPC {} -> {}, SM {} -> {}, expected_active_gpcs={} lock_emptied_gpcs={:#x} refresh_pending={}; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff",
             report.active_tpcs_before,
             report.active_tpcs_after,
             report.active_sms_before,
-            report.active_sms_after
+            report.active_sms_after,
+            report.ring_expected_active_gpcs,
+            report.lock_emptied_gpcs,
+            report.topology_refresh_pending
         ),
         Err(error) => info!(
             "TPC-EDIT: CHECK FAILED {} ({error:?})",

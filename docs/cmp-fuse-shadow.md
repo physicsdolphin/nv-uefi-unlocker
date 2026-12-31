@@ -863,6 +863,12 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   不接受自动模式或空值。显式 lock 优先于自动模式：`tpc_unlock = all-off` +
   `tpc_lock = GPCx.TPCy` = 自动解锁全部 OFF，但保留该位置关闭；只有显式
   unlock token 与 lock token 选中同一位置才是冲突（零写拒绝）。
+  **整路 GPC 关空自动走两段式 FLR（2026-12-31）**：在 Turing 上若 `tpc_lock` 把某个
+  活动 GPC 的全部 TPC 关空（至少还剩一个活动 GPC 有可用 TPC），核心记录
+  `lock_emptied_gpcs` 并置 `topology_refresh_pending`，`ring_expected_active_gpcs`
+  扣除被关空 GPC；loader 按正常两段式路径执行原厂签名复原→PCIe FLR→
+  post-FLR 拓扑复核（并 TU10x Pass 2），失败走 fail-closed 回滚。非 Turing
+  或会把所有活动 GPC 都关空仍 `WouldEmptyGpc` 零写拒绝。
 - `gpc_unlock` / `\tx-gpc-unlock.txt`：**整 GPC 层解锁（正式两段式路径，2026-12-30）**，
   接受显式 `GPCx` 列表或 `all-off`（`+def`/`:def` 后缀已拒收，空值拒绝）；GPC 与 TPC
   两层正交：本臂只处理 GPC/PES 层，`tpc_unlock`/`tpc_lock` 在其后按解析出的 GPC mask
@@ -890,9 +896,11 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
     `gpc_unlock` 时仍 `InvalidSelection` 零写）。
   - **两段式正式提交**：核心读回四组 GPC 级寄存器、`PTOP_FS_STATUS`、PES、
     `STATUS_OPT_TPC_GPCx` 与活动数，要求 `STATUS_OPT_GPC` 对应位清零；每个
-    实际解析出非空 GPC target mask 的 Turing `gpc_unlock` 编辑恒置
-    `topology_refresh_pending`（不再把原地 `GR_TOPO`/`RING_ENUM_GPC` 读回当
-    最终判据；全 die 无 eligible 整 GPC 时 mask 为空，不单独触发两段式）。TU10x loader 随后：原厂签名
+    实际解析出非空 GPC target mask 的 Turing `gpc_unlock` 编辑，以及会把
+    活动 GPC 的 TPC 全关空的 Turing `tpc_lock` 编辑（`lock_emptied_gpcs`），
+    恒置 `topology_refresh_pending`（后者的期望活动 GPC 数扣除被关空 GPC；
+    不再把原地 `GR_TOPO`/`RING_ENUM_GPC` 读回当最终判据；全 die 无 eligible
+    整 GPC 时 mask 为空，不单独触发两段式）。TU10x loader 随后：原厂签名
     复原 → PCIe FLR（`EN_SW_OVERRIDE=1` 与 fuse-shadow 跨 FLR 保留，DevInit
     重跑并按新 shadow 锁存 `RING_ENUM_GPC`/`GR_TOPO`/`PPRIV`/`THERM`）→
     post-FLR 复核 `EN_SW/STAT_GPC/OPT/CP/DEF/CTRL/STATUS_TPC/PES/GR_TOPO/
@@ -960,8 +968,9 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   - 4-TPC/GPC die（TU104/TU116/TU117）保留 `STATUS[5:4]` 硬连线高两位。
   - 显式 `tpc_unlock`/`tpc_lock` 选择的目标若包含在 GPC 整体禁用位
     （`FUSE_STATUS_OPT_GPC`）下、且该 GPC 未同时被 `gpc_unlock` 选中，或越出
-    die 几何、显式 unlock+lock 选同一位置、或会把任一活 GPC 的全部 TPC 关空
-    （`WouldEmptyGpc`）→ 零写拒绝。
+    die 几何、显式 unlock+lock 选同一位置 → 零写拒绝；Turing 上 `tpc_lock`
+    把某个活动 GPC 的全部 TPC 关空但仍有其他活动 GPC → 允许并走两段式 FLR
+    （见上）；非 Turing 或关空后没有任何活动 GPC → `WouldEmptyGpc` 零写拒绝。
 - **执行与读回**：无变更计划直接返回零写；有变更时快照 `0x021100..0x021ffc`
   960 个 fuse-shadow、执行 Row-0 sense 并恢复非屏蔽影子（两个不可覆盖影子
   `PRIVKEY_ACC_DIS`/`SFK_ACC_DIS` 保持为 0、`EN_SW_OVERRIDE=1` 保持），只写目标
