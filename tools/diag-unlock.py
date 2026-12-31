@@ -297,6 +297,7 @@ Linux OVR prep (field notes from CachyOS/Arch, issue #237 comment 8157925166):
 
 import argparse
 import atexit
+import ctypes
 import errno
 import hashlib
 import json
@@ -2269,6 +2270,13 @@ class Bar0:
             _FORCE_DIAG_UNBOUND.append((devpath, drv))
             print("  force-diag: mmap OK unbound - strict-DEVMEM refusal confirmed; "
                   "the driver is re-bound automatically at exit")
+        try:
+            self._map_len = len(self.map)
+            self._u32 = (ctypes.c_uint32 * (self._map_len // 4)).from_buffer(self.map)
+        except TypeError:
+            # Mocked mmap objects in offline unit tests do not expose a C buffer.
+            self._map_len = 0x0100_0000
+            self._u32 = None
 
     def rd(self, off):
         # Host-side last-resort net (ssdiag 0.7.4 parity, 2026-11-11 lesson):
@@ -2276,13 +2284,22 @@ class Bar0:
         # it is an arithmetic bug upstream (a shifted-base subtraction that
         # underflowed froze nothing but killed the Windows exe with an access
         # violation on unmapped user VA). Answer all-ones instead of reading.
-        if off >= 0x0100_0000:
+        if off < 0 or off >= 0x0100_0000 or off + 4 > self._map_len:
             return 0xFFFF_FFFF
-        return int.from_bytes(self.map[off : off + 4], "little")
+        if self._u32 is not None and (off & 3) == 0:
+            return self._u32[off >> 2]
+        return ctypes.c_uint32.from_buffer(self.map, off).value
 
     def wr(self, off, val):
-        if off < 0x0100_0000:
-            self.map[off : off + 4] = int.to_bytes(val, 4, "little")
+        # Use a single 32-bit dword MMIO store via ctypes: Python mmap slice
+        # assignment calls memcpy(), which on glibc 2.44 + Intel FSRM/ERMS
+        # emits byte-wide writes that NVIDIA's 32-bit PRI bus silently drops.
+        if 0 <= off < 0x0100_0000 and off + 4 <= self._map_len:
+            v = val & 0xFFFF_FFFF
+            if self._u32 is not None and (off & 3) == 0:
+                self._u32[off >> 2] = v
+            else:
+                ctypes.c_uint32.from_buffer(self.map, off).value = v
 
 
 def family_of(boot0):
