@@ -61,7 +61,7 @@
 | 桌面低功耗工作站 | NVIDIA T400 / T400 4GB / T400E（`1fb2/1ff2`） | TU117 | 6 / 16 | 5 TPC（10 SM） | 384 CUDA = 6 SM；低端切割，DEF/整 GPC 概率高；先读 `STATUS_OPT_GPC`，整 GPC 走 `gpc_unlock` + 标准 FLR（#415 机制，TU117 候选），其余逐卡读回 OFF/DEF，不保证可补满 |
 | CMP 矿卡 | CMP 40HX（`1f0b`） | TU106 | 34 / 36 | 1 TPC（2 SM） | 上游已有实机证据：14/16 dump 为 `GPC0.TPC0` SKU binning（`DEF=CP=0`），34→36 SM 且 CUDA `%smid` 36/36 验证通过；本仓通用 `tpc_unlock` 适用于该形态，但本仓尚未完成 `1f0b` 实机门控验证 |
 | CMP 矿卡 | CMP 30HX（`2189`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 按 1408 CUDA = 22 SM 折算；标准 TU11x 流程覆盖（含身份门）；Gen3 解锁另属独立项目，实机待回传 |
-| CMP 矿卡 | CMP 50HX（`1e09`） | TU102 | 56 / 72 | 8 TPC（16 SM） | 与 T10 同 56 SM（28/36 TPC）档；公开熔丝/拓扑资料不足，逐卡读回缺口构成；整 GPC 禁用行原地无法恢复，但支持 FLR 的 TU102 卡可试 `gpc_unlock` + `tpc_unlock` → FLR 复核（#415 机制，TU102 候选待实机），勿假设 `all-off` 一定能补满 |
+| CMP 矿卡 | CMP 50HX（`1e09`） | TU102 | 56 / 72 | 8 TPC（16 SM） | 与 T10 同 56 SM（28/36 TPC）档；**D#493 首个实机**：stock 28/36 TPC = 56 SM（GPC3 整组 `[DEF]` + GPC1.TPC5 `[DEF]` + GPC0.TPC0 `[OFF]`），两段 FLR / 12-write TU10x 回收 GPC3 整组 + GPC0.TPC0 → **70/72 SM（4,480 CUDA）**，GPC1.TPC5 保留；强开 GPC1.TPC5 后 SM62 立即 `52914 errors`/CUDA 719，**70 SM 为本卡干净物理上限**（其他 50HX 仍须逐卡读回）；勿假设 `all-off` 原地补满，整 GPC 路径需 FLR 复核；证据 [discussion493-1e09-cmp50hx-tu102-70sm-1231](evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/README.md) |
 
 ## Windows 宿主工具成功样本（2026-12-25，issue #342）
 
@@ -203,6 +203,17 @@
 - 读回：stock 11/12 TPC = 22/24 SM，仅 `GPC0.TPC0` 健康 OFF（`STATUS=0x31`、`OPT=1`，DEF/CP=0）。`loader.log`（670 行）：首次 HIGH staging `MAILBOX0=0x89`、四门未落地，loader 自动 FLR+FWSEC 重新点火后 LOW band 重试成功（`MAILBOX0=0x0`，四门 PLM `0xffffffff`）；`TX execution verified`；`TPC-EDIT` `STATUS [0x31,0x30,0x30]→[0x30,0x30,0x30]`、`active_tpcs 11→12`、`active_sms 22→24`、`PTOP_FS 1→0`、`RESULT OK`；`POST-FLR verified`、canary intact、`POST-GOP intact`、FINAL complete。同 boot `ssdiag 0.9.13`：`VERDICT [turing]: UNLOCKED`、12/12 TPC = 24/24 SM、`GR_UNIT_TPC sum=12` MATCH、canary intact；`[FAIL] ReBAR 256 MiB`；GPU-Z 1408→1536 CUDA / 88→96 TMU / ROP 48。
 - 性能（Time Spy v1.2，单次、跨启动；两组 621.47、无 OC）：原始 125 W 总分 6640 / Graphics 6004 / CPU 16651；解锁 +150 W 总分 7069 / Graphics 6423 / CPU 16441（**+6.46% / +6.98% / −1.26%**）；同时提高功耗墙 125→150 W，不能单归因 SM 解锁；正文报告 CUDA 24/24 SM、FP32 逐 SM 1000 轮与扩展 1800 s 0 错、OCCT 3×30 min 3D Adaptive + 60 min VRAM 0 错。
 - 限制：单卡/单平台、每组单次跨启动，性能与寄存器读回同 boot 未确认；正文提到的 CUDA JSON 报告未上传（仅 3 个脚本 + loader.log + ssdiag.txt + 截图）；`tx.ini`/`gsp-gate.txt` 未附；旧版 rc6/ssdiag 0.9.13；未测 S3/S4/长稳/多游戏；Secure Boot ON（ssdiag）。
+
+### discussion #493（2026-12-31，CMP 50HX TU102 `1e09` 首个实机）
+
+- 归档：[`docs/evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/`](evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/README.md)。
+- 卡：NVIDIA CMP 50HX，TU102-A1 `10de:1e09`（SUBSYS `10de:1554`，`PMC_BOOT_0=0x162000a1`，VBIOS `90.02.60.00.1A`，10 GB GDDR6 320-bit，PG150）；HUANANZHI X99-TF，Windows 11 x64 + 621.47（`TuringGSP=ON`）；同机 RTX 3070M（GA104）副卡/显示卡。
+- 解锁路径：官方 `v2.3.0-rc7` 起步，后集成无 U 盘 `AdaUnlockDxe.efi`；12 写 TU10x all-gates `v67-tu10x-four-plm.bin`（SHA-256 正文截断 `91065d95…8b123`）+ 两段 PCIe FLR（Pass 1 fuse/GPC/TPC → FLR 拓扑重锁存 → Pass 2 FWSEC/Booter 重新点火）。
+- 原厂：28/36 TPC = 56 SM（3,584 CUDA）；`STAT_GPC=0x08`（GPC3 整组 `[DEF]`，`PES3=0x7`），`STATUS_TPC`：GPC0 `0x01`（TPC0 harvested `[OFF]`）、GPC1 `0x20`（TPC5 `[DEF]`）、GPC2/4/5 `0x00`、GPC3 `0x3f`；显示熔丝仅 `DISPLAY_DISABLE=1`。
+- Test 1（保留 GPC1.TPC5）：post-FLR `GR_TOPO=0xa050006`、`RING_ENUM_GPC=6`、`STAT_GPC=0`、`PES3=0`、`STATUS_TPC=[0,0x20,0,0,0,0]`，35/36 TPC = **70/72 SM（4,480 CUDA，280 TMU）**，超过桌面 RTX 2080 Ti 的 68 SM；GPU-Z/ssdiag `4480 Unified`、80 ROP/280 TMU、474.6 GTexel/s、TOPO CHECK consistent，FP16 Tensor 60–62 TFLOPS（56 SM 时 53）。`stress_70sm.cu` 两次热浸泡 P0（+150 MHz/1650 MHz cap/185 W + uncapped）：per-SM logic 70/70、WMMA 70/70；FP16→FP32 87.34/86.78 TFLOPS、INT8→INT32 33.24/32.48 TOPS、FP32 13.60/13.41 TFLOPS、GDDR6/L2 237.8/237.4 GB/s，0 errors/bit_diffs=0；Event Log 0 TDR。
+- Test 2（同时打开 GPC1.TPC5）：可启动 36/36 TPC = 72 SM（4,608 CUDA，stock P0 1890 MHz/225 W），但 Phase 1 `0.4 s` 即报 `SM 62: 52914 errors`（其余 71/72 0 错）、WMMA `CUDA ERR 719`——`GPC1.TPC5` 为真缺陷，**70/72 SM 是本卡干净物理上限**，不外推到所有 50HX。
+- 注意：UEFI 升 Gen3（`LNKCAP=0x453d03`/`LNKCAP2=0xe`）后 Windows 621.47 GSP 在 `gsp-ready` 回退 `PRIV_MISC_1`（`0x20342d00→0xe0b46d00`）、`FUSE_GEN23`（`0→1`）、`LNKCAP`（`0x453d03→0x453d01`）并消耗一次性 `XVE_LTSSM` latch；70 SM 整 GPC 解锁态下 OS Root Port Link Disable（Hot Reset）会报 Code 43（`CM_PROB_FAILED_POST_START`），WSL2/Hyper-V 活跃时可能触发 `Vid.sys` `0x1a (0x5100)` bugcheck，勿做 OS Hot Reset。
+- 限制：无附件/原始 loader.log、ssdiag、Event Log、DXE 源码、stress 源码或 CUDA 结果，全部正文自述；`AdaUnlockDxe.efi`/两段 FLR 为报告者自定义集成，非主线默认流程；单卡；Gen3/GSP/Hot Reset 为单平台观察。
 
 ### D#358 评论 20914798（2026-12-30，GTX 1660 TU116 `2184` 单 DEF）
 
