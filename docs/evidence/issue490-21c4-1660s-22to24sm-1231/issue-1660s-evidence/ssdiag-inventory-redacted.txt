@@ -1,0 +1,79 @@
+===== ssdiag inventory v0.9.14 (read-only; no admin, no driver) =====
+OS:      Windows 11 26H2 build 26300.10251
+CPU:     AMD Ryzen 9 5950X 16-Core Processor             (family 25 model 0x21 stepping 0, 16 cores / 32 threads)
+BOARD:   Micro-Star International Co., Ltd. MS-7C34 (board: Micro-Star International Co., Ltd. MEG X570 GODLIKE (MS-7C34))
+BIOS:    1.L0 (06/30/2023)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM: 32685 MiB physical, 4 SMBIOS slots
+RAM SLOT: DIMM 1 16384 MiB @ 2400 MT/s (Kingston Kf3600C18D4/16GX)
+RAM SLOT: DIMM 1 16384 MiB @ 2400 MT/s (Kingston Kf3600C18D4/16GX)
+RAM NOTE: SMBIOS slots total 2 MiB but OS reports 32685 MiB - firmware under-reports slot capacity; trust the OS total
+DISK: #0 WD_BLACK SN770 1TB - 931.5 GiB  GUID=<redacted>
+PART: disk 0 @ 0 MiB size 384 MiB (no letter) FAT32 free 254 MiB / 383 MiB  part1 GUID=<redacted>
+PART: disk 0 @ 400 MiB size 256.0 GiB C: NTFS free 111.8 GiB / 256.0 GiB  part3 GUID=<redacted>
+PART: disk 0 @ 256.3 GiB size 456.0 GiB D: NTFS free 228.8 GiB / 456.0 GiB  part4 GUID=<redacted>
+PART: disk 0 @ 712.3 GiB size 203.1 GiB E: NTFS free 194.4 GiB / 203.1 GiB  part5 GUID=<redacted>
+PART: disk 0 @ 915.5 GiB size 15.9 GiB F: FAT32 "新加卷" free 15.9 GiB / 15.9 GiB  part6 GUID=<redacted>
+PCI DEV: AMD PCI (1022:1485)
+PCI DEV: AMD PCI (1022:148a)
+PCI DEV: AMD SMBus (1022:790b)
+PCI DEV: High Definition Audio 控制器 (1022:1487)
+PCI DEV: High Definition Audio 控制器 (10de:1aeb)
+PCI DEV: Killer E2600 Gigabit Ethernet Controller (10ec:2600)
+PCI DEV: Killer E3000 2.5 Gigabit Ethernet Controller (10ec:3000)
+PCI DEV: Killer(R) Wi-Fi 6 AX1650x 160MHz Wireless Network Adapter (200NGW) (8086:2723)
+PCI DEV: NVIDIA GeForce GTX 1660 SUPER (10de:21c4)
+PCI DEV: NVIDIA USB Type-C Port Policy Controller (10de:1aed)
+PCI DEV: PCI Express 上游交换机端口 (1022:57ad)
+PCI DEV: PCI Express 上游交换机端口 (1b21:1182)
+PCI DEV: PCI Express 下游交换机端口 (1022:57a3)
+PCI DEV: PCI Express 下游交换机端口 (1022:57a4)
+PCI DEV: PCI Express 下游交换机端口 (1b21:1182)
+PCI DEV: PCI Express 根端口 (1022:1483)
+PCI DEV: PCI Express 根端口 (1022:1484)
+PCI DEV: PCI 标准 ISA 桥 (1022:790e)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1440)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1441)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1442)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1443)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1444)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1445)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1446)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1447)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1480)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1482)
+PCI DEV: 标准 NVM Express 控制器 (15b7:5017)
+PCI DEV: 标准 SATA AHCI 控制器 (1022:7901)
+PCI DEV: 标准 SATA AHCI 控制器 (1b21:0612)
+PCI DEV: 符合 USB xHCI 的主机控制器 (1022:149c)
+PCI DEV: 符合 USB xHCI 的主机控制器 (10de:1aec)
+PCI DEV: 符合 USB xHCI 的主机控制器 (1b21:1142)
+GPU 1: NVIDIA GeForce GTX 1660 SUPER
+GPU 1 PCI: 10de:21c4 SUBSYS 13D310DE BDF 2f:00.0
+GPU 1 family: tu11x (Turing TU116/117) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 90.16.42.00.01 (nvapi)
+GPU 1 driver: 32.0.16.1714 (617.14), dated 9-17-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed) - a cleared canary pairs with this line; fix = FAQ #relock-winrtd3 / tools/disable-rtd3.ps1
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000099
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = ON
+PLATFORM: core isolation (HVCI)       = ON
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI fallback decides when SDEV is present)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+PLATFORM: blocklist/HVCI gate is ON, but that alone refuses nothing here.
+  The pinned pmxdrv hash is NOT on the current Microsoft blocklist (checked
+  2026-11 against the OS-delivered and downloadable policies); it loads or
+  fails on the signature gate above, not on this one.
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: Turing adapter in LEGACY driver mode - the big-WPR geometry historically TDRs here (Code 43 / watchdog storm); run tools/windows/enable-turing-unlock.ps1 and fully RESTART first (a hibernate resume does not apply it); rc11+ ships small-WPR as the Turing default, legacy-accepted on the TU106 bench 2026-11-30 (attempt8)
+ADVISORY: GTX 16 / tu11x card - build the stick with the tu11x asset family (make-usbroot -Family 16 or make-usbroot.sh --family 16, or omit -Family/--family on the target machine); -Family all / --family all now includes tu11x (GTX 16 / CMP 30HX). Standard flow: four-gate golden payload + volatile fuse-shadow Gen3 host stage (Row-0/1 re-sense) + clean post-Gen3 FLR before Windows handoff (downstream cmp30hx-unlocker-proven; FAQ: Turing)
+inventory complete - read-only, nothing was loaded or written
+posting this block? review it and redact anything you consider personal first

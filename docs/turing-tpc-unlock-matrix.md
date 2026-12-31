@@ -51,7 +51,7 @@
 | 移动端 GTX 16 | GTX 1660 Laptop | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；标准 TU11x 流程可用，先读回 OFF/DEF |
 | 移动端 GTX 16 | GTX 1650 Ti Mobile（TU116 版，`2192`） | TU116 | 16 / 24 | 4 TPC（8 SM） | 4 TPC 缺口（恰好一个 GPC 的规模）；先读 `STATUS_OPT_GPC` 区分整 GPC 禁用与活 GPC 内分散 OFF；前者走 `gpc_unlock` + 标准 FLR（#415 机制，TU11x 候选），后者走 `tpc_unlock = all-off`，逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1660 Ti（`2182`） | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
-| GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；1660 Super `21c4` 冷读已见 GPC0 OFF 候选；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 → 24 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；**issue #490 实机成功**：1660 Super `21c4` 仅 `GPC0.TPC0` 健康 OFF（`STATUS=0x31`、`OPT=1`），rc7 标准 TU11x `tpc_unlock=GPC0.TPC0` 回收至 12/12 TPC = 24/24 SM，同启动 ssdiag `UNLOCKED` + CUDA `%smid` 24/24，跨启动 FurMark +6.3% / Time Spy +4.6% / FP32 GEMM +5.4–6.6%；逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；标准 TU11x 流程可用，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
 | GTX 16 桌面 | GTX 1650（TU116 版，`2188`，4 GB 普通版） | TU116 | 14 → 24 / 24 | 5 TPC（10 SM） | 896 CUDA = 14 SM；**issue #487 实机成功**：原厂 `STATUS_OPT_GPC=0x39`（GPC0 整组关闭 4 TPC，`OPT_GPC_DISABLE=1`）+ `GPC1.TPC0` 健康 OPT cut（`OPT=1`），rc7 两段流程一次回收 7→12 TPC / 14→24 SM，post-FLR GR/RING=3 GPC，Windows 24 SM + 30 min CUDA 0 mismatch；其余卡仍逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口；**issue #382 实机 `all-off` 14→16 SM 成功**（clean post-FLR，系统内 8 TPC / 16 SM） |
@@ -185,6 +185,15 @@
 - 读回：stock **7/12 TPC = 14/24 SM**（`STATUS_OPT_GPC=0x39` disabled 0x1 / active 0x6；`OPT_GPC_DISABLE=0x1` 使 GPC0 整组 4 TPC 关闭；`GPC1.TPC0` `OPT=1` 健康 cut；GPC2 4/4；0 DEF/CP/RECONF；`GR_TOPO=0x04020002` gpc_count=2、`RING_ENUM_GPC=2`）。另一独立 boot 为 8/12 TPC=16/24 SM（仅 GPC1.TPC0 回收，无该次日志）。rc7 主 boot：`GPC-LEVEL DISABLE 0x1→0x0`、`STATUS [0x3f,0x31,0x30]→[0x30,0x30,0x30]`、`active_tpcs 7→12`、`active_sms 14→24`、`STAT_GPC 0x39→0x38`、`PTOP_FS 0x3f→0x1c`、`RESULT OK`；`POST-FLR-TU11X GPC-TPO VERIFIED active_gpcs=3`（`GR_TOPO=0x4020003`、`RING_ENUM_GPC=3`、`STAT_GPC=0x38`）、`FINAL complete`。
 - 系统内：Windows 测试前后 `ssdiag` 均 3/3 GPC、12/12 TPC、24/24 SM、`VERDICT UNLOCKED`，CUDA 24 SM；30 分钟 CUDA 校验 2,332,687 launches / 1,791,503,616 blocks、SMID 0–23 全覆盖、整数/FP32 0 mismatch、PASS；ReBAR FAIL（BAR1 256 MiB）。
 - 限制：无性能 A/B；仅脱敏摘录，无完整 `loader.log`/原始 full ssdiag/tx.ini（GPC 级清除与 `gpc_unlock` + `tpc_unlock` 两段流程一致）；单卡/单负载/外接 PCIe 3.0 ×4。
+
+### issue #490（2026-12-31，GTX 1660 SUPER `21c4` + MSI X570 GODLIKE）
+
+- 归档：[`docs/evidence/issue490-21c4-1660s-22to24sm-1231/`](evidence/issue490-21c4-1660s-22to24sm-1231/README.md)。
+- 卡：NVIDIA GeForce GTX 1660 SUPER，TU116 A1 `10de:21c4`（SUBSYS `13D310DE`，BDF `2f:00.0`，VBIOS `90.16.42.00.01`，6144 MiB GDDR6 192-bit，125 W 墙）；AMD Ryzen 9 5950X / MSI MEG X570 GODLIKE（MS-7C34，BIOS `1.L0`）/ 32,685 MiB；Win11 26H2 `26300.10251` + 617.14 LEGACY；SB OFF / HVCI ON / ReBAR OFF（BAR1 256 MiB）。
+- 工具：官方 `v2.3.0-rc7` tu11x 四门金标（fnv `0xe85c5bef`）；`tx.ini`：`quadro=false`、`tpc_unlock=GPC0.TPC0`；内部 NVMe FAT32 数据分区 `F:` + MSI F11 一次性菜单，未改 NVRAM/ESP。
+- 读回：stock 11/12 TPC = 22/24 SM，仅 `GPC0.TPC0` 健康 OFF（`STATUS=0x31`、`OPT=1`、DEF/CP=0）；rc7 `STATUS [0x31,0x30,0x30]→[0x30,0x30,0x30]`、`active_tpcs 11→12`、`active_sms 22→24`、`PTOP_FS 1→0`、`GR_TOPO=0x06030003`/`RING_ENUM_GPC=3` 保持、`RESULT OK`；`POST-FLR verified`、canary intact、`POST-GOP intact`、FINAL/链载成功。同启动 Windows CUDA 24 SM / `%smid` 0–23 全覆盖；`ssdiag 0.9.14` `VERDICT UNLOCKED`、`EN_SW_OVERRIDE=1`、`GEN3_SPEED_DISABLE=0`、`XP3G_OVR0=1`、`LCAP=0x00453d03`/`LCAP2=0x0e`、12/12 MATCH、canary intact；GPU-Z 1408→1536 shaders / 88→96 TMU。
+- A/B（跨启动，同驱动/BIOS/125 W）：FurMark 均值 4902.5→5212（+6.31%）；Time Spy 总分 6405→6698（+4.57%）、graphics 5970→6279（+5.18%）、CPU 对照 -1.31%；PyTorch FP32 4096³ +6.57%、8192³ +5.38%、D2D 持平；次日普通启动回 22 SM 确认易失。
+- 限制：单卡/单平台/单次成功，A/B 跨启动；未测 S3/S4/长稳/逐 SM/GSP/SB ON/ReBAR/OC；完整日志/GPU-Z/3DMark/图表/`compat-profile.json` 已归档。
 
 ## 读回与验证要点
 

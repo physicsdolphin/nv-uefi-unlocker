@@ -1,0 +1,93 @@
+{
+  "schema": "nvuu-tu116-baseline/1",
+  "timestamp": "2026-12-30T13:53:57Z",
+  "info": {
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "device": "NVIDIA GeForce GTX 1660 SUPER",
+    "cc": "7.5",
+    "sm_count": 22,
+    "vram_mib": 6144,
+    "driver_meta": {
+      "t": 317.484,
+      "sm_clock_mhz": 465.0,
+      "mem_clock_mhz": 810.0,
+      "power_w": 21.54,
+      "temperature_c": 52.0,
+      "utilization_gpu_pct": 3.0,
+      "pcie_gen": 3.0,
+      "pcie_width": 16.0
+    }
+  },
+  "accuracy": {
+    "n": 1024,
+    "sample_finite": true,
+    "relative_l2_error": 2.1065482894996586e-07
+  },
+  "results": [
+    {
+      "test": "fp32_gemm",
+      "n": 4096,
+      "iters": 30,
+      "warmup": 8,
+      "median_ms": 29.65459156036377,
+      "p10_ms": 29.286848068237305,
+      "p90_ms": 30.048959732055664,
+      "tflops": 4.634660139973078,
+      "finite": true,
+      "telemetry": {
+        "samples": 3,
+        "sm_clock_mhz_med": 1785.0,
+        "sm_clock_mhz_max": 1800.0,
+        "mem_clock_mhz_med": 6801.0,
+        "power_w_med": 118.77,
+        "temperature_c_max": 61.0,
+        "util_gpu_med": 25.0,
+        "pcie_gen_last": 3.0,
+        "pcie_width_last": 16.0
+      }
+    },
+    {
+      "test": "fp32_gemm",
+      "n": 8192,
+      "iters": 20,
+      "warmup": 3,
+      "median_ms": 250.5545425415039,
+      "p10_ms": 248.94703674316406,
+      "p90_ms": 262.1145324707031,
+      "tflops": 4.388312487265593,
+      "finite": true,
+      "telemetry": {
+        "samples": 17,
+        "sm_clock_mhz_med": 1710.0,
+        "sm_clock_mhz_max": 1785.0,
+        "mem_clock_mhz_med": 6801.0,
+        "power_w_med": 124.13,
+        "temperature_c_max": 64.0,
+        "util_gpu_med": 100.0,
+        "pcie_gen_last": 3.0,
+        "pcie_width_last": 16.0
+      }
+    },
+    {
+      "test": "fp32_d2d_copy",
+      "mib": 256,
+      "iters": 30,
+      "warmup": 5,
+      "median_ms": 1.8779360055923462,
+      "gbps": 285.8834967758436,
+      "equal": true,
+      "telemetry": {
+        "samples": 1,
+        "sm_clock_mhz_med": 1875.0,
+        "sm_clock_mhz_max": 1875.0,
+        "mem_clock_mhz_med": 6801.0,
+        "power_w_med": 105.16,
+        "temperature_c_max": 64.0,
+        "util_gpu_med": 100.0,
+        "pcie_gen_last": 3.0,
+        "pcie_width_last": 16.0
+      }
+    }
+  ]
+}
