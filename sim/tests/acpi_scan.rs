@@ -3655,4 +3655,12 @@ fn malformed_or_deep_arithmetic_term_arg_degrades_without_crossing_container() {
     tbl2.extend_from_slice(&sc3);
     let scan2 = TableScan::new(tbl2).expect("deep table ok");
     assert!(scan2.degraded, "over-deep TermArg must fail closed and degrade");
+
+    // 负控 3：DerefOf(0x83) 操作数必须是 SuperName；ByteConst 必须降级。
+    let bad_deref = name_value("DERF", &[0x83, 0x0A, 0x01]);
+    let sc4 = scope_abs_any(&["_SB_", "SC04"], &bad_deref);
+    let mut tbl3 = header(b"SSDT", sc4.len());
+    tbl3.extend_from_slice(&sc4);
+    let scan3 = TableScan::new(tbl3).expect("deref table ok");
+    assert!(scan3.degraded, "non-SuperName DerefOf operand must degrade");
 }

@@ -348,6 +348,10 @@ class AcpiPatchGenCallTests(unittest.TestCase):
         self.assertIsNone(self.mod._skip_term_arg_marked_py(bad_concat, 0, len(bad_concat), opaque))
         self.assertEqual(opaque, [])
 
+        # 情况 4：DerefOf(0x83) 的操作数必须是 SuperName，ByteConst 不能放行。
+        self.assertIsNone(self.mod._skip_term_arg_py(b"\x83\x0a\x01", 0, 3))
+        self.assertEqual(self.mod._skip_term_arg_py(b"\x83\x60", 0, 2), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

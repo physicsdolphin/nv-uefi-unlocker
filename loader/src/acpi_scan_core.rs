@@ -256,7 +256,7 @@ fn skip_super_name_inner(
             }
         }
         0x71 => skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?,
-        0x83 => skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?,
+        0x83 => skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?,
         0x88 => {
             let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
             let e2 = skip_term_arg_inner(b, e1, limit, depth + 1, marks)?;
@@ -359,8 +359,8 @@ fn skip_term_arg_inner(
         0x71 | 0x75 | 0x76 | 0x87 | 0x8E => {
             skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?
         }
-        // DerefOf(ObjReference)
-        0x83 => skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?,
+        // DerefOf(SuperName)
+        0x83 => skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?,
         // 二元逻辑/比较（无 Target：LAnd/LOr/LEqual/LGreater/LLess）。
         0x90 | 0x91 | 0x93 | 0x94 | 0x95 => {
             let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;

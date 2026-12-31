@@ -417,7 +417,7 @@ def _skip_super_name_inner_py(buf, off, limit, depth, marks):
     elif b == 0x71:
         e = _skip_super_name_inner_py(buf, off + 1, limit, depth + 1, marks)
     elif b == 0x83:
-        e = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e = _skip_super_name_inner_py(buf, off + 1, limit, depth + 1, marks)
     elif b == 0x88:
         e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
         e2 = _skip_term_arg_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None
@@ -491,7 +491,7 @@ def _skip_term_arg_inner_py(buf, off, limit, depth, marks):
     elif b in _TERM_ARG_UNARY_SUPER_OPS:
         e = _skip_super_name_inner_py(buf, off + 1, limit, depth + 1, marks)
     elif b == 0x83:
-        e = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
+        e = _skip_super_name_inner_py(buf, off + 1, limit, depth + 1, marks)
     elif b in _TERM_ARG_LOGIC_BIN_OPS:
         e1 = _skip_term_arg_inner_py(buf, off + 1, limit, depth + 1, marks)
         e = _skip_term_arg_inner_py(buf, e1, limit, depth + 1, marks) if e1 is not None else None

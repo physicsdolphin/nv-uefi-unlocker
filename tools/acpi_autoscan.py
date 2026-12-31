@@ -252,7 +252,7 @@ def _skip_super_name(buf, off, limit, depth):
     elif b == 0x71:
         end = _skip_super_name(buf, off + 1, limit, depth + 1)
     elif b == 0x83:
-        end = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        end = _skip_super_name(buf, off + 1, limit, depth + 1)
     elif b == 0x88:
         e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
         e2 = _skip_term_arg_depth(buf, e1, limit, depth + 1) if e1 is not None else None
@@ -322,7 +322,7 @@ def _skip_term_arg_depth(buf, off, limit, depth):
     elif b in _TERM_ARG_UNARY_SUPER_OPS:
         end = _skip_super_name(buf, off + 1, limit, depth + 1)
     elif b == 0x83:
-        end = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        end = _skip_super_name(buf, off + 1, limit, depth + 1)
     elif b in _TERM_ARG_LOGIC_BIN_OPS:
         e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
         end = _skip_term_arg_depth(buf, e1, limit, depth + 1) if e1 is not None else None
@@ -688,12 +688,16 @@ def raw_containers(buf):
             if not pl:
                 continue
             length, p = pl
-            if length <= 0 or off + length > len(buf):
+            stop = off + 1 + length
+            if length <= 0 or stop > len(buf):
                 continue
             name, nlen = parse_name(buf, p)
-            if not name or p + nlen > off + length:
+            root_scope = (name == "" and p < len(buf) and buf[p] == 0x5C)
+            if root_scope:
+                name = "\\"
+            if not name or p + nlen > stop:
                 continue
-            out.append(Obj("Scope", name, off, p + nlen, off + length, lin=False))
+            out.append(Obj("Scope", name, off, p + nlen, stop, lin=False))
         elif b0 == EXT_OP and off + 1 < len(buf):
             kind = {EXT_DEVICE: "Device", EXT_THERMALZONE: "ThermalZone",
                     EXT_PROCESSOR: "Processor", EXT_POWERRES: "PowerRes"}.get(buf[off + 1])
@@ -703,15 +707,16 @@ def raw_containers(buf):
             if not pl:
                 continue
             length, p = pl
-            if length <= 0 or off + length > len(buf):
+            stop = off + 2 + length
+            if length <= 0 or stop > len(buf):
                 continue
             name, nlen = parse_name(buf, p)
-            if not name or len(name.lstrip("\\^")) != 4 or p + nlen > off + length:
+            if not name or len(name.lstrip("\\^")) != 4 or p + nlen > stop:
                 continue
             start = p + nlen + CONTAINER_TAIL[buf[off + 1]]
-            if start > off + length:
+            if start > stop:
                 continue
-            out.append(Obj(kind, name, off, start, off + length, lin=False))
+            out.append(Obj(kind, name, off, start, stop, lin=False))
     return out, truncated
 
 

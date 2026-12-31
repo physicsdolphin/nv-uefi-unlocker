@@ -1576,3 +1576,24 @@ class AmdOptimusOpRegionAndLenientRescanTests(unittest.TestCase):
             mod.skip_term_arg(within_depth, 0, len(within_depth)),
             len(within_depth),
         )
+        # DerefOf(0x83) 的操作数必须是 SuperName，ByteConst 等表达式不能放行。
+        self.assertIsNone(mod.skip_term_arg(b"\x83\x0a\x01", 0, 3))
+        self.assertEqual(mod.skip_term_arg(b"\x83\x60", 0, 2), 2)
+
+    def test_raw_scope_root_and_container_bounds_match_rust(self):
+        # raw fallback 也必须接受 Scope(\) 且容器 end 包含 opcode 字节；
+        # 旧实现会丢失 Scope(\) 并把 Device end 截短 2 字节。
+        mod = load_autoscan()
+        dev = self._device("DEV0", b"\x08X___\x00")
+        scope = b"\x10" + self._pkg(b"\\\x00" + dev)
+        tbl = make_table(scope)
+        raw, truncated = mod.raw_containers(tbl)
+        self.assertFalse(truncated)
+        scope_obj = [o for o in raw if o.kind == "Scope"][0]
+        self.assertEqual(scope_obj.name, "\\")
+        self.assertEqual(scope_obj.op_off, 36)
+        s_len, _ = mod.pkg_length(tbl, 36 + 1)
+        self.assertEqual(scope_obj.end, 36 + 1 + s_len)
+        dev_obj = [o for o in raw if o.kind == "Device"][0]
+        d_len, _ = mod.pkg_length(tbl, dev_obj.op_off + 2)
+        self.assertEqual(dev_obj.end, dev_obj.op_off + 2 + d_len)
