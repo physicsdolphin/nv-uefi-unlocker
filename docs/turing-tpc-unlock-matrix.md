@@ -45,7 +45,7 @@
 | 移动端工作站 | Quadro RTX 4000 Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同 RTX 2070 Super Mobile 形态；先确认是否整 GPC 裁切；整 GPC 禁用候选走 `gpc_unlock` + FLR（#415 机制，TU104 已证；需 FLR 支持） |
 | 移动端工作站 | Quadro RTX 3000 Mobile / Max-Q | TU106 | 36 / 36 | 0 | 满 die（2304 CUDA = 36 SM），无 TPC 可解 |
 | 移动端工作站 | Quadro T2000 Mobile / Max-Q、Quadro T1200 Laptop、Quadro T550 Laptop、GeForce MX550、GTX 1650 Mobile / Max-Q、GTX 1650 Ti Mobile（TU117 版） | TU117 | 16 / 16 | 0 | 满 die（1024 CUDA = 16 SM）为上限；**移动 1f9d 现场实测 14/16（`GPC0.TPC0` 健康 OFF），`all-off` 14→16 SM 成功（#478）**——移动 SKU 非必然满装，逐卡读回 |
-| 移动端工作站 | Quadro T1000 Mobile / Max-Q | TU117 | 12 / 16 | 2 TPC（4 SM） | 768 CUDA = 12 SM；2 个 TPC 缺口，按 OFF/DEF 逐卡（注意不是桌面 NVIDIA T1000 的 14 SM） |
+| 移动端工作站 | Quadro T1000 Mobile / Max-Q | TU117 | 12 / 16（D#501 `1fb9` 样本 14 / 16） | 2 TPC（4 SM）；D#501 样本 1 TPC | 旧表列 768 CUDA = 12 SM / 2 个 TPC 缺口，但 **D#501 的 Dell Precision 7550 `1fb9` 只读样本报告 14/16 SM、896 CUDA、1 个受保护 DEF（`GPC0.TPC2`，`OPT=DEFECTIVE=DISABLE_CP=0x4`）、0 OFF/RECONF、0 可回收 TPC**；标准 `all-off` 保留 DEF，说明不能把 12 SM 当成所有 Quadro T1000 Mobile 的固定值，按 SKU/逐卡读回（注意不是桌面 NVIDIA T1000 的 14 SM）。证据 [discussion501-1fb9-quadro-t1000-mobile-14sm-1231](evidence/discussion501-1fb9-quadro-t1000-mobile-14sm-1231/README.md) |
 | 移动端工作站 | Quadro T600 Mobile / T600 Laptop、Quadro T500 Mobile / NVIDIA T500、GeForce MX450 | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 则 `all-off` 可回收（14→16 SM），逐卡读回 |
 | 移动端 GTX 16 | GTX 1660 Ti Mobile / Max-Q | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
 | 移动端 GTX 16 | GTX 1660 Laptop | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；标准 TU11x 流程可用，先读回 OFF/DEF |
@@ -237,6 +237,14 @@
 - 卡：Galaxy RTX 2060，TU104 A1 `10de:1e89`（SUBSYS `1B4C:134D`，VBIOS `90.04.63.40.DE`），驱动 `32.0.16.3020` / 630.20 Beta，ReBAR Disabled。
 - 截图读回：`TPC die TU104`、`PMC_BOOT_0=0x164000a1`、24/24 TPC = 48/48 SM、GPC0–5 全 `[ON]`、`STATUS=0x30`/`OPT/CTRL/DEF/CP=0`、`EN_SW_OVERRIDE=1`、`VERDICT [turing]: UNLOCKED`、canary intact；`[FAIL] ReBAR 256 MiB live_idx=8`。
 - 限制：只有 GPU-Z 与 ssdiag 两张截图，无 loader.log/ssdiag 原文/tx.ini/loader 版本/解锁前矩阵/性能；无法判定 48/48 SM 的来源。与 #137/#201/#219/#415/#469 同 ID 不同板卡。
+
+### discussion #501（2026-12-31，Quadro T1000 Mobile `1fb9` 只读 14/16 SM，单 DEF）
+
+- 归档：[`docs/evidence/discussion501-1fb9-quadro-t1000-mobile-14sm-1231/`](evidence/discussion501-1fb9-quadro-t1000-mobile-14sm-1231/README.md)。
+- 卡：NVIDIA Quadro T1000 Laptop（TU117 `10de:1fb9`，SUBSYS `1028:09c3`，VBIOS `90.17.42.00.44`，4 GB VRAM，报告拓扑 14 SM / 896 CUDA）；Dell Precision 7550 + Windows 11 25H2 + NVIDIA 596.86；`ssdiag 0.9.14` 只读（未制盘、未跑 EFI/TX、无写入、未解锁）。
+- 读回：满 die 2 GPC × 4 TPC × 2 SM = 8 TPC / 16 SM；**7/8 TPC = 14/16 SM**。GPC0 `STATUS=0x34`、`OPT=DEFECTIVE=DISABLE_CP=0x4` → `GPC0.TPC2 [DEF]`（受保护缺陷），GPC1 4/4 `[ON]`；cuts 0 fuse/OFF、0 RECONF、1 DEF；`GR_UNIT_TPC sum=7` 与 `STATUS_OPT_TPC_GPC active=7/8 MATCH`；`VERDICT [turing]: NOT_UNLOCKED`；`can_rebar=no`（BAR1 256 MiB live）、TU11x Gen3 policy FAIL（只读状态记录）。截图显示 `PMC_BOOT_0=0x167000a1`、`TPC die TU117`、`TOPOLOGY CHECK ... consistent`。
+- 判读：本卡无健康 OFF/RECONF，标准 `tpc_unlock=all-off` 只清活动 GPC 内 `DEF=CP=0` 的健康 OFF、保留 DEF，因此当前主线路径没有可回收 TPC；强开受保护 DEF（如 `all-off-def`）仅诊断，受保护 DEF 可能是真实缺陷，不作日常目标。该样本 14 SM / 896 CUDA 与旧表 12 SM / 768 CUDA 规格列不同，按 SKU/逐卡读回处理，不能把 12 或 14 外推到全部 `1fb9`/T1000 Mobile。
+- 限制：仅正文 + 1 张 ssdiag 截图，无原始文本日志；单卡单次只读，无解锁/性能/长稳；Secure Boot/HVCI/ReBAR 开关等未记录。
 
 ## 读回与验证要点
 
