@@ -1,0 +1,24 @@
+===== ssdiag inventory v0.9.14 (read-only; no admin, no driver) =====
+GPU 1: NVIDIA GeForce GTX 1650
+GPU 1 PCI: 10de:2188 SUBSYS 218810DE BDF 01:00.0
+GPU 1 VBIOS: 90.16.5b.00.82 (nvapi)
+GPU 1 driver: 32.0.16.2140 (621.40), dated 11-21-2026; EnableGpuFirmware unset (LEGACY mode)
+  GR_TOPO_409604 0x00409604 = 0x04020002 (gpc_count=2 bits[4:0], rop_partitions=2 bits[20:16], fbio_slots=4 byte3, byte1=0x00 raw; anchors 06030005/08040003/08040006)
+  STATUS_OPT_GPC 0x00021c1c = 0x00000039 disabled_mask=0x1 active_mask=0x6 active_gpc=2/3 (full-die slots; bits outside 3 die slots=0x38 ignored)
+  GPC fuse masks: OPT_GPC_DISABLE 0x00021350 = 0x00000001   OPT_GPC_DEFECTIVE 0x000215c4 = 0x00000000
+    RING_ENUM_GPC 0x00120078 = 0x00000002 count=2    RING_ENUM_FBP 0x00120074 = 0x00000002 count=2
+  GR_UNIT_TPC sum=7 (readable 2/2 GPCs)  STATUS_OPT_TPC_GPC active=7/12 (MATCH)
+  TOPO CHECK: no explicit conflict among readable fields (see notes for skipped checks)
+  TPC die: TU116 (PMC_BOOT_0=0x168000a1 die=0x168; 3 GPC x 4 TPC x 2 SM = 12 TPC / 24 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x0000003f  0x0000000f  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000031  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000030  0x00000000  0x00000000  0x00000000  0x00000000
+      STAT_GPC=0x00000039
+        TPC0  TPC1  TPC2  TPC3   active
+  GPC0  [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC1  [OFF] [ ON] [ ON] [ ON]   3 TPC / 6 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  total: 7/12 TPC active = 14/24 SM (TU116: 3 GPC x 4 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 1 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF, 4 TPC in GPC-disabled rows
+VERDICT [turing]: NOT_UNLOCKED (TU11x fuse-shadow checklist incomplete; FEAT SS0/SS1 are not the verdict)

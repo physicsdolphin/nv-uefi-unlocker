@@ -53,7 +53,7 @@
 | GTX 16 桌面 | GTX 1660 Ti（`2182`） | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
 | GTX 16 桌面 | GTX 1660（`2184`）/ GTX 1660 Super（`21c4`） | TU116 | 22 / 24 | 1 TPC（2 SM） | 1 TPC 缺口；1660 Super `21c4` 冷读已见 GPC0 OFF 候选；标准 TU11x 流程可用，逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；标准 TU11x 流程可用，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
-| GTX 16 桌面 | GTX 1650（TU116 版，`2188`） | TU116 | 14 / 24 | 5 TPC（10 SM） | 5 TPC 缺口（896 CUDA）；可能 = 1 个整 GPC 禁用 + 1 个 TPC 缺口，先读 `STATUS_OPT_GPC`；整 GPC 走 `gpc_unlock` + 标准 FLR（#415 机制，TU11x 候选），其余走 `tpc_unlock = all-off`，逐卡读回 OFF/DEF |
+| GTX 16 桌面 | GTX 1650（TU116 版，`2188`，4 GB 普通版） | TU116 | 14 → 24 / 24 | 5 TPC（10 SM） | 896 CUDA = 14 SM；**issue #487 实机成功**：原厂 `STATUS_OPT_GPC=0x39`（GPC0 整组关闭 4 TPC，`OPT_GPC_DISABLE=1`）+ `GPC1.TPC0` 健康 OPT cut（`OPT=1`），rc7 两段流程一次回收 7→12 TPC / 14→24 SM，post-FLR GR/RING=3 GPC，Windows 24 SM + 30 min CUDA 0 mismatch；其余卡仍逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口；**issue #382 实机 `all-off` 14→16 SM 成功**（clean post-FLR，系统内 8 TPC / 16 SM） |
 | GTX 16 桌面 | GTX 1630（`1f83`） | TU117 | 8 / 16 | 4 TPC（8 SM） | 512 CUDA = 8 SM；4 个缺口，低端切割，逐卡读回 |
 | 桌面低功耗工作站 | NVIDIA T1000 / T1000 8GB（`1fb0/1ff0`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 可 `all-off` 回收 |
@@ -176,6 +176,15 @@
 - 读回：BEFORE 7/8 TPC = 14/16 SM（仅 `GPC0.TPC0` 健康 OFF，`OPT=0x01`，CTRL/DEF/DISABLE_CP=0；GPC1 4/4；0 RECONF/DEF；L2 4/4；无速率钳制）。EFI 两轮全绿：`STATUS [0x31,0x30]→[0x30,0x30]`、`active_tpcs 7→8`、`active_sms 14→16`、`PTOP_FS 1→0`、`EN_SW_OVERRIDE=1`；`POST-FLR verified`、`POST-GOP gates=[0xffffffff,0xffffff8f,0xffffffff,0xffffffff] open=false (informational)`、canary intact、FINAL clean。
 - 系统内验证：Run #1（RTD3 ON，`NVreg_DynamicPowerManagement=3`）驱动正常但 CUDA 报 14 SM/7 TPC/896（dGPU 进 D3cold 后易失覆盖被洗）；Run #2（RTD3 OFF，`NVreg_DynamicPowerManagement=0x00` + `dracut -f`）CUDA `SM_COUNT=16, TPC_COUNT=8, CUDA_CORES=1024`；PTX `%smid` 2,048 blocks 唯一 SMID 0..15 各 128 blocks、100,000 次 LCG `MATH_MISMATCHES=0`；FP32 soak 3.67–3.68 TFLOPS @1785/6000 MHz（~33 W，peak 45.1°C，0 mismatch）。
 - 观察项：post-FLR `XVE_B_PLM` 回到 `0xffffff8f` 而另三门保持 `0xffffffff`，仍通过验证且 16 SM 上线。限制：无 Windows/ssdiag、无解锁后 BAR0 dump、无 ReBAR/S3/长游戏/VRAM 压测；仅正文节选 `loader.log`（报告者愿补全）；无同会话锁定基线/Tensor Core。
+
+### issue #487（2026-12-31，GTX 1650 4 GB TU116 `2188` 外接 + MetaCube M11）
+
+- 归档：[`docs/evidence/issue487-2188-tu116-gpc0-24sm-1231/`](evidence/issue487-2188-tu116-gpc0-24sm-1231/README.md)。
+- 卡：NVIDIA GeForce GTX 1650 4 GB（非 SUPER），TU116 A1 `10de:2188`（SUBSYS `218810DE`，BDF `01:00.0`，VBIOS `90.16.5b.00.82`，PCIe 3.0 ×4 外接）；METAPHYUNI MetaCube M11 Series-PHX + Ryzen 7 7840HS / Radeon 780M；Win11 26H2 `26300.10251` + 驱动 621.40 LEGACY。
+- 工具：官方 `v2.3.0-rc7` U 盘 + `ssdiag 0.9.14`。
+- 读回：stock **7/12 TPC = 14/24 SM**（`STATUS_OPT_GPC=0x39` disabled 0x1 / active 0x6；`OPT_GPC_DISABLE=0x1` 使 GPC0 整组 4 TPC 关闭；`GPC1.TPC0` `OPT=1` 健康 cut；GPC2 4/4；0 DEF/CP/RECONF；`GR_TOPO=0x04020002` gpc_count=2、`RING_ENUM_GPC=2`）。另一独立 boot 为 8/12 TPC=16/24 SM（仅 GPC1.TPC0 回收，无该次日志）。rc7 主 boot：`GPC-LEVEL DISABLE 0x1→0x0`、`STATUS [0x3f,0x31,0x30]→[0x30,0x30,0x30]`、`active_tpcs 7→12`、`active_sms 14→24`、`STAT_GPC 0x39→0x38`、`PTOP_FS 0x3f→0x1c`、`RESULT OK`；`POST-FLR-TU11X GPC-TPO VERIFIED active_gpcs=3`（`GR_TOPO=0x4020003`、`RING_ENUM_GPC=3`、`STAT_GPC=0x38`）、`FINAL complete`。
+- 系统内：Windows 测试前后 `ssdiag` 均 3/3 GPC、12/12 TPC、24/24 SM、`VERDICT UNLOCKED`，CUDA 24 SM；30 分钟 CUDA 校验 2,332,687 launches / 1,791,503,616 blocks、SMID 0–23 全覆盖、整数/FP32 0 mismatch、PASS；ReBAR FAIL（BAR1 256 MiB）。
+- 限制：无性能 A/B；仅脱敏摘录，无完整 `loader.log`/原始 full ssdiag/tx.ini（GPC 级清除与 `gpc_unlock` + `tpc_unlock` 两段流程一致）；单卡/单负载/外接 PCIe 3.0 ×4。
 
 ## 读回与验证要点
 

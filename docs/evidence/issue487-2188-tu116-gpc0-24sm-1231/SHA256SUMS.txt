@@ -1,0 +1,9 @@
+877ed0a1ebb20215b08e0d086027d1b918c68b66990e0f4d2c2221d3a86fa6fe *issue-487-body.md
+9f01f1ddc902b0c6cc5b66f2a132060660befe5ccc11dfd93fec4953e5056829 *TU116-2188-evidence.zip
+dae6557c8679260467b7424457377c580b88eda3086d603f39a54c35bcae85e6 *TU116-2188-evidence/01-stock-ssdiag-excerpt.txt
+96dd0e7b90df8ae07c3d7a797f42c487a87cb845e4d001f3af5b8e7777ef5eed *TU116-2188-evidence/02-intermediate-ssdiag-excerpt.txt
+0d8e410a4980c0cf2c2b1bc459a0dce93d74a436f436a9ac25e59d0640bad214 *TU116-2188-evidence/03-loader-excerpt.txt
+eb15ed39ba3215c199d1afde00404f2dd8e0667ad15d7f3c723225a062ac6afe *TU116-2188-evidence/04-after-ssdiag-excerpt.txt
+472d1db921c4aa4a387391bd6a343601bd1a125f2e4ab09f7dbe569cbf5d1dfc *TU116-2188-evidence/05-cuda-numeric-verify-30min.log
+eb15ed39ba3215c199d1afde00404f2dd8e0667ad15d7f3c723225a062ac6afe *TU116-2188-evidence/06-recheck-ssdiag-excerpt.txt
+9ee91655f07701177c5519e920064af578bfb5b618e0232d6b1821fd122671ab *TU116-2188-evidence/SHA256SUMS.txt
