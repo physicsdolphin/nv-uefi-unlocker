@@ -614,6 +614,20 @@ refused). It prints the 12-slot scan, then performs (for every selected target):
 4. **Phase 3 (post-lock restore):** read-back verifies `OVR=RECONF` and the
    expanded `STATUS` bits for every target before OBJGR loads FECS/GPCCS.
 
+> **Safety warning - plain disable/enable after a successful OVR unlock (added 2026-12-31, issue #416):**
+> `RESULT=RACE-OK` leaves `GPC_OVR=RECONF` and `RECONFIG_PLM` open. A plain
+> Device Manager disable/enable, `pnputil /restart-device`, driver
+> update/reinstall, or any other driver re-initialization starts the driver
+> with `OVR=1` visible to the signed `SEC2 AHESASC` check; it returns
+> `SEC2_MBOX0=0x9F` and Windows reports Code 43 (`CM_PROB_FAILED_POST_START`).
+> The card is not bricked: with basic display output the PCI function/BAR0 is
+> usually still mapped and `RECONFIG_PLM` remains open, so rerun the same
+> `--ovr-race --sync-wpr --select <id>` command to recover (verdict: final
+> `device PnP after trigger: ... problem=0`). Every driver re-init after an OVR
+> unlock must go through `--ovr-race`; never use the plain PnP toggle. If the
+> race preflight refuses (BAR0 identity/mapping gone or `RECONFIG_PLM` closed),
+> stop and replay the loader transaction instead.
+
 Only plain RECONF cuts are selected: whole-GPC-disabled rows and
 unreadable/unmapped DEF/CP slots are excluded; DEF/CP-protected bits and
 `OPT_DISABLE`/`CTRL` overlaps are removed from the default mask (an explicit
