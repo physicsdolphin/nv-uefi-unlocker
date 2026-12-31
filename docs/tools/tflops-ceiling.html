@@ -41,6 +41,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
 #gpu-ceiling .nm .up{color:var(--muted-foreground);font-size:11px;margin-left:2px}
 #gpu-ceiling .trk{position:relative;height:9px;background:var(--muted);border-radius:2px;overflow:hidden}
 #gpu-ceiling .bar{position:absolute;inset:0 auto 0 0;border-radius:2px}
+#gpu-ceiling .bar.gain{border-radius:0 2px 2px 0;opacity:.42}
 #gpu-ceiling .vl{font-size:11px;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 #gpu-ceiling .vl .ar{color:var(--muted-foreground);padding:0 2px}
 #gpu-ceiling .vl .nw{color:var(--muted-foreground);font-size:11px}
@@ -159,6 +160,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
   <span><i style="background:var(--gc-30)"></i><span id="l-lg3">30 系</span></span>
   <span><i style="background:var(--gc-40)"></i><span id="l-lg4">40 系 / 解锁后上限</span></span>
   <span><i style="background:var(--muted-foreground)"></i><span id="l-lg5">参考行（50 系 / 专业卡 / 数据中心）</span></span>
+  <span id="gc-lgcore" hidden><i style="background:linear-gradient(90deg,var(--gc-16),var(--gc-20),var(--gc-30),var(--gc-40));opacity:.42" id="gc-lggain"></i><span id="l-lgcore">开核提升（半透明）</span></span>
 </div>
 
 <ul class="rows" id="gc-rows" role="list"></ul>
@@ -216,7 +218,8 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
       h1:"理论解锁上限 · GTX 9 – RTX 50 桌面 + 笔记本 + 专业卡/数据中心对照",
       sub:"dense TFLOPS · 张量页按白皮书原始行取值（累加精度见页内说明）· 不含稀疏 · 笔记本取最高 boost，未按 OEM TGP 折算",
       tabsLabel:"精度",lang:"EN",langTitle:"Switch to English",
-      stock:"显示出厂现值",core:"开核",mob:"含笔记本",cmp:"比较模式",r50:"含参考行",pd:"专业卡/数据中心",log:"对数刻度",coreNote:"开核已开启：相关型号按开核能力表的最大可达 SM 等比缩放（同架构同频理论值）；未收录或当前路径受阻的型号不变。",
+      stock:"显示出厂现值",core:"开核",mob:"含笔记本",cmp:"比较模式",r50:"含参考行",pd:"专业卡/数据中心",log:"对数刻度",coreNote:"开核已开启：相关型号按开核能力表的最大可达 SM 等比缩放（同架构同频理论值）；未收录或当前路径受阻的型号不变。条形图中的同色半透明段表示开核带来的额外提升（实色为原出厂 SM 的解锁上限）。",
+      lgcore:"开核提升（半透明）",
       lg:["出厂（钳制）","9/10/16 系（不可解锁）","20 系","30 系","30/40 系 / 解锁后上限","参考行（50 系 / 专业卡 / 数据中心）"],
       na:"不支持",lap:"笔记本",kBadge:"矿卡",pro:"专业卡",dc:"数据中心",soc:"SoC",gen:"系",naPath:"：该代无此精度路径",
       same:"：解锁前后同为 ",sameEnd:" TFLOPS",selPrefix:"：已选中，按解锁后 ",selMid:" TFLOPS 排第",selRank:"（出厂第",selEnd:"）",
@@ -246,7 +249,8 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
       h1:"Theoretical post-unlock ceiling · GTX 9 – RTX 50 desktop + laptop + pro/datacenter reference",
       sub:"dense TFLOPS · tensor tabs use the whitepaper rows (accumulation precision noted per tab) · no sparsity · laptops take the highest boost clock, not derated per OEM TGP",
       tabsLabel:"Precision",lang:"中文",langTitle:"切换到中文",
-      stock:"Show as-shipped",core:"Core unlock",mob:"Include laptops",cmp:"Comparison mode",r50:"Include reference rows",pd:"Pro & datacenter",log:"Log scale",coreNote:"Core unlock on: matched models scale theoretical TFLOPS by max reachable SM from the unlock capability table (same architecture and clocks); unlisted or currently blocked models are unchanged.",
+      stock:"Show as-shipped",core:"Core unlock",mob:"Include laptops",cmp:"Comparison mode",r50:"Include reference rows",pd:"Pro & datacenter",log:"Log scale",coreNote:"Core unlock on: matched models scale theoretical TFLOPS by max reachable SM from the unlock capability table (same architecture and clocks); unlisted or currently blocked models are unchanged. The same-color translucent bar segment marks the extra core-unlock gain (solid = unlock ceiling at stock SM).",
+      lgcore:"Core unlock gain (translucent)",
       lg:["As-shipped (clamped)","9/10/16 series (no unlock)","RTX 20","RTX 30","RTX 30/40 / post-unlock ceiling","Reference (RTX 50 / pro / datacenter)"],
       na:"n/a",lap:"laptop",kBadge:"mining card",pro:"pro card",dc:"datacenter",soc:"SoC",gen:"xx",naPath:": no such path on this generation",
       same:": "+"same before and after unlock, ",sameEnd:" TFLOPS",selPrefix:": selected, ranked by post-unlock ",selMid:" TFLOPS at rank ",selRank:" (as-shipped rank ",selEnd:")",
@@ -395,10 +399,12 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
     root.classList.toggle("cmp",cmp);
     stockEl.disabled=cmp;
     stockEl.parentNode.classList.toggle("dis",cmp);
+    var lgCoreEl=document.getElementById("gc-lgcore");
+    if(lgCoreEl)lgCoreEl.hidden=!coreUnlock;
     var items=D.filter(function(c){return (showMob||!c.m)&&(!c.ref||(c.pd?showPd:showRef));}).map(function(c){
-      var v=val(c,cur),cm=coreMax(c);
+      var v=val(c,cur),raw=v,cm=coreMax(c);
       if(v&&cm>c.s){var q=cm/c.s;v=[v[0]*q,v[1]*q];}
-      return {c:c, v:v, max: v?v[1]:null, lo: v?v[0]:null, core: cm>c.s?cm:0};
+      return {c:c, v:v, raw:raw, max: v?v[1]:null, lo: v?v[0]:null, rawMax:raw?raw[1]:null, rawLo:raw?raw[0]:null, core: cm>c.s?cm:0};
     });
     var sup=items.filter(function(i){return i.max!==null;});
     var maxV=sup.reduce(function(m,i){return Math.max(m,i.max);},0.1);
@@ -445,13 +451,19 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
       li.setAttribute("aria-label",desc);
       if(cmp&&it.max!==null){li.setAttribute("role","button");li.setAttribute("tabindex",c.n===rove?"0":"-1");}
       var ov=(it.max!==null&&(isSel||(!cmp&&show))&&it.lo!==it.max);
-      var pctFull=it.max===null?0:pw((cmp&&!isSel)?it.lo:it.max,maxV);
+      var barV=it.max===null?null:((cmp&&!isSel)?it.lo:it.max);
+      var rawBarV=(cmp&&!isSel)?it.rawLo:it.rawMax;
+      var pctFull=barV===null?0:pw(barV,maxV);
       var pctLo=ov?pw(it.lo,maxV):0;
+      var hasGain=(it.core&&barV!==null&&rawBarV!==null&&barV>rawBarV);
+      var pctBase=hasGain?pw(rawBarV,maxV):pctFull;
+      var pctGain=hasGain?Math.max(pctFull-pctBase,0):0;
       li.innerHTML='<div class="rk">'+(it.max===null?"—":n+1)+'</div>'+
         '<div class="nm">'+c.n+(c.m?'<span class="bd mb">'+t().lap+'</span>':'')+(c.k?'<span class="bd mb">'+t().kBadge+'</span>':'')+(c.w?'<span class="bd mb">'+t().pro+'</span>':'')+(c.dc?'<span class="bd mb">'+t().dc+'</span>':'')+(c.soc?'<span class="bd mb">'+t().soc+'</span>':'')+(it.core?'<span class="bd mb">'+t().core+' '+it.core+' SM</span>':'')+'<span class="bd">'+c.g+t().gen+'</span><span class="mt">'+chip(c.c)+' · '+c.s+' SM</span>'+jr+
         (cur==="t"&&c.t&&c.t[0]===c.t[1]?'<span class="up">†</span>':'')+'</div>'+
-        '<div class="trk">'+(it.max===null?'':('<div class="bar" style="width:'+pctFull+'%"></div>'+
-          (ov?'<div class="bar lock" style="width:'+pctLo+'%"></div>':'')+'</div>'))+
+        '<div class="trk">'+(it.max===null?'':('<div class="bar" style="width:'+pctBase+'%"></div>'+
+          (ov?'<div class="bar lock" style="width:'+pctLo+'%"></div>':'')+
+          (pctGain>0?'<div class="bar gain" style="left:'+pctBase+'%;width:'+pctGain+'%"></div>':'')+'</div>'))+
         '<div class="vl">'+(it.max===null?'<span class="nw">'+t().na+'</span>':
           (ov?fmt(it.lo)+' <span class="ar">→</span> ':'')+fmt(ov?it.max:(cmp&&!isSel?it.lo:it.max)))+'</div>';
       rowsEl.appendChild(li);
@@ -645,6 +657,7 @@ footer{max-width:960px;margin:12px auto 24px;font-size:12px;color:var(--muted-fo
     ["stock","core","mob","cmp","r50","pd","log"].forEach(function(k){var el=document.getElementById("l-"+k);if(el)el.textContent=st[k];});
     coreEl.title=st.coreNote;
     for(var i=0;i<6;i++){var el=document.getElementById("l-lg"+i);if(el)el.textContent=st.lg[i];}
+    var lgCoreLbl=document.getElementById("l-lgcore");if(lgCoreLbl)lgCoreLbl.textContent=st.lgcore;
     footEl.innerHTML=st.foot;
     pgBtns[0].textContent=u.tabCeiling;pgBtns[1].textContent=u.tabUnlock;
     pgsEl.setAttribute("aria-label",u.tabCeiling+" / "+u.tabUnlock);
