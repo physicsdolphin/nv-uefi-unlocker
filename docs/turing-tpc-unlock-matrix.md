@@ -44,7 +44,7 @@
 | 移动端工作站 | Quadro RTX 5000 Mobile / Max-Q | TU104 | 48 / 48 | 0 | 满 die（3072 CUDA），无 TPC 可解 |
 | 移动端工作站 | Quadro RTX 4000 Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同 RTX 2070 Super Mobile 形态；先确认是否整 GPC 裁切；整 GPC 禁用候选走 `gpc_unlock` + FLR（#415 机制，TU104 已证；需 FLR 支持） |
 | 移动端工作站 | Quadro RTX 3000 Mobile / Max-Q | TU106 | 36 / 36 | 0 | 满 die（2304 CUDA = 36 SM），无 TPC 可解 |
-| 移动端工作站 | Quadro T2000 Mobile / Max-Q、Quadro T1200 Laptop、Quadro T550 Laptop、GeForce MX550、GTX 1650 Mobile / Max-Q、GTX 1650 Ti Mobile（TU117 版） | TU117 | 16 / 16 | 0 | 满 die（1024 CUDA = 16 SM），无 TPC 可解 |
+| 移动端工作站 | Quadro T2000 Mobile / Max-Q、Quadro T1200 Laptop、Quadro T550 Laptop、GeForce MX550、GTX 1650 Mobile / Max-Q、GTX 1650 Ti Mobile（TU117 版） | TU117 | 16 / 16 | 0 | 满 die（1024 CUDA = 16 SM）为上限；**移动 1f9d 现场实测 14/16（`GPC0.TPC0` 健康 OFF），`all-off` 14→16 SM 成功（#478）**——移动 SKU 非必然满装，逐卡读回 |
 | 移动端工作站 | Quadro T1000 Mobile / Max-Q | TU117 | 12 / 16 | 2 TPC（4 SM） | 768 CUDA = 12 SM；2 个 TPC 缺口，按 OFF/DEF 逐卡（注意不是桌面 NVIDIA T1000 的 14 SM） |
 | 移动端工作站 | Quadro T600 Mobile / T600 Laptop、Quadro T500 Mobile / NVIDIA T500、GeForce MX450 | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 则 `all-off` 可回收（14→16 SM），逐卡读回 |
 | 移动端 GTX 16 | GTX 1660 Ti Mobile / Max-Q | TU116 | 24 / 24 | 0 | 满 die，无 TPC 可解 |
@@ -167,6 +167,15 @@
 - 卡：RTX 2080 Ti 11GB，TU102 `10de:1e04`（SUBSYS `8550103C`，11264 MiB，VBIOS `90.02.17.00.a4`），驱动 621.47；平台未给。
 - 开核后 `ssdiag 0.9.0`：`GR_TOPO=0x0b060006`、`STATUS_OPT_GPC=0`（`active_mask=0x3f`）、`GR_UNIT_TPC sum=36`、`STATUS_OPT_TPC_GPC 36/36 MATCH`、`EN_SW_OVERRIDE=1`、`VERDICT turing UNLOCKED`；`OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` 读回 `0xbadf…` 不可读。
 - 限制：报告者称前态 34/36 TPC = 68/72 SM（2 OFF、0 DEF），但**仅附开核后 ssdiag 节选**；工具版本/`tx.ini`/原厂矩阵/原始日志缺失；无长稳/性能。
+
+### issue #478（2026-12-31，移动 GTX 1650 `1f9d` TU117M + Lenovo 82K1 / Fedora 45）
+
+- 归档：[`docs/evidence/issue478-1f9d-tu117m-fedora-16sm-1231/`](evidence/issue478-1f9d-tu117m-fedora-16sm-1231/README.md)。
+- 卡：NVIDIA GeForce GTX 1650 Mobile / Max-Q，TU117M `10de:1f9d`（SUBSYS `17aa:3a5b`，`PMC_BOOT_0=0x167000a1`，VBIOS `90.17.7C.00.09`，4 GB GDDR6，原厂未改）；Lenovo `82K1`（`LNVNB161216`）+ i5-11300H + 24 GB DDR4 @3200，BIOS `H4CN37WW(V2.06)`（2024-06-18）；Fedora 45 / kernel `7.3.11-300.fc45` / NVIDIA Open 620.85.02（GSP active）；混合/MUXless（Intel Iris Xe 主显 + headless dGPU）；F12 U 盘启动，Secure Boot OFF，ReBAR OFF（BAR1 256 MiB）。
+- 工具：官方 `v2.3.0-rc7`（zip SHA-256 `679641cc…`）；`tx.ini`：`tpc_unlock=all-off`、`preserve_log=true`、`select_bdf=0000:01:00.0`；无 ReBAR 臂。
+- 读回：BEFORE 7/8 TPC = 14/16 SM（仅 `GPC0.TPC0` 健康 OFF，`OPT=0x01`，CTRL/DEF/DISABLE_CP=0；GPC1 4/4；0 RECONF/DEF；L2 4/4；无速率钳制）。EFI 两轮全绿：`STATUS [0x31,0x30]→[0x30,0x30]`、`active_tpcs 7→8`、`active_sms 14→16`、`PTOP_FS 1→0`、`EN_SW_OVERRIDE=1`；`POST-FLR verified`、`POST-GOP gates=[0xffffffff,0xffffff8f,0xffffffff,0xffffffff] open=false (informational)`、canary intact、FINAL clean。
+- 系统内验证：Run #1（RTD3 ON，`NVreg_DynamicPowerManagement=3`）驱动正常但 CUDA 报 14 SM/7 TPC/896（dGPU 进 D3cold 后易失覆盖被洗）；Run #2（RTD3 OFF，`NVreg_DynamicPowerManagement=0x00` + `dracut -f`）CUDA `SM_COUNT=16, TPC_COUNT=8, CUDA_CORES=1024`；PTX `%smid` 2,048 blocks 唯一 SMID 0..15 各 128 blocks、100,000 次 LCG `MATH_MISMATCHES=0`；FP32 soak 3.67–3.68 TFLOPS @1785/6000 MHz（~33 W，peak 45.1°C，0 mismatch）。
+- 观察项：post-FLR `XVE_B_PLM` 回到 `0xffffff8f` 而另三门保持 `0xffffffff`，仍通过验证且 16 SM 上线。限制：无 Windows/ssdiag、无解锁后 BAR0 dump、无 ReBAR/S3/长游戏/VRAM 压测；仅正文节选 `loader.log`（报告者愿补全）；无同会话锁定基线/Tensor Core。
 
 ## 读回与验证要点
 
