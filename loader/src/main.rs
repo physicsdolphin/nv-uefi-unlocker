@@ -64,6 +64,10 @@ mod tu11x_fuse_core;
 #[cfg(feature = "tx")]
 mod tu11x_fuse_host;
 #[cfg(feature = "diag")]
+mod devid_core;
+#[cfg(feature = "tx")]
+mod devid_host;
+#[cfg(feature = "diag")]
 mod tx_fwsec;
 #[cfg(feature = "diag")]
 mod tx_booter;
@@ -872,6 +876,72 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             }
         }
     };
+    // Opt-in volatile PCI Device ID swap (`devid_swap` / `\tx-devid-swap.txt`).
+    // Default OFF => None, zero I/O, existing paths unchanged. Turing-only
+    // (TU10x 20-series + CMP 40/50HX, TU11x 16-series + CMP 30HX); auto
+    // supports the three CMP SKUs (40HX/30HX/50HX) and rejects every other
+    // card before any write, while retail Turing cards use an explicit
+    // research target. Requires a payload that opens DEBUGCTRL_PLM; the
+    // pre-transaction payload checks below enforce the known all-gates /
+    // four-gate images.
+    let devid_plan = match config::devid_swap_bytes() {
+        Err(()) => {
+            info!("DEVID: REFUSED - devid_swap/\\tx-devid-swap.txt is present but unreadable; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        Ok(None) => None,
+        Ok(Some(raw)) => {
+            let cfg = match devid_core::parse_config(&raw) {
+                Ok(c) => c,
+                Err(e) => {
+                    info!(
+                        "DEVID: REFUSED - invalid devid_swap config ({e:?}); use auto (CMP 40HX/30HX/50HX only), 0xXXXX (B=A+0x40), or 0xXXXX/0xYYYY; zero writes, card skipped"
+                    );
+                    return CardOutcome::NotAttempted;
+                }
+            };
+            if !cfg!(feature = "tx") {
+                info!("DEVID: REFUSED - devid_swap requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
+                return CardOutcome::NotAttempted;
+            }
+            let Some(fam) = asset_family(g.device_id) else {
+                info!(
+                    "DEVID: REFUSED - 10de:{:04x} has no Turing asset family; devid_swap supports TU10x (20-series/CMP 40/50HX) and TU11x (16-series/CMP 30HX) only; zero writes, card skipped",
+                    g.device_id
+                );
+                return CardOutcome::NotAttempted;
+            };
+            if fam != "tu10x" && fam != "tu11x" {
+                info!(
+                    "DEVID: REFUSED - 10de:{:04x} is family '{fam}'; devid_swap supports Turing TU10x/TU11x only (fuse-shadow Row-0/1 re-sense layer); zero writes, card skipped",
+                    g.device_id
+                );
+                return CardOutcome::NotAttempted;
+            }
+            match cfg {
+                devid_core::Config::Auto => {
+                    if !devid_core::auto_devid_supported(g.device_id) {
+                        info!(
+                            "DEVID: REFUSED - devid_swap=auto supports only CMP 40HX (10de:1f0b), CMP 30HX (10de:2189), and CMP 50HX (10de:1e09); 10de:{:04x} requires an explicit target (devid_swap = 0xXXXX or 0xXXXX/0xYYYY); zero writes, card skipped",
+                            g.device_id
+                        );
+                        return CardOutcome::NotAttempted;
+                    }
+                    info!(
+                        "DEVID: ARMED for 10de:{:04x}: auto (CMP 40HX 8G >=36 SM -> 1f07/1f47 else 1f06/1f46; CMP 30HX 6G 24 SM -> 2182/21c2, 22 SM -> 21c4/2204; CMP 50HX 10G >=68 SM -> 1e07/1e47; stage verifies die + active SM + usable VRAM; 30HX/50HX mappings pending field validation; volatile fuse-shadow layer, Row-0/1 re-sense + EN_SW_OVERRIDE; no FUSE_WDATA/CMD_WRITE/OTP)",
+                        g.device_id
+                    );
+                }
+                devid_core::Config::Explicit { a, b } => {
+                    info!(
+                        "DEVID: ARMED for 10de:{:04x}: explicit research target {a:#06x}/{b:#06x} (volatile fuse-shadow layer, Row-0/1 re-sense + EN_SW_OVERRIDE; no FUSE_WDATA/CMD_WRITE/OTP)",
+                        g.device_id
+                    );
+                }
+            }
+            Some(cfg)
+        }
+    };
     // Digital-only fuse write-gate probe (\tx-wdata-probe.txt): Row-0/1
     // re-sense, write 0 to OPT_SECURE_FUSE_WDATA_WR_SECURE (0x2148c), read
     // back, restore 1. Never writes FUSE_WDATA or issues CMD_WRITE.
@@ -1600,10 +1670,13 @@ so no transaction was attempted and nothing was written"
         // booter and failing at the post-boot gate preflight.
         if family == "tu10x"
             && h == FNV_TU10X_SS
-            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan)
+            && (tpc_edit_plan.is_some()
+                || tpc_probe_plan.is_some()
+                || wdata_probe_plan
+                || devid_plan.is_some())
         {
             info!(
-                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
+                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe/devid_swap require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
             );
             return CardOutcome::NotAttempted;
         }
@@ -1632,6 +1705,10 @@ so no transaction was attempted and nothing was written"
     } else {
         info!("TX: NO V67 file - chain-replay mode (no unlock writes)");
     }
+    if devid_plan.is_some() && v67.is_none() {
+        info!("DEVID: REFUSED - devid_swap requires a V67 payload to open the fuse-shadow PLM gates (DEBUGCTRL_PLM/FUSE_OPT_PLM); chain-replay has no write chain; zero writes, card skipped");
+        return CardOutcome::NotAttempted;
+    }
     if tx::family_is_turing(family) && bl.is_none() {
         info!("TX: {} missing \\sec2_bl_{}.bin (WITH_LOADER FWSEC needs the generic falcon BL) - skipping", family, family);
         return CardOutcome::NotAttempted;
@@ -1654,6 +1731,7 @@ so no transaction was attempted and nothing was written"
         tpc_probe: tpc_probe_plan,
         tpc_edit: tpc_edit_plan,
         wdata_probe: wdata_probe_plan,
+        devid: devid_plan,
     };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged
     // stick must be refused here - the DMA copies use fixed windows.
