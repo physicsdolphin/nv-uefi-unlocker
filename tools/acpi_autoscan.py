@@ -1149,6 +1149,31 @@ def _gpu_marker_paths(tables):
     return marks
 
 
+def _scope_content_paths(tables):
+    """Fully-qualified paths across all tables carrying any PowerResource,
+    Method, or GPU marker (PEGP Device/Scope). Used only to tell whether
+    an exact function-0 _ADR match is a bare firmware placeholder stub
+    (e.g. issue #507 ssdt-07 P010 with only _ADR + _STA)."""
+    paths = _gpu_marker_paths(tables)
+    for t in tables:
+        for o in t.linear + t.tail:
+            if o.kind == "PowerRes":
+                segs = chain_segs(t.chain_for(o.start))
+                if segs:
+                    paths.add(segs)
+        for i, o in enumerate(t.raw_objs):
+            if t.raw_bad[i] or o.kind != "PowerRes":
+                continue
+            segs = chain_segs(t.chain_for(o.start))
+            if segs:
+                paths.add(segs)
+        for m in t.methods:
+            segs = chain_segs(t.chain_for(m.op_off))
+            if segs:
+                paths.add(segs)
+    return paths
+
+
 def _has_gpu_marker(path, marks):
     plen = len(path)
     for m in marks:
@@ -1161,11 +1186,15 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
     """T1 anchor scan returning (strong_paths, weak_names, strong,
     warning). Strong anchor: a scope whose _ADR == (bus<<16) of an
     enumerated GPU (flat-bus function-0 convention), matched per bus and
-    exclusive for that bus. When a bus has no exact function-0 match, fall
-    back to root-port _ADR device-number matching (v>>16 == bus, any
-    function, e.g. 0x00010001 on GPP0): only single-_ADR scopes whose
-    subtree carries a GPU marker (PEGP Device or _DOD/NVJT Method), and
-    only when exactly one such scope matches for the bus. Ambiguous /
+    exclusive for that bus. When a bus has no exact function-0 match — or
+    every exact match for that bus is a bare placeholder stub (no
+    PowerResource, Method, or GPU marker in its subtree across all tables;
+    issue #507) — fall back to root-port _ADR device-number matching
+    (v>>16 == bus, any function, e.g. 0x00010001 on GPP0): only
+    single-_ADR scopes whose subtree carries a GPU marker (PEGP Device or
+    _DOD/NVJT Method), and only when exactly one such scope matches for
+    the bus. A unique GPU-marked fallback supersedes a bare placeholder;
+    otherwise a bare exact match is kept unchanged. Ambiguous /
     markerless / multi-_ADR composite matches refuse fail-closed with a
     warning instead of anchoring a guessed subtree (Rust twin parity).
     Weak fallback (PEGx names), used ONLY when no strong anchor exists
@@ -1183,12 +1212,14 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
         if bus not in buses:
             buses.append(bus)
     exact_buses = set()
+    exact_by_bus = {}
     for t in tables:
         for spath, vals in t.adr_map().items():
             if vals & want:
                 for bus in buses:
                     if (bus << 16) in vals:
                         exact_buses.add(bus)
+                        exact_by_bus.setdefault(bus, set()).add(spath)
                 if spath not in strong:
                     if len(strong) < MAX_ANCHORS:
                         strong.add(spath)
@@ -1197,8 +1228,19 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
                             f"GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - "
                             "extra strong anchor paths omitted; classification continues (may be incomplete)"
                         )
-    # Device-number fallback only for buses with no exact function-0 match.
-    fb_buses = sorted(b for b in set(buses) if b not in exact_buses)
+    # Issue #507: if every exact function-0 match for a bus is a bare
+    # placeholder stub (no PowerResource, Method, or PEGP marker in any
+    # table), allow the strict device-number fallback to check for a
+    # unique GPU-marked root port on the same device number.
+    placeholder_buses = set()
+    if exact_buses:
+        content_paths = _scope_content_paths(tables)
+        for bus in exact_buses:
+            if not any(_has_gpu_marker(p, content_paths) for p in exact_by_bus[bus]):
+                placeholder_buses.add(bus)
+    # Device-number fallback for buses with no exact function-0 match, or
+    # only bare placeholder exact matches.
+    fb_buses = sorted((set(buses) - exact_buses) | placeholder_buses)
     if fb_buses:
         warnings = []
         cand = {b: set() for b in fb_buses}
@@ -1222,6 +1264,14 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
                 marked = {p for p in paths if _has_gpu_marker(p, marks)}
                 if len(marked) == 1:
                     p = next(iter(marked))
+                    if bus in placeholder_buses:
+                        kept = set()
+                        for obus, opaths in exact_by_bus.items():
+                            if obus != bus:
+                                kept.update(opaths)
+                        for stale in exact_by_bus[bus]:
+                            if stale not in kept:
+                                strong.discard(stale)
                     if p not in strong:
                         if len(strong) < MAX_ANCHORS:
                             strong.add(p)
@@ -1231,18 +1281,20 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
                                 "extra strong anchor paths omitted; classification continues (may be incomplete)"
                             )
                 elif len(marked) > 1:
-                    warnings.append(
-                        f"GPU device-number anchor match for bus {bus} is ambiguous: "
-                        f"candidates [{_fmt_anchor_paths(marked)}] - refusing fallback "
-                        "anchoring (fail-closed)"
-                    )
+                    if bus not in placeholder_buses:
+                        warnings.append(
+                            f"GPU device-number anchor match for bus {bus} is ambiguous: "
+                            f"candidates [{_fmt_anchor_paths(marked)}] - refusing fallback "
+                            "anchoring (fail-closed)"
+                        )
                 else:
-                    warnings.append(
-                        f"GPU device-number anchor match for bus {bus} found candidate "
-                        f"scope(s) [{_fmt_anchor_paths(paths)}] but none carries a GPU "
-                        "marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)"
-                    )
-            elif multi[bus]:
+                    if bus not in placeholder_buses:
+                        warnings.append(
+                            f"GPU device-number anchor match for bus {bus} found candidate "
+                            f"scope(s) [{_fmt_anchor_paths(paths)}] but none carries a GPU "
+                            "marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)"
+                        )
+            elif multi[bus] and bus not in placeholder_buses:
                 warnings.append(
                     f"GPU device-number anchor match for bus {bus}: skipped scope(s) "
                     f"with multiple _ADR values [{_fmt_anchor_paths(multi[bus])}] - "

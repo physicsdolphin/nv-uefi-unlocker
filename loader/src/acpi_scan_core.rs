@@ -2678,6 +2678,40 @@ fn gpu_marker_paths(tables: &[TableScan]) -> Vec<Vec<String>> {
     marks
 }
 
+/// Fully-qualified paths across all tables carrying any PowerResource,
+/// Method, or GPU marker (PEGP Device/Scope). Used only to tell whether
+/// an exact function-0 _ADR match is a bare firmware placeholder stub
+/// (e.g. issue #507 ssdt-07 P010 with only _ADR + _STA).
+fn scope_content_paths(tables: &[TableScan]) -> Vec<Vec<String>> {
+    let mut paths = gpu_marker_paths(tables);
+    for t in tables {
+        for c in t.containers.iter() {
+            if c.kind == "PowerRes" {
+                let segs = TableScan::chain_segs(&t.chain_for(c.start));
+                if !segs.is_empty() && !paths.contains(&segs) {
+                    paths.push(segs);
+                }
+            }
+        }
+        for (i, c) in t.raw_objs.iter().enumerate() {
+            if t.raw_bad[i] || c.kind != "PowerRes" {
+                continue;
+            }
+            let segs = TableScan::chain_segs(&t.chain_for(c.start));
+            if !segs.is_empty() && !paths.contains(&segs) {
+                paths.push(segs);
+            }
+        }
+        for m in &t.methods {
+            let segs = TableScan::chain_segs(&t.chain_for(m.op_off));
+            if !segs.is_empty() && !paths.contains(&segs) {
+                paths.push(segs);
+            }
+        }
+    }
+    paths
+}
+
 fn has_gpu_marker(path: &[String], marks: &[Vec<String>]) -> bool {
     marks.iter().any(|m| m.len() >= path.len() && m.starts_with(path))
 }
@@ -2685,13 +2719,17 @@ fn has_gpu_marker(path: &[String], marks: &[Vec<String>]) -> bool {
 /// Strong anchor: scope path whose _ADR == (gpu_bus << 16) (flat-bus
 /// function-0 convention: GPU at bb:00.f hangs off the root port at
 /// device bb, so the port _ADR = bb<<16), matched per bus and exclusive
-/// for that bus. When a bus has no exact function-0 match, fall back to
-/// root-port _ADR device-number matching (v>>16 == bus, any function,
-/// e.g. 0x00010001 on GPP0): only single-_ADR scopes whose subtree
-/// carries a GPU marker (PEGP Device or _DOD/NVJT Method), and only when
-/// exactly one such scope matches for the bus. Ambiguous / markerless /
-/// multi-_ADR composite matches refuse fail-closed with a warning
-/// instead of anchoring a guessed subtree (Python twin parity).
+/// for that bus. When a bus has no exact function-0 match — or every
+/// exact match for that bus is a bare placeholder stub (no PowerResource,
+/// Method, or GPU marker in its subtree across all tables; issue #507) —
+/// fall back to root-port _ADR device-number matching (v>>16 == bus, any
+/// function, e.g. 0x00010001 on GPP0): only single-_ADR scopes whose
+/// subtree carries a GPU marker (PEGP Device or _DOD/NVJT Method), and
+/// only when exactly one such scope matches for the bus. A unique
+/// GPU-marked fallback supersedes a bare placeholder; otherwise a bare
+/// exact match is kept unchanged. Ambiguous / markerless / multi-_ADR
+/// composite matches refuse fail-closed with a warning instead of
+/// anchoring a guessed subtree (Python twin parity).
 /// Weak fallback: PEGx-named scopes, used ONLY when no strong anchor
 /// exists anywhere.
 ///
@@ -2718,13 +2756,23 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
     let mut strong_paths: Vec<Vec<String>> = Vec::new();
     let mut warning: Option<String> = None;
     let mut exact_buses: Vec<u16> = Vec::new();
+    let mut exact_by_bus: Vec<(u16, Vec<Vec<String>>)> = Vec::new();
     for t in tables {
         for (path, vals) in t.adr_map() {
             if vals.iter().any(|v| wants.contains(v)) {
                 for &bus in &buses {
                     let exact = (bus as u64) << 16;
-                    if vals.contains(&exact) && !exact_buses.contains(&bus) {
-                        exact_buses.push(bus);
+                    if vals.contains(&exact) {
+                        if !exact_buses.contains(&bus) {
+                            exact_buses.push(bus);
+                        }
+                        if let Some((_, list)) = exact_by_bus.iter_mut().find(|(b, _)| *b == bus) {
+                            if !list.contains(&path) {
+                                list.push(path.clone());
+                            }
+                        } else {
+                            exact_by_bus.push((bus, vec![path.clone()]));
+                        }
                     }
                 }
                 if !strong_paths.contains(&path) {
@@ -2739,11 +2787,25 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
             }
         }
     }
-    // Device-number fallback only for buses with no exact function-0 match.
+    // Issue #507: if every exact function-0 match for a bus is a bare
+    // placeholder stub (no PowerResource, Method, or PEGP marker in any
+    // table), allow the strict device-number fallback to check for a
+    // unique GPU-marked root port on the same device number.
+    let mut placeholder_buses: Vec<u16> = Vec::new();
+    if !exact_buses.is_empty() {
+        let content_paths = scope_content_paths(tables);
+        for &(bus, ref paths) in &exact_by_bus {
+            if !paths.iter().any(|p| has_gpu_marker(p, &content_paths)) {
+                placeholder_buses.push(bus);
+            }
+        }
+    }
+    // Device-number fallback for buses with no exact function-0 match, or
+    // only bare placeholder exact matches.
     let mut fb_buses: Vec<u16> = buses
         .iter()
         .copied()
-        .filter(|b| !exact_buses.contains(b))
+        .filter(|b| !exact_buses.contains(b) || placeholder_buses.contains(b))
         .collect();
     fb_buses.sort();
     fb_buses.dedup();
@@ -2781,6 +2843,7 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
         };
         let mut warnings: Vec<String> = Vec::new();
         for &(bus, ref paths) in cand.iter() {
+            let is_placeholder = placeholder_buses.contains(&bus);
             if !paths.is_empty() {
                 let marked: Vec<Vec<String>> = paths
                     .iter()
@@ -2789,6 +2852,18 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
                     .collect();
                 if marked.len() == 1 {
                     let p = marked[0].clone();
+                    if is_placeholder {
+                        if let Some((_, stale_paths)) =
+                            exact_by_bus.iter().find(|(b, _)| *b == bus)
+                        {
+                            strong_paths.retain(|sp| {
+                                !stale_paths.contains(sp)
+                                    || exact_by_bus
+                                        .iter()
+                                        .any(|(ob, op)| *ob != bus && op.contains(sp))
+                            });
+                        }
+                    }
                     if !strong_paths.contains(&p) {
                         if strong_paths.len() < MAX_ANCHORS {
                             strong_paths.push(p);
@@ -2799,22 +2874,26 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
                         }
                     }
                 } else if marked.len() > 1 {
-                    warnings.push(format!(
-                        "GPU device-number anchor match for bus {bus} is ambiguous: candidates [{}] - refusing fallback anchoring (fail-closed)",
-                        fmt_anchor_paths(&marked)
-                    ));
-                } else {
+                    if !is_placeholder {
+                        warnings.push(format!(
+                            "GPU device-number anchor match for bus {bus} is ambiguous: candidates [{}] - refusing fallback anchoring (fail-closed)",
+                            fmt_anchor_paths(&marked)
+                        ));
+                    }
+                } else if !is_placeholder {
                     warnings.push(format!(
                         "GPU device-number anchor match for bus {bus} found candidate scope(s) [{}] but none carries a GPU marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)",
                         fmt_anchor_paths(paths)
                     ));
                 }
-            } else if let Some((_, mp)) = multi.iter().find(|(b, _)| *b == bus) {
-                if !mp.is_empty() {
-                    warnings.push(format!(
-                        "GPU device-number anchor match for bus {bus}: skipped scope(s) with multiple _ADR values [{}] - refusing fallback anchoring (fail-closed)",
-                        fmt_anchor_paths(mp)
-                    ));
+            } else if !is_placeholder {
+                if let Some((_, mp)) = multi.iter().find(|(b, _)| *b == bus) {
+                    if !mp.is_empty() {
+                        warnings.push(format!(
+                            "GPU device-number anchor match for bus {bus}: skipped scope(s) with multiple _ADR values [{}] - refusing fallback anchoring (fail-closed)",
+                            fmt_anchor_paths(mp)
+                        ));
+                    }
                 }
             }
         }
