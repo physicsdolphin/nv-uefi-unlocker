@@ -84,15 +84,22 @@
 //! Windows workflow auto-prepares the safe window: if the card is live,
 //! ssdiag runs `pnputil /disable-device <id>` at stock OVR=0 and waits for
 //! `CM_PROB_DISABLED`, then arms OVR and triggers `pnputil /enable-device
-//! <id>`; a card already disabled is used directly. BAR0 stays mapped while
-//! disabled only when the display path is active / the platform keeps the
-//! device powered and does not teardown it (AD103 #237); on headless,
-//! unconnected, hybrid or OCuLink/eGPU setups Windows PnP disable may clear
-//! MEM decode / power-gate the link so BAR0 reads all-ones (#237 follow-up,
-//! #409, #429). bar0_alive()/PMC_BOOT_0 refuses safely before Phase 1 in that
-//! case (never blind-writes); attach a display to the NVIDIA physical port
-//! (or use a dummy plug) to keep the display path active. A live card is
-//! never armed - touching OVR while the driver is live causes a TPC-topology
+//! <id>`; a card already disabled is used directly. Every unlock/diagnostic
+//! flow prints the endpoint + upstream ECAM config state (ID/CMD/BAR0/PMCSR/
+//! Lnk) by default. On headless/hybrid/OCuLink/eGPU hosts Windows PnP
+//! disable can tear the device down; #472 identified the common config-level
+//! case: Windows clears PCI CMD MEM+BME while PMCSR stays D0, the link is up
+//! and BAR0 keeps its address. When BAR0 then reads all-ones/all-zero,
+//! ssdiag automatically attempts an ECAM rescue (identity-checked config
+//! page: PMCSR wake to D0, BAR0 restore, CMD MEM+BME, upstream 0x0604 bridge
+//! CMD) and re-verifies PMC_BOOT_0 before Phase 1; failure prints the exact
+//! reason and keeps the fail-closed refusal (never blind-writes). If the
+//! device is in D3cold/link-down (ECAM unreadable) it cannot be rescued; the
+//! display-path workaround (dummy plug / MUX / direct mode) still applies.
+//! If Windows relocates BAR0 when re-enabling, the race tracker follows the
+//! ECAM BAR0 register, verifies PMC_BOOT_0 on the new window and remaps
+//! transparently (`ECAM-BAR0: BAR0 relocated ...`). A live card is never
+//! armed - touching OVR while the driver is live causes a TPC-topology
 //! mismatch freeze (AD103 #237), and `restart-device` offers no window
 //! between stop and the new probe.
 //! `--trigger-cmd` overrides only the trigger command. The polling thread is
@@ -4929,6 +4936,553 @@ fn parent_chain_bdfs(devinst: u32) -> Vec<(u32, u32, u32)> {
         cur = parent;
     }
     out
+}
+
+// ------------------------------------------------------- ECAM config diagnostics / rescue
+//
+// Issue #472 (AD107 28a1 hybrid laptop): after `pnputil /disable-device`
+// Windows clears the endpoint's PCI Command MEM/BME bits while PMCSR stays D0,
+// the link stays up, BAR0 keeps its address and ECAM remains readable. Every
+// BAR0 read then returns 0xffffffff although the pmxdrv mapping is intact.
+// Writing CMD |= MEM|BME back over ECAM revives the existing mapping and made
+// the OVR race succeed. The helpers below make that classification default
+// output and perform the restore automatically whenever a PnP-disabled card's
+// BAR0 reads degenerate (all-ones/all-zero). They only use standard PCI config
+// space; no model-specific addresses.
+
+fn bdf_str((bus, dev, func): (u32, u32, u32)) -> String {
+    format!("{bus:02x}:{dev:02x}.{func}")
+}
+
+fn find_cap_by_id(rd: &dyn Fn(u32) -> u32, want: u8) -> Option<u32> {
+    let mut p = (rd(0x34) & 0xfc) as u32;
+    for _ in 0..48 {
+        if p == 0 || p > 0xfc || p + 4 > 0x100 {
+            break;
+        }
+        let hdr = rd(p);
+        if hdr == 0xffff_ffff {
+            break;
+        }
+        if (hdr & 0xff) as u8 == want {
+            return Some(p);
+        }
+        p = (hdr >> 8) & 0xfc;
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PciCfgView {
+    bdf: (u32, u32, u32),
+    id: u32,
+    cmd: u16,
+    status: u16,
+    class_rev: u32,
+    bar0_lo: u32,
+    bar0_hi: u32,
+    bar0_is64: bool,
+    pmcsr: Option<u16>,
+    lnkctl: Option<u16>,
+    lnksta: Option<u16>,
+}
+
+impl PciCfgView {
+    fn bar0_base(&self) -> u64 {
+        ((self.bar0_lo & !0xf) as u64) | ((self.bar0_hi as u64) << 32)
+    }
+    fn has_mem_bme(&self) -> bool {
+        self.cmd & 0x6 == 0x6
+    }
+    fn pm_is_d0(&self) -> bool {
+        self.pmcsr.map_or(true, |v| v & 0x3 == 0)
+    }
+    fn is_bridge(&self) -> bool {
+        ((self.class_rev >> 16) & 0xffff) == 0x0604
+    }
+}
+
+fn read_pci_cfg_view(bdf: (u32, u32, u32), rd: &dyn Fn(u32) -> u32) -> PciCfgView {
+    let id = rd(0);
+    let cs = rd(0x04);
+    let class_rev = rd(0x08);
+    let bar0_lo = rd(0x10);
+    let bar0_is64 = (bar0_lo & 0x1) == 0 && ((bar0_lo >> 1) & 0x3) == 0x2;
+    let bar0_hi = if bar0_is64 { rd(0x14) } else { 0 };
+    let pmcsr = find_cap_by_id(rd, 0x01).map(|p| (rd(p + 4) & 0xffff) as u16);
+    let (lnkctl, lnksta) = match find_pcie_cap_off(rd) {
+        Some(p) => {
+            let v = rd(p + 0x10);
+            (Some((v & 0xffff) as u16), Some((v >> 16) as u16))
+        }
+        None => (None, None),
+    };
+    PciCfgView {
+        bdf,
+        id,
+        cmd: (cs & 0xffff) as u16,
+        status: (cs >> 16) as u16,
+        class_rev,
+        bar0_lo,
+        bar0_hi,
+        bar0_is64,
+        pmcsr,
+        lnkctl,
+        lnksta,
+    }
+}
+
+fn pmcsr_state_desc(raw: u16) -> String {
+    let state = match raw & 0x3 {
+        0 => "D0",
+        1 => "D1",
+        2 => "D2",
+        _ => "D3hot",
+    };
+    if raw & 0x8 != 0 {
+        format!("{state},NSR=1")
+    } else {
+        format!("{state},NSR=0")
+    }
+}
+
+fn pci_cfg_desc(v: &PciCfgView) -> String {
+    let bar0 = if v.bar0_is64 {
+        format!("BAR0={:#010x}/{:#010x}", v.bar0_lo, v.bar0_hi)
+    } else {
+        format!("BAR0={:#010x}(32b)", v.bar0_lo)
+    };
+    let mut s = format!(
+        "{} ID={:#010x} CMD={:#06x}(MEM={} BME={}) STA={:#06x} CLASS={:#06x} {bar0}",
+        bdf_str(v.bdf),
+        v.id,
+        v.cmd,
+        (v.cmd >> 1) & 1,
+        (v.cmd >> 2) & 1,
+        v.status,
+        (v.class_rev >> 16) & 0xffff,
+    );
+    match v.pmcsr {
+        Some(raw) => s.push_str(&format!(" PMCSR={:#06x}({})", raw, pmcsr_state_desc(raw))),
+        None => s.push_str(" PMCSR=none"),
+    }
+    if let (Some(c), Some(st)) = (v.lnkctl, v.lnksta) {
+        s.push_str(&format!(" LnkCtl={c:#06x} LnkSta={st:#06x}"));
+    }
+    s
+}
+
+fn ecam_config_window<'a>(
+    drv: &'a dyn Phys,
+    (bus, dev, func): (u32, u32, u32),
+) -> Result<PhysWindow<'a>, String> {
+    let mcfg = mcfg_base_for(bus)
+        .ok_or_else(|| format!("no MCFG/ECAM range covers PCI bus {bus}"))?;
+    let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
+    drv.map_physical(ecam, 1)
+        .map_err(|e| format!("map ECAM page {bus:02x}:{dev:02x}.{func} failed: {e}"))
+}
+
+fn read_pci_cfg_ecam(drv: &dyn Phys, bdf: (u32, u32, u32)) -> Result<PciCfgView, String> {
+    let win = ecam_config_window(drv, bdf)?;
+    let rd = |off: u32| win.read32(off);
+    let v = read_pci_cfg_view(bdf, &rd);
+    if v.id == 0xffff_ffff || v.id == 0 || (v.id & 0xffff) == 0xffff {
+        return Err(format!(
+            "ECAM config reads ID={:#010x} at {} - link down, power-gated, or device absent",
+            v.id,
+            bdf_str(bdf)
+        ));
+    }
+    Ok(v)
+}
+
+/// Default ECAM diagnostic block for one card: endpoint config state plus the
+/// upstream bridge chain (stopping after the first bridge whose class is not a
+/// PCI-to-PCI bridge). Always printed by unlock flows so BAR0 teardown class
+/// (CMD decode vs D3hot vs link/power) is visible without a special flag.
+fn print_ecam_dump(drv: &dyn Phys, g: &Gpu, label: &str) {
+    let Some(bdf) = g.bdf else {
+        println!(
+            "  ECAM[{label}] {}: GPU BDF unknown - ECAM config unavailable",
+            g.id
+        );
+        return;
+    };
+    match read_pci_cfg_ecam(drv, bdf) {
+        Ok(v) => println!("  ECAM[{label}] {}", pci_cfg_desc(&v)),
+        Err(e) => {
+            println!("  ECAM[{label}] {}: {e}", bdf_str(bdf));
+            return;
+        }
+    }
+    for pbdf in parent_chain_bdfs(g.devinst) {
+        match read_pci_cfg_ecam(drv, pbdf) {
+            Ok(v) => {
+                let bridge = v.is_bridge();
+                println!("  ECAM[{label}] upstream {}", pci_cfg_desc(&v));
+                if !bridge {
+                    break;
+                }
+            }
+            Err(e) => {
+                println!(
+                    "  ECAM[{label}] upstream {}: {e} (chain walk stopped)",
+                    bdf_str(pbdf)
+                );
+                break;
+            }
+        }
+    }
+}
+
+struct EcamRescueReport {
+    lines: Vec<String>,
+    error: Option<String>,
+}
+
+impl EcamRescueReport {
+    fn fail(reason: impl Into<String>, lines: Vec<String>) -> Self {
+        Self {
+            lines,
+            error: Some(reason.into()),
+        }
+    }
+}
+
+fn layer_covers(win: Option<(u64, u64)>, start: u64, end: u64) -> bool {
+    win.map_or(false, |(lo, hi)| lo <= start && end <= hi)
+}
+
+/// Restore PMCSR=D0 (if needed), BAR0=expected_bar0 (if missing/moved) and
+/// PCI CMD MEM+BME on one function's config page. Pure over rd/wr so tests can
+/// drive a fake config space.
+fn rescue_pci_config_io(
+    bdf: (u32, u32, u32),
+    rd: &dyn Fn(u32) -> u32,
+    wr: &dyn Fn(u32, u32),
+    expected_bar0: u64,
+    expected_did: Option<u16>,
+    lines: &mut Vec<String>,
+) -> Result<PciCfgView, String> {
+    let before = read_pci_cfg_view(bdf, rd);
+    if before.id == 0xffff_ffff || before.id == 0 || (before.id & 0xffff) == 0xffff {
+        return Err(format!(
+            "ECAM config unreadable (ID={:#010x}) - link down, power-gated, or device absent; cannot restore MEM decode",
+            before.id
+        ));
+    }
+    if before.id & 0xffff != 0x10de {
+        return Err(format!(
+            "ECAM config ID={:#010x} at {} is not an NVIDIA function - refusing to write",
+            before.id,
+            bdf_str(bdf)
+        ));
+    }
+    if let Some(did) = expected_did {
+        let got = ((before.id >> 16) & 0xffff) as u16;
+        if got != did {
+            return Err(format!(
+                "ECAM config ID {} = 10de:{got:04x} does not match target 10de:{did:04x} - refusing to write",
+                bdf_str(bdf)
+            ));
+        }
+    }
+    lines.push(format!(
+        "ECAM-RESCUE target {} before: {}",
+        bdf_str(bdf),
+        pci_cfg_desc(&before)
+    ));
+
+    // 1. PMCSR -> D0 when the device is in D1/D2/D3hot but ECAM is reachable.
+    if let Some(p) = find_cap_by_id(rd, 0x01) {
+        let raw = rd(p + 4);
+        let ps = raw & 0x3;
+        if ps != 0 {
+            wr(p + 4, raw & !0x3);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let mut rb;
+            loop {
+                rb = rd(p + 4);
+                if rb & 0x3 == 0 || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if rb & 0x3 != 0 {
+                return Err(format!(
+                    "PMCSR power-state write D{} -> D0 did not take (raw {:#06x} -> {:#06x}); device may be D3cold/power-gated",
+                    ps,
+                    raw & 0xffff,
+                    rb & 0xffff
+                ));
+            }
+            lines.push(format!(
+                "ECAM-RESCUE PMCSR power state D{} -> D0 (raw {:#06x} -> {:#06x})",
+                ps,
+                raw & 0xffff,
+                rb & 0xffff
+            ));
+        } else {
+            lines.push(format!(
+                "ECAM-RESCUE PMCSR already D0 (raw {:#06x})",
+                raw & 0xffff
+            ));
+        }
+    } else {
+        lines.push("ECAM-RESCUE no PM capability found (cannot wake PMCSR)".to_string());
+    }
+
+    let cur = read_pci_cfg_view(bdf, rd);
+    let target = if expected_bar0 != 0 {
+        expected_bar0
+    } else {
+        cur.bar0_base()
+    };
+    if target == 0 || target & 0xf != 0 {
+        return Err(format!(
+            "no valid BAR0 base to restore (mapped/expected {:#x}, config BAR0={:#010x}/{:#010x})",
+            expected_bar0, cur.bar0_lo, cur.bar0_hi
+        ));
+    }
+    let is64 = cur.bar0_is64 || target > 0xffff_ffff;
+    let cur_base = cur.bar0_base();
+    if cur_base != target {
+        // Drop MEM decode while rewriting BAR0 so the device cannot decode a
+        // half-written address; never touch the status half-word.
+        let cmd_now = (rd(0x04) & 0xffff) as u16;
+        if cmd_now & 0x2 != 0 {
+            wr(0x04, (cmd_now & !0x2) as u32);
+        }
+        let lo = (target as u32 & !0xf) | (cur.bar0_lo & 0xf);
+        let hi = (target >> 32) as u32;
+        wr(0x10, lo);
+        if is64 {
+            wr(0x14, hi);
+        }
+        let rb_lo = rd(0x10);
+        let rb_hi = if is64 { rd(0x14) } else { 0 };
+        let rb_base = ((rb_lo & !0xf) as u64) | ((rb_hi as u64) << 32);
+        if rb_base != target {
+            return Err(format!(
+                "BAR0 register restore {:#x} -> {:#x} did not stick (readback {:#x})",
+                cur_base, target, rb_base
+            ));
+        }
+        lines.push(format!(
+            "ECAM-RESCUE BAR0 register restored {:#x} -> {:#x} (64-bit={})",
+            cur_base, target, is64
+        ));
+    } else {
+        lines.push(format!("ECAM-RESCUE BAR0 register already {:#x}", cur_base));
+    }
+
+    // 2. PCI Command: MEM decode + BME back on, preserving the other command
+    //    bits. The upper status word is written as 0 so RW1C bits are not
+    //    cleared by write-1 semantics.
+    let cmd = (rd(0x04) & 0xffff) as u16;
+    if cmd & 0x6 != 0x6 {
+        let want = (cmd | 0x6) as u32;
+        wr(0x04, want);
+        let rb = (rd(0x04) & 0xffff) as u16;
+        if rb & 0x6 != 0x6 {
+            return Err(format!(
+                "PCI CMD write {cmd:#06x} -> {:#06x} did not stick (readback {rb:#06x})",
+                cmd | 0x6
+            ));
+        }
+        lines.push(format!(
+            "ECAM-RESCUE endpoint CMD {cmd:#06x} -> {rb:#06x} (MEM+BME enabled)"
+        ));
+    } else {
+        lines.push(format!(
+            "ECAM-RESCUE endpoint CMD {cmd:#06x} already has MEM+BME"
+        ));
+    }
+
+    let after = read_pci_cfg_view(bdf, rd);
+    let mut why = Vec::new();
+    if !after.has_mem_bme() {
+        why.push(format!("CMD={:#06x} lacks MEM+BME", after.cmd));
+    }
+    if after.bar0_base() != target {
+        why.push(format!(
+            "BAR0={:#x} != expected {:#x}",
+            after.bar0_base(),
+            target
+        ));
+    }
+    if !after.pm_is_d0() {
+        why.push(format!(
+            "PMCSR={:#06x} not D0",
+            after.pmcsr.unwrap_or(0)
+        ));
+    }
+    if !why.is_empty() {
+        return Err(format!(
+            "endpoint config readback mismatch after rescue: {}",
+            why.join("; ")
+        ));
+    }
+    lines.push(format!(
+        "ECAM-RESCUE target {} after: {}",
+        bdf_str(bdf),
+        pci_cfg_desc(&after)
+    ));
+    Ok(after)
+}
+
+/// Restore MEM decode on a disabled GPU through ECAM: endpoint PMCSR/BAR0/CMD
+/// first, then upstream PCIe bridge command bits and window coverage. Only the
+/// target's own function and its 0x0604 bridge ancestors are ever written.
+fn ecam_rescue_card(drv: &dyn Phys, g: &Gpu, expected_bar0: u64) -> EcamRescueReport {
+    let mut lines = Vec::new();
+    let Some(bdf) = g.bdf else {
+        return EcamRescueReport::fail(
+            "GPU BDF unknown (PnP location missing); cannot address the ECAM config page",
+            lines,
+        );
+    };
+    let win = match ecam_config_window(drv, bdf) {
+        Ok(w) => w,
+        Err(e) => return EcamRescueReport::fail(e, lines),
+    };
+    let rd = |off: u32| win.read32(off);
+    let wr = |off: u32, v: u32| win.write32(off, v);
+    let did = dev_id_from(&g.id);
+    let after_endpoint = match rescue_pci_config_io(bdf, &rd, &wr, expected_bar0, did, &mut lines) {
+        Ok(v) => v,
+        Err(e) => {
+            return EcamRescueReport {
+                lines,
+                error: Some(e),
+            }
+        }
+    };
+    let target = after_endpoint.bar0_base();
+    let end = target.saturating_add((OVR_BAR0_PAGES as u64) * 4096 - 1);
+    let mut parent_error: Option<String> = None;
+    for pbdf in parent_chain_bdfs(g.devinst) {
+        let pwin = match ecam_config_window(drv, pbdf) {
+            Ok(w) => w,
+            Err(e) => {
+                parent_error = Some(format!("upstream {} unreadable: {e}", bdf_str(pbdf)));
+                break;
+            }
+        };
+        let prd = |off: u32| pwin.read32(off);
+        let pcfg = read_pci_cfg_view(pbdf, &prd);
+        if pcfg.id == 0xffff_ffff || pcfg.id == 0 || (pcfg.id & 0xffff) == 0xffff {
+            parent_error = Some(format!(
+                "upstream {} config unreadable (ID={:#010x})",
+                bdf_str(pbdf),
+                pcfg.id
+            ));
+            break;
+        }
+        if !pcfg.is_bridge() {
+            break; // host bridge / non-bridge parent
+        }
+        if !pcfg.has_mem_bme() {
+            pwin.write32(0x04, (pcfg.cmd | 0x6) as u32);
+            let rb = (prd(0x04) & 0xffff) as u16;
+            if rb & 0x6 != 0x6 {
+                parent_error = Some(format!(
+                    "upstream {} CMD {:#06x} -> {:#06x} did not stick (readback {rb:#06x})",
+                    bdf_str(pbdf),
+                    pcfg.cmd,
+                    pcfg.cmd | 0x6
+                ));
+                break;
+            }
+            lines.push(format!(
+                "ECAM-RESCUE upstream {} CMD {:#06x} -> {rb:#06x} (MEM+BME enabled)",
+                bdf_str(pbdf),
+                pcfg.cmd
+            ));
+        } else {
+            lines.push(format!(
+                "ECAM-RESCUE upstream {} CMD {:#06x} already has MEM+BME",
+                bdf_str(pbdf),
+                pcfg.cmd
+            ));
+        }
+        let (np, pf) = bridge_windows(&pwin);
+        let covered = layer_covers(np, target, end) || layer_covers(pf, target, end);
+        lines.push(format!(
+            "ECAM-RESCUE upstream {} bridge windows np={:?} pf={:?} -> {}",
+            bdf_str(pbdf),
+            np,
+            pf,
+            if covered {
+                "covers BAR0"
+            } else {
+                "DOES NOT cover BAR0 (warning; final BAR0 readback decides)"
+            }
+        ));
+    }
+    match parent_error {
+        Some(e) => EcamRescueReport {
+            lines,
+            error: Some(e),
+        },
+        None => EcamRescueReport {
+            lines,
+            error: None,
+        },
+    }
+}
+
+/// Automatic ECAM rescue for a PnP-disabled card whose BAR0 reads all-ones or
+/// all-zero. Returns the re-read BAR0 word (the input unchanged when no
+/// rescue was applicable or it failed). The caller still owns the final
+/// identity/readback gate.
+fn maybe_auto_rescue_dead_bar0(
+    drv: &dyn Phys,
+    g: &Gpu,
+    bar0: u64,
+    boot0: u32,
+    win: &PhysWindow<'_>,
+) -> u32 {
+    if boot0 != 0xFFFF_FFFF && boot0 != 0 {
+        return boot0;
+    }
+    let disabled = pnp_devnode_status_by_id(&g.id)
+        .map_or(false, |(_, problem)| pnp_problem_is_disabled(problem));
+    if !disabled {
+        return boot0;
+    }
+    println!(
+        "  ECAM-RESCUE: {}: PnP-disabled and BAR0 reads {} at {} - attempting automatic MEM-decode restore ...",
+        g.id,
+        hx32(boot0),
+        hxaddr(bar0)
+    );
+    let rep = ecam_rescue_card(drv, g, bar0);
+    for line in &rep.lines {
+        println!("  {line}");
+    }
+    if let Some(err) = &rep.error {
+        eprintln!("  ECAM-RESCUE FAILED: {err}");
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let after = win.read32(0);
+        if after != 0xFFFF_FFFF && after != 0 {
+            println!(
+                "  ECAM-RESCUE: BAR0 re-read PMC_BOOT_0={} at {} -> ALIVE (MEM decode restored)",
+                hx32(after),
+                hxaddr(bar0)
+            );
+            print_ecam_dump(drv, g, "after-rescue");
+            return after;
+        }
+        eprintln!(
+            "  ECAM-RESCUE FAILED: config readback OK but BAR0 still reads {} (link/power-level teardown or upstream routing mismatch)",
+            hx32(after)
+        );
+    }
+    print_ecam_dump(drv, g, "after-rescue");
+    boot0
 }
 
 /// Allocated memory ranges (inclusive) of one devnode: walk every log-conf
@@ -14337,6 +14891,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         // works even for a parked card (config space answers regardless of
         // D0/MEM decode) - hence before the BAR0 walk, not after
         print_config_rebar(drv.as_ref(), &g.id, g.bdf);
+        print_ecam_dump(drv.as_ref(), g, "diag");
         print_root_port_link(drv.as_ref(), g.devinst, g.bdf);
         print_xve_reset_ctrl(drv.as_ref(), &g.id, g.bdf);
         if bar1_scan {
@@ -14361,7 +14916,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             }
             picked = walk_candidates(drv.as_ref(), g);
         }
-        let Some((bar0, win, boot0)) = picked else {
+        let Some((bar0, win, mut boot0)) = picked else {
             println!("no candidate range decoded as an NVIDIA PMC - card skipped");
             rc = 1;
             continue;
@@ -14369,8 +14924,11 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         println!("BAR0: {}", hxaddr(bar0));
 
         if boot0 == 0xFFFF_FFFF || boot0 == 0 {
+            boot0 = maybe_auto_rescue_dead_bar0(drv.as_ref(), g, bar0, boot0, &win);
+        }
+        if boot0 == 0xFFFF_FFFF || boot0 == 0 {
             println!(
-                "BAR0 reads {} - still degenerate after GC6 wake attempt: device D3 / MEM decode off / driver unbound; nothing to diagnose",
+                "BAR0 reads {} - still degenerate after GC6 wake/rescue attempt: device D3 / MEM decode off / power-gated / disabled; nothing to diagnose",
                 red(if boot0 == 0 { "all zeros" } else { "all ones" })
             );
             rc = 1;
@@ -15695,6 +16253,7 @@ fn run_raw_watch_fast(mut gpus: Vec<Gpu>, read_offsets: &[u32], duration_ms: u64
             rc = 1;
             continue;
         };
+        print_ecam_dump(drv.as_ref(), g, "raw-watch");
         if boot0 == 0xFFFF_FFFF || boot0 == 0 {
             eprintln!(
                 "raw-watch: {}: BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled); no poll",
@@ -15793,14 +16352,18 @@ fn run_raw_io_fast(
     }
     let mut rc = 0;
     for g in gpus.iter_mut() {
-        let Some((bar0, win, boot0)) = walk_candidates(drv.as_ref(), g) else {
+        let Some((bar0, win, mut boot0)) = walk_candidates(drv.as_ref(), g) else {
             eprintln!("raw-io: {}: no candidate range decoded as an NVIDIA PMC - skipped", g.id);
             rc = 1;
             continue;
         };
+        print_ecam_dump(drv.as_ref(), g, "raw-io");
+        if boot0 == 0xFFFF_FFFF || boot0 == 0 {
+            boot0 = maybe_auto_rescue_dead_bar0(drv.as_ref(), g, bar0, boot0, &win);
+        }
         if boot0 == 0xFFFF_FFFF || boot0 == 0 {
             eprintln!(
-                "raw-io: {}: BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled); no blind write",
+                "raw-io: {}: BAR0 reads {} - device not accessible (D3 / MEM decode off / disabled / power-gated); no blind write",
                 g.id,
                 if boot0 == 0 { "all zeros" } else { "all ones" }
             );
@@ -16501,6 +17064,131 @@ fn preflight_ovr_cards(
     Ok(out)
 }
 
+/// Live BAR0 window used by the OVR race. Normally it just wraps the
+/// pre-disable mapping, but Windows may relocate BAR0 when it re-enables a
+/// device (`pnputil /enable-device`; #429 USB4 eGPU observed 0xbb000000 ->
+/// 0xb9000000). The tracker watches the endpoint's ECAM BAR0/CMD registers and
+/// transparently switches to the new base once it verifies PMC_BOOT_0; while
+/// the BAR register points at an unverified base it refuses to touch the stale
+/// mapping (a stale physical address can hit a foreign device).
+struct Bar0Tracker<'a> {
+    drv: &'a dyn Phys,
+    ecam: Option<PhysWindow<'a>>,
+    base: u64,
+    expected_boot0: u32,
+    win: PhysWindow<'a>,
+    stale: bool,
+    next_check: std::time::Instant,
+    events: Vec<(std::time::Instant, String)>,
+}
+
+impl<'a> Bar0Tracker<'a> {
+    fn new(
+        drv: &'a dyn Phys,
+        bdf: Option<(u32, u32, u32)>,
+        base: u64,
+        expected_boot0: u32,
+    ) -> Result<Self, String> {
+        let win = drv.map_physical(base, OVR_BAR0_PAGES)?;
+        let ecam = bdf.and_then(|b| ecam_config_window(drv, b).ok());
+        Ok(Self {
+            drv,
+            ecam,
+            base,
+            expected_boot0,
+            win,
+            stale: false,
+            next_check: std::time::Instant::now(),
+            events: Vec::new(),
+        })
+    }
+
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn read32(&mut self, off: u32) -> u32 {
+        self.follow();
+        if self.stale {
+            0xFFFF_FFFF
+        } else {
+            self.win.read32(off)
+        }
+    }
+
+    fn write32(&mut self, off: u32, val: u32) {
+        self.follow();
+        if !self.stale {
+            self.win.write32(off, val);
+        }
+    }
+
+    fn follow(&mut self) {
+        let now = std::time::Instant::now();
+        if now < self.next_check {
+            return;
+        }
+        self.next_check = now + std::time::Duration::from_micros(200);
+        let (id, cmd, lo, hi) = match self.ecam.as_ref() {
+            Some(ecam) => {
+                let id = ecam.read32(0);
+                if id == 0xFFFF_FFFF || (id & 0xffff) != 0x10de {
+                    return; // ECAM unreachable (link down / power-gated)
+                }
+                let cmd = ecam.read32(0x04) & 0xffff;
+                let lo = ecam.read32(0x10);
+                let is64 = (lo & 0x1) == 0 && ((lo >> 1) & 0x3) == 0x2;
+                let hi = if is64 { ecam.read32(0x14) } else { 0 };
+                (id, cmd, lo, hi)
+            }
+            None => return,
+        };
+        let _ = id;
+        if cmd & 0x2 == 0 {
+            // MEM decode off: reads of the mapped BAR0 would only return
+            // all-ones; keep the current mapping and wait for decode.
+            return;
+        }
+        let new_base = ((lo & !0xf) as u64) | ((hi as u64) << 32);
+        if new_base == 0 {
+            return;
+        }
+        if new_base == self.base {
+            self.stale = false;
+            return;
+        }
+        // Different base: map and verify the chip identity before switching.
+        if let Ok(new_win) = self.drv.map_physical(new_base, OVR_BAR0_PAGES) {
+            let b0 = new_win.read32(0);
+            if b0 == self.expected_boot0 {
+                let old = self.base;
+                self.win = new_win;
+                self.base = new_base;
+                self.stale = false;
+                self.events.push((
+                    now,
+                    format!(
+                        "ECAM-BAR0: BAR0 relocated {old:#x} -> {new_base:#x} (PMC_BOOT_0={}); remapped live window",
+                        hx32(b0)
+                    ),
+                ));
+                return;
+            }
+        }
+        if !self.stale {
+            self.events.push((
+                now,
+                format!(
+                    "ECAM-BAR0: BAR0 register {:#x} differs from tracked {:#x} but is not readable yet; waiting for the new window",
+                    new_base, self.base
+                ),
+            ));
+        }
+        self.stale = true;
+        self.next_check = now + std::time::Duration::from_millis(1);
+    }
+}
+
 fn run_ovr_card_race(
     drv: &dyn Phys,
     g: &Gpu,
@@ -16510,8 +17198,9 @@ fn run_ovr_card_race(
 ) -> i32 {
     use std::io::Write;
     let bar0 = pre.bar0;
-    let win = match drv.map_physical(bar0, OVR_BAR0_PAGES) {
-        Ok(w) => w,
+    let boot0 = pre.snapshot.boot0;
+    let tracker = match Bar0Tracker::new(drv, g.bdf, bar0, boot0) {
+        Ok(t) => std::cell::RefCell::new(t),
         Err(e) => {
             eprintln!(
                 "ovr-race: {}: map BAR0@{:#x} failed after preflight: {e}",
@@ -16520,9 +17209,8 @@ fn run_ovr_card_race(
             return 1;
         }
     };
-    let rd = |off: u32| win.read32(off);
-    let wr = |off: u32, v: u32| win.write32(off, v);
-    let boot0 = pre.snapshot.boot0;
+    let rd = |off: u32| tracker.borrow_mut().read32(off);
+    let wr = |off: u32, v: u32| tracker.borrow_mut().write32(off, v);
     if !bar0_alive(&rd, boot0) {
         eprintln!(
             "ovr-race: {}: BAR0 identity changed after preflight (PMC_BOOT_0={} expected {}) - refusing to arm OVR",
@@ -16617,13 +17305,13 @@ fn run_ovr_card_race(
     // on AD103 #237; pnputil /restart-device has no stop->arm window). If the
     // card is already disabled, proceed directly; if live, disable it at stock
     // OVR=0, wait for CM_PROB_DISABLED, then arm and use the default
-    // enable-device trigger. BAR0 stays mapped while disabled only when the
-    // display path is active / the platform does not teardown the device
-    // (AD103 #237); headless or unconnected hybrid/OCuLink/eGPU setups may
-    // clear MEM decode / power-gate the link so BAR0 reads all-ones (#237
-    // follow-up, #409, #429). bar0_alive() below refuses before Phase 1. Auto-
-    // disable is not skipped by --trigger-cmd because Phase 1 still writes
-    // before the trigger.
+    // enable-device trigger. The disabled window's ECAM config state is always
+    // printed; if BAR0 then reads all-ones (PCI CMD MEM/BME cleared, #472
+    // class), the automatic ECAM rescue restores PMCSR/BAR0/CMD and upstream
+    // bridge decode and re-verifies PMC_BOOT_0 before Phase 1. Failure keeps
+    // the old fail-closed refusal and reports the exact reason. Auto-disable
+    // is not skipped by --trigger-cmd because Phase 1 still writes before the
+    // trigger.
     let mut auto_disabled = false;
     match pnp_devnode_status_by_id(&g.id) {
         Some((status, problem)) if pnp_problem_is_disabled(problem) => {
@@ -16635,6 +17323,7 @@ fn run_ovr_card_race(
             println!(
                 "  device PnP: live (status={status:#010x} problem={problem}); disabling at stock OVR=0 with pnputil /disable-device ..."
             );
+            print_ecam_dump(drv, g, "live");
             match disable_device_for_ovr_race(&g.id) {
                 Ok((st, prob)) => {
                     auto_disabled = true;
@@ -16648,6 +17337,37 @@ fn run_ovr_card_race(
                     }
                     eprintln!("ovr-race REFUSED: {e}; no OVR write was performed");
                     return 2;
+                }
+            }
+            print_ecam_dump(drv, g, "disabled");
+            if !bar0_alive(&rd, boot0) {
+                println!(
+                    "  ECAM-RESCUE: BAR0 dead after disable (PMC_BOOT_0={} expected {}) - attempting automatic MEM-decode restore ...",
+                    hx32(rd(0)),
+                    hx32(boot0)
+                );
+                let rep = ecam_rescue_card(drv, g, bar0);
+                for line in &rep.lines {
+                    println!("  {line}");
+                }
+                print_ecam_dump(drv, g, "after-rescue");
+                if let Some(err) = &rep.error {
+                    eprintln!("  ECAM-RESCUE FAILED: {err}");
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    if bar0_alive(&rd, boot0) {
+                        println!(
+                            "  ECAM-RESCUE: BAR0 re-read PMC_BOOT_0={} (expected {}) -> ALIVE - MEM decode restored; proceeding to Phase 1",
+                            hx32(rd(0)),
+                            hx32(boot0)
+                        );
+                    } else {
+                        eprintln!(
+                            "  ECAM-RESCUE FAILED: config readback OK but BAR0 still reads {} (expected {}; link/power-level teardown or upstream routing mismatch)",
+                            hx32(rd(0)),
+                            hx32(boot0)
+                        );
+                    }
                 }
             }
             if !bar0_alive(&rd, boot0) {
@@ -17070,10 +17790,18 @@ fn run_ovr_card_race(
     let _ = drop_done;
     let _ = armed;
 
+    // Surface any ECAM-tracked BAR0 relocation discovered while polling.
+    {
+        let t = tracker.borrow();
+        for (at, msg) in t.events.iter() {
+            tl.note(*at, msg.clone());
+        }
+    }
     for line in &tl.events {
         println!("  {line}");
     }
     let final_boot0 = rd(0);
+    let final_bar0 = tracker.borrow().base();
     let mut final_ok = final_boot0 == boot0;
     let mut final_parts = Vec::new();
     let mut mismatch_parts = Vec::new();
@@ -17114,9 +17842,10 @@ fn run_ovr_card_race(
         }
     }
     println!(
-        "  final: {} PMC_BOOT_0={} {}",
+        "  final: {} PMC_BOOT_0={} BAR0={} {}",
         final_parts.join("; "),
         hx32(final_boot0),
+        hxaddr(final_bar0),
         if final_ok {
             green("OK")
         } else {
@@ -17137,6 +17866,7 @@ fn run_ovr_card_race(
     } else {
         println!("  device PnP after trigger: unavailable");
     }
+    print_ecam_dump(drv, g, "final");
     if trig_success && timing_ok && final_ok {
         println!(
             "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)"
@@ -17215,6 +17945,16 @@ fn run_ovr_race_fast(mut gpus: Vec<Gpu>, cfg: &OvrRaceCfg, select_given: bool) -
             dropped.len()
         );
         return 2;
+    }
+    // Default ECAM diagnostics for every target, plus automatic MEM-decode
+    // rescue when a card is already PnP-disabled and its BAR0 reads all-ones
+    // (e.g. left disabled by an earlier run or disabled by the user). A live
+    // card is never touched here.
+    for g in &gpus {
+        print_ecam_dump(drv.as_ref(), g, "preflight");
+        if let Some((bar0, win, boot0)) = walk_candidates(drv.as_ref(), g) {
+            let _ = maybe_auto_rescue_dead_bar0(drv.as_ref(), g, bar0, boot0, &win);
+        }
     }
     let preflights = match preflight_ovr_cards(drv.as_ref(), &gpus, cfg) {
         Ok(v) => v,
@@ -17352,6 +18092,207 @@ mod tests {
         let mut bad_len = good.clone();
         bad_len[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(parse_mcfg_base(&bad_len, 1), None);
+    }
+
+    // ---- ECAM rescue core (issue #472: CMD MEM/BME clear after PnP disable)
+
+    fn fake_pci_cfg(
+        id: u32,
+        cmd: u16,
+        status: u16,
+        bar0_lo: u32,
+        bar0_hi: u32,
+        pmcsr: u16,
+    ) -> std::cell::RefCell<Vec<u32>> {
+        let mut regs = vec![0u32; 256];
+        regs[0] = id;
+        regs[1] = ((status as u32) << 16) | cmd as u32;
+        regs[2] = 0x0300_00a1; // class 0x030000, rev a1
+        regs[4] = bar0_lo;
+        if (bar0_lo & 0x6) == 0x4 {
+            regs[5] = bar0_hi;
+        }
+        regs[0x34 / 4] = 0x40; // PM cap
+        regs[0x40 / 4] = 0x01 | (0x50 << 8); // PM -> PCIe cap
+        regs[0x44 / 4] = pmcsr as u32; // PMCSR
+        regs[0x50 / 4] = 0x10; // PCIe cap, end of chain
+        regs[0x60 / 4] = 0x0140 | (0x1081 << 16); // LnkCtl/LnkSta
+        std::cell::RefCell::new(regs)
+    }
+
+    fn fake_rd(cfg: &std::cell::RefCell<Vec<u32>>, off: u32) -> u32 {
+        cfg.borrow().get((off / 4) as usize).copied().unwrap_or(0xffff_ffff)
+    }
+
+    fn fake_wr(cfg: &std::cell::RefCell<Vec<u32>>, off: u32, v: u32) {
+        let mut r = cfg.borrow_mut();
+        match off {
+            // Command low half-word only; status high half-word keeps RW1C
+            // semantics (writing 0 does not clear bits).
+            0x04 => r[1] = (r[1] & 0xffff_0000) | (v & 0xffff),
+            _ => {
+                let i = (off / 4) as usize;
+                if i < r.len() {
+                    r[i] = v;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ecam_rescue_restores_cmd_decode_and_preserves_status() {
+        let cfg = fake_pci_cfg(0x28a1_10de, 0x0000, 0x0010, 0x7500_0000, 0, 0x0008);
+        let rd = |off: u32| fake_rd(&cfg, off);
+        let wr = |off: u32, v: u32| fake_wr(&cfg, off, v);
+        let mut lines = Vec::new();
+        let after = rescue_pci_config_io(
+            (1, 0, 0),
+            &rd,
+            &wr,
+            0x7500_0000,
+            Some(0x28a1),
+            &mut lines,
+        )
+        .expect("CMD-only teardown must be rescued");
+        assert_eq!(after.cmd, 0x0006);
+        assert_eq!(after.bar0_base(), 0x7500_0000);
+        assert_eq!(after.status, 0x0010, "RW1C status bits must survive CMD write");
+        assert_eq!(after.pmcsr, Some(0x0008));
+        assert_eq!(after.lnkctl, Some(0x0140));
+        assert_eq!(after.lnksta, Some(0x1081));
+        assert!(lines.iter().any(|l| l.contains("endpoint CMD 0x0000 -> 0x0006")));
+    }
+
+    #[test]
+    fn ecam_rescue_wakes_d3hot_and_keeps_no_soft_reset() {
+        let cfg = fake_pci_cfg(0x28a1_10de, 0x0000, 0, 0x7500_0000, 0, 0x000b);
+        let rd = |off: u32| fake_rd(&cfg, off);
+        let wr = |off: u32, v: u32| fake_wr(&cfg, off, v);
+        let mut lines = Vec::new();
+        let after = rescue_pci_config_io(
+            (1, 0, 0),
+            &rd,
+            &wr,
+            0x7500_0000,
+            Some(0x28a1),
+            &mut lines,
+        )
+        .expect("D3hot with reachable ECAM must wake");
+        assert_eq!(after.pmcsr, Some(0x0008), "D0 + NSR=1 preserved");
+        assert_eq!(after.cmd, 0x0006);
+        assert!(lines.iter().any(|l| l.contains("PMCSR power state D3 -> D0")));
+    }
+
+    #[test]
+    fn ecam_rescue_restores_zeroed_32bit_bar0() {
+        let cfg = fake_pci_cfg(0x28a1_10de, 0x0000, 0, 0x0000_0000, 0, 0x0008);
+        let rd = |off: u32| fake_rd(&cfg, off);
+        let wr = |off: u32, v: u32| fake_wr(&cfg, off, v);
+        let mut lines = Vec::new();
+        let after = rescue_pci_config_io(
+            (1, 0, 0),
+            &rd,
+            &wr,
+            0x7500_0000,
+            Some(0x28a1),
+            &mut lines,
+        )
+        .expect("zeroed BAR0 must be restored from the probed base");
+        assert_eq!(after.bar0_base(), 0x7500_0000);
+        assert_eq!(after.cmd, 0x0006);
+        assert!(lines.iter().any(|l| l.contains("BAR0 register restored")));
+    }
+
+    #[test]
+    fn ecam_rescue_restores_64bit_bar0_pair() {
+        let cfg = fake_pci_cfg(
+            0x28a1_10de,
+            0x0000,
+            0,
+            0x1000_0004,
+            0x0000_0001,
+            0x0008,
+        );
+        let rd = |off: u32| fake_rd(&cfg, off);
+        let wr = |off: u32, v: u32| fake_wr(&cfg, off, v);
+        let mut lines = Vec::new();
+        let after = rescue_pci_config_io(
+            (1, 0, 0),
+            &rd,
+            &wr,
+            0x2_2000_0000,
+            Some(0x28a1),
+            &mut lines,
+        )
+        .expect("64-bit BAR0 pair must restore both halves");
+        assert_eq!(after.bar0_base(), 0x2_2000_0000);
+        assert_eq!(after.bar0_lo & 0xf, 0x4, "BAR type bits preserved");
+        assert_eq!(after.cmd, 0x0006);
+    }
+
+    #[test]
+    fn ecam_rescue_refuses_wrong_identity_without_writes() {
+        let cfg = fake_pci_cfg(0x28a0_10de, 0x0000, 0, 0x7500_0000, 0, 0x000b);
+        let before = cfg.borrow().clone();
+        let rd = |off: u32| fake_rd(&cfg, off);
+        let wr = |off: u32, v: u32| fake_wr(&cfg, off, v);
+        let mut lines = Vec::new();
+        let err = rescue_pci_config_io(
+            (1, 0, 0),
+            &rd,
+            &wr,
+            0x7500_0000,
+            Some(0x28a1),
+            &mut lines,
+        )
+        .expect_err("device-id mismatch must refuse");
+        assert!(err.contains("does not match target"), "{err}");
+        assert_eq!(*cfg.borrow(), before, "no config write on identity refusal");
+    }
+
+    #[test]
+    fn ecam_rescue_refuses_unreadable_config_and_non_nvidia() {
+        let all_ones = fake_pci_cfg(0xffff_ffff, 0, 0, 0, 0, 0xffff);
+        let rd = |off: u32| fake_rd(&all_ones, off);
+        let wr = |off: u32, v: u32| fake_wr(&all_ones, off, v);
+        let mut lines = Vec::new();
+        let err = rescue_pci_config_io((1, 0, 0), &rd, &wr, 0x7500_0000, Some(0x28a1), &mut lines)
+            .expect_err("all-ones config must fail closed");
+        assert!(err.contains("ECAM config unreadable"), "{err}");
+
+        let other = fake_pci_cfg(0x28a1_8086, 0x0000, 0, 0x7500_0000, 0, 0x0008);
+        let rd = |off: u32| fake_rd(&other, off);
+        let wr = |off: u32, v: u32| fake_wr(&other, off, v);
+        let mut lines = Vec::new();
+        let err = rescue_pci_config_io((1, 0, 0), &rd, &wr, 0x7500_0000, None, &mut lines)
+            .expect_err("non-NVIDIA vendor must fail closed");
+        assert!(err.contains("not an NVIDIA function"), "{err}");
+    }
+
+    #[test]
+    fn ecam_rescue_clears_mem_while_rewriting_bar0() {
+        let cfg = fake_pci_cfg(0x28a1_10de, 0x0006, 0, 0x1000_0000, 0, 0x0008);
+        let rd = |off: u32| fake_rd(&cfg, off);
+        let wr = |off: u32, v: u32| fake_wr(&cfg, off, v);
+        let mut lines = Vec::new();
+        let after = rescue_pci_config_io(
+            (1, 0, 0),
+            &rd,
+            &wr,
+            0x7500_0000,
+            Some(0x28a1),
+            &mut lines,
+        )
+        .expect("BAR0 move must restore");
+        assert_eq!(after.bar0_base(), 0x7500_0000);
+        assert_eq!(after.cmd, 0x0006);
+    }
+
+    #[test]
+    fn bridge_window_coverage_helper() {
+        assert!(layer_covers(Some((0x7000_0000, 0x7fff_ffff)), 0x7500_0000, 0x75ff_ffff));
+        assert!(!layer_covers(Some((0x8000_0000, 0x8fff_ffff)), 0x7500_0000, 0x75ff_ffff));
+        assert!(!layer_covers(None, 0x7500_0000, 0x75ff_ffff));
     }
 
     #[test]

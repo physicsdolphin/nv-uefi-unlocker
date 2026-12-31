@@ -117,6 +117,15 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   already-opened exclusive handle (#388), adds human-readable `StartService`
   error hints, and documents the BAR0 teardown workaround for headless /
   hybrid / OCuLink / eGPU OVR-race attempts (#429).
+  Post-0.9.14: endpoint + upstream ECAM config diagnostics (`ECAM[...]`
+  ID/CMD/BAR0/PMCSR/Lnk) are now default output on every unlock/diagnostic
+  flow. When a PnP-disabled card's BAR0 reads all-ones/all-zero (the #472
+  CMD MEM/BME-clear shape, also seen on headless/eGPU hosts), ssdiag
+  automatically restores PMCSR D0, BAR0 address, endpoint CMD MEM+BME and
+  upstream 0x0604 bridge decode through ECAM, then re-verifies `PMC_BOOT_0`
+  before Phase 1; on failure it prints the exact reason and stays fail-closed.
+  The OVR race also tracks ECAM BAR0/CMD changes across `pnputil
+  /enable-device` and remaps/verifies a relocated BAR0 automatically (#429).
   0.9.13 fixes the TU11x (GTX 16 / CMP 30HX) unlock verdict: the standard
   route writes volatile fuse-shadow rows (and touches neither FEAT_PLM nor
   FEAT_OVR_SM_SPD), so SS0/SS1 stay at factory values and never mirror
@@ -559,22 +568,40 @@ refused). It prints the 12-slot scan, then performs (for every selected target):
 2. **Trigger (Windows workflow: disable -> arm -> enable, automatic):** if the
    card is live, the tool first disables it at stock `OVR=0` with
    `pnputil /disable-device "<instance>"` and waits for `CM_PROB_DISABLED`
-   (= 22); if the card is already disabled, it proceeds directly. BAR0 **only**
-   stays mapped while the card is disabled when the display path is active /
-   the device remains powered and the platform does not teardown it (the AD103
-   #237 original case), so ssdiag can still map/read/write it. On headless or
-   unconnected hybrid / OCuLink / eGPU topologies (and some hybrid laptops)
-   Windows PnP disable can clear MEM decode, power-gate the GPU or drop the
-   link, leaving BAR0 reading all-ones (#237 follow-up, #409, #429); the
-   `bar0_alive` / `PMC_BOOT_0` identity gate then refuses safely before Phase 1
-   and never writes blind. Workaround for OVR on those hosts: connect a display
-   to the NVIDIA physical port (discrete-graphics-only direct path, dummy plug,
-   or external monitor) so the display path stays active before retrying; the
-   platform limitation remains under investigation. A live card is never armed.
-   This is required because touching OVR while the driver is live caused an
-   immediate TPC-topology mismatch freeze (AD103 #237), and
-   `pnputil /restart-device` has no user-space window to arm OVR between driver
-   stop and the new probe. The default trigger is
+   (= 22); if the card is already disabled, it proceeds directly. Every
+   unlock/diagnostic flow prints the endpoint and upstream ECAM config state by
+   default (`ECAM[...] ID/CMD/BAR0/PMCSR/LnkCtl/LnkSta`, including whether MEM
+   decode is on and the PM state). BAR0 stays mapped while the card is
+   disabled when the platform leaves decode enabled (the AD103 #237 case). On
+   headless / unconnected hybrid / OCuLink / eGPU topologies Windows PnP
+   disable can tear the device down. Issue #472 identified the common
+   config-level shape: Windows clears the endpoint PCI Command MEM/BME bits
+   while PMCSR stays D0, the link is up, BAR0 keeps its address and ECAM stays
+   readable — every BAR0 read then returns `0xffffffff` although the mapping
+   is intact. When BAR0 reads all-ones/all-zero after disable (or at preflight
+   for a card that is already PnP-disabled), ssdiag **automatically attempts
+   an ECAM rescue**: verify ECAM config ID against the target, wake PMCSR
+   D1/D2/D3hot → D0, restore BAR0 from the probed base if missing/moved
+   (64-bit pair handled), write PCI Command MEM+BME back (low half-word
+   only; status RW1C bits untouched), restore upstream 0x0604 bridge Command
+   bits and report window coverage, then re-verify `PMC_BOOT_0` before Phase
+   1. The old `bar0_alive` / `PMC_BOOT_0` identity gate remains the final
+   judge; if rescue fails the exact reason is printed (ECAM unreadable /
+   link-down or power-gated / wrong identity / CMD or BAR write not sticking
+   / upstream routing) and the tool still refuses safely without arming OVR.
+   The equivalent rescue is attempted for PnP-disabled cards in the default
+   per-card flow (`--reapply` / raw pokes) and `--raw-io`; `--raw-watch` prints
+   diagnostics only. For a card that cannot be rescued (D3cold / power rail
+   off / link down), the display-path workaround (dummy plug / direct mode /
+   MUX) still applies. If Windows relocates BAR0 when it re-enables the
+   device (observed on USB4 eGPUs, #429), the race's BAR0 tracker watches the
+   endpoint ECAM BAR0/CMD registers, maps the new base, verifies `PMC_BOOT_0`
+   and switches before continuing the WPR timeline (`ECAM-BAR0: BAR0
+   relocated ...`); it never touches a stale window whose BAR0 register has
+   moved. A live card is never armed. This is required because touching OVR
+   while the driver is live caused an immediate TPC-topology mismatch freeze
+   (AD103 #237), and `pnputil /restart-device` has no user-space window to arm
+   OVR between driver stop and the new probe. The default trigger is
    `pnputil /enable-device <instance>`; `--trigger-cmd` overrides only the
    trigger command (auto-disable still applies when the card is live). If
    disable fails or the PnP state cannot be verified, the tool refuses before
