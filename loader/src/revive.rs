@@ -833,16 +833,24 @@ fn sbr_gpu_impl(
     };
     if !crate::ultrafast() {
         let diag = pci::read_port_diag(&port);
+        let st = pci::decode_port_state(
+            diag.pmcsr,
+            diag.lnkctl,
+            diag.lnksta,
+            diag.lnkcap,
+            0,
+            None,
+        );
         info!(
             "GPU-SBR: pre-SBR port state - pmcsr={:?} lnkctl={:?} lnksta={:?} (D{} ldis={} LA={} spd=x{} w=x{})",
             diag.pmcsr,
             diag.lnkctl,
             diag.lnksta,
-            (diag.pmcsr.unwrap_or(0) & 3) as u8,
-            diag.lnkctl.map(|v| v & 0x10 != 0).unwrap_or(false),
-            diag.lnksta.map(|v| v & 0x4000 != 0).unwrap_or(false),
-            (diag.lnksta.unwrap_or(0) & 0xf) as u8,
-            ((diag.lnksta.unwrap_or(0) >> 4) & 0x3f) as u8,
+            st.d_state,
+            st.link_disable as u8,
+            st.link_active as u8,
+            st.speed,
+            st.width,
         );
     }
     // Commit-point gate: disconnect firmware drivers bound to sibling PCI
