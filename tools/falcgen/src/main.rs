@@ -111,6 +111,11 @@ fn help_text(p: &Paint) -> String {
     ));
     l(&format!(
         "  {}",
+        p.example("falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon.bin")
+    ));
+    l("  #   Optional GA102 42-write AON golden (core FEAT/XVE + AON census gates; UNPROVEN).");
+    l(&format!(
+        "  {}",
         p.example("falcgen synth --family tu102 --gate six --writes 0x409650=0xffffffff,0x1fa828=0x0 --out six.bin")
     ));
     l(&format!(
@@ -186,7 +191,7 @@ fn help_text(p: &Paint) -> String {
     ));
     l(&opt(
         "--gate <name>",
-        "Named chain preset: ss | pivot | pivot-cycle | six | cmp40hx | bar1",
+        "Named chain preset: ss | pivot | pivot-cycle | six | cmp40hx | bar1 | aon-all",
     ));
     l("                      (see GATES).");
     l(&opt(
@@ -328,6 +333,13 @@ fn help_text(p: &Paint) -> String {
     l("                 the selector phase and runs the fuse-shadow stage. Aliases:");
     l("                 `cmp-gen3` (original name) and `40hx`. Interp-replay green;");
     l("                 FIELD-UNPROVEN pending 10de:1f0b silicon.");
+    l("  aon-all        ga102 only: optional 42-write all-AON golden (core");
+    l("                 FEAT/Quadro/SS + XVE C/D4/ED0/D0 + 0x823b00 + XVE_B/fe4/");
+    l("                 ff0/ff4 + XP3G_PHY 0x8e1b0..ec + PTRIM_SYS 8 + NV_P2P +");
+    l("                 PTRIM_GPC + PMGR + witness 0x1480=0xc0de7778). Opens PLM");
+    l("                 gates and core values only; SRIOV/ReBAR/ECC value writes");
+    l("                 remain opt-in host arms. UNPROVEN on silicon (readback");
+    l("                 required before promotion); default GA102 golden stays ss.");
     l("  bar1           ad102 BAR1 construction (--bar1-size <GiB>).");
     l("");
     l(&p.section("NOTES"));
@@ -558,6 +570,15 @@ fn cmd_synth(args: &[String]) {
                 falcgen::synth::pivot_cycle_writes(n, cycle_period, cycle_phase, cycle_base, cycle_target)
             }
         }
+        Some("aon-all") => {
+            if family != "ga102" {
+                eprintln!("falcgen synth: --gate aon-all is ga102-only (the 42-write optional AON golden is defined for the GA10x payload family)");
+                std::process::exit(2);
+            }
+            proven = false;
+            gate_desc = "aon-all ga102 (optional 42-write AON golden, 2026-12-31: 10 core writes - FEAT_PLM/FEAT_PLM_0, Quadro 0x823808=0x03900888, SS0/SS1, XVE C/D4/ED0/D0 PLMs, witness 0x1480=0xc0de7778 - plus 32 AON completeness/research gates: XVE_B/fe4/ff0/ff4, FEAT row-remap gate 0x823b00 (no 0x823824 value), XP3G_PHY 0x8e1b0..ec (16), PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4; fits the GA102 base-pivot lane (59 capacity) and leaves SRIOV/ReBAR/ECC value writes to the opt-in host arms; UNPROVEN on silicon - readback required before promoting from optional)".to_string();
+            falcgen::synth::preset_ga102_aon()
+        }
         Some("pivot") => {
             match family.as_str() {
                 "tu102" => {
@@ -707,7 +728,7 @@ fn cmd_synth(args: &[String]) {
             w
         }
         Some(other) => {
-            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-cycle|six|four|cmp40hx|cmp-gen3|40hx|bar1)");
+            eprintln!("falcgen synth: unknown gate '{other}' (ss|pivot|pivot-cycle|six|four|cmp40hx|cmp-gen3|40hx|bar1|aon-all)");
             std::process::exit(2);
         }
         None => {
@@ -757,7 +778,7 @@ fn cmd_synth(args: &[String]) {
     let budget = falcgen::synth::write_budget(&family);
     if !matches!(
         gate.as_deref(),
-        Some("pivot") | Some("pivot-cycle") | Some("six") | Some("four") | Some("four-d27") | Some("cmp40hx")
+        Some("pivot") | Some("pivot-cycle") | Some("six") | Some("four") | Some("four-d27") | Some("cmp40hx") | Some("aon-all")
     ) && writes.len() > budget
     {
         eprintln!(
@@ -781,6 +802,9 @@ fn cmd_synth(args: &[String]) {
             }
         }
         "tu102" if gate.as_deref() == Some("cmp40hx") => falcgen::synth::synth_cmp40hx(),
+        "ga102" if gate.as_deref() == Some("aon-all") => {
+            falcgen::synth::synth_ga102_aon()
+        }
         "ga102" if gate.as_deref() == Some("pivot-cycle") => {
             falcgen::synth::synth_ga102_pivot(&writes)
         }
@@ -977,7 +1001,14 @@ fn manifest_text(
             m.push_str("    - TU11x standard golden (56e5addb…): four-gate payload (DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0) on the proven $r3 + write-only 0xD27 lane; downstream cmp30hx-unlocker standard flow: host volatile fuse-shadow (Row-0/1 re-sense, 3 Gen3 disables + 7 SM_SPEED_SELECT cleared), XVE/XP policy + TLS, four PLM gates left OPEN, restore stock signature, clean post-Gen3 FLR (30-series-isomorphic acceptance) before Windows handoff\n");
         }
         ("ga102", _) => {
-            m.push_str("    - GA10x verdict is the wait-PLM flip; SS0=0x88888888 / SS1 low nibble 8 are HOST-side writes after the flip\n");
+            if gate_desc.starts_with("aon-all") {
+                m.push_str("    - GA102 optional 42-write AON golden: 10 core writes (FEAT_PLM/FEAT_PLM_0, Quadro, SS0/SS1, XVE C/D4/ED0/D0, witness 0x1480=0xc0de7778) + 32 AON completeness/research PLM gates (XVE_B/fe4/ff0/ff4, FEAT 0x823b00, XP3G_PHY 0x8e1b0..ec, PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4)\n");
+                m.push_str("    - value writes remain opt-in: no SRIOV/ARI unhide (0x8871c), no TotalVFs (0x88ce4), no ReBAR cap CFG_DCC (0x88dcc), no ECC overrides, no row-remap value (0x823824); MSI-X needs no payload\n");
+                m.push_str("    - expected execution proof: pre-FLR WITNESS 0x1480=0xc0de7778; all 38 PLM writes should read back 0xffffffff; post-FLR survival is the AON verdict; SS0/SS1 and Quadro values are already in the payload (loader write_selector is idempotent)\n");
+                m.push_str("    - UNPROVEN on silicon: 42-write custom operand chain under the field-proven pivot lane; only the 10-write subset has GA102 measurement coverage, no hardware run of this exact 42-write image exists yet\n");
+            } else {
+                m.push_str("    - GA10x verdict is the wait-PLM flip; SS0=0x88888888 / SS1 low nibble 8 are HOST-side writes after the flip\n");
+            }
         }
         ("ad102", true) => {
             m.push_str("    - AD102 BAR1: host CYA/CFG writes are dropped even with the PLMs open; the SEC2 payload writes are the only proven path (eight-card evidence)\n");

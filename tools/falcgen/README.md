@@ -25,6 +25,7 @@ cargo test                   # 单元 + 金标钉 SHA 自测（无条件跑）
 falcgen synth --family tu11x --gate ss                 # = 56e5addb…（pinned；标准四门金标：$r3 入口 + 写型 D27 终端 DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G；loader 走 fuse-shadow + clean FLR）
 # AD102 BAR1 64G（= cf3566d0… 八卡工件，PROVEN；其余 2^n 档产 manifest 标 UNPROVEN）
 falcgen synth --family ad102 --gate ss                 # = 4964b490…（默认金标：FEAT_PLM + XVE_PLM + RECONFIG_PLM 六写文法；服务 SS/OVR/XVE，旧 feat-only 标记退役）
+falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon42.bin   # = f1bb0023…（可选 42 写 all-AON 候选；UNPROVEN，需读回）
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
 # CMP 40HX (10de:1f0b) 全解锁（SS+Gen3）默认六写 payload（pinned；别名 40hx/cmp-gen3；需 loader 宿主阶段）
 falcgen synth --family tu102 --gate cmp40hx --out v67-cmp40hx-gen3.bin

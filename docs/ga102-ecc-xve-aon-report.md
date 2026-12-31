@@ -47,6 +47,9 @@ Every SEC2-writable PLM (`PL3/PL2` write enabled, `SOURCE_ENABLE` bit 2 = SEC2 s
 **Optimal Daily GA102 Payload (`10` writes, `v67-ga102-daily-full-caps.bin`):**
 `0x823804=0xffffffff, 0x823808=0x3900888, 0x82381c=0x88888888, 0x823820=0x8, 0x823800=0xffffffff, 0x88ff8=0xffffffff, 0x88fec=0xffffffff, 0x88ed0=0xffffffff, 0x88fe8=0xffffffff, 0x1480=0xc0de7778`.
 
+**Optional 42-write all-AON golden (2026-12-31, in-tree candidate, UNPROVEN on silicon):**
+`falcgen synth --family ga102 --gate aon-all` / `assets generate-ga102 --golden aon-all` / maker `-Ga102Payload aon-all` / `--ga102-payload aon-all` produces SHA-256 `f1bb0023…` (FNV-1a32 `0x02a96d00`): the 10-write core above plus 32 AON completeness/research gates (XVE_B/fe4/ff0/ff4, FEAT `0x823b00` gate only, XP3G_PHY `0x8e1b0..ec`, PTRIM_SYS 8, NV_P2P `0x13affc`, PTRIM_GPC `0x136ff0`, PMGR `0x00e5c4`); no `0x88ffc` (stock open), no SRIOV/ReBAR/ECC/row-remap value writes, no FBPA/HBM gates. The default GA102 golden remains the 1-write `2a0aa1f8…` image; capability/value changes stay opt-in `tx.ini` arms and all gates are read back before use.
+
 ---
 
 ## 3. `FEAT` Cluster (`0x8238xx`) & ECC Deep Dive
