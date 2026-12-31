@@ -770,6 +770,7 @@ impl Drop for DmaBuffer {
 /// one the dead function's handle was created under) all live on the PORT,
 /// not on the dead function.
 #[cfg(feature = "diag")]
+#[derive(Debug, Clone, Copy)]
 pub struct PortDiagRaw {
     /// 0x18: primary/secondary/subordinate bus numbers, as programmed NOW.
     pub buses: u32,
@@ -778,6 +779,12 @@ pub struct PortDiagRaw {
     pub lnkctl: Option<u16>,
     pub lnksta: Option<u16>,
     pub bcr: Option<u16>,
+    /// PCIe Slot Capabilities (+0x14 u32) when the PCIe capability exists.
+    pub slot_cap: Option<u32>,
+    /// PCIe Slot Control (+0x18 u16) when the PCIe capability exists.
+    pub slot_ctl: Option<u16>,
+    /// PCIe Slot Status (+0x1a u16) when the PCIe capability exists.
+    pub slot_sta: Option<u16>,
 }
 
 /// Read-only snapshot off a bridge/root-port's own PciIo handle. Every
@@ -786,18 +793,34 @@ pub struct PortDiagRaw {
 pub fn read_port_diag(pci: &PciIo) -> PortDiagRaw {
     let buses = pci.config_read_u32(0x18);
     let pmcsr = pci.pm_cap().map(|c| pci.pmcsr(c));
-    let (lnkcap, lnkctl, lnksta) = match pci.pcie_cap() {
+    let (lnkcap, lnkctl, lnksta, slot_cap, slot_ctl, slot_sta) = match pci.pcie_cap() {
         Some(c) => (
             // Link Capabilities is a 32-bit register (bits 23:16 carry ClockPM
             // / DLLLA-reporting / LBNC; a u16 read lost them - issue #360).
             Some(pci.config_read_u32(c as u32 + 0x0c)),
             Some(pci.config_read_u16(c as u32 + 0x10)),
             Some(pci.config_read_u16(c as u32 + 0x12)),
+            // Issue #445 post-SBR parent-port snapshot: Slot Capabilities
+            // (+0x14), Slot Control (+0x18), Slot Status (+0x1a). Read-only,
+            // same capability walk; None when the port has no PCIe cap.
+            Some(pci.config_read_u32(c as u32 + 0x14)),
+            Some(pci.config_read_u16(c as u32 + 0x18)),
+            Some(pci.config_read_u16(c as u32 + 0x1a)),
         ),
-        None => (None, None, None),
+        None => (None, None, None, None, None, None),
     };
     let bcr = Some(pci.config_read_u16(0x3e));
-    PortDiagRaw { buses, pmcsr, lnkcap, lnkctl, lnksta, bcr }
+    PortDiagRaw {
+        buses,
+        pmcsr,
+        lnkcap,
+        lnkctl,
+        lnksta,
+        bcr,
+        slot_cap,
+        slot_ctl,
+        slot_sta,
+    }
 }
 
 /// Ladder choice for a bridge whose downstream function(s) read vendor
@@ -900,6 +923,45 @@ pub fn decode_port_state(
         ReviveLever::NoneHealthy
     };
     PortState { d_state, link_disable, link_active, speed, width, sec_bus, relocated, lever }
+}
+
+/// LnkSta bit 11 (0x0800): Link Training in progress. Exposed separately
+/// from `decode_port_state` so the #445 post-SBR snapshot can report the raw
+/// bit without changing the ladder decode semantics. Mirrored verbatim in
+/// sim/src/port_diag.rs - keep them identical.
+#[cfg(feature = "diag")]
+pub fn link_training(lnksta: Option<u16>) -> bool {
+    lnksta.map(|v| v & 0x0800 != 0).unwrap_or(false)
+}
+
+/// True when a parent bridge's bus-number dword (config 0x18: primary,
+/// secondary, subordinate, reserved byte) covers `gpu_bus` in its current
+/// secondary..=subordinate range. Mirrored verbatim in sim/src/port_diag.rs -
+/// keep them identical.
+#[cfg(feature = "diag")]
+pub fn bus_range_covers(buses: u32, gpu_bus: u8) -> bool {
+    let sec = ((buses >> 8) & 0xff) as u8;
+    let sub = ((buses >> 16) & 0xff) as u8;
+    gpu_bus >= sec && gpu_bus <= sub
+}
+
+/// #445 parent-port bus restore target (config 0x18): restore the recorded
+/// pre-SBR secondary/subordinate bytes while preserving the CURRENT primary
+/// bus number and reserved byte (the #276 routing-isolation restore writes
+/// the same fields; preserving the rest keeps this a surgical parent-only
+/// write). Mirrored verbatim in sim/src/port_diag.rs - keep them identical.
+#[cfg(feature = "diag")]
+pub fn restore_bus_range(cur: u32, recorded: u32) -> u32 {
+    (cur & !0x00ff_ff00) | (recorded & 0x00ff_ff00)
+}
+
+/// #445: true when the post-SBR link state calls for the one-shot Link
+/// Retrain fallback: link inactive per `decode_port_state`, Link Training
+/// bit 11 stuck set, or negotiated width zero. Mirrored verbatim in
+/// sim/src/port_diag.rs - keep them identical.
+#[cfg(feature = "diag")]
+pub fn link_needs_retrain(st: &PortState, lnksta: Option<u16>) -> bool {
+    !st.link_active || link_training(lnksta) || st.width == 0
 }
 
 /// Parse one ACPI address-space descriptor from a GetBarAttributes Resources
