@@ -1407,3 +1407,172 @@ class RuleCCallerParseIsolationTests(unittest.TestCase):
                 and "structural call graph unavailable" in n for n in notes),
             notes,
         )
+
+
+class AmdOptimusOpRegionAndLenientRescanTests(unittest.TestCase):
+    # 来自 #464 实机导出的 AMD Optimus SSDT/Opt2Tabl 真实字节序列：
+    # OperationRegion (RPCX, SystemMemory, Add(Add(\PEBS,
+    #   ShiftLeft(ShiftRight(And(\_SB_.PCI0.GPP0._ADR, 0x00FF0000), 16), 15)),
+    #   ShiftLeft(And(\_SB_.PCI0.GPP0._ADR, 0xFF), 12)), 0x1000)
+    RPCX_OPREGION = bytes.fromhex(
+        "5b 80 52 50 43 58 00 72 72 5c 50 45 42 53 79 7a"
+        "7b 5c 2f 04 5f 53 42 5f 50 43 49 30 47 50 50 30"
+        "5f 41 44 52 0c 00 00 ff 00 00 0a 10 00 0a 0f 00"
+        "00 79 7b 5c 2f 04 5f 53 42 5f 50 43 49 30 47 50"
+        "50 30 5f 41 44 52 0a ff 00 0a 0c 00 00 0b 00 10"
+    )
+
+    @staticmethod
+    def _pkg(payload):
+        if len(payload) + 1 <= 0x3F:
+            return bytes([len(payload) + 1]) + payload
+        total = len(payload) + 2
+        assert total <= 0xFFF
+        return bytes([0x40 | (total & 0x0F), total >> 4]) + payload
+
+    def _scope_abs(self, segs, body):
+        if len(segs) == 1:
+            name = b"\x5c" + segs[0].encode()
+        else:
+            name = (b"\x5c\x2f" + bytes([len(segs)])
+                    + b"".join(s.encode() for s in segs))
+        return b"\x10" + self._pkg(name + body)
+
+    def _device(self, name, body):
+        return b"\x5b\x82" + self._pkg(name.encode() + body)
+
+    def _power_res(self, name, body):
+        return b"\x5b\x84" + self._pkg(name.encode() + b"\x00\x00\x00" + body)
+
+    def _field_rpcx(self):
+        return b"\x5b\x81" + self._pkg(b"RPCX\x03RVID\x10")
+
+    def _scan_tables(self, mod, named_blobs):
+        scans = []
+        with tempfile.TemporaryDirectory() as td:
+            for fname, blob in named_blobs:
+                p = os.path.join(td, fname)
+                with open(p, "wb") as f:
+                    f.write(blob)
+                scans.append(mod.TableScan(p))
+        return scans
+
+    def test_amd_optimus_opregion_arithmetic_offset_and_sibling_scope(self):
+        # 复现 #464：Scope(\_SB_.PCI0.GPP0) 内含算术偏移 OperationRegion(RPCX)
+        # 及后续 PowerResource(PG00) { _OFF }，尾部另有兄弟 Scope(\_SB_) 直达表尾。
+        mod = load_autoscan()
+        dsdt = make_table(
+            self._scope_abs(
+                ["_SB_", "PCI0"],
+                self._device(
+                    "GPP0",
+                    b"\x08_ADR\x0c" + struct.pack("<I", 0x00010001)
+                    + self._device("PEGP", b"\x08_ADR\x00"),
+                ),
+            )
+        )
+        pg00 = self._power_res(
+            "PG00",
+            method_bytes("_STA", b"\xa4\x01")
+            + method_bytes("_OFF", b"\x74\x0a\x02DL23\x0a\x00"),
+        )
+        pr_refs = (
+            b"\x08_PR0\x12" + self._pkg(b"\x01PG00")
+            + b"\x08_PR2\x12" + self._pkg(b"\x01PG00")
+            + b"\x08_PR3\x12" + self._pkg(b"\x01PG00")
+        )
+        gc6i = method_bytes("GC6I", b"\x74\x0a\x02VGC6\x0a\x00")
+        caller = method_bytes("NVJT", b"GC6I\x0a\x00")
+        gpp0_scope = self._scope_abs(
+            ["_SB_", "PCI0", "GPP0"],
+            self.RPCX_OPREGION + self._field_rpcx() + pg00 + pr_refs
+            + self._device("PEGP", caller),
+        )
+        trailing_sb = self._scope_abs(["_SB_"], gc6i)
+        opt = make_table(gpp0_scope + trailing_sb)
+
+        dsdt_scan, opt_scan = self._scan_tables(
+            mod, [("dsdt.aml", dsdt), ("ssdt-03.aml", opt)]
+        )
+        self.assertFalse(opt_scan.degraded)
+        self.assertEqual([p.name for p in opt_scan.prs], ["PG00"])
+        off_m = [m for m in opt_scan.methods if m.name == "_OFF"][0]
+        grade, cont = opt_scan.container_of(off_m.op_off)
+        self.assertEqual(grade, "lin")
+        self.assertEqual((cont.kind, cont.name), ("PowerRes", "PG00"))
+
+        targets, notes, truncated = mod.classify_checked(
+            [dsdt_scan, opt_scan], [(0, 1, 0, 0)]
+        )
+        self.assertFalse(truncated, notes)
+        got = {(r["rule"], r["pr"], r["method"].name) for r in targets}
+        self.assertIn(("a", "PG00", "_OFF"), got, notes)
+        self.assertIn(("c", "", "GC6I"), got, notes)
+
+    def test_degraded_scope_with_trailing_sibling_recovers_inner_powerres_in_tail(self):
+        # 在 PowerResource(PG00) 前人为注入未知 opcode 触发降级，同时后方紧跟兄弟
+        # Scope(\_SB_) 直达表尾：验证全表 lenient 重扫与 container_of 最内层优先。
+        mod = load_autoscan()
+        dsdt = make_table(
+            self._scope_abs(
+                ["_SB_", "PCI0"],
+                self._device(
+                    "GPP0",
+                    b"\x08_ADR\x0c" + struct.pack("<I", 0x00010001)
+                    + self._device("PEGP", b"\x08_ADR\x00"),
+                ),
+            )
+        )
+        pg00 = self._power_res(
+            "PG00",
+            method_bytes("_OFF", b"\x74\x0a\x02DL23\x0a\x00"),
+        )
+        # 0x5B 0x80 后跟非法 NameString 字节 0xFE 触发 EXT_OPREGION 解析降级。
+        bad_opregion = b"\x5b\x80\xfe\x00"
+        gpp0_scope = self._scope_abs(
+            ["_SB_", "PCI0", "GPP0"],
+            bad_opregion + pg00,
+        )
+        trailing_sb = self._scope_abs(["_SB_"], b"\x08DUMY\x00")
+        opt = make_table(gpp0_scope + trailing_sb)
+
+        dsdt_scan, opt_scan = self._scan_tables(
+            mod, [("dsdt.aml", dsdt), ("ssdt-03.aml", opt)]
+        )
+        self.assertTrue(opt_scan.degraded)
+        self.assertEqual([p.name for p in opt_scan.prs], ["PG00"])
+        self.assertTrue(any(o.kind == "PowerRes" and o.name == "PG00" for o in opt_scan.tail))
+        off_m = [m for m in opt_scan.methods if m.name == "_OFF"][0]
+        grade, cont = opt_scan.container_of(off_m.op_off)
+        self.assertEqual(grade, "tail")
+        self.assertEqual((cont.kind, cont.name), ("PowerRes", "PG00"))
+
+        targets, notes, truncated = mod.classify_checked(
+            [dsdt_scan, opt_scan], [(0, 1, 0, 0)]
+        )
+        self.assertFalse(truncated, notes)
+        self.assertEqual(
+            [(r["rule"], r["pr"], r["method"].name) for r in targets],
+            [("a", "PG00", "_OFF")],
+            notes,
+        )
+
+    def test_malformed_or_deep_arithmetic_term_arg_fails_closed(self):
+        # 负控验证：非法 Target、越界限截断及超深嵌套表达式均必须 fail-closed 返回 None。
+        mod = load_autoscan()
+        # Add(Zero, One, ByteConst 0x04) —— ByteConst 不能作为 Target。
+        bad_target = b"\x72\x00\x01\x0a\x04"
+        self.assertIsNone(mod.skip_term_arg(bad_target, 0, len(bad_target)))
+        # Add(Zero, One, NullName) 在 limit=3 时越界截断。
+        good_add = b"\x72\x00\x01\x00"
+        self.assertEqual(mod.skip_term_arg(good_add, 0, len(good_add)), 4)
+        self.assertIsNone(mod.skip_term_arg(good_add, 0, 3))
+        # 超过 TERM_ARG_DEPTH(32) 层的 LNot 嵌套必须拒绝。
+        too_deep = b"\x92" * 33 + b"\x00"
+        self.assertIsNone(mod.skip_term_arg(too_deep, 0, len(too_deep)))
+        # 恰好在深度上限内的嵌套应正常通过。
+        within_depth = b"\x92" * 31 + b"\x00"
+        self.assertEqual(
+            mod.skip_term_arg(within_depth, 0, len(within_depth)),
+            len(within_depth),
+        )

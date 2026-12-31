@@ -3527,3 +3527,132 @@ fn gpu_scaled_caps_cover_8_gpu_servers() {
     assert_eq!(acpi_patch_core::MAX_DESCS, 16);
     assert_eq!(acpi_patch_core::MAX_EDITS, 128);
 }
+
+fn pkg_any(payload: &[u8]) -> Vec<u8> {
+    if payload.len() + 1 <= 0x3F {
+        let mut v = vec![(payload.len() + 1) as u8];
+        v.extend_from_slice(payload);
+        v
+    } else {
+        let total = payload.len() + 2;
+        assert!(total <= 0xFFF);
+        let mut v = vec![0x40 | ((total & 0x0F) as u8), (total >> 4) as u8];
+        v.extend_from_slice(payload);
+        v
+    }
+}
+
+fn scope_abs_any(path_segs: &[&str], body: &[u8]) -> Vec<u8> {
+    let mut name = Vec::new();
+    if path_segs.len() == 1 {
+        name.push(0x5C);
+        name.extend_from_slice(&seg(path_segs[0]));
+    } else {
+        name.extend_from_slice(&[0x5C, 0x2F, path_segs.len() as u8]);
+        for s in path_segs {
+            name.extend_from_slice(&seg(s));
+        }
+    }
+    let mut sc = vec![0x10];
+    sc.extend_from_slice(&pkg_any(&cat(&[&name, body])));
+    sc
+}
+
+#[test]
+fn amd_optimus_opregion_arithmetic_offset_parses_strictly_and_classifies_pg00_off() {
+    // 来自 #464 实机 AMD Optimus SSDT/Opt2Tabl 的真实 OperationRegion(RPCX) 字节序列。
+    let rpcx_opregion: &[u8] = &[
+        0x5b, 0x80, 0x52, 0x50, 0x43, 0x58, 0x00, 0x72, 0x72, 0x5c, 0x50, 0x45, 0x42, 0x53, 0x79,
+        0x7a, 0x7b, 0x5c, 0x2f, 0x04, 0x5f, 0x53, 0x42, 0x5f, 0x50, 0x43, 0x49, 0x30, 0x47, 0x50,
+        0x50, 0x30, 0x5f, 0x41, 0x44, 0x52, 0x0c, 0x00, 0x00, 0xff, 0x00, 0x00, 0x0a, 0x10, 0x00,
+        0x0a, 0x0f, 0x00, 0x00, 0x79, 0x7b, 0x5c, 0x2f, 0x04, 0x5f, 0x53, 0x42, 0x5f, 0x50, 0x43,
+        0x49, 0x30, 0x47, 0x50, 0x50, 0x30, 0x5f, 0x41, 0x44, 0x52, 0x0a, 0xff, 0x00, 0x0a, 0x0c,
+        0x00, 0x00, 0x0b, 0x00, 0x10,
+    ];
+    let mut field = vec![0x5B, 0x81];
+    field.extend_from_slice(&pkg_any(b"RPCX\x03RVID\x10"));
+
+    // DSDT 锚点：\_SB_.PCI0.GPP0 (_ADR = 0x00010001) + PEGP。
+    let gpp0_dsdt = device(
+        "GPP0",
+        &cat(&[&name_dword("_ADR", 0x0001_0001), &pegp_gpu_device()]),
+    );
+    let dsdt_body = scope_abs_any(&["_SB_", "PCI0"], &gpp0_dsdt);
+    let mut dsdt_buf = header(b"DSDT", dsdt_body.len());
+    dsdt_buf.extend_from_slice(&dsdt_body);
+
+    // SSDT：Scope(\_SB_.PCI0.GPP0) 内 OperationRegion(RPCX) + Field + PowerResource(PG00)
+    // 后接兄弟 Scope(\_SB_) 直达表尾。
+    let pg00 = power_res(
+        "PG00",
+        &cat(&[
+            &method("_STA", &[0xA4, 0x01]),
+            &method("_OFF", &off_method_ev(b"DL23")),
+        ]),
+    );
+    let gpp0_ssdt = scope_abs_any(
+        &["_SB_", "PCI0", "GPP0"],
+        &cat(&[rpcx_opregion, &field, &pg00]),
+    );
+    let trailing_sb = scope_abs_any(&["_SB_"], &name_value("DUMY", &[0x00]));
+    let ssdt_body = cat(&[&gpp0_ssdt, &trailing_sb]);
+    let mut ssdt_buf = header(b"SSDT", ssdt_body.len());
+    ssdt_buf.extend_from_slice(&ssdt_body);
+
+    let dsdt = TableScan::new(dsdt_buf).expect("dsdt ok");
+    let ssdt = TableScan::new(ssdt_buf).expect("ssdt ok");
+    assert!(
+        !ssdt.degraded,
+        "AMD Optimus arithmetic OpRegion must parse strictly without degrading"
+    );
+    let off_m = ssdt
+        .methods
+        .iter()
+        .find(|m| m.name == "_OFF")
+        .expect("_OFF method discovered");
+    let cont = ssdt.container_of(off_m.op_off).expect("PG00 container");
+    assert_eq!((cont.kind, cont.name.as_str()), ("PowerRes", "PG00"));
+    assert_eq!(cont.grade, acpi_scan_core::Grade::Strict);
+
+    let (targets, notes) = classify(&mut [dsdt, ssdt], 1);
+    assert!(
+        targets
+            .iter()
+            .any(|r| r.rule == b'a' && r.parent.as_deref() == Some("PG00") && r.name == "_OFF"),
+        "expected PG00._OFF rule-a target, got targets={targets:?} notes={notes:?}"
+    );
+}
+
+#[test]
+fn malformed_or_deep_arithmetic_term_arg_degrades_without_crossing_container() {
+    // 负控 1：Add 的 Target 为 ByteConst(0x0A) 必须判定畸形并降级，同时不越过外层 Scope，
+    // 且后续真实 Method 不能被半截表达式误标为 opaque 而漏扫。
+    // Concatenate("STR0", <非法 opcode 0xFE>, NullName) 后紧跟合法 Method(REAL)。
+    let bad_opregion: &[u8] = &[
+        0x5B, 0x80, b'B', b'A', b'D', b'R', 0x00, 0x73, 0x0D, b'S', b'T', b'R', b'0', 0x00, 0xFE,
+        0x00, 0x0A, 0x04,
+    ];
+    let bad_target_name = name_value("BADN", &[0x72, 0x00, 0x01, 0x0A, 0x04]);
+    let real_m = method("REAL", &[0xA4, 0x00]);
+    let sc1 = scope_abs_any(&["_SB_", "SC01"], &cat(&[bad_opregion, &real_m]));
+    let sc2 = scope_abs_any(&["_SB_", "SC02"], &bad_target_name);
+    let body = cat(&[&sc1, &sc2]);
+    let mut tbl = header(b"SSDT", body.len());
+    tbl.extend_from_slice(&body);
+    let scan = TableScan::new(tbl).expect("table ok");
+    assert!(scan.degraded, "malformed arithmetic TermArg must degrade");
+    assert!(
+        scan.methods.iter().any(|m| m.name == "REAL"),
+        "REAL method after failed expression must remain discoverable"
+    );
+
+    // 负控 2：超过 TERM_ARG_DEPTH(32) 层的 LNot 嵌套必须降级而非栈溢出。
+    let mut deep_expr = vec![0x92u8; 33];
+    deep_expr.push(0x00);
+    let deep_name = name_value("DEEP", &deep_expr);
+    let sc3 = scope_abs_any(&["_SB_", "SC03"], &deep_name);
+    let mut tbl2 = header(b"SSDT", sc3.len());
+    tbl2.extend_from_slice(&sc3);
+    let scan2 = TableScan::new(tbl2).expect("deep table ok");
+    assert!(scan2.degraded, "over-deep TermArg must fail closed and degrade");
+}
