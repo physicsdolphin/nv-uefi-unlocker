@@ -365,6 +365,33 @@ pub enum RebarSetting {
     Pair { select: u32, advertise: u32 },
 }
 
+/// Stage C runtime `_CRS` widening request (`acpi_widen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpiWiden {
+    /// Operator-specified `<base>/<len>` window.
+    Manual { base: u64, len: u64 },
+    /// Loader-selected window: packed from each active ReBAR target's
+    /// actual aperture demand (usable FB -> ReBAR rung for `rebar = auto`;
+    /// explicit `<select>/<advertise>` pair otherwise) plus sibling-
+    /// relocation headroom and alignment gaps, placed in the first free
+    /// slot whose base is aligned to the largest aperture (not the whole
+    /// window length), above the CPU/memory floor and below the physical
+    /// ceiling. Still validated by the full Stage C
+    /// route/page-table/MTRR/occupancy checks before any write. This is
+    /// the default when `acpi_widen` is not specified (full auto /
+    /// best-effort: no-op with zero writes on A4G-capable boards, widens
+    /// only when the platform lacks a >4 GiB window and every layer passes).
+    Auto,
+    /// `0/0`: explicitly disable the arm (zero reads/writes).
+    Off,
+}
+
+impl Default for AcpiWiden {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 /// PCI function selector for per-GPU ReBAR entries. Syntax matches
 /// `\tx-select-bdf.txt`: `bb:dd.f` (segment 0) or `dddd:bb:dd.f`, hex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -819,6 +846,20 @@ pub struct Resolved {
     /// Incompatible with `rebar_realloc = shift-only` when any pin is set
     /// (a ceiling only matters when expansion is allowed).
     pub rebar_place_at: Option<(u64, u64)>,
+    /// Stage C research arm: ACPI in-RAM `_CRS` widening window.
+    /// `<base>/<len>` (same byte parsing as `rebar_place_at`: 0x hex or
+    /// `<n>GB`/`<n>MB`), `auto` (loader sizes the window from each active
+    /// ReBAR target's actual aperture demand - usable FB -> ReBAR rung for
+    /// `rebar = auto`, explicit pair aperture otherwise - plus sibling-
+    /// relocation headroom and picks the first free slot whose base is
+    /// aligned to the largest aperture from runtime route/occupancy facts),
+    /// or `0/0` = explicitly disabled. Ini-only; absent defaults
+    /// to `Auto` (best-effort, zero-write no-op when the platform already
+    /// exposes a >4 GiB window or any layer fails). The loader still
+    /// refuses mobile platforms, unverified routing, unmapped page tables,
+    /// MTRR mismatch, occupied ranges and platforms that already expose a
+    /// >4 GiB window (zero writes on refusal).
+    pub acpi_widen: AcpiWiden,
     /// Per-GPU `rebar_place_at = <bdf>=<base>/<len>` entries (same map
     /// grammar as `rebar`). Matched against every enumerated NVIDIA
     /// display adapter, independent of the TX unlock generation family.
@@ -917,6 +958,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         // marker-file fast path for the Stage B reallocation policy.
         "rebar_realloc" => &[],
         "rebar_place_at" => &[],
+        "acpi_widen" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
@@ -1040,33 +1082,66 @@ fn size_token_to_idx(bytes: u64) -> Option<u32> {
     (idx <= 63).then_some(idx)
 }
 
+/// Parse a `<base>/<len>` window token shared by `rebar_place_at` and
+/// `acpi_widen`: each side is bytes (`0x<hex>` or `<n>GB`/`<n>MB`, binary
+/// units, e.g. `128GB/64GB` == `0x2000000000/0x1000000000`). The exact
+/// token `0/0` is the skip/disable spelling (None). Returns the reason
+/// string on failure so each key can report its own name.
+fn parse_base_len_token(v: &str) -> Result<Option<(u64, u64)>, &'static str> {
+    let v = trim_ascii_ws(v);
+    if v == "0/0" {
+        return Ok(None);
+    }
+    let Some((b, l)) = v.split_once('/') else {
+        return Err("no '/' separator");
+    };
+    let (Some(base), Some(len)) = (
+        parse_byte_size(trim_ascii_ws(b)),
+        parse_byte_size(trim_ascii_ws(l)),
+    ) else {
+        return Err("size parse failed");
+    };
+    if base == 0 || len == 0 || base.checked_add(len.saturating_sub(1)).is_none() {
+        return Err("zero or overflowing range");
+    }
+    Ok(Some((base, len)))
+}
+
 /// Parse one `rebar_place_at` value token: `<base>/<len>` (each side
 /// bytes: `0x<hex>` or human-friendly `<n>GB` / `<n>MB`, binary units,
 /// e.g. `128GB/64GB` == `0x2000000000/0x1000000000`). The exact token
 /// `0/0` is the skip/no-pin spelling (None), consistent with `rebar`.
 fn parse_place_at_value(v: &str) -> Result<Option<(u64, u64)>, String> {
     let v = trim_ascii_ws(v);
-    if v == "0/0" {
-        return Ok(None);
-    }
-    let bad = |why: &str| {
+    parse_base_len_token(v).map_err(|why| {
         format!(
             "rebar_place_at wants '<base>/<len>' where each side is 0x<hex> bytes or <n>GB / <n>MB (1GB = 2^30 bytes, e.g. 128GB/64GB or 0x2000000000/0x1000000000), or '0/0' for no pin, got '{v}' - {why}"
         )
-    };
-    let Some((b, l)) = v.split_once('/') else {
-        return Err(bad("no '/' separator"));
-    };
-    let (Some(base), Some(len)) = (
-        parse_byte_size(trim_ascii_ws(b)),
-        parse_byte_size(trim_ascii_ws(l)),
-    ) else {
-        return Err(bad("size parse failed"));
-    };
-    if base == 0 || len == 0 || base.checked_add(len.saturating_sub(1)).is_none() {
-        return Err(bad("zero or overflowing range"));
+    })
+}
+
+/// Parse one `acpi_widen` value token: `auto` (loader-selected free slot
+/// sized from active ReBAR aperture demands/VRAM + relocation headroom),
+/// `<base>/<len>` with the same grammar as `rebar_place_at`, or `0/0` to
+/// explicitly disable.
+fn parse_acpi_widen_value(v: &str) -> Result<AcpiWiden, String> {
+    let v = trim_ascii_ws(v);
+    if v.eq_ignore_ascii_case("auto") {
+        return Ok(AcpiWiden::Auto);
     }
-    Ok(Some((base, len)))
+    if v == "0/0" {
+        return Ok(AcpiWiden::Off);
+    }
+    parse_base_len_token(v)
+        .map(|opt| match opt {
+            Some((base, len)) => AcpiWiden::Manual { base, len },
+            None => AcpiWiden::Off,
+        })
+        .map_err(|why| {
+            format!(
+                "acpi_widen wants 'auto', or '<base>/<len>' where each side is 0x<hex> bytes or <n>GB / <n>MB (1GB = 2^30 bytes, e.g. 128GB/64GB or 0x2000000000/0x1000000000), or '0/0' to disable the arm, got '{v}' - {why}"
+            )
+        })
 }
 
 /// Parse all `rebar_place_at` entries (default + per-BDF map) with the
@@ -1528,6 +1603,14 @@ pub fn resolve(
                         "best-effort" => RebarRealloc::BestEffort,
                         _ => unreachable!("enum_value only returns listed values"),
                     });
+            }
+            "acpi_widen" => {
+                if let Some(v) = need_value(e, &mut errs) {
+                    match parse_acpi_widen_value(v) {
+                        Ok(w) => r.acpi_widen = w,
+                        Err(why) => errs.push(format!("{INI_PATH} line {}: {why}", e.line)),
+                    }
+                }
             }
             "rebar_place_at" => {
                 // Accumulated after the loop (same multi-GPU map grammar
@@ -2990,4 +3073,62 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             .expect_err("conflict");
         assert!(errs.iter().any(|e| e.contains("\\tx-ring-enum.txt")));
     }
+    #[test]
+    fn acpi_widen_key_parsing() {
+        // Unspecified = full auto best-effort (zero writes on A4G-capable boards).
+        assert_eq!(resolve_ok("").acpi_widen, AcpiWiden::Auto);
+        assert_eq!(resolve_ok("acpi_widen = auto").acpi_widen, AcpiWiden::Auto);
+        assert_eq!(resolve_ok("acpi_widen = AUTO").acpi_widen, AcpiWiden::Auto);
+        assert_eq!(
+            resolve_ok("acpi_widen = 0x2000000000/0x1000000000").acpi_widen,
+            AcpiWiden::Manual { base: 0x20_0000_0000, len: 0x10_0000_0000 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 128GB/64GB").acpi_widen,
+            AcpiWiden::Manual { base: 128u64 << 30, len: 64u64 << 30 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 128gb/64gb").acpi_widen,
+            AcpiWiden::Manual { base: 128u64 << 30, len: 64u64 << 30 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 0x2000000000/64GB").acpi_widen,
+            AcpiWiden::Manual { base: 0x20_0000_0000, len: 64u64 << 30 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 512MB/2GB").acpi_widen,
+            AcpiWiden::Manual { base: 512u64 << 20, len: 2u64 << 30 }
+        );
+        assert_eq!(resolve_ok("acpi_widen = 0/0").acpi_widen, AcpiWiden::Off);
+        for bad in [
+            "acpi_widen",
+            "acpi_widen = 0x2000000000",
+            "acpi_widen = 2000000000/800000000",
+            "acpi_widen = 0x0/0x1000",
+            "acpi_widen = 128GB/0",
+            "acpi_widen = 0GB/64GB",
+            "acpi_widen = 1.5GB/2GB",
+            "acpi_widen = 0xffffffffffffffff/0x10",
+            "acpi_widen = junk/64GB",
+            "acpi_widen = auto/64GB",
+        ] {
+            assert!(!resolve_err(bad).is_empty(), "must refuse {bad:?}");
+        }
+        // Duplicate key is refused (not in REPEATABLE_KEYS).
+        let dup = parse(b"acpi_widen = 128GB/64GB
+acpi_widen = 128GB/64GB
+");
+        assert!(matches!(dup, Err(ParseError::DuplicateKey { .. })));
+        assert!(markers_for("acpi_widen").is_empty());
+        // Works with other arms without conflict.
+        let r = resolve_ok("rebar_realloc = best-effort
+acpi_widen = 128GB/64GB
+");
+        assert_eq!(
+            r.acpi_widen,
+            AcpiWiden::Manual { base: 128u64 << 30, len: 64u64 << 30 }
+        );
+        assert_eq!(r.rebar_realloc, Some(RebarRealloc::BestEffort));
+    }
+
 }

@@ -299,9 +299,11 @@ pub fn reconnect_off() -> bool {
 }
 
 /// True when the ReBAR setting will write a pair (explicit pair or the
-/// per-card `auto` resolution). Read/scan probes are not pair arms.
+/// per-card `auto` resolution). Read/scan probes are not pair arms. Stage C
+/// auto uses the same predicate to decide whether any selected NVIDIA GPU
+/// actually needs the widened root-bus `_CRS` window.
 #[cfg(feature = "diag")]
-fn rebar_pair_armed(setting: Option<RebarSetting>) -> bool {
+pub(crate) fn rebar_pair_armed(setting: Option<RebarSetting>) -> bool {
     match setting {
         Some(RebarSetting::Auto) => true,
         Some(RebarSetting::Pair { select, advertise }) => select != 0 || advertise != 0,
@@ -541,6 +543,22 @@ fn gpu_bdf(g: &crate::pci::FoundGpu) -> txini::PciBdf {
 #[cfg(feature = "diag")]
 pub fn rebar_place_at_for(g: &crate::pci::FoundGpu) -> Option<(u64, u64)> {
     ini().and_then(|r| r.rebar_place_at_for(gpu_bdf(g)))
+}
+
+/// Stage C research arm (`acpi_widen = <base>/<len> | auto | 0/0`, ini-only,
+/// tx builds): the ACPI in-RAM `_CRS` widening window requested by the
+/// operator, `auto` for the runtime-selected free slot sized from each
+/// active ReBAR target's actual aperture demand (usable FB -> ReBAR rung
+/// for `rebar = auto`; explicit pair aperture otherwise) plus sibling-
+/// relocation headroom, or `0/0` to disable. Absent defaults to `auto`
+/// (full auto best-effort: zero writes without an active ReBAR arm, on
+/// A4G-capable platforms, or on any failed validation layer). The widening
+/// arm still validates every selected NVIDIA target's identity, CPU
+/// routing, page-table mapping, MTRR caching and occupancy before any
+/// write (zero-write refusal on any doubt).
+#[cfg(feature = "tx")]
+pub fn acpi_widen() -> txini::AcpiWiden {
+    ini().map(|r| r.acpi_widen).unwrap_or_default()
 }
 
 /// The effective WPR-geometry decision, folded with the family: small-WPR

@@ -20,6 +20,10 @@ mod acpi_patch_core;
 mod acpi_scan_core;
 #[cfg_attr(not(feature = "tx"), allow(dead_code))]
 mod acpi_auto_core;
+#[cfg(feature = "tx")]
+mod acpi_widen;
+#[cfg(feature = "tx")]
+mod acpi_widen_core;
 mod banner;
 mod chainload;
 mod config;
@@ -387,6 +391,21 @@ fn main() -> Status {
         // path never reaches an asset read, so the cache stays EMPTY - "preload
         // residency, zero GPU writes, no detach, no reconnect", not "full
         // residency". (Measured: the dry-run log has no TX-ASSET-DIAG line.)
+        // Stage C research arm (tx builds only): widen the in-RAM ACPI _CRS
+        // high window BEFORE tx_phase so Stage B / platform preflight can
+        // evaluate the new window in the same boot. Absent key / `auto` =
+        // full auto best-effort (detects an A4G-less platform itself; zero
+        // writes on A4G-capable or any failed layer); explicit `<base>/<len>`
+        // overrides; `0/0` disables. All writes read-back-verified with
+        // verified rollback (halt on unverified rollback).
+        #[cfg(feature = "tx")]
+        if !matches!(config::acpi_widen(), txini::AcpiWiden::Off) {
+            let blocked = config::dry_run()
+                || config::agitate_only()
+                || config::agitate_stage().is_some()
+                || identity::refused_this_boot();
+            crate::acpi_widen::run_if_armed(&gpus, blocked);
+        }
         if config::dry_run() {
             info!("TX-DRY-RUN: dry-run arm present (marker or tx.ini) - the GPU transaction is SKIPPED this boot (zero writes, no detach; preload residency control - assets are NOT read on this path, issue #146)");
         } else {
@@ -502,7 +521,7 @@ fn main() -> Status {
 ///     The class-03/function-0 enumeration filter already skips every
 ///     one of these; the cap is defense-in-depth;
 ///   0x2600..0x28ff = Ada AD10x (GeForce 40-series desktop+mobile,
-///     RTX-workstation/L-class, the AD106M "RTX 3050 A", and
+///     RTX-workstation/L-class, the AD107M "RTX 3050 A" (10de:28e3), and
 ///     upstream-unlisted IDs such as the 4070M modded-card 2820).
 ///   0x2bxx+ = Blackwell, out of scope. GA100 (0x20b0 A100, 0x20c2,
 ///     0x20f1 A30 per cmp170hx p2p inventory) is NOT GA10x and stays
@@ -1037,9 +1056,10 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
 
     // 0/0 is the ini spelling for "skip the whole arm" - there is no pair
     // to plan, so let the existing no-write arm run unchanged.
+    let mut rebar_preflight: Option<platform::PreflightVerdict> = None;
     if let Some((select, advertise)) = rebar_pair.filter(|&(s, a)| s != 0 || a != 0) {
         let turing = asset_family(g.device_id).map(tx::family_is_turing).unwrap_or(false);
-        platform::preflight(&pci, g, select as u8, advertise as u8, turing);
+        rebar_preflight = Some(platform::preflight(&pci, g, select as u8, advertise as u8, turing));
     }
 
     // rebar_then_tx (2026-11-24): run the rebar pair AND the full unlock
@@ -1077,7 +1097,35 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     let mut ada_post_unlock_rebar: Option<(u32, u32, txini::RebarRoute)> = None;
     let mut rebar_pre_arm_skipped = false;
     if let Some((select, advertise)) = rebar_pair.filter(|&(s, a)| s != 0 || a != 0) {
-        if rebar_ada40 {
+        // Issue #495 pre-claim gate: when Stage A's host-aperture plan is
+        // fits=false with limit=NoAbove4G (all EFI/_CRS pools end below 4G,
+        // demand is above 4G), Stage B cannot place the aperture either.
+        // Claiming + SBR only to refuse afterwards still resets/disconnects
+        // the sibling functions and can wedge the final chain reconnect.
+        // Skip the whole ReBAR arm before any GPU touch instead. Conservative
+        // exceptions: rebar_force, operator rebar_place_at pins, and a DXE
+        // GCD free-MMIO descriptor reaching above 4G (gcd_escape_possible).
+        if !rebar_force {
+            let pinned = config::rebar_place_at_for(g).is_some();
+            if let Some(v) = rebar_preflight {
+                if reswin::plan::preclaim_skip(v.os_plan.as_ref(), pinned, v.gcd_escape_possible) {
+                    info!(
+                        "REBAR: SKIPPED before claim - host aperture cannot host demand {} MiB \
+                         (fits=false limit=NoAbove4G, no GCD escape, no pin); zero claim/SBR/rebar \
+                         writes (issue #495: Stage B refusal after SBR would still reset siblings)",
+                        v.demand >> 20
+                    );
+                    if !rebar_then_tx {
+                        info!("REBAR: pre-claim skip - rebar-only arm hands off with zero GPU surgery");
+                        tx::handoff_out(&pci);
+                        return CardOutcome::Attempted;
+                    }
+                    info!("REBAR: zero ReBAR writes; continuing the combined run with the unlock transaction only");
+                    rebar_pre_arm_skipped = true;
+                }
+            }
+        }
+        if !rebar_pre_arm_skipped && rebar_ada40 {
             if !rebar_route.supported_by_ada_default_payload() {
                 info!(
                     "REBAR: REFUSED before write - rebar_route = cya_cfg is unsupported on \
@@ -1691,6 +1739,29 @@ so no transaction was attempted and nothing was written"
             route,
         }
     });
+    // Skip-class TX refusals return before the transaction's success-tail
+    // console rebuild. In the combined rebar_then_tx flow the ReBAR pre-arm
+    // has already detached the console and deliberately skipped its
+    // intermediate native-GOP rebuild, so an early refusal must rebuild the
+    // console here when that pre-arm actually saw a target GOP child;
+    // otherwise the chain-load runs with no GOP handle (dark handoff,
+    // observed 2027-01-01 on TU106 EBUSY after the ReBAR pair landed).
+    // Non-ReBAR skip paths keep the historical dark-by-design handoff.
+    fn recover_early_console(
+        label: &str,
+        pci_handle: uefi::Handle,
+        pci: &pci::PciIo,
+        rebar_gop_seen: bool,
+        rebar_initial_attrs: Option<Option<u64>>,
+    ) {
+        if !rebar_gop_seen || config::reconnect_off() {
+            return;
+        }
+        info!("{label}: ReBAR pre-arm had detached the console and the TX transaction refused early - rebuilding native GOP before handoff");
+        if let Err(e) = crate::gop_native::recover(pci_handle, pci, rebar_initial_attrs.flatten()) {
+            info!("{label}: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+        }
+    }
     match tx::run_transaction(&gpu, &assets, g.handle, identity, &mut bridge_master, rebar_gop_seen, rebar_initial_attrs, rebar_verified_pair, post_unlock_rebar) {
         Ok(()) => {
             info!("SELECTOR RESULT: transaction complete");
@@ -1702,6 +1773,7 @@ so no transaction was attempted and nothing was written"
         // a live unlock.
         Err(tx::TxError::EAlready) => {
             info!("TX: already unlocked / not cold (EALREADY) - skipped, nothing to unwind");
+            recover_early_console("TX-EALREADY", g.handle, &pci, rebar_gop_seen, rebar_initial_attrs);
             tx::clear_bme_for_handoff(&pci, "TX-EALREADY");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
@@ -1719,6 +1791,7 @@ so no transaction was attempted and nothing was written"
         // do not add a failure reset merely because this read failed.
         Err(tx::TxError::EClaimUnreadable) => {
             info!("TX: claim PLM transport read failed - transaction skipped, no additional failure reset");
+            recover_early_console("TX-CLAIM-UNREADABLE", g.handle, &pci, rebar_gop_seen, rebar_initial_attrs);
             tx::clear_bme_for_handoff(&pci, "TX-CLAIM-UNREADABLE");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
@@ -1729,6 +1802,7 @@ so no transaction was attempted and nothing was written"
         // undefined case).
         Err(tx::TxError::EWarm) => {
             info!("TX: aborted on warm/resume entry before any GPU write - chain-loading unchanged Windows (use a Restart or cold boot)");
+            recover_early_console("TX-EWARM", g.handle, &pci, rebar_gop_seen, rebar_initial_attrs);
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }
@@ -1741,9 +1815,12 @@ so no transaction was attempted and nothing was written"
         // initialized the card, and resetting it would be a state change we
         // would then have to reconstruct. The captured baseline is not restored
         // either; the handoff leaves it to the OS driver, which re-initialises
-        // the function anyway.
+        // the function anyway. When the combined ReBAR pre-arm already detached
+        // the console, rebuild native GOP anyway so the refusal is not a dark
+        // handoff.
         Err(tx::TxError::EBusy) => {
             info!("TX: refused (EBUSY: WPR2 already initialized this power cycle) - config space touched + console detached by the claim, no MMIO write, no reset, baseline not restored");
+            recover_early_console("TX-EBUSY", g.handle, &pci, rebar_gop_seen, rebar_initial_attrs);
             tx::clear_bme_for_handoff(&pci, "TX-EBUSY");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
@@ -1751,10 +1828,11 @@ so no transaction was attempted and nothing was written"
         // TPC-EDIT early refusal (issues #395/#400/#430): unsupported die or
         // illegal unlock mode was rejected right after detach+claim, before
         // any MMIO write or FLR. Same skip-class shape as EBUSY: no emergency
-        // FLR, no native-GOP recovery; clear BME and chain-load unchanged
-        // Windows.
+        // FLR; when the combined ReBAR pre-arm detached the console, rebuild
+        // native GOP, then clear BME and chain-load unchanged Windows.
         Err(tx::TxError::ETpcUnsupported) => {
             info!("TX: refused (ETPCUNSUPPORTED: TPC-EDIT die/config unsupported) - config space touched + console detached by the claim, no MMIO write, no reset, baseline not restored");
+            recover_early_console("TX-ETPCUNSUPPORTED", g.handle, &pci, rebar_gop_seen, rebar_initial_attrs);
             tx::clear_bme_for_handoff(&pci, "TX-ETPCUNSUPPORTED");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
@@ -1828,9 +1906,11 @@ so no transaction was attempted and nothing was written"
             // gop_seen/attrs context is gone here, so a hybrid-display
             // box pays the ~2s no-child attempt (issue #261: harmless
             // SUCCESS-without-child) - accepted over leaving the class
-            // unrecovered. The EBUSY refusal path stays dark on purpose:
-            // no FLR, no MMIO write, the display engine never left the
-            // boot-GOP state.
+            // unrecovered. A non-ReBAR EBUSY refusal path stays dark on
+            // purpose: no FLR, no MMIO write, the display engine never left
+            // the boot-GOP state. (Combined rebar_then_tx early refusals
+            // recover above through recover_early_console when the ReBAR
+            // pre-arm detached the console.)
             if !config::reconnect_off() {
                 if let Err(e) = crate::gop_native::recover(g.handle, &pci, None) {
                     info!("TX-FAIL: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");

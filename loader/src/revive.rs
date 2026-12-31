@@ -658,6 +658,22 @@ const SBR_GRACE_MS: u64 = 10_000;
 const SBR_RETRAIN_GRACE_MS: u64 = 2_000;
 /// #445 bounded extension when the parent bus-number fallback is applied.
 const SBR_BUS_RESTORE_GRACE_MS: u64 = 2_000;
+/// Post-SBR internal boot settle. The vendor ID only proves PCIe/config-space
+/// life; the GPU's own reboot after SBR still re-provisions WPR2/GFW. TU106
+/// (2027-01-01) answered the vendor ID 100 ms after de-assert, but at the TX
+/// claim ~330 ms later WPR2 still read up with GFW_BOOT=0x101, producing a
+/// false EBUSY; once the boot settled (~1 s after de-assert, as after
+/// native-GOP recovery) WPR2_HI was back to 0. Poll for that settled state
+/// with a bounded timeout instead of a fixed sleep so slower machines are not
+/// under-waited and normal machines do not pay the full old 2 s wait.
+const SBR_SETTLE_POLL_MS: u64 = 100;
+const SBR_SETTLE_TIMEOUT_MS: u64 = 10_000;
+/// Do not accept a cold sample before this much time has passed since SBR
+/// de-assert (the GPU's reboot may set WPR2 after an initially low read).
+const SBR_SETTLE_MIN_MS: u64 = 500;
+/// Require two consecutive cold samples 100 ms apart before declaring the
+/// empty-window state stable.
+const SBR_SETTLE_COLD_SAMPLES: u32 = 2;
 /// #445 normal-mode heartbeat cadence (polls * 100 ms = 2 s). GPU-SBR lines
 /// are flush markers, so flushing every poll would stretch the window on USB;
 /// state transitions still log immediately and ultrafast skips heartbeats.
@@ -997,6 +1013,104 @@ pub fn sbr_gpu_after_unlock(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> SbrOutc
     sbr_gpu_impl(gpu, baseline, true)
 }
 
+/// One sibling PCI function sharing the target GPU's `(seg, bus, dev)`
+/// device. SBR resets every function on the secondary bus, not just the
+/// target function: without a pre-SBR snapshot the sibling's BARs/ROM BAR/
+/// COMMAND come back as zero (only the target is restored from the claim
+/// baseline), and a later UEFI reconnect attempt binds a firmware driver
+/// against an unassigned BAR - the #495 chain-reconnect freeze shape.
+#[derive(Clone, Copy)]
+struct SbrSibling {
+    handle: Handle,
+    loc: (usize, usize, usize, usize),
+    class: u32,
+    id: u32,
+    cmd: u16,
+    bars: [u32; 6],
+    rom: u32,
+}
+
+/// Restore every sibling function's pre-SBR BARs, ROM BAR and COMMAND
+/// after the target function has been restored. Every write is read back;
+/// a mismatch returns false so `sbr_gpu_impl` fails closed before the
+/// handoff. The sibling drivers remain disconnected here; the later
+/// chain-load reconnect pass rebinds them against a valid config.
+fn restore_sbr_siblings(siblings: &[SbrSibling]) -> bool {
+    let mut all_ok = true;
+    for s in siblings {
+        let (hseg, hbus, hdev, hfun) = s.loc;
+        // Safety: GetProtocol performs no driver binding.
+        let Ok(pci) = (unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams { handle: s.handle, agent: boot::image_handle(), controller: None },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }) else {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} open failed after SBR - cannot restore \
+                 pre-SBR BAR/ROM/COMMAND config",
+                hseg, hbus, hdev, hfun
+            );
+            all_ok = false;
+            continue;
+        };
+        if pci.get_location() != Some(s.loc) || pci.config_read_u32(0x00) != s.id {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} identity/location changed after SBR \
+                 (want id={:#010x}, got id={:#010x}, loc={:?}) - refusing to restore config",
+                hseg, hbus, hdev, hfun, s.id, pci.config_read_u32(0x00), pci.get_location()
+            );
+            all_ok = false;
+            continue;
+        }
+        let mut ok = true;
+        for (i, &v) in s.bars.iter().enumerate() {
+            let off = 0x10 + (i as u32) * 4;
+            pci.cfg_write_u32(off, v);
+            let rb = pci.config_read_u32(off);
+            if rb != v {
+                info!(
+                    "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} cfg[{off:#04x}] restore {v:#010x} \
+                     readback {rb:#010x} MISMATCH",
+                    hseg, hbus, hdev, hfun
+                );
+                ok = false;
+            }
+        }
+        pci.cfg_write_u32(0x30, s.rom);
+        let rom_rb = pci.config_read_u32(0x30);
+        if rom_rb != s.rom {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} ROM BAR restore {:#010x} readback \
+                 {rom_rb:#010x} MISMATCH",
+                hseg, hbus, hdev, hfun, s.rom
+            );
+            ok = false;
+        }
+        pci.cfg_write_u16(0x04, s.cmd);
+        let cmd_rb = pci.config_read_u16(0x04);
+        if cmd_rb != s.cmd {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} command restore {:#06x} readback \
+                 {cmd_rb:#06x} MISMATCH",
+                hseg, hbus, hdev, hfun, s.cmd
+            );
+            ok = false;
+        }
+        if ok {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} config restored (readback OK): cmd={:#06x} \
+                 rom={:#010x} bars=[{:#010x},{:#010x},{:#010x},{:#010x},{:#010x},{:#010x}]",
+                hseg, hbus, hdev, hfun, s.cmd, s.rom,
+                s.bars[0], s.bars[1], s.bars[2], s.bars[3], s.bars[4], s.bars[5]
+            );
+        } else {
+            all_ok = false;
+        }
+    }
+    all_ok
+}
+
 fn sbr_gpu_impl(
     gpu: &crate::tx::TxGpu,
     baseline: &[u32],
@@ -1011,6 +1125,12 @@ fn sbr_gpu_impl(
             "GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)"
         );
     }
+    let pre_wpr_lo = gpu.read32_raw(crate::tx::regs::WPR2_LO);
+    let pre_wpr_hi = gpu.read32_raw(crate::tx::regs::WPR2_HI);
+    let pre_gfw = gpu.read32_raw(crate::tx::regs::GFW_BOOT);
+    info!(
+        "GPU-SBR: pre-SBR GPU boot state WPR2 lo={pre_wpr_lo:#x} hi={pre_wpr_hi:#x} GFW_BOOT={pre_gfw:#x} (entry coldness check before our own SBR)"
+    );
     // GetBarAttributes cross-check, taken while the device is alive: the
     // bookkeeping is host-side POST state, the claim baseline is the live
     // config. Element-wise agreement validates the bookkeeping as a BAR
@@ -1175,40 +1295,72 @@ fn sbr_gpu_impl(
             st.width,
         );
     }
-    // Commit-point gate: disconnect firmware drivers bound to sibling PCI
-    // functions on the same multi-function GPU device `(seg, gpu_bus, gpu_dev)`
-    // (e.g., Turing USB-C xHCI fn 2 `10de:1ad6` owned by UEFI XhciDxe) right
-    // before `sbr_cycle(&port)` clears their BARs/COMMAND and Stage B
-    // relocates them; otherwise XhciDxe's ExitBootServices() callback hangs
+    // Commit-point gate: snapshot + disconnect firmware drivers bound to
+    // sibling PCI functions on the same multi-function GPU device
+    // `(seg, gpu_bus, gpu_dev)` (e.g., Turing USB-C xHCI fn 2 `10de:1ad6`
+    // owned by UEFI XhciDxe) right before `sbr_cycle(&port)` resets their
+    // BARs/COMMAND; otherwise XhciDxe's ExitBootServices() callback hangs
     // polling a reset/unmapped BAR0 during OS bootloader handoff.
+    //
+    // The snapshot is taken BEFORE disconnect/SBR and restored after reset:
+    // SBR resets every function on the bus, and only the target function
+    // has the claim baseline restored. Leaving siblings at BAR/COMMAND=0
+    // makes the later chain-load reconnect pass bind a driver against an
+    // unassigned BAR (issue #495).
     //
     // Fail closed: require both a non-failing DisconnectController status
     // (SUCCESS or NOT_FOUND) AND positive detachment proof via a transient
     // Exclusive PciIo open probe. If any sibling driver remains bound, abort
     // SBR before resetting the bus.
     let target_loc = (seg, gpu_bus, gpu_dev, gpu_fun);
+    let mut sbr_siblings: alloc::vec::Vec<SbrSibling> = alloc::vec::Vec::new();
     for handle in handles.iter() {
-        let loc_cls = unsafe {
+        // Safety: GetProtocol performs no driver binding (same as enumerate()).
+        let Ok(pci) = (unsafe {
             boot::open_protocol::<PciIo>(
                 OpenProtocolParams { handle: *handle, agent: boot::image_handle(), controller: None },
                 OpenProtocolAttributes::GetProtocol,
             )
-        }
-        .ok()
-        .and_then(|p| {
-            let loc = p.get_location()?;
-            let cls = p.config_read_u32(0x08) >> 8;
-            let cmd = p.config_read_u16(0x04);
-            Some((loc, cls, cmd))
-        });
-        let Some((cand_loc, cls, cmd)) = loc_cls else {
+        }) else {
+            continue;
+        };
+        let Some(cand_loc) = pci.get_location() else {
             continue;
         };
         if !crate::pci_cap_core::is_sbr_sibling(target_loc, cand_loc) {
             continue;
         }
-        let (hseg, hbus, hdev, hfun) = cand_loc;
-        let st = boot::disconnect_controller(*handle, None, None);
+        let hdr = pci.config_read_u8(0x0e) & 0x7f;
+        if hdr != 0 {
+            info!(
+                "GPU-SBR: REFUSED - sibling {:04x}:{:02x}:{:02x}.{} header type {hdr:#x} is not a \
+                 normal endpoint; cannot snapshot/restore its BAR layout",
+                cand_loc.0, cand_loc.1, cand_loc.2, cand_loc.3
+            );
+            return SbrOutcome::Failed;
+        }
+        let id = pci.config_read_u32(0x00);
+        let class = pci.config_read_u32(0x08) >> 8;
+        let cmd = pci.config_read_u16(0x04);
+        let mut bars = [0u32; 6];
+        for (i, slot) in bars.iter_mut().enumerate() {
+            *slot = pci.config_read_u32(0x10 + (i as u32) * 4);
+        }
+        let rom = pci.config_read_u32(0x30);
+        let sib = SbrSibling { handle: *handle, loc: cand_loc, class, id, cmd, bars, rom };
+        info!(
+            "GPU-SBR: pre-SBR sibling snapshot {:04x}:{:02x}:{:02x}.{} class={:#08x} \
+             cmd={:#06x} rom={:#010x} bars=[{:#010x},{:#010x},{:#010x},{:#010x},{:#010x},{:#010x}]",
+            sib.loc.0, sib.loc.1, sib.loc.2, sib.loc.3, sib.class, sib.cmd, sib.rom,
+            sib.bars[0], sib.bars[1], sib.bars[2], sib.bars[3], sib.bars[4], sib.bars[5]
+        );
+        sbr_siblings.push(sib);
+    }
+    for sib in sbr_siblings.iter() {
+        let (hseg, hbus, hdev, hfun) = sib.loc;
+        let cls = sib.class;
+        let cmd = sib.cmd;
+        let st = boot::disconnect_controller(sib.handle, None, None);
         let dc_status = match &st {
             Ok(()) => crate::pci_cap_core::SiblingDisconnectStatus::Success,
             Err(e) if e.status() == uefi::Status::NOT_FOUND => {
@@ -1219,7 +1371,7 @@ fn sbr_gpu_impl(
         let exclusive_probe = unsafe {
             boot::open_protocol::<PciIo>(
                 OpenProtocolParams {
-                    handle: *handle,
+                    handle: sib.handle,
                     agent: boot::image_handle(),
                     controller: None,
                 },
@@ -1356,7 +1508,10 @@ fn sbr_gpu_impl(
         );
         return SbrOutcome::Failed;
     }
-    info!("GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config");
+    let vendor_ms = crate::timing::elapsed_ms(sbr_t0).unwrap_or(elapsed_total);
+    info!(
+        "GPU-SBR: vendor read back 0x10de after {vendor_ms} ms - device is alive; restoring the claim-baseline config (post-SBR internal boot settle poll follows)"
+    );
     // Restore BARs (baseline dwords 4..9 = offsets 0x10..0x24) + the ROM BAR
     // (baseline[12] = 0x30) + the command (baseline[1] = the claim's own
     // 0x0007). Every write readback-verified.
@@ -1395,6 +1550,13 @@ fn sbr_gpu_impl(
     if cmd_rb != want_cmd {
         return SbrOutcome::Failed;
     }
+    if !restore_sbr_siblings(&sbr_siblings) {
+        info!(
+            "GPU-SBR: sibling function config restore FAILED after SBR - aborting the chain \
+             (do not hand a reset sibling with unassigned BARs to the reconnect pass)"
+        );
+        return SbrOutcome::Failed;
+    }
     boot::stall(Duration::from_millis(100));
     // The MMIO proof: BAR0 offset 0 must read the chip identity.
     let boot0 = gpu.read32(0);
@@ -1405,6 +1567,50 @@ fn sbr_gpu_impl(
         if mmio_ok { "alive" } else { "NOT DECODING" }
     );
     if mmio_ok {
+        // Poll the GPU's own post-SBR reboot until the boot state is usable
+        // for Stage B / the TX claim, with a bounded timeout for slow parts.
+        let settle_start = crate::timing::sample();
+        let mut polls = 0u32;
+        let mut cold_streak = 0u32;
+        let (mut last_lo, mut last_hi, mut last_gfw) = (0u32, 0u32, 0u32);
+        let reason = loop {
+            polls += 1;
+            let wpr_lo = gpu.read32_raw(crate::tx::regs::WPR2_LO);
+            let wpr_hi = gpu.read32_raw(crate::tx::regs::WPR2_HI);
+            let gfw = gpu.read32_raw(crate::tx::regs::GFW_BOOT);
+            let since_deassert = crate::timing::elapsed_ms(sbr_t0)
+                .unwrap_or(elapsed_total + (polls as u64) * SBR_SETTLE_POLL_MS);
+            let elapsed = crate::timing::elapsed_ms(settle_start)
+                .unwrap_or((polls as u64).saturating_sub(1) * SBR_SETTLE_POLL_MS);
+            let changed = (wpr_lo, wpr_hi, gfw) != (last_lo, last_hi, last_gfw);
+            if polls == 1 || changed {
+                info!(
+                    "GPU-SBR: post-SBR settle poll {polls} (+{elapsed} ms; {since_deassert} ms since de-assert): WPR2 lo={wpr_lo:#x} hi={wpr_hi:#x} GFW_BOOT={gfw:#x}"
+                );
+            }
+            last_lo = wpr_lo;
+            last_hi = wpr_hi;
+            last_gfw = gfw;
+            if wpr_hi == 0 && since_deassert >= SBR_SETTLE_MIN_MS {
+                cold_streak += 1;
+            } else {
+                cold_streak = 0;
+            }
+            if cold_streak >= SBR_SETTLE_COLD_SAMPLES {
+                break "cold-empty-window";
+            }
+            if wpr_hi != 0 && gfw == crate::tx::regs::GFW_BOOT_COMPLETED {
+                break "gfw-completed-firmware-window";
+            }
+            if elapsed >= SBR_SETTLE_TIMEOUT_MS {
+                break "timeout";
+            }
+            boot::stall(Duration::from_millis(SBR_SETTLE_POLL_MS));
+        };
+        let since_deassert = crate::timing::elapsed_ms(sbr_t0).unwrap_or(elapsed_total);
+        info!(
+            "GPU-SBR: post-settle GPU boot state WPR2 lo={last_lo:#x} hi={last_hi:#x} GFW_BOOT={last_gfw:#x} after {polls} poll(s) ({reason}, {since_deassert} ms since de-assert)"
+        );
         SbrOutcome::Verified
     } else {
         SbrOutcome::Failed

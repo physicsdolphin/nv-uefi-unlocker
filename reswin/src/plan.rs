@@ -314,6 +314,33 @@ pub fn decide_arm(input: &PlanInput<'_>, enforce: bool) -> ArmDecision {
     }
 }
 
+/// Pre-claim skip decision for the ReBAR arm (issue #495).
+///
+/// Stage A's `PLATFORM-FIT-OS` plan is the read-only host-aperture forecast:
+/// when its binding limit is `NoAbove4G` (the advertised top rung is above
+/// 4 GiB and every EFI/_CRS pool ends below 4 GiB), Stage B's requested-
+/// demand planner cannot place the aperture either. A clamped smaller rung
+/// (`fits=true`, `limit=NoAbove4G`) does not help: Stage B plans for the
+/// requested `max(select, advertise-top)` demand, and the Stage A log-only
+/// path never rewrites the pair to the clamped rung. Claiming the GPU and
+/// running SBR only to refuse afterwards leaves sibling functions reset (the
+/// #495 chain-reconnect hang), so the arm is skipped before claim/SBR.
+///
+/// Conservative exceptions:
+/// - an operator pin (`rebar_place_at`) is respected (explicit override);
+/// - a DXE GCD free-MMIO descriptor may extend above 4 GiB beyond the
+///   ACPI/EFI root-bridge pools; when `gcd_escape_possible` is true the
+///   arm proceeds so Stage B's full planner can evaluate it.
+pub fn preclaim_skip(
+    os_plan: Option<&RungPlan>,
+    pinned: bool,
+    gcd_escape_possible: bool,
+) -> bool {
+    !pinned
+        && !gcd_escape_possible
+        && matches!(os_plan, Some(p) if p.limit == Limit::NoAbove4G)
+}
+
 /// Convenience: is `idx` inside the advertised top?
 pub fn within_top(idx: u8, top: u8) -> bool {
     idx <= top
@@ -1161,6 +1188,48 @@ mod tests {
         assert_eq!(p.aperture, 2 << 30);
         assert_eq!(p.limit, Limit::None);
         assert!(!p.adv_clamped && !p.select_clamped);
+    }
+
+    #[test]
+    fn preclaim_skip_only_when_no_above_4g_and_no_escape() {
+        let low = [w(0xd000_0000, 0x1210_0000)];
+        let mut os_input = base_input(&low, &[]);
+        os_input.bar1_base = 0xd000_0000;
+        os_input.requested_select = 13;
+        os_input.requested_adv = 7;
+        os_input.allow_relocate = true;
+        let os_plan = plan_rung(&os_input);
+        // A low pool may still fit a clamped sub-4G rung (fits=true) while
+        // the requested 8G top remains NoAbove4G; Stage B plans the requested
+        // demand, so the pre-claim gate must still skip.
+        assert_eq!(os_plan.limit, Limit::NoAbove4G);
+        assert!(preclaim_skip(Some(&os_plan), false, false));
+        // Fully occupied low pool: fits=false + NoAbove4G (#495 exact shape).
+        let used = [w(0xd000_0000, 0x1210_0000)];
+        let mut blocked = base_input(&low, &used);
+        blocked.bar1_base = 0xd000_0000;
+        blocked.requested_select = 13;
+        blocked.requested_adv = 7;
+        blocked.allow_relocate = true;
+        let blocked_plan = plan_rung(&blocked);
+        assert!(!blocked_plan.fits);
+        assert_eq!(blocked_plan.limit, Limit::NoAbove4G);
+        assert!(preclaim_skip(Some(&blocked_plan), false, false));
+        // Operator pin or a GCD descriptor reaching above 4G keeps the arm alive.
+        assert!(!preclaim_skip(Some(&os_plan), true, false));
+        assert!(!preclaim_skip(Some(&os_plan), false, true));
+        // A fitting OS plan is never skipped.
+        let high = [w(0x20_0000_0000, 64 << 30)];
+        let mut fit_input = base_input(&high, &[]);
+        fit_input.requested_select = 13;
+        fit_input.requested_adv = 7;
+        fit_input.allow_relocate = true;
+        let fit_plan = plan_rung(&fit_input);
+        assert!(fit_plan.fits);
+        assert_eq!(fit_plan.limit, Limit::None);
+        assert!(!preclaim_skip(Some(&fit_plan), false, false));
+        // Unknown host model is not treated as provably impossible.
+        assert!(!preclaim_skip(None, false, false));
     }
 
     #[test]

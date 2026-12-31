@@ -922,6 +922,30 @@ fn gcd_free_at(base: u64) -> Option<(GcdDescriptor, Window)> {
     free.contains(base).then_some((desc, free))
 }
 
+/// Pre-claim gate helper (issue #495): true when a DXE GCD free-MMIO
+/// descriptor anchored at a host-pool/_CRS-pool base extends above 4 GiB
+/// and is large enough to host `demand`, so Stage B might still expand
+/// through GCD even though the ACPI/EFI pools all ended below 4 GiB.
+/// Read-only (`gcd_free_at` never allocates); `false` on any read failure,
+/// matching Stage B's own `gcd_unavailable` fallback.
+pub(crate) fn gcd_may_escape_low_pools(
+    host_pools: &[Window],
+    crs_pool: Option<Window>,
+    demand: u64,
+) -> bool {
+    if demand <= reswin::FOUR_GIB {
+        return false;
+    }
+    for pool in host_pools.iter().copied().chain(crs_pool) {
+        if let Some((_, free)) = gcd_free_at(pool.start) {
+            if free.end >= reswin::FOUR_GIB && free.len() >= demand {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn window_intersection(a: Window, b: Window) -> Option<Window> {
     Window::new(a.start.max(b.start), a.end.min(b.end))
 }
@@ -1703,12 +1727,173 @@ where
     }
 }
 
+const CR4_LA57: u64 = 1 << 12;
+
+fn read_cr3() -> u64 {
+    let v: u64;
+    // Safety: reads the current x86_64 CR3 (PML4 physical base + flags).
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) v, options(nostack, preserves_flags));
+    }
+    v
+}
+
+fn read_cr4() -> u64 {
+    let v: u64;
+    // Safety: reads the current x86_64 CR4 (LA57 lives at bit 12).
+    unsafe {
+        core::arch::asm!("mov {}, cr4", out(reg) v, options(nostack, preserves_flags));
+    }
+    v
+}
+
+/// Identity-map gate for the new BAR1 base: walk the live 4-level page
+/// tables (LA57 off) with volatile entry reads before touching the base
+/// itself. Uses CPU identity-mapped MMIO - the same mechanism that
+/// actually exercises host decode - instead of PciIo: EDK2's per-BAR
+/// PciIo path translates through the firmware-cached BAR base (stale
+/// after a config-space BAR move), and the PciIo pass-through BAR is
+/// rejected by `RootBridgeIoCheckParameter` wherever the new base lies
+/// outside the firmware-allocated root-bridge apertures (Z170-A's
+/// verified Stage B bench places BAR1 at 0x2000000000 while its EFI
+/// root-bridge windows stop at 0x2fefffffff). Never reads `base`
+/// itself; returns the refusal reason on any failure.
+fn identity_mapped_writable(base: u64) -> Result<(), &'static str> {
+    if base & 3 != 0 {
+        return Err("address is not 4-byte aligned");
+    }
+    let cr4 = read_cr4();
+    if cr4 & CR4_LA57 != 0 {
+        return Err("CR4.LA57 set (5-level paging) - refusing 4-level walk");
+    }
+    let cr3 = read_cr3();
+    // Page tables are in UEFI identity-mapped RAM; a volatile 64-bit read
+    // of each entry by physical address is safe. Walking only reads
+    // entries - `base` is not accessed unless the walk passes.
+    let ok = reswin::witness::identity_mapped_writable_with(cr3, base, |entry| unsafe {
+        core::ptr::read_volatile(entry as *const u64)
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err("page tables do not identity-map the base present+writable")
+    }
+}
+
+fn witness_value(v: Option<u32>) -> alloc::string::String {
+    match v {
+        Some(x) => alloc::format!("{x:#010x}"),
+        None => alloc::string::String::from("unreadable/rejected"),
+    }
+}
+
+/// New-BAR1-address VRAM marker witness: save BAR1[0] at `base`, write a
+/// marker, read back, restore the saved word and verify the restore. The
+/// base is reached via CPU identity-mapped volatile accesses after the
+/// page-table gate passes; if the gate fails the address is never
+/// touched. Restore is ALWAYS attempted once the marker store was issued
+/// (never leave the marker in VRAM on a handoff-able path). Returns false
+/// with clear `REBAR-PLACE:` logs on any failure; the caller rolls back
+/// the saved placement transaction and skips the pair.
+fn witness_vram_marker(base: u64) -> bool {
+    use reswin::witness::{judge, marker_for, Verdict};
+
+    if let Err(why) = identity_mapped_writable(base) {
+        info!(
+            "REBAR-PLACE: witness FAILED - new BAR1 base {base:#x} failed the identity-map \
+             page-table check ({why}); no VRAM access attempted - rolling back the placement \
+             transaction and skipping the pair"
+        );
+        return false;
+    }
+    let saved = unsafe { core::ptr::read_volatile(base as *const u32) };
+    info!(
+        "REBAR-PLACE: witness BAR1[0] pre-state at new base {base:#x}: saved {saved:#010x} \
+         (identity-mapped 4-level page tables, writable)"
+    );
+    let marker = marker_for(saved);
+    unsafe {
+        core::ptr::write_volatile(base as *mut u32, marker);
+        // Serialize before the readback: x86 UC MMIO is strongly ordered,
+        // but an explicit fence keeps the store/load pair unambiguous if a
+        // platform mapped the window WB/WC (Stage C guards that case; for
+        // Stage B's firmware-mapped window this is belt-and-braces).
+        core::arch::asm!("mfence", options(nostack, preserves_flags));
+    }
+    let marker_readback = unsafe { core::ptr::read_volatile(base as *const u32) };
+    // Unconditional restore, even if the marker readback differed.
+    unsafe {
+        core::ptr::write_volatile(base as *mut u32, saved);
+        core::arch::asm!("mfence", options(nostack, preserves_flags));
+    }
+    let restored = unsafe { core::ptr::read_volatile(base as *const u32) };
+    let verdict = judge(Some(saved), marker, Some(marker_readback), Some(restored));
+    info!(
+        "REBAR-PLACE: witness BAR1[0] at new base {base:#x}: saved {saved:#010x} marker \
+         {marker:#010x} marker_readback {marker_readback:#010x} restored {restored:#010x} \
+         verdict {verdict:?}"
+    );
+    match verdict {
+        Verdict::Pass => {
+            info!(
+                "REBAR-PLACE: witness OK - new BAR1 base {base:#x} decoded marker {marker:#010x} \
+                 and restored saved {saved:#010x} via identity-mapped MMIO"
+            );
+            true
+        }
+        // Unreachable here (all reads are volatile); handled for the pure verdict.
+        Verdict::ReadFailed => false,
+        Verdict::MarkerUninformative {
+            saved: s,
+            marker: m,
+        } => {
+            info!(
+                "REBAR-PLACE: witness FAILED - marker {m:#010x} equals saved pre-state {s:#010x}; \
+                 the readback cannot prove the store landed; rolling back the placement \
+                 transaction and skipping the pair"
+            );
+            false
+        }
+        Verdict::MarkerMismatch {
+            saved: s,
+            marker: m,
+            readback,
+        } => {
+            info!(
+                "REBAR-PLACE: witness FAILED - marker {m:#010x} at new BAR1[0] {base:#x} read back \
+                 {} (saved {s:#010x}); the new base is not decoding the host store (decode-dead \
+                 or stale); saved value restored and verified - rolling back the placement \
+                 transaction and skipping the pair",
+                witness_value(readback),
+            );
+            false
+        }
+        Verdict::RestoreMismatch {
+            saved: s,
+            marker: m,
+            marker_readback: mr,
+            restored: r,
+        } => {
+            info!(
+                "REBAR-PLACE: CRITICAL - witness restore MISMATCH at new BAR1[0] {base:#x}: saved \
+                 {s:#010x} marker {m:#010x} marker_readback {} restored {} - the VRAM marker may \
+                 remain in framebuffer memory; rolling back the placement transaction and \
+                 skipping the pair (do not hand off; power off completely if this repeats)",
+                witness_value(mr),
+                witness_value(r),
+            );
+            false
+        }
+    }
+}
+
 /// Post-dance verification: MMIO witness through BAR0 (the chip identity
 /// is the constitution's decode proof), the containment math re-read
 /// from every live chain window (all levels contain the aperture and
-/// each outer window contains its child window), and the final log line
-/// the field reads. Returns false when the caller must roll the saved
-/// placement transaction back and skip the pair.
+/// each outer window contains its child window), the new-BAR1-address
+/// VRAM marker witness (save/write/readback/restore/verify), and the
+/// final log line the field reads. Returns false when the caller must
+/// roll the saved placement transaction back and skip the pair.
 fn witness(
     gpu: &crate::tx::TxGpu,
     protos: &[uefi::boot::ScopedProtocol<PciIo>],
@@ -1774,6 +1959,38 @@ fn witness(
              (planner/live disagreement); rolling back the placement transaction and skipping \
              the pair"
         );
+        return false;
+    }
+
+    // The dance restores the saved GPU command as its last step, so MEM
+    // decode is normally on here; verify explicitly (a disabled function
+    // would reject BAR1 cycles and turn the marker into an all-ones read
+    // that masks the real cause).
+    let gpu_cmd = gpu.pci.config_read_u16(0x04);
+    if gpu_cmd & 0x0002 == 0 {
+        info!(
+            "REBAR-PLACE: witness FAILED - GPU command {gpu_cmd:#06x} has MEM decode clear at \
+             witness time; cannot probe new BAR1 base {base:#x}; rolling back the placement \
+             transaction and skipping the pair"
+        );
+        return false;
+    }
+    let live_lo = gpu.pci.config_read_u32(0x14);
+    let live_hi = gpu.pci.config_read_u32(0x18);
+    let live_base = (u64::from(live_hi) << 32) | u64::from(live_lo & 0xffff_fff0);
+    if live_base != base {
+        info!(
+            "REBAR-PLACE: witness FAILED - live BAR1 config base {live_base:#x} \
+             (cfg 0x14={live_lo:#010x} 0x18={live_hi:#010x}) differs from planned base \
+             {base:#x}; rolling back the placement transaction and skipping the pair"
+        );
+        return false;
+    }
+    // Config-space readback is green at this point, but it only proves the
+    // registers landed - not that the host root complex decodes the new
+    // BAR1 window (the 96G pin hang shape). Probe the new base with the
+    // VRAM marker protocol before the pair is allowed to run.
+    if !witness_vram_marker(base) {
         return false;
     }
     true

@@ -1494,21 +1494,40 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
     }
 }
 
+/// Pre-claim outcome of Stage A for the ReBAR arm (issue #495).
+/// `preflight` stays read-only; the caller uses this verdict to skip the
+/// claim+SBR+pair surgery entirely when the host-aperture plan says the
+/// advertised demand cannot fit above 4 GiB.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PreflightVerdict {
+    pub(crate) os_plan: Option<RungPlan>,
+    /// OS demand in bytes = max(select aperture, advertise-top aperture).
+    pub(crate) demand: u64,
+    /// True when a DXE GCD free-MMIO descriptor at a known pool base could
+    /// still reach above 4 GiB and host `demand` (Stage B gets to evaluate it).
+    pub(crate) gcd_escape_possible: bool,
+}
+
 /// Run the read-only preflight for one GPU: prints the PLATFORM-*
 /// diagnostics and never changes the requested pair (the old rebar_fit
 /// enforce arm was removed 2026-12-16; fit detection is always on and
 /// read-only). rebar_force is the separate master override that bypasses
 /// all rebar risk guards and forces the plain Stage A XVE pair write.
-pub fn preflight(
+pub(crate) fn preflight(
     pci: &PciIo,
     gpu: &FoundGpu,
     requested_select: u8,
     requested_adv: u8,
     turing: bool,
-) {
+) -> PreflightVerdict {
+    let no_verdict = PreflightVerdict {
+        os_plan: None,
+        demand: 0,
+        gcd_escape_possible: false,
+    };
     let Some((seg, bus, dev, fun)) = pci.get_location() else {
         info!("PLATFORM: target PciIo has no location - preflight skipped");
-        return;
+        return no_verdict;
     };
     let bar1_lo = pci.config_read_u32(0x14);
     let bar1_hi = pci.config_read_u32(0x18);
@@ -1588,8 +1607,8 @@ pub fn preflight(
         crs_pool
     );
 
-    let placed = crate::config::rebar_realloc().is_some()
-        || crate::config::rebar_place_at_for(gpu).is_some();
+    let pinned = crate::config::rebar_place_at_for(gpu).is_some();
+    let placed = crate::config::rebar_realloc().is_some() || pinned;
     let static_input = PlanInput {
         requested_select,
         requested_adv,
@@ -1677,4 +1696,21 @@ pub fn preflight(
             ),
         }
     }
+
+    let select_size = reswin::aperture_from_idx(requested_select);
+    let adv_top_size = if requested_adv > 0 && requested_adv <= 15 {
+        reswin::aperture_from_idx(reswin::top_idx_from_adv(requested_adv))
+    } else {
+        0
+    };
+    let demand = select_size.max(adv_top_size);
+    // Only query GCD when the pure gate candidate is already true: this is
+    // the rare no-above-4G shape (#495), not the normal boot path.
+    let gcd_escape_possible =
+        if reswin::plan::preclaim_skip(os_plan.as_ref(), pinned, false) {
+            crate::rebar_place::gcd_may_escape_low_pools(&host_pools, crs_pool, demand)
+        } else {
+            false
+        };
+    PreflightVerdict { os_plan, demand, gcd_escape_possible }
 }
