@@ -33,6 +33,15 @@ class CollectCompatTests(unittest.TestCase):
         profile = self.profile([r"===== GPU 1/1: PCI\VEN_10DE&DEV_28A0&SUBSYS_000110DE ====="])
         self.assertEqual([g["device_id"] for g in profile["gpus"]], ["10de:28a0"])
 
+    def test_utf8_bom_log_keeps_first_inventory_line(self):
+        profile = self.profile([
+            "OS: Windows 11 24H2",
+            "GPU 1: Synthetic NVIDIA adapter",
+            "GPU 1 PCI: 10de:28a0 BDF 03:00.0",
+        ], encoding="utf-8-sig")
+        self.assertEqual(profile["platform"]["os"], "Windows 11 24H2")
+        self.assertEqual([g["device_id"] for g in profile["gpus"]], ["10de:28a0"])
+
     def test_windows_pci_header_does_not_relabel_other_vendors(self):
         profile = self.profile([r"===== GPU 1/1: PCI\VEN_8086&DEV_1234&SUBSYS_00018086 ====="])
         self.assertEqual([g["device_id"] for g in profile["gpus"]], ["unknown"])
