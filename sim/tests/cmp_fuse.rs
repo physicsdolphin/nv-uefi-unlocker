@@ -3279,13 +3279,15 @@ fn tpc_edit_refusals_are_zero_write() {
 }
 
 #[test]
-fn tpc_edit_unmapped_ga104_and_ad103_dies_report_real_identity_zero_write() {
-    // GA104 (0xb74) and AD103 (0x193) are not registered in the TPC-EDIT
-    // layout table: refuse with UnsupportedDie (never call a Turing gate
-    // table / never write), preserving the real PMC_BOOT_0 and die_id.
+fn tpc_edit_unmapped_ad103_and_unknown_dies_report_real_identity_zero_write() {
+    // AD103 (0x193), GA100 (0xb70) and TU117-adjacent unknown 0x172 are not
+    // registered in the TPC-EDIT layout table: refuse with UnsupportedDie
+    // (never call a Turing gate table / never write), preserving the real
+    // PMC_BOOT_0 and die_id. Consumer GA10x dies are covered below.
     for (die_id, boot0) in [
-        (0xb74u32, 0xb740_00a1u32),
         (0x193u32, 0x1930_00a1u32),
+        (0xb70u32, 0xb700_00a1u32),
+        (0x172u32, 0x1720_00a1u32),
     ] {
         let mut hw = FakeTpcEdit::new(die_id, 3, 6, 0);
         let cfg = cf::parse_tpc_edit_config(Some(b"GPC0.TPC0"), None).unwrap();
@@ -3369,35 +3371,49 @@ fn tpc_edit_validate_for_boot0_support_matrix() {
         Err(cf::TpcEditError::RingUnsupported)
     );
 
-    // GA10x: only GA102, only explicit tpc_unlock/tpc_lock.
-    let ga102 = 0xb720_00a1;
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &explicit_unlock).unwrap().name,
-        "GA102"
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &explicit_lock).unwrap().name,
-        "GA102"
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &auto),
-        Err(cf::TpcEditError::UnlockUnsupported)
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &gpc),
-        Err(cf::TpcEditError::UnlockUnsupported)
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &ring_only),
-        Err(cf::TpcEditError::RingUnsupported)
-    );
+    // GA10x consumer dies: explicit tpc_unlock/tpc_lock only; auto and
+    // gpc_unlock stay refused.
+    for (boot0, name) in [
+        (0xb720_00a1u32, "GA102"),
+        (0xb730_00a1, "GA103"),
+        (0xb740_00a1, "GA104"),
+        (0xb760_00a1, "GA106"),
+        (0xb770_00a1, "GA107"),
+    ] {
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &explicit_unlock).unwrap().name,
+            name,
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &explicit_lock).unwrap().name,
+            name,
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &auto),
+            Err(cf::TpcEditError::UnlockUnsupported),
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &gpc),
+            Err(cf::TpcEditError::UnlockUnsupported),
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &ring_only),
+            Err(cf::TpcEditError::RingUnsupported),
+            "boot0={boot0:#010x}"
+        );
+    }
 
     // Unknown/unmapped dies are refused before any mode check, including
     // unreadable/poison PMC_BOOT_0 values.
     for (boot0, die_id) in [
-        (0xb740_00a1u32, 0xb74u32),
         (0x1930_00a1, 0x193),
         (0x1720_00a1, 0x172),
+        (0xb700_00a1, 0xb70),
+        (0xb750_00a1, 0xb75),
         (u32::MAX, 0xfff),
         (0xbadf_5040, 0xbad),
         (0xbadf_2025, 0xbad),
@@ -3894,9 +3910,18 @@ struct FakeGa102TpcEdit {
 
 impl FakeGa102TpcEdit {
     fn new(payload_gpc0_cleared: bool, resense_cleared: bool, sense_effective: bool) -> Self {
-        let layout = cf::tpc_die_layout(0xb720_00a1).expect("GA102 layout");
+        Self::with_boot0(0xb720_00a1, payload_gpc0_cleared, resense_cleared, sense_effective)
+    }
+
+    fn with_boot0(
+        boot0: u32,
+        payload_gpc0_cleared: bool,
+        resense_cleared: bool,
+        sense_effective: bool,
+    ) -> Self {
+        let layout = cf::tpc_die_layout(boot0).expect("GA10x layout");
         let mut mmio = BTreeMap::new();
-        mmio.insert(0, 0xb720_00a1);
+        mmio.insert(0, boot0);
         for gate in cf::GA10X_TPC_GATES {
             mmio.insert(gate.addr, 0xffff_ffff);
         }
@@ -4255,6 +4280,51 @@ fn tpc_edit_ga102_refuses_auto_and_closed_gate_zero_write() {
         );
         assert!(hw.writes.is_empty(), "gate {} {:#x}", gate.name, gate.addr);
     }
+}
+
+#[test]
+fn tpc_edit_ga10x_all_consumer_layouts_and_ga104_resense_blocked() {
+    // Every consumer GA10x die is mapped with its ssdiag geometry; the shared
+    // GPC0..6 DEF/CP tables cover each die's physical GPC count.
+    for (boot0, name, gpcs, width) in [
+        (0xb720_00a1u32, "GA102", 7usize, 6u32),
+        (0xb730_00a1, "GA103", 6, 5),
+        (0xb740_00a1, "GA104", 6, 4),
+        (0xb760_00a1, "GA106", 3, 5),
+        (0xb770_00a1, "GA107", 2, 5),
+    ] {
+        let layout = cf::tpc_die_layout(boot0).expect("GA10x layout");
+        assert_eq!(layout.name, name);
+        assert_eq!(layout.bank, cf::TpcBankKind::Ga10x);
+        assert_eq!(layout.gpcs, gpcs, "{name}");
+        assert_eq!(layout.tpcs_per_gpc, width, "{name}");
+        assert_eq!(layout.full_tpcs(), gpcs as u32 * width, "{name}");
+        assert_eq!(layout.full_sms(), layout.full_tpcs() * 2, "{name}");
+        let last = gpcs - 1;
+        let (opt, def, cp, ctrl, status) = cf::tpc_edit_regs_for(layout, last);
+        assert_eq!(opt, cf::ADA_TPC_OPT_DISABLE_BASE + 4 * last as u32, "{name}");
+        assert_eq!(def, cf::GA10X_TPC_DEFECTIVE[last], "{name}");
+        assert_eq!(cp, cf::GA10X_TPC_DISABLE_CP[last], "{name}");
+        assert_eq!(ctrl, cf::ADA_TPC_CTRL_OPT_BASE + 4 * last as u32, "{name}");
+        assert_eq!(status, cf::ADA_TPC_STATUS_OPT_BASE + 4 * last as u32, "{name}");
+    }
+
+    // GA104 (RTX 3060 12 GB / 3070 class) reaches the fail-closed probe:
+    // stock 0x821058=1 returns ResenseBlocked with zero writes (no host
+    // sense, no target shadow write).
+    let mut hw = FakeGa102TpcEdit::with_boot0(0xb740_00a1, false, false, false);
+    let cfg = cf::parse_tpc_edit_config(Some(b"GPC0.TPC0"), None).unwrap();
+    let report = run_tpc_edit_ga102(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::ResenseBlocked));
+    assert_eq!(report.die_name, "GA104");
+    assert_eq!(report.gpcs, 6);
+    assert_eq!(report.width, 4);
+    assert_eq!(report.status_before, [1, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(report.active_tpcs_before, 22);
+    assert_eq!(report.active_tpcs_after, 22);
+    assert!(hw.writes.is_empty());
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
 }
 
 #[test]

@@ -713,7 +713,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
     let auto = report.auto_unlock.map(|a| a.label()).unwrap_or("none");
     if report.die_name == "unknown" {
         info!(
-            "TPC-EDIT: DIE unknown (die_id=0x{:03x} PMC_BOOT_0={:#010x}) - unsupported/unknown die: PMC_BOOT_0 die_id has no registered TPC-EDIT layout (supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102)",
+            "TPC-EDIT: DIE unknown (die_id=0x{:03x} PMC_BOOT_0={:#010x}) - unsupported/unknown die: PMC_BOOT_0 die_id has no registered TPC-EDIT layout (supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102/GA103/GA104/GA106/GA107)",
             report.die_id, report.pmc_boot_0
         );
         if let Err(error) = report.result {
@@ -1110,7 +1110,7 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
             report.ada_resense_disable, report.ada_fuse_ctrl, report.ada_debugctrl
         );
     }
-    if report.die_name == "GA102" {
+    if matches!(cf::tpc_die_layout(report.pmc_boot_0).map(|l| l.bank), Some(cf::TpcBankKind::Ga10x)) {
         info!(
             "TPC-EDIT: GA10X-RESENSE SECURE_FUSE_RESENSE_DISABLE(0x821058)={:#010x} (payload heavy-secure clear probe: 0=gate cleared, 1=still locked) FUSE_CTRL={:#010x} DEBUGCTRL={:#010x} DSOV={:#010x} (host Row-0/1 sense runs only when the gate reads 0 and a target shadow change is requested)",
             report.ada_resense_disable,

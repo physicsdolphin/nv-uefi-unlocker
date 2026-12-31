@@ -2131,10 +2131,10 @@ pub const ADA_TPC_DISABLE_CP: [u32; TPC_EDIT_MAX_GPC] = [
     0,
 ];
 
-/// GA10x (GA102 consumer 30-series) per-GPC TPC defect/CP shadows, GPC0..6.
-/// Same GA10x/Ada fuse bank (0x0082_0000) and the first seven entries of
-/// ssdiag's AMPADA tables; GPC7 is the GA100-only slot and is not in the
-/// GA102 die geometry.
+/// GA10x consumer 30-series (GA102/GA103/GA104/GA106/GA107) per-GPC TPC
+/// defect/CP shadows, GPC0..6. Same GA10x/Ada fuse bank (0x0082_0000) and the
+/// first seven entries of ssdiag's AMPADA tables; GPC7 is the GA100-only slot
+/// and is not in any consumer GA10x die geometry.
 pub const GA10X_TPC_DEFECTIVE: [u32; TPC_EDIT_MAX_GPC] = [
     0x0082_05c8,
     0x0082_0508,
@@ -2195,7 +2195,7 @@ pub const ADA_TPC_GATES: [Gate; 1] = [
     Gate { addr: 0x0082_3804, name: "FEAT_OVR_PLM" },
 ];
 
-/// PLM gates the experimental GA102 host TPC stage requires open after the
+/// PLM gates the experimental GA10x host TPC stage requires open after the
 /// six-write payload. The GA10x payload opens FEAT (host SS selectors),
 /// OPTB_D0 (TPC OPT/CTRL/STATUS), OPTB_E0 (DEBUGCTRL for the Row-0/1 sense
 /// attempt), RECONFIG_PLM (OVR probe gate) and leaves FUSECTRL/FUSEOPT at
@@ -2340,11 +2340,18 @@ const ADA_TPC_LAYOUTS: [TpcDieLayout; 1] = [
     TpcDieLayout { name: "AD107", die_id: 0x197, gpcs: 3, tpcs_per_gpc: 4, bank: TpcBankKind::Ada },
 ];
 
-/// Experimental GA10x host TPC stage. GA102 is the only die with complete
-/// 7-GPC GA10x DEF/CP address validation (ssdiag AMPADA tables) and the
-/// 2208/2206 OPT-cut carriers; other GA10x dies stay refused until mapped.
-const GA10X_TPC_LAYOUTS: [TpcDieLayout; 1] = [
+/// Experimental GA10x host TPC stage. All consumer GA10x dies share the
+/// first seven GA10x DEF/CP shadow slots; mapping each die lets explicit
+/// `tpc_unlock`/`tpc_lock` reach the fail-closed probe path even while
+/// SECURE_FUSE_RESENSE_DISABLE (0x821058)=1 keeps OPT cuts hardware-blocked.
+/// Geometry follows ssdiag's die table (GA102 7x6, GA103 6x5, GA104 6x4,
+/// GA106 3x5, GA107 2x5); GA100 (0xB70) remains out of scope.
+const GA10X_TPC_LAYOUTS: [TpcDieLayout; 5] = [
     TpcDieLayout { name: "GA102", die_id: 0xB72, gpcs: 7, tpcs_per_gpc: 6, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA103", die_id: 0xB73, gpcs: 6, tpcs_per_gpc: 5, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA104", die_id: 0xB74, gpcs: 6, tpcs_per_gpc: 4, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA106", die_id: 0xB76, gpcs: 3, tpcs_per_gpc: 5, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA107", die_id: 0xB77, gpcs: 2, tpcs_per_gpc: 5, bank: TpcBankKind::Ga10x },
 ];
 
 pub fn tpc_die_layout(boot0: u32) -> Option<TpcDieLayout> {
@@ -2816,7 +2823,7 @@ impl TpcEditError {
     pub const fn checkpoint(self) -> &'static str {
         match self {
             TpcEditError::UnsupportedDie => {
-                "PMC_BOOT_0 die_id has no registered TPC-EDIT layout (unknown or unsupported die; supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102)"
+                "PMC_BOOT_0 die_id has no registered TPC-EDIT layout (unknown or unsupported die; supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102/GA103/GA104/GA106/GA107)"
             }
             TpcEditError::Preflight => {
                 "preflight: recognised TPC die (PMC_BOOT_0), BAR ready, required PLM gates open, FUSE_CTRL IDLE+CMD=0, FUSE_WDATA=0"
@@ -2831,7 +2838,7 @@ impl TpcEditError {
                 "target state would empty a live GPC on a bank without the Turing FLR path, or leave no active GPC - refused"
             }
             TpcEditError::UnlockUnsupported => {
-                "auto-unlock and gpc_unlock are Turing-only; Ada AD107 supports explicit tpc_lock only; experimental GA102 supports explicit tpc_unlock/tpc_lock only"
+                "auto-unlock and gpc_unlock are Turing-only; Ada AD107 supports explicit tpc_lock only; experimental GA10x supports explicit tpc_unlock/tpc_lock only"
             }
             TpcEditError::WdataNonZero => "FUSE_WDATA(0x02100c) nonzero - refusing (no OTP writes)",
             TpcEditError::SenseFailed => "FUSE_CTRL read badf during fuse command",
@@ -2861,10 +2868,10 @@ impl TpcEditError {
                 "Ada payload lock not effective: STATUS_OPT_TPC mirror/CTRL_OPT or OPT_TPC disable bit missing (host L0 writes are DSOV-blocked)"
             }
             TpcEditError::ResenseBlocked => {
-                "GA102 experimental: SECURE_FUSE_RESENSE_DISABLE (0x821058) did not read 0 after the payload probe (heavy-secure clear rejected); host Row-0/1 sense and target writes were not attempted"
+                "GA10x experimental: SECURE_FUSE_RESENSE_DISABLE (0x821058) did not read 0 after the payload probe (heavy-secure clear rejected); host Row-0/1 sense and target writes were not attempted"
             }
             TpcEditError::ResenseNoEffect => {
-                "GA102 experimental: Row-0/1 sense did not clear DISABLE_SW_OVERRIDE_STATUS (0x820084); no target writes were attempted"
+                "GA10x experimental: Row-0/1 sense did not clear DISABLE_SW_OVERRIDE_STATUS (0x820084); no target writes were attempted"
             }
             TpcEditError::RingUnsupported => {
                 "ring_enum requires a Turing die and an armed gpc_unlock edit"
@@ -2908,7 +2915,7 @@ pub fn validate_tpc_edit_for_boot0(
     {
         return Err(TpcEditError::UnlockUnsupported);
     }
-    // Experimental GA102 host stage: explicit TPC selection only. Auto modes
+    // Experimental GA10x host stage: explicit TPC selection only. Auto modes
     // and gpc_unlock stay Turing-only until a GA10x silicon round proves the
     // sense + topology path; no target writes happen before the payload's
     // 0x821058 readback gate.
@@ -2929,10 +2936,10 @@ pub fn validate_tpc_edit_for_boot0(
 pub const fn tpc_edit_refusal_hint(error: TpcEditError) -> &'static str {
     match error {
         TpcEditError::UnsupportedDie => {
-            "PMC_BOOT_0 die_id has no registered TPC-EDIT layout; only AD107 (Ada, explicit tpc_lock), GA102 (GA10x, explicit tpc_unlock/tpc_lock) and the five Turing dies are supported - use the die's supported path or the in-OS Windows OVR race"
+            "PMC_BOOT_0 die_id has no registered TPC-EDIT layout; only AD107 (Ada, explicit tpc_lock), GA102/GA103/GA104/GA106/GA107 (GA10x, explicit tpc_unlock/tpc_lock) and the five Turing dies are supported - use the die's supported path or the in-OS Windows OVR race"
         }
         TpcEditError::UnlockUnsupported => {
-            "Ada supports explicit tpc_lock only on AD107 (auto/gpc_unlock/tpc_unlock refused); GA10x supports explicit tpc_unlock/tpc_lock only on GA102 (auto/gpc_unlock refused) - use the supported per-die path or the in-OS Windows OVR race"
+            "Ada supports explicit tpc_lock only on AD107 (auto/gpc_unlock/tpc_unlock refused); GA10x supports explicit tpc_unlock/tpc_lock on GA102/GA103/GA104/GA106/GA107 (auto/gpc_unlock refused) - use the supported per-die path or the in-OS Windows OVR race"
         }
         TpcEditError::RingUnsupported => {
             "ring_enum requires a Turing die with gpc_unlock armed"
@@ -3930,7 +3937,7 @@ fn execute_tpc_edit(
     report.ring_requested = options.config.ring_enum;
     // Populate the recognized-die identity before mode validation so a
     // known die rejected for an unsupported mode (e.g. AD107 tpc_unlock or
-    // GA102 gpc_unlock) is reported by its real die name, not as "unknown".
+    // GA102/GA104 gpc_unlock) is reported by its real die name, not as "unknown".
     // Unknown/bad PMC_BOOT_0 keeps die_name = "unknown" and returns
     // UnsupportedDie through the shared validator below.
     if let Some(layout) = tpc_die_layout(boot0) {
@@ -4297,7 +4304,7 @@ fn execute_tpc_edit(
         report.priv_sec_en = io.read32(bank.fuse_opt_priv_sec_en);
         report.gsp_dbg_dis = io.read32(bank.fuse_opt_gsp_debug_dis);
         if any_change && report.ada_resense_disable != 0 {
-            // Readback gate promised for the GA102 probe: a payload that
+            // Readback gate promised for the GA10x probe: a payload that
             // rejected the heavy-secure 0x821058=0 write leaves the resense
             // gate locked; do not issue DEBUGCTRL bit5 / FUSE_CTRL=3 or any
             // host target write (zero writes on this failure path).
