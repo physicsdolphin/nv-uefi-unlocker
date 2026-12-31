@@ -1,5 +1,6 @@
 # nv-uefi-unlocker 之 老黄刀法回退器  · [常见问题 FAQ](docs/faq.md)
 
+## UPDATE:2026/12/31 UTC+8 GTX 1650（TU106 版 `1f0a`）解锁成满血 TU106：14→36 SM（CUDA 核心 +157%）、7→18 TPC、3/3 GPC；Tensor / RT 阵列随 SM 全部恢复，Tensor 路径从死到活（HMMA 0.79→45.41/61.43 TFLOPS；Cyberpunk DLSS/RT ×1.39–3.54）——GTX 变 RTX！（[#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449)）
 ## UPDATE:2026/12/29 UTC+8 开核大赛，今天起正式开赛！（16/20/40全系支持，赶快抽奖吧）
 
 ## UPDATE:2026/11/12 UTC+8 不是哥们，怎么给老黄职位也回退了？？！！
@@ -38,13 +39,15 @@
 
 | 系列 · 家族 | 算力速率（SM / Tensor） | 开核（SM / TPC / GPC） | Quadro 硬件图形 | ReBAR / 大 BAR1 |
 | --- | --- | --- | --- | --- |
-| **GTX 16** · Turing TU116/TU117（含 CMP 30HX） | ✅ 易失 fuse-shadow 清 `OPT_SM_SPEED_SELECT_*`（读回已证；实测吞吐增益待基准量化） | ✅ `tpc_unlock` 回收健康 `[OFF]` TPC（GTX 1650 14→16 SM；1650 SUPER 20→24 SM）；整 GPC 两段式 `gpc_unlock` 为候选 | ❌ 不支持（标准流程跳过） | ✅ loader XVE pair（Turing ReBAR，`rebar = auto`） |
+| **GTX 16** · Turing TU116/TU117（含 CMP 30HX）；TU106 版 GTX 1650 `1f0a` 例外 | ✅ 易失 fuse-shadow 清 `OPT_SM_SPEED_SELECT_*`（读回已证；实测吞吐增益待基准量化） | ✅ `tpc_unlock` 回收健康 `[OFF]` TPC（GTX 1650 14→16 SM；1650 SUPER 20→24 SM）；整 GPC 两段式 `gpc_unlock` 为候选；**TU106 版 GTX 1650 `1f0a` 已成功：rc7 整 GPC0 + 全部 TPC 复活 14→36 SM（CUDA 核心 +157%），Tensor/RT 阵列随满血 TU106 恢复（GTX 变 RTX 能力），[#449]** | ❌ 不支持（标准流程跳过） | ✅ loader XVE pair（Turing ReBAR，`rebar = auto`） |
 | **RTX 20** · Turing TU102/TU104/TU106（含 CMP 40HX/50HX） | ✅ FEAT `SS0/SS1`：FP16·FP32acc 张量半速解除（最高约 2×） | ✅ `tpc_unlock`（2080 Ti 34→36 TPC / 68→72 SM；2060 移动 30→34 SM）；✅ `gpc_unlock` 整 GPC 两段式 FLR（RTX 2060 30→44 SM 首证；其余 TU102/TU106 逐卡候选，无 FLR 卡不适用） | ✅ 默认开启（RTX 2070 OpenGL 路径 26–36×） | ✅ loader XVE pair，BAR1 可扩至 64 GiB |
 | **RTX 30** · Ampere GA10x（含 CMP 90HX） | ✅ FEAT `SS0/SS1`：FP16/BF16/TF32 半速解除（最高约 2×） | ❌ 当前无法回收（DSOV 封死 Row-0/1 re-sense；GA102 实验臂无实机成功，现场读回为 `ResenseBlocked`） | ✅ 默认开启（3080 Ti FE 27.95× 等） | ✅ 原生 ReBAR；loader 可放置/扩窗 |
 | **RTX 40** · Ada AD10x | ✅ FEAT `SS0/SS1`：FP16/BF16/TF32/FP8 半速解除（最高约 2×） | ⚠️ 仅 plain `[REC]` 切口：系统内 `ssdiag --ovr-race` 三阶段 OVR 复活（4050 20→24 SM、4080 76→80 SM、4090 128→130 SM 等）；`tpc_unlock`/整 GPC 不适用 | ✅ 默认开启（同 30 系寄存器路径；Ada 实测待补） | ✅ 原生 ReBAR；解锁事务后反序 XVE pair（4090 48G 可试 64 GiB 档，受平台窗口约束） |
 | Pascal 及更早 / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — |
 
 **表注**
+
+- **GTX 1650 TU106 版 `1f0a` 的特别说明**：它挂 GTX 16 品牌但使用 RTX 20 系的 **TU106 die**；rc7 `gpc_unlock=all-off` + `tpc_unlock=all-off` 把 GPC0 整组与 5 个额外 TPC 全部复活（14→36 SM，CUDA 核心 **+157%**，3/3 GPC、0 cuts），Turing 每 SM 内的 Tensor 阵列和 1 个 RT core 随之恢复，消费级 GTX 卡首次具备完整 Tensor/RT 硬件能力（stock Tensor 路径实际为死：HMMA 0.79 TFLOPS、FP16 比 FP32 慢 3.3×；解锁后 HMMA 45–61 TFLOPS，Cyberpunk DLSS Transformer2 20.19→71.39 fps，RT Medium 11.87→32.41 fps）。卡仍识别为 4 GB/90 W 的 `10de:1f0a` GTX 1650；只有 TU106 版 1650 含该隐藏硬件，TU116/TU117 确实没有 RT/Tensor（[#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449)）。
 
 - 所有解锁状态均易失，每次引导由 loader 重放，完全断电即复原。`tpc_unlock`/`gpc_unlock` 与 ReBAR 等拓扑改动不兼容 S3（S3 恢复不经过 loader），请用 S4 或冷启。
 - 算力速率：20/30/40 系解除的是出厂半速的 FP32 累加张量路径；FP16（FP16acc）/INT8/INT16/INT32/FP32/FP64 本为全速，不在解锁范围。CMP 矿卡另有 ÷32 全路钳制（理论上限 32×）。
