@@ -653,15 +653,31 @@ pub enum RebarRealloc {
     BestEffort,
 }
 
-/// Opt-in bounded 2-pass GA10x/Ada smoke test config (`multipass_smoke`,
-/// `pass1_marker`, `pass2_marker`; ini-only, default off).
-/// Fixed 2 passes max; both witness markers must be non-zero, non-poison,
-/// and distinct (`marker_a != marker_b`) so Pass 2 cannot false-pass on
-/// AON-persistent FEAT_PLM or a stale Pass 1 witness.
+/// Inter-pass reset tier for bounded GA10x/Ada multi-pass testing
+/// (`multipass_reset = l0 | l1 | l3`, default `l1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultipassReset {
+    /// L0: SEC2-only re-fire without FLR or second FWSEC (cumulative state).
+    L0,
+    /// L1: inter-pass PCIe FLR + BME re-arm + second FWSEC (default).
+    L1,
+    /// L3: XVE-coupled SBR (`0x88700=0x20002` behind open `0x88ff8`) full AON
+    /// cold reset + GFW wait + BME re-arm + second FWSEC.
+    L3,
+}
+
+/// Hard upper bound on `multipass_passes` (2..=16).
+pub const MULTIPASS_MAX_PASSES: u8 = 16;
+
+/// Opt-in bounded GA10x/Ada multi-pass test config (`multipass_smoke`,
+/// `pass1_marker`, `pass2_marker`, optional `multipass_reset`,
+/// `multipass_passes`; ini-only, default off).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultipassSmoke {
     pub marker_a: u32,
     pub marker_b: u32,
+    pub reset: MultipassReset,
+    pub passes: u8,
 }
 /// Everything the ini said, in typed form. `None`/`false`/empty means
 /// "key not set" - the loader then falls back to the marker file, and the
@@ -897,7 +913,11 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
         "quadro" => &["\\tx-quadro.txt", "\\tx-no-quadro.txt"],
-        "multipass_smoke" | "pass1_marker" | "pass2_marker" => &[],
+        "multipass_smoke"
+        | "pass1_marker"
+        | "pass2_marker"
+        | "multipass_reset"
+        | "multipass_passes" => &[],
         "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
@@ -1418,6 +1438,10 @@ pub fn resolve(
     let mut pass2_marker: Option<u32> = None;
     let mut pass1_marker_seen = false;
     let mut pass2_marker_seen = false;
+    let mut multipass_reset: Option<MultipassReset> = None;
+    let mut multipass_reset_seen = false;
+    let mut multipass_passes: Option<u8> = None;
+    let mut multipass_passes_seen = false;
     for e in entries {
         // Conflict first: every governed key fights its whole marker set,
         // independently of value validity - a double-set arm is refused
@@ -1664,6 +1688,19 @@ pub fn resolve(
                 pass2_marker_seen = true;
                 pass2_marker = parse_witness_marker(e, &mut errs);
             }
+            "multipass_reset" => {
+                multipass_reset_seen = true;
+                multipass_reset = enum_value(e, &["l0", "l1", "l3"], &mut errs).map(|s| match s {
+                    "l0" => MultipassReset::L0,
+                    "l3" => MultipassReset::L3,
+                    _ => MultipassReset::L1,
+                });
+            }
+            "multipass_passes" => {
+                multipass_passes_seen = true;
+                multipass_passes =
+                    num_value(e, 2, MULTIPASS_MAX_PASSES as u64, &mut errs).map(|n| n as u8);
+            }
             "tpc_unlock" => {
                 // Bare key / empty value = safe all-off default; explicit
                 // value is parsed by the loader's shared TPC parser.
@@ -1826,6 +1863,8 @@ pub fn resolve(
                 r.multipass_smoke = Some(MultipassSmoke {
                     marker_a: a,
                     marker_b: b,
+                    reset: multipass_reset.unwrap_or(MultipassReset::L1),
+                    passes: multipass_passes.unwrap_or(2),
                 });
             }
         }
@@ -1834,9 +1873,13 @@ pub fn resolve(
                 "{INI_PATH}: 'multipass_smoke' conflicts with dry_run/agitate_only/agitate_stage/fwsec_only"
             ));
         }
-    } else if pass1_marker_seen || pass2_marker_seen {
+    } else if pass1_marker_seen
+        || pass2_marker_seen
+        || multipass_reset_seen
+        || multipass_passes_seen
+    {
         errs.push(format!(
-            "{INI_PATH}: 'pass1_marker'/'pass2_marker' require 'multipass_smoke = true'"
+            "{INI_PATH}: 'pass1_marker'/'pass2_marker'/'multipass_reset'/'multipass_passes' require 'multipass_smoke = true'"
         ));
     }
     if errs.is_empty() {
@@ -2944,13 +2987,28 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             Some(MultipassSmoke {
                 marker_a: 0xc0de_5901,
                 marker_b: 0xc0de_5902,
+                reset: MultipassReset::L1,
+                passes: 2,
             })
         );
         assert_eq!(
-            resolve_ok("multipass_smoke\npass1_marker = 101\npass2_marker = 202\n").multipass_smoke,
+            resolve_ok("multipass_smoke\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l0\nmultipass_passes = 6\n")
+                .multipass_smoke,
             Some(MultipassSmoke {
                 marker_a: 101,
                 marker_b: 202,
+                reset: MultipassReset::L0,
+                passes: 6,
+            })
+        );
+        assert_eq!(
+            resolve_ok("multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l3\nmultipass_passes = 16\n")
+                .multipass_smoke,
+            Some(MultipassSmoke {
+                marker_a: 101,
+                marker_b: 202,
+                reset: MultipassReset::L3,
+                passes: 16,
             })
         );
         for bad in [
@@ -2961,6 +3019,11 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             "multipass_smoke = true\npass1_marker = 0xffffffff\npass2_marker = 0xc0de5902\n",
             "multipass_smoke = true\npass1_marker = 0xbadf5040\npass2_marker = 0xc0de5902\n",
             "pass1_marker = 101\npass2_marker = 202\n",
+            "multipass_reset = l0\n",
+            "multipass_passes = 4\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l2\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_passes = 1\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_passes = 17\n",
             "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nfwsec_only\n",
             "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nagitate_only\n",
             "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\ndry_run\n",
@@ -2970,5 +3033,7 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(markers_for("multipass_smoke"), &[] as &[&str]);
         assert_eq!(markers_for("pass1_marker"), &[] as &[&str]);
         assert_eq!(markers_for("pass2_marker"), &[] as &[&str]);
+        assert_eq!(markers_for("multipass_reset"), &[] as &[&str]);
+        assert_eq!(markers_for("multipass_passes"), &[] as &[&str]);
     }
 }

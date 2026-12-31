@@ -1599,8 +1599,8 @@ so no transaction was attempted and nothing was written"
                     hash = hash.wrapping_mul(0x0100_0193);
                 }
                 info!(
-                    "MULTIPASS-SMOKE: ARMED (family={family} pass1_marker={:#010x} pass2_marker={:#010x} pass2=\\v67-{family}-pass2.bin bytes={} fnv1a32={:#010x})",
-                    mp.marker_a, mp.marker_b, v2.len(), hash
+                    "MULTIPASS-SMOKE: ARMED (family={family} reset={:?} passes={} pass1_marker={:#010x} pass2_marker={:#010x} pass2=\\v67-{family}-pass2.bin bytes={} fnv1a32={:#010x})",
+                    mp.reset, mp.passes, mp.marker_a, mp.marker_b, v2.len(), hash
                 );
                 Some(v2)
             }

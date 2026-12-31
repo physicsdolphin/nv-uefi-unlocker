@@ -129,6 +129,17 @@ pub struct Faults {
     pub pass2_alloc_fail_at: Option<u32>,
     /// AON FEAT/SS lost across inter-pass FLR.
     pub pass2_aon_lost_after_flr: bool,
+    /// L0 SEC2 re-fire hits FBIF write-dead without FLR.
+    pub l0_fbif_dead: bool,
+    /// L3 refused because Pass 1 payload did not open `XVE_C_PLM (0x88ff8)`.
+    pub l3_xve_c_plm_closed: bool,
+    /// L3 parent-port SBR fails verification.
+    pub l3_sbr_fail: bool,
+    /// L3 SBR ran but AON did not cold-reset (`FEAT_PLM` stayed open).
+    pub l3_aon_did_not_reset: bool,
+    /// Inject missing witness on 1-based pass `n` (`>= 2`) to verify mid-loop
+    /// fail-closed stop without retry.
+    pub fail_pass_n: Option<u8>,
 }
 
 /// Payload return-path shape (canonical falcon_hs `wait_plm` split).
@@ -143,11 +154,34 @@ pub enum PayloadShape {
     Ga102SelfLoop,
 }
 
-/// Bounded 2-pass GA10x/Ada smoke configuration (mirrors `txini::MultipassSmoke`).
+/// Inter-pass reset tier (mirrors `txini::MultipassReset`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MultipassReset {
+    L0,
+    L1,
+    L3,
+}
+
+pub const MULTIPASS_MAX_PASSES: u8 = 16;
+
+/// Bounded GA10x/Ada multi-pass configuration (mirrors `txini::MultipassSmoke`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MultipassConfig {
     pub marker_a: u32,
     pub marker_b: u32,
+    pub reset: MultipassReset,
+    pub passes: u8,
+}
+
+impl MultipassConfig {
+    pub const fn l1_two_pass(marker_a: u32, marker_b: u32) -> Self {
+        Self {
+            marker_a,
+            marker_b,
+            reset: MultipassReset::L1,
+            passes: 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +189,7 @@ pub struct Report {
     pub dma_pages_allocated: usize,
     pub dma_pages_freed: usize,
     pub fwsec_fired: bool,
+    pub fwsec_count: u32,
     pub booter_fired: bool,
     pub marker_seen: bool,
     pub halt_seen: bool,
@@ -168,6 +203,7 @@ pub struct Report {
     pub passes_completed: u8,
     pub pass1_witness: Option<u32>,
     pub pass2_witness: Option<u32>,
+    pub l3_aon_cold_reset_verified: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -234,6 +270,8 @@ pub struct Transaction<'a> {
     pass1_witness: Option<u32>,
     pass2_witness: Option<u32>,
     pass2_dma_alloc_count: u32,
+    fwsec_count: u32,
+    l3_aon_cold_reset_verified: bool,
     quadro_applied: bool,
     staging_fallback_used: bool,
     fwsec_fallback_used: bool,
@@ -279,6 +317,8 @@ impl<'a> Transaction<'a> {
             pass1_witness: None,
             pass2_witness: None,
             pass2_dma_alloc_count: 0,
+            fwsec_count: 0,
+            l3_aon_cold_reset_verified: false,
             quadro_applied: false,
             staging_high: false,
             staging_fallback_used: false,
@@ -441,6 +481,7 @@ impl<'a> Transaction<'a> {
             )));
         }
         self.fwsec_done = true;
+        self.fwsec_count += 1;
         self.note("fwsec fired, WPR2 verified");
         Ok(want)
     }
@@ -621,6 +662,8 @@ impl<'a> Transaction<'a> {
             if self.gpu.read(regs::WITNESS_0) != 0 {
                 return Err(PhaseError::new("booter", "pass1 witness did not clear to 0"));
             }
+            self.gpu.open_xve_c_plm_on_sec2_start =
+                mp.reset == MultipassReset::L3 && !self.faults.l3_xve_c_plm_closed;
             self.gpu.witness_on_sec2_start = if self.faults.marker_missing {
                 None
             } else {
@@ -912,151 +955,248 @@ impl<'a> Transaction<'a> {
     }
 
     fn run_multipass_pass2(&mut self, mp: MultipassConfig) -> Result<(), PhaseError> {
-        if self.faults.pass2_flr_fail {
-            return Err(PhaseError::new("pass2_flr", "inter-pass FLR failed"));
-        }
-        let res_lo = self.faults.residual_wpr2_lo_after_flr.unwrap_or(0x1fff_fe00);
-        self.gpu.force_write(regs::WPR2_LO, res_lo);
-        self.gpu.force_write(regs::WPR2_HI, 0);
-        self.gpu.force_write(regs::SEC2_CPUCTL, regs::CPUCTL_HALTED);
-        self.gpu.force_write(regs::WITNESS_0, 0);
-        self.bme_set = false;
-        self.fwsec_done = false;
-        if self.faults.pass2_aon_lost_after_flr {
-            self.gpu.force_write(regs::FEAT_SS0, 0);
-        }
-        let plm_aon = self.gpu.read(regs::FEAT_PLM);
-        let ss0_aon = self.gpu.read(regs::FEAT_SS0);
-        let ss1_aon = self.gpu.read(regs::FEAT_SS1);
-        if plm_aon != 0xffff_ffff || ss0_aon != 0x8888_8888 || ss1_aon != 0x8 {
-            return Err(PhaseError::new(
-                "pass2_flr",
-                format!(
-                    "AON survival lost across inter-pass FLR (plm={plm_aon:#x} ss0={ss0_aon:#x} ss1={ss1_aon:#x})"
-                ),
-            ));
-        }
-        self.note(format!(
-            "MULTIPASS-P2: inter-pass FLR done (WPR2_LO={res_lo:#x} WPR2_HI=0, AON intact, witness wiped)"
-        ));
-        if !self.faults.pass2_skip_bme_rearm {
-            self.bme_set = true;
-            self.note("MULTIPASS-P2: GPU BME re-armed");
-        }
-        self.gpu.fwsec_reject_residual_wpr2_lo = self.faults.pass2_fwsec_rejects_residual_wpr2_lo;
-        if self.gpu.read(regs::WPR2_HI) >> 4 == 0 {
-            self.fwsec()
-                .map_err(|e| PhaseError::new("pass2_fwsec", e.reason))?;
-            self.note("MULTIPASS-P2: second fwsec_ignite ok");
-        }
-        // Fresh Pass 2 DMA buffers (sig2, meta2, boot2, radix2).
-        let mut p2_live = 0usize;
-        for _ in 0..4 {
-            self.pass2_dma_alloc_count += 1;
-            if self.faults.pass2_alloc_fail_at == Some(self.pass2_dma_alloc_count) {
-                self.dma_live -= p2_live;
-                self.dma_frees += p2_live;
-                return Err(PhaseError::new(
-                    "pass2_alloc",
-                    format!("Pass 2 fresh DMA alloc {} failed", self.pass2_dma_alloc_count),
-                ));
-            }
-            self.dma_live += 1;
-            self.dma_allocs += 1;
-            p2_live += 1;
-        }
-        let pass2_res: Result<u32, PhaseError> = (|| {
-            self.gpu.write(regs::WITNESS_0, 0);
-            if self.gpu.read(regs::WITNESS_0) != 0 {
-                return Err(PhaseError::new(
-                    "pass2_booter",
-                    "Pass 2 witness did not clear to 0",
-                ));
-            }
-            self.gpu.write(regs::SEC2_RESET, 1);
-            for _ in 0..16 {
-                if self.gpu.read(regs::SEC2_RESET) & 1 != 0 {
-                    break;
+        for pass_idx in 2..=mp.passes {
+            let want_marker = if pass_idx % 2 == 0 { mp.marker_b } else { mp.marker_a };
+            let stale_marker = if pass_idx % 2 == 0 { mp.marker_a } else { mp.marker_b };
+
+            match mp.reset {
+                MultipassReset::L0 => {
+                    if self.gpu.read(regs::WPR2_HI) >> 4 == 0 {
+                        return Err(PhaseError::new("pass2_l0", "L0 requires WPR2 still up"));
+                    }
+                    if self.gpu.read(regs::SEC2_CPUCTL) & 0x10 == 0 {
+                        self.gpu.write(regs::SEC2_CPUCTL, 0);
+                    }
+                    self.note(format!(
+                        "MULTIPASS[{pass_idx}/{}] L0: SEC2-only re-fire (no FLR, no second FWSEC)",
+                        mp.passes
+                    ));
+                }
+                MultipassReset::L1 => {
+                    if self.faults.pass2_flr_fail {
+                        return Err(PhaseError::new("pass2_flr", "inter-pass FLR failed"));
+                    }
+                    let res_lo = self.faults.residual_wpr2_lo_after_flr.unwrap_or(0x1fff_fe00);
+                    self.gpu.force_write(regs::WPR2_LO, res_lo);
+                    self.gpu.force_write(regs::WPR2_HI, 0);
+                    self.gpu.force_write(regs::SEC2_CPUCTL, regs::CPUCTL_HALTED);
+                    self.gpu.force_write(regs::WITNESS_0, 0);
+                    self.bme_set = false;
+                    self.fwsec_done = false;
+                    if self.faults.pass2_aon_lost_after_flr {
+                        self.gpu.force_write(regs::FEAT_SS0, 0);
+                    }
+                    let plm_aon = self.gpu.read(regs::FEAT_PLM);
+                    let ss0_aon = self.gpu.read(regs::FEAT_SS0);
+                    let ss1_aon = self.gpu.read(regs::FEAT_SS1);
+                    if plm_aon != 0xffff_ffff || ss0_aon != 0x8888_8888 || ss1_aon != 0x8 {
+                        return Err(PhaseError::new(
+                            "pass2_flr",
+                            format!(
+                                "AON survival lost across inter-pass FLR (plm={plm_aon:#x} ss0={ss0_aon:#x} ss1={ss1_aon:#x})"
+                            ),
+                        ));
+                    }
+                    self.note(format!(
+                        "MULTIPASS[{pass_idx}/{}] L1: inter-pass FLR done (WPR2_LO={res_lo:#x} WPR2_HI=0, AON intact)",
+                        mp.passes
+                    ));
+                    if !self.faults.pass2_skip_bme_rearm {
+                        self.bme_set = true;
+                        self.note("MULTIPASS: GPU BME re-armed");
+                    }
+                    self.gpu.fwsec_reject_residual_wpr2_lo =
+                        self.faults.pass2_fwsec_rejects_residual_wpr2_lo;
+                    if self.gpu.read(regs::WPR2_HI) >> 4 == 0 {
+                        self.fwsec()
+                            .map_err(|e| PhaseError::new("pass2_fwsec", e.reason))?;
+                    }
+                }
+                MultipassReset::L3 => {
+                    let xve_c = self.gpu.read(regs::XVE_C_PLM);
+                    if xve_c != 0xffff_ffff {
+                        return Err(PhaseError::new(
+                            "pass2_l3",
+                            format!("L3 refused before SBR: XVE_C_PLM(0x88ff8)={xve_c:#x} closed"),
+                        ));
+                    }
+                    self.gpu
+                        .write(regs::XVE_RESET_CTRL, regs::XVE_RESET_COUPLED_SBR);
+                    let x700 = self.gpu.read(regs::XVE_RESET_CTRL);
+                    if x700 != regs::XVE_RESET_COUPLED_SBR {
+                        return Err(PhaseError::new(
+                            "pass2_l3",
+                            format!("L3 XVE_RESET_CTRL arm mismatch ({x700:#x})"),
+                        ));
+                    }
+                    if self.faults.l3_sbr_fail {
+                        return Err(PhaseError::new("pass2_l3", "L3 parent-port SBR failed"));
+                    }
+                    self.gpu.force_write(regs::WPR2_LO, 0x1fff_fe00);
+                    self.gpu.force_write(regs::WPR2_HI, 0);
+                    self.gpu.force_write(regs::SEC2_CPUCTL, regs::CPUCTL_HALTED);
+                    self.gpu.force_write(regs::WITNESS_0, 0);
+                    self.gpu.force_write(regs::XVE_RESET_CTRL, 0);
+                    self.bme_set = false;
+                    self.fwsec_done = false;
+                    if !self.faults.l3_aon_did_not_reset {
+                        self.gpu.force_write(regs::FEAT_PLM, 0xffff_ff8f);
+                        self.gpu.force_write(regs::XVE_C_PLM, 0xffff_ff8f);
+                        self.gpu.force_write(regs::FEAT_SS0, 0);
+                        self.gpu.force_write(regs::FEAT_SS1, 0);
+                        self.gpu.force_write(regs::FEAT_QUADRO, regs::QUADRO_STOCK_OVR);
+                        self.gpu
+                            .force_write(regs::FEAT_READOUT_0, regs::QUADRO_STOCK_READOUT_0);
+                    }
+                    let plm_post = self.gpu.read(regs::FEAT_PLM);
+                    if plm_post == 0xffff_ffff {
+                        return Err(PhaseError::new(
+                            "pass2_l3",
+                            "L3 AON cold reset failed: FEAT_PLM remained open after SBR",
+                        ));
+                    }
+                    self.l3_aon_cold_reset_verified = true;
+                    self.note(format!(
+                        "MULTIPASS[{pass_idx}/{}] L3: XVE-coupled SBR full AON cold reset verified (FEAT_PLM={plm_post:#x})",
+                        mp.passes
+                    ));
+                    if !self.faults.pass2_skip_bme_rearm {
+                        self.bme_set = true;
+                    }
+                    self.fwsec()
+                        .map_err(|e| PhaseError::new("pass2_fwsec", e.reason))?;
                 }
             }
-            self.gpu.write(regs::SEC2_RESET, 0);
-            if self.faults.pass2_early_halt {
-                self.gpu.boot_mode = crate::BootMode::Halt;
-                self.gpu.witness_on_sec2_start = None;
-            } else if self.faults.pass2_marker_missing {
-                self.gpu.boot_mode = if self.shape == PayloadShape::Ga102SelfLoop {
-                    crate::BootMode::SelfLoopNoFlip
+
+            let mut p_live = 0usize;
+            for _ in 0..4 {
+                self.pass2_dma_alloc_count += 1;
+                if self.faults.pass2_alloc_fail_at == Some(self.pass2_dma_alloc_count) {
+                    self.dma_live -= p_live;
+                    self.dma_frees += p_live;
+                    return Err(PhaseError::new(
+                        "pass2_alloc",
+                        format!("Pass {pass_idx} fresh DMA alloc {} failed", self.pass2_dma_alloc_count),
+                    ));
+                }
+                self.dma_live += 1;
+                self.dma_allocs += 1;
+                p_live += 1;
+            }
+            let pass_res: Result<u32, PhaseError> = (|| {
+                self.gpu.write(regs::WITNESS_0, 0);
+                if self.gpu.read(regs::WITNESS_0) != 0 {
+                    return Err(PhaseError::new(
+                        "pass2_booter",
+                        "Pass witness did not clear to 0",
+                    ));
+                }
+                if mp.reset == MultipassReset::L0 && self.faults.l0_fbif_dead {
+                    return Err(PhaseError::new(
+                        "pass2_booter",
+                        "L0 SEC2/FBIF write-dead without FLR",
+                    ));
+                }
+                self.gpu.write(regs::SEC2_RESET, 1);
+                for _ in 0..16 {
+                    if self.gpu.read(regs::SEC2_RESET) & 1 != 0 {
+                        break;
+                    }
+                }
+                self.gpu.write(regs::SEC2_RESET, 0);
+                self.gpu.open_xve_c_plm_on_sec2_start =
+                    mp.reset == MultipassReset::L3 && pass_idx < mp.passes && !self.faults.l3_xve_c_plm_closed;
+                if self.faults.pass2_early_halt {
+                    self.gpu.boot_mode = crate::BootMode::Halt;
+                    self.gpu.witness_on_sec2_start = None;
+                } else if self.faults.pass2_marker_missing || self.faults.fail_pass_n == Some(pass_idx) {
+                    self.gpu.boot_mode = if self.shape == PayloadShape::Ga102SelfLoop {
+                        crate::BootMode::SelfLoopNoFlip
+                    } else {
+                        crate::BootMode::AdaFourWrite
+                    };
+                    self.gpu.witness_on_sec2_start = None;
+                } else if self.faults.pass2_marker_stale {
+                    self.gpu.boot_mode = if self.shape == PayloadShape::Ga102SelfLoop {
+                        crate::BootMode::Ga102SelfLoop
+                    } else {
+                        crate::BootMode::AdaFourWrite
+                    };
+                    self.gpu.witness_on_sec2_start = Some(stale_marker);
                 } else {
-                    crate::BootMode::AdaFourWrite
-                };
-                self.gpu.witness_on_sec2_start = None;
-            } else if self.faults.pass2_marker_stale {
-                self.gpu.boot_mode = if self.shape == PayloadShape::Ga102SelfLoop {
-                    crate::BootMode::Ga102SelfLoop
-                } else {
-                    crate::BootMode::AdaFourWrite
-                };
-                self.gpu.witness_on_sec2_start = Some(mp.marker_a);
-            } else {
-                self.gpu.boot_mode = if self.shape == PayloadShape::Ga102SelfLoop {
-                    crate::BootMode::Ga102SelfLoop
-                } else {
-                    crate::BootMode::AdaFourWrite
-                };
-                self.gpu.witness_on_sec2_start = Some(mp.marker_b);
+                    self.gpu.boot_mode = if self.shape == PayloadShape::Ga102SelfLoop {
+                        crate::BootMode::Ga102SelfLoop
+                    } else {
+                        crate::BootMode::AdaFourWrite
+                    };
+                    self.gpu.witness_on_sec2_start = Some(want_marker);
+                }
+                self.gpu.write(regs::SEC2_CPUCTL, 1 << 1);
+                if self.shape == PayloadShape::AdaTriad {
+                    let mb = if self.faults.pass2_early_halt { 0x31 } else { MARKER_OK };
+                    self.gpu.force_write(SEC2_MAILBOX0, mb);
+                }
+                let w = self.gpu.read(regs::WITNESS_0);
+                let cpuctl = self.gpu.read(regs::SEC2_CPUCTL);
+                let plm = self.gpu.read_feat_plm();
+                let mbox0 = self.gpu.read(SEC2_MAILBOX0);
+                if self.faults.pass2_sig_restore_fail {
+                    return Err(PhaseError::new(
+                        "pass2_signature",
+                        "Pass stock signature not restored (V67 would remain published)",
+                    ));
+                }
+                if (cpuctl & 0x10 != 0) && w != want_marker {
+                    return Err(PhaseError::new(
+                        "pass2_booter",
+                        format!(
+                            "Pass {pass_idx} early halt without witness match (got={w:#x} want={want_marker:#x})"
+                        ),
+                    ));
+                }
+                if w != want_marker {
+                    return Err(PhaseError::new(
+                        "pass2_verify",
+                        format!(
+                            "Pass {pass_idx} witness mismatch (got={w:#x} want={want_marker:#x}; FEAT_PLM={plm:#x} already open via AON must not false-pass)"
+                        ),
+                    ));
+                }
+                if plm != 0xffff_ffff {
+                    return Err(PhaseError::new(
+                        "pass2_verify",
+                        format!("Pass {pass_idx} FEAT_PLM closed ({plm:#x})"),
+                    ));
+                }
+                if self.shape == PayloadShape::AdaTriad
+                    && (mbox0 != MARKER_OK || (cpuctl & 0x10) == 0)
+                {
+                    return Err(PhaseError::new("pass2_verify", "Pass Ada triad incomplete"));
+                }
+                if mp.reset == MultipassReset::L3 {
+                    gpu_write_verified(self.gpu, regs::FEAT_SS0, 0x8888_8888)
+                        .map_err(|e| PhaseError::new("pass2_l3", format!("L3 SS0 restore: {e}")))?;
+                    gpu_write_verified(self.gpu, regs::FEAT_SS1, 0x8)
+                        .map_err(|e| PhaseError::new("pass2_l3", format!("L3 SS1 restore: {e}")))?;
+                    if self.quadro_applied {
+                        gpu_write_verified(self.gpu, regs::FEAT_QUADRO, regs::QUADRO_UNLOCK)
+                            .map_err(|e| PhaseError::new("pass2_l3", format!("L3 QUADRO restore: {e}")))?;
+                    }
+                }
+                Ok(w)
+            })();
+            self.dma_live -= p_live;
+            self.dma_frees += p_live;
+            let w = pass_res?;
+            if pass_idx == 2 {
+                self.pass2_witness = Some(w);
             }
-            self.gpu.write(regs::SEC2_CPUCTL, 1 << 1);
-            if self.shape == PayloadShape::AdaTriad {
-                let mb = if self.faults.pass2_early_halt { 0x31 } else { MARKER_OK };
-                self.gpu.force_write(SEC2_MAILBOX0, mb);
-            }
-            let w2 = self.gpu.read(regs::WITNESS_0);
-            let cpuctl = self.gpu.read(regs::SEC2_CPUCTL);
-            let plm = self.gpu.read_feat_plm();
-            let mbox0 = self.gpu.read(SEC2_MAILBOX0);
-            if self.faults.pass2_sig_restore_fail {
-                return Err(PhaseError::new(
-                    "pass2_signature",
-                    "Pass 2 stock signature not restored (V67 would remain published)",
-                ));
-            }
-            if (cpuctl & 0x10 != 0) && w2 != mp.marker_b {
-                return Err(PhaseError::new(
-                    "pass2_booter",
-                    format!(
-                        "Pass 2 early halt without witness match (got={w2:#x} want={:#x})",
-                        mp.marker_b
-                    ),
-                ));
-            }
-            if w2 != mp.marker_b {
-                return Err(PhaseError::new(
-                    "pass2_verify",
-                    format!(
-                        "Pass 2 witness mismatch (got={w2:#x} want={:#x}; FEAT_PLM={plm:#x} already open via AON must not false-pass)",
-                        mp.marker_b
-                    ),
-                ));
-            }
-            if plm != 0xffff_ffff {
-                return Err(PhaseError::new(
-                    "pass2_verify",
-                    format!("Pass 2 FEAT_PLM closed ({plm:#x})"),
-                ));
-            }
-            if self.shape == PayloadShape::AdaTriad
-                && (mbox0 != MARKER_OK || (cpuctl & 0x10) == 0)
-            {
-                return Err(PhaseError::new("pass2_verify", "Pass 2 Ada triad incomplete"));
-            }
-            Ok(w2)
-        })();
-        self.dma_live -= p2_live;
-        self.dma_frees += p2_live;
-        let w2 = pass2_res?;
-        self.pass2_witness = Some(w2);
-        self.passes_completed = 2;
-        self.note(format!("MULTIPASS-P2: VERIFIED (witness={w2:#x}, stock signature restored)"));
+            self.passes_completed = pass_idx;
+            self.note(format!(
+                "MULTIPASS[{pass_idx}/{}]: VERIFIED (witness={w:#x}, stock signature restored)",
+                mp.passes
+            ));
+        }
         Ok(())
     }
 
@@ -1095,6 +1235,12 @@ impl<'a> Transaction<'a> {
                 return Err(PhaseError::new(
                     "config",
                     "multipass_smoke requires non-zero distinct marker_a and marker_b",
+                ));
+            }
+            if !(2..=MULTIPASS_MAX_PASSES).contains(&mp.passes) {
+                return Err(PhaseError::new(
+                    "config",
+                    format!("multipass_passes {} out of range 2..={MULTIPASS_MAX_PASSES}", mp.passes),
                 ));
             }
         }
@@ -1163,6 +1309,7 @@ impl<'a> Transaction<'a> {
             dma_pages_allocated: self.dma_allocs,
             dma_pages_freed: self.dma_frees,
             fwsec_fired: self.fwsec_done,
+            fwsec_count: self.fwsec_count,
             booter_fired: self.booter_done,
             marker_seen: self.last_marker == Some(MARKER_OK),
             // GA102 canonical: no halt will ever come (self-loop tail) -
@@ -1178,6 +1325,7 @@ impl<'a> Transaction<'a> {
             passes_completed: self.passes_completed,
             pass1_witness: self.pass1_witness,
             pass2_witness: self.pass2_witness,
+            l3_aon_cold_reset_verified: self.l3_aon_cold_reset_verified,
         })
     }
 }
@@ -1202,6 +1350,7 @@ impl<'a> Transaction<'a> {
                 dma_pages_allocated: self.dma_allocs,
                 dma_pages_freed: self.dma_frees,
                 fwsec_fired: false,
+                fwsec_count: 0,
                 booter_fired: false,
                 marker_seen: false,
                 halt_seen: false,
@@ -1215,6 +1364,7 @@ impl<'a> Transaction<'a> {
                 passes_completed: 0,
                 pass1_witness: None,
                 pass2_witness: None,
+                l3_aon_cold_reset_verified: false,
             });
         }
         // detach+claim analog: COMMAND IO|MEM|BME is config space (not
@@ -1261,6 +1411,7 @@ impl<'a> Transaction<'a> {
             dma_pages_allocated: self.dma_allocs,
             dma_pages_freed: self.dma_frees,
             fwsec_fired: self.fwsec_done,
+            fwsec_count: self.fwsec_count,
             booter_fired: self.booter_done,
             marker_seen: false,
             halt_seen: false,
@@ -1274,6 +1425,7 @@ impl<'a> Transaction<'a> {
             passes_completed: 0,
             pass1_witness: None,
             pass2_witness: None,
+            l3_aon_cold_reset_verified: false,
         })
     }
 }
