@@ -1747,6 +1747,85 @@ pub fn pivot_cycle_expected(count: usize, period: u32, phase: u32, base: u32) ->
 /// a unit-count miscalculation and is retracted.
 pub const GA102_PIVOT_MAX_WRITES: usize = 59;
 
+/// GA102 optional 42-write all-AON golden (candidate, 2026-12-31).
+///
+/// Opens every AON-surviving PLM gate audited on GA102 (issue #169 / PR #444)
+/// plus the core Quadro/SS selector values and a PBUS witness. This is NOT the
+/// default GA102 golden: the default stays the field-proven 1-write 2a0aa1f8
+/// image. The 42-write chain fits the field-proven GA102 base-pivot lane
+/// (capacity 59) and is intended to make the opt-in host arms (ECC, XVE cold
+/// reset, ReBAR cap, SR-IOV; MSI-X needs no payload) usable when selected with
+/// `--ga102-payload aon-all` / `falcgen --gate aon-all`.
+///
+/// Layout (42 writes):
+/// - 10 core: FEAT_PLM/FEAT_PLM_0 + Quadro + SS0/SS1, the four core XVE gates
+///   (C/D4/ED0/D0), and the 0x1480 witness;
+/// - 32 AON completeness/research: XVE_B/fe4/ff0/ff4, FEAT 0x823b00 (row-remap
+///   gate only - no 0x823824 value write), XP3G_PHY 0x8e1b0..ec (16),
+///   PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4.
+/// No SRIOV/ReBAR/ECC/row-remap value writes live here; those remain opt-in
+/// host arms that still verify the PLM readback before writing. Hardware
+/// execution/readback is required before promoting this optional golden.
+pub const GA102_AON_WRITES: [(u32, u32); 42] = [
+    // --- core functional set (10) ---
+    (0x0082_3804, 0xffff_ffff), // FEAT_OVR_PLM
+    (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC overrides)
+    (0x0082_3808, 0x0390_0888), // FEAT_OVR_QUADRO
+    (0x0082_381c, 0x8888_8888), // SS0
+    (0x0082_3820, 0x0000_0008), // SS1
+    (0x0008_8ff8, 0xffff_ffff), // XVE_C_PLM (XVE_RESET_CTRL / cold reset)
+    (0x0008_8fec, 0xffff_ffff), // XVE_D4_PLM (SR-IOV/ARI unhide, BAR1 override)
+    (0x0008_8ed0, 0xffff_ffff), // XVE_ED0_PLM (ReBAR cap CFG_DCC)
+    (0x0008_8fe8, 0xffff_ffff), // XVE_D0_PLM (TotalVFs / CE4)
+    // --- AON completeness / research gates (31) ---
+    (0x0008_8ab4, 0xffff_ffff), // XVE_B_PLM
+    (0x0008_8fe4, 0xffff_ffff), // XVE AON PLM (unmapped consumer)
+    (0x0008_8ff0, 0xffff_ffff), // XVE_D8_PLM
+    (0x0008_8ff4, 0xffff_ffff), // XVE / AD1X_XVE_PLM
+    (0x0082_3b00, 0xffff_ffff), // FEAT SEC2-only ROW_REMAP gate (no 0x823824 value)
+    (0x0008_e1b0, 0xffff_ffff), // XP3G_PHY PLM0
+    (0x0008_e1b4, 0xffff_ffff), // XP3G_PHY PLM4
+    (0x0008_e1b8, 0xffff_ffff), // XP3G_PHY PLM8
+    (0x0008_e1bc, 0xffff_ffff), // XP3G_PHY PLMC
+    (0x0008_e1c0, 0xffff_ffff),
+    (0x0008_e1c4, 0xffff_ffff),
+    (0x0008_e1c8, 0xffff_ffff),
+    (0x0008_e1cc, 0xffff_ffff),
+    (0x0008_e1d0, 0xffff_ffff),
+    (0x0008_e1d4, 0xffff_ffff),
+    (0x0008_e1d8, 0xffff_ffff),
+    (0x0008_e1dc, 0xffff_ffff),
+    (0x0008_e1e0, 0xffff_ffff),
+    (0x0008_e1e4, 0xffff_ffff),
+    (0x0008_e1e8, 0xffff_ffff),
+    (0x0008_e1ec, 0xffff_ffff),
+    (0x0013_7c94, 0xffff_ffff), // PTRIM_SYS
+    (0x0013_7cd4, 0xffff_ffff),
+    (0x0013_7f34, 0xffff_ffff),
+    (0x0013_7f3c, 0xffff_ffff),
+    (0x0013_7f58, 0xffff_ffff),
+    (0x0013_7f68, 0xffff_ffff),
+    (0x0013_7f7c, 0xffff_ffff),
+    (0x0013_7f80, 0xffff_ffff),
+    (0x0013_affc, 0xffff_ffff), // NV_P2P
+    (0x0013_6ff0, 0xffff_ffff), // PTRIM_GPC (AVFS ADC)
+    (0x0000_e5c4, 0xffff_ffff), // PMGR
+    // --- witness (last) ---
+    (0x0000_1480, 0xc0de_7778), // PBUS scratch witness (read pre-FLR)
+];
+
+/// Logical write chain of the optional GA102 42-write AON golden.
+pub fn preset_ga102_aon() -> Vec<(u32, u32)> {
+    GA102_AON_WRITES.to_vec()
+}
+
+/// Synthesize the optional GA102 42-write AON golden on the field-proven
+/// GA102 base-pivot lane (capacity 59). Pinned in assets/manifest.rs,
+/// loader/src/main.rs and tests/goldens.rs (sha256 f1bb0023..., FNV 0x02a96d00).
+pub fn synth_ga102_aon() -> Vec<u8> {
+    synth_ga102_pivot(&GA102_AON_WRITES)
+}
+
 /// GA102 depth validator: the PLM flip prefix (the write also unlocks the
 /// card, so the instrument doubles as a real payload) + `count - 1` cycle
 /// writes to the safe register riding the base-pivot secondary grid. Same
@@ -1841,6 +1920,7 @@ pub fn budget_table() -> String {
     t.push_str("\n    --gate pivot  2..=59 writes (writes[0] = the PLM flip fixed; 2 = the in-window splice, 3+ = the base-pivot grid; 59/59 delivered, WITNESS 0xc0de2019)");
     t.push_str("\n    --gate six    1..=6 writes (free-form A/V, repeat-last padded; 6/6 delivered, canary a=0xc0de00a5 b=0xc0de00a4)");
     t.push_str("\n    --gate pivot-cycle 3..=59 (the depth validator: single-target mod-32 witness)");
+    t.push_str("\n    --gate aon-all 42 writes (optional AON golden: core FEAT/XVE + AON census gates; requires host readback before promotion; UNPROVEN on silicon)");
     t.push_str("\n    >59 writes on ga102 = a second-base-pivot design step (not built)");
     t.push_str("\n  tu11x gate lanes:");
     t.push_str("\n    --gate six    1..=6 writes (replay-green on TU116 plaintext, FIELD-UNPROVEN - no TU11x silicon round yet)");

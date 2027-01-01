@@ -33,6 +33,12 @@
 #                     PMGR gates, required by tpc_unlock/tpc_lock and
 #                     tx-tpc-probe; ss = historical 2-write SS-only golden
 #                     (FEAT_PLM + WPR2_HI, host writes SS0/SS1)
+#   --ga102-payload G GA102 V67 golden (requires the ga102 family in the
+#                     build): default = field-proven 1-write 2a0aa1f8 golden;
+#                     aon-all = optional 42-write all-AON candidate (opens
+#                     FEAT/XVE/XP3G/PTRIM/P2P/PMGR PLM gates + SS/Quadro,
+#                     needed by the ECC/ReBAR-cap/SR-IOV host arms; UNPROVEN
+#                     on silicon until readback; default stays conservative)
 #   --out DIR         output root (default ./usbroot)
 #   --work DIR        download/verify work dir (default ./inputs)
 #   --assets PATH     assets pipeline binary. Resolution order: this flag /
@@ -120,6 +126,9 @@ FAMILY="localhost"
 # TU10x V67 golden: all-gates (default 12-write) | ss (historical 2-write).
 TU10X_PAYLOAD="all-gates"
 TU10X_PAYLOAD_EXPLICIT=0
+# GA102 V67 golden: default (field-proven 1-write) | aon-all (optional 42-write).
+GA102_PAYLOAD="default"
+GA102_PAYLOAD_EXPLICIT=0
 OUT="./usbroot"
 WORK="./inputs"
 ASSETS_BIN="${ASSETS_BIN:-}"
@@ -264,6 +273,8 @@ while [ $# -gt 0 ]; do
         --family=*)        FAMILY="${1#*=}"; shift ;;
         --tu10x-payload)   TU10X_PAYLOAD="${2:?missing value for $1}"; TU10X_PAYLOAD_EXPLICIT=1; shift 2 ;;
         --tu10x-payload=*) TU10X_PAYLOAD="${1#*=}"; TU10X_PAYLOAD_EXPLICIT=1; shift ;;
+        --ga102-payload)   GA102_PAYLOAD="${2:?missing value for $1}"; GA102_PAYLOAD_EXPLICIT=1; shift 2 ;;
+        --ga102-payload=*) GA102_PAYLOAD="${1#*=}"; GA102_PAYLOAD_EXPLICIT=1; shift ;;
         --out)             OUT="${2:?missing value for $1}"; shift 2 ;;
         --out=*)           OUT="${1#*=}"; shift ;;
         --work)            WORK="${2:?missing value for $1}"; shift 2 ;;
@@ -302,6 +313,11 @@ TU10X_PAYLOAD="${TU10X_PAYLOAD,,}"
 case "$TU10X_PAYLOAD" in
     all-gates|ss) ;;
     *) die "--tu10x-payload must be all-gates or ss (got: '$TU10X_PAYLOAD')" ;;
+esac
+GA102_PAYLOAD="${GA102_PAYLOAD,,}"
+case "$GA102_PAYLOAD" in
+    default|aon-all) ;;
+    *) die "--ga102-payload must be default or aon-all (got: '$GA102_PAYLOAD')" ;;
 esac
 
 # ---------- device id -> build family (same ranges as loader/src/main.rs) ----------
@@ -462,6 +478,15 @@ if [ "$TU10X_PAYLOAD_EXPLICIT" -eq 1 ]; then
     done
     if [ "$_has_tu10x" -ne 1 ]; then
         die "--tu10x-payload '$TU10X_PAYLOAD' was given, but this build does not include the tu10x family (selected: ${FAMILIES[*]-})"
+    fi
+fi
+if [ "$GA102_PAYLOAD_EXPLICIT" -eq 1 ]; then
+    _has_ga102=0
+    for _f in "${FAMILIES[@]}"; do
+        if [ "$_f" = "ga102" ]; then _has_ga102=1; fi
+    done
+    if [ "$_has_ga102" -ne 1 ]; then
+        die "--ga102-payload '$GA102_PAYLOAD' was given, but this build does not include the ga102 family (selected: ${FAMILIES[*]-})"
     fi
 fi
 
@@ -718,7 +743,14 @@ if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 # (mbox0=0x47) and the round looked like a first-of-family platform bug.
 # Pins MIRROR assets/src/manifest.rs (ga102_610/ad102_610/tu10x_610/tu11x_610)
 # - update the two lists together with the payload patch tables.
-V67_PAYLOAD_PINS__ga102="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
+# GA102 has two pinned goldens; the staged filename stays historical. The
+# selected variant (--ga102-payload) picks the pin used for readback.
+V67_PAYLOAD_PINS__ga102_default="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
+V67_PAYLOAD_PINS__ga102_aon_all="f1bb00234f2408196cfa6d59d890cb94da012aaf6934d143b647a2b05c1ef9a1"
+case "$GA102_PAYLOAD" in
+    default) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_default" ;;
+    aon-all) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_aon_all" ;;
+esac
 V67_PAYLOAD_PINS__ad102="4964b4902b139bcf289a951a611a19227a05d8fe7140b7f9125495288fc9a994"
 # TU10x has two pinned goldens; the staged filename stays historical. The
 # selected variant (--tu10x-payload) picks the pin used for readback.
@@ -1103,8 +1135,8 @@ for fam in "${FAMILIES[@]}"; do
                 assets_run gsp-sections "$OUT/gsp_ga10x.bin" "$OUT" $GA_SIG_FAMILIES
                 ga10x_sections_done=1
             fi
-            log "[generate] V67 GA102 payload"
-            assets_run generate "$OUT/v67-ga102-four-plm.bin"
+            log "[generate] V67 GA102 payload (golden: $GA102_PAYLOAD)"
+            assets_run generate-ga102 --golden "$GA102_PAYLOAD" "$OUT/v67-ga102-four-plm.bin"
             confirm_staged_payload ga102 v67-ga102-four-plm.bin
             cp -f "$OUT/fwimage_ga10x.bin" "$OUT/fwimage_ga102.bin"
             cp -f "$OUT/fwsignature_ga10x.bin" "$OUT/fwsignature_ga102.bin"
@@ -1497,13 +1529,20 @@ done
 # GSP ELF SHA-256s - "badge or pinned?" stays answerable after the fact.
 # "tu10x_payload" records the selected TU10x V67 golden ("all-gates" | "ss";
 # null when the build does not include the tu10x family).
+# "ga102_payload" records the selected GA102 V67 golden ("default" | "aon-all";
+# null when the build does not include the ga102 family).
 if [[ " ${FAMILIES[*]} " == *" tu10x "* ]]; then
     TU10X_PAYLOAD_JSON=$(json_str "$TU10X_PAYLOAD")
 else
     TU10X_PAYLOAD_JSON=null
 fi
-printf '{\n  "project": "nv-uefi-unlocker",\n  "maker": "make-usbroot.sh",\n  "families": "%s",\n  "built": "%s",\n  "markers": [%s],\n  "tu10x_payload": %s,\n  "fw_source": {"route": %s, "driver": %s, "elf_sha256": {"gsp_ga10x.bin": %s, "gsp_tu10x.bin": %s}}\n}\n' \
-    "${FAMILIES[*]}" "$(date -Is)" "$markers_json" "$TU10X_PAYLOAD_JSON" \
+if [[ " ${FAMILIES[*]} " == *" ga102 "* ]]; then
+    GA102_PAYLOAD_JSON=$(json_str "$GA102_PAYLOAD")
+else
+    GA102_PAYLOAD_JSON=null
+fi
+printf '{\n  "project": "nv-uefi-unlocker",\n  "maker": "make-usbroot.sh",\n  "families": "%s",\n  "built": "%s",\n  "markers": [%s],\n  "tu10x_payload": %s,\n  "ga102_payload": %s,\n  "fw_source": {"route": %s, "driver": %s, "elf_sha256": {"gsp_ga10x.bin": %s, "gsp_tu10x.bin": %s}}\n}\n' \
+    "${FAMILIES[*]}" "$(date -Is)" "$markers_json" "$TU10X_PAYLOAD_JSON" "$GA102_PAYLOAD_JSON" \
     "$(json_str "${FW_ROUTE:-}")" "$(json_str "${FW_DRIVER:-}")" \
     "$(json_str "${FW_SHA_GA10X:-}")" "$(json_str "${FW_SHA_TU10X:-}")" > "$OUT/nvuu-stick.json"
 

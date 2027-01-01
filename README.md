@@ -225,6 +225,8 @@ bash make-usbroot.sh
 
 20 系 TU10x 制盘时可选两套已钉金标：默认 `-Tu10xPayload all-gates` / `--tu10x-payload all-gates`（12 写，含 SS0/SS1、Gen3/TPC/PMGR PLM 门与 WPR2；`tpc_unlock`/`tpc_lock` 必需），或用 `ss` 选历史 2 写保守金标（`FEAT_PLM`+`WPR2_HI`，host 再写 SS0/SS1；不需要任何额外 PLM 门，但不能与 TPC 阶段同用，否则 loader 在事务前拒绝）。选择结果记录在 `nvuu-stick.json` 的 `tu10x_payload`；40 系没有此选项，固定使用 `FEAT_PLM + XVE_PLM + RECONFIG_PLM` 三开门默认金标。
 
+30 系 GA102 制盘时可选两套金标：默认 `-Ga102Payload default` / `--ga102-payload default`（场证 1 写 `2a0aa1f8…`，保持不变），或 `aon-all` 可选 42 写 all-AON 候选金标（SHA-256 `f1bb0023…`，FNV-1a32 `0x02a96d00`，由 `falcgen synth --family ga102 --gate aon-all` / `assets generate-ga102 --golden aon-all` 生成）：打开 GA102 AON 存活的 FEAT/XVE/XP3G/PTRIM/P2P/PMGR PLM 门并预写 SS0/SS1/Quadro/witness，供 `ecc` / `rebar_cap` / `sriov` 等 opt-in 臂使用；它**不写** SR-IOV/ReBAR/ECC/row-remap 的值，功能仍由 `tx.ini` 显式开启并读回，且 42 写链在硅上仍标 UNPROVEN、先做读回确认；默认保守金标不变。选择结果记录在 `nvuu-stick.json` 的 `ga102_payload`。
+
 Windows 需要 PowerShell 5+；Linux 版需要 glibc ≥ 2.34（如 Ubuntu 22.04+ / Debian 12+）。首次生成需要联网，下载或校验失败时先处理错误，不要换固件版本。
 
 生成的文件位于本地 `usbroot/`，其中已含 `EFI/BOOT/BOOTX64.EFI`，且只包含运行所需的文件。把 `usbroot/` 的**内容**复制到 U 盘根目录即可（不要连目录一起拷成 `U:\usbroot\`）。
