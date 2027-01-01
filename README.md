@@ -14,7 +14,7 @@
 
 > 新用户走 [Wiki 导航](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki) 进来：安装、按型号查卡（[GPU-Lookup](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki/GPU-Lookup)）、排障与术语都在那。
 
-[![version](https://img.shields.io/badge/version-2.3.0--rc7-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.3.0-rc7)
+[![version](https://img.shields.io/badge/version-2.3.0--rc8-brightgreen)](https://github.com/physicsdolphin/nv-uefi-unlocker/releases/tag/v2.3.0-rc8)
 [![GeForce](https://img.shields.io/badge/GeForce-GTX%2016%20%7C%20RTX%2020%2F30%2F40-green)](docs/compatibility.md)
 [![platform](https://img.shields.io/badge/platform-UEFI%20%E9%A2%84%E9%A9%B1%E5%8A%A8%20%7C%20Win%20%2F%20Linux%20%2F%20Hackintosh-blue)](docs/faq.md)
 [![license](https://img.shields.io/badge/license-GPL--2.0-blue)](LICENSE)

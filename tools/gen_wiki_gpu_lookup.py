@@ -8,7 +8,7 @@ page. Evidence text is intentionally not copied: the Wiki page links back to
 the matrix anchor instead.
 
 Usage:
-  python tools/gen_wiki_gpu_lookup.py --verified v2.3.0-rc7 \
+  python tools/gen_wiki_gpu_lookup.py --verified v2.3.0-rc8 \
       --date 2027-01-02 --out /path/to/GPU-Lookup.md
 """
 
@@ -94,7 +94,7 @@ def main() -> int:
         default=Path(__file__).resolve().parent.parent / "docs" / "compatibility.md",
         help="compatibility matrix path",
     )
-    parser.add_argument("--verified", default="v2.3.0-rc7", help="document version")
+    parser.add_argument("--verified", default="v2.3.0-rc8", help="document version")
     parser.add_argument("--date", default="2027-01-02", help="last verified date")
     parser.add_argument("--out", type=Path, help="output file (default: stdout)")
     args = parser.parse_args()
