@@ -1,0 +1,270 @@
+=== 2027-01-01T14:43:10+08:00 nv-ovr-boot start ===
+BAR0 probe: boot0=0x193000a1 reconf_plm=0xffffffff ovr0=0x0 ovr1=0x0
+RECONFIG_PLM OPEN & OVR=0 -> running OVR race (76 -> 80 SM)...
+ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound (trigger can perform the probe)
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x193000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 2  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000030
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  plan: GPC1 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  PHASE 1 arm: GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+335ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa814, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: nice=-20, SCHED_FIFO:80 (Linux CFS/RT preemption can still interrupt polling)
+  trigger: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] trigger spawned: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] WPR baseline: READ(0x1fa814)=0x08000000 WRITE(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+989.817ms] WPR sync reg(0x1fa814) 0x08000000 -> 0x08000e00
+  [+989.817ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000000 -> 0x08000800
+  [+1093.557ms] WPR sync reg(0x1fa814) 0x08000e00 -> 0x08000800
+  [+1093.557ms] T_gsp DETECTED: READ(0x1fa814)=0x08000800 WRITE(0x1fa818)=0x08000800
+  [+1428.567ms] PHASE 2 drop (T_gsp+335.010ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1428.567ms] PHASE 2 drop (T_gsp+335.010ms): GPC1 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1616.297ms] WPR sync reg(0x1fa814) 0x08000800 -> 0x08000880
+  [+1616.297ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000800 -> 0x08000880
+  [+1616.297ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x07f24000
+  [+1616.297ms] WPR1 LOCK DETECTED: READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880 (drop->lock margin 187.741ms)
+  [+1617.305ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1617.305ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1617.348ms] trigger exit: exit=0
+  final: GPC0 OVR=0x00000001 STATUS=0x00000000 OK; GPC1 OVR=0x00000001 STATUS=0x00000000 OK PMC_BOOT_0=0x193000a1 OK
+  final driver binding: nvidia
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check nvidia-smi / dmesg for driver acceptance)
+OVR race succeeded!
+=== 2027-01-01T14:43:13+08:00 nv-ovr-boot done (nvidia_loaded=1) ===
+=== 2027-01-01T14:47:27+08:00 nv-ovr-boot start ===
+BAR0 probe: boot0=0x193000a1 reconf_plm=0xffffffff ovr0=0x0 ovr1=0x0
+RECONFIG_PLM OPEN & OVR=0 -> running OVR race (76 -> 80 SM)...
+ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound (trigger can perform the probe)
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x193000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 2  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000030
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  plan: GPC1 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  PHASE 1 arm: GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+505ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa814, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: nice=-20, SCHED_FIFO:80 (Linux CFS/RT preemption can still interrupt polling)
+  trigger: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] trigger spawned: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] WPR baseline: READ(0x1fa814)=0x08000000 WRITE(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+1008.258ms] WPR sync reg(0x1fa814) 0x08000000 -> 0x08000e00
+  [+1008.258ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000000 -> 0x08000800
+  [+1111.970ms] WPR sync reg(0x1fa814) 0x08000e00 -> 0x08000800
+  [+1111.970ms] T_gsp DETECTED: READ(0x1fa814)=0x08000800 WRITE(0x1fa818)=0x08000800
+  [+1616.978ms] PHASE 2 drop (T_gsp+505.008ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1616.978ms] PHASE 2 drop (T_gsp+505.008ms): GPC1 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1637.970ms] WPR sync reg(0x1fa814) 0x08000800 -> 0x08000880
+  [+1637.970ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000800 -> 0x08000880
+  [+1637.970ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x07f24000
+  [+1637.970ms] WPR1 LOCK DETECTED: READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880 (drop->lock margin 21.000ms)
+  [+1638.978ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1638.978ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1639.026ms] trigger exit: exit=0
+  final: GPC0 OVR=0x00000001 STATUS=0x00000000 OK; GPC1 OVR=0x00000001 STATUS=0x00000000 OK PMC_BOOT_0=0x193000a1 OK
+  final driver binding: nvidia
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check nvidia-smi / dmesg for driver acceptance)
+OVR race succeeded!
+=== 2027-01-01T14:47:30+08:00 nv-ovr-boot done (nvidia_loaded=1) ===
+=== 2027-01-01T15:08:24+08:00 nv-ovr-boot start ===
+BAR0 probe: boot0=0x193000a1 reconf_plm=0xffffffff ovr0=0x0 ovr1=0x0
+RECONFIG_PLM OPEN & OVR=0 -> running OVR race (76 -> 80 SM)...
+ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound (trigger can perform the probe)
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x193000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 2  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000030
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  plan: GPC1 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  PHASE 1 arm: GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+505ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa814, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: nice=-20, SCHED_FIFO:80 (Linux CFS/RT preemption can still interrupt polling)
+  trigger: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] trigger spawned: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] WPR baseline: READ(0x1fa814)=0x08000000 WRITE(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+1004.268ms] WPR sync reg(0x1fa814) 0x08000000 -> 0x08000e00
+  [+1004.268ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000000 -> 0x08000800
+  [+1107.902ms] WPR sync reg(0x1fa814) 0x08000e00 -> 0x08000800
+  [+1107.902ms] T_gsp DETECTED: READ(0x1fa814)=0x08000800 WRITE(0x1fa818)=0x08000800
+  [+1612.910ms] PHASE 2 drop (T_gsp+505.008ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1612.910ms] PHASE 2 drop (T_gsp+505.008ms): GPC1 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1637.468ms] WPR sync reg(0x1fa814) 0x08000800 -> 0x08000880
+  [+1637.468ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000800 -> 0x08000880
+  [+1637.468ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x07f24000
+  [+1637.468ms] WPR1 LOCK DETECTED: READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880 (drop->lock margin 24.566ms)
+  [+1638.476ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1638.476ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1638.524ms] trigger exit: exit=0
+  final: GPC0 OVR=0x00000001 STATUS=0x00000000 OK; GPC1 OVR=0x00000001 STATUS=0x00000000 OK PMC_BOOT_0=0x193000a1 OK
+  final driver binding: nvidia
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check nvidia-smi / dmesg for driver acceptance)
+OVR race succeeded!
+=== 2027-01-01T15:08:27+08:00 nv-ovr-boot done (nvidia_loaded=1) ===
+=== 2027-01-01T15:20:32+08:00 nv-ovr-boot start ===
+BAR0 probe: boot0=0x193000a1 reconf_plm=0xffffffff ovr0=0x0 ovr1=0x0
+RECONFIG_PLM OPEN & OVR=0 -> running OVR race (76 -> 80 SM)...
+ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound (trigger can perform the probe)
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x193000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 2  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000030
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  plan: GPC1 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  PHASE 1 arm: GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+505ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa814, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: nice=-20, SCHED_FIFO:80 (Linux CFS/RT preemption can still interrupt polling)
+  trigger: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] trigger spawned: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] WPR baseline: READ(0x1fa814)=0x08000000 WRITE(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+968.817ms] WPR sync reg(0x1fa814) 0x08000000 -> 0x08000e00
+  [+968.817ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000000 -> 0x08000800
+  [+1072.315ms] WPR sync reg(0x1fa814) 0x08000e00 -> 0x08000800
+  [+1072.315ms] T_gsp DETECTED: READ(0x1fa814)=0x08000800 WRITE(0x1fa818)=0x08000800
+  [+1577.322ms] PHASE 2 drop (T_gsp+505.007ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1577.322ms] PHASE 2 drop (T_gsp+505.007ms): GPC1 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1596.220ms] WPR sync reg(0x1fa814) 0x08000800 -> 0x08000880
+  [+1596.220ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000800 -> 0x08000880
+  [+1596.220ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x07f24000
+  [+1596.220ms] WPR1 LOCK DETECTED: READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880 (drop->lock margin 18.906ms)
+  [+1597.228ms] PHASE 3 restore (WPR1-lock+1.007ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1597.228ms] PHASE 3 restore (WPR1-lock+1.007ms): GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1597.270ms] trigger exit: exit=0
+  final: GPC0 OVR=0x00000001 STATUS=0x00000000 OK; GPC1 OVR=0x00000001 STATUS=0x00000000 OK PMC_BOOT_0=0x193000a1 OK
+  final driver binding: nvidia
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check nvidia-smi / dmesg for driver acceptance)
+OVR race succeeded!
+=== 2027-01-01T15:20:34+08:00 nv-ovr-boot done (nvidia_loaded=1) ===
+=== 2027-01-01T17:37:16+08:00 nv-ovr-boot start ===
+BAR0 probe: boot0=0x193000a1 reconf_plm=0xffffffff ovr0=0x0 ovr1=0x0
+RECONFIG_PLM OPEN & OVR=0 -> running OVR race (76 -> 80 SM)...
+ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound (trigger can perform the probe)
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x193000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 2  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000030
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  plan: GPC1 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  PHASE 1 arm: GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+505ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa814, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: nice=-20, SCHED_FIFO:80 (Linux CFS/RT preemption can still interrupt polling)
+  trigger: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] trigger spawned: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] WPR baseline: READ(0x1fa814)=0x08000000 WRITE(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+1022.028ms] WPR sync reg(0x1fa814) 0x08000000 -> 0x08000e00
+  [+1022.028ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000000 -> 0x08000800
+  [+1125.531ms] WPR sync reg(0x1fa814) 0x08000e00 -> 0x08000800
+  [+1125.531ms] T_gsp DETECTED: READ(0x1fa814)=0x08000800 WRITE(0x1fa818)=0x08000800
+  [+1630.538ms] PHASE 2 drop (T_gsp+505.007ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1630.538ms] PHASE 2 drop (T_gsp+505.007ms): GPC1 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1646.614ms] WPR sync reg(0x1fa814) 0x08000800 -> 0x08000880
+  [+1646.614ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000800 -> 0x08000880
+  [+1646.614ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x07f24000
+  [+1646.614ms] WPR1 LOCK DETECTED: READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880 (drop->lock margin 16.083ms)
+  [+1647.621ms] PHASE 3 restore (WPR1-lock+1.007ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1647.621ms] PHASE 3 restore (WPR1-lock+1.007ms): GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1647.663ms] trigger exit: exit=0
+  final: GPC0 OVR=0x00000001 STATUS=0x00000000 OK; GPC1 OVR=0x00000001 STATUS=0x00000000 OK PMC_BOOT_0=0x193000a1 OK
+  final driver binding: nvidia
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check nvidia-smi / dmesg for driver acceptance)
+OVR race succeeded!
+=== 2027-01-01T17:37:18+08:00 nv-ovr-boot done (nvidia_loaded=1) ===
+=== 2027-01-01T17:45:23+08:00 nv-ovr-boot start ===
+BAR0 probe: boot0=0x193000a1 reconf_plm=0xffffffff ovr0=0x0 ovr1=0x0
+RECONFIG_PLM OPEN & OVR=0 -> running OVR race (76 -> 80 SM)...
+ovr-race: Linux preflight OK: nvidia modules unloaded; target unbound (trigger can perform the probe)
+ovr-race: 0000:01:00.0 PMC_BOOT_0=0x193000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 2  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000030
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  plan: GPC1 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=False
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  PHASE 1 arm: GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+505ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa814, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: nice=-20, SCHED_FIFO:80 (Linux CFS/RT preemption can still interrupt polling)
+  trigger: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] trigger spawned: modprobe -C /dev/null nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var NVreg_DynamicPowerManagement=0x00
+  [+0.000ms] WPR baseline: READ(0x1fa814)=0x08000000 WRITE(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+993.540ms] WPR sync reg(0x1fa814) 0x08000000 -> 0x08000e00
+  [+993.540ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000000 -> 0x08000800
+  [+1096.987ms] WPR sync reg(0x1fa814) 0x08000e00 -> 0x08000800
+  [+1096.987ms] T_gsp DETECTED: READ(0x1fa814)=0x08000800 WRITE(0x1fa818)=0x08000800
+  [+1601.994ms] PHASE 2 drop (T_gsp+505.008ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1601.994ms] PHASE 2 drop (T_gsp+505.008ms): GPC1 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1623.082ms] WPR sync reg(0x1fa814) 0x08000800 -> 0x08000880
+  [+1623.082ms] WPR_ALLOW_WRITE(0x1fa818) 0x08000800 -> 0x08000880
+  [+1623.082ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x07f24000
+  [+1623.082ms] WPR1 LOCK DETECTED: READ(0x1fa814)=0x08000880 WRITE(0x1fa818)=0x08000880 (drop->lock margin 21.095ms)
+  [+1624.089ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1624.089ms] PHASE 3 restore (WPR1-lock+1.008ms): GPC1 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  [+1624.136ms] trigger exit: exit=0
+  final: GPC0 OVR=0x00000001 STATUS=0x00000000 OK; GPC1 OVR=0x00000001 STATUS=0x00000000 OK PMC_BOOT_0=0x193000a1 OK
+  final driver binding: nvidia
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check nvidia-smi / dmesg for driver acceptance)
+OVR race succeeded!
+=== 2027-01-01T17:45:25+08:00 nv-ovr-boot done (nvidia_loaded=1) ===

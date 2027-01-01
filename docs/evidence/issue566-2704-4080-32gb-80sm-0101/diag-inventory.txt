@@ -1,0 +1,82 @@
+===== diag-unlock inventory (read-only; no root, no BAR0) =====
+OS:      Ubuntu 24.04.4 LTS (kernel 7.0.0-42-generic, x86_64)
+CPU:     AMD Ryzen 7 7800X3D 8-Core Processor (8 cores / 16 threads)
+BOARD:   ASUSTeK COMPUTER INC. PRIME B650M-K (system: ASUS System Product Name)
+BIOS:    3042 (09/30/2024)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM:     31218 MiB physical, 2 SMBIOS slots
+RAM SLOT: DIMM 0 16384 MiB @ 6000 MT/s (Asgard VAM5UH60C28AG-CVARBA)
+RAM SLOT: DIMM 0 16384 MiB @ 6000 MT/s (Asgard VAM5UH60C28AG-CVARBA)
+DISK: #0 Samsung SSD 990 PRO 2TB - 1863.0 GiB  GUID=<redacted>
+PART: disk 0 @ 1 MiB size 300 MiB /boot/efi vfat free 288 MiB / 299 MiB  part1 GUID=<redacted>
+PART: disk 0 @ 301 MiB size 1440.5 GiB /home/<user>/Data ntfs3 free 190.9 GiB / 1440.5 GiB  part2 GUID=<redacted>
+PART: disk 0 @ 1440.8 GiB size 1023 MiB (unmounted) ?  part3 GUID=<redacted>
+PART: disk 0 @ 1441.8 GiB size 30.5 GiB (unmounted) ?  part4 GUID=<redacted>
+PART: disk 0 @ 1472.3 GiB size 390.6 GiB / ext4 free 81.4 GiB / 383.4 GiB  part5 GUID=<redacted>
+DISK: #1 Samsung SSD 970 EVO Plus 2TB - 1863.0 GiB  GUID=<redacted>
+PART: disk 1 @ 1 MiB size 557 MiB (unmounted) ?  part1 GUID=<redacted>
+PART: disk 1 @ 558 MiB size 100 MiB (unmounted) ?  part2 GUID=<redacted>
+PART: disk 1 @ 658 MiB size 16 MiB (unmounted) ?  part3 GUID=<redacted>
+PART: disk 1 @ 674 MiB size 499.1 GiB (unmounted) ?  part4 GUID=<redacted>
+PART: disk 1 @ 499.7 GiB size 1.0 GiB (unmounted) ?  part5 GUID=<redacted>
+PART: disk 1 @ 500.8 GiB size 1362.1 GiB (unmounted) ?  part6 GUID=<redacted>
+PCI DEV: 1002:1640 class 0x040300 BDF 0000:0d:00.1
+PCI DEV: 1002:164e class 0x030000 BDF 0000:0d:00.0
+PCI DEV: 1022:14d8 class 0x060000 BDF 0000:00:00.0
+PCI DEV: 1022:14d9 class 0x080600 BDF 0000:00:00.2
+PCI DEV: 1022:14da class 0x060000 BDF 0000:00:01.0
+PCI DEV: 1022:14da class 0x060000 BDF 0000:00:02.0
+PCI DEV: 1022:14da class 0x060000 BDF 0000:00:03.0
+PCI DEV: 1022:14da class 0x060000 BDF 0000:00:04.0
+PCI DEV: 1022:14da class 0x060000 BDF 0000:00:08.0
+PCI DEV: 1022:14db class 0x060400 BDF 0000:00:01.1
+PCI DEV: 1022:14db class 0x060400 BDF 0000:00:01.2
+PCI DEV: 1022:14db class 0x060400 BDF 0000:00:02.1
+PCI DEV: 1022:14db class 0x060400 BDF 0000:00:02.2
+PCI DEV: 1022:14dd class 0x060400 BDF 0000:00:08.1
+PCI DEV: 1022:14dd class 0x060400 BDF 0000:00:08.3
+PCI DEV: 1022:14e0 class 0x060000 BDF 0000:00:18.0
+PCI DEV: 1022:14e1 class 0x060000 BDF 0000:00:18.1
+PCI DEV: 1022:14e2 class 0x060000 BDF 0000:00:18.2
+PCI DEV: 1022:14e3 class 0x060000 BDF 0000:00:18.3
+PCI DEV: 1022:14e4 class 0x060000 BDF 0000:00:18.4
+PCI DEV: 1022:14e5 class 0x060000 BDF 0000:00:18.5
+PCI DEV: 1022:14e6 class 0x060000 BDF 0000:00:18.6
+PCI DEV: 1022:14e7 class 0x060000 BDF 0000:00:18.7
+PCI DEV: 1022:15b6 class 0x0c0330 BDF 0000:0d:00.3
+PCI DEV: 1022:15b7 class 0x0c0330 BDF 0000:0d:00.4
+PCI DEV: 1022:15b8 class 0x0c0330 BDF 0000:0e:00.0
+PCI DEV: 1022:15e3 class 0x040300 BDF 0000:0d:00.6
+PCI DEV: 1022:1649 class 0x108000 BDF 0000:0d:00.2
+PCI DEV: 1022:43f4 class 0x060400 BDF 0000:03:00.0
+PCI DEV: 1022:43f5 class 0x060400 BDF 0000:04:00.0
+PCI DEV: 1022:43f5 class 0x060400 BDF 0000:04:08.0
+PCI DEV: 1022:43f5 class 0x060400 BDF 0000:04:09.0
+PCI DEV: 1022:43f5 class 0x060400 BDF 0000:04:0a.0
+PCI DEV: 1022:43f5 class 0x060400 BDF 0000:04:0b.0
+PCI DEV: 1022:43f5 class 0x060400 BDF 0000:04:0c.0
+PCI DEV: 1022:43f5 class 0x060400 BDF 0000:04:0d.0
+PCI DEV: 1022:43f6 class 0x010601 BDF 0000:0b:00.0
+PCI DEV: 1022:43f7 class 0x0c0330 BDF 0000:0a:00.0
+PCI DEV: 1022:790b class 0x0c0500 BDF 0000:00:14.0
+PCI DEV: 1022:790e class 0x060100 BDF 0000:00:14.3
+PCI DEV: 10de:22bb class 0x040300 BDF 0000:01:00.1
+PCI DEV: 10de:2704 class 0x030000 BDF 0000:01:00.0
+PCI DEV: 10ec:8125 class 0x020000 BDF 0000:08:00.0
+PCI DEV: 144d:a808 class 0x010802 BDF 0000:0c:00.0
+PCI DEV: 144d:a80c class 0x010802 BDF 0000:02:00.0
+PLATFORM: Secure Boot = OFF
+NVIDIA driver: NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  595.99.02  Release Build  (dvs-builder@U22-I3-AF05-06-2)  Wed Aug 26 05:20:50 UTC 2026
+PLATFORM: GSP firmware = active (nvidia-smi)
+GPU 1: NVIDIA GeForce RTX 4080
+GPU 1 PCI: 10de:2704 SUBSYS 179510DE BDF 01:00.0
+GPU 1 family: ad10x (Ada) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 95.03.33.40.5E (nvidia-smi)
+GPU 1 driver: 595.99.02 (nvidia-smi); GSP firmware = active
+GPU 1 RTD3: Linux power/control = on (runtime PM disabled - unlock-retaining shape)
+GPU 1 power mapping: runtime_pm=on/active, PMCSR=D0; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+===== end inventory =====
+ADVISORY: none of the known pre-flight cautions apply
+USB4: Linux Thunderbolt/USB4 subsystem absent (no /sys/bus/thunderbolt/devices)
+inventory complete - read-only, nothing was written
+posting this block? review it and redact anything you consider personal first
