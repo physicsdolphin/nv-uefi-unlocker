@@ -1,0 +1,37 @@
+BDF 0000:03:00.0 PMC=0x40003120 time 06:49:31
+--- repeated full passes over 0x2000 bytes (AINCR) ---
+G0 hashes: ['77bb698917b1:0x2000000', '77bb698917b1:0x2000000', '77bb698917b1:0x2000000', '77bb698917b1:0x2000000', '77bb698917b1:0x2000000', '77bb698917b1:0x2000000']
+G2 hashes: ['652964e85485:0x2000000', '1909e8c702df:0x2000000', '77e4334cecbd:0x2000000', '34369a3d2423:0x2000000', '08f4037d2655:0x2000000', '73f2ac3b130d:0x2000000']
+--- word2 (addr 0x8, contains byte 0x0b) direct reads x20 ---
+G0 port0 word@0x8: {'0x817ea4bd': 20} seq ['0x817ea4bd', '0x817ea4bd', '0x817ea4bd', '0x817ea4bd', '0x817ea4bd', '0x817ea4bd', '0x817ea4bd', '0x817ea4bd', '0x817ea4bd', '0x817ea4bd']
+G2 port0 word@0x8: {'0x17ea4bd': 20} seq ['0x17ea4bd', '0x17ea4bd', '0x17ea4bd', '0x17ea4bd', '0x17ea4bd', '0x17ea4bd', '0x17ea4bd', '0x17ea4bd', '0x17ea4bd', '0x17ea4bd']
+--- direct word reads across sample addrs x5 each ---
+G0 @0x0008: 817ea4bd 817ea4bd 817ea4bd 817ea4bd 817ea4bd
+G0 @0x001c: e0f9d0f9 e0f9d0f9 e0f9d0f9 e0f9d0f9 e0f9d0f9
+G0 @0x0090: 009ffa02 009ffa02 009ffa02 009ffa02 009ffa02
+G0 @0x0098: 9fa00007 9fa00007 9fa00007 9fa00007 9fa00007
+G0 @0x1040: 3e00f9fa 3e00f9fa 3e00f9fa 3e00f9fa 3e00f9fa
+G0 @0x1044: bf001016 bf001016 bf001016 bf001016 bf001016
+G0 @0x1048: 10653e23 10653e23 10653e23 10653e23 10653e23
+G0 @0x1ff8: a0aebcd4 a0aebcd4 a0aebcd4 a0aebcd4 a0aebcd4
+G2 @0x0008: 017ea4bd 017ea4bd 017ea4bd 017ea4bd 017ea4bd
+G2 @0x001c: e0f9d0f9 e0f9d0f9 e0f9d0f9 e0f9d0f9 e0f9d0f9
+G2 @0x0090: 009ffa02 009ffa02 009ffa02 009ffa02 009ffa02
+G2 @0x0098: 9fa00007 1fa00007 9fa00007 9fa00007 1fa00007
+G2 @0x1040: be00f9fa be00f9fa be00f9fa be00f9fa be00f9fa
+G2 @0x1044: 1f001016 1f001016 1f001016 1f001016 1f001016
+G2 @0x1048: 10653e23 10653e23 10653e23 10653e23 10653e23
+G2 @0x1ff8: 20aebcd4 20aebcd4 20aebcd4 20aebcd4 20aebcd4
+--- alternate IMEM ports 0..3, full pass 0x2000 (G2) ---
+G2 port0: rb=0x2000000 diffs_vs_G0=761 first16=d0000c0000fe0400bda47e013100f802 word@0x8=017ea4bd
+port 1 failed rb 0x0
+port 2 failed rb 0x0
+port 3 failed rb 0x0
+--- G2 DMEM passes ---
+G2 DMEM pass 0 rb 0x2000000 sha a26d487c46a8 first4 ['0xbadf548a', '0xbadf548a', '0xbadf548a', '0xbadf548a']
+G2 DMEM pass 1 rb 0x2000000 sha a26d487c46a8 first4 ['0xbadf548a', '0xbadf548a', '0xbadf548a', '0xbadf548a']
+G2 DMEM pass 2 rb 0x2000000 sha a26d487c46a8 first4 ['0xbadf548a', '0xbadf548a', '0xbadf548a', '0xbadf548a']
+G0 IMEMC=01003500 DMEMC=01000a00 CPUCTL=00000060 IRQ=00000000 EXCI=00000000 CPUCTL_ALIAS?=
+G1 IMEMC=01003500 DMEMC=01000a00 CPUCTL=00000060 IRQ=00000000 EXCI=00000000 CPUCTL_ALIAS?=
+G2 IMEMC=01003500 DMEMC=02000000 CPUCTL=00000050 IRQ=00000010 EXCI=00a0508e CPUCTL_ALIAS?=
+G3 IMEMC=01003500 DMEMC=01000a00 CPUCTL=00000060 IRQ=00000000 EXCI=00000000 CPUCTL_ALIAS?=

@@ -1,0 +1,100 @@
+image vbios-step4d-final.bin: 262144 bytes, first4=55aa78eb
+GPU BDF: 0000:03:00.0
+holders of /dev/nvidia*: []
+writing global registry binary key "vbios"...
+  wrote 262150 bytes in 0.00s
+registry now: Binary: "vbios"
+open(/dev/nvidia0) FAILED after 61.07s: errno=5 EIO [Errno 5] Input/output error: '/dev/nvidia0'
+--- registers after failed open ---
+  REG PTOP_SCRATCH0            0x22408 = 0x00000000
+  REG PTOP_SCRATCH1            0x2240c = 0x00000002
+  REG PTOP_SCAL_GPCS           0x22430 = 0x00000004
+  REG PTOP_SCAL_TPC_PER_GPC    0x22434 = 0x00000005
+  REG PTOP_SCAL_FBPS           0x22438 = 0x00000004
+  REG ENUM_RESULTS_SYS         0x120074 = 0x00000004
+  REG ENUM_RESULTS_GPC         0x120078 = 0x00000004
+  REG EN_SW_OVERRIDE           0x21040 = 0x00000001
+  REG OPT_GPC_DISABLE          0x21350 = 0x00000000
+  REG OPT_GPC_DISABLE_CP       0x2122c = 0x00000000
+  REG OPT_TPC_DISABLE          0x21354 = 0x00000000
+  REG OPT_TPC_DISABLE_CP       0x21230 = 0x00000000
+  REG OPT_PES_DISABLE          0x21690 = 0x00000000
+  REG OPT_PES_DISABLE_CP       0x21694 = 0x00000000
+  REG OPT_ZCULL_DISABLE        0x2135c = 0x00000000
+  REG OPT_FBP_DISABLE          0x21364 = 0x00000000
+  REG OPT_FBPA_DISABLE         0x21368 = 0x00000000
+  REG OPT_FBIO_DISABLE         0x2136c = 0x00000000
+  REG OPT_ROP_L2_DISABLE       0x212c4 = 0x00000000
+  REG OPT_ROP_L2_DISABLE_CP    0x212e4 = 0x00000000
+  REG OPT_GPC_DEFECTIVE        0x215c4 = 0x00000000
+  REG OPT_TPC_DEFECTIVE        0x215c8 = 0x00000000
+  REG OPT_PES_DEFECTIVE        0x21698 = 0x00000000
+  REG CTRL_OPT_GPC             0x2181c = 0x00000000
+  REG CTRL_OPT_TPC_GPC(0)      0x21838 = 0x00000000
+  REG CTRL_OPT_TPC_GPC(1)      0x2183c = 0x00000000
+  REG CTRL_OPT_TPC_GPC(2)      0x21840 = 0x00000000
+  REG CTRL_OPT_TPC_GPC(3)      0x21844 = 0x00000000
+  REG STATUS_OPT_GPC           0x21c1c = 0x00000030
+  REG STATUS_OPT_TPC(0)        0x21c38 = 0x00000000
+  REG STATUS_OPT_TPC(1)        0x21c3c = 0x00000000
+  REG STATUS_OPT_TPC(2)        0x21c40 = 0x00000000
+  REG STATUS_OPT_TPC(3)        0x21c44 = 0x00000000
+  REG STATUS_OPT_TPC(4)        0x21c48 = 0x0000001f
+  REG STATUS_OPT_TPC(5)        0x21c4c = 0x0000001f
+  REG STATUS_OPT_PES(0)        0x21dbc = 0x00000000
+  REG STATUS_OPT_PES(1)        0x21dc0 = 0x00000000
+  REG STATUS_OPT_PES(2)        0x21dc4 = 0x00000000
+  REG STATUS_OPT_PES(3)        0x21dc8 = 0x00000000
+  REG STATUS_OPT_FBP           0x21d38 = 0x00000030
+  REG STATUS_OPT_ROP_L2(0)     0x21d70 = 0x00000000
+  REG STATUS_OPT_ROP_L2(4)     0x21d80 = 0x00000003
+  REG STATUS_OPT_ROP_L2(5)     0x21d84 = 0x00000003
+  REG FUSE_PLM                 0x217f8 = 0x000000cf
+  REG FUSE_OPT_PLM             0x217fc = 0x000000ff
+  REG PMU_SCTL                 0x10a240 = 0x00007021
+  REG PMU_SCTL1                0x10a250 = 0x0000000f
+  REG PMU_CPUCTL               0x10a100 = 0x00000040
+  REG PMU_RSTAT0               0x10a0d8 = 0x100000c0
+  REG PMU_RSTAT3               0x10a0dc = 0x008e003f
+  REG PMU_EXCI                 0x10a0d0 = 0x00000011
+  REG PMU_EXCI2                0x10a0bc = 0x00000011
+  REG PMU_iplm                 0x10a280 = 0x0000008f
+  REG PMU_dplm                 0x10a284 = 0x0000008f
+  REG PMU_cplm                 0x10a288 = 0x000000cf
+  REG PMU_exeplm               0x10a28c = 0x000000cf
+  REG PMU_irqtmr               0x10a290 = 0x000000ef
+  REG PMU_mthd                 0x10a294 = 0x000000ff
+  REG PMU_splm                 0x10a298 = 0x000000cf
+  REG PMU_wdtmr                0x10a29c = 0x00000077
+  REG SW_SCRATCH(0)            0x01580 = 0x00000000
+  REG SW_SCRATCH(1)            0x01584 = 0x00000080
+  REG SW_SCRATCH(4)            0x01590 = 0x00002000
+  REG SW_SCRATCH(5)            0x01594 = 0x7000501b
+  REG SW_SCRATCH(6)            0x01598 = 0x2208101b
+  REG SW_SCRATCH(7)_trapstat   0x0159c = 0x00000000
+  REG UDE_POSTCODE(12)         0x015b0 = 0x70000005
+  REG UDE_REG13                0x015b4 = 0x00000000
+  REG SW_SCRATCH(28)           0x015f0 = 0x4d4d4d4d
+  REG THERM_SCRATCH3           0x205e4 = 0x00000007
+  REG THERM_PLM                0x20594 = 0x0000008f
+--- dmesg tail ---
+[   19.564936] audit: audit_backlog=65 > audit_backlog_limit=64
+[   19.566717] audit: type=1400 audit(1798847046.638:7): apparmor="STATUS" operation="profile_load" profile="unconfined" name="ch-checkns" pid=1158 comm="apparmor_parser"
+[   19.572369] audit: audit_lost=1 audit_rate_limit=0 audit_backlog_limit=64
+[   19.587290] audit: type=1400 audit(1798847046.638:8): apparmor="STATUS" operation="profile_load" profile="unconfined" name="buildah" pid=1155 comm="apparmor_parser"
+[   19.587292] audit: type=1400 audit(1798847046.638:9): apparmor="STATUS" operation="profile_load" profile="unconfined" name="chrome" pid=1160 comm="apparmor_parser"
+[   82.396578] nvidia: module license 'NVIDIA' taints kernel.
+[   82.402095] Disabling lock debugging due to kernel taint
+[   82.407415] nvidia: module license taints kernel.
+[   82.817296] nvidia-nvlink: Nvlink Core is being initialized, major device number 237
+
+[   82.834918] nvidia 0000:03:00.0: enabling device (0140 -> 0143)
+[   82.842667] nvidia 0000:03:00.0: vgaarb: VGA decodes changed: olddecodes=io+mem,decodes=none:owns=none
+[   82.968878] NVRM: loading NVIDIA UNIX x86_64 Kernel Module  580.105.08  Wed Oct 29 23:15:11 UTC 2025
+[  149.835735] nvidia-nvlink: Unregistered Nvlink Core, major device number 237
+[  150.631367] nvidia-nvlink: Nvlink Core is being initialized, major device number 237
+
+[  150.649372] nvidia 0000:03:00.0: vgaarb: VGA decodes changed: olddecodes=none,decodes=none:owns=none
+[  150.776707] NVRM: loading NVIDIA UNIX x86_64 Kernel Module  580.105.08  Wed Oct 29 23:15:11 UTC 2025
+[  211.888202] NVRM: GPU 0000:03:00.0: RmInitAdapter failed! (0x25:0x65:1623)
+[  211.895093] NVRM: GPU 0000:03:00.0: rm_init_adapter failed, device minor number 0
