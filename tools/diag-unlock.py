@@ -2967,7 +2967,8 @@ def print_tpc_scan(scan, print_raw_banks=True):
                   f"{matrix['reconf_off_tpcs']} RECONF orange) - surface candidates for an "
                   "OPT/OVR experiment (read-only scan; DEFECT=0 is not a defect-free "
                   "certificate, write path out of scope)")
-        if matrix["defect_tpcs"] > 0 and matrix["disable_off_tpcs"] == 0:
+        if (matrix["defect_tpcs"] > 0 and matrix["disable_off_tpcs"] == 0
+                and matrix["unknown_prot_tpcs"] == 0):
             print("  candidate note: every per-TPC cut carries a DEF/CP marker - "
                   "no non-defect candidate in this scan")
         if matrix["unknown_prot_tpcs"] > 0:

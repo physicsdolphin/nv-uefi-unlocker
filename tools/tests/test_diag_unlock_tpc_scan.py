@@ -290,10 +290,10 @@ class TpcScanReadTests(unittest.TestCase):
     def setUpClass(cls):
         cls.mod = load_diag_unlock()
 
-    def test_ga104_2487_unreadable_gpc_mask_withholds_verdict(self):
-        # #482 的状态行，辅助寄存器模拟为零。只改变 STAT_GPC，保留可读的 OPT_GPC_DISABLE。
+    def _ga104_2487_bar(self, overrides):
+        # #482 的状态行，辅助寄存器模拟为零，未列出的读取直接报错。
         regs = {
-            0: 0xB740_00A1, 0x0082_0350: 3,
+            0: 0xB740_00A1, 0x0082_0350: 3, 0x0082_0C1C: 0x43,
             0x0082_0C38: 0x3F, 0x0082_0C3C: 0x3F,
             0x0082_0C40: 0x31, 0x0082_0C44: 0x31,
             0x0082_0C48: 0x30, 0x0082_0C4C: 0x30,
@@ -309,15 +309,21 @@ class TpcScanReadTests(unittest.TestCase):
         regs.update(dict.fromkeys(self.mod.AMPADA_TPC_DISABLE_CP[:6], 0))
         regs.update(dict.fromkeys((0x823804, 0x823818, 0x820040, 0x8203F0, 0x22470), 0))
 
+        self.assertTrue(overrides.keys() <= regs.keys())
+        regs.update(overrides)
+
         class Bar:
             def rd(self, off):
                 return regs[off]
 
+        return Bar()
+
+    def test_ga104_2487_unreadable_gpc_mask_withholds_verdict(self):
         def report(mask):
-            regs[0x0082_0C1C] = mask
+            bar = self._ga104_2487_bar({0x0082_0C1C: mask})
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                self.mod.print_ampada_pipeline_check(Bar())
+                self.mod.print_ampada_pipeline_check(bar)
             return out.getvalue()
 
         stock = report(0x43)
@@ -336,6 +342,31 @@ class TpcScanReadTests(unittest.TestCase):
                 self.assertNotIn("total:", text)
                 self.assertNotIn("cuts:", text)
                 self.assertNotIn("candidate", text)
+
+    def test_ga104_2487_mixed_protection_withholds_all_marked_note(self):
+        # 模拟 GPC2.TPC0 有 DEF 标记，GPC3.TPC0 的保护信息不完整。
+        def report(def3, cp3):
+            bar = self._ga104_2487_bar({0x82050C: 1, 0x820514: def3, 0x8205A0: cp3})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.mod.dump_tpc(bar)
+            return out.getvalue()
+
+        note = "every per-TPC cut carries a DEF/CP marker"
+        for def3, cp3 in ((0xBADF_5040, 0), (0, 0xFFFF_FFFF)):
+            with self.subTest(def3=def3, cp3=cp3):
+                text = report(def3, cp3)
+                self.assertIn("14/24 TPC active = 28/48 SM", text)
+                self.assertIn("1 protected defect DEF", text)
+                self.assertIn("1 OFF with DEF/CP map n/a", text)
+                self.assertIn("caveat: 1 OFF TPC(s)", text)
+                self.assertNotIn(note, text)
+                self.assertNotIn("no non-defect candidate", text)
+
+        # 任一可读的正标记就能证明该位有保护，另一字不可读不影响它。
+        self.assertIn(note, report(0xBADF_5040, 1))
+        self.assertIn(note, report(1, 0xFFFF_FFFF))
+        self.assertNotIn(note, report(0, 0))
 
     def test_read_tpc_scan_ad107_4060l(self):
         regs = {

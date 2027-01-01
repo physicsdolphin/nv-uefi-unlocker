@@ -1,3 +1,5 @@
+//! Unreleased: omit the claim that every per-TPC cut has a DEF/CP marker
+//! when any individual cut has unknown protection.
 //! 0.9.16 (2027-01-02): Pascal core TPC matrix (STATUS_OPT_TPC_GPC cells,
 //! OPT_TPC_DEFECTIVE [DEF], GP100 2 SM/TPC, STATUS-aware PASCAL ENUM count)
 //! and PRI_RING_PROT PLM annotation, matching tools/diag-unlock.py.
@@ -8945,7 +8947,7 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
                 scan.matrix.reconf_off_tpcs
             );
         }
-        if scan.matrix.defect_tpcs > 0 && scan.matrix.disable_off_tpcs == 0 {
+        if scan.matrix.all_per_tpc_cuts_marked() {
             println!(
                 "  candidate note: every per-TPC cut carries a DEF/CP marker - no non-defect candidate in this scan"
             );
@@ -9849,6 +9851,12 @@ struct TpcMatrix {
     defect_tpcs: u32,
     gpc_disabled_tpcs: u32,
     unknown_prot_tpcs: u32,
+}
+
+impl TpcMatrix {
+    fn all_per_tpc_cuts_marked(&self) -> bool {
+        self.defect_tpcs > 0 && self.disable_off_tpcs == 0 && self.unknown_prot_tpcs == 0
+    }
 }
 
 fn build_tpc_matrix(
@@ -20726,6 +20734,33 @@ mod tests {
         assert_eq!(m.disable_off_tpcs, 2);
         let gpc11 = m.lines.iter().find(|l| l.starts_with("  GPC11")).unwrap();
         assert!(gpc11.contains("[DEF]"), "{gpc11}");
+    }
+
+    #[test]
+    fn tpc_scan_ga104_2487_mixed_protection_withholds_all_marked_note() {
+        // 模拟 GPC2.TPC0 有 DEF 标记，GPC3.TPC0 的保护信息不完整。
+        let matrix = |def3, cp3| {
+            read_tpc_scan(&|off| match off {
+                0x0082_050c => 1,
+                0x0082_0514 => def3,
+                0x0082_05a0 => cp3,
+                _ => ga104_2487_tpc_rd(off),
+            })
+            .matrix
+        };
+        for (def3, cp3) in [(0xbadf_5040, 0), (0, u32::MAX)] {
+            let m = matrix(def3, cp3);
+            assert_eq!((m.active_tpcs, m.gpc_disabled_tpcs), (14, 8));
+            assert_eq!(
+                (m.defect_tpcs, m.disable_off_tpcs, m.unknown_prot_tpcs),
+                (1, 0, 1)
+            );
+            assert!(!m.all_per_tpc_cuts_marked());
+        }
+        // 任一可读的正标记就能证明该位有保护，另一字不可读不影响它。
+        assert!(matrix(0xbadf_5040, 1).all_per_tpc_cuts_marked());
+        assert!(matrix(1, u32::MAX).all_per_tpc_cuts_marked());
+        assert!(!matrix(0, 0).all_per_tpc_cuts_marked());
     }
 
     #[test]
