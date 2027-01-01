@@ -73,7 +73,10 @@
 
 ## 已知边界（如实记录）
 
-- `rebar_route = config` 尚未在任何真机验证；Turing 默认仍为 `xve_pair`。
+- `rebar_route = config` 在本记录写作时尚未实机验证；**2027-01-02 后续更新**：
+  Z170-A + TU106 `10de:1f07` 已实测通过（ECAM 回退、无 SBR、写读回 + base marker 复验 +
+  S4 休眠恢复），见 [tu106-config-route-s4-0102](../tu106-config-route-s4-0102/README.md)；
+  Turing 默认仍为 `xve_pair`。
 - `acpi_widen_map = direct` 的 host/sim 全绿不等于硅片验证：AP TLB shootdown、
   CPU Arch SetMemoryAttributes 行为、Stage C 消费链均未上台架。
 - 直接映射的环境检测按“支持 SME/SEV/TDX 即拒绝不确定情形”fail-closed；AMD 路线
