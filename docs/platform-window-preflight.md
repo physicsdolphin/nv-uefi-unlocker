@@ -182,6 +182,24 @@ PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place 
 读数能预测 OS 的最终池**；旧的 enforce 臂在这类平台上会误杀配方（已随
 `rebar_fit` 移除）。两个计划都打印，避免把"EFI 可见范围"误读成"容量"。
 
+2026-01-01 诊断增补（只读，不改变规划/写入）：预检在正常 profile 追加
+`PLATFORM-BLOCKER: non-chain bridge window(s) inside host aperture: ...`，按大小
+列出 host aperture 内非目标链桥的 PF/NP 窗口（含 BDF 与窗口类型）；ACPI `_CRS`
+trust 拒绝日志附带被拒窗口地址范围；Stage B 无合法放置时在 `REBAR-PLACE: REFUSED`
+后追加 `REBAR-PLACE: REFUSED-DIAG - demand ...; ceiling ...; largest ceiling free
+hole ...; top blockers in ceiling: ...`，把 ceiling 最大空洞与最大占位窗（来自
+`avoid` 时带桥 BDF/类型）直接写清楚。
+
+**`rebar_realloc = best-effort-with-reclaim`（2027-01-01，可选实验档）**：在
+`best-effort`（含 GCD 回退）仍无合法放置时，只对非目标链的 sibling root port
+PF window 做最小缩窗（`reswin::reclaim`）：按该桥 subtree 内 EFI 可见的
+endpoint BAR 与子桥 PF window 计算 1 MiB 粒度最小覆盖窗，无下游资源则禁用该
+PF window；只改 bridge window（不碰 endpoint BAR，因此 #446 的 128 GiB iGPU
+BAR2 不在此列），旧窗内任何跨窗/异常资源都会拒绝该候选。缩窗与目标链扩窗在
+同一 Stage B 保存事务内（cmd/PF 保存→关 MSE→disable-first 写窗→读回→恢复
+cmd），witness/pair 失败一并回滚并读回验证。日志 `REBAR-PLACE: RECLAIM` 记录
+被缩窗的桥 BDF、旧窗与新窗/disabled。
+
 **写入侧护栏（`rebar_check_target`，2026-12-10 修订）**：rebar arm 在任何写之前
 仍读 BAR1 base，但规则从"target 必须整除基址"改为**只拒绝 floor==0**：
 `floor = base & !(size-1)`；floor 非零即允许（硬件把窗口下取整到 floor）。

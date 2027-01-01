@@ -37,6 +37,7 @@ pub mod gcd;
 pub mod map;
 pub mod plan;
 pub mod rebar;
+pub mod reclaim;
 pub mod witness;
 
 pub use bridge::{

@@ -488,7 +488,7 @@ pub fn quadro() -> bool {
     !probe("\\tx-no-quadro.txt")
 }
 
-/// Stage B reallocation policy (`rebar_realloc = shift-only|best-effort`,
+/// Stage B reallocation policy (`rebar_realloc = shift-only|best-effort|best-effort-with-reclaim`,
 /// ini-only by design): `shift-only` allows only InPlace/Move inside the
 /// live parent window (zero bridge writes); `best-effort` is the full
 /// progressive ladder InPlace -> Move -> Expand using a validated

@@ -1203,7 +1203,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     // transaction back with verified readback (halt if the
                     // rollback cannot be verified), while a refusal before
                     // any write stays zero-write. Opt-in:
-                    // `rebar_realloc = shift-only|best-effort` or
+                    // `rebar_realloc = shift-only|best-effort|best-effort-with-reclaim` or
                     // `rebar_place_at = <hex>/<hex>` (operator-pinned
                     // host-decode ceiling, implies best-effort).
                     // The arm plans/witnesses the OS demand = max(select,

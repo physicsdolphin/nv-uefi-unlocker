@@ -1,4 +1,4 @@
-//! Stage B reallocation executor (`rebar_realloc = shift-only|best-effort`
+//! Stage B reallocation executor (`rebar_realloc = shift-only|best-effort|best-effort-with-reclaim`
 //! / `rebar_place_at`, docs/platform-window-preflight.md §8).
 //!
 //! Issue #335 established the containment rule: when the hardware floors
@@ -137,6 +137,29 @@ struct SavedBridge {
     live: Option<Window>,
 }
 
+/// One non-chain sibling root-port window rewrite (opt-in
+/// `rebar_realloc = best-effort-with-reclaim`). `old` must still be live
+/// before the dance; `new = None` disables the prefetchable window.
+#[derive(Clone, Copy)]
+struct ReclaimSpec {
+    proto_idx: usize,
+    loc: (usize, usize, usize, usize),
+    old: Window,
+    new: Option<Window>,
+}
+
+/// Saved state of one reclaim bridge (restored by the same rollback that
+/// restores the target chain, BAR1 and sibling BARs).
+struct SavedReclaim {
+    proto_idx: usize,
+    loc: (usize, usize, usize, usize),
+    cmd: u16,
+    pf_lo: u32,
+    pf_base_hi: u32,
+    pf_limit_hi: u32,
+    live: Option<Window>,
+}
+
 /// Everything the dance must be able to put back, in save order.
 struct Saved {
     gpu_cmd: u16,
@@ -146,6 +169,7 @@ struct Saved {
     /// (spec, saved BAR low dword, saved BAR high dword, saved command
     /// when `owns_cmd`).
     sib: Vec<(SibSpec, u32, u32, Option<u16>)>,
+    reclaim: Vec<SavedReclaim>,
 }
 
 fn pci_at<'a>(protos: &'a [uefi::boot::ScopedProtocol<PciIo>], idx: usize) -> &'a PciIo {
@@ -166,6 +190,7 @@ fn read_saved(
     protos: &[uefi::boot::ScopedProtocol<PciIo>],
     levels: &[BridgeSpec],
     sibs: &[SibSpec],
+    reclaim: &[ReclaimSpec],
 ) -> Option<Saved> {
     let gpu_cmd = gpu_pci.config_read_u16(0x04);
     let bar1_lo = gpu_pci.config_read_u32(0x14);
@@ -203,6 +228,24 @@ fn read_saved(
         sib.push((*s, lo, hi, cmd));
     }
 
+    let mut saved_reclaim = Vec::with_capacity(reclaim.len());
+    for r in reclaim {
+        let p = pci_at(protos, r.proto_idx);
+        let cmd = p.config_read_u16(0x04);
+        let pf_lo = p.config_read_u32(0x24);
+        let pf_base_hi = p.config_read_u32(0x28);
+        let pf_limit_hi = p.config_read_u32(0x2c);
+        saved_reclaim.push(SavedReclaim {
+            proto_idx: r.proto_idx,
+            loc: r.loc,
+            cmd,
+            pf_lo,
+            pf_base_hi,
+            pf_limit_hi,
+            live: decoded_prefetch(pf_lo, pf_base_hi, pf_limit_hi),
+        });
+    }
+
     // Save stability cross-read: the same value twice means the register
     // is not moving under us (a post-SBR settling artifact would fail
     // here, before anything is written).
@@ -221,6 +264,13 @@ fn read_saved(
             p.config_read_u32(sp.off_lo) == *lo
                 && (!sp.g64 || p.config_read_u32(sp.off_lo + 4) == *hi)
                 && cmd.is_none_or(|c| p.config_read_u16(0x04) == c)
+        })
+        && saved_reclaim.iter().all(|sr| {
+            let p = pci_at(protos, sr.proto_idx);
+            sr.cmd == p.config_read_u16(0x04)
+                && sr.pf_lo == p.config_read_u32(0x24)
+                && sr.pf_base_hi == p.config_read_u32(0x28)
+                && sr.pf_limit_hi == p.config_read_u32(0x2c)
         });
     if !stable {
         return None;
@@ -231,6 +281,7 @@ fn read_saved(
         bar1_hi,
         bridges,
         sib,
+        reclaim: saved_reclaim,
     })
 }
 
@@ -314,6 +365,65 @@ fn rollback(
                 );
             }
             ok &= win_ok;
+        }
+    }
+    if !saved.reclaim.is_empty() {
+        // Quiesce every reclaimed sibling port, restore its original PF
+        // window (disable-first decode order), verify the decode, then
+        // restore its command bits. The target chain is already restored
+        // above, so the original sibling window cannot overlap it.
+        for sb in &saved.reclaim {
+            let p = pci_at(protos, sb.proto_idx);
+            p.cfg_write_u16(0x04, sb.cmd & !0x0002);
+        }
+        for sb in &saved.reclaim {
+            let p = pci_at(protos, sb.proto_idx);
+            p.cfg_write_u32(0x2c, 0);
+            p.cfg_write_u32(0x24, sb.pf_lo);
+            p.cfg_write_u32(0x28, sb.pf_base_hi);
+            p.cfg_write_u32(0x2c, sb.pf_limit_hi);
+            let rb = prefetch_window(
+                p.config_read_u16(0x24),
+                p.config_read_u16(0x26),
+                p.config_read_u32(0x28),
+                p.config_read_u32(0x2c),
+            );
+            let want = decoded_prefetch(sb.pf_lo, sb.pf_base_hi, sb.pf_limit_hi);
+            let win_ok = rb == want;
+            detail_log!(
+                "REBAR-PLACE: rollback reclaim {:04x}:{:02x}:{:02x}.{} window readback {:?} (want {:?}) {}",
+                sb.loc.0,
+                sb.loc.1,
+                sb.loc.2,
+                sb.loc.3,
+                rb,
+                want,
+                if win_ok { "OK" } else { "MISMATCH" }
+            );
+            ok &= win_ok;
+        }
+        for sb in saved.reclaim.iter().rev() {
+            let p = pci_at(protos, sb.proto_idx);
+            p.cfg_write_u16(0x04, sb.cmd);
+            let rb = p.config_read_u16(0x04);
+            let mse_ok = rb & 0x0002 == sb.cmd & 0x0002;
+            let full_ok = rb & 0x0007 == sb.cmd & 0x0007;
+            detail_log!(
+                "REBAR-PLACE: rollback reclaim {:04x}:{:02x}:{:02x}.{} cmd readback {rb:#06x} mse={} full(0x7)={}",
+                sb.loc.0,
+                sb.loc.1,
+                sb.loc.2,
+                sb.loc.3,
+                if mse_ok { "OK" } else { "MISMATCH" },
+                if full_ok { "OK" } else { "MISMATCH" }
+            );
+            if !full_ok {
+                info!(
+                    "REBAR-PLACE: WARNING: rollback reclaim {:04x}:{:02x}:{:02x}.{} cmd readback {rb:#06x} differs from saved {:#06x} in IO/MEM/BME bits (mask 0x7) - continuing without halt",
+                    sb.loc.0, sb.loc.1, sb.loc.2, sb.loc.3, sb.cmd
+                );
+            }
+            ok &= mse_ok;
         }
     }
     for (sp, lo, hi, _) in saved.sib.iter().rev() {
@@ -445,6 +555,7 @@ fn begin_dance(
     levels: &[BridgeSpec],
     base: u64,
     sibs: &[SibSpec],
+    reclaim: &[ReclaimSpec],
 ) -> Result<Saved, DanceFail> {
     // Width guard must fail before any config write: a 32-bit sibling BAR
     // cannot carry an above-4G base (the high dword does not exist; the
@@ -459,7 +570,7 @@ fn begin_dance(
             return Err(DanceFail::ZeroWrite);
         }
     }
-    let Some(saved) = read_saved(gpu_pci, protos, levels, sibs) else {
+    let Some(saved) = read_saved(gpu_pci, protos, levels, sibs, reclaim) else {
         info!("REBAR-PLACE: REFUSED - config registers not stable on double read (post-SBR settling?); zero writes");
         return Err(DanceFail::ZeroWrite);
     };
@@ -526,6 +637,23 @@ fn begin_dance(
         info!("REBAR-PLACE: rollback verified - pre-dance config state restored");
     };
 
+    for (spec, sb) in reclaim.iter().zip(saved.reclaim.iter()) {
+        if sb.live != Some(spec.old) {
+            info!(
+                "REBAR-PLACE: REFUSED - live sibling root-port window {:?} at {:04x}:{:02x}:{:02x}.{} does not match the reclaim planning snapshot {:?}; zero writes",
+                sb.live, sb.loc.0, sb.loc.1, sb.loc.2, sb.loc.3, spec.old
+            );
+            return Err(DanceFail::ZeroWrite);
+        }
+        if spec.new == Some(spec.old) {
+            info!(
+                "REBAR-PLACE: REFUSED - reclaim window at {:04x}:{:02x}:{:02x}.{} is unchanged; zero writes",
+                spec.loc.0, spec.loc.1, spec.loc.2, spec.loc.3
+            );
+            return Err(DanceFail::ZeroWrite);
+        }
+    }
+
     // 1. Target-function decode off (MEM|BME clear; config accesses stay
     //    available; covers BAR1 and any sibling BAR on the same fn).
     gpu_pci.cfg_write_u16(0x04, saved.gpu_cmd & !0x0006);
@@ -563,6 +691,90 @@ fn begin_dance(
                 fail("sibling decode off", false);
                 return Err(DanceFail::RolledBack);
             }
+        }
+    }
+
+    // 2b. Sibling root-port reclaim (opt-in best-effort-with-reclaim):
+    //     quiesce each sibling bridge's MSE, rewrite its prefetchable
+    //     window (or disable it when no downstream resource uses it),
+    //     read back the exact decode, then restore its command bits.
+    //     The shrink is part of the same saved transaction; any later
+    //     failure rolls it back together with the target placement.
+    for (spec, sb) in reclaim.iter().zip(saved.reclaim.iter()) {
+        let p = pci_at(protos, spec.proto_idx);
+        p.cfg_write_u16(0x04, sb.cmd & !0x0002);
+        let rb = p.config_read_u16(0x04);
+        let ok = rb & 0x0002 == 0;
+        detail_log!(
+            "REBAR-PLACE: reclaim {:04x}:{:02x}:{:02x}.{} cmd -> {:#06x} (readback {rb:#06x}) {}",
+            spec.loc.0, spec.loc.1, spec.loc.2, spec.loc.3, sb.cmd & !0x0002,
+            if ok { "OK" } else { "MISMATCH" }
+        );
+        if !ok {
+            fail("reclaim MSE off", false);
+            return Err(DanceFail::RolledBack);
+        }
+        let write_ok = match spec.new {
+            Some(w) => {
+                let Some((base_lo, limit_lo, base_hi, limit_hi)) = encode_prefetch_window(w) else {
+                    info!(
+                        "REBAR-PLACE: REFUSED - reclaim window {w:#?} not 1MiB-granular; rolling back"
+                    );
+                    fail("reclaim window encode", false);
+                    return Err(DanceFail::RolledBack);
+                };
+                p.cfg_write_u32(0x2c, 0);
+                p.cfg_write_u32(0x24, (u32::from(limit_lo) << 16) | u32::from(base_lo));
+                p.cfg_write_u32(0x28, base_hi);
+                p.cfg_write_u32(0x2c, limit_hi);
+                prefetch_window(
+                    p.config_read_u16(0x24),
+                    p.config_read_u16(0x26),
+                    p.config_read_u32(0x28),
+                    p.config_read_u32(0x2c),
+                ) == Some(w)
+            }
+            None => {
+                p.cfg_write_u32(0x2c, 0);
+                p.cfg_write_u32(0x24, 0x0000_fff0);
+                p.cfg_write_u32(0x28, 0);
+                p.cfg_write_u32(0x2c, 0);
+                prefetch_window(
+                    p.config_read_u16(0x24),
+                    p.config_read_u16(0x26),
+                    p.config_read_u32(0x28),
+                    p.config_read_u32(0x2c),
+                )
+                .is_none()
+            }
+        };
+        let rb = prefetch_window(
+            p.config_read_u16(0x24),
+            p.config_read_u16(0x26),
+            p.config_read_u32(0x28),
+            p.config_read_u32(0x2c),
+        );
+        detail_log!(
+            "REBAR-PLACE: reclaim {:04x}:{:02x}:{:02x}.{} window {:?} -> {:?} readback {:?} {}",
+            spec.loc.0, spec.loc.1, spec.loc.2, spec.loc.3,
+            Some(spec.old), spec.new, rb,
+            if write_ok { "OK" } else { "MISMATCH" }
+        );
+        if !write_ok {
+            fail("reclaim window write", false);
+            return Err(DanceFail::RolledBack);
+        }
+        p.cfg_write_u16(0x04, sb.cmd);
+        let rb = p.config_read_u16(0x04);
+        let ok = rb & 0x0002 == sb.cmd & 0x0002;
+        detail_log!(
+            "REBAR-PLACE: reclaim {:04x}:{:02x}:{:02x}.{} cmd restored {:#06x} (readback {rb:#06x}) {}",
+            spec.loc.0, spec.loc.1, spec.loc.2, spec.loc.3, sb.cmd,
+            if ok { "OK" } else { "MISMATCH" }
+        );
+        if !ok {
+            fail("reclaim MSE restore", false);
+            return Err(DanceFail::RolledBack);
         }
     }
 
@@ -950,6 +1162,119 @@ fn window_intersection(a: Window, b: Window) -> Option<Window> {
     Window::new(a.start.max(b.start), a.end.min(b.end))
 }
 
+/// Short byte count for placement diagnostics (MiB granular bridge
+/// windows stay exact; sub-MiB endpoint BARs print bytes).
+fn diag_len(len: u64) -> alloc::string::String {
+    if len >= reswin::MIB {
+        alloc::format!("{} MiB", len / reswin::MIB)
+    } else {
+        alloc::format!("{len} B")
+    }
+}
+
+/// Render one blocker with its avoid-set owner when known.
+fn diag_blocker(scan: &crate::platform::PlacementScan, w: &Window) -> alloc::string::String {
+    if let Some(a) = scan.avoid_detail.iter().find(|a| a.win == *w) {
+        alloc::format!(
+            "avoid {:04x}:{:02x}:{:02x}.{} {} [{:#x},{:#x}] {}",
+            a.seg,
+            a.bus,
+            a.dev,
+            a.fun,
+            if a.prefetch { "PF" } else { "NP" },
+            w.start,
+            w.end,
+            diag_len(w.len())
+        )
+    } else if scan.avoid.iter().any(|x| *x == *w) {
+        alloc::format!("avoid [{:#x},{:#x}] {}", w.start, w.end, diag_len(w.len()))
+    } else {
+        alloc::format!("used [{:#x},{:#x}] {}", w.start, w.end, diag_len(w.len()))
+    }
+}
+
+/// Replace every occurrence of one occupancy window with its reclaim
+/// replacement (or remove it when the sibling window is disabled).
+fn replace_occ_window(v: &[Window], old: Window, new: Option<Window>) -> Vec<Window> {
+    let mut out = Vec::with_capacity(v.len() + usize::from(new.is_some()));
+    for w in v {
+        if *w == old {
+            if let Some(n) = new {
+                out.push(n);
+            }
+        } else {
+            out.push(*w);
+        }
+    }
+    out
+}
+
+/// One self-contained line explaining why the planner returned None:
+/// demand, ceiling capacity, largest free hole, and the top occupancy
+/// blockers inside the ceiling (named by bridge when from `avoid`). This
+/// keeps `#535`-style reports from blaming the `_CRS` trust check when a
+/// sibling root port's window is what consumed the host aperture.
+fn log_refusal_diag(
+    scan: &crate::platform::PlacementScan,
+    ceiling: Option<Window>,
+    demand: u64,
+) {
+    let mut occ: Vec<Window> = Vec::new();
+    for w in scan.used.iter().chain(scan.avoid.iter()) {
+        if !occ.iter().any(|x| x == w) {
+            occ.push(*w);
+        }
+    }
+    match ceiling {
+        Some(c) => {
+            let largest = reswin::largest_hole(c, &occ, 0);
+            let mut blockers: Vec<Window> =
+                occ.iter().copied().filter(|w| w.overlaps(&c)).collect();
+            blockers.sort_by_key(|w| (core::cmp::Reverse(w.len()), w.start));
+            let total = blockers.len();
+            let mut list = alloc::string::String::new();
+            for w in blockers.iter().take(4) {
+                if !list.is_empty() {
+                    list.push_str("; ");
+                }
+                list.push_str(&diag_blocker(scan, w));
+            }
+            if total > 4 {
+                list.push_str(&alloc::format!("; (+{} more)", total - 4));
+            }
+            if list.is_empty() {
+                list.push_str("none");
+            }
+            info!(
+                "REBAR-PLACE: REFUSED-DIAG - demand {demand:#x} ({} MiB); ceiling \
+                 [{:#x},{:#x}] ({}); largest ceiling free hole {}; top blockers in \
+                 ceiling: {list}",
+                demand / reswin::MIB,
+                c.start,
+                c.end,
+                diag_len(c.len()),
+                match largest {
+                    Some(h) => alloc::format!(
+                        "[{:#x},{:#x}] ({})",
+                        h.start,
+                        h.end,
+                        diag_len(h.len())
+                    ),
+                    None => alloc::string::String::from("none"),
+                }
+            );
+        }
+        None => {
+            info!(
+                "REBAR-PLACE: REFUSED-DIAG - demand {demand:#x} ({} MiB); no expansion \
+                 ceiling available (pool-only move/in-place); occupancy {} window(s)",
+                demand / reswin::MIB,
+                occ.len()
+            );
+        }
+    }
+}
+
 struct GcdTarget {
     window: Window,
     descriptor: GcdDescriptor,
@@ -1020,7 +1345,8 @@ where
         );
         return refused();
     }
-    let expand_armed = mode == txini::RebarRealloc::BestEffort;
+    let expand_armed = mode.allows_expand();
+    let reclaim_armed = mode.reclaims_siblings();
 
     // Live geometry (inside the claim, post-SBR-restore).
     let bar1_lo = gpu.pci.config_read_u32(0x14);
@@ -1361,7 +1687,159 @@ where
                 }
             }
             placement = retry;
+            ceiling = Some(fb);
             gcd_active = false;
+        }
+    }
+
+    // Opt-in sibling root-port reclaim fallback (rebar_realloc =
+    // best-effort-with-reclaim): when the normal / GCD-fallback planning
+    // left no legal placement, try shrinking non-chain sibling root-port
+    // prefetch windows to the minimal envelope covering their visible
+    // downstream resources (or disable unused ones), then re-plan. Only
+    // expanded placements are accepted; any opened reclaim bridge becomes
+    // part of the same Stage B saved/rollback dance.
+    let mut reclaim_specs: Vec<ReclaimSpec> = Vec::new();
+    if placement.is_none() && expand_armed && reclaim_armed {
+        if let Some(c) = ceiling {
+            let to_geom = |b: &crate::platform::Bridge| reswin::reclaim::BridgeWindow {
+                seg: b.seg,
+                bus: b.bus,
+                dev: b.dev,
+                fun: b.fun,
+                primary: b.primary,
+                secondary: b.secondary,
+                subordinate: b.subordinate,
+                is_root_port: b.is_root_port,
+                prefetch: b.prefetch,
+                mem: b.mem,
+            };
+            let chain_geom: Vec<reswin::reclaim::BridgeWindow> =
+                scan.chain.iter().map(&to_geom).collect();
+            let all_geom: Vec<reswin::reclaim::BridgeWindow> =
+                scan.all_bridges.iter().map(&to_geom).collect();
+            let bars: Vec<reswin::reclaim::EndpointBarWindow> = scan
+                .all_bars
+                .iter()
+                .map(|b| reswin::reclaim::EndpointBarWindow {
+                    seg: b.seg,
+                    bus: b.bus,
+                    win: b.win,
+                })
+                .collect();
+            let mut candidates = reswin::reclaim::sibling_shrink_candidates(
+                &chain_geom,
+                &all_geom,
+                &bars,
+                c,
+            );
+            candidates.sort_by_key(|s| {
+                core::cmp::Reverse(s.old.len().saturating_sub(s.new.map_or(0, |w| w.len())))
+            });
+            if candidates.is_empty() {
+                detail_log!(
+                    "REBAR-PLACE: RECLAIM - no eligible sibling root-port prefetch window overlapping the ceiling"
+                );
+            } else {
+                let try_with = |shrinks: &[reswin::reclaim::ShrinkPlan]| -> Option<ChainPlacement> {
+                    let mut used = scan.used.clone();
+                    let mut avoid = scan.avoid.clone();
+                    for s in shrinks {
+                        used = replace_occ_window(&used, s.old, s.new);
+                        avoid = replace_occ_window(&avoid, s.old, s.new);
+                    }
+                    plan_placement_chain(
+                        bar1,
+                        demand,
+                        &chain_windows,
+                        &used,
+                        Some(c),
+                        &avoid,
+                        &reloc_windows,
+                    )
+                    .filter(|p| matches!(p, ChainPlacement::Expand(_)))
+                };
+                let mut chosen: Vec<reswin::reclaim::ShrinkPlan> = Vec::new();
+                let mut found: Option<ChainPlacement> = None;
+                for cand in &candidates {
+                    if let Some(p) = try_with(core::slice::from_ref(cand)) {
+                        chosen.push(*cand);
+                        found = Some(p);
+                        break;
+                    }
+                }
+                if found.is_none() && candidates.len() > 1 {
+                    if let Some(p) = try_with(&candidates) {
+                        chosen = candidates.clone();
+                        found = Some(p);
+                    }
+                }
+                match found {
+                    Some(p) => {
+                        let mut specs = Vec::with_capacity(chosen.len());
+                        let mut open_ok = true;
+                        for s in &chosen {
+                            let Some(b) = scan.all_bridges.get(s.bridge_index) else {
+                                open_ok = false;
+                                info!(
+                                    "REBAR-PLACE: REFUSED - reclaim candidate bridge index {} out of scan range; zero writes",
+                                    s.bridge_index
+                                );
+                                break;
+                            };
+                            let Some(proto) = open_proto(b.handle) else {
+                                open_ok = false;
+                                info!(
+                                    "REBAR-PLACE: REFUSED - cannot open sibling root port {:04x}:{:02x}:{:02x}.{} PciIo for reclaim; zero writes",
+                                    s.seg, s.bus, s.dev, s.fun
+                                );
+                                break;
+                            };
+                            protos.push(proto);
+                            specs.push(ReclaimSpec {
+                                proto_idx: protos.len() - 1,
+                                loc: (s.seg, s.bus, s.dev, s.fun),
+                                old: s.old,
+                                new: s.new,
+                            });
+                        }
+                        if !open_ok {
+                            return refused();
+                        }
+                        let mut list = alloc::string::String::new();
+                        for s in &chosen {
+                            if !list.is_empty() {
+                                list.push_str("; ");
+                            }
+                            let loc = alloc::format!(
+                                "{:04x}:{:02x}:{:02x}.{}",
+                                s.seg, s.bus, s.dev, s.fun
+                            );
+                            match s.new {
+                                Some(w) => list.push_str(&alloc::format!(
+                                    "{loc} [{:#x},{:#x}] -> [{:#x},{:#x}]",
+                                    s.old.start, s.old.end, w.start, w.end
+                                )),
+                                None => list.push_str(&alloc::format!(
+                                    "{loc} [{:#x},{:#x}] -> disabled",
+                                    s.old.start, s.old.end
+                                )),
+                            }
+                        }
+                        info!(
+                            "REBAR-PLACE: RECLAIM - shrinking sibling root port(s) to enable placement: {list}"
+                        );
+                        placement = Some(p);
+                        reclaim_specs = specs;
+                    }
+                    None => detail_log!(
+                        "REBAR-PLACE: RECLAIM - {} sibling candidate(s) did not enable a legal placement; zero writes",
+                        candidates.len()
+                    ),
+                }
+            }
+        } else {
+            detail_log!("REBAR-PLACE: RECLAIM - no expansion ceiling available; skip");
         }
     }
     match placement {
@@ -1479,7 +1957,7 @@ where
                     changed: false,
                 })
                 .collect();
-            match begin_dance(gpu.pci, &protos, &levels, base, &[]) {
+            match begin_dance(gpu.pci, &protos, &levels, base, &[], &[]) {
                 Err(DanceFail::ZeroWrite) => refused(),
                 Err(DanceFail::RolledBack) => ArmResult {
                     outcome: Outcome::RolledBack,
@@ -1680,7 +2158,7 @@ where
                 }
             }
             let bridges_changed = levels.iter().any(|l| l.changed);
-            match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs) {
+            match begin_dance(gpu.pci, &protos, &levels, plan.base, &sibs, &reclaim_specs) {
                 Err(DanceFail::ZeroWrite) => refused(),
                 Err(DanceFail::RolledBack) => ArmResult {
                     outcome: Outcome::RolledBack,
@@ -1722,6 +2200,7 @@ where
                  zero XVE writes; power state untouched",
                 pool, ceiling
             );
+            log_refusal_diag(&scan, ceiling, demand);
             refused()
         }
     }

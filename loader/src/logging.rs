@@ -175,7 +175,7 @@ const ULTRAFAST_FLUSH_MARKERS: &[&str] = &[
     "REBAR-ECAM: FORCE", "REBAR-ECAM: CRITICAL",
     "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
     "REBAR-PLACE: CRITICAL", "REBAR-PLACE: rollback verified",
-    "REBAR-PLACE: placed",
+    "REBAR-PLACE: placed", "REBAR-PLACE: RECLAIM",
     // #360 slow-console auto-mute durable record (see FLUSH_MARKERS).
     "CONSOLE-AUTO",
 ];
@@ -207,7 +207,7 @@ const CONSOLE_QUIET_MARKERS: &[&str] = &[
     "REBAR-ECAM: FORCE", "REBAR-ECAM: CRITICAL",
     "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
     "REBAR-PLACE: CRITICAL", "REBAR-PLACE: rollback verified",
-    "REBAR-PLACE: placed",
+    "REBAR-PLACE: placed", "REBAR-PLACE: RECLAIM",
 ];
 
 /// Hard-stop / refusal / critical markers: these must never be hidden by

@@ -1162,7 +1162,11 @@ fn crs_hint_detail(seg: usize, bus: u8, root_bdf_hint: (u8, u8, u8)) -> CrsHint 
                         }
                         Some(why) => {
                             note.push_str(&alloc::format!(
-                                "; high window rejected for trust: {why} (log-only)"
+                                "; high window rejected for trust: {why} \
+                                 (window {:#x}-{:#x}, {} MiB, log-only)",
+                                w.start,
+                                w.end,
+                                w.len() / reswin::MIB
                             ));
                             CrsHint {
                                 conf: Confidence::Medium,
@@ -1376,6 +1380,18 @@ pub(crate) fn root_bridge_pools(
     merge_windows(&pref)
 }
 
+/// One non-chain bridge window in the placement avoid-set, with the
+/// owning bridge location for diagnostic logging.
+#[derive(Clone, Copy)]
+pub(crate) struct AvoidWindow {
+    pub(crate) seg: usize,
+    pub(crate) bus: usize,
+    pub(crate) dev: usize,
+    pub(crate) fun: usize,
+    pub(crate) prefetch: bool,
+    pub(crate) win: Window,
+}
+
 /// Everything the Stage B executor (Stage B arm) needs from one live
 /// scan, taken inside the claimed window so the values are what the
 /// hardware shows NOW (the Stage A preflight snapshot is pre-claim).
@@ -1390,10 +1406,18 @@ pub(crate) struct PlacementScan {
     /// overlap; every target-chain ancestor is excluded because its
     /// window is a container, not an obstacle.
     pub(crate) avoid: Vec<Window>,
+    /// Same entries as `avoid`, with the owning bridge and window kind so
+    /// a placement refusal can name the exact blocker in the log.
+    pub(crate) avoid_detail: Vec<AvoidWindow>,
     /// Endpoint BARs currently inside the innermost parent PF window (the
     /// planner's keep/reloc set): the entries `plan_placement_chain` may
     /// relocate when the host decode is disjoint around the move.
     pub(crate) behind_bars: Vec<BarEntry>,
+    /// Full bridge scan (chain + non-chain) for sibling-reclaim planning.
+    pub(crate) all_bridges: Vec<Bridge>,
+    /// Full endpoint BAR scan (target BAR1 excluded) for descendant
+    /// resource containment checks in sibling-reclaim planning.
+    pub(crate) all_bars: Vec<BarEntry>,
     /// EFI root-bridge descriptors (allocations, not capacity).
     pub(crate) host_pools: Vec<Window>,
     /// `_CRS` hint (confidence + best prefetchable pool).
@@ -1443,13 +1467,27 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
     // whole chain is excluded (not just the immediate parent), otherwise
     // a grandparent's own PF window would be treated as a foreign window
     // the expansion must not swallow.
-    let avoid: Vec<Window> = scan
+    let mut avoid: Vec<Window> = Vec::new();
+    let mut avoid_detail: Vec<AvoidWindow> = Vec::new();
+    for b in scan
         .bridges
         .iter()
         .filter(|b| !chain.iter().any(|c| c.same_loc(b)))
-        .flat_map(|b| [b.prefetch, b.mem])
-        .flatten()
-        .collect();
+    {
+        for (prefetch, win) in [(true, b.prefetch), (false, b.mem)] {
+            if let Some(w) = win {
+                avoid.push(w);
+                avoid_detail.push(AvoidWindow {
+                    seg: b.seg,
+                    bus: b.bus,
+                    dev: b.dev,
+                    fun: b.fun,
+                    prefetch,
+                    win: w,
+                });
+            }
+        }
+    }
     // The behind set: endpoint BARs inside the innermost parent PF
     // window. A PF window only serves its own secondary bus, so anything
     // decoding inside it lives behind this parent - exactly the entries
@@ -1484,7 +1522,10 @@ pub(crate) fn placement_scan(gpu: &FoundGpu, target_bar1: Option<Window>) -> Pla
         chain,
         used,
         avoid,
+        avoid_detail,
         behind_bars,
+        all_bridges: scan.bridges.clone(),
+        all_bars: scan.bars.clone(),
         host_pools,
         crs_conf,
         crs_pool,
@@ -1584,6 +1625,52 @@ pub(crate) fn preflight(
     let used = merge_windows(&scan.used);
 
     if !crate::ultrafast() {
+        // Name the non-chain bridge windows sharing the host aperture: a
+        // large sibling root-port reservation is the usual reason an
+        // otherwise valid ReBAR demand cannot find an aligned hole.
+        let mut blockers: Vec<(Window, &Bridge, bool)> = Vec::new();
+        if host_known {
+            for b in &scan.bridges {
+                if chain.iter().any(|c| c.same_loc(b)) {
+                    continue;
+                }
+                if let Some(w) = b.prefetch {
+                    if host_pools.iter().any(|h| h.overlaps(&w)) {
+                        blockers.push((w, b, true));
+                    }
+                }
+                if let Some(w) = b.mem {
+                    if host_pools.iter().any(|h| h.overlaps(&w)) {
+                        blockers.push((w, b, false));
+                    }
+                }
+            }
+        }
+        if !blockers.is_empty() {
+            blockers.sort_by_key(|(w, _, _)| (core::cmp::Reverse(w.len()), w.start));
+            let total = blockers.len();
+            let mut list = alloc::string::String::new();
+            for (w, b, prefetch) in blockers.iter().take(4) {
+                if !list.is_empty() {
+                    list.push_str("; ");
+                }
+                list.push_str(&alloc::format!(
+                    "{:04x}:{:02x}:{:02x}.{} {} [{:#x},{:#x}] {} MiB",
+                    b.seg,
+                    b.bus,
+                    b.dev,
+                    b.fun,
+                    if *prefetch { "PF" } else { "NP" },
+                    w.start,
+                    w.end,
+                    w.len() / reswin::MIB
+                ));
+            }
+            if total > 4 {
+                list.push_str(&alloc::format!("; (+{} more)", total - 4));
+            }
+            info!("PLATFORM-BLOCKER: non-chain bridge window(s) inside host aperture: {list}");
+        }
         for b in &chain {
             info!(
                 "PLATFORM-BRIDGE: {:04x}:{:02x}:{:02x}.{} primary {:02x} covers {:02x}-{:02x} \

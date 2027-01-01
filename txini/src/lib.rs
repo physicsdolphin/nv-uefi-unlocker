@@ -678,6 +678,25 @@ pub enum AcpiPatchMethod {
 pub enum RebarRealloc {
     ShiftOnly,
     BestEffort,
+    /// `best-effort` plus the opt-in sibling root-port reclaim fallback:
+    /// when the normal plan has no legal placement, shrink a non-chain
+    /// sibling root port's prefetch window to the minimal 1 MiB envelope
+    /// covering its visible downstream resources (or disable an unused
+    /// window), then re-plan. Every sibling rewrite is snapshot/readback/
+    /// rollback verified inside the same Stage B transaction.
+    BestEffortWithReclaim,
+}
+
+impl RebarRealloc {
+    /// True when parent-window expansion (including reclaim) is allowed.
+    pub const fn allows_expand(self) -> bool {
+        matches!(self, Self::BestEffort | Self::BestEffortWithReclaim)
+    }
+
+    /// True when the sibling root-port reclaim fallback is armed.
+    pub const fn reclaims_siblings(self) -> bool {
+        matches!(self, Self::BestEffortWithReclaim)
+    }
 }
 
 /// Ampere/Ada 常开岛 ECC 覆写模式 (`ecc = sram|full|off|stock`, 仅 tx.ini, 默认关闭):
@@ -1597,12 +1616,17 @@ pub fn resolve(
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs),
             "rebar_realloc" => {
-                r.rebar_realloc = enum_value(e, &["shift-only", "best-effort"], &mut errs)
-                    .map(|s| match s {
-                        "shift-only" => RebarRealloc::ShiftOnly,
-                        "best-effort" => RebarRealloc::BestEffort,
-                        _ => unreachable!("enum_value only returns listed values"),
-                    });
+                r.rebar_realloc = enum_value(
+                    e,
+                    &["shift-only", "best-effort", "best-effort-with-reclaim"],
+                    &mut errs,
+                )
+                .map(|s| match s {
+                    "shift-only" => RebarRealloc::ShiftOnly,
+                    "best-effort" => RebarRealloc::BestEffort,
+                    "best-effort-with-reclaim" => RebarRealloc::BestEffortWithReclaim,
+                    _ => unreachable!("enum_value only returns listed values"),
+                });
             }
             "acpi_widen" => {
                 if let Some(v) = need_value(e, &mut errs) {
@@ -2369,6 +2393,24 @@ rebar = 02:00.0=15/9
         // rebar_fit was removed: the key is now an unsupported-key warning
         // (no effect) and its marker no longer conflicts with anything.
         assert_eq!(markers_for("rebar_fit"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn rebar_realloc_best_effort_with_reclaim_shape() {
+        assert_eq!(
+            resolve_ok("rebar_realloc = best-effort-with-reclaim").rebar_realloc,
+            Some(RebarRealloc::BestEffortWithReclaim)
+        );
+        assert!(RebarRealloc::BestEffortWithReclaim.allows_expand());
+        assert!(RebarRealloc::BestEffortWithReclaim.reclaims_siblings());
+        assert!(RebarRealloc::BestEffort.allows_expand());
+        assert!(!RebarRealloc::BestEffort.reclaims_siblings());
+        assert!(!RebarRealloc::ShiftOnly.allows_expand());
+        let ok = resolve_ok("rebar_realloc = best-effort-with-reclaim
+rebar_place_at = 128GB/64GB
+");
+        assert_eq!(ok.rebar_realloc, Some(RebarRealloc::BestEffortWithReclaim));
+        assert!(ok.rebar_place_at.is_some());
     }
 
     #[test]
