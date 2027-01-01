@@ -8461,9 +8461,8 @@ fn family_of(boot0: u32) -> Option<(&'static str, &'static [(&'static str, u32)]
     } else if (0x1C0..=0x1CF).contains(&die) {
         Some(("rubin", &FEAT_NONE))
     } else if (0xB70..=0xB7F).contains(&die) {
-        // GA10x BOOT_0 quirk: 0xb7xx00a1 (GA102=0xb74, GA106=0xb76 field-
-        // confirmed 2026-10-28; the "0xb74000a1" note in cmp170hx
-        // register-reference is exactly this). GA100 does NOT do this.
+        // GA10x BOOT_0 quirk: 0xb7xx00a1 (GA102=0xb72, GA104=0xb74,
+        // GA106=0xb76). GA100 reports 0x170 instead.
         Some(("ampere", &FEAT_AMPADA))
     } else {
         None
@@ -19833,6 +19832,110 @@ mod tests {
         assert!(m.lines.iter().any(|l| l.contains("GA104: 6 GPC x 4 TPC")));
     }
 
+    // 桌面 RTX 3060 12 GB（10de:2487，#169 / #482）的只读采样。
+    // 两条路径只共享实际都读取的地址。直接使用采样偏移，避免与解码器共用错误的地址或步长。
+    fn ga104_2487_common_rd(off: u32) -> u32 {
+        match off {
+            0 => 0xb740_00a1,
+            0x0082_0350 => 0x03, // OPT_GPC_DISABLE
+            0x0082_05c4 => 0,    // OPT_GPC_DEFECTIVE
+            0x0082_0c1c => 0x43, // STATUS_OPT_GPC
+            0x0082_0c40 | 0x0082_0c44 => 0x31,
+            0x0082_0c48 | 0x0082_0c4c => 0x30,
+            _ => panic!("unexpected GA104 2487 register read at {off:#010x}"),
+        }
+    }
+
+    fn ga104_2487_tpc_rd(off: u32) -> u32 {
+        match off {
+            0x0082_0c38 | 0x0082_0c3c => 0x3f, // 已禁用的 GPC0/1
+            0x0082_0760 | 0x0082_0764 => 0x0f,
+            0x0082_0768 | 0x0082_076c => 0x01,
+            0x0082_0770 | 0x0082_0774 => 0,
+            0x0082_0838..=0x0082_084c if off & 3 == 0 => 0, // CTRL
+            0x0082_0788..=0x0082_079c if off & 3 == 0 => 0, // RECONF
+            0x0082_0a40..=0x0082_0a54 if off & 3 == 0 => 0, // OVR
+            // GPC0..5 的 DEFECTIVE 和 DISABLE_CP 地址不连续。
+            0x0082_05c8 | 0x0082_0508 | 0x0082_050c | 0x0082_0514 | 0x0082_0564 | 0x0082_05ac => 0,
+            0x0082_0230 | 0x0082_0504 | 0x0082_05f4 | 0x0082_05a0 | 0x0082_04c4 | 0x0082_04cc => 0,
+            // 原始 A/B 两组各 8 个字。B[1]、B[2] 与 GPC、TPC 的 DEFECTIVE 重叠。
+            0x0082_03a0 | 0x0082_03a8 | 0x0082_05c0 => 1,
+            0x0082_03a4 | 0x0082_03ac | 0x0082_03b0 | 0x0082_03b8 => 0,
+            0x0082_05cc | 0x0082_05d4 | 0x0082_05d8 | 0x0082_05dc => 0,
+            0x0082_03b4 | 0x0082_05d0 => 0xbadf_5040,
+            0x0082_03bc => 0x0600,
+            _ => ga104_2487_common_rd(off),
+        }
+    }
+
+    fn ga104_2487_topology_rd(off: u32) -> u32 {
+        match off {
+            0x0002_2430 => 6, // PTOP_SCAL_NUM_GPCS
+            0x0002_2434 => 4, // PTOP_SCAL_TPC_GPC
+            0x0040_9604 => 0x0603_0004,
+            // PRI ringmaster 和 GPC_RS_MAP（最后 5 项不可读）。
+            0x0012_004c | 0x0012_0058 | 0x0012_005c | 0x0012_0060 | 0x0012_0068 => 0,
+            0x0012_0050 => 1,
+            0x0012_006c => 6,
+            0x0012_0070 => 0x0010_0001,
+            0x0012_0074 => 3,
+            0x0012_0078 => 4,
+            0x0012_00a0 | 0x0012_00a4 => 0xffff_ff8f,
+            0x0012_00c0..=0x0012_00d8 if off & 3 == 0 => 0,
+            0x0012_00dc..=0x0012_00ec if off & 3 == 0 => 0xbadf_5040,
+            // 仅四个活动 GR 单元的 UNITS、RED_SWITCH、MYINDEX。
+            0x0050_2608 | 0x0050_a608 => 0x0044_0003,
+            0x0051_2608 | 0x0051_a608 => 0x0044_0004,
+            0x0050_2614 | 0x0050_a614 | 0x0051_2614 | 0x0051_a614 => 0x0a20,
+            0x0050_2618 => 0,
+            0x0050_a618 => 0x0101,
+            0x0051_2618 => 0x0202,
+            0x0051_a618 => 0x0303,
+            _ => ga104_2487_common_rd(off),
+        }
+    }
+
+    #[test]
+    fn tpc_scan_ga104_2487_separates_whole_gpcs_from_opt_cuts() {
+        let (family, in_scope) = family_verdict_by_devid(0x2487);
+        assert!(in_scope && family.starts_with("ga10x"), "{family}");
+        let scan = read_tpc_scan(&ga104_2487_tpc_rd);
+        assert_eq!(scan.name, "GA104");
+        assert_eq!(scan.die_id, 0xb74);
+        assert_eq!(scan.widths, [4; 6]);
+        assert_eq!((scan.full_tpcs, scan.full_sms), (24, 48));
+        assert_eq!(scan.stat_gpc_raw, 0x43);
+        assert_eq!(scan.opt_gpc_disable, 0x03);
+        assert_eq!(scan.opt_gpc_defective, 0);
+        assert_eq!(scan.status, [0x3f, 0x3f, 0x31, 0x31, 0x30, 0x30]);
+        assert_eq!(scan.opt, [0x0f, 0x0f, 1, 1, 0, 0]);
+        assert_eq!(scan.ctrl, [0; 6]);
+        assert_eq!(scan.defective, [0; 6]);
+        assert_eq!(scan.disable_cp, [0; 6]);
+        assert_eq!(scan.reconf, [0; 6]);
+        assert_eq!(scan.ovr, [0; 6]);
+
+        let m = &scan.matrix;
+        assert_eq!((m.active_tpcs, m.active_sms), (14, 28));
+        assert_eq!(m.gpc_disabled_tpcs, 8);
+        assert_eq!(m.disable_off_tpcs, 2);
+        assert_eq!((m.fuse_off_tpcs, m.reconf_off_tpcs), (2, 0));
+        assert_eq!(m.defect_tpcs, 0);
+        assert_eq!(m.unknown_prot_tpcs, 0);
+        assert_eq!(m.bad_gpcs, 0);
+        for gpc in 0..6 {
+            let label = format!("  GPC{gpc} ");
+            let row = m.lines.iter().find(|l| l.starts_with(&label)).unwrap();
+            let cells = match gpc {
+                0 | 1 => "[OFF] [OFF] [OFF] [OFF]",
+                2 | 3 => "[OFF] [ ON] [ ON] [ ON]",
+                _ => "[ ON] [ ON] [ ON] [ ON]",
+            };
+            assert!(row.contains(cells), "{row}");
+            assert_eq!(row.contains("GPC disabled"), gpc < 2, "{row}");
+        }
+    }
+
     #[test]
     fn tpc_matrix_ga106_3060_marks_defect_and_ignores_bit5() {
         // 3060 12GB: GPC0=0x28 (TPC3 off + bit5 sentinel), GPC1/2=0x20 sentinel;
@@ -22154,6 +22257,35 @@ mod tests {
         ) && n.contains("unit0->GPC1")
             && n.contains("unit4->GPC5")));
         print_topology_diag(&rd, "turing");
+    }
+
+    #[test]
+    fn topology_ga104_2487_dense_gr_units_map_to_gpc2_through_5() {
+        let boot0 = ga104_2487_topology_rd(0);
+        let (family, _) = family_of(boot0).unwrap();
+        assert_eq!(family, "ampere");
+        let rep = analyze_topology(&ga104_2487_topology_rd, boot0, family);
+        assert_eq!(rep.ptop_gpc, Some(6));
+        assert_eq!(rep.gr_gpc_count, Some(4));
+        assert_eq!(rep.ring.enum_gpc, 4);
+        assert_eq!(rep.status_disabled_mask, Some(0x03));
+        assert_eq!(rep.status_active_mask, Some(0x3c));
+        assert_eq!(rep.status_ignored_bits, Some(0x40));
+        assert_eq!(rep.expected_active_gpc, Some(4));
+        assert_eq!(rep.gr_unit_stride, 0x8000);
+        let units: Vec<_> = rep
+            .gr_units
+            .iter()
+            .map(|u| (u.unit, u.gpc, u.tpc_count))
+            .collect();
+        assert_eq!(
+            units,
+            [(0, 2, Some(3)), (1, 3, Some(3)), (2, 4, Some(4)), (3, 5, Some(4))]
+        );
+        assert_eq!(rep.gr_tpc_sum, Some(14));
+        assert_eq!(rep.status_active_tpcs, Some(14));
+        assert!(!rep.status_active_tpcs_partial);
+        assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
     }
 
     #[test]
