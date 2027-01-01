@@ -1145,7 +1145,7 @@ pub(crate) fn gcd_may_escape_low_pools(
     crs_pool: Option<Window>,
     demand: u64,
 ) -> bool {
-    if demand <= reswin::FOUR_GIB {
+    if demand < reswin::FOUR_GIB {
         return false;
     }
     for pool in host_pools.iter().copied().chain(crs_pool) {
