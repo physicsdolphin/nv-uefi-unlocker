@@ -1851,8 +1851,16 @@ where
             detail_log!("REBAR-PLACE: RECLAIM - no expansion ceiling available; skip");
         }
     }
-    if mode == txini::RebarRealloc::Auto && placement.is_some() {
-        detail_log!("REBAR-PLACE: AUTO ladder - best-effort planning succeeded; reclaim tier not needed");
+    if mode == txini::RebarRealloc::Auto {
+        if placement.is_some() {
+            if reclaim_specs.is_empty() {
+                detail_log!("REBAR-PLACE: AUTO ladder - best-effort planning succeeded; reclaim tier not needed");
+            } else {
+                detail_log!("REBAR-PLACE: AUTO ladder - best-effort planning found no legal placement; reclaim tier succeeded");
+            }
+        } else {
+            detail_log!("REBAR-PLACE: AUTO ladder - best-effort and reclaim planning found no legal placement; zero writes");
+        }
     }
 
     // Prefer preserving existing sibling BAR addresses when the
