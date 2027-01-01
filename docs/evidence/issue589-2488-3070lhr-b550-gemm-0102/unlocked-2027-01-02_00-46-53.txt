@@ -1,0 +1,11 @@
+GPU      : NVIDIA GeForce RTX 3070
+Driver   : 12.8 (torch 2.11.0+cu128)
+Workload : matmul 8192x8192 @ 8192x8192, median of 15, CUDA-event timed
+----------------------------------------------------------------
+FP16 (tensor)                   13.94 ms     78.85 TFLOPS
+BF16 (tensor)                   14.04 ms     78.30 TFLOPS
+TF32 (tensor)                   28.17 ms     39.03 TFLOPS
+FP32 (CUDA-core CONTROL)        69.79 ms     15.75 TFLOPS
+----------------------------------------------------------------
+Compare across boots: FP16/BF16/TF32 should rise (~2x unlocked);
+FP32 CONTROL should stay flat (rules out clocks/power artifacts).

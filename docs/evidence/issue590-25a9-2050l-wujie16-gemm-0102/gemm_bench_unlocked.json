@@ -1,0 +1,98 @@
+{
+  "label": "unlocked",
+  "torch": "2.16.0+cu135",
+  "cuda": "13.5",
+  "device": "NVIDIA GeForce RTX 2050",
+  "sm_count": 16,
+  "timestamp": "2027-01-02 01:13:50",
+  "runs": [
+    {
+      "size": 4096,
+      "kind": "fp16",
+      "median_ms": 9.916,
+      "tflops": 13.86,
+      "tflops_min": 12.73,
+      "tflops_max": 14.25,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 51.05701446533203
+    },
+    {
+      "size": 4096,
+      "kind": "bf16",
+      "median_ms": 6.157,
+      "tflops": 22.32,
+      "tflops_min": 20.95,
+      "tflops_max": 22.38,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 51.05677032470703
+    },
+    {
+      "size": 4096,
+      "kind": "tf32",
+      "median_ms": 13.941,
+      "tflops": 9.86,
+      "tflops_min": 9.22,
+      "tflops_max": 10.31,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 51.056732177734375
+    },
+    {
+      "size": 4096,
+      "kind": "fp32",
+      "median_ms": 41.423,
+      "tflops": 3.32,
+      "tflops_min": 3.08,
+      "tflops_max": 3.32,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 51.05729675292969
+    },
+    {
+      "size": 8192,
+      "kind": "fp16",
+      "median_ms": 89.361,
+      "tflops": 12.3,
+      "tflops_min": 11.94,
+      "tflops_max": 12.99,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 72.19548034667969
+    },
+    {
+      "size": 8192,
+      "kind": "bf16",
+      "median_ms": 87.94,
+      "tflops": 12.5,
+      "tflops_min": 11.9,
+      "tflops_max": 13.13,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 72.19528198242188
+    },
+    {
+      "size": 8192,
+      "kind": "tf32",
+      "median_ms": 110.541,
+      "tflops": 9.95,
+      "tflops_min": 9.5,
+      "tflops_max": 10.16,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 72.1947021484375
+    },
+    {
+      "size": 8192,
+      "kind": "fp32",
+      "median_ms": 326.792,
+      "tflops": 3.36,
+      "tflops_min": 3.33,
+      "tflops_max": 3.44,
+      "iters": 20,
+      "warmup": 5,
+      "checksum": 72.1963119506836
+    }
+  ]
+}

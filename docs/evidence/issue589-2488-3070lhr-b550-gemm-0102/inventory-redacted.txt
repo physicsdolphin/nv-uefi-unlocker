@@ -1,0 +1,77 @@
+===== ssdiag inventory v0.9.14 (read-only; no admin, no driver) =====
+OS:      Windows 11 25H2 build 26200.10251
+CPU:     AMD Ryzen 5 5600X 6-Core Processor              (family 25 model 0x21 stepping 0, 6 cores / 12 threads)
+BOARD:   ASUS System Product Name (board: ASUSTeK COMPUTER INC. ROG STRIX B550-F GAMING (WI-FI))
+BIOS:    3636 (01/04/2026)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM: 32680 MiB physical, 4 SMBIOS slots
+RAM SLOT: DIMM_A1 8192 MiB @ 3200 MT/s (Corsair CMH16GX4M2E3200C16)
+RAM SLOT: DIMM_A2 8192 MiB @ 3200 MT/s (G Skill Intl F4-3600C18-8GTZN)
+RAM SLOT: DIMM_B1 8192 MiB @ 3200 MT/s (Corsair CMH16GX4M2E3200C16)
+RAM SLOT: DIMM_B2 8192 MiB @ 3200 MT/s (G Skill Intl F4-3600C18-8GTZN)
+DISK: #0 <redacted>
+DISK: #1 <redacted>
+DISK: #2 <redacted>
+PART: disk 0 <redacted>
+PART: disk 0 <redacted>
+PART: disk 1 <redacted>
+PART: disk 1 <redacted>
+PART: disk 1 <redacted>
+PART: disk 1 <redacted>
+PART: disk 2 <redacted>
+PCI DEV: AMD PCI (1022:1485)
+PCI DEV: AMD PCI (1022:148a)
+PCI DEV: AMD PSP 11.0 Device (1022:1486)
+PCI DEV: AMD SMBus (1022:790b)
+PCI DEV: High Definition Audio Controller (1022:1487)
+PCI DEV: High Definition Audio Controller (10de:228b)
+PCI DEV: Intel(R) Ethernet Controller (2) I225-V (8086:15f3)
+PCI DEV: Intel(R) Wi-Fi 6 AX200 160MHz (8086:2723)
+PCI DEV: NVIDIA GeForce RTX 3070 (10de:2488)
+PCI DEV: PCI standard ISA bridge (1022:790e)
+PCI DEV: PCI standard host CPU bridge (1022:1440)
+PCI DEV: PCI standard host CPU bridge (1022:1441)
+PCI DEV: PCI standard host CPU bridge (1022:1442)
+PCI DEV: PCI standard host CPU bridge (1022:1443)
+PCI DEV: PCI standard host CPU bridge (1022:1444)
+PCI DEV: PCI standard host CPU bridge (1022:1445)
+PCI DEV: PCI standard host CPU bridge (1022:1446)
+PCI DEV: PCI standard host CPU bridge (1022:1447)
+PCI DEV: PCI standard host CPU bridge (1022:1480)
+PCI DEV: PCI standard host CPU bridge (1022:1482)
+PCI DEV: PCI-to-PCI Bridge (1022:1483)
+PCI DEV: PCI-to-PCI Bridge (1022:1484)
+PCI DEV: PCI-to-PCI Bridge (1022:43e9)
+PCI DEV: PCI-to-PCI Bridge (1022:43ea)
+PCI DEV: Standard NVM Express Controller (15b7:5019)
+PCI DEV: Standard SATA AHCI Controller (1022:43eb)
+PCI DEV: USB xHCI Compliant Host Controller (1022:149c)
+PCI DEV: USB xHCI Compliant Host Controller (1022:43ee)
+GPU 1: NVIDIA GeForce RTX 3070
+GPU 1 PCI: 10de:2488 SUBSYS 15017377 BDF 07:00.0
+GPU 1 family: ga10x (Ampere GA103/104/106/107) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.04.46.40.d6 (nvapi)
+GPU 1 driver: 32.0.16.2147 (621.47), dated 11-28-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed) - a cleared canary pairs with this line; fix = FAQ #relock-winrtd3 / tools/disable-rtd3.ps1
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000089
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = ON
+PLATFORM: core isolation (HVCI)       = ON
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI fallback decides when SDEV is present)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+PLATFORM: blocklist/HVCI gate is ON, but that alone refuses nothing here.
+  The pinned pmxdrv hash is NOT on the current Microsoft blocklist (checked
+  2026-11 against the OS-delivered and downloadable policies); it loads or
+  fails on the signature gate above, not on this one.
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: none of the known pre-flight cautions apply
+inventory complete - read-only, nothing was loaded or written
+posting this block? review it and redact anything you consider personal first

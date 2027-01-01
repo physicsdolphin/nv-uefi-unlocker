@@ -1,0 +1,65 @@
+===== ssdiag inventory v0.8.24 (read-only; no admin, no driver) =====
+OS:      Windows 11 25H2 build 26200.10253
+CPU:     12th Gen Intel(R) Core(TM) i7-12700H (family 6 model 0x9a stepping 3, 14 cores / 20 threads)
+BOARD:   MECHREVO WUJIE16 Pro (board: MECHREVO WUJIE16 Pro)
+BIOS:    Q3ANWJ.16 (12/09/2022)
+CHASSIS: laptop/portable (SMBIOS chassis type 10)
+RAM: 65277 MiB physical, 2 SMBIOS slots
+RAM SLOT: Controller0-ChannelA-DIMM0 32768 MiB @ 3200 MT/s (Micron Technology 16ATF4G64HZ-3G2FZ)
+RAM SLOT: Controller1-ChannelA-DIMM0 32768 MiB @ 3200 MT/s (Micron Technology MTA16ATF4G64HZ-3G2BZ)
+DISK: #0 Dahua C900 PLUS M.2 2280 NVMe 1TB SSD - 953.8 GiB
+DISK: #1 INTEL SSDPEKNW512G8 - 476.9 GiB
+DISK: #2 USB3.0 Super Speed SCSI Disk Device - 931.5 GiB
+PART: disk 0 @ 1 MiB size 953.8 GiB D: NTFS "工作数据" free 306.6 GiB / 953.8 GiB
+PART: disk 1 @ 1 MiB size 100 MiB (no letter) FAT32 free 60 MiB / 96 MiB
+PART: disk 1 @ 117 MiB size 475.5 GiB C: NTFS "系统" free 150.3 GiB / 475.5 GiB
+PART: disk 1 @ 475.6 GiB size 1.2 GiB (no letter) NTFS free 114 MiB / 1.2 GiB
+PART: disk 2 @ 1 MiB size 928.5 GiB F: NTFS free 169.3 GiB / 928.5 GiB
+PART: disk 2 @ 928.5 GiB size 2.9 GiB E: FAT32 "NVUNLOCK" free 2.9 GiB / 2.9 GiB
+PCI DEV: Intel(R) Host Bridge/DRAM Registers - 4641 (8086:4641)
+PCI DEV: Intel(R) Innovation Platform Framework Processor Participant (8086:461d)
+PCI DEV: Intel(R) Iris(R) Xe Graphics (8086:46a6)
+PCI DEV: Intel(R) LPC Controller - 5182 (8086:5182)
+PCI DEV: Intel(R) Management Engine Interface #1 (8086:51e0)
+PCI DEV: Intel(R) PEG10 - 460D (8086:460d)
+PCI DEV: Intel(R) PEG60 - 464D (8086:464d)
+PCI DEV: Intel(R) PEG62 - 463D (8086:463d)
+PCI DEV: Intel(R) SMBus - 51A3 (8086:51a3)
+PCI DEV: Intel(R) SPI (flash) Controller - 51A4 (8086:51a4)
+PCI DEV: Intel(R) Serial IO I2C Host Controller - 51E8 (8086:51e8)
+PCI DEV: Intel(R) Shared SRAM - 51EF (8086:51ef)
+PCI DEV: Intel(R) Wi-Fi 6 AX201 160MHz (8086:51f0)
+PCI DEV: Intel(R) 平台监控技术驱动程序 (8086:467d)
+PCI DEV: NVIDIA GeForce RTX 2050 (10de:25a9)
+PCI DEV: 标准 NVM Express 控制器 (1e4b:1202)
+PCI DEV: 标准 NVM Express 控制器 (8086:f1a8)
+PCI DEV: 符合 USB xHCI 的主机控制器 (8086:461e)
+PCI DEV: 符合 USB xHCI 的主机控制器 (8086:51ed)
+PCI DEV: 英特尔® 智音技术总线 (8086:51c8)
+GPU 1: NVIDIA GeForce RTX 2050
+GPU 1 PCI: 10de:25a9 SUBSYS 551D1B50 BDF 01:00.0
+GPU 1 family: ga10x (Ampere GA103/104/106/107) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.07.5e.00.39 (nvapi)
+GPU 1 driver: 32.0.16.2147 (621.47), dated 11-28-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = 0 (suppressed) - the driver will not park this card; the unlock-retaining shape (#254/#266)
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = ON
+PLATFORM: core isolation (HVCI)       = ON
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI may still say 2; fail-closed below)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+PLATFORM: blocklist/HVCI gate is ON, but that alone refuses nothing here.
+  The pinned pmxdrv hash is NOT on the current Microsoft blocklist (checked
+  2026-11 against the OS-delivered and downloadable policies); it loads or
+  fails on the signature gate above, not on this one.
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: laptop chassis - the volatile unlock can drop on sleep/RTD3/MUX events; note the display mode (hybrid vs dGPU-direct) when reporting (FAQ: losing the unlock)
+inventory complete - read-only, nothing was loaded or written
+posting this block? review it and redact anything you consider personal first

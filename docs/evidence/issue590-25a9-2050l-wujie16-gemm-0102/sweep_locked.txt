@@ -1,0 +1,20 @@
+torch=2.16.0+cu135 device=NVIDIA GeForce RTX 2050
+     N | fp16 default  fp16 strict | bf16 default  bf16 strict | unit=TFLOPS
+  2048 |        11.31        11.28 |        11.46        11.49 |
+  3072 |        11.67        12.50 |        14.02        14.01 |
+  4096 |        12.66        12.33 |        14.17        14.17 |
+  5120 |        11.59        11.98 |        14.13        14.06 |
+  6144 |        13.37        13.82 |        14.05        13.79 |
+  7168 |        12.43        12.73 |        12.45        12.69 |
+  8192 |        12.09        11.97 |        12.07        11.89 |
+ 10240 |        12.59        12.54 |        11.30        11.50 |
+
+summary (TFLOPS):
+{'size': 2048, 'fp16_default': 11.31, 'fp16_strict': 11.28, 'bf16_default': 11.46, 'bf16_strict': 11.49}
+{'size': 3072, 'fp16_default': 11.67, 'fp16_strict': 12.5, 'bf16_default': 14.02, 'bf16_strict': 14.01}
+{'size': 4096, 'fp16_default': 12.66, 'fp16_strict': 12.33, 'bf16_default': 14.17, 'bf16_strict': 14.17}
+{'size': 5120, 'fp16_default': 11.59, 'fp16_strict': 11.98, 'bf16_default': 14.13, 'bf16_strict': 14.06}
+{'size': 6144, 'fp16_default': 13.37, 'fp16_strict': 13.82, 'bf16_default': 14.05, 'bf16_strict': 13.79}
+{'size': 7168, 'fp16_default': 12.43, 'fp16_strict': 12.73, 'bf16_default': 12.45, 'bf16_strict': 12.69}
+{'size': 8192, 'fp16_default': 12.09, 'fp16_strict': 11.97, 'bf16_default': 12.07, 'bf16_strict': 11.89}
+{'size': 10240, 'fp16_default': 12.59, 'fp16_strict': 12.54, 'bf16_default': 11.3, 'bf16_strict': 11.5}
