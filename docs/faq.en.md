@@ -1076,6 +1076,8 @@ sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --
 - Xid counting only includes lines for the target BDF (or untagged lines); when dmesg is unreadable it tells you to check `journalctl -k` manually.
 - `--dry-run` is read-only and cannot be combined with mutating flags such as `--force-diag`/`--fuse-json`.
 
+Why the SBR is required (the #555 same-boot comparison: plain module reload leaves CUDA at 20 SM, FLR fails, SBR succeeds) is documented in [Linux OVR hot reload: mechanism and #555 field evidence](linux-ovr-hot-reload.en.md) ([中文](linux-ovr-hot-reload.md)).
+
 <a id="cmp-mining-hot-reset"></a>
 
 ## On 30HX / 40HX / 50HX mining cards, why won't a Windows Hot Reset bring Gen3 back?
