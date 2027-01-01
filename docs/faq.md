@@ -16,6 +16,7 @@
 - [确认倒计时被“幽灵按键”中止（卡键）](#ghost-key)
 - [怎样在系统内检查或修复解锁？](#ssdiag)
 - [OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？](#ovr-code43)
+- [Linux 上怎么做 OVR TPC 解锁？为什么热 race 需要 secondary bus reset？](#ovr-linux)
 - [30HX / 40HX / 50HX 矿卡上，为什么不能靠 Windows Hot Reset 找回 Gen3？](#cmp-mining-hot-reset)
 - [pmxdrv.sys 的安全模型与权衡（必读披露）](#pmxdrv)
 - [杀毒软件报毒怎么办？](#av-fp)
@@ -1031,9 +1032,48 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 
 **安全使用警告（2026-12-31 补充，[#416](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/416#issuecomment-8242043662)）：** 在 Ada（AD102/AD103/AD104/AD107）或实验性 GA10x 上用 `ssdiag --ovr-race` 完成 TPC RECONF 解锁后，`GPC_OVR` 会留在 `RECONF`、`RECONFIG_PLM` 保持打开。此时若用设备管理器做**普通禁用→启用**、`pnputil /restart-device`、驱动重装/升级或任何让驱动重新初始化的操作，驱动启动时 `OVR=1` 已对签名 `SEC2 AHESASC` 可见；它会把扩展拓扑与 stock fuse 拓扑比对并失败（`SEC2_MBOX0=0x9F`），Windows 报 **Code 43**（`CM_PROB_FAILED_POST_START`）。这不是显卡损坏。
 
-- **正确做法**：解锁后的每一次禁用/启用、重启设备或驱动重初始化都必须用 `ssdiag --ovr-race --sync-wpr --select <id>`（Linux 对应 `diag-unlock.py --ovr-race`），由工具完成“禁用 → Phase 1 arm `OVR=1` → 启用 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`”的三段维护窗口；不要用设备管理器的普通开关。
+- **正确做法**：解锁后的每一次禁用/启用、重启设备或驱动重初始化都必须用 `ssdiag --ovr-race --sync-wpr --select <id>`（Linux 见 [Linux 上怎么做 OVR TPC 解锁](#ovr-linux)），由工具完成“禁用 → Phase 1 arm `OVR=1` → 启用 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`”的三段维护窗口；不要用设备管理器的普通开关。
 - **已经 Code 43 的救回**：只要有基本显示输出，Code 43 的 PCI function/BAR0 通常仍映射，`RECONFIG_PLM` 仍在；管理员重新运行同一条 `ssdiag --ovr-race --sync-wpr --select <id>` 即可救回，成功判据是最终 `device PnP after trigger: ... problem=0` 与设备管理器/驱动正常。
 - **无法救回的情况**：若工具的预检拒绝（BAR0 identity 改变/映射丢失，或 `RECONFIG_PLM` 已关闭），不要反复开关；需重放 UEFI loader 事务重新打开 `RECONFIG_PLM` 并在 `OVR=0` 交棒后再跑 race。
+
+<a id="ovr-linux"></a>
+
+## Linux 上怎么做 OVR TPC 解锁？
+
+前提：本 boot 已通过 UEFI loader 打开 `RECONFIG_PLM`；只支持 Ada 的 plain `[REC]` 切口（GA10x 需显式 `--gpc/--ovr-mask`）。
+
+**一条命令**（`--ovr-auto`，首次在 AD107 `28a1` 实测，见 [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)）：
+
+```bash
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-auto
+```
+
+它依次检查 loader 状态 → 保存/停止 GPU 服务和持有者 → 卸载 nvidia → **secondary bus reset** → 修 PCI CMD → 清残留 OVR → race → 按 #237 顺序加载驱动 → 恢复服务 → 验证 CUDA/NVML SM 数，失败时按 OVR 残留/驱动状态做 recover。默认 `--sync-wpr --sync-timeout-ms 20000`，trigger 为 `modprobe nvidia NVreg_DynamicPowerManagement=0x00`。
+
+**手工步骤**：
+
+1. 停 `display-manager`、`nvidia-powerd`、`nvidia-cdi-refresh.path`/`.service` 等 GPU 服务和 `/dev/nvidia*` 持有者；`echo on > /sys/bus/pci/devices/<bdf>/power/control`。
+2. `sudo modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia`。
+3. 本 boot 已加载过 nvidia 时做 **secondary bus reset**（必须模块已卸载）：
+   ```bash
+   echo bus | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
+   echo 1   | sudo tee /sys/bus/pci/devices/<bdf>/reset
+   echo default | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
+   ```
+   不做这步的热重载，驱动仍只认 20 SM（[#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)）。
+4. `sudo setpci -s <bus:dev.fn> 04.w=0007`（卸载后 PCI CMD 常被清成 `0003`，BAR0 读全 F，issue #472）。
+5. 清残留 OVR：`sudo python3 tools/diag-unlock.py --bdf <bdf> --target-offset 0x820a40 --value 0`（GPC0..2 均为 0；残留 OVR 会让下一次 race 拒绝或在 OVR=1 时驱动初始化失败）。
+6. race：
+   ```bash
+   sudo python3 tools/diag-unlock.py --bdf <bdf> --ovr-race --sync-wpr \
+        --sync-timeout-ms 20000 \
+        --trigger-cmd 'modprobe nvidia NVreg_DynamicPowerManagement=0x00'
+   ```
+   nvidia 被 modprobe.d 屏蔽/`alias nvidia off` 时，trigger 用 `modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00`。
+7. 按 #237 顺序加载：`nvidia` → `nvidia_modeset` → `nvidia_uvm` → `nvidia_drm modeset=1 fbdev=1`（旧驱动无 `fbdev` 参数时去掉），再 `power/control=on`，起回服务。
+8. 验证：diag 报 `VERDICT: UNLOCKED` 与 11/12 TPC（或该卡预期）；CUDA `MULTIPROCESSOR_COUNT` / NVML `nvmlDeviceGetNumGpuCores` 反映扩展后的 SM 数；`Xid = 0`。
+
+**RTD3**：race 后保持 `NVreg_DynamicPowerManagement=0x00`，驱动加载**之后**再写一次 `power/control=on`；不要 S3（否则可能 `Xid 120`/`154`）。
 
 <a id="cmp-mining-hot-reset"></a>
 

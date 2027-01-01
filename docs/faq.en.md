@@ -16,6 +16,7 @@
 - [A ghost key aborts the confirm countdown (stuck keys)](#ghost-key)
 - [How do I check or repair the unlock in the OS?](#ssdiag)
 - [Why does a plain disable/enable after an OVR TPC unlock cause Code 43?](#ovr-code43)
+- [How do I do the OVR TPC unlock on Linux? Why does a hot race need a secondary bus reset?](#ovr-linux)
 - [On 30HX / 40HX / 50HX mining cards, why won't a Windows Hot Reset bring Gen3 back?](#cmp-mining-hot-reset)
 - [The pmxdrv.sys security model and trade-off (required disclosure)](#pmxdrv)
 - [An antivirus flags the download - what now?](#av-fp)
@@ -1033,9 +1034,48 @@ ssdiag discovers BAR0 from the OS and accepts no manually supplied physical base
 
 **Safety warning (added 2026-12-31, [#416](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/416#issuecomment-8242043662)):** after a successful `ssdiag --ovr-race` TPC RECONF unlock on Ada (AD102/AD103/AD104/AD107) or experimental GA10x, `GPC_OVR` stays at `RECONF` and `RECONFIG_PLM` remains open. If you then use a plain Device Manager disable -> enable, `pnputil /restart-device`, a driver update/reinstall, or any other driver re-initialization, the driver starts with `OVR=1` already visible to the signed `SEC2 AHESASC` check. AHESASC compares the overridden topology with the stock fuse topology, fails (`SEC2_MBOX0=0x9F`), and Windows reports **Code 43** (`CM_PROB_FAILED_POST_START`). This is not a dead GPU.
 
-- **Correct usage:** every disable/enable, device restart or driver re-initialization after an OVR unlock must go through `ssdiag --ovr-race --sync-wpr --select <id>` (Linux: `diag-unlock.py --ovr-race`), which performs the three-phase window: disable -> Phase 1 arm `OVR=1` -> enable -> Phase 2 drop `OVR=0` -> Phase 3 restore `OVR=1` after WPR1 lock. Do not use the plain Device Manager toggle.
+- **Correct usage:** every disable/enable, device restart or driver re-initialization after an OVR unlock must go through `ssdiag --ovr-race --sync-wpr --select <id>` (Linux: see [How do I do the OVR TPC unlock on Linux](#ovr-linux)), which performs the three-phase window: disable -> Phase 1 arm `OVR=1` -> enable -> Phase 2 drop `OVR=0` -> Phase 3 restore `OVR=1` after WPR1 lock. Do not use the plain Device Manager toggle.
 - **Recovering an existing Code 43:** with basic display output, the Code 43 PCI function/BAR0 is usually still mapped and `RECONFIG_PLM` is still open; rerun the same `ssdiag --ovr-race --sync-wpr --select <id>` command as Administrator. The verdict is the final `device PnP after trigger: ... problem=0` plus a healthy Device Manager/driver.
 - **When it cannot be rescued in-OS:** if the race preflight refuses (BAR0 identity/mapping lost, or `RECONFIG_PLM` is closed), do not keep toggling; replay the UEFI loader transaction to reopen `RECONFIG_PLM` with `OVR=0` at handoff, then run the race again.
+
+<a id="ovr-linux"></a>
+
+## How do I do the OVR TPC unlock on Linux?
+
+Precondition: the UEFI loader opened `RECONFIG_PLM` in this boot; only Ada plain `[REC]` cuts are supported (GA10x needs explicit `--gpc/--ovr-mask`).
+
+**One command** (`--ovr-auto`, first tested on AD107 `28a1`, see [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)):
+
+```bash
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-auto
+```
+
+It checks the loader state, saves/stops GPU services and holders, unloads nvidia, does a **secondary bus reset**, fixes PCI CMD, clears stale OVR, runs the race, loads the driver in the #237 order, restores services, and verifies the CUDA/NVML SM count; on failure it recovers according to the OVR/driver state. Defaults: `--sync-wpr --sync-timeout-ms 20000`, trigger `modprobe nvidia NVreg_DynamicPowerManagement=0x00`.
+
+**Manual steps**:
+
+1. Stop `display-manager`, `nvidia-powerd`, `nvidia-cdi-refresh.path`/`.service` and other GPU services and `/dev/nvidia*` holders; `echo on > /sys/bus/pci/devices/<bdf>/power/control`.
+2. `sudo modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia`.
+3. If nvidia was already loaded in this boot, do a **secondary bus reset** (modules must be unloaded):
+   ```bash
+   echo bus | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
+   echo 1   | sudo tee /sys/bus/pci/devices/<bdf>/reset
+   echo default | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
+   ```
+   Without this a hot reload leaves the driver at 20 SMs ([#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)).
+4. `sudo setpci -s <bus:dev.fn> 04.w=0007` (after the unload PCI CMD often reads `0003`, BAR0 reads all F; issue #472).
+5. Clear stale OVR: `sudo python3 tools/diag-unlock.py --bdf <bdf> --target-offset 0x820a40 --value 0` (all of GPC0..2; a stale OVR makes the next race refuse, or the driver init fail while OVR=1).
+6. Race:
+   ```bash
+   sudo python3 tools/diag-unlock.py --bdf <bdf> --ovr-race --sync-wpr \
+        --sync-timeout-ms 20000 \
+        --trigger-cmd 'modprobe nvidia NVreg_DynamicPowerManagement=0x00'
+   ```
+   If modprobe.d blacklists nvidia or has `alias nvidia off`, use `modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00` in the trigger.
+7. Load in the #237 order: `nvidia` -> `nvidia_modeset` -> `nvidia_uvm` -> `nvidia_drm modeset=1 fbdev=1` (drop `fbdev` on older drivers without that parameter), then `power/control=on` and restart the services.
+8. Verify: diag reports `VERDICT: UNLOCKED` and 11/12 TPC (or the card's expected count); CUDA `MULTIPROCESSOR_COUNT` / NVML `nvmlDeviceGetNumGpuCores` reflect the extended SM count; `Xid = 0`.
+
+**RTD3**: keep `NVreg_DynamicPowerManagement=0x00` after the race, write `power/control=on` again **after** the driver load, and do not use S3 (otherwise `Xid 120`/`154`).
 
 <a id="cmp-mining-hot-reset"></a>
 

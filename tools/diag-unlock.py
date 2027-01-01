@@ -9389,6 +9389,615 @@ def _run_xve_cold_reset(devs):
     return 0 if ok else 1
 
 
+# ---------------------------------------------------------------- OVR auto hot-unlock (Linux)
+# Verified 2027-01-01 on AD107 (RTX 4050 Laptop 10de:28a1), Ubuntu 26.04,
+# nvidia 620.85.02: a plain `modprobe -r ... && modprobe nvidia` reload in the
+# same boot leaves CUDA at 20 SMs even though the OVR/STATUS registers show
+# 11 TPC (diag prints a GR-unit GPC0/GPC1 TOPO WARN). A PCIe secondary bus
+# reset with the nvidia modules unloaded triggers a full GSP reset; the race's
+# driver load then accepts the OVR-extended topology and CUDA/NVML report
+# 22 SMs / 2816 cores. The bus reset does not clear the AON state
+# (FEAT_PLM/SS/RECONFIG_PLM survive). This command runs the whole flow:
+#   1. verify the loader-opened state (RECONFIG_PLM OPEN, SS/PLM unlocked)
+#   2. save + stop GPU services (display-manager, nvidia-powerd,
+#      nvidia-cdi-refresh.*, nvidia-persistenced, nv-hostengine) and docker
+#      containers that map /dev/nvidia*; kill /dev/nvidia* holders
+#   3. power/control=on, unload the nvidia modules
+#   4. secondary bus reset (only when nvidia was loaded in this boot)
+#   5. fix PCI CMD MEM+BME (issue #472), clear stale OVR (issue #416)
+#   6. run the 3-phase OVR race (--ovr-race semantics, sync-wpr default)
+#   7. load the nvidia stack in the issue #237 order, power/control=on
+#   8. restart the saved services/containers, verify CUDA SM + NVML cores
+# Failure: if OVR is still set, do not load the driver (init would fail in
+# SEC2 AHESASC); otherwise reload the driver and, if the GSP is wedged, do one
+# more bus reset + module reload.
+
+_OVR_AUTO_SERVICE_UNITS = (
+    "display-manager.service",
+    "sddm.service", "gdm.service", "gdm3.service", "lightdm.service",
+    "xdm.service", "lxdm.service",
+    "nvidia-powerd.service", "nvidia-persistenced.service",
+    "nvidia-cdi-refresh.path", "nvidia-cdi-refresh.service",
+    "nv-hostengine.service", "nvidia-fabricmanager.service",
+)
+_OVR_AUTO_SKIP_HOLDER_COMMS = frozenset({
+    "sddm", "sddm-helper", "gdm", "gdm3", "lightdm", "xdm",
+})
+
+
+def _auto_exec(argv, timeout=120):
+    """Run argv (list) and return (rc, combined_output_text)."""
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=timeout)
+        return p.returncode, p.stdout.decode("utf-8", "replace").strip()
+    except Exception as e:  # noqa: BLE001 - report, never abort the flow
+        return 127, str(e)
+
+
+def _auto_write_sysfs(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(value)
+        return True, ""
+    except OSError as e:
+        return False, str(e)
+
+
+def _auto_nvidia_holders():
+    """{pid: (comm, first /dev/nvidia* path)} from /proc."""
+    holders = {}
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return holders
+    for pid in pids:
+        try:
+            fds = os.listdir("/proc/%s/fd" % pid)
+        except OSError:
+            continue
+        hit = None
+        for fd in fds:
+            try:
+                link = os.readlink("/proc/%s/fd/%s" % (pid, fd))
+            except OSError:
+                continue
+            if link.startswith("/dev/nvidia"):
+                hit = link
+                break
+        if hit is None:
+            continue
+        try:
+            with open("/proc/%s/comm" % pid) as f:
+                comm = f.read().strip()
+        except OSError:
+            comm = "?"
+        holders[int(pid)] = (comm, hit)
+    return holders
+
+
+def _auto_kill_holders():
+    killed = []
+    me = {os.getpid(), os.getppid()}
+    for pid, (comm, node) in sorted(_auto_nvidia_holders().items()):
+        if pid in me:
+            print("  skipping self/parent %d (%s, %s)" % (pid, comm, node))
+            continue
+        if comm in _OVR_AUTO_SKIP_HOLDER_COMMS:
+            print("  skipping display-manager process %d (%s, %s)" % (pid, comm, node))
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed.append((pid, comm, node))
+        except OSError:
+            pass
+    return killed
+
+
+def _auto_unit_of_pid(pid):
+    """systemd service unit that owns pid (from /proc/<pid>/cgroup), or None."""
+    try:
+        with open("/proc/%d/cgroup" % pid) as f:
+            for line in f:
+                parts = line.rstrip().split(":")
+                if len(parts) < 3:
+                    continue
+                base = parts[2].rstrip("/").rsplit("/", 1)[-1]
+                if base.endswith(".service"):
+                    return base
+    except OSError:
+        pass
+    return None
+
+
+def _auto_active_services():
+    """Active (running/waiting) GPU service units, deduped by real unit Id."""
+    if shutil.which("systemctl") is None:
+        return []
+    saved = []
+    seen = set()
+    for unit in _OVR_AUTO_SERVICE_UNITS:
+        rc, out = _auto_exec(
+            ["systemctl", "show", unit, "-p", "Id", "-p", "LoadState",
+             "-p", "ActiveState", "-p", "SubState"], timeout=30)
+        if rc != 0:
+            continue
+        kv = {}
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv[k.strip()] = v.strip()
+        if kv.get("LoadState") != "loaded":
+            continue
+        if kv.get("ActiveState") != "active":
+            continue
+        if kv.get("SubState") not in ("running", "waiting"):
+            continue
+        ident = kv.get("Id") or unit
+        if ident in seen:
+            continue
+        seen.add(ident)
+        saved.append(unit)
+    return saved
+
+
+def _auto_docker_gpu_containers():
+    if shutil.which("docker") is None:
+        return []
+    rc, out = _auto_exec(["docker", "ps", "-q"], timeout=60)
+    if rc != 0:
+        return []
+    containers = []
+    for cid in out.split():
+        rc, info = _auto_exec(
+            ["docker", "inspect", "-f",
+             "{{json .HostConfig.Devices}} {{json .Config.Env}}", cid], timeout=60)
+        if rc == 0 and "nvidia" in info.lower():
+            containers.append(cid)
+    return containers
+
+
+def _auto_shell(cmd, timeout=120):
+    """Run a shell command string (glob-expanding helpers like fuser)."""
+    try:
+        p = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=timeout)
+        return p.returncode, p.stdout.decode("utf-8", "replace").strip()
+    except Exception as e:  # noqa: BLE001
+        return 127, str(e)
+
+
+def _auto_unload_modules(attempts=8):
+    """Unload the nvidia modules, retrying while holders drain.
+
+    A display-manager/client killed just before the unload may take a moment to
+    release /dev/nvidia*; the module refcount can also be held by a short-lived
+    CUDA/NVML user. Retry, re-scanning and killing holders each round.
+    """
+    out = ""
+    for attempt in range(attempts):
+        argv = ["modprobe", "-r", "nvidia_uvm", "nvidia_drm", "nvidia_modeset", "nvidia"]
+        if attempt:
+            # modprobe.d may carry `alias nvidia off` (a no-op for -r)
+            argv = ["modprobe", "-C", "/dev/null"] + argv[1:]
+        rc, o = _auto_exec(argv, timeout=120)
+        out = o or out
+        loaded = sorted({m for m in _ovr_proc_modules() if _is_nvidia_module(m)})
+        if not loaded:
+            return True, out
+        if attempt == 0:
+            # fuser sees holders our /proc scan may miss (namespace / race)
+            _auto_shell("fuser -k -KILL /dev/nvidia* 2>/dev/null", timeout=30)
+        for pid, comm, node in _auto_kill_holders():
+            print("  killed holder %d (%s, %s)" % (pid, comm, node))
+        time.sleep(1.0)
+    loaded = sorted({m for m in _ovr_proc_modules() if _is_nvidia_module(m)})
+    return False, "loaded still: %s | %s" % (", ".join(loaded) or "-", out)
+
+
+def _auto_bus_reset(devpath):
+    """PCIe secondary bus reset (full GSP reset). Returns (ok, detail)."""
+    reset = os.path.join(devpath, "reset")
+    rmeth = os.path.join(devpath, "reset_method")
+    if not os.path.exists(reset):
+        return False, "no reset node"
+    try:
+        with open(rmeth) as f:
+            supported = f.read().strip()
+    except OSError:
+        supported = ""
+    if "bus" not in supported.split():
+        # Fall back to the parent bridge's reset_subordinate: a secondary bus
+        # reset performed through the upstream bridge (the same primitive the
+        # --xve-cold-reset path uses). Not every platform exposes "bus" on the
+        # endpoint's reset_method list.
+        parent = os.path.dirname(os.path.realpath(devpath))
+        sub = os.path.join(parent, "reset_subordinate")
+        if os.path.exists(sub):
+            ok, msg = _auto_write_sysfs(sub, "1")
+            if not ok:
+                return False, "reset_subordinate: " + msg
+            return True, ("secondary bus reset via parent %s reset_subordinate"
+                          % os.path.basename(parent))
+        return False, ("bus reset not supported (reset_method=%r, no parent "
+                       "reset_subordinate)" % supported)
+    ok, msg = _auto_write_sysfs(rmeth, "bus")
+    if not ok:
+        return False, "reset_method: " + msg
+    try:
+        with open(reset, "w") as f:
+            f.write("1")
+    except OSError as e:
+        _auto_write_sysfs(rmeth, "default")
+        return False, "reset: " + str(e)
+    _auto_write_sysfs(rmeth, "default")
+    return True, "secondary bus reset issued"
+
+
+def _auto_fix_pci_cmd(devpath):
+    """Set PCI CMD MEM decode + Bus Master (issue #472)."""
+    cfg = os.path.join(devpath, "config")
+    try:
+        with open(cfg, "r+b") as f:
+            f.seek(0x04)
+            cmd = int.from_bytes(f.read(2), "little")
+            if (cmd & 0x0006) != 0x0006:
+                new = cmd | 0x0006
+                f.seek(0x04)
+                f.write(int.to_bytes(new, 2, "little"))
+                return new
+            return cmd
+    except OSError as e:
+        print("  WARNING: cannot fix PCI CMD: %s" % e)
+        return None
+
+
+def _auto_clear_ovr(bar):
+    cleared = []
+    for g in range(OVR_GPC_MAX):
+        off = OVR_GPC_BASE + 4 * g
+        try:
+            v = bar.rd(off)
+        except Exception:  # noqa: BLE001
+            continue
+        if v != 0:
+            bar.wr(off, 0)
+            rb = bar.rd(off)
+            cleared.append((g, hex(v), hex(rb)))
+    return cleared
+
+
+def _auto_modprobe_load(argv):
+    rc, out = _auto_exec(["modprobe"] + argv, timeout=180)
+    if rc != 0:
+        rc2, out2 = _auto_exec(["modprobe", "-C", "/dev/null"] + argv, timeout=180)
+        if rc2 == 0:
+            return True
+        return False
+    return True
+
+
+_AUTO_CUDA_SM_CODE = r"""
+import ctypes, sys
+bdf = (sys.argv[1] if len(sys.argv) > 1 else "").lower()
+try:
+    cuda = ctypes.CDLL("libcuda.so.1")
+    if cuda.cuInit(0) != 0:
+        raise SystemExit(1)
+    n = ctypes.c_int()
+    if cuda.cuDeviceGetCount(ctypes.byref(n)) != 0:
+        raise SystemExit(1)
+    for i in range(n.value):
+        d = ctypes.c_int()
+        if cuda.cuDeviceGet(ctypes.byref(d), i) != 0:
+            continue
+        if bdf:
+            buf = ctypes.create_string_buffer(64)
+            if cuda.cuDeviceGetPCIBusId(buf, 64, d.value) != 0:
+                continue
+            if buf.value.decode("utf-8", "replace").lower() != bdf:
+                continue
+        v = ctypes.c_int()
+        if cuda.cuDeviceGetAttribute(ctypes.byref(v), 16, d.value) != 0:
+            raise SystemExit(1)
+        print(v.value)
+        raise SystemExit(0)
+except SystemExit:
+    raise
+except Exception:
+    pass
+raise SystemExit(1)
+"""
+
+
+def _auto_cuda_sm(bdf=None):
+    """CUDA multiProcessorCount of the GPU at bdf, queried in a CHILD process.
+
+    The query must not run in this process: libcuda opens /dev/nvidia* and a
+    live handle there increments the module refcount and pins the device, so
+    the unload/reload later in this flow would fail (or this process would be
+    caught by its own holder scan). The child exits and releases everything.
+    """
+    argv = [sys.executable, "-c", _AUTO_CUDA_SM_CODE]
+    if bdf:
+        argv.append(bdf)
+    rc, out = _auto_exec(argv, timeout=60)
+    if rc == 0:
+        for line in reversed(out.splitlines()):
+            if line.strip().isdigit():
+                return int(line.strip())
+    return None
+
+
+def _auto_expected_sm(devpath):
+    """Expected CUDA SM count from the live TPC scan (active TPCs x 2)."""
+    try:
+        bar = Bar0(devpath, force_diag=False)
+        try:
+            scan = read_tpc_scan(bar)
+            return int(scan["matrix"]["active_sms"])
+        finally:
+            bar.close()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _auto_nvml_cores(bdf):
+    try:
+        import ctypes
+        ml = ctypes.CDLL("libnvidia-ml.so.1")
+        if ml.nvmlInit_v2() != 0:
+            return None
+        h = ctypes.c_void_p()
+        rc = ml.nvmlDeviceGetHandleByPciBusId_v2(bdf.encode(), ctypes.byref(h))
+        if rc != 0:
+            rc = ml.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h))
+        if rc != 0:
+            return None
+        n = ctypes.c_uint()
+        if ml.nvmlDeviceGetNumGpuCores(h, ctypes.byref(n)) != 0:
+            return None
+        return n.value
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _auto_load_stack():
+    for argv in (["nvidia"], ["nvidia_modeset"], ["nvidia_uvm"],
+                 ["nvidia_drm", "modeset=1", "fbdev=1"]):
+        ok = _auto_modprobe_load(argv)
+        if not ok and "fbdev=1" in argv:
+            # nvidia_drm fbdev= predates only newer drivers; retry without it
+            argv2 = [a for a in argv if a != "fbdev=1"]
+            ok = _auto_modprobe_load(argv2)
+        print("  modprobe %s -> %s" % (" ".join(argv), "ok" if ok else "FAILED"))
+    return sorted({m for m in _ovr_proc_modules() if _is_nvidia_module(m)})
+
+
+def _run_ovr_auto(devs, cfg):
+    """Full Linux hot TPC unlock (see the block comment above)."""
+    if not sys.platform.startswith("linux"):
+        print("REFUSED: --ovr-auto is Linux only", file=sys.stderr)
+        return 2
+    if len(devs) != 1:
+        print("--ovr-auto needs exactly one card but %d matched - pass --bdf or --select"
+              % len(devs), file=sys.stderr)
+        return 2
+    bdf, devpath = devs[0]
+    print("ovr-auto: %s" % bdf)
+    sm_before = _auto_cuda_sm(bdf)
+    print("  CUDA SM before (if the driver is loaded): %s" % sm_before)
+    # A soft kill (SIGTERM/SIGINT) must still run the finally block that
+    # restores the services we stopped; SIGKILL cannot be handled.
+    _sig_old = {}
+    def _auto_on_term(signum, frame):
+        raise SystemExit(128 + signum)
+    for _s in (signal.SIGTERM, signal.SIGINT):
+        try:
+            _sig_old[_s] = signal.getsignal(_s)
+            signal.signal(_s, _auto_on_term)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 1. loader state (AON). Refuse when the loader transaction was not replayed.
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError) as e:
+        print("ovr-auto REFUSED: BAR0 unavailable: %s" % e, file=sys.stderr)
+        return 1
+    try:
+        boot0 = bar.rd(0)
+        if boot0 in (0, 0xFFFFFFFF):
+            print("ovr-auto REFUSED: BAR0 reads %s (device not accessible)"
+                  % ("all zeros" if boot0 == 0 else "all ones"), file=sys.stderr)
+            return 1
+        kind = ovr_family_kind(boot0)
+        if kind is None:
+            fam, _ = family_of(boot0)
+            print("ovr-auto REFUSED: family %s (PMC_BOOT_0=%#010x) is not supported by "
+                  "--ovr-race (Ada AD10x; GA10x 0xb7x experimental)" % (fam, boot0),
+                  file=sys.stderr)
+            return 2
+        if kind == "ga10x" and not (cfg.get("gpc") or cfg.get("all_rec")
+                                    or cfg.get("mask") is not None):
+            print("ovr-auto REFUSED: GA10x experimental OVR probe needs explicit "
+                  "--gpc N --ovr-mask M", file=sys.stderr)
+            return 2
+        plm = bar.rd(OVR_RECONFIG_PLM)
+        feat_plm = bar.rd(0x0082_3804)
+        ss0 = bar.rd(0x0082_381C)
+        ss1 = bar.rd(0x0082_3820)
+        readout1 = bar.rd(0x0082_3818)
+        print("  PMC_BOOT_0=%#010x RECONFIG_PLM(0x8200d8)=%#010x (%s)"
+              % (boot0, plm, decode_plm(plm)))
+        print("  FEAT_PLM=%#010x SS0=%#010x SS1=%#010x READOUT_1=%#010x"
+              % (feat_plm, ss0, ss1, readout1))
+        if plm != 0xFFFFFFFF:
+            print("ovr-auto REFUSED: RECONFIG_PLM is not OPEN - replay the UEFI loader "
+                  "transaction first (volatile state lost)", file=sys.stderr)
+            return 2
+        if feat_plm != 0xFFFFFFFF or ss0 != SS0_UNLOCK or ss1 != SS1_UNLOCK:
+            print("ovr-auto WARNING: FEAT/SS not in the unlocked state (FEAT_PLM=%#x SS0=%#x "
+                  "SS1=%#x); the TPC race can still run but the tensor unlock may be absent"
+                  % (feat_plm, ss0, ss1))
+    finally:
+        bar.close()
+
+    # 2. save + stop services and GPU clients
+    nv_loaded_at_start = bool([m for m in _ovr_proc_modules() if _is_nvidia_module(m)])
+    units = _auto_active_services()
+    containers = _auto_docker_gpu_containers()
+    print("  nvidia loaded at script start: %s" % ("yes" if nv_loaded_at_start else "no"))
+    print("  saving/stopping services: %s" % (", ".join(units) or "(none)"))
+    if "display-manager.service" in units or any(u in units for u in ("sddm.service", "gdm.service", "gdm3.service", "lightdm.service")):
+        print("  NOTE: stopping the display manager - run this from a tty/SSH")
+    for u in units:
+        _auto_exec(["systemctl", "stop", u], timeout=60)
+    for c in containers:
+        _auto_exec(["docker", "stop", c], timeout=180)
+    time.sleep(1.0)  # let killed display-manager/clients release /dev/nvidia*
+    _auto_write_sysfs(os.path.join(devpath, "power", "control"), "on")
+    # holder-owned services (e.g. ollama.service): stop them instead of only
+    # killing the process, and remember them for the restore (like the
+    # linux_oc_recover.sh quiesce/restore list).
+    for pid, (comm, node) in sorted(_auto_nvidia_holders().items()):
+        unit = _auto_unit_of_pid(pid)
+        if unit and unit not in units and unit != "display-manager.service":
+            units.append(unit)
+            print("  holder %d (%s, %s) belongs to %s - stopping it" % (pid, comm, node, unit))
+            _auto_exec(["systemctl", "stop", unit], timeout=60)
+    for pid, comm, node in _auto_kill_holders():
+        print("  killed holder %d (%s, %s)" % (pid, comm, node))
+    time.sleep(0.5)
+
+    rc_final = 1
+    try:
+        # 3. unload
+        if [m for m in _ovr_proc_modules() if _is_nvidia_module(m)]:
+            ok, detail = _auto_unload_modules()
+            print("  unload: %s (%s)" % ("ok" if ok else "FAILED", detail))
+            if not ok:
+                print("ovr-auto REFUSED: nvidia modules still loaded (%s)" % detail,
+                      file=sys.stderr)
+                return 1
+        else:
+            print("  unload: nvidia modules already unloaded")
+
+        # 4. secondary bus reset (the full-GSP-reset that makes the driver accept
+        #    the extended topology on a hot reload; see the comment above)
+        if nv_loaded_at_start:
+            ok, detail = _auto_bus_reset(devpath)
+            print("  bus reset: %s (%s)" % ("ok" if ok else "FAILED", detail))
+            if ok:
+                time.sleep(2)
+            else:
+                print("ovr-auto WARNING: no secondary bus reset - the driver will likely "
+                      "keep the fuse topology (CUDA 20 SM)")
+        else:
+            print("  bus reset: skipped (nvidia was not loaded in this boot)")
+
+        # 5. PCI CMD MEM+BME, then clear any stale OVR
+        cmd = _auto_fix_pci_cmd(devpath)
+        if cmd is not None:
+            print("  PCI CMD MEM+BME: %#06x" % cmd)
+        try:
+            bar = Bar0(devpath, force_diag=False)
+        except (PermissionError, RuntimeError) as e:
+            print("ovr-auto REFUSED: BAR0 unavailable after unload: %s" % e, file=sys.stderr)
+            return 1
+        try:
+            cleared = _auto_clear_ovr(bar)
+            if cleared:
+                for g, v, rb in cleared:
+                    print("  cleared stale OVR[%d] %s -> %s" % (g, v, rb))
+            else:
+                print("  OVR: already all zero")
+        finally:
+            bar.close()
+
+        # 6. the race
+        race_rc = _run_ovr_race(devs, cfg)
+        print("  race exit code = %d" % race_rc)
+
+        # 7. reload the stack on success; recover on failure
+        if race_rc == 0:
+            loaded = _auto_load_stack()
+            _auto_write_sysfs(os.path.join(devpath, "power", "control"), "on")
+            sm = _auto_cuda_sm(bdf)
+            cores = _auto_nvml_cores(bdf)
+            expected = _auto_expected_sm(devpath)
+            print("  loaded modules: %s" % (", ".join(loaded) or "(none)"))
+            print("  CUDA SM = %s   NVML cores = %s   TPC scan expects %s SMs"
+                  % (sm, cores, expected))
+            if sm is not None and expected is not None and sm == expected:
+                print("ovr-auto: SUCCESS")
+                rc_final = 0
+            elif sm is not None and expected is None and (sm_before is None or sm > sm_before):
+                # TPC scan not readable with the driver bound (strict DEVMEM);
+                # a strict increase over the pre-unlock count is the fallback.
+                print("ovr-auto: SUCCESS (no TPC-scan expected value; CUDA SM %s -> %s)"
+                      % (sm_before, sm))
+                rc_final = 0
+            elif sm is not None:
+                print("ovr-auto: race OK but the driver reports %d SMs "
+                      "(TPC scan expects %s, before %s) - bus reset/GSP reset may not "
+                      "have been deep enough" % (sm, expected, sm_before))
+                rc_final = 1
+            else:
+                print("ovr-auto: race OK but CUDA is not available (check dmesg / nvidia-smi)")
+                rc_final = 1
+        else:
+            # read OVR again: a leftover OVR=1 makes a plain driver init fail
+            stale = False
+            try:
+                bar = Bar0(devpath, force_diag=False)
+                try:
+                    stale = any(bar.rd(OVR_GPC_BASE + 4 * g) != 0
+                                for g in range(OVR_GPC_MAX))
+                finally:
+                    bar.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if stale:
+                print("ovr-auto: race failed and OVR is still set - NOT loading nvidia "
+                      "(init would fail in SEC2 AHESASC); rerun --ovr-auto", file=sys.stderr)
+            else:
+                print("ovr-auto: race failed; OVR is zero, loading the driver back")
+                _auto_modprobe_load(["nvidia"])
+                rc, _ = _auto_exec(["nvidia-smi", "-L"], timeout=30)
+                if rc != 0:
+                    print("ovr-auto: nvidia-smi cannot see the GPU (GSP wedge?) - "
+                          "bus reset + reload", file=sys.stderr)
+                    _auto_unload_modules()
+                    if nv_loaded_at_start:
+                        _auto_bus_reset(devpath)
+                        time.sleep(2)
+                    _auto_modprobe_load(["nvidia"])
+                    rc, _ = _auto_exec(["nvidia-smi", "-L"], timeout=30)
+                    if rc != 0:
+                        print("ovr-auto: recovery failed; run linux_oc_recover.sh %s" % bdf,
+                              file=sys.stderr)
+            rc_final = 1
+    finally:
+        # 8. bring back what was running (display-manager start re-probes the
+        #    GPU and can flip power/control back to auto, so re-assert it after)
+        for u in reversed(units):
+            _auto_exec(["systemctl", "start", u], timeout=60)
+        for c in containers:
+            _auto_exec(["docker", "start", c], timeout=180)
+        _auto_write_sysfs(os.path.join(devpath, "power", "control"), "on")
+        if rc_final == 0:
+            print("  after service restore: power/control=%s CUDA SM=%s"
+                  % (_read(os.path.join(devpath, "power", "control")) or "?",
+                     _auto_cuda_sm(bdf)))
+        for _s, _h in _sig_old.items():
+            try:
+                signal.signal(_s, _h)
+            except Exception:  # noqa: BLE001
+                pass
+    return rc_final
+
+
 def main():
     global _FORCE_DIAG_KILL_HOLDERS
     ap = argparse.ArgumentParser()
@@ -9460,6 +10069,14 @@ def main():
                          "exits PROBE-OK with no STATUS effect instead of faking an unlock. "
                          "Requires loader-opened RECONFIG_PLM (0x8200d8). Standalone; needs "
                          "--trigger-cmd on Linux")
+    ap.add_argument("--ovr-auto", action="store_true",
+                    help="LINUX FULL HOT UNLOCK (one shot): verify loader state, save/stop "
+                         "GPU services + kill /dev/nvidia* holders, unload nvidia, PCIe "
+                         "secondary bus reset (full GSP reset), fix PCI CMD, clear stale OVR, "
+                         "run the OVR race, load the nvidia stack, restore services, verify "
+                         "CUDA SM / NVML cores, recover on failure. Defaults: --sync-wpr, "
+                         "--sync-timeout-ms 20000, --trigger-cmd 'modprobe nvidia "
+                         "NVreg_DynamicPowerManagement=0x00'")
     ap.add_argument("--gpc", type=lambda x: int(x, 0), action="append", default=None,
                     metavar="N",
                     help="with --ovr-race: GPC index 0..=11; repeatable to sandwich several "
@@ -9629,6 +10246,16 @@ def main():
                 print("bad range; use A-B, hex or decimal (e.g. --fuserows=0x2ff-0x33f)", file=sys.stderr)
                 return 2
 
+    if args.ovr_auto:
+        args.ovr_race = True
+        if not args.trigger_cmd:
+            args.trigger_cmd = ("modprobe nvidia "
+                                "NVreg_DynamicPowerManagement=0x00")
+        if args.sync_timeout_ms is None:
+            args.sync_timeout_ms = 20000
+        if (not args.sync_wpr and args.drop_ms is None and args.restore_ms is None
+                and args.hold_ms is None):
+            args.sync_wpr = True
     ovr_tuning_given = any([
         args.gpc is not None,
         args.all_rec,
@@ -9787,6 +10414,8 @@ def main():
         return 2
 
     if ovr_cfg is not None:
+        if args.ovr_auto:
+            return _run_ovr_auto(devs, ovr_cfg)
         return _run_ovr_race(devs, ovr_cfg)
 
     if args.ecc_override is not None:
