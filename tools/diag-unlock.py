@@ -8906,6 +8906,323 @@ def _run_ovr_race(devs, cfg):
     return 1
 
 
+
+def _ovr_multi_card_timing(cfg, prep, t0):
+    """Per-card timed sandwich inside one shared driver-load window.
+
+    prep already carries bar/boot0/plans and the pre-trigger WPR baselines
+    (sync_start/sync2/wpr1_start). Runs in its own thread for --all-cards:
+    waits for THIS card's T_gsp, drops OVR at T_gsp+drop, waits for THIS
+    card's WPR1 lock, restores OVR at lock+restore (or the blind times).
+    Returns (timing_ok, failure_message_or_None, timeline_events).
+    """
+    bar = prep["bar"]
+    boot0 = prep["boot0"]
+    plans = prep["plans"]
+    timing = cfg["timing"]
+    tl = _OvrTimeline(t0, cfg["sync_offset"], prep["sync_start"],
+                      prep["sync2"], prep["wpr1_start"])
+    failure = None
+    timing_ok = False
+    if timing["mode"] == "blind":
+        drop_at = t0 + timing["drop_ms"] / 1000.0
+        tl.wait_until(bar, drop_at)
+        now = time.perf_counter()
+        if tl.lock_seen(cfg["sync_value"], cfg["sync_lock_mask"]):
+            tl.note(now, "PHASE 2 WARN: WPR1 lock bits already set at blind drop "
+                          f"time ({tl.sync_desc()}); still firing")
+        try:
+            results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
+            for plan, (rb, st) in zip(plans, results):
+                tl.note(now, f"PHASE 2 drop: GPC{plan['gpc']} OVR <- "
+                             f"{plan['drop_ovr']:#x} readback={hx32(rb)} "
+                             f"STATUS={hx32(st)} OK")
+        except RuntimeError as e:
+            failure = f"Phase 2 drop failed: {e}"
+        if failure is None:
+            restore_at = t0 + timing["restore_ms"] / 1000.0
+            tl.wait_until(bar, restore_at)
+            now = time.perf_counter()
+            try:
+                results = _ovr_write_plans_phase(bar, boot0, plans, "target")
+                timing_ok = True
+                for plan, (rb, st) in zip(plans, results):
+                    tl.note(now, f"PHASE 3 restore: GPC{plan['gpc']} OVR <- "
+                                 f"{plan['target_ovr']:#x} readback={hx32(rb)} "
+                                 f"STATUS={hx32(st)} OK")
+            except RuntimeError as e:
+                failure = f"Phase 3 restore failed: {e}"
+    else:
+        timeout_at = t0 + cfg["sync_timeout_ms"] / 1000.0
+        sync2_val = prep["sync2"][1] if prep["sync2"] is not None else None
+        gsp_at = tl.wait_for_tgsp(bar, timeout_at, cfg["sync_value"],
+                                  prep["sync_start"], sync2_val)
+        if gsp_at is None:
+            failure = (f"T_gsp marker {cfg['sync_value']:#010x} not detected before "
+                       f"--sync-timeout-ms {cfg['sync_timeout_ms']} "
+                       f"(last: {tl.sync_desc()})")
+        else:
+            tl.note(gsp_at, f"T_gsp DETECTED: {tl.sync_desc()}")
+            drop_at = gsp_at + timing["drop_after_tgsp_ms"] / 1000.0
+            if drop_at >= timeout_at:
+                failure = (f"T_gsp+{timing['drop_after_tgsp_ms']}ms drop point exceeds "
+                           f"--sync-timeout-ms {cfg['sync_timeout_ms']}")
+            else:
+                tl.wait_until(bar, drop_at)
+                now = time.perf_counter()
+                if tl.lock_seen(cfg["sync_value"], cfg["sync_lock_mask"]):
+                    failure = ("WPR1 lock observed before scheduled drop "
+                               f"({tl.sync_desc()}) - timing too late, "
+                               "detection/restore not attempted")
+                else:
+                    try:
+                        results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
+                        elapsed_ms = (now - gsp_at) * 1000.0
+                        for plan, (rb, st) in zip(plans, results):
+                            tl.note(now, f"PHASE 2 drop (T_gsp+{elapsed_ms:.3f}ms): "
+                                         f"GPC{plan['gpc']} OVR <- "
+                                         f"{plan['drop_ovr']:#x} readback={hx32(rb)} "
+                                         f"STATUS={hx32(st)} OK")
+                    except RuntimeError as e:
+                        failure = f"Phase 2 drop failed: {e}"
+            if failure is None:
+                lock_at = tl.wait_for_lock(bar, timeout_at, cfg["sync_value"],
+                                           cfg["sync_lock_mask"])
+                if lock_at is None:
+                    failure = (f"WPR1 lock not detected before --sync-timeout-ms "
+                               f"{cfg['sync_timeout_ms']} (last: {tl.sync_desc()})")
+                else:
+                    tl.note(lock_at, f"WPR1 LOCK DETECTED: {tl.sync_desc()} "
+                                     f"(drop->lock margin "
+                                     f"{(lock_at - drop_at) * 1000.0:.3f}ms)")
+                    restore_at = lock_at + timing["restore_after_lock_ms"] / 1000.0
+                    tl.wait_until(bar, restore_at)
+                    now = time.perf_counter()
+                    try:
+                        results = _ovr_write_plans_phase(bar, boot0, plans, "target")
+                        timing_ok = True
+                        elapsed_ms = (now - lock_at) * 1000.0
+                        for plan, (rb, st) in zip(plans, results):
+                            tl.note(now, f"PHASE 3 restore (WPR1-lock+{elapsed_ms:.3f}ms): "
+                                         f"GPC{plan['gpc']} OVR <- "
+                                         f"{plan['target_ovr']:#x} readback={hx32(rb)} "
+                                         f"STATUS={hx32(st)} OK")
+                    except RuntimeError as e:
+                        failure = f"Phase 3 restore failed: {e}"
+    return timing_ok, failure, tl.events
+
+
+def _run_ovr_race_multi(devs, cfg):
+    """Linux --all-cards batch race (one shared driver-load window).
+
+    Windows ssdiag processes cards sequentially with a per-device PnP
+    enable/disable; a Linux driver probe is one nvidia module load that
+    touches every unbound card, so the batch uses a single shared window:
+    all targets pass read-only preflight and are armed BEFORE the trigger
+    is spawned, then each card drops/restores its own GPC_OVR at its own
+    T_gsp / WPR1-lock transitions in its own thread. On any failure the
+    original OVR words of every card are restored. Returns 0 only when the
+    trigger exited 0 and every card's final read-back matches its target.
+    """
+    if len(devs) < 2:
+        return _run_ovr_race(devs, cfg)
+    preps = []
+    for bdf, devpath in devs:
+        problems, warnings, loaded_nv, bound, blocked_nv = _linux_ovr_preflight(devpath)
+        for warning in warnings:
+            print(f"ovr-race WARNING: {warning}", file=sys.stderr)
+        if problems:
+            for problem in problems:
+                print(f"ovr-race REFUSED: {bdf}: {problem}", file=sys.stderr)
+            for q in preps:
+                q["bar"].close()
+            return 2
+        try:
+            bar = Bar0(devpath, force_diag=False)
+        except (PermissionError, RuntimeError) as e:
+            print(f"ovr-race REFUSED: {bdf}: BAR0 unavailable: {e}", file=sys.stderr)
+            for q in preps:
+                q["bar"].close()
+            return 1
+        preps.append({"bdf": bdf, "devpath": devpath, "bar": bar})
+    try:
+        # read-only plan for every card before any BAR0 write
+        for p in preps:
+            bar = p["bar"]
+            boot0 = bar.rd(0)
+            if boot0 in (0, 0xFFFF_FFFF):
+                raise RuntimeError(f"{p['bdf']}: BAR0 reads all zeros/all ones - "
+                                   "device not accessible")
+            fam, _ = family_of(boot0)
+            kind = ovr_family_kind(boot0)
+            if kind is None:
+                raise RuntimeError(f"{p['bdf']}: family={fam} unsupported "
+                                   "(Ada AD10x or experimental GA10x 0xb7x only)")
+            plm = bar.rd(OVR_RECONFIG_PLM)
+            if plm != 0xFFFF_FFFF:
+                raise RuntimeError(f"{p['bdf']}: RECONFIG_PLM is not OPEN - replay the "
+                                   "UEFI loader transaction first")
+            regs = [read_gpc_ovr_regs(bar, g) for g in range(OVR_GPC_MAX)]
+            try:
+                plans = (select_ga10x_ovr_probe_plans(regs, cfg["gpc"], cfg["all_rec"],
+                                                      cfg["mask"])
+                         if kind == "ga10x" else
+                         select_ovr_plans(regs, cfg["gpc"], cfg["all_rec"], cfg["mask"]))
+            except ValueError as e:
+                raise RuntimeError(f"{p['bdf']}: {e}")
+            if any(plan["experimental_opt"] for plan in plans):
+                raise RuntimeError(f"{p['bdf']}: GA10x experimental OPT probe is a "
+                                   "measurement and is not supported with --all-cards")
+            p.update(fam=fam, boot0=boot0, plm=plm, plans=plans)
+            print(f"ovr-race: {p['bdf']} PMC_BOOT_0={hx32(boot0)} family={fam} "
+                  f"RECONFIG_PLM({OVR_RECONFIG_PLM:#010x})={hx32(plm)}")
+            for plan in plans:
+                print(f"  plan: {p['bdf']} GPC{plan['gpc']} mask={plan['mask']:#x} OVR "
+                      f"{plan['ovr_orig']:#x} -> drop {plan['drop_ovr']:#x} / target "
+                      f"{plan['target_ovr']:#x} | STATUS {plan['status_orig']:#x} -> "
+                      f"drop {plan['status_drop']:#x} / target "
+                      f"{plan['status_target']:#x}")
+
+        # Phase 1: arm every card before spawning the single trigger
+        for p in preps:
+            bar = p["bar"]
+            if bar.rd(0) != p["boot0"]:
+                raise RuntimeError(f"{p['bdf']}: BAR0 identity changed before Phase 1")
+            p1_ok = True
+            for plan in p["plans"]:
+                ovr_addr, status_addr = _ovr_plan_addrs(plan)
+                bar.wr(ovr_addr, plan["target_ovr"])
+                p1_ovr = bar.rd(ovr_addr)
+                p1_status = bar.rd(status_addr)
+                ok = (p1_ovr == plan["target_ovr"]
+                      and (p1_status & plan["mask"])
+                      == (plan["status_target"] & plan["mask"]))
+                print(f"  PHASE 1 arm: {p['bdf']} GPC{plan['gpc']} OVR <- "
+                      f"{plan['target_ovr']:#x} readback={hx32(p1_ovr)} "
+                      f"STATUS={hx32(p1_status)} -> {'OK' if ok else 'MISMATCH'}")
+                p1_ok = p1_ok and ok
+            if not p1_ok:
+                raise RuntimeError(f"{p['bdf']}: Phase 1 read-back failed "
+                                   "(PLM filter/RECONFIG_PLM closed or unexpected STATUS)")
+    except RuntimeError as e:
+        for q in preps:
+            print(f"  {_restore_original_ovrs(q['bar'], q.get('boot0', 0),
+                                          q.get('plans', []))}")
+        for q in preps:
+            q["bar"].close()
+        print(f"ovr-race REFUSED: {e}; trigger not started", file=sys.stderr)
+        return 1
+
+    prio = _raise_race_priority()
+    timing = cfg["timing"]
+    if timing["mode"] == "blind":
+        timing_desc = (f"BLIND trigger-anchored drop=+{timing['drop_ms']}ms "
+                       f"restore=+{timing['restore_ms']}ms")
+    else:
+        timing_desc = (
+            f"WPR-SYNC T_gsp+{timing['drop_after_tgsp_ms']}ms -> drop, "
+            f"WPR1-lock+{timing['restore_after_lock_ms']}ms -> restore "
+            f"(offset {cfg['sync_offset']:#x}, value {cfg['sync_value']:#010x}, "
+            f"lock_mask {cfg['sync_lock_mask']:#x}, timeout {cfg['sync_timeout_ms']}ms)")
+    print(f"  timing: {timing_desc}")
+    print(f"  priority: {prio} (Linux CFS/RT preemption can still interrupt polling)")
+    print(f"  trigger: {cfg['trigger_cmd']}")
+    print(f"  batch: {len(preps)} cards share one driver-load window "
+          "(per-card T_gsp/WPR1-lock timing)")
+    for p in preps:
+        bar = p["bar"]
+        p["sync_start"] = bar.rd(cfg["sync_offset"])
+        p["sync2"] = ((OVR_WPR_ALLOW_WRITE, bar.rd(OVR_WPR_ALLOW_WRITE))
+                      if cfg["sync_offset"] == OVR_WPR_ALLOW_READ else None)
+        p["wpr1_start"] = bar.rd(OVR_WPR1_LO)
+    sys.stdout.flush()
+    try:
+        proc = subprocess.Popen(cfg["trigger_cmd"], shell=True)
+    except OSError as e:
+        for p in preps:
+            print(f"  {_restore_original_ovrs(p['bar'], p['boot0'], p['plans'])}")
+            p["bar"].close()
+        print(f"ovr-race: trigger failed: {e}", file=sys.stderr)
+        return 1
+    t0 = time.perf_counter()
+    results = {}
+
+    def _worker(p):
+        try:
+            ok, fail, events = _ovr_multi_card_timing(cfg, p, t0)
+            results[p["bdf"]] = (ok, fail, events)
+        except Exception as e:  # noqa: BLE001
+            results[p["bdf"]] = (False, f"timing worker error: {e}", [])
+
+    threads = [threading.Thread(target=_worker, args=(p,), daemon=True) for p in preps]
+    for th in threads:
+        th.start()
+    join_deadline = t0 + cfg["sync_timeout_ms"] / 1000.0 + 5.0
+    for th in threads:
+        th.join(max(0.0, join_deadline - time.perf_counter()))
+    try:
+        rc = proc.wait(timeout=max(1.0, join_deadline - time.perf_counter()))
+        trig_exit = f"exit={rc}"
+        trig_ok = rc == 0
+    except Exception as e:  # noqa: BLE001
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        trig_exit = f"wait error: {e}"
+        trig_ok = False
+    print(f"  trigger exit: {trig_exit}")
+
+    all_ok = trig_ok
+    for p in preps:
+        ok, fail, events = results.get(p["bdf"], (False, "timing worker did not finish", []))
+        print(f"ovr-race: {p['bdf']}:")
+        for line in events:
+            print(f"  {line}")
+        if fail is not None:
+            print(f"  FAIL: {fail}", file=sys.stderr)
+        if not ok:
+            all_ok = False
+            print(f"  {_restore_original_ovrs(p['bar'], p['boot0'], p['plans'])}")
+    for p in preps:
+        bar = p["bar"]
+        final_boot0 = bar.rd(0)
+        final_ok = final_boot0 == p["boot0"]
+        parts = []
+        for plan in p["plans"]:
+            ovr_addr, status_addr = _ovr_plan_addrs(plan)
+            final_ovr = bar.rd(ovr_addr)
+            final_status = bar.rd(status_addr)
+            ok = (final_ovr == plan["target_ovr"]
+                  and (final_status & plan["mask"])
+                  == (plan["status_target"] & plan["mask"]))
+            if not ok:
+                final_ok = False
+            parts.append(f"GPC{plan['gpc']} OVR={hx32(final_ovr)} "
+                         f"STATUS={hx32(final_status)} {'OK' if ok else 'MISMATCH'}")
+        driver = _bound_driver_name(p["devpath"]) or "(none)"
+        print(f"  final {p['bdf']}: {'; '.join(parts)} PMC_BOOT_0={hx32(final_boot0)} "
+              f"{'OK' if final_ok else 'MISMATCH'} driver={driver}")
+        if driver != "nvidia":
+            print(f"ovr-race WARNING: {p['bdf']}: final driver binding is not nvidia - "
+                  "the trigger may not have completed the probe", file=sys.stderr)
+        if not final_ok:
+            all_ok = False
+    for p in preps:
+        p["bar"].close()
+    if all_ok:
+        print("ovr-race: RESULT=RACE-OK (all cards: timing/write read-backs verified; "
+              "check nvidia-smi / dmesg for driver acceptance)")
+        print("ovr-race: IMPORTANT - this OVR TPC unlock is runtime-only and timing-sensitive:")
+        print("ovr-race:   - Do NOT use S3 sleep/suspend while it is active.")
+        print("ovr-race:   - Do NOT plain disable/re-enable the device, restart the PCI device, "
+              "or unload/reload the driver; ANY driver re-initialization must rerun --ovr-race.")
+        return 0
+    print("ovr-race: RESULT=FAIL")
+    return 1
+
+
+
 # --- Ampere/Ada FEAT ECC + READOUT_3 解码与受控覆写 / XVE 冷复位 (GA102 10de:2208 实测) ---
 # 参考: open-gpu-kernel-modules (ga100/dev_fuse.h), OE4T/linux-nvgpu (ga10b hw_fuse/hw_ltc),
 # 以及 GA102 RTX 3080 Ti FE (10de:2208, PMC_BOOT_0=0xb72000a1) 逐位实测回读。
@@ -9858,6 +10175,31 @@ def _ovr_quiesce(devpath, services):
     raise RuntimeError("could not reach a clean GPU-unload state after 3 cleanup passes")
 
 
+def _ovr_quiesce_multi(devpaths, services):
+    """_ovr_quiesce for --all-cards: stop services/containers once, then kill
+    the holders of every target card and re-check the whole set (3 passes)."""
+    unmanaged = _ovr_unmanaged_gpu_containers()
+    if unmanaged:
+        raise RuntimeError(
+            "GPU workloads in unmanaged container runtime(s): " + ", ".join(unmanaged[:8])
+            + " - stop them manually before --ovr-race (only Docker containers are "
+              "stopped and restarted automatically)")
+    for attempt in range(3):
+        services.quiesce()
+        for devpath in devpaths:
+            _ovr_kill_target_holders(devpath)
+        clean = services.verify_clean()
+        left = [os.path.basename(dp) for dp in devpaths
+                if _force_diag_holders(dp)[0]]
+        if clean and not left:
+            return
+        if left:
+            print(f"  quiesce: holder(s) reappeared on {', '.join(left)}")
+        print(f"  quiesce: cleanup pass {attempt + 1} incomplete - retrying")
+        time.sleep(1.0)
+    raise RuntimeError("could not reach a clean GPU-unload state after 3 cleanup passes")
+
+
 def _ovr_kill_target_holders(devpath):
     """SIGTERM -> wait -> SIGKILL -> wait for holders of THIS GPU's node.
 
@@ -10122,46 +10464,56 @@ def _run_ovr_race_linux(devs, cfg, args):
     Restoration runs in finally and on SIGINT/SIGTERM/SIGHUP; a stale OVR
     suppresses both the module reload and the restart of GPU-touching
     services. --dry-run only validates the plan and prints the steps.
+
+    With --all-cards every matching card is processed in one invocation:
+    every card passes read-only plan validation before any mutation, the
+    shared driver-load window carries a per-card OVR sandwich (see
+    _run_ovr_race_multi), and each card is verified separately.
     """
-    if len(devs) != 1:
+    all_cards = bool(getattr(args, "all_cards", False))
+    if len(devs) != 1 and not all_cards:
         print("REFUSED: --ovr-race needs exactly one card but %d matched - "
-              "pass --bdf or --select" % len(devs), file=sys.stderr)
+              "pass --bdf or --select (or --all-cards)" % len(devs), file=sys.stderr)
         return 2
-    bdf, devpath = devs[0]
     dry = bool(getattr(args, "dry_run", False))
     if getattr(args, "force_diag", False):
         print("  note: --force-diag is not needed for --ovr-race; the flow stops GPU "
               "services/unloads nvidia itself and validates the plan again after the "
               "unload when BAR0 was unreadable (strict DEVMEM)")
-    print(f"ovr-race: {bdf} auto flow (Linux){' (dry-run)' if dry else ''}")
+    batch = all_cards and len(devs) > 1
+    print(f"ovr-race: {', '.join(b for b, _ in devs)} auto flow (Linux)"
+          f"{' --all-cards' if batch else ''}{' (dry-run)' if dry else ''}")
     prev_state = _ovr_state_read()
     if prev_state:
         print(f"  WARNING: a previous run left state in {_OVR_STATE_FILE}: "
               f"{json.dumps(prev_state)[:200]} - services/containers may still be "
               "stopped; restore them manually before proceeding", file=sys.stderr)
 
-    # 0. read-only plan validation before any service/module/PCI mutation
-    prc, _info = _ovr_plan_preview(devs, cfg)
+    # 0. read-only plan validation for every card before any service/module/PCI change
     deferred = False
-    if prc == 3:
-        if dry:
-            print("ovr-race REFUSED: BAR0 is not readable while the driver is bound "
-                  "(strict-DEVMEM). Add iomem=relaxed to the kernel cmdline "
-                  "(tools/enable-iomem-relaxed.sh) to validate before the unload",
-                  file=sys.stderr)
-            return 2
-        deferred = True
-        print("  note: BAR0 not readable with the driver bound (strict DEVMEM?) - the "
-              "race plan will be validated again after the modules are unloaded")
-    elif prc != 0:
-        return prc
+    for dev in devs:
+        prc, _info = _ovr_plan_preview([dev], cfg)
+        if prc == 3:
+            if dry:
+                print("ovr-race REFUSED: BAR0 is not readable while the driver is bound "
+                      "(strict-DEVMEM). Add iomem=relaxed to the kernel cmdline "
+                      "(tools/enable-iomem-relaxed.sh) to validate before the unload",
+                      file=sys.stderr)
+                return 2
+            deferred = True
+            print(f"  note: {dev[0]}: BAR0 not readable with the driver bound "
+                  "(strict DEVMEM?) - the plan will be validated again after the "
+                  "modules are unloaded")
+        elif prc != 0:
+            return prc
 
     snapshot = sorted(_ovr_loaded_module_set())
-    bound = _bound_driver_name(devpath)
-    live = bool(snapshot) or bool(bound)
+    bounds = [(b, dp, _bound_driver_name(dp)) for b, dp in devs]
+    live = bool(snapshot) or any(bound for _, _, bound in bounds)
     if dry:
-        print(f"  driver state: modules={', '.join(snapshot) or '(none)'} "
-              f"bound={bound or '(none)'}")
+        for b, dp, bound in bounds:
+            print(f"  {b}: driver state: modules={', '.join(snapshot) or '(none)'} "
+                  f"bound={bound or '(none)'}")
         print("  dry-run: would "
               + ("quiesce GPU services/containers/holders, " if live else "")
               + ("unload nvidia, " if live else "")
@@ -10187,8 +10539,8 @@ def _run_ovr_race_linux(devs, cfg, args):
         except (OSError, ValueError):
             pass
 
-    def _current_ovr():
-        words = _ovr_read_ovr_words(devpath)
+    def _current_ovr(dp):
+        words = _ovr_read_ovr_words(dp)
         if words is None:
             return None
         if any(w == 0xFFFF_FFFF for w in words):
@@ -10196,18 +10548,22 @@ def _run_ovr_race_linux(devs, cfg, args):
         return any(w != 0 for w in words)
 
     try:
-        # 1. take a live card down (Linux analog of pnputil /disable-device)
+        # 1. take live cards down (Linux analog of pnputil /disable-device)
         if live:
             print(f"  driver live (modules: {', '.join(snapshot) or '-'}; "
-                  f"bound: {bound or '-'}) - quiescing GPU clients and unloading nvidia")
+                  f"bound: {', '.join(bd for _, _, bd in bounds if bd) or '-'}) - "
+                  "quiescing GPU clients and unloading nvidia")
             if not _systemctl_found():
                 raise RuntimeError(
                     "systemctl unavailable: cannot stop/restore GPU services on a "
                     "non-systemd host - stop GPU clients manually (unload nvidia, "
                     "unbind the card) and rerun --ovr-race")
-            _ovr_quiesce(devpath, services)
+            if batch:
+                _ovr_quiesce_multi([dp for _, dp in devs], services)
+            else:
+                _ovr_quiesce(devs[0][1], services)
             _ovr_state_write({
-                "bdf": bdf,
+                "bdf": [b for b, _ in devs],
                 "units": list(services.stopped),
                 "containers": [c[0] for c in services.stopped_containers],
                 "modules": snapshot,
@@ -10217,44 +10573,52 @@ def _run_ovr_race_linux(devs, cfg, args):
                   f"{(' - ' + detail) if detail else ''}")
             if not ok:
                 raise RuntimeError("nvidia modules still loaded: " + detail)
-            ok, detail = _ovr_bus_reset(devpath)
-            print(f"  bus-reset: {'ok' if ok else 'FAILED'} - {detail}")
-            if not ok:
-                raise RuntimeError("bus reset failed: " + detail)
-            ok, boot0, feat_plm = _ovr_post_reset_check(devpath)
-            if not ok:
-                raise RuntimeError(
-                    f"post-reset health check failed (PMC_BOOT_0={boot0!r}, "
-                    f"FEAT_PLM={feat_plm!r}) - replay the UEFI loader transaction")
-            print(f"  bus-reset: post-reset PMC_BOOT_0={hx32(boot0)} "
-                  f"FEAT_PLM={hx32(feat_plm)}")
+            for b, dp in devs:
+                ok, detail = _ovr_bus_reset(dp)
+                print(f"  bus-reset: {b}: {'ok' if ok else 'FAILED'} - {detail}")
+                if not ok:
+                    raise RuntimeError(f"{b}: bus reset failed: {detail}")
+                ok, boot0, feat_plm = _ovr_post_reset_check(dp)
+                if not ok:
+                    raise RuntimeError(
+                        f"{b}: post-reset health check failed (PMC_BOOT_0={boot0!r}, "
+                        f"FEAT_PLM={feat_plm!r}) - replay the UEFI loader transaction")
+                print(f"  bus-reset: {b}: post-reset PMC_BOOT_0={hx32(boot0)} "
+                      f"FEAT_PLM={hx32(feat_plm)}")
             # validate again before any OVR write: the initial read may have
             # been deferred (strict DEVMEM) and the card state just changed
-            prc, _info = _ovr_plan_preview(devs, cfg)
-            if prc != 0:
-                raise RuntimeError("race plan refused after unload - no OVR write performed")
-        else:
-            print("  driver not loaded / card unbound - using the card directly")
-            if deferred:
-                prc, _info = _ovr_plan_preview(devs, cfg)
+            for dev in devs:
+                prc, _info = _ovr_plan_preview([dev], cfg)
                 if prc != 0:
-                    raise RuntimeError("race plan refused - no OVR write performed")
+                    raise RuntimeError(f"{dev[0]}: race plan refused after unload - "
+                                       "no OVR write performed")
+        else:
+            print("  driver not loaded / cards unbound - using the cards directly")
+            if deferred:
+                for dev in devs:
+                    prc, _info = _ovr_plan_preview([dev], cfg)
+                    if prc != 0:
+                        raise RuntimeError(f"{dev[0]}: race plan refused - "
+                                           "no OVR write performed")
 
-        # 2. fix PCI command (a driver unload or the reset can clear MEM+BME)
-        cmd = _ovr_fix_pci_cmd(devpath)
-        print(f"  fix-pci-cmd: PCI CMD = {cmd:#06x} (MEM+BME set)")
+        # 2. fix PCI command for every card (unload/reset can clear MEM+BME)
+        for b, dp in devs:
+            cmd = _ovr_fix_pci_cmd(dp)
+            print(f"  fix-pci-cmd: {b}: PCI CMD = {cmd:#06x} (MEM+BME set)")
 
-        # 3. the single OVR race implementation
+        # 3. the single OVR race implementation (batch helper for --all-cards)
         state["race_started"] = True
-        race_rc = _run_ovr_race(devs, cfg)
+        race_rc = (_run_ovr_race_multi(devs, cfg) if batch
+                   else _run_ovr_race(devs, cfg))
         print(f"  ovr-race exit code = {race_rc}")
         race_ok = race_rc == 0
-        ovr_after = _current_ovr()
+        ovr_after = [_current_ovr(dp) for _, dp in devs]
         state["ovr_after_race"] = ovr_after
-        if race_ok and ovr_after is not True:
+        if race_ok and any(v is not True for v in ovr_after):
             # GA10x PROBE-OK also returns 0 but restores OVR with no STATUS
             # effect - a measurement, never an unlock claim.
-            print("  ovr-race: OVR not left armed -> probe-only result, not an unlock")
+            print("  ovr-race: OVR not left armed -> probe-only/partial result, "
+                  "not an unlock")
             race_ok = False
         if not race_ok:
             failed = True
@@ -10264,14 +10628,16 @@ def _run_ovr_race_linux(devs, cfg, args):
             ok, loaded = _ovr_load_modules(snapshot)
             print(f"  load-nvidia: {'ok' if ok else 'FAILED'} - loaded: "
                   f"{', '.join(sorted(loaded)) or '(none)'}")
-            _ovr_write_power_control(devpath, "on")
+            for b, dp in devs:
+                _ovr_write_power_control(dp, "on")
             if not ok:
                 failed = True
-            if _ovr_verify_sm(devpath, bdf):
-                print("  verify-sm: OK")
-            else:
-                print("  verify-sm: FAILED")
-                failed = True
+            for b, dp in devs:
+                if _ovr_verify_sm(dp, b):
+                    print(f"  verify-sm: {b}: OK")
+                else:
+                    print(f"  verify-sm: {b}: FAILED")
+                    failed = True
     except SystemExit:
         failed = True
         raise
@@ -10284,17 +10650,16 @@ def _run_ovr_race_linux(devs, cfg, args):
                 signal.signal(sig, old)
             except (OSError, ValueError):
                 pass
-        cur = _current_ovr()
-        if cur is None:
-            # strict-DEVMEM after the reload can hide BAR0 again; fall back to
-            # the OVR state captured while the modules were still unloaded
-            cur = state.get("ovr_after_race")
+        cur_list = [_current_ovr(dp) for _, dp in devs]
+        if state.get("ovr_after_race") is not None:
+            cur_list = [c if c is not None else state["ovr_after_race"][i]
+                        for i, c in enumerate(cur_list)]
         if race_ok:
             safe = True   # OVR=1 is intentional; the race loaded the driver
-        elif cur is False:
-            safe = True
-        elif cur is True:
+        elif any(c is True for c in cur_list):
             safe = False
+        elif all(c is False for c in cur_list):
+            safe = True
         else:
             # OVR unreadable: safe only if this run never armed it
             safe = not state.get("race_started", False)
@@ -10309,7 +10674,8 @@ def _run_ovr_race_linux(devs, cfg, args):
                 if not ok:
                     failed = True
                 else:
-                    _ovr_write_power_control(devpath, "on")
+                    for _b, dp in devs:
+                        _ovr_write_power_control(dp, "on")
             if live and not services.restore():
                 failed = True
         if not safe:
@@ -10413,6 +10779,14 @@ def main():
                     help="with --ovr-race: explicit compatibility spelling for the default "
                          "all-plain-RECONF-GPC selection (e.g. AD102 GPC1+GPC2 on 4090, "
                          "multi-cut AD104 4070S); mutually exclusive with --gpc")
+    ap.add_argument("--all-cards", action="store_true",
+                    help="with --ovr-race: process every matching NVIDIA GPU function "
+                         "(or every card matching --select) in one invocation. All cards "
+                         "pass read-only plan validation before any mutation; Linux shares "
+                         "one driver-load window with a per-card OVR sandwich (Windows "
+                         "uses a per-device PnP enable), then every card is verified "
+                         "separately. Without --all-cards a multi-GPU host needs --bdf or "
+                         "--select matching exactly one card")
     ap.add_argument("--ovr-mask", default=None, metavar="HEX",
                     help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF; "
                          "required on GA10x and must be a subset of OPT_DISABLE)")
@@ -10593,6 +10967,9 @@ def main():
         args.trigger_cmd is not None,
     ])
     ovr_cfg = None
+    if args.all_cards and not args.ovr_race:
+        print("--all-cards requires --ovr-race", file=sys.stderr)
+        return 2
     if args.ovr_race or ovr_tuning_given:
         if not args.ovr_race:
             print("--gpc/--all-rec/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/"

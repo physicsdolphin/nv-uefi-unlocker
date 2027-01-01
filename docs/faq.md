@@ -1060,9 +1060,12 @@ Linux 的 `--ovr-race` 是完整事务（与 Windows `ssdiag --ovr-race` 同语�
 sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --value 0
 ```
 
+**多卡**：`--ovr-race --all-cards`（可配 `--select` 筛选）一次处理所有匹配的卡（与 Windows `--all-cards` 同名）。先对全部目标做只读 plan 校验，任一张失败则整批不写入；Linux 的 nvidia 模块是全局的，所有卡共用**一次驱动加载窗口**，每张卡各自按自己的 `T_gsp` / WPR1-lock 做 OVR drop/restore，最后逐卡验证（Windows 用逐卡 PnP enable，Linux 是理论实现，尚未在多卡实机上验证）。
+
 **边界**（只在 AD107 `28a1` / Ubuntu 26.04 / 620.85.02 / loader v2.3.0-rc7 实测，见 [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)）：
 
-- 仅单卡；卡 live 时 `--quiesce` 需要 systemd：没有 systemctl 会拒绝（非 systemd 发行版请手工停 GPU 客户端、卸载 nvidia、解绑后再跑）。
+- 单卡已实测；`--all-cards` 多卡是理论实现（见上），未在多卡硬件验证。卡 live 时需要 systemd：没有 systemctl 会拒绝（非 systemd 发行版请手工停 GPU 客户端、卸载 nvidia、解绑后再跑）。
+- 杀本卡持有者遵守 `--no-kill-holders`：给了该 flag 时存在持有者就拒绝，不会杀。
 - `CONFIG_IO_STRICT_DEVMEM=y` 且驱动已绑定时 BAR0 在卸载前不可 mmap：plan 校验推迟到卸载之后（或给内核加 `iomem=relaxed`，`tools/enable-iomem-relaxed.sh`）。
 - Docker 容器自动停/启；podman/nerdctl/crictl 的 GPU 工作负载会被检测到并拒绝。
 - 卸载 nvidia 会中断所有使用该模块的 GPU 客户端；S3 会清解锁。

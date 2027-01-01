@@ -1062,9 +1062,12 @@ A stale OVR is refused by the plan (same message as Windows: `restart/clear OVR 
 sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --value 0
 ```
 
+**Multiple cards:** `--ovr-race --all-cards` (optionally with `--select`) processes every matching card in one invocation (same flag name as Windows `--all-cards`). All targets pass read-only plan validation first; any failure refuses the whole batch before any write. Because the Linux nvidia module is global, the cards share **one driver-load window** and each card drops/restores its own GPC_OVR at its own `T_gsp` / WPR1-lock transitions; every card is verified separately. (Windows uses a per-device PnP enable; the Linux batch is a theoretical implementation, not yet validated on multi-GPU hardware.)
+
 **Scope and limits** (tested only on AD107 `28a1` / Ubuntu 26.04 / 620.85.02 / loader v2.3.0-rc7, see [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)):
 
-- Single-GPU target; taking a live card down requires systemd: without systemctl the run is refused (on non-systemd hosts stop the GPU clients, unload nvidia and unbind the card manually first).
+- Single-GPU verified; `--all-cards` multi-GPU is a theoretical implementation (see above), not validated on multi-GPU hardware. Taking a live card down requires systemd: without systemctl the run is refused (on non-systemd hosts stop the GPU clients, unload nvidia and unbind the card manually first).
+- Killing this GPU's holders honours `--no-kill-holders`: with that flag, remaining holders make the run refuse instead of being killed.
 - With `CONFIG_IO_STRICT_DEVMEM=y` and the driver bound, BAR0 cannot be mapped before the unload: plan validation is deferred until after the unload (or add `iomem=relaxed`, `tools/enable-iomem-relaxed.sh`).
 - Docker containers are stopped and restarted; GPU workloads in podman/nerdctl/crictl are detected and refused.
 - Unloading nvidia interrupts every GPU client using the module; S3 sleep clears the unlock.
