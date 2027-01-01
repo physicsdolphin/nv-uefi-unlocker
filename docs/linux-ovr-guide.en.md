@@ -1,5 +1,7 @@
 # Linux OVR Unlock Guide for AD107 (RTX 4050 Laptop) and AD10x
 
+[中文](linux-ovr-guide.md) · [FAQ Linux OVR procedure](faq.en.md#ovr-linux)
+
 > **Status**: Verified on RTX 4050 Laptop (10de:28a1, AD107) — Ubuntu 26.04, kernel 7.0, driver 620.85.02  
 > **Issue**: [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555) | **PR**: [#556](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/556)
 >
