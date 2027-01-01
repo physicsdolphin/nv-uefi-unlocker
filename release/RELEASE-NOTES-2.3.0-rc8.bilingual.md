@@ -10,12 +10,12 @@
 
 - **ReBAR 路线与 Stage B 重构**：
   - **Turing `rebar_route = config`**：经 PCIe config space 写 `0x610` / `0xbbc` / `0xbc0`（PciIo 扩展配置优先，不可用或失败时回退到严格校验的 ECAM）；不碰 BAR0 XVE 页、不 SBR、不需要 payload；写后逐项读回，失败按逆序恢复并验证，恢复验证失败停机不链载；`#495` 增加 oversized BAR1 远端页表 identity+writable 校验（无越 VRAM 的 MMIO 写）。已在 TU106 实机验证并覆盖 S4 恢复场景。
-  - **`rebar_route = auto`（INI-only，默认仍为 `xve_pair`）**：按资产家族过滤候选并解析为具体路线：
+  - **`rebar_route = auto`（INI-only，默认仍为 `xve_pair`）**：按资产家族过滤候选并解析为具体路线（下列箭头表示**候选顺序**，不是运行期无条件回退链）：
     - Turing `tu10x`/`tu11x`：`config -> xve_pair -> cya_cfg`
     - Ampere `ga102`：`xve_pair -> cya_cfg`；带 `rebar_cap` 时仅 `xve_pair`
     - Ada `ad102` / 未知家族：仅 `xve_pair`
     - 旧 `ecam` 与 `sec2_cfg` 永不自动选择
-    - `config` 仅在 claim/SBR 前做零写只读探测（`ConfigAccess::open` + 读取 `0x14/0x18/0x610/0xbbc/0xbc0`，拒绝全 1/空 mask）；探测失败零写跳到下一候选；一旦选择 `config`，复位策略固定为不 SBR，运行期失败不再跨复位域切 SBR 路线。
+    - `config` 仅在 claim/SBR 前做零写只读探测（`ConfigAccess::open` + 读取 `0x14/0x18/0x610/0xbbc/0xbc0`，拒绝全 1/空 mask）；探测失败零写跳到下一候选（例如 Turing 探测失败会零写选 `xve_pair` 并携带 `cya_cfg` 回退）；一旦探测通过并选中 `config`，复位策略固定为不 SBR，运行期失败按既有恢复/回滚/交棒路径结束，**不会**在同一 boot 再跨复位域切到 `xve_pair`/`cya_cfg`。
     - 同复位域回退 `xve_pair -> cya_cfg` 只在上一条路线失败且 baseline 已读回验证恢复后、同一 claim/SBR 与同一 Stage B 已保存事务内执行；最多各一次；恢复验证失败直接停机。`rebar_force` 不做路线回退；Stage B 几何拒绝不换路线。
   - **`rebar_realloc = auto`（INI-only）**：先跑完整只读 `best-effort` 规划（InPlace → Move → Expand，含 GCD free MMIO → validated `_CRS`/legacy ceiling 回退）；仅当无合法放置（尚未写任何寄存器）时，在同一只读规划阶段升级到 `best-effort-with-reclaim`（非目标链 sibling root-port prefetch 窗最小缩窗后重规划）。`shift-only` 仍是 legacy/manual 档，不进入 auto；无 `rebar_realloc` 键仍不启用 Stage B。
   - **`best-effort-with-reclaim`**：在完整 `best-effort` 梯无解时，对目标链之外的 sibling root port PF 窗按下游可见资源做最小 1 MiB 对齐缩窗（无资源则关窗），缩窗与目标链扩窗/兄弟 BAR 迁移在同一 Stage B 事务保存、读回、回滚；不碰 iGPU 或其他 endpoint BAR。
@@ -95,12 +95,12 @@ zip 的八个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_
 
 - **ReBAR route and Stage B overhaul**:
   - **Turing `rebar_route = config`**: writes PCIe config space `0x610` / `0xbbc` / `0xbc0` via PciIo extended config first, falling back to strictly validated ECAM when unavailable/failing; never touches the BAR0 XVE page, does not SBR, needs no payload; every write is read back, failures unwind and verify config restore, and unverified restore halts without chainloading. `#495` adds an oversized-BAR1 far-boundary page-table identity+writable check (no MMIO writes beyond VRAM). Hardware-validated on TU106, including S4 resume.
-  - **`rebar_route = auto` (INI-only; default remains `xve_pair`)** resolves per asset family to concrete routes:
+  - **`rebar_route = auto` (INI-only; default remains `xve_pair`)** resolves per asset family to concrete routes (the arrows below are the **candidate order**, not an unconditional runtime fallback chain):
     - Turing `tu10x`/`tu11x`: `config -> xve_pair -> cya_cfg`
     - Ampere `ga102`: `xve_pair -> cya_cfg`; with `rebar_cap` armed only `xve_pair`
     - Ada `ad102` / unknown family: `xve_pair` only
     - legacy `ecam` and `sec2_cfg` are never auto-selected
-    - `config` runs a zero-write read-only probe before claim/SBR (`ConfigAccess::open` + reads `0x14/0x18/0x610/0xbbc/0xbc0`, rejecting all-ones/empty mask); probe failure skips with zero writes to the next candidate; once `config` is selected, its no-SBR reset policy is fixed and later runtime failures never switch to an SBR route.
+    - `config` runs a zero-write read-only probe before claim/SBR (`ConfigAccess::open` + reads `0x14/0x18/0x610/0xbbc/0xbc0`, rejecting all-ones/empty mask); probe failure skips with zero writes to the next candidate (e.g. on Turing, a failed probe selects `xve_pair` with `cya_cfg` as the same-reset fallback); once the probe passes and `config` is selected, its no-SBR reset policy is fixed and later runtime failures follow the existing restore/rollback/handoff path and **never** switch to `xve_pair`/`cya_cfg` in the same boot.
     - same-reset fallback `xve_pair -> cya_cfg` runs only after the previous route failed with readback-verified baseline restore, inside the same claim/SBR and saved Stage B transaction; at most one attempt each; restore-verify failure halts. `rebar_force` does not fall back; Stage B geometry refusal does not change route.
   - **`rebar_realloc = auto` (INI-only)**: runs the full read-only `best-effort` ladder first (InPlace -> Move -> Expand, including GCD free MMIO -> validated `_CRS`/legacy ceiling fallback); only when no legal placement exists (zero writes so far) does it escalate in the same read-only planning phase to `best-effort-with-reclaim` (shrink non-chain sibling root-port prefetch windows and re-plan). `shift-only` remains legacy/manual and is never selected by auto; an absent `rebar_realloc` key still disables Stage B.
   - **`best-effort-with-reclaim`**: when the full `best-effort` ladder cannot place, shrinks non-chain sibling root-port PF windows to the minimal 1 MiB-aligned envelope covering visible downstream resources (or disables an unused window), with the shrink and target-chain expansion/sibling-BAR relocations saved, read back and rolled back in the same Stage B transaction; iGPU and other endpoint BARs are untouched.
