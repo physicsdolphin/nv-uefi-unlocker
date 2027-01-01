@@ -2429,17 +2429,24 @@ def _tpc_unreadable(v):
     return v == 0xFFFF_FFFF or badf_bucket(v) is not None
 
 
+def _tpc_plane_word(words, gpc):
+    if gpc >= len(words):
+        return None
+    value = words[gpc]
+    return None if _tpc_unreadable(value) else value
+
+
 def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
                            gpc_disable_mask, opt=None, ctrl=None,
                            reconf=None, ovr=None):
     """Die-aware GPC x TPC matrix (ssdiag 0.9.1 parity).
 
     Same rules as ssdiag: STATUS bit n set = TPC n fused off; a bit in
-    DEFECTIVE or DISABLE_CP is protected [DEF], otherwise an OFF cell is
-    attributed to the fuse/OPT/CTRL plane (yellow [OFF]) unless the active
-    RECONF plane (`RECONF & ~OVR`) explains it (orange [REC]); whole-GPC cuts
-    (STAT_GPC) dominate the row; GPCs with no located or unreadable DEF/CP
-    pair are flagged DEF/CP-unmapped instead of being counted as proven
+    DEFECTIVE or DISABLE_CP is protected [DEF]. Other cuts stay yellow [OFF]
+    unless readable OPT and CTRL bits are clear and `RECONF & ~OVR` explains
+    the cut (orange [REC]). Whole-GPC cuts (STAT_GPC) dominate the row.
+    GPCs with a missing or unreadable DEF/CP pair are flagged
+    DEF/CP-unmapped instead of being counted as proven
     candidates. `reconf`/`ovr` are optional raw per-GPC words; Turing has no
     mapped RECONF/OVR bank and passes none.
     """
@@ -2477,33 +2484,18 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
         else:
             defv, cpv, prot_known = 0, 0, False
         protected = (defv | cpv) & wmask
-        optv = opt_l[gpc] if gpc < len(opt_l) else 0
-        if _tpc_unreadable(optv):
-            optv = 0
-        optv &= wmask
-        ctrlv = ctrl_l[gpc] if gpc < len(ctrl_l) else 0
-        if _tpc_unreadable(ctrlv):
-            ctrlv = 0
-        ctrlv &= wmask
-        # Trust a RECONF row only when readable and free of bits above this
-        # GPC's TPC width (an out-of-width tail read is rejected).
-        rec_raw = reconf_l[gpc] if gpc < len(reconf_l) else 0
-        if _tpc_unreadable(rec_raw) or (rec_raw & ~wmask):
-            recv = 0
-        else:
-            recv = rec_raw
-        # STATUS = OPT | (RECONF & ~OVR) | CTRL. If an OVR word is unreadable,
-        # conservatively suppress RECONF attribution (cell stays yellow).
-        if ovr_l:
-            if gpc < len(ovr_l):
-                ov = ovr_l[gpc]
-                ovrv = wmask if _tpc_unreadable(ov) else (ov & wmask)
-            else:
-                ovrv = wmask
-        else:
-            ovrv = 0
-        rec_eff = recv & ~ovrv
-        fuse_eff = optv | ctrlv
+        # DEF 的橙色括号只表示 RECONF 有效。拒绝超出本 GPC 位宽的尾部读数。
+        recv = _tpc_plane_word(reconf_l, gpc)
+        ovrv = _tpc_plane_word(ovr_l, gpc)
+        rec_eff = 0
+        if recv is not None and ovrv is not None and not (recv & ~wmask):
+            rec_eff = recv & ~ovrv
+        # 归因于 RECONF 还需确认 OPT 和 CTRL 对应位均为零。缺失或不可读时保留 OFF。
+        optv = _tpc_plane_word(opt_l, gpc)
+        ctrlv = _tpc_plane_word(ctrl_l, gpc)
+        rec_only = 0
+        if optv is not None and ctrlv is not None:
+            rec_only = rec_eff & ~(optv | ctrlv)
         row = f"  GPC{gpc:<2} "
         active = 0
         row_unknown_off = False
@@ -2523,7 +2515,7 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
                 cell = f"[{yellow('OFF')}]"
             elif prot_known:
                 disable_off_tpcs += 1
-                if (rec_eff & bit) and not (fuse_eff & bit):
+                if rec_only & bit:
                     reconf_off_tpcs += 1
                     cell = f"[{orange('REC')}]"
                 else:
@@ -2560,7 +2552,7 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
         cuts += f", {unknown_prot_tpcs} OFF in DEF/CP-unmapped GPCs"
     lines.append(cuts)
     lines.append(
-        "  cells: [ ON]=active TPC, [OFF]=fuse/OPT/CTRL disable (yellow), "
+        "  cells: [ ON]=active TPC, [OFF]=fuse/OPT/CTRL or unknown (yellow), "
         "[REC]=RECONF cut (orange), "
         "[DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red; orange brackets "
         "if RECONF also active), [?? ]=unreadable badf status")
@@ -2761,8 +2753,8 @@ def print_tpc_scan(scan, print_raw_banks=True):
     print(f"      OPT_GPC_DISABLE={hx32(scan['opt_gpc_disable'])} (bit per GPC)  "
           f"OPT_GPC_DEFECTIVE={hx32(scan['opt_gpc_defective'])} (bit per GPC)")
     if not scan["is_turing"]:
-        print("      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow "
-              "fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF "
+        print("      layers: STATUS = OPT | (RECONF & ~OVR) | CTRL. Orange REC requires "
+              "readable planes and clear OPT/CTRL bits. See TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF "
               "on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C "
               "+ RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the "
               "Ada RPR RECONFIG RAM")

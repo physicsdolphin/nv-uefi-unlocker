@@ -8865,7 +8865,7 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
     );
     if !scan.is_turing {
         println!(
-            "      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C + RECONF-cancel OVR island 0x820A40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
+            "      layers: STATUS = OPT | (RECONF & ~OVR) | CTRL. Orange REC requires readable planes and clear OPT/CTRL bits. See TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C + RECONF-cancel OVR island 0x820A40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
         );
     }
     if scan.stat_gpc_bad {
@@ -9935,41 +9935,17 @@ fn build_tpc_matrix_with_planes(
             }
         };
         let protected = (def | cp) & wmask;
-        let opt_v = opt
-            .get(gpc)
-            .copied()
-            .filter(|&v| !unreadable(v))
-            .unwrap_or(0)
-            & wmask;
-        let ctrl_v = ctrl
-            .get(gpc)
-            .copied()
-            .filter(|&v| !unreadable(v))
-            .unwrap_or(0)
-            & wmask;
-        // Trust a RECONF row only when it is readable and has no bits above
-        // this GPC's TPC width (out-of-width/tail values must not turn OFF
-        // cells orange).
-        let rec_v = if reconf.is_empty() {
-            0
-        } else {
-            match reconf.get(gpc).copied() {
-                Some(v) if !unreadable(v) && (v & !wmask) == 0 => v,
-                _ => 0,
-            }
+        let plane_word = |words: &[u32]| words.get(gpc).copied().filter(|&v| !unreadable(v));
+        // DEF 的橙色括号只表示 RECONF 有效。拒绝超出本 GPC 位宽的尾部读数。
+        let rec_eff = match (plane_word(reconf), plane_word(ovr)) {
+            (Some(r), Some(o)) if r & !wmask == 0 => r & !o,
+            _ => 0,
         };
-        // OVR masks RECONF in STATUS = OPT | (RECONF & ~OVR) | CTRL. If the
-        // OVR word is unreadable, conservatively suppress RECONF attribution.
-        let ovr_v = if ovr.is_empty() {
-            0
-        } else {
-            match ovr.get(gpc).copied() {
-                Some(v) if !unreadable(v) => v & wmask,
-                _ => wmask,
-            }
+        // 归因于 RECONF 还需确认 OPT 和 CTRL 对应位均为零。缺失或不可读时保留 OFF。
+        let rec_only = match (plane_word(opt), plane_word(ctrl)) {
+            (Some(o), Some(c)) => rec_eff & !(o | c),
+            _ => 0,
         };
-        let rec_eff = rec_v & !ovr_v;
-        let fuse_eff = opt_v | ctrl_v;
         let mut row = format!("  GPC{gpc:<2} ");
         let mut active = 0u32;
         let mut row_unknown_off = false;
@@ -9989,7 +9965,7 @@ fn build_tpc_matrix_with_planes(
                 format!("[{}]", yellow("OFF"))
             } else if prot_known {
                 disable_off_tpcs += 1;
-                if (rec_eff & bit) != 0 && (fuse_eff & bit) == 0 {
+                if (rec_only & bit) != 0 {
                     reconf_off_tpcs += 1;
                     format!("[{}]", orange("REC"))
                 } else {
@@ -10044,7 +10020,7 @@ fn build_tpc_matrix_with_planes(
     }
     lines.push(cuts);
     lines.push(format!(
-        "  cells: [{}]=active TPC, [{}]=fuse/OPT/CTRL disable (yellow), [{}]=RECONF cut (orange), [{}]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red; orange brackets if RECONF also active), [{}]=unreadable badf status (red)",
+        "  cells: [{}]=active TPC, [{}]=fuse/OPT/CTRL or unknown (yellow), [{}]=RECONF cut (orange), [{}]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red; orange brackets if RECONF also active), [{}]=unreadable badf status (red)",
         green(" ON"),
         yellow("OFF"),
         orange("REC"),
@@ -20137,6 +20113,36 @@ mod tests {
         );
         assert_eq!(m_ovr.defect_tpcs, 1);
         assert_eq!(m_ovr.reconf_off_tpcs, 0);
+    }
+
+    #[test]
+    fn tpc_matrix_ga104_reconf_requires_readable_planes() {
+        // #482 的 GA104 STATUS 和整 GPC 掩码。把两处单独的 OPT 裁剪换成模拟的
+        // RECONF 位，验证 GPC3 的缺失读数不会影响 GPC2 的判定。
+        let die = die_by_boot0(0xb740_00a1).unwrap();
+        let status = [0x3f, 0x3f, 0x31, 0x31, 0x30, 0x30];
+        let zero = [0; 6];
+        let reconf = [0, 0, 1, 1, 0, 0];
+        let planes = [zero, zero, reconf, zero];
+        let cases = [(0xbadf_5040, 6, 1), (u32::MAX, 6, 1), (0, 3, 1), (0, 0, 0)];
+        for (i, name) in ["OPT", "CTRL", "RECONF", "OVR"].iter().enumerate() {
+            let mut words = planes[i];
+            for (value, len, expected) in cases {
+                words[3] = value;
+                let mut inputs = planes.each_ref().map(|p| p.as_slice());
+                inputs[i] = &words[..len];
+                let [opt, ctrl, rec, ovr] = inputs;
+                let m = build_tpc_matrix_with_planes(
+                    die.name, die.widths, &status, &zero, &zero, 0x43, opt, ctrl, rec, ovr,
+                );
+                assert_eq!((m.active_tpcs, m.gpc_disabled_tpcs), (14, 8));
+                assert_eq!(m.disable_off_tpcs, 2);
+                assert_eq!(m.reconf_off_tpcs, expected, "{name}={:?}", inputs[i]);
+                assert_eq!(m.fuse_off_tpcs, 2 - expected);
+                let gpc3 = m.lines.iter().find(|l| l.starts_with("  GPC3")).unwrap();
+                assert!(gpc3.contains("[OFF]"), "{gpc3}");
+            }
+        }
     }
 
     #[test]
