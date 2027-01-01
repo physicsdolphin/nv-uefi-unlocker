@@ -752,6 +752,9 @@ pub struct Resolved {
     pub ebs_selftest: bool,
     pub host_probe: bool,
     pub gop_no_reorder: bool,
+    /// Opt-out of the native-GOP console mirror onto further lit outputs
+    /// of the target card (several monitors on one card).
+    pub gop_no_mirror: bool,
     /// Tri-state (`None` = key absent, `Some(true/false)` = explicit):
     /// the loader defaults both ON for an active ReBAR pair/auto arm and
     /// OFF for read/scan; explicit `= false` opts out.
@@ -969,6 +972,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "ebs_selftest" => &["\\tx-ebs-selftest.txt"],
         "host_probe" => &["\\tx-host-probe.txt"],
         "gop_no_reorder" => &["\\tx-gop-no-reorder.txt"],
+        "gop_no_mirror" => &["\\tx-gop-no-mirror.txt"],
         "rebar" => &["\\tx-rebar.txt", "\\tx-rebar-read.txt", "\\tx-rebar-scan.txt"],
         "rebar_route" => &["\\tx-rebar-ecam.txt"],
         "rebar_gop" => &["\\tx-rebar-gop.txt"],
@@ -1613,6 +1617,7 @@ pub fn resolve(
             "ebs_selftest" => r.ebs_selftest = flag_value(e, &mut errs).unwrap_or(false),
             "host_probe" => r.host_probe = flag_value(e, &mut errs).unwrap_or(false),
             "gop_no_reorder" => r.gop_no_reorder = flag_value(e, &mut errs).unwrap_or(false),
+            "gop_no_mirror" => r.gop_no_mirror = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs),
             "rebar_realloc" => {
@@ -2028,6 +2033,14 @@ mod tests {
         assert!(r.relock && r.no_log);
         assert!(!r.preload);
         assert!(resolve_err("relock = yes").len() == 1);
+    }
+
+    #[test]
+    fn gop_no_mirror_flag_and_marker() {
+        assert!(resolve_ok("gop_no_mirror\n").gop_no_mirror);
+        assert!(!resolve_ok("gop_no_mirror = false\n").gop_no_mirror);
+        assert!(!resolve_ok("relock\n").gop_no_mirror);
+        assert_eq!(markers_for("gop_no_mirror"), &["\\tx-gop-no-mirror.txt"]);
     }
 
     #[test]

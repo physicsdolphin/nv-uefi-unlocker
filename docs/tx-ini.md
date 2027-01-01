@@ -66,7 +66,7 @@
 
 `no_log`、`preserve_log`、`dry_run`、`agitate_only`、`agitate_stage`、`fwsec_only`、`exit_fw`、
 `relock`、`force_continue`、`preload`、`ebs_watch`、`ebs_selftest`、
-`host_probe`、`gop_no_reorder`、`rebar_gop`、`msix`、
+`host_probe`、`gop_no_reorder`、`gop_no_mirror`、`rebar_gop`、`msix`、
 `rebar_then_tx`、`no_asset_cache`、`cmp_gen3`、`quadro`（默认 ON；显式关闭用 `quadro = false` 或 `\tx-no-quadro.txt`）
 
 （旧布尔键 `no_console` 已由 `console = on|auto|off` 家族取代，但**仍向后兼容接受**：
