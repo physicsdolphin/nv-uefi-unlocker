@@ -378,7 +378,15 @@ Before any deploy, the tool prints three platform gates (also via
   and prints `WMI VBS status (fallback)`: `0` (off) / `1` (configured-not-
   running) clears the gate, while `2`, an unexpected value, or a failed/
   timed-out query stays fail-closed (issues #244/#418). The query runs only in
-  this rare fallback combination, never on the normal path.
+  this rare fallback combination, never on the normal path. On Windows 11
+  24H2/26H2, turning off `EnableVirtualizationBasedSecurity`, HVCI, SystemGuard
+  and Secure Boot does not necessarily stop VBS: the Windows Hello/ESS
+  DeviceGuard scenarios (`Scenarios\WindowsHello`, `Scenarios\SecureBiometrics`)
+  can keep VBS running, so with SDEV present the WMI status stays RUNNING (2)
+  and the gate correctly refuses (issue #528 - not a false positive). Trust the
+  WMI runtime status, not the config switches; OS-side troubleshooting is in
+  [platform gates §2a](../../docs/ssdiag-platform-gates.md) and the
+  [FAQ](../../docs/faq.en.md#ssdiag).
 - **Secure Boot** — informational, not a refusal. The pinned `pmxdrv.sys` is
   Intel/COMODO cross-signed (leaf cert issued 2018-10-24, no Microsoft root),
   and under the older reading of DSE it fit none of the cross-signing

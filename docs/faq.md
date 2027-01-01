@@ -990,6 +990,10 @@ Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_D
 # 蓝屏样本：minidump 的 Arg1（opcode）/ Arg2（RID）/ Arg3（偏移）
 ```
 
+**关闭常规开关后仍被拒：Win11 24H2/26H2 的 Windows Hello/ESS 场景（[#528](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/528)，2026-12-31）**：这**不是误报**，secure-PCI 门继续拒绝是正确的。报告机（ASUS TX Air FA401KM，Win11 26H2 `26300.10253`，SDEV 表在场）已设 `EnableVirtualizationBasedSecurity=0`、HVCI=0、SystemGuard=0、Secure Boot OFF，但重启后 `Win32_DeviceGuard.VirtualizationBasedSecurityStatus` 仍为 `2 (RUNNING)`，CodeIntegrity 3099 仍在激活 VBS 策略；此时 `DeviceGuard\Scenarios\WindowsHello\Enabled` 与 `Scenarios\SecureBiometrics\Enabled` 仍为 1，`ssdiag --dry-run` 打印 `WMI VBS status (fallback) = RUNNING (2) - gate stays armed`。配置态关了 ≠ 运行态停了：Win11 24H2/26H2 上 Windows Hello/ESS 的 DeviceGuard 场景可继续把 VBS 保持运行（微软 ESS 文档明确 ESS 要求 VBS 并用 VBS 隔离生物识别数据）；`SecurityServicesConfigured/Running = {0}` 只表示没有列出常规 VBS 服务，不代表 VBS/hypervisor 未运行。微软文档的 0x1EA 触发对是 **SDEV 表在场 + VBS running**，与 HVCI/SystemGuard 开关无关；因此 SDEV 在场 + WMI VBS=2 时 full probe 仍有整机蓝屏风险，门不放宽。按我方对 ASUS 机器的观察，近年 ASUS 新笔记本几乎全系默认 SDEV + VBS 同开，这类机器很容易稳定命中该状态（不是个例）。
+
+**OS 侧临时排查**：先以 WMI 运行态为准（注册表值可能缺席，不能当反证）。若常规开关已关而 VBS 仍为 2，检查 `HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\WindowsHello\Enabled` 与 `...\Scenarios\SecureBiometrics\Enabled`；临时把两者设为 0（可并设 `...\DeviceGuard\HyperVVirtualizationBasedSecurityOptout=1`）后重启，确认 WMI 变 `0/1`、门清除后再跑。注意：① #528 是一起改的，未做逐项消融，不能断言只改某一个键必然足够；`WindowsHello` 场景键在微软 Learn 无独立条目，主要是现场/Q&A 证据；② 这可能关闭/影响 Windows Hello/ESS 生物识别（或需重新登记），测完应恢复；③ 固件里的 Enhanced Windows Biometric Security / Enhanced Sign-in Security 类选项仍是文档化的正式 off-switch。`#418` 才是误报（SDEV 在场 + 注册表 VBS 缺席 + WMI=0），已由 0.9.14 的 WMI fallback 修复；本例 WMI=2，是正确拒绝。只有 VBS running 而 SDEV 不在场时文档化触发对不成立（VBS==2 时 SystemGuard 场景 Enabled=1 仍会触发保守二级信号）。
+
 SS/PLM 读回请走 EFI 侧只读采样（#244 报告者即此安排：Windows 侧 PnP/CUDA，读回留在 UEFI）。详见 [平台门与 MAP 被拒排查](ssdiag-platform-gates.md) §2a。
 
 | 读回结果 | 判断与下一步 |
