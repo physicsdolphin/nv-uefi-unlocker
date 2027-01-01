@@ -1,0 +1,48 @@
+{
+  "source": "Console summary, rounded, individual runs unavailable",
+  "sm": 40,
+  "results": [
+    {
+      "precision": "FP32",
+      "size": 2048,
+      "median_tflops": 9.127,
+      "peak_tflops": 9.135,
+      "finite_output": true
+    },
+    {
+      "precision": "FP32",
+      "size": 4096,
+      "median_tflops": 9.229,
+      "peak_tflops": 9.274,
+      "finite_output": true
+    },
+    {
+      "precision": "FP32",
+      "size": 8192,
+      "median_tflops": 9.135,
+      "peak_tflops": 9.167,
+      "finite_output": true
+    },
+    {
+      "precision": "FP16",
+      "size": 2048,
+      "median_tflops": 34.9,
+      "peak_tflops": 36.368,
+      "finite_output": true
+    },
+    {
+      "precision": "FP16",
+      "size": 4096,
+      "median_tflops": 39.192,
+      "peak_tflops": 39.407,
+      "finite_output": true
+    },
+    {
+      "precision": "FP16",
+      "size": 8192,
+      "median_tflops": 39.589,
+      "peak_tflops": 39.704,
+      "finite_output": true
+    }
+  ]
+}

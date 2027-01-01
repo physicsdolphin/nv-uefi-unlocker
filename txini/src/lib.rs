@@ -365,6 +365,33 @@ pub enum RebarSetting {
     Pair { select: u32, advertise: u32 },
 }
 
+/// Stage C runtime `_CRS` widening request (`acpi_widen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpiWiden {
+    /// Operator-specified `<base>/<len>` window.
+    Manual { base: u64, len: u64 },
+    /// Loader-selected window: packed from each active ReBAR target's
+    /// actual aperture demand (usable FB -> ReBAR rung for `rebar = auto`;
+    /// explicit `<select>/<advertise>` pair otherwise) plus sibling-
+    /// relocation headroom and alignment gaps, placed in the first free
+    /// slot whose base is aligned to the largest aperture (not the whole
+    /// window length), above the CPU/memory floor and below the physical
+    /// ceiling. Still validated by the full Stage C
+    /// route/page-table/MTRR/occupancy checks before any write. This is
+    /// the default when `acpi_widen` is not specified (full auto /
+    /// best-effort: no-op with zero writes on A4G-capable boards, widens
+    /// only when the platform lacks a >4 GiB window and every layer passes).
+    Auto,
+    /// `0/0`: explicitly disable the arm (zero reads/writes).
+    Off,
+}
+
+impl Default for AcpiWiden {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 /// PCI function selector for per-GPU ReBAR entries. Syntax matches
 /// `\tx-select-bdf.txt`: `bb:dd.f` (segment 0) or `dddd:bb:dd.f`, hex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,6 +678,46 @@ pub enum AcpiPatchMethod {
 pub enum RebarRealloc {
     ShiftOnly,
     BestEffort,
+    /// `best-effort` plus the opt-in sibling root-port reclaim fallback:
+    /// when the normal plan has no legal placement, shrink a non-chain
+    /// sibling root port's prefetch window to the minimal 1 MiB envelope
+    /// covering its visible downstream resources (or disable an unused
+    /// window), then re-plan. Every sibling rewrite is snapshot/readback/
+    /// rollback verified inside the same Stage B transaction.
+    BestEffortWithReclaim,
+}
+
+impl RebarRealloc {
+    /// True when parent-window expansion (including reclaim) is allowed.
+    pub const fn allows_expand(self) -> bool {
+        matches!(self, Self::BestEffort | Self::BestEffortWithReclaim)
+    }
+
+    /// True when the sibling root-port reclaim fallback is armed.
+    pub const fn reclaims_siblings(self) -> bool {
+        matches!(self, Self::BestEffortWithReclaim)
+    }
+}
+
+/// Ampere/Ada 常开岛 ECC 覆写模式 (`ecc = sram|full|off|stock`, 仅 tx.ini, 默认关闭):
+/// 在 POST-FLR 后经由 UEFI SEC2 载荷已打开的 FEAT_PLM_0 (0x823800=0xffffffff)
+/// 写入 FEAT_OVR_ECC/ECC_1/ECC_2 (0x82380c/10/2c)。
+/// - `Sram`: dram_b16=0, 17 个 P8 安全 SRAM ECC 位置 1 (排除 0x823810[9:8]->R0[25] P0 锁频位, 0 显存/带宽损失);
+/// - `Full`: dram_b16=1, 1/16 带内 DRAM + 17 P8 安全 SRAM ECC (GA102 实测 12288->11520 MiB);
+/// - `off` / `stock`: 显式关闭覆写 (等同不设该键)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EccMode {
+    Sram,
+    Full,
+}
+
+/// POST-FLR PCIe SR-IOV 能力显露与 VF 数量配置 (`sriov = true|false|off|1..16`, 仅 tx.ini, 默认关闭):
+/// - `Unhide` (`sriov` / `true` / `on`): 清除 `XVE_71C (0x08871c)` bit0 (需载荷已开 `XVE_D4_PLM 0x088fec`), 保留原生 VF 数;
+/// - `Vfs(n)` (`1..=16`): 在显露 SR-IOV 的同时将 `XVE_CE4 (0x088ce4)` 设为 `n` (需载荷同时打开 `XVE_D0_PLM 0x088fe8`), 更新 `SRIOV_VFS (0x088bd8)`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SriovMode {
+    Unhide,
+    Vfs(u32),
 }
 
 /// Inter-pass reset tier for bounded GA10x/Ada multi-pass testing
@@ -711,6 +778,9 @@ pub struct Resolved {
     pub ebs_selftest: bool,
     pub host_probe: bool,
     pub gop_no_reorder: bool,
+    /// Opt-out of the native-GOP console mirror onto further lit outputs
+    /// of the target card (several monitors on one card).
+    pub gop_no_mirror: bool,
     /// Tri-state (`None` = key absent, `Some(true/false)` = explicit):
     /// the loader defaults both ON for an active ReBAR pair/auto arm and
     /// OFF for read/scan; explicit `= false` opts out.
@@ -735,6 +805,22 @@ pub struct Resolved {
     /// Opt-in bounded 2-pass GA10x/Ada smoke test (`multipass_smoke`,
     /// `pass1_marker`, `pass2_marker`; ini-only, default off).
     pub multipass_smoke: Option<MultipassSmoke>,
+    /// Opt-in Ampere/Ada POST-FLR ECC override (`ecc = sram|full`, ini-only,
+    /// default off). Requires a payload that opens FEAT_PLM_0 (0x823800).
+    pub ecc: Option<EccMode>,
+    /// Opt-in POST-FLR PCIe MSI-X capability unhide (`msix = true|false`,
+    /// ini-only, default off). Clears `NV_XVE_PRIV_MISC_1` (0x08841c) bit 29
+    /// (`CYA_HIDE_MSIX_CAP`) after DevInit completes so the OS discovers
+    /// `cfg 0xc8` (6-vector MSI-X on GA102) natively at boot without rescan.
+    pub msix: bool,
+    /// Opt-in POST-FLR ReBAR capability ceiling expansion (`rebar_cap =
+    /// 128MB..2TB | 1..15 | off`, ini-only, default off). Writes
+    /// `XVE_CFG_DCC (0x088dcc)` behind `XVE_ED0_PLM (0x088ed0)` after FLR
+    /// so `REBAR_CAP (0x088bbc)` advertises up to the requested top size.
+    pub rebar_cap: Option<u32>,
+    /// Opt-in POST-FLR PCIe SR-IOV capability unhide and optional TotalVFs
+    /// count (`sriov = true|on|false|off|1..16`, ini-only, default off).
+    pub sriov: Option<SriovMode>,
     /// Opt-in Turing TPC unlock selection (`tpc_unlock` /
     /// `\tx-tpc-unlock.txt`): `all-off`, `all-off-def`/`all`, or explicit
     /// `GPCx.TPCy` positions. Stored raw; the loader's shared parser
@@ -811,6 +897,20 @@ pub struct Resolved {
     /// Incompatible with `rebar_realloc = shift-only` when any pin is set
     /// (a ceiling only matters when expansion is allowed).
     pub rebar_place_at: Option<(u64, u64)>,
+    /// Stage C research arm: ACPI in-RAM `_CRS` widening window.
+    /// `<base>/<len>` (same byte parsing as `rebar_place_at`: 0x hex or
+    /// `<n>GB`/`<n>MB`), `auto` (loader sizes the window from each active
+    /// ReBAR target's actual aperture demand - usable FB -> ReBAR rung for
+    /// `rebar = auto`, explicit pair aperture otherwise - plus sibling-
+    /// relocation headroom and picks the first free slot whose base is
+    /// aligned to the largest aperture from runtime route/occupancy facts),
+    /// or `0/0` = explicitly disabled. Ini-only; absent defaults
+    /// to `Auto` (best-effort, zero-write no-op when the platform already
+    /// exposes a >4 GiB window or any layer fails). The loader still
+    /// refuses mobile platforms, unverified routing, unmapped page tables,
+    /// MTRR mismatch, occupied ranges and platforms that already expose a
+    /// >4 GiB window (zero writes on refusal).
+    pub acpi_widen: AcpiWiden,
     /// Per-GPU `rebar_place_at = <bdf>=<base>/<len>` entries (same map
     /// grammar as `rebar`). Matched against every enumerated NVIDIA
     /// display adapter, independent of the TX unlock generation family.
@@ -901,6 +1001,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "ebs_selftest" => &["\\tx-ebs-selftest.txt"],
         "host_probe" => &["\\tx-host-probe.txt"],
         "gop_no_reorder" => &["\\tx-gop-no-reorder.txt"],
+        "gop_no_mirror" => &["\\tx-gop-no-mirror.txt"],
         "rebar" => &["\\tx-rebar.txt", "\\tx-rebar-read.txt", "\\tx-rebar-scan.txt"],
         "rebar_route" => &["\\tx-rebar-ecam.txt"],
         "rebar_gop" => &["\\tx-rebar-gop.txt"],
@@ -909,6 +1010,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         // marker-file fast path for the Stage B reallocation policy.
         "rebar_realloc" => &[],
         "rebar_place_at" => &[],
+        "acpi_widen" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
@@ -918,6 +1020,10 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         | "pass2_marker"
         | "multipass_reset"
         | "multipass_passes" => &[],
+        "ecc" => &[],
+        "msix" => &[],
+        "rebar_cap" => &[],
+        "sriov" => &[],
         "tpc_unlock" => &["\\tx-tpc-unlock.txt"],
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
@@ -1082,33 +1188,66 @@ fn size_token_to_idx(bytes: u64) -> Option<u32> {
     (idx <= 63).then_some(idx)
 }
 
+/// Parse a `<base>/<len>` window token shared by `rebar_place_at` and
+/// `acpi_widen`: each side is bytes (`0x<hex>` or `<n>GB`/`<n>MB`, binary
+/// units, e.g. `128GB/64GB` == `0x2000000000/0x1000000000`). The exact
+/// token `0/0` is the skip/disable spelling (None). Returns the reason
+/// string on failure so each key can report its own name.
+fn parse_base_len_token(v: &str) -> Result<Option<(u64, u64)>, &'static str> {
+    let v = trim_ascii_ws(v);
+    if v == "0/0" {
+        return Ok(None);
+    }
+    let Some((b, l)) = v.split_once('/') else {
+        return Err("no '/' separator");
+    };
+    let (Some(base), Some(len)) = (
+        parse_byte_size(trim_ascii_ws(b)),
+        parse_byte_size(trim_ascii_ws(l)),
+    ) else {
+        return Err("size parse failed");
+    };
+    if base == 0 || len == 0 || base.checked_add(len.saturating_sub(1)).is_none() {
+        return Err("zero or overflowing range");
+    }
+    Ok(Some((base, len)))
+}
+
 /// Parse one `rebar_place_at` value token: `<base>/<len>` (each side
 /// bytes: `0x<hex>` or human-friendly `<n>GB` / `<n>MB`, binary units,
 /// e.g. `128GB/64GB` == `0x2000000000/0x1000000000`). The exact token
 /// `0/0` is the skip/no-pin spelling (None), consistent with `rebar`.
 fn parse_place_at_value(v: &str) -> Result<Option<(u64, u64)>, String> {
     let v = trim_ascii_ws(v);
-    if v == "0/0" {
-        return Ok(None);
-    }
-    let bad = |why: &str| {
+    parse_base_len_token(v).map_err(|why| {
         format!(
             "rebar_place_at wants '<base>/<len>' where each side is 0x<hex> bytes or <n>GB / <n>MB (1GB = 2^30 bytes, e.g. 128GB/64GB or 0x2000000000/0x1000000000), or '0/0' for no pin, got '{v}' - {why}"
         )
-    };
-    let Some((b, l)) = v.split_once('/') else {
-        return Err(bad("no '/' separator"));
-    };
-    let (Some(base), Some(len)) = (
-        parse_byte_size(trim_ascii_ws(b)),
-        parse_byte_size(trim_ascii_ws(l)),
-    ) else {
-        return Err(bad("size parse failed"));
-    };
-    if base == 0 || len == 0 || base.checked_add(len.saturating_sub(1)).is_none() {
-        return Err(bad("zero or overflowing range"));
+    })
+}
+
+/// Parse one `acpi_widen` value token: `auto` (loader-selected free slot
+/// sized from active ReBAR aperture demands/VRAM + relocation headroom),
+/// `<base>/<len>` with the same grammar as `rebar_place_at`, or `0/0` to
+/// explicitly disable.
+fn parse_acpi_widen_value(v: &str) -> Result<AcpiWiden, String> {
+    let v = trim_ascii_ws(v);
+    if v.eq_ignore_ascii_case("auto") {
+        return Ok(AcpiWiden::Auto);
     }
-    Ok(Some((base, len)))
+    if v == "0/0" {
+        return Ok(AcpiWiden::Off);
+    }
+    parse_base_len_token(v)
+        .map(|opt| match opt {
+            Some((base, len)) => AcpiWiden::Manual { base, len },
+            None => AcpiWiden::Off,
+        })
+        .map_err(|why| {
+            format!(
+                "acpi_widen wants 'auto', or '<base>/<len>' where each side is 0x<hex> bytes or <n>GB / <n>MB (1GB = 2^30 bytes, e.g. 128GB/64GB or 0x2000000000/0x1000000000), or '0/0' to disable the arm, got '{v}' - {why}"
+            )
+        })
 }
 
 /// Parse all `rebar_place_at` entries (default + per-BDF map) with the
@@ -1570,15 +1709,29 @@ pub fn resolve(
             "ebs_selftest" => r.ebs_selftest = flag_value(e, &mut errs).unwrap_or(false),
             "host_probe" => r.host_probe = flag_value(e, &mut errs).unwrap_or(false),
             "gop_no_reorder" => r.gop_no_reorder = flag_value(e, &mut errs).unwrap_or(false),
+            "gop_no_mirror" => r.gop_no_mirror = flag_value(e, &mut errs).unwrap_or(false),
             "rebar_gop" => r.rebar_gop = flag_value(e, &mut errs),
             "rebar_then_tx" => r.rebar_then_tx = flag_value(e, &mut errs),
             "rebar_realloc" => {
-                r.rebar_realloc = enum_value(e, &["shift-only", "best-effort"], &mut errs)
-                    .map(|s| match s {
-                        "shift-only" => RebarRealloc::ShiftOnly,
-                        "best-effort" => RebarRealloc::BestEffort,
-                        _ => unreachable!("enum_value only returns listed values"),
-                    });
+                r.rebar_realloc = enum_value(
+                    e,
+                    &["shift-only", "best-effort", "best-effort-with-reclaim"],
+                    &mut errs,
+                )
+                .map(|s| match s {
+                    "shift-only" => RebarRealloc::ShiftOnly,
+                    "best-effort" => RebarRealloc::BestEffort,
+                    "best-effort-with-reclaim" => RebarRealloc::BestEffortWithReclaim,
+                    _ => unreachable!("enum_value only returns listed values"),
+                });
+            }
+            "acpi_widen" => {
+                if let Some(v) = need_value(e, &mut errs) {
+                    match parse_acpi_widen_value(v) {
+                        Ok(w) => r.acpi_widen = w,
+                        Err(why) => errs.push(format!("{INI_PATH} line {}: {why}", e.line)),
+                    }
+                }
             }
             "rebar_place_at" => {
                 // Accumulated after the loop (same multi-GPU map grammar
@@ -1700,6 +1853,64 @@ pub fn resolve(
                 multipass_passes_seen = true;
                 multipass_passes =
                     num_value(e, 2, MULTIPASS_MAX_PASSES as u64, &mut errs).map(|n| n as u8);
+            }
+            "ecc" => {
+                r.ecc = enum_value(e, &["sram", "full", "off", "stock"], &mut errs).and_then(|s| {
+                    match s {
+                        "full" => Some(EccMode::Full),
+                        "sram" => Some(EccMode::Sram),
+                        _ => None,
+                    }
+                });
+            }
+            "msix" => r.msix = flag_value(e, &mut errs).unwrap_or(false),
+            "rebar_cap" => {
+                match e.value.as_deref() {
+                    Some(v) if !v.is_empty() => {
+                        let low = v.to_ascii_lowercase();
+                        if matches!(low.as_str(), "off" | "false" | "0") {
+                            r.rebar_cap = None;
+                        } else {
+                            match parse_rebar_advertise(v) {
+                                Ok(0) => r.rebar_cap = None,
+                                Ok(sel) => r.rebar_cap = Some(sel),
+                                Err(why) => errs.push(format!(
+                                    "{INI_PATH} line {}: rebar_cap: {why}",
+                                    e.line
+                                )),
+                            }
+                        }
+                    }
+                    _ => errs.push(format!(
+                        "{INI_PATH} line {}: key 'rebar_cap' wants 'off', 1..=15, or a power-of-two size (128MB..=2048GB, e.g. 32GB, 256GB)",
+                        e.line
+                    )),
+                }
+            }
+            "sriov" => {
+                match e.value.as_deref() {
+                    None => r.sriov = Some(SriovMode::Unhide),
+                    Some(v) if !v.is_empty() => {
+                        let low = v.to_ascii_lowercase();
+                        match low.as_str() {
+                            "true" | "on" => r.sriov = Some(SriovMode::Unhide),
+                            "false" | "off" => r.sriov = None,
+                            _ => match low.parse::<u32>() {
+                                Ok(n) if (1..=16).contains(&n) => {
+                                    r.sriov = Some(SriovMode::Vfs(n));
+                                }
+                                _ => errs.push(format!(
+                                    "{INI_PATH} line {}: key 'sriov' wants true/on, false/off, or a VF count 1..=16, got '{v}'",
+                                    e.line
+                                )),
+                            },
+                        }
+                    }
+                    Some(_) => errs.push(format!(
+                        "{INI_PATH} line {}: key 'sriov' cannot be empty (use bare 'sriov', true/false/off, or 1..=16)",
+                        e.line
+                    )),
+                }
             }
             "tpc_unlock" => {
                 // Bare key / empty value = safe all-off default; explicit
@@ -1975,6 +2186,14 @@ mod tests {
         assert!(r.relock && r.no_log);
         assert!(!r.preload);
         assert!(resolve_err("relock = yes").len() == 1);
+    }
+
+    #[test]
+    fn gop_no_mirror_flag_and_marker() {
+        assert!(resolve_ok("gop_no_mirror\n").gop_no_mirror);
+        assert!(!resolve_ok("gop_no_mirror = false\n").gop_no_mirror);
+        assert!(!resolve_ok("relock\n").gop_no_mirror);
+        assert_eq!(markers_for("gop_no_mirror"), &["\\tx-gop-no-mirror.txt"]);
     }
 
     #[test]
@@ -2340,6 +2559,24 @@ rebar = 02:00.0=15/9
         // rebar_fit was removed: the key is now an unsupported-key warning
         // (no effect) and its marker no longer conflicts with anything.
         assert_eq!(markers_for("rebar_fit"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn rebar_realloc_best_effort_with_reclaim_shape() {
+        assert_eq!(
+            resolve_ok("rebar_realloc = best-effort-with-reclaim").rebar_realloc,
+            Some(RebarRealloc::BestEffortWithReclaim)
+        );
+        assert!(RebarRealloc::BestEffortWithReclaim.allows_expand());
+        assert!(RebarRealloc::BestEffortWithReclaim.reclaims_siblings());
+        assert!(RebarRealloc::BestEffort.allows_expand());
+        assert!(!RebarRealloc::BestEffort.reclaims_siblings());
+        assert!(!RebarRealloc::ShiftOnly.allows_expand());
+        let ok = resolve_ok("rebar_realloc = best-effort-with-reclaim
+rebar_place_at = 128GB/64GB
+");
+        assert_eq!(ok.rebar_realloc, Some(RebarRealloc::BestEffortWithReclaim));
+        assert!(ok.rebar_place_at.is_some());
     }
 
     #[test]
@@ -2910,6 +3147,74 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         }
     }
 
+    #[test]
+    fn ecc_key_modes_and_rejections() {
+        assert_eq!(resolve_ok("").ecc, None);
+        assert_eq!(resolve_ok("ecc = off\n").ecc, None);
+        assert_eq!(resolve_ok("ecc = stock\n").ecc, None);
+        assert_eq!(resolve_ok("ecc = sram\n").ecc, Some(EccMode::Sram));
+        assert_eq!(resolve_ok("ecc = full\n").ecc, Some(EccMode::Full));
+        for bad in ["ecc", "ecc =", "ecc = true", "ecc = bogus"] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("ecc"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn msix_key_default_off_and_rejections() {
+        assert!(!resolve_ok("").msix);
+        assert!(resolve_ok("msix\n").msix);
+        assert!(resolve_ok("msix = true\n").msix);
+        assert!(!resolve_ok("msix = false\n").msix);
+        for bad in ["msix = on", "msix = maybe", "msix = 1"] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("msix"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn rebar_cap_key_sizes_and_rejections() {
+        assert_eq!(resolve_ok("").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = off\n").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = false\n").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = 0\n").rebar_cap, None);
+        assert_eq!(resolve_ok("rebar_cap = 16GB\n").rebar_cap, Some(8));
+        assert_eq!(resolve_ok("rebar_cap = 32GB\n").rebar_cap, Some(9));
+        assert_eq!(resolve_ok("rebar_cap = 64GB\n").rebar_cap, Some(10));
+        assert_eq!(resolve_ok("rebar_cap = 256GB\n").rebar_cap, Some(12));
+        assert_eq!(resolve_ok("rebar_cap = 2048GB\n").rebar_cap, Some(15));
+        assert_eq!(resolve_ok("rebar_cap = 9\n").rebar_cap, Some(9));
+        for bad in [
+            "rebar_cap",
+            "rebar_cap =",
+            "rebar_cap = 64MB",
+            "rebar_cap = 4096GB",
+            "rebar_cap = 24GB",
+            "rebar_cap = 16",
+            "rebar_cap = bogus",
+        ] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("rebar_cap"), &[] as &[&str]);
+    }
+
+    #[test]
+    fn sriov_key_modes_and_rejections() {
+        assert_eq!(resolve_ok("").sriov, None);
+        assert_eq!(resolve_ok("sriov = off\n").sriov, None);
+        assert_eq!(resolve_ok("sriov = false\n").sriov, None);
+        assert_eq!(resolve_ok("sriov\n").sriov, Some(SriovMode::Unhide));
+        assert_eq!(resolve_ok("sriov = true\n").sriov, Some(SriovMode::Unhide));
+        assert_eq!(resolve_ok("sriov = on\n").sriov, Some(SriovMode::Unhide));
+        assert_eq!(resolve_ok("sriov = 1\n").sriov, Some(SriovMode::Vfs(1)));
+        assert_eq!(resolve_ok("sriov = 4\n").sriov, Some(SriovMode::Vfs(4)));
+        assert_eq!(resolve_ok("sriov = 16\n").sriov, Some(SriovMode::Vfs(16)));
+        for bad in ["sriov =", "sriov = 0", "sriov = 17", "sriov = -1", "sriov = bogus"] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("sriov"), &[] as &[&str]);
+    }
+
     // ---- TPC unlock / lock-back keys ----------------------------------
 
     #[test]
@@ -3036,4 +3341,62 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         assert_eq!(markers_for("multipass_reset"), &[] as &[&str]);
         assert_eq!(markers_for("multipass_passes"), &[] as &[&str]);
     }
+    #[test]
+    fn acpi_widen_key_parsing() {
+        // Unspecified = full auto best-effort (zero writes on A4G-capable boards).
+        assert_eq!(resolve_ok("").acpi_widen, AcpiWiden::Auto);
+        assert_eq!(resolve_ok("acpi_widen = auto").acpi_widen, AcpiWiden::Auto);
+        assert_eq!(resolve_ok("acpi_widen = AUTO").acpi_widen, AcpiWiden::Auto);
+        assert_eq!(
+            resolve_ok("acpi_widen = 0x2000000000/0x1000000000").acpi_widen,
+            AcpiWiden::Manual { base: 0x20_0000_0000, len: 0x10_0000_0000 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 128GB/64GB").acpi_widen,
+            AcpiWiden::Manual { base: 128u64 << 30, len: 64u64 << 30 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 128gb/64gb").acpi_widen,
+            AcpiWiden::Manual { base: 128u64 << 30, len: 64u64 << 30 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 0x2000000000/64GB").acpi_widen,
+            AcpiWiden::Manual { base: 0x20_0000_0000, len: 64u64 << 30 }
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen = 512MB/2GB").acpi_widen,
+            AcpiWiden::Manual { base: 512u64 << 20, len: 2u64 << 30 }
+        );
+        assert_eq!(resolve_ok("acpi_widen = 0/0").acpi_widen, AcpiWiden::Off);
+        for bad in [
+            "acpi_widen",
+            "acpi_widen = 0x2000000000",
+            "acpi_widen = 2000000000/800000000",
+            "acpi_widen = 0x0/0x1000",
+            "acpi_widen = 128GB/0",
+            "acpi_widen = 0GB/64GB",
+            "acpi_widen = 1.5GB/2GB",
+            "acpi_widen = 0xffffffffffffffff/0x10",
+            "acpi_widen = junk/64GB",
+            "acpi_widen = auto/64GB",
+        ] {
+            assert!(!resolve_err(bad).is_empty(), "must refuse {bad:?}");
+        }
+        // Duplicate key is refused (not in REPEATABLE_KEYS).
+        let dup = parse(b"acpi_widen = 128GB/64GB
+acpi_widen = 128GB/64GB
+");
+        assert!(matches!(dup, Err(ParseError::DuplicateKey { .. })));
+        assert!(markers_for("acpi_widen").is_empty());
+        // Works with other arms without conflict.
+        let r = resolve_ok("rebar_realloc = best-effort
+acpi_widen = 128GB/64GB
+");
+        assert_eq!(
+            r.acpi_widen,
+            AcpiWiden::Manual { base: 128u64 << 30, len: 64u64 << 30 }
+        );
+        assert_eq!(r.rebar_realloc, Some(RebarRealloc::BestEffort));
+    }
+
 }

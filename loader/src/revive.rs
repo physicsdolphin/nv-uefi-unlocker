@@ -629,6 +629,339 @@ fn sbr_cycle(port: &PciIo) -> bool {
     asserted && deasserted
 }
 
+// ---------------------------------------------------------------------------
+// #445 GPU-SBR post-reset grace + parent-port snapshot
+// ---------------------------------------------------------------------------
+//
+// Issue #445 (RTX 2080 Ti 22G on Intel HM570 root port 8086:9a01): after
+// SBR de-assert the GPU needed longer than the fixed 2 s settle before its
+// vendor ID answered (the old code did one read at exactly +2 s and got
+// 0xffff). The GPU-SBR path therefore polls the vendor ID every 100 ms over
+// a 10 s grace window instead of assuming the port is dead at 2 s, and logs
+// the parent-port state (including PCIe Slot registers) for every meaningful
+// transition. The fixed 2 s `sbr_cycle` above remains untouched for
+// SLOT-REVIVE's dead-slot ladder.
+//
+// Safety: polling only reads GPU config space and parent-port config space
+// until the NVIDIA vendor ID is verified. The single parent-port write before
+// verification is the #276-style bus-number fallback (config 0x18, readback
+// verified); the single link action is one LnkCtl bit5 Link Retrain after the
+// grace window expires with the link down. No GPU register is written before
+// the vendor check passes; final failure returns SbrOutcome::Failed through
+// the existing fail-closed branch (callers halt without chain-load).
+
+/// #445 poll cadence after SBR de-assert.
+const SBR_POLL_MS: u64 = 100;
+/// #445 default post-SBR grace window (10 s).
+const SBR_GRACE_MS: u64 = 10_000;
+/// #445 bounded vendor/link re-poll window after the one-shot Link Retrain.
+const SBR_RETRAIN_GRACE_MS: u64 = 2_000;
+/// #445 bounded extension when the parent bus-number fallback is applied.
+const SBR_BUS_RESTORE_GRACE_MS: u64 = 2_000;
+/// Post-SBR internal boot settle. The vendor ID only proves PCIe/config-space
+/// life; the GPU's own reboot after SBR still re-provisions WPR2/GFW. TU106
+/// (2027-01-01) answered the vendor ID 100 ms after de-assert, but at the TX
+/// claim ~330 ms later WPR2 still read up with GFW_BOOT=0x101, producing a
+/// false EBUSY; once the boot settled (~1 s after de-assert, as after
+/// native-GOP recovery) WPR2_HI was back to 0. Poll for that settled state
+/// with a bounded timeout instead of a fixed sleep so slower machines are not
+/// under-waited and normal machines do not pay the full old 2 s wait.
+const SBR_SETTLE_POLL_MS: u64 = 100;
+const SBR_SETTLE_TIMEOUT_MS: u64 = 10_000;
+/// Do not accept a cold sample before this much time has passed since SBR
+/// de-assert (the GPU's reboot may set WPR2 after an initially low read).
+const SBR_SETTLE_MIN_MS: u64 = 500;
+/// Require two consecutive cold samples 100 ms apart before declaring the
+/// empty-window state stable.
+const SBR_SETTLE_COLD_SAMPLES: u32 = 2;
+/// #445 normal-mode heartbeat cadence (polls * 100 ms = 2 s). GPU-SBR lines
+/// are flush markers, so flushing every poll would stretch the window on USB;
+/// state transitions still log immediately and ultrafast skips heartbeats.
+const SBR_HEARTBEAT_POLLS: u32 = 20;
+
+fn opt_hex16(v: Option<u16>) -> alloc::string::String {
+    match v {
+        Some(x) => alloc::format!("0x{x:04x}"),
+        None => alloc::string::String::from("none"),
+    }
+}
+
+fn opt_hex32(v: Option<u32>) -> alloc::string::String {
+    match v {
+        Some(x) => alloc::format!("0x{x:08x}"),
+        None => alloc::string::String::from("none"),
+    }
+}
+
+/// Decode a parent-port snapshot for the #445 diagnostics. Keeps
+/// `decode_port_state` semantics untouched (sim/src/port_diag.rs mirror).
+fn decode_snapshot(diag: &pci::PortDiagRaw, gpu_bus: u8) -> pci::PortState {
+    pci::decode_port_state(
+        diag.pmcsr,
+        diag.lnkctl,
+        diag.lnksta,
+        diag.lnkcap,
+        ((diag.buses >> 8) & 0xff) as u8,
+        Some(gpu_bus),
+    )
+}
+
+/// #445 full parent-port snapshot line: buses raw + primary/sec/sub, PMCSR,
+/// LnkCtl, LnkSta raw + decoded DLLLA (bit13 via decode_port_state / raw bit),
+/// Link Training (bit11), speed, width, LnkCap, BCR, Slot Cap/Control/Status
+/// when present. Every line is `GPU-SBR:`-prefixed for the log gate.
+fn log_port_snapshot(prefix: &str, diag: &pci::PortDiagRaw, gpu_bus: u8) {
+    let st = decode_snapshot(diag, gpu_bus);
+    let dllla = diag.lnksta.map(|v| v & 0x2000 != 0).unwrap_or(false);
+    let training = pci::link_training(diag.lnksta);
+    let pri = diag.buses & 0xff;
+    let sec = (diag.buses >> 8) & 0xff;
+    let sub = (diag.buses >> 16) & 0xff;
+    let cover = pci::bus_range_covers(diag.buses, gpu_bus);
+    info!(
+        "{prefix}: parent port buses={:#010x} pri=0x{:02x} sec=0x{:02x} sub=0x{:02x} gpu_bus=0x{gpu_bus:02x} cover={} pmcsr={} lnkctl={} lnksta={} (D{} ldis={} LA={} DLLLA={} LT={} spd=x{} w=x{}) lnkcap={} bcr={} slot_cap={} slot_ctl={} slot_sta={}",
+        diag.buses,
+        pri,
+        sec,
+        sub,
+        cover,
+        opt_hex16(diag.pmcsr),
+        opt_hex16(diag.lnkctl),
+        opt_hex16(diag.lnksta),
+        st.d_state,
+        st.link_disable as u8,
+        st.link_active as u8,
+        dllla as u8,
+        training as u8,
+        st.speed,
+        st.width,
+        opt_hex32(diag.lnkcap),
+        opt_hex16(diag.bcr),
+        opt_hex32(diag.slot_cap),
+        opt_hex16(diag.slot_ctl),
+        opt_hex16(diag.slot_sta),
+    );
+}
+
+/// #445 GPU-SBR reset pulse: same assert -> 100 ms hold -> de-assert with
+/// readback verification as `sbr_cycle`, but WITHOUT the fixed 2 s settle -
+/// the GPU-SBR path polls the GPU vendor/port state instead (SLOT-REVIVE
+/// keeps `sbr_cycle`'s 2 s ladder wait untouched).
+fn sbr_gpu_pulse(port: &PciIo) -> bool {
+    let before = port.config_read_u16(0x3e);
+    port.cfg_write_u16(0x3e, before | 0x40);
+    let mid = port.config_read_u16(0x3e);
+    let asserted = mid != 0xffff && (mid & 0x40) != 0;
+    info!(
+        "GPU-SBR: SBR assert bcr {before:#06x} -> {mid:#06x}{}",
+        if asserted { "" } else { " READBACK MISMATCH (bit6 not set)" }
+    );
+    if asserted {
+        boot::stall(Duration::from_millis(100));
+    }
+    port.cfg_write_u16(0x3e, before & !0x40);
+    let after = port.config_read_u16(0x3e);
+    let deasserted = after != 0xffff && (after & 0x40) == 0;
+    info!(
+        "GPU-SBR: SBR de-assert bcr -> {after:#06x}{}",
+        if deasserted { "" } else { " READBACK MISMATCH (bit6 still set)" }
+    );
+    asserted && deasserted
+}
+
+struct SbrPollResult {
+    recovered: bool,
+    vendor: u16,
+    polls: u32,
+    elapsed_ms: u64,
+}
+
+/// #445 post-SBR vendor/port poll loop. Every 100 ms: read the GPU vendor ID
+/// (the only success criterion), snapshot the parent port, and apply the
+/// bounded fallbacks:
+/// - vendor still not NVIDIA + link verifiably up + parent sec/sub no longer
+///   cover the recorded gpu_bus -> restore the recorded pre-SBR bus numbering
+///   (config 0x18 only, readback verified; #276 routing-isolation pattern)
+///   and extend the window once by `SBR_BUS_RESTORE_GRACE_MS`;
+/// - otherwise keep polling until `window_ms` expires.
+/// No GPU config writes happen here. Recovery/timeouts are logged with the
+/// full parent-port snapshot; ultrafast logs transitions + failure but skips
+/// heartbeats so the USB log does not flood.
+#[allow(clippy::too_many_arguments)]
+fn sbr_poll_vendor(
+    gpu: &crate::tx::TxGpu,
+    port: &PciIo,
+    pre_buses: u32,
+    gpu_bus: u8,
+    window_ms: u64,
+    phase: &str,
+    bus_restore_attempted: &mut bool,
+    sbr_t0: Option<u64>,
+    prior_ms: u64,
+) -> SbrPollResult {
+    let phase_start = crate::timing::sample();
+    let mut effective_window_ms = window_ms;
+    let mut polls = 0u32;
+    let mut last_sig: Option<(u32, Option<u16>, Option<u16>, bool, bool, u8, u8, bool)> = None;
+    let mut first_poll = true;
+    let (last_vendor, elapsed_ms) = loop {
+        polls += 1;
+        let vendor = gpu.pci.config_read_u16(0x00);
+        let elapsed = crate::timing::elapsed_ms(phase_start)
+            .unwrap_or((polls as u64).saturating_sub(1) * SBR_POLL_MS);
+        let mut diag = pci::read_port_diag(port);
+        if vendor == crate::pci::NVIDIA_VENDOR_ID {
+            let total = crate::timing::elapsed_ms(sbr_t0)
+                .unwrap_or(prior_ms.saturating_add(elapsed));
+            info!(
+                "GPU-SBR: post-SBR vendor recovered 0x10de after {total} ms ({phase}: {polls} poll(s), {elapsed} ms; poll cadence {SBR_POLL_MS} ms, window {effective_window_ms} ms)"
+            );
+            log_port_snapshot(
+                &alloc::format!(
+                    "GPU-SBR: post-SBR recovery snapshot ({phase}, poll {polls}, vendor 0x10de, latency {total} ms)"
+                ),
+                &diag,
+                gpu_bus,
+            );
+            return SbrPollResult { recovered: true, vendor, polls, elapsed_ms: elapsed };
+        }
+        let st0 = decode_snapshot(&diag, gpu_bus);
+        if !*bus_restore_attempted
+            && diag.lnksta.is_some()
+            && st0.link_active
+            && !pci::bus_range_covers(diag.buses, gpu_bus)
+        {
+            *bus_restore_attempted = true;
+            let cur = diag.buses;
+            let want = pci::restore_bus_range(cur, pre_buses);
+            info!(
+                "GPU-SBR: post-SBR link is UP (LA=1) but parent buses {cur:#010x} (sec=0x{:02x} sub=0x{:02x}) no longer cover gpu_bus 0x{gpu_bus:02x} - restoring the pre-SBR recorded bus numbering (issue #445/#276 routing-isolation pattern; parent config only, no GPU writes)",
+                (cur >> 8) & 0xff,
+                (cur >> 16) & 0xff,
+            );
+            if want == cur {
+                info!(
+                    "GPU-SBR: bus restore no-op - recorded sec/sub already match current buses {cur:#010x}"
+                );
+            } else {
+                port.cfg_write_u32(0x18, want);
+                let rb = port.config_read_u32(0x18);
+                let ok = rb == want;
+                info!(
+                    "GPU-SBR: parent bus registers restored {cur:#010x} -> {want:#010x} (readback {rb:#010x}){}",
+                    if ok { "" } else { " MISMATCH" }
+                );
+                if ok {
+                    let extended = elapsed.saturating_add(SBR_BUS_RESTORE_GRACE_MS);
+                    if extended > effective_window_ms {
+                        effective_window_ms = extended;
+                        info!(
+                            "GPU-SBR: bus restore verified - extending vendor re-poll window to {effective_window_ms} ms (+{SBR_BUS_RESTORE_GRACE_MS} ms bounded)"
+                        );
+                    }
+                } else {
+                    info!(
+                        "GPU-SBR: bus restore readback MISMATCH - not retrying (parent config only; fail closed)"
+                    );
+                }
+            }
+            diag = pci::read_port_diag(port);
+        }
+        let st = decode_snapshot(&diag, gpu_bus);
+        let training = pci::link_training(diag.lnksta);
+        let sig = (
+            diag.buses & 0x00ff_ff00,
+            diag.lnkctl,
+            diag.lnksta,
+            st.link_active,
+            training,
+            st.speed,
+            st.width,
+            pci::bus_range_covers(diag.buses, gpu_bus),
+        );
+        let changed = last_sig.is_none_or(|prev| prev != sig);
+        let heartbeat = !crate::ultrafast() && polls % SBR_HEARTBEAT_POLLS == 0;
+        if first_poll {
+            log_port_snapshot(
+                &alloc::format!(
+                    "GPU-SBR: post-SBR poll {polls} ({phase}, vendor {vendor:#06x}, {elapsed} ms)"
+                ),
+                &diag,
+                gpu_bus,
+            );
+            first_poll = false;
+        } else if changed {
+            log_port_snapshot(
+                &alloc::format!(
+                    "GPU-SBR: post-SBR transition poll {polls} ({phase}, vendor {vendor:#06x}, {elapsed} ms)"
+                ),
+                &diag,
+                gpu_bus,
+            );
+        } else if heartbeat {
+            log_port_snapshot(
+                &alloc::format!(
+                    "GPU-SBR: post-SBR heartbeat poll {polls} ({phase}, vendor {vendor:#06x}, {elapsed} ms)"
+                ),
+                &diag,
+                gpu_bus,
+            );
+        }
+        last_sig = Some(sig);
+        let max_polls = (effective_window_ms / SBR_POLL_MS) as u32 + 2;
+        if elapsed >= effective_window_ms || polls >= max_polls {
+            break (vendor, elapsed);
+        }
+        boot::stall(Duration::from_millis(SBR_POLL_MS));
+    };
+    SbrPollResult { recovered: false, vendor: last_vendor, polls, elapsed_ms }
+}
+
+/// #445 one-shot Link Retrain fallback: set LnkCtl bit 5 (Retrain Link) on
+/// the parent port when the post-SBR grace window expires with the link
+/// still down. Preserves every other LnkCtl bit and verifies conservatively
+/// (bit 5 may read back set or self-clear; every other bit must match).
+/// Logs before/after parent-port snapshots. Returns true only when the write
+/// was actually issued (PCIe cap present + pre-write LnkCtl readable), so the
+/// caller re-polls for a bounded window; retrains are never looped.
+fn sbr_link_retrain_once(port: &PciIo, gpu_bus: u8) -> bool {
+    let Some(cap) = port.pcie_cap() else {
+        info!("GPU-SBR: Link Retrain skipped - parent port has no PCIe capability");
+        return false;
+    };
+    let lnkctl_off = cap as u32 + 0x10;
+    let before_ctl = port.config_read_u16(lnkctl_off);
+    if before_ctl == 0xffff {
+        info!(
+            "GPU-SBR: Link Retrain REFUSED - LnkCtl at cap@{cap:#04x}+0x10 reads 0xffff (no verified value to preserve)"
+        );
+        return false;
+    }
+    log_port_snapshot(
+        &alloc::format!(
+            "GPU-SBR: pre-retrain snapshot (cap@{cap:#04x}, LnkCtl {before_ctl:#06x})"
+        ),
+        &pci::read_port_diag(port),
+        gpu_bus,
+    );
+    let want = before_ctl | 0x0020;
+    port.cfg_write_u16(lnkctl_off, want);
+    let after_ctl = port.config_read_u16(lnkctl_off);
+    let ok = after_ctl != 0xffff && (after_ctl & !0x0020) == (before_ctl & !0x0020);
+    info!(
+        "GPU-SBR: Link Retrain one-shot LnkCtl (cap@{cap:#04x}+0x10) {before_ctl:#06x} -> {after_ctl:#06x}{} (bit5 Retrain Link; no retrain loop)",
+        if ok { "" } else { " MISMATCH" }
+    );
+    log_port_snapshot(
+        &alloc::format!(
+            "GPU-SBR: post-retrain snapshot (cap@{cap:#04x}, LnkCtl {after_ctl:#06x}, verify={ok})"
+        ),
+        &pci::read_port_diag(port),
+        gpu_bus,
+    );
+    true
+}
+
 /// GPU-SBR (built into every rebar arm since 2026-11-25; the opt-in
 /// `\tx-sbr-gpu.txt` arm retired with the merge): a forced Secondary Bus
 /// Reset on the TARGET GPU's own parent port, executed INSIDE the
@@ -680,6 +1013,104 @@ pub fn sbr_gpu_after_unlock(gpu: &crate::tx::TxGpu, baseline: &[u32]) -> SbrOutc
     sbr_gpu_impl(gpu, baseline, true)
 }
 
+/// One sibling PCI function sharing the target GPU's `(seg, bus, dev)`
+/// device. SBR resets every function on the secondary bus, not just the
+/// target function: without a pre-SBR snapshot the sibling's BARs/ROM BAR/
+/// COMMAND come back as zero (only the target is restored from the claim
+/// baseline), and a later UEFI reconnect attempt binds a firmware driver
+/// against an unassigned BAR - the #495 chain-reconnect freeze shape.
+#[derive(Clone, Copy)]
+struct SbrSibling {
+    handle: Handle,
+    loc: (usize, usize, usize, usize),
+    class: u32,
+    id: u32,
+    cmd: u16,
+    bars: [u32; 6],
+    rom: u32,
+}
+
+/// Restore every sibling function's pre-SBR BARs, ROM BAR and COMMAND
+/// after the target function has been restored. Every write is read back;
+/// a mismatch returns false so `sbr_gpu_impl` fails closed before the
+/// handoff. The sibling drivers remain disconnected here; the later
+/// chain-load reconnect pass rebinds them against a valid config.
+fn restore_sbr_siblings(siblings: &[SbrSibling]) -> bool {
+    let mut all_ok = true;
+    for s in siblings {
+        let (hseg, hbus, hdev, hfun) = s.loc;
+        // Safety: GetProtocol performs no driver binding.
+        let Ok(pci) = (unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams { handle: s.handle, agent: boot::image_handle(), controller: None },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }) else {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} open failed after SBR - cannot restore \
+                 pre-SBR BAR/ROM/COMMAND config",
+                hseg, hbus, hdev, hfun
+            );
+            all_ok = false;
+            continue;
+        };
+        if pci.get_location() != Some(s.loc) || pci.config_read_u32(0x00) != s.id {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} identity/location changed after SBR \
+                 (want id={:#010x}, got id={:#010x}, loc={:?}) - refusing to restore config",
+                hseg, hbus, hdev, hfun, s.id, pci.config_read_u32(0x00), pci.get_location()
+            );
+            all_ok = false;
+            continue;
+        }
+        let mut ok = true;
+        for (i, &v) in s.bars.iter().enumerate() {
+            let off = 0x10 + (i as u32) * 4;
+            pci.cfg_write_u32(off, v);
+            let rb = pci.config_read_u32(off);
+            if rb != v {
+                info!(
+                    "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} cfg[{off:#04x}] restore {v:#010x} \
+                     readback {rb:#010x} MISMATCH",
+                    hseg, hbus, hdev, hfun
+                );
+                ok = false;
+            }
+        }
+        pci.cfg_write_u32(0x30, s.rom);
+        let rom_rb = pci.config_read_u32(0x30);
+        if rom_rb != s.rom {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} ROM BAR restore {:#010x} readback \
+                 {rom_rb:#010x} MISMATCH",
+                hseg, hbus, hdev, hfun, s.rom
+            );
+            ok = false;
+        }
+        pci.cfg_write_u16(0x04, s.cmd);
+        let cmd_rb = pci.config_read_u16(0x04);
+        if cmd_rb != s.cmd {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} command restore {:#06x} readback \
+                 {cmd_rb:#06x} MISMATCH",
+                hseg, hbus, hdev, hfun, s.cmd
+            );
+            ok = false;
+        }
+        if ok {
+            info!(
+                "GPU-SBR: sibling {:04x}:{:02x}:{:02x}.{} config restored (readback OK): cmd={:#06x} \
+                 rom={:#010x} bars=[{:#010x},{:#010x},{:#010x},{:#010x},{:#010x},{:#010x}]",
+                hseg, hbus, hdev, hfun, s.cmd, s.rom,
+                s.bars[0], s.bars[1], s.bars[2], s.bars[3], s.bars[4], s.bars[5]
+            );
+        } else {
+            all_ok = false;
+        }
+    }
+    all_ok
+}
+
 fn sbr_gpu_impl(
     gpu: &crate::tx::TxGpu,
     baseline: &[u32],
@@ -694,6 +1125,12 @@ fn sbr_gpu_impl(
             "GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)"
         );
     }
+    let pre_wpr_lo = gpu.read32_raw(crate::tx::regs::WPR2_LO);
+    let pre_wpr_hi = gpu.read32_raw(crate::tx::regs::WPR2_HI);
+    let pre_gfw = gpu.read32_raw(crate::tx::regs::GFW_BOOT);
+    info!(
+        "GPU-SBR: pre-SBR GPU boot state WPR2 lo={pre_wpr_lo:#x} hi={pre_wpr_hi:#x} GFW_BOOT={pre_gfw:#x} (entry coldness check before our own SBR)"
+    );
     // GetBarAttributes cross-check, taken while the device is alive: the
     // bookkeeping is host-side POST state, the claim baseline is the live
     // config. Element-wise agreement validates the bookkeeping as a BAR
@@ -831,21 +1268,26 @@ fn sbr_gpu_impl(
         info!("GPU-SBR: open parent port failed - SBR skipped, chain continues");
         return SbrOutcome::Skipped;
     };
+    // Capture the pre-SBR parent-port snapshot unconditionally: #445 needs
+    // the recorded bus-number dword for the post-SBR routing-isolation
+    // fallback, and the failure summary prints the pre-SBR state even in
+    // ultrafast mode.
+    let pre_diag = pci::read_port_diag(&port);
+    let pre_buses = pre_diag.buses;
     if !crate::ultrafast() {
-        let diag = pci::read_port_diag(&port);
         let st = pci::decode_port_state(
-            diag.pmcsr,
-            diag.lnkctl,
-            diag.lnksta,
-            diag.lnkcap,
+            pre_diag.pmcsr,
+            pre_diag.lnkctl,
+            pre_diag.lnksta,
+            pre_diag.lnkcap,
             0,
             None,
         );
         info!(
             "GPU-SBR: pre-SBR port state - pmcsr={:?} lnkctl={:?} lnksta={:?} (D{} ldis={} LA={} spd=x{} w=x{})",
-            diag.pmcsr,
-            diag.lnkctl,
-            diag.lnksta,
+            pre_diag.pmcsr,
+            pre_diag.lnkctl,
+            pre_diag.lnksta,
             st.d_state,
             st.link_disable as u8,
             st.link_active as u8,
@@ -853,40 +1295,72 @@ fn sbr_gpu_impl(
             st.width,
         );
     }
-    // Commit-point gate: disconnect firmware drivers bound to sibling PCI
-    // functions on the same multi-function GPU device `(seg, gpu_bus, gpu_dev)`
-    // (e.g., Turing USB-C xHCI fn 2 `10de:1ad6` owned by UEFI XhciDxe) right
-    // before `sbr_cycle(&port)` clears their BARs/COMMAND and Stage B
-    // relocates them; otherwise XhciDxe's ExitBootServices() callback hangs
+    // Commit-point gate: snapshot + disconnect firmware drivers bound to
+    // sibling PCI functions on the same multi-function GPU device
+    // `(seg, gpu_bus, gpu_dev)` (e.g., Turing USB-C xHCI fn 2 `10de:1ad6`
+    // owned by UEFI XhciDxe) right before `sbr_cycle(&port)` resets their
+    // BARs/COMMAND; otherwise XhciDxe's ExitBootServices() callback hangs
     // polling a reset/unmapped BAR0 during OS bootloader handoff.
+    //
+    // The snapshot is taken BEFORE disconnect/SBR and restored after reset:
+    // SBR resets every function on the bus, and only the target function
+    // has the claim baseline restored. Leaving siblings at BAR/COMMAND=0
+    // makes the later chain-load reconnect pass bind a driver against an
+    // unassigned BAR (issue #495).
     //
     // Fail closed: require both a non-failing DisconnectController status
     // (SUCCESS or NOT_FOUND) AND positive detachment proof via a transient
     // Exclusive PciIo open probe. If any sibling driver remains bound, abort
     // SBR before resetting the bus.
     let target_loc = (seg, gpu_bus, gpu_dev, gpu_fun);
+    let mut sbr_siblings: alloc::vec::Vec<SbrSibling> = alloc::vec::Vec::new();
     for handle in handles.iter() {
-        let loc_cls = unsafe {
+        // Safety: GetProtocol performs no driver binding (same as enumerate()).
+        let Ok(pci) = (unsafe {
             boot::open_protocol::<PciIo>(
                 OpenProtocolParams { handle: *handle, agent: boot::image_handle(), controller: None },
                 OpenProtocolAttributes::GetProtocol,
             )
-        }
-        .ok()
-        .and_then(|p| {
-            let loc = p.get_location()?;
-            let cls = p.config_read_u32(0x08) >> 8;
-            let cmd = p.config_read_u16(0x04);
-            Some((loc, cls, cmd))
-        });
-        let Some((cand_loc, cls, cmd)) = loc_cls else {
+        }) else {
+            continue;
+        };
+        let Some(cand_loc) = pci.get_location() else {
             continue;
         };
         if !crate::pci_cap_core::is_sbr_sibling(target_loc, cand_loc) {
             continue;
         }
-        let (hseg, hbus, hdev, hfun) = cand_loc;
-        let st = boot::disconnect_controller(*handle, None, None);
+        let hdr = pci.config_read_u8(0x0e) & 0x7f;
+        if hdr != 0 {
+            info!(
+                "GPU-SBR: REFUSED - sibling {:04x}:{:02x}:{:02x}.{} header type {hdr:#x} is not a \
+                 normal endpoint; cannot snapshot/restore its BAR layout",
+                cand_loc.0, cand_loc.1, cand_loc.2, cand_loc.3
+            );
+            return SbrOutcome::Failed;
+        }
+        let id = pci.config_read_u32(0x00);
+        let class = pci.config_read_u32(0x08) >> 8;
+        let cmd = pci.config_read_u16(0x04);
+        let mut bars = [0u32; 6];
+        for (i, slot) in bars.iter_mut().enumerate() {
+            *slot = pci.config_read_u32(0x10 + (i as u32) * 4);
+        }
+        let rom = pci.config_read_u32(0x30);
+        let sib = SbrSibling { handle: *handle, loc: cand_loc, class, id, cmd, bars, rom };
+        info!(
+            "GPU-SBR: pre-SBR sibling snapshot {:04x}:{:02x}:{:02x}.{} class={:#08x} \
+             cmd={:#06x} rom={:#010x} bars=[{:#010x},{:#010x},{:#010x},{:#010x},{:#010x},{:#010x}]",
+            sib.loc.0, sib.loc.1, sib.loc.2, sib.loc.3, sib.class, sib.cmd, sib.rom,
+            sib.bars[0], sib.bars[1], sib.bars[2], sib.bars[3], sib.bars[4], sib.bars[5]
+        );
+        sbr_siblings.push(sib);
+    }
+    for sib in sbr_siblings.iter() {
+        let (hseg, hbus, hdev, hfun) = sib.loc;
+        let cls = sib.class;
+        let cmd = sib.cmd;
+        let st = boot::disconnect_controller(sib.handle, None, None);
         let dc_status = match &st {
             Ok(()) => crate::pci_cap_core::SiblingDisconnectStatus::Success,
             Err(e) if e.status() == uefi::Status::NOT_FOUND => {
@@ -897,7 +1371,7 @@ fn sbr_gpu_impl(
         let exclusive_probe = unsafe {
             boot::open_protocol::<PciIo>(
                 OpenProtocolParams {
-                    handle: *handle,
+                    handle: sib.handle,
                     agent: boot::image_handle(),
                     controller: None,
                 },
@@ -925,22 +1399,119 @@ fn sbr_gpu_impl(
             return SbrOutcome::Failed;
         }
     }
-    if !sbr_cycle(&port) {
+    if !sbr_gpu_pulse(&port) {
         info!(
             "GPU-SBR: SBR BCR readback UNVERIFIED - aborting the chain (reset state uncertain, nothing written)"
         );
         return SbrOutcome::Failed;
     }
-    // Reprobe through the claimed card: the device must answer config with
-    // its own vendor ID.
-    let vendor = gpu.pci.config_read_u16(0x00);
-    if vendor != crate::pci::NVIDIA_VENDOR_ID {
+    // #445: replace the fixed 2 s settle + single vendor read with a polled
+    // grace window. Latency starts at de-assert; every poll reads the GPU
+    // vendor ID and the parent-port snapshot. No GPU config writes happen
+    // until 0x10de is verified.
+    let sbr_t0 = crate::timing::sample();
+    let gpu_bus_u8 = gpu_bus as u8;
+    let mut bus_restore_attempted = false;
+    let grace = sbr_poll_vendor(
+        gpu,
+        &port,
+        pre_buses,
+        gpu_bus_u8,
+        SBR_GRACE_MS,
+        "grace",
+        &mut bus_restore_attempted,
+        sbr_t0,
+        0,
+    );
+    let mut polls_total = grace.polls;
+    let mut elapsed_total = grace.elapsed_ms;
+    let mut final_vendor = grace.vendor;
+    let mut vendor_recovered = grace.recovered;
+    if !vendor_recovered {
         info!(
-            "GPU-SBR: post-reset vendor read {vendor:#06x} (want 10de) - the device did not come back; aborting the chain (a reset device without verified life must not be transacted)"
+            "GPU-SBR: post-SBR grace window expired after {} ms / {} poll(s) (window {SBR_GRACE_MS} ms) - vendor still {:#06x} (issue #445)",
+            grace.elapsed_ms, grace.polls, grace.vendor
+        );
+        let diag = pci::read_port_diag(&port);
+        let st = decode_snapshot(&diag, gpu_bus_u8);
+        let dllla = diag.lnksta.map(|v| v & 0x2000 != 0).unwrap_or(false);
+        let training = pci::link_training(diag.lnksta);
+        log_port_snapshot(
+            &alloc::format!(
+                "GPU-SBR: post-SBR grace-expiry snapshot (vendor {:#06x}, {} ms, {} poll(s))",
+                grace.vendor,
+                grace.elapsed_ms,
+                grace.polls
+            ),
+            &diag,
+            gpu_bus_u8,
+        );
+        if pci::link_needs_retrain(&st, diag.lnksta) {
+            info!(
+                "GPU-SBR: link still down after grace (LA={} DLLLA={} LT={} spd=x{} w=x{}) - attempting ONE Link Retrain (LnkCtl bit5) before final verdict",
+                st.link_active as u8, dllla as u8, training as u8, st.speed, st.width
+            );
+            if sbr_link_retrain_once(&port, gpu_bus_u8) {
+                let retrain = sbr_poll_vendor(
+                    gpu,
+                    &port,
+                    pre_buses,
+                    gpu_bus_u8,
+                    SBR_RETRAIN_GRACE_MS,
+                    "post-retrain",
+                    &mut bus_restore_attempted,
+                    sbr_t0,
+                    grace.elapsed_ms,
+                );
+                polls_total += retrain.polls;
+                elapsed_total += retrain.elapsed_ms;
+                final_vendor = retrain.vendor;
+                if retrain.recovered {
+                    vendor_recovered = true;
+                } else {
+                    info!(
+                        "GPU-SBR: post-retrain re-poll expired after {} ms / {} poll(s) (window {SBR_RETRAIN_GRACE_MS} ms) - vendor still {:#06x}",
+                        retrain.elapsed_ms, retrain.polls, retrain.vendor
+                    );
+                }
+            } else {
+                info!(
+                    "GPU-SBR: Link Retrain not issued - proceeding to the final failure snapshot"
+                );
+            }
+        } else {
+            info!(
+                "GPU-SBR: grace expired with link active/not-training (LA=1 DLLLA={} LT={} spd=x{} w=x{}) - no Link Retrain fallback (parent config only; vendor never verified)",
+                dllla as u8, training as u8, st.speed, st.width
+            );
+        }
+    }
+    if !vendor_recovered {
+        let total_ms = crate::timing::elapsed_ms(sbr_t0).unwrap_or(elapsed_total);
+        let final_diag = pci::read_port_diag(&port);
+        log_port_snapshot(
+            &alloc::format!(
+                "GPU-SBR: final failure pre-SBR snapshot (recorded buses {pre_buses:#010x})"
+            ),
+            &pre_diag,
+            gpu_bus_u8,
+        );
+        log_port_snapshot(
+            &alloc::format!(
+                "GPU-SBR: final failure post-SBR snapshot (vendor {final_vendor:#06x}, {polls_total} poll(s), {total_ms} ms)"
+            ),
+            &final_diag,
+            gpu_bus_u8,
+        );
+        info!(
+            "GPU-SBR: post-reset vendor read {final_vendor:#06x} (want 10de) after {total_ms} ms / {polls_total} poll(s) incl. grace/retrain - the device did not come back; aborting the chain (a reset device without verified life must not be transacted)"
         );
         return SbrOutcome::Failed;
     }
-    info!("GPU-SBR: vendor read back 0x10de - device is alive; restoring the claim-baseline config");
+    let vendor_ms = crate::timing::elapsed_ms(sbr_t0).unwrap_or(elapsed_total);
+    info!(
+        "GPU-SBR: vendor read back 0x10de after {vendor_ms} ms - device is alive; restoring the claim-baseline config (post-SBR internal boot settle poll follows)"
+    );
     // Restore BARs (baseline dwords 4..9 = offsets 0x10..0x24) + the ROM BAR
     // (baseline[12] = 0x30) + the command (baseline[1] = the claim's own
     // 0x0007). Every write readback-verified.
@@ -979,6 +1550,13 @@ fn sbr_gpu_impl(
     if cmd_rb != want_cmd {
         return SbrOutcome::Failed;
     }
+    if !restore_sbr_siblings(&sbr_siblings) {
+        info!(
+            "GPU-SBR: sibling function config restore FAILED after SBR - aborting the chain \
+             (do not hand a reset sibling with unassigned BARs to the reconnect pass)"
+        );
+        return SbrOutcome::Failed;
+    }
     boot::stall(Duration::from_millis(100));
     // The MMIO proof: BAR0 offset 0 must read the chip identity.
     let boot0 = gpu.read32(0);
@@ -989,6 +1567,50 @@ fn sbr_gpu_impl(
         if mmio_ok { "alive" } else { "NOT DECODING" }
     );
     if mmio_ok {
+        // Poll the GPU's own post-SBR reboot until the boot state is usable
+        // for Stage B / the TX claim, with a bounded timeout for slow parts.
+        let settle_start = crate::timing::sample();
+        let mut polls = 0u32;
+        let mut cold_streak = 0u32;
+        let (mut last_lo, mut last_hi, mut last_gfw) = (0u32, 0u32, 0u32);
+        let reason = loop {
+            polls += 1;
+            let wpr_lo = gpu.read32_raw(crate::tx::regs::WPR2_LO);
+            let wpr_hi = gpu.read32_raw(crate::tx::regs::WPR2_HI);
+            let gfw = gpu.read32_raw(crate::tx::regs::GFW_BOOT);
+            let since_deassert = crate::timing::elapsed_ms(sbr_t0)
+                .unwrap_or(elapsed_total + (polls as u64) * SBR_SETTLE_POLL_MS);
+            let elapsed = crate::timing::elapsed_ms(settle_start)
+                .unwrap_or((polls as u64).saturating_sub(1) * SBR_SETTLE_POLL_MS);
+            let changed = (wpr_lo, wpr_hi, gfw) != (last_lo, last_hi, last_gfw);
+            if polls == 1 || changed {
+                info!(
+                    "GPU-SBR: post-SBR settle poll {polls} (+{elapsed} ms; {since_deassert} ms since de-assert): WPR2 lo={wpr_lo:#x} hi={wpr_hi:#x} GFW_BOOT={gfw:#x}"
+                );
+            }
+            last_lo = wpr_lo;
+            last_hi = wpr_hi;
+            last_gfw = gfw;
+            if wpr_hi == 0 && since_deassert >= SBR_SETTLE_MIN_MS {
+                cold_streak += 1;
+            } else {
+                cold_streak = 0;
+            }
+            if cold_streak >= SBR_SETTLE_COLD_SAMPLES {
+                break "cold-empty-window";
+            }
+            if wpr_hi != 0 && gfw == crate::tx::regs::GFW_BOOT_COMPLETED {
+                break "gfw-completed-firmware-window";
+            }
+            if elapsed >= SBR_SETTLE_TIMEOUT_MS {
+                break "timeout";
+            }
+            boot::stall(Duration::from_millis(SBR_SETTLE_POLL_MS));
+        };
+        let since_deassert = crate::timing::elapsed_ms(sbr_t0).unwrap_or(elapsed_total);
+        info!(
+            "GPU-SBR: post-settle GPU boot state WPR2 lo={last_lo:#x} hi={last_hi:#x} GFW_BOOT={last_gfw:#x} after {polls} poll(s) ({reason}, {since_deassert} ms since de-assert)"
+        );
         SbrOutcome::Verified
     } else {
         SbrOutcome::Failed

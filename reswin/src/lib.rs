@@ -37,6 +37,8 @@ pub mod gcd;
 pub mod map;
 pub mod plan;
 pub mod rebar;
+pub mod reclaim;
+pub mod witness;
 
 pub use bridge::{
     bridge_chain_indices, chain_root_reachable, chain_topology_valid, encode_prefetch_window,

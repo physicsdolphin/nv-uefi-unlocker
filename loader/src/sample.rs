@@ -138,22 +138,45 @@ pub fn run(gpu: &FoundGpu) {
         "SAMPLE: GPU 10de:{:04x} @ {:04x}:{:02x}:{:02x}.{}",
         gpu.device_id, gpu.seg, gpu.bus, gpu.dev, gpu.fun
     );
-    let proto = unsafe {
-        boot::open_protocol::<PciIo>(
-            OpenProtocolParams {
-                handle: gpu.handle,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    };
-    let pci = match proto {
-        Ok(p) => p,
-        Err(e) => {
-            info!("SAMPLE: open PciIo failed: {:?}", e.status());
-            return;
+    let raw = if gpu.handle.is_none() {
+        match crate::raw_pci::RawPci::open(gpu.seg, gpu.bus, gpu.dev, gpu.fun) {
+            Ok(r) => {
+                info!("SAMPLE: using RAW PciRootBridgeIo backend (target has no PciIo handle)");
+                Some(r)
+            }
+            Err(e) => {
+                info!("SAMPLE: raw PciRootBridgeIo backend open failed: {e}");
+                return;
+            }
         }
+    } else {
+        None
+    };
+    let proto = if let Some(handle) = gpu.handle {
+        let proto = unsafe {
+            boot::open_protocol::<PciIo>(
+                OpenProtocolParams {
+                    handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        match proto {
+            Ok(p) => Some(p),
+            Err(e) => {
+                info!("SAMPLE: open PciIo failed: {:?}", e.status());
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let pci = match (&raw, &proto) {
+        (Some(r), _) => r.as_pci(),
+        (_, Some(p)) => &**p,
+        _ => return,
     };
 
     // Opt-in identity enrollment surface: when \tx-prom-sha256.txt exists,

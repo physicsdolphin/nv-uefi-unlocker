@@ -1,0 +1,111 @@
+Benchmark                        Result  Run Time  Build Time
+-------------------------------------------------------------
+Memory Read                   6246 MB/s   1797 ms            
+- Pinned                      6246 MB/s      5 ms            
+- Pageable                    4483 MB/s      7 ms            
+Memory Write                  6320 MB/s   1218 ms            
+- Pinned                      6320 MB/s      5 ms            
+- Pageable                    4423 MB/s      7 ms            
+Memory Copy                 168302 MB/s   4063 ms            
+- 15 MB Block               147348 MB/s      0 ms            
+- 32 MB Block               157558 MB/s      0 ms            
+- 64 MB Block               162726 MB/s      1 ms            
+- 128 MB Block              165835 MB/s      2 ms            
+- 256 MB Block              166966 MB/s      3 ms            
+- 512 MB Block              167266 MB/s      6 ms            
+- 995 MB Block              168302 MB/s     12 ms            
+Single-Precision FLOPS      3189 GFLOPS  16735 ms            
+- fma / float1              3189 GFLOPS    690 ms      813 ms
+- fma / float2              3180 GFLOPS    692 ms      188 ms
+- fma / float4              3158 GFLOPS    696 ms      156 ms
+- fma / float8              3141 GFLOPS    700 ms      140 ms
+- fma / float16             3073 GFLOPS    716 ms      172 ms
+- fmac / float1             3182 GFLOPS    691 ms      250 ms
+- fmac / float2             3182 GFLOPS    691 ms      188 ms
+- fmac / float4             3160 GFLOPS    696 ms      172 ms
+- fmac / float8             3139 GFLOPS    701 ms      188 ms
+- fmac / float16            3070 GFLOPS    716 ms      187 ms
+Double-Precision FLOPS     99.53 GFLOPS   8156 ms            
+- double1                  99.53 GFLOPS    690 ms      234 ms
+- double2                  98.86 GFLOPS    695 ms      187 ms
+- double4                  98.62 GFLOPS    697 ms      172 ms
+- double8                  96.25 GFLOPS    714 ms      156 ms
+- double16                 91.48 GFLOPS    751 ms      188 ms
+24-bit Integer IOPS          3189 GIOPS   8187 ms            
+- int1                       3189 GIOPS    690 ms       94 ms
+- int2                       3186 GIOPS    690 ms      110 ms
+- int4                       3165 GIOPS    695 ms      157 ms
+- int8                       3157 GIOPS    697 ms      250 ms
+- int16                      3072 GIOPS    716 ms      438 ms
+32-bit Integer IOPS          3190 GIOPS  16078 ms            
+- fma / int1                 3189 GIOPS    690 ms      188 ms
+- fma / int2                 3187 GIOPS    690 ms      125 ms
+- fma / int4                 3164 GIOPS    695 ms      141 ms
+- fma / int8                 3157 GIOPS    696 ms      204 ms
+- fma / int16                3074 GIOPS    715 ms      281 ms
+- fmac / int1                3190 GIOPS    689 ms      187 ms
+- fmac / int2                3188 GIOPS    690 ms      125 ms
+- fmac / int4                3165 GIOPS    695 ms      157 ms
+- fmac / int8                3157 GIOPS    697 ms      188 ms
+- fmac / int16               3073 GIOPS    716 ms      297 ms
+64-bit Integer IOPS         788.3 GIOPS  20625 ms            
+- fma / long1               731.7 GIOPS    751 ms      203 ms
+- fma / long2               788.3 GIOPS    697 ms      172 ms
+- fma / long4               702.7 GIOPS    782 ms      250 ms
+- fma / long8               693.9 GIOPS    792 ms      468 ms
+- fma / long16              621.1 GIOPS    885 ms     1172 ms
+- fmac / long1              747.1 GIOPS    736 ms      219 ms
+- fmac / long2              746.5 GIOPS    736 ms      188 ms
+- fmac / long4              721.2 GIOPS    762 ms      266 ms
+- fmac / long8              682.4 GIOPS    806 ms      484 ms
+- fmac / long16             561.4 GIOPS    979 ms     1110 ms
+AES-256                       7531 MB/s  40000 ms            
+- inline loop / 4 MB          7389 MB/s    554 ms      125 ms
+- inline loop / 8 MB          7451 MB/s    550 ms            
+- inline loop / 16 MB         7467 MB/s    549 ms            
+- inline loop / 32 MB         7478 MB/s    548 ms            
+- inline loop / 64 MB         7492 MB/s    547 ms            
+- inline loop / 128 MB        7511 MB/s    545 ms            
+- inline loop / 256 MB        7519 MB/s    545 ms            
+- inline unroll / 4 MB        7197 MB/s    569 ms      328 ms
+- inline unroll / 8 MB        7263 MB/s    564 ms            
+- inline unroll / 16 MB       7280 MB/s    563 ms            
+- inline unroll / 32 MB       7289 MB/s    562 ms            
+- inline unroll / 64 MB       7310 MB/s    560 ms            
+- inline unroll / 128 MB      7329 MB/s    559 ms            
+- inline unroll / 256 MB      7358 MB/s    557 ms            
+- define loop / 4 MB          7420 MB/s    552 ms      110 ms
+- define loop / 8 MB          7482 MB/s    547 ms            
+- define loop / 16 MB         7495 MB/s    546 ms            
+- define loop / 32 MB         7500 MB/s    546 ms            
+- define loop / 64 MB         7514 MB/s    545 ms            
+- define loop / 128 MB        7529 MB/s    544 ms            
+- define loop / 256 MB        7531 MB/s    544 ms            
+- define unroll / 4 MB        7350 MB/s    557 ms      343 ms
+- define unroll / 8 MB        7361 MB/s    556 ms            
+- define unroll / 16 MB       7389 MB/s    554 ms            
+- define unroll / 32 MB       7402 MB/s    553 ms            
+- define unroll / 64 MB       7408 MB/s    553 ms            
+- define unroll / 128 MB      7427 MB/s    552 ms            
+- define unroll / 256 MB      7429 MB/s    551 ms            
+SHA-1 Hash                   31518 MB/s  10985 ms            
+- 512 blocks                  7444 MB/s    537 ms      563 ms
+- 1024 blocks                14723 MB/s    543 ms            
+- 2048 blocks                27160 MB/s    589 ms            
+- 4096 blocks                31518 MB/s    508 ms            
+- 8192 blocks                31109 MB/s    514 ms            
+- 16384 blocks                4833 MB/s    828 ms            
+- 32768 blocks                4791 MB/s    835 ms            
+- 65536 blocks                4714 MB/s    849 ms            
+Single-Precision Julia         1035 FPS   8094 ms            
+- float1 break                  817 FPS    626 ms       62 ms
+- float1 stay / unroll 3       1035 FPS    990 ms       78 ms
+- float2 stay / unroll 3        892 FPS    574 ms       78 ms
+- float1 stay / unroll 9       1026 FPS    998 ms       78 ms
+- float2 stay / unroll 9        880 FPS    582 ms       78 ms
+Double-Precision Mandel       29.85 FPS   6172 ms            
+- double1 break               25.58 FPS    625 ms       78 ms
+- double1 stay / unroll 3     29.85 FPS    536 ms       78 ms
+- double2 stay / unroll 3     26.45 FPS    605 ms       78 ms
+- double1 stay / unroll 9     29.24 FPS    547 ms       78 ms
+- double2 stay / unroll 9     26.45 FPS    605 ms       78 ms

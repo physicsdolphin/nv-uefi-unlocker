@@ -13,7 +13,7 @@ Source: [Issue #460](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/4
   - UNLOCKED: fp16 39.49, bf16 3.67, tf32 6.31, fp32 6.26
   - UNLOCKED + GPC/TPC (`GPC.TCP` label in body): fp16 **43.21**, bf16 4.05, tf32 6.87, fp32 6.82
   - 60% power limit + unlock: fp16 36.15, bf16 3.58, tf32 5.94, fp32 5.89
-- **ReBAR/platform limitation**: BIOS lacks Above 4G / ReBAR options; BAR1 remains 256 MiB; old AM3+ platform. Report includes two attachment link sets; both sets resolve byte-identically (verified at archive time), only one copy archived.
+- **ReBAR/platform limitation**: BIOS lacks Above 4G / ReBAR options; BAR1 remains 256 MiB; old AM3+ platform. Reporter's DSDT inspection (see body §Limitations) notes AML already has a 64-bit descriptor (`QWordAS(Mem)`, tag `0x8A`) whose placeholder is zero in the binary and depends on firmware patching at boot. This is a reporter observation (not independently verified here) and is noted for Stage C A4G/window research. Report includes two attachment link sets; both sets resolve byte-identically (verified at archive time), only one copy archived.
 
 ## Files
 

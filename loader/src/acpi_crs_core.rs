@@ -964,6 +964,51 @@ fn value_to_buffer(v: Value) -> Result<Vec<u8>, CrsError> {
     }
 }
 
+/// Byte length of the descriptor prefix before the resource template
+/// EndTag (0x79), or an error when the template is malformed/truncated.
+fn resource_template_prefix_len(bytes: &[u8]) -> Result<usize, CrsError> {
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let tag = bytes[i];
+        if tag == 0x79 {
+            if i + 1 >= bytes.len() {
+                return Err(bad("resource template EndTag truncated"));
+            }
+            return Ok(i);
+        }
+        if tag & 0x80 == 0 {
+            let len = (tag & 0x07) as usize;
+            i = i
+                .checked_add(1 + len)
+                .ok_or_else(|| bad("resource template length overflow"))?;
+        } else {
+            if i + 3 > bytes.len() {
+                return Err(bad("resource template large item truncated"));
+            }
+            let len = u16::from_le_bytes([bytes[i + 1], bytes[i + 2]]) as usize;
+            i = i
+                .checked_add(3 + len)
+                .ok_or_else(|| bad("resource template length overflow"))?;
+        }
+        if i > bytes.len() {
+            return Err(bad("resource template item overruns buffer"));
+        }
+    }
+    Err(bad("resource template missing EndTag"))
+}
+
+fn concat_resource_templates(a: &[u8], b: &[u8]) -> Result<Vec<u8>, CrsError> {
+    let pa = resource_template_prefix_len(a)?;
+    let pb = resource_template_prefix_len(b)?;
+    let mut out = Vec::with_capacity(pa + pb + 2);
+    out.extend_from_slice(&a[..pa]);
+    out.extend_from_slice(&b[..pb]);
+    out.push(0x79);
+    let s = out.iter().fold(0u8, |acc, &x| acc.wrapping_add(x));
+    out.push(s.wrapping_neg());
+    Ok(out)
+}
+
 fn deref_value(v: Value) -> Result<Value, CrsError> {
     match v {
         Value::Ref(inner) => Ok(*inner),
@@ -1928,6 +1973,20 @@ impl<'a> Eval<'a> {
                 let tgt = self.parse_target(t, pos, stop)?;
                 self.assign(frame, tgt, r.clone())?;
                 Ok(r)
+            }
+            0x84 => {
+                // ConcatenateResTemplate(Source1, Source2, Target): strip
+                // each template's EndTag, concatenate descriptors, append a
+                // fresh EndTag with the two's-complement checksum (ACPI
+                // 6.4 §6.4.2.9 / §19.6.14).
+                let a = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let b = self.eval_expr(t, frame, pos, stop, depth + 1)?;
+                let ab = value_to_buffer(a)?;
+                let bb = value_to_buffer(b)?;
+                let r = concat_resource_templates(&ab, &bb)?;
+                let tgt = self.parse_target(t, pos, stop)?;
+                self.assign(frame, tgt, Value::Buf(r.clone()))?;
+                Ok(Value::Buf(r))
             }
             0x72 | 0x74 | 0x77 | 0x79 | 0x7A | 0x7B | 0x7C | 0x7D | 0x7E | 0x7F | 0x85 => {
                 let a = self.eval_expr(t, frame, pos, stop, depth + 1)?.as_int()?;

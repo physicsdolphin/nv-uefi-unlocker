@@ -117,6 +117,35 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   already-opened exclusive handle (#388), adds human-readable `StartService`
   error hints, and documents the BAR0 teardown workaround for headless /
   hybrid / OCuLink / eGPU OVR-race attempts (#429).
+  Post-0.9.14: endpoint + upstream ECAM config diagnostics (`ECAM[...]`
+  ID/CMD/BAR0/PMCSR/Lnk) are now default output on every unlock/diagnostic
+  flow. When a PnP-disabled card's BAR0 reads all-ones/all-zero (the #472
+  CMD MEM/BME-clear shape, also seen on headless/eGPU hosts), ssdiag
+  automatically restores PMCSR D0, BAR0 address, endpoint CMD MEM+BME and
+  upstream 0x0604 bridge decode through ECAM, then re-verifies `PMC_BOOT_0`
+  before Phase 1; on failure it prints the exact reason and stays fail-closed.
+  The OVR race also tracks ECAM BAR0/CMD changes across `pnputil
+  /enable-device` and remaps/verifies a relocated BAR0 automatically (#429).
+  OVR trigger/disable/cleanup pnputil output is captured to
+  `%TEMP%\ssdiag-ovr-{trigger,disable,reenable}-<pid>-<n>.log`; the race polls
+  the trigger child for its real exit time/code and polls the card's PnP state
+  through the trigger window. Exit-0 pnputil failures such as `Access is
+  denied.` (#484) are surfaced with the log path and abort the race early
+  instead of being misreported as a plain WPR timeout.
+  Post-0.9.14 FPB rescue (#522): before `--ovr-race` disables a live card, the
+  ECAM rescue now snapshots PCI Flattening Portal Bridge (cap `0x15`) routing
+  vectors on every upstream PCIe bridge via FPBVAC/FPBVAD. Windows `pci.sys`
+  clears those vectors on disable on Intel Barlow Ridge (`8086:5786`) USB4/TB5
+  bridges; `ECAM-RESCUE` restores only changed entries with readback and then
+  re-checks `PMC_BOOT_0`, covering the #429/#522 topology. Bridge window reads
+  are now aligned dwords (`0x20`/`0x24` shifted), and the PM capability version
+  read (`read_pmcsr`) uses the aligned high half-word too.
+  Post-0.9.14 parent-chain safety (#492): the upstream ECAM walk now stops at
+  the first non-PCI devnode (`ACPI\...` root bridge / `ACPI_HAL\...`) and
+  rejects malformed `CM_DRP_ADDRESS` values instead of treating every
+  ancestor's bus/address properties as a PCI BDF. Older platforms without
+  ECAM/UR containment (X79/C600) can hard-lock on a phantom ECAM read; only
+  PCI-enumerated bridge ancestors are read now.
   0.9.13 fixes the TU11x (GTX 16 / CMP 30HX) unlock verdict: the standard
   route writes volatile fuse-shadow rows (and touches neither FEAT_PLM nor
   FEAT_OVR_SM_SPD), so SS0/SS1 stay at factory values and never mirror
@@ -297,6 +326,22 @@ or try the ThrottleStop build), 577 (`ERROR_INVALID_IMAGE_HASH`), 1275
 `--safeboot-arm`/`--safeboot-disarm`), 5 (`ERROR_ACCESS_DENIED`), 1058
 (`ERROR_SERVICE_DISABLED`), and 2/3 (temporary image missing/quarantined).
 
+Kernel-mode blocking is not limited to antivirus/EDR: anti-cheat drivers can
+block the temporary probe driver at the same `StartService` stage (issue
+#388). Tencent ACE (Anti-Cheat Expert)'s `ACE-BOOT` kernel driver was
+confirmed across multiple field reports: while it is running, ssdiag can fail
+with `win32 31` (sometimes `1450`) with no CodeIntegrity/Defender block
+events; `sc stop ACE-BOOT` made the scan succeed immediately and `sc start
+ACE-BOOT` reproduced the failure. This is a temporary conflict - **do not
+uninstall ACE or the game, and no ACE files are modified**: exit the game/ACE
+client, stop `ACE-BOOT` from an elevated prompt, run ssdiag, then `sc start
+ACE-BOOT` (or reboot) to restore it. ACE protection is paused only while
+stopped; restore the service right after the scan so the ACE installation and
+later use are unaffected. Some ACE clients self-protect or auto-restart the
+service; fully exit the client first (one #388 report only passed after a
+temporary uninstall/reinstall). See
+[`docs/ssdiag-platform-gates.md` §2b](../../docs/ssdiag-platform-gates.md).
+
 ### ThrottleStop fallback (`--features throttlestop`)
 
 pmxdrv's `DriverEntry` returns win32 31 on some machines. A separate, opt-in
@@ -349,7 +394,15 @@ Before any deploy, the tool prints three platform gates (also via
   and prints `WMI VBS status (fallback)`: `0` (off) / `1` (configured-not-
   running) clears the gate, while `2`, an unexpected value, or a failed/
   timed-out query stays fail-closed (issues #244/#418). The query runs only in
-  this rare fallback combination, never on the normal path.
+  this rare fallback combination, never on the normal path. On Windows 11
+  24H2/26H2, turning off `EnableVirtualizationBasedSecurity`, HVCI, SystemGuard
+  and Secure Boot does not necessarily stop VBS: the Windows Hello/ESS
+  DeviceGuard scenarios (`Scenarios\WindowsHello`, `Scenarios\SecureBiometrics`)
+  can keep VBS running, so with SDEV present the WMI status stays RUNNING (2)
+  and the gate correctly refuses (issue #528 - not a false positive). Trust the
+  WMI runtime status, not the config switches; OS-side troubleshooting is in
+  [platform gates §2a](../../docs/ssdiag-platform-gates.md) and the
+  [FAQ](../../docs/faq.en.md#ssdiag).
 - **Secure Boot** — informational, not a refusal. The pinned `pmxdrv.sys` is
   Intel/COMODO cross-signed (leaf cert issued 2018-10-24, no Microsoft root),
   and under the older reading of DSE it fit none of the cross-signing
@@ -559,30 +612,58 @@ refused). It prints the 12-slot scan, then performs (for every selected target):
 2. **Trigger (Windows workflow: disable -> arm -> enable, automatic):** if the
    card is live, the tool first disables it at stock `OVR=0` with
    `pnputil /disable-device "<instance>"` and waits for `CM_PROB_DISABLED`
-   (= 22); if the card is already disabled, it proceeds directly. BAR0 **only**
-   stays mapped while the card is disabled when the display path is active /
-   the device remains powered and the platform does not teardown it (the AD103
-   #237 original case), so ssdiag can still map/read/write it. On headless or
-   unconnected hybrid / OCuLink / eGPU topologies (and some hybrid laptops)
-   Windows PnP disable can clear MEM decode, power-gate the GPU or drop the
-   link, leaving BAR0 reading all-ones (#237 follow-up, #409, #429); the
-   `bar0_alive` / `PMC_BOOT_0` identity gate then refuses safely before Phase 1
-   and never writes blind. Workaround for OVR on those hosts: connect a display
-   to the NVIDIA physical port (discrete-graphics-only direct path, dummy plug,
-   or external monitor) so the display path stays active before retrying; the
-   platform limitation remains under investigation. A live card is never armed.
-   This is required because touching OVR while the driver is live caused an
-   immediate TPC-topology mismatch freeze (AD103 #237), and
-   `pnputil /restart-device` has no user-space window to arm OVR between driver
-   stop and the new probe. The default trigger is
+   (= 22); if the card is already disabled, it proceeds directly. Every
+   unlock/diagnostic flow prints the endpoint and upstream ECAM config state by
+   default (`ECAM[...] ID/CMD/BAR0/PMCSR/LnkCtl/LnkSta`, including whether MEM
+   decode is on and the PM state). BAR0 stays mapped while the card is
+   disabled when the platform leaves decode enabled (the AD103 #237 case). On
+   headless / unconnected hybrid / OCuLink / eGPU topologies Windows PnP
+   disable can tear the device down. Issue #472 identified the common
+   config-level shape: Windows clears the endpoint PCI Command MEM/BME bits
+   while PMCSR stays D0, the link is up, BAR0 keeps its address and ECAM stays
+   readable — every BAR0 read then returns `0xffffffff` although the mapping
+   is intact. When BAR0 reads all-ones/all-zero after disable (or at preflight
+   for a card that is already PnP-disabled), ssdiag **automatically attempts
+   an ECAM rescue**: verify ECAM config ID against the target, wake PMCSR
+   D1/D2/D3hot → D0, restore BAR0 from the probed base if missing/moved
+   (64-bit pair handled), write PCI Command MEM+BME back (low half-word
+   only; status RW1C bits untouched), restore upstream 0x0604 bridge Command
+   bits and report window coverage, then re-verify `PMC_BOOT_0` before Phase
+   1. The old `bar0_alive` / `PMC_BOOT_0` identity gate remains the final
+   judge; if rescue fails the exact reason is printed (ECAM unreadable /
+   link-down or power-gated / wrong identity / CMD or BAR write not sticking
+   / upstream routing) and the tool still refuses safely without arming OVR.
+   The equivalent rescue is attempted for PnP-disabled cards in the default
+   per-card flow (`--reapply` / raw pokes) and `--raw-io`; `--raw-watch` prints
+   diagnostics only. For a card that cannot be rescued (D3cold / power rail
+   off / link down), the display-path workaround (dummy plug / direct mode /
+   MUX) still applies. If Windows relocates BAR0 when it re-enables the
+   device (observed on USB4 eGPUs, #429), the race's BAR0 tracker watches the
+   endpoint ECAM BAR0/CMD registers, maps the new base, verifies `PMC_BOOT_0`
+   and switches before continuing the WPR timeline (`ECAM-BAR0: BAR0
+   relocated ...`); it never touches a stale window whose BAR0 register has
+   moved. A live card is never armed. This is required because touching OVR
+   while the driver is live caused an immediate TPC-topology mismatch freeze
+   (AD103 #237), and `pnputil /restart-device` has no user-space window to arm
+   OVR between driver stop and the new probe. The default trigger is
    `pnputil /enable-device <instance>`; `--trigger-cmd` overrides only the
-   trigger command (auto-disable still applies when the card is live). If
-   disable fails or the PnP state cannot be verified, the tool refuses before
-   Phase 1. On a failed run the original OVRs are restored and, when the card
-   was auto-disabled and is still disabled, the tool best-effort re-enables it
-   with `pnputil /enable-device`; the final PnP line also prints the manual
-   recovery command if it remains disabled. A blind run still prints the
-   observed WPR timeline so the next run can tune delays.
+   trigger command (auto-disable still applies when the card is live). Every
+   default pnputil call (trigger, auto-disable, cleanup re-enable) captures
+   stdout/stderr to `%TEMP%\ssdiag-ovr-{trigger,disable,reenable}-<pid>-<n>.log`
+   and prints the path; the trigger log is also echoed as a bounded tail after
+   the timeline. During the race the tool polls the trigger child (every ~2 ms)
+   to log its real exit time and exit code as soon as it happens, and polls the
+   card's PnP status (every ~50 ms) to log state transitions (`PnP state: ...
+   -> ...`). pnputil is not trusted by exit code alone: `Access is denied.`
+   plus an unchanged `CM_PROB_DISABLED` state (field report #484, where
+   pnputil printed the error but still exited 0) aborts the race immediately
+   with the captured output/log path instead of running to a WPR-timeout
+   message. If disable fails or the PnP state cannot be verified, the tool
+   refuses before Phase 1. On a failed run the original OVRs are restored and,
+   when the card was auto-disabled and is still disabled, the tool best-effort
+   re-enables it with `pnputil /enable-device`; the final PnP line also prints
+   the manual recovery command if it remains disabled. A blind run still prints
+   the observed WPR timeline so the next run can tune delays.
    - **Windows Legacy automatic timing:** `--sync-wpr` defaults to
      `WPR_ALLOW_WRITE` (`0x1fa818`). The #237 Legacy watch showed WRITE
      `0x08000000 -> 0x08000800 -> 0x08000880` with `T_gsp -> WPR1 lock =

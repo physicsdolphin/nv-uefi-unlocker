@@ -1,5 +1,6 @@
-//! Host-side tests for the Turing CMP 40HX (`10de:1f0b`) minimal volatile
-//! PCIe Gen3 fuse-shadow stage.
+//! Host-side tests for the Turing CMP 40HX/50HX (`10de:1f0b` / `10de:1e09`)
+//! minimal volatile PCIe Gen3 fuse-shadow stage (CMP 30HX `2189` routes to
+//! the standard TU11x four-gate flow and is accepted by the identity gate).
 //!
 //! `loader` only builds for `x86_64-unknown-uefi` and has no test harness,
 //! so - same `#[path]` pattern as `identity.rs` - this test includes the real
@@ -337,14 +338,12 @@ impl cf::CmpIo for FakeHardware {
 }
 
 fn run_hw(hw: &mut FakeHardware) -> cf::Report {
+    run_hw_dev(hw, cf::CMP40_DEVICE_ID)
+}
+
+fn run_hw_dev(hw: &mut FakeHardware, device_id: u16) -> cf::Report {
     let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    cf::run(
-        hw,
-        &mut shadows,
-        cf::RunOptions {
-            device_id: cf::CMP40_DEVICE_ID,
-        },
-    )
+    cf::run(hw, &mut shadows, cf::RunOptions { device_id })
 }
 
 fn gate_values(hw: &FakeHardware) -> [u32; cf::GATE_COUNT] {
@@ -358,22 +357,57 @@ fn gate_values(hw: &FakeHardware) -> [u32; cf::GATE_COUNT] {
 // ---- config / identity gating -------------------------------------------
 
 #[test]
-fn plan_is_off_by_default_and_admits_only_1f0b() {
+fn plan_is_off_by_default_and_admits_the_three_cmp_mining_cards() {
     assert_eq!(cf::plan(false, cf::CMP40_DEVICE_ID), cf::ArmPlan::Off);
     assert_eq!(cf::plan(false, 0x1f07), cf::ArmPlan::Off);
-    assert_eq!(
-        cf::plan(true, cf::CMP40_DEVICE_ID),
-        cf::ArmPlan::Allowed {
-            device_id: cf::CMP40_DEVICE_ID
-        }
-    );
-    for other in [0x1f06u16, 0x1f07, 0x2189, 0x2504, 0x1f0b ^ 1] {
+    for allowed in [
+        cf::CMP40_DEVICE_ID,
+        cf::CMP50_DEVICE_ID,
+        cf::CMP30_DEVICE_ID,
+    ] {
+        assert_eq!(
+            cf::plan(true, allowed),
+            cf::ArmPlan::Allowed { device_id: allowed },
+            "CMP mining card {allowed:#06x} must be admitted"
+        );
+    }
+    for other in [0x1f06u16, 0x1f07, 0x1e04, 0x2504, 0x1f0b ^ 1] {
         assert_eq!(
             cf::plan(true, other),
             cf::ArmPlan::Refused(cf::Refuse::UnsupportedDevice(other)),
-            "non-1f0b device {other:#06x} must be refused with zero writes"
+            "non-CMP device {other:#06x} must be refused with zero writes"
         );
     }
+}
+
+#[test]
+fn cmp50hx_tu102_runs_the_shared_cmp_gen3_host_stage() {
+    // CMP 50HX is TU102 (die 0x162) and shares the TU10x six-write payload +
+    // host stage with CMP 40HX. The preflight accepts die 0x162, the three
+    // Gen3 gates, and the complete host flow succeeds with all checks.
+    let mut hw = FakeHardware::new();
+    hw.mmio.insert(0, 0x1620_00a1);
+    hw.gpu_cfg.insert(0x00, 0x1e09_10de);
+    hw.mmio.insert(DEFERRED_DEVIDA, 0x1e09);
+    let report = run_hw_dev(&mut hw, cf::CMP50_DEVICE_ID);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(
+        hw.mmio.get(&cf::FUSE_OPT_DISABLE_GEN3_SPEED).copied(),
+        Some(0)
+    );
+    assert_eq!(
+        hw.mmio.get(&cf::FUSE_OPT_PCIE_BOOT_GEN23_DIS).copied(),
+        Some(0)
+    );
+    assert_eq!(
+        hw.mmio.get(&cf::FUSE_OPT_PCIE_BOOT_GEN3_DIS).copied(),
+        Some(0)
+    );
+    assert_eq!(hw.mmio.get(&cf::XP3G_OVR0).copied(), Some(1));
+    assert_eq!(hw.mmio.get(&cf::XVE_LINK_CAP).copied(), Some(0x0045_3d03));
+    assert_eq!(hw.mmio.get(&cf::XVE_LINK_CAP2).copied(), Some(0x0000_000e));
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
 }
 
 #[test]
@@ -571,7 +605,7 @@ fn tls_gpu_and_port_success_and_unsupported_conditions() {
 // ---- fault injection -----------------------------------------------------
 
 #[test]
-fn preflight_refuses_gates_not_all_open_and_non_1f0b_without_fuse_writes() {
+fn preflight_refuses_gates_not_all_open_and_unsupported_devices_without_fuse_writes() {
     // One gate still closed.
     let mut hw = FakeHardware::new();
     hw.mmio.insert(cf::GATES[2].addr, 0xffff_ff8f);
@@ -589,29 +623,32 @@ fn preflight_refuses_gates_not_all_open_and_non_1f0b_without_fuse_writes() {
     assert_eq!(*hw.mmio.get(&cf::GATES[2].addr).unwrap(), 0xffff_ff8f);
     assert!(!hw.debugctrl_sense_seen);
 
-    // Non-1f0b defense in depth: gates open, no fuse or gate writes.
-    let mut hw = FakeHardware::new();
-    let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
-    let report = cf::run(
-        &mut hw,
-        &mut shadows,
-        cf::RunOptions { device_id: 0x1f07 },
-    );
-    assert_eq!(report.result, Err(cf::Error::Preflight));
-    assert!(
-        hw.writes
-            .iter()
-            .all(|&(a, _)| !(0x0002_1000..0x0002_2000).contains(&a)),
-        "no fuse-window writes on a refused device: {:x?}",
-        hw.writes
-    );
-    assert!(
-        hw.writes
-            .iter()
-            .all(|&(a, _)| !cf::GATES.iter().any(|g| g.addr == a)),
-        "no gate writes on a refused device: {:x?}",
-        hw.writes
-    );
+    // Unsupported device (GeForce TU106) and 30HX/TU116 direct-stage misuse
+    // defense in depth: gates open, no fuse or gate writes.
+    for refused in [0x1f07u16, cf::CMP30_DEVICE_ID] {
+        let mut hw = FakeHardware::new();
+        let mut shadows = [0u32; cf::FUSE_SHADOW_COUNT];
+        let report = cf::run(
+            &mut hw,
+            &mut shadows,
+            cf::RunOptions { device_id: refused },
+        );
+        assert_eq!(report.result, Err(cf::Error::Preflight), "device {refused:#06x}");
+        assert!(
+            hw.writes
+                .iter()
+                .all(|&(a, _)| !(0x0002_1000..0x0002_2000).contains(&a)),
+            "no fuse-window writes on a refused device: {:x?}",
+            hw.writes
+        );
+        assert!(
+            hw.writes
+                .iter()
+                .all(|&(a, _)| !cf::GATES.iter().any(|g| g.addr == a)),
+            "no gate writes on a refused device: {:x?}",
+            hw.writes
+        );
+    }
 
     // FUSE_CTRL busy / command nonzero refuses before any write.
     let mut hw = FakeHardware::new();
@@ -753,6 +790,7 @@ fn handoff_keeps_feat_plm_open_and_host_phase_never_writes_it() {
 #[test]
 fn bar_ready_classifies_expected_turing_boot0() {
     assert!(cf::bar_ready(0x1660_00a1));
+    assert!(cf::bar_ready(0x1620_00a1));
     assert!(!cf::bar_ready(0x1720_00a1));
     assert!(!cf::bar_ready(0xffff_ffff));
     assert!(!cf::bar_ready(0xbadf_5040));
@@ -3279,13 +3317,15 @@ fn tpc_edit_refusals_are_zero_write() {
 }
 
 #[test]
-fn tpc_edit_unmapped_ga104_and_ad103_dies_report_real_identity_zero_write() {
-    // GA104 (0xb74) and AD103 (0x193) are not registered in the TPC-EDIT
-    // layout table: refuse with UnsupportedDie (never call a Turing gate
-    // table / never write), preserving the real PMC_BOOT_0 and die_id.
+fn tpc_edit_unmapped_ad103_and_unknown_dies_report_real_identity_zero_write() {
+    // AD103 (0x193), GA100 (0xb70) and TU117-adjacent unknown 0x172 are not
+    // registered in the TPC-EDIT layout table: refuse with UnsupportedDie
+    // (never call a Turing gate table / never write), preserving the real
+    // PMC_BOOT_0 and die_id. Consumer GA10x dies are covered below.
     for (die_id, boot0) in [
-        (0xb74u32, 0xb740_00a1u32),
         (0x193u32, 0x1930_00a1u32),
+        (0xb70u32, 0xb700_00a1u32),
+        (0x172u32, 0x1720_00a1u32),
     ] {
         let mut hw = FakeTpcEdit::new(die_id, 3, 6, 0);
         let cfg = cf::parse_tpc_edit_config(Some(b"GPC0.TPC0"), None).unwrap();
@@ -3369,35 +3409,49 @@ fn tpc_edit_validate_for_boot0_support_matrix() {
         Err(cf::TpcEditError::RingUnsupported)
     );
 
-    // GA10x: only GA102, only explicit tpc_unlock/tpc_lock.
-    let ga102 = 0xb720_00a1;
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &explicit_unlock).unwrap().name,
-        "GA102"
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &explicit_lock).unwrap().name,
-        "GA102"
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &auto),
-        Err(cf::TpcEditError::UnlockUnsupported)
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &gpc),
-        Err(cf::TpcEditError::UnlockUnsupported)
-    );
-    assert_eq!(
-        cf::validate_tpc_edit_for_boot0(ga102, &ring_only),
-        Err(cf::TpcEditError::RingUnsupported)
-    );
+    // GA10x consumer dies: explicit tpc_unlock/tpc_lock only; auto and
+    // gpc_unlock stay refused.
+    for (boot0, name) in [
+        (0xb720_00a1u32, "GA102"),
+        (0xb730_00a1, "GA103"),
+        (0xb740_00a1, "GA104"),
+        (0xb760_00a1, "GA106"),
+        (0xb770_00a1, "GA107"),
+    ] {
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &explicit_unlock).unwrap().name,
+            name,
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &explicit_lock).unwrap().name,
+            name,
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &auto),
+            Err(cf::TpcEditError::UnlockUnsupported),
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &gpc),
+            Err(cf::TpcEditError::UnlockUnsupported),
+            "boot0={boot0:#010x}"
+        );
+        assert_eq!(
+            cf::validate_tpc_edit_for_boot0(boot0, &ring_only),
+            Err(cf::TpcEditError::RingUnsupported),
+            "boot0={boot0:#010x}"
+        );
+    }
 
     // Unknown/unmapped dies are refused before any mode check, including
     // unreadable/poison PMC_BOOT_0 values.
     for (boot0, die_id) in [
-        (0xb740_00a1u32, 0xb74u32),
         (0x1930_00a1, 0x193),
         (0x1720_00a1, 0x172),
+        (0xb700_00a1, 0xb70),
+        (0xb750_00a1, 0xb75),
         (u32::MAX, 0xfff),
         (0xbadf_5040, 0xbad),
         (0xbadf_2025, 0xbad),
@@ -3894,9 +3948,18 @@ struct FakeGa102TpcEdit {
 
 impl FakeGa102TpcEdit {
     fn new(payload_gpc0_cleared: bool, resense_cleared: bool, sense_effective: bool) -> Self {
-        let layout = cf::tpc_die_layout(0xb720_00a1).expect("GA102 layout");
+        Self::with_boot0(0xb720_00a1, payload_gpc0_cleared, resense_cleared, sense_effective)
+    }
+
+    fn with_boot0(
+        boot0: u32,
+        payload_gpc0_cleared: bool,
+        resense_cleared: bool,
+        sense_effective: bool,
+    ) -> Self {
+        let layout = cf::tpc_die_layout(boot0).expect("GA10x layout");
         let mut mmio = BTreeMap::new();
-        mmio.insert(0, 0xb720_00a1);
+        mmio.insert(0, boot0);
         for gate in cf::GA10X_TPC_GATES {
             mmio.insert(gate.addr, 0xffff_ffff);
         }
@@ -4258,6 +4321,51 @@ fn tpc_edit_ga102_refuses_auto_and_closed_gate_zero_write() {
 }
 
 #[test]
+fn tpc_edit_ga10x_all_consumer_layouts_and_ga104_resense_blocked() {
+    // Every consumer GA10x die is mapped with its ssdiag geometry; the shared
+    // GPC0..6 DEF/CP tables cover each die's physical GPC count.
+    for (boot0, name, gpcs, width) in [
+        (0xb720_00a1u32, "GA102", 7usize, 6u32),
+        (0xb730_00a1, "GA103", 6, 5),
+        (0xb740_00a1, "GA104", 6, 4),
+        (0xb760_00a1, "GA106", 3, 5),
+        (0xb770_00a1, "GA107", 2, 5),
+    ] {
+        let layout = cf::tpc_die_layout(boot0).expect("GA10x layout");
+        assert_eq!(layout.name, name);
+        assert_eq!(layout.bank, cf::TpcBankKind::Ga10x);
+        assert_eq!(layout.gpcs, gpcs, "{name}");
+        assert_eq!(layout.tpcs_per_gpc, width, "{name}");
+        assert_eq!(layout.full_tpcs(), gpcs as u32 * width, "{name}");
+        assert_eq!(layout.full_sms(), layout.full_tpcs() * 2, "{name}");
+        let last = gpcs - 1;
+        let (opt, def, cp, ctrl, status) = cf::tpc_edit_regs_for(layout, last);
+        assert_eq!(opt, cf::ADA_TPC_OPT_DISABLE_BASE + 4 * last as u32, "{name}");
+        assert_eq!(def, cf::GA10X_TPC_DEFECTIVE[last], "{name}");
+        assert_eq!(cp, cf::GA10X_TPC_DISABLE_CP[last], "{name}");
+        assert_eq!(ctrl, cf::ADA_TPC_CTRL_OPT_BASE + 4 * last as u32, "{name}");
+        assert_eq!(status, cf::ADA_TPC_STATUS_OPT_BASE + 4 * last as u32, "{name}");
+    }
+
+    // GA104 (RTX 3060 12 GB / 3070 class) reaches the fail-closed probe:
+    // stock 0x821058=1 returns ResenseBlocked with zero writes (no host
+    // sense, no target shadow write).
+    let mut hw = FakeGa102TpcEdit::with_boot0(0xb740_00a1, false, false, false);
+    let cfg = cf::parse_tpc_edit_config(Some(b"GPC0.TPC0"), None).unwrap();
+    let report = run_tpc_edit_ga102(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::ResenseBlocked));
+    assert_eq!(report.die_name, "GA104");
+    assert_eq!(report.gpcs, 6);
+    assert_eq!(report.width, 4);
+    assert_eq!(report.status_before, [1, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(report.active_tpcs_before, 22);
+    assert_eq!(report.active_tpcs_after, 22);
+    assert!(hw.writes.is_empty());
+    assert!(!hw.wrote_wdata);
+    assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
 fn tpc_edit_ga102_explicit_lock_still_works() {
     // GA102 explicit tpc_lock remains supported: payload cleared GPC0.TPC0
     // (OPT=0), resense gate is clear, the host Row-0/1 sense works and the
@@ -4283,4 +4391,161 @@ fn tpc_edit_ga102_explicit_lock_still_works() {
         .any(|&(a, v)| a == cf::ADA_TPC_OPT_DISABLE_BASE && v == 1));
     assert!(!hw.wrote_wdata);
     assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_keeps_all_def_pes_disabled_tu116() {
+    // Issue #536 topology: TU116 (4 TPC/GPC -> 2 PES/GPC, contiguous pairs).
+    // GPC0.TPC0 [OFF]; GPC1 whole-row disabled with TPC0/1 [DEF] and TPC2/3
+    // healthy [OFF]; GPC2 full. Unlocking GPC1 must clear only PES1
+    // (TPC2/3), leaving PES0's disable/CP shadows intact because both of its
+    // TPCs stay off. After FLR DevInit may still self-disable the empty PES0
+    // (PES_CTRL bit0=1, PES_STATUS 0x5) and the post-FLR check must accept
+    // that while rejecting any disabled PES that holds an active TPC.
+    let tu116 = cf::tpc_die_layout(0x1680_0000).unwrap();
+    assert_eq!(cf::turing_pes_per_gpc(tu116), 2);
+    assert_eq!(cf::turing_pes_tpc_mask(tu116, 0), 0x3);
+    assert_eq!(cf::turing_pes_tpc_mask(tu116, 1), 0xc);
+    assert_eq!(cf::turing_pes_enable_mask(tu116, 0x0), 0);
+    assert_eq!(cf::turing_pes_enable_mask(tu116, 0x8), 0x2);
+    assert_eq!(cf::turing_pes_enable_mask(tu116, 0xc), 0x2);
+
+    for (unlock, want_status, want_active) in [
+        (&b"GPC1.TPC3"[..], 0x37u32, 0x8u32),
+        (&b"GPC1.TPC2,GPC1.TPC3"[..], 0x33u32, 0xcu32),
+    ] {
+        let mut hw = FakeTpcEdit::tu116();
+        hw.set_tpc_bits(0, 0x01, 0);
+        hw.set_gpc_off(1, 0x03);
+        hw.gpc_openable = true;
+        hw.refresh_gpc_status();
+        assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE), Some(&0x18));
+        assert_eq!(hw.mmio.get(&(cf::FUSE_STATUS_OPT_PES_GPC0 + 4)), Some(&0x7));
+
+        let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+            Some(unlock),
+            None,
+            Some(b"GPC1"),
+            None,
+        )
+        .unwrap();
+        let report = run_tpc_edit(&mut hw, cfg);
+        assert_eq!(report.result, Ok(()), "unlock={unlock:?}");
+        assert!(report.topology_refresh_pending);
+        assert_eq!(report.status_after[0], 0x31);
+        assert_eq!(report.status_after[1], want_status);
+        assert_eq!(report.status_after[2], 0x30);
+        assert_eq!((!want_status) & 0xf, want_active);
+        assert_eq!(report.active_tpcs_before, 7);
+        assert_eq!(report.active_tpcs_after, 7 + want_active.count_ones());
+        assert_eq!(report.active_sms_after, report.active_tpcs_after * 2);
+        // PES1 cleared, PES0 (all-DEF) keeps its pre-edit disable/CP bits.
+        assert_eq!(report.pes_opt_before, 0x18);
+        assert_eq!(report.pes_opt_after, 0x8);
+        assert_eq!(report.pes_opt_cp_before, 0x18);
+        assert_eq!(report.pes_opt_cp_after, 0x8);
+        assert_eq!(report.pes_ctrl_before[1], 0);
+        assert_eq!(report.pes_ctrl_after[1], 0);
+        assert_eq!(report.pes_status_before[1], 0x7);
+        assert_eq!(report.pes_status_after[1], 0x5);
+        assert!(report.pes_touched);
+        assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE), Some(&0x8));
+        assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE_CP), Some(&0x8));
+        assert_eq!(hw.mmio.get(&(cf::FUSE_STATUS_OPT_PES_GPC0 + 4)), Some(&0x5));
+        assert!(!hw.wrote_wdata);
+        assert!(!hw.wrote_cmd_write);
+
+        // DevInit re-latch after FLR: GPC1 PES0 is still disabled by
+        // hardware (CTRL bit0=1 + STATUS 0x5) and TPC3/TPC2..3 are active.
+        let regs = cf::TpcPostFlrRegs {
+            en_sw: 1,
+            stat_gpc: report.stat_gpc_after,
+            opt_gpc: report.gpc_disable_after,
+            opt_gpc_cp: report.gpc_disable_cp_after,
+            opt_gpc_def: report.gpc_defective_after,
+            ctrl_gpc: report.gpc_ctrl_after,
+            gr_topo: 0x0402_0003,
+            ring_enum_gpc: 3,
+            status_tpc: report.status_after,
+            pes_opt: report.pes_opt_after,
+            pes_opt_cp: report.pes_opt_cp_after,
+            pes_ctrl: [0, 0x1, 0, 0, 0, 0, 0],
+            pes_status: [0x4, 0x5, 0x4, 0, 0, 0, 0],
+        };
+        assert_eq!(
+            cf::turing_post_flr_check(tu116, &report, &regs),
+            Ok(()),
+            "unlock={unlock:?}"
+        );
+        // Disabling the PES that holds the active TPC (PES1) is rejected
+        // even if the raw disabled mask has an all-DEF-looking bit.
+        let mut bad = regs;
+        bad.pes_status[1] = 0x7;
+        assert_eq!(
+            cf::turing_post_flr_check(tu116, &report, &bad),
+            Err("pes-status")
+        );
+        let mut bad = regs;
+        bad.pes_ctrl[1] = 0x2;
+        assert_eq!(
+            cf::turing_post_flr_check(tu116, &report, &bad),
+            Err("pes-status")
+        );
+    }
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_keeps_all_def_pes_disabled_tu102() {
+    // 6-TPC die (3 PES/GPC): GPC0.TPC0/1 [DEF], TPC2..5 healthy [OFF].
+    // Contiguous PES0 (TPC0/1) stays disabled; PES1/PES2 clear. The
+    // post-FLR check accepts either contiguous or modulo-3 pairing for
+    // 6-TPC dies while still rejecting a disabled PES with an active TPC.
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x03);
+    hw.gpc_openable = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        Some(b"all-off"),
+        None,
+        Some(b"all-off"),
+        None,
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.resolved_unlock[0], 0x3c);
+    assert_eq!(report.status_after[0], 0x03);
+    assert_eq!(report.pes_opt_before, 0x7);
+    assert_eq!(report.pes_opt_after, 0x1);
+    assert_eq!(report.pes_opt_cp_before, 0x7);
+    assert_eq!(report.pes_opt_cp_after, 0x1);
+    assert_eq!(report.pes_status_before[0], 0x7);
+    assert_eq!(report.pes_status_after[0], 0x1);
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE), Some(&0x1));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE_CP), Some(&0x1));
+    assert_eq!(hw.mmio.get(&cf::FUSE_STATUS_OPT_PES_GPC0), Some(&0x1));
+
+    let tu102 = cf::tpc_die_layout(0x1620_0000).unwrap();
+    let regs = cf::TpcPostFlrRegs {
+        en_sw: 1,
+        stat_gpc: report.stat_gpc_after,
+        opt_gpc: report.gpc_disable_after,
+        opt_gpc_cp: report.gpc_disable_cp_after,
+        opt_gpc_def: report.gpc_defective_after,
+        ctrl_gpc: report.gpc_ctrl_after,
+        gr_topo: 0x0603_0006,
+        ring_enum_gpc: 6,
+        status_tpc: report.status_after,
+        pes_opt: report.pes_opt_after,
+        pes_opt_cp: report.pes_opt_cp_after,
+        pes_ctrl: [0x1, 0, 0, 0, 0, 0, 0],
+        pes_status: [0x1, 0, 0, 0, 0, 0, 0],
+    };
+    assert_eq!(cf::turing_post_flr_check(tu102, &report, &regs), Ok(()));
+    let mut bad = regs;
+    bad.pes_status[0] = 0x3;
+    assert_eq!(
+        cf::turing_post_flr_check(tu102, &report, &bad),
+        Err("pes-status")
+    );
 }

@@ -104,3 +104,94 @@ Honest decomposition: the **×4.09 full-run speedup combines** the unlock (same-
 
 Full report, sweep and raw JSON/logs: https://gist.github.com/ZuzeTt/bf668353ba70bfc12657064e9ddc7d05
 
+
+## Comment 8232574862 — @ZuzeTt — 2026-12-30T19:43:47Z
+
+URL: https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449#issuecomment-8232574862
+
+**Follow-up: Cyberpunk 2077 built-in benchmark — stock 14 SM vs unlocked 36 SM**
+
+Same machine/card as the report (`10de:1f0a` TU106-based GTX 1650, i5-9400F, Gentoo, driver 620.85.02 GSP, 90 W VBIOS limit, LACT V-F curve unchanged). Stock boot = 14 SM; unlocked = v2.3.0-rc7 stick (`gpc_unlock=all-off` + `tpc_unlock=all-off`, 36 SM).
+
+Game: Cyberpunk 2077 GOG 2.51 via Heroic sideload → UMU → **Proton-CachyOS 11.0** (`cachyos-11.0-20261204-slr`), env `PROTON_ENABLE_NVAPI=1`, `VKD3D_CONFIG=dxr`, GameMode. Settings: 1920×1080 borderless, textures Medium, shadows/fog/clouds/SSR/AO Medium, motion blur off, VSync off; RT = "Ray Tracing" master + **Ray-Traced Lighting Medium** only; DLSS Balanced with CNN (Legacy) or Transformer2 as labelled. Built-in benchmark, one run per mode; MangoHud CSV segments are in the gist.
+
+| # | Mode | Stock Avg (Min–Max) | Unlocked Avg (Min–Max) | Ratio |
+|---:|---|---:|---:|---:|
+| 1 | DLSS off, RT off | 42.76 (35.08–51.39) | 59.28 (48.54–72.13) | **×1.39** |
+| 2 | DLSS Balanced + CNN, RT off | 44.72 (37.87–52.26) | 85.51 (67.71–109.10) | **×1.91** |
+| 3 | DLSS Balanced + CNN, RT Medium | 18.04 (13.36–24.60) | 32.39 (22.57–43.71) | **×1.80** |
+| 4 | DLSS Balanced + Transformer2, RT off | 20.19 (18.43–21.84) | 71.39 (58.61–88.11) | **×3.54** |
+| 5 | DLSS Balanced + Transformer2, RT Medium | 11.87 (9.89–14.28) | 32.41 (26.98–41.01) | **×2.73** |
+
+Observations:
+- DLSS alone on stock gives only +5% (42.76 → 44.72) while GPU power drops 86 → 70 W — the benchmark is CPU-bound at ~45 fps on the i5-9400F there. On the unlocked boot DLSS gives +44% (59.3 → 85.5) and ×1.91 vs stock — the Tensor path is clearly alive.
+- Transformer2 is dramatic: stock 20.2 fps RT off / 11.9 fps with RT (59–67 W — dead tensor path), unlocked 71.4 (×3.54) / 32.4 (×2.73). On unlocked, CNN vs T2 gap is only −16% (85.5 → 71.4) vs −55% stock (44.7 → 20.2).
+- RT Medium fills the 4 GB VRAM in both states (3.96–4.00 GiB) and temps stay 58–67 °C; at 36 SM the 90 W cap pulls clocks down 9–12% (1922–1935 → 1667–1766 MHz), yet scaling remains ×1.8–2.7.
+- MangoHud CSV averages (time-weighted over benchmark windows) agree with the game's own Avg within 1–2%.
+
+Caveats: single card, one run per mode, built-in benchmark (not manual gameplay), no S3/S4. Ten result-screen captures exist for all runs (1–5 stock, 6–10 unlocked) if useful.
+
+Report, CSV segments and per-run notes: https://gist.github.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf
+
+
+
+### Result screenshots (in-game benchmark result screens)
+
+Runs 1–5 = stock (14 SM), runs 6–10 = unlocked (36 SM). Files are also in the gist (`screenshot-run*.{avif,jpg}`).
+
+<details>
+<summary>Click to expand — screenshots 1–10</summary>
+
+**1. Stock (14 SM) — DLSS off, RT off — 42.76 avg**
+
+![run 1](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run1-stock.avif)
+
+**2. Stock (14 SM) — DLSS Balanced + CNN, RT off — 44.72 avg**
+
+![run 2](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run2-stock.avif)
+
+**3. Stock (14 SM) — DLSS Balanced + CNN, RT Medium — 18.04 avg**
+
+![run 3](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run3-stock.jpg)
+
+**4. Stock (14 SM) — DLSS Balanced + Transformer2, RT off — 20.19 avg**
+
+![run 4](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run4-stock.jpg)
+
+**5. Stock (14 SM) — DLSS Balanced + Transformer2, RT Medium — 11.87 avg**
+
+![run 5](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run5-stock.jpg)
+
+**6. Unlocked (36 SM) — DLSS off, RT off — 59.28 avg**
+
+![run 6](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run6-unlocked.avif)
+
+**7. Unlocked (36 SM) — DLSS Balanced + CNN, RT off — 85.51 avg**
+
+![run 7](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run7-unlocked.avif)
+
+**8. Unlocked (36 SM) — DLSS Balanced + CNN, RT Medium — 32.39 avg**
+
+![run 8](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run8-unlocked.jpg)
+
+**9. Unlocked (36 SM) — DLSS Balanced + Transformer2, RT off — 71.39 avg**
+
+![run 9](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run9-unlocked.jpg)
+
+**10. Unlocked (36 SM) — DLSS Balanced + Transformer2, RT Medium — 32.41 avg**
+
+![run 10](https://gist.githubusercontent.com/ZuzeTt/e108f12614ed60b9679f5caeca0c65cf/raw/ea23b60154b28fe7deeb2a5154ce2212eb07b8b2/screenshot-run10-unlocked.jpg)
+
+</details>
+
+---
+
+## Comment 8242004782 — @violet-dusk — 2026-12-31T02:37:01Z
+
+URL: https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449#issuecomment-8242004782
+
+For GTX 16 series cards that happen to use TU10x cores, this project can not only unlock additional TPCs but also enable the Tensor Cores and RT Cores that were originally completely disabled. That is truly crazy. I think this is even crazier than unlocking the full cores on the GA102-based 3070 Ti and the AD102-based 4070 Ti Super (if future projects can support it lol), because it upgrades a GTX card that originally did not support DLSS, hardware ray tracing, or the full DX12 Ultimate feature set into an RTX card with hardware support for DLSS, ray tracing, and the full DX12 Ultimate feature set.
+
+Unfortunately, though, after a quick check, I found that it seems only certain GTX 1650s use this special TU106-125 core variant, while other models such as the GTX 1660 Super still use only TU11x cores; otherwise something even more interesting might have happened.
+
+---

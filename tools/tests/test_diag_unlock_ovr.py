@@ -563,5 +563,94 @@ class BoundDriverNameTest(unittest.TestCase):
             self.assertIsNone(self.mod._bound_driver_name(dev))
 
 
+class Bar0MmioTest(unittest.TestCase):
+    """Contract tests for Bar0.rd()/Bar0.wr() little-endian 32-bit accessors.
+
+    Note: regular file-backed mmap tests verify little-endian layout, read-only
+    map fallback, range/alignment guards, and out-of-aperture behavior; the
+    single-aligned-32-bit-store requirement on UC PCIe BAR0 (resource0) itself
+    is only observable on real hardware.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_diag_unlock()
+
+    def _make_bar(self, m):
+        bar = object.__new__(self.mod.Bar0)
+        bar.map = m
+        return bar
+
+    def test_little_endian_roundtrip_and_byte_layout(self):
+        import mmap
+
+        with tempfile.TemporaryFile() as f:
+            f.truncate(0x2000)
+            m = mmap.mmap(f.fileno(), 0x2000)
+            try:
+                bar = self._make_bar(m)
+                bar.wr(0x1480, 0x1234_5678)
+                self.assertEqual(m[0x1480:0x1484], b"\x78\x56\x34\x12")
+                self.assertEqual(bar.rd(0x1480), 0x1234_5678)
+                bar.wr(0x1480, 0xFFFF_FFFF)
+                self.assertEqual(bar.rd(0x1480), 0xFFFF_FFFF)
+                bar.wr(0x1480, 0)
+                self.assertEqual(bar.rd(0x1480), 0)
+            finally:
+                m.close()
+
+    def test_readonly_mmap_rd_fallback(self):
+        import mmap
+
+        with tempfile.TemporaryFile() as f:
+            f.truncate(0x2000)
+            f.seek(0x1480)
+            f.write(b"\xde\xc0\x64\x01")
+            f.flush()
+            m = mmap.mmap(f.fileno(), 0x2000, access=mmap.ACCESS_READ)
+            try:
+                bar = self._make_bar(m)
+                self.assertEqual(bar.rd(0x1480), 0x0164_C0DE)
+            finally:
+                m.close()
+
+    def test_value_overflow_raises(self):
+        import mmap
+
+        with tempfile.TemporaryFile() as f:
+            f.truncate(0x2000)
+            m = mmap.mmap(f.fileno(), 0x2000)
+            try:
+                bar = self._make_bar(m)
+                with self.assertRaises(OverflowError):
+                    bar.wr(0x1480, -1)
+                with self.assertRaises(OverflowError):
+                    bar.wr(0x1480, 0x1_0000_0000)
+                self.assertEqual(bar.rd(0x1480), 0)
+            finally:
+                m.close()
+
+    def test_alignment_negative_and_aperture_guards(self):
+        import mmap
+
+        with tempfile.TemporaryFile() as f:
+            f.truncate(0x2000)
+            m = mmap.mmap(f.fileno(), 0x2000)
+            try:
+                bar = self._make_bar(m)
+                for bad_off in (-4, -1, 0x1481, 0x1482, 0x1483, 0x00FF_FFFD):
+                    with self.assertRaises(ValueError):
+                        bar.rd(bad_off)
+                    with self.assertRaises(ValueError):
+                        bar.wr(bad_off, 1)
+                # Out-of-aperture (>= 16 MiB): rd returns all-ones, wr is no-op
+                self.assertEqual(bar.rd(0x0100_0000), 0xFFFF_FFFF)
+                self.assertEqual(bar.rd(0x0100_0004), 0xFFFF_FFFF)
+                bar.wr(0x0100_0000, 0xDEAD_BEEF)
+                self.assertEqual(bar.rd(0x1480), 0)
+            finally:
+                m.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,9 +33,24 @@ use sha2::{Digest, Sha256};
 
 pub const PAYLOAD_BYTES: usize = 0xFA00;
 
-/// The CMP 40HX PCI device ID the stage is admitted for. GeForce TU106
-/// (`1f06`/`1f07` etc.) and other CMP dies are refused with zero writes.
+/// CMP mining-card PCI IDs admitted through the Turing fuse-shadow Gen3
+/// route: CMP 40HX (TU106, `1f0b`) and CMP 50HX (TU102, `1e09`) share the
+/// TU10x payload/host path; CMP 30HX (TU116, `2189`) is routed by the loader
+/// to the standard TU11x four-gate Gen3 flow (the generalized 40HX pattern).
+/// GeForce TU106/TU102 (`1f06`/`1f07`/`1e04` etc.) remain refused.
 pub const CMP40_DEVICE_ID: u16 = 0x1f0b;
+pub const CMP50_DEVICE_ID: u16 = 0x1e09;
+pub const CMP30_DEVICE_ID: u16 = 0x2189;
+
+pub fn is_cmp_gen3_device(device_id: u16) -> bool {
+    matches!(device_id, CMP40_DEVICE_ID | CMP50_DEVICE_ID | CMP30_DEVICE_ID)
+}
+
+/// The subset that runs this TU10x six-write host stage (40HX/50HX). The
+/// 30HX is a TU116/tu11x card and uses its own four-gate standard flow.
+pub fn is_tu10x_cmp_gen3_device(device_id: u16) -> bool {
+    matches!(device_id, CMP40_DEVICE_ID | CMP50_DEVICE_ID)
+}
 
 /// Pinned SHA-256 of the falcgen-generated six-write full-unlock (SS+Gen3)
 /// payload (`falcgen synth --gate cmp40hx` -> `v67-cmp40hx-gen3.bin`;
@@ -251,9 +266,9 @@ pub enum Refuse {
 pub enum ArmPlan {
     /// Not armed: the stage is inert (default path unchanged, zero extra I/O).
     Off,
-    /// Armed and the device ID is the CMP 40HX.
+    /// Armed and the device ID is one of the supported CMP mining cards.
     Allowed { device_id: u16 },
-    /// Armed on a non-1f0b card: refuse with zero writes.
+    /// Armed on an unsupported card: refuse with zero writes.
     Refused(Refuse),
 }
 
@@ -261,7 +276,7 @@ pub fn plan(armed: bool, device_id: u16) -> ArmPlan {
     if !armed {
         return ArmPlan::Off;
     }
-    if device_id != CMP40_DEVICE_ID {
+    if !is_cmp_gen3_device(device_id) {
         return ArmPlan::Refused(Refuse::UnsupportedDevice(device_id));
     }
     ArmPlan::Allowed { device_id }
@@ -307,7 +322,7 @@ pub fn gate_open(v: u32) -> bool {
 }
 
 pub fn bar_ready(boot0: u32) -> bool {
-    !bad(boot0) && ((boot0 >> 20) & 0x1ff) == 0x166
+    !bad(boot0) && matches!((boot0 >> 20) & 0x1ff, 0x162 | 0x166)
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +347,7 @@ impl Error {
     pub const fn checkpoint(self) -> &'static str {
         match self {
             Error::Preflight => {
-                "preflight: BAR ready/PMC_BOOT_0, three gates open, FUSE_CTRL IDLE+CMD=0, DEBUGCTRL readable, device 10de:1f0b"
+                "preflight: BAR ready/PMC_BOOT_0, three gates open, FUSE_CTRL IDLE+CMD=0, DEBUGCTRL readable, device 10de:1f0b/1e09 (CMP 40/50HX)"
             }
             Error::WdataNonZero => "FUSE_WDATA(0x02100c) nonzero - refusing (no OTP writes)",
             Error::SenseFailed => "FUSE_CTRL read badf during CMD_SENSE_CTRL",
@@ -651,7 +666,7 @@ fn execute_body(
     let wdata = io.read32(FUSE_WDATA);
     report.wdata = wdata;
 
-    if options.device_id != CMP40_DEVICE_ID
+    if !is_tu10x_cmp_gen3_device(options.device_id)
         || !bar_ready(io.read32(0))
         || !GATES.iter().all(|g| gate_open(io.read32(g.addr)))
         || poison(ctrl)
@@ -2131,10 +2146,10 @@ pub const ADA_TPC_DISABLE_CP: [u32; TPC_EDIT_MAX_GPC] = [
     0,
 ];
 
-/// GA10x (GA102 consumer 30-series) per-GPC TPC defect/CP shadows, GPC0..6.
-/// Same GA10x/Ada fuse bank (0x0082_0000) and the first seven entries of
-/// ssdiag's AMPADA tables; GPC7 is the GA100-only slot and is not in the
-/// GA102 die geometry.
+/// GA10x consumer 30-series (GA102/GA103/GA104/GA106/GA107) per-GPC TPC
+/// defect/CP shadows, GPC0..6. Same GA10x/Ada fuse bank (0x0082_0000) and the
+/// first seven entries of ssdiag's AMPADA tables; GPC7 is the GA100-only slot
+/// and is not in any consumer GA10x die geometry.
 pub const GA10X_TPC_DEFECTIVE: [u32; TPC_EDIT_MAX_GPC] = [
     0x0082_05c8,
     0x0082_0508,
@@ -2195,7 +2210,7 @@ pub const ADA_TPC_GATES: [Gate; 1] = [
     Gate { addr: 0x0082_3804, name: "FEAT_OVR_PLM" },
 ];
 
-/// PLM gates the experimental GA102 host TPC stage requires open after the
+/// PLM gates the experimental GA10x host TPC stage requires open after the
 /// six-write payload. The GA10x payload opens FEAT (host SS selectors),
 /// OPTB_D0 (TPC OPT/CTRL/STATUS), OPTB_E0 (DEBUGCTRL for the Row-0/1 sense
 /// attempt), RECONFIG_PLM (OVR probe gate) and leaves FUSECTRL/FUSEOPT at
@@ -2340,11 +2355,18 @@ const ADA_TPC_LAYOUTS: [TpcDieLayout; 1] = [
     TpcDieLayout { name: "AD107", die_id: 0x197, gpcs: 3, tpcs_per_gpc: 4, bank: TpcBankKind::Ada },
 ];
 
-/// Experimental GA10x host TPC stage. GA102 is the only die with complete
-/// 7-GPC GA10x DEF/CP address validation (ssdiag AMPADA tables) and the
-/// 2208/2206 OPT-cut carriers; other GA10x dies stay refused until mapped.
-const GA10X_TPC_LAYOUTS: [TpcDieLayout; 1] = [
+/// Experimental GA10x host TPC stage. All consumer GA10x dies share the
+/// first seven GA10x DEF/CP shadow slots; mapping each die lets explicit
+/// `tpc_unlock`/`tpc_lock` reach the fail-closed probe path even while
+/// SECURE_FUSE_RESENSE_DISABLE (0x821058)=1 keeps OPT cuts hardware-blocked.
+/// Geometry follows ssdiag's die table (GA102 7x6, GA103 6x5, GA104 6x4,
+/// GA106 3x5, GA107 2x5); GA100 (0xB70) remains out of scope.
+const GA10X_TPC_LAYOUTS: [TpcDieLayout; 5] = [
     TpcDieLayout { name: "GA102", die_id: 0xB72, gpcs: 7, tpcs_per_gpc: 6, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA103", die_id: 0xB73, gpcs: 6, tpcs_per_gpc: 5, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA104", die_id: 0xB74, gpcs: 6, tpcs_per_gpc: 4, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA106", die_id: 0xB76, gpcs: 3, tpcs_per_gpc: 5, bank: TpcBankKind::Ga10x },
+    TpcDieLayout { name: "GA107", die_id: 0xB77, gpcs: 2, tpcs_per_gpc: 5, bank: TpcBankKind::Ga10x },
 ];
 
 pub fn tpc_die_layout(boot0: u32) -> Option<TpcDieLayout> {
@@ -2399,6 +2421,67 @@ pub fn turing_pes_gpc_mask(layout: TpcDieLayout) -> u32 {
 /// `OPT_PES_DISABLE` / `OPT_PES_DISABLE_CP` registers (3 bits per GPC).
 pub fn turing_pes_opt_shift(gpc: usize) -> u32 {
     3 * gpc as u32
+}
+
+/// TPC mask covered by one PES inside a GPC. Turing PES groups two TPCs;
+/// the 4-TPC dies (TU104/TU116/TU117) were field-confirmed as contiguous
+/// pairs {0,1}/{2,3} (issue #536: GPC1 PES0 = DEF TPC0/1 self-disabled after
+/// FLR while PES1 = TPC2/3 stayed enabled). The 6-TPC contiguous mapping
+/// {0,1}/{2,3}/{4,5} is used for shadow planning; post-FLR validation also
+/// accepts the modulo-3 candidate for 6-TPC dies while that pairing remains
+/// unmeasured.
+pub fn turing_pes_tpc_mask(layout: TpcDieLayout, pes: u32) -> u32 {
+    let mut mask = 0u32;
+    let base = pes * 2;
+    for tpc in base..base + 2 {
+        if tpc < layout.tpcs_per_gpc as u32 {
+            mask |= 1 << tpc;
+        }
+    }
+    mask
+}
+
+/// PES bits that must be enabled because at least one of their TPCs will be
+/// active after the edit. PES groups with zero active TPCs (for example both
+/// TPCs are [DEF]) keep their pre-edit disable/CP shadows: DevInit disables
+/// such an empty PES again after FLR even if the shadow was cleared.
+pub fn turing_pes_enable_mask(layout: TpcDieLayout, active_tpcs: u32) -> u32 {
+    let mut mask = 0u32;
+    for pes in 0..turing_pes_per_gpc(layout) {
+        if active_tpcs & turing_pes_tpc_mask(layout, pes) != 0 {
+            mask |= 1 << pes;
+        }
+    }
+    mask
+}
+
+/// True when a PES disabled mask is consistent with the active TPC mask.
+/// For 4-TPC dies there is one mapping (contiguous pairs). For 6-TPC dies
+/// accept either the contiguous or modulo-3 candidate mapping; a disabled
+/// PES must not contain an active TPC under that mapping.
+fn turing_pes_disabled_consistent(
+    layout: TpcDieLayout,
+    active_tpcs: u32,
+    disabled_pes: u32,
+) -> bool {
+    let pes_per_gpc = turing_pes_per_gpc(layout);
+    let mut contiguous_ok = true;
+    let mut modulo_ok = layout.tpcs_per_gpc == 6;
+    for pes in 0..pes_per_gpc {
+        if (disabled_pes >> pes) & 1 == 0 {
+            continue;
+        }
+        if active_tpcs & turing_pes_tpc_mask(layout, pes) != 0 {
+            contiguous_ok = false;
+        }
+        if modulo_ok {
+            let modulo_mask = (1u32 << pes) | (1u32 << (pes + 3));
+            if active_tpcs & modulo_mask != 0 {
+                modulo_ok = false;
+            }
+        }
+    }
+    contiguous_ok || modulo_ok
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2816,7 +2899,7 @@ impl TpcEditError {
     pub const fn checkpoint(self) -> &'static str {
         match self {
             TpcEditError::UnsupportedDie => {
-                "PMC_BOOT_0 die_id has no registered TPC-EDIT layout (unknown or unsupported die; supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102)"
+                "PMC_BOOT_0 die_id has no registered TPC-EDIT layout (unknown or unsupported die; supported: TU102/TU104/TU106/TU116/TU117, AD107, GA102/GA103/GA104/GA106/GA107)"
             }
             TpcEditError::Preflight => {
                 "preflight: recognised TPC die (PMC_BOOT_0), BAR ready, required PLM gates open, FUSE_CTRL IDLE+CMD=0, FUSE_WDATA=0"
@@ -2831,7 +2914,7 @@ impl TpcEditError {
                 "target state would empty a live GPC on a bank without the Turing FLR path, or leave no active GPC - refused"
             }
             TpcEditError::UnlockUnsupported => {
-                "auto-unlock and gpc_unlock are Turing-only; Ada AD107 supports explicit tpc_lock only; experimental GA102 supports explicit tpc_unlock/tpc_lock only"
+                "auto-unlock and gpc_unlock are Turing-only; Ada AD107 supports explicit tpc_lock only; experimental GA10x supports explicit tpc_unlock/tpc_lock only"
             }
             TpcEditError::WdataNonZero => "FUSE_WDATA(0x02100c) nonzero - refusing (no OTP writes)",
             TpcEditError::SenseFailed => "FUSE_CTRL read badf during fuse command",
@@ -2861,10 +2944,10 @@ impl TpcEditError {
                 "Ada payload lock not effective: STATUS_OPT_TPC mirror/CTRL_OPT or OPT_TPC disable bit missing (host L0 writes are DSOV-blocked)"
             }
             TpcEditError::ResenseBlocked => {
-                "GA102 experimental: SECURE_FUSE_RESENSE_DISABLE (0x821058) did not read 0 after the payload probe (heavy-secure clear rejected); host Row-0/1 sense and target writes were not attempted"
+                "GA10x experimental: SECURE_FUSE_RESENSE_DISABLE (0x821058) did not read 0 after the payload probe (heavy-secure clear rejected); host Row-0/1 sense and target writes were not attempted"
             }
             TpcEditError::ResenseNoEffect => {
-                "GA102 experimental: Row-0/1 sense did not clear DISABLE_SW_OVERRIDE_STATUS (0x820084); no target writes were attempted"
+                "GA10x experimental: Row-0/1 sense did not clear DISABLE_SW_OVERRIDE_STATUS (0x820084); no target writes were attempted"
             }
             TpcEditError::RingUnsupported => {
                 "ring_enum requires a Turing die and an armed gpc_unlock edit"
@@ -2908,7 +2991,7 @@ pub fn validate_tpc_edit_for_boot0(
     {
         return Err(TpcEditError::UnlockUnsupported);
     }
-    // Experimental GA102 host stage: explicit TPC selection only. Auto modes
+    // Experimental GA10x host stage: explicit TPC selection only. Auto modes
     // and gpc_unlock stay Turing-only until a GA10x silicon round proves the
     // sense + topology path; no target writes happen before the payload's
     // 0x821058 readback gate.
@@ -2929,10 +3012,10 @@ pub fn validate_tpc_edit_for_boot0(
 pub const fn tpc_edit_refusal_hint(error: TpcEditError) -> &'static str {
     match error {
         TpcEditError::UnsupportedDie => {
-            "PMC_BOOT_0 die_id has no registered TPC-EDIT layout; only AD107 (Ada, explicit tpc_lock), GA102 (GA10x, explicit tpc_unlock/tpc_lock) and the five Turing dies are supported - use the die's supported path or the in-OS Windows OVR race"
+            "PMC_BOOT_0 die_id has no registered TPC-EDIT layout; only AD107 (Ada, explicit tpc_lock), GA102/GA103/GA104/GA106/GA107 (GA10x, explicit tpc_unlock/tpc_lock) and the five Turing dies are supported - use the die's supported path or the in-OS Windows OVR race"
         }
         TpcEditError::UnlockUnsupported => {
-            "Ada supports explicit tpc_lock only on AD107 (auto/gpc_unlock/tpc_unlock refused); GA10x supports explicit tpc_unlock/tpc_lock only on GA102 (auto/gpc_unlock refused) - use the supported per-die path or the in-OS Windows OVR race"
+            "Ada supports explicit tpc_lock only on AD107 (auto/gpc_unlock/tpc_unlock refused); GA10x supports explicit tpc_unlock/tpc_lock on GA102/GA103/GA104/GA106/GA107 (auto/gpc_unlock refused) - use the supported per-die path or the in-OS Windows OVR race"
         }
         TpcEditError::RingUnsupported => {
             "ring_enum requires a Turing die with gpc_unlock armed"
@@ -3452,9 +3535,22 @@ pub fn turing_post_flr_check(
         if regs.pes_opt != report.pes_opt_after || regs.pes_opt_cp != report.pes_opt_cp_after {
             return Err("pes-shadow");
         }
+        let pes_mask = turing_pes_gpc_mask(layout);
         for gpc in 0..layout.gpcs {
-            if regs.pes_ctrl[gpc] != report.pes_ctrl_after[gpc]
-                || regs.pes_status[gpc] != report.pes_status_after[gpc]
+            if !report.resolved_gpc_unlock[gpc] {
+                continue;
+            }
+            // DevInit re-latches PES enable/disable from the post-edit TPC
+            // topology: an empty PES (all TPCs [DEF]/off) may be disabled by
+            // hardware even when its shadow no longer blocks it (#536:
+            // PES_CTRL bit0 set + PES_STATUS 0x5 for the all-DEF PES0). Do
+            // not require exact equality with the pre-FLR snapshot; require
+            // only that no disabled PES contains an active TPC.
+            let active_tpcs = (!regs.status_tpc[gpc]) & wmask;
+            let status_disabled = regs.pes_status[gpc] & pes_mask;
+            let ctrl_disabled = regs.pes_ctrl[gpc] & pes_mask;
+            if !turing_pes_disabled_consistent(layout, active_tpcs, status_disabled)
+                || !turing_pes_disabled_consistent(layout, active_tpcs, ctrl_disabled)
             {
                 return Err("pes-status");
             }
@@ -3930,7 +4026,7 @@ fn execute_tpc_edit(
     report.ring_requested = options.config.ring_enum;
     // Populate the recognized-die identity before mode validation so a
     // known die rejected for an unsupported mode (e.g. AD107 tpc_unlock or
-    // GA102 gpc_unlock) is reported by its real die name, not as "unknown".
+    // GA102/GA104 gpc_unlock) is reported by its real die name, not as "unknown".
     // Unknown/bad PMC_BOOT_0 keeps die_name = "unknown" and returns
     // UnsupportedDie through the shared validator below.
     if let Some(layout) = tpc_die_layout(boot0) {
@@ -4132,19 +4228,6 @@ fn execute_tpc_edit(
     let mut want_pes_ctrl = report.pes_ctrl_before;
     let mut expected_pes_status = report.pes_status_before;
     let mut pes_level_change = false;
-    if layout.bank == TpcBankKind::Turing && gpc_unlock_mask != 0 {
-        for gpc in 0..layout.gpcs {
-            if !resolved_gpc[gpc] {
-                continue;
-            }
-            let field = pes_mask << turing_pes_opt_shift(gpc);
-            want_pes_opt &= !field;
-            want_pes_opt_cp &= !field;
-            want_pes_ctrl[gpc] &= !pes_mask;
-            expected_pes_status[gpc] &= !pes_mask;
-            pes_level_change = true;
-        }
-    }
 
     let mut want_opt = report.opt_before;
     let mut want_ctrl = report.ctrl_before;
@@ -4231,6 +4314,26 @@ fn execute_tpc_edit(
             any_change = true;
         }
     }
+    if layout.bank == TpcBankKind::Turing && gpc_unlock_mask != 0 {
+        // PES layer: enable only PES groups that actually receive an active
+        // TPC. Clearing the whole GPC PES field (issue #536) asked hardware
+        // to enable an all-DEF PES; DevInit re-disabled it after FLR, which
+        // tripped the post-FLR exact comparison. Keep the pre-edit
+        // disable/CP shadows for zero-active-TPC PES groups instead.
+        for gpc in 0..layout.gpcs {
+            if !resolved_gpc[gpc] {
+                continue;
+            }
+            let active_tpcs = (!expected_status[gpc]) & wmask;
+            let clear_pes = turing_pes_enable_mask(layout, active_tpcs);
+            let field = clear_pes << turing_pes_opt_shift(gpc);
+            want_pes_opt &= !field;
+            want_pes_opt_cp &= !field;
+            want_pes_ctrl[gpc] &= !clear_pes;
+            expected_pes_status[gpc] &= !clear_pes;
+            pes_level_change = true;
+        }
+    }
     // A lock-emptied GPC is excluded from the expected active-GPC topology:
     // the post-edit FLR re-runs DevInit, which drops zero-TPC GPCs from
     // GR_TOPO/RING_ENUM_GPC. Refuse a plan that would leave no active GPC
@@ -4297,7 +4400,7 @@ fn execute_tpc_edit(
         report.priv_sec_en = io.read32(bank.fuse_opt_priv_sec_en);
         report.gsp_dbg_dis = io.read32(bank.fuse_opt_gsp_debug_dis);
         if any_change && report.ada_resense_disable != 0 {
-            // Readback gate promised for the GA102 probe: a payload that
+            // Readback gate promised for the GA10x probe: a payload that
             // rejected the heavy-secure 0x821058=0 write leaves the resense
             // gate locked; do not issue DEBUGCTRL bit5 / FUSE_CTRL=3 or any
             // host target write (zero writes on this failure path).

@@ -130,6 +130,19 @@ status `0x4`（valid partial-result 形态），`register_writes=false`；采集
 这与 X99 #168 桌面 `2d04` 样本一致（同协议六值、候选 CTRL 非 SKU 变化）；报告者另指出多 GPU 主机需要把脚本的
 `identify()` 过滤到 GB206 ID。维护者已在 2026-12-28 回复请用 ssdiag 0.9.12 复跑，本条仅留档旧只读样本。
 
+### 1.6 桌面 GB203 5070 Ti（`10de:2c05`）只读 + Blackwell clamp 定量（#546，2027-01-01）
+
+[#546](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/546)
+（归档：[issue546-2c05-5070ti-gb203-readonly-0101](evidence/issue546-2c05-5070ti-gb203-readonly-0101/README.md)）在 PNY RTX 5070 Ti 16 GB
+（GB203 `10de:2c05`，VBIOS `98.03.58.00.23`，Ryzen 5 5600X / TUF X570-PLUS / Win10 22H2 / 驱动 621.47 LEGACY / Secure Boot ON）
+上做 `ssdiag 0.9.14-fix492-522` 只读采样：`FEAT_PLM=0xfffffb8f`、`SS0=0x13777066`、`SS1=0x00003007`、
+`READOUT_1=0x00c36180`、`FUSE_SS_FMLA32=3`、`FUSE_SS_IMLA1/2/4=3`、`FUSE_FEAT_OVR_DIS=0`、`FUSE_EN_SW_OVERRIDE=0`，
+`VERDICT [blackwell-gb2]: NOT_UNLOCKED`。拓扑为 35/42 TPC = 70/84 SM（6/7 GPC 活动；GPC3 整组禁用，GPC0.TPC0 的 OFF
+所在 GPC 的 DEF/CP map 为 `badf5040`、非已证健康候选）。同帖评论用 `tools/bench/blackwell_clamp_eval.py` 在 stock
+70 SM / 300 W 上量得 FP16/BF16/TF32/FP8 的 FP32-acc 路径为 0.48–0.49 full rate（94.65/95.78/50.18/203.26 TFLOPS），
+FP16-acc 对照 0.82（152.20 TFLOPS），顺序平衡 off/on/off/on 为 1.62× raw / 1.66× clock-normalized，
+在桌面 GB203 上复现了既有 GB20x 半速钳制形态。仅只读，无解锁路径。
+
 ## 2. 真正的断点：引导链少了 SEC2 这一段
 
 Blackwell 的 reset→GSP-RM 链（本代公开内核文档与 nova-core 同述）：
@@ -313,5 +326,6 @@ SAMPLE：
 - booter 调度与"缺 debug booter"：`phiraml/gpu-unlock-blackwell`（MIT）。
 - GB202/GB203M 对照值与跨部件样本：`JustAResearcher/gpu-unlock-ada` issue #12。
 - 移动 GB206 `2d58` 只读样本与 L2 闭合：[#283](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/283)（2026-11-22/23，零写；含 `--prom-bit` 全量元数据）。
+- 桌面 GB203 `2c05` 只读样本与 Blackwell clamp 定量：[#546](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/546)（2027-01-01，含两条评论的完整 dump 与 clamp eval）。
 - 免责：以上均为读数与静态证据，没有 50 系的成功解锁；本仓不在事务路径上
   支持 50 系，直到出现上面的第一块砖。

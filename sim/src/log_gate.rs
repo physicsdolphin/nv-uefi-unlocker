@@ -42,7 +42,7 @@ pub const CONSOLE_QUIET_MARKERS: &[&str] = &[
     "REBAR-ECAM: FORCE", "REBAR-ECAM: CRITICAL",
     "REBAR-SCAN: SBR complete", "REBAR-PLACE: REFUSED", "REBAR-PLACE: FAILED",
     "REBAR-PLACE: CRITICAL", "REBAR-PLACE: rollback verified",
-    "REBAR-PLACE: placed",
+    "REBAR-PLACE: placed", "REBAR-PLACE: RECLAIM",
 ];
 
 pub const HARD_STOP_MARKERS: &[&str] = &[

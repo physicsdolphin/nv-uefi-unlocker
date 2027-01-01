@@ -214,41 +214,140 @@ def parse_name(buf, off):
     return prefix + s.decode(), (off - start) + 4
 
 
-def skip_term_arg(buf, off):
-    """Skip one TermArg (NameOp values etc.). Returns end offset, or None
-    when the shape is unknown (caller degrades). Conservative: only the
-    shapes that occur in real NameOp values are recognized."""
-    if off >= len(buf):
+# 表达式 TermArg 递归跳过深度上限，与 Rust 侧 TERM_ARG_DEPTH 保持一致。
+TERM_ARG_DEPTH = 32
+
+_TERM_ARG_BIN_TARGET_OPS = frozenset((
+    0x72, 0x73, 0x74, 0x77, 0x79, 0x7A, 0x7B, 0x7C,
+    0x7D, 0x7E, 0x7F, 0x84, 0x85, 0x88, 0x9C,
+))
+_TERM_ARG_UNARY_TARGET_OPS = frozenset((
+    0x80, 0x81, 0x82, 0x96, 0x97, 0x98, 0x99,
+))
+_TERM_ARG_UNARY_SUPER_OPS = frozenset((0x71, 0x75, 0x76, 0x87, 0x8E))
+_TERM_ARG_LOGIC_BIN_OPS = frozenset((0x90, 0x91, 0x93, 0x94, 0x95))
+
+
+def _skip_target(buf, off, limit, depth):
+    """跳过一个 Target（NullName 0x00 或 SuperName）。"""
+    if depth >= TERM_ARG_DEPTH or off >= limit:
+        return None
+    if buf[off] == 0x00:
+        return off + 1
+    return _skip_super_name(buf, off, limit, depth)
+
+
+def _skip_super_name(buf, off, limit, depth):
+    """跳过一个 SuperName（Local/Arg/Debug/RefOf/DerefOf/Index 或非空 NameString）。"""
+    if depth >= TERM_ARG_DEPTH or off >= limit:
         return None
     b = buf[off]
-    if b in (BYTE_OP,):
-        return off + 2
-    if b in (WORD_OP,):
-        return off + 3
-    if b in (DWORD_OP,):
-        return off + 5
-    if b in (QWORD_OP,):
-        return off + 9
-    if b == STRING_OP:
-        e = off + 1
-        while e < len(buf) and buf[e] != 0x00:
-            e += 1
-        return e + 1 if e < len(buf) else None
-    if b == BUFFER_OP or b == PACKAGE_OP:
-        pl = pkg_length(buf, off + 1)
-        if not pl:
+    if 0x60 <= b <= 0x6E:
+        end = off + 1
+    elif b == EXT_OP:
+        if off + 2 <= limit and buf[off + 1] == 0x31:
+            end = off + 2
+        else:
             return None
-        return off + 1 + pl[0]
-    if b <= 0x06:                 # ZeroOp/OneOp/OnesOp/small rev range
-        return off + 1
-    if 0x60 <= b <= 0x6E:         # LocalX / ArgX
-        return off + 1
-    if b == EXT_OP and off + 1 < len(buf) and buf[off + 1] in (0x30, 0x31):
-        return off + 2            # RevisionOp / DebugOp
-    name, nlen = parse_name(buf, off)   # object reference / method invocation
-    if name:
-        return off + nlen
-    return None
+    elif b == 0x71:
+        end = _skip_super_name(buf, off + 1, limit, depth + 1)
+    elif b == 0x83:
+        end = _skip_super_name(buf, off + 1, limit, depth + 1)
+    elif b == 0x88:
+        e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        e2 = _skip_term_arg_depth(buf, e1, limit, depth + 1) if e1 is not None else None
+        end = _skip_target(buf, e2, limit, depth + 1) if e2 is not None else None
+    else:
+        name, nlen = parse_name(buf, off)
+        if not name:
+            return None
+        end = off + nlen
+    if end is None or end > limit or end <= off:
+        return None
+    return end
+
+
+def _skip_term_arg_depth(buf, off, limit, depth):
+    """在 [off, limit) 内递归跳过一个 TermArg（含常量、包、引用及常见 Type-2
+    算术/位运算/逻辑表达式），与 loader/src/acpi_scan_core.rs 保持一致。"""
+    if depth >= TERM_ARG_DEPTH or off >= limit:
+        return None
+    b = buf[off]
+    if b == BYTE_OP:
+        end = off + 2
+    elif b == WORD_OP:
+        end = off + 3
+    elif b == DWORD_OP:
+        end = off + 5
+    elif b == QWORD_OP:
+        end = off + 9
+    elif b == STRING_OP:
+        e = off + 1
+        while e < limit and buf[e] != 0x00:
+            e += 1
+        end = e + 1 if e < limit else None
+    elif b in (BUFFER_OP, PACKAGE_OP, 0x13):
+        pl = pkg_length(buf, off + 1)
+        end = off + 1 + pl[0] if pl and pl[0] > 0 else None
+    elif b <= 0x06 or b == 0xFF:
+        end = off + 1
+    elif 0x60 <= b <= 0x6E:
+        end = off + 1
+    elif b == EXT_OP:
+        if off + 1 >= limit:
+            return None
+        sub = buf[off + 1]
+        if sub in (0x30, 0x31, 0x33):
+            end = off + 2
+        elif sub == 0x12:
+            e1 = _skip_super_name(buf, off + 2, limit, depth + 1)
+            end = _skip_target(buf, e1, limit, depth + 1) if e1 is not None else None
+        else:
+            return None
+    elif b in _TERM_ARG_BIN_TARGET_OPS:
+        e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        e2 = _skip_term_arg_depth(buf, e1, limit, depth + 1) if e1 is not None else None
+        end = _skip_target(buf, e2, limit, depth + 1) if e2 is not None else None
+    elif b == 0x78:
+        e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        e2 = _skip_term_arg_depth(buf, e1, limit, depth + 1) if e1 is not None else None
+        t1 = _skip_target(buf, e2, limit, depth + 1) if e2 is not None else None
+        end = _skip_target(buf, t1, limit, depth + 1) if t1 is not None else None
+    elif b in _TERM_ARG_UNARY_TARGET_OPS:
+        e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        end = _skip_target(buf, e1, limit, depth + 1) if e1 is not None else None
+    elif b == 0x70:
+        e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        end = _skip_super_name(buf, e1, limit, depth + 1) if e1 is not None else None
+    elif b in _TERM_ARG_UNARY_SUPER_OPS:
+        end = _skip_super_name(buf, off + 1, limit, depth + 1)
+    elif b == 0x83:
+        end = _skip_super_name(buf, off + 1, limit, depth + 1)
+    elif b in _TERM_ARG_LOGIC_BIN_OPS:
+        e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        end = _skip_term_arg_depth(buf, e1, limit, depth + 1) if e1 is not None else None
+    elif b == 0x92:
+        end = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+    elif b == 0x9E:
+        e1 = _skip_term_arg_depth(buf, off + 1, limit, depth + 1)
+        e2 = _skip_term_arg_depth(buf, e1, limit, depth + 1) if e1 is not None else None
+        e3 = _skip_term_arg_depth(buf, e2, limit, depth + 1) if e2 is not None else None
+        end = _skip_target(buf, e3, limit, depth + 1) if e3 is not None else None
+    else:
+        name, nlen = parse_name(buf, off)
+        if not name:
+            return None
+        end = off + nlen
+    if end is None or end > limit or end <= off:
+        return None
+    return end
+
+
+def skip_term_arg(buf, off, limit=None):
+    """Skip one TermArg (NameOp values, OpRegion offset/len, etc.). Returns
+    end offset within limit, or None when unknown (caller degrades)."""
+    lim = len(buf) if limit is None else min(limit, len(buf))
+    return _skip_term_arg_depth(buf, off, lim, 0)
 
 
 def table_meta(buf):
@@ -334,29 +433,42 @@ def walk_termlist(buf, start, end, depth=0, lenient=False):
                     degraded |= sub_deg
                 off = stop
             elif sub in (EXT_OPREGION, EXT_FIELD, EXT_INDEXFIELD, EXT_BANKFIELD):
-                # PkgLength-bounded: OpRegion has NameSeg+type+2 TermArgs
-                # before its (absent) body; Field shapes are self-bounded.
+                # 同步 Rust 侧：解析失败在 lenient 模式下步进重试而非直接中断。
                 if sub == EXT_OPREGION:
                     nm, nlen = parse_name(buf, off + 2)
-                    if not nm:
+                    space_end = off + 2 + nlen + 1
+                    if not nm or space_end > end:
                         degraded = True
+                        if lenient:
+                            off += 1
+                            continue
                         break
-                    e = skip_term_arg(buf, off + 2 + nlen + 1)
+                    e = skip_term_arg(buf, space_end, end)
                     if e is None:
                         degraded = True
+                        if lenient:
+                            off += 1
+                            continue
                         break
-                    e = skip_term_arg(buf, e)
+                    e = skip_term_arg(buf, e, end)
                     if e is None:
                         degraded = True
+                        if lenient:
+                            off += 1
+                            continue
                         break
                     off = e
                 else:
                     pl = pkg_length(buf, off + 2)
-                    if not pl:
+                    if not pl or pl[0] <= 0 or off + 2 + pl[0] > end:
                         degraded = True
+                        if lenient:
+                            off += 1
+                            continue
                         break
                     off = off + 2 + pl[0]
             elif sub == EXT_DATAREGION:
+                # DataRegion(NameString, TermArg, TermArg, TermArg)（ACPI §20.2.5.2）。
                 nm, nlen = parse_name(buf, off + 2)
                 if not nm:
                     degraded = True
@@ -364,7 +476,30 @@ def walk_termlist(buf, start, end, depth=0, lenient=False):
                         off += 1
                         continue
                     break
-                off = off + 2 + nlen
+                e = off + 2 + nlen
+                for _ in range(3):
+                    e = skip_term_arg(buf, e, end)
+                    if e is None:
+                        break
+                if e is None:
+                    degraded = True
+                    if lenient:
+                        off += 1
+                        continue
+                    break
+                off = e
+            elif sub in (0x01, 0x02):
+                # Mutex(NameString, SyncFlags) / Event(NameString)，与 Rust 侧对齐。
+                nm, nlen = parse_name(buf, off + 2)
+                extra = 1 if sub == 0x01 else 0
+                stop = off + 2 + nlen + extra
+                if not nm or stop > end:
+                    degraded = True
+                    if lenient:
+                        off += 1
+                        continue
+                    break
+                off = stop
             else:
                 degraded = True
                 if lenient:
@@ -388,6 +523,10 @@ def walk_termlist(buf, start, end, depth=0, lenient=False):
                     continue
                 break
             name, nlen = parse_name(buf, p)
+            # 保留根作用域 Scope(\) 标记，与 Rust acpi_scan_core 一致。
+            root_scope = (name == "" and p < len(buf) and buf[p] == 0x5C)
+            if root_scope:
+                name = "\\"
             if not name:
                 degraded = True
                 if lenient:
@@ -415,7 +554,7 @@ def walk_termlist(buf, start, end, depth=0, lenient=False):
                     off += 1
                     continue
                 break
-            e = skip_term_arg(buf, off + 1 + nlen)
+            e = skip_term_arg(buf, off + 1 + nlen, end)
             if e is None or e > end:
                 degraded = True
                 if lenient:
@@ -459,13 +598,14 @@ def walk_termlist(buf, start, end, depth=0, lenient=False):
                     continue
                 break
             n2, l2 = parse_name(buf, off + 1 + l1)
-            if not n2:
+            stop = off + 1 + l1 + l2
+            if not n2 or stop > end:
                 degraded = True
                 if lenient:
                     off += 1
                     continue
                 break
-            off = off + 1 + l1 + l2
+            off = stop
         elif b == EXTERNAL_OP:
             name, nlen = parse_name(buf, off + 1)
             if not name or off + 1 + nlen + 2 > end:
@@ -491,7 +631,7 @@ def walk_termlist(buf, start, end, depth=0, lenient=False):
                     off += 1
                     continue
                 break
-            pred = skip_term_arg(buf, p)
+            pred = skip_term_arg(buf, p, stop)
             if pred is None or pred > stop:
                 degraded = True
                 if lenient:
@@ -548,12 +688,16 @@ def raw_containers(buf):
             if not pl:
                 continue
             length, p = pl
-            if length <= 0 or off + length > len(buf):
+            stop = off + 1 + length
+            if length <= 0 or stop > len(buf):
                 continue
             name, nlen = parse_name(buf, p)
-            if not name or p + nlen > off + length:
+            root_scope = (name == "" and p < len(buf) and buf[p] == 0x5C)
+            if root_scope:
+                name = "\\"
+            if not name or p + nlen > stop:
                 continue
-            out.append(Obj("Scope", name, off, p + nlen, off + length, lin=False))
+            out.append(Obj("Scope", name, off, p + nlen, stop, lin=False))
         elif b0 == EXT_OP and off + 1 < len(buf):
             kind = {EXT_DEVICE: "Device", EXT_THERMALZONE: "ThermalZone",
                     EXT_PROCESSOR: "Processor", EXT_POWERRES: "PowerRes"}.get(buf[off + 1])
@@ -563,15 +707,16 @@ def raw_containers(buf):
             if not pl:
                 continue
             length, p = pl
-            if length <= 0 or off + length > len(buf):
+            stop = off + 2 + length
+            if length <= 0 or stop > len(buf):
                 continue
             name, nlen = parse_name(buf, p)
-            if not name or len(name.lstrip("\\^")) != 4 or p + nlen > off + length:
+            if not name or len(name.lstrip("\\^")) != 4 or p + nlen > stop:
                 continue
             start = p + nlen + CONTAINER_TAIL[buf[off + 1]]
-            if start > off + length:
+            if start > stop:
                 continue
-            out.append(Obj(kind, name, off, start, off + length, lin=False))
+            out.append(Obj(kind, name, off, start, stop, lin=False))
     return out, truncated
 
 
@@ -674,10 +819,16 @@ class TableScan:
         self.linear, self.degraded = walk_termlist(self.buf, HDR, len(self.buf))
         self.tail = []
         if self.degraded:
-            tail_start = max((o.end for o in self.linear), default=HDR)
-            if tail_start < len(self.buf):
-                self.tail, _ = walk_termlist(self.buf, tail_start, len(self.buf),
-                                             lenient=True)
+            # 同步 Rust 全表 lenient 重扫并按 op_off 去重，避免容器中部降级且后方兄弟
+            # Scope 达表尾时漏掉降级容器内部嵌套的 Device / PowerResource（#464）。
+            seen_ops = {o.op_off for o in self.linear}
+            tail_objs, _ = walk_termlist(self.buf, HDR, len(self.buf),
+                                         lenient=True)
+            for o in tail_objs:
+                if o.op_off not in seen_ops:
+                    o.lin = False
+                    seen_ops.add(o.op_off)
+                    self.tail.append(o)
         raw, self.raw_truncated = raw_containers(self.buf)
         self.raw_objs, self.raw_parent, self.raw_bad = build_forest(raw)
         (self.methods, self.methods_truncated, self.adrs,
@@ -703,18 +854,27 @@ class TableScan:
         )
 
     def container_of(self, off):
-        """Innermost container containing off. Preference: strict-walk
-        object > lenient-tail object > raw-scan fallback. Returns
-        (grade, object_or_index) with grade "lin" | "tail" | "raw"."""
+        """Innermost container containing off. Preference: strict/lenient
+        structural containers (innermost wins across both pools) > raw-scan
+        fallback. Returns (grade, object_or_index) with grade "lin" | "tail"
+        | "raw"."""
+        # 在 linear 与 tail 合并集合中统一取最内层容器，避免外层 strict Scope
+        # 遮蔽其内部通过 lenient 重扫找回的 PowerRes/Device。
+        best = None
+        best_grade = None
+        best_key = None
         for grade, pool in (("lin", self.linear), ("tail", self.tail)):
-            best = None
+            prio = 1 if grade == "lin" else 0
             for o in pool:
                 if o.kind in ("Scope", "Device", "Processor", "PowerRes", "ThermalZone"):
                     if o.start <= off < o.end:
-                        if best is None or best.start < o.start:
+                        key = (o.start, -o.end, prio)
+                        if best_key is None or key > best_key:
                             best = o
-            if best is not None:
-                return (grade, best)
+                            best_grade = grade
+                            best_key = key
+        if best is not None:
+            return (best_grade, best)
         ri = None
         for i, o in enumerate(self.raw_objs):
             if self.raw_bad[i]:
@@ -989,6 +1149,31 @@ def _gpu_marker_paths(tables):
     return marks
 
 
+def _scope_content_paths(tables):
+    """Fully-qualified paths across all tables carrying any PowerResource,
+    Method, or GPU marker (PEGP Device/Scope). Used only to tell whether
+    an exact function-0 _ADR match is a bare firmware placeholder stub
+    (e.g. issue #507 ssdt-07 P010 with only _ADR + _STA)."""
+    paths = _gpu_marker_paths(tables)
+    for t in tables:
+        for o in t.linear + t.tail:
+            if o.kind == "PowerRes":
+                segs = chain_segs(t.chain_for(o.start))
+                if segs:
+                    paths.add(segs)
+        for i, o in enumerate(t.raw_objs):
+            if t.raw_bad[i] or o.kind != "PowerRes":
+                continue
+            segs = chain_segs(t.chain_for(o.start))
+            if segs:
+                paths.add(segs)
+        for m in t.methods:
+            segs = chain_segs(t.chain_for(m.op_off))
+            if segs:
+                paths.add(segs)
+    return paths
+
+
 def _has_gpu_marker(path, marks):
     plen = len(path)
     for m in marks:
@@ -1001,11 +1186,15 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
     """T1 anchor scan returning (strong_paths, weak_names, strong,
     warning). Strong anchor: a scope whose _ADR == (bus<<16) of an
     enumerated GPU (flat-bus function-0 convention), matched per bus and
-    exclusive for that bus. When a bus has no exact function-0 match, fall
-    back to root-port _ADR device-number matching (v>>16 == bus, any
-    function, e.g. 0x00010001 on GPP0): only single-_ADR scopes whose
-    subtree carries a GPU marker (PEGP Device or _DOD/NVJT Method), and
-    only when exactly one such scope matches for the bus. Ambiguous /
+    exclusive for that bus. When a bus has no exact function-0 match — or
+    every exact match for that bus is a bare placeholder stub (no
+    PowerResource, Method, or GPU marker in its subtree across all tables;
+    issue #507) — fall back to root-port _ADR device-number matching
+    (v>>16 == bus, any function, e.g. 0x00010001 on GPP0): only
+    single-_ADR scopes whose subtree carries a GPU marker (PEGP Device or
+    _DOD/NVJT Method), and only when exactly one such scope matches for
+    the bus. A unique GPU-marked fallback supersedes a bare placeholder;
+    otherwise a bare exact match is kept unchanged. Ambiguous /
     markerless / multi-_ADR composite matches refuse fail-closed with a
     warning instead of anchoring a guessed subtree (Rust twin parity).
     Weak fallback (PEGx names), used ONLY when no strong anchor exists
@@ -1023,12 +1212,14 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
         if bus not in buses:
             buses.append(bus)
     exact_buses = set()
+    exact_by_bus = {}
     for t in tables:
         for spath, vals in t.adr_map().items():
             if vals & want:
                 for bus in buses:
                     if (bus << 16) in vals:
                         exact_buses.add(bus)
+                        exact_by_bus.setdefault(bus, set()).add(spath)
                 if spath not in strong:
                     if len(strong) < MAX_ANCHORS:
                         strong.add(spath)
@@ -1037,8 +1228,19 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
                             f"GPU anchor path cap MAX_ANCHORS ({MAX_ANCHORS}) reached - "
                             "extra strong anchor paths omitted; classification continues (may be incomplete)"
                         )
-    # Device-number fallback only for buses with no exact function-0 match.
-    fb_buses = sorted(b for b in set(buses) if b not in exact_buses)
+    # Issue #507: if every exact function-0 match for a bus is a bare
+    # placeholder stub (no PowerResource, Method, or PEGP marker in any
+    # table), allow the strict device-number fallback to check for a
+    # unique GPU-marked root port on the same device number.
+    placeholder_buses = set()
+    if exact_buses:
+        content_paths = _scope_content_paths(tables)
+        for bus in exact_buses:
+            if not any(_has_gpu_marker(p, content_paths) for p in exact_by_bus[bus]):
+                placeholder_buses.add(bus)
+    # Device-number fallback for buses with no exact function-0 match, or
+    # only bare placeholder exact matches.
+    fb_buses = sorted((set(buses) - exact_buses) | placeholder_buses)
     if fb_buses:
         warnings = []
         cand = {b: set() for b in fb_buses}
@@ -1062,6 +1264,14 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
                 marked = {p for p in paths if _has_gpu_marker(p, marks)}
                 if len(marked) == 1:
                     p = next(iter(marked))
+                    if bus in placeholder_buses:
+                        kept = set()
+                        for obus, opaths in exact_by_bus.items():
+                            if obus != bus:
+                                kept.update(opaths)
+                        for stale in exact_by_bus[bus]:
+                            if stale not in kept:
+                                strong.discard(stale)
                     if p not in strong:
                         if len(strong) < MAX_ANCHORS:
                             strong.add(p)
@@ -1071,18 +1281,20 @@ def gpu_anchor_scans_detailed(tables, gpu_bdfs):
                                 "extra strong anchor paths omitted; classification continues (may be incomplete)"
                             )
                 elif len(marked) > 1:
-                    warnings.append(
-                        f"GPU device-number anchor match for bus {bus} is ambiguous: "
-                        f"candidates [{_fmt_anchor_paths(marked)}] - refusing fallback "
-                        "anchoring (fail-closed)"
-                    )
+                    if bus not in placeholder_buses:
+                        warnings.append(
+                            f"GPU device-number anchor match for bus {bus} is ambiguous: "
+                            f"candidates [{_fmt_anchor_paths(marked)}] - refusing fallback "
+                            "anchoring (fail-closed)"
+                        )
                 else:
-                    warnings.append(
-                        f"GPU device-number anchor match for bus {bus} found candidate "
-                        f"scope(s) [{_fmt_anchor_paths(paths)}] but none carries a GPU "
-                        "marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)"
-                    )
-            elif multi[bus]:
+                    if bus not in placeholder_buses:
+                        warnings.append(
+                            f"GPU device-number anchor match for bus {bus} found candidate "
+                            f"scope(s) [{_fmt_anchor_paths(paths)}] but none carries a GPU "
+                            "marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)"
+                        )
+            elif multi[bus] and bus not in placeholder_buses:
                 warnings.append(
                     f"GPU device-number anchor match for bus {bus}: skipped scope(s) "
                     f"with multiple _ADR values [{_fmt_anchor_paths(multi[bus])}] - "

@@ -62,6 +62,8 @@ pub const MAX_BODY_REFS: usize = 64;
 pub const MAX_PATH_SEGS: usize = 16;
 pub const MAX_CHAIN: usize = 24;
 pub const WALK_DEPTH: usize = 16;
+// 表达式 TermArg 递归跳过深度上限，防止恶意嵌套 AML 耗尽 UEFI 栈。
+const TERM_ARG_DEPTH: usize = 32;
 pub const MAX_TABLE: usize = 16 * 1024 * 1024; // 16x headroom for large server DSDTs
 
 const METHOD_OP: u8 = 0x14;
@@ -215,10 +217,79 @@ pub fn parse_name(b: &[u8], off: usize) -> Option<(String, usize)> {
     }
 }
 
-/// Skip one TermArg (NameOp values etc.). Conservative: only shapes that
-/// occur in real NameOp values; unknown returns None (caller degrades).
-fn skip_term_arg(b: &[u8], off: usize) -> Option<usize> {
-    let x = *b.get(off)?;
+/// 跳过一个 Target（NullName 0x00 或 SuperName），受 limit 与深度上限约束。
+fn skip_target_inner(
+    b: &[u8],
+    off: usize,
+    limit: usize,
+    depth: usize,
+    marks: &mut Option<&mut Vec<(usize, usize)>>,
+) -> Option<usize> {
+    if depth >= TERM_ARG_DEPTH || off >= limit || limit > b.len() {
+        return None;
+    }
+    if b[off] == 0x00 {
+        Some(off + 1)
+    } else {
+        skip_super_name_inner(b, off, limit, depth, marks)
+    }
+}
+
+/// 跳过一个 SuperName（Local/Arg/Debug/RefOf/DerefOf/Index 或非空 NameString）。
+fn skip_super_name_inner(
+    b: &[u8],
+    off: usize,
+    limit: usize,
+    depth: usize,
+    marks: &mut Option<&mut Vec<(usize, usize)>>,
+) -> Option<usize> {
+    if depth >= TERM_ARG_DEPTH || off >= limit || limit > b.len() {
+        return None;
+    }
+    let end = match b[off] {
+        0x60..=0x6E => off + 1,
+        EXT_OP => {
+            if off + 2 <= limit && b[off + 1] == 0x31 {
+                off + 2
+            } else {
+                return None;
+            }
+        }
+        0x71 => skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?,
+        0x83 => skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?,
+        0x88 => {
+            let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
+            let e2 = skip_term_arg_inner(b, e1, limit, depth + 1, marks)?;
+            skip_target_inner(b, e2, limit, depth + 1, marks)?
+        }
+        _ => {
+            let (name, nlen) = parse_name(b, off)?;
+            if name.is_empty() {
+                return None;
+            }
+            off.checked_add(nlen)?
+        }
+    };
+    if end > limit || end > b.len() || end <= off {
+        None
+    } else {
+        Some(end)
+    }
+}
+
+/// 在 [off, limit) 内递归跳过一个 TermArg（含常量、包、引用与常见 Type-2
+/// 算术/位运算/逻辑表达式），可选记录嵌套字符串/Buffer/Package 的不透明区间。
+fn skip_term_arg_inner(
+    b: &[u8],
+    off: usize,
+    limit: usize,
+    depth: usize,
+    marks: &mut Option<&mut Vec<(usize, usize)>>,
+) -> Option<usize> {
+    if depth >= TERM_ARG_DEPTH || off >= limit || limit > b.len() {
+        return None;
+    }
+    let x = b[off];
     let end = match x {
         BYTE_OP => off + 2,
         WORD_OP => off + 3,
@@ -227,30 +298,105 @@ fn skip_term_arg(b: &[u8], off: usize) -> Option<usize> {
         STRING_OP => {
             let mut e = off + 1;
             loop {
+                if e >= limit {
+                    return None;
+                }
                 match b.get(e) {
-                    None | Some(0x00) => break e + 1,
+                    None => return None,
+                    Some(0x00) => break e + 1,
                     Some(_) => e += 1,
                 }
             }
         }
-        BUFFER_OP | PACKAGE_OP => {
+        // BufferOp(0x11) / PackageOp(0x12) / VarPackageOp(0x13) 均为 PkgLength 封界。
+        BUFFER_OP | PACKAGE_OP | 0x13 => {
             let pl = pkg_length(b, off + 1)?;
-            off + 1 + pl.0
+            if pl.0 == 0 {
+                return None;
+            }
+            off.checked_add(1 + pl.0)?
         }
-        0x00..=0x06 => off + 1,
+        0x00..=0x06 | 0xFF => off + 1,
         0x60..=0x6E => off + 1,
-        EXT_OP if *b.get(off + 1)? == 0x30 || *b.get(off + 1)? == 0x31 => off + 2,
+        EXT_OP => {
+            let sub = *b.get(off + 1)?;
+            match sub {
+                // RevisionOp / DebugOp / TimerOp
+                0x30 | 0x31 | 0x33 => off + 2,
+                // CondRefOf(SuperName, Target)
+                0x12 => {
+                    let e1 = skip_super_name_inner(b, off + 2, limit, depth + 1, marks)?;
+                    skip_target_inner(b, e1, limit, depth + 1, marks)?
+                }
+                _ => return None,
+            }
+        }
+        // 二元运算 + Target（Add/Concat/Subtract/Multiply/Shift/Bitwise/Mod/Index/ToString）。
+        0x72 | 0x73 | 0x74 | 0x77 | 0x79 | 0x7A | 0x7B | 0x7C | 0x7D | 0x7E
+        | 0x7F | 0x84 | 0x85 | 0x88 | 0x9C => {
+            let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
+            let e2 = skip_term_arg_inner(b, e1, limit, depth + 1, marks)?;
+            skip_target_inner(b, e2, limit, depth + 1, marks)?
+        }
+        // Divide(Dividend, Divisor, RemainderTarget, QuotientTarget)
+        0x78 => {
+            let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
+            let e2 = skip_term_arg_inner(b, e1, limit, depth + 1, marks)?;
+            let t1 = skip_target_inner(b, e2, limit, depth + 1, marks)?;
+            skip_target_inner(b, t1, limit, depth + 1, marks)?
+        }
+        // 一元运算/类型转换 + Target（Not/FindSet*Bit/ToBuffer/To*String/ToInteger）。
+        0x80 | 0x81 | 0x82 | 0x96 | 0x97 | 0x98 | 0x99 => {
+            let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
+            skip_target_inner(b, e1, limit, depth + 1, marks)?
+        }
+        // Store(TermArg, SuperName)
+        0x70 => {
+            let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
+            skip_super_name_inner(b, e1, limit, depth + 1, marks)?
+        }
+        // 一元 SuperName 运算（RefOf/Increment/Decrement/SizeOf/ObjectType）。
+        0x71 | 0x75 | 0x76 | 0x87 | 0x8E => {
+            skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?
+        }
+        // DerefOf(SuperName)
+        0x83 => skip_super_name_inner(b, off + 1, limit, depth + 1, marks)?,
+        // 二元逻辑/比较（无 Target：LAnd/LOr/LEqual/LGreater/LLess）。
+        0x90 | 0x91 | 0x93 | 0x94 | 0x95 => {
+            let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
+            skip_term_arg_inner(b, e1, limit, depth + 1, marks)?
+        }
+        // LNot(TermArg)
+        0x92 => skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?,
+        // Mid(Source, Index, Length, Target)
+        0x9E => {
+            let e1 = skip_term_arg_inner(b, off + 1, limit, depth + 1, marks)?;
+            let e2 = skip_term_arg_inner(b, e1, limit, depth + 1, marks)?;
+            let e3 = skip_term_arg_inner(b, e2, limit, depth + 1, marks)?;
+            skip_target_inner(b, e3, limit, depth + 1, marks)?
+        }
         _ => {
             let (name, nlen) = parse_name(b, off)?;
-            let _ = name;
-            off + nlen
+            if name.is_empty() {
+                return None;
+            }
+            off.checked_add(nlen)?
         }
     };
-    if end > b.len() {
-        None
-    } else {
-        Some(end)
+    if end > limit || end > b.len() || end <= off {
+        return None;
     }
+    if matches!(x, STRING_OP | BUFFER_OP | PACKAGE_OP | 0x13) {
+        if let Some(m) = marks.as_mut() {
+            m.push((off, end));
+        }
+    }
+    Some(end)
+}
+
+/// Skip one TermArg (NameOp values, OpRegion offset/len, etc.) within `limit`.
+fn skip_term_arg(b: &[u8], off: usize, limit: usize) -> Option<usize> {
+    skip_term_arg_inner(b, off, limit, 0, &mut None)
 }
 
 // ---------------------------------------------------------------------------
@@ -343,12 +489,18 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                         if lenient { off += 1; continue; }
                         break;
                     };
-                    let Some(e) = skip_term_arg(b, off + 2 + nlen + 1) else {
+                    let space_end = off + 2 + nlen + 1;
+                    if space_end > end {
+                        degraded = true;
+                        if lenient { off += 1; continue; }
+                        break;
+                    }
+                    let Some(e) = skip_term_arg(b, space_end, end) else {
                         degraded = true;
                         if lenient { off += 1; continue; }
                         break;
                     };
-                    let Some(e2) = skip_term_arg(b, e) else {
+                    let Some(e2) = skip_term_arg(b, e, end) else {
                         degraded = true;
                         if lenient { off += 1; continue; }
                         break;
@@ -361,7 +513,7 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                         break;
                     };
                     let stop = off + 2 + length;
-                    if stop > end {
+                    if length == 0 || stop > end {
                         degraded = true;
                         if lenient { off += 1; continue; }
                         break;
@@ -369,12 +521,29 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                     off = stop;
                 }
             } else if sub == EXT_DATAREGION {
+                // DataRegion(NameString, TermArg, TermArg, TermArg)（ACPI §20.2.5.2）。
                 let Some((_, nlen)) = parse_name(b, off + 2) else {
                     degraded = true;
                     if lenient { off += 1; continue; }
                     break;
                 };
-                off = off + 2 + nlen;
+                let mut e = off + 2 + nlen;
+                let mut ok = true;
+                for _ in 0..3 {
+                    match skip_term_arg(b, e, end) {
+                        Some(n) if n <= end => e = n,
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    degraded = true;
+                    if lenient { off += 1; continue; }
+                    break;
+                }
+                off = e;
             } else if sub == 0x01 || sub == 0x02 {
                 // Mutex(NameString, SyncFlags) / Event(NameString)
                 let Some((_, nlen)) = parse_name(b, off + 2) else {
@@ -443,7 +612,7 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                 if lenient { off += 1; continue; }
                 break;
             };
-            let Some(e) = skip_term_arg(b, off + 1 + nlen) else {
+            let Some(e) = skip_term_arg(b, off + 1 + nlen, end) else {
                 degraded = true;
                 if lenient { off += 1; continue; }
                 break;
@@ -483,7 +652,13 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                 if lenient { off += 1; continue; }
                 break;
             };
-            off = off + 1 + l1 + l2;
+            let stop = off + 1 + l1 + l2;
+            if stop > end {
+                degraded = true;
+                if lenient { off += 1; continue; }
+                break;
+            }
+            off = stop;
         } else if x == EXTERNAL_OP {
             let Some((_, nlen)) = parse_name(b, off + 1) else {
                 degraded = true;
@@ -508,16 +683,11 @@ fn walk_containers(b: &[u8], start: usize, end: usize, depth: usize, lenient: bo
                 if lenient { off += 1; continue; }
                 break;
             }
-            let Some(pred) = skip_term_arg(b, p) else {
+            let Some(pred) = skip_term_arg(b, p, stop) else {
                 degraded = true;
                 if lenient { off += 1; continue; }
                 break;
             };
-            if pred > stop {
-                degraded = true;
-                if lenient { off += 1; continue; }
-                break;
-            }
             if depth < WALK_DEPTH {
                 // Conditional bodies walk leniently: computational
                 // predicates (If (LNotEqual(..))) are everywhere and not
@@ -849,49 +1019,11 @@ fn skip_term_arg_marked(
     limit: usize,
     st: &mut MethodScanState,
 ) -> Option<usize> {
-    if off >= limit || off >= b.len() {
-        return None;
-    }
-    let x = b[off];
-    let end = match x {
-        BYTE_OP => off + 2,
-        WORD_OP => off + 3,
-        DWORD_OP => off + 5,
-        QWORD_OP => off + 9,
-        STRING_OP => {
-            let mut e = off + 1;
-            loop {
-                if e >= limit {
-                    return None;
-                }
-                match b.get(e) {
-                    None => return None,
-                    Some(0x00) => break e + 1,
-                    Some(_) => e += 1,
-                }
-            }
-        }
-        BUFFER_OP | PACKAGE_OP => {
-            let pl = pkg_length(b, off + 1)?;
-            let e = off.checked_add(1 + pl.0)?;
-            if e > limit {
-                return None;
-            }
-            e
-        }
-        0x00..=0x06 => off + 1,
-        0x60..=0x6E => off + 1,
-        EXT_OP if *b.get(off + 1)? == 0x30 || *b.get(off + 1)? == 0x31 => off + 2,
-        _ => {
-            let (_name, nlen) = parse_name(b, off)?;
-            off.checked_add(nlen)?
-        }
-    };
-    if end > limit || end > b.len() || end <= off {
-        return None;
-    }
-    if matches!(x, STRING_OP | BUFFER_OP | PACKAGE_OP) {
-        push_opaque(st, off, end);
+    // 仅在顶层表达式完整解析成功后才提交不透明区间，避免失败的半截表达式污染 opaque。
+    let mut local_marks: Vec<(usize, usize)> = Vec::new();
+    let end = skip_term_arg_inner(b, off, limit, 0, &mut Some(&mut local_marks))?;
+    for (s, e) in local_marks {
+        push_opaque(st, s, e);
     }
     Some(end)
 }
@@ -2546,6 +2678,40 @@ fn gpu_marker_paths(tables: &[TableScan]) -> Vec<Vec<String>> {
     marks
 }
 
+/// Fully-qualified paths across all tables carrying any PowerResource,
+/// Method, or GPU marker (PEGP Device/Scope). Used only to tell whether
+/// an exact function-0 _ADR match is a bare firmware placeholder stub
+/// (e.g. issue #507 ssdt-07 P010 with only _ADR + _STA).
+fn scope_content_paths(tables: &[TableScan]) -> Vec<Vec<String>> {
+    let mut paths = gpu_marker_paths(tables);
+    for t in tables {
+        for c in t.containers.iter() {
+            if c.kind == "PowerRes" {
+                let segs = TableScan::chain_segs(&t.chain_for(c.start));
+                if !segs.is_empty() && !paths.contains(&segs) {
+                    paths.push(segs);
+                }
+            }
+        }
+        for (i, c) in t.raw_objs.iter().enumerate() {
+            if t.raw_bad[i] || c.kind != "PowerRes" {
+                continue;
+            }
+            let segs = TableScan::chain_segs(&t.chain_for(c.start));
+            if !segs.is_empty() && !paths.contains(&segs) {
+                paths.push(segs);
+            }
+        }
+        for m in &t.methods {
+            let segs = TableScan::chain_segs(&t.chain_for(m.op_off));
+            if !segs.is_empty() && !paths.contains(&segs) {
+                paths.push(segs);
+            }
+        }
+    }
+    paths
+}
+
 fn has_gpu_marker(path: &[String], marks: &[Vec<String>]) -> bool {
     marks.iter().any(|m| m.len() >= path.len() && m.starts_with(path))
 }
@@ -2553,13 +2719,17 @@ fn has_gpu_marker(path: &[String], marks: &[Vec<String>]) -> bool {
 /// Strong anchor: scope path whose _ADR == (gpu_bus << 16) (flat-bus
 /// function-0 convention: GPU at bb:00.f hangs off the root port at
 /// device bb, so the port _ADR = bb<<16), matched per bus and exclusive
-/// for that bus. When a bus has no exact function-0 match, fall back to
-/// root-port _ADR device-number matching (v>>16 == bus, any function,
-/// e.g. 0x00010001 on GPP0): only single-_ADR scopes whose subtree
-/// carries a GPU marker (PEGP Device or _DOD/NVJT Method), and only when
-/// exactly one such scope matches for the bus. Ambiguous / markerless /
-/// multi-_ADR composite matches refuse fail-closed with a warning
-/// instead of anchoring a guessed subtree (Python twin parity).
+/// for that bus. When a bus has no exact function-0 match — or every
+/// exact match for that bus is a bare placeholder stub (no PowerResource,
+/// Method, or GPU marker in its subtree across all tables; issue #507) —
+/// fall back to root-port _ADR device-number matching (v>>16 == bus, any
+/// function, e.g. 0x00010001 on GPP0): only single-_ADR scopes whose
+/// subtree carries a GPU marker (PEGP Device or _DOD/NVJT Method), and
+/// only when exactly one such scope matches for the bus. A unique
+/// GPU-marked fallback supersedes a bare placeholder; otherwise a bare
+/// exact match is kept unchanged. Ambiguous / markerless / multi-_ADR
+/// composite matches refuse fail-closed with a warning instead of
+/// anchoring a guessed subtree (Python twin parity).
 /// Weak fallback: PEGx-named scopes, used ONLY when no strong anchor
 /// exists anywhere.
 ///
@@ -2586,13 +2756,23 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
     let mut strong_paths: Vec<Vec<String>> = Vec::new();
     let mut warning: Option<String> = None;
     let mut exact_buses: Vec<u16> = Vec::new();
+    let mut exact_by_bus: Vec<(u16, Vec<Vec<String>>)> = Vec::new();
     for t in tables {
         for (path, vals) in t.adr_map() {
             if vals.iter().any(|v| wants.contains(v)) {
                 for &bus in &buses {
                     let exact = (bus as u64) << 16;
-                    if vals.contains(&exact) && !exact_buses.contains(&bus) {
-                        exact_buses.push(bus);
+                    if vals.contains(&exact) {
+                        if !exact_buses.contains(&bus) {
+                            exact_buses.push(bus);
+                        }
+                        if let Some((_, list)) = exact_by_bus.iter_mut().find(|(b, _)| *b == bus) {
+                            if !list.contains(&path) {
+                                list.push(path.clone());
+                            }
+                        } else {
+                            exact_by_bus.push((bus, vec![path.clone()]));
+                        }
                     }
                 }
                 if !strong_paths.contains(&path) {
@@ -2607,11 +2787,25 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
             }
         }
     }
-    // Device-number fallback only for buses with no exact function-0 match.
+    // Issue #507: if every exact function-0 match for a bus is a bare
+    // placeholder stub (no PowerResource, Method, or PEGP marker in any
+    // table), allow the strict device-number fallback to check for a
+    // unique GPU-marked root port on the same device number.
+    let mut placeholder_buses: Vec<u16> = Vec::new();
+    if !exact_buses.is_empty() {
+        let content_paths = scope_content_paths(tables);
+        for &(bus, ref paths) in &exact_by_bus {
+            if !paths.iter().any(|p| has_gpu_marker(p, &content_paths)) {
+                placeholder_buses.push(bus);
+            }
+        }
+    }
+    // Device-number fallback for buses with no exact function-0 match, or
+    // only bare placeholder exact matches.
     let mut fb_buses: Vec<u16> = buses
         .iter()
         .copied()
-        .filter(|b| !exact_buses.contains(b))
+        .filter(|b| !exact_buses.contains(b) || placeholder_buses.contains(b))
         .collect();
     fb_buses.sort();
     fb_buses.dedup();
@@ -2649,6 +2843,7 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
         };
         let mut warnings: Vec<String> = Vec::new();
         for &(bus, ref paths) in cand.iter() {
+            let is_placeholder = placeholder_buses.contains(&bus);
             if !paths.is_empty() {
                 let marked: Vec<Vec<String>> = paths
                     .iter()
@@ -2657,6 +2852,18 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
                     .collect();
                 if marked.len() == 1 {
                     let p = marked[0].clone();
+                    if is_placeholder {
+                        if let Some((_, stale_paths)) =
+                            exact_by_bus.iter().find(|(b, _)| *b == bus)
+                        {
+                            strong_paths.retain(|sp| {
+                                !stale_paths.contains(sp)
+                                    || exact_by_bus
+                                        .iter()
+                                        .any(|(ob, op)| *ob != bus && op.contains(sp))
+                            });
+                        }
+                    }
                     if !strong_paths.contains(&p) {
                         if strong_paths.len() < MAX_ANCHORS {
                             strong_paths.push(p);
@@ -2667,22 +2874,26 @@ pub fn find_anchors_buses(tables: &[TableScan], gpu_buses: &[u16]) -> Anchors {
                         }
                     }
                 } else if marked.len() > 1 {
-                    warnings.push(format!(
-                        "GPU device-number anchor match for bus {bus} is ambiguous: candidates [{}] - refusing fallback anchoring (fail-closed)",
-                        fmt_anchor_paths(&marked)
-                    ));
-                } else {
+                    if !is_placeholder {
+                        warnings.push(format!(
+                            "GPU device-number anchor match for bus {bus} is ambiguous: candidates [{}] - refusing fallback anchoring (fail-closed)",
+                            fmt_anchor_paths(&marked)
+                        ));
+                    }
+                } else if !is_placeholder {
                     warnings.push(format!(
                         "GPU device-number anchor match for bus {bus} found candidate scope(s) [{}] but none carries a GPU marker (PEGP/_DOD/NVJT) - refusing fallback anchoring (fail-closed)",
                         fmt_anchor_paths(paths)
                     ));
                 }
-            } else if let Some((_, mp)) = multi.iter().find(|(b, _)| *b == bus) {
-                if !mp.is_empty() {
-                    warnings.push(format!(
-                        "GPU device-number anchor match for bus {bus}: skipped scope(s) with multiple _ADR values [{}] - refusing fallback anchoring (fail-closed)",
-                        fmt_anchor_paths(mp)
-                    ));
+            } else if !is_placeholder {
+                if let Some((_, mp)) = multi.iter().find(|(b, _)| *b == bus) {
+                    if !mp.is_empty() {
+                        warnings.push(format!(
+                            "GPU device-number anchor match for bus {bus}: skipped scope(s) with multiple _ADR values [{}] - refusing fallback anchoring (fail-closed)",
+                            fmt_anchor_paths(mp)
+                        ));
+                    }
                 }
             }
         }

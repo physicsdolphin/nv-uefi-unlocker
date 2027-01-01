@@ -81,6 +81,38 @@ pub fn decode_port_state(
     PortState { d_state, link_disable, link_active, speed, width, sec_bus, relocated, lever }
 }
 
+/// LnkSta bit 11 (0x0800): Link Training in progress. Mirrors loader/src/pci.rs
+/// `link_training` verbatim - keep them identical.
+pub fn link_training(lnksta: Option<u16>) -> bool {
+    lnksta.map(|v| v & 0x0800 != 0).unwrap_or(false)
+}
+
+/// True when a parent bridge's bus-number dword (config 0x18: primary,
+/// secondary, subordinate, reserved byte) covers `gpu_bus` in its current
+/// secondary..=subordinate range. Mirrors loader/src/pci.rs `bus_range_covers`
+/// verbatim - keep them identical.
+pub fn bus_range_covers(buses: u32, gpu_bus: u8) -> bool {
+    let sec = ((buses >> 8) & 0xff) as u8;
+    let sub = ((buses >> 16) & 0xff) as u8;
+    gpu_bus >= sec && gpu_bus <= sub
+}
+
+/// #445 parent-port bus restore target (config 0x18): restore the recorded
+/// pre-SBR secondary/subordinate bytes while preserving the CURRENT primary
+/// bus number and reserved byte. Mirrors loader/src/pci.rs `restore_bus_range`
+/// verbatim - keep them identical.
+pub fn restore_bus_range(cur: u32, recorded: u32) -> u32 {
+    (cur & !0x00ff_ff00) | (recorded & 0x00ff_ff00)
+}
+
+/// #445: true when the post-SBR link state calls for the one-shot Link
+/// Retrain fallback: link inactive per `decode_port_state`, Link Training
+/// bit 11 stuck set, or negotiated width zero. Mirrors loader/src/pci.rs
+/// `link_needs_retrain` verbatim - keep them identical.
+pub fn link_needs_retrain(st: &PortState, lnksta: Option<u16>) -> bool {
+    !st.link_active || link_training(lnksta) || st.width == 0
+}
+
 /// Parse one ACPI address-space descriptor from a GetBarAttributes Resources
 /// buffer. Packed EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR (EDK2 Acpi10.h, 46 B):
 /// `Desc`@0 (large-item tag 0x8A QWord / 0x87 DWORD), `Len`@1 u16, `ResType`@3
@@ -311,5 +343,65 @@ mod tests {
         assert!(!st.link_active);
         assert_eq!(st.width, 0);
         assert_eq!(st.lever, ReviveLever::SecondaryBusReset);
+    }
+
+    // --- #445 post-SBR grace/fallback pure helpers ---
+
+    #[test]
+    fn link_training_is_bit11_only() {
+        assert!(link_training(Some(0x0800)));
+        assert!(link_training(Some(0x3103 | 0x0800)));
+        assert!(!link_training(Some(0x3103)));
+        assert!(!link_training(Some(0x2000)), "DLLLA bit13 is not training");
+        assert!(!link_training(None));
+    }
+
+    #[test]
+    fn bus_range_covers_secondary_to_subordinate() {
+        // primary=0x00, secondary=0x02, subordinate=0x02 (the direct-port shape)
+        let buses = 0x0002_0200u32;
+        assert!(bus_range_covers(buses, 0x02));
+        assert!(!bus_range_covers(buses, 0x01));
+        assert!(!bus_range_covers(buses, 0x03));
+        // Range 0x02..=0x40 covers the relocated GPU bus; upper byte ignored.
+        let wide = 0xAB40_0200u32;
+        assert!(bus_range_covers(wide, 0x40));
+        assert!(!bus_range_covers(wide, 0x41));
+        assert!(!bus_range_covers(wide, 0x01));
+    }
+
+    #[test]
+    fn restore_bus_range_preserves_unrelated_bits() {
+        // Current dword after firmware renumbering: primary=0x01, sec/sub=0,
+        // reserved byte=0xAB. Recorded pre-SBR: sec=0x02, sub=0x03 (and an
+        // unrelated primary byte that must NOT overwrite the current one).
+        let cur = 0xAB00_0001u32;
+        let recorded = 0x0003_0200u32;
+        let want = restore_bus_range(cur, recorded);
+        assert_eq!(want, 0xAB03_0201u32);
+        assert_eq!(want & 0xff, 0x01, "current primary preserved");
+        assert_eq!(want & 0xff00_0000, 0xAB00_0000, "reserved byte preserved");
+        assert_eq!((want >> 8) & 0xff, 0x02, "recorded secondary restored");
+        assert_eq!((want >> 16) & 0xff, 0x03, "recorded subordinate restored");
+        assert!(bus_range_covers(want, 0x03));
+    }
+
+    #[test]
+    fn retrain_needed_only_when_link_down_training_or_zero_width() {
+        let cap = Some(0x0010_6044); // DLLLARC advertised
+        // Gen4 x4 live link (issue #360 shape): no retrain.
+        let live = decode_port_state(D0, LNKCTL_CLEAN, Some(0x3044), cap, 0x02, None);
+        assert!(!link_needs_retrain(&live, Some(0x3044)));
+        // Link inactive: retrain.
+        let down = decode_port_state(D0, LNKCTL_CLEAN, Some(0x0000), cap, 0x02, None);
+        assert!(link_needs_retrain(&down, Some(0x0000)));
+        // DLLLA set but Link Training bit 11 stuck: retrain.
+        let training = decode_port_state(D0, LNKCTL_CLEAN, Some(0x2903), cap, 0x02, None);
+        assert!(training.link_active, "DLLLA bit13 set");
+        assert!(link_needs_retrain(&training, Some(0x2903)));
+        // DLLLA set but negotiated width zero: retrain.
+        let zero_width = decode_port_state(D0, LNKCTL_CLEAN, Some(0x2003), cap, 0x02, None);
+        assert!(zero_width.link_active);
+        assert!(link_needs_retrain(&zero_width, Some(0x2003)));
     }
 }

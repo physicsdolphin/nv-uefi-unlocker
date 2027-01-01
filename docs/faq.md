@@ -16,6 +16,7 @@
 - [确认倒计时被“幽灵按键”中止（卡键）](#ghost-key)
 - [怎样在系统内检查或修复解锁？](#ssdiag)
 - [OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？](#ovr-code43)
+- [30HX / 40HX / 50HX 矿卡上，为什么不能靠 Windows Hot Reset 找回 Gen3？](#cmp-mining-hot-reset)
 - [pmxdrv.sys 的安全模型与权衡（必读披露）](#pmxdrv)
 - [杀毒软件报毒怎么办？](#av-fp)
 - [booter status 0x89 是什么？](#bridge-bme)
@@ -98,8 +99,9 @@ maker 不带参数运行时自动识别制盘机上的 NVIDIA 显卡代际，只
 | `tx-quiet.txt` | 安静模式（issue #38）：console 只显示裁决行（banner/确认/每卡目标与结果/HANDOFF/FINAL/CHAIN），`loader.log` 仍逐行全量记录；log 文件打不开时自动回退全量 console。慢 iGPU（~1 行/秒刷新）机器上把分钟级回显压到秒级；与 `i_know_what_i_am_doing.txt` 组合即全自动无人值守快速跑。事务期间画面停在最后一行属正常，不是卡死 |
 | `gop-disconnect-all.txt`（2026-11-25 自 `tx-gop-disconnect.txt` 改名——原名没说 ALL） | 诊断开关：断开**所有** GOP 句柄（含 iGPU）而非仅目标卡。**不要当提速手段用**——console 静默后无增益，且他卡 console 被杀后 loader 不会恢复它（依赖 bootmgfw 重建，存在 Code 12 风险形态，见 issue #35） |
 | `tx-native-gop.txt`（tx 构建） | **可选 pin**：native-GOP 已是默认行为，此 marker 不再是启用开关；首行写卷上 GOP 模块路径可指定用该模块替代本卡影子 ROM（兼容包形态），空/缺省=影子 ROM |
-| GOP 句柄序重排（**默认开启**，tx 构建，issue #228） | native-GOP 重建后 console 卡的 child 是**最新创建**的 GOP 句柄（排队尾），而 grub gfxterm / Linux efistub / bootmgr 都取**第一个** GOP（sink 盲）——多卡+无头 BMC 类拓扑上句柄序翻转后启动图形画到无头头上（#228 C621E 实证：grub/plymouth 全盲、Windows 登录才被驱动拉回）。console 重建成功后自动把 EDID-less 竞争者控制器驱动停/启一轮（新 child 追加队尾）让 console child 居首，竞争者功能保留。**四道门全绿才写**：verified child 枚举在位 + 带 EDID（sink 证明）+ 翻转在位 + 竞争者无 EDID 且非 console 卡自身；任一失败=响亮日志+零写入，术后读回。健康机负控实证：console 已居首=Noop 零写入。**范围=in-session 链**（每靴重放解锁→交棒→OS）；暖启动句柄序由固件重建自决 |
+| GOP 句柄序重排（**默认开启**，tx 构建，issue #228） | native-GOP 重建后 console 卡的 child 是**最新创建**的 GOP 句柄（排队尾），而 grub gfxterm / Linux efistub / bootmgr 都取**第一个** GOP（sink 盲）——多卡+无头 BMC 类拓扑上句柄序翻转后启动图形画到无头头上（#228 C621E 实证：grub/plymouth 全盲、Windows 登录才被驱动拉回）。console 重建成功后自动把 EDID-less 竞争者控制器驱动停/启一轮（新 child 追加队尾）让 console child 居首，竞争者功能保留。**四道门全绿才写**：verified child 枚举在位 + 带 EDID（sink 证明）+ 翻转在位 + 竞争者无 EDID 且非 console 卡自身；任一失败=响亮日志+零写入，术后读回。同卡其它输出（sibling）永不 demote；若任一 sibling 排在 console child 之前（无法在不拆 console 卡控制器的情况下重排），直接拒绝零写入并在日志注明 first-pick 仍可能落到该 sibling（该拓扑下 first-pick 排序未修复）。健康机负控实证：console 已居首=Noop 零写入。**范围=in-session 链**（每靴重放解锁→交棒→OS）；暖启动句柄序由固件重建自决 |
 | `tx-gop-no-reorder.txt`（tx 构建） | **退出阀**：跳过默认的 GOP 句柄序重排（GOP-ORDER dump 仍落日志）；仅当默认行为在你的板上有异常时使用 |
+| `tx-gop-no-mirror.txt`（tx 构建；ini `gop_no_mirror`） | **退出阀**：native-GOP 重建后若目标卡有多个输出，主 console 选择顺序：首个 lit+EDID → 首个 lit（可无 EDID）→ 若都未报告 lit 则首个带 EDID → index 0；随后镜像到同卡其余所有 lit 或带 EDID 的输出（混合态下带 EDID 但暂未 lit 的输出仍作为镜像目标，避免帧缓冲要等 ConnectController 才填充时漏掉；未 lit 且无 EDID 的 ghost 不镜像）。connect 成功日志仅表示 connect status=SUCCESS（status-only，未做显示镜像读回）；多输出镜像尚未在真机多屏验证。marker/ini 关闭后仅保留主输出 |
 | `tx-gop-hide.txt`（tx 构建） | **手动兜底**：每行一个 BDF（`bb:dd.f` 或 `dddd:bb:dd.f`）或 vendor:device（`vvvv:dddd`），对应 GOP child 直接 Disconnect（不重建）。拒绝条件：清单命中 console 卡自身（兄弟头规则，**整单拒执行**）、无可解析行（拒绝猜）、术后读回失败响亮上报。与默认重排互斥：hide 先执行 |
 | `tx-prom-sha256.txt`（tx 构建） | **可选身份门**：64 位十六进制，钉住 `BAR0+0x300000` 固定 1 MiB PROM 窗口的 SHA-256。缺省=未配置，事务照常进行；存在=必须匹配（两次稳定读取）才会调用 `run_transaction`，缺失/格式错/读不稳/不匹配都在任何写入之前拒绝，判定与资产缺失同级。登记方法：此文件存在时所有构建（含只读构建）都会把实测 `IDENTITY:` SHA-256 打进日志，默认引导不产生 PROM 读取开销——先放一个占位值启动一次，把日志里的实测值抄回文件即可 |
 | `tx-no-canary.txt` | 整组跳过复位金丝雀的读写（A/B 对照；见[回锁章](#relock)） |
@@ -152,6 +154,7 @@ U盘根\
 - 系统 ESP 内嵌变体（[D#249](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/249) 实测，GA102/300 MB ESP）：`mountvol S: /S` 挂 ESP → 资产平铺 `S:\` 根、loader 放 `\EFI\NVUNLOCK\BOOTX64.EFI` → 写 `S:\chain-target.txt` 为 `\EFI\Microsoft\Boot\bootmgfw.efi` → `bcdedit /copy {bootmgr}` 造独立项、`device partition=S:`（落为 bootmgr 同卷的 `\Device\HarddiskVolume1`）、`path` 指 loader、`/addfirst` 置顶；原 `\EFI\Boot\bootx64.efi` 不动。**容量**：ga102 整包约 162 MB，300 MB ESP 装完余 103 MB（#29 的 100 MB ESP 装不下 80.7 MiB 载荷）。**两个运维坑**：固件/Windows 更新重排 BootOrder 会静默失效，重跑 `displayorder` 即恢复；不放 `i_know_what_i_am_doing.txt` 时无人确认就是 30 秒零写 ABORT、进系统读回 `NOT_UNLOCKED`，别误判成"装了没用"。
 - **`bcdedit /application BOOTAPP` 不能加载本 loader（[#326](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/326) 实测，2026-12-06）**：BOOTAPP 只接受 `subsystem = 16`（WINDOWS_BOOT_APPLICATION，memtest.efi 一类）；本 loader 是 `subsystem = 10`（EFI_APPLICATION），bootmgr 启动时报 `0xc000007b`（镜像本身 SHA-256 与官方一致）。免 U 盘/ESP 驻留请走**固件 `Boot####`**：用 `SetFirmwareEnvironmentVariableEx`（需 `SeSystemEnvironmentPrivilege`）复用现有 Windows 项的 HD 节点、改 FilePath 为新 loader，新建 `Boot####` 并插 BootOrder 首位（#326 的 Insyde 1.07.09 允许新建；bailu974 的机器拒建新项，只能改写 `Boot0000` 并留 `Boot2001` 兜底）。D#249 的 `bcdedit /copy {bootmgr}` 路线不是 BOOTAPP，报告可用，但与固件项是两条不同机制。
 - 为什么不提供自动化脚本：多数用户的认知是"引导分区炸了=工具的锅"；缩容场景千差万别（双系统/跨盘引导/btrfs、zfs 等不支持在线缩容的文件系统），工具面强行覆盖全部存储拓扑有真实的数据安全风险。**策略：教程可查（如上）、自动化不做、允许下游 fork 提供自动化脚本并互链。**
+- **完全没有物理在场**（无键盘、无显示器、机器在远端）时的重放：见 [无头 / 无人值守复放](headless-operations.md)——OS 管理员自建的一次性 `BootNext` 配方与边界；项目侧仍不提供常驻安装器。
 
 异机制盘先显式指定 `-Family`（或用 `-Family all`）；**目标机同机有多个代际时必须把代际逗号并列**（如 `-Family 30,40`）或直接 `-Family all`，单代盘会让其余代的卡在启动时被跳过（`loader.log` 有专门一行点名缺哪一族并给重建命令）。Turing 检查不适用时可用 `-SkipGspCheck` / `--skip-gsp-check` 跳过制盘机检查；**目标机的 GSP 模式已不再是硬前置**（small-WPR 下 legacy/CPU-RM 也接受），但若走 GSP 路径仍以目标机运行态为准。离线 Turing 引导归档 `gsp_rm_boot_dbg.bin` 用 `-ProvenBlob` / `--proven-blob` 指定；长度和 hash 校验仍有效。下载或校验失败时不要换版本或绕过检查。Windows PowerShell TLS 下载失败时可用 WSL / Git Bash 运行 bash maker。
 
@@ -675,6 +678,8 @@ USB4 隧道**直挂** eGPU（ASM2464PD，非独立 JHL 桥；[D#297](https://git
 - **反作弊此前不保证，现有首个 Vanguard 实测通过**。自签不改 Secure Boot 的状态位；据维护者陈述 Vanguard（LoL）看的就是这个状态位。**2026-11-14 首个实测**：MOK+shim 路线下 Riot Vanguard 内核驱动干净加载、零 VAN9001/VAN9003（[D#243](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/243)，N=1 单机单游戏）——ACE 系仍未测，别把单点外推成保证。ACE 系校验 TPM/PCR[7] 链式记录，自签链的度量与原厂引导不同，不保证通过（机制与「刷进固件」的对比见下文[两条路的度量代价](#secureboot-vs-ffs)）。
 - **换版本必须重签**：签名后改一个字节即失效；`*.bin` 资产不参与 PE 校验，不需要签。
 
+**shim >= 16 的引导链（包括 Debian shim 16.1 + MOK）**：shim 16.x 会接管 `gBS->LoadImage` / `StartImage` 并在入口返回后释放映像页；loader 在该环境下跳过重新 `LoadImage` GOP 驱动，改为按 `SHIM_IMAGE_LOADER` 协议指针检测后重新绑定固件 POST 时已加载的原厂 option-ROM GOP Driver Binding（按 `LoadedImageDevicePath` 的 PCI 路径 + 24 字节 `RelativeOffsetRange` 节点与 `END_ENTIRE` 精确匹配；要求唯一匹配，否则安全拒绝并交回 `bootmgfw` 自建控制台）。检测是指针精确相等：若 shim 之后还有组件再次包装 `LoadImage` / `StartImage`，会漏检并回到新加载路径；resident 匹配也只识别 option-ROM 的 `RelativeOffsetRange` 设备路径形态。
+
 ### 动手之前：BitLocker
 
 改 `db`/PK 会改变 PCR[7] 的度量内容，可能触发恢复密钥提示；改引导路径**可能**也会，取决于 BitLocker profile。两条路动手前都先挂起一次保护，并确认恢复密钥在手：
@@ -973,6 +978,8 @@ ssdiag --reapply
 
 若遇到 `MAP_PHYS win32 error 5`（映射被拒）：0.6.3+ 会输出一次前置分类清单（HVCI 运行态 / 内核态杀软过滤驱动 / 驱动加载被拒）。**杀软的「暂停保护」或退出用户态进程不会卸载其内核钩子**——已两例实机闭环（Kaspersky，卸载后痊愈），详见 [平台门与 MAP 被拒排查](ssdiag-platform-gates.md)。
 
+若遇到 `StartService failed: win32 31`（`ERROR_GEN_FAILURE`）或 `win32 1450`（`ERROR_NO_SYSTEM_RESOURCES`）：这是 `pmxdrv` 还没启动就被拒，**不是 GPU/解锁失败，也不是 `MAP_PHYS error 5`**。除杀软/EDR 外，**反作弊内核驱动**也会在同一层拦截——[#388](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/388) 已多例确认为腾讯 ACE（Anti-Cheat Expert）的 `ACE-BOOT`（部分机器还有 `ACE-BASE`）：ACE 运行时 ssdiag 0.9.5/0.9.12/0.9.13/0.9.14 都可能报 `win32 31`（偶见 `1450`），没有 CodeIntegrity/Defender 拦截事件；`sc stop ACE-BOOT` 后扫描立即成功、`sc start ACE-BOOT` 后复现（4090/26H2 样本完成 A/B 闭环）。本质与杀毒软件内核过滤驱动同类，是内核态拦截，不是 HVCI/SDEV/VBS/blocklist。处理上**不需要卸载 ACE 或游戏，也不改 ACE 文件**：先退出游戏/ACE 客户端，管理员执行 `sc stop ACE-BOOT`（用 `sc query ACE-BOOT` / `sc query ACE-BASE` 确认在跑的服务；注意别误查旧服务名 `pmxdrv`），运行 `ssdiag` 扫描；完成后立即 `sc start ACE-BOOT` 恢复服务（若改过启动类型就改回，或重启让 ACE 启动项恢复）。暂停期间 ACE 保护暂时停止，测完马上恢复即可，ACE 安装与后续使用不受影响；若 ACE 自保护/守护拒绝停止或自动拉起，先彻底退出游戏/ACE 客户端再试，极端情况可临时卸载后重装（#388 有单例）。`--inventory` 免驱动仍可用。详见 [平台门与 MAP 被拒排查](ssdiag-platform-gates.md) §2b。
+
 **运行 ssdiag（或任何直读 PCI config 的工具）瞬间整机蓝屏**：蓝屏码 `0x1EA SECURE_PCI_CONFIG_SPACE_ACCESS_VIOLATION`（[#244](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/244) 首个在役样本）。机理（[微软文档](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x1ea--secure-pci-config-space-access-violation)明文）：VBS 的 "secure PCI" 层禁止 VTL0 直接映射 MCFG/ECAM 区间读 config space，强制在 hypervisor/VTL1 的 EPT 层——**映射能成功、首次读取即整机蓝屏**（不是可恢复的 `MAP_PHYS error 5`）；WinDbg 四参数 = 故障指令 opcode（#244 实例 `0x8b`=MOV r32,r/m32）/ 设备 RID / config 偏移 / 故障 RIP。
 
 分两层看，**别把内核隔离（HVCI）当凶手**：HVCI/VBS 运行本身不触发 0x1EA——#188（VBS+HVCI on，SB off）/#204（HVCI ON，SB off）跑通**全量 probe**（#218 只跑过 `--inventory` 免驱动层，不作全量证据）。触发对按文档是 **SDEV（Secure Devices）ACPI 表在场 + VBS running**：自 Windows 10 2004（19041.423）起，[MS 排障页](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/stop-error-lenovo-thinkpad-kb4568831-uefi)明文封堵非受支持的 config space 访问，**"解析 MCFG 表并映射到虚拟内存"被点名**；[ESS 文档](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-enhanced-sign-in-security)给出执行方——**SDEV 表由 Secure Kernel 解析并强制**，不支持方式的读写"result in bug checks"；[CHIPSEC 文档](https://chipsec.github.io/installation/InstallWindows.html)同一条件公式。公开案例都是普通装机、非 OEM 镜像专属：Framework+Speccy、LG Gram+Speccy（cpuz149_x64.sys）、AMD Ryzen Master、Vanguard vgk；我方自有观察：**2024+ 部分华硕 OEM 镜像（天选6 实测）上 Intel FPTW64 读 SPI-flash MMIO 同样直接蓝屏**（SDEV 限制是否覆盖 MCFG 以外的 MMIO，公开文档未写明）。
@@ -988,6 +995,10 @@ Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_D
 # BIOS 里对照 Enhanced Windows Biometric Security / Enhanced Sign-in Security / Enhanced Hello 类选项状态
 # 蓝屏样本：minidump 的 Arg1（opcode）/ Arg2（RID）/ Arg3（偏移）
 ```
+
+**关闭常规开关后仍被拒：Win11 24H2/26H2 的 Windows Hello/ESS 场景（[#528](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/528)，2026-12-31）**：这**不是误报**，secure-PCI 门继续拒绝是正确的。报告机（ASUS TX Air FA401KM，Win11 26H2 `26300.10253`，SDEV 表在场）已设 `EnableVirtualizationBasedSecurity=0`、HVCI=0、SystemGuard=0、Secure Boot OFF，但重启后 `Win32_DeviceGuard.VirtualizationBasedSecurityStatus` 仍为 `2 (RUNNING)`，CodeIntegrity 3099 仍在激活 VBS 策略；此时 `DeviceGuard\Scenarios\WindowsHello\Enabled` 与 `Scenarios\SecureBiometrics\Enabled` 仍为 1，`ssdiag --dry-run` 打印 `WMI VBS status (fallback) = RUNNING (2) - gate stays armed`。配置态关了 ≠ 运行态停了：Win11 24H2/26H2 上 Windows Hello/ESS 的 DeviceGuard 场景可继续把 VBS 保持运行（微软 ESS 文档明确 ESS 要求 VBS 并用 VBS 隔离生物识别数据）；`SecurityServicesConfigured/Running = {0}` 只表示没有列出常规 VBS 服务，不代表 VBS/hypervisor 未运行。微软文档的 0x1EA 触发对是 **SDEV 表在场 + VBS running**，与 HVCI/SystemGuard 开关无关；因此 SDEV 在场 + WMI VBS=2 时 full probe 仍有整机蓝屏风险，门不放宽。按我方对 ASUS 机器的观察，近年 ASUS 新笔记本几乎全系默认 SDEV + VBS 同开，这类机器很容易稳定命中该状态（不是个例）。
+
+**OS 侧临时排查**：先以 WMI 运行态为准（注册表值可能缺席，不能当反证）。若常规开关已关而 VBS 仍为 2，检查 `HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\WindowsHello\Enabled` 与 `...\Scenarios\SecureBiometrics\Enabled`；临时把两者设为 0（可并设 `...\DeviceGuard\HyperVVirtualizationBasedSecurityOptout=1`）后重启，确认 WMI 变 `0/1`、门清除后再跑。注意：① #528 是一起改的，未做逐项消融，不能断言只改某一个键必然足够；`WindowsHello` 场景键在微软 Learn 无独立条目，主要是现场/Q&A 证据；② 这可能关闭/影响 Windows Hello/ESS 生物识别（或需重新登记），测完应恢复；③ 固件里的 Enhanced Windows Biometric Security / Enhanced Sign-in Security 类选项仍是文档化的正式 off-switch。`#418` 才是误报（SDEV 在场 + 注册表 VBS 缺席 + WMI=0），已由 0.9.14 的 WMI fallback 修复；本例 WMI=2，是正确拒绝。只有 VBS running 而 SDEV 不在场时文档化触发对不成立（VBS==2 时 SystemGuard 场景 Enabled=1 仍会触发保守二级信号）。
 
 SS/PLM 读回请走 EFI 侧只读采样（#244 报告者即此安排：Windows 侧 PnP/CUDA，读回留在 UEFI）。详见 [平台门与 MAP 被拒排查](ssdiag-platform-gates.md) §2a。
 
@@ -1023,6 +1034,15 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 - **正确做法**：解锁后的每一次禁用/启用、重启设备或驱动重初始化都必须用 `ssdiag --ovr-race --sync-wpr --select <id>`（Linux 对应 `diag-unlock.py --ovr-race`），由工具完成“禁用 → Phase 1 arm `OVR=1` → 启用 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`”的三段维护窗口；不要用设备管理器的普通开关。
 - **已经 Code 43 的救回**：只要有基本显示输出，Code 43 的 PCI function/BAR0 通常仍映射，`RECONFIG_PLM` 仍在；管理员重新运行同一条 `ssdiag --ovr-race --sync-wpr --select <id>` 即可救回，成功判据是最终 `device PnP after trigger: ... problem=0` 与设备管理器/驱动正常。
 - **无法救回的情况**：若工具的预检拒绝（BAR0 identity 改变/映射丢失，或 `RECONFIG_PLM` 已关闭），不要反复开关；需重放 UEFI loader 事务重新打开 `RECONFIG_PLM` 并在 `OVR=0` 交棒后再跑 race。
+
+<a id="cmp-mining-hot-reset"></a>
+
+## 30HX / 40HX / 50HX 矿卡上，为什么不能靠 Windows Hot Reset 找回 Gen3？
+
+**现场警告（2026-12-31，[D#493](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/493)）：** 在 30HX / 40HX / 50HX 矿卡上（本现场为 CMP 50HX，TU102 `1e09`，70/72 SM 整 GPC 解锁态），UEFI 内清 3 个 Gen3 fuse shadows + BAR0 Gen3 policy + `XVE_LTSSM=6` 能在交棒前把 `LNKCAP` 提升到 `0x453d03 (Gen3)` / `LNKCAP2=0xe`；但 Windows 621.47 + `TuringGSP=ON` 加载后，GSP 在 `gsp-ready` 将 `PRIV_MISC_1`（`0x20342d00 → 0xe0b46d00`）、`FUSE_GEN23`（`0 → 1`）和 `LNKCAP`（`0x453d03 → 0x453d01`）回退，并消耗一次性 `XVE_LTSSM` adoption latch。
+
+- **不要**在 30HX / 40HX / 50HX 矿卡上（尤其 6 GPC / 整 GPC 解锁态）用 Windows Root Port Link Disable（Hot Reset）去“找回 Gen3”：该现场会得到 **Code 43**（`CM_PROB_FAILED_POST_START`），并在 WSL2/Hyper-V（`vmmemWSL`）活跃时可能触发 `Vid.sys` `0x1a (0x5100)` bugcheck。
+- 若需要 Gen3，应在 UEFI/loader 交棒前完成，或按对应驱动/GSP 行为另做验证；不要把 OS Hot Reset 当通用 workaround。该警告来自单卡/单平台现场（Windows 621.47、`TuringGSP=ON`、X99-TF），未外推到所有 Turing 显卡或所有驱动版本；完整数据与限制见 [D#493 归档](evidence/discussion493-1e09-cmp50hx-tu102-70sm-1231/README.md)。
 
 <a id="rebar-window"></a>
 

@@ -71,6 +71,63 @@ pub fn path_belongs_to(parent: &[u8], child: &[u8]) -> bool {
     child.len() >= body && child[..body] == parent[..body]
 }
 
+/// Strict byte length of a device path's complete nodes before its END
+/// node; 0 for empty, END-only, missing-END or malformed paths.
+/// Reference implementation + shape tests: sim/src/devpath.rs.
+fn dp_body_len(path: &[u8]) -> usize {
+    let mut i = 0usize;
+    while i + 4 <= path.len() {
+        let len = u16::from_le_bytes([path[i + 2], path[i + 3]]) as usize;
+        if len < 4 || i + len > path.len() {
+            return 0;
+        }
+        if path[i] == 0x7f {
+            return i;
+        }
+        i += len;
+    }
+    0
+}
+
+/// Validate an END_ENTIRE node (type 0x7f, subtype 0xff, length 4) at `off`.
+fn is_end_node_at(path: &[u8], off: usize) -> bool {
+    off + 4 <= path.len()
+        && path[off] == 0x7f
+        && path[off + 1] == 0xff
+        && u16::from_le_bytes([path[off + 2], path[off + 3]]) as usize == 4
+}
+
+/// Validate a RelativeOffsetRange node (media type 0x04 / subtype 0x08,
+/// fixed length 24 bytes) at `off`.
+fn relative_offset_node_at(path: &[u8], off: usize) -> bool {
+    off + 24 <= path.len()
+        && path[off] == 0x04
+        && path[off + 1] == 0x08
+        && u16::from_le_bytes([path[off + 2], path[off + 3]]) as usize == 24
+}
+
+/// `full` = a complete PCI device path's nodes + END, with the END replaced
+/// by exactly one 24-byte RelativeOffsetRange node followed by END_ENTIRE.
+/// PciBus uses this shape for an option-ROM image's LoadedImageDevicePath.
+/// Reference implementation + shape tests: sim/src/devpath.rs.
+pub fn rom_node_follows(pci_path: &[u8], full: &[u8]) -> bool {
+    let body = dp_body_len(pci_path);
+    body > 0
+        && path_belongs_to(pci_path, full)
+        && relative_offset_node_at(full, body)
+        && full.len() == body + 24 + 4
+        && is_end_node_at(full, body + 24)
+}
+
+/// Validate the `LoadedImage.file_path` fallback shape for an option-ROM
+/// driver: exactly one 24-byte RelativeOffsetRange node followed by
+/// END_ENTIRE. Reference implementation + shape tests: sim/src/devpath.rs.
+pub fn rom_file_path_matches(file_path: &[u8]) -> bool {
+    file_path.len() == 24 + 4
+        && relative_offset_node_at(file_path, 0)
+        && is_end_node_at(file_path, 24)
+}
+
 /// Does this GOP handle belong to the target GPU? The vendor GOP child
 /// handle's device path extends the PCI device path, so a node-aligned
 /// prefix match identifies ownership. A false "no" is safe: the stage-3
@@ -345,6 +402,58 @@ impl Default for ClaimOpts {
 /// post-transaction check).
 pub fn detach_and_claim(pci_handle: Handle) -> Result<Claim, &'static str> {
     detach_and_claim_opts(pci_handle, ClaimOpts::default())
+}
+
+/// Raw-config fallback claim (issue #541): the target has no PciIo handle,
+/// so there is no UEFI GOP/PCI driver path bound to it to disconnect and no
+/// exclusive protocol to open. The synthetic raw backend still carries the
+/// exact config-command claim: enable IO|MEM|BME with readback verification
+/// and capture the same config baseline the normal claim uses.
+pub fn detach_and_claim_raw(pci: &PciIo, opts: &ClaimOpts) -> Result<Claim, &'static str> {
+    info!(
+        "DETACH-RAW: target has no PciIo handle - no UEFI GOP/driver path to disconnect; exercising the raw-config claim (IO|MEM|BME + baseline)"
+    );
+    let initial_attrs = match opts.prior_initial_attrs {
+        Some(attrs) => attrs,
+        None => pci.attributes_get(),
+    };
+    info!(
+        "DETACH-RAW: pre-claim attributes raw={:#x} (VGA legacy subset {:#x} = 0x001C mask)",
+        initial_attrs.unwrap_or(0),
+        initial_attrs.unwrap_or(0) & 0x001C
+    );
+    if opts.enable_command {
+        let st = pci.attributes_enable(0x0700); // IO|MEM|BME
+        let cmd = pci.config_read_u16(0x04);
+        info!("DETACH-RAW: Attributes(Enable 0x0700) status={st:?} cmd={cmd:#06x}");
+        if cmd & 0x7 != 0x7 {
+            info!("DETACH-RAW: Attributes(Enable) no-op (cmd={cmd:#06x}) - raw COMMAND write");
+            pci.cfg_write_u16(0x04, cmd | 0x0007);
+            let cmd2 = pci.config_read_u16(0x04);
+            info!("DETACH-RAW: raw COMMAND write result cmd={cmd2:#06x}");
+        }
+    } else {
+        let cmd = pci.config_read_u16(0x04);
+        info!("DETACH-RAW: endpoint COMMAND writes held OUT (ablation) - cmd stays {cmd:#06x}");
+    }
+    let baseline = config_snapshot(pci);
+    info!(
+        "DETACH-RAW: config baseline (vendor={:#06x} dev={:#06x} cmd={:#06x} - MEM={} BME={})",
+        baseline[0] & 0xffff,
+        baseline[0] >> 16,
+        baseline[1] & 0xffff,
+        baseline[1] & 0x2 != 0,
+        baseline[1] & 0x4 != 0
+    );
+    if opts.enable_command && baseline[1] & 0x2 == 0 {
+        return Err("raw PCI command MEMORY bit did not stick");
+    }
+    Ok(Claim {
+        baseline,
+        initial_attrs,
+        target_gop_seen: false,
+        rebuild_allowed: false,
+    })
 }
 
 pub fn detach_and_claim_opts(

@@ -307,6 +307,17 @@ pub fn run(gpu: &TxGpu) -> Result<(), crate::tx::TxError> {
     }
 }
 
+/// Read-only gate snapshot: true when all four TU11x PLM gates are open.
+/// Used by the fail-closed rollback path to decide whether the post-FLR
+/// four-gate payload must be re-ignited before shadow restore writes land.
+pub fn four_gates_open(gpu: &TxGpu) -> bool {
+    let mut gates = [0u32; tf::GATE_COUNT];
+    for (index, gate) in tf::GATES.iter().enumerate() {
+        gates[index] = gpu.read32_raw(gate.addr);
+    }
+    tf::all_gates_open(&gates)
+}
+
 /// Post-FLR verification: shadows/gates must survive the clean post-Gen3 FLR;
 /// the XVE/XP policy + TLS are re-applied and the Gen3 capability is read
 /// back. Read-back is the verdict; mismatch fails the transaction.

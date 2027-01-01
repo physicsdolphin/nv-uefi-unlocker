@@ -91,7 +91,7 @@ fn capture_memmap_once() {
 #[derive(Clone, Copy, Debug)]
 #[allow(dead_code)] // Uint64 arrives with M1 BAR0 64-bit reads
 #[repr(u32)]
-pub enum PciWidth {
+pub(crate) enum PciWidth {
     Uint8 = 0,
     Uint16,
     Uint32,
@@ -99,22 +99,22 @@ pub enum PciWidth {
 }
 
 /// Safety: `this` must point to a live `PciIoRaw` for the call duration.
-type AccessMemFn =
+pub(crate) type AccessMemFn =
     unsafe extern "efiapi" fn(*mut PciIoRaw, PciWidth, bar_index: u8, offset: u64, count: usize, buffer: *mut c_void) -> Status;
 /// Safety: `this` must point to a live `PciIoRaw` for the call duration.
-type AccessCfgFn =
+pub(crate) type AccessCfgFn =
     unsafe extern "efiapi" fn(*mut PciIoRaw, PciWidth, offset: u32, count: usize, buffer: *mut c_void) -> Status;
 
 #[repr(C)]
-struct MemAccess {
-    read: AccessMemFn,
-    write: AccessMemFn,
+pub(crate) struct MemAccess {
+    pub(crate) read: AccessMemFn,
+    pub(crate) write: AccessMemFn,
 }
 
 #[repr(C)]
-struct CfgAccess {
-    read: AccessCfgFn,
-    write: AccessCfgFn,
+pub(crate) struct CfgAccess {
+    pub(crate) read: AccessCfgFn,
+    pub(crate) write: AccessCfgFn,
 }
 
 /// Safety: `this` must point to a live `PciIoRaw` for the call duration.
@@ -138,29 +138,29 @@ pub type AllocBufFn = unsafe extern "efiapi" fn(
 pub type FreeBufFn = unsafe extern "efiapi" fn(*mut PciIoRaw, pages: usize, host: *mut c_void) -> Status;
 
 #[repr(C)]
-pub struct PciIoRaw {
+pub(crate) struct PciIoRaw {
     /// EDK2 MdePkg/Include/Protocol/PciIo.h: the struct opens with TWO poll
     /// fields (PollMem, PollIo). A previous revision had only one, shifting
     /// every slot: `pci.read` landed on `Io.Write` (an unintended write
     /// primitive, rejected by firmware as UNSUPPORTED on BAR-less devices)
     /// and `get_location` landed on `Flush` (SUCCESS + untouched out-params).
     /// Offsets below are pinned by compile-time asserts.
-    _poll_mem: *const c_void,
-    _poll_io: *const c_void,
-    mem: MemAccess,
-    _io: MemAccess,
-    pci: CfgAccess,
-    _copy_mem: *const c_void,
-    map: MapFn,
-    unmap: UnmapFn,
-    allocate_buffer: AllocBufFn,
-    free_buffer: FreeBufFn,
-    _flush: *const c_void,
-    get_location:
+    pub(crate) _poll_mem: *const c_void,
+    pub(crate) _poll_io: *const c_void,
+    pub(crate) mem: MemAccess,
+    pub(crate) _io: MemAccess,
+    pub(crate) pci: CfgAccess,
+    pub(crate) _copy_mem: *const c_void,
+    pub(crate) map: MapFn,
+    pub(crate) unmap: UnmapFn,
+    pub(crate) allocate_buffer: AllocBufFn,
+    pub(crate) free_buffer: FreeBufFn,
+    pub(crate) _flush: *const c_void,
+    pub(crate) get_location:
         unsafe extern "efiapi" fn(*mut PciIoRaw, *mut usize, *mut usize, *mut usize, *mut usize) -> Status,
     /// EDK2 EFI_PCI_IO_PROTOCOL_ATTRIBUTES: (This, Operation, Attributes,
     /// OUT Result*). Get=0, Set=1, Enable=2; Result is UINT64*.
-    attributes: unsafe extern "efiapi" fn(*mut PciIoRaw, u32, u64, *mut u64) -> Status,
+    pub(crate) attributes: unsafe extern "efiapi" fn(*mut PciIoRaw, u32, u64, *mut u64) -> Status,
     /// EDK2 PciIo.h EFI_PCI_IO_PROTOCOL_GET_BAR_ATTRIBUTES: (This,
     /// BarIndex 0..=5, OUT u64 *Supports OPTIONAL, OUT VOID **Resources
     /// OPTIONAL). Resources = an AllocateZeroPool'd buffer holding one
@@ -169,11 +169,11 @@ pub struct PciIoRaw {
     /// FreePool. AddrRangeMin (offset 14) carries the firmware-assigned
     /// base address (translation-adjusted per UEFI 2.7 semantics), AddrLen
     /// (offset 38) the BAR length.
-    get_bar_attributes:
+    pub(crate) get_bar_attributes:
         unsafe extern "efiapi" fn(*mut PciIoRaw, u8, *mut u64, *mut *mut c_void) -> Status,
-    _set_bar_attributes: *const c_void,
-    rom_size: u64,
-    rom_image: *const c_void,
+    pub(crate) _set_bar_attributes: *const c_void,
+    pub(crate) rom_size: u64,
+    pub(crate) rom_image: *const c_void,
 }
 
 // Layout pins against EDK2 PciIo.h (pointer = 8 bytes on x86_64 UEFI).
@@ -189,6 +189,16 @@ const _: () = assert!(core::mem::size_of::<PciIoRaw>() == 20 * 8);
 pub struct PciIo(PciIoRaw);
 
 impl PciIo {
+    /// Borrow a synthetic protocol table (the raw-config fallback backend)
+    /// through the same wrapper the firmware-backed PciIo uses. `PciIo` is
+    /// repr(transparent) over `PciIoRaw`; the caller guarantees `raw` outlives
+    /// the returned reference and is never passed to UEFI boot services as a
+    /// protocol handle.
+    pub(crate) fn from_raw_ref(raw: &PciIoRaw) -> &PciIo {
+        // Safety: repr(transparent) newtype; same address/layout.
+        unsafe { &*(raw as *const PciIoRaw as *const PciIo) }
+    }
+
     /// Config-space read of `count` scalars of the given width.
     /// Status is returned to the caller; helpers below log failures
     /// (constitution §1: never swallow a read-back result silently).
@@ -770,6 +780,7 @@ impl Drop for DmaBuffer {
 /// one the dead function's handle was created under) all live on the PORT,
 /// not on the dead function.
 #[cfg(feature = "diag")]
+#[derive(Debug, Clone, Copy)]
 pub struct PortDiagRaw {
     /// 0x18: primary/secondary/subordinate bus numbers, as programmed NOW.
     pub buses: u32,
@@ -778,6 +789,12 @@ pub struct PortDiagRaw {
     pub lnkctl: Option<u16>,
     pub lnksta: Option<u16>,
     pub bcr: Option<u16>,
+    /// PCIe Slot Capabilities (+0x14 u32) when the PCIe capability exists.
+    pub slot_cap: Option<u32>,
+    /// PCIe Slot Control (+0x18 u16) when the PCIe capability exists.
+    pub slot_ctl: Option<u16>,
+    /// PCIe Slot Status (+0x1a u16) when the PCIe capability exists.
+    pub slot_sta: Option<u16>,
 }
 
 /// Read-only snapshot off a bridge/root-port's own PciIo handle. Every
@@ -786,18 +803,34 @@ pub struct PortDiagRaw {
 pub fn read_port_diag(pci: &PciIo) -> PortDiagRaw {
     let buses = pci.config_read_u32(0x18);
     let pmcsr = pci.pm_cap().map(|c| pci.pmcsr(c));
-    let (lnkcap, lnkctl, lnksta) = match pci.pcie_cap() {
+    let (lnkcap, lnkctl, lnksta, slot_cap, slot_ctl, slot_sta) = match pci.pcie_cap() {
         Some(c) => (
             // Link Capabilities is a 32-bit register (bits 23:16 carry ClockPM
             // / DLLLA-reporting / LBNC; a u16 read lost them - issue #360).
             Some(pci.config_read_u32(c as u32 + 0x0c)),
             Some(pci.config_read_u16(c as u32 + 0x10)),
             Some(pci.config_read_u16(c as u32 + 0x12)),
+            // Issue #445 post-SBR parent-port snapshot: Slot Capabilities
+            // (+0x14), Slot Control (+0x18), Slot Status (+0x1a). Read-only,
+            // same capability walk; None when the port has no PCIe cap.
+            Some(pci.config_read_u32(c as u32 + 0x14)),
+            Some(pci.config_read_u16(c as u32 + 0x18)),
+            Some(pci.config_read_u16(c as u32 + 0x1a)),
         ),
-        None => (None, None, None),
+        None => (None, None, None, None, None, None),
     };
     let bcr = Some(pci.config_read_u16(0x3e));
-    PortDiagRaw { buses, pmcsr, lnkcap, lnkctl, lnksta, bcr }
+    PortDiagRaw {
+        buses,
+        pmcsr,
+        lnkcap,
+        lnkctl,
+        lnksta,
+        bcr,
+        slot_cap,
+        slot_ctl,
+        slot_sta,
+    }
 }
 
 /// Ladder choice for a bridge whose downstream function(s) read vendor
@@ -902,6 +935,45 @@ pub fn decode_port_state(
     PortState { d_state, link_disable, link_active, speed, width, sec_bus, relocated, lever }
 }
 
+/// LnkSta bit 11 (0x0800): Link Training in progress. Exposed separately
+/// from `decode_port_state` so the #445 post-SBR snapshot can report the raw
+/// bit without changing the ladder decode semantics. Mirrored verbatim in
+/// sim/src/port_diag.rs - keep them identical.
+#[cfg(feature = "diag")]
+pub fn link_training(lnksta: Option<u16>) -> bool {
+    lnksta.map(|v| v & 0x0800 != 0).unwrap_or(false)
+}
+
+/// True when a parent bridge's bus-number dword (config 0x18: primary,
+/// secondary, subordinate, reserved byte) covers `gpu_bus` in its current
+/// secondary..=subordinate range. Mirrored verbatim in sim/src/port_diag.rs -
+/// keep them identical.
+#[cfg(feature = "diag")]
+pub fn bus_range_covers(buses: u32, gpu_bus: u8) -> bool {
+    let sec = ((buses >> 8) & 0xff) as u8;
+    let sub = ((buses >> 16) & 0xff) as u8;
+    gpu_bus >= sec && gpu_bus <= sub
+}
+
+/// #445 parent-port bus restore target (config 0x18): restore the recorded
+/// pre-SBR secondary/subordinate bytes while preserving the CURRENT primary
+/// bus number and reserved byte (the #276 routing-isolation restore writes
+/// the same fields; preserving the rest keeps this a surgical parent-only
+/// write). Mirrored verbatim in sim/src/port_diag.rs - keep them identical.
+#[cfg(feature = "diag")]
+pub fn restore_bus_range(cur: u32, recorded: u32) -> u32 {
+    (cur & !0x00ff_ff00) | (recorded & 0x00ff_ff00)
+}
+
+/// #445: true when the post-SBR link state calls for the one-shot Link
+/// Retrain fallback: link inactive per `decode_port_state`, Link Training
+/// bit 11 stuck set, or negotiated width zero. Mirrored verbatim in
+/// sim/src/port_diag.rs - keep them identical.
+#[cfg(feature = "diag")]
+pub fn link_needs_retrain(st: &PortState, lnksta: Option<u16>) -> bool {
+    !st.link_active || link_training(lnksta) || st.width == 0
+}
+
 /// Parse one ACPI address-space descriptor from a GetBarAttributes Resources
 /// buffer. Packed EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR (EDK2 Acpi10.h, 46 B):
 /// `Desc`@0 (large-item tag 0x8A QWord / 0x87 DWORD), `Len`@1 u16 (body
@@ -933,9 +1005,12 @@ pub fn parse_bar_descriptor(buf: &[u8]) -> Option<(u8, u64, u64, u64)> {
 }
 
 /// One NVIDIA display adapter found by [`enumerate`] (function 0 only).
+/// `handle == None` means the raw-config fallback target: the UEFI firmware
+/// hid this function from the PciIo handle database (issue #541/#484 shape),
+/// so config/BAR access goes through the synthetic PciRootBridgeIo backend.
 #[derive(Clone, Copy)]
 pub struct FoundGpu {
-    pub handle: uefi::Handle,
+    pub handle: Option<uefi::Handle>,
     pub device_id: u16,
     pub seg: usize,
     pub bus: usize,
@@ -964,6 +1039,9 @@ pub fn enumerate() -> alloc::vec::Vec<FoundGpu> {
     info!("ENUMERATE: {} PciIo handles", handles.len());
 
     let mut candidates: alloc::vec::Vec<FoundGpu> = alloc::vec::Vec::new();
+    // Non-display NVIDIA functions on the same bus/device are the cheap hint
+    // that a hidden function 0 may exist behind the same endpoint (#541/#484).
+    let mut nv_aux_hints: alloc::vec::Vec<(usize, usize, usize)> = alloc::vec::Vec::new();
     for handle in handles.iter() {
         // Safety: GetProtocol performs no driver binding; protocol
         // interface stays valid while the handle lives (all of boot time).
@@ -1053,13 +1131,54 @@ pub fn enumerate() -> alloc::vec::Vec<FoundGpu> {
             // selected - the old first-fun-0 rule could match those.
             if fun == 0 && class >> 8 == 0x03 {
                 candidates.push(FoundGpu {
-                    handle: *handle,
+                    handle: Some(*handle),
                     device_id: device,
                     seg, bus, dev, fun,
                 });
+            } else {
+                let key = (seg, bus, dev);
+                if !nv_aux_hints.contains(&key) {
+                    nv_aux_hints.push(key);
+                }
             }
             if !crate::ultrafast() {
                 describe_nvidia(&pci, seg, bus, dev, fun, device);
+            }
+        }
+    }
+    // Raw-config fallback (issue #541): firmware may hide the dGPU display
+    // function and its root port from the PciIo handle table while leaving
+    // auxiliary functions on the same bus/device enumerated. Probe those
+    // hints (or, when there are none, a full raw config scan) through the
+    // covering PciRootBridgeIo; only a valid 10de class-03 fn0 with a decoded
+    // BAR0 becomes a handle-less target.
+    if candidates.is_empty() {
+        let raw_found = if nv_aux_hints.is_empty() {
+            info!("RAW-PCI: no NVIDIA PciIo display candidate and no auxiliary hint - running full raw-config fallback scan");
+            crate::raw_pci::scan_all_display(&[])
+        } else {
+            crate::raw_pci::probe_hidden_from_hints(&nv_aux_hints, &[])
+        };
+        if let Some(d) = raw_found {
+            crate::raw_pci::log_parent_bridges(d.seg, d.bus as u8);
+            info!(
+                "ENUMERATE: raw-config fallback target 10de:{:04x} @ {:04x}:{:02x}:{:02x}.{} (handle-less: PciRootBridgeIo config + BAR memory path)",
+                d.device_id, d.seg, d.bus, d.dev, d.fun
+            );
+            candidates.push(FoundGpu {
+                handle: None,
+                device_id: d.device_id,
+                seg: d.seg,
+                bus: d.bus,
+                dev: d.dev,
+                fun: d.fun,
+            });
+        } else if !nv_aux_hints.is_empty() {
+            // Even on a raw-probe miss, dump the hidden parent bridge state
+            // through raw config (issue #541 diagnostic: the root port handle
+            // is absent too, but its config space may still be readable).
+            for &(seg, bus, _dev) in nv_aux_hints.iter() {
+                crate::raw_pci::log_parent_bridges(seg, bus as u8);
             }
         }
     }
@@ -1564,55 +1683,98 @@ pub fn diag_bridge_routing(tag: &str) {
 pub struct BridgeMaster {
     /// (bridge handle, location for logs) of every bridge this guard enabled.
     enabled: alloc::vec::Vec<(uefi::Handle, Option<(usize, usize, usize, usize)>)>,
+    /// Bridges enabled through raw PciRootBridgeIo config (hidden root port
+    /// on the raw fallback path, issue #541): (seg, bus, dev, fun).
+    raw_enabled: alloc::vec::Vec<(usize, usize, usize, usize)>,
 }
 
 #[cfg(feature = "diag")]
 impl BridgeMaster {
     pub fn enable(gpu: &PciIo) -> BridgeMaster {
         let mut enabled = alloc::vec::Vec::new();
+        let mut raw_enabled = alloc::vec::Vec::new();
         let Some((gpu_seg, gpu_bus, _, _)) = gpu.get_location() else {
             info!("BRIDGE-BME: GPU location unavailable - not touching any bridge");
-            return BridgeMaster { enabled };
+            return BridgeMaster { enabled, raw_enabled };
         };
-        let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {
-            info!("BRIDGE-BME: locate_handle_buffer failed");
-            return BridgeMaster { enabled };
-        };
-        for handle in handles.iter() {
-            // Safety: GetProtocol performs no driver binding (same as enumerate()).
-            let Ok(pci) = (unsafe {
-                boot::open_protocol::<PciIo>(
-                    OpenProtocolParams { handle: *handle, agent: boot::image_handle(), controller: None },
-                    OpenProtocolAttributes::GetProtocol,
-                )
-            }) else {
-                continue;
-            };
-            if pci.config_read_u16(0x00) == 0xffff || pci.config_read_u8(0x0e) & 0x7f != 0x01 {
-                continue;
+        let mut covered_visible = false;
+        match boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) {
+            Ok(handles) => {
+                for handle in handles.iter() {
+                    // Safety: GetProtocol performs no driver binding (same as enumerate()).
+                    let Ok(pci) = (unsafe {
+                        boot::open_protocol::<PciIo>(
+                            OpenProtocolParams { handle: *handle, agent: boot::image_handle(), controller: None },
+                            OpenProtocolAttributes::GetProtocol,
+                        )
+                    }) else {
+                        continue;
+                    };
+                    if pci.config_read_u16(0x00) == 0xffff || pci.config_read_u8(0x0e) & 0x7f != 0x01 {
+                        continue;
+                    }
+                    let loc = pci.get_location();
+                    if loc.map(|(seg, _, _, _)| seg) != Some(gpu_seg) {
+                        continue;
+                    }
+                    let buses = pci.config_read_u32(0x18);
+                    let (sec, sub) = ((buses >> 8 & 0xff) as usize, (buses >> 16 & 0xff) as usize);
+                    if gpu_bus < sec || gpu_bus > sub {
+                        continue;
+                    }
+                    covered_visible = true;
+                    let before = pci.config_read_u16(0x04);
+                    if before & 0x4 != 0 {
+                        info!("BRIDGE-BME: {loc:?} already has bus master (command={before:#06x})");
+                        continue;
+                    }
+                    pci.cfg_write_u16(0x04, before | 0x4);
+                    let after = pci.config_read_u16(0x04);
+                    info!("BRIDGE-BME: {loc:?} command {before:#06x} -> {after:#06x}");
+                    if after & 0x4 != 0 {
+                        enabled.push((*handle, loc));
+                    }
+                }
             }
-            let loc = pci.get_location();
-            if loc.map(|(seg, _, _, _)| seg) != Some(gpu_seg) {
-                continue;
+            Err(_) => info!("BRIDGE-BME: locate_handle_buffer failed - trying raw-config bridge scan"),
+        }
+        if !covered_visible {
+            // The upstream root port may be hidden from the PciIo handle table
+            // (#541): find it through raw config using the same bus-range rule.
+            let parents = crate::raw_pci::find_parent_bridges(gpu_seg, gpu_bus as u8);
+            if parents.is_empty() {
+                info!(
+                    "BRIDGE-BME: no visible or raw-config bridge covers GPU bus {gpu_bus} (segment {gpu_seg})"
+                );
             }
-            let buses = pci.config_read_u32(0x18);
-            let (sec, sub) = ((buses >> 8 & 0xff) as usize, (buses >> 16 & 0xff) as usize);
-            if gpu_bus < sec || gpu_bus > sub {
-                continue;
-            }
-            let before = pci.config_read_u16(0x04);
-            if before & 0x4 != 0 {
-                info!("BRIDGE-BME: {loc:?} already has bus master (command={before:#06x})");
-                continue;
-            }
-            pci.cfg_write_u16(0x04, before | 0x4);
-            let after = pci.config_read_u16(0x04);
-            info!("BRIDGE-BME: {loc:?} command {before:#06x} -> {after:#06x}");
-            if after & 0x4 != 0 {
-                enabled.push((*handle, loc));
+            for (pseg, pbus, pdev, pfun) in parents {
+                let loc = (pseg, pbus, pdev, pfun);
+                match crate::raw_pci::raw_set_bridge_bme(
+                    pseg,
+                    pbus as u8,
+                    pdev as u8,
+                    pfun as u8,
+                    true,
+                ) {
+                    Some((before, after)) => {
+                        if before & 0x4 != 0 {
+                            info!(
+                                "BRIDGE-BME-RAW: {loc:?} already has bus master (command={before:#06x})"
+                            );
+                        } else {
+                            info!(
+                                "BRIDGE-BME-RAW: {loc:?} command {before:#06x} -> {after:#06x}"
+                            );
+                            if after & 0x4 != 0 {
+                                raw_enabled.push((pseg, pbus, pdev, pfun));
+                            }
+                        }
+                    }
+                    None => info!("BRIDGE-BME-RAW: {loc:?} config read/write failed - not enabled"),
+                }
             }
         }
-        BridgeMaster { enabled }
+        BridgeMaster { enabled, raw_enabled }
     }
 
     /// Clear bit 2 again on exactly the bridges `enable` set it on. Call
@@ -1622,6 +1784,21 @@ impl BridgeMaster {
     /// site itself, and never on the opt-in STOP path. Idempotent (a second
     /// call finds `enabled` already drained and does nothing).
     pub fn release(&mut self) {
+        for (seg, bus, dev, fun) in self.raw_enabled.drain(..) {
+            let loc = (seg, bus, dev, fun);
+            match crate::raw_pci::raw_set_bridge_bme(
+                seg,
+                bus as u8,
+                dev as u8,
+                fun as u8,
+                false,
+            ) {
+                Some((before, after)) => info!(
+                    "BRIDGE-BME-RAW: restored {loc:?} command {before:#06x} -> {after:#06x}"
+                ),
+                None => info!("BRIDGE-BME-RAW: restore {loc:?}: raw config access failed"),
+            }
+        }
         for (handle, loc) in self.enabled.drain(..) {
             // Safety: GetProtocol performs no driver binding.
             let Ok(pci) = (unsafe {

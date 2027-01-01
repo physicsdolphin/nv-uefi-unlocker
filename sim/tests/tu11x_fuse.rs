@@ -812,3 +812,15 @@ fn no_fault_path_writes_fuse_wdata_or_cmd_write() {
         );
     }
 }
+
+#[test]
+fn all_gates_open_helper_requires_all_four_tu11x_gates() {
+    let mut gates = [0xffff_ffffu32; tf::GATE_COUNT];
+    assert!(tf::all_gates_open(&gates));
+    // The FLR state observed in issue #536: only FLOORSWEEP_PLM is closed.
+    gates[1] = tf::GATE_CANONICAL_CLOSED;
+    assert!(!tf::all_gates_open(&gates));
+    gates[1] = 0xffff_ffff;
+    gates[3] = 0xbadf_5040;
+    assert!(!tf::all_gates_open(&gates));
+}
