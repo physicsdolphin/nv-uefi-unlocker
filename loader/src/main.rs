@@ -674,6 +674,73 @@ fn resolve_rebar_auto(gpu: &tx::TxGpu, g: &pci::FoundGpu) -> Option<(u32, u32)> 
     Some((select as u32, adv as u32))
 }
 
+/// Human-readable label for the resolved/requested ReBAR activation route.
+#[cfg(feature = "diag")]
+fn rebar_route_label(route: txini::RebarRoute) -> &'static str {
+    match route {
+        txini::RebarRoute::Ecam => "ECAM-direct legacy (SBR-gated)",
+        txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
+        txini::RebarRoute::XvePair => "XVE-MMIO pair",
+        txini::RebarRoute::Config => "config-space override (PciIo/ECAM, no SBR)",
+        txini::RebarRoute::Sec2Cfg => {
+            "Ada SEC2 CYA/CFG payload backend (explicit, hardware-gated)"
+        }
+        txini::RebarRoute::Auto => "auto (unresolved candidate ladder)",
+    }
+}
+
+/// Resolve `rebar_route = auto` into a concrete route plus the optional
+/// same-reset fallback chain. Explicit routes are returned unchanged with no
+/// fallback. Auto candidates come from the txini family table; only the
+/// config candidate needs a read-only probe (and if that probe refuses, the
+/// fallback happens with zero writes before claim/SBR). Config never carries
+/// a post-write fallback because the next XVE routes require a different
+/// reset policy (SBR). All other returned fallbacks are same-reset XVE-page
+/// routes (`xve_pair -> cya_cfg`) and run inside the same Stage B saved
+/// transaction after the failed route has restored/verified the baseline.
+#[cfg(feature = "diag")]
+fn resolve_rebar_route_auto(
+    requested: txini::RebarRoute,
+    family: Option<&str>,
+    rebar_cap_armed: bool,
+    pci: &pci::PciIo,
+) -> (txini::RebarRoute, &'static [txini::RebarRoute]) {
+    if !requested.is_auto() {
+        return (requested, &[]);
+    }
+    let candidates = txini::RebarRoute::auto_candidates(family, rebar_cap_armed);
+    info!(
+        "REBAR-ROUTE-AUTO: requested auto - family {:?} candidates {:?} (legacy ecam/sec2_cfg never auto; family filtering applied)",
+        family.unwrap_or("unknown"),
+        candidates
+    );
+    let config_probe_ok = if candidates.contains(&txini::RebarRoute::Config) {
+        match crate::tx::probe_rebar_config_route(pci) {
+            Ok(()) => {
+                info!(
+                    "REBAR-ROUTE-AUTO: config read-only probe OK - zero writes; config eligible (no SBR; no post-write SBR-route retry)"
+                );
+                true
+            }
+            Err(why) => {
+                info!(
+                    "REBAR-ROUTE-AUTO: config read-only probe refused ({why}) - zero writes; skipping to next candidate"
+                );
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let (selected, fallbacks) =
+        txini::RebarRoute::auto_plan(family, rebar_cap_armed, config_probe_ok);
+    info!(
+        "REBAR-ROUTE-AUTO: selected {:?} (same-reset fallback chain {:?})",
+        selected, fallbacks
+    );
+    (selected, fallbacks)
+}
+
 /// One card's full transaction. EALREADY/EWarm/EBusy/EClaimUnreadable are
 /// skip-class: nothing was torn down, the multi-GPU loop continues. A
 /// generic (hard) failure runs the field-proven unwind (emergency FLR,
@@ -1199,14 +1266,10 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // runs a clean FLR which resets the XVE ReBAR advertisement/selection,
     // unlike the tu10x no-FLR chain.
     let mut rebar_verified_pair: Option<(u32, u32, txini::RebarRoute)> = None;
-    let rebar_route = config::rebar_route();
-    let route_label = match rebar_route {
-        txini::RebarRoute::Ecam => "ECAM-direct legacy (SBR-gated)",
-        txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
-        txini::RebarRoute::XvePair => "XVE-MMIO pair",
-        txini::RebarRoute::Config => "config-space override (PciIo/ECAM, no SBR)",
-        txini::RebarRoute::Sec2Cfg => "Ada SEC2 CYA/CFG payload backend (explicit, hardware-gated)",
-    };
+    let requested_route = config::rebar_route();
+    let mut rebar_route = requested_route;
+    let mut route_fallbacks: &'static [txini::RebarRoute] = &[];
+    let mut route_label = rebar_route_label(requested_route);
     // 40-series (AD10x) reverse ordering and route guard: the default Ada
     // payload opens FEAT_PLM + XVE_PLM + RECONFIG_PLM inside the V67
     // transaction, so the XVE pair cannot be written before the unlock
@@ -1245,6 +1308,21 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     rebar_pre_arm_skipped = true;
                 }
             }
+        }
+        if !rebar_pre_arm_skipped {
+            #[cfg(feature = "tx")]
+            let rebar_cap_armed = config::rebar_cap().is_some();
+            #[cfg(not(feature = "tx"))]
+            let rebar_cap_armed = false;
+            let (resolved_route, resolved_fallbacks) = resolve_rebar_route_auto(
+                requested_route,
+                asset_family(g.device_id),
+                rebar_cap_armed,
+                &pci,
+            );
+            rebar_route = resolved_route;
+            route_fallbacks = resolved_fallbacks;
+            route_label = rebar_route_label(resolved_route);
         }
         if !rebar_pre_arm_skipped
             && rebar_route == txini::RebarRoute::Config
@@ -1392,13 +1470,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     // transaction back with verified readback (halt if the
                     // rollback cannot be verified), while a refusal before
                     // any write stays zero-write. Opt-in:
-                    // `rebar_realloc = shift-only|best-effort|best-effort-with-reclaim` or
+                    // `rebar_realloc = shift-only|best-effort|best-effort-with-reclaim|auto` or
                     // `rebar_place_at = <hex>/<hex>` (operator-pinned
                     // host-decode ceiling, implies best-effort).
                     // The arm plans/witnesses the OS demand = max(select,
                     // advertise-top); the pair still writes the requested
                     // select/advertise values.
                     let mut pair_result: Result<(), tx::TxError> = Ok(());
+                    let mut route_used: Option<txini::RebarRoute> = None;
                     let mut pair_skipped = false;
                     let mut refused_before_write = false;
                     let mut rolled_back = false;
@@ -1409,12 +1488,16 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                              ignores all rebar risk checks and forces the plain Stage A XVE \
                              pair write on the current BAR1 config)"
                         );
-                        pair_result = tx::run_rebar_with_route(
+                        // rebar_force keeps its diagnostic semantics: force the
+                        // selected route only, no post-write route fallback.
+                        pair_result = tx::run_rebar_route_chain(
                             &gpu,
                             &pci,
                             rebar_idx,
                             rebar_adv,
                             rebar_route,
+                            &[],
+                            &mut route_used,
                         );
                     } else if rebar_idx != 0
                         && (config::rebar_realloc().is_some()
@@ -1430,12 +1513,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             realloc_mode,
                             rebar_route.requires_sbr(),
                             || {
-                                tx::run_rebar_with_route(
+                                tx::run_rebar_route_chain(
                                     &gpu,
                                     &pci,
                                     rebar_idx,
                                     rebar_adv,
                                     rebar_route,
+                                    route_fallbacks,
+                                    &mut route_used,
                                 )
                             },
                         );
@@ -1510,12 +1595,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                         // current BAR1 config (0 on a side = that write is
                         // skipped; the ECAM route never carried an advertise
                         // field, so target=0 degrades to claim+SBR-only).
-                        pair_result = tx::run_rebar_with_route(
+                        pair_result = tx::run_rebar_route_chain(
                             &gpu,
                             &pci,
                             rebar_idx,
                             rebar_adv,
                             rebar_route,
+                            route_fallbacks,
+                            &mut route_used,
                         );
                     }
                     match pair_result {
@@ -1535,7 +1622,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                                 // seeded into the TX claim so the #261 guard
                                 // still runs that tail rebuild (default
                                 // reconnect = on; `reconnect = off` opts out).
-                                rebar_verified_pair = Some((rebar_idx, rebar_adv, rebar_route));
+                                let effective_route = route_used.unwrap_or(rebar_route);
+                                if effective_route != rebar_route {
+                                    info!(
+                                        "REBAR-ROUTE-AUTO: effective route {:?} (fallback verified) recorded for any post-FLR re-apply",
+                                        effective_route
+                                    );
+                                }
+                                rebar_verified_pair = Some((rebar_idx, rebar_adv, effective_route));
                                 let note = if config::reconnect_off() {
                                     "combined rebar_then_tx: intermediate console rebuild skipped; TX tail rebuild disabled (reconnect = off) - dark handoff"
                                 } else {

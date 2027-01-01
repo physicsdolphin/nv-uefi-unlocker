@@ -491,11 +491,12 @@ pub fn quadro() -> bool {
     !probe("\\tx-no-quadro.txt")
 }
 
-/// Stage B reallocation policy (`rebar_realloc = shift-only|best-effort|best-effort-with-reclaim`,
-/// ini-only by design): `shift-only` allows only InPlace/Move inside the
-/// live parent window (zero bridge writes); `best-effort` is the full
-/// progressive ladder InPlace -> Move -> Expand using a validated
-/// host-decode ceiling. No marker-file fast path.
+/// Stage B reallocation policy (`rebar_realloc = shift-only|best-effort|best-effort-with-reclaim|auto`,
+/// ini-only by design): `auto` runs the `best-effort` InPlace -> Move ->
+/// Expand ladder and, when that has no legal placement, escalates to the
+/// read-only `best-effort-with-reclaim` sibling-shrink re-plan; `shift-only`
+/// is the legacy/manual InPlace/Move-only mode (never selected by auto). No
+/// marker-file fast path.
 #[cfg(feature = "diag")]
 pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
     ini().and_then(|r| r.rebar_realloc)
@@ -1087,6 +1088,9 @@ mod rebar_marker_tests {
     }
 }
 
+/// Requested ReBAR activation route (`rebar_route` ini key; default
+/// `xve_pair`, legacy marker `\tx-rebar-ecam.txt` selects `ecam`). `auto` is
+/// resolved per card/family by the caller before any SBR/claim decision.
 #[cfg(feature = "diag")]
 pub fn rebar_route() -> RebarRoute {
     if let Some(route) = ini().and_then(|r| r.rebar_route) {

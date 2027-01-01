@@ -3,9 +3,10 @@
 本文比较 `rebar_route` 的三条主机激活路线 `config` / `xve_pair` / `cya_cfg`，并给出
 `rebar_route = auto` 与 `rebar_realloc = auto` 的回退语义设计。
 
-> **状态**：`rebar_route = auto` 与 `rebar_realloc = auto` 目前是**设计提案**，
-> 尚未写入 `txini`/loader；现有值的行为不变。本文的“现状/已验证”列以仓库已有证据
-> 和 2027-01-02 Z170-A + TU106 记录为准。
+> **状态**：`rebar_route = auto` 与 `rebar_realloc = auto` 已实现（2027-01-02，
+> `txini` + `loader`）；显式路线/marker 行为不变，缺省仍为 `xve_pair`（旧盘兼容）。
+> `config` 路线本身已在 2027-01-02 Z170-A + TU106 实机验证；auto 家族解析/回退链
+> 经 `txini` 单测与 diag/tx 双构建检查，跨家族自动回退尚未逐项实机触发。
 
 ## 1. 三种方法是什么
 
@@ -41,11 +42,11 @@
 - `sec2_cfg`（Ada 占位）：当前构建**零写拒绝**；计划由钉 SHA-256 的 falcgen `--gate bar1`
   SEC2 payload 写 Ada CYA/CFG（`CYA=0x30` / `CFG=0x8000000a`），不是主机 config 路线。
 
-## 2. `rebar_route = auto` 回退设计（提案）
+## 2. `rebar_route = auto` 回退设计（已实现）
 
 ### 2.1 候选顺序与家族过滤
 
-建议 `rebar_route` 新增 INI-only 值 `auto`（不新增 marker；显式值保持原样，缺省仍是
+已新增 INI-only 值 `auto`（不新增 marker；显式值保持原样，缺省仍是
 `xve_pair` 兼容旧盘）：
 
 ```text
@@ -85,31 +86,42 @@ rebar_route = auto
      `halt_unrecoverable`，绝无回退。
    - 最多各尝试一次；两条都失败时按现有 `RolledBack/Err` 交棒路径处理。
 3. **跨复位策略的回退（`config -> xve_pair`）**
-   - 只在 `config` **尚未写任何寄存器**（只读探测/写前拒绝）时回退到 XVE 路线（此时尚未
-     产生写后状态，可正常进入 claim+SBR+Stage B）。
-   - 一旦 `config` 已发出任何写（即使随后恢复并读回验证），**不在同一 boot 再发起
-     SBR/Stage B/新路线重试**；按现有“恢复并交棒”路径结束，避免在同一会话对已写过的
-     设备做 resurrection。若恢复验证失败则按既有规则停机不链载。
+   - 只在 claim/SBR 之前、`config` 只读探测失败时回退到 XVE 路线（零写跳过，正常进入
+     claim+SBR+Stage B）。
+   - 一旦 `config` 探测通过并被选定，复位策略固定为不 SBR；此后 `config` 的运行时拒绝
+     （包括写前拒绝或写后恢复并读回验证）按既有恢复/回滚/交棒路径结束，**不在同一 boot
+     再发起 SBR/Stage B/新路线重试**，避免在已 claim/已放置的设备上切换复位域。若恢复
+     验证失败则按既有规则停机不链载。
 4. **放置拒绝不换路线**：Stage B 几何/窗口拒绝是布局问题，与 activation 路线无关，直接
    零写拒绝，不触发路线回退。
-5. **日志**：固定输出
-   `REBAR-ROUTE-AUTO: candidates=[...] selected=... reason=...`，回退时
-   `REBAR-ROUTE-AUTO: <from> failed (<reason>), restored-verified, trying <next>`；最终
-   verdict 仍是实际成功路线的读回记录。
+5. **日志**：claim 前输出
+   `REBAR-ROUTE-AUTO: requested auto - family ... candidates ...`、
+   `REBAR-ROUTE-AUTO: config read-only probe OK/refused ...` 与
+   `REBAR-ROUTE-AUTO: selected ... (same-reset fallback chain ...)`；路线回退时输出
+   `REBAR-ROUTE-AUTO: <from> failed (<err>) with baseline restored/verified - trying same-reset fallback <next>`；
+   最终 verdict 仍是实际成功路线的读回记录（成功发生回退时记录 effective route）。
 
-### 2.3 在代码中落地的切入点（供实现评审）
+### 2.3 在代码中落地的切入点（已实现）
 
-- `txini`：`RebarRoute::Auto`、解析与测试；`RebarRoute::requires_sbr`/Ada predicate
-  按**解析后的具体路线**调用，auto 不直接进入现有单人路线函数。
-- `loader/src/main.rs`：claim 前调用纯函数 `resolve_rebar_route(family, config_probe, ...)`
-  得到具体路线 + 回退链；SBR/Stage B 仍按具体路线 `requires_sbr` 调度。
-- `loader/src/tx.rs`：新增 `run_rebar_with_route_auto`（或把回退包在 pair 回调闭包），
-  只用结构化 result 区分“写前拒绝/读回验证恢复/致命”三种结果；`TxError` 不足以区分时
-  不要用错误码猜测。
-- 测试：`txini` 解析/家族表；`sim/tests` 模拟 config probe 失败零写回退、xve 读回失败后
-  verify-restored 再走 cya、config 写后失败禁止回退、force 不回退、Ada/Ampere 过滤。
+- `txini`：`RebarRoute::Auto`、解析/冲突测试、`auto_candidates` 与纯函数 `auto_plan`
+  家族表（含 config probe 门控与回退切片）；`requires_sbr`/Ada predicate 按**解析后的
+  具体路线**调用，auto 不会直接进入单人路线函数。
+- `loader/src/main.rs`：claim 前调用 `resolve_rebar_route_auto`（内部调用
+  `probe_rebar_config_route` + `auto_plan`）得到具体路线 + 同复位域回退链；SBR/Stage B
+  按具体路线 `requires_sbr` 调度；`rebar_force` 只强制选中路线，写后不回退；Stage B
+  几何拒绝发生在 pair 回调之前，不触发路线回退。
+- `loader/src/tx.rs`：`probe_rebar_config_route` 只读探测；`run_rebar_route_chain` 在
+  同一 pair 回调/同一 SBR 与 Stage B 已保存事务内执行同复位域回退（`xve_pair →
+  cya_cfg`），仅在上一条路线返回且其 `restore_*_or_halt` 已验证 baseline 恢复后推进；
+  恢复验证失败直接停机，没有回退；config 路线不带回退；`run_rebar_with_route` 拒绝
+  未解析的 `Auto`（零写 `EINVAL`）。
+- `loader/src/rebar_place.rs`：`RebarRealloc::Auto` 记录模式，正常 `best-effort` 规划
+  成功时输出无需 reclaim，规划无解时在同一只读规划阶段升级到 sibling-shrink 再规划。
+- 测试：`txini` 单测覆盖 auto 解析、家族候选表、`auto_plan`（probe 成功/失败、Ampere
+  cap 过滤、Ada/未知家族）、realloc auto 的 `allows_expand`/`reclaims_siblings`；
+  diag/tx 双 EFI 构建通过。
 
-## 3. `rebar_realloc = auto` 回退设计（提案）
+## 3. `rebar_realloc = auto` 回退设计（已实现）
 
 现有档位：
 
@@ -119,7 +131,7 @@ rebar_route = auto
 | `best-effort` | 单一只读规划梯：InPlace → Move → Expand（父根口 PF 窗口，GCD/`_CRS` ceiling） |
 | `best-effort-with-reclaim` | 在 `best-effort` 全部梯子都无法放置时，回收非目标链 sibling root port 的 PF 窗口后重新规划 |
 
-建议新增：
+已新增：
 
 ```text
 rebar_realloc = auto
@@ -128,8 +140,13 @@ rebar_realloc = auto
        (sibling root-port shrink + 同一 Stage B 事务内重新规划)
 ```
 
+- 已实现为 `RebarRealloc::Auto`：`allows_expand()=true`、`reclaims_siblings()=true`；
+  先跑与 `best-effort` 完全相同的只读规划（InPlace → Move → Expand，含 GCD free-MMIO
+  → validated `_CRS`/legacy ceiling 回退）；仅当 `placement.is_none()`（尚未写任何
+  寄存器）时在同一规划阶段进入 reclaim 候选计算，日志明确输出
+  `REBAR-PLACE: AUTO ladder - ... escalating to best-effort-with-reclaim ...`。
 - `auto` 不包含 `shift-only`；**`shift-only` 仅作为 legacy/manual 档保留**（需要严格禁止
-  桥窗口写的老配置继续显式使用）。
+  桥窗口写的老配置继续显式使用，`allows_expand=false`、`reclaims_siblings=false`）。
 - `best-effort-with-reclaim` 保持显式值，语义等同于 auto 的最终阶梯（便于锁定实验条件/
   证据复现）；`auto` 只是默认按“最小侵入优先、必要时才 reclaim”顺序自动选择。
 - 回退发生在 **Stage B 的只读规划阶段**：`best-effort` 无解时尚未写任何寄存器，升级到

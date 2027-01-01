@@ -5030,10 +5030,32 @@ fn restore_rebar_mmio_or_halt(
     }
 }
 
+/// Read-only feasibility probe for `rebar_route = auto`'s config-space
+/// candidate. Opens the strict config transport (PciIo extended config first,
+/// validated ECAM fallback) and reads every register `run_rebar_config`
+/// needs: BAR1 lo/hi, `0x610` override, `0xbbc` supported mask, `0xbc0`
+/// control. Any unavailable or implausible register returns Err so the
+/// caller can zero-write fall back before claim/SBR; this probe never writes.
+pub fn probe_rebar_config_route(pci: &PciIo) -> Result<(), &'static str> {
+    use crate::config_access::ConfigAccess;
+    let access = ConfigAccess::open(pci)?;
+    let _bar1_lo = access.read_u32(0x14).ok_or("BAR1 low config unreadable")?;
+    let _bar1_hi = access.read_u32(0x18).ok_or("BAR1 high config unreadable")?;
+    let fb = access.read_u32(0x610).ok_or("cfg 0x610 unreadable")?;
+    let mask = access.read_u32(0xbbc).ok_or("cfg 0xbbc unreadable")?;
+    let ctl = access.read_u32(0xbc0).ok_or("cfg 0xbc0 unreadable")?;
+    if fb == 0xffff_ffff || ctl == 0xffff_ffff || mask == 0 || mask == 0xffff_ffff {
+        return Err("ReBAR config registers implausible (all-ones or empty mask)");
+    }
+    Ok(())
+}
+
 /// Select the active ReBAR activation route (`rebar_route` in tx.ini).
 /// `XvePair` is the default 0x88610 advertisement + 0x88bc0 selection pair;
 /// `CyaCfg` is the Cyridd/cmpunlocker XVE activation-register route; `Ecam`
-/// keeps the legacy ECAM-direct XVE pair route.
+/// keeps the legacy ECAM-direct XVE pair route; `Config` is the Turing
+/// config-space override. `Auto` is resolved by the caller (per family and
+/// read-only candidate probe) before reaching this function.
 pub fn run_rebar_with_route(
     gpu: &TxGpu,
     pci: &PciIo,
@@ -5051,6 +5073,72 @@ pub fn run_rebar_with_route(
                 "REBAR-SEC2CFG: REFUSED - Ada SEC2 CYA/CFG payload backend requires an explicit pinned falcgen bar1 payload asset and hardware-gated SEC2 execution; not enabled in this build (host CYA/CFG writes would be ignored on Ada); zero writes"
             );
             Err(TxError::ENodev)
+        }
+        txini::RebarRoute::Auto => {
+            info!(
+                "REBAR-ROUTE-AUTO: internal error - unresolved rebar_route = auto reached run_rebar_with_route; refusing with zero writes"
+            );
+            Err(TxError::EInval)
+        }
+    }
+}
+
+/// Run a resolved route plus an optional same-reset-domain fallback chain
+/// (`rebar_route = auto` resolves `xve_pair -> cya_cfg` on Ampere/Turing
+/// after the config candidate is unavailable). Every Err returned by the
+/// concrete route functions is either a pre-write refusal or a failure whose
+/// restore was read-back verified by the route's `restore_*_or_halt` helper
+/// (an unverified restore halts inside that helper and never returns here),
+/// so advancing to the next same-domain route inside the same Stage B saved
+/// transaction is safe. `used` records the concrete route that verified; it
+/// stays None on total failure. Config-space routes are never advanced to an
+/// SBR-requiring route after any write (the caller gives config no fallback).
+pub fn run_rebar_route_chain(
+    gpu: &TxGpu,
+    pci: &PciIo,
+    size_idx: u32,
+    adv_field: u32,
+    route: txini::RebarRoute,
+    fallbacks: &[txini::RebarRoute],
+    used: &mut Option<txini::RebarRoute>,
+) -> Result<(), TxError> {
+    *used = None;
+    let mut current = route;
+    let mut next_idx = 0usize;
+    loop {
+        match run_rebar_with_route(gpu, pci, size_idx, adv_field, current) {
+            Ok(()) => {
+                *used = Some(current);
+                return Ok(());
+            }
+            Err(e) => {
+                // Never advance from config-space to a route that needs SBR
+                // after a write; and only same-reset XVE routes are valid
+                // fallback targets.
+                if current == txini::RebarRoute::Config || next_idx >= fallbacks.len() {
+                    return Err(e);
+                }
+                let next = fallbacks[next_idx];
+                if matches!(
+                    next,
+                    txini::RebarRoute::Config
+                        | txini::RebarRoute::Ecam
+                        | txini::RebarRoute::Sec2Cfg
+                        | txini::RebarRoute::Auto
+                ) {
+                    info!(
+                        "REBAR-ROUTE-AUTO: refusing invalid fallback candidate {:?} after {:?} failed ({e:?}); stopping",
+                        next, current
+                    );
+                    return Err(e);
+                }
+                next_idx += 1;
+                info!(
+                    "REBAR-ROUTE-AUTO: {:?} failed ({e:?}) with baseline restored/verified - trying same-reset fallback {:?}",
+                    current, next
+                );
+                current = next;
+            }
         }
     }
 }
