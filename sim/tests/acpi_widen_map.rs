@@ -14,7 +14,6 @@ use std::collections::HashMap;
 const PML4: u64 = 0x1000;
 const PDPT: u64 = 0x2000;
 const PD: u64 = 0x3000;
-const PT: u64 = 0x4000;
 const FIRST_ALLOC: u64 = 0x10_0000;
 
 struct FakeMem {
@@ -185,7 +184,7 @@ fn splitting_readonly_2m_leaf_preserves_flags_and_pat() {
     let sib = m.read(pt + ((target >> 12) + 4 & 0x1ff) * 8);
     assert_eq!(sib & pc::PTE_WRITABLE, 0);
     assert_ne!(sib & pc::PTE_PAT_4K, 0);
-    verify(&m, PML4, base_2m, 2 << 20).is_err(); // siblings remain read-only
+    assert!(verify(&m, PML4, base_2m, 2 << 20).is_err()); // siblings remain read-only
 
     let mut txn = txn;
     assert!(pc::rollback(&mut m, &mut txn));
@@ -310,4 +309,63 @@ fn verify_window_catches_readonly_and_unmapped() {
         (base + (2 << 20)) | pc::PTE_PRESENT | pc::PTE_WRITABLE | pc::PTE_PS,
     );
     assert!(verify(&m, PML4, base, 2 << 20).is_err());
+}
+
+struct LimitedMem {
+    inner: FakeMem,
+    remaining_allocs: usize,
+}
+
+impl pc::TableMem for LimitedMem {
+    fn read_u64(&mut self, addr: u64) -> u64 {
+        self.inner.read_u64(addr)
+    }
+
+    fn write_u64(&mut self, addr: u64, value: u64) {
+        self.inner.write_u64(addr, value);
+    }
+
+    fn alloc_page(&mut self) -> Option<u64> {
+        if self.remaining_allocs == 0 {
+            return None;
+        }
+        self.remaining_allocs -= 1;
+        self.inner.alloc_page()
+    }
+}
+
+#[test]
+fn out_of_pages_fails_closed_and_rolls_back() {
+    let base = 0x60_0000_0000u64;
+    let idx = entry_index(base);
+    let mut m = LimitedMem {
+        inner: FakeMem::new(),
+        remaining_allocs: 1, // PML4->PDPT succeeds; PDPT->PD runs out of pages.
+    };
+    let err = pc::map_identity_range(&mut m, PML4, base, 2 << 20).unwrap_err();
+    assert_eq!(err.error, pc::MapError::OutOfPages);
+    assert_eq!(err.txn.allocs.len(), 1);
+    assert_eq!(err.txn.changes.len(), 1);
+    let mut txn = err.txn;
+    assert!(pc::rollback(&mut m, &mut txn));
+    assert_eq!(m.inner.read(PML4 + idx[0] * 8), 0);
+    assert!(!mapped_writable(&m.inner, PML4, base));
+}
+
+#[test]
+fn reserved_pml4_ps_and_corrupt_table_are_rejected() {
+    let base = 0x40_0000_0000u64;
+    let idx = entry_index(base);
+    let mut m = FakeMem::new();
+    m.set(PML4, idx[0], base | pc::PTE_PRESENT | pc::PTE_PS);
+    let err = pc::map_identity_range(&mut m, PML4, base, 2 << 20).unwrap_err();
+    assert_eq!(err.error, pc::MapError::ReservedPml4Ps);
+    assert!(err.txn.changes.is_empty());
+
+    let mut clean = FakeMem::new();
+    for bad_cr3 in [0u64, 1u64 << 48] {
+        let err = pc::map_identity_range(&mut clean, bad_cr3, base, 2 << 20).unwrap_err();
+        assert_eq!(err.error, pc::MapError::CorruptTable);
+        assert!(err.txn.changes.is_empty());
+    }
 }
