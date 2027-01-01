@@ -7,6 +7,17 @@
 secondary bus reset、修 PCI CMD、OVR race、按序重载与验证串成一条命令；操作步骤、前提和
 边界以 FAQ 为准。
 
+## Loader 侧前提（`tx.ini` 怎么写）
+
+系统内 race 能成功的前提是 UEFI loader 在这个 boot 里已经把所需门打开并留在解锁值。当前主线（rc6+）的默认 Ada 6 写载荷 `v67-ad102-four-plm.bin`（SHA-256 `4964b490…`，`fnv1a32=0x88990799`）打开 `FEAT_PLM`、`XVE_PLM` 和 `RECONFIG_PLM(0x8200d8)`；loader 写入 `SS0=0x88888888`、`SS1=0x8` 并保持门 open 交棒。具体配置边界：
+
+- **`relock` 不要启用**：它会在 post-FLR 关闭 `FEAT_PLM`，Linux `--ovr-race` 的 preflight 会直接拒绝。
+- **`tpc_unlock` / `tpc_lock` / `gpc_unlock` / `ring_enum` 留空**：这些是 Turing loader TPC-EDIT 路径，不是 OVR 配置；在 Ada 上 `tpc_unlock`/`gpc_unlock` 会被 `UnlockUnsupported` 隔离跳过，`tpc_lock` 写入的 `OPT/CTRL` 位也会被 OVR plan 拒绝。
+- **`rebar` 省略或 `rebar = 0/0`**：Linux 完整事务会做 SBR，SBR 清除 reset 域里的 XVE ReBAR pair，loader 写的 ReBAR 不会保留；`quadro` 默认 ON 独立于 OVR（不需要时可 `quadro = false`）；`acpi_patch` 不是 OVR 前提。
+- **Linux preflight 门槛**：`RECONFIG_PLM==0xffffffff`、`FEAT_PLM==0xffffffff`、`SS0==0x88888888`、`SS1==0x8`，且 12 个 `GPC_OVR` 槽无残留；Windows 单卡 `ssdiag --ovr-race` 的直接门槛主要是 family 与 `RECONFIG_PLM`/OVR 状态，不同时强制 FEAT/SS。
+
+完整的 `tx.ini` 键说明、最小模板与现场 profile 见 [tx-ini OVR 配置指南](tx-ini.md#ovr-race)；操作步骤与边界见 [FAQ Linux OVR](faq.md#ovr-linux)。
+
 ## 为什么 loader 之后 CUDA 仍只认 20 SM
 
 UEFI loader 在固件阶段打开的 `FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x8` 和
@@ -58,6 +69,7 @@ devinit 时才会接受 OVR 扩展后的拓扑。这也解释了只重载驱动�
 
 - [#555 报告与完整日志](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)
 - Linux OVR 操作与边界：[FAQ](faq.md#ovr-linux)
+- Loader 侧前提与 `tx.ini` 配置：[tx-ini OVR 配置指南](tx-ini.md#ovr-race)
 - Linux OVR 先例与机制：[issue391-ad106-2805-linux-ovr](evidence/issue391-ad106-2805-linux-ovr/README.md)（#391）
 - AD104 Linux 先例：[issue237-2786-ad104-linux-ovr-1228](evidence/issue237-2786-ad104-linux-ovr-1228/README.md)
 - `_bound_driver_name()` 修复：[PR #392](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/392)

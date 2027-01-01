@@ -14,6 +14,9 @@
 - [雷电 3/4/USB4 eGPU 能保留解锁吗？](#thunderbolt)
 - [Secure Boot 开着能用吗？（自签）](#secureboot)
 - [确认倒计时被“幽灵按键”中止（卡键）](#ghost-key)
+- [16/20/30/40 系分别能解锁什么？（能力总表）](#unlock-matrix)
+- [50 系（RTX 50 / Blackwell）能解锁吗？](#blackwell-50)
+- [为什么 RTX 30 系不能解锁核心/TPC？（GA10x）](#ga10x-no-core-unlock)
 - [怎样在系统内检查或修复解锁？](#ssdiag)
 - [OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？](#ovr-code43)
 - [Linux 上怎么做 OVR TPC 解锁？为什么热 race 需要 secondary bus reset？](#ovr-linux)
@@ -62,7 +65,7 @@ maker 在本地 `usbroot/` 输出资产（`*.bin` 平铺在该目录，另已建
 
 **`-Out G:\` 在 Windows PowerShell 5.1 上会报 `New-Item : The path is not of a legal form`**（盘符根以 `\` 结尾，`New-Item -Path` 不接受；[#195](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/195)）。脚本创建目录时会自动剥掉尾反斜杠；若用旧包，改传 **`-Out G:`**（不带 `\`）即可。
 
-maker 不带参数运行时自动识别制盘机上的 NVIDIA 显卡代际，只生成对应家族；`-Family` / `--family` 可显式指定 `ad102`（40 系）、`ga102`（30 系）、`tu10x`（20 系）、`tu11x`（16 系，含 CMP 30HX）、逗号并列的精确集合（如 `30,40`，混合代际机用）或 `all`（四代全家桶：`tu10x,tu11x,ga102,ad102`，一张盘服务多种卡）。多家族盘的文件是各家族清单的并集。两个脚本行为一致：`20`/`tu10x` 只产出 tu10x，`16`/`tu11x` 才产出 tu11x。显式选择的家族若未覆盖制盘机本机支持的卡，脚本会打印警告（例如 GTX 16 / `10de:1f95` 需要 `tu11x`，`-Family 20` 或 `-Family all` 不再静默产出一张启动时跳过它的盘）。`ssdiag`/`diag-unlock.py` 的 inventory 家族判定与 loader/maker 使用同一拆分：`0x1e02..=0x1f80` = `tu10x`，`0x1f81..=0x1fff` 与 `0x2182..=0x21d1` = `tu11x`（issue #348）。GTX 16 / CMP 30HX 现按 **20 系标准路径**解锁：下游 cmp30hx-unlocker 实测的四门 64 KB 金标 → 易失 fuse-shadow Row-0/1 re-sense（清 Gen3 禁用与 SM_SPEED_SELECT）→ 原厂签名复原 → clean post-Gen3 FLR；四个 PLM 门保持 OPEN，ReBAR 与 `tpc_unlock` 同标准可用。
+maker 不带参数运行时自动识别制盘机上的 NVIDIA 显卡代际，只生成对应家族；`-Family` / `--family` 可显式指定 `ad102`（40 系）、`ga102`（30 系）、`tu10x`（20 系）、`tu11x`（16 系，含 CMP 30HX）、逗号并列的精确集合（如 `30,40`，混合代际机用）或 `all`（四代全家桶：`tu10x,tu11x,ga102,ad102`，一张盘服务多种卡）。多家族盘的文件是各家族清单的并集。两个脚本行为一致：`20`/`tu10x` 只产出 tu10x，`16`/`tu11x` 才产出 tu11x。显式选择的家族若未覆盖制盘机本机支持的卡，脚本会打印警告（例如 GTX 16 / `10de:1f95` 需要 `tu11x`，`-Family 20` 或 `-Family all` 不再静默产出一张启动时跳过它的盘）。`ssdiag`/`diag-unlock.py` 的 inventory 家族判定与 loader/maker 使用同一拆分：`0x1e02..=0x1f80` = `tu10x`，`0x1f81..=0x1fff` 与 `0x2182..=0x21d1` = `tu11x`（issue #348）。GTX 16 / CMP 30HX 现按 **20 系标准路径**解锁：下游 cmp30hx-unlocker 实测的四门 64 KB 金标 → 易失 fuse-shadow Row-0/1 re-sense（清 Gen3 禁用与 SM_SPEED_SELECT；读回已证，TU116/TU117 无 Tensor/RT，尚无实测吞吐增益）→ 原厂签名复原 → clean post-Gen3 FLR；四个 PLM 门保持 OPEN，ReBAR 与 `tpc_unlock` 同标准可用。
 
 `F` 为 `ad102`、`ga102`、`tu10x` 或 `tu11x`：
 
@@ -956,6 +959,31 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 
 **BitLocker 附带发现（#220 报告，重要）**：TPM 绑定 PCR 0,2,4,11 的 BitLocker 机器上，**中止轮与解锁轮的引导链行为不同**（中止轮跳过了第二次 native-GOP 驱动加载）→ PCR[2] 度量不一致 → Windows 弹恢复密钥（事件 24707 `MismatchedPcr=2`），温启动不受影响。这是首条“引导链**行为差异**（而非 SB 状态变化）触发 PCR 度量失配”的现场记录：在 BitLocker TPM 绑定含 PCR[2] 的机器上，要么每次引导保持同一路径（都解锁或都中止），要么先挂起保护。FAQ 此前只覆盖 PCR[7]（SB 状态）与 PCR[1]（FFS 刷写）。
 
+<a id="unlock-matrix"></a>
+
+## 16/20/30/40 系分别能解锁什么？（能力总表）
+
+先分清两件事：**基础解锁**（解除 SM / Tensor 发射速率钳制、Quadro 硬件图形覆盖、ReBAR / 大 BAR1）和**核心开核**（回收被屏蔽的 TPC / SM / 整 GPC）不是同一套机制。四代都能做基础解锁；核心开核只有 GTX 16 / RTX 20（TU11x / TU10x）由 UEFI loader 在交棒前直接完成；RTX 40 只能由系统内 OVR race 回收 plain `[REC]` 切口；RTX 30（GA10x）目前不能回收核心。
+
+| 家族 | 速率（SS / Tensor） | Quadro 硬件图形 | 核心开核（TPC / SM / GPC） | 其它（Gen3 / ReBAR） | 主载体 / 路径 |
+| --- | --- | --- | --- | --- | --- |
+| **GTX 16**（TU116/TU117；CMP 30HX `2189`） | ⚠️ 标准 TU11x 流程经易失 fuse-shadow 清 `OPT_SM_SPEED_SELECT_*`（读回已证；**尚无实测吞吐增益**；TU116/TU117 本身没有 Tensor/RT 硬件） | ❌ 标准流程跳过（四门金标不开 `FEAT_PLM`，FEAT 也不活过 clean post-Gen3 FLR） | ✅ `tpc_unlock` 回收健康 `[OFF]`（GTX 1650 14→16 SM、1650 SUPER 20→24 SM）；`gpc_unlock` 两段式路径为候选（TU116/117 待逐卡实证）；`all-off-def` 仅诊断 | ✅ loader XVE pair ReBAR；清 3 条 Gen3 禁用影子 + policy/TLS；CMP 30HX 走标准 TU11x Gen3 | TU11x 四门 64 KB 金标 + fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR（四门保持 OPEN） |
+| **RTX 20**（TU102/TU104/TU106；CMP 40HX/50HX） | ✅ FEAT `SS0/SS1`（`0x409664`/`0x40966c`）：解除 FP16·FP32acc 张量半速（最高约 2×）；默认 no-FLR 交棒 | ✅ 默认同时开启（`0x409654`，读回 `0x409660`；RTX 2070 OpenGL 路径 26–36×） | ✅ `tpc_unlock`（RTX 2080 Ti 34→36 TPC / 68→72 SM；2060 移动 30→34/36 SM）；✅ `gpc_unlock` 两段式 PCIe FLR（RTX 2060 30→44 SM 首证；TU102/TU106 逐卡候选；T10 无 FLR 不适用）；`all-off-def` 仅诊断 | ✅ loader XVE pair ReBAR（可至 64 GiB）；CMP 40HX/50HX `cmp_gen3`（TU10x 六写） | TU10x 默认 8 门 `all-gates` 12 写金标（`v67-tu10x-four-plm.bin`）；Quadro / TPC / GPC 在同一事务内 |
+| **RTX 30**（Ampere GA10x；CMP 90HX） | ✅ FEAT `SS0/SS1`（`0x82381c`/`0x823820`）：解除 FP16/BF16/TF32 半速（最高约 2×）；AON 状态活过 FLR | ✅ 默认同时开启（`0x823808`，读回 `0x823814 & 0x33f == 0x300`；GA102 3080 Ti FE 27.95× 等） | ❌ **当前无法回收**：消费卡切口在 OPT 平面，Row-0/1 re-sense 被 DSOV / `0x821058=1` 封死，6/27/59 写都返回 `ResenseBlocked`；显式实验臂仅 fail-closed 探针，自动模式 / `gpc_unlock` 拒绝（详见[下一章](#ga10x-no-core-unlock)） | ✅ 原生 ReBAR + loader 放置/扩窗；实验性 `ecc` / `rebar_cap` / `sriov` 默认 OFF（需自定义 all-AON 载荷，非开核） | GA102 默认 1 写金标（`FEAT_OVR_PLM`）；实验 TPC-EDIT 需自定义 6 写 / 59 写载荷 |
+| **RTX 40**（Ada AD10x） | ✅ FEAT `SS0/SS1`（`0x82381c`/`0x823820`，门 `FEAT_OVR_PLM 0x823804`）：解除 FP16/BF16/TF32/FP8 半速（最高约 2×）；AON 活过 FLR | ✅ 默认同时开启（`0x823808`，读回 `0x823814`；同 30 系寄存器路径，Ada 实机读回待补） | ⚠️ **仅 plain `[REC]` 切口**：系统内 `--ovr-race` 三阶段恢复（4050 Laptop 20→22 SM，另有 20→24 现场；4080 76→80 SM；4090 128→130 SM）；`[OPT]` / `[DEF]` / CP / 整 GPC 禁用不可回收；`tpc_unlock` / `gpc_unlock` 不支持 | ✅ 原生 ReBAR + unlock-first 反序 XVE pair（4090 48G 可试 64 GiB 档，受平台窗口约束）；实验性 `ecc` / `rebar_cap` / `sriov` 暂缓 | 默认 6 写 `v67-ad102-four-plm.bin`（`FEAT_PLM + XVE_PLM + RECONFIG_PLM`，SHA-256 `4964b490…`）；OVR 由系统内 `ssdiag` / `diag-unlock.py` 完成 |
+| Pascal 及更早 / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — | 无可用载体（Blackwell 无 SEC2、PL3-only；GA100 无软件写位） |
+
+表注：
+
+- **GTX 1650 TU106 版 `1f0a`**：挂 GTX 16 品牌但用 RTX 20 系 **TU106 die**，走 TU10x 路径；rc7 整 GPC + TPC 复活 14→36 SM（CUDA +157%），Tensor/RT 阵列随 SM 恢复（GTX 变 RTX 能力）；开核后目前需 GSP 驱动模式，legacy 下 Windows 报 Code 43。只有 TU106 版 1650 含该隐藏硬件；TU116/TU117 确实没有 Tensor/RT。
+- **RTX 3050A Laptop `28e3`**：挂 RTX 30 品牌但用 **Ada AD107 die**（不是 GA10x），走 Ada `ad102` 资产族做标准 SS / Quadro / ReBAR；只读扫描显示整 GPC OPT/DEF + DEF TPC、0 RECONF、0 fuse/OFF，无核心开核候选（Ada OVR 只取消 plain `[REC]`，不适用）。
+- **CMP 矿卡按硅片而非品牌归类**：30HX `2189` = TU116（16 系 TU11x 路径）；40HX `1f0b` = TU106、50HX `1e09` = TU102（20 系 TU10x 路径；40HX 上游有 +2 SM/TPC 34→36 实证，本仓 +2 SM/TPC 扩展延后；50HX 现场 56→70 SM）；90HX `220d` = GA102（同 30 系核心限制）；170HX = GA100（无软件路径）。
+- **“RTX 30 兼容 / 可解锁”只指基础解锁**（速率 / Quadro / ReBAR），不代表能回收 SM/TPC/GPC；原因见[为什么 RTX 30 系不能解锁核心/TPC](#ga10x-no-core-unlock)。
+- **`tpc_unlock` / `gpc_unlock` 是 Turing loader 路径**：GTX 16 / RTX 20 直接在 UEFI 交棒前完成；Ada 上被 `UnlockUnsupported` 隔离跳过，核心只能靠系统内 OVR race；GA10x 只有显式实验探针。
+- 所有状态均易失、每次引导重放；解锁与 ReBAR 等拓扑改动不兼容 S3（见 [sleep](#sleep) / [ReBAR 与 S3](tx-ini.md)）。逐卡实测与限制以[完整兼容性矩阵](compatibility.md)、[Turing TPC 解锁矩阵](turing-tpc-unlock-matrix.md)和[门清单](gate-inventory.md)为准。
+
+<a id="blackwell-50"></a>
+
 ## 50 系（RTX 50 / Blackwell）能解锁吗？
 
 **现在不能。** 钳制和门本身与 40 系同形且更硬：GB206 的熔丝 `FMLA32/IMLA1/2/4=3`、`FEAT_OVR_PLM=0xfffffb8f`（仅固件内部的 PL3 层可写），主机写 3/3 静默丢弃；同 die 的 RTX PRO 6000 满速，证明是产品分割。
@@ -963,6 +991,68 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 真正断在引导链：Blackwell **没有 SEC2 阶段**（FSP→GSP BootROM→加密 FMC→GSP-RM），也就没有 40 系那种"签名 booter 栈溢出 → ROP 写 PLM"的载体。公开世界没有 GB20x booter，debug FMC 与 prod 的密文逐字节相同、只有签名不同且无槽表。所以**换 U 盘跑也打不开门**，`ssdiag --reapply` 会正确拒绝。
 
 可以做的：ssdiag / diag-unlock / U 盘 SAMPLE 都会记录它的 FEAT 块和熔丝（只读）。读数纪律：`READOUT_1` 是熔丝镜像、字段位不连续，且 Blackwell 的 `3` 约等于半速而不是 Ada 的 1/8；SS0/SS1 非零只是影子态，nibble 的 bit3 全清才是"熔丝生效"。机理、探索现状与还开着的面见 [blackwell-gb20x-status](blackwell-gb20x-status.md)（[#168](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/168)）。
+
+<a id="ga10x-no-core-unlock"></a>
+
+## 为什么 RTX 30 系不能解锁核心/TPC？（GA10x）
+
+**先划边界：RTX 30 系不是“完全不能解锁”。** 算力速率（FEAT `SS0/SS1` 解除 Tensor 半速）、Quadro 硬件图形覆盖（`0x823808`）、ReBAR / 大 BAR1 等基础解锁都可用；**不能的是 SM / TPC / 整 GPC 核心回收**。常见“30 系兼容 / 可解锁”只指前者，不代表能开核。
+
+### 1. 30 系消费卡的切口在 OPT 平面，OVR 公式管不到
+
+GA10x/Ada 的每 GPC TPC 状态由三层叠加决定：
+
+```text
+STATUS = OPT | (RECONF & ~OVR) | CTRL
+```
+
+对应寄存器：`OPT_TPC_GPCx_DISABLE` `0x820760+4g`、`RECONF` `0x820788+4g`（Ada GPC6..11 重定位到 `0x820b94`/`0x821218`/`0x82121c`/`0x821238`/`0x82123c`/`0x82125c`）、`CTRL_OPT_TPC_GPCx` `0x820838+4g`、`GPC_OVR` `0x820a40+4g`、`STATUS_OPT_TPC_GPC` `0x820c38+4g`、`RECONFIG_PLM` `0x8200d8`。
+
+- **OVR 是读出覆盖层，不是影子编辑**：`GPC_OVR` 只把 `RECONF` 位从公式里屏蔽掉，底层 `OPT`/`RECONF` 影子仍是 stock。因此它只对 plain `[REC]` 切口（`OPT=0, RECONF=1, CTRL=0`）有效。
+- **归档的 GA102 / GA104 / GA106 / GA107 消费卡样本，被屏蔽的 TPC 都是 OPT 平面切口**（`OPT=1`、`RECONF=0`），不是 plain RECONF。OVR 公式对它们预测“无效果”。
+- **实机验证**：GA104 `2484` 上显式 `--gpc 0 --ovr-mask 0x1` 的 OVR 写入读回锁存 `0x0 → 0x1 → 0x0`，但 `STATUS_OPT_TPC_GPC0 0x820c38` 全程保持 `0x31`，结果为 `PROBE-OK` / `NO-STATUS-EFFECT`（[#169 评论 8216334856](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/169#issuecomment-8216334856)，归档 [README](evidence/issue169-2484-zotac-ga104-probes-1230/README.md)）；GA102 两处 OPT 切口同样 `PROBE-OK` / `NO-STATUS-EFFECT`（#169 / #404 归档）。探针没有触发驱动绑定，也没有把无效果伪装成解锁。
+
+### 2. Turing 的 Row-0/1 re-sense 路径被硬件/OTP 级锁死
+
+Turing（GTX 16 / RTX 20）能开核，是因为 Row-0/1 重感应会清掉 `DISABLE_SW_OVERRIDE` 锁存并允许直写 fuse-shadow；GA10x 上这条路径被多层硬件门挡住：
+
+- **`SECURE_FUSE_RESENSE_DISABLE`（`0x821058`）stock = 1**。该锁存由硬件 POR FSM 在 BROM / FWSEC / DevInit 之前锁存；实测宿主 PL0 写 0 被丢弃；六写 heavy-secure payload 中 `0x821058=0` 也读回 `1`，而同一写链其余五个写全部落地——说明拦截在硬件/重感应层，不是载荷写链问题。
+- **`DSOV`（`DISABLE_SW_OVERRIDE`，`0x820084`）= 1**。DSOV 锁存下，直接写 `OPT_TPC_GPCx_DISABLE` 等 OPT 影子会被丢弃；`DEBUGCTRL` 写也不锁存。
+- **`DEBUGCTRL`（`0x021060`）bit 5（`0x20`，Turing 的 `SENSE_ZERO`）在 GA102 未接线**：PL0 开 `0x8200e0=0xffffffff` 后与 SEC2 L3 都读出精确 11-bit wired mask `0x0001f89d`（bits `0,2,3,4,7,11,12,13,14,15,16`），bit5 不在位；GA104 `2484` 同样写 bit5 不锁存。`DEBUGCTRL` bit22 也未实现。
+- **`FUSE_CTRL`（`0x021000`）= 3（`CMD_SENSE_CTRL`）在锁存下是 no-op**：写后 `FUSE_CTRL` 仍读回 IDLE `0xe0040000`、`shadows_changed=0`、DSOV 保持 1；绕过 loader 直接写 `DEBUGCTRL` + `FUSE_CTRL=3` 时，`RESENSE_NORMAL` / `RESENSE_RECORD` 被硬件门控，`RESENSE_FPF` / `KFUSE` 虽执行但只清 `CRC_STATUS` 并改 `KFUSE_KEYSET_STATUS`，**0/960 OTP shadows 改变**。
+- **多写载荷与更激进的 heavy-secure 尝试都失败**：GA102 `2206`/`2216`/`2208`、GA104 `2484` 的 **6 写 / 27 写 / 59 写**全门 payload 均返回 `ResenseBlocked` / 目标不变（#404、#421、#169、#470）。59 写把 13/13 门全开、开满 22/22 NV_FUSE PLM 后仍无隐藏 fuse/floorsweep bank；`FBPA 0x9a0148` heavy-secure 写被拒（保持 `0xffffff0f`）；`RED_SWITCH` 打开后 cut TPC slots 读写仍 `0xbadf1300`；PRI ring 重枚举按 DSOV 锁定的 STATUS 再次剪枝。
+- **代表性现场负结果**：#404（GA102 `2206`，6 写与 59 写均 `ResenseBlocked`，两次失败交棒后出现 Code 12 `0xC0000018`，完全断电约 30 s 恢复，原因未定）；#421（GA102 `2216` `AdaddaRx`：0 DEF/CP、两个健康 OPT cut `GPC1.TPC0`+`GPC2.TPC0`，6 写与 59 写仍 34→34 TPC，OVR `PROBE-OK`/`NO-STATUS-EFFECT`）；#470（另一张 GA102 `2206`：6 写与 59 写均 34→34）；#414（AD104 `2783`：GPC0.TPC0 OPT cut 四态不变，`DSOV=1`、`0x821058=1`，验证 `STATUS = OPT | (RECONF & ~OVR) | CTRL`）。
+- **不是“缺一个 PLM 门”**：所有可见 PLM 门已开、更重的 heavy-secure 载荷也试过，仍打不破 `0x821058=1` / DSOV=1 / bit5 未接线这道墙。具体硬件/OTP 层实现细节尚未完全解码，这是开放问题（见 [open-questions.md](open-questions.md) 与 [cmp-fuse-shadow.md](cmp-fuse-shadow.md) §13）。
+
+### 3. Loader 当前对 30 系做了什么（仅 fail-closed 实验探针）
+
+- GA10x 上 loader 只对三个 TPC 层探针开放显式 `tpc_unlock` / `tpc_lock`，且限于五个消费级 die：GA102 `0xB72`、GA103 `0xB73`、GA104 `0xB74`、GA106 `0xB76`、GA107 `0xB77`（GA100 `0xB70` 在外）。
+- 需要自定义 GA102 六写载荷（打开 `FEAT_OVR_PLM`、`RECONFIG_PLM`、floorsweep 门 `0x8200d0`、DEBUGCTRL 门 `0x8200e0`，并尝试 heavy-secure 写 `0x821058=0` 与直写 `0x820760=0`）。stock 下 `0x821058` 读回仍为 1 → 返回 `ResenseBlocked`（**零 host sense / 零目标写**），按 #554 的 TPC-EDIT 隔离策略只跳过 TPC 阶段，基础 SS/Quadro 继续。
+- **自动模式与 `gpc_unlock` 仍拒绝**：`all-off` / `all-off-def` / `GPCx` 零写拒绝；`all-off-def` 即使可用也仅用于诊断，强开真缺陷 `[DEF]` 会导致驱动崩溃/黑屏（参考 D#358 TU116 1660 实例）。
+- 可选的 **59 写 all-gates fallback** 仍是 `UNPROVEN` 操作数链，只会把同样失败变成更多实验记录，不是开核路径。
+- **两条实验路径不要混用**：loader 的 GA10x TPC-EDIT/re-sense 六写探针（含 `0x820760=0` 直写）与系统内 OVR OPT probe（`ssdiag --ovr-race --gpc N --ovr-mask M` 或 `diag-unlock.py --gpc N --ovr-mask M`，需自定义六写载荷打开 `FEAT_OVR_PLM` + `RECONFIG_PLM`，预期 `PROBE-OK` / `NO-STATUS-EFFECT`）是两条不同路径；六写探针里的 `0x820760=0` 若落地会改变目标 STATUS，破坏 OVR probe 的“目标仍 disabled”前置。**两者都不能作为日常开核承诺**；30 系 `tx.ini` 没有“打开 OVR 解锁”的开关（见 [tx.ini OVR 配置指南](tx-ini.md#ovr-race)）。
+
+### 4. 命名与跨品牌例外（别把“30 系”当成一个 die）
+
+| 型号 / ID | 实际 die | 路径与结论 |
+| --- | --- | --- |
+| GTX 1650 TU106 版 `1f0a` | TU106（Turing） | 走 TU10x 路径；rc7 整 GPC + TPC 复活 14→36 SM，Tensor/RT 随 SM 恢复（GTX 变 RTX）；开核后需 GSP 驱动模式 |
+| CMP 30HX `2189` | TU116（GTX 16 系） | 走 TU11x 路径；同 16 系标准 `tpc_unlock`（健康 `[OFF]` 回收），不是 30 系核心限制 |
+| CMP 40HX `1f0b` | TU106（RTX 20 系） | 走 TU10x 路径；上游有 +2 SM/TPC 34→36 实证，本仓 +2 SM/TPC 扩展延后（`cmp_gen3` 仅最小 Gen3 阶段） |
+| CMP 50HX `1e09` | TU102（RTX 20 系） | 走 TU10x 路径；D#493 实机 12 写 all-gates + 两段式 FLR：56→70/72 SM（GPC3 整组 + GPC0.TPC0 健康，GPC1.TPC5 真缺陷）；Gen3 / GSP / Hot Reset 注意见 [矿卡 Hot Reset 警告](#cmp-mining-hot-reset) |
+| CMP 90HX `220d` | GA102（Ampere） | 与 30 系消费卡相同的 OPT / DSOV 限制，无核心开核路径 |
+| CMP 170HX | GA100 | 不在支持范围；无公开软件写位（仅物理 VFI/glitch 研究） |
+| RTX 3050A Laptop `28e3` | Ada AD107（不是 GA10x） | 只读扫描：GPC0 整组 OPT/DEF/CP 关闭 + `GPC1.TPC2` DEF/CP，0 RECONF、0 fuse/OFF、5 个受保护 DEF → **无核心开核候选**；基础 SS/Quadro/ReBAR 按 Ada `ad102` 路径正常支持（#491） |
+
+### 5. 证据状态与诚实边界
+
+| 状态 | 内容 |
+| --- | --- |
+| **已建立** | GA10x 的基础解锁（SS/Tensor、Quadro、ReBAR）可用；归档消费卡样本的 TPC 切口在 OPT 平面（`RECONF=0`）；OVR 公式只取消 `RECONF & ~OVR`；stock `0x821058=1` / `DSOV=1`；GA102/GA104 `DEBUGCTRL` bit5 未接线；`FUSE_CTRL=3` 锁存下为 no-op；6/27/59 写与 heavy-secure 清锁存均不落地 |
+| **观察性否定** | GA102（`2206`/`2216`/`2208`）与 GA104（`2484`）多卡：6/27/59 写全 `ResenseBlocked`、TPC 34→34；OVR 探针 `PROBE-OK` / `NO-STATUS-EFFECT`；公开渠道无 30 系核心开核成功样本（#169、#404、#421、#470、#414；汇总见 [cmp-fuse-shadow.md](cmp-fuse-shadow.md) §12–§13 与 [gate-inventory.md](gate-inventory.md)） |
+| **开放 / 未证明** | 硬件/OTP 锁存的具体实现层与是否还有未公开写路径；是否有任何未来或未归档的 GA10x SKU 使用 plain `RECONF` 切口（归档样本均为 OPT，故没有；若有，理论上属 OVR 适用范围，但目前无此样本）；VFI/物理故障注入等不在软件工具范围 |
+
+**“所有归档样本 RECONF=0”是强负证据，不是数学证明。** 当前没有任何公开软件路径、也没有本工具的可用开关能回收 30 系消费卡核心；实验探针只用于采样与失败定位，不能当作解锁成功。安全约束不变：不要用 `all-off-def` 强开 `[DEF]`；不要把 GA10x OVR OPT probe 当作解锁；不要把 GA10x TPC-EDIT 与 OVR probe 载荷混用；任何 STOP/异常后必须完全断电，不在同会话重试；读回是唯一判据。
 
 ## 怎样在系统内检查或修复解锁？
 
@@ -1030,7 +1120,9 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 
 ## OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？
 
-**安全使用警告（2026-12-31 补充，[#416](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/416#issuecomment-8242043662)）：** 在 Ada（AD102/AD103/AD104/AD107）或实验性 GA10x 上用 `ssdiag --ovr-race` 完成 TPC RECONF 解锁后，`GPC_OVR` 会留在 `RECONF`、`RECONFIG_PLM` 保持打开。此时若用设备管理器做**普通禁用→启用**、`pnputil /restart-device`、驱动重装/升级或任何让驱动重新初始化的操作，驱动启动时 `OVR=1` 已对签名 `SEC2 AHESASC` 可见；它会把扩展拓扑与 stock fuse 拓扑比对并失败（`SEC2_MBOX0=0x9F`），Windows 报 **Code 43**（`CM_PROB_FAILED_POST_START`）。这不是显卡损坏。
+**安全使用警告（2026-12-31 补充，[#416](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/416#issuecomment-8242043662)）：** 在 Ada（AD102/AD103/AD104/AD107）上用 `ssdiag --ovr-race` 完成 plain `[REC]` 切口的 OVR TPC RECONF 解锁后，`GPC_OVR` 会留在 `RECONF`、`RECONFIG_PLM` 保持打开。此时若用设备管理器做**普通禁用→启用**、`pnputil /restart-device`、驱动重装/升级或任何让驱动重新初始化的操作，驱动启动时 `OVR=1` 已对签名 `SEC2 AHESASC` 可见；观察上 AHESASC 会直接拒绝 `OVR != 0`（`SEC2_MBOX0=0x9F`），即使可见 `STATUS` 与 stock 相同也会失败（保持总 TPC 不变的 swap 实验同样失败），Windows 报 **Code 43**（`CM_PROB_FAILED_POST_START`）。这不是显卡损坏。**GA10x 的 `--ovr-race` 只是显式 `--gpc/--ovr-mask` 的实验 OPT probe**（典型 `PROBE-OK` / `NO-STATUS-EFFECT`，不触发驱动绑定），不是这里的“已完成 OVR 解锁”语境，不能按本节恢复。
+
+**Loader 侧前提**：rc6+ 默认 Ada 6 写 `v67-ad102-four-plm.bin`（SHA-256 `4964b490…`）打开 `FEAT_PLM + XVE_PLM + RECONFIG_PLM`；`relock` 必须未设（否则 post-FLR 关闭 `FEAT_PLM`），`tpc_unlock`/`tpc_lock`/`gpc_unlock` 等不要作为 OVR 配置。完整 `tx.ini` 写法见 [tx-ini OVR 配置指南](tx-ini.md#ovr-race)，Linux 侧前置与 SBR 及 #555 现场见 [Linux OVR 热重载：机理与 #555 现场证据](linux-ovr-hot-reload.md)。
 
 - **正确做法**：解锁后的每一次禁用/启用、重启设备或驱动重初始化都必须用 `ssdiag --ovr-race --sync-wpr --select <id>`（Linux 见 [Linux 上怎么做 OVR TPC 解锁](#ovr-linux)），由工具完成“禁用 → Phase 1 arm `OVR=1` → 启用 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`”的三段维护窗口；不要用设备管理器的普通开关。
 - **已经 Code 43 的救回**：只要有基本显示输出，Code 43 的 PCI function/BAR0 通常仍映射，`RECONFIG_PLM` 仍在；管理员重新运行同一条 `ssdiag --ovr-race --sync-wpr --select <id>` 即可救回，成功判据是最终 `device PnP after trigger: ... problem=0` 与设备管理器/驱动正常。
@@ -1040,7 +1132,9 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 
 ## Linux 上怎么做 OVR TPC 解锁？
 
-前提：本 boot 已由 UEFI loader 打开 `RECONFIG_PLM`；只支持 Ada 的 plain `[REC]` 切口（GA10x 需显式 `--gpc/--ovr-mask`）；需要 root。
+前提：本 boot 已由 UEFI loader 打开 `RECONFIG_PLM`（Linux preflight 还要求 `RECONFIG_PLM==0xffffffff`、`FEAT_PLM==0xffffffff`、`SS0==0x88888888`、`SS1==0x8`，且 12 个 `GPC_OVR` 槽无残留；Windows 单卡 `ssdiag --ovr-race` 的直接门槛主要是 family 与 `RECONFIG_PLM`/OVR 状态，不同时强制 FEAT/SS）；只支持 Ada 的 plain `[REC]` 切口；GA10x 的显式 `--gpc/--ovr-mask` 是实验 OPT probe（预期 `PROBE-OK` / `NO-STATUS-EFFECT`，不是解锁）；需要 root。
+
+loader 侧配置（默认 6 写 payload、`relock` 必须未设、`tpc_*` 留空、`rebar` 建议 `0/0`）见 [tx-ini OVR 配置指南](tx-ini.md#ovr-race) 与 [Linux OVR 热重载](linux-ovr-hot-reload.md)。
 
 ```bash
 sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr
@@ -1370,18 +1464,57 @@ Turing `0x91` 排查需核对实际 DMA 地址与可用显存，不能只看 HIG
 
 ## 解锁是怎样实现的？
 
-PLM 控制寄存器的写权限，主机不能直接改写受保护的覆盖值。本工具在 NVIDIA 驱动加载前执行签名固件引导链，经 Booter 中的 V67/ROP 路径打开相应权限，再写入速率覆盖值、读回并交棒系统。载入使用寄存器 portal；签名 DMA 是载荷触发链的一部分。
+**一句话：** PLM 管着寄存器写权限，主机/驱动不能直接改写受保护的覆盖值。本工具在 NVIDIA 驱动加载前执行已签名的原厂固件引导链（FWSEC → SEC2 Booter），借用 booter 自己的 heavy-secure 指令（V67/ROP）打开 PLM 门或修改 fuse-shadow，再写速率 / TPC 覆盖值并逐项读回，最后恢复原厂签名并交棒。**验签从未被骗，也没有执行未签名代码**；真正的洞在签名 DMA 长度（逐字取自 `WprMeta+0x50`，无上界）：主机把 64,000 B 的 V67 段盖进 SEC2 DMEM 栈区，用 booter 原有指令重排调用序完成写。全程不刷写 VBIOS、完全断电即复原。
 
-| 家族 | 执行与交棒检查 |
+### 共同底座：PLM、签名引导链与读回纪律
+
+- **PLM（Privilege Level Mask）**：每个寄存器块配一个权限位图；默认 `0xffffff8f` = 各层可读、只有 L3（heavy-secure，认证固件内部）可写，主机 L0 写被静默丢弃；写 `0xffffffff` 后主机才能写该块。不同族门不同：Turing `FEAT_PLM 0x409650`，Ampere/Ada `FEAT_PLM`（`FEAT_OVR_PLM`）`0x823804`；XVE/ReBAR、`RECONFIG_PLM` 等另有独立门。读回垃圾要分桶：`0xbadf5040` = 特权违规（PLM 挡了），`0xbadf1100` = 未解码，`0xbadf20xx` = 物理 floorswept，不能一律报“不可读”。
+- **引导链**：驱动加载时本来就会从 VBIOS 取 FWSEC 在 GSP 上点火建立 WPR2，再送签名 Booter 到 SEC2。解锁发生在“送 Booter”这一步：V67/ROP 载荷只改写入目标（PLM 或 fuse-shadow），执行流仍是已签名的原厂 booter 指令（哈佛架构 IMEM 不可写，ROP 只能重排调用序）。因此它不绕过验签，也不依赖未签名代码执行；FWSEC/Booter 微码跨驱动版本逐位恒定，与驱动版本解耦。
+- **两类写入对象**：一类是 **FEAT / 配置覆盖**（速率 selector `SS0/SS1`、Quadro、ReBAR、走查寄存器），大多位于常开岛（AON）或 reset 域——Ada/Ampere 的 AON 覆盖活过 FLR，Turing 的 FEAT 不活过 FLR。另一类是 **fuse-shadow 编辑**（Turing 的 `0x21xxx` 移位行）：先 Row-0/1 重感应清 `DISABLE_SW_OVERRIDE` 锁存、置 `EN_SW_OVERRIDE=1`，再直接改 `OPT_*/CTRL_*` 影子；这是 Turing 开核的机理，也是 RTX 30 被硬件门挡住的同一层面。
+- **读回是唯一判据**：marker / HALT / PLM 翻转只证明载荷执行过；还必须读回目标寄存器、选择器、STATUS，检查 `POST-FLR` / `POST-GOP` 存活和交棒前 `HANDOFF-OUT`。状态码、返回码和自检输出都不算执行证明；任何 STOP/异常后必须完全断电，不在同会话重试。
+- **代际边界**：四代都有 SEC2 / Booter 载体；Blackwell 没有 SEC2 阶段，所以 50 系连门都不存在；GA100 没有公开软件写位。所有解锁均易失、每次引导重放；S3 不经过 loader 会丢失，`tpc_unlock`/`gpc_unlock`/ReBAR 等拓扑改动对 S3 同样不友好。
+
+### GTX 16 / TU11x：四门金标 + fuse-shadow re-sense + clean post-Gen3 FLR
+
+- **载体**：四门 64 KB 金标 `v67-tu11x-four-plm.bin` 打开 `DEBUGCTRL_PLM 0x0210e0`、`FLOORSWEEP_PLM 0x0210dc`、`XVE_B_PLM 0x088ab4`、`XP3G_PLM0 0x08e1b0`，四门保持 OPEN。
+- **流程**：易失 fuse-shadow Row-0/1 re-sense（清 3 条 Gen3 禁用影子与 7 个 `OPT_SM_SPEED_SELECT_*` `0x0217d4..0x0217ec`）→ 设置 `EN_SW_OVERRIDE` → 应用 Gen3 策略 / TLS → 恢复原厂签名 → **clean post-Gen3 FLR**（清 FWSEC/Booter/WPR2 残留；VBIOS GFW/DevInit 重跑并重新锁存拓扑）→ post-FLR 读回验证并重放组合 ReBAR。
+- **核心层**：`tpc_unlock` 清健康 `[OFF]` TPC 的 `OPT_TPC_GPCx_DISABLE` / `CTRL_OPT_TPC_GPCx`（`all-off` 只回收健康 OFF，保护 `[DEF]`/`DISABLE_CP`；`all-off-def` 显式强开 `[DEF]`，仅诊断）；`gpc_unlock` 清整 GPC 层 `OPT_GPC_DISABLE 0x021350`、`OPT_GPC_DISABLE_CP 0x02122c`、`OPT_GPC_DEFECTIVE 0x0215c4`、`CTRL_OPT_GPC 0x02181c` 及对应 PES 影子，随后 clean post-Gen3 FLR 让 DevInit 刷新 `GR_TOPO`/`RING_ENUM_GPC`，**不需要 TU10x 式 Pass 2**；只给 `gpc_unlock` 不给 TPC 层会 `GpcWithoutTpc` 回滚。T10 无 FLR 不适用。
+- **速率与 Quadro**：标准流程会清零 `OPT_SM_SPEED_SELECT_*` 并读回已证，但 **TU116/TU117 没有 Tensor/RT 硬件，也没有测到吞吐增益**（同卡 A/B 无实测张量增益）；不要写成“清影子读回 = 已测得算力提升”。标准 TU11x 流程跳过 Quadro（四门金标不开 `FEAT_PLM`，FEAT 也不活过 clean post-Gen3 FLR）。
+- **特例**：GTX 1650 TU106 版 `1f0a` 是 TU106（走 TU10x 路径）；CMP 30HX `2189` 是 TU116。
+
+### RTX 20 / TU10x：FEAT 速率 + TPC-EDIT 影子 + 整 GPC 两段式 FLR
+
+- **FEAT 速率与 Quadro**：Turing FEAT 块在 `0x4096xx`：`FEAT_PLM 0x409650`、`SS0 0x409664`、`SS1 0x40966c`、`FEAT_OVR_QUADRO 0x409654`、读回 `FECS_FEATURE_READOUT 0x409660`。默认 8 门 `all-gates` 12 写金标 `v67-tu10x-four-plm.bin`（SHA-256 `91065d95…`）由 V67 打开 PLM；主机写 `SS0=0x88888888`、`SS1=0x8` 解除 FP16·FP32acc 张量半速（最高约 2×）；整个 FEAT 块不活过 FLR，所以默认 **no-FLR 交棒**，写选择器后保持门 open（`\tx-relock.txt` 可恢复旧重锁值，但默认开门）。Quadro 默认 ON：写 `0x409654`，读回 `0x409660 & 0x33f == 0x300`（RTX 2070 OpenGL 路径 26–36×）。
+- **TPC-EDIT**：与 GA/Ada 的 FEAT 块不同，Turing 用 `0x21xxx` 移位 fuse-shadow 行（`OPT_TPC_GPCx_DISABLE` / `CTRL_OPT_TPC_GPCx` / `DEFECTIVE` / `DISABLE_CP`）。流程是 Row-0/1 re-sense + `EN_SW_OVERRIDE` → 清目标影子 → 读回 STATUS → 恢复原厂签名。`tpc_unlock=all-off` 只回收健康 `[OFF]`，保留 `[DEF]`/CP；`all-off-def` 强开 `[DEF]`，仅诊断（真缺陷会导致驱动崩溃/黑屏）；`tpc_lock` 可保留指定 TPC；两者在同一事务内合并。
+- **整 GPC 两段式 FLR**：`gpc_unlock` 清 GPC/PES 影子后，TU10x 必须恢复原厂签名 → PCIe FLR → post-FLR 复核 `STAT_EN/GPC/OPT/CP/DEF/CTRL/STATUS_TPC/PES/GR_TOPO/RING_ENUM_GPC` 与最后活动 GPC `GR_GPC_UNIT`（接受 `0xbadf1200`，拒绝 `0xbadf2025`）→ **Pass 2** 重跑 BME/FWSEC/Booter/V67、验证、`SS0/SS1`、再次恢复原厂签名（因为 FLR 清了 FEAT/SS）→ 重放 ReBAR/Quadro。RTX 2060 30→44 SM 是整 GPC 首证（#415）；T10 无 FLR 不适用。
+- **样例**：RTX 2080 Ti 68→72 SM；RTX 2070 SUPER 40→46/48 SM（逐卡切口不同）；RTX 2060 Mobile 30→34/36 SM；RTX 2060 30→36 SM；CMP 50HX 56→70/72 SM（12 写 + 两段式 FLR）。
+
+### RTX 40 / Ada AD10x：AON 覆盖 + 系统内三阶段 OVR RECONF
+
+- **载体与基础解锁**：默认 6 写 `v67-ad102-four-plm.bin`（SHA-256 `4964b490…`，`fnv1a32=0x88990799`）打开 `FEAT_PLM`、`XVE_PLM` 与 `RECONFIG_PLM 0x8200d8`；loader 写 `SS0=0x88888888`、`SS1=0x8`（选择器在常开岛 AON，FLR 后仍存活），交棒时门保持 open。速率解除 FP16/BF16/TF32/FP8 半速（最高约 2×）；Quadro 默认 ON（`0x823808`，读回 `0x823814 & 0x33f == 0x300`）。
+- **为什么不能照抄 Turing 的 shadow-edit**：Ada 的 Row-0/1 re-sense 与直接 OPT 写被 `SECURE_FUSE_RESENSE_DISABLE (0x821058)=1`、`DSOV=1` 挡住；`tpc_unlock`/`gpc_unlock` 被 `UnlockUnsupported` 隔离跳过，不是缺配置。
+- **OVR 机理**：每 GPC TPC 状态 `STATUS = OPT | (RECONF & ~OVR) | CTRL`；`GPC_OVR 0x820a40+4g` 是读出覆盖，只把 `RECONF` 位屏蔽掉，底层影子仍是 stock，所以只对 plain `[REC]` 切口有效——`[OPT]`、`[DEF]`、DISABLE_CP 与整 GPC 禁用都不可回收。
+- **三阶段时序与 AHESASC**：驱动枚举窗口内由系统内工具完成 race（Windows `ssdiag --ovr-race`，Linux `diag-unlock.py --ovr-race`）：Phase 1 arm `OVR=1` → 驱动枚举拓扑 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`。交棒时 `OVR` 必须为 0，再在驱动窗口内 race；证据显示签名 `SEC2 AHESASC` 会直接拒绝 `OVR != 0`（`SEC2_MBOX0=0x9F`，驱动报 Code 43），即使可见 STATUS 与 stock 相同（例如保持 TPC 总数不变的 swap 实验仍失败），因此解锁后的普通禁用/启用、驱动重装、重启或任何 re-init 都必须用 race 维护窗口重做，否则 Code 43。
+- **Linux 完整事务**：停 GPU 服务/容器、卸载 nvidia 模块（含 `nvidia_peermem`）、SBR（plain reload 20 SM、FLR 失败、SBR 成功，#555 同 boot 对照）、修 PCI CMD、strict-DEVMEM 保留 BAR0 映射、重载并验证 `VERDICT: UNLOCKED` / CUDA SM / NVML cores / Xid。SBR 清 reset 域（XVE ReBAR pair），AON 的 `RECONFIG_PLM` 存活；所以 Linux 下建议 `rebar = 0/0`。
+- **样例**：RTX 4050 Laptop 20→22 SM（#555）/ 20→24 SM（其他现场）；RTX 4060 Ti 34→36 SM；RTX 4070 46→48 SM；RTX 4080 76→80 SM；RTX 4090 128→130 SM（另有 128→132 SM 现场）；仅 plain RECONF 切口，逐卡以读回为准。loader 前置条件、`tx.ini` 模板与恢复见 [tx.ini OVR 配置指南](tx-ini.md#ovr-race)、[Linux OVR 热重载机理](linux-ovr-hot-reload.md) 和 [FAQ OVR 章节](#ovr-linux)。
+
+### RTX 50 / GA100 与 RTX 30 的核心缺席
+
+- **RTX 50（Blackwell）**：`FEAT_OVR_PLM=0xfffffb8f` 仅固件内部 PL3 可写，且引导链没有 SEC2 阶段（FSP→GSP BootROM→加密 FMC→GSP-RM），没有签名 booter 载体；debug FMC 与 prod 密文逐字节相同、只有签名不同且无槽位表。见 [50 系问题](#blackwell-50) 与 [blackwell-gb20x-status](blackwell-gb20x-status.md)。
+- **RTX 30（GA10x）**：基础 SS/Tensor、Quadro、ReBAR 正常；消费卡 TPC 切口在 OPT 平面，Row-0/1 re-sense 被 `0x821058=1` / DSOV=1 封死，详见[为什么 RTX 30 系不能解锁核心/TPC](#ga10x-no-core-unlock)。
+- **GA100（A100/A30/CMP 170HX）**：无公开软件写位，只有物理 VFI/glitch 研究；不在支持范围。
+
+### 证据状态与开放问题
+
+| 类别 | 内容 |
 | --- | --- |
-| Ada | marker、HALT、目标 PLM 与选择器读回；FLR 后检查 AON 状态 |
-| Ampere GA10x | 以 PLM 翻转验证执行，再检查选择器和交棒状态 |
-| Turing · RTX 20（tu10x） | FEAT 位于 `0x4096xx`；写选择器后重锁 PLM，解锁路径跳过 FLR |
-| Turing · GTX 16 / CMP 30HX（tu11x） | 四门 64 KB 金标 + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR；四门保持 OPEN，post-FLR 读回验证 Gen3 能力/策略并重放组合 ReBAR |
+| **已建立（源码/实机读回）** | PLM 门与 V67/ROP 写链；四族金标 payload 与 SHA 校验；Turing 的 fuse-shadow 编辑与两段式 FLR；Ada AON 覆盖、默认 6 写载荷与 OVR 读出覆盖公式；`SEC2 AHESASC` 拒绝 `OVR != 0`；各家族读回与签名复原纪律 |
+| **观察性否定 / 边界** | RTX 30 消费卡 OPT 切口不能由 OVR 或 Row-0/1 re-sense 回收；Ada `[OPT]`/`[DEF]`/DISABLE_CP/整 GPC 禁用不能由 OVR 回收；Blackwell 无 SEC2 载体；GA100 无软件写位 |
+| **开放问题 / 假设** | 30 系硬件/OTP 锁存具体实现层与是否存在其他写路径；是否存在未来或未归档的 plain RECONF GA10x SKU；Blackwell 加密 FMC 的密钥/解析缺陷与宿主输入面；其余见 [open-questions.md](open-questions.md) |
 
-Ada 的 FBPA 读回 `0xffffff0f` 是允许的观察值，不应单独据此判失败。scrubber 的 handoff/超时警告也不是最终执行判据，应核对后续 FWSEC、家族执行判据、选择器及交棒结果。
+原厂签名在交棒前恢复；解锁不刷写 VBIOS、不跨断电保留。详细证据另见 [Ada 报告](ada28e0-uefi-report.md)、[Turing 报告](evidence/m3-tu106/host-and-final-result.md)、[cmp-fuse-shadow.md](cmp-fuse-shadow.md)、[Turing TPC 解锁矩阵](turing-tpc-unlock-matrix.md)与[门清单](gate-inventory.md)。
 
-原厂签名在交棒前恢复。解锁不刷写 VBIOS、不跨断电保留。详细机制与证据见 [Ada 报告](ada28e0-uefi-report.md)及 [Turing 报告](evidence/m3-tu106/host-and-final-result.md)。
+> Ada 的 FBPA 读回 `0xffffff0f` 是允许的观察值，不应单独据此判失败。scrubber 的 handoff/超时警告也不是最终执行判据，应核对后续 FWSEC、家族执行判据、选择器及交棒结果。
 
 <a id="nvoc-results"></a>
 

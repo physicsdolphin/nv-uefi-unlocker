@@ -8,6 +8,17 @@ transaction is `tools/diag-unlock.py --ovr-race` (since #556): it chains service
 module unload, secondary bus reset, PCI CMD fix, the OVR race, module reload and verification.
 Use the FAQ for the procedure, preconditions and limits.
 
+## Loader-side prerequisites (how to write `tx.ini`)
+
+The in-OS race can succeed only if the UEFI loader opened the required gates in this boot and left them at unlock values. The current mainline (rc6+) default Ada 6-write payload `v67-ad102-four-plm.bin` (SHA-256 `4964b490…`, `fnv1a32=0x88990799`) opens `FEAT_PLM`, `XVE_PLM`, and `RECONFIG_PLM(0x8200d8)`; the loader writes `SS0=0x88888888`, `SS1=0x8`, and hands off with the gates open. Configuration boundaries:
+
+- **Do not enable `relock`**: it closes `FEAT_PLM` post-FLR, which makes the Linux `--ovr-race` preflight refuse immediately.
+- **Leave `tpc_unlock` / `tpc_lock` / `gpc_unlock` / `ring_enum` unset**: these are the Turing loader TPC-EDIT path, not OVR configuration; on Ada `tpc_unlock`/`gpc_unlock` are isolated and skipped with `UnlockUnsupported`, and the `OPT/CTRL` bits written by `tpc_lock` are rejected by the OVR plan.
+- **Omit `rebar` or set `rebar = 0/0`**: the complete Linux transaction performs SBR, and SBR clears the XVE ReBAR pair in the reset domain, so a loader-written ReBAR pair does not survive; `quadro` defaults ON and is independent of OVR (use `quadro = false` if not needed); `acpi_patch` is not an OVR prerequisite.
+- **Linux preflight gates**: `RECONFIG_PLM==0xffffffff`, `FEAT_PLM==0xffffffff`, `SS0==0x88888888`, `SS1==0x8`, and all 12 `GPC_OVR` slots free of stale values; the direct Windows single-card `ssdiag --ovr-race` gates are mainly family and `RECONFIG_PLM`/OVR state and do not also require FEAT/SS.
+
+Full key descriptions, minimal templates, and field profiles are in the [tx-ini OVR guide](tx-ini.en.md#ovr-race); procedure and limits are in [FAQ Linux OVR](faq.en.md#ovr-linux).
+
 ## Why CUDA still reports only 20 SM after the loader
 
 The UEFI loader opens `FEAT_PLM=0xffffffff`, `SS0=0x88888888`, `SS1=0x8` and
@@ -64,6 +75,7 @@ That also explains the GR-unit versus STATUS count mismatch seen with a plain mo
 
 - [#555 report and full logs](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)
 - Linux OVR procedure and limits: [FAQ](faq.en.md#ovr-linux)
+- Loader-side prerequisites and `tx.ini` configuration: [tx-ini OVR guide](tx-ini.en.md#ovr-race)
 - Earlier Linux OVR mechanism and precedent: [issue391-ad106-2805-linux-ovr](evidence/issue391-ad106-2805-linux-ovr/README.md) (#391)
 - AD104 Linux precedent: [issue237-2786-ad104-linux-ovr-1228](evidence/issue237-2786-ad104-linux-ovr-1228/README.md)
 - `_bound_driver_name()` fix: [PR #392](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/392)
