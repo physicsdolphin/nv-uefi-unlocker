@@ -449,6 +449,10 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
 - [gpuunlock](https://github.com/miounet11/gpuunlock)——4090/4070 Ti SUPER
   合并发行版
 
+**社区下游/伴侣工具（非官方，不背书）**
+
+- [NV-Unlock View](https://github.com/Doc-Brown33/NV-Unlock-View)（Doc-Brown33，MIT）——独立 Windows 图形界面的伴侣工具：封装官方 release / `make-usbroot.ps1` / `ssdiag` 制作与更新启动 U 盘、解析 `loader.log` 与实时读回、按需 Tensor Core 基准和 AI/CUDA 设置；非本项目代码或官方发布，详见 [D#583](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/583)（作者自述硬件实测覆盖 RTX A4000/3060，Turing/Ada 路径待社区验证）。
+
 **寄存器/熔丝侧线**
 
 - [ReBarUEFI](https://github.com/xCuri0/ReBarUEFI)（xCuri0，MIT）——30 系+

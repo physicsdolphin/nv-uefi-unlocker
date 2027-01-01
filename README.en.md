@@ -445,6 +445,10 @@ into a local, untracked `reference/` directory, grouped by role:
 - [gpuunlock](https://github.com/miounet11/gpuunlock) — merged
   distribution for 4090 / 4070 Ti SUPER
 
+**Community downstream/companion tools (unofficial, not endorsed)**
+
+- [NV-Unlock View](https://github.com/Doc-Brown33/NV-Unlock-View) (Doc-Brown33, MIT) — independent Windows companion GUI: wraps official releases / `make-usbroot.ps1` / `ssdiag` for USB creation and updates, parses `loader.log` and live readbacks, and offers an on-demand Tensor Core benchmark plus AI/CUDA settings; not project code or an official release — see [D#583](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/583) (author reports hardware testing on RTX A4000/3060; Turing/Ada paths await community validation).
+
 **Register/fuse side lines**
 
 - [ReBarUEFI](https://github.com/xCuri0/ReBarUEFI) (xCuri0, MIT) — the

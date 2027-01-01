@@ -137,6 +137,15 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
   （本项目流程不依赖该补丁，仅作生态致谢；相关 CMP 分频史前史见 §4
   `NVIDIA-patcher #73` 条目）。
 
+## 3d. 社区伴侣/下游工具（非官方，不背书）
+
+- **[NV-Unlock View](https://github.com/Doc-Brown33/NV-Unlock-View)**（Doc-Brown33，MIT）：
+  独立 Windows 伴侣 GUI，封装官方 release / `make-usbroot.ps1` / `ssdiag` 的 U 盘制作与
+  更新、`loader.log` 与实时读回解析、按需 Tensor Core 基准及 AI/CUDA 设置。非本仓库代码或
+  官方发布；作者自述硬件实测覆盖 RTX A4000（`24b0`）与 RTX 3060（`2487`），Turing/Ada
+  路径仍待社区实机验证。项目讨论：[D#583](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/583)
+  （2027-01-01）。
+
 ## 4. BAR1 / 寄存器 / 熔丝侧线
 
 - **[ReBarUEFI](https://github.com/xCuri0/ReBarUEFI)**（xCuri0，MIT）：
