@@ -305,7 +305,8 @@ pub(crate) fn method_container_segs(t: &TableScan, m: &Method) -> Vec<String> {
 }
 
 #[derive(Debug, Clone)]
-struct NsEntry {
+#[derive(Clone)]
+pub(crate) struct NsEntry {
     path: Vec<String>,
     argc: u8,
 }
@@ -364,8 +365,22 @@ fn is_shadowed(path: &[String], shadow: &[Vec<String>]) -> bool {
     shadow.iter().any(|p| p == path)
 }
 
-fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'static str> {
-    let mut ns: Vec<NsEntry> = Vec::new();
+fn push_ns_entry(ns: &mut Vec<NsEntry>, path: Vec<String>, argc: u8) -> Result<(), &'static str> {
+    if ns.iter().any(|e| e.path == path && e.argc == argc) {
+        return Ok(());
+    }
+    if ns.len() >= MAX_NS_ENTRIES {
+        return Err("namespace cap");
+    }
+    ns.push(NsEntry { path, argc });
+    Ok(())
+}
+
+fn extend_namespace(
+    ns: &mut Vec<NsEntry>,
+    t: &TableScan,
+    methods: &[Method],
+) -> Result<(), &'static str> {
     let shadow = nonmethod_external_paths(&t.buf);
     for m in methods {
         let (abs, parents, msegs) = split_name_str(&m.name);
@@ -381,13 +396,7 @@ fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'
         if is_shadowed(&path, &shadow) {
             continue;
         }
-        if ns.len() >= MAX_NS_ENTRIES {
-            return Err("namespace cap");
-        }
-        ns.push(NsEntry {
-            path,
-            argc: m.flags & 0x07,
-        });
+        push_ns_entry(ns, path, m.flags & 0x07)?;
     }
     let mut off = 36usize;
     while off + 6 <= t.buf.len() {
@@ -408,18 +417,30 @@ fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'
         // ObjectType MethodObj == 8; ArgumentCount is 3 bits.
         if typ == 8 && argc <= 7 {
             if !is_shadowed(&nr.segs, &shadow) {
-                if ns.len() >= MAX_NS_ENTRIES {
-                    return Err("namespace cap");
-                }
-                ns.push(NsEntry {
-                    path: nr.segs,
-                    argc,
-                });
+                push_ns_entry(ns, nr.segs, argc)?;
             }
             off = nr.end + 2;
         } else {
             off = nr.end + 2;
         }
+    }
+    Ok(())
+}
+
+fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'static str> {
+    let mut ns: Vec<NsEntry> = Vec::new();
+    extend_namespace(&mut ns, t, methods)?;
+    Ok(ns)
+}
+
+/// Build a merged cross-table call namespace for rule-c caller parsing
+/// (#507). Unknown callees and conflicting cross-table arities remain
+/// strictly fail-closed in `resolve_method_argc`.
+pub(crate) fn build_corpus_namespace(tables: &[TableScan]) -> Result<Vec<NsEntry>, String> {
+    let mut ns: Vec<NsEntry> = Vec::new();
+    for (j, t) in tables.iter().enumerate() {
+        let methods = scan_all_methods(&t.buf).map_err(|e| format!("table {j}: {e}"))?;
+        extend_namespace(&mut ns, t, &methods).map_err(|e| format!("table {j}: {e}"))?;
     }
     Ok(ns)
 }
@@ -1380,6 +1401,20 @@ impl<'a> TableCallIndex<'a> {
             methods,
             shadow,
             ns,
+        })
+    }
+
+    pub(crate) fn new_with_corpus_ns(
+        t: &'a TableScan,
+        corpus_ns: &[NsEntry],
+    ) -> Result<Self, String> {
+        let methods = scan_all_methods(&t.buf).map_err(String::from)?;
+        let shadow = nonmethod_external_paths(&t.buf);
+        Ok(Self {
+            t,
+            methods,
+            shadow,
+            ns: corpus_ns.to_vec(),
         })
     }
 

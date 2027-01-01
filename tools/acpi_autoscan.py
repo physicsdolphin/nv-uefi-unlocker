@@ -1466,34 +1466,46 @@ def classify_checked(tables, gpu_bdfs):
 
     # Rule (c): GC6 vocabulary, zero-arg, invoked from an anchored scope.
     # Caller evidence comes from the structural call graph (resolved
-    # invocation edges), never raw body byte occurrence.
+    # invocation edges), never raw byte occurrence. Build a merged
+    # cross-table call namespace so callers invoking methods defined in
+    # sibling SSDTs/DSDT (e.g. #507 Insyde PG00._OFF -> M000/M219) do
+    # not fail with "unresolved standalone call". Unknown callees and
+    # conflicting cross-table arities remain strictly fail-closed.
     pg = _load_patch_gen()
     gc6_callers = []
     gc6_call_failures = []
     if any(nm in by_name for nm in RAILCUT_VOCAB):
-        for j, t2 in enumerate(tables):
-            try:
-                ns = t2._build_call_namespace(pg)
-            except Exception as e:
-                gc6_call_failures.append(f"table {j}: call index: {e}")
-                continue
-            for m2 in t2.methods:
-                if b"GC6I" not in t2.buf[m2.start:m2.end]:
-                    continue
-                try:
-                    scope = t2._method_path(m2)
-                    w = pg.CallWalker(t2.buf, ns, scope, m2.start,
-                                      known_data=set(t2.data_segs))
-                    w.parse_term_list(m2.end, 0)
-                    if w.pos != m2.end:
-                        raise ValueError("method body leftover")
-                    if ("GC6I" in w.resolved_calls
-                            and chain_anchored(anchors, t2.chain_for(m2.op_off))):
-                        gc6_callers.append((j, m2.op_off))
-                except Exception as e:
-                    gc6_call_failures.append(
-                        f"table {j}: caller {m2.name}@{m2.op_off:#x} parse failed: {e}"
-                    )
+        corpus_ns = None
+        try:
+            corpus_ns = {}
+            for j, t2 in enumerate(tables):
+                t_ns = t2._build_call_namespace(pg)
+                for path, argcs in t_ns.items():
+                    if path not in corpus_ns and len(corpus_ns) >= pg.MAX_NS_ENTRIES:
+                        raise ValueError("namespace cap")
+                    corpus_ns.setdefault(path, set()).update(argcs)
+        except Exception as e:
+            gc6_callers = []
+            gc6_call_failures.append(f"corpus call index: {e}")
+        if corpus_ns is not None and not gc6_call_failures:
+            for j, t2 in enumerate(tables):
+                for m2 in t2.methods:
+                    if b"GC6I" not in t2.buf[m2.start:m2.end]:
+                        continue
+                    try:
+                        scope = t2._method_path(m2)
+                        w = pg.CallWalker(t2.buf, corpus_ns, scope, m2.start,
+                                          known_data=set(t2.data_segs))
+                        w.parse_term_list(m2.end, 0)
+                        if w.pos != m2.end:
+                            raise ValueError("method body leftover")
+                        if ("GC6I" in w.resolved_calls
+                                and chain_anchored(anchors, t2.chain_for(m2.op_off))):
+                            gc6_callers.append((j, m2.op_off))
+                    except Exception as e:
+                        gc6_call_failures.append(
+                            f"table {j}: caller {m2.name}@{m2.op_off:#x} parse failed: {e}"
+                        )
     if gc6_callers and gc6_call_failures:
         notes.append(
             f"rule-c WARNING: {len(gc6_call_failures)} GC6I caller parse "

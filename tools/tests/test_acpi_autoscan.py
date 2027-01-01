@@ -1672,3 +1672,110 @@ class AmdOptimusOpRegionAndLenientRescanTests(unittest.TestCase):
         dev_obj = [o for o in raw if o.kind == "Device"][0]
         d_len, _ = mod.pkg_length(tbl, dev_obj.op_off + 2)
         self.assertEqual(dev_obj.end, dev_obj.op_off + 2 + d_len)
+
+
+class RuleCCrossTableNamespaceTests(unittest.TestCase):
+    @staticmethod
+    def _pkg(payload):
+        if len(payload) + 1 <= 0x3F:
+            return bytes([len(payload) + 1]) + payload
+        total = len(payload) + 2
+        return bytes([0x40 | (total & 0x0F), total >> 4]) + payload
+
+    def _scope_abs(self, segs, body):
+        name = (b"\x5c\x2f" + bytes([len(segs)])
+                + b"".join(s.encode() for s in segs))
+        return b"\x10" + self._pkg(name + body)
+
+    def _device(self, name, body):
+        return b"\x5b\x82" + self._pkg(name.encode() + body)
+
+    def _power_res(self, name, body):
+        return b"\x5b\x84" + self._pkg(name.encode() + b"\x00\x00\x00" + body)
+
+    def _build_corpus(self, helper_name="M000", helper_def=True,
+                      extra_ext_arity=None):
+        mod = load_autoscan()
+        # dsdt: _SB_.PCI0.GPP0 (_ADR=0x00010001) + PEGP
+        dsdt = make_table(
+            self._scope_abs(
+                ["_SB_", "PCI0"],
+                self._device(
+                    "GPP0",
+                    b"\x08_ADR\x0c" + struct.pack("<I", 0x00010001)
+                    + self._device("PEGP", b"\x08_ADR\x00"),
+                ),
+            )
+        )
+        # ssdt-04: PG00._OFF calls \_SB_.PCI0.<helper_name>(0x7e) then \_SB_.PCI0.GC6I()
+        helper_ref = b"\x5c\x2f\x03_SB_PCI0" + helper_name.encode()
+        gc6i_ref = b"\x5c\x2f\x03_SB_PCI0GC6I"
+        off_body = helper_ref + b"\x0a\x7e" + gc6i_ref
+        pg00 = self._power_res(
+            "PG00",
+            method_bytes("_OFF", off_body),
+        )
+        gc6i = method_bytes("GC6I", b"\x74\x0a\x02VGC6\x0a\x00")
+        ssdt4 = make_table(
+            self._scope_abs(["_SB_", "PCI0", "GPP0"], pg00)
+            + self._scope_abs(["_SB_", "PCI0"], gc6i)
+        )
+        blobs = [("dsdt.aml", dsdt), ("ssdt-04.aml", ssdt4)]
+        if helper_def:
+            # Sibling table defining \_SB_.PCI0.M000(1)
+            helper_m = b"\x14" + self._pkg(b"M000\x01\xa4\x00")
+            blobs.append(("ssdt-helper.aml", make_table(
+                self._scope_abs(["_SB_", "PCI0"], helper_m)
+            )))
+        if extra_ext_arity is not None:
+            # Conflicting External(\_SB_.PCI0.M000, MethodObj, <arity>)
+            ext = b"\x15\x5c\x2f\x03_SB_PCI0M000\x08" + bytes([extra_ext_arity])
+            blobs.append(("ssdt-ext.aml", make_table(ext)))
+        with tempfile.TemporaryDirectory() as td:
+            scans = []
+            for fname, blob in blobs:
+                p = os.path.join(td, fname)
+                with open(p, "wb") as f:
+                    f.write(blob)
+                scans.append(mod.TableScan(p))
+        return mod, scans
+
+    def test_cross_table_helper_resolves_rule_c_caller(self):
+        mod, scans = self._build_corpus(helper_name="M000", helper_def=True)
+        targets, notes, truncated = mod.classify_checked(scans, [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertTrue(
+            any(r["rule"] == "c" and r["method"].name == "GC6I" for r in targets),
+            notes,
+        )
+        self.assertFalse(any("rule-c REFUSE GC6I" in n for n in notes), notes)
+
+    def test_missing_helper_still_refused_fail_closed(self):
+        mod, scans = self._build_corpus(helper_name="NOPE", helper_def=False)
+        targets, notes, truncated = mod.classify_checked(scans, [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertFalse(
+            any(r["rule"] == "c" and r["method"].name == "GC6I" for r in targets),
+            notes,
+        )
+        self.assertTrue(
+            any("rule-c REFUSE GC6I" in n
+                and "unresolved standalone call" in n for n in notes),
+            notes,
+        )
+
+    def test_conflicting_cross_table_arity_still_refused(self):
+        mod, scans = self._build_corpus(
+            helper_name="M000", helper_def=True, extra_ext_arity=2
+        )
+        targets, notes, truncated = mod.classify_checked(scans, [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertFalse(
+            any(r["rule"] == "c" and r["method"].name == "GC6I" for r in targets),
+            notes,
+        )
+        self.assertTrue(
+            any("rule-c REFUSE GC6I" in n
+                and "conflicting method arity" in n for n in notes),
+            notes,
+        )
