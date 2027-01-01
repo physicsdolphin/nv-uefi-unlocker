@@ -94,6 +94,15 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   FB_SIZE_MIB, GFW PLM/scratch, BSI_SCRATCH15, VGA_WORKSPACE, WPR2 lo/hi,
   MMU PLM + lock window, GSP/SEC2 CPUCTL + mailboxes + EXCI, fuse
   rows — with `badf` bucketing (PRIV_VIOLATION / UNDECODED / FLOORSWEPT).
+- Pascal/10-series (0x130..0x13F, Post-0.9.14; read-only): the default report
+  detects GP100/GP102/GP104/GP106/GP107/GP108 and prints key
+  PTOP/ENUM/FECS/PGC6/PLM registers, GPCCS status, topology/OPT status, and
+  all 704 `NV_FUSE` catalog entries (0x21000..0x21f54, names omit `NV_FUSE_`;
+  `FUSEWDATA` write-only is shown but not read, `OPT_PRIV_SFK_*`/`PDI_*`
+  values are redacted, `0xbadf5108` KEY / `0xbadf510c` SPEEDO/IDDQ poison
+  are bucketed). Pascal has no FEAT SS/OVR unlock path and no FLR;
+  `--reapply`/`--fuserows` refuse and `--fuse-window` sweeps the Pascal
+  NV_FUSE block.
 - FEAT clusters of every mapped family on every chip: Turing gains READOUT
   (0x409668, per nlzy); Ampere/Ada/Blackwell share 0x823xxx. Hopper GH100
   (H100/H200, die 0x180, 0.9.6) maps to the same 0x823xxx bank for a read-only
@@ -159,6 +168,16 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   - effective SM rate needs a benchmark. The shifted fuse dump also prints
   `OPT_PCIE_BOOT_GEN23_DISABLE` / `OPT_PCIE_BOOT_GEN3_DISABLE`
   (`0x2157c`/`0x21580`). `tools/diag-unlock.py` mirrors the same logic.
+  Post-0.9.14 Pascal/10-series read-only full scan (GP100/102/104/106/107/108):
+  the default report adds key PTOP/ENUM/FECS/PGC6/PLM registers, GPCCS status,
+  topology/OPT status, and all 704 `NV_FUSE` catalog entries from
+  `docs/pascal-gp104-fuse-catalog.md` (`0x21000..0x21f54`; FUSEWDATA
+  write-only is shown but not read, SFK/PDI values are redacted, KEY
+  `0xbadf5108` and SPEEDO/IDDQ `0xbadf510c` poison are bucketed). The report
+  states that `OPT_*_DEFECTIVE=0` is not a hardware-health proof. On Pascal
+  `--fuse-window` sweeps `0x21000..0x21f54`, `--fuserows` and `--reapply`
+  refuse (the scan is read-only), and `--fuse-json` records the Pascal sweep.
+  `tools/diag-unlock.py` mirrors the same scan.
   0.9.12 adds the experimental GA10x (RTX 30-series, die 0xb7x) OPT-plane
   OVR probe for issue #169 (`--ovr-race --gpc N --ovr-mask M`; explicit only,
   target/drop OVR measured before any driver trigger, clean `RESULT=PROBE-OK`

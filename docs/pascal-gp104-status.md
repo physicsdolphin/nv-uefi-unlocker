@@ -133,6 +133,7 @@
 - GPCCS 读回：Falcon host data port（只写 `IMEMC`/`DMEMC` 指针，读 `IMEMD`/`DMEMD`），只在 `PMC_ENABLE.PGRAPH` 使能时读取；同时记录 `CPUCTL`/`IRQSTAT`/`EXCI` 与 mailboxes。
 - 基准：CUDA 手写 PTX 微基准（`dpfull-bench.txt`）与 headless EGL/OpenGL 4.6 FBO 基准（`quadro-bench-*.txt`）；同机同驱动 A/B。
 - 完整命令、payload/ oracle 流程、恢复与禁止项见 [方法文档](pascal-gp104-methods.md) 与 `docs/evidence/gp104-1b81/README.md`。
+- **工具集成（2027-01-02，Post-0.9.14）**：`tools/ssdiag`（Windows）与 `tools/diag-unlock.py`（Linux）的默认报告已接入 Pascal/10-series（GP100/102/104/106/107/108）只读全量扫描：PTOP/ENUM/FECS/PGC6/PLM 关键寄存器、GPCCS 状态、拓扑/OPT 状态，以及 704 条 `NV_FUSE` 目录（`0x21000..0x21f54`；`FUSEWDATA` 只写不读、`OPT_PRIV_SFK_*`/`PDI_*` 脱敏、`0xbadf5108`/`0xbadf510c` poison 分桶）。Pascal 上 `--fuse-window` 扫 `0x21000..0x21f54` 并跳过只写寄存器，`--fuserows`/`--reapply` 拒绝写路径；输出固定提示 `OPT_*_DEFECTIVE=0` 不等于硬件健康。
 
 ## 5. 未决与下一步
 
@@ -156,4 +157,4 @@
 
 - 实机来源：本 PR `docs/evidence/gp104-1b81/` 的精选日志/摘录；全量 153 文件/6.2 MB 含二进制原始归档未随 PR 提交（关键文件 SHA-256 见证据 README）。
 - 静态来源：515.50 泄漏树 `drivers/common/inc/hwref/pascal/gp104/{dev_fuse.h,dev_graphics_nobundle.h,dev_gc6_island.h,dev_nv_xve.h,dev_master.h}`、`drivers/resman/src/physical/gpu/...`、`uproc/sec2/...`、`pmu_sw/prod_app/...`；580.105.08 `nvidia.ko` 静态符号/立即数扫描（启发式，已在熔丝表标明）。
-- 修订：2027-01-02 初版（整理 2027-01-01 研究结果；包含 L2/发射率/Quadro/其它开关/复位/实现者警示）。
+- 修订：2027-01-02 初版（整理 2027-01-01 研究结果；包含 L2/发射率/Quadro/其它开关/复位/实现者警示）；同日补记 ssdiag/diag-unlock Pascal 只读全量扫描集成。
