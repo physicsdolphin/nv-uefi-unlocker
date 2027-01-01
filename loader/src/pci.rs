@@ -995,6 +995,19 @@ pub fn link_needs_retrain(st: &PortState, lnksta: Option<u16>) -> bool {
     !st.link_active || link_training(lnksta) || st.width == 0
 }
 
+/// #518: true when a live, non-training post-SBR link settled at a narrower
+/// width than recorded before SBR (e.g. Gen1 x16 -> Gen3 x8 immediately on
+/// SBR exit while GFW_BOOT was still settling). Mirrored verbatim in
+/// sim/src/port_diag.rs - keep them identical.
+#[cfg(feature = "diag")]
+pub fn link_width_downgraded(pre_width: u8, post: &PortState, post_lnksta: Option<u16>) -> bool {
+    pre_width > 0
+        && post.link_active
+        && !link_training(post_lnksta)
+        && post.width > 0
+        && post.width < pre_width
+}
+
 /// Parse one ACPI address-space descriptor from a GetBarAttributes Resources
 /// buffer. Packed EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR (EDK2 Acpi10.h, 46 B):
 /// `Desc`@0 (large-item tag 0x8A QWord / 0x87 DWORD), `Len`@1 u16 (body
