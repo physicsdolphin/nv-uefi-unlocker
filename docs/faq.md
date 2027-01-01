@@ -767,7 +767,7 @@ bash tools/make-secureboot-cert.sh --route B --hash-enroll --sign BOOTX64.EFI --
 - **shim/mmx64**：bash 版按 Debian/Ubuntu/Fedora/Arch 常见路径探测；PowerShell 版先看 `OutDir`/脚本目录，再在 WSL 里探测并复制。找不到时只产出 `grubx64.efi` 并警告，不伪造四件套。
 - **USB 制盘**：`--usb-root` / `-UsbRoot` 只写 `EFI/BOOT` 下那四个名字（哈希变体为三个，不含 `MOK.der`），覆盖前逐个备份为 `*.bak-<时间戳>`，卷根资产不动；检测到 `EFI/Microsoft/Boot/bootmgfw.efi` 视为系统 ESP，无 `--force` / `-Force` 拒绝。**私钥/PFX 永远不会被复制到 U 盘。**
 - **哈希登记变体**：`--hash-enroll` / `-HashEnroll` 跳过密钥与签名，`grubx64.efi` 保持未签名；MokManager 走 `Enroll hash from disk`（不是 `Get-FileHash` 的整文件哈希，且每次重建都要重登记）。
-- **Windows 的 WSL 边界**：Route A 完全原生；Route B/AB 优先用原生 `pe-sbat.exe` 补节（`-PeSbatPath` 显式指定，或放在脚本目录/`OutDir`/PATH 自动探测），找不到才回退 WSL `objcopy`；签名始终是原生 `signtool`。工具与算法见 [native-pe-sbat-tool](native-pe-sbat-tool.md)。
+- **Windows 的 WSL 边界**：Route A 完全原生；Route B/AB 优先用原生 `pe-sbat.exe` 补节（`-PeSbatPath` 显式指定，或放在脚本目录/`OutDir`/PATH 自动探测），找不到才回退 WSL `objcopy`；签名始终是原生 `signtool`。工具与算法见 [native-pe-sbat-tool](development/native-pe-sbat-tool.md)。
 
 实测记录（2026-12-09，宿主侧，**不涉及 GPU/固件写入**）：以 `release/BOOTX64.EFI.2.2.1` 为 fixture，bash 与 PowerShell 两条链路都得到 `.sbat` VMA `0x1400a4000`、节数 5→6、`SizeOfImage` `0xa4000→0xa5000`；bash 的 `sbsign` + `sbverify` 通过，PowerShell 的 `signtool` 签名后 signer 存在（自签 `NotTrusted/UnknownError` 属预期）且产物再经 `sbverify`（DER→PEM）交叉验证通过；A/B/AB 三档、哈希变体、已签名/非 PE/已有 `.sbat` 负控、USB 备份与哈希一致均已跑过。**原生 `pe-sbat` 0.1.0** 另跑：四版金标（v2.1.10/v2.1.11/rc6/v2.2.1）补节字段全过；`verify` 语义对拍现有 objcopy 产物通过；`--strict` 对本工具输出逐字节通过；`hash` 的 image hash 在 `sbsign`/`signtool` 签名前后不变（`9f122b4a…`）；PowerShell 原生补节 + 原生 signtool、bash `--pe-sbat` 与 objcopy 回退均跑通。**MOK/shim 登记、首次引导与真机解锁未由本项目复跑。**
 
@@ -912,7 +912,7 @@ ACE 系（腾讯）用的是内核驱动 + 服务端策略，它可能同时看�
 | 生效时窗 | 用户手动从 U 盘进 → 跑事务 | `ReadyToBoot` 回调，与 U 盘同窗口（`bootmgfw` 之前），每次引导自动重放 |
 | TPM / BitLocker | `db` 改动影响 PCR[7]（若 profile 含 [7]）；自签链改变被加载镜像的度量 | 改固件 → **PCR[1] 变**；BitLocker profile 含 [1] 时无法解封，会要求恢复密钥；刷前必须先挂起 |
 | 不刷写的验证捷径 | — | UEFI Shell 里 `load fs0:\NvUnlockDxe.efi`，可先验形态再决定是否刷写 |
-| 证据 | 路线 B 四台机（含三台台式机全流程，`.sbat` 参数与倒计时按键均已实做；#241 追补为哈希登记变体+活性 BitLocker，D#287 为 rc6 + 哈希登记第二例）；路线 A：D#337 社区现场点（v2.2.1，自签 cert 进 db，同 boot loader.log + ssdiag 双证） | 仅[可行性文档](dxe-driver-ffs-feasibility.md)，**未实机验证** |
+| 证据 | 路线 B 四台机（含三台台式机全流程，`.sbat` 参数与倒计时按键均已实做；#241 追补为哈希登记变体+活性 BitLocker，D#287 为 rc6 + 哈希登记第二例）；路线 A：D#337 社区现场点（v2.2.1，自签 cert 进 db，同 boot loader.log + ssdiag 双证） | 仅[可行性文档](research/dxe-driver-ffs-feasibility.md)，**未实机验证** |
 
 一句话：**两条路都改变了某个度量**——自签动的是引导链（PCR[4]/[7] 侧），FFS 动的是固件（PCR[1] 侧）。对「只查 SB 状态位」的客户端，两条都可能有效；对「要求出厂引导链或出厂固件度量」的客户端，两条都不保证。反作弊的判定规则是厂商侧策略，会随时调整，本文不做任何「能过/不能过」的承诺。
 
@@ -1275,7 +1275,7 @@ loader 自 2026-12-10 起在 claim/SBR **之前**跑只读预检（`PLATFORM-WIN
 
 **`ssdiag` 从来不是主包的一部分，zip 里也不再包含它**（v2.1.10 起原地调整）：它只是 release 页面上一个可选附件，而它是唯一会被报的东西。
 
-报毒的形状本身就是判据。`ssdiag` 是未签名的 Rust 宿主，`.rdata` 里嵌着一整张内核驱动 PE 映像（文件偏移 `0x2C7C9`）——这是按静态包络打分的启发式引擎最不喜欢的组合。2026-11-05 的两份报告都指向同一个 zip，而两处写的微软名字还互不相同（`Trojan:Script/Sabsik.EN.A!ml` 与 `Trojan:Script/Wacatac.H!ml`）；第三方扫描里真正命中的是 BitDefender 与其引擎 OEM 的同一族通用名（ALYac / Arcabit / eScan / Emsisoft / GData / VIPRE 的 `Trojan.GenericKD.82039403`，Bkav `W32.Malware.*`，CTX 的容器启发 `Zip.trojan.generic`，Elastic 的 `Malicious (moderate)`）——**一组引擎报同一个泛化名、微软全库不报，就是典型误报形态**。本机复测：Defender 签名 1.463.142.0（2026-11-05 更新），对官方 zip 扫完 `found no threats`。
+报毒的形状本身就是判据。`ssdiag` 是未签名的 Rust 宿主，`.rdata` 里嵌着一整张内核驱动 PE 映像（文件偏移 `0x2C7C9`）——这是按静态包络打分的启发式引擎最不喜欢的组合。2026-11-05 的两份报告都指向同一个 zip，而两处写的微软名字还互不相同（`Trojan:Script/Sabsik.EN.A!ml` 与 `Trojan:Script/Wacatac.H!ml`）；第三方扫描里真正命中的是 BitDefender 与其引擎 OEM 的同一族通用名（ALYac / Arcabit / eScan / Emsisoft / GData / VIPRE 的 `Trojan.GenericKD.82039403`，Bkav `W32.Malware.*`，CTX 的容器启发 `Zip.trojan.generic`，Elastic 的 `Malicious (moderate)`）——**一组引擎报同一个泛化名、微软全库不报，就是典型误报形态**。本机复测：Defender 签名 1.463.142.0（2026-11-05 更新），对官方 zip 扫完 `found no threats`。2027-01-01 的 [#599](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/599) 是同一形态的另一例：`Trojan:Win32/Qwexlafiba!rfn` 命中仓库 `release/` 里按历史归档在册的旧版 exe（0.8.18）；`!rfn` 是 representative-file-name 泛化后缀，该名字在微软百科只有 `!rfn` / `!atmn` / `!atmnm` 三个变体、没有任何行为描述——按启发式误报处理（该文件 hash 与仓库内 `release/SHA256SUMS.2.1.12-rc8` 一致、自 2026-11-28 提交后未变，确认是原构建而非换包）。
 
 **拿掉 `ssdiag` 之后仍有残留**：复测里只剩 Bkav 一家（`W32.Malware.AEFAF8C4`），命中对象是 Linux 侧的 `assets-x86_64-linux`——同样是未签名的 Rust 二进制，而 ELF 根本没有 Authenticode 签名这条路（`W32.` 前缀套在 ELF 上是 Bkav 的惯例，不是判据）。Windows 用户不加载这个文件，可以完全无视；Linux 用户本来也不跑这套引擎。
 
@@ -1283,7 +1283,7 @@ loader 自 2026-12-10 起在 claim/SBR **之前**跑只读预检（`PLATFORM-WIN
 
 1. **先核对 hash**——**校验分两层**：zip 本体不在 `SHA256SUMS.txt` 里（sums 盖的是解压后的成员文件），zip 用 release 页的 GitHub 资产 digest 校验，解压后逐成员对 `SHA256SUMS.txt`；`ssdiag` 的 hash 同时钉死在二进制内、运行时自校验。hash 对得上就排除"下载被换包"。（两层各管各的口径由 [D#223](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/223) 实测澄清，本行旧表述"zip 在 sums 里"有误已修。）
 2. **主包照用**——解锁本体（`BOOTX64.EFI` + 生成脚本 + `assets`）不因这条误报受任何影响，跳过 `ssdiag` 也能完成解锁与验证（EFI 读回、GEMM 哈希、`nvidia-smi`）。
-3. **要用 `ssdiag` 就放行**——它是绿色免装工具，不留服务、退出即删，把下载的文件或目录加进 Defender 排除即可；报 `Generic`/`!ml` 名的都按误报处理，只有报出具体木马家族名才值得复查。
+3. **要用 `ssdiag` 就放行**——它是绿色免装工具，不留服务、退出即删，把下载的文件或目录加进 Defender 排除即可；报 `Generic`/`!ml` 名或 `!rfn`/`!atmn` 这类泛化后缀的都按误报处理，只有报出带行为描述的具体木马家族名才值得复查。`release/` 里按历史归档保留的旧版 exe 也可能被新签名命中，实际使用请取 release 页当前构建。
 
 <a id="bridge-bme"></a>
 
@@ -1408,7 +1408,7 @@ TX-ASSET-CACHE: cleared 9 entries, 84388324 bytes handed back to the firmware al
 
 若仍停在 native-GOP 重建阶段（日志 `NATIVE-GOP` 行内）或该阶段复位，完全断电恢复后，在 U 盘根放 `tx-no-reconnect.txt`（或 tx.ini 写 `reconnect = off`）跳过目标 GPU 重连。Windows Boot Manager 可自行建立控制台；跳过重连不代表跳过系统内验证。
 
-Turing 若返回 `0x91`，或 EFI 成功但 GSP 交棒蓝屏，查 [兼容性矩阵](compatibility.md#device-16)，不要把所有黑屏都归为 GOP。平台证据见 [AMI 报告](ad106-asus-z790-windows-unlock.md)和 [X470 记录](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/70)。
+Turing 若返回 `0x91`，或 EFI 成功但 GSP 交棒蓝屏，查 [兼容性矩阵](compatibility.md#device-16)，不要把所有黑屏都归为 GOP。平台证据见 [AMI 报告](research/ad106-asus-z790-windows-unlock.md)和 [X470 记录](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/70)。
 
 **事务失败时屏幕可能保持黑屏，但机器是活的。** `native-GOP` 重建只在成功路径执行；失败路径只做回滚（恢复原厂签名→FLR→链回引导），断开过的 console 不会重建。实测（[#191](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/191)）：失败的 HIGH staging 轮之后系统照常启动、SSH 可用、驱动与桌面正常，只有内屏是黑的。单显笔记本站到这种画面按"黑屏但活着"处理——等它进系统用 SSH 或外接屏确认，或直接断电重来；不要因为黑屏就中途拔盘断电。
 
@@ -1512,7 +1512,7 @@ Turing `0x91` 排查需核对实际 DMA 地址与可用显存，不能只看 HIG
 | **观察性否定 / 边界** | RTX 30 消费卡 OPT 切口不能由 OVR 或 Row-0/1 re-sense 回收；Ada `[OPT]`/`[DEF]`/DISABLE_CP/整 GPC 禁用不能由 OVR 回收；Blackwell 无 SEC2 载体；GA100 无软件写位 |
 | **开放问题 / 假设** | 30 系硬件/OTP 锁存具体实现层与是否存在其他写路径；是否存在未来或未归档的 plain RECONF GA10x SKU；Blackwell 加密 FMC 的密钥/解析缺陷与宿主输入面；其余见 [open-questions.md](open-questions.md) |
 
-原厂签名在交棒前恢复；解锁不刷写 VBIOS、不跨断电保留。详细证据另见 [Ada 报告](ada28e0-uefi-report.md)、[Turing 报告](evidence/m3-tu106/host-and-final-result.md)、[cmp-fuse-shadow.md](cmp-fuse-shadow.md)、[Turing TPC 解锁矩阵](turing-tpc-unlock-matrix.md)与[门清单](gate-inventory.md)。
+原厂签名在交棒前恢复；解锁不刷写 VBIOS、不跨断电保留。详细证据另见 [Ada 报告](research/ada28e0-uefi-report.md)、[Turing 报告](evidence/m3-tu106/host-and-final-result.md)、[cmp-fuse-shadow.md](cmp-fuse-shadow.md)、[Turing TPC 解锁矩阵](turing-tpc-unlock-matrix.md)与[门清单](gate-inventory.md)。
 
 > Ada 的 FBPA 读回 `0xffffff0f` 是允许的观察值，不应单独据此判失败。scrubber 的 handoff/超时警告也不是最终执行判据，应核对后续 FWSEC、家族执行判据、选择器及交棒结果。
 
@@ -1526,7 +1526,7 @@ Turing `0x91` 排查需核对实际 DMA 地址与可用显存，不能只看 HIG
 
 基准工具自身也须核验：确认输入张量非零、未被编译期常量折叠（社区实例：上游 mmapeak 存在编译期零输入坍缩，KohakUnlock 2026-10-28 抓出并改用运行时随机化 fork），并与锁定态做同机对照、FP32 平价控制标定噪声（受控基线惯例见 [兼容性矩阵](compatibility.md)与[社区报告](community-reports.md)）。
 
-组合操作可能超出原厂功耗与温度包络。监控 Board Power、Hot Spot、限频原因及供电链路，确认散热与电源余量。极限功耗、电压不是其他显卡的推荐设置，超功耗、超压、超温造成的物理损坏由使用者承担。详细测量与条件见 [组合实测报告](ada28e0-uefi-report.md)；吞吐测试工具为 [cli-stressor-cuda-rs](https://github.com/Skyworks-Neo/nvoc/tree/main/cli-stressor-cuda-rs)。
+组合操作可能超出原厂功耗与温度包络。监控 Board Power、Hot Spot、限频原因及供电链路，确认散热与电源余量。极限功耗、电压不是其他显卡的推荐设置，超功耗、超压、超温造成的物理损坏由使用者承担。详细测量与条件见 [组合实测报告](research/ada28e0-uefi-report.md)；吞吐测试工具为 [cli-stressor-cuda-rs](https://github.com/Skyworks-Neo/nvoc/tree/main/cli-stressor-cuda-rs)。
 
 <a id="reporting"></a>
 
