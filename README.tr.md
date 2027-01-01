@@ -11,6 +11,7 @@
 > **Türkçe dokümantasyon katkısı:** [TPC / Toplama PC Forum](https://tpc.net.tr/forum/)  
 > **Türkçe kullanım rehberi:** [NVIDIA Ekran Kartlarının Gizli Performans Kısıtlamalarını Kaldırma Rehberi](https://tpc.net.tr/forum/konu/nvidia-ekran-kartlarinin-gizli-performans-kisitlamalarini-kaldirma-rehberi-nv-uefi-unlocker.2861/)  
 > Bu dosya topluluk tarafından hazırlanmış Türkçe dokümantasyondur. Projenin kodu, teknik tasarımı ve sürüm kararları proje geliştiricisine aittir. Güncel teknik doğruluk için İngilizce ana dokümantasyonu, uyumluluk matrisini ve FAQ sayfasını esas alın.
+> **Wiki:** kurulum adımları, modele göre GPU arama ([GPU-Lookup](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki/GPU-Lookup)), sorun giderme ve terimler için [Wiki gezinme sayfasından](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki) devam edin.
 
 ## Ajan destekli kurulum
 

@@ -8,6 +8,7 @@
 [中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | **Русский**
 
 > **Русская документация:** это сокращённый перевод для русскоязычных читателей, подготовленный по аналогии с турецкой версией. Код, технический дизайн и решения о версиях принадлежат сопровождающим проекта. При расхождениях ориентируйтесь на английскую/китайскую основную документацию, [матрицу совместимости](docs/compatibility.en.md) и [FAQ](docs/faq.en.md). Русская версия `tx.ini`: [docs/tx-ini.ru.md](docs/tx-ini.ru.md).
+> **Wiki:** шаги установки, подбор GPU по модели ([GPU-Lookup](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki/GPU-Lookup)), устранение неполадок и глоссарий — в [навигации Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki).
 
 ## Установка с помощью агента
 
