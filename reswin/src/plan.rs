@@ -1152,6 +1152,76 @@ pub fn plan_placement_chain(
     None
 }
 
+
+/// Prefer downward expansion that preserves the existing parent
+/// window and all sibling BAR addresses.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_preserve_downward(
+    bar1: Window,
+    size: u64,
+    old: Window,
+    gcd: Window,
+    crs: Window,
+    used: &[Window],
+    avoid: &[Window],
+    siblings: &[Window],
+) -> Option<ChainPlacement> {
+    if !size.is_power_of_two()
+        || !old.contains_window(&bar1)
+    {
+        return None;
+    }
+
+    let base = old.start.checked_sub(size)? & !(size - 1);
+
+    if base < FOUR_GIB {
+        return None;
+    }
+
+    let aperture = Window::from_start_len(base, size)?;
+    let added = Window::new(base, old.start.checked_sub(1)?)?;
+    let candidate = Window::new(base, old.end)?;
+
+    if !added.contains_window(&aperture)
+        || !gcd.contains_window(&added)
+        || !crs.contains_window(&candidate)
+    {
+        return None;
+    }
+
+    let mut fixed = used.to_vec();
+    fixed.extend_from_slice(siblings);
+
+    if fixed.iter().chain(avoid.iter())
+        .any(|w| w.overlaps(&added))
+    {
+        return None;
+    }
+
+    let trial = plan_placement_chain(
+        Some(bar1),
+        size,
+        &[Some(old)],
+        &fixed,
+        Some(candidate),
+        avoid,
+        &[],
+    )?;
+
+    match &trial {
+        ChainPlacement::Expand(plan)
+            if plan.base == base
+                && plan.levels.len() == 1
+                && plan.levels[0].old == Some(old)
+                && plan.levels[0].new == candidate
+                && plan.reloc.is_empty() =>
+        {
+            Some(trial)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1159,6 +1229,121 @@ mod tests {
 
     fn w(start: u64, len: u64) -> Window {
         Window::from_start_len(start, len).unwrap()
+    }
+
+
+    #[test]
+    fn b450_preservation_regression() {
+        let old = Window::new(
+            0x7fe0000000, 0x7ff20fffff
+        ).unwrap();
+
+        let gcd = Window::new(
+            0x840000000, 0x7fdfffffff
+        ).unwrap();
+
+        let crs = Window::new(
+            0x840000000, 0x7fffffffff
+        ).unwrap();
+
+        let bar1 = w(old.start, 256 << 20);
+        let demand = 8u64 << 30;
+
+        let siblings = [
+            w(0x7ff0000000, 32 << 20),
+            w(0x7ff2000000, 256 << 10),
+            w(0x7ff2040000, 64 << 10),
+        ];
+
+        let stock = plan_placement_chain(
+            Some(bar1), demand, &[Some(old)],
+            &[], Some(gcd), &[], &siblings,
+        ).unwrap();
+
+        match stock {
+            ChainPlacement::Expand(p) =>
+                assert_eq!(p.reloc.len(), 3),
+            _ => panic!("expected stock relocation"),
+        }
+
+        let preserved = plan_preserve_downward(
+            bar1, demand, old, gcd, crs,
+            &[], &[], &siblings,
+        ).unwrap();
+
+        match preserved {
+            ChainPlacement::Expand(p) => {
+                assert_eq!(p.base, 0x7c00000000);
+                assert_eq!(p.levels[0].new.end, old.end);
+                assert!(p.reloc.is_empty());
+            }
+            _ => panic!("expected preserved expansion"),
+        }
+
+        // Reject a foreign allocation in the added range.
+        let occupied = [w(0x7c00000000, 1 << 20)];
+
+        assert!(plan_preserve_downward(
+            bar1, demand, old, gcd, crs,
+            &occupied, &[], &siblings,
+        ).is_none());
+
+        // Reject incomplete GCD coverage.
+        let short_gcd = Window::new(
+            0x7c10000000, gcd.end
+        ).unwrap();
+
+        assert!(plan_preserve_downward(
+            bar1, demand, old, short_gcd, crs,
+            &[], &[], &siblings,
+        ).is_none());
+
+        // Reject incomplete CRS coverage.
+        let short_crs = Window::new(
+            crs.start, old.end - 0x100000
+        ).unwrap();
+
+        assert!(plan_preserve_downward(
+            bar1, demand, old, gcd, short_crs,
+            &[], &[], &siblings,
+        ).is_none());
+    }
+
+
+    #[test]
+    fn z390_preservation_outside_crs_rejected() {
+        let old = Window::new(
+            0x4000000000, 0x40120fffff
+        ).unwrap();
+
+        let crs = Window::new(
+            0x4000000000, 0x7fffffffff
+        ).unwrap();
+
+        let bar1 = w(old.start, 256 << 20);
+        let demand = 8u64 << 30;
+
+        let siblings = [
+            w(0x4010000000, 32 << 20),
+            w(0x4012000000, 256 << 10),
+            w(0x4012040000, 64 << 10),
+        ];
+
+        // Downward placement falls below the Z390 host aperture.
+        assert!(plan_preserve_downward(
+            bar1, demand, old, crs, crs,
+            &[], &[], &siblings,
+        ).is_none());
+
+        // Even hypothetical wider GCD coverage cannot override CRS.
+        let wider_gcd = Window::new(
+            0x3e00000000, crs.end
+        ).unwrap();
+
+        assert!(plan_preserve_downward(
+            bar1, demand, old, wider_gcd, crs,
+            &[], &[], &siblings,
+        ).is_none());
     }
 
     fn base_input<'a>(pools: &'a [Window], used: &'a [Window]) -> PlanInput<'a> {

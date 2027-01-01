@@ -1843,6 +1843,56 @@ where
             detail_log!("REBAR-PLACE: RECLAIM - no expansion ceiling available; skip");
         }
     }
+
+    // Prefer preserving existing sibling BAR addresses when the
+    // ordinary GCD-backed expansion would relocate them.
+    let mut preserved_window: Option<Window> = None;
+
+    if gcd_active
+        && expand_armed
+        && !reclaim_armed
+        && pinned.is_none()
+        && scan.chain.len() == 1
+        && len_now != 0
+        && matches!(
+            &placement,
+            Some(ChainPlacement::Expand(plan))
+                if !plan.reloc.is_empty()
+        )
+    {
+        if let (Some(current), Some(old), Some(gcd), Some(crs)) =
+            (bar1, chain_windows[0], gcd_target.as_ref(), crs_ceiling)
+        {
+            if let Some(ChainPlacement::Expand(plan)) =
+                reswin::plan::plan_preserve_downward(
+                    current,
+                    demand,
+                    old,
+                    gcd.window,
+                    crs,
+                    &scan.used,
+                    &scan.avoid,
+                    &reloc_windows,
+                )
+            {
+                preserved_window = Some(plan.levels[0].new);
+
+                info!(
+                    "REBAR-PLACE: PRESERVE-SELECT: validated downward \
+                     expansion base={:#x} window={:?}, zero sibling relocations",
+                    plan.base, plan.levels[0].new
+                );
+
+                placement = Some(ChainPlacement::Expand(plan));
+            } else {
+                info!(
+                    "REBAR-PLACE: PRESERVE-SELECT: no validated \
+                     downward expansion; retaining stock plan"
+                );
+            }
+        }
+    }
+
     match placement {
         Some(ChainPlacement::InPlace) => {
             if let Some(pool_crs) = crs_ceiling {
@@ -2055,7 +2105,24 @@ where
                         .levels
                         .iter()
                         .filter(|l| l.old != Some(l.new))
-                        .all(|l| gcd.window.contains_window(&l.new));
+                        .all(|l| {
+                            gcd.window.contains_window(&l.new)
+                                || (
+                                    preserved_window == Some(l.new)
+                                    && plan.reloc.is_empty()
+                                    && l.old.is_some_and(|old| {
+                                        l.new.contains_window(&old)
+                                            && l.new.end == old.end
+                                            && l.new.start < old.start
+                                            && Window::new(
+                                                l.new.start,
+                                                old.start - 1,
+                                            ).is_some_and(|added| {
+                                                gcd.window.contains_window(&added)
+                                            })
+                                    })
+                                )
+                        });
                     if !aperture_ok || !windows_ok {
                         info!(
                             "REBAR-PLACE: REFUSED - planned aperture/window at base {:#x} demand \
