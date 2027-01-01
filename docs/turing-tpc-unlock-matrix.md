@@ -55,6 +55,7 @@
 | GTX 16 桌面 | GTX 1650 Super（`2187`） | TU116 | 20 / 24 | 2 TPC（4 SM） | 2 TPC 缺口；标准 TU11x 流程可用，逐卡读回。**2026-12-28 D#358 评论 20831450**：报告者自述 GTX 1650 SUPER（未给 PCI ID/平台/工具版本）的只读矩阵为 10/12 TPC = 20/24 SM，GPC0.TPC3 + GPC2.TPC3 均为 `[DEF]`（`OPT=DEFECTIVE=DISABLE_CP=0x08`、`CTRL=0`），GPC1 四 TPC 全开；0 个健康 OFF/RECONF，`all-off` 不可回收。证据见 [d358-tu116-1650s-all-def-1228](evidence/d358-tu116-1650s-all-def-1228/README.md) |
 | GTX 16 桌面 | GTX 1650（TU116 版，`2188`，4 GB 普通版） | TU116 | 14 → 24 / 24 | 5 TPC（10 SM） | 896 CUDA = 14 SM；**issue #487 实机成功**：原厂 `STATUS_OPT_GPC=0x39`（GPC0 整组关闭 4 TPC，`OPT_GPC_DISABLE=1`）+ `GPC1.TPC0` 健康 OPT cut（`OPT=1`），rc7 两段流程一次回收 7→12 TPC / 14→24 SM，post-FLR GR/RING=3 GPC，Windows 24 SM + 30 min CUDA 0 mismatch；其余卡仍逐卡读回 OFF/DEF |
 | GTX 16 桌面 | GTX 1650（TU117 版，`1f82`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口；**issue #382 实机 `all-off` 14→16 SM 成功**（clean post-FLR，系统内 8 TPC / 16 SM） |
+| GTX 16 桌面 | GTX 1650（TU106 版，`1f0a`） | TU106 | 14 → 24 / 36 | 5 TPC（10 SM） | 896→1536 CUDA；**issue #538 实机成功**：rc7 默认 `all-off`，原厂 `STATUS=[0x15,0x3f,0x5]`、`DEF=CP=[0x0,0x3f,0x0]`，GPC1 整组 DEF 跳过，GPC0 3→6 + GPC2 4→6 → 7→12 TPC / 14→24 SM；loader.log 读回门态全绿，GPU-Z 1536 shaders、15+ min 游戏稳定；同 SKU #449 的 14→36 SM 需 GPC 复活/两段 FLR，逐卡缺口不同；无 ssdiag/in-OS 读回。证据 [issue538-1650-tu106-24sm-1231](evidence/issue538-1650-tu106-24sm-1231/README.md) |
 | GTX 16 桌面 | GTX 1630（`1f83`） | TU117 | 8 / 16 | 4 TPC（8 SM） | 512 CUDA = 8 SM；4 个缺口，低端切割，逐卡读回 |
 | 桌面低功耗工作站 | NVIDIA T1000 / T1000 8GB（`1fb0/1ff0`） | TU117 | 14 / 16 | 1 TPC（2 SM） | 896 CUDA = 14 SM；单 TPC 缺口，若 `DEF=CP=0` 可 `all-off` 回收 |
 | 桌面低功耗工作站 | NVIDIA T600（`1fb1`） | TU117 | 10 / 16 | 3 TPC（6 SM） | 640 CUDA = 10 SM；3 TPC 缺口，逐卡读回 |
@@ -296,6 +297,13 @@
 - 卡：RTX 2080 8GB TU104 `10de:1e87`（SUBSYS `1E8710DE`，VBIOS `90.04.0b.00.95`），Ryzen 7 9800X3D / ASUS ROG STRIX B850-G / Win11 25H2 + 621.01 GSP；官方 v2.2.1 + 自签 db 证书签名 BOOTX64.EFI（Secure Boot 保持 ON）。
 - 读回：PLM `0x409650` `0xffffff8f→0xffffffff`、SS0 `0x409664` 写 `0x88888888`、SS1 `0x40966c` `6→8`、READOUT `0x409668` `0x00400080→0`、CANARY `0→0x0164c0de/0x0165cafe`、`UNLOCKED`、PCIe Gen3 x16 保持；FP16/FP32acc 70.1 TFLOPS（clamped 上限约 42）、FP16/FP16acc 68.9；报告者称本卡无 floor-swept SM，无 TPC 解锁，BF16 不适用。
 - 限制：无 `loader.log`、无锁定基线、单卡单轮 50 iters；无长稳/应用/S3/S4；v2.2.1 未跑 ReBAR 事务，与 #518 条件不同。
+
+### issue #538（2026-12-31，ASUS TUF GTX 1650 GDDR6 TU106 `1f0a` 14→24 SM）
+
+- 归档：[`docs/evidence/issue538-1650-tu106-24sm-1231/`](evidence/issue538-1650-tu106-24sm-1231/README.md)。
+- 卡：ASUS TUF GTX 1650 GDDR6（TU106 版），`loader.log` 识别 `10de:1f0a` @ `0000:01:00.0`、SUBSYS `1043:879b`、`PMC_BOOT_0=0x166000a1` die `0x166`，4 GB（正文未列 VBIOS）；Windows 11 `10.0.26300`；官方 v2.3.0-rc7（built 2026-12-30）USB 默认流程，未改 `tx.ini`、未用 `all-off-def`。
+- 读回：满 die 3 GPC×6 TPC=18 TPC/36 SM；原厂 `STATUS=[0x15,0x3f,0x5]`、`DEFECTIVE=DISABLE_CP=[0x0,0x3f,0x0]`；GPC1 全 DEF `0x3f` 跳过，GPC0 3→6、GPC2 4→6，`active_tpcs=7→12`、`active_sms=14→24`；`EN_SW_OVERRIDE=1`、FEAT_PLM `0xffffffff`、SS0 `0x88888888`/SS1 `0x8`/READOUT_1 0、默认 Quadro `0x03900888`、8 门 open、FLR skipped、canary intact、BME 恢复、FINAL complete。
+- 限制：无 `ssdiag`/in-OS 寄存器读回、无 VBIOS/PROM hash；GPU-Z 1536 shaders + 单次 ArmA Reforger ~20→39 FPS、15+ min 游戏；规避睡眠/休眠；4 GB 显存瓶颈。
 
 ## 读回与验证要点
 
