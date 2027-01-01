@@ -955,7 +955,7 @@ class TableScan:
             t = tuple(path)
             if len(t) > MAX_PATH_SEGS or t in shadow:
                 return
-            if len(ns) >= pg.MAX_NS_ENTRIES:
+            if t not in ns and len(ns) >= pg.MAX_NS_ENTRIES:
                 raise ValueError("namespace cap")
             ns.setdefault(t, set()).add(argc)
 
@@ -1475,6 +1475,10 @@ def classify_checked(tables, gpu_bdfs):
     gc6_callers = []
     gc6_call_failures = []
     if any(nm in by_name for nm in RAILCUT_VOCAB):
+        # Intentional fail-closed corpus-wide isolation (#507): if any table
+        # fails during merged namespace construction, abort the whole rule-c
+        # call-graph scan and refuse GC6I rather than resolving against a
+        # partial namespace (mirrors Rust `classify_checked_buses`).
         corpus_ns = None
         try:
             corpus_ns = {}
@@ -1489,13 +1493,15 @@ def classify_checked(tables, gpu_bdfs):
             gc6_call_failures.append(f"corpus call index: {e}")
         if corpus_ns is not None and not gc6_call_failures:
             for j, t2 in enumerate(tables):
+                t_shadow = set(pg.nonmethod_external_paths(t2.buf))
                 for m2 in t2.methods:
                     if b"GC6I" not in t2.buf[m2.start:m2.end]:
                         continue
                     try:
                         scope = t2._method_path(m2)
                         w = pg.CallWalker(t2.buf, corpus_ns, scope, m2.start,
-                                          known_data=set(t2.data_segs))
+                                          known_data=set(t2.data_segs),
+                                          shadow=t_shadow)
                         w.parse_term_list(m2.end, 0)
                         if w.pos != m2.end:
                             raise ValueError("method body leftover")

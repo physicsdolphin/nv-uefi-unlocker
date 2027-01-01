@@ -1694,7 +1694,8 @@ class RuleCCrossTableNamespaceTests(unittest.TestCase):
         return b"\x5b\x84" + self._pkg(name.encode() + b"\x00\x00\x00" + body)
 
     def _build_corpus(self, helper_name="M000", helper_def=True,
-                      extra_ext_arity=None):
+                      extra_ext_arity=None, shadow_helper_in_caller=False,
+                      inject_bad_root_parent=False):
         mod = load_autoscan()
         # dsdt: _SB_.PCI0.GPP0 (_ADR=0x00010001) + PEGP
         dsdt = make_table(
@@ -1716,10 +1717,13 @@ class RuleCCrossTableNamespaceTests(unittest.TestCase):
             method_bytes("_OFF", off_body),
         )
         gc6i = method_bytes("GC6I", b"\x74\x0a\x02VGC6\x0a\x00")
-        ssdt4 = make_table(
+        ssdt4_body = (
             self._scope_abs(["_SB_", "PCI0", "GPP0"], pg00)
             + self._scope_abs(["_SB_", "PCI0"], gc6i)
         )
+        if shadow_helper_in_caller:
+            ssdt4_body += b"\x15\x5c\x2f\x03_SB_PCI0M000\x01\x00"
+        ssdt4 = make_table(ssdt4_body)
         blobs = [("dsdt.aml", dsdt), ("ssdt-04.aml", ssdt4)]
         if helper_def:
             # Sibling table defining \_SB_.PCI0.M000(1)
@@ -1731,6 +1735,10 @@ class RuleCCrossTableNamespaceTests(unittest.TestCase):
             # Conflicting External(\_SB_.PCI0.M000, MethodObj, <arity>)
             ext = b"\x15\x5c\x2f\x03_SB_PCI0M000\x08" + bytes([extra_ext_arity])
             blobs.append(("ssdt-ext.aml", make_table(ext)))
+        if inject_bad_root_parent:
+            # Root-level Method(^BADM, 0, Return(0)) fails corpus namespace build
+            bad_m = b"\x14" + self._pkg(b"^BADM\x00\xa4\x00")
+            blobs.append(("ssdt-bad.aml", make_table(bad_m)))
         with tempfile.TemporaryDirectory() as td:
             scans = []
             for fname, blob in blobs:
@@ -1777,5 +1785,37 @@ class RuleCCrossTableNamespaceTests(unittest.TestCase):
         self.assertTrue(
             any("rule-c REFUSE GC6I" in n
                 and "conflicting method arity" in n for n in notes),
+            notes,
+        )
+
+    def test_current_table_shadow_blocks_cross_table_entry(self):
+        mod, scans = self._build_corpus(
+            helper_name="M000", helper_def=True, shadow_helper_in_caller=True
+        )
+        targets, notes, truncated = mod.classify_checked(scans, [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertFalse(
+            any(r["rule"] == "c" and r["method"].name == "GC6I" for r in targets),
+            notes,
+        )
+        self.assertTrue(
+            any("rule-c REFUSE GC6I" in n
+                and "unresolved standalone call" in n for n in notes),
+            notes,
+        )
+
+    def test_single_table_corpus_ns_failure_refuses_gc6i(self):
+        mod, scans = self._build_corpus(
+            helper_name="M000", helper_def=True, inject_bad_root_parent=True
+        )
+        targets, notes, truncated = mod.classify_checked(scans, [(0, 1, 0, 0)])
+        self.assertFalse(truncated, notes)
+        self.assertFalse(
+            any(r["rule"] == "c" and r["method"].name == "GC6I" for r in targets),
+            notes,
+        )
+        self.assertTrue(
+            any("rule-c REFUSE GC6I" in n
+                and "corpus call index" in n for n in notes),
             notes,
         )

@@ -3664,3 +3664,174 @@ fn malformed_or_deep_arithmetic_term_arg_degrades_without_crossing_container() {
     let scan3 = TableScan::new(tbl3).expect("deref table ok");
     assert!(scan3.degraded, "non-SuperName DerefOf operand must degrade");
 }
+
+fn build_rule_c_cross_table_corpus(
+    helper_name: &str,
+    helper_def: bool,
+    extra_ext_arity: Option<u8>,
+    shadow_helper_in_caller_table: bool,
+    inject_bad_root_parent_table: bool,
+) -> Vec<TableScan> {
+    // DSDT: _SB_.PCI0.GPP0 (_ADR=0x00010001) + PEGP GPU anchor.
+    let gpp0_dsdt = device(
+        "GPP0",
+        &cat(&[&name_dword("_ADR", 0x0001_0001), &pegp_gpu_device()]),
+    );
+    let dsdt_body = scope_abs_any(&["_SB_", "PCI0"], &gpp0_dsdt);
+    let mut dsdt_buf = header(b"DSDT", dsdt_body.len());
+    dsdt_buf.extend_from_slice(&dsdt_body);
+
+    // SSDT-04: PG00._OFF calls \_SB_.PCI0.<helper_name>(0x7e) then \_SB_.PCI0.GC6I().
+    let mut off_body = Vec::new();
+    off_body.extend_from_slice(&[0x5C, 0x2F, 0x03]);
+    off_body.extend_from_slice(b"_SB_PCI0");
+    off_body.extend_from_slice(helper_name.as_bytes());
+    off_body.extend_from_slice(&[0x0A, 0x7E]);
+    off_body.extend_from_slice(&[0x5C, 0x2F, 0x03]);
+    off_body.extend_from_slice(b"_SB_PCI0GC6I");
+    let pg00 = power_res("PG00", &method("_OFF", &off_body));
+    let gc6i = method("GC6I", &[0x74, 0x0A, 0x02, b'V', b'G', b'C', b'6', 0x0A, 0x00]);
+    let mut ssdt4_parts = vec![
+        scope_abs_any(&["_SB_", "PCI0", "GPP0"], &pg00),
+        scope_abs_any(&["_SB_", "PCI0"], &gc6i),
+    ];
+    if shadow_helper_in_caller_table {
+        // External(\_SB_.PCI0.M000, IntObj, 0) in caller table must shadow M000
+        // even when a sibling SSDT defines Method(\_SB_.PCI0.M000, 1).
+        let mut ext = vec![0x15, 0x5C, 0x2F, 0x03];
+        ext.extend_from_slice(b"_SB_PCI0M000");
+        ext.extend_from_slice(&[0x01, 0x00]);
+        ssdt4_parts.push(ext);
+    }
+    let ssdt4_body = ssdt4_parts.concat();
+    let mut ssdt4_buf = header(b"SSDT", ssdt4_body.len());
+    ssdt4_buf.extend_from_slice(&ssdt4_body);
+
+    let mut tables = vec![
+        TableScan::new(dsdt_buf).expect("dsdt ok"),
+        TableScan::new(ssdt4_buf).expect("ssdt4 ok"),
+    ];
+
+    if helper_def {
+        // Sibling table defining \_SB_.PCI0.M000(1) -> Return(Zero).
+        let mut helper_m = vec![0x14];
+        helper_m.extend_from_slice(&pkg_any(b"M000\x01\xA4\x00"));
+        let helper_body = scope_abs_any(&["_SB_", "PCI0"], &helper_m);
+        let mut helper_buf = header(b"SSDT", helper_body.len());
+        helper_buf.extend_from_slice(&helper_body);
+        tables.push(TableScan::new(helper_buf).expect("helper ok"));
+    }
+    if let Some(arity) = extra_ext_arity {
+        // Conflicting External(\_SB_.PCI0.M000, MethodObj, <arity>).
+        let mut ext = vec![0x15, 0x5C, 0x2F, 0x03];
+        ext.extend_from_slice(b"_SB_PCI0M000");
+        ext.extend_from_slice(&[0x08, arity]);
+        let mut ext_buf = header(b"SSDT", ext.len());
+        ext_buf.extend_from_slice(&ext);
+        tables.push(TableScan::new(ext_buf).expect("ext ok"));
+    }
+    if inject_bad_root_parent_table {
+        // Root-level Method(^BADM, 0, Return(0)) passes TableScan::new but fails
+        // build_corpus_namespace with "parent prefix above root".
+        let mut bad_m = vec![0x14];
+        bad_m.extend_from_slice(&pkg_any(b"^BADM\x00\xA4\x00"));
+        let mut bad_buf = header(b"SSDT", bad_m.len());
+        bad_buf.extend_from_slice(&bad_m);
+        tables.push(TableScan::new(bad_buf).expect("bad table scans ok"));
+    }
+    tables
+}
+
+#[test]
+fn rule_c_cross_table_helper_resolves_gc6i_caller() {
+    let mut tables = build_rule_c_cross_table_corpus("M000", true, None, false, false);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(
+        cls.targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "expected rule-c GC6I target, targets={:?} notes={:?}",
+        cls.targets,
+        cls.notes
+    );
+    assert!(
+        !cls.notes.iter().any(|n| n.contains("rule-c REFUSE GC6I")),
+        "unexpected refusal: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn rule_c_missing_helper_still_refused_fail_closed() {
+    let mut tables = build_rule_c_cross_table_corpus("NOPE", false, None, false, false);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(
+        !cls.targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "missing helper must refuse GC6I: {:?}",
+        cls.targets
+    );
+    assert!(
+        cls.notes
+            .iter()
+            .any(|n| n.contains("rule-c REFUSE GC6I") && n.contains("unresolved standalone call")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn rule_c_conflicting_cross_table_arity_refused() {
+    let mut tables = build_rule_c_cross_table_corpus("M000", true, Some(2), false, false);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(
+        !cls.targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "conflicting arity must refuse GC6I: {:?}",
+        cls.targets
+    );
+    assert!(
+        cls.notes
+            .iter()
+            .any(|n| n.contains("rule-c REFUSE GC6I") && n.contains("conflicting method arity")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn rule_c_current_table_shadow_blocks_cross_table_entry() {
+    let mut tables = build_rule_c_cross_table_corpus("M000", true, None, true, false);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(
+        !cls.targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "caller-table shadow must block sibling M000: {:?}",
+        cls.targets
+    );
+    assert!(
+        cls.notes
+            .iter()
+            .any(|n| n.contains("rule-c REFUSE GC6I") && n.contains("unresolved standalone call")),
+        "notes: {:?}",
+        cls.notes
+    );
+}
+
+#[test]
+fn rule_c_single_table_corpus_ns_failure_refuses_gc6i() {
+    let mut tables = build_rule_c_cross_table_corpus("M000", true, None, false, true);
+    let cls = acpi_scan_core::classify_checked_buses(&mut tables, &[1]);
+    assert!(!cls.truncated, "notes: {:?}", cls.notes);
+    assert!(
+        !cls.targets.iter().any(|r| r.rule == b'c' && r.name == "GC6I"),
+        "corpus build failure must abort rule-c fail-closed: {:?}",
+        cls.targets
+    );
+    assert!(
+        cls.notes
+            .iter()
+            .any(|n| n.contains("rule-c REFUSE GC6I") && n.contains("corpus call index")),
+        "notes: {:?}",
+        cls.notes
+    );
+}

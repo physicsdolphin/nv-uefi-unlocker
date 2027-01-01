@@ -3237,6 +3237,11 @@ pub fn classify_checked_buses(tables: &mut [TableScan], gpu_buses: &[u16]) -> Cl
         .iter()
         .any(|t| t.methods.iter().any(|m| m.name == "GC6I"));
     if has_gc6 {
+        // Intentional fail-closed corpus-wide isolation (#507): if any table
+        // fails during merged namespace construction (scan cap, bad path, or
+        // namespace cap), abort the whole rule-c call-graph scan and refuse
+        // GC6I rather than resolving against a partial namespace (mirrors
+        // Python `classify_checked`).
         match acpi_call_core::build_corpus_namespace(tables) {
             Ok(corpus_ns) => {
                 for (j, t2) in tables.iter().enumerate() {

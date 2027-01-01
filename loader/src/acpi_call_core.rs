@@ -16,6 +16,7 @@
 //! in statement position. Expressions and SuperName references never
 //! produce call sites.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -304,10 +305,23 @@ pub(crate) fn method_container_segs(t: &TableScan, m: &Method) -> Vec<String> {
     segs
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct NsEntry {
-    path: Vec<String>,
-    argc: u8,
+/// Maps canonical method path segments to a bitmask of observed arities
+/// (`1u8 << argc`, valid `argc <= 7`). Keeps lookup O(log n) and caps by
+/// unique path count, matching Python `MAX_NS_ENTRIES`.
+pub(crate) type CallNamespace = BTreeMap<Vec<String>, u8>;
+
+enum NsSource<'a> {
+    Owned(CallNamespace),
+    Shared(&'a CallNamespace),
+}
+
+impl<'a> NsSource<'a> {
+    fn as_map(&self) -> &CallNamespace {
+        match self {
+            NsSource::Owned(m) => m,
+            NsSource::Shared(m) => m,
+        }
+    }
 }
 
 /// Full MethodOp scan for call-site resolution. Shared with
@@ -332,8 +346,8 @@ pub(crate) fn scan_all_methods(b: &[u8]) -> Result<Vec<Method>, &'static str> {
 /// with such an object's name (Y9000K: `RD3C` is an IntObj External but a
 /// byte pattern inside a buffer looks like Method(RD3C)); those shadowed
 /// names must not enter the call namespace or the explicit call graph.
-fn nonmethod_external_paths(b: &[u8]) -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = Vec::new();
+fn nonmethod_external_paths(b: &[u8]) -> BTreeSet<Vec<String>> {
+    let mut out: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut off = 36usize;
     while off + 6 <= b.len() {
         if b[off] != EXTERNAL_OP {
@@ -351,36 +365,43 @@ fn nonmethod_external_paths(b: &[u8]) -> Vec<Vec<String>> {
         let Some(&typ) = b.get(nr.end) else { break };
         let Some(&argc) = b.get(nr.end + 1) else { break };
         if !(typ == 8 && argc <= 7) {
-            if !out.contains(&nr.segs) {
-                out.push(nr.segs);
-            }
+            out.insert(nr.segs);
         }
         off = nr.end + 2;
     }
     out
 }
 
-fn is_shadowed(path: &[String], shadow: &[Vec<String>]) -> bool {
-    shadow.iter().any(|p| p == path)
+fn is_shadowed(path: &[String], shadow: &BTreeSet<Vec<String>>) -> bool {
+    shadow.contains(path)
 }
 
-fn push_ns_entry(ns: &mut Vec<NsEntry>, path: Vec<String>, argc: u8) -> Result<(), &'static str> {
-    if ns.iter().any(|e| e.path == path && e.argc == argc) {
+fn insert_ns_entry(
+    ns: &mut CallNamespace,
+    path: Vec<String>,
+    argc: u8,
+) -> Result<(), &'static str> {
+    if argc > 7 {
+        return Err("bad method arity");
+    }
+    let bit = 1u8 << argc;
+    if let Some(mask) = ns.get_mut(&path) {
+        *mask |= bit;
         return Ok(());
     }
     if ns.len() >= MAX_NS_ENTRIES {
         return Err("namespace cap");
     }
-    ns.push(NsEntry { path, argc });
+    ns.insert(path, bit);
     Ok(())
 }
 
 fn extend_namespace(
-    ns: &mut Vec<NsEntry>,
+    ns: &mut CallNamespace,
     t: &TableScan,
     methods: &[Method],
+    shadow: &BTreeSet<Vec<String>>,
 ) -> Result<(), &'static str> {
-    let shadow = nonmethod_external_paths(&t.buf);
     for m in methods {
         let (abs, parents, msegs) = split_name_str(&m.name);
         if msegs.is_empty() {
@@ -392,10 +413,10 @@ fn extend_namespace(
             parents,
             &msegs,
         )?;
-        if is_shadowed(&path, &shadow) {
+        if is_shadowed(&path, shadow) {
             continue;
         }
-        push_ns_entry(ns, path, m.flags & 0x07)?;
+        insert_ns_entry(ns, path, m.flags & 0x07)?;
     }
     let mut off = 36usize;
     while off + 6 <= t.buf.len() {
@@ -415,8 +436,8 @@ fn extend_namespace(
         let Some(&argc) = t.buf.get(nr.end + 1) else { break };
         // ObjectType MethodObj == 8; ArgumentCount is 3 bits.
         if typ == 8 && argc <= 7 {
-            if !is_shadowed(&nr.segs, &shadow) {
-                push_ns_entry(ns, nr.segs, argc)?;
+            if !is_shadowed(&nr.segs, shadow) {
+                insert_ns_entry(ns, nr.segs, argc)?;
             }
             off = nr.end + 2;
         } else {
@@ -426,43 +447,58 @@ fn extend_namespace(
     Ok(())
 }
 
-fn build_namespace(t: &TableScan, methods: &[Method]) -> Result<Vec<NsEntry>, &'static str> {
-    let mut ns: Vec<NsEntry> = Vec::new();
-    extend_namespace(&mut ns, t, methods)?;
+fn build_namespace(
+    t: &TableScan,
+    methods: &[Method],
+    shadow: &BTreeSet<Vec<String>>,
+) -> Result<CallNamespace, &'static str> {
+    let mut ns: CallNamespace = BTreeMap::new();
+    extend_namespace(&mut ns, t, methods, shadow)?;
     Ok(ns)
 }
 
 /// Build a merged cross-table call namespace for rule-c caller parsing
 /// (#507). Unknown callees and conflicting cross-table arities remain
-/// strictly fail-closed in `resolve_method_argc`.
-pub(crate) fn build_corpus_namespace(tables: &[TableScan]) -> Result<Vec<NsEntry>, String> {
-    let mut ns: Vec<NsEntry> = Vec::new();
+/// strictly fail-closed in `lookup_exact`. Failure isolation is intentionally
+/// corpus-wide and fail-closed (mirroring Python `classify_checked`): any
+/// single-table method-scan, path, or namespace-cap failure aborts the build
+/// and refuses rule-c `GC6I` rather than proceeding with a partial namespace.
+pub(crate) fn build_corpus_namespace(tables: &[TableScan]) -> Result<CallNamespace, String> {
+    let mut ns: CallNamespace = BTreeMap::new();
     for (j, t) in tables.iter().enumerate() {
         let methods = scan_all_methods(&t.buf).map_err(|e| format!("table {j}: {e}"))?;
-        extend_namespace(&mut ns, t, &methods).map_err(|e| format!("table {j}: {e}"))?;
+        let shadow = nonmethod_external_paths(&t.buf);
+        extend_namespace(&mut ns, t, &methods, &shadow).map_err(|e| format!("table {j}: {e}"))?;
     }
     Ok(ns)
 }
 
 fn lookup_exact(
-    ns: &[NsEntry],
+    ns: &CallNamespace,
+    shadow: &BTreeSet<Vec<String>>,
     path: &[String],
 ) -> Result<Option<(Vec<String>, u8)>, &'static str> {
-    let mut found: Option<(Vec<String>, u8)> = None;
-    for e in ns {
-        if e.path.len() == path.len() && e.path.iter().zip(path.iter()).all(|(a, b)| a == b) {
-            match &found {
-                None => found = Some((e.path.clone(), e.argc)),
-                Some((_, a)) if *a == e.argc => {}
-                Some(_) => return Err("conflicting method arity"),
-            }
-        }
+    // Enforce the current table's non-method External shadow during lookup so
+    // a sibling table's method or MethodObj External cannot reactivate a path
+    // shadowed in the table being parsed.
+    if is_shadowed(path, shadow) {
+        return Ok(None);
     }
-    Ok(found)
+    let Some(&mask) = ns.get(path) else {
+        return Ok(None);
+    };
+    if mask == 0 {
+        return Ok(None);
+    }
+    if mask.count_ones() > 1 {
+        return Err("conflicting method arity");
+    }
+    Ok(Some((path.to_vec(), mask.trailing_zeros() as u8)))
 }
 
 fn resolve_method(
-    ns: &[NsEntry],
+    ns: &CallNamespace,
+    shadow: &BTreeSet<Vec<String>>,
     nr: &NameParts,
     scope: &[String],
 ) -> Result<Option<(Vec<String>, u8)>, &'static str> {
@@ -470,7 +506,7 @@ fn resolve_method(
         return Ok(None);
     }
     if nr.root {
-        return lookup_exact(ns, &nr.segs);
+        return lookup_exact(ns, shadow, &nr.segs);
     }
     if nr.parents > 0 {
         if nr.parents > scope.len() {
@@ -478,13 +514,13 @@ fn resolve_method(
         }
         let mut path: Vec<String> = scope[..scope.len() - nr.parents].to_vec();
         path.extend(nr.segs.iter().cloned());
-        return lookup_exact(ns, &path);
+        return lookup_exact(ns, shadow, &path);
     }
     // Relative NameString: current scope first, then ancestors.
     for k in 0..=scope.len() {
         let mut path: Vec<String> = scope[..scope.len() - k].to_vec();
         path.extend(nr.segs.iter().cloned());
-        if let Some(a) = lookup_exact(ns, &path)? {
+        if let Some(a) = lookup_exact(ns, shadow, &path)? {
             return Ok(Some(a));
         }
     }
@@ -493,7 +529,8 @@ fn resolve_method(
 
 struct Walker<'a> {
     buf: &'a [u8],
-    ns: &'a [NsEntry],
+    ns: &'a CallNamespace,
+    shadow: &'a BTreeSet<Vec<String>>,
     scope: Vec<String>,
     calls: Vec<CallSite>,
     /// Every resolved method invocation edge, including expression/arg
@@ -619,7 +656,7 @@ impl<'a> Walker<'a> {
             return Err("depth cap");
         }
         let nr = self.parse_name_advance(stop)?;
-        let resolved = resolve_method(self.ns, &nr, &self.scope)?;
+        let resolved = resolve_method(self.ns, self.shadow, &nr, &self.scope)?;
         match resolved {
             Some((resolved_path, n)) => {
                 if n > 7 {
@@ -1264,7 +1301,8 @@ fn method_full_path(t: &TableScan, m: &Method) -> Result<Vec<String>, &'static s
 
 fn scan_method_calls(
     t: &TableScan,
-    ns: &[NsEntry],
+    ns: &CallNamespace,
+    shadow: &BTreeSet<Vec<String>>,
     m: &Method,
 ) -> Result<MethodCallScan, &'static str> {
     let (abs, parents, msegs) = split_name_str(&m.name);
@@ -1275,6 +1313,7 @@ fn scan_method_calls(
     let mut w = Walker {
         buf: &t.buf,
         ns,
+        shadow,
         scope,
         calls: Vec::new(),
         edges: Vec::new(),
@@ -1308,13 +1347,14 @@ pub(crate) fn adr_method_consts(
     if !t.methods.iter().any(|m| m.name == "_ADR") {
         return Ok(Vec::new());
     }
-    let ns = build_namespace(t, &t.methods)?;
+    let shadow = nonmethod_external_paths(&t.buf);
+    let ns = build_namespace(t, &t.methods, &shadow)?;
     let mut out = Vec::new();
     for m in &t.methods {
         if m.name != "_ADR" {
             continue;
         }
-        out.push((m.op_off, method_dword_consts_one(t, m, &ns)));
+        out.push((m.op_off, method_dword_consts_one(t, m, &ns, &shadow)));
     }
     Ok(out)
 }
@@ -1326,7 +1366,8 @@ pub(crate) fn adr_method_consts(
 fn method_dword_consts_one(
     t: &TableScan,
     m: &Method,
-    ns: &[NsEntry],
+    ns: &CallNamespace,
+    shadow: &BTreeSet<Vec<String>>,
 ) -> Result<Vec<u64>, &'static str> {
     if m.body_start > m.body_end || m.body_end > t.buf.len() {
         return Err("bad method body window");
@@ -1336,6 +1377,7 @@ fn method_dword_consts_one(
     let mut w = Walker {
         buf: &t.buf,
         ns,
+        shadow,
         scope,
         calls: Vec::new(),
         edges: Vec::new(),
@@ -1356,10 +1398,11 @@ fn method_dword_consts_one(
 
 fn calls_in_method(
     t: &TableScan,
-    ns: &[NsEntry],
+    ns: &CallNamespace,
+    shadow: &BTreeSet<Vec<String>>,
     m: &Method,
 ) -> Result<Vec<CallSite>, &'static str> {
-    Ok(scan_method_calls(t, ns, m)?.calls)
+    Ok(scan_method_calls(t, ns, shadow, m)?.calls)
 }
 
 fn method_final_seg(m: &Method) -> String {
@@ -1386,15 +1429,21 @@ pub struct MethodInvocationSite {
 pub(crate) struct TableCallIndex<'a> {
     pub(crate) t: &'a TableScan,
     methods: Vec<Method>,
-    shadow: Vec<Vec<String>>,
-    ns: Vec<NsEntry>,
+    shadow: BTreeSet<Vec<String>>,
+    ns: NsSource<'a>,
 }
 
 impl<'a> TableCallIndex<'a> {
-    pub(crate) fn new(t: &'a TableScan) -> Result<Self, String> {
+    fn from_parts(
+        t: &'a TableScan,
+        corpus_ns: Option<&'a CallNamespace>,
+    ) -> Result<Self, String> {
         let methods = scan_all_methods(&t.buf).map_err(String::from)?;
         let shadow = nonmethod_external_paths(&t.buf);
-        let ns = build_namespace(t, &methods).map_err(String::from)?;
+        let ns = match corpus_ns {
+            Some(shared) => NsSource::Shared(shared),
+            None => NsSource::Owned(build_namespace(t, &methods, &shadow).map_err(String::from)?),
+        };
         Ok(Self {
             t,
             methods,
@@ -1403,18 +1452,15 @@ impl<'a> TableCallIndex<'a> {
         })
     }
 
+    pub(crate) fn new(t: &'a TableScan) -> Result<Self, String> {
+        Self::from_parts(t, None)
+    }
+
     pub(crate) fn new_with_corpus_ns(
         t: &'a TableScan,
-        corpus_ns: &[NsEntry],
+        corpus_ns: &'a CallNamespace,
     ) -> Result<Self, String> {
-        let methods = scan_all_methods(&t.buf).map_err(String::from)?;
-        let shadow = nonmethod_external_paths(&t.buf);
-        Ok(Self {
-            t,
-            methods,
-            shadow,
-            ns: corpus_ns.to_vec(),
-        })
+        Self::from_parts(t, Some(corpus_ns))
     }
 
     pub(crate) fn method_path_at(&self, op_off: usize) -> Result<Vec<String>, String> {
@@ -1495,7 +1541,7 @@ impl<'a> TableCallIndex<'a> {
         if matches.len() > 1 {
             return Err(format!("ambiguous method definition for {}", path.join(".")));
         }
-        scan_method_calls(self.t, &self.ns, matches[0])
+        scan_method_calls(self.t, self.ns.as_map(), &self.shadow, matches[0])
             .map(Some)
             .map_err(|e| {
                 format!(
@@ -1527,7 +1573,7 @@ impl<'a> TableCallIndex<'a> {
             if !self.t.body_has_name(m.body_start, m.body_end, &needle) {
                 continue;
             }
-            let scan = match scan_method_calls(self.t, &self.ns, m) {
+            let scan = match scan_method_calls(self.t, self.ns.as_map(), &self.shadow, m) {
                 Ok(s) => s,
                 Err(e) => {
                     failures.push(format!("caller {}@{:#x} parse failed: {e}", m.name, m.op_off));
@@ -1575,7 +1621,7 @@ impl<'a> TableCallIndex<'a> {
             if is_shadowed(&caller_path, &self.shadow) {
                 continue;
             }
-            let scan = scan_method_calls(self.t, &self.ns, m).map_err(|e| {
+            let scan = scan_method_calls(self.t, self.ns.as_map(), &self.shadow, m).map_err(|e| {
                 format!(
                     "caller {} ({}) parse failed: {e}",
                     m.name,
@@ -1679,8 +1725,8 @@ impl TableScan {
                 callers[0]
             }
         };
-        let ns = build_namespace(self, &methods)?;
-        calls_in_method(self, &ns, chosen_caller)
+        let ns = build_namespace(self, &methods, &shadow)?;
+        calls_in_method(self, &ns, &shadow, chosen_caller)
     }
 
     /// Resolve an `edit call` locator to one standalone zero-arg call
