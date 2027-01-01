@@ -192,6 +192,15 @@ pub enum TxError {
     /// TU11x post-FLR read-back failed (fuse shadows/gates/Gen3 capability or
     /// policy re-apply); canonical failure unwind follows - no retry.
     ETu11xPostFlr,
+    /// Opt-in volatile PCI Device ID swap stage failed (preflight, sense,
+    /// shadow restore, DEVID write/readback or rollback readback). The core
+    /// restores the three DEVID shadows and EN_SW_OVERRIDE best-effort;
+    /// canonical failure unwind follows - no same-session retry.
+    EDevid,
+    /// Opt-in DEVID post-FLR verification failed (shadows, EN_SW_OVERRIDE,
+    /// NV_XVE_ID or PCI config 0x00 mismatch); the loader attempts the
+    /// pre-swap shadow restore before returning this error.
+    EDevidPostFlr,
 }
 
 /// Handoff hygiene: clear endpoint bus-master enable while preserving
@@ -1108,6 +1117,12 @@ pub struct TxAssets {
     /// (`\tx-wdata-probe.txt`). Never writes FUSE_WDATA / CMD_WRITE.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub wdata_probe: bool,
+    /// Opt-in volatile PCI Device ID swap plan (`devid_swap` /
+    /// `\tx-devid-swap.txt`): auto (CMP 40HX/30HX/50HX mapping by SM count +
+    /// usable VRAM) or explicit research target. `None` = inert; default path
+    /// unchanged.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub devid: Option<crate::devid_core::Config>,
 }
 
 /// Asset size validation BEFORE any GPU interaction (issue #4.3): the DMA
@@ -2961,6 +2976,7 @@ pub fn run_transaction(
     let mut sriov_applied = false;
     let mut turing_gpc_flr_done = false;
     let mut tpc_edit_report: Option<crate::cmp_fuse_core::TpcEditReport> = None;
+    let mut devid_applied: Option<crate::devid_core::Applied> = None;
     if payload_mode {
         if booter_ok {
             if tu11x_standard {
@@ -3266,6 +3282,26 @@ pub fn run_transaction(
         }
     }
 
+    // Opt-in volatile PCI Device ID swap (armed only): runs after every
+    // TPC/CMP/TPC-EDIT stage and before any FLR decision. TU11x writes it
+    // before its clean post-Gen3 FLR and re-verifies after the FLR below;
+    // TU10x keeps it live to handoff (no-FLR default), and the forced-FLR
+    // control arm re-verifies it after its reset. Failure is fatal
+    // (canonical unwind, no same-session retry).
+    if payload_mode && booter_ok {
+        if let Some(config) = assets.devid {
+            match crate::devid_host::run(gpu, config) {
+                Ok(applied) => {
+                    devid_applied = Some(applied);
+                }
+                Err(e) => {
+                    info!("DEVID: stage failed ({e:?}) - canonical failure unwind follows (no same-session retry)");
+                    return Err(e);
+                }
+            }
+        }
+    }
+
     if family_is_turing(assets.family) && !tu11x_standard && turing_gpc_flr_done {
         // The two-pass whole-GPC path already ran the post-edit FLR and
         // verified the topology + Pass 2 FEAT selectors. Do NOT fall into
@@ -3323,6 +3359,13 @@ pub fn run_transaction(
         // skips the AON-survival assertion - the readback is the record.
         info!("TX-tu10x: \\tx-force-flr.txt - FORCE FLR on Turing (control arm: unlock survival NOT asserted; driver acceptance is the verdict)");
         tb::flr_phase(gpu, assets.family, false)?;
+        if let Some(applied) = devid_applied.as_ref() {
+            if let Err(e) = crate::devid_host::post_flr_verify(gpu, applied) {
+                info!("FORCE-FLR Turing: DEVID post-FLR verification failed ({e:?}) - restoring pre-swap DEVID shadows");
+                let _ = crate::devid_host::restore_pre(gpu, applied);
+                return Err(e);
+            }
+        }
         let plm_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_PLM as u64);
         let ss0_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_SS0 as u64);
         let ss1_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_SS1 as u64);
@@ -3428,6 +3471,13 @@ pub fn run_transaction(
         tb::flr_phase(gpu, assets.family, false)?;
         crate::tu11x_fuse_host::post_flr_verify(gpu)?;
         info!("POST-FLR: verified (clean FLR + TU11X-GEN3 fuse shadows active, Gen3 capability present; four PLM gates kept open)");
+        if let Some(applied) = devid_applied.as_ref() {
+            if let Err(e) = crate::devid_host::post_flr_verify(gpu, applied) {
+                info!("POST-FLR: DEVID verification failed ({e:?}) - restoring pre-swap DEVID shadows before unwind");
+                let _ = crate::devid_host::restore_pre(gpu, applied);
+                return Err(e);
+            }
+        }
         if let Some(report) = tpc_edit_report.as_ref() {
             if report.topology_refresh_pending {
                 let tpc_layout = crate::cmp_fuse_core::tpc_die_layout(gpu.read32_raw(0))
@@ -3466,6 +3516,11 @@ pub fn run_transaction(
                             if reopened { "verified" } else { "FAILED" },
                             crate::tu11x_fuse_host::four_gates_open(gpu)
                         );
+                    }
+                    if let Some(applied) = devid_applied.as_ref() {
+                        if !crate::devid_host::restore_pre(gpu, applied) {
+                            info!("TU11X-GEN3: DEVID pre-swap shadow restore failed during whole-GPC rollback");
+                        }
                     }
                     let _ = tpc_edit_fail_closed_rollback(
                         gpu,

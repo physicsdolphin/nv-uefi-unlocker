@@ -849,6 +849,12 @@ pub struct Resolved {
     /// Named tokens only (`gpc3`, `gpc3_notag`, `all3`, `start4`, `gpc5`,
     /// `all5`); empty/bare key refused. Stored raw for the shared parser.
     pub ring_enum: Option<String>,
+    /// Opt-in volatile PCI Device ID swap (`devid_swap` /
+    /// `\tx-devid-swap.txt`): `auto` (CMP 40HX/30HX/50HX mapping by SM
+    /// count + usable VRAM) or an explicit target `0xXXXX` /
+    /// `0xXXXX/0xYYYY`. Bare key/empty value means `auto`. Stored raw; the
+    /// loader's `devid_core::parse_config` validates it before any GPU write.
+    pub devid_swap: Option<String>,
     /// `Some` = armed; the WPR-geometry family (small/big).
     pub wpr: Option<Wpr>,
     // single-value arms
@@ -1037,6 +1043,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
         "ring_enum" => &["\\tx-ring-enum.txt"],
+        "devid_swap" => &["\\tx-devid-swap.txt"],
         "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
         "ignore_key" => &["\\tx-ignore-key.txt"],
         "input_reset" => &["\\input-reset.txt"],
@@ -1865,6 +1872,14 @@ pub fn resolve(
             }
             "ring_enum" => {
                 r.ring_enum = need_value(e, &mut errs).map(str::to_string);
+            }
+            "devid_swap" => {
+                // Bare key / empty value = CMP 40HX/30HX/50HX auto mapping;
+                // explicit values are parsed by the loader's devid parser.
+                r.devid_swap = Some(match e.value.as_deref() {
+                    None | Some("") => "auto".to_string(),
+                    Some(v) => v.to_string(),
+                });
             }
             "wpr" => {
                 r.wpr = enum_value(e, &["small", "big"], &mut errs).map(|s| match s {
@@ -3196,6 +3211,30 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             .expect_err("conflict");
         assert!(errs.iter().any(|e| e.contains("\\tx-ring-enum.txt")));
     }
+
+    #[test]
+    fn devid_swap_key_resolves_and_fights_marker() {
+        let r = resolve_ok("");
+        assert_eq!(r.devid_swap, None);
+        assert_eq!(resolve_ok("devid_swap\n").devid_swap.as_deref(), Some("auto"));
+        assert_eq!(resolve_ok("devid_swap =\n").devid_swap.as_deref(), Some("auto"));
+        assert_eq!(
+            resolve_ok("devid_swap = 0x1f07\n").devid_swap.as_deref(),
+            Some("0x1f07")
+        );
+        assert_eq!(
+            resolve_ok("devid_swap = 0x1f07/0x1f47\n").devid_swap.as_deref(),
+            Some("0x1f07/0x1f47")
+        );
+        assert_eq!(markers_for("devid_swap"), &["\\tx-devid-swap.txt"]);
+
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-devid-swap.txt";
+        let errs = resolve(&entries("devid_swap = 0x1f07\n"), &mut set, &mut w)
+            .expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-devid-swap.txt")));
+    }
+
     #[test]
     fn acpi_widen_key_parsing() {
         // Unspecified = full auto best-effort (zero writes on A4G-capable boards).

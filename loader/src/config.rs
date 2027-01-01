@@ -698,6 +698,17 @@ pub(crate) fn ring_enum_bytes() -> Result<Option<Vec<u8>>, ()> {
     )
 }
 
+/// Opt-in volatile PCI Device ID swap (`devid_swap` in tx.ini or
+/// `\tx-devid-swap.txt`). Returns the raw bytes; `devid_core::parse_config`
+/// validates the syntax before any GPU interaction.
+#[cfg(feature = "diag")]
+pub(crate) fn devid_swap_bytes() -> Result<Option<Vec<u8>>, ()> {
+    tpc_config_source(
+        ini().and_then(|r| r.devid_swap.as_ref()),
+        "\\tx-devid-swap.txt",
+    )
+}
+
 /// tx.ini `acpi_patch` tier gate (`scan` = read-only tier, `patch` =
 /// pinned-descriptor write tier, `all` = descriptor-free all-target
 /// write tier, `d3`/`gc6` = single-path ablation tiers). The key GATES
