@@ -517,7 +517,13 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
     [二哈是個拆家能手「【遠古時代裝機猿】這次開核玩法有成磚的風險嗎？」](https://www.youtube.com/watch?v=mifQCkGzA8w)（ZH，2026-12-30） ·
     [Bilibili「两天前说整组GPC开不了，今天直接被打脸！nv-uefi-unlocker rc6/rc7全系开核最新战报」](https://www.bilibili.com/video/BV1PT2QzpE5B/)（ZH，2026-12-31） ·
     [Bilibili「被老黄刀掉的cuda开核优盘怎么做？4070TiS开核全步骤+踩坑实录」](https://www.bilibili.com/video/BV1Vv2kzGE96/)（ZH，2026-12-30） ·
-    [Bilibili「nv-uefi-unlocker-显卡解锁算力工具,覆盖20到40系显卡」](https://www.bilibili.com/video/BV1gz2kzzEp7/)（ZH，2026-12-30）
+    [Bilibili「nv-uefi-unlocker-显卡解锁算力工具,覆盖20到40系显卡」](https://www.bilibili.com/video/BV1gz2kzzEp7/)（ZH，2026-12-30） ·
+    [InRecord「How Modders Unlocked Hidden Cores Inside Nvidia GPUs」](https://www.youtube.com/watch?v=7cY2b4Mptgk)（EN，2026-12-30） ·
+    [The Off The Spec「Hackers Just Unlocked Hidden CUDA Cores on NVIDIA GPUs (Full Guide & Benchmarks)」](https://www.youtube.com/watch?v=d6Njs5v0WEI)（EN，2027-01-01） ·
+    [Jitsumi「Free Tool Unlocks Hidden CUDA Cores on Nvidia RTX 40-Series GPUs」](https://www.youtube.com/shorts/3OvvK9lQrek)（EN，2026-12-31） ·
+    [Mike Gaming「RTX 4070 SUPER - nv-uefi-unlocker - 256 shaders unlocked - 3.8% performance gained!」](https://www.youtube.com/watch?v=gB-vDme9Uxc)（EN，2026-12-31） ·
+    [Inmersión Profunda「Nv Uefi Unlocker: Cómo Desbloquean Núcleos CUDA Ocultos en Tarjetas Nvidia」](https://www.youtube.com/watch?v=Ab-nB_MHuFA)（ES，2026-12-31） ·
+    [每日开源要闻「老黄刀法被撤回！GitHub 榜首神器 nv-uefi-unlocker 实测让 GTX 1650 开核变 RTX，免刷 BIOS 算力翻倍！」](https://www.youtube.com/watch?v=50hsO6YRKRY)（ZH，2027-01-01）
   - **国内媒体与社区**：[IT之家「英伟达 GTX 1650 显卡上演“开核”奇迹：成功解锁 RT 与 Tensor 核心，2304 核追平 RTX 2070」](https://www.ithome.com/1/050/665.htm)（ZH，2026-12-31） ·
     [IT之家「AI 开核：英伟达 RTX 40 系列显卡现可解锁隐藏 SM，4090 核心数从 16384 个增至 16896 个」](https://www.ithome.com/1/049/406.htm)（ZH，2026-12-29） ·
     [少数派「三代四系 全民狂欢 N卡开核大赛开始了」](https://sspai.com/post/121968)（ZH，2026-12-30） ·
@@ -529,7 +535,13 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
     [腾讯新闻「模组开发者成功解锁 RTX 40 系列显卡禁用单元」](https://news.qq.com/rain/a/20261228A0IWPY00)（ZH，2026-12-28） ·
     [阿里云开发者社区「显卡 Tensor 解锁工具 nv-uefi-unlocker 使用教程」](https://developer.aliyun.com/article/1809916)（ZH，2026-12-31） ·
     [掘金「显卡 Tensor 解锁工具 nv-uefi-unlocker 使用教程」](https://juejin.cn/post/7725308084436713491)（ZH，2026-12-31） ·
-    [CSDN「nv-uefi-unlocker 工作原理全解：PLM 特权等级与 UEFI 预驱动时窗」](https://blog.csdn.net/gitblog_00104/article/details/170046727)（ZH，2026-12-30）
+    [CSDN「nv-uefi-unlocker 工作原理全解：PLM 特权等级与 UEFI 预驱动时窗」](https://blog.csdn.net/gitblog_00104/article/details/170046727)（ZH，2026-12-30） ·
+    [什么值得买「N卡开核刷屏：帧率没动，30系倒白捡一倍AI算力」](https://post.smzdm.com/p/a822oz4n/)（ZH，2027-01-01） ·
+    [什么值得买「闲置N卡插个U盘就涨算力？开核谁该试、谁千万别碰」](https://post.smzdm.com/p/a822o6rn/)（ZH，2027-01-01） ·
+    [什么值得买「开核追平2070的GTX1650：本就装着2070同款芯片」](https://post.smzdm.com/p/az88klq0/)（ZH，2027-01-01） ·
+    [巴哈姆特「【討論】GTX1650被開核了，一張原本定位尷尬的卡忽然間變成刮刮樂」](https://forum.gamer.com.tw/C.php?bsn=60030&snA=689521)（ZH-TW，2027-01-01） ·
+    [凤凰网科技「英伟达 GTX 1650 显卡上演开核：成功解锁 RT 与 Tensor 核心，2304 核追平 RTX 2070」](https://tech.ifeng.com/c/8zJWRLil1Fh)（ZH，2026-12-31） ·
+    [搜狐/IT时代网「GTX 1650 上演开核奇迹 896 核心解锁至 2304 个追平 RTX 2070」](https://www.sohu.com/a/1122563946_121423427)（ZH，2027-01-01）
   - **国际媒体与社区**：[TweakTown「New update to UEFI unlocker successfully unlocks disabled cores on RTX 4090, RTX 4080 and RTX 2080 Ti」](https://www.tweaktown.com/news/115483/new-update-to-uefi-unlocker-successfully-unlocks-disabled-cores-on-rtx-4090-rtx-4080-and-rtx-2080-ti/index.html)（EN，2026-12-30） ·
     [TechPowerUp「"Ada Lovelace" Unlocked: Modders Enable Disabled CUDA Cores on Nvidia GeForce RTX 40 Series」](https://www.techpowerup.com/356194/ada-lovelace-unlocked-modders-enable-disabled-cuda-cores-on-nvidia-geforce-rtx-40-series)（EN，2026-12-29） ·
     [TechPowerUp「NVIDIA GTX 1650 Gets Its Disabled RT and Tensor Cores Back Through a Free Tool」](https://www.techpowerup.com/356276/nvidia-gtx-1650-gets-its-disabled-rt-and-tensor-cores-back-through-a-free-tool)（EN，2026-12-31） ·
@@ -545,7 +557,16 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
     [Overclocking.com「NVIDIA: Users Unlock CUDA Cores on GTX 1650 and RTX 4050 Laptop Graphics Cards」](https://en.overclocking.com/nvidia-users-unlock-cuda-cores-on-gtx-1650-and-rtx-4050-laptop-graphics-cards/)（EN，2026-12-31） ·
     [TheFPSReview「Gamers Continue to Post Success Stories in Activating Unused Cores on Older Cards, with One Unlocking the Full TU106 Die on GTX 1650 Matching the RTX 2070」](https://www.thefpsreview.com/2026/12/31/gamers-continue-to-post-success-stories-in-activating-unused-cores-on-older-cards-with-one-unlocking-the-full-tu106-die-on-gtx-1650-matching-the-rtx-2070/)（EN，2026-12-31） ·
     [Quasarzone「UEFI 언라커 업데이트, RTX 4090/RTX 4080/RTX 2080 Ti 비활성 코어 해제 성공」](https://quasarzone.com/bbs/qn_hardware/views/2114610)（KO，2026-12-31） ·
-    [GameGPU「nv-uefi-unlocker utility enabled additional SM blocks on GeForce RTX 4090 and RTX 4080」](https://en.gamegpu.com/news/zhelezo/utilita-nv-uefi-unlocker-aktivirovala-dopolnitelnye-bloki-sm-na-geforce-rtx-4090-i-rtx-4080)（EN，2026-12-29）
+    [GameGPU「nv-uefi-unlocker utility enabled additional SM blocks on GeForce RTX 4090 and RTX 4080」](https://en.gamegpu.com/news/zhelezo/utilita-nv-uefi-unlocker-aktivirovala-dopolnitelnye-bloki-sm-na-geforce-rtx-4090-i-rtx-4080)（EN，2026-12-29） ·
+    [Tom’s Hardware「Budget GTX 1650 unlocked to full RTX 2070 core count via USB tool — salvaged TU106 GPU hits up to 3.5X the performance in Cyberpunk 2077 with DLSS, 1.4X without」](https://www.tomshardware.com/pc-components/gpus/gtx-1650-owner-unlocks-full-rtx-2070-core-count-from-salvaged-tu106-silicon-on-budget-card-software-tool-takes-card-from-896-to-2-304-cuda-cores-and-wakes-up-dormant-tensor-cores)（EN，2026-12-31） ·
+    [Andro-News「Old GTX 1650 unlocked to RTX 2070 cores」](https://andro-news.com/en/gtx-1650-unlocked-to-rtx-2070-cores-dlss-nv-uefi-unlocker/)（EN，2027-01-01） ·
+    [Drone Association Thailand「Unlocking CUDA cores on RTX 40 Series with a free tool」](https://droneth.or.th/en/unlock-cuda-cores-rtx-40-series/)（EN，2027-01-01） ·
+    [FPSNews「RTX 4080 et RTX 4090 : nv-uefi-unlocker réactive des CUDA Cores」](https://www.fpsnews.net/hardware/rtx-4080-et-rtx-4090-nv-uefi-unlocker-reactive-des-cuda-cores/)（FR，2026-12-31） ·
+    [Reddit r/overclocking「NV UEFI unlocked all 2304 cores on my GTX 1650」](https://www.reddit.com/r/overclocking/comments/1yystgb/nv_uefi_unlocked_all_2304_cores_on_my_gtx_1650/)（EN，2027-01-01） ·
+    [Reddit r/overclocking「NV UEFI Unlocker is a nice christmas present」](https://www.reddit.com/r/overclocking/comments/1yyfs5c/nv_uefi_unlocker_is_a_nice_christmas_present/)（EN，2027-01-01） ·
+    [Reddit r/overclocking「Has anyone unlocked hidden CUDA cores for RTX 3060…」](https://www.reddit.com/r/overclocking/comments/1yxz0h0/has_anyone_unlocked_hidden_cuda_cores_for_rtx/)（EN，2027-01-01） ·
+    [X/ZackShutt「It’s called nv-uefi-unlocker, free on GitHub」](https://x.com/ZackShutt/status/2139015054498336849)（EN，2027-01-01） ·
+    [Facebook/Tom’s Hardware「A GeForce GTX 1650 owner has used the free nv-uefi-unlocker tool to enable 2,304 CUDA cores…」](https://www.facebook.com/tomshardware/posts/a-geforce-gtx-1650-owner-has-used-the-free-nv-uefi-unlocker-tool-to-enable-2304/1607923281372084/)（EN，2026-12-31）
 - 张量核心UEFI解锁讨论与报导（语言随条目标注）：
   - **视频实测与讲解**：[YouTube/Max Herrera](https://www.youtube.com/shorts/AMhmWjjpgFk)（EN）
     [YouTube/究極完全体ガジェモン](https://www.youtube.com/watch?v=Lc9cadT9Qk0)（JA）
