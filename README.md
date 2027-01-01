@@ -8,7 +8,7 @@
 
 [中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md)
 
-**被阉割的 GeForce 正以半速跑 AI——这个工具在驱动加载前把它修复。**
+**被阉割核心单元的 GeForce 正以半速跑 AI——这个工具在驱动加载前把它修复。**
 
 ## **[“震惊！老黄刀法还能被回退？？？”](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html)**
 
