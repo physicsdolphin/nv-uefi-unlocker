@@ -1040,40 +1040,33 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 
 ## Linux 上怎么做 OVR TPC 解锁？
 
-前提：本 boot 已通过 UEFI loader 打开 `RECONFIG_PLM`；只支持 Ada 的 plain `[REC]` 切口（GA10x 需显式 `--gpc/--ovr-mask`）。
-
-**一条命令**（`--ovr-auto`，首次在 AD107 `28a1` 实测，见 [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)）：
+前提：本 boot 已由 UEFI loader 打开 `RECONFIG_PLM`；只支持 Ada 的 plain `[REC]` 切口（GA10x 需显式 `--gpc/--ovr-mask`）；需要 root。
 
 ```bash
-sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-auto
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr
 ```
 
-它依次检查 loader 状态 → 保存/停止 GPU 服务和持有者 → 卸载 nvidia → **secondary bus reset** → 修 PCI CMD → 清残留 OVR → race → 按 #237 顺序加载驱动 → 恢复服务 → 验证 CUDA/NVML SM 数，失败时按 OVR 残留/驱动状态做 recover。默认 `--sync-wpr --sync-timeout-ms 20000`，trigger 为 `modprobe nvidia NVreg_DynamicPowerManagement=0x00`。
+Linux 的 `--ovr-race` 是完整事务（与 Windows `ssdiag --ovr-race` 同语义）：
 
-**手工步骤**：
+1. 只读校验 race plan（任何写入之前；`--dry-run` 到此为止并打印计划）。
+2. 卡是 live（nvidia 模块已加载或驱动已绑定）时自动把它关掉：停 GPU 服务（display-manager/sddm/gdm/lightdm、`nvidia-powerd`、`nvidia-cdi-refresh.path/.service` 等）与 GPU Docker 容器、杀本卡 `/dev/nvidiaN` 持有者（先 SIGTERM 再 SIGKILL；`--no-kill-holders` 则拒绝）；快照并卸载 nvidia 模块（含 `nvidia_peermem`）；**secondary bus reset**（`reset_method=bus`，否则父桥 `reset_subordinate`）；修 PCI CMD（#472）；再校验一次 plan。已卸载/未绑定的卡直接使用（首次加载流程）。
+3. 跑三段 OVR race；默认 trigger 是 `modprobe nvidia NVreg_DynamicPowerManagement=0x00`（`--trigger-cmd` 只覆盖 trigger）；`--sync-timeout-ms` 默认 15000。
+4. RACE-OK 后按 #237 顺序加载原模块集、`power/control=on`，验证 `VERDICT: UNLOCKED`、CUDA `MULTIPROCESSOR_COUNT`、NVML cores（子进程按 BDF 匹配）对照实时 TPC scan，并报告 dmesg Xid（有 Xid 判失败）。
+5. 失败/中断时在 finally 与 SIGINT/SIGTERM/SIGHUP 里恢复服务/容器/模块；若 OVR 仍置位则不加载 nvidia、不重启 GPU 相关服务（SEC2 AHESASC 会失败）。`/run/nvidia-ovr-lifecycle.state` 记录被停的服务/模块。
 
-1. 停 `display-manager`、`nvidia-powerd`、`nvidia-cdi-refresh.path`/`.service` 等 GPU 服务和 `/dev/nvidia*` 持有者；`echo on > /sys/bus/pci/devices/<bdf>/power/control`。
-2. `sudo modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia`。
-3. 本 boot 已加载过 nvidia 时做 **secondary bus reset**（必须模块已卸载）：
-   ```bash
-   echo bus | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
-   echo 1   | sudo tee /sys/bus/pci/devices/<bdf>/reset
-   echo default | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
-   ```
-   不做这步的热重载，驱动仍只认 20 SM（[#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)）。
-4. `sudo setpci -s <bus:dev.fn> 04.w=0007`（卸载后 PCI CMD 常被清成 `0003`，BAR0 读全 F，issue #472）。
-5. 清残留 OVR：`sudo python3 tools/diag-unlock.py --bdf <bdf> --target-offset 0x820a40 --value 0`（GPC0..2 均为 0；残留 OVR 会让下一次 race 拒绝或在 OVR=1 时驱动初始化失败）。
-6. race：
-   ```bash
-   sudo python3 tools/diag-unlock.py --bdf <bdf> --ovr-race --sync-wpr \
-        --sync-timeout-ms 20000 \
-        --trigger-cmd 'modprobe nvidia NVreg_DynamicPowerManagement=0x00'
-   ```
-   nvidia 被 modprobe.d 屏蔽/`alias nvidia off` 时，trigger 用 `modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00`。
-7. 按 #237 顺序加载：`nvidia` → `nvidia_modeset` → `nvidia_uvm` → `nvidia_drm modeset=1 fbdev=1`（旧驱动无 `fbdev` 参数时去掉），再 `power/control=on`，起回服务。
-8. 验证：diag 报 `VERDICT: UNLOCKED` 与 11/12 TPC（或该卡预期）；CUDA `MULTIPROCESSOR_COUNT` / NVML `nvmlDeviceGetNumGpuCores` 反映扩展后的 SM 数；`Xid = 0`。
+残留 OVR 会被 plan 拒绝（与 Windows 相同：`restart/clear OVR before a fresh race`）；先清：
 
-**RTD3**：race 后保持 `NVreg_DynamicPowerManagement=0x00`，驱动加载**之后**再写一次 `power/control=on`；不要 S3（否则可能 `Xid 120`/`154`）。
+```bash
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --value 0
+```
+
+**边界**（只在 AD107 `28a1` / Ubuntu 26.04 / 620.85.02 / loader v2.3.0-rc7 实测，见 [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)）：
+
+- 仅单卡；卡 live 时 `--quiesce` 需要 systemd：没有 systemctl 会拒绝（非 systemd 发行版请手工停 GPU 客户端、卸载 nvidia、解绑后再跑）。
+- `CONFIG_IO_STRICT_DEVMEM=y` 且驱动已绑定时 BAR0 在卸载前不可 mmap：plan 校验推迟到卸载之后（或给内核加 `iomem=relaxed`，`tools/enable-iomem-relaxed.sh`）。
+- Docker 容器自动停/启；podman/nerdctl/crictl 的 GPU 工作负载会被检测到并拒绝。
+- 卸载 nvidia 会中断所有使用该模块的 GPU 客户端；S3 会清解锁。
+- `--dry-run` 只读。
 
 <a id="cmp-mining-hot-reset"></a>
 

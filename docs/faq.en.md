@@ -1042,40 +1042,33 @@ ssdiag discovers BAR0 from the OS and accepts no manually supplied physical base
 
 ## How do I do the OVR TPC unlock on Linux?
 
-Precondition: the UEFI loader opened `RECONFIG_PLM` in this boot; only Ada plain `[REC]` cuts are supported (GA10x needs explicit `--gpc/--ovr-mask`).
-
-**One command** (`--ovr-auto`, first tested on AD107 `28a1`, see [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)):
+Precondition: the UEFI loader opened `RECONFIG_PLM` in this boot; only Ada plain `[REC]` cuts are supported (GA10x needs explicit `--gpc/--ovr-mask`); root required.
 
 ```bash
-sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-auto
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr
 ```
 
-It checks the loader state, saves/stops GPU services and holders, unloads nvidia, does a **secondary bus reset**, fixes PCI CMD, clears stale OVR, runs the race, loads the driver in the #237 order, restores services, and verifies the CUDA/NVML SM count; on failure it recovers according to the OVR/driver state. Defaults: `--sync-wpr --sync-timeout-ms 20000`, trigger `modprobe nvidia NVreg_DynamicPowerManagement=0x00`.
+On Linux `--ovr-race` is the complete transaction (same semantics as Windows `ssdiag --ovr-race`):
 
-**Manual steps**:
+1. Read-only race-plan validation (before any write; `--dry-run` stops here and prints the plan).
+2. When the card is live (nvidia modules loaded or the driver bound) it is taken down automatically: stop GPU services (display-manager/sddm/gdm/lightdm, `nvidia-powerd`, `nvidia-cdi-refresh.path/.service`, ...) and GPU Docker containers, kill holders of this GPU's `/dev/nvidiaN` (SIGTERM first, then SIGKILL; `--no-kill-holders` refuses instead of killing); snapshot and unload the nvidia module set (including `nvidia_peermem`); **secondary bus reset** (`reset_method=bus`, else the parent bridge's `reset_subordinate`); fix PCI CMD (#472); validate the plan again. An already unloaded/unbound card is used directly (first-load flows).
+3. Run the three-phase OVR race; the default trigger is `modprobe nvidia NVreg_DynamicPowerManagement=0x00` (`--trigger-cmd` overrides only the trigger); `--sync-timeout-ms` defaults to 15000.
+4. After RACE-OK reload the original module set in the #237 order, set `power/control=on`, and verify `VERDICT: UNLOCKED`, CUDA `MULTIPROCESSOR_COUNT` and NVML cores (BDF-matched child probe) against the live TPC scan; report dmesg Xid lines (any Xid fails the check).
+5. On failure or interrupt, services/containers/modules are restored in finally and on SIGINT/SIGTERM/SIGHUP; when a stale OVR is left, nvidia is not loaded and GPU-touching services are not restarted (SEC2 AHESASC would fail). `/run/nvidia-ovr-lifecycle.state` records what was taken down.
 
-1. Stop `display-manager`, `nvidia-powerd`, `nvidia-cdi-refresh.path`/`.service` and other GPU services and `/dev/nvidia*` holders; `echo on > /sys/bus/pci/devices/<bdf>/power/control`.
-2. `sudo modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia`.
-3. If nvidia was already loaded in this boot, do a **secondary bus reset** (modules must be unloaded):
-   ```bash
-   echo bus | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
-   echo 1   | sudo tee /sys/bus/pci/devices/<bdf>/reset
-   echo default | sudo tee /sys/bus/pci/devices/<bdf>/reset_method
-   ```
-   Without this a hot reload leaves the driver at 20 SMs ([#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)).
-4. `sudo setpci -s <bus:dev.fn> 04.w=0007` (after the unload PCI CMD often reads `0003`, BAR0 reads all F; issue #472).
-5. Clear stale OVR: `sudo python3 tools/diag-unlock.py --bdf <bdf> --target-offset 0x820a40 --value 0` (all of GPC0..2; a stale OVR makes the next race refuse, or the driver init fail while OVR=1).
-6. Race:
-   ```bash
-   sudo python3 tools/diag-unlock.py --bdf <bdf> --ovr-race --sync-wpr \
-        --sync-timeout-ms 20000 \
-        --trigger-cmd 'modprobe nvidia NVreg_DynamicPowerManagement=0x00'
-   ```
-   If modprobe.d blacklists nvidia or has `alias nvidia off`, use `modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00` in the trigger.
-7. Load in the #237 order: `nvidia` -> `nvidia_modeset` -> `nvidia_uvm` -> `nvidia_drm modeset=1 fbdev=1` (drop `fbdev` on older drivers without that parameter), then `power/control=on` and restart the services.
-8. Verify: diag reports `VERDICT: UNLOCKED` and 11/12 TPC (or the card's expected count); CUDA `MULTIPROCESSOR_COUNT` / NVML `nvmlDeviceGetNumGpuCores` reflect the extended SM count; `Xid = 0`.
+A stale OVR is refused by the plan (same message as Windows: `restart/clear OVR before a fresh race`); clear it first:
 
-**RTD3**: keep `NVreg_DynamicPowerManagement=0x00` after the race, write `power/control=on` again **after** the driver load, and do not use S3 (otherwise `Xid 120`/`154`).
+```bash
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --value 0
+```
+
+**Scope and limits** (tested only on AD107 `28a1` / Ubuntu 26.04 / 620.85.02 / loader v2.3.0-rc7, see [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)):
+
+- Single-GPU target; taking a live card down requires systemd: without systemctl the run is refused (on non-systemd hosts stop the GPU clients, unload nvidia and unbind the card manually first).
+- With `CONFIG_IO_STRICT_DEVMEM=y` and the driver bound, BAR0 cannot be mapped before the unload: plan validation is deferred until after the unload (or add `iomem=relaxed`, `tools/enable-iomem-relaxed.sh`).
+- Docker containers are stopped and restarted; GPU workloads in podman/nerdctl/crictl are detected and refused.
+- Unloading nvidia interrupts every GPU client using the module; S3 sleep clears the unlock.
+- `--dry-run` is read-only.
 
 <a id="cmp-mining-hot-reset"></a>
 
