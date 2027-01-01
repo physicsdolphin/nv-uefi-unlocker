@@ -7,7 +7,7 @@
 
 [中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md)
 
-**Your GeForce runs AI at half speed — this fixes it before the driver even loads.**
+**Your castrated GeForce runs AI at half speed — this fixes it before the driver even loads.**
 
 ## **["U SAY WHAT? — Gimpvidia's limit can be reverted???"](https://physicsdolphin.github.io/nv-uefi-unlocker/tools/tflops-ceiling.html)**
 
