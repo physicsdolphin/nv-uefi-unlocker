@@ -82,14 +82,15 @@
 | `diag-unlock.py` | Linux 系统内诊断脚本（584,538 B；Linux OVR 全事务与 Pascal 只读扫描） | `8b9d915feaf8f6cf4a2424806b76ca5e1a9712b5c1ee6ea3c481f0d28fce504c` |
 | `falcgen-x86_64-windows-0.3.4.exe` | falcgen Windows 发布二进制（611,840 B；PR #479 写尾/金标重钉） | `b8148a9fc7592d1a9a0024e64f847f998c13a97137fe04428eab545d9dc2ef63` |
 | `falcgen-x86_64-linux-0.3.4` | falcgen Linux 发布二进制（836,536 B） | `f030f2b415a353589bb9f4b68931c53ec347cd968410737800de0058097348e0` |
-| `SHA256SUMS.2.3.0-rc8` | 上述资产的校验和（655 B） | `71c5b515be098b444e2485595f29fc37311e149b46bc6577e84106f482f2d35f` |
+| `v67-ga102-aon42.bin` | GA102 可选 42 写 all-AON 金标（64,000 B；FNV-1a32 `0xeac06958`；UNPROVEN on silicon；可备份后覆盖 U 盘根目录 `v67-ga102-four-plm.bin`，或用 maker `-Ga102Payload aon-all` 生成） | `136f4a1dc2e52aa314c1ddc99865258c540fae9fdc9faaf281dd2525b14e61ae` |
+| `SHA256SUMS.2.3.0-rc8` | 上述资产的校验和（741 B） | `ea880c74a6ee4b480cf534832666665deed77af5629d673a419c415aa9077001` |
 
 zip 的八个成员为 `LICENSE`、`README.md`、`SHA256SUMS.txt`、`assets-x86_64-linux`、`assets-x86_64-windows.exe`、`make-usbroot.ps1`、`make-usbroot.sh`、`EFI/BOOT/BOOTX64.EFI`；内层 `SHA256SUMS.txt` 覆盖其余七个成员，解压后 `sha256sum -c SHA256SUMS.txt` 通过。zip 内 `assets-x86_64-windows.exe`（676,352 B，`1ea09430…`）与 `assets-x86_64-linux`（1,097,608 B，`679788aa…`）均按 rc8 源重建；README 版本徽章已更新为 rc8。
 
 ## 四、使用方式与边界
 
 - **推荐默认**：ReBAR 默认仍 `rebar_route = xve_pair`（需 SBR）；想自动选路可显式配置 `rebar_route = auto`，想自动放置可显式配置 `rebar_realloc = auto`；`rebar_force` 仅保持诊断语义、不做回退。Turing config-space 路线可显式 `rebar_route = config`（不 SBR、不碰 BAR0 XVE，适合 SBR 敏感平台）。
-- **30 系 AON 用户**：需要 `ecc`/`rebar_cap`/`sriov` 等实验臂时，制盘选择 `-Ga102Payload aon-all` / `--ga102-payload aon-all`（SHA-256 `136f4a1d…`，UNPROVEN），并在 `tx.ini` 显式开启对应臂；先做读回确认，不要把它当成默认保守金标。默认 1 写金标 `2a0aa1f8…` 保持不变。
+- **30 系 AON 用户**：需要 `ecc`/`rebar_cap`/`sriov` 等实验臂时，制盘选择 `-Ga102Payload aon-all` / `--ga102-payload aon-all`（SHA-256 `136f4a1d…`，UNPROVEN），或直接取 release 附件 `v67-ga102-aon42.bin`（预生成 64,000 B 金标，备份后覆盖 U 盘根目录 `v67-ga102-four-plm.bin`），并在 `tx.ini` 显式开启对应臂；先做读回确认，不要把它当成默认保守金标。默认 1 写金标 `2a0aa1f8…` 保持不变。
 - **系统内验证**：Windows 使用 release 附件 `ssdiag-x86_64-windows-0.9.16.exe`，Linux 使用 `diag-unlock.py`（`python3 diag-unlock.py`，只读需 root）。ReBAR 成功后应看到 `REBAR-ROUTE-AUTO: selected ...`、实际路线 `REBAR-CONFIG: ... verified` 或 XVE pair 读回、`PRESERVE-SELECT` 日志以及 Windows 资源管理器/CUDA 侧容量变化；休眠/S4 恢复需重放 loader 后再验证。
 - **不支持 A4G / 老平台用户**：使用 TX gated 构建并保留确认门；可试用 `acpi_widen = auto`（或按本机实测池写 `<base>/<len>`），配合 `rebar_realloc = best-effort` 或 `auto` 让 Stage B 消费扩出的窗口；若日志显示页表未映射，先查 `page_tables_identity_writable`，再考虑实验性的 `acpi_widen_map = direct`。AMD 路线、多 GPU 打包与 `direct` 页表未实机验证；出现 Code 12/43 或 hard hang 时按回滚说明恢复。
 - **回滚**：换回 rc7/上一版 `BOOTX64.EFI`，从 `tx.ini` 移除新增的 `rebar_route`/`rebar_realloc`/`devid_swap`/`ecc`/`msix`/`rebar_cap`/`sriov`/`acpi_widen_map` 项；未修改 ESP/VBIOS/NVRAM。出现 STOP/异常/恢复验证失败时完全断电，不重试同一会话。
