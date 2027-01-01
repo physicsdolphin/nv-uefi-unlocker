@@ -13,7 +13,7 @@ V67 payload — **the write chain is the payload's only policy input**
 [docs/development/first-principles-payload-generator.md](../../docs/development/first-principles-payload-generator.md).
 
 A crate detached from the repo-root workspace (same lane as
-[tools/ssdiag](../ssdiag/): its own version 0.3.3 / Cargo.lock / target dir,
+[tools/ssdiag](../ssdiag/): its own version 0.3.4 / Cargo.lock / target dir,
 designed for a standalone release). **Zero dependencies, fully offline**:
 `synth` needs no NVIDIA assets and no input files; payloads/goldens/plaintexts
 never enter git.

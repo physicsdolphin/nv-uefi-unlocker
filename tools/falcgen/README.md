@@ -11,7 +11,7 @@ booter 明文，自动推导栈几何，合成逐字节可验证的 V67 载荷�
 [docs/development/first-principles-payload-generator.md](../../docs/development/first-principles-payload-generator.md)。
 
 脱离根 workspace 的独立 crate（与 [tools/ssdiag](../ssdiag/) 同车道：独立版本
-0.3.3 / 独立 Cargo.lock / 独立 target，为独立 release 设计）。**零依赖、全离线**：
+0.3.4 / 独立 Cargo.lock / 独立 target，为独立 release 设计）。**零依赖、全离线**：
 `synth` 不需要任何 NVIDIA 资产或输入文件；产物/金标/明文永不入库。
 
 ## 快速开始
