@@ -1,4 +1,4 @@
-# nv-uefi-unlocker 之 老黄刀法回退器  · [常见问题 FAQ](docs/faq.md)
+# nv-uefi-unlocker 之 老黄刀法回退器  · [常见问题 FAQ](docs/faq.md) · [文档导航](docs/README.md) · [Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki)
 
 ## UPDATE:2026/12/31 UTC+8 GTX 1650（TU106 版 `1f0a`）解锁成满血 TU106：14→36 SM（CUDA 核心 +157%）、7→18 TPC、3/3 GPC；Tensor / RT 阵列随 SM 全部恢复，Tensor 路径从死到活（HMMA 0.79→45.41/61.43 TFLOPS；Cyberpunk DLSS/RT ×1.39–3.54）——GTX 变 RTX！（[#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449)）
 ## UPDATE:2026/12/29 UTC+8 开核大赛，今天起正式开赛！（16/20/40全系支持，赶快抽奖吧）
@@ -318,7 +318,7 @@ TU102/GA102/AD102 三张金标逐字节复现；GTX 16 系（TU116）是第一�
 `--pe-sbat PATH` 可选原生路径。它不签名、不碰密钥/MOK/shim/U 盘/NVRAM，也不接触
 GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
 `cargo build --release --manifest-path tools/pe-sbat/Cargo.toml`。详见
-[立项书与实现记录](docs/native-pe-sbat-tool.md)。
+[立项书与实现记录](docs/development/native-pe-sbat-tool.md)。
 
 ## 与 nvoc 配合
 

@@ -21,7 +21,7 @@
   Windows tooling: Route A is fully native (New-SelfSignedCertificate +
   signtool). Route B prefers the native pe-sbat.exe for the .sbat patch and
   falls back to WSL objdump/objcopy only when pe-sbat is absent; signing stays
-  native with signtool. See docs/native-pe-sbat-tool.md.
+  native with signtool. See docs/development/native-pe-sbat-tool.md.
 
   Trust model: per-machine. The .cer/.der trusts exactly the binaries signed
   with THIS key - keep the .pfx private, never reuse across machines, and
@@ -931,7 +931,7 @@ if ($DO_B) {
   Write-Host "     to bootmgfw, Secure Boot stays on."
   Write-Host ""
   Write-Host "Windows Route B uses native pe-sbat.exe for the .sbat patch when available; WSL"
-  Write-Host "objcopy is only a fallback. Signing is native signtool. See docs/native-pe-sbat-tool.md."
+  Write-Host "objcopy is only a fallback. Signing is native signtool. See docs/development/native-pe-sbat-tool.md."
 }
 
 if ($NeedKey -and -not $Check) {

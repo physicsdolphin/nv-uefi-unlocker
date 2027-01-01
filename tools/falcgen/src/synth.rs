@@ -5,7 +5,7 @@
 //! (TU102 `b0ec9029…`, GA102 `2a0aa1f8…`, AD102 `44c36b2d…`).
 //!
 //! Frame grammar (recovered from generate_v67.py + the 10.4M-step trace,
-//! see docs/first-principles-payload-generator.md):
+//! see docs/development/first-principles-payload-generator.md):
 //!
 //! - fill word covers the whole image (TU102: 0x4A7, a self-loop-class
 //!   constant; GA102 uses 0x19c)

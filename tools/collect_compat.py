@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """collect_compat.py - normalize raw evidence into a compatibility profile.
 
-P2-23 of docs/peer-landscape-2026-11.md (impacifist-style offline
+P2-23 of docs/archive/peer-landscape-2026-11.md (impacifist-style offline
 collection, minus the profile generation): point it at a loader.log
 and/or ssdiag output and it emits one JSON with the fields the
 compatibility matrix triages on - device ID, family, the FEAT/selector/

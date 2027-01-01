@@ -38,6 +38,9 @@ jobs:
             tools/pe-sbat -> target
             tools/ssdiag -> target
 
+      - name: Docs link check
+        run: python tools/check_docs_links.py
+
       - name: Host workspace tests (cargo xt)
         run: cargo xt --locked
 

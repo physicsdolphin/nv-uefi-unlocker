@@ -3,7 +3,7 @@
 > 对象：<https://github.com/QuixiAI/nvdriver>
 > 本地克隆：`reference/nvdriver`（`/reference/` 已 gitignore，521 MB，不入库）
 > 快照 HEAD：`ca94124`（2026-11-29 20:38 UTC），40 commits（2026-11-23 → 11-29）
-> 关联：[peer-landscape-2026-11](peer-landscape-2026-11.md) · [credits](credits.md) · [cold-values](cold-values.md)
+> 关联：[peer-landscape-2026-11](peer-landscape-2026-11.md) · [credits](../credits.md) · [cold-values](../cold-values.md)
 
 ## 0. 一句话结论
 

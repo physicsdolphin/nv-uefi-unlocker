@@ -88,4 +88,4 @@ cargo test
 GPU/固件/MMIO、不联网；只读输入并写显式指定的输出路径。构建期直接产出
 `.sbat`（OQ#18）是另一个项目；本工具是链接后/post-link 工具。
 
-设计与立项书：[docs/native-pe-sbat-tool.md](../../docs/native-pe-sbat-tool.md)。
+设计与立项书：[docs/development/native-pe-sbat-tool.md](../../docs/development/native-pe-sbat-tool.md)。

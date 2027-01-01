@@ -10,7 +10,7 @@ A position-independent fuc5 decoder + narrow interpreter + gadget scanner +
 derives the stack geometry automatically, and synthesizes a byte-verifiable
 V67 payload — **the write chain is the payload's only policy input**
 (`writes = [(addr, value), ...]`). Feasibility study:
-[docs/first-principles-payload-generator.md](../../docs/first-principles-payload-generator.md).
+[docs/development/first-principles-payload-generator.md](../../docs/development/first-principles-payload-generator.md).
 
 A crate detached from the repo-root workspace (same lane as
 [tools/ssdiag](../ssdiag/): its own version 0.3.3 / Cargo.lock / target dir,

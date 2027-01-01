@@ -4,7 +4,7 @@
 > **位图级解码**（读/写 nibble、层级位图、速率码）见
 > [plm-and-rate-decode.md](plm-and-rate-decode.md)——补缺文档，2026-11-26。
 > THERM 块（`0x0002xxxx`）已知寄存器与未核实线索的证据分级见
-> [therm-block-registers.md](therm-block-registers.md)，2026-12-31。
+> [therm-block-registers.md](research/therm-block-registers.md)，2026-12-31。
 
 > 勘误（2026-10-28）：TU106 表中的 13/13 BADF 来自 `0x823xxx`；Turing 真 FEAT 地址是 PLM `0x409650`、SS0 `0x409664`、SS1 `0x40966c`，后续部分样本在这些地址可读。CRC32 为采样指纹，逐卡 SHA-256 校验待实现。28e1 的 0x89 现已定位为[桥 BME 问题](bridge-bme-root-cause.md)。表尾 WPR2 lo/hi=0/0 来自旧任务书，实测冷态空窗口为 lo=`0x1ffffe00`、hi=0。表中原始采样值保留。
 

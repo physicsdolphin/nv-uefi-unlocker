@@ -2,7 +2,7 @@
 //! payload generator. G0 lands the decoder (a Rust transcription of
 //! envytools envydis/falcon.c tables + core-dis.c engine semantics) and
 //! the ROP gadget scanner; G1/G2 add stack-geometry derivation and
-//! payload synthesis (see docs/first-principles-payload-generator.md).
+//! payload synthesis (see docs/development/first-principles-payload-generator.md).
 
 pub mod compo;
 pub mod decode;

@@ -8,7 +8,7 @@
 位置无关 fuc5 解码器 + 窄解释器 + gadget 扫描器 + **payload 合成器**：只吃解密的
 booter 明文，自动推导栈几何，合成逐字节可验证的 V67 载荷——**写链是 payload 唯一
 的政策输入**（`writes = [(addr, value), ...]`）。可行性研究底稿见
-[docs/first-principles-payload-generator.md](../../docs/first-principles-payload-generator.md)。
+[docs/development/first-principles-payload-generator.md](../../docs/development/first-principles-payload-generator.md)。
 
 脱离根 workspace 的独立 crate（与 [tools/ssdiag](../ssdiag/) 同车道：独立版本
 0.3.3 / 独立 Cargo.lock / 独立 target，为独立 release 设计）。**零依赖、全离线**：

@@ -1,6 +1,6 @@
 # TOTORONG AD103_win_unlocker 对照（2026-10-26，仓库 51df9c1）
 
-> 状态补注（2026-10-28；2026-12-17 更新）：当前 loader 使用 portal 装载，Falcon DMA 代码保留作实验。逐卡 ROM/PROM SHA-256 校验已实现为可选 `\tx-prom-sha256.txt` 门控（`loader/src/identity.rs`、`loader/src/main.rs`；固定 1 MiB PROM 窗口，默认不强制，CRC32 仍记录，见 [实现边界](faq.md#safety) 与 FAQ marker 表）。下表保留 2026-10-26 的实现对照。
+> 状态补注（2026-10-28；2026-12-17 更新）：当前 loader 使用 portal 装载，Falcon DMA 代码保留作实验。逐卡 ROM/PROM SHA-256 校验已实现为可选 `\tx-prom-sha256.txt` 门控（`loader/src/identity.rs`、`loader/src/main.rs`；固定 1 MiB PROM 窗口，默认不强制，CRC32 仍记录，见 [实现边界](../faq.md#safety) 与 FAQ marker 表）。下表保留 2026-10-26 的实现对照。
 
 对象：`reference/AD103_win_unlocker`（Windows UEFI 预驱动解锁的唯一先例，
 RTX 4080 AD103 32GB 单卡实验）。结论：**链形状与我们同源且一致**（他们的

@@ -1,6 +1,6 @@
 # 功能评估记录：CMP PCIe Gen2 / SM 开核 / AD102 BAR1+L2（2026-11-01）
 
-> 状态更新（2026-11-21）：本文的判定表已并入总账 [gate-inventory](gate-inventory.md)
+> 状态更新（2026-11-21）：本文的判定表已并入总账 [gate-inventory](../gate-inventory.md)
 > （含 2^n BAR1 尺寸表推导、帧预算机械化与突破路径）；§3 的 BAR1 构造已工具化为
 > falcgen `--gate bar1 --bar1-size`（64G 产物 = cf3566d0 逐字节复现）。§1 的
 > "参数化 nlzy 生成器"落地路径即 falcgen：固定 nlzy 2 写窗口仍受帧预算约束，
@@ -16,7 +16,7 @@
 > 未验证族；TU106 CMP 40HX 按 fuse-shadow 路径单列。**本仓 2026-12-25 只离线实现
 > 了最小 PCIe Gen3 阶段**（3 门 `DEBUGCTRL_PLM`/`XVE_B_PLM`/`XP3G_PLM0`，不含
 > FLOORSWEEP/TTU/TPC/speed-select/DEVID），未接触真机，详见
-> [cmp-fuse-shadow.md](cmp-fuse-shadow.md)。
+> [cmp-fuse-shadow.md](../cmp-fuse-shadow.md)。
 
 三个新功能方向的可行性判定。来源参考：本地 `reference/cmp170hx`（机制百科）、`reference/cmp50hx-unlock`（Turing 实证链）、`reference/cmp90hx-unlock`（GA102 分析）、`reference/ga100-fuse-re`（熔丝布局）、`amoghmunikote/cmpunlocker`（PR #55）、`aajax.top` AD102 L2 研究。判定纪律：读回是唯一判据；改常量不构成已验证移植。
 
@@ -72,7 +72,7 @@
 >
 > **本仓状态**：当前 cut 明确 deferred +2 SM/TPC、RT/TTU、SM_SPEED_SELECT、DEVID swap，
 > 只实现最小 PCIe Gen3 阶段（3 门）；deferred 项需独立范围决定与 `10de:1f0b` 实机门控
-> 验证。[cmp-fuse-shadow.md](cmp-fuse-shadow.md) 记录本轮实现与边界。
+> 验证。[cmp-fuse-shadow.md](../cmp-fuse-shadow.md) 记录本轮实现与边界。
 
 1. **PR #55 本身无公开验证**：README "What Gets Unlocked" 表没有 SM 行；无 issue 跟踪实测；blanket 0xff 写 8 个 GPC 被其 Copilot 评审标 high（无 SM 数校验）；PR 空描述、次日由仓库所有者自合。
 2. **机制是 GA100 专属**：写 `0x820a40+gpc*4`（per-GPC OPT shadow override）、读 `0x820c38+gpc*4`、开 `0x8200d8` RECONFIG_PLM——GA100 fuse-block 布局，20–40 系不通用（Turing FEAT 在 0x4096xx）。

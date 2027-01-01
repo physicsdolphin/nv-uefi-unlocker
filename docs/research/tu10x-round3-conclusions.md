@@ -1,7 +1,7 @@
 # 第三轮：全量失败案例复核 + booter 安全段语义图（2026-11-01）
 
 > 本轮方法：issue 区全量扫描（open+closed）+ GA 系明文 booter 递归下降语义图 + TU debug key 定向猜解 + AD102 同深度标注。**结论均已源码级实证**（.lst 偏移可 grep 复核；原 `.lst` 列表与解密/猜解脚本未保留在当前工作区，现存明文/镜像/census 于 `D:\git-repo\nv-uefi-re\`）。按维护者指令：**未发任何 GitHub 回复**。
-> 前序：[tu10x-booter-0x91-matrix.md](tu10x-booter-0x91-matrix.md)、[booter-secure-re-keychain.md](booter-secure-re-keychain.md)、[tu10x-forensics-diag-protocol.md](tu10x-forensics-diag-protocol.md)。
+> 前序：[tu10x-booter-0x91-matrix.md](../tu10x-booter-0x91-matrix.md)、[booter-secure-re-keychain.md](../booter-secure-re-keychain.md)、[tu10x-forensics-diag-protocol.md](../archive/tu10x-forensics-diag-protocol.md)。
 
 ## 1. 重大语义修正（字典 v3，已进 loader/sim/docs）
 

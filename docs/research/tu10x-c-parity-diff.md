@@ -1,6 +1,6 @@
 # TU10x 成功实现 × main 差分清单（Phase B，2026-10-31）
 
-> 方法：travis-mcdevitt fork `2654419e`（本仓 `reference/travis-mcdevitt-fork/`）的 `docs/evidence/msi-tu102-guarded/source-overlay/`（19 文件）逐文件 diff 其声明基线 `3bb069b`（CRLF 差异除外）；PR #49（`fix/tu102-1e07-c-compatible`，base `a99fe4b`）完整 diff；nlzy/turing-unlock（Linux TU104 成功链）源码通读。配套成败矩阵见 [tu10x-booter-0x91-matrix.md](tu10x-booter-0x91-matrix.md)。
+> 方法：travis-mcdevitt fork `2654419e`（本仓 `reference/travis-mcdevitt-fork/`）的 `docs/evidence/msi-tu102-guarded/source-overlay/`（19 文件）逐文件 diff 其声明基线 `3bb069b`（CRLF 差异除外）；PR #49（`fix/tu102-1e07-c-compatible`，base `a99fe4b`）完整 diff；nlzy/turing-unlock（Linux TU104 成功链）源码通读。配套成败矩阵见 [tu10x-booter-0x91-matrix.md](../tu10x-booter-0x91-matrix.md)。
 
 ## B0. 决定性交集差分：FWSEC 完成判据与 staging 释放时机
 

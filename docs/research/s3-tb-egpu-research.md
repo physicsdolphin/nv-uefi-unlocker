@@ -39,14 +39,14 @@
 
 | 平台 | 状态 | 现象与判据 | 证据 |
 |---|---|---|---|
-| Z690 + GA102 `2216`（#323） | S3（`powercfg /a` 仅 S3+S4，无 S0ix） | S3 前 `UNLOCKED` + canary intact；唤醒后 PLM 回 `0xffffff8f`、SS/READOUT 回冷值、canary `0x00000000/0x00000000` cleared；`loader.log` 逐字节未变（S3 不重放 loader）；前后 `PMCSR` 均 D0 | [2216 README](evidence/2216-z690-323/README.md) §后续 |
-| Z790 + GA102 `2204`（#159） | S3 | 解锁后睡眠唤醒性能回 stock、`--reapply` 预期无效；`powercfg /a` S3+S4 only | [community-reports](community-reports.md) #159 |
-| G614JV + AD107 `28e0` | **S4**（当前仅验证 S4，不验证 S3/S0ix） | `powercfg /h off/on` 重建 hiberfile → U 盘 loader 在 resume 前重放解锁 + ACPI patch → 会话恢复后 UNLOCKED、patch 在内；S4 是“全机断电 + loader 重放”，不等同 S3 | [ad107-28e0-hibernate-acpi-1215](evidence/ad107-28e0-hibernate-acpi-1215/README.md) |
-| 神舟 GA104M `249d`（#99） | S0ix（唯一睡眠状态） | 保留/丢失并存：rc3 四轮 S0ix 后 canary intact；旧载具同 boot 内 166 s 保留、39 s 丢失（逐次循环属性，非载具级） | [faq.md#sleep](faq.md#sleep) |
-| ASUS ROG Strix G733PZ（AD104 `27e0`，D#307） | S0ix 约 10 h | 无重放、loader.log 哈希不变，最终 `UNLOCKED` + canary intact；唤醒首探曾读回“锁定”样值，15 s/6 s 后复读恢复，判为驱动重初始化期/部分读陷阱 | [faq.md#sleep](faq.md#sleep)、[community-reports](community-reports.md) D#307 |
-| G614JV AD107M `28e0`（#9 warm resume） | 休眠恢复入口 | 事务/交接日志全绿、进 Windows 仍 `NOT_UNLOCKED`；候选=导轨被切 / 驱动 devinit 覆盖 / 驱动半熟初始化失败；**未关闭** | [warm-resume-entry](evidence/warm-resume-entry/report.md)、[open-questions #9](open-questions.md) |
-| Z170-A + TU106（开发机） | S3/S4 | 开发机 S3+S4 可用；VBS/Hyper-V/WSL 打开时 S4 正常；事件里 `vpcivsp` event 40 只在 S3 路径出现，3 s 后回 S0，不是挂死 | [d333-vpcivsp-s4](evidence/d333-vpcivsp-s4/README.md) |
-| D#333 (MSI H610 + GA104 `2487`) | S4 卡死 | `vpcivsp` 的 `m_AssignedDevicesCount > 0` 否决 S1–S4，事件 Kernel-Power 40；与解锁/PLM 无直接关系；候选是 Hyper-V GPU-PV/VPCI 分配或 refcount 泄漏 | [d333-vpcivsp-s4](evidence/d333-vpcivsp-s4/README.md) |
+| Z690 + GA102 `2216`（#323） | S3（`powercfg /a` 仅 S3+S4，无 S0ix） | S3 前 `UNLOCKED` + canary intact；唤醒后 PLM 回 `0xffffff8f`、SS/READOUT 回冷值、canary `0x00000000/0x00000000` cleared；`loader.log` 逐字节未变（S3 不重放 loader）；前后 `PMCSR` 均 D0 | [2216 README](../evidence/2216-z690-323/README.md) §后续 |
+| Z790 + GA102 `2204`（#159） | S3 | 解锁后睡眠唤醒性能回 stock、`--reapply` 预期无效；`powercfg /a` S3+S4 only | [community-reports](../community-reports.md) #159 |
+| G614JV + AD107 `28e0` | **S4**（当前仅验证 S4，不验证 S3/S0ix） | `powercfg /h off/on` 重建 hiberfile → U 盘 loader 在 resume 前重放解锁 + ACPI patch → 会话恢复后 UNLOCKED、patch 在内；S4 是“全机断电 + loader 重放”，不等同 S3 | [ad107-28e0-hibernate-acpi-1215](../evidence/ad107-28e0-hibernate-acpi-1215/README.md) |
+| 神舟 GA104M `249d`（#99） | S0ix（唯一睡眠状态） | 保留/丢失并存：rc3 四轮 S0ix 后 canary intact；旧载具同 boot 内 166 s 保留、39 s 丢失（逐次循环属性，非载具级） | [faq.md#sleep](../faq.md#sleep) |
+| ASUS ROG Strix G733PZ（AD104 `27e0`，D#307） | S0ix 约 10 h | 无重放、loader.log 哈希不变，最终 `UNLOCKED` + canary intact；唤醒首探曾读回“锁定”样值，15 s/6 s 后复读恢复，判为驱动重初始化期/部分读陷阱 | [faq.md#sleep](../faq.md#sleep)、[community-reports](../community-reports.md) D#307 |
+| G614JV AD107M `28e0`（#9 warm resume） | 休眠恢复入口 | 事务/交接日志全绿、进 Windows 仍 `NOT_UNLOCKED`；候选=导轨被切 / 驱动 devinit 覆盖 / 驱动半熟初始化失败；**未关闭** | [warm-resume-entry](../evidence/warm-resume-entry/report.md)、[open-questions #9](../open-questions.md) |
+| Z170-A + TU106（开发机） | S3/S4 | 开发机 S3+S4 可用；VBS/Hyper-V/WSL 打开时 S4 正常；事件里 `vpcivsp` event 40 只在 S3 路径出现，3 s 后回 S0，不是挂死 | [d333-vpcivsp-s4](../evidence/d333-vpcivsp-s4/README.md) |
+| D#333 (MSI H610 + GA104 `2487`) | S4 卡死 | `vpcivsp` 的 `m_AssignedDevicesCount > 0` 否决 S1–S4，事件 Kernel-Power 40；与解锁/PLM 无直接关系；候选是 Hyper-V GPU-PV/VPCI 分配或 refcount 泄漏 | [d333-vpcivsp-s4](../evidence/d333-vpcivsp-s4/README.md) |
 
 关键判读纪律：**先区分状态与路径**。S4 必然整机断电，AON 必然丢，靠的是下一次
 引导 loader 重放（当前 G614JV 已验证的是这条）；S3 不重放 loader，但平台可能切
@@ -63,10 +63,10 @@ dGPU 供电（#159/#323 已实测切）；S0ix 取决于驱动/平台是否把 d
 | USB4 隧道直挂 eGPU | D#297 ASM2464PD + AD103（4070 Ti Super） | 全事务 + RTD3 抑制可 UNLOCKED；但该机另有 pre-EBS/FWBM 挂死家族 | RTD3 是保持解锁的关键变量 | `EnableRuntimePowerManagement=0` 实测 UNLOCKED；引导挂死见下 |
 | USB4/TB 相关引导交接挂死 | #239、#242、D#297、#327 等 | 事务全绿但卡在 Exit/EBS/OS loader 前后；#239 TB-on 时 ebs-watch 黄（NOTIFY）无绿（RETURN），TB-off 可过；D#297 后续轮 OMEN 无 TB 也挂，说明 TB 非家族必要条件；v2.2.1 退役 `\usbroot` 回退后部分机器恢复 | — | 换 v2.2.1+；`\tx-ebs-watch.txt` 定位；与 ACPI 补丁分开调查 |
 
-来源：[faq.md 雷电节](faq.md#thunderbolt)、[issue54 证据](evidence/issue54-tb4-4090-linux-router-reset/README.md)、
-[d297 ACPI 分析](evidence/d297-usb4-egpu-hang/acpi-analysis.md)、
-[d297 D1–D4 轮](evidence/d297-usb4-egpu-hang/2026-12-03-d1d4/ROUND-DOC.md)、
-[issue239 ebs-watch](evidence/issue239-tb-hang-ebswatch/report.md)。
+来源：[faq.md 雷电节](../faq.md#thunderbolt)、[issue54 证据](../evidence/issue54-tb4-4090-linux-router-reset/README.md)、
+[d297 ACPI 分析](../evidence/d297-usb4-egpu-hang/acpi-analysis.md)、
+[d297 D1–D4 轮](../evidence/d297-usb4-egpu-hang/2026-12-03-d1d4/ROUND-DOC.md)、
+[issue239 ebs-watch](../evidence/issue239-tb-hang-ebswatch/report.md)。
 
 ## 2. G614JV ACPI 表读出的结构（基于 19 表 dump）
 

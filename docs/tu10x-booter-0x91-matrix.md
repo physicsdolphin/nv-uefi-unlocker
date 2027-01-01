@@ -76,7 +76,7 @@ C 参考谱系：chenxluo/tu102-22g-uefi-unlock（#17 卡原生成功）→ PR #
 |---|---|---|
 | **Reserved-memtype 高位分槽 staging** | `dma_alloc_tu102_compat`：`AllocateType::Address` + `MemoryType::RESERVED`，候选从 `0x110000000` 起 +16MiB 步进×12 槽，不降级低址 | main 的高位分配用 `EfiBootServicesData` 且落在描述符起始；#49 成功轮 meta 在 `0x11882b000`（第 7 槽），main A 轮在 `0x10001f000`——地址与 memtype 双双不同 |
 | **全零 dummy RM 镜像**（`0x1bfadc8`） | 内存生成全零 fwimage | main 用真实 `fwimage_tu10x.bin`（29MB）；booter 对 GSP-RM 镜像有无预读/校验未知 |
-| **FWSEC 完成判据 = 精确 WPR2 + GSP 进入 HALT** | preflight 断言双条件，"WPR2 出现不能充当完成信号" | **已定位并落地修复（2026-10-31 发现时为头号嫌疑；v2.1.8 转正为 tu10x 默认）**：当前默认先验精确 WPR2 lo/hi，等 GSP HALT 最长 10s，读 mailbox0/1 与 scratch0e 并要求 frts_err==0 才释放 DMA（tx_fwsec.rs:1180-1239）；旧行为（WPR2 一中 0-3ms 即释放 ~40KB staging、从不读 FWSEC 结果）仅在 `\tx-no-gsp-halt-gate.txt` 消融时可用（tx_fwsec.rs:1184-1191）。机制候选：提前点火（主）+ 页复用（窄窗）；详见 [tu10x-c-parity-diff.md](tu10x-c-parity-diff.md) B0/B0.1 |
+| **FWSEC 完成判据 = 精确 WPR2 + GSP 进入 HALT** | preflight 断言双条件，"WPR2 出现不能充当完成信号" | **已定位并落地修复（2026-10-31 发现时为头号嫌疑；v2.1.8 转正为 tu10x 默认）**：当前默认先验精确 WPR2 lo/hi，等 GSP HALT 最长 10s，读 mailbox0/1 与 scratch0e 并要求 frts_err==0 才释放 DMA（tx_fwsec.rs:1180-1239）；旧行为（WPR2 一中 0-3ms 即释放 ~40KB staging、从不读 FWSEC 结果）仅在 `\tx-no-gsp-halt-gate.txt` 消融时可用（tx_fwsec.rs:1184-1191）。机制候选：提前点火（主）+ 页复用（窄窗）；详见 [tu10x-c-parity-diff.md](research/tu10x-c-parity-diff.md) B0/B0.1 |
 | **bootBin/gspFw 指向 VRAM** | meta：`gspFw=0x57e1f0000`、`bootBin=0x57fdfa000`、`wprEnd=0x57ff00000` | main 的 boot/gsp staging 在 sysmem DMA；`\tx-meta-in-vram.txt` 轴已证伪并于 2026-11-25 退役删除（#89 实测 VRAM meta→0x89，meta 必须留 sysmem；tx.rs:1396-1400） |
 | 身份/PROM CRC/资产 SHA 钉死 + 一次性授权 | PR #49 preflight / travis guard crate | 弱嫌疑（不改硬件行为，但排除法上未做） |
 | DMA 生命周期：固件执行期不释放、双 HALT 后才释放 | PR #49 `release_after_handoff` | 弱嫌疑（main 的 release 时序不同） |
@@ -88,8 +88,8 @@ travis 成功的额外信息：证明 C-load 成功**不需要** PTIMER 与 host
 
 ## A4. 还差什么（缺口清单，按优先级）
 
-1. ~~成功实现与 main 的未枚举差分~~ **已坐实（2026-10-31）**：见 [tu10x-c-parity-diff.md](tu10x-c-parity-diff.md)。三方成功实现的公共差集 = {FWSEC GSP-HALT 完成判据（已转正默认）+ staging 延迟释放（头号）、跳过 pm_preflight（`\tx-no-pm-preflight.txt` 仍在，tx.rs:1099）、跳过运行时 PROM 读}；**BridgeMaster 跳过一项已撤销**：上游桥 BME 使能无条件执行（tx.rs:1383-1391；见 c-parity T3/l.41,76），不能作为差分。消融 marker 优先级清单在彼文 B4。nlzy 的 sub-4GB sysmem staging 成功与 #16 的 sub-4GB 被拒互为对照（sub-4GB 读锁非全机器成立）。
-2. ~~mailbox0 残留码产生者未定~~ **已解码（2026-10-31，见 [tu10x-booter-nsstub-disasm.md](tu10x-booter-nsstub-disasm.md)）**：NS 桩在 `lcall 0x100` 前写 **0x31**（进入安全段标记）；0x91/0x11/0x0B 为**安全段 booter 自己的状态码**（0x91=wpr_desc_validate 拒收）→ 硬核四例安全段确实运行过；PR #67 D/E 轮终值 0x31=入口被破坏安全段未跑。EXCI=INV_INS@0x100 是拒收后的自毁残影。
+1. ~~成功实现与 main 的未枚举差分~~ **已坐实（2026-10-31）**：见 [tu10x-c-parity-diff.md](research/tu10x-c-parity-diff.md)。三方成功实现的公共差集 = {FWSEC GSP-HALT 完成判据（已转正默认）+ staging 延迟释放（头号）、跳过 pm_preflight（`\tx-no-pm-preflight.txt` 仍在，tx.rs:1099）、跳过运行时 PROM 读}；**BridgeMaster 跳过一项已撤销**：上游桥 BME 使能无条件执行（tx.rs:1383-1391；见 c-parity T3/l.41,76），不能作为差分。消融 marker 优先级清单在彼文 B4。nlzy 的 sub-4GB sysmem staging 成功与 #16 的 sub-4GB 被拒互为对照（sub-4GB 读锁非全机器成立）。
+2. ~~mailbox0 残留码产生者未定~~ **已解码（2026-10-31，见 [tu10x-booter-nsstub-disasm.md](research/tu10x-booter-nsstub-disasm.md)）**：NS 桩在 `lcall 0x100` 前写 **0x31**（进入安全段标记）；0x91/0x11/0x0B 为**安全段 booter 自己的状态码**（0x91=wpr_desc_validate 拒收）→ 硬核四例安全段确实运行过；PR #67 D/E 轮终值 0x31=入口被破坏安全段未跑。EXCI=INV_INS@0x100 是拒收后的自毁残影。
 3. ~~EXCI 位域待权威核对~~ **已定（open-gpu-kernel-modules dev_soe_ip.h）**：EXCAUSE[24:20]，9=**INV_INS**、0x0a=MISS_INS、0x10=DMEM_MISS_INS。`0x00900100`=EXPC 0x100+INV_INS（旧"0x10"解读作废）；成功链亦出现该值 → 非独立判据。
 4. **安全段放置 / IMEM 写入完整性检验（已补强，残余=粒度）**：#67 D/E 轮是唯一让异常类动过的轴（EXCAUSE 9→0x0a、0x91→0x31）；现行 `portal_audit` 在 START 前逐字读回 NS 桩 + 完整安全段 + DMEM 头（首 256B）并做 FNV-1a 比对（tx_booter.rs:894-961，调用于 :643），不再只是读 2 个字；剩余缺口是 **per-256B CRC 粒度**与 DMEM 仅覆盖头部（非全段）。
 5. **入口状态记录缺失**：WPR2-at-entry（FWSEC ran/skipped）、冷/热启动、staging band/memtype 摘要——成败两组的分布无从统计（→ Phase D 常开日志）。

@@ -814,7 +814,7 @@ pub fn booter_fire_direct(gpu: &TxGpu, hdr: &BooterHdr, image: &[u8], meta_dma: 
 //  - a full portal readback audit before START: the old verify covered
 //    exactly one IMEM word and one DMEM word;
 //  - EXCI / mailbox0 decoders built from the NS-stub disassembly
-//    (docs/tu10x-booter-nsstub-disasm.md) and the authoritative EXCI
+//    (docs/research/tu10x-booter-nsstub-disasm.md) and the authoritative EXCI
 //    bitfields (open-gpu-kernel-modules dev_soe_ip.h, NV_SOE_FALCON_EXCI).
 // The sim-side table copy lives in sim/src/booter_diag.rs - keep both in
 // sync when the dictionary grows.

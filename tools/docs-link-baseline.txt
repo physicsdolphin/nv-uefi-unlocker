@@ -1,0 +1,5 @@
+# Known pre-existing broken local links in historical evidence.
+# These are not regressions from the docs navigation cleanup; remove an entry
+# when the underlying evidence file is corrected.
+docs/evidence/issue329-ga107-dmactl-lock/comment-secureboot-package.md: missing target url
+docs/evidence/tu106-six-plm-m3-1202/report.md: missing target tu106-six-stackpivot-1203/report.md

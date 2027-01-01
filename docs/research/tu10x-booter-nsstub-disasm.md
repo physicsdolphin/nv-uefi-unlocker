@@ -3,7 +3,7 @@
 > 对象：钉死资产 `release/assets-tu10x/booter_load_tu10x.bin`（59224 B = 72 B BTL1 + 59136 B image + 16 B sig；SHA 见 release 资产清单）。
 > 工具：`envydis -m falcon -V fuc5 -i -n`（必须 `-V fuc5`，默认变体错位；`-i` 二进制输入）。命令：
 > `wsl reference/envytools/envydis/envydis -m falcon -V fuc5 -i -n <blob>`
-> 配套：[tu10x-booter-0x91-matrix.md](tu10x-booter-0x91-matrix.md)、[tu10x-c-parity-diff.md](tu10x-c-parity-diff.md)。
+> 配套：[tu10x-booter-0x91-matrix.md](../tu10x-booter-0x91-matrix.md)、[tu10x-c-parity-diff.md](tu10x-c-parity-diff.md)。
 
 ## C1. 镜像结构（BTL1 头逐字段，h(i)=bundle+8+4i）
 

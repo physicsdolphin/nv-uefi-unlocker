@@ -1,6 +1,6 @@
 # 横向调研：各引导链对 EFI 内存图描述符的数量上限（issue #146 配套）
 
-[中文](bootloader-memmap-limits.md) | [English](bootloader-memmap-limits.en.md) · 背景：[winload 1024 条静态池定谳](handoff-lowmem.md#0b-真正的天花板描述符条数2026-11-12-re) · [#146](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146)
+[中文](bootloader-memmap-limits.md) | [English](bootloader-memmap-limits.en.md) · 背景：[winload 1024 条静态池定谳](../handoff-lowmem.md#0b-真正的天花板描述符条数2026-11-12-re) · [#146](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/146)
 
 > 2026-11-12。逐份读源码核实（非凭记忆）：GRUB（rhboot/grub2 `grub-core/kern/efi/mm.c`）、systemd-boot（systemd/systemd main 全文）、Linux 内核 EFI stub（libstub `mem.c` + `efistub.h` + `drivers/firmware/efi/memmap.c`）。结论：**整个开放生态只有 Windows bootlib 有固定描述符池**。
 

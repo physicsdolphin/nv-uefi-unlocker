@@ -800,6 +800,6 @@ EOF
 
 Windows: use make-secureboot-cert.ps1. Route B prefers native pe-sbat.exe for
 the .sbat patch and falls back to WSL objcopy; signing is native signtool.
-See docs/native-pe-sbat-tool.md.
+See docs/development/native-pe-sbat-tool.md.
 EOF
 fi

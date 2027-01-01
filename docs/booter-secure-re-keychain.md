@@ -1,7 +1,7 @@
 # Booter 安全段 RE 钥匙链与状态码结构（W6 狩猎报告，2026-10-31）
 
 > 目标：为 B 类（#57/#82 终值 0x0B/0x11）取得 booter 安全段语义。**最终结论（2026-11-01，§7）**：TU debug key 已破（编号测试 key 族 **#6**，KAT 指针 `AES(key6,00×16)=24e89313dcbd280aa71a071bed8f53c1`），TU102 明文语义图已建——**0x0B = PSS 终判 32B 哈希比较失败**，**0x11 = 验签参数域的期望值表 id**（同域 GetParam id，非状态码）；GA 系明文**现已可得**（公开 debug 密钥）。历史：初稿曾判 TU10x 明文无公开来源、GA 系结构仅给 0x11 阶段归属假说——均被 §6/§7 取代（§3 保留破译过程记录）。
-> 配套：[tu10x-booter-nsstub-disasm.md](tu10x-booter-nsstub-disasm.md)（NS 桩与 mailbox/EXCI 字典）。
+> 配套：[tu10x-booter-nsstub-disasm.md](research/tu10x-booter-nsstub-disasm.md)（NS 桩与 mailbox/EXCI 字典）。
 
 ## 1. 候选排查结论（全量）
 

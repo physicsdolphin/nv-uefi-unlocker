@@ -6,7 +6,7 @@
 //! - EXCI bitfields: open-gpu-kernel-modules `dev_soe_ip.h`
 //!   (NV_SOE_FALCON_EXCI, Falcon IP common) - EXPC[19:0], EXCAUSE[24:20].
 //! - mailbox0 dictionary: the NS-stub disassembly of the pinned
-//!   `booter_load_tu10x.bin` (docs/tu10x-booter-nsstub-disasm.md) plus the
+//!   `booter_load_tu10x.bin` (docs/research/tu10x-booter-nsstub-disasm.md) plus the
 //!   field correlation (issue #62 healthy run shows 0x31 live then 0x0
 //!   final; PR #67 D/E rounds end at 0x31 with a broken secure entry).
 //!

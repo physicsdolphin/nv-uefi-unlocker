@@ -1,6 +1,6 @@
 # 致谢与参照源（社区贡献详细记录）
 
-README 与 [ada28e0 报告](ada28e0-uefi-report.md)的致谢节指向本文件。条目按
+README 与 [ada28e0 报告](research/ada28e0-uefi-report.md)的致谢节指向本文件。条目按
 **仓库历史中的实际作用**归类核对（引用痕迹见各 `docs/evidence/`、
 [reading-notes](reading-notes.md) 与源码注释），不是泛列相关项目。本地
 clone 位置 `reference/`（不入库）。

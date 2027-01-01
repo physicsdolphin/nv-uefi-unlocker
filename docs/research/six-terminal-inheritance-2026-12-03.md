@@ -46,7 +46,7 @@ TU102 的 FF38 六写派发把 frame 6 放在 DMEM `0xFFC8`，写体尾
 
 - stocktail 的 `0x1CDD` 发布器恰好把返回 pc 放在入口 sp（`0xFFE0`），能塞下，
   但它**跳过了 `0xD27` 的 PRI 释放**——TU106 台架 B'' 单变量轮证明这正是
-  Windows GSP 拒收的唯一变量（[report](evidence/tu106-six-stackpivot-1203/report.md)）。
+  Windows GSP 拒收的唯一变量（[report](../evidence/tu106-six-stackpivot-1203/report.md)）。
 - 要跑 `0xD27`，它的尾声 `mpopaddret $r5 0x8` 在入口 sp+0x20 读 pc、
   sp+0x24 落地：任何 `sp = 0xFFE0` 的入口都会把 pc 读到 `0x10000`——**越顶一字**。
   Turing 的 `0x5FF` pop7 同样在 sp+0x20 读 pc，也一样越顶。
@@ -213,4 +213,4 @@ canary/POST-GOP/HANDOFF 全绿（`unlock=true`）→ **`a09fd699` 定为 TU11x E
 `--gate ss` 同步切换；`e33c2c23` 降级为 FIELD-DEAD/回卷基线）。Windows 仍拒绝
 （D1/D2 legacy 内核死锁，D1×GSP Code 43，失败点在驱动 FWSEC 之后/驱动 booter
 之前），TU117 #286 comment-14 同样 EFI 开火+干净 halt+release 提交而驱动 Code 43。
-证据：[tu116-21c4-d27-1210](evidence/tu116-21c4-d27-1210/README.md)。
+证据：[tu116-21c4-d27-1210](../evidence/tu116-21c4-d27-1210/README.md)。

@@ -7,8 +7,8 @@
 > 构成已验证移植。
 >
 > 关联：[chain-walkthrough](chain-walkthrough.md)（事务逐步）、
-> [first-principles-payload-generator](first-principles-payload-generator.md)（生成器底稿）、
-> [cmp-gen2-sm-unlock-assessment](cmp-gen2-sm-unlock-assessment.md)（Gen2/SM/BAR1 评估）、
+> [first-principles-payload-generator](development/first-principles-payload-generator.md)（生成器底稿）、
+> [cmp-gen2-sm-unlock-assessment](research/cmp-gen2-sm-unlock-assessment.md)（Gen2/SM/BAR1 评估）、
 > [blackwell-gb20x-status](blackwell-gb20x-status.md)（50 系为何关闭）、
 > [open-questions](open-questions.md)、[cold-values](cold-values.md)。
 
@@ -160,7 +160,7 @@ booter 自己的指令（ROP 只是重排调用序）。
 
 ### 2.3 CMP PCIe Gen2 门（研究档）
 
-- 机制已完整实证（Turing 侧，cmp50hx patch 04 + [cmp-gen2 §1](cmp-gen2-sm-unlock-assessment.md)）：
+- 机制已完整实证（Turing 侧，cmp50hx patch 04 + [cmp-gen2 §1](research/cmp-gen2-sm-unlock-assessment.md)）：
   载荷内开 **XP3G PLM 0x8e1b0** ← 0xffffffff，主机侧 7 项策略写
   （0x8841c/0x8e120/0x8e110/0x88610/0x8c2c0/0x8c040/0x8c1c0）+ LTSSM kick 0x8872c←6 +
   配置空间 LNKCTL2 TLS=Gen2；**LnkSta 才是判据**（LnkCap 会说谎）。
@@ -365,7 +365,7 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
    释放 → `0xCCB` 成功直落 `0xD27` → `0x1CDD` → `0x7EC6 exit`），interp 绿（7,337 步
    / 78 IO，`falcgen sim --family 16 --param 0x8e04=1` 复现），**INTERP-ONLY 待硅**；旧
    Cascade（frame 6→`0x7E9A` 尾巴）= TU116 版 stocktail，退役
-   （[分析](six-terminal-inheritance-2026-12-03.md)）；
+   （[分析](research/six-terminal-inheritance-2026-12-03.md)）；
    **`--gate four`（2026-12-02 引入，2026-12-09 恢复 CLI）给出不依赖 pivot 的 4 写范式**：N-stop 六写法停在
    第 4 写，终端改用各族自带 stock handoff（tu102 = 0x802F→0x7EA4 金标终端，
    tu11x = 0x1F89→0x7E9A 双胞胎，ad102 = 0x7A02→0x31B5→0x771E Ada marker 终端）；

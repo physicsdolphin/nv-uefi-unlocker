@@ -40,7 +40,7 @@ ASUS 移动端）。本报告将其补上。解锁为易失性质：每次冷启
 [Skyworks-Neo/nvoc](https://github.com/Skyworks-Neo/nvoc) 的 kmd 功耗墙解锁
 （OS 侧，解除功耗/电压墙）正交可叠加。组合实测：FP16 GEMM 8192 达
 60–63 TFLOPS、芯片功耗 ~163.7 W、Hot Spot 104.4 °C、PerCap Reason=Pwr
-持续——远超原厂 TGP 包络，散热与供电自担，物理损坏概不负责（见 [组合测试风险说明](faq.md#nvoc-results)）。
+持续——远超原厂 TGP 包络，散热与供电自担，物理损坏概不负责（见 [组合测试风险说明](../faq.md#nvoc-results)）。
 
 ## 与 Linux kmod 路径的差异（为什么这条链不同）
 
@@ -136,7 +136,7 @@ payload 永不入库；一切资产从钉 SHA-256 的公开输入本地再生；
 
 本项目是社区工作的直接受益者与衍生者。完整致谢（事务链母本、Turing 谱系、
 同类先行工作、寄存器/熔丝侧线、报告者与协作者，均按仓库历史中的实际作用
-核对归类）已独立成文：**[docs/credits.md](credits.md)**。
+核对归类）已独立成文：**[docs/credits.md](../credits.md)**。
 
 许可：**GPL-2.0-only**（与上游一致；见 `LICENSE`）。NVIDIA 固件与 VBIOS
 版权归 NVIDIA，按其原许可条款从钉版公开包本地再生，不在本仓库分发。

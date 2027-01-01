@@ -4,7 +4,7 @@
 >
 > **现行 staging 行为（2026-12-17 注）**：手工 staging marker 三件套（`\tx-low-staging.txt`/`\tx-fwsec-high-staging.txt`/`\tx-fwsec-vram-staging.txt`）与 `\tx-sec-base.txt`/`\tx-bootvec-sec.txt` 全部退役、盘上惰性（tx-ini:35-48，faq:107）。默认：Turing 的 `high_staging` 按 `family_is_turing` 自动设定（tx.rs:1063-1066）；booter `0x89` 且宿主 meta magic 完好 → 自动单次 **STAGING-FALLBACK**（函数级 FLR + FWSEC 重点火 + LOW 带重暂存，v2.1.12-rc1）；FWSEC A 类指纹（WPR2-never + 空窗残影 `0x1ffffe00/0` + CPUCTL=0 + EXCI[15:0]=0x3ff）→ 自动单次 **FWSEC-FALLBACK**（函数级 FLR + BME 重臂 + VRAM staging 重点火，2026-11-22，tx.rs:1217-1246）。
 >
-> 配套：[tu10x-booter-0x91-matrix.md](tu10x-booter-0x91-matrix.md)（成败矩阵+第一轮结果+指纹）、[tu10x-booter-nsstub-disasm.md](tu10x-booter-nsstub-disasm.md)（mailbox/EXCI 字典）。
+> 配套：[tu10x-booter-0x91-matrix.md](../tu10x-booter-0x91-matrix.md)（成败矩阵+第一轮结果+指纹）、[tu10x-booter-nsstub-disasm.md](../research/tu10x-booter-nsstub-disasm.md)（mailbox/EXCI 字典）。
 
 ## 每次运行自动记录（回收清单不变，另加）
 

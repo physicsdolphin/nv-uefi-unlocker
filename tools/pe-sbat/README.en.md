@@ -94,4 +94,4 @@ changes, no GPU/firmware/MMIO access, no network. It only reads the input and
 writes the explicit output path. Build-time `.sbat` production (OQ#18) is a
 separate project; this is a post-link tool.
 
-Design/charter: [docs/native-pe-sbat-tool.md](../../docs/native-pe-sbat-tool.md).
+Design/charter: [docs/development/native-pe-sbat-tool.md](../../docs/development/native-pe-sbat-tool.md).
