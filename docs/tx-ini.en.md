@@ -37,7 +37,7 @@ Consolidates a dozen zero-byte and single-line root marker files into a single `
 
 ### Boolean Arms (`= true` Can Be Omitted)
 
-`no_log`, `preserve_log`, `dry_run`, `agitate_only`, `agitate_stage`, `fwsec_only`, `exit_fw`, `relock`, `force_continue`, `preload`, `ebs_watch`, `ebs_selftest`, `host_probe`, `gop_no_reorder`, `rebar_gop`, `rebar_then_tx`, `no_asset_cache`, `cmp_gen3`, `quadro` (default **ON**; disable explicitly with `quadro = false` or `\tx-no-quadro.txt`).
+`no_log`, `preserve_log`, `dry_run`, `agitate_only`, `agitate_stage`, `fwsec_only`, `exit_fw`, `relock`, `force_continue`, `preload`, `ebs_watch`, `ebs_selftest`, `host_probe`, `gop_no_reorder`, `gop_no_mirror`, `rebar_gop`, `rebar_then_tx`, `no_asset_cache`, `cmp_gen3`, `quadro` (default **ON**; disable explicitly with `quadro = false` or `\tx-no-quadro.txt`).
 
 (The legacy boolean `no_console` is superseded by the `console = on|auto|off` family, but **still accepted for backwards compatibility**: bare `no_console` / `no_console = true` → `console = off`, `no_console = false` → `console = on`; setting both `console` and `no_console` = `INI-REFUSED` with no silent precedence. Legacy marker `\tx-no-console.txt` remains an alias for `console = off` and is likewise refused if combined with either console key.)
 

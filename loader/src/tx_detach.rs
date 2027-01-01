@@ -71,6 +71,63 @@ pub fn path_belongs_to(parent: &[u8], child: &[u8]) -> bool {
     child.len() >= body && child[..body] == parent[..body]
 }
 
+/// Strict byte length of a device path's complete nodes before its END
+/// node; 0 for empty, END-only, missing-END or malformed paths.
+/// Reference implementation + shape tests: sim/src/devpath.rs.
+fn dp_body_len(path: &[u8]) -> usize {
+    let mut i = 0usize;
+    while i + 4 <= path.len() {
+        let len = u16::from_le_bytes([path[i + 2], path[i + 3]]) as usize;
+        if len < 4 || i + len > path.len() {
+            return 0;
+        }
+        if path[i] == 0x7f {
+            return i;
+        }
+        i += len;
+    }
+    0
+}
+
+/// Validate an END_ENTIRE node (type 0x7f, subtype 0xff, length 4) at `off`.
+fn is_end_node_at(path: &[u8], off: usize) -> bool {
+    off + 4 <= path.len()
+        && path[off] == 0x7f
+        && path[off + 1] == 0xff
+        && u16::from_le_bytes([path[off + 2], path[off + 3]]) as usize == 4
+}
+
+/// Validate a RelativeOffsetRange node (media type 0x04 / subtype 0x08,
+/// fixed length 24 bytes) at `off`.
+fn relative_offset_node_at(path: &[u8], off: usize) -> bool {
+    off + 24 <= path.len()
+        && path[off] == 0x04
+        && path[off + 1] == 0x08
+        && u16::from_le_bytes([path[off + 2], path[off + 3]]) as usize == 24
+}
+
+/// `full` = a complete PCI device path's nodes + END, with the END replaced
+/// by exactly one 24-byte RelativeOffsetRange node followed by END_ENTIRE.
+/// PciBus uses this shape for an option-ROM image's LoadedImageDevicePath.
+/// Reference implementation + shape tests: sim/src/devpath.rs.
+pub fn rom_node_follows(pci_path: &[u8], full: &[u8]) -> bool {
+    let body = dp_body_len(pci_path);
+    body > 0
+        && path_belongs_to(pci_path, full)
+        && relative_offset_node_at(full, body)
+        && full.len() == body + 24 + 4
+        && is_end_node_at(full, body + 24)
+}
+
+/// Validate the `LoadedImage.file_path` fallback shape for an option-ROM
+/// driver: exactly one 24-byte RelativeOffsetRange node followed by
+/// END_ENTIRE. Reference implementation + shape tests: sim/src/devpath.rs.
+pub fn rom_file_path_matches(file_path: &[u8]) -> bool {
+    file_path.len() == 24 + 4
+        && relative_offset_node_at(file_path, 0)
+        && is_end_node_at(file_path, 24)
+}
+
 /// Does this GOP handle belong to the target GPU? The vendor GOP child
 /// handle's device path extends the PCI device path, so a node-aligned
 /// prefix match identifies ownership. A false "no" is safe: the stage-3

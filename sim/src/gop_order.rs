@@ -33,7 +33,10 @@ pub enum OrderDecision {
 }
 
 /// The four gates as one pure pass over the enumerated order. All writes
-/// happen only on `Demote`.
+/// happen only on `Demote`. A non-console sibling of the console card that
+/// precedes the console child cannot be demoted without tearing the console
+/// card's own controller, so any such order refuses with zero writes: first-
+/// pick consumers may still land on that earlier sibling.
 pub fn decide(order: &[GopEntry]) -> OrderDecision {
     let Some(console) = order.iter().position(|&e| e.1) else {
         return OrderDecision::Refuse("verified console child not enumerated");
@@ -46,7 +49,15 @@ pub fn decide(order: &[GopEntry]) -> OrderDecision {
     }
     let mut demote = Vec::new();
     for (i, &(edid, _, sibling)) in order.iter().enumerate() {
-        if i == console || sibling {
+        if i == console {
+            continue;
+        }
+        if sibling {
+            if i < console {
+                return OrderDecision::Refuse(
+                    "non-console output of console card precedes console child - first-pick ordering not fixed",
+                );
+            }
             continue;
         }
         if edid {
@@ -67,11 +78,11 @@ pub fn decide(order: &[GopEntry]) -> OrderDecision {
 /// else first output carrying EDID (drivers like NVIDIA's UEFI GOP on
 /// AD103 leave FrameBufferBase/Size zero until ConnectController/SetMode,
 /// so `lit` can be false even with a valid mode and EDID), else index 0.
-/// Mirrors are every other lit output, or - when none reports lit -
-/// every other output carrying EDID.
+/// Mirrors are every other output that is lit OR carries EDID: an unlit
+/// EDID-bearing output can become live once ConnectController populates the
+/// framebuffer, while an unlit EDID-less ghost is never mirrored.
 /// Caller ensures `children` is non-empty.
 pub fn select_console_and_mirrors(children: &[(bool, bool)]) -> (usize, Vec<usize>, &'static str) {
-    let any_lit = children.iter().any(|&(lit, _)| lit);
     let (pick, reason) = children
         .iter()
         .position(|&(lit, edid)| lit && edid)
@@ -87,7 +98,7 @@ pub fn select_console_and_mirrors(children: &[(bool, bool)]) -> (usize, Vec<usiz
     let mirrors = children
         .iter()
         .enumerate()
-        .filter(|&(i, &(lit, edid))| i != pick && if any_lit { lit } else { edid })
+        .filter(|&(i, &(lit, edid))| i != pick && (lit || edid))
         .map(|(i, _)| i)
         .collect();
     (pick, mirrors, reason)
@@ -208,16 +219,41 @@ mod tests {
         assert_eq!(decide(&order), OrderDecision::Demote(vec![0]));
     }
 
+    // A non-console output of the console card ahead of the console child
+    // cannot be demoted without tearing the console card itself. Even if a
+    // foreign EDID-less competitor could be demoted, the console still could
+    // not become first, so the decision must refuse with zero writes.
     #[test]
-    fn sibling_ahead_of_console_is_never_demoted() {
+    fn sibling_ahead_with_foreign_before_console_refuses() {
         let order = [(true, false, true), (false, false, false), (true, true, false)];
-        assert_eq!(decide(&order), OrderDecision::Demote(vec![1]));
+        assert_eq!(
+            decide(&order),
+            OrderDecision::Refuse(
+                "non-console output of console card precedes console child - first-pick ordering not fixed"
+            )
+        );
     }
 
     #[test]
-    fn only_siblings_ahead_is_a_noop() {
+    fn sibling_ahead_with_foreign_after_console_refuses() {
+        let order = [(false, false, true), (true, true, false), (false, false, false)];
+        assert_eq!(
+            decide(&order),
+            OrderDecision::Refuse(
+                "non-console output of console card precedes console child - first-pick ordering not fixed"
+            )
+        );
+    }
+
+    #[test]
+    fn only_siblings_ahead_refuses_without_writes() {
         let order = [(false, false, true), (true, true, false), (true, false, true)];
-        assert_eq!(decide(&order), OrderDecision::Noop);
+        assert_eq!(
+            decide(&order),
+            OrderDecision::Refuse(
+                "non-console output of console card precedes console child - first-pick ordering not fixed"
+            )
+        );
     }
 
     #[test]
@@ -277,10 +313,31 @@ mod tests {
             select_console_and_mirrors(&[(true, true), (true, true)]),
             (0, vec![1], "first lit output with EDID")
         );
-        // Lit output without EDID still outranks an unlit EDID output.
+        // Lit output without EDID still outranks an unlit EDID output, and
+        // the unlit EDID output is still kept as a mirror target.
         assert_eq!(
             select_console_and_mirrors(&[(false, true), (true, false)]),
-            (1, vec![], "first lit output")
+            (1, vec![0], "first lit output")
+        );
+    }
+
+    #[test]
+    fn select_console_and_mirrors_includes_unlit_edid_with_lit_primary() {
+        // Mixed state: one output reports lit, another has EDID but its
+        // framebuffer is populated only after ConnectController. The unlit
+        // EDID output must remain a mirror target; an unlit EDID-less ghost
+        // must not.
+        assert_eq!(
+            select_console_and_mirrors(&[(true, true), (false, true)]),
+            (0, vec![1], "first lit output with EDID")
+        );
+        assert_eq!(
+            select_console_and_mirrors(&[(true, false), (false, true)]),
+            (0, vec![1], "first lit output")
+        );
+        assert_eq!(
+            select_console_and_mirrors(&[(true, true), (false, false)]),
+            (0, vec![], "first lit output with EDID")
         );
     }
 

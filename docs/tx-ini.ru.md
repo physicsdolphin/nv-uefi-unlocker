@@ -36,7 +36,7 @@
 
 ### Булевы ключи (`= true` можно опускать)
 
-`no_log`, `preserve_log`, `dry_run`, `agitate_only`, `agitate_stage`, `fwsec_only`, `exit_fw`, `relock`, `force_continue`, `preload`, `ebs_watch`, `ebs_selftest`, `host_probe`, `gop_no_reorder`, `rebar_gop`, `rebar_then_tx`, `no_asset_cache`, `cmp_gen3`, `quadro` (**по умолчанию ВКЛ**; для явного отключения используйте `quadro = false` или `\tx-no-quadro.txt`).
+`no_log`, `preserve_log`, `dry_run`, `agitate_only`, `agitate_stage`, `fwsec_only`, `exit_fw`, `relock`, `force_continue`, `preload`, `ebs_watch`, `ebs_selftest`, `host_probe`, `gop_no_reorder`, `gop_no_mirror`, `rebar_gop`, `rebar_then_tx`, `no_asset_cache`, `cmp_gen3`, `quadro` (**по умолчанию ВКЛ**; для явного отключения используйте `quadro = false` или `\tx-no-quadro.txt`).
 
 *(Старый булев ключ `no_console` заменён семейством `console = on|auto|off`, но **сохраняет обратную совместимость**: `no_console` / `no_console = true` → `console = off`, `no_console = false` → `console = on`; одновременное задание `console` и `no_console` даёт `INI-REFUSED` без скрытого приоритета. Маркер `\tx-no-console.txt` остаётся алиасом `console = off` и также конфликтует с любым из этих ключей.)*
 

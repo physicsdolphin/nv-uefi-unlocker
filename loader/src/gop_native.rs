@@ -34,7 +34,7 @@ use uefi::proto::console::gop::GraphicsOutput;
 use uefi::{guid, Handle, Identify};
 
 use crate::pci::PciIo;
-use crate::tx_detach::{device_path_bytes, path_belongs_to};
+use crate::tx_detach::{device_path_bytes, path_belongs_to, rom_file_path_matches, rom_node_follows};
 use romcore::{efirom, pe};
 
 /// Step-detail trace for the normal/quiet file log; skipped in ultrafast.
@@ -83,6 +83,13 @@ const _: () = assert!(core::mem::size_of::<ShimImageLoader>() == 32);
 /// A boot-services driver started that way - the card's GOP driver here -
 /// leaves its Driver Binding pointing into freed memory. shim 15.x passed
 /// StartImage through to the firmware and is not affected.
+///
+/// Detection is exact pointer equality against the SHIM_IMAGE_LOADER
+/// interface. If another component wraps LoadImage/StartImage after shim,
+/// this returns false (and the default fresh-load path runs, which is only
+/// safe when that wrapper keeps boot-services drivers resident). The
+/// resident-binding fallback matches only the option-ROM
+/// RelativeOffsetRange device-path form and safely refuses other shapes.
 pub fn shim_loader_hooked() -> bool {
     let Some(st) = uefi::table::system_table_raw() else {
         return false;
@@ -537,33 +544,8 @@ fn image_is_rom_of(image: Handle, pci_handle: Handle, pci_path: &[u8]) -> bool {
         let Some(fp) = device_path_from_ptr(li.file_path as *const u8) else {
             return false;
         };
-        fp.len() >= 4 && fp[0] == 0x04 && fp[1] == 0x08
+        rom_file_path_matches(&fp)
     }
-}
-
-/// `full` = the PCI device path's nodes (END excluded) followed directly by
-/// a RelativeOffsetRange node.
-fn rom_node_follows(pci_path: &[u8], full: &[u8]) -> bool {
-    let body = dp_body_len(pci_path);
-    body > 0
-        && path_belongs_to(pci_path, full)
-        && full.len() >= body + 4
-        && full[body] == 0x04
-        && full[body + 1] == 0x08
-}
-
-/// Byte length of a device path's nodes before its END node (0 on a
-/// malformed path) - the same walk `path_belongs_to` uses.
-fn dp_body_len(path: &[u8]) -> usize {
-    let mut i = 0usize;
-    while i + 4 <= path.len() {
-        let len = u16::from_le_bytes([path[i + 2], path[i + 3]]) as usize;
-        if len < 4 || i + len > path.len() || path[i] == 0x7f {
-            break;
-        }
-        i += len;
-    }
-    i
 }
 
 /// Copy a raw device path (END node included) into a Vec, bounded at 4 KiB
@@ -643,9 +625,10 @@ fn handle_protocol_raw(handle: Handle, guid: &uefi::Guid) -> Option<*mut c_void>
 struct TargetChildren {
     /// The child the console is bound to.
     console: Handle,
-    /// Every OTHER lit child of the target (or, when no child reports a live
-    /// framebuffer yet, every other EDID-bearing child): further monitors on
-    /// the same card. The console is mirrored onto them (see `mirror_console`).
+    /// Every OTHER lit or EDID-bearing child of the target: further monitors
+    /// on the same card (an unlit EDID child may gain its framebuffer once
+    /// ConnectController runs; an unlit EDID-less ghost is excluded). The
+    /// console is mirrored onto them (see `mirror_console`).
     mirrors: Vec<Handle>,
 }
 
@@ -677,7 +660,7 @@ struct GopLiveState {
 /// system legitimately has ZERO GraphicsOutput handles until the fresh
 /// child is published; `LocateHandleBuffer` returns EFI_NOT_FOUND for
 /// that state (not only "no match" but "no handle buffer"). Attempt 0 with
-/// an immediate hit adds no delay; only the wait/failure path paid the
+/// an immediate hit adds no delay; only the wait/failure path pays the
 /// 7 x 250 ms = ~1750 ms ceiling before handing the console to bootmgfw.
 /// Bounded on purpose: a missing child is not recoverable from here, and
 /// the handoff must not stall indefinitely.
@@ -705,17 +688,16 @@ const GOP_PROBE_SETTLE_MS: u64 = 250;
 /// Several monitors on the card: the GOP driver may create one child per
 /// output, and an output it enumerated but did not light can sort FIRST.
 /// The console therefore goes to the first lit child carrying EDID, else
-/// the first lit child, else (no child lit at the last probe - some GOP
-/// drivers leave FrameBufferBase/Size zero until ConnectController) the
-/// first child carrying EDID, else the first child - the single-display
-/// behavior. A probe that sees children but none lit waits for the next
-/// probe before settling.
+/// the first lit child, else (no child lit - some GOP drivers leave
+/// FrameBufferBase/Size zero until ConnectController) the first child
+/// carrying EDID, else the first child - the single-display behavior. With
+/// multiple children, a probe that sees none lit waits for the next probe
+/// before settling; a single target child is settled immediately because
+/// re-probing cannot change the choice.
 fn verify_gop_children(pci_handle: Handle) -> Result<TargetChildren, &'static str> {
     let parent = device_path_bytes(pci_handle).unwrap_or_default();
     let mut saw_any_handle = false;
     let mut probes_run = 0u32;
-    let mut found: Vec<ChildInfo> = Vec::new();
-    let mut open_failed = 0usize;
     for attempt in 0..GOP_PROBE_ATTEMPTS {
         if attempt > 0 {
             boot::stall(core::time::Duration::from_millis(GOP_PROBE_SETTLE_MS));
@@ -742,7 +724,6 @@ fn verify_gop_children(pci_handle: Handle) -> Result<TargetChildren, &'static st
             saw_any_handle = true;
         }
         let mut found = Vec::new();
-        let mut open_failed = 0usize;
         for i in 0..handles.len() {
             let gop = handles[i];
             let child_path = device_path_bytes(gop).unwrap_or_default();
@@ -821,14 +802,11 @@ fn verify_gop_children(pci_handle: Handle) -> Result<TargetChildren, &'static st
                         "NATIVE-GOP: child {gop:?} extends the target path but GOP open failed {:?} - not verified",
                         e.status()
                     );
-                    open_failed += 1;
+                    return Err("gop open on child failed");
                 }
             }
         }
         if found.is_empty() {
-            if open_failed > 0 {
-                return Err("gop open on child failed");
-            }
             info!(
                 "NATIVE-GOP: probe {attempt}: no GOP child on the target ({} GOP handle(s) on the system)",
                 handles.len()
@@ -836,7 +814,7 @@ fn verify_gop_children(pci_handle: Handle) -> Result<TargetChildren, &'static st
             continue;
         }
         let lit = found.iter().filter(|c| c.lit).count();
-        if lit == 0 && attempt < GOP_PROBE_ATTEMPTS.saturating_sub(1) {
+        if lit == 0 && found.len() > 1 && attempt < GOP_PROBE_ATTEMPTS.saturating_sub(1) {
             info!(
                 "NATIVE-GOP: probe {attempt}: {} target GOP child(ren), none lit yet - settling before the next probe",
                 found.len()
@@ -930,8 +908,13 @@ fn mirror_console(mirrors: &[Handle]) {
         // must land BETWEEN two flushed lines.
         info!("NATIVE-GOP: mirror [{i}] console onto further target output {h:?} next (hang lands here)");
         match boot::connect_controller(*h, &[], None, false) {
-            Ok(()) => info!("NATIVE-GOP: mirror [{i}] console bound to {h:?}"),
-            Err(e) => info!("NATIVE-GOP: mirror [{i}] connect {h:?} failed {:?} - that output stays dark until the OS driver", e.status()),
+            Ok(()) => info!(
+                "NATIVE-GOP: mirror [{i}] connect status=SUCCESS for {h:?} (status-only; display mirroring is not readback-verified here)"
+            ),
+            Err(e) => info!(
+                "NATIVE-GOP: mirror [{i}] connect status={:?} for {h:?} - that output may stay dark until the OS driver",
+                e.status()
+            ),
         }
     }
 }
