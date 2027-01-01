@@ -1655,21 +1655,31 @@ fn sbr_gpu_impl(
                     );
                     return SbrOutcome::Failed;
                 }
-                let boot0_after = gpu.read32_raw(0x0000_0000);
-                if boot0_after == 0xffff_ffff || boot0_after == 0x0000_0000 {
+                let boot0_after = gpu.read32(0);
+                let mmio_after_ok =
+                    matches!(boot0_after, Ok(v) if v != 0xffff_ffff && v != 0x0000_0000);
+                if !mmio_after_ok {
                     info!(
-                        "GPU-SBR: post-width-retrain BAR0[0] read {boot0_after:#010x} - MMIO NOT DECODING, aborting fail-closed"
+                        "GPU-SBR: post-width-retrain BAR0[0] read {boot0_after:?} - MMIO NOT DECODING (or badf poison), aborting fail-closed"
                     );
                     return SbrOutcome::Failed;
                 }
+                let boot0_val = boot0_after.unwrap_or(0xffff_ffff);
                 if s.width >= pre_st.width {
                     info!(
-                        "GPU-SBR: post-width-retrain recovered link width x{} (pre-SBR x{}, spd=x{}, BAR0[0]={boot0_after:#010x})",
+                        "GPU-SBR: post-width-retrain recovered link width x{} (pre-SBR x{}, spd=x{}, BAR0[0]={boot0_val:#010x})",
                         s.width, pre_st.width, s.speed
                     );
                 } else {
+                    let port_lnkctl2 = port.pcie_cap().map(|c| port.config_read_u16(c as u32 + 0x30));
+                    let gpu_lnkctl2 = gpu
+                        .pci
+                        .pcie_cap()
+                        .map(|c| gpu.pci.config_read_u16(c as u32 + 0x30));
+                    let port_tls = port_lnkctl2.map(|v| v & 0xf);
+                    let gpu_tls = gpu_lnkctl2.map(|v| v & 0xf);
                     info!(
-                        "GPU-SBR: post-width-retrain link still x{} (pre-SBR x{}, spd=x{}, BAR0[0]={boot0_after:#010x}) - continuing safely (no retrain loop)",
+                        "GPU-SBR: post-width-retrain link still x{} (pre-SBR x{}, spd=x{}, BAR0[0]={boot0_val:#010x}, port_lnkctl2={port_lnkctl2:#x?} tls={port_tls:?}, gpu_lnkctl2={gpu_lnkctl2:#x?} tls={gpu_tls:?}) - continuing safely (no retrain loop)",
                         s.width, pre_st.width, s.speed
                     );
                 }
