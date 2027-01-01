@@ -1678,7 +1678,7 @@ so no transaction was attempted and nothing was written"
     // read-back remains the only verdict. Pins mirror assets/src/manifest.rs
     // (update together with the payload patch tables).
     const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8... (default 1-write GA102 golden)
-    const FNV_GA102_AON: u32 = 0x02a9_6d00; // sha256 f1bb0023... (optional 42-write all-AON golden)
+    const FNV_GA102_AON: u32 = 0xeac0_6958; // sha256 136f4a1d... (optional 42-write all-AON golden)
     const FNV_AD102: u32 = 0x8899_0799; // sha256 4964b490... (FEAT_PLM+XVE_PLM+RECONFIG_PLM default)
     const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates default)
     const FNV_TU10X_SS: u32 = 0xeaaa_cf5a; // sha256 b0ec9029... (historical 2-write ss-only)
@@ -1824,7 +1824,7 @@ so no transaction was attempted and nothing was written"
                 info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 default 1-write; sha256 2a0aa1f8...)");
             }
             Some(PayloadPin::Ga102) if h == FNV_GA102_AON => {
-                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 aon-all optional 42-write; sha256 f1bb0023...; UNPROVEN pending silicon readback)");
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 aon-all optional 42-write; sha256 136f4a1d...; UNPROVEN pending silicon readback)");
             }
             Some(PayloadPin::Tu10x) if h == FNV_TU10X => {
                 info!("TX: payload fnv1a32={h:#010x} matches the pinned image (tu10x all-gates 12-write)");

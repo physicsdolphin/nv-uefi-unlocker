@@ -746,7 +746,7 @@ if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 # GA102 has two pinned goldens; the staged filename stays historical. The
 # selected variant (--ga102-payload) picks the pin used for readback.
 V67_PAYLOAD_PINS__ga102_default="2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
-V67_PAYLOAD_PINS__ga102_aon_all="f1bb00234f2408196cfa6d59d890cb94da012aaf6934d143b647a2b05c1ef9a1"
+V67_PAYLOAD_PINS__ga102_aon_all="136f4a1dc2e52aa314c1ddc99865258c540fae9fdc9faaf281dd2525b14e61ae"
 case "$GA102_PAYLOAD" in
     default) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_default" ;;
     aon-all) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_aon_all" ;;

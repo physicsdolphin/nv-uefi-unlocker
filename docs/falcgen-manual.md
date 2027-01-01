@@ -27,7 +27,7 @@ falcgen 是一个**离线研究工具**（Rust，脱离根 workspace 的独立 c
 | TU102（历史 `--gate ss`） | `synth --writes 0x409650=0xffffffff,0x1fa828=0` | `b0ec9029…` | 本地再生成（pinned 包 / `build_pinned_tu102_ss`；制盘 `ss` 选项） |
 | TU102（20 系默认全门） | `preset_tu10x_default()`（12 写，见 §4.2） | `91065d95…` | `v67-tu10x-four-plm.bin`（loader 默认 pin / 制盘 `all-gates` 默认） |
 | GA102 | `synth --family ga102 --writes 0x823804=0xffffffff` | `2a0aa1f8…` | `assets/out/v67-ga102.bin` |
-| GA102（可选 42 写 AON） | `synth --family ga102 --gate aon-all` | `f1bb0023…` | 可选候选（`--ga102-payload aon-all` / `assets generate-ga102 --golden aon-all`；UNPROVEN on silicon） |
+| GA102（可选 42 写 AON） | `synth --family ga102 --gate aon-all` | `136f4a1d…` | 可选候选（`--ga102-payload aon-all` / `assets generate-ga102 --golden aon-all`；UNPROVEN on silicon） |
 | AD102（默认金标） | `synth --family ad102 --gate ss`（FEAT_PLM + XVE_PLM + RECONFIG_PLM，六写文法） | `4964b490…` | `assets/out/v67-ad102-four-plm.bin`（loader 默认） |
 | AD102（历史四写链） | `synth --family ad102 --writes 0x1fa7cc=…,0x9a0148=…,0x1fa7c4=…,0x823804=…` | `44c36b2d…` | gpu-unlock-ada 对照物（`synth_ad102` 仍逐字节复现） |
 
@@ -448,7 +448,7 @@ falcgen synth [--family tu102|tu11x|ga102|ad102]
   `build_pinned_tu102_ss` 对照与制盘 `ss` 保守选项；`assets generate-tu10x
   --golden all-gates|ss` 可输出任一金标，但 `tpc_unlock`/`tpc_lock` 需要
   `all-gates`。
-- `--gate aon-all`（仅 ga102，2026-12-31 可选金标）：42 写 all-AON 候选，SHA-256 `f1bb0023…`、FNV-1a32 `0x02a96d00`。10 核心写 = `FEAT_OVR_PLM 0x823804`、`FEAT_PLM_0 0x823800`、Quadro `0x823808=0x03900888`、SS0 `0x82381c=0x88888888`、SS1 `0x823820=0x8`、XVE C/D4/ED0/D0 (`0x88ff8/8fec/8ed0/8fe8`)、witness `0x1480=0xc0de7778`；32 扩展 = XVE_B/fe4/ff0/ff4、FEAT row-remap 门 `0x823b00`、XP3G_PHY `0x8e1b0..ec` (16)、PTRIM_SYS 8、NV_P2P `0x13affc`、PTRIM_GPC `0x136ff0`、PMGR `0x00e5c4`。只开 PLM 门/预写 SS/Quadro，不写 SRIOV/ReBAR/ECC/row-remap 值；制盘 `-Ga102Payload aon-all` / `--ga102-payload aon-all` 选择；默认 GA102 1 写金标不变；硅上 UNPROVEN，先读回确认。
+- `--gate aon-all`（仅 ga102，2026-12-31 可选金标；2027-01-02 写尾修订）：42 写 all-AON 候选，SHA-256 `136f4a1d…`、FNV-1a32 `0xeac06958`。末尾 writer 现动态释放 SE mutex 3 并经 `0x81EE` 干净退出（PR #479 写尾修复，写入链不变）。10 核心写 = `FEAT_OVR_PLM 0x823804`、`FEAT_PLM_0 0x823800`、Quadro `0x823808=0x03900888`、SS0 `0x82381c=0x88888888`、SS1 `0x823820=0x8`、XVE C/D4/ED0/D0 (`0x88ff8/8fec/8ed0/8fe8`)、witness `0x1480=0xc0de7778`；32 扩展 = XVE_B/fe4/ff0/ff4、FEAT row-remap 门 `0x823b00`、XP3G_PHY `0x8e1b0..ec` (16)、PTRIM_SYS 8、NV_P2P `0x13affc`、PTRIM_GPC `0x136ff0`、PMGR `0x00e5c4`。只开 PLM 门/预写 SS/Quadro，不写 SRIOV/ReBAR/ECC/row-remap 值；制盘 `-Ga102Payload aon-all` / `--ga102-payload aon-all` 选择；默认 GA102 1 写金标不变；硅上 UNPROVEN，先读回确认。
 - `--gate bar1 --bar1-size <GiB>`：AD102 BAR1 构造（仅 ad102）。尺寸走
   **2^n 尺寸表**（64MiB<<i：TU106 0x02=256MiB、AD102 0x9=32GiB、0xa=64GiB 三点
   交叉验证；CYA=(index-4)<<3 两点拟合）。**只有 64G 有实证**（marker 0x67b00004
@@ -493,7 +493,7 @@ falcgen synth --family tu102 --gate six --writes 0x409650=0xffffffff,0x409664=0x
 # pivot 任意写
 falcgen synth --family tu102 --gate pivot --writes A=V,...                  # 2..=328
 falcgen synth --family ga102 --gate pivot --writes 0x823804=0xffffffff,...  # 2..=59
-falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon42.bin       # 可选 42 写 AON 金标（UNPROVEN；SHA f1bb0023…）
+falcgen synth --family ga102 --gate aon-all --out v67-ga102-aon42.bin       # 可选 42 写 AON 金标（UNPROVEN；SHA 136f4a1d…）
 
 # 辅助仪器
 falcgen synth --family tu102 --gate pivot-cycle --cycle-count N   # 深度仪 11..=328

@@ -1885,7 +1885,7 @@ pub fn preset_ga102_aon() -> Vec<(u32, u32)> {
 
 /// Synthesize the optional GA102 42-write AON golden on the field-proven
 /// GA102 base-pivot lane (capacity 59). Pinned in assets/manifest.rs,
-/// loader/src/main.rs and tests/goldens.rs (sha256 f1bb0023..., FNV 0x02a96d00).
+/// loader/src/main.rs and tests/goldens.rs (sha256 136f4a1d..., FNV 0xeac06958).
 pub fn synth_ga102_aon() -> Vec<u8> {
     synth_ga102_pivot(&GA102_AON_WRITES)
 }

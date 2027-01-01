@@ -1209,7 +1209,7 @@ $script:V67Tu10xPayloadPins = @{
 }
 $script:V67Ga102PayloadPins = @{
     "default" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
-    "aon-all" = "f1bb00234f2408196cfa6d59d890cb94da012aaf6934d143b647a2b05c1ef9a1"
+    "aon-all" = "136f4a1dc2e52aa314c1ddc99865258c540fae9fdc9faaf281dd2525b14e61ae"
 }
 $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = $script:V67Ga102PayloadPins[$Ga102Payload]

@@ -165,10 +165,37 @@ fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
     for k in 2..=writes.len() {
         let rk = (0xE674u64 + 0x54 * (k as u64 - 2)) as u32;
         let is_last = k == writes.len();
-        put(rk, if is_last { 0xD52 } else { 0x860 });
         if is_last {
+            // Dynamic SE mutex 3 release + 0x81EE clean HS exit (PR #479
+            // tail fix, byte-identical to falcgen synth_ga102_pivot).
+            let r = if rk as u64 + 0x78 < 0xF974 {
+                rk
+            } else {
+                put(rk, 0x699E);
+                put(0xE5EC, 0x699E);
+                0xD2B0
+            };
+            let dmem_r2_slot = r + 0x634;
+            put(r, 0x0860);
+            put(r + 0x04, 0);
+            put(r + 0x08, 0xFF);
+            put(r + 0x0C, 0);
+            put(r + 0x10, 0x8E18);
+            put(r + 0x14, dmem_r2_slot);
+            put(r + 0x18, 0);
+            put(r + 0x1C, 0);
+            put(r + 0x24, 0x0D92);
+            put(r + 0x28, 0);
+            put(r + 0x2C, 0);
+            put(r + 0x30, 0x8E18);
+            put(r + 0x38, 0);
+            put(r + 0x3C, 0);
+            put(r + 0x48, 0x84C8);
+            put(r + 0x54, 0x0DAE);
+            put(r + 0x78, 0x81EE);
             continue;
         }
+        put(rk, 0x860);
         put(rk + 0x04, 0);
         put(rk + 0x08, 0);
         put(rk + 0x0C, 0);
@@ -194,7 +221,7 @@ fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
 }
 
 /// Build the optional GA102 42-write all-AON payload and verify its pinned
-/// SHA-256 (f1bb0023...). The default GA102 payload is `build_pinned_ga102`.
+/// SHA-256 (136f4a1d...). The default GA102 payload is `build_pinned_ga102`.
 pub fn build_pinned_ga102_aon() -> Result<Vec<u8>, String> {
     let payload = synth_ga102_pivot(&GA102_AON_WRITES);
     let digest = sha256_hex(&payload);

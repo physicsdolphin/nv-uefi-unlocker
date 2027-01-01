@@ -466,7 +466,7 @@ fn locate_rom_start(raw: &[u8]) -> usize {
 
 fn generate_ga102(args: &[String]) -> Result<(), String> {
     // Two pinned GA102 goldens: `default` (1-write 2a0aa1f8, unchanged) and
-    // the opt-in 42-write all-AON candidate (`aon-all`, f1bb0023...).
+    // the opt-in 42-write all-AON candidate (`aon-all`, 136f4a1d...).
     let mut golden = "default";
     let mut out: Option<PathBuf> = None;
     let mut i = 2;
