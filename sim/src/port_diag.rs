@@ -113,6 +113,18 @@ pub fn link_needs_retrain(st: &PortState, lnksta: Option<u16>) -> bool {
     !st.link_active || link_training(lnksta) || st.width == 0
 }
 
+/// #518: true when a live, non-training post-SBR link settled at a narrower
+/// width than recorded before SBR (e.g. Gen1 x16 -> Gen3 x8 immediately on
+/// SBR exit while GFW_BOOT was still settling). Mirrors loader/src/pci.rs
+/// `link_width_downgraded` verbatim - keep them identical.
+pub fn link_width_downgraded(pre_width: u8, post: &PortState, post_lnksta: Option<u16>) -> bool {
+    pre_width > 0
+        && post.link_active
+        && !link_training(post_lnksta)
+        && post.width > 0
+        && post.width < pre_width
+}
+
 /// Parse one ACPI address-space descriptor from a GetBarAttributes Resources
 /// buffer. Packed EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR (EDK2 Acpi10.h, 46 B):
 /// `Desc`@0 (large-item tag 0x8A QWord / 0x87 DWORD), `Len`@1 u16, `ResType`@3
@@ -403,5 +415,34 @@ mod tests {
         let zero_width = decode_port_state(D0, LNKCTL_CLEAN, Some(0x2003), cap, 0x02, None);
         assert!(zero_width.link_active);
         assert!(link_needs_retrain(&zero_width, Some(0x2003)));
+    }
+
+    #[test]
+    fn width_downgraded_detects_issue_518_x16_to_x8() {
+        // Exact #518 X670E / RTX 2080 parent-port capture: LnkCap DLLLARC=1,
+        // pre-SBR LnkSta 0xF101 (Gen1 x16) -> post-SBR 0xF083 (Gen3 x8).
+        let cap = Some(0x0073_7905);
+        let pre = decode_port_state(D0, LNKCTL_CLEAN, Some(0xF101), cap, 0x01, None);
+        let post = decode_port_state(D0, LNKCTL_CLEAN, Some(0xF083), cap, 0x01, None);
+        assert_eq!(pre.width, 16);
+        assert_eq!(post.width, 8);
+        assert!(link_width_downgraded(pre.width, &post, Some(0xF083)));
+    }
+
+    #[test]
+    fn width_downgraded_false_when_unchanged_wider_zero_or_down() {
+        let cap = Some(0x0073_7905);
+        let x16 = decode_port_state(D0, LNKCTL_CLEAN, Some(0xF101), cap, 0x01, None);
+        let x8 = decode_port_state(D0, LNKCTL_CLEAN, Some(0xF083), cap, 0x01, None);
+        let down = decode_port_state(D0, LNKCTL_CLEAN, Some(0x0000), cap, 0x01, None);
+        let training = decode_port_state(D0, LNKCTL_CLEAN, Some(0x2883), cap, 0x01, None);
+        let zero_w = decode_port_state(D0, LNKCTL_CLEAN, Some(0x2003), cap, 0x01, None);
+
+        assert!(!link_width_downgraded(16, &x16, Some(0xF101)), "unchanged width");
+        assert!(!link_width_downgraded(8, &x16, Some(0xF101)), "wider than pre-SBR");
+        assert!(!link_width_downgraded(0, &x8, Some(0xF083)), "unknown pre-SBR width");
+        assert!(!link_width_downgraded(16, &down, Some(0x0000)), "link inactive");
+        assert!(!link_width_downgraded(16, &training, Some(0x2883)), "training in progress");
+        assert!(!link_width_downgraded(16, &zero_w, Some(0x2003)), "zero post width");
     }
 }

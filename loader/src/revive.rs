@@ -1611,6 +1611,70 @@ fn sbr_gpu_impl(
         info!(
             "GPU-SBR: post-settle GPU boot state WPR2 lo={last_lo:#x} hi={last_hi:#x} GFW_BOOT={last_gfw:#x} after {polls} poll(s) ({reason}, {since_deassert} ms since de-assert)"
         );
+        // Issue #518: on some platforms (e.g. X670E + RTX 2080) the first
+        // active post-SBR link trains narrower (x16 -> x8) before GFW_BOOT
+        // finishes settling. Issue at most ONE bounded Link Retrain after
+        // settle, then re-verify both vendor ID and BAR0 MMIO fail-closed.
+        let pre_st = decode_snapshot(&pre_diag, gpu_bus_u8);
+        let post_settle_diag = pci::read_port_diag(&port);
+        let post_settle_st = decode_snapshot(&post_settle_diag, gpu_bus_u8);
+        if pci::link_width_downgraded(pre_st.width, &post_settle_st, post_settle_diag.lnksta) {
+            info!(
+                "GPU-SBR: post-settle link width downgraded x{} -> x{} (issue #518) - attempting ONE bounded Link Retrain (LnkCtl bit5)",
+                pre_st.width, post_settle_st.width
+            );
+            log_port_snapshot(
+                "GPU-SBR: pre-width-retrain snapshot",
+                &post_settle_diag,
+                gpu_bus_u8,
+            );
+            if sbr_link_retrain_once(&port, gpu_bus_u8) {
+                let retrain_t0 = crate::timing::sample();
+                let mut retrain_polls = 0u32;
+                let max_polls = (SBR_RETRAIN_GRACE_MS / SBR_POLL_MS) as u32 + 2;
+                let (d, s, vendor) = loop {
+                    boot::stall(Duration::from_millis(SBR_POLL_MS));
+                    retrain_polls += 1;
+                    let d = pci::read_port_diag(&port);
+                    let s = decode_snapshot(&d, gpu_bus_u8);
+                    let lt = pci::link_training(d.lnksta);
+                    let vendor = gpu.pci.config_read_u16(0x00);
+                    let elapsed = crate::timing::elapsed_ms(retrain_t0)
+                        .unwrap_or((retrain_polls as u64) * SBR_POLL_MS);
+                    if (!lt && s.link_active && vendor == 0x10de)
+                        || elapsed >= SBR_RETRAIN_GRACE_MS
+                        || retrain_polls >= max_polls
+                    {
+                        break (d, s, vendor);
+                    }
+                };
+                log_port_snapshot("GPU-SBR: post-width-retrain snapshot", &d, gpu_bus_u8);
+                if vendor != 0x10de {
+                    info!(
+                        "GPU-SBR: post-width-retrain vendor read {vendor:#06x} (want 10de) - aborting fail-closed"
+                    );
+                    return SbrOutcome::Failed;
+                }
+                let boot0_after = gpu.read32_raw(0x0000_0000);
+                if boot0_after == 0xffff_ffff || boot0_after == 0x0000_0000 {
+                    info!(
+                        "GPU-SBR: post-width-retrain BAR0[0] read {boot0_after:#010x} - MMIO NOT DECODING, aborting fail-closed"
+                    );
+                    return SbrOutcome::Failed;
+                }
+                if s.width >= pre_st.width {
+                    info!(
+                        "GPU-SBR: post-width-retrain recovered link width x{} (pre-SBR x{}, spd=x{}, BAR0[0]={boot0_after:#010x})",
+                        s.width, pre_st.width, s.speed
+                    );
+                } else {
+                    info!(
+                        "GPU-SBR: post-width-retrain link still x{} (pre-SBR x{}, spd=x{}, BAR0[0]={boot0_after:#010x}) - continuing safely (no retrain loop)",
+                        s.width, pre_st.width, s.speed
+                    );
+                }
+            }
+        }
         SbrOutcome::Verified
     } else {
         SbrOutcome::Failed
