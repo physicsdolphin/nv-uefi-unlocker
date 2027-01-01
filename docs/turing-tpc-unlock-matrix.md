@@ -39,7 +39,7 @@
 | 移动端 RTX 20 | RTX 2080 Mobile / Max-Q | TU104 | 46 / 48 | 1 TPC（2 SM） | 同桌面 RTX 2080；单 TPC 缺口，取决于 DEF/CP；公开移动端 dump 不足，逐卡读回 |
 | 移动端 RTX 20 | RTX 2070 Super Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同桌面 RTX 2070 Super：桌面 D#358 `1e84` 已实测 6/6 GPC 活 + 3 健康 OFF + 1 DEF（40→46 SM），说明 40 SM 缺口需逐卡读矩阵；活 GPC 内分散 OFF 走 `all-off`，整 GPC 禁用候选走 `gpc_unlock` + FLR（#415 机制，TU104 已证） |
 | 移动端 RTX 20 | RTX 2070 Mobile / Max-Q | TU106 | 36 / 36 | 0 | 满 die，无 TPC 可解 |
-| 移动端 RTX 20 | RTX 2060 Mobile / Max-Q | TU106 | 30 / 36 | 3 TPC（6 SM） | 与桌面 2060 6GB 同 30 SM；3 个缺口在活动 GPC 内，逐卡 OFF/DEF。**issue #342 的 `1f11` 已在 Windows 内实测成功**：@avada-z 用自签名宿主驱动移植（legacy CPU-RM 592.00 + 12 写 all-gates payload，无需 UEFI 阶段）首次即达成 `OPT/STATUS 1/1/1 → 0/0/0`、**30→36 SM**；驱动 `nvlddmkm` 启动后读回不变，CUDA 报告 36 SM、36 个不同 `%smid`，FP16/INT/FP32 校验一致。细节与 Optimus D3 注意事项见下文“Windows 宿主工具成功样本”。**issue #359 同 ID 的 EFI/TX 路径现场样本（v2.3.0-rc5，Dell G7 7790）EFI 读回 15→17 TPC / 30→34 SM**，Windows `ssdiag 0.9.0` 报 17 TPC / 34 SM、BAR1 8192 MiB、`UNLOCKED`；业主判读缺口=2 个健康 `[OFF]` 回收 + 1 个 `[DEF]` 保留（公开脱敏件未含逐 GPC 矩阵）。**追评（2026-12-27）**：S4 经 loader 重放通过；S3 即使 `rebar=0/0` 256 MiB 也两次 `0x133` DPC 超时（驱动登记 34 SM vs GPU 回 30 SM）；受控 4096³ 34 SM/8192 MiB FP16 22.97 vs stock 17.70；见下文“现场样本”；**2026-12-31 #515（`1f51` Clevo P7xxTM，rc7 `all-off`）：GPC0/1/2.TPC0 健康 OFF、0 DEF → 15→18 TPC / 30→36 SM，in-OS `UNLOCKED` + canary intact 2h15m；首个公开 `1f51` 逐卡记录** |
+| 移动端 RTX 20 | RTX 2060 Mobile / Max-Q | TU106 | 30 / 36 | 3 TPC（6 SM） | 与桌面 2060 6GB 同 30 SM；3 个缺口在活动 GPC 内，逐卡 OFF/DEF。**issue #342 的 `1f11` 已在 Windows 内实测成功**：@avada-z 用自签名宿主驱动移植（legacy CPU-RM 592.00 + 12 写 all-gates payload，无需 UEFI 阶段）首次即达成 `OPT/STATUS 1/1/1 → 0/0/0`、**30→36 SM**；驱动 `nvlddmkm` 启动后读回不变，CUDA 报告 36 SM、36 个不同 `%smid`，FP16/INT/FP32 校验一致。细节与 Optimus D3 注意事项见下文“Windows 宿主工具成功样本”。**issue #359 同 ID 的 EFI/TX 路径现场样本（v2.3.0-rc5，Dell G7 7790）EFI 读回 15→17 TPC / 30→34 SM**，Windows `ssdiag 0.9.0` 报 17 TPC / 34 SM、BAR1 8192 MiB、`UNLOCKED`；业主判读缺口=2 个健康 `[OFF]` 回收 + 1 个 `[DEF]` 保留（公开脱敏件未含逐 GPC 矩阵）。**追评（2026-12-27）**：S4 经 loader 重放通过；S3 即使 `rebar=0/0` 256 MiB 也两次 `0x133` DPC 超时（驱动登记 34 SM vs GPU 回 30 SM）；受控 4096³ 34 SM/8192 MiB FP16 22.97 vs stock 17.70；见下文“现场样本”；**2026-12-31 #515（`1f51` Clevo P7xxTM，rc7 `all-off`）：GPC0/1/2.TPC0 健康 OFF、0 DEF → 15→18 TPC / 30→36 SM，in-OS `UNLOCKED` + canary intact 2h15m；首个公开 `1f51` 逐卡记录**；**2027-01-01 #547（`1f15` ASUS FA506IV / 617.14 + GSP）：原厂 GPC0/1/2.TPC0 健康 OFF、0 DEF，rc7 `tpc_unlock=all-off` → 15→18 TPC / 30→36 SM，loader.log 全绿 + GPU-Z 2304 CUDA/288 Tensor，无 ssdiag，证据 [issue547-1f15-2060m-36sm-0101](evidence/issue547-1f15-2060m-36sm-0101/README.md)** |
 | 移动端工作站 | Quadro RTX 6000 Mobile | TU102 | 72 / 72 | 0 | 满 die（4608 CUDA），无 TPC 可解 |
 | 移动端工作站 | Quadro RTX 5000 Mobile / Max-Q | TU104 | 48 / 48 | 0 | 满 die（3072 CUDA），无 TPC 可解 |
 | 移动端工作站 | Quadro RTX 4000 Mobile / Max-Q | TU104 | 40 / 48 | 4 TPC（8 SM） | 同 RTX 2070 Super Mobile 形态；先确认是否整 GPC 裁切；整 GPC 禁用候选走 `gpc_unlock` + FLR（#415 机制，TU104 已证；需 FLR 支持） |
@@ -304,6 +304,13 @@
 - 卡：ASUS TUF GTX 1650 GDDR6（TU106 版），`loader.log` 识别 `10de:1f0a` @ `0000:01:00.0`、SUBSYS `1043:879b`、`PMC_BOOT_0=0x166000a1` die `0x166`，4 GB（正文未列 VBIOS）；Windows 11 `10.0.26300`；官方 v2.3.0-rc7（built 2026-12-30）USB 默认流程，未改 `tx.ini`、未用 `all-off-def`。
 - 读回：满 die 3 GPC×6 TPC=18 TPC/36 SM；原厂 `STATUS=[0x15,0x3f,0x5]`、`DEFECTIVE=DISABLE_CP=[0x0,0x3f,0x0]`；GPC1 全 DEF `0x3f` 跳过，GPC0 3→6、GPC2 4→6，`active_tpcs=7→12`、`active_sms=14→24`；`EN_SW_OVERRIDE=1`、FEAT_PLM `0xffffffff`、SS0 `0x88888888`/SS1 `0x8`/READOUT_1 0、默认 Quadro `0x03900888`、8 门 open、FLR skipped、canary intact、BME 恢复、FINAL complete。
 - 限制：无 `ssdiag`/in-OS 寄存器读回、无 VBIOS/PROM hash；GPU-Z 1536 shaders + 单次 ArmA Reforger ~20→39 FPS、15+ min 游戏；规避睡眠/休眠；4 GB 显存瓶颈。
+
+### issue #547（2027-01-01，RTX 2060 Mobile TU106 `1f15` 30→36 SM）
+
+- 归档：[`docs/evidence/issue547-1f15-2060m-36sm-0101/`](evidence/issue547-1f15-2060m-36sm-0101/README.md)。
+- 卡：NVIDIA RTX 2060 Mobile，TU106 `10de:1f15` @ `0000:01:00.0`，早期 sample PMC 全 1、early validation `0x166000a1` die `0x166`；ASUS FA506IV / Ryzen 7 4800H / Win11 Pro 26H2 / 617.14 + GSP 615.78.02 / SB off；SUBSYS/VBIOS 未记录。
+- 读回：满 die 18 TPC/36 SM；原厂 `STATUS=OPT=[0x1,0x1,0x1]`、`DEFECTIVE=DISABLE_CP=0`（3 个健康 OFF，无整 GPC 禁用/0 DEF）；官方 v2.3.0-rc7 `tpc_unlock=all-off` 回收后 15→18 TPC / 30→36 SM；SS0/SS1/默认 Quadro/8 门 open、FLR skipped、canary intact、BME 恢复；OS GPU-Z 2304 CUDA / 288 Tensor / 144 TMU。
+- 限制：无 `ssdiag`/in-OS 寄存器读回、无 PROM hash/性能/长稳/S3/S4；4 张图片未镜像；同 ID #467（不同平台/驱动）曾 TDR。
 
 ## 读回与验证要点
 
