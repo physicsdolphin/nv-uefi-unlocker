@@ -200,6 +200,13 @@ BAR2 不在此列），旧窗内任何跨窗/异常资源都会拒绝该候选�
 cmd），witness/pair 失败一并回滚并读回验证。日志 `REBAR-PLACE: RECLAIM` 记录
 被缩窗的桥 BDF、旧窗与新窗/disabled。
 
+**向下扩窗保留 sibling BAR（PR #602，2027-01-02）**：GCD-backed `Expand` 会迁移
+sibling BAR 时，先尝试 `reswin::plan::plan_preserve_downward`（`PRESERVE-SELECT`）：
+在 GCD free-MMIO 覆盖新增段、evaluated `_CRS` containment、对齐、无占用冲突且
+零 sibling relocation 的条件下向下扩父窗并保留现有 sibling BAR 地址（B450
+xHCI BAR0 迁移后固件缓存失配挂死的修复）。`best-effort` / `best-effort-with-reclaim` /
+`auto` 均适用；若 reclaim 已选中缩窗方案则保持 reclaim 事务不被替换。
+
 **写入侧护栏（`rebar_check_target`，2026-12-10 修订）**：rebar arm 在任何写之前
 仍读 BAR1 base，但规则从"target 必须整除基址"改为**只拒绝 floor==0**：
 `floor = base & !(size-1)`；floor 非零即允许（硬件把窗口下取整到 floor）。

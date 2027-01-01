@@ -1856,12 +1856,15 @@ where
     }
 
     // Prefer preserving existing sibling BAR addresses when the
-    // ordinary GCD-backed expansion would relocate them.
+    // ordinary GCD-backed expansion would relocate them. Applies to every
+    // expansion-armed mode (best-effort, best-effort-with-reclaim, auto)
+    // unless a reclaim shrink plan was already selected: that plan owns
+    // its saved bridge transaction and must not be swapped underneath it.
     let mut preserved_window: Option<Window> = None;
 
     if gcd_active
         && expand_armed
-        && !reclaim_armed
+        && reclaim_specs.is_empty()
         && pinned.is_none()
         && scan.chain.len() == 1
         && len_now != 0

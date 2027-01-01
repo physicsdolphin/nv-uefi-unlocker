@@ -152,6 +152,12 @@ rebar_realloc = auto
 - 回退发生在 **Stage B 的只读规划阶段**：`best-effort` 无解时尚未写任何寄存器，升级到
   reclaim 并重新规划是安全的；一旦进入写舞步，任何失败仍走现有全量读回验证回滚/停机，
   **不在同一次引导内重试另一个档位**。
+- PR #602（2027-01-02 合入）：GCD-backed `Expand` 若会迁移 sibling BAR，规划阶段先在
+  GCD free-MMIO 覆盖新增段、evaluated `_CRS` 覆盖候选窗、对齐、无占用冲突、单级链等
+  全部校验通过时尝试 `reswin::plan::plan_preserve_downward`（`PRESERVE-SELECT`，向低地址
+  扩窗并保留所有 sibling BAR 地址，解决 B450 xHCI BAR0 被迁移后固件缓存失效问题）。
+  该偏好对 `best-effort` / `best-effort-with-reclaim` / `auto` 均生效；若 reclaim 已选中
+  缩窗方案则不再替换（`reclaim_specs.is_empty()`），避免与 reclaim 保存的桥事务冲突。
 - 与 `rebar_place_at` 的交互保持不变：pin 作为 ceiling，auto 允许 Expand/Reclaim；
   `shift-only` 仍与 pin 冲突。无 `rebar_realloc` 键仍等于“不做 Stage B（仅 pair）”，
   不改变旧默认，避免自动打开桥窗口写权限。
