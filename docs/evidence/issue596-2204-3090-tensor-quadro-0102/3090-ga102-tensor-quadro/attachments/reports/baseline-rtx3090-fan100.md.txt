@@ -1,0 +1,253 @@
+# RTX 3090 24 GB（GA102）风扇设定 100% 六轮 FurMark、计算性能与 3DMark 基准测试复测
+
+日期：2027-01-02（基准测试 00:32:12–00:39:42；随后提交的两次 Time Spy 为 00:43:35–00:50:58；+08:00；系统于 00:23:42 启动）  
+平台：NVIDIA GeForce RTX 3090 24 GB（GA102，`10de:2204`，SUBSYS `1454:10DE`）· VBIOS `94.02.59.00.05` · 驱动 617.14 · 350 W · Ryzen 9 5950X · Windows 11 26H2（Build 26300）  
+风扇：**用户测试前手动将风扇设定为 100%**；本会话仅读取，没有修改风扇控制、功耗墙、时钟或 VBIOS。  
+范围：六轮连续 FurMark、4096³/8192³ GEMM、INT8、D2D、测试前后只读状态复核，以及用户随后提交的两次 3DMark Time Spy 基准测试。**测试项目：3DMark 基准测试（两次 Time Spy）已完成。**
+
+> **结论：** 风扇设定 100% 后，六轮 FurMark 为 **14,258 / 14,068 / 14,010 / 13,969 / 13,961 / 14,003**。全部六轮均值 **14,044.8**、样本 CV **0.791%**；剔除首轮冷态后，Run 2–6 均值 **14,002.2**（范围 13,961–14,068），CV 仅 **0.303%**；最后四轮 Run 3–6 均值 **13,985.75**、CV **0.174%**。测试期间风扇读回 99–100%（六轮起止 12 次均为 100%），最高温度 **55–59 °C**、Hotspot **69–73 °C**，平均功率 345.6–348.1 W，热状态明显低于默认风扇曲线下的 68–75 °C / 82–89 °C。
+>
+> 计算复测：4096³ FP16/BF16/TF32/FP32 strict **67.10 / 68.01 / 33.79 / 22.81 TFLOPS**；8192³ 两轮均值 **66.89 / 68.595 / 36.525 / 23.525 TFLOPS**；INT8 **65.41 TOPS**；D2D **837.52 GB/s**；FP8 在 sm_86 不适用。与默认风扇曲线历史基线相比，warm FurMark +1.50%，8192³ TF32 +8.97%；这是**跨会话观测**，不是同 boot A/B。
+>
+> 3DMark 基准测试（Time Spy，两次，用户随后提交，`test_run_type=EXPLICIT`）：总分 **17,183 / 17,044**（均值 **17,113.5**）、显卡分 **18,943 / 18,927**（均值 **18,935**）、CPU 分 **11,257 / 10,901**（均值 **11,079**）；GT1 **124.19 / 123.97 FPS**、GT2 **108.04 / 108.05 FPS**、CPU 测试 **37.82 / 36.63 FPS**。两次显卡分仅差 0.084%，总分差异主要来自 CPU 分。最高温度 **58.41 / 59.25 °C**。**测试项目 3DMark 基准测试已完成。**
+
+## 1. 测试条件与状态
+
+### 1.1 显卡与平台
+
+| 项目 | 实测值 |
+|---|---|
+| GPU / 芯片 | NVIDIA GeForce RTX 3090 24 GB；**GA102 A1**，`10de:2204`，SUBSYS `1454:10DE`，BDF `2f:00.0` |
+| VBIOS / 驱动 | `94.02.59.00.05`；617.14（`32.0.16.1714` legacy，2026-09-17） |
+| 显存 / 接口 | 24,576 MiB GDDR6X；PCIe x16 4.0；ReBAR Enabled，BAR1 32,768 MiB |
+| SM / TPC | **82/84 SM**；**41/42 TPC**；CUDA **82 SM（SMID 0–81）** |
+| 功耗 | `nvidia-smi` 当前 / 默认 / 最大均为 **350.00 W**；未锁定频率、未超频或降压 |
+| 风扇 | 用户手动设定 **100%**；`nvidia-smi fan.speed` 读回 **99–100%**（设置本身未被本会话改动） |
+| CPU / 主板 / 内存 | Ryzen 9 5950X；MSI MEG X570 GODLIKE（MS-7C34）；32 GiB；BIOS 1.L0（沿用既有平台记录） |
+| OS / 启动 | Windows 11 26H2 Build 26300；Secure Boot OFF；`LastBootUpTime=2027-01-02 00:23:42.500 +08:00` |
+
+平台当时状态：[state-pre-fan100.json](deploy/evidence/rtx3090-fan100-baseline-20270102/state-pre-fan100.json)、[nvidia-smi 测试前](deploy/evidence/rtx3090-fan100-baseline-20270102/nvidia-smi-pre-fan100.csv)、[inventory-fan100.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/inventory-fan100.txt)。GPU 错误事件为 0，PnP `OK / CM_PROB_NONE`；没有临时服务或驱动残留。
+
+### 1.2 风扇读回说明
+
+- 六轮 FurMark 每轮开始与结束共 **12 次** `fan.speed` 读回均为 **100%**，记录在 [series-events.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/series-events.txt)。
+- 测试后的状态快照中，[post-error-events.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/post-error-events.txt) 保存的读回为 **100%**；但在同一次快照末尾另一次瞬时读回曾显示 **99%**。00:40:09 连续 10 次复读全部为 **100%**；00:41:19 的 inventory 快照读回为 **99%**（空载 29 °C）。
+- 因此本报告将风扇记为“**设定 100%，传感器读回 99–100%**”，不把单次 99% 写成风扇控制被修改。详见 [fan-readback-check.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/fan-readback-check.txt)。
+
+### 1.3 测试前后 stock 状态
+
+| 项目 | 测试前 | 测试后 |
+|---|---|---|
+| TPC / SM | **41/42 TPC = 82/84 SM** | **41/42 TPC = 82/84 SM** |
+| CUDA | **82 SM（0–81）** | **82 SM（0–81）** |
+| Tensor / SS | `SS0=0x57420063`、`SS1=0x00000003`、`READOUT_1=0x00400080`；`VERDICT NOT_UNLOCKED` | 相同 |
+| Quadro | `0x01000380` / `READOUT_0=0x000233` | 相同 |
+| OVR | `[0,0,0,0,0,0,0]` | `[0,0,0,0,0,0,0]` |
+| canary / PnP / 错误 | cleared；PnP OK；— | cleared；PnP `OK / CM_PROB_NONE`；GPU 错误事件 0 |
+
+读回：[ssdiag-pre-fan100.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/ssdiag-pre-fan100.txt) / [ssdiag-post-fan100.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/ssdiag-post-fan100.txt) / [CUDA 测试前](deploy/evidence/rtx3090-fan100-baseline-20270102/cuda-sm-pre-fan100.txt) / [CUDA 测试后](deploy/evidence/rtx3090-fan100-baseline-20270102/cuda-sm-post-fan100.txt)。**没有执行任何解锁、OVR、fuse/OPT、VBIOS、频率或功耗写入。**
+
+## 2. FurMark 六轮结果
+
+测试条件：FurMark 2、OpenGL 3.2.0、1920×1080、AA Off、每轮 60 秒、默认 350 W、风扇设定 100%；同一 boot 内**连续 6 轮**，不做主动冷却、不插入等待，仅进程退出/启动与遥测读取开销。测试前 GPU 温度 22 °C。
+
+| 轮次 | FurMark 分数 | 较上一轮 | 控制台 FPS（min/avg/max） | 最高温度 | 最高 Hotspot | 高负载平均 SM 时钟 | 平均 / 峰值功率 | 遥测平均 FPS |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| 1（冷） | **14,258** | — | 232 / 238 / 242 | 55 °C | 69 °C | 1306.0 MHz | 345.6 / 350.0 W | 230.2 |
+| 2 | **14,068** | -1.33% | 225 / 234 / 239 | 57 °C | 71 °C | 1295.6 MHz | 347.9 / 350.0 W | 227.2 |
+| 3 | **14,010** | -0.41% | 229 / 233 / 237 | 58 °C | 73 °C | 1295.4 MHz | 348.1 / 350.0 W | 226.1 |
+| 4 | **13,969** | -0.29% | 214 / 233 / 237 | 59 °C | 73 °C | 1291.0 MHz | 347.6 / 350.0 W | 225.6 |
+| 5 | **13,961** | -0.06% | 216 / 233 / 237 | 59 °C | 73 °C | 1288.6 MHz | 347.9 / 350.0 W | 225.3 |
+| 6 | **14,003** | +0.30% | 224 / 233 / 240 | 59 °C | 73 °C | 1288.8 MHz | 347.5 / 350.0 W | 225.6 |
+
+- 每轮均 60 秒、GPU 使用率峰值 100%；控制台最高核心时钟依次为 1696 / 1906 / 1936 / 1696 / 1816 / 1936 MHz。
+- 每轮 `gpu.csv` 含 RTX 3090 与 Microsoft Basic Display Driver 两类行；报告只统计 RTX 3090 的 **64 行/轮**，其中 GPU usage ≥90% 的行为 63/62/62/62/62/62。显存时钟中位为 19505（FurMark CSV 的 `vram_clock` 读数）。
+- 温度从 55 °C 升至 59 °C 后保持稳定；Hotspot 在 Run 3 达到 73 °C 后不再上升；Run 5→6 分数回升 +0.30%，未见持续单调下降。
+
+## 3. 六轮稳定性判读
+
+| 统计量 | 全部 6 轮（含冷启动） | Run 2–6（去首轮冷态） | Run 3–6（热平台核心） |
+|---|---:|---:|---:|
+| 均值 | 14,044.833 | **14,002.200** | **13,985.750** |
+| 样本标准差 | 111.103 | 42.399 | 24.350 |
+| CV（样本标准差 / 均值） | 0.791% | **0.303%** | **0.174%** |
+| 最小值–最大值 | 13,961–14,258 | 13,961–14,068 | 13,961–14,010 |
+| 极差 | 297 分 / 2.115% | 107 分 / 0.764% | 49 分 / 0.350% |
+| 相邻轮变化 | -1.33% / -0.41% / -0.29% / -0.06% / +0.30% | -0.41% / -0.29% / -0.06% / +0.30% | -0.29% / -0.06% / +0.30% |
+| 线性斜率 | -46.771 分/轮 | — | — |
+
+**判读：**
+
+1. **全部六轮不能当作同一平台：** Run 1 从 22 °C 冷态启动，比首轮之后的均值高约 1.8%；全六轮 CV 0.791%、极差 2.115%。因此不直接用“六轮均值 14,044.8”代表热稳态。
+2. **Run 2–6 是实用 warm band：** 均值 **14,002.2**、极差 107 分（0.764%）、CV **0.303%**。按与此前 FurMark 稳定性报告相同的“丢弃首轮冷态”口径，建议把 **14,002.2（13,961–14,068）** 作为后续风扇 100% 条件下的 FurMark warm baseline。
+3. **Run 3–6 已接近热平台：** 均值 **13,985.75**、CV **0.174%**、极差 49 分（0.35%）；温度稳定在 59 °C、Hotspot 稳定在 73 °C，Run 6 还出现 +0.30% 回升。若比较要求更严格的平台核心，可用 Run 3–6 的 13,985.75。
+4. **与默认风扇曲线的历史四轮对比：** 历史系列为 14,125 → 13,869 → 13,785 → 13,733，全四轮 CV 1.25%、Run 2–4 CV 0.50%，最高温度升至 75 °C、Hotspot 89 °C。风扇设定 100% 后，全六轮 CV 0.791%、Run 2–6 CV 0.303%，最高温度仅 59 °C、Hotspot 73 °C；两条曲线不再出现持续下滑到最后一轮的情况。**这支持“默认风扇曲线是此前热身分数滚降的重要外部因素”的判读，但仍是跨 boot、跨日期的观测比较。**
+
+## 4. 计算性能：GEMM
+
+### 4.1 4096³（单次，400 次计时中位）
+
+| 精度 | 结果 | 相对误差检查 |
+|---|---:|---|
+| FP16 | **67.10 TFLOPS** | PASS（relerr 0.0005） |
+| BF16 | **68.01 TFLOPS** | PASS（relerr 0.0036） |
+| TF32 | **33.79 TFLOPS** | PASS（relerr 0.0140） |
+| FP32 strict | **22.81 TFLOPS** | PASS（relerr 0.0000） |
+
+测试：PyTorch 2.11.0+cu128 / CUDA 12.8，标准 `tools/bench/bench_v2.py`，3 次预热，400 次计时中位；`BENCH_TAG=rtx3090-fan100-stock-82sm-350w-4096`。原始输出：[bench-v2-4096.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/bench-v2-4096.txt)。
+
+### 4.2 8192³（两轮，每轮 100 次计时中位）
+
+| 精度 | Run 1 | Run 2 | 均值 | 相对误差检查 |
+|---|---:|---:|---:|---|
+| FP16 | 66.91 | 66.87 | **66.890 TFLOPS** | PASS（0.0005） |
+| BF16 | 67.97 | 69.22 | **68.595 TFLOPS** | PASS（0.0037） |
+| TF32 | 36.24 | 36.81 | **36.525 TFLOPS** | PASS（0.0190） |
+| FP32 strict | 23.29 | 23.76 | **23.525 TFLOPS** | PASS（0.0000） |
+
+- 两轮均为 3 次预热、100 次计时中位；`BENCH_TAG=rtx3090-fan100-stock-82sm-350w-8192-run1/run2`。
+- 两轮差异：FP16 约 0.06%，BF16 约 1.84%，TF32 约 1.57%，FP32 约 2.02%；报告使用两轮均值，单轮不当作稳态精度。
+- 原始输出：[Run 1](deploy/evidence/rtx3090-fan100-baseline-20270102/bench-v2-8192-run1.txt) / [Run 2](deploy/evidence/rtx3090-fan100-baseline-20270102/bench-v2-8192-run2.txt)。
+
+## 5. INT8 / D2D / FP8
+
+| 测试 | 结果 | 说明 |
+|---|---:|---|
+| INT8，4096³（`torch._int_mm`，INT32 输出） | **65.41 TOPS** | 单次；5 次预热后取 50 次中位，计时不含权重初始化 |
+| D2D 256 MiB | **837.52 GB/s** | 单次；`torch.equal` 逐位检查通过 |
+| FP8 E4M3，4096³ | **不适用** | `torch._scaled_mm` 要求 compute capability ≥8.9；本卡 sm_86，API 报错，未得到数值 |
+
+原始输出：[misc.json](deploy/evidence/rtx3090-fan100-baseline-20270102/misc.json) / [misc.log](deploy/evidence/rtx3090-fan100-baseline-20270102/misc.log)。INT8 为 65.4082487 TOPS，D2D 为 837.5207753 GB/s。
+
+## 6. 3DMark 基准测试：两次 Time Spy
+
+用户随后提交了两份 3DMark 结果，作为 **3DMark 基准测试**项目。每份结果包的 `Arielle.xml` 中 `benchmark_test` 为 `Time_SpyP`（version 1.2），`test_run_type=EXPLICIT`，工作负载为 TimeSpyGt1P / TimeSpyGt2P / TimeSpyCpuP。两次运行都在同一 boot（2027-01-02 00:23:42 启动）内，处于用户设定风扇 100% 的会话期间；**3DMark 结果包本身不记录 fan.speed 字段**，风扇 100% 依据会话上下文与测试后 `nvidia-smi` 读回。
+
+| 项目 | Run 1（00:43:35–00:47:04） | Run 2（00:47:31–00:50:58） | 两次均值 / 范围 |
+|---|---:|---:|---:|
+| Time Spy 总分 | **17,183** | **17,044** | **17,113.5**（17,044–17,183） |
+| Graphics score（显卡分） | **18,943** | **18,927** | **18,935**（18,927–18,943） |
+| CPU score | **11,257** | **10,901** | **11,079**（10,901–11,257） |
+| Graphics Test 1 | 124.19 FPS | 123.97 FPS | **124.08 FPS** |
+| Graphics Test 2 | 108.04 FPS | 108.05 FPS | **108.045 FPS** |
+| CPU test | 37.82 FPS | 36.63 FPS | **37.225 FPS** |
+
+- 设置：3DMark `2.32.8919 s64` Advanced，Time Spy Performance 预设 **P**，全屏、VSync Off，GT1/GT2 图形渲染 **2560×1440**，CPU 测试 **1920×1080**；驱动 617.14、默认 350 W。
+- Run ID：Run 1 `61567b99-1bb0-4c01-9da7-3e7046307eb5`；Run 2 `68991f91-e064-49cd-b9c6-c2c48831c58a`。
+- Run 1→Run 2：总分 **-139（-0.809%）**、显卡分 **-16（-0.084%）**、CPU 分 **-356（-3.162%）**；GT1 -0.18%、GT2 +0.01%、CPU 测试 -3.15%。**GPU 图形分重复性很好；总分差异主要来自 CPU 分，不应把两次总分均值当作严格稳定的 GPU 指标。**
+- 原始结果：[Run 1 .3dmark-result](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/run1-17183-20270102004704/3DMark-TimeSpy-17183-20270102004704.3dmark-result) / [Run 2 .3dmark-result](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/run2-17044-20270102005058/3DMark-TimeSpy-17044-20270102005058.3dmark-result)；[摘要 JSON](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/3dmark-timespy-summary.json) / [证据清单](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/manifest.json)。
+
+### 6.1 遥测
+
+`Monitoring.csv` 全段数值样本分别为 **195 / 193** 个，其中 GPU 负载 ≥90% 的高负载样本均为 **123** 个。最大值取全部样本；高负载均值/中位只取 123 个高负载样本。显存时钟是 `Monitoring.csv` 的 GPU-Z 读数，不是另行测量的 GDDR6X 有效数据率。
+
+| 指标 | Run 1 | Run 2 |
+|---|---:|---:|
+| 数值采样 / 高负载样本 | 195 / 123 | 193 / 123 |
+| 最高 GPU 温度 | **58.41 °C** | **59.25 °C** |
+| 高负载平均温度 / 全段平均温度 | 54.28 / 47.49 °C | 55.27 / 48.77 °C |
+| 最高核心时钟（全样本） | 1920 MHz | 1920 MHz |
+| 高负载核心最高 / 中位 / P10 | 1830 / **1755** / **1725 MHz** | 1800 / **1749.06** / **1710 MHz** |
+| 显存时钟最高 / 高负载中位 | 1218.99 MHz | 1218.99 MHz |
+| GPU 负载峰值 | **100%** | **100%** |
+| 运行时间范围 | -0.502–193.498 s | -0.03–191.97 s |
+
+- 两次温度都在 58–59 °C 附近，明显低于默认风扇单次 Time Spy 的 74.47 °C；没有出现 TDR、Xid 或 GPU 错误事件。
+- 运行时间范围为负值是因为结果包含测试开始前的采样点。
+
+### 6.2 与默认风扇单次 Time Spy 的对比
+
+默认风扇参考为 2027-01-01 的单次 Time Spy：总分 16,742、显卡分 18,531、CPU 分 10,824（[默认风扇基线报告](baseline-rtx3090.md)）。下表使用风扇 100% 两次运行的均值。
+
+| 指标 | 默认风扇单次 | 风扇设定 100% 两次均值 | 变化 |
+|---|---:|---:|---:|
+| Time Spy 总分 | 16,742 | **17,113.5** | **+2.22%** |
+| Graphics score | 18,531 | **18,935** | **+2.18%** |
+| CPU score | 10,824 | **11,079** | **+2.36%** |
+| Graphics Test 1 | 121.54 FPS | **124.08 FPS** | +2.09% |
+| Graphics Test 2 | 105.66 FPS | **108.045 FPS** | +2.26% |
+| CPU test | 36.37 FPS | **37.225 FPS** | +2.35% |
+| 最高 GPU 温度 | 74.47 °C | **58.41 / 59.25 °C** | 明显更低 |
+| 高负载平均温度 | 68.80 °C | **54.28 / 55.27 °C** | 明显更低 |
+
+- 这是**跨会话观测**：默认风扇为单次运行，风扇 100% 为两次运行，日期、boot 和 GPU 热历史不同；不是同一会话中切换风扇的受控 A/B。
+- 两次风扇 100% 运行的显卡分仅差 16 分（0.084%），而总分差 139 分（0.809%）；这进一步支持“GPU 图形性能重复性好、总分波动主要来自 CPU 分”的判断。
+
+### 6.3 测试后状态
+
+00:52:12（+08:00）只读快照：风扇 **100%**、温度 25 °C、功耗墙 350 W、PnP `OK / CM_PROB_NONE`、GPU 错误事件 0、CUDA **82 SM（SMID 0–81）**。当时用户的 3DMark/Steam 进程仍在运行，因此**没有重跑 ssdiag fuse/OVR 读回**；同一 boot 00:32–00:39 的基础前后读回仍为 82/84 SM、张量/Quadro stock、OVR 全 0、canary cleared。本会话没有执行任何解锁、OVR、fuse/OPT、VBIOS、频率或功耗写入。证据：[post-run-state.txt](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/post-run-state.txt) / [CUDA](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/cuda-sm-post-3dmark-fan100.txt) / [nvidia-smi](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/nvidia-smi-post-3dmark-fan100.csv)。
+
+## 7. FurMark 与 GEMM 的默认风扇基线对比
+
+参考值来自 [默认风扇曲线基线数据](deploy/evidence/rtx3090-baseline-20261231/rtx3090-baseline-data.json) 与 [FurMark 四轮稳定性数据](deploy/evidence/rtx3090-furmark-stability-20261231/furmark-stability-data.json)。默认风扇系列采集于 2026-12-31/2027-01-01，风扇 100% 系列采集于 2027-01-02 的新 boot；风扇设置由用户在两次会话之间手动改变。
+
+| 指标 | 默认风扇曲线 | 风扇设定 100% | 变化 |
+|---|---:|---:|---:|
+| FurMark warm 均值 | 13,795.667（Run 2–4） | **14,002.200**（Run 2–6） | **+1.50%** |
+| FurMark 最高温度 | 68→75 °C | **55→59 °C** | 明显更低 |
+| FurMark 最高 Hotspot | 82→89 °C | **69→73 °C** | 明显更低 |
+| 4096³ FP16 / BF16 | 66.36 / 66.56 TFLOPS | **67.10 / 68.01 TFLOPS** | +1.12% / +2.18% |
+| 4096³ TF32 / FP32 strict | 32.96 / 22.38 TFLOPS | **33.79 / 22.81 TFLOPS** | +2.52% / +1.92% |
+| 8192³ FP16 / BF16 | 65.30 / 66.355 TFLOPS | **66.89 / 68.595 TFLOPS** | +2.44% / +3.38% |
+| 8192³ TF32 / FP32 strict | 33.52 / 22.76 TFLOPS | **36.525 / 23.525 TFLOPS** | +8.97% / +3.36% |
+| INT8 4096³ | 65.22 TOPS | **65.41 TOPS** | +0.29% |
+| D2D 256 MiB | 831.54 GB/s | **837.52 GB/s** | +0.72% |
+
+- 默认风扇曲线的 warm 分数下降更大（Run 1→4 -2.78%），而风扇 100% 的全六轮 Run 1→6 为 -1.79%，且最后四轮仅 49 分范围。温度差异与分数稳定性方向一致。
+- **解释边界：** 这是跨会话观测，不是同 boot 的风扇开/关 A/B。两次运行的日期、启动、环境温度和 GPU 硅片热历史不同；不能把全部百分比差异都严格归因于风扇设定。能直接确认的是：风扇 100% 本次的温升更低，预热后的 FurMark/GEMM 分数和稳定性更高。
+- 默认风扇下的单次 3DMark Time Spy 与风扇 100% 两次 Time Spy 的对比见第 6 节；两次 Time Spy 属于 **3DMark 基准测试**（`EXPLICIT`），已完成。
+
+## 8. 风扇 100% 条件下的基线标准（后续比较用）
+
+**基线定义：**RTX 3090 24 GB GA102 `10de:2204`、VBIOS `94.02.59.00.05`、驱动 617.14、82/84 SM stock、张量/Quadro stock、OVR 全 0、默认 350 W、用户手动设定风扇 100%（读回 99–100%）。
+
+| 基线项目 | 标准值 | 实测波动 |
+|---|---|---:|
+| FurMark 六轮均值（含冷态） | **14,044.833 分** | 13,961–14,258；CV 0.791% |
+| FurMark warm baseline（Run 2–6 均值） | **14,002.200 分** | 13,961–14,068；CV 0.303% |
+| FurMark 热平台核心（Run 3–6 均值） | **13,985.750 分** | 13,961–14,010；CV 0.174% |
+| 4096³ FP16 | **67.10 TFLOPS** | 单次；误差通过 |
+| 4096³ BF16 | **68.01 TFLOPS** | 单次；误差通过 |
+| 4096³ TF32 | **33.79 TFLOPS** | 单次；误差通过 |
+| 4096³ FP32 strict | **22.81 TFLOPS** | 控制项 |
+| 8192³ FP16 | **66.890 TFLOPS** | 66.87–66.91 |
+| 8192³ BF16 | **68.595 TFLOPS** | 67.97–69.22 |
+| 8192³ TF32 | **36.525 TFLOPS** | 36.24–36.81 |
+| 8192³ FP32 strict | **23.525 TFLOPS** | 23.29–23.76 |
+| INT8 4096³ | **65.41 TOPS** | 单次 |
+| D2D 256 MiB | **837.52 GB/s** | 单次；逐位通过 |
+| 3DMark 基准测试：Time Spy 总分（2 次） | **17,113.5** | 17,044–17,183；Run 1→2 -0.809% |
+| 3DMark 基准测试：Time Spy Graphics（2 次） | **18,935** | 18,927–18,943；-0.084% |
+| 3DMark 基准测试：Time Spy CPU（2 次） | **11,079** | 10,901–11,257；-3.162% |
+| 3DMark 基准测试：Time Spy GT1 / GT2 / CPU test（2 次均值） | **124.08 / 108.045 / 37.225 FPS** | 两次运行范围见第 6 节 |
+
+**后续比较建议：**
+
+1. 保持相同风扇设定（本报告为 100%）、350 W、驱动 617.14、相同 FurMark 分辨率/AA 与每轮 60 秒。FurMark 先热身 1 轮，再取后续轮次的均值；若追求更严格热平台，使用 Run 3 之后的轮次。
+2. 张量比较以 **8192³ 两轮均值**为主，4096³ 作为快速检查；记录 `READOUT_1` 和 SID，避免把张量状态变化误归因于风扇或核心。
+3. 由于默认风扇曲线下的历史数据同样存在冷启动趋势，跨会话比较应优先使用 warm 均值/平台核心，并同时报告温度、Hotspot、功率与 SM 时钟，不要直接比较单轮最高分。
+4. 3DMark 基准测试已完成（两次 Time Spy）；后续对比请同时报告总分、显卡分和 CPU 分，因为总分受 CPU 分波动影响。
+
+## 9. 限制与未验证事项
+
+- **3DMark 基准测试已完成。** 两次 Time Spy 结果已纳入；没有额外的长时间压力测试或多次 CPU 稳定性复测。
+- 两份风扇 100% 会话期间的 Time Spy 结果由用户运行并提交，本会话只做解包、解析和只读状态复核，没有重跑 3DMark。文件内 `test_run_type=EXPLICIT`，属于 3DMark 基准测试；默认风扇下的单次 Time Spy 只作历史对比。
+- 与默认风扇基线的比较是**跨 boot、跨日期**的观测，不是同一会话中切换风扇的受控 A/B；环境温度与 GPU 热历史未受控。
+- 4096³ GEMM 单次，8192³ 两轮，INT8 与 D2D 各单次；没有长时间稳定性、热浸、显存压力、S3/S4、Linux、多 GPU 或不同驱动/VBIOS 数据。
+- 风扇设置由用户手动完成；`nvidia-smi` 读回 99–100%，六轮起止 12 次均为 100%，但测试后瞬时读回曾显示 99%，00:40:09 十次复读均为 100%，00:41:19 inventory 快照显示 99%。本会话未修改风扇控制，也未据此推断硬件故障。
+- FP8 在 sm_86 不受支持，报告的是“不适用”，不是 0 TFLOPS。
+- 没有执行任何核心/张量/Quadro 解锁、OVR、fuse/OPT、VBIOS、频率或功耗写入；测试前后均为 82/84 SM stock。
+- 现有 F: 布局仍为旧的 `ad102`，不适用于这块 GA102 RTX 3090；不要用该布局启动 EFI 事务。
+
+## 10. 数据来源
+
+- 本报告数据：[rtx3090-fan100-baseline-data.json](deploy/evidence/rtx3090-fan100-baseline-20270102/rtx3090-fan100-baseline-data.json) / [rtx3090-fan100-baseline.csv](deploy/evidence/rtx3090-fan100-baseline-20270102/rtx3090-fan100-baseline.csv)
+- 证据清单：[manifest.json](deploy/evidence/rtx3090-fan100-baseline-20270102/manifest.json)
+- FurMark 原始轮次：[Run 1 控制台](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run1-console.txt) / [Run 2](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run2-console.txt) / [Run 3](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run3-console.txt) / [Run 4](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run4-console.txt) / [Run 5](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run5-console.txt) / [Run 6](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run6-console.txt)；GPU CSV：[Run 1](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run1-gpu.csv) / [Run 2](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run2-gpu.csv) / [Run 3](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run3-gpu.csv) / [Run 4](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run4-gpu.csv) / [Run 5](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run5-gpu.csv) / [Run 6](deploy/evidence/rtx3090-fan100-baseline-20270102/furmark-run6-gpu.csv)
+- 轮次与风扇事件：[series-scores.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/series-scores.txt) / [series-events.txt](deploy/evidence/rtx3090-fan100-baseline-20270102/series-events.txt) / [series-scores-tail.csv](deploy/evidence/rtx3090-fan100-baseline-20270102/series-scores-tail.csv)
+- 计算原始输出：[4096³](deploy/evidence/rtx3090-fan100-baseline-20270102/bench-v2-4096.txt) / [8192³ run1](deploy/evidence/rtx3090-fan100-baseline-20270102/bench-v2-8192-run1.txt) / [run2](deploy/evidence/rtx3090-fan100-baseline-20270102/bench-v2-8192-run2.txt) / [INT8/D2D/FP8](deploy/evidence/rtx3090-fan100-baseline-20270102/misc.json)
+- 状态与风扇：[nvidia-smi 测试前](deploy/evidence/rtx3090-fan100-baseline-20270102/nvidia-smi-pre-fan100.csv) / [nvidia-smi 测试后](deploy/evidence/rtx3090-fan100-baseline-20270102/nvidia-smi-post-fan100.csv) / [nvidia-smi -q](deploy/evidence/rtx3090-fan100-baseline-20270102/nvidia-smi-q-pre-fan100.txt) / [GPU 错误事件](deploy/evidence/rtx3090-fan100-baseline-20270102/post-error-events.txt) / [风扇复读](deploy/evidence/rtx3090-fan100-baseline-20270102/fan-readback-check.txt) / [inventory](deploy/evidence/rtx3090-fan100-baseline-20270102/inventory-fan100.txt)
+- 默认风扇曲线参考：[基线报告](baseline-rtx3090.md) / [基线数据](deploy/evidence/rtx3090-baseline-20261231/rtx3090-baseline-data.json) / [FurMark 四轮稳定性报告](furmark-stability-rtx3090.md) / [稳定性数据](deploy/evidence/rtx3090-furmark-stability-20261231/furmark-stability-data.json)
+- 风扇 100% 的两次 3DMark Time Spy：[摘要 JSON](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/3dmark-timespy-summary.json) / [证据清单](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/manifest.json) / [Run 1 原始结果](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/run1-17183-20270102004704/3DMark-TimeSpy-17183-20270102004704.3dmark-result) / [Run 2 原始结果](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/run2-17044-20270102005058/3DMark-TimeSpy-17044-20270102005058.3dmark-result) / [测试后状态](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/post-run-state.txt)
+
+**3DMark 基准测试：已完成（两次 Time Spy）。** 两次结果已并入第 6 节；本报告不再将压力测试列为待提交项目。

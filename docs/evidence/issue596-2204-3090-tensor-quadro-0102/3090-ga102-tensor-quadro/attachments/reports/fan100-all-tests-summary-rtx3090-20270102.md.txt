@@ -1,0 +1,190 @@
+# RTX 3090 24 GB（GA102）风扇 100% 全部测试汇总：出厂 stock 与张量 + Quadro 解锁对照
+
+日期：2027-01-02  
+平台：NVIDIA GeForce RTX 3090 24 GB（GA102，`10de:2204`，SUBSYS `1454:10DE`）· VBIOS `94.02.59.00.05` · 驱动 617.14 · **风扇 100%** · **350 W** · Ryzen 9 5950X · Windows 11 26H2 Build 26300  
+范围：仅汇总**风扇 100%** 条件下完成的全部测试，共三次 boot：出厂 stock 通用基线（00:23:42）、张量+Quadro 解锁态（01:01:34，F 盘冷启动）、重启后出厂 stock 的 Quadro OpenGL A/B（01:34:05）。默认风扇曲线的历史数据不混入本报告。
+
+> **一句话结论：** 这套解锁对 **张量计算** 与 **Quadro 专业 OpenGL 路径** 有明确且相互独立的收益：FP16/BF16/TF32 GEMM 提升约 **58.7–66.3%**，三条 Quadro 专用 OpenGL 路径提升 **28.25–33.01×**；但 **通用图形性能不变**（FurMark 全六轮均值相同、平台 +0.025%；3DMark Time Spy 显卡分 **-0.034%**），FP32 strict 控制项、INT8、D2D 也基本不变。核心始终是 **82/84 SM stock**，不是核心解锁。
+
+## 1. 测试条件与三次 boot
+
+| 会话 | Boot 时间（+08:00） | 状态 | 测试内容 |
+|---|---|---|---|
+| A：stock 通用基线 | 2027-01-02 00:23:42 | 82/84 SM；tensor/Quadro stock；OVR 全 0 | FurMark 六轮、GEMM 4096/8192、INT8、D2D、3DMark Time Spy ×2 |
+| B：解锁态 | 2027-01-02 01:01:34（F 盘启动） | 张量/SS 与 Quadro **UNLOCKED**；核心 82/84 SM；OVR 全 0 | 与 A 相同的通用测试，另做 Quadro 专用 OpenGL 5 次 |
+| C：出厂 stock（用于 Quadro A/B） | 2027-01-02 01:34:05 | 重启后：`FEAT_PLM=0xffffff8f`、`NOT_UNLOCKED`；Quadro `0x01100080 / READOUT_0=0x233`；核心 82/84 SM | 与 B 完全相同的 Quadro 专用 OpenGL 5 次 |
+
+**共同条件：** 风扇 100%（用户设定，本会话未修改风扇控制）、功耗墙 350 W、驱动 617.14、未锁定频率。四类测试均无其他基准软件同时运行；Quadro 专用 A/B 在关闭 3DMark/Steam/FurMark 后执行。所有阶段核心均为 **82/84 SM stock**，`OVR` 全 0。
+
+**解锁态有效读回：** `FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x00000008`、`READOUT_1=0x00000000`，`0x823808=0x03900888`、`READOUT_0=0x00000300`，`VERDICT UNLOCKED`。  
+**出厂态有效读回：** `FEAT_PLM=0xffffff8f`、`SS0=0x00000000`、`SS1=0x00000000`、`READOUT_1=0x00400080`，`0x823808=0x01100080`、override 位全 off、`READOUT_0=0x00000233`，`VERDICT NOT_UNLOCKED`。
+
+> raw `0x823808` 在不同 stock boot 中记录为 `0x01000380` 或 `0x01100080`；两者 override 位均 off，有效 `READOUT_0` 均为 `0x00000233`。仓库 GA102/GA104 stock 样本也有 `0x01100080`。本报告以 override 位和有效 readout 判读为出厂 stock，不把 raw 差异当作 unlock 残留。
+
+## 2. 总览：解锁 / 出厂性能比值
+
+![解锁/出厂性能比值总览](deploy/evidence/fan100-all-tests-summary-20270102/charts/05-overview-ratio.png)
+
+*图 1：对数坐标。虚线为 1.0×。张量 GEMM 在 1.58–1.66×；FurMark 平台均值与 3DMark Graphics 在 1.0× 附近；Quadro 目标路径 28.25–33.01×；两个 Quadro 控制项 0.99× / 0.85×。*
+
+这张图同时回答了三个问题：
+
+1. **张量算力确实提高**：FP16/BF16/TF32 在 4096³ 和 8192³ 上均提升约 1.59–1.66×；FP32 strict 控制项保持在 1.0× 附近。
+2. **通用图形没有提高**：FurMark 平台均值 1.0003×，3DMark Time Spy Graphics 0.9997×，都在波动范围内。
+3. **Quadro 专用路径提升巨大且特异**：三条目标路径 28.25–33.01×，而控制项没有同量级变化。
+
+## 3. 计算性能：张量 / INT8 / D2D
+
+### 3.1 GEMM
+
+风扇 100%、350 W 下，4096³ 单次（400 次计时中位）与 8192³ 两轮均值（每轮 100 次计时中位）：
+
+| 测试 | 精度 | 出厂 stock | 张量+Quadro 解锁 | 变化 |
+|---|---|---:|---:|---:|
+| 4096³ | FP16 | 67.10 TFLOPS | **111.10 TFLOPS** | **+65.57%** |
+| 4096³ | BF16 | 68.01 TFLOPS | **113.11 TFLOPS** | **+66.31%** |
+| 4096³ | TF32 | 33.79 TFLOPS | **55.64 TFLOPS** | **+64.66%** |
+| 4096³ | FP32 strict | 22.81 TFLOPS | 22.80 TFLOPS | -0.04%（控制） |
+| 8192³ | FP16 | 66.89 TFLOPS | **106.14 TFLOPS** | **+58.68%** |
+| 8192³ | BF16 | 68.595 TFLOPS | **109.57 TFLOPS** | **+59.73%** |
+| 8192³ | TF32 | 36.525 TFLOPS | **60.64 TFLOPS** | **+66.02%** |
+| 8192³ | FP32 strict | 23.525 TFLOPS | 23.70 TFLOPS | +0.74%（控制） |
+
+![GEMM 解锁前后对比](deploy/evidence/fan100-all-tests-summary-20270102/charts/01-gemm.png)
+
+*图 2：各精度 GEMM。蓝柱为张量+Quadro 解锁，灰柱为出厂 stock；FP32 strict 是不随张量选择器变化的控制项。*
+
+**判读：** 张量/SS 选择器带来的收益集中在 FP16/BF16/TF32，幅度约 **59–66%**；FP32 strict 在两个规模上都基本持平。由此收益可归因于张量速率路径，而不是 GPU 频率或功耗墙变化。
+
+### 3.2 INT8 / D2D / FP8
+
+| 测试 | 出厂 stock | 解锁态 | 变化 |
+|---|---:|---:|---:|
+| INT8 4096³ | 65.41 TOPS | **65.41 TOPS** | 0.00% |
+| D2D 256 MiB | 837.52 GB/s | **832.86 GB/s** | -0.56%（单次波动） |
+| FP8 E4M3 | 不适用 | 不适用 | sm_86 低于 `torch._scaled_mm` 要求的计算能力 |
+
+INT8 与显存拷贝不受本次张量/Quadro 覆盖影响；FP8 在本卡不可用，记录为不适用，不是 0 TFLOPS。
+
+## 4. 通用图形：FurMark 与 3DMark
+
+### 4.1 FurMark
+
+1920×1080、OpenGL、AA Off、每轮 60 秒、连续六轮（含冷启动，无主动冷却）：
+
+| 轮次 | 出厂 stock | 张量+Quadro 解锁 |
+|---|---:|---:|
+| Run 1 | 14,258 | 14,156 |
+| Run 2 | 14,068 | 14,156 |
+| Run 3 | 14,010 | 14,006 |
+| Run 4 | 13,969 | 13,995 |
+| Run 5 | 13,961 | 13,975 |
+| Run 6 | 14,003 | 13,981 |
+| **全六轮均值** | **14,044.833** | **14,044.833** |
+| CV / 极差 | 0.791% / 2.115% | 0.618% / 1.289% |
+| **Run 3–6 平台均值** | **13,985.75** | **13,989.25** |
+| 平台 CV | 0.174% | 0.100% |
+| 最高温度 / Hotspot | 55–59 / 69–73 °C | 55–59 / 69–73 °C |
+| 高负载平均功率 | 345.6–348.1 W | 346.2–348.0 W |
+
+![FurMark 六轮对比](deploy/evidence/fan100-all-tests-summary-20270102/charts/02-furmark.png)
+
+*图 3：FurMark 六轮曲线。stock 的 Run 1 从冷态偏高，解锁态的 Run 1/2 为高初段；两者全六轮均值相同，Run 3–6 平台仅差 +0.025%。*
+
+**判读：** FurMark 没有可测的解锁收益；解锁态仅把前两轮高位后的平台微调了 3.5 分（+0.025%），属于会话/热状态波动。这与 Quadro 覆盖影响的是专用 OpenGL 路径、而非通用 OpenGL 吞吐一致。
+
+### 4.2 3DMark Time Spy
+
+3DMark `2.32.8919 s64` Advanced，Time Spy Performance（预设 P），全屏、VSync Off；图形渲染 2560×1440，CPU 测试 1920×1080；每个状态两次常规基准运行：
+
+| 指标 | 出厂 stock 两次均值 | 解锁态两次均值 | 变化 |
+|---|---:|---:|---:|
+| Time Spy 总分 | 17,113.5 | **17,119** | +0.032% |
+| Graphics score | 18,935 | **18,928.5** | **-0.034%** |
+| CPU score | 11,079 | **11,105** | +0.235% |
+| Graphics Test 1 | 124.08 FPS | **124.315 FPS** | +0.189% |
+| Graphics Test 2 | 108.045 FPS | **107.805 FPS** | -0.222% |
+| CPU test | 37.225 FPS | **37.31 FPS** | +0.228% |
+| 最高温度 | 58.41 / 59.25 °C | 58.41 / 59.31 °C | 基本一致 |
+| 高负载平均温度 | 54.28 / 55.27 °C | 53.88 / 55.46 °C | 基本一致 |
+
+![3DMark Time Spy 解锁前后对比](deploy/evidence/fan100-all-tests-summary-20270102/charts/03-3dmark.png)
+
+*图 4：3DMark Time Spy 总分、Graphics、CPU 与三个帧率项。Graphics 为 -0.034%，总分 +0.032%，均无实质解锁收益。*
+
+**判读：** 两次运行的 GPU 分非常接近（stock 18,943/18,927；解锁 18,921/18,936）；解锁态 Graphics 均值甚至低于 stock 0.034%。结合 FurMark 的 0.000% 全六轮差异，通用图形性能没有提升。CPU 分有约 ±3% 的运行波动，总分的小幅变化主要来自 CPU 部分。
+
+## 5. Quadro 专用 OpenGL 路径 A/B
+
+### 5.1 方法
+
+Quadro 覆盖把 `SETUP_SMOOTHLINE`、`SETUP_POLYMODE`、`SETUP_TWOSIDED_LIGHT` 强制为 QUADRO 并打开 `TFQ` / `SM_TTU`。对应测试使用上游未修改脚本 [hawtmale-oss/ga102-3080ti-research 的 `bench_opengl_quadro.py`](https://github.com/hawtmale-oss/ga102-3080ti-research/blob/main/benchmarks/bench_opengl_quadro.py)（SHA-256 `84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070`）：
+
+- OpenGL 4.6、1920×1080 FBO、640,000 三角形 / 960,000 线条。
+- 每负载 5 帧预热 + 30 帧计时，`glFinish()` 后测时。
+- **5 次独立 Python 进程运行**；两个状态使用同一脚本、同一参数、同一采集脚本。
+- 测试时无 3DMark/Steam/FurMark 进程；风扇 100%、350 W；测试前后均读回寄存器。
+
+### 5.2 结果
+
+| 工作负载 | 类别 | 解锁态 5 次均值 / 中位 | 出厂 stock 5 次均值 / 中位 | 均值加速 | 中位加速 |
+|---|---|---:|---:|---:|---:|
+| `smooth_lines_960k` | **目标：`GL_LINE_SMOOTH`** | 1380.08 / 1386.2 FPS | 44.34 / 44.4 FPS | **31.12×** | **31.22×** |
+| `twosided_lit_640k` | **目标：双面光照** | 4434.90 / 4510.0 FPS | 157.00 / 156.7 FPS | **28.25×** | **28.78×** |
+| `cad_twosided_smooth_wire` | **目标：CAD 组合** | 913.66 / 911.1 FPS | 27.68 / 27.7 FPS | **33.01×** | **32.89×** |
+| `baseline_flat_tris` | 控制：平坦三角形 | 4398.10 / 4310.0 FPS | 4451.12 / 4392.3 FPS | 0.99× | 0.98× |
+| `polymode_wire_640k` | 控制：stock 已 QUADRO | 1362.54 / 1347.9 FPS | 1611.28 / 1619.0 FPS | 0.85× | 0.83× |
+
+![Quadro 专用 OpenGL A/B](deploy/evidence/fan100-all-tests-summary-20270102/charts/04-quadro-opengl.png)
+
+*图 5：左为目标专业路径，右为控制路径。紫色为解锁态，灰色为出厂 stock。三条目标路径 28–33×；控制项没有同量级收益。*
+
+### 5.3 判读
+
+1. **Quadro 硬件覆盖生效且作用特异。** 目标路径 28.25–33.01×，控制项 0.99× / 0.85×，排除了整卡普遍变快的解释。
+2. **寄存器与性能对应。** 解锁态 `0x823808=0x03900888 / READOUT_0=0x300`；出厂态回到 `0x01100080 / READOUT_0=0x233`，同时目标路径回落到 44.34 / 157.00 / 27.68 FPS。
+3. **与上游参考同一量级。** 项目记录的 GA102 RTX 3080 Ti FE 参考为 `GL_LINE_SMOOTH` 27.95×、`GL_LIGHT_MODEL_TWO_SIDE` 25.68×、CAD 30.50×；本次 RTX 3090 为 31.12× / 28.25× / 33.01×。参考值只作对照，最终结论来自本机两 boot 的实测。
+4. **不是 PCI ID 伪装或 Quadro 驱动。** 这是硬件图形路径覆盖；没有加载 Quadro 驱动，也未运行实际 CAD 应用专项测试。收益边界应限定为这三条 OpenGL 专业路径。
+
+## 6. 综合判断与边界
+
+### 6.1 解锁做了什么
+
+| 能力 | 状态 | 实测效果 |
+|---|---|---|
+| 张量/SS | 解锁 (`FEAT_PLM=0xffffffff`, `SS0=0x88888888`, `SS1=0x8`) | FP16/BF16/TF32 GEMM **+58.7–66.3%**；FP32 控制持平 |
+| Quadro 图形覆盖 | 解锁 (`0x823808=0x03900888`, `READOUT_0=0x300`) | 专用 OpenGL 路径 **28.25–33.01×**；控制项无收益 |
+| 核心 TPC | **未解锁，82/84 SM stock** | 无核心容量变化；OVR 全 0 |
+
+### 6.2 清楚的边界
+
+- **通用图形不变**：FurMark 六轮全均值相同、平台 +0.025%；3DMark Time Spy Graphics -0.034%。张量 GEMM 的 +59–66% 不能外推到游戏、FurMark 或 Time Spy。
+- **INT8 / D2D 不变**：INT8 0.00%，D2D -0.56%（单次波动）；FP8 在 sm_86 不适用。
+- **跨 boot 对照**：stock 通用基线、解锁态、出厂 Quadro A/B 分别来自三次 boot；差异是观测性的，不是同 boot 动态切换。但张量 +59–66% 与 Quadro 28–33× 的效应量远大于普通会话波动，且 FP32/控制路径/两个控制负载均保持一致或回落。
+- **易失性**：解锁只在 F 盘启动的本次 boot 有效；重启后当前已回到出厂 stock。若要再次使用，需要重新从 F 盘冷启动并手动确认。
+- 没有核心解锁、VBIOS 写入、功耗墙修改；风扇 100% 是用户设定。没有长时间压力、实际 CAD 应用、显存压力、S3/S4、Linux 或多 GPU 数据。
+
+## 7. 数据与图表
+
+**坐标/图表：**
+
+- [01-gemm.png](deploy/evidence/fan100-all-tests-summary-20270102/charts/01-gemm.png) — 4096³ / 8192³ 各精度 GEMM
+- [02-furmark.png](deploy/evidence/fan100-all-tests-summary-20270102/charts/02-furmark.png) — 六轮 FurMark 曲线
+- [03-3dmark.png](deploy/evidence/fan100-all-tests-summary-20270102/charts/03-3dmark.png) — Time Spy 分数与帧率
+- [04-quadro-opengl.png](deploy/evidence/fan100-all-tests-summary-20270102/charts/04-quadro-opengl.png) — Quadro 目标路径与控制项
+- [05-overview-ratio.png](deploy/evidence/fan100-all-tests-summary-20270102/charts/05-overview-ratio.png) — 解锁/出厂比值总览（对数轴）
+
+**汇总数据：**
+
+- [fan100-all-tests-summary-data.json](deploy/evidence/fan100-all-tests-summary-20270102/fan100-all-tests-summary-data.json)
+- [fan100-all-tests-summary.csv](deploy/evidence/fan100-all-tests-summary-20270102/fan100-all-tests-summary.csv)
+- [生成脚本](deploy/evidence/fan100-all-tests-summary-20270102/build_summary_data.py) / [绘图脚本](deploy/evidence/fan100-all-tests-summary-20270102/make_charts.py) / [证据清单](deploy/evidence/fan100-all-tests-summary-20270102/manifest.json)
+
+**原始报告与证据：**
+
+- stock 通用基线：[风扇 100% 六轮复测报告](baseline-rtx3090-fan100.md) / [数据](deploy/evidence/rtx3090-fan100-baseline-20270102/rtx3090-fan100-baseline-data.json) / [证据清单](deploy/evidence/rtx3090-fan100-baseline-20270102/manifest.json)
+- 解锁态通用性能：[张量 + Quadro 解锁验证与性能复测](tensor-quadro-unlock-rtx3090-20270102.md) / [数据](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/rtx3090-tensor-quadro-fan100-data.json) / [证据清单](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/manifest.json)
+- Quadro A/B：[Quadro 特性验证最终报告](quadro-capability-rtx3090-20270102.md) / [分析数据](deploy/evidence/quadro-opengl-ab-20270102/analysis.json) / [证据清单](deploy/evidence/quadro-opengl-ab-20270102/manifest.json)
+- 3DMark 结果：[stock 风扇 100% 摘要](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/3dmark-timespy-summary.json) / [解锁态摘要](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/3dmark-timespy-summary.json)
+
+**最终结论：** 风扇 100% 下，解锁带来的收益是“**张量计算 +59–66%**”与“**Quadro 专用 OpenGL 路径 +28–33×**”；通用图形、FP32 控制项、INT8 与 D2D 没有实质变化。当前系统已回到出厂 stock 状态。

@@ -1,0 +1,1020 @@
+{
+  "Schema": "developer-feedback-package/v1",
+  "CreatedLocal": "2027-01-02T01:55:49+08:00",
+  "Status": "DRAFT prepared locally; not submitted to GitHub; attachments not uploaded",
+  "Template": "https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/.github/ISSUE_TEMPLATE/02-hardware-report.yml",
+  "ReportBaseDirectory": "feedback/3090-ga102-tensor-quadro",
+  "Archive": {
+    "Name": "3090-ga102-tensor-quadro-feedback.zip",
+    "Location": "feedback/3090-ga102-tensor-quadro-feedback.zip (sibling of this package folder)",
+    "HashFile": "feedback/3090-ga102-tensor-quadro-feedback.zip.sha256",
+    "Note": "The ZIP is built after this manifest and SHA256SUMS.txt; its own hash is stored in the sibling .sha256 file."
+  },
+  "Report": {
+    "Path": "01-tensor-quadro.md",
+    "Title": "[Report] RTX 3090 24 GB GA102 (10de:2204) + MSI MEG X570 GODLIKE — tensor + Quadro unlock, core stays 82/84 SM, Quadro OpenGL 28–33× (rc7)",
+    "Characters": 18419,
+    "Lines": 218,
+    "Bytes": 26413,
+    "SHA256": "2f402dd1f6a8b7721c80817199948e4a5830a729c4acf05fd5d225be03123e02"
+  },
+  "Index": {
+    "Path": "README.md",
+    "Bytes": 8538,
+    "SHA256": "f2a59b9b24d42233c54d2065378f459617d0a45646d88ad68d227700e661a340"
+  },
+  "AttachmentCount": 105,
+  "AttachmentBytes": 4211659,
+  "AttachmentCounts": {
+    "3dmark": 6,
+    "build": 1,
+    "charts": 5,
+    "configuration": 2,
+    "cuda-sm": 8,
+    "efi-log": 1,
+    "furmark": 24,
+    "gemm": 12,
+    "nvidia-smi": 8,
+    "platform": 2,
+    "quadro": 22,
+    "reports": 4,
+    "ssdiag": 8,
+    "summary": 2
+  },
+  "StateCounts": {
+    "shared / derived / supporting": 20,
+    "stock after normal reboot (01:34:05 boot, Quadro A/B phase)": 15,
+    "stock baseline (00:23:42 boot)": 28,
+    "unlocked (01:01:34 boot, Quadro A/B phase)": 14,
+    "unlocked (01:01:34 boot, tensor benchmark phase)": 28
+  },
+  "Attachments": [
+    {
+      "Path": "attachments/3dmark/raw/stock/3DMark-TimeSpy-17044-20270102005058.3dmark-result",
+      "Category": "3dmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 651315,
+      "SHA256": "390e847edb75e869a89e4c5621dcb7359e260b2e8dcc153bdb5102506461b3d7",
+      "Description": "Raw 3DMark Time Spy result (3DMark-TimeSpy-17044-20270102005058.3dmark-result), original binary result file."
+    },
+    {
+      "Path": "attachments/3dmark/raw/stock/3DMark-TimeSpy-17183-20270102004704.3dmark-result",
+      "Category": "3dmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 651542,
+      "SHA256": "353f076c272101c35588e06a8fe066862ed7fe0b4cf408d3f7af6ca911113752",
+      "Description": "Raw 3DMark Time Spy result (3DMark-TimeSpy-17183-20270102004704.3dmark-result), original binary result file."
+    },
+    {
+      "Path": "attachments/3dmark/raw/unlocked/3DMark-TimeSpy-17098-20270102011957.3dmark-result",
+      "Category": "3dmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 651761,
+      "SHA256": "5116f0c52eb29607ad77a98393f5bcab1d50ee07b85acc08b7b04c4f0a46dea1",
+      "Description": "Raw 3DMark Time Spy result (3DMark-TimeSpy-17098-20270102011957.3dmark-result), original binary result file."
+    },
+    {
+      "Path": "attachments/3dmark/raw/unlocked/3DMark-TimeSpy-17140-20270102012351.3dmark-result",
+      "Category": "3dmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 650758,
+      "SHA256": "eb794bbde7cbd3c032920f385c73bff6578f8335da8f1a8b7df14ee3e5759701",
+      "Description": "Raw 3DMark Time Spy result (3DMark-TimeSpy-17140-20270102012351.3dmark-result), original binary result file."
+    },
+    {
+      "Path": "attachments/3dmark/stock-summary.json",
+      "Category": "3dmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 12911,
+      "SHA256": "cd07552004e2066f1d5d763bfb4e52387aeb98c918132f261a4c1b04a65b708f",
+      "Description": "3DMark Time Spy two-run summary for stock."
+    },
+    {
+      "Path": "attachments/3dmark/unlocked-summary.json",
+      "Category": "3dmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 14217,
+      "SHA256": "7e43162a36aa619ae25300e0f96a20bcf35e9db5cbd3f678d16b95d4fbccb8cd",
+      "Description": "3DMark Time Spy two-run summary for unlocked."
+    },
+    {
+      "Path": "attachments/build-ga102.log",
+      "Category": "build",
+      "State": "shared / derived / supporting",
+      "Bytes": 8520,
+      "SHA256": "26a61c8f72f523c69640304a000f1d0184f7f34320ff18d5401672be90aeee59",
+      "Description": "Retained official rc7 GA102 make-usbroot build log; records DONE (ga102), nine files and the local badge driver; full argv was not retained."
+    },
+    {
+      "Path": "attachments/charts/01-gemm.png",
+      "Category": "charts",
+      "State": "shared / derived / supporting",
+      "Bytes": 143963,
+      "SHA256": "7a3b8a45960708c686ea4b21403bf060a9185a9aa19f96642bd895408521e587",
+      "Description": "GEMM 4096 and 8192 stock versus unlocked across FP16/BF16/TF32/FP32 strict."
+    },
+    {
+      "Path": "attachments/charts/02-furmark.png",
+      "Category": "charts",
+      "State": "shared / derived / supporting",
+      "Bytes": 119431,
+      "SHA256": "ac06102e91f1af9726f27afa775a0fc2eb04c21685d8cd136b824c8d641718b2",
+      "Description": "FurMark six-round stock versus unlocked scores."
+    },
+    {
+      "Path": "attachments/charts/03-3dmark.png",
+      "Category": "charts",
+      "State": "shared / derived / supporting",
+      "Bytes": 125627,
+      "SHA256": "02657f9ca8e2befa53bc64dfde3a08a373c5cad810b9c9f55cf62fbec873addc",
+      "Description": "3DMark Time Spy total, Graphics, CPU and frame-rate metrics."
+    },
+    {
+      "Path": "attachments/charts/04-quadro-opengl.png",
+      "Category": "charts",
+      "State": "shared / derived / supporting",
+      "Bytes": 151563,
+      "SHA256": "4956f28b8f9f7944b6d4ba6fb2426f39227b5b8c994ac682b2f97d6fa2faf1ab",
+      "Description": "Quadro-specific OpenGL target paths and controls, unlocked versus factory stock."
+    },
+    {
+      "Path": "attachments/charts/05-overview-ratio.png",
+      "Category": "charts",
+      "State": "shared / derived / supporting",
+      "Bytes": 173514,
+      "SHA256": "0a982e932c3286d2748cb345592da9fbd939b8de7f4523ff539b9a9a9ab92128",
+      "Description": "Log-scale overview of unlocked/stock ratios across compute, general graphics and Quadro paths."
+    },
+    {
+      "Path": "attachments/cuda-sm/stock-baseline-post.txt",
+      "Category": "cuda-sm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; stock-baseline; post (pre or post)."
+    },
+    {
+      "Path": "attachments/cuda-sm/stock-baseline-pre.txt",
+      "Category": "cuda-sm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; stock-baseline; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/cuda-sm/stock-quadro-post.txt",
+      "Category": "cuda-sm",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; stock-quadro; post (pre or post)."
+    },
+    {
+      "Path": "attachments/cuda-sm/stock-quadro-pre.txt",
+      "Category": "cuda-sm",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; stock-quadro; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/cuda-sm/unlocked-quadro-post.txt",
+      "Category": "cuda-sm",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; unlocked-quadro; post (pre or post)."
+    },
+    {
+      "Path": "attachments/cuda-sm/unlocked-quadro-pre.txt",
+      "Category": "cuda-sm",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; unlocked-quadro; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/cuda-sm/unlocked-tensor-post.txt",
+      "Category": "cuda-sm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; unlocked-tensor; post (pre or post)."
+    },
+    {
+      "Path": "attachments/cuda-sm/unlocked-tensor-pre.txt",
+      "Category": "cuda-sm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 678,
+      "SHA256": "d7097e3cbc480a97f2b91681124df00f60802f179f8a39dcd945a311df8b5408",
+      "Description": "CUDA SM probe output; unlocked-tensor; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run1-console.txt",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1180,
+      "SHA256": "2a81e1c3725997b42118ceda02f00d570f1d3e836bd429a7f0486455bf424e80",
+      "Description": "FurMark stock console score output (furmark-run1-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run1-gpu.csv",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 12030,
+      "SHA256": "5482ffa4df6d872629421c739496cb423915b14d1f1fc547e3c75ff73e07a967",
+      "Description": "FurMark stock raw GPU telemetry CSV (furmark-run1-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run2-console.txt",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1180,
+      "SHA256": "530f26b622fa0b7774983b0d8933b38b6b24556fbcadbb69167f8d9e3e05e3c3",
+      "Description": "FurMark stock console score output (furmark-run2-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run2-gpu.csv",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 12030,
+      "SHA256": "1d6a3f0c302c94837e5f4cfb218e725a02d10b67d98fdb72eac119dcf86d09cf",
+      "Description": "FurMark stock raw GPU telemetry CSV (furmark-run2-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run3-console.txt",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1180,
+      "SHA256": "3450ac57f26b2881e3f36bf021787dc3c8300b200e19d71fe9021cf7a2de8e1b",
+      "Description": "FurMark stock console score output (furmark-run3-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run3-gpu.csv",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 12030,
+      "SHA256": "10dfa87f6ff0a7f2951c364ad5a5aa2ba5cff64828c7f9c3024702633783872e",
+      "Description": "FurMark stock raw GPU telemetry CSV (furmark-run3-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run4-console.txt",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1180,
+      "SHA256": "87f6bd0f62538457950b0ec3d5fe0080dad87b7f99673a694221301d7b9db7ba",
+      "Description": "FurMark stock console score output (furmark-run4-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run4-gpu.csv",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 12030,
+      "SHA256": "a5622234c93216c629a663499e1774d8c1f5573b1c33c276581c1afdaba252db",
+      "Description": "FurMark stock raw GPU telemetry CSV (furmark-run4-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run5-console.txt",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1180,
+      "SHA256": "6f706cd0ccd2bbd6a630f53bad915bc6622c11a23865db0b3f994cfc67563429",
+      "Description": "FurMark stock console score output (furmark-run5-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run5-gpu.csv",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 12030,
+      "SHA256": "310e26664ddd64c5259d071d6b96e8f46f31c9cd7cd8de2790e232d3d724dc2a",
+      "Description": "FurMark stock raw GPU telemetry CSV (furmark-run5-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run6-console.txt",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1180,
+      "SHA256": "a6aff801d5a87f852961f8505be96f0c4d21b248982ab5bc2af55c80b46c3b06",
+      "Description": "FurMark stock console score output (furmark-run6-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/stock/furmark-run6-gpu.csv",
+      "Category": "furmark",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 12030,
+      "SHA256": "24e4f9190ca99d2e6146aec9d8698baebe34479721cbadb7c9047b740398c04c",
+      "Description": "FurMark stock raw GPU telemetry CSV (furmark-run6-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run1-console.txt",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1064,
+      "SHA256": "4ebca72703999e9ecf725ce80aa7148931df8ac1970ba043d2b7a6648e4483a1",
+      "Description": "FurMark unlocked console score output (furmark-run1-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run1-gpu.csv",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 6076,
+      "SHA256": "aea4f3fe861edff6c4517e162a504e9118b2df88efffe2a96506a6e3f445c6b2",
+      "Description": "FurMark unlocked raw GPU telemetry CSV (furmark-run1-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run2-console.txt",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1064,
+      "SHA256": "3deaac60cfcef3ad5d2c11e598517ba65db830133cc65c33a0e2d53887355282",
+      "Description": "FurMark unlocked console score output (furmark-run2-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run2-gpu.csv",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 6077,
+      "SHA256": "cfbc2495741959b7ac1d3f31acd6695d9a1b94e56fd2f935c0265bdcbcf0a039",
+      "Description": "FurMark unlocked raw GPU telemetry CSV (furmark-run2-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run3-console.txt",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1064,
+      "SHA256": "3c88872c8ef61ca2a41e90d6fba58faba1e40bac0d1d1510076002b91cc56164",
+      "Description": "FurMark unlocked console score output (furmark-run3-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run3-gpu.csv",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 6075,
+      "SHA256": "f26aeaf70c2011159345578c6311e788eb757747f6437455ec38200c92179722",
+      "Description": "FurMark unlocked raw GPU telemetry CSV (furmark-run3-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run4-console.txt",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1064,
+      "SHA256": "02d128b63732dbdc0a6a520f1ad6c67be092b5bd2f75211b145f1d87cb5fa751",
+      "Description": "FurMark unlocked console score output (furmark-run4-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run4-gpu.csv",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 6077,
+      "SHA256": "26b9474570ed0654fa24c2de7137c5e9fa568462edd551cb50e7a8206c6e1d84",
+      "Description": "FurMark unlocked raw GPU telemetry CSV (furmark-run4-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run5-console.txt",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1064,
+      "SHA256": "91ca562c518427eb7806778331583c1cbd6045f7353270b472b9d20472114273",
+      "Description": "FurMark unlocked console score output (furmark-run5-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run5-gpu.csv",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 6077,
+      "SHA256": "d4b3c4d32185cb8d7b0eb51bcc16b00c12620459f8c09ffc7a4e92ea38565a8b",
+      "Description": "FurMark unlocked raw GPU telemetry CSV (furmark-run5-gpu.csv)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run6-console.txt",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1064,
+      "SHA256": "314fd85a69d2e0eea1b99229a71ba4464b262f6aa56953b846b58919a692fbe6",
+      "Description": "FurMark unlocked console score output (furmark-run6-console.txt)."
+    },
+    {
+      "Path": "attachments/furmark/unlocked/furmark-run6-gpu.csv",
+      "Category": "furmark",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 6077,
+      "SHA256": "36ae1940edd0bde8300aeaa97ae9891bd5d44a323713f66626fc63b4034bcf10",
+      "Description": "FurMark unlocked raw GPU telemetry CSV (furmark-run6-gpu.csv)."
+    },
+    {
+      "Path": "attachments/gemm/stock/bench-v2-4096.log",
+      "Category": "gemm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1240,
+      "SHA256": "53a11afa85430ad96932e8a30f23c10054afb4e88f16ce8813762514fc0a944f",
+      "Description": "Raw GEMM stock log (bench-v2-4096.log)."
+    },
+    {
+      "Path": "attachments/gemm/stock/bench-v2-4096.txt",
+      "Category": "gemm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 619,
+      "SHA256": "13204e2661baecd920e09a07c718269cb6268cbfa7325e7793eb5c1b8036261f",
+      "Description": "Raw GEMM stock log (bench-v2-4096.txt)."
+    },
+    {
+      "Path": "attachments/gemm/stock/bench-v2-8192-run1.log",
+      "Category": "gemm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1270,
+      "SHA256": "249e9bf8c832260863109b550ccae48bd03ec7a5e0dfdc8bfe42055f48268973",
+      "Description": "Raw GEMM stock log (bench-v2-8192-run1.log)."
+    },
+    {
+      "Path": "attachments/gemm/stock/bench-v2-8192-run1.txt",
+      "Category": "gemm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 634,
+      "SHA256": "555851706379e145c836472f5ded0d504020dbcea6364eca1444a51a3b2d29d6",
+      "Description": "Raw GEMM stock log (bench-v2-8192-run1.txt)."
+    },
+    {
+      "Path": "attachments/gemm/stock/bench-v2-8192-run2.log",
+      "Category": "gemm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1270,
+      "SHA256": "e5bc424be9c6fb2aebda9b7f6ca758ddd920f4405948d2856704cc3c29503c6b",
+      "Description": "Raw GEMM stock log (bench-v2-8192-run2.log)."
+    },
+    {
+      "Path": "attachments/gemm/stock/bench-v2-8192-run2.txt",
+      "Category": "gemm",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 634,
+      "SHA256": "15d235511d4187a1edcc843c0367a85e0d7f020f584ed61cbfa61b6bbda56f00",
+      "Description": "Raw GEMM stock log (bench-v2-8192-run2.txt)."
+    },
+    {
+      "Path": "attachments/gemm/unlocked/bench-v2-4096.log",
+      "Category": "gemm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1232,
+      "SHA256": "03f1e93f742a440c8c60d7683a399032f5b4a5e5a756fa03919066be3e7f9185",
+      "Description": "Raw GEMM unlocked log (bench-v2-4096.log)."
+    },
+    {
+      "Path": "attachments/gemm/unlocked/bench-v2-4096.txt",
+      "Category": "gemm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 615,
+      "SHA256": "fd78db44aaff61968b862fc185b5744ed311b4d9a514dac63fba92e4377e4d27",
+      "Description": "Raw GEMM unlocked log (bench-v2-4096.txt)."
+    },
+    {
+      "Path": "attachments/gemm/unlocked/bench-v2-8192-run1.log",
+      "Category": "gemm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1266,
+      "SHA256": "c51c1f36c32675f5c8d3fe8e96177fdaac115c90655aa6035a9abe1b0f264f71",
+      "Description": "Raw GEMM unlocked log (bench-v2-8192-run1.log)."
+    },
+    {
+      "Path": "attachments/gemm/unlocked/bench-v2-8192-run1.txt",
+      "Category": "gemm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 632,
+      "SHA256": "4db07102c13d96cbc3cd4f9101c4502c70211f99d159ee736e9777c7b896f59c",
+      "Description": "Raw GEMM unlocked log (bench-v2-8192-run1.txt)."
+    },
+    {
+      "Path": "attachments/gemm/unlocked/bench-v2-8192-run2.log",
+      "Category": "gemm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 1266,
+      "SHA256": "f369df8a225fb38f1fea8d47377342a8026eb3ece71b10e358f9fd2af3f5b137",
+      "Description": "Raw GEMM unlocked log (bench-v2-8192-run2.log)."
+    },
+    {
+      "Path": "attachments/gemm/unlocked/bench-v2-8192-run2.txt",
+      "Category": "gemm",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 632,
+      "SHA256": "214ea680d4039ebd4b82e8cc84004357bbdbc8fe77430d40d913f56ff6146630",
+      "Description": "Raw GEMM unlocked log (bench-v2-8192-run2.txt)."
+    },
+    {
+      "Path": "attachments/gpuz.txt",
+      "Category": "platform",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 1995,
+      "SHA256": "94dd4781b5b1baebf131fd91ef4c4d6b6df5bc248bf4c6d3d11543ce012beaad",
+      "Description": "GPU-Z XML for RTX 3090 24 GB GA102 A1, VBIOS, PCIe, memory and driver details."
+    },
+    {
+      "Path": "attachments/inventory.txt",
+      "Category": "platform",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 4925,
+      "SHA256": "d693f28fb00ca24f24b0c971d1419da2b677d339f80a3d9c203906203408514f",
+      "Description": "Full unmodified ssdiag 0.9.14 --inventory output collected on the final factory-stock boot (01:34:05); 4,925 B."
+    },
+    {
+      "Path": "attachments/loader.log",
+      "Category": "efi-log",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 75586,
+      "SHA256": "fbe6f4f67a0d876e1d75334eaf7a208504dd9d923c29734764715a8318dcced8",
+      "Description": "Complete loader.log from the F-drive unlocked boot (714 lines, 75,586 B), including manual Enter, payload check, tensor and Quadro selectors, POST-FLR, POST-GOP and FINAL."
+    },
+    {
+      "Path": "attachments/nvidia-smi/stock-baseline-post.csv",
+      "Category": "nvidia-smi",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 158,
+      "SHA256": "a909c1bad3ed7f5e73da5fb4ed29823111c4732224b96bae384a4d963a24ef9b",
+      "Description": "nvidia-smi state CSV; stock-baseline; post."
+    },
+    {
+      "Path": "attachments/nvidia-smi/stock-baseline-pre.csv",
+      "Category": "nvidia-smi",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 159,
+      "SHA256": "f1b56aba2cf4d3d720404b5e8dc29fb45cd931c95c9aeb5f4213db85f2bddad4",
+      "Description": "nvidia-smi state CSV; stock-baseline; pre."
+    },
+    {
+      "Path": "attachments/nvidia-smi/stock-quadro-post.csv",
+      "Category": "nvidia-smi",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 149,
+      "SHA256": "f5f5913307dc700f4568648f2e4e9b98a9f207d54bd7b1311107f4c4889242ee",
+      "Description": "nvidia-smi state CSV; stock-quadro; post."
+    },
+    {
+      "Path": "attachments/nvidia-smi/stock-quadro-pre.csv",
+      "Category": "nvidia-smi",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 149,
+      "SHA256": "ccdafec702f6675fa269ab8dfc76ea01bb12eb5b3687f21413f292e54ca8f942",
+      "Description": "nvidia-smi state CSV; stock-quadro; pre."
+    },
+    {
+      "Path": "attachments/nvidia-smi/unlocked-quadro-post.csv",
+      "Category": "nvidia-smi",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 148,
+      "SHA256": "2b5e64c079f4690a046071163b7b1bdf16e41d2749f848f3257dd578e4b6b786",
+      "Description": "nvidia-smi state CSV; unlocked-quadro; post."
+    },
+    {
+      "Path": "attachments/nvidia-smi/unlocked-quadro-pre.csv",
+      "Category": "nvidia-smi",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 150,
+      "SHA256": "51841a80b8c2e8bed429aa2f7daecf6a16a47252319554bee033ba4b62eb036c",
+      "Description": "nvidia-smi state CSV; unlocked-quadro; pre."
+    },
+    {
+      "Path": "attachments/nvidia-smi/unlocked-tensor-post.csv",
+      "Category": "nvidia-smi",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 144,
+      "SHA256": "00173e505cd835d560bb85a7a6ee9d11dca7ca58e8447dfe355de40aa240ca93",
+      "Description": "nvidia-smi state CSV; unlocked-tensor; post."
+    },
+    {
+      "Path": "attachments/nvidia-smi/unlocked-tensor-pre.csv",
+      "Category": "nvidia-smi",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 143,
+      "SHA256": "477d053465c459156e1897e6027f1d258513c05376afbbefa05c0537cdc3a64c",
+      "Description": "nvidia-smi state CSV; unlocked-tensor; pre."
+    },
+    {
+      "Path": "attachments/nvuu-stick.json",
+      "Category": "configuration",
+      "State": "shared / derived / supporting",
+      "Bytes": 708,
+      "SHA256": "de71ff0b907637108363939028272e4807bcff80f22350e028e20be6325f9523",
+      "Description": "F-drive layout metadata: family ga102, maker make-usbroot.ps1, built timestamp, fw_source badge route and empty markers."
+    },
+    {
+      "Path": "attachments/quadro/analysis.csv",
+      "Category": "quadro",
+      "State": "shared / derived / supporting",
+      "Bytes": 992,
+      "SHA256": "f21068b583ef53af68c4e23aacc266d909d567620e4220f5ece3f559818af389",
+      "Description": "Final Quadro A/B statistics CSV."
+    },
+    {
+      "Path": "attachments/quadro/analysis.json",
+      "Category": "quadro",
+      "State": "shared / derived / supporting",
+      "Bytes": 24305,
+      "SHA256": "6b6be94c9d27ddf962f0ea67d10d6413e6c929afa80598f6af64b9fe4e64d25c",
+      "Description": "Final Quadro A/B analysis JSON; comparison.status=complete, including both states' readbacks and per-run statistics."
+    },
+    {
+      "Path": "attachments/quadro/bench_opengl_quadro.py",
+      "Category": "quadro",
+      "State": "shared / derived / supporting",
+      "Bytes": 12782,
+      "SHA256": "84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070",
+      "Description": "Unmodified upstream bench_opengl_quadro.py; SHA-256 84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070."
+    },
+    {
+      "Path": "attachments/quadro/stock/bench-events.txt",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 1225,
+      "SHA256": "102ed7b7412d3336021ad7adf108c82a314b97064204dcff3bf2dae6f46b2fb1",
+      "Description": "Per-run timestamps, exit codes and before/after nvidia-smi telemetry (stock)."
+    },
+    {
+      "Path": "attachments/quadro/stock/bench-run1.json",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 711,
+      "SHA256": "acc7b785e2ab9ad9f4de3125148f79f320212bf623572d2593200ff33551eb25",
+      "Description": "Raw JSON from one independent Python process run (stock, bench-run1.json)."
+    },
+    {
+      "Path": "attachments/quadro/stock/bench-run2.json",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 711,
+      "SHA256": "ec9e1f04250d726c2c1f13398143f32f2d0733fa4e6ef2fd7a6578c84f0e84da",
+      "Description": "Raw JSON from one independent Python process run (stock, bench-run2.json)."
+    },
+    {
+      "Path": "attachments/quadro/stock/bench-run3.json",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 712,
+      "SHA256": "4418055cc865046795e0b1da02a800b52d5b847df744c616ac51955f6ae3ca51",
+      "Description": "Raw JSON from one independent Python process run (stock, bench-run3.json)."
+    },
+    {
+      "Path": "attachments/quadro/stock/bench-run4.json",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 710,
+      "SHA256": "f00365a6cd3fd193f3b3d8fad8a798fa8f73bc0c920e7563c82deffdd18fb0b9",
+      "Description": "Raw JSON from one independent Python process run (stock, bench-run4.json)."
+    },
+    {
+      "Path": "attachments/quadro/stock/bench-run5.json",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 712,
+      "SHA256": "a459299a1d6d192dcdbd9650afeca56e692abeafdb3064e3623d04810ab0a697",
+      "Description": "Raw JSON from one independent Python process run (stock, bench-run5.json)."
+    },
+    {
+      "Path": "attachments/quadro/stock/boot.json",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 855,
+      "SHA256": "7eb865655d8f0626ffb49ef7492a2f7215c30fd3ab6b8e4d565e47ee43358a62",
+      "Description": "Collection metadata for the stock Quadro phase, including boot time and F-drive-use check."
+    },
+    {
+      "Path": "attachments/quadro/stock/gpu-errors.txt",
+      "Category": "quadro",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 188,
+      "SHA256": "aae99bc1efdbf7ab9fec57cd6d140857437841a5fd2dfd6fd45daeabd6b12105",
+      "Description": "System GPU error event check for the stock Quadro phase (recorded 0 events)."
+    },
+    {
+      "Path": "attachments/quadro/tools/build_quadro_analysis.py",
+      "Category": "quadro",
+      "State": "shared / derived / supporting",
+      "Bytes": 9635,
+      "SHA256": "e0211394bf04baf756c5fcdd69bbe7c8c9ae522c9f2f2ad282bb471d353391c5",
+      "Description": "Local Quadro collection/analysis helper copy (build_quadro_analysis.py); includes local paths."
+    },
+    {
+      "Path": "attachments/quadro/tools/run_quadro_phase.ps1",
+      "Category": "quadro",
+      "State": "shared / derived / supporting",
+      "Bytes": 6674,
+      "SHA256": "23cd9a4d6a6f1fcf70206f35f9164855f6707767c58d476d5000ebd0d5c009e0",
+      "Description": "Local Quadro collection/analysis helper copy (run_quadro_phase.ps1); includes local paths."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/bench-events.txt",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 1230,
+      "SHA256": "eb4be3d3386f6657d8b5421cf972da7e8f5be27271c76312506038e3f3ddb4e2",
+      "Description": "Per-run timestamps, exit codes and before/after nvidia-smi telemetry (unlocked)."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/bench-run1.json",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 716,
+      "SHA256": "c11e8013d1227d03804e79b10446a1a34da17b112a5859ebe08913bc6eb42d3f",
+      "Description": "Raw JSON from one independent Python process run (unlocked, bench-run1.json)."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/bench-run2.json",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 716,
+      "SHA256": "9849fade9895295c0f0e1414b211eddd3f88197346939479b8c0ee297e9845b8",
+      "Description": "Raw JSON from one independent Python process run (unlocked, bench-run2.json)."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/bench-run3.json",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 717,
+      "SHA256": "e785d6c7fae873475cdc0c54b2547299e78addeee790516575d288f7066243d7",
+      "Description": "Raw JSON from one independent Python process run (unlocked, bench-run3.json)."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/bench-run4.json",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 716,
+      "SHA256": "cdec9161f908b6eb74da95f24d9c7b69d9864e71333648cb65614a76179e7706",
+      "Description": "Raw JSON from one independent Python process run (unlocked, bench-run4.json)."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/bench-run5.json",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 716,
+      "SHA256": "dcbb83b412773209b17cf93e04413b47e87d7b9525909b722e2a225662a3e404",
+      "Description": "Raw JSON from one independent Python process run (unlocked, bench-run5.json)."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/boot.json",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 857,
+      "SHA256": "7e0888a8139ef3f04b62cb3661d4f7241a8ae400706af05e95fd38002828eff6",
+      "Description": "Collection metadata for the unlocked Quadro phase, including boot time and F-drive-use check."
+    },
+    {
+      "Path": "attachments/quadro/unlocked/gpu-errors.txt",
+      "Category": "quadro",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 188,
+      "SHA256": "cbb0fdf5c982e2e2bd0fd1d77fd686bba21754e0ebf207602c4b09d8bebf5a0d",
+      "Description": "System GPU error event check for the unlocked Quadro phase (recorded 0 events)."
+    },
+    {
+      "Path": "attachments/quadro/upstream-metadata.json",
+      "Category": "quadro",
+      "State": "shared / derived / supporting",
+      "Bytes": 576,
+      "SHA256": "8b6d535b06bfcd5b615b175ed8c35583751dc0efb0397dffe48a6e5adf9355e8",
+      "Description": "Upstream benchmark URL, size and SHA-256 metadata."
+    },
+    {
+      "Path": "attachments/reports/baseline-rtx3090-fan100.md",
+      "Category": "reports",
+      "State": "shared / derived / supporting",
+      "Bytes": 26141,
+      "SHA256": "201cc44d5eb05dcdbbcd298785844af776bbe93a9fc58660ba61b9d65030f57b",
+      "Description": "Reused detailed stock fan-100% baseline report."
+    },
+    {
+      "Path": "attachments/reports/fan100-all-tests-summary-rtx3090-20270102.md",
+      "Category": "reports",
+      "State": "shared / derived / supporting",
+      "Bytes": 14717,
+      "SHA256": "ced5a0efa13cbf7d6dd8f7068acbebec552889952b5c113fa8dff7c5dfec2d9d",
+      "Description": "Reused full fan-100% summary report (stock, unlocked, and factory-stock Quadro A/B)."
+    },
+    {
+      "Path": "attachments/reports/quadro-capability-rtx3090-20270102.md",
+      "Category": "reports",
+      "State": "shared / derived / supporting",
+      "Bytes": 15895,
+      "SHA256": "f0ec9b5fab5dfe645d5a333b1b4f412231199fce8da6ffce82477e763f57c04a",
+      "Description": "Reused detailed Quadro-specific A/B report and statistics."
+    },
+    {
+      "Path": "attachments/reports/tensor-quadro-unlock-rtx3090-20270102.md",
+      "Category": "reports",
+      "State": "shared / derived / supporting",
+      "Bytes": 24654,
+      "SHA256": "c25252d5162b5bb8da3cac11a07031e12fffafb0028deb2905e0de60fec81cd8",
+      "Description": "Reused detailed tensor + Quadro unlocked-boot verification and general-performance report."
+    },
+    {
+      "Path": "attachments/ssdiag/stock-baseline-post.txt",
+      "Category": "ssdiag",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 57999,
+      "SHA256": "7dfdb0c2f3d4c8b712deeaff67b169fd4d57dc2f75b16accb51f102bec6ec3a0",
+      "Description": "complete ssdiag output; stock-baseline; post (pre or post)."
+    },
+    {
+      "Path": "attachments/ssdiag/stock-baseline-pre.txt",
+      "Category": "ssdiag",
+      "State": "stock baseline (00:23:42 boot)",
+      "Bytes": 57999,
+      "SHA256": "bc8853491ba50dc7576709fbd412c6339c8d7d4fdd44a538ae8622daa75efabb",
+      "Description": "complete ssdiag output; stock-baseline; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/ssdiag/stock-quadro-post.txt",
+      "Category": "ssdiag",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 57995,
+      "SHA256": "2e17c7f0fcaeae8df23257e31044f235dac09e790a25f42f4083a72918e71cd6",
+      "Description": "complete ssdiag output; stock-quadro; post (pre or post)."
+    },
+    {
+      "Path": "attachments/ssdiag/stock-quadro-pre.txt",
+      "Category": "ssdiag",
+      "State": "stock after normal reboot (01:34:05 boot, Quadro A/B phase)",
+      "Bytes": 57995,
+      "SHA256": "7fcd215c9d491035858f95b9e8228614d9365968790f5d0f8ee0e16c704c858f",
+      "Description": "complete ssdiag output; stock-quadro; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/ssdiag/unlocked-quadro-post.txt",
+      "Category": "ssdiag",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 58014,
+      "SHA256": "b42812ecac21b79324bf55c28e28a615b22cfc042d3e1e38bc3474d280e7b58c",
+      "Description": "complete ssdiag output; unlocked-quadro; post (pre or post)."
+    },
+    {
+      "Path": "attachments/ssdiag/unlocked-quadro-pre.txt",
+      "Category": "ssdiag",
+      "State": "unlocked (01:01:34 boot, Quadro A/B phase)",
+      "Bytes": 58014,
+      "SHA256": "50a370a4c7cba9a9cfc0aec83515755d889592333504ca595c86b501964a61c1",
+      "Description": "complete ssdiag output; unlocked-quadro; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/ssdiag/unlocked-tensor-post.txt",
+      "Category": "ssdiag",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 58014,
+      "SHA256": "716fc9304e11f5247ec49a0c95d16012f5bd8b18406498c5cb668cf9d7a9c90e",
+      "Description": "complete ssdiag output; unlocked-tensor; post (pre or post)."
+    },
+    {
+      "Path": "attachments/ssdiag/unlocked-tensor-pre.txt",
+      "Category": "ssdiag",
+      "State": "unlocked (01:01:34 boot, tensor benchmark phase)",
+      "Bytes": 58014,
+      "SHA256": "2c42e37024f574336bac9ededf85609757508409fdd4573ca211972bc84b1455",
+      "Description": "complete ssdiag output; unlocked-tensor; pre (pre or post)."
+    },
+    {
+      "Path": "attachments/summary/fan100-all-tests-summary-data.json",
+      "Category": "summary",
+      "State": "shared / derived / supporting",
+      "Bytes": 18646,
+      "SHA256": "60ca0268b49e440a57a059296bbf1f7d879eef027cf8fceab71c3bb0bc25949a",
+      "Description": "Consolidated fan-100% all-tests summary (fan100-all-tests-summary-data.json); derived from the raw phase data."
+    },
+    {
+      "Path": "attachments/summary/fan100-all-tests-summary.csv",
+      "Category": "summary",
+      "State": "shared / derived / supporting",
+      "Bytes": 1984,
+      "SHA256": "d56551d608b9f52062dcfe18c078c65c8a818dc431e5c6d4c956402ece11c6d1",
+      "Description": "Consolidated fan-100% all-tests summary (fan100-all-tests-summary.csv); derived from the raw phase data."
+    },
+    {
+      "Path": "attachments/tx.ini",
+      "Category": "configuration",
+      "State": "shared / derived / supporting",
+      "Bytes": 561,
+      "SHA256": "44e4054c7e921dbe29fb30e3dce0c052a7b3bc0b5273c2f0d8258e32396a4ac4",
+      "Description": "Actual F:\\tx.ini used for the dual unlock; only active key is quadro = true; no TPC/GPC, ReBAR, relock, auto-run or Quadro marker."
+    }
+  ],
+  "SourceEvidence": [
+    {
+      "Role": "unlocked tensor+Quadro boot data",
+      "Path": "deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/manifest.json",
+      "Bytes": 35370,
+      "SHA256": "53de8256c39c94bc13a702451234a7df6761346aa4534b366e561b216932d25b"
+    },
+    {
+      "Role": "stock fan-100% baseline data",
+      "Path": "deploy/evidence/rtx3090-fan100-baseline-20270102/manifest.json",
+      "Bytes": 28905,
+      "SHA256": "54670b17426475de193634d0340fad0eb8cd9baf107a6f996649f8e39bf3ccfa"
+    },
+    {
+      "Role": "Quadro OpenGL A/B data",
+      "Path": "deploy/evidence/quadro-opengl-ab-20270102/manifest.json",
+      "Bytes": 35889,
+      "SHA256": "0431d40b22b8525839d4f9c1d32f76dd47c70e6a3de7edba8cc27e3ac95d9647"
+    },
+    {
+      "Role": "fan-100% all-tests summary",
+      "Path": "deploy/evidence/fan100-all-tests-summary-20270102/manifest.json",
+      "Bytes": 10204,
+      "SHA256": "63d087fed022fef4f406e3e361a97762a4ff5183628b26d7a9bc724bf83d5590"
+    },
+    {
+      "Role": "stock 3DMark Time Spy data",
+      "Path": "deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/manifest.json",
+      "Bytes": 18001,
+      "SHA256": "00a0ab13643065db8bc8c8ac1199e8988a27b1ef008283da786d6c2d48360fe6"
+    },
+    {
+      "Role": "unlocked 3DMark Time Spy data",
+      "Path": "deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/manifest.json",
+      "Bytes": 20287,
+      "SHA256": "69a59b9ac4f49d17f084f894a432cfee51c4d480614ca702a4675cfdc075acc4"
+    },
+    {
+      "Role": "GA102 layout build log",
+      "Path": "deploy/ga102-tensor-only-build-20270101.log",
+      "Bytes": 8520,
+      "SHA256": "26a61c8f72f523c69640304a000f1d0184f7f34320ff18d5401672be90aeee59"
+    },
+    {
+      "Role": "GPU-Z hardware inventory",
+      "Path": "deploy/evidence/rtx3090-baseline-20261231/gpuz.txt",
+      "Bytes": 1995,
+      "SHA256": "94dd4781b5b1baebf131fd91ef4c4d6b6df5bc248bf4c6d3d11543ce012beaad"
+    },
+    {
+      "Role": "actual F-drive boot log",
+      "Path": "F:/loader.log",
+      "Bytes": 75586,
+      "SHA256": "fbe6f4f67a0d876e1d75334eaf7a208504dd9d923c29734764715a8318dcced8"
+    },
+    {
+      "Role": "actual F-drive tx.ini",
+      "Path": "F:/tx.ini",
+      "Bytes": 561,
+      "SHA256": "44e4054c7e921dbe29fb30e3dce0c052a7b3bc0b5273c2f0d8258e32396a4ac4"
+    },
+    {
+      "Role": "actual F-drive layout metadata",
+      "Path": "F:/nvuu-stick.json",
+      "Bytes": 708,
+      "SHA256": "de71ff0b907637108363939028272e4807bcff80f22350e028e20be6325f9523"
+    }
+  ],
+  "Runs": [
+    {
+      "Session": "A",
+      "BootLocal": "2027-01-02 00:23:42.500 +08:00",
+      "State": "factory stock, tensor and Quadro stock",
+      "UsedF": false,
+      "Tests": "FurMark six rounds; GEMM 4096/8192; INT8; D2D; 3DMark Time Spy two runs"
+    },
+    {
+      "Session": "B",
+      "BootLocal": "2027-01-02 01:01:34.500 +08:00",
+      "State": "tensor + Quadro unlocked; core 82/84 SM stock",
+      "UsedF": true,
+      "FLoaderLogLastWriteLocal": "2027-01-02 01:01:32.000 +08:00",
+      "Tests": "EFI log; ssdiag and CUDA pre/post; same general tests as A; Quadro OpenGL 5 independent runs (01:31:40-01:31:59)"
+    },
+    {
+      "Session": "C",
+      "BootLocal": "2027-01-02 01:34:05.500 +08:00",
+      "State": "factory stock after normal reboot; current state at capture time",
+      "UsedF": false,
+      "FLoaderLogLastWriteLocal": "2027-01-02 01:01:32.000 +08:00",
+      "Tests": "Quadro OpenGL 5 independent runs (01:37:18-01:37:47) for the stock side of A/B"
+    }
+  ],
+  "Hardware": {
+    "GPU": "NVIDIA GeForce RTX 3090 24 GB, GA102 A1, 10de:2204",
+    "VBIOS": "94.02.59.00.05",
+    "Driver": "617.14 (32.0.16.1714 legacy)",
+    "CPU": "AMD Ryzen 9 5950X",
+    "Board": "MSI MEG X570 GODLIKE (MS-7C34), BIOS 1.L0",
+    "RAM": "32 GiB",
+    "OS": "Windows 11 26H2 Build 26300.10251",
+    "PowerAndCooling": "350 W power limit; fan fixed at 100% by the user for all tests",
+    "Core": "41/42 TPC = 82/84 SM stock; OVR all zero; not a core unlock",
+    "BootAndSecurity": "F: 15.9 GiB FAT32 data partition, not ESP; one-time boot selection; Secure Boot off; HVCI on/runtime clear; CSM not detected; ReBAR enabled"
+  },
+  "ToolVersions": {
+    "nv_uefi_unlocker": "v2.3.0-rc7 TX build, built 2026-12-30 17:47:17 +08:00, official assets, no local source modifications",
+    "ssdiag": "0.9.14",
+    "PyTorch": "2.11.0+cu128 / CUDA 12.8",
+    "FurMark": "2 / OpenGL 3.2.0",
+    "3DMark": "2.32.8919 s64, Time Spy Performance preset P",
+    "QuadroBench": "bench_opengl_quadro.py, SHA-256 84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070, unmodified",
+    "Payload": "v67-ga102-four-plm.bin, 64,000 B, SHA-256 2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197, fnv1a32=0x0fe485ba"
+  },
+  "Caveats": [
+    "This is a combined tensor + Quadro unlock; the core stayed stock at 82/84 SM. General/compute comparisons are combined-state versus stock, not a tensor-only isolation.",
+    "General/compute comparisons use the stock baseline boot 00:23:42 versus the unlocked boot 01:01:34. Quadro A/B uses the unlocked boot 01:01:34 versus the stock boot 01:34:05. Both are observational cross-boot comparisons, not same-boot toggles.",
+    "All tests are from one card and one platform with fan 100%, 350 W and no fixed clocks. No actual CAD application, long soak, S3/S4, full power-cycle, Linux, multi-GPU, other driver or VBIOS was tested.",
+    "Stock raw 0x823808 was 0x01000380 on the 00:23 boot and 0x01100080 on the 01:34 boot; both have effective READOUT_0=0x00000233 and NOT_UNLOCKED. Stock raw SS0/SS1 differed too (0x57420063/0x3 versus 0/0), while READOUT_1 stayed 0x00400080. Verdicts use effective readbacks and the A/B, not raw values alone.",
+    "The optional collect_compat.py triage file was not generated.",
+    "Attachments are byte-for-byte copies of local evidence and are not redacted; review usernames, machine names, local paths, PCI instance IDs and disk GUIDs before public upload."
+  ],
+  "DerivedContainerFiles": [
+    "manifest.json (this file; cannot include its own hash)",
+    "SHA256SUMS.txt (includes manifest.json and all other packaged files except itself)",
+    "3090-ga102-tensor-quadro-feedback.zip and its sibling .sha256 (archive built after this manifest)"
+  ]
+}

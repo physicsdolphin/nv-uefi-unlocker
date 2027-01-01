@@ -1,0 +1,861 @@
+{
+  "title": "RTX 3090 24 GB GA102 — upstream OpenGL Quadro-path A/B (unlocked vs factory stock)",
+  "date": "2027-01-02",
+  "protocol": {
+    "benchmark_script": "bench_opengl_quadro.py",
+    "benchmark_script_source": "https://github.com/hawtmale-oss/ga102-3080ti-research/blob/main/benchmarks/bench_opengl_quadro.py",
+    "benchmark_script_sha256": "84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070",
+    "benchmark_script_unmodified": true,
+    "fbo": "1920x1080",
+    "tris": 640000,
+    "line_primitives": 960000,
+    "warmup_frames_per_workload": 5,
+    "timed_iterations_per_workload": 30,
+    "process_runs_per_phase": 5,
+    "targeted_workloads": [
+      "smooth_lines_960k",
+      "twosided_lit_640k",
+      "cad_twosided_smooth_wire"
+    ],
+    "control_workloads": [
+      "baseline_flat_tris",
+      "polymode_wire_640k"
+    ],
+    "control_note": "baseline_flat_tris is an aliased flat-triangle control; polymode_wire_640k was already QUADRO in the GA102 stock readout and is a control for the poly-mode path."
+  },
+  "published_reference": {
+    "source": "repo/nv-uefi-unlocker-main/docs/evidence/tu106-1f07/quadro-409654-20261229/README.md and release notes 2.3.0-rc6",
+    "ga102_rtx3080ti_reference": {
+      "GL_LINE_SMOOTH": 27.95,
+      "GL_LIGHT_MODEL_TWO_SIDE": 25.68,
+      "combined_wireframe": 30.5
+    },
+    "note": "Reference only; the RTX 3090 A/B is measured by this test in the guest's own two boots."
+  },
+  "phases": {
+    "unlocked": {
+      "status": "complete",
+      "boot": {
+        "Phase": "unlocked",
+        "CapturedLocal": "2027-01-02 01:31:38.654 +08:00",
+        "LastBootUpTimeLocal": "2027-01-02 01:01:34.500 +08:00",
+        "OS": "Microsoft Windows 11 专业工作站版 10.0.26300 Build 26300",
+        "FLoaderLogLastWriteLocal": "2027-01-02 01:01:32.000 +08:00",
+        "BootUsedF": true,
+        "FanPercent": "see nvidia-smi-pre.csv",
+        "PowerLimitW": 350,
+        "BenchScript": "E:\\Workspace\\nVidia_UEFI_Unlock\\deploy\\evidence\\quadro-opengl-ab-20270102\\shared\\bench_opengl_quadro.py",
+        "BenchScriptSha256": "84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070",
+        "Repetitions": 5,
+        "Note": "Protocol: idle GPU, no 3DMark/Steam/FurMark processes, upstream bench_opengl_quadro.py unmodified, 1920x1080 FBO, 5 warmups + 30 timed iterations per workload, 5 independent process runs."
+      },
+      "benchmark_runs": 5,
+      "renderer": [
+        "NVIDIA GeForce RTX 3090/PCIe/SSE2"
+      ],
+      "opengl_version": [
+        "4.6.0 NVIDIA 617.14"
+      ],
+      "fbo": [
+        "1920x1080"
+      ],
+      "tris_per_batch": [
+        640000
+      ],
+      "state_pre": {
+        "quadro_offset": "0x00823808",
+        "quadro": "0x03900888",
+        "quadro_readout_offset": "0x00823814",
+        "quadro_readout": "0x00000300",
+        "gpc0_line": "GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM",
+        "feat_plm": "0xffffffff",
+        "ss0": "0x88888888",
+        "ss1": "0x00000008",
+        "readout_1": "0x00000000",
+        "reconf": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00010301"
+        ],
+        "ovr": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000"
+        ],
+        "tpc_line": "total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)",
+        "tpc_active": 41,
+        "tpc_total": 42,
+        "sm_active": 82,
+        "sm_total": 84,
+        "verdict": "VERDICT [ampere]: UNLOCKED (override values live)",
+        "canary": "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff"
+      },
+      "state_post": {
+        "quadro_offset": "0x00823808",
+        "quadro": "0x03900888",
+        "quadro_readout_offset": "0x00823814",
+        "quadro_readout": "0x00000300",
+        "gpc0_line": "GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM",
+        "feat_plm": "0xffffffff",
+        "ss0": "0x88888888",
+        "ss1": "0x00000008",
+        "readout_1": "0x00000000",
+        "reconf": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00010301"
+        ],
+        "ovr": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000"
+        ],
+        "tpc_line": "total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)",
+        "tpc_active": 41,
+        "tpc_total": 42,
+        "sm_active": 82,
+        "sm_total": 84,
+        "verdict": "VERDICT [ampere]: UNLOCKED (override values live)",
+        "canary": "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff"
+      },
+      "cuda_pre": {
+        "driver_sm_count": 82,
+        "distinct_smid_count": 82,
+        "smid_range": "0..81"
+      },
+      "cuda_post": {
+        "driver_sm_count": 82,
+        "distinct_smid_count": 82,
+        "smid_range": "0..81"
+      },
+      "gpu_error_events": 0,
+      "workloads": {
+        "baseline_flat_tris": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              4247.8,
+              4559.2,
+              4564.9,
+              4310.0,
+              4308.6
+            ],
+            "mean": 4398.1,
+            "median": 4310.0,
+            "stdev_sample": 151.771,
+            "cv_pct": 3.451,
+            "min": 4247.8,
+            "max": 4564.9,
+            "range": 317.1
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              0.235,
+              0.219,
+              0.219,
+              0.232,
+              0.232
+            ],
+            "mean": 0.227,
+            "median": 0.232,
+            "stdev_sample": 0.008,
+            "cv_pct": 3.415,
+            "min": 0.219,
+            "max": 0.235,
+            "range": 0.016
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              2718.6,
+              2917.9,
+              2921.5,
+              2758.4,
+              2757.5
+            ],
+            "mean": 2814.78,
+            "median": 2758.4,
+            "stdev_sample": 97.125,
+            "cv_pct": 3.451,
+            "min": 2718.6,
+            "max": 2921.5,
+            "range": 202.9
+          }
+        },
+        "smooth_lines_960k": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              1386.2,
+              1370.4,
+              1364.5,
+              1389.5,
+              1389.8
+            ],
+            "mean": 1380.08,
+            "median": 1386.2,
+            "stdev_sample": 11.802,
+            "cv_pct": 0.855,
+            "min": 1364.5,
+            "max": 1389.8,
+            "range": 25.3
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              0.721,
+              0.73,
+              0.733,
+              0.72,
+              0.72
+            ],
+            "mean": 0.725,
+            "median": 0.721,
+            "stdev_sample": 0.006,
+            "cv_pct": 0.858,
+            "min": 0.72,
+            "max": 0.733,
+            "range": 0.013
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              1330.8,
+              1315.6,
+              1310.0,
+              1333.9,
+              1334.3
+            ],
+            "mean": 1324.92,
+            "median": 1330.8,
+            "stdev_sample": 11.321,
+            "cv_pct": 0.854,
+            "min": 1310.0,
+            "max": 1334.3,
+            "range": 24.3
+          }
+        },
+        "polymode_wire_640k": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              1347.9,
+              1384.1,
+              1384.9,
+              1347.9,
+              1347.9
+            ],
+            "mean": 1362.54,
+            "median": 1347.9,
+            "stdev_sample": 20.049,
+            "cv_pct": 1.471,
+            "min": 1347.9,
+            "max": 1384.9,
+            "range": 37.0
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              0.742,
+              0.723,
+              0.722,
+              0.742,
+              0.742
+            ],
+            "mean": 0.734,
+            "median": 0.742,
+            "stdev_sample": 0.011,
+            "cv_pct": 1.456,
+            "min": 0.722,
+            "max": 0.742,
+            "range": 0.02
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              862.7,
+              885.8,
+              886.4,
+              862.6,
+              862.6
+            ],
+            "mean": 872.02,
+            "median": 862.7,
+            "stdev_sample": 12.855,
+            "cv_pct": 1.474,
+            "min": 862.6,
+            "max": 886.4,
+            "range": 23.8
+          }
+        },
+        "twosided_lit_640k": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              4535.7,
+              4510.0,
+              4119.4,
+              4494.2,
+              4515.2
+            ],
+            "mean": 4434.9,
+            "median": 4510.0,
+            "stdev_sample": 176.993,
+            "cv_pct": 3.991,
+            "min": 4119.4,
+            "max": 4535.7,
+            "range": 416.3
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              0.22,
+              0.222,
+              0.243,
+              0.223,
+              0.221
+            ],
+            "mean": 0.226,
+            "median": 0.222,
+            "stdev_sample": 0.01,
+            "cv_pct": 4.287,
+            "min": 0.22,
+            "max": 0.243,
+            "range": 0.023
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              2902.8,
+              2886.4,
+              2636.4,
+              2876.3,
+              2889.7
+            ],
+            "mean": 2838.32,
+            "median": 2886.4,
+            "stdev_sample": 113.273,
+            "cv_pct": 3.991,
+            "min": 2636.4,
+            "max": 2902.8,
+            "range": 266.4
+          }
+        },
+        "cad_twosided_smooth_wire": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              923.3,
+              909.8,
+              911.1,
+              910.8,
+              913.3
+            ],
+            "mean": 913.66,
+            "median": 911.1,
+            "stdev_sample": 5.538,
+            "cv_pct": 0.606,
+            "min": 909.8,
+            "max": 923.3,
+            "range": 13.5
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              1.083,
+              1.099,
+              1.098,
+              1.098,
+              1.095
+            ],
+            "mean": 1.095,
+            "median": 1.098,
+            "stdev_sample": 0.007,
+            "cv_pct": 0.608,
+            "min": 1.083,
+            "max": 1.099,
+            "range": 0.016
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              590.9,
+              582.3,
+              583.1,
+              582.9,
+              584.5
+            ],
+            "mean": 584.74,
+            "median": 583.1,
+            "stdev_sample": 3.537,
+            "cv_pct": 0.605,
+            "min": 582.3,
+            "max": 590.9,
+            "range": 8.6
+          }
+        }
+      },
+      "raw_files": [
+        "bench-run1.json",
+        "bench-run2.json",
+        "bench-run3.json",
+        "bench-run4.json",
+        "bench-run5.json"
+      ]
+    },
+    "stock": {
+      "status": "complete",
+      "boot": {
+        "Phase": "stock",
+        "CapturedLocal": "2027-01-02 01:37:16.442 +08:00",
+        "LastBootUpTimeLocal": "2027-01-02 01:34:05.500 +08:00",
+        "OS": "Microsoft Windows 11 专业工作站版 10.0.26300 Build 26300",
+        "FLoaderLogLastWriteLocal": "2027-01-02 01:01:32.000 +08:00",
+        "BootUsedF": false,
+        "FanPercent": "see nvidia-smi-pre.csv",
+        "PowerLimitW": 350,
+        "BenchScript": "E:\\Workspace\\nVidia_UEFI_Unlock\\deploy\\evidence\\quadro-opengl-ab-20270102\\shared\\bench_opengl_quadro.py",
+        "BenchScriptSha256": "84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070",
+        "Repetitions": 5,
+        "Note": "Protocol: idle GPU, no 3DMark/Steam/FurMark processes, upstream bench_opengl_quadro.py unmodified, 1920x1080 FBO, 5 warmups + 30 timed iterations per workload, 5 independent process runs."
+      },
+      "benchmark_runs": 5,
+      "renderer": [
+        "NVIDIA GeForce RTX 3090/PCIe/SSE2"
+      ],
+      "opengl_version": [
+        "4.6.0 NVIDIA 617.14"
+      ],
+      "fbo": [
+        "1920x1080"
+      ],
+      "tris_per_batch": [
+        640000
+      ],
+      "state_pre": {
+        "quadro_offset": "0x00823808",
+        "quadro": "0x01100080",
+        "quadro_readout_offset": "0x00823814",
+        "quadro_readout": "0x00000233",
+        "gpc0_line": "GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM",
+        "feat_plm": "0xffffff8f",
+        "ss0": "0x00000000",
+        "ss1": "0x00000000",
+        "readout_1": "0x00400080",
+        "reconf": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00010301"
+        ],
+        "ovr": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000"
+        ],
+        "tpc_line": "total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)",
+        "tpc_active": 41,
+        "tpc_total": 42,
+        "sm_active": 82,
+        "sm_total": 84,
+        "verdict": "VERDICT [ampere]: NOT_UNLOCKED",
+        "canary": "CANARY: cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)"
+      },
+      "state_post": {
+        "quadro_offset": "0x00823808",
+        "quadro": "0x01100080",
+        "quadro_readout_offset": "0x00823814",
+        "quadro_readout": "0x00000233",
+        "gpc0_line": "GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM",
+        "feat_plm": "0xffffff8f",
+        "ss0": "0x00000000",
+        "ss1": "0x00000000",
+        "readout_1": "0x00400080",
+        "reconf": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00010301"
+        ],
+        "ovr": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000"
+        ],
+        "tpc_line": "total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)",
+        "tpc_active": 41,
+        "tpc_total": 42,
+        "sm_active": 82,
+        "sm_total": 84,
+        "verdict": "VERDICT [ampere]: NOT_UNLOCKED",
+        "canary": "CANARY: cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)"
+      },
+      "cuda_pre": {
+        "driver_sm_count": 82,
+        "distinct_smid_count": 82,
+        "smid_range": "0..81"
+      },
+      "cuda_post": {
+        "driver_sm_count": 82,
+        "distinct_smid_count": 82,
+        "smid_range": "0..81"
+      },
+      "gpu_error_events": 0,
+      "workloads": {
+        "baseline_flat_tris": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              4353.4,
+              4568.4,
+              4569.2,
+              4392.3,
+              4372.3
+            ],
+            "mean": 4451.12,
+            "median": 4392.3,
+            "stdev_sample": 108.304,
+            "cv_pct": 2.433,
+            "min": 4353.4,
+            "max": 4569.2,
+            "range": 215.8
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              0.23,
+              0.219,
+              0.219,
+              0.228,
+              0.229
+            ],
+            "mean": 0.225,
+            "median": 0.228,
+            "stdev_sample": 0.006,
+            "cv_pct": 2.455,
+            "min": 0.219,
+            "max": 0.23,
+            "range": 0.011
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              2786.2,
+              2923.8,
+              2924.3,
+              2811.1,
+              2798.3
+            ],
+            "mean": 2848.74,
+            "median": 2811.1,
+            "stdev_sample": 69.31,
+            "cv_pct": 2.433,
+            "min": 2786.2,
+            "max": 2924.3,
+            "range": 138.1
+          }
+        },
+        "smooth_lines_960k": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              44.6,
+              44.4,
+              43.9,
+              44.7,
+              44.1
+            ],
+            "mean": 44.34,
+            "median": 44.4,
+            "stdev_sample": 0.336,
+            "cv_pct": 0.758,
+            "min": 43.9,
+            "max": 44.7,
+            "range": 0.8
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              22.406,
+              22.506,
+              22.764,
+              22.366,
+              22.655
+            ],
+            "mean": 22.539,
+            "median": 22.506,
+            "stdev_sample": 0.168,
+            "cv_pct": 0.745,
+            "min": 22.366,
+            "max": 22.764,
+            "range": 0.398
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              42.8,
+              42.7,
+              42.2,
+              42.9,
+              42.4
+            ],
+            "mean": 42.6,
+            "median": 42.7,
+            "stdev_sample": 0.292,
+            "cv_pct": 0.684,
+            "min": 42.2,
+            "max": 42.9,
+            "range": 0.7
+          }
+        },
+        "polymode_wire_640k": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              1618.5,
+              1619.0,
+              1619.3,
+              1619.5,
+              1580.1
+            ],
+            "mean": 1611.28,
+            "median": 1619.0,
+            "stdev_sample": 17.434,
+            "cv_pct": 1.082,
+            "min": 1580.1,
+            "max": 1619.5,
+            "range": 39.4
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              0.618,
+              0.618,
+              0.618,
+              0.617,
+              0.633
+            ],
+            "mean": 0.621,
+            "median": 0.618,
+            "stdev_sample": 0.007,
+            "cv_pct": 1.101,
+            "min": 0.617,
+            "max": 0.633,
+            "range": 0.016
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              1035.9,
+              1036.2,
+              1036.4,
+              1036.5,
+              1011.3
+            ],
+            "mean": 1031.26,
+            "median": 1036.2,
+            "stdev_sample": 11.16,
+            "cv_pct": 1.082,
+            "min": 1011.3,
+            "max": 1036.5,
+            "range": 25.2
+          }
+        },
+        "twosided_lit_640k": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              157.8,
+              157.6,
+              156.6,
+              156.3,
+              156.7
+            ],
+            "mean": 157.0,
+            "median": 156.7,
+            "stdev_sample": 0.66,
+            "cv_pct": 0.42,
+            "min": 156.3,
+            "max": 157.8,
+            "range": 1.5
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              6.338,
+              6.343,
+              6.384,
+              6.4,
+              6.381
+            ],
+            "mean": 6.369,
+            "median": 6.381,
+            "stdev_sample": 0.027,
+            "cv_pct": 0.428,
+            "min": 6.338,
+            "max": 6.4,
+            "range": 0.062
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              101.0,
+              100.9,
+              100.2,
+              100.0,
+              100.3
+            ],
+            "mean": 100.48,
+            "median": 100.3,
+            "stdev_sample": 0.444,
+            "cv_pct": 0.442,
+            "min": 100.0,
+            "max": 101.0,
+            "range": 1.0
+          }
+        },
+        "cad_twosided_smooth_wire": {
+          "fps": {
+            "n": 5,
+            "runs": [
+              27.6,
+              27.7,
+              27.7,
+              27.7,
+              27.7
+            ],
+            "mean": 27.68,
+            "median": 27.7,
+            "stdev_sample": 0.045,
+            "cv_pct": 0.162,
+            "min": 27.6,
+            "max": 27.7,
+            "range": 0.1
+          },
+          "ms_per_frame": {
+            "n": 5,
+            "runs": [
+              36.187,
+              36.15,
+              36.142,
+              36.162,
+              36.145
+            ],
+            "mean": 36.157,
+            "median": 36.15,
+            "stdev_sample": 0.018,
+            "cv_pct": 0.051,
+            "min": 36.142,
+            "max": 36.187,
+            "range": 0.045
+          },
+          "mprims_per_s": {
+            "n": 5,
+            "runs": [
+              17.7,
+              17.7,
+              17.7,
+              17.7,
+              17.7
+            ],
+            "mean": 17.7,
+            "median": 17.7,
+            "stdev_sample": 0.0,
+            "cv_pct": 0.0,
+            "min": 17.7,
+            "max": 17.7,
+            "range": 0.0
+          }
+        }
+      },
+      "raw_files": [
+        "bench-run1.json",
+        "bench-run2.json",
+        "bench-run3.json",
+        "bench-run4.json",
+        "bench-run5.json"
+      ]
+    }
+  },
+  "comparison": {
+    "status": "complete",
+    "workloads": {
+      "baseline_flat_tris": {
+        "unlocked_mean_fps": 4398.1,
+        "stock_mean_fps": 4451.12,
+        "mean_speedup": 0.99,
+        "unlocked_median_fps": 4310.0,
+        "stock_median_fps": 4392.3,
+        "median_speedup": 0.98,
+        "unlocked_over_stock_pct": -1.2
+      },
+      "smooth_lines_960k": {
+        "unlocked_mean_fps": 1380.08,
+        "stock_mean_fps": 44.34,
+        "mean_speedup": 31.12,
+        "unlocked_median_fps": 1386.2,
+        "stock_median_fps": 44.4,
+        "median_speedup": 31.22,
+        "unlocked_over_stock_pct": 3012.5
+      },
+      "polymode_wire_640k": {
+        "unlocked_mean_fps": 1362.54,
+        "stock_mean_fps": 1611.28,
+        "mean_speedup": 0.85,
+        "unlocked_median_fps": 1347.9,
+        "stock_median_fps": 1619.0,
+        "median_speedup": 0.83,
+        "unlocked_over_stock_pct": -15.4
+      },
+      "twosided_lit_640k": {
+        "unlocked_mean_fps": 4434.9,
+        "stock_mean_fps": 157.0,
+        "mean_speedup": 28.25,
+        "unlocked_median_fps": 4510.0,
+        "stock_median_fps": 156.7,
+        "median_speedup": 28.78,
+        "unlocked_over_stock_pct": 2724.8
+      },
+      "cad_twosided_smooth_wire": {
+        "unlocked_mean_fps": 913.66,
+        "stock_mean_fps": 27.68,
+        "mean_speedup": 33.01,
+        "unlocked_median_fps": 911.1,
+        "stock_median_fps": 27.7,
+        "median_speedup": 32.89,
+        "unlocked_over_stock_pct": 3200.8
+      }
+    }
+  }
+}

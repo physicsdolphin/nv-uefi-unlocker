@@ -1,0 +1,14 @@
+﻿{
+    "Phase":  "unlocked",
+    "CapturedLocal":  "2027-01-02 01:31:38.654 +08:00",
+    "LastBootUpTimeLocal":  "2027-01-02 01:01:34.500 +08:00",
+    "OS":  "Microsoft Windows 11 专业工作站版 10.0.26300 Build 26300",
+    "FLoaderLogLastWriteLocal":  "2027-01-02 01:01:32.000 +08:00",
+    "BootUsedF":  true,
+    "FanPercent":  "see nvidia-smi-pre.csv",
+    "PowerLimitW":  350,
+    "BenchScript":  "E:\\Workspace\\nVidia_UEFI_Unlock\\deploy\\evidence\\quadro-opengl-ab-20270102\\shared\\bench_opengl_quadro.py",
+    "BenchScriptSha256":  "84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070",
+    "Repetitions":  5,
+    "Note":  "Protocol: idle GPU, no 3DMark/Steam/FurMark processes, upstream bench_opengl_quadro.py unmodified, 1920x1080 FBO, 5 warmups + 30 timed iterations per workload, 5 independent process runs."
+}

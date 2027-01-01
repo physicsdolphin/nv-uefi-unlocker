@@ -1,0 +1,24 @@
+﻿category,metric,unit,stock,unlocked,delta_pct,unlocked_over_stock_ratio,note
+FurMark,All six rounds mean,score,14044.833,14044.833,0.0,1.0,six consecutive rounds; all-six contains warm-up variation
+FurMark,Run 3-6 plateau mean,score,13985.75,13989.25,0.025,1.0003,tighter thermal plateau; recommended graphic-state comparison
+GEMM,4096^3 FP16,TFLOPS,67.1,111.1,65.574,1.6557,
+GEMM,4096^3 BF16,TFLOPS,68.01,113.11,66.314,1.6631,
+GEMM,4096^3 TF32,TFLOPS,33.79,55.64,64.664,1.6466,
+GEMM,4096^3 FP32,TFLOPS,22.81,22.8,-0.044,0.9996,FP32 strict is control
+GEMM,8192^3 FP16,TFLOPS,66.89,106.14,58.678,1.5868,
+GEMM,8192^3 BF16,TFLOPS,68.595,109.57,59.735,1.5973,
+GEMM,8192^3 TF32,TFLOPS,36.525,60.64,66.023,1.6602,
+GEMM,8192^3 FP32,TFLOPS,23.525,23.7,0.744,1.0074,FP32 strict is control
+INT8,4096^3 int8,TOPS,65.40824870662959,65.40824870662959,0.0,1.0,
+D2D,256 MiB copy,GB/s,837.5207752759324,832.8641510670442,-0.556,0.9944,single sample
+3DMark,Time Spy overall,score,17113.5,17119,0.032,1.0003,mean of two Time Spy runs
+3DMark,Time Spy Graphics,score,18935,18928.5,-0.034,0.9997,mean of two Time Spy runs
+3DMark,Time Spy CPU,score,11079,11105,0.235,1.0023,mean of two Time Spy runs
+3DMark,Graphics Test 1,FPS,124.08,124.315,0.189,1.0019,mean of two Time Spy runs
+3DMark,Graphics Test 2,FPS,108.045,107.805,-0.222,0.9978,mean of two Time Spy runs
+3DMark,CPU test,FPS,37.225,37.31,0.228,1.0023,mean of two Time Spy runs
+Quadro OpenGL,GL_LINE_SMOOTH smooth lines,FPS,44.34,1380.08,3012.5,31.12,target; mean of five process runs
+Quadro OpenGL,GL_LIGHT_MODEL_TWO_SIDE,FPS,157.0,4434.9,2724.8,28.25,target; mean of five process runs
+Quadro OpenGL,CAD two-sided smooth wire,FPS,27.68,913.66,3200.8,33.01,target; mean of five process runs
+Quadro OpenGL,Flat triangles control,FPS,4451.12,4398.1,-1.2,0.99,control; mean of five process runs
+Quadro OpenGL,Polygon-mode wire control (stock already QUADRO),FPS,1611.28,1362.54,-15.4,0.85,control; mean of five process runs

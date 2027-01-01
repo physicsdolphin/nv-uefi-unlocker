@@ -1,0 +1,10 @@
+TAG=rtx3090-tensor-quadro-fan100-4096
+at=2027-01-02 01:11:14
+torch=2.11.0+cu128 cuda=12.8
+dev=NVIDIA GeForce RTX 3090 cc=8.6 vram=23GB
+N=4096 iters=400 warmup=3
+fp16: median=1.24ms FP=111.10 TFLOPS clock_med=900/1590MHz power_med=63/93W relerr=0.0005 ok=True
+bf16: median=1.22ms FP=113.11 TFLOPS clock_med=1762/1905MHz power_med=251/287W relerr=0.0036 ok=True
+tf32: median=2.47ms FP=55.64 TFLOPS clock_med=1590/1875MHz power_med=300/338W relerr=0.0140 ok=True
+fp32: median=6.03ms FP=22.80 TFLOPS clock_med=1590/1875MHz power_med=344/350W relerr=0.0000 ok=True
+BENCH_DONE rtx3090-tensor-quadro-fan100-4096

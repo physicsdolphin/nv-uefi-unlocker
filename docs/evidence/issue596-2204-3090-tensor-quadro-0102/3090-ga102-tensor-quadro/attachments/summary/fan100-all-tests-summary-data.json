@@ -1,0 +1,603 @@
+{
+  "title": "RTX 3090 24 GB GA102 — 风扇 100% 全部测试汇总（出厂 stock / 张量+Quadro 解锁）",
+  "date": "2027-01-02",
+  "scope": "All tests completed with the user-set fan 100% and 350 W across three boots: stock general baseline (00:23 boot), tensor+Quadro unlocked (01:01 boot), and factory-stock Quadro OpenGL A/B (01:34 boot). The core TPC matrix remained 82/84 SM stock throughout.",
+  "test_conditions": {
+    "fan": "100% (user-set; session did not modify fan control)",
+    "power_limit_w": 350,
+    "driver": "617.14 (32.0.16.1714 legacy)",
+    "gpu": "NVIDIA GeForce RTX 3090 24 GB GA102 10de:2204, 82/84 SM stock",
+    "core": "stock 82/84 SM in all phases; not a core unlock",
+    "background": "Quadro A/B sessions had 3DMark/Steam/FurMark closed; general baseline/unlocked tests used the same boot with no other benchmark running"
+  },
+  "sessions": [
+    {
+      "id": "stock_general",
+      "boot_local": "2027-01-02 00:23:42.500 +08:00",
+      "state": "stock 82/84 SM, tensor/Quadro stock, OVR all zero",
+      "tests": [
+        "FurMark six rounds",
+        "GEMM 4096/8192",
+        "INT8",
+        "D2D",
+        "3DMark Time Spy two runs"
+      ]
+    },
+    {
+      "id": "unlocked_general",
+      "boot_local": "2027-01-02 01:01:34.500 +08:00",
+      "state": "tensor/SS and Quadro unlocked; core 82/84 SM stock, OVR all zero",
+      "tests": [
+        "FurMark six rounds",
+        "GEMM 4096/8192",
+        "INT8",
+        "D2D",
+        "3DMark Time Spy two runs"
+      ]
+    },
+    {
+      "id": "stock_quadro_ab",
+      "boot_local": "2027-01-02 01:34:05.500 +08:00",
+      "state": "factory stock 82/84 SM, tensor/Quadro stock, OVR all zero",
+      "tests": [
+        "OpenGL Quadro-path benchmark five runs (upstream script)"
+      ]
+    }
+  ],
+  "unlock_state": {
+    "stock_effective": {
+      "feat_plm": "0xffffff8f",
+      "ss0": "0x00000000",
+      "ss1": "0x00000000",
+      "readout_1": "0x00400080",
+      "quadro": "0x01100080",
+      "quadro_readout": "0x00000233",
+      "verdict": "VERDICT [ampere]: NOT_UNLOCKED",
+      "core_sm": "82/84 SM",
+      "ovr": "all zero"
+    },
+    "unlocked_effective": {
+      "feat_plm": "0xffffffff",
+      "ss0": "0x88888888",
+      "ss1": "0x00000008",
+      "readout_1": "0x00000000",
+      "quadro": "0x03900888",
+      "quadro_readout": "0x00000300",
+      "verdict": "VERDICT [ampere]: UNLOCKED (override values live)",
+      "core_sm": "82/84 SM",
+      "ovr": "all zero"
+    }
+  },
+  "furmark": {
+    "protocol": "FurMark 2 OpenGL, 1920x1080, AA Off, 60 s per round, six consecutive rounds, 350 W, fan 100%",
+    "stock": {
+      "boot_local": "2027-01-02 00:23:42.500 +08:00",
+      "runs": [
+        14258,
+        14068,
+        14010,
+        13969,
+        13961,
+        14003
+      ],
+      "all_six_mean": 14044.833,
+      "all_six_cv_pct": 0.791,
+      "runs_2_to_6_mean": 14002.2,
+      "runs_3_to_6_plateau_mean": 13985.75,
+      "runs_3_to_6_plateau_cv_pct": 0.174,
+      "temperature_power": {
+        "max_temp_c": [
+          55.0,
+          59.0
+        ],
+        "max_hotspot_c": [
+          69.0,
+          73.0
+        ],
+        "avg_power_w": [
+          345.6,
+          348.1
+        ]
+      }
+    },
+    "unlocked": {
+      "boot_local": "2027-01-02 01:01:34.500 +08:00",
+      "runs": [
+        14156,
+        14156,
+        14006,
+        13995,
+        13975,
+        13981
+      ],
+      "all_six_mean": 14044.833,
+      "all_six_cv_pct": 0.618,
+      "runs_2_to_6_mean": 14022.6,
+      "runs_3_to_6_plateau_mean": 13989.25,
+      "runs_3_to_6_plateau_cv_pct": 0.1,
+      "temperature_power": {
+        "max_temp_c": [
+          55.0,
+          59.0
+        ],
+        "max_hotspot_c": [
+          69.0,
+          73.0
+        ],
+        "avg_power_w": [
+          346.2,
+          348.0
+        ]
+      }
+    },
+    "comparison": {
+      "all_six_mean_delta_pct": 0.0,
+      "all_six_mean_ratio": 1.0,
+      "runs_2_to_6_mean_delta_pct": 0.146,
+      "plateau_mean_delta_pct": 0.025,
+      "plateau_mean_ratio": 1.0003,
+      "note": "The all-six means are identical; the tighter Run 3-6 plateau is used for the unlocked state because the first two rounds are high. Difference is within thermal/run variation."
+    }
+  },
+  "gemm": {
+    "4096": {
+      "unit": "TFLOPS",
+      "stock": {
+        "fp16": 67.1,
+        "bf16": 68.01,
+        "tf32": 33.79,
+        "fp32": 22.81
+      },
+      "unlocked": {
+        "fp16": 111.1,
+        "bf16": 113.11,
+        "tf32": 55.64,
+        "fp32": 22.8
+      },
+      "delta_pct": {
+        "fp16": 65.574,
+        "bf16": 66.314,
+        "tf32": 64.664,
+        "fp32": -0.044
+      },
+      "ratio": {
+        "fp16": 1.6557,
+        "bf16": 1.6631,
+        "tf32": 1.6466,
+        "fp32": 0.9996
+      },
+      "note": "4096^3 single run, 400 iterations; 3 warmups, median TFLOPS."
+    },
+    "8192": {
+      "unit": "TFLOPS",
+      "stock": {
+        "fp16": 66.89,
+        "bf16": 68.595,
+        "tf32": 36.525,
+        "fp32": 23.525
+      },
+      "unlocked": {
+        "fp16": 106.14,
+        "bf16": 109.57,
+        "tf32": 60.64,
+        "fp32": 23.7
+      },
+      "delta_pct": {
+        "fp16": 58.678,
+        "bf16": 59.735,
+        "tf32": 66.023,
+        "fp32": 0.744
+      },
+      "ratio": {
+        "fp16": 1.5868,
+        "bf16": 1.5973,
+        "tf32": 1.6602,
+        "fp32": 1.0074
+      },
+      "note": "4096^3 single run, 400 iterations; 8192^3 mean of two runs, 100 iterations each."
+    }
+  },
+  "misc": {
+    "int8": {
+      "unit": "TOPS",
+      "stock": 65.40824870662959,
+      "unlocked": 65.40824870662959,
+      "delta_pct": 0.0,
+      "ratio": 1.0
+    },
+    "d2d": {
+      "unit": "GB/s",
+      "stock": 837.5207752759324,
+      "unlocked": 832.8641510670442,
+      "delta_pct": -0.556,
+      "ratio": 0.9944
+    },
+    "fp8": "not applicable: sm_86 below the >=8.9 requirement of torch._scaled_mm"
+  },
+  "threedmark": {
+    "test": "3DMark Time Spy Performance (P), Advanced, fullscreen, VSync off; 2560x1440 graphics render, 1920x1080 CPU test",
+    "stock": {
+      "boot_local": "2027-01-02 00:23:42.500 +08:00",
+      "runs": [
+        {
+          "overall": 17183,
+          "graphics": 18943,
+          "cpu": 11257
+        },
+        {
+          "overall": 17044,
+          "graphics": 18927,
+          "cpu": 10901
+        }
+      ],
+      "metrics": {
+        "overall": 17113.5,
+        "graphics": 18935,
+        "cpu": 11079,
+        "graphics_test_1": 124.08,
+        "graphics_test_2": 108.045,
+        "cpu_test": 37.225
+      },
+      "telemetry_range": {
+        "temp_max_c": [
+          58.41,
+          59.25
+        ],
+        "temp_avg_hot_c": [
+          54.28,
+          55.27
+        ],
+        "temp_avg_all_c": [
+          47.49,
+          48.77
+        ],
+        "core_clock_max_mhz": [
+          1920.0,
+          1920.0
+        ],
+        "core_clock_max_hot_mhz": [
+          1830.0,
+          1800.0
+        ],
+        "core_clock_median_hot_mhz": [
+          1755.0,
+          1749.06
+        ],
+        "core_clock_p10_hot_mhz": [
+          1725.0,
+          1710.0
+        ]
+      }
+    },
+    "unlocked": {
+      "boot_local": "2027-01-02 01:01:34.500 +08:00",
+      "runs": [
+        {
+          "overall": 17098,
+          "graphics": 18921,
+          "cpu": 11061
+        },
+        {
+          "overall": 17140,
+          "graphics": 18936,
+          "cpu": 11149
+        }
+      ],
+      "metrics": {
+        "overall": 17119,
+        "graphics": 18928.5,
+        "cpu": 11105,
+        "graphics_test_1": 124.315,
+        "graphics_test_2": 107.805,
+        "cpu_test": 37.31
+      },
+      "telemetry_range": {
+        "temp_max_c": [
+          58.41,
+          59.31
+        ],
+        "temp_avg_hot_c": [
+          53.88,
+          55.46
+        ],
+        "temp_avg_all_c": [
+          47.41,
+          48.63
+        ],
+        "core_clock_max_mhz": [
+          1935.0,
+          1935.0
+        ],
+        "core_clock_max_hot_mhz": [
+          1859.78,
+          1830.0
+        ],
+        "core_clock_median_hot_mhz": [
+          1740.72,
+          1740.08
+        ],
+        "core_clock_p10_hot_mhz": [
+          1710.02,
+          1710.0
+        ]
+      }
+    },
+    "comparison": {
+      "overall": {
+        "unit": "score",
+        "stock": 17113.5,
+        "unlocked": 17119,
+        "delta_pct": 0.032,
+        "ratio": 1.0003
+      },
+      "graphics": {
+        "unit": "score",
+        "stock": 18935,
+        "unlocked": 18928.5,
+        "delta_pct": -0.034,
+        "ratio": 0.9997
+      },
+      "cpu": {
+        "unit": "score",
+        "stock": 11079,
+        "unlocked": 11105,
+        "delta_pct": 0.235,
+        "ratio": 1.0023
+      },
+      "graphics_test_1": {
+        "unit": "FPS",
+        "stock": 124.08,
+        "unlocked": 124.315,
+        "delta_pct": 0.189,
+        "ratio": 1.0019
+      },
+      "graphics_test_2": {
+        "unit": "FPS",
+        "stock": 108.045,
+        "unlocked": 107.805,
+        "delta_pct": -0.222,
+        "ratio": 0.9978
+      },
+      "cpu_test": {
+        "unit": "FPS",
+        "stock": 37.225,
+        "unlocked": 37.31,
+        "delta_pct": 0.228,
+        "ratio": 1.0023
+      }
+    },
+    "note": "Two regular Time Spy benchmark runs per phase; stock and unlocked are different boots. The test archives do not contain a fan-speed or unlock-state field."
+  },
+  "quadro_opengl": {
+    "protocol": {
+      "benchmark_script": "bench_opengl_quadro.py",
+      "benchmark_script_source": "https://github.com/hawtmale-oss/ga102-3080ti-research/blob/main/benchmarks/bench_opengl_quadro.py",
+      "benchmark_script_sha256": "84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070",
+      "benchmark_script_unmodified": true,
+      "fbo": "1920x1080",
+      "tris": 640000,
+      "line_primitives": 960000,
+      "warmup_frames_per_workload": 5,
+      "timed_iterations_per_workload": 30,
+      "process_runs_per_phase": 5,
+      "targeted_workloads": [
+        "smooth_lines_960k",
+        "twosided_lit_640k",
+        "cad_twosided_smooth_wire"
+      ],
+      "control_workloads": [
+        "baseline_flat_tris",
+        "polymode_wire_640k"
+      ],
+      "control_note": "baseline_flat_tris is an aliased flat-triangle control; polymode_wire_640k was already QUADRO in the GA102 stock readout and is a control for the poly-mode path."
+    },
+    "published_reference": {
+      "source": "repo/nv-uefi-unlocker-main/docs/evidence/tu106-1f07/quadro-409654-20261229/README.md and release notes 2.3.0-rc6",
+      "ga102_rtx3080ti_reference": {
+        "GL_LINE_SMOOTH": 27.95,
+        "GL_LIGHT_MODEL_TWO_SIDE": 25.68,
+        "combined_wireframe": 30.5
+      },
+      "note": "Reference only; the RTX 3090 A/B is measured by this test in the guest's own two boots."
+    },
+    "stock": {
+      "boot_local": "2027-01-02 01:34:05.500 +08:00",
+      "state": {
+        "quadro_offset": "0x00823808",
+        "quadro": "0x01100080",
+        "quadro_readout_offset": "0x00823814",
+        "quadro_readout": "0x00000233",
+        "gpc0_line": "GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM",
+        "feat_plm": "0xffffff8f",
+        "ss0": "0x00000000",
+        "ss1": "0x00000000",
+        "readout_1": "0x00400080",
+        "reconf": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00010301"
+        ],
+        "ovr": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000"
+        ],
+        "tpc_line": "total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)",
+        "tpc_active": 41,
+        "tpc_total": 42,
+        "sm_active": 82,
+        "sm_total": 84,
+        "verdict": "VERDICT [ampere]: NOT_UNLOCKED",
+        "canary": "CANARY: cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)"
+      },
+      "workloads": {
+        "baseline_flat_tris": {
+          "mean_fps": 4451.12,
+          "median_fps": 4392.3,
+          "cv_pct": 2.433
+        },
+        "smooth_lines_960k": {
+          "mean_fps": 44.34,
+          "median_fps": 44.4,
+          "cv_pct": 0.758
+        },
+        "polymode_wire_640k": {
+          "mean_fps": 1611.28,
+          "median_fps": 1619.0,
+          "cv_pct": 1.082
+        },
+        "twosided_lit_640k": {
+          "mean_fps": 157.0,
+          "median_fps": 156.7,
+          "cv_pct": 0.42
+        },
+        "cad_twosided_smooth_wire": {
+          "mean_fps": 27.68,
+          "median_fps": 27.7,
+          "cv_pct": 0.162
+        }
+      }
+    },
+    "unlocked": {
+      "boot_local": "2027-01-02 01:01:34.500 +08:00",
+      "state": {
+        "quadro_offset": "0x00823808",
+        "quadro": "0x03900888",
+        "quadro_readout_offset": "0x00823814",
+        "quadro_readout": "0x00000300",
+        "gpc0_line": "GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM",
+        "feat_plm": "0xffffffff",
+        "ss0": "0x88888888",
+        "ss1": "0x00000008",
+        "readout_1": "0x00000000",
+        "reconf": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00010301"
+        ],
+        "ovr": [
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000",
+          "0x00000000"
+        ],
+        "tpc_line": "total: 41/42 TPC active = 82/84 SM (GA102: 7 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)",
+        "tpc_active": 41,
+        "tpc_total": 42,
+        "sm_active": 82,
+        "sm_total": 84,
+        "verdict": "VERDICT [ampere]: UNLOCKED (override values live)",
+        "canary": "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff"
+      },
+      "workloads": {
+        "baseline_flat_tris": {
+          "mean_fps": 4398.1,
+          "median_fps": 4310.0,
+          "cv_pct": 3.451
+        },
+        "smooth_lines_960k": {
+          "mean_fps": 1380.08,
+          "median_fps": 1386.2,
+          "cv_pct": 0.855
+        },
+        "polymode_wire_640k": {
+          "mean_fps": 1362.54,
+          "median_fps": 1347.9,
+          "cv_pct": 1.471
+        },
+        "twosided_lit_640k": {
+          "mean_fps": 4434.9,
+          "median_fps": 4510.0,
+          "cv_pct": 3.991
+        },
+        "cad_twosided_smooth_wire": {
+          "mean_fps": 913.66,
+          "median_fps": 911.1,
+          "cv_pct": 0.606
+        }
+      }
+    },
+    "comparison": {
+      "baseline_flat_tris": {
+        "unlocked_mean_fps": 4398.1,
+        "stock_mean_fps": 4451.12,
+        "mean_speedup": 0.99,
+        "unlocked_median_fps": 4310.0,
+        "stock_median_fps": 4392.3,
+        "median_speedup": 0.98,
+        "unlocked_over_stock_pct": -1.2
+      },
+      "smooth_lines_960k": {
+        "unlocked_mean_fps": 1380.08,
+        "stock_mean_fps": 44.34,
+        "mean_speedup": 31.12,
+        "unlocked_median_fps": 1386.2,
+        "stock_median_fps": 44.4,
+        "median_speedup": 31.22,
+        "unlocked_over_stock_pct": 3012.5
+      },
+      "polymode_wire_640k": {
+        "unlocked_mean_fps": 1362.54,
+        "stock_mean_fps": 1611.28,
+        "mean_speedup": 0.85,
+        "unlocked_median_fps": 1347.9,
+        "stock_median_fps": 1619.0,
+        "median_speedup": 0.83,
+        "unlocked_over_stock_pct": -15.4
+      },
+      "twosided_lit_640k": {
+        "unlocked_mean_fps": 4434.9,
+        "stock_mean_fps": 157.0,
+        "mean_speedup": 28.25,
+        "unlocked_median_fps": 4510.0,
+        "stock_median_fps": 156.7,
+        "median_speedup": 28.78,
+        "unlocked_over_stock_pct": 2724.8
+      },
+      "cad_twosided_smooth_wire": {
+        "unlocked_mean_fps": 913.66,
+        "stock_mean_fps": 27.68,
+        "mean_speedup": 33.01,
+        "unlocked_median_fps": 911.1,
+        "stock_median_fps": 27.7,
+        "median_speedup": 32.89,
+        "unlocked_over_stock_pct": 3200.8
+      }
+    },
+    "note": "Upstream bench_opengl_quadro.py, SHA-256 84e16f59..., 1920x1080 FBO, 640k tris / 960k lines, five independent process runs per phase, no background GPU apps."
+  },
+  "key_findings": [
+    "FP16/BF16/TF32 GEMM in the unlocked state is 58.7-66.3% higher than stock at 350 W/fan 100%; FP32 strict is the control and remains flat.",
+    "FurMark OpenGL and 3DMark Time Spy graphics show no meaningful gain (FurMark all-six means identical, plateau +0.025%; Time Spy Graphics -0.034%).",
+    "Quadro-specialized OpenGL paths improve 28.25x-33.01x, while the two control workloads show no gain (0.99x and 0.85x).",
+    "INT8 and D2D are unchanged (0.00% and -0.56%); FP8 is not applicable on sm_86.",
+    "All phases remained core-stock 82/84 SM; the unlock was volatile and was not present in the post-reboot factory-stock phase."
+  ],
+  "caveats": [
+    "The stock general baseline, unlocked general state, and factory-stock Quadro A/B were captured in three different boots; comparisons are observational, not same-boot controlled A/B.",
+    "No core unlock was attempted; 82/84 SM was constant. Tensor/Quadro state was read back independently before/after the relevant sessions.",
+    "Fan was user-set to 100%; the session did not modify fan control, power limit, clocks, VBIOS, or drivers.",
+    "FurMark/Time Spy use general raster graphics and do not exercise the specialized Quadro paths; their lack of gain is consistent with the targeted OpenGL A/B.",
+    "No long-duration stress, actual CAD application test, memory stress, S3/S4, Linux, or multi-GPU data were collected."
+  ],
+  "sources": {
+    "stock_general": "deploy/evidence/rtx3090-fan100-baseline-20270102/rtx3090-fan100-baseline-data.json",
+    "unlocked_general": "deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/rtx3090-tensor-quadro-fan100-data.json",
+    "quadro_ab": "deploy/evidence/quadro-opengl-ab-20270102/analysis.json"
+  }
+}

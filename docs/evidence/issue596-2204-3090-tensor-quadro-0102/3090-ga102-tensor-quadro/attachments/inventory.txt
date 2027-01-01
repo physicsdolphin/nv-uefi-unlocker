@@ -1,0 +1,76 @@
+﻿===== ssdiag inventory v0.9.14 (read-only; no admin, no driver) =====
+OS:      Windows 11 26H2 build 26300.10251
+CPU:     AMD Ryzen 9 5950X 16-Core Processor             (family 25 model 0x21 stepping 0, 16 cores / 32 threads)
+BOARD:   Micro-Star International Co., Ltd. MS-7C34 (board: Micro-Star International Co., Ltd. MEG X570 GODLIKE (MS-7C34))
+BIOS:    1.L0 (06/30/2023)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM: 32685 MiB physical, 4 SMBIOS slots
+RAM SLOT: DIMM 1 16384 MiB @ 2400 MT/s (Kingston Kf3600C18D4/16GX)
+RAM SLOT: DIMM 1 16384 MiB @ 2400 MT/s (Kingston Kf3600C18D4/16GX)
+RAM NOTE: SMBIOS slots total 2 MiB but OS reports 32685 MiB - firmware under-reports slot capacity; trust the OS total
+DISK: #0 WD_BLACK SN770 1TB - 931.5 GiB  GUID=bbaf7c34-14f4-49ad-b5de-54856474a2a8
+PART: disk 0 @ 0 MiB size 384 MiB (no letter) FAT32 free 254 MiB / 383 MiB  part1 GUID=e9b3d155-3710-4a35-b5bc-e456e3dbaf2e
+PART: disk 0 @ 400 MiB size 256.0 GiB C: NTFS free 102.7 GiB / 256.0 GiB  part3 GUID=89d869e0-684d-45a1-bfcf-ce1000a41e90
+PART: disk 0 @ 256.3 GiB size 456.0 GiB D: NTFS free 225.3 GiB / 456.0 GiB  part4 GUID=170fe9dd-a7ad-46a7-871d-276af03f9ca3
+PART: disk 0 @ 712.3 GiB size 203.1 GiB E: NTFS free 192.7 GiB / 203.1 GiB  part5 GUID=19e361cf-0ec9-4e1b-9d21-79293f1f9837
+PART: disk 0 @ 915.5 GiB size 15.9 GiB F: FAT32 "新加卷" free 15.9 GiB / 15.9 GiB  part6 GUID=a6f5f6ad-7a1e-4d26-9db9-698cc50c32e7
+PCI DEV: AMD PCI (1022:1485)
+PCI DEV: AMD PCI (1022:148a)
+PCI DEV: AMD SMBus (1022:790b)
+PCI DEV: High Definition Audio 控制器 (1022:1487)
+PCI DEV: High Definition Audio 控制器 (10de:1aef)
+PCI DEV: Killer E2600 Gigabit Ethernet Controller (10ec:2600)
+PCI DEV: Killer E3000 2.5 Gigabit Ethernet Controller (10ec:3000)
+PCI DEV: Killer(R) Wi-Fi 6 AX1650x 160MHz Wireless Network Adapter (200NGW) (8086:2723)
+PCI DEV: NVIDIA GeForce RTX 3090 (10de:2204)
+PCI DEV: PCI Express 上游交换机端口 (1022:57ad)
+PCI DEV: PCI Express 上游交换机端口 (1b21:1182)
+PCI DEV: PCI Express 下游交换机端口 (1022:57a3)
+PCI DEV: PCI Express 下游交换机端口 (1022:57a4)
+PCI DEV: PCI Express 下游交换机端口 (1b21:1182)
+PCI DEV: PCI Express 根端口 (1022:1483)
+PCI DEV: PCI Express 根端口 (1022:1484)
+PCI DEV: PCI 标准 ISA 桥 (1022:790e)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1440)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1441)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1442)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1443)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1444)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1445)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1446)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1447)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1480)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1482)
+PCI DEV: 标准 NVM Express 控制器 (15b7:5017)
+PCI DEV: 标准 SATA AHCI 控制器 (1022:7901)
+PCI DEV: 标准 SATA AHCI 控制器 (1b21:0612)
+PCI DEV: 符合 USB xHCI 的主机控制器 (1022:149c)
+PCI DEV: 符合 USB xHCI 的主机控制器 (1b21:1142)
+GPU 1: NVIDIA GeForce RTX 3090
+GPU 1 PCI: 10de:2204 SUBSYS 145410DE BDF 2f:00.0
+GPU 1 family: ga102 (Ampere) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.02.59.00.05 (nvapi)
+GPU 1 driver: 32.0.16.1714 (617.14), dated 9-17-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed) - a cleared canary pairs with this line; fix = FAQ #relock-winrtd3 / tools/disable-rtd3.ps1
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000019
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = ON
+PLATFORM: core isolation (HVCI)       = ON
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI fallback decides when SDEV is present)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+PLATFORM: blocklist/HVCI gate is ON, but that alone refuses nothing here.
+  The pinned pmxdrv hash is NOT on the current Microsoft blocklist (checked
+  2026-11 against the OS-delivered and downloadable policies); it loads or
+  fails on the signature gate above, not on this one.
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: none of the known pre-flight cautions apply
+inventory complete - read-only, nothing was loaded or written
+posting this block? review it and redact anything you consider personal first

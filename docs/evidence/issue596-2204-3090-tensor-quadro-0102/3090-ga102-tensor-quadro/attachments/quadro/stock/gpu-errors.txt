@@ -1,0 +1,3 @@
+﻿CapturedLocal=2027-01-02 01:37:49.690 +08:00
+gpu_error_events=0
+Note: System log level 2-3 events for this boot matching nvlddmkm/Display/Kernel-PnP/WHEA/BugCheck or NVIDIA/TDR/Xid.

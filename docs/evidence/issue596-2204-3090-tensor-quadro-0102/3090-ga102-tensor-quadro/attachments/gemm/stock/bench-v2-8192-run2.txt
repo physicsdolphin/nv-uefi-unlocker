@@ -1,0 +1,10 @@
+TAG=rtx3090-fan100-stock-82sm-350w-8192-run2
+at=2027-01-02 00:39:27
+torch=2.11.0+cu128 cuda=12.8
+dev=NVIDIA GeForce RTX 3090 cc=8.6 vram=23GB
+N=8192 iters=100 warmup=3
+fp16: median=16.44ms FP=66.87 TFLOPS clock_med=1680/1695MHz power_med=175/349W relerr=0.0005 ok=True
+bf16: median=15.89ms FP=69.22 TFLOPS clock_med=1710/1920MHz power_med=322/350W relerr=0.0037 ok=True
+tf32: median=29.87ms FP=36.81 TFLOPS clock_med=1815/1920MHz power_med=347/349W relerr=0.0190 ok=True
+fp32: median=46.28ms FP=23.76 TFLOPS clock_med=1485/1800MHz power_med=349/351W relerr=0.0000 ok=True
+BENCH_DONE rtx3090-fan100-stock-82sm-350w-8192-run2

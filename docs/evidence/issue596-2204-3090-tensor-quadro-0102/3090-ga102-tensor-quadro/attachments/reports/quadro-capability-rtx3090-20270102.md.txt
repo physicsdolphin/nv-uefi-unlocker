@@ -1,0 +1,152 @@
+# RTX 3090 Quadro 特性验证：解锁态与出厂态 A/B（已完成）
+
+日期：2027-01-02（解锁 boot 01:01:34，OpenGL 测试 01:31:40–01:31:59；重启后出厂 boot 01:34:05，OpenGL 测试 01:37:18–01:37:47，+08:00）  
+平台：NVIDIA GeForce RTX 3090 24 GB GA102 `10de:2204` · VBIOS `94.02.59.00.05` · 驱动 617.14 · 350 W · 风扇 100% · Ryzen 9 5950X · Windows 11 26H2 Build 26300  
+阶段：**阶段 A（张量 + Quadro 解锁态）与阶段 B（重启后的出厂 stock 态）均已完成。**
+
+> **最终结论：Quadro 硬件覆盖确实生效，且作用具有路径特异性。**
+>
+> 同一张 RTX 3090、同一未修改上游脚本（SHA-256 `84e16f59…`）、同一 1920×1080 FBO、每阶段各 5 次独立进程运行：
+>
+> | 目标负载 | 解锁态均值 | 出厂态均值 | 实测加速（均值） | 实测加速（中位） |
+> |---|---:|---:|---:|---:|
+> | `smooth_lines_960k`（`GL_LINE_SMOOTH`） | 1380.08 FPS | 44.34 FPS | **31.12×** | **31.22×** |
+> | `twosided_lit_640k`（双面光照） | 4434.90 FPS | 157.00 FPS | **28.25×** | **28.78×** |
+> | `cad_twosided_smooth_wire`（CAD 组合） | 913.66 FPS | 27.68 FPS | **33.01×** | **32.89×** |
+>
+> 两个控制负载没有同量级收益：`baseline_flat_tris` 0.99×（中位 0.98×），`polymode_wire_640k` 0.85×（中位 0.83×）。这排除了“整卡性能普遍变快”的解释，证明收益落在 Quadro 覆盖所控制的 OpenGL 路径。
+>
+> 解锁态：`FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x00000008`、`READOUT_1=0x00000000`，`0x823808=0x03900888`、`READOUT_0=0x00000300`，`VERDICT UNLOCKED`。出厂态：`FEAT_PLM=0xffffff8f`、`SS0=0x00000000`、`SS1=0x00000000`、`READOUT_1=0x00400080`，`0x823808=0x01100080`、`READOUT_0=0x00000233`，`VERDICT NOT_UNLOCKED`。两阶段核心均为 **82/84 SM stock**、GPU 错误事件均为 0。
+
+## 1. Quadro 覆盖是什么、为什么这样测
+
+对该 GA102，消费级 GeForce 在 FEAT override 块中把三条专业图形路径的硬件能力字段钳为 Consumer：`SETUP_SMOOTHLINE`、`SETUP_POLYMODE`、`SETUP_TWOSIDED_LIGHT`。Quadro 覆盖把 `0x00823808` 写为 `0x03900888`，将三项强制为 `QUADRO` 并打开 `TFQ` 与 `SM_TTU`。它**不是 PCI ID 伪造，也不加载 Quadro 驱动**；它恢复的是特定 OpenGL 路径的硬件快路径。
+
+对应到可观测的 OpenGL 行为：
+
+| 覆盖字段 | 相关 OpenGL 路径 | 测试工作负载 |
+|---|---|---|
+| `SETUP_SMOOTHLINE` | `GL_LINE_SMOOTH` / 抗锯齿线 | `smooth_lines_960k` |
+| `SETUP_POLYMODE` | 线框多边形模式 | `polymode_wire_640k`（控制项；GA102 stock 已为 QUADRO） |
+| `SETUP_TWOSIDED_LIGHT` | `GL_LIGHT_MODEL_TWO_SIDE` / 双面光照 | `twosided_lit_640k` |
+| 三者组合 | CAD 线框 + 双面光照 + 平滑线 | `cad_twosided_smooth_wire` |
+| — | 平坦别名三角形（无目标路径） | `baseline_flat_tris`（控制项） |
+
+因此，验证判据是：**目标路径在解锁态明显快于出厂态，而两个控制路径无同量级变化**。这正是上游 GA102/Turing Quadro 证据使用的判据；项目已有参考：GA102 RTX 3080 Ti FE 同 boot A/B 为 `GL_LINE_SMOOTH` 27.95×、`GL_LIGHT_MODEL_TWO_SIDE` 25.68×、组合 CAD 30.50×；Turing RTX 2070 约 26–36×。参考值只作量级参照，不替代本机 A/B。
+
+## 2. 测试方案与可复现性
+
+采用上游脚本：[hawtmale-oss/ga102-3080ti-research 的 `bench_opengl_quadro.py`](https://github.com/hawtmale-oss/ga102-3080ti-research/blob/main/benchmarks/bench_opengl_quadro.py)。
+
+| 项目 | 本次设置 |
+|---|---|
+| 脚本 | 原样使用，未修改；12,782 B；SHA-256 `84e16f594d8b72b5fc29da372c50fddad9125fac40317a513163297d7db59070`（与项目证据 README 记录一致）；副本见 [bench_opengl_quadro.py](deploy/evidence/quadro-opengl-ab-20270102/shared/bench_opengl_quadro.py) |
+| 图形接口 | Windows Python `ctypes` + `opengl32.dll` / WGL；OpenGL 4.6.0 NVIDIA 617.14；1920×1080 FBO |
+| 几何规模 | 640,000 非退化三角形（1,920,000 顶点）；`smooth_lines_960k` 为 960,000 条线；VBO 静态绘制 |
+| 每负载计时 | 5 帧预热 + 30 帧计时，脚本用 `glFinish()` 保证完成；输出 `fps`、`ms_per_frame`、`mprims_per_s` |
+| 解锁态重复 | **5 次独立 Python 进程运行**，每次 `bench-runN.json`；跨进程间隔约 2 秒 |
+| 状态读回 | 测试前/后各一次 `ssdiag`、CUDA SM 探测、`nvidia-smi`；GPU 系统错误事件 0 |
+| 环境 | 测试前用户关闭 3DMark 与 Steam；无 3DMark/Steam/FurMark 进程；风扇 100%，功耗墙 350 W，GPU 空闲温度约 26–27 °C |
+| 阶段 B 执行 | 重启后于 01:34:05 回到出厂 boot；使用**同一脚本、同一参数、同一 `run_quadro_phase.ps1 -Phase stock -Repetitions 5`**，不修改脚本或采样口径 |
+
+**为什么不用 3DMark：** 3DMark/FurMark 测的是通用光栅图形吞吐；本次 Quadro 覆盖影响的是 `GL_LINE_SMOOTH`、`GL_LIGHT_MODEL_TWO_SIDE`、线框/双面光照等专业路径。这也解释了此前 FurMark（不变）和 Time Spy（显卡分 -0.034%）没有显示 Quadro 收益；专用 OpenGL 测试才是针对本机制的判据。
+
+## 3. 阶段 A 解锁态读回
+
+本次 boot 为 2027-01-02 01:01:34，F 盘 `loader.log` 在 01:01:32 更新，确认从 F 盘启动；F 盘 `tx.ini` 为 `quadro = true`。测试前后 `ssdiag` 一致：
+
+| 项目 | 测试前 | 测试后 |
+|---|---|---|
+| Tensor / SS | `FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x00000008`、`READOUT_1=0x00000000`；`VERDICT [ampere]: UNLOCKED` | **相同** |
+| Quadro | `0x00823808=0x03900888`；`READOUT_0=0x00000300`；`smooth=QUADRO`、`poly=QUADRO`、`twosided=QUADRO`、`TFQ=ON`、`SM_TTU=ON` | **相同** |
+| Core / TPC | **41/42 TPC = 82/84 SM**；CUDA 82 SM | **相同** |
+| OVR / canary | `OVR` 全 0；canary intact | **相同** |
+| GPU 错误事件 | — | **0** |
+
+原始读回：[ssdiag 测试前](deploy/evidence/quadro-opengl-ab-20270102/unlocked/ssdiag-pre.txt) / [测试后](deploy/evidence/quadro-opengl-ab-20270102/unlocked/ssdiag-post.txt) / [CUDA 测试前](deploy/evidence/quadro-opengl-ab-20270102/unlocked/cuda-sm-pre.txt) / [测试后](deploy/evidence/quadro-opengl-ab-20270102/unlocked/cuda-sm-post.txt) / [boot.json](deploy/evidence/quadro-opengl-ab-20270102/unlocked/boot.json)。
+
+## 4. 阶段 A 解锁态 OpenGL 结果
+
+渲染器：`NVIDIA GeForce RTX 3090/PCIe/SSE2`；OpenGL `4.6.0 NVIDIA 617.14`；FBO `1920x1080`；`tris=640000`。每次运行均正常退出（5/5，exit 0），stderr 为空。
+
+| 工作负载 | 类别 | 5 次 FPS | 均值 FPS | 中位 FPS | 样本标准差 | CV |
+|---|---|---:|---:|---:|---:|---:|
+| `baseline_flat_tris` | 控制（平坦三角形） | 4247.8 / 4559.2 / 4564.9 / 4310.0 / 4308.6 | **4398.10** | 4310.0 | 151.77 | 3.45% |
+| `smooth_lines_960k` | 目标：`GL_LINE_SMOOTH` | 1386.2 / 1370.4 / 1364.5 / 1389.5 / 1389.8 | **1380.08** | 1386.2 | 11.80 | 0.86% |
+| `polymode_wire_640k` | 控制：stock 已 QUADRO | 1347.9 / 1384.1 / 1384.9 / 1347.9 / 1347.9 | **1362.54** | 1347.9 | 20.05 | 1.47% |
+| `twosided_lit_640k` | 目标：双面光照 | 4535.7 / 4510.0 / 4119.4 / 4494.2 / 4515.2 | **4434.90** | 4510.0 | 176.99 | 3.99% |
+| `cad_twosided_smooth_wire` | 目标：CAD 组合 | 923.3 / 909.8 / 911.1 / 910.8 / 913.3 | **913.66** | 911.1 | 5.54 | 0.61% |
+
+**阶段 A 判读：**
+
+- 目标路径在解锁态均达到高帧率；`smooth_lines_960k` 和 `cad_twosided_smooth_wire` 的跨运行 CV 分别仅 0.86% / 0.61%，适合作为后续 A/B 对照。`twosided_lit_640k` 有一次 4,119.4 的偏低样本（CV 3.99%），因此报告同时保留均值与中位数。
+- 两个控制项也保持高帧率；其中 `polymode_wire_640k` 在 GA102 出厂态本来就读作 `poly=QUADRO`，不能把它当作目标收益。阶段 B 已确认控制项没有同量级变化（见第 6 节）。
+- **阶段 A 数据本身只是 A/B 的一半；最终实测倍率见第 6 节。**
+
+## 5. 阶段 B：重启后出厂 stock 态实测
+
+### 5.1 重启与出厂状态确认
+
+用户于 2027-01-02 01:34:05 正常重启。F 盘 `loader.log` 仍停留在 01:01:32（与本次 boot 间隔 1953.5 s），**本次没有从 F 盘启动**。测试前无 3DMark/Steam/FurMark 进程；风扇 100%，功耗墙 350 W，驱动 617.14。
+
+出厂态测试前后 `ssdiag` 一致：
+
+| 项目 | 测试前 | 测试后 |
+|---|---|---|
+| Tensor / SS | `FEAT_PLM=0xffffff8f`、`SS0=0x00000000`、`SS1=0x00000000`、`READOUT_1=0x00400080`；`VERDICT NOT_UNLOCKED` | **相同** |
+| Quadro | `0x00823808=0x01100080`；override 位全为 off；**`READOUT_0=0x00000233`**（smooth=C3、poly=QUADRO、twosided=C3、tfq=off、ttu=ON） | **相同** |
+| Core / TPC | **41/42 TPC = 82/84 SM**；CUDA 82 SM | **相同** |
+| OVR / canary | `OVR` 全 0；canary cleared | **相同** |
+| GPU 错误事件 | — | **0** |
+
+**关于 raw `0x01100080`：** 此前部分 stock boot 记录为 `0x01000380`，本次为 `0x01100080`；两者都显示 override 位关闭，且有效 `READOUT_0` 都是 `0x00000233`。仓库中 GA102/GA104 的 stock 样本同样读到 `0x01100080`（例如 GA102/GA104 Tensor/Quadro 证据）。因此本次是正常出厂 stock 态，不是 unlock 残留；判据以 override 位和有效 `READOUT_0` 为准。
+
+原始读回：[ssdiag 测试前](deploy/evidence/quadro-opengl-ab-20270102/stock/ssdiag-pre.txt) / [测试后](deploy/evidence/quadro-opengl-ab-20270102/stock/ssdiag-post.txt) / [boot.json](deploy/evidence/quadro-opengl-ab-20270102/stock/boot.json) / [CUDA 测试前](deploy/evidence/quadro-opengl-ab-20270102/stock/cuda-sm-pre.txt) / [测试后](deploy/evidence/quadro-opengl-ab-20270102/stock/cuda-sm-post.txt)。
+
+### 5.2 出厂态 OpenGL 结果
+
+与阶段 A 完全相同的脚本、SHA-256、FBO、几何、预热/计时和 5 次独立进程；运行窗口 **01:37:18–01:37:47**。5/5 次正常退出，stderr 为空，GPU 错误事件 0。
+
+| 工作负载 | 5 次 FPS | 均值 FPS | 中位 FPS | 样本标准差 | CV |
+|---|---|---:|---:|---:|---:|
+| `baseline_flat_tris` | 4353.4 / 4568.4 / 4569.2 / 4392.3 / 4372.3 | **4451.12** | 4392.3 | 108.30 | 2.43% |
+| `smooth_lines_960k` | 44.6 / 44.4 / 43.9 / 44.7 / 44.1 | **44.34** | 44.4 | 0.336 | 0.76% |
+| `polymode_wire_640k` | 1618.5 / 1619.0 / 1619.3 / 1619.5 / 1580.1 | **1611.28** | 1619.0 | 17.434 | 1.08% |
+| `twosided_lit_640k` | 157.8 / 157.6 / 156.6 / 156.3 / 156.7 | **157.00** | 156.7 | 0.660 | 0.42% |
+| `cad_twosided_smooth_wire` | 27.6 / 27.7 / 27.7 / 27.7 / 27.7 | **27.68** | 27.7 | 0.045 | 0.16% |
+
+## 6. 解锁态 / 出厂态 A/B 对比（最终）
+
+| 工作负载 | 类别 | 解锁态均值 / 中位 FPS | 出厂态均值 / 中位 FPS | 均值加速 | 中位加速 |
+|---|---|---:|---:|---:|---:|
+| `smooth_lines_960k` | **目标：`GL_LINE_SMOOTH`** | 1380.08 / 1386.2 | 44.34 / 44.4 | **31.12×** | **31.22×** |
+| `twosided_lit_640k` | **目标：双面光照** | 4434.90 / 4510.0 | 157.00 / 156.7 | **28.25×** | **28.78×** |
+| `cad_twosided_smooth_wire` | **目标：CAD 组合** | 913.66 / 911.1 | 27.68 / 27.7 | **33.01×** | **32.89×** |
+| `baseline_flat_tris` | 控制：平坦三角形 | 4398.10 / 4310.0 | 4451.12 / 4392.3 | 0.99× | 0.98× |
+| `polymode_wire_640k` | 控制：stock 已 QUADRO | 1362.54 / 1347.9 | 1611.28 / 1619.0 | 0.85× | 0.83× |
+
+**最终判读：**
+
+1. **Quadro 硬件覆盖的功能性已得到直接证明。** 三条目标路径在解锁态分别达到 **31.12×、28.25×、33.01×**（中位 31.22×、28.78×、32.89×），远超普通会话漂移；同时寄存器读回在解锁态为 `0x03900888 / 0x300`，在出厂态回到 `0x01100080 / 0x233`，且有效 override 位关闭。
+2. **作用具有路径特异性。** 两个控制负载没有获得同量级收益：flat triangles 0.99×（实际 -1.2%），`polymode_wire_640k` 0.85×（-15.4%）。这说明不是整卡算力或时钟普遍变快；收益集中在 `SMOOTHLINE`、`TWOSIDED_LIGHT` 及组合 CAD 路径。
+3. **与上游参考一致。** 项目记录的 GA102 RTX 3080 Ti FE 参考为 27.95× / 25.68× / 30.50×；本次 RTX 3090 为 31.12× / 28.25× / 33.01×，处于同一量级且略高。参考值只作量级对照，最终结论来自本机两 boot 的实测。
+4. **与既有图形基准不矛盾。** FurMark OpenGL 分数没有提升（全六轮均值相同，平台 +0.025%），3DMark Time Spy 显卡分 -0.034%。这些是通用图形吞吐，不专门触发 Quadro 的三条专业路径；本次专用 OpenGL A/B 才显示 28–33× 的定向收益。
+5. **不把它表述为通用加速。** Quadro 覆盖不是 PCI ID 伪装、不加载 Quadro 驱动；它不改变 CUDA 张量算力，也不代表所有 OpenGL/CAD 应用都会得到 28–33×。张量收益来自同 boot 的 SS0/SS1 覆盖，两者是独立的硬件机制。
+
+## 7. 边界与未验证事项
+
+- 两阶段各 5 次运行，均为同一张卡、同一驱动、同一脚本、无后台 GPU 应用、风扇 100%、350 W；仍是跨 boot 的观测性 A/B，不是同 boot 内动态切换寄存器的 A/B。
+- 本次只测试平铺的固定功能 OpenGL 路径（线、三角形、双面光照、线框）；没有运行实际 CAD 应用、没有测试长时间运行稳定性、温度保持、睡眠/恢复或不同驱动。
+- `polymode_wire_640k` 是控制项而非目标；它在两个 boot 之间约 -15% 的差异可能来自会话/时钟状态波动。它没有出现 20–30× 收益，足以作为特异性对照，但不应用于估计任何通用性能变化。
+- 出厂态 raw `0x01100080` 与此前某些 stock boot 的 `0x01000380` 不同；两者 override 位均为 off、有效 readout 均为 0x233，且仓库 stock 样本有 `0x01100080`。本报告按有效读回和实际 A/B 判定，不把 raw 差异解释为 unlock 残留。
+- 本会话没有执行任何解锁、OVR、fuse/OPT、VBIOS、时钟或功耗写入；解锁态由 F 盘 loader 在 01:01:32 写入，重启后已消失。
+
+## 8. 数据文件
+
+- [共享测试脚本](deploy/evidence/quadro-opengl-ab-20270102/shared/bench_opengl_quadro.py) / [上游元数据](deploy/evidence/quadro-opengl-ab-20270102/shared/upstream-metadata.json) / [采集脚本](deploy/evidence/quadro-opengl-ab-20270102/shared/run_quadro_phase.ps1) / [分析脚本](deploy/evidence/quadro-opengl-ab-20270102/shared/build_quadro_analysis.py)
+- 阶段 A（解锁态）原始输出：[run1](deploy/evidence/quadro-opengl-ab-20270102/unlocked/bench-run1.json) / [run2](deploy/evidence/quadro-opengl-ab-20270102/unlocked/bench-run2.json) / [run3](deploy/evidence/quadro-opengl-ab-20270102/unlocked/bench-run3.json) / [run4](deploy/evidence/quadro-opengl-ab-20270102/unlocked/bench-run4.json) / [run5](deploy/evidence/quadro-opengl-ab-20270102/unlocked/bench-run5.json) / [运行事件](deploy/evidence/quadro-opengl-ab-20270102/unlocked/bench-events.txt) / [GPU 错误](deploy/evidence/quadro-opengl-ab-20270102/unlocked/gpu-errors.txt)
+- 阶段 B（出厂态）原始输出：[run1](deploy/evidence/quadro-opengl-ab-20270102/stock/bench-run1.json) / [run2](deploy/evidence/quadro-opengl-ab-20270102/stock/bench-run2.json) / [run3](deploy/evidence/quadro-opengl-ab-20270102/stock/bench-run3.json) / [run4](deploy/evidence/quadro-opengl-ab-20270102/stock/bench-run4.json) / [run5](deploy/evidence/quadro-opengl-ab-20270102/stock/bench-run5.json) / [运行事件](deploy/evidence/quadro-opengl-ab-20270102/stock/bench-events.txt) / [GPU 错误](deploy/evidence/quadro-opengl-ab-20270102/stock/gpu-errors.txt)
+- 最终分析：[analysis.json](deploy/evidence/quadro-opengl-ab-20270102/analysis.json) / [analysis.csv](deploy/evidence/quadro-opengl-ab-20270102/analysis.csv)（`comparison.status=complete`）
+- 证据清单：[manifest.json](deploy/evidence/quadro-opengl-ab-20270102/manifest.json)
+
+**最终状态：阶段 A 与阶段 B 均完成；Quadro 硬件覆盖已通过实测 A/B 验证。**

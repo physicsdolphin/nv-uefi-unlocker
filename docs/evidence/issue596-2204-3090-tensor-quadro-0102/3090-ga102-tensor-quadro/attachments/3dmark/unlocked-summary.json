@@ -1,0 +1,417 @@
+{
+  "title": "RTX 3090 24 GB GA102 — tensor+Quadro unlocked boot, two 3DMark Time Spy benchmark runs",
+  "date": "2027-01-02",
+  "application": "3DMark",
+  "application_version": "2.32.8919 s64",
+  "test": {
+    "benchmark": "Time Spy",
+    "preset": "Performance (P)",
+    "edition": "ADVANCED",
+    "version": "1.2",
+    "test_run_type": "EXPLICIT",
+    "is_stress_test": false,
+    "workloads": [
+      "TimeSpyGt1P",
+      "TimeSpyGt2P",
+      "TimeSpyCpuP"
+    ],
+    "runs": 2,
+    "note": "3DMark benchmark test item completed with two regular Time Spy benchmark runs (EXPLICIT) in the tensor+Quadro unlocked boot."
+  },
+  "session": {
+    "last_boot_local": "2027-01-02 01:01:34.500 +08:00",
+    "readback_local": "2027-01-02 01:25:14.399 +08:00",
+    "fan_setting": "User set fan control to 100%; the result archives contain no fan-speed field. nvidia-smi at the post-run snapshot read 100%.",
+    "fan_speed_in_result_archive": false,
+    "nvidia_smi_post_run": "NVIDIA GeForce RTX 3090, 617.14, 94.02.59.00.05, 350.00 W, 100 %, 24, 210 MHz, 16 %, 1795 MiB, 24576 MiB",
+    "pnp_status": "OK",
+    "pnp_problem": "CM_PROB_NONE",
+    "gpu_error_events": 0,
+    "cuda": {
+      "driver_sm_count": 82,
+      "distinct_smid_count": 82,
+      "smid_range": "0..81"
+    },
+    "threedmark_process_still_running": "True",
+    "ssdiag_post_3dmark_rerun": false,
+    "ssdiag_note": "Not rerun while the user 3DMark/Steam processes were still open. The same unlock boot was independently read before and after the 01:04-01:11 benchmark suite: tensor/SS and Quadro UNLOCKED, core 82/84 SM stock, OVR all zero, canary intact; F loader wrote the unlock at 01:01:32. No unlock/OVR/fuse/VBIOS/clock/power write was performed in this session.",
+    "unlock_state_same_boot": {
+      "tensor_feat_plm": "0xffffffff",
+      "tensor_ss0": "0x88888888",
+      "tensor_ss1": "0x00000008",
+      "tensor_readout_1": "0x00000000",
+      "tensor_verdict": "VERDICT [ampere]: UNLOCKED (override values live)",
+      "quadro_register": "0x03900888",
+      "quadro_readout": "0x00000300",
+      "core_sm_active": 82,
+      "core_sm_total": 84,
+      "core_ovr": [
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000",
+        "0x00000000"
+      ],
+      "canary": "CANARY: intact + SS live - no reset, nothing rewrote the state after handoff"
+    },
+    "runs_window": "2027-01-02T01:16:27.950665500+08:00 -> 2027-01-02T01:23:51.567757900+08:00",
+    "same_boot": true
+  },
+  "runs": [
+    {
+      "run": 1,
+      "label": "run1-17098-20270102011957",
+      "raw_file": "3DMark-TimeSpy-17098-20270102011957.3dmark-result",
+      "raw_bytes": 651761,
+      "raw_sha256": "5116f0c52eb29607ad77a98393f5bcab1d50ee07b85acc08b7b04c4f0a46dea1",
+      "window": "2027-01-02T01:16:27.950665500+08:00 -> 2027-01-02T01:19:57.174917800+08:00",
+      "start_local": "2027-01-02T01:16:27.950665500+08:00",
+      "end_local": "2027-01-02T01:19:57.174917800+08:00",
+      "application_version": "2.32.8919 s64",
+      "run_id": "98c081b3-1a62-4d2e-94cd-1b88dddab916",
+      "execution": "User manually ran this Time Spy benchmark in the tensor+Quadro unlocked boot; the session unpacked and parsed it read-only and did not rerun 3DMark.",
+      "test": {
+        "benchmark": "Time Spy",
+        "preset": "Performance (P)",
+        "edition": "ADVANCED",
+        "version": "1.2",
+        "test_run_type": "EXPLICIT",
+        "is_stress_test": false,
+        "workloads": [
+          "TimeSpyGt1P",
+          "TimeSpyGt2P",
+          "TimeSpyCpuP"
+        ]
+      },
+      "result": {
+        "TimeSpyPerformanceGraphicsScore": "18921",
+        "TimeSpyPerformanceCPUScore": "11061",
+        "TimeSpyPerformance3DMarkScore": "17098",
+        "TimeSpyPerformanceCPUScoreForPass": "11061",
+        "TimeSpyPerformanceGraphicsScoreForPass": "18921",
+        "TimeSpyPerformance3DMarkScoreForPass": "17098",
+        "TimeSpyPerformanceGraphicsTest1": "124.34",
+        "TimeSpyPerformanceGraphicsTest2": "107.71",
+        "TimeSpyPerformanceCpuSection2": "37.16"
+      },
+      "scores": {
+        "overall": 17098,
+        "graphics": 18921,
+        "cpu": 11061
+      },
+      "fps": {
+        "graphics_test_1": 124.34,
+        "graphics_test_2": 107.71,
+        "cpu_test": 37.16
+      },
+      "settings": {
+        "preset": "P",
+        "edition": "advanced",
+        "vsync": "off",
+        "enable_vsync": false,
+        "is_windowed": false,
+        "is_borderless": false,
+        "fullscreen": true,
+        "display_connected_to_gpu": true,
+        "rendering_resolution": "2560,1440",
+        "cpu_test_rendering_resolution": "1920,1080",
+        "directx_feature_level": "11_0"
+      },
+      "SI": {
+        "CARD_NAME": "NVIDIA GeForce RTX 3090",
+        "GPU_NAME": "GA102",
+        "NUM_SHADERS_UNIFIED": "10496",
+        "NUM_TMUS": "328",
+        "NUM_ROPS": "112",
+        "DRIVER_DATE": "2026-09-17",
+        "DRIVER_NAME_NICE": "NVIDIA 617.14",
+        "RESIZABLE_BAR": "Enabled",
+        "VENDOR_ID": "10DE",
+        "DEVICE_ID": "2204",
+        "SUBSYS_ID": "1454",
+        "BIOS_VER": "94.02.59.00.05",
+        "MEM_SIZE": "24576",
+        "MEM_TYPE": "GDDR6X",
+        "MEM_BUS_WIDTH": "384",
+        "BUS_INTERFACE_NAME": "PCI-Express"
+      },
+      "telemetry": {
+        "hot_definition": "GPUZ/GpuLoad/0/15 >= 90%",
+        "rows": 196,
+        "hot_rows": 125,
+        "temp_max_c": 58.41,
+        "temp_avg_hot_c": 53.88,
+        "temp_avg_all_c": 47.41,
+        "core_clock_max_mhz": 1935.0,
+        "core_clock_max_hot_mhz": 1859.78,
+        "core_clock_median_hot_mhz": 1740.72,
+        "core_clock_p10_hot_mhz": 1710.02,
+        "memory_clock_max_mhz": 1218.99,
+        "memory_clock_median_hot_mhz": 1218.99,
+        "gpu_load_max_pct": 100.0,
+        "gpu_load_avg_all_pct": 70.328,
+        "runtime_min_s": -1.858,
+        "runtime_max_s": 193.142
+      }
+    },
+    {
+      "run": 2,
+      "label": "run2-17140-20270102012351",
+      "raw_file": "3DMark-TimeSpy-17140-20270102012351.3dmark-result",
+      "raw_bytes": 650758,
+      "raw_sha256": "eb794bbde7cbd3c032920f385c73bff6578f8335da8f1a8b7df14ee3e5759701",
+      "window": "2027-01-02T01:20:24.564774600+08:00 -> 2027-01-02T01:23:51.567757900+08:00",
+      "start_local": "2027-01-02T01:20:24.564774600+08:00",
+      "end_local": "2027-01-02T01:23:51.567757900+08:00",
+      "application_version": "2.32.8919 s64",
+      "run_id": "87b50db9-4ff8-44e7-aa32-8c646af063b3",
+      "execution": "User manually ran this Time Spy benchmark in the tensor+Quadro unlocked boot; the session unpacked and parsed it read-only and did not rerun 3DMark.",
+      "test": {
+        "benchmark": "Time Spy",
+        "preset": "Performance (P)",
+        "edition": "ADVANCED",
+        "version": "1.2",
+        "test_run_type": "EXPLICIT",
+        "is_stress_test": false,
+        "workloads": [
+          "TimeSpyGt1P",
+          "TimeSpyGt2P",
+          "TimeSpyCpuP"
+        ]
+      },
+      "result": {
+        "TimeSpyPerformanceGraphicsScore": "18936",
+        "TimeSpyPerformanceCPUScore": "11149",
+        "TimeSpyPerformance3DMarkScore": "17140",
+        "TimeSpyPerformanceCPUScoreForPass": "11149",
+        "TimeSpyPerformanceGraphicsScoreForPass": "18936",
+        "TimeSpyPerformance3DMarkScoreForPass": "17140",
+        "TimeSpyPerformanceGraphicsTest1": "124.29",
+        "TimeSpyPerformanceGraphicsTest2": "107.90",
+        "TimeSpyPerformanceCpuSection2": "37.46"
+      },
+      "scores": {
+        "overall": 17140,
+        "graphics": 18936,
+        "cpu": 11149
+      },
+      "fps": {
+        "graphics_test_1": 124.29,
+        "graphics_test_2": 107.9,
+        "cpu_test": 37.46
+      },
+      "settings": {
+        "preset": "P",
+        "edition": "advanced",
+        "vsync": "off",
+        "enable_vsync": false,
+        "is_windowed": false,
+        "is_borderless": false,
+        "fullscreen": true,
+        "display_connected_to_gpu": true,
+        "rendering_resolution": "2560,1440",
+        "cpu_test_rendering_resolution": "1920,1080",
+        "directx_feature_level": "11_0"
+      },
+      "SI": {
+        "CARD_NAME": "NVIDIA GeForce RTX 3090",
+        "GPU_NAME": "GA102",
+        "NUM_SHADERS_UNIFIED": "10496",
+        "NUM_TMUS": "328",
+        "NUM_ROPS": "112",
+        "DRIVER_DATE": "2026-09-17",
+        "DRIVER_NAME_NICE": "NVIDIA 617.14",
+        "RESIZABLE_BAR": "Enabled",
+        "VENDOR_ID": "10DE",
+        "DEVICE_ID": "2204",
+        "SUBSYS_ID": "1454",
+        "BIOS_VER": "94.02.59.00.05",
+        "MEM_SIZE": "24576",
+        "MEM_TYPE": "GDDR6X",
+        "MEM_BUS_WIDTH": "384",
+        "BUS_INTERFACE_NAME": "PCI-Express"
+      },
+      "telemetry": {
+        "hot_definition": "GPUZ/GpuLoad/0/15 >= 90%",
+        "rows": 194,
+        "hot_rows": 124,
+        "temp_max_c": 59.31,
+        "temp_avg_hot_c": 55.46,
+        "temp_avg_all_c": 48.63,
+        "core_clock_max_mhz": 1935.0,
+        "core_clock_max_hot_mhz": 1830.0,
+        "core_clock_median_hot_mhz": 1740.08,
+        "core_clock_p10_hot_mhz": 1710.0,
+        "memory_clock_max_mhz": 1218.99,
+        "memory_clock_median_hot_mhz": 1218.99,
+        "gpu_load_max_pct": 100.0,
+        "gpu_load_avg_all_pct": 69.259,
+        "runtime_min_s": -0.7,
+        "runtime_max_s": 192.3
+      }
+    }
+  ],
+  "aggregate": {
+    "scores": {
+      "overall": {
+        "mean": 17119,
+        "min": 17098,
+        "max": 17140,
+        "range": 42,
+        "run1": 17098,
+        "run2": 17140,
+        "delta": 42,
+        "delta_pct": 0.246
+      },
+      "graphics": {
+        "mean": 18928.5,
+        "min": 18921,
+        "max": 18936,
+        "range": 15,
+        "run1": 18921,
+        "run2": 18936,
+        "delta": 15,
+        "delta_pct": 0.079
+      },
+      "cpu": {
+        "mean": 11105,
+        "min": 11061,
+        "max": 11149,
+        "range": 88,
+        "run1": 11061,
+        "run2": 11149,
+        "delta": 88,
+        "delta_pct": 0.796
+      }
+    },
+    "fps": {
+      "graphics_test_1": {
+        "mean": 124.315,
+        "min": 124.29,
+        "max": 124.34,
+        "range": 0.05,
+        "run1": 124.34,
+        "run2": 124.29,
+        "delta": -0.05,
+        "delta_pct": -0.04
+      },
+      "graphics_test_2": {
+        "mean": 107.805,
+        "min": 107.71,
+        "max": 107.9,
+        "range": 0.19,
+        "run1": 107.71,
+        "run2": 107.9,
+        "delta": 0.19,
+        "delta_pct": 0.176
+      },
+      "cpu_test": {
+        "mean": 37.31,
+        "min": 37.16,
+        "max": 37.46,
+        "range": 0.3,
+        "run1": 37.16,
+        "run2": 37.46,
+        "delta": 0.3,
+        "delta_pct": 0.807
+      }
+    }
+  },
+  "comparison_to_stock_fan100_two_run_means": {
+    "reference": "deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/3dmark-timespy-summary.json",
+    "note": "Cross-boot comparison: the fan-100% stock 3DMark baseline was captured at 00:43-00:50 on 2027-01-02; these runs were captured in the tensor+Quadro unlocked boot at 01:16-01:24. Both used Time Spy Performance P, Advanced, fullscreen, VSync off, 2560x1440 graphics render, driver 617.14 and 350 W.",
+    "stock_fan100_two_run_means": {
+      "overall": 17113.5,
+      "graphics": 18935,
+      "cpu": 11079,
+      "graphics_test_1": 124.08,
+      "graphics_test_2": 108.045,
+      "cpu_test": 37.225
+    },
+    "unlocked_two_run_means": {
+      "overall": 17119,
+      "graphics": 18928.5,
+      "cpu": 11105,
+      "graphics_test_1": 124.315,
+      "graphics_test_2": 107.805,
+      "cpu_test": 37.31
+    },
+    "unlocked_delta_pct_vs_stock": {
+      "overall": 0.032,
+      "graphics": -0.034,
+      "cpu": 0.235,
+      "graphics_test_1": 0.189,
+      "graphics_test_2": -0.222,
+      "cpu_test": 0.228
+    },
+    "stock_telemetry_range": {
+      "temp_max_c": [
+        58.41,
+        59.25
+      ],
+      "temp_avg_hot_c": [
+        54.28,
+        55.27
+      ],
+      "temp_avg_all_c": [
+        47.49,
+        48.77
+      ],
+      "core_clock_max_mhz": [
+        1920.0,
+        1920.0
+      ],
+      "core_clock_max_hot_mhz": [
+        1830.0,
+        1800.0
+      ],
+      "core_clock_median_hot_mhz": [
+        1755.0,
+        1749.06
+      ],
+      "core_clock_p10_hot_mhz": [
+        1725.0,
+        1710.0
+      ]
+    },
+    "unlocked_telemetry_range": {
+      "temp_max_c": [
+        58.41,
+        59.31
+      ],
+      "temp_avg_hot_c": [
+        53.88,
+        55.46
+      ],
+      "temp_avg_all_c": [
+        47.41,
+        48.63
+      ],
+      "core_clock_max_mhz": [
+        1935.0,
+        1935.0
+      ],
+      "core_clock_max_hot_mhz": [
+        1859.78,
+        1830.0
+      ],
+      "core_clock_median_hot_mhz": [
+        1740.72,
+        1740.08
+      ],
+      "core_clock_p10_hot_mhz": [
+        1710.02,
+        1710.0
+      ]
+    }
+  },
+  "notes": [
+    "Both files are Time Spy Performance preset P, Advanced edition, fullscreen, VSync off, graphics render 2560x1440, CPU test 1920x1080; driver 617.14, default 350 W.",
+    "Run order: score 17,098 (01:16:27-01:19:57) then score 17,140 (01:20:24-01:23:51). The later run is 42 points / 0.246% higher overall; graphics is nearly unchanged while CPU is 88 points / 0.796% higher.",
+    "Telemetry maxima are over all numeric samples; hot averages/medians use samples with GPU load >= 90% (125 hot samples in run 1, 124 in run 2). The memory clock is the GPU-Z reading in Monitoring.csv, not a separately measured effective data rate.",
+    "The 3DMark result archives do not record GPU fan speed or unlock state; fan 100% and tensor/Quadro unlock are session context and same-boot independent readback, not fields in the result.",
+    "These two Time Spy runs complete the 3DMark benchmark test item; no 3DMark stress test is part of this test item."
+  ]
+}

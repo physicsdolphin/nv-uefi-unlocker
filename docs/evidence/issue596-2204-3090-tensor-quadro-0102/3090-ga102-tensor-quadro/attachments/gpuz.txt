@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<gpuz_dump>
+  <version>2.72.0</version>
+  <card>
+    <location>47:0:0</location>
+    <cardname>NVIDIA GeForce RTX 3090</cardname>
+    <vendor>NVIDIA</vendor>
+    <vendorid>10DE</vendorid>
+    <gpuname>GA102</gpuname>
+    <diesize>628</diesize>
+    <transistors>28000</transistors>
+    <processsize>8</processsize>
+    <releasedate>Sep 1, 2020</releasedate>
+    <deviceid>2204</deviceid>
+    <subsysid>1454</subsysid>
+    <subvendor>NVIDIA</subvendor>
+    <subvendorid>10DE</subvendorid>
+    <gpurevision>A1</gpurevision>
+    <biosversion>94.02.59.00.05</biosversion>
+    <biosuefi>1</biosuefi>
+    <businterface>PCIe x16 4.0 @ x16 4.0</businterface>
+    <directxsupport>12 (12_2)</directxsupport>
+    <memtype>GDDR6X</memtype>
+    <memvendor>Micron</memvendor>
+    <membuswidth>384</membuswidth>
+    <memsize>24576</memsize>
+    <numrops>112</numrops>
+    <numtmus>328</numtmus>
+    <numshadersvertex></numshadersvertex>
+    <numshaderspixel></numshaderspixel>
+    <numshadersunified>10496</numshadersunified>
+    <driverversion>32.0.16.1714 (NVIDIA 617.14) / Win11 64</driverversion>
+    <whql>WHQL</whql>
+    <driverdate>Sep 17, 2026</driverdate>
+    <fillratepixel>189.8</fillratepixel>
+    <fillratetexel>556.0</fillratetexel>
+    <membandwidth>936.2</membandwidth>
+    <clockgpu>1395</clockgpu>
+    <clockmem>1219</clockmem>
+    <clockshader></clockshader>
+    <clockgpudefault>1395</clockgpudefault>
+    <clockmemdefault>1219</clockmemdefault>
+    <clockshaderdefault></clockshaderdefault>
+    <clockgpuboost>1695</clockgpuboost>
+    <clockgpuboostdefault>1695</clockgpuboostdefault>
+    <multigpuname>NVIDIA SLI</multigpuname>
+    <multigpu0>Disabled </multigpu0>
+    <cuda>1</cuda>
+    <opencl>1</opencl>
+    <dxcompute>1</dxcompute>
+    <physx>1</physx>
+    <dxr>1</dxr>
+    <directml>1</directml>
+    <opengl>1</opengl>
+    <resizablebar>Enabled</resizablebar>
+  </card>
+</gpuz_dump>

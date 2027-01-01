@@ -1,0 +1,256 @@
+# RTX 3090 24 GB（GA102）张量 + Quadro 解锁验证与性能复测（含 3DMark 基准测试）
+
+日期：2027-01-02（冷启动 01:01:34；F 盘 loader 日志 01:01:32；FurMark/计算 01:04:23–01:11:45；3DMark 基准测试 01:16:27–01:23:51，+08:00）  
+平台：NVIDIA GeForce RTX 3090 24 GB（GA102，`10de:2204`，SUBSYS `1454:10DE`）· VBIOS `94.02.59.00.05` · 驱动 617.14 · 350 W · Ryzen 9 5950X · Windows 11 26H2  
+状态：**本次 boot 已从 F 盘冷启动；张量/SS 与 Quadro 均解锁；核心仍为 82/84 SM stock。风扇 100% 由用户设定，本会话未修改。**
+
+> **结论：解锁成功，且经过全部基准负载后仍保持。**
+>
+> - F 盘 `loader.log` 在 2027-01-02 01:01:32 更新；当前 boot 为 01:01:34，确认本次使用了 F 盘。
+> - Windows 侧独立读回：`VERDICT [ampere]: UNLOCKED`，`FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x00000008`、`READOUT_1=0x00000000`；Quadro `0x00823808=0x03900888`，`READOUT_0=0x00000300`（所有请求位均为 QUADRO/ON）；canary intact。
+> - 核心保持 **41/42 TPC = 82/84 SM**，`GPC0` 仍为 5 TPC/10 SM，`OVR` 全 0；CUDA 82 SM。**这不是核心解锁。**
+> - FurMark 六轮 **14,156 / 14,156 / 14,006 / 13,995 / 13,975 / 13,981**；最后四轮平台核心 **13,989.25**（CV 0.100%）、全六轮均值 **14,044.833**。与风扇 100% stock 基线相比，FurMark **没有可测的收益**（全六轮均值相同，平台核心仅 +0.025%）。
+> - 张量计算显著提升：4096³ FP16/BF16/TF32 **111.10 / 113.11 / 55.64 TFLOPS**；8192³ 两轮均值 **106.14 / 109.57 / 60.64 TFLOPS**；FP32 strict **22.80 / 23.70 TFLOPS** 控制项基本持平。INT8 **65.41 TOPS**（无变化）、D2D **832.86 GB/s**（-0.56%，单次波动）；FP8 在 sm_86 不适用。
+> - 3DMark 基准测试（同一解锁 boot，两次 Time Spy）：总分 **17,098 / 17,140**（均值 **17,119**）、显卡分 **18,921 / 18,936**（均值 **18,928.5**）、CPU 分 **11,061 / 11,149**（均值 **11,105**）；GT1 124.34 / 124.29、GT2 107.71 / 107.90、CPU 测试 37.16 / 37.46 FPS。相对风扇 100% stock 的两次均值，总分 +0.032%、显卡 **-0.034%**、CPU +0.235%：**Time Spy 图形性能没有提升**。
+> - 解锁只在本次 boot 有效；完全断电后会回到张量/Quadro stock。3DMark 基准测试项目已完成，结果已并入本报告。
+
+## 1. 冷启动与解锁读回
+
+### 1.1 本次 boot
+
+| 项目 | 实测 |
+|---|---|
+| 当前 boot | `LastBootUpTime=2027-01-02 01:01:34.500 +08:00` |
+| F 盘 `loader.log` | 最后写入 `2027-01-02 01:01:32 +08:00`，本次 boot 已使用 F 盘 |
+| Loader | `nv-uefi-unlocker v2.3.0-rc7`，TX build |
+| Payload | `v67-ga102-four-plm.bin`，64,000 B，`fnv1a32=0x0fe485ba`，与 pinned GA102 image 匹配 |
+| 设置 | 用户此前修正后的 `F:\tx.ini`，`quadro = true`；无 `tx-no-quadro.txt` / `tx-quadro.txt` 冲突 marker |
+| 风扇 / 功耗 | 风扇 **100%**；当前、默认、最大功耗均为 **350 W** |
+| PnP / CUDA | PnP `OK / CM_PROB_NONE`；CUDA **82 SM（SMID 0–81）** |
+
+### 1.2 F 盘启动事务日志
+
+来源：[loader.log-coldboot.txt](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/loader.log-coldboot.txt)。
+
+| 阶段 | 日志读回 |
+|---|---|
+| Quadro 策略 | `Quadro override enabled (default ON ...) - will write NV_FUSE_FEATURE_OVERRIDE_QUADRO (0x823808=0x03900888)` |
+| 张量 / SS | `POST-BOOT: FEAT_PLM=0xffffffff`；`selector write: SS0=0x88888888`、`SS1=0x8`；`SELECTOR RESULT: SS0=0x88888888 SS1=0x8` |
+| Quadro 写回 | `SELECTOR RESULT: QUADRO 0x823808=0x03900888 (was 0x01000380) READOUT_0 0x823814=0x00000233->0x00000300` |
+| FLR 后 | `POST-FLR: QUADRO ovr=0x03900888 readout0=0x00000300`；`POST-FLR selectors: ss0=0x88888888 ss1=0x8` |
+| POST-GOP | `FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 READOUT_1=0x00000000`；`CANARY=intact` |
+| 完成 | `FINAL: transaction complete, all DMA released, bridge BME restored` |
+| 核心 | 日志无 `TPC-EDIT`；`tx.ini` 未配置 `tpc_unlock` / `tpc_lock` / `gpc_unlock` |
+
+### 1.3 Windows 侧独立读回（`ssdiag`，测试前 = 测试后）
+
+| 项目 | 测试前 | 测试后 |
+|---|---|---|
+| Tensor / SS | `FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x00000008`、`READOUT_1=0x00000000`；`VERDICT [ampere]: UNLOCKED` | **相同** |
+| Quadro | `0x00823808=0x03900888`；`READOUT_0=0x00000300`；smooth / poly / twosided = Quadro，tfq / ttu = ON | **相同** |
+| Core / TPC | **41/42 TPC = 82/84 SM**；`GPC0` 5 TPC/10 SM；`OVR=[0,0,0,0,0,0,0]` | **相同** |
+| CUDA | **82 SM（SMID 0–81）** | **82 SM** |
+| canary / PnP / 错误 | canary intact；PnP OK；GPU 错误事件 0 | canary intact；PnP OK；GPU 错误事件 0 |
+
+读回：[ssdiag 测试前](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/ssdiag-pre-bench.txt) / [ssdiag 测试后](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/ssdiag-post-bench.txt) / [CUDA 测试前](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/cuda-sm-pre.txt) / [CUDA 测试后](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/cuda-sm-post.txt)。本会话没有执行任何解锁、OVR、fuse/OPT、VBIOS、TPC、频率或功耗写入；状态由 F 盘 loader 在启动阶段写入。
+
+## 2. FurMark 六轮结果（解锁态，风扇 100%）
+
+测试条件：FurMark 2、OpenGL 3.2.0、1920×1080、AA Off、每轮 60 秒、350 W；同一 boot 内连续 6 轮，不做主动冷却。
+
+| 轮次 | FurMark 分数 | 较上一轮 | 控制台 FPS（min/avg/max） | 最高温度 | 最高 Hotspot | 高负载平均 SM 时钟 | 平均 / 峰值功率 | 遥测平均 FPS |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| 1 | **14,156** | — | 228 / 236 / 240 | 55 °C | 69 °C | 1311.9 MHz | 346.2 / 350.0 W | 228.9 |
+| 2 | **14,156** | 0.00% | 233 / 236 / 239 | 57 °C | 71 °C | 1288.2 MHz | 347.1 / 350.0 W | 228.0 |
+| 3 | **14,006** | -1.06% | 226 / 233 / 237 | 58 °C | 72 °C | 1297.0 MHz | 347.0 / 350.0 W | 225.8 |
+| 4 | **13,995** | -0.08% | 215 / 233 / 237 | 59 °C | 73 °C | 1288.8 MHz | 348.0 / 350.0 W | 225.9 |
+| 5 | **13,975** | -0.14% | 223 / 233 / 237 | 59 °C | 73 °C | 1286.6 MHz | 347.9 / 352.0 W | 225.4 |
+| 6 | **13,981** | +0.04% | 224 / 233 / 237 | 59 °C | 73 °C | 1283.2 MHz | 347.3 / 350.0 W | 225.5 |
+
+- 每轮 60 秒、GPU 使用率峰值 100%；只统计 RTX 3090 的 64 行/轮，其中高负载行数为 63/63/62/62/62/62；遥测日志还包含 Microsoft Basic Display Driver 行，已排除。
+- 最高温度 55→59 °C，Hotspot 69→73 °C；温度在 Run 4 后稳定。功率平均 346.2–348.0 W，功耗墙未变。
+- Run 5 的 CSV 峰值功率有一个 **352.0 W** 瞬时样本；配置的功耗墙仍为 350 W，Run 5 平均 347.9 W。该样本属遥测瞬时值，不是功耗墙修改。
+- 两次最高分都是 **14,156**，随后 Run 3 下降 1.06%；前两轮属于初始高位，最后四轮形成窄幅平台。
+
+## 3. 六轮稳定性判读
+
+| 统计量 | 全部 6 轮 | Run 2–6 | Run 3–6（平台核心） |
+|---|---:|---:|---:|
+| 均值 | **14,044.833** | 14,022.600 | **13,989.250** |
+| 样本标准差 | 86.786 | 75.547 | 13.961 |
+| CV | 0.618% | 0.539% | **0.100%** |
+| 最小值–最大值 | 13,975–14,156 | 13,975–14,156 | 13,975–14,006 |
+| 极差 | 181 分 / 1.289% | 181 分 / 1.291% | **31 分 / 0.222%** |
+| 线性斜率 | -40.829 分/轮 | — | — |
+
+**判读：**
+
+1. **六轮不是同一平台：** 前两轮均为 14,156，Run 3 降到 14,006，之后在 13,975–14,006 之间稳定；全六轮 CV 0.618%、极差 1.289%。不能把全六轮均值 14,044.833 当作热平台。
+2. **最后四轮是稳定平台核心：** Run 3–6 均值 **13,989.25**、CV **0.100%**、极差 31 分（0.222%）；温度稳定在 59 °C、Hotspot 73 °C。后续解锁态 FurMark 对比建议使用 **13,989.25（13,975–14,006）**，并说明这是 Run 3–6 平台核心。
+3. **与风扇 100% stock 基线相比没有明显几何性能收益：** stock 全六轮均值为 14,044.833（完全相同）；stock 平台核心为 13,985.75，本次为 13,989.25，**+0.025%**，在机轮/热状态波动范围内。张量与 Quadro 解锁没有改变 FurMark OpenGL 成绩。
+
+## 4. 计算性能
+
+### 4.1 4096³（单次，400 次计时中位）
+
+| 精度 | 结果 | 相对误差检查 |
+|---|---:|---|
+| FP16 | **111.10 TFLOPS** | PASS（relerr 0.0005） |
+| BF16 | **113.11 TFLOPS** | PASS（relerr 0.0036） |
+| TF32 | **55.64 TFLOPS** | PASS（relerr 0.0140） |
+| FP32 strict | **22.80 TFLOPS** | PASS（relerr 0.0000） |
+
+### 4.2 8192³（两轮，每轮 100 次计时中位）
+
+| 精度 | Run 1 | Run 2 | 均值 | 相对误差检查 |
+|---|---:|---:|---:|---|
+| FP16 | 105.99 | 106.29 | **106.140 TFLOPS** | PASS（0.0005） |
+| BF16 | 109.57 | 109.57 | **109.570 TFLOPS** | PASS（0.0037） |
+| TF32 | 60.66 | 60.62 | **60.640 TFLOPS** | PASS（0.0190） |
+| FP32 strict | 23.72 | 23.68 | **23.700 TFLOPS** | PASS（0.0000） |
+
+### 4.3 INT8 / D2D / FP8
+
+| 测试 | 结果 | 说明 |
+|---|---:|---|
+| INT8，4096³（`torch._int_mm`，INT32 输出） | **65.41 TOPS** | 单次；与 stock 基线 65.41 TOPS 相同 |
+| D2D 256 MiB | **832.86 GB/s** | 单次；`torch.equal` 逐位检查通过；相对 stock 837.52 GB/s 为 -0.56% |
+| FP8 E4M3，4096³ | **不适用** | sm_86 低于 `torch._scaled_mm` 要求的计算能力 8.9 |
+
+原始输出：[4096³](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/bench-v2-4096.txt) / [8192³ run1](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/bench-v2-8192-run1.txt) / [run2](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/bench-v2-8192-run2.txt) / [INT8/D2D/FP8](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/misc.json)。
+
+## 5. 与风扇 100% stock 基线对比
+
+参考：[风扇 100% stock 基线数据](deploy/evidence/rtx3090-fan100-baseline-20270102/rtx3090-fan100-baseline-data.json)。两次数据均为风扇 100%、350 W、驱动 617.14，但属于不同 boot/会话；本次是同一张卡在 F 盘启动事务后立即测量。
+
+| 指标 | stock（风扇 100%） | 张量 + Quadro 解锁 | 变化 |
+|---|---:|---:|---:|
+| FurMark 全六轮均值 | 14,044.833 | **14,044.833** | **0.000%** |
+| FurMark 平台核心 Run 3–6 | 13,985.750 | **13,989.250** | +0.025% |
+| 4096³ FP16 | 67.10 TFLOPS | **111.10 TFLOPS** | **+65.57%** |
+| 4096³ BF16 | 68.01 TFLOPS | **113.11 TFLOPS** | **+66.31%** |
+| 4096³ TF32 | 33.79 TFLOPS | **55.64 TFLOPS** | **+64.66%** |
+| 4096³ FP32 strict | 22.81 TFLOPS | **22.80 TFLOPS** | -0.04% |
+| 8192³ FP16 | 66.89 TFLOPS | **106.14 TFLOPS** | **+58.68%** |
+| 8192³ BF16 | 68.595 TFLOPS | **109.57 TFLOPS** | **+59.73%** |
+| 8192³ TF32 | 36.525 TFLOPS | **60.64 TFLOPS** | **+66.02%** |
+| 8192³ FP32 strict | 23.525 TFLOPS | **23.70 TFLOPS** | +0.74% |
+| INT8 4096³ | 65.41 TOPS | **65.41 TOPS** | 0.00% |
+| D2D 256 MiB | 837.52 GB/s | **832.86 GB/s** | -0.56% |
+
+- **张量收益明确：** FP16/BF16/TF32 提升约 **59–66%**，而 FP32 strict 控制项基本持平（4096³ -0.04%，8192³ +0.74%）。这支持收益来自张量/SS 选择器，而不是 GPU 频率或功耗墙变化。
+- **Quadro 读回确认：** `0x823808` 已写为 `0x03900888`，`READOUT_0=0x00000300`；`smooth / poly / twosided` 均为 Quadro，`tfq / ttu` 为 ON。本次没有单独运行 CAD/OpenGL 特性专项基准，因此只确认硬件覆盖已生效，不宣称具体 Quadro 应用收益。
+- **FurMark 没有提升：** OpenGL FurMark 分数与 stock 基线相同/在噪声内；不要将张量 GEMM 的 +59–66% 外推到 FurMark 或一般图形负载。
+- **INT8 / D2D 无有意义收益：** INT8 不变，D2D 单次 -0.56% 属小幅波动；符合“本次覆盖目标是 FP16/BF16/TF32 张量速率与 Quadro 特性，而非显存带宽或 INT8 路径”的预期。
+
+## 6. 3DMark 基准测试：两次 Time Spy
+
+用户在同一解锁 boot（2027-01-02 01:01:34 启动）内完成两次 3DMark Time Spy 基准测试。两份结果包的 `Arielle.xml` 均为 `Time_SpyP`、version 1.2、`test_run_type=EXPLICIT`；这是 **3DMark 基准测试**，不是压力测试。结果包本身不记录 fan.speed 或解锁寄存器；风扇 100% 与张量/Quadro 解锁来自同一 boot 的独立读回。
+
+| 项目 | Run 1（01:16:27–01:19:57） | Run 2（01:20:24–01:23:51） | 两次均值 |
+|---|---:|---:|---:|
+| Time Spy 总分 | **17,098** | **17,140** | **17,119** |
+| Graphics score（显卡分） | **18,921** | **18,936** | **18,928.5** |
+| CPU score | **11,061** | **11,149** | **11,105** |
+| Graphics Test 1 | 124.34 FPS | 124.29 FPS | **124.315 FPS** |
+| Graphics Test 2 | 107.71 FPS | 107.90 FPS | **107.805 FPS** |
+| CPU test | 37.16 FPS | 37.46 FPS | **37.310 FPS** |
+
+- 设置：3DMark `2.32.8919 s64` Advanced，Time Spy Performance 预设 **P**，全屏、VSync Off，GT1/GT2 渲染 **2560×1440**，CPU 测试 **1920×1080**；驱动 617.14、默认 350 W。
+- Run ID：Run 1 `98c081b3-1a62-4d2e-94cd-1b88dddab916`；Run 2 `87b50db9-4ff8-44e7-aa32-8c646af063b3`。
+- Run 1→Run 2：总分 **+42（+0.246%）**、显卡分 **+15（+0.079%）**、CPU 分 **+88（+0.796%）**；GT1 -0.04%、GT2 +0.176%、CPU 测试 +0.807%。两次 GPU 分数非常接近。
+- 原始结果：[Run 1 .3dmark-result](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/run1-17098-20270102011957/3DMark-TimeSpy-17098-20270102011957.3dmark-result) / [Run 2 .3dmark-result](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/run2-17140-20270102012351/3DMark-TimeSpy-17140-20270102012351.3dmark-result)；[摘要 JSON](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/3dmark-timespy-summary.json) / [证据清单](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/manifest.json)。
+
+### 6.1 遥测
+
+`Monitoring.csv` 数值样本分别为 **196 / 194**，其中 GPU 负载 ≥90% 的高负载样本为 **125 / 124**。最大值取全部样本；高负载均值/中位只取高负载样本。显存时钟是 GPU-Z 在 `Monitoring.csv` 的读数，不是另行测量的 GDDR6X 有效数据率。
+
+| 指标 | Run 1 | Run 2 |
+|---|---:|---:|
+| 数值采样 / 高负载样本 | 196 / 125 | 194 / 124 |
+| 最高 GPU 温度 | **58.41 °C** | **59.31 °C** |
+| 高负载平均 / 全段平均温度 | 53.88 / 47.41 °C | 55.46 / 48.63 °C |
+| 最高核心时钟（全样本） | 1935 MHz | 1935 MHz |
+| 高负载核心最高 / 中位 / P10 | 1859.78 / **1740.72** / **1710.02 MHz** | 1830 / **1740.08** / **1710.00 MHz** |
+| 显存时钟最高 / 高负载中位 | 1218.99 MHz | 1218.99 MHz |
+| GPU 负载峰值 | **100%** | **100%** |
+| 运行时间范围 | -1.858–193.142 s | -0.700–192.300 s |
+
+### 6.2 与风扇 100% stock 的 Time Spy 对比
+
+stock 参考为同一张卡在风扇 100% 下的两次 Time Spy（2027-01-02 00:43–00:50，boot 00:23:42）：总分均值 17,113.5、显卡 18,935、CPU 11,079（[stock 3DMark 摘要](deploy/evidence/3dmark-timespy-rtx3090-fan100-20270102/3dmark-timespy-summary.json)）。
+
+| 指标 | stock 两次均值 | 解锁态两次均值 | 变化 |
+|---|---:|---:|---:|
+| Time Spy 总分 | 17,113.5 | **17,119** | **+0.032%** |
+| Graphics score | 18,935 | **18,928.5** | **-0.034%** |
+| CPU score | 11,079 | **11,105** | +0.235% |
+| Graphics Test 1 | 124.08 FPS | **124.315 FPS** | +0.189% |
+| Graphics Test 2 | 108.045 FPS | **107.805 FPS** | -0.222% |
+| CPU test | 37.225 FPS | **37.310 FPS** | +0.228% |
+| 最高 GPU 温度 | 58.41 / 59.25 °C | **58.41 / 59.31 °C** | 基本一致 |
+| 高负载平均温度 | 54.28 / 55.27 °C | **53.88 / 55.46 °C** | 基本一致 |
+
+- **Time Spy 图形性能没有提升：** 解锁态 Graphics 均值 18,928.5，相对 stock 的 18,935 为 **-0.034%**；总分 +0.032%、CPU +0.235% 都在很小的会话波动范围内。测试项为 Time Spy，不代表张量/Quadro 覆盖对光栅图形有普遍加速。
+- **与 FurMark 一致：** FurMark OpenGL 分数同样没有提升，GPU 实测最高温度也基本相同（58–59 °C）。两套图形测试共同支持“本次张量/Quadro 解锁的收益限于 FP16/BF16/TF32 张量计算与 Quadro 特性，不是通用图形帧率提升”的判断。
+- **Quadro 仍是硬件读回确认：** 0x823808=0x03900888 / READOUT_0=0x300 已生效，但 Time Spy 没有显示额外 GPU 分数收益；本次没有单独运行 CAD 专项测试。
+- **跨 boot 口径：** stock 与解锁态均为风扇 100%、350 W、驱动 617.14，但分属不同 boot/会话；比较为观测性对比。
+
+### 6.3 测试后状态
+
+3DMark 后只读快照（2027-01-02 01:25:14）：同 boot、风扇 **100%**、350 W、温度 24 °C、PnP `OK / CM_PROB_NONE`、CUDA **82 SM（SMID 0–81）**、GPU 错误事件 0。快照时用户的 3DMark/Steam 进程仍在运行，因此**未重跑 ssdiag fuse/OVR/Quadro 读回**；同一 boot 在 01:04–01:11 基准测试前后已独立读回张量/Quadro `UNLOCKED`、核心 82/84 SM stock、OVR 全 0、canary intact。本会话未执行任何解锁/硬件写入。证据：[post-run-state.txt](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/post-run-state.txt) / [CUDA](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/cuda-sm-post-3dmark.txt) / [nvidia-smi](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/nvidia-smi-post-3dmark.csv)。
+
+## 7. 解锁态基线标准（后续比较用）
+
+**基线定义：**RTX 3090 24 GB GA102 `10de:2204`、VBIOS `94.02.59.00.05`、驱动 617.14、**张量/SS 与 Quadro 解锁**、核心 **82/84 SM stock**、OVR 全 0、默认 350 W、用户设定风扇 100%。解锁状态为本次 boot 易失。
+
+| 基线项目 | 标准值 | 实测波动 |
+|---|---:|---:|
+| Tensor / SS | `FEAT_PLM=0xffffffff`、`SS0=0x88888888`、`SS1=0x00000008`、`READOUT_1=0x00000000` | 测试前 = 测试后 |
+| Quadro | `0x00823808=0x03900888`；`READOUT_0=0x00000300` | 测试前 = 测试后 |
+| Core / SM | **82/84 SM stock**；CUDA 82 SM | 未变 |
+| FurMark 全六轮均值 | **14,044.833 分** | 13,975–14,156；CV 0.618% |
+| FurMark 平台核心（Run 3–6 均值） | **13,989.250 分** | 13,975–14,006；CV 0.100% |
+| 4096³ FP16 | **111.10 TFLOPS** | 单次；误差通过 |
+| 4096³ BF16 | **113.11 TFLOPS** | 单次；误差通过 |
+| 4096³ TF32 | **55.64 TFLOPS** | 单次；误差通过 |
+| 4096³ FP32 strict | **22.80 TFLOPS** | 控制项 |
+| 8192³ FP16 | **106.140 TFLOPS** | 105.99–106.29 |
+| 8192³ BF16 | **109.570 TFLOPS** | 109.57–109.57 |
+| 8192³ TF32 | **60.640 TFLOPS** | 60.62–60.66 |
+| 8192³ FP32 strict | **23.700 TFLOPS** | 23.68–23.72 |
+| INT8 4096³ | **65.41 TOPS** | 单次 |
+| D2D 256 MiB | **832.86 GB/s** | 单次；逐位通过 |
+| 3DMark 基准测试：Time Spy 总分（2 次） | **17,119** | 17,098–17,140；Run 1→2 +0.246% |
+| 3DMark 基准测试：Time Spy Graphics（2 次） | **18,928.5** | 18,921–18,936；+0.079% |
+| 3DMark 基准测试：Time Spy CPU（2 次） | **11,105** | 11,061–11,149；+0.796% |
+| 3DMark 基准测试：Time Spy GT1 / GT2 / CPU test（2 次均值） | **124.315 / 107.805 / 37.310 FPS** | 两次运行范围见第 6 节 |
+
+**后续比较建议：**
+
+1. 解锁态的 FurMark 对比使用 **Run 3–6 平台核心 13,989.25**；全六轮均值 14,044.833 含前两轮初始高位。与 stock 比较时，同时报告两者口径。
+2. 张量比较以 **8192³ 两轮均值**为主，4096³ 作为快速检查；保留 FP32 strict 控制项，避免把整卡频率变化误归因于张量解锁。
+3. 3DMark 基准测试已完成（两次 Time Spy，同一解锁 boot）；后续对比须保持相同设置，并同时报告总分、显卡分和 CPU 分。完全断电会清除张量/Quadro 覆盖，不要把其他 boot 的 stock 结果混入。
+
+## 8. 限制与未验证事项
+
+- **3DMark 基准测试已完成（两次 Time Spy，由用户运行并提交）。** 本会话没有重跑 3DMark；测试项目名称为 **3DMark 基准测试**，不包含压力测试。快照时 3DMark/Steam 仍在运行，因此未在 3DMark 后重跑 ssdiag；同一 boot 在 01:04–01:11 的前后读回已确认解锁状态。
+- 解锁状态只对本次 boot 有效；下一次完全断电/重启后会回到张量/Quadro stock。本报告不把当前状态当作持久修改。
+- 核心仍为 82/84 SM stock；没有执行核心 TPC/OPT/OVR/fuse 解锁，也没有改变 VBIOS、驱动、功耗墙或风扇控制。
+- Quadro 仅通过寄存器和读回确认硬件覆盖生效；没有运行 CAD 应用或专项 Quadro OpenGL 特性性能测试。
+- FurMark 六轮总计约六分钟；没有长时间稳定性、热浸、显存压力、S3/S4、Linux、多 GPU，或不同驱动/VBIOS 数据。
+- FP8 在 sm_86 不受支持，记录为“不适用”，不是 0 TFLOPS。
+- 与 stock 基线的对比是跨 boot 会话；但张量 FP16/BF16/TF32 的 +59–66% 与 FP32 control 基本持平，方向和幅度都明显超过普通会话漂移。3DMark Graphics -0.034% 与 FurMark 0.000% 均表明图形性能无提升。
+
+## 9. 数据来源
+
+- 本报告数据：[rtx3090-tensor-quadro-fan100-data.json](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/rtx3090-tensor-quadro-fan100-data.json) / [CSV](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/rtx3090-tensor-quadro-fan100.csv)
+- 证据清单：[manifest.json](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/manifest.json)
+- 冷启动与 loader：[loader.log-coldboot.txt](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/loader.log-coldboot.txt) / [tx.ini-used.txt](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/tx.ini-used.txt) / [os-boot.json](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/os-boot.json)
+- 状态读回：[ssdiag 测试前](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/ssdiag-pre-bench.txt) / [测试后](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/ssdiag-post-bench.txt) / [CUDA 测试前](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/cuda-sm-pre.txt) / [测试后](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/cuda-sm-post.txt) / [nvidia-smi 测试前](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/nvidia-smi-pre.csv) / [测试后](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/nvidia-smi-post.csv)
+- FurMark 原始轮次：[Run 1 控制台](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run1-console.txt) / [Run 2](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run2-console.txt) / [Run 3](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run3-console.txt) / [Run 4](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run4-console.txt) / [Run 5](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run5-console.txt) / [Run 6](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run6-console.txt)；GPU CSV：[Run 1](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run1-gpu.csv) / [Run 2](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run2-gpu.csv) / [Run 3](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run3-gpu.csv) / [Run 4](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run4-gpu.csv) / [Run 5](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run5-gpu.csv) / [Run 6](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/furmark-run6-gpu.csv)
+- 计算：[4096³](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/bench-v2-4096.txt) / [8192³ run1](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/bench-v2-8192-run1.txt) / [run2](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/bench-v2-8192-run2.txt) / [INT8/D2D/FP8](deploy/evidence/rtx3090-tensor-quadro-fan100-20270102/misc.json)
+- stock 对比基线：[风扇 100% 基线报告](baseline-rtx3090-fan100.md) / [基线数据](deploy/evidence/rtx3090-fan100-baseline-20270102/rtx3090-fan100-baseline-data.json)
+- 解锁态 3DMark 基准测试：[摘要 JSON](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/3dmark-timespy-summary.json) / [证据清单](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/manifest.json) / [Run 1 原始结果](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/run1-17098-20270102011957/3DMark-TimeSpy-17098-20270102011957.3dmark-result) / [Run 2 原始结果](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/run2-17140-20270102012351/3DMark-TimeSpy-17140-20270102012351.3dmark-result) / [测试后状态](deploy/evidence/3dmark-timespy-tensor-quadro-fan100-20270102/post-run-state.txt)
+
+**3DMark 基准测试：已完成（两次 Time Spy）。** 结果已并入第 6 节；本报告与数据集不再保留待提交状态。

@@ -1,0 +1,16 @@
+﻿phase,workload,n,mean_fps,median_fps,stdev_fps,cv_pct,min_fps,max_fps
+unlocked,baseline_flat_tris,5,4398.1,4310.0,151.771,3.451,4247.8,4564.9
+unlocked,smooth_lines_960k,5,1380.08,1386.2,11.802,0.855,1364.5,1389.8
+unlocked,polymode_wire_640k,5,1362.54,1347.9,20.049,1.471,1347.9,1384.9
+unlocked,twosided_lit_640k,5,4434.9,4510.0,176.993,3.991,4119.4,4535.7
+unlocked,cad_twosided_smooth_wire,5,913.66,911.1,5.538,0.606,909.8,923.3
+stock,baseline_flat_tris,5,4451.12,4392.3,108.304,2.433,4353.4,4569.2
+stock,smooth_lines_960k,5,44.34,44.4,0.336,0.758,43.9,44.7
+stock,polymode_wire_640k,5,1611.28,1619.0,17.434,1.082,1580.1,1619.5
+stock,twosided_lit_640k,5,157.0,156.7,0.66,0.42,156.3,157.8
+stock,cad_twosided_smooth_wire,5,27.68,27.7,0.045,0.162,27.6,27.7
+speedup,baseline_flat_tris,,0.99,0.98,,,,
+speedup,smooth_lines_960k,,31.12,31.22,,,,
+speedup,polymode_wire_640k,,0.85,0.83,,,,
+speedup,twosided_lit_640k,,28.25,28.78,,,,
+speedup,cad_twosided_smooth_wire,,33.01,32.89,,,,

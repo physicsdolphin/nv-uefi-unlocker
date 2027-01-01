@@ -1,0 +1,60 @@
+﻿=== ovr-race started 2027-01-02 01:13:52 ; cmd: --ovr-race --sync-wpr --select 2786 --gpc 0 ===
+  ECAM[preflight] 02:00.0 ID=0x278610de CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0x8c000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0140 LnkSta=0x1104
+  ECAM[preflight] upstream 00:06.0 ID=0xae4d8086 CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0000(D0,NSR=0) LnkCtl=0x0040 LnkSta=0xb104
+ovr-race: PCI\VEN_10DE&DEV_2786&SUBSYS_180010DE&REV_A1\4&37452cda&0&0030 BAR0=8c000000 PMC_BOOT_0=0x194000a1 family=ada mode=ada-reconf RECONFIG_PLM(0x008200d8)=0xffffffff (OPEN)
+  GPC scan: gpc  OPT_DIS    RECONF     CTRL       OVR        STATUS     [OPT_DIS 0x820760+4g (GPC10/11 0x820BA0/A4), RECONF per-GPC map, CTRL 0x820838+4g, OVR 0x820A40+4g, STATUS 0x820C38+4g]
+  GPC 0  0x00000000 0x00000001 0x00000000 0x00000000 0x00000001
+  GPC 1  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 2  0x0000003f 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 3  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 4  0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  GPC 5  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 6  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 7  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 8  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC 9  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC10  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  GPC11  0x00000000 0x00000000 0x00000000 0x00000000 0x0000003f
+  plan: GPC0 mask=0x1 OVR 0x0 -> drop 0x0 / target 0x1 | STATUS 0x1 -> drop 0x1 / target 0x0 | experimental_opt=false
+  device PnP: live (status=0x0180200a problem=0); disabling at stock OVR=0 with pnputil /disable-device ...
+  ECAM[live] 02:00.0 ID=0x278610de CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0x8c000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0140 LnkSta=0x1104
+  ECAM[live] upstream 00:06.0 ID=0xae4d8086 CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0000(D0,NSR=0) LnkCtl=0x0040 LnkSta=0xb104
+Microsoft PnP 锟斤拷锟斤拷
+
+锟斤拷锟节斤拷锟斤拷锟借备:          PCI\VEN_10DE&DEV_2786&SUBSYS_180010DE&REV_A1\4&37452cda&0&0030
+锟窖成癸拷锟斤拷锟斤拷锟借备锟斤拷
+
+  device PnP before trigger: disabled (status=0x01802400 problem=22) - default trigger is pnputil /enable-device
+  ECAM[disabled] 02:00.0 ID=0x278610de CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0x8c000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0140 LnkSta=0x1101
+  ECAM[disabled] upstream 00:06.0 ID=0xae4d8086 CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0000(D0,NSR=0) LnkCtl=0x0040 LnkSta=0xb101
+  PHASE 1 arm: GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 -> OK
+  timing: WPR-SYNC T_gsp+90ms -> drop, WPR1-lock+1ms -> restore (offset 0x1fa818, value 0x08000800, lock_mask 0x80, timeout 15000ms)
+  priority: process=HIGH_PRIORITY_CLASS thread=TIME_CRITICAL (Windows quantum/preemption can still interrupt user-mode polling)
+  trigger: pnputil /enable-device PCI\VEN_10DE&DEV_2786&SUBSYS_180010DE&REV_A1\4&37452cda&0&0030
+  [+0.000ms] trigger spawned: pnputil /enable-device PCI\VEN_10DE&DEV_2786&SUBSYS_180010DE&REV_A1\4&37452cda&0&0030
+  [+0.000ms] trigger log: C:\Users\ADMINI~1\AppData\Local\Temp\ssdiag-ovr-trigger-2872-1.log
+  [+0.000ms] WPR baseline: sync(0x1fa818)=0x08000000 WPR1_LO=0x1ffffe00
+  [+56.876ms] PnP state: status=0x01802400 problem=22 (CM_PROB_DISABLED) -> status=0x01802000 problem=0
+  [+256.876ms] PnP state: status=0x01802000 problem=0 -> status=0x0180200a problem=0
+  [+258.982ms] trigger exit: Some(0) (real exit detected during poll; success=true)
+  [+1047.802ms] WPR sync reg(0x1fa818) 0x08000000 -> 0x08000800
+  [+1047.802ms] T_gsp DETECTED: sync(0x1fa818)=0x08000800
+  [+1137.811ms] PHASE 2 drop (T_gsp+90.009ms): GPC0 OVR <- 0x0 readback=0x00000000 STATUS=0x00000001 OK
+  [+1161.802ms] WPR sync reg(0x1fa818) 0x08000800 -> 0x08000880
+  [+1161.802ms] WPR1_LO(0x1fa81c) 0x1ffffe00 -> 0x02fc1000
+  [+1161.802ms] WPR1 LOCK DETECTED: sync(0x1fa818)=0x08000880 (drop->lock margin 24.000ms)
+  [+1162.811ms] PHASE 3 restore (WPR1-lock+1.009ms): GPC0 OVR <- 0x1 readback=0x00000001 STATUS=0x00000000 OK
+  trigger log: C:\Users\ADMINI~1\AppData\Local\Temp\ssdiag-ovr-trigger-2872-1.log
+  trigger output: (empty)
+  final: OVR=0x00000001 STATUS=0x00000000 PMC_BOOT_0=0x194000a1 BAR0=8c000000 OK
+  device PnP after trigger: status=0x0180200a problem=0
+  ECAM[final] 02:00.0 ID=0x278610de CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0x8c000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0140 LnkSta=0x1101
+  ECAM[final] upstream 00:06.0 ID=0xae4d8086 CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0000(D0,NSR=0) LnkCtl=0x0040 LnkSta=0xb101
+ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)
+ovr-race: IMPORTANT - this OVR TPC unlock is runtime-only and timing-sensitive:
+ovr-race:   - Do NOT use S3 sleep/suspend while it is active (wake does not replay the loader; TPC topology mismatch can bugcheck/hang).
+ovr-race:   - Do NOT plain disable/re-enable the device, run pnputil /restart-device, or update/reinstall/reload the driver; ANY driver re-initialization must rerun --ovr-race, or the driver sees OVR=1 during SEC2 AHESASC and fails (Windows Code 43).
+ovr-race:   - If Code 43 appears with basic display output, rerun this same --ovr-race command to recover; if BAR0 is unmapped or RECONFIG_PLM is closed, replay the UEFI loader transaction.
+driver service removed (remove-when-done)
+
+exit=0
