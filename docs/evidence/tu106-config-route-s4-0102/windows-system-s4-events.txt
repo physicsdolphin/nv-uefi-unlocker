@@ -1,0 +1,40 @@
+=== System events 2027-01-02 00:30:00 .. 00:36:00 ===
+2027-01-02 00:31:17.203 | Id=25 | Microsoft-Windows-Kernel-General | 系统时间已初始化为 ‎2027‎-‎01‎-‎01T16:31:16.500000000Z.  |  | 加载器时间： ‎2027‎-‎01‎-‎01T16:31:15.000000000Z | 内部启动标志： 0x2 | HAL RTC 错误代码： 0x0 | RTC 时间为 UTC： false | 软启动： false | 成功： true | 阶段： 0
+2027-01-02 00:31:17.203 | Id=153 | Microsoft-Windows-Kernel-Boot | 基于虚拟化的安全性(策略: VBS Enabled,VSM Required,Boot Chain Signer Soft Enforced)是 enabled due to VBS registry configuration。
+2027-01-02 00:31:17.203 | Id=18 | Microsoft-Windows-Kernel-Boot | 此系统有 0x1 个引导选项。
+2027-01-02 00:31:17.203 | Id=32 | Microsoft-Windows-Kernel-Boot | bootmgr 花费了 0 毫秒等待用户输入。
+2027-01-02 00:31:17.203 | Id=18 | Microsoft-Windows-Kernel-Boot | 此系统有 0x1 个引导选项。
+2027-01-02 00:31:17.203 | Id=32 | Microsoft-Windows-Kernel-Boot | bootmgr 花费了 0 毫秒等待用户输入。
+2027-01-02 00:31:17.203 | Id=20 | Microsoft-Windows-Kernel-Boot | 上一次关机的成功状态为“false”。上一次引导的成功状态为“true”。
+2027-01-02 00:31:17.203 | Id=238 | Microsoft-Windows-Kernel-Boot | EFI 时区偏移： 2047。夏令时标志： 0。固件时间： ‎2027‎-‎01‎-‎02T00:31:15.000000000Z。 
+2027-01-02 00:31:17.203 | Id=25 | Microsoft-Windows-Kernel-Boot | 引导菜单策略为 0x1。
+2027-01-02 00:31:17.203 | Id=27 | Microsoft-Windows-Kernel-Boot | 引导类型为 0x0。
+2027-01-02 00:31:17.205 | Id=1 | Microsoft-Windows-Hyper-V-Hypervisor | 虚拟机监控程序已成功启动。
+2027-01-02 00:31:17.207 | Id=30 | Microsoft-Windows-Kernel-Boot | 固件报告了启动指标。
+2027-01-02 00:31:17.207 | Id=20 | Microsoft-Windows-Kernel-General | 闰秒配置已更新。 | 原因: Leap second data initialized from registry during boot | 已启用闰秒: true | 新闰秒计数: 0 | 旧闰秒计数: 0
+2027-01-02 00:31:19.297 | Id=41 | Microsoft-Windows-Kernel-Power | 系统已在未先正常关机的情况下重新启动。如果系统停止响应、发生崩溃或意外断电，则可能会导致此错误。
+2027-01-02 00:31:19.298 | Id=172 | Microsoft-Windows-Kernel-Power | 备用连接状态: Disconnected，原因: NIC compliance
+2027-01-02 00:31:23.201 | Id=32 | e1dexpress | Intel(R) Ethernet Connection (2) I219-V |  Network link has been established at 1Gbps full duplex. | 
+2027-01-02 00:31:25.611 | Id=25 | Microsoft-Windows-Wininit | 启动应用防回退： 上一个计时器已恢复，状态为： |  | HRESULT： 操作成功完成。 | 以前的计时器存在： false | 开始时间： ‎1601‎-‎01‎-‎01T00:00:00.000000000Z | 宽限期： 0 | 尝试的恢复强制执行成功： false | 
+2027-01-02 00:31:25.890 | Id=1 | Microsoft-Windows-IsolatedUserMode | Secure Trustlet \??\C:\WINDOWS\system32\lsaiso.exe Id 1 and Pid 1532 started with status STATUS_SUCCESS.
+2027-01-02 00:31:26.620 | Id=1 | Microsoft-Windows-FilterManager | 文件系统筛选器“CldFlt”(版本 10.0，‎2093‎-‎11‎-‎15T15:23:54.000000000Z)已成功卸载。
+2027-01-02 00:31:26.887 | Id=6008 | EventLog | 上一次系统的 23:57:13 在 ‎2027/‎1/‎1 上的关闭是意外的。
+2027-01-02 00:31:26.892 | Id=6013 | EventLog | 系统启动时间为 10 秒。
+2027-01-02 00:31:28.535 | Id=1 | hasplms | Sentinel LDK License Manager 24.2.1.105205 started | 
+2027-01-02 00:32:31.794 | Id=566 | Microsoft-Windows-Kernel-Power | 系统会话已从0转换为 1. |  | 原因 ScreenOffGracePeriod  |  | BootId： 199
+2027-01-02 00:32:32.619 | Id=42 | Microsoft-Windows-Kernel-Power | 系统正在进入睡眠状态。 |  | 睡眠原因: Button or Lid
+2027-01-02 00:32:34.036 | Id=27 | e1dexpress | Intel(R) Ethernet Connection (2) I219-V |  Network link is disconnected. | 
+2027-01-02 00:32:34.953 | Id=107 | Microsoft-Windows-Kernel-Power | 系统已从睡眠状态恢复。
+2027-01-02 00:33:18.500 | Id=1 | Microsoft-Windows-Kernel-General | 系统时间已从 ‎2027‎-‎01‎-‎01T16:32:34.952291600Z. | 时间增量更改为 ‎2027‎-‎01‎-‎01T16:33:18.500000000Z： 43547 ms |  | 更改原因： System time synchronized with the hardware clock. | 进程： '' (PID 4). |  | RTC 时间： ‎2027‎-‎01‎-‎02T00:33:18.500000000Z | 当前时区偏差 -480 | RTC 时间以 UTC： false | 系统时间基于 RTC 时间： false
+2027-01-02 00:33:19.652 | Id=30 | Microsoft-Windows-Kernel-Boot | 固件报告了启动指标。
+2027-01-02 00:33:19.652 | Id=25 | Microsoft-Windows-Kernel-Boot | 引导菜单策略为 0x0。
+2027-01-02 00:33:19.652 | Id=27 | Microsoft-Windows-Kernel-Boot | 引导类型为 0x2。
+2027-01-02 00:33:19.652 | Id=18 | Microsoft-Windows-Kernel-Boot | 此系统有 0x1 个引导选项。
+2027-01-02 00:33:19.652 | Id=32 | Microsoft-Windows-Kernel-Boot | bootmgr 花费了 0 毫秒等待用户输入。
+2027-01-02 00:33:19.653 | Id=566 | Microsoft-Windows-Kernel-Power | 系统会话已从1转换为 2. |  | 原因 SxTransition  |  | BootId： 199
+2027-01-02 00:33:19.906 | Id=566 | Microsoft-Windows-Kernel-Power | 系统会话已从2转换为 4. |  | 原因 Unknown  |  | BootId： 199
+2027-01-02 00:33:20.683 | Id=1 | Microsoft-Windows-Power-Troubleshooter | 系统已从低功耗状态中恢复。 |  | 睡眠时间:  ‎2027‎-‎01‎-‎01T16:32:31.786767600Z | 唤醒时间: ‎2027‎-‎01‎-‎01T16:33:19.895341900Z |  | 唤醒源: Unknown
+2027-01-02 00:33:21.893 | Id=32 | e1dexpress | Intel(R) Ethernet Connection (2) I219-V |  Network link has been established at 1Gbps full duplex. | 
+
+=== Power-Troubleshooter event XML (S4 resume) ===
+<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Power-Troubleshooter' Guid='{cdc05e28-c449-49c6-b9d2-88cf761644df}'/><EventID>1</EventID><Version>3</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2027-01-01T16:33:20.6839653Z'/><EventRecordID>96188</EventRecordID><Correlation ActivityID='{44692a8f-1a16-4097-bb57-8861dd10339a}'/><Execution ProcessID='4436' ThreadID='5156'/><Channel>System</Channel><Computer>YLW-DORM</Computer><Security UserID='S-1-5-19'/></System><EventData><Data Name='SleepTime'>2027-01-01T16:32:31.7867676Z</Data><Data Name='WakeTime'>2027-01-01T16:33:19.8953419Z</Data><Data Name='SleepDuration'>2122</Data><Data Name='WakeDuration'>1394</Data><Data Name='DriverInitDuration'>1151</Data><Data Name='BiosInitDuration'>29671</Data><Data Name='HiberWriteDuration'>3209</Data><Data Name='HiberReadDuration'>1912</Data><Data Name='HiberPagesWritten'>661178</Data><Data Name='Attributes'>1979727889</Data><Data Name='TargetState'>5</Data><Data Name='EffectiveState'>5</Data><Data Name='WakeSourceType'>0</Data><Data Name='WakeSourceTextLength'>0</Data><Data Name='WakeSourceText'></Data><Data Name='WakeTimerOwnerLength'>0</Data><Data Name='WakeTimerContextLength'>0</Data><Data Name='NoMultiStageResumeReason'>0</Data><Data Name='WakeTimerOwner'></Data><Data Name='WakeTimerContext'></Data><Data Name='CheckpointDuration'>41</Data></EventData></Event>
