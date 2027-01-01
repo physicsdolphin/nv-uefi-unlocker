@@ -359,6 +359,13 @@
 - 卡：Tesla T10 16GB，TU102GL `10de:1e37`（SUBSYS `137010DE`，VBIOS `90.02.41.00.01`）；Ryzen 5 2600 + Ubuntu 22.04.5 / Open 580.178.04 GSP；仅官方 rc7 只读 `diag-unlock.py`。
 - 读回：READOUT 0 全速；GPC0.TPC0 健康 OFF（OPT=1，DEF/CP=0）；GPC2.TPC2 DEF/CP=0x4；GPC1 整组 DEF 但副本 `DISABLE_CP=0x22`（矛盾未解释）；0 RECONF、7 protected DEF；未解锁、非写入报告。
 
+### discussion #584（2027-01-01，RTX 2060 6GB TU104 `1e89` 30→40 SM，GPC0 DEF 跳过，直连 PCIe Gen3 x4 eGPU）
+
+- 归档：[`docs/evidence/discussion584-1e89-2060-tu104-40sm-egpu-0101/`](evidence/discussion584-1e89-2060-tu104-40sm-egpu-0101/README.md)。
+- 卡：RTX 2060 6GB，TU104 `10de:1e89`（SUBSYS `134D10DE`，BDF `04:00.0`，VBIOS `90.04.63.40.b7`，160 W 默认/180 W 最大）；Lenovo ThinkPad + Ryzen 7 5700U + Win11 26H2 + 617.42 LEGACY；直连 PCIe Gen3 x4 eGPU；官方 rc7 + `tu10x` BADGE + 内置 1 GiB FAT32 数据分区。
+- 读回：满 die 24 TPC/48 SM；原厂 `OPT=[0xf,1,1,1,1,1,0]`、`DEFECTIVE=DISABLE_CP=[0xf,0,0,0,0,0,0]`；GPC0 DEF 整组跳过，GPC1–5 五个健康 OFF 回收 → `OPT=[0xf,0,0,0,0,0,0]`、`STATUS [0x3f,0x31×5,0]→[0x3f,0x30×5,0]`、15→20 TPC / 30→40 SM / 1920→2560 CUDA；SS/Quadro/canary 读回正常；Gist `loader.log` 709 行。
+- 限制：单卡单次；eGPU Gen3 x4；无锁定 A/B/长稳/S3/S4/PROM hash；ReBAR 未启用；Time Spy 8235 / 160 W / ~74°C。
+
 ## 读回与验证要点
 
 - 先看 `STATUS_OPT_GPC` 的整 GPC 禁用 mask，再看每个活动 GPC 的 `STATUS_OPT_TPC_GPC` / `OPT_TPC_GPCx_DISABLE` / `DEFECTIVE` / `DISABLE_CP`；`all-off` 只对活动 GPC 内 `DEF=CP=0` 的 OFF 位生效。
