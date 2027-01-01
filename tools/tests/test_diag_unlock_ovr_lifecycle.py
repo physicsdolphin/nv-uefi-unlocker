@@ -428,7 +428,7 @@ class AutoFlowTests(unittest.TestCase):
 
     def _run(self, dry_run=False, plan_rc=0, race_rc=0,
              ovr_before=None, ovr_after=None, bus_ok=True, verify_ok=True,
-             live=True):
+             live=True, race_exc=None):
         services = FakeServices()
         raced = {"done": False}
         loaded = {"set": {"nvidia", "nvidia_drm"} if live else set()}
@@ -439,6 +439,8 @@ class AutoFlowTests(unittest.TestCase):
 
         def race_side_effect(devs, cfg):
             raced["done"] = True
+            if race_exc is not None:
+                raise race_exc
             return race_rc
 
         def ovr_side_effect(devpath):
@@ -453,42 +455,54 @@ class AutoFlowTests(unittest.TestCase):
             return True, set(loaded["set"])
 
         a = mock.Mock(dry_run=dry_run, force_diag=False)
-        with mock.patch.object(self.mod, "_ovr_plan_preview",
-                               return_value=(plan_rc, None)) as preview, \
-                mock.patch.object(self.mod, "_ForceDiagServices",
-                                  return_value=services), \
-                mock.patch.object(self.mod, "_ovr_quiesce") as quiesce, \
-                mock.patch.object(self.mod, "_ovr_unload_modules",
-                                  side_effect=unload_side) as unload, \
-                mock.patch.object(self.mod, "_ovr_fix_pci_cmd",
-                                  return_value=0x0007), \
-                mock.patch.object(self.mod, "_ovr_bus_reset",
-                                  return_value=(bus_ok, "detail")) as bus, \
-                mock.patch.object(self.mod, "_ovr_post_reset_check",
-                                  return_value=(True, 0x197000A1, 0xFFFFFFFF)), \
-                mock.patch.object(self.mod, "Bar0", return_value=FakeBar()), \
-                mock.patch.object(self.mod, "_run_ovr_race",
-                                  side_effect=race_side_effect) as race, \
-                mock.patch.object(self.mod, "_ovr_read_ovr_words",
-                                  side_effect=ovr_side_effect) as rdovr, \
-                mock.patch.object(self.mod, "_ovr_load_modules",
-                                  side_effect=load_side) as load, \
-                mock.patch.object(self.mod, "_ovr_verify_sm",
-                                  return_value=verify_ok) as verify, \
-                mock.patch.object(self.mod, "_ovr_write_power_control"), \
-                mock.patch.object(self.mod, "_ovr_loaded_module_set",
-                                  side_effect=lambda: set(loaded["set"])), \
-                mock.patch.object(self.mod, "_bound_driver_name",
-                                  return_value="nvidia" if live else None), \
-                mock.patch.object(self.mod, "_systemctl_found", return_value=True), \
-                mock.patch.object(self.mod, "_ovr_state_read", return_value=None), \
-                mock.patch.object(self.mod, "_ovr_state_write"), \
-                mock.patch.object(self.mod, "_ovr_state_clear"):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        stack = contextlib.ExitStack()
+        preview = stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_plan_preview", return_value=(plan_rc, None)))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_ForceDiagServices", return_value=services))
+        quiesce = stack.enter_context(mock.patch.object(self.mod, "_ovr_quiesce"))
+        unload = stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_unload_modules", side_effect=unload_side))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_fix_pci_cmd", return_value=0x0007))
+        bus = stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_bus_reset", return_value=(bus_ok, "detail")))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_post_reset_check",
+            return_value=(True, 0x197000A1, 0xFFFFFFFF)))
+        stack.enter_context(mock.patch.object(
+            self.mod, "Bar0", return_value=FakeBar()))
+        race = stack.enter_context(mock.patch.object(
+            self.mod, "_run_ovr_race", side_effect=race_side_effect))
+        rdovr = stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_read_ovr_words", side_effect=ovr_side_effect))
+        load = stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_load_modules", side_effect=load_side))
+        verify = stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_verify_sm", return_value=verify_ok))
+        stack.enter_context(mock.patch.object(self.mod, "_ovr_write_power_control"))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_loaded_module_set",
+            side_effect=lambda: set(loaded["set"])))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_bound_driver_name", return_value="nvidia" if live else None))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_systemctl_found", return_value=True))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_state_read", return_value=None))
+        stack.enter_context(mock.patch.object(self.mod, "_ovr_state_write"))
+        stack.enter_context(mock.patch.object(self.mod, "_ovr_state_clear"))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_acquire_lock",
+            return_value=os.open(os.devnull, os.O_RDONLY)))
+        buf = io.StringIO()
+        with stack, contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
                 rc = self.mod._run_ovr_race_linux(
                     [("0000:01:00.0", "/dev/p")],
                     {"gpc": [], "all_rec": False, "mask": None}, a)
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else 1
         return rc, buf.getvalue(), services, {
             "preview": preview, "quiesce": quiesce, "unload": unload,
             "bus": bus, "race": race, "load": load, "verify": verify,
@@ -519,14 +533,21 @@ class AutoFlowTests(unittest.TestCase):
         self.assertEqual(services.restored, 1)
         self.assertIn("verify-sm: 0000:01:00.0: OK", out)
 
-    def test_not_live_skips_take_down(self):
+    def test_not_live_skips_take_down_but_still_resets(self):
         rc, out, services, m = self._run(live=False)
         self.assertEqual(rc, 0)
         self.assertEqual(m["quiesce"].call_count, 0)
         self.assertEqual(m["unload"].call_count, 0)
-        self.assertEqual(m["bus"].call_count, 0)
+        self.assertEqual(m["bus"].call_count, 1)   # SBR is not skipped
         self.assertEqual(m["race"].call_count, 1)
-        self.assertIn("using the cards directly", out)
+        self.assertIn("proceeding with the cards", out)
+
+    def test_sigterm_during_race_restores_services(self):
+        rc, out, services, m = self._run(race_exc=SystemExit(143),
+                                         ovr_before=[0, 0, 0], ovr_after=[0, 0, 0])
+        self.assertEqual(rc, 143)
+        self.assertEqual(services.restored, 1)
+        self.assertGreaterEqual(m["load"].call_count, 1)
 
     def test_stale_ovr_blocks_module_reload_and_service_restore(self):
         rc, out, services, m = self._run(race_rc=1, ovr_before=[0, 0, 0],
@@ -642,6 +663,9 @@ class AllCardsTests(unittest.TestCase):
             self.mod, "_ovr_state_read", return_value=None))
         stack.enter_context(mock.patch.object(self.mod, "_ovr_state_write"))
         stack.enter_context(mock.patch.object(self.mod, "_ovr_state_clear"))
+        stack.enter_context(mock.patch.object(
+            self.mod, "_ovr_acquire_lock",
+            return_value=os.open(os.devnull, os.O_RDONLY)))
         buf = io.StringIO()
         with stack, contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = self.mod._run_ovr_race_linux(
@@ -689,11 +713,11 @@ class AllCardsTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("verify-sm: 0000:01:00.0: FAILED", out)
 
-    def test_batch_not_live_skips_take_down(self):
+    def test_batch_not_live_skips_take_down_but_still_resets(self):
         rc, out, m = self._run(live=False)
         self.assertEqual(rc, 0)
         self.assertEqual(m["quiesce_multi"].call_count, 0)
-        self.assertEqual(m["bus"].call_count, 0)
+        self.assertEqual(m["bus"].call_count, 2)   # SBR per card, not skipped
         self.assertEqual(m["race_multi"].call_count, 1)
 
 
