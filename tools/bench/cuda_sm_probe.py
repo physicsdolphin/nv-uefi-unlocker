@@ -7,14 +7,18 @@ reports how many distinct SM IDs actually ran.
 
 Usage:
     python tools/bench/cuda_sm_probe.py
-    python tools/bench/cuda_sm_probe.py --ga104
-    python tools/bench/cuda_sm_probe.py --ga104 --control
+    python tools/bench/cuda_sm_probe.py --verify
+    python tools/bench/cuda_sm_probe.py --verify --pci-id 10de:2489
+    python tools/bench/cuda_sm_probe.py --verify --control
 
 Exit code 0 when the kernel observed every driver-reported SM; 1 otherwise
 (e.g. not enough blocks scheduled to cover all SMs).
-GA104 mode also checks exact per-lane math and stable endpoints. The optional
-control compares an isolated smaller CUDA stream with the normal 38-SM pool.
-The result is a coverage check. It does not prove simultaneous residency.
+Verify mode checks exact per-lane math and stable endpoints on any supported
+CUDA GPU. Its PTX is capped at the PTX 6.4 target range (<= sm_75) so newer
+architectures forward-JIT it instead of rejecting an unknown target. The
+optional control compares an isolated smaller CUDA stream with the full SM
+pool. --ga104 is retained as a legacy alias for --verify. The result is a
+coverage check. It does not prove simultaneous residency.
 """
 
 import argparse
@@ -57,10 +61,13 @@ DONE:
 """
 
 
+def ptx_target(major, minor):
+    # PTX 6.4 最高只声明到 sm_75；更高架构由驱动向前编译。
+    return min(major * 10 + minor, 75)
+
+
 def legacy_ptx(major, minor):
-    # PTX 6.4 不能声明 sm_86。保留较低目标，让驱动向前编译。
-    target = min(major * 10 + minor, 75)
-    return PTX_TEMPLATE.replace("sm_75", f"sm_{target}")
+    return PTX_TEMPLATE.replace("sm_75", f"sm_{ptx_target(major, minor)}")
 
 
 BLOCKS = 4096
@@ -70,9 +77,9 @@ MISSING = 0xFFFFFFFF
 
 # 前两个数组保存每块首尾的 SM ID，第三个数组保存所有线程的计算结果。
 # 非负整数累加上界 193 * 255 * 256 < 2^24，单精度结果可精确验证。
-GA104_PTX = r"""
-.version 7.1
-.target sm_86
+VERIFY_PTX_TEMPLATE = r"""
+.version 6.4
+.target sm_75
 .address_size 64
 .visible .entry verify(.param .u64 output, .param .u32 seed) {
     .reg .u32 %r<16>;
@@ -124,6 +131,12 @@ NEXT:
 """.replace("$ROUNDS", str(ROUNDS))
 
 
+def verify_ptx(major, minor):
+    return VERIFY_PTX_TEMPLATE.replace(
+        "sm_75", f"sm_{ptx_target(major, minor)}"
+    )
+
+
 def system_smi():
     # 由系统提供目录，不依赖调用进程的 PATH 或 SystemRoot。
     kernel = ctypes.WinDLL("kernel32.dll", winmode=0x800, use_last_error=True)
@@ -148,7 +161,35 @@ def optional_watts(value):
     return watts
 
 
-def select_board():
+def normalize_pci_id(value):
+    raw = value.strip().lower()
+    match = re.fullmatch(
+        r"(?:0x)?([0-9a-f]{4}):(?:0x)?([0-9a-f]{4})", raw
+    )
+    if match:
+        return "0x" + match.group(2) + match.group(1)
+    if re.fullmatch(r"0x[0-9a-f]{8}", raw):
+        return raw
+    raise ValueError("PCI ID must look like 10de:2489 or 0x248910de")
+
+
+def normalize_bus(value):
+    match = re.fullmatch(
+        r"([0-9a-f]{4,8}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])",
+        value.strip().lower(),
+    )
+    if not match:
+        raise ValueError("PCI bus must look like 0000:01:00.0")
+    domain = int(match.group(1), 16)
+    return (
+        f"{domain:04x}:{match.group(2).upper()}:"
+        f"{match.group(3).upper()}.{match.group(4)}"
+    )
+
+
+def select_board(pci_filter=None, bus_filter=None):
+    pci_filter = normalize_pci_id(pci_filter) if pci_filter else None
+    bus_filter = normalize_bus(bus_filter).lower() if bus_filter else None
     smi = system_smi()
     fields = (
         "pci.bus_id,pci.device_id,pci.sub_device_id,vbios_version,"
@@ -161,36 +202,40 @@ def select_board():
     ).splitlines()
     matches = []
     for row in rows:
+        if not row.strip():
+            continue
         bus, pci, sub, vbios, driver, limit, enforced, temp = map(
             str.strip, row.split(",")
         )
-        if pci.lower() != "0x248910de":
+        bus_id = normalize_bus(bus)
+        if pci_filter and pci.lower() != pci_filter:
             continue
-        if not re.fullmatch(
-            r"0000[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.0", bus
-        ):
-            raise ValueError("Unexpected PCI bus format")
-        if not 0 <= float(temp) < 75:
-            raise RuntimeError(
-                "Check temperature before running the benchmark"
-            )
-        matches.append(
-            (
-                bus[4:],
-                dict(
-                    pci=pci,
-                    subsystem=sub,
-                    vbios=vbios,
-                    driver=driver,
-                    limit_W=optional_watts(limit),
-                    enforced_W=optional_watts(enforced),
-                    initial_C=float(temp),
-                ),
-            )
-        )
+        if bus_filter and bus_id.lower() != bus_filter:
+            continue
+        matches.append((bus_id, pci, sub, vbios, driver, limit, enforced, temp))
     if len(matches) != 1:
-        raise RuntimeError("Expected one visible RTX 3060 Ti PCI 10de:2489")
-    return matches[0]
+        if matches:
+            listed = ", ".join(f"{item[0]} ({item[1]})" for item in matches)
+            raise RuntimeError(
+                "Multiple NVIDIA GPUs match; use --pci-id or --bus: " + listed
+            )
+        raise RuntimeError("No visible NVIDIA GPU matches the selection")
+    bus, pci, sub, vbios, driver, limit, enforced, temp = matches[0]
+    try:
+        temp_c = float(temp)
+    except ValueError:
+        raise RuntimeError("Invalid GPU temperature reading") from None
+    if not 0 <= temp_c < 75:
+        raise RuntimeError("Check temperature before running the benchmark")
+    return bus, dict(
+        pci=pci,
+        subsystem=sub,
+        vbios=vbios,
+        driver=driver,
+        limit_W=optional_watts(limit),
+        enforced_W=optional_watts(enforced),
+        initial_C=temp_c,
+    )
 
 
 def reference(seed):
@@ -233,12 +278,11 @@ def check_launch(words, blocks, seed):
     )
 
 
-def assess(count, launches, capacity=None):
+def assess(count, launches, capacity=None, baseline=None):
     # 逐次核对，不能把不同轮次出现的 ID 并集当成物理核心数。
     valid = (
         isinstance(count, int)
-        and 0 < count <= 48
-        and count % 2 == 0
+        and 0 < count <= BLOCKS
         and capacity in (None, count)
         and len(launches) == 5
         and all(
@@ -249,7 +293,10 @@ def assess(count, launches, capacity=None):
             for row in launches
         )
     )
-    return dict(verified=valid, exceeds_38=valid and count > 38)
+    result = dict(verified=valid)
+    if baseline is not None:
+        result["exceeds_baseline"] = valid and count > baseline
+    return result
 
 
 class Resource(ctypes.Structure):
@@ -279,7 +326,7 @@ def capacity_query(sig, dev, version):
     rc = query(dev, ctypes.byref(resource), 1)
     if rc:
         return {"status": "query unavailable", "rc": rc}
-    if resource.kind != 1 or not 0 < resource.count <= 48:
+    if resource.kind != 1 or not 0 < resource.count <= BLOCKS:
         raise RuntimeError("Unexpected SM resource response")
     groups = uint()
     # 输出为空只查询可拆分组数，不分配分区。
@@ -295,15 +342,17 @@ def capacity_query(sig, dev, version):
 def control_stream(sig, chk, cleanup, dev, count, capacity):
     if capacity["status"] != "ok":
         raise RuntimeError(f"Control unavailable ({capacity['status']})")
-    if capacity["count"] != count or count != 38:
-        raise RuntimeError("Control requires an agreed 38-SM baseline")
+    if capacity["count"] != count:
+        raise RuntimeError(
+            "Control SM resource count disagrees with driver SM count"
+        )
     ptr, uint = ctypes.c_void_p, ctypes.c_uint
     res, ref = ctypes.POINTER(Resource), ctypes.byref
     try:
         read = sig("cuStreamGetDevResource", [ptr, res, uint])
     except AttributeError:
         raise RuntimeError(
-            "Control needs cuStreamGetDevResource. Use --ga104 alone."
+            "Control needs cuStreamGetDevResource. Re-run without --control."
         ) from None
     query = sig("cuDeviceGetDevResource", [ctypes.c_int, res, uint])
     split = sig(
@@ -328,8 +377,9 @@ def control_stream(sig, chk, cleanup, dev, count, capacity):
     chk(query(dev, ref(pool), 1), "query control pool")
     if pool.kind != 1 or pool.count != count:
         raise RuntimeError("Inconsistent control pool")
-    chk(split(ref(part), ref(groups), ref(pool), None, 0, 16), "split")
-    if groups.value != 1 or part.kind != 1 or not 16 <= part.count < count:
+    min_count = 16 if count > 16 else max(1, count // 2)
+    chk(split(ref(part), ref(groups), ref(pool), None, 0, min_count), "split")
+    if groups.value != 1 or part.kind != 1 or not 0 < part.count < count:
         raise RuntimeError("No usable smaller partition")
     chk(describe(ref(desc), ref(part), 1), "descriptor")
     chk(create(ref(ctx), desc, dev, 1), "green context")
@@ -342,7 +392,20 @@ def control_stream(sig, chk, cleanup, dev, count, capacity):
     return stream, actual.count
 
 
-def verify_ga104(cu, sig, chk, cleanup, dev, count, board, control):
+def verify_execution(
+    cu,
+    sig,
+    chk,
+    cleanup,
+    dev,
+    count,
+    board,
+    cc_major,
+    cc_minor,
+    device_name,
+    baseline=None,
+    control=False,
+):
     ptr, uint = ctypes.c_void_p, ctypes.c_uint
     ref = ctypes.byref
     version = ctypes.c_int()
@@ -365,10 +428,11 @@ def verify_ga104(cu, sig, chk, cleanup, dev, count, board, control):
     cleanup.callback(lambda: chk(release(dev), "release"))
     chk(cu.cuCtxSetCurrent(ctx), "context")
     cleanup.callback(lambda: chk(cu.cuCtxSetCurrent(None), "detach"))
-    code = ctypes.create_string_buffer(GA104_PTX.encode())
+    target = ptx_target(cc_major, cc_minor)
+    code = ctypes.create_string_buffer(verify_ptx(cc_major, cc_minor).encode())
     chk(
         cu.cuModuleLoadDataEx(ref(module), code, 0, None, None),
-        "GA104 PTX JIT",
+        "verify PTX JIT",
     )
     cleanup.callback(lambda: chk(unload(module), "unload"))
     chk(cu.cuModuleGetFunction(ref(function), module, b"verify"), "get kernel")
@@ -423,8 +487,11 @@ def verify_ga104(cu, sig, chk, cleanup, dev, count, board, control):
             rows[name].append(launch(streams[name], 43 + 31 * n))
     launches = rows["full"]
     report = dict(
-        schema=1,
+        schema=2,
         board=board,
+        device=device_name,
+        compute_capability=f"{cc_major}.{cc_minor}",
+        ptx_target=f"sm_{target}",
         driver_api=version.value,
         driver_sms=count,
         resource=capacity,
@@ -434,8 +501,10 @@ def verify_ga104(cu, sig, chk, cleanup, dev, count, board, control):
         warmup=warmup,
         launches=launches,
         median_ms=statistics.median(r["ms"] for r in launches),
-        **assess(count, launches, capacity.get("count")),
+        **assess(count, launches, capacity.get("count"), baseline),
     )
+    if baseline is not None:
+        report["baseline_sms"] = baseline
     if control:
         samples = rows["limited"]
         passed = assess(subset, samples)["verified"]
@@ -453,28 +522,54 @@ def verify_ga104(cu, sig, chk, cleanup, dev, count, board, control):
         r["lane_errors"] or r["missing"] or r["migrated"]
         for r in warmup.values()
     ):
-        report.update(verified=False, exceeds_38=False)
+        report["verified"] = False
+        if "exceeds_baseline" in report:
+            report["exceeds_baseline"] = False
     return report
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
+        "--verify",
         "--ga104",
+        dest="verify",
         action="store_true",
-        help="RTX 3060 Ti 2489: verify per-launch coverage and math (JSON)",
+        help=(
+            "verify per-launch coverage and exact per-lane math (JSON); "
+            "--ga104 is a legacy alias"
+        ),
+    )
+    parser.add_argument(
+        "--pci-id",
+        help="select the verify target by PCI ID (e.g. 10de:2489)",
+    )
+    parser.add_argument(
+        "--bus",
+        help="select the verify target by PCI bus ID (e.g. 0000:01:00.0)",
+    )
+    parser.add_argument(
+        "--baseline-sms",
+        type=int,
+        help="optional stock SM count; reports exceeds_baseline",
     )
     parser.add_argument(
         "--control",
         action="store_true",
         help=(
-            "compare a smaller stream with all 38 SMs "
+            "compare a smaller stream with the full SM pool "
             "(64-bit Windows, CUDA 13.x driver with stream resource readback)"
         ),
     )
     args = parser.parse_args()
-    if args.control and not args.ga104:
-        parser.error("--control requires --ga104")
+    if args.control and not args.verify:
+        parser.error("--control requires --verify")
+    if (args.pci_id or args.bus) and not args.verify:
+        parser.error("--pci-id/--bus require --verify")
+    if args.baseline_sms is not None and not args.verify:
+        parser.error("--baseline-sms requires --verify")
+    if args.baseline_sms is not None and args.baseline_sms <= 0:
+        parser.error("--baseline-sms must be positive")
     cu = ctypes.WinDLL("nvcuda.dll", winmode=0x800)
 
     def sig(name, args, restype=ctypes.c_int):
@@ -545,16 +640,19 @@ def main() -> int:
 
     chk(cuInit(0), "cuInit")
     dev = ctypes.c_int()
-    if args.ga104:
-        bus, board = select_board()
-        get_pci = sig(
-            "cuDeviceGetByPCIBusId",
-            [ctypes.POINTER(ctypes.c_int), ctypes.c_char_p],
-        )
-        chk(
-            get_pci(ctypes.byref(dev), bus.encode("ascii")),
-            "cuDeviceGetByPCIBusId",
-        )
+    if args.verify:
+        try:
+            bus, board = select_board(args.pci_id, args.bus)
+            get_pci = sig(
+                "cuDeviceGetByPCIBusId",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_char_p],
+            )
+            chk(
+                get_pci(ctypes.byref(dev), bus.encode("ascii")),
+                "cuDeviceGetByPCIBusId",
+            )
+        except (RuntimeError, ValueError, OSError) as error:
+            parser.exit(1, f"{error}\n")
     else:
         chk(cuDeviceGet(ctypes.byref(dev), 0), "cuDeviceGet")
     name = ctypes.create_string_buffer(128)
@@ -566,12 +664,10 @@ def main() -> int:
     chk(cuDeviceGetAttribute(ctypes.byref(cc_major), 75, dev), "cc_major")
     chk(cuDeviceGetAttribute(ctypes.byref(cc_minor), 76, dev), "cc_minor")
 
-    if args.ga104:
-        if (cc_major.value, cc_minor.value) != (8, 6):
-            raise RuntimeError("Expected compute capability 8.6")
+    if args.verify:
         try:
             with ExitStack() as cleanup:
-                report = verify_ga104(
+                report = verify_execution(
                     cu,
                     sig,
                     chk,
@@ -579,9 +675,13 @@ def main() -> int:
                     dev,
                     sm_count.value,
                     board,
+                    cc_major.value,
+                    cc_minor.value,
+                    name.value.decode(errors="replace"),
+                    args.baseline_sms,
                     args.control,
                 )
-        except RuntimeError as error:
+        except (RuntimeError, ValueError, OSError) as error:
             parser.exit(1, f"{error}\n")
         print(json.dumps(report, indent=2, allow_nan=False))
         return 0 if report["verified"] else 1
