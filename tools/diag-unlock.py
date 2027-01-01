@@ -19,11 +19,14 @@ Families (PMC_BOOT_0 bits [31:20]):
   real non-contiguous bit offsets as fields - Blackwell 3 is ~half rate, not
   the Ada 1/8.
   Pascal/10-series (0x130..0x13F) has no FEAT SS0/SS1/OVR unlock track; the
-  default report prints a read-only Pascal scan: key PTOP/ENUM/FECS/PGC6/PLM
-  registers, GPCCS status, topology/OPT status, and all 704 NV_FUSE catalog
-  entries (0x21000..0x21f54; FUSEWDATA write-only, SFK/PDI redacted, KEY and
-  SPEEDO/IDDQ poison bucketed). --fuse-window sweeps 0x21000..0x21f54;
-  --fuserows and --reapply refuse on Pascal.
+  default report prints the shared core/debug block plus a read-only Pascal
+  scan: key PTOP/ENUM/FECS/PGC6/PLM registers, GPCCS status, topology/OPT
+  status, a GPC x TPC matrix (STATUS_OPT_TPC_GPC cuts, OPT_TPC_DEFECTIVE
+  protected defects, GP100 2 SM/TPC) with a status-aware PASCAL ENUM count,
+  and all 704 NV_FUSE catalog entries (0x21000..0x21f54; FUSEWDATA
+  write-only, SFK/PDI redacted, KEY and SPEEDO/IDDQ poison bucketed).
+  --fuse-window sweeps 0x21000..0x21f54; --fuserows and --reapply refuse on
+  Pascal.
   Ampere/Ada also get a per-GPC TPC floorsweep block (STATUS bits = fused-off
   TPCs, CTRL = the writable override, plus the GPC-level disable/defect
   masks and the raw OPT/DEFECT banks) - read-only, issue #169.
@@ -4918,6 +4921,20 @@ def _goldilocks_verdict_ga10x(bar):
     return wmet
 
 
+def print_core_debug_block(bar):
+    """Shared core/debug block (ssdiag dump_debug order/format)."""
+    print("  --- core/debug block ---")
+    for name, off in CORE_ROWS:
+        v = bar.rd(off)
+        b = badf_bucket(v)
+        suffix = f" [{b}]" if b else ""
+        print(f"  {name:<22} {off:#010x}= {hx32(v)}{suffix}")
+    can = canary_state(bar)
+    print(f"  CANARY_A/B (loader-written)  = {hx32(bar.rd(CANARY_A))}/"
+          f"{hx32(bar.rd(CANARY_B))} -> {can}")
+    return can
+
+
 def report(bar, tag="", devpath=None):
     boot0 = bar.rd(0x0)
     fam, regs = family_of(boot0)
@@ -4930,9 +4947,10 @@ def report(bar, tag="", devpath=None):
             print_topology(bar, boot0, "unknown")
         return None
     if fam == "pascal":
+        print_core_debug_block(bar)
+        pascal_scan(bar)
         print("  VERDICT: family recognized - Pascal/10-series scan only "
               "(no FEAT SS0/SS1/OVR unlock path; VBIOS DEVINIT/VDE research track)")
-        pascal_scan(bar)
         return None
     if regs is None:
         print(f"  VERDICT: family recognized - FEAT addresses not mapped for this family (diagnosis only)")
@@ -4943,19 +4961,8 @@ def report(bar, tag="", devpath=None):
     ss1 = bar.rd(regs["ss1"])
     blackwell = fam.startswith("blackwell")
 
-    def rd_tagged(name, off):
-        v = bar.rd(off)
-        b = badf_bucket(v)
-        return v, (f" [{b}]" if b else "")
-
     # --- Windows ssdiag dump_debug order ---------------------------------
-    print("  --- core/debug block ---")
-    for name, off in CORE_ROWS:
-        v, t = rd_tagged(name, off)
-        print(f"  {name:<22} = {hx32(v)}{t}")
-    can = canary_state(bar)
-    print(f"  CANARY_A/B (loader-written)  = {hx32(bar.rd(CANARY_A))}/"
-          f"{hx32(bar.rd(CANARY_B))} -> {can}")
+    can = print_core_debug_block(bar)
     # PSTRAPS decode (loader sample.rs fields, NvStrapsReBar-verified)
     s0, s1 = bar.rd(0x0010_1000), bar.rd(0x0010_100C)
     bar1_idx = ((s0 >> 14) & 3) + ((s1 >> 20) & 7)
@@ -8630,7 +8637,7 @@ def pascal_badf_tag(v):
 def _pascal_plm_note(v):
     if not _reg_readable(v):
         b = pascal_badf_tag(v)
-        return f"badf {b}" if b else ""
+        return red(b) if b else ""
     def levels(mask):
         names = [n for bit, n in ((1, "L0"), (2, "L1"), (4, "L2"))
                  if mask & bit]
@@ -8646,6 +8653,124 @@ def _pascal_val(v):
     return f"{v:#010x}"
 
 
+def build_pascal_tpc_matrix(die, status, gpc_disable_mask, opt_tpc_defective):
+    """GPC x TPC matrix for Pascal readback (ssdiag 0.9.16 parity).
+
+    Reads status slots and OPT_TPC_DEFECTIVE with Pascal semantics:
+    STATUS_OPT_TPC_GPC(g) bit t = TPC t disabled/absent; OPT_TPC_DISABLE_CP is
+    only the CP-side mirror (never a defect flag); STATUS_OPT_GPC (masked to
+    the die GPC count) dominates a row. OPT_TPC_DEFECTIVE is a flat 30-bit word
+    with a 5-bit slot per GPC. Each die entry carries its own SM/TPC ratio.
+    Returns None when STATUS_OPT_GPC is unreadable.
+    """
+    if pascal_badf_tag(gpc_disable_mask) is not None:
+        return None
+    widths = die["widths"]
+    sm_per_tpc = die["sm_per_tpc"]
+    max_width = max(widths) if widths else 0
+    lines = []
+    header = "        " + "".join(f"TPC{t:<2} " for t in range(max_width)) + " active"
+    lines.append(header)
+
+    def_bad = pascal_badf_tag(opt_tpc_defective) is not None
+    active_tpcs = 0
+    bad_gpcs = 0
+    fuse_off_tpcs = 0
+    defect_tpcs = 0
+    gpc_disabled_tpcs = 0
+    unknown_prot_tpcs = 0
+    for gpc, width in enumerate(widths):
+        wmask = (1 << width) - 1
+        s = status[gpc] if gpc < len(status) else 0
+        gpc_off = bool((gpc_disable_mask >> gpc) & 1)
+        bad = (not gpc_off) and pascal_badf_tag(s) is not None
+        if bad:
+            bad_gpcs += 1
+        prot_known = not def_bad
+        protected = 0 if def_bad else ((opt_tpc_defective >> (5 * gpc)) & wmask)
+        row = f"  GPC{gpc:<2} "
+        active = 0
+        row_unknown_off = False
+        for t in range(width):
+            bit = 1 << t
+            off = bad or gpc_off or bool(s & bit)
+            if bad:
+                cell = f"[{red('?? ')}]"
+            elif not off:
+                active += 1
+                cell = f"[{green(' ON')}]"
+            elif protected & bit:
+                defect_tpcs += 1
+                cell = f"[{red('DEF')}]"
+            elif gpc_off:
+                gpc_disabled_tpcs += 1
+                cell = f"[{yellow('OFF')}]"
+            elif prot_known:
+                fuse_off_tpcs += 1
+                cell = f"[{yellow('OFF')}]"
+            else:
+                unknown_prot_tpcs += 1
+                row_unknown_off = True
+                cell = f"[{yellow('OFF')}]"
+            row += cell + " "
+        row += "      " * (max_width - width)
+        active_tpcs += active
+        active_sms = active * sm_per_tpc
+        if bad:
+            row += " unreadable"
+        elif gpc_off:
+            row += "  0 TPC / 0 SM (GPC disabled)"
+        elif row_unknown_off:
+            row += f"  {active} TPC / {active_sms} SM  [DEF map n/a]"
+        else:
+            row += f"  {active} TPC / {active_sms} SM"
+        lines.append(row)
+
+    full_tpcs = sum(widths)
+    full_sms = full_tpcs * sm_per_tpc
+    if widths and all(w == widths[0] for w in widths):
+        layout = f"{len(widths)} GPC x {widths[0]} TPC x {sm_per_tpc} SM"
+    else:
+        listed = "/".join(str(w) for w in widths)
+        layout = f"{len(widths)} GPC ({listed} TPC/GPC) x {sm_per_tpc} SM"
+    lines.append(
+        f"  total: {active_tpcs}/{full_tpcs} TPC active = "
+        f"{active_tpcs * sm_per_tpc}/{full_sms} SM "
+        f"({die['name']}: {layout}; 1 TPC = {sm_per_tpc} SM)")
+    cuts = (f"  cuts: {fuse_off_tpcs} fuse/OFF (yellow), "
+            f"{defect_tpcs} protected defect DEF")
+    if gpc_disabled_tpcs > 0:
+        cuts += f", {gpc_disabled_tpcs} TPC in GPC-disabled rows"
+    if unknown_prot_tpcs > 0:
+        cuts += f", {unknown_prot_tpcs} OFF in DEF-unmapped GPCs"
+    lines.append(cuts)
+    lines.append(
+        f"  cells: [{green(' ON')}]=active TPC, [{yellow('OFF')}]=STATUS_OPT_TPC_GPC "
+        f"or GPC disabled (yellow), [{red('DEF')}]=OPT_TPC_DEFECTIVE (red), "
+        f"[{red('?? ')}]=unreadable badf status (red)")
+    lines.append(
+        "  note: OPT_TPC_DISABLE_CP is the CP-side mirror (downbin ORs it); "
+        "it is not a defect flag")
+    if unknown_prot_tpcs > 0:
+        lines.append(
+            "  note: OFF cells in DEF-unmapped GPCs (unreadable OPT_TPC_DEFECTIVE) "
+            "are NOT proven defect-free candidates")
+    lines.append(
+        "  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof "
+        "(GP104 G2 GPCCS IMEM defect counterexample)")
+    return {
+        "lines": lines,
+        "stat_gpc_bad": False,
+        "active_tpcs": active_tpcs,
+        "active_sms": active_tpcs * sm_per_tpc,
+        "bad_gpcs": bad_gpcs,
+        "fuse_off_tpcs": fuse_off_tpcs,
+        "defect_tpcs": defect_tpcs,
+        "gpc_disabled_tpcs": gpc_disabled_tpcs,
+        "unknown_prot_tpcs": unknown_prot_tpcs,
+    }
+
+
 def pascal_scan(bar):
     """Read-only Pascal/10-series full scan: key blocks, topology/OPT state,
     GPCCS status and all 704 NV_FUSE catalog entries."""
@@ -8653,7 +8778,7 @@ def pascal_scan(bar):
     die_id = (boot0 >> 20) & 0xFFF
     die = pascal_die_by_boot0(boot0)
     die_name = die["name"] if die else f"die-0x{die_id:03x}"
-    print(f"  --- Pascal/10-series full scan (read-only; PMC_BOOT_0={hx32(boot0)} "
+    print(f"--- Pascal/10-series full scan (read-only; PMC_BOOT_0={hx32(boot0)} "
           f"die=0x{die_id:03x} {die_name}) ---")
     if die:
         widths = die["widths"]
@@ -8698,13 +8823,30 @@ def pascal_scan(bar):
     print("  --- Pascal topology status/OPT (read-only; STATUS bit=1 disabled/absent) ---")
     for name, off in PASCAL_STATUS_ROWS:
         print(f"  {name:<26} {off:#010x} = {_pascal_val(bar.rd(off))}")
+    status_tpc_gpc = []
     for name, base, count in PASCAL_ARRAYS:
-        cells = []
-        for i in range(count):
-            v = bar.rd(base + 4 * i)
-            b = pascal_badf_tag(v)
-            cells.append(f"{v:#010x}" + (f"[{b}]" if b else ""))
-        print(f"  {name}[0..{count - 1}]: " + " ".join(cells))
+        values = [bar.rd(base + 4 * i) for i in range(count)]
+        print(f"  {name}[0..{count - 1}]: " + " ".join(_pascal_val(v) for v in values))
+        if name == "STATUS_OPT_TPC_GPC":
+            status_tpc_gpc = values
+
+    status_opt_gpc = bar.rd(0x0002_1C1C)
+    opt_tpc_defective = bar.rd(0x0002_15C8)
+    matrix = (build_pascal_tpc_matrix(die, status_tpc_gpc, status_opt_gpc,
+                                      opt_tpc_defective) if die else None)
+    if die:
+        if matrix is None:
+            print("  --- Pascal core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---")
+        else:
+            print("  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---")
+            for line in matrix["lines"]:
+                print(line)
+            if matrix["bad_gpcs"] > 0:
+                print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
+                      "active_tpcs is a lower-bound/partial count")
+    else:
+        print(f"  --- Pascal core TPC matrix skipped: unknown die 0x{die_id:03x} "
+              "(no GP10x width table) ---")
 
     ptop_gpc = bar.rd(PTOP_SCAL_NUM_GPCS)
     ptop_tpc = bar.rd(PTOP_SCAL_TPC_GPC)
@@ -8713,11 +8855,24 @@ def pascal_scan(bar):
         gpc_n = enum_gpc & 0x1F
         tpc_n = ptop_tpc & 0x1F
         if gpc_n:
-            active_tpc = gpc_n * tpc_n
-            active_sm = active_tpc * die["sm_per_tpc"]
-            print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
-                  f"active {active_tpc} TPC / {active_sm} SM "
-                  f"({die['sm_per_tpc']} SM/TPC; ENUM=0 before PGRAPH open is expected)")
+            grid_tpc = gpc_n * tpc_n
+            grid_sm = grid_tpc * die["sm_per_tpc"]
+            if (matrix is not None and matrix["active_tpcs"] == grid_tpc
+                    and matrix["active_sms"] == grid_sm):
+                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
+                      f"active {matrix['active_tpcs']} TPC / {matrix['active_sms']} SM "
+                      f"({die['sm_per_tpc']} SM/TPC; ENUM=0 before PGRAPH open is expected)")
+            elif matrix is not None:
+                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
+                      f"grid {grid_tpc} TPC / {grid_sm} SM, STATUS cuts -> "
+                      f"active {matrix['active_tpcs']} TPC / {matrix['active_sms']} SM "
+                      f"({die['sm_per_tpc']} SM/TPC; see TPC matrix; "
+                      "ENUM=0 before PGRAPH open is expected)")
+            else:
+                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
+                      f"grid {grid_tpc} TPC / {grid_sm} SM "
+                      f"({die['sm_per_tpc']} SM/TPC; STATUS unavailable; "
+                      "ENUM=0 before PGRAPH open is expected)")
         else:
             print("  PASCAL ENUM: ENUM_GPC=0 (pre-open or PGRAPH not initialized)")
 
@@ -12665,10 +12820,12 @@ def main():
             fam0, _ = family_of(bar.rd(0))
             if fam0 == "pascal":
                 if args.reapply:
-                    print("  reapply REFUSED: Pascal has no FEAT SS0/SS1 override track; no write performed")
+                    print(f"{red('reapply REFUSED')}: Pascal has no FEAT SS0/SS1 override track; "
+                          "--reapply performs no write")
                     rc = 1
                 if fuserows is not None:
-                    print("  fuserows REFUSED: Pascal scan is read-only; --fuserows is not enabled for Pascal")
+                    print(f"{red('fuserows REFUSED')}: Pascal scan is read-only; "
+                          "--fuserows is not enabled for Pascal")
                     rc = 1
                 window_hits = []
                 if args.fuse_window:

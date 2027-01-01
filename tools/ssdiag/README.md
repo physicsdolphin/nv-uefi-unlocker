@@ -94,15 +94,17 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   FB_SIZE_MIB, GFW PLM/scratch, BSI_SCRATCH15, VGA_WORKSPACE, WPR2 lo/hi,
   MMU PLM + lock window, GSP/SEC2 CPUCTL + mailboxes + EXCI, fuse
   rows — with `badf` bucketing (PRIV_VIOLATION / UNDECODED / FLOORSWEPT).
-- Pascal/10-series (0x130..0x13F, Post-0.9.14; read-only): the default report
-  detects GP100/GP102/GP104/GP106/GP107/GP108 and prints key
-  PTOP/ENUM/FECS/PGC6/PLM registers, GPCCS status, topology/OPT status, and
-  all 704 `NV_FUSE` catalog entries (0x21000..0x21f54, names omit `NV_FUSE_`;
-  `FUSEWDATA` write-only is shown but not read, `OPT_PRIV_SFK_*`/`PDI_*`
-  values are redacted, `0xbadf5108` KEY / `0xbadf510c` SPEEDO/IDDQ poison
-  are bucketed). Pascal has no FEAT SS/OVR unlock path and no FLR;
-  `--reapply`/`--fuserows` refuse and `--fuse-window` sweeps the Pascal
-  NV_FUSE block.
+- Pascal/10-series (0x130..0x13F, 0.9.15, TPC matrix 0.9.16; read-only): the
+  default report detects GP100/GP102/GP104/GP106/GP107/GP108 and prints key
+  PTOP/ENUM/FECS/PGC6/PLM registers, GPCCS status, topology/OPT status, a
+  core GPC x TPC matrix (`STATUS_OPT_TPC_GPC` cells, `OPT_TPC_DEFECTIVE`
+  `[DEF]`, `[?? ]` badf, GP100 2 SM/TPC, status-aware `PASCAL ENUM` active
+  count), and all 704 `NV_FUSE` catalog entries (0x21000..0x21f54, names
+  omit `NV_FUSE_`; `FUSEWDATA` write-only is shown but not read,
+  `OPT_PRIV_SFK_*`/`PDI_*` values are redacted, `0xbadf5108` KEY /
+  `0xbadf510c` SPEEDO/IDDQ poison are bucketed). Pascal has no FEAT SS/OVR
+  unlock path and no FLR; `--reapply`/`--fuserows` refuse and
+  `--fuse-window` sweeps the Pascal NV_FUSE block.
 - FEAT clusters of every mapped family on every chip: Turing gains READOUT
   (0x409668, per nlzy); Ampere/Ada/Blackwell share 0x823xxx. Hopper GH100
   (H100/H200, die 0x180, 0.9.6) maps to the same 0x823xxx bank for a read-only
@@ -126,7 +128,7 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   already-opened exclusive handle (#388), adds human-readable `StartService`
   error hints, and documents the BAR0 teardown workaround for headless /
   hybrid / OCuLink / eGPU OVR-race attempts (#429).
-  Post-0.9.14: endpoint + upstream ECAM config diagnostics (`ECAM[...]`
+  0.9.15: endpoint + upstream ECAM config diagnostics (`ECAM[...]`
   ID/CMD/BAR0/PMCSR/Lnk) are now default output on every unlock/diagnostic
   flow. When a PnP-disabled card's BAR0 reads all-ones/all-zero (the #472
   CMD MEM/BME-clear shape, also seen on headless/eGPU hosts), ssdiag
@@ -141,7 +143,7 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   through the trigger window. Exit-0 pnputil failures such as `Access is
   denied.` (#484) are surfaced with the log path and abort the race early
   instead of being misreported as a plain WPR timeout.
-  Post-0.9.14 FPB rescue (#522): before `--ovr-race` disables a live card, the
+  0.9.15 FPB rescue (#522): before `--ovr-race` disables a live card, the
   ECAM rescue now snapshots PCI Flattening Portal Bridge (cap `0x15`) routing
   vectors on every upstream PCIe bridge via FPBVAC/FPBVAD. Windows `pci.sys`
   clears those vectors on disable on Intel Barlow Ridge (`8086:5786`) USB4/TB5
@@ -149,7 +151,7 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   re-checks `PMC_BOOT_0`, covering the #429/#522 topology. Bridge window reads
   are now aligned dwords (`0x20`/`0x24` shifted), and the PM capability version
   read (`read_pmcsr`) uses the aligned high half-word too.
-  Post-0.9.14 parent-chain safety (#492): the upstream ECAM walk now stops at
+  0.9.15 parent-chain safety (#492): the upstream ECAM walk now stops at
   the first non-PCI devnode (`ACPI\...` root bridge / `ACPI_HAL\...`) and
   rejects malformed `CM_DRP_ADDRESS` values instead of treating every
   ancestor's bus/address properties as a PCI BDF. Older platforms without
@@ -168,7 +170,15 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   - effective SM rate needs a benchmark. The shifted fuse dump also prints
   `OPT_PCIE_BOOT_GEN23_DISABLE` / `OPT_PCIE_BOOT_GEN3_DISABLE`
   (`0x2157c`/`0x21580`). `tools/diag-unlock.py` mirrors the same logic.
-  Post-0.9.14 Pascal/10-series read-only full scan (GP100/102/104/106/107/108):
+  0.9.16 adds the Pascal core TPC matrix (GPC x TPC cells from
+  `STATUS_OPT_TPC_GPC`, `[DEF]` from `OPT_TPC_DEFECTIVE`, `[?? ]` badf,
+  GP100 2 SM/TPC, `OPT_TPC_DISABLE_CP` documented as a CP mirror, not a
+  defect) and makes `PASCAL ENUM` status-aware (GTX 1080 Ti `GPC0.TPC0` /
+  `GPC1.TPC0` cuts -> `grid 30 ... STATUS cuts -> active 28 TPC / 28 SM`);
+  `PRI_RING_PROT` is annotated with the same PLM helper as other PLM rows.
+  `tools/diag-unlock.py` mirrors the matrix, prints the shared core/debug
+  block before its Pascal scan, and matches the refusal wording.
+  0.9.15 Pascal/10-series read-only full scan (GP100/102/104/106/107/108):
   the default report adds key PTOP/ENUM/FECS/PGC6/PLM registers, GPCCS status,
   topology/OPT status, and all 704 `NV_FUSE` catalog entries from
   `docs/pascal-gp104-fuse-catalog.md` (`0x21000..0x21f54`; FUSEWDATA

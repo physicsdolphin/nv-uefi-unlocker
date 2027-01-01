@@ -1,4 +1,7 @@
-//! Post-0.9.14 (2027-01-02): Pascal/10-series (0x130..0x13F) read-only full
+//! 0.9.16 (2027-01-02): Pascal core TPC matrix (STATUS_OPT_TPC_GPC cells,
+//! OPT_TPC_DEFECTIVE [DEF], GP100 2 SM/TPC, STATUS-aware PASCAL ENUM count)
+//! and PRI_RING_PROT PLM annotation, matching tools/diag-unlock.py.
+//! 0.9.15 (2027-01-02): Pascal/10-series (0x130..0x13F) read-only full
 //! scan. The default dump prints key PTOP/ENUM/FECS/PGC6/PLM registers,
 //! GPCCS status, topology/OPT status and all 704 NV_FUSE catalog entries
 //! (0x21000..0x21f54; FUSEWDATA write-only, SFK/PDI redacted, KEY and
@@ -16294,6 +16297,10 @@ fn pascal_fuse_redacted(short_name: &str) -> bool {
         || short_name.starts_with("OPT_PRIV_PDI_")
 }
 
+fn pascal_key_is_plm(name: &str) -> bool {
+    name.ends_with("_PLM") || name == "PMU_CPLM" || name == "PRI_RING_PROT"
+}
+
 fn pascal_plm_note(v: u32) -> String {
     if !reg_readable(v) {
         return pascal_badf_tag(v)
@@ -16324,6 +16331,185 @@ fn pascal_val(v: u32) -> String {
     match pascal_badf_tag(v) {
         Some(b) => format!("{} [{}]", hx32(v), red(b)),
         None => hx32(v),
+    }
+}
+
+#[derive(Default)]
+#[allow(dead_code)] // counts mirror diag-unlock.py's dict and are asserted in tests
+struct PascalTpcMatrix {
+    lines: Vec<String>,
+    stat_gpc_bad: bool,
+    active_tpcs: u32,
+    active_sms: u32,
+    bad_gpcs: usize,
+    fuse_off_tpcs: u32,
+    defect_tpcs: u32,
+    gpc_disabled_tpcs: u32,
+    unknown_prot_tpcs: u32,
+}
+
+/// GPC x TPC matrix for Pascal readback. Reads status slots and
+/// `OPT_TPC_DEFECTIVE`, with Pascal semantics: `STATUS_OPT_TPC_GPC(g)` bit t
+/// means TPC t is disabled/absent; `OPT_TPC_DISABLE_CP` is only the CP-side
+/// mirror (never a defect flag); `STATUS_OPT_GPC` (masked to the die GPC
+/// count) dominates a row. `OPT_TPC_DEFECTIVE` is a flat 30-bit word with a
+/// 5-bit slot per GPC. Each die entry carries its own SM/TPC ratio (GP100=2).
+fn build_pascal_tpc_matrix(
+    die: PascalDie,
+    status: &[u32],
+    gpc_disable_mask: u32,
+    opt_tpc_defective: u32,
+) -> PascalTpcMatrix {
+    let unreadable = |v: u32| pascal_badf_tag(v).is_some();
+    if unreadable(gpc_disable_mask) {
+        return PascalTpcMatrix {
+            stat_gpc_bad: true,
+            ..Default::default()
+        };
+    }
+    let widths = die.widths;
+    let sm_per_tpc = die.sm_per_tpc;
+    let max_width = widths.iter().copied().max().unwrap_or(0) as u32;
+    let mut lines = Vec::new();
+    let mut header = String::from("        ");
+    for t in 0..max_width {
+        header.push_str(&format!("TPC{t:<2} "));
+    }
+    header.push_str(" active");
+    lines.push(header);
+
+    let def_bad = unreadable(opt_tpc_defective);
+    let mut active_tpcs = 0u32;
+    let mut bad_gpcs = 0usize;
+    let mut fuse_off_tpcs = 0u32;
+    let mut defect_tpcs = 0u32;
+    let mut gpc_disabled_tpcs = 0u32;
+    let mut unknown_prot_tpcs = 0u32;
+    for (gpc, &width) in widths.iter().enumerate() {
+        let width = width as u32;
+        let wmask = (1u32 << width) - 1;
+        let s = status.get(gpc).copied().unwrap_or(0);
+        let gpc_off = (gpc_disable_mask >> gpc) & 1 != 0;
+        // Whole-GPC disable dominates a per-TPC word (absent slots may badf).
+        let bad = !gpc_off && unreadable(s);
+        if bad {
+            bad_gpcs += 1;
+        }
+        let prot_known = !def_bad;
+        let protected = if def_bad {
+            0
+        } else {
+            (opt_tpc_defective >> (5 * gpc)) & wmask
+        };
+        let mut row = format!("  GPC{gpc:<2} ");
+        let mut active = 0u32;
+        let mut row_unknown_off = false;
+        for t in 0..width {
+            let bit = 1u32 << t;
+            let off = bad || gpc_off || (s & bit) != 0;
+            let cell = if bad {
+                format!("[{}]", red("?? "))
+            } else if !off {
+                active += 1;
+                format!("[{}]", green(" ON"))
+            } else if protected & bit != 0 {
+                defect_tpcs += 1;
+                format!("[{}]", red("DEF"))
+            } else if gpc_off {
+                gpc_disabled_tpcs += 1;
+                format!("[{}]", yellow("OFF"))
+            } else if prot_known {
+                fuse_off_tpcs += 1;
+                format!("[{}]", yellow("OFF"))
+            } else {
+                unknown_prot_tpcs += 1;
+                row_unknown_off = true;
+                format!("[{}]", yellow("OFF"))
+            };
+            row.push_str(&cell);
+            row.push(' ');
+        }
+        for _ in width..max_width {
+            row.push_str("      ");
+        }
+        active_tpcs += active;
+        let active_sms = active * sm_per_tpc;
+        if bad {
+            row.push_str(" unreadable");
+        } else if gpc_off {
+            row.push_str("  0 TPC / 0 SM (GPC disabled)");
+        } else if row_unknown_off {
+            row.push_str(&format!("  {active} TPC / {active_sms} SM  [DEF map n/a]"));
+        } else {
+            row.push_str(&format!("  {active} TPC / {active_sms} SM"));
+        }
+        lines.push(row);
+    }
+
+    let full_tpcs: usize = widths.iter().map(|&w| w as usize).sum();
+    let full_sms = full_tpcs as u32 * sm_per_tpc;
+    let layout = if !widths.is_empty() && widths.iter().all(|&w| w == widths[0]) {
+        format!("{} GPC x {} TPC x {} SM", widths.len(), widths[0], sm_per_tpc)
+    } else {
+        let list = widths
+            .iter()
+            .map(|w| w.to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("{} GPC ({} TPC/GPC) x {} SM", widths.len(), list, sm_per_tpc)
+    };
+    lines.push(format!(
+        "  total: {}/{} TPC active = {}/{} SM ({}: {}; 1 TPC = {} SM)",
+        active_tpcs,
+        full_tpcs,
+        active_tpcs * sm_per_tpc,
+        full_sms,
+        die.name,
+        layout,
+        sm_per_tpc
+    ));
+    let mut cuts = format!(
+        "  cuts: {fuse_off_tpcs} fuse/OFF (yellow), {defect_tpcs} protected defect DEF"
+    );
+    if gpc_disabled_tpcs > 0 {
+        cuts.push_str(&format!(", {gpc_disabled_tpcs} TPC in GPC-disabled rows"));
+    }
+    if unknown_prot_tpcs > 0 {
+        cuts.push_str(&format!(", {unknown_prot_tpcs} OFF in DEF-unmapped GPCs"));
+    }
+    lines.push(cuts);
+    lines.push(format!(
+        "  cells: [{}]=active TPC, [{}]=STATUS_OPT_TPC_GPC or GPC disabled (yellow), [{}]=OPT_TPC_DEFECTIVE (red), [{}]=unreadable badf status (red)",
+        green(" ON"),
+        yellow("OFF"),
+        red("DEF"),
+        red("?? ")
+    ));
+    lines.push(
+        "  note: OPT_TPC_DISABLE_CP is the CP-side mirror (downbin ORs it); it is not a defect flag"
+            .to_string(),
+    );
+    if unknown_prot_tpcs > 0 {
+        lines.push(
+            "  note: OFF cells in DEF-unmapped GPCs (unreadable OPT_TPC_DEFECTIVE) are NOT proven defect-free candidates"
+                .to_string(),
+        );
+    }
+    lines.push(
+        "  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof (GP104 G2 GPCCS IMEM defect counterexample)"
+            .to_string(),
+    );
+
+    PascalTpcMatrix {
+        lines,
+        stat_gpc_bad: false,
+        active_tpcs,
+        active_sms: active_tpcs * sm_per_tpc,
+        bad_gpcs,
+        fuse_off_tpcs,
+        defect_tpcs,
+        gpc_disabled_tpcs,
+        unknown_prot_tpcs,
     }
 }
 
@@ -16383,7 +16569,7 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
                     v & 0xffff,
                     (v >> 16) & 0x1f
                 )),
-                n if n.ends_with("_PLM") || n == "PMU_CPLM" => notes.push(pascal_plm_note(v)),
+                n if pascal_key_is_plm(n) => notes.push(pascal_plm_note(v)),
                 _ => {}
             }
         }
@@ -16399,12 +16585,47 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
     for (name, off) in PASCAL_STATUS_ROWS {
         println!("  {name:<26} {off:#010x} = {}", pascal_val(rd(off)));
     }
+    let mut status_tpc_gpc: Vec<u32> = Vec::new();
     for (name, base, count) in PASCAL_ARRAYS {
-        let mut cells = String::new();
+        let mut values = Vec::with_capacity(count);
         for i in 0..count {
-            cells.push_str(&format!(" {}", pascal_val(rd(base + 4 * i as u32))));
+            values.push(rd(base + 4 * i as u32));
         }
-        println!("  {name}[0..{}]:{cells}", count - 1);
+        let cells = values
+            .iter()
+            .map(|&v| pascal_val(v))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!("  {name}[0..{}]: {cells}", count - 1);
+        if name == "STATUS_OPT_TPC_GPC" {
+            status_tpc_gpc = values;
+        }
+    }
+
+    let status_opt_gpc = rd(0x0002_1C1C);
+    let opt_tpc_defective = rd(0x0002_15C8);
+    let matrix = die.map(|d| {
+        build_pascal_tpc_matrix(d, &status_tpc_gpc, status_opt_gpc, opt_tpc_defective)
+    });
+    if let Some(m) = &matrix {
+        if m.stat_gpc_bad {
+            println!("  --- Pascal core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---");
+        } else {
+            println!("  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---");
+            for line in &m.lines {
+                println!("{line}");
+            }
+            if m.bad_gpcs > 0 {
+                println!(
+                    "  note: {} GPC status word(s) unreadable; active_tpcs is a lower-bound/partial count",
+                    m.bad_gpcs
+                );
+            }
+        }
+    } else {
+        println!(
+            "  --- Pascal core TPC matrix skipped: unknown die 0x{die_id:03x} (no GP10x width table) ---"
+        );
     }
 
     let ptop_gpc = rd(PTOP_SCAL_NUM_GPCS);
@@ -16415,12 +16636,28 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
             let gpc_n = enum_gpc & 0x1f;
             let tpc_n = ptop_tpc & 0x1f;
             if gpc_n != 0 {
-                let active_tpc = gpc_n * tpc_n;
-                println!(
-                    "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> active {active_tpc} TPC / {} SM ({} SM/TPC; ENUM=0 before PGRAPH open is expected)",
-                    active_tpc * d.sm_per_tpc,
-                    d.sm_per_tpc
-                );
+                let grid_tpc = gpc_n * tpc_n;
+                let grid_sm = grid_tpc * d.sm_per_tpc;
+                match matrix.as_ref().filter(|m| !m.stat_gpc_bad) {
+                    Some(m) if m.active_tpcs == grid_tpc && m.active_sms == grid_sm => {
+                        println!(
+                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> active {} TPC / {} SM ({} SM/TPC; ENUM=0 before PGRAPH open is expected)",
+                            m.active_tpcs, m.active_sms, d.sm_per_tpc
+                        );
+                    }
+                    Some(m) => {
+                        println!(
+                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> grid {grid_tpc} TPC / {grid_sm} SM, STATUS cuts -> active {} TPC / {} SM ({} SM/TPC; see TPC matrix; ENUM=0 before PGRAPH open is expected)",
+                            m.active_tpcs, m.active_sms, d.sm_per_tpc
+                        );
+                    }
+                    None => {
+                        println!(
+                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> grid {grid_tpc} TPC / {grid_sm} SM ({} SM/TPC; STATUS unavailable; ENUM=0 before PGRAPH open is expected)",
+                            d.sm_per_tpc
+                        );
+                    }
+                }
             } else {
                 println!("  PASCAL ENUM: ENUM_GPC=0 (pre-open or PGRAPH not initialized)");
             }
@@ -21346,6 +21583,10 @@ mod tests {
         assert_eq!(pascal_plm_note(0x8F), "read L0/L1/L2, write none (PLM bits: 1=allow)");
         assert_eq!(pascal_plm_note(0xCF), "read L0/L1/L2, write L2 (PLM bits: 1=allow)");
         assert_eq!(pascal_plm_note(0x88), "read none, write none (PLM bits: 1=allow)");
+        assert!(pascal_key_is_plm("FECS_OVR_PLM"));
+        assert!(pascal_key_is_plm("PMU_CPLM"));
+        assert!(pascal_key_is_plm("PRI_RING_PROT"));
+        assert!(!pascal_key_is_plm("FECS_CPUCTL"));
     }
 
     #[test]
@@ -21367,6 +21608,74 @@ mod tests {
         assert_eq!(fuse_window_base("pascal"), 0x0002_1000);
         assert!(hits.iter().all(|&(off, _)| off != PASCAL_FUSE_WRITE_ONLY));
         assert!(hits.iter().any(|&(off, v)| off == 0x0002_1040 && v == 1));
+    }
+
+    #[test]
+    fn pascal_tpc_matrix_1080ti_and_gp104_cuts() {
+        let gp102 = pascal_die_by_boot0(0x1320_00a1).unwrap();
+        let m = build_pascal_tpc_matrix(gp102, &[1, 1, 0, 0, 0, 0], 0, 0);
+        assert!(!m.stat_gpc_bad);
+        assert_eq!(m.active_tpcs, 28);
+        assert_eq!(m.active_sms, 28);
+        assert_eq!(m.fuse_off_tpcs, 2);
+        assert_eq!(m.defect_tpcs, 0);
+        assert_eq!(m.gpc_disabled_tpcs, 0);
+        assert_eq!(m.bad_gpcs, 0);
+        let text = m.lines.join("\n");
+        assert!(text.contains("TPC0  TPC1  TPC2  TPC3  TPC4   active"), "{text}");
+        assert!(text.contains("GPC0  [OFF] [ ON] [ ON] [ ON] [ ON]"), "{text}");
+        assert!(text.contains("GPC1  [OFF] [ ON] [ ON] [ ON] [ ON]"), "{text}");
+        assert!(text.contains("GPC2  [ ON] [ ON] [ ON] [ ON] [ ON]"), "{text}");
+        assert!(text.contains(
+            "total: 28/30 TPC active = 28/30 SM (GP102: 6 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)"
+        ));
+        assert!(text.contains("cuts: 2 fuse/OFF (yellow), 0 protected defect DEF"));
+        assert!(text.contains("OPT_TPC_DISABLE_CP is the CP-side mirror"));
+
+        let gp104 = pascal_die_by_boot0(0x1340_00a1).unwrap();
+        let m2 = build_pascal_tpc_matrix(gp104, &[0, 0, 0x1f, 0], 0x34, 0);
+        assert_eq!(m2.active_tpcs, 15);
+        assert_eq!(m2.active_sms, 15);
+        assert_eq!(m2.gpc_disabled_tpcs, 5);
+        assert_eq!(m2.fuse_off_tpcs, 0);
+        let text2 = m2.lines.join("\n");
+        assert!(text2.contains("GPC2  [OFF] [OFF] [OFF] [OFF] [OFF]"), "{text2}");
+        assert!(text2.contains("0 TPC / 0 SM (GPC disabled)"), "{text2}");
+        assert!(text2.contains("total: 15/20 TPC active = 15/20 SM (GP104: 4 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)"));
+    }
+
+    #[test]
+    fn pascal_tpc_matrix_handles_sm_ratio_defect_and_badf() {
+        let gp100 = pascal_die_by_boot0(0x1300_00a1).unwrap();
+        let m = build_pascal_tpc_matrix(gp100, &[0; 6], 0, 0);
+        assert_eq!(m.active_tpcs, 30);
+        assert_eq!(m.active_sms, 60);
+        assert!(m
+            .lines
+            .iter()
+            .any(|l| l.contains("total: 30/30 TPC active = 60/60 SM (GP100: 6 GPC x 5 TPC x 2 SM; 1 TPC = 2 SM)")));
+
+        let gp102 = pascal_die_by_boot0(0x1320_00a1).unwrap();
+        let m = build_pascal_tpc_matrix(gp102, &[1, 0, 0, 0, 0, 0], 0, 0b1);
+        assert_eq!(m.defect_tpcs, 1);
+        assert_eq!(m.fuse_off_tpcs, 0);
+        assert!(m.lines.iter().any(|l| l.starts_with("  GPC0  [DEF] [ ON]")));
+
+        let m = build_pascal_tpc_matrix(gp102, &[0xbadf_1100, 0, 0, 0, 0, 0], 0, 0);
+        assert_eq!(m.bad_gpcs, 1);
+        assert_eq!(m.active_tpcs, 25);
+        assert!(m.lines.iter().any(|l| l.starts_with("  GPC0  [?? ] [?? ]") && l.ends_with(" unreadable")));
+
+        let m = build_pascal_tpc_matrix(gp102, &[1, 0, 0, 0, 0, 0], 0, 0xbadf_1100);
+        assert_eq!(m.unknown_prot_tpcs, 1);
+        assert_eq!(m.fuse_off_tpcs, 0);
+        let text = m.lines.join("\n");
+        assert!(text.contains("[DEF map n/a]"), "{text}");
+        assert!(text.contains("unreadable OPT_TPC_DEFECTIVE"), "{text}");
+
+        let m = build_pascal_tpc_matrix(gp102, &[0; 6], 0xbadf_5040, 0);
+        assert!(m.stat_gpc_bad);
+        assert!(m.lines.is_empty());
     }
 
     #[test]

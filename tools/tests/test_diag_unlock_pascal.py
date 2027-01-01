@@ -112,14 +112,104 @@ class PascalScanTests(unittest.TestCase):
         self.assertIn("poison_key=1 poison_speedo_iddq=0", out)
         self.assertIn("OPT_*_DEFECTIVE=0 is NOT a hardware-health proof", out)
 
+    def test_pascal_scan_1080ti_matrix_and_enum(self):
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0x1320_00A1,   # GP102 (GTX 1080 Ti)
+            mod.PTOP_SCAL_NUM_GPCS: 6,
+            mod.PTOP_SCAL_TPC_GPC: 5,
+            mod.RING_ENUM_GPC: 6,
+            0x0002_2438: 6,   # PTOP_SCAL_FBPS
+            0x0002_2450: 2,   # PTOP_LTC_PER_FBP
+            0x0002_2454: 12,  # PTOP_LTCS
+            0x0002_1350: 0x0000_0000,   # OPT_GPC_DISABLE
+            0x0002_1354: 0x0000_0021,   # OPT_TPC_DISABLE: GPC0.TPC0 + GPC1.TPC0
+            0x0002_1230: 0x0000_0000,   # OPT_TPC_DISABLE_CP (not a defect flag)
+            0x0002_15C8: 0x0000_0000,   # OPT_TPC_DEFECTIVE
+            0x0002_1C1C: 0x0000_0000,   # STATUS_OPT_GPC
+            0x0002_1C38: 0x0000_0001,   # STATUS_OPT_TPC_GPC(0)
+            0x0002_1C3C: 0x0000_0001,   # STATUS_OPT_TPC_GPC(1)
+        }
+        bar = FakeBar(regs)
+        _, out = capture_print(mod.pascal_scan, bar)
+        self.assertIn("--- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---", out)
+        self.assertIn("TPC0  TPC1  TPC2  TPC3  TPC4   active", out)
+        self.assertIn("GPC0  [OFF] [ ON] [ ON] [ ON] [ ON]", out)
+        self.assertIn("GPC1  [OFF] [ ON] [ ON] [ ON] [ ON]", out)
+        self.assertIn("GPC2  [ ON] [ ON] [ ON] [ ON] [ ON]", out)
+        self.assertIn(
+            "total: 28/30 TPC active = 28/30 SM "
+            "(GP102: 6 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)",
+            out,
+        )
+        self.assertIn("cuts: 2 fuse/OFF (yellow), 0 protected defect DEF", out)
+        self.assertIn("OPT_TPC_DISABLE_CP is the CP-side mirror", out)
+        self.assertIn(
+            "PASCAL ENUM: ENUM_GPC=6 x PTOP TPC/GPC=5 -> grid 30 TPC / 30 SM, "
+            "STATUS cuts -> active 28 TPC / 28 SM",
+            out,
+        )
+        self.assertNotIn("0x0002100c", [f"{o:#010x}" for o in bar.reads])
+
+    def test_pascal_tpc_matrix_builder_cases(self):
+        mod = self.mod
+        gp102 = mod.pascal_die_by_boot0(0x1320_00A1)
+        gp104 = mod.pascal_die_by_boot0(0x1340_00A1)
+        gp100 = mod.pascal_die_by_boot0(0x1300_00A1)
+        gp107 = mod.pascal_die_by_boot0(0x1370_00A1)
+
+        m = mod.build_pascal_tpc_matrix(gp104, [0, 0, 0x1F, 0], 0x34, 0)
+        self.assertEqual(m["active_tpcs"], 15)
+        self.assertEqual(m["active_sms"], 15)
+        self.assertEqual(m["gpc_disabled_tpcs"], 5)
+        self.assertEqual(m["fuse_off_tpcs"], 0)
+        self.assertTrue(any(line.startswith("  GPC2  [OFF] [OFF] [OFF] [OFF] [OFF]")
+                            for line in m["lines"]))
+        self.assertTrue(any("0 TPC / 0 SM (GPC disabled)" in line for line in m["lines"]))
+
+        m = mod.build_pascal_tpc_matrix(gp100, [0] * 6, 0, 0)
+        self.assertEqual((m["active_tpcs"], m["active_sms"]), (30, 60))
+        self.assertIn("total: 30/30 TPC active = 60/60 SM "
+                      "(GP100: 6 GPC x 5 TPC x 2 SM; 1 TPC = 2 SM)", "\n".join(m["lines"]))
+
+        # OPT_TPC_DEFECTIVE uses a 5-bit slot per GPC even on 3-TPC GP107.
+        m = mod.build_pascal_tpc_matrix(gp107, [0, 1], 0, 1 << 5)
+        self.assertEqual(m["defect_tpcs"], 1)
+        self.assertTrue(any(line.startswith("  GPC1  [DEF] [ ON] [ ON]")
+                            for line in m["lines"]))
+
+        m = mod.build_pascal_tpc_matrix(gp102, [1, 0, 0, 0, 0, 0], 0, 1)
+        self.assertEqual((m["defect_tpcs"], m["fuse_off_tpcs"]), (1, 0))
+        self.assertTrue(any(line.startswith("  GPC0  [DEF] [ ON]")
+                            for line in m["lines"]))
+
+        m = mod.build_pascal_tpc_matrix(gp102, [0xBADF_1100] + [0] * 5, 0, 0)
+        self.assertEqual((m["bad_gpcs"], m["active_tpcs"]), (1, 25))
+        self.assertTrue(any(line.startswith("  GPC0  [?? ] [?? ]") and line.endswith(" unreadable")
+                            for line in m["lines"]))
+
+        m = mod.build_pascal_tpc_matrix(gp102, [1] + [0] * 5, 0, 0xBADF_1100)
+        self.assertEqual((m["unknown_prot_tpcs"], m["fuse_off_tpcs"]), (1, 0))
+        text = "\n".join(m["lines"])
+        self.assertIn("[DEF map n/a]", text)
+        self.assertIn("unreadable OPT_TPC_DEFECTIVE", text)
+
+        self.assertIsNone(mod.build_pascal_tpc_matrix(gp102, [0] * 6, 0xBADF_5040, 0))
+
     def test_report_pascal_branch_is_read_only(self):
         mod = self.mod
         bar = FakeBar({0x0000_0000: 0x1340_00A1})
         ret, out = capture_print(mod.report, bar)
         self.assertIsNone(ret)
         self.assertIn("Pascal/10-series scan only", out)
+        self.assertIn("  --- core/debug block ---", out)
+        self.assertIn("0x00000000= 0x134000a1", out)
         self.assertIn("--- Pascal/10-series full scan", out)
         self.assertIn("PASCAL FUSE SUMMARY: entries=704 read=703", out)
+        self.assertLess(out.find("  --- core/debug block ---"),
+                        out.find("--- Pascal/10-series full scan"))
+        self.assertLess(out.find("--- Pascal/10-series full scan"),
+                        out.find("Pascal/10-series scan only"))
         self.assertFalse(hasattr(bar, "wr"))
 
     def test_pascal_fuse_window_covers_block_and_skips_write_only(self):
