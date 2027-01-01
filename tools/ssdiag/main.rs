@@ -7,6 +7,11 @@
 //! (0x21000..0x21f54; FUSEWDATA write-only, SFK/PDI redacted, KEY and
 //! SPEEDO/IDDQ poison bucketed). --fuse-window sweeps 0x21000..0x21f54 and
 //! skips write-only FUSEWDATA; --fuserows/--reapply refuse on Pascal.
+//! ssdiag v0.9.14 (2027-01-01, after #562/#563/#564): GR_UNIT_TPC reports
+//! `SUM MATCH, PER-GPC MISMATCH` when totals agree but per-GPC counts differ.
+//! An unreadable STAT_GPC suppresses the TPC matrix and counts. Yellow
+//! `[OFF]` includes cuts of unknown origin. Orange `[REC]` requires readable
+//! OPT, CTRL, RECONF and OVR masks.
 //! ssdiag v0.9.13 (2026-12-29): TU11x (GTX 16 / CMP 30HX, TU116/TU117)
 //! unlock verdict follows the standard four-gate fuse-shadow route: it checks
 //! the volatile fuse-shadow readback (EN_SW_OVERRIDE, three Gen3-disable
