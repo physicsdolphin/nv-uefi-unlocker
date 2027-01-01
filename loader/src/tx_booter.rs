@@ -461,6 +461,20 @@ pub fn write_selector(gpu: &TxGpu, name: &str, offset: u32, unlock: u32) -> Resu
     }
 }
 
+/// Clear a PBUS scratch witness register to 0 and verify readback == 0
+/// before firing a booter pass (prevents stale-witness false positives).
+#[cfg(feature = "tx")]
+pub fn clear_witness(gpu: &TxGpu, addr: u32, label: &str) -> Result<(), TxError> {
+    gpu.write32(addr, 0);
+    let rb = gpu.pci.bar_read_u32(gpu.bar, addr as u64);
+    info!("{label}: witness {addr:#010x} cleared -> readback {rb:#010x}");
+    if rb != 0 {
+        info!("{label}: witness {addr:#010x} did not clear to 0 (got {rb:#010x}) - refusing to fire");
+        return Err(TxError::EIO);
+    }
+    Ok(())
+}
+
 /// Post-start wait semantics (canonical falcon_hs `wait_plm` split).
 /// `Halt`: the booter returns normally and writes its status - replay runs
 /// and the Ada payload (marker + halt tail gadgets, M4-verified). `PlmFlip`:
@@ -475,6 +489,12 @@ pub fn write_selector(gpu: &TxGpu, name: &str, offset: u32, unlock: u32) -> Resu
 pub enum BooterWait {
     Halt,
     PlmFlip,
+    /// Wait for the payload to write `want` (non-zero; caller clears `addr`
+    /// to 0 and verifies readback before firing) to `addr` (e.g. PBUS scratch
+    /// 0x1480). Used by bounded multi-pass smoke where AON FEAT_PLM stays
+    /// 0xffffffff across FLR so PlmFlip would false-positive on Pass 2.
+    /// Re-reads `addr` once if SEC2 halts before returning EIO.
+    Witness { addr: u32, want: u32 },
 }
 
 /// SEC2 booter fire, GA10x/Ada HS variant. Portal placement (the falcon
@@ -596,6 +616,52 @@ pub fn booter_fire(
                 if engine & (1 << 4) != 0 {
                     info!("BOOTER wait_plm: early PLM failed - the booter halted WITHOUT flipping the PLM (signature DMA missed the stack): cpuctl={engine:#010x} plm={plm:#010x} entry={entry:#010x}");
                     verdict = Err(TxError::EIO);
+                    break;
+                }
+                uefi::boot::stall(core::time::Duration::from_micros(75));
+            }
+            verdict
+        }
+        BooterWait::Witness { addr, want } => {
+            let entry = gpu.pci.bar_read_u32(gpu.bar, addr as u64);
+            info!(
+                "BOOTER wait_witness: addr={addr:#010x} first-read={entry:#010x} want={want:#010x}"
+            );
+            let mut verdict = Err(TxError::ETimeout { tolerated: false });
+            let max_iters = 5_000_000 / 75 + 1;
+            for i in 0..max_iters {
+                let engine = gpu.pci.bar_read_u32(gpu.bar, (SEC2 + 0x100) as u64);
+                if engine == !0u32 || (engine & 0xffff_0000) == 0xbadf_0000 {
+                    verdict = Err(TxError::ENodev);
+                    break;
+                }
+                let val = gpu.pci.bar_read_u32(gpu.bar, addr as u64);
+                if val == !0u32 || (val & 0xffff_0000) == 0xbadf_0000 {
+                    verdict = Err(TxError::ENodev);
+                    break;
+                }
+                if val == want {
+                    info!(
+                        "BOOTER wait_witness: addr={addr:#010x} matched {want:#010x} after ~{}us (cpuctl={engine:#010x})",
+                        i * 75
+                    );
+                    verdict = Ok(());
+                    break;
+                }
+                if engine & (1 << 4) != 0 {
+                    let final_val = gpu.pci.bar_read_u32(gpu.bar, addr as u64);
+                    if final_val == want {
+                        info!(
+                            "BOOTER wait_witness: addr={addr:#010x} matched {want:#010x} at HALT after ~{}us (cpuctl={engine:#010x})",
+                            i * 75
+                        );
+                        verdict = Ok(());
+                    } else {
+                        info!(
+                            "BOOTER wait_witness: early halt without witness match (addr={addr:#010x} got={final_val:#010x} want={want:#010x} cpuctl={engine:#010x})"
+                        );
+                        verdict = Err(TxError::EIO);
+                    }
                     break;
                 }
                 uefi::boot::stall(core::time::Duration::from_micros(75));

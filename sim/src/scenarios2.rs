@@ -1125,3 +1125,389 @@ fn t62_quadro_turing_readout_mask_preserves_ecc_and_bits_6_7() {
     drop(tx);
     assert_eq!(gpu.read(regs::TU10X_FEAT_READOUT_0), 0x0001_03c0);
 }
+
+#[test]
+fn t63_ga102_two_pass_smoke_happy_path() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            residual_wpr2_lo_after_flr: Some(0x1fff_fe00),
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let report = tx.run().expect("GA102 bounded 2-pass smoke happy path");
+    assert_eq!(report.passes_completed, 2);
+    assert_eq!(report.fwsec_count, 2);
+    assert_eq!(report.pass1_witness, Some(0xc0de_5901));
+    assert_eq!(report.pass2_witness, Some(0xc0de_5902));
+    assert!(report.flr_done && report.unwind_clean && report.signature_restored);
+    assert_eq!(report.dma_pages_allocated, report.dma_pages_freed);
+}
+
+#[test]
+fn t64_ga102_pass2_missing_marker_does_not_false_pass_on_aon_plm() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            pass2_marker_missing: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_verify");
+    assert!(err.reason.contains("AON"), "{err:?}");
+    drop(tx);
+    assert_eq!(gpu.read(regs::FEAT_PLM), 0xffff_ffff);
+}
+
+#[test]
+fn t65_ga102_pass2_stale_marker_and_equal_config_rejected() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            pass2_marker_stale: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_verify");
+    drop(tx);
+
+    let mut gpu2 = FakeGpu::new_locked_cold(None);
+    let mut tx2 = Transaction::new_ga102_payload(&mut gpu2, Faults::default());
+    tx2.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5901));
+    let err2 = tx2.run().unwrap_err();
+    assert_eq!(err2.phase, "config");
+    drop(tx2);
+    assert!(gpu2.writes.is_empty(), "equal markers must refuse before any GPU write");
+}
+
+#[test]
+fn t66_ga102_pass2_early_halt_fails_and_unwinds() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            pass2_early_halt: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_booter");
+    assert!(err.reason.contains("early halt"), "{err:?}");
+}
+
+#[test]
+fn t67_ga102_pass2_fwsec_rejects_residual_wpr2_lo() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            residual_wpr2_lo_after_flr: Some(0x03ff_f000),
+            pass2_fwsec_rejects_residual_wpr2_lo: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_fwsec");
+    assert!(err.reason.contains("WPR2 mismatch"), "{err:?}");
+}
+
+#[test]
+fn t68_ga102_pass2_skip_bme_rearm_fails_fwsec() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            pass2_skip_bme_rearm: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_fwsec");
+    assert!(err.reason.contains("bus master"), "{err:?}");
+}
+
+#[test]
+fn t69_ga102_pass2_fresh_dma_alloc_fail_unwinds_no_leak() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            pass2_alloc_fail_at: Some(2),
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_alloc");
+}
+
+#[test]
+fn t70_ga102_pass2_sig_restore_fail_refused() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            pass2_sig_restore_fail: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_signature");
+}
+
+#[test]
+fn t71_ada_two_pass_smoke_happy_path() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    let mut tx = Transaction::new(&mut gpu, Faults::default());
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_6101, 0xc0de_6102));
+    let report = tx.run().expect("Ada bounded 2-pass smoke happy path");
+    assert_eq!(report.passes_completed, 2);
+    assert_eq!(report.fwsec_count, 2);
+    assert_eq!(report.pass1_witness, Some(0xc0de_6101));
+    assert_eq!(report.pass2_witness, Some(0xc0de_6102));
+    assert!(report.marker_seen && report.flr_done && report.unwind_clean);
+}
+
+#[test]
+fn t72_ga102_inter_pass_flr_fail_and_aon_loss_abort_without_retry() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            pass2_flr_fail: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_flr");
+    drop(tx);
+
+    let mut gpu2 = FakeGpu::new_locked_cold(None);
+    gpu2.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx2 = Transaction::new_ga102_payload(
+        &mut gpu2,
+        Faults {
+            pass2_aon_lost_after_flr: true,
+            ..Default::default()
+        },
+    );
+    tx2.multipass = Some(crate::transaction::MultipassConfig::l1_two_pass(0xc0de_5901, 0xc0de_5902));
+    let err2 = tx2.run().unwrap_err();
+    assert_eq!(err2.phase, "pass2_flr");
+    assert!(err2.reason.contains("AON survival"), "{err2:?}");
+}
+
+#[test]
+fn t73_ga102_l0_sec2_only_refire_happy_path() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(&mut gpu, Faults::default());
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_5501,
+        marker_b: 0xc0de_777a,
+        reset: crate::transaction::MultipassReset::L0,
+        passes: 2,
+    });
+    let report = tx.run().expect("L0 SEC2-only 2-pass happy path");
+    assert_eq!(report.passes_completed, 2);
+    assert_eq!(report.fwsec_count, 1, "L0 must not re-run FWSEC");
+    assert_eq!(report.pass1_witness, Some(0xc0de_5501));
+    assert_eq!(report.pass2_witness, Some(0xc0de_777a));
+    assert!(report.flr_done && report.unwind_clean && report.signature_restored);
+    assert_eq!(report.dma_pages_allocated, report.dma_pages_freed);
+}
+
+#[test]
+fn t74_ga102_l0_fbif_write_dead_fails_cleanly_no_leak() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            l0_fbif_dead: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_5501,
+        marker_b: 0xc0de_777a,
+        reset: crate::transaction::MultipassReset::L0,
+        passes: 2,
+    });
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_booter");
+    assert!(err.reason.contains("L0"), "{err:?}");
+}
+
+#[test]
+fn t75_ga102_l3_xve_coupled_sbr_cold_reset_happy_path() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(&mut gpu, Faults::default());
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_777a,
+        marker_b: 0xc0de_5501,
+        reset: crate::transaction::MultipassReset::L3,
+        passes: 2,
+    });
+    let report = tx.run().expect("L3 XVE-coupled SBR 2-pass happy path");
+    assert_eq!(report.passes_completed, 2);
+    assert_eq!(report.fwsec_count, 2);
+    assert!(report.l3_aon_cold_reset_verified);
+    assert_eq!(report.pass1_witness, Some(0xc0de_777a));
+    assert_eq!(report.pass2_witness, Some(0xc0de_5501));
+    assert!(report.flr_done && report.unwind_clean && report.signature_restored);
+    assert_eq!(report.dma_pages_allocated, report.dma_pages_freed);
+    drop(tx);
+    assert_eq!(gpu.read(regs::FEAT_SS0), 0x8888_8888);
+    assert_eq!(gpu.read(regs::FEAT_SS1), 0x8);
+    assert_eq!(gpu.read(regs::FEAT_QUADRO), regs::QUADRO_UNLOCK);
+}
+
+#[test]
+fn t76_ga102_l3_refused_before_sbr_when_xve_c_plm_closed() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            l3_xve_c_plm_closed: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_5501,
+        marker_b: 0xc0de_777a,
+        reset: crate::transaction::MultipassReset::L3,
+        passes: 2,
+    });
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_l3");
+    assert!(err.reason.contains("0x88ff8"), "{err:?}");
+    drop(tx);
+    assert!(
+        !gpu.writes.iter().any(|(off, _)| *off == regs::XVE_RESET_CTRL),
+        "must abort before writing 0x88700 when 0x88ff8 is closed"
+    );
+}
+
+#[test]
+fn t77_ga102_l3_fails_when_aon_did_not_cold_reset() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            l3_aon_did_not_reset: true,
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_777a,
+        marker_b: 0xc0de_5501,
+        reset: crate::transaction::MultipassReset::L3,
+        passes: 2,
+    });
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_l3");
+    assert!(err.reason.contains("AON cold reset failed"), "{err:?}");
+}
+
+#[test]
+fn t78_ga102_n_pass_l1_bounded_alternating_zero_dma_leak() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(&mut gpu, Faults::default());
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_5501,
+        marker_b: 0xc0de_777a,
+        reset: crate::transaction::MultipassReset::L1,
+        passes: 6,
+    });
+    let report = tx.run().expect("6-pass L1 bounded stress happy path");
+    assert_eq!(report.passes_completed, 6);
+    assert_eq!(report.fwsec_count, 6);
+    assert_eq!(report.pass1_witness, Some(0xc0de_5501));
+    assert_eq!(report.pass2_witness, Some(0xc0de_777a));
+    assert!(report.flr_done && report.unwind_clean && report.signature_restored);
+    assert_eq!(report.dma_pages_allocated, report.dma_pages_freed);
+}
+
+#[test]
+fn t79_ga102_n_pass_mid_loop_fault_and_invalid_pass_bounds_refused() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(
+        &mut gpu,
+        Faults {
+            fail_pass_n: Some(4),
+            ..Default::default()
+        },
+    );
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_5501,
+        marker_b: 0xc0de_777a,
+        reset: crate::transaction::MultipassReset::L1,
+        passes: 6,
+    });
+    let err = tx.run().unwrap_err();
+    assert_eq!(err.phase, "pass2_verify");
+    assert!(err.reason.contains("Pass 4"), "{err:?}");
+    drop(tx);
+
+    for bad_passes in [0u8, 1, 17] {
+        let mut g = FakeGpu::new_locked_cold(None);
+        let mut t = Transaction::new_ga102_payload(&mut g, Faults::default());
+        t.multipass = Some(crate::transaction::MultipassConfig {
+            marker_a: 0xc0de_5501,
+            marker_b: 0xc0de_777a,
+            reset: crate::transaction::MultipassReset::L1,
+            passes: bad_passes,
+        });
+        let e = t.run().unwrap_err();
+        assert_eq!(e.phase, "config");
+        drop(t);
+        assert!(g.writes.is_empty(), "invalid passes={bad_passes} must refuse pre-GPU");
+    }
+}
+
+#[test]
+fn t80_ga102_l0_fwsec_no_flr_happy_path() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(&mut gpu, Faults::default());
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_6631,
+        marker_b: 0xc0de_6632,
+        reset: crate::transaction::MultipassReset::L0Fwsec,
+        passes: 2,
+    });
+    let report = tx.run().expect("L0Fwsec 2-pass happy path");
+    assert_eq!(report.passes_completed, 2);
+    assert_eq!(report.pass1_witness, Some(0xc0de_6631));
+    assert_eq!(report.pass2_witness, Some(0xc0de_6632));
+    assert!(report.flr_done && report.unwind_clean && report.signature_restored);
+    assert_eq!(report.dma_pages_allocated, report.dma_pages_freed);
+}

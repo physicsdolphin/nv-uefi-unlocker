@@ -501,6 +501,12 @@ pub fn rebar_realloc() -> Option<txini::RebarRealloc> {
     ini().and_then(|r| r.rebar_realloc)
 }
 
+/// Opt-in bounded 2-pass GA10x/Ada smoke test (`multipass_smoke`,
+/// `pass1_marker`, `pass2_marker`; ini-only, default off).
+#[cfg(feature = "diag")]
+pub fn multipass_smoke() -> Option<txini::MultipassSmoke> {
+    ini().and_then(|r| r.multipass_smoke)
+}
 /// Opt-in Ampere/Ada POST-FLR ECC override (`ecc = sram|full`, ini-only).
 #[cfg(feature = "tx")]
 pub fn ecc() -> Option<txini::EccMode> {

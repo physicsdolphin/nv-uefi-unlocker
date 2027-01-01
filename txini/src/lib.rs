@@ -756,6 +756,39 @@ pub enum SriovMode {
     Vfs(u32),
 }
 
+/// Inter-pass reset tier for bounded GA10x/Ada multi-pass testing
+/// (`multipass_reset = l0 | l0_fwsec | l1 | l3`, default `l1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultipassReset {
+    /// L0: SEC2-only re-fire without FLR or second FWSEC (cumulative state).
+    L0,
+    /// L0Fwsec: no FLR, but re-runs FWSEC when Pass 1 tore down WPR2.
+    L0Fwsec,
+    /// L1: inter-pass PCIe FLR + BME re-arm + second FWSEC (default).
+    L1,
+    /// L3: XVE-coupled SBR (`0x88700=0x20002` behind open `0x88ff8`) full AON
+    /// cold reset + GFW wait + BME re-arm + second FWSEC.
+    L3,
+}
+
+/// Hard upper bound on `multipass_passes` (2..=16).
+pub const MULTIPASS_MAX_PASSES: u8 = 16;
+
+/// Opt-in bounded GA10x/Ada multi-pass test config (`multipass_smoke`,
+/// `pass1_marker`, `pass2_marker`, optional `multipass_reset`,
+/// `multipass_passes`; ini-only, default off).
+///
+/// Witness slot note: `marker_a`/`marker_b` are written to `0x00001480`
+/// (`regs::CANARY_A`) by each pass's payload and verified before the final
+/// FLR. `canary_arm` intentionally overwrites `0x1480` after the final FLR,
+/// so witness checks must always complete prior to `canary_arm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MultipassSmoke {
+    pub marker_a: u32,
+    pub marker_b: u32,
+    pub reset: MultipassReset,
+    pub passes: u8,
+}
 /// Everything the ini said, in typed form. `None`/`false`/empty means
 /// "key not set" - the loader then falls back to the marker file, and the
 /// conflict check has already guaranteed the two never overlap.
@@ -812,6 +845,9 @@ pub struct Resolved {
     /// the family's master disable fuse is non-zero (`0x8203f0` Ampere/Ada,
     /// `0x213f0` Turing).
     pub quadro: Option<bool>,
+    /// Opt-in bounded 2-pass GA10x/Ada smoke test (`multipass_smoke`,
+    /// `pass1_marker`, `pass2_marker`; ini-only, default off).
+    pub multipass_smoke: Option<MultipassSmoke>,
     /// Opt-in Ampere/Ada POST-FLR ECC override (`ecc = sram|full`, ini-only,
     /// default off). Requires a payload that opens FEAT_PLM_0 (0x823800).
     pub ecc: Option<EccMode>,
@@ -1029,6 +1065,11 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
         "quadro" => &["\\tx-quadro.txt", "\\tx-no-quadro.txt"],
+        "multipass_smoke"
+        | "pass1_marker"
+        | "pass2_marker"
+        | "multipass_reset"
+        | "multipass_passes" => &[],
         "ecc" => &[],
         "msix" => &[],
         "rebar_cap" => &[],
@@ -1086,6 +1127,55 @@ fn flag_value(e: &Entry, errs: &mut Vec<String>) -> Option<bool> {
         Some(v) => {
             errs.push(format!(
                 "{INI_PATH} line {}: key '{}' wants true/false or nothing, got '{v}'",
+                e.line, e.key
+            ));
+            None
+        }
+    }
+}
+
+fn parse_witness_marker(e: &Entry, errs: &mut Vec<String>) -> Option<u32> {
+    let raw = match e.value.as_deref() {
+        Some(v) if !v.is_empty() => v,
+        _ => {
+            errs.push(format!(
+                "{INI_PATH} line {}: key '{}' requires a non-zero u32 witness marker (e.g. 0xc0de5901)",
+                e.line, e.key
+            ));
+            return None;
+        }
+    };
+    let parsed = if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16)
+    } else {
+        raw.parse::<u32>()
+    };
+    match parsed {
+        Ok(0) => {
+            errs.push(format!(
+                "{INI_PATH} line {}: key '{}' cannot be 0 (0 is the cleared witness state)",
+                e.line, e.key
+            ));
+            None
+        }
+        Ok(0xffff_ffff) => {
+            errs.push(format!(
+                "{INI_PATH} line {}: key '{}' cannot be 0xffffffff (all-ones bus fault pattern)",
+                e.line, e.key
+            ));
+            None
+        }
+        Ok(v) if (v & 0xffff_0000) == 0xbadf_0000 => {
+            errs.push(format!(
+                "{INI_PATH} line {}: key '{}' cannot use 0xbadfxxxx PRI poison pattern ({v:#010x})",
+                e.line, e.key
+            ));
+            None
+        }
+        Ok(v) => Some(v),
+        Err(_) => {
+            errs.push(format!(
+                "{INI_PATH} line {}: key '{}' wants a u32 hex (0x...) or decimal witness marker, got '{raw}'",
                 e.line, e.key
             ));
             None
@@ -1532,6 +1622,15 @@ pub fn resolve(
     let mut no_console_key_line: Option<u32> = None;
     let mut rebar_entries: Vec<&Entry> = Vec::new();
     let mut rebar_place_entries: Vec<&Entry> = Vec::new();
+    let mut multipass_smoke_flag: Option<bool> = None;
+    let mut pass1_marker: Option<u32> = None;
+    let mut pass2_marker: Option<u32> = None;
+    let mut pass1_marker_seen = false;
+    let mut pass2_marker_seen = false;
+    let mut multipass_reset: Option<MultipassReset> = None;
+    let mut multipass_reset_seen = false;
+    let mut multipass_passes: Option<u8> = None;
+    let mut multipass_passes_seen = false;
     for e in entries {
         // Conflict first: every governed key fights its whole marker set,
         // independently of value validity - a double-set arm is refused
@@ -1791,6 +1890,29 @@ pub fn resolve(
             "no_asset_cache" => r.no_asset_cache = flag_value(e, &mut errs).unwrap_or(false),
             "cmp_gen3" => r.cmp_gen3 = flag_value(e, &mut errs).unwrap_or(false),
             "quadro" => r.quadro = flag_value(e, &mut errs),
+            "multipass_smoke" => multipass_smoke_flag = flag_value(e, &mut errs),
+            "pass1_marker" => {
+                pass1_marker_seen = true;
+                pass1_marker = parse_witness_marker(e, &mut errs);
+            }
+            "pass2_marker" => {
+                pass2_marker_seen = true;
+                pass2_marker = parse_witness_marker(e, &mut errs);
+            }
+            "multipass_reset" => {
+                multipass_reset_seen = true;
+                multipass_reset = enum_value(e, &["l0", "l0_fwsec", "l1", "l3"], &mut errs).map(|s| match s {
+                    "l0" => MultipassReset::L0,
+                    "l0_fwsec" => MultipassReset::L0Fwsec,
+                    "l3" => MultipassReset::L3,
+                    _ => MultipassReset::L1,
+                });
+            }
+            "multipass_passes" => {
+                multipass_passes_seen = true;
+                multipass_passes =
+                    num_value(e, 2, MULTIPASS_MAX_PASSES as u64, &mut errs).map(|n| n as u8);
+            }
             "ecc" => {
                 r.ecc = enum_value(e, &["sram", "full", "off", "stock"], &mut errs).and_then(|s| {
                     match s {
@@ -1991,6 +2113,45 @@ pub fn resolve(
     if r.rebar_place_any() && r.rebar_realloc == Some(RebarRealloc::ShiftOnly) {
         errs.push(format!(
             "{INI_PATH}: 'rebar_place_at' supplies an expansion ceiling and conflicts with rebar_realloc = shift-only - use rebar_realloc = best-effort (or drop rebar_place_at)"
+        ));
+    }
+    if multipass_smoke_flag == Some(true) {
+        if !pass1_marker_seen {
+            errs.push(format!(
+                "{INI_PATH}: 'multipass_smoke' requires 'pass1_marker' (non-zero u32 witness for Pass 1)"
+            ));
+        }
+        if !pass2_marker_seen {
+            errs.push(format!(
+                "{INI_PATH}: 'multipass_smoke' requires 'pass2_marker' (non-zero u32 witness for Pass 2)"
+            ));
+        }
+        if let (Some(a), Some(b)) = (pass1_marker, pass2_marker) {
+            if a == b {
+                errs.push(format!(
+                    "{INI_PATH}: 'pass1_marker' ({a:#010x}) and 'pass2_marker' ({b:#010x}) must be distinct"
+                ));
+            } else {
+                r.multipass_smoke = Some(MultipassSmoke {
+                    marker_a: a,
+                    marker_b: b,
+                    reset: multipass_reset.unwrap_or(MultipassReset::L1),
+                    passes: multipass_passes.unwrap_or(2),
+                });
+            }
+        }
+        if r.dry_run || r.agitate_only || r.fwsec_only || r.agitate_stage.is_some() {
+            errs.push(format!(
+                "{INI_PATH}: 'multipass_smoke' conflicts with dry_run/agitate_only/agitate_stage/fwsec_only"
+            ));
+        }
+    } else if pass1_marker_seen
+        || pass2_marker_seen
+        || multipass_reset_seen
+        || multipass_passes_seen
+    {
+        errs.push(format!(
+            "{INI_PATH}: 'pass1_marker'/'pass2_marker'/'multipass_reset'/'multipass_passes' require 'multipass_smoke = true'"
         ));
     }
     if errs.is_empty() {
@@ -3195,6 +3356,76 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
         let errs = resolve(&entries("ring_enum = gpc3\n"), &mut set, &mut w)
             .expect_err("conflict");
         assert!(errs.iter().any(|e| e.contains("\\tx-ring-enum.txt")));
+    }
+
+    #[test]
+    fn multipass_smoke_keys_and_refusals() {
+        assert_eq!(resolve_ok("").multipass_smoke, None);
+        assert_eq!(resolve_ok("multipass_smoke = false\n").multipass_smoke, None);
+        assert_eq!(
+            resolve_ok("multipass_smoke = true\npass1_marker = 0xc0de5901\npass2_marker = 0xc0de5902\n")
+                .multipass_smoke,
+            Some(MultipassSmoke {
+                marker_a: 0xc0de_5901,
+                marker_b: 0xc0de_5902,
+                reset: MultipassReset::L1,
+                passes: 2,
+            })
+        );
+        assert_eq!(
+            resolve_ok("multipass_smoke\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l0\nmultipass_passes = 6\n")
+                .multipass_smoke,
+            Some(MultipassSmoke {
+                marker_a: 101,
+                marker_b: 202,
+                reset: MultipassReset::L0,
+                passes: 6,
+            })
+        );
+        assert_eq!(
+            resolve_ok("multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l0_fwsec\n")
+                .multipass_smoke,
+            Some(MultipassSmoke {
+                marker_a: 101,
+                marker_b: 202,
+                reset: MultipassReset::L0Fwsec,
+                passes: 2,
+            })
+        );
+        assert_eq!(
+            resolve_ok("multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l3\nmultipass_passes = 16\n")
+                .multipass_smoke,
+            Some(MultipassSmoke {
+                marker_a: 101,
+                marker_b: 202,
+                reset: MultipassReset::L3,
+                passes: 16,
+            })
+        );
+        for bad in [
+            "multipass_smoke = true\npass2_marker = 0xc0de5902\n",
+            "multipass_smoke = true\npass1_marker = 0xc0de5901\n",
+            "multipass_smoke = true\npass1_marker = 0xc0de5901\npass2_marker = 0xc0de5901\n",
+            "multipass_smoke = true\npass1_marker = 0x0\npass2_marker = 0xc0de5902\n",
+            "multipass_smoke = true\npass1_marker = 0xffffffff\npass2_marker = 0xc0de5902\n",
+            "multipass_smoke = true\npass1_marker = 0xbadf5040\npass2_marker = 0xc0de5902\n",
+            "pass1_marker = 101\npass2_marker = 202\n",
+            "multipass_reset = l0\n",
+            "multipass_passes = 4\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l2\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_passes = 1\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_passes = 17\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nfwsec_only\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nagitate_only\n",
+            "multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\ndry_run\n",
+        ] {
+            assert!(!resolve_err(bad).is_empty(), "expected refusal for {bad:?}");
+        }
+        assert_eq!(markers_for("multipass_smoke"), &[] as &[&str]);
+        assert_eq!(markers_for("pass1_marker"), &[] as &[&str]);
+        assert_eq!(markers_for("pass2_marker"), &[] as &[&str]);
+        assert_eq!(markers_for("multipass_reset"), &[] as &[&str]);
+        assert_eq!(markers_for("multipass_passes"), &[] as &[&str]);
     }
     #[test]
     fn acpi_widen_key_parsing() {

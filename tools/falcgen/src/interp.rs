@@ -82,6 +82,14 @@ pub struct Interp {
     pub param_id: u32,
     /// per-id response values (seeded: what the SEC2 service would answer)
     pub param_values: Vec<(u32, u32)>,
+    /// Strict hardware SE mutex state machine (0x8e04 ID generator +
+    /// atomic lock-on-zero semantics for 0x8E0C/0x8E10/0x8E14/0x8E18).
+    /// Off by default so legacy single-pass goldens stay unchanged.
+    pub se_mutex_strict: bool,
+    /// Next token issued by 0x8e04 when `se_mutex_strict` is true (1..=0xfe).
+    pub se_mutex_next_id: u32,
+    /// Last token issued by 0x8e04 (returned on 0xd500 read).
+    se_mutex_last_id: u32,
     /// per-id service STALL (issue #286 modeling). A read-type submit
     /// (IO 0xd100 <- id|0x10000) whose id is in this set never posts its
     /// doorbell (IO 0xd400 stays 0) and freezes the PTIMER, so the booter's
@@ -159,6 +167,9 @@ impl Interp {
             param_pending: false,
             param_id: 0,
             param_values: Vec::new(),
+            se_mutex_strict: false,
+            se_mutex_next_id: 1,
+            se_mutex_last_id: 0,
             stall_ids: Vec::new(),
             stall_reads_after: u32::MAX,
             read_submits: 0,
@@ -395,6 +406,63 @@ impl Interp {
         self.wr8(self.sp as usize, v);
     }
 
+    /// Submit a secure-service mailbox request (`I[0xd100] <- v`).
+    /// Read-type (`v & 0x10000 != 0`) latches `param_id` and advances the
+    /// strict SE mutex ID generator (`0x8e04`) when enabled. Write-type
+    /// commits `last_d200` (with atomic lock-on-zero semantics for SE mutex
+    /// slots `0x8E0C..=0x8E18` when `se_mutex_strict` is true).
+    fn handle_mailbox_submit(&mut self, v: u32) {
+        self.param_id = v & 0xffff;
+        if v & 0x10000 != 0 {
+            self.param_pending = true;
+            self.read_submits += 1;
+            if self.se_mutex_strict && self.param_id == 0x8e04 {
+                let tok = self.se_mutex_next_id & 0xff;
+                let tok = if tok == 0 || tok == 0xff { 1 } else { tok };
+                self.se_mutex_last_id = tok;
+                self.se_mutex_next_id = if tok >= 0xfe { 1 } else { tok + 1 };
+            }
+            self.param_stalled = self.stall_ids.contains(&(v & 0xffff))
+                || self.read_submits > self.stall_reads_after;
+            if self.param_stalled {
+                self.stall_clock = self.steps;
+            }
+        } else if self.se_mutex_strict
+            && matches!(self.param_id, 0x8E0C | 0x8E10 | 0x8E14 | 0x8E18)
+        {
+            let cur = self
+                .param_values
+                .iter()
+                .find(|(id, _)| *id == self.param_id)
+                .map(|(_, val)| *val)
+                .unwrap_or(0);
+            let new_val = if self.last_d200 == 0 {
+                0
+            } else if cur == 0 {
+                self.last_d200 & 0xff
+            } else {
+                cur
+            };
+            if let Some(slot) = self
+                .param_values
+                .iter_mut()
+                .find(|(id, _)| *id == self.param_id)
+            {
+                slot.1 = new_val;
+            } else {
+                self.param_values.push((self.param_id, new_val));
+            }
+        } else if let Some(slot) = self
+            .param_values
+            .iter_mut()
+            .find(|(id, _)| *id == self.param_id)
+        {
+            slot.1 = self.last_d200;
+        } else {
+            self.param_values.push((self.param_id, self.last_d200));
+        }
+    }
+
     fn io_read(&self, addr: u32) -> u32 {
         // secure-service mailbox (see the struct doc): ready bits always
         // set, error bits clear; the doorbell follows the pending flag;
@@ -418,12 +486,22 @@ impl Interp {
                 return if self.param_stalled { 0 } else { self.param_pending as u32 }
             }
             0xd500 => {
+                if self.se_mutex_strict && self.param_id == 0x8e04 {
+                    return self.se_mutex_last_id;
+                }
                 if let Some((_, v)) = self
                     .param_values
                     .iter()
                     .find(|(id, _)| *id == self.param_id)
                 {
                     return *v;
+                }
+                if self.se_mutex_strict
+                    && matches!(self.param_id, 0x8E0C | 0x8E10 | 0x8E14 | 0x8E18)
+                {
+                    // In strict mode, unseeded mutex slots start FREE (0)
+                    // until acquired via 0x0ded.
+                    return 0;
                 }
                 // ACR/PRI mutex slots (selectors 0..3 -> service ids
                 // 0x8E0C/0x8E10/0x8E14/0x8E18) are HELD by the booter
@@ -810,24 +888,7 @@ impl Interp {
                             self.emit(&line);
                         }
                         if a == 0xd100 {
-                            self.param_id = v & 0xffff;
-                            if v & 0x10000 != 0 {
-                                self.param_pending = true;
-                                self.read_submits += 1;
-                                self.param_stalled = self.stall_ids.contains(&(v & 0xffff))
-                                    || self.read_submits > self.stall_reads_after;
-                                if self.param_stalled {
-                                    self.stall_clock = self.steps;
-                                }
-                            } else if let Some(slot) = self
-                                .param_values
-                                .iter_mut()
-                                .find(|(id, _)| *id == self.param_id)
-                            {
-                                slot.1 = self.last_d200;
-                            } else {
-                                self.param_values.push((self.param_id, self.last_d200));
-                            }
+                            self.handle_mailbox_submit(v);
                         } else if a == 0xd400 {
                             self.param_pending = false; // the ack
                             self.param_stalled = false;
@@ -1284,4 +1345,55 @@ fn mem_width(mods: &[(String, bool)]) -> u8 {
         }
     }
     4
+}
+
+#[cfg(test)]
+mod se_mutex_tests {
+    use super::*;
+
+    fn submit_read(ip: &mut Interp, id: u32) -> u32 {
+        ip.handle_mailbox_submit((id & 0xffff) | 0x10000);
+        ip.io_read(0xd500)
+    }
+
+    fn submit_write(ip: &mut Interp, id: u32, val: u32) {
+        ip.last_d200 = val;
+        ip.handle_mailbox_submit(id & 0xffff);
+    }
+
+    #[test]
+    fn se_mutex3_two_pass_lock_on_zero_and_release() {
+        let mut ip = Interp::new();
+        ip.se_mutex_strict = true;
+
+        // Starts free (0)
+        assert_eq!(submit_read(&mut ip, 0x8e18), 0);
+
+        // Pass 1: acquire token T1=1 and lock 0x8e18
+        let t1 = submit_read(&mut ip, 0x8e04);
+        assert_eq!(t1, 1);
+        submit_write(&mut ip, 0x8e18, t1);
+        assert_eq!(submit_read(&mut ip, 0x8e18), 1);
+
+        // Pass 2 without release: contender T2=2 cannot steal held slot
+        let t2 = submit_read(&mut ip, 0x8e04);
+        assert_eq!(t2, 2);
+        submit_write(&mut ip, 0x8e18, t2);
+        assert_eq!(submit_read(&mut ip, 0x8e18), 1, "held slot must reject T2");
+
+        // Release with 0 -> slot frees, T2 can now acquire
+        submit_write(&mut ip, 0x8e18, 0);
+        assert_eq!(submit_read(&mut ip, 0x8e18), 0);
+        submit_write(&mut ip, 0x8e18, t2);
+        assert_eq!(submit_read(&mut ip, 0x8e18), 2);
+    }
+
+    #[test]
+    fn se_mutex_id_generator_skips_zero_and_ff() {
+        let mut ip = Interp::new();
+        ip.se_mutex_strict = true;
+        ip.se_mutex_next_id = 0xfe;
+        assert_eq!(submit_read(&mut ip, 0x8e04), 0xfe);
+        assert_eq!(submit_read(&mut ip, 0x8e04), 1);
+    }
 }

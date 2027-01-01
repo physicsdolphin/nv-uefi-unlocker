@@ -39,6 +39,9 @@ pub mod regs {
     pub const FEAT_SS0: u32 = 0x0082_381c;
     pub const FEAT_SS1: u32 = 0x0082_3820;
     pub const XVE_PLM: u32 = 0x0008_8ff4;
+    pub const XVE_C_PLM: u32 = 0x0008_8ff8;
+    pub const XVE_RESET_CTRL: u32 = 0x0008_8700;
+    pub const XVE_RESET_COUPLED_SBR: u32 = 0x0002_0002;
     pub const RECONFIG_PLM: u32 = 0x0082_00d8;
     pub const OPT_FEATURE_FUSES_OVR_DIS: u32 = 0x0082_03f0;
 
@@ -61,6 +64,9 @@ pub mod regs {
     pub const TU10X_QUADRO_STOCK_READOUT_0: u32 = 0x0000_02f3;
     pub const TU10X_QUADRO_READOUT_UNLOCK: u32 = 0x0000_03c0;
     pub const TU10X_QUADRO_STOCK_READOUT: u32 = 0x0040_0080;
+
+    /// PBUS SW scratch witness register (0x1480 = CANARY_A / witness slot 0).
+    pub const WITNESS_0: u32 = 0x0000_1480;
 
     pub const GFW_BOOT_COMPLETED: u32 = 0xff;
     pub const CPUCTL_HALTED: u32 = 0x10;
@@ -144,6 +150,15 @@ pub struct FakeGpu {
     /// GFW completes only after this many reads of GFW_BOOT (0 = already done).
     pub gfw_late_reads: u32,
     gfw_reads: u32,
+    /// Optional witness word written to `regs::WITNESS_0` (0x1480) by the
+    /// payload on SEC2 START in Full / AdaFourWrite / Ga102SelfLoop modes.
+    pub witness_on_sec2_start: Option<u32>,
+    /// Model FWSEC refusing to re-establish WPR2 when a non-cold residual
+    /// `WPR2_LO` (neither 0 nor 0x1ffffe00) remains after FLR.
+    pub fwsec_reject_residual_wpr2_lo: bool,
+    /// When true, SEC2 start in payload modes also opens `XVE_C_PLM` (`0x88ff8`)
+    /// so the host can arm `XVE_RESET_CTRL` (`0x88700`) for L3 SBR.
+    pub open_xve_c_plm_on_sec2_start: bool,
 }
 
 impl FakeGpu {
@@ -161,6 +176,8 @@ impl FakeGpu {
         gpu.force_write(regs::FEAT_QUADRO, regs::QUADRO_STOCK_OVR);
         gpu.force_write(regs::FEAT_READOUT_0, regs::QUADRO_STOCK_READOUT_0);
         gpu.force_write(regs::OPT_FEATURE_FUSES_OVR_DIS, 0);
+        gpu.force_write(regs::XVE_C_PLM, 0xffff_ff8f);
+        gpu.force_write(regs::XVE_RESET_CTRL, 0);
         gpu.force_write(regs::WPR2_LO, 0x1fff_fe00); // disarmed window
         gpu.force_write(regs::WPR2_HI, 0);
         gpu
@@ -281,6 +298,12 @@ impl FakeGpu {
         if !plm_open && is_plm_protected(off) {
             return; // silently dropped, as the hardware does
         }
+        if off == regs::XVE_C_PLM {
+            return; // heavy-secure only
+        }
+        if off == regs::XVE_RESET_CTRL && self.regs[self.idx(regs::XVE_C_PLM)] != 0xffff_ffff {
+            return; // gated by XVE_C_PLM (0x88ff8)
+        }
         if (off == regs::FEAT_SS0 || off == regs::TU10X_FEAT_SS0) && self.selector_bad == 1 {
             return;
         }
@@ -347,9 +370,14 @@ impl FakeGpu {
 
         // GSP start (FWSEC BOOT_WITH_LOADER analog): install WPR2.
         if off == regs::GFW_CPUCTL && v & 2 != 0 { // START = bit 1 (real chip)
-            if let Some((lo, hi)) = self.fwsec_wpr {
-                self.w32(regs::WPR2_LO, lo);
-                self.w32(regs::WPR2_HI, hi);
+            let cur_lo = self.regs[self.idx(regs::WPR2_LO)];
+            let residual_rejected =
+                self.fwsec_reject_residual_wpr2_lo && cur_lo != 0 && cur_lo != 0x1fff_fe00;
+            if !residual_rejected {
+                if let Some((lo, hi)) = self.fwsec_wpr {
+                    self.w32(regs::WPR2_LO, lo);
+                    self.w32(regs::WPR2_HI, hi);
+                }
             }
             self.w32(regs::GFW_CPUCTL, regs::CPUCTL_HALTED);
         }
@@ -361,6 +389,9 @@ impl FakeGpu {
                 BootMode::Full => {
                     let plm = if self.turing { regs::TU10X_FEAT_PLM } else { regs::FEAT_PLM };
                     self.w32(plm, 0xffff_ffff);
+                    if let Some(w) = self.witness_on_sec2_start {
+                        self.w32(regs::WITNESS_0, w);
+                    }
                     self.w32(regs::SEC2_CPUCTL, regs::CPUCTL_HALTED);
                 }
                 BootMode::AdaFourWrite => {
@@ -369,12 +400,24 @@ impl FakeGpu {
                     self.w32(regs::FBPA_PLM, 0xffff_ffff);
                     self.w32(regs::WPR_PLM, 0xffff_ffff);
                     self.w32(regs::FEAT_PLM, 0xffff_ffff);
+                    if self.open_xve_c_plm_on_sec2_start {
+                        self.w32(regs::XVE_C_PLM, 0xffff_ffff);
+                    }
+                    if let Some(w) = self.witness_on_sec2_start {
+                        self.w32(regs::WITNESS_0, w);
+                    }
                     self.w32(regs::SEC2_CPUCTL, regs::CPUCTL_HALTED);
                 }
                 BootMode::Ga102SelfLoop => {
                     // One write (FEAT PLM), then the fill self-loop: the
                     // core keeps running, mailbox0 keeps the meta pointer.
                     self.w32(regs::FEAT_PLM, 0xffff_ffff);
+                    if self.open_xve_c_plm_on_sec2_start {
+                        self.w32(regs::XVE_C_PLM, 0xffff_ffff);
+                    }
+                    if let Some(w) = self.witness_on_sec2_start {
+                        self.w32(regs::WITNESS_0, w);
+                    }
                     self.w32(regs::SEC2_CPUCTL, 0);
                 }
                 BootMode::SelfLoopNoFlip => {
