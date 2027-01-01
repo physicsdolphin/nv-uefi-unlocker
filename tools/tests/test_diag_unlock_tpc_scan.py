@@ -187,6 +187,14 @@ class TpcMatrixTests(unittest.TestCase):
             self.assertIn("[\x1b[91mDEF\x1b[0m]", row_ovr)
             self.assertNotIn("\x1b[38;5;208m[", row_ovr)
 
+            # DEF 括号仅依赖 RECONF 和 OVR，缺少 OPT/CTRL 不影响括号颜色。
+            for ovr, expected in (([0], row), (None, row_ovr)):
+                m_partial = mod.build_tpc_matrix_named(
+                    "AD-test", (6,), [1], [1], [1], 0x300, reconf=[1], ovr=ovr)
+                self.assertIn(expected, m_partial["lines"])
+                self.assertEqual(m_partial["defect_tpcs"], 1)
+                self.assertEqual(m_partial["reconf_off_tpcs"], 0)
+
             # Protection marker with no RECONF bit -> plain brackets too.
             m_def = mod.build_tpc_matrix_named(
                 "AD-test", (6,), [1], [1], [1], 0x300,
@@ -196,6 +204,32 @@ class TpcMatrixTests(unittest.TestCase):
             self.assertEqual(row_def, row_ovr)
         finally:
             mod._COLOR_ON = old_color
+
+    def test_ga104_reconf_requires_readable_planes(self):
+        # 沿用 #482 的 STATUS 和整 GPC 掩码，模拟 GPC2/3 各有一处 RECONF 裁剪。
+        die = self.mod.die_by_boot0(0xB740_00A1)
+        status = [0x3F, 0x3F, 0x31, 0x31, 0x30, 0x30]
+        planes = {
+            "opt": [0] * 6, "ctrl": [0] * 6,
+            "reconf": [0, 0, 1, 1, 0, 0], "ovr": [0] * 6,
+        }
+        cases = ((0xBADF_5040, 6, 1), (0xFFFF_FFFF, 6, 1), (0, 3, 1), (0, 0, 0))
+        for name, words in planes.items():
+            for value, length, expected in cases:
+                with self.subTest(plane=name, value=hex(value), length=length):
+                    damaged = words.copy()
+                    damaged[3] = value
+                    inputs = {**planes, name: damaged[:length]}
+                    m = self.mod.build_tpc_matrix_named(
+                        die["name"], die["widths"], status, [0] * 6, [0] * 6,
+                        0x43, **inputs)
+                    self.assertEqual((m["active_tpcs"], m["gpc_disabled_tpcs"]),
+                                     (14, 8))
+                    self.assertEqual(m["disable_off_tpcs"], 2)
+                    self.assertEqual(m["reconf_off_tpcs"], expected)
+                    self.assertEqual(m["fuse_off_tpcs"], 2 - expected)
+                    gpc3 = next(l for l in m["lines"] if l.startswith("  GPC3"))
+                    self.assertIn("[OFF]", gpc3)
 
     def test_off_vs_reconf_ovr_masking_and_tail_noise(self):
         mod = self.mod
@@ -435,7 +469,7 @@ class TpcScanReadTests(unittest.TestCase):
                       "1 protected defect DEF", text)
         self.assertIn("every per-TPC cut carries a DEF/CP marker", text)
         self.assertIn("5-TPC/GPC die - STATUS bit 5 is hardwired 1 and ignored", text)
-        self.assertIn("layers: STATUS = OPT | (RECONF & ~OVR)", text)
+        self.assertIn("layers: STATUS = OPT | (RECONF & ~OVR) | CTRL", text)
         self.assertIn("TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada)", text)
 
     def test_dump_tpc_ga104_3070_ref_line(self):

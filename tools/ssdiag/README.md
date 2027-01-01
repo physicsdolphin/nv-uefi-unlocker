@@ -193,7 +193,7 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   GPC-level `OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` masks, and the raw
   OPT/DEFECT banks. Dies are identified from `PMC_BOOT_0` (GA100/102/103/104/
   106/107, AD102/103/104/106/107) with per-GPC physical TPC widths; the block
-  matrix marks active `[ ON]`, non-defect cuts `[OFF]` (yellow; fuse/OPT/CTRL),
+  matrix marks active `[ ON]`, cuts `[OFF]` (yellow, fuse/OPT/CTRL or unknown),
   RECONF cuts `[REC]` (orange; Ampere/Ada `RECONF & ~OVR`), protected defects
   `[DEF]` and unreadable/absent slots, using the 12-slot Ada DEF/CP/RECONF map
   (GPC7..11 relocated; see below). The write path itself is out of scope.
@@ -206,15 +206,15 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   Ampere/Ada by reading per-GPC `OPT_TPC_GPC_RECONFIG` (`0x820788+4g` for
   GPC0..5, then `0x820B94, 0x821218, 0x82121C, 0x821238, 0x82123C, 0x82125C`
   for Ada GPC6..11) and `GPC_OVR` (`0x820a40+4g`) alongside STATUS/OPT/CTRL. A
-  tail slot with bits above the die's TPC width is rejected rather than turning
-  cells orange; unreadable RECONF/OVR words fall back to yellow.
-  An OFF cell is orange only when its OPT/CTRL bit is clear and the unmasked
-  RECONF bit explains it; OPT/CTRL precedence stays yellow. A protected
-  `[DEF]` cell keeps red `DEF` text, but its outer brackets turn orange when
-  the same TPC also has an active RECONF bit (`RECONF & ~OVR`); it is still
-  counted as a protected defect, never as a RECONF unlock candidate. Turing
-  has no
-  mapped RECONF/OVR plane (`STATUS = OPT | CTRL`), so its non-defect OFF cells
+  RECONF word with bits above the GPC's TPC width is rejected.
+  A non-defect cut in an active GPC is orange `[REC]` only when all four
+  words are readable, both OPT and CTRL bits are clear, and the unmasked
+  RECONF bit is set. A missing or unreadable word leaves the cut yellow
+  `[OFF]` on that GPC. The yellow count includes cuts of unknown origin.
+  A protected `[DEF]` cell keeps red `DEF` text. Its brackets turn orange
+  when the same TPC has an active RECONF bit (`RECONF & ~OVR`), even if
+  OPT or CTRL is unreadable. It counts only as a protected defect.
+  Turing has no mapped RECONF/OVR plane (`STATUS = OPT | CTRL`), so its OFF cells
   stay yellow and no RECONF/OVR registers are read. The `tpc` block prints
   raw `RECONF=[...] OVR=[...]` rows on Ampere/Ada, a `layers:` note, and the
   raw `TPC_RECFG_G100`, `TPC_RECFG_ADA` (`0x822800+4g`, Ada RPR RECONFIG RAM)
