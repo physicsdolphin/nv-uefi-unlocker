@@ -273,6 +273,7 @@ BF16 issue rate 接近 ~440 TF/s 且有配对 GEMM 与数值校验；覆盖活�
 - BF16→FP32 **518.0 TF/s**、FP16→FP16 515.0（厂白皮书 503.8，3% 内）；
 - **`FEAT_READOUT_1 = 0`**，全部算术速率熔丝 0；
 - 它的 FEAT 块**仍是 PL3-only 写门**（同 `0xfffffb8f`）。
+- 实测样本见 [GB202 `10de:2bb1` 工作站只读档案](evidence/gb202-2bb1-pro6000/README.md)（[#598](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/598)，`94/96 TPC` = `188 SM` / `96 GiB GDDR7`，`READOUT_1=0x00000000`、`FEAT_OVR_PLM=0xfffffb8f`、`SS0=0x03734076`、`SS1=0x00077000`）。
 
 所以"满速"不是另一个硅状态，只是另一套熔丝值；缺的原语依旧是 PL3 执行。
 
@@ -327,5 +328,6 @@ SAMPLE：
 - GB202/GB203M 对照值与跨部件样本：`JustAResearcher/gpu-unlock-ada` issue #12。
 - 移动 GB206 `2d58` 只读样本与 L2 闭合：[#283](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/283)（2026-11-22/23，零写；含 `--prom-bit` 全量元数据）。
 - 桌面 GB203 `2c05` 只读样本与 Blackwell clamp 定量：[#546](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/546)（2027-01-01，含两条评论的完整 dump 与 clamp eval）。
+- 工作站 GB202 `2bb1`（RTX PRO 6000 Blackwell Workstation Edition）只读样本：[gb202-2bb1-pro6000](evidence/gb202-2bb1-pro6000/README.md)（[#598](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/598)，2027-01-01，零写只读 BAR0 采样）。
 - 免责：以上均为读数与静态证据，没有 50 系的成功解锁；本仓不在事务路径上
   支持 50 系，直到出现上面的第一块砖。
