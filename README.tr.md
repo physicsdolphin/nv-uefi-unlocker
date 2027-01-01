@@ -12,6 +12,14 @@
 > **Türkçe kullanım rehberi:** [NVIDIA Ekran Kartlarının Gizli Performans Kısıtlamalarını Kaldırma Rehberi](https://tpc.net.tr/forum/konu/nvidia-ekran-kartlarinin-gizli-performans-kisitlamalarini-kaldirma-rehberi-nv-uefi-unlocker.2861/)  
 > Bu dosya topluluk tarafından hazırlanmış Türkçe dokümantasyondur. Projenin kodu, teknik tasarımı ve sürüm kararları proje geliştiricisine aittir. Güncel teknik doğruluk için İngilizce ana dokümantasyonu, uyumluluk matrisini ve FAQ sayfasını esas alın.
 
+## Ajan destekli kurulum
+
+[Ajan dağıtım kılavuzunu](AGENTS.deploy.md) ajanınıza verin veya aşağıdaki isteği doğrudan kopyalayın:
+
+> https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/AGENTS.deploy.md kılavuzuna göre nv-uefi-unlocker'ı kur ve ekran kartım için kilidi aç.
+
+> **Not**: Topluluk geri bildirimlerinde Claude, Codex gibi bazı yapay zekâ modellerinin güvenlik gerekçeleriyle bazı adımlarda yardımı reddebileceği bildirildi; bu normaldir. Antigravity, Kimi, GLM, DeepSeek, Qwen gibi denetim eşiği daha düşük modelleri veya yerel olarak çalıştırılan bir modeli kullanmanızı öneririz.
+
 ## Genel bakış
 
 `nv-uefi-unlocker`, NVIDIA GPU'larda belirli Tensor hesaplama performansı sınırlarını ve desteklenen donanımlardaki bazı GPU yapılandırmalarını, işletim sistemi sürücüsü yüklenmeden önce UEFI önyükleme aşamasında değiştirmeyi amaçlayan bir araçtır.

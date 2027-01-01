@@ -17,6 +17,14 @@
 [![license](https://img.shields.io/badge/license-GPL--2.0-blue)](LICENSE)
 [![stars](https://img.shields.io/github/stars/physicsdolphin/nv-uefi-unlocker?label=stars&color=yellow)](https://github.com/physicsdolphin/nv-uefi-unlocker/stargazers)
 
+## Agent-assisted deployment
+
+Hand the [agent deployment guide](AGENTS.deploy.md) to your agent, or copy this request directly:
+
+> Follow https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/AGENTS.deploy.md to install nv-uefi-unlocker and set it up to unlock my GPU.
+
+> **Note**: We have seen community feedback that some AI models such as Claude and Codex may refuse parts of the assistance for safety reasons; this is normal. We recommend using models with lower review strictness such as Antigravity, Kimi, GLM, DeepSeek, and Qwen, or a locally deployed model.
+
 ## A UEFI pre-driver NVIDIA GPU unlocker for the GTX 16 + RTX 20 + RTX 30 + RTX 40 series ##
 
 Unlock your NVIDIA GPU’s Tensor compute performance. Boot from a USB stick, unlock, and continue into Windows, Linux, or any other operating system. No VBIOS flashing is needed; powering off clears the unlock.
@@ -245,10 +253,6 @@ Unlock log green but Windows will not start (`0xc000009a` Recovery screen)? The 
 Want to validate or deploy in stages ("read-only → agitate-only → real TX")? See the [staged transaction workflow](docs/staged-tx-workflow.en.md) (community practice; the resident internal-partition shape is not an official recommendation).
 
 EFI transaction green but no unlock once the OS is up? **Read [why an unlocked card gets locked again once it reaches the OS](docs/faq.en.md#relock) before opening an issue** - most cases are a platform-side reset or power-removal event, not the driver countering us; that section has the triage, which log lines to copy, and what still helps.
-
-For agent-assisted setup, use the [deployment guide](AGENTS.deploy.md). Copy this request:
-
-> Follow https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/AGENTS.deploy.md to install nv-uefi-unlocker and set it up to unlock my GPU.
 
 ## Build from source (optional)
 

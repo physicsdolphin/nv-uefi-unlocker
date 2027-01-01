@@ -18,6 +18,14 @@
 [![license](https://img.shields.io/badge/license-GPL--2.0-blue)](LICENSE)
 [![stars](https://img.shields.io/github/stars/physicsdolphin/nv-uefi-unlocker?label=stars&color=yellow)](https://github.com/physicsdolphin/nv-uefi-unlocker/stargazers)
 
+## 让 Agent 帮忙部署
+
+请把 [Agent 部署指南](AGENTS.deploy.md) 交给你的 Agent，或直接复制下面这句话：
+
+> 请根据 https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/AGENTS.deploy.md ，帮我安装 nv-uefi-unlocker，为我的显卡解锁。
+
+> **说明**：我们注意到，社区反馈 Claude、Codex 等部分 AI 模型可能会因安全理由拒绝部分协助，这是正常的；建议使用 Antigravity、Kimi、GLM、DeepSeek、Qwen 等审查力度较低的模型，或本地部署的模型。
+
 ## GTX 16 + RTX 20 + RTX 30 + RTX 40 系列通用的 UEFI 预驱动 NVIDIA GPU 解锁工具 ##
 
 解开 NVIDIA 显卡的 Tensor 计算性能限制。从 U 盘启动，解锁后自动进入 Windows 或 Linux 或任意操作系统，无需刷写 VBIOS；断电后恢复原状。
@@ -249,10 +257,6 @@ U 盘（FAT32）
 想按“只读 → agitate-only → 真实 TX”分阶段验证或部署？见 [分阶段事务流程](docs/staged-tx-workflow.md)（社区实践；内部常驻形态非官方推荐）。
 
 EFI 事务成功、进系统却没有解锁？**提 issue 前先看 [为什么解锁过的卡一进系统又被锁回去](docs/faq.md#relock)**——多数是平台侧的复位或掉电事件，不是驱动在反制；那一节有判据、该抄日志的哪几行、以及还能做什么。
-
-让 Agent 帮忙部署：[部署指南](AGENTS.deploy.md)。可以直接把下面这句话交给它：
-
-> 请根据 https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/AGENTS.deploy.md ，帮我安装 nv-uefi-unlocker，为我的显卡解锁。
 
 ## 自行构建（可选）
 
