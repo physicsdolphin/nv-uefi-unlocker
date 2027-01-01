@@ -1390,8 +1390,11 @@ def build_call_namespace(buf, methods, containers):
     return ns
 
 
-def lookup_method_argc(ns, path):
-    vals = ns.get(tuple(path))
+def lookup_method_argc(ns, path, shadow=None):
+    key = tuple(path)
+    if shadow and key in shadow:
+        return None
+    vals = ns.get(key)
     if not vals:
         return None
     if len(vals) > 1:
@@ -1399,17 +1402,21 @@ def lookup_method_argc(ns, path):
     return next(iter(vals))
 
 
-def resolve_method_argc(ns, nr, scope):
+def resolve_method_argc(ns, nr, scope, shadow=None):
     if nr.is_null or not nr.segs:
         return None
     if nr.root:
-        return lookup_method_argc(ns, nr.segs)
+        return lookup_method_argc(ns, nr.segs, shadow=shadow)
     if nr.parents > 0:
         if nr.parents > len(scope):
             raise AmlParseError("parent prefix above root")
-        return lookup_method_argc(ns, list(scope[:len(scope) - nr.parents]) + nr.segs)
+        return lookup_method_argc(
+            ns, list(scope[:len(scope) - nr.parents]) + nr.segs, shadow=shadow
+        )
     for k in range(len(scope) + 1):
-        got = lookup_method_argc(ns, list(scope[:len(scope) - k]) + nr.segs)
+        got = lookup_method_argc(
+            ns, list(scope[:len(scope) - k]) + nr.segs, shadow=shadow
+        )
         if got is not None:
             return got
     return None
@@ -1417,7 +1424,8 @@ def resolve_method_argc(ns, nr, scope):
 
 class CallWalker:
     def __init__(self, buf, ns, scope, pos, adr_mode=False,
-                 known_data=None, arities=None, allow_unknown_data=False):
+                 known_data=None, arities=None, allow_unknown_data=False,
+                 shadow=None):
         self.buf = buf
         self.ns = ns
         self.scope = list(scope)
@@ -1432,6 +1440,7 @@ class CallWalker:
         self.allow_unknown_data = allow_unknown_data
         self.local_data = set()
         self.arities = arities
+        self.shadow = shadow
         self.resolved_calls = []
         # Q96: false while parsing structural expression headers
         # (BufferSize / VarPackage NumElements).
@@ -1507,7 +1516,7 @@ class CallWalker:
         if depth >= MAX_PARSE_DEPTH:
             raise AmlParseError("depth cap")
         nr = self.parse_name_advance(stop)
-        argc = resolve_method_argc(self.ns, nr, self.scope)
+        argc = resolve_method_argc(self.ns, nr, self.scope, shadow=self.shadow)
         if (argc is None and self.arities is not None and nr.segs
                 and nr.segs[-1] in self.arities):
             argc = self.arities[nr.segs[-1]]

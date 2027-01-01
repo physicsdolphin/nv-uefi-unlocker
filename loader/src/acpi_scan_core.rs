@@ -3237,23 +3237,33 @@ pub fn classify_checked_buses(tables: &mut [TableScan], gpu_buses: &[u16]) -> Cl
         .iter()
         .any(|t| t.methods.iter().any(|m| m.name == "GC6I"));
     if has_gc6 {
-        for (j, t2) in tables.iter().enumerate() {
-            match acpi_call_core::TableCallIndex::new(t2) {
-                Ok(index) => match index.calls_to_final_seg("GC6I") {
-                    Ok((calls, failures)) => {
-                        for e in failures {
-                            gc6_call_failures.push(format!("table {j}: {e}"));
-                        }
-                        for (caller_op, _callee_path) in calls {
-                            if chain_anchored(&anchors, &t2.chain_for(caller_op)) {
-                                gc6_callers.push((j, caller_op));
+        // Intentional fail-closed corpus-wide isolation (#507): if any table
+        // fails during merged namespace construction (scan cap, bad path, or
+        // namespace cap), abort the whole rule-c call-graph scan and refuse
+        // GC6I rather than resolving against a partial namespace (mirrors
+        // Python `classify_checked`).
+        match acpi_call_core::build_corpus_namespace(tables) {
+            Ok(corpus_ns) => {
+                for (j, t2) in tables.iter().enumerate() {
+                    match acpi_call_core::TableCallIndex::new_with_corpus_ns(t2, &corpus_ns) {
+                        Ok(index) => match index.calls_to_final_seg("GC6I") {
+                            Ok((calls, failures)) => {
+                                for e in failures {
+                                    gc6_call_failures.push(format!("table {j}: {e}"));
+                                }
+                                for (caller_op, _callee_path) in calls {
+                                    if chain_anchored(&anchors, &t2.chain_for(caller_op)) {
+                                        gc6_callers.push((j, caller_op));
+                                    }
+                                }
                             }
-                        }
+                            Err(e) => gc6_call_failures.push(format!("table {j}: {e}")),
+                        },
+                        Err(e) => gc6_call_failures.push(format!("table {j}: call index: {e}")),
                     }
-                    Err(e) => gc6_call_failures.push(format!("table {j}: {e}")),
-                },
-                Err(e) => gc6_call_failures.push(format!("table {j}: call index: {e}")),
+                }
             }
+            Err(e) => gc6_call_failures.push(format!("corpus call index: {e}")),
         }
     }
     if !gc6_callers.is_empty() && !gc6_call_failures.is_empty() {
