@@ -1,0 +1,62 @@
+===== ssdiag inventory v0.9.14 (read-only; no admin, no driver) =====
+OS:      Windows 10 22H2 build 19045.7943
+CPU:     AMD Ryzen 5 4600H with Radeon Graphics          (family 23 model 0x60 stepping 1, 6 cores / 12 threads)
+BOARD:   LENOVO 82EY (board: LENOVO LNVNB161216)
+BIOS:    FCCN21WW (09/20/2023)
+CHASSIS: laptop/portable (SMBIOS chassis type 10)
+RAM: 23933 MiB physical, 2 SMBIOS slots
+RAM SLOT: DIMM 0 8192 MiB @ 3200 MT/s (Kingston LV32D4S2S8HD-8)
+RAM SLOT: DIMM 0 16384 MiB @ 3200 MT/s (Unknown R9416G3206S2S-U)
+DISK: #0 Netac SSD 960GB - 894.2 GiB  GUID=f63592c6-5c57-4b02-a4d1-9f78ddf49c0c
+DISK: #1 UMIS RPJTJ256MEE1OWX - 238.4 GiB  GUID=46cdf8d8-106b-4c2c-9361-ae9b2228a4a1
+PART: disk 0 @ 1 MiB size 100 MiB (no letter) FAT32 free 50 MiB / 96 MiB  part1 GUID=8477e7c8-6a42-411a-82d3-eb13ccbca1db
+PART: disk 0 @ 117 MiB size 893.6 GiB C: NTFS free 80.8 GiB / 893.6 GiB  part3 GUID=121a91b1-2115-4ad0-b913-d96eaa90aa3d
+PART: disk 0 @ 893.7 GiB size 540 MiB (no letter) NTFS free 84 MiB / 539 MiB  part4 GUID=ce0217b7-734d-4e22-9dad-0266dcecbaf1
+PART: disk 1 @ 17 MiB size 238.4 GiB Q: NTFS "Main" free 127.4 GiB / 238.4 GiB  part2 GUID=33d81f19-fb64-4e6d-b9d6-9721a39c499e
+PCI DEV: AMD Audio CoProcessor (1022:15e2)
+PCI DEV: AMD IOMMU Device (1022:1449)
+PCI DEV: AMD PSP 10.0 Device (1022:15df)
+PCI DEV: AMD Radeon(TM) Graphics (1002:1636)
+PCI DEV: AMD SMBUS (1022:790b)
+PCI DEV: NVIDIA GeForce GTX 1650 (10de:1f99)
+PCI DEV: Qualcomm Atheros QCA61x4A Wireless Network Adapter (168c:003e)
+PCI DEV: Realtek PCIe GbE Family Controller (10ec:8168)
+PCI DEV: xHCI-совместимый хост-контроллер USB (1022:1639)
+PCI DEV: Контроллер High Definition Audio (Microsoft) (1022:15e3)
+PCI DEV: Контроллер High Definition Audio (Microsoft) (10de:10fa)
+PCI DEV: Порт PCI Express Root (1022:1633)
+PCI DEV: Порт PCI Express Root (1022:1634)
+PCI DEV: Порт PCI Express Root (1022:1635)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:1448)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:144a)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:144b)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:144c)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:144d)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:144e)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:144f)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:1630)
+PCI DEV: Стандартный главный мост PCI — ЦП (1022:1632)
+PCI DEV: Стандартный контроллер NVM Express (1cc4:6202)
+PCI DEV: Стандартный контроллер SATA AHCI (1022:7901)
+PCI DEV: Стандартный мост PCI — ISA (1022:790e)
+GPU 1: NVIDIA GeForce GTX 1650
+GPU 1 PCI: 10de:1f99 SUBSYS 3A4517AA BDF 01:00.0
+GPU 1 family: tu11x (Turing TU116/117) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 90.17.72.00.50 (nvapi)
+GPU 1 driver: 32.0.16.2147 (621.47), dated 11-28-2026; EnableGpuFirmware = 1 (GSP firmware mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = 0 (suppressed) - the driver will not park this card; the unlock-retaining shape (#254/#266)
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000099
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = OFF
+PLATFORM: core isolation (HVCI)       = OFF
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI fallback decides when SDEV is present)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: neither Usb4HostRouter nor Usb4DeviceRouter is installed here
+ADVISORY: GTX 16 / tu11x card - build the stick with the tu11x asset family (make-usbroot -Family 16 or make-usbroot.sh --family 16, or omit -Family/--family on the target machine); -Family all / --family all now includes tu11x (GTX 16 / CMP 30HX). Standard flow: four-gate golden payload + volatile fuse-shadow Gen3 host stage (Row-0/1 re-sense) + clean post-Gen3 FLR before Windows handoff (downstream cmp30hx-unlocker-proven; FAQ: Turing)
+ADVISORY: laptop chassis - the volatile unlock can drop on sleep/RTD3/MUX events; note the display mode (hybrid vs dGPU-direct) when reporting (FAQ: losing the unlock)
+inventory complete - read-only, nothing was loaded or written
