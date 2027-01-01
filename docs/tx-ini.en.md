@@ -233,6 +233,36 @@ i_know_what_i_am_doing
 output = ultrafast
 ```
 
+## Opt-In Multi-Pass Harness (`multipass_smoke`, GA10x)
+
+For running bounded multi-round experiments in a single boot without cold-booting between passes (ini-only, default off):
+
+| Key | Type / Values | Default | Notes |
+| --- | --- | --- | --- |
+| `multipass_smoke` | bool (`true` / bare) | off | Arms the bounded multi-pass loop (GA10x silicon-verified; Ada currently loader/sim skeleton only). |
+| `pass1_marker` | u32 (hex/dec) | required | Unique non-zero witness marker written to `0x00001480` (`CANARY_A`) by Pass 1 (rejects `0`, `0xffffffff`, `0xbadfxxxx`). |
+| `pass2_marker` | u32 (hex/dec) | required | Unique non-zero witness marker written to `0x00001480` by Pass 2; must differ from `pass1_marker`. |
+| `multipass_reset` | `l0` / `l1` / `l3` | `l1` | `l0`: SEC2-only re-fire (no FLR/FWSEC, cumulative state); `l1`: PCIe FLR + FWSEC re-ignition (enforces post-FLR AON survival); `l3`: XVE-coupled SBR full AON cold reset (requires Pass 1 to open `XVE_C_PLM 0x88ff8 = 0xffffffff`; enforces GFW + AON cold-reset readback). |
+| `multipass_passes` | `2..=16` | `2` | Total pass count (alternates Pass 1 / Pass 2 payloads on odd/even passes; 60 s wall-clock budget checked at the top of each pass). |
+
+**Staging note:** `release/make-usbroot.sh` and `release/make-usbroot.ps1` intentionally remain pinned to the single-pass default payload. For opt-in multi-pass sticks, stage the two witness-writing payloads manually on the USB root as `\v67-{family}-four-plm.bin` (Pass 1) and `\v67-{family}-pass2.bin` (Pass 2, exact 64,000 B).
+
+```ini
+i_know_what_i_am_doing
+multipass_smoke = true
+multipass_reset = l1
+multipass_passes = 2
+pass1_marker = 0xc0de6611
+pass2_marker = 0xc0de6612
+```
+
+**Local falcgen verification (requires decrypted GA102 assets in `FALCGEN_SEC_DIR`):**
+
+```bash
+FALCGEN_SEC_DIR=/path/to/ga102-sec cargo test --release --manifest-path tools/falcgen/Cargo.toml --test recipes6_probe -- --ignored --nocapture ga102
+FALCGEN_SEC_DIR=/path/to/ga102-sec cargo test --release --manifest-path tools/falcgen/Cargo.toml --test chain_replay -- --ignored --nocapture ga102
+```
+
 ## Implementation Notes
 
 - Parser and schema table live in workspace member `txini/` (`no_std + alloc`, `romcore` pattern), tested directly on the host (43 unit tests covering BOM/encoding, line endings, CRLF line numbers, duplicate keys including `acpi_patch_method`, marker conflicts, tier warnings, range bounds, ReBAR syntax, `console` family + `console_auto_ms` bounds, and legacy `no_console` folding/conflicts).

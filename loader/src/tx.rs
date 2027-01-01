@@ -1743,16 +1743,24 @@ fn turing_pass2_reignite(
                 r.as_ref().err()
             );
             if let Ok(mut x) = s {
-                let _ = x.release(gpu.pci);
+                if !x.release(gpu.pci) {
+                    info!("MULTIPASS-P2: sig2.release failed on alloc unwind");
+                }
             }
             if let Ok(mut x) = m {
-                let _ = x.release(gpu.pci);
+                if !x.release(gpu.pci) {
+                    info!("MULTIPASS-P2: meta2.release failed on alloc unwind");
+                }
             }
             if let Ok(mut x) = b {
-                let _ = x.release(gpu.pci);
+                if !x.release(gpu.pci) {
+                    info!("MULTIPASS-P2: boot2.release failed on alloc unwind");
+                }
             }
             if let Ok(mut x) = r {
-                let _ = x.dma.release(gpu.pci);
+                if !x.dma.release(gpu.pci) {
+                    info!("MULTIPASS-P2: radix2.release failed on alloc unwind");
+                }
             }
             return false;
         }
@@ -1848,12 +1856,23 @@ fn turing_pass2_reignite(
     ok
 }
 
-/// Bounded 2-pass GA10x/Ada smoke test: after Pass 1 has been verified
-/// and its stock signature restored, issue an inter-pass L1 PCIe FLR,
-/// re-ignite FWSEC if WPR2 was wiped, fire a fresh Pass 2 booter with a
-/// distinct witness marker, and verify the readback. Stock signature is
-/// restored on the Pass 2 meta page on every exit path. No same-session
-/// retry on any anomaly.
+/// Bounded GA10x/Ada multi-pass harness (L0/L1/L3, 2..=16 passes): after
+/// Pass 1 has been verified and its stock signature restored, run passes
+/// `2..=mp.passes` with the configured inter-pass reset tier (L0 SEC2-only
+/// re-fire, L1 PCIe FLR, or L3 XVE-coupled SBR), re-igniting FWSEC when
+/// WPR2 is down, firing a fresh per-pass booter with a distinct witness
+/// marker in `regs::CANARY_A (0x1480)`, and verifying the readback.
+///
+/// Witness-slot ordering invariant: `0x1480` is `regs::CANARY_A`, which
+/// `canary_arm` intentionally overwrites after the final FLR. Every pass's
+/// witness check completes inside this loop before the final FLR and before
+/// `canary_arm` runs; future changes must never read the witness after
+/// `canary_arm`.
+///
+/// Wall-clock budget: `MULTIPASS_BUDGET_MS` (60 s) is enforced at the top of
+/// each pass (so an in-flight pass may finish slightly past 60 s, then the
+/// loop stops). Stock signature is restored on `meta2` and all per-pass DMA
+/// buffers are released on every exit path, with no same-session retry.
 #[cfg(feature = "tx")]
 fn run_ga10x_multipass_smoke(
     gpu: &TxGpu,
@@ -1948,6 +1967,15 @@ fn run_ga10x_multipass_smoke(
                     "MULTIPASS[{pass_idx}/{}]: post-FLR AON FEAT_PLM={feat_plm:#010x} SS0={ss0:#010x} SS1={ss1:#010x} WPR2_LO={wpr2_lo:#010x} WPR2_HI={wpr2_hi:#010x} witness 0x1480={wit_post_flr:#010x}",
                     mp.passes
                 );
+                if feat_plm != 0xffff_ffff || ss0 != tb::SS0_UNLOCK || ss1 != tb::SS1_UNLOCK {
+                    info!(
+                        "MULTIPASS[{pass_idx}/{}]: L1 AON survival LOST across inter-pass FLR (FEAT_PLM={feat_plm:#010x} SS0={ss0:#010x} SS1={ss1:#010x}; want 0xffffffff/{:#010x}/{:#010x}) - aborting",
+                        mp.passes,
+                        tb::SS0_UNLOCK,
+                        tb::SS1_UNLOCK
+                    );
+                    return Err(TxError::EIO);
+                }
                 let cmd_pre = gpu.pci.config_read_u16(0x04);
                 gpu.pci.cfg_write_u16(0x04, cmd_pre | 0x0004);
                 let cmd_rb = gpu.pci.config_read_u16(0x04);
@@ -1968,8 +1996,8 @@ fn run_ga10x_multipass_smoke(
                 gpu.pci.bar_write_u32(gpu.bar, regs::XVE_RESET_CTRL as u64, regs::XVE_RESET_COUPLED_SBR);
                 let x700_rb = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_RESET_CTRL as u64);
                 info!("MULTIPASS[{pass_idx}/{}]: L3 armed XVE_RESET_CTRL(0x88700)={x700_rb:#010x} (want {:#010x})", mp.passes, regs::XVE_RESET_COUPLED_SBR);
-                if x700_rb & 0x0002_0000 == 0 || x700_rb & 0xffff == 0 {
-                    info!("MULTIPASS[{pass_idx}/{}]: L3 REFUSED before SBR: XVE_RESET_CTRL readback mismatch ({x700_rb:#010x})", mp.passes);
+                if x700_rb != regs::XVE_RESET_COUPLED_SBR {
+                    info!("MULTIPASS[{pass_idx}/{}]: L3 REFUSED before SBR: XVE_RESET_CTRL readback mismatch ({x700_rb:#010x} != {:#010x})", mp.passes, regs::XVE_RESET_COUPLED_SBR);
                     return Err(TxError::EIO);
                 }
                 let sbr = crate::revive::sbr_gpu_in_transaction(gpu, config_baseline);
@@ -1978,8 +2006,8 @@ fn run_ga10x_multipass_smoke(
                     info!("MULTIPASS[{pass_idx}/{}]: L3 SBR did not verify ({sbr:?}) - stopping", mp.passes);
                     return Err(TxError::EIO);
                 }
-                let _ = gpu.poll_us(regs::GFW_BOOT, 0xff, 0xff, 5_000_000, false);
-                let _ = gpu.poll_us(regs::GFW_CPUCTL, 0x10, 0x10, 10_000_000, false);
+                let gfw_boot_ok = gpu.poll_us(regs::GFW_BOOT, 0xff, 0xff, 5_000_000, false).is_ok();
+                let gfw_halt_ok = gpu.poll_us(regs::GFW_CPUCTL, 0x10, 0x10, 10_000_000, false).is_ok();
                 let gfw_boot = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_BOOT as u64);
                 let gfw_cpuctl = gpu.pci.bar_read_u32(gpu.bar, regs::GFW_CPUCTL as u64);
                 let feat_plm = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_PLM as u64);
@@ -1991,9 +2019,16 @@ fn run_ga10x_multipass_smoke(
                 let wpr2_hi = gpu.pci.bar_read_u32(gpu.bar, regs::WPR2_HI as u64);
                 let wit_post = gpu.pci.bar_read_u32(gpu.bar, regs::CANARY_A as u64);
                 info!(
-                    "MULTIPASS[{pass_idx}/{}] L3 post-SBR AON-CHECK: GFW_BOOT={gfw_boot:#x} GFW_CPUCTL={gfw_cpuctl:#x} FEAT_PLM={feat_plm:#010x} XVE_C_PLM={xve_c_post:#010x} XVE700={x700_post:#010x} SS0={ss0:#010x} SS1={ss1:#010x} WPR2={wpr2_lo:#010x}/{wpr2_hi:#010x} witness={wit_post:#010x}",
+                    "MULTIPASS[{pass_idx}/{}] L3 post-SBR AON-CHECK: GFW_BOOT={gfw_boot:#x}(ok={gfw_boot_ok}) GFW_CPUCTL={gfw_cpuctl:#x}(ok={gfw_halt_ok}) FEAT_PLM={feat_plm:#010x} XVE_C_PLM={xve_c_post:#010x} XVE700={x700_post:#010x} SS0={ss0:#010x} SS1={ss1:#010x} WPR2={wpr2_lo:#010x}/{wpr2_hi:#010x} witness={wit_post:#010x}",
                     mp.passes
                 );
+                if !gfw_boot_ok || !gfw_halt_ok || (gfw_boot & 0xff) != 0xff || (gfw_cpuctl & 0x10) == 0 {
+                    info!(
+                        "MULTIPASS[{pass_idx}/{}] L3 post-SBR GFW verification FAILED (boot_ok={gfw_boot_ok} halt_ok={gfw_halt_ok} GFW_BOOT={gfw_boot:#x} GFW_CPUCTL={gfw_cpuctl:#x}) - refusing before FWSEC",
+                        mp.passes
+                    );
+                    return Err(TxError::EIO);
+                }
                 if feat_plm == 0xffff_ffff || (wpr2_hi >> 4) != 0 || wit_post != 0 {
                     info!(
                         "MULTIPASS[{pass_idx}/{}] L3 AON cold-reset verification FAILED (want FEAT_PLM relocked, WPR2_HI==0, witness==0)",
@@ -2054,16 +2089,24 @@ fn run_ga10x_multipass_smoke(
                 r.as_ref().err()
             );
             if let Ok(mut x) = s {
-                let _ = x.release(gpu.pci);
+                if !x.release(gpu.pci) {
+                    info!("MULTIPASS-P2: sig2.release failed on alloc unwind");
+                }
             }
             if let Ok(mut x) = m {
-                let _ = x.release(gpu.pci);
+                if !x.release(gpu.pci) {
+                    info!("MULTIPASS-P2: meta2.release failed on alloc unwind");
+                }
             }
             if let Ok(mut x) = b {
-                let _ = x.release(gpu.pci);
+                if !x.release(gpu.pci) {
+                    info!("MULTIPASS-P2: boot2.release failed on alloc unwind");
+                }
             }
             if let Ok(mut x) = r {
-                let _ = x.dma.release(gpu.pci);
+                if !x.dma.release(gpu.pci) {
+                    info!("MULTIPASS-P2: radix2.release failed on alloc unwind");
+                }
             }
             return Err(TxError::EIO);
         }
@@ -2090,10 +2133,18 @@ fn run_ga10x_multipass_smoke(
     };
     if !packed {
         info!("MULTIPASS-P2: wpr_meta_pack failed - aborting before fire");
-        let _ = sig2.release(gpu.pci);
-        let _ = meta2.release(gpu.pci);
-        let _ = boot2.release(gpu.pci);
-        let _ = radix2.dma.release(gpu.pci);
+        if !sig2.release(gpu.pci) {
+            info!("MULTIPASS-P2: sig2.release failed after meta_pack error");
+        }
+        if !meta2.release(gpu.pci) {
+            info!("MULTIPASS-P2: meta2.release failed after meta_pack error");
+        }
+        if !boot2.release(gpu.pci) {
+            info!("MULTIPASS-P2: boot2.release failed after meta_pack error");
+        }
+        if !radix2.dma.release(gpu.pci) {
+            info!("MULTIPASS-P2: radix2.release failed after meta_pack error");
+        }
         return Err(TxError::EInval);
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -2196,10 +2247,29 @@ fn run_ga10x_multipass_smoke(
         tb::signature_restore(m2, stock_dev, assets.stock_sig.len() as u64);
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    let _ = sig2.release(gpu.pci);
-    let _ = meta2.release(gpu.pci);
-    let _ = boot2.release(gpu.pci);
-    let _ = radix2.dma.release(gpu.pci);
+    let mut release_errs: u8 = 0;
+    if !sig2.release(gpu.pci) {
+        release_errs += 1;
+        info!("MULTIPASS[{pass_idx}/{}]: sig2.release failed", mp.passes);
+    }
+    if !meta2.release(gpu.pci) {
+        release_errs += 1;
+        info!("MULTIPASS[{pass_idx}/{}]: meta2.release failed", mp.passes);
+    }
+    if !boot2.release(gpu.pci) {
+        release_errs += 1;
+        info!("MULTIPASS[{pass_idx}/{}]: boot2.release failed", mp.passes);
+    }
+    if !radix2.dma.release(gpu.pci) {
+        release_errs += 1;
+        info!("MULTIPASS[{pass_idx}/{}]: radix2.release failed", mp.passes);
+    }
+    if release_errs > 0 {
+        info!(
+            "MULTIPASS[{pass_idx}/{}]: WARNING - {release_errs}/4 per-pass DMA release(s) returned false",
+            mp.passes
+        );
+    }
 
     match verdict {
         Ok(()) => {

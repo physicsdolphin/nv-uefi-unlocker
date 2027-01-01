@@ -739,6 +739,11 @@ pub const MULTIPASS_MAX_PASSES: u8 = 16;
 /// Opt-in bounded GA10x/Ada multi-pass test config (`multipass_smoke`,
 /// `pass1_marker`, `pass2_marker`, optional `multipass_reset`,
 /// `multipass_passes`; ini-only, default off).
+///
+/// Witness slot note: `marker_a`/`marker_b` are written to `0x00001480`
+/// (`regs::CANARY_A`) by each pass's payload and verified before the final
+/// FLR. `canary_arm` intentionally overwrites `0x1480` after the final FLR,
+/// so witness checks must always complete prior to `canary_arm`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultipassSmoke {
     pub marker_a: u32,

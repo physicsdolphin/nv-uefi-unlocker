@@ -1231,10 +1231,17 @@ impl<'a> Transaction<'a> {
             if self.gpu.turing {
                 return Err(PhaseError::new("config", "multipass_smoke targets GA10x/Ada only"));
             }
-            if mp.marker_a == 0 || mp.marker_b == 0 || mp.marker_a == mp.marker_b {
+            if mp.marker_a == 0
+                || mp.marker_b == 0
+                || mp.marker_a == mp.marker_b
+                || mp.marker_a == 0xffff_ffff
+                || mp.marker_b == 0xffff_ffff
+                || (mp.marker_a & 0xffff_0000) == 0xbadf_0000
+                || (mp.marker_b & 0xffff_0000) == 0xbadf_0000
+            {
                 return Err(PhaseError::new(
                     "config",
-                    "multipass_smoke requires non-zero distinct marker_a and marker_b",
+                    "multipass_smoke requires non-zero distinct marker_a and marker_b (not 0xffffffff or 0xbadfxxxx)",
                 ));
             }
             if !(2..=MULTIPASS_MAX_PASSES).contains(&mp.passes) {

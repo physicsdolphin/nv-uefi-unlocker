@@ -2437,4 +2437,53 @@ mod tests {
         assert!(preset_bar1(8).is_none()); // below the CYA rule domain
         assert!(preset_bar1(2048).is_none()); // beyond the 4-bit index
     }
+
+    fn rd_le32(buf: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn ga102_six_emits_se_mutex3_release_and_clean_exit() {
+        let writes = [
+            (0x0082_3804, 0xffff_ffff),
+            (0x0008_8ff8, 0xffff_ffff),
+            (0x0000_1480, 0xc0de_6611),
+            (0x001f_a7c4, 0xffff_ffff),
+            (0x001f_a824, 0x02ff_e000),
+            (0x001f_a828, 0x02ff_ee00),
+        ];
+        let p = synth_six_ga102(&writes);
+        assert_eq!(p.len(), V67_SIZE);
+        // Firmware-independent structural guard for the SE mutex 3 release + 0x81EE exit tail
+        assert_eq!(rd_le32(&p, 0xE6C8), 0x0D92);
+        assert_eq!(rd_le32(&p, 0xE6EC), 0x84C8);
+        assert_eq!(rd_le32(&p, 0xE6F8), 0x0DAE);
+        assert_eq!(rd_le32(&p, 0xE71C), 0x81EE);
+    }
+
+    #[test]
+    fn ga102_pivot_emits_se_mutex3_release_for_inline_and_k59_bounce() {
+        let mut w6: Vec<(u32, u32)> = vec![(0x0082_3804, 0xffff_ffff)];
+        w6.extend((1..6).map(|i| (0x0000_1480, 0xc0de_0000 + i)));
+        let p6 = synth_ga102_pivot(&w6);
+        assert_eq!(p6.len(), V67_SIZE);
+        let r6 = 0xE674 + 0x54 * (6 - 2);
+        assert_eq!(rd_le32(&p6, r6), 0x0860);
+        assert_eq!(rd_le32(&p6, r6 + 0x24), 0x0D92);
+        assert_eq!(rd_le32(&p6, r6 + 0x48), 0x84C8);
+        assert_eq!(rd_le32(&p6, r6 + 0x54), 0x0DAE);
+        assert_eq!(rd_le32(&p6, r6 + 0x78), 0x81EE);
+
+        // k=59 max capacity uses the 2-hop 0x699E bounce (0xE5EC -> 0xD2B0)
+        let mut w59: Vec<(u32, u32)> = vec![(0x0082_3804, 0xffff_ffff)];
+        w59.extend((1..59).map(|i| (0x0000_1480, 0xc0de_5900 + i)));
+        let p59 = synth_ga102_pivot(&w59);
+        assert_eq!(p59.len(), V67_SIZE);
+        assert_eq!(rd_le32(&p59, 0xE5EC), 0x699E);
+        let r59 = 0xD2B0;
+        assert_eq!(rd_le32(&p59, r59 + 0x24), 0x0D92);
+        assert_eq!(rd_le32(&p59, r59 + 0x48), 0x84C8);
+        assert_eq!(rd_le32(&p59, r59 + 0x54), 0x0DAE);
+        assert_eq!(rd_le32(&p59, r59 + 0x78), 0x81EE);
+    }
 }

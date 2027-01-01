@@ -665,6 +665,36 @@ i_know_what_i_am_doing
 output = ultrafast
 ```
 
+## 可选多轮测试（`multipass_smoke`，GA10x）
+
+用于在单次冷启动内执行有界多轮测试（仅 `tx.ini` 配置，默认关闭）：
+
+| 键 | 类型 / 取值 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `multipass_smoke` | bool（`true` / 裸键） | 关闭 | 启用有界多轮循环（GA10x 已上机实测；Ada 当前仅为 loader/sim 骨架）。 |
+| `pass1_marker` | u32（十六进制/十进制） | 必填 | Pass 1 写入 `0x00001480`（`CANARY_A`）的见证标记（拒绝 `0`、`0xffffffff`、`0xbadfxxxx`）。 |
+| `pass2_marker` | u32（十六进制/十进制） | 必填 | Pass 2 写入 `0x00001480` 的见证标记，必须与 `pass1_marker` 不同。 |
+| `multipass_reset` | `l0` / `l1` / `l3` | `l1` | `l0`：仅 SEC2 重触发（无 FLR/FWSEC，状态累积）；`l1`：PCIe FLR + FWSEC 重建（强校验 FLR 后 AON 存活）；`l3`：XVE 耦合 SBR 全 AON 冷复位（要求 Pass 1 打开 `0x88ff8 = 0xffffffff`，并强校验 GFW 与 AON 冷复位读回）。 |
+| `multipass_passes` | `2..=16` | `2` | 总轮次（奇偶轮交替使用 Pass 1 / Pass 2 载荷；每轮开始检查 60 s 总时长预算）。 |
+
+**手动部署说明**：`release/make-usbroot.sh` 与 `release/make-usbroot.ps1` 保持默认单轮钉死校验不变。启用多轮测试时，请手动将两份 64,000 B 的见证载荷放到 U 盘根目录：`\v67-{family}-four-plm.bin`（Pass 1）与 `\v67-{family}-pass2.bin`（Pass 2）。
+
+```ini
+i_know_what_i_am_doing
+multipass_smoke = true
+multipass_reset = l1
+multipass_passes = 2
+pass1_marker = 0xc0de6611
+pass2_marker = 0xc0de6612
+```
+
+**本地 `falcgen` 回归验证（需将解密后的 GA102 资产目录指向 `FALCGEN_SEC_DIR`）：**
+
+```bash
+FALCGEN_SEC_DIR=/path/to/ga102-sec cargo test --release --manifest-path tools/falcgen/Cargo.toml --test recipes6_probe -- --ignored --nocapture ga102
+FALCGEN_SEC_DIR=/path/to/ga102-sec cargo test --release --manifest-path tools/falcgen/Cargo.toml --test chain_replay -- --ignored --nocapture ga102
+```
+
 ## 实现说明
 
 - 解析器/模式表在 workspace 成员 `txini/`（no_std + alloc，romcore 模式），
