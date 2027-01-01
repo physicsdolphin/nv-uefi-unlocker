@@ -564,6 +564,13 @@ pub fn acpi_widen() -> txini::AcpiWiden {
     ini().map(|r| r.acpi_widen).unwrap_or_default()
 }
 
+/// Stage C page-table mapping policy (`acpi_widen_map = off|direct`, ini-only,
+/// tx builds): default `Off` keeps the fail-closed page-table check.
+#[cfg(feature = "tx")]
+pub fn acpi_widen_map() -> txini::AcpiWidenMap {
+    ini().map(|r| r.acpi_widen_map).unwrap_or_default()
+}
+
 /// The effective WPR-geometry decision, folded with the family: small-WPR
 /// is the TURING DEFAULT since attempt7/8 (2026-11-30 - the Cyridd CPU-RM
 /// placement recipe, docs/turing-cpu-rm-gsp-off-2026-11-30.md; attempt8

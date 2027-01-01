@@ -1011,6 +1011,7 @@ struct Rollback<'a> {
     table_pages: Option<(core::ptr::NonNull<u8>, usize)>,
     dsdt: Option<DsdtWr>,
     mtrr: Option<MtrrWr>,
+    mapping: Option<crate::pagetable::DirectMapping>,
 }
 
 impl<'a> Rollback<'a> {
@@ -1022,6 +1023,7 @@ impl<'a> Rollback<'a> {
             table_pages: None,
             dsdt: None,
             mtrr: None,
+            mapping: None,
         }
     }
 
@@ -1084,6 +1086,16 @@ impl<'a> Rollback<'a> {
             } else {
                 ok = false;
                 info!("ACPI-WIDEN: rollback MTRR verification FAILED");
+            }
+        }
+        // 4. Direct page-table mapping: restore PTEs, flush BSP+AP, free
+        // page-table pages. Runs last (reverse order of installation).
+        if let Some(mut map) = self.mapping.take() {
+            if map.rollback() {
+                info!("ACPI-WIDEN: rollback direct page-table mapping restored + verified (TLB flushed, table pages freed)");
+            } else {
+                ok = false;
+                info!("ACPI-WIDEN: rollback direct page-table mapping FAILED");
             }
         }
         ok
@@ -1360,6 +1372,15 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
         ),
         txini::AcpiWiden::Auto => info!(
             "ACPI-WIDEN: armed - auto window (Stage C research arm; actual active NVIDIA ReBAR demand per GPU + sibling-relocation headroom; first naturally aligned free slot from runtime route/occupancy facts; volatile, replay-per-boot)"
+        ),
+    }
+    let map_policy = crate::config::acpi_widen_map();
+    match map_policy {
+        txini::AcpiWidenMap::Off => info!(
+            "ACPI-WIDEN: page-table policy = off (require firmware identity+writable mapping over the window; zero writes otherwise)"
+        ),
+        txini::AcpiWidenMap::Direct => info!(
+            "ACPI-WIDEN: page-table policy = direct (explicit opt-in: after plan prechecks try standard CPU Arch attributes, then journaled direct PTE install + AP TLB shootdown + full-window verification)"
         ),
     }
     if write_blocked {
@@ -1780,7 +1801,7 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
 
     // ---- page-table + MTRR samples over the requested window ----
     let samples = wc::sample_addresses(req_base, req_len);
-    let (page_tables, mtrr_types) = if samples.is_empty() {
+    let (mapped_all, mtrr_types) = if samples.is_empty() {
         (None, Vec::new())
     } else {
         let mut mapped_ok = true;
@@ -1806,9 +1827,20 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
         }
         (Some(mapped_ok), types)
     };
+    // In direct mode, defer the missing page-table gate until after the
+    // pure route/occupancy/MTRR plan validates: plan_window is called with
+    // Some(true) to validate everything else, then the mapping arm runs
+    // only after all read-only prechecks and SSDT staging succeed.
+    let page_tables = if map_policy == txini::AcpiWidenMap::Direct && mapped_all == Some(false) {
+        Some(true)
+    } else {
+        mapped_all
+    };
     info!(
-        "ACPI-WIDEN: samples={} page_tables_identity_writable={:?} mtrr_types={:?}",
+        "ACPI-WIDEN: samples={} page_tables_identity_writable={:?} (policy {:?}, plan gate {:?}) mtrr_types={:?}",
         samples.len(),
+        mapped_all,
+        map_policy,
         page_tables,
         mtrr_types
     );
@@ -1820,6 +1852,11 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
             return;
         }
     };
+    if map_policy == txini::AcpiWidenMap::Direct && mapped_all == Some(false) {
+        info!(
+            "ACPI-WIDEN: DIRECT policy - route/occupancy/MTRR plan validated, but sampled window addresses are not yet identity-mapped writable; mapping arm will run after all pre-write prerequisites and SSDT staging"
+        );
+    }
     let end_excl = plan.base + plan.len;
     info!(
         "ACPI-WIDEN: plan window [{:#x},{:#x}) len {:#x} floor {:#x} ceiling {:#x} route {:?} mtrr {:?}",
@@ -1949,6 +1986,83 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
 
     // ---- write transaction ----
     let mut rb = Rollback::new(acpi_proto, &ssdt);
+    let mut mapping_source: &'static str = "firmware-existing";
+    if map_policy == txini::AcpiWidenMap::Direct {
+        if mapped_all == Some(false) {
+            // Fail-closed environment gate BEFORE any standard interface
+            // attempt or direct PTE write (CR0/CR4, LA57, SME/SEV/TDX, range).
+            if let Err(e) = crate::pagetable::preflight_direct(plan.base, plan.len) {
+                match e {
+                    crate::pagetable::DirectError::Refused(why) => {
+                        info!(
+                            "ACPI-WIDEN-MAP: REFUSED - direct mapping preflight failed: {why}; freeing staged SSDT; zero page-table/MTRR/ACPI writes"
+                        );
+                        unsafe {
+                            let _ = boot::free_pages(alloc, pages);
+                        }
+                        return;
+                    }
+                    crate::pagetable::DirectError::Fatal(why) => halt_unrecoverable(why),
+                }
+            }
+            // Standard interface first: EFI_CPU_ARCH_PROTOCOL attributes.
+            // Only use it when a full-window re-walk proves every page is
+            // identity-mapped writable afterward; otherwise install directly.
+            let standard_called = crate::pagetable::try_standard_cpu_arch_map(plan.base, plan.len);
+            let standard_verified = if standard_called {
+                match crate::pagetable::verify_window_writable(plan.base, plan.len) {
+                    Ok(n) => {
+                        info!(
+                            "ACPI-WIDEN-MAP: standard CPU Arch interface full-window verification PASS ({n} leaf checks) - using firmware-established mapping; no direct PTE writes"
+                        );
+                        true
+                    }
+                    Err(e) => {
+                        info!(
+                            "ACPI-WIDEN-MAP: standard CPU Arch interface did not establish writable identity mappings (full-window walk: {e}) - proceeding to direct PTE install"
+                        );
+                        false
+                    }
+                }
+            } else {
+                info!(
+                    "ACPI-WIDEN-MAP: standard CPU Arch interface unavailable/unsuccessful - proceeding to direct PTE install"
+                );
+                false
+            };
+            if standard_verified {
+                mapping_source = "cpu-arch-standard";
+            } else {
+                match crate::pagetable::install_direct_mapping(
+                    plan.base,
+                    plan.len,
+                    mp.cast::<c_void>(),
+                ) {
+                    Ok(d) => {
+                        info!("ACPI-WIDEN-MAP: DIRECT mapping active: {}", d.stats_line());
+                        rb.mapping = Some(d);
+                        mapping_source = "direct-pte";
+                    }
+                    Err(crate::pagetable::DirectError::Refused(why)) => {
+                        info!(
+                            "ACPI-WIDEN-MAP: REFUSED - {why}; freeing staged SSDT; zero net page-table/MTRR/ACPI writes"
+                        );
+                        unsafe {
+                            let _ = boot::free_pages(alloc, pages);
+                        }
+                        return;
+                    }
+                    Err(crate::pagetable::DirectError::Fatal(why)) => {
+                        halt_unrecoverable(why);
+                    }
+                }
+            }
+        } else {
+            info!(
+                "ACPI-WIDEN-MAP: DIRECT policy armed but all sampled window addresses are already identity-mapped writable; no mapping change needed"
+            );
+        }
+    }
     match apply_mtrr(dxe, mp, &plan, &samples, &mtrr_types) {
         Ok(m) => {
             if let Some(m) = m {
@@ -1957,10 +2071,42 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
         }
         Err(e) => {
             info!("ACPI-WIDEN: REFUSED - {e} - MTRR/GCD change rolled back or not applied; no table writes");
+            let ok = rb.restore_all();
             unsafe {
                 let _ = boot::free_pages(alloc, pages);
             }
+            if ok {
+                info!("ACPI-WIDEN: REFUSED - staged mapping/table state rolled back (verified); this boot is NOT widened");
+            } else {
+                halt_unrecoverable("ACPI-WIDEN rollback verification failed after MTRR failure");
+            }
             return;
+        }
+    }
+    if mapping_source != "firmware-existing" {
+        match crate::pagetable::verify_window_writable(plan.base, plan.len) {
+            Ok(n) => info!(
+                "ACPI-WIDEN-MAP: post-MTRR full-window verification PASS ({n} leaf checks) - mapping still identity+writable"
+            ),
+            Err(e) => {
+                info!(
+                    "ACPI-WIDEN-MAP: post-MTRR full-window verification FAILED ({e}) - rolling back all writes"
+                );
+                let ok = rb.restore_all();
+                unsafe {
+                    let _ = boot::free_pages(alloc, pages);
+                }
+                if ok {
+                    info!(
+                        "ACPI-WIDEN: REFUSED - post-MTRR mapping verification failed; rolled back all writes (verified) - this boot is NOT widened"
+                    );
+                } else {
+                    halt_unrecoverable(
+                        "ACPI-WIDEN rollback verification failed after post-MTRR mapping check",
+                    );
+                }
+                return;
+            }
         }
     }
 
@@ -2137,7 +2283,7 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
     }
 
     info!(
-        "ACPI-WIDEN: FINAL window [{:#x},{:#x}) len {:#x} advertised in _CRS via SSDT for {} NVIDIA target(s); DSDT _CRS renamed WCRS; route {:?}; mtrr {:?}; all writes verified by read-back (volatile, replay-per-boot). Stage B / platform preflight can now see the widened _CRS high window for rebar_realloc = best-effort or a rebar_place_at pin.",
-        plan.base, end_excl, plan.len, targets.len(), plan.route, plan.mtrr
+        "ACPI-WIDEN: FINAL window [{:#x},{:#x}) len {:#x} advertised in _CRS via SSDT for {} NVIDIA target(s); DSDT _CRS renamed WCRS; route {:?}; mtrr {:?}; mapping {}; all writes verified by read-back (volatile, replay-per-boot). Stage B / platform preflight can now see the widened _CRS high window for rebar_realloc = best-effort or a rebar_place_at pin.",
+        plan.base, end_excl, plan.len, targets.len(), plan.route, plan.mtrr, mapping_source
     );
 }

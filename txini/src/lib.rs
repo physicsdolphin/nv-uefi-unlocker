@@ -297,6 +297,17 @@ pub enum RebarRoute {
     CyaCfg,
     /// Legacy ECAM-direct XVE pair route (kept for existing sticks and the
     /// `\tx-rebar-ecam.txt` marker). Not combinable with `CyaCfg`.
+    /// Turing config-space ReBAR override (`0x610` + `0xbbc` + `0xbc0`)
+    /// reached through PciIo extended config when the firmware permits it,
+    /// otherwise through strictly validated ECAM. This route never touches
+    /// the BAR0 XVE page and therefore does not require SBR.
+    Config,
+    /// Ada SEC2 CYA/CFG payload backend (explicit opt-in; requires a pinned
+    /// falcgen `--gate bar1` payload asset and hardware gating). Host CYA/CFG
+    /// writes are never attempted on Ada.
+    Sec2Cfg,
+    /// Legacy ECAM-direct XVE pair route (kept for existing sticks and the
+    /// `\tx-rebar-ecam.txt` marker). Not combinable with `CyaCfg`.
     Ecam,
 }
 
@@ -307,7 +318,14 @@ impl RebarRoute {
     /// eight-card evidence), so `cya_cfg` is refused before any ReBAR write.
     /// The XVE pair route is the supported host-write path.
     pub fn supported_by_ada_default_payload(self) -> bool {
-        !matches!(self, Self::CyaCfg)
+        matches!(self, Self::XvePair)
+    }
+
+    /// Reset policy metadata: only the legacy BAR0/XVE routes need the
+    /// Secondary Bus Reset that wakes the reset-gated XVE page. The
+    /// config-space override touches PCI config only and must not SBR.
+    pub fn requires_sbr(self) -> bool {
+        !matches!(self, Self::Config)
     }
 }
 
@@ -389,6 +407,24 @@ pub enum AcpiWiden {
 impl Default for AcpiWiden {
     fn default() -> Self {
         Self::Auto
+    }
+}
+
+/// Stage C page-table mapping policy (`acpi_widen_map = off|direct`, ini-only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpiWidenMap {
+    /// Default: require the firmware page tables to already identity-map the
+    /// selected window; refuse with zero writes when they do not.
+    Off,
+    /// Explicit opt-in research arm: after standard firmware interfaces fail
+    /// to establish the mapping, install the identity+writable mapping in the
+    /// live page tables with full journal/rollback and AP TLB shootdown.
+    Direct,
+}
+
+impl Default for AcpiWidenMap {
+    fn default() -> Self {
+        Self::Off
     }
 }
 
@@ -882,6 +918,12 @@ pub struct Resolved {
     /// MTRR mismatch, occupied ranges and platforms that already expose a
     /// >4 GiB window (zero writes on refusal).
     pub acpi_widen: AcpiWiden,
+    /// Stage C page-table mapping opt-in (`acpi_widen_map = off|direct`,
+    /// ini-only, default off): `direct` allows the loader to install the
+    /// missing identity mapping in the live page tables after standard
+    /// interfaces fail, with full journal/rollback; `off` keeps the existing
+    /// fail-closed page-table gate.
+    pub acpi_widen_map: AcpiWidenMap,
     /// Per-GPU `rebar_place_at = <bdf>=<base>/<len>` entries (same map
     /// grammar as `rebar`). Matched against every enumerated NVIDIA
     /// display adapter, independent of the TX unlock generation family.
@@ -982,6 +1024,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "rebar_realloc" => &[],
         "rebar_place_at" => &[],
         "acpi_widen" => &[],
+        "acpi_widen_map" => &[],
         "rebar_force" => &["\\tx-rebar-force.txt"],
         "no_asset_cache" => &["\\tx-no-asset-cache.txt"],
         "cmp_gen3" => &["\\tx-cmp-gen3.txt"],
@@ -1641,6 +1684,14 @@ pub fn resolve(
                     }
                 }
             }
+            "acpi_widen_map" => {
+                if let Some(v) = enum_value(e, &["off", "direct"], &mut errs) {
+                    r.acpi_widen_map = match v {
+                        "direct" => AcpiWidenMap::Direct,
+                        _ => AcpiWidenMap::Off,
+                    };
+                }
+            }
             "rebar_place_at" => {
                 // Accumulated after the loop (same multi-GPU map grammar
                 // as `rebar`).
@@ -1866,13 +1917,15 @@ pub fn resolve(
             "rebar_route" => {
                 r.rebar_route = enum_value(
                     e,
-                    &["xve_pair", "cya_cfg", "ecam", "mmio"],
+                    &["xve_pair", "cya_cfg", "ecam", "mmio", "config", "sec2_cfg"],
                     &mut errs,
                 )
                 .map(|s| match s {
                     "xve_pair" | "mmio" => RebarRoute::XvePair,
                     "cya_cfg" => RebarRoute::CyaCfg,
                     "ecam" => RebarRoute::Ecam,
+                    "config" => RebarRoute::Config,
+                    "sec2_cfg" => RebarRoute::Sec2Cfg,
                     _ => unreachable!("enum_value only returns listed values"),
                 });
             }
@@ -2222,9 +2275,24 @@ mod tests {
             resolve_ok("rebar_route = mmio").rebar_route,
             Some(RebarRoute::XvePair)
         );
+        assert_eq!(
+            resolve_ok("rebar_route = config").rebar_route,
+            Some(RebarRoute::Config)
+        );
+        assert_eq!(
+            resolve_ok("rebar_route = sec2_cfg").rebar_route,
+            Some(RebarRoute::Sec2Cfg)
+        );
         assert!(RebarRoute::XvePair.supported_by_ada_default_payload());
-        assert!(RebarRoute::Ecam.supported_by_ada_default_payload());
+        assert!(!RebarRoute::Ecam.supported_by_ada_default_payload());
+        assert!(!RebarRoute::Config.supported_by_ada_default_payload());
         assert!(!RebarRoute::CyaCfg.supported_by_ada_default_payload());
+        assert!(!RebarRoute::Sec2Cfg.supported_by_ada_default_payload());
+        assert!(!RebarRoute::Config.requires_sbr());
+        assert!(RebarRoute::XvePair.requires_sbr());
+        assert!(RebarRoute::CyaCfg.requires_sbr());
+        assert!(RebarRoute::Ecam.requires_sbr());
+        assert!(RebarRoute::Sec2Cfg.requires_sbr());
         assert!(!resolve_err("rebar_route = cya").is_empty());
         // bare / half-slash forms are refusals now (spell 0 explicitly)
         assert!(!resolve_err("rebar = 11").is_empty());
@@ -3132,6 +3200,18 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
     fn acpi_widen_key_parsing() {
         // Unspecified = full auto best-effort (zero writes on A4G-capable boards).
         assert_eq!(resolve_ok("").acpi_widen, AcpiWiden::Auto);
+        assert_eq!(resolve_ok("").acpi_widen_map, AcpiWidenMap::Off);
+        assert_eq!(
+            resolve_ok("acpi_widen_map = direct").acpi_widen_map,
+            AcpiWidenMap::Direct
+        );
+        assert_eq!(
+            resolve_ok("acpi_widen_map = off").acpi_widen_map,
+            AcpiWidenMap::Off
+        );
+        assert!(!resolve_err("acpi_widen_map = auto").is_empty());
+        assert!(!resolve_err("acpi_widen_map =").is_empty());
+        assert!(markers_for("acpi_widen_map").is_empty());
         assert_eq!(resolve_ok("acpi_widen = auto").acpi_widen, AcpiWiden::Auto);
         assert_eq!(resolve_ok("acpi_widen = AUTO").acpi_widen, AcpiWiden::Auto);
         assert_eq!(

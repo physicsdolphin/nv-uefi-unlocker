@@ -534,7 +534,7 @@ select-only 走 Move）；修复后 `11/9` demand=32 GiB、`9/7`/`10/9` 的广�
 | 层 | 决定什么 | 读数/机制 | 本项目状态 |
 |---|---|---|---|
 | (1) CPU 地址转发 | 超过 DRAM 顶的地址是否被 CPU 转发到 PCIe | Intel 根 00:00.0 config `0xA8/0xAC`（TOUUD，内存顶）；AMD MSR `0xC001001D`（TOP_MEM2）+ 00:18.0 data-fabric 路由 `0x200+0x10*n`（base/limit bits 47:16，ctrl bits 0/1 使能、bits 9:4 路由；不可读/不匹配拒绝） | 已实现于 tx-only `acpi_widen.rs`（`plan_window` 纯决策 + 运行时读取；AMD 需正向 anchor 验证）；**未实机验证** |
-| (2) 固件页表 | 新窗口地址是否已在固件页表里恒等映射且可写 | CR3 四级页表 walk（LA57 拒绝；present+writable+恒等映射） | 已实现：`acpi_widen.rs::mapped` 与 `reswin::witness::identity_mapped_writable_with`；**未实机验证** |
+| (2) 固件页表 | 新窗口地址是否已在固件页表里恒等映射且可写 | CR3 四级页表 walk（LA57 拒绝；present+writable+恒等映射）；显式 opt-in `acpi_widen_map = direct`：先试 `EFI_CPU_ARCH_PROTOCOL.SetMemoryAttributes` 并全窗重 walk，仍缺失则 journaled 直接 PTE 安装（拆 1GiB/2MiB 大页保留 U/S/NX/PAT）+ BSP CR3 reload + EFI_MP_SERVICES AP TLB shootdown + 全窗逐叶验证 + 验证回滚；CR0.PG/PAE、LA57、SME/SEV/TDX 检查 | 已实现：`acpi_widen.rs`、`acpi_widen_core.rs`、`pagetable_core.rs`、`pagetable.rs`；`off` 默认保持零写拒绝；**direct 路线未实机验证** |
 | (3) MTRR 缓存属性 | 窗口区域是 UC/WC 还是 WB（WB 时 CPU 缓存可能应答、见证失真） | MTRR 类型；WB 时经 PI DXE `AddMemorySpace(MMIO)` + `SetMemorySpaceAttributes(UNCACHED)`，MP Services 全核复核，失败回滚 | 已实现：采样分类 + DXE `Add/Set/Remove` + MP `StartupAllAPs` 复核 + WB 回滚；**未实机验证** |
 | (4) OS 可见资源广告 | ACPI 根桥 `_CRS` 是否给出 >4G 窗口描述符（Windows 据此分配；缺则 Code 12） | DSDT 内 `_CRS` 改名（4 字节 NameSeg）+ SSDT 新 `_CRS` 调用旧 `_CRS` 并注入/替换 46 字节 QWordMemory；校验和重算、读回、回滚；仅内存、断电即失 | C1 只读求值已实现；C3 运行时补丁代码已实现（tx-only；`acpi_widen` 缺省 `auto` 自动检测/选窗，多 NVIDIA GPU 同一 root bus 按各 active ReBAR 卡实际孔径需求 + 搬移余量打包扩窗、基址按最大孔径对齐，可手动 `<base>/<len>`，`0/0` 关闭）；Z170-A 手动窗正控已实机读回，**auto/多 GPU 尚未实机验证**（§9） |
 | (5) 桥窗口/BAR 放置 | 父桥窗、BAR1、兄弟 BAR、帧缓冲、ceiling | 本仓 Stage B（§8）；第三方 `src/launch.rs`（尺寸/BAR/桥窗/帧缓冲搬迁 + VRAM marker 多点多处读回） | Stage B 已实现/台架验证；2026-12-31 起 witness 增加新 BAR1 基址 VRAM marker（CR3 页表门控 + 保存/读回/恢复）；第 (5) 层核心行为不变 |
@@ -625,6 +625,15 @@ Z170-A 与 D#324 隐藏项 off 都是）正是 Stage B 要补的层，不是硬�
   `auto` + NVIDIA 多 GPU；自动/多 GPU 路径未实机验证）**：
   代码门控为 ini-only `acpi_widen`（仅 `tx` 构建 + 确认门；默认 read-only 构建不含该路径）：
   缺省/`auto` = 全自动 best-effort；`<base>/<len>` = 显式手动窗；`0/0` = 关闭（零读写）。
+  **页表策略（2027-01-01，#495）**：ini-only `acpi_widen_map = off|direct`，默认 `off`
+  保持既有 fail-closed（采样窗 CR3 四级 identity+writable 不满足即零写拒绝）；`direct`
+  仅在 route/占用/MTRR/SSDT staging 等全部预检通过后动作：先尝试标准
+  `EFI_CPU_ARCH_PROTOCOL.SetMemoryAttributes` 并全窗重 walk，仍缺失时直接安装
+  identity+writable PTE（2 MiB 内叶 + 4 KiB 边叶，拆分 1 GiB/2 MiB 大页保留
+  U/S/NX/PAT，boot-services 页分配并零化，BSP CR3 reload + EFI_MP_SERVICES 全 AP
+  TLB shootdown，全窗 leaf 验证）；任一失败按日志逆序恢复 PTE/释放页并校验，回滚失败
+  停机；CR0.PG/PAE、CR4.LA57、SME/SEV/TDX 均 fail-closed。映射页在交棒前保留（不假设
+  OS 沿用固件页表）。`sim/tests/acpi_widen_map.rs` 9 场景 host 测试；**未实机验证**。
   **范围：仅 NVIDIA GPU**（所有选中目标 vendor 必须为 `10de` 且通过 per-card
   identity/PROM 门控）；多 NVIDIA GPU 共用同一个 `\_SB` PCI root bus 设备（plan_bus_crs
   仍拒绝 `\_SB.PCI0`+`PCI1` 类多 PCI bus 设备）。
@@ -649,6 +658,8 @@ Z170-A 与 D#324 隐藏项 off 都是）正是 Stage B 要补的层，不是硬�
   全 WB 时 PI DXE `AddMemorySpace(MMIO)` + `SetMemorySpaceAttributes(UC)` + MP
   Services 全核复核（失败 `Set(WB)` + `Remove` 回滚）；`EFI_ACPI_TABLE_PROTOCOL` 安装
   SSDT（`ACPI_RECLAIM` staging）→ 复走 RSDP/XSDT 读回 → DSDT `_CRS` 改名 + checksum
+  （页表缺失且 `acpi_widen_map = direct` 时，在 SSDT staging 后、MTRR/表写入前执行上述
+  standard-interface → direct PTE 映射事务，并纳入同一 `Rollback` 逆序回滚）
   → 全表 SHA-256/校验和读回；任一步失败逆序回滚并读回验证，回滚验证失败停机不进
   Windows。`acpi_crs_core` 扩展 `ConcatenateResTemplate` (0x84) 使同 boot 的
   `platform.rs`/Stage B 可求值新 `_CRS`。`main.rs` 在确认门后、`tx_phase` 前调用

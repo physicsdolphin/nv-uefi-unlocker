@@ -1188,6 +1188,13 @@ fn run_ada_post_unlock_rebar(
         );
         return true;
     }
+    if post.route != txini::RebarRoute::XvePair {
+        info!(
+            "POST-REBAR: CRITICAL - 40-series deferred arm only supports rebar_route = xve_pair (got {:?}); refusing all ReBAR writes and returning an error to the canonical unwind",
+            post.route
+        );
+        return false;
+    }
     info!(
         "POST-REBAR: 40-series unlock-first ReBAR stage (default payload opened \
          FEAT_PLM/XVE_PLM/RECONFIG_PLM and the post-unlock FLR completed; claim/GOP still held \
@@ -1276,6 +1283,7 @@ fn run_ada_post_unlock_rebar(
             post.select as u8,
             post.advertise as u8,
             realloc_mode,
+            post.route.requires_sbr(),
             || run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route),
         );
         match arm.outcome {
@@ -1409,10 +1417,161 @@ fn run_ada_post_unlock_rebar(
         if intact2 {
             "intact"
         } else {
-            "CHANGED - investigate before handoff"
+            "CHANGED - FAIL-CLOSED"
         }
     );
+    if !intact2 {
+        info!(
+            "POST-REBAR: CRITICAL - 40-series unlock/PLM state changed across the post-pair attempt; failing closed and returning an error to the canonical unwind (no chain-load on this state); power off completely to retry, do NOT retry in this session"
+        );
+        return false;
+    }
     true
+}
+
+/// Ampere post-FLR ReBAR stage paired with `rebar_cap`: runs after the
+/// POST-FLR `REBAR_CAP` expansion has opened/verified `XVE_CFG_DCC` so the
+/// active XVE pair can select the expanded capability. The XVE page is
+/// already proven accessible by the successful REBAR_CAP write/readback;
+/// Stage B placement uses the same saved-config transaction as the pre-TX
+/// arm. Returns false on a route/write failure so the canonical unwind runs.
+#[cfg(feature = "tx")]
+fn run_ampere_post_cap_rebar(
+    gpu: &TxGpu,
+    post: PostUnlockRebar<'_>,
+    payload_mode: bool,
+    booter_ok: bool,
+    tx_relock: bool,
+    cap_applied: bool,
+) -> bool {
+    if !payload_mode || !booter_ok {
+        info!(
+            "POST-REBAR: Ampere pair arm skipped - payload_mode={payload_mode} booter_ok={booter_ok} (no post-FLR cap expansion); zero ReBAR writes"
+        );
+        return true;
+    }
+    if post.route != txini::RebarRoute::XvePair {
+        info!(
+            "POST-REBAR: CRITICAL - Ampere deferred arm only supports rebar_route = xve_pair (got {:?}); refusing all ReBAR writes and returning an error to the canonical unwind",
+            post.route
+        );
+        return false;
+    }
+    if tx_relock {
+        info!(
+            "POST-REBAR: Ampere pair arm skipped - \\tx-relock.txt closed FEAT_PLM; zero ReBAR writes"
+        );
+        return true;
+    }
+    if !cap_applied {
+        info!(
+            "POST-REBAR: Ampere pair arm skipped - POST-FLR REBAR_CAP expansion did not apply (PLM/mask/readback); zero ReBAR writes"
+        );
+        return true;
+    }
+    info!(
+        "POST-REBAR: Ampere post-FLR ordering (REBAR_CAP expansion verified, XVE page accessible): Stage B placement + XVE pair (select={}, advertise={}, route {:?})",
+        post.select, post.advertise, post.route
+    );
+    let rebar_force = crate::config::flag(crate::config::FlagArm::RebarForce);
+    let mut pair_result: Result<(), TxError> = Ok(());
+    let mut pair_skipped = false;
+    let mut refused_before_write = false;
+    let mut rolled_back = false;
+    if rebar_force {
+        info!(
+            "REBAR: FORCE - Stage B placement/expand bypassed (rebar_force ignores all rebar risk checks and forces the plain Stage A XVE pair write on the current BAR1 config)"
+        );
+        pair_result = run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route);
+    } else if post.select != 0
+        && (crate::config::rebar_realloc().is_some()
+            || crate::config::rebar_place_at_for(post.g).is_some())
+    {
+        let realloc_mode = crate::config::rebar_realloc()
+            .unwrap_or(txini::RebarRealloc::BestEffort);
+        let arm = crate::rebar_place::run_arm(
+            gpu,
+            post.g,
+            post.select as u8,
+            post.advertise as u8,
+            realloc_mode,
+            post.route.requires_sbr(),
+            || run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route),
+        );
+        match arm.outcome {
+            crate::rebar_place::Outcome::InPlace => match arm.pair {
+                Some(Ok(())) => pair_result = Ok(()),
+                Some(Err(e)) => pair_result = Err(e),
+                None => {
+                    info!("REBAR: Stage B in-place arm did not invoke the pair - skipping (zero Stage B writes)");
+                    pair_skipped = true;
+                }
+            },
+            crate::rebar_place::Outcome::Placed { base, expanded } => {
+                info!(
+                    "REBAR: Stage B placed the aperture (base {base:#x}, expanded={expanded}) - pair ran inside the saved placement transaction"
+                );
+                match arm.pair {
+                    Some(Ok(())) => pair_result = Ok(()),
+                    Some(Err(e)) => pair_result = Err(e),
+                    None => {
+                        info!("REBAR: Stage B placed but returned no pair result - treating as failure");
+                        pair_skipped = true;
+                    }
+                }
+            }
+            crate::rebar_place::Outcome::Refused => {
+                refused_before_write = true;
+                pair_skipped = true;
+                info!(
+                    "REBAR: Stage B placement refused this geometry - skipping the pair; zero rebar writes this boot"
+                );
+            }
+            crate::rebar_place::Outcome::RolledBack => {
+                rolled_back = true;
+                pair_skipped = true;
+                match arm.pair {
+                    Some(Err(e)) => info!(
+                        "REBAR: pair failed ({e:?}) after Stage B placement - the placement transaction was rolled back and verified"
+                    ),
+                    _ => info!(
+                        "REBAR: Stage B placement failed after a write (dance/witness) - the placement transaction was rolled back and verified; pair skipped"
+                    ),
+                }
+            }
+        }
+    } else {
+        if post.select >= 16 && !crate::ultrafast() {
+            info!(
+                "POST-REBAR: NOTE - size_idx {} ({} MiB) pair without Stage B placement armed; ensure the current BAR1 base/window already hosts the aperture",
+                post.select,
+                1u64 << post.select.min(30)
+            );
+        }
+        pair_result = run_rebar_with_route(gpu, gpu.pci, post.select, post.advertise, post.route);
+    }
+    let cap_rb = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_CAP as u64);
+    let ctl_rb = gpu.pci.bar_read_u32(gpu.bar, 0x0008_8bc0u64);
+    match pair_result {
+        Ok(()) => {
+            if pair_skipped || rolled_back || refused_before_write {
+                info!(
+                    "SELECTOR RESULT: Ampere rebar_cap+pair arm skipped/rolled back - no verified pair write (cap/ctl readback 0x88bbc={cap_rb:#010x} 0x88bc0={ctl_rb:#010x})"
+                );
+            } else {
+                info!(
+                    "SELECTOR RESULT: rebar pair written and readback-verified - Ampere post-FLR cap-expansion order (REBAR_CAP -> Stage B -> XVE pair; cap/ctl readback 0x88bbc={cap_rb:#010x} 0x88bc0={ctl_rb:#010x})"
+                );
+            }
+            true
+        }
+        Err(e) => {
+            info!(
+                "REBAR: Ampere pair failed ({e:?}); returning an error to the canonical unwind (no chain-load on this state); readback 0x88bbc={cap_rb:#010x} 0x88bc0={ctl_rb:#010x}"
+            );
+            false
+        }
+    }
 }
 
 /// Post-FLR whole-GPC verification (issue #415 path). Reads the fuse-shadow
@@ -3400,9 +3559,13 @@ pub fn run_transaction(
             ) {
                 return Err(TxError::EIO);
             }
+        } else if assets.family == "ga102" {
+            info!(
+                "POST-REBAR: Ampere deferred rebar_cap+pair arm - waiting for POST-FLR REBAR_CAP expansion below, then Stage B + XVE pair (zero ReBAR writes yet)"
+            );
         } else {
             info!(
-                "POST-REBAR: skipped - deferred 40-series arm configured for non-Ada family \
+                "POST-REBAR: skipped - deferred ReBAR arm configured for unsupported family \
                  '{}'; zero ReBAR writes",
                 assets.family
             );
@@ -3419,6 +3582,20 @@ pub fn run_transaction(
     if let Some(sel) = tx_rebar_cap {
         if assets.family == "ga102" && payload_mode && booter_ok {
             rebar_cap_applied = apply_rebar_cap_post_flr(gpu, sel);
+        }
+    }
+    if let Some(post) = post_unlock_rebar {
+        if assets.family == "ga102" {
+            if !run_ampere_post_cap_rebar(
+                gpu,
+                post,
+                payload_mode,
+                booter_ok,
+                tx_relock,
+                rebar_cap_applied,
+            ) {
+                return Err(TxError::EIO);
+            }
         }
     }
     if let Some(mode) = tx_sriov {
@@ -3892,6 +4069,19 @@ fn apply_rebar_cap_post_flr(gpu: &TxGpu, selector: u32) -> bool {
             "POST-FLR REBAR_CAP: FAILED readback mismatch (dcc={rb_dcc:#010x} want={want_dcc:#010x} cap={rb_cap:#010x} want_mask={want_mask:#010x}) - restoring original"
         );
         gpu.write32(regs::XVE_CFG_DCC, orig_dcc);
+        let restored_dcc = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_CFG_DCC as u64);
+        let restored_cap = gpu.pci.bar_read_u32(gpu.bar, regs::XVE_REBAR_CAP as u64);
+        let restored_ok = restored_dcc == orig_dcc && restored_cap == orig_cap;
+        info!(
+            "POST-FLR REBAR_CAP: restore XVE_CFG_DCC={restored_dcc:#010x} (want {orig_dcc:#010x}) REBAR_CAP={restored_cap:#010x} (want {orig_cap:#010x}) - {}",
+            if restored_ok { "verified" } else { "MISMATCH" }
+        );
+        if !restored_ok {
+            info!(
+                "POST-FLR REBAR_CAP: CRITICAL - original XVE_CFG_DCC/REBAR_CAP restore could not be verified; halting without chain-load (power off completely, boot normally without the stick; do NOT retry this session)"
+            );
+            crate::rebar_place::halt_unrecoverable();
+        }
         false
     }
 }
@@ -4788,6 +4978,13 @@ pub fn run_rebar_with_route(
         txini::RebarRoute::XvePair => run_rebar_mmio(gpu, size_idx, adv_field),
         txini::RebarRoute::CyaCfg => run_rebar_cya_cfg(gpu, size_idx, adv_field),
         txini::RebarRoute::Ecam => run_rebar_ecam(pci, size_idx, adv_field),
+        txini::RebarRoute::Config => run_rebar_config(pci, size_idx, adv_field),
+        txini::RebarRoute::Sec2Cfg => {
+            info!(
+                "REBAR-SEC2CFG: REFUSED - Ada SEC2 CYA/CFG payload backend requires an explicit pinned falcgen bar1 payload asset and hardware-gated SEC2 execution; not enabled in this build (host CYA/CFG writes would be ignored on Ada); zero writes"
+            );
+            Err(TxError::ENodev)
+        }
     }
 }
 
@@ -5068,6 +5265,13 @@ pub fn run_rebar_ecam(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), 
     let fb_val = 0x0000_0800 | (adv_field << 7); // bit11=enable, [10:7]=field
 
     info!("REBAR-ECAM: BEGIN (ECAM-direct config pair; size_idx {size_idx}, advertise field {adv_field})");
+    // Legacy ECAM-direct route now performs the strict RSDP/XSDT/MCFG,
+    // page-table and common-dword validation before its existing raw
+    // ECAM implementation. Any mismatch refuses with zero writes.
+    if let Err(why) = crate::config_access::ConfigAccess::open_ecam(pci) {
+        info!("REBAR-ECAM: REFUSED before write - strict ECAM validation failed ({why}); zero writes");
+        return Err(TxError::ENodev);
+    }
     let mut rsdp: Option<u64> = None;
     uefi::system::with_config_table(|entries| {
         for entry in entries {
@@ -5273,6 +5477,256 @@ pub fn run_rebar_ecam(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), 
     let mask2 = rd(0xbbc);
     info!("REBAR-ECAM: FINAL mask {mask:#010x} -> {mask2:#010x}, ctl {rb_ctl:#010x}");
     Ok(())
+}
+
+/// Turing config-space ReBAR override (`rebar_route = config`): config
+/// `0x610` (FB size override) + `0xbbc` mask guard + `0xbc0` control through
+/// `ConfigAccess` (PciIo extended config first, strict ECAM fallback). This
+/// route never touches the BAR0 XVE page and is called without SBR.
+pub fn run_rebar_config(pci: &PciIo, size_idx: u32, adv_field: u32) -> Result<(), TxError> {
+    use crate::config_access::ConfigAccess;
+    const FB_MASK: u32 = 0x0000_0f80;
+    const SZ_MASK: u32 = 0x0000_1f00;
+    let write_adv = adv_field != 0;
+    let write_sel = size_idx != 0;
+    let fb_val = 0x0000_0800 | (adv_field << 7);
+    if adv_field > 15 {
+        info!("REBAR-CONFIG: REFUSED before write - advertise field {adv_field} exceeds 4 bits; zero writes");
+        return Err(TxError::EInval);
+    }
+    let access = match ConfigAccess::open(pci) {
+        Ok(a) => a,
+        Err(why) => {
+            info!("REBAR-CONFIG: REFUSED before write - config transport unavailable ({why}); zero writes");
+            return Err(TxError::ENodev);
+        }
+    };
+    info!(
+        "REBAR-CONFIG: BEGIN (config-space override route, transport {}; size_idx {}, advertise field {}; no BAR0 XVE, no SBR)",
+        access.kind(),
+        size_idx,
+        adv_field
+    );
+    let Some(bar1_lo) = access.read_u32(0x14) else {
+        info!("REBAR-CONFIG: REFUSED - BAR1 low config unreadable; zero writes");
+        return Err(TxError::ENodev);
+    };
+    let Some(bar1_hi) = access.read_u32(0x18) else {
+        info!("REBAR-CONFIG: REFUSED - BAR1 high config unreadable; zero writes");
+        return Err(TxError::ENodev);
+    };
+    let bar1_base = (u64::from(bar1_hi) << 32) | u64::from(bar1_lo & 0xffff_fff0);
+    if !crate::ultrafast() {
+        info!("REBAR-CONFIG: BAR1 base {bar1_base:#x} (cfg 0x14={bar1_lo:#010x} 0x18={bar1_hi:#010x})");
+    }
+    let guard = rebar_guard_bars(pci);
+    rebar_check_target(bar1_base, size_idx, &guard)?;
+
+    let Some(old_fb) = access.read_u32(0x610) else {
+        info!("REBAR-CONFIG: REFUSED - cfg 0x610 unreadable; zero writes");
+        return Err(TxError::ENodev);
+    };
+    if !crate::ultrafast() {
+        info!("REBAR-CONFIG: cfg 0x610 read {old_fb:#010x} (pre-write)");
+    }
+    let new_fb = if write_adv { (old_fb & !FB_MASK) | fb_val } else { old_fb };
+    if write_adv {
+        if !access.write_u32(0x610, new_fb) {
+            info!("REBAR-CONFIG: cfg 0x610 write rejected");
+            restore_rebar_config_or_halt(&access, true, old_fb, false, 0, "0x610 write rejected");
+            return Err(TxError::EIO);
+        }
+    }
+    let rb_fb = match access.read_u32(0x610) {
+        Some(v) => v,
+        None => {
+            restore_rebar_config_or_halt(&access, write_adv, old_fb, false, 0, "0x610 readback error");
+            return Err(TxError::EIO);
+        }
+    };
+    let fb_ok = rb_fb == new_fb;
+    if !crate::ultrafast() {
+        info!(
+            "REBAR-CONFIG: cfg 0x610 {} -> readback {rb_fb:#010x} {}",
+            if write_adv { alloc::format!("wrote {new_fb:#010x}") } else { alloc::string::String::from("left untouched (adv=0)") },
+            if write_adv { if fb_ok { "OK" } else { "MISMATCH" } } else { "n/a" }
+        );
+    }
+    if write_adv && !fb_ok {
+        restore_rebar_config_or_halt(&access, true, old_fb, false, 0, "advertisement readback mismatch");
+        return Err(TxError::EIO);
+    }
+    let mask = match access.read_u32(0xbbc) {
+        Some(v) => v,
+        None => {
+            restore_rebar_config_or_halt(&access, write_adv, old_fb, false, 0, "0xbbc read error");
+            return Err(TxError::EIO);
+        }
+    };
+    if !crate::ultrafast() {
+        info!("REBAR-CONFIG: cfg 0xbbc BAR1 supported mask {mask:#010x} ({} sizes)", mask.count_ones());
+    }
+    if write_sel && !rebar_mask_supports(mask, size_idx) {
+        if crate::config::flag(crate::config::FlagArm::RebarForce) {
+            info!(
+                "REBAR-CONFIG: FORCE - supported-mask guard bypassed: size_idx {size_idx} ({} MiB) is not advertised in mask {mask:#010x} (bit {} clear)",
+                1u64 << size_idx.min(43),
+                size_idx + 4
+            );
+        } else {
+            info!(
+                "REBAR-CONFIG: REFUSED before the control write - size_idx {size_idx} ({} MiB) is not advertised in mask {mask:#010x} (bit {} clear); control left untouched",
+                1u64 << size_idx.min(43),
+                size_idx + 4
+            );
+            restore_rebar_config_or_halt(&access, write_adv, old_fb, false, 0, "supported-mask refusal");
+            return Err(TxError::EInval);
+        }
+    }
+    if !write_sel {
+        info!("REBAR-CONFIG: target=0 - cfg 0xbc0 control write skipped (advertise-only verify)");
+        return Ok(());
+    }
+    let Some(old_ctl) = access.read_u32(0xbc0) else {
+        restore_rebar_config_or_halt(&access, write_adv, old_fb, false, 0, "0xbc0 pre-read error");
+        return Err(TxError::EIO);
+    };
+    if !crate::ultrafast() {
+        info!("REBAR-CONFIG: cfg 0xbc0 read {old_ctl:#010x} (pre-write)");
+    }
+    let new_ctl = (old_ctl & !SZ_MASK) | (size_idx << 8);
+    if !access.write_u32(0xbc0, new_ctl) {
+        info!("REBAR-CONFIG: cfg 0xbc0 write rejected");
+        restore_rebar_config_or_halt(&access, write_adv, old_fb, true, old_ctl, "0xbc0 write rejected");
+        return Err(TxError::EIO);
+    }
+    let rb_ctl = match access.read_u32(0xbc0) {
+        Some(v) => v,
+        None => {
+            restore_rebar_config_or_halt(&access, write_adv, old_fb, true, old_ctl, "0xbc0 readback error");
+            return Err(TxError::EIO);
+        }
+    };
+    let ctl_ok = rb_ctl == new_ctl;
+    if !crate::ultrafast() {
+        info!(
+            "REBAR-CONFIG: cfg 0xbc0 wrote {new_ctl:#010x} (BAR1, size_idx {size_idx}) -> readback {rb_ctl:#010x} {}",
+            if ctl_ok { "OK" } else { "MISMATCH" }
+        );
+    }
+    if !ctl_ok {
+        restore_rebar_config_or_halt(&access, write_adv, old_fb, true, old_ctl, "control readback mismatch");
+        return Err(TxError::EIO);
+    }
+    let mask2 = match access.read_u32(0xbbc) {
+        Some(v) => v,
+        None => {
+            restore_rebar_config_or_halt(&access, write_adv, old_fb, true, old_ctl, "final 0xbbc read error");
+            return Err(TxError::EIO);
+        }
+    };
+    if write_sel
+        && !crate::config::flag(crate::config::FlagArm::RebarForce)
+        && !rebar_mask_supports(mask2, size_idx)
+    {
+        info!(
+            "REBAR-CONFIG: post-write mask {mask2:#010x} does not advertise size_idx {size_idx} (bit {} clear) - rolling back config override",
+            size_idx + 4
+        );
+        restore_rebar_config_or_halt(
+            &access,
+            write_adv,
+            old_fb,
+            true,
+            old_ctl,
+            "post-write supported-mask mismatch",
+        );
+        return Err(TxError::EIO);
+    }
+    info!(
+        "REBAR-CONFIG: FINAL mask {mask:#010x} -> {mask2:#010x}, ctl {rb_ctl:#010x} - config-space override verified"
+    );
+    if write_sel {
+        let aperture = 1u64 << (size_idx + 20);
+        if bar1_base != 0 {
+            if let Some(far) = bar1_base
+                .checked_add(aperture)
+                .and_then(|end| end.checked_sub(4))
+            {
+                match crate::rebar_place::identity_mapped_writable(far) {
+                    Ok(()) => info!(
+                        "REBAR-CONFIG: post-pair far boundary {far:#x} page-table identity+writable OK (no MMIO write beyond VRAM issued; oversized BAR1 apertures can exceed VRAM)"
+                    ),
+                    Err(why) => info!(
+                        "REBAR-CONFIG: note - post-pair far boundary {far:#x} page-table check: {why}; far MMIO not touched (ADR={bar1_base:#x} aperture={aperture:#x})"
+                    ),
+                }
+            }
+            if !crate::rebar_place::witness_vram_marker(bar1_base) {
+                info!(
+                    "REBAR-CONFIG: post-pair base marker verification FAILED at {bar1_base:#x} - restoring config override"
+                );
+                restore_rebar_config_or_halt(
+                    &access,
+                    write_adv,
+                    old_fb,
+                    true,
+                    old_ctl,
+                    "post-pair base marker verification failed",
+                );
+                return Err(TxError::EIO);
+            }
+            info!("REBAR-CONFIG: post-pair base marker verification PASS at {bar1_base:#x} (aperture {aperture:#x})");
+        } else {
+            info!(
+                "REBAR-CONFIG: post-pair base marker skipped - BAR1 base is 0 (unassigned; Windows will place the advertised aperture)"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn restore_rebar_config_or_halt(
+    access: &crate::config_access::ConfigAccess<'_>,
+    wrote_fb: bool,
+    old_fb: u32,
+    wrote_ctl: bool,
+    old_ctl: u32,
+    why: &str,
+) {
+    let mut ok = true;
+    if wrote_ctl {
+        if !access.write_u32(0xbc0, old_ctl) {
+            ok = false;
+        }
+        let rb = access.read_u32(0xbc0);
+        let ctl_ok = rb == Some(old_ctl);
+        info!(
+            "REBAR-CONFIG: restored cfg 0xbc0={old_ctl:#010x} after {why} (readback {}) {}",
+            match rb { Some(v) => alloc::format!("{v:#010x}"), None => alloc::string::String::from("unreadable") },
+            if ctl_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= ctl_ok;
+    }
+    if wrote_fb {
+        if !access.write_u32(0x610, old_fb) {
+            ok = false;
+        }
+        let rb = access.read_u32(0x610);
+        let fb_ok = rb == Some(old_fb);
+        info!(
+            "REBAR-CONFIG: restored cfg 0x610={old_fb:#010x} after {why} (readback {}) {}",
+            match rb { Some(v) => alloc::format!("{v:#010x}"), None => alloc::string::String::from("unreadable") },
+            if fb_ok { "OK" } else { "MISMATCH" }
+        );
+        ok &= fb_ok;
+    }
+    if !ok {
+        info!(
+            "REBAR-CONFIG: CRITICAL - config restore verification failed after {why}; halting without chain-load (power off completely, boot normally without the stick; do NOT retry this session)"
+        );
+        crate::rebar_place::halt_unrecoverable();
+    }
 }
 
 /// ECAM twin of `restore_rebar_mmio_or_halt`: restore the config-space XVE

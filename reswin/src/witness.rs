@@ -116,21 +116,39 @@ fn leaf_identity(entry: u64, at: u64, page_size: u64) -> bool {
 pub fn identity_mapped_writable_with(
     cr3: u64,
     at: u64,
+    read_entry: impl FnMut(u64) -> u64,
+) -> bool {
+    identity_mapped_with(cr3, at, true, read_entry)
+}
+
+/// Like [`identity_mapped_writable_with`], but `require_writable = false`
+/// accepts read-only present identity mappings (used for ECAM/ACPI table
+/// probes where the caller only reads). The identity leaf requirement and
+/// the 4-level/LA57-off contract are unchanged.
+pub fn identity_mapped_with(
+    cr3: u64,
+    at: u64,
+    require_writable: bool,
     mut read_entry: impl FnMut(u64) -> u64,
 ) -> bool {
     if at >> 48 != 0 {
         return false;
     }
+    let need = if require_writable {
+        PTE_PRESENT | PTE_WRITABLE
+    } else {
+        PTE_PRESENT
+    };
     let mut table = cr3 & PHYS_ADDR_MASK;
-    // PML4: bit 7 is reserved (no 512 GiB page), present+writable required.
+    // PML4: bit 7 is reserved (no 512 GiB page).
     let e4 = read_entry(table + (((at >> 39) & 0x1ff) << 3));
-    if e4 & (PTE_PRESENT | PTE_WRITABLE) != (PTE_PRESENT | PTE_WRITABLE) || e4 & PTE_PS != 0 {
+    if e4 & need != need || e4 & PTE_PS != 0 {
         return false;
     }
     table = e4 & PHYS_ADDR_MASK;
     // PDPT: PS=1 is a 1 GiB leaf.
     let e3 = read_entry(table + (((at >> 30) & 0x1ff) << 3));
-    if e3 & (PTE_PRESENT | PTE_WRITABLE) != (PTE_PRESENT | PTE_WRITABLE) {
+    if e3 & need != need {
         return false;
     }
     if e3 & PTE_PS != 0 {
@@ -139,7 +157,7 @@ pub fn identity_mapped_writable_with(
     table = e3 & PHYS_ADDR_MASK;
     // PD: PS=1 is a 2 MiB leaf.
     let e2 = read_entry(table + (((at >> 21) & 0x1ff) << 3));
-    if e2 & (PTE_PRESENT | PTE_WRITABLE) != (PTE_PRESENT | PTE_WRITABLE) {
+    if e2 & need != need {
         return false;
     }
     if e2 & PTE_PS != 0 {
@@ -148,7 +166,7 @@ pub fn identity_mapped_writable_with(
     table = e2 & PHYS_ADDR_MASK;
     // PT: 4 KiB leaf (bit 7 there is PAT, not PS).
     let e1 = read_entry(table + (((at >> 12) & 0x1ff) << 3));
-    if e1 & (PTE_PRESENT | PTE_WRITABLE) != (PTE_PRESENT | PTE_WRITABLE) {
+    if e1 & need != need {
         return false;
     }
     leaf_identity(e1, at, 1 << 12)
@@ -328,6 +346,17 @@ mod tests {
         assert!(!t1.check(PML4, at1));
         t1.set_entry(s1[1].0, s1[1].1, at1 | 0x1 | 0x80);
         assert!(!t1.check(PML4, at1));
+    }
+
+    #[test]
+    fn read_only_identity_mapping_is_accepted_only_when_not_requiring_write() {
+        let mut t = four_level_tables(AT);
+        let (pt, idx) = (PT, (AT >> 12) & 0x1ff);
+        let leaf = t.read(pt + idx * 8);
+        t.set_entry(pt, idx, leaf & !PTE_WRITABLE);
+        assert!(!t.check(PML4, AT));
+        assert!(!identity_mapped_with(PML4, AT, true, |a| t.read(a)));
+        assert!(identity_mapped_with(PML4, AT, false, |a| t.read(a)));
     }
 
     #[test]

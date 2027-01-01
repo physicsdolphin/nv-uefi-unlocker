@@ -248,6 +248,27 @@ impl PciIo {
         v
     }
 
+    /// DWORD config write (tx/diag builds only; the default loader build
+    /// must stay free of PciIo write calls). Returns true only on SUCCESS;
+    /// callers still perform readback - this bool is not an execution proof.
+    #[cfg(feature = "diag")]
+    pub fn config_try_write_u32(&self, offset: u32, value: u32) -> bool {
+        let st = unsafe {
+            (self.0.pci.write)(
+                &self.0 as *const _ as *mut _,
+                PciWidth::Uint32,
+                offset,
+                1,
+                &value as *const u32 as *mut c_void,
+            )
+        };
+        if st != Status::SUCCESS {
+            log::error!("cfg_write32({:#06x}) status {:?}", offset, st);
+            return false;
+        }
+        true
+    }
+
     /// BAR memory read of `count` u32 scalars via `Mem.Read` (M1 sampler's
     /// only window into the GPU: BAR0 MMIO). Status is returned; helpers log.
     fn mem_read_raw(&self, width: PciWidth, bar: u8, offset: u64, count: usize, buf: *mut c_void) -> Status {

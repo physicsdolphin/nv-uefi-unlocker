@@ -24,6 +24,10 @@ mod acpi_auto_core;
 mod acpi_widen;
 #[cfg(feature = "tx")]
 mod acpi_widen_core;
+#[cfg(feature = "tx")]
+mod pagetable;
+#[cfg(feature = "tx")]
+mod pagetable_core;
 mod banner;
 mod chainload;
 mod config;
@@ -39,6 +43,10 @@ mod pci_cap_core;
 mod platform;
 #[cfg(feature = "diag")]
 mod rebar_place;
+#[cfg(feature = "diag")]
+mod config_access;
+#[cfg(feature = "diag")]
+mod config_access_core;
 mod preflight;
 mod raw_pci;
 #[cfg(feature = "diag")]
@@ -1123,9 +1131,11 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     let mut rebar_verified_pair: Option<(u32, u32, txini::RebarRoute)> = None;
     let rebar_route = config::rebar_route();
     let route_label = match rebar_route {
-        txini::RebarRoute::Ecam => "ECAM-direct (xve_pair)",
+        txini::RebarRoute::Ecam => "ECAM-direct legacy (SBR-gated)",
         txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
         txini::RebarRoute::XvePair => "XVE-MMIO pair",
+        txini::RebarRoute::Config => "config-space override (PciIo/ECAM, no SBR)",
+        txini::RebarRoute::Sec2Cfg => "Ada SEC2 CYA/CFG payload backend (explicit, hardware-gated)",
     };
     // 40-series (AD10x) reverse ordering and route guard: the default Ada
     // payload opens FEAT_PLM + XVE_PLM + RECONFIG_PLM inside the V67
@@ -1166,13 +1176,40 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                 }
             }
         }
+        if !rebar_pre_arm_skipped
+            && rebar_route == txini::RebarRoute::Config
+            && !asset_family(g.device_id).map(tx::family_is_turing).unwrap_or(false)
+        {
+            info!(
+                "REBAR: REFUSED before write - rebar_route = config (Turing config-space 0x610/0xbbc/0xbc0 override) requires a Turing family; zero writes"
+            );
+            if !rebar_then_tx {
+                tx::handoff_out(&pci);
+                return CardOutcome::Attempted;
+            }
+            info!("REBAR: zero ReBAR writes; continuing the combined run with the unlock transaction only");
+            rebar_pre_arm_skipped = true;
+        }
+        if !rebar_pre_arm_skipped && rebar_route == txini::RebarRoute::Sec2Cfg {
+            info!(
+                "REBAR: REFUSED before write - rebar_route = sec2_cfg (Ada SEC2 CYA/CFG payload backend) is not enabled in this build: it requires a pinned SHA-256 falcgen bar1 payload asset plus explicit hardware gating; host CYA/CFG writes are never attempted; zero writes"
+            );
+            if !rebar_then_tx {
+                tx::handoff_out(&pci);
+                return CardOutcome::Attempted;
+            }
+            info!("REBAR: zero ReBAR writes; continuing the combined run with the unlock transaction only");
+            rebar_pre_arm_skipped = true;
+        }
         if !rebar_pre_arm_skipped && rebar_ada40 {
             if !rebar_route.supported_by_ada_default_payload() {
                 info!(
-                    "REBAR: REFUSED before write - rebar_route = cya_cfg is unsupported on \
+                    "REBAR: REFUSED before write - rebar_route = {} is unsupported on \
                      40-series (AD10x) with the default FEAT_PLM+XVE_PLM+RECONFIG_PLM payload: \
-                     host CYA/CFG writes are ignored on Ada and the payload leaves CYA/CFG \
-                     stock; use rebar_route = xve_pair (the default). Zero ReBAR writes"
+                     only the XVE pair route is validated after Ada unlock (host CYA/CFG \
+                     writes are ignored; config/ECAM not validated there); use rebar_route = \
+                     xve_pair (the default). Zero ReBAR writes",
+                    route_label
                 );
                 if !rebar_then_tx {
                     tx::handoff_out(&pci);
@@ -1204,6 +1241,34 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                 rebar_pre_arm_skipped = true;
             }
         }
+        #[cfg(feature = "tx")]
+        if !rebar_pre_arm_skipped
+            && asset_family(g.device_id) == Some("ga102")
+            && config::rebar_cap().is_some()
+        {
+            if rebar_route != txini::RebarRoute::XvePair || !rebar_then_tx {
+                info!(
+                    "REBAR: REFUSED before write - Ampere rebar_cap + active ReBAR pair requires \
+                     rebar_route = xve_pair and rebar_then_tx (post-FLR ordering: FLR + \
+                     REBAR_CAP expansion must run before the pair); zero writes"
+                );
+                if !rebar_then_tx {
+                    tx::handoff_out(&pci);
+                    return CardOutcome::Attempted;
+                }
+                info!("REBAR: zero ReBAR writes; continuing the combined unlock transaction without the pair");
+                rebar_pre_arm_skipped = true;
+            } else {
+                info!(
+                    "REBAR-DEFERRED: Ampere rebar_cap + pair ordering (XVE_CFG_DCC cap expansion runs \
+                     POST-FLR before the pair can select the expanded capability): deferring ReBAR to \
+                     the transaction tail - FLR first, then POST-FLR REBAR_CAP expansion, then Stage B \
+                     placement + XVE pair (select={select}, advertise={advertise}, route {route_label})"
+                );
+                ada_post_unlock_rebar = Some((select, advertise, rebar_route));
+                rebar_pre_arm_skipped = true;
+            }
+        }
     }
     if let Some((rebar_idx, rebar_adv)) = rebar_pair.filter(|_| !rebar_pre_arm_skipped) {
         let Some(rebar_handle) = g.handle else {
@@ -1211,34 +1276,43 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             return CardOutcome::NotAttempted;
         };
         info!(
-            "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
-            rebar_idx, rebar_adv, route_label
+            "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR {}) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
+            rebar_idx, rebar_adv, route_label,
+            if rebar_route.requires_sbr() { "built-in (legacy XVE route)" } else { "skipped (config-space route)" }
         );
         match crate::tx_detach::detach_and_claim(rebar_handle) {
             Ok(claim) => {
                 rebar_gop_seen = claim.target_gop_seen;
                 rebar_initial_attrs = Some(claim.initial_attrs);
                 info!("REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)");
-                // SBR built-in (2026-11-25): the XVE page is reset-gated -
-                // the claim window without the reset hangs at the first
-                // register touch (11-22 lesson). The opt-in sbr_gpu arm
-                // retired with this merge.
+                // Route reset policy: legacy BAR0/XVE routes need SBR because
+                // the XVE page is reset-gated (11-22/11-25 lesson). The
+                // config-space route never touches that page, so it must not
+                // pulse SBR (MSI Z690/X299 GPU-SBR hangs, issue #558).
                 let baseline = claim.baseline.clone();
-                let sbr_outcome = revive::sbr_gpu_in_transaction(&gpu, &baseline);
-                let sbr_ok = sbr_outcome != revive::SbrOutcome::Failed;
-                if sbr_ok {
-                    match sbr_outcome {
-                        revive::SbrOutcome::Verified => info!(
-                            "REBAR: SBR complete, device verified alive, config restored from claim baseline"
-                        ),
-                        revive::SbrOutcome::Skipped => info!(
-                            "REBAR: SBR skipped (no parent bridge/topology) - device untouched, continuing"
-                        ),
-                        revive::SbrOutcome::Failed => unreachable!(),
+                let sbr_ok = if rebar_route.requires_sbr() {
+                    let sbr_outcome = revive::sbr_gpu_in_transaction(&gpu, &baseline);
+                    let ok = sbr_outcome != revive::SbrOutcome::Failed;
+                    if ok {
+                        match sbr_outcome {
+                            revive::SbrOutcome::Verified => info!(
+                                "REBAR: SBR complete, device verified alive, config restored from claim baseline"
+                            ),
+                            revive::SbrOutcome::Skipped => info!(
+                                "REBAR: SBR skipped (no parent bridge/topology) - device untouched, continuing"
+                            ),
+                            revive::SbrOutcome::Failed => unreachable!(),
+                        }
+                    } else {
+                        info!("REBAR: SBR left the device unverifiable - halting without chain-load (power off completely, remove the stick, boot normally)");
                     }
+                    ok
                 } else {
-                    info!("REBAR: SBR left the device unverifiable - halting without chain-load (power off completely, remove the stick, boot normally)");
-                }
+                    info!(
+                        "REBAR: SBR skipped by route policy (config-space route does not touch the reset-gated BAR0 XVE page)"
+                    );
+                    true
+                };
                 if sbr_ok {
                     // Stage B placement (2026-12-16, issue #335): BEFORE the
                     // pair, so the size-select write never creates an
@@ -1284,6 +1358,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             rebar_idx as u8,
                             rebar_adv as u8,
                             realloc_mode,
+                            rebar_route.requires_sbr(),
                             || {
                                 tx::run_rebar_with_route(
                                     &gpu,

@@ -298,6 +298,14 @@ FB override 思路（#211）。轮二的机制 datum（part1 硅掩码→in-OS �
 override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-inos-probe/。
 注意 §2.2 的尺寸表与这里是同一张 64MiB<<i 表的两个消费方。
 
+**ReBAR 激活矩阵（2027-01-01 分层重构，host/sim 已验证、实机门控未执行）**：
+
+| 代际 | 访问路径 | 激活/能力 | 复位策略 | 状态 |
+|---|---|---|---|---|
+| Turing TU10x/TU11x | PCIe config `0x610/0xbbc/0xbc0`（`rebar_route = config`，PciIo 扩展配置优先、严格校验 ECAM 回退） | 主机可写 FB override + control；`0xbbc` mask guard + 读回 + base marker 复验，失败恢复 config | **不 SBR、不碰 BAR0 XVE 页**（#558 MSI X299/Z690 SBR 死锁绕行） | 默认仍 `xve_pair`（历史实机路径）；`config` 为显式 opt-in，未实机验证 |
+| Ampere GA10x | XVE `0x88610/0x88bc0` 或 CFG `0x88dcc` | `rebar_cap` 写 `XVE_CFG_DCC 0x88dcc`（`XVE_ED0_PLM 0x88ed0` 需 all-AON payload 打开），`0x88bbc` 读回；失败恢复读回验证、失败停机 | SBR（XVE 页 reset-gated） | `rebar_cap` + active pair 自动延后到 POST-FLR cap 扩档后再写 pair（要求 `xve_pair` + `rebar_then_tx`）；GA102 16→256GiB 有历史实测，pair 后置顺序未实机验证 |
+| Ada AD10x | 默认 payload 解锁后 XVE pair（`xve_pair` 唯一允许路线） | `FEAT_PLM/XVE_PLM/RECONFIG_PLM` 读回复查 fail-closed；post-pair unlock/PLM 变化返回错误；CYA/CFG 主机写被忽略 | unlock-first + post-FLR SBR + Stage B + pair | `sec2_cfg`（SEC2 payload 写 CYA `0x30`/CFG `0x8000000a`，falcgen `--gate bar1` 64G）仅保留显式 opt-in 占位，本构建零写拒绝；需钉 SHA-256 payload 与硬件门控 |
+
 ### 2.5 登记行（证据在库、无落地路径或无收益）
 
 - **XP3G 域**（OQ#12）：cmp90hx 实证 GA102 拒写、TU102 可开；语义未定，采样面已进

@@ -1294,6 +1294,7 @@ pub(crate) fn run_arm<F>(
     size_idx: u8,
     adv_field: u8,
     mode: txini::RebarRealloc,
+    probe_bar0: bool,
     pair: F,
 ) -> ArmResult
 where
@@ -1964,7 +1965,7 @@ where
                     pair: None,
                 },
                 Ok(saved) => {
-                    if !witness(gpu, &protos, scan.chain.len(), base, demand, false) {
+                    if !witness(gpu, &protos, scan.chain.len(), base, demand, false, probe_bar0) {
                         rollback_after_commit(gpu.pci, &protos, &saved, false);
                         return ArmResult {
                             outcome: Outcome::RolledBack,
@@ -2165,7 +2166,7 @@ where
                     pair: None,
                 },
                 Ok(saved) => {
-                    if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true) {
+                    if !witness(gpu, &protos, scan.chain.len(), plan.base, demand, true, probe_bar0) {
                         rollback_after_commit(gpu.pci, &protos, &saved, bridges_changed);
                         return ArmResult {
                             outcome: Outcome::RolledBack,
@@ -2237,7 +2238,7 @@ fn read_cr4() -> u64 {
 /// verified Stage B bench places BAR1 at 0x2000000000 while its EFI
 /// root-bridge windows stop at 0x2fefffffff). Never reads `base`
 /// itself; returns the refusal reason on any failure.
-fn identity_mapped_writable(base: u64) -> Result<(), &'static str> {
+pub(crate) fn identity_mapped_writable(base: u64) -> Result<(), &'static str> {
     if base & 3 != 0 {
         return Err("address is not 4-byte aligned");
     }
@@ -2274,7 +2275,7 @@ fn witness_value(v: Option<u32>) -> alloc::string::String {
 /// (never leave the marker in VRAM on a handoff-able path). Returns false
 /// with clear `REBAR-PLACE:` logs on any failure; the caller rolls back
 /// the saved placement transaction and skips the pair.
-fn witness_vram_marker(base: u64) -> bool {
+pub(crate) fn witness_vram_marker(base: u64) -> bool {
     use reswin::witness::{judge, marker_for, Verdict};
 
     if let Err(why) = identity_mapped_writable(base) {
@@ -2380,14 +2381,29 @@ fn witness(
     base: u64,
     size: u64,
     expanded: bool,
+    probe_bar0: bool,
 ) -> bool {
-    let boot0 = gpu.read32(0);
-    let mmio_ok = matches!(boot0, Ok(v) if v != 0xffff_ffff && v != 0);
-    info!(
-        "REBAR-PLACE: BAR0[0] read {:#010x} (PMC_BOOT_0 chip identity) - MMIO {}",
-        boot0.unwrap_or(0xffff_ffff),
-        if mmio_ok { "alive" } else { "NOT DECODING" }
-    );
+    let mmio_ok = if probe_bar0 {
+        let boot0 = gpu.read32(0);
+        let ok = matches!(boot0, Ok(v) if v != 0xffff_ffff && v != 0);
+        info!(
+            "REBAR-PLACE: BAR0[0] read {:#010x} (PMC_BOOT_0 chip identity) - MMIO {}",
+            boot0.unwrap_or(0xffff_ffff),
+            if ok { "alive" } else { "NOT DECODING" }
+        );
+        ok
+    } else {
+        // Config-space route policy: do not touch BAR0 MMIO (the XVE page
+        // is the reset-gated region); verify the function identity through
+        // config space, which was already validated by ConfigAccess.
+        let id = gpu.pci.config_read_u32(0);
+        let ok = id & 0xffff == 0x10de && id != 0xffff_ffff;
+        info!(
+            "REBAR-PLACE: BAR0 identity probe skipped by route policy (config-space route); config VID/DID {id:#010x} {}",
+            if ok { "valid NVIDIA function" } else { "INVALID" }
+        );
+        ok
+    };
     if !mmio_ok {
         // BAR0 is untouched by the dance; a dead BAR0 here means the
         // platform moved under us. The caller rolls back the committed
