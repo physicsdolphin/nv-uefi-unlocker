@@ -888,7 +888,12 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   - 清目标 GPC 的 PES shadow（`OPT_PES_DISABLE 0x021690` /
     `OPT_PES_DISABLE_CP 0x021694` / `CTRL_OPT_PES_GPCx`），字段宽度由 TPC
     几何推导 `tpcs_per_gpc/2` clamp 1..3（TU104/TU116/TU117 = 2 PES/GPC，
-    TU102/TU106 = 3 PES/GPC），保留 DEF/CP。
+    TU102/TU106 = 3 PES/GPC），保留 DEF/CP。**#536 修正（2026-12-31）**：
+    只清“编辑后至少有一个活动 TPC”的 PES 位；全 DEF/零活动 TPC 的 PES
+    （如 TU116 GPC1 的 PES0 = DEF TPC0/1）保留原 disable/CP shadow。
+    此前清整 GPC PES 字段会让 FLR 后 DevInit 按空 PES 自行重新 disable
+    （`PES_CTRL bit0=1`、`PES_STATUS=0x5`），post-FLR 精确快照比对误报
+    `reason=pes-status`。
   - **TPC 层正交且在其后**：`gpc_unlock` 不写 TPC shadow；`tpc_unlock`
     （`all-off` / `all-off-def` / 显式位置）在解析出的 GPC target mask 之后
     执行，`all-off` 覆盖活动 GPC 与已选中整 GPC 的健康 `[OFF]` TPC（保留
@@ -914,11 +919,30 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
     以免 `0xbad00100` PRI ring 卡死）→ Pass 2（BME 重臂、FWSEC 再点火、
     Booter/V67、verify、SS0/SS1、原厂签名复原）→ ReBAR pair / Quadro 重放。
     TU11x 标准流自带 clean post-Gen3 FLR，只需 FLR 后复核拓扑，无需 Pass 2
-    （16 系载具是 fuse-shadow/Gen3，不是 FEAT）。复核或 Pass 2 失败：在
-    Pass 2 重开 PLM 门后恢复 pre-edit GPC/PES/TPC shadow → 纠正 FLR → 回读
-    回原拓扑并返回失败。`GpcWithoutTpc` 守卫保留：目标 GPC 期望活动 TPC=0
+    （16 系载具是 fuse-shadow/Gen3，不是 FEAT）。**#536 PES 复核与回滚修正
+    （2026-12-31）**：post-FLR 的 PES 校验改为按活动 TPC 推导禁用一致性
+    （空 PES 可被 DevInit 自行 disable，禁止 disable 含活动 TPC 的 PES），
+    不再要求与 pre-FLR 快照逐位相等；4 TPC die 用连续 pair 映射，6 TPC die
+    同时接受连续 pair 与 modulo-3 候选映射（后者待 TU102/TU106 真机确认）。
+    TU11x post-FLR 复核失败时先检测四门，若 `FLOORSWEEP_PLM` 已被 FLR 关闭，
+    走 Turing Pass 2（FWSEC + Booter/V67）重开四门后再恢复 pre-edit
+    GPC/PES/TPC shadow → 纠正 FLR → 回读回原拓扑并返回失败；此前 TU11x 无
+    Pass 2 路径直接回滚，FLR 后闭合的 `FLOORSWEEP_PLM` 会丢弃 shadow 写入
+    （#536 run3/run4 writes=6/5 failures=5/4），跳过纠正 FLR 并留下半恢复
+    状态交棒 Windows（Code 12 / ReBAR BAR1=0；CSM on 为已知放大器）。
+    `GpcWithoutTpc` 守卫保留：目标 GPC 期望活动 TPC=0
     （例如全 DEF 目标）时拒绝交棒；失败按快照回滚。不需要新 payload：
     TU10x 仍用 8 门 `all-gates` 12 写金标，TU11x 用标准四门金标。
+    **20 系是否潜在同类问题（#536 评估，2026-12-31）**：同一套
+    `tpc_edit`/`turing_post_flr_check` 逻辑也服务 TU102/TU104/TU106，
+    因此“全 DEF PES 被清除后 DevInit 重新 disable、post-FLR 快照误报”是
+    Turing 共有的潜在 bug；#415 TU104 未触发只是因为它只有 GPC0.TPC0 一个
+    `[DEF]`（PES0 仍有活动 TPC1，两个 PES 都不空）。TU10x 回滚默认已有
+    Pass 2 先重开 PLM 门，所以“FLR 后 shadow 写入被 `FLOORSWEEP_PLM` 丢弃”
+    在 TU10x 正常 Pass 2 成功时不暴露；若 Pass 2 自身失败，回滚仍可能遇到
+    门闭合的残余风险。另 6 TPC die（TU102/TU106）的 TPC→PES 映射仍只有
+    连续 pair / modulo-3 两种候选，规划按连续 pair、post-FLR 校验兼容两者，
+    留待真机读回确认。
   - **历史负结果保留**：T10 上 `STATUS_OPT_GPC` 可清、TPC 可开，但
     `GR_TOPO`/`RING_ENUM_GPC` 在 host PL0、PRI ring 命令（`0x43`/`0x04`）和
     heavy-secure L3 payload 直写下都保持原厂 5；拓扑字是复位/DevInit 锁存值，

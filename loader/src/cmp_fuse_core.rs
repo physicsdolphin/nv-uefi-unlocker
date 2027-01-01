@@ -2423,6 +2423,67 @@ pub fn turing_pes_opt_shift(gpc: usize) -> u32 {
     3 * gpc as u32
 }
 
+/// TPC mask covered by one PES inside a GPC. Turing PES groups two TPCs;
+/// the 4-TPC dies (TU104/TU116/TU117) were field-confirmed as contiguous
+/// pairs {0,1}/{2,3} (issue #536: GPC1 PES0 = DEF TPC0/1 self-disabled after
+/// FLR while PES1 = TPC2/3 stayed enabled). The 6-TPC contiguous mapping
+/// {0,1}/{2,3}/{4,5} is used for shadow planning; post-FLR validation also
+/// accepts the modulo-3 candidate for 6-TPC dies while that pairing remains
+/// unmeasured.
+pub fn turing_pes_tpc_mask(layout: TpcDieLayout, pes: u32) -> u32 {
+    let mut mask = 0u32;
+    let base = pes * 2;
+    for tpc in base..base + 2 {
+        if tpc < layout.tpcs_per_gpc as u32 {
+            mask |= 1 << tpc;
+        }
+    }
+    mask
+}
+
+/// PES bits that must be enabled because at least one of their TPCs will be
+/// active after the edit. PES groups with zero active TPCs (for example both
+/// TPCs are [DEF]) keep their pre-edit disable/CP shadows: DevInit disables
+/// such an empty PES again after FLR even if the shadow was cleared.
+pub fn turing_pes_enable_mask(layout: TpcDieLayout, active_tpcs: u32) -> u32 {
+    let mut mask = 0u32;
+    for pes in 0..turing_pes_per_gpc(layout) {
+        if active_tpcs & turing_pes_tpc_mask(layout, pes) != 0 {
+            mask |= 1 << pes;
+        }
+    }
+    mask
+}
+
+/// True when a PES disabled mask is consistent with the active TPC mask.
+/// For 4-TPC dies there is one mapping (contiguous pairs). For 6-TPC dies
+/// accept either the contiguous or modulo-3 candidate mapping; a disabled
+/// PES must not contain an active TPC under that mapping.
+fn turing_pes_disabled_consistent(
+    layout: TpcDieLayout,
+    active_tpcs: u32,
+    disabled_pes: u32,
+) -> bool {
+    let pes_per_gpc = turing_pes_per_gpc(layout);
+    let mut contiguous_ok = true;
+    let mut modulo_ok = layout.tpcs_per_gpc == 6;
+    for pes in 0..pes_per_gpc {
+        if (disabled_pes >> pes) & 1 == 0 {
+            continue;
+        }
+        if active_tpcs & turing_pes_tpc_mask(layout, pes) != 0 {
+            contiguous_ok = false;
+        }
+        if modulo_ok {
+            let modulo_mask = (1u32 << pes) | (1u32 << (pes + 3));
+            if active_tpcs & modulo_mask != 0 {
+                modulo_ok = false;
+            }
+        }
+    }
+    contiguous_ok || modulo_ok
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TpcAutoUnlock {
     /// Unlock only active/SKU/OPT+CTRL-disabled TPCs (no DEFECTIVE/CP bits).
@@ -3474,9 +3535,22 @@ pub fn turing_post_flr_check(
         if regs.pes_opt != report.pes_opt_after || regs.pes_opt_cp != report.pes_opt_cp_after {
             return Err("pes-shadow");
         }
+        let pes_mask = turing_pes_gpc_mask(layout);
         for gpc in 0..layout.gpcs {
-            if regs.pes_ctrl[gpc] != report.pes_ctrl_after[gpc]
-                || regs.pes_status[gpc] != report.pes_status_after[gpc]
+            if !report.resolved_gpc_unlock[gpc] {
+                continue;
+            }
+            // DevInit re-latches PES enable/disable from the post-edit TPC
+            // topology: an empty PES (all TPCs [DEF]/off) may be disabled by
+            // hardware even when its shadow no longer blocks it (#536:
+            // PES_CTRL bit0 set + PES_STATUS 0x5 for the all-DEF PES0). Do
+            // not require exact equality with the pre-FLR snapshot; require
+            // only that no disabled PES contains an active TPC.
+            let active_tpcs = (!regs.status_tpc[gpc]) & wmask;
+            let status_disabled = regs.pes_status[gpc] & pes_mask;
+            let ctrl_disabled = regs.pes_ctrl[gpc] & pes_mask;
+            if !turing_pes_disabled_consistent(layout, active_tpcs, status_disabled)
+                || !turing_pes_disabled_consistent(layout, active_tpcs, ctrl_disabled)
             {
                 return Err("pes-status");
             }
@@ -4154,19 +4228,6 @@ fn execute_tpc_edit(
     let mut want_pes_ctrl = report.pes_ctrl_before;
     let mut expected_pes_status = report.pes_status_before;
     let mut pes_level_change = false;
-    if layout.bank == TpcBankKind::Turing && gpc_unlock_mask != 0 {
-        for gpc in 0..layout.gpcs {
-            if !resolved_gpc[gpc] {
-                continue;
-            }
-            let field = pes_mask << turing_pes_opt_shift(gpc);
-            want_pes_opt &= !field;
-            want_pes_opt_cp &= !field;
-            want_pes_ctrl[gpc] &= !pes_mask;
-            expected_pes_status[gpc] &= !pes_mask;
-            pes_level_change = true;
-        }
-    }
 
     let mut want_opt = report.opt_before;
     let mut want_ctrl = report.ctrl_before;
@@ -4251,6 +4312,26 @@ fn execute_tpc_edit(
         want_cp[gpc] = new_cp;
         if new_o != pre_o || new_c != pre_c || new_d != pre_d || new_cp != pre_cp {
             any_change = true;
+        }
+    }
+    if layout.bank == TpcBankKind::Turing && gpc_unlock_mask != 0 {
+        // PES layer: enable only PES groups that actually receive an active
+        // TPC. Clearing the whole GPC PES field (issue #536) asked hardware
+        // to enable an all-DEF PES; DevInit re-disabled it after FLR, which
+        // tripped the post-FLR exact comparison. Keep the pre-edit
+        // disable/CP shadows for zero-active-TPC PES groups instead.
+        for gpc in 0..layout.gpcs {
+            if !resolved_gpc[gpc] {
+                continue;
+            }
+            let active_tpcs = (!expected_status[gpc]) & wmask;
+            let clear_pes = turing_pes_enable_mask(layout, active_tpcs);
+            let field = clear_pes << turing_pes_opt_shift(gpc);
+            want_pes_opt &= !field;
+            want_pes_opt_cp &= !field;
+            want_pes_ctrl[gpc] &= !clear_pes;
+            expected_pes_status[gpc] &= !clear_pes;
+            pes_level_change = true;
         }
     }
     // A lock-emptied GPC is excluded from the expected active-GPC topology:

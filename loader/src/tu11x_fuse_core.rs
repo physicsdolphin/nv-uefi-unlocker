@@ -128,6 +128,10 @@ pub fn gate_closed(v: u32) -> bool {
     v != u32::MAX && !poison(v) && (v & 0x10) == 0
 }
 
+pub fn all_gates_open(values: &[u32; GATE_COUNT]) -> bool {
+    values.iter().all(|&v| gate_open(v))
+}
+
 pub fn die_ok(boot0: u32) -> bool {
     if bad(boot0) {
         return false;
@@ -735,10 +739,7 @@ pub fn post_flr_verify(io: &mut impl HostIo) -> PostFlrReport {
     for (index, gate) in GATES.iter().enumerate() {
         report.gates[index] = io.read32(gate.addr);
     }
-    report.gates_open = GATES
-        .iter()
-        .enumerate()
-        .all(|(index, _)| gate_open(report.gates[index]));
+    report.gates_open = all_gates_open(&report.gates);
     report.lcap_before = io.read32(XVE_LINK_CAP);
     report.lcap2_before = io.read32(XVE_LINK_CAP2);
     read_caps_post(io, &mut report);

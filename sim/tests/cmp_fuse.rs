@@ -4392,3 +4392,160 @@ fn tpc_edit_ga102_explicit_lock_still_works() {
     assert!(!hw.wrote_wdata);
     assert!(!hw.wrote_cmd_write);
 }
+
+#[test]
+fn tpc_edit_gpc_unlock_keeps_all_def_pes_disabled_tu116() {
+    // Issue #536 topology: TU116 (4 TPC/GPC -> 2 PES/GPC, contiguous pairs).
+    // GPC0.TPC0 [OFF]; GPC1 whole-row disabled with TPC0/1 [DEF] and TPC2/3
+    // healthy [OFF]; GPC2 full. Unlocking GPC1 must clear only PES1
+    // (TPC2/3), leaving PES0's disable/CP shadows intact because both of its
+    // TPCs stay off. After FLR DevInit may still self-disable the empty PES0
+    // (PES_CTRL bit0=1, PES_STATUS 0x5) and the post-FLR check must accept
+    // that while rejecting any disabled PES that holds an active TPC.
+    let tu116 = cf::tpc_die_layout(0x1680_0000).unwrap();
+    assert_eq!(cf::turing_pes_per_gpc(tu116), 2);
+    assert_eq!(cf::turing_pes_tpc_mask(tu116, 0), 0x3);
+    assert_eq!(cf::turing_pes_tpc_mask(tu116, 1), 0xc);
+    assert_eq!(cf::turing_pes_enable_mask(tu116, 0x0), 0);
+    assert_eq!(cf::turing_pes_enable_mask(tu116, 0x8), 0x2);
+    assert_eq!(cf::turing_pes_enable_mask(tu116, 0xc), 0x2);
+
+    for (unlock, want_status, want_active) in [
+        (&b"GPC1.TPC3"[..], 0x37u32, 0x8u32),
+        (&b"GPC1.TPC2,GPC1.TPC3"[..], 0x33u32, 0xcu32),
+    ] {
+        let mut hw = FakeTpcEdit::tu116();
+        hw.set_tpc_bits(0, 0x01, 0);
+        hw.set_gpc_off(1, 0x03);
+        hw.gpc_openable = true;
+        hw.refresh_gpc_status();
+        assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE), Some(&0x18));
+        assert_eq!(hw.mmio.get(&(cf::FUSE_STATUS_OPT_PES_GPC0 + 4)), Some(&0x7));
+
+        let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+            Some(unlock),
+            None,
+            Some(b"GPC1"),
+            None,
+        )
+        .unwrap();
+        let report = run_tpc_edit(&mut hw, cfg);
+        assert_eq!(report.result, Ok(()), "unlock={unlock:?}");
+        assert!(report.topology_refresh_pending);
+        assert_eq!(report.status_after[0], 0x31);
+        assert_eq!(report.status_after[1], want_status);
+        assert_eq!(report.status_after[2], 0x30);
+        assert_eq!((!want_status) & 0xf, want_active);
+        assert_eq!(report.active_tpcs_before, 7);
+        assert_eq!(report.active_tpcs_after, 7 + want_active.count_ones());
+        assert_eq!(report.active_sms_after, report.active_tpcs_after * 2);
+        // PES1 cleared, PES0 (all-DEF) keeps its pre-edit disable/CP bits.
+        assert_eq!(report.pes_opt_before, 0x18);
+        assert_eq!(report.pes_opt_after, 0x8);
+        assert_eq!(report.pes_opt_cp_before, 0x18);
+        assert_eq!(report.pes_opt_cp_after, 0x8);
+        assert_eq!(report.pes_ctrl_before[1], 0);
+        assert_eq!(report.pes_ctrl_after[1], 0);
+        assert_eq!(report.pes_status_before[1], 0x7);
+        assert_eq!(report.pes_status_after[1], 0x5);
+        assert!(report.pes_touched);
+        assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE), Some(&0x8));
+        assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE_CP), Some(&0x8));
+        assert_eq!(hw.mmio.get(&(cf::FUSE_STATUS_OPT_PES_GPC0 + 4)), Some(&0x5));
+        assert!(!hw.wrote_wdata);
+        assert!(!hw.wrote_cmd_write);
+
+        // DevInit re-latch after FLR: GPC1 PES0 is still disabled by
+        // hardware (CTRL bit0=1 + STATUS 0x5) and TPC3/TPC2..3 are active.
+        let regs = cf::TpcPostFlrRegs {
+            en_sw: 1,
+            stat_gpc: report.stat_gpc_after,
+            opt_gpc: report.gpc_disable_after,
+            opt_gpc_cp: report.gpc_disable_cp_after,
+            opt_gpc_def: report.gpc_defective_after,
+            ctrl_gpc: report.gpc_ctrl_after,
+            gr_topo: 0x0402_0003,
+            ring_enum_gpc: 3,
+            status_tpc: report.status_after,
+            pes_opt: report.pes_opt_after,
+            pes_opt_cp: report.pes_opt_cp_after,
+            pes_ctrl: [0, 0x1, 0, 0, 0, 0, 0],
+            pes_status: [0x4, 0x5, 0x4, 0, 0, 0, 0],
+        };
+        assert_eq!(
+            cf::turing_post_flr_check(tu116, &report, &regs),
+            Ok(()),
+            "unlock={unlock:?}"
+        );
+        // Disabling the PES that holds the active TPC (PES1) is rejected
+        // even if the raw disabled mask has an all-DEF-looking bit.
+        let mut bad = regs;
+        bad.pes_status[1] = 0x7;
+        assert_eq!(
+            cf::turing_post_flr_check(tu116, &report, &bad),
+            Err("pes-status")
+        );
+        let mut bad = regs;
+        bad.pes_ctrl[1] = 0x2;
+        assert_eq!(
+            cf::turing_post_flr_check(tu116, &report, &bad),
+            Err("pes-status")
+        );
+    }
+}
+
+#[test]
+fn tpc_edit_gpc_unlock_keeps_all_def_pes_disabled_tu102() {
+    // 6-TPC die (3 PES/GPC): GPC0.TPC0/1 [DEF], TPC2..5 healthy [OFF].
+    // Contiguous PES0 (TPC0/1) stays disabled; PES1/PES2 clear. The
+    // post-FLR check accepts either contiguous or modulo-3 pairing for
+    // 6-TPC dies while still rejecting a disabled PES with an active TPC.
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x03);
+    hw.gpc_openable = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        Some(b"all-off"),
+        None,
+        Some(b"all-off"),
+        None,
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.resolved_unlock[0], 0x3c);
+    assert_eq!(report.status_after[0], 0x03);
+    assert_eq!(report.pes_opt_before, 0x7);
+    assert_eq!(report.pes_opt_after, 0x1);
+    assert_eq!(report.pes_opt_cp_before, 0x7);
+    assert_eq!(report.pes_opt_cp_after, 0x1);
+    assert_eq!(report.pes_status_before[0], 0x7);
+    assert_eq!(report.pes_status_after[0], 0x1);
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE), Some(&0x1));
+    assert_eq!(hw.mmio.get(&cf::FUSE_OPT_PES_DISABLE_CP), Some(&0x1));
+    assert_eq!(hw.mmio.get(&cf::FUSE_STATUS_OPT_PES_GPC0), Some(&0x1));
+
+    let tu102 = cf::tpc_die_layout(0x1620_0000).unwrap();
+    let regs = cf::TpcPostFlrRegs {
+        en_sw: 1,
+        stat_gpc: report.stat_gpc_after,
+        opt_gpc: report.gpc_disable_after,
+        opt_gpc_cp: report.gpc_disable_cp_after,
+        opt_gpc_def: report.gpc_defective_after,
+        ctrl_gpc: report.gpc_ctrl_after,
+        gr_topo: 0x0603_0006,
+        ring_enum_gpc: 6,
+        status_tpc: report.status_after,
+        pes_opt: report.pes_opt_after,
+        pes_opt_cp: report.pes_opt_cp_after,
+        pes_ctrl: [0x1, 0, 0, 0, 0, 0, 0],
+        pes_status: [0x1, 0, 0, 0, 0, 0, 0],
+    };
+    assert_eq!(cf::turing_post_flr_check(tu102, &report, &regs), Ok(()));
+    let mut bad = regs;
+    bad.pes_status[0] = 0x3;
+    assert_eq!(
+        cf::turing_post_flr_check(tu102, &report, &bad),
+        Err("pes-status")
+    );
+}

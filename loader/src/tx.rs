@@ -1622,12 +1622,14 @@ fn tpc_edit_fail_closed_rollback(
     ok
 }
 
-/// Pass 2 after the whole-GPC FLR (issue #415): re-arm GPU BME, re-ignite
-/// FWSEC when the FLR wiped WPR2, re-publish WprMeta on fresh DMA buffers,
-/// fire the same booter/V67 payload, verify execution, write SS0/SS1, and
-/// restore the stock signature on the host meta page before releasing.
+/// Turing Pass 2 after FLR: re-arm GPU BME, re-ignite FWSEC when the FLR
+/// wiped WPR2, re-publish WprMeta on fresh DMA buffers, fire the same
+/// booter/V67 payload, verify execution, optionally write SS0/SS1 (TU10x
+/// FEAT path only; TU11x reopens its four fuse-shadow PLM gates and leaves
+/// the FEAT block untouched), and restore the stock signature on the host
+/// meta page before releasing.
 #[cfg(feature = "tx")]
-fn tu10x_pass2_reignite(
+fn turing_pass2_reignite(
     gpu: &TxGpu,
     assets: &TxAssets,
     layout: &crate::tx_fwsec::LayoutOut,
@@ -1636,29 +1638,31 @@ fn tu10x_pass2_reignite(
     boot: &crate::tx_booter::BootDesc,
     sig_size: usize,
     stock_dev: u64,
+    label: &str,
+    restore_selectors: bool,
 ) -> bool {
     use crate::tx_booter as tb;
     let cmd_pre = gpu.pci.config_read_u16(0x04);
     gpu.pci.cfg_write_u16(0x04, cmd_pre | 0x0004);
     let cmd_rb = gpu.pci.config_read_u16(0x04);
-    info!("TU10X-PASS2: GPU BME re-armed (cmd={cmd_pre:#06x} -> {cmd_rb:#06x})");
+    info!("{label}: GPU BME re-armed (cmd={cmd_pre:#06x} -> {cmd_rb:#06x})");
     if cmd_rb & 0x0004 == 0 {
-        info!("TU10X-PASS2: BME did not stick - aborting before FWSEC/Booter");
+        info!("{label}: BME did not stick - aborting before FWSEC/Booter");
         return false;
     }
     let wpr_hi = gpu.read32_raw(crate::tx::regs::WPR2_HI);
     if (wpr_hi >> 4) == 0 {
         let Some(bl) = assets.bl.as_ref() else {
-            info!("TU10X-PASS2: \\sec2_bl_tu10x.bin missing - cannot re-ignite FWSEC");
+            info!("{label}: sec2_bl asset missing - cannot re-ignite FWSEC");
             return false;
         };
         if let Err(e) = crate::tx_fwsec::fwsec_ignite_tu10x(gpu, layout, bl, false) {
-            info!("TU10X-PASS2: FWSEC re-ignition failed ({e:?})");
+            info!("{label}: FWSEC re-ignition failed ({e:?})");
             return false;
         }
-        info!("TU10X-PASS2: FWSEC re-ignited, WPR2 up");
+        info!("{label}: FWSEC re-ignited, WPR2 up");
     } else {
-        info!("TU10X-PASS2: WPR2 already up (hi={wpr_hi:#x}) - skipping FWSEC");
+        info!("{label}: WPR2 already up (hi={wpr_hi:#x}) - skipping FWSEC");
     }
     let sig2 = gpu.pci.dma_alloc(sig_size.max(4096));
     let meta2 = gpu.pci.dma_alloc(tb::WPR_META_SIZE);
@@ -1668,7 +1672,7 @@ fn tu10x_pass2_reignite(
         (Ok(s), Ok(m), Ok(b), Ok(r)) => (s, m, b, r),
         (s, m, b, r) => {
             info!(
-                "TU10X-PASS2: DMA alloc failed (sig={:?} meta={:?} boot={:?} radix={:?})",
+                "{label}: DMA alloc failed (sig={:?} meta={:?} boot={:?} radix={:?})",
                 s.as_ref().err(),
                 m.as_ref().err(),
                 b.as_ref().err(),
@@ -1730,20 +1734,26 @@ fn tu10x_pass2_reignite(
                 let mv2 = unsafe { core::slice::from_raw_parts(meta2.host, tb::WPR_META_SIZE) };
                 ok = tb::verify_execution_tu10x(gpu, &assets.family, true, mv2).is_ok();
                 if ok {
-                    info!("TU10X-PASS2: Booter verified");
-                    if let Err(e) = tb::write_selector(gpu, "SS0", tb::TU10X_FEAT_SS0, tb::SS0_UNLOCK) {
-                        info!("TU10X-PASS2: SS0 write failed ({e:?})");
-                        ok = false;
-                    }
-                    if let Err(e) = tb::write_selector(gpu, "SS1", tb::TU10X_FEAT_SS1, tb::SS1_UNLOCK) {
-                        info!("TU10X-PASS2: SS1 write failed ({e:?})");
-                        ok = false;
+                    info!("{label}: Booter verified");
+                    if restore_selectors {
+                        if let Err(e) =
+                            tb::write_selector(gpu, "SS0", tb::TU10X_FEAT_SS0, tb::SS0_UNLOCK)
+                        {
+                            info!("{label}: SS0 write failed ({e:?})");
+                            ok = false;
+                        }
+                        if let Err(e) =
+                            tb::write_selector(gpu, "SS1", tb::TU10X_FEAT_SS1, tb::SS1_UNLOCK)
+                        {
+                            info!("{label}: SS1 write failed ({e:?})");
+                            ok = false;
+                        }
                     }
                 } else {
-                    info!("TU10X-PASS2: Booter verification failed");
+                    info!("{label}: Booter verification failed");
                 }
             }
-            Err(e) => info!("TU10X-PASS2: booter fire failed ({e:?})"),
+            Err(e) => info!("{label}: booter fire failed ({e:?})"),
         }
         unsafe {
             let m = core::slice::from_raw_parts_mut(meta2.host, tb::WPR_META_SIZE);
@@ -1751,19 +1761,25 @@ fn tu10x_pass2_reignite(
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
     } else {
-        info!("TU10X-PASS2: meta repack failed");
+        info!("{label}: meta repack failed");
     }
     let _ = sig2.release(gpu.pci);
     let _ = meta2.release(gpu.pci);
     let _ = boot2.release(gpu.pci);
     let _ = radix2.dma.release(gpu.pci);
     if ok {
-        let plm = gpu.read32_raw(tb::TU10X_FEAT_PLM);
-        let ss0 = gpu.read32_raw(tb::TU10X_FEAT_SS0);
-        let ss1 = gpu.read32_raw(tb::TU10X_FEAT_SS1);
-        info!(
-            "TU10X-PASS2: POST-PASS2 FEAT_PLM={plm:#010x} SS0={ss0:#010x} SS1={ss1:#010x} (Booter verified & SS0/SS1 restored; stock signature restored on the Pass 2 meta page)"
-        );
+        if restore_selectors {
+            let plm = gpu.read32_raw(tb::TU10X_FEAT_PLM);
+            let ss0 = gpu.read32_raw(tb::TU10X_FEAT_SS0);
+            let ss1 = gpu.read32_raw(tb::TU10X_FEAT_SS1);
+            info!(
+                "{label}: POST-PASS2 FEAT_PLM={plm:#010x} SS0={ss0:#010x} SS1={ss1:#010x} (Booter verified & SS0/SS1 restored; stock signature restored on the Pass 2 meta page)"
+            );
+        } else {
+            info!(
+                "{label}: POST-PASS2 Booter verified and PLM gates re-opened; stock signature restored on the Pass 2 meta page"
+            );
+        }
     }
     ok
 }
@@ -1855,7 +1871,7 @@ fn run_tu10x_gpc_two_pass(
     // Always run Pass 2 before the verdict (issue #415 order): FLR closes the
     // fuse PLM gates too, so Pass 2 is what re-opens FEAT/DEBUG/FLOORSWEEP
     // for selectors AND for the fail-closed shadow-restore rollback.
-    let pass2_ok = tu10x_pass2_reignite(
+    let pass2_ok = turing_pass2_reignite(
         gpu,
         assets,
         booter_layout,
@@ -1864,6 +1880,8 @@ fn run_tu10x_gpc_two_pass(
         boot,
         sig_size,
         stock_dev,
+        "TU10X-PASS2",
+        true,
     );
     if post_flr.is_err() || !pass2_ok {
         info!(
@@ -3249,6 +3267,35 @@ pub fn run_transaction(
                 );
                 if let Err(reason) = turing_gpc_post_flr_verify(gpu, tpc_layout, report, "POST-FLR-TU11X") {
                     info!("TU11X-GEN3: post-FLR topology verification FAILED ({reason}) - fail-closed rollback follows");
+                    // The clean post-Gen3 FLR closes FLOORSWEEP_PLM while
+                    // preserving the fuse shadows; without reopening the
+                    // four gates every rollback shadow write is dropped by
+                    // PLM (issue #536: 5/6 writes failed, the corrective FLR
+                    // was skipped and Windows received a half-edited card).
+                    // Re-ignite the same four-gate payload through a Turing
+                    // Pass 2 (FWSEC + Booter/V67) before restoring shadows.
+                    if crate::tu11x_fuse_host::four_gates_open(gpu) {
+                        info!("TU11X-GEN3: rollback PLM gates still open - restoring pre-edit shadows directly");
+                    } else {
+                        info!("TU11X-GEN3: post-FLR PLM gates closed - re-igniting the four-gate payload to reopen the shadow write window");
+                        let reopened = turing_pass2_reignite(
+                            gpu,
+                            assets,
+                            &layout,
+                            &hdr,
+                            booter_view,
+                            &boot,
+                            sig_size,
+                            stock_dma.dev,
+                            "TU11X-ROLLBACK-GATE",
+                            false,
+                        );
+                        info!(
+                            "TU11X-GEN3: rollback gate reopen {} (four_plm_gates_open={})",
+                            if reopened { "verified" } else { "FAILED" },
+                            crate::tu11x_fuse_host::four_gates_open(gpu)
+                        );
+                    }
                     let _ = tpc_edit_fail_closed_rollback(
                         gpu,
                         assets,
