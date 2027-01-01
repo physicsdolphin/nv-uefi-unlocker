@@ -1074,6 +1074,8 @@ sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --
 - Xid 只统计目标 BDF（或无 PCI tag）的 dmesg 行；dmesg 不可读时提示手工查 `journalctl -k`。
 - `--dry-run` 只读，且不能与 `--force-diag`/`--fuse-json` 等写入参数同用。
 
+为什么 SBR 是必要步骤（只重载模块时 CUDA 仍只认 20 SM、FLR 失败而 SBR 成功的 #555 同 boot 对照）见 [Linux OVR 热重载：机理与 #555 现场证据](linux-ovr-hot-reload.md)（[English](linux-ovr-hot-reload.en.md)）。
+
 <a id="cmp-mining-hot-reset"></a>
 
 ## 30HX / 40HX / 50HX 矿卡上，为什么不能靠 Windows Hot Reset 找回 Gen3？
