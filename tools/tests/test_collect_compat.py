@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -19,15 +20,108 @@ class CollectCompatTests(unittest.TestCase):
         self.addCleanup(log.unlink, missing_ok=True)
         return log
 
-    def profile(self, lines, *, encoding="utf-8", additional_logs=()):
+    def profile(self, lines, *, encoding="utf-8", additional_logs=(), redact_local=False):
         logs = [self.write_log(block, encoding) for block in (lines, *additional_logs)]
+        return self.profile_from_logs(logs, redact_local=redact_local)
+
+    def profile_from_logs(self, logs, *, redact_local=False):
         output = logs[0].with_suffix(".json")
         self.addCleanup(output.unlink, missing_ok=True)
         command = [sys.executable, "-B", str(TOOL), "--out", str(output)]
+        if redact_local:
+            command.append("--redact-local")
         for log in logs:
             command.extend(["--log", str(log)])
         subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8")
         return json.loads(output.read_text(encoding="utf-8"))
+
+    def test_redact_local_keeps_ga104_evidence_and_source_hashes(self):
+        # 合成的双文件样本，覆盖 PowerShell 的 UTF-16 输出及带颜色的库存行。
+        inventory = [
+            "OS: Windows 11",
+            "GPU 1: NVIDIA GeForce RTX 3060",
+            "GPU 1 PCI: 10de:2487 SUBSYS 13A7196E BDF 0a:00.0",
+            "GPU 1 driver: 621.01",
+            "GPU 1 VBIOS: 94.04.71.40.22 (nvapi)",
+            "\x1b[32mDISK:\x1b[0m #0 test  GUID=11111111-2222-3333-4444-555555555555",
+            "PART: disk 0 private-label part1 GUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "DISK: #1 test MBR-SIG=1234abcd",
+            "PART: disk 1 /home/example-user ext4",
+        ]
+        readings = [
+            r"===== GPU 1/1: PCI\VEN_10DE&DEV_2487 =====",
+            "PMC_BOOT_0 = 0xb74000a1",
+            "0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00400080",
+            "PDI (0x820344/48) = 0x11112222/0x33334444 -> 0x3333444411112222",
+            "FINAL: read-only run complete",
+        ]
+        logs = [self.write_log(inventory, "utf-16"), self.write_log(readings, "utf-8")]
+        original = [p.read_bytes() for p in logs]
+        full = self.profile_from_logs(logs)
+        self.assertEqual([s["file"] for s in full["sources"]], list(map(str, logs)))
+        self.assertEqual(len(full["platform"]["disks"]), 2)
+        self.assertEqual(len(full["platform"]["partitions"]), 2)
+
+        reduced = self.profile_from_logs(logs, redact_local=True)
+        self.assertEqual([p.read_bytes() for p in logs], original)
+        self.assertEqual(reduced["sources"], [
+            {"file": f"log-{i}", "sha256": hashlib.sha256(data).hexdigest()}
+            for i, data in enumerate(original, 1)])
+        self.assertEqual(reduced["platform"], {"os": "Windows 11"})
+        self.assertEqual(reduced["loader_verdicts"], ["FINAL: read-only run complete"])
+        self.assertEqual(reduced["gpus"], full["gpus"])
+        gpu, = reduced["gpus"]
+        self.assertEqual(gpu["device_id"], "10de:2487")
+        self.assertEqual(gpu["fields"]["PMC_BOOT_0"]["value"], 0xb74000a1)
+        self.assertEqual(gpu["fields"]["0x823xxx amp/ada/gb  READOUT_1"]["value"], 0x00400080)
+
+    def test_redact_local_ignores_sensitive_rows_before_field_and_verdict_parsing(self):
+        profile = self.profile([
+            "GPU 1 PCI: 10de:2487 BDF 0a:00.0",
+            'PART: disk 0 "RESULT: private-label" part1',
+            'PART: disk 1 "PCI 0000:04:00.0 10de:24a0 class 000300" part1',
+            "DISK: #0 GPU 10de:28a0",
+            "RESULT: FINGERPRINT PDI=0x3333444411112222",
+            "SAMPLE FEAT_PDI_0 = 0x11112222 [ok]",
+            "SAMPLE FEAT_PDI_1 = 0x33334444 [ok]",
+            "SAMPLE FEAT 0x00820344 = 0x11112222 [ok]",
+            "RESULT: 0x820348=0x33334444",
+            "SAMPLE FEAT_OVR_PLM = 0xffffff8f [ok]",
+            "FINAL: complete",
+        ], redact_local=True)
+        gpu, = profile["gpus"]
+        self.assertEqual(gpu["device_id"], "10de:2487")
+        self.assertEqual(gpu["fields"], {"FEAT_OVR_PLM": {"value": 0xffffff8f, "bucket": "ok"}})
+        self.assertEqual(profile["loader_verdicts"], ["FINAL: complete"])
+
+    def test_redact_local_preserves_card_boundaries_on_pdi_tagged_headers(self):
+        profile = self.profile([
+            "GPU 1 PCI: 10de:2487 BDF 0a:00.0",
+            "GPU 2 PCI: 10de:28e0 BDF 04:00.0 PDI=private",
+            "GPU 2 driver: 621.01",
+            r"===== GPU 1/2: PCI\VEN_10DE&DEV_2487 =====",
+            "PMC_BOOT_0 = 0xb74000a1",
+            r"===== GPU 2/2: PCI\VEN_10DE&DEV_28E0 PDI=private =====",
+            "SS1 = 0x00000005",
+        ], redact_local=True)
+        first, second = profile["gpus"]
+        self.assertEqual((first["device_id"], list(first["fields"])), ("10de:2487", ["PMC_BOOT_0"]))
+        self.assertEqual((second["device_id"], list(second["fields"])), ("10de:28e0", ["SS1"]))
+        self.assertEqual((second["bdf"], second["driver"]), ("04:00.0", "621.01"))
+        self.assertNotIn("private", json.dumps(profile))
+
+    def test_rejects_an_input_as_output(self):
+        first = self.write_log(["GPU 1 PCI: 10de:2487"], "utf-8")
+        second = self.write_log(["PMC_BOOT_0 = 0xb74000a1"], "utf-16")
+        original = second.read_bytes()
+        for options in ([], ["--redact-local"]):
+            with self.subTest(options=options):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(TOOL), "--log", str(first), "--log", str(second),
+                     *options, "--out", str(second)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--out", result.stderr)
+                self.assertEqual(second.read_bytes(), original)
 
     def test_nvidia_pci_header_keeps_valid_identity(self):
         profile = self.profile([r"===== GPU 1/1: PCI\VEN_10DE&DEV_28A0&SUBSYS_000110DE ====="])

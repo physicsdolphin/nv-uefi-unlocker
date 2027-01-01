@@ -37,19 +37,28 @@ shared one. Out of scope by design: sections naming several distinct
 NVIDIA ids keep the previous section instead of guessing, and
 same-device-id sections share one bucket.
 
-Output schema nvuu-compat-profile/2; sources carry per-file SHA-256 so a
-profile can be checked against the attached logs later.
+Output schema nvuu-compat-profile/2. With --redact-local, the JSON uses
+log-1, log-2, ... in input order instead of source paths and omits DISK,
+PART and PDI-tagged rows. SHA-256 still covers each original input file.
+Review the remaining text, including notes and loader verdicts, before
+sharing. The original logs are unchanged.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
 
 # 剥离终端捕获日志中的 ANSI SGR 颜色转义序列。
 ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+# 盘符、卷标、挂载点和分区标识都在 DISK/PART 行。PDI 也可能出现在
+# FINGERPRINT 或带前缀的字段名中，例如 FUSE_PDI_0。
+STORAGE_ROW_RE = re.compile(r"^\s*(?:DISK|PART):", re.I)
+PDI_RE = re.compile(
+    r"(?<![a-z0-9])(?:PDI[01]?(?![a-z0-9])|0x0*82034[48](?=\s*[:=/]))", re.I)
 
 # loader.log SAMPLE lines carry 32-bit register reads: "SAMPLE <name> = 0x<value> [bucket]"
 SAMPLE_RE = re.compile(r"SAMPLE\s+(.+?)\s*=\s*(0x[0-9a-fA-F]{1,8})\b(?:\s*\[(\w+)\])?")
@@ -161,18 +170,22 @@ def conflicts_with_non_display(devid: int, bdf: str, non_display_bdfs: dict) -> 
     return bdf in addresses
 
 
-def clean_line(line: str) -> str:
+def clean_line(line: str, *, redact_local: bool = False) -> str:
     # 剥离终端捕获日志中的 ANSI 颜色转义序列与行尾换行符，保持与纯文本管道输出一致。
-    return ANSI_SGR_RE.sub("", line.rstrip("\r\n"))
+    line = ANSI_SGR_RE.sub("", line.rstrip("\r\n"))
+    # 三轮扫描都先过滤，避免卷标里的 GPU 或 RESULT: 被当成设备或判定。
+    if redact_local and STORAGE_ROW_RE.match(line):
+        return ""
+    return line
 
 
 def collect_pci_topology(path: str, display_ids: set, non_display_bdfs: dict,
-                         full_bdf_dids: dict) -> None:
+                         full_bdf_dids: dict, *, redact_local: bool = False) -> None:
     # 预扫描全部日志中的 PCI 枚举、Linux inventory `PCI DEV:` 与带完整 BDF 的提示行，
     # 以保证跨多文件、乱序 `--log` 输入时的非显示功能排除与逐卡 BDF 归属一致。
     with open_log(path) as f:
         for raw_line in f:
-            line = clean_line(raw_line)
+            line = clean_line(raw_line, redact_local=redact_local)
             em = PCI_ENUM_RE.search(line)
             if em:
                 bdf = em.group(1).lower()
@@ -233,7 +246,8 @@ def resolve_linux_section_did(bdf: str, full_bdf_dids: dict,
 
 def collect_inventory(path: str, platform: dict, gpus: dict,
                       non_display_bdfs: dict,
-                      short_bdf_dids: dict | None = None) -> None:
+                      short_bdf_dids: dict | None = None, *,
+                      redact_local: bool = False) -> None:
     """Parse the ssdiag 0.7.0 / diag-unlock inventory block out of one log.
 
     `gpus` maps device-id -> {desc, subsys, bdf, family, verdict, vbios,
@@ -243,7 +257,10 @@ def collect_inventory(path: str, platform: dict, gpus: dict,
         idx = {}  # GPU index n -> device id (from the PCI line)
         descs = {}  # Inventory indices are local to each log.
         for raw_line in f:
-            line = clean_line(raw_line)
+            line = clean_line(raw_line, redact_local=redact_local)
+            # GPU PCI 行只取结构化的 PCI 字段，保留序号到设备的映射。
+            if redact_local and PDI_RE.search(line) and not INV_PCI_RE.match(line):
+                continue
             for key, rex in INV_PLATFORM_RES.items():
                 m = rex.match(line)
                 if m and key not in platform:
@@ -323,13 +340,14 @@ def open_log(path: str):
 def collect(path: str, fields_by_device: dict, verdicts: list,
             hints: set, display_ids: set, non_display_bdfs: dict,
             full_bdf_dids: dict | None = None,
-            short_bdf_dids: dict | None = None) -> None:
+            short_bdf_dids: dict | None = None, *,
+            redact_local: bool = False) -> None:
     # fields_by_device maps device id (int) -> field bucket; the None key is
     # the shared bucket for headerless logs (loader.log, pre-section dumps).
     current_did = None  # section context: per-file, reset between --log inputs
     with open_log(path) as f:
         for raw_line in f:
-            line = clean_line(raw_line)
+            line = clean_line(raw_line, redact_local=redact_local)
             em = PCI_ENUM_RE.search(line)
             if em:
                 # authoritative: enumeration line with class code
@@ -390,6 +408,9 @@ def collect(path: str, fields_by_device: dict, verdicts: list,
                     hints.add((did, ""))
                 if len(set(win_dids)) == 1:
                     current_did = win_dids[0]
+            # 先更新逐卡分段，再过滤 PDI，避免下一张卡的字段串入上一张卡。
+            if redact_local and PDI_RE.search(line):
+                continue
             sm = SAMPLE_RE.search(line)
             if sm:
                 name, val = sm.group(1).strip(), int(sm.group(2), 16)
@@ -432,8 +453,13 @@ def main() -> int:
                          "inventory block (when present) fills the "
                          "structured platform object instead")
     ap.add_argument("--note", default="", help="free-form context")
+    ap.add_argument("--redact-local", action="store_true",
+                    help="omit DISK, PART and PDI-tagged rows and replace source paths "
+                         "with log-N labels in JSON. Review other text before sharing")
     ap.add_argument("--out", default="compat-profile.json")
     args = ap.parse_args()
+    if os.path.exists(args.out) and any(os.path.samefile(args.out, path) for path in args.log):
+        ap.error("--out must be a separate file from every --log input")
 
     fields_by_device: dict = {}
     verdicts: list = []
@@ -448,15 +474,17 @@ def main() -> int:
     # 三阶段顺序扫描，确保任意 `--log` 参数顺序下都能先收集完整 PCI 拓扑与 inventory 映射，
     # 再完成 Linux `<full_bdf>:` 与 Windows 逐卡字段归属。
     for path in args.log:
-        collect_pci_topology(path, display_ids, non_display_bdfs, full_bdf_dids)
-    for path in args.log:
+        collect_pci_topology(path, display_ids, non_display_bdfs, full_bdf_dids,
+                             redact_local=args.redact_local)
+    for i, path in enumerate(args.log, 1):
         collect_inventory(path, inv_platform, inv_gpus, non_display_bdfs,
-                          short_bdf_dids=short_bdf_dids)
-        sources.append({"file": path, "sha256": sha256_file(path)})
+                          short_bdf_dids=short_bdf_dids, redact_local=args.redact_local)
+        label = f"log-{i}" if args.redact_local else path
+        sources.append({"file": label, "sha256": sha256_file(path)})
     for path in args.log:
         collect(path, fields_by_device, verdicts, hints, display_ids,
                 non_display_bdfs, full_bdf_dids=full_bdf_dids,
-                short_bdf_dids=short_bdf_dids)
+                short_bdf_dids=short_bdf_dids, redact_local=args.redact_local)
     devids = display_ids | {int(d, 16) for d in inv_gpus}
     devids.update(did for did, bdf in hints
                   if not conflicts_with_non_display(did, bdf, non_display_bdfs))
