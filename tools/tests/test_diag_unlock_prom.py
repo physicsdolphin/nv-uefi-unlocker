@@ -289,6 +289,59 @@ class DiagUnlockPromBitTests(unittest.TestCase):
         self.assertEqual((e1["desc_ver"], e1["encrypted"]), (3, True))
         self.assertEqual(e1["meta"]["sig_count"], 2)
 
+    def test_prom_bit_vn_expansion_header_and_v3_fwsec(self):
+        # 实测 GA104 (10de:2487, VBIOS 94.04.71.40.22) 布局：
+        # 0x00 PCIR + 0x03 EFI PCIR + 0xE0 NPDS 使用 NVIDIA "VN" (0x4E56) 头而非 0xAA55。
+        rom = bytearray(0x3000)
+        write_pci_rom(rom, 0x000, b"PCIR", 0x00, 2)
+        write_pci_rom(rom, 0x400, b"PCIR", 0x03, 3)
+        write_pci_rom(rom, 0xA00, b"NPDS", 0xE0, 4)
+        rom[0xA00:0xA02] = b"VN"
+        # Bogus "VN" header with non-0xE0 code_type must not pollute rom_images
+        write_pci_rom(rom, 0x1600, b"PCIR", 0x00, 2)
+        rom[0x1600:0x1602] = b"VN"
+
+        write_bit(rom, 0x100, 0x0200)
+        struct.pack_into("<I", rom, 0x200, 0x1400)
+        tbl = 0x1A00
+        rom[tbl : tbl + 4] = bytes([1, 6, 6, 2])
+        rom[tbl + 6] = 0x45
+        rom[tbl + 7] = 0x07
+        struct.pack_into("<I", rom, tbl + 8, 0x1600)
+        struct.pack_into("<I", rom, 0x1C00, (44 << 16) | (3 << 8) | 0x01)
+        struct.pack_into("<I", rom, 0x1C04, 0xE900)
+        struct.pack_into("<I", rom, 0x1C08, 0x5A4)
+        struct.pack_into("<H", rom, 0x1C00 + 36, 0x0400)
+        rom[0x1C00 + 38] = 9
+        rom[0x1C00 + 39] = 3
+        struct.pack_into("<H", rom, 0x1C00 + 40, 0x0007)
+
+        rom[tbl + 12] = 0x85
+        rom[tbl + 13] = 0x07
+        struct.pack_into("<I", rom, tbl + 14, 0x1700)
+        struct.pack_into("<I", rom, 0x1D00, (44 << 16) | (3 << 8) | 0x01)
+        struct.pack_into("<I", rom, 0x1D04, 0xE900)
+        struct.pack_into("<I", rom, 0x1D08, 0x5A4)
+        struct.pack_into("<H", rom, 0x1D00 + 36, 0x0400)
+        rom[0x1D00 + 38] = 9
+        rom[0x1D00 + 39] = 3
+        struct.pack_into("<H", rom, 0x1D00 + 40, 0x0007)
+
+        rep = self.mod.parse_prom_bit(bytes(rom))
+        self.assertIsNone(rep["error"])
+        self.assertEqual(len(rep["rom_images"]), 3)
+        self.assertEqual(rep["rom_images"][2]["offset"], 0xA00)
+        self.assertEqual(rep["rom_images"][2]["code_type"], 0xE0)
+        self.assertEqual(rep["expansion_off"], 0x600)
+        self.assertEqual(rep["adjust"], 0x600)
+        tbl_rep, = rep["ucode_tables"]
+        self.assertEqual(tbl_rep["table_off"], 0x1A00)
+        e0, e1 = tbl_rep["entries"]
+        self.assertEqual((e0["kind"], e0["app_id"], e0["target_id"], e0["desc_off"], e0["desc_ver"], e0["encrypted"]),
+                         ("readable", 0x45, 0x07, 0x1C00, 3, False))
+        self.assertEqual((e1["kind"], e1["app_id"], e1["target_id"], e1["desc_off"], e1["desc_ver"], e1["encrypted"]),
+                         ("readable", 0x85, 0x07, 0x1D00, 3, False))
+
     def test_prom_bit_rejects_unreadable_and_bad_checksum(self):
         self.assertEqual(self.mod.parse_prom_bit(b"\x00" * 64)["error"], "unreadable")
         self.assertEqual(self.mod.parse_prom_bit(b"\xff" * 64)["error"], "unreadable")

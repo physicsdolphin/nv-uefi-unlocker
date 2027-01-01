@@ -15804,8 +15804,10 @@ fn prom_le32(d: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?))
 }
 
-fn prom_pcir_info(rom: &[u8], off: usize) -> Option<PromRomImage> {
-    if rom.get(off..off + 2) != Some(&[0x55, 0xAA]) {
+fn prom_pcir_info_at(rom: &[u8], off: usize, require_sig: bool) -> Option<PromRomImage> {
+    let sig = rom.get(off..off + 2)?;
+    let is_vn = sig == [0x56, 0x4E]; // NVIDIA "VN" (0x4E56) 0xE0 expansion subimage header
+    if require_sig && sig != [0x55, 0xAA] && !is_vn {
         return None;
     }
     let pcir_rel = prom_le16(rom, off + 0x18)? as usize;
@@ -15819,6 +15821,9 @@ fn prom_pcir_info(rom: &[u8], off: usize) -> Option<PromRomImage> {
     let slen = prom_le16(pci, 0x0A)? as usize;
     let mut sub = prom_le16(pci, 0x10)? as usize;
     let code_type = pci[0x14];
+    if require_sig && is_vn && code_type != 0xE0 {
+        return None;
+    }
     let npde_at = (p.checked_add(slen)?.checked_add(0xF)?) & !0xF;
     if rom.get(npde_at..npde_at + 4) == Some(b"NPDE".as_slice()) {
         if let (Some(len), Some(sub_len)) = (prom_le16(rom, npde_at + 6), prom_le16(rom, npde_at + 8)) {
@@ -15836,11 +15841,21 @@ fn prom_pcir_info(rom: &[u8], off: usize) -> Option<PromRomImage> {
     })
 }
 
+fn prom_pcir_info(rom: &[u8], off: usize) -> Option<PromRomImage> {
+    prom_pcir_info_at(rom, off, true)
+}
+
 fn prom_find_expansion(image: &[u8]) -> Option<usize> {
+    if image.get(0..2) != Some(&[0x55, 0xAA]) {
+        return None;
+    }
     let mut curr = 0usize;
     let mut base_size: Option<usize> = None;
     for _ in 0..16 {
-        let info = prom_pcir_info(image, curr)?;
+        // Continuation subimages (curr > 0) follow assets::vbios / romcore::walk /
+        // loader::tx_fwsec semantics: NVIDIA 0xE0 VBIOS_EXT subimages use the
+        // "VN" (0x4E56) signature instead of 0xAA55, validated via PCIR/NPDS/RGIS.
+        let info = prom_pcir_info_at(image, curr, curr == 0)?;
         if info.code_type == 0xE0 {
             return curr.checked_sub(base_size?);
         }
@@ -22375,6 +22390,76 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn prom_bit_parses_vn_expansion_header_and_v3_fwsec() {
+        // 实测 GA104 (10de:2487, VBIOS 94.04.71.40.22) 布局：
+        // 0x00 PCIR + 0x03 EFI PCIR + 0xE0 NPDS 使用 NVIDIA "VN" (0x4E56) 头而非 0xAA55。
+        let mut rom = vec![0u8; 0x3000];
+        // Base PC-AT image at 0x000 (len = 0x400)
+        write_pci_rom(&mut rom, 0x000, b"PCIR", 0x00, 2);
+        // EFI GOP image at 0x400 (len = 0x600)
+        write_pci_rom(&mut rom, 0x400, b"PCIR", 0x03, 3);
+        // NVIDIA 0xE0 expansion image at 0xA00 with "VN" (0x56, 0x4E) signature
+        // expansion_off = 0xA00 - 0x400 = 0x600 -> adjust = 0x600
+        write_pci_rom(&mut rom, 0xA00, b"NPDS", 0xE0, 4);
+        rom[0xA00] = 0x56;
+        rom[0xA01] = 0x4E;
+        // Bogus "VN" header with non-0xE0 code_type must not pollute rom_images
+        write_pci_rom(&mut rom, 0x1600, b"PCIR", 0x00, 2);
+        rom[0x1600] = 0x56;
+        rom[0x1601] = 0x4E;
+
+        // BIT at 0x100; token 0x70 v2 raw_ptr = 0x200 -> table_rel = 0x1400 -> table_off = 0x1A00
+        write_bit(&mut rom, 0x100, 0x0200);
+        write_le32(&mut rom, 0x200, 0x1400);
+        let tbl = 0x1A00;
+        rom[tbl] = 1;
+        rom[tbl + 1] = 6;
+        rom[tbl + 2] = 6;
+        rom[tbl + 3] = 2;
+        // Slot 0: FWSEC_DBG (0x45) -> desc_rel 0x1600 -> desc_off 0x1C00 (V3 plaintext)
+        rom[tbl + 6] = 0x45;
+        rom[tbl + 7] = 0x07;
+        write_le32(&mut rom, tbl + 8, 0x1600);
+        write_le32(&mut rom, 0x1C00, (44u32 << 16) | (3u32 << 8) | 0x01);
+        write_le32(&mut rom, 0x1C04, 0xE900);
+        write_le32(&mut rom, 0x1C08, 0x5A4);
+        write_le16(&mut rom, 0x1C00 + 36, 0x0400);
+        rom[0x1C00 + 38] = 9;
+        rom[0x1C00 + 39] = 3;
+        write_le16(&mut rom, 0x1C00 + 40, 0x0007);
+        // Slot 1: FWSEC_PROD (0x85) -> desc_rel 0x1700 -> desc_off 0x1D00 (V3 plaintext)
+        rom[tbl + 12] = 0x85;
+        rom[tbl + 13] = 0x07;
+        write_le32(&mut rom, tbl + 14, 0x1700);
+        write_le32(&mut rom, 0x1D00, (44u32 << 16) | (3u32 << 8) | 0x01);
+        write_le32(&mut rom, 0x1D04, 0xE900);
+        write_le32(&mut rom, 0x1D08, 0x5A4);
+        write_le16(&mut rom, 0x1D00 + 36, 0x0400);
+        rom[0x1D00 + 38] = 9;
+        rom[0x1D00 + 39] = 3;
+        write_le16(&mut rom, 0x1D00 + 40, 0x0007);
+
+        let rep = parse_prom_bit(&rom).expect("VN-headed 0xE0 PROM should parse");
+        assert_eq!(rep.rom_images.len(), 3, "0x00 + 0x03 + VN 0xE0 (bogus non-E0 VN excluded)");
+        assert_eq!(rep.rom_images[2].offset, 0xA00);
+        assert_eq!(rep.rom_images[2].code_type, 0xE0);
+        assert_eq!(rep.expansion_off, Some(0x600));
+        assert_eq!(rep.adjust, 0x600);
+        assert_eq!(rep.ucode_tables.len(), 1);
+        let t = &rep.ucode_tables[0];
+        assert_eq!(t.table_off, 0x1A00);
+        assert_eq!(t.entries.len(), 2);
+        assert!(matches!(
+            t.entries[0],
+            PromUcodeEntry::Readable { app_id: 0x45, target_id: 0x07, desc_off: 0x1C00, desc_ver: 3, encrypted: false, .. }
+        ));
+        assert!(matches!(
+            t.entries[1],
+            PromUcodeEntry::Readable { app_id: 0x85, target_id: 0x07, desc_off: 0x1D00, desc_ver: 3, encrypted: false, .. }
+        ));
     }
 
     #[test]
