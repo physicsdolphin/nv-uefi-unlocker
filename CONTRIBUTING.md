@@ -16,6 +16,14 @@
 
 **实测数据是最有价值的贡献**：兼容性矩阵的逐卡实测完全依赖社区报告。可以用 `tools/collect_compat.py` 把 `loader.log` / ssdiag 输出归一为 JSON 附在报告里，维护者据此更新矩阵与标签。
 
+如需在 JSON 中省略磁盘和分区清单、GPU PDI 读数及输入文件名，可使用已有日志，另存为独立的输出文件。
+
+```sh
+python tools/collect_compat.py --log ssdiag.txt --redact-local --out compat-profile.json
+```
+
+同一次启动的多份日志可重复指定 `--log`。报告按输入顺序以 `log-1`、`log-2` 等代称各文件，并保留各原始文件的 SHA-256。分享前请检查其余硬件信息、备注和判定文本。原始日志仍包含标识信息。
+
 ## 提交代码前
 
 ### 构建
