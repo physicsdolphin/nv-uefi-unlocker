@@ -193,23 +193,28 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   GPC-level `OPT_GPC_DISABLE`/`OPT_GPC_DEFECTIVE` masks, and the raw
   OPT/DEFECT banks. Dies are identified from `PMC_BOOT_0` (GA100/102/103/104/
   106/107, AD102/103/104/106/107) with per-GPC physical TPC widths; the block
-  matrix marks active `[ ON]`, non-defect cuts `[OFF]` (yellow; fuse/OPT/CTRL),
+  matrix marks active `[ ON]`, cuts `[OFF]` (yellow, fuse/OPT/CTRL or unknown),
   RECONF cuts `[REC]` (orange; Ampere/Ada `RECONF & ~OVR`), protected defects
   `[DEF]` and unreadable/absent slots, using the 12-slot Ada DEF/CP/RECONF map
   (GPC7..11 relocated; see below). The write path itself is out of scope.
+  If the whole-GPC mask (`STATUS_OPT_GPC`, printed as `STAT_GPC`) reads
+  `0xbadfxxxx` or `0xffffffff`, the scan retains the raw words and withholds
+  the matrix, active counts and cut classification. The pipeline marks the
+  TPC scan as failed because it cannot distinguish a disabled GPC from
+  individual TPC cuts.
   The matrix resolves the `STATUS = OPT | (RECONF & ~OVR) | CTRL` layer for
   Ampere/Ada by reading per-GPC `OPT_TPC_GPC_RECONFIG` (`0x820788+4g` for
   GPC0..5, then `0x820B94, 0x821218, 0x82121C, 0x821238, 0x82123C, 0x82125C`
   for Ada GPC6..11) and `GPC_OVR` (`0x820a40+4g`) alongside STATUS/OPT/CTRL. A
-  tail slot with bits above the die's TPC width is rejected rather than turning
-  cells orange; unreadable RECONF/OVR words fall back to yellow.
-  An OFF cell is orange only when its OPT/CTRL bit is clear and the unmasked
-  RECONF bit explains it; OPT/CTRL precedence stays yellow. A protected
-  `[DEF]` cell keeps red `DEF` text, but its outer brackets turn orange when
-  the same TPC also has an active RECONF bit (`RECONF & ~OVR`); it is still
-  counted as a protected defect, never as a RECONF unlock candidate. Turing
-  has no
-  mapped RECONF/OVR plane (`STATUS = OPT | CTRL`), so its non-defect OFF cells
+  RECONF word with bits above the GPC's TPC width is rejected.
+  A non-defect cut in an active GPC is orange `[REC]` only when all four
+  words are readable, both OPT and CTRL bits are clear, and the unmasked
+  RECONF bit is set. A missing or unreadable word leaves the cut yellow
+  `[OFF]` on that GPC. The yellow count includes cuts of unknown origin.
+  A protected `[DEF]` cell keeps red `DEF` text. Its brackets turn orange
+  when the same TPC has an active RECONF bit (`RECONF & ~OVR`), even if
+  OPT or CTRL is unreadable. It counts only as a protected defect.
+  Turing has no mapped RECONF/OVR plane (`STATUS = OPT | CTRL`), so its OFF cells
   stay yellow and no RECONF/OVR registers are read. The `tpc` block prints
   raw `RECONF=[...] OVR=[...]` rows on Ampere/Ada, a `layers:` note, and the
   raw `TPC_RECFG_G100`, `TPC_RECFG_ADA` (`0x822800+4g`, Ada RPR RECONFIG RAM)
@@ -246,10 +251,18 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `RING_COMMAND`, `RING_START_RESULTS`, `RING_INTERRUPT_STATUS0/1`,
   `RING_PRIV_LEVEL_MASK`, `RING_RESET_PLM`, `RING_DEBUG`, `GPC_RS_MAP[0..11]`)
   are decoded with badf bucketing, and per-GPC GR unit TPC counts
-  (`0x00502608+STRIDE*g`; Turing/Ada 0x8000 dense, Hopper/Blackwell 0x10000
+  (`0x00502608+STRIDE*g`; Turing/Ampere/Ada 0x8000 dense, Hopper/Blackwell 0x10000
   window stride; Blackwell dense active-GPC slots, Hopper physical slot) are summed and compared with the `STATUS_OPT_TPC_GPC`
-  active TPC count (GPC disable mask applied). A `GR_GPC_WINDOW` block (P0
-  GPC0 power/routing probe) prints every GPC's `UNITS`
+  active TPC count (GPC disable mask applied). The `GR_UNIT_TPC` summary
+  reports `MATCH` when the totals and per-GPC counts agree. For example,
+  [GA104 #482](../../docs/evidence/issue482-2487-ga104-tpc-map-1231/GA104.txt#L664-L668)
+  has 3, 3, 4 and 4 active TPCs on GPC2 through GPC5, for a total of 14.
+  Equal totals with different per-GPC counts give `SUM MATCH, PER-GPC MISMATCH`.
+  In [GA102 #421](../../docs/evidence/issue421-2216-ga102-quadro-resense-1230/ssdiag-0.9.13-10de2216-20261230.txt#L675-L677),
+  both totals are 34. Under the reported mapping, GR counts one fewer TPC
+  on GPC2 and one more on GPC5. The per-GPC warnings show the affected rows.
+  Unequal totals give `MISMATCH`. Incomplete comparisons give `SKIPPED`.
+  A `GR_GPC_WINDOW` block (P0 GPC0 power/routing probe) prints every GPC's `UNITS`
   (`0x00502608+STRIDE*g`), `RED_SWITCH` (`0x00502614+STRIDE*g`: `PAUSE_GPC`
   bit1, `POWER_GPC` bit5, `ENABLE_GPC` bit9, `UNK11` bit11) and
   `MYINDEX/GPCID` (`0x00502618+STRIDE*g`), so a disabled GPC0 can be compared directly with

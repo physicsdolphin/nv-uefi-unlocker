@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
 
@@ -294,6 +295,60 @@ class TopologyTests(unittest.TestCase):
         out = capture_print(mod.print_topology, bar, boot0, "turing")
         self.assertIn("unit0->GPC1", out)
 
+    def test_ampere_tpc_comparison_checks_each_gpc(self):
+        mod = self.mod
+
+        def report(boot0, disabled, status, units):
+            # 限定拓扑读取范围，未列出的寄存器直接报错。
+            regs = {
+                mod.PTOP_SCAL_NUM_GPCS: len(status),
+                mod.PTOP_SCAL_TPC_GPC: mod.die_by_boot0(boot0)["widths"][0],
+                mod.GR_TOPO_UNITS: len(units),
+                mod.AMPADA_STATUS_OPT_GPC: disabled,
+                mod.OPT_GPC_DISABLE: disabled & ((1 << len(status)) - 1),
+                mod.OPT_GPC_DEFECTIVE: 0,
+                mod.RING_ENUM_GPC: len(units),
+                mod.RING_START_RESULTS: 1,
+            }
+            for addr in (mod.RING_COMMAND, mod.RING_INTERRUPT_STATUS0,
+                         mod.RING_INTERRUPT_STATUS1, mod.RING_GLOBAL_CTL,
+                         mod.RING_DEBUG, mod.RING_ENUM_LTC, mod.RING_ENUM_SYS,
+                         mod.RING_ENUM_FBP, mod.RING_RESET_PLM, mod.RING_PRIV_LEVEL_MASK):
+                regs[addr] = 0
+            for i in range(mod.GPC_RS_MAP_COUNT):
+                regs[mod.GPC_RS_MAP_BASE + 4 * i] = 0
+            for gpc, word in enumerate(status):
+                if not (disabled & (1 << gpc)):
+                    regs[mod.TPC_STATUS_BASE + 4 * gpc] = word
+            for unit, count in enumerate(units):
+                offset = mod.GR_GPC_UNIT_STRIDE * unit
+                regs[mod.GR_GPC_UNIT_BASE + offset] = count
+                regs[mod.GR_GPC_RED_SWITCH_BASE + offset] = 0x0A20
+                regs[mod.GR_GPC_MYINDEX_BASE + offset] = unit * 0x101
+            bar = SimpleNamespace(rd=regs.__getitem__)
+            return capture_print(mod.print_topology, bar, boot0, "ampere")
+
+        # #421 GA102 的 GPC2、GPC5 各差一个 TPC，方向相反，总数相同。
+        status = [0x3F, 1, 0, 0, 0, 8, 0]
+        out = report(0xB720_00A1, 1, status, [5, 5, 6, 6, 6, 6])
+        self.assertIn("GR unit GPC2 TPC_COUNT=5 != STATUS_OPT_TPC_GPC active=6", out)
+        self.assertIn("GR unit GPC5 TPC_COUNT=6 != STATUS_OPT_TPC_GPC active=5", out)
+        self.assertIn("active=34/42 (SUM MATCH, PER-GPC MISMATCH)", out)
+
+        # #482 GA104 原始计数和模拟的互换、总数变化及两种缺失读数。
+        status = [0x3F, 0x3F, 0x31, 0x31, 0x30, 0x30]
+        for units, verdict in (
+                ([3, 3, 4, 4], "MATCH"),
+                ([4, 3, 3, 4], "SUM MATCH, PER-GPC MISMATCH"),
+                ([4, 3, 4, 4], "MISMATCH"),
+                ([4, 3, 3, 0xFFFF_FFFF], "SKIPPED")):
+            with self.subTest(units=units):
+                out = report(0xB740_00A1, 0x43, status, units)
+                self.assertIn(f"active=14/24 ({verdict})", out)
+        status[5] = 0xBADF_5040
+        out = report(0xB740_00A1, 0x43, status, [4, 3, 3, 4])
+        self.assertIn("active=10/24 (partial) (SKIPPED)", out)
+
     def test_gpc_window_buckets_badf_fields(self):
         mod = self.mod
         boot0 = 0x1620_00A1
@@ -330,6 +385,7 @@ class TopologyTests(unittest.TestCase):
         out = capture_print(mod.print_topology, bar, boot0, "turing")
         self.assertIn("GPC0  UNITS 0x00502608=0x00040006 tpc=6 w4=4", out)
         self.assertIn("RED_SWITCH 0x00502614=0xbadf5040 [PRIV_VIOLATION]", out)
+        self.assertIn("STATUS_OPT_TPC_GPC active=36/36 (MATCH)", out)
 
     def test_unknown_die_uses_ptop_and_badf_renders_safely(self):
         mod = self.mod

@@ -16,6 +16,7 @@
 - [确认倒计时被“幽灵按键”中止（卡键）](#ghost-key)
 - [怎样在系统内检查或修复解锁？](#ssdiag)
 - [OVR TPC 解锁后，为什么普通“禁用/启用”会 Code 43？](#ovr-code43)
+- [Linux 上怎么做 OVR TPC 解锁？为什么热 race 需要 secondary bus reset？](#ovr-linux)
 - [30HX / 40HX / 50HX 矿卡上，为什么不能靠 Windows Hot Reset 找回 Gen3？](#cmp-mining-hot-reset)
 - [pmxdrv.sys 的安全模型与权衡（必读披露）](#pmxdrv)
 - [杀毒软件报毒怎么办？](#av-fp)
@@ -1031,9 +1032,47 @@ ssdiag 从 OS 发现 BAR0，不接受手填物理地址；会按需唤醒停泊�
 
 **安全使用警告（2026-12-31 补充，[#416](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/416#issuecomment-8242043662)）：** 在 Ada（AD102/AD103/AD104/AD107）或实验性 GA10x 上用 `ssdiag --ovr-race` 完成 TPC RECONF 解锁后，`GPC_OVR` 会留在 `RECONF`、`RECONFIG_PLM` 保持打开。此时若用设备管理器做**普通禁用→启用**、`pnputil /restart-device`、驱动重装/升级或任何让驱动重新初始化的操作，驱动启动时 `OVR=1` 已对签名 `SEC2 AHESASC` 可见；它会把扩展拓扑与 stock fuse 拓扑比对并失败（`SEC2_MBOX0=0x9F`），Windows 报 **Code 43**（`CM_PROB_FAILED_POST_START`）。这不是显卡损坏。
 
-- **正确做法**：解锁后的每一次禁用/启用、重启设备或驱动重初始化都必须用 `ssdiag --ovr-race --sync-wpr --select <id>`（Linux 对应 `diag-unlock.py --ovr-race`），由工具完成“禁用 → Phase 1 arm `OVR=1` → 启用 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`”的三段维护窗口；不要用设备管理器的普通开关。
+- **正确做法**：解锁后的每一次禁用/启用、重启设备或驱动重初始化都必须用 `ssdiag --ovr-race --sync-wpr --select <id>`（Linux 见 [Linux 上怎么做 OVR TPC 解锁](#ovr-linux)），由工具完成“禁用 → Phase 1 arm `OVR=1` → 启用 → Phase 2 drop `OVR=0` → WPR1 lock 后 Phase 3 restore `OVR=1`”的三段维护窗口；不要用设备管理器的普通开关。
 - **已经 Code 43 的救回**：只要有基本显示输出，Code 43 的 PCI function/BAR0 通常仍映射，`RECONFIG_PLM` 仍在；管理员重新运行同一条 `ssdiag --ovr-race --sync-wpr --select <id>` 即可救回，成功判据是最终 `device PnP after trigger: ... problem=0` 与设备管理器/驱动正常。
 - **无法救回的情况**：若工具的预检拒绝（BAR0 identity 改变/映射丢失，或 `RECONFIG_PLM` 已关闭），不要反复开关；需重放 UEFI loader 事务重新打开 `RECONFIG_PLM` 并在 `OVR=0` 交棒后再跑 race。
+
+<a id="ovr-linux"></a>
+
+## Linux 上怎么做 OVR TPC 解锁？
+
+前提：本 boot 已由 UEFI loader 打开 `RECONFIG_PLM`；只支持 Ada 的 plain `[REC]` 切口（GA10x 需显式 `--gpc/--ovr-mask`）；需要 root。
+
+```bash
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr
+```
+
+Linux 的 `--ovr-race` 是完整事务（与 Windows `ssdiag --ovr-race` 同语义）：
+
+1. 只读校验 race plan（任何写入之前；`--dry-run` 到此为止并打印计划）。
+2. 卡是 live（nvidia 模块已加载或驱动已绑定）时自动把它关掉：停 GPU 服务（display-manager/sddm/gdm/lightdm、`nvidia-dcgm`/`nvidia-dcgm-exporter`/`nvidia-mps`/`nvidia-imex`/`nvidia-persistenced`/`nvidia-powerd`、`nvidia-cdi-refresh.path/.service` 等）与 GPU Docker 容器、杀本卡 `/dev/nvidiaN` 持有者（先 SIGTERM 再 SIGKILL；`--no-kill-holders` 则拒绝，PID 1 与祖先进程不杀且会导致拒绝）；快照并卸载 nvidia 模块（含 `nvidia_peermem`）；**secondary bus reset**（`reset_method=bus`，恢复原 `reset_method` 字符串；不支持时回退父桥 `reset_subordinate`；上游桥有无关从设备时拒绝）；**先修 PCI CMD**（#472，MEM+BME 读回校验；reset 后顺序为 bus reset → fix PCI CMD → post-reset 健康检查 `PMC_BOOT_0`/FEAT_PLM/SS0/SS1）；再校验一次 plan。已卸载/未绑定的卡直接使用（首次加载流程）。
+3. 跑三段 OVR race；默认 trigger 是 `modprobe nvidia NVreg_DynamicPowerManagement=0x00`（`--trigger-cmd` 只覆盖 trigger；若主机 blacklist 了 nvidia 或设了 `alias nvidia off`，传 `--trigger-cmd 'modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00'`；工具自己的模块重载会自动重试 `-C /dev/null`）；`--sync-timeout-ms` 默认 15000。
+4. RACE-OK 后要求目标卡绑定 `nvidia`，按 #237 顺序加载原模块集、设置并读回 `power/control=on`，验证 `VERDICT: UNLOCKED`、CUDA `MULTIPROCESSOR_COUNT`、NVML cores（子进程按 BDF 匹配）对照实时 TPC scan，并检查 `DynamicPowerManagement=0` 与目标 BDF 的 dmesg Xid（有 Xid/非 0 判失败）。
+5. 失败/中断时在 finally 与 SIGINT/SIGTERM/SIGHUP 里终止 trigger、恢复服务/容器/模块；若 OVR 仍置位则不加载 nvidia、不重启 GPU 相关服务（SEC2 AHESASC 会失败）；模块集只补缺（部分卸载也能恢复）。`/run/nvidia-ovr-lifecycle.state` 记录被停的服务/模块；`/run/nvidia-ovr.lock` 防并发。
+
+残留 OVR（任意 `g=0..11` 槽，不只 GPC0）会被 plan 拒绝（与 Windows 相同：`restart/clear OVR before a fresh race`）；先读全部槽再清掉非 0 的槽：
+
+```bash
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --read-offset 0x820a40-0x820a6c
+# 对每个读出非 0 的 g：地址 = 0x820a40 + 4*g
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --value 0
+```
+
+**多卡**：`--ovr-race --all-cards`（可配 `--select` 筛选）一次处理所有匹配的卡（与 Windows `--all-cards` 同名）。先对全部目标做只读 plan 校验（含 GA10x 实验 OPT probe 拒绝），任一张失败则整批不写入；Linux 的 nvidia 模块是全局的，所有卡共用**一次驱动加载窗口**，每张卡各自按自己的 `T_gsp` / WPR1-lock 做 OVR drop/restore，最后逐卡验证（Windows 用逐卡 PnP enable，Linux 是理论实现，尚未在多卡实机上验证；`--all-cards` 仅 Linux 支持）。
+
+**边界**（只在 AD107 `28a1` / Ubuntu 26.04 / 620.85.02 / loader v2.3.0-rc7 实测，见 [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)）：
+
+- 单卡已实测；`--all-cards` 多卡是理论实现（见上），未在多卡硬件验证。卡 live 时需要 systemd（检测 `/run/systemd/system` 或 PID 1 为 systemd，查询失败 fail closed）；没有 systemd 时拒绝，非 systemd 发行版请手工停 GPU 客户端、卸载 nvidia、解绑后再跑（bus reset 仍会执行）。
+- 杀本卡持有者只针对本卡 `/dev/nvidiaN` 节点，遵守 `--no-kill-holders`：给了该 flag 时存在持有者就拒绝，不会杀。
+- `CONFIG_IO_STRICT_DEVMEM=y` 且驱动已绑定时，卸载前 BAR0 不可 mmap：实测流程会把 plan 校验推迟到卸载之后，并在驱动绑定前保留一个 BAR0 映射供 race 后读回/verify 使用；`--dry-run` 需要给内核加 `iomem=relaxed`（`tools/enable-iomem-relaxed.sh`）。
+- Docker 容器自动停/启（校验 `HostConfig.DeviceRequests`+`Devices`；docker daemon/inspect 失败会拒绝）；podman/nerdctl/crictl 的 GPU 工作负载会被检测到并拒绝（查询失败也 fail closed）。
+- 卸载 nvidia 会中断所有使用该模块的 GPU 客户端；S3 会清解锁；`nvidia-cdi-refresh` 的 `Restart=on-failure` 自重启会重新加载 nvidia，必须一并停掉。
+- Xid 只统计目标 BDF（或无 PCI tag）的 dmesg 行；dmesg 不可读时提示手工查 `journalctl -k`。
+- `--dry-run` 只读，且不能与 `--force-diag`/`--fuse-json` 等写入参数同用。
 
 <a id="cmp-mining-hot-reset"></a>
 

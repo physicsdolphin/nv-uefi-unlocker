@@ -1,0 +1,9 @@
+{
+  "project": "nv-uefi-unlocker",
+  "maker": "make-usbroot.sh",
+  "families": "ad102",
+  "built": "2027-01-01T13:48:30+08:00",
+  "markers": [],
+  "tu10x_payload": null,
+  "fw_source": {"route": "badge", "driver": "595.99.02", "elf_sha256": {"gsp_ga10x.bin": "f2848c5da315a636a4b03945b9edebb762eda2140df750ce2cf140b9d4b19fc3", "gsp_tu10x.bin": "be2d93637db645dcf9c36bddb69be8cef53cb718eb7692b750ca4c3742a57812"}}
+}

@@ -255,34 +255,47 @@ Usage:
   sudo python3 diag-unlock.py --platform-window              # Stage A mirror
   sudo python3 diag-unlock.py --bar1-scan                    # read-only BAR1 probe
   python3 diag-unlock.py --inventory          # unelevated hardware snapshot
-  # Ada OVR sandwich (issue #237): doors open + OVR=0 at boot, BAR0 mapped
-  # while the probe is triggered separately; stop display-manager and unbind
-  # the card from pci-stub (or any driver) before invoking so the trigger can
-  # bind nvidia; auto WPR timing defaults (Linux GSP-RM READ+WRITE, 335ms):
-  sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
-       --trigger-cmd 'modprobe -C /dev/null nvidia'
+  # Linux complete OVR transaction (Windows parity): on a live card --ovr-race
+  # stops GPU services/containers and target-GPU holders (systemd required to
+  # restore them), unloads the run-start nvidia module set, does a PCIe
+  # secondary bus reset, fixes PCI CMD, runs the timed sandwich with the
+  # default trigger `modprobe nvidia NVreg_DynamicPowerManagement=0x00`,
+  # reloads the module set and verifies FEAT/PLM + CUDA SM + NVML cores
+  # against the live TPC scan. --dry-run validates the plan read-only.
+  sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr
   # multiple plain [REC] GPCs in one sandwich (e.g. AD102 GPC1+GPC2):
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
-       --all-rec --trigger-cmd 'modprobe -C /dev/null nvidia'
+       --all-rec
+  # all matching cards share one driver-load window and are verified per card:
+  sudo python3 diag-unlock.py --ovr-race --sync-wpr --all-cards
+  # custom trigger (blacklist / alias-off hosts need -C /dev/null; note that
+  # diag-unlock only retries -C /dev/null for its own default reload):
+  sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr \\
+       --trigger-cmd 'modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00'
   # blind timing: both delays are absolute from trigger spawn (ms); calibrate
   # your own T_gsp/WPR1-lock timestamps first (do NOT reuse sync-mode 335/1).
   # #237 AD103 example: T_gsp ~539 ms after spawn -> drop ~879, restore ~897.
   sudo python3 diag-unlock.py --bdf 0000:01:00.0 --ovr-race \\
-       --drop-ms 879 --restore-ms 897 \\
-       --trigger-cmd 'modprobe -C /dev/null nvidia'
+       --drop-ms 879 --restore-ms 897
 
-Linux OVR prep (field notes from CachyOS/Arch, issue #237 comment 8157925166):
-  - Run with nvidia/nvidia_modeset/nvidia_drm/nvidia_uvm UNLOADED and the
-    target function unbound; diag-unlock preflights both and refuses before
-    any BAR0 write. Verify: `cat /proc/modules | grep '^nvidia'` is empty and
-    `readlink /sys/bus/pci/devices/<BDF>/driver` fails (no driver symlink).
+Linux OVR manual-prep notes (non-systemd / troubleshooting; --ovr-race takes a
+live card down itself on systemd hosts):
+  - Without systemd, stop GPU clients and unload nvidia/nvidia_peermem/
+    nvidia_drm/nvidia_uvm/nvidia_modeset and unbind the target function
+    first, then rerun --ovr-race (the bus reset still runs). Verify:
+    `cat /proc/modules | grep '^nvidia'` is empty and
+    `readlink /sys/bus/pci/devices/<BDF>/driver` fails.
+  - On strict-DEVMEM kernels (`CONFIG_IO_STRICT_DEVMEM=y`) a fresh BAR0 open
+    after the driver binds fails with EINVAL. The live run keeps a BAR0
+    mapping opened while unbound across the trigger for readback/verification;
+    --dry-run needs iomem=relaxed (tools/enable-iomem-relaxed.sh).
   - Do NOT put `module_blacklist=nvidia` on the kernel cmdline: the kernel
     rejects even `modprobe -C /dev/null nvidia` with EPERM for the whole boot.
     Prefer `modprobe.blacklist=...` on a temporary boot entry plus an
     /etc/modprobe.d/ file with `blacklist <mod>` + `alias <mod> off` for
-    nvidia, nvidia_modeset, nvidia_drm, nvidia_uvm, nouveau and
-    char-major-195-*. kmod 34.4 ignores `install <mod> /bin/false` when the
-    module has an embedded `softdep: pre:` (nvidia.ko is one), so the
+    nvidia, nvidia_modeset, nvidia_drm, nvidia_uvm, nvidia_peermem, nouveau
+    and char-major-195-*. kmod 34.4 ignores `install <mod> /bin/false` when
+    the module has an embedded `softdep: pre:` (nvidia.ko is one), so the
     alias-off form is the reliable block.
   - Auto-loaders bypass modprobe.blacklist: setuid nvidia-modprobe is called
     by EGL/GL consumers (plasmalogin/kwin_wayland) and by dlopen of
@@ -308,6 +321,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 SS0_UNLOCK = 0x8888_8888
@@ -1749,6 +1764,15 @@ _FORCE_DIAG_SERVICE_UNITS = (
     "nvidia-mps",
     "nvidia-imex",
     "nvidia-powerd",
+    # nvidia-cdi-refresh.service restarts in a Restart=on-failure loop and
+    # reloads nvidia through `nvidia-ctk ... --load-kernel-modules` (#555).
+    "nvidia-cdi-refresh.path",
+    "nvidia-cdi-refresh.service",
+)
+# Display manager / greeter candidates (deduped by unit Id; display-manager
+# is usually a symlink to sddm.service).
+_FORCE_DIAG_GREETER_UNITS = (
+    "display-manager", "sddm", "gdm", "gdm3", "lightdm", "xdm", "lxdm",
 )
 _FORCE_DIAG_SERVICE_TIMEOUT = 15  # NVOC TIMEOUT_SYSFS parity
 # NVOC linux_oc_recover.sh defaults: kill /dev/nvidiaN holder processes
@@ -1763,20 +1787,116 @@ def _systemctl_found():
     return shutil.which("systemctl") is not None
 
 
+def _systemd_usable():
+    """True only when systemctl exists AND systemd is actually PID 1's manager.
+
+    A container/chroot/WSL image can ship /usr/bin/systemctl while systemd is
+    not running; `systemctl show` then fails and the quiesce pass must not
+    silently conclude there are no GPU services (restoring nothing later).
+    """
+    if not _systemctl_found():
+        return False
+    if os.path.isdir("/run/systemd/system"):
+        return True
+    try:
+        with open("/proc/1/comm") as f:
+            return f.read().strip() == "systemd"
+    except OSError:
+        return False
+
+
+def _run_deadline(argv, timeout, merge_stderr=True):
+    """Run argv with a hard deadline; output goes to a temp file, not a pipe.
+
+    A D-state child or grandchild holding the read end of a pipe can keep
+    subprocess.run's communicate() blocked after the timeout kill; a temp
+    file has no such reader. Returns (rc, output_text, timed_out); rc None on
+    timeout/exec failure. merge_stderr=False discards stderr (used for the
+    CUDA/NVML probe so library warnings cannot pollute the JSON line).
+    """
+    tmp = tempfile.TemporaryFile()
+    try:
+        try:
+            p = subprocess.Popen(argv, stdout=tmp,
+                                 stderr=(subprocess.STDOUT if merge_stderr
+                                         else subprocess.DEVNULL),
+                                 stdin=subprocess.DEVNULL)
+        except OSError as e:
+            return None, str(e), False
+        deadline = time.monotonic() + timeout
+        while True:
+            rc = p.poll()
+            if rc is not None:
+                break
+            if time.monotonic() >= deadline:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+                try:
+                    p.wait(timeout=0.5)
+                except Exception:  # noqa: BLE001 - D-state child
+                    pass
+                tmp.seek(0)
+                return None, tmp.read().decode("utf-8", "replace"), True
+            time.sleep(0.02)
+        tmp.seek(0)
+        return rc, tmp.read().decode("utf-8", "replace"), False
+    finally:
+        tmp.close()
+
+
 def _systemctl_quiet(*args, timeout=_FORCE_DIAG_SERVICE_TIMEOUT):
     """Run systemctl quiet; returns (rc, timed_out); rc None if it could not run."""
-    try:
-        r = subprocess.run(
-            ["systemctl", *args],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-        )
-        return r.returncode, False
-    except subprocess.TimeoutExpired:
+    rc, _out, timed_out = _run_deadline(["systemctl", *args], timeout)
+    return rc, timed_out
+
+
+def _systemctl_show(unit, timeout=_FORCE_DIAG_SERVICE_TIMEOUT):
+    """systemctl show state dict (Id/LoadState/ActiveState/SubState).
+
+    Returns (dict-or-None, timed_out); None means systemctl could not run.
+    """
+    rc, out, timed_out = _run_deadline(
+        ["systemctl", "show", unit, "-p", "Id", "-p", "LoadState",
+         "-p", "ActiveState", "-p", "SubState"], timeout)
+    if timed_out:
         return None, True
-    except OSError:
+    if rc is None:
         return None, False
+    kv = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+    # A failed `systemctl show` with no LoadState= is an unresponsive manager,
+    # not "unit absent". Return None so callers fail closed.
+    if rc != 0 and "LoadState" not in kv:
+        return None, False
+    return kv, False
+
+
+def _unit_should_stop(unit):
+    """True when the unit is loaded and not inactive/failed.
+
+    Includes active, activating (auto-restart), reloading and deactivating:
+    a Restart=on-failure unit in activating(auto-restart) respawns and
+    reloads nvidia after teardown unless stopped (nvidia-cdi-refresh.service,
+    #555). Fail closed when systemd is unresponsive.
+    """
+    if not _systemctl_found():
+        return False
+    kv, timed_out = _systemctl_show(unit)
+    if timed_out:
+        return True
+    if kv is None:
+        # systemctl is present but the query failed (systemd not running /
+        # dbus error): fail closed so quiesce cannot skip active services.
+        return True
+    load = kv.get("LoadState", "")
+    if load in ("", "not-found"):
+        return False
+    return kv.get("ActiveState", "") not in ("inactive", "failed")
 
 
 def _unit_active(unit):
@@ -1813,12 +1933,18 @@ def _proc_ancestors():
 
 
 def _docker_cmd(*args, timeout=10):
-    try:
-        return subprocess.run(
-            ["docker", *args], capture_output=True, text=True, timeout=timeout
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    """Run docker under the same hard-deadline temp-file runner as systemctl
+    (no pipe read end a D-state child could hold); returns None on timeout or
+    exec failure, else an object with .returncode/.stdout."""
+    rc, out, timed_out = _run_deadline(["docker", *args], timeout)
+    if rc is None:
         return None
+
+    class _DockerResult:
+        returncode = rc
+        stdout = out
+
+    return _DockerResult()
 
 
 def _docker_gpu_containers():
@@ -1881,11 +2007,23 @@ class _ForceDiagServices:
         if not _systemctl_found():
             print("  force-diag: systemctl unavailable - no related services stopped")
         else:
-            active = [u for u in _FORCE_DIAG_SERVICE_UNITS if _unit_active(u)]
-            if _unit_active("display-manager"):
+            active = []
+            seen = set()
+            dm_active = False
+            for unit in _FORCE_DIAG_SERVICE_UNITS + _FORCE_DIAG_GREETER_UNITS:
+                if not _unit_should_stop(unit):
+                    continue
+                kv, _ = _systemctl_show(unit)
+                ident = (kv or {}).get("Id") or unit
+                if ident in seen:
+                    continue
+                seen.add(ident)
+                active.append(unit)
+                if unit in _FORCE_DIAG_GREETER_UNITS:
+                    dm_active = True
+            if dm_active:
                 print("  force-diag: display-manager is active (graphical console session "
                       "dies; restarted after diag)")
-                active.append("display-manager")
             if not active:
                 print("  force-diag: no active related NVIDIA services to stop")
             else:
@@ -1926,15 +2064,15 @@ class _ForceDiagServices:
             return False
         elif rc != 0:
             print(f"  force-diag: WARNING: systemctl stop {unit} returned {rc}")
-        if _unit_active(unit):
-            print(f"  force-diag: WARNING: {unit} is still active after stop")
+        if _unit_should_stop(unit):
+            print(f"  force-diag: WARNING: {unit} is still active/activating after stop")
             return False
         return True
 
     def restore(self):
         ok = True
         for unit in reversed(self.stopped):
-            if _unit_active(unit):
+            if _unit_should_stop(unit):
                 continue
             print(f"  force-diag: restarting {unit}")
             rc, timed_out = _systemctl_quiet("start", unit)
@@ -1963,9 +2101,9 @@ class _ForceDiagServices:
         if _systemctl_found():
             units = list(dict.fromkeys(_FORCE_DIAG_SERVICE_UNITS
                                        + tuple(self.stopped)
-                                       + ("display-manager",)))
+                                       + _FORCE_DIAG_GREETER_UNITS))
             for unit in units:
-                if not _unit_active(unit):
+                if not _unit_should_stop(unit):
                     continue
                 print(f"  force-diag: WARNING: {unit} is active again before unbind "
                       "- stopping it again")
@@ -2192,6 +2330,12 @@ def _lockdown_state():
         return ""
 
 
+class Bar0StrictDevmem(RuntimeError):
+    """BAR0 mmap refused with EINVAL because the kernel maps driver-claimed
+    BARs exclusively (CONFIG_IO_STRICT_DEVMEM=y). Distinct from lockdown/EPERM
+    or an unassigned BAR: only this case may be deferred until unload."""
+
+
 class Bar0:
     def __init__(self, devpath, force_diag=False):
         with open(os.path.join(devpath, "resource")) as f:
@@ -2233,7 +2377,7 @@ class Bar0:
             # would be EPERM, not EINVAL). Two outs: iomem=relaxed on the
             # cmdline, or --force-diag (unbind, run, re-bind on exit).
             if not force_diag:
-                raise RuntimeError(
+                raise Bar0StrictDevmem(
                     "mmap(resource0) EINVAL - this kernel maps driver-claimed BARs "
                     "exclusively (CONFIG_IO_STRICT_DEVMEM=y, Arch/Manjaro-style "
                     "configs): run tools/enable-iomem-relaxed.sh (adds iomem=relaxed "
@@ -2429,20 +2573,31 @@ def _tpc_unreadable(v):
     return v == 0xFFFF_FFFF or badf_bucket(v) is not None
 
 
+def _tpc_plane_word(words, gpc):
+    if gpc >= len(words):
+        return None
+    value = words[gpc]
+    return None if _tpc_unreadable(value) else value
+
+
 def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
                            gpc_disable_mask, opt=None, ctrl=None,
                            reconf=None, ovr=None):
     """Die-aware GPC x TPC matrix (ssdiag 0.9.1 parity).
 
     Same rules as ssdiag: STATUS bit n set = TPC n fused off; a bit in
-    DEFECTIVE or DISABLE_CP is protected [DEF], otherwise an OFF cell is
-    attributed to the fuse/OPT/CTRL plane (yellow [OFF]) unless the active
-    RECONF plane (`RECONF & ~OVR`) explains it (orange [REC]); whole-GPC cuts
-    (STAT_GPC) dominate the row; GPCs with no located or unreadable DEF/CP
-    pair are flagged DEF/CP-unmapped instead of being counted as proven
+    DEFECTIVE or DISABLE_CP is protected [DEF]. Other cuts stay yellow [OFF]
+    unless readable OPT and CTRL bits are clear and `RECONF & ~OVR` explains
+    the cut (orange [REC]). Whole-GPC cuts (STAT_GPC) dominate the row.
+    GPCs with a missing or unreadable DEF/CP pair are flagged
+    DEF/CP-unmapped instead of being counted as proven
     candidates. `reconf`/`ovr` are optional raw per-GPC words; Turing has no
-    mapped RECONF/OVR bank and passes none.
+    mapped RECONF/OVR bank and passes none. An unreadable whole-GPC mask
+    makes the matrix unavailable.
     """
+    # 未知掩码不能按全开处理，否则整 GPC 禁用会被误报为独立的 TPC 切口。
+    if _tpc_unreadable(gpc_disable_mask):
+        return None
     opt_l = opt or []
     ctrl_l = ctrl or []
     reconf_l = reconf or []
@@ -2477,33 +2632,18 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
         else:
             defv, cpv, prot_known = 0, 0, False
         protected = (defv | cpv) & wmask
-        optv = opt_l[gpc] if gpc < len(opt_l) else 0
-        if _tpc_unreadable(optv):
-            optv = 0
-        optv &= wmask
-        ctrlv = ctrl_l[gpc] if gpc < len(ctrl_l) else 0
-        if _tpc_unreadable(ctrlv):
-            ctrlv = 0
-        ctrlv &= wmask
-        # Trust a RECONF row only when readable and free of bits above this
-        # GPC's TPC width (an out-of-width tail read is rejected).
-        rec_raw = reconf_l[gpc] if gpc < len(reconf_l) else 0
-        if _tpc_unreadable(rec_raw) or (rec_raw & ~wmask):
-            recv = 0
-        else:
-            recv = rec_raw
-        # STATUS = OPT | (RECONF & ~OVR) | CTRL. If an OVR word is unreadable,
-        # conservatively suppress RECONF attribution (cell stays yellow).
-        if ovr_l:
-            if gpc < len(ovr_l):
-                ov = ovr_l[gpc]
-                ovrv = wmask if _tpc_unreadable(ov) else (ov & wmask)
-            else:
-                ovrv = wmask
-        else:
-            ovrv = 0
-        rec_eff = recv & ~ovrv
-        fuse_eff = optv | ctrlv
+        # DEF 的橙色括号只表示 RECONF 有效。拒绝超出本 GPC 位宽的尾部读数。
+        recv = _tpc_plane_word(reconf_l, gpc)
+        ovrv = _tpc_plane_word(ovr_l, gpc)
+        rec_eff = 0
+        if recv is not None and ovrv is not None and not (recv & ~wmask):
+            rec_eff = recv & ~ovrv
+        # 归因于 RECONF 还需确认 OPT 和 CTRL 对应位均为零。缺失或不可读时保留 OFF。
+        optv = _tpc_plane_word(opt_l, gpc)
+        ctrlv = _tpc_plane_word(ctrl_l, gpc)
+        rec_only = 0
+        if optv is not None and ctrlv is not None:
+            rec_only = rec_eff & ~(optv | ctrlv)
         row = f"  GPC{gpc:<2} "
         active = 0
         row_unknown_off = False
@@ -2523,7 +2663,7 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
                 cell = f"[{yellow('OFF')}]"
             elif prot_known:
                 disable_off_tpcs += 1
-                if (rec_eff & bit) and not (fuse_eff & bit):
+                if rec_only & bit:
                     reconf_off_tpcs += 1
                     cell = f"[{orange('REC')}]"
                 else:
@@ -2560,7 +2700,7 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
         cuts += f", {unknown_prot_tpcs} OFF in DEF/CP-unmapped GPCs"
     lines.append(cuts)
     lines.append(
-        "  cells: [ ON]=active TPC, [OFF]=fuse/OPT/CTRL disable (yellow), "
+        "  cells: [ ON]=active TPC, [OFF]=fuse/OPT/CTRL or unknown (yellow), "
         "[REC]=RECONF cut (orange), "
         "[DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red; orange brackets "
         "if RECONF also active), [?? ]=unreadable badf status")
@@ -2653,9 +2793,7 @@ def read_tpc_scan(bar):
         if gpc < len(def_addrs) and gpc < len(cp_addrs):
             defective.append(bar.rd(def_addrs[gpc]))
             disable_cp.append(bar.rd(cp_addrs[gpc]))
-    stat_gpc_raw = bar.rd(stat_gpc_reg)
-    stat_gpc_bad = _tpc_unreadable(stat_gpc_raw)
-    stat_gpc = 0 if stat_gpc_bad else stat_gpc_raw
+    stat_gpc = bar.rd(stat_gpc_reg)
     if is_turing:
         reconf, ovr = [], []
     else:
@@ -2677,15 +2815,15 @@ def read_tpc_scan(bar):
     # Turing one-shot pipeline-check parity: STATUS must equal OPT|CTRL on
     # every GPC that is not whole-GPC disabled, and EN_SW_OVERRIDE must be 1.
     st_bad = any(_tpc_unreadable(v) for v in status)
-    masks_consistent = (not st_bad and not stat_gpc_bad
+    masks_consistent = (not st_bad and matrix is not None
                         and len(opt) == len(widths) and len(ctrl) == len(widths)
                         and all(
                             ((stat_gpc >> gpc) & 1) != 0
                             or (status[gpc] & ((1 << widths[gpc]) - 1))
                             == ((opt[gpc] | ctrl[gpc]) & ((1 << widths[gpc]) - 1))
                             for gpc in range(len(widths))))
-    active_sms = matrix["active_sms"]
-    reverse_shadow = 0 < active_sms < full_sms
+    active_sms = matrix["active_sms"] if matrix is not None else None
+    reverse_shadow = active_sms is not None and 0 < active_sms < full_sms
     tpc_consistent = (masks_consistent and en_sw == 1
                       and active_sms >= 6 and active_sms % 2 == 0
                       and (die_id != 0x166 or reverse_shadow))
@@ -2706,8 +2844,8 @@ def read_tpc_scan(bar):
         "ovr": ovr,
         "defective": defective,
         "disable_cp": disable_cp,
-        "stat_gpc_raw": stat_gpc_raw,
-        "stat_gpc_bad": stat_gpc_bad,
+        "stat_gpc_raw": stat_gpc,
+        "stat_gpc_bad": matrix is None,
         "opt_gpc_disable": bar.rd(gpc_dis_reg),
         "opt_gpc_defective": bar.rd(gpc_def_reg),
         "en_sw_override": en_sw,
@@ -2723,6 +2861,28 @@ def read_tpc_scan(bar):
     }
 
 
+def _print_tpc_reverse_shadow(scan):
+    matrix = scan["matrix"]
+    if matrix is None:
+        print("  [FAIL] TPC reverse shadow: STAT_GPC unreadable")
+        return
+    ok = "PASS" if scan["tpc_consistent"] else "FAIL"
+    print(f"  [{ok}] TPC reverse shadow: active_tpcs={matrix['active_tpcs']} "
+          f"active_sms={matrix['active_sms']} "
+          f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; "
+          f"{scan['name']} full-die baseline {scan['full_sms']} SM)")
+
+
+def _print_tpc_matrix(matrix):
+    if matrix is None:
+        return
+    for line in matrix["lines"]:
+        print(line)
+    if matrix["bad_gpcs"] > 0:
+        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
+              "active_tpcs is a lower-bound/partial count")
+
+
 def print_tpc_scan(scan, print_raw_banks=True):
     widths = scan["widths"]
     print(f"  TPC die: {scan['name']} (PMC_BOOT_0={hx32(scan['boot0'])} "
@@ -2732,11 +2892,7 @@ def print_tpc_scan(scan, print_raw_banks=True):
         print(f"  note: {scan['layout_note']}")
     matrix = scan["matrix"]
     if scan["is_turing"]:
-        ok = "PASS" if scan["tpc_consistent"] else "FAIL"
-        print(f"  [{ok}] TPC reverse shadow: active_tpcs={matrix['active_tpcs']} "
-              f"active_sms={matrix['active_sms']} "
-              f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; "
-              f"{scan['name']} full-die baseline {scan['full_sms']} SM)")
+        _print_tpc_reverse_shadow(scan)
     print("      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}".format(
         "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"))
     for gpc in range(len(widths)):
@@ -2761,28 +2917,24 @@ def print_tpc_scan(scan, print_raw_banks=True):
     print(f"      OPT_GPC_DISABLE={hx32(scan['opt_gpc_disable'])} (bit per GPC)  "
           f"OPT_GPC_DEFECTIVE={hx32(scan['opt_gpc_defective'])} (bit per GPC)")
     if not scan["is_turing"]:
-        print("      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow "
-              "fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF "
+        print("      layers: STATUS = OPT | (RECONF & ~OVR) | CTRL. Orange REC requires "
+              "readable planes and clear OPT/CTRL bits. See TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF "
               "on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C "
               "+ RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the "
               "Ada RPR RECONFIG RAM")
-    if scan["stat_gpc_bad"]:
-        print("      note: STAT_GPC unreadable - whole-GPC disables could not be applied; "
-              "active count may be high")
     if scan["known"] is not None and scan["known"]["family"] == "ada" and len(widths) >= 12:
         print("      note: Ada GPC10/11 OPT_TPC_GPCn_DISABLE relocated to 0x820BA0/0x820BA4; "
               "GPC8/9 DISABLE at 0x820780/84 (0x3F on a whole-cut GPC, 0 when cut via RECONF); "
               "GPC6..11 RECONF mapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C")
-    for line in matrix["lines"]:
-        print(line)
-    if matrix["bad_gpcs"] > 0:
-        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
-              "active_tpcs is a lower-bound/partial count")
+    _print_tpc_matrix(matrix)
     if print_raw_banks and not scan["is_turing"]:
         print(f"  bank A {TPC_BANK_A:#010x}..: " +
               " ".join(hx32(v) for v in scan["bank_a"]))
         print(f"  bank B {TPC_BANK_B:#010x}.. (+4 = OPT_GPC_DEFECTIVE above): " +
               " ".join(hx32(v) for v in scan["bank_b"]))
+    if matrix is None:
+        print("  verdict: STAT_GPC unreadable - active counts and cut classification unavailable")
+        return
     full = scan["full_tpcs"]
     active = matrix["active_tpcs"]
     if matrix["bad_gpcs"] > 0:
@@ -2820,6 +2972,7 @@ def dump_tpc(bar):
     scan = read_tpc_scan(bar)
     print_tpc_scan(scan, True)
     if (scan["known"] is not None and scan["known"]["name"] == "GA104"
+            and scan["matrix"] is not None and scan["matrix"]["active_tpcs"] == 23
             and scan["status"] == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30]):
         print("  ref: STATUS vector matches the standard RTX 3070 (2484) binning map"
               " - byte-identical on two independent samples (#169 aston89, #54 GWASDW123);"
@@ -3988,6 +4141,7 @@ def analyze_topology(bar, boot0, fam):
                 f"(0..{expected_active_gpc}); mapped via STATUS_OPT_GPC "
                 f"active_mask=0x{status_active_mask:x} ({map_txt})")
 
+    per_gpc_tpc_mismatch = False
     if gr_units:
         for u in gr_units:
             if not u["readable"]:
@@ -4055,6 +4209,7 @@ def analyze_topology(bar, boot0, fam):
                     and u["gpc"] < len(status_active_per_gpc)
                     and status_active_per_gpc[u["gpc"]] is not None
                     and u["tpc_count"] != status_active_per_gpc[u["gpc"]]):
+                per_gpc_tpc_mismatch = True
                 warnings.append(
                     f"GR unit GPC{u['gpc']} TPC_COUNT={u['tpc_count']} != "
                     f"STATUS_OPT_TPC_GPC active={status_active_per_gpc[u['gpc']]}")
@@ -4106,6 +4261,7 @@ def analyze_topology(bar, boot0, fam):
         "gr_tpc_partial": gr_tpc_partial,
         "status_active_tpcs": status_active_tpcs,
         "status_active_tpcs_partial": status_active_tpcs_partial,
+        "per_gpc_tpc_mismatch": per_gpc_tpc_mismatch,
         "ring": ring,
         "gr_unit_stride": gr_unit_stride,
         "warnings": warnings,
@@ -4346,11 +4502,15 @@ def print_topology(bar, boot0, fam):
             active_str = "n/a"
         sum_str = (str(rep["gr_tpc_sum"]) if rep["gr_tpc_sum"] is not None
                    else f"{rep['gr_tpc_sum_readable']} (partial)")
-        if (rep["gr_tpc_sum"] is not None and rep["status_active_tpcs"] is not None
-                and not rep["status_active_tpcs_partial"]):
-            cmp = "MATCH" if rep["gr_tpc_sum"] == rep["status_active_tpcs"] else "MISMATCH"
-        else:
+        if (rep["gr_tpc_sum"] is None or rep["status_active_tpcs"] is None
+                or rep["status_active_tpcs_partial"]):
             cmp = "SKIPPED"
+        elif rep["gr_tpc_sum"] != rep["status_active_tpcs"]:
+            cmp = "MISMATCH"
+        elif rep["per_gpc_tpc_mismatch"]:
+            cmp = "SUM MATCH, PER-GPC MISMATCH"
+        else:
+            cmp = "MATCH"
         print(f"  GR_UNIT_TPC sum={sum_str} (readable {readable_count}/{len(units)} GPCs)  "
               f"STATUS_OPT_TPC_GPC active={active_str} ({cmp})")
 
@@ -4510,10 +4670,7 @@ def print_turing_pipeline_check(bar, devpath=None):
           f"{scan['full_tpcs']} TPC / {scan['full_sms']} SM full die)")
     if scan["layout_note"]:
         print(f"  note: {scan['layout_note']}")
-    print(f"  [{'PASS' if scan['tpc_consistent'] else 'FAIL'}] TPC reverse shadow: "
-          f"active_tpcs={matrix['active_tpcs']} active_sms={matrix['active_sms']} "
-          f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; {scan['name']} "
-          f"full-die baseline {scan['full_sms']} SM)")
+    _print_tpc_reverse_shadow(scan)
     print("      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}".format(
         "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"))
     for gpc in range(len(widths)):
@@ -4532,11 +4689,7 @@ def print_turing_pipeline_check(bar, devpath=None):
     ptop_tag = f" [{ptop_bucket}]" if ptop_bucket else ""
     print(f"      PTOP_FS_STATUS(0x{PTOP_FS_STATUS:06x})="
           f"{hx32(scan['ptop_fs_status'])}{ptop_tag}")
-    for line in matrix["lines"]:
-        print(line)
-    if matrix["bad_gpcs"] > 0:
-        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
-              "active_tpcs is a lower-bound/partial count")
+    _print_tpc_matrix(matrix)
     _print_pipeline_rebar(devpath)
 
 
@@ -4571,7 +4724,15 @@ def print_ampada_pipeline_check(bar, devpath=None):
     print("  --- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---")
     scan = read_tpc_scan(bar)
     print_tpc_scan(scan, True)
+    _print_ampada_tpc_summary(scan)
+    _print_pipeline_rebar(devpath)
+
+
+def _print_ampada_tpc_summary(scan):
     matrix = scan["matrix"]
+    if matrix is None:
+        print("  [FAIL] TPC scan: STAT_GPC unreadable")
+        return
     scan_ok = matrix["bad_gpcs"] == 0
     print(f"  [{'PASS' if scan_ok else 'FAIL'}] TPC scan: active={matrix['active_tpcs']}/"
           f"{scan['full_tpcs']} TPC = {matrix['active_sms']}/{scan['full_sms']} SM "
@@ -4591,7 +4752,6 @@ def print_ampada_pipeline_check(bar, devpath=None):
         print("      DEF/CP-unmapped GPCs (unreadable/unmapped DEF/CP word): "
               "those OFF cells cannot be counted as candidates without a located "
               "defect/CP word")
-    _print_pipeline_rebar(devpath)
 
 
 # GA10x VFI conjunction constants (read-only), ported from ssdiag/main.rs.
@@ -7828,6 +7988,22 @@ def read_gpc_ovr_regs(bar, gpc):
     }
 
 
+def _ovr_stale_gpc_ovr(regs):
+    """Readable GPC_OVR words with any bit already set.
+
+    A stale OVR anywhere in the 12-slot GPC map (not only the selected GPC)
+    must refuse before teardown: the nvidia probe would otherwise initialize
+    with OVR armed and fail in SEC2 AHESASC. Unreadable/all-ones tail slots
+    are skipped.
+    """
+    stale = []
+    for r in regs:
+        ovr = r.get("ovr", 0)
+        if _ovr_word_readable(ovr) and ovr != 0:
+            stale.append((r["gpc"], ovr, OVR_GPC_BASE + 4 * r["gpc"]))
+    return stale
+
+
 def build_ovr_plan(r, mask_override=None):
     gpc = r["gpc"]
     if gpc >= OVR_GPC_MAX:
@@ -8426,6 +8602,58 @@ def _linux_ovr_preflight(devpath):
     return problems, warnings, loaded_nv, bound, blocked_nv
 
 
+_OVR_ACTIVE_TRIGGER = [None]
+
+
+def _ovr_trigger_popen(cmd):
+    """Spawn the OVR trigger in its own process group (POSIX) so a timeout or
+    signal cleanup can terminate shell + modprobe grandchildren together."""
+    kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    proc = subprocess.Popen(cmd, shell=True, **kwargs)
+    _OVR_ACTIVE_TRIGGER[0] = proc
+    return proc
+
+
+def _ovr_trigger_terminate(proc, grace=2.0):
+    """Best-effort termination of a trigger process group; never raises."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    def _signal(sig):
+        try:
+            if os.name == "posix":
+                os.killpg(os.getpgid(proc.pid), sig)
+            else:
+                proc.terminate()
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    _signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace)
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    _signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+    try:
+        proc.wait(timeout=1.0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _ovr_trigger_terminate_active():
+    proc = _OVR_ACTIVE_TRIGGER[0]
+    if proc is not None:
+        _ovr_trigger_terminate(proc)
+        _OVR_ACTIVE_TRIGGER[0] = None
+
+
 def _run_ovr_race(devs, cfg):
     if len(devs) != 1:
         print(
@@ -8484,6 +8712,12 @@ def _run_ovr_race(devs, cfg):
     if plm != 0xFFFF_FFFF:
         print("  WARNING: RECONFIG_PLM is not OPEN; the loader must open 0x8200d8 "
               "first or Phase 1 read-back will refuse")
+    stale = _ovr_stale_gpc_ovr(regs)
+    if stale:
+        for gpc, ovr, addr in stale:
+            print(f"ovr-race REFUSED: GPC{gpc} OVR({addr:#010x})={hx32(ovr)} is already "
+                  "armed - restart/clear OVR before a fresh race", file=sys.stderr)
+        return 1
     try:
         if ga10x_experimental:
             plans = select_ga10x_ovr_probe_plans(
@@ -8623,7 +8857,7 @@ def _run_ovr_race(devs, cfg):
     sync2_start = sync2[1] if sync2 is not None else None
     wpr1_start = bar.rd(OVR_WPR1_LO)
     try:
-        proc = subprocess.Popen(cfg["trigger_cmd"], shell=True)
+        proc = _ovr_trigger_popen(cfg["trigger_cmd"])
     except OSError as e:
         msg = _restore_original_ovrs(bar, boot0, plans)
         print(f"ovr-race: trigger failed: {e}; {msg}", file=sys.stderr)
@@ -8738,12 +8972,20 @@ def _run_ovr_race(devs, cfg):
                         failure = f"Phase 3 restore failed: {e}"
 
     try:
-        rc = proc.wait()
+        rc = proc.wait(timeout=30.0)
         trig_exit = f"exit={rc}"
         trig_ok = rc == 0
+    except subprocess.TimeoutExpired:
+        _ovr_trigger_terminate(proc)
+        trig_exit = "timeout (terminated after 30s)"
+        trig_ok = False
+        failure = failure or "trigger did not exit within 30s"
     except Exception as e:
+        _ovr_trigger_terminate(proc)
         trig_exit = f"wait error: {e}"
         trig_ok = False
+    finally:
+        _OVR_ACTIVE_TRIGGER[0] = None
     tl.note(time.perf_counter(), f"trigger exit: {trig_exit}")
 
     if not timing_ok:
@@ -8783,11 +9025,12 @@ def _run_ovr_race(devs, cfg):
         f"{'OK' if final_ok else 'MISMATCH'}")
     driver = _bound_driver_name(devpath) or "(none)"
     print(f"  final driver binding: {driver}")
-    if driver != "nvidia":
-        print("  WARNING: final driver binding is not nvidia - the trigger may not have "
-              "completed the driver probe; check dmesg / nvidia-smi before trusting "
-              "the race", file=sys.stderr)
-    if trig_ok and timing_ok and final_ok:
+    driver_ok = driver == "nvidia" if sys.platform.startswith("linux") else True
+    if not driver_ok:
+        print("  REFUSED: final driver binding is not nvidia - the trigger did not "
+              "complete the driver probe; a driver must be bound before reload/verify",
+              file=sys.stderr)
+    if trig_ok and timing_ok and final_ok and driver_ok:
         print(
             "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check "
             "nvidia-smi / dmesg for driver acceptance)")
@@ -8800,12 +9043,363 @@ def _run_ovr_race(devs, cfg):
         print(f"ovr-race: FAIL: {failure}", file=sys.stderr)
     if not trig_ok:
         print(f"ovr-race: trigger exit was {trig_exit} (expected exit=0)", file=sys.stderr)
+    if not driver_ok:
+        print("ovr-race: FAIL: nvidia driver did not bind after the trigger", file=sys.stderr)
     if not final_ok:
         print(
             f"ovr-race: final read-back mismatch ({'; '.join(mismatch_parts)})",
             file=sys.stderr)
     print("ovr-race: RESULT=FAIL")
     return 1
+
+
+
+def _ovr_multi_card_timing(cfg, prep, t0):
+    """Per-card timed sandwich inside one shared driver-load window.
+
+    prep already carries bar/boot0/plans and the pre-trigger WPR baselines
+    (sync_start/sync2/wpr1_start). Runs in its own thread for --all-cards:
+    waits for THIS card's T_gsp, drops OVR at T_gsp+drop, waits for THIS
+    card's WPR1 lock, restores OVR at lock+restore (or the blind times).
+    Returns (timing_ok, failure_message_or_None, timeline_events).
+    """
+    bar = prep["bar"]
+    boot0 = prep["boot0"]
+    plans = prep["plans"]
+    timing = cfg["timing"]
+    tl = _OvrTimeline(t0, cfg["sync_offset"], prep["sync_start"],
+                      prep["sync2"], prep["wpr1_start"])
+    failure = None
+    timing_ok = False
+    if timing["mode"] == "blind":
+        drop_at = t0 + timing["drop_ms"] / 1000.0
+        tl.wait_until(bar, drop_at)
+        now = time.perf_counter()
+        if tl.lock_seen(cfg["sync_value"], cfg["sync_lock_mask"]):
+            tl.note(now, "PHASE 2 WARN: WPR1 lock bits already set at blind drop "
+                          f"time ({tl.sync_desc()}); still firing")
+        try:
+            results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
+            for plan, (rb, st) in zip(plans, results):
+                tl.note(now, f"PHASE 2 drop: GPC{plan['gpc']} OVR <- "
+                             f"{plan['drop_ovr']:#x} readback={hx32(rb)} "
+                             f"STATUS={hx32(st)} OK")
+        except RuntimeError as e:
+            failure = f"Phase 2 drop failed: {e}"
+        if failure is None:
+            restore_at = t0 + timing["restore_ms"] / 1000.0
+            tl.wait_until(bar, restore_at)
+            now = time.perf_counter()
+            try:
+                results = _ovr_write_plans_phase(bar, boot0, plans, "target")
+                timing_ok = True
+                for plan, (rb, st) in zip(plans, results):
+                    tl.note(now, f"PHASE 3 restore: GPC{plan['gpc']} OVR <- "
+                                 f"{plan['target_ovr']:#x} readback={hx32(rb)} "
+                                 f"STATUS={hx32(st)} OK")
+            except RuntimeError as e:
+                failure = f"Phase 3 restore failed: {e}"
+    else:
+        timeout_at = t0 + cfg["sync_timeout_ms"] / 1000.0
+        sync2_val = prep["sync2"][1] if prep["sync2"] is not None else None
+        gsp_at = tl.wait_for_tgsp(bar, timeout_at, cfg["sync_value"],
+                                  prep["sync_start"], sync2_val)
+        if gsp_at is None:
+            failure = (f"T_gsp marker {cfg['sync_value']:#010x} not detected before "
+                       f"--sync-timeout-ms {cfg['sync_timeout_ms']} "
+                       f"(last: {tl.sync_desc()})")
+        else:
+            tl.note(gsp_at, f"T_gsp DETECTED: {tl.sync_desc()}")
+            drop_at = gsp_at + timing["drop_after_tgsp_ms"] / 1000.0
+            if drop_at >= timeout_at:
+                failure = (f"T_gsp+{timing['drop_after_tgsp_ms']}ms drop point exceeds "
+                           f"--sync-timeout-ms {cfg['sync_timeout_ms']}")
+            else:
+                tl.wait_until(bar, drop_at)
+                now = time.perf_counter()
+                if tl.lock_seen(cfg["sync_value"], cfg["sync_lock_mask"]):
+                    failure = ("WPR1 lock observed before scheduled drop "
+                               f"({tl.sync_desc()}) - timing too late, "
+                               "detection/restore not attempted")
+                else:
+                    try:
+                        results = _ovr_write_plans_phase(bar, boot0, plans, "drop")
+                        elapsed_ms = (now - gsp_at) * 1000.0
+                        for plan, (rb, st) in zip(plans, results):
+                            tl.note(now, f"PHASE 2 drop (T_gsp+{elapsed_ms:.3f}ms): "
+                                         f"GPC{plan['gpc']} OVR <- "
+                                         f"{plan['drop_ovr']:#x} readback={hx32(rb)} "
+                                         f"STATUS={hx32(st)} OK")
+                    except RuntimeError as e:
+                        failure = f"Phase 2 drop failed: {e}"
+            if failure is None:
+                lock_at = tl.wait_for_lock(bar, timeout_at, cfg["sync_value"],
+                                           cfg["sync_lock_mask"])
+                if lock_at is None:
+                    failure = (f"WPR1 lock not detected before --sync-timeout-ms "
+                               f"{cfg['sync_timeout_ms']} (last: {tl.sync_desc()})")
+                else:
+                    tl.note(lock_at, f"WPR1 LOCK DETECTED: {tl.sync_desc()} "
+                                     f"(drop->lock margin "
+                                     f"{(lock_at - drop_at) * 1000.0:.3f}ms)")
+                    restore_at = lock_at + timing["restore_after_lock_ms"] / 1000.0
+                    tl.wait_until(bar, restore_at)
+                    now = time.perf_counter()
+                    try:
+                        results = _ovr_write_plans_phase(bar, boot0, plans, "target")
+                        timing_ok = True
+                        elapsed_ms = (now - lock_at) * 1000.0
+                        for plan, (rb, st) in zip(plans, results):
+                            tl.note(now, f"PHASE 3 restore (WPR1-lock+{elapsed_ms:.3f}ms): "
+                                         f"GPC{plan['gpc']} OVR <- "
+                                         f"{plan['target_ovr']:#x} readback={hx32(rb)} "
+                                         f"STATUS={hx32(st)} OK")
+                    except RuntimeError as e:
+                        failure = f"Phase 3 restore failed: {e}"
+    return timing_ok, failure, tl.events
+
+
+def _run_ovr_race_multi(devs, cfg):
+    """Linux --all-cards batch race (one shared driver-load window).
+
+    Windows ssdiag processes cards sequentially with a per-device PnP
+    enable/disable; a Linux driver probe is one nvidia module load that
+    touches every unbound card, so the batch uses a single shared window:
+    all targets pass read-only preflight and are armed BEFORE the trigger
+    is spawned, then each card drops/restores its own GPC_OVR at its own
+    T_gsp / WPR1-lock transitions in its own thread. On any failure the
+    original OVR words of every card are restored. Returns 0 only when the
+    trigger exited 0 and every card's final read-back matches its target.
+    """
+    if len(devs) < 2:
+        return _run_ovr_race(devs, cfg)
+    preps = []
+    for bdf, devpath in devs:
+        problems, warnings, loaded_nv, bound, blocked_nv = _linux_ovr_preflight(devpath)
+        for warning in warnings:
+            print(f"ovr-race WARNING: {warning}", file=sys.stderr)
+        if problems:
+            for problem in problems:
+                print(f"ovr-race REFUSED: {bdf}: {problem}", file=sys.stderr)
+            for q in preps:
+                q["bar"].close()
+            return 2
+        try:
+            bar = Bar0(devpath, force_diag=False)
+        except (PermissionError, RuntimeError) as e:
+            print(f"ovr-race REFUSED: {bdf}: BAR0 unavailable: {e}", file=sys.stderr)
+            for q in preps:
+                q["bar"].close()
+            return 1
+        preps.append({"bdf": bdf, "devpath": devpath, "bar": bar})
+    try:
+        # read-only plan for every card before any BAR0 write
+        for p in preps:
+            bar = p["bar"]
+            boot0 = bar.rd(0)
+            if boot0 in (0, 0xFFFF_FFFF):
+                raise RuntimeError(f"{p['bdf']}: BAR0 reads all zeros/all ones - "
+                                   "device not accessible")
+            fam, _ = family_of(boot0)
+            kind = ovr_family_kind(boot0)
+            if kind is None:
+                raise RuntimeError(f"{p['bdf']}: family={fam} unsupported "
+                                   "(Ada AD10x or experimental GA10x 0xb7x only)")
+            plm = bar.rd(OVR_RECONFIG_PLM)
+            if plm != 0xFFFF_FFFF:
+                raise RuntimeError(f"{p['bdf']}: RECONFIG_PLM is not OPEN - replay the "
+                                   "UEFI loader transaction first")
+            regs = [read_gpc_ovr_regs(bar, g) for g in range(OVR_GPC_MAX)]
+            stale = _ovr_stale_gpc_ovr(regs)
+            if stale:
+                msg = "; ".join(
+                    f"GPC{gpc} OVR({addr:#010x})={hx32(ovr)} already armed"
+                    for gpc, ovr, addr in stale)
+                raise RuntimeError(f"{p['bdf']}: {msg} - clear all stale GPC_OVR "
+                                   "words before a fresh race")
+            try:
+                plans = (select_ga10x_ovr_probe_plans(regs, cfg["gpc"], cfg["all_rec"],
+                                                      cfg["mask"])
+                         if kind == "ga10x" else
+                         select_ovr_plans(regs, cfg["gpc"], cfg["all_rec"], cfg["mask"]))
+            except ValueError as e:
+                raise RuntimeError(f"{p['bdf']}: {e}")
+            if any(plan["experimental_opt"] for plan in plans):
+                raise RuntimeError(f"{p['bdf']}: GA10x experimental OPT probe is a "
+                                   "measurement and is not supported with --all-cards")
+            p.update(fam=fam, boot0=boot0, plm=plm, plans=plans)
+            print(f"ovr-race: {p['bdf']} PMC_BOOT_0={hx32(boot0)} family={fam} "
+                  f"RECONFIG_PLM({OVR_RECONFIG_PLM:#010x})={hx32(plm)}")
+            for plan in plans:
+                print(f"  plan: {p['bdf']} GPC{plan['gpc']} mask={plan['mask']:#x} OVR "
+                      f"{plan['ovr_orig']:#x} -> drop {plan['drop_ovr']:#x} / target "
+                      f"{plan['target_ovr']:#x} | STATUS {plan['status_orig']:#x} -> "
+                      f"drop {plan['status_drop']:#x} / target "
+                      f"{plan['status_target']:#x}")
+
+        # Phase 1: arm every card before spawning the single trigger
+        for p in preps:
+            bar = p["bar"]
+            if bar.rd(0) != p["boot0"]:
+                raise RuntimeError(f"{p['bdf']}: BAR0 identity changed before Phase 1")
+            p1_ok = True
+            for plan in p["plans"]:
+                ovr_addr, status_addr = _ovr_plan_addrs(plan)
+                bar.wr(ovr_addr, plan["target_ovr"])
+                p1_ovr = bar.rd(ovr_addr)
+                p1_status = bar.rd(status_addr)
+                ok = (p1_ovr == plan["target_ovr"]
+                      and (p1_status & plan["mask"])
+                      == (plan["status_target"] & plan["mask"]))
+                print(f"  PHASE 1 arm: {p['bdf']} GPC{plan['gpc']} OVR <- "
+                      f"{plan['target_ovr']:#x} readback={hx32(p1_ovr)} "
+                      f"STATUS={hx32(p1_status)} -> {'OK' if ok else 'MISMATCH'}")
+                p1_ok = p1_ok and ok
+            if not p1_ok:
+                raise RuntimeError(f"{p['bdf']}: Phase 1 read-back failed "
+                                   "(PLM filter/RECONFIG_PLM closed or unexpected STATUS)")
+    except RuntimeError as e:
+        for q in preps:
+            print(f"  {_restore_original_ovrs(q['bar'], q.get('boot0', 0),
+                                          q.get('plans', []))}")
+        for q in preps:
+            q["bar"].close()
+        print(f"ovr-race REFUSED: {e}; trigger not started", file=sys.stderr)
+        return 1
+
+    prio = _raise_race_priority()
+    timing = cfg["timing"]
+    if timing["mode"] == "blind":
+        timing_desc = (f"BLIND trigger-anchored drop=+{timing['drop_ms']}ms "
+                       f"restore=+{timing['restore_ms']}ms")
+    else:
+        timing_desc = (
+            f"WPR-SYNC T_gsp+{timing['drop_after_tgsp_ms']}ms -> drop, "
+            f"WPR1-lock+{timing['restore_after_lock_ms']}ms -> restore "
+            f"(offset {cfg['sync_offset']:#x}, value {cfg['sync_value']:#010x}, "
+            f"lock_mask {cfg['sync_lock_mask']:#x}, timeout {cfg['sync_timeout_ms']}ms)")
+    print(f"  timing: {timing_desc}")
+    print(f"  priority: {prio} (Linux CFS/RT preemption can still interrupt polling)")
+    print(f"  trigger: {cfg['trigger_cmd']}")
+    print(f"  batch: {len(preps)} cards share one driver-load window "
+          "(per-card T_gsp/WPR1-lock timing)")
+    for p in preps:
+        bar = p["bar"]
+        p["sync_start"] = bar.rd(cfg["sync_offset"])
+        p["sync2"] = ((OVR_WPR_ALLOW_WRITE, bar.rd(OVR_WPR_ALLOW_WRITE))
+                      if cfg["sync_offset"] == OVR_WPR_ALLOW_READ else None)
+        p["wpr1_start"] = bar.rd(OVR_WPR1_LO)
+    sys.stdout.flush()
+    try:
+        proc = _ovr_trigger_popen(cfg["trigger_cmd"])
+    except OSError as e:
+        for p in preps:
+            print(f"  {_restore_original_ovrs(p['bar'], p['boot0'], p['plans'])}")
+            p["bar"].close()
+        print(f"ovr-race: trigger failed: {e}", file=sys.stderr)
+        return 1
+    t0 = time.perf_counter()
+    results = {}
+
+    def _worker(p):
+        try:
+            ok, fail, events = _ovr_multi_card_timing(cfg, p, t0)
+            results[p["bdf"]] = (ok, fail, events)
+        except Exception as e:  # noqa: BLE001
+            results[p["bdf"]] = (False, f"timing worker error: {e}", [])
+
+    threads = [threading.Thread(target=_worker, args=(p,), daemon=True) for p in preps]
+    for th in threads:
+        th.start()
+    if timing["mode"] == "blind":
+        budget = max(timing["drop_ms"], timing["restore_ms"]) / 1000.0
+    else:
+        budget = (cfg["sync_timeout_ms"] / 1000.0
+                  + timing["restore_after_lock_ms"] / 1000.0)
+    join_deadline = t0 + budget + 10.0
+    for th in threads:
+        th.join(max(0.0, join_deadline - time.perf_counter()))
+    try:
+        rc = proc.wait(timeout=max(1.0, join_deadline - time.perf_counter()))
+        trig_exit = f"exit={rc}"
+        trig_ok = rc == 0
+    except subprocess.TimeoutExpired:
+        _ovr_trigger_terminate(proc)
+        trig_exit = "timeout (terminated)"
+        trig_ok = False
+    except Exception as e:  # noqa: BLE001
+        _ovr_trigger_terminate(proc)
+        trig_exit = f"wait error: {e}"
+        trig_ok = False
+    finally:
+        _OVR_ACTIVE_TRIGGER[0] = None
+    print(f"  trigger exit: {trig_exit}")
+
+    all_ok = trig_ok
+    # Workers are bounded by budget+margin; if one is still alive do not touch
+    # its mapped BAR or restore original OVR underneath it.
+    workers_done = not any(th.is_alive() for th in threads)
+    if not workers_done:
+        print("ovr-race FAIL: timing worker(s) still running after deadline - "
+              "aborting without touching shared BAR mappings", file=sys.stderr)
+        all_ok = False
+    for p in preps:
+        if workers_done:
+            ok, fail, events = results.get(p["bdf"], (False, "timing worker did not finish", []))
+        else:
+            ok, fail, events = False, "timing worker still running", []
+        print(f"ovr-race: {p['bdf']}:")
+        for line in events:
+            print(f"  {line}")
+        if fail is not None:
+            print(f"  FAIL: {fail}", file=sys.stderr)
+        if not ok:
+            all_ok = False
+    for p in preps:
+        if not workers_done:
+            break
+        bar = p["bar"]
+        final_boot0 = bar.rd(0)
+        final_ok = final_boot0 == p["boot0"]
+        parts = []
+        for plan in p["plans"]:
+            ovr_addr, status_addr = _ovr_plan_addrs(plan)
+            final_ovr = bar.rd(ovr_addr)
+            final_status = bar.rd(status_addr)
+            ok = (final_ovr == plan["target_ovr"]
+                  and (final_status & plan["mask"])
+                  == (plan["status_target"] & plan["mask"]))
+            if not ok:
+                final_ok = False
+            parts.append(f"GPC{plan['gpc']} OVR={hx32(final_ovr)} "
+                         f"STATUS={hx32(final_status)} {'OK' if ok else 'MISMATCH'}")
+        driver = _bound_driver_name(p["devpath"]) or "(none)"
+        print(f"  final {p['bdf']}: {'; '.join(parts)} PMC_BOOT_0={hx32(final_boot0)} "
+              f"{'OK' if final_ok else 'MISMATCH'} driver={driver}")
+        if driver != "nvidia":
+            print(f"ovr-race REFUSED: {p['bdf']}: final driver binding is not nvidia - "
+                  "the trigger did not complete the probe", file=sys.stderr)
+            final_ok = False
+        if not final_ok:
+            all_ok = False
+    if not all_ok and workers_done:
+        # Contract: any failure restores the original OVR words of EVERY card.
+        for p in preps:
+            print(f"  {_restore_original_ovrs(p['bar'], p['boot0'], p['plans'])}")
+    for p in preps:
+        if workers_done:
+            p["bar"].close()
+    if all_ok:
+        print("ovr-race: RESULT=RACE-OK (all cards: timing/write read-backs verified; "
+              "check nvidia-smi / dmesg for driver acceptance)")
+        print("ovr-race: IMPORTANT - this OVR TPC unlock is runtime-only and timing-sensitive:")
+        print("ovr-race:   - Do NOT use S3 sleep/suspend while it is active.")
+        print("ovr-race:   - Do NOT plain disable/re-enable the device, restart the PCI device, "
+              "or unload/reload the driver; ANY driver re-initialization must rerun --ovr-race.")
+        return 0
+    print("ovr-race: RESULT=FAIL")
+    return 1
+
 
 
 # --- Ampere/Ada FEAT ECC + READOUT_3 解码与受控覆写 / XVE 冷复位 (GA102 10de:2208 实测) ---
@@ -9389,6 +9983,1199 @@ def _run_xve_cold_reset(devs):
     return 0 if ok else 1
 
 
+# ------------------------------------------------------- Linux OVR --ovr-race transaction
+# On Linux `--ovr-race` is the complete transaction (Windows ssdiag parity:
+# a live card is disabled automatically, then the timed race runs with the
+# default driver trigger, then the result is verified and restored):
+#   0. read-only race-plan validation (before any service/module/PCI change)
+#   1. live card (modules loaded / device bound):
+#        - stop GPU services / GPU Docker containers, kill this GPU's holders
+#          (honors --no-kill-holders; requires systemd, fail closed otherwise)
+#        - snapshot the run-start nvidia module set and unload it
+#        - PCIe secondary bus reset (full GSP reset; issue #555)
+#        - fix PCI CMD MEM+BME (issue #472)
+#      An already unloaded/unbound card is used directly (first-load flows).
+#   2. --ovr-race's timed window (single implementation) with the default
+#      `modprobe nvidia NVreg_DynamicPowerManagement=0x00` trigger
+#   3. on RACE-OK: reload the module set, power/control=on, verify VERDICT /
+#      CUDA SM / NVML cores against the live TPC scan (+ dmesg Xid)
+#   4. restoration in try/finally and on SIGINT/SIGTERM/SIGHUP: when a stale
+#      OVR is left (failed race) nvidia is NOT reloaded and GPU-touching
+#      services are NOT restarted (SEC2 AHESASC would fail); otherwise the
+#      module set and services are restored. /run/nvidia-ovr-lifecycle.state
+#      records what was taken down for manual recovery.
+# A stale GPC_OVR is refused by the plan (same message as Windows: "restart/
+# clear OVR before a fresh race") for ANY of the 12 GPC_OVR slots (0x820a40 +
+# 4*g, g=0..11). Clear the stale slot(s) with --target-offset 0x820a40+4*g
+# --value 0 while the driver is stopped/unloaded. --dry-run validates the
+# plan and prints the steps, no mutation.
+# See docs/faq.md#ovr-linux for the operator-facing walkthrough and limits.
+
+_OVR_UNLOAD_ORDER = ("nvidia_peermem", "nvidia_drm", "nvidia_uvm",
+                     "nvidia_modeset", "nvidia")
+_OVR_STANDARD_STACK = ("nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm")
+_OVR_DPM_PARAM = "NVreg_DynamicPowerManagement=0x00"
+_OVR_CORES_PER_SM = {"turing": 64, "ampere": 128, "ada": 128, "hopper": 128}
+
+
+def _ovr_loaded_module_set():
+    return {m for m in _ovr_proc_modules() if _is_nvidia_module(m)}
+
+
+def _ovr_plan_preview(devs, cfg):
+    """Read-only race-plan validation (no GPU writes, no service/module change).
+
+    Returns (rc, info): rc 0 = plan valid; rc 3 = BAR0 not readable now
+    (strict-DEVMEM before the driver is unbound; the caller validates again
+    after the module unload); rc 1/2 = refused. info is (plans, regs, boot0,
+    family, family_kind, plm) on success.
+    """
+    bdf, devpath = devs[0]
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except Bar0StrictDevmem as e:
+        print(f"ovr-plan: BAR0 unavailable: {e}", file=sys.stderr)
+        return 3, None
+    except (PermissionError, RuntimeError) as e:
+        print(f"ovr-plan REFUSED: BAR0 unavailable: {e}", file=sys.stderr)
+        return 1, None
+    try:
+        boot0 = bar.rd(0)
+        if boot0 in (0, 0xFFFF_FFFF):
+            print(f"ovr-plan REFUSED: BAR0 reads "
+                  f"{'all zeros' if boot0 == 0 else 'all ones'} - no blind plan",
+                  file=sys.stderr)
+            return 1, None
+        fam, _ = family_of(boot0)
+        family_kind = ovr_family_kind(boot0)
+        if family_kind is None:
+            print(f"ovr-plan REFUSED: family={fam} is supported only on Ada AD10x "
+                  "(RECONF path) or experimental GA10x 0xb7x (explicit --gpc N "
+                  "--ovr-mask M)", file=sys.stderr)
+            return 2, None
+        plm = bar.rd(OVR_RECONFIG_PLM)
+        if plm != 0xFFFF_FFFF:
+            print(f"ovr-plan REFUSED: RECONFIG_PLM({OVR_RECONFIG_PLM:#010x})={hx32(plm)} "
+                  "is not OPEN - replay the UEFI loader transaction first",
+                  file=sys.stderr)
+            return 2, None
+        feat_plm = bar.rd(GAADA["plm"])
+        ss0 = bar.rd(GAADA["ss0"])
+        ss1 = bar.rd(GAADA["ss1"])
+        if feat_plm != 0xFFFF_FFFF:
+            print(f"ovr-plan REFUSED: FEAT_PLM({GAADA['plm']:#010x})={hx32(feat_plm)} "
+                  "is not OPEN - replay the UEFI loader transaction first",
+                  file=sys.stderr)
+            return 2, None
+        if ss0 != SS0_UNLOCK or ss1 != SS1_UNLOCK:
+            print(f"ovr-plan REFUSED: SS0={hx32(ss0)} SS1={hx32(ss1)} are not unlocked "
+                  f"(want {hx32(SS0_UNLOCK)}/{hx32(SS1_UNLOCK)}) - replay the UEFI loader "
+                  "transaction first", file=sys.stderr)
+            return 2, None
+        regs = [read_gpc_ovr_regs(bar, g) for g in range(OVR_GPC_MAX)]
+        stale = _ovr_stale_gpc_ovr(regs)
+        if stale:
+            for gpc, ovr, addr in stale:
+                print(f"ovr-plan REFUSED: GPC{gpc} OVR({addr:#010x})={hx32(ovr)} is "
+                      "already armed - clear all stale GPC_OVR words after stopping/"
+                      "unloading nvidia before a fresh race", file=sys.stderr)
+            return 1, None
+        try:
+            if family_kind == "ga10x":
+                plans = select_ga10x_ovr_probe_plans(
+                    regs, cfg["gpc"], cfg["all_rec"], cfg["mask"])
+            else:
+                plans = select_ovr_plans(regs, cfg["gpc"], cfg["all_rec"], cfg["mask"])
+        except ValueError as e:
+            print(f"ovr-plan REFUSED: {e}", file=sys.stderr)
+            return 1, None
+        for plan in plans:
+            print(f"  plan: GPC{plan['gpc']} mask={plan['mask']:#x} OVR "
+                  f"{plan['ovr_orig']:#x} -> drop {plan['drop_ovr']:#x} / target "
+                  f"{plan['target_ovr']:#x} | STATUS {plan['status_orig']:#x} -> drop "
+                  f"{plan['status_drop']:#x} / target {plan['status_target']:#x} | "
+                  f"experimental_opt={plan['experimental_opt']}")
+    finally:
+        bar.close()
+    return 0, (plans, regs, boot0, fam, family_kind, plm)
+
+
+def _ovr_unload_modules(snapshot):
+    """Unload the run-start nvidia module set, reverse dependency order.
+
+    Uses modprobe -r first; retries through -C /dev/null when modprobe.d has
+    `alias nvidia off` (a no-op for -r). Waits briefly between passes while
+    recently-closed holders drain. Returns (ok, detail).
+    """
+    want = [m for m in _OVR_UNLOAD_ORDER if m in set(snapshot)]
+    detail = ""
+    for attempt in range(6):
+        for mod in want:
+            if mod not in _ovr_loaded_module_set():
+                continue
+            argv = ["modprobe", "-r", mod]
+            if attempt:
+                argv = ["modprobe", "-C", "/dev/null", "-r", mod]
+            rc, out, timed_out = _run_deadline(argv, 120.0)
+            detail = (out or detail).strip()
+            if timed_out:
+                return False, f"modprobe -r {mod} timed out"
+            if rc != 0 and attempt:
+                detail = f"{detail} | {out}".strip(" |")
+        left = [m for m in want if m in _ovr_loaded_module_set()]
+        if not left:
+            return True, detail
+        time.sleep(1.0)
+    left = [m for m in want if m in _ovr_loaded_module_set()]
+    return False, f"still loaded: {', '.join(left)} | {detail}"
+
+
+def _ovr_modprobe_load(argv, timeout=180.0):
+    mod = argv[0] if argv else ""
+    out = ""
+    for devnull in (False, True):
+        prefix = ["-C", "/dev/null"] if devnull else []
+        rc, cur_out, timed_out = _run_deadline(["modprobe", *prefix, *argv], timeout)
+        out = (out + "\n" + cur_out).strip()
+        label = "modprobe -C /dev/null" if devnull else "modprobe"
+        if timed_out:
+            return False, f"{label} {' '.join(argv)} timed out"
+        if rc == 0:
+            if not mod or mod in _ovr_loaded_module_set():
+                return True, ""
+            # rc 0 can be a no-op when modprobe.d aliases nvidia off/blacklists it.
+            out = (out + f"\n{label} {mod} returned 0 but module is not loaded "
+                         "(modprobe.d alias/blacklist no-op?)").strip()
+    return False, out
+
+
+def _ovr_load_modules(snapshot):
+    """Load the run-start module set (standard stack when nvidia was not
+    loaded at run start). nvidia gets NVreg_DynamicPowerManagement=0x00; the
+    rest follows the #237 order. Returns (ok, loaded_set)."""
+    want = set(snapshot) or set(_OVR_STANDARD_STACK)
+    ok = True
+    for mod in ("nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_peermem",
+                "nvidia_drm"):
+        if mod not in want and mod != "nvidia":
+            continue
+        argv = [mod]
+        if mod == "nvidia":
+            argv = ["nvidia", _OVR_DPM_PARAM]
+        elif mod == "nvidia_drm":
+            argv = ["nvidia_drm", "modeset=1", "fbdev=1"]
+        good, out = _ovr_modprobe_load(argv)
+        if not good and mod == "nvidia_drm":
+            # nvidia_drm fbdev= is absent on older drivers
+            good, out = _ovr_modprobe_load(["nvidia_drm", "modeset=1"])
+        if not good:
+            print(f"  load-nvidia: modprobe {' '.join(argv)} FAILED: {out}",
+                  file=sys.stderr)
+            ok = False
+    loaded = _ovr_loaded_module_set()
+    missing = want - loaded
+    if missing:
+        print(f"  load-nvidia: still unloaded: {', '.join(sorted(missing))}",
+              file=sys.stderr)
+        ok = False
+    return ok, loaded
+
+
+def _ovr_write_power_control(devpath, value="on"):
+    path = os.path.join(devpath, "power", "control")
+    try:
+        with open(path, "w") as f:
+            f.write(value)
+        with open(path) as f:
+            got = f.read().strip()
+        if got != value:
+            print(f"  power/control readback {got!r} != {value!r}", file=sys.stderr)
+            return False
+        return True
+    except OSError as e:
+        print(f"  power/control write failed: {e}", file=sys.stderr)
+        return False
+
+
+def _ovr_read_ovr_words_bar(bar):
+    try:
+        return [bar.rd(OVR_GPC_BASE + 4 * g) for g in range(OVR_GPC_MAX)]
+    except Exception:  # noqa: BLE001 - unreadable/disappeared device
+        return None
+
+
+def _ovr_read_ovr_words(devpath, bar=None):
+    """Read the 12 GPC_OVR words via BAR0; None when BAR0 is unavailable."""
+    if bar is not None:
+        return _ovr_read_ovr_words_bar(bar)
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError, OSError):
+        return None
+    try:
+        return _ovr_read_ovr_words_bar(bar)
+    finally:
+        try:
+            bar.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _ovr_sysfs_write_deadline(path, value, timeout=10.0):
+    """Write a sysfs attribute with a hard deadline.
+
+    A blocking sysfs write (driver unbind/reset in D-state) must not hang the
+    flow forever. The write runs on a daemon thread and is abandoned at the
+    deadline; the process can still exit because the thread is a daemon.
+    """
+    err = {}
+
+    def _writer():
+        try:
+            with open(path, "w") as f:
+                f.write(value)
+        except Exception as e:  # noqa: BLE001
+            err["exc"] = e
+
+    th = threading.Thread(target=_writer, daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        raise TimeoutError(f"sysfs write {path} did not finish in {timeout:g}s")
+    if "exc" in err:
+        raise err["exc"]
+
+
+def _ovr_bridge_unrelated(devpath, bridge):
+    """Names of PCI functions behind the same upstream bridge that are not
+    the target device (the bridge reset would reset them too)."""
+    try:
+        with open(os.path.join(bridge, "secondary_bus_number")) as f:
+            sec = int(f.read().strip(), 0)
+        with open(os.path.join(bridge, "subordinate_bus_number")) as f:
+            sub = int(f.read().strip(), 0)
+    except (OSError, ValueError):
+        return ["<cannot read bridge bus numbers>"]
+    target = os.path.realpath(devpath)
+    target_slot = os.path.basename(target).rsplit(".", 1)[0]
+    unrelated = []
+    try:
+        names = os.listdir("/sys/bus/pci/devices")
+    except OSError:
+        return ["<cannot enumerate PCI devices>"]
+    for name in names:
+        try:
+            bus = int(name.split(":")[0], 16)
+        except ValueError:
+            continue
+        if not (sec <= bus <= sub):
+            continue
+        real = os.path.realpath(os.path.join("/sys/bus/pci/devices", name))
+        if real == target:
+            continue
+        if os.path.basename(real).rsplit(".", 1)[0] == target_slot:
+            continue  # another function of the same device
+        unrelated.append(name)
+    return sorted(unrelated)
+
+
+def _ovr_bus_reset(devpath):
+    """PCIe secondary bus reset with a topology gate and deadline-wrapped
+    sysfs writes; restores the prior reset_method selection.
+
+    Returns (ok, detail). On the endpoint the kernel performs the secondary
+    bus reset through the upstream bridge, so sibling functions behind that
+    bridge are reset too: refuse when the bridge has unrelated subordinates.
+    """
+    reset = os.path.join(devpath, "reset")
+    rmeth = os.path.join(devpath, "reset_method")
+    bridge = _find_parent_bridge_dir(devpath)
+    if bridge is not None:
+        unrelated = _ovr_bridge_unrelated(devpath, bridge)
+        if unrelated:
+            return False, ("upstream bridge has unrelated subordinate(s): "
+                           + ", ".join(unrelated[:8]))
+    prev = None
+    supported = []
+    if os.path.exists(rmeth):
+        try:
+            with open(rmeth) as f:
+                prev = f.read().strip()
+            supported = prev.split()
+        except OSError as e:
+            prev = None
+            print(f"  bus-reset: reset_method unreadable ({e}); considering parent "
+                  "reset_subordinate fallback", file=sys.stderr)
+    if "bus" in supported and os.path.exists(reset):
+        try:
+            _ovr_sysfs_write_deadline(rmeth, "bus")
+            try:
+                _ovr_sysfs_write_deadline(reset, "1")
+            finally:
+                # restore the exact prior selection (a multi-token list such
+                # as "flr bus" is valid and must not be widened to "default")
+                if prev:
+                    try:
+                        _ovr_sysfs_write_deadline(rmeth, prev)
+                    except OSError:
+                        pass
+        except (OSError, TimeoutError) as e:
+            return False, str(e)
+        return True, "secondary bus reset (reset_method=bus)"
+    if bridge is not None:
+        sub = os.path.join(bridge, "reset_subordinate")
+        if os.path.exists(sub):
+            try:
+                _ovr_sysfs_write_deadline(sub, "1")
+            except (OSError, TimeoutError) as e:
+                return False, f"reset_subordinate: {e}"
+            return True, "secondary bus reset via parent reset_subordinate"
+    if prev is None:
+        return False, ("bus reset not supported (no reset node/reset_method and no "
+                       "reset_subordinate)")
+    return False, f"bus reset not supported (reset_method={prev!r}, no reset_subordinate)"
+
+
+def _ovr_post_reset_check(devpath, timeout=6.0):
+    """Wait for BAR0/PMC_BOOT_0 and the loader-opened PLM/SS state after a reset."""
+    deadline = time.monotonic() + timeout
+    boot0 = None
+    while True:
+        try:
+            bar = Bar0(devpath, force_diag=False)
+        except (Bar0StrictDevmem, PermissionError, RuntimeError, OSError):
+            bar = None
+        if bar is not None:
+            try:
+                boot0 = _wait_bar0_ready(
+                    bar, timeout_s=min(3.0, max(0.0, deadline - time.monotonic())))
+                plm = bar.rd(OVR_RECONFIG_PLM)
+                feat_plm = bar.rd(GAADA["plm"])
+                ss0 = bar.rd(GAADA["ss0"])
+                ss1 = bar.rd(GAADA["ss1"])
+            except Exception:  # noqa: BLE001
+                plm = feat_plm = None
+                ss0 = ss1 = None
+            finally:
+                try:
+                    bar.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if (boot0 not in (None, 0, 0xFFFF_FFFF)
+                    and plm == 0xFFFF_FFFF and feat_plm == 0xFFFF_FFFF
+                    and ss0 == SS0_UNLOCK and ss1 == SS1_UNLOCK):
+                return True, boot0, feat_plm
+        if time.monotonic() >= deadline:
+            return False, boot0, None
+        time.sleep(0.2)
+
+
+def _ovr_fix_pci_cmd(devpath):
+    """Set PCI CMD MEM decode + Bus Master and verify the readback (issue #472)."""
+    cfg = os.path.join(devpath, "config")
+    with open(cfg, "r+b") as f:
+        f.seek(4)
+        raw = f.read(2)
+        if len(raw) != 2:
+            raise OSError("short PCI config read at command register")
+        cmd = int.from_bytes(raw, "little")
+        if cmd == 0xFFFF:
+            raise OSError("PCI config command read returned all-ones (device not accessible)")
+        if (cmd & 0x0006) != 0x0006:
+            f.seek(4)
+            f.write((cmd | 0x0006).to_bytes(2, "little"))
+            f.seek(4)
+            back = f.read(2)
+            if len(back) != 2:
+                raise OSError("short PCI config readback at command register")
+            cmd = int.from_bytes(back, "little")
+            if cmd == 0xFFFF:
+                raise OSError("PCI config command readback returned all-ones")
+            if (cmd & 0x0006) != 0x0006:
+                raise OSError(f"PCI CMD readback {cmd:#06x}: MEM+BME not set")
+    return cmd
+
+
+def _ovr_quiesce(devpath, services):
+    """Stop services/containers and kill the target GPU's holders; re-check
+    like _force_diag_prepare_unbind (3 passes). Raises on an unclean state."""
+    unmanaged = _ovr_unmanaged_gpu_containers()
+    if unmanaged:
+        raise RuntimeError(
+            "GPU workloads in unmanaged container runtime(s): " + ", ".join(unmanaged[:8])
+            + " - stop them manually before --ovr-race (only Docker containers are "
+              "stopped and restarted automatically)")
+    for attempt in range(3):
+        services.quiesce()
+        _ovr_kill_target_holders(devpath)
+        if not services.verify_clean():
+            print(f"  quiesce: cleanup pass {attempt + 1} incomplete - retrying")
+            time.sleep(1.0)
+            continue
+        holders, minor = _force_diag_holders(devpath)
+        if holders:
+            print(f"  quiesce: {len(holders)} holder(s) reappeared on /dev/nvidia{minor}"
+                  if minor is not None else "  quiesce: holders reappeared")
+            time.sleep(1.0)
+            continue
+        return
+    raise RuntimeError("could not reach a clean GPU-unload state after 3 cleanup passes")
+
+
+def _ovr_quiesce_multi(devpaths, services):
+    """_ovr_quiesce for --all-cards: stop services/containers once, then kill
+    the holders of every target card and re-check the whole set (3 passes)."""
+    unmanaged = _ovr_unmanaged_gpu_containers()
+    if unmanaged:
+        raise RuntimeError(
+            "GPU workloads in unmanaged container runtime(s): " + ", ".join(unmanaged[:8])
+            + " - stop them manually before --ovr-race (only Docker containers are "
+              "stopped and restarted automatically)")
+    for attempt in range(3):
+        services.quiesce()
+        for devpath in devpaths:
+            _ovr_kill_target_holders(devpath)
+        clean = services.verify_clean()
+        left = [os.path.basename(dp) for dp in devpaths
+                if _force_diag_holders(dp)[0]]
+        if clean and not left:
+            return
+        if left:
+            print(f"  quiesce: holder(s) reappeared on {', '.join(left)}")
+        print(f"  quiesce: cleanup pass {attempt + 1} incomplete - retrying")
+        time.sleep(1.0)
+    raise RuntimeError("could not reach a clean GPU-unload state after 3 cleanup passes")
+
+
+def _ovr_kill_target_holders(devpath):
+    """SIGTERM -> wait -> SIGKILL -> wait for holders of THIS GPU's node.
+
+    Reuses _force_diag_holders (resolved /dev/nvidiaN; every /dev/nvidia* node
+    only when the minor cannot be resolved). Honors --no-kill-holders, protects
+    PID 1 and our ancestor chain, and refuses when holders survive (D-state).
+    """
+    holders, minor = _force_diag_holders(devpath)
+    if not holders:
+        return
+    node_desc = (f"/dev/nvidia{minor}" if minor is not None else "/dev/nvidia*")
+    print(f"  quiesce: {len(holders)} process(es) hold {node_desc} open:")
+    for pid, nodes in holders[:16]:
+        print(f"    pid {pid} [{', '.join(nodes)}]: {_pid_cmdline(pid)}")
+    if not _FORCE_DIAG_KILL_HOLDERS:
+        raise RuntimeError(
+            "--no-kill-holders: refusing to continue while GPU holder process(es) "
+            "remain; close them or rerun without --no-kill-holders")
+    protected = set(_proc_ancestors()) | {os.getpid()}
+    skipped = [pid for pid, _ in holders if pid <= 1 or pid in protected]
+    if skipped:
+        print("  quiesce: WARNING: protected pid(s) not signalled: "
+              + ", ".join(map(str, skipped)))
+
+    def _live():
+        return [(pid, nodes) for pid, nodes in _force_diag_holders(devpath)[0]
+                if pid > 1 and pid not in protected]
+
+    def _remaining():
+        return _force_diag_holders(devpath)[0]
+
+    targets = _live()
+    for pid, _ in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError as e:
+            print(f"  quiesce: WARNING: SIGTERM pid {pid} failed: {e}")
+    deadline = time.monotonic() + 3.0
+    while _live() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    targets = _live()
+    if targets:
+        print(f"  quiesce: {len(targets)} holder(s) still alive after SIGTERM - SIGKILL")
+        for pid, _ in targets:
+            try:
+                os.kill(pid, _FORCE_DIAG_KILL_SIGNAL)
+            except ProcessLookupError:
+                pass
+            except OSError as e:
+                print(f"  quiesce: WARNING: SIGKILL pid {pid} failed: {e}")
+        deadline = time.monotonic() + _FORCE_DIAG_KILL_WAIT
+        while _live() and time.monotonic() < deadline:
+            time.sleep(0.2)
+    # Protected ancestors/PID 1 were deliberately not signalled, but they are
+    # still holders: refuse instead of filtering them out of the survivor check.
+    survivors = _remaining()
+    if survivors:
+        for pid, nodes in survivors[:16]:
+            print(f"    survivor pid {pid} [{', '.join(nodes)}]: {_pid_cmdline(pid)}")
+        raise RuntimeError(
+            "GPU holder process(es) survived SIGKILL (D-state or protected) - "
+            "refusing to continue; release them manually or reboot")
+
+
+def _ovr_unmanaged_gpu_containers():
+    """Running podman/nerdctl/crictl containers with nvidia requests.
+
+    Docker is handled by _docker_gpu_containers (DeviceRequests+Devices);
+    other runtimes are neither stopped nor restored here, so refuse instead
+    of killing their GPU holders without a restore path.
+    """
+    found = []
+    if shutil.which("docker") is not None:
+        rc, _out, timed_out = _run_deadline(["docker", "info"], 10.0)
+        if timed_out or rc != 0:
+            raise RuntimeError(
+                "docker daemon unreachable (docker info failed/timed out) - cannot "
+                "enumerate GPU Docker containers; start docker or stop its containers "
+                "manually before --ovr-race")
+        rc_ps, out_ps, t_ps = _run_deadline(["docker", "ps", "-q"], 10.0)
+        if t_ps or rc_ps != 0:
+            raise RuntimeError(
+                "docker ps failed/timed out - cannot enumerate GPU Docker containers; "
+                "stop them manually before --ovr-race")
+        for cid in out_ps.split():
+            rc2, _info2, t2 = _run_deadline(
+                ["docker", "inspect", "-f",
+                 "{{json .HostConfig.DeviceRequests}} {{json .HostConfig.Devices}} "
+                 "{{json .Config.Env}}", cid], 10.0)
+            if t2 or rc2 != 0:
+                raise RuntimeError(
+                    f"docker inspect {cid[:12]} failed/timed out - cannot verify "
+                    "whether this container uses the GPU")
+    for exe in ("podman", "nerdctl"):
+        if shutil.which(exe) is None:
+            continue
+        rc, out, timed_out = _run_deadline([exe, "ps", "-q"], 10.0)
+        if timed_out or rc != 0:
+            raise RuntimeError(
+                f"{exe} ps failed/timed out - cannot enumerate GPU containers in an "
+                f"unmanaged runtime; stop/disable {exe} workloads manually before "
+                "--ovr-race")
+        for cid in out.split():
+            rc2, info, t2 = _run_deadline(
+                [exe, "inspect", "-f",
+                 "{{json .HostConfig.Devices}} {{json .HostConfig.DeviceRequests}} "
+                 "{{json .Config.Env}}", cid], 10.0)
+            if t2 or rc2 != 0:
+                raise RuntimeError(
+                    f"{exe} inspect {cid[:12]} failed/timed out - cannot verify "
+                    "whether this container uses the GPU")
+            if "nvidia" in info.lower():
+                found.append(f"{exe}:{cid[:12]}")
+    if shutil.which("crictl") is not None:
+        rc, out, timed_out = _run_deadline(["crictl", "ps", "-q"], 10.0)
+        if timed_out or rc != 0:
+            raise RuntimeError(
+                "crictl ps failed/timed out - cannot enumerate GPU containers in "
+                "an unmanaged runtime; stop/disable crictl workloads manually "
+                "before --ovr-race")
+        for cid in out.split():
+            rc2, info, t2 = _run_deadline(["crictl", "inspect", cid], 10.0)
+            if t2 or rc2 != 0:
+                raise RuntimeError(
+                    f"crictl inspect {cid[:12]} failed/timed out - cannot verify "
+                    "whether this container uses the GPU")
+            if "nvidia" in info.lower():
+                found.append(f"crictl:{cid[:12]}")
+    return found
+
+
+_AUTO_PROBE_CODE = r"""
+import ctypes, json, sys
+
+def _norm_bdf(s):
+    s = s.strip().lower()
+    parts = s.split(":")
+    if len(parts) != 3:
+        return s
+    try:
+        return "%x:%s:%s" % (int(parts[0], 16), parts[1], parts[2])
+    except ValueError:
+        return s
+
+bdf_raw = (sys.argv[1] if len(sys.argv) > 1 else "").strip().lower()
+bdf = _norm_bdf(bdf_raw)
+out = {"sm": None, "cores": None}
+try:
+    cuda = ctypes.CDLL("libcuda.so.1")
+    if cuda.cuInit(0) == 0:
+        n = ctypes.c_int()
+        if cuda.cuDeviceGetCount(ctypes.byref(n)) == 0:
+            for i in range(n.value):
+                d = ctypes.c_int()
+                if cuda.cuDeviceGet(ctypes.byref(d), i) != 0:
+                    continue
+                buf = ctypes.create_string_buffer(64)
+                if cuda.cuDeviceGetPCIBusId(buf, 64, d.value) != 0:
+                    continue
+                if _norm_bdf(buf.value.decode("utf-8", "replace")) != bdf:
+                    continue
+                v = ctypes.c_int()
+                if cuda.cuDeviceGetAttribute(ctypes.byref(v), 16, d.value) == 0:
+                    out["sm"] = v.value
+                break
+except Exception:
+    pass
+try:
+    ml = ctypes.CDLL("libnvidia-ml.so.1")
+    if ml.nvmlInit_v2() == 0:
+        h = ctypes.c_void_p()
+        if ml.nvmlDeviceGetHandleByPciBusId_v2(bdf_raw.encode(), ctypes.byref(h)) == 0:
+            nm = ctypes.create_string_buffer(96)
+            if ml.nvmlDeviceGetName(h, nm, 96) == 0:
+                out["name"] = nm.value.decode("utf-8", "replace")
+            c = ctypes.c_uint()
+            if ml.nvmlDeviceGetNumGpuCores(h, ctypes.byref(c)) == 0:
+                out["cores"] = c.value
+        ml.nvmlShutdown()
+except Exception:
+    pass
+print(json.dumps(out))
+"""
+
+
+def _ovr_probe_cuda_nvml(bdf):
+    """CUDA SM + NVML cores for one BDF, in a CHILD process.
+
+    libcuda/NVML open /dev/nvidia* and pin the module: the parent must never
+    hold them (module unload would fail). BDF is matched by PCI bus id, never
+    by device index. Returns (sm, cores) with strict parsing; None on failure.
+    """
+    rc, out, timed_out = _run_deadline(
+        [sys.executable, "-c", _AUTO_PROBE_CODE, bdf], 60.0, merge_stderr=False)
+    if timed_out or rc != 0:
+        return None, None
+    data = None
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+            except ValueError:
+                data = None
+            if data is not None:
+                break
+    if not isinstance(data, dict):
+        return None, None
+    sm = data.get("sm")
+    cores = data.get("cores")
+    name = data.get("name")
+    if not isinstance(sm, int) or isinstance(sm, bool) or not (1 <= sm <= 2048):
+        sm = None
+    if not isinstance(cores, int) or isinstance(cores, bool) or not (1 <= cores <= 1_000_000):
+        cores = None
+    if isinstance(name, str) and ("ERR!" in name or "Unknown Error" in name):
+        print(f"  CUDA/NVML probe: NVML device name {name!r} looks unhealthy "
+              "(ERR!/Unknown Error) - treating the probe as failed", file=sys.stderr)
+        return None, None
+    return sm, cores
+
+
+def _ovr_cores_per_sm(fam):
+    return _OVR_CORES_PER_SM.get(fam, 128)
+
+
+def _ovr_dmesg_xid_lines(bdf=None):
+    """Best-effort Xid lines from dmesg; None when dmesg is unavailable.
+
+    When bdf is given, Xid lines for other PCI devices are ignored; lines
+    without a PCI device tag are kept (conservative).
+    """
+    rc, out, timed_out = _run_deadline(["dmesg"], 5.0)
+    if timed_out or rc != 0:
+        return None
+    target = (bdf or "").strip().lower().split(".")[0]
+    lines = []
+    for ln in out.splitlines():
+        if "Xid" not in ln:
+            continue
+        low = ln.lower()
+        if target and target not in low and ("pci:" in low or "0000:" in low):
+            continue
+        lines.append(ln)
+    return lines
+
+
+def _ovr_dpm_value():
+    """DynamicPowerManagement from /proc/driver/nvidia/params, or None."""
+    try:
+        with open("/proc/driver/nvidia/params") as f:
+            for line in f:
+                if line.strip().startswith("DynamicPowerManagement:"):
+                    raw = line.split(":", 1)[1].strip()
+                    try:
+                        return int(raw, 0)
+                    except ValueError:
+                        return None
+    except OSError:
+        return None
+    return None
+
+
+def _ovr_verify_sm(devpath, bdf, bar=None, expected_sm=None):
+    """Verify the loaded stack, SS/PLM verdict, CUDA SM and NVML cores against
+    the live TPC scan; report Xid count. Returns True only when every check
+    needed for the unlock claim passes."""
+    ok = True
+    own_bar = False
+    if bar is None:
+        try:
+            bar = Bar0(devpath, force_diag=False)
+            own_bar = True
+        except (PermissionError, RuntimeError, OSError) as e:
+            print(f"  verify-sm FAILED: BAR0 unavailable ({e}) - cannot verify "
+                  "against the TPC scan", file=sys.stderr)
+            return False
+    try:
+        boot0 = bar.rd(0)
+        fam, regs = family_of(boot0)
+        scan = read_tpc_scan(bar)
+        scan_sm = int(scan["matrix"]["active_sms"])
+        if is_tu11x_boot0(boot0):
+            unlocked = bool(tu11x_fuse_state(bar)["unlocked"])
+            plm = bar.rd(regs["plm"]) if regs else 0
+        else:
+            plm = bar.rd(regs["plm"]) if regs else bar.rd(OVR_RECONFIG_PLM)
+            unlocked = bool(regs) and plm == 0xFFFF_FFFF and (
+                bar.rd(regs["ss0"]) == SS0_UNLOCK
+                and bar.rd(regs["ss1"]) == SS1_UNLOCK)
+        reconfig_plm = bar.rd(OVR_RECONFIG_PLM)
+    finally:
+        if own_bar:
+            try:
+                bar.close()
+            except Exception:  # noqa: BLE001
+                pass
+    print(f"  VERDICT: {'UNLOCKED (override values live)' if unlocked else 'not unlocked'}"
+          f"  [FEAT/PLM={hx32(plm)} RECONFIG_PLM={hx32(reconfig_plm)}]")
+    if not unlocked:
+        ok = False
+    target_sm = scan_sm if expected_sm is None else expected_sm
+    if expected_sm is not None and scan_sm != expected_sm:
+        print(f"  TPC scan mismatch: live scan reports {scan_sm} SM, race plan expects "
+              f"{expected_sm} SM", file=sys.stderr)
+        ok = False
+    sm, cores = _ovr_probe_cuda_nvml(bdf)
+    cps = _ovr_cores_per_sm(fam)
+    expected_cores = target_sm * cps
+    print(f"  CUDA MULTIPROCESSOR_COUNT = {sm}   NVML cores = {cores}   "
+          f"TPC scan expects {scan_sm} SM / {expected_cores} cores ({cps}/SM)")
+    if sm is None or sm != target_sm:
+        ok = False
+    if cores is None or cores != expected_cores:
+        ok = False
+    dpm = _ovr_dpm_value()
+    if dpm != 0:
+        print(f"  DPM: FAIL - DynamicPowerManagement={dpm!r} with OVR armed; RTD3 can "
+              "trigger a GSP panic (Xid 120/154); pass "
+              "NVreg_DynamicPowerManagement=0x00 in --trigger-cmd", file=sys.stderr)
+        ok = False
+    else:
+        print("  DPM: DynamicPowerManagement=0 (driver RTD3 off)")
+    xids = _ovr_dmesg_xid_lines(bdf)
+    if xids is None:
+        print("  Xid: dmesg unavailable (dmesg_restrict?) - check journalctl -k manually")
+    elif xids:
+        print(f"  Xid: {len(xids)} line(s) in dmesg (latest: {xids[-1][:160]})")
+        ok = False
+    else:
+        print("  Xid: 0 in dmesg")
+    return ok
+
+
+_OVR_LOCK_FILE = "/run/nvidia-ovr.lock"
+
+
+def _ovr_acquire_lock():
+    """Non-blocking exclusive flock so two --ovr-race runs cannot interleave
+    service/module teardown. Returns the fd (release by closing) or None."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        fd = os.open(_OVR_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        print(f"  WARNING: cannot open {_OVR_LOCK_FILE}: {e}", file=sys.stderr)
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass
+    return fd
+
+
+_OVR_STATE_FILE = "/run/nvidia-ovr-lifecycle.state"
+
+
+def _ovr_state_write(state):
+    try:
+        with open(_OVR_STATE_FILE, "w") as f:
+            json.dump(state, f)
+        try:
+            os.chmod(_OVR_STATE_FILE, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def _ovr_state_clear():
+    try:
+        os.unlink(_OVR_STATE_FILE)
+    except OSError:
+        pass
+
+
+def _ovr_state_read():
+    try:
+        with open(_OVR_STATE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _run_ovr_race_linux(devs, cfg, args):
+    """Linux --ovr-race = the complete OVR transaction (Windows parity).
+
+    A live card is taken down automatically (quiesce -> unload nvidia ->
+    secondary bus reset -> fix PCI CMD), the single timed race runs with the
+    default driver trigger, and on success the module set is reloaded and the
+    result is verified (VERDICT / CUDA SM / NVML cores vs the live TPC scan).
+    Restoration runs in finally and on SIGINT/SIGTERM/SIGHUP; a stale OVR
+    suppresses both the module reload and the restart of GPU-touching
+    services. --dry-run only validates the plan and prints the steps.
+
+    With --all-cards every matching card is processed in one invocation:
+    every card passes read-only plan validation before any mutation, the
+    shared driver-load window carries a per-card OVR sandwich (see
+    _run_ovr_race_multi), and each card is verified separately.
+    """
+    all_cards = bool(getattr(args, "all_cards", False))
+    if len(devs) != 1 and not all_cards:
+        print("REFUSED: --ovr-race needs exactly one card but %d matched - "
+              "pass --bdf or --select (or --all-cards)" % len(devs), file=sys.stderr)
+        return 2
+    dry = bool(getattr(args, "dry_run", False))
+    if getattr(args, "force_diag", False):
+        print("  note: --force-diag is not needed for --ovr-race; the flow stops GPU "
+              "services/unloads nvidia itself and validates the plan again after the "
+              "unload when BAR0 was unreadable (strict DEVMEM)")
+    batch = all_cards and len(devs) > 1
+    print(f"ovr-race: {', '.join(b for b, _ in devs)} auto flow (Linux)"
+          f"{' --all-cards' if batch else ''}{' (dry-run)' if dry else ''}")
+    prev_state = _ovr_state_read()
+    if prev_state:
+        print(f"  WARNING: a previous run left state in {_OVR_STATE_FILE}: "
+              f"{json.dumps(prev_state)[:200]} - services/containers may still be "
+              "stopped; restore them manually before proceeding", file=sys.stderr)
+
+    # 0. read-only plan validation for every card before any service/module/PCI change
+    deferred = False
+    for dev in devs:
+        prc, info = _ovr_plan_preview([dev], cfg)
+        if prc == 3:
+            if dry:
+                print("ovr-race REFUSED: BAR0 is not readable while the driver is bound "
+                      "(strict-DEVMEM). Add iomem=relaxed to the kernel cmdline "
+                      "(tools/enable-iomem-relaxed.sh) to validate before the unload",
+                      file=sys.stderr)
+                return 2
+            deferred = True
+            print(f"  note: {dev[0]}: BAR0 not readable with the driver bound "
+                  "(strict DEVMEM?) - the plan will be validated again after the "
+                  "modules are unloaded")
+        elif prc != 0:
+            return prc
+        elif batch and info and info[0] and any(
+                p.get("experimental_opt") for p in info[0]):
+            print(f"ovr-race REFUSED: {dev[0]}: GA10x experimental OPT probe is a "
+                  "measurement and is not supported with --all-cards", file=sys.stderr)
+            return 2
+
+    snapshot = sorted(_ovr_loaded_module_set())
+    bounds = [(b, dp, _bound_driver_name(dp)) for b, dp in devs]
+    non_nvidia = [(b, bd) for b, _dp, bd in bounds if bd and bd != "nvidia"]
+    if non_nvidia:
+        for b, bd in non_nvidia:
+            print(f"ovr-race REFUSED: {b}: target is bound to non-nvidia driver "
+                  f"'{bd}' - unbind it / blacklist that driver before --ovr-race",
+                  file=sys.stderr)
+        return 2
+    stuck_bound = [b for b, _dp, bd in bounds
+                   if bd == "nvidia" and "nvidia" not in snapshot]
+    if stuck_bound:
+        print("ovr-race REFUSED: " + ", ".join(stuck_bound) + ": target is bound to "
+              "nvidia but the nvidia module is not in /proc/modules (built-in or "
+              "unreadable module table) - cannot unload safely", file=sys.stderr)
+        return 2
+    live = bool(snapshot) or any(bound for _, _, bound in bounds)
+    if dry:
+        for b, dp, bound in bounds:
+            print(f"  {b}: driver state: modules={', '.join(snapshot) or '(none)'} "
+                  f"bound={bound or '(none)'}")
+        print("  dry-run: would "
+              + ("quiesce GPU services/containers/holders, " if live else "")
+              + ("unload nvidia, " if live else "")
+              + "secondary bus reset, fix PCI CMD, run the OVR race, reload the module "
+              "set, verify SM/NVML")
+        return 0
+
+    lock_fd = _ovr_acquire_lock()
+    if lock_fd is None:
+        print("ovr-race REFUSED: another --ovr-race holds /run/nvidia-ovr.lock "
+              "(single-instance lock)", file=sys.stderr)
+        return 2
+    services = _ForceDiagServices()
+    race_ok = False
+    failed = False
+    sig_old = {}
+    state = {"ovr_after_race": None, "race_started": False}
+    verify_bars = []
+    final_plans = {}
+    expected_sms = {}
+
+    def _on_signal(signum, frame):
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if sig is None:
+            continue
+        try:
+            sig_old[sig] = signal.getsignal(sig)
+            signal.signal(sig, _on_signal)
+        except (OSError, ValueError):
+            pass
+
+    def _current_ovr(dp, vb=None):
+        try:
+            words = _ovr_read_ovr_words(dp, vb)
+        except Exception:  # noqa: BLE001
+            return None
+        if words is None:
+            return None
+        if any(w == 0xFFFF_FFFF for w in words):
+            return None
+        return any(w != 0 for w in words)
+
+    try:
+        # 1. take live cards down (Linux analog of pnputil /disable-device)
+        if live:
+            print(f"  driver live (modules: {', '.join(snapshot) or '-'}; "
+                  f"bound: {', '.join(bd for _, _, bd in bounds if bd) or '-'}) - "
+                  "quiescing GPU clients and unloading nvidia")
+            if not _systemd_usable():
+                raise RuntimeError(
+                    "systemctl/systemd unavailable or not PID 1: cannot safely stop "
+                    "and restore GPU services on a non-systemd host - stop GPU "
+                    "clients manually (unload nvidia, unbind the card) and rerun "
+                    "--ovr-race")
+            if batch:
+                _ovr_quiesce_multi([dp for _, dp in devs], services)
+            else:
+                _ovr_quiesce(devs[0][1], services)
+            _ovr_state_write({
+                "bdf": [b for b, _ in devs],
+                "units": list(services.stopped),
+                "containers": [c[0] for c in services.stopped_containers],
+                "modules": snapshot,
+            })
+            ok, detail = _ovr_unload_modules(snapshot)
+            print(f"  unload-nvidia: {'ok' if ok else 'FAILED'}"
+                  f"{(' - ' + detail) if detail else ''}")
+            if not ok:
+                raise RuntimeError("nvidia modules still loaded: " + detail)
+        else:
+            print("  driver not loaded / cards unbound - proceeding with the cards "
+                  "as-is (the secondary bus reset still runs; it is not skipped just "
+                  "because the modules were already unloaded)")
+
+        # The secondary bus reset is not conditional on "live": a user may have
+        # unloaded nvidia manually before invoking --ovr-race, and the driver
+        # reload still needs the full GSP reset. When the module was live the
+        # reset is mandatory; on an already unloaded card an unsupported reset
+        # method is a loud warning (first-load flows), any real failure aborts.
+        for b, dp in devs:
+            ok, detail = _ovr_bus_reset(dp)
+            if ok:
+                print(f"  bus-reset: {b}: ok - {detail}")
+            elif live or not detail.startswith("bus reset not supported"):
+                print(f"  bus-reset: {b}: FAILED - {detail}")
+                raise RuntimeError(f"{b}: bus reset failed: {detail}")
+            else:
+                print(f"  bus-reset: {b}: WARNING: {detail} - continuing with the "
+                      "already unloaded/unbound card", file=sys.stderr)
+            # Fix PCI CMD MEM+BME BEFORE any post-reset BAR0 read: unload/reset
+            # can clear command bits (#472), which would otherwise make the
+            # post-reset parity check read all-ones and abort a recoverable run.
+            cmd = _ovr_fix_pci_cmd(dp)
+            print(f"  fix-pci-cmd: {b}: PCI CMD = {cmd:#06x} (MEM+BME set)")
+            if ok:
+                ok, boot0, feat_plm = _ovr_post_reset_check(dp)
+                if not ok:
+                    raise RuntimeError(
+                        f"{b}: post-reset health check failed (PMC_BOOT_0={boot0!r}, "
+                        f"FEAT_PLM={feat_plm!r}) - replay the UEFI loader transaction")
+                print(f"  bus-reset: {b}: post-reset PMC_BOOT_0={hx32(boot0)} "
+                      f"FEAT_PLM={hx32(feat_plm)}")
+
+        # validate again before any OVR write: the initial read may have been
+        # deferred (strict DEVMEM) and the card state just changed
+        for dev in devs:
+            prc, info = _ovr_plan_preview([dev], cfg)
+            if prc != 0:
+                raise RuntimeError(f"{dev[0]}: race plan refused after unload/reset - "
+                                   "no OVR write performed")
+            plans = (info[0] if info else [])
+            if batch and any(p.get("experimental_opt") for p in plans):
+                raise RuntimeError(
+                    f"{dev[0]}: GA10x experimental OPT probe is a measurement and "
+                    "is not supported with --all-cards")
+            final_plans[dev[0]] = plans
+
+        # Keep one BAR0 mapping per target open across the driver bind. On
+        # CONFIG_IO_STRICT_DEVMEM=y kernels a fresh open() after the trigger
+        # binds nvidia fails with EINVAL; a mapping opened while unbound stays
+        # valid, so use it for post-race OVR readback and verify-sm.
+        for b, dp in devs:
+            try:
+                vb = Bar0(dp, force_diag=False)
+            except (PermissionError, RuntimeError, OSError) as e:
+                raise RuntimeError(
+                    f"{b}: cannot open verification BAR0 before trigger ({e}) - "
+                    "aborting before any OVR write") from e
+            verify_bars.append(vb)
+            plans = final_plans.get(b) or []
+            if plans:
+                try:
+                    base_sm = int(read_tpc_scan(vb)["matrix"]["active_sms"])
+                    added = 2 * sum(int(p.get("mask", 0)).bit_count() for p in plans)
+                    expected_sms[b] = base_sm + added
+                except Exception as e:  # noqa: BLE001
+                    raise RuntimeError(
+                        f"{b}: cannot read baseline TPC scan while unbound ({e}) - "
+                        "aborting before any OVR write") from e
+
+        # 3. the single OVR race implementation (batch helper for --all-cards)
+        state["race_started"] = True
+        race_rc = (_run_ovr_race_multi(devs, cfg) if batch
+                   else _run_ovr_race(devs, cfg))
+        print(f"  ovr-race exit code = {race_rc}")
+        race_ok = race_rc == 0
+        ovr_after = [_current_ovr(dp, vb)
+                     for (_, dp), vb in zip(devs, verify_bars)]
+        state["ovr_after_race"] = ovr_after
+        if race_ok and any(v is not True for v in ovr_after):
+            # GA10x PROBE-OK also returns 0 but restores OVR with no STATUS
+            # effect - a measurement, never an unlock claim.
+            print("  ovr-race: OVR not left armed -> probe-only/partial result, "
+                  "not an unlock")
+            race_ok = False
+        if race_ok:
+            unbound = [b for b, dp in devs if _bound_driver_name(dp) != "nvidia"]
+            if unbound:
+                print("  ovr-race: OVR armed but target(s) "
+                      + ", ".join(unbound) + " are not bound to nvidia - refusing "
+                      "to load modules into an inconsistent state",
+                      file=sys.stderr)
+                race_ok = False
+        if not race_ok:
+            failed = True
+
+        # 4. reload + verify on success; failures restore in finally when safe
+        if race_ok:
+            ok, loaded = _ovr_load_modules(snapshot)
+            print(f"  load-nvidia: {'ok' if ok else 'FAILED'} - loaded: "
+                  f"{', '.join(sorted(loaded)) or '(none)'}")
+            for b, dp in devs:
+                if not _ovr_write_power_control(dp, "on"):
+                    failed = True
+            if not ok:
+                failed = True
+            for (b, dp), vb in zip(devs, verify_bars):
+                if _ovr_verify_sm(dp, b, bar=vb,
+                                  expected_sm=expected_sms.get(b)):
+                    print(f"  verify-sm: {b}: OK")
+                else:
+                    print(f"  verify-sm: {b}: FAILED")
+                    failed = True
+    except SystemExit:
+        failed = True
+        raise
+    except Exception as e:  # noqa: BLE001 - report and still restore
+        failed = True
+        print(f"ovr-race ERROR: {e}", file=sys.stderr)
+    finally:
+        _ovr_trigger_terminate_active()
+        for sig, old in sig_old.items():
+            try:
+                signal.signal(sig, old)
+            except (OSError, ValueError):
+                pass
+        cur_list = []
+        for (_, dp), vb in zip(devs, verify_bars):
+            cur_list.append(_current_ovr(dp, vb))
+        if state.get("ovr_after_race") is not None:
+            cur_list = [c if c is not None else state["ovr_after_race"][i]
+                        for i, c in enumerate(cur_list)]
+        if race_ok:
+            safe = True   # OVR=1 is intentional; the race loaded the driver
+        elif any(c is True for c in cur_list):
+            safe = False
+        elif cur_list and all(c is False for c in cur_list):
+            safe = True
+        else:
+            # OVR unreadable: safe only if this run never armed it
+            safe = not state.get("race_started", False)
+        if not safe:
+            print("ovr-race: WARNING: OVR is (or may be) still set - NOT reloading "
+                  "nvidia and NOT restarting GPU-touching services (driver init would "
+                  "fail in SEC2 AHESASC); clear OVR and rerun", file=sys.stderr)
+            still_loaded = sorted(_ovr_loaded_module_set())
+            if still_loaded:
+                print("ovr-race: WARNING: nvidia module(s) still loaded with stale OVR: "
+                      + ", ".join(still_loaded) + " - clear OVR, then unload/reload or "
+                      "reboot before relying on the GPU", file=sys.stderr)
+            failed = True
+        else:
+            if snapshot:
+                loaded_now = _ovr_loaded_module_set()
+                missing = [m for m in snapshot if m not in loaded_now]
+                if missing:
+                    ok, loaded = _ovr_load_modules(snapshot)
+                    if not ok:
+                        failed = True
+                    else:
+                        for _b, dp in devs:
+                            if not _ovr_write_power_control(dp, "on"):
+                                failed = True
+            if live and not services.restore():
+                failed = True
+        if not safe:
+            print(f"  lifecycle state kept at {_OVR_STATE_FILE} for manual recovery")
+        elif failed:
+            print(f"  lifecycle state kept at {_OVR_STATE_FILE} (restore incomplete?)")
+        else:
+            _ovr_state_clear()
+        for vb in verify_bars:
+            try:
+                vb.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+    return 1 if failed else 0
+
+
 def main():
     global _FORCE_DIAG_KILL_HOLDERS
     ap = argparse.ArgumentParser()
@@ -9458,8 +11245,21 @@ def main():
                          "FECS/GPCCS. GA10x requires explicit --gpc N --ovr-mask M, writes "
                          "target/drop OVR once to measure STATUS before any trigger, and "
                          "exits PROBE-OK with no STATUS effect instead of faking an unlock. "
-                         "Requires loader-opened RECONFIG_PLM (0x8200d8). Standalone; needs "
-                         "--trigger-cmd on Linux")
+                         "Requires loader-opened RECONFIG_PLM (0x8200d8). On Linux "
+                         "this is the complete transaction (Windows ssdiag parity): a live "
+                         "card is taken down automatically (stop GPU services/containers, "
+                         "kill this GPU's holders, unload the nvidia module set, secondary "
+                         "bus reset, fix PCI CMD), the race runs with the default trigger "
+                         "`modprobe nvidia NVreg_DynamicPowerManagement=0x00` (override "
+                         "with --trigger-cmd), then the module set is reloaded and the "
+                         "result verified (VERDICT / CUDA SM / NVML cores vs the live TPC "
+                         "scan). An already unloaded/unbound card is used directly. "
+                         "Restoration runs in finally and on SIGINT/SIGTERM/SIGHUP; a stale "
+                         "OVR blocks the driver reload. --dry-run prints the plan only")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="with --ovr-race: validate the read-only race plan and print the "
+                         "transaction steps without any write, service/module unload or "
+                         "reset (Windows --dry-run parity: nothing is loaded or changed)")
     ap.add_argument("--gpc", type=lambda x: int(x, 0), action="append", default=None,
                     metavar="N",
                     help="with --ovr-race: GPC index 0..=11; repeatable to sandwich several "
@@ -9470,6 +11270,15 @@ def main():
                     help="with --ovr-race: explicit compatibility spelling for the default "
                          "all-plain-RECONF-GPC selection (e.g. AD102 GPC1+GPC2 on 4090, "
                          "multi-cut AD104 4070S); mutually exclusive with --gpc")
+    ap.add_argument("--all-cards", action="store_true",
+                    help="with --ovr-race (Linux only): process every matching NVIDIA "
+                         "GPU function (or every card matching --select) in one "
+                         "invocation. All cards pass read-only plan validation before "
+                         "any mutation (GA10x experimental OPT probe is refused); the "
+                         "cards share one driver-load window with a per-card OVR "
+                         "sandwich, then every card is verified separately. Theoretical "
+                         "on multi-GPU hardware. Without --all-cards a multi-GPU host "
+                         "needs --bdf or --select matching exactly one card")
     ap.add_argument("--ovr-mask", default=None, metavar="HEX",
                     help="with --ovr-race: TPC bits to toggle (subset of RECONF; default RECONF; "
                          "required on GA10x and must be a subset of OPT_DISABLE)")
@@ -9498,11 +11307,13 @@ def main():
     ap.add_argument("--sync-timeout-ms", type=int, default=None, metavar="MS",
                     help="with --ovr-race: T_gsp/lock timeout from trigger spawn (default 15000)")
     ap.add_argument("--trigger-cmd", default=None, metavar="CMD",
-                    help="with --ovr-race (Linux): shell command that starts the driver probe "
-                         "(nvidia modules must be unloaded and the target unbound before "
-                         "invoking - --ovr-race preflights both and refuses before any write; "
-                         "do not use kernel module_blacklist=, use modprobe.blacklist=/alias-off; "
-                         "e.g. 'modprobe -C /dev/null nvidia')")
+                    help="with --ovr-race (Linux): shell command that starts the driver probe. "
+                         "Default: 'modprobe nvidia NVreg_DynamicPowerManagement=0x00'. A live "
+                         "card is still taken down automatically before Phase 1 (stop GPU "
+                         "services/containers/holders, unload the nvidia module set, secondary "
+                         "bus reset, fix PCI CMD). On a host that blacklists nvidia or sets "
+                         "'alias nvidia off' in modprobe.d, use "
+                         "'modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00'")
     ap.add_argument("--force-diag", action="store_true",
                     help="IO_STRICT_DEVMEM boxes only: on EINVAL from the BAR0 mmap, "
                          "stop active related NVIDIA services and GPU Docker containers, "
@@ -9629,6 +11440,11 @@ def main():
                 print("bad range; use A-B, hex or decimal (e.g. --fuserows=0x2ff-0x33f)", file=sys.stderr)
                 return 2
 
+    # Windows ssdiag's --ovr-race has a default trigger (pnputil /enable-device);
+    # the Linux equivalent is the nvidia module load with RTD3 disabled.
+    if (args.ovr_race and sys.platform.startswith("linux")
+            and args.trigger_cmd is None):
+        args.trigger_cmd = "modprobe nvidia NVreg_DynamicPowerManagement=0x00"
     ovr_tuning_given = any([
         args.gpc is not None,
         args.all_rec,
@@ -9644,6 +11460,13 @@ def main():
         args.trigger_cmd is not None,
     ])
     ovr_cfg = None
+    if args.all_cards and not args.ovr_race:
+        print("--all-cards requires --ovr-race", file=sys.stderr)
+        return 2
+    if args.all_cards and args.ovr_race and not sys.platform.startswith("linux"):
+        print("--all-cards is only supported on Linux; pass --bdf or --select to "
+              "pick one card", file=sys.stderr)
+        return 2
     if args.ovr_race or ovr_tuning_given:
         if not args.ovr_race:
             print("--gpc/--all-rec/--ovr-mask/--drop-ms/--restore-ms/--hold-ms/--sync-*/"
@@ -9652,12 +11475,11 @@ def main():
         conflict = bool(
             pokes or reads or args.reapply or args.prom_bit or fuserows is not None
             or args.fuse_window or args.fuse_json or args.bar1_scan
-            or args.bar1_scan_write or args.force_diag or args.inventory
-            or args.platform_window)
+            or args.bar1_scan_write or args.inventory or args.platform_window)
         if conflict:
             print("--ovr-race is a standalone timed write mode: only --bdf/--select, "
-                  "--gpc/--all-rec/--ovr-mask, timing flags and --trigger-cmd may accompany it",
-                  file=sys.stderr)
+                  "--gpc/--all-rec/--ovr-mask, timing flags and --trigger-cmd may "
+                  "accompany it", file=sys.stderr)
             return 2
         gpc_list = list(args.gpc or [])
         if args.all_rec and gpc_list:
@@ -9717,8 +11539,7 @@ def main():
             print(str(e), file=sys.stderr)
             return 2
         if not args.trigger_cmd or not args.trigger_cmd.strip():
-            print("--ovr-race on Linux requires --trigger-cmd to start the driver probe "
-                  "(e.g. --trigger-cmd 'modprobe -C /dev/null nvidia')", file=sys.stderr)
+            print("--trigger-cmd must not be empty", file=sys.stderr)
             return 2
         ovr_cfg = {
             "gpc": gpc_list,
@@ -9758,6 +11579,14 @@ def main():
             )
             return 2
 
+    if args.dry_run and not args.ovr_race:
+        if (pokes or args.reapply or fuserows is not None or args.bar1_scan_write
+                or args.ecc_override is not None or args.xve_cold_reset
+                or args.force_diag or args.fuse_json):
+            print("--dry-run is supported with --ovr-race or the read-only report",
+                  file=sys.stderr)
+            return 2
+
     if args.inventory:
         return inventory()
 
@@ -9787,6 +11616,8 @@ def main():
         return 2
 
     if ovr_cfg is not None:
+        if sys.platform.startswith("linux"):
+            return _run_ovr_race_linux(devs, ovr_cfg, args)
         return _run_ovr_race(devs, ovr_cfg)
 
     if args.ecc_override is not None:
