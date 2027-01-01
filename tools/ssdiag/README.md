@@ -256,15 +256,18 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   trace-only capture routine (values serialized to GSP trace buffers, never
   compared), not a fuse-vs-planning consistency check; the #237 reject is
   SEC2 `AHESASC` `MBOX0=0x9F`, which fires before GSP-RM GR init.
-  On Turing and Ada the GR per-GPC windows are 0x8000 dense over the active
-  GPCs (field proof: TU106 and AD107 both read `0x512608`=GPC2 while
-  `0x522608` is the first floorswept window; the 621 image's Ada 12-slot
-  capture variant advances the base by 0x8000, `c.lui a5,8` at FO
-  `0x61181a`). Both branches walk dense units `0..active-1`, map each to its
-  physical GPC via `STATUS_OPT_GPC` (0x00021c1c Turing / 0x00820c1c Ada),
-  and read `STATUS_OPT_TPC_GPC` per physical GPC (0x00021c38 / 0x00820c38;
-  Turing skips PES, Ada reads PES at 0x00820dbc+4*g). Ampere keeps the
-  legacy 0x10000 8-slot sweep until a GA10x sample decides its stride.
+  On Turing, consumer Ampere (GA10x), and Ada the GR per-GPC windows are
+  0x8000 dense over the active GPCs (field proof: TU106, AD107, and desktop
+  GA104 `10de:2487` — four active GPCs at `0x500420/0x508420/0x510420/0x518420`
+  with four distinct `0x500480+0x8000*unit` values and `0x520420=0xbadf2024`
+  floorswept, matching archived GA102/GA104/GA107 `UNITS` captures; the 621
+  image's 12-slot capture variant advances the base by 0x8000, `c.lui a5,8` at
+  FO `0x61181a`). These branches walk dense units `0..active-1`, map each to
+  its physical GPC via `STATUS_OPT_GPC` (0x00021c1c Turing / 0x00820c1c
+  Ampere/Ada), and read `STATUS_OPT_TPC_GPC` per physical GPC (0x00021c38 /
+  0x00820c38; Turing skips PES, Ampere GA10x and Ada read PES at
+  0x00820dbc+4*g). GA100 (`0x170`) stays on the legacy 0x10000 8-slot sweep
+  until measured directly.
   Blackwell GB20x uses the 0x10000 window stride with dense active-GPC
   slots mapped through `STATUS_OPT_GPC` (5070 Ti: active_mask=0x7e -> slots
   0..5 = GPC1..6), and PES relocated to `0x822a78+4*physical_gpc`; Hopper
