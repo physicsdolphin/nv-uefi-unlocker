@@ -309,6 +309,7 @@ unlock40x_v70.c，MIT，仓库已删）→ 下列各支。TU106 全链可行性�
 |---|---|
 | [hunan-NRT](https://github.com/hunan-NRT) | #11（3060 Ti 跨厂 VBIOS） |
 | [vadash](https://github.com/vadash) | #12（2060 Super） |
+| [ptxp2002-wq](https://github.com/ptxp2002-wq) | #418（ROG Flow Z13 + USB4 eGPU 4090 Laptop 解锁，及 ssdiag SDEV/VBS 误拒诊断）；#522（Intel Barlow Ridge `8086:5786` FPB cap `0x15` 路由向量清除根因定位、本地验证补丁与官方修复复测） |
 | 各 issue 报告者 | #1/#3（台式 0x89 系列）、#6、#8（2709 B760）、#9（RTD3）、#14/#16/#17（0x91/staging 线）、#35/#61（Code 12 定律）、#52（X99 GA103 首解锁）、#54（Thunderbolt）、#63/#69/#70/#71（GA106 矩阵与钉频消融） |
 
 ## 7. 基础设施
