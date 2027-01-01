@@ -1,0 +1,58 @@
+{
+  "tag": "unlocked_58sm",
+  "timestamp": "2027-01-01 01:29:55",
+  "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+  "cc": "8.9",
+  "driver_sm": 58,
+  "observed_sm": 58,
+  "cases": {
+    "fp32_simt": {
+      "tflops": 35.266,
+      "clock_mhz": 2760,
+      "power_w": 183.7,
+      "flop_per_clk_sm": 220.3,
+      "arch_full": 256,
+      "full_ratio": 0.8606
+    },
+    "fp16_fp16acc": {
+      "tflops": 158.507,
+      "clock_mhz": 2775.0,
+      "power_w": 147.2,
+      "flop_per_clk_sm": 984.8,
+      "arch_full": 1024,
+      "full_ratio": 0.9617
+    },
+    "fp16_fp32acc": {
+      "tflops": 161.589,
+      "clock_mhz": 2775.0,
+      "power_w": 127.3,
+      "flop_per_clk_sm": 1004.0,
+      "arch_full": 1024,
+      "full_ratio": 0.9804
+    },
+    "bf16_fp32acc": {
+      "tflops": 161.563,
+      "clock_mhz": 2775.0,
+      "power_w": 125.1,
+      "flop_per_clk_sm": 1003.8,
+      "arch_full": 1024,
+      "full_ratio": 0.9803
+    },
+    "tf32_fp32acc": {
+      "tflops": 80.792,
+      "clock_mhz": 2775.0,
+      "power_w": 118.7,
+      "flop_per_clk_sm": 502.0,
+      "arch_full": 512,
+      "full_ratio": 0.9804
+    },
+    "fp8_fp32acc": {
+      "tflops": 317.307,
+      "clock_mhz": 2775.0,
+      "power_w": 124.4,
+      "flop_per_clk_sm": 1971.5,
+      "arch_full": 2048,
+      "full_ratio": 0.9626
+    }
+  }
+}
