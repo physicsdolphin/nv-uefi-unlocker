@@ -65,7 +65,7 @@
 
 - 所有解锁状态均易失，每次引导由 loader 重放，完全断电即复原。`tpc_unlock`/`gpc_unlock` 与 ReBAR 等拓扑改动不兼容 S3（S3 恢复不经过 loader），请用 S4 或冷启。
 - 算力速率：20/30/40 系解除的是出厂半速的 FP32 累加张量路径；FP16（FP16acc）/INT8/INT16/INT32/FP32/FP64 本为全速，不在解锁范围。CMP 矿卡另有 ÷32 全路钳制（理论上限 32×）。
-- 开核只回收健康 `[OFF]` TPC，保留工厂 `[DEF]`/DISABLE_CP；强开 `[DEF]` 会导致驱动崩溃或非法地址错误（见 [Turing TPC 解锁矩阵](docs/turing-tpc-unlock-matrix.md)）。40 系 OVR 由系统内 `ssdiag --ovr-race`（Linux `diag-unlock.py --ovr-race`）在驱动启用窗口执行，只能取消 plain `[REC]` 切口，`[OPT]`/`[DEF]`/整 GPC 禁用不可回收。
+- 开核只回收健康 `[OFF]` TPC，保留工厂 `[DEF]`/DISABLE_CP；强开 `[DEF]` 会导致驱动崩溃或非法地址错误（见 [Turing TPC 解锁矩阵](docs/turing-tpc-unlock-matrix.md)）。40 系 OVR 由系统内 `ssdiag --ovr-race`（Linux `diag-unlock.py --ovr-race`，步骤见 [FAQ](docs/faq.md#ovr-linux)）在驱动启用窗口执行，只能取消 plain `[REC]` 切口，`[OPT]`/`[DEF]`/整 GPC 禁用不可回收。
 - 16 系标准流程 = 四门 64 KB 金标 + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR（四门保持 OPEN；Windows 接受由下游 cmp30hx-unlocker 实测打通）；同时清三条 Gen3 禁用影子并应用 XVE/XP Gen3 策略/TLS。CMP 40HX 独立 Gen3 阶段默认关闭、仅离线实现（+2 SM/TPC 扩展延后），CMP 50HX Gen2 为研究档。
 - Quadro 默认开启（20/30/40 系；16 系跳过），只影响 `GL_LINE_SMOOTH`、`GL_LIGHT_MODEL_TWO_SIDE`、CAD 线框等特定硬件路径（约 26–39×），不是通用算力提升；`quadro = false` 或 `\tx-no-quadro.txt` 可关闭。
 - 不支持族：Pascal 及更早 / GA100 / Hopper / RTX 50。Blackwell（RTX 50）引导链无 SEC2 段，载具不存在。

@@ -30,6 +30,13 @@ class FakeSystemd:
         self.calls = []
         self.timeout_stop = set()
 
+    def show(self, unit, timeout=None):
+        if unit in self.active:
+            return ({"Id": unit, "LoadState": "loaded", "ActiveState": "active",
+                     "SubState": "running"}, False)
+        return ({"Id": unit, "LoadState": "loaded", "ActiveState": "inactive",
+                 "SubState": "dead"}, False)
+
     def quiet(self, *args, timeout=None):
         action = args[0]
         if action == "is-active":
@@ -64,6 +71,7 @@ class ForceDiagServiceTests(unittest.TestCase):
     def _quiesce(self, svc, fake, containers=()):
         with mock.patch.object(self.mod, "_systemctl_found", return_value=True), \
                 mock.patch.object(self.mod, "_systemctl_quiet", side_effect=fake.quiet), \
+                mock.patch.object(self.mod, "_systemctl_show", side_effect=fake.show), \
                 mock.patch.object(self.mod, "_docker_gpu_containers",
                                   return_value=list(containers)):
             buf = io.StringIO()
@@ -73,7 +81,8 @@ class ForceDiagServiceTests(unittest.TestCase):
 
     def _restore(self, svc, fake):
         with mock.patch.object(self.mod, "_systemctl_found", return_value=True), \
-                mock.patch.object(self.mod, "_systemctl_quiet", side_effect=fake.quiet):
+                mock.patch.object(self.mod, "_systemctl_quiet", side_effect=fake.quiet), \
+                mock.patch.object(self.mod, "_systemctl_show", side_effect=fake.show):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 ok = svc.restore()
@@ -200,6 +209,7 @@ class ForceDiagServiceTests(unittest.TestCase):
         svc = self.mod._ForceDiagServices()
         with mock.patch.object(self.mod, "_systemctl_found", return_value=True), \
                 mock.patch.object(self.mod, "_systemctl_quiet", side_effect=fake.quiet), \
+                mock.patch.object(self.mod, "_systemctl_show", side_effect=fake.show), \
                 mock.patch.object(self.mod, "_docker_gpu_containers", return_value=[]), \
                 mock.patch.object(self.mod, "_FORCE_DIAG_KILL_HOLDERS", True):
             svc.quiesce()
