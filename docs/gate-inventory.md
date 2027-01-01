@@ -143,7 +143,7 @@ booter 自己的指令（ROP 只是重排调用序）。
 
 ### 2.2 AD102 BAR1 size 门（2^n，构造已工具化）
 
-- 寄存器与构造（[bar1-64g-report](../reference/gpu-unlock-bar1/docs/bar1-64g-report.md)
+- 寄存器与构造（[gpu-unlock-bar1](https://github.com/84634E1A607A/gpu-unlock-4090-48g-64g-bar1) 的 `docs/bar1-64g-report.md`
   八卡实证；PR #95 分支落地）：CYA 0x88724=0x30、CFG 0x88dcc=0x8000000a、
   XVE PLM 0x88ff4=0xffffffff、FEAT 0x823804=0xffffffff；marker 0x67b00004；
   **SEC2 必须直写 CYA/CFG**（主机写即使开 PLM 也被拒，八卡实测）。
