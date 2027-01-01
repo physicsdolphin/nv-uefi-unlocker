@@ -1981,7 +1981,7 @@ fn run_tu10x_gpc_two_pass(
 pub fn run_transaction(
     gpu: &TxGpu,
     assets: &TxAssets,
-    pci_handle: uefi::Handle,
+    pci_handle: Option<uefi::Handle>,
     _identity: Option<crate::identity::VerifiedIdentity<'_>>,
     bridge_slot: &mut Option<crate::pci::BridgeMaster>,
     prior_target_gop_seen: bool,
@@ -2129,14 +2129,16 @@ pub fn run_transaction(
     // TOTORONG craft: all console + vendor drivers off the device, PciIo
     // exclusively claimed, IO|MEM|BME enabled, config baseline captured.
     // (Black screen starts here by design; the log file keeps recording.)
-    let claim = match crate::tx_detach::detach_and_claim_opts(
-        pci_handle,
-        crate::tx_detach::ClaimOpts {
-            prior_target_gop_seen,
-            prior_initial_attrs,
-            ..Default::default()
-        },
-    ) {
+    let claim_opts = crate::tx_detach::ClaimOpts {
+        prior_target_gop_seen,
+        prior_initial_attrs,
+        ..Default::default()
+    };
+    let claim_res = match pci_handle {
+        Some(handle) => crate::tx_detach::detach_and_claim_opts(handle, claim_opts),
+        None => crate::tx_detach::detach_and_claim_raw(gpu.pci, &claim_opts),
+    };
+    let claim = match claim_res {
         Ok(c) => c,
         Err(e) => {
             info!("TX: detach+claim FAILED: {e}");
@@ -2336,8 +2338,12 @@ pub fn run_transaction(
     if crate::config::fwsec_only() {
         info!("TX-FWSEC-ONLY: arm present - handing off after the FWSEC stage (no booter, no selectors, no canary, NO FLR anywhere including the failure path)");
         crate::tx_detach::restore_vga(gpu.pci, claim.initial_attrs);
-        if let Err(e) = crate::gop_native::recover(pci_handle, gpu.pci, claim.initial_attrs) {
-            info!("TX-FWSEC-ONLY: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+        if let Some(handle) = pci_handle {
+            if let Err(e) = crate::gop_native::recover(handle, gpu.pci, claim.initial_attrs) {
+                info!("TX-FWSEC-ONLY: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+            }
+        } else {
+            info!("TX-FWSEC-ONLY: raw target has no PciIo handle - native-GOP rebuild skipped (console lives on another GPU)");
         }
         clear_bme_for_handoff(gpu.pci, "TX-FWSEC-ONLY");
         crate::logging::unmute_console();
@@ -3410,8 +3416,12 @@ pub fn run_transaction(
         info!("TX-tu10x: reconnect skipped (reconnect = off: explicit ini value or tx-no-reconnect marker)");
     } else if !claim.target_gop_seen {
         info!("TX: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound); nothing to rebuild, console left as firmware established it");
-    } else if let Err(e) = crate::gop_native::recover(pci_handle, gpu.pci, claim.initial_attrs) {
-        info!("TX: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+    } else if let Some(handle) = pci_handle {
+        if let Err(e) = crate::gop_native::recover(handle, gpu.pci, claim.initial_attrs) {
+            info!("TX: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+        }
+    } else {
+        info!("TX: raw target has no PciIo handle - native-GOP rebuild skipped");
     }
     // Chain-2 code-12 fix (issue #109, unconditional): whatever the
     // reconnect decision was, the boot-VGA owner must hold legacy VGA at
@@ -3943,7 +3953,7 @@ fn apply_sriov_post_flr(gpu: &TxGpu, mode: txini::SriovMode) -> bool {
 pub fn run_agitate_only(
     gpu: &TxGpu,
     assets: &TxAssets,
-    pci_handle: uefi::Handle,
+    pci_handle: Option<uefi::Handle>,
     bridge_slot: &mut Option<crate::pci::BridgeMaster>,
     stage: Option<txini::AgitateStage>,
 ) -> Result<(), TxError> {
@@ -3980,6 +3990,10 @@ pub fn run_agitate_only(
     // self-establishes). This is the H2 test: is the DisconnectController
     // event itself the wedge?
     if stage == txini::AgitateStage::DisconnectOnly {
+        let Some(pci_handle) = pci_handle else {
+            info!("TX-AGITATE: stage=DisconnectOnly skipped - raw target has no PciIo handle to disconnect; zero writes");
+            return Ok(());
+        };
         info!("TX-AGITATE: stage=DisconnectOnly - running the disconnects ONLY");
         // D#297 readout (the arm's diagnostic payload): full
         // reference-count inventory around EVERY disconnect - the
@@ -4015,15 +4029,17 @@ pub fn run_agitate_only(
     if endpoint_command_off {
         info!("TX-AGITATE: endpoint COMMAND writes held OUT this round (stage={stage:?}) - BAR reads downstream will be garbage by design");
     }
-    let claim = match crate::tx_detach::detach_and_claim_opts(
-        pci_handle,
-        crate::tx_detach::ClaimOpts {
-            enable_command: !endpoint_command_off,
-            disconnect: stage != txini::AgitateStage::NoDisconnect,
-            prior_target_gop_seen: false,
-            prior_initial_attrs: None,
-        },
-    ) {
+    let claim_opts = crate::tx_detach::ClaimOpts {
+        enable_command: !endpoint_command_off,
+        disconnect: stage != txini::AgitateStage::NoDisconnect,
+        prior_target_gop_seen: false,
+        prior_initial_attrs: None,
+    };
+    let claim_res = match pci_handle {
+        Some(handle) => crate::tx_detach::detach_and_claim_opts(handle, claim_opts),
+        None => crate::tx_detach::detach_and_claim_raw(gpu.pci, &claim_opts),
+    };
+    let claim = match claim_res {
         Ok(c) => c,
         Err(e) => {
             info!("TX-AGITATE: detach+claim FAILED: {e}");
@@ -4067,7 +4083,7 @@ pub fn run_agitate_only(
 fn agitate_stages(
     gpu: &TxGpu,
     assets: &TxAssets,
-    pci_handle: uefi::Handle,
+    pci_handle: Option<uefi::Handle>,
     bridge_slot: &mut Option<crate::pci::BridgeMaster>,
     claim: &crate::tx_detach::Claim,
     live: &mut alloc::vec::Vec<crate::pci::DmaBuffer>,
@@ -4169,8 +4185,12 @@ fn agitate_stages(
         info!("TX-AGITATE: reconnect skipped (reconnect = off: explicit ini value or tx-no-reconnect marker)");
     } else if !claim.target_gop_seen {
         info!("TX-AGITATE: native-GOP rebuild skipped - the target had no GOP child at detach (console lives on another GPU, or none was bound)");
-    } else if let Err(e) = crate::gop_native::recover(pci_handle, gpu.pci, claim.initial_attrs) {
-        info!("TX-AGITATE: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+    } else if let Some(handle) = pci_handle {
+        if let Err(e) = crate::gop_native::recover(handle, gpu.pci, claim.initial_attrs) {
+            info!("TX-AGITATE: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+        }
+    } else {
+        info!("TX-AGITATE: raw target has no PciIo handle - native-GOP rebuild skipped");
     }
     crate::tx_detach::restore_vga(gpu.pci, claim.initial_attrs);
     if !crate::ultrafast() {
@@ -5402,26 +5422,8 @@ pub fn handoff_out(pci: &crate::pci::PciIo) {
 /// so the Windows driver receives a cold-boot-equivalent card. TOTORONG's
 /// unconditional end-of-transaction FLR serves the same purpose.
 #[cfg(feature = "tx")]
-pub fn emergency_flr(pci_handle: uefi::Handle) -> bool {
-    use uefi::boot::{OpenProtocolAttributes, OpenProtocolParams};
-    // Safety: GetProtocol; the exclusive claim has been dropped by now.
-    let pci = match unsafe {
-        boot::open_protocol::<crate::pci::PciIo>(
-            OpenProtocolParams {
-                handle: pci_handle,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    } {
-        Ok(p) => p,
-        Err(_) => {
-            info!("EMERGENCY-FLR: cannot open PciIo - powering off is the only recovery");
-            return false;
-        }
-    };
-    let ok = flr_once(&pci);
+pub fn emergency_flr(pci: &crate::pci::PciIo) -> bool {
+    let ok = flr_once(pci);
     if !ok {
         info!("EMERGENCY-FLR: UNVERIFIED - treat this card as not reset; a full power cycle is required before the next attempt");
     }

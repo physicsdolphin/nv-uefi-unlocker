@@ -40,6 +40,7 @@ mod platform;
 #[cfg(feature = "diag")]
 mod rebar_place;
 mod preflight;
+mod raw_pci;
 #[cfg(feature = "diag")]
 mod revive;
 mod sample;
@@ -677,6 +678,12 @@ fn resolve_rebar_auto(gpu: &tx::TxGpu, g: &pci::FoundGpu) -> Option<(u32, u32)> 
 /// `FINAL: 0 card(s) unlocked` verdict (issue #139).
 #[cfg(feature = "diag")]
 fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
+    if g.handle.is_none() {
+        info!(
+            "TX: target 10de:{:04x} @ {:04x}:{:02x}:{:02x}.{} is a RAW-config fallback target (no PciIo handle; PciRootBridgeIo config + BAR path)",
+            g.device_id, g.seg, g.bus, g.dev, g.fun
+        );
+    }
     // Turing CMP mining-card volatile fuse-shadow stage: configuration +
     // identity gate runs BEFORE any GPU interaction (including ReBAR arms).
     // Default OFF => `ArmPlan::Off`, no I/O, unchanged path. Armed on a
@@ -901,17 +908,43 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
         false
     };
     use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
-    let proto = unsafe {
-        boot::open_protocol::<pci::PciIo>(
-            OpenProtocolParams { handle: g.handle, agent: boot::image_handle(), controller: None },
-            OpenProtocolAttributes::GetProtocol,
-        )
+    let raw_backend = if g.handle.is_none() {
+        match crate::raw_pci::RawPci::open(g.seg, g.bus, g.dev, g.fun) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                info!("TX: raw PciRootBridgeIo backend open failed: {e}");
+                return CardOutcome::NotAttempted;
+            }
+        }
+    } else {
+        None
     };
-    let Ok(pci) = proto else {
-        info!("TX: open PciIo failed");
-        return CardOutcome::NotAttempted;
+    let proto = if let Some(handle) = g.handle {
+        let proto = unsafe {
+            boot::open_protocol::<pci::PciIo>(
+                OpenProtocolParams { handle, agent: boot::image_handle(), controller: None },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        match proto {
+            Ok(p) => Some(p),
+            Err(e) => {
+                info!("TX: open PciIo failed: {:?}", e.status());
+                return CardOutcome::NotAttempted;
+            }
+        }
+    } else {
+        None
     };
-    let gpu = tx::TxGpu { pci: &pci, bar: 0 };
+    let pci: &pci::PciIo = match (&raw_backend, &proto) {
+        (Some(r), _) => r.as_pci(),
+        (_, Some(p)) => &**p,
+        _ => {
+            info!("TX: open PciIo failed");
+            return CardOutcome::NotAttempted;
+        }
+    };
+    let gpu = tx::TxGpu { pci, bar: 0 };
 
     // ---- \tx-rebar ladder (2026-11-24 bench line) --------------------------
     // Rung 0 \tx-rebar-read.txt: read-only probe (config first, then the XVE
@@ -940,11 +973,15 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // 13 = 512G per the 2026-11-24 field map).
     // Per-GPU map entries match this card's PCI BDF before any TX-family
     // check; a card with no TX asset family can still be a ReBAR target.
-    let rebar_setting = config::rebar_for(g);
+    let rebar_configured = config::rebar_for(g);
+    if g.handle.is_none() && rebar_configured.is_some() {
+        info!("REBAR: raw-config target has no PciIo handle - ReBAR arm refused (zero ReBAR writes); the unlock transaction continues");
+    }
+    let rebar_setting = if g.handle.is_none() { None } else { rebar_configured };
     // `rebar_then_tx` is default-ON for active pair/auto arms (explicit
     // `rebar_then_tx = false` opts out; read/scan stay probe-only unless
     // explicitly enabled). Legacy marker still forces ON.
-    let rebar_then_tx = config::rebar_then_tx(rebar_setting);
+    let rebar_then_tx = if g.handle.is_none() { false } else { config::rebar_then_tx(rebar_setting) };
     let rebar_force = config::flag(config::FlagArm::RebarForce);
     let mut rebar_gop_seen = false;
     let mut rebar_initial_attrs: Option<Option<u64>> = None;
@@ -966,8 +1003,12 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
         // No non-D0 entry refusal here: on Z170-A the S4 resume boot must
         // replay the same BAR configuration to start Windows; the scan arm
         // restores the pre-scan register values before falling through.
+        let Some(rebar_handle) = g.handle else {
+            info!("REBAR-SCAN: raw-config target has no PciIo handle - arm refused (zero writes)");
+            return CardOutcome::NotAttempted;
+        };
         info!("TX: rebar scan arm - 0x610 field-encoding sweep + cap-mirror write probe (claim+SBR window, zero BAR-assignment writes; recovery = power-off)");
-        match crate::tx_detach::detach_and_claim(g.handle) {
+        match crate::tx_detach::detach_and_claim(rebar_handle) {
             Ok(claim) => {
                 rebar_gop_seen = claim.target_gop_seen;
                 rebar_initial_attrs = Some(claim.initial_attrs);
@@ -1165,11 +1206,15 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
         }
     }
     if let Some((rebar_idx, rebar_adv)) = rebar_pair.filter(|_| !rebar_pre_arm_skipped) {
+        let Some(rebar_handle) = g.handle else {
+            info!("REBAR: raw-config target has no PciIo handle - pair arm refused (zero writes)");
+            return CardOutcome::NotAttempted;
+        };
         info!(
             "TX: rebar pair arm (target size_idx {}, advertise field {}, route {}, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)",
             rebar_idx, rebar_adv, route_label
         );
-        match crate::tx_detach::detach_and_claim(g.handle) {
+        match crate::tx_detach::detach_and_claim(rebar_handle) {
             Ok(claim) => {
                 rebar_gop_seen = claim.target_gop_seen;
                 rebar_initial_attrs = Some(claim.initial_attrs);
@@ -1363,7 +1408,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                                 );
                                 if gop_reconnect {
                                     if let Err(e) =
-                                        crate::gop_native::recover(g.handle, gpu.pci, claim.initial_attrs)
+                                        crate::gop_native::recover(rebar_handle, gpu.pci, claim.initial_attrs)
                                     {
                                         info!("REBAR: native-GOP recovery failed ({e}) - chaining dark (Windows driver will re-enable the display)");
                                     }
@@ -1749,7 +1794,7 @@ so no transaction was attempted and nothing was written"
     // Non-ReBAR skip paths keep the historical dark-by-design handoff.
     fn recover_early_console(
         label: &str,
-        pci_handle: uefi::Handle,
+        pci_handle: Option<uefi::Handle>,
         pci: &pci::PciIo,
         rebar_gop_seen: bool,
         rebar_initial_attrs: Option<Option<u64>>,
@@ -1757,6 +1802,10 @@ so no transaction was attempted and nothing was written"
         if !rebar_gop_seen || config::reconnect_off() {
             return;
         }
+        let Some(pci_handle) = pci_handle else {
+            info!("{label}: raw-config target has no PciIo handle - native-GOP rebuild skipped");
+            return;
+        };
         info!("{label}: ReBAR pre-arm had detached the console and the TX transaction refused early - rebuilding native GOP before handoff");
         if let Err(e) = crate::gop_native::recover(pci_handle, pci, rebar_initial_attrs.flatten()) {
             info!("{label}: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
@@ -1851,8 +1900,12 @@ so no transaction was attempted and nothing was written"
                 info!("TX: bridge BME restored (tolerated-spin handoff, no FLR)");
             }
             if !config::reconnect_off() {
-                if let Err(e) = crate::gop_native::recover(g.handle, &pci, None) {
-                    info!("TX-TOLERATE: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+                if let Some(handle) = g.handle {
+                    if let Err(e) = crate::gop_native::recover(handle, pci, None) {
+                        info!("TX-TOLERATE: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+                    }
+                } else {
+                    info!("TX-TOLERATE: raw-config target has no PciIo handle - native-GOP rebuild skipped");
                 }
             }
             tx::clear_bme_for_handoff(&pci, "TX-TOLERATE");
@@ -1881,7 +1934,7 @@ so no transaction was attempted and nothing was written"
             // into Windows (dirty-BME handoff shape, #3/#9). The old
             // tx_policy module pinned this ordering; it retired with the
             // STOP variant (single-decision enums with one value left).
-            let flr_ok = tx::emergency_flr(g.handle);
+            let flr_ok = tx::emergency_flr(pci);
             info!(
                 "TX: emergency FLR readback {} (bridge release follows)",
                 if flr_ok { "VERIFIED" } else { "UNVERIFIED - manual power cycle recommended" }
@@ -1912,8 +1965,12 @@ so no transaction was attempted and nothing was written"
             // recover above through recover_early_console when the ReBAR
             // pre-arm detached the console.)
             if !config::reconnect_off() {
-                if let Err(e) = crate::gop_native::recover(g.handle, &pci, None) {
-                    info!("TX-FAIL: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+                if let Some(handle) = g.handle {
+                    if let Err(e) = crate::gop_native::recover(handle, pci, None) {
+                        info!("TX-FAIL: native-GOP recovery failed: {e} - console left to bootmgfw (a wrong reconnect is worse than none)");
+                    }
+                } else {
+                    info!("TX-FAIL: raw-config target has no PciIo handle - native-GOP rebuild skipped");
                 }
             }
             tx::clear_bme_for_handoff(&pci, "TX-FAIL");

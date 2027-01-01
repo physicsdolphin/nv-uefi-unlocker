@@ -347,6 +347,58 @@ pub fn detach_and_claim(pci_handle: Handle) -> Result<Claim, &'static str> {
     detach_and_claim_opts(pci_handle, ClaimOpts::default())
 }
 
+/// Raw-config fallback claim (issue #541): the target has no PciIo handle,
+/// so there is no UEFI GOP/PCI driver path bound to it to disconnect and no
+/// exclusive protocol to open. The synthetic raw backend still carries the
+/// exact config-command claim: enable IO|MEM|BME with readback verification
+/// and capture the same config baseline the normal claim uses.
+pub fn detach_and_claim_raw(pci: &PciIo, opts: &ClaimOpts) -> Result<Claim, &'static str> {
+    info!(
+        "DETACH-RAW: target has no PciIo handle - no UEFI GOP/driver path to disconnect; exercising the raw-config claim (IO|MEM|BME + baseline)"
+    );
+    let initial_attrs = match opts.prior_initial_attrs {
+        Some(attrs) => attrs,
+        None => pci.attributes_get(),
+    };
+    info!(
+        "DETACH-RAW: pre-claim attributes raw={:#x} (VGA legacy subset {:#x} = 0x001C mask)",
+        initial_attrs.unwrap_or(0),
+        initial_attrs.unwrap_or(0) & 0x001C
+    );
+    if opts.enable_command {
+        let st = pci.attributes_enable(0x0700); // IO|MEM|BME
+        let cmd = pci.config_read_u16(0x04);
+        info!("DETACH-RAW: Attributes(Enable 0x0700) status={st:?} cmd={cmd:#06x}");
+        if cmd & 0x7 != 0x7 {
+            info!("DETACH-RAW: Attributes(Enable) no-op (cmd={cmd:#06x}) - raw COMMAND write");
+            pci.cfg_write_u16(0x04, cmd | 0x0007);
+            let cmd2 = pci.config_read_u16(0x04);
+            info!("DETACH-RAW: raw COMMAND write result cmd={cmd2:#06x}");
+        }
+    } else {
+        let cmd = pci.config_read_u16(0x04);
+        info!("DETACH-RAW: endpoint COMMAND writes held OUT (ablation) - cmd stays {cmd:#06x}");
+    }
+    let baseline = config_snapshot(pci);
+    info!(
+        "DETACH-RAW: config baseline (vendor={:#06x} dev={:#06x} cmd={:#06x} - MEM={} BME={})",
+        baseline[0] & 0xffff,
+        baseline[0] >> 16,
+        baseline[1] & 0xffff,
+        baseline[1] & 0x2 != 0,
+        baseline[1] & 0x4 != 0
+    );
+    if opts.enable_command && baseline[1] & 0x2 == 0 {
+        return Err("raw PCI command MEMORY bit did not stick");
+    }
+    Ok(Claim {
+        baseline,
+        initial_attrs,
+        target_gop_seen: false,
+        rebuild_allowed: false,
+    })
+}
+
 pub fn detach_and_claim_opts(
     pci_handle: Handle,
     opts: ClaimOpts,

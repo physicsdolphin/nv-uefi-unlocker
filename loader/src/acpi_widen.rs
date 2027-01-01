@@ -405,7 +405,10 @@ fn find_pci_handle(seg: usize, bus: usize, dev: usize, fun: usize) -> Option<uef
 fn gpu_identity_and_anchor(
     g: &FoundGpu,
 ) -> Result<(u16, Option<(u64, u64)>), &'static str> {
-    let pci = open_pciio(g.handle).ok_or("target PciIo unreadable")?;
+    let Some(handle) = g.handle else {
+        return Err("raw-config target has no PciIo handle (ACPI widen unsupported)");
+    };
+    let pci = open_pciio(handle).ok_or("target PciIo unreadable")?;
     let vendor = pci.config_read_u16(0x00);
     let device = pci.config_read_u16(0x02);
     info!(
@@ -1307,7 +1310,14 @@ fn auto_target_demand(g: &FoundGpu, setting: txini::RebarSetting) -> Option<u64>
             }
         },
         txini::RebarSetting::Auto => {
-            let Some(pci) = open_pciio(g.handle) else {
+            let Some(handle) = g.handle else {
+                info!(
+                    "ACPI-WIDEN: AUTO target {:04x}:{:02x}:{:02x}.{} raw-config target has no PciIo handle - excluded from window sizing",
+                    g.seg, g.bus, g.dev, g.fun
+                );
+                return None;
+            };
+            let Some(pci) = open_pciio(handle) else {
                 info!(
                     "ACPI-WIDEN: AUTO target {:04x}:{:02x}:{:02x}.{} PciIo unreadable for usable-FB probe - excluded from window sizing",
                     g.seg, g.bus, g.dev, g.fun
@@ -1373,6 +1383,15 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
                 .into_iter()
                 .filter_map(|g| {
                     let setting = crate::config::rebar_for(&g);
+                    if g.handle.is_none() {
+                        if crate::config::rebar_pair_armed(setting) {
+                            info!(
+                                "ACPI-WIDEN: AUTO target {:04x}:{:02x}:{:02x}.{} raw-config target has no PciIo handle - excluded from window sizing (ReBAR refused on raw path)",
+                                g.seg, g.bus, g.dev, g.fun
+                            );
+                        }
+                        return None;
+                    }
                     crate::config::rebar_pair_armed(setting).then_some((g, setting))
                 })
                 .collect();
@@ -1389,7 +1408,19 @@ pub fn run_if_armed(gpus: &[FoundGpu], write_blocked: bool) {
                 info!("ACPI-WIDEN: REFUSED - no selected NVIDIA GPU target - zero writes");
                 return;
             }
-            selected.into_iter().map(|g| (g, None)).collect()
+            selected
+                .into_iter()
+                .filter_map(|g| {
+                    if g.handle.is_none() {
+                        info!(
+                            "ACPI-WIDEN: target {:04x}:{:02x}:{:02x}.{} raw-config target has no PciIo handle - excluded from ACPI widen (ReBAR path requires PciIo handle)",
+                            g.seg, g.bus, g.dev, g.fun
+                        );
+                        return None;
+                    }
+                    Some((g, None))
+                })
+                .collect()
         }
         txini::AcpiWiden::Off => unreachable!(),
     };
