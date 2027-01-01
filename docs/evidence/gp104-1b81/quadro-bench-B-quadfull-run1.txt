@@ -1,0 +1,9 @@
+vendor=NVIDIA Corporation
+renderer=NVIDIA GeForce GTX 1070/PCIe/SSE2
+version=4.6.0 NVIDIA 580.105.08
+fbo=1920x1080 tris=640000 lines=960000 iters=5
+baseline_flat_tris           fps=  2080.4 ms=   0.481 mprims_s=  1331.5
+smooth_lines_960k            fps=   592.6 ms=   1.688 mprims_s=   568.9
+polymode_wire_640k           fps=   774.7 ms=   1.291 mprims_s=   495.8
+twosided_lit_640k            fps=  1683.3 ms=   0.594 mprims_s=  1077.3
+cad_twosided_smooth_wire     fps=   418.1 ms=   2.392 mprims_s=   267.6

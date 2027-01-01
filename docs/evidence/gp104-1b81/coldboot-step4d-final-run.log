@@ -1,0 +1,200 @@
+image vbios-step4d-final.bin: 262144 bytes, first4=55aa78eb
+GPU BDF: 0000:03:00.0
+holders of /dev/nvidia*: []
+writing global registry binary key "vbios"...
+  wrote 262150 bytes in 0.00s
+registry now: Binary: "vbios"
+open(/dev/nvidia0) FAILED after 61.08s: errno=5 EIO [Errno 5] Input/output error: '/dev/nvidia0'
+--- registers after failed open ---
+  REG PTOP_SCRATCH0            0x22408 = 0x00000000
+  REG PTOP_SCRATCH1            0x2240c = 0x00000002
+  REG PTOP_SCAL_GPCS           0x22430 = 0x00000004
+  REG PTOP_SCAL_TPC_PER_GPC    0x22434 = 0x00000005
+  REG PTOP_SCAL_FBPS           0x22438 = 0x00000004
+  REG ENUM_RESULTS_SYS         0x120074 = 0x00000004
+  REG ENUM_RESULTS_GPC         0x120078 = 0x00000004
+  REG EN_SW_OVERRIDE           0x21040 = 0x00000001
+  REG OPT_GPC_DISABLE          0x21350 = 0x00000000
+  REG OPT_GPC_DISABLE_CP       0x2122c = 0x00000000
+  REG OPT_TPC_DISABLE          0x21354 = 0x00000000
+  REG OPT_TPC_DISABLE_CP       0x21230 = 0x00000000
+  REG OPT_PES_DISABLE          0x21690 = 0x00000000
+  REG OPT_PES_DISABLE_CP       0x21694 = 0x00000000
+  REG OPT_ZCULL_DISABLE        0x2135c = 0x00000000
+  REG OPT_FBP_DISABLE          0x21364 = 0x00000000
+  REG OPT_FBPA_DISABLE         0x21368 = 0x00000000
+  REG OPT_FBIO_DISABLE         0x2136c = 0x00000000
+  REG OPT_ROP_L2_DISABLE       0x212c4 = 0x00000000
+  REG OPT_ROP_L2_DISABLE_CP    0x212e4 = 0x00000000
+  REG OPT_GPC_DEFECTIVE        0x215c4 = 0x00000000
+  REG OPT_TPC_DEFECTIVE        0x215c8 = 0x00000000
+  REG OPT_PES_DEFECTIVE        0x21698 = 0x00000000
+  REG CTRL_OPT_GPC             0x2181c = 0x00000000
+  REG CTRL_OPT_TPC_GPC(0)      0x21838 = 0x00000000
+  REG CTRL_OPT_TPC_GPC(1)      0x2183c = 0x00000000
+  REG CTRL_OPT_TPC_GPC(2)      0x21840 = 0x00000000
+  REG CTRL_OPT_TPC_GPC(3)      0x21844 = 0x00000000
+  REG STATUS_OPT_GPC           0x21c1c = 0x00000030
+  REG STATUS_OPT_TPC(0)        0x21c38 = 0x00000000
+  REG STATUS_OPT_TPC(1)        0x21c3c = 0x00000000
+  REG STATUS_OPT_TPC(2)        0x21c40 = 0x00000000
+  REG STATUS_OPT_TPC(3)        0x21c44 = 0x00000000
+  REG STATUS_OPT_TPC(4)        0x21c48 = 0x0000001f
+  REG STATUS_OPT_TPC(5)        0x21c4c = 0x0000001f
+  REG STATUS_OPT_PES(0)        0x21dbc = 0x00000000
+  REG STATUS_OPT_PES(1)        0x21dc0 = 0x00000000
+  REG STATUS_OPT_PES(2)        0x21dc4 = 0x00000000
+  REG STATUS_OPT_PES(3)        0x21dc8 = 0x00000000
+  REG STATUS_OPT_FBP           0x21d38 = 0x00000030
+  REG STATUS_OPT_ROP_L2(0)     0x21d70 = 0x00000000
+  REG STATUS_OPT_ROP_L2(4)     0x21d80 = 0x00000003
+  REG STATUS_OPT_ROP_L2(5)     0x21d84 = 0x00000003
+  REG FUSE_PLM                 0x217f8 = 0x000000cf
+  REG FUSE_OPT_PLM             0x217fc = 0x000000ff
+  REG PMU_SCTL                 0x10a240 = 0x00007021
+  REG PMU_SCTL1                0x10a250 = 0x0000000f
+  REG PMU_CPUCTL               0x10a100 = 0x00000040
+  REG PMU_RSTAT0               0x10a0d8 = 0x100000c0
+  REG PMU_RSTAT3               0x10a0dc = 0x008e003f
+  REG PMU_EXCI                 0x10a0d0 = 0x00000011
+  REG PMU_EXCI2                0x10a0bc = 0x00000011
+  REG PMU_iplm                 0x10a280 = 0x0000008f
+  REG PMU_dplm                 0x10a284 = 0x0000008f
+  REG PMU_cplm                 0x10a288 = 0x000000cf
+  REG PMU_exeplm               0x10a28c = 0x000000cf
+  REG PMU_irqtmr               0x10a290 = 0x000000ef
+  REG PMU_mthd                 0x10a294 = 0x000000ff
+  REG PMU_splm                 0x10a298 = 0x000000cf
+  REG PMU_wdtmr                0x10a29c = 0x00000077
+  REG SW_SCRATCH(0)            0x01580 = 0x00000000
+  REG SW_SCRATCH(1)            0x01584 = 0x00000080
+  REG SW_SCRATCH(4)            0x01590 = 0x00002000
+  REG SW_SCRATCH(5)            0x01594 = 0x7000501b
+  REG SW_SCRATCH(6)            0x01598 = 0x2208101b
+  REG SW_SCRATCH(7)_trapstat   0x0159c = 0x00000000
+  REG UDE_POSTCODE(12)         0x015b0 = 0x70000005
+  REG UDE_REG13                0x015b4 = 0x00000000
+  REG SW_SCRATCH(28)           0x015f0 = 0x4d4d4d4d
+  REG THERM_SCRATCH3           0x205e4 = 0x00000007
+  REG THERM_PLM                0x20594 = 0x0000008f
+--- dmesg tail ---
+[   19.174511] audit: type=1400 audit(1798837909.327:2): apparmor="STATUS" operation="profile_load" profile="unconfined" name="brave" pid=1140 comm="apparmor_parser"
+[   19.190499] audit: type=1400 audit(1798837909.327:3): apparmor="STATUS" operation="profile_load" profile="unconfined" name="firefox" pid=1154 comm="apparmor_parser"
+[   19.207233] audit: type=1400 audit(1798837909.327:4): apparmor="STATUS" operation="profile_load" profile="unconfined" name="vscode" pid=1148 comm="apparmor_parser"
+[   19.222407] audit: type=1400 audit(1798837909.327:5): apparmor="STATUS" operation="profile_load" profile="unconfined" name="linux-sandbox" pid=1165 comm="apparmor_parser"
+[   19.238191] audit: type=1400 audit(1798837909.327:6): apparmor="STATUS" operation="profile_load" profile="unconfined" name="1password" pid=1134 comm="apparmor_parser"
+[   19.244591] audit: audit_backlog=65 > audit_backlog_limit=64
+[   19.253036] audit: type=1400 audit(1798837909.327:7): apparmor="STATUS" operation="profile_load" profile="unconfined" name="crun" pid=1149 comm="apparmor_parser"
+[   19.253038] audit: type=1400 audit(1798837909.327:8): apparmor="STATUS" operation="profile_load" profile="unconfined" name="github-desktop" pid=1158 comm="apparmor_parser"
+[   19.258685] audit: audit_lost=1 audit_rate_limit=0 audit_backlog_limit=64
+[   19.258686] audit: backlog limit exceeded
+[   27.058015] nvidia: module license 'NVIDIA' taints kernel.
+[   27.063530] Disabling lock debugging due to kernel taint
+[   27.068848] nvidia: module license taints kernel.
+[   27.474568] nvidia-nvlink: Nvlink Core is being initialized, major device number 237
+
+[   27.492413] nvidia 0000:03:00.0: enabling device (0140 -> 0143)
+[   27.500154] nvidia 0000:03:00.0: vgaarb: VGA decodes changed: olddecodes=io+mem,decodes=none:owns=none
+[   27.626354] NVRM: loading NVIDIA UNIX x86_64 Kernel Module  580.105.08  Wed Oct 29 23:15:11 UTC 2025
+[   89.028214] NVRM: GPU 0000:03:00.0: RmInitAdapter failed! (0x25:0x65:1623)
+[   89.035103] NVRM: GPU 0000:03:00.0: rm_init_adapter failed, device minor number 0
+BDF 0000:03:00.0 SCTL 0x7021
+SW_SCRATCH 16..31:
+  i=16 0x15c0 = 0x00000030
+  i=17 0x15c4 = 0x00000000
+  i=18 0x15c8 = 0x00000001
+  i=19 0x15cc = 0x00000004
+  i=20 0x15d0 = 0x00000004
+  i=21 0x15d4 = 0x00000008
+  i=22 0x15d8 = 0x00000030
+  i=23 0x15dc = 0x00000000
+  i=24 0x15e0 = 0x00000000
+  i=25 0x15e4 = 0x00000000
+  i=26 0x15e8 = 0x00000000
+  i=27 0x15ec = 0x00000000
+  i=28 0x15f0 = 0x4d4d4d4d
+  i=29 0x15f4 = 0x00000000
+  i=30 0x15f8 = 0x00000000
+  i=31 0x15fc = 0x00000000
+row0-derived shadows:
+  OPT_JTAGKEY_ACC_DIS                0x211f8 = 0x00000001
+  OPT_SECURE_SEC_DEBUG_DIS           0x21218 = 0x00000001
+  OPT_PRIVKEY_ACC_DIS                0x21324 = 0x00000004
+  OPT_PRIV_SEC_EN                    0x21434 = 0x00000001
+  OPT_SECURE_SECENGINE_DEBUG_DIS     0x2163c = 0x00000001
+  OPT_SECURE_PMU_DEBUG_DIS           0x21640 = 0x00000001
+  OPT_SECURE_NVDEC_DEBUG_DIS         0x21644 = 0x00000001
+  OPT_SECURE_AUDIO_DEBUG_DIS         0x21648 = 0x00000001
+misc:
+  EN               0x21040 = 0x00000001
+  STATUS_GPC       0x21c1c = 0x00000030
+  ENUM_GPC         0x120078 = 0x00000004
+  ENUM_FBP         0x120074 = 0x00000004
+  ENUM_ROP         0x12006c = 0x00000008
+  ENUM_SYS         0x120070 = 0x00000001
+  PTOP_SCRATCH1    0x2240c = 0x00000002
+  FUSECTRL         0x21000 = 0xc0040000
+  FUSEADDR         0x21004 = 0x000000bf
+  GFW/gr?          0x409604 = 0x08040004
+  PMC_ENABLE       0x00200 = 0x40003120
+  FECS_CPUCTL      0x00000 = 0x134000a1
+[   18.532837] EDAC sbridge: Seeking for: PCI ID 8086:2fa0
+[   18.532846] EDAC sbridge: Seeking for: PCI ID 8086:2f60
+[   18.532849] EDAC sbridge: Seeking for: PCI ID 8086:2f60
+[   18.532853] EDAC sbridge: Seeking for: PCI ID 8086:2fa8
+[   18.532855] EDAC sbridge: Seeking for: PCI ID 8086:2fa8
+[   18.532859] EDAC sbridge: Seeking for: PCI ID 8086:2f71
+[   18.532862] EDAC sbridge: Seeking for: PCI ID 8086:2f71
+[   18.532865] EDAC sbridge: Seeking for: PCI ID 8086:2faa
+[   18.532868] EDAC sbridge: Seeking for: PCI ID 8086:2faa
+[   18.532871] EDAC sbridge: Seeking for: PCI ID 8086:2fab
+[   18.532874] EDAC sbridge: Seeking for: PCI ID 8086:2fab
+[   18.532877] EDAC sbridge: Seeking for: PCI ID 8086:2fac
+[   18.532882] EDAC sbridge: Seeking for: PCI ID 8086:2fad
+[   18.532886] EDAC sbridge: Seeking for: PCI ID 8086:2f68
+[   18.532889] EDAC sbridge: Seeking for: PCI ID 8086:2f68
+[   18.532892] EDAC sbridge: Seeking for: PCI ID 8086:2f79
+[   18.532896] EDAC sbridge: Seeking for: PCI ID 8086:2f79
+[   18.532898] EDAC sbridge: Seeking for: PCI ID 8086:2f6a
+[   18.532902] EDAC sbridge: Seeking for: PCI ID 8086:2f6a
+[   18.532905] EDAC sbridge: Seeking for: PCI ID 8086:2f6b
+[   18.532908] EDAC sbridge: Seeking for: PCI ID 8086:2f6b
+[   18.532911] EDAC sbridge: Seeking for: PCI ID 8086:2f6c
+[   18.532915] EDAC sbridge: Seeking for: PCI ID 8086:2f6d
+[   18.532919] EDAC sbridge: Seeking for: PCI ID 8086:2ffc
+[   18.532922] EDAC sbridge: Seeking for: PCI ID 8086:2ffc
+[   18.532926] EDAC sbridge: Seeking for: PCI ID 8086:2ffd
+[   18.532928] EDAC sbridge: Seeking for: PCI ID 8086:2ffd
+[   18.532932] EDAC sbridge: Seeking for: PCI ID 8086:2fbd
+[   18.532935] EDAC sbridge: Seeking for: PCI ID 8086:2fbd
+[   18.532938] EDAC sbridge: Seeking for: PCI ID 8086:2fbf
+[   18.532941] EDAC sbridge: Seeking for: PCI ID 8086:2fbf
+[   18.532944] EDAC sbridge: Seeking for: PCI ID 8086:2fb9
+[   18.532948] EDAC sbridge: Seeking for: PCI ID 8086:2fb9
+[   18.532950] EDAC sbridge: Seeking for: PCI ID 8086:2fbb
+[   18.532954] EDAC sbridge: Seeking for: PCI ID 8086:2fbb
+[   18.533005] EDAC MC0: Giving out device to module sb_edac controller Haswell SrcID#0_Ha#0: DEV 0000:ff:12.0 (INTERRUPT)
+[   18.544713] EDAC MC1: Giving out device to module sb_edac controller Haswell SrcID#0_Ha#1: DEV 0000:ff:12.4 (INTERRUPT)
+[   18.556003] EDAC sbridge:  Ver: 1.1.2 
+[   18.567902] ixgbe 0000:01:00.1 eno2: NIC Link is Up 1 Gbps, Flow Control: None
+[   18.588017] intel_rapl_common: Found RAPL domain package
+[   19.174511] audit: type=1400 audit(1798837909.327:2): apparmor="STATUS" operation="profile_load" profile="unconfined" name="brave" pid=1140 comm="apparmor_parser"
+[   19.190499] audit: type=1400 audit(1798837909.327:3): apparmor="STATUS" operation="profile_load" profile="unconfined" name="firefox" pid=1154 comm="apparmor_parser"
+[   19.207233] audit: type=1400 audit(1798837909.327:4): apparmor="STATUS" operation="profile_load" profile="unconfined" name="vscode" pid=1148 comm="apparmor_parser"
+[   19.222407] audit: type=1400 audit(1798837909.327:5): apparmor="STATUS" operation="profile_load" profile="unconfined" name="linux-sandbox" pid=1165 comm="apparmor_parser"
+[   19.238191] audit: type=1400 audit(1798837909.327:6): apparmor="STATUS" operation="profile_load" profile="unconfined" name="1password" pid=1134 comm="apparmor_parser"
+[   19.244591] audit: audit_backlog=65 > audit_backlog_limit=64
+[   19.253036] audit: type=1400 audit(1798837909.327:7): apparmor="STATUS" operation="profile_load" profile="unconfined" name="crun" pid=1149 comm="apparmor_parser"
+[   19.253038] audit: type=1400 audit(1798837909.327:8): apparmor="STATUS" operation="profile_load" profile="unconfined" name="github-desktop" pid=1158 comm="apparmor_parser"
+[   19.258685] audit: audit_lost=1 audit_rate_limit=0 audit_backlog_limit=64
+[   19.258686] audit: backlog limit exceeded
+[   27.058015] nvidia: module license 'NVIDIA' taints kernel.
+[   27.063530] Disabling lock debugging due to kernel taint
+[   27.068848] nvidia: module license taints kernel.
+[   27.474568] nvidia-nvlink: Nvlink Core is being initialized, major device number 237
+
+[   27.492413] nvidia 0000:03:00.0: enabling device (0140 -> 0143)
+[   27.500154] nvidia 0000:03:00.0: vgaarb: VGA decodes changed: olddecodes=io+mem,decodes=none:owns=none
+[   27.626354] NVRM: loading NVIDIA UNIX x86_64 Kernel Module  580.105.08  Wed Oct 29 23:15:11 UTC 2025
+[   89.028214] NVRM: GPU 0000:03:00.0: RmInitAdapter failed! (0x25:0x65:1623)
+[   89.035103] NVRM: GPU 0000:03:00.0: rm_init_adapter failed, device minor number 0

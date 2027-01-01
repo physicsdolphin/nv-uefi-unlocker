@@ -1,0 +1,50 @@
+# Derived excerpt from original log gpccs-live-mem2-fresh.txt
+# source sha256=522e589cb6d6a5f5fd6de8594762a806461b7590760c49d857dc1b4d10a60907 lines=1329
+# Header/pre-open samples + first post-load MEMSAMPLE block + open timeout + final MEMSAMPLE block.
+
+BDF 0000:03:00.0 T0 06:52:20
+PRE EN_SW=0x1 OPT_GPC=0x0 OPT_TPC=0x0 OPT_PES=0x0 ENUM_GPC=0 PMC=0x40002020
+S t=  0.207 PMC=0x5c6cf1e1 FECS_CTL=0x10 G0_CTL=0x10 G2_CTL=0x10 G2_EXCI=0x0
+S t=  0.259 PMC=0x5c6cf1e1 FECS_CTL=0x10 G0_CTL=0x10 G2_CTL=0x10 G2_EXCI=0x0
+S t=  0.310 PMC=0x5c6cf1e1 FECS_CTL=0x10 G0_CTL=0x10 G2_CTL=0x10 G2_EXCI=0x0
+S t=  0.362 PMC=0x5c6cf1e1 FECS_CTL=0x10 G0_CTL=0x10 G2_CTL=0x10 G2_EXCI=0x0
+S t=  0.414 PMC=0x5c6cf1e1 FECS_CTL=0x10 G0_CTL=0x10 G2_CTL=0x10 G2_EXCI=0x0
+S t=  0.465 PMC=0x5c6cf1e1 FECS_CTL=0x10 G0_CTL=0x10 G2_CTL=0x10 G2_EXCI=0x0
+START t=0.567 ctls=['0x60', '0x60', '0x50', '0x60'] exci=['0x0', '0x0', '0xa0508e', '0x0']
+MEMSAMPLE t0 t=0.567
+  G0 passes: 77bb698917*ref 77bb698917 77bb698917 77bb698917 77bb698917
+  G2 passes: fc9cf5869e/diff766/low28diff0 96a8a19289/diff764/low28diff0 1149ab3005/diff759/low28diff0 0cd3b54924/diff763/low28diff0 b4acfe1dea/diff765/low28diff0
+  G0 word@0x0008: 817ea4bdx30
+  G0 word@0x0098: 9fa00007x30
+  G0 word@0x1040: 3e00f9fax30
+  G0 word@0x1044: bf001016x30
+  G0 word@0x1ff8: a0aebcd4x30
+  G0 ctl=0x60 sctl=0x7021 irq=0x0 exci=0x0 mb0=0x87654321
+  G2 word@0x0008: 017ea4bdx30
+  G2 word@0x0098: 1fa00007x9 9fa00007x21
+  G2 word@0x1040: be00f9fax30
+  G2 word@0x1044: 1f001016x30
+  G2 word@0x1ff8: 20aebcd4x30
+  G2 ctl=0x50 sctl=0x7021 irq=0x10 exci=0xa0508e mb0=0x0
+  SAVED imem_g0_t0.bin sha256=51f87e93f945ab26
+  SAVED imem_g2_t0.bin sha256=4f4f19cff5498a04
+... (timeline omitted)
+CHILD OPEN_FAIL 61.086 OSError [Errno 5] Input/output error: '/dev/nvidia0'
+DONE t=61.087
+MEMSAMPLE end t=61.087
+  G0 passes: 77bb698917 77bb698917 77bb698917 77bb698917 77bb698917
+  G2 passes: b1d2ba73e2/diff774/low28diff0 d89fa34c86/diff779/low28diff0 49f631386b/diff767/low28diff0 9e432704b0/diff767/low28diff0 854f084fdd/diff775/low28diff0
+  G0 word@0x0008: 817ea4bdx30
+  G0 word@0x0098: 9fa00007x30
+  G0 word@0x1040: 3e00f9fax30
+  G0 word@0x1044: bf001016x30
+  G0 word@0x1ff8: a0aebcd4x30
+  G0 ctl=0x60 sctl=0x7021 irq=0x0 exci=0x0 mb0=0x87654321
+  G2 word@0x0008: 017ea4bdx30
+  G2 word@0x0098: 1fa00007x17 9fa00007x13
+  G2 word@0x1040: be00f9fax30
+  G2 word@0x1044: 1f001016x30
+  G2 word@0x1ff8: 20aebcd4x30
+  G2 ctl=0x50 sctl=0x7021 irq=0x10 exci=0xa0508e mb0=0x0
+  SAVED imem_g0_end.bin sha256=51f87e93f945ab26
+  SAVED imem_g2_end.bin sha256=d71b3e205c55cfa0

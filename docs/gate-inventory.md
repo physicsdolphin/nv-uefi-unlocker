@@ -491,6 +491,19 @@ falcgen synth --family tu102 --writes 0x8e1b0=0xffffffff,0x409650=0xffffffff,0x1
   候选门：①PCIe Gen2（P104 先例=配置空间+PL 寄存器运行期写，正交车道，无需
   SEC2 载荷）；②FP64 速率机理未知。先做只读词典轮（ssdiag GA100VFI 词典路径），
   再谈载体。
+  - **2027-01-02 实机补录（GTX 1070 / GP104 `10de:1b81`，独立研究贡献，非本仓解锁工具）**：
+    测试机 + 580.105.08 完成 Pascal 驱动前攻面研究：VBIOS DEVINIT 是 VDE 上的 BIP3 字节码，
+    经 48 B 尾部 oracle/final 流程可注入 early/late 载荷（仅易失 `vbios` registry override，不刷 flash），
+    载荷有效写权限 ≥L3/HS；置 `EN_SW_OVERRIDE=1` 并清六只 OPT disable 影子后 fresh devinit 重枚举
+    `ENUM_GPC=4` / 20 TPC/PES。本卡因 GPC2 GPCCS IMEM 首 8 KiB bits31:28 硬件损坏而 G2 halt、
+    open 61 s 超时（`0x25:0x65:1623`）；hot-only SBR（cfg 0x700 bit17=0）保留 override 并重枚举仍不能修复，
+    默认 SBR=fundamental reset，`XVE GPU_RESET` 0x201 卡死主机（禁动），无 FLR。
+    **实现者警示：本卡 `OPT_GPC/TPC/PES_DEFECTIVE=0` 但 G2 GPCCS IMEM 实测坏——`DEFECTIVE=0` 不能当健康证明，
+    自动开核必须带健康检查/回滚。** 另完成 704 条熔丝全表（16 类）、L2=2 MiB 已满配（无扩容熔丝）、
+    SM issue-rate 无 Pascal 通用锁、FECS Quadro override `0x409654=0x998888` 的 OpenGL A/B
+    （LINE_SMOOTH 29.8× / TWO_SIDED_LIGHT 21.3× / CAD 26.9×）与跨 SKU 候选面。
+    文档：`docs/pascal-gp104-status.md`（总览）、`-methods.md`、`-fuse-reference.md`、`-fuse-catalog.md`、
+    `-cold-values.md`、`-boot-chain.md`、`-gpc2-defect.md`、`-open-questions.md`；证据：`docs/evidence/gp104-1b81/`。
 - **TU106 CMP 40HX 扩展 fuse-shadow**（本仓 deferred，2026-12-25）：+2 SM/TPC
   （FLOORSWEEP_PLM）、RT/TTU、SM_SPEED_SELECT、DEVID swap 上游已有实机证据
   （§2.3b），但本仓当前 cut 只做最小 Gen3；扩展需单独立项并先过 10de:1f0b 门控验证。
