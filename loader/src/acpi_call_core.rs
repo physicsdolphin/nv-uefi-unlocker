@@ -305,7 +305,6 @@ pub(crate) fn method_container_segs(t: &TableScan, m: &Method) -> Vec<String> {
 }
 
 #[derive(Debug, Clone)]
-#[derive(Clone)]
 pub(crate) struct NsEntry {
     path: Vec<String>,
     argc: u8,
