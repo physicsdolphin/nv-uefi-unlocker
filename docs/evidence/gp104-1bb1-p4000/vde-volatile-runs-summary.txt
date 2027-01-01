@@ -1,0 +1,167 @@
+# Volatile VDE/BIP3 DEVINIT & OPT Shadow Override Experiments: Quadro P4000 (10de:1bb1, GP104GL)
+# Date: 2027-01-01 UTC
+# Platform: AMD Ryzen 5 PRO 4650GE / MSI B350 TOMAHAWK (MS-7A34, BIOS 1.QG)
+# OS / Driver: Ubuntu 26.04.1 LTS, Linux 7.0.0-56-generic, NVIDIA proprietary 580.196.11, Secure Boot OFF
+# GPU: NVIDIA Quadro P4000 (10de:1bb1, SUBSYS 1028:11a3, PMC_BOOT_0=0x134000a1, VBIOS 86.04.A7.00.0D)
+# BDF: 0000:10:00.0 | Parent Root Port: 0000:00:01.1 (cfg 0x3e baseline=0x0012; SBR asserts bit6 -> 0x0052)
+#
+# Safety & Redaction Notice:
+# - 100% volatile Linux `/proc/driver/nvidia/registry` (`vbios=`) RAM-only experiments.
+# - Zero VBIOS flash/EEPROM writes, zero OTP/FUSECTRL/FUSEWDATA writes, zero XVE GPU_RESET (cfg 0x700 bit0).
+# - Every run verified back to stock OTP fuses via Fundamental SBR (cfg 0x700 bit17=1) with readback verification.
+# - No VBIOS binaries, raw PMU DMEM dumps, raw 16-byte trailer/MAC values, keys, usernames, hostnames,
+#   local file paths, or unrelated host service names are included.
+
+[STOCK BASELINE (UNMODIFIED, HELD OPEN)]
+CUDA_DEVICE=NVIDIA Quadro P4000 | SM=14 | L2=2097152 B (2 MiB) | CC=6.1 | Clocks=1480/3802 MHz
+STOCK_ROM_BYTES=272384 (0x42800) | STOCK_ROM_SHA256=1bd64cc159e37badfbc38db3e887f773081fe4309b4cf17881237aad69bdfa06
+PRE_REG: PMC=0x5c6cf1e1 SCRATCH1=0x2 EN_SW=0x0
+OPT:     gpc=0x1 tpc=0x3f pes=0x7 nvenc=0x2 (all _CP=0x0, all _DEFECTIVE=0x0, OPT_PLM=0xff, CTRL_PLM=0xcf)
+STAT:    gpc=0x31 tpc=[0x1f,0x01,0x00,0x00] nvenc=0x2
+ENUM:    gpc=3 fbp=4 rop=8 | TSTG_INFO_1=0x00020080
+PMU:     sctl=0x7021 cpuctl=0x40 dplm=0x8f
+NVENC_BASELINE_NULL_SINK: 1x h264_nvenc=323.3 fps (0.557s) | 2x concurrent=521.4 fps (0.691s)
+
+================================================================================
+RUN 1: STAGE 0 — ZERO-PATCH STOCK CONTROL (2027-01-01T20:49:42Z)
+================================================================================
+Purpose: Validate Host XVE SW_RESET + udev exec-queue pause + volatile `vbios=` + Fundamental SBR restore.
+ROM:     unmodified stock (sha256=1bd64cc159e37bad...)
+SW_RESET sequence:
+  BAR0 0x000200 <- 0x00002020
+  BAR0 0x10a3c0 <- 0x00000001 -> 0x00000000 (PMU Falcon reset)
+  BAR0 0x08c300 <- 0x040a00d0 (XP_PL_CYA_1 bit4=1)
+  PCI  cfg 0x718 <- 0x001480a3 (XVE_SW_RESET bit0=1) -> 0x001480a2 (bit0=0)
+  BAR0 0x08c300 <- 0x040a00c0 (XP_PL_CYA_1 bit4 cleared and verified)
+POST_SW_RESET: PMC=0x40002020 SCRATCH1=0x0 ENUM_GPC=0 EN_SW=0x0 XP_CYA1=0x040a00c0
+PRE_OPEN_CHECK (udev queue paused): PTOP_SCRATCH1=0x0, ENUM_GPC=0 (fresh DEVINIT guaranteed)
+OPEN /dev/nvidia0: SUCCEEDED in 0.736s
+POST_OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 EN_SW=0x0 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2)
+           STAT(gpc=0x31,tpc=[0x1f,0x01,0x00,0x00],nvenc=0x2) ENUM(gpc=3,fbp=4,rop=8) PMU(sctl=0x7021,cpuctl=0x40,dplm=0x8f)
+RESTORE: Fundamental SBR via 0000:00:01.1 cfg 0x3e (0x0012 -> 0x0052 -> 0x0012), PCI config/BARs restored
+POST_SBR: PMC=0x40002020 SCRATCH1=0x0 EN_SW=0x0 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2) ENUM(gpc=0,fbp=0,rop=0) PMU(sctl=0x3002,cpuctl=0x20,dplm=0x77)
+POST_RELOAD_REGISTRY: Binary: ""
+VERDICT: PASS
+
+================================================================================
+RUN 2A: STAGE 1A — REGISTRY LENGTH CAP NEGATIVE CONTROL (2027-01-01T20:50:47Z)
+================================================================================
+Purpose: Early BIP3 payload WR32 0x00021040=1 at 0xcd5e (stock trailer intact), written as full 272,384 B (0x42800).
+ORACLE_ROM_SHA256=75770e1e8b6ea81cbfc8740847868f591e8740e31ae55abbc78d6a555d702b6d
+REGISTRY_WRITE: 272390 B (`vbios=` + 272384 B) -> readback='Binary: "vbios"'
+OBSERVED: OPEN /dev/nvidia0 unexpectedly SUCCEEDED in 0.757s with EN_SW=0x0, SCRATCH1=0x2, PMU(sctl=0x7021,dplm=0x8f).
+ROOT_CAUSE (derived from nvidia.ko 580.196.11 RM VBIOS loader):
+  GP104 max ROM size cap is 0x40000 (262,144 B) for both NV_PROM and `vbios=` registry reads.
+  Supplying 272,384 B > 262,144 B causes osReadRegistryBinary buffer-size rejection and silent fallback to flash NV_PROM.
+  (The trailing 0x40000..0x427ff of Dell P4000 86.04.A7.00.0D is 0xFF padding + 16 B BI marker, outside RM's 256 KiB window.)
+
+================================================================================
+RUN 2B: STAGE 1A — ORACLE CAPTURE WITH 256 KiB WINDOW (2027-01-01T21:00:05Z)
+================================================================================
+Preset:  stage1-ensw | Early BIP3 at 0xcd5e: WR32 0x00021040 (EN_SW_OVERRIDE) = 0x1; STOP
+ORACLE_ROM_SHA256=75770e1e8b6ea81cbfc8740847868f591e8740e31ae55abbc78d6a555d702b6d
+REGISTRY_WRITE: 262150 B (`vbios=` + rom[:0x40000] 262144 B) -> readback='Binary: "vbios"'
+OPEN /dev/nvidia0: FAILED in 0.078s, errno=5 (EIO)
+DMESG_NVRM: NVRM: GPU 0000:10:00.0: RmInitAdapter failed! (0x31:0xffff:2780)
+POST_ORACLE: PMC=0x5c6cf1e1 SCRATCH1=0x0 EN_SW=0x0 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2)
+             ENUM(gpc=0,fbp=0,rop=0) PMU(sctl=0x3000,cpuctl=0x10,dplm=0x77)
+PMU_DMEM (0x0000..0x1000): poison_blocks=0, non_zero_blocks=231, sha256=5e7fdb0ce520d2ddf86b4501c8e2ebd3c0925e92ddf69dae4600ba34fce595a7
+OBSERVED_VDE_LAYOUT (shifted +0x20 vs. 2016 gp104-1b81 86.04.50.40.4A):
+  0x04bc..0x04bf: ASCII "BRSS"
+  0x04c0..0x04cf: constant VDE DMEM digest (sha256_prefix=ffae65110c147c81; invariant across all 3 oracle presets)
+  0x04d0..0x04df: all-zero padding
+  0x04e0..0x04ef: computed H0 (sha256_prefix=84348830ea6bee1b; varies per payload)
+  0x04f0..0x04ff: all-zero padding
+  0x0500..0x050f: computed H1 (sha256_prefix=6f2ed79601c8685b; varies per payload)
+  0x0b28..0x0b3c: copied patched BIP3 entry stub (CALL 0xcd5e; CALL 0x8862; ...) confirming VDE loaded patched body
+NOTE: VDE validates trailer BEFORE executing BIP3 (EN_SW=0x0 on oracle reject).
+RESTORE: Fundamental SBR -> PASS (EN_SW=0x0, Binary: "")
+
+================================================================================
+RUN 2C: STAGE 1B — FINAL VERIFICATION, EN_SW_OVERRIDE=1 ONLY (2027-01-01T21:31:43Z)
+================================================================================
+Preset:  stage1-ensw | Trailer populated with (S0=DMEM[0x04e0], S1=DMEM[0x0500], S2=DMEM[0x0500])
+FINAL_ROM_SHA256=5c135f514e693a2d5a6446acf655b87ef1dc8e9b1d1827297611a97318db571d
+REGISTRY_WRITE: 262150 B (`vbios=` + 262144 B window) -> readback='Binary: "vbios"'
+OPEN /dev/nvidia0: SUCCEEDED in 0.525s
+POST_OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 EN_SW=0x1 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2)
+           STAT(gpc=0x31,tpc=[0x1f,0x01,0x00,0x00],nvenc=0x2) ENUM(gpc=3,fbp=4,rop=8) PMU(sctl=0x7021,cpuctl=0x40,dplm=0x8f)
+OBSERVED: (S0=H0, S1=H1, S2=H1) accepted by VDE despite stock 86.04.A7.00.0D having S1 != S2.
+          EN_SW_OVERRIDE (0x21040) transitioned 0x0 -> 0x1 via VDE (>=L3).
+RESTORE: Fundamental SBR -> PASS (POST_SBR EN_SW=0x0, Binary: "")
+
+================================================================================
+RUN 3A/3B: STAGE 2 — OPT_NVENC_DISABLE=0 TEST (2027-01-01T21:33:13Z & 21:34:20Z)
+================================================================================
+Preset:  stage2-nvenc1 | Early BIP3 at 0xcd5e:
+         WR32 0x00021040 (EN_SW_OVERRIDE)    = 0x00000001
+         WR32 0x00021414 (OPT_NVENC_DISABLE) = 0x00000000
+         STOP
+-- 3A Oracle (21:33:13Z):
+  ORACLE_ROM_SHA256=95319c86f454e0ddbef85a7494e550e2bc8c5cf1d79b516052184b504f3da583
+  OPEN /dev/nvidia0: FAILED in 0.078s, errno=5 (EIO), RmInitAdapter failed! (0x31:0xffff:2780)
+  PMU_DMEM sha256=afdaf13e94b6a0bcc3854d7314bd89f2008fa56528f0b767af5178a9ba2114bf (non_zero_blocks=231)
+  DMEM[0x04c0] sha256_prefix=ffae65110c147c81 (constant)
+  DMEM[0x04e0] sha256_prefix=0511e1ed933b6dc0 (new H0)
+  DMEM[0x0500] sha256_prefix=93292c8e901c78c2 (new H1)
+  RESTORE: Fundamental SBR -> PASS
+-- 3B Final (21:34:20Z):
+  FINAL_ROM_SHA256=6a19aa098c2035dd5184e7f56e1da9e89734a37f294a69fd431ffd269747913f
+  OPEN /dev/nvidia0: SUCCEEDED in 0.523s (zero GPCCS faults)
+  POST_OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 EN_SW=0x1 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2)
+             STAT(gpc=0x31,tpc=[0x1f,0x01,0x00,0x00],nvenc=0x2) ENUM(gpc=3,fbp=4,rop=8)
+  OBSERVED: EN_SW_OVERRIDE=0x1 stuck, BUT OPT_NVENC_DISABLE remained 0x2 and STATUS_OPT_NVENC remained 0x2.
+  RESTORE: Fail-closed rollback -> Fundamental SBR -> PASS (EN_SW=0x0, Binary: "")
+
+================================================================================
+RUN 4A/4B: STAGE 3 — OPT_TPC_DISABLE=0x1f SINGLE-PASS TEST (2027-01-01T21:38:21Z & 21:39:20Z)
+================================================================================
+Preset:  stage3-tpc-g1t0 | Early BIP3 at 0xcd5e (targets GPC1.TPC0 only, inside already-active GPC1):
+         WR32 0x00021040 (EN_SW_OVERRIDE)  = 0x00000001
+         WR32 0x00021354 (OPT_TPC_DISABLE) = 0x0000001f
+         STOP
+-- 4A Oracle (21:38:21Z):
+  ORACLE_ROM_SHA256=7bdb1af559a19d91cb837d636e764d2664b531c843f1f569c4d42978e0041840
+  OPEN /dev/nvidia0: FAILED in 0.075s, errno=5 (EIO), RmInitAdapter failed! (0x31:0xffff:2780)
+  PMU_DMEM sha256=0789bf87defd3ff4320ef58b794a6d86f4377b929e0d0a82253612e239ba3d65 (non_zero_blocks=231)
+  DMEM[0x04c0] sha256_prefix=ffae65110c147c81 (constant)
+  DMEM[0x04e0] sha256_prefix=aaa355a2ebd92646 (new H0)
+  DMEM[0x0500] sha256_prefix=5959f1b0eb997ee2 (new H1)
+  RESTORE: Fundamental SBR -> PASS
+-- 4B Final, Single-Pass from EN_SW=0 (21:39:20Z):
+  FINAL_ROM_SHA256=c94a79832a73db11046693e5c7e630f9d450f0ee5127e28e5d09b070be23eb2c
+  POST_SW_RESET: SCRATCH1=0x0 ENUM_GPC=0 EN_SW=0x0
+  OPEN /dev/nvidia0: SUCCEEDED in 0.525s (zero GPCCS faults)
+  POST_OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 EN_SW=0x1 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2)
+             STAT(gpc=0x31,tpc=[0x1f,0x01,0x00,0x00],nvenc=0x2) ENUM(gpc=3,fbp=4,rop=8)
+  OBSERVED: EN_SW_OVERRIDE=0x1 stuck, BUT OPT_TPC_DISABLE remained 0x3f and STATUS_OPT_TPC[1] remained 0x01.
+  RESTORE: Fail-closed rollback -> Fundamental SBR -> PASS (EN_SW=0x0, Binary: "")
+
+================================================================================
+RUN 5: DECISIVE TWO-PASS PRE-LATCHED EN_SW=1 CONTROL (2027-01-01T21:42:59Z & 21:44:24Z)
+================================================================================
+Purpose: Eliminate any hypothesis of a back-to-back BIP3 write/propagation timing race after EN_SW_OVERRIDE=1.
+-- Pass 1 (21:42:59Z): stage1-ensw final ROM with keep-active (no SBR restore)
+  OPEN /dev/nvidia0: SUCCEEDED in 0.525s
+  POST_OPEN: SCRATCH1=0x2 EN_SW=0x1 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2) ENUM(gpc=3,fbp=4,rop=8)
+-- Pass 2 (21:44:24Z): unload modules -> XVE SW_RESET -> stage3-tpc-g1t0 final ROM
+  POST_SW_RESET: PMC=0x40002020 SCRATCH1=0x0 ENUM_GPC=0 EN_SW=0x1 XP_CYA1=0x040a00c0
+                 (OBSERVED: EN_SW_OVERRIDE=0x1 persisted across XVE SW_RESET BEFORE VDE started!)
+  OPEN /dev/nvidia0: SUCCEEDED in 0.527s (zero GPCCS faults)
+  POST_OPEN: PMC=0x5c6cf1e1 SCRATCH1=0x2 EN_SW=0x1 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2)
+             STAT(gpc=0x31,tpc=[0x1f,0x01,0x00,0x00],nvenc=0x2) ENUM(gpc=3,fbp=4,rop=8)
+  OBSERVED: Even with EN_SW_OVERRIDE=0x1 pre-latched across SW_RESET and OPT_PRIV_LEVEL_MASK=0xFF,
+            WR32 0x00021354=0x1f was silently dropped (OPT_TPC_DISABLE stayed 0x3f).
+  RESTORE: Fail-closed rollback -> Fundamental SBR -> PASS
+  POST_SBR: PMC=0x40002020 SCRATCH1=0x0 EN_SW=0x0 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2) ENUM(gpc=0,fbp=0,rop=0)
+  POST_RELOAD_REGISTRY: Binary: ""
+
+[INFERRED HARDWARE CONCLUSION (U-515 NEGATIVE CONTROL)]
+All 127 OPT_SECURE_* registers and all 6 *_PRIV_LEVEL_MASK registers on this Quadro P4000 (10de:1bb1) are
+bit-for-bit identical to gp104-1b81 (GTX 1070 10de:1b81), where identical VDE early WR32 sequences cleared
+OPT_TPC_DISABLE immediately. Because VDE execution (>=L3) succeeded, EN_SW_OVERRIDE=1 was verified pre-latched
+across SW_RESET, stock DEVINIT never touches FUSECTRL or OPT_TPC/NVENC_DISABLE, and both OPT_NVENC_DISABLE and
+OPT_TPC_DISABLE ignored writes, the invisible OTP lock bit SW_OVERRIDE_FUSE (dev_fuse.h:3229-3235, primary/
+redundant bit 5; not exposed in BAR0 NV_FUSE) is inferred blown (1) on this later GP104 stepping
+(OPT_SUBREVISION=3, OPT_CP_REV=0x102, OPT_FT_REV=0x120 vs. gp104-1b81 OPT_SUBREVISION=1, CP_REV=0x80, FT_REV=0xa0).
+Stage 4 (full GPC0+TPC+PES+NVENC) was intentionally not run because OPT_* shadow writes are hardware-blocked.
