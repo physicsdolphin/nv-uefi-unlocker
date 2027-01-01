@@ -499,7 +499,7 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
 原许可条款从钉版公开包本地再生，不在本仓库分发。
 
 - 原理科普：[专业用户版](https://www.bilibili.com/opus/1264436370549506065) · [入门用户版](https://www.bilibili.com/opus/1264493051219279872)
-- 解锁相关媒体报导（2026-12-24 之后；语言与发布日期随条目标注）：
+- TPC核心解锁相关媒体报导（2026-12-24 之后；语言与发布日期随条目标注）：
   - **视频实测与游戏对比**：[NJ Tech「GTX 1650 Stock vs. Unlocked CUDA Cores (+35% FPS BOOST)」](https://www.youtube.com/watch?v=OMZ1aJK0KLU)（EN，2026-12-30） ·
     [NJ Tech「GTX 1650 Stock vs. Unlocked CUDA Cores (896 vs 1024 Benchmark)」](https://www.youtube.com/watch?v=jzzkj_-3fFA)（EN，2026-12-29） ·
     [NJ Tech「RTX 2070 SUPER: Stock vs. Unlocked CUDA Cores (2560 vs 2944 Benchmark)」](https://www.youtube.com/watch?v=rBBm32Pdm-Y)（EN，2026-12-30） ·
@@ -546,161 +546,155 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
     [TheFPSReview「Gamers Continue to Post Success Stories in Activating Unused Cores on Older Cards, with One Unlocking the Full TU106 Die on GTX 1650 Matching the RTX 2070」](https://www.thefpsreview.com/2026/12/31/gamers-continue-to-post-success-stories-in-activating-unused-cores-on-older-cards-with-one-unlocking-the-full-tu106-die-on-gtx-1650-matching-the-rtx-2070/)（EN，2026-12-31） ·
     [Quasarzone「UEFI 언라커 업데이트, RTX 4090/RTX 4080/RTX 2080 Ti 비활성 코어 해제 성공」](https://quasarzone.com/bbs/qn_hardware/views/2114610)（KO，2026-12-31） ·
     [GameGPU「nv-uefi-unlocker utility enabled additional SM blocks on GeForce RTX 4090 and RTX 4080」](https://en.gamegpu.com/news/zhelezo/utilita-nv-uefi-unlocker-aktivirovala-dopolnitelnye-bloki-sm-na-geforce-rtx-4090-i-rtx-4080)（EN，2026-12-29）
-- 社区讨论与报导（语言随条目标注）：
-  [Reddit](https://www.reddit.com/r/overclocking/comments/1xj5jp3/new_uefi_gpu_unlocking_tool_revealed_for_windows/)（EN） ·
-  [TechPowerUp](https://www.techpowerup.com/354316/new-uefi-tool-lifts-nvidias-tensor-cap-on-rtx-20-to-40-series-cards-in-windows?type=Tools)（EN） ·
-  [Wccftech](https://wccftech.com/new-nvidia-uefi-gpu-unlocker-brings-up-to-75-higher-ai-compute-performance-to-rtx-20-30-40-series-gpus-on-windows/)（EN） ·
-  [NotebookCheck](https://www.notebookcheck.net/UEFI-level-pre-driver-Nvidia-GPU-unlocker-now-available-for-RTX-2xxx-3xxx-and-4xxx-GPUs-on-Windows-and-Linux.1438153.0.html)（EN） ·
-  [HKEPC](https://www.hkepc.com/27140/)（ZH-HK） ·
-  [PCGH Extreme 论坛](https://extreme.pcgameshardware.de/threads/nv-uefi-unlocker-modder-schalten-zusaetzliche-ki-leistung-bei-aelteren-geforce-gpus-frei.679185/)（DE） ·
-  [Tom's Hardware](https://www.tomshardware.com/pc-components/gpus/open-source-usb-tool-unlocks-nvidias-half-speed-gpu-ai-limiter-on-windows-lifts-gpus-fp16-math-performance-up-to-65-percent-uefi-unlocker-covers-rtx-20-30-and-40-series-desktops-and-laptops)（EN） ·
-  [VideoCardz](https://videocardz.com/newz/modders-create-automated-tool-to-unlock-ai-performance-on-nvidia-geforce-rtx-20-30-and-40-series-gpus)（EN） ·
-  [游民星空 GamerSky](https://www.gamersky.com/news/202611/2238729.shtml)（ZH） ·
-  [Guru3D](https://www.guru3d.com/story/modders-report-up-to-higher-ai-compute-on-geforce-rtx-20-30-and-40-cards/)（EN） ·
-  [Frandroid](https://www.frandroid.com/marques/3306125_ce-logiciel-debride-les-nvidia-geforce-rtx-20-30-et-40)（FR） ·
-  [Mezha Media](https://mezha.net/eng/news/mezha-2ffa1478104cdc175bc0e096_uefi_pre-driver_nvidia/)（EN；[中文版](https://mezha.net/ch/news/mezha-2ffa1478104cdc175bc0e096_uefi-pre-driver-nvidia-gpu-unlocker/)） ·
-  [Digg](https://digg.com/tech/vfyuouiy)（EN） ·
-  [HotRepo](https://hotrepo.ai/physicsdolphin/nv-uefi-unlocker)（EN） ·
-  [HardwareCooking](https://www.hardwarecooking.fr/nv-uefi-unlocker-tensor-cores-rtx-20-30-40-windows/)（FR） ·
-  [Playground.ru](https://www.playground.ru/misc/news/novaya_utilita_pozvolyaet_uvelichit_proizvoditelnost_videokart_nvidia_rtx_do_75_v_zadachah_ii-1886614)（RU） ·
-  [FanaticosDelHardware](https://fanaticosdelhardware.com/nv-uefi-unlocker-multiplica-hasta-265-veces-el-rendimiento-tensor-de-las-geforce-rtx-en-windows/)（ES） ·
-  [OMGPU](https://www.omgpu.com/nvidia-luefi-gpu-unlocker-dope-de-75-lia-des-rtx-20-a-40-sur-windows/)（FR） ·
-  [PauseHardware](https://pausehardware.com/nvidia-tensor-rtx-debridees-sous-windows/)（FR） ·
-  [Gaming-ST](https://gaming-st.com/gpu/nv-uefi-unlocker-windows-rtx20-30-40-tensor-unlock/)（JA） ·
-  [GECID](https://ua.gecid.com/news/novij_nstrument_podvoyu_produktivn_st_tenzornih_yader_dlya_v_deokart_rtx_20_40_u_windows/)（UK） ·
-  [GPU-Unlock.net](https://gpu-unlock.net/windows)（EN） ·
-  [IT-SVR](https://it-svr.com/svrforum-news-3234984/)（KO） ·
-  [ShiftDelete](https://shiftdelete.net/en/nv-uefi-unlocker)（EN） ·
-  [GizNewsDaily](https://giznewsdaily.com/nvidia-gpu-unlocker-at-uefi-pre-driver-level-released-for-rtx-2xxx-4xxx/)（EN） ·
-  [PixLib](https://pixlib.ru/article/nv-uefi-unlocker-kak-uskorit-tenzornye-yadra-rtx-do-75-v-zadachakh-ii)（RU） ·
-  [ShiftDelete 论坛](https://shiftdelete.net/forum/konular/eski-rtx-kartlara-yapay-zeka-takviyesi-nv-uefi-unlocker.5000006)（TR） ·
-  [eTeknix](https://www.eteknix.com/nv-uefi-unlocker-boosts-ai-performance-by-up-to-75-on-rtx-20-30-and-40-gpus/)（EN） ·
-  [滄者極限 Coolaler](https://www.coolaler.com/nv-uefi-unlocker-%E8%AE%93-rtx-20-30-40-%E9%A1%AF%E5%8D%A1-ai-%E6%95%88%E8%83%BD75%EF%BC%8C%E5%85%8D%E5%88%B7-vbios/)（ZH-HK） ·
-  [XFastest](https://news.xfastest.com/169478/nvidia-rtx-20%ef%bc%8f30%ef%bc%8f40-%e9%a1%af%e5%8d%a1%e9%96%8b%e6%ba%90-uefi-%e5%b7%a5%e5%85%b7%e8%a7%a3%e9%8e%96-ai-%e7%ae%97%e5%8a%9b%ef%bc%9artx-4060-%e7%ad%86%e9%9b%bb-fp16-%e6%b8%ac%e8%a9%a6/)（ZH-HK） ·
-  [GameApps.hk](https://www.gameapps.hk/news/71358/nvidia-rtx-gpu-uefi-unlocker-ai-performance-boost/)（ZH-HK） ·
-  [HyperAI 超神经](https://hyper.ai/cn/stories/e969128a0f35dc33e44aeee493d8a16a)（ZH） ·
-  [电玩帮](https://www.vgover.com/news/243692)（ZH） ·
-  [夢想數位工坊](https://dreamdigi.tw/35957-2/)（ZH-HK） ·
-  [WORLDTECH](https://worldtech.news/story/cluster:99a2191612e071705d677715e85a108e87a0c329b66b40e4d2b79d07284014b8?lang=zh)（ZH） ·
-  [小萝卜の博客「在NVIDIA显卡上解锁FP16算力」](https://www.milobo.moe/2026/1966/)（ZH，个人实践记录） ·
-  [bailu974「Secure Boot 笔记本实操记录」](https://github.com/bailu974/nv-uefi-unlocker-on-SecureBoot)（ZH，卡键补丁 + Insyde 按文件信任 + ESP 驻留部署） ·
-  [shisa84「RTX 3060 解锁 vs RTX 5050：ComfyUI 实测」](https://shisa84.github.io/rtx3060-unlocked-vs-rtx5050-comfyui/)（EN，v2.1.11 实操指南 + 三工作流时间/能耗 A/B） ·
-  [Telset.id](https://telset.id/laptop-pc/tool-usb-unlock-tensor-nvidia-rtx-20-30-40-tanpa-flash-vbios/)（ID） ·
-  [Silicon Report](https://www.siliconreport.com/open-source-uefi-tool-unlocks-nvidia-gpu-tensor-performance)（EN） ·
-  [Kantan.News](https://kantan.news/news/new-uefi-tool-removes-ai-speed-limitation-on-nvidia-graphics-cards)（EN） ·
-  [digitalcitizen.life](https://www.digitalcitizen.life/new-nvidia-gpu-unlocker-boosts-rtx-20-30-and-40-series-ai-performance-by-up-to-75-on-windows/)（EN） ·
-  [PC Test Bench](https://www.pctestbench.com/nv-uefi-unlocker-rtx-tensor-windows/)（EN） ·
-  [Hooshware](https://hooshware.net/news/7b49fb54-b7ab-4779-b799-01958b7601c9)（EN） ·
-  [X/RoundtableSpace](https://x.com/RoundtableSpace/status/2115749232980140458)（EN） ·
-  [X/Pirat_Nation](https://x.com/Pirat_Nation/status/2116303886604739008)（EN） ·
-  [XenoSpectrum](https://xenospectrum.com/en/nvidia-uefi-windows-tensor-unlock/)（EN） ·
-  [DNS Club](https://club.dns-shop.ru/amp/digest/187732-instrument-nv-uefi-unlocker-povyishaet-ii-proizvoditelnost-kart/)（RU） ·
-  [HardwarePremium](https://www.hardwarepremium.com/noticias/78275/uefi-nvidia-desbloqueador-rtx-2000-3000-4000/)（ES） ·
-  [Shahrsakhtafzar](https://www.shahrsakhtafzar.com/fa/news/graphic-card/62809-nvidia-geforce-rtx-tensor-unlock-windows-tool)（FA） ·
-  [DicasPC](https://dicaspc.com.br/noticias/nv-uefi-unlocker-libere-ate-75-mais-ia-na-sua-rtx/)（PT-BR） ·
-  [Diario da Midia](https://diariodamidia.com.br/autor/thiago-nogueira)（PT-BR） ·
-  [Facebook/PCMR HUB](https://www.facebook.com/PCMRHUB/posts/nv-uefi-unlocker-is-an-open-source-uefi-level-pre-driver-tool-that-removes-nvidi/1546978424130406/)（EN） ·
-  [YouTube/Max Herrera](https://www.youtube.com/shorts/AMhmWjjpgFk)（EN） ·
-  [ProfesionalReview](https://www.profesionalreview.com/2026/11/01/nv-uefi-unlocker-75-mas-rendimiento-ia-rtx-20-30-40/)（ES） ·
-  [Facebook/ComfyUI 群组](https://www.facebook.com/groups/comfyui/posts/1122947967144569/)（EN） ·
-  [搜狐](https://m.sohu.com/a/1095783758_163726)（ZH） ·
-  [网易](https://www.163.com/dy/article/LAM8N7DS05527PMU.html)（ZH） ·
-  [X/NFT_Chen](https://x.com/NFT_Chen/status/2116389085682241717)（ZH） ·
-  [Instagram](https://www.instagram.com/p/DfKvpmvgUoO/)（ZH-HK） ·
-  [网易](https://www.163.com/dy/article/LALVCN6L0556OH4N.html)（ZH） ·
-  [X/xiax0603](https://x.com/xiax0603/status/2116550883018494257)（ZH） ·
-  [WindowsForum](https://windowsforum.com/news/nv-uefi-unlocker-lifts-rtx-20-30-and-40-tensor-core-limits-ai-gains-and-secure-boot-risks.450453/)（EN） ·
-  [Hacker News](https://news.ycombinator.com/item?id=50272846)（EN） ·
-  [YouTube/究極完全体ガジェモン](https://www.youtube.com/watch?v=Lc9cadT9Qk0)（JA） ·
-  [Facebook/老N顯示卡](https://www.facebook.com/61579313407097/posts/122190692660977113/)（ZH-HK） ·
-  [TechNews 科技新報](https://technews.tw/2026/11/02/open-source-usb-tool-unlocks-nvidias-half-speed-gpu-ai-limiter-on-windows/)（ZH-HK） ·
-  [電腦王阿達](https://www.kocpc.com.tw/archives/701745)（ZH-HK） ·
-  [腾讯新闻](https://view.inews.qq.com/a/20261101A0AMKJ00)（ZH） ·
-  [AHAN 格點全球](https://news.ahan.net/article/55430)（ZH） ·
-  [Facebook/Coolaler 粉絲團](https://www.facebook.com/coolalerfans/posts/1706720778130729/)（ZH-HK） ·
-  [FreeLLM](https://freellm.vip/sites/nv-uefi-unlocker)（EN） ·
-  [the9.pro](https://news.the9.pro/pt/models/nv-uefi-unlocker/)（PT-BR） ·
-  [TrashExpert](https://trashexpert.ru/news/hardware-news/rtx-uefi-usb-tensor-unlocker-windows)（RU） ·
-  [Facebook/Fier De Mon PC](https://www.facebook.com/FierDeMonPC/posts/1457447876541008/)（FR） ·
-  [PBX Science](https://pbxscience.com/open-source-nv-uefi-unlocker-lifts-tensor-core-limits-on-rtx-20-30-and-40-gpus-with-gains-of-up-to-75-in-tests/)（EN） ·
-  [Fosswire](https://fosswire.org/news/open-source-nv-uefi-unlocker-tool-removes-nvidia-tensor-limi)（EN） ·
-  [YouTube/Kempinator Gaming](https://www.youtube.com/watch?v=TulzjBvbdjo)（EN） ·
-  [YouTube/duffytechnology – overview](https://www.youtube.com/watch?v=y11Pluqoqhg)（EN） ·
-  [YouTube/duffytechnology – full walkthrough](https://www.youtube.com/watch?v=hrw1KBTM1EQ)（EN）
-  [SECNews](https://www.secnews.gr/en/745864/geforce-rtx-tensor-unlock/)（EN） ·
-  [Quasar Zone](https://quasarzone.com/bbs/qn_hardware/views/2085634)（KO） ·
-  [GiggleHD](https://gigglehd.com/gg/hard/19358883)（KO） ·
-  [Global Computer Community](https://globalcomputercommunity.com/index.php?/forums/topic/75-nv-uefi-unlocker-tensor-caps-lifted-in-windows-but-watch-the-board-power/)（EN） ·
-  [zod.kr](https://zod.kr/news/8983775)（KO） ·
-  [Inven](https://www.inven.co.kr/board/party/6292/2046)（KO） ·
-  [知乎专栏「国人开源RTX 显卡解锁工具：AI 性能最高提升2.6 倍」](https://zhuanlan.zhihu.com/p/2100883316778053689)（ZH） ·
-  [知乎专栏「RTX显卡算力提升75%！老黄的算力枷锁，被一张U盘破解了」](https://zhuanlan.zhihu.com/p/2100646007063236973)（ZH） ·
-  [知乎问答「开源工具称不改驱动可解锁RTX 显卡75%算力」](https://www.zhihu.com/question/2100561991928760186/answer/2100657469844370279)（ZH） ·
-  [搜狐「无需刷BIOS！开源工具NV UEFI Unlocker发布」](https://www.sohu.com/a/1095795487_100111861)（ZH） ·
-  [搜狐「开发者发布NV UEFI Unlocker工具解锁NVIDIA显卡AI算力」](https://www.sohu.com/a/1095793774_122066678)（ZH） ·
-  [凤凰网「RTX 20/30/40显卡一键提升75%性能！不刷BIOS、不改驱动」](https://feng.ifeng.com/c/8xhitqODZUN)（ZH） ·
-  [新浪财经](https://finance.sina.cn/stock/jdts/2026-11-01/detail-inixfvpr2855473.d.html)（ZH） ·
-  [360game](https://360game.360.cn/article/content?id=6ae7488ae1b470df104a7375)（ZH） ·
-  [完美下载「nv-uefi-unlocker 解锁RTX 张量单元限速」](https://tech.wmzhe.com/article/nv-uefi-unlocker-tensor-unlock.html)（ZH） ·
-  [宝藏星球屋](https://cbge.top/archives/196307)（ZH） ·
-  [GitCode 博客「解锁后黑屏或蓝屏怎么办？恢复与排障完整指南」](https://blog.gitcode.com/bf3d0aaaa2d69cfd458f5cdbf0942826.html)（ZH，排障向） ·
-  [Bilibili「RTX 3080 Ti算力解锁— 全流程与注意事项」](https://www.bilibili.com/opus/1266090375307591685)（ZH，观众实践记录） ·
-  [Cool3c 電腦王](https://www.cool3c.com/article/253681)（ZH-TW） ·
-  [巴哈姆特「RTX 20／30／40 系列『AI 算力解鎖』整理」](https://forum.gamer.com.tw/C.php?bsn=85831&snA=66)（ZH-TW，持续更新帖） ·
-  [Threads/so_budget_pc](https://www.threads.com/@so_budget_pc/post/DfRoUFpk_iA/)（ZH-TW） ·
-  [Threads/PCDIY!](https://www.threads.com/@pc_market/post/DfPj-cQk4Kg/)（ZH-TW） ·
-  [Threads/5min_ai](https://www.threads.com/@5min_ai/post/DfQgHJwmM9Q/)（ZH-TW，RTX 4060 笔电实测） ·
-  [Instagram/PCDIY!](https://www.instagram.com/p/DfPj-eCE-HJ/)（ZH-TW） ·
-  [Facebook/HKEPC](https://www.facebook.com/hkepc/posts/1573603334784893)（ZH-HK，2080+ 回应） ·
-  [Facebook/唐電電腦](https://www.facebook.com/TangComputer/posts/1749128727213602)（ZH-TW） ·
-  [Facebook/Vibe Coding Taiwan（3080Ti 实测）](https://www.facebook.com/groups/vibecodingtaiwan/posts/1102733862615084/)（ZH-TW） ·
-  [X/hkepcmedia](https://x.com/hkepcmedia/status/2116590211350335552)（ZH-HK） ·
-  [ソフトアンテナ](https://softantenna.com/blog/nvidia-geforce-ai-performance-unlocker/)（JA） ·
-  [Modders Inc](https://www.modders-inc.com/uefi-gpu-unlocker-rtx-windows/)（EN） ·
-  [Pureinfotech](https://pureinfotech.com/nvidia-gpu-ai-performance-unlocker-rtx-20-30-40/)（EN） ·
-  [remio](https://www.remio.ai/post/nvidia-tensor-unlock-reaches-windows-through-a-bootable-usb-tool)（EN） ·
-  [Sesame Disk](https://sesamedisk.com/nvidia-rtx-20-30-40-firmware-linux-ai/)（EN） ·
-  [Technwz](https://technwz.com/nvidia-gpu-unlocker-fp16-windows/)（EN） ·
-  [IndieRaiders](https://indieraiders.com/en/products/nv-uefi-unlocker-5949)（EN） ·
-  [PCGH 主站](https://www.pcgameshardware.de/Grafikkarten-Grafikkarte-97980/News/Nv-Uefi-Unlocker-Modder-schalten-zusaetzliche-KI-Leistung-bei-aelteren-Geforce-GPUs-frei-1558504/)（DE） ·
-  [overclocking.com](https://overclocking.com/nv-uefi-unlocker-libere-puissance-ia-rtx-20-30-40/)（FR） ·
-  [geekus.fr](https://geekus.fr/projets/nv-uefi-unlocker/)（FR） ·
-  [LaRevueGeek](https://www.larevuegeek.com/articles/actualites-geforce-rtx-cet-outil-sur-cle-usb-debloque-certains-calculs-ia-sous-windows-article151918)（FR） ·
-  [PCNews.ru](https://pcnews.ru/news/nv_uefi_unlocker_dla_windows_povysaet_ii_proizvoditelnost_rtx_20_rtx_30_i_rtx_40_do_75-1852242.html)（RU） ·
-  [insidepc.tech](https://insidepc.tech/news/hardware-news/nv-uefi-unlocker-rtx-windows-tensor-unlock)（RU） ·
-  [newgadget.club](https://newgadget.club/vidkrytyi-uefi-instrument-znimaie-polovynnyi-ai-limiter-na-gpu-nvidia-u-windows/)（UA） ·
-  [streberi.rs](https://www.streberi.rs/nv-uefi-unlocker-do-75-vise-ai-performansi-na-rtx-20-30-40/)（SR） ·
-  [Vmodtech](https://www.vmodtech.com/th/news/modder-nv-uefi-unlocker)（TH） ·
-  [ChatNews.id](https://chatnews.id/nv-uefi-unlocker-gpu-nvidia)（ID） ·
-  [Reddit/r/DIY_Geeks](https://www.reddit.com/r/DIY_Geeks/comments/1xlbyh8/opensource_nv_uefi_unlocker_lifts_tensor_core/)（EN） ·
-  [Reddit/r/NewMaxx](https://www.reddit.com/r/NewMaxx/comments/1xjratw/new_uefi_tool_lifts_nvidias_tensor_cap_on_rtx_20/)（EN） ·
-  [Reddit/r/fosswire](https://www.reddit.com/r/fosswire/comments/1xl79do/opensource_nvuefiunlocker_tool_removes_nvidia/)（EN） ·
-  [Reddit/r/Amd_Intel_Nvidia](https://www.reddit.com/r/Amd_Intel_Nvidia/comments/1xf014g/modders_unlock_hidden_ai_performance_on_nvidia/)（EN） ·
-  [Reddit/r/LocalLLaMA「GPU unlocks (FP32 accumulation)」](https://www.reddit.com/r/LocalLLaMA/comments/1xgaapw/gpu_unlocks_fp32_accumulation_why_can_it_be/)（EN） ·
-  [YouTube/TechSpark](https://www.youtube.com/watch?v=XowbBF98DW0)（EN） ·
-  [X/Pureinfotech](https://x.com/Pureinfotech/status/2117291128051700105)（EN） ·
-  [X/qwerty__cs](https://x.com/qwerty__cs/status/2116136655719371131)（EN） ·
-  [Instagram/ufd_tech](https://www.instagram.com/reel/De-ToVCgoRJ/)（EN，12万+ 赞） ·
-  [Instagram/moddersinc](https://www.instagram.com/p/DfPiPqrG1CO/)（EN） ·
-  [Instagram/code_signals](https://www.instagram.com/p/DfNV9ywFWPG/)（EN） ·
-  [Instagram/classified.ai](https://www.instagram.com/reel/DfhO_Axgs2-/)（EN） ·
-  [KOCPC 英文版](https://en.kocpc.com.tw/archives/26737)（EN） ·
-  [Guru3D 论坛帖](https://forums.guru3d.com/threads/modders-report-up-to-75-higher-ai-compute-on-geforce-rtx-20-30-and-40-cards.462390/)（EN） ·
-  [Reddit/r/tomshardware](https://www.reddit.com/r/tomshardware/comments/1xl6s42/opensource_usb_tool_unlocks_nvidias_halfspeed_gpu/)（EN） ·
-  [Reddit/r/HighVRAMHardwareWatch](https://www.reddit.com/r/HighVRAMHardwareWatch/comments/1xltzjg/opensource_usb_tool_unlocks_nvidias_halfspeed_gpu/)（EN） ·
-  [Facebook/Tom's Hardware](https://www.facebook.com/tomshardware/posts/an-open-source-uefi-tool-nv-uefi-unlocker-lifts-nvidias-tensor-rate-cap-on-rtx-2/1542242557940157/)（EN） ·
-  [什么值得买「你的RTX一直"虚标半速"？这张U盘撬开了老黄的算力锁」](https://post.smzdm.com/p/aqrzlpev/)（ZH） ·
-  [GitCode 博客「nv-uefi-unlocker 的社区谱系与技术致谢」](https://blog.gitcode.com/378fd52307292b3b145d70b50deba70b.html)（ZH） ·
-  [CSDN 博客「解锁后如何确认生效？性能验证全攻略」](https://blog.csdn.net/gitblog_00215/article/details/161440400)（ZH） ·
-  [搜狐/简明科学指南「RTX显卡性能提升75%」](https://m.sohu.com/a/1096476767_120573081)（ZH） ·
-  [UNIKO's Hardware](https://unikoshardware.com/2026/11/nv-uefi-unlocker-ai-compute.html)（ZH-TW） ·
-  [Threads/@pzman3d](https://www.threads.com/@pzman3d/post/Df8zQyikyuj/)（ZH-TW） ·
-  [YouTube/true visuals](https://www.youtube.com/watch?v=I77YCGEurxk)（EN，RTX 3060 vs 5050 ComfyUI 实测） ·
-  [YouTube/Jake Bonbrake](https://www.youtube.com/watch?v=gzw_DaTXSQ4)（EN，1.4万+ 次观看） ·
-  [YouTube/Dofu AI](https://www.youtube.com/watch?v=O8pV33e3_AY)（EN） ·
-  [YouTube/Swarowsky Tech](https://www.youtube.com/watch?v=4IJes3iL2Os)（EN，1万+ 次观看） ·
-  [YouTube/Star_Owal](https://www.youtube.com/watch?v=uOJfnTNOm1U)（ZH-TW） ·
-  [YouTube/terminal-max（Shorts）](https://www.youtube.com/shorts/Uu8vnPtKroM)（EN）
+- 张量核心UEFI解锁讨论与报导（语言随条目标注）：
+  - **视频实测与讲解**：[YouTube/Max Herrera](https://www.youtube.com/shorts/AMhmWjjpgFk)（EN）
+    [YouTube/究極完全体ガジェモン](https://www.youtube.com/watch?v=Lc9cadT9Qk0)（JA）
+    [YouTube/Kempinator Gaming](https://www.youtube.com/watch?v=TulzjBvbdjo)（EN）
+    [YouTube/duffytechnology – overview](https://www.youtube.com/watch?v=y11Pluqoqhg)（EN）
+    [YouTube/duffytechnology – full walkthrough](https://www.youtube.com/watch?v=hrw1KBTM1EQ)（EN）
+    [YouTube/TechSpark](https://www.youtube.com/watch?v=XowbBF98DW0)（EN）
+    [YouTube/true visuals](https://www.youtube.com/watch?v=I77YCGEurxk)（EN，RTX 3060 vs 5050 ComfyUI 实测）
+    [YouTube/Jake Bonbrake](https://www.youtube.com/watch?v=gzw_DaTXSQ4)（EN，1.4万+ 次观看）
+    [YouTube/Dofu AI](https://www.youtube.com/watch?v=O8pV33e3_AY)（EN）
+    [YouTube/Swarowsky Tech](https://www.youtube.com/watch?v=4IJes3iL2Os)（EN，1万+ 次观看）
+    [YouTube/Star_Owal](https://www.youtube.com/watch?v=uOJfnTNOm1U)（ZH-TW）
+    [YouTube/terminal-max（Shorts）](https://www.youtube.com/shorts/Uu8vnPtKroM)（EN）
+  - **中文媒体与社区（含港台）**：[HKEPC](https://www.hkepc.com/27140/)（ZH-HK）
+    [游民星空 GamerSky](https://www.gamersky.com/news/202611/2238729.shtml)（ZH）
+    [滄者極限 Coolaler](https://www.coolaler.com/nv-uefi-unlocker-%E8%AE%93-rtx-20-30-40-%E9%A1%AF%E5%8D%A1-ai-%E6%95%88%E8%83%BD75%EF%BC%8C%E5%85%8D%E5%88%B7-vbios/)（ZH-HK）
+    [XFastest](https://news.xfastest.com/169478/nvidia-rtx-20%ef%bc%8f30%ef%bc%8f40-%e9%a1%af%e5%8d%a1%e9%96%8b%e6%ba%90-uefi-%e5%b7%a5%e5%85%b7%e8%a7%a3%e9%8e%96-ai-%e7%ae%97%e5%8a%9b%ef%bc%9artx-4060-%e7%ad%86%e9%9b%bb-fp16-%e6%b8%ac%e8%a9%a6/)（ZH-HK）
+    [GameApps.hk](https://www.gameapps.hk/news/71358/nvidia-rtx-gpu-uefi-unlocker-ai-performance-boost/)（ZH-HK）
+    [HyperAI 超神经](https://hyper.ai/cn/stories/e969128a0f35dc33e44aeee493d8a16a)（ZH）
+    [电玩帮](https://www.vgover.com/news/243692)（ZH） ·[夢想數位工坊](https://dreamdigi.tw/35957-2/)（ZH-HK）
+    [WORLDTECH](https://worldtech.news/story/cluster:99a2191612e071705d677715e85a108e87a0c329b66b40e4d2b79d07284014b8?lang=zh)（ZH）
+    [搜狐](https://m.sohu.com/a/1095783758_163726)（ZH） ·[网易](https://www.163.com/dy/article/LAM8N7DS05527PMU.html)（ZH）
+    [网易](https://www.163.com/dy/article/LALVCN6L0556OH4N.html)（ZH）
+    [TechNews 科技新報](https://technews.tw/2026/11/02/open-source-usb-tool-unlocks-nvidias-half-speed-gpu-ai-limiter-on-windows/)（ZH-HK）
+    [電腦王阿達](https://www.kocpc.com.tw/archives/701745)（ZH-HK） ·[腾讯新闻](https://view.inews.qq.com/a/20261101A0AMKJ00)（ZH）
+    [AHAN 格點全球](https://news.ahan.net/article/55430)（ZH）
+    [知乎专栏「国人开源RTX 显卡解锁工具：AI 性能最高提升2.6 倍」](https://zhuanlan.zhihu.com/p/2100883316778053689)（ZH）
+    [知乎专栏「RTX显卡算力提升75%！老黄的算力枷锁，被一张U盘破解了」](https://zhuanlan.zhihu.com/p/2100646007063236973)（ZH）
+    [知乎问答「开源工具称不改驱动可解锁RTX 显卡75%算力」](https://www.zhihu.com/question/2100561991928760186/answer/2100657469844370279)（ZH）
+    [搜狐「无需刷BIOS！开源工具NV UEFI Unlocker发布」](https://www.sohu.com/a/1095795487_100111861)（ZH）
+    [搜狐「开发者发布NV UEFI Unlocker工具解锁NVIDIA显卡AI算力」](https://www.sohu.com/a/1095793774_122066678)（ZH）
+    [凤凰网「RTX 20/30/40显卡一键提升75%性能！不刷BIOS、不改驱动」](https://feng.ifeng.com/c/8xhitqODZUN)（ZH）
+    [新浪财经](https://finance.sina.cn/stock/jdts/2026-11-01/detail-inixfvpr2855473.d.html)（ZH）
+    [360game](https://360game.360.cn/article/content?id=6ae7488ae1b470df104a7375)（ZH）
+    [完美下载「nv-uefi-unlocker 解锁RTX 张量单元限速」](https://tech.wmzhe.com/article/nv-uefi-unlocker-tensor-unlock.html)（ZH）
+    [宝藏星球屋](https://cbge.top/archives/196307)（ZH） ·[Cool3c 電腦王](https://www.cool3c.com/article/253681)（ZH-TW）
+    [什么值得买「你的RTX一直"虚标半速"？这张U盘撬开了老黄的算力锁」](https://post.smzdm.com/p/aqrzlpev/)（ZH）
+    [搜狐/简明科学指南「RTX显卡性能提升75%」](https://m.sohu.com/a/1096476767_120573081)（ZH）
+    [UNIKO's Hardware](https://unikoshardware.com/2026/11/nv-uefi-unlocker-ai-compute.html)（ZH-TW）
+  - **国际媒体与社区**：[TechPowerUp](https://www.techpowerup.com/354316/new-uefi-tool-lifts-nvidias-tensor-cap-on-rtx-20-to-40-series-cards-in-windows?type=Tools)（EN）
+    [Wccftech](https://wccftech.com/new-nvidia-uefi-gpu-unlocker-brings-up-to-75-higher-ai-compute-performance-to-rtx-20-30-40-series-gpus-on-windows/)（EN）
+    [NotebookCheck](https://www.notebookcheck.net/UEFI-level-pre-driver-Nvidia-GPU-unlocker-now-available-for-RTX-2xxx-3xxx-and-4xxx-GPUs-on-Windows-and-Linux.1438153.0.html)（EN）
+    [Tom's Hardware](https://www.tomshardware.com/pc-components/gpus/open-source-usb-tool-unlocks-nvidias-half-speed-gpu-ai-limiter-on-windows-lifts-gpus-fp16-math-performance-up-to-65-percent-uefi-unlocker-covers-rtx-20-30-and-40-series-desktops-and-laptops)（EN）
+    [VideoCardz](https://videocardz.com/newz/modders-create-automated-tool-to-unlock-ai-performance-on-nvidia-geforce-rtx-20-30-and-40-series-gpus)（EN）
+    [Guru3D](https://www.guru3d.com/story/modders-report-up-to-higher-ai-compute-on-geforce-rtx-20-30-and-40-cards/)（EN）
+    [Frandroid](https://www.frandroid.com/marques/3306125_ce-logiciel-debride-les-nvidia-geforce-rtx-20-30-et-40)（FR）
+    [Mezha Media](https://mezha.net/eng/news/mezha-2ffa1478104cdc175bc0e096_uefi_pre-driver_nvidia/)（EN；[中文版](https://mezha.net/ch/news/mezha-2ffa1478104cdc175bc0e096_uefi-pre-driver-nvidia-gpu-unlocker/)）
+    [Digg](https://digg.com/tech/vfyuouiy)（EN） ·[HotRepo](https://hotrepo.ai/physicsdolphin/nv-uefi-unlocker)（EN）
+    [HardwareCooking](https://www.hardwarecooking.fr/nv-uefi-unlocker-tensor-cores-rtx-20-30-40-windows/)（FR）
+    [Playground.ru](https://www.playground.ru/misc/news/novaya_utilita_pozvolyaet_uvelichit_proizvoditelnost_videokart_nvidia_rtx_do_75_v_zadachah_ii-1886614)（RU）
+    [FanaticosDelHardware](https://fanaticosdelhardware.com/nv-uefi-unlocker-multiplica-hasta-265-veces-el-rendimiento-tensor-de-las-geforce-rtx-en-windows/)（ES）
+    [OMGPU](https://www.omgpu.com/nvidia-luefi-gpu-unlocker-dope-de-75-lia-des-rtx-20-a-40-sur-windows/)（FR）
+    [PauseHardware](https://pausehardware.com/nvidia-tensor-rtx-debridees-sous-windows/)（FR）
+    [Gaming-ST](https://gaming-st.com/gpu/nv-uefi-unlocker-windows-rtx20-30-40-tensor-unlock/)（JA）
+    [GECID](https://ua.gecid.com/news/novij_nstrument_podvoyu_produktivn_st_tenzornih_yader_dlya_v_deokart_rtx_20_40_u_windows/)（UK）
+    [GPU-Unlock.net](https://gpu-unlock.net/windows)（EN） ·[IT-SVR](https://it-svr.com/svrforum-news-3234984/)（KO）
+    [ShiftDelete](https://shiftdelete.net/en/nv-uefi-unlocker)（EN）
+    [GizNewsDaily](https://giznewsdaily.com/nvidia-gpu-unlocker-at-uefi-pre-driver-level-released-for-rtx-2xxx-4xxx/)（EN）
+    [PixLib](https://pixlib.ru/article/nv-uefi-unlocker-kak-uskorit-tenzornye-yadra-rtx-do-75-v-zadachakh-ii)（RU）
+    [ShiftDelete 论坛](https://shiftdelete.net/forum/konular/eski-rtx-kartlara-yapay-zeka-takviyesi-nv-uefi-unlocker.5000006)（TR）
+    [Telset.id](https://telset.id/laptop-pc/tool-usb-unlock-tensor-nvidia-rtx-20-30-40-tanpa-flash-vbios/)（ID）
+    [Silicon Report](https://www.siliconreport.com/open-source-uefi-tool-unlocks-nvidia-gpu-tensor-performance)（EN）
+    [Kantan.News](https://kantan.news/news/new-uefi-tool-removes-ai-speed-limitation-on-nvidia-graphics-cards)（EN）
+    [digitalcitizen.life](https://www.digitalcitizen.life/new-nvidia-gpu-unlocker-boosts-rtx-20-30-and-40-series-ai-performance-by-up-to-75-on-windows/)（EN）
+    [PC Test Bench](https://www.pctestbench.com/nv-uefi-unlocker-rtx-tensor-windows/)（EN）
+    [Hooshware](https://hooshware.net/news/7b49fb54-b7ab-4779-b799-01958b7601c9)（EN）
+    [XenoSpectrum](https://xenospectrum.com/en/nvidia-uefi-windows-tensor-unlock/)（EN）
+    [HardwarePremium](https://www.hardwarepremium.com/noticias/78275/uefi-nvidia-desbloqueador-rtx-2000-3000-4000/)（ES）
+    [Shahrsakhtafzar](https://www.shahrsakhtafzar.com/fa/news/graphic-card/62809-nvidia-geforce-rtx-tensor-unlock-windows-tool)（FA）
+    [DicasPC](https://dicaspc.com.br/noticias/nv-uefi-unlocker-libere-ate-75-mais-ia-na-sua-rtx/)（PT-BR）
+    [Diario da Midia](https://diariodamidia.com.br/autor/thiago-nogueira)（PT-BR）
+    [ProfesionalReview](https://www.profesionalreview.com/2026/11/01/nv-uefi-unlocker-75-mas-rendimiento-ia-rtx-20-30-40/)（ES）
+    [the9.pro](https://news.the9.pro/pt/models/nv-uefi-unlocker/)（PT-BR）
+    [TrashExpert](https://trashexpert.ru/news/hardware-news/rtx-uefi-usb-tensor-unlocker-windows)（RU）
+    [PBX Science](https://pbxscience.com/open-source-nv-uefi-unlocker-lifts-tensor-core-limits-on-rtx-20-30-and-40-gpus-with-gains-of-up-to-75-in-tests/)（EN）
+    [Fosswire](https://fosswire.org/news/open-source-nv-uefi-unlocker-tool-removes-nvidia-tensor-limi)（EN）
+    [SECNews](https://www.secnews.gr/en/745864/geforce-rtx-tensor-unlock/)（EN）
+    [zod.kr](https://zod.kr/news/8983775)（KO）
+    [ソフトアンテナ](https://softantenna.com/blog/nvidia-geforce-ai-performance-unlocker/)（JA）
+    [Modders Inc](https://www.modders-inc.com/uefi-gpu-unlocker-rtx-windows/)（EN）
+    [Pureinfotech](https://pureinfotech.com/nvidia-gpu-ai-performance-unlocker-rtx-20-30-40/)（EN）
+    [remio](https://www.remio.ai/post/nvidia-tensor-unlock-reaches-windows-through-a-bootable-usb-tool)（EN）
+    [Sesame Disk](https://sesamedisk.com/nvidia-rtx-20-30-40-firmware-linux-ai/)（EN）
+    [Technwz](https://technwz.com/nvidia-gpu-unlocker-fp16-windows/)（EN）
+    [IndieRaiders](https://indieraiders.com/en/products/nv-uefi-unlocker-5949)（EN）
+    [PCGH 主站](https://www.pcgameshardware.de/Grafikkarten-Grafikkarte-97980/News/Nv-Uefi-Unlocker-Modder-schalten-zusaetzliche-KI-Leistung-bei-aelteren-Geforce-GPUs-frei-1558504/)（DE）
+    [overclocking.com](https://overclocking.com/nv-uefi-unlocker-libere-puissance-ia-rtx-20-30-40/)（FR）
+    [geekus.fr](https://geekus.fr/projets/nv-uefi-unlocker/)（FR）
+    [LaRevueGeek](https://www.larevuegeek.com/articles/actualites-geforce-rtx-cet-outil-sur-cle-usb-debloque-certains-calculs-ia-sous-windows-article151918)（FR）
+    [PCNews.ru](https://pcnews.ru/news/nv_uefi_unlocker_dla_windows_povysaet_ii_proizvoditelnost_rtx_20_rtx_30_i_rtx_40_do_75-1852242.html)（RU）
+    [insidepc.tech](https://insidepc.tech/news/hardware-news/nv-uefi-unlocker-rtx-windows-tensor-unlock)（RU）
+    [newgadget.club](https://newgadget.club/vidkrytyi-uefi-instrument-znimaie-polovynnyi-ai-limiter-na-gpu-nvidia-u-windows/)（UA）
+    [streberi.rs](https://www.streberi.rs/nv-uefi-unlocker-do-75-vise-ai-performansi-na-rtx-20-30-40/)（SR）
+    [Vmodtech](https://www.vmodtech.com/th/news/modder-nv-uefi-unlocker)（TH）
+    [ChatNews.id](https://chatnews.id/nv-uefi-unlocker-gpu-nvidia)（ID）
+    [KOCPC 英文版](https://en.kocpc.com.tw/archives/26737)（EN）
+  - **论坛与社交平台讨论**：[Reddit](https://www.reddit.com/r/overclocking/comments/1xj5jp3/new_uefi_gpu_unlocking_tool_revealed_for_windows/)（EN）
+    [PCGH Extreme 论坛](https://extreme.pcgameshardware.de/threads/nv-uefi-unlocker-modder-schalten-zusaetzliche-ki-leistung-bei-aelteren-geforce-gpus-frei.679185/)（DE）
+    [eTeknix](https://www.eteknix.com/nv-uefi-unlocker-boosts-ai-performance-by-up-to-75-on-rtx-20-30-and-40-gpus/)（EN）
+    [X/RoundtableSpace](https://x.com/RoundtableSpace/status/2115749232980140458)（EN）
+    [X/Pirat_Nation](https://x.com/Pirat_Nation/status/2116303886604739008)（EN）
+    [DNS Club](https://club.dns-shop.ru/amp/digest/187732-instrument-nv-uefi-unlocker-povyishaet-ii-proizvoditelnost-kart/)（RU）
+    [Facebook/PCMR HUB](https://www.facebook.com/PCMRHUB/posts/nv-uefi-unlocker-is-an-open-source-uefi-level-pre-driver-tool-that-removes-nvidi/1546978424130406/)（EN）
+    [Facebook/ComfyUI 群组](https://www.facebook.com/groups/comfyui/posts/1122947967144569/)（EN）
+    [X/NFT_Chen](https://x.com/NFT_Chen/status/2116389085682241717)（ZH）
+    [Instagram](https://www.instagram.com/p/DfKvpmvgUoO/)（ZH-HK）
+    [X/xiax0603](https://x.com/xiax0603/status/2116550883018494257)（ZH）
+    [WindowsForum](https://windowsforum.com/news/nv-uefi-unlocker-lifts-rtx-20-30-and-40-tensor-core-limits-ai-gains-and-secure-boot-risks.450453/)（EN）
+    [Hacker News](https://news.ycombinator.com/item?id=50272846)（EN）
+    [Facebook/老N顯示卡](https://www.facebook.com/61579313407097/posts/122190692660977113/)（ZH-HK）
+    [Facebook/Coolaler 粉絲團](https://www.facebook.com/coolalerfans/posts/1706720778130729/)（ZH-HK）
+    [FreeLLM](https://freellm.vip/sites/nv-uefi-unlocker)（EN）
+    [Facebook/Fier De Mon PC](https://www.facebook.com/FierDeMonPC/posts/1457447876541008/)（FR）
+    [Quasar Zone](https://quasarzone.com/bbs/qn_hardware/views/2085634)（KO）
+    [GiggleHD](https://gigglehd.com/gg/hard/19358883)（KO）
+    [Global Computer Community](https://globalcomputercommunity.com/index.php?/forums/topic/75-nv-uefi-unlocker-tensor-caps-lifted-in-windows-but-watch-the-board-power/)（EN）
+    [Inven](https://www.inven.co.kr/board/party/6292/2046)（KO）
+    [巴哈姆特「RTX 20／30／40 系列『AI 算力解鎖』整理」](https://forum.gamer.com.tw/C.php?bsn=85831&snA=66)（ZH-TW，持续更新帖）
+    [Threads/so_budget_pc](https://www.threads.com/@so_budget_pc/post/DfRoUFpk_iA/)（ZH-TW）
+    [Threads/PCDIY!](https://www.threads.com/@pc_market/post/DfPj-cQk4Kg/)（ZH-TW）
+    [Threads/5min_ai](https://www.threads.com/@5min_ai/post/DfQgHJwmM9Q/)（ZH-TW，RTX 4060 笔电实测）
+    [Instagram/PCDIY!](https://www.instagram.com/p/DfPj-eCE-HJ/)（ZH-TW）
+    [Facebook/HKEPC](https://www.facebook.com/hkepc/posts/1573603334784893)（ZH-HK，2080+ 回应）
+    [Facebook/唐電電腦](https://www.facebook.com/TangComputer/posts/1749128727213602)（ZH-TW）
+    [Facebook/Vibe Coding Taiwan（3080Ti 实测）](https://www.facebook.com/groups/vibecodingtaiwan/posts/1102733862615084/)（ZH-TW）
+    [X/hkepcmedia](https://x.com/hkepcmedia/status/2116590211350335552)（ZH-HK）
+    [Reddit/r/DIY_Geeks](https://www.reddit.com/r/DIY_Geeks/comments/1xlbyh8/opensource_nv_uefi_unlocker_lifts_tensor_core/)（EN）
+    [Reddit/r/NewMaxx](https://www.reddit.com/r/NewMaxx/comments/1xjratw/new_uefi_tool_lifts_nvidias_tensor_cap_on_rtx_20/)（EN）
+    [Reddit/r/fosswire](https://www.reddit.com/r/fosswire/comments/1xl79do/opensource_nvuefiunlocker_tool_removes_nvidia/)（EN）
+    [Reddit/r/Amd_Intel_Nvidia](https://www.reddit.com/r/Amd_Intel_Nvidia/comments/1xf014g/modders_unlock_hidden_ai_performance_on_nvidia/)（EN）
+    [Reddit/r/LocalLLaMA「GPU unlocks (FP32 accumulation)」](https://www.reddit.com/r/LocalLLaMA/comments/1xgaapw/gpu_unlocks_fp32_accumulation_why_can_it_be/)（EN）
+    [X/Pureinfotech](https://x.com/Pureinfotech/status/2117291128051700105)（EN）
+    [X/qwerty__cs](https://x.com/qwerty__cs/status/2116136655719371131)（EN）
+    [Instagram/ufd_tech](https://www.instagram.com/reel/De-ToVCgoRJ/)（EN，12万+ 赞）
+    [Instagram/moddersinc](https://www.instagram.com/p/DfPiPqrG1CO/)（EN）
+    [Instagram/code_signals](https://www.instagram.com/p/DfNV9ywFWPG/)（EN）
+    [Instagram/classified.ai](https://www.instagram.com/reel/DfhO_Axgs2-/)（EN）
+    [Guru3D 论坛帖](https://forums.guru3d.com/threads/modders-report-up-to-75-higher-ai-compute-on-geforce-rtx-20-30-and-40-cards.462390/)（EN）
+    [Reddit/r/tomshardware](https://www.reddit.com/r/tomshardware/comments/1xl6s42/opensource_usb_tool_unlocks_nvidias_halfspeed_gpu/)（EN）
+    [Reddit/r/HighVRAMHardwareWatch](https://www.reddit.com/r/HighVRAMHardwareWatch/comments/1xltzjg/opensource_usb_tool_unlocks_nvidias_halfspeed_gpu/)（EN）
+    [Facebook/Tom's Hardware](https://www.facebook.com/tomshardware/posts/an-open-source-uefi-tool-nv-uefi-unlocker-lifts-nvidias-tensor-rate-cap-on-rtx-2/1542242557940157/)（EN）
+    [Threads/@pzman3d](https://www.threads.com/@pzman3d/post/Df8zQyikyuj/)（ZH-TW）
+  - **个人实操与独立记录**：[小萝卜の博客「在NVIDIA显卡上解锁FP16算力」](https://www.milobo.moe/2026/1966/)（ZH，个人实践记录）
+    [bailu974「Secure Boot 笔记本实操记录」](https://github.com/bailu974/nv-uefi-unlocker-on-SecureBoot)（ZH，卡键补丁 + Insyde 按文件信任 + ESP 驻留部署）
+    [shisa84「RTX 3060 解锁 vs RTX 5050：ComfyUI 实测」](https://shisa84.github.io/rtx3060-unlocked-vs-rtx5050-comfyui/)（EN，v2.1.11 实操指南 + 三工作流时间/能耗 A/B）
+    [GitCode 博客「解锁后黑屏或蓝屏怎么办？恢复与排障完整指南」](https://blog.gitcode.com/bf3d0aaaa2d69cfd458f5cdbf0942826.html)（ZH，排障向）
+    [Bilibili「RTX 3080 Ti算力解锁— 全流程与注意事项」](https://www.bilibili.com/opus/1266090375307591685)（ZH，观众实践记录）
+    [GitCode 博客「nv-uefi-unlocker 的社区谱系与技术致谢」](https://blog.gitcode.com/378fd52307292b3b145d70b50deba70b.html)（ZH）
+    [CSDN 博客「解锁后如何确认生效？性能验证全攻略」](https://blog.csdn.net/gitblog_00215/article/details/161440400)（ZH）
 
 ## Star History
 
