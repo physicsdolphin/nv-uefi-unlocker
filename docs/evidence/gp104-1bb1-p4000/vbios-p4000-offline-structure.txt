@@ -1,0 +1,57 @@
+# Offline Structural Summary: Quadro P4000 VBIOS 86.04.A7.00.0D (GP104GL, 10de:1bb1)
+# Source: 2-pass stable read-only NV_PROM capture (BAR0+0x300000), analyzed offline.
+# Binary ROM is NOT committed. No raw firmware bytes, keys, or board serials included.
+
+ROM_BYTES=272384 (0x42800, 266 KiB)
+ROM_2PASS_STABLE=True
+ROM_SHA256=1bd64cc159e37badfbc38db3e887f773081fe4309b4cf17881237aad69bdfa06
+VBIOS_VERSION=86.04.A7.00.0D
+BOARD_SKU_STRING=GP104 PG410 SKU 501 VGA BIOS
+BIT_BUILD_DATE=12/12/18
+HEADER_DATE=02/27/19
+
+[PCIR / NPDE IMAGE CHAIN]
+#0: off=0x00000 size=0x0f200 sig=0xaa55 PCIR code=0x00 vid:did=10de:1bb1 npde=True  last=False ent=5.50 sum8=0x00  (Legacy VGA)
+#1: off=0x0f200 size=0x10800 sig=0xaa55 PCIR code=0x03 vid:did=10de:1bb1 npde=True  last=False ent=8.00 sum8=0x00  (UEFI GOP EFI, opaque high-entropy container)
+#2: off=0x1fa00 size=0x0e000 sig=0x4e56 NPDS code=0xe0 vid:did=10de:1b80 npde=True  last=False ent=7.43 sum8=0x00  (NVIDIA private subimage; ext_adjust=0x10800)
+#3: off=0x2da00 size=0x0ba00 sig=0x4e56 NPDS code=0xe0 vid:did=10de:1b80 npde=True  last=False ent=4.69 sum8=0x00  (NVIDIA private subimage)
+#4: off=0x39400 size=0x00a00 sig=0x4e56 NPDS code=0x70 vid:did=10de:0000 npde=False last=False ent=5.90 sum8=0x00  (Private subimage)
+#5: off=0x39e00 size=0x08a00 sig=0x4e56 NPDS code=0x70 vid:did=10de:0000 npde=True  last=True  ent=3.01 sum8=0xae  (Private subimage / board cert block)
+
+[BIT HEADER & KEY TOKENS]
+BIT_HEADER=0x001b0 ver=0x0100 hdr_sz=12 tok_sz=6 tok_cnt=17 hdr_sum8=0x00
+EXPANSION_ADJUST=0x10800 (0x1fa00 - 0x0f200)
+TOKEN 'B' (0x42): ver=2 len=0x25 off=0x023e
+TOKEN 'I' (0x49): ver=1 len=0x22 off=0x0283
+  DevinitTablesPtr=0x4922 size=0x05a7 (0x4922..0x4ec9)
+  BootScriptsPtr  =0x8661 size=0x4ddd (0x8661..0xd43e)
+TOKEN 'p' (0x70): ver=2 len=0x04 off=0x03b1 -> ucode_tbl_rel=0x0f314 abs=0x1fb14 (ver=1 hdr=6 stride=6 cnt=5)
+  [0] app=0x01 (PRE_OS)   target=1 desc_rel=0x14ac4 abs=0x252c4 V1-style ent~6.01
+  [3] app=0x04            target=1 desc_rel=0x18dac abs=0x295ac V1-style ent~5.90
+  [4] app=0x05 (FWSECLIC) target=0 desc_rel=0x2091c abs=0x3111c V2 (len=60) ent~4.70
+TOKEN 'i' (0x69): ver=2 len=0x5c off=0x03c4
+
+[BIP3 / VDE DEVINIT CONTAINER (0x8661..0xd43e)]
+OUTER_HDR=0x8661 (16 B): ver=1 hdr_sz=0x10 payload_len=0x4dad trailer_sz=0x30 (48 B) flags=0x0003 pci_did=0x1bb1
+INNER_HDR=0x8671 (24 B): ver=1 hdr_sz=0x18 body_len=0x4d85 base=0x8661 entry=0x8689
+SCRIPT_BODY=0x8689..0xd40e (19,845 B)
+ENTRY_STUB=0x8689..0x869d (20 B):
+  CALL 0x8862; CALL 0x9288; CALL 0xcb75 (noop); CALL 0xcb76; CALL 0xcd5d (0x71 pad); CALL 0x869c (noop); STOP; STOP
+  (1:1 structural match to gp104-1b81 86.04.50.40.4A entry stub at 0x85e1)
+
+[KEY DEVINIT LANDMARKS]
+PRI_RING_ENUM_SUB=0x9188 (identical sequence to gp104-1b81 0x90c7: 0x122204=1 -> 0x120060=0 -> 0x12004c=3 -> poll -> 0x120048=0x503b4b49 -> 0x12004c=1 -> 0x122204=2)
+PGRAPH_RESET_SEQ =0x9067..0x908c (CALL 0xd39a [WR32 0x200=0x2020] -> RMW32 0x200 mask=0xBFFFEEFE val=0x40001101 -> CALL 0xd3a4 [XBAR/L2 clear]; matches gp104-1b81 0x8faa..0x8fcb)
+DEVINIT_COMPLETED=0xcd4f (RMW32 PTOP_SCRATCH1 0x2240c mask=0xfffffffd val=0x2; matches gp104-1b81 0xcc30)
+STOP_PADDING_RUNS (0x71 >= 8 B inside signed body):
+  0x8841..0x8862 (33 B; 0x8842 is a noop CALL target)
+  0xcd5c..0xcdc3 (103 B; 0xcd5d is a noop CALL target)
+  Note: 0x869d..0x86ec is referenced by a pointer table at 0xd4ce (not free padding); 0x00 runs are 0x8f inline block-write data.
+
+[48-BYTE INTEGRITY TRAILER (0xd40e..0xd43e, 3 x 16 B)]
+# Raw bytes omitted; per-slot SHA-256 hashes prove all 3 slots are distinct (unlike gp104-1b81 where S1 == S2).
+TRAILER_RANGE=0xd40e..0xd43e (48 B)
+SLOT_0_SHA256=0300fbae775b1285d8b6171d07ec912d99001a5c5adfda0a79dfcd826475a3de
+SLOT_1_SHA256=f7f26f030d7e4e57db784b8237bd47d8624fc5c1872b1feda668c878b2549b66
+SLOT_2_SHA256=9e83bf57f60b9b81397180080bd5e5aca591a78a4d1b5daa3bf24b682dc9a155
+DISTINCT_SLOTS=3 (S0 != S1 != S2)
