@@ -259,6 +259,100 @@ Restart and check effective values rather than the saved file alone:
 
 An unlock cleared by power loss needs USB replay; changing configuration alone does not restore it. Source: [RTD3 platform record](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/9). For the full mechanism inventory, triage and remedies see [Why does an unlocked card get locked again once it reaches the OS?](#relock).
 
+<a id="linux-ovr-ad107"></a>
+
+## Linux OVR / TPC Unlock for AD107 (RTX 4050 Laptop) and AD10x
+
+### Q: My RTX 4050 Laptop (AD107) shows 20 SM but should have 22 SM. How do I unlock the remaining 2 SM?
+
+**A**: AD107 mobile GPUs (e.g., RTX 4050 Laptop `10de:28a1`) have **1 TPC fused defective** (`OPT_TPC_DEFECTIVE=1`), leaving 11/12 TPC = 22 SM as theoretical max. The stock driver only exposes 20 SM.
+
+**Unlock requires**:
+1. **UEFI loader** (v2.3.0-rc7+) with `FEAT_PLM=0xffffffff`, `SS0=0x88888888`, `SS1=0x8`
+2. **Secondary Bus Reset (SBR)** — **FLR is NOT sufficient**. Only SBR triggers a full GSP reset that allows the driver to accept the OVR-expanded topology.
+3. **OVR race** with `--sync-wpr` and `NVreg_DynamicPowerManagement=0x00`
+
+See [Linux OVR Guide](linux-ovr-guide.en.md) for the complete 7-step procedure.
+
+---
+
+### Q: Why does FLR (Function Level Reset) not work for AD107 OVR unlock?
+
+**A**: FLR only resets the GPU function, not the GSP (GPU System Processor). AD107 requires a **full GSP reset** to re-enumerate the TPC topology with OVR overrides applied. SBR (Secondary Bus Reset) resets the entire PCIe downstream hierarchy including the GSP.
+
+---
+
+### Q: After unlock, I get `Xid 120` / `Xid 154` errors or GPU disappears on suspend/resume.
+
+**A**: This is an **RTD3 (Runtime D3) power management conflict**. The unlocked topology is not compatible with deep power states.
+
+**Fix**: Force the GPU to stay powered:
+```bash
+# Disable runtime PM for the GPU
+echo on | sudo tee /sys/bus/pci/devices/0000:01:00.0/power/control
+
+# Pass to kernel module
+echo 'options nvidia NVreg_DynamicPowerManagement=0' | sudo tee /etc/modprobe.d/nvidia-pm.conf
+sudo update-initramfs -u
+```
+
+---
+
+### Q: `nvidia-cdi-refresh.service` keeps restarting NVIDIA modules and blocks my preflight.
+
+**A**: Disable the service before running the unlock procedure:
+```bash
+sudo systemctl disable --now nvidia-cdi-refresh.service
+# Re-enable after unlock if needed
+sudo systemctl enable --now nvidia-cdi-refresh.service
+```
+
+---
+
+### Q: PCI CMD register (MEM/BME) gets cleared after driver unload, BAR0 reads all ones.
+
+**A**: This is expected on Linux when the `nvidia` module unloads. Restore before OVR race:
+```bash
+setpci -s 01:00.0 04.w=0007  # Enable MEM + BME + I/O
+```
+
+---
+
+### Q: Residual OVR=1 at `0x820a40` blocks a fresh unlock attempt.
+
+**A**: Clear the OVR register before each attempt:
+```bash
+# Using devmem (requires CONFIG_STRICT_DEVMEM=n or iomem=relaxed)
+devmem 0x820a40 32 0x00000000
+# Or via the tool's --clear-ovr flag if available
+python3 tools/diag-unlock.py --clear-ovr
+```
+
+---
+
+### Q: How do I verify the unlock worked?
+
+**A**: Check multiple sources:
+```bash
+# CUDA SM count
+nvidia-smi --query-gpu=multiprocessor_count --format=csv,noheader
+# Should output: 22
+
+# NVML cores
+python3 -c "import pynvml; pynvml.nvmlInit(); h=pynvml.nvmlDeviceGetHandleByIndex(0); print(pynvml.nvmlDeviceGetNumGpuCores(h))"
+# Should output: 2816
+
+# PyTorch
+python3 -c "import torch; print(torch.cuda.get_device_properties(0).multi_processor_count)"
+# Should output: 22
+
+# diag-unlock.py verification
+python3 tools/diag-unlock.py --verify
+# Should confirm: 22 SM, 2816 cores
+```
+
+---
+
 <a id="gain"></a>
 
 ## The unlock worked but performance did not move - how do I tell whether it can?
