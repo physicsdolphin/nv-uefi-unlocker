@@ -175,15 +175,11 @@ pub enum TxError {
     /// and EN_SW_OVERRIDE restored best-effort; PLM gates stay open; canonical
     /// failure unwind follows - no same-session retry).
     ETpcProbe,
-    /// TPC unlock / lock-back fuse-shadow stage failed (target shadows and
-    /// EN_SW_OVERRIDE restored best-effort; PLM gates stay open; canonical
-    /// failure unwind follows - no same-session retry).
+    /// TPC unlock / lock-back fuse-shadow stage failed with an unverified
+    /// rollback (target/EN_SW/ring state not safe to hand off). An isolated
+    /// failure is skipped so the base unlock continues; only this fatal class
+    /// takes the canonical failure unwind - no same-session retry.
     ETpcEdit,
-    /// TPC-EDIT request refused BEFORE any transaction write: the PMC_BOOT_0
-    /// die has no registered TPC-EDIT layout, or the requested unlock mode /
-    /// ring_enum is unsupported on that die. Skip-class: zero MMIO writes,
-    /// zero FLR, safe handoff like EBUSY/EWARM.
-    ETpcUnsupported,
     /// WDATA_WR_SECURE shadow probe failed (0x2148c restore/readback or
     /// shadow safety verification; PLM gates stay open; canonical failure
     /// unwind follows - no same-session retry).
@@ -2324,16 +2320,17 @@ pub fn run_transaction(
     };
     info!("TX: detach+claim ok");
 
-    // TPC-EDIT early gate (issues #395/#400/#430): reject an unsupported die
+    // TPC-EDIT early gate (issues #395/#400/#430): validate an unsupported die
     // or an illegal tpc_unlock/tpc_lock/gpc_unlock/ring_enum request BEFORE
     // claim_guards / authority_scan / scrubber / layout / FWSEC / booter /
     // selectors / SS. BAR0 is claimed and the card is in D0 here
     // (detach_and_claim ran), so the raw PMC_BOOT_0 read is safe. An
     // unreadable/poison PMC_BOOT_0 is deferred to the normal stage preflight
     // instead of being misclassified as an unsupported die. A refusal issues
-    // zero MMIO writes and no FLR; the caller handles ETpcUnsupported as a
-    // skip-class outcome.
-    if let Some(options) = assets.tpc_edit {
+    // zero MMIO writes and no FLR, disables only the optional TPC stage, and
+    // lets the base SS/Quadro unlock transaction continue (#554).
+    let mut tpc_edit = assets.tpc_edit;
+    if let Some(options) = tpc_edit {
         let boot0 = gpu.read32_raw(0);
         if crate::cmp_fuse_core::bad(boot0) {
             info!(
@@ -2355,10 +2352,10 @@ pub fn run_transaction(
                         error.checkpoint()
                     );
                     info!(
-                        "TPC-EDIT: early refusal hint - {}; zero MMIO writes, no FLR, transaction skipped",
+                        "TPC-EDIT: early refusal hint - {}; zero TPC MMIO writes, no FLR; TPC stage disabled, base unlock continues",
                         crate::cmp_fuse_core::tpc_edit_refusal_hint(error)
                     );
-                    return Err(TxError::ETpcUnsupported);
+                    tpc_edit = None;
                 }
             }
         }
@@ -2998,16 +2995,22 @@ pub fn run_transaction(
                 // semantics, same re-sense). The TU11x four-gate payload
                 // keeps DEBUGCTRL_PLM + FLOORSWEEP_PLM open, which is all the
                 // Turing TPC stage consumes; FEAT_PLM is not required.
-                if let Some(options) = assets.tpc_edit {
+                if let Some(options) = tpc_edit {
                     info!("TU11X-GEN3: running TPC-EDIT stage (20-series standard TPC unlock/lock-back on the volatile fuse shadows)");
-                    match crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
-                        Ok(report) => {
+                    let report = crate::cmp_fuse_host::run_tpc_edit(gpu, options);
+                    match report.result {
+                        Ok(()) => {
                             tpc_edit_report = Some(report);
                             info!("TU11X-GEN3: TPC-EDIT stage verified (target TPC shadows active; four PLM gates stay open)");
                         }
-                        Err(e) => {
-                            info!("TX: stock signature restored (TU11X-GEN3 TPC-EDIT failure unwind)");
-                            return Err(e);
+                        Err(error) => {
+                            if crate::cmp_fuse_core::tpc_edit_failure_is_isolated(&report) {
+                                info!("TU11X-GEN3: TPC-EDIT FAILED {error:?} - pre-edit TPC state verified; skipping TPC stage, base unlock continues");
+                                tpc_edit = None;
+                            } else {
+                                info!("TU11X-GEN3: TPC-EDIT FAILED {error:?} - rollback/EN_SW state not verified; aborting transaction");
+                                return Err(TxError::ETpcEdit);
+                            }
                         }
                     }
                 }
@@ -3035,7 +3038,7 @@ pub fn run_transaction(
                     // failure unwind when the stage is armed.
                     if assets.cmp_fuse.is_some()
                         || assets.tpc_probe.is_some()
-                        || assets.tpc_edit.is_some()
+                        || tpc_edit.is_some()
                         || assets.wdata_probe
                     {
                         let meta = unsafe {
@@ -3126,24 +3129,33 @@ pub fn run_transaction(
                     return Err(e);
                 }
             }
-            // Turing TPC unlock / lock-back stage (armed only): same phase
-            // placement as the probe/CMP stages. No PCI ID gate; all 8 PLM
-            // gates stay open; failure restores the target shadows +
-            // EN_SW_OVERRIDE inside the stage, restores the stock signature
-            // here, then takes the canonical failure unwind.
-            if let Some(options) = assets.tpc_edit {
-                match crate::cmp_fuse_host::run_tpc_edit(gpu, options) {
-                    Ok(report) => {
+            // TPC unlock / lock-back stage (armed only): same phase placement
+            // as the probe/CMP stages. No PCI ID gate; required PLM gates stay
+            // open. The core restores the target shadows + EN_SW state on
+            // failure. If that rollback is verified intact
+            // (tpc_edit_failure_is_isolated), skip only the optional TPC stage
+            // and continue the base SS/Quadro unlock; an unverified rollback
+            // stays fatal and takes the canonical failure unwind.
+            if let Some(options) = tpc_edit {
+                let report = crate::cmp_fuse_host::run_tpc_edit(gpu, options);
+                match report.result {
+                    Ok(()) => {
                         tpc_edit_report = Some(report);
                     }
-                    Err(e) => {
-                        let meta = unsafe {
-                            core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
-                        };
-                        tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
-                        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-                        info!("TX: stock signature restored (TPC-EDIT failure unwind)");
-                        return Err(e);
+                    Err(error) => {
+                        if crate::cmp_fuse_core::tpc_edit_failure_is_isolated(&report) {
+                            info!("TPC-EDIT: FAILED {error:?} - pre-edit TPC state verified; skipping TPC stage, base unlock continues");
+                            tpc_edit = None;
+                        } else {
+                            let meta = unsafe {
+                                core::slice::from_raw_parts_mut(meta_dma.host, tb::WPR_META_SIZE)
+                            };
+                            tb::signature_restore(meta, stock_dma.dev, assets.stock_sig.len() as u64);
+                            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                            info!("TX: stock signature restored (TPC-EDIT fatal unwind)");
+                            info!("TPC-EDIT: FAILED {error:?} - rollback/EN_SW state not verified; aborting transaction");
+                            return Err(TxError::ETpcEdit);
+                        }
                     }
                 }
             }
@@ -3216,7 +3228,7 @@ pub fn run_transaction(
         && family_is_turing(assets.family)
         && assets.cmp_fuse.is_none()
         && assets.tpc_probe.is_none()
-        && assets.tpc_edit.is_none()
+        && tpc_edit.is_none()
     {
         gpu.pci.bar_write_u32(0, 0x0040_9650 as u64, 0xffff_ff8f);
         let plm_rb = gpu.pci.bar_read_u32(0, 0x0040_9650 as u64);
@@ -3504,7 +3516,7 @@ pub fn run_transaction(
             }
         }
         info!("POST-FLR: verified{}", if flr_expect_unlock { " (selectors survive AON)" } else { "" });
-        if assets.tpc_edit.is_some() && !family_is_turing(assets.family) {
+        if tpc_edit.is_some() && !family_is_turing(assets.family) {
             let mut status = [0u32; 7];
             let mut ctrl = [0u32; 7];
             let mut opt = [0u32; 7];

@@ -3470,6 +3470,64 @@ impl TpcEditReport {
     }
 }
 
+/// True when a failed TPC-EDIT left the GPU in its pre-edit TPC state, or its
+/// target edits were restored with readback verification, so the caller may
+/// skip the optional TPC stage and keep the base SS/Quadro unlock. Unverified
+/// shadow restores, failed sense/probe commands, unsafe EN_SW override state,
+/// failed resense restore, and issued PRI-ring commands stay fatal.
+pub fn tpc_edit_failure_is_isolated(report: &TpcEditReport) -> bool {
+    let Err(error) = report.result else {
+        return false;
+    };
+    if report.shadow_restore_failed != 0 || report.restore_failure_count != 0 {
+        return false;
+    }
+    if report.en_sw_error_safe == Some(false) || report.resense_restore_ok == Some(false) {
+        return false;
+    }
+    if report.ring_ran || report.ring_steps_run != 0 {
+        return false;
+    }
+    if matches!(
+        error,
+        TpcEditError::SenseFailed
+            | TpcEditError::SenseTimeout
+            | TpcEditError::ProbeRestore
+            | TpcEditError::ShadowRestore
+            | TpcEditError::RingRejected
+            | TpcEditError::RingTimeout
+            | TpcEditError::RingFault
+            | TpcEditError::RingSelectorRestore
+            | TpcEditError::RingCountStale
+    ) {
+        return false;
+    }
+    // A successful Row-0/1 sense can zero the writable shadows before the
+    // target-write phase; only a verified target rollback proves they were
+    // restored. Without target_changed there is no readback restoration.
+    if report.shadows_changed_by_sense != 0 && report.target_error_restored != Some(true) {
+        return false;
+    }
+    if report.target_changed {
+        if report.target_error_restored != Some(true) {
+            return false;
+        }
+        if report.en_sw_error_safe != Some(true) {
+            return false;
+        }
+        // FUSE_WDATA is never written by us; nonzero after target writes is
+        // not a verified pre-edit state even if the shadow rollback matched.
+        if matches!(error, TpcEditError::WdataNonZero) {
+            return false;
+        }
+    } else if report.en_sw_error_safe == Some(false) {
+        return false;
+    } else if matches!(error, TpcEditError::WdataNonZero) && report.ada_probe.ran {
+        return false;
+    }
+    true
+}
+
 /// GR_IN_RESET sentinel: after FLR / in the pre-OS UEFI state PGRAPH is held
 /// in reset, so every live `GR_GPC_UNIT` reads 0xbadf1200 (measured on TU104
 /// issue #415). A floorswept GPC reads 0xbadf2025 (or 0xbadf1301) instead.

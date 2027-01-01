@@ -833,7 +833,9 @@ TU116/TU117 属独立 `tu11x` route，仍用自有的 `v67-tu11x-four-plm.bin`�
   时报错。
 - loader：`FNV_TU10X=0xa3e49685` 与 `FNV_TU10X_SS=0xeaaacf5a` 双 pin，日志标明
   匹配的是哪套金标；若 `tpc_unlock`/`tpc_lock`/`tx-tpc-probe.txt` 已武装而盘上
-  是 `ss` 旧金标，loader 在**任何 GPU 事务前**直接 `REFUSED` 并跳过该卡。
+  是 `ss` 旧金标，loader 对 TPC-EDIT 仅**禁用可选 TPC 阶段**（零 TPC MMIO 写），
+  用旧金标继续基础 SS 解锁；`tx-tpc-probe.txt` 等独立探针臂仍在任何 GPU 事务前
+  直接 `REFUSED` 并跳过该卡。
 - `cmp_gen3` 使用独立的 `v67-cmp40hx-gen3.bin`（`237cb5b0…`），不受该选项影响；
   40 系 `ad102` 路径没有金标选项，保持原四写 `v67-ad102-four-plm.bin`。
 
@@ -1007,7 +1009,14 @@ CMP 40HX fuse-shadow 方法学与 TPC 分类依据（见 §2、§10、§11.2）�
   `STATUS_OPT_TPC_GPCn` 低宽度位等于期望、活动 TPC×2 等于期望 SM（整 GPC 关闭时
   不计入活动数）、8 门保持 open、`FUSE_WDATA=0`。`gpc_unlock` 另外要求
   `STATUS_OPT_GPC` 目标位清零，否则 `GpcStillOff` 失败并回滚。失败路径按快照恢复目标四类寄存器并记录 `target_error_restored`，
-  sense 后保持 `EN_SW_OVERRIDE=1`；随后走 `ETpcEdit` 统一 unwind，同会话不重试。
+  sense 后保持 `EN_SW_OVERRIDE=1`。**隔离失败降级（2027-01-01，#554）**：
+  `tpc_edit_failure_is_isolated` 对“零写预检/模式拒绝”或“目标回滚经读回验证
+  （`target_error_restored=Some(true)`）、`EN_SW_OVERRIDE` 安全、无未验证 sense
+  影子改动、未发 PRI ring 命令”的失败返回 true；loader 只跳过 TPC 阶段并继续
+  基础 SS/Quadro 事务、正常 FLR 与交棒，不再让整卡丢基础解锁。Sense/Probe 失败、
+  未验证 shadow restore、不安全 EN_SW、resense 恢复失败、任何 `Ring*` 命令，以及
+  post-FLR 整 GPC 拓扑复核/Pass 2 失败仍走 `ETpcEdit`/原错误统一 unwind（同会话
+  不重试）。
 - **绝不**写 `FUSE_WDATA` 或发 `CMD_WRITE`；只走 Row-0 sense 的软件影子窗。
 
 配置语法允许大小写不敏感的位置 token：`GPC1.TPC4`、`GPC1/TPC4`、`GPC1:TPC4`、

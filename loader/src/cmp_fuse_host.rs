@@ -1192,11 +1192,11 @@ fn log_tpc_edit_report(report: &cf::TpcEditReport) {
 /// EN_SW_OVERRIDE=1 and the required PLM gates open; never writes
 /// FUSE_WDATA and never issues CMD_WRITE. Failure restores the target
 /// OPT/CTRL/DEFECTIVE/DISABLE_CP shadows; after Row-0/1 sense it keeps
-/// EN_SW_OVERRIDE=1.
-pub fn run_tpc_edit(
-    gpu: &TxGpu,
-    options: cf::TpcEditOptions,
-) -> Result<cf::TpcEditReport, crate::tx::TxError> {
+/// EN_SW_OVERRIDE=1. The transaction layer inspects `report.result` and
+/// `tpc_edit_failure_is_isolated`: an isolated failure skips the optional
+/// TPC stage so the base SS/Quadro unlock continues, while an unverified
+/// rollback stays fatal.
+pub fn run_tpc_edit(gpu: &TxGpu, options: cf::TpcEditOptions) -> cf::TpcEditReport {
     info!(
         "TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; GPC and TPC layers are orthogonal: gpc_unlock targets GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC), clears only GPC-level + PES latches, and the TPC layer afterwards resolves tpc_unlock/tpc_lock across active plus resolved GPC targets; requires STATUS_OPT_GPC to clear; every Turing whole-GPC edit commits through the loader's two-pass FLR + post-FLR topology verification (TU10x re-ignites FWSEC/Booter); ring_enum is a bounded opt-in PRI RING_COMMAND probe)"
     );
@@ -1219,10 +1219,7 @@ pub fn run_tpc_edit(
             );
         }
     }
-    match report.result {
-        Ok(()) => Ok(report),
-        Err(_) => Err(crate::tx::TxError::ETpcEdit),
-    }
+    report
 }
 
 /// Run the host fuse-shadow phase after Booter/selector verification. The

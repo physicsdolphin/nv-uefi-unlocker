@@ -2507,6 +2507,7 @@ fn tpc_edit_gpc_unlock_pure_zero_tpc_is_refused() {
     let cfg = cf::parse_tpc_edit_config_with_gpc(None, None, Some(b"GPC0")).unwrap();
     let report = run_tpc_edit(&mut hw, cfg);
     assert_eq!(report.result, Err(cf::TpcEditError::GpcWithoutTpc));
+    assert!(cf::tpc_edit_failure_is_isolated(&report));
     assert_eq!(report.resolved_unlock, [0, 0, 0, 0, 0, 0, 0]);
     // Rollback restores GPC-level latches; TPC shadows were unchanged.
     assert_eq!(report.opt_after[0], 0x3f);
@@ -2932,6 +2933,7 @@ fn tpc_edit_gpc_unlock_error_path_restores_gpc_pes_and_tpc_shadows() {
     assert_eq!(report.result, Err(cf::TpcEditError::VerifyTarget));
     assert!(!report.topology_refresh_pending);
     assert_eq!(report.target_error_restored, Some(true));
+    assert!(cf::tpc_edit_failure_is_isolated(&report));
     assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE), Some(&0x1));
     assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GPC_DISABLE_CP), Some(&0x1));
     assert_eq!(hw.mmio.get(&cf::FUSE_STATUS_OPT_GPC), Some(&0x1));
@@ -3483,6 +3485,117 @@ fn tpc_edit_error_path_restores_target_shadows_and_keeps_en_sw() {
     assert_eq!(hw.mmio.get(&cf::FUSE_OPT_GSP_DEBUG_DIS), Some(&1));
     assert!(!hw.wrote_wdata);
     assert!(!hw.wrote_cmd_write);
+}
+
+#[test]
+fn tpc_edit_failure_isolation_accepts_verified_rollback_and_zero_write_refusal() {
+    // Verified rollback after target writes: base unlock may continue.
+    let mut hw = FakeTpcEdit::tu106();
+    hw.set_tpc_bits(0, 0x01, 0);
+    hw.stuck_status = true;
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::VerifyTarget));
+    assert_eq!(report.target_error_restored, Some(true));
+    assert!(cf::tpc_edit_failure_is_isolated(&report));
+
+    // Unknown die refuses before any TPC register write: base unlock may continue.
+    let mut hw = FakeTpcEdit::new(0x193, 3, 6, 0);
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::UnsupportedDie));
+    assert!(cf::tpc_edit_failure_is_isolated(&report));
+
+    // GA10x resense gate still locked: zero-write refusal, base unlock may continue.
+    let mut hw = FakeGa102TpcEdit::new(false, false, false);
+    let cfg = cf::parse_tpc_edit_config(Some(b"GPC0.TPC0"), None).unwrap();
+    let report = run_tpc_edit_ga102(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::ResenseBlocked));
+    assert!(cf::tpc_edit_failure_is_isolated(&report));
+}
+
+#[test]
+fn tpc_edit_failure_isolation_rejects_unverified_restore_and_unsafe_en_sw() {
+    // Row-0 sense zeroes PRIV_SEC_EN; a stuck restore leaves it zeroed -> ShadowRestore.
+    let mut hw = FakeTpcEdit::tu106();
+    hw.set_tpc_bits(0, 0x01, 0);
+    hw.stuck_reg = Some(cf::FUSE_OPT_PRIV_SEC_EN);
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::ShadowRestore));
+    assert!(!cf::tpc_edit_failure_is_isolated(&report));
+
+    // EN_SW_OVERRIDE cannot be forced to 1: unverified EN_SW state stays fatal.
+    let mut hw = FakeTpcEdit::tu106();
+    hw.set_tpc_bits(0, 0x01, 0);
+    hw.stuck_reg = Some(cf::FUSE_EN_SW_OVERRIDE);
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::ShadowVerify));
+    assert_eq!(report.en_sw_error_safe, Some(false));
+    assert!(!cf::tpc_edit_failure_is_isolated(&report));
+}
+
+#[test]
+fn tpc_edit_failure_isolation_rejects_issued_ring_commands() {
+    let mut hw = FakeTpcEdit::tu102();
+    hw.set_gpc_off(0, 0x01);
+    hw.mmio.insert(cf::FUSE_OPT_GPC_DEFECTIVE, 0x01);
+    hw.gpc_openable = true;
+    hw.ring_fault_cmd = true;
+    hw.refresh_gpc_status();
+    let cfg = cf::parse_tpc_edit_config_with_gpc_ring(
+        None,
+        None,
+        Some(b"GPC0"),
+        Some(b"gpc3,start4"),
+    )
+    .unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::RingFault));
+    assert!(report.ring_ran);
+    assert!(!cf::tpc_edit_failure_is_isolated(&report));
+}
+
+#[test]
+fn tpc_edit_failure_isolation_rejects_failed_fuse_sense_commands() {
+    // Sense timeout: controller never returned IDLE, so pre-edit shadow state
+    // is unverified even though target writes were never issued.
+    let mut hw = FakeTpcEdit::tu106();
+    hw.set_tpc_bits(0, 0x01, 0);
+    hw.sense_timeout = true;
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::SenseTimeout));
+    assert!(!report.target_changed);
+    assert!(!cf::tpc_edit_failure_is_isolated(&report));
+
+    // Sense badf: FUSE_CTRL readback was poison, same conservative verdict.
+    let mut hw = FakeTpcEdit::tu106();
+    hw.set_tpc_bits(0, 0x01, 0);
+    hw.sense_bad = true;
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let report = run_tpc_edit(&mut hw, cfg);
+    assert_eq!(report.result, Err(cf::TpcEditError::SenseFailed));
+    assert!(!cf::tpc_edit_failure_is_isolated(&report));
+}
+
+#[test]
+fn tpc_edit_failure_isolation_rejects_shadow_changes_without_verified_restore() {
+    let mut hw = FakeTpcEdit::tu106();
+    hw.set_tpc_bits(0, 0x01, 0);
+    let cfg = cf::parse_tpc_edit_config(Some(b"all-off"), None).unwrap();
+    let mut report = run_tpc_edit(&mut hw, cfg);
+    // Simulate a failure after Row-0 sense changed shadows but before the
+    // target-write rollback could verify restoration: must stay fatal.
+    report.result = Err(cf::TpcEditError::ResenseNoEffect);
+    report.shadows_changed_by_sense = 1;
+    report.target_changed = false;
+    report.target_error_restored = None;
+    assert!(!cf::tpc_edit_failure_is_isolated(&report));
+    // With zero observed shadow changes the same refusal was zero-write safe.
+    report.shadows_changed_by_sense = 0;
+    assert!(cf::tpc_edit_failure_is_isolated(&report));
 }
 
 #[test]

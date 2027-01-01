@@ -814,15 +814,15 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // is a no-op on Ada, so the host stage is verify-only for Ada and only
     // reads the resense-gate probe back. Mutually exclusive with the legacy
     // reverse probe and with the CMP 40HX fuse-shadow stage.
-    let tpc_edit_plan = {
+    let mut tpc_edit_plan = 'plan: {
         let unlock = config::tpc_unlock_bytes();
         let lock = config::tpc_lock_bytes();
         let gpc_unlock = config::gpc_unlock_bytes();
         let ring_enum = config::ring_enum_bytes();
         match (unlock, lock, gpc_unlock, ring_enum) {
             (Err(()), _, _, _) | (_, Err(()), _, _) | (_, _, Err(()), _) | (_, _, _, Err(())) => {
-                info!("TPC-EDIT: REFUSED - a TPC/GPC/ring marker is present but unreadable; zero writes, card skipped");
-                return CardOutcome::NotAttempted;
+                info!("TPC-EDIT: REFUSED - a TPC/GPC/ring marker is present but unreadable; zero TPC MMIO writes, TPC stage disabled, base unlock continues");
+                break 'plan None;
             }
             (Ok(None), Ok(None), Ok(None), Ok(None)) => None,
             (Ok(unlock), Ok(lock), Ok(gpc_unlock), Ok(ring_enum)) => {
@@ -835,9 +835,9 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     Ok(c) => c,
                     Err(e) => {
                         info!(
-                            "TPC-EDIT: REFUSED - invalid TPC/GPC/ring unlock config ({e:?}); unlock accepts all-off | all-off-def | all | GPCx.TPCy list, lock accepts GPCx.TPCy list, gpc_unlock accepts explicit GPCx list or all-off (all STATUS_OPT_GPC-disabled GPC rows with at least one healthy non-DEF TPC; GPC layer only, TPC layer is orthogonal via tpc_unlock/tpc_lock; target must be STATUS_OPT_GPC-disabled), ring_enum accepts named tokens gpc3|gpc3_notag|all3|start4|all4|gpc5|all5 (requires gpc_unlock on Turing); zero writes, card skipped"
+                            "TPC-EDIT: REFUSED - invalid TPC/GPC/ring unlock config ({e:?}); unlock accepts all-off | all-off-def | all | GPCx.TPCy list, lock accepts GPCx.TPCy list, gpc_unlock accepts explicit GPCx list or all-off (all STATUS_OPT_GPC-disabled GPC rows with at least one healthy non-DEF TPC; GPC layer only, TPC layer is orthogonal via tpc_unlock/tpc_lock; target must be STATUS_OPT_GPC-disabled), ring_enum accepts named tokens gpc3|gpc3_notag|all3|start4|all4|gpc5|all5 (requires gpc_unlock on Turing); zero TPC MMIO writes, TPC stage disabled, base unlock continues"
                         );
-                        return CardOutcome::NotAttempted;
+                        break 'plan None;
                     }
                 };
                 if tpc_probe_plan.is_some() {
@@ -853,7 +853,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     return CardOutcome::NotAttempted;
                 }
                 info!(
-                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] gpc=[{},{},{},{},{},{},{}] ring_steps={} ring_cmds=[{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is the GPC layer of the formal two-pass unlock: explicit GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC) clears the resolved GPC-level disable/CP/DEFECTIVE/CTRL latches and PES shadows; the orthogonal TPC layer is then resolved via tpc_unlock/tpc_lock (pair gpc_unlock=all-off with tpc_unlock=all-off for the full all-OFF unlock); every Turing whole-GPC edit commits through the loader's post-edit FLR + post-FLR topology verification (TU10x runs FLR then Pass 2 FWSEC/Booter to restore FEAT/SS; TU11x standard flow verifies after its clean post-Gen3 FLR; fail-closed shadow restore + corrective FLR on miss); ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA10x experimental (GA102/GA103/GA104/GA106/GA107) explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)",
+                    "TPC-EDIT: ARMED for 10de:{:04x}: auto={:?} unlock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] lock=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] gpc=[{},{},{},{},{},{},{}] ring_steps={} ring_cmds=[{:#x},{:#x},{:#x},{:#x}] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden disables the TPC stage so base SS unlock continues; gpc_unlock is the GPC layer of the formal two-pass unlock: explicit GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC) clears the resolved GPC-level disable/CP/DEFECTIVE/CTRL latches and PES shadows; the orthogonal TPC layer is then resolved via tpc_unlock/tpc_lock (pair gpc_unlock=all-off with tpc_unlock=all-off for the full all-OFF unlock); every Turing whole-GPC edit commits through the loader's post-edit FLR + post-FLR topology verification (TU10x runs FLR then Pass 2 FWSEC/Booter to restore FEAT/SS; TU11x standard flow verifies after its clean post-Gen3 FLR; fail-closed shadow restore + corrective FLR on miss); ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA10x experimental (GA102/GA103/GA104/GA106/GA107) explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)",
                     g.device_id,
                     cfg.auto.map(|a| a.label()),
                     cfg.unlock[0],
@@ -1716,16 +1716,26 @@ so no transaction was attempted and nothing was written"
         // The historical TU10x `ss` golden only opens FEAT_PLM/WPR2_HI and
         // leaves the 8-gate fuse-shadow block closed. TPC unlock/lock-back
         // (and the legacy reverse probe) require the all-gates 12-write
-        // golden; refuse BEFORE any GPU transaction rather than firing the
-        // booter and failing at the post-boot gate preflight.
+        // golden. The optional TPC-EDIT stage is the failure here: disable
+        // only that stage and let the base SS unlock proceed on the legacy
+        // payload. The probe arms still refuse before any GPU transaction
+        // rather than firing the booter and failing at the post-boot gate
+        // preflight.
         if family == "tu10x"
             && h == FNV_TU10X_SS
             && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan)
         {
-            info!(
-                "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
-            );
-            return CardOutcome::NotAttempted;
+            if tpc_edit_plan.is_some() && tpc_probe_plan.is_none() && !wdata_probe_plan {
+                info!(
+                    "TX: TPC-EDIT disabled - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...) without the 8-gate fuse-shadow block; zero TPC MMIO writes, base SS unlock continues"
+                );
+                tpc_edit_plan = None;
+            } else {
+                info!(
+                    "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
+                );
+                return CardOutcome::NotAttempted;
+            }
         }
         match v67_pinned {
             Some(PayloadPin::Single { label, fnv }) if fnv == h => {
@@ -1946,18 +1956,6 @@ so no transaction was attempted and nothing was written"
             info!("TX: refused (EBUSY: WPR2 already initialized this power cycle) - config space touched + console detached by the claim, no MMIO write, no reset, baseline not restored");
             recover_early_console("TX-EBUSY", g.handle, &pci, rebar_gop_seen, rebar_initial_attrs);
             tx::clear_bme_for_handoff(&pci, "TX-EBUSY");
-            tx::handoff_out(&pci);
-            CardOutcome::Attempted
-        }
-        // TPC-EDIT early refusal (issues #395/#400/#430): unsupported die or
-        // illegal unlock mode was rejected right after detach+claim, before
-        // any MMIO write or FLR. Same skip-class shape as EBUSY: no emergency
-        // FLR; when the combined ReBAR pre-arm detached the console, rebuild
-        // native GOP, then clear BME and chain-load unchanged Windows.
-        Err(tx::TxError::ETpcUnsupported) => {
-            info!("TX: refused (ETPCUNSUPPORTED: TPC-EDIT die/config unsupported) - config space touched + console detached by the claim, no MMIO write, no reset, baseline not restored");
-            recover_early_console("TX-ETPCUNSUPPORTED", g.handle, &pci, rebar_gop_seen, rebar_initial_attrs);
-            tx::clear_bme_for_handoff(&pci, "TX-ETPCUNSUPPORTED");
             tx::handoff_out(&pci);
             CardOutcome::Attempted
         }

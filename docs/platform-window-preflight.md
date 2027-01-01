@@ -862,7 +862,8 @@ README 自述边界：仅桌面机、测试版；实机 Windows 11 成功仅列 
   EBUSY 分支未恢复 native GOP → 实际观察到暗交棒（`DETACH: no GOP handles`，无
   `NATIVE-GOP` 行）。已修复：`main.rs` 的 `recover_early_console` 在 ReBAR 预臂
   确实拆过目标 GOP 且 `reconnect != off` 时，为 EALREADY/ECLAIMUNREADABLE/EWARM/
-  EBUSY/ETPCUNSUPPORTED 等提前拒绝分支重建 native GOP；该修复在下一轮 log 实测
+  EBUSY 等提前拒绝分支重建 native GOP（当时单独的 ETPCUNSUPPORTED 分支已并入
+  2027-01-01 的 TPC-EDIT 隔离失败降级路径）；该修复在下一轮 log 实测
   生效（`TX-EBUSY: ... rebuilding native GOP` → `NATIVE-GOP: complete`，明亮交棒）。
   但同轮 HANDOFF-OUT 读回 `wpr2_lo=0x1ffffe00 wpr2_hi=0x0`（冷态值），推翻了
   “WPR2 非零=入口非冷”的判断：**EBUSY 是自造 SBR 后内部 reboot 尚未稳定时的
