@@ -2,8 +2,20 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/workflows/docs.yml'
   push:
     branches: [main]
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 permissions:
@@ -37,9 +49,6 @@ jobs:
             tools/falcgen -> target
             tools/pe-sbat -> target
             tools/ssdiag -> target
-
-      - name: Docs link check
-        run: python tools/check_docs_links.py
 
       - name: Host workspace tests (cargo xt)
         run: cargo xt --locked

@@ -1,0 +1,46 @@
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - 'tools/check_docs_links.py'
+      - 'tools/tests/test_collect_compat.py'
+      - '.github/workflows/docs.yml'
+  push:
+    branches: [main]
+    paths:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - 'tools/check_docs_links.py'
+      - 'tools/tests/test_collect_compat.py'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: docs link and compatibility checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Docs link check
+        run: python tools/check_docs_links.py
+
+      - name: Compatibility docs parser tests
+        run: python -m unittest discover -s tools/tests -t tools/tests -p "test_collect_compat.py" -v
