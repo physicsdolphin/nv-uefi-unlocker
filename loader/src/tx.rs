@@ -1922,7 +1922,7 @@ fn run_ga10x_multipass_smoke(
         let reset_t0 = crate::timing::sample();
         let mut fwsec_ms: u64 = 0;
         match mp.reset {
-            txini::MultipassReset::L0 => {
+            txini::MultipassReset::L0 | txini::MultipassReset::L0Fwsec => {
                 let cpuctl = gpu.pci.bar_read_u32(gpu.bar, (eng::SEC2 + 0x100) as u64);
                 let mbox0 = gpu.pci.bar_read_u32(gpu.bar, (eng::SEC2 + 0x40) as u64);
                 let exci = gpu.pci.bar_read_u32(gpu.bar, (eng::SEC2 + 0xd0) as u64);
@@ -1932,12 +1932,12 @@ fn run_ga10x_multipass_smoke(
                 let wpr_lo = gpu.read32_raw(regs::WPR2_LO);
                 let wpr_hi = gpu.read32_raw(regs::WPR2_HI);
                 info!(
-                    "MULTIPASS[{pass_idx}/{}] L0 pre-refire: SEC2 CPUCTL={cpuctl:#010x} MBOX0={mbox0:#010x} EXCI={exci:#010x} DMACTL={dmactl:#010x} TRANSCFG0={trans0:#010x} FBIF_CTL={fbif_ctl:#010x} WPR2={wpr_lo:#010x}/{wpr_hi:#010x}",
-                    mp.passes
+                    "MULTIPASS[{pass_idx}/{}] {:?} pre-refire: SEC2 CPUCTL={cpuctl:#010x} MBOX0={mbox0:#010x} EXCI={exci:#010x} DMACTL={dmactl:#010x} TRANSCFG0={trans0:#010x} FBIF_CTL={fbif_ctl:#010x} WPR2={wpr_lo:#010x}/{wpr_hi:#010x}",
+                    mp.passes, mp.reset
                 );
-                if (wpr_hi >> 4) == 0 {
+                if mp.reset == txini::MultipassReset::L0 && (wpr_hi >> 4) == 0 {
                     info!(
-                        "MULTIPASS[{pass_idx}/{}] L0 refused: WPR2 is down (hi={wpr_hi:#010x}); L0 skips fwsec_ignite",
+                        "MULTIPASS[{pass_idx}/{}] L0 refused: WPR2 is down (hi={wpr_hi:#010x}); L0 skips fwsec_ignite (use l0_fwsec to rebuild WPR2 without FLR)",
                         mp.passes
                     );
                     return Err(TxError::EIO);
@@ -1949,8 +1949,8 @@ fn run_ga10x_multipass_smoke(
                     let cpuctl_post = gpu.pci.bar_read_u32(gpu.bar, (eng::SEC2 + 0x100) as u64);
                     let mbox0_post = gpu.pci.bar_read_u32(gpu.bar, (eng::SEC2 + 0x40) as u64);
                     info!(
-                        "MULTIPASS[{pass_idx}/{}] L0 SEC2 halted pre-reset: CPUCTL={cpuctl_post:#010x} MBOX0={mbox0_post:#010x} (no FLR, no fwsec_ignite)",
-                        mp.passes
+                        "MULTIPASS[{pass_idx}/{}] {:?} SEC2 halted pre-reset: CPUCTL={cpuctl_post:#010x} MBOX0={mbox0_post:#010x} (no FLR)",
+                        mp.passes, mp.reset
                     );
                 }
             }

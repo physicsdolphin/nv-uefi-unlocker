@@ -721,11 +721,13 @@ pub enum SriovMode {
 }
 
 /// Inter-pass reset tier for bounded GA10x/Ada multi-pass testing
-/// (`multipass_reset = l0 | l1 | l3`, default `l1`).
+/// (`multipass_reset = l0 | l0_fwsec | l1 | l3`, default `l1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MultipassReset {
     /// L0: SEC2-only re-fire without FLR or second FWSEC (cumulative state).
     L0,
+    /// L0Fwsec: no FLR, but re-runs FWSEC when Pass 1 tore down WPR2.
+    L0Fwsec,
     /// L1: inter-pass PCIe FLR + BME re-arm + second FWSEC (default).
     L1,
     /// L3: XVE-coupled SBR (`0x88700=0x20002` behind open `0x88ff8`) full AON
@@ -1848,8 +1850,9 @@ pub fn resolve(
             }
             "multipass_reset" => {
                 multipass_reset_seen = true;
-                multipass_reset = enum_value(e, &["l0", "l1", "l3"], &mut errs).map(|s| match s {
+                multipass_reset = enum_value(e, &["l0", "l0_fwsec", "l1", "l3"], &mut errs).map(|s| match s {
                     "l0" => MultipassReset::L0,
+                    "l0_fwsec" => MultipassReset::L0Fwsec,
                     "l3" => MultipassReset::L3,
                     _ => MultipassReset::L1,
                 });
@@ -3309,6 +3312,16 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
                 marker_b: 202,
                 reset: MultipassReset::L0,
                 passes: 6,
+            })
+        );
+        assert_eq!(
+            resolve_ok("multipass_smoke = true\npass1_marker = 101\npass2_marker = 202\nmultipass_reset = l0_fwsec\n")
+                .multipass_smoke,
+            Some(MultipassSmoke {
+                marker_a: 101,
+                marker_b: 202,
+                reset: MultipassReset::L0Fwsec,
+                passes: 2,
             })
         );
         assert_eq!(

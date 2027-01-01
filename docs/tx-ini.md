@@ -674,7 +674,7 @@ output = ultrafast
 | `multipass_smoke` | bool（`true` / 裸键） | 关闭 | 启用有界多轮循环（GA10x 已上机实测；Ada 当前仅为 loader/sim 骨架）。 |
 | `pass1_marker` | u32（十六进制/十进制） | 必填 | Pass 1 写入 `0x00001480`（`CANARY_A`）的见证标记（拒绝 `0`、`0xffffffff`、`0xbadfxxxx`）。 |
 | `pass2_marker` | u32（十六进制/十进制） | 必填 | Pass 2 写入 `0x00001480` 的见证标记，必须与 `pass1_marker` 不同。 |
-| `multipass_reset` | `l0` / `l1` / `l3` | `l1` | `l0`：仅 SEC2 重触发（无 FLR/FWSEC，状态累积）；`l1`：PCIe FLR + FWSEC 重建（强校验 FLR 后 AON 存活）；`l3`：XVE 耦合 SBR 全 AON 冷复位（要求 Pass 1 打开 `0x88ff8 = 0xffffffff`，并强校验 GFW 与 AON 冷复位读回）。 |
+| `multipass_reset` | `l0` / `l0_fwsec` / `l1` / `l3` | `l1` | `l0`：仅 SEC2 重触发（无 FLR/FWSEC，WPR2 关闭时拒绝）；`l0_fwsec`：无 FLR，若 Pass 1 关闭了 WPR2 则重建 FWSEC；`l1`：PCIe FLR + FWSEC 重建（强校验 FLR 后 AON 存活）；`l3`：XVE 耦合 SBR 全 AON 冷复位（要求 Pass 1 打开 `0x88ff8 = 0xffffffff`，并强校验 GFW 与 AON 冷复位读回）。 |
 | `multipass_passes` | `2..=16` | `2` | 总轮次（奇偶轮交替使用 Pass 1 / Pass 2 载荷；每轮开始检查 60 s 总时长预算）。 |
 
 **手动部署说明**：`release/make-usbroot.sh` 与 `release/make-usbroot.ps1` 保持默认单轮钉死校验不变。启用多轮测试时，请手动将两份 64,000 B 的见证载荷放到 U 盘根目录：`\v67-{family}-four-plm.bin`（Pass 1）与 `\v67-{family}-pass2.bin`（Pass 2）。

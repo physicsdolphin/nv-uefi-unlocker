@@ -1492,3 +1492,22 @@ fn t79_ga102_n_pass_mid_loop_fault_and_invalid_pass_bounds_refused() {
         assert!(g.writes.is_empty(), "invalid passes={bad_passes} must refuse pre-GPU");
     }
 }
+
+#[test]
+fn t80_ga102_l0_fwsec_no_flr_happy_path() {
+    let mut gpu = FakeGpu::new_locked_cold(None);
+    gpu.boot_mode = crate::BootMode::Ga102SelfLoop;
+    let mut tx = Transaction::new_ga102_payload(&mut gpu, Faults::default());
+    tx.multipass = Some(crate::transaction::MultipassConfig {
+        marker_a: 0xc0de_6631,
+        marker_b: 0xc0de_6632,
+        reset: crate::transaction::MultipassReset::L0Fwsec,
+        passes: 2,
+    });
+    let report = tx.run().expect("L0Fwsec 2-pass happy path");
+    assert_eq!(report.passes_completed, 2);
+    assert_eq!(report.pass1_witness, Some(0xc0de_6631));
+    assert_eq!(report.pass2_witness, Some(0xc0de_6632));
+    assert!(report.flr_done && report.unwind_clean && report.signature_restored);
+    assert_eq!(report.dma_pages_allocated, report.dma_pages_freed);
+}

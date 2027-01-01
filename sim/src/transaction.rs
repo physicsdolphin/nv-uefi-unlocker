@@ -158,6 +158,7 @@ pub enum PayloadShape {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MultipassReset {
     L0,
+    L0Fwsec,
     L1,
     L3,
 }
@@ -960,16 +961,21 @@ impl<'a> Transaction<'a> {
             let stale_marker = if pass_idx % 2 == 0 { mp.marker_a } else { mp.marker_b };
 
             match mp.reset {
-                MultipassReset::L0 => {
-                    if self.gpu.read(regs::WPR2_HI) >> 4 == 0 {
+                MultipassReset::L0 | MultipassReset::L0Fwsec => {
+                    if mp.reset == MultipassReset::L0 && self.gpu.read(regs::WPR2_HI) >> 4 == 0 {
                         return Err(PhaseError::new("pass2_l0", "L0 requires WPR2 still up"));
                     }
                     if self.gpu.read(regs::SEC2_CPUCTL) & 0x10 == 0 {
                         self.gpu.write(regs::SEC2_CPUCTL, 0);
                     }
+                    if mp.reset == MultipassReset::L0Fwsec && self.gpu.read(regs::WPR2_HI) >> 4 == 0 {
+                        self.fwsec_done = false;
+                        self.fwsec()
+                            .map_err(|e| PhaseError::new("pass2_fwsec", e.reason))?;
+                    }
                     self.note(format!(
-                        "MULTIPASS[{pass_idx}/{}] L0: SEC2-only re-fire (no FLR, no second FWSEC)",
-                        mp.passes
+                        "MULTIPASS[{pass_idx}/{}] {:?}: no-FLR SEC2 re-fire",
+                        mp.passes, mp.reset
                     ));
                 }
                 MultipassReset::L1 => {
@@ -1091,7 +1097,9 @@ impl<'a> Transaction<'a> {
                         "Pass witness did not clear to 0",
                     ));
                 }
-                if mp.reset == MultipassReset::L0 && self.faults.l0_fbif_dead {
+                if matches!(mp.reset, MultipassReset::L0 | MultipassReset::L0Fwsec)
+                    && self.faults.l0_fbif_dead
+                {
                     return Err(PhaseError::new(
                         "pass2_booter",
                         "L0 SEC2/FBIF write-dead without FLR",
