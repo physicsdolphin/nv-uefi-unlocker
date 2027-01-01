@@ -1051,27 +1051,30 @@ sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --ovr-race --sync-wpr
 On Linux `--ovr-race` is the complete transaction (same semantics as Windows `ssdiag --ovr-race`):
 
 1. Read-only race-plan validation (before any write; `--dry-run` stops here and prints the plan).
-2. When the card is live (nvidia modules loaded or the driver bound) it is taken down automatically: stop GPU services (display-manager/sddm/gdm/lightdm, `nvidia-powerd`, `nvidia-cdi-refresh.path/.service`, ...) and GPU Docker containers, kill holders of this GPU's `/dev/nvidiaN` (SIGTERM first, then SIGKILL; `--no-kill-holders` refuses instead of killing); snapshot and unload the nvidia module set (including `nvidia_peermem`); **secondary bus reset** (`reset_method=bus`, else the parent bridge's `reset_subordinate`); fix PCI CMD (#472); validate the plan again. An already unloaded/unbound card is used directly (first-load flows).
-3. Run the three-phase OVR race; the default trigger is `modprobe nvidia NVreg_DynamicPowerManagement=0x00` (`--trigger-cmd` overrides only the trigger); `--sync-timeout-ms` defaults to 15000.
-4. After RACE-OK reload the original module set in the #237 order, set `power/control=on`, and verify `VERDICT: UNLOCKED`, CUDA `MULTIPROCESSOR_COUNT` and NVML cores (BDF-matched child probe) against the live TPC scan; report dmesg Xid lines (any Xid fails the check).
-5. On failure or interrupt, services/containers/modules are restored in finally and on SIGINT/SIGTERM/SIGHUP; when a stale OVR is left, nvidia is not loaded and GPU-touching services are not restarted (SEC2 AHESASC would fail). `/run/nvidia-ovr-lifecycle.state` records what was taken down.
+2. When the card is live (nvidia modules loaded or the driver bound) it is taken down automatically: stop GPU services (display-manager/sddm/gdm/lightdm, `nvidia-dcgm`/`nvidia-dcgm-exporter`/`nvidia-mps`/`nvidia-imex`/`nvidia-persistenced`/`nvidia-powerd`, `nvidia-cdi-refresh.path/.service`, ...) and GPU Docker containers, kill holders of this GPU's `/dev/nvidiaN` (SIGTERM first, then SIGKILL; `--no-kill-holders` refuses instead of killing, and PID 1/protected ancestors are never signalled and make the run refuse); snapshot and unload the nvidia module set (including `nvidia_peermem`); **secondary bus reset** (`reset_method=bus`, restoring the exact prior `reset_method` string; falls back to the parent bridge's `reset_subordinate`; refuses when the upstream bridge has unrelated subordinates); **fix PCI CMD first** (#472, MEM+BME read-back verified; post-reset order is bus reset -> fix PCI CMD -> health check `PMC_BOOT_0`/FEAT_PLM/SS0/SS1); validate the plan again. An already unloaded/unbound card is used directly (first-load flows).
+3. Run the three-phase OVR race; the default trigger is `modprobe nvidia NVreg_DynamicPowerManagement=0x00` (`--trigger-cmd` overrides only the trigger; if the host blacklists nvidia or sets `alias nvidia off`, pass `--trigger-cmd 'modprobe -C /dev/null nvidia NVreg_DynamicPowerManagement=0x00'`; the tool's own module reload retries `-C /dev/null` automatically); `--sync-timeout-ms` defaults to 15000.
+4. After RACE-OK require the target to be bound to `nvidia`, reload the original module set in the #237 order, set and read back `power/control=on`, and verify `VERDICT: UNLOCKED`, CUDA `MULTIPROCESSOR_COUNT` and NVML cores (BDF-matched child probe) against the live TPC scan; also check `DynamicPowerManagement=0` and dmesg Xid lines for the target BDF (any Xid/non-zero fails the check).
+5. On failure or interrupt, terminate the trigger and restore services/containers/modules in finally and on SIGINT/SIGTERM/SIGHUP; when a stale OVR is left, nvidia is not loaded and GPU-touching services are not restarted (SEC2 AHESASC would fail); partial module stacks are completed. `/run/nvidia-ovr-lifecycle.state` records what was taken down; `/run/nvidia-ovr.lock` prevents concurrent runs.
 
-A stale OVR is refused by the plan (same message as Windows: `restart/clear OVR before a fresh race`); clear it first:
+A stale OVR in ANY of the 12 slots (`g=0..11`, not only GPC0) is refused by the plan (same message as Windows: `restart/clear OVR before a fresh race`); read all slots first, then clear every non-zero slot:
 
 ```bash
+sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --read-offset 0x820a40-0x820a6c
+# for each g that reads non-zero: address = 0x820a40 + 4*g
 sudo python3 tools/diag-unlock.py --bdf 0000:01:00.0 --target-offset 0x820a40 --value 0
 ```
 
-**Multiple cards:** `--ovr-race --all-cards` (optionally with `--select`) processes every matching card in one invocation (same flag name as Windows `--all-cards`). All targets pass read-only plan validation first; any failure refuses the whole batch before any write. Because the Linux nvidia module is global, the cards share **one driver-load window** and each card drops/restores its own GPC_OVR at its own `T_gsp` / WPR1-lock transitions; every card is verified separately. (Windows uses a per-device PnP enable; the Linux batch is a theoretical implementation, not yet validated on multi-GPU hardware.)
+**Multiple cards:** `--ovr-race --all-cards` (optionally with `--select`) processes every matching card in one invocation (same flag name as Windows `--all-cards`). All targets pass read-only plan validation first (including refusing the GA10x experimental OPT probe); any failure refuses the whole batch before any write. Because the Linux nvidia module is global, the cards share **one driver-load window** and each card drops/restores its own GPC_OVR at its own `T_gsp` / WPR1-lock transitions; every card is verified separately. (Windows uses a per-device PnP enable; the Linux batch is a theoretical implementation, not yet validated on multi-GPU hardware; `--all-cards` is Linux-only.)
 
 **Scope and limits** (tested only on AD107 `28a1` / Ubuntu 26.04 / 620.85.02 / loader v2.3.0-rc7, see [#555](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/555)):
 
-- Single-GPU verified; `--all-cards` multi-GPU is a theoretical implementation (see above), not validated on multi-GPU hardware. Taking a live card down requires systemd: without systemctl the run is refused (on non-systemd hosts stop the GPU clients, unload nvidia and unbind the card manually first).
-- Killing this GPU's holders honours `--no-kill-holders`: with that flag, remaining holders make the run refuse instead of being killed.
-- With `CONFIG_IO_STRICT_DEVMEM=y` and the driver bound, BAR0 cannot be mapped before the unload: plan validation is deferred until after the unload (or add `iomem=relaxed`, `tools/enable-iomem-relaxed.sh`).
-- Docker containers are stopped and restarted; GPU workloads in podman/nerdctl/crictl are detected and refused.
-- Unloading nvidia interrupts every GPU client using the module; S3 sleep clears the unlock.
-- `--dry-run` is read-only.
+- Single-GPU verified; `--all-cards` multi-GPU is a theoretical implementation (see above), not validated on multi-GPU hardware. Taking a live card down requires systemd (detected via `/run/systemd/system` or PID 1 being systemd; query failures fail closed): without it the run is refused (on non-systemd hosts stop the GPU clients, unload nvidia and unbind the card manually first; the bus reset still runs).
+- Killing this GPU's holders is scoped to this card's `/dev/nvidiaN` node and honours `--no-kill-holders`: with that flag, remaining holders make the run refuse instead of being killed.
+- With `CONFIG_IO_STRICT_DEVMEM=y` and the driver bound, BAR0 cannot be mapped before the unload: the live flow validates the plan after the unload and keeps one BAR0 mapping opened while unbound for post-race readback/verification; `--dry-run` needs `iomem=relaxed` (`tools/enable-iomem-relaxed.sh`).
+- Docker containers are stopped and restarted (checks `HostConfig.DeviceRequests`+`Devices`; docker daemon/inspect failures refuse); GPU workloads in podman/nerdctl/crictl are detected and refused (query failures also fail closed).
+- Unloading nvidia interrupts every GPU client using the module; S3 sleep clears the unlock; `nvidia-cdi-refresh`'s `Restart=on-failure` loop reloads nvidia and must be stopped too.
+- Xid counting only includes lines for the target BDF (or untagged lines); when dmesg is unreadable it tells you to check `journalctl -k` manually.
+- `--dry-run` is read-only and cannot be combined with mutating flags such as `--force-diag`/`--fuse-json`.
 
 <a id="cmp-mining-hot-reset"></a>
 
