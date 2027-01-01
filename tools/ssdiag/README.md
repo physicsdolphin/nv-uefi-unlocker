@@ -326,6 +326,22 @@ or try the ThrottleStop build), 577 (`ERROR_INVALID_IMAGE_HASH`), 1275
 `--safeboot-arm`/`--safeboot-disarm`), 5 (`ERROR_ACCESS_DENIED`), 1058
 (`ERROR_SERVICE_DISABLED`), and 2/3 (temporary image missing/quarantined).
 
+Kernel-mode blocking is not limited to antivirus/EDR: anti-cheat drivers can
+block the temporary probe driver at the same `StartService` stage (issue
+#388). Tencent ACE (Anti-Cheat Expert)'s `ACE-BOOT` kernel driver was
+confirmed across multiple field reports: while it is running, ssdiag can fail
+with `win32 31` (sometimes `1450`) with no CodeIntegrity/Defender block
+events; `sc stop ACE-BOOT` made the scan succeed immediately and `sc start
+ACE-BOOT` reproduced the failure. This is a temporary conflict - **do not
+uninstall ACE or the game, and no ACE files are modified**: exit the game/ACE
+client, stop `ACE-BOOT` from an elevated prompt, run ssdiag, then `sc start
+ACE-BOOT` (or reboot) to restore it. ACE protection is paused only while
+stopped; restore the service right after the scan so the ACE installation and
+later use are unaffected. Some ACE clients self-protect or auto-restart the
+service; fully exit the client first (one #388 report only passed after a
+temporary uninstall/reinstall). See
+[`docs/ssdiag-platform-gates.md` §2b](../../docs/ssdiag-platform-gates.md).
+
 ### ThrottleStop fallback (`--features throttlestop`)
 
 pmxdrv's `DriverEntry` returns win32 31 on some machines. A separate, opt-in

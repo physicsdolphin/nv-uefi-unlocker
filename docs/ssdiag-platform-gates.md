@@ -6,6 +6,7 @@
 > 2026-11-15 第三轮（#244 ASSESSMENT 在役闭环）：`DeviceGuard\VirtualizationBasedSecurityStatus` 注册表值在 VBS-running 机器上**可能缺席**（T14s 实测），0.8.0/0.8.1 的 `Some(2)` 正判据在该机上静默失效——0.8.2 改 **fail-closed**（SDEV 在场 + VBS 不可验证 → 拒）。
 > 2026-12-30 增补（#418 误拒闭环）：同一注册表值在 VBS-off 机器（ASUS ROG Flow Z13 GZ302EA + RTX 4090 Laptop USB4 eGPU，Win11 26H2 build 26300.10251，SVM disabled / HVCI off / VBS off）上**也可能缺席**；0.8.2+ 的 fail-closed 在 SDEV 在场时因此误拒。修复：**仅当** registry VBS 为 `None` 且 SDEV 在场时回退查询 WMI `Win32_DeviceGuard.VirtualizationBasedSecurityStatus`——`0/1` → 视为未运行放行，`2` / 非预期值 / 查询失败或超时 → 继续 fail-closed；查询结果（含失败）进程内缓存、4 s 超时并 kill+reap 子进程，其他分支不调用 WMI。
 > 2027-01-01 增补（#528 OS 侧场景闭环）：Win11 24H2/26H2 关闭 `EnableVirtualizationBasedSecurity=0`/HVCI/SystemGuard/Secure Boot 后，Windows Hello/ESS 的 `Scenarios\WindowsHello` + `Scenarios\SecureBiometrics` 仍可让 VBS 运行态保持 2（WMI）；SDEV 在场时门继续 armed 是正确拒绝（非 #418 误报）。§2a 补 OS 侧排查路径与 ASUS 默认共存观察，判据不变。
+> 2027-01-01 增补（#388 ACE 内核拦截）：`StartService failed win32 31/1450` 不只有杀毒软件/EDR——腾讯 ACE 反作弊的 `ACE-BOOT` 内核驱动也在同一层拦截临时 `pmxdrv`；#388 多例与 `sc stop ACE-BOOT`/`sc start ACE-BOOT` A/B 闭环。新增 §2b：本质与 AV/EDR 内核钩子同类，只需暂停 `ACE-BOOT`、扫描完成后恢复服务，无需卸载 ACE/游戏。
 
 ## 1. 三个实机案例（同签名、同根因、不同杀软形态）
 
@@ -53,6 +54,24 @@ ssdiag 0.8.2 起的行为（0.8.1 的注册表正判据被 #244 在役闭环推�
 **在役发现三条（#244 ASSESSMENT，2026-11-15）**：① 该注册表值在 26300 VBS-running 机器上缺席（见上）；② `GetSystemFirmwareTable` sizing 调用（buffer=NULL）返回所需大小的同时 LastError 可能残留 122——是 sizing 语义不是读取失败；③ 该机 `SystemCodeIntegrityInformation` 报 HVCI clear 而 WMI `SecurityServicesRunning` 含 2（HVCI running）——两接口结论相反，机理待查（fail-closed 门不依赖 HVCI 位，不阻塞）。
 
 **为什么"重装后消失"（更正：SDEV 在固件里，重装不动它）**：消失必然出自 VBS 侧或固件选项侧，按可查性排序：① 重装后 VBS 实际没跑（**WMI `VirtualizationBasedSecurityStatus==2` 或 msinfo32 为准——注册表值在部分 VBS-running 机器上缺席，不能当反证**）；② BIOS ESS 类选项被重置/刷 BIOS 改动（关闭该选项即撤 SDEV 限制，排障页明示 workaround）；③ OS 侧未公开前置（ESS provisioning/生物识别 trustlet 等——纯假设）；④ OEM 镜像与重装 build 不同。待天选6 双态采样判别（配方见 FAQ 蓝屏节）。
+
+## 2b. StartService win32 31 / 1450：ACE 反作弊内核驱动拦截（#388，与 AV/EDR 同层）
+
+形态：ssdiag 在 `deploy_driver` 的 SCM `StartService` 阶段失败，常见 `win32 31`（`ERROR_GEN_FAILURE`）或 `1450`（`ERROR_NO_SYSTEM_RESOURCES`），此时还没访问 GPU/BAR0；`--inventory` 正常；System 日志可见服务安装 7045，但没有 CodeIntegrity 3077/3089/577/1275，也未必有 Defender/CodeIntegrity 拦截事件。这不是 `MAP_PHYS win32 error 5`（§2，驱动已进内核、MMIO 映射被拒），而是更早一层的“临时内核驱动服务起不来”；与 §1/§2 的 AV/EDR 内核过滤驱动同属**内核态安全软件拦截**家族。
+
+**#388 在役闭环（腾讯 ACE / Anti-Cheat Expert）**：ACE 的内核驱动在跑时，ssdiag 部署临时 `SSDIAG_PMXDRV` 会稳定撞 `win32 31`（有的先 1450 后 31）；停止 `ACE-BOOT` 后立即恢复，`sc start ACE-BOOT` 后复现：
+
+- **直接 A/B 闭环**：cyh200008（RTX 4090 `2684`，Win11 26H2 `26300.10253`，驱动 621.47 LEGACY，SB/HVCI off，仅 Defender）用 ssdiag 0.9.14 连续两次 `StartService failed: win32 31`，无残留 `SSDIAG_PMXDRV`，确认 `ACE-BOOT` RUNNING；`sc stop ACE-BOOT` 后完整只读扫描立即成功（随后完成 USB unlock + OVR flow，见 #459），`sc start ACE-BOOT` 后问题重现。
+- KaMuMom（RTX 2070 SUPER，Win11 26H2）：0.9.5 与 0.9.13 均 `win32 31`，Defender 实时保护已关、无 Defender/CodeIntegrity 事件；发现 `ACE-BOOT` 在跑，停止并改 manual 后 0.9.13 完整扫描成功（20/24 TPC = 40 SM）。初报未在 ACE 恢复后复测，后续 cyh200008 补上恢复复现。
+- Player3307 / xiaodao84：关闭 ACE 后成功；xiaodao84 报告只关实时扫描+停 ACE 仍报 `win32 31`，彻底卸载 ACE 后才通过——提示部分 ACE 客户端有自保护/守护，单纯 `sc stop` 可能被拒绝或自动拉起，需先彻底退出游戏/ACE 客户端（极端情况下才需要临时卸载后重装）。
+- 首报 123zzt213312（COLORFUL B850M，Win11 25H2，0.9.12；RTX 3060 Ti `2489`）：前两次 `win32 1450`、之后 `win32 31`，同 boot 的 0.9.5 可完整扫描；说明该路径还要同时排除残留服务/设备/临时文件等，但 #388 评论区的多例 ACE 证据已把反作弊驱动钉为常见根因。部分环境同时看到 `ACE-BASE`；直接实证的核心拦截服务是 `ACE-BOOT`。
+
+**判读与处理（不影响 ACE 安装，暂停服务→扫描→恢复服务）**：
+
+1. 先看服务状态：`sc query ACE-BOOT`（以及 `ACE-BASE`）是否 RUNNING；注意检查服务名是 `SSDIAG_PMXDRV`，不是旧名 `sc query pmxdrv`。`--inventory` 不需要驱动，仍可正常运行。
+2. **无需卸载 ACE 或游戏，也不改 ACE 文件**：管理员退出游戏/ACE 客户端后执行 `sc stop ACE-BOOT`（必要时停相关 ACE 服务；若改过启动类型，测完改回），运行 `ssdiag`；扫描完成后立即 `sc start ACE-BOOT` 恢复服务（或重启让 ACE 启动项恢复）。暂停期间反作弊保护暂时停止，测完马上恢复，ACE 安装及后续使用不受影响。
+3. 若 `sc stop` 被自保护/服务守护拒绝或服务自动拉起，先彻底退出游戏/ACE 客户端再试；#388 有一例仅在临时卸载 ACE 客户端后通过，测后应重装恢复。
+4. 区分其他原因：无 CodeIntegrity 3077/3089/577/1275 与 Defender 拦截记录；`--inventory` 异常或 `MAP_PHYS error 5` 属其他层（§1/§2/§2a）。ssdiag 0.9.14 已包含 #388 的失败部署 temp 文件清理与 `StartService` 可读错误提示（提示中此前只列了 Huorong/ThrottleStop，ACE 机制在本节补记；工具不做绕过反作弊驱动的代码规避——这是用户可自行暂停/恢复服务的正常排障路径）。
 
 ## 3. 平台门行语义
 
