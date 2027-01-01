@@ -1224,8 +1224,12 @@ pub fn synth_six_tu11x(writes: &[(u32, u32)]) -> Vec<u8> {
 
 /// GA102 six-write chain (fill 0x19c, entry = the $r3 epilogue 0x1156
 /// at sp=0xff3c - the published 0x686 does not decode in this build,
-/// body = 0x1110, completion = 0x576b SE/CSB handshake -> 0x84c8 ->
-/// 0xd52 -> 0x81ee clean exit).
+/// body = 0x1110). Frame 6 pivots (0x699e, mpopaddret $r0 -0x1344) to
+/// free DMEM 0xeca4, where a 0x860 frame dynamically reads 0x8e18 via
+/// 0x0d52's 0xd03 helper (r5=0xff forces the mismatch at 0x0da9) and
+/// runs 0x0d52's release body 0x0dae (via 0x84c8, `mov r10 r0`, to clear
+/// the r10=0x35 left by the 0x0ddf mismatch path before 0x0dae), then
+/// exits cleanly at 0x81ee.
 pub fn synth_six_ga102(writes: &[(u32, u32)]) -> Vec<u8> {
     let writes = six_pad(writes);
     let mut p = vec![0u8; V67_SIZE];
@@ -1246,12 +1250,26 @@ pub fn synth_six_ga102(writes: &[(u32, u32)]) -> Vec<u8> {
         put(base, 0x6140); // frame k: r3
         put(base + 0x14, 0x1110); // frame k: ret -> write body
     }
-    put(0xF9CC, 0x6140); // frame 6: r3 (unused by cleanup)
-    put(0xF9D8, 3); // frame 6: r0 = 3 for 0xd52
-    put(0xF9E0, 0x576B); // frame 6: ret -> SE/CSB handshake
-    put(0xF9E4, 0x84C8); // cleanup: r10 = r0 = 3, ret 0xd52
-    put(0xF9F0, 0x0D52); // cleanup: final pass
-    put(0xF9F4, 0x81EE); // HS clean exit
+    put(0xF9CC, 0x6140); // frame 6: r3
+    put(0xF9E0, 0x699E); // frame 6 pc -> mpopaddret r0 -0x1344 (sp: 0xFFE4 -> pop r0 -> 0xFFE8 - 0x1344 = 0xECA4)
+    put(0xE6A4, 0x0860); // [0xECA4] pivot pc -> mpopaddret r6 0x4 (sp enters at 0xECA8)
+    put(0xE6A8, 0); // 0x0860 frame: r6 = 0
+    put(0xE6AC, 0xFF); // 0x0860 frame: r5 = 0xFF (guarantees cmp b8 r5 r9 at 0x0da9 mismatches any live token 1..=0xfe)
+    put(0xE6B0, 0); // 0x0860 frame: r4 = 0
+    put(0xE6B4, 0x8E18); // 0x0860 frame: r3 = SE mutex 3 address
+    put(0xE6B8, 0xECD8); // 0x0860 frame: r2 = destination DMEM ptr for 0xd03 (points directly at 0x0dea r2 slot)
+    put(0xE6BC, 0); // 0x0860 frame: r1 = 0
+    put(0xE6C0, 0); // 0x0860 frame: r0 = 0
+    put(0xE6C8, 0x0D92); // 0x0860 frame: pc -> 0x0d52's 0xd03 read helper: reads 0x8e18 into D[0xECD8], mismatches r5=0xFF at 0x0da9, jumps to 0x0dd1 -> 0x0dea (mpopaddret r5 0x8)
+    put(0xE6CC, 0); // 0x0dea frame: r5 = 0
+    put(0xE6D0, 0); // 0x0dea frame: r4 = 0
+    put(0xE6D4, 0x8E18); // 0x0dea frame: r3 = 0x8E18
+    // 0xE6D8 / DMEM 0xECD8 is written at runtime by 0xd03 with live token T -> popped into r2!
+    put(0xE6DC, 0); // 0x0dea frame: r1 = 0
+    put(0xE6E0, 0); // 0x0dea frame: r0 = 0
+    put(0xE6EC, 0x84C8); // [0xECEC] pc -> mov r10 r0 (=0), leaves r1..r5 intact, sp enters 0x84C8 at 0xECF0, canary at 0xECF4 stays GA_FILL, pc at 0xECF8
+    put(0xE6F8, 0x0DAE); // [0xECF8] 0x84C8 pc -> 0x0dae with r10=0, r3=0x8e18, r2=T, r1=0, r4=0 (sp enters 0x0dae at 0xECFC, canary at 0xED18 stays GA_FILL)
+    put(0xE71C, 0x81EE); // [0xED1C] 0x0dea pc -> HS clean exit
     put(0xF944, writes[0].1); // entry r1 = V1
     put(0xF948, writes[0].0); // entry r0 = A1
     for k in 1..6usize {
