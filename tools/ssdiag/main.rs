@@ -8637,7 +8637,6 @@ struct TpcScan {
     defective: Vec<u32>,
     disable_cp: Vec<u32>,
     stat_gpc_raw: u32,
-    stat_gpc_bad: bool,
     opt_gpc_disable: u32,
     opt_gpc_defective: u32,
     matrix: TpcMatrix,
@@ -8742,8 +8741,6 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
         }
     }
     let stat_gpc_raw = rd(stat_gpc_reg);
-    let stat_gpc_bad = stat_gpc_raw == u32::MAX || badf_bucket(stat_gpc_raw).is_some();
-    let stat_gpc = if stat_gpc_bad { 0 } else { stat_gpc_raw };
     let (reconf, ovr) = if is_turing {
         (Vec::new(), Vec::new())
     } else {
@@ -8767,7 +8764,7 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
         &status,
         &defective,
         &disable_cp,
-        stat_gpc,
+        stat_gpc_raw,
         &opt,
         &ctrl,
         &reconf,
@@ -8798,7 +8795,6 @@ fn read_tpc_scan(rd: &dyn Fn(u32) -> u32) -> TpcScan {
         defective,
         disable_cp,
         stat_gpc_raw,
-        stat_gpc_bad,
         opt_gpc_disable: rd(gpc_dis_reg),
         opt_gpc_defective: rd(gpc_def_reg),
         matrix,
@@ -8834,7 +8830,7 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
         hx_list(&scan.opt),
         hx_list(&scan.ctrl),
         hx32(scan.stat_gpc_raw),
-        if scan.stat_gpc_bad { " [unreadable]" } else { "" }
+        if scan.matrix.stat_gpc_bad { " [unreadable]" } else { "" }
     );
     let unmapped = if scan.widths.len() > scan.defective.len() {
         format!(
@@ -8868,11 +8864,6 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
             "      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C + RECONF-cancel OVR island 0x820A40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM"
         );
     }
-    if scan.stat_gpc_bad {
-        println!(
-            "      note: STAT_GPC unreadable - whole-GPC disables could not be applied; active count may be high"
-        );
-    }
     if scan.die_id == 0x192 && scan.widths.len() >= 12 {
         println!(
             "      note: Ada GPC10/11 OPT_TPC_GPCn_DISABLE relocated to 0x820BA0/0x820BA4; GPC8/9 DISABLE at 0x820780/84 (0x3F on a whole-cut GPC, 0 when cut via RECONF); GPC6..11 RECONF mapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C"
@@ -8898,6 +8889,10 @@ fn print_tpc_scan(scan: &TpcScan, print_raw_banks: bool) {
             print!(" {}", hx32(*v));
         }
         println!();
+    }
+    if scan.matrix.stat_gpc_bad {
+        println!("  verdict: STAT_GPC unreadable - active counts and cut classification unavailable");
+        return;
     }
     let full = scan.full_tpcs as u32;
     let active = scan.matrix.active_tpcs;
@@ -9427,8 +9422,18 @@ fn print_ampada_pipeline_check(
     println!("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---");
     let scan = read_tpc_scan(rd);
     print_tpc_scan(&scan, true);
+    print_ampada_tpc_summary(&scan, expected_sms);
+    print_rebar_check(drv, g);
+}
+
+fn print_ampada_tpc_summary(scan: &TpcScan, expected_sms: Option<u32>) {
+    let ok = |b: bool| if b { green("PASS") } else { red("FAIL") };
+    if scan.matrix.stat_gpc_bad {
+        println!("  [{}] TPC scan: STAT_GPC unreadable", ok(false));
+        return;
+    }
     if scan.known.map(|d| d.name) == Some("GA104")
-        && scan.status.len() == 6
+        && scan.matrix.active_tpcs == 23
         && scan.status[..] == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30]
     {
         println!(
@@ -9478,7 +9483,6 @@ fn print_ampada_pipeline_check(
             "      DEF/CP-unmapped GPCs (unreadable/unmapped DEF/CP word): those OFF cells cannot be counted as candidates without a located defect/CP word"
         );
     }
-    print_rebar_check(drv, g);
 }
 
 fn decode_ss(v: u32, width: u32) -> String {
@@ -9820,8 +9824,11 @@ fn turing_die(boot0: u32) -> Option<DieLayout> {
 /// DEF/CP words beyond the mapped array length (unknown die), or a badf
 /// word, are treated as protection-unmapped: the cut
 /// is shown as OFF but never counted as a proven candidate.
+#[derive(Default)]
 struct TpcMatrix {
     lines: Vec<String>,
+    /// 整 GPC 掩码不可读时不生成矩阵，所有计数均不可用。
+    stat_gpc_bad: bool,
     active_tpcs: u32,
     active_sms: u32,
     bad_gpcs: usize,
@@ -9888,6 +9895,13 @@ fn build_tpc_matrix_with_planes(
     ovr: &[u32],
 ) -> TpcMatrix {
     let unreadable = |v: u32| v == u32::MAX || badf_bucket(v).is_some();
+    // 未知掩码不能按全开处理，否则整 GPC 禁用会被误报为独立的 TPC 切口。
+    if unreadable(gpc_disable_mask) {
+        return TpcMatrix {
+            stat_gpc_bad: true,
+            ..Default::default()
+        };
+    }
     let max_width = widths.iter().copied().max().unwrap_or(0) as u32;
     let mut lines = Vec::new();
     let mut header = String::from("        ");
@@ -10083,6 +10097,7 @@ fn build_tpc_matrix_with_planes(
 
     TpcMatrix {
         lines,
+        stat_gpc_bad: false,
         active_tpcs,
         active_sms: active_tpcs * 2,
         bad_gpcs,
@@ -10263,14 +10278,12 @@ fn print_turing_pipeline_check(
         .iter()
         .any(|&v| v == u32::MAX || badf_bucket(v).is_some());
     let en_sw = rd(0x0002_1040);
-    let stat_gpc_raw = rd(0x0002_1c1c);
-    let stat_gpc_bad = stat_gpc_raw == u32::MAX || badf_bucket(stat_gpc_raw).is_some();
-    let stat_gpc = if stat_gpc_bad { 0 } else { stat_gpc_raw };
+    let stat_gpc = rd(0x0002_1c1c);
     let matrix = build_tpc_matrix(die, &st, &defective, &disable_cp, stat_gpc);
     let active_tpcs = matrix.active_tpcs;
     let active_sms = matrix.active_sms;
     let masks_consistent = !st_bad
-        && !stat_gpc_bad
+        && !matrix.stat_gpc_bad
         && (0..die.gpcs()).all(|gpc| {
             let gpc_off = (stat_gpc >> gpc) & 1 != 0;
             let wmask = die.tpc_mask(gpc);
@@ -10291,16 +10304,20 @@ fn print_turing_pipeline_check(
         Some(e) => format!(" expected {} SM", e),
         None => String::new(),
     };
-    println!(
-        "  [{}] TPC reverse shadow: active_tpcs={} active_sms={}{} (EN_SW_OVERRIDE={}; {} full-die baseline {} SM)",
-        ok(tpc_ok),
-        active_tpcs,
-        active_sms,
-        expected_note,
-        hx32(en_sw),
-        die.name,
-        die.full_sms()
-    );
+    if matrix.stat_gpc_bad {
+        println!("  [{}] TPC reverse shadow: STAT_GPC unreadable", ok(false));
+    } else {
+        println!(
+            "  [{}] TPC reverse shadow: active_tpcs={} active_sms={}{} (EN_SW_OVERRIDE={}; {} full-die baseline {} SM)",
+            ok(tpc_ok),
+            active_tpcs,
+            active_sms,
+            expected_note,
+            hx32(en_sw),
+            die.name,
+            die.full_sms()
+        );
+    }
     println!(
         "      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}",
         "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"
@@ -10318,8 +10335,8 @@ fn print_turing_pipeline_check(
     }
     println!(
         "      STAT_GPC={}{}",
-        cell_val_unreadable(stat_gpc_raw),
-        if stat_gpc_bad { " [unreadable]" } else { "" }
+        cell_val_unreadable(stat_gpc),
+        if matrix.stat_gpc_bad { " [unreadable]" } else { "" }
     );
     let ptop_fs = rd(0x0002_2470);
     println!(
@@ -19997,6 +20014,46 @@ mod tests {
         assert_eq!(m.disable_off_tpcs, 2);
         let gpc11 = m.lines.iter().find(|l| l.starts_with("  GPC11")).unwrap();
         assert!(gpc11.contains("[DEF]"), "{gpc11}");
+    }
+
+    #[test]
+    fn tpc_scan_ga104_2487_requires_readable_gpc_mask() {
+        // #482 的 GA104 状态行，其余辅助寄存器模拟为零。只替换整 GPC 掩码。
+        let scan = |mask| {
+            read_tpc_scan(&|off| match off {
+                0 => 0xb740_00a1,
+                0x0082_0c1c => mask,
+                0x0082_0350 => 3,
+                0x0082_0c38 | 0x0082_0c3c => 0x3f,
+                0x0082_0c40 | 0x0082_0c44 => 0x31,
+                0x0082_0c48 | 0x0082_0c4c => 0x30,
+                0x0082_0760 | 0x0082_0764 => 0x0f,
+                0x0082_0768 | 0x0082_076c => 1,
+                0x0082_0770 | 0x0082_0774 => 0,
+                o if AMPADA_TPC_DEFECTIVE[..6].contains(&o)
+                    || AMPADA_TPC_DISABLE_CP[..6].contains(&o) => 0,
+                0x0082_0838..=0x0082_084c | 0x0082_0788..=0x0082_079c
+                | 0x0082_0a40..=0x0082_0a54 | 0x0082_03a0..=0x0082_03bc
+                | 0x0082_05c0..=0x0082_05dc if off & 3 == 0 => 0,
+                _ => panic!("unexpected GA104 register read at {off:#010x}"),
+            })
+        };
+        let stock = scan(0x43);
+        assert!(!stock.matrix.stat_gpc_bad);
+        assert_eq!(stock.matrix.active_tpcs, 14);
+        assert_eq!(stock.matrix.gpc_disabled_tpcs, 8);
+        assert_eq!(stock.matrix.disable_off_tpcs, 2);
+
+        for mask in [0xbadf_5040, u32::MAX] {
+            let failed = scan(mask);
+            assert_eq!(failed.stat_gpc_raw, mask);
+            assert!(failed.matrix.stat_gpc_bad);
+            assert_eq!(failed.status, stock.status);
+            assert_eq!(failed.matrix.disable_off_tpcs, 0);
+            assert!(failed.matrix.lines.is_empty());
+            print_tpc_scan(&failed, true);
+            print_ampada_tpc_summary(&failed, Some(28));
+        }
     }
 
     #[test]

@@ -2441,8 +2441,12 @@ def build_tpc_matrix_named(name, widths, status, defective, disable_cp,
     (STAT_GPC) dominate the row; GPCs with no located or unreadable DEF/CP
     pair are flagged DEF/CP-unmapped instead of being counted as proven
     candidates. `reconf`/`ovr` are optional raw per-GPC words; Turing has no
-    mapped RECONF/OVR bank and passes none.
+    mapped RECONF/OVR bank and passes none. An unreadable whole-GPC mask
+    makes the matrix unavailable.
     """
+    # 未知掩码不能按全开处理，否则整 GPC 禁用会被误报为独立的 TPC 切口。
+    if _tpc_unreadable(gpc_disable_mask):
+        return None
     opt_l = opt or []
     ctrl_l = ctrl or []
     reconf_l = reconf or []
@@ -2653,9 +2657,7 @@ def read_tpc_scan(bar):
         if gpc < len(def_addrs) and gpc < len(cp_addrs):
             defective.append(bar.rd(def_addrs[gpc]))
             disable_cp.append(bar.rd(cp_addrs[gpc]))
-    stat_gpc_raw = bar.rd(stat_gpc_reg)
-    stat_gpc_bad = _tpc_unreadable(stat_gpc_raw)
-    stat_gpc = 0 if stat_gpc_bad else stat_gpc_raw
+    stat_gpc = bar.rd(stat_gpc_reg)
     if is_turing:
         reconf, ovr = [], []
     else:
@@ -2677,15 +2679,15 @@ def read_tpc_scan(bar):
     # Turing one-shot pipeline-check parity: STATUS must equal OPT|CTRL on
     # every GPC that is not whole-GPC disabled, and EN_SW_OVERRIDE must be 1.
     st_bad = any(_tpc_unreadable(v) for v in status)
-    masks_consistent = (not st_bad and not stat_gpc_bad
+    masks_consistent = (not st_bad and matrix is not None
                         and len(opt) == len(widths) and len(ctrl) == len(widths)
                         and all(
                             ((stat_gpc >> gpc) & 1) != 0
                             or (status[gpc] & ((1 << widths[gpc]) - 1))
                             == ((opt[gpc] | ctrl[gpc]) & ((1 << widths[gpc]) - 1))
                             for gpc in range(len(widths))))
-    active_sms = matrix["active_sms"]
-    reverse_shadow = 0 < active_sms < full_sms
+    active_sms = matrix["active_sms"] if matrix is not None else None
+    reverse_shadow = active_sms is not None and 0 < active_sms < full_sms
     tpc_consistent = (masks_consistent and en_sw == 1
                       and active_sms >= 6 and active_sms % 2 == 0
                       and (die_id != 0x166 or reverse_shadow))
@@ -2706,8 +2708,8 @@ def read_tpc_scan(bar):
         "ovr": ovr,
         "defective": defective,
         "disable_cp": disable_cp,
-        "stat_gpc_raw": stat_gpc_raw,
-        "stat_gpc_bad": stat_gpc_bad,
+        "stat_gpc_raw": stat_gpc,
+        "stat_gpc_bad": matrix is None,
         "opt_gpc_disable": bar.rd(gpc_dis_reg),
         "opt_gpc_defective": bar.rd(gpc_def_reg),
         "en_sw_override": en_sw,
@@ -2723,6 +2725,28 @@ def read_tpc_scan(bar):
     }
 
 
+def _print_tpc_reverse_shadow(scan):
+    matrix = scan["matrix"]
+    if matrix is None:
+        print("  [FAIL] TPC reverse shadow: STAT_GPC unreadable")
+        return
+    ok = "PASS" if scan["tpc_consistent"] else "FAIL"
+    print(f"  [{ok}] TPC reverse shadow: active_tpcs={matrix['active_tpcs']} "
+          f"active_sms={matrix['active_sms']} "
+          f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; "
+          f"{scan['name']} full-die baseline {scan['full_sms']} SM)")
+
+
+def _print_tpc_matrix(matrix):
+    if matrix is None:
+        return
+    for line in matrix["lines"]:
+        print(line)
+    if matrix["bad_gpcs"] > 0:
+        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
+              "active_tpcs is a lower-bound/partial count")
+
+
 def print_tpc_scan(scan, print_raw_banks=True):
     widths = scan["widths"]
     print(f"  TPC die: {scan['name']} (PMC_BOOT_0={hx32(scan['boot0'])} "
@@ -2732,11 +2756,7 @@ def print_tpc_scan(scan, print_raw_banks=True):
         print(f"  note: {scan['layout_note']}")
     matrix = scan["matrix"]
     if scan["is_turing"]:
-        ok = "PASS" if scan["tpc_consistent"] else "FAIL"
-        print(f"  [{ok}] TPC reverse shadow: active_tpcs={matrix['active_tpcs']} "
-              f"active_sms={matrix['active_sms']} "
-              f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; "
-              f"{scan['name']} full-die baseline {scan['full_sms']} SM)")
+        _print_tpc_reverse_shadow(scan)
     print("      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}".format(
         "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"))
     for gpc in range(len(widths)):
@@ -2766,23 +2786,19 @@ def print_tpc_scan(scan, print_raw_banks=True):
               "on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C "
               "+ RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the "
               "Ada RPR RECONFIG RAM")
-    if scan["stat_gpc_bad"]:
-        print("      note: STAT_GPC unreadable - whole-GPC disables could not be applied; "
-              "active count may be high")
     if scan["known"] is not None and scan["known"]["family"] == "ada" and len(widths) >= 12:
         print("      note: Ada GPC10/11 OPT_TPC_GPCn_DISABLE relocated to 0x820BA0/0x820BA4; "
               "GPC8/9 DISABLE at 0x820780/84 (0x3F on a whole-cut GPC, 0 when cut via RECONF); "
               "GPC6..11 RECONF mapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C")
-    for line in matrix["lines"]:
-        print(line)
-    if matrix["bad_gpcs"] > 0:
-        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
-              "active_tpcs is a lower-bound/partial count")
+    _print_tpc_matrix(matrix)
     if print_raw_banks and not scan["is_turing"]:
         print(f"  bank A {TPC_BANK_A:#010x}..: " +
               " ".join(hx32(v) for v in scan["bank_a"]))
         print(f"  bank B {TPC_BANK_B:#010x}.. (+4 = OPT_GPC_DEFECTIVE above): " +
               " ".join(hx32(v) for v in scan["bank_b"]))
+    if matrix is None:
+        print("  verdict: STAT_GPC unreadable - active counts and cut classification unavailable")
+        return
     full = scan["full_tpcs"]
     active = matrix["active_tpcs"]
     if matrix["bad_gpcs"] > 0:
@@ -2820,6 +2836,7 @@ def dump_tpc(bar):
     scan = read_tpc_scan(bar)
     print_tpc_scan(scan, True)
     if (scan["known"] is not None and scan["known"]["name"] == "GA104"
+            and scan["matrix"] is not None and scan["matrix"]["active_tpcs"] == 23
             and scan["status"] == [0x30, 0x30, 0x30, 0x30, 0x31, 0x30]):
         print("  ref: STATUS vector matches the standard RTX 3070 (2484) binning map"
               " - byte-identical on two independent samples (#169 aston89, #54 GWASDW123);"
@@ -4510,10 +4527,7 @@ def print_turing_pipeline_check(bar, devpath=None):
           f"{scan['full_tpcs']} TPC / {scan['full_sms']} SM full die)")
     if scan["layout_note"]:
         print(f"  note: {scan['layout_note']}")
-    print(f"  [{'PASS' if scan['tpc_consistent'] else 'FAIL'}] TPC reverse shadow: "
-          f"active_tpcs={matrix['active_tpcs']} active_sms={matrix['active_sms']} "
-          f"(EN_SW_OVERRIDE={hx32(scan['en_sw_override'])}; {scan['name']} "
-          f"full-die baseline {scan['full_sms']} SM)")
+    _print_tpc_reverse_shadow(scan)
     print("      {:<5}  {:<10}  {:<10}  {:<10}  {:<10}  {:<10}".format(
         "GPC", "STATUS", "OPT", "CTRL", "DEFECTIVE", "DISABLE_CP"))
     for gpc in range(len(widths)):
@@ -4532,11 +4546,7 @@ def print_turing_pipeline_check(bar, devpath=None):
     ptop_tag = f" [{ptop_bucket}]" if ptop_bucket else ""
     print(f"      PTOP_FS_STATUS(0x{PTOP_FS_STATUS:06x})="
           f"{hx32(scan['ptop_fs_status'])}{ptop_tag}")
-    for line in matrix["lines"]:
-        print(line)
-    if matrix["bad_gpcs"] > 0:
-        print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
-              "active_tpcs is a lower-bound/partial count")
+    _print_tpc_matrix(matrix)
     _print_pipeline_rebar(devpath)
 
 
@@ -4571,7 +4581,15 @@ def print_ampada_pipeline_check(bar, devpath=None):
     print("  --- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---")
     scan = read_tpc_scan(bar)
     print_tpc_scan(scan, True)
+    _print_ampada_tpc_summary(scan)
+    _print_pipeline_rebar(devpath)
+
+
+def _print_ampada_tpc_summary(scan):
     matrix = scan["matrix"]
+    if matrix is None:
+        print("  [FAIL] TPC scan: STAT_GPC unreadable")
+        return
     scan_ok = matrix["bad_gpcs"] == 0
     print(f"  [{'PASS' if scan_ok else 'FAIL'}] TPC scan: active={matrix['active_tpcs']}/"
           f"{scan['full_tpcs']} TPC = {matrix['active_sms']}/{scan['full_sms']} SM "
@@ -4591,7 +4609,6 @@ def print_ampada_pipeline_check(bar, devpath=None):
         print("      DEF/CP-unmapped GPCs (unreadable/unmapped DEF/CP word): "
               "those OFF cells cannot be counted as candidates without a located "
               "defect/CP word")
-    _print_pipeline_rebar(devpath)
 
 
 # GA10x VFI conjunction constants (read-only), ported from ssdiag/main.rs.

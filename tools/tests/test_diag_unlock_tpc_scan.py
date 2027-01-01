@@ -256,6 +256,53 @@ class TpcScanReadTests(unittest.TestCase):
     def setUpClass(cls):
         cls.mod = load_diag_unlock()
 
+    def test_ga104_2487_unreadable_gpc_mask_withholds_verdict(self):
+        # #482 的状态行，辅助寄存器模拟为零。只改变 STAT_GPC，保留可读的 OPT_GPC_DISABLE。
+        regs = {
+            0: 0xB740_00A1, 0x0082_0350: 3,
+            0x0082_0C38: 0x3F, 0x0082_0C3C: 0x3F,
+            0x0082_0C40: 0x31, 0x0082_0C44: 0x31,
+            0x0082_0C48: 0x30, 0x0082_0C4C: 0x30,
+            0x0082_0760: 0x0F, 0x0082_0764: 0x0F,
+            0x0082_0768: 1, 0x0082_076C: 1,
+            0x0082_0770: 0, 0x0082_0774: 0,
+        }
+        for base, count in ((0x820838, 6), (0x820788, 6), (0x820A40, 6),
+                            (0x8203A0, 8), (0x8205C0, 8), (0x8200D0, 12),
+                            (0x82381C, 2), (0x820000, 2)):
+            regs.update(dict.fromkeys(range(base, base + 4 * count, 4), 0))
+        regs.update(dict.fromkeys(self.mod.AMPADA_TPC_DEFECTIVE[:6], 0))
+        regs.update(dict.fromkeys(self.mod.AMPADA_TPC_DISABLE_CP[:6], 0))
+        regs.update(dict.fromkeys((0x823804, 0x823818, 0x820040, 0x8203F0, 0x22470), 0))
+
+        class Bar:
+            def rd(self, off):
+                return regs[off]
+
+        def report(mask):
+            regs[0x0082_0C1C] = mask
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.mod.print_ampada_pipeline_check(Bar())
+            return out.getvalue()
+
+        stock = report(0x43)
+        self.assertIn("[PASS] TPC scan: active=14/24 TPC = 28/48 SM", stock)
+        self.assertIn("experimentability: 2 OFF candidate(s)", stock)
+        self.assertIn("8 TPC in GPC-disabled rows", stock)
+        for mask in (0xBADF_5040, 0xFFFF_FFFF):
+            with self.subTest(mask=hex(mask)):
+                text = report(mask)
+                self.assertIn(f"STAT_GPC={mask:#010x} [unreadable]", text)
+                self.assertIn("bank A", text)
+                self.assertIn("bank B", text)
+                self.assertIn("[FAIL] TPC scan: STAT_GPC unreadable", text)
+                self.assertIn("active counts and cut classification unavailable", text)
+                self.assertNotIn("[PASS] TPC scan:", text)
+                self.assertNotIn("total:", text)
+                self.assertNotIn("cuts:", text)
+                self.assertNotIn("candidate", text)
+
     def test_read_tpc_scan_ad107_4060l(self):
         regs = {
             0x0000_0000: 0x1970_00A1,
@@ -404,6 +451,12 @@ class TpcScanReadTests(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("46-SM SKU", text)
         self.assertIn("23/24 TPC active = 46/48 SM", text)
+        for mask in (0x41, 0xBADF_5040):
+            with self.subTest(mask=hex(mask)):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.mod.dump_tpc(FakeBar({**regs, 0x0082_0C1C: mask}))
+                self.assertNotIn("46-SM SKU", out.getvalue())
 
 
 class Tu11xUnlockVerdictTests(unittest.TestCase):
@@ -534,6 +587,20 @@ class TuringTpcScanTests(unittest.TestCase):
         self.assertIn("GPC disabled", gpc0)
         self.assertEqual(gpc0.count("[DEF]"), 1)
         self.assertEqual(gpc0.count("[OFF]"), 5)
+
+    def test_unreadable_tu102_gpc_mask_keeps_raw_rows_only(self):
+        regs = {**self.regs, 0x0002_1C1C: 0xFFFF_FFFF}
+        for render in (self.mod.dump_tpc, self.mod.print_turing_pipeline_check):
+            with self.subTest(report=render.__name__):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    render(FakeBar(regs))
+                text = out.getvalue()
+                self.assertIn("[FAIL] TPC reverse shadow: STAT_GPC unreadable", text)
+                self.assertIn("STAT_GPC=0xffffffff [unreadable]", text)
+                self.assertIn("GPC1   0x00000010", text)
+                self.assertNotIn("active_tpcs=", text)
+                self.assertNotIn("cuts:", text)
 
     def test_dump_tpc_tu102_ssdiag_table_and_reverse_shadow(self):
         out = io.StringIO()

@@ -197,6 +197,11 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   RECONF cuts `[REC]` (orange; Ampere/Ada `RECONF & ~OVR`), protected defects
   `[DEF]` and unreadable/absent slots, using the 12-slot Ada DEF/CP/RECONF map
   (GPC7..11 relocated; see below). The write path itself is out of scope.
+  If the whole-GPC mask (`STATUS_OPT_GPC`, printed as `STAT_GPC`) reads
+  `0xbadfxxxx` or `0xffffffff`, the scan retains the raw words and withholds
+  the matrix, active counts and cut classification. The pipeline marks the
+  TPC scan as failed because it cannot distinguish a disabled GPC from
+  individual TPC cuts.
   The matrix resolves the `STATUS = OPT | (RECONF & ~OVR) | CTRL` layer for
   Ampere/Ada by reading per-GPC `OPT_TPC_GPC_RECONFIG` (`0x820788+4g` for
   GPC0..5, then `0x820B94, 0x821218, 0x82121C, 0x821238, 0x82123C, 0x82125C`
