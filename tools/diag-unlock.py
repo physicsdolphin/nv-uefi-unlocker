@@ -4935,6 +4935,221 @@ def print_core_debug_block(bar):
     return can
 
 
+def ampere_barrier_telemetry_lines(bar):
+    """Read-only Ampere (GA10x/GA100) barrier, PRI-ring, and PMGR I2C/GPIO
+    telemetry for issue #169. Strictly skips 0x825c00..0x825fff (KFUSE_KEYS)."""
+    def fmt_word(v):
+        b = _badf_bucket(v)
+        return f"0x{v:08x}[{b}]" if b else f"0x{v:08x}"
+
+    lines = ["--- ampere barrier telemetry (issue #169; read-only) ---"]
+
+    sec_mon = bar.rd(0x0082_5800)
+    b = _badf_bucket(sec_mon)
+    if b:
+        sec_mon_note = f"[{b}]"
+    else:
+        bits = sec_mon & 0x7
+        if bits == 0:
+            sec_mon_note = "(CLEAN)"
+        else:
+            flags = []
+            if bits & 1:
+                flags.append("bit0(0x2e9)")
+            if bits & 2:
+                flags.append("bit1(_FUSE_SCPM/0x2ef)")
+            if bits & 4:
+                flags.append("bit2(0x2f0)")
+            sec_mon_note = f"(FAULT bits=0x{bits:x}: {','.join(flags)})"
+    scpm_ctrl = bar.rd(0x0082_5894)
+    scpm_mon = bar.rd(0x0082_5898)
+    lines.append(
+        f"  SEC_MON 0x00825800 = 0x{sec_mon:08x} {sec_mon_note}"
+        f"   SCPM_CTRL 0x00825894 = {fmt_word(scpm_ctrl)}"
+        f"   SCPM_MON 0x00825898 = {fmt_word(scpm_mon)}"
+    )
+
+    pod_ctrl = bar.rd(0x0082_589c)
+    pod_mon = bar.rd(0x0082_58a0)
+    sec_mon_plm = bar.rd(0x0082_3b1c)
+    b = _badf_bucket(sec_mon_plm)
+    sec_mon_plm_note = f"[{b}]" if b else f"({decode_plm(sec_mon_plm)})"
+    lines.append(
+        f"  POD_CTRL 0x0082589c = {fmt_word(pod_ctrl)}"
+        f"   POD_MON 0x008258a0 = {fmt_word(pod_mon)}"
+        f"   SEC_MON_PLM 0x00823b1c = 0x{sec_mon_plm:08x} {sec_mon_plm_note}"
+    )
+
+    ext_vals = []
+    open_plms = []
+    for i in range(8):
+        off = 0x0082_3b00 + i * 4
+        v = bar.rd(off)
+        ext_vals.append(f"0x{v:08x}")
+        if v == 0xFFFF_FFFF:
+            open_plms.append(f"0x{off:06x}")
+    open_desc = ",".join(open_plms) if open_plms else "none"
+    lines.append(f"  EXT_PLM 0x00823b00..1c: {' '.join(ext_vals)} [open: {open_desc}]")
+
+    handoff = bar.rd(0x0011_839c)
+    b = _badf_bucket(handoff)
+    if b:
+        handoff_note = f"[{b}]"
+    else:
+        lo8 = handoff & 0xFF
+        state = {0xFF: "GFW_DONE", 0x01: "STAGE0", 0x00: "PRE_STAGE0(0xba)"}.get(lo8, "other")
+        handoff_note = f"(lo8=0x{lo8:02x} {state})"
+    fpf_u9 = bar.rd(0x0082_41e0)
+    lines.append(
+        f"  PGC6_AON_HANDOFF 0x0011839c = 0x{handoff:08x} {handoff_note}"
+        f"   FPF_GSP_UCODE9 0x008241e0 = {fmt_word(fpf_u9)}"
+    )
+
+    pgood = [fmt_word(bar.rd(0x0011_8020 + i * 4)) for i in range(4)]
+    bsi_ovr_a = bar.rd(0x0011_82ac)
+    bsi_ovr_b = bar.rd(0x0011_82b0)
+    lines.append(
+        f"  BSI_PGOOD 0x00118020..2c: {' '.join(pgood)}"
+        f"   BSI_OVR 0x001182ac/b0: {fmt_word(bsi_ovr_a)} {fmt_word(bsi_ovr_b)}"
+    )
+
+    scr05 = bar.rd(0x0000_1414)
+    scr21 = bar.rd(0x0000_1454)
+    scr25 = bar.rd(0x0000_1464)
+    b = _badf_bucket(scr21)
+    scr21_str = f"0x{scr21:08x}[{b}]" if b else f"0x{scr21:08x}(sb_err=0x{scr21 & 0xFFFF:04x})"
+    lines.append(
+        f"  PBUS_SCRATCH[05/21/25] 0x1414/1454/1464: {fmt_word(scr05)} / {scr21_str} / {fmt_word(scr25)}"
+    )
+
+    wr_rom = bar.rd(0x0082_0164)
+    wr_ctrl = bar.rd(0x0082_05b4)
+    wr_dbg = bar.rd(0x0082_0b7c)
+    lines.append(
+        f"  FUSE_WR_SEC: PMGR_ROM(0x820164)={fmt_word(wr_rom)}"
+        f" FUSE_CTRL(0x8205b4)={fmt_word(wr_ctrl)}"
+        f" DEBUGCTRL(0x820b7c)={fmt_word(wr_dbg)}"
+    )
+
+    boot0 = bar.rd(0x0000_0000)
+    die = die_by_boot0(boot0)
+    ptop_gpc = bar.rd(PTOP_SCAL_NUM_GPCS)
+    if die is not None:
+        gpc_slots = len(die["widths"])
+    elif _badf_bucket(ptop_gpc) is None and 1 <= ptop_gpc <= 8:
+        gpc_slots = ptop_gpc
+    else:
+        gpc_slots = 6
+    ppriv_raw = []
+    ppriv_parts = []
+    for g in range(gpc_slots):
+        v = bar.rd(0x0012_4054 + g * 0x800)
+        ppriv_raw.append(v)
+        b = _badf_bucket(v)
+        if b:
+            ppriv_parts.append(f"GPC{g}=0x{v:08x}[{b}]")
+        elif v < 16:
+            ppriv_parts.append(f"GPC{g}={v}(tpc={v + 1})")
+        else:
+            ppriv_parts.append(f"GPC{g}=0x{v:08x}")
+    lines.append(
+        f"  PPRIV_GPC_TPC 0x00124054+0x800*g (physical-GPC indexed, active_tpc-1): {' '.join(ppriv_parts)}"
+    )
+
+    stat_gpc = bar.rd(AMPADA_STATUS_OPT_GPC)
+    if die is None:
+        check_line = "  PPRIV_GPC_TPC_CHECK: SKIPPED (unknown die layout)"
+    elif _badf_bucket(stat_gpc) is not None or stat_gpc == 0xFFFF_FFFF:
+        check_line = "  PPRIV_GPC_TPC_CHECK: SKIPPED (STATUS_OPT_GPC unreadable)"
+    else:
+        active_ok = active_total = dis_ok = dis_total = 0
+        unreadable_status = False
+        mismatches = []
+        for g, w in enumerate(die["widths"]):
+            pv = ppriv_raw[g]
+            if (stat_gpc >> g) & 1:
+                dis_total += 1
+                if _badf_bucket(pv) == "FLOORSWEPT":
+                    dis_ok += 1
+                else:
+                    mismatches.append(f"GPC{g}(disabled,got={fmt_word(pv)})")
+            else:
+                active_total += 1
+                st = bar.rd(0x0082_0c38 + g * 4)
+                if _badf_bucket(st) is not None or st == 0xFFFF_FFFF:
+                    unreadable_status = True
+                    continue
+                mask = (1 << w) - 1
+                exp_tpc = max(0, w - (st & mask).bit_count())
+                if _badf_bucket(pv) is None and pv < 16 and pv + 1 == exp_tpc:
+                    active_ok += 1
+                else:
+                    mismatches.append(f"GPC{g}(exp_tpc={exp_tpc},got={fmt_word(pv)})")
+        if mismatches:
+            check_line = f"  PPRIV_GPC_TPC_CHECK: MISMATCH ({', '.join(mismatches)})"
+        elif unreadable_status:
+            check_line = "  PPRIV_GPC_TPC_CHECK: SKIPPED (STATUS_OPT_TPC_GPC unreadable)"
+        else:
+            check_line = (
+                f"  PPRIV_GPC_TPC_CHECK: MATCH ({active_ok}/{active_total} active GPCs match"
+                f" STATUS_OPT_TPC_GPC, {dis_ok}/{dis_total} disabled GPCs floorswept)"
+            )
+    lines.append(check_line)
+
+    open_i2c = 0
+    non_open_i2c = []
+    for p in range(10):
+        off = 0x0000_d7a0 + p * 4
+        v = bar.rd(off)
+        if v == 0xFFFF_FFFF:
+            open_i2c += 1
+        else:
+            non_open_i2c.append(f"I2C{p}(0x{off:08x})={fmt_word(v)}")
+    non_open_desc = f"[{' '.join(non_open_i2c)}]" if non_open_i2c else "none"
+    lines.append(
+        f"  PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): open={open_i2c}/10 non-open={non_open_desc}"
+    )
+
+    active_buses = []
+    for p in range(10):
+        timing = bar.rd(0x0000_d008 + p * 0x20)
+        ovr = bar.rd(0x0000_d014 + p * 0x20)
+        timing_active = _badf_bucket(timing) is None and timing not in (0, 0x0001_010E)
+        ovr_pullup = _badf_bucket(ovr) is None and (ovr & 0x30) != 0
+        if timing_active or ovr_pullup:
+            fields = []
+            if timing_active:
+                fields.append(f"t=0x{timing:08x}")
+            if _badf_bucket(ovr) is None:
+                fields.append(f"ovr=0x{ovr & 0xFF:02x}")
+                if (ovr & 0x04) == 0:
+                    fields.append("HW")
+            else:
+                fields.append(f"ovr={fmt_word(ovr)}")
+            active_buses.append(f"p{p}({','.join(fields)})")
+    active_bus_desc = f"[{' '.join(active_buses)}]" if active_buses else "none"
+    lines.append(
+        f"  PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active={active_bus_desc}"
+    )
+
+    gpio0 = bar.rd(0x0002_1200)
+    b = _badf_bucket(gpio0)
+    if b:
+        gpio0_note = f"[{b}]"
+    else:
+        sel = gpio0 & 0xFF
+        out_val = (gpio0 >> 12) & 1
+        out_en = (gpio0 >> 13) & 1
+        sel_name = " VID_PWM" if sel == 0x5D else ""
+        gpio0_note = f"(sel=0x{sel:02x}{sel_name} out_en={out_en} out={out_val})"
+    lines.append(f"  GPIO0_OUTPUT_CNTL 0x00021200 = 0x{gpio0:08x} {gpio0_note}")
+    lines.append(
+        "  note: read-only Ampere barrier surface (0x825c00..0x825fff KFUSE deliberately skipped);"
+        " PRI ring 0x124054+0x800*g is physical-GPC indexed"
+    )
+    return lines
+
+
 def report(bar, tag="", devpath=None):
     boot0 = bar.rd(0x0)
     fam, regs = family_of(boot0)
@@ -5289,6 +5504,9 @@ def report(bar, tag="", devpath=None):
     print("  note: ga100 offsets, NV_FUSE_OPT_ prefix dropped; badf5040 = PL0-blocked (exists-behind-PLM OR")
     print("  cross-block absence - the filter precedes decode); plain value = GA100 semantics;"
           " ffffffff/badf1100 = not decoded here")
+    if fam == "ampere":
+        for line in ampere_barrier_telemetry_lines(bar):
+            print(line)
     if fam == "turing":
         # Mirror-round verdict (2026-11-11): on Turing the GA100-layout option
         # VALUES live at -0x7FF000 (the #187/TU104 bank); 0x820xxx is a

@@ -11743,6 +11743,286 @@ fn print_rebar_check(drv: &dyn Phys, g: &Gpu) {
     println!("  [{}] ReBAR: {rebar_detail}", ok(rebar_ok));
 }
 
+/// Read-only Ampere (GA10x/GA100) barrier, PRI-ring, and PMGR I2C/GPIO
+/// telemetry for issue #169. Strictly skips 0x825c00..0x825fff (KFUSE_KEYS).
+fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
+    let fmt_word = |v: u32| -> String {
+        match badf_bucket(v) {
+            Some(b) => format!("0x{v:08x}[{b}]"),
+            None => format!("0x{v:08x}"),
+        }
+    };
+    let mut lines = Vec::new();
+    lines.push("--- ampere barrier telemetry (issue #169; read-only) ---".to_string());
+
+    let sec_mon = rd(0x0082_5800);
+    let sec_mon_note = match badf_bucket(sec_mon) {
+        Some(b) => format!("[{b}]"),
+        None => {
+            let bits = sec_mon & 0x7;
+            if bits == 0 {
+                "(CLEAN)".to_string()
+            } else {
+                let mut flags = Vec::new();
+                if (bits & 1) != 0 {
+                    flags.push("bit0(0x2e9)");
+                }
+                if (bits & 2) != 0 {
+                    flags.push("bit1(_FUSE_SCPM/0x2ef)");
+                }
+                if (bits & 4) != 0 {
+                    flags.push("bit2(0x2f0)");
+                }
+                format!("(FAULT bits=0x{bits:x}: {})", flags.join(","))
+            }
+        }
+    };
+    let scpm_ctrl = rd(0x0082_5894);
+    let scpm_mon = rd(0x0082_5898);
+    lines.push(format!(
+        "  SEC_MON 0x00825800 = 0x{sec_mon:08x} {sec_mon_note}   SCPM_CTRL 0x00825894 = {}   SCPM_MON 0x00825898 = {}",
+        fmt_word(scpm_ctrl),
+        fmt_word(scpm_mon)
+    ));
+
+    let pod_ctrl = rd(0x0082_589c);
+    let pod_mon = rd(0x0082_58a0);
+    let sec_mon_plm = rd(0x0082_3b1c);
+    let sec_mon_plm_note = match badf_bucket(sec_mon_plm) {
+        Some(b) => format!("[{b}]"),
+        None => format!("({})", decode_plm(sec_mon_plm)),
+    };
+    lines.push(format!(
+        "  POD_CTRL 0x0082589c = {}   POD_MON 0x008258a0 = {}   SEC_MON_PLM 0x00823b1c = 0x{sec_mon_plm:08x} {sec_mon_plm_note}",
+        fmt_word(pod_ctrl),
+        fmt_word(pod_mon)
+    ));
+
+    let mut ext_vals = Vec::with_capacity(8);
+    let mut open_plms = Vec::new();
+    for i in 0..8u32 {
+        let off = 0x0082_3b00 + i * 4;
+        let v = rd(off);
+        ext_vals.push(format!("0x{v:08x}"));
+        if v == 0xFFFF_FFFF {
+            open_plms.push(format!("0x{off:06x}"));
+        }
+    }
+    let open_desc = if open_plms.is_empty() {
+        "none".to_string()
+    } else {
+        open_plms.join(",")
+    };
+    lines.push(format!(
+        "  EXT_PLM 0x00823b00..1c: {} [open: {open_desc}]",
+        ext_vals.join(" ")
+    ));
+
+    let handoff = rd(0x0011_839c);
+    let handoff_note = match badf_bucket(handoff) {
+        Some(b) => format!("[{b}]"),
+        None => {
+            let lo8 = handoff & 0xff;
+            let state = match lo8 {
+                0xff => "GFW_DONE",
+                0x01 => "STAGE0",
+                0x00 => "PRE_STAGE0(0xba)",
+                _ => "other",
+            };
+            format!("(lo8=0x{lo8:02x} {state})")
+        }
+    };
+    let fpf_u9 = rd(0x0082_41e0);
+    lines.push(format!(
+        "  PGC6_AON_HANDOFF 0x0011839c = 0x{handoff:08x} {handoff_note}   FPF_GSP_UCODE9 0x008241e0 = {}",
+        fmt_word(fpf_u9)
+    ));
+
+    let pgood: Vec<String> = (0..4u32)
+        .map(|i| fmt_word(rd(0x0011_8020 + i * 4)))
+        .collect();
+    let bsi_ovr_a = rd(0x0011_82ac);
+    let bsi_ovr_b = rd(0x0011_82b0);
+    lines.push(format!(
+        "  BSI_PGOOD 0x00118020..2c: {}   BSI_OVR 0x001182ac/b0: {} {}",
+        pgood.join(" "),
+        fmt_word(bsi_ovr_a),
+        fmt_word(bsi_ovr_b)
+    ));
+
+    let scr05 = rd(0x0000_1414);
+    let scr21 = rd(0x0000_1454);
+    let scr25 = rd(0x0000_1464);
+    let scr21_str = match badf_bucket(scr21) {
+        Some(b) => format!("0x{scr21:08x}[{b}]"),
+        None => format!("0x{scr21:08x}(sb_err=0x{:04x})", scr21 & 0xffff),
+    };
+    lines.push(format!(
+        "  PBUS_SCRATCH[05/21/25] 0x1414/1454/1464: {} / {scr21_str} / {}",
+        fmt_word(scr05),
+        fmt_word(scr25)
+    ));
+
+    let wr_rom = rd(0x0082_0164);
+    let wr_ctrl = rd(0x0082_05b4);
+    let wr_dbg = rd(0x0082_0b7c);
+    lines.push(format!(
+        "  FUSE_WR_SEC: PMGR_ROM(0x820164)={} FUSE_CTRL(0x8205b4)={} DEBUGCTRL(0x820b7c)={}",
+        fmt_word(wr_rom),
+        fmt_word(wr_ctrl),
+        fmt_word(wr_dbg)
+    ));
+
+    let boot0 = rd(0x0000_0000);
+    let die = die_by_boot0(boot0);
+    let ptop_gpc = rd(PTOP_SCAL_NUM_GPCS);
+    let gpc_slots = if let Some(d) = die {
+        d.widths.len()
+    } else if badf_bucket(ptop_gpc).is_none() && (1..=8).contains(&ptop_gpc) {
+        ptop_gpc as usize
+    } else {
+        6
+    };
+    let mut ppriv_raw = Vec::with_capacity(gpc_slots);
+    let mut ppriv_parts = Vec::with_capacity(gpc_slots);
+    for g in 0..gpc_slots {
+        let v = rd(0x0012_4054 + (g as u32) * 0x800);
+        ppriv_raw.push(v);
+        match badf_bucket(v) {
+            Some(b) => ppriv_parts.push(format!("GPC{g}=0x{v:08x}[{b}]")),
+            None if v < 16 => ppriv_parts.push(format!("GPC{g}={v}(tpc={})", v + 1)),
+            None => ppriv_parts.push(format!("GPC{g}=0x{v:08x}")),
+        }
+    }
+    lines.push(format!(
+        "  PPRIV_GPC_TPC 0x00124054+0x800*g (physical-GPC indexed, active_tpc-1): {}",
+        ppriv_parts.join(" ")
+    ));
+
+    let stat_gpc = rd(AMPADA_STATUS_OPT_GPC);
+    let check_line = if let Some(d) = die {
+        if badf_bucket(stat_gpc).is_some() || stat_gpc == 0xFFFF_FFFF {
+            "  PPRIV_GPC_TPC_CHECK: SKIPPED (STATUS_OPT_GPC unreadable)".to_string()
+        } else {
+            let mut active_ok = 0usize;
+            let mut active_total = 0usize;
+            let mut dis_ok = 0usize;
+            let mut dis_total = 0usize;
+            let mut unreadable_status = false;
+            let mut mismatches = Vec::new();
+            for (g, &w) in d.widths.iter().enumerate() {
+                let pv = ppriv_raw[g];
+                let gpc_off = ((stat_gpc >> g) & 1) != 0;
+                if gpc_off {
+                    dis_total += 1;
+                    if badf_bucket(pv) == Some("FLOORSWEPT") {
+                        dis_ok += 1;
+                    } else {
+                        mismatches.push(format!("GPC{g}(disabled,got={})", fmt_word(pv)));
+                    }
+                } else {
+                    active_total += 1;
+                    let st = rd(0x0082_0c38 + (g as u32) * 4);
+                    if badf_bucket(st).is_some() || st == 0xFFFF_FFFF {
+                        unreadable_status = true;
+                        continue;
+                    }
+                    let mask = (1u32 << w) - 1;
+                    let exp_tpc = (w as u32).saturating_sub((st & mask).count_ones());
+                    if badf_bucket(pv).is_none() && pv < 16 && pv + 1 == exp_tpc {
+                        active_ok += 1;
+                    } else {
+                        mismatches.push(format!("GPC{g}(exp_tpc={exp_tpc},got={})", fmt_word(pv)));
+                    }
+                }
+            }
+            if !mismatches.is_empty() {
+                format!("  PPRIV_GPC_TPC_CHECK: MISMATCH ({})", mismatches.join(", "))
+            } else if unreadable_status {
+                "  PPRIV_GPC_TPC_CHECK: SKIPPED (STATUS_OPT_TPC_GPC unreadable)".to_string()
+            } else {
+                format!(
+                    "  PPRIV_GPC_TPC_CHECK: MATCH ({active_ok}/{active_total} active GPCs match STATUS_OPT_TPC_GPC, {dis_ok}/{dis_total} disabled GPCs floorswept)"
+                )
+            }
+        }
+    } else {
+        "  PPRIV_GPC_TPC_CHECK: SKIPPED (unknown die layout)".to_string()
+    };
+    lines.push(check_line);
+
+    let mut open_i2c = 0usize;
+    let mut non_open_i2c = Vec::new();
+    for p in 0..10u32 {
+        let off = 0x0000_d7a0 + p * 4;
+        let v = rd(off);
+        if v == 0xFFFF_FFFF {
+            open_i2c += 1;
+        } else {
+            non_open_i2c.push(format!("I2C{p}(0x{off:08x})={}", fmt_word(v)));
+        }
+    }
+    let non_open_desc = if non_open_i2c.is_empty() {
+        "none".to_string()
+    } else {
+        format!("[{}]", non_open_i2c.join(" "))
+    };
+    lines.push(format!(
+        "  PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): open={open_i2c}/10 non-open={non_open_desc}"
+    ));
+
+    let mut active_buses = Vec::new();
+    for p in 0..10u32 {
+        let timing = rd(0x0000_d008 + p * 0x20);
+        let ovr = rd(0x0000_d014 + p * 0x20);
+        let timing_active = badf_bucket(timing).is_none() && timing != 0 && timing != 0x0001_010e;
+        let ovr_pullup = badf_bucket(ovr).is_none() && (ovr & 0x30) != 0;
+        if timing_active || ovr_pullup {
+            let mut fields = Vec::new();
+            if timing_active {
+                fields.push(format!("t=0x{timing:08x}"));
+            }
+            if badf_bucket(ovr).is_none() {
+                fields.push(format!("ovr=0x{:02x}", ovr & 0xff));
+                if (ovr & 0x04) == 0 {
+                    fields.push("HW".to_string());
+                }
+            } else {
+                fields.push(format!("ovr={}", fmt_word(ovr)));
+            }
+            active_buses.push(format!("p{p}({})", fields.join(",")));
+        }
+    }
+    let active_bus_desc = if active_buses.is_empty() {
+        "none".to_string()
+    } else {
+        format!("[{}]", active_buses.join(" "))
+    };
+    lines.push(format!(
+        "  PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active={active_bus_desc}"
+    ));
+
+    let gpio0 = rd(0x0002_1200);
+    let gpio0_note = match badf_bucket(gpio0) {
+        Some(b) => format!("[{b}]"),
+        None => {
+            let sel = gpio0 & 0xff;
+            let out = (gpio0 >> 12) & 1;
+            let out_en = (gpio0 >> 13) & 1;
+            let sel_name = if sel == 0x5d { " VID_PWM" } else { "" };
+            format!("(sel=0x{sel:02x}{sel_name} out_en={out_en} out={out})")
+        }
+    };
+    lines.push(format!(
+        "  GPIO0_OUTPUT_CNTL 0x00021200 = 0x{gpio0:08x} {gpio0_note}"
+    ));
+    lines.push(
+        "  note: read-only Ampere barrier surface (0x825c00..0x825fff KFUSE deliberately skipped); PRI ring 0x124054+0x800*g is physical-GPC indexed"
+            .to_string(),
+    );
+    lines
+}
+
 fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     // PMC_BOOT_0 (BAR0 offset 0) gates the GA100-only read-only verdicts.
     let die_id = (rd(0) >> 20) & 0xfff;
@@ -12540,6 +12820,11 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     }
     println!("  note: ga100 offsets, NV_FUSE_OPT_ prefix dropped; badf5040 = word exists behind a PLM,");
     println!("  plain value = read it with GA100 semantics, ffffffff/badf1100 = not decoded here (AD10x fuse-PLM relocation precedent)");
+    if fam == "ampere" {
+        for line in ampere_barrier_telemetry_lines(rd) {
+            println!("{line}");
+        }
+    }
     if fam == "turing" {
         // Mirror-round verdict: on TU106 the GA100-layout option VALUES live at
         // -0x7FF000 (the #187/TU104 bank), while 0x820xxx decodes a surface whose
@@ -21243,6 +21528,93 @@ mod tests {
             _ => 0,
         };
         dump_debug(&rd, "ada");
+    }
+
+    #[test]
+    fn ampere_barrier_telemetry_ga104_2487_matches_physical_pri_ring_and_i2c_surface() {
+        let rd = |off: u32| {
+            assert!(
+                !(0x0082_5c00..=0x0082_5fff).contains(&off),
+                "KFUSE aperture 0x{off:08x} must never be read"
+            );
+            match off {
+                0x0000_0000 => 0xb740_00a1, // GA104 (6 GPC x 4 TPC)
+                0x0082_0c1c => 0x0000_0043, // GPC0/1 disabled
+                0x0082_0c40 | 0x0082_0c44 => 0x0000_0031, // GPC2/3: 3 active TPC
+                0x0082_0c48 | 0x0082_0c4c => 0x0000_0030, // GPC4/5: 4 active TPC
+                0x0082_5800 => 0x0000_0000,
+                0x0082_5894 => 0x3000_0711,
+                0x0082_5898 => 0x0000_0000,
+                0x0082_589c => 0x0000_0000,
+                0x0082_58a0 => 0x0402_ab21,
+                0x0082_3b00 => 0x0000_4b8f,
+                0x0082_3b0c => 0xffff_ffcf,
+                0x0082_3b14 => 0xffff_ffff,
+                0x0082_3b04 | 0x0082_3b08 | 0x0082_3b10 | 0x0082_3b18 | 0x0082_3b1c => 0xffff_ff8f,
+                0x0011_839c => 0x0000_00ff,
+                0x0082_41e0 => 0x0000_0003,
+                0x0011_8020 => 0x0000_0001,
+                0x0011_8024 => 0x0000_1111,
+                0x0011_8028 => 0x0000_0001,
+                0x0011_802c => 0x0000_0010,
+                0x0011_82ac | 0x0011_82b0 => 0xbadf_5108,
+                0x0000_1414 => 0x0000_8000,
+                0x0000_1454 => 0x0000_0000,
+                0x0000_1464 => 0x0014_0000,
+                0x0082_0164 | 0x0082_0b7c => 0x0000_0001,
+                0x0082_05b4 => 0x0000_0000,
+                0x0012_4054 => 0xbadf_2020,
+                0x0012_4854 => 0xbadf_2021,
+                0x0012_5054 | 0x0012_5854 => 2,
+                0x0012_6054 | 0x0012_6854 => 3,
+                0x0000_d7a8 => 0x8014_ffcf,
+                0x0000_d7a0..=0x0000_d7c4 => 0xffff_ffff,
+                0x0000_d048 => 0x010a_011d,
+                0x0000_d0a8 => 0x0178_011d,
+                o if (0x0000_d008..=0x0000_d128).contains(&o) && (o - 0x0000_d008) % 0x20 == 0 => {
+                    0x0001_010e
+                }
+                0x0000_d014 | 0x0000_d034 | 0x0000_d0b4 => 0x0000_0037,
+                0x0000_d054 => 0x0000_0033,
+                o if (0x0000_d014..=0x0000_d134).contains(&o) && (o - 0x0000_d014) % 0x20 == 0 => {
+                    0x0000_0007
+                }
+                0x0002_1200 => 0x0000_205d,
+                _ => 0,
+            }
+        };
+        let out = ampere_barrier_telemetry_lines(&rd).join("\n");
+        assert!(out.contains("SEC_MON 0x00825800 = 0x00000000 (CLEAN)"));
+        assert!(out.contains("SCPM_CTRL 0x00825894 = 0x30000711"));
+        assert!(out.contains("POD_MON 0x008258a0 = 0x0402ab21"));
+        assert!(out.contains("SEC_MON_PLM 0x00823b1c = 0xffffff8f (closed (stock))"));
+        assert!(out.contains("[open: 0x823b14]"));
+        assert!(out.contains("PGC6_AON_HANDOFF 0x0011839c = 0x000000ff (lo8=0xff GFW_DONE)"));
+        assert!(out.contains("GPC0=0xbadf2020[FLOORSWEPT] GPC1=0xbadf2021[FLOORSWEPT] GPC2=2(tpc=3) GPC3=2(tpc=3) GPC4=3(tpc=4) GPC5=3(tpc=4)"));
+        assert!(out.contains("PPRIV_GPC_TPC_CHECK: MATCH (4/4 active GPCs match STATUS_OPT_TPC_GPC, 2/2 disabled GPCs floorswept)"));
+        assert!(out.contains("open=9/10 non-open=[I2C2(0x0000d7a8)=0x8014ffcf]"));
+        assert!(out.contains("p2(t=0x010a011d,ovr=0x33,HW)"));
+        assert!(out.contains("GPIO0_OUTPUT_CNTL 0x00021200 = 0x0000205d (sel=0x5d VID_PWM out_en=1 out=0)"));
+    }
+
+    #[test]
+    fn ampere_barrier_telemetry_flags_scpm_fault_and_pri_ring_mismatch() {
+        let rd = |off: u32| match off {
+            0x0000_0000 => 0xb740_00a1,
+            0x0082_0c1c => 0x0000_0000, // all 6 GPC active
+            0x0082_0c38..=0x0082_0c4c => 0x0000_0030, // 4 TPC each expected
+            0x0082_5800 => 0x0000_0006, // _FUSE_SCPM + bit2 fault
+            0x0011_839c => 0x0000_0000, // PRE_STAGE0 -> 0xba
+            0x0000_1454 => 0x0000_00ba, // SB_ERR_CODE=0x00ba
+            0x0012_4054 => 2, // disagrees with 4 TPC expected (exp=4, got=2->tpc=3)
+            0x0012_4854 | 0x0012_5054 | 0x0012_5854 | 0x0012_6054 | 0x0012_6854 => 3,
+            _ => 0,
+        };
+        let out = ampere_barrier_telemetry_lines(&rd).join("\n");
+        assert!(out.contains("SEC_MON 0x00825800 = 0x00000006 (FAULT bits=0x6: bit1(_FUSE_SCPM/0x2ef),bit2(0x2f0))"));
+        assert!(out.contains("PGC6_AON_HANDOFF 0x0011839c = 0x00000000 (lo8=0x00 PRE_STAGE0(0xba))"));
+        assert!(out.contains("0x000000ba(sb_err=0x00ba)"));
+        assert!(out.contains("PPRIV_GPC_TPC_CHECK: MISMATCH (GPC0(exp_tpc=4,got=0x00000002))"));
     }
 
     #[test]

@@ -835,6 +835,108 @@ class TopologyTests(unittest.TestCase):
         self.assertNotIn("slot11(GPC", out2)
         self.assertIn("cols = dense unit0..10", out2)
 
+    def test_ampere_barrier_telemetry_ga104_2487_matches_physical_pri_ring_and_i2c(self):
+        mod = self.mod
+
+        class GuardedBar(FakeBar):
+            def rd(self, off):
+                assert not (0x0082_5C00 <= off <= 0x0082_5FFF), f"KFUSE read {off:#x}"
+                return super().rd(off)
+
+        regs = {
+            0x0000_0000: 0xB740_00A1,
+            mod.AMPADA_STATUS_OPT_GPC: 0x0000_0043,
+            0x0082_0C40: 0x31,
+            0x0082_0C44: 0x31,
+            0x0082_0C48: 0x30,
+            0x0082_0C4C: 0x30,
+            0x0082_5800: 0x0000_0000,
+            0x0082_5894: 0x3000_0711,
+            0x0082_5898: 0x0000_0000,
+            0x0082_589C: 0x0000_0000,
+            0x0082_58A0: 0x0402_AB21,
+            0x0082_3B00: 0x0000_4B8F,
+            0x0082_3B04: 0xFFFF_FF8F,
+            0x0082_3B08: 0xFFFF_FF8F,
+            0x0082_3B0C: 0xFFFF_FFCF,
+            0x0082_3B10: 0xFFFF_FF8F,
+            0x0082_3B14: 0xFFFF_FFFF,
+            0x0082_3B18: 0xFFFF_FF8F,
+            0x0082_3B1C: 0xFFFF_FF8F,
+            0x0011_839C: 0x0000_00FF,
+            0x0082_41E0: 0x0000_0003,
+            0x0011_8020: 0x0000_0001,
+            0x0011_8024: 0x0000_1111,
+            0x0011_8028: 0x0000_0001,
+            0x0011_802C: 0x0000_0010,
+            0x0011_82AC: 0xBADF_5108,
+            0x0011_82B0: 0xBADF_5108,
+            0x0000_1414: 0x0000_8000,
+            0x0000_1454: 0x0000_0000,
+            0x0000_1464: 0x0014_0000,
+            0x0082_0164: 0x0000_0001,
+            0x0082_05B4: 0x0000_0000,
+            0x0082_0B7C: 0x0000_0001,
+            0x0012_4054: 0xBADF_2020,
+            0x0012_4854: 0xBADF_2021,
+            0x0012_5054: 2,
+            0x0012_5854: 2,
+            0x0012_6054: 3,
+            0x0012_6854: 3,
+            0x0002_1200: 0x0000_205D,
+        }
+        for p in range(10):
+            regs[0x0000_D7A0 + 4 * p] = 0x8014_FFCF if p == 2 else 0xFFFF_FFFF
+            regs[0x0000_D008 + 0x20 * p] = 0x0001_010E
+            regs[0x0000_D014 + 0x20 * p] = 0x0000_0007
+        regs[0x0000_D048] = 0x010A_011D
+        regs[0x0000_D0A8] = 0x0178_011D
+        regs[0x0000_D014] = 0x0000_0037
+        regs[0x0000_D034] = 0x0000_0037
+        regs[0x0000_D054] = 0x0000_0033
+        regs[0x0000_D0B4] = 0x0000_0037
+
+        out = "\n".join(mod.ampere_barrier_telemetry_lines(GuardedBar(regs)))
+        self.assertIn("SEC_MON 0x00825800 = 0x00000000 (CLEAN)", out)
+        self.assertIn("SCPM_CTRL 0x00825894 = 0x30000711", out)
+        self.assertIn("POD_MON 0x008258a0 = 0x0402ab21", out)
+        self.assertIn("SEC_MON_PLM 0x00823b1c = 0xffffff8f (closed (stock))", out)
+        self.assertIn("[open: 0x823b14]", out)
+        self.assertIn("PGC6_AON_HANDOFF 0x0011839c = 0x000000ff (lo8=0xff GFW_DONE)", out)
+        self.assertIn(
+            "GPC0=0xbadf2020[FLOORSWEPT] GPC1=0xbadf2021[FLOORSWEPT] "
+            "GPC2=2(tpc=3) GPC3=2(tpc=3) GPC4=3(tpc=4) GPC5=3(tpc=4)",
+            out,
+        )
+        self.assertIn(
+            "PPRIV_GPC_TPC_CHECK: MATCH (4/4 active GPCs match STATUS_OPT_TPC_GPC, "
+            "2/2 disabled GPCs floorswept)",
+            out,
+        )
+        self.assertIn("open=9/10 non-open=[I2C2(0x0000d7a8)=0x8014ffcf]", out)
+        self.assertIn("p2(t=0x010a011d,ovr=0x33,HW)", out)
+        self.assertIn("GPIO0_OUTPUT_CNTL 0x00021200 = 0x0000205d (sel=0x5d VID_PWM out_en=1 out=0)", out)
+
+    def test_ampere_barrier_telemetry_flags_scpm_fault_and_pri_ring_mismatch(self):
+        mod = self.mod
+        regs = {
+            0x0000_0000: 0xB740_00A1,
+            mod.AMPADA_STATUS_OPT_GPC: 0x0000_0000,
+            0x0082_5800: 0x0000_0006,
+            0x0011_839C: 0x0000_0000,
+            0x0000_1454: 0x0000_00BA,
+            0x0012_4054: 2,
+        }
+        for g in range(6):
+            regs[0x0082_0C38 + 4 * g] = 0x30
+            if g > 0:
+                regs[0x0012_4054 + 0x800 * g] = 3
+        out = "\n".join(mod.ampere_barrier_telemetry_lines(FakeBar(regs)))
+        self.assertIn("SEC_MON 0x00825800 = 0x00000006 (FAULT bits=0x6: bit1(_FUSE_SCPM/0x2ef),bit2(0x2f0))", out)
+        self.assertIn("PGC6_AON_HANDOFF 0x0011839c = 0x00000000 (lo8=0x00 PRE_STAGE0(0xba))", out)
+        self.assertIn("0x000000ba(sb_err=0x00ba)", out)
+        self.assertIn("PPRIV_GPC_TPC_CHECK: MISMATCH (GPC0(exp_tpc=4,got=0x00000002))", out)
+
 
 if __name__ == "__main__":
     unittest.main()
