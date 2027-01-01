@@ -246,10 +246,18 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `RING_COMMAND`, `RING_START_RESULTS`, `RING_INTERRUPT_STATUS0/1`,
   `RING_PRIV_LEVEL_MASK`, `RING_RESET_PLM`, `RING_DEBUG`, `GPC_RS_MAP[0..11]`)
   are decoded with badf bucketing, and per-GPC GR unit TPC counts
-  (`0x00502608+STRIDE*g`; Turing/Ada 0x8000 dense, Hopper/Blackwell 0x10000
+  (`0x00502608+STRIDE*g`; Turing/Ampere/Ada 0x8000 dense, Hopper/Blackwell 0x10000
   window stride; Blackwell dense active-GPC slots, Hopper physical slot) are summed and compared with the `STATUS_OPT_TPC_GPC`
-  active TPC count (GPC disable mask applied). A `GR_GPC_WINDOW` block (P0
-  GPC0 power/routing probe) prints every GPC's `UNITS`
+  active TPC count (GPC disable mask applied). The `GR_UNIT_TPC` summary
+  reports `MATCH` when the totals and per-GPC counts agree. For example,
+  [GA104 #482](../../docs/evidence/issue482-2487-ga104-tpc-map-1231/GA104.txt#L664-L668)
+  has 3, 3, 4 and 4 active TPCs on GPC2 through GPC5, for a total of 14.
+  Equal totals with different per-GPC counts give `SUM MATCH, PER-GPC MISMATCH`.
+  In [GA102 #421](../../docs/evidence/issue421-2216-ga102-quadro-resense-1230/ssdiag-0.9.13-10de2216-20261230.txt#L675-L677),
+  both totals are 34. Under the reported mapping, GR counts one fewer TPC
+  on GPC2 and one more on GPC5. The per-GPC warnings show the affected rows.
+  Unequal totals give `MISMATCH`. Incomplete comparisons give `SKIPPED`.
+  A `GR_GPC_WINDOW` block (P0 GPC0 power/routing probe) prints every GPC's `UNITS`
   (`0x00502608+STRIDE*g`), `RED_SWITCH` (`0x00502614+STRIDE*g`: `PAUSE_GPC`
   bit1, `POWER_GPC` bit5, `ENABLE_GPC` bit9, `UNK11` bit11) and
   `MYINDEX/GPCID` (`0x00502618+STRIDE*g`), so a disabled GPC0 can be compared directly with

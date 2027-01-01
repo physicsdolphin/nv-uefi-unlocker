@@ -3988,6 +3988,7 @@ def analyze_topology(bar, boot0, fam):
                 f"(0..{expected_active_gpc}); mapped via STATUS_OPT_GPC "
                 f"active_mask=0x{status_active_mask:x} ({map_txt})")
 
+    per_gpc_tpc_mismatch = False
     if gr_units:
         for u in gr_units:
             if not u["readable"]:
@@ -4055,6 +4056,7 @@ def analyze_topology(bar, boot0, fam):
                     and u["gpc"] < len(status_active_per_gpc)
                     and status_active_per_gpc[u["gpc"]] is not None
                     and u["tpc_count"] != status_active_per_gpc[u["gpc"]]):
+                per_gpc_tpc_mismatch = True
                 warnings.append(
                     f"GR unit GPC{u['gpc']} TPC_COUNT={u['tpc_count']} != "
                     f"STATUS_OPT_TPC_GPC active={status_active_per_gpc[u['gpc']]}")
@@ -4106,6 +4108,7 @@ def analyze_topology(bar, boot0, fam):
         "gr_tpc_partial": gr_tpc_partial,
         "status_active_tpcs": status_active_tpcs,
         "status_active_tpcs_partial": status_active_tpcs_partial,
+        "per_gpc_tpc_mismatch": per_gpc_tpc_mismatch,
         "ring": ring,
         "gr_unit_stride": gr_unit_stride,
         "warnings": warnings,
@@ -4346,11 +4349,15 @@ def print_topology(bar, boot0, fam):
             active_str = "n/a"
         sum_str = (str(rep["gr_tpc_sum"]) if rep["gr_tpc_sum"] is not None
                    else f"{rep['gr_tpc_sum_readable']} (partial)")
-        if (rep["gr_tpc_sum"] is not None and rep["status_active_tpcs"] is not None
-                and not rep["status_active_tpcs_partial"]):
-            cmp = "MATCH" if rep["gr_tpc_sum"] == rep["status_active_tpcs"] else "MISMATCH"
-        else:
+        if (rep["gr_tpc_sum"] is None or rep["status_active_tpcs"] is None
+                or rep["status_active_tpcs_partial"]):
             cmp = "SKIPPED"
+        elif rep["gr_tpc_sum"] != rep["status_active_tpcs"]:
+            cmp = "MISMATCH"
+        elif rep["per_gpc_tpc_mismatch"]:
+            cmp = "SUM MATCH, PER-GPC MISMATCH"
+        else:
+            cmp = "MATCH"
         print(f"  GR_UNIT_TPC sum={sum_str} (readable {readable_count}/{len(units)} GPCs)  "
               f"STATUS_OPT_TPC_GPC active={active_str} ({cmp})")
 

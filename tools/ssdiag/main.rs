@@ -10517,9 +10517,25 @@ struct TopologyReport {
     gr_tpc_sum: Option<u32>,
     status_active_tpcs: Option<u32>,
     status_active_tpcs_partial: bool,
+    per_gpc_tpc_mismatch: bool,
     ring: TopoRingWords,
     warnings: Vec<String>,
     notes: Vec<String>,
+}
+
+impl TopologyReport {
+    fn gr_tpc_comparison(&self) -> &'static str {
+        match (
+            self.gr_tpc_sum,
+            self.status_active_tpcs,
+            self.status_active_tpcs_partial,
+        ) {
+            (Some(gr), Some(status), false) if gr != status => "MISMATCH",
+            (Some(_), Some(_), false) if self.per_gpc_tpc_mismatch => "SUM MATCH, PER-GPC MISMATCH",
+            (Some(_), Some(_), false) => "MATCH",
+            _ => "SKIPPED",
+        }
+    }
 }
 
 /// Readable word: not badf poison and not the all-ones teardown/fill value.
@@ -11125,6 +11141,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
         }
     }
 
+    let mut per_gpc_tpc_mismatch = false;
     if !gr_units.is_empty() {
         for u in &gr_units {
             if !u.readable {
@@ -11221,6 +11238,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
                 (u.tpc_count, status_active_per_gpc.get(u.gpc))
             {
                 if gt != *st {
+                    per_gpc_tpc_mismatch = true;
                     warnings.push(format!(
                         "GR unit GPC{} TPC_COUNT={gt} != STATUS_OPT_TPC_GPC active={st}",
                         u.gpc
@@ -11283,6 +11301,7 @@ fn analyze_topology(rd: &dyn Fn(u32) -> u32, boot0: u32, fam: &str) -> TopologyR
         gr_tpc_sum,
         status_active_tpcs,
         status_active_tpcs_partial,
+        per_gpc_tpc_mismatch,
         ring,
         warnings,
         notes,
@@ -11675,20 +11694,7 @@ fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
             Some(s) => format!("{s}"),
             None => format!("{} (partial)", rep.gr_tpc_sum_readable),
         };
-        let cmp = match (
-            rep.gr_tpc_sum,
-            rep.status_active_tpcs,
-            rep.status_active_tpcs_partial,
-        ) {
-            (Some(s), Some(a), false) => {
-                if s == a {
-                    "MATCH"
-                } else {
-                    "MISMATCH"
-                }
-            }
-            _ => "SKIPPED",
-        };
+        let cmp = rep.gr_tpc_comparison();
         println!(
             "  GR_UNIT_TPC sum={sum_str} (readable {readable_count}/{} GPCs)  STATUS_OPT_TPC_GPC active={active_str} ({cmp})",
             rep.gr_units.len()
@@ -22367,6 +22373,75 @@ mod tests {
     }
 
     #[test]
+    fn topology_ampere_tpc_comparison_checks_each_gpc() {
+        // 只模拟拓扑比较所需的字段，STATUS 按物理 GPC 编号，GR 按活动单元编号。
+        let analyze = |boot0, disabled: u32, status: &[u32], units: &[u32]| {
+            let die = die_by_boot0(boot0).unwrap();
+            let mut regs = std::collections::HashMap::from([
+                (PTOP_SCAL_NUM_GPCS, status.len() as u32),
+                (PTOP_SCAL_TPC_GPC, die.widths[0] as u32),
+                (GR_TOPO_UNITS, units.len() as u32),
+                (AMPADA_STATUS_OPT_GPC, disabled),
+                (OPT_GPC_DISABLE, disabled & ((1 << status.len()) - 1)),
+                (OPT_GPC_DEFECTIVE, 0),
+                (RING_ENUM_GPC, units.len() as u32),
+                (RING_START_RESULTS, 1),
+                (RING_COMMAND, 0),
+                (RING_INTERRUPT_STATUS0, 0),
+                (RING_INTERRUPT_STATUS1, 0),
+                (RING_GLOBAL_CTL, 0),
+                (RING_DEBUG, 0),
+                (RING_ENUM_LTC, 0),
+                (RING_ENUM_SYS, 0),
+                (RING_ENUM_FBP, 0),
+                (RING_RESET_PLM, 0),
+                (RING_PRIV_LEVEL_MASK, 0),
+            ]);
+            for i in 0..GPC_RS_MAP_COUNT {
+                regs.insert(GPC_RS_MAP_BASE + 4 * i as u32, 0);
+            }
+            for (gpc, &word) in status.iter().enumerate() {
+                if disabled & (1 << gpc) == 0 {
+                    regs.insert(TPC_STATUS_BASE + 4 * gpc as u32, word);
+                }
+            }
+            for (unit, &count) in units.iter().enumerate() {
+                let offset = GR_GPC_UNIT_STRIDE * unit as u32;
+                regs.insert(GR_GPC_UNIT_BASE + offset, count);
+                regs.insert(GR_GPC_RED_SWITCH_BASE + offset, 0x0a20);
+                regs.insert(GR_GPC_MYINDEX_BASE + offset, unit as u32 * 0x101);
+            }
+            let rd = |off| {
+                *regs
+                    .get(&off)
+                    .unwrap_or_else(|| panic!("unexpected read {off:#x}"))
+            };
+            analyze_topology(&rd, boot0, "ampere")
+        };
+
+        // #482 GA104 的 14 个 TPC 分布一致。模拟互换、总数变化及两种缺失读数。
+        let status = [0x3f, 0x3f, 0x31, 0x31, 0x30, 0x30];
+        let ga104 = |units: &[u32]| analyze(0xb740_00a1, 0x43, &status, units);
+        let original = ga104(&[3, 3, 4, 4]);
+        assert_eq!(original.gr_tpc_sum, Some(14));
+        assert_eq!(original.gr_tpc_comparison(), "MATCH");
+        let swapped = ga104(&[4, 3, 3, 4]);
+        assert_eq!(swapped.gr_tpc_comparison(), "SUM MATCH, PER-GPC MISMATCH");
+        assert_eq!(ga104(&[4, 3, 4, 4]).gr_tpc_comparison(), "MISMATCH");
+        assert_eq!(ga104(&[4, 3, 3, u32::MAX]).gr_tpc_comparison(), "SKIPPED");
+        let partial = [0x3f, 0x3f, 0x31, 0x31, 0x30, 0xbadf_5040];
+        let rep = analyze(0xb740_00a1, 0x43, &partial, &[4, 3, 3, 4]);
+        assert_eq!(rep.gr_tpc_comparison(), "SKIPPED");
+
+        // #421 GA102 的两个差值相抵，总数均为 34。
+        let status = [0x3f, 1, 0, 0, 0, 8, 0];
+        let rep = analyze(0xb720_00a1, 1, &status, &[5, 5, 6, 6, 6, 6]);
+        assert_eq!(rep.gr_tpc_sum, Some(34));
+        assert_eq!(rep.status_active_tpcs, Some(34));
+        assert_eq!(rep.gr_tpc_comparison(), "SUM MATCH, PER-GPC MISMATCH");
+    }
+
+    #[test]
     fn topology_gpc_window_buckets_badf_fields() {
         let boot0 = 0x1620_00a1;
         let mut regs: Vec<(u32, u32)> = vec![
@@ -22400,6 +22475,7 @@ mod tests {
         assert!(!rep.gr_units[0].red_switch_readable);
         assert!(!rep.gr_units[0].myindex_readable);
         assert!(rep.gr_units[1].red_switch_readable);
+        assert_eq!(rep.gr_tpc_comparison(), "MATCH");
         let has = |needle: &str| rep.warnings.iter().any(|w| w.contains(needle));
         assert!(has("GPC0 RED_SWITCH 0x00502614 unreadable [PRIV_VIOLATION]"));
         assert!(has("GPC0 MYINDEX/GPCID 0x00502618 unreadable [ALL_ONES_UNREADABLE]"));
