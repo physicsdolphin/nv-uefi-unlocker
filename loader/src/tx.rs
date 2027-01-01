@@ -192,6 +192,15 @@ pub enum TxError {
     /// TU11x post-FLR read-back failed (fuse shadows/gates/Gen3 capability or
     /// policy re-apply); canonical failure unwind follows - no retry.
     ETu11xPostFlr,
+    /// Opt-in volatile PCI Device ID swap stage failed (preflight, sense,
+    /// shadow restore, DEVID write/readback or rollback readback). The core
+    /// restores the three DEVID shadows and EN_SW_OVERRIDE best-effort;
+    /// canonical failure unwind follows - no same-session retry.
+    EDevid,
+    /// Opt-in DEVID post-FLR verification failed (shadows, EN_SW_OVERRIDE,
+    /// NV_XVE_ID or PCI config 0x00 mismatch); the loader attempts the
+    /// pre-swap shadow restore before returning this error.
+    EDevidPostFlr,
 }
 
 /// Handoff hygiene: clear endpoint bus-master enable while preserving
@@ -1108,6 +1117,12 @@ pub struct TxAssets {
     /// (`\tx-wdata-probe.txt`). Never writes FUSE_WDATA / CMD_WRITE.
     #[cfg_attr(not(feature = "tx"), allow(dead_code))]
     pub wdata_probe: bool,
+    /// Opt-in volatile PCI Device ID swap plan (`devid_swap` /
+    /// `\tx-devid-swap.txt`): auto (CMP 40HX/30HX/50HX mapping by SM count +
+    /// usable VRAM) or explicit research target. `None` = inert; default path
+    /// unchanged.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub devid: Option<crate::devid_core::Config>,
 }
 
 /// Asset size validation BEFORE any GPU interaction (issue #4.3): the DMA
@@ -2961,6 +2976,7 @@ pub fn run_transaction(
     let mut sriov_applied = false;
     let mut turing_gpc_flr_done = false;
     let mut tpc_edit_report: Option<crate::cmp_fuse_core::TpcEditReport> = None;
+    let mut devid_applied: Option<crate::devid_core::Applied> = None;
     if payload_mode {
         if booter_ok {
             if tu11x_standard {
@@ -3266,6 +3282,26 @@ pub fn run_transaction(
         }
     }
 
+    // Opt-in volatile PCI Device ID swap (armed only): runs after every
+    // TPC/CMP/TPC-EDIT stage and before any FLR decision. TU11x writes it
+    // before its clean post-Gen3 FLR and re-verifies after the FLR below;
+    // TU10x keeps it live to handoff (no-FLR default), and the forced-FLR
+    // control arm re-verifies it after its reset. Failure is fatal
+    // (canonical unwind, no same-session retry).
+    if payload_mode && booter_ok {
+        if let Some(config) = assets.devid {
+            match crate::devid_host::run(gpu, config) {
+                Ok(applied) => {
+                    devid_applied = Some(applied);
+                }
+                Err(e) => {
+                    info!("DEVID: stage failed ({e:?}) - canonical failure unwind follows (no same-session retry)");
+                    return Err(e);
+                }
+            }
+        }
+    }
+
     if family_is_turing(assets.family) && !tu11x_standard && turing_gpc_flr_done {
         // The two-pass whole-GPC path already ran the post-edit FLR and
         // verified the topology + Pass 2 FEAT selectors. Do NOT fall into
@@ -3323,6 +3359,13 @@ pub fn run_transaction(
         // skips the AON-survival assertion - the readback is the record.
         info!("TX-tu10x: \\tx-force-flr.txt - FORCE FLR on Turing (control arm: unlock survival NOT asserted; driver acceptance is the verdict)");
         tb::flr_phase(gpu, assets.family, false)?;
+        if let Some(applied) = devid_applied.as_ref() {
+            if let Err(e) = crate::devid_host::post_flr_verify(gpu, applied) {
+                info!("FORCE-FLR Turing: DEVID post-FLR verification failed ({e:?}) - restoring pre-swap DEVID shadows");
+                let _ = crate::devid_host::restore_pre(gpu, applied);
+                return Err(e);
+            }
+        }
         let plm_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_PLM as u64);
         let ss0_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_SS0 as u64);
         let ss1_rb = gpu.pci.bar_read_u32(gpu.bar, tb::TU10X_FEAT_SS1 as u64);
@@ -3428,6 +3471,13 @@ pub fn run_transaction(
         tb::flr_phase(gpu, assets.family, false)?;
         crate::tu11x_fuse_host::post_flr_verify(gpu)?;
         info!("POST-FLR: verified (clean FLR + TU11X-GEN3 fuse shadows active, Gen3 capability present; four PLM gates kept open)");
+        if let Some(applied) = devid_applied.as_ref() {
+            if let Err(e) = crate::devid_host::post_flr_verify(gpu, applied) {
+                info!("POST-FLR: DEVID verification failed ({e:?}) - restoring pre-swap DEVID shadows before unwind");
+                let _ = crate::devid_host::restore_pre(gpu, applied);
+                return Err(e);
+            }
+        }
         if let Some(report) = tpc_edit_report.as_ref() {
             if report.topology_refresh_pending {
                 let tpc_layout = crate::cmp_fuse_core::tpc_die_layout(gpu.read32_raw(0))
@@ -3466,6 +3516,11 @@ pub fn run_transaction(
                             if reopened { "verified" } else { "FAILED" },
                             crate::tu11x_fuse_host::four_gates_open(gpu)
                         );
+                    }
+                    if let Some(applied) = devid_applied.as_ref() {
+                        if !crate::devid_host::restore_pre(gpu, applied) {
+                            info!("TU11X-GEN3: DEVID pre-swap shadow restore failed during whole-GPC rollback");
+                        }
                     }
                     let _ = tpc_edit_fail_closed_rollback(
                         gpu,
@@ -4975,10 +5030,32 @@ fn restore_rebar_mmio_or_halt(
     }
 }
 
+/// Read-only feasibility probe for `rebar_route = auto`'s config-space
+/// candidate. Opens the strict config transport (PciIo extended config first,
+/// validated ECAM fallback) and reads every register `run_rebar_config`
+/// needs: BAR1 lo/hi, `0x610` override, `0xbbc` supported mask, `0xbc0`
+/// control. Any unavailable or implausible register returns Err so the
+/// caller can zero-write fall back before claim/SBR; this probe never writes.
+pub fn probe_rebar_config_route(pci: &PciIo) -> Result<(), &'static str> {
+    use crate::config_access::ConfigAccess;
+    let access = ConfigAccess::open(pci)?;
+    let _bar1_lo = access.read_u32(0x14).ok_or("BAR1 low config unreadable")?;
+    let _bar1_hi = access.read_u32(0x18).ok_or("BAR1 high config unreadable")?;
+    let fb = access.read_u32(0x610).ok_or("cfg 0x610 unreadable")?;
+    let mask = access.read_u32(0xbbc).ok_or("cfg 0xbbc unreadable")?;
+    let ctl = access.read_u32(0xbc0).ok_or("cfg 0xbc0 unreadable")?;
+    if fb == 0xffff_ffff || ctl == 0xffff_ffff || mask == 0 || mask == 0xffff_ffff {
+        return Err("ReBAR config registers implausible (all-ones or empty mask)");
+    }
+    Ok(())
+}
+
 /// Select the active ReBAR activation route (`rebar_route` in tx.ini).
 /// `XvePair` is the default 0x88610 advertisement + 0x88bc0 selection pair;
 /// `CyaCfg` is the Cyridd/cmpunlocker XVE activation-register route; `Ecam`
-/// keeps the legacy ECAM-direct XVE pair route.
+/// keeps the legacy ECAM-direct XVE pair route; `Config` is the Turing
+/// config-space override. `Auto` is resolved by the caller (per family and
+/// read-only candidate probe) before reaching this function.
 pub fn run_rebar_with_route(
     gpu: &TxGpu,
     pci: &PciIo,
@@ -4996,6 +5073,72 @@ pub fn run_rebar_with_route(
                 "REBAR-SEC2CFG: REFUSED - Ada SEC2 CYA/CFG payload backend requires an explicit pinned falcgen bar1 payload asset and hardware-gated SEC2 execution; not enabled in this build (host CYA/CFG writes would be ignored on Ada); zero writes"
             );
             Err(TxError::ENodev)
+        }
+        txini::RebarRoute::Auto => {
+            info!(
+                "REBAR-ROUTE-AUTO: internal error - unresolved rebar_route = auto reached run_rebar_with_route; refusing with zero writes"
+            );
+            Err(TxError::EInval)
+        }
+    }
+}
+
+/// Run a resolved route plus an optional same-reset-domain fallback chain
+/// (`rebar_route = auto` resolves `xve_pair -> cya_cfg` on Ampere/Turing
+/// after the config candidate is unavailable). Every Err returned by the
+/// concrete route functions is either a pre-write refusal or a failure whose
+/// restore was read-back verified by the route's `restore_*_or_halt` helper
+/// (an unverified restore halts inside that helper and never returns here),
+/// so advancing to the next same-domain route inside the same Stage B saved
+/// transaction is safe. `used` records the concrete route that verified; it
+/// stays None on total failure. Config-space routes are never advanced to an
+/// SBR-requiring route after any write (the caller gives config no fallback).
+pub fn run_rebar_route_chain(
+    gpu: &TxGpu,
+    pci: &PciIo,
+    size_idx: u32,
+    adv_field: u32,
+    route: txini::RebarRoute,
+    fallbacks: &[txini::RebarRoute],
+    used: &mut Option<txini::RebarRoute>,
+) -> Result<(), TxError> {
+    *used = None;
+    let mut current = route;
+    let mut next_idx = 0usize;
+    loop {
+        match run_rebar_with_route(gpu, pci, size_idx, adv_field, current) {
+            Ok(()) => {
+                *used = Some(current);
+                return Ok(());
+            }
+            Err(e) => {
+                // Never advance from config-space to a route that needs SBR
+                // after a write; and only same-reset XVE routes are valid
+                // fallback targets.
+                if current == txini::RebarRoute::Config || next_idx >= fallbacks.len() {
+                    return Err(e);
+                }
+                let next = fallbacks[next_idx];
+                if matches!(
+                    next,
+                    txini::RebarRoute::Config
+                        | txini::RebarRoute::Ecam
+                        | txini::RebarRoute::Sec2Cfg
+                        | txini::RebarRoute::Auto
+                ) {
+                    info!(
+                        "REBAR-ROUTE-AUTO: refusing invalid fallback candidate {:?} after {:?} failed ({e:?}); stopping",
+                        next, current
+                    );
+                    return Err(e);
+                }
+                next_idx += 1;
+                info!(
+                    "REBAR-ROUTE-AUTO: {:?} failed ({e:?}) with baseline restored/verified - trying same-reset fallback {:?}",
+                    current, next
+                );
+                current = next;
+            }
         }
     }
 }

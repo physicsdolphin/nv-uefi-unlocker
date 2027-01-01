@@ -170,7 +170,15 @@ fn extended_chains_walk_in_order_past_the_stock_slots() {
 
 const GA102_ENTRY_PC: u32 = 0xD44;
 const GA102_ENTRY_SP: u32 = 0xFF3C;
-const GA102_CLEANUP: [(u32, u32); 2] = [(0xD100, 0x18E0C), (0xD400, 0x100000)];
+const GA102_CLEANUP: [(u32, u32); 7] = [
+    (0xD100, 0x18E18),
+    (0xD400, 0x100000),
+    (0xD200, 0x0),
+    (0xD100, 0x8E18),
+    (0xD200, 0x1),
+    (0xD100, 0x8E08),
+    (0xF100, 0x70),
+];
 
 /// GA102 chain replay: fold the fuse-window triplets into logical writes.
 fn ga102_replay(sec: &PathBuf, payload: Vec<u8>, steps: u64) -> (Vec<(u32, u32)>, Vec<(u32, u32)>, String) {
@@ -214,7 +222,7 @@ fn ga102_base_pivot_walks_in_order() {
         (0x1484, 0xC0DE0002),
     ];
     let payload = synth_ga102_pivot(&w);
-    let (decoded, raw, verdict) = ga102_replay(&dir, payload, 40_000);
+    let (decoded, raw, verdict) = ga102_replay(&dir, payload, 150_000);
     eprintln!("ga102 pivot walk: {verdict}");
     assert_eq!(
         decoded.len(),
@@ -233,6 +241,124 @@ fn ga102_base_pivot_walks_in_order() {
     // the GA-line cleanup tail
     let tail = &raw[raw.len() - GA102_CLEANUP.len()..];
     assert_eq!(tail, &GA102_CLEANUP, "ga102 cleanup missing or reordered");
+}
+
+#[test]
+#[ignore = "strict SE mutex-3 two-pass: ~seconds in release - run explicitly: cargo test --release --test chain_replay -- --ignored --nocapture ga102mutex"]
+fn ga102_pivot_strict_two_pass_acquire_pivot_acquire() {
+    // Strict SE mutex 3 (0x8e18) across two passes without FLR/SBR:
+    //   pass 1 acquires mutex 3 via 0x0ded (token T1),
+    //   synth_ga102_pivot releases it via the dynamic 0x0860/0x0d92
+    //   readback (live token T1 -> 0x8e18<-0, 0x8e08<-T1) and exits
+    //   cleanly at 0x81EE,
+    //   pass 2 acquires again via 0x0ded (fresh token T2).
+    // Exercised for T1 = 1 and for a non-1 token T1 = 0x42.
+    let Some(dir) = sec_dir() else { return };
+    let img = std::fs::read(dir.join("GA102_image_dbg.bin")).expect("GA102_image_dbg.bin");
+    let secseg = std::fs::read(dir.join("GA102_sec_plain.bin")).expect("GA102_sec_plain.bin");
+    let mut booter = img[..0x100].to_vec();
+    booter.extend_from_slice(&secseg);
+
+    let w = vec![
+        (0x823804u32, 0xffff_ffffu32),
+        (0x1480, 0xC0DE0001),
+        (0x1484, 0xC0DE0002),
+    ];
+    let payload = synth_ga102_pivot(&w);
+
+    // acquire mutex 3 via 0x0ded (r10 = mutex id, r11 = token slot)
+    let run_call = |ip: &mut Interp, max_steps: u64| {
+        ip.halted = false;
+        ip.exit_reason.clear();
+        ip.steps = 0;
+        ip.max_steps = max_steps;
+        ip.stop_after_dma = false;
+        ip.break_pc = None;
+        ip.sp = 0xFF00;
+        ip.dmem[0x6140..0x6144].copy_from_slice(&0x19Cu32.to_le_bytes());
+        ip.dmem[0xFF00..0xFF04].copy_from_slice(&0x81EEu32.to_le_bytes());
+        ip.break_pc = Some(0x81EE);
+        ip.regs[10] = 3;
+        ip.regs[11] = 0xFFF7;
+        ip.pc = 0x0DED;
+        ip.run(&booter, 0);
+    };
+
+    // pivot pass on the same Interp (mirrors ga102_replay, but preserves
+    // the strict SE mutex state across passes)
+    let run_pivot = |ip: &mut Interp| {
+        ip.halted = false;
+        ip.exit_reason.clear();
+        ip.steps = 0;
+        ip.max_steps = 150_000;
+        ip.stop_after_dma = false;
+        ip.break_pc = None;
+        ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(&payload);
+        ip.pc = GA102_ENTRY_PC;
+        ip.sp = GA102_ENTRY_SP;
+        ip.run(&booter, 0);
+    };
+
+    for (label, first_token) in [("T=1", 1u32), ("T=0x42", 0x42u32)] {
+        let mut ip = Interp::new();
+        ip.se_mutex_strict = true;
+        ip.se_mutex_next_id = first_token;
+
+        // Pass 1: acquire mutex 3.
+        run_call(&mut ip, 5_000);
+        assert_eq!(ip.regs[10], 0, "{label}: pass 1 acquire must succeed");
+        let t1 = ip.dmem[0xFFF7] as u32;
+        assert_eq!(t1, first_token, "{label}: pass 1 token must be {first_token:#x}");
+        assert!(
+            ip.param_values.contains(&(0x8e18, t1)),
+            "{label}: mutex 3 must be held by T1 after pass 1"
+        );
+
+        // Pivot pass: must release mutex 3 with the live token.
+        let io_start = ip.io_writes.len();
+        run_pivot(&mut ip);
+        assert_eq!(ip.exit_reason, "exit", "{label}: pivot pass must exit cleanly");
+        let pivot_io = &ip.io_writes[io_start..];
+        assert!(
+            pivot_io.contains(&(0xD100u32, 0x18E18u32)),
+            "{label}: pivot must read 0x8e18"
+        );
+        assert!(
+            pivot_io.contains(&(0xD200u32, 0u32)),
+            "{label}: pivot must clear 0x8e18"
+        );
+        assert!(
+            pivot_io.contains(&(0xD100, 0x8E18)),
+            "{label}: pivot must write 0x8e18"
+        );
+        assert!(
+            pivot_io.contains(&(0xD200, t1)),
+            "{label}: pivot must return live token T1"
+        );
+        assert!(
+            pivot_io.contains(&(0xD100, 0x8E08)),
+            "{label}: pivot must write 0x8e08"
+        );
+        assert!(
+            ip.param_values.contains(&(0x8e18, 0)),
+            "{label}: mutex 3 must be cleared to 0 after pivot"
+        );
+        assert!(
+            ip.param_values.contains(&(0x8e08, t1)),
+            "{label}: 0x8e08 must receive live token T1"
+        );
+
+        // Pass 2 (no FLR): acquire must succeed with a fresh token.
+        run_call(&mut ip, 5_000);
+        assert_eq!(
+            ip.regs[10],
+            0,
+            "{label}: pass 2 acquire must succeed after pivot release (no FLR)"
+        );
+        let t2 = ip.dmem[0xFFF7] as u32;
+        let expected_t2 = if first_token >= 0xfe { 1 } else { first_token + 1 };
+        assert_eq!(t2, expected_t2, "{label}: pass 2 must acquire fresh token");
+    }
 }
 
 #[test]
@@ -287,7 +413,7 @@ fn ga102_base_pivot_capacity_is_fifty_nine() {
         let payload = synth_ga102_pivot(&w);
         let (decoded, raw, verdict) = ga102_replay(&dir, payload, 3_000_000);
         let tail_ok = raw.len() >= GA102_CLEANUP.len()
-            && raw[raw.len() - 2..] == GA102_CLEANUP;
+            && raw[raw.len() - GA102_CLEANUP.len()..] == GA102_CLEANUP;
         (decoded.len(), tail_ok, verdict)
     };
     let (d59, t59, v59) = walk_n(59);

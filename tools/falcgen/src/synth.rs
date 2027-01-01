@@ -342,6 +342,13 @@ pub fn synth_ga102_writes(writes: &[(u32, u32)]) -> Vec<u8> {
 /// question is closed (the grid walks green at both the EC48/EC74
 /// landing and the B2/B4 boots; the canary zeros there = the post-walk
 /// erase race, not non-delivery).
+///
+/// The last writer does NOT route to the 0xD52 teardown (which entered
+/// with r10=0, i.e. mutex 0 = 0x8e0c, mismatched, and returned into
+/// GA_FILL). It instead runs the dynamic SE mutex 3 release + 0x81EE
+/// clean HS exit in place: 0x0860 reads the live token T from 0x8e18
+/// into the 0x0dea frame's r2 slot, 0x0dae's release body writes
+/// 0x8e18<-0 and 0x8e08<-T, then 0x81EE exits cleanly.
 pub fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
     assert!(
         (2..=GA102_PIVOT_MAX_WRITES).contains(&writes.len()),
@@ -374,17 +381,56 @@ pub fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
     put(0xE670, 0x1101); // form pc = writer-2
     put(0xE674, 0x860); // writer-2 route = popper (mid-chain)
     // mid-chain units: writer-k's tail route = the popper (delivering V/A
-    // for write-{k+1}) until the last writer, whose route = the teardown.
+    // for write-{k+1}) until the last writer, whose route = the dynamic
+    // SE mutex 3 release + 0x81EE clean HS exit (see below).
     // Each unit: route word, popper frame (r6..r1 zeros, r0 = V, pad,
     // pc = token), token frame (r3..r1 zeros, r0 = A, pad, pc = form),
     // form frame (r2/r1/r0/pad zeros, pc = the next writer), pitch 0x54.
     for k in 2..=writes.len() {
         let rk = 0xE674u64 + 0x54 * (k as u64 - 2);
         let is_last_writer = k == writes.len();
-        put(rk as u32, if is_last_writer { 0xD52 } else { 0x860 });
         if is_last_writer {
+            // Dynamic SE mutex 3 release + 0x81EE clean HS exit.
+            // The old 0xD52 teardown entered with r10=0 (mutex 0 = 0x8e0c),
+            // mismatched, and returned into GA_FILL (0x19c self-loop).
+            // For k <= 58 (rk <= 0xF8D4), the 0x78-byte release block fits
+            // inline below the 0xF974 entry window. For k == 59 (rk = 0xF928),
+            // rk + 0x54 = 0xF97C would collide with write-1's 0x1101 pc, so
+            // hop twice via 0x699E (mpopaddret $r0 -0x1344) into empty free
+            // DMEM at 0xD8B0 (payload 0xD2B0):
+            //   0xFF28 -> 0x699E (sp=0xFF2C -> pop r0 -> 0xFF30-0x1344 = 0xEBEC)
+            //   0xEBEC -> 0x699E (sp=0xEBF0 -> pop r0 -> 0xEBF4-0x1344 = 0xD8B0)
+            let r = if rk + 0x78 < 0xF974 {
+                rk as u32
+            } else {
+                put(rk as u32, 0x699E);
+                put(0xE5EC, 0x699E);
+                0xD2B0
+            };
+            let dmem_r2_slot = r + 0x634; // DMEM address of 0x0dea frame r2 slot (payload r+0x34)
+            put(r, 0x0860);              // writer-N tail -> mpopaddret r6 0x4 (sp enters at r+0x604)
+            put(r + 0x04, 0);            // 0x0860 r6 = 0
+            put(r + 0x08, 0xFF);         // 0x0860 r5 = 0xFF (forces cmp b8 r5 r9 mismatch at 0x0da9)
+            put(r + 0x0C, 0);            // 0x0860 r4 = 0
+            put(r + 0x10, 0x8E18);       // 0x0860 r3 = SE mutex 3 address
+            put(r + 0x14, dmem_r2_slot); // 0x0860 r2 = DMEM ptr for 0xd03 -> writes live token T into r+0x34
+            put(r + 0x18, 0);            // 0x0860 r1 = 0
+            put(r + 0x1C, 0);            // 0x0860 r0 = 0
+            // r+0x20 stays GA_FILL (pad)
+            put(r + 0x24, 0x0D92);       // 0x0860 pc -> reads 0x8e18 into D[r+0x634], mismatches -> 0x0dea (sp=r+0x628)
+            put(r + 0x28, 0);            // 0x0dea r5 = 0
+            put(r + 0x2C, 0);            // 0x0dea r4 = 0
+            put(r + 0x30, 0x8E18);       // 0x0dea r3 = 0x8E18
+            // r+0x34 written at runtime by 0xd03 with live token T -> popped into r2
+            put(r + 0x38, 0);            // 0x0dea r1 = 0
+            put(r + 0x3C, 0);            // 0x0dea r0 = 0
+            // r+0x40..0x44 stay GA_FILL (canary at r+0x644)
+            put(r + 0x48, 0x84C8);       // 0x0dea pc -> mov r10 r0 (=0), sp enters at r+0x64C, canary at r+0x650
+            put(r + 0x54, 0x0DAE);       // 0x84C8 pc -> 0x0dae release body (0x8e18<-0, 0x8e08<-T), sp enters at r+0x658, canary at r+0x674
+            put(r + 0x78, 0x81EE);       // 0x0dea pc -> HS clean exit
             continue;
         }
+        put(rk as u32, 0x860);
         put((rk + 4) as u32, 0); // popper r6
         put((rk + 8) as u32, 0); // popper r5
         put((rk + 0xC) as u32, 0); // popper r4
@@ -1224,8 +1270,12 @@ pub fn synth_six_tu11x(writes: &[(u32, u32)]) -> Vec<u8> {
 
 /// GA102 six-write chain (fill 0x19c, entry = the $r3 epilogue 0x1156
 /// at sp=0xff3c - the published 0x686 does not decode in this build,
-/// body = 0x1110, completion = 0x576b SE/CSB handshake -> 0x84c8 ->
-/// 0xd52 -> 0x81ee clean exit).
+/// body = 0x1110). Frame 6 pivots (0x699e, mpopaddret $r0 -0x1344) to
+/// free DMEM 0xeca4, where a 0x860 frame dynamically reads 0x8e18 via
+/// 0x0d52's 0xd03 helper (r5=0xff forces the mismatch at 0x0da9) and
+/// runs 0x0d52's release body 0x0dae (via 0x84c8, `mov r10 r0`, to clear
+/// the r10=0x35 left by the 0x0ddf mismatch path before 0x0dae), then
+/// exits cleanly at 0x81ee.
 pub fn synth_six_ga102(writes: &[(u32, u32)]) -> Vec<u8> {
     let writes = six_pad(writes);
     let mut p = vec![0u8; V67_SIZE];
@@ -1246,12 +1296,26 @@ pub fn synth_six_ga102(writes: &[(u32, u32)]) -> Vec<u8> {
         put(base, 0x6140); // frame k: r3
         put(base + 0x14, 0x1110); // frame k: ret -> write body
     }
-    put(0xF9CC, 0x6140); // frame 6: r3 (unused by cleanup)
-    put(0xF9D8, 3); // frame 6: r0 = 3 for 0xd52
-    put(0xF9E0, 0x576B); // frame 6: ret -> SE/CSB handshake
-    put(0xF9E4, 0x84C8); // cleanup: r10 = r0 = 3, ret 0xd52
-    put(0xF9F0, 0x0D52); // cleanup: final pass
-    put(0xF9F4, 0x81EE); // HS clean exit
+    put(0xF9CC, 0x6140); // frame 6: r3
+    put(0xF9E0, 0x699E); // frame 6 pc -> mpopaddret r0 -0x1344 (sp: 0xFFE4 -> pop r0 -> 0xFFE8 - 0x1344 = 0xECA4)
+    put(0xE6A4, 0x0860); // [0xECA4] pivot pc -> mpopaddret r6 0x4 (sp enters at 0xECA8)
+    put(0xE6A8, 0); // 0x0860 frame: r6 = 0
+    put(0xE6AC, 0xFF); // 0x0860 frame: r5 = 0xFF (guarantees cmp b8 r5 r9 at 0x0da9 mismatches any live token 1..=0xfe)
+    put(0xE6B0, 0); // 0x0860 frame: r4 = 0
+    put(0xE6B4, 0x8E18); // 0x0860 frame: r3 = SE mutex 3 address
+    put(0xE6B8, 0xECD8); // 0x0860 frame: r2 = destination DMEM ptr for 0xd03 (points directly at 0x0dea r2 slot)
+    put(0xE6BC, 0); // 0x0860 frame: r1 = 0
+    put(0xE6C0, 0); // 0x0860 frame: r0 = 0
+    put(0xE6C8, 0x0D92); // 0x0860 frame: pc -> 0x0d52's 0xd03 read helper: reads 0x8e18 into D[0xECD8], mismatches r5=0xFF at 0x0da9, jumps to 0x0dd1 -> 0x0dea (mpopaddret r5 0x8)
+    put(0xE6CC, 0); // 0x0dea frame: r5 = 0
+    put(0xE6D0, 0); // 0x0dea frame: r4 = 0
+    put(0xE6D4, 0x8E18); // 0x0dea frame: r3 = 0x8E18
+    // 0xE6D8 / DMEM 0xECD8 is written at runtime by 0xd03 with live token T -> popped into r2!
+    put(0xE6DC, 0); // 0x0dea frame: r1 = 0
+    put(0xE6E0, 0); // 0x0dea frame: r0 = 0
+    put(0xE6EC, 0x84C8); // [0xECEC] pc -> mov r10 r0 (=0), leaves r1..r5 intact, sp enters 0x84C8 at 0xECF0, canary at 0xECF4 stays GA_FILL, pc at 0xECF8
+    put(0xE6F8, 0x0DAE); // [0xECF8] 0x84C8 pc -> 0x0dae with r10=0, r3=0x8e18, r2=T, r1=0, r4=0 (sp enters 0x0dae at 0xECFC, canary at 0xED18 stays GA_FILL)
+    put(0xE71C, 0x81EE); // [0xED1C] 0x0dea pc -> HS clean exit
     put(0xF944, writes[0].1); // entry r1 = V1
     put(0xF948, writes[0].0); // entry r0 = A1
     for k in 1..6usize {
@@ -1747,6 +1811,85 @@ pub fn pivot_cycle_expected(count: usize, period: u32, phase: u32, base: u32) ->
 /// a unit-count miscalculation and is retracted.
 pub const GA102_PIVOT_MAX_WRITES: usize = 59;
 
+/// GA102 optional 42-write all-AON golden (candidate, 2026-12-31).
+///
+/// Opens every AON-surviving PLM gate audited on GA102 (issue #169 / PR #444)
+/// plus the core Quadro/SS selector values and a PBUS witness. This is NOT the
+/// default GA102 golden: the default stays the field-proven 1-write 2a0aa1f8
+/// image. The 42-write chain fits the field-proven GA102 base-pivot lane
+/// (capacity 59) and is intended to make the opt-in host arms (ECC, XVE cold
+/// reset, ReBAR cap, SR-IOV; MSI-X needs no payload) usable when selected with
+/// `--ga102-payload aon-all` / `falcgen --gate aon-all`.
+///
+/// Layout (42 writes):
+/// - 10 core: FEAT_PLM/FEAT_PLM_0 + Quadro + SS0/SS1, the four core XVE gates
+///   (C/D4/ED0/D0), and the 0x1480 witness;
+/// - 32 AON completeness/research: XVE_B/fe4/ff0/ff4, FEAT 0x823b00 (row-remap
+///   gate only - no 0x823824 value write), XP3G_PHY 0x8e1b0..ec (16),
+///   PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4.
+/// No SRIOV/ReBAR/ECC/row-remap value writes live here; those remain opt-in
+/// host arms that still verify the PLM readback before writing. Hardware
+/// execution/readback is required before promoting this optional golden.
+pub const GA102_AON_WRITES: [(u32, u32); 42] = [
+    // --- core functional set (10) ---
+    (0x0082_3804, 0xffff_ffff), // FEAT_OVR_PLM
+    (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC overrides)
+    (0x0082_3808, 0x0390_0888), // FEAT_OVR_QUADRO
+    (0x0082_381c, 0x8888_8888), // SS0
+    (0x0082_3820, 0x0000_0008), // SS1
+    (0x0008_8ff8, 0xffff_ffff), // XVE_C_PLM (XVE_RESET_CTRL / cold reset)
+    (0x0008_8fec, 0xffff_ffff), // XVE_D4_PLM (SR-IOV/ARI unhide, BAR1 override)
+    (0x0008_8ed0, 0xffff_ffff), // XVE_ED0_PLM (ReBAR cap CFG_DCC)
+    (0x0008_8fe8, 0xffff_ffff), // XVE_D0_PLM (TotalVFs / CE4)
+    // --- AON completeness / research gates (31) ---
+    (0x0008_8ab4, 0xffff_ffff), // XVE_B_PLM
+    (0x0008_8fe4, 0xffff_ffff), // XVE AON PLM (unmapped consumer)
+    (0x0008_8ff0, 0xffff_ffff), // XVE_D8_PLM
+    (0x0008_8ff4, 0xffff_ffff), // XVE / AD1X_XVE_PLM
+    (0x0082_3b00, 0xffff_ffff), // FEAT SEC2-only ROW_REMAP gate (no 0x823824 value)
+    (0x0008_e1b0, 0xffff_ffff), // XP3G_PHY PLM0
+    (0x0008_e1b4, 0xffff_ffff), // XP3G_PHY PLM4
+    (0x0008_e1b8, 0xffff_ffff), // XP3G_PHY PLM8
+    (0x0008_e1bc, 0xffff_ffff), // XP3G_PHY PLMC
+    (0x0008_e1c0, 0xffff_ffff),
+    (0x0008_e1c4, 0xffff_ffff),
+    (0x0008_e1c8, 0xffff_ffff),
+    (0x0008_e1cc, 0xffff_ffff),
+    (0x0008_e1d0, 0xffff_ffff),
+    (0x0008_e1d4, 0xffff_ffff),
+    (0x0008_e1d8, 0xffff_ffff),
+    (0x0008_e1dc, 0xffff_ffff),
+    (0x0008_e1e0, 0xffff_ffff),
+    (0x0008_e1e4, 0xffff_ffff),
+    (0x0008_e1e8, 0xffff_ffff),
+    (0x0008_e1ec, 0xffff_ffff),
+    (0x0013_7c94, 0xffff_ffff), // PTRIM_SYS
+    (0x0013_7cd4, 0xffff_ffff),
+    (0x0013_7f34, 0xffff_ffff),
+    (0x0013_7f3c, 0xffff_ffff),
+    (0x0013_7f58, 0xffff_ffff),
+    (0x0013_7f68, 0xffff_ffff),
+    (0x0013_7f7c, 0xffff_ffff),
+    (0x0013_7f80, 0xffff_ffff),
+    (0x0013_affc, 0xffff_ffff), // NV_P2P
+    (0x0013_6ff0, 0xffff_ffff), // PTRIM_GPC (AVFS ADC)
+    (0x0000_e5c4, 0xffff_ffff), // PMGR
+    // --- witness (last) ---
+    (0x0000_1480, 0xc0de_7778), // PBUS scratch witness (read pre-FLR)
+];
+
+/// Logical write chain of the optional GA102 42-write AON golden.
+pub fn preset_ga102_aon() -> Vec<(u32, u32)> {
+    GA102_AON_WRITES.to_vec()
+}
+
+/// Synthesize the optional GA102 42-write AON golden on the field-proven
+/// GA102 base-pivot lane (capacity 59). Pinned in assets/manifest.rs,
+/// loader/src/main.rs and tests/goldens.rs (sha256 136f4a1d..., FNV 0xeac06958).
+pub fn synth_ga102_aon() -> Vec<u8> {
+    synth_ga102_pivot(&GA102_AON_WRITES)
+}
+
 /// GA102 depth validator: the PLM flip prefix (the write also unlocks the
 /// card, so the instrument doubles as a real payload) + `count - 1` cycle
 /// writes to the safe register riding the base-pivot secondary grid. Same
@@ -1841,6 +1984,7 @@ pub fn budget_table() -> String {
     t.push_str("\n    --gate pivot  2..=59 writes (writes[0] = the PLM flip fixed; 2 = the in-window splice, 3+ = the base-pivot grid; 59/59 delivered, WITNESS 0xc0de2019)");
     t.push_str("\n    --gate six    1..=6 writes (free-form A/V, repeat-last padded; 6/6 delivered, canary a=0xc0de00a5 b=0xc0de00a4)");
     t.push_str("\n    --gate pivot-cycle 3..=59 (the depth validator: single-target mod-32 witness)");
+    t.push_str("\n    --gate aon-all 42 writes (optional AON golden: core FEAT/XVE + AON census gates; requires host readback before promotion; UNPROVEN on silicon)");
     t.push_str("\n    >59 writes on ga102 = a second-base-pivot design step (not built)");
     t.push_str("\n  tu11x gate lanes:");
     t.push_str("\n    --gate six    1..=6 writes (replay-green on TU116 plaintext, FIELD-UNPROVEN - no TU11x silicon round yet)");

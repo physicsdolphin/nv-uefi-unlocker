@@ -397,6 +397,7 @@ floor"的顺序在 pair 与交棒之间留了一个越窗解码态）。
 |---|---|
 | `rebar_realloc = shift-only`（ini-only） | **仅找洞/移位**：一次只读规划按最小侵入自动选 InPlace（仅 pair）或 Move（仅 BAR1 配置，**零桥写**）；ceiling 禁用、不扩任何父窗口；放不下/无对齐洞零写拒绝。`rebar_place_at` 与其冲突（INI-REFUSED） |
 | `rebar_realloc = best-effort`（ini-only） | **自动逐级梯**：一次只读规划按最小侵入自动选 InPlace（仅 pair）→ Move（仅 BAR1 配置，零桥写）→ Expand（父桥窗 + sibling BAR + pair，在 ceiling 内做完整高 MMIO 重分配）；优先 ceiling = GCD free-MMIO 目标（High，在 `_CRS` 池/pin 基址处求交、无 `_CRS` 时取 EFI host 池基址的 free descriptor），放不下时回退到 prefetchable EFI host 描述符 / 校验通过的 evaluated `_CRS` 池（High prefetchable 或 Medium non-prefetchable）重新规划/检查，再不行零写拒绝；静态回退/未校验池不入池；都读不到 fail-closed 退回 move-only/拒绝。旧 `rebar_place` / `rebar_expand` 键与 `\tx-rebar-place.txt` 已移除（旧键 INI-REFUSED、旧 marker 无效果） |
+| `rebar_realloc = auto`（ini-only，2027-01-02） | **自动回退档**：先跑完整只读 `best-effort` 规划梯（InPlace → Move → Expand，含 GCD → validated `_CRS`/legacy ceiling 回退）；仅当无合法放置（零写）时，在同一只读规划阶段升级到 `best-effort-with-reclaim`（sibling root-port PF 窗最小缩窗后重规划）。进入 Stage B 写舞步后失败仍走整单读回验证回滚/停机，不在同 boot 重试另一档；`auto` 不包含 `shift-only`（仅 legacy/manual）|
 | `rebar_place_at = <hex>/<hex>`（ini-only） | 钉死 ceiling（只钉 `ssdiag` 默认输出 PLATFORM-* 实测池）；隐含 `best-effort`。交叉校验：若 `_CRS` 求值产出 shape-valid 64-bit memory 窗口（含 non-prefetchable declared 窗口），pin 必须完整落在其中之一，否则零写拒绝（Z170-A `96GB/64GB` 形状）；自动 ceiling 现同时接受校验通过的 Medium 非预取 `_CRS` 池 |
 
 **Stage B 拒绝/回滚补充（2026-12-16 修复轮）**：① 规划/见证 demand =

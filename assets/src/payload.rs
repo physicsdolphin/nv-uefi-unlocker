@@ -5,7 +5,7 @@
 //! manifest). TU106 payloads, if ever built, come from a Turing-pinned
 //! asset audit — never by editing these constants (task brief §9.1).
 
-use crate::manifest::ga102_610::V67_PAYLOAD_SHA256;
+use crate::manifest::ga102_610::{V67_GA102_AON_PAYLOAD_SHA256, V67_PAYLOAD_SHA256};
 use crate::manifest::sha256_hex;
 
 pub const PAYLOAD_SIZE: usize = 0xFA00;
@@ -53,6 +53,182 @@ pub fn build_pinned_ga102() -> Result<Vec<u8>, String> {
     let digest = sha256_hex(&payload);
     if digest != V67_PAYLOAD_SHA256 {
         return Err(format!("generated V67 image differs from pinned SHA-256 ({digest})"));
+    }
+    Ok(payload)
+}
+
+/// Optional GA102 42-write all-AON golden write chain (2026-12-31; candidate,
+/// UNPROVEN on silicon). Mirrors tools/falcgen/src/synth.rs GA102_AON_WRITES:
+/// 10 core writes (FEAT_PLM/FEAT_PLM_0, Quadro, SS0/SS1, XVE C/D4/ED0/D0,
+/// witness) + 32 AON completeness/research gates. The default GA102 golden
+/// remains the 1-write 2a0aa1f8 image; this chain is opt-in.
+pub const GA102_AON_WRITES: [(u32, u32); 42] = [
+    (0x0082_3804, 0xffff_ffff), // FEAT_OVR_PLM
+    (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC overrides)
+    (0x0082_3808, 0x0390_0888), // FEAT_OVR_QUADRO
+    (0x0082_381c, 0x8888_8888), // SS0
+    (0x0082_3820, 0x0000_0008), // SS1
+    (0x0008_8ff8, 0xffff_ffff), // XVE_C_PLM
+    (0x0008_8fec, 0xffff_ffff), // XVE_D4_PLM
+    (0x0008_8ed0, 0xffff_ffff), // XVE_ED0_PLM
+    (0x0008_8fe8, 0xffff_ffff), // XVE_D0_PLM
+    (0x0008_8ab4, 0xffff_ffff), // XVE_B_PLM
+    (0x0008_8fe4, 0xffff_ffff), // XVE AON PLM
+    (0x0008_8ff0, 0xffff_ffff), // XVE_D8_PLM
+    (0x0008_8ff4, 0xffff_ffff), // XVE / AD1X_XVE_PLM
+    (0x0082_3b00, 0xffff_ffff), // FEAT SEC2-only ROW_REMAP gate
+    (0x0008_e1b0, 0xffff_ffff),
+    (0x0008_e1b4, 0xffff_ffff),
+    (0x0008_e1b8, 0xffff_ffff),
+    (0x0008_e1bc, 0xffff_ffff),
+    (0x0008_e1c0, 0xffff_ffff),
+    (0x0008_e1c4, 0xffff_ffff),
+    (0x0008_e1c8, 0xffff_ffff),
+    (0x0008_e1cc, 0xffff_ffff),
+    (0x0008_e1d0, 0xffff_ffff),
+    (0x0008_e1d4, 0xffff_ffff),
+    (0x0008_e1d8, 0xffff_ffff),
+    (0x0008_e1dc, 0xffff_ffff),
+    (0x0008_e1e0, 0xffff_ffff),
+    (0x0008_e1e4, 0xffff_ffff),
+    (0x0008_e1e8, 0xffff_ffff),
+    (0x0008_e1ec, 0xffff_ffff),
+    (0x0013_7c94, 0xffff_ffff),
+    (0x0013_7cd4, 0xffff_ffff),
+    (0x0013_7f34, 0xffff_ffff),
+    (0x0013_7f3c, 0xffff_ffff),
+    (0x0013_7f58, 0xffff_ffff),
+    (0x0013_7f68, 0xffff_ffff),
+    (0x0013_7f7c, 0xffff_ffff),
+    (0x0013_7f80, 0xffff_ffff),
+    (0x0013_affc, 0xffff_ffff),
+    (0x0013_6ff0, 0xffff_ffff),
+    (0x0000_e5c4, 0xffff_ffff),
+    (0x0000_1480, 0xc0de_7778), // witness (last)
+];
+
+/// GA102 base-pivot synth, byte-identical to falcgen `synth_ga102_pivot`
+/// (tools/falcgen/src/synth.rs): single-write window payload first, then the
+/// -0x1344 popper pivot onto the 0x54-pitch secondary grid, 2..=59 writes.
+fn synth_ga102_pivot(writes: &[(u32, u32)]) -> Vec<u8> {
+    assert!(
+        (2..=59).contains(&writes.len()),
+        "ga102 base-pivot capacity is 2..=59 writes"
+    );
+    assert_eq!(
+        writes[0],
+        (0x0082_3804, 0xffff_ffff),
+        "ga102 pivot writes[0] must be the PLM flip 0x823804=0xffffffff"
+    );
+    // Base put-list (same 19 words as falcgen synth_ga102; dmem-0x600 maps
+    // to payload offset).
+    let mut p = build_payload(
+        FILL_DWORD,
+        PAYLOAD_SIZE,
+        &[
+            (0x1100, 0x0000_0007),
+            (0xF948, writes[0].1),
+            (0xF950, 0x0000_0D44),
+            (0xF960, writes[0].0),
+            (0xF968, 0x0000_1FCE),
+            (0xF974, 0x0000_0000),
+            (0xF97C, 0x0000_1101),
+            (0xF980, 0x0000_84C8),
+            (0xF984, 0x0000_8E18),
+            (0xF98C, 0x0000_84C8),
+            (0xF990, 0x0000_0000),
+            (0xF998, 0x0000_1FCE),
+            (0xF9A4, 0x0000_FFBC),
+            (0xF9AC, 0x0000_5789),
+            (0xF9BC, 0x0000_0D44),
+            (0xF9CC, 0x0000_0003),
+            (0xF9D4, 0x0000_1FCE),
+            (0xF9E8, 0x0000_0D52),
+            (0xF9EC, 0x0000_81EE),
+        ],
+    );
+    let mut put = |off: u32, v: u32| {
+        let o = off as usize;
+        assert!(o + 4 <= PAYLOAD_SIZE, "ga102 pivot word {off:#x} outside the image");
+        p[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    // Writer-1 tail splice -> -0x1344 popper; landing at DMEM EC48 (payload
+    // E648) delivers writes[1], then walks the 0x54-pitch grid.
+    put(0xF978, 0);
+    put(0xF980, 0x699E);
+    put(0xF984, writes[1].1);
+    put(0xE644, 0x0D44);
+    put(0xE654, writes[1].0);
+    put(0xE65C, 0x1FCE);
+    put(0xE670, 0x1101);
+    put(0xE674, 0x0860);
+    for k in 2..=writes.len() {
+        let rk = (0xE674u64 + 0x54 * (k as u64 - 2)) as u32;
+        let is_last = k == writes.len();
+        if is_last {
+            // Dynamic SE mutex 3 release + 0x81EE clean HS exit (PR #479
+            // tail fix, byte-identical to falcgen synth_ga102_pivot).
+            let r = if rk as u64 + 0x78 < 0xF974 {
+                rk
+            } else {
+                put(rk, 0x699E);
+                put(0xE5EC, 0x699E);
+                0xD2B0
+            };
+            let dmem_r2_slot = r + 0x634;
+            put(r, 0x0860);
+            put(r + 0x04, 0);
+            put(r + 0x08, 0xFF);
+            put(r + 0x0C, 0);
+            put(r + 0x10, 0x8E18);
+            put(r + 0x14, dmem_r2_slot);
+            put(r + 0x18, 0);
+            put(r + 0x1C, 0);
+            put(r + 0x24, 0x0D92);
+            put(r + 0x28, 0);
+            put(r + 0x2C, 0);
+            put(r + 0x30, 0x8E18);
+            put(r + 0x38, 0);
+            put(r + 0x3C, 0);
+            put(r + 0x48, 0x84C8);
+            put(r + 0x54, 0x0DAE);
+            put(r + 0x78, 0x81EE);
+            continue;
+        }
+        put(rk, 0x860);
+        put(rk + 0x04, 0);
+        put(rk + 0x08, 0);
+        put(rk + 0x0C, 0);
+        put(rk + 0x10, 0);
+        put(rk + 0x14, 0);
+        put(rk + 0x18, 0);
+        put(rk + 0x1C, writes[k].1);
+        put(rk + 0x20, 0);
+        put(rk + 0x24, 0x0D44);
+        put(rk + 0x28, 0);
+        put(rk + 0x2C, 0);
+        put(rk + 0x30, 0);
+        put(rk + 0x34, writes[k].0);
+        put(rk + 0x38, 0);
+        put(rk + 0x3C, 0x1FCE);
+        put(rk + 0x40, 0);
+        put(rk + 0x44, 0);
+        put(rk + 0x48, 0);
+        put(rk + 0x4C, 0);
+        put(rk + 0x50, 0x1101);
+    }
+    p
+}
+
+/// Build the optional GA102 42-write all-AON payload and verify its pinned
+/// SHA-256 (136f4a1d...). The default GA102 payload is `build_pinned_ga102`.
+pub fn build_pinned_ga102_aon() -> Result<Vec<u8>, String> {
+    let payload = synth_ga102_pivot(&GA102_AON_WRITES);
+    let digest = sha256_hex(&payload);
+    if digest != V67_GA102_AON_PAYLOAD_SHA256 {
+        return Err(format!(
+            "GA102 AON payload differs from pinned SHA-256 ({digest})"
+        ));
     }
     Ok(payload)
 }

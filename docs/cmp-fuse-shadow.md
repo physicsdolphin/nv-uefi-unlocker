@@ -93,9 +93,10 @@ Gen3 策略与 `LnkCtl2.TLS=3`，全部读回验证；所有 PLM 门（FEAT + �
 
 - `OPT_SM_SPEED_SELECT_*`（`0x0217d4..0x0217ec`）：不清零，保持原值。
 
-- PCI Device ID swap（`OPT_DEVID_SW_OVR_DIS` / `OPT_PCIE_DEVIDA/B`）：不写，
-
-  不引入 `cmp_devid_swap` 配置键。
+- PCI Device ID swap（`OPT_DEVID_SW_OVR_DIS` / `OPT_PCIE_DEVIDA/B`）：本阶段不写，
+  由独立可选 `devid_swap` / `tx-devid-swap.txt` 阶段在 TPC/CMP 之后执行（覆盖
+  TU10x 20 系/CMP 40/50HX 与 TU11x 16 系/CMP 30HX；默认 OFF；不引入
+  `cmp_devid_swap` 键）。详见 `docs/tx-ini.md` 的 `devid_swap` 行。
 
 - 驱动侧策略（RMPcieLinkSpeed / Linux modparam / GSP 策略等）：不做。
 
@@ -325,7 +326,7 @@ fill dword `0x4A7`：
 
   CMP 载荷。
 
-- 本 cut **没有** `cmp_devid_swap` 键/marker（出现时 txini 按未知键 warning）。
+- 本阶段**没有** `cmp_devid_swap` 键/marker（出现时 txini 按未知键 warning）；DEVID 交换由独立的 `devid_swap` / `tx-devid-swap.txt` 可选阶段承担。
 
 
 
@@ -691,11 +692,10 @@ loader 日志描述。
 
   已复原、事务按普通失败退出；遵守宪法 STOP/异常后完全断电，不在同会话重试。
 
-- **后续扩展**：+2 SM/TPC、RT/TTU、SM_SPEED_SELECT、DEVID swap 需在独立范围
-
-  决定后重新加入（会涉及 `FLOORSWEEP_PLM` 门、对应 payload 槽位/新 SHA 与
-
-  更多读回判据），本 cut 刻意未预留任何启用写入。
+- **后续扩展**：+2 SM/TPC、RT/TTU、SM_SPEED_SELECT 需在独立范围决定后重新加入
+  （会涉及 `FLOORSWEEP_PLM` 门、对应 payload 槽位/新 SHA 与更多读回判据），本
+  cut 刻意未预留任何启用写入；DEVID swap 已由独立可选 `devid_swap` 阶段实现
+  （不在本阶段内）。
 
 
 ## 10. 本地 RTX 2070 反向 TPC 探针（opt-in，2026-12-25）

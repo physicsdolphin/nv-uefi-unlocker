@@ -1,4 +1,4 @@
-//! Stage B reallocation executor (`rebar_realloc = shift-only|best-effort|best-effort-with-reclaim`
+//! Stage B reallocation executor (`rebar_realloc = shift-only|best-effort|best-effort-with-reclaim|auto`
 //! / `rebar_place_at`, docs/platform-window-preflight.md §8).
 //!
 //! Issue #335 established the containment rule: when the hardware floors
@@ -1306,8 +1306,9 @@ where
     };
 
     detail_log!(
-        "REBAR-PLACE: mode {mode:?} (shift-only = InPlace/Move inside the live parent window; \
-         best-effort = InPlace -> Move -> Expand with the validated ceiling)"
+        "REBAR-PLACE: mode {mode:?} (auto = best-effort InPlace -> Move -> Expand, then \
+         best-effort-with-reclaim sibling shrink if still unplaced; shift-only = legacy/manual \
+         InPlace/Move only; best-effort = InPlace -> Move -> Expand with the validated ceiling)"
     );
 
     if adv_field > 15 {
@@ -1702,6 +1703,13 @@ where
     // part of the same Stage B saved/rollback dance.
     let mut reclaim_specs: Vec<ReclaimSpec> = Vec::new();
     if placement.is_none() && expand_armed && reclaim_armed {
+        if mode == txini::RebarRealloc::Auto {
+            info!(
+                "REBAR-PLACE: AUTO ladder - best-effort planning found no legal placement \
+                 (zero writes so far); escalating to best-effort-with-reclaim sibling-shrink \
+                 re-plan inside the same read-only planning phase"
+            );
+        }
         if let Some(c) = ceiling {
             let to_geom = |b: &crate::platform::Bridge| reswin::reclaim::BridgeWindow {
                 seg: b.seg,
@@ -1842,6 +1850,9 @@ where
         } else {
             detail_log!("REBAR-PLACE: RECLAIM - no expansion ceiling available; skip");
         }
+    }
+    if mode == txini::RebarRealloc::Auto && placement.is_some() {
+        detail_log!("REBAR-PLACE: AUTO ladder - best-effort planning succeeded; reclaim tier not needed");
     }
 
     // Prefer preserving existing sibling BAR addresses when the

@@ -73,6 +73,10 @@ mod tu11x_fuse_core;
 #[cfg(feature = "tx")]
 mod tu11x_fuse_host;
 #[cfg(feature = "diag")]
+mod devid_core;
+#[cfg(feature = "tx")]
+mod devid_host;
+#[cfg(feature = "diag")]
 mod tx_fwsec;
 #[cfg(feature = "diag")]
 mod tx_booter;
@@ -670,6 +674,73 @@ fn resolve_rebar_auto(gpu: &tx::TxGpu, g: &pci::FoundGpu) -> Option<(u32, u32)> 
     Some((select as u32, adv as u32))
 }
 
+/// Human-readable label for the resolved/requested ReBAR activation route.
+#[cfg(feature = "diag")]
+fn rebar_route_label(route: txini::RebarRoute) -> &'static str {
+    match route {
+        txini::RebarRoute::Ecam => "ECAM-direct legacy (SBR-gated)",
+        txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
+        txini::RebarRoute::XvePair => "XVE-MMIO pair",
+        txini::RebarRoute::Config => "config-space override (PciIo/ECAM, no SBR)",
+        txini::RebarRoute::Sec2Cfg => {
+            "Ada SEC2 CYA/CFG payload backend (explicit, hardware-gated)"
+        }
+        txini::RebarRoute::Auto => "auto (unresolved candidate ladder)",
+    }
+}
+
+/// Resolve `rebar_route = auto` into a concrete route plus the optional
+/// same-reset fallback chain. Explicit routes are returned unchanged with no
+/// fallback. Auto candidates come from the txini family table; only the
+/// config candidate needs a read-only probe (and if that probe refuses, the
+/// fallback happens with zero writes before claim/SBR). Config never carries
+/// a post-write fallback because the next XVE routes require a different
+/// reset policy (SBR). All other returned fallbacks are same-reset XVE-page
+/// routes (`xve_pair -> cya_cfg`) and run inside the same Stage B saved
+/// transaction after the failed route has restored/verified the baseline.
+#[cfg(feature = "diag")]
+fn resolve_rebar_route_auto(
+    requested: txini::RebarRoute,
+    family: Option<&str>,
+    rebar_cap_armed: bool,
+    pci: &pci::PciIo,
+) -> (txini::RebarRoute, &'static [txini::RebarRoute]) {
+    if !requested.is_auto() {
+        return (requested, &[]);
+    }
+    let candidates = txini::RebarRoute::auto_candidates(family, rebar_cap_armed);
+    info!(
+        "REBAR-ROUTE-AUTO: requested auto - family {:?} candidates {:?} (legacy ecam/sec2_cfg never auto; family filtering applied)",
+        family.unwrap_or("unknown"),
+        candidates
+    );
+    let config_probe_ok = if candidates.contains(&txini::RebarRoute::Config) {
+        match crate::tx::probe_rebar_config_route(pci) {
+            Ok(()) => {
+                info!(
+                    "REBAR-ROUTE-AUTO: config read-only probe OK - zero writes; config eligible (no SBR; no post-write SBR-route retry)"
+                );
+                true
+            }
+            Err(why) => {
+                info!(
+                    "REBAR-ROUTE-AUTO: config read-only probe refused ({why}) - zero writes; skipping to next candidate"
+                );
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let (selected, fallbacks) =
+        txini::RebarRoute::auto_plan(family, rebar_cap_armed, config_probe_ok);
+    info!(
+        "REBAR-ROUTE-AUTO: selected {:?} (same-reset fallback chain {:?})",
+        selected, fallbacks
+    );
+    (selected, fallbacks)
+}
+
 /// One card's full transaction. EALREADY/EWarm/EBusy/EClaimUnreadable are
 /// skip-class: nothing was torn down, the multi-GPU loop continues. A
 /// generic (hard) failure runs the field-proven unwind (emergency FLR,
@@ -885,6 +956,72 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                 );
                 Some(cmp_fuse_core::TpcEditOptions { config: cfg })
             }
+        }
+    };
+    // Opt-in volatile PCI Device ID swap (`devid_swap` / `\tx-devid-swap.txt`).
+    // Default OFF => None, zero I/O, existing paths unchanged. Turing-only
+    // (TU10x 20-series + CMP 40/50HX, TU11x 16-series + CMP 30HX); auto
+    // supports the three CMP SKUs (40HX/30HX/50HX) and rejects every other
+    // card before any write, while retail Turing cards use an explicit
+    // research target. Requires a payload that opens DEBUGCTRL_PLM; the
+    // pre-transaction payload checks below enforce the known all-gates /
+    // four-gate images.
+    let devid_plan = match config::devid_swap_bytes() {
+        Err(()) => {
+            info!("DEVID: REFUSED - devid_swap/\\tx-devid-swap.txt is present but unreadable; zero writes, card skipped");
+            return CardOutcome::NotAttempted;
+        }
+        Ok(None) => None,
+        Ok(Some(raw)) => {
+            let cfg = match devid_core::parse_config(&raw) {
+                Ok(c) => c,
+                Err(e) => {
+                    info!(
+                        "DEVID: REFUSED - invalid devid_swap config ({e:?}); use auto (CMP 40HX/30HX/50HX only), 0xXXXX (B=A+0x40), or 0xXXXX/0xYYYY; zero writes, card skipped"
+                    );
+                    return CardOutcome::NotAttempted;
+                }
+            };
+            if !cfg!(feature = "tx") {
+                info!("DEVID: REFUSED - devid_swap requires the tx build (this diag build carries no fuse-shadow host phase); zero writes, card skipped");
+                return CardOutcome::NotAttempted;
+            }
+            let Some(fam) = asset_family(g.device_id) else {
+                info!(
+                    "DEVID: REFUSED - 10de:{:04x} has no Turing asset family; devid_swap supports TU10x (20-series/CMP 40/50HX) and TU11x (16-series/CMP 30HX) only; zero writes, card skipped",
+                    g.device_id
+                );
+                return CardOutcome::NotAttempted;
+            };
+            if fam != "tu10x" && fam != "tu11x" {
+                info!(
+                    "DEVID: REFUSED - 10de:{:04x} is family '{fam}'; devid_swap supports Turing TU10x/TU11x only (fuse-shadow Row-0/1 re-sense layer); zero writes, card skipped",
+                    g.device_id
+                );
+                return CardOutcome::NotAttempted;
+            }
+            match cfg {
+                devid_core::Config::Auto => {
+                    if !devid_core::auto_devid_supported(g.device_id) {
+                        info!(
+                            "DEVID: REFUSED - devid_swap=auto supports only CMP 40HX (10de:1f0b), CMP 30HX (10de:2189), and CMP 50HX (10de:1e09); 10de:{:04x} requires an explicit target (devid_swap = 0xXXXX or 0xXXXX/0xYYYY); zero writes, card skipped",
+                            g.device_id
+                        );
+                        return CardOutcome::NotAttempted;
+                    }
+                    info!(
+                        "DEVID: ARMED for 10de:{:04x}: auto (CMP 40HX 8G >=36 SM -> 1f07/1f47 else 1f06/1f46; CMP 30HX 6G 24 SM -> 2182/21c2, 22 SM -> 21c4/2204; CMP 50HX 10G >=68 SM -> 1e07/1e47; stage verifies die + active SM + usable VRAM; 30HX/50HX mappings pending field validation; volatile fuse-shadow layer, Row-0/1 re-sense + EN_SW_OVERRIDE; no FUSE_WDATA/CMD_WRITE/OTP)",
+                        g.device_id
+                    );
+                }
+                devid_core::Config::Explicit { a, b } => {
+                    info!(
+                        "DEVID: ARMED for 10de:{:04x}: explicit research target {a:#06x}/{b:#06x} (volatile fuse-shadow layer, Row-0/1 re-sense + EN_SW_OVERRIDE; no FUSE_WDATA/CMD_WRITE/OTP)",
+                        g.device_id
+                    );
+                }
+            }
+            Some(cfg)
         }
     };
     // Digital-only fuse write-gate probe (\tx-wdata-probe.txt): Row-0/1
@@ -1129,14 +1266,10 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // runs a clean FLR which resets the XVE ReBAR advertisement/selection,
     // unlike the tu10x no-FLR chain.
     let mut rebar_verified_pair: Option<(u32, u32, txini::RebarRoute)> = None;
-    let rebar_route = config::rebar_route();
-    let route_label = match rebar_route {
-        txini::RebarRoute::Ecam => "ECAM-direct legacy (SBR-gated)",
-        txini::RebarRoute::CyaCfg => "XVE-MMIO CFG activate (CYA untouched)",
-        txini::RebarRoute::XvePair => "XVE-MMIO pair",
-        txini::RebarRoute::Config => "config-space override (PciIo/ECAM, no SBR)",
-        txini::RebarRoute::Sec2Cfg => "Ada SEC2 CYA/CFG payload backend (explicit, hardware-gated)",
-    };
+    let requested_route = config::rebar_route();
+    let mut rebar_route = requested_route;
+    let mut route_fallbacks: &'static [txini::RebarRoute] = &[];
+    let mut route_label = rebar_route_label(requested_route);
     // 40-series (AD10x) reverse ordering and route guard: the default Ada
     // payload opens FEAT_PLM + XVE_PLM + RECONFIG_PLM inside the V67
     // transaction, so the XVE pair cannot be written before the unlock
@@ -1175,6 +1308,21 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     rebar_pre_arm_skipped = true;
                 }
             }
+        }
+        if !rebar_pre_arm_skipped {
+            #[cfg(feature = "tx")]
+            let rebar_cap_armed = config::rebar_cap().is_some();
+            #[cfg(not(feature = "tx"))]
+            let rebar_cap_armed = false;
+            let (resolved_route, resolved_fallbacks) = resolve_rebar_route_auto(
+                requested_route,
+                asset_family(g.device_id),
+                rebar_cap_armed,
+                &pci,
+            );
+            rebar_route = resolved_route;
+            route_fallbacks = resolved_fallbacks;
+            route_label = rebar_route_label(resolved_route);
         }
         if !rebar_pre_arm_skipped
             && rebar_route == txini::RebarRoute::Config
@@ -1322,13 +1470,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                     // transaction back with verified readback (halt if the
                     // rollback cannot be verified), while a refusal before
                     // any write stays zero-write. Opt-in:
-                    // `rebar_realloc = shift-only|best-effort|best-effort-with-reclaim` or
+                    // `rebar_realloc = shift-only|best-effort|best-effort-with-reclaim|auto` or
                     // `rebar_place_at = <hex>/<hex>` (operator-pinned
                     // host-decode ceiling, implies best-effort).
                     // The arm plans/witnesses the OS demand = max(select,
                     // advertise-top); the pair still writes the requested
                     // select/advertise values.
                     let mut pair_result: Result<(), tx::TxError> = Ok(());
+                    let mut route_used: Option<txini::RebarRoute> = None;
                     let mut pair_skipped = false;
                     let mut refused_before_write = false;
                     let mut rolled_back = false;
@@ -1339,12 +1488,16 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                              ignores all rebar risk checks and forces the plain Stage A XVE \
                              pair write on the current BAR1 config)"
                         );
-                        pair_result = tx::run_rebar_with_route(
+                        // rebar_force keeps its diagnostic semantics: force the
+                        // selected route only, no post-write route fallback.
+                        pair_result = tx::run_rebar_route_chain(
                             &gpu,
                             &pci,
                             rebar_idx,
                             rebar_adv,
                             rebar_route,
+                            &[],
+                            &mut route_used,
                         );
                     } else if rebar_idx != 0
                         && (config::rebar_realloc().is_some()
@@ -1360,12 +1513,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                             realloc_mode,
                             rebar_route.requires_sbr(),
                             || {
-                                tx::run_rebar_with_route(
+                                tx::run_rebar_route_chain(
                                     &gpu,
                                     &pci,
                                     rebar_idx,
                                     rebar_adv,
                                     rebar_route,
+                                    route_fallbacks,
+                                    &mut route_used,
                                 )
                             },
                         );
@@ -1440,12 +1595,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                         // current BAR1 config (0 on a side = that write is
                         // skipped; the ECAM route never carried an advertise
                         // field, so target=0 degrades to claim+SBR-only).
-                        pair_result = tx::run_rebar_with_route(
+                        pair_result = tx::run_rebar_route_chain(
                             &gpu,
                             &pci,
                             rebar_idx,
                             rebar_adv,
                             rebar_route,
+                            route_fallbacks,
+                            &mut route_used,
                         );
                     }
                     match pair_result {
@@ -1465,7 +1622,14 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
                                 // seeded into the TX claim so the #261 guard
                                 // still runs that tail rebuild (default
                                 // reconnect = on; `reconnect = off` opts out).
-                                rebar_verified_pair = Some((rebar_idx, rebar_adv, rebar_route));
+                                let effective_route = route_used.unwrap_or(rebar_route);
+                                if effective_route != rebar_route {
+                                    info!(
+                                        "REBAR-ROUTE-AUTO: effective route {:?} (fallback verified) recorded for any post-FLR re-apply",
+                                        effective_route
+                                    );
+                                }
+                                rebar_verified_pair = Some((rebar_idx, rebar_adv, effective_route));
                                 let note = if config::reconnect_off() {
                                     "combined rebar_then_tx: intermediate console rebuild skipped; TX tail rebuild disabled (reconnect = off) - dark handoff"
                                 } else {
@@ -1607,7 +1771,8 @@ so no transaction was attempted and nothing was written"
     // witness runs), so a mismatch logs loudly and the unlock continues -
     // read-back remains the only verdict. Pins mirror assets/src/manifest.rs
     // (update together with the payload patch tables).
-    const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8...
+    const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8... (default 1-write GA102 golden)
+    const FNV_GA102_AON: u32 = 0xeac0_6958; // sha256 136f4a1d... (optional 42-write all-AON golden)
     const FNV_AD102: u32 = 0x8899_0799; // sha256 4964b490... (FEAT_PLM+XVE_PLM+RECONFIG_PLM default)
     const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates default)
     const FNV_TU10X_SS: u32 = 0xeaaa_cf5a; // sha256 b0ec9029... (historical 2-write ss-only)
@@ -1617,6 +1782,7 @@ so no transaction was attempted and nothing was written"
     #[derive(Clone, Copy)]
     enum PayloadPin {
         Single { label: &'static str, fnv: u32 },
+        Ga102,
         Tu10x,
     }
     let (v67, v67_pinned) = if cmp_fuse_plan.is_some() {
@@ -1668,7 +1834,7 @@ so no transaction was attempted and nothing was written"
             }
             Ok(None) => {
                 let pinned = match family {
-                    "ga102" => Some(PayloadPin::Single { label: "ga102", fnv: FNV_GA102 }),
+                    "ga102" => Some(PayloadPin::Ga102),
                     "ad102" => Some(PayloadPin::Single { label: "ad102", fnv: FNV_AD102 }),
                     "tu10x" => Some(PayloadPin::Tu10x),
                     "tu11x" => Some(PayloadPin::Single { label: "tu11x", fnv: FNV_TU11X }),
@@ -1723,16 +1889,23 @@ so no transaction was attempted and nothing was written"
         // preflight.
         if family == "tu10x"
             && h == FNV_TU10X_SS
-            && (tpc_edit_plan.is_some() || tpc_probe_plan.is_some() || wdata_probe_plan)
+            && (tpc_edit_plan.is_some()
+                || tpc_probe_plan.is_some()
+                || wdata_probe_plan
+                || devid_plan.is_some())
         {
-            if tpc_edit_plan.is_some() && tpc_probe_plan.is_none() && !wdata_probe_plan {
+            if tpc_edit_plan.is_some()
+                && tpc_probe_plan.is_none()
+                && !wdata_probe_plan
+                && devid_plan.is_none()
+            {
                 info!(
                     "TX: TPC-EDIT disabled - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...) without the 8-gate fuse-shadow block; zero TPC MMIO writes, base SS unlock continues"
                 );
                 tpc_edit_plan = None;
             } else {
                 info!(
-                    "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
+                    "TX: REFUSED - payload is the historical TU10x ss 2-write golden (fnv1a32={h:#010x}, sha256 b0ec9029...); tpc_unlock/tpc_lock/tx-tpc-probe/tx-wdata-probe/devid_swap require the all-gates 12-write golden (fnv1a32={FNV_TU10X:#010x}, sha256 91065d95...); rebuild the stick with -Tu10xPayload all-gates / --tu10x-payload all-gates - zero GPU transaction, card skipped"
                 );
                 return CardOutcome::NotAttempted;
             }
@@ -1740,6 +1913,12 @@ so no transaction was attempted and nothing was written"
         match v67_pinned {
             Some(PayloadPin::Single { label, fnv }) if fnv == h => {
                 info!("TX: payload fnv1a32={h:#010x} matches the pinned image ({label})");
+            }
+            Some(PayloadPin::Ga102) if h == FNV_GA102 => {
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 default 1-write; sha256 2a0aa1f8...)");
+            }
+            Some(PayloadPin::Ga102) if h == FNV_GA102_AON => {
+                info!("TX: payload fnv1a32={h:#010x} matches the pinned image (ga102 aon-all optional 42-write; sha256 136f4a1d...; UNPROVEN pending silicon readback)");
             }
             Some(PayloadPin::Tu10x) if h == FNV_TU10X => {
                 info!("TX: payload fnv1a32={h:#010x} matches the pinned image (tu10x all-gates 12-write)");
@@ -1752,6 +1931,11 @@ so no transaction was attempted and nothing was written"
                     "TX: payload fnv1a32={h:#010x} != pinned image {fnv:#010x} ({label}) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
                 );
             }
+            Some(PayloadPin::Ga102) => {
+                log::warn!(
+                    "TX: payload fnv1a32={h:#010x} != pinned GA102 images {FNV_GA102:#010x} (default 1-write) / {FNV_GA102_AON:#010x} (optional aon-all 42-write) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
+                );
+            }
             Some(PayloadPin::Tu10x) => {
                 log::warn!(
                     "TX: payload fnv1a32={h:#010x} != pinned TU10x images {FNV_TU10X:#010x} (all-gates 12-write) / {FNV_TU10X_SS:#010x} (ss 2-write historical) - PROVENANCE MISMATCH (foreign, corrupted or hand-edited payload; issue #341 shape) - continuing for debug, read-back is the only verdict"
@@ -1761,6 +1945,10 @@ so no transaction was attempted and nothing was written"
         }
     } else {
         info!("TX: NO V67 file - chain-replay mode (no unlock writes)");
+    }
+    if devid_plan.is_some() && v67.is_none() {
+        info!("DEVID: REFUSED - devid_swap requires a V67 payload to open the fuse-shadow PLM gates (DEBUGCTRL_PLM/FUSE_OPT_PLM); chain-replay has no write chain; zero writes, card skipped");
+        return CardOutcome::NotAttempted;
     }
     if tx::family_is_turing(family) && bl.is_none() {
         info!("TX: {} missing \\sec2_bl_{}.bin (WITH_LOADER FWSEC needs the generic falcon BL) - skipping", family, family);
@@ -1784,6 +1972,7 @@ so no transaction was attempted and nothing was written"
         tpc_probe: tpc_probe_plan,
         tpc_edit: tpc_edit_plan,
         wdata_probe: wdata_probe_plan,
+        devid: devid_plan,
     };
     // Size validation before ANY GPU interaction (issue #4.3): a damaged
     // stick must be refused here - the DMA copies use fixed windows.

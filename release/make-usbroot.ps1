@@ -14,6 +14,12 @@
 #                     12-write SS+Gen3/TPC/PMGR gates, required for tpc_unlock/
 #                     tpc_lock and tx-tpc-probe; ss = historical 2-write
 #                     SS-only golden, conservative FEAT_PLM+WPR2 unlock)
+#   .\make-usbroot.ps1 -Family ga102 -Ga102Payload aon-all
+#                     (30-series payload golden choice: default = field-proven
+#                     1-write 2a0aa1f8 golden; aon-all = optional 42-write
+#                     all-AON candidate opening FEAT/XVE/XP3G/PTRIM/P2P/PMGR
+#                     PLM gates + SS/Quadro, needed by the ECC/ReBAR-cap/SR-IOV
+#                     host arms; UNPROVEN on silicon until readback)
 #   .\make-usbroot.ps1 -UtilsSource run    (pin the nvidia-utils transport:
 #                     auto = local DriverStore (badge mode) -> Arch archive
 #                     -> first-party .run -> CachyOS cache, first that lands;
@@ -120,6 +126,11 @@ param(
     # golden (FEAT_PLM + WPR2_HI, host writes SS0/SS1).
     [ValidateSet("all-gates", "ss")]
     [string]$Tu10xPayload = "all-gates",
+    # 30-series GA102 V67 payload golden (requires the ga102 family in the
+    # build): default = field-proven 1-write 2a0aa1f8; aon-all = optional
+    # 42-write all-AON candidate (UNPROVEN on silicon until readback).
+    [ValidateSet("default", "aon-all")]
+    [string]$Ga102Payload = "default",
     # Default to the copies shipped next to this script.
     [string]$AssetsExe = "",
     [string]$BootEfi = "",
@@ -523,6 +534,10 @@ if (-not $useLocal -or $useAll) { Show-LocalFamilyCoverage $Families }
 if ($PSBoundParameters.ContainsKey("Tu10xPayload") -and ($Families -notcontains "tu10x")) {
     throw ("-Tu10xPayload '{0}' was given, but this build does not include the tu10x family (selected: {1})" -f
            $Tu10xPayload, ($Families -join ", "))
+}
+if ($PSBoundParameters.ContainsKey("Ga102Payload") -and ($Families -notcontains "ga102")) {
+    throw ("-Ga102Payload '{0}' was given, but this build does not include the ga102 family (selected: {1})" -f
+           $Ga102Payload, ($Families -join ", "))
 }
 
 # Pinned public inputs (see AGENTS.md / assets/src/manifest.rs). The
@@ -1192,8 +1207,12 @@ $script:V67Tu10xPayloadPins = @{
     "all-gates" = "91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"
     "ss"        = "b0ec90294d1de3c67e024631c0a11000f281470d76eed806fc24c66b7fd1ef41"
 }
+$script:V67Ga102PayloadPins = @{
+    "default" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
+    "aon-all" = "136f4a1dc2e52aa314c1ddc99865258c540fae9fdc9faaf281dd2525b14e61ae"
+}
 $script:V67PayloadPins = @{
-    "v67-ga102-four-plm.bin" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
+    "v67-ga102-four-plm.bin" = $script:V67Ga102PayloadPins[$Ga102Payload]
     "v67-ad102-four-plm.bin" = "4964b4902b139bcf289a951a611a19227a05d8fe7140b7f9125495288fc9a994"
     "v67-cmp40hx-gen3.bin" = "237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
     "v67-tu11x-four-plm.bin" = "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"
@@ -1257,9 +1276,9 @@ foreach ($fam in $Families) {
                 if ($LASTEXITCODE) { throw "gsp-sections failed" }
                 $ga10xSectionsDone = $true
             }
-            Write-Step "[generate] V67 GA102 payload"
-            & $AssetsExe generate (Join-Path $Out "v67-ga102-four-plm.bin")
-            if ($LASTEXITCODE) { throw "generate failed" }
+            Write-Step ("[generate] V67 GA102 payload (golden: {0})" -f $Ga102Payload)
+            & $AssetsExe generate-ga102 --golden $Ga102Payload (Join-Path $Out "v67-ga102-four-plm.bin")
+            if ($LASTEXITCODE) { throw "generate-ga102 failed" }
             Confirm-StagedPayload "v67-ga102-four-plm.bin"
             Copy-Item (Join-Path $Out "fwimage_ga10x.bin")     (Join-Path $Out "fwimage_ga102.bin") -Force
             Copy-Item (Join-Path $Out "fwsignature_ga10x.bin") (Join-Path $Out "fwsignature_ga102.bin") -Force
@@ -1689,7 +1708,10 @@ $script:MarkerFiles = @(Invoke-MarkerOffer)
 # GSP ELF SHA-256s - "badge or pinned?" stays answerable after the fact.
 # tu10x_payload records the selected TU10x V67 golden ("all-gates" | "ss";
 # null when the build does not include the tu10x family).
+# ga102_payload records the selected GA102 V67 golden ("default" | "aon-all";
+# null when the build does not include the ga102 family).
 $tu10xPayloadRecord = if ($Families -contains "tu10x") { $Tu10xPayload } else { $null }
+$ga102PayloadRecord = if ($Families -contains "ga102") { $Ga102Payload } else { $null }
 @{
     project  = "nv-uefi-unlocker"
     maker    = "make-usbroot.ps1"
@@ -1697,6 +1719,7 @@ $tu10xPayloadRecord = if ($Families -contains "tu10x") { $Tu10xPayload } else { 
     built    = (Get-Date -Format o)
     markers  = $script:MarkerFiles
     tu10x_payload = $tu10xPayloadRecord
+    ga102_payload = $ga102PayloadRecord
     fw_source = @{
         route      = $UtilsInput.Route
         driver     = $UtilsInput.Ver

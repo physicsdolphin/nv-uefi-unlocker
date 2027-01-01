@@ -309,6 +309,12 @@ pub enum RebarRoute {
     /// Legacy ECAM-direct XVE pair route (kept for existing sticks and the
     /// `\tx-rebar-ecam.txt` marker). Not combinable with `CyaCfg`.
     Ecam,
+    /// INI-only automatic activation ladder. Family-filtered candidates:
+    /// Turing `config -> xve_pair -> cya_cfg`; Ampere `xve_pair -> cya_cfg`
+    /// (with `rebar_cap` only `xve_pair`); Ada default payload `xve_pair`
+    /// only; unknown family `xve_pair`. Legacy `ecam` and the `sec2_cfg`
+    /// placeholder are never auto-selected.
+    Auto,
 }
 
 impl RebarRoute {
@@ -324,8 +330,68 @@ impl RebarRoute {
     /// Reset policy metadata: only the legacy BAR0/XVE routes need the
     /// Secondary Bus Reset that wakes the reset-gated XVE page. The
     /// config-space override touches PCI config only and must not SBR.
+    /// `Auto` is unresolved and conservatively reports true; callers must
+    /// resolve it to a concrete route before using this method.
     pub fn requires_sbr(self) -> bool {
         !matches!(self, Self::Config)
+    }
+
+    /// True for the unresolved INI `auto` selector.
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// Candidate activation routes for `rebar_route = auto`, filtered by
+    /// the TX asset-family string used by the loader (`tu10x`/`tu11x`/
+    /// `ga102`/`ad102`; `None` for an unknown/non-TX card). `rebar_cap_armed`
+    /// restricts Ampere to `xve_pair` because the deferred post-FLR cap+pair
+    /// path only supports that route. The order is safety-significant:
+    /// `config` is the no-SBR candidate and is considered first on Turing;
+    /// `xve_pair` precedes `cya_cfg` within the reset-gated XVE family.
+    pub fn auto_candidates(
+        family: Option<&str>,
+        rebar_cap_armed: bool,
+    ) -> &'static [RebarRoute] {
+        match family {
+            Some("tu10x") | Some("tu11x") => &[
+                RebarRoute::Config,
+                RebarRoute::XvePair,
+                RebarRoute::CyaCfg,
+            ],
+            Some("ga102") if rebar_cap_armed => &[RebarRoute::XvePair],
+            Some("ga102") => &[RebarRoute::XvePair, RebarRoute::CyaCfg],
+            Some("ad102") => &[RebarRoute::XvePair],
+            _ => &[RebarRoute::XvePair],
+        }
+    }
+
+    /// Pure auto-resolution result: `(selected, same_reset_fallbacks)`.
+    /// `config_probe_ok` is the loader's read-only pre-claim probe result and
+    /// only matters when the family candidate ladder offers `Config` (Turing).
+    /// A refused probe skips `Config` with zero writes and selects the next
+    /// candidate; the returned fallback slice contains only same-reset-domain
+    /// routes after the selected one (never `Config`/`Ecam`/`Sec2Cfg`/`Auto`).
+    pub fn auto_plan(
+        family: Option<&str>,
+        rebar_cap_armed: bool,
+        config_probe_ok: bool,
+    ) -> (RebarRoute, &'static [RebarRoute]) {
+        let candidates = Self::auto_candidates(family, rebar_cap_armed);
+        let mut idx = 0usize;
+        while idx < candidates.len() {
+            if candidates[idx] == Self::Config {
+                if config_probe_ok {
+                    // Config never carries a fallback: the next XVE routes
+                    // require a different reset policy (SBR) and must not be
+                    // attempted after config has been selected/claimed.
+                    return (Self::Config, &[]);
+                }
+                idx += 1;
+                continue;
+            }
+            return (candidates[idx], &candidates[idx + 1..]);
+        }
+        (Self::XvePair, &[])
     }
 }
 
@@ -703,13 +769,20 @@ pub enum AcpiPatchMethod {
 }
 
 /// Stage B reallocation policy (`rebar_realloc = <mode>`, ini-only):
-/// - `ShiftOnly`: only InPlace / Move inside the live parent window
-///   (find a size-aligned hole, zero bridge-window writes); refuse if
-///   the demand cannot fit without expanding any parent window.
+/// - `ShiftOnly` (legacy/manual): only InPlace / Move inside the live parent
+///   window (find a size-aligned hole, zero bridge-window writes); refuse if
+///   the demand cannot fit without expanding any parent window. Never
+///   selected by `Auto`.
 /// - `BestEffort`: full automatic ladder: InPlace -> Move -> Expand with
 ///   the validated host-decode ceiling (EFI prefetchable descriptors or
 ///   evaluated `_CRS` High/Medium pool, or a validated `rebar_place_at`
 ///   pin), relocating siblings and growing parent windows as needed.
+/// - `BestEffortWithReclaim`: `best-effort` plus the sibling root-port
+///   reclaim fallback when the normal ladder has no legal placement.
+/// - `Auto`: the automatic ladder: run the full `BestEffort` planning first;
+///   only when it refuses with no legal placement, escalate to the
+///   `BestEffortWithReclaim` sibling-shrink planning pass. Both stages run
+///   read-only before any Stage B write. `ShiftOnly` is not in the ladder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebarRealloc {
     ShiftOnly,
@@ -721,17 +794,22 @@ pub enum RebarRealloc {
     /// window), then re-plan. Every sibling rewrite is snapshot/readback/
     /// rollback verified inside the same Stage B transaction.
     BestEffortWithReclaim,
+    /// Full automatic ladder: `best-effort` -> `best-effort-with-reclaim`.
+    Auto,
 }
 
 impl RebarRealloc {
     /// True when parent-window expansion (including reclaim) is allowed.
     pub const fn allows_expand(self) -> bool {
-        matches!(self, Self::BestEffort | Self::BestEffortWithReclaim)
+        matches!(
+            self,
+            Self::BestEffort | Self::BestEffortWithReclaim | Self::Auto
+        )
     }
 
     /// True when the sibling root-port reclaim fallback is armed.
     pub const fn reclaims_siblings(self) -> bool {
-        matches!(self, Self::BestEffortWithReclaim)
+        matches!(self, Self::BestEffortWithReclaim | Self::Auto)
     }
 }
 
@@ -849,6 +927,12 @@ pub struct Resolved {
     /// Named tokens only (`gpc3`, `gpc3_notag`, `all3`, `start4`, `gpc5`,
     /// `all5`); empty/bare key refused. Stored raw for the shared parser.
     pub ring_enum: Option<String>,
+    /// Opt-in volatile PCI Device ID swap (`devid_swap` /
+    /// `\tx-devid-swap.txt`): `auto` (CMP 40HX/30HX/50HX mapping by SM
+    /// count + usable VRAM) or an explicit target `0xXXXX` /
+    /// `0xXXXX/0xYYYY`. Bare key/empty value means `auto`. Stored raw; the
+    /// loader's `devid_core::parse_config` validates it before any GPU write.
+    pub devid_swap: Option<String>,
     /// `Some` = armed; the WPR-geometry family (small/big).
     pub wpr: Option<Wpr>,
     // single-value arms
@@ -1037,6 +1121,7 @@ fn markers_for(key: &str) -> &'static [&'static str] {
         "tpc_lock" => &["\\tx-tpc-lock.txt"],
         "gpc_unlock" => &["\\tx-gpc-unlock.txt"],
         "ring_enum" => &["\\tx-ring-enum.txt"],
+        "devid_swap" => &["\\tx-devid-swap.txt"],
         "wpr" => &["\\tx-small-wpr.txt", "\\tx-big-wpr.txt"],
         "ignore_key" => &["\\tx-ignore-key.txt"],
         "input_reset" => &["\\input-reset.txt"],
@@ -1666,13 +1751,19 @@ pub fn resolve(
             "rebar_realloc" => {
                 r.rebar_realloc = enum_value(
                     e,
-                    &["shift-only", "best-effort", "best-effort-with-reclaim"],
+                    &[
+                        "shift-only",
+                        "best-effort",
+                        "best-effort-with-reclaim",
+                        "auto",
+                    ],
                     &mut errs,
                 )
                 .map(|s| match s {
                     "shift-only" => RebarRealloc::ShiftOnly,
                     "best-effort" => RebarRealloc::BestEffort,
                     "best-effort-with-reclaim" => RebarRealloc::BestEffortWithReclaim,
+                    "auto" => RebarRealloc::Auto,
                     _ => unreachable!("enum_value only returns listed values"),
                 });
             }
@@ -1866,6 +1957,14 @@ pub fn resolve(
             "ring_enum" => {
                 r.ring_enum = need_value(e, &mut errs).map(str::to_string);
             }
+            "devid_swap" => {
+                // Bare key / empty value = CMP 40HX/30HX/50HX auto mapping;
+                // explicit values are parsed by the loader's devid parser.
+                r.devid_swap = Some(match e.value.as_deref() {
+                    None | Some("") => "auto".to_string(),
+                    Some(v) => v.to_string(),
+                });
+            }
             "wpr" => {
                 r.wpr = enum_value(e, &["small", "big"], &mut errs).map(|s| match s {
                     "big" => Wpr::Big,
@@ -1917,7 +2016,15 @@ pub fn resolve(
             "rebar_route" => {
                 r.rebar_route = enum_value(
                     e,
-                    &["xve_pair", "cya_cfg", "ecam", "mmio", "config", "sec2_cfg"],
+                    &[
+                        "xve_pair",
+                        "cya_cfg",
+                        "ecam",
+                        "mmio",
+                        "config",
+                        "sec2_cfg",
+                        "auto",
+                    ],
                     &mut errs,
                 )
                 .map(|s| match s {
@@ -1926,6 +2033,7 @@ pub fn resolve(
                     "ecam" => RebarRoute::Ecam,
                     "config" => RebarRoute::Config,
                     "sec2_cfg" => RebarRoute::Sec2Cfg,
+                    "auto" => RebarRoute::Auto,
                     _ => unreachable!("enum_value only returns listed values"),
                 });
             }
@@ -2283,6 +2391,75 @@ mod tests {
             resolve_ok("rebar_route = sec2_cfg").rebar_route,
             Some(RebarRoute::Sec2Cfg)
         );
+        assert_eq!(
+            resolve_ok("rebar_route = auto").rebar_route,
+            Some(RebarRoute::Auto)
+        );
+        assert!(RebarRoute::Auto.is_auto());
+        assert!(!RebarRoute::XvePair.is_auto());
+        assert_eq!(
+            RebarRoute::auto_candidates(Some("tu10x"), false),
+            &[RebarRoute::Config, RebarRoute::XvePair, RebarRoute::CyaCfg]
+        );
+        assert_eq!(
+            RebarRoute::auto_candidates(Some("tu11x"), false),
+            &[RebarRoute::Config, RebarRoute::XvePair, RebarRoute::CyaCfg]
+        );
+        assert_eq!(
+            RebarRoute::auto_candidates(Some("ga102"), false),
+            &[RebarRoute::XvePair, RebarRoute::CyaCfg]
+        );
+        assert_eq!(
+            RebarRoute::auto_candidates(Some("ga102"), true),
+            &[RebarRoute::XvePair]
+        );
+        assert_eq!(
+            RebarRoute::auto_candidates(Some("ad102"), false),
+            &[RebarRoute::XvePair]
+        );
+        assert_eq!(
+            RebarRoute::auto_candidates(None, false),
+            &[RebarRoute::XvePair]
+        );
+        // Auto plan: config probe gates only the no-SBR Config candidate;
+        // fallbacks are strictly the remaining same-reset XVE routes.
+        assert_eq!(
+            RebarRoute::auto_plan(Some("tu10x"), false, true),
+            (RebarRoute::Config, &[] as &[RebarRoute])
+        );
+        assert_eq!(
+            RebarRoute::auto_plan(Some("tu10x"), false, false),
+            (RebarRoute::XvePair, &[RebarRoute::CyaCfg] as &[RebarRoute])
+        );
+        assert_eq!(
+            RebarRoute::auto_plan(Some("tu11x"), false, false),
+            (RebarRoute::XvePair, &[RebarRoute::CyaCfg] as &[RebarRoute])
+        );
+        assert_eq!(
+            RebarRoute::auto_plan(Some("ga102"), false, true),
+            (RebarRoute::XvePair, &[RebarRoute::CyaCfg] as &[RebarRoute])
+        );
+        assert_eq!(
+            RebarRoute::auto_plan(Some("ga102"), true, true),
+            (RebarRoute::XvePair, &[] as &[RebarRoute])
+        );
+        assert_eq!(
+            RebarRoute::auto_plan(Some("ad102"), false, true),
+            (RebarRoute::XvePair, &[] as &[RebarRoute])
+        );
+        assert_eq!(
+            RebarRoute::auto_plan(None, false, true),
+            (RebarRoute::XvePair, &[] as &[RebarRoute])
+        );
+        for (plan, _) in [
+            RebarRoute::auto_plan(Some("tu10x"), false, true),
+            RebarRoute::auto_plan(Some("tu10x"), false, false),
+            RebarRoute::auto_plan(Some("ga102"), false, true),
+        ] {
+            assert_ne!(plan, RebarRoute::Auto);
+            assert_ne!(plan, RebarRoute::Ecam);
+            assert_ne!(plan, RebarRoute::Sec2Cfg);
+        }
         assert!(RebarRoute::XvePair.supported_by_ada_default_payload());
         assert!(!RebarRoute::Ecam.supported_by_ada_default_payload());
         assert!(!RebarRoute::Config.supported_by_ada_default_payload());
@@ -2482,11 +2659,18 @@ rebar = 02:00.0=15/9
             resolve_ok("rebar_realloc = best-effort-with-reclaim").rebar_realloc,
             Some(RebarRealloc::BestEffortWithReclaim)
         );
+        assert_eq!(
+            resolve_ok("rebar_realloc = auto").rebar_realloc,
+            Some(RebarRealloc::Auto)
+        );
         assert!(RebarRealloc::BestEffortWithReclaim.allows_expand());
         assert!(RebarRealloc::BestEffortWithReclaim.reclaims_siblings());
+        assert!(RebarRealloc::Auto.allows_expand());
+        assert!(RebarRealloc::Auto.reclaims_siblings());
         assert!(RebarRealloc::BestEffort.allows_expand());
         assert!(!RebarRealloc::BestEffort.reclaims_siblings());
         assert!(!RebarRealloc::ShiftOnly.allows_expand());
+        assert!(!RebarRealloc::ShiftOnly.reclaims_siblings());
         let ok = resolve_ok("rebar_realloc = best-effort-with-reclaim
 rebar_place_at = 128GB/64GB
 ");
@@ -3196,6 +3380,30 @@ rebar_place_at = 0/0, 01:00.0=0/0").rebar_place_bdf.len() == 1);
             .expect_err("conflict");
         assert!(errs.iter().any(|e| e.contains("\\tx-ring-enum.txt")));
     }
+
+    #[test]
+    fn devid_swap_key_resolves_and_fights_marker() {
+        let r = resolve_ok("");
+        assert_eq!(r.devid_swap, None);
+        assert_eq!(resolve_ok("devid_swap\n").devid_swap.as_deref(), Some("auto"));
+        assert_eq!(resolve_ok("devid_swap =\n").devid_swap.as_deref(), Some("auto"));
+        assert_eq!(
+            resolve_ok("devid_swap = 0x1f07\n").devid_swap.as_deref(),
+            Some("0x1f07")
+        );
+        assert_eq!(
+            resolve_ok("devid_swap = 0x1f07/0x1f47\n").devid_swap.as_deref(),
+            Some("0x1f07/0x1f47")
+        );
+        assert_eq!(markers_for("devid_swap"), &["\\tx-devid-swap.txt"]);
+
+        let mut w = StdVec::new();
+        let mut set = |p: &str| p == "\\tx-devid-swap.txt";
+        let errs = resolve(&entries("devid_swap = 0x1f07\n"), &mut set, &mut w)
+            .expect_err("conflict");
+        assert!(errs.iter().any(|e| e.contains("\\tx-devid-swap.txt")));
+    }
+
     #[test]
     fn acpi_widen_key_parsing() {
         // Unspecified = full auto best-effort (zero writes on A4G-capable boards).

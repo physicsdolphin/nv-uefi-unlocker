@@ -1,0 +1,18 @@
+=== nvidia-smi query ===
+name, driver_version, pci.bus_id, memory.total [MiB]
+NVIDIA GeForce RTX 2070, 621.01, 00000000:01:00.0, 8192 MiB
+
+=== nvidia-smi -q BAR1 block ===
+    BAR1 Memory Usage
+        Total                                          : 8192 MiB
+        Used                                           : 2 MiB
+        Free                                           : 8190 MiB
+
+=== device PnP context ===
+Device: NVIDIA GeForce RTX 2070
+LastArrivalDate: 01/02/2027 00:31:17
+Driver: 32.0.16.2101
+Location: PCI 总线 1、设备 0、功能 0
+BaseBoard: ASUSTeK COMPUTER INC. Z170-A
+Computer: YLW-DORM
+Captured: 2027-01-02 00:45:28.560 +08:00

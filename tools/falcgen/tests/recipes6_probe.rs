@@ -326,6 +326,274 @@ fn synth_six_ga102_replays_green() {
 }
 
 #[test]
+#[ignore = "six-write replay: ~seconds in release - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_six_ga102_releases_mutex3_via_d52_readback() {
+    // Fixed GA102 chain: frame 6 pivots to free DMEM 0xeca4, where a
+    // 0x860 frame reads the live 0x8e18 holder via 0x0d52's 0xd03
+    // helper (r5=0xff forces the 0x0da9 mismatch) and runs 0x0dae's
+    // release body. All six writes land, 0x8e18 is read, both release
+    // writes fire, and the chain exits cleanly at 0x81ee.
+    let w = [
+        (0x823804u32, 0xffff_ffffu32),
+        (0x1480, 0xC0DE_0001),
+        (0x1484, 0xC0DE_0002),
+        (0x1480, 0xC0DE_0001),
+        (0x1484, 0xC0DE_0002),
+        (0x1480, 0xC0DE_0001),
+    ];
+    let payload = falcgen::synth::synth_six_ga102(&w);
+    let ip = run_six(
+        "GA102_image_dbg.bin",
+        Some("GA102_sec_plain.bin"),
+        payload,
+        0x1156,
+        0xFF3C,
+        0x19C,
+        2_000_000,
+    );
+    assert_eq!(ip.exit_reason, "exit", "clean HS exit at 0x81ee");
+    assert_eq!(fold(&ip.io_writes), w.to_vec(), "six writes, chain order");
+    // 0x8e18 was read through the 0xd03 helper.
+    assert!(
+        ip.io_writes.contains(&(0xD100u32, 0x18E18u32)),
+        "0x8e18 holder read missing"
+    );
+    // Release writes fired: 0x8e18 <- 0 then 0x8e08 <- T (live token,
+    // 0x1 in the non-strict default model).
+    for pair in [
+        (0xD200u32, 0x0u32),
+        (0xD100, 0x8E18),
+        (0xD200, 0x1),
+        (0xD100, 0x8E08),
+    ] {
+        assert!(
+            ip.io_writes.contains(&pair),
+            "mutex-3 release traffic missing {pair:?}"
+        );
+    }
+    // Ordering: each 0xd200 value precedes its 0xd100 id submit.
+    let pos = |pair: (u32, u32)| ip.io_writes.iter().position(|&p| p == pair).unwrap();
+    assert!(pos((0xD200, 0)) < pos((0xD100, 0x8E18)), "0x8e18 clear ordering");
+    assert!(pos((0xD200, 0x1)) < pos((0xD100, 0x8E08)), "0x8e08 return ordering");
+    // Clean 0x81ee terminal marker, no canary 0x47.
+    assert_eq!(
+        ip.io_writes.last(),
+        Some(&(0xF100, 0x70)),
+        "0x81ee terminal marker"
+    );
+    assert!(
+        !ip.io_writes.iter().any(|&(a, v)| a == 0x1000 && v == 0x47),
+        "canary 0x47 must not fire"
+    );
+}
+
+#[test]
+#[ignore = "strict two-pass SE mutex-3 state machine - run explicitly with FALCGEN_SEC_DIR"]
+fn synth_six_ga102_strict_two_pass_acquire_synth_acquire() {
+    // Strict SE mutex-3 (0x8e18) across two passes without FLR/SBR:
+    //   pass 1 acquires mutex 3 via 0x0ded (token T1),
+    //   synth_six_ga102 releases it via the 0x0dae readback path,
+    //   pass 2 acquires again via 0x0ded (fresh token T2).
+    // Exercised for T1 = 1 and for a non-1 token T1 = 0x42.
+    let dir = std::path::PathBuf::from(
+        std::env::var("FALCGEN_SEC_DIR").expect("FALCGEN_SEC_DIR"),
+    );
+    let ns = std::fs::read(dir.join("GA102_image_dbg.bin")).expect("GA102_image_dbg.bin");
+    let sec = std::fs::read(dir.join("GA102_sec_plain.bin")).expect("GA102_sec_plain.bin");
+    let mut booter = ns[..0x100].to_vec();
+    booter.extend_from_slice(&sec);
+
+    let w = [
+        (0x823804u32, 0xffff_ffffu32),
+        (0x1480, 0xC0DE_0001),
+        (0x1484, 0xC0DE_0002),
+        (0x1480, 0xC0DE_0001),
+        (0x1484, 0xC0DE_0002),
+        (0x1480, 0xC0DE_0001),
+    ];
+    let payload = falcgen::synth::synth_six_ga102(&w);
+    let sentinel_ret: u32 = 0x81ee;
+
+    let run_call = |ip: &mut Interp, pc: u32, r10: u32, r11: u32, max_steps: u64| {
+        ip.halted = false;
+        ip.exit_reason.clear();
+        ip.steps = 0;
+        ip.max_steps = max_steps;
+        ip.sp = 0xFF00;
+        ip.dmem[0x6140..0x6144].copy_from_slice(&0x19Cu32.to_le_bytes());
+        ip.dmem[0xFF00..0xFF04].copy_from_slice(&sentinel_ret.to_le_bytes());
+        ip.break_pc = Some(sentinel_ret);
+        ip.regs[10] = r10;
+        ip.regs[11] = r11;
+        ip.pc = pc;
+        ip.run(&booter, 0);
+    };
+
+    let run_synth = |ip: &mut Interp, payload: &[u8]| {
+        ip.halted = false;
+        ip.exit_reason.clear();
+        ip.steps = 0;
+        ip.max_steps = 2_000_000;
+        ip.stop_after_dma = false;
+        ip.dmem[0x600..0x600 + payload.len()].copy_from_slice(payload);
+        ip.dmem[0x6140..0x6144].copy_from_slice(&0x19Cu32.to_le_bytes());
+        ip.regs[0] = 0;
+        ip.regs[1] = 0;
+        ip.regs[3] = 0x6140;
+        ip.regs[9] = 0x19C;
+        ip.pc = 0x1156;
+        ip.sp = 0xFF3C;
+        ip.break_pc = None;
+        ip.run(&booter, 0);
+    };
+
+    for (label, first_token) in [("T=1", 1u32), ("T=0x42", 0x42u32)] {
+        let mut ip = Interp::new();
+        ip.se_mutex_strict = true;
+        ip.se_mutex_next_id = first_token;
+
+        // Pass 1: acquire mutex 3.
+        run_call(&mut ip, 0x0ded, 3, 0xFFF7, 5_000);
+        assert_eq!(ip.regs[10], 0, "{label}: pass 1 acquire must succeed");
+        let t1 = ip.dmem[0xFFF7] as u32;
+        assert_eq!(t1, first_token, "{label}: pass 1 token must be {first_token:#x}");
+        assert!(
+            ip.param_values.contains(&(0x8e18, t1)),
+            "{label}: mutex 3 must be held by T1 after pass 1"
+        );
+
+        // Synth pass: must release mutex 3 via the 0x0dae readback.
+        let io_start = ip.io_writes.len();
+        run_synth(&mut ip, &payload);
+        assert_eq!(ip.exit_reason, "exit", "{label}: synth pass must exit cleanly");
+        assert_eq!(
+            fold(&ip.io_writes[io_start..]),
+            w.to_vec(),
+            "{label}: six writes, chain order"
+        );
+        let synth_io = &ip.io_writes[io_start..];
+        assert!(
+            synth_io.contains(&(0xD100u32, 0x18E18u32)),
+            "{label}: synth must read 0x8e18"
+        );
+        assert!(
+            synth_io.contains(&(0xD200u32, 0u32)),
+            "{label}: synth must clear 0x8e18"
+        );
+        assert!(
+            synth_io.contains(&(0xD100, 0x8E18)),
+            "{label}: synth must write 0x8e18"
+        );
+        assert!(
+            synth_io.contains(&(0xD200, t1)),
+            "{label}: synth must return live token T1"
+        );
+        assert!(
+            synth_io.contains(&(0xD100, 0x8E08)),
+            "{label}: synth must write 0x8e08"
+        );
+        let pos = |pair: (u32, u32)| synth_io.iter().position(|&p| p == pair).unwrap();
+        assert!(pos((0xD200, 0)) < pos((0xD100, 0x8E18)), "{label}: 0x8e18 clear ordering");
+        assert!(pos((0xD200, t1)) < pos((0xD100, 0x8E08)), "{label}: 0x8e08 return ordering");
+        assert!(
+            ip.param_values.contains(&(0x8e18, 0)),
+            "{label}: mutex 3 must be cleared to 0 after synth"
+        );
+        assert!(
+            ip.param_values.contains(&(0x8e08, t1)),
+            "{label}: 0x8e08 must receive live token T1"
+        );
+
+        // Pass 2 (no FLR): acquire must succeed with a fresh token.
+        run_call(&mut ip, 0x0ded, 3, 0xFFF7, 5_000);
+        assert_eq!(
+            ip.regs[10], 0,
+            "{label}: pass 2 acquire must succeed after synth release (no FLR)"
+        );
+        let t2 = ip.dmem[0xFFF7] as u32;
+        let expected_t2 = if first_token >= 0xfe { 1 } else { first_token + 1 };
+        assert_eq!(t2, expected_t2, "{label}: pass 2 must acquire fresh token");
+    }
+}
+
+#[test]
+#[ignore = "two-pass SE mutex-3 state machine - run explicitly with FALCGEN_SEC_DIR"]
+fn ga102_se_mutex3_two_pass_state_machine() {
+    // Models SE mutex 3 (0x8e18) across two passes without FLR/SBR using
+    // strict hardware lock-on-zero semantics in Interp:
+    //   - Pass 1 acquires mutex 3 via 0x0ded (token T1 = 1).
+    //   - Case A (synth_six_ga102 mismatch, r11 = 0x00100000): 0x0d52 returns
+    //     0x35 and skips release -> pass 2's 0x0ded (T2 = 2) spins forever
+    //     in 0x0e64..0x0e84 (fails closed on step limit).
+    //   - Case B (live token propagated, r11 = T1): 0x0d52 releases 0x8e18
+    //     and returns 0 -> pass 2's 0x0ded acquires with T2 = 2 cleanly.
+    let dir = PathBuf::from(std::env::var("FALCGEN_SEC_DIR").expect("FALCGEN_SEC_DIR"));
+    let ns = std::fs::read(dir.join("GA102_image_dbg.bin")).expect("GA102_image_dbg.bin");
+    let sec = std::fs::read(dir.join("GA102_sec_plain.bin")).expect("GA102_sec_plain.bin");
+    let mut booter = ns[..0x100].to_vec();
+    booter.extend_from_slice(&sec);
+
+    let sentinel_ret: u32 = 0x81ee; // break right on return from 0x0ded / 0x0d52
+
+    let run_call = |ip: &mut Interp, pc: u32, r10: u32, r11: u32, max_steps: u64| {
+        ip.halted = false;
+        ip.exit_reason.clear();
+        ip.steps = 0;
+        ip.max_steps = max_steps;
+        ip.sp = 0xFF00;
+        ip.dmem[0x6140..0x6144].copy_from_slice(&0x19Cu32.to_le_bytes());
+        ip.dmem[0xFF00..0xFF04].copy_from_slice(&sentinel_ret.to_le_bytes());
+        ip.break_pc = Some(sentinel_ret);
+        ip.regs[10] = r10;
+        ip.regs[11] = r11;
+        ip.pc = pc;
+        ip.run(&booter, 0);
+    };
+
+    // --- Case A: mismatched token (r11 = 0x00100000) -> pass 2 fails closed ---
+    let mut a = Interp::new();
+    a.se_mutex_strict = true;
+
+    run_call(&mut a, 0x0ded, 3, 0xFFF7, 5_000);
+    assert_eq!(a.regs[10], 0, "Case A pass 1 acquire must succeed");
+    let t1 = a.dmem[0xFFF7] as u32;
+    assert_eq!(t1, 1, "Case A pass 1 token must be 1");
+
+    run_call(&mut a, 0x0d52, 3, 0x0010_0000, 5_000);
+    assert_eq!(a.regs[10], 0x35, "Case A mismatch release must return 0x35");
+    assert!(
+        a.param_values.contains(&(0x8e18, t1)),
+        "Case A mutex 3 must remain held by T1"
+    );
+
+    run_call(&mut a, 0x0ded, 3, 0xFFF7, 5_000);
+    assert_eq!(
+        a.exit_reason, "step budget exhausted",
+        "Case A pass 2 acquire must fail closed (spin in 0x0e64..0x0e84)"
+    );
+
+    // --- Case B: live token propagated (r11 = T1) -> pass 2 succeeds ---
+    let mut b = Interp::new();
+    b.se_mutex_strict = true;
+
+    run_call(&mut b, 0x0ded, 3, 0xFFF7, 5_000);
+    assert_eq!(b.regs[10], 0, "Case B pass 1 acquire must succeed");
+    let t1 = b.dmem[0xFFF7] as u32;
+    assert_eq!(t1, 1, "Case B pass 1 token must be 1");
+
+    run_call(&mut b, 0x0d52, 3, t1, 5_000);
+    assert_eq!(b.regs[10], 0, "Case B live-token release must return 0");
+    assert!(
+        b.param_values.contains(&(0x8e18, 0)),
+        "Case B mutex 3 must be cleared to 0"
+    );
+
+    run_call(&mut b, 0x0ded, 3, 0xFFF7, 5_000);
+    assert_eq!(b.regs[10], 0, "Case B pass 2 acquire must succeed");
+    assert_eq!(b.dmem[0xFFF7], 2, "Case B pass 2 must acquire fresh token T2=2");
+}
+
+#[test]
 fn synth_six_tu102_defaults_to_stackpivot() {
     // 2026-12-03: the TU102 six-write payload IS the stackpivot
     // construction - the only six-write terminal the Windows GSP accepted
