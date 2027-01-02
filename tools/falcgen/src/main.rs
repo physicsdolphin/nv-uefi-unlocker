@@ -305,9 +305,9 @@ fn help_text(p: &Paint) -> String {
     l("");
     l(&p.section("GATES - --gate presets for synth"));
     l("  ss             Factory unlock chain (FEAT PLM + WPR2_HI); ad102 =");
-    l("                 FEAT_PLM + XVE_PLM + RECONFIG_PLM (six-write grammar).");
+    l("                 FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 (six-write grammar).");
     l("                 Pinned goldens: tu102 b0ec9029, tu11x 56e5addb,");
-    l("                 ga102 2a0aa1f8, ad102 4964b490.");
+    l("                 ga102 2a0aa1f8, ad102 952d9481.");
     l("                 tu11x = $r3 entry + write-only 0xD27 terminal (four");
     l("                 Gen3/fuse PLM gates; host fuse-shadow + clean FLR).");
     l("  pivot          CMP50 stack-pivot chain; tu102 2..=328, ga102 2..=59 writes.");
@@ -526,7 +526,7 @@ fn cmd_synth(args: &[String]) {
             gate_desc = if family == "tu11x" {
                 "ss tu11x (56e5addb… standard golden: field-proven $r3 entry + WRITE-ONLY 0xD27 terminal - DEBUGCTRL_PLM/FLOORSWEEP_PLM/XVE_B_PLM/XP3G_PLM0 <- 0xffffffff + 0x8E18<-0/0x8E08<-0xC2 -> 0xCBD -> 0x1CDD -> exit; no read-type service query; downstream cmp30hx-unlocker standard 4-gate flow: host volatile fuse-shadow + clean post-Gen3 FLR before Windows handoff)".to_string()
             } else if family == "ad102" {
-                "ss ad102 (4964b490… default golden: FEAT_PLM 0x823804 + XVE_PLM 0x88ff4 + RECONFIG_PLM 0x8200d8 <- 0xffffffff on the six-write AD10x grammar; three unique writes padded by repeating RECONFIG_PLM to six frames, marker 0x67b00001; replaces the legacy four-write 44c36b2d chain and retires the \\tx-ada-feat-only.txt marker; WPRCFG/FBPA/WPR stay stock; six-write grammar field-proven on AD107 and each gate individually field-evidenced, exact combined chain pends field readback)".to_string()
+                "ss ad102 (952d9481… default golden: FEAT_PLM 0x823804 + XVE_PLM 0x88ff4 + RECONFIG_PLM 0x8200d8 + FEAT_PLM_0 0x823800 <- 0xffffffff on the six-write AD10x grammar; four unique writes padded by repeating FEAT_PLM_0 to six frames, marker 0x67b00001; replaces the legacy four-write 44c36b2d chain and retires the \\tx-ada-feat-only.txt marker; WPRCFG/FBPA/WPR stay stock; six-write grammar field-proven on AD107 and each gate individually field-evidenced; FEAT_PLM_0 opens the host-side AD10x ECC override window)".to_string()
             } else {
                 "ss (stock per-family unlock chain)".to_string()
             };
@@ -1016,10 +1016,10 @@ fn manifest_text(
         }
         ("ad102", false) => {
             if gate_desc.starts_with("ss ad102") {
-                m.push_str("    - Ada default verdict: FEAT_PLM + XVE_PLM (0x88ff4) + RECONFIG_PLM (0x8200d8) read back 0xffffffff + SEC2 mailbox0 marker 0x67b00001; WPRCFG/FBPA/WPR stay stock (informational)\n");
-                m.push_str("    - exact combined FEAT+XVE+RECONFIG chain pends first field readback; the six-write grammar and each gate write have separate field evidence\n");
+                m.push_str("    - Ada default verdict: FEAT_PLM + XVE_PLM (0x88ff4) + RECONFIG_PLM (0x8200d8) + FEAT_PLM_0 (0x823800) read back 0xffffffff + SEC2 mailbox0 marker 0x67b00001; WPRCFG/FBPA/WPR stay stock (informational)\n");
+                m.push_str("    - exact combined FEAT+XVE+RECONFIG+FEAT_PLM_0 chain pends first field readback; the six-write grammar and each gate write have separate field evidence\n");
             } else {
-                m.push_str("    - legacy Ada four-write chain (44c36b2d…): historical gpu-unlock-ada reference only; the current loader requires the FEAT+XVE+RECONFIG default payload\n");
+                m.push_str("    - legacy Ada four-write chain (44c36b2d…): historical gpu-unlock-ada reference only; the current loader requires the FEAT+XVE+RECONFIG+FEAT_PLM_0 default payload\n");
             }
         }
         _ => {}

@@ -100,8 +100,9 @@ pub mod regs {
     pub const FEAT_SS1: u32 = 0x0082_3820;
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
     pub const FEAT_READOUT_1: u32 = 0x0082_3818;
-    /// Ada default payload gates: XVE PLM (ReBAR/XVE page write access) and
-    /// RECONFIG PLM (OVR race). Both stay open across the post-unlock SBR.
+    /// Ada default payload gates: XVE PLM (ReBAR/XVE page write access),
+    /// RECONFIG PLM (OVR race), and FEAT_PLM_0 (host-side ECC override
+    /// window). All stay open across the post-unlock SBR.
     #[cfg(feature = "tx")]
     pub const XVE_PLM: u32 = 0x0008_8ff4;
     #[cfg(feature = "tx")]
@@ -1242,11 +1243,13 @@ fn run_ada_post_unlock_rebar(
     let readout0 = rd(regs::FEAT_READOUT_0);
     let xve_plm = rd(regs::XVE_PLM);
     let reconf_plm = rd(regs::RECONFIG_PLM);
+    let feat_plm0 = rd(regs::FEAT_PLM_0);
     info!(
         "POST-REBAR: unlock survival after SBR: FEAT_PLM={feat_plm:#010x} \
          SS0={ss0:#010x} SS1={ss1:#010x} FEAT_QUADRO={feat_quadro:#010x} \
          FEAT_READOUT_0={readout0:#010x} FEAT_READOUT_1={readout1:#010x} \
-         XVE_PLM(0x88ff4)={xve_plm:#010x} RECONFIG_PLM(0x8200d8)={reconf_plm:#010x}"
+         XVE_PLM(0x88ff4)={xve_plm:#010x} RECONFIG_PLM(0x8200d8)={reconf_plm:#010x} \
+         FEAT_PLM_0(0x823800)={feat_plm0:#010x}"
     );
     let quadro_ok = !quadro_applied
         || (feat_quadro == tb::QUADRO_UNLOCK
@@ -1255,20 +1258,22 @@ fn run_ada_post_unlock_rebar(
         && ss0 == tb::SS0_UNLOCK
         && ss1 == tb::SS1_UNLOCK
         && quadro_ok;
-    let gates_ok = xve_plm == 0xffff_ffff && reconf_plm == 0xffff_ffff;
+    let gates_ok = xve_plm == 0xffff_ffff
+        && reconf_plm == 0xffff_ffff
+        && feat_plm0 == 0xffff_ffff;
     if !aon_ok || !gates_ok {
         info!(
             "POST-REBAR: CRITICAL - 40-series unlock state did not survive the post-unlock SBR \
              (aon_ok={aon_ok} gates_ok={gates_ok}; readback above: FEAT_PLM/SS0/SS1/QUADRO/\
-             XVE_PLM/RECONFIG_PLM); skipping Stage B and XVE pair writes - zero ReBAR writes, \
+             XVE_PLM/RECONFIG_PLM/FEAT_PLM_0); skipping Stage B and XVE pair writes - zero ReBAR writes, \
              returning an error to the canonical unwind; power off to retry, do NOT retry in \
              this session"
         );
         return false;
     }
     info!(
-        "POST-REBAR: unlock survived SBR intact (AON FEAT/SS/Quadro + XVE_PLM/RECONFIG_PLM \
-         readback verified) - proceeding to Stage B placement and XVE pair"
+        "POST-REBAR: unlock survived SBR intact (AON FEAT/SS/Quadro + XVE_PLM/RECONFIG_PLM/\
+         FEAT_PLM_0 readback verified) - proceeding to Stage B placement and XVE pair"
     );
     let rebar_force = crate::config::flag(crate::config::FlagArm::RebarForce);
     let mut pair_result: Result<(), TxError> = Ok(());
@@ -2251,14 +2256,14 @@ pub fn run_transaction(
     if let Some(mode) = tx_ecc {
         if family_is_turing(assets.family) {
             info!("TX: ecc arm ({mode:?}) ignored on Turing (no 0x823800 FEAT_PLM_0 cluster)");
-        } else if assets.family != "ga102" {
+        } else if !matches!(assets.family, "ga102" | "ad102") {
             info!(
-                "TX: ecc arm ({mode:?}) deferred on family '{}' - the AD10x default 6-write payload cannot open FEAT_PLM_0 (0x823800); Ampere GA10x only until multi-pass FLR/payload capacity work",
+                "TX: ecc arm ({mode:?}) deferred on family '{}' - only GA10x (Ampere) and AD10x (Ada) are supported until further payload work",
                 assets.family
             );
         } else {
             info!(
-                "TX: ecc arm present (ecc = {:?}) - will write 0x82380c/10/2c in pre-DevInit FLR window behind FEAT_PLM_0 (0x823800) on all GA10x (Ampere) dies; readback is the verdict",
+                "TX: ecc arm present (ecc = {:?}) - will write 0x82380c/10/2c in pre-DevInit FLR window behind FEAT_PLM_0 (0x823800) on GA10x (Ampere) and AD10x (Ada) dies; readback is the verdict",
                 mode
             );
         }
@@ -3548,7 +3553,7 @@ pub fn run_transaction(
         }
     } else {
         let flr_expect_unlock = payload_mode && booter_ok;
-        let flr_ecc = if flr_expect_unlock && assets.family == "ga102" {
+        let flr_ecc = if flr_expect_unlock && matches!(assets.family, "ga102" | "ad102") {
             tx_ecc
         } else {
             None
@@ -3921,6 +3926,12 @@ pub struct EccArmState {
 /// failed` during OS driver init. Writing at `GFW_BOOT=0x101` (`LMR=0x0`, ~127ms
 /// post-FLR; ~338ms before `GFW_BOOT=0x303` programs `LMR`) survives GFW DevInit
 /// and yields consistent `LMR=0x2d8` / `FBHUB=0x2bffff` / `FBPA_CS=0x780`.
+///
+/// AD10x (Ada) shares the same 0x8238xx FEAT override island and the same
+/// `sram`/`full` masks; its stock ECC1/ECC2 values differ (`0x00aaaaaa` /
+/// `0x0000000a`), which matters only for `stock` (no loader override). The
+/// `0x00fffeff` P8-safe ECC1 mask is unverified on Ada silicon, so readback
+/// remains the verdict and a P0-lock report should run the same pair bisect.
 #[cfg(feature = "tx")]
 pub fn apply_ecc_override_pre_gfw(gpu: &TxGpu, mode: txini::EccMode) -> Option<EccArmState> {
     let (label, want_e0, want_e1, want_e2, expect_dram) = match mode {

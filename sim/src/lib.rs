@@ -34,6 +34,7 @@ pub mod regs {
     pub const SEC2_BOOTVEC: u32 = SEC2_BASE + 0x130;
     pub const SEC2_RESET: u32 = SEC2_BASE + 0x3c0;
     pub const FEAT_PLM: u32 = 0x0082_3804;
+    pub const FEAT_PLM_0: u32 = 0x0082_3800;
     pub const FEAT_QUADRO: u32 = 0x0082_3808;
     pub const FEAT_READOUT_0: u32 = 0x0082_3814;
     pub const FEAT_SS0: u32 = 0x0082_381c;
@@ -438,23 +439,25 @@ pub fn run_payload_chain(gpu: &mut FakeGpu, writes: &[(u32, u32)]) -> Vec<(u32, 
 mod payload_chain {
     use super::*;
 
-    /// Default falcgen preset_ss("ad102") chain (pinned to 4964b490… on the
-    /// falcgen/assets side): six-write grammar carrying FEAT_PLM, XVE_PLM and
-    /// RECONFIG_PLM; every write must hold on readback and the host SS pair
-    /// still lands only through the opened FEAT gate.
+    /// Default falcgen preset_ss("ad102") chain (pinned to 952d9481… on the
+    /// falcgen/assets side): six-write grammar carrying FEAT_PLM, XVE_PLM,
+    /// RECONFIG_PLM and FEAT_PLM_0; every write must hold on readback and the
+    /// host SS pair still lands only through the opened FEAT gate.
     #[test]
-    fn ad102_default_chain_opens_feat_xve_reconfig_gates() {
+    fn ad102_default_chain_opens_feat_xve_reconfig_ecc_gates() {
         let mut gpu = FakeGpu::new_locked_cold(None);
-        let chain: [(u32, u32); 3] = [
+        let chain: [(u32, u32); 4] = [
             (regs::FEAT_PLM, 0xffff_ffff),
             (regs::XVE_PLM, 0xffff_ffff),
             (regs::RECONFIG_PLM, 0xffff_ffff),
+            (regs::FEAT_PLM_0, 0xffff_ffff),
         ];
         let rb = run_payload_chain(&mut gpu, &chain);
         assert_eq!(rb, chain);
         assert_eq!(gpu.read(regs::FEAT_PLM), 0xffff_ffff);
         assert_eq!(gpu.read(regs::XVE_PLM), 0xffff_ffff);
         assert_eq!(gpu.read(regs::RECONFIG_PLM), 0xffff_ffff);
+        assert_eq!(gpu.read(regs::FEAT_PLM_0), 0xffff_ffff);
         write_verified(&mut gpu, regs::FEAT_SS0, 0x8888_8888).expect("SS0 after PLM open");
         write_verified(&mut gpu, regs::FEAT_SS1, 0x8).expect("SS1 after PLM open");
     }
@@ -499,10 +502,11 @@ mod payload_chain {
     #[test]
     fn ada_post_unlock_sbr_keeps_unlock_and_gates_while_clearing_pair_state() {
         let mut gpu = FakeGpu::new_locked_cold(None);
-        let chain: [(u32, u32); 3] = [
+        let chain: [(u32, u32); 4] = [
             (regs::FEAT_PLM, 0xffff_ffff),
             (regs::XVE_PLM, 0xffff_ffff),
             (regs::RECONFIG_PLM, 0xffff_ffff),
+            (regs::FEAT_PLM_0, 0xffff_ffff),
         ];
         run_payload_chain(&mut gpu, &chain);
         write_verified(&mut gpu, regs::FEAT_SS0, 0x8888_8888).unwrap();
@@ -522,6 +526,7 @@ mod payload_chain {
         assert_eq!(gpu.read(regs::FEAT_SS1), 0x8);
         assert_eq!(gpu.read(regs::XVE_PLM), 0xffff_ffff);
         assert_eq!(gpu.read(regs::RECONFIG_PLM), 0xffff_ffff);
+        assert_eq!(gpu.read(regs::FEAT_PLM_0), 0xffff_ffff);
         write_verified(&mut gpu, 0x0008_8610, 0x0000_1d01).expect("pair after post-unlock SBR");
     }
 }

@@ -30,7 +30,7 @@ cargo test                   # unit + pinned-SHA golden self-tests (always run)
 falcgen synth --family tu11x --gate ss                 # = 56e5addb… (pinned; standard four-gate golden: $r3 entry + write-only D27 terminal DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G; loader runs fuse-shadow + clean FLR)
 # AD102 BAR1 64G (= cf3566d0…, the eight-card artifact, PROVEN; other 2^n
 # sizes emit an UNPROVEN manifest flag)
-falcgen synth --family ad102 --gate ss                 # = 4964b490… (default golden: FEAT_PLM + XVE_PLM + RECONFIG_PLM six-write grammar; serves SS/OVR/XVE and retires the feat-only marker)
+falcgen synth --family ad102 --gate ss                 # = 952d9481… (default golden: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 six-write grammar; serves SS/OVR/XVE/ECC and retires the feat-only marker)
 falcgen synth --family ad102 --gate bar1 --bar1-size 64 --out payload.bin
 # CMP 40HX (10de:1f0b) full-unlock (SS+Gen3) default six-write payload
 # (pinned; aliases 40hx/cmp-gen3; requires the loader host phase)
@@ -73,7 +73,7 @@ on a stick is a user-gated decision; executing it on hardware is another.
   0xFF38/40/44/4C, stride 0x18, copy base 0x600, main SP 0xFFF0 — all
   trace-proven.
 - **G2** Golden tables reproduced byte-for-byte: TU102 `b0ec9029…` /
-  GA102 `2a0aa1f8…` / AD102 `4964b490…` (the 2026-12-29 default
+  GA102 `2a0aa1f8…` / AD102 `952d9481…` (the 2027-01-02 default
   FEAT+XVE+RECONF six-write golden; the legacy four-write chain
   `44c36b2d…` remains reproducible through `synth_ad102`).
 - **G3** TU116, the first fully first-principles die (`--gate ss` now pins

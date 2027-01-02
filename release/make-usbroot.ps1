@@ -1213,7 +1213,7 @@ $script:V67Ga102PayloadPins = @{
 }
 $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = $script:V67Ga102PayloadPins[$Ga102Payload]
-    "v67-ad102-four-plm.bin" = "4964b4902b139bcf289a951a611a19227a05d8fe7140b7f9125495288fc9a994"
+    "v67-ad102-four-plm.bin" = "952d9481db951f285146420c567558e8ce9666467e7066497c722bce652d752b"
     "v67-cmp40hx-gen3.bin" = "237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
     "v67-tu11x-four-plm.bin" = "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"
 }
@@ -1246,7 +1246,7 @@ foreach ($fam in $Families) {
                 if ($LASTEXITCODE) { throw "gsp-sections failed" }
                 $ga10xSectionsDone = $true
             }
-            Write-Step "[generate] V67 AD102 FEAT+XVE+RECONF payload"
+            Write-Step "[generate] V67 AD102 FEAT+XVE+RECONF+ECC_PLM payload"
             & $AssetsExe generate-ad102 (Join-Path $Out "v67-ad102-four-plm.bin")
             if ($LASTEXITCODE) { throw "generate-ad102 failed" }
             Confirm-StagedPayload "v67-ad102-four-plm.bin"

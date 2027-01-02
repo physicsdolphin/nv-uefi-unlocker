@@ -1996,17 +1996,18 @@ pub fn budget_table() -> String {
 /// reproduces its pinned payload table byte-for-byte (tests/goldens.rs):
 /// tu102 → b0ec9029…, tu11x → 56e5addb… (via synth_four_tu11x_d27; the old
 /// 0x7E62 stock-completion golden e33c2c23 is FIELD-DEAD on silicon),
-/// ga102 → 2a0aa1f8…, ad102 → 4964b490… (default FEAT_PLM + XVE_PLM +
-/// RECONFIG_PLM on the six-write AD10x grammar; the legacy WPR_CFG → FBPA →
-/// WPR → FEAT four-write chain 44c36b2d… remains reproducible with literal
-/// four-write input to synth_ad102).
+/// ga102 → 2a0aa1f8…, ad102 → 4-write six-frame golden (default FEAT_PLM +
+/// XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 on the six-write AD10x grammar; the
+/// legacy WPR_CFG → FBPA → WPR → FEAT four-write chain 44c36b2d… remains
+/// reproducible with literal four-write input to synth_ad102).
 /// TU116/TU117: open the four fuse/PCIe PLM gates (DEBUGCTRL_PLM,
 /// FLOORSWEEP_PLM, XVE_B_PLM, XP3G_PLM0) for the standard volatile
 /// fuse-shadow + clean post-Gen3 FLR flow; no FEAT/SS writes in the payload.
 /// TU102: open the FEAT PLM (0x409650) then clear WPR2_HI (0x1fa828).
 /// GA10x: open FEAT_OVR_PLM (0x823804); SS0/SS1 are host-side writes after.
-/// Ada: FEAT_PLM + XVE_PLM + RECONFIG_PLM, letting the single default payload
-/// serve SS, the OVR race and the XVE/ReBAR routes without a feat-only marker.
+/// Ada: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0, letting the single
+/// default payload serve SS, the OVR race, the XVE/ReBAR routes and the
+/// host-side ECC override window without a feat-only marker.
 pub fn preset_ss(family: &str) -> Option<Vec<(u32, u32)>> {
     match family {
         "tu102" => Some(vec![(0x0040_9650, 0xffff_ffff), (0x001f_a828, 0)]),
@@ -2020,7 +2021,8 @@ pub fn preset_ss(family: &str) -> Option<Vec<(u32, u32)>> {
         "ad102" => Some(vec![
             (0x0082_3804, 0xffff_ffff), // FEAT_PLM
             (0x0008_8ff4, 0xffff_ffff), // XVE_PLM
-            (0x0082_00d8, 0xffff_ffff), // RECONFIG_PLM (six-write padding repeats this)
+            (0x0082_00d8, 0xffff_ffff), // RECONFIG_PLM
+            (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC/row-remap override gate; six-write padding repeats this)
         ]),
         _ => None,
     }

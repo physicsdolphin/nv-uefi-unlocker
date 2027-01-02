@@ -233,15 +233,17 @@ pub fn build_pinned_ga102_aon() -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
-/// AD102 / RTX 40-series default payload (2026-12-29): the six-write AD10x
-/// grammar carrying FEAT_PLM (0x823804), XVE_PLM (0x88ff4) and RECONFIG_PLM
-/// (0x8200d8), all opened to 0xFFFFFFFF, plus the stock mailbox marker
-/// 0x67B00001. This replaces the legacy WPR_CFG/FBPA/WPR/FEAT four-write
-/// chain (44c36b2d…) so the single default payload serves SS, the 40-series
-/// OVR race (RECONFIG_PLM), and the XVE/ReBAR paths (XVE_PLM) without the
-/// former \tx-ada-feat-only.txt marker. `--gate six` pads the three unique
-/// writes to six frames by repeating the last entry (0x8200d8 is written
-/// idempotently four times). WPRCFG/FBPA/WPR stay at their stock values.
+/// AD102 / RTX 40-series default payload (2026-12-29; 2027-01-02 ECC
+/// gate): the six-write AD10x grammar carrying FEAT_PLM (0x823804), XVE_PLM
+/// (0x88ff4), RECONFIG_PLM (0x8200d8) and FEAT_PLM_0 (0x823800), all opened
+/// to 0xFFFFFFFF, plus the stock mailbox marker 0x67B00001. This replaces
+/// the legacy WPR_CFG/FBPA/WPR/FEAT four-write chain (44c36b2d…) so the
+/// single default payload serves SS, the 40-series OVR race (RECONFIG_PLM),
+/// the XVE/ReBAR paths (XVE_PLM), and the host-side ECC override window
+/// (FEAT_PLM_0) without the former \tx-ada-feat-only.txt marker. `--gate
+/// six` pads the four unique writes to six frames by repeating the last
+/// entry (0x823800 is written idempotently three times). WPRCFG/FBPA/WPR
+/// stay at their stock values.
 pub const PATCHED_WORDS_AD102: &[(usize, u32)] = &[
     (0x1100, 0x00000007),
     (0xF93C, 0x00005F50), // entry r3 = canary ptr
@@ -257,16 +259,16 @@ pub const PATCHED_WORDS_AD102: &[(usize, u32)] = &[
     (0xF978, 0x008200D8), // addr #3 RECONFIG_PLM
     (0xF980, 0x0000257E), // frame 2 ret -> write body
     (0xF984, 0x00005F50), // frame 3 r3
-    (0xF98C, 0xFFFFFFFF), // padded repeat #4 (RECONFIG_PLM)
-    (0xF990, 0x008200D8),
+    (0xF98C, 0xFFFFFFFF), // write value #4 (FEAT_PLM_0 / ECC gate)
+    (0xF990, 0x00823800), // addr #4 FEAT_PLM_0
     (0xF998, 0x0000257E),
     (0xF99C, 0x00005F50), // frame 4 r3
-    (0xF9A4, 0xFFFFFFFF), // padded repeat #5 (RECONFIG_PLM)
-    (0xF9A8, 0x008200D8),
+    (0xF9A4, 0xFFFFFFFF), // padded repeat #5 (FEAT_PLM_0)
+    (0xF9A8, 0x00823800),
     (0xF9B0, 0x0000257E),
     (0xF9B4, 0x00005F50), // frame 5 r3
-    (0xF9BC, 0xFFFFFFFF), // padded repeat #6 (RECONFIG_PLM)
-    (0xF9C0, 0x008200D8),
+    (0xF9BC, 0xFFFFFFFF), // padded repeat #6 (FEAT_PLM_0)
+    (0xF9C0, 0x00823800),
     (0xF9C8, 0x0000257E),
     (0xF9CC, 0x00005F50), // frame 6 r3
     (0xF9D8, 0x67B00001), // completion marker
