@@ -517,14 +517,20 @@ def verify_execution(
             full_over_limited_throughput=ratios,
             median_ratio=statistics.median(ratios),
         )
-        report["verified"] &= passed
+    return finalize_report(report)
+
+
+def finalize_report(report):
+    if "control" in report:
+        report["verified"] &= report["control"]["verified"]
     if any(
         r["lane_errors"] or r["missing"] or r["migrated"]
-        for r in warmup.values()
+        for r in report["warmup"].values()
     ):
         report["verified"] = False
-        if "exceeds_baseline" in report:
-            report["exceeds_baseline"] = False
+    # 基线比较须以包含受限流和预热检查的最终判定为准。
+    if not report["verified"] and "exceeds_baseline" in report:
+        report["exceeds_baseline"] = False
     return report
 
 

@@ -149,6 +149,35 @@ class TestProbe(unittest.TestCase):
         self.assertFalse(probe.assess(40, [large] * 4 + [sample])["verified"])
         self.assertFalse(probe.assess(40, [large] * 4)["verified"])
 
+    def test_baseline_after_control(self):
+        # 固定每轮 32 个块，分别模拟全量和受限流末轮覆盖不足。
+        rows = {}
+        for n in (15, 16, 28, 30):
+            ids = [i % n for i in range(32)]
+            rows[n] = probe.check_launch(simulated(ids), len(ids), 43)
+
+        for count, full, limited, baseline, verified, above in (
+            (28, 28, 16, 28, True, False),
+            (30, 30, 16, 28, True, True),
+            (30, 28, 16, 28, False, False),
+            (30, 30, 15, 28, False, False),
+            (30, 30, 15, None, False, None),
+        ):
+            with self.subTest(
+                count=count, full=full, limited=limited, baseline=baseline
+            ):
+                launches = [rows[count]] * 4 + [rows[full]]
+                control = [rows[16]] * 4 + [rows[limited]]
+                report = probe.assess(count, launches, count, baseline)
+                report["control"] = probe.assess(16, control)
+                report["warmup"] = dict(full=rows[count], limited=rows[16])
+                result = probe.finalize_report(report)
+                self.assertIs(result["verified"], verified)
+                if above is None:
+                    self.assertNotIn("exceeds_baseline", result)
+                else:
+                    self.assertIs(result["exceeds_baseline"], above)
+
     def test_generation_sm_counts(self):
         # Whole-generation coverage: SM counts above 48 and odd counts work.
         for count in (49, 82, 132):
