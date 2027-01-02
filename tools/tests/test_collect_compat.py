@@ -219,6 +219,19 @@ class CollectCompatTests(unittest.TestCase):
         profile = self.profile([r"===== GPU 1/1: PCI\VEN_10DE&DEV_28A0F ====="])
         self.assertEqual([g["device_id"] for g in profile["gpus"]], ["unknown"])
 
+    def test_ampere_family_fallback_without_inventory_label(self):
+        profile = self.profile([
+            "GPU 1 PCI: 10de:2487",
+            "GPU 2 PCI: 10de:2204",
+            "GPU 3 PCI: 10de:2486",
+            "GPU 3 family: ga104 (Ampere) - IN-SCOPE",
+        ])
+        by_id = {g["device_id"]: g for g in profile["gpus"]}
+        self.assertEqual(by_id["10de:2487"]["family"], "ga10x (Ampere GA103/104/106/107)")
+        self.assertEqual(by_id["10de:2487"]["family_verdict"], "")
+        self.assertEqual(by_id["10de:2204"]["family"], "ga102 (Ampere)")
+        self.assertEqual(by_id["10de:2486"]["family"], "ga104 (Ampere)")
+
     def test_malformed_inventory_id_cannot_supply_a_four_digit_prefix(self):
         profile = self.profile(["GPU 1 PCI: 10de:28a0z"])
         self.assertEqual([g["device_id"] for g in profile["gpus"]], ["unknown"])
