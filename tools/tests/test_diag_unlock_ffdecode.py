@@ -11,13 +11,23 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import unittest
 
 
 TOOL_PATH = Path(__file__).resolve().parents[1] / "diag-unlock.py"
-GA100_JSON = (Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[2]
+GA100_JSON = (REPO_ROOT
               / "reference" / "ga100-fuse-re" / "artifacts"
               / "ga100-fuse-dump-2026-10-02.json")
+GA106_ARCHIVES = {
+    "2504": (REPO_ROOT / "docs" / "evidence" / "ga106-2504"
+             / "ssdiag-0823-fuserows-3060-unlocked.log"),
+    "2520": (REPO_ROOT / "docs" / "evidence" / "issue685-2507-2520-aon42-0102"
+             / "ssdiag-0916-fuserows-2520-sanitized.log"),
+    "2507": (REPO_ROOT / "docs" / "evidence" / "issue685-2507-2520-aon42-0102"
+             / "ssdiag-0916-fuserows-2507-sanitized.log"),
+}
 
 
 def load_diag_unlock():
@@ -161,18 +171,60 @@ class Ga100ArchiveTests(unittest.TestCase):
 
 
 class Ga106TriangulationTests(unittest.TestCase):
-    """Clean-room three-card GA106 FF-bitmap triangulation (2520 / 2504 / 2507).
+    """Clean-room three-card GA106 FF-bitmap triangulation parsed from archived logs.
 
-    Pins the seven bit offsets confirmed against live 0x82xxxx shadow registers
-    across RTX 3060 Laptop (10de:2520, full die), archived RTX 3060 12 GB
-    (10de:2504, docs/evidence/ga106-2504/), and RTX 3050 8 GB (10de:2507, #685).
-    Only SKU-level floorsweep (chain 1) and PCI device-id (chain 2 idx 0x2e..31)
-    records are included — no per-card PDI/ECID rows.
+    Parses the checked-in ssdiag --fuserows --fuse-window captures for all three
+    GA106 SKUs (RTX 3060 Laptop 10de:2520 full die, RTX 3060 12 GB 10de:2504,
+    and RTX 3050 8 GB 10de:2507) and verifies that the seven pinned FF-bitmap
+    fields match each card's same-run live 0x82xxxx shadow registers bit-for-bit.
     """
 
     @classmethod
     def setUpClass(cls):
         cls.mod = load_diag_unlock()
+        cls.cards = {}
+        for sku, path in GA106_ARCHIVES.items():
+            if not path.is_file():
+                raise unittest.SkipTest(f"archived GA106 dump not present: {path}")
+            text = path.read_text(encoding="utf-8", errors="replace")
+            rows = cls._parse_fuserows(text)
+            win = cls._parse_fuse_window(text)
+            scan = cls.mod._ff_scan(rows, 0x0EF, 0x21D)
+            bm, skipped = cls.mod._ff_bitmap(scan["overlay"], cls.mod.DATA_11BIT_MASK)
+            cls.cards[sku] = {
+                "rows": rows,
+                "win": win,
+                "scan": scan,
+                "bm": bm,
+                "skipped": skipped,
+            }
+
+    @staticmethod
+    def _parse_fuserows(text):
+        rows = {}
+        for m in re.finditer(r"^FUSEROW 0x([0-9a-fA-F]+)\s*=\s*0x([0-9a-fA-F]+)",
+                             text, re.MULTILINE):
+            rows[int(m.group(1), 16)] = int(m.group(2), 16)
+        return rows
+
+    @staticmethod
+    def _parse_fuse_window(text):
+        regs = {}
+        in_win = False
+        for line in text.splitlines():
+            if line.startswith("--- FUSE WINDOW SWEEP"):
+                in_win = True
+                continue
+            if not in_win:
+                continue
+            m = re.match(r"^\s+0x([0-9a-fA-F]{8})\s+(.+)$", line)
+            if not m:
+                continue
+            base = int(m.group(1), 16)
+            for idx_w, tok in enumerate(m.group(2).split()):
+                if tok.startswith("0x"):
+                    regs[base + 4 * idx_w] = int(tok, 16)
+        return regs
 
     @staticmethod
     def _extract(bm, start, width):
@@ -183,66 +235,68 @@ class Ga106TriangulationTests(unittest.TestCase):
                 val |= 1 << i
         return val
 
-    def _bitmap_from_chunks(self, chain, chunks):
-        # Encode each 11-bit chunk into a GA10x FF overlay entry (data = chunk << 3).
-        ov = {(chain, idx): (ch11 << 3, 0x0EF + n)
-              for n, (idx, ch11) in enumerate(sorted(chunks.items()))}
-        bm, skipped = self.mod._ff_bitmap(ov, self.mod.DATA_11BIT_MASK)
-        self.assertEqual(skipped, 0)
-        return bm[chain]
+    def test_ga106_archived_ff_pools_have_zero_11bit_violations(self):
+        expected_counts = {"2520": 65, "2504": 72, "2507": 76}
+        for sku, exp_n in expected_counts.items():
+            card = self.cards[sku]
+            self.assertEqual(card["skipped"], 0, f"{sku} had 11-bit signature violations")
+            self.assertEqual(len(card["scan"]["records"]), exp_n, f"{sku} FF record count")
+            self.assertEqual(card["scan"]["type1"], [], f"{sku} unexpected type=1 in FF pool")
 
-    def test_ga106_chain2_devida_and_devidb_offsets(self):
-        # Chain 2 idx 0x2e..0x31 across 2520 / 2504 / 2507:
-        # DEVIDA sits at bit 508 (0x8204d8), DEVIDB immediately at bit 524 (0x82056c).
-        cards = [
-            (0x2520, 0x2560, {0x2E: 0x480, 0x2F: 0x012, 0x30: 0x256, 0x31: 0x580}),
-            (0x2504, 0x2544, {0x2E: 0x410, 0x2F: 0x212, 0x30: 0x254, 0x31: 0x580}),
-            (0x2507, 0x2547, {0x2E: 0x41C, 0x2F: 0x392, 0x30: 0x254, 0x31: 0x580}),
-        ]
-        for devida, devidb, chunks in cards:
-            bm = self._bitmap_from_chunks(2, chunks)
-            self.assertIn(508, bm.find16(devida))
-            self.assertIn(524, bm.find16(devidb))
-            self.assertEqual(self._extract(bm, 508, 16), devida)
-            self.assertEqual(self._extract(bm, 524, 16), devidb)
+    def test_ga106_chain2_devida_and_devidb_match_live_window(self):
+        # Chain 2: DEVIDA sits at bit 508 (0x8204d8), DEVIDB at bit 524 (0x82056c).
+        # The 2504-only hit at bit 140 does not recur on 2520 or 2507.
+        for sku, card in self.cards.items():
+            bm2 = card["bm"][2]
+            live_devida = card["win"][0x008204D8]
+            live_devidb = card["win"][0x0082056C]
+            self.assertEqual(live_devida, int(sku, 16))
+            self.assertIn(508, bm2.find16(live_devida), f"{sku} DEVIDA at bit 508")
+            self.assertIn(524, bm2.find16(live_devidb), f"{sku} DEVIDB at bit 524")
+            self.assertEqual(self._extract(bm2, 508, 16), live_devida)
+            self.assertEqual(self._extract(bm2, 524, 16), live_devidb)
+        self.assertIn(140, self.cards["2504"]["bm"][2].find16(0x2504))
+        self.assertNotIn(140, self.cards["2520"]["bm"][2].find16(0x2520))
+        self.assertNotIn(140, self.cards["2507"]["bm"][2].find16(0x2507))
 
-    def test_ga106_chain1_tpc_pes_and_l2_slice_fields(self):
-        # Chain 1 chunks across the three GA106 SKUs:
+    def test_ga106_chain1_tpc_pes_and_l2_match_live_window(self):
+        # Compare FF chain 1 bitmap fields directly against each card's own
+        # same-run 0x82xxxx shadow registers parsed from the archived logs:
         #   OPT_TPC_GPC0_DISABLE    (0x820760): bits 103..107 (w=5)
         #   OPT_PES_GPC0_DISABLE    (0x820690): bits 145..147 (w=3)
         #   OPT_ROP_L2_DISABLE_FBP0 (0x821200): bits 226..233 (w=8)
         #   OPT_ROP_L2_DISABLE_FBP1 (0x821204): bits 234..241 (w=8)
         #   OPT_ROP_L2_DISABLE_FBP2 (0x821208): bits 242..249 (w=8)
-        cards = [
-            (
-                "2520",
-                {0x06: 0x002, 0x19: 0x040},
-                (0x00, 0x0, 0x00, 0x00, 0x00),
-            ),
-            (
-                "2504",
-                {0x06: 0x002, 0x09: 0x080, 0x14: 0x040, 0x15: 0x214,
-                 0x16: 0x024, 0x19: 0x040},
-                (0x08, 0x0, 0x81, 0x42, 0x24),
-            ),
-            (
-                "2507",
-                {0x04: 0x108, 0x06: 0x002, 0x09: 0x1F0, 0x0D: 0x01C,
-                 0x0F: 0x006, 0x13: 0x181, 0x14: 0x040, 0x15: 0x7FC,
-                 0x16: 0x042, 0x19: 0x040},
-                (0x1F, 0x7, 0x81, 0xFF, 0x42),
-            ),
+        fields = [
+            ("OPT_TPC_GPC0_DISABLE", 103, 5, 0x00820760),
+            ("OPT_PES_GPC0_DISABLE", 145, 3, 0x00820690),
+            ("OPT_ROP_L2_DISABLE_FBP0", 226, 8, 0x00821200),
+            ("OPT_ROP_L2_DISABLE_FBP1", 234, 8, 0x00821204),
+            ("OPT_ROP_L2_DISABLE_FBP2", 242, 8, 0x00821208),
         ]
-        for label, chunks, expected in cards:
-            bm = self._bitmap_from_chunks(1, chunks)
-            actual = (
-                self._extract(bm, 103, 5),
-                self._extract(bm, 145, 3),
-                self._extract(bm, 226, 8),
-                self._extract(bm, 234, 8),
-                self._extract(bm, 242, 8),
-            )
-            self.assertEqual(actual, expected, f"GA106 {label} mismatch")
+        for sku, card in self.cards.items():
+            bm1 = card["bm"][1]
+            win = card["win"]
+            for name, bit, width, reg in fields:
+                # Zero-valued window registers are omitted by ssdiag sweep.
+                live_val = win.get(reg, 0)
+                ff_val = self._extract(bm1, bit, width)
+                self.assertEqual(
+                    ff_val,
+                    live_val,
+                    f"GA106 {sku} {name} (c1 bits {bit}..{bit+width-1}) != live {reg:#010x}",
+                )
+
+    def test_ga106_hard_pri_red_defective_row_018_019(self):
+        expected = {
+            "2520": 0x00000000,
+            "2504": 0x00000008,
+            "2507": 0x0C002080,
+        }
+        for sku, exp_val in expected.items():
+            rows = self.cards[sku]["rows"]
+            self.assertEqual(rows[0x18], exp_val, f"{sku} row 0x18")
+            self.assertEqual(rows[0x19], exp_val, f"{sku} row 0x19 PRI/RED parity")
 
 
 if __name__ == "__main__":

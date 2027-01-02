@@ -146,9 +146,12 @@ gh100 等寄存器头，但**没有 ga102/ad102 的公开行名表**；GA100 那
 沿用 §五 / §六 约定的同 die 差分路线，未接触任何泄露头文件或外部字段 JSON：
 将本仓已归档的桌面 RTX 3060 12 GB（`10de:2504`，
 [ssdiag-0823-fuserows-3060-unlocked.log](evidence/ga106-2504/ssdiag-0823-fuserows-3060-unlocked.log)）
-与同机双 GA106 采集（#685：满血 RTX 3060 Laptop 6 GB `10de:2520` 与切 GPC0/FBP1 的
-RTX 3050 8 GB `10de:2507`；三卡均为同次 `--fuserows --fuse-window` 读回，本文仅
-引用 SKU 级 floorsweep 与 PCI ID 块，不含任何 PDI/ECID）按 `index*11` 装配对照：
+与同机双 GA106 脱敏归档（#685：满血 RTX 3060 Laptop 6 GB `10de:2520`
+[ssdiag-0916-fuserows-2520-sanitized.log](evidence/issue685-2507-2520-aon42-0102/ssdiag-0916-fuserows-2520-sanitized.log)
+与切 GPC0/FBP1 的 RTX 3050 8 GB `10de:2507`
+[ssdiag-0916-fuserows-2507-sanitized.log](evidence/issue685-2507-2520-aon42-0102/ssdiag-0916-fuserows-2507-sanitized.log)；
+三卡均为同次 `--fuserows --fuse-window` 读回，2520/2507 脱敏件已移除 PDI/ECID/批次/晶圆/尾行与主机 GUID，
+保留完整 FF 池、硬行 `0x018/0x019` 与活体 `0x82xxxx` 影子窗口）按 `index*11` 装配对照：
 
 - **`2520`（满血 GA106）**：FF 窗口 `0x0ef..0x12f`（65 条，0 违反；chain1=2 块、chain2=63 块），
   3/3 GPC、15/15 TPC、3/3 PES、3/3 FBP、24/24 L2 切片（3.0 MiB）全开；
