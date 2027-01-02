@@ -77,12 +77,14 @@ die 几何表：
 | GP104 | `0x134` | 5 bit | 4 × 5 TPC | GTX 1070（15/20 SM）、P4000（14/20 SM） |
 | GP106 | `0x136` | 5 bit | 2 × 5 TPC | GTX 1060 3GB（9/10 SM） |
 | GP107 | `0x137` | 3 bit | 2 × 3 TPC | GTX 1050/1050 Ti、P600/P400；仅几何/只读扫描 |
-| GP108 | `0x138` | 3 bit | **1 × 3 TPC**（3 SM） | GT 1030/GT 1010/MX150/MX230/MX250/MX330；仅几何/只读扫描，解锁待实卡证据 |
+| GP108 | `0x138` | 3 bit | **1 × 3 TPC**（3 SM） | GT 1030/GT 1010/MX150/MX230/MX250/MX330；已按全量 Pascal die 策略放行，物理验证待持卡记录 |
 
 GP108 依据 envytools ssot（die `0x138`）、nouveau `gp107_gr`/`gp108.c` 绑定关系与公开 GP108
 规格补全：1 GPC、3 TPC、1 SM/TPC、1 FBP/PPC，`OPT_TPC_DISABLE`/`OPT_TPC_DEFECTIVE` 采用与
 GP107 相同的 3-bit 槽。产品矩阵中的 GP108 PCI ID 包括 `1d01`、`1d02`、`1d10`、`1d11`、
-`1d12`、`1d13`、`1d16`；**在拿到实卡 zero-sense 证据前不进入解锁 allowlist**。
+`1d12`、`1d13`、`1d16`（以及其他 `10de` 移动/桌面 ID，例如 MX150）；**2027-01-02 起不再有
+device-ID allowlist，所有已知 Pascal die 均放行**，实卡 zero-sense 读回仍按 evidence-as-commits
+由持卡方验证。
 
 GP100 为 P100/Quadro GP100/PH402 的 Pascal 大核：6 GPC × 5 TPC × 2 SM = 30 TPC / 60 SM，
 972 单卡 CAP 的 P100 出厂 56 SM（或 PH402 双芯各 48 SM）；每 SM 64 个 CUDA core、每 TPC
@@ -93,10 +95,13 @@ GP100 为 P100/Quadro GP100/PH402 的 Pascal 大核：6 GPC × 5 TPC × 2 SM = 3
 `OPT_JTAGKEY_ACC_DIS 0x211f8` 在 L0 只读扫描可返回 `0xbadf5040 [PRIV_VIOLATION]`，其余七只
 Row 0/1 影子可读；解锁实现必须显式处理这一只只读影子的可读性，不能把 poison 当 stock 值。
 
-当前解锁 allowlist 包含有 zero-sense 实证的卡：`10de:1c02 → GP106`、`10de:1b06 → GP102`、
-`10de:1b81 → GP104`、`10de:1bb1 → GP104`（PR #674 P4000），以及实验性的 GP100 家族
-`15f0/15f7/15f8/15f9/15fa`（P100 物理 zero-sense 验证待做）。设备 ID 与 `PMC_BOOT_0` 读出的
-die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只改常量。GP104 与 GP100 的 `_CP`
+**全量 Pascal die 放行（2027-01-02 起）**：取消 PCI device-ID allowlist；设备 ID 只需是
+可解析的 `10de` ID，且 `PMC_BOOT_0` 读出的 die 命中 GP100 (0x130) / GP102 (0x132) /
+GP104 (0x134) / GP106 (0x136) / GP107 (0x137) / GP108 (0x138) 之一即放行——包含全部 10 系、
+MX150/GP108、P104-100 1b87、P106 矿卡、Quadro P/Tesla P/P100。历史参考卡（非门控）：
+`10de:1c02 → GP106`、`10de:1b06 → GP102`、`10de:1b81 → GP104`、`10de:1bb1 → GP104`
+（PR #674 P4000）、`15f0/15f7/15f8/15f9/15fa → GP100`（P100 物理 zero-sense 验证待做）。
+非 Pascal die 或不可解析 device ID 仍拒绝。GP104 与 GP100 的 `_CP`
 镜像允许为主掩码子集（P4000 全为 0），拒绝超集并要求逐 GPC STATUS 一致。
 
 ### 2.3 BIP3 DEVINIT、PMU 与 48 B trailer oracle
@@ -154,8 +159,8 @@ die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只
 关键阶段：
 
 1. **身份门与 stock 快照**
-   - `PMC_BOOT_0` 校验 die，设备 ID 命中 allowlist 且 die 一致；可选 `--pascal-rom` 与 live
-     PROM 做 SHA-256 比对。
+   - 要求可解析的 `10de` device ID，且 `PMC_BOOT_0` 校验 die 命中已知 Pascal die（全量放行，
+     无 device-ID allowlist）；可选 `--pascal-rom` 与 live PROM 做 SHA-256 比对。
    - 读 `EN_SW_OVERRIDE`、`OPT_TPC_DISABLE`、`OPT_TPC_DEFECTIVE`、各 GPC
      `STATUS_OPT_TPC_GPC*`/`GPC_FS`、八影子、NVENC 三寄存器（可选，poison 时跳过 NVENC 不阻塞
      TPC）。若因 `GPC*_FS unreadable`（PGRAPH 被门控）失败，在**任何设备写之前**自动做一次
@@ -271,7 +276,7 @@ die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只
     是系统内回厂入口：先执行同样的持久覆盖清理，再禁用目标 GPU（含 HDMI 音频保护）、经上游桥
     SBR 冷复位、恢复 4 KiB PCI 配置、断言冷态（`EN_SW_OVERRIDE=0`、`PTOP_SCRATCH1` scratch 清零、
     BAR0 存活），随后启用设备并读回验证 `EN_SW_OVERRIDE=0` 与 `GPC_FS` 对应的 stock
-    `OPT_TPC_DISABLE` 拓扑；目标卡必须唯一 `--select` 命中且通过身份/die allowlist。
+    `OPT_TPC_DISABLE` 拓扑；目标卡必须唯一 `--select` 命中且通过全量 Pascal die 身份门。
     2027-01-02 8 卡 1080 Ti 服务器实测通过（30→28 SM，`EN_SW_OVERRIDE=0`、
     `OPT_TPC_DISABLE=0x2000001`；证据 `docs/evidence/gp102-1b06-reset-default-0102/`）；
     两位十六进制 `--select 09/5A` 与 BDF 选择器同步验证。与
@@ -282,7 +287,7 @@ die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只
 
 ### 3.5 Linux `diag-unlock.py`
 
-- **replay（默认）**：单实例锁 + 崩溃状态文件 → 身份/die allowlist + stock/plan → 停 udev/客户端、
+- **replay（默认）**：单实例锁 + 崩溃状态文件 → 全量 Pascal die 身份门 + stock/plan → 停 udev/客户端、
   `rmmod nvidia` → 总线复位 + `PTOP_SCRATCH1` 冷断言 → PMU probe/final（与 Windows 同一序列）→
   读回 → `modprobe nvidia` → 打开目标设备触发 RM 初始化 → CUDA `MULTIPROCESSOR_COUNT`/NVML
   cores 终验 + dmesg Xid 扫描。
@@ -325,9 +330,9 @@ die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只
 | GTX 1060 3GB `10de:1c02`, PR #653 | GP106 | 9→10 SM，Linux+Windows |
 | GTX 1080 Ti `10de:1b06`, PR #665/#578 | GP102 | 28→30 SM，Windows；3840 shaders/240 TMU/88 ROP；Time Spy 同频约 +3%、超频态 +6.1%，FP32 +7.1%；8 卡服务器 30/30 验证 |
 | GTX 1070 `10de:1b81`, PR #630 评论 | GP104 | retail 卡 15→20 SM；本仓研究卡的 GPC2 GPCCS IMEM 物理损坏导致 4 GPC 开核 61 s 超时（拓扑打开不等于硅片健康） |
-| Quadro P4000 `10de:1bb1`, PR #674 | GP104 | 14→20 SM + 1→2 NVENC（两遍 Host `XVE SW_RESET` + DEVINIT 唤醒 NVENC1）；已进 allowlist，replay/full 自动两遍（需 `--pascal-force-multi-tpc`） |
+| Quadro P4000 `10de:1bb1`, PR #674 | GP104 | 14→20 SM + 1→2 NVENC（两遍 Host `XVE SW_RESET` + DEVINIT 唤醒 NVENC1）；参考卡，replay/full 自动两遍（需 `--pascal-force-multi-tpc`） |
 | PH402/GP100 `10de:15fa`, `docs/evidence/gp100-15fa-ph402-32g/` | GP100 | 只读证据：双芯各 48/60 SM（24/30 TPC），`OPT_TPC_DISABLE=0x04008438`/`0x00007c01`、`OPT_PES_DISABLE=0x2`/`0x30`，全部 `DEFECTIVE=0`；P100/GP100 拓扑（6×5×2 SM、64 cores/SM、2-bit PES）支持接入中，zero-sense 实卡验证待做 |
-| GP107/GP108 | 0x137/0x138 | 仅几何/只读扫描；GP107 3-bit 槽已修；GP108 1 GPC×3 TPC 拓扑已加入几何/扫描支持，解锁待实卡证据 |
+| GP107/GP108 | 0x137/0x138 | GP107 3-bit 槽与 GP108 1 GPC×3 TPC 几何已支持；2027-01-02 起全量 Pascal die 放行（含 MX150/GP108 等），实卡 zero-sense 物理验证待持卡方记录 |
 
 性能数字和证据路径见 [pascal-gp106-unlock.md](pascal-gp106-unlock.md) 及
 [evidence/gp102-1b06-30sm-ssdiag-0102](evidence/gp102-1b06-30sm-ssdiag-0102/README.md)、
@@ -347,5 +352,5 @@ die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只
 
 4. GP102 SEC2 ISA 由 fuc4 勘误为 fuc6 后的函数级复审（见
    [fuc4-gp102-sec2-audit.md](fuc4-gp102-sec2-audit.md)）。
-5. GP108/GP107 等新 SKU 的实卡只读采样、zero-sense 实证与 allowlist 审计。
+5. GP108/GP107 等新 SKU 的实卡只读采样与 zero-sense 物理实证（已全量放行，无需再等 allowlist 审计）。
 6. P100/GP100 与 P4000/Windows replay/romoverride 的实机首次验证（证据归档）。

@@ -9348,28 +9348,11 @@ PASCAL_UNLOCK_STATUS_OPT_GPC = 0x0002_1C1C
 PASCAL_UNLOCK_STATUS_OPT_PES = 0x0002_1DBC  # STATUS_OPT_PES_GPC[0], 4 B apart
 PASCAL_UNLOCK_GPC_BASE = 0x0050_0000        # + g * 0x8000, FS_GPC at +0x2608
 PASCAL_UNLOCK_PTOP_SCRATCH1 = 0x0002_240C   # bit1 = DEVINIT_COMPLETED (0x2240C)
-# Evidence-backed card -> die allowlist (changing a constant is not a
-# validated port; new SKUs need a fresh extraction + audit).
-#   10de:1c02 -> GP106 0x136 (PR #653, GTX 1060 3GB)
-#   10de:1b06 -> GP102 0x132 (PR #665 / #578, GTX 1080 Ti)
-#   10de:1b81 -> GP104 0x134 (PR #630 comments, GTX 1070)
-#   10de:1bb1 -> GP104 0x134 (PR #674, Quadro P4000; whole-GPC + two-pass
-#     NVENC1 evidence)
-#   10de:15f0/15f7/15f8/15f9/15fa -> GP100 0x130 (P100; local read-only
-#     evidence docs/evidence/gp100-15fa-ph402-32g/, zero-sense physical
-#     validation still pending; requires --force-multi-tpc because a full
-#     release touches >1 TPC and the 0x211f8 shadow is read-protected).
-PASCAL_UNLOCK_EVIDENCE_IDS = {
-    0x1C02: 0x136,
-    0x1B06: 0x132,
-    0x1B81: 0x134,
-    0x1BB1: 0x134,
-    0x15F0: 0x130,
-    0x15F7: 0x130,
-    0x15F8: 0x130,
-    0x15F9: 0x130,
-    0x15FA: 0x130,
-}
+# Pascal unlock policy: no PCI device-ID allowlist. Every NVIDIA card whose
+# PMC_BOOT_0 die resolves through pascal_die_by_boot0() (GP100/GP102/GP104/
+# GP106/GP107/GP108) is accepted - all GeForce 10-series SKUs, mobile parts
+# such as MX150 (GP108), and Pascal pro/mining IDs included. Only a readable
+# 10de device ID and a known Pascal die geometry are required.
 
 # The eight Row 0/1-derived OPT shadows (PR #653 / GP104 dev_fuse.h).
 PASCAL_UNLOCK_SHADOWS = (
@@ -12840,21 +12823,13 @@ def _run_pascal_unlock(devs, args):
             devid = int(devid_s, 16)
         except ValueError:
             devid = None
-        if devid not in PASCAL_UNLOCK_EVIDENCE_IDS:
-            ids = ", ".join(f"10de:{d:04x}" for d in sorted(PASCAL_UNLOCK_EVIDENCE_IDS))
-            print(f"REFUSED: --pascal-unlock is pinned to the allowlisted cards "
-                  f"{ids} (PR #653 GP106 1c02, PR #665 GP102 1b06, PR #630 GP104 1b81, "
-                  f"PR #674 P4000 1bb1, GP100/P100 topology pending physical zero-sense validation); "
-                  f"this card is 10de:{devid_s or '?'} - other SKUs need a fresh "
-                  "extraction + audit (changing a constant is not a validated port)",
-                  file=sys.stderr)
+        if devid is None:
+            print(f"REFUSED: {bdf} cannot parse a 10de PCI device ID from "
+                  f"{devpath or '?'}/device", file=sys.stderr)
             return 2
-        if PASCAL_UNLOCK_EVIDENCE_IDS[devid] != die["die_id"]:
-            print(f"REFUSED: 10de:{devid:04x} maps to die "
-                  f"0x{PASCAL_UNLOCK_EVIDENCE_IDS[devid]:03x} but PMC_BOOT_0 "
-                  f"{boot0:#010x} reads die 0x{die['die_id']:03x} - identity mismatch",
-                  file=sys.stderr)
-            return 2
+        # Full Pascal policy: all device IDs on any known Pascal die are
+        # accepted (GeForce 10-series, MX150/GP108, P104-100/GP104, P100, ...);
+        # the die geometry check above is the only identity gate.
         release_selectors = getattr(args, "release_tpc_selectors", None) or []
         try:
             release_mask = resolve_pascal_release_mask(

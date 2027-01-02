@@ -63,28 +63,11 @@ pub const PTOP_SCRATCH1: u32 = 0x0002_240C;
 /// OPT_TPC_DEFECTIVE: 30-bit flat word, one bit per TPC (GPC-major).
 pub const OPT_TPC_DEFECTIVE: u32 = 0x0002_15C8;
 
-/// Evidence-backed card -> die allowlist (changing a constant is not a
-/// validated port; new SKUs need a fresh extraction + audit).
-///   10de:1c02 -> GP106 0x136 (PR #653, GTX 1060 3GB)
-///   10de:1b06 -> GP102 0x132 (PR #665 / #578, GTX 1080 Ti)
-///   10de:1b81 -> GP104 0x134 (PR #630 comments, GTX 1070)
-///   10de:1bb1 -> GP104 0x134 (PR #674, Quadro P4000; whole-GPC + two-pass
-///     NVENC1 evidence)
-///   10de:15f0/15f7/15f8/15f9/15fa -> GP100 0x130 (P100; local read-only
-///     evidence docs/evidence/gp100-15fa-ph402-32g/, zero-sense physical
-///     validation still pending). GP100 requires --pascal-force-multi-tpc
-///     (60 SM full die) and the OPT_JTAGKEY_ACC_DIS shadow gate below.
-pub const UNLOCK_EVIDENCE_IDS: &[(u16, u32)] = &[
-    (0x1C02, 0x136),
-    (0x1B06, 0x132),
-    (0x1B81, 0x134),
-    (0x1BB1, 0x134),
-    (0x15F0, 0x130),
-    (0x15F7, 0x130),
-    (0x15F8, 0x130),
-    (0x15F9, 0x130),
-    (0x15FA, 0x130),
-];
+/// Pascal unlock policy: no PCI device-ID allowlist. Every NVIDIA card whose
+/// PMC_BOOT_0 die resolves through `unlock_die` (GP100/GP102/GP104/GP106/
+/// GP107/GP108) is accepted - all GeForce 10-series SKUs, mobile parts such
+/// as MX150 (GP108), and Pascal pro/mining IDs included. Only a readable
+/// 10de device ID and a known Pascal die geometry are required.
 
 #[derive(Clone, Copy, Debug)]
 pub struct DieGeom {
@@ -118,6 +101,7 @@ pub struct DieGeom {
 }
 
 /// Per-die geometry (Pascal GP100/GP102/GP104/GP106 5-bit slots, GP107/GP108 3-bit).
+/// Every die returned here is open for unlock regardless of PCI device ID.
 pub fn unlock_die(die_id: u32) -> Option<DieGeom> {
     match die_id {
         0x130 => Some(DieGeom {
@@ -2953,8 +2937,7 @@ mod tests {
     #[test]
     fn gp108_geometry_plan_three_bit_slot() {
         // GP108 die 0x138: 1 GPC x 3 TPC, 3-bit slot packing (GP107 family),
-        // 3 SM; topology supported but no physical zero-sense evidence yet
-        // (PCI IDs intentionally absent from UNLOCK_EVIDENCE_IDS).
+        // 3 SM; GP108/MX150-class IDs are accepted by the full Pascal policy.
         let geom = unlock_die(0x138).expect("GP108 topology");
         assert_eq!(geom.name, "GP108");
         assert_eq!(geom.widths, &[3]);
@@ -2985,8 +2968,17 @@ mod tests {
         bad.opt_tpc_disable = 0x8;
         bad.status_opt_tpc = vec![0];
         assert!(unlock_plan(&bad, &geom).is_err());
-        for id in [0x1D01u16, 0x1D02, 0x1D10, 0x1D11, 0x1D12, 0x1D13, 0x1D16] {
-            assert!(!UNLOCK_EVIDENCE_IDS.iter().any(|(d, _)| *d == id));
+        // Full Pascal policy: every known Pascal die (GP108/MX150 included)
+        // is open; there is no PCI device-ID allowlist.
+        for (die, name) in [
+            (0x130, "GP100"),
+            (0x132, "GP102"),
+            (0x134, "GP104"),
+            (0x136, "GP106"),
+            (0x137, "GP107"),
+            (0x138, "GP108"),
+        ] {
+            assert_eq!(unlock_die(die).expect(name).name, name);
         }
     }
 
@@ -3035,12 +3027,6 @@ mod tests {
         assert_eq!(geom.cores_per_sm, 64);
         assert!(geom.cp_mirror_subset);
         assert!(geom.skip_readonly_jtagkey_shadow);
-        for id in [0x15F0u16, 0x15F7, 0x15F8, 0x15F9, 0x15FA] {
-            assert_eq!(
-                UNLOCK_EVIDENCE_IDS.iter().find(|(d, _)| *d == id),
-                Some(&(id, 0x130))
-            );
-        }
 
         let stock = gp100_geom_stock(
             0, 0, 0x0400_8438, 0x0400_0018, 0x2, 0x2, 0,
@@ -5222,34 +5208,20 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
     let die = (boot0 >> 20) & 0xfff;
     let Some(geom) = unlock_die(die) else {
         eprintln!(
-            "{t} REFUSED: {}: PMC_BOOT_0={boot0:#010x} die={die:#05x} has no validated \
-             per-die geometry - topology supported: GP100/GP102/GP104/GP106/GP107/GP108 \
-             (unlock allowlist remains evidence-pinned)",
+            "{t} REFUSED: {}: PMC_BOOT_0={boot0:#010x} die={die:#05x} is not a supported \
+             Pascal die (GP100/GP102/GP104/GP106/GP107/GP108); all device IDs on supported \
+             Pascal dies are accepted",
             gpu.id
         );
         return 2;
     };
-    let devid_u16 = devid.unwrap_or(0);
-    match UNLOCK_EVIDENCE_IDS.iter().find(|(d, _)| *d == devid_u16) {
-        None => {
-            eprintln!(
-                "{t} REFUSED: {}: device id 10de:{devid_u16:04x} is not in the evidence-backed \
-                 allowlist - new SKUs need a fresh extraction + audit (changing a constant is \
-                 not a validated port)",
-                gpu.id
-            );
-            return 2;
-        }
-        Some((_, evidence_die)) if *evidence_die != die => {
-            eprintln!(
-                "{t} REFUSED: {}: device id 10de:{devid_u16:04x} is pinned to die {evidence_die:#05x} \
-                 but PMC_BOOT_0={boot0:#010x} reports {die:#05x} - identity mismatch",
-                gpu.id
-            );
-            return 2;
-        }
-        Some(_) => {}
-    }
+    let Some(devid_u16) = devid else {
+        eprintln!(
+            "{t} REFUSED: {}: cannot parse a 10de PCI device ID from the devnode instance",
+            gpu.id
+        );
+        return 2;
+    };
     let release_mask_cfg = match resolve_release_mask(&geom, cfg) {
         Ok(m) => m,
         Err(e) => {
@@ -8591,33 +8563,20 @@ pub fn run_reset_default(select: Option<&str>) -> i32 {
     let die = (boot0 >> 20) & 0xfff;
     let Some(geom) = unlock_die(die) else {
         eprintln!(
-            "{t} REFUSED: {}: PMC_BOOT_0={boot0:#010x} die={die:#05x} has no validated \
-             Pascal geometry",
+            "{t} REFUSED: {}: PMC_BOOT_0={boot0:#010x} die={die:#05x} is not a supported \
+             Pascal die (GP100/GP102/GP104/GP106/GP107/GP108); all device IDs on supported \
+             Pascal dies are accepted",
             gpu.id
         );
         return 2;
     };
-    let devid_u16 = devid.unwrap_or(0);
-    match UNLOCK_EVIDENCE_IDS.iter().find(|(d, _)| *d == devid_u16) {
-        None => {
-            eprintln!(
-                "{t} REFUSED: {}: device id 10de:{devid_u16:04x} is not in the evidence-backed \
-                 allowlist - refusing to reset an unvalidated SKU",
-                gpu.id
-            );
-            return 2;
-        }
-        Some((_, evidence_die)) if *evidence_die != die => {
-            eprintln!(
-                "{t} REFUSED: {}: device id 10de:{devid_u16:04x} is pinned to die \
-                 {evidence_die:#05x} but PMC_BOOT_0={boot0:#010x} reports {die:#05x} - \
-                 identity mismatch",
-                gpu.id
-            );
-            return 2;
-        }
-        Some(_) => {}
-    }
+    let Some(devid_u16) = devid else {
+        eprintln!(
+            "{t} REFUSED: {}: cannot parse a 10de PCI device ID from the devnode instance",
+            gpu.id
+        );
+        return 2;
+    };
     println!(
         "{t} {} {} (10de:{devid_u16:04x}) bar0={bar0_base:#x} PMC_BOOT_0={boot0:#010x}",
         gpu.id, geom.name

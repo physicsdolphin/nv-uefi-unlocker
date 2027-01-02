@@ -548,7 +548,7 @@ ssdiag --fuserows --fuse-window --fuse-json fuse.json
 ssdiag --reapply                    # + SS0=0x88888888 SS1=0x8 per card where the gate is open
 ssdiag --target-offset 0x409664 --value 0x88888888   # arbitrary write + readback (works with the driver failed; see help)
 ssdiag --cmp40hx-gen3               # CMP 40HX (10de:1f0b) OS-side Gen3 activation (see below)
-ssdiag --pascal-unlock              # Pascal volatile TPC unlock (allowlist; GP100 experimental; see below)
+ssdiag --pascal-unlock              # Pascal volatile TPC unlock (all Pascal dies/10-series IDs; see below)
 ssdiag --select 1F07                # narrow to functions whose DeviceID matches
 ssdiag --select 09                  # or select by two-hex-digit PCI bus (09 / 5A / bus:09 / 09:00.0)
 ```
@@ -746,8 +746,20 @@ reset/disable of that GPU may still blank that monitor.
 
 ## Pascal volatile TPC unlock (`--pascal-unlock`, PR #653/#665/#630/#674)
 
-`--pascal-unlock` is a standalone WRITE MODE for the allowlisted Pascal
-cards:
+`--pascal-unlock` is a standalone WRITE MODE for every Pascal-die card:
+
+**Full Pascal policy (2027-01-02):** there is **no PCI device-ID allowlist**.
+Every `10de` device ID whose `PMC_BOOT_0` die is a known Pascal die is
+accepted - all GeForce 10-series SKUs, mobile parts such as MX150 (GP108),
+P104-100 (`10de:1b87`), P106 mining cards, Quadro P/Tesla P, P100, and GP108.
+A missing/unparseable `10de` device ID or non-Pascal die is still refused;
+all `--pascal-unlock` and `--pascal-reset-default` paths share this policy.
+GP108 (`0x138`, 1 GPC x 3 TPC, 3-bit slots; MX150 etc.) and GP100/P100 no
+longer have a special exclusion gate. Untested SKUs may still need physical
+readback validation - the tool derives geometry per die, never by constant-
+patching a single card's evidence.
+
+Evidence-backed reference cards (not a gate):
 
 | Card | Device ID | Die | Evidence / status |
 |---|---|---|---|
@@ -755,15 +767,10 @@ cards:
 | GTX 1080 Ti | `10de:1b06` | GP102 (0x132) | PR #665 / #578 (28->30 SM, stock `OPT_TPC_DISABLE=0x21`) |
 | GTX 1070 | `10de:1b81` | GP104 (0x134) | PR #630 comments; whole-GPC 15->20 SM |
 | Quadro P4000 | `10de:1bb1` | GP104 (0x134) | PR #674: 14->20 SM + 1->2 NVENC (two-pass XVE SW_RESET; requires `--pascal-force-multi-tpc` for 6 TPCs) |
-| P100 | `10de:15f0/15f7/15f8/15f9/15fa` | GP100 (0x130) | **EXPERIMENTAL allowlist**; read-only evidence `docs/evidence/gp100-15fa-ph402-32g/`, zero-sense physical validation pending |
+| P100 | `10de:15f0/15f7/15f8/15f9/15fa` | GP100 (0x130) | Experimental/untested physical zero-sense; read-only evidence `docs/evidence/gp100-15fa-ph402-32g/` |
+| P104-100 | `10de:1b87` | GP104 (0x134) | #704 community report; now passes the policy gate like every Pascal ID |
 
-GP108 (die 0x138) has topology/read-only support only and is **not** in the
-unlock allowlist. P104-100 1b87 remains out of the allowlist (#661 is read-only
-topology only; #704 is a community self-report with external scripts/payload
-and no repository-side ROM extraction/audit yet).
-
-The device ID and the PMC_BOOT_0 die must both match the allowlist entry
-(identity mismatch is refused). The sequence is the same for all:
+The sequence is the same for all:
 Row 0/1 zero-sense (`FUSECTRL` `0x21000` = `0x04000000` -> `0x04000003` ->
 `0`, 5 ms sleeps), `EN_SW_OVERRIDE` `0x21040` = 1, `OPT_TPC_DISABLE`
 `0x21354` = 0, optionally `OPT_NVENC_DISABLE` `0x21414` (PR #674: when stock
@@ -961,9 +968,10 @@ Two delivery lanes:
   waits for the tracked BAR0 (relocation-safe) and verifies by read-back that
   `EN_SW_OVERRIDE` is 0 and `GPC_FS` matches the
   fuse-loaded stock `OPT_TPC_DISABLE` topology. It is standalone (only
-  `--select`), requires exactly one matched card and uses the same card/die
-  allowlist identity gate as `--pascal-unlock`; unlike reboot/power-cycle it
-  does not leave the OS.
+  `--select`), requires exactly one matched card and uses the same full
+  Pascal-die identity gate as `--pascal-unlock` (all `10de` IDs on known
+  Pascal dies; no device-ID allowlist); unlike reboot/power-cycle it does not
+  leave the OS.
 - `--pascal-pmu-dmem-dump A-B` / `--pascal-pmu-imem-dump A-B` (standalone,
   read-only): Falcon host-data-port diagnostics that work while the GPU is in
   the code-43 probe-refusal state (no stock snapshot, no device-state writes).
