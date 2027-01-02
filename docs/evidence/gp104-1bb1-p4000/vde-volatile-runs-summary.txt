@@ -138,7 +138,7 @@ Preset:  stage3-tpc-g1t0 | Early BIP3 at 0xcd5e (targets GPC1.TPC0 only, inside 
   RESTORE: Fail-closed rollback -> Fundamental SBR -> PASS (EN_SW=0x0, Binary: "")
 
 ================================================================================
-RUN 5: DECISIVE TWO-PASS PRE-LATCHED EN_SW=1 CONTROL (2027-01-01T21:42:59Z & 21:44:24Z)
+RUN 5: TWO-PASS PRE-LATCHED EN_SW=1 CONTROL (2027-01-01T21:42:59Z & 21:44:24Z)
 ================================================================================
 Purpose: Eliminate any hypothesis of a back-to-back BIP3 write/propagation timing race after EN_SW_OVERRIDE=1.
 -- Pass 1 (21:42:59Z): stage1-ensw final ROM with keep-active (no SBR restore)
@@ -156,12 +156,16 @@ Purpose: Eliminate any hypothesis of a back-to-back BIP3 write/propagation timin
   POST_SBR: PMC=0x40002020 SCRATCH1=0x0 EN_SW=0x0 OPT(gpc=0x1,tpc=0x3f,pes=0x7,nvenc=0x2) ENUM(gpc=0,fbp=0,rop=0)
   POST_RELOAD_REGISTRY: Binary: ""
 
-[INFERRED HARDWARE CONCLUSION (U-515 NEGATIVE CONTROL)]
+[MEASURED SCOPE & LIMITATIONS (EN_SW_OVERRIDE=1 ALONE)]
 All 127 OPT_SECURE_* registers and all 6 *_PRIV_LEVEL_MASK registers on this Quadro P4000 (10de:1bb1) are
-bit-for-bit identical to gp104-1b81 (GTX 1070 10de:1b81), where identical VDE early WR32 sequences cleared
-OPT_TPC_DISABLE immediately. Because VDE execution (>=L3) succeeded, EN_SW_OVERRIDE=1 was verified pre-latched
-across SW_RESET, stock DEVINIT never touches FUSECTRL or OPT_TPC/NVENC_DISABLE, and both OPT_NVENC_DISABLE and
-OPT_TPC_DISABLE ignored writes, the invisible OTP lock bit SW_OVERRIDE_FUSE (dev_fuse.h:3229-3235, primary/
-redundant bit 5; not exposed in BAR0 NV_FUSE) is inferred blown (1) on this later GP104 stepping
-(OPT_SUBREVISION=3, OPT_CP_REV=0x102, OPT_FT_REV=0x120 vs. gp104-1b81 OPT_SUBREVISION=1, CP_REV=0x80, FT_REV=0xa0).
-Stage 4 (full GPC0+TPC+PES+NVENC) was intentionally not run because OPT_* shadow writes are hardware-blocked.
+bit-for-bit identical to gp104-1b81 (GTX 1070 10de:1b81), where direct VDE early WR32 sequences cleared
+OPT_TPC_DISABLE immediately. On this card (OPT_SUBREVISION=3, OPT_CP_REV=0x102, OPT_FT_REV=0x120 vs.
+gp104-1b81 OPT_SUBREVISION=1, CP_REV=0x80, FT_REV=0xa0), VDE execution (>=L3) succeeded, EN_SW_OVERRIDE=1
+persisted across SW_RESET, stock DEVINIT never touches FUSECTRL or OPT_TPC/NVENC_DISABLE, and direct VDE
+writes to both OPT_NVENC_DISABLE and OPT_TPC_DISABLE were silently ignored with EN_SW_OVERRIDE=1 alone.
+LIMITATIONS: Because the test allowlist blocked 0x021000..0x021fff, neither direct OTP Row 0/1 reads
+(SW_OVERRIDE_FUSE, dev_fuse.h:3229-3235) nor the Row 0/1 zero-sense re-sense path (FUSECTRL PD_CTRL +
+SENSE_CTRL) were attempted. Accordingly, these runs prove only that EN_SW_OVERRIDE=1 alone does not unlock
+direct OPT_* writes on this card; they do NOT prove SW_OVERRIDE_FUSE is blown or that OPT_* shadow writes
+are hard-blocked without testing the Row 0/1 zero-sense path. Stage 4 (full GPC0+TPC+PES+NVENC) was skipped
+under the EN_SW_OVERRIDE=1-only path.
