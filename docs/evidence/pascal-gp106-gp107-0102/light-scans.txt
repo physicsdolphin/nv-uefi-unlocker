@@ -1,0 +1,126 @@
+# Raw fuse reads, 2027-01-02. PnP instance suffixes are redacted. Everything else is the original tool output.
+
+===== Quadro P600 A: ssdiag 0.9.16 --raw-io =====
+ThrottleStop driver: embedded (50216 B, SHA-256 pinned)
+ThrottleStop transport ready - one physical-address IOCTL per dword (no mapping)
+  ECAM[raw-io] 03:00.0 ID=0x1cb210de CMD=0x0146(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0xf7000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0140 LnkSta=0x1081
+  ECAM[raw-io] upstream 00:01.1 ID=0x14831022 CMD=0x0547(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0000(D0,NSR=0) LnkCtl=0x0040 LnkSta=0xf081
+raw-io: PCI\VEN_10DE&DEV_1CB2&SUBSYS_11BD1028&REV_A1\<redacted> BAR0=f7000000 PMC_BOOT_0=0x137000a1
+read: 12 offset(s), read-only
+read 0x2122c = 0x00000002
+read 0x21230 = 0x00000038
+read 0x21350 = 0x00000002
+read 0x21354 = 0x00000038
+read 0x215c4 = 0x00000000
+read 0x215c8 = 0x00000000
+read 0x21690 = 0x00000002
+read 0x21694 = 0x00000000
+read 0x21698 = 0x00000000
+read 0x21c1c = 0x00000002
+read 0x21c38 = 0x00000000
+read 0x21c3c = 0x00000007
+driver service removed (remove-when-done)
+read exit: 0
+
+===== Quadro P600 B: ssdiag 0.9.16 --raw-io =====
+ThrottleStop driver: embedded (50216 B, SHA-256 pinned)
+ThrottleStop transport ready - one physical-address IOCTL per dword (no mapping)
+  ECAM[raw-io] 81:00.0 ID=0x1cb210de CMD=0x0006(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0xc8000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0140 LnkSta=0x1081
+  ECAM[raw-io] upstream 80:01.0 ID=0x6f028086 CMD=0x0547(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0040 LnkSta=0xb081
+raw-io: PCI\VEN_10DE&DEV_1CB2&SUBSYS_11BD1028&REV_A1\<redacted> BAR0=c8000000 PMC_BOOT_0=0x137000a1
+read: 12 offset(s), read-only
+read 0x2122c = 0x00000002
+read 0x21230 = 0x00000038
+read 0x21350 = 0x00000002
+read 0x21354 = 0x00000038
+read 0x215c4 = 0x00000000
+read 0x215c8 = 0x00000000
+read 0x21690 = 0x00000002
+read 0x21694 = 0x00000000
+read 0x21698 = 0x00000000
+read 0x21c1c = 0x00000002
+read 0x21c38 = 0x00000000
+read 0x21c3c = 0x00000007
+driver service removed (remove-when-done)
+read exit: 0
+
+===== GTX 1060 3GB: ssdiag 0.9.16 --raw-io =====
+ThrottleStop driver: embedded (50216 B, SHA-256 pinned)
+ThrottleStop transport ready - one physical-address IOCTL per dword (no mapping)
+  ECAM[raw-io] 01:00.0 ID=0x1c0210de CMD=0x0007(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0xf6000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0140 LnkSta=0x1101
+  ECAM[raw-io] upstream 00:01.0 ID=0x19018086 CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0040 LnkSta=0xd101
+raw-io: PCI\VEN_10DE&DEV_1C02&SUBSYS_443819DA&REV_A1\<redacted> BAR0=f6000000 PMC_BOOT_0=0x136000a1
+read: 16 offset(s), read-only
+read 0x2122c = 0x00000000
+read 0x21230 = 0x00000000
+read 0x21350 = 0x00000000
+read 0x21354 = 0x00000001
+read 0x215c4 = 0x00000000
+read 0x215c8 = 0x00000000
+read 0x21690 = 0x00000000
+read 0x21694 = 0x00000000
+read 0x21698 = 0x00000000
+read 0x21c1c = 0x0000003c
+read 0x21c38 = 0x00000001
+read 0x21c3c = 0x00000000
+read 0x21c40 = 0x0000001f
+read 0x21c44 = 0x0000001f
+read 0x21c48 = 0x0000001f
+read 0x21c4c = 0x0000001f
+driver service removed (remove-when-done)
+read exit: 0
+
+===== GTX 1080 A (01:00.0) and B (03:00.0): read-only resource0 mapping =====
+before: 0, NVIDIA GeForce GTX 1080, P8, 36, 16 MiB | 1, NVIDIA GeForce GTX 1080, P8, 33, 7 MiB | Xid lines: 0
+
+== 0000:01:00.0 0x1b80 sub=0x1462:0x3366
+PMC_BOOT_0 = 0x134000a1 GP104
+  OPT_GPC_DISABLE      0x21350 = 0x00000000
+  OPT_GPC_DISABLE_CP   0x2122c = 0x00000000
+  OPT_GPC_DEFECTIVE    0x215c4 = 0x00000000
+  OPT_TPC_DISABLE      0x21354 = 0x00000000
+  OPT_TPC_DISABLE_CP   0x21230 = 0x00000000
+  OPT_TPC_DEFECTIVE    0x215c8 = 0x00000000
+  OPT_PES_DISABLE      0x21690 = 0x00000000
+  OPT_PES_DISABLE_CP   0x21694 = 0x00000000
+  OPT_PES_DEFECTIVE    0x21698 = 0x00000000
+  STATUS_OPT_GPC       0x21c1c = 0x00000030
+  STATUS_OPT_TPC_GPC0  0x21c38 = 0x00000000
+  STATUS_OPT_TPC_GPC1  0x21c3c = 0x00000000
+  STATUS_OPT_TPC_GPC2  0x21c40 = 0x00000000
+  STATUS_OPT_TPC_GPC3  0x21c44 = 0x00000000
+  STATUS_OPT_TPC_GPC4  0x21c48 = 0x0000001f
+  STATUS_OPT_TPC_GPC5  0x21c4c = 0x0000001f
+  GPC0  ON   ON   ON   ON   ON 
+  GPC1  ON   ON   ON   ON   ON 
+  GPC2  ON   ON   ON   ON   ON 
+  GPC3  ON   ON   ON   ON   ON 
+  GP104: 20/20 SM
+  new Xid lines: 0
+
+== 0000:03:00.0 0x1b80 sub=0x1462:0x3366
+PMC_BOOT_0 = 0x134000a1 GP104
+  OPT_GPC_DISABLE      0x21350 = 0x00000000
+  OPT_GPC_DISABLE_CP   0x2122c = 0x00000000
+  OPT_GPC_DEFECTIVE    0x215c4 = 0x00000000
+  OPT_TPC_DISABLE      0x21354 = 0x00000000
+  OPT_TPC_DISABLE_CP   0x21230 = 0x00000000
+  OPT_TPC_DEFECTIVE    0x215c8 = 0x00000000
+  OPT_PES_DISABLE      0x21690 = 0x00000000
+  OPT_PES_DISABLE_CP   0x21694 = 0x00000000
+  OPT_PES_DEFECTIVE    0x21698 = 0x00000000
+  STATUS_OPT_GPC       0x21c1c = 0x00000030
+  STATUS_OPT_TPC_GPC0  0x21c38 = 0x00000000
+  STATUS_OPT_TPC_GPC1  0x21c3c = 0x00000000
+  STATUS_OPT_TPC_GPC2  0x21c40 = 0x00000000
+  STATUS_OPT_TPC_GPC3  0x21c44 = 0x00000000
+  STATUS_OPT_TPC_GPC4  0x21c48 = 0x0000001f
+  STATUS_OPT_TPC_GPC5  0x21c4c = 0x0000001f
+  GPC0  ON   ON   ON   ON   ON 
+  GPC1  ON   ON   ON   ON   ON 
+  GPC2  ON   ON   ON   ON   ON 
+  GPC3  ON   ON   ON   ON   ON 
+  GP104: 20/20 SM
+  new Xid lines: 0
+
+after: 0, NVIDIA GeForce GTX 1080, P8, 36, 16 MiB | 1, NVIDIA GeForce GTX 1080, P8, 33, 7 MiB | new Xid lines: 0

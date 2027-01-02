@@ -1,0 +1,143 @@
+# ssdiag 0.9.16, Windows 11, driver 531.30, same card switched between the two states. Excerpts: the chip, topology and core
+# map sections. The full fuse list holds per-die manufacturing data and is not included, only the differences.
+
+===== 9 SM (stock) =====
+  PASCAL DIE GP106: 2 GPC x 5 TPC x 1 SM = 10 TPC / 10 SM full die (Pascal table; per-card cuts come from fuse/status readback)
+  --- Pascal key registers (BAR0; read-only) ---
+  PTOP_DEBUG_1               0x00022400 = 0x00000000 [OPENGL=0]
+  PTOP_SCRATCH0              0x00022408 = 0x00000000
+  PTOP_SCRATCH1              0x0002240c = 0x00000002 [DEVINIT_COMPLETED=1]
+  PTOP_SCAL_GPCS             0x00022430 = 0x00000002
+  PTOP_SCAL_TPC_PER_GPC      0x00022434 = 0x00000005
+  PTOP_SCAL_FBPS             0x00022438 = 0x00000003
+  PTOP_LTC_PER_FBP           0x00022450 = 0x00000002
+  PTOP_LTCS                  0x00022454 = 0x00000006
+  ENUM_SYS                   0x00120070 = 0x00000001
+  ENUM_FBP                   0x00120074 = 0x00000003
+  ENUM_GPC                   0x00120078 = 0x00000002
+  ENUM_ROP                   0x0012006c = 0x00000006
+  PMC_ENABLE                 0x00000200 = 0x5c6cf1e1 [PGRAPH=1]
+  TSTG_INFO_1                0x0014058c = 0x00020080 [slice=128KiB x 2 slices]
+  PGC6_SCI_STRAP             0x0010ebb0 = 0x40210f07
+  PGC6_SCI_STRAP_RESENSE     0x0010ebb4 = 0x00000000
+  PGC6_SCI_STRAP_OVERRIDE    0x0010ebb8 = 0x00000000
+  FECS_OVR_PLM               0x00409650 = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  FECS_OVR_QUADRO            0x00409654 = 0x00000080 [FEATURE_OVERRIDE_QUADRO]
+  FECS_OVR_ECC               0x00409658 = 0x00000000
+  FECS_OVR_DP_SPEED          0x0040965c = 0x00000000 [SM=0 SM_OVERRIDE=0 (DP=FP64)]
+  FECS_CPUCTL                0x00409100 = 0x00000060
+  FECS_SCTL                  0x00409240 = 0x00007021
+  FECS_IMEM_PLM              0x00409280 = 0x000000af [read L0/L1/L2, write L1 (PLM bits: 1=allow)]
+  FECS_CPUCTL_PLM            0x00409288 = 0x000000ef [read L0/L1/L2, write L1/L2 (PLM bits: 1=allow)]
+  FECS_SCTL_PLM              0x00409298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PMU_SCTL                   0x0010a240 = 0x00007021
+  PMU_CPUCTL                 0x0010a100 = 0x00000040
+  PMU_IMEM_PLM               0x0010a280 = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  PMU_CPLM                   0x0010a288 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PMU_SCTL_PLM               0x0010a298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PRI_RING_PROT              0x0012009c = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  PSEC_SCTL_PLM              0x00087298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  --- Pascal topology status/OPT (read-only; STATUS bit=1 disabled/absent) ---
+  OPT_GPC_DISABLE            0x00021350 = 0x00000000
+  OPT_GPC_DISABLE_CP         0x0002122c = 0x00000000
+  OPT_GPC_DEFECTIVE          0x000215c4 = 0x00000000
+  OPT_TPC_DISABLE            0x00021354 = 0x00000001
+  OPT_TPC_DISABLE_CP         0x00021230 = 0x00000000
+  OPT_TPC_DEFECTIVE          0x000215c8 = 0x00000000
+  OPT_PES_DISABLE            0x00021690 = 0x00000000
+  OPT_PES_DISABLE_CP         0x00021694 = 0x00000000
+  OPT_PES_DEFECTIVE          0x00021698 = 0x00000000
+  CTRL_OPT_GPC               0x0002181c = 0x00000000
+  STATUS_OPT_GPC             0x00021c1c = 0x0000003c
+  STATUS_OPT_FBP             0x00021d38 = 0x00000038
+  STATUS_OPT_SEC             0x00021c28 = 0x00000000
+  STATUS_OPT_TPC_GPC[0..5]: 0x00000001 0x00000000 0x0000001f 0x0000001f 0x0000001f 0x0000001f
+  STATUS_OPT_PES_GPC[0..5]: 0x00000000 0x00000000 0x00000007 0x00000007 0x00000007 0x00000007
+  STATUS_OPT_ROP_L2_FBP[0..5]: 0x00000000 0x00000000 0x00000000 0x00000003 0x00000003 0x00000003
+  STATUS_OPT_ZCULL_GPC[0..5]: 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON]   4 TPC / 4 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 9/10 TPC active = 9/10 SM (GP106: 2 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
+  cuts: 1 fuse/OFF (yellow), 0 protected defect DEF
+  cells: [ ON]=active TPC, [OFF]=STATUS_OPT_TPC_GPC or GPC disabled (yellow), [DEF]=OPT_TPC_DEFECTIVE (red), [?? ]=unreadable badf status (red)
+  note: OPT_TPC_DISABLE_CP is the CP-side mirror (downbin ORs it); it is not a defect flag
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof (GP104 G2 GPCCS IMEM defect counterexample)
+  PASCAL ENUM: ENUM_GPC=2 x PTOP TPC/GPC=5 -> grid 10 TPC / 10 SM, STATUS cuts -> active 9 TPC / 9 SM (1 SM/TPC; see TPC matrix; ENUM=0 before PGRAPH open is expected)
+  --- Pascal GPCCS status (GPC base 0x500000+g*0x8000; read-only status, no pointer writes) ---
+  GPC0: ID=0x00000000 FS_GPC=0x00040004 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+  GPC1: ID=0x00000001 FS_GPC=0x00040005 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+
+===== 10 SM =====
+  PASCAL DIE GP106: 2 GPC x 5 TPC x 1 SM = 10 TPC / 10 SM full die (Pascal table; per-card cuts come from fuse/status readback)
+  --- Pascal key registers (BAR0; read-only) ---
+  PTOP_DEBUG_1               0x00022400 = 0x00000000 [OPENGL=0]
+  PTOP_SCRATCH0              0x00022408 = 0x00000000
+  PTOP_SCRATCH1              0x0002240c = 0x00000002 [DEVINIT_COMPLETED=1]
+  PTOP_SCAL_GPCS             0x00022430 = 0x00000002
+  PTOP_SCAL_TPC_PER_GPC      0x00022434 = 0x00000005
+  PTOP_SCAL_FBPS             0x00022438 = 0x00000003
+  PTOP_LTC_PER_FBP           0x00022450 = 0x00000002
+  PTOP_LTCS                  0x00022454 = 0x00000006
+  ENUM_SYS                   0x00120070 = 0x00000001
+  ENUM_FBP                   0x00120074 = 0x00000003
+  ENUM_GPC                   0x00120078 = 0x00000002
+  ENUM_ROP                   0x0012006c = 0x00000006
+  PMC_ENABLE                 0x00000200 = 0x5c6cf1e1 [PGRAPH=1]
+  TSTG_INFO_1                0x0014058c = 0x00020080 [slice=128KiB x 2 slices]
+  PGC6_SCI_STRAP             0x0010ebb0 = 0x40210f07
+  PGC6_SCI_STRAP_RESENSE     0x0010ebb4 = 0x00000000
+  PGC6_SCI_STRAP_OVERRIDE    0x0010ebb8 = 0x00000000
+  FECS_OVR_PLM               0x00409650 = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  FECS_OVR_QUADRO            0x00409654 = 0x00000080 [FEATURE_OVERRIDE_QUADRO]
+  FECS_OVR_ECC               0x00409658 = 0x00000000
+  FECS_OVR_DP_SPEED          0x0040965c = 0x00000000 [SM=0 SM_OVERRIDE=0 (DP=FP64)]
+  FECS_CPUCTL                0x00409100 = 0x00000060
+  FECS_SCTL                  0x00409240 = 0x00007021
+  FECS_IMEM_PLM              0x00409280 = 0x000000af [read L0/L1/L2, write L1 (PLM bits: 1=allow)]
+  FECS_CPUCTL_PLM            0x00409288 = 0x000000ef [read L0/L1/L2, write L1/L2 (PLM bits: 1=allow)]
+  FECS_SCTL_PLM              0x00409298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PMU_SCTL                   0x0010a240 = 0x00007021
+  PMU_CPUCTL                 0x0010a100 = 0x00000040
+  PMU_IMEM_PLM               0x0010a280 = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  PMU_CPLM                   0x0010a288 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PMU_SCTL_PLM               0x0010a298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PRI_RING_PROT              0x0012009c = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  PSEC_SCTL_PLM              0x00087298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  --- Pascal topology status/OPT (read-only; STATUS bit=1 disabled/absent) ---
+  OPT_GPC_DISABLE            0x00021350 = 0x00000000
+  OPT_GPC_DISABLE_CP         0x0002122c = 0x00000000
+  OPT_GPC_DEFECTIVE          0x000215c4 = 0x00000000
+  OPT_TPC_DISABLE            0x00021354 = 0x00000000
+  OPT_TPC_DISABLE_CP         0x00021230 = 0x00000000
+  OPT_TPC_DEFECTIVE          0x000215c8 = 0x00000000
+  OPT_PES_DISABLE            0x00021690 = 0x00000000
+  OPT_PES_DISABLE_CP         0x00021694 = 0x00000000
+  OPT_PES_DEFECTIVE          0x00021698 = 0x00000000
+  CTRL_OPT_GPC               0x0002181c = 0x00000000
+  STATUS_OPT_GPC             0x00021c1c = 0x0000003c
+  STATUS_OPT_FBP             0x00021d38 = 0x00000038
+  STATUS_OPT_SEC             0x00021c28 = 0x00000000
+  STATUS_OPT_TPC_GPC[0..5]: 0x00000000 0x00000000 0x0000001f 0x0000001f 0x0000001f 0x0000001f
+  STATUS_OPT_PES_GPC[0..5]: 0x00000000 0x00000000 0x00000007 0x00000007 0x00000007 0x00000007
+  STATUS_OPT_ROP_L2_FBP[0..5]: 0x00000000 0x00000000 0x00000000 0x00000003 0x00000003 0x00000003
+  STATUS_OPT_ZCULL_GPC[0..5]: 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 10/10 TPC active = 10/10 SM (GP106: 2 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
+  cuts: 0 fuse/OFF (yellow), 0 protected defect DEF
+  cells: [ ON]=active TPC, [OFF]=STATUS_OPT_TPC_GPC or GPC disabled (yellow), [DEF]=OPT_TPC_DEFECTIVE (red), [?? ]=unreadable badf status (red)
+  note: OPT_TPC_DISABLE_CP is the CP-side mirror (downbin ORs it); it is not a defect flag
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof (GP104 G2 GPCCS IMEM defect counterexample)
+  PASCAL ENUM: ENUM_GPC=2 x PTOP TPC/GPC=5 -> active 10 TPC / 10 SM (1 SM/TPC; ENUM=0 before PGRAPH open is expected)
+  --- Pascal GPCCS status (GPC base 0x500000+g*0x8000; read-only status, no pointer writes) ---
+  GPC0: ID=0x00000000 FS_GPC=0x00040005 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+  GPC1: ID=0x00000001 FS_GPC=0x00040005 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+
+===== fuse block words that differ between the two scans (697 compared) =====
+  0x00021040 EN_SW_OVERRIDE                      stock 0x00000000   10 SM 0x00000001
+  0x00021354 OPT_TPC_DISABLE                     stock 0x00000001   10 SM 0x00000000
+  0x00021c38 STATUS_OPT_TPC_GPC(0)               stock 0x00000001   10 SM 0x00000000
