@@ -136,6 +136,12 @@ const FLUSH_MARKERS: &[&str] = &[
     // (it is written directly at the trigger, this list is defense-in-depth
     // for any marker-based path).
     "CONSOLE-AUTO",
+    // #687: ReBAR Stage B hung on a default-cadence run and stopped at the
+    // 16-line boundary right on "REBAR-PLACE: planning demand ...", leaving
+    // subsequent AUTO-ladder / RECLAIM / expand / dance / rollback lines
+    // unflushed (while ULTRAFAST_FLUSH_MARKERS already flushed REBAR-PLACE
+    // verdicts). Stage B emits ~15-25 lines per run, well within #128's budget.
+    "REBAR-PLACE:",
 ];
 
 /// Ultrafast speed profile (`\tx-ultrafast.txt`): marker flushes are the
