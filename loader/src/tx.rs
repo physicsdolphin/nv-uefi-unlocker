@@ -35,6 +35,15 @@ pub mod regs {
     /// FEAT row-0 PLM gating ECC/extended overrides (`0x82380c/10/2c/30/38`).
     #[cfg(feature = "tx")]
     pub const FEAT_PLM_0: u32 = 0x0082_3800;
+    /// FEAT tail GFX_SPEED_SELECT_PLM (gates `0x823830`; default payload opens it).
+    #[cfg(feature = "tx")]
+    pub const GFX_SPEED_PLM: u32 = 0x0082_3b04;
+    /// `NV_FUSE_FEATURE_OVERRIDE_GFX_SPEED_SELECT`: RASTER[1:0] + RASTER_OVERRIDE bit2.
+    #[cfg(feature = "tx")]
+    pub const FEAT_OVR_GFX_SPEED_SELECT: u32 = 0x0082_3830;
+    /// Effective GFX raster field [1:0] + MEMQUAL_GLOBAL_POISON bit2.
+    #[cfg(feature = "tx")]
+    pub const FEAT_READOUT_3: u32 = 0x0082_3834;
     /// Quadro hardware-graphics feature override (behind `FEAT_PLM` 0x823804).
     #[cfg(feature = "tx")]
     pub const FEAT_QUADRO: u32 = 0x0082_3808;
@@ -1081,6 +1090,10 @@ fn read_boot_file_uncached(path: &str) -> Inner {
 pub struct TxAssets {
     /// PCI device-id family key ('ad102' | 'ga102' | 'tu10x').
     pub family: &'static str,
+    /// PCI device id (`10de:xxxx`); selects the CMP 90HX-only
+    /// (`10de:220d`) default GFX_SPEED_SELECT host write.
+    #[cfg_attr(not(feature = "tx"), allow(dead_code))]
+    pub device_id: u16,
     /// Booter bundle (BTL1), e.g. booter_load_ad102.bin.
     pub booter: alloc::vec::Vec<u8>,
     /// GSP boot descriptor (gsp_boot_desc_ad102.bin, 84 bytes).
@@ -2975,6 +2988,7 @@ pub fn run_transaction(
     }
 
     let mut quadro_applied = false;
+    let mut gfx_speed_applied = false;
     let mut ecc_applied = false;
     let mut msix_applied = false;
     let mut rebar_cap_applied = false;
@@ -3096,6 +3110,14 @@ pub fn run_transaction(
                         }
                     }
                 }
+            }
+            // CMP 90HX (10de:220d) only: the default 44-write GA102 payload
+            // opens GFX_SPEED_PLM (0x823b04). This mining SKU ships with
+            // READOUT_3[1:0]=3 (reduced raster bin); write the host override
+            // 0x823830=0x4 behind the open gate and verify READOUT_3[1:0]=0.
+            // All other device IDs stay gate-only (zero value writes).
+            if assets.family == "ga102" && assets.device_id == 0x220d {
+                gfx_speed_applied = apply_gfx_speed_override_cmp90hx(gpu);
             }
             // Turing: with the payload's PLM open, sweep the real FEAT block
             // - the factory clamp state (open question #10) is readable here
@@ -3575,6 +3597,16 @@ pub fn run_transaction(
                 return Err(TxError::EIO);
             }
         }
+        if gfx_speed_applied {
+            let gs_ovr = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_GFX_SPEED_SELECT as u64);
+            let gs_ro3 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_3 as u64);
+            info!("POST-FLR: GFX_SPEED ovr={gs_ovr:#010x} readout3={gs_ro3:#010x} (CMP 90HX 10de:220d)");
+            if (gs_ovr & 0x7) == 0x4 && (gs_ro3 & 0x3) == 0 {
+                info!("POST-FLR: GFX_SPEED verified (AON survival; raster override 0x823830=0x4, READOUT_3[1:0]=0)");
+            } else {
+                info!("POST-FLR: GFX_SPEED FAILED AON survival (want ovr&7=0x4, readout3&3=0) - continuing (optional CMP raster override; main unlock unaffected)");
+            }
+        }
         info!("POST-FLR: verified{}", if flr_expect_unlock { " (selectors survive AON)" } else { "" });
         if tpc_edit.is_some() && !family_is_turing(assets.family) {
             let mut status = [0u32; 7];
@@ -3819,6 +3851,66 @@ pub fn run_transaction(
     }
     info!("FINAL: transaction complete, all DMA released, bridge BME restored");
     Ok(())
+}
+
+/// CMP 90HX (`10de:220d`) only: default GFX raster-speed override behind
+/// the open `GFX_SPEED_PLM (0x823b04)` gate. Writes
+/// `NV_FUSE_FEATURE_OVERRIDE_GFX_SPEED_SELECT (0x823830) = 0x4`
+/// (RASTER_OVERRIDE=1, RASTER=0) and verifies the override readback plus
+/// `FEAT_READOUT_3 (0x823834)[1:0] == 0` (the normal/full raster bin;
+/// the 90HX stock readout is 3 = reduced-speed bin). Retries up to 5
+/// times per the community CMP 90HX recipe; restores the prior override
+/// on mismatch. Non-fatal: the main unlock is not aborted on failure.
+/// All other device IDs get only the opened gate (zero value writes).
+#[cfg(feature = "tx")]
+fn apply_gfx_speed_override_cmp90hx(gpu: &TxGpu) -> bool {
+    const GFX_SPEED_SELECT_UNLOCK: u32 = 0x0000_0004;
+    let plm = gpu.pci.bar_read_u32(gpu.bar, regs::GFX_SPEED_PLM as u64);
+    if plm != u32::MAX {
+        info!(
+            "SELECTOR RESULT: GFX_SPEED skipped - GFX_SPEED_PLM (0x823b04)={plm:#010x} closed (needs the 44-write default payload)"
+        );
+        return false;
+    }
+    let orig_sel = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_GFX_SPEED_SELECT as u64);
+    let orig_ro3 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_3 as u64);
+    if inaccessible(orig_sel) || inaccessible(orig_ro3) {
+        info!(
+            "SELECTOR RESULT: GFX_SPEED skipped - BAR0 unreadable (ovr={orig_sel:#010x} readout3={orig_ro3:#010x})"
+        );
+        return false;
+    }
+    if (orig_sel & 0x7) == GFX_SPEED_SELECT_UNLOCK && (orig_ro3 & 0x3) == 0 {
+        info!(
+            "SELECTOR RESULT: GFX_SPEED already active (ovr={orig_sel:#010x} readout3={orig_ro3:#010x}, CMP 90HX)"
+        );
+        return true;
+    }
+    let mut last_sel = orig_sel;
+    let mut last_ro3 = orig_ro3;
+    for attempt in 1..=5 {
+        gpu.write32(regs::FEAT_OVR_GFX_SPEED_SELECT, GFX_SPEED_SELECT_UNLOCK);
+        stall(Duration::from_millis(50));
+        last_sel = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_GFX_SPEED_SELECT as u64);
+        last_ro3 = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_READOUT_3 as u64);
+        if (last_sel & 0x7) == GFX_SPEED_SELECT_UNLOCK && (last_ro3 & 0x3) == 0 {
+            info!(
+                "SELECTOR RESULT: GFX_SPEED 0x823830={last_sel:#010x} (was {orig_sel:#010x}) READOUT_3 0x823834={orig_ro3:#010x}->{last_ro3:#010x} attempt={attempt} (CMP 90HX 10de:220d raster override)"
+            );
+            return true;
+        }
+        info!(
+            "SELECTOR RESULT: GFX_SPEED readback attempt {attempt}/5 mismatch: ovr={last_sel:#010x} readout3={last_ro3:#010x} (want ovr&7=0x4, readout3&3=0) - retrying"
+        );
+    }
+    info!(
+        "SELECTOR RESULT: GFX_SPEED FAILED readback after 5 attempts (ovr={last_sel:#010x} readout3={last_ro3:#010x}) - restoring {orig_sel:#010x}"
+    );
+    gpu.write32(regs::FEAT_OVR_GFX_SPEED_SELECT, orig_sel);
+    stall(Duration::from_millis(50));
+    let restored = gpu.pci.bar_read_u32(gpu.bar, regs::FEAT_OVR_GFX_SPEED_SELECT as u64);
+    info!("SELECTOR RESULT: GFX_SPEED restore readback={restored:#010x}");
+    false
 }
 
 /// Apply the default-on Quadro hardware-graphics override behind the family's

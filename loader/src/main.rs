@@ -2003,6 +2003,7 @@ so no transaction was attempted and nothing was written"
     // staged deliberately.
     let assets = tx::TxAssets {
         family,
+        device_id: dev,
         booter,
         boot_desc,
         gsp_boot,
