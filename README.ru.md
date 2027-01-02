@@ -170,6 +170,8 @@ Secure Boot, подпись, shim/MOK и другие параметры заг�
 
 В Windows `ssdiag-x86_64-windows.exe` поставляется отдельным файлом GitHub Release и не всегда входит в ZIP-архив. Скачайте его из раздела Releases соответствующей версии. Используйте диагностические команды из документации проекта.
 
+Экспортируйте состояние GPU командой [`ssdiag --unlock-json unlock.json`](tools/ssdiag/README.md#export-unlock-status---unlock-json), запускайте тесты через [nvbench](https://github.com/Skyworks-Neo/nvoc/releases) и просматривайте результаты на [bench.skyw.top](https://bench.skyw.top).
+
 В Linux диагностику можно запустить из корня исходного репозитория:
 
 ```bash
