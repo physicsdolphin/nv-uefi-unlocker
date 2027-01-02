@@ -1,0 +1,561 @@
+=== BAR0 RO PROBE ===
+=== GP100 RO PROBE: 0000:05:00.0 ===
+  PMC_BOOT_0                   0x000000 = 0x130000a1
+  PMC_BOOT_42                  0x000a00 = 0x130a1000
+  PMC_ENABLE                   0x000200 = 0x1fecf1f1
+  PTOP_DEBUG_1                 0x022400 = 0x00010000
+  PTOP_SCRATCH1                0x022584 = 0xbadf5040 [BADF 0xbadf5040]
+  PTOP_SCAL_NUM_GPCS           0x022430 = 0x00000006
+  PTOP_SCAL_NUM_TPC_PER_GPC    0x022434 = 0x00000005
+  PTOP_SCAL_NUM_FBPS           0x022438 = 0x00000008
+  PTOP_SCAL_NUM_LTC_PER_FBP    0x022450 = 0x00000002
+  PTOP_SCAL_NUM_LTCS           0x022454 = 0x00000010
+  PTOP_SCAL_NUM_FBPA_PER_FBP   0x022458 = 0x00000002
+  PTOP_SCAL_NUM_FBPAS          0x02245c = 0x00000002
+  RING_ENUM_SYS                0x120070 = 0x00000001
+  RING_ENUM_FBP                0x120074 = 0x00000008
+  RING_ENUM_GPC                0x120078 = 0x00000006
+  RING_ENUM_LTC                0x12007c = 0x00000000
+  RING_ENUM_0x120080           0x120080 = 0x00060800
+  RING_PRIV_LEVEL_MASK         0x1200a4 = 0x000000cf
+  STATUS_OPT_FBP               0x021c14 = 0x00000000
+  STATUS_OPT_FBIO              0x021c18 = 0x00000000
+  STATUS_OPT_GPC               0x021c1c = 0x00000000
+  STATUS_OPT_FBPA              0x021c20 = 0xbadf5040 [BADF 0xbadf5040]
+  OPT_FBP_DISABLE              0x021414 = 0x00000000
+  OPT_FBIO_DISABLE             0x021418 = 0x00000000
+  OPT_GPC_DISABLE              0x02141c = 0x00000000
+  OPT_FBPA_DISABLE             0x021420 = 0x00000000
+  GR_TOPO_409604               0x409604 = 0x10080006
+  FECS_OVR_PLM_409650          0x409650 = 0x0000008f
+  FECS_OVR_QUADRO_409658       0x409658 = 0x00000000
+  FECS_OVR_DP_SPEED_40965c     0x40965c = 0x00000000
+  GR_409664                    0x409664 = 0xbadf5040 [BADF 0xbadf5040]
+  GR_409668                    0x409668 = 0xbadf5040 [BADF 0xbadf5040]
+  GR_40966c                    0x40966c = 0xbadf5040 [BADF 0xbadf5040]
+  GR_409670                    0x409670 = 0xbadf5040 [BADF 0xbadf5040]
+  FBHUB_100b18                 0x100b18 = 0x007effff
+  LMR_100ce0                   0x100ce0 = 0x0000020a
+  TSTG_INFO_1_14058c           0x14058c = 0x00020080
+  GA10X_OPT_0x820040           0x820040 = 0xbadf1100 [BADF 0xbadf1100]
+  GA10X_FEAT_PLM_0x823804      0x823804 = 0xbadf1100 [BADF 0xbadf1100]
+  --- STATUS_OPT_ROP_L2_FBP[0..7] (0x021d70..0x021d8c) ---
+    FBP0 0x021d70 = 0x00000000
+    FBP1 0x021d74 = 0x00000000
+    FBP2 0x021d78 = 0x00000000
+    FBP3 0x021d7c = 0x00000000
+    FBP4 0x021d80 = 0x00000000
+    FBP5 0x021d84 = 0x00000000
+    FBP6 0x021d88 = 0x00000000
+    FBP7 0x021d8c = 0x00000000
+  --- STATUS_OPT_TPC_GPC[0..5] (0x021c38..0x021c4c) ---
+    GPC0 0x021c38 = 0x00000018
+    GPC1 0x021c3c = 0x00000001
+    GPC2 0x021c40 = 0x00000001
+    GPC3 0x021c44 = 0x00000001
+    GPC4 0x021c48 = 0x00000000
+    GPC5 0x021c4c = 0x00000002
+  --- LTS_L2SLICE (0x140800 + i*0x2000, i=0..7) ---
+    LTC0 0x140800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC1 0x142800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC2 0x144800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC3 0x146800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC4 0x148800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC5 0x14a800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC6 0x14c800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC7 0x14e800 = 0xbadf5040 [BADF 0xbadf5040]
+  --- GR_GPC_WINDOW (0x502608/0x502614/0x502618, stride 0x8000, g=0..5) ---
+    GPC0 UNITS=0x00040003 RED_SWITCH=0x00000a20 MYINDEX=0x00000000
+    GPC1 UNITS=0x00040004 RED_SWITCH=0x00000a20 MYINDEX=0x00000001
+    GPC2 UNITS=0x00040004 RED_SWITCH=0x00000a20 MYINDEX=0x00000002
+    GPC3 UNITS=0x00040004 RED_SWITCH=0x00000a20 MYINDEX=0x00000003
+    GPC4 UNITS=0x00040005 RED_SWITCH=0x00000a20 MYINDEX=0x00000004
+    GPC5 UNITS=0x00040004 RED_SWITCH=0x00000a20 MYINDEX=0x00000005
+  --- Extra FBP/LTC/HBM2 NV_FUSE & NVLINK checks ---
+    OPT_FBP_DISABLE_0x2143c        0x02143c = 0x00000001
+    STATUS_OPT_FBP_0x21c3c         0x021c3c = 0x00000001
+    OPT_FBIO_DISABLE_0x21478       0x021478 = 0x00000001
+    STATUS_OPT_FBIO_0x21c78        0x021c78 = 0x00000000
+    OPT_FBPA_DISABLE_0x21480       0x021480 = 0x00000000
+    STATUS_OPT_FBPA_0x21c80        0x021c80 = 0x00000000
+    OPT_NVLINK_DISABLE_0x21590     0x021590 = 0x00000001
+    STATUS_OPT_NVLINK_0x21d90      0x021d90 = 0x00000000
+    FB_MMU_CFG_100c80              0x100c80 = 0x00208001
+    FB_MMU_CAP_100c84              0x100c84 = 0x00000000
+    NV_PBUS_PCI_NV_0_88000         0x088000 = 0x15fa10de
+    NV_PBUS_PCI_NV_1_88004         0x088004 = 0x00100506
+    NV_PBUS_PCI_NV_20_88050        0x088050 = 0x00000002
+    NV_PBUS_PCI_NV_21_88054        0x088054 = 0x00000001
+  --- LTS_L2SLICE extended (i=8..15) ---
+    LTC8 0x150800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC9 0x152800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC10 0x154800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC11 0x156800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC12 0x158800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC13 0x15a800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC14 0x15c800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC15 0x15e800 = 0xbadf5040 [BADF 0xbadf5040]
+  --- NV_PFB_PRI_MMU_LOCAL_MEMORY_RANGE decode ---
+    LMR=0x0000020a (bits[3:0]=0xa bits[9:4]=0x20 bits[11:10]=0)
+    1 << ((lmr&0xf) + 20) = 1024 MiB; mag=(lmr>>4)&0x3f=32
+
+=== GP100 RO PROBE: 0000:06:00.0 ===
+  PMC_BOOT_0                   0x000000 = 0x130000a1
+  PMC_BOOT_42                  0x000a00 = 0x130a1000
+  PMC_ENABLE                   0x000200 = 0x1fecf1f1
+  PTOP_DEBUG_1                 0x022400 = 0x00010000
+  PTOP_SCRATCH1                0x022584 = 0xbadf5040 [BADF 0xbadf5040]
+  PTOP_SCAL_NUM_GPCS           0x022430 = 0x00000006
+  PTOP_SCAL_NUM_TPC_PER_GPC    0x022434 = 0x00000005
+  PTOP_SCAL_NUM_FBPS           0x022438 = 0x00000008
+  PTOP_SCAL_NUM_LTC_PER_FBP    0x022450 = 0x00000002
+  PTOP_SCAL_NUM_LTCS           0x022454 = 0x00000010
+  PTOP_SCAL_NUM_FBPA_PER_FBP   0x022458 = 0x00000002
+  PTOP_SCAL_NUM_FBPAS          0x02245c = 0x00000002
+  RING_ENUM_SYS                0x120070 = 0x00000001
+  RING_ENUM_FBP                0x120074 = 0x00000008
+  RING_ENUM_GPC                0x120078 = 0x00000005
+  RING_ENUM_LTC                0x12007c = 0x00000000
+  RING_ENUM_0x120080           0x120080 = 0x00000000
+  RING_PRIV_LEVEL_MASK         0x1200a4 = 0x000000cf
+  STATUS_OPT_FBP               0x021c14 = 0x00000000
+  STATUS_OPT_FBIO              0x021c18 = 0x00000000
+  STATUS_OPT_GPC               0x021c1c = 0x00000004
+  STATUS_OPT_FBPA              0x021c20 = 0xbadf5040 [BADF 0xbadf5040]
+  OPT_FBP_DISABLE              0x021414 = 0x00000000
+  OPT_FBIO_DISABLE             0x021418 = 0x00000000
+  OPT_GPC_DISABLE              0x02141c = 0x00000000
+  OPT_FBPA_DISABLE             0x021420 = 0x00000000
+  GR_TOPO_409604               0x409604 = 0x10080005
+  FECS_OVR_PLM_409650          0x409650 = 0x0000008f
+  FECS_OVR_QUADRO_409658       0x409658 = 0x00000000
+  FECS_OVR_DP_SPEED_40965c     0x40965c = 0x00000000
+  GR_409664                    0x409664 = 0xbadf5040 [BADF 0xbadf5040]
+  GR_409668                    0x409668 = 0xbadf5040 [BADF 0xbadf5040]
+  GR_40966c                    0x40966c = 0xbadf5040 [BADF 0xbadf5040]
+  GR_409670                    0x409670 = 0xbadf5040 [BADF 0xbadf5040]
+  FBHUB_100b18                 0x100b18 = 0x007effff
+  LMR_100ce0                   0x100ce0 = 0x0000020a
+  TSTG_INFO_1_14058c           0x14058c = 0x00020080
+  GA10X_OPT_0x820040           0x820040 = 0xbadf1100 [BADF 0xbadf1100]
+  GA10X_FEAT_PLM_0x823804      0x823804 = 0xbadf1100 [BADF 0xbadf1100]
+  --- STATUS_OPT_ROP_L2_FBP[0..7] (0x021d70..0x021d8c) ---
+    FBP0 0x021d70 = 0x00000000
+    FBP1 0x021d74 = 0x00000000
+    FBP2 0x021d78 = 0x00000000
+    FBP3 0x021d7c = 0x00000000
+    FBP4 0x021d80 = 0x00000000
+    FBP5 0x021d84 = 0x00000000
+    FBP6 0x021d88 = 0x00000000
+    FBP7 0x021d8c = 0x00000000
+  --- STATUS_OPT_TPC_GPC[0..5] (0x021c38..0x021c4c) ---
+    GPC0 0x021c38 = 0x00000001
+    GPC1 0x021c3c = 0x00000000
+    GPC2 0x021c40 = 0x0000001f
+    GPC3 0x021c44 = 0x00000000
+    GPC4 0x021c48 = 0x00000000
+    GPC5 0x021c4c = 0x00000000
+  --- LTS_L2SLICE (0x140800 + i*0x2000, i=0..7) ---
+    LTC0 0x140800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC1 0x142800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC2 0x144800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC3 0x146800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC4 0x148800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC5 0x14a800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC6 0x14c800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC7 0x14e800 = 0xbadf5040 [BADF 0xbadf5040]
+  --- GR_GPC_WINDOW (0x502608/0x502614/0x502618, stride 0x8000, g=0..5) ---
+    GPC0 UNITS=0x00040004 RED_SWITCH=0x00000a20 MYINDEX=0x00000000
+    GPC1 UNITS=0x00040005 RED_SWITCH=0x00000a20 MYINDEX=0x00000001
+    GPC2 UNITS=0x00040005 RED_SWITCH=0x00000a20 MYINDEX=0x00000002
+    GPC3 UNITS=0x00040005 RED_SWITCH=0x00000a20 MYINDEX=0x00000003
+    GPC4 UNITS=0x00040005 RED_SWITCH=0x00000a20 MYINDEX=0x00000004
+    GPC5 UNITS=0xbadf2025 [BADF 0xbadf2025] RED_SWITCH=0xbadf2025 [BADF 0xbadf2025] MYINDEX=0xbadf2025 [BADF 0xbadf2025]
+  --- Extra FBP/LTC/HBM2 NV_FUSE & NVLINK checks ---
+    OPT_FBP_DISABLE_0x2143c        0x02143c = 0x00000001
+    STATUS_OPT_FBP_0x21c3c         0x021c3c = 0x00000000
+    OPT_FBIO_DISABLE_0x21478       0x021478 = 0x00000001
+    STATUS_OPT_FBIO_0x21c78        0x021c78 = 0x00000000
+    OPT_FBPA_DISABLE_0x21480       0x021480 = 0x00000000
+    STATUS_OPT_FBPA_0x21c80        0x021c80 = 0x00000000
+    OPT_NVLINK_DISABLE_0x21590     0x021590 = 0x00000001
+    STATUS_OPT_NVLINK_0x21d90      0x021d90 = 0x00000000
+    FB_MMU_CFG_100c80              0x100c80 = 0x00208001
+    FB_MMU_CAP_100c84              0x100c84 = 0x00000000
+    NV_PBUS_PCI_NV_0_88000         0x088000 = 0x15fa10de
+    NV_PBUS_PCI_NV_1_88004         0x088004 = 0x00100506
+    NV_PBUS_PCI_NV_20_88050        0x088050 = 0x00000002
+    NV_PBUS_PCI_NV_21_88054        0x088054 = 0x00000001
+  --- LTS_L2SLICE extended (i=8..15) ---
+    LTC8 0x150800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC9 0x152800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC10 0x154800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC11 0x156800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC12 0x158800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC13 0x15a800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC14 0x15c800 = 0xbadf5040 [BADF 0xbadf5040]
+    LTC15 0x15e800 = 0xbadf5040 [BADF 0xbadf5040]
+  --- NV_PFB_PRI_MMU_LOCAL_MEMORY_RANGE decode ---
+    LMR=0x0000020a (bits[3:0]=0xa bits[9:4]=0x20 bits[11:10]=0)
+    1 << ((lmr&0xf) + 20) = 1024 MiB; mag=(lmr>>4)&0x3f=32
+
+
+=== LSPCI 05:00.0 ===
+05:00.0 3D controller: NVIDIA Corporation GP100GL [DGX Station / PH402 SKU 200] (rev a1)
+	Subsystem: NVIDIA Corporation Device 1186
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR+ FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 228
+	NUMA node: 0
+	IOMMU group: 113
+	Region 0: Memory at d0000000 (32-bit, non-prefetchable) [size=16M]
+	Region 1: Memory at 383000000000 (64-bit, prefetchable) [size=32G]
+	Region 3: Memory at 383800000000 (64-bit, prefetchable) [size=32M]
+	Capabilities: [60] Power Management version 3
+		Flags: PMEClk- DSI- D1- D2- AuxCurrent=0mA PME(D0-,D1-,D2-,D3hot-,D3cold-)
+		Status: D0 NoSoftRst+ PME-Enable- DSel=0 DScale=0 PME-
+	Capabilities: [68] MSI: Enable+ Count=1/1 Maskable- 64bit+
+		Address: 00000000fee00878  Data: 0000
+	Capabilities: [78] Express (v2) Endpoint, MSI 00
+		DevCap:	MaxPayload 256 bytes, PhantFunc 0, Latency L0s unlimited, L1 <64us
+			ExtTag+ AttnBtn- AttnInd- PwrInd- RBE+ FLReset- SlotPowerLimit 25W
+		DevCtl:	CorrErr- NonFatalErr- FatalErr- UnsupReq-
+			RlxdOrd+ ExtTag+ PhantFunc- AuxPwr- NoSnoop+
+			MaxPayload 256 bytes, MaxReadReq 512 bytes
+		DevSta:	CorrErr- NonFatalErr- FatalErr- UnsupReq- AuxPwr- TransPend-
+		LnkCap:	Port #8, Speed 8GT/s, Width x16, ASPM not supported
+			ClockPM+ Surprise- LLActRep- BwNot- ASPMOptComp+
+		LnkCtl:	ASPM Disabled; RCB 64 bytes, Disabled- CommClk-
+			ExtSynch- ClockPM+ AutWidDis- BWInt- AutBWInt-
+		LnkSta:	Speed 8GT/s, Width x16
+			TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+		DevCap2: Completion Timeout: Range AB, TimeoutDis+ NROPrPrP- LTR-
+			 10BitTagComp- 10BitTagReq- OBFF Via message, ExtFmt- EETLPPrefix-
+			 EmergencyPowerReduction Not Supported, EmergencyPowerReductionInit-
+			 FRS- TPHComp- ExtTPHComp-
+			 AtomicOpsCap: 32bit- 64bit- 128bitCAS-
+		DevCtl2: Completion Timeout: 50us to 50ms, TimeoutDis- LTR- 10BitTagReq- OBFF Disabled,
+			 AtomicOpsCtl: ReqEn-
+		LnkCap2: Supported Link Speeds: 2.5-8GT/s, Crosslink- Retimer- 2Retimers- DRS-
+		LnkCtl2: Target Link Speed: 8GT/s, EnterCompliance- SpeedDis-
+			 Transmit Margin: Normal Operating Range, EnterModifiedCompliance- ComplianceSOS-
+			 Compliance Preset/De-emphasis: -6dB de-emphasis, 0dB preshoot
+		LnkSta2: Current De-emphasis Level: -6dB, EqualizationComplete+ EqualizationPhase1+
+			 EqualizationPhase2+ EqualizationPhase3+ LinkEqualizationRequest-
+			 Retimer- 2Retimers- CrosslinkRes: unsupported
+	Capabilities: [100 v1] Virtual Channel
+		Caps:	LPEVC=0 RefClk=100ns PATEntryBits=1
+		Arb:	Fixed- WRR32- WRR64- WRR128-
+		Ctrl:	ArbSelect=Fixed
+		Status:	InProgress-
+		VC0:	Caps:	PATOffset=00 MaxTimeSlots=1 RejSnoopTrans-
+			Arb:	Fixed- WRR32- WRR64- WRR128- TWRR128- WRR256-
+			Ctrl:	Enable+ ID=0 ArbSelect=Fixed TC/VC=01
+			Status:	NegoPending- InProgress-
+	Capabilities: [258 v1] L1 PM Substates
+		L1SubCap: PCI-PM_L1.2+ PCI-PM_L1.1+ ASPM_L1.2+ ASPM_L1.1+ L1_PM_Substates+
+			  PortCommonModeRestoreTime=255us PortTPowerOnTime=10us
+		L1SubCtl1: PCI-PM_L1.2- PCI-PM_L1.1- ASPM_L1.2- ASPM_L1.1-
+			   T_CommonMode=0us LTR1.2_Threshold=0ns
+		L1SubCtl2: T_PwrOn=10us
+	Capabilities: [128 v1] Power Budgeting <?>
+	Capabilities: [420 v2] Advanced Error Reporting
+		UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+		UEMsk:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+		UESvrt:	DLP+ SDES+ TLP- FCP+ CmpltTO- CmpltAbrt- UnxCmplt- RxOF+ MalfTLP+ ECRC- UnsupReq- ACSViol-
+		CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr-
+		CEMsk:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr+
+		AERCap:	First Error Pointer: 00, ECRCGenCap- ECRCGenEn- ECRCChkCap- ECRCChkEn-
+			MultHdrRecCap- MultHdrRecEn- TLPPfxPres- HdrLogCap-
+		HeaderLog: 00000000 00000000 00000000 00000000
+	Capabilities: [600 v1] Vendor Specific Information: ID=0001 Rev=1 Len=024 <?>
+	Capabilities: [900 v1] Secondary PCI Express
+		LnkCtl3: LnkEquIntrruptEn- PerformEqu-
+		LaneErrStat: 0
+	Kernel driver in use: nvidia
+	Kernel modules: nvidiafb, nouveau, nvidia_drm, nvidia
+
+
+=== LSPCI 06:00.0 ===
+06:00.0 3D controller: NVIDIA Corporation GP100GL [DGX Station / PH402 SKU 200] (rev a1)
+	Subsystem: NVIDIA Corporation Device 1186
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR+ FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 229
+	NUMA node: 0
+	IOMMU group: 114
+	Region 0: Memory at cf000000 (32-bit, non-prefetchable) [size=16M]
+	Region 1: Memory at 382000000000 (64-bit, prefetchable) [size=32G]
+	Region 3: Memory at 382800000000 (64-bit, prefetchable) [size=32M]
+	Capabilities: [60] Power Management version 3
+		Flags: PMEClk- DSI- D1- D2- AuxCurrent=0mA PME(D0-,D1-,D2-,D3hot-,D3cold-)
+		Status: D0 NoSoftRst+ PME-Enable- DSel=0 DScale=0 PME-
+	Capabilities: [68] MSI: Enable+ Count=1/1 Maskable- 64bit+
+		Address: 00000000fee00898  Data: 0000
+	Capabilities: [78] Express (v2) Endpoint, MSI 00
+		DevCap:	MaxPayload 256 bytes, PhantFunc 0, Latency L0s unlimited, L1 <64us
+			ExtTag+ AttnBtn- AttnInd- PwrInd- RBE+ FLReset- SlotPowerLimit 25W
+		DevCtl:	CorrErr- NonFatalErr- FatalErr- UnsupReq-
+			RlxdOrd+ ExtTag+ PhantFunc- AuxPwr- NoSnoop+
+			MaxPayload 256 bytes, MaxReadReq 512 bytes
+		DevSta:	CorrErr- NonFatalErr- FatalErr- UnsupReq- AuxPwr- TransPend-
+		LnkCap:	Port #16, Speed 8GT/s, Width x16, ASPM not supported
+			ClockPM+ Surprise- LLActRep- BwNot- ASPMOptComp+
+		LnkCtl:	ASPM Disabled; RCB 64 bytes, Disabled- CommClk-
+			ExtSynch- ClockPM+ AutWidDis- BWInt- AutBWInt-
+		LnkSta:	Speed 8GT/s, Width x16
+			TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+		DevCap2: Completion Timeout: Range AB, TimeoutDis+ NROPrPrP- LTR-
+			 10BitTagComp- 10BitTagReq- OBFF Via message, ExtFmt- EETLPPrefix-
+			 EmergencyPowerReduction Not Supported, EmergencyPowerReductionInit-
+			 FRS- TPHComp- ExtTPHComp-
+			 AtomicOpsCap: 32bit- 64bit- 128bitCAS-
+		DevCtl2: Completion Timeout: 50us to 50ms, TimeoutDis- LTR- 10BitTagReq- OBFF Disabled,
+			 AtomicOpsCtl: ReqEn-
+		LnkCap2: Supported Link Speeds: 2.5-8GT/s, Crosslink- Retimer- 2Retimers- DRS-
+		LnkCtl2: Target Link Speed: 8GT/s, EnterCompliance- SpeedDis-
+			 Transmit Margin: Normal Operating Range, EnterModifiedCompliance- ComplianceSOS-
+			 Compliance Preset/De-emphasis: -6dB de-emphasis, 0dB preshoot
+		LnkSta2: Current De-emphasis Level: -6dB, EqualizationComplete+ EqualizationPhase1+
+			 EqualizationPhase2+ EqualizationPhase3+ LinkEqualizationRequest-
+			 Retimer- 2Retimers- CrosslinkRes: unsupported
+	Capabilities: [100 v1] Virtual Channel
+		Caps:	LPEVC=0 RefClk=100ns PATEntryBits=1
+		Arb:	Fixed- WRR32- WRR64- WRR128-
+		Ctrl:	ArbSelect=Fixed
+		Status:	InProgress-
+		VC0:	Caps:	PATOffset=00 MaxTimeSlots=1 RejSnoopTrans-
+			Arb:	Fixed- WRR32- WRR64- WRR128- TWRR128- WRR256-
+			Ctrl:	Enable+ ID=0 ArbSelect=Fixed TC/VC=01
+			Status:	NegoPending- InProgress-
+	Capabilities: [258 v1] L1 PM Substates
+		L1SubCap: PCI-PM_L1.2+ PCI-PM_L1.1+ ASPM_L1.2+ ASPM_L1.1+ L1_PM_Substates+
+			  PortCommonModeRestoreTime=255us PortTPowerOnTime=10us
+		L1SubCtl1: PCI-PM_L1.2- PCI-PM_L1.1- ASPM_L1.2- ASPM_L1.1-
+			   T_CommonMode=0us LTR1.2_Threshold=0ns
+		L1SubCtl2: T_PwrOn=10us
+	Capabilities: [128 v1] Power Budgeting <?>
+	Capabilities: [420 v2] Advanced Error Reporting
+		UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+		UEMsk:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP- ECRC- UnsupReq- ACSViol-
+		UESvrt:	DLP+ SDES+ TLP- FCP+ CmpltTO- CmpltAbrt- UnxCmplt- RxOF+ MalfTLP+ ECRC- UnsupReq- ACSViol-
+		CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr-
+		CEMsk:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr+
+		AERCap:	First Error Pointer: 00, ECRCGenCap- ECRCGenEn- ECRCChkCap- ECRCChkEn-
+			MultHdrRecCap- MultHdrRecEn- TLPPfxPres- HdrLogCap-
+		HeaderLog: 00000000 00000000 00000000 00000000
+	Capabilities: [600 v1] Vendor Specific Information: ID=0001 Rev=1 Len=024 <?>
+	Capabilities: [900 v1] Secondary PCI Express
+		LnkCtl3: LnkEquIntrruptEn- PerformEqu-
+		LaneErrStat: 0
+	Kernel driver in use: nvidia
+	Kernel modules: nvidiafb, nouveau, nvidia_drm, nvidia
+
+
+=== NVIDIA-SMI SUMMARY ===
+index, pci.bus_id, name, vbios_version, memory.total [MiB], driver_version
+0, 00000000:05:00.0, NVIDIA PH402 SKU 200, 86.00.3B.00.05, 32768 MiB, 580.126.09
+1, 00000000:06:00.0, NVIDIA PH402 SKU 200, 86.00.3B.00.06, 32768 MiB, 580.126.09
+# (co-installed non-PH402 GPU row omitted)
+
+=== OS RELEASE ===
+NAME="Linux Mint"
+VERSION="22.3 (Zena)"
+ID=linuxmint
+ID_LIKE="ubuntu debian"
+PRETTY_NAME="Linux Mint 22.3"
+VERSION_ID="22.3"
+HOME_URL="https://www.linuxmint.com/"
+SUPPORT_URL="https://forums.linuxmint.com/"
+BUG_REPORT_URL="http://linuxmint-troubleshooting-guide.readthedocs.io/en/latest/"
+PRIVACY_POLICY_URL="https://www.linuxmint.com/"
+VERSION_CODENAME=zena
+UBUNTU_CODENAME=noble
+
+=== UNAME ===
+Linux [REDACTED-HOST] 6.14.0-37-generic #37~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Thu Nov 20 10:25:38 UTC 2 x86_64 x86_64 x86_64 GNU/Linux
+
+=== LSCPU ===
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           46 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  56
+On-line CPU(s) list:                     0-55
+Vendor ID:                               GenuineIntel
+BIOS Vendor ID:                          Intel
+Model name:                              Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BIOS Model name:                         Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz  CPU @ 2.4GHz
+BIOS CPU family:                         179
+CPU family:                              6
+Model:                                   79
+Thread(s) per core:                      2
+Core(s) per socket:                      14
+Socket(s):                               2
+Stepping:                                1
+CPU(s) scaling MHz:                      38%
+CPU max MHz:                             3300.0000
+CPU min MHz:                             1200.0000
+BogoMIPS:                                4799.99
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid dca sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb cat_l3 cdp_l3 pti intel_ppin ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm cqm rdt_a rdseed adx smap intel_pt xsaveopt cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local dtherm ida arat pln pts vnmi md_clear flush_l1d
+Virtualization:                          VT-x
+L1d cache:                               896 KiB (28 instances)
+L1i cache:                               896 KiB (28 instances)
+
+=== DMIDECODE ===
+# dmidecode 3.5
+Getting SMBIOS data from sysfs.
+SMBIOS 3.0.0 present.
+
+Handle 0x0000, DMI type 0, 24 bytes
+BIOS Information
+	Vendor: American Megatrends Inc.
+	Version: 3.2
+	Release Date: 11/22/2019
+	Address: 0xF0000
+	Runtime Size: 64 kB
+	ROM Size: 16 MB
+	Characteristics:
+		PCI is supported
+		BIOS is upgradeable
+		BIOS shadowing is allowed
+		Boot from CD is supported
+		Selectable boot is supported
+		BIOS ROM is socketed
+		EDD is supported
+		5.25"/1.2 MB floppy services are supported (int 13h)
+		3.5"/720 kB floppy services are supported (int 13h)
+		3.5"/2.88 MB floppy services are supported (int 13h)
+		Print screen service is supported (int 5h)
+		8042 keyboard services are supported (int 9h)
+		Serial services are supported (int 14h)
+		Printer services are supported (int 17h)
+		ACPI is supported
+		USB legacy is supported
+		BIOS boot specification is supported
+		Targeted content distribution is supported
+		UEFI is supported
+	BIOS Revision: 5.6
+
+Handle 0x0001, DMI type 1, 27 bytes
+System Information
+	Manufacturer: Inspur
+	Product Name: NF5568M4
+	Version: 0123456789
+	Wake-up Type: Power Switch
+	SKU Number: Default string
+	Family: Default string
+
+Handle 0x0002, DMI type 2, 15 bytes
+Base Board Information
+	Manufacturer: Inspur
+	Product Name: NF5568M4
+	Version: 1.10
+	Features:
+		Board is a hosting board
+		Board is replaceable
+	Location In Chassis: Default string
+	Chassis Handle: 0x0003
+	Type: Motherboard
+	Contained Object Handles: 0
+
+Handle 0x0024, DMI type 32, 20 bytes
+System Boot Information
+	Status: No errors detected
+
+Handle 0x0027, DMI type 41, 11 bytes
+Onboard Device
+	Reference Designation: ASPEED Video AST2400
+	Type: Video
+	Status: Enabled
+	Type Instance: 1
+	Bus Address: 0000:09:00.0
+
+Handle 0x0028, DMI type 41, 11 bytes
+Onboard Device
+	Reference Designation: Intel Ethernet I350AM2 #1
+	Type: Ethernet
+	Status: Enabled
+	Type Instance: 1
+	Bus Address: 0000:81:00.0
+
+Handle 0x0029, DMI type 41, 11 bytes
+Onboard Device
+	Reference Designation: Intel Ethernet I350AM2 #2
+	Type: Ethernet
+	Status: Enabled
+	Type Instance: 2
+	Bus Address: 0000:81:00.1
+
+Handle 0x0045, DMI type 15, 73 bytes
+System Event Log
+	Area Length: 65535 bytes
+	Header Start Offset: 0x0000
+	Header Length: 16 bytes
+	Data Start Offset: 0x0010
+	Access Method: Memory-mapped physical 32-bit address
+	Access Address: 0xFF540000
+	Status: Valid, Not Full
+	Change Token: 0x00000001
+	Header Format: Type 1
+	Supported Log Type Descriptors: 25
+	Descriptor 1: Single-bit ECC memory error
+	Data Format 1: Multiple-event handle
+	Descriptor 2: Multi-bit ECC memory error
+	Data Format 2: Multiple-event handle
+	Descriptor 3: Parity memory error
+	Data Format 3: None
+	Descriptor 4: Bus timeout
+	Data Format 4: None
+	Descriptor 5: I/O channel block
+	Data Format 5: None
+	Descriptor 6: Software NMI
+	Data Format 6: None
+	Descriptor 7: POST memory resize
+	Data Format 7: None
+	Descriptor 8: POST error
+	Data Format 8: POST results bitmap
+	Descriptor 9: PCI parity error
+	Data Format 9: Multiple-event handle
+	Descriptor 10: PCI system error
+	Data Format 10: Multiple-event handle
+	Descriptor 11: CPU failure
+	Data Format 11: None
+	Descriptor 12: EISA failsafe timer timeout
+	Data Format 12: None
+	Descriptor 13: Correctable memory log disabled
+	Data Format 13: None
+	Descriptor 14: Logging disabled
+	Data Format 14: None
+	Descriptor 15: System limit exceeded
+	Data Format 15: None
+	Descriptor 16: Asynchronous hardware timer expired
+	Data Format 16: None
+	Descriptor 17: System configuration information
+	Data Format 17: None
+	Descriptor 18: Hard disk information
+	Data Format 18: None
+	Descriptor 19: System reconfigured
+	Data Format 19: None
+	Descriptor 20: Uncorrectable CPU-complex error
+	Data Format 20: None
+	Descriptor 21: Log area reset/cleared
+	Data Format 21: None
+	Descriptor 22: System boot
+	Data Format 22: None
+	Descriptor 23: End of log
+	Data Format 23: None
+	Descriptor 24: OEM-specific
+	Data Format 24: OEM-specific
+	Descriptor 25: OEM-specific
+	Data Format 25: OEM-specific
+
+
+=== SECUREBOOT ===
+SecureBoot disabled
+Platform is in Setup Mode
+
+=== LOCKDOWN ===
+[none] integrity confidentiality
