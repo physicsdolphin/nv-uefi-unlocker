@@ -6,7 +6,7 @@
 ## UPDATE: 2026/11/12 UTC+8 Yok artık dostum, Jensen'in unvanını da mı geri aldınız??!!
 ## UPDATE: 2026/11/24 UTC+8 Meğer Jensen'e 0x88888888 yazınca istifa ediyormuş, 0x00000000 yazınca da göreve iade ediliyormuş
 
-[中文](README.md) | [English](README.en.md) | **Türkçe** | [Русский](README.ru.md)
+[中文](README.md) | [English](README.en.md) | **Türkçe** | [Русский](README.ru.md) | [日本語](README.ja.md)
 
 > **Türkçe dokümantasyon katkısı:** [TPC / Toplama PC Forum](https://tpc.net.tr/forum/)  
 > **Türkçe kullanım rehberi:** [NVIDIA Ekran Kartlarının Gizli Performans Kısıtlamalarını Kaldırma Rehberi](https://tpc.net.tr/forum/konu/nvidia-ekran-kartlarinin-gizli-performans-kisitlamalarini-kaldirma-rehberi-nv-uefi-unlocker.2861/)  
