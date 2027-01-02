@@ -1188,10 +1188,6 @@ INVENTORY_FAMILIES = [
 # from INVENTORY_FAMILIES so the IN-SCOPE verdict keeps meaning "unlock
 # transaction family".
 OUT_OF_SCOPE_FAMILIES = [
-    ((0x15F0, 0x15FF), "pascal (GP100 P100/PH402)"),
-    ((0x1B00, 0x1CFF), "pascal (GP10x 10-series/Quadro/Tesla)"),
-    ((0x1D00, 0x1D5F), "pascal (GP108)"),
-    ((0x1D80, 0x1DFF), "volta (GV100 TITAN V/V100)"),
     ((0x2300, 0x23FF), "hopper (GH100 H100/H200)"),
 ]
 
@@ -10340,11 +10336,11 @@ def pascal_unlock_stock(bar, die):
         "opt_tpc_disable": rd(PASCAL_UNLOCK_OPT_TPC_DISABLE),
         "opt_tpc_defective": rd(PASCAL_UNLOCK_OPT_TPC_DEFECTIVE),
         "opt_nvenc_disable": rd(PASCAL_UNLOCK_OPT_NVENC_DISABLE),
-        "gpc_fs_raw": fs_raw,
         "opt_nvenc_defective": rd(PASCAL_UNLOCK_OPT_NVENC_DEFECTIVE),
         "status_opt_nvenc": rd(PASCAL_UNLOCK_STATUS_OPT_NVENC),
         "status_opt_tpc": status,
         "gpc_fs": fs,
+        "gpc_fs_raw": fs_raw,
         "shadows": shadows,
         "jtagkey_shadow_skipped": jtagkey_readonly,
         "jtagkey_shadow_poison": jtagkey_poison,

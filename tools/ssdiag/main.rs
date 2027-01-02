@@ -1822,11 +1822,7 @@ fn family_verdict_by_devid(devid: u16) -> (&'static str, bool) {
         0x2200..=0x223F => ("ga102 (Ampere)", true),
         0x1E02..=0x1F80 => ("tu10x (Turing)", true),
         0x1F81..=0x1FFF | 0x2182..=0x21D1 => ("tu11x (Turing TU116/117)", true),
-        // Recognized read-only families; no unlock route.
-        0x15F0..=0x15FF => ("pascal (GP100 P100/PH402)", false),
-        0x1B00..=0x1CFF => ("pascal (GP10x 10-series/Quadro/Tesla)", false),
-        0x1D00..=0x1D5F => ("pascal (GP108)", false),
-        0x1D80..=0x1DFF => ("volta (GV100 TITAN V/V100)", false),
+        // Recognized read-only family (H100/H200 GH100); no unlock route.
         0x2300..=0x23FF => ("hopper (GH100 H100/H200)", false),
         _ => ("outside the tu10x/ga10x/ad10x families", false),
     }
