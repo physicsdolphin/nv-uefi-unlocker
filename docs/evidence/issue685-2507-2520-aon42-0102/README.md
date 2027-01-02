@@ -26,11 +26,13 @@
 | `issue-685-body.md` | Issue 正文快照（含读回表与 benchmark 表） |
 | `comments.md` | 报告者追加评论（附 loader.log 链接及 LLM 稳定性数据） |
 | `loader-aon42-clean.log` | 评论附件的双卡 EFI loader.log（964 行；报告者脱敏 ESP 分区 GUID 与 USB MBR 签名） |
+| `ssdiag-0916-fuserows-2507-sanitized.log` | 同次解锁态 `ssdiag 0.9.16 --fuserows --fuse-window` 脱敏读回（`10de:2507`；脱敏 PDI/批次/晶圆/UID/常规与尾行，保留硬行 `0x018/0x019`、完整 FF 池 `0x0ef..0x21d` 与活体 `0x82xxxx` 影子窗口） |
+| `ssdiag-0916-fuserows-2520-sanitized.log` | 同次解锁态 `ssdiag 0.9.16 --fuserows --fuse-window` 脱敏读回（`10de:2520`；同上脱敏规则） |
 | `SHA256SUMS.txt` | 本目录文件 SHA-256 清单 |
 
 ## 限制条件
 
-- 仅报告正文/附件；**无完整 ssdiag 原始输出附件**（读回表为正文汇总），无 PROM hash；`0x823b00` 只到 `0x00004bff`，未声称 `0x8e1dc` 等其他门。
+- 初始报告正文为读回表汇总，现已补入同次会话的双卡脱敏 `ssdiag 0.9.16 --fuserows --fuse-window` 原始输出（脱敏主机 GUID 与逐卡 PDI/批次/晶圆/UID/尾行）；无 PROM hash；`0x823b00` 只到 `0x00004bff`，未声称 `0x8e1dc` 等其他门。
 - stock 基线数值的测量条件/时间未详述，非同次交替 A/B；性能为解锁态 sanity + 报告提供的 stock 对照。
 - 单机双卡、单次 eGPU/内置组合；无 S3/S4、休眠、长稳、游戏/渲染或应用级正确性；BitLocker 开启、MUXless；未启用 `ecc`/`msix`/`sriov`。
 - eGPU 为 PCIe Gen3 x4，不代表桌面直连性能；移动 3060 为 80 W 档；结果不外推到其他 GA106 SKU/平台。
