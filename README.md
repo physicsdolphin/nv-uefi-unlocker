@@ -7,7 +7,7 @@
 ## UPDATE:2026/11/12 UTC+8 不是哥们，怎么给老黄职位也回退了？？！！
 ## UPDATE:2026/11/24 UTC+8 原来给老黄写0x88888888就离职了，写0x00000000就复职了
 
-[中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [日本語](README.ja.md)
+[中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md)
 
 **被阉割核心单元的 GeForce 正以半速跑 AI——这个工具在驱动加载前把它修复。**
 
@@ -227,7 +227,7 @@ bash make-usbroot.sh
 
 在另一台机器上制作时显式指定代际：40 系 `-Family 40`，30 系 `30`，20 系 `20`，16 系（GTX 16 / CMP 30HX / `tu11x`）用 `-Family 16`；**一台机器里有多个代际的卡时把代际逗号并列**（如 `-Family 30,40`，只打这两代、不拖无关资产；跨代含 16 系则如 `-Family 16,30,40`）。`-Family all` 覆盖全部四代（`tu10x,tu11x,ga102,ad102`）。漏掉某一代，那张卡启动时会被跳过并在 `loader.log` 里点名。
 
-20 系 TU10x 制盘时可选两套已钉金标：默认 `-Tu10xPayload all-gates` / `--tu10x-payload all-gates`（12 写，含 SS0/SS1、Gen3/TPC/PMGR PLM 门与 WPR2；`tpc_unlock`/`tpc_lock` 必需），或用 `ss` 选历史 2 写保守金标（`FEAT_PLM`+`WPR2_HI`，host 再写 SS0/SS1；不需要任何额外 PLM 门，但不能与 TPC 阶段同用，否则 loader 在事务前拒绝）。选择结果记录在 `nvuu-stick.json` 的 `tu10x_payload`；40 系没有此选项，固定使用 `FEAT_PLM + XVE_PLM + RECONFIG_PLM` 三开门默认金标。
+20 系 TU10x 制盘时可选两套已钉金标：默认 `-Tu10xPayload all-gates` / `--tu10x-payload all-gates`（12 写，含 SS0/SS1、Gen3/TPC/PMGR PLM 门与 WPR2；`tpc_unlock`/`tpc_lock` 必需），或用 `ss` 选历史 2 写保守金标（`FEAT_PLM`+`WPR2_HI`，host 再写 SS0/SS1；不需要任何额外 PLM 门，但不能与 TPC 阶段同用，否则 loader 在事务前拒绝）。选择结果记录在 `nvuu-stick.json` 的 `tu10x_payload`；40 系没有此选项，固定使用六写默认金标（`FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 + XVE_D4_PLM + XVE_D0_PLM`，SHA-256 `703f922c…`，FNV-1a32 `0xbb7366d9`；同时服务 SS/OVR/XVE/ECC 与 SR-IOV 去隐藏）。
 
 30 系 GA102 制盘时可选两套金标：默认 `-Ga102Payload aon-all` / `--ga102-payload aon-all`（38 写 PLM-only all-AON 金标，SHA-256 `82b365aa…`，FNV-1a32 `0x48339d03`；#686 修复：移除旧 42 写里硬编码的 Quadro/SS0/SS1/witness，旧 42 写曾于 2027-01-02 实机验证 [#660](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/660)；由 `falcgen synth --family ga102 --gate aon-all` / `assets generate-ga102 --golden aon-all` 生成）：打开 GA102 AON 存活的 FEAT/XVE/XP3G/PTRIM/P2P/PMGR 共 38 道 PLM 门，不写任何非 PLM 值；SS0/SS1 与 Quadro 由 loader 在 FEAT 门打开后按配置写（`quadro = false` 生效），供 `ecc` / `rebar_cap` / `sriov` 等 opt-in 臂使用；它**不写** SR-IOV/ReBAR/ECC/row-remap 的值，功能仍由 `tx.ini` 显式开启并读回。也可用 `-Ga102Payload default` / `--ga102-payload default` 显式选择历史场证 1 写 `2a0aa1f8…` 回退金标。选择结果记录在 `nvuu-stick.json` 的 `ga102_payload`。
 

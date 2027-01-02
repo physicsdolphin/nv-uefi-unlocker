@@ -1040,9 +1040,10 @@ fn wpr_desc_rejected_hint(mbox0: u32, meta: &[u8]) {
 /// Execution verdict. Payload mode: family-dependent. GA102 (canonical V67,
 /// single FEAT PLM write + fill self-loop tail): the PLM flip is the whole
 /// verdict - no mailbox marker exists. Ada (default FEAT_PLM + XVE_PLM +
-/// RECONFIG_PLM + FEAT_PLM_0 six-write payload): the FEAT read-back, all
-/// OVR/XVE/ECC gate read-backs and the mailbox marker; WPRCFG/FBPA/WPR stay
-/// stock and are informational only. Chain-replay mode (stock booter): the booter's own
+/// RECONFIG_PLM + FEAT_PLM_0 + XVE_D4_PLM + XVE_D0_PLM six-write payload):
+/// the FEAT read-back, all OVR/XVE/ECC/SRIOV gate read-backs and the mailbox
+/// marker; WPRCFG/FBPA/WPR stay stock and are informational only. Chain-replay
+/// mode (stock booter): the booter's own
 /// status (mailbox0 == 0, kernel s_executeBooterUcode semantics) plus WPR2
 /// still up - the stock booter never touches the PLM selectors, so demanding
 /// unlock values here would fail a correct run. `meta` is the host view of
@@ -1107,20 +1108,27 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
         // and Quadro follow host-side from the open PLM (issue #6 / #686).
         return Ok(());
     }
-    // Ada default payload: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0
-    // (six-write grammar, four unique writes padded with FEAT_PLM_0 + marker).
-    // The legacy WPR_CFG/FBPA/WPR/FEAT four-write chain and the former
-    // \tx-ada-feat-only.txt marker are retired; WPRCFG/FBPA/WPR are left at
-    // stock and are logged only.
-    let xve_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0008_8ff4);
-    let reconf_plm = gpu.pci.bar_read_u32(gpu.bar, 0x0082_00d8);
+    // Ada default payload: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 +
+    // XVE_D4_PLM + XVE_D0_PLM (six unique writes on the six-write grammar;
+    // MSI-X unhide needs no payload gate). The legacy WPR_CFG/FBPA/WPR/FEAT
+    // four-write chain and the former 	x-ada-feat-only.txt marker are
+    // retired; WPRCFG/FBPA/WPR are left at stock and are logged only.
+    let xve_plm = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::XVE_PLM as u64);
+    let reconf_plm = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::RECONFIG_PLM as u64);
     let feat_plm0 = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::FEAT_PLM_0 as u64);
+    let xve_d4 = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::XVE_D4_PLM as u64);
+    let xve_d0 = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::XVE_D0_PLM as u64);
     info!(
-        "POST-BOOT: Ada gates FEAT_PLM={plm:#x} XVE_PLM(0x88ff4)={xve_plm:#x} RECONFIG_PLM(0x8200d8)={reconf_plm:#x} FEAT_PLM_0(0x823800)={feat_plm0:#x}"
+        "POST-BOOT: Ada gates FEAT_PLM={plm:#x} XVE_PLM(0x88ff4)={xve_plm:#x} RECONFIG_PLM(0x8200d8)={reconf_plm:#x} FEAT_PLM_0(0x823800)={feat_plm0:#x} XVE_D4_PLM(0x88fec)={xve_d4:#x} XVE_D0_PLM(0x88fe8)={xve_d0:#x}"
     );
-    if xve_plm != 0xffff_ffff || reconf_plm != 0xffff_ffff || feat_plm0 != 0xffff_ffff {
+    if xve_plm != 0xffff_ffff
+        || reconf_plm != 0xffff_ffff
+        || feat_plm0 != 0xffff_ffff
+        || xve_d4 != 0xffff_ffff
+        || xve_d0 != 0xffff_ffff
+    {
         info!(
-            "POST-BOOT: Ada default payload must open FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0 (got FEAT={plm:#x} XVE={xve_plm:#x} RECONFIG={reconf_plm:#x} FEAT_PLM_0={feat_plm0:#x}) - regenerate the stick with the current assets (v67-ad102-four-plm.bin)"
+            "POST-BOOT: Ada default payload must open FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0+XVE_D4_PLM+XVE_D0_PLM (got FEAT={plm:#x} XVE={xve_plm:#x} RECONFIG={reconf_plm:#x} FEAT_PLM_0={feat_plm0:#x} XVE_D4={xve_d4:#x} XVE_D0={xve_d0:#x}) - regenerate the stick with the current assets (v67-ad102-four-plm.bin)"
         );
         wpr_desc_rejected_hint(mbox0, meta);
         return Err(TxError::EIO);
@@ -1235,12 +1243,19 @@ pub fn probe_post_console(
         let xve_plm = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::XVE_PLM as u64);
         let reconf_plm = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::RECONFIG_PLM as u64);
         let feat_plm0 = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::FEAT_PLM_0 as u64);
+        let xve_d4 = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::XVE_D4_PLM as u64);
+        let xve_d0 = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::XVE_D0_PLM as u64);
         info!(
-            "POST-GOP: Ada gates XVE_PLM={xve_plm:#010x} RECONFIG_PLM={reconf_plm:#010x} FEAT_PLM_0={feat_plm0:#010x} ({})",
-            if xve_plm == 0xffff_ffff && reconf_plm == 0xffff_ffff && feat_plm0 == 0xffff_ffff {
+            "POST-GOP: Ada gates XVE_PLM={xve_plm:#010x} RECONFIG_PLM={reconf_plm:#010x} FEAT_PLM_0={feat_plm0:#010x} XVE_D4_PLM={xve_d4:#010x} XVE_D0_PLM={xve_d0:#010x} ({})",
+            if xve_plm == 0xffff_ffff
+                && reconf_plm == 0xffff_ffff
+                && feat_plm0 == 0xffff_ffff
+                && xve_d4 == 0xffff_ffff
+                && xve_d0 == 0xffff_ffff
+            {
                 "gates intact after GOP reconnect"
             } else {
-                "gates NOT intact - XVE_PLM/RECONFIG_PLM/FEAT_PLM_0 changed during GOP reconnect or driver init"
+                "gates NOT intact - XVE_PLM/RECONFIG_PLM/FEAT_PLM_0/XVE_D4_PLM/XVE_D0_PLM changed during GOP reconnect or driver init"
             }
         );
     }

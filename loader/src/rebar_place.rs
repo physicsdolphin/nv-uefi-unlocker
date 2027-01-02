@@ -981,8 +981,14 @@ fn begin_dance(
     // 5. BAR1 to the aligned base: high dword first (TOTORONG restore
     //    order), low dword keeps the saved type/flags nibble.
     let flags = saved.bar1_lo & 0xf;
+    detail_log!(
+        "REBAR-PLACE: BAR1 write begin base={base:#x} (write cfg 0x18={:#010x} then 0x14={:#010x})",
+        (base >> 32) as u32,
+        (base as u32) | flags
+    );
     gpu_pci.cfg_write_u32(0x18, (base >> 32) as u32);
     gpu_pci.cfg_write_u32(0x14, (base as u32) | flags);
+    detail_log!("REBAR-PLACE: BAR1 writes issued; readback begin cfg 0x14/0x18");
     let rb_lo = gpu_pci.config_read_u32(0x14);
     let rb_hi = gpu_pci.config_read_u32(0x18);
     let ok = rb_hi == (base >> 32) as u32 && rb_lo & 0xffff_fff0 == (base as u32) & 0xffff_fff0;
@@ -1001,7 +1007,16 @@ fn begin_dance(
     for (sp, _, _, cmd) in saved.sib.iter().rev() {
         if let Some(c) = cmd {
             let p = pci_at(protos, sp.proto_idx);
+            detail_log!(
+                "REBAR-PLACE: sibling-fn cmd restore begin at {:#x} (write {:#06x})",
+                sp.off_lo,
+                c
+            );
             p.cfg_write_u16(0x04, *c);
+            detail_log!(
+                "REBAR-PLACE: sibling-fn cmd write issued at {:#x}; readback begin",
+                sp.off_lo
+            );
             let rb = p.config_read_u16(0x04);
             // Verify both quiesced bits (MEM|BME) came back as saved.
             let ok = rb & 0x0006 == c & 0x0006;
@@ -1020,7 +1035,12 @@ fn begin_dance(
             }
         }
     }
+    detail_log!(
+        "REBAR-PLACE: gpu cmd restore begin (write {:#06x})",
+        saved.gpu_cmd
+    );
     gpu_pci.cfg_write_u16(0x04, saved.gpu_cmd);
+    detail_log!("REBAR-PLACE: gpu cmd write issued; readback begin");
     let rb = gpu_pci.config_read_u16(0x04);
     let ok = rb & 0x0007 == saved.gpu_cmd & 0x0007;
     detail_log!(
@@ -1032,6 +1052,7 @@ fn begin_dance(
         fail("gpu decode restore", levels.iter().any(|l| l.changed));
         return Err(DanceFail::RolledBack);
     }
+    detail_log!("REBAR-PLACE: decode restore complete; returning saved placement transaction");
     Ok(saved)
 }
 
@@ -2367,6 +2388,7 @@ fn witness_value(v: Option<u32>) -> alloc::string::String {
 pub(crate) fn witness_vram_marker(base: u64) -> bool {
     use reswin::witness::{judge, marker_for, Verdict};
 
+    detail_log!("REBAR-PLACE: witness page-table gate begin base={base:#x}");
     if let Err(why) = identity_mapped_writable(base) {
         info!(
             "REBAR-PLACE: witness FAILED - new BAR1 base {base:#x} failed the identity-map \
@@ -2375,6 +2397,7 @@ pub(crate) fn witness_vram_marker(base: u64) -> bool {
         );
         return false;
     }
+    detail_log!("REBAR-PLACE: witness page-table gate passed; direct MMIO read begin base={base:#x}");
     let saved = unsafe { core::ptr::read_volatile(base as *const u32) };
     info!(
         "REBAR-PLACE: witness BAR1[0] pre-state at new base {base:#x}: saved {saved:#010x} \
@@ -2472,6 +2495,9 @@ fn witness(
     expanded: bool,
     probe_bar0: bool,
 ) -> bool {
+    detail_log!(
+        "REBAR-PLACE: witness begin base={base:#x} size={size:#x} expanded={expanded} probe_bar0={probe_bar0}"
+    );
     let mmio_ok = if probe_bar0 {
         let boot0 = gpu.read32(0);
         let ok = matches!(boot0, Ok(v) if v != 0xffff_ffff && v != 0);
@@ -2574,6 +2600,7 @@ fn witness(
     // registers landed - not that the host root complex decodes the new
     // BAR1 window (the 96G pin hang shape). Probe the new base with the
     // VRAM marker protocol before the pair is allowed to run.
+    detail_log!("REBAR-PLACE: witness VRAM marker begin base={base:#x}");
     if !witness_vram_marker(base) {
         return false;
     }

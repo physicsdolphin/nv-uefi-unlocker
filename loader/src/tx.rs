@@ -101,8 +101,9 @@ pub mod regs {
     /// Effective-speed readout (nine 3-bit fields; all 0 = full rate).
     pub const FEAT_READOUT_1: u32 = 0x0082_3818;
     /// Ada default payload gates: XVE PLM (ReBAR/XVE page write access),
-    /// RECONFIG PLM (OVR race), and FEAT_PLM_0 (host-side ECC override
-    /// window). All stay open across the post-unlock SBR.
+    /// RECONFIG PLM (OVR race), FEAT_PLM_0 (host-side ECC override window),
+    /// and XVE D4/D0 (opt-in SRIOV unhide/TotalVFs). All stay open across
+    /// the post-unlock SBR.
     #[cfg(feature = "tx")]
     pub const XVE_PLM: u32 = 0x0008_8ff4;
     #[cfg(feature = "tx")]
@@ -1244,12 +1245,15 @@ fn run_ada_post_unlock_rebar(
     let xve_plm = rd(regs::XVE_PLM);
     let reconf_plm = rd(regs::RECONFIG_PLM);
     let feat_plm0 = rd(regs::FEAT_PLM_0);
+    let xve_d4 = rd(regs::XVE_D4_PLM);
+    let xve_d0 = rd(regs::XVE_D0_PLM);
     info!(
         "POST-REBAR: unlock survival after SBR: FEAT_PLM={feat_plm:#010x} \
          SS0={ss0:#010x} SS1={ss1:#010x} FEAT_QUADRO={feat_quadro:#010x} \
          FEAT_READOUT_0={readout0:#010x} FEAT_READOUT_1={readout1:#010x} \
          XVE_PLM(0x88ff4)={xve_plm:#010x} RECONFIG_PLM(0x8200d8)={reconf_plm:#010x} \
-         FEAT_PLM_0(0x823800)={feat_plm0:#010x}"
+         FEAT_PLM_0(0x823800)={feat_plm0:#010x} XVE_D4_PLM(0x88fec)={xve_d4:#010x} \
+         XVE_D0_PLM(0x88fe8)={xve_d0:#010x}"
     );
     let quadro_ok = !quadro_applied
         || (feat_quadro == tb::QUADRO_UNLOCK
@@ -1260,12 +1264,14 @@ fn run_ada_post_unlock_rebar(
         && quadro_ok;
     let gates_ok = xve_plm == 0xffff_ffff
         && reconf_plm == 0xffff_ffff
-        && feat_plm0 == 0xffff_ffff;
+        && feat_plm0 == 0xffff_ffff
+        && xve_d4 == 0xffff_ffff
+        && xve_d0 == 0xffff_ffff;
     if !aon_ok || !gates_ok {
         info!(
             "POST-REBAR: CRITICAL - 40-series unlock state did not survive the post-unlock SBR \
              (aon_ok={aon_ok} gates_ok={gates_ok}; readback above: FEAT_PLM/SS0/SS1/QUADRO/\
-             XVE_PLM/RECONFIG_PLM/FEAT_PLM_0); skipping Stage B and XVE pair writes - zero ReBAR writes, \
+             XVE_PLM/RECONFIG_PLM/FEAT_PLM_0/XVE_D4_PLM/XVE_D0_PLM); skipping Stage B and XVE pair writes - zero ReBAR writes, \
              returning an error to the canonical unwind; power off to retry, do NOT retry in \
              this session"
         );
@@ -1273,7 +1279,7 @@ fn run_ada_post_unlock_rebar(
     }
     info!(
         "POST-REBAR: unlock survived SBR intact (AON FEAT/SS/Quadro + XVE_PLM/RECONFIG_PLM/\
-         FEAT_PLM_0 readback verified) - proceeding to Stage B placement and XVE pair"
+         FEAT_PLM_0/XVE_D4_PLM/XVE_D0_PLM readback verified) - proceeding to Stage B placement and XVE pair"
     );
     let rebar_force = crate::config::flag(crate::config::FlagArm::RebarForce);
     let mut pair_result: Result<(), TxError> = Ok(());
@@ -2283,20 +2289,21 @@ pub fn run_transaction(
             );
         } else {
             info!(
-                "TX: rebar_cap arm (sel={sel}, top={top_mb} MiB) deferred on family '{}' - needs an Ampere all-AON payload opening XVE_ED0_PLM (0x088ed0); Ada 6-write payload deferred",
+                "TX: rebar_cap arm (sel={sel}, top={top_mb} MiB) deferred on family '{}' - needs an Ampere all-AON payload opening XVE_ED0_PLM (0x088ed0); the Ada six-write default payload does not open XVE_ED0_PLM (Ada deferred)",
                 assets.family
             );
         }
     }
     let tx_sriov = crate::config::sriov();
     if let Some(mode) = tx_sriov {
-        if assets.family == "ga102" {
+        if matches!(assets.family, "ga102" | "ad102") {
             info!(
-                "TX: sriov arm present (sriov = {mode:?}) - will clear XVE_71C (0x08871c) bit0 POST-FLR behind XVE_D4_PLM (0x088fec) and verify REBAR_HDR -> 0xbcc"
+                "TX: sriov arm present (sriov = {mode:?}) on family '{}' - will clear XVE_71C (0x08871c) bit0 POST-FLR behind XVE_D4_PLM (0x088fec) and verify REBAR_HDR -> 0xbcc",
+                assets.family
             );
         } else {
             info!(
-                "TX: sriov arm (sriov = {mode:?}) deferred on family '{}' - needs an Ampere all-AON payload opening XVE_D4/D0_PLM; Turing lacks the XVE D0/D4/C PLMs and Ada 6-write payload is deferred",
+                "TX: sriov arm (sriov = {mode:?}) deferred on family '{}' - needs a GA10x/AD10x default payload opening XVE_D4/D0_PLM; Turing lacks the XVE D0/D4/C PLMs",
                 assets.family
             );
         }
@@ -3671,7 +3678,7 @@ pub fn run_transaction(
         }
     }
     if let Some(mode) = tx_sriov {
-        if assets.family == "ga102" && payload_mode && booter_ok {
+        if matches!(assets.family, "ga102" | "ad102") && payload_mode && booter_ok {
             sriov_applied = apply_sriov_post_flr(gpu, mode);
         }
     }

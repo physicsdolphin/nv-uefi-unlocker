@@ -65,7 +65,7 @@ booter 自己的指令（ROP 只是重排调用序）。
   |---|---|---|
   | tu102 / tu11x | **2 写** | 链帧区 (0xFF80−0xFF50)/0x18 = 2 帧；第三帧必与 mutex 尾块碰撞（cmp-gen2 §1 的碰撞算术） |
   | ga102 | **1 写** | 19 词 put-list 模板容量 |
-  | ad102 | **4 写** | 25 词 put-list 模板容量（bar1-64g 现役即 4 写） |
+  | ad102 | **4 写** | 25 词 put-list 模板容量（bar1-64g 现役即 4 写）；固定六写文法预设（`--gate ss`/`six`）走专用 `synth_six_ad102` 路径豁免此原始链上限 |
 
   **这些是走链饱和的物理界，不是模板人为容量**（2026-11-30 复核，synth 几何 +
   interp 实证活帧链）：sp 线性 ret-chain 从活帧到 park 的每个槽位都已被占用或
@@ -99,7 +99,7 @@ booter 自己的指令（ROP 只是重排调用序）。
   0xd400/0x100000/0x80000，27 个为同一序列 mid-entry 重叠解码），无法携带
   解锁写。真实写 gadget 全部 **canary 守护**（0x6140/0x5f50 比对）——静态
   路径在墙前终止，墙后只有 interp 动态执行可判（payload 均匀 canary 让比对
-  通过，即 stock 链的用法）。预算结论维持 **TU 2 / GA102 1 / AD102 4**；
+  通过，即 stock 链的用法）。预算结论维持 **TU 2 / GA102 1 / AD102 4**（原始自定义链；固定预设 `--gate ss`/`six` 走专用六写文法豁免）；
   提升只剩 pivot 重排与 FLR 间隔多发两条研究档。明文再生 + census 方法：
   解密明文由 pinned 610.43.03 bindata + 公开 debug key（钥匙链 §2/§7 公式，
   KAT 双对自验）离线再生，全流程零实机接触。
@@ -135,7 +135,7 @@ booter 自己的指令（ROP 只是重排调用序）。
   SS1=0x40966c，cmp50hx 定址；OQ#1 的答案改写）；GA10x/Ada 在 **0x8238xx**
   （FEAT_OVR_PLM=0x823804/SS0=0x82381c/SS1=0x823820/READOUT_1=0x823818）。
 - 写链：tu10x/tu11x = FEAT PLM 开 + WPR2_HI=0（2 写）；ga102 = FEAT PLM 单写+
-  主机写 SS（1 写）；ad102 = WPR_CFG 0xfffff0ff → FBPA → WPR → FEAT 四写链。
+  主机写 SS（1 写）；ad102 = 默认 6 写 FEAT_PLM/XVE_PLM/RECONFIG_PLM/FEAT_PLM_0/XVE_D4_PLM/XVE_D0_PLM 链（历史 WPR_CFG 0xfffff0ff → FBPA → WPR → FEAT 四写链由 `synth_ad102` 保留）。
 - 收益：FP16/BF16/TF32 出厂半速 → 2×；逐卡实测见[兼容性矩阵](compatibility.md)与
   [theoretical-uplift](theoretical-uplift.md)。
 - 判据：GA10x = wait-PLM flip；Ada = marker/HALT/读回三件套；Turing = PLM-flip+
@@ -144,7 +144,7 @@ booter 自己的指令（ROP 只是重排调用序）。
 ### 2.1b Ampere/Ada 默认六写门的 Turing 对照（2027-01-02 调查，只读）
 
 目标：为 Ampere/Ada 默认六写（FEAT_PLM `0x823804` / XVE_PLM `0x88ff4` /
-RECONFIG_PLM `0x8200d8` / FEAT_PLM_0 `0x823800`）找 Turing 的对应门。结论：
+RECONFIG_PLM `0x8200d8` / FEAT_PLM_0 `0x823800` / XVE_D4_PLM `0x88fec` / XVE_D0_PLM `0x88fe8`）找 Turing 的对应门。结论：
 Turing **没有** `0x8238xx` FEAT 簇、**没有** `0x88ff4` XVE_PLM、也**没有**
 `0x820xxx` RECONF/OVR 平面；对应功能分散在 Turing 自己的三组地址：
 
@@ -334,7 +334,7 @@ override_en 抑制 cap 广告）保持。evidence：docs/evidence/tu106-pstraps-
 | 代际 | 访问路径 | 激活/能力 | 复位策略 | 状态 |
 |---|---|---|---|---|
 | Turing TU10x/TU11x | PCIe config `0x610/0xbbc/0xbc0`（`rebar_route = config`，PciIo 扩展配置优先、严格校验 ECAM 回退） | 主机可写 FB override + control；`0xbbc` mask guard + 读回 + base marker 复验，失败恢复 config | **不 SBR、不碰 BAR0 XVE 页**（#558 MSI X299/Z690 SBR 死锁绕行） | `config` 已在 Z170-A + TU106 实机验证（2027-01-02，含 ECAM 回退与 S4 恢复）；默认仍 `xve_pair`；`rebar_route = auto` 在 Turing 先只读探测 `config`→`xve_pair`→`cya_cfg` |
-| Ampere GA10x | XVE `0x88610/0x88bc0` 或 CFG `0x88dcc` | `rebar_cap` 写 `XVE_CFG_DCC 0x88dcc`（`XVE_ED0_PLM 0x88ed0` 需 all-AON payload 打开），`0x88bbc` 读回；失败恢复读回验证、失败停机 | SBR（XVE 页 reset-gated） | `rebar_cap` + active pair 自动延后到 POST-FLR cap 扩档后再写 pair（要求 `xve_pair` + `rebar_then_tx`）；GA102 16→256GiB 有历史实测，pair 后置顺序未实机验证 |
+| Ampere GA10x | XVE `0x88610/0x88bc0` 或 CFG `0x88dcc` | `rebar_cap` 写 `XVE_CFG_DCC 0x88dcc`（`XVE_ED0_PLM 0x88ed0` 默认 all-AON payload 已打开），`0x88bbc` 读回；失败恢复读回验证、失败停机 | SBR（XVE 页 reset-gated） | `rebar_cap` + active pair 自动延后到 POST-FLR cap 扩档后再写 pair（要求 `xve_pair` + `rebar_then_tx`）；GA102 16→256GiB 有历史实测，pair 后置顺序未实机验证 |
 | Ada AD10x | 默认 payload 解锁后 XVE pair（`xve_pair` 唯一允许路线） | `FEAT_PLM/XVE_PLM/RECONFIG_PLM` 读回复查 fail-closed；post-pair unlock/PLM 变化返回错误；CYA/CFG 主机写被忽略 | unlock-first + post-FLR SBR + Stage B + pair | `sec2_cfg`（SEC2 payload 写 CYA `0x30`/CFG `0x8000000a`，falcgen `--gate bar1` 64G）仅保留显式 opt-in 占位，本构建零写拒绝；需钉 SHA-256 payload 与硬件门控 |
 
 ### 2.5 登记行（证据在库、无落地路径或无收益）

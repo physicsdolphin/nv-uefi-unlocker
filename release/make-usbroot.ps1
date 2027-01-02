@@ -1214,7 +1214,7 @@ $script:V67Ga102PayloadPins = @{
 }
 $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = $script:V67Ga102PayloadPins[$Ga102Payload]
-    "v67-ad102-four-plm.bin" = "952d9481db951f285146420c567558e8ce9666467e7066497c722bce652d752b"
+    "v67-ad102-four-plm.bin" = "703f922c1aa1e5b780d4d891e08cbe912eac7ec15eee6556b624f9efa52484e9"
     "v67-cmp40hx-gen3.bin" = "237cb5b014412080036bcdddde85d81ee09855bd801a9f1e5840f41e887640fa"
     "v67-tu11x-four-plm.bin" = "56e5addb843e5562db9fa7b6dade7b2badea08b4d03822bccabcd09c26ced9d8"
 }

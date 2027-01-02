@@ -32,9 +32,9 @@ const GA102: &str = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb
 /// assets/src/manifest.rs and loader/src/main.rs (FNV 0x48339d03).
 const GA102_AON: &str = "82b365aa9bc846bc67f9f6ec2d28ec1769b5795d552f31ded3ea05e1330ed09f";
 /// Default Ada payload (2027-01-02): FEAT_PLM + XVE_PLM + RECONFIG_PLM +
-/// FEAT_PLM_0 on the six-write grammar (four unique writes padded by
-/// repeating FEAT_PLM_0).
-const AD102: &str = "952d9481db951f285146420c567558e8ce9666467e7066497c722bce652d752b";
+/// FEAT_PLM_0 + XVE_D4_PLM + XVE_D0_PLM on the six-write grammar (six unique
+/// writes; MSI-X unhide needs no payload gate).
+const AD102: &str = "703f922c1aa1e5b780d4d891e08cbe912eac7ec15eee6556b624f9efa52484e9";
 /// Legacy Ada four-write chain (WPR_CFG/FBPA/WPR/FEAT), retained as the
 /// synth_ad102 golden reference and the gpu-unlock-ada historical artifact.
 const AD102_LEGACY_FOUR: &str =

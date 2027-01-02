@@ -121,10 +121,11 @@ pub mod ad102_610 {
     pub const DERIVED_GSP_BOOT_DESC: &str =
         "83f8f3f1f5f9496e0ea8fc7103c2beb64d0b6de2f5ffe725f13514de5a95fa42";
 
-    /// Default Ada payload: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0
-    /// (six-write grammar, four unique writes padded, mailbox marker 0x67b00001).
+    /// Default Ada payload: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 +
+    /// XVE_D4_PLM + XVE_D0_PLM (six unique writes on the six-write grammar,
+    /// mailbox marker 0x67b00001).
     pub const V67_AD102_PAYLOAD_SHA256: &str =
-        "952d9481db951f285146420c567558e8ce9666467e7066497c722bce652d752b";
+        "703f922c1aa1e5b780d4d891e08cbe912eac7ec15eee6556b624f9efa52484e9";
 
     /// Kernel-exact SEC2 scrubber (kgspAllocateScrubberUcodeImage ←
     /// ksec2GetBinArchiveSecurescrubUcode): image 7424B, ucode 0xd,

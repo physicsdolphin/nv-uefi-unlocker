@@ -10,7 +10,7 @@ Use the FAQ for the procedure, preconditions and limits.
 
 ## Loader-side prerequisites (how to write `tx.ini`)
 
-The in-OS race can succeed only if the UEFI loader opened the required gates in this boot and left them at unlock values. The current mainline (rc6+) default Ada 6-write payload `v67-ad102-four-plm.bin` (SHA-256 `952d9481…`, `fnv1a32=0x86e025c9`) opens `FEAT_PLM`, `XVE_PLM`, `RECONFIG_PLM(0x8200d8)`, and `FEAT_PLM_0(0x823800)`; the loader writes `SS0=0x88888888`, `SS1=0x8`, and hands off with the gates open. Configuration boundaries:
+The in-OS race can succeed only if the UEFI loader opened the required gates in this boot and left them at unlock values. The current mainline (rc6+) default Ada 6-write payload `v67-ad102-four-plm.bin` (SHA-256 `703f922c…`, `fnv1a32=0xbb7366d9`) opens `FEAT_PLM`, `XVE_PLM`, `RECONFIG_PLM(0x8200d8)`, `FEAT_PLM_0(0x823800)`, `XVE_D4_PLM(0x88fec)`, and `XVE_D0_PLM(0x88fe8)`; the loader writes `SS0=0x88888888`, `SS1=0x8`, and hands off with the gates open. Configuration boundaries:
 
 - **Do not enable `relock`**: it closes `FEAT_PLM` post-FLR, which makes the Linux `--ovr-race` preflight refuse immediately.
 - **Leave `tpc_unlock` / `tpc_lock` / `gpc_unlock` / `ring_enum` unset**: these are the Turing loader TPC-EDIT path, not OVR configuration; on Ada `tpc_unlock`/`gpc_unlock` are isolated and skipped with `UnlockUnsupported`, and the `OPT/CTRL` bits written by `tpc_lock` are rejected by the OVR plan.

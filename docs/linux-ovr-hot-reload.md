@@ -9,7 +9,7 @@ secondary bus reset、修 PCI CMD、OVR race、按序重载与验证串成一条
 
 ## Loader 侧前提（`tx.ini` 怎么写）
 
-系统内 race 能成功的前提是 UEFI loader 在这个 boot 里已经把所需门打开并留在解锁值。当前主线（rc6+）的默认 Ada 6 写载荷 `v67-ad102-four-plm.bin`（SHA-256 `952d9481…`，`fnv1a32=0x86e025c9`）打开 `FEAT_PLM`、`XVE_PLM`、`RECONFIG_PLM(0x8200d8)` 和 `FEAT_PLM_0(0x823800)`；loader 写入 `SS0=0x88888888`、`SS1=0x8` 并保持门 open 交棒。具体配置边界：
+系统内 race 能成功的前提是 UEFI loader 在这个 boot 里已经把所需门打开并留在解锁值。当前主线（rc6+）的默认 Ada 6 写载荷 `v67-ad102-four-plm.bin`（SHA-256 `703f922c…`，`fnv1a32=0xbb7366d9`）打开 `FEAT_PLM`、`XVE_PLM`、`RECONFIG_PLM(0x8200d8)`、`FEAT_PLM_0(0x823800)`、`XVE_D4_PLM(0x88fec)` 和 `XVE_D0_PLM(0x88fe8)`；loader 写入 `SS0=0x88888888`、`SS1=0x8` 并保持门 open 交棒。具体配置边界：
 
 - **`relock` 不要启用**：它会在 post-FLR 关闭 `FEAT_PLM`，Linux `--ovr-race` 的 preflight 会直接拒绝。
 - **`tpc_unlock` / `tpc_lock` / `gpc_unlock` / `ring_enum` 留空**：这些是 Turing loader TPC-EDIT 路径，不是 OVR 配置；在 Ada 上 `tpc_unlock`/`gpc_unlock` 会被 `UnlockUnsupported` 隔离跳过，`tpc_lock` 写入的 `OPT/CTRL` 位也会被 OVR plan 拒绝。

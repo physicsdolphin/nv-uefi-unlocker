@@ -319,7 +319,7 @@ pub enum RebarRoute {
 
 impl RebarRoute {
     /// 40-series (AD10x) default payload compatibility: the rc6 default
-    /// FEAT_PLM+XVE_PLM+RECONFIG_PLM payload only opens gates and leaves
+    /// FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0+XVE_D4_PLM+XVE_D0_PLM payload only opens gates and leaves
     /// CYA/CFG stock; Ada ignores host CYA/CFG writes (gpu-unlock-bar1
     /// eight-card evidence), so `cya_cfg` is refused before any ReBAR write.
     /// The XVE pair route is the supported host-write path.

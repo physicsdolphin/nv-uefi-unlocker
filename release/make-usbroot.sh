@@ -751,7 +751,7 @@ case "$GA102_PAYLOAD" in
     default) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_default" ;;
     aon-all) V67_PAYLOAD_PINS__ga102="$V67_PAYLOAD_PINS__ga102_aon_all" ;;
 esac
-V67_PAYLOAD_PINS__ad102="952d9481db951f285146420c567558e8ce9666467e7066497c722bce652d752b"
+V67_PAYLOAD_PINS__ad102="703f922c1aa1e5b780d4d891e08cbe912eac7ec15eee6556b624f9efa52484e9"
 # TU10x has two pinned goldens; the staged filename stays historical. The
 # selected variant (--tu10x-payload) picks the pin used for readback.
 V67_PAYLOAD_PINS__tu10x_all_gates="91065d9543d3f35b41a9dfef78ed6afcf7599d2c0aa19bfd2feb9aedb388b123"

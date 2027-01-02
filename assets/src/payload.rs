@@ -234,17 +234,18 @@ pub fn build_pinned_ga102_aon() -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
-/// AD102 / RTX 40-series default payload (2026-12-29; 2027-01-02 ECC
-/// gate): the six-write AD10x grammar carrying FEAT_PLM (0x823804), XVE_PLM
-/// (0x88ff4), RECONFIG_PLM (0x8200d8) and FEAT_PLM_0 (0x823800), all opened
+/// AD102 / RTX 40-series default payload (2026-12-29; 2027-01-02 ECC +
+/// SRIOV gates): the six-write AD10x grammar carrying six unique gate
+/// writes - FEAT_PLM (0x823804), XVE_PLM (0x88ff4), RECONFIG_PLM
+/// (0x8200d8), FEAT_PLM_0 (0x823800, ECC), XVE_D4_PLM (0x88fec, SR-IOV
+/// unhide / BAR1 override) and XVE_D0_PLM (0x88fe8, TotalVFs) - all opened
 /// to 0xFFFFFFFF, plus the stock mailbox marker 0x67B00001. This replaces
-/// the legacy WPR_CFG/FBPA/WPR/FEAT four-write chain (44c36b2d…) so the
+/// the legacy WPR_CFG/FBPA/WPR/FEAT four-write chain (44c36b2d...) so the
 /// single default payload serves SS, the 40-series OVR race (RECONFIG_PLM),
-/// the XVE/ReBAR paths (XVE_PLM), and the host-side ECC override window
-/// (FEAT_PLM_0) without the former \tx-ada-feat-only.txt marker. `--gate
-/// six` pads the four unique writes to six frames by repeating the last
-/// entry (0x823800 is written idempotently three times). WPRCFG/FBPA/WPR
-/// stay at their stock values.
+/// the XVE/ReBAR paths (XVE_PLM), the host-side ECC override window
+/// (FEAT_PLM_0), and opt-in SR-IOV (`sriov` host arm; MSI-X unhide needs no
+/// payload gate) without the former 	x-ada-feat-only.txt marker. WPRCFG/
+/// FBPA/WPR stay at their stock values.
 pub const PATCHED_WORDS_AD102: &[(usize, u32)] = &[
     (0x1100, 0x00000007),
     (0xF93C, 0x00005F50), // entry r3 = canary ptr
@@ -264,12 +265,12 @@ pub const PATCHED_WORDS_AD102: &[(usize, u32)] = &[
     (0xF990, 0x00823800), // addr #4 FEAT_PLM_0
     (0xF998, 0x0000257E),
     (0xF99C, 0x00005F50), // frame 4 r3
-    (0xF9A4, 0xFFFFFFFF), // padded repeat #5 (FEAT_PLM_0)
-    (0xF9A8, 0x00823800),
+    (0xF9A4, 0xFFFFFFFF), // write value #5 (XVE_D4_PLM / SRIOV unhide)
+    (0xF9A8, 0x00088FEC), // addr #5 XVE_D4_PLM
     (0xF9B0, 0x0000257E),
     (0xF9B4, 0x00005F50), // frame 5 r3
-    (0xF9BC, 0xFFFFFFFF), // padded repeat #6 (FEAT_PLM_0)
-    (0xF9C0, 0x00823800),
+    (0xF9BC, 0xFFFFFFFF), // write value #6 (XVE_D0_PLM / TotalVFs)
+    (0xF9C0, 0x00088FE8), // addr #6 XVE_D0_PLM
     (0xF9C8, 0x0000257E),
     (0xF9CC, 0x00005F50), // frame 6 r3
     (0xF9D8, 0x67B00001), // completion marker

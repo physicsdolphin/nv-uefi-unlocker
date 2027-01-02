@@ -428,7 +428,7 @@ Stage B 拒绝后 pair 放弃、默认继续落入解锁事务（显式 `rebar_t
 
 ### 40 系（AD10x）反序：解锁 → SBR → Stage B/pair → GOP 重连（2026-12-29）
 
-40 系 XVE 页由 `XVE_PLM` 锁住，默认六写载荷（FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0）
+40 系 XVE 页由 `XVE_PLM` 锁住，默认六写载荷（FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0+XVE_D4_PLM+XVE_D0_PLM）
 只在 V67 事务内打开它；因此 40 系不能在事务前写 XVE pair。Windows 需要 UEFI
 一次完成 ReBAR（`pci.sys` 不热重排）时，loader 对 40 系活动 ReBAR 臂自动反序：
 

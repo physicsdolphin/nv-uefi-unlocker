@@ -53,7 +53,45 @@ def parse_device_rows(text: str) -> list[tuple[str, str, str]]:
     return rows
 
 
-def render(rows: list[tuple[str, str, str]], verified: str, date: str) -> str:
+def render(
+    rows: list[tuple[str, str, str]], verified: str, date: str, lang: str = "zh"
+) -> str:
+    if lang == "en":
+        lines = [
+            "# GPU lookup by model / device ID",
+            "",
+            "> Generated from the device matrix in [`docs/compatibility.md`]("
+            + MATRIX_URL
+            + "). Use this page to locate a model or 4-digit device ID; evidence levels, exceptions, and platform limits live in the full matrix. Last verified: "
+            + f"{verified} ({date}).",
+            "",
+            "Do not know the device ID? Run the read-only inventory first; see "
+            "[FAQ: ssdiag]("
+            + REPO_URL
+            + "/blob/main/docs/faq.md#ssdiag)."
+            " Unlisted IDs in the same family inherit the family evidence level but still require per-card readback; see "
+            "[routing and evidence levels]("
+            + MATRIX_URL
+            + "#routing). Families listed here enter a supported path (see the detail link for evidence); "
+            "`Turing and older` and `Blackwell (50 series) / GA100` are explicitly unsupported.",
+            "",
+            "| Family | Model / device ID | Matrix detail |",
+            "| --- | --- | --- |",
+        ]
+        for family, models, anchor in rows:
+            family = family.replace("|", "\\|")
+            models = models.replace("|", "\\|")
+            lines.append(f"| {family} | {models} | [Details]({MATRIX_URL}{anchor}) |")
+        lines.extend(
+            [
+                "",
+                "Do not edit this page by hand; after changing `docs/compatibility.md`, rerun "
+                "`tools/gen_wiki_gpu_lookup.py --lang en`.",
+                "",
+            ]
+        )
+        return "\n".join(lines)
+
     lines = [
         "# 按型号 / 设备 ID 查显卡",
         "",
@@ -96,10 +134,13 @@ def main() -> int:
     )
     parser.add_argument("--verified", default="v2.3.0-rc8", help="document version")
     parser.add_argument("--date", default="2027-01-02", help="last verified date")
+    parser.add_argument(
+        "--lang", choices=("zh", "en"), default="zh", help="page language"
+    )
     parser.add_argument("--out", type=Path, help="output file (default: stdout)")
     args = parser.parse_args()
     rows = parse_device_rows(args.source.read_text(encoding="utf-8"))
-    page = render(rows, args.verified, args.date)
+    page = render(rows, args.verified, args.date, args.lang)
     if args.out:
         args.out.write_text(page, encoding="utf-8", newline="")
     else:

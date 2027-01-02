@@ -2,7 +2,7 @@
 //!
 //! Input: the write chain (the only policy input) + the per-die geometry.
 //! Output: the payload bytes, byte-identical to the pinned golden tables
-//! (TU102 `b0ec9029…`, GA102 historical `2a0aa1f8…` / default PLM-only AON `82b365aa…`, AD102 `44c36b2d…`).
+//! (TU102 `b0ec9029…`, GA102 historical `2a0aa1f8…` / default PLM-only AON `82b365aa…`, AD102 `703f922c…`).
 //!
 //! Frame grammar (recovered from generate_v67.py + the 10.4M-step trace,
 //! see docs/development/first-principles-payload-generator.md):
@@ -1993,8 +1993,8 @@ pub fn budget_table() -> String {
 /// tu102 → b0ec9029…, tu11x → 56e5addb… (via synth_four_tu11x_d27; the old
 /// 0x7E62 stock-completion golden e33c2c23 is FIELD-DEAD on silicon),
 /// ga102 → historical 1-write 2a0aa1f8… (the GA102 default payload is the
-/// 38-write PLM-only AON golden 82b365aa…, `--gate aon-all`), ad102 → 4-write six-frame golden (default FEAT_PLM +
-/// XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 on the six-write AD10x grammar; the
+/// 38-write PLM-only AON golden 82b365aa…, `--gate aon-all`), ad102 → 6-write six-frame golden (default FEAT_PLM +
+/// XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 + XVE_D4_PLM + XVE_D0_PLM on the six-write AD10x grammar; the
 /// legacy WPR_CFG → FBPA → WPR → FEAT four-write chain 44c36b2d… remains
 /// reproducible with literal four-write input to synth_ad102).
 /// TU116/TU117: open the four fuse/PCIe PLM gates (DEBUGCTRL_PLM,
@@ -2002,9 +2002,9 @@ pub fn budget_table() -> String {
 /// fuse-shadow + clean post-Gen3 FLR flow; no FEAT/SS writes in the payload.
 /// TU102: open the FEAT PLM (0x409650) then clear WPR2_HI (0x1fa828).
 /// GA10x: open FEAT_OVR_PLM (0x823804); SS0/SS1 are host-side writes after.
-/// Ada: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0, letting the single
+/// Ada: FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 + XVE_D4_PLM + XVE_D0_PLM, letting the single
 /// default payload serve SS, the OVR race, the XVE/ReBAR routes and the
-/// host-side ECC override window without a feat-only marker.
+/// host-side ECC/SR-IOV window without a feat-only marker.
 pub fn preset_ss(family: &str) -> Option<Vec<(u32, u32)>> {
     match family {
         "tu102" => Some(vec![(0x0040_9650, 0xffff_ffff), (0x001f_a828, 0)]),
@@ -2019,7 +2019,9 @@ pub fn preset_ss(family: &str) -> Option<Vec<(u32, u32)>> {
             (0x0082_3804, 0xffff_ffff), // FEAT_PLM
             (0x0008_8ff4, 0xffff_ffff), // XVE_PLM
             (0x0082_00d8, 0xffff_ffff), // RECONFIG_PLM
-            (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC/row-remap override gate; six-write padding repeats this)
+            (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC/row-remap override gate)
+            (0x0008_8fec, 0xffff_ffff), // XVE_D4_PLM (SRIOV/ARI unhide, BAR1 override)
+            (0x0008_8fe8, 0xffff_ffff), // XVE_D0_PLM (TotalVFs)
         ]),
         _ => None,
     }

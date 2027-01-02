@@ -1302,7 +1302,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     let mut route_fallbacks: &'static [txini::RebarRoute] = &[];
     let mut route_label = rebar_route_label(requested_route);
     // 40-series (AD10x) reverse ordering and route guard: the default Ada
-    // payload opens FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 inside the
+    // payload opens FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 + XVE_D4/D0_PLM inside the
     // V67 transaction, so the XVE pair cannot be written before the unlock
     // (host writes are PLM-gated until XVE_PLM opens); host CYA/CFG writes
     // are ignored on Ada and the default payload leaves CYA/CFG stock.
@@ -1384,7 +1384,7 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
             if !rebar_route.supported_by_ada_default_payload() {
                 info!(
                     "REBAR: REFUSED before write - rebar_route = {} is unsupported on \
-                     40-series (AD10x) with the default FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0 payload: \
+                     40-series (AD10x) with the default FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0+XVE_D4_PLM+XVE_D0_PLM payload: \
                      only the XVE pair route is validated after Ada unlock (host CYA/CFG \
                      writes are ignored; config/ECAM not validated there); use rebar_route = \
                      xve_pair (the default). Zero ReBAR writes",
@@ -1815,7 +1815,7 @@ so no transaction was attempted and nothing was written"
     // (update together with the payload patch tables).
     const FNV_GA102: u32 = 0x0fe4_85ba; // sha256 2a0aa1f8... (historical 1-write GA102 golden)
     const FNV_GA102_AON: u32 = 0x4833_9d03; // sha256 82b365aa... (default 38-write PLM-only all-AON golden)
-    const FNV_AD102: u32 = 0x86e0_25c9; // sha256 952d9481... (FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0 default)
+    const FNV_AD102: u32 = 0xbb73_66d9; // sha256 703f922c... (FEAT_PLM+XVE_PLM+RECONFIG_PLM+FEAT_PLM_0+XVE_D4_PLM+XVE_D0_PLM default)
     const FNV_TU10X: u32 = 0xa3e4_9685; // sha256 91065d95... (12-write all-gates default)
     const FNV_TU10X_SS: u32 = 0xeaaa_cf5a; // sha256 b0ec9029... (historical 2-write ss-only)
     const FNV_TU11X: u32 = 0xe85c_5bef; // sha256 56e5addb... (standard four-gate golden: DEBUGCTRL/FLOORSWEEP/XVE_B/XP3G)

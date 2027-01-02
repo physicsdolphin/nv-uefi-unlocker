@@ -4,7 +4,7 @@
 >
 > **黄金标准**：生成器在三张已钉的上游表上逐字节复现 SHA-256——GA102 `2a0aa1f8…`（Zagitta/gpu-unlock 谱系）、TU102 `b0ec9029…`（nlzy/turing-unlock）、AD102 `44c36b2d…`（gpu-unlock-ada）。三张全中 = 生成器被证明，此后新 die（TU116 已是第一个受益者）不再等上游。
 >
-> **2027-01-02 更新**：AD102 默认金标已切到 `falcgen synth --family ad102 --gate ss` = FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 六写文法 `952d9481…`（loader 默认 payload；统一服务 SS/OVR/XVE 与 40 系 ECC 覆写窗口）。下文的 `44c36b2d…` 为 2026-11-07 的 gpu-unlock-ada 四写历史金标，`synth_ad102` 仍按字面四写逐字节复现。
+> **2027-01-02 更新**：AD102 默认金标已切到 `falcgen synth --family ad102 --gate ss` = FEAT_PLM + XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 + XVE_D4_PLM + XVE_D0_PLM 六写文法 `703f922c…`（loader 默认 payload；统一服务 SS/OVR/XVE、40 系 ECC 覆写窗口与 SR-IOV 去隐藏）。下文的 `44c36b2d…` 为 2026-11-07 的 gpu-unlock-ada 四写历史金标，`synth_ad102` 仍按字面四写逐字节复现。
 
 ## 1. 结论摘要
 
