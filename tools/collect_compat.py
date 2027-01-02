@@ -152,7 +152,7 @@ NON_DISPLAY_IDS = {"10f9", "10fa", "1ada", "1adb", "22ba", "22bb", "22be", "22bf
 FAMILY_RANGES = [
     ((0x2600, 0x28FF), "ad102 (Ada)"),
     ((0x2200, 0x223F), "ga102 (Ampere)"),
-    ((0x2400, 0x25FF), "ga102 (Ampere, GA103/104/106/107 segment)"),
+    ((0x2400, 0x25FF), "ga10x (Ampere GA103/104/106/107)"),
     ((0x1E02, 0x1F80), "tu10x (Turing)"),
     ((0x1F81, 0x1FFF), "tu11x (Turing TU116/117)"),
     ((0x2182, 0x21D1), "tu11x (Turing TU116/117)"),
