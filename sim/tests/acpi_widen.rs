@@ -511,7 +511,8 @@ fn ssdt_header_checksum_and_aml_scope() {
         &[b'\\', 0x2E, b'_', b'S', b'B', b'_', b'P', b'C', b'I', b'0']
     );
     assert!(ssdt.windows(4).any(|w| w == b"WWIN"));
-    assert!(ssdt.windows(4).any(|w| w == b"WCHK"));
+    assert!(ssdt.windows(4).any(|w| w == b"NVUU"));
+    assert!(!ssdt.windows(4).any(|w| w == b"WCHK"));
     assert!(ssdt.windows(4).any(|w| w == b"_CRS"));
     // Tampering breaks the checksum.
     let mut bad = ssdt.clone();
@@ -532,6 +533,45 @@ fn ssdt_header_checksum_and_aml_scope() {
         Err(WidenError::Window(WindowReason::ZeroLength))
     ));
     assert!(build_ssdt(*b"1ABC", 0x20_0000_0000, 0x10_0000_0000).is_err());
+}
+
+#[test]
+fn helper_name_is_nvuu_and_wchk_is_not_a_conflict() {
+    let tpl = resource_template(&[dword_mem_desc(0xE000_0000, 0x1000_0000)], 0);
+    let mut pci0 = Vec::new();
+    pci0.extend_from_slice(&hid_name(PNP0A08));
+    pci0.extend_from_slice(&name_op(b"_CRS", &buffer_op(&tpl)));
+    // ASUS Notebook DSDTs contain WCHK (issue #694): no longer our helper.
+    pci0.extend_from_slice(&name_op(b"WCHK", &int_bytes(0)));
+    let dsdt = acpi_table(b"DSDT", &scope_op(&[b"_SB_"], &device_op(b"PCI0", &pci0)));
+    let plan = plan_bus_crs(&[&dsdt]).expect("WCHK in OEM tables must not conflict");
+    let patched = renamed_dsdt(&dsdt, &plan);
+    let ssdt = build_ssdt(plan.bus_name, 0x20_0000_0000, 0x10_0000_0000).expect("ssdt");
+    assert!(ssdt.windows(4).any(|w| w == b"NVUU"));
+    assert!(!ssdt.windows(4).any(|w| w == b"WCHK"));
+
+    // The generated _CRS calls the same helper name it declares.
+    let mut host = EmptyHost;
+    let eval = evaluate_root_crs(
+        &[patched.as_slice(), ssdt.as_slice()],
+        0,
+        &mut host,
+        Some(0x07DF),
+    )
+    .expect("evaluate widened _CRS with NVUU helper");
+    assert!(eval.template_clean);
+    assert_eq!(qword_resources(&eval.resources), vec![(0x20_0000_0000, 0x10_0000_0000)]);
+
+    // A genuine NVUU collision still fails closed.
+    let mut pci0 = Vec::new();
+    pci0.extend_from_slice(&hid_name(PNP0A08));
+    pci0.extend_from_slice(&name_op(b"_CRS", &buffer_op(&tpl)));
+    pci0.extend_from_slice(&name_op(b"NVUU", &int_bytes(0)));
+    let collided = acpi_table(b"DSDT", &scope_op(&[b"_SB_"], &device_op(b"PCI0", &pci0)));
+    assert_eq!(
+        plan_bus_crs(&[&collided]),
+        Err(WidenError::PrivateNameConflict(*b"NVUU"))
+    );
 }
 
 // ---------------------------------------------------------------------------

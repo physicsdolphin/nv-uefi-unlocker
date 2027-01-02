@@ -647,9 +647,9 @@ Z170-A 与 D#324 隐藏项 off 都是）正是 Stage B 要补的层，不是硬�
   仍拒绝 `\_SB.PCI0`+`PCI1` 类多 PCI bus 设备）。
   `loader/src/acpi_widen_core.rs`（纯逻辑）：严格 AML 扫描 DSDT/SSDT 取唯一
   `\_SB` 下 PCI bus（`_HID` PNP0A08/0A03）与唯一 `_CRS`（Name/零参 Method），
-  私有名 `WCRS/WWIN/WCHK/W...` 全表冲突检查，`_CRS`→`WCRS` 4 字节改名 +
+  私有名 `WCRS/WWIN/NVUU/W...` 全表冲突检查（helper 名固定为项目前缀 `NVUU`；原 `WCHK` 与 ASUS 共享 DSDT 冲突，见 #694），`_CRS`→`WCRS` 4 字节改名 +
   checksum 重算；独立生成 SSDT（46 字节 QWordMemory 描述符 `[base, base+len-1]`
-  + `WCHK` 字节 OR helper + 新 `_CRS`：遇空 64-bit 描述符原地填充，否则
+  + `NVUU` 字节 OR helper + 新 `_CRS`：遇空 64-bit 描述符原地填充，否则
   `ConcatenateResTemplate` 追加）；`sample_addresses` + `plan_window` 校验
   （>4GiB/对齐/物理位数上限/占用重叠/CPU route/MTRR 分类）；`auto_window` /
   `auto_layout` 按各 active ReBAR 目标的实际孔径需求（power-of-two MiB）+ Stage B

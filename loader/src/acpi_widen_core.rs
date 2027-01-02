@@ -14,7 +14,7 @@
 //!    Produces the 4-byte same-length rename offset (`_CRS` -> `WCRS`).
 //! 2. SSDT AML generation (`build_ssdt`): a standard SSDT extending the
 //!    bus scope with a 46-byte QWordMemory descriptor buffer (`WWIN`), a
-//!    byte-OR helper (`WCHK`) and a zero-arg `_CRS` method that evaluates
+//!    byte-OR helper (`NVUU`) and a zero-arg `_CRS` method that evaluates
 //!    the renamed DSDT `_CRS` and either fills an existing empty QWordMemory
 //!    descriptor or returns `ConcatenateResTemplate(old, WWIN)`.
 //! 3. Pure window/route/MTRR planning (`plan_window`): shape/alignment/
@@ -52,8 +52,10 @@ pub const HID_SEG: [u8; 4] = *b"_HID";
 pub const OLD_CRS_SEG: [u8; 4] = *b"WCRS";
 /// Resource template with the new high QWordMemory descriptor.
 pub const WINDOW_SEG: [u8; 4] = *b"WWIN";
-/// Byte-OR helper method.
-pub const HELPER_SEG: [u8; 4] = *b"WCHK";
+/// Byte-OR helper method NameSeg. Renamed from the former `WCHK` (issue
+/// #694: ASUS Notebook DSDTs already use WCHK) to our project prefix; a
+/// collision on `NVUU` still refuses fail-closed like every private name.
+pub const HELPER_SEG: [u8; 4] = *b"NVUU";
 /// Dynamic field names created by the in-place replacement branch.
 pub const FLD_GEN_FLAGS: [u8; 4] = *b"WGB4"; // byte +4
 pub const FLD_SPEC_FLAGS: [u8; 4] = *b"WGB5"; // byte +5
@@ -1413,7 +1415,7 @@ pub fn build_ssdt(bus_name: [u8; 4], base: u64, len: u64) -> Result<Vec<u8>, Wid
     // Name (WWIN, Buffer (48) { QWordMemory descriptor + EndTag })
     scope_body.extend_from_slice(&name_obj(&WINDOW_SEG, buffer_obj(&wwin)));
 
-    // Helper method: WCHK(buf, start, count) -> OR of count bytes
+    // Helper method: <helper>(buf, start, count) -> OR of count bytes
     //   Local0 = 0; Local1 = Arg2;
     //   While (Local1) { Local1--; Local0 |= DerefOf (Arg0 [Arg1 + Local1]) }
     //   Return (Local0)
