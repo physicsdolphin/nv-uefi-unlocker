@@ -39,8 +39,16 @@ The discussion in #630 suggested that only later revisions have the override loc
 | `EN_SW_OVERRIDE = 1` alone | 1 | `0x21`, **ignored** |
 | Row 0/1 zero-sense, then `EN_SW_OVERRIDE = 1` | 1 | `0x0`, **accepted** |
 
-With the GTX 1060 3GB, that makes two cards where the plain override was ignored and the zero-sense worked. The GTX 1080 Ti in #578 and
-the Quadro P4000 in #630 were tested with the plain override only, so they look worth retrying.
+Pascal cards where the plain override was ignored and the zero-sense worked, as of 2027-01-02:
+
+| Card | SM | `OPT_FT_REV` | Source |
+|---|---|---|---|
+| GTX 1060 3GB `1c02` | 9 to 10 | `0x100` | [#653](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/653) |
+| GTX 1080 Ti SC2 Hybrid `1b06` | 28 to 30 | `0xa0` | this report |
+| GTX 1080 Ti K\|NGP\|N `1b06` | 28 to 30 | not posted | comments in [#578](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/578) |
+| GTX 1070 `1b81`, later revision | 15 to 20, a whole GPC | `0x120` | comments in [#630](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/630) |
+
+The Quadro P4000 in #630 has only been tested with the plain override so far.
 
 ## Method, all inside Windows
 
@@ -128,7 +136,8 @@ memory, and overclocking at 28 SM was not tested for comparison.
 
 - One card was tested, and the lock fuse itself was not read.
 - No long stability test was run. Time Spy is the only graphics workload tried.
-- The change is volatile. Every PC restart brings back 28 SM.
+- The change is volatile as done here. Every PC restart brings back 28 SM. The GTX 1070 report in #630 describes `romOverride` driver
+  settings that reapply the patch at every Windows start. That was not tried on this card.
 
 ## Files and redaction
 
