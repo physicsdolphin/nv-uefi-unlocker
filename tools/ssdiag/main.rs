@@ -20355,7 +20355,11 @@ fn disable_device_for_ovr_race(id: &str) -> Result<(u32, u32), String> {
 /// left with a disabled display adapter. Returns a log line on success.
 /// pnputil output is captured and the PnP state is re-checked because exit
 /// code 0 alone does not prove the device left CM_PROB_DISABLED.
-fn reenable_device_if_disabled(id: &str, pre_ccd: Option<&CcdSnapshot>) -> Option<String> {
+fn reenable_device_if_disabled(id: &str) -> Option<String> {
+    reenable_device_if_disabled_with_ccd(id, None)
+}
+
+fn reenable_device_if_disabled_with_ccd(id: &str, pre_ccd: Option<&CcdSnapshot>) -> Option<String> {
     let (st, prob) = pnp_devnode_status_by_id(id)?;
     if !pnp_problem_is_disabled(prob) {
         return None;
@@ -20981,7 +20985,7 @@ fn run_ovr_card_race(
                     );
                 }
                 Err(e) => {
-                    if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
+                    if let Some(note) = reenable_device_if_disabled_with_ccd(&g.id, pre_ccd.as_ref()) {
                         println!("  {note}");
                     }
                     eprintln!("ovr-race REFUSED: {e}; no OVR write was performed");
@@ -21025,7 +21029,7 @@ fn run_ovr_card_race(
                     hx32(rd(0)),
                     hx32(boot0)
                 );
-                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
+                if let Some(note) = reenable_device_if_disabled_with_ccd(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
                 return 1;
@@ -21116,7 +21120,7 @@ fn run_ovr_card_race(
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
             println!("  {msg}");
             if auto_disabled && ovr_restore_message_ok(&msg) {
-                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
+                if let Some(note) = reenable_device_if_disabled_with_ccd(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
             }
@@ -21127,7 +21131,7 @@ fn run_ovr_card_race(
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
             println!("  {msg}");
             if auto_disabled && ovr_restore_message_ok(&msg) {
-                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
+                if let Some(note) = reenable_device_if_disabled_with_ccd(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
             }
@@ -21168,7 +21172,7 @@ fn run_ovr_card_race(
         let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
         println!("  {msg}");
         if auto_disabled && ovr_restore_message_ok(&msg) {
-            if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
+            if let Some(note) = reenable_device_if_disabled_with_ccd(&g.id, pre_ccd.as_ref()) {
                 println!("  {note}");
             }
         }
@@ -21218,7 +21222,7 @@ fn run_ovr_card_race(
         Err(e) => {
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
             if auto_disabled && ovr_restore_message_ok(&msg) {
-                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
+                if let Some(note) = reenable_device_if_disabled_with_ccd(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
             }
@@ -21480,7 +21484,7 @@ fn run_ovr_card_race(
         tl.note(std::time::Instant::now(), msg);
     }
     if auto_disabled && !timing_ok && restore_ok {
-        if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
+        if let Some(note) = reenable_device_if_disabled_with_ccd(&g.id, pre_ccd.as_ref()) {
             tl.note(std::time::Instant::now(), note);
         }
     }
