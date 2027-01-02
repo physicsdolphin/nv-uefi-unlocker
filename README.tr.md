@@ -1,5 +1,6 @@
 # nv-uefi-unlocker: NVIDIA GPU için UEFI tabanlı kilit açma aracı
 
+## UPDATE: 2027-01-02 Pascal TPC çekirdek kilidi açma başarılı — tüm seri destekli
 ## UPDATE: 2026/12/31 UTC+8 GTX 1650 (TU106 tabanlı `1f0a`) tam kapasiteli bir TU106'ya dönüştü: 14→36 SM (CUDA çekirdeklerinde **%157 artış**), 7→18 TPC, 3/3 GPC; Tensor/RT dizileri SM'lerle birlikte tamamen geri geldi ve Tensor yolu ölüden canlıya döndü (HMMA 0.79→45.41/61.43 TFLOPS; Cyberpunk DLSS/RT ×1.39–3.54) — bir GTX artık RTX! ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
 ## UPDATE: 2026/12/29 UTC+8 Çekirdek Açma Şampiyonası bugün resmen başlıyor! (16/20/40 serilerinin tamamı destekleniyor — silikon piyangosunda şansınızı deneyin!)
 
@@ -52,7 +53,9 @@ Aşağıdaki tablo yalnızca hızlı bir genel bakıştır. Aynı ürün ailesin
 | RTX 20 | Turing TU102/TU104/TU106; bazı CMP kartları | `SS0/SS1` Tensor oran işlemleri desteklenir. Uygun kartlarda `tpc_unlock` ve belirli koşullarda iki aşamalı `gpc_unlock` denenebilir. Karttan karta değişir. |
 | RTX 30 | Ampere GA10x; bazı CMP kartları | FP16/BF16/TF32 Tensor oran işlemleri ve ReBAR yapılandırmaları desteklenir. Mevcut belgelerde TPC geri kazanımı desteklenmiyor. |
 | RTX 40 | Ada AD10x | FP16/BF16/TF32/FP8 Tensor oran işlemleri desteklenir. Bazı `[REC]` kesintileri için işletim sistemi içinden ek OVR işlemi bulunur. `tpc_unlock` ve tüm GPC'yi açma yöntemi bu aile için geçerli değildir. |
-| Pascal ve öncesi, GA100, Hopper, RTX 50 | Çeşitli | Standart kilit açma akışı desteklenmez. |
+| Pascal (GP10x) | GP102/GP104/GP106; GTX 10 serisi / Quadro / Tesla P | ✅ **Test edildi**: Sistem içi `ssdiag --pascal-unlock` / `diag-unlock.py --pascal-unlock` geçici Row 0/1 zero-sense + PMU DEVINIT replay ile TPC kilidi açar (GTX 1080 Ti 28→30 SM, GTX 1060 3GB 9→10 SM, GTX 1070 15→20 SM; 8 kartlık 10 serisi sunucuda 30/30 doğrulandı); kanıt allowlist'i [Pascal belgelerinde](docs/pascal-gp106-unlock.md). |
+| Volta / Maxwell 2 | GV100 / GM20x | 🟡 **Teorik destek**: BIP3/DEVINIT yapısı ortak; şu an yalnızca salt-okunur tarama / RAW `--fuse-window`, TPC kilidi donanım doğrulaması bekliyor. |
+| Maxwell 1 / Kepler ve öncesi, GA100, Hopper, RTX 50 | Çeşitli | Standart kilit açma akışı desteklenmez. |
 
 **Özel durumlar ve sınırlar:**
 

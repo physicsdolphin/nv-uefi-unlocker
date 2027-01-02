@@ -1,5 +1,6 @@
 # nv-uefi-unlocker 之 老黄刀法回退器  · [常见问题 FAQ](docs/faq.md) · [文档导航](docs/README.md) · [Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki)
 
+## UPDATE:2027-01-02 Pascal 解锁 TPC 开核成功，全系支持
 ## UPDATE:2026/12/31 UTC+8 GTX 1650（TU106 版 `1f0a`）解锁成满血 TU106：14→36 SM（CUDA 核心 +157%）、7→18 TPC、3/3 GPC；Tensor / RT 阵列随 SM 全部恢复，Tensor 路径从死到活（HMMA 0.79→45.41/61.43 TFLOPS；Cyberpunk DLSS/RT ×1.39–3.54）——GTX 变 RTX！（[#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449)）
 ## UPDATE:2026/12/29 UTC+8 开核大赛，今天起正式开赛！（16/20/40全系支持，赶快抽奖吧）
 
@@ -57,7 +58,9 @@
 | **RTX 20** · Turing TU102/TU104/TU106（含 CMP 40HX/50HX） | ✅ FEAT `SS0/SS1`：FP16·FP32acc 张量半速解除（最高约 2×） | ✅ `tpc_unlock`（2080 Ti 34→36 TPC / 68→72 SM；2060 移动 30→34 SM）；✅ `gpc_unlock` 整 GPC 两段式 FLR（RTX 2060 30→44 SM 首证；其余 TU102/TU106 逐卡候选，无 FLR 卡不适用） | ✅ 默认开启（RTX 2070 OpenGL 路径 26–36×） | ✅ loader XVE pair，BAR1 可扩至 64 GiB |
 | **RTX 30** · Ampere GA10x（含 CMP 90HX） | ✅ FEAT `SS0/SS1`：FP16/BF16/TF32 半速解除（最高约 2×） | ❌ 当前无法回收（DSOV 封死 Row-0/1 re-sense；GA102 实验臂无实机成功，现场读回为 `ResenseBlocked`） | ✅ 默认开启（3080 Ti FE 27.95× 等） | ✅ 原生 ReBAR；loader 可放置/扩窗 |
 | **RTX 40** · Ada AD10x | ✅ FEAT `SS0/SS1`：FP16/BF16/TF32/FP8 半速解除（最高约 2×） | ⚠️ 仅 plain `[REC]` 切口：系统内 `ssdiag --ovr-race` 三阶段 OVR 复活（4050 20→24 SM、4080 76→80 SM、4090 128→130 SM 等）；`tpc_unlock`/整 GPC 不适用 | ✅ 默认开启（同 30 系寄存器路径；Ada 实测待补） | ✅ 原生 ReBAR；解锁事务后反序 XVE pair（4090 48G 可试 64 GiB 档，受平台窗口约束） |
-| Pascal 及更早 / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — |
+| **Pascal** · GP102/GP104/GP106（GTX 10 系 / Quadro / Tesla P；`--pascal-unlock`） | ❌（Pascal 无 FEAT 速率钳制） | ✅ **实测**：易失 Row 0/1 zero-sense + PMU DEVINIT replay 开 TPC（GTX 1080 Ti 28→30 SM、GTX 1060 3GB 9→10 SM、GTX 1070 15→20 SM；8 卡 10 系服务器 30/30 实测；全系支持，证据卡 allowlist 见 [Pascal 文档](docs/pascal-gp106-unlock.md)） | ◐ 待测（FECS Quadro override 有 Linux 实证） | ❌ 无 ReBAR |
+| **Volta / Maxwell 2** · GV100 / GM20x | ❌ | 🟡 **理论支持**：BIP3/DEVINIT 结构同源（Volta 只读扫描已归档 #649/#666；Maxwell 2 GM20x 走 `gm200_devinit_post` PMU DEVINIT 路径，熔丝映射待审计），TPC 开核待实机 | ❌ | ❌ |
+| Maxwell 1 / Kepler 及更早 / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — |
 
 **表注**
 
@@ -70,7 +73,8 @@
 - 开核只回收健康 `[OFF]` TPC，保留工厂 `[DEF]`/DISABLE_CP；强开 `[DEF]` 会导致驱动崩溃或非法地址错误（见 [Turing TPC 解锁矩阵](docs/turing-tpc-unlock-matrix.md)）。40 系 OVR 由系统内 `ssdiag --ovr-race`（Linux `diag-unlock.py --ovr-race`，步骤见 [FAQ](docs/faq.md#ovr-linux)）在驱动启用窗口执行，只能取消 plain `[REC]` 切口，`[OPT]`/`[DEF]`/整 GPC 禁用不可回收。
 - 16 系标准流程 = 四门 64 KB 金标 + 易失 fuse-shadow Row-0/1 re-sense + clean post-Gen3 FLR（四门保持 OPEN；Windows 接受由下游 cmp30hx-unlocker 实测打通）；同时清三条 Gen3 禁用影子并应用 XVE/XP Gen3 策略/TLS。CMP 40HX 独立 Gen3 阶段默认关闭、仅离线实现（+2 SM/TPC 扩展延后），CMP 50HX Gen2 为研究档。
 - Quadro 默认开启（20/30/40 系；16 系跳过），只影响 `GL_LINE_SMOOTH`、`GL_LIGHT_MODEL_TWO_SIDE`、CAD 线框等特定硬件路径（约 26–39×），不是通用算力提升；`quadro = false` 或 `\tx-no-quadro.txt` 可关闭。
-- 不支持族：Pascal 及更早 / GA100 / Hopper / RTX 50。Blackwell（RTX 50）引导链无 SEC2 段，载具不存在。
+- Pascal 解锁走主系统内 `ssdiag --pascal-unlock` / `diag-unlock.py --pascal-unlock`（易失 Row 0/1 zero-sense + PMU DEVINIT replay；无需 EFI loader；重启/断电即复原）；证据卡 allowlist 见 [Pascal 文档](docs/pascal-gp106-unlock.md)，`OPT_*_DEFECTIVE=0` 不是健康证明。
+- Volta（GV100）与 Maxwell 2（GM20x）为理论支持：BIP3/DEVINIT 结构同源但尚未实机审计，当前仅只读扫描/RAW `--fuse-window`；不支持族：Maxwell 1 / Kepler 及更早 / GA100 / Hopper / RTX 50（Blackwell 引导链无 SEC2 段，载具不存在）。
 
 ## 社区成功反馈与复现
 
@@ -131,7 +135,7 @@
 | RTX 4090 | 截图 TF32 79.4 → 148.5（单位未标）；本人另报 MOSS BF16 约 +15%–20% | [S40](https://www.bilibili.com/video/BV1d6xN66ECM/?comment_on=1&comment_root_id=322535665616&comment_secondary_id=322535665616) · [S45](https://www.bilibili.com/video/BV1d6xN66ECM/?comment_on=1&comment_root_id=322634742704&comment_secondary_id=322634742704) · [截图](docs/community-success.md#s45) |
 | RTX 4090 Laptop（`2757`，BIOS 独显直连） | v2.1.5：重启与断电冷启两次独立成功（HANDOFF 三布尔全对 + ssdiag `UNLOCKED`），同 OS 锁定基线存档；同脚本 A/B BF16 1.53×、TF32 1.47×、FP32 1.000× 对照。v2.1.10/11 在该机 logo 挂死（已翻默认关预载），issue 留开 | [#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198) |
 | RTX 5060 Ti 16GB（作为显示主卡） | Blackwell `2d04` 无资产家族映射，双卡机中被安全跳过、系统正常（副卡 4060 Ti 全链通过）；**不能算 5060 Ti 自身的解锁**。自 [#168](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/168) 起 ssdiag / diag-unlock / EFI SAMPLE 会记录其 FEAT 块与熔丝（只读；门为 PL3-only，3/3 写入被丢），机理与探索现状见 [docs/blackwell-gb20x-status.md](docs/blackwell-gb20x-status.md) | [#56](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/56) · [#168](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/168) |
-| GTX 1080 Ti（负控） | 同机三张均被正确跳过；Pascal 不属于解锁对象 | [#69](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/69) |
+| GTX 1080 Ti（旧 EFI 路径负控） | 当时三张均被 EFI loader 跳过（Pascal 非 EFI 事务对象）；Pascal 现由系统内 `--pascal-unlock` 支持：GTX 1080 Ti 28→30 SM，8 卡 10 系服务器 30/30 实测，见 [证据](docs/evidence/gp102-1b06-30sm-ssdiag-0102/README.md) | [#69](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/69) · [证据](docs/evidence/gp102-1b06-30sm-ssdiag-0102/README.md) |
 | Tesla V100-SXM2-16GB（负控） | 双卡机经 `tx-select-bdf.txt` 排除，目标卡正常解锁 | [Discussion #140](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/140) |
 | Quadro P600（显示副卡） | X99 无核显双卡形态中作显示副卡，被正确跳过零写入（负控）；目标 3060 12GB 正常解锁 | [Discussion #131](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/131) |
 | Quadro RTX 5000 | 报告者列为后续计划，尚无实测结果 | [S01](https://www.bilibili.com/video/BV1d6xN66ECM/?comment_on=1&comment_root_id=318379087793&comment_secondary_id=318379087793) |
