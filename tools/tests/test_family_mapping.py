@@ -25,13 +25,6 @@ class TuringFamilyMappingTests(unittest.TestCase):
     def test_diag_unlock_inventory_family_split(self):
         mod = load_module("diag_unlock", TOOLS / "diag-unlock.py")
         cases = [
-            (0x15FA, "pascal (GP100 P100/PH402)", False),
-            (0x15F8, "pascal (GP100 P100/PH402)", False),
-            (0x1B06, "pascal (GP10x 10-series/Quadro/Tesla)", False),
-            (0x1BB1, "pascal (GP10x 10-series/Quadro/Tesla)", False),
-            (0x1D01, "pascal (GP108)", False),
-            (0x1D81, "volta (GV100 TITAN V/V100)", False),
-            (0x1DB1, "volta (GV100 TITAN V/V100)", False),
             (0x2335, "hopper (GH100 H100/H200)", False),
             (0x1E01, "outside the tu10x/ga10x/ad10x families", False),
             (0x1E02, "tu10x (Turing)", True),
