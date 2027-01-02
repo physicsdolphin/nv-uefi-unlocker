@@ -1163,6 +1163,10 @@ INVENTORY_FAMILIES = [
 # from INVENTORY_FAMILIES so the IN-SCOPE verdict keeps meaning "unlock
 # transaction family".
 OUT_OF_SCOPE_FAMILIES = [
+    ((0x15F0, 0x15FF), "pascal (GP100 P100/PH402)"),
+    ((0x1B00, 0x1CFF), "pascal (GP10x 10-series/Quadro/Tesla)"),
+    ((0x1D00, 0x1D5F), "pascal (GP108)"),
+    ((0x1D80, 0x1DFF), "volta (GV100 TITAN V/V100)"),
     ((0x2300, 0x23FF), "hopper (GH100 H100/H200)"),
 ]
 

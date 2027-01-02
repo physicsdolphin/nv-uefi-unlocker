@@ -1650,7 +1650,11 @@ fn family_verdict_by_devid(devid: u16) -> (&'static str, bool) {
         0x2200..=0x223F => ("ga102 (Ampere)", true),
         0x1E02..=0x1F80 => ("tu10x (Turing)", true),
         0x1F81..=0x1FFF | 0x2182..=0x21D1 => ("tu11x (Turing TU116/117)", true),
-        // Recognized read-only family (H100/H200 GH100); no unlock route.
+        // Recognized read-only families; no unlock route.
+        0x15F0..=0x15FF => ("pascal (GP100 P100/PH402)", false),
+        0x1B00..=0x1CFF => ("pascal (GP10x 10-series/Quadro/Tesla)", false),
+        0x1D00..=0x1D5F => ("pascal (GP108)", false),
+        0x1D80..=0x1DFF => ("volta (GV100 TITAN V/V100)", false),
         0x2300..=0x23FF => ("hopper (GH100 H100/H200)", false),
         _ => ("outside the tu10x/ga10x/ad10x families", false),
     }
@@ -22279,6 +22283,25 @@ mod tests {
         let m = build_pascal_tpc_matrix(gp102, &[0; 6], 0xbadf_5040, 0);
         assert!(m.stat_gpc_bad);
         assert!(m.lines.is_empty());
+    }
+
+    #[test]
+    fn family_verdict_recognizes_pascal_volta_and_hopper_out_of_scope() {
+        let cases = [
+            (0x15FAu16, "pascal (GP100 P100/PH402)", false),
+            (0x15F8u16, "pascal (GP100 P100/PH402)", false),
+            (0x1B06u16, "pascal (GP10x 10-series/Quadro/Tesla)", false),
+            (0x1BB1u16, "pascal (GP10x 10-series/Quadro/Tesla)", false),
+            (0x1D01u16, "pascal (GP108)", false),
+            (0x1D81u16, "volta (GV100 TITAN V/V100)", false),
+            (0x1DB1u16, "volta (GV100 TITAN V/V100)", false),
+            (0x2335u16, "hopper (GH100 H100/H200)", false),
+            (0x1E01u16, "outside the tu10x/ga10x/ad10x families", false),
+            (0x21D2u16, "outside the tu10x/ga10x/ad10x families", false),
+        ];
+        for (devid, fam, in_scope) in cases {
+            assert_eq!(family_verdict_by_devid(devid), (fam, in_scope), "devid={devid:#06x}");
+        }
     }
 
     #[test]
