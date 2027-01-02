@@ -334,6 +334,8 @@ bash release/make-usbroot.sh --family 40 \
 
 このツールは Tensor 演算性能をアンロックします。[nvoc](https://github.com/Skyworks-Neo/nvoc) は OS 内の電力、電圧、オーバークロック制御を提供し、両者は組み合わせ可能です。
 
+[`ssdiag --unlock-json unlock.json`](tools/ssdiag/README.md#export-unlock-status---unlock-json) で各 GPU の状態をエクスポートし、[nvbench](https://github.com/Skyworks-Neo/nvoc/releases) でベンチマークを実行し、[bench.skyw.top](https://bench.skyw.top) で結果を確認できます。
+
 1. このツールでアンロックし、OS 内の状態を検証してベースラインを記録します。
 2. お使いの GPU がサポートする制御について [nvoc のドキュメント](https://github.com/Skyworks-Neo/nvoc#readme) に従います。kmd の電力壁アンロックはモバイル GPU で動作します。10/20 シリーズのデスクトップカードでの性能効果は未検証です。`set-volt-rail-limit` の電圧壁制御は 10 シリーズ以降の GPU に適用されます。
 3. [cli-stressor-cuda-rs](https://github.com/Skyworks-Neo/nvoc/tree/main/cli-stressor-cuda-rs) で同じワークロードを比較し、電力、ホットスポット、スロットル理由を監視します。

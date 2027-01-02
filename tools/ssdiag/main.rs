@@ -494,6 +494,24 @@
 use sha2::{Digest, Sha256};
 use std::ptr;
 
+static JSON_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn print_diagnostic(args: std::fmt::Arguments<'_>) {
+    if JSON_STDOUT.load(std::sync::atomic::Ordering::Relaxed) {
+        std::eprint!("{args}");
+    } else {
+        std::print!("{args}");
+    }
+}
+
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::print_diagnostic(format_args!($($arg)*)) };
+}
+macro_rules! println {
+    () => { print!("\n") };
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+
 mod fuse_decode;
 mod cmp_gen3;
 mod rm_pcie;
@@ -2698,7 +2716,11 @@ struct InventorySummary {
 
 /// Print the inventory block (stable `KEY:` line prefixes - the block is
 /// what tools/collect_compat.py ingests) and return the advisory inputs.
-fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
+fn inventory_header(
+    gpus: &[Gpu],
+    skipped: &[String],
+    mut report: Option<&mut Vec<UnlockGpu>>,
+) -> InventorySummary {
     println!(
         "{}",
         tag(&format!(
@@ -2847,15 +2869,21 @@ fn inventory_header(gpus: &[Gpu], skipped: &[String]) -> InventorySummary {
 
     for (i, g) in gpus.iter().enumerate() {
         let n = i + 1;
-        let desc = cm_string(g.devinst, cm::CM_DRP_DEVICEDESC).unwrap_or_else(|| "unknown".into());
-        println!("{}", inv_line(&format!("GPU {n}: {desc}")));
+        let desc = cm_string(g.devinst, cm::CM_DRP_DEVICEDESC);
+        println!("{}", inv_line(&format!("GPU {n}: {}", desc.as_deref().unwrap_or("unknown"))));
         let devid = dev_id_from(&g.id);
         let mut pci_line = match devid {
             Some(d) => format!("10de:{d:04x}"),
             None => "10de:????".to_string(),
         };
-        if let Some(s) = subsys_from(&g.id) {
+        let subsys = subsys_from(&g.id);
+        if let Some(s) = &subsys {
             pci_line.push_str(&format!(" SUBSYS {s}"));
+        }
+        if let Some(rows) = &mut report {
+            rows.push(UnlockGpu {
+                bdf: g.bdf, device: devid, subsys, name: desc, ..Default::default()
+            });
         }
         if let Some((b, d, f)) = g.bdf {
             pci_line.push_str(&format!(" BDF {b:02x}:{d:02x}.{f}"));
@@ -7800,14 +7828,14 @@ fn xp3g_val3_hint(status3: u32, val3: u32) -> String {
 /// loader's corrected decode (eb2bff5): {CAP, CTRL} pairs at +4/+8, count in
 /// first CTRL[7:5], per-pair CTRL[2:0] index / CTRL[12:8] size (1 MiB << n),
 /// CAP = supported-sizes bitmap (raw bit n = 2^n MB).
-fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) {
+fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32)>) -> Option<u64> {
     let Some(did) = dev_id_from(instance) else {
         println!(
             "{} {}",
             tag("config-space ReBAR:"),
             yellow("no DEV_ in DeviceID - skipped")
         );
-        return;
+        return None;
     };
     let Some((bus, dev, func)) = bdf else {
         println!(
@@ -7815,7 +7843,7 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
             tag("config-space ReBAR:"),
             yellow("bdf not derivable from PnP bus/address properties - skipped")
         );
-        return;
+        return None;
     };
     let Some(mcfg) = mcfg_base_for(bus) else {
         println!(
@@ -7823,7 +7851,7 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
             tag("config-space ReBAR:"),
             yellow(&format!("no MCFG/MMCONFIG for bus {bus} - unavailable on this firmware"))
         );
-        return;
+        return None;
     };
     let ecam = mcfg + ((bus as u64) << 20) + ((dev as u64) << 15) + ((func as u64) << 12);
     let win = match drv.map_physical(ecam, 1) {
@@ -7834,7 +7862,7 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
                 tag("config-space ReBAR:"),
                 yellow(&format!("ECAM map failed ({e}) - skipped"))
             );
-            return;
+            return None;
         }
     };
     let rd = |off: u32| win.read32(off);
@@ -7848,8 +7876,9 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
                 "ECAM page reads {vid:04x}:{cdid:04x}, expected 10de:{did:04X} - bdf mismatch, skipped"
             ))
         );
-        return;
+        return None;
     }
+    let mut bar1_mib = None;
     let rebar_hdr = || {
         tag(&format!(
             "config-space ReBAR (bus {bus} dev {dev} fn {func}):"
@@ -7896,6 +7925,10 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
                 let cap = rd(off + 4 + 8 * b);
                 let ctrl = rd(off + 8 + 8 * b);
                 let size_idx = (ctrl >> 8) & 0x1f;
+                let current_mib = 1u64 << size_idx;
+                if ctrl & 7 == 1 && reg_readable(ctrl) && size_idx < 24 {
+                    bar1_mib = Some(current_mib);
+                }
                 let mut supported = String::new();
                 for bit in (4..=23).rev() {
                     if cap & (1 << bit) != 0 {
@@ -7918,7 +7951,7 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
                     "  {} supported [{}] current {} MiB (size_idx {})",
                     paint("1;36", &format!("BAR{}", ctrl & 0x7)),
                     paint("36", &supported),
-                    paint("93", &format!("{}", 1u64 << size_idx)),
+                    paint("93", &current_mib.to_string()),
                     paint("93", &size_idx.to_string())
                 );
             }
@@ -7971,6 +8004,7 @@ fn print_config_rebar(drv: &dyn Phys, instance: &str, bdf: Option<(u32, u32, u32
         );
     }
     drop(win);
+    bar1_mib
 }
 
 /// Read-only XVE reset-control witness at PCI config 0x700. The GA102 bench
@@ -8419,6 +8453,24 @@ impl Tu11xFuseState {
             && reg_readable(self.lcap2)
             && (self.lcap & 0xF) >= 3
             && (self.lcap2 & 0x8) != 0
+    }
+
+    fn is_readable(&self) -> bool {
+        [
+            self.en_sw,
+            self.gen3_speed_disable,
+            self.boot_gen23_dis,
+            self.boot_gen3_dis,
+            self.sm_speed_select_or,
+            self.priv_sec_en,
+            self.gsp_debug_dis,
+            self.fuse_wdata,
+            self.lcap,
+            self.lcap2,
+        ]
+        .into_iter()
+        .all(reg_readable)
+            && (self.policy_ok() || (reg_readable(self.xp3g_ovr0) && reg_readable(self.priv_misc1)))
     }
 
     fn unlocked(&self) -> bool {
@@ -10111,10 +10163,11 @@ fn dump_gr_plan(rd: &dyn Fn(u32) -> u32, fam: &str) {
 
 /// Standalone read-only TPC matrix block (diag-unlock.py `dump_tpc` parity;
 /// used by the Blackwell default report where no one-shot pipeline check runs).
-fn dump_tpc(rd: &dyn Fn(u32) -> u32) {
+fn dump_tpc(rd: &dyn Fn(u32) -> u32) -> Option<u32> {
     println!("--- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---");
     let scan = read_tpc_scan(rd);
     print_tpc_scan(&scan, true);
+    scan.matrix.exact_active_tpcs()
 }
 
 /// Read-only one-shot Ampere/Ada GPC/TPC checklist: FEAT SS state, fuse
@@ -10126,7 +10179,7 @@ fn print_ampada_pipeline_check(
     drv: &dyn Phys,
     g: &Gpu,
     expected_sms: Option<u32>,
-) {
+) -> Option<u32> {
     println!("--- ampere/ada/hopper one-shot GPC/TPC check (read-only) ---");
     let ok = |b: bool| if b { green("PASS") } else { red("FAIL") };
     let plm = rd(0x0082_3804);
@@ -10177,6 +10230,7 @@ fn print_ampada_pipeline_check(
     print_tpc_scan(&scan, true);
     print_ampada_tpc_summary(&scan, expected_sms);
     print_rebar_check(drv, g);
+    scan.matrix.exact_active_tpcs()
 }
 
 fn print_ampada_tpc_summary(scan: &TpcScan, expected_sms: Option<u32>) {
@@ -10597,6 +10651,10 @@ struct TpcMatrix {
 }
 
 impl TpcMatrix {
+    fn exact_active_tpcs(&self) -> Option<u32> {
+        (!self.stat_gpc_bad && self.bad_gpcs == 0).then_some(self.active_tpcs)
+    }
+
     fn all_per_tpc_cuts_marked(&self) -> bool {
         self.defect_tpcs > 0 && self.disable_off_tpcs == 0 && self.unknown_prot_tpcs == 0
     }
@@ -10854,7 +10912,7 @@ fn print_turing_pipeline_check(
     drv: &dyn Phys,
     g: &Gpu,
     expected_sms: Option<u32>,
-) {
+) -> Option<u32> {
     println!("--- turing one-shot pipeline check (read-only) ---");
     let tu11x_route = is_tu11x_die(rd(0));
     const GATES: [(&str, u32); 8] = [
@@ -11092,6 +11150,7 @@ fn print_turing_pipeline_check(
     }
 
     print_rebar_check(drv, g);
+    matrix.exact_active_tpcs()
 }
 
 // ---------------------------------------------------------------- topology diagnostics
@@ -12468,6 +12527,29 @@ fn print_topology_diag(rd: &dyn Fn(u32) -> u32, fam: &str) {
     }
 }
 
+fn decode_live_bar1_mib(base: u64, ctl: u32, cap_cur: Option<u8>) -> Option<u64> {
+    if base == 0 {
+        return None;
+    }
+    let ctl_idx = reg_readable(ctl)
+        .then_some((ctl >> 8) & 0x1f)
+        .filter(|&idx| idx > 0 && idx < 24);
+    let cap_idx = cap_cur.map(u32::from).filter(|&idx| idx < 24);
+    let live_idx = ctl_idx.or(cap_idx)?;
+    Some(1u64 << live_idx)
+}
+
+fn live_bar1_mib(drv: &dyn Phys, g: &Gpu) -> Option<u64> {
+    let bdf = g.bdf?;
+    let w = ecam_page(drv, bdf)?;
+    let ctl = w.read32(0xbc0);
+    let lo = w.read32(0x14);
+    let hi = w.read32(0x18);
+    let base = ((hi as u64) << 32) | (lo as u64 & 0xffff_fff0);
+    let cap = rebar_bar1(&w);
+    decode_live_bar1_mib(base, ctl, cap.map(|(c, _, _)| c))
+}
+
 /// Shared ReBAR aperture read-only line (same ECAM/BAR1 probe for Turing and
 /// Ampere/Ada checklists).
 fn print_rebar_check(drv: &dyn Phys, g: &Gpu) {
@@ -12835,7 +12917,7 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     lines
 }
 
-fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
+fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) -> Option<u32> {
     // PMC_BOOT_0 (BAR0 offset 0) gates the GA100-only read-only verdicts.
     let die_id = (rd(0) >> 20) & 0xfff;
     let mut ga100_probe: Vec<(&str, u32)> = Vec::new();
@@ -12854,8 +12936,7 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
         canary_state(rd)
     );
     if fam == "pascal" {
-        dump_pascal(rd);
-        return;
+        return dump_pascal(rd);
     }
     // PSTRAPS decode (loader sample.rs fields, NvStrapsReBar-verified)
     let s0 = rd(0x0010_1000);
@@ -13738,6 +13819,7 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
     // STATUS_OPT_GPC, explicit cross-checks vs PTOP/ring enum/status and
     // per-GPC GR unit TPC counts vs STATUS_OPT_TPC_GPC.
     print_topology_diag(rd, fam);
+    None
 }
 
 /// GA100VFI's Goldilocks success criterion as a read-only conjunction over
@@ -15198,7 +15280,7 @@ fn validate_cmp40hx_gen3_flags(
     read_offset: bool,
     bar1_scan: bool,
     fuse_window: bool,
-    fuse_json: bool,
+    json_output: bool,
     safeboot: bool,
 ) -> Result<(), &'static str> {
     if !cmp40hx_gen3 {
@@ -15212,10 +15294,10 @@ fn validate_cmp40hx_gen3_flags(
         || read_offset
         || bar1_scan
         || fuse_window
-        || fuse_json
+        || json_output
         || safeboot
     {
-        return Err("--cmp40hx-gen3 is standalone (only optional --select) and cannot be combined with --dry-run, --inventory, --read-offset, --bar1-scan, --fuse-window, --fuse-json, or --safeboot-*; it loads no pmxdrv and performs no BAR0 access");
+        return Err("--cmp40hx-gen3 is standalone (only optional --select) and cannot be combined with --dry-run, --inventory, --read-offset, --bar1-scan, --fuse-window, --fuse-json, --unlock-json, or --safeboot-*; it loads no pmxdrv and performs no BAR0 access");
     }
     Ok(())
 }
@@ -15234,7 +15316,7 @@ fn validate_raw_io_flags(
     bar1_scan: bool,
     bar1_scan_write: bool,
     fuse_window: bool,
-    fuse_json: bool,
+    json_output: bool,
     safeboot: bool,
     dry: bool,
     inv_only: bool,
@@ -15252,12 +15334,12 @@ fn validate_raw_io_flags(
         || bar1_scan
         || bar1_scan_write
         || fuse_window
-        || fuse_json
+        || json_output
         || safeboot
         || dry
         || inv_only
     {
-        return Err("--raw-io is standalone: only --select and --timing may accompany it (no --reapply/--prom-bit/--fuserows/--bar1-*/--fuse-*/--safeboot-*/--dry-run/--inventory/--cmp40hx-gen3)");
+        return Err("--raw-io is standalone: only --select and --timing may accompany it (no --reapply/--prom-bit/--fuserows/--bar1-*/--fuse-*/--unlock-json/--safeboot-*/--dry-run/--inventory/--cmp40hx-gen3)");
     }
     Ok(())
 }
@@ -15277,7 +15359,7 @@ fn validate_raw_watch_flags(
     bar1_scan: bool,
     bar1_scan_write: bool,
     fuse_window: bool,
-    fuse_json: bool,
+    json_output: bool,
     safeboot: bool,
     dry: bool,
     inv_only: bool,
@@ -15299,7 +15381,7 @@ fn validate_raw_watch_flags(
         || bar1_scan
         || bar1_scan_write
         || fuse_window
-        || fuse_json
+        || json_output
         || safeboot
         || dry
         || inv_only
@@ -15338,6 +15420,89 @@ fn require_admin_or_borrowed() -> Result<Option<PmxDrv>, i32> {
     Ok(None)
 }
 
+fn parse_unlock_json(
+    arg: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<String, &'static str> {
+    let path = match arg.strip_prefix("--unlock-json=") {
+        Some(path) => path.to_owned(),
+        None => args.next().ok_or("--unlock-json requires <path|->")?,
+    };
+    if path.trim().is_empty() || path.starts_with("--") {
+        return Err("--unlock-json requires a non-empty output path or -");
+    }
+    Ok(path)
+}
+
+fn normalize_output_path(path: &str) -> String {
+    use std::path::{Component, Path, PathBuf};
+    let raw = Path::new(path);
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(raw)
+    };
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+    let text = normalized.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        text.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        text
+    }
+}
+
+fn validate_pascal_standalone_json_conflict(
+    pascal_unlock: bool,
+    pascal_pmu_dump: bool,
+    pascal_reset_default: bool,
+    pascal_unlock_clear: bool,
+    json_output: bool,
+) -> Result<(), &'static str> {
+    if !json_output {
+        return Ok(());
+    }
+    if pascal_unlock {
+        return Err("--pascal-unlock is a standalone write mode and cannot be combined with --fuse-json or --unlock-json");
+    }
+    if pascal_pmu_dump {
+        return Err("--pascal-pmu-dmem-dump / --pascal-pmu-imem-dump are standalone read-only modes and cannot be combined with --fuse-json or --unlock-json");
+    }
+    if pascal_reset_default {
+        return Err("--pascal-reset-default is standalone and cannot be combined with --fuse-json or --unlock-json");
+    }
+    if pascal_unlock_clear {
+        return Err("--pascal-unlock-clear is standalone and cannot be combined with --fuse-json or --unlock-json");
+    }
+    Ok(())
+}
+
+fn validate_json_output_flags(
+    fuse: Option<&str>,
+    unlock: Option<&str>,
+    skips_probe: bool,
+    other_writes: bool,
+) -> Result<bool, &'static str> {
+    let Some(path) = unlock else { return Ok(fuse.is_some()) };
+    if skips_probe || other_writes {
+        return Err("--unlock-json requires the full probe and cannot be combined with --dry-run, --inventory, --safeboot-*, --target-offset/--value, --bar1-scan-write or --fuserows");
+    }
+    if path != "-" && fuse.is_some_and(|f| normalize_output_path(f) == normalize_output_path(path)) {
+        return Err("--unlock-json and --fuse-json require different output paths");
+    }
+    Ok(true)
+}
+
 fn run() -> i32 {
     let mut reapply = false;
     let mut cmp40hx_gen3 = false;
@@ -15372,6 +15537,7 @@ fn run() -> i32 {
     let mut fuse_base: Option<u32> = None;
     let mut fuse_window = false;
     let mut fuse_json: Option<String> = None;
+    let mut unlock_json: Option<String> = None;
     let mut pascal_unlock = false;
     let mut pascal_unlock_clear = false;
     let mut pascal_reset_default = false;
@@ -15912,6 +16078,22 @@ fn run() -> i32 {
             }
             "--fuserows" => fuserows = Some(None),
             "--fuse-window" => fuse_window = true,
+            arg if arg == "--unlock-json" || arg.starts_with("--unlock-json=") => {
+                if unlock_json.is_some() {
+                    eprintln!("--unlock-json may only be specified once");
+                    return 2;
+                }
+                match parse_unlock_json(arg, &mut args) {
+                    Ok(path) => {
+                        JSON_STDOUT.store(path == "-", std::sync::atomic::Ordering::Relaxed);
+                        unlock_json = Some(path);
+                    }
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        return 2;
+                    }
+                }
+            }
             "--fuse-json" => {
                 let v = args.next().unwrap_or_else(|| {
                     eprintln!("--fuse-json requires an output path, e.g. --fuse-json card.json");
@@ -15961,6 +16143,7 @@ USAGE:
   ssdiag --ovr-race --drop-ms D --restore-ms R [--gpc N ... | --all-rec] [--all-cards] [--select <substr>]
   ssdiag --ovr-race --sync-wpr [--drop-ms 90] [--restore-ms 1] [--gpc N ... | --all-rec] [--all-cards] [--select <substr>]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
+  ssdiag --unlock-json <path|-> [--select <substr>] [--reapply]
   ssdiag --cmp40hx-gen3 [--select <substr>]
   ssdiag --pascal-unlock [--pascal-delivery replay|registry|romoverride] [--pascal-phase arm|auto-apply] [--select <substr>]
   ssdiag --pascal-unlock-clear [--select <substr>]
@@ -16299,6 +16482,9 @@ OPTIONS:
   --fuse-json <p>  write one JSON object per selected card (schema nvuu-ssdiag-fuse/1: die,
                    device id, PDI, row hash, rows, optional window sweep). Multi-GPU runs insert
                    -gpuN before the extension. Raw rows may be device-unique
+  --unlock-json <path|->  export one nvuu-unlock/v1 report for all selected GPUs to a new file.
+                   Use - for JSON on stdout and diagnostics on stderr. With --reapply the
+                   report uses the final readback
   --select <s>     only cards matching <s> (multi-GPU; with --all-cards selects every
                    matching card). Accepted forms: two-hex-digit PCI bus ("09", "5A";
                    exact bus, no DeviceID substring fallback), "bus:09", full BDF
@@ -16407,6 +16593,18 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         eprintln!("--target-offset without a following --value (each offset needs exactly one value)");
         return 2;
     }
+    let json_output = match validate_json_output_flags(
+        fuse_json.as_deref(),
+        unlock_json.as_deref(),
+        dry || inv_only || sb_arm || sb_disarm,
+        !pokes.is_empty() || bar1_scan_write_flag || fuserows.is_some(),
+    ) {
+        Ok(requested) => requested,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
     if ACE_PAUSE_OPT_IN.load(std::sync::atomic::Ordering::Relaxed) && (inv_only || dry || cmp40hx_gen3) {
         eprintln!("--pause-ace applies only when ssdiag starts its temporary probe driver (not with --inventory, --dry-run, or --cmp40hx-gen3)");
         return 2;
@@ -16450,6 +16648,16 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         eprintln!("--pascal-unlock, --pascal-unlock-clear, --pascal-reset-default, --pascal-pmu-dmem-dump and --pascal-pmu-imem-dump are mutually exclusive");
         return 2;
     }
+    if let Err(msg) = validate_pascal_standalone_json_conflict(
+        pascal_unlock,
+        pascal_pmu_dmem_dump.is_some() || pascal_pmu_imem_dump.is_some(),
+        pascal_reset_default,
+        pascal_unlock_clear,
+        json_output,
+    ) {
+        eprintln!("{msg}");
+        return 2;
+    }
     if pascal_unlock {
         let conflict = !pokes.is_empty()
             || !read_offsets.is_empty()
@@ -16460,7 +16668,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             || bar1_scan
             || bar1_scan_write_flag
             || fuse_window
-            || fuse_json.is_some()
+            || json_output
             || sb_arm
             || sb_disarm
             || inv_only
@@ -16524,7 +16732,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             || bar1_scan
             || bar1_scan_write_flag
             || fuse_window
-            || fuse_json.is_some()
+            || json_output
             || sb_arm
             || sb_disarm
             || inv_only
@@ -16560,7 +16768,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             || bar1_scan
             || bar1_scan_write_flag
             || fuse_window
-            || fuse_json.is_some()
+            || json_output
             || sb_arm
             || sb_disarm
             || inv_only
@@ -16596,7 +16804,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             || bar1_scan
             || bar1_scan_write_flag
             || fuse_window
-            || fuse_json.is_some()
+            || json_output
             || sb_arm
             || sb_disarm
             || inv_only
@@ -16647,7 +16855,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         !read_offsets.is_empty(),
         bar1_scan,
         fuse_window,
-        fuse_json.is_some(),
+        json_output,
         sb_arm || sb_disarm,
     ) {
         eprintln!("{msg}");
@@ -16665,7 +16873,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         bar1_scan,
         bar1_scan_write_flag,
         fuse_window,
-        fuse_json.is_some(),
+        json_output,
         sb_arm || sb_disarm,
         dry,
         inv_only,
@@ -16686,7 +16894,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         bar1_scan,
         bar1_scan_write_flag,
         fuse_window,
-        fuse_json.is_some(),
+        json_output,
         sb_arm || sb_disarm,
         dry,
         inv_only,
@@ -16704,7 +16912,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         || bar1_scan
         || bar1_scan_write_flag
         || fuse_window
-        || fuse_json.is_some()
+        || json_output
         || sb_arm
         || sb_disarm
         || dry
@@ -16756,6 +16964,16 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     }
     if let Some((lo, hi)) = pascal_pmu_imem_dump {
         return pascal_unlock::run_pmu_imem_dump(select.as_deref(), lo, hi);
+    }
+    if let Err(msg) = validate_pascal_standalone_json_conflict(
+        pascal_unlock,
+        pascal_pmu_dmem_dump.is_some() || pascal_pmu_imem_dump.is_some(),
+        pascal_reset_default,
+        pascal_unlock_clear,
+        json_output,
+    ) {
+        eprintln!("{msg}");
+        return 2;
     }
     if pascal_unlock {
         let cfg = pascal_unlock::PascalUnlockConfig {
@@ -16866,7 +17084,18 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         return run_raw_watch_fast(gpus, &read_offsets, ms);
     }
 
-    let inv = inventory_header(&gpus, &skipped);
+    if let Some(path) = unlock_json.as_deref().filter(|p| *p != "-") {
+        let want = normalize_output_path(path);
+        let conflict = fuse_json.as_deref().is_some_and(|base| {
+            (0..gpus.len()).any(|i| normalize_output_path(&fuse_json_path(base, i, gpus.len())) == want)
+        });
+        if conflict || std::path::Path::new(path).exists() {
+            eprintln!("--unlock-json requires a new file distinct from all fuse outputs: {path}");
+            return 2;
+        }
+    }
+    let mut unlock_gpus = Vec::new();
+    let inv = inventory_header(&gpus, &skipped, unlock_json.as_ref().map(|_| &mut unlock_gpus));
     stage("inventory");
     if inv_only {
         preflight(&inv.ace_services);
@@ -16938,9 +17167,12 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     // BAR0-class window, THEN apply the gate. The ECAM probe needs the
     // transport, so the old up-front gate discarded exactly the devnodes this
     // recovery was written for (#314 round 5).
-    let dropped = recover_bar0_and_gate(&mut gpus, |g| {
-        bar0_from_config(drv.as_ref(), &g.id, g.bdf)
-    });
+    // BAR sizing and automatic rescue can write PCI config.
+    let dropped = if unlock_json.is_none() {
+        recover_bar0_and_gate(&mut gpus, |g| bar0_from_config(drv.as_ref(), &g.id, g.bdf))
+    } else {
+        Vec::new()
+    };
     if gpus.is_empty() {
         eprintln!("no NVIDIA function with a BAR0-class (>=16 MiB) window found");
         for id in &dropped {
@@ -16970,15 +17202,18 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             println!();
         }
         println!("===== GPU {}/{}: {} =====", i + 1, total, g.id);
-        // BAR0 recovery for empty-range devnodes already ran above, before
-        // the gate; every card here has at least one candidate.
         println!("ranges:");
         for (a, b) in &g.ranges {
             println!("  {}-{} ({} MiB)", hxaddr(*a), hxaddr(*b), (b - a + 1) >> 20);
         }
         // works even for a parked card (config space answers regardless of
         // D0/MEM decode) - hence before the BAR0 walk, not after
-        print_config_rebar(drv.as_ref(), &g.id, g.bdf);
+        let mut report = unlock_gpus.get_mut(i);
+        let bar1_mib = print_config_rebar(drv.as_ref(), &g.id, g.bdf)
+            .or_else(|| live_bar1_mib(drv.as_ref(), g));
+        if let Some(row) = &mut report {
+            row.bar1_mib = bar1_mib;
+        }
         print_ecam_dump(drv.as_ref(), g, "diag");
         print_root_port_link(drv.as_ref(), g.devinst, g.bdf);
         print_xve_reset_ctrl(drv.as_ref(), &g.id, g.bdf);
@@ -16996,7 +17231,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         let mut picked = walk_candidates(drv.as_ref(), g);
         // degenerate reads (GC6/GCOFF park, D3, MEM decode off) -> one NVAPI
         // driver-mediated wake, then a single re-walk
-        if picked.as_ref().map_or(true, |(_, _, b)| *b == 0 || *b == 0xFFFF_FFFF) {
+        if unlock_json.is_none() && picked.as_ref().map_or(true, |(_, _, b)| *b == 0 || *b == 0xFFFF_FFFF) {
             match nvapi_wake::wake_all() {
                 Ok(r) if !r.is_empty() => println!("NVAPI GC6 wake: {r}"),
                 Ok(_) => println!("NVAPI GC6 wake: all GPUs already D0"),
@@ -17011,12 +17246,12 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         };
         println!("BAR0: {}", hxaddr(bar0));
 
-        if boot0 == 0xFFFF_FFFF || boot0 == 0 {
+        if unlock_json.is_none() && (boot0 == 0xFFFF_FFFF || boot0 == 0) {
             boot0 = maybe_auto_rescue_dead_bar0(drv.as_ref(), g, bar0, boot0, &win);
         }
         if boot0 == 0xFFFF_FFFF || boot0 == 0 {
             println!(
-                "BAR0 reads {} - still degenerate after GC6 wake/rescue attempt: device D3 / MEM decode off / power-gated / disabled; nothing to diagnose",
+                "BAR0 reads {} - device D3 / MEM decode off / power-gated / disabled; nothing to diagnose",
                 red(if boot0 == 0 { "all zeros" } else { "all ones" })
             );
             rc = 1;
@@ -17070,6 +17305,9 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             );
         }
 
+        if let Some(row) = &mut report {
+            row.boot0 = reg_readable(boot0).then_some(boot0);
+        }
         let Some((fam_name, regs)) = family_of(boot0) else {
             println!("PMC_BOOT_0={} - NVIDIA-class but unknown die; diagnosis-only pass (FEAT addresses unmapped for this family)", hx32(boot0));
             dump_debug(&rd, "unknown");
@@ -17079,7 +17317,7 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             rc = 1;
             continue;
         };
-        dump_debug(&rd, fam_name);
+        let pascal_tpcs = dump_debug(&rd, fam_name);
 
         if !bar0_alive(&rd, boot0) {
             println!(
@@ -17094,13 +17332,19 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
 
         // Default output: the one-shot pipeline check is no longer an opt-in
         // flag (--pipeline-check removed). No SM target assertion by default.
-        match fam_name {
+        let active_tpc = match fam_name {
             "turing" => print_turing_pipeline_check(&rd, drv.as_ref(), g, None),
             "ampere" | "ada" | "hopper" => {
                 print_ampada_pipeline_check(&rd, drv.as_ref(), g, None)
             }
             f if f.starts_with("blackwell") => dump_tpc(&rd),
-            _ => {}
+            _ => pascal_tpcs,
+        };
+        if zero_fill {
+            report = None;
+        }
+        if let Some(row) = &mut report {
+            row.active_tpc = active_tpc;
         }
 
         if regs.is_empty() {
@@ -17180,8 +17424,8 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         }
         let get = |name: &str| regs.iter().find(|(n, _)| *n == name).unwrap().1;
         let plm = rd(get("PLM"));
-        let ss0 = rd(get("SS0"));
-        let ss1 = rd(get("SS1"));
+        let mut ss0 = rd(get("SS0"));
+        let mut ss1 = rd(get("SS1"));
         let is_tu11x = is_tu11x_die(boot0);
         let tu11x_state = if is_tu11x { Some(tu11x_fuse_state(&rd)) } else { None };
         let unlocked = match tu11x_state {
@@ -17288,18 +17532,23 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
             } else {
                 wr(get("SS0"), SS0_UNLOCK);
                 wr(get("SS1"), SS1_UNLOCK);
-                let rb0 = rd(get("SS0"));
-                let rb1 = rd(get("SS1"));
-                let ok = rb0 == SS0_UNLOCK && rb1 == SS1_UNLOCK;
+                ss0 = rd(get("SS0"));
+                ss1 = rd(get("SS1"));
+                let ok = ss0 == SS0_UNLOCK && ss1 == SS1_UNLOCK;
                 println!(
                     "reapply: SS0={} SS1={} -> {}",
-                    hx32(rb0),
-                    hx32(rb1),
+                    hx32(ss0),
+                    hx32(ss1),
                     if ok { green("OK") } else { red("READBACK MISMATCH") }
                 );
                 if !ok {
                     rc = 1;
                 }
+            }
+        }
+        if let Some(row) = report {
+            if !capture_feat_readback(fam_name, regs, &rd, boot0, is_tu11x, row) {
+                rc = 1;
             }
         }
         if !pokes.is_empty() || !read_offsets.is_empty() {
@@ -17496,6 +17745,12 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                     rc = 1;
                 }
             }
+        }
+    }
+    if let Some(path) = unlock_json {
+        if let Err(e) = write_unlock_json(&path, &unlock_gpus) {
+            eprintln!("UNLOCK JSON: {path}: {e}");
+            rc = 1;
         }
     }
     stage("probe complete");
@@ -18350,7 +18605,7 @@ fn build_pascal_tpc_matrix(
 /// Read-only Pascal/10-series scan: key blocks, topology/OPT state, GPCCS
 /// status and all 704 NV_FUSE catalog entries. No FEAT SS/OVR path exists on
 /// Pascal, and no register write is performed here.
-fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
+fn dump_pascal(rd: &dyn Fn(u32) -> u32) -> Option<u32> {
     let boot0 = rd(0);
     let die_id = (boot0 >> 20) & 0xfff;
     let die = pascal_die_by_boot0(boot0);
@@ -18587,6 +18842,7 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
             }
         }
     }
+    matrix.filter(|m| !m.stat_gpc_bad && m.bad_gpcs == 0).map(|m| m.active_tpcs)
 }
 
 fn fuse_window_base(fam: &str) -> u32 {
@@ -18716,6 +18972,168 @@ fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
     hits
 }
 
+#[derive(Default)]
+struct UnlockGpu {
+    bdf: Option<(u32, u32, u32)>,
+    device: Option<u16>,
+    subsys: Option<String>,
+    name: Option<String>,
+    boot0: Option<u32>,
+    feat_plm: Option<u32>,
+    ss0: Option<u32>,
+    ss1: Option<u32>,
+    readout1: Option<u32>,
+    tu11x: Option<Tu11xFuseState>,
+    bar1_mib: Option<u64>,
+    active_tpc: Option<u32>,
+}
+
+impl UnlockGpu {
+    fn record_feat(&mut self, plm: u32, ss0: u32, ss1: u32, readout: u32) {
+        // All ones is a valid OPEN PLM once BAR0 identity has been verified.
+        self.feat_plm = badf_bucket(plm).is_none().then_some(plm);
+        self.ss0 = reg_readable(ss0).then_some(ss0);
+        self.ss1 = reg_readable(ss1).then_some(ss1);
+        self.readout1 = reg_readable(readout).then_some(readout);
+    }
+
+    fn status(&self) -> &'static str {
+        let Some(boot0) = self.boot0 else { return "unknown" };
+        if is_tu11x_die(boot0) {
+            let Some(fs) = self.tu11x else { return "unknown" };
+            if fs.unlocked() {
+                return "unlocked";
+            }
+            if !fs.is_readable() {
+                return "unknown";
+            }
+            return if fs.shadows_ok() || fs.policy_ok() { "partial" } else { "locked" };
+        }
+        if !matches!(family_of(boot0), Some(("ampere" | "ada" | "turing", _))) {
+            return "unknown";
+        }
+        let (Some(plm), Some(ss0), Some(ss1), Some(readout)) =
+            (self.feat_plm, self.ss0, self.ss1, self.readout1)
+        else {
+            return "unknown";
+        };
+        let readout_rate = readout & 0x07ff_ffff;
+        if plm == u32::MAX && ss0 == SS0_UNLOCK && ss1 == SS1_UNLOCK && readout_rate == 0 {
+            "unlocked"
+        } else if plm == u32::MAX || ss0 == SS0_UNLOCK || ss1 == SS1_UNLOCK {
+            "partial"
+        } else {
+            "locked"
+        }
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0'..='\x1f' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn capture_feat_readback(
+    fam_name: &str,
+    regs: &[(&str, u32)],
+    rd: &dyn Fn(u32) -> u32,
+    boot0: u32,
+    is_tu11x: bool,
+    row: &mut UnlockGpu,
+) -> bool {
+    let get = |name: &str| regs.iter().find(|(n, _)| *n == name).unwrap().1;
+    let final_plm = rd(get("PLM"));
+    let final_ss0 = rd(get("SS0"));
+    let final_ss1 = rd(get("SS1"));
+    let readout = rd(get(if fam_name == "turing" { "READOUT" } else { "READOUT_1" }));
+    let final_tu11x = if is_tu11x { Some(tu11x_fuse_state(rd)) } else { None };
+    if bar0_alive(rd, boot0) {
+        row.record_feat(final_plm, final_ss0, final_ss1, readout);
+        row.tu11x = final_tu11x;
+        true
+    } else {
+        row.active_tpc = None;
+        false
+    }
+}
+
+fn unlock_json_document(gpus: &[UnlockGpu]) -> String {
+    let string = |v: Option<&str>| v.map_or_else(|| "null".into(), |s| format!("\"{}\"", json_escape(s)));
+    let reg = |v: Option<u32>| v.map_or_else(|| "null".into(), |n| format!("\"0x{n:08x}\""));
+    let number = |v: Option<u64>| v.map_or_else(|| "null".into(), |n| n.to_string());
+    let mut s = format!(
+        "{{\n  \"schema\": \"nvuu-unlock/v1\",\n  \"tool\": \"ssdiag\",\n  \"version\": \"{}\",\n  \"gpus\": [",
+        env!("CARGO_PKG_VERSION")
+    );
+    for (i, gpu) in gpus.iter().enumerate() {
+        if i != 0 {
+            s.push(',');
+        }
+        let bdf = gpu.bdf.map(|b| format!("0000:{}", bdf_str(b)));
+        let pci = gpu.device.map(|d| format!("10de:{d:04x}"));
+        // Windows SUBSYS encodes the device before the vendor.
+        let subsys = gpu.subsys.as_deref()
+            .filter(|v| *v != "00000000" && *v != "FFFFFFFF")
+            .map(|v| format!("{}:{}", &v[4..], &v[..4]).to_ascii_lowercase());
+        let die = gpu.boot0.and_then(die_by_boot0);
+        let pascal = gpu.boot0.and_then(pascal_die_by_boot0);
+        let arch = die.map(|d| d.name).or_else(|| pascal.map(|d| d.name))
+            .or_else(|| gpu.boot0.and_then(family_of).map(|(family, _)| family))
+            .map(str::to_ascii_lowercase);
+        let full = die.map(|d| d.full_tpcs()).or_else(|| pascal.map(|d| d.widths.iter().map(|&w| w as usize).sum()));
+        let active = full.and(gpu.active_tpc);
+        s.push_str(&format!(
+            r#"
+    {{
+      "pci_bdf": {},
+      "pci_id": {},
+      "subsys_id": {},
+      "arch": {},
+      "name": {},
+      "pmc_boot_0": {},
+      "feat_plm": {},
+      "ss0": {},
+      "ss1": {},
+      "readout1": {},
+      "bar1_mib": {},
+      "status": "{}",
+      "die_tpc": {},
+      "stock_tpc": null,
+      "active_tpc": {},
+      "tpc_exact": {}
+    }}"#,
+            string(bdf.as_deref()), string(pci.as_deref()), string(subsys.as_deref()),
+            string(arch.as_deref()), string(gpu.name.as_deref()), reg(gpu.boot0),
+            reg(gpu.feat_plm), reg(gpu.ss0), reg(gpu.ss1), reg(gpu.readout1),
+            number(gpu.bar1_mib), gpu.status(), number(full.map(|n| n as u64)),
+            number(active.map(u64::from)), active.is_some()
+        ));
+    }
+    s.push_str("\n  ]\n}\n");
+    s
+}
+
+fn write_unlock_json(path: &str, gpus: &[UnlockGpu]) -> std::io::Result<()> {
+    use std::io::Write;
+    let doc = unlock_json_document(gpus);
+    if path == "-" {
+        std::io::stdout().lock().write_all(doc.as_bytes())
+    } else {
+        std::fs::File::create_new(path)?.write_all(doc.as_bytes())
+    }
+}
+
 struct FuseJson<'a> {
     die: &'a str,
     device_id: Option<u16>,
@@ -18727,15 +19145,8 @@ struct FuseJson<'a> {
     window: &'a [(u32, u32)],
 }
 
-/// One JSON object per card, for offline differential work. Raw rows are
-/// device-unique material: the note says so, and no automatic upload exists.
-fn write_fuse_json(
-    base_path: &str,
-    gpu_index: usize,
-    total: usize,
-    data: &FuseJson<'_>,
-) -> std::io::Result<()> {
-    let path = if total <= 1 {
+fn fuse_json_path(base_path: &str, gpu_index: usize, total: usize) -> String {
+    if total <= 1 {
         base_path.to_string()
     } else {
         match base_path.rfind('.') {
@@ -18747,7 +19158,18 @@ fn write_fuse_json(
             ),
             _ => format!("{base_path}-gpu{}", gpu_index + 1),
         }
-    };
+    }
+}
+
+/// One JSON object per card, for offline differential work. Raw rows are
+/// device-unique material: the note says so, and no automatic upload exists.
+fn write_fuse_json(
+    base_path: &str,
+    gpu_index: usize,
+    total: usize,
+    data: &FuseJson<'_>,
+) -> std::io::Result<()> {
+    let path = fuse_json_path(base_path, gpu_index, total);
     let mut s = String::new();
     s.push_str("{\n");
     s.push_str("  \"schema\": \"nvuu-ssdiag-fuse/1\",\n");
@@ -23555,6 +23977,192 @@ mod tests {
                 .map(|(_, v)| *v)
                 .unwrap_or_else(|| base(off))
         }
+    }
+
+    #[test]
+    fn unlock_json_escapes_device_names() {
+        assert_eq!(json_escape("GPU \"新\"\\\n\r\t\0\x08\x1f"), r#"GPU \"新\"\\\n\r\t\u0000\u0008\u001f"#);
+    }
+
+    #[test]
+    fn unlock_json_requires_consistent_final_readback() {
+        for boot0 in [0xb720_00a1, 0x1970_00a1] {
+            let mut gpu = UnlockGpu { boot0: Some(boot0), ..Default::default() };
+            gpu.record_feat(0xffff_ff8f, 0, 0, 1);
+            assert_eq!(gpu.status(), "locked");
+            gpu.record_feat(u32::MAX, 0x8888_8888, 0, 0);
+            assert_eq!(gpu.status(), "partial");
+            gpu.record_feat(u32::MAX, 0x8888_8888, 8, 1);
+            assert_eq!(gpu.status(), "partial");
+            gpu.record_feat(u32::MAX, 0x8888_8888, 8, 0xbadf_5040);
+            assert_eq!(gpu.status(), "unknown");
+            gpu.record_feat(0xbadf_5040, 0x8888_8888, 8, 0);
+            assert_eq!(gpu.status(), "unknown");
+            gpu.record_feat(u32::MAX, 0x8888_8888, 8, 0x0800_0000);
+            assert_eq!(gpu.status(), "unlocked");
+            gpu.record_feat(u32::MAX, 0x8888_8888, 8, 0);
+            let doc = unlock_json_document(&[gpu]);
+            assert!(doc.contains(r#""status": "unlocked""#));
+            assert!(doc.contains(r#""feat_plm": "0xffffffff""#));
+            assert!(doc.contains(r#""ss1": "0x00000008""#));
+        }
+    }
+
+    #[test]
+    fn unlock_json_tu11x_uses_shadows_even_with_factory_ss() {
+        for boot0 in [0x1680_00a1, 0x1670_00a1] {
+            let mut gpu = UnlockGpu { boot0: Some(boot0), ..Default::default() };
+            gpu.record_feat(0xffff_ff8f, 0, 2, 1);
+            assert_eq!(gpu.status(), "unknown");
+            gpu.tu11x = Some(tu11x_fuse_state(&tu11x_fake_regs(&[])));
+            assert_eq!(gpu.status(), "unlocked");
+            gpu.tu11x = Some(tu11x_fuse_state(&tu11x_fake_regs(&[(TU11X_XP3G_OVR0, 0)])));
+            assert_eq!(gpu.status(), "partial");
+            gpu.tu11x = Some(tu11x_fuse_state(&tu11x_fake_regs(&[
+                (TU11X_OPT_SM_SPEED_SELECT_START, 0xbadf_5040),
+            ])));
+            assert_eq!(gpu.status(), "unknown");
+        }
+    }
+
+    #[test]
+    fn unlock_json_omits_lower_bounds_and_unreadable_tpc_counts() {
+        for (mask, status) in [(0xbadf_5040, 0), (u32::MAX, 0), (0, 0xbadf_5040)] {
+            let scan = read_tpc_scan(&|off| match off {
+                0 => 0xb740_00a1,
+                AMPADA_STATUS_OPT_GPC => mask,
+                TPC_STATUS_BASE => status,
+                _ => 0,
+            });
+            let doc = unlock_json_document(&[UnlockGpu {
+                boot0: Some(scan.boot0), active_tpc: scan.matrix.exact_active_tpcs(),
+                ..Default::default()
+            }]);
+            assert!(doc.contains(r#""die_tpc": 24"#));
+            assert!(doc.contains(r#""active_tpc": null"#));
+            assert!(doc.contains(r#""tpc_exact": false"#));
+        }
+    }
+
+    #[test]
+    fn unlock_json_includes_every_selected_gpu_and_prefers_boot0() {
+        let scan = read_tpc_scan(&ga104_2487_tpc_rd);
+        let gpu = UnlockGpu {
+            bdf: Some((1, 0, 0)), device: Some(0x2488),
+            subsys: subsys_from(r"PCI\VEN_10DE&DEV_2488&SUBSYS_138B196E"),
+            boot0: Some(scan.boot0), active_tpc: scan.matrix.exact_active_tpcs(),
+            name: Some("A \"GPU\"".into()), bar1_mib: Some(16384), ..Default::default()
+        };
+        let skipped = UnlockGpu { device: Some(0x1f07), ..Default::default() };
+        let doc = unlock_json_document(&[gpu, skipped]);
+        assert!(doc.contains(r#""schema": "nvuu-unlock/v1""#));
+        assert_eq!(doc.matches(r#""pci_bdf":"#).count(), 2);
+        assert!(doc.contains(r#""pci_bdf": "0000:01:00.0""#));
+        assert!(doc.contains(r#""pci_id": "10de:2488""#));
+        assert!(doc.contains(r#""subsys_id": "196e:138b""#));
+        assert!(doc.contains(r#""name": "A \"GPU\"""#));
+        assert!(doc.contains(r#""pmc_boot_0": "0xb74000a1""#));
+        assert!(doc.contains(r#""arch": "ga104""#));
+        assert!(doc.contains(r#""bar1_mib": 16384"#));
+        assert!(doc.contains(r#""active_tpc": 14"#));
+        assert!(doc.contains(r#""tpc_exact": true"#));
+        assert!(doc.contains(r#""pci_id": "10de:1f07""#));
+        for key in ["subsys_id", "bar1_mib", "stock_tpc", "pmc_boot_0", "active_tpc"] {
+            assert!(doc.contains(&format!("\"{key}\": null")));
+        }
+    }
+
+    #[test]
+    fn unlock_json_cli_accepts_both_forms_and_requires_a_path() {
+        let parse = |arg: &str, next: Option<&str>| {
+            parse_unlock_json(arg, &mut next.map(str::to_owned).into_iter())
+        };
+        assert_eq!(parse("--unlock-json", Some("-")).unwrap(), "-");
+        assert_eq!(parse("--unlock-json=card.json", None).unwrap(), "card.json");
+        assert_eq!(parse("--unlock-json=-", None).unwrap(), "-");
+        assert!(parse("--unlock-json=", None).is_err());
+        for next in [None, Some(""), Some("  "), Some("--cmp40hx-gen3")] {
+            assert!(parse("--unlock-json", next).is_err());
+        }
+    }
+
+    #[test]
+    fn unlock_json_cli_refuses_conflicts_and_standalone_modes() {
+        let path = Some("card.json");
+        assert!(validate_json_output_flags(Some("./card.json"), path, false, false).is_err());
+        assert!(validate_json_output_flags(Some("a/../card.json"), path, false, false).is_err());
+        assert!(validate_json_output_flags(None, path, true, false).is_err());
+        assert!(validate_json_output_flags(None, path, false, true).is_err());
+        let json = validate_json_output_flags(None, path, false, false).unwrap();
+        assert!(validate_cmp40hx_gen3_flags(
+            true, false, false, false, false, false, false, false, false, false, false, json, false
+        ).is_err());
+        assert!(validate_raw_io_flags(
+            true, false, true, false, false, false, false, false, false, false, json, false, false, false
+        ).is_err());
+        for (pu, pmu, pr, pc) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
+        ] {
+            assert!(validate_pascal_standalone_json_conflict(pu, pmu, pr, pc, true).is_err());
+            assert!(validate_pascal_standalone_json_conflict(pu, pmu, pr, pc, false).is_ok());
+        }
+    }
+
+    #[test]
+    fn capture_feat_readback_uses_real_register_tables() {
+        let cases = [
+            ("turing", &FEAT_TURING[..], 0x1620_00a1, "READOUT", "unlocked"),
+            ("ampere", &FEAT_AMPADA[..], 0xb720_00a1, "READOUT_1", "unlocked"),
+            ("ada", &FEAT_AMPADA[..], 0x1970_00a1, "READOUT_1", "unlocked"),
+            ("blackwell", &FEAT_BLACKWELL[..], 0x1b60_00a1, "READOUT_1", "unknown"),
+        ];
+        for (fam, regs, boot0, readout_key, expected_status) in cases {
+            let find = |name: &str| regs.iter().find(|(n, _)| *n == name).unwrap().1;
+            let (plm_off, ss0_off, ss1_off, ro_off) =
+                (find("PLM"), find("SS0"), find("SS1"), find(readout_key));
+            let mut row = UnlockGpu { boot0: Some(boot0), active_tpc: Some(14), ..Default::default() };
+            let ok = capture_feat_readback(
+                fam,
+                regs,
+                &|off| match off {
+                    0 => boot0,
+                    x if x == plm_off => u32::MAX,
+                    x if x == ss0_off => SS0_UNLOCK,
+                    x if x == ss1_off => SS1_UNLOCK,
+                    x if x == ro_off => 0,
+                    _ => 0,
+                },
+                boot0,
+                false,
+                &mut row,
+            );
+            assert!(ok, "{fam} should succeed");
+            assert_eq!(row.feat_plm, Some(u32::MAX), "{fam} feat_plm");
+            assert_eq!(row.ss0, Some(SS0_UNLOCK), "{fam} ss0");
+            assert_eq!(row.ss1, Some(SS1_UNLOCK), "{fam} ss1");
+            assert_eq!(row.readout1, Some(0), "{fam} readout1");
+            assert_eq!(row.status(), expected_status, "{fam} status");
+        }
+
+        let mut dead = UnlockGpu { boot0: Some(0xb720_00a1), active_tpc: Some(14), ..Default::default() };
+        let ok = capture_feat_readback("ampere", &FEAT_AMPADA[..], &|_| 0xbadf_5040, 0xb720_00a1, false, &mut dead);
+        assert!(!ok);
+        assert_eq!(dead.active_tpc, None);
+    }
+
+    #[test]
+    fn decode_live_bar1_mib_handles_unreadable_ctl_fallback() {
+        assert_eq!(decode_live_bar1_mib(0x10_0000_0000, u32::MAX, Some(8)), Some(256));
+        assert_eq!(decode_live_bar1_mib(0x10_0000_0000, 0xbadf_5040, Some(12)), Some(4096));
+        assert_eq!(decode_live_bar1_mib(0x10_0000_0000, u32::MAX, None), None);
+        assert_eq!(decode_live_bar1_mib(0x10_0000_0000, 0, Some(14)), Some(16384));
+        assert_eq!(decode_live_bar1_mib(0x10_0000_0000, 0x0000_0d00, Some(8)), Some(8192));
+        assert_eq!(decode_live_bar1_mib(0, 0x0000_0d00, Some(8)), None);
+        assert_eq!(decode_live_bar1_mib(0x10_0000_0000, 0x0000_1800, Some(24)), None);
+        assert_eq!(decode_live_bar1_mib(0x10_0000_0000, 0x0000_1f00, Some(10)), Some(1024));
     }
 
     #[test]

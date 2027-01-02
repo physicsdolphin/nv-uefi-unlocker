@@ -173,6 +173,8 @@ Secure Boot, imzalama, shim/MOK ve diğer önyükleme seçenekleri sistemden sis
 
 Windows'ta `ssdiag-x86_64-windows.exe` aracı ayrı bir GitHub Release dosyası olarak sunulur; her zaman ZIP arşivinin içinde bulunmayabilir. İlgili sürümün Releases bölümünden indirin. Projenin belgesinde belirtilen tanılama komutlarını kullanın.
 
+GPU durumunu [`ssdiag --unlock-json unlock.json`](tools/ssdiag/README.md#export-unlock-status---unlock-json) ile dışa aktarın, [nvbench](https://github.com/Skyworks-Neo/nvoc/releases) ile karşılaştırma testi yapın ve sonuçları [bench.skyw.top](https://bench.skyw.top) üzerinde görüntüleyin.
+
 Linux'ta kaynak kod deposundan şu komutla tanılama yapılabilir:
 
 ```bash

@@ -332,6 +332,8 @@ the GPU/firmware; signing stays with `signtool`/`sbsign`. Build:
 
 This tool unlocks Tensor compute performance. [nvoc](https://github.com/Skyworks-Neo/nvoc) provides in-OS power, voltage and overclocking controls; the two can be combined.
 
+Export per-GPU status with [`ssdiag --unlock-json unlock.json`](tools/ssdiag/README.md#export-unlock-status---unlock-json), benchmark with [nvbench](https://github.com/Skyworks-Neo/nvoc/releases), and view results at [bench.skyw.top](https://bench.skyw.top).
+
 1. Unlock with this tool, verify the in-OS state and record a baseline.
 2. Follow the [nvoc documentation](https://github.com/Skyworks-Neo/nvoc#readme) for controls supported by your GPU. The kmd power-wall unlock works on mobile GPUs; its performance effects on 10/20-series desktop cards remain unverified. `set-volt-rail-limit` voltage-wall control applies to 10-series and newer GPUs.
 3. Compare the same workload with [cli-stressor-cuda-rs](https://github.com/Skyworks-Neo/nvoc/tree/main/cli-stressor-cuda-rs), monitoring power, Hot Spot and throttle reasons.

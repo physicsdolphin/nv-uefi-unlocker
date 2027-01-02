@@ -675,6 +675,56 @@ A `badf*` gate read (for example `0xbadf1100`, UNDECODED) is reported as
 `UNREADABLE` in red, not `CLOSED`: OS-side readback poison is not a hardware
 closed PLM, and the EFI handoff readback is authoritative for those gates.
 
+### Export unlock status (`--unlock-json`)
+
+```text
+ssdiag --unlock-json unlock.json
+ssdiag --select 10de:2488 --unlock-json=-
+```
+
+The export is read-only unless `--reapply` is passed, and writes one
+`nvuu-unlock/v1` document with a `gpus` array for all selected cards. Use a new
+file or `-` for JSON on stdout and diagnostics on stderr. The probe skips
+automatic wake and BAR0 recovery. If you also request `--reapply`, the report
+samples the final readback together after the write. `--unlock-json` conflicts
+with standalone modes including `--dry-run`, `--inventory`, `--safeboot-*`,
+`--cmp40hx-gen3`, `--raw-io`, `--raw-watch`, `--pascal-unlock`,
+`--pascal-unlock-clear`, `--pascal-reset-default`, `--pascal-pmu-dmem-dump`,
+`--pascal-pmu-imem-dump`, `--target-offset`/`--value`, `--bar1-scan-write`, and
+`--fuserows`.
+
+Top-level fields:
+
+- `schema`: always `"nvuu-unlock/v1"`.
+- `tool`: always `"ssdiag"`.
+- `version`: `ssdiag` package version string.
+- `gpus`: array of per-GPU objects in discovery order.
+
+Per-GPU fields (missing or unreadable values are `null`):
+
+- `pci_bdf`: normalized BDF string with a fixed `0000:` domain prefix (for example `"0000:01:00.0"`).
+- `pci_id`: lowercase `10de:<device>` string.
+- `subsys_id`: lowercase `<vendor>:<device>` subsystem ID (converted from Windows `SUBSYS_<dev><ven>`), or `null` when absent/`00000000`/`FFFFFFFF`.
+- `arch`: lowercase die name when matched via `PMC_BOOT_0` (for example `"ga104"`, `"tu106"`, `"gp106"`), falling back to the detected family name.
+- `name`: adapter display name from Windows inventory.
+- `pmc_boot_0`: 8-hex-digit `PMC_BOOT_0` value (`"0x..."`), or `null`.
+- `feat_plm`: 8-hex-digit FEAT `PLM` register value (`0xffffffff` means open on Turing/Ampere/Ada), or `null` when poisoned/unreadable.
+- `ss0`: 8-hex-digit FEAT `SS0` register value, or `null` when poisoned/unreadable.
+- `ss1`: 8-hex-digit FEAT `SS1` register value, or `null` when poisoned/unreadable.
+- `readout1`: 8-hex-digit `READOUT` (Turing) or `READOUT_1` (Ampere/Ada/Hopper/Blackwell) register value, or `null` when poisoned/unreadable. Bits `[26:0]` encode the active rate-limit state; `0` means no rate limit bits remain set.
+- `bar1_mib`: live BAR1 aperture in MiB decoded from ECAM `0xbc0` (when readable and index is in `1..23`) with fallback to the PCIe ReBAR capability current size index (`0..23`), or `null` when BAR1 base is `0` or neither index is valid.
+- `status`: `"unlocked"`, `"partial"`, `"locked"`, or `"unknown"`.
+  - Turing (non-TU11x)/Ampere/Ada: `"unlocked"` when `feat_plm == 0xffffffff`, `ss0 == 0x88888888`, `ss1 == 0x00000008`, and `readout1 & 0x07ffffff == 0`; `"partial"` when any of `feat_plm == 0xffffffff`, `ss0 == 0x88888888`, or `ss1 == 0x00000008` holds without meeting all four conditions; `"locked"` when all four are readable and none of those match; `"unknown"` when any of the four is missing/unreadable.
+  - TU116/TU117 (`is_tu11x_die`): evaluated from the fuse-shadow and Gen3 policy checks (`tu11x_fuse_state`): `"unlocked"` when `unlocked()` passes, `"unknown"` when unreadable or missing, `"partial"` when either shadow or Gen3 policy passes, otherwise `"locked"`.
+  - All other families (including Pascal, Hopper, and Blackwell): `"unknown"`.
+- `die_tpc`: full die TPC count from the known die table, or `null` when unknown.
+- `stock_tpc`: always `null` because `ssdiag` has no factory SKU TPC baseline table.
+- `active_tpc`: exact live TPC count only when `die_tpc` is known and every GPC status read succeeded without poison; otherwise `null`.
+- `tpc_exact`: `true` iff `active_tpc` is non-`null`.
+
+For benchmarks, see [nvbench releases](https://github.com/Skyworks-Neo/nvoc/releases)
+and [bench.skyw.top](https://bench.skyw.top). ssdiag uploads nothing.
+
 ## CMP 40HX OS-side PCIe Gen3 activation (`--cmp40hx-gen3`)
 
 This is the user-mode half of the CMP 40HX (`10de:1f0b`, TU106) PCIe Gen3

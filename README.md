@@ -328,6 +328,8 @@ GPU/固件；签名仍由 `signtool`/`sbsign` 完成。构建：
 
 本工具解除 Tensor 计算性能限制；[nvoc](https://github.com/Skyworks-Neo/nvoc) 在系统内提供功耗、电压和超频控制，两者可以叠加。
 
+用 [`ssdiag --unlock-json unlock.json`](tools/ssdiag/README.md#export-unlock-status---unlock-json) 导出各卡状态，用 [nvbench](https://github.com/Skyworks-Neo/nvoc/releases) 跑分，在 [bench.skyw.top](https://bench.skyw.top) 查看结果。
+
 1. 先完成本工具的解锁，在系统内确认状态并记录基准。
 2. 按 [nvoc 文档](https://github.com/Skyworks-Neo/nvoc#readme)选择适用于显卡的控制方式。kmd 功耗墙解锁在移动端可用，10/20 系桌面卡的效果尚待验证；`set-volt-rail-limit` 的电压墙控制适用于 10 系及之后 GPU。
 3. 用 [cli-stressor-cuda-rs](https://github.com/Skyworks-Neo/nvoc/tree/main/cli-stressor-cuda-rs) 在相同负载下对比，监控功耗、Hot Spot 和限频原因。
