@@ -1,0 +1,153 @@
+===== ssdiag inventory v0.9.14 (read-only; no admin, no driver) =====
+OS:      Windows 11 23H2 build 22631.4169
+CPU:     AMD Ryzen 7 4800H with Radeon Graphics          (family 23 model 0x60 stepping 1, 8 cores / 16 threads)
+BOARD:   MECHREVO Jiaolong Series GK5NR0O (board: MECHREVO GK5NR0O)
+BIOS:    N.1.20MRV15 (12/18/2020)
+CHASSIS: laptop/portable (SMBIOS chassis type 10)
+RAM: 15788 MiB physical, 2 SMBIOS slots
+RAM SLOT: DIMM 0 8192 MiB @ 3200 MT/s (Unknown GKE800SO102408-3200)
+RAM SLOT: DIMM 0 8192 MiB @ 3200 MT/s (Unknown GKE800SO102408-3200)
+DISK: #0 Samsung SSD 970 EVO Plus 1TB - 931.5 GiB  GUID=<redacted>
+DISK: #1 TOPMORE Gemini - 1907.7 GiB  GUID=<redacted>
+DISK: #2 SSK  SCSI Disk Device - 476.9 GiB  GUID=<redacted>
+PART: disk 0 @ 1 MiB size 100 MiB (no letter) FAT32 free 42 MiB / 96 MiB  part1 GUID=<redacted>
+PART: disk 0 @ 117 MiB size 830.5 GiB Y: NTFS free 52.2 GiB / 830.5 GiB  part3 GUID=<redacted>
+PART: disk 0 @ 830.6 GiB size 100.0 GiB Z: NTFS "22631.6649" free 1.7 GiB / 99.9 GiB  part5 GUID=<redacted>
+PART: disk 0 @ 930.6 GiB size 901 MiB (no letter) NTFS free 422 MiB / 901 MiB  part4 GUID=<redacted>
+PART: disk 1 @ 1 MiB size 1005.1 GiB D: NTFS free 243.9 GiB / 1005.1 GiB  part1 GUID=<redacted>
+PART: disk 1 @ 1005.1 GiB size 100.7 GiB C: NTFS "系统" free 38.1 GiB / 100.7 GiB  part2 GUID=<redacted>
+PART: disk 1 @ 1105.9 GiB size 801.2 GiB E: NTFS free 801.1 GiB / 801.2 GiB  part3 GUID=<redacted>
+PART: disk 1 @ 1907.2 GiB size 300 MiB (no letter) FAT32 free 254 MiB / 296 MiB  part4 GUID=<redacted>
+PART: disk 2 @ 1 MiB size 275.9 GiB H: NTFS "BIWIN" free 107.6 GiB / 275.9 GiB  part1 GUID=<redacted>
+PART: disk 2 @ 275.9 GiB size 1.0 GiB F: FAT32 "NVUNLOCK" free 998 MiB / 1020 MiB  part2 GUID=<redacted>
+PART: disk 2 @ 276.9 GiB size 199.9 GiB I: ?  part3 GUID=<redacted>
+PCI DEV: AMD PSP 10.0 Device (1022:15df)
+PCI DEV: AMD Radeon(TM) Graphics (1002:1636)
+PCI DEV: AMD SMBus (1022:790b)
+PCI DEV: High Definition Audio 控制器 (1022:15e3)
+PCI DEV: High Definition Audio 控制器 (10de:10f9)
+PCI DEV: Intel(R) Wi-Fi 6 AX200 160MHz (8086:2723)
+PCI DEV: NVIDIA GeForce RTX 2060 (10de:1f15)
+PCI DEV: NVIDIA USB Type-C Port Policy Controller (10de:1adb)
+PCI DEV: PCI Express 根端口 (1022:1633)
+PCI DEV: PCI Express 根端口 (1022:1634)
+PCI DEV: PCI Express 根端口 (1022:1635)
+PCI DEV: PCI 标准 ISA 桥 (1022:790e)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1448)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1449)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:144a)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:144b)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:144c)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:144d)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:144e)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:144f)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1630)
+PCI DEV: PCI 标准主机 CPU 桥 (1022:1632)
+PCI DEV: Realtek PCIe GbE Family Controller (10ec:8168)
+PCI DEV: 标准 NVM Express 控制器 (144d:a808)
+PCI DEV: 标准 NVM Express 控制器 (1dbe:5220)
+PCI DEV: 符合 USB xHCI 的主机控制器 (1022:1639)
+PCI DEV: 符合 USB xHCI 的主机控制器 (10de:1ada)
+GPU 1: NVIDIA GeForce RTX 2060
+GPU 1 PCI: 10de:1f15 SUBSYS 11001D05 BDF 01:00.0
+GPU 1 family: tu10x (Turing) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 90.06.5c.00.12 (nvapi)
+GPU 1 driver: 32.0.16.2147 (621.47), dated 11-28-2026; EnableGpuFirmware = 1 (GSP firmware mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = 0 (suppressed) - the driver will not park this card; the unlock-retaining shape (#254/#266)
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000099
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = OFF
+PLATFORM: core isolation (HVCI)       = OFF
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI fallback decides when SDEV is present)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: no USB4 devnodes enumerated
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: laptop chassis - the volatile unlock can drop on sleep/RTD3/MUX events; note the display mode (hybrid vs dGPU-direct) when reporting (FAQ: losing the unlock)
+transport: pmxdrv
+1 NVIDIA GPU function(s) discovered
+===== GPU 1/1: PCI\VEN_10DE&DEV_1F15&SUBSYS_11001D05&REV_A1\4&20006A0F&0&0009 =====
+ranges:
+  0xb0000000-0xbfffffff (256 MiB)
+  0xc0000000-0xc1ffffff (32 MiB)
+  0xfb000000-0xfbffffff (16 MiB)
+config-space ReBAR (bus 1 dev 0 fn 0): cap @0x0bb0 - 3 resizable BAR(s)
+  BAR0 supported [16M] current 16 MiB (size_idx 4)
+  BAR1 supported [256M/128M/64M] current 256 MiB (size_idx 8)
+  BAR3 supported [32M] current 32 MiB (size_idx 5)
+config-space link caps (bus 1 dev 0 fn 0): LnkCap max Gen3 x16 | LnkSta Gen3 x8 (downgraded) | LnkCap2 [Gen1,Gen2,Gen3] | LnkCtl2 TLS Gen3 | raw lnkcap=0x01454d03 lnkctl/sta=0x10830040 lnkcap2=0x0000000e lnkctl2/sta2=0x001f0003
+  ECAM[diag] 01:00.0 ID=0x1f1510de CMD=0x0006(MEM=1 BME=1) STA=0x0010 CLASS=0x0300 BAR0=0xfb000000(32b) PMCSR=0x0008(D0,NSR=1) LnkCtl=0x0040 LnkSta=0x1083
+  ECAM[diag] upstream 00:01.1 ID=0x16331022 CMD=0x0407(MEM=1 BME=1) STA=0x0010 CLASS=0x0604 BAR0=0x00000000(32b) PMCSR=0x0000(D0,NSR=0) LnkCtl=0x0040 LnkSta=0xf083
+config-space link caps (upstream port bus 0 dev 1 fn 1): LnkCap max Gen3 x8 DLLLARC+ | LnkSta Gen3 x8 | LnkCap2 [Gen1,Gen2,Gen3] | LnkCtl2 TLS Gen3 | raw lnkcap=0x01737083 lnkctl/sta=0xf0830040 lnkcap2=0x0000000e lnkctl2/sta2=0x001f0003
+XVE-RESET (config 0x700): = 0x00020ffe bit17=1 (coupling bit set)
+POWER: card PMCSR = D0 (0x0008)
+POWER: root port 00:01.1 VEN_1022&DEV_1633 PMCSR = D0 (0x0000) -> rail intact (only D3cold of the port runs _OFF)
+POWER: RTD3 policy = 0 (suppressed)
+PLATFORM-BRIDGE: 00:01.1 covers 01-01 NP 0xfb000000-0xfc0fffff PF 0xb0000000-0xc20fffff
+PLATFORM-REBAR: GPU 01:00.0 usable FB 6144 MiB (LOCAL_MEMORY_RANGE 0x00000307) needs_rebar=yes (live BAR1 256 MiB vs usable FB 6144 MiB; target pair 13/7 = 8192 MiB)
+PLATFORM-REBAR: GPU 01:00.0 can_rebar=no (target rung 13/7 not advertised in mask 0x00001c00, top size_idx 8); recommend_auto=no
+BAR0: 0xfb000000
+--- core/debug block ---
+  PMC_BOOT_0             0x00000000= 0x166000a1
+  GFW_PLM                0x00118128= 0xffffff8f
+  WPR2_LO                0x001fa824= 0x017ce000
+  WPR2_HI                0x001fa828= 0x017fee00
+  GSP_CPUCTL             0x00110100= 0x00000010
+  SEC2_CPUCTL            0x00840100= 0x00000020
+  SEC2_MBOX0             0x00840040= 0x00000000
+  SEC2_MBOX1             0x00840044= 0x00000000
+CANARY_A/B (loader-written)  = 0x00000000/0x00000000 -> cleared
+--- FEAT cluster (Turing) ---
+  turing 0x4096xx      PLM       0x00409650= 0xffffff8f (closed (stock))
+  turing 0x4096xx      SS0       0x00409664= 0x00743040
+  turing 0x4096xx      READOUT   0x00409668= 0x00400080
+  turing 0x4096xx      SS1       0x0040966c= 0x00000007
+--- turing fuse bank (0x21000 base) ---
+  fusectl    FUSECTRL                   0x00021000= 0xc0040000
+  fusectl    EN_SW_OVERRIDE             0x00021040= 0x00000000
+  fusectl    FUSECTRL_PLM               0x000210f8= 0xffffffff (OPEN)
+  fusectl    FUSEOPT_PLM                0x000210fc= 0xffffffff (OPEN)
+  sec-alias  PRIV_SEC_EN                0x00021434= 0x00000001
+  opt-dis    FEATURE_FUSES_OVERRIDE_DISABLE 0x000213f0= 0x00000000
+  tpc-def    TPC_GPC0_DEFECTIVE         0x000215c8= 0x00000000
+  tpc-def    TPC_GPC1_DEFECTIVE         0x00021508= 0x00000000
+  tpc-def    TPC_GPC2_DEFECTIVE         0x0002150c= 0x00000000
+  cp-shadow  TPC_GPC0_DISABLE_CP        0x00021230= 0x00000000
+  cp-shadow  TPC_GPC1_DISABLE_CP        0x00021504= 0x00000000
+  cp-shadow  TPC_GPC2_DISABLE_CP        0x000215f4= 0x00000000
+  TPC_GPC        0x00021c38 0x00000001 0x00000001 0x00000001 0x0000003f 0x0000003f 0x0000003f
+  devid      PCIE_DEVIDA                0x000214d8= 0x00001f15
+--- topology ---
+  GR_TOPO_409604 0x00409604 = 0x06030003 (gpc_count=3)
+  PTOP topology 0x00022430 = GPC=3 TPC/GPC=6
+  DIE topology: TU106 = 3 GPC x 6 TPC x 2 SM (full die)
+  STATUS_OPT_GPC 0x00021c1c = 0x00000038 active_gpc=3/3
+  GPC fuse masks: OPT_GPC_DISABLE 0x00021350 = 0x00000000  OPT_GPC_DEFECTIVE 0x000215c4 = 0x00000000
+  RING_ENUM_GPC 0x00120078 = 0x00000003 count=3
+  GR_UNIT_TPC sum=15  STATUS_OPT_TPC_GPC active=15/18 (MATCH)
+  TOPO CHECK: consistent
+--- turing one-shot pipeline check (read-only) ---
+  [FAIL] SS: FEAT_PLM=0xffffff8f SS0=0x00743040 SS1=0x00000007 READOUT=0x00400080
+  [FAIL] PLM gates (0/8 OPEN, 1 UNREADABLE, 7 CLOSED)
+  TPC die: TU106 (PMC_BOOT_0=0x166000a1 die=0x166; 3 GPC x 6 TPC x 2 SM = 18 TPC / 36 SM full die)
+  [FAIL] TPC reverse shadow: active_tpcs=15 active_sms=30 (EN_SW_OVERRIDE=0x00000000; TU106 full-die baseline 36 SM)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000001  0x00000001  0x00000000  0x00000000  0x00000000
+      STAT_GPC=0x00000038
+      PTOP_FS_STATUS(0x022470)=0x0000001d
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC2  [OFF] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  total: 15/18 TPC active = 30/36 SM (TU106: 3 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 3 fuse/OFF (yellow), 0 RECONF (orange), 0 protected defect DEF
+  [FAIL] ReBAR: BAR1 base=0xb0000000 aperture=256 MiB live_idx=8
+VERDICT [turing]: NOT_UNLOCKED
+CANARY: cleared + SS gone - a reset hit this boot after the EFI handoff (expected anonymous relock)
+driver service removed (remove-when-done)

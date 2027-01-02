@@ -1,0 +1,112 @@
+[    156ms] INFO : loader::logging: log file \loader.log opened on boot volume
+[    416ms] INFO : loader::logging: nv-uefi-unlocker v2.3.0-rc7 (tx builds carry the gated transaction; readonly = console output only)
+[    418ms] INFO : loader::logging: CONSOLE: console = auto - slow-GOP auto detection armed (median > 100 ms/line over 16 mirrored console lines switches the mirror off; file log continues)
+[    420ms] INFO : loader: BOOT: logger init returned, main continuing
+[    421ms] INFO : loader: ULTRAFAST: \tx-ultrafast.txt present - diagnostic probes skipped; quiet + no-canary + marker-only flush folded in; verdict readbacks unchanged
+[    423ms] INFO : loader::config: INI: \tx.ini present and honored; marker files remain valid for every arm not set here (docs/tx-ini.md)
+[    425ms] INFO : loader: BOOT: diag7 log-commit=0 (0=v2.1.9 default, 1=+marker Close, 2=+create Close; auto-degrades to 0 if the reopen chain refuses)
+[    436ms] INFO : loader: QUIET: quiet profile on (\tx-quiet.txt or \tx-ultrafast.txt) - console shows verdict lines only; every line still lands in \loader.log
+[    438ms] INFO : loader: WATCHDOG: disabled
+[    439ms] INFO : loader::banner: ==================================================
+[    439ms] INFO : loader::banner:  nv-uefi-unlocker v2.3.0-rc7 (built Fri 2027-01-01 02:32:55 +08:00)
+[    440ms] INFO : loader::banner:  ** TX BUILD: CONTAINS GPU-WRITE PATHS **
+[    450ms] INFO : loader::banner: PROMPT: PRESS SPACE or ENTER to CONTINUE; other key / 30s no-key = ABORT (unlocks NOTHING)
+[    452ms] INFO : loader::banner: PROMPT: armed \i_know_what_i_am_doing.txt = 5s auto-run, any key aborts; multi-GPU: all supported cards in order, \tx-select-bdf.txt (bb:dd.f) pins one; failure = emergency FLR (next card still runs)
+[    478ms] INFO : loader::banner: ==================================================
+[    478ms] INFO : loader::banner: PHASE: CONFIRM
+[    501ms] INFO : loader::chainload: EARLY: reconnect pass over 26 PciIo handles (NVIDIA display skipped)
+[    502ms] INFO : loader::chainload: EARLY: reconnect skipped on NVIDIA display Handle(0x6ddc2698)
+[    600ms] INFO : loader::chainload: EARLY: reconnect pass done
+[    608ms] INFO : loader: FLUSH: ultrafast - count-based flush off (stage-marker lines only)
+[    617ms] INFO : loader::keywait: INPUT-SETTLE: ConIn reset ok
+[    621ms] INFO : loader::keywait: INPUT-SETTLE: drained 0 buffered key(s)
+[    925ms] INFO : loader::keywait: INPUT-SETTLE: settle done after 300 ms, discarded 0 key(s), quiet 300 ms, 0 swallowed after suppression
+[    933ms] INFO : loader::preflight: PREFLIGHT: CSM not detected (pure UEFI boot)
+[    933ms] INFO : loader: CONFIRM: no armed marker - Space/Enter/30s confirm semantics
+[   2540ms] INFO : loader::keywait: CONFIRM: Space pressed, proceeding
+[   2544ms] INFO : loader::pci: PHASE: ENUMERATE (read-only)
+[   2565ms] INFO : loader::pci: ENUMERATE: 26 PciIo handles
+[   2565ms] INFO : loader::pci: PORT-DIAG: 0000:00:01.0 buses=0x00010100 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(61697) lnkcap=Some(41050373) bcr=Some(16) | D0 ldis=0 LA=1 spd=x1 w=x16 secbus=0x01
+[   2565ms] INFO : loader::pci: PORT-DIAG: 0000:00:06.0 buses=0x00020200 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(28739) lnkcap=Some(91381828) bcr=Some(16) | D0 ldis=0 LA=1 spd=x3 w=x4 secbus=0x02
+[   2566ms] INFO : loader::pci: PORT-DIAG: 0000:00:1a.0 buses=0x00030300 pmcsr=Some(8) lnkctl=Some(3) lnksta=Some(4097) lnkcap=Some(426855492) bcr=Some(16) | D0 ldis=0 LA=0 spd=x1 w=x0 secbus=0x03
+[   2566ms] INFO : loader::pci: PORT-DIAG: 0000:00:1c.0 buses=0x00040400 pmcsr=Some(8) lnkctl=Some(3) lnksta=Some(4097) lnkcap=Some(24202259) bcr=Some(16) | D0 ldis=0 LA=0 spd=x1 w=x0 secbus=0x04
+[   2566ms] INFO : loader::pci: PORT-DIAG: 0000:00:1c.2 buses=0x00050500 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(28690) lnkcap=Some(57884691) bcr=Some(16) | D0 ldis=0 LA=1 spd=x2 w=x1 secbus=0x05
+[   2566ms] INFO : loader::pci: PORT-DIAG: 0000:00:1d.0 buses=0x00060600 pmcsr=Some(8) lnkctl=Some(3) lnksta=Some(4097) lnkcap=Some(259083300) bcr=Some(16) | D0 ldis=0 LA=0 spd=x1 w=x0 secbus=0x06
+[   2566ms] INFO : loader: GOP-PROBE: ultrafast - skipped
+[   2566ms] INFO : loader::preflight: PREFLIGHT: ReBAR is optional tuning - the unlock does not require it (per-GPU cap details above)
+[   2566ms] INFO : loader: SAMPLE: ultrafast - skipped
+[   3219ms] INFO : loader::chainload: CHAIN-PRE: no preload arm (marker or tx.ini) - preload is opt-in since #198, legacy chain path
+[   3451ms] INFO : loader::acpi_widen: ACPI-WIDEN: armed - auto window (Stage C research arm; actual active NVIDIA ReBAR demand per GPU + sibling-relocation headroom; first naturally aligned free slot from runtime route/occupancy facts; volatile, replay-per-boot)
+[   3460ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-select-bdf.txt absent
+[   3469ms] INFO : loader::acpi_widen: ACPI-WIDEN: target 0000:01:00.0 vendor 0x10de device 0x1f08
+[   3479ms] INFO : loader::acpi_widen: ACPI-WIDEN: PROM identity gate not configured (\tx-prom-sha256.txt absent)
+[   3479ms] INFO : loader::acpi_widen: ACPI-WIDEN: AUTO target 0000:01:00.0 usable FB 6144 MiB (LOCAL_MEMORY_RANGE) -> ReBAR rung 13/7 demand 0x200000000 (8192 MiB)
+[   3482ms] INFO : loader::acpi_widen: ACPI-WIDEN: DSDT DSDT #11 len=653946 sha256 63e5acdd10ca48a5; bus \_SB.PC00 _CRS is a zero-arg Method at offset 0xdf40; private names free; rename _CRS -> WCRS
+[   3482ms] INFO : loader::acpi_widen: ACPI-WIDEN: FACP preferred PM profile 1 -> desktop/unspecified
+[   3482ms] INFO : loader::acpi_widen: ACPI-WIDEN: memory map memory_end=0x680000000 reserved/unusable ranges=8 mmio ranges=6
+[   3597ms] INFO : loader::acpi_widen: ACPI-WIDEN: existing _CRS (target bus 0000:01) method evaluated (root \_SB_.PC00, 16 mem / 1 qword, template_clean=true, osys_override=Some(2015) used=false, steps=1743)
+[   3597ms] INFO : loader::acpi_widen: ACPI-WIDEN: REFUSED - platform already exposes a validated >4 GiB _CRS window [0x4000000000,0x7fffffffff] (prefetchable=false) - not the A4G-less case; zero writes
+[   3626ms] INFO : loader::tx: TX-ROOT-DIR: ultrafast - skipped (stick-content dump is diagnostic-only)
+[   3626ms] INFO : loader: TX: ===== target 1/1: 10de:1f08 @ 0000:01:00.0 =====
+[   3640ms] INFO : loader: REBAR-AUTO: usable FB 6144 MiB (LOCAL_MEMORY_RANGE) -> select size_idx 13, advertise field 7 (aperture 8192 MiB, advertised top 8192 MiB; demand = max(select, advertise-top))
+[   3671ms] INFO : loader::platform: PLATFORM-ACPI: checksum status: 12 DSDT/SSDT table(s), all_ok=true
+[   3785ms] INFO : loader::platform: PLATFORM-ACPI: Medium-confidence evaluated _CRS pool Window { start: 274877906944, end: 549755813887 } joins the host aperture candidates
+[   3785ms] INFO : loader::platform: PLATFORM-WINDOW: GPU 0000:01:00.0 bus 1 chain 1 assigned pool Some(Window { start: 274877906944, end: 275180945407 }) host aperture Some(Window { start: 274877906944, end: 549755813887 }) occupancy 3 merged windows (target BAR1 Some(Window { start: 274877906944, end: 275146342399 }))
+[   3785ms] INFO : loader::platform: PLATFORM-ACPI: _CRS confidence=Medium (method evaluated (root \_SB_.PC00, 16 mem / 1 qword, template_clean=true, osys_override=Some(2015) used=false, steps=1743); validated non-prefetchable 64-bit high pool (shape/RAM/OSYS ok; Medium-confidence auto ceiling candidate)) pool Some(Window { start: 274877906944, end: 549755813887 }) - hint only; config-space/root-bridge descriptors are authoritative
+[   3785ms] INFO : loader::platform: PLATFORM-FIT: requested select 13 advertise 7 -> static select 13 advertise 7 aperture 8192 MiB fits=false limit=WindowTooSmall adv_clamped=false select_clamped=false (base 0x4000000000 factor 0x4000000000)
+[   3785ms] INFO : loader::platform: PLATFORM-FIT-OS: host aperture (EFI-visible ranges; the OS arbiter may re-place - fits=false is NOT a final verdict) -> select 13 advertise 7 aperture 8192 MiB fits=true enforceable=true limit=None place_base=Some(283467841536)
+[   3793ms] INFO : loader: TX: rebar pair arm (target size_idx 13, advertise field 7, route XVE-MMIO pair, SBR built-in) - claiming first (11-22 discipline), NO FLR, NO post-write reset; recovery = power-off (0 = that side is NOT written)
+[   4876ms] INFO : loader::tx_detach: DETACH: console mirror MUTED until reconnect
+[   4876ms] INFO : loader::tx_detach: DETACH: GOP handle Handle(0x6c0e4c98) is not on the target GPU (multi-GPU) - left untouched, its console stays alive
+[   4877ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[   4877ms] INFO : loader: REBAR: claimed (GOP off, screen dark by design from here to the Windows driver)
+[   4897ms] INFO : loader::revive: GPU-SBR: built-in rebar precondition - Secondary Bus Reset on this card's parent port (disciplined window: drivers detached, console muted, nothing unlocked)
+[   4897ms] INFO : loader::revive: GPU-SBR: pre-SBR GPU boot state WPR2 lo=0x1ffffe00 hi=0x0 GFW_BOOT=0x3ff (entry coldness check before our own SBR)
+[   4897ms] INFO : loader::revive: GPU-SBR: bookkeeping BAR3: base=0x7000 gran=32 vs config base=0x7000 gran=0 MISMATCH
+[   4917ms] INFO : loader::revive: GPU-SBR: parent port 0000:00:01.0 (sec=0x01 sub=0x01)
+[   4917ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling snapshot 0000:01:00.1 class=0x040300 cmd=0x0000 rom=0x00000000 bars=[0x83080000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000]
+[   4917ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling snapshot 0000:01:00.2 class=0x0c0330 cmd=0x0006 rom=0x00000000 bars=[0x1200000c,0x00000040,0x00000000,0x1204000c,0x00000040,0x00000000]
+[   4917ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling snapshot 0000:01:00.3 class=0x0c8000 cmd=0x0000 rom=0x00000000 bars=[0x83084000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000]
+[   4917ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:01:00.1 class=0x040300 pre_cmd=0x0000 disconnect=Ok(()) exclusive_probe=Ok(())
+[   4917ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:01:00.2 class=0x0c0330 pre_cmd=0x0006 disconnect=Ok(()) exclusive_probe=Ok(())
+[   4917ms] INFO : loader::revive: GPU-SBR: pre-SBR sibling disconnect 0000:01:00.3 class=0x0c8000 pre_cmd=0x0000 disconnect=Ok(()) exclusive_probe=Ok(())
+[   4917ms] INFO : loader::revive: GPU-SBR: SBR assert bcr 0x0010 -> 0x0050
+[   5017ms] INFO : loader::revive: GPU-SBR: SBR de-assert bcr -> 0x0010
+[   5017ms] INFO : loader::revive: GPU-SBR: post-SBR poll 1 (grace, vendor 0xffff, 0 ms): parent port buses=0x00010100 pri=0x00 sec=0x01 sub=0x01 gpu_bus=0x01 cover=true pmcsr=0x0000 lnkctl=0x0040 lnksta=0xd101 (D0 ldis=0 LA=0 DLLLA=0 LT=0 spd=x1 w=x16) lnkcap=0x02726105 bcr=0x0010 slot_cap=0x000c2580 slot_ctl=0x0000 slot_sta=0x0140
+[   5117ms] INFO : loader::revive: GPU-SBR: post-SBR vendor recovered 0x10de after 100 ms (grace: 2 poll(s), 100 ms; poll cadence 100 ms, window 10000 ms)
+[   5117ms] INFO : loader::revive: GPU-SBR: post-SBR recovery snapshot (grace, poll 2, vendor 0x10de, latency 100 ms): parent port buses=0x00010100 pri=0x00 sec=0x01 sub=0x01 gpu_bus=0x01 cover=true pmcsr=0x0000 lnkctl=0x0040 lnksta=0xf103 (D0 ldis=0 LA=1 DLLLA=1 LT=0 spd=x3 w=x16) lnkcap=0x02726105 bcr=0x0010 slot_cap=0x000c2580 slot_ctl=0x0000 slot_sta=0x0148
+[   5117ms] INFO : loader::revive: GPU-SBR: vendor read back 0x10de after 100 ms - device is alive; restoring the claim-baseline config (post-SBR internal boot settle poll follows)
+[   5117ms] INFO : loader::revive: GPU-SBR: ROM BAR restored 0x83000000 (readback 0x83000000)
+[   5117ms] INFO : loader::revive: GPU-SBR: command restored 0x0007 (readback 0x0007)
+[   5117ms] INFO : loader::revive: GPU-SBR: sibling 0000:01:00.1 config restored (readback OK): cmd=0x0000 rom=0x00000000 bars=[0x83080000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000]
+[   5117ms] INFO : loader::revive: GPU-SBR: sibling 0000:01:00.2 config restored (readback OK): cmd=0x0006 rom=0x00000000 bars=[0x1200000c,0x00000040,0x00000000,0x1204000c,0x00000040,0x00000000]
+[   5117ms] INFO : loader::revive: GPU-SBR: sibling 0000:01:00.3 config restored (readback OK): cmd=0x0000 rom=0x00000000 bars=[0x83084000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000]
+[   5217ms] INFO : loader::revive: GPU-SBR: BAR0[0] read 0x166000a1 (PMC_BOOT_0 chip identity) - MMIO alive
+[   5217ms] INFO : loader::revive: GPU-SBR: post-SBR settle poll 1 (+0 ms; 200 ms since de-assert): WPR2 lo=0x0 hi=0xe00 GFW_BOOT=0x101
+[   5317ms] INFO : loader::revive: GPU-SBR: post-SBR settle poll 2 (+100 ms; 300 ms since de-assert): WPR2 lo=0x1ffffe00 hi=0x0 GFW_BOOT=0x3ff
+[   5617ms] INFO : loader::revive: GPU-SBR: post-settle GPU boot state WPR2 lo=0x1ffffe00 hi=0x0 GFW_BOOT=0x3ff after 5 poll(s) (cold-empty-window, 600 ms since de-assert)
+[   5617ms] INFO : loader: REBAR: SBR complete, device verified alive, config restored from claim baseline
+[   6687ms] INFO : loader::tx: REBAR: BEGIN (MMIO-mirror pair via XVE, readback each; advertise field 7 (top size_idx 13), select size_idx 13 = 8192 MiB aperture)
+[   6707ms] INFO : loader::tx: REBAR: FINAL mask 0x0003fc00 -> 0x0003fc00, ctl 0x00000d01 - live override+selection handed to Windows boot enumeration
+[   6727ms] INFO : loader: SELECTOR RESULT: rebar pair written and readback-verified - dark handoff before chaining
+[   6747ms] INFO : loader::tx: CONSOLE: mirror re-enabled at handoff (detach path did not reconnect)
+[   6747ms] INFO : loader::tx: HANDOFF-OUT: ss0=0xbadf5040 ss1=0xbadf5040 readout1=0xbadf5040 feat_plm=0xbadf5040 wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=cleared(0x00000000/0x00000000) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xffffff8f ss0=0x11112002 ss1=0x00000000 readout=0x00400080 | tu10x:unlock=false ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false
+[   6767ms] INFO : loader: TX: multi-GPU pass complete (1 target(s): 1 attempted, 0 skipped - per-card verdicts above)
+[   6777ms] INFO : loader::ebswatch: EBS-WATCH: no usable GOP mode - framebuffer rows unavailable
+[   7664ms] INFO : loader::ebswatch: EBS-WATCH: commit pos0=0 write=ok pos1=99 delta=ok len=99 flush=ok
+[   7674ms] INFO : loader::ebswatch: EBS-WATCH: \tx-ebs-watch.txt present - gBS wrapped (ExitBootServices+GetMemoryMap, header CRC recomputed) patch=ok checkpoints=BEFORE+EBS armed
+[   7674ms] INFO : loader::ebswatch: EBS-WATCH: readouts - \ebs-watch.log (committed lines, budgeted) + framebuffer rows (blue=BEFORE yellow=NOTIFY green=RETURN) + POST 0x80 (0xC1/0xC2/0xD0/0xD1/0xE0|n) + 0xE9 + UART 0x3F8; no file/console writes after a successful EBS (table zeroed)
+[   7683ms] INFO : loader::chainload: PHASE: CHAIN
+[   7703ms] INFO : loader::tx: TX-ASSET-CACHE: cleared 1 entries, 0 bytes handed back to the firmware allocator
+[   7713ms] INFO : loader::chainload: CHAIN-MEMMAP: ultrafast - skipped (low-memory forensics dump)
+[   7722ms] INFO : loader::chainload: CHAIN-BOOT: BootOrder 2 entries
+[   7723ms] INFO : loader::chainload: CHAIN-BOOT: firmware's first Windows target = [0] Boot0000
+[   7723ms] INFO : loader::chainload: CHAIN: reconnect pass skipped (ultrafast - nothing it binds was ever detached)
+[   7724ms] INFO : loader::chainload: CHAIN: 4 SimpleFileSystem handles
+[   7734ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: 2 entries, self=Boot0001
+[   7734ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [0] Boot0000 short-form HD option hd(part1,siga37e5a2d-1322-4930-a366-2002671d8500) - matching partition identity (firmware BmExpandPartitionDevicePath)
+[   7735ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [0] Boot0000 short-form HD identity match on Handle(0x6b594398) (vol=hd(part1,siga37e5a2d-1322-4930-a366-2002671d8500)) - not by path alignment
+[   7761ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [0] Boot0000 -> '\EFI\Microsoft\Boot\bootmgfw.efi' on the firmware's volume - chaining its choice
+[   7766ms] INFO : loader::chainload: CHAIN: LoadImage (FromDevicePath)
+[   7822ms] INFO : loader::chainload: CHAIN-BOUNDARY: LoadImage ok - OS loader image resident
+[   7823ms] INFO : loader::chainload: CHAIN-BOUNDARY: StartImage enter - control passes to the OS loader; the next durable record (if any) comes from \ebs-watch.log with \tx-ebs-watch.txt armed, or from a later boot
