@@ -1,0 +1,23 @@
+# Order: 30, 28, 30, 28 SM ('final-sense' = 30 SM, 'stock' = 28 SM). Medians in GFLOPS, GIOPS (int32) and GB/s (mem).
+BENCH {"label": "final-sense", "sm": 30, "fp32": 14458.5, "fp32_clk": ["1721", "5005", "36"], "int32": 6654.0, "int32_clk": ["1860", "5005", "46"], "fp64": 458.4, "fp64_clk": ["1961", "5005", "48"], "mem": 341.9, "mem_clk": ["1961", "5005", "45"]}
+14:04:05   HDMI audio is in use (try 1): Generic failure
+14:04:07   HDMI audio is in use (try 2): Generic failure
+14:04:07   pausing Windows Audio for a moment
+14:04:16   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:04:17 Windows Audio is running again
+BENCH {"label": "stock", "sm": 28, "fp32": 13623.9, "fp32_clk": ["1721", "5005", "38"], "int32": 6294.0, "int32_clk": ["1885", "5005", "49"], "fp64": 427.9, "fp64_clk": ["1961", "5005", "52"], "mem": 342.5, "mem_clk": ["1961", "5005", "45"]}
+14:04:40   HDMI audio is in use (try 1): Generic failure
+14:04:43   HDMI audio is in use (try 2): Generic failure
+14:04:43   pausing Windows Audio for a moment
+14:04:52   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:04:53 Windows Audio is running again
+BENCH {"label": "final-sense", "sm": 30, "fp32": 14576.6, "fp32_clk": ["1949", "5005", "36"], "int32": 6649.7, "int32_clk": ["1847", "5005", "49"], "fp64": 458.3, "fp64_clk": ["1961", "5005", "49"], "mem": 342.2, "mem_clk": ["1961", "5005", "46"]}
+14:05:07   HDMI audio is in use (try 1): Generic failure
+14:05:10   HDMI audio is in use (try 2): Generic failure
+14:05:10   pausing Windows Audio for a moment
+14:05:19   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:05:20 Windows Audio is running again
+BENCH {"label": "stock", "sm": 28, "fp32": 13479.5, "fp32_clk": ["1721", "5005", "37"], "int32": 6292.2, "int32_clk": ["1898", "5005", "50"], "fp64": 427.9, "fp64_clk": ["1961", "5005", "51"], "mem": 342.5, "mem_clk": ["1961", "5005", "46"]}
+driver SMs: 28, SMs that did work: 28
+runs: 78 in 10 s, blocks checked: 209664, WRONG: 0 
+GPU: NVIDIA GeForce GTX 1080 Ti, P0, 51 | driver/hardware errors in the last 3 min: 0 | audio Running

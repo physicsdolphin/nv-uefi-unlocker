@@ -1,0 +1,129 @@
+# Tool log, all runs on the GTX 1080 Ti. cores-off lists the TPC-off bits of GPC0 to GPC5.
+13:55:56 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+13:55:56   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+13:55:57 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+13:55:57   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+13:55:57 turning the GPU off in Windows
+13:56:01 calib: OK, mailbox 0x7000
+13:56:01   calib: BOOT0=0x132000a1 DONE=0x0 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002020 cores-off=[1 1 0 0 0 0]
+13:56:01 probe-plain: OK, mailbox 0x7000
+13:56:01   probe-plain: BOOT0=0x132000a1 DONE=0x0 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002020 cores-off=[1 1 0 0 0 0]
+13:56:02 probe-sense: OK, mailbox 0x7000
+13:56:02   probe-sense: BOOT0=0x132000a1 DONE=0x0 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002020 cores-off=[1 1 0 0 0 0]
+13:56:03 stock: OK, mailbox 0x40007007
+13:56:03   stock: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[1 1 0 0 0 0]
+13:56:03 turning the GPU on in Windows
+13:56:06   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+13:56:06 DONE
+13:56:17 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+13:56:17   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+13:56:17 turning the GPU off in Windows
+13:56:17 FAILED: Generic failure 
+13:56:18 recovery with the stock script: OK
+13:56:24 GPU in Windows after recovery: OK, code 0
+13:59:16 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+13:59:16   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+13:59:16 turning the GPU off in Windows
+13:59:16   HDMI audio is in use (try 1): Generic failure
+13:59:18   HDMI audio is in use (try 2): Generic failure
+13:59:18   pausing Windows Audio for a moment
+13:59:38 stock: OK, mailbox 0x40007007
+13:59:38   stock: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[1 1 0 0 0 0]
+13:59:38 turning the GPU on in Windows
+13:59:41   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+13:59:41 DONE
+13:59:42 Windows Audio is running again
+13:59:57 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+13:59:57   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+13:59:57 turning the GPU off in Windows
+13:59:57   HDMI audio is in use (try 1): Generic failure
+13:59:59   HDMI audio is in use (try 2): Generic failure
+13:59:59   pausing Windows Audio for a moment
+14:00:05 final-plain: OK, mailbox 0x40007007
+14:00:05   final-plain: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[1 1 0 0 0 0]
+14:00:05 turning the GPU on in Windows
+14:00:08   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:00:08 DONE
+14:00:09 Windows Audio is running again
+14:00:22 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:00:22   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:00:22 turning the GPU off in Windows
+14:00:22   HDMI audio is in use (try 1): Generic failure
+14:00:24   HDMI audio is in use (try 2): Generic failure
+14:00:24   pausing Windows Audio for a moment
+14:00:30 final-sense: OK, mailbox 0x40007007
+14:00:30   final-sense: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[0 0 0 0 0 0]
+14:00:30 turning the GPU on in Windows
+14:00:33   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:00:33 DONE
+14:00:34 Windows Audio is running again
+14:04:04 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:04:04   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:04:04 turning the GPU off in Windows
+14:04:05   HDMI audio is in use (try 1): Generic failure
+14:04:07   HDMI audio is in use (try 2): Generic failure
+14:04:07   pausing Windows Audio for a moment
+14:04:13 stock: OK, mailbox 0x40007007
+14:04:13   stock: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[1 1 0 0 0 0]
+14:04:13 turning the GPU on in Windows
+14:04:16   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:04:16 DONE
+14:04:17 Windows Audio is running again
+14:04:40 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:04:40   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:04:40 turning the GPU off in Windows
+14:04:40   HDMI audio is in use (try 1): Generic failure
+14:04:43   HDMI audio is in use (try 2): Generic failure
+14:04:43   pausing Windows Audio for a moment
+14:04:49 final-sense: OK, mailbox 0x40007007
+14:04:49   final-sense: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[0 0 0 0 0 0]
+14:04:49 turning the GPU on in Windows
+14:04:52   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:04:52 DONE
+14:04:53 Windows Audio is running again
+14:05:07 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:05:07   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:05:07 turning the GPU off in Windows
+14:05:07   HDMI audio is in use (try 1): Generic failure
+14:05:10   HDMI audio is in use (try 2): Generic failure
+14:05:10   pausing Windows Audio for a moment
+14:05:16 stock: OK, mailbox 0x40007007
+14:05:16   stock: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[1 1 0 0 0 0]
+14:05:16 turning the GPU on in Windows
+14:05:19   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:05:19 DONE
+14:05:20 Windows Audio is running again
+14:18:48 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:18:48   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:18:48 turning the GPU off in Windows
+14:18:48   HDMI audio is in use (try 1): Generic failure
+14:18:50   HDMI audio is in use (try 2): Generic failure
+14:18:50   pausing Windows Audio for a moment
+14:18:56 final-sense: OK, mailbox 0x40007007
+14:18:56   final-sense: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[0 0 0 0 0 0]
+14:18:56 turning the GPU on in Windows
+14:19:00   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:19:00 DONE
+14:19:01 Windows Audio is running again
+14:33:02 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:33:02   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:33:44 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:33:44   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:33:44 turning the GPU off in Windows
+14:33:44   HDMI audio is in use (try 1): Generic failure
+14:33:46   HDMI audio is in use (try 2): Generic failure
+14:33:46   pausing Windows Audio for a moment
+14:36:22 final-sense: OK, mailbox 0x40007007
+14:36:22   final-sense: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[0 0 0 0 0 0]
+14:36:22 turning the GPU on in Windows
+14:36:25   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:36:25 DONE
+14:36:26 Windows Audio is running again
+14:44:20 GPU memory 0xfb000000, slot 0x14831022 control 0xff, slot features 0x42580/0x1400000
+14:44:20   now: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x0 OPT_TPC=0x21 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[1 1 0 0 0 0]
+14:44:20 turning the GPU off in Windows
+14:44:24 final-sense: OK, mailbox 0x40007007
+14:44:24   final-sense: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x40002121 cores-off=[0 0 0 0 0 0]
+14:44:24 turning the GPU on in Windows
+14:44:27   driver running: BOOT0=0x132000a1 DONE=0x2 EN_SW=0x1 OPT_TPC=0x0 FUSECTRL=0xc0040000 PMC=0x5c6cf1e1 cores-off=[0 0 0 0 0 0]
+14:44:27 DONE
