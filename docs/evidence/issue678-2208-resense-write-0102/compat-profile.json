@@ -1,0 +1,248 @@
+{
+  "schema": "nvuu-compat-profile/2",
+  "created_utc": "2027-01-02T08:01:43Z",
+  "sources": [
+    {
+      "file": "log-1",
+      "sha256": "5953580359a748bb09642a10ddb158ab9967bbb1b4c4a29fb33872cd9aa4b12f"
+    }
+  ],
+  "platform": {},
+  "platform_note": "",
+  "gpus": [
+    {
+      "device_id": "10de:2208",
+      "family": "ga102 (Ampere)",
+      "family_verdict": "",
+      "desc": "",
+      "subsys": "",
+      "vbios": "",
+      "driver": "",
+      "bdf": "",
+      "fields": {
+        "PMC_BOOT_0 chip-id": {
+          "value": 3072327841,
+          "bucket": "ok"
+        },
+        "FB_SIZE_MIB 0x1183a4": {
+          "value": 12288,
+          "bucket": "ok"
+        },
+        "VGA_WORKSPACE 0x625f04": {
+          "value": 1,
+          "bucket": "ok"
+        },
+        "GFW_PLM 0x118128": {
+          "value": 35727,
+          "bucket": "ok"
+        },
+        "GFW_SCRATCH 0x118234": {
+          "value": 1023,
+          "bucket": "ok"
+        },
+        "GSP_CPUCTL 0x110100": {
+          "value": 16,
+          "bucket": "ok"
+        },
+        "WPR2_LO 0x1fa824": {
+          "value": 536870400,
+          "bucket": "ok"
+        },
+        "WPR2_HI 0x1fa828": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "SEC2_CPUCTL 0x840100": {
+          "value": 3135198752,
+          "bucket": "BADF_VARIANT"
+        },
+        "FUSE_OPT_FEAT_OVR_DISABLE 0x8203f0": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "SECURE_FEAT_OVR_QUADRO_WR 0x82038c": {
+          "value": 1,
+          "bucket": "ok"
+        },
+        "FEAT_OVR_ECC 0x82380c": {
+          "value": 8947848,
+          "bucket": "ok"
+        },
+        "FEAT_OVR_ECC_1 0x823810": {
+          "value": 2796202,
+          "bucket": "ok"
+        },
+        "FEAT_READOUT_0 0x823814": {
+          "value": 563,
+          "bucket": "ok"
+        },
+        "AD1xx CYA 0x88724": {
+          "value": 40,
+          "bucket": "ok"
+        },
+        "AD1xx CFG 0x88dcc": {
+          "value": 2147483656,
+          "bucket": "ok"
+        },
+        "AD1xx BAR1_CAP_MIRROR 0x88bbc": {
+          "value": 523264,
+          "bucket": "ok"
+        },
+        "ADA WPRCFG_PLM 0x1fa7cc": {
+          "value": 314255,
+          "bucket": "ok"
+        },
+        "TU10x FEAT_PLM 0x409650": {
+          "value": 3135197248,
+          "bucket": "PRIV_VIOLATION"
+        },
+        "TU10x FEAT_SS0 0x409664": {
+          "value": 3135197248,
+          "bucket": "PRIV_VIOLATION"
+        },
+        "TU10x FEAT_READOUT 0x409668": {
+          "value": 3135197248,
+          "bucket": "PRIV_VIOLATION"
+        },
+        "XP3G PLM0 0x8e1b0": {
+          "value": 4294967183,
+          "bucket": "ok"
+        },
+        "XP3G PLMC 0x8e1bc": {
+          "value": 4294967247,
+          "bucket": "ok"
+        },
+        "XP3G OVR0 0x8e110": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "XP3G VAL0 0x8e120": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "XVE LNKCAP 0x88084": {
+          "value": 4541700,
+          "bucket": "ok"
+        },
+        "XVE LNKCTL 0x88088": {
+          "value": 285474880,
+          "bucket": "ok"
+        },
+        "XVE LNKCAP2 0x880a4": {
+          "value": 25165854,
+          "bucket": "ok"
+        },
+        "XVE LNKCTL2 0x880a8": {
+          "value": 2031620,
+          "bucket": "ok"
+        },
+        "LNK MISC_1 0x8841c": {
+          "value": 540411136,
+          "bucket": "ok"
+        },
+        "LNK VSEC_HIER 0x88610": {
+          "value": 4097,
+          "bucket": "ok"
+        },
+        "LNK LTSSM_KICK 0x8872c": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "LNK LINK_CONFIG_0 0x8c040": {
+          "value": 2147506176,
+          "bucket": "ok"
+        },
+        "LNK PL_LINK_RATE 0x8c1c0": {
+          "value": 262144,
+          "bucket": "ok"
+        },
+        "LNK CYA_DISG2 0x8c2c0": {
+          "value": 1,
+          "bucket": "ok"
+        },
+        "FEAT 0x823800": {
+          "value": 4294967183,
+          "bucket": "ok"
+        },
+        "FEAT 0x823804": {
+          "value": 4294967183,
+          "bucket": "ok"
+        },
+        "FEAT 0x823808": {
+          "value": 17825920,
+          "bucket": "ok"
+        },
+        "FEAT 0x82380c": {
+          "value": 8947848,
+          "bucket": "ok"
+        },
+        "FEAT 0x823810": {
+          "value": 2796202,
+          "bucket": "ok"
+        },
+        "FEAT 0x823814": {
+          "value": 563,
+          "bucket": "ok"
+        },
+        "FEAT 0x823818": {
+          "value": 4194432,
+          "bucket": "ok"
+        },
+        "FEAT 0x82381c": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "FEAT 0x823820": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "FEAT 0x823824": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "FEAT 0x823828": {
+          "value": 0,
+          "bucket": "ok"
+        },
+        "FEAT 0x82382c": {
+          "value": 8,
+          "bucket": "ok"
+        },
+        "FEAT 0x823b00": {
+          "value": 19343,
+          "bucket": "ok"
+        },
+        "FEAT_READOUT_1": {
+          "value": 4194432,
+          "bucket": ""
+        },
+        "PSTRAPS SET0 0x101000": {
+          "value": 4194432,
+          "bucket": "ok"
+        }
+      }
+    }
+  ],
+  "loader_verdicts": [
+    "[   4335ms] INFO : loader::acpi_widen: ACPI-WIDEN: AUTO skipped - no selected NVIDIA GPU has an active ReBAR pair/auto arm - zero writes",
+    "[  10522ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffffff SS0=0x0 SS1=0x0",
+    "[  10523ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00400080 (0 = full speed; badf5040 = PLM still closed)",
+    "[  10523ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x75154000 WPR2_HI=0x2ffee00",
+    "[  10524ms] INFO : loader::tx_booter: POST-BOOT: WITNESS 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)",
+    "[  10526ms] INFO : loader::tx_booter: POST-BOOT: WPRCFG=0x4cb8f FBPA=0xffffff0f WPR=0x4cb8f (informational on Ada default)",
+    "[  10528ms] INFO : loader::tx: SELECTOR RESULT: SS0=0x88888888 SS1=0x8",
+    "[  10528ms] INFO : loader::tx: SELECTOR RESULT: QUADRO 0x823808=0x03900888 (was 0x01100080) READOUT_0 0x823814=0x00000233->0x00000300",
+    "[  11054ms] INFO : loader::tx_booter: POST-FLR: GFW halted the cores",
+    "[  11055ms] INFO : loader::tx_booter: POST-FLR: WPR2=0x1ffffe00/0x0",
+    "[  11066ms] INFO : loader::tx: POST-FLR: QUADRO ovr=0x03900888 readout0=0x00000300",
+    "[  11067ms] INFO : loader::tx: POST-FLR: verified (selectors survive AON)",
+    "[  11068ms] INFO : loader::pci: HANDOFF-PCI gpu cfg00-1f: 220810de 00100003 030000a1 00800010 dd000000 0000000c 000000f8 0000000c",
+    "[  11069ms] INFO : loader::pci: HANDOFF-PCI gpu cfg20-3f: 000000fc 0000f001 00000000 39673842 00000000 00000060 00000000 00000100",
+    "[  11072ms] INFO : loader::pci: HANDOFF-PCI cap MSI@0x68: mc=0x0080",
+    "[  11073ms] INFO : loader::pci: HANDOFF-PCI cap PCIe@0x78: devcap=0x8de1 devctl=0x2930 devsta=0x0000 lnkcap=0x454d04 lnkctl=0x0040 lnksta=0x1104",
+    "[  11744ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored",
+    "[  11763ms] INFO : loader: SELECTOR RESULT: transaction complete",
+    "[  11779ms] INFO : loader::tx: HANDOFF-OUT: ss0=0x88888888 ss1=0x8 readout1=0x00000000 feat_plm=0xffffffff wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xbadf5040 ss0=0xbadf5040 ss1=0xbadf5040 readout=0xbadf5040 | tu10x:unlock=false ga/ada:s"
+  ],
+  "note": ""
+}

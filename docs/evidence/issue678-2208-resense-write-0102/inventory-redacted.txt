@@ -1,0 +1,76 @@
+===== ssdiag inventory v0.9.16 (read-only; no admin, no driver) =====
+OS:      Windows 11 26H2 build 26300.10253
+CPU:     AMD Ryzen 9 9900X3D 12-Core Processor           (family 26 model 0x44 stepping 0, 12 cores / 24 threads)
+BOARD:   Micro-Star International Co., Ltd. MS-7E49 (board: Micro-Star International Co., Ltd. MPG X870E CARBON WIFI (MS-7E49))
+BIOS:    1.AAA (11/16/2026)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM: 31652 MiB physical, 4 SMBIOS slots
+RAM SLOT: DIMMA2 16384 MiB @ 6400 MT/s (Patriot 6000 Series)
+RAM SLOT: DIMMB2 16384 MiB @ 6400 MT/s (Patriot 6000 Series)
+DISK: #0 Sandisk Optimus GX Pro 8100 1TB - 931.5 GiB  GUID=[REDACTED]
+DISK: #1 Samsung Flash Drive USB Device - 59.7 GiB  MBR-SIG=[REDACTED]
+PART: disk 0 @ 17 MiB size 930.3 GiB C: NTFS free 155.2 GiB / 930.3 GiB  part2 GUID=[REDACTED]
+PART: disk 0 @ 930.3 GiB size 300 MiB S: FAT32 "SYSTEM" free 197 MiB / 296 MiB  part3 GUID=[REDACTED]
+PART: disk 0 @ 930.6 GiB size 906 MiB (no letter) NTFS free 115 MiB / 905 MiB  part4 GUID=[REDACTED]
+PART: disk 1 @ 1 MiB size 15.6 GiB E: FAT32 free 15.5 GiB / 15.6 GiB  part1
+PCI DEV: AMD PSP 11.0 Device (1022:1649)
+PCI DEV: AMD Radeon(TM) Graphics (1002:13c0)
+PCI DEV: AMD SMBUS (1022:790b)
+PCI DEV: Contrôleur AHCI SATA standard (1022:43f6)
+PCI DEV: Contrôleur High Definition Audio (1022:15e3)
+PCI DEV: Contrôleur High Definition Audio (10de:1aef)
+PCI DEV: Contrôleur NVM Express standard (15b7:5050)
+PCI DEV: Contrôleur d'hôte compatible xHCI USB (1022:15b6)
+PCI DEV: Contrôleur d'hôte compatible xHCI USB (1022:15b7)
+PCI DEV: Contrôleur d'hôte compatible xHCI USB (1022:15b8)
+PCI DEV: Contrôleur d'hôte compatible xHCI USB (1022:43fd)
+PCI DEV: Contrôleur d'hôte compatible xHCI USB (1b21:2426)
+PCI DEV: High Definition Audio Bus (1002:1640)
+PCI DEV: NVIDIA GeForce RTX 3080 Ti (10de:2208)
+PCI DEV: Pont ISA standard PCI (1022:790e)
+PCI DEV: Pont processeur hôte standard PCI (1022:14d8)
+PCI DEV: Pont processeur hôte standard PCI (1022:14da)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e0)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e1)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e2)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e3)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e4)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e5)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e6)
+PCI DEV: Pont processeur hôte standard PCI (1022:14e7)
+PCI DEV: Port commuté en amont PCI Express (1022:43f4)
+PCI DEV: Port commuté en amont PCI Express (1b21:2421)
+PCI DEV: Port commuté en aval PCI Express (1022:43f5)
+PCI DEV: Port commuté en aval PCI Express (1b21:2423)
+PCI DEV: Port racine PCI Express (1022:14db)
+PCI DEV: Port racine PCI Express (1022:14dd)
+PCI DEV: Qualcomm FastConnect 7800 Wi-Fi 7 High Band Simultaneous (HBS) Network Adapter (17cb:1107)
+PCI DEV: Realtek Gaming 2.5GbE Family Controller (10ec:8125)
+PCI DEV: Realtek PCIe 5GbE Family Controller (10ec:8126)
+PCI DEV: Routeur hôte USB4(TM) (Microsoft) (1b21:2425)
+GPU 1: NVIDIA GeForce RTX 3080 Ti
+GPU 1 PCI: 10de:2208 SUBSYS 39673842 BDF 01:00.0
+GPU 1 family: ga102 (Ampere) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 94.02.71.80.86 (nvapi)
+GPU 1 driver: 32.0.16.2147 (621.47), dated 11-28-2026; EnableGpuFirmware unset (LEGACY mode)
+GPU 1 RTD3: EnableRuntimePowerManagement = absent (driver default: runtime D3 allowed) - a cleared canary pairs with this line; fix = FAQ #relock-winrtd3 / tools/disable-rtd3.ps1
+GPU 1 power mapping: S0->D0 S1->unspecified S2->unspecified S3->D3 S4->D3 S5->D3; caps=0x00000019
+===== end inventory =====
+PLATFORM: vulnerable-driver blocklist = OFF
+PLATFORM: core isolation (HVCI)       = OFF
+PLATFORM: HVCI runtime (CodeIntegrity) = clear
+PLATFORM: Secure Boot                 = OFF
+PLATFORM: VBS status (kernel readback)  = unverified (registry value absent - WMI fallback decides when SDEV is present)
+PLATFORM: Secure Launch (SystemGuard)   = not provisioned
+PLATFORM: SDEV table (ACPI)             = absent
+NOTE: a signed kernel driver is installed for the duration of the probe; SCM logs
+      a driver install (event 7045) and managed/EDR machines may alert on it.
+USB4: Usb4HostRouter Start = 3 (Manual)
+USB4: Usb4DeviceRouter Start = 3 (Manual)
+USB4: node USB4\ROOT_DEVICE_ROUTER&VID_1B21&PID_2425\[REDACTED-INSTANCE]
+USB4: node USB4\ROOT_DEVICE_ROUTER&VID_1B21&PID_2425\[REDACTED-INSTANCE]
+USB4: node USB4\VIRTUAL_POWER_PDO\[REDACTED-INSTANCE]
+USB4: node USB4\VIRTUAL_POWER_PDO\[REDACTED-INSTANCE]
+USB4: device-router driver ENABLED - the takeover will reset the tunnel at bind; a cleared canary is expected
+ADVISORY: none of the known pre-flight cautions apply
+inventory complete - read-only, nothing was loaded or written

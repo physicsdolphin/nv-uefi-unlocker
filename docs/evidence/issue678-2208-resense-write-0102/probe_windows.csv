@@ -1,0 +1,3 @@
+boot_id,window,range,words_total,readable,plm_candidates,badf5040,badf1100,other,itemised
+wt5-loader,FUSE,0x00820000..0x008200fc,64,31,12,33,0,0,yes
+wt5-loader,RESENSE,0x00821000..0x008210fc,64,34,0,27,0,3,yes

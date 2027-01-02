@@ -1,0 +1,44 @@
+{
+ "state": "unlocked",
+ "torch": "2.11.0+cu128",
+ "cuda": "12.8",
+ "device": "NVIDIA GeForce RTX 4050 Laptop GPU",
+ "tests": {
+  "fp16_fp32acc": {
+   "label": "FP16 (FP32acc)",
+   "N": 8192,
+   "best_s": 0.029,
+   "median_s": 0.0293,
+   "tflops_best": 37.93
+  },
+  "bf16_fp32acc": {
+   "label": "BF16 (FP32acc)",
+   "N": 8192,
+   "best_s": 0.0285,
+   "median_s": 0.0289,
+   "tflops_best": 38.51
+  },
+  "fp32_strict": {
+   "label": "FP32 strict (FFMA control)",
+   "N": 8192,
+   "best_s": 0.1582,
+   "median_s": 0.1596,
+   "tflops_best": 6.95
+  },
+  "tf32": {
+   "label": "TF32",
+   "N": 8192,
+   "best_s": 0.0544,
+   "median_s": 0.0546,
+   "tflops_best": 20.2
+  },
+  "fp8_e4m3": {
+   "label": "FP8 e4m3",
+   "N": 8192,
+   "best_s": 0.0137,
+   "median_s": 0.0138,
+   "tflops_best": 80.08
+  }
+ },
+ "nvidia_smi_after": "2550 MHz, 8000 MHz, 88.61 W, 64, P0"
+}
