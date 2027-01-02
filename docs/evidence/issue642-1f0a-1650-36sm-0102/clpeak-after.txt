@@ -1,0 +1,433 @@
+=== clpeak AFTER core-unlock (20270101-214520) ===
+Backend: Vulkan
+  Device 0: NVIDIA GeForce GTX 1650
+    Driver version   : 621.40
+    API version      : 1.4.357
+    VRAM             : 3842 MB
+    Compute units    : 36
+
+    Single-precision compute
+      float    : 6.43 TFLOPS
+      float2   : 6.46 TFLOPS
+      float4   : 6.39 TFLOPS
+
+    Half-precision compute fp16xfp16+fp16
+      half     : 10.9 TFLOPS
+      half2    : 10.9 TFLOPS
+      half4    : 11.0 TFLOPS
+
+    Double-precision compute
+      double   : 177 GFLOPS
+      double2  : 176 GFLOPS
+      double4  : 169 GFLOPS
+
+    Mixed-precision compute fp16xfp16+fp32
+      mp       : 5.58 TFLOPS
+      mp2      : 5.62 TFLOPS
+      mp4      : 5.60 TFLOPS
+
+    BF16 compute bf16xbf16+fp32
+      bf16     : 5.52 TFLOPS
+      bf16_2   : 5.57 TFLOPS
+      bf16_4   : 5.56 TFLOPS
+
+    Integer compute int32
+      int      : 5.33 TOPS
+      int2     : 5.29 TOPS
+      int4     : 5.27 TOPS
+
+    INT8 dot-product compute
+      int8_dp  : 4.84 TOPS
+      int8_dp2 : 4.84 TOPS
+      int8_dp4 : 4.89 TOPS
+
+    Cooperative matrix
+      fp16     : 44.4 TFLOPS
+      fp16 f16acc : 44.6 TFLOPS
+      bf16        : 44.4 TFLOPS
+      int8        : 86.6 TOPS
+
+    Global memory bandwidth
+      float    : 168 GB/s
+      float2   : 176 GB/s
+      float4   : 180 GB/s
+
+    Local memory bandwidth
+      float    : 1.74 TB/s
+      float2   : 2.31 TB/s
+      float4   : 2.55 TB/s
+
+    Image memory bandwidth
+      float4   : 181 GB/s
+
+    Transfer bandwidth
+      h2d      : 13.4 GB/s
+      d2h      : 13.2 GB/s
+
+    Kernel launch latency
+      dispatch : 24.4 us
+      roundtrip : 78.4 us
+
+Backend: OpenCL
+  Platform 0: NVIDIA CUDA
+    Device 0: NVIDIA GeForce GTX 1650
+      Driver version   : 621.40
+      Compute units    : 36
+      Clock frequency  : 1605 MHz
+
+      Single-precision compute
+        float    : 6.41 TFLOPS
+        float2   : 6.44 TFLOPS
+        float4   : 6.42 TFLOPS
+        float8   : 6.40 TFLOPS
+        float16  : 6.35 TFLOPS
+
+      Double-precision compute
+        double   : 173 GFLOPS
+        double2  : 176 GFLOPS
+        double4  : 175 GFLOPS
+        double8  : 175 GFLOPS
+        double16 : 173 GFLOPS
+
+      Integer compute
+        int      : 5.26 TOPS
+        int2     : 5.26 TOPS
+        int4     : 5.25 TOPS
+        int8     : 5.25 TOPS
+        int16    : 5.27 TOPS
+
+      Integer compute Fast 24bit
+        int      : 5.26 TOPS
+        int2     : 5.30 TOPS
+        int4     : 5.30 TOPS
+        int8     : 5.25 TOPS
+        int16    : 5.10 TOPS
+
+      Integer char (8bit) compute
+        char     : 4.77 TOPS
+        char2    : 4.68 TOPS
+        char4    : 4.74 TOPS
+        char8    : 4.64 TOPS
+        char16   : 4.34 TOPS
+
+      Integer short (16bit) compute
+        short    : 4.75 TOPS
+        short2   : 4.70 TOPS
+        short4   : 4.75 TOPS
+        short8   : 4.12 TOPS
+        short16  : 3.99 TOPS
+
+      Global memory bandwidth
+        float    : 165 GB/s
+        float2   : 176 GB/s
+        float4   : 180 GB/s
+        float8   : 167 GB/s
+        float16  : 125 GB/s
+
+      Local memory bandwidth
+        float    : 2.21 TB/s
+        float2   : 2.69 TB/s
+        float4   : 2.60 TB/s
+        float8   : 1.39 TB/s
+
+      Image memory bandwidth
+        float4   : 180 GB/s
+
+      Transfer bandwidth
+        h2d_pinned : 13.4 GB/s
+        d2h_pinned : 13.2 GB/s
+
+      Kernel launch latency
+        dispatch : 13.2 us
+        roundtrip : 26.2 us
+
+WebGPU: WebGPU library not found
+Backend: CPU
+  Device 0: AMD Ryzen 5 5600G with Radeon Graphics
+    Vendor           : AuthenticAMD
+    ISA              : AVX2+FMA
+    Cores            : 12 threads / 6 cores
+    L1d              : 192 KB (32 KB x 6)
+    L2               : 3 MB (512 KB x 6)
+    L3               : 16 MB
+    RAM              : 15.8 GB
+
+    Single-precision compute [SSE2]
+      float ST : 59.4 GFLOPS
+      float MT : 397 GFLOPS
+
+    Single-precision compute [AVX2+FMA]
+      float ST : 130 GFLOPS
+      float MT : 804 GFLOPS
+
+    Double-precision compute [SSE2]
+      double ST : 30.5 GFLOPS
+      double MT : 196 GFLOPS
+
+    Double-precision compute [AVX2+FMA]
+      double ST : 64.8 GFLOPS
+      double MT : 411 GFLOPS
+
+    Divide and square-root throughput [SSE2]
+      fdiv fp32 ST : 5.72 GFLOPS
+      fdiv fp32 MT : 34.9 GFLOPS
+      fdiv fp64 ST : 1.92 GFLOPS
+      fdiv fp64 MT : 11.8 GFLOPS
+      fsqrt fp32 ST : 3.42 GFLOPS
+      fsqrt fp32 MT : 21.2 GFLOPS
+      fsqrt fp64 ST : 970 MFLOPS
+      fsqrt fp64 MT : 5.64 GFLOPS
+
+    Divide and square-root throughput [AVX2]
+      fdiv fp32 ST : 11.5 GFLOPS
+      fdiv fp32 MT : 70.1 GFLOPS
+      fdiv fp64 ST : 3.84 GFLOPS
+      fdiv fp64 MT : 23.3 GFLOPS
+      fsqrt fp32 ST : 6.89 GFLOPS
+      fsqrt fp32 MT : 42.0 GFLOPS
+      fsqrt fp64 ST : 1.95 GFLOPS
+      fsqrt fp64 MT : 11.8 GFLOPS
+
+    Integer compute [SSE2]
+      int ST   : 8.42 GOPS
+      int MT   : 78.7 GOPS
+
+    Integer compute [SSE4.2]
+      int ST   : 51.6 GOPS
+      int MT   : 320 GOPS
+
+    Integer compute [AVX2+FMA]
+      int ST   : 108 GOPS
+      int MT   : 636 GOPS
+
+    Integer divide compute u64
+      u64 ST   : 473 MOPS
+      u64 MT   : 2.91 GOPS
+
+    SMT scaling (fp32 FMA)
+      1T/core  : 764 GFLOPS
+      SMT MT   : 810 GFLOPS
+      1T/core 1 chain : 103 GFLOPS
+      SMT MT 1 chain  : 196 GFLOPS
+
+    AES-128 encrypt [AES-NI]
+      aes ST   : 11.3 GB/s
+      aes MT   : 72.7 GB/s
+
+    SHA-256 hash [SHA-NI]
+      sha256 ST : 3.55 GB/s
+      sha256 MT : 28.7 GB/s
+
+    CRC32-C checksum [SSE4.2]
+      crc32c ST : 33.8 GB/s
+      crc32c MT : 207 GB/s
+
+    String scan [SSE2]
+      byte_scan ST : 55.5 GB/s
+      byte_scan MT : 334 GB/s
+
+    String scan [SSE4.2 PCMPISTRI]
+      byte_scan ST : 28.6 GB/s
+      byte_scan MT : 175 GB/s
+
+    String scan [AVX2]
+      byte_scan ST : 121 GB/s
+      byte_scan MT : 720 GB/s
+
+    UTF-8 validate [SSSE3]
+      utf8 ST  : 11.5 GB/s
+      utf8 MT  : 70.0 GB/s
+
+    UTF-8 validate [AVX2]
+      utf8 ST  : 20.8 GB/s
+      utf8 MT  : 128 GB/s
+
+    DRAM bandwidth
+      read     : 43.0 GB/s
+      copy     : 37.4 GB/s
+      triad    : 23.1 GB/s
+
+    Cache bandwidth (read)
+      L1 ST    : 271 GB/s
+      L1 MT    : 1.36 TB/s
+      L2 ST    : 135 GB/s
+      L2 MT    : 798 GB/s
+      L3 ST    : 102 GB/s
+      L3 MT    : 424 GB/s
+
+    L1 bandwidth (write / copy)
+      write ST : 132 GB/s
+      write MT : 836 GB/s
+      copy ST  : 280 GB/s
+      copy MT  : 1.65 TB/s
+
+    Memory latency (pointer-chase)
+      L1       : 1.14 ns
+      L2       : 3.00 ns
+      L3       : 13.0 ns
+      DRAM     : 95.3 ns
+      DRAM linear : 2.72 ns
+      DRAM x8     : 12.1 ns
+      DRAM x32    : 4.46 ns
+      TLB miss    : 19.3 ns
+
+    Atomic fetch-add latency
+      uncontended ST : 2.13 ns
+      contended MT   : 10.8 ns
+
+    Branch mispredict penalty
+      predicted : 0.28 ns
+      random    : 2.79 ns
+      penalty   : 5.01 ns
+
+    Store-to-load forwarding
+      st->ld ST : 0.23 ns
+
+LiteRT: LiteRT library (libLiteRt) not found
+Backend: ONNX
+  Device 0: DirectML
+    Driver version   : 1.17.1
+    Execution provider: DmlExecutionProvider
+    Type             : GPU
+    ONNX Runtime     : 1.17.1
+
+    ONNX MatMul peak
+      fp32     : 5.05 TFLOPS
+      fp16     : 22.4 TFLOPS
+      int8_qdq : 4.93 TOPS
+      int8_qdq_conv1x1 : 4.92 TOPS
+
+    ONNX convolution peak
+      fp32_conv3x3s2 : 4.38 TFLOPS
+      fp32_conv1x1   : 3.10 TFLOPS
+      fp32_depthwise3x3 : 138 GFLOPS
+      fp16_conv3x3s2    : 9.32 TFLOPS
+      fp16_conv1x1      : 4.57 TFLOPS
+      fp16_depthwise3x3 : 152 GFLOPS
+
+    ONNX MatMul numeric error
+      fp32     : 0.60 ppm
+      fp16     : 1663 ppm
+      int8_qdq : 9463 ppm
+      int8_qdq_conv1x1 : 9362 ppm
+
+    Transformer block, prefill
+      fp16_s64 : 7.04 TFLOPS
+      fp16_s512 : 17.0 TFLOPS
+      fp16_s2048 : 14.6 TFLOPS
+      fp32_s512  : 4.43 TFLOPS
+      int8_qdq_s512 : 3.80 TOPS
+
+    Transformer block, decode
+      fp16_kv2048 : 114 GB/s
+      int8_qdq_kv2048 : 18.2 GB/s
+      fp32_kv2048     : 134 GB/s
+
+    Transformer block latency
+      fp16_prefill_s512 : 3.18 ms
+      fp16_decode_kv512 : 969 us
+      fp16_decode_kv2048 : 1.04 ms
+      fp16_decode_kv8192 : 1.32 ms
+      int8_qdq_prefill_s512 : 14.2 ms
+      int8_qdq_decode_kv2048 : 3.71 ms
+      fp32_prefill_s512      : 12.2 ms
+      fp32_decode_kv2048     : 1.77 ms
+
+    ONNX activation throughput
+      silu_8mb : 163 GB/s
+      silu_32mb : 169 GB/s
+      silu_128mb : 171 GB/s
+      softmax_8mb : 69.4 GB/s
+      softmax_32mb : 81.7 GB/s
+      softmax_128mb : 84.2 GB/s
+      layernorm_8mb : 116 GB/s
+      layernorm_32mb : 156 GB/s
+      layernorm_128mb : 164 GB/s
+
+    ONNX resident-tensor bandwidth
+      8mb      : 155 GB/s
+      32mb     : 172 GB/s
+      128mb    : 179 GB/s
+
+    ONNX host transfer bandwidth
+      h2d      : 7.68 GB/s
+      roundtrip : 7.19 GB/s
+      d2h       : 7.61 GB/s
+
+    ONNX dispatch latency
+      trivial_op : 151 us
+      matmul_256 : 242 us
+      session_create : 208 ms
+
+  Device 1: ONNX Runtime CPU
+    Driver version   : 1.17.1
+    Execution provider: CPUExecutionProvider
+    Type             : CPU
+    ONNX Runtime     : 1.17.1
+
+    ONNX MatMul peak
+      fp32     : 492 GFLOPS
+      fp16     : 431 GFLOPS
+      int8_qdq : 1.07 TOPS
+      int8_qdq_conv1x1 : 1.28 TOPS
+
+    ONNX convolution peak
+      fp32_conv3x3s2 : 339 GFLOPS
+      fp32_conv1x1   : 281 GFLOPS
+      fp32_depthwise3x3 : 37.3 GFLOPS
+      fp16_conv3x3s2    : 285 GFLOPS
+      fp16_conv1x1      : 230 GFLOPS
+      fp16_depthwise3x3 : 12.4 GFLOPS
+
+    ONNX MatMul numeric error
+      fp32     : 0.00 ppm
+      fp16     : 207 ppm
+      int8_qdq : 180163 ppm
+      int8_qdq_conv1x1 : 180377 ppm
+
+    Transformer block, prefill
+      fp16_s64 : 118 GFLOPS
+      fp16_s512 : 252 GFLOPS
+      fp16_s2048 : 247 GFLOPS
+      fp32_s512  : 355 GFLOPS
+      int8_qdq_s512 : 434 GOPS
+
+    Transformer block, decode
+      fp16_kv2048 : 3.05 GB/s
+      int8_qdq_kv2048 : 9.85 GB/s
+      fp32_kv2048     : 37.9 GB/s
+
+    Transformer block latency
+      fp16_prefill_s512 : 214 ms
+      fp16_decode_kv512 : 35.1 ms
+      fp16_decode_kv2048 : 38.7 ms
+      fp16_decode_kv8192 : 55.0 ms
+      int8_qdq_prefill_s512 : 124 ms
+      int8_qdq_decode_kv2048 : 6.84 ms
+      fp32_prefill_s512      : 152 ms
+      fp32_decode_kv2048     : 6.23 ms
+
+    ONNX activation throughput
+      silu_8mb : 14.2 GB/s
+      silu_32mb : 13.2 GB/s
+      silu_128mb : 22.6 GB/s
+      softmax_8mb : 90.8 GB/s
+      softmax_32mb : 26.1 GB/s
+      softmax_128mb : 37.1 GB/s
+      layernorm_8mb : 9.19 GB/s
+      layernorm_32mb : 13.5 GB/s
+      layernorm_128mb : 17.9 GB/s
+
+    ONNX resident-tensor bandwidth
+      8mb      : 204 GB/s
+      32mb     : 42.1 GB/s
+      128mb    : 40.3 GB/s
+
+    ONNX host transfer bandwidth
+      roundtrip : 991 MB/s
+
+    ONNX dispatch latency
+      trivial_op : 6.58 us
+      matmul_256 : 103 us
+      session_create : 1.95 ms
+

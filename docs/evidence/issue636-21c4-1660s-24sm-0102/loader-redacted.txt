@@ -1,0 +1,610 @@
+[    124ms] INFO : loader::logging: log file \loader.log opened on boot volume
+[    146ms] INFO : loader::logging: nv-uefi-unlocker v2.3.0-rc7 (tx builds carry the gated transaction; readonly = console output only)
+[    156ms] INFO : loader::logging: CONSOLE: console = auto - slow-GOP auto detection armed (median > 100 ms/line over 16 mirrored console lines switches the mirror off; file log continues)
+[    157ms] INFO : loader: BOOT: logger init returned, main continuing
+[    167ms] INFO : loader::config: INI: \tx.ini present and honored; marker files remain valid for every arm not set here (docs/tx-ini.md)
+[    168ms] INFO : loader: BOOT: diag7 log-commit=0 (0=v2.1.9 default, 1=+marker Close, 2=+create Close; auto-degrades to 0 if the reopen chain refuses)
+[    178ms] INFO : loader: WATCHDOG: disabled
+[    187ms] INFO : loader::banner: ==================================================
+[    187ms] INFO : loader::banner:  nv-uefi-unlocker v2.3.0-rc7 (built Wed 2026-12-30 17:47:17 +08:00)
+[    197ms] INFO : loader::banner:  ** TX BUILD: CONTAINS GPU-WRITE PATHS **
+[    202ms] INFO : loader::banner:  transaction: claim->gfw->fwsec->booter->selectors->flr
+[    203ms] INFO : loader::banner: ======== PRESS SPACE or ENTER to CONTINUE ========
+[    203ms] INFO : loader::banner: ======== PRESS SPACE or ENTER to CONTINUE ========
+[    203ms] INFO : loader::banner: ======== PRESS SPACE or ENTER to CONTINUE ========
+[    204ms] INFO : loader::banner:   other key or 30s no-key = ABORT; unlocks NOTHING
+[    204ms] INFO : loader::banner:   other key or 30s no-key = ABORT; unlocks NOTHING
+[    214ms] INFO : loader::banner:   other key or 30s no-key = ABORT; unlocks NOTHING
+[    214ms] INFO : loader::banner:  armed: \i_know_what_i_am_doing.txt = 5s auto-run, any key aborts
+[    215ms] INFO : loader::banner:  multi-GPU: no marker = every supported card in order;
+[    215ms] INFO : loader::banner:             \tx-select-bdf.txt (bb:dd.f) pins exactly one
+[    216ms] INFO : loader::banner:  failure = emergency FLR (per card; the next card still runs)
+[    225ms] INFO : loader::banner: ==================================================
+[    226ms] INFO : loader::banner: PHASE: CONFIRM
+[    235ms] INFO : loader::pci: DIAG-CONSOLE-OUT: handle Handle(0xb6921598) has no device path
+[    245ms] INFO : loader::pci: DIAG-CONSOLE-IN: handle Handle(0xb6921598) has no device path
+[    255ms] INFO : loader::pci: DIAG-BOOTVOL: device Handle(0xb4ec3f98) uart=false anchor=0000:00:00.0 = 1022:1630 dp=[redacted]...
+[    265ms] INFO : loader::chainload: EARLY: reconnect pass over 33 PciIo handles (NVIDIA display skipped)
+[    277ms] INFO : loader::chainload: EARLY: reconnect skipped on NVIDIA display Handle(0xb70c5718)
+[    356ms] INFO : loader::chainload: EARLY: reconnect pass done
+[    374ms] INFO : loader::keywait: INPUT-SETTLE: ConIn reset ok
+[    382ms] INFO : loader::keywait: INPUT-SETTLE: drained 0 buffered key(s)
+[    690ms] INFO : loader::keywait: INPUT-SETTLE: settle done after 300 ms, discarded 0 key(s), quiet 300 ms, 0 swallowed after suppression
+[    716ms] INFO : loader::preflight: PREFLIGHT: CSM PRESENT (EFI_LEGACY_BIOS_PROTOCOL installed - legacy OpROMs may own the console; CSM failure shapes: docs/csm-compat.md)
+[    732ms] INFO : loader: CONFIRM: no armed marker - Space/Enter/30s confirm semantics
+[  14601ms] INFO : loader::keywait: CONFIRM: Space pressed, proceeding
+[  14619ms] INFO : loader::pci: PHASE: ENUMERATE (read-only)
+[  14636ms] INFO : loader::pci: ENUMERATE: 33 PciIo handles
+[  14644ms] INFO : loader::pci: PCI 0000:00:00.0 1022:1630 class 000600
+[  14652ms] INFO : loader::pci: PCI 0000:00:00.2 1022:1631 class 000806
+[  14661ms] INFO : loader::pci: PCI 0000:00:01.0 1022:1632 class 000600
+[  14669ms] INFO : loader::pci: PCI 0000:00:01.1 1022:1633 class 000604
+[  14677ms] INFO : loader::pci: PORT-DIAG: 0000:00:01.1 buses=0x00010100 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(61697) lnkcap=Some(7565571) bcr=Some(24) | D0 ldis=0 LA=1 spd=x1 w=x16 secbus=0x01
+[  14703ms] INFO : loader::pci: PCI 0000:01:00.0 10de:21c4 class 000300
+[  14711ms] INFO : loader::pci: NVIDIA GPU? 0000:01:00.0 device 21c4
+[  14719ms] INFO : loader::pci:   BAR0 32-bit mem base 0xfb000000
+[  14727ms] INFO : loader::pci:   BAR1 64-bit mem base 0x00000000d0000000
+[  14735ms] INFO : loader::pci:   BAR3 64-bit mem base 0x00000000e0000000
+[  14743ms] INFO : loader::pci:   BAR5 io base 0xf000
+[  14761ms] INFO : loader::pci:   cap 0x01 @0x60
+[  14769ms] INFO : loader::pci:   cap 0x05 @0x68
+[  14777ms] INFO : loader::pci:   PCIe cap @0x78: DEVCAP 0x112c8de1 (FLR yes) LINKCAP 0x00453d03
+[  14794ms] INFO : loader::pci:   ext cap 0x0002 @0x0100
+[  14802ms] INFO : loader::pci:   ext cap 0x0018 @0x0250
+[  14810ms] INFO : loader::pci:   ext cap 0x001e @0x0258
+[  14818ms] INFO : loader::pci:   ext cap 0x0004 @0x0128
+[  14827ms] INFO : loader::pci:   ext cap 0x0001 @0x0420
+[  14835ms] INFO : loader::pci:   ext cap 0x000b @0x0600
+[  14843ms] INFO : loader::pci:   ext cap 0x0019 @0x0900
+[  14851ms] INFO : loader::pci:   ReBAR cap @0x0bb0: 3 resizable BAR(s)
+[  14859ms] INFO : loader::pci:     BAR0 supported [16M] current 16 MiB (size_idx 4, ctrl 0x00000460 cap 0x00000100)
+[  14867ms] INFO : loader::pci:     BAR1 supported [256M/128M/64M] current 256 MiB (size_idx 8, ctrl 0x00000801 cap 0x00001c00)
+[  14883ms] INFO : loader::pci:     BAR3 supported [32M] current 32 MiB (size_idx 5, ctrl 0x00000503 cap 0x00000200)
+[  14892ms] INFO : loader::pci: PCI 0000:01:00.1 10de:1aeb class 000403
+[  14900ms] INFO : loader::pci: NVIDIA fn 0000:01:00.1 device 1aeb
+[  14917ms] INFO : loader::pci:   BAR0 32-bit mem base 0xfc080000
+[  14925ms] INFO : loader::pci:   cap 0x01 @0x60
+[  14933ms] INFO : loader::pci:   cap 0x05 @0x68
+[  14941ms] INFO : loader::pci:   PCIe cap @0x78: DEVCAP 0x012c8de1 (FLR no) LINKCAP 0x00453d03
+[  14959ms] INFO : loader::pci:   ext cap 0x0001 @0x0100
+[  14967ms] INFO : loader::pci: PCI 0000:01:00.2 10de:1aec class 000c03
+[  14975ms] INFO : loader::pci: NVIDIA fn 0000:01:00.2 device 1aec
+[  14983ms] INFO : loader::pci:   BAR0 64-bit mem base 0x00000000e2000000
+[  14991ms] INFO : loader::pci:   BAR3 64-bit mem base 0x00000000e2040000
+[  14999ms] INFO : loader::pci:   cap 0x05 @0x68
+[  15008ms] INFO : loader::pci:   PCIe cap @0x78: DEVCAP 0x012c8de0 (FLR no) LINKCAP 0x00453d03
+[  15025ms] INFO : loader::pci:   cap 0x01 @0xb4
+[  15033ms] INFO : loader::pci:   ext cap 0x0001 @0x0100
+[  15041ms] INFO : loader::pci: PCI 0000:01:00.3 10de:1aed class 000c80
+[  15049ms] INFO : loader::pci: NVIDIA fn 0000:01:00.3 device 1aed
+[  15057ms] INFO : loader::pci:   BAR0 32-bit mem base 0xfc084000
+[  15075ms] INFO : loader::pci:   cap 0x05 @0x68
+[  15083ms] INFO : loader::pci:   PCIe cap @0x78: DEVCAP 0x012c8de0 (FLR no) LINKCAP 0x00453d03
+[  15100ms] INFO : loader::pci:   cap 0x01 @0xb4
+[  15108ms] INFO : loader::pci:   ext cap 0x0001 @0x0100
+[  15117ms] INFO : loader::pci: PCI 0000:00:02.0 1022:1632 class 000600
+[  15125ms] INFO : loader::pci: PCI 0000:00:02.1 1022:1634 class 000604
+[  15133ms] INFO : loader::pci: PORT-DIAG: 0000:00:02.1 buses=0x00040200 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(28739) lnkcap=Some(41087043) bcr=Some(16) | D0 ldis=0 LA=1 spd=x3 w=x4 secbus=0x02
+[  15158ms] INFO : loader::pci: PCI 0000:02:00.0 1022:43ec class 000c03
+[  15167ms] INFO : loader::pci: PCI 0000:02:00.1 1022:43eb class 000106
+[  15175ms] INFO : loader::pci: PCI 0000:02:00.2 1022:43e9 class 000604
+[  15183ms] INFO : loader::pci: PORT-DIAG: 0000:02:00.2 buses=0x00040302 pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(4163) lnkcap=Some(4381763) bcr=Some(16) | D0 ldis=0 LA=1 spd=x3 w=x4 secbus=0x03
+[  15209ms] INFO : loader::pci: PCI 0000:03:03.0 1022:43ea class 000604
+[  15217ms] INFO : loader::pci: PORT-DIAG: 0000:03:03.0 buses=0x00040403 pmcsr=Some(8) lnkctl=Some(64) lnksta=Some(28689) lnkcap=Some(57899027) bcr=Some(16) | D0 ldis=0 LA=1 spd=x1 w=x1 secbus=0x04
+[  15242ms] INFO : loader::pci: PCI 0000:04:00.0 10ec:8168 class 000200
+[  15251ms] INFO : loader::pci: PCI 0000:00:08.0 1022:1632 class 000600
+[  15259ms] INFO : loader::pci: PCI 0000:00:08.1 1022:1635 class 000604
+[  15288ms] INFO : loader::pci: PORT-DIAG: 0000:00:08.1 buses=0x00050500 pmcsr=Some(0) lnkctl=Some(64) lnksta=Some(28931) lnkcap=Some(7343363) bcr=Some(16) | D0 ldis=0 LA=1 spd=x3 w=x16 secbus=0x05
+[  15314ms] INFO : loader::pci: PCI 0000:05:00.0 1022:145a class 001300
+[  15322ms] INFO : loader::pci: PCI 0000:05:00.1 1002:1637 class 000403
+[  15330ms] INFO : loader::pci: PCI 0000:05:00.2 1022:15df class 001080
+[  15338ms] INFO : loader::pci: PCI 0000:05:00.3 1022:1639 class 000c03
+[  15346ms] INFO : loader::pci: PCI 0000:05:00.4 1022:1639 class 000c03
+[  15354ms] INFO : loader::pci: PCI 0000:05:00.6 1022:15e3 class 000403
+[  15363ms] INFO : loader::pci: PCI 0000:00:14.0 1022:790b class 000c05
+[  15371ms] INFO : loader::pci: PCI 0000:00:14.3 1022:790e class 000601
+[  15379ms] INFO : loader::pci: PCI 0000:00:18.0 1022:166a class 000600
+[  15387ms] INFO : loader::pci: PCI 0000:00:18.1 1022:166b class 000600
+[  15395ms] INFO : loader::pci: PCI 0000:00:18.2 1022:166c class 000600
+[  15403ms] INFO : loader::pci: PCI 0000:00:18.3 1022:166d class 000600
+[  15411ms] INFO : loader::pci: PCI 0000:00:18.4 1022:166e class 000600
+[  15419ms] INFO : loader::pci: PCI 0000:00:18.5 1022:166f class 000600
+[  15428ms] INFO : loader::pci: PCI 0000:00:18.6 1022:1670 class 000600
+[  15445ms] INFO : loader::pci: PCI 0000:00:18.7 1022:1671 class 000600
+[  15453ms] INFO : loader::gop: PHASE: GOP-PROBE (read-only)
+[  15470ms] INFO : loader::gop: GOP-PROBE: 1 GOP handles
+[  15479ms] INFO : loader::gop: GOP handle Handle(0xb6928e18): 1920x1080 Bgr
+[  15487ms] INFO : loader::preflight: PREFLIGHT: ReBAR is optional tuning - the unlock does not require it (per-GPU cap details above)
+[  15507ms] INFO : loader::sample: PHASE: SAMPLE (M1 read-only cold state)
+[  15525ms] INFO : loader::sample: SAMPLE: GPU 10de:21c4 @ 0000:01:00.0
+[  15538ms] INFO : loader::sample: IDENTITY: PROM not measured (\tx-prom-sha256.txt absent, or the window was unreadable) - default boots pay zero PROM-read cost
+[  15564ms] INFO : loader::sample: SAMPLE PMC_BOOT_0 chip-id = 0x168000a1 [ok]
+[  15581ms] INFO : loader::sample: SAMPLE FB_SIZE_MIB 0x1183a4 = 0xbadf5040 [PRIV_VIOLATION]
+[  15589ms] INFO : loader::sample: SAMPLE VGA_WORKSPACE 0x625f04 = 0x00020e09 [ok]
+[  15597ms] INFO : loader::sample: SAMPLE GFW_PLM 0x118128 = 0xffffff8f [ok]
+[  15606ms] INFO : loader::sample: SAMPLE GFW_SCRATCH 0x118234 = 0x000003ff [ok]
+[  15614ms] INFO : loader::sample: SAMPLE GSP_CPUCTL 0x110100 = 0x00000010 [ok]
+[  15622ms] INFO : loader::sample: SAMPLE PGC6_BSI_SCRATCH15 0x1180fc = 0x201001bf [ok]
+[  15630ms] INFO : loader::sample: SAMPLE MMU_PLM 0x1fa7c8 = 0xbadf5040 [PRIV_VIOLATION]
+[  15648ms] INFO : loader::sample: SAMPLE MMU_LOCK_LO 0x1fa82c = 0x00100000 [ok]
+[  15656ms] INFO : loader::sample: SAMPLE MMU_LOCK_HI 0x1fa830 = 0x016ffff0 [ok]
+[  15664ms] INFO : loader::sample: SAMPLE WPR2_LO 0x1fa824 = 0x1ffffe00 [ok]
+[  15672ms] INFO : loader::sample: SAMPLE WPR2_HI 0x1fa828 = 0x00000000 [ok]
+[  15680ms] INFO : loader::sample: SAMPLE SEC2_CPUCTL 0x840100 = 0x00000010 [ok]
+[  15688ms] INFO : loader::sample: SAMPLE FUSE_OPT_FEAT_OVR_DISABLE 0x8203f0 = 0xbadf5040 [PRIV_VIOLATION]
+[  15697ms] INFO : loader::sample: SAMPLE FUSE_VER 0x824140 = 0xbadf5040 [PRIV_VIOLATION]
+[  15705ms] INFO : loader::sample: SAMPLE FUSE_VER_DECODE 0x8241c0 = 0xbadf5040 [PRIV_VIOLATION]
+[  15713ms] INFO : loader::sample: SAMPLE FUSE_EN_SW_OVERRIDE 0x820040 = 0x00000000 [ok]
+[  15721ms] INFO : loader::sample: SAMPLE FUSE_SS_PLM 0x8200fc = 0xffffffff [NO_DECODE]
+[  15730ms] INFO : loader::sample: SAMPLE SECURE_FEAT_OVR_QUADRO_WR 0x82038c = 0xbadf5040 [PRIV_VIOLATION]
+[  15738ms] INFO : loader::sample: SAMPLE FUSE_SS_DP 0x820224 = 0x00000000 [ok]
+[  15746ms] INFO : loader::sample: SAMPLE FUSE_SS_FFMA 0x82059c = 0xbadf5040 [PRIV_VIOLATION]
+[  15754ms] INFO : loader::sample: SAMPLE FUSE_SS_FMLA16 0x8207d4 = 0xbadf5040 [PRIV_VIOLATION]
+[  15762ms] INFO : loader::sample: SAMPLE FUSE_SS_FMLA32 0x8207d8 = 0xbadf5040 [PRIV_VIOLATION]
+[  15771ms] INFO : loader::sample: SAMPLE FUSE_SS_IMLA0 0x8207dc = 0xbadf5040 [PRIV_VIOLATION]
+[  15788ms] INFO : loader::sample: SAMPLE FUSE_SS_IMLA1 0x8207e0 = 0xbadf5040 [PRIV_VIOLATION]
+[  15797ms] INFO : loader::sample: SAMPLE FUSE_SS_IMLA2 0x8207e4 = 0xbadf5040 [PRIV_VIOLATION]
+[  15805ms] INFO : loader::sample: SAMPLE FUSE_SS_IMLA3 0x8207e8 = 0xbadf5040 [PRIV_VIOLATION]
+[  15813ms] INFO : loader::sample: SAMPLE FUSE_SS_IMLA4 0x8207ec = 0xbadf5040 [PRIV_VIOLATION]
+[  15821ms] INFO : loader::sample: SAMPLE FEAT_OVR_ECC 0x82380c = 0xbadf5040 [PRIV_VIOLATION]
+[  15829ms] INFO : loader::sample: SAMPLE FEAT_OVR_ECC_1 0x823810 = 0xbadf5040 [PRIV_VIOLATION]
+[  15838ms] INFO : loader::sample: SAMPLE FEAT_READOUT_0 0x823814 = 0xbadf5040 [PRIV_VIOLATION]
+[  15846ms] INFO : loader::sample: SAMPLE SM_ISSUE_RATE_MODIFIER 0x504204 = 0xbadf1201 [BADF_VARIANT]
+[  15854ms] INFO : loader::sample: SAMPLE AD1xx CYA 0x88724 = 0x00000008 [ok]
+[  15862ms] INFO : loader::sample: SAMPLE AD1xx CFG 0x88dcc = 0x00000002 [ok]
+[  15870ms] INFO : loader::sample: SAMPLE AD1xx XVE_PLM 0x88ff4 = 0xbadf5040 [PRIV_VIOLATION]
+[  15879ms] INFO : loader::sample: SAMPLE AD1xx BAR1_CAP_MIRROR 0x88bbc = 0x00001c00 [ok]
+[  15887ms] INFO : loader::sample: SAMPLE ADA WPR_PLM 0x1fa7c4 = 0xbadf5040 [PRIV_VIOLATION]
+[  15895ms] INFO : loader::sample: SAMPLE ADA WPRCFG_PLM 0x1fa7cc = 0xbadf5040 [PRIV_VIOLATION]
+[  15903ms] INFO : loader::sample: SAMPLE ADA FBPA_PLM 0x9a0148 = 0xffffffcf [ok]
+[  15912ms] INFO : loader::sample: SAMPLE TU10x FEAT_PLM 0x409650 = 0xffffff8f [ok]
+[  15929ms] INFO : loader::sample: SAMPLE TU10x FEAT_SS0 0x409664 = 0x00060000 [ok]
+[  15937ms] INFO : loader::sample: SAMPLE TU10x FEAT_READOUT 0x409668 = 0x00000000 [ok]
+[  15945ms] INFO : loader::sample: SAMPLE XP3G PLM0 0x8e1b0 = 0xffffff8f [ok]
+[  15954ms] INFO : loader::sample: SAMPLE XP3G PLMC 0x8e1bc = 0xbadf5040 [PRIV_VIOLATION]
+[  15962ms] INFO : loader::sample: SAMPLE XP3G OVR0 0x8e110 = 0x00000000 [ok]
+[  15970ms] INFO : loader::sample: SAMPLE XP3G VAL0 0x8e120 = 0x00000000 [ok]
+[  15978ms] INFO : loader::sample: SAMPLE XVE LNKCAP 0x88084 = 0x00453d03 [ok]
+[  15986ms] INFO : loader::sample: SAMPLE XVE LNKCTL 0x88088 = 0x11010040 [ok]
+[  15994ms] INFO : loader::sample: SAMPLE XVE LNKCAP2 0x880a4 = 0x0000000e [ok]
+[  16003ms] INFO : loader::sample: SAMPLE XVE LNKCTL2 0x880a8 = 0x001f0003 [ok]
+[  16011ms] INFO : loader::sample: SAMPLE LNK MISC_1 0x8841c = 0x20340500 [ok]
+[  16019ms] INFO : loader::sample: SAMPLE LNK VSEC_HIER 0x88610 = 0x00001001 [ok]
+[  16027ms] INFO : loader::sample: SAMPLE LNK LTSSM_KICK 0x8872c = 0x00000000 [ok]
+[  16035ms] INFO : loader::sample: SAMPLE LNK LINK_CONFIG_0 0x8c040 = 0x800c5800 [ok]
+[  16043ms] INFO : loader::sample: SAMPLE LNK PL_LINK_RATE 0x8c1c0 = 0x00140036 [ok]
+[  16051ms] INFO : loader::sample: SAMPLE LNK CYA_DISG2 0x8c2c0 = 0x060731b3 [ok]
+[  16069ms] INFO : loader::sample: SAMPLE FEAT sweep 0x823800-0x82382f+0x823b00 (dword stride): 0 ok / 13 badf / 0 all-ones / 0 read-errors
+[  16085ms] INFO : loader::sample: SAMPLE FEAT cluster: NOT readable at PL0 on this chip (all badf) - recorded as the answer
+[  16094ms] INFO : loader::sample: SAMPLE FEAT_READOUT_1 = 0xbadf5040 (0 = all selectors full; nonzero = fuse mirror, see docs/blackwell-gb20x-status.md)
+[  16110ms] INFO : loader::sample: SAMPLE PSTRAPS SET0 0x101000 = 0x00400080 [ok] / SET1 0x10100c = 0x02013000 [ok]
+[  16118ms] INFO : loader::sample: SAMPLE PSTRAPS decode: BAR1 index 0 = 64MiB  BAR0 index 0 (16MiB<<idx)  BAR3=2xBAR0  override_en=0 (0 = ROM straps win on reset)
+[  16152ms] INFO : loader::sample: SAMPLE NV_PROM first 0x10000 bytes: crc32 0x029e2e07, magic 0xeb79aa55
+[  16160ms] INFO : loader::sample: SAMPLE complete (read-only, nothing restored because nothing touched)
+[  16173ms] INFO : loader::chainload: CHAIN-PRE: no preload arm (marker or tx.ini) - preload is opt-in since #198, legacy chain path
+[  16199ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-select-bdf.txt absent
+[  16228ms] INFO : loader::tx: TX-ROOT-DIR: System Volume Information size=8192
+[  16236ms] INFO : loader::tx: TX-ROOT-DIR: EFI size=8192
+[  16245ms] INFO : loader::tx: TX-ROOT-DIR: booter_load_tu11x.bin size=58968
+[  16253ms] INFO : loader::tx: TX-ROOT-DIR: fwimage_tu11x.bin size=16694744
+[  16261ms] INFO : loader::tx: TX-ROOT-DIR: fwsignature_tu11x.bin size=4096
+[  16269ms] INFO : loader::tx: TX-ROOT-DIR: gsp-gate.txt size=274
+[  16277ms] INFO : loader::tx: TX-ROOT-DIR: gsp_boot_desc_tu11x.bin size=76
+[  16295ms] INFO : loader::tx: TX-ROOT-DIR: gsp_boot_tu11x.bin size=24576
+[  16303ms] INFO : loader::tx: TX-ROOT-DIR: nvuu-stick.json size=708
+[  16311ms] INFO : loader::tx: TX-ROOT-DIR: sec2_bl_tu11x.bin size=768
+[  16319ms] INFO : loader::tx: TX-ROOT-DIR: v67-tu11x-four-plm.bin size=64000
+[  16327ms] INFO : loader::tx: TX-ROOT-DIR: tx.ini size=22
+[  16335ms] INFO : loader::tx: TX-ROOT-DIR: loader.log size=17304
+[  16348ms] INFO : loader: TX: ===== target 1/1: 10de:21c4 @ 0000:01:00.0 =====
+[  16366ms] INFO : loader: TPC-EDIT: ARMED for 10de:21c4: auto=Some("all-off") unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] gpc=[false,false,false,false,false,false,false] ring_steps=0 ring_cmds=[0x0,0x0,0x0,0x0] (no PCI ID gate; die from PMC_BOOT_0; Turing needs the all-gates 12-write golden - the historical tu10x ss 2-write golden is refused before any GPU transaction; gpc_unlock is the GPC layer of the formal two-pass unlock: explicit GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC) clears the resolved GPC-level disable/CP/DEFECTIVE/CTRL latches and PES shadows; the orthogonal TPC layer is then resolved via tpc_unlock/tpc_lock (pair gpc_unlock=all-off with tpc_unlock=all-off for the full all-OFF unlock); every Turing whole-GPC edit commits through the loader's post-edit FLR + post-FLR topology verification (TU10x runs FLR then Pass 2 FWSEC/Booter to restore FEAT/SS; TU11x standard flow verifies after its clean post-Gen3 FLR; fail-closed shadow restore + corrective FLR on miss); ring_enum is bounded/one-shot PRI RING_COMMAND probe only after gpc_unlock; AD107 round 6 lock-back + resense probe needs the six-write payload with CTRL_OPT_TPC_GPC0/1=0x4 and SECURE_FUSE_RESENSE_DISABLE(0x821058)=0x0; GA102 experimental explicit tpc_unlock/tpc_lock needs the six-write GA102 payload opening FEAT/D0/D8/E0 and attempting 0x821058=0 + GPC0.TPC0=0)
+[  16475ms] INFO : loader: TX: device 10de:21c4 -> asset family 'tu11x'
+[  16495ms] INFO : loader::tx: TX-ASSET-DIAG: \booter_load_tu11x.bin loaded 58968/58968 bytes
+[  16516ms] INFO : loader::tx: TX-ASSET-DIAG: \gsp_boot_desc_tu11x.bin loaded 76/76 bytes
+[  16534ms] INFO : loader::tx: TX-ASSET-DIAG: \gsp_boot_tu11x.bin loaded 24576/24576 bytes
+[  17324ms] INFO : loader::tx: TX-ASSET-DIAG: \fwimage_tu11x.bin loaded 16694744/16694744 bytes
+[  17349ms] INFO : loader::tx: TX-ASSET-DIAG: \fwsignature_tu11x.bin loaded 4096/4096 bytes
+[  17366ms] INFO : loader::tx: TX-ASSET-DIAG: \v67-direct-ss.bin absent
+[  17387ms] INFO : loader::tx: TX-ASSET-DIAG: \v67-tu11x-four-plm.bin loaded 64000/64000 bytes
+[  17404ms] INFO : loader::tx: TX-ASSET-DIAG: \sec2_bl_tu11x.bin loaded 768/768 bytes
+[  17422ms] INFO : loader: TX: V67 present - unlock mode (family-specific write chain), payload 64000 bytes fnv1a32=0xe85c5bef
+[  17440ms] INFO : loader: TX: payload fnv1a32=0xe85c5bef matches the pinned image (tu11x)
+[  17457ms] INFO : loader::tx: TX: BEGIN (phases: detach claim pre-flr scrub gfw layout fwsec booter verify selectors restore flr)
+[  17483ms] INFO : loader::tx: TX: >4GB staging gate: true (family tu11x)
+[  17500ms] INFO : loader::tx: TX-TU11X: standard unlock flow (same policy level as 20-series): four-gate golden payload -> volatile fuse-shadow Gen3 host stage (four PLM gates kept OPEN) -> stock signature restore -> clean post-Gen3 FLR (acceptance mechanism, 30-series-isomorphic) -> post-FLR read-back; NO FEAT/SS selector writes, NO gate-close writes, NO FEAT relock
+[  17535ms] INFO : loader::tx: TX: FEAT gate stays OPEN at handoff (default since 2026-11-08; the relock arm restores the legacy relock)
+[  17560ms] INFO : loader::tx_detach: PM: entry PMCSR=0x0008 state=D0 (cap@0x60)
+[  17568ms] INFO : loader::tx_detach: PM: D0 verified (PMCSR=0x0008)
+[  17577ms] INFO : loader::tx_detach: DETACH: staged console/driver detach begin (TOTORONG craft)
+[  17594ms] INFO : loader::tx_detach: DIAG PCIIO-OPENERS: Handle(0xb70c5718) agent=0xb87ccf98 controller=0x0 attr=0x1 count=39 image=0xbd247000+0x1a000
+[  17620ms] INFO : loader::tx_detach: DIAG PCIIO-OPENERS: Handle(0xb70c5718) agent=0xb686d198 controller=0xb70c5718 attr=0x10 count=1 image=0xb67c6000+0x3f20
+[  17646ms] INFO : loader::tx_detach: DIAG PCIIO-OPENERS: Handle(0xb70c5718) agent=0xb686d198 controller=0xb6928e18 attr=0x8 count=1 image=0xb67c6000+0x3f20
+[  17671ms] INFO : loader::tx_detach: DIAG PCIIO-OPENERS: Handle(0xb70c5718) agent=0xb3636d18 controller=0x0 attr=0x2 count=1 image=0x140000000+0x1bf000
+[  17697ms] INFO : loader::tx_detach: DIAG GOP-TOPOLOGY: Handle(0xb6928e18) devpath_len=Some(36) on_target=true protocols=6
+[  17715ms] INFO : loader::tx_detach: DIAG GOP-OPENERS: Handle(0xb6928e18) agent=0xb87ccf98 controller=0x0 attr=0x1 count=272 image=0xbd247000+0x1a000
+[  17741ms] INFO : loader::tx_detach: DIAG GOP-OPENERS: Handle(0xb6928e18) agent=0xb6916d98 controller=0xb6928e18 attr=0x10 count=1
+[  17766ms] INFO : loader::tx_detach: DETACH: pre-claim attributes raw=0x718 (VGA legacy subset 0x18 = 0x001C mask; 0x0300 alone means IO|MEM decode with no legacy VGA routing)
+[  17792ms] INFO : loader::tx_detach: DETACH: stage GOP handle Handle(0xb6928e18) protocols 6
+[  17809ms] INFO : loader::tx_detach: DETACH: console mirror MUTED until reconnect
+[  17830ms] INFO : loader::tx_detach: DETACH: GOP disconnect status Ok(()) protocols 6 -> 4
+[  17839ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT: Handle(0xb70c5718) 2 protocol(s) installed (reference-count inventory, read-only)
+[  17849ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT:   protocol DevicePath 09576e91-6d3f-11d2-8e39-00a0c969723b
+[  17859ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb87ccf98 controller=0x0 attr=0x1 count=191 image=0xbd247000+0x1a000
+[  17869ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb687c018 controller=0xb70c5718 attr=0x4 count=3 image=0xb6796000+0x235e0
+[  17878ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb70d9698 controller=0xb70c5718 attr=0x2 count=2 image=0xbcb9f000+0x9000
+[  17888ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT:   protocol PciIo 4cf5b200-68b8-4ca5-9eec-b23e3f50029a
+[  17898ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb87ccf98 controller=0x0 attr=0x1 count=39 image=0xbd247000+0x1a000
+[  17908ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb686d198 controller=0xb70c5718 attr=0x10 count=1 image=0xb67c6000+0x3f20
+[  17917ms] INFO : loader::tx_detach: DIAG PRE-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb686d198 controller=0xb6928e18 attr=0x8 count=1 image=0xb67c6000+0x3f20
+[  17953ms] INFO : loader::tx_detach: DETACH: PCI disconnect status Ok(()) protocols 2 -> 2
+[  17962ms] INFO : loader::tx_detach: DIAG POST-DISCONNECT: Handle(0xb70c5718) 2 protocol(s) installed (reference-count inventory, read-only)
+[  17972ms] INFO : loader::tx_detach: DIAG POST-DISCONNECT:   protocol DevicePath 09576e91-6d3f-11d2-8e39-00a0c969723b
+[  17982ms] INFO : loader::tx_detach: DIAG POST-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb87ccf98 controller=0x0 attr=0x1 count=191 image=0xbd247000+0x1a000
+[  17992ms] INFO : loader::tx_detach: DIAG POST-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb687c018 controller=0xb70c5718 attr=0x4 count=3 image=0xb6796000+0x235e0
+[  18001ms] INFO : loader::tx_detach: DIAG POST-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb70d9698 controller=0xb70c5718 attr=0x2 count=2 image=0xbcb9f000+0x9000
+[  18023ms] INFO : loader::tx_detach: DIAG POST-DISCONNECT:   protocol PciIo 4cf5b200-68b8-4ca5-9eec-b23e3f50029a
+[  18033ms] INFO : loader::tx_detach: DIAG POST-DISCONNECT/openers: Handle(0xb70c5718) agent=0xb87ccf98 controller=0x0 attr=0x1 count=39 image=0xbd247000+0x1a000
+[  18042ms] INFO : loader::tx_detach: DIAG PCIIO-OPENERS: Handle(0xb70c5718) agent=0xb87ccf98 controller=0x0 attr=0x1 count=39 image=0xbd247000+0x1a000
+[  18052ms] INFO : loader::tx_detach: DIAG GOP-TOPOLOGY: no GOP handles
+[  18062ms] INFO : loader::tx_detach: DETACH: PciIo EXCLUSIVE claimed
+[  18072ms] INFO : loader::tx_detach: DETACH: Attributes(Enable 0x0700) status=SUCCESS cmd=0x0007
+[  18081ms] INFO : loader::tx_detach: DETACH: config baseline (vendor=0x10de dev=0x21c4 cmd=0x0007 - MEM=true BME=true)
+[  18091ms] INFO : loader::tx: TX: detach+claim ok
+[  18101ms] INFO : loader::tx: TPC-EDIT: early validation ok - die TU116 (die_id=0x168 PMC_BOOT_0=0x168000a1) bank Turing; continuing transaction
+[  18111ms] INFO : loader::tx: AUTH-SCAN begin (differential GSP vs SEC2)
+[  18111ms] INFO : loader::tx: AUTH-SCAN falcon +0x000 ENG           gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18111ms] INFO : loader::tx: AUTH-SCAN falcon +0x040 MBOX0         gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18120ms] INFO : loader::tx: AUTH-SCAN falcon +0x044 MBOX1         gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18120ms] INFO : loader::tx: AUTH-SCAN falcon +0x0d0 EXCI          gsp=0x00900400[ok] sec2=0x00000000[ok]
+[  18120ms] INFO : loader::tx: AUTH-SCAN falcon +0x0f4 HWCFG         gsp=0x000007f7[ok] sec2=0x000007f7[ok]
+[  18120ms] INFO : loader::tx: AUTH-SCAN falcon +0x100 CPUCTL        gsp=0x00000010[ok] sec2=0x00000010[ok]
+[  18120ms] INFO : loader::tx: AUTH-SCAN falcon +0x104 BOOTVEC       gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x108 CAPS          gsp=0x40420100[ok] sec2=0x40420100[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x10c DMACTL        gsp=0x00000080[ok] sec2=0x00000001[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x110 DMATRFBASE    gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x118 DMATRFCMD     gsp=0x00000002[ok] sec2=0x00000002[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x11c DMATRFFBOFFS  gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x120 DMATRFBASE1   gsp=0x00000010[ok] sec2=0x00000010[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x130 CPUCTL_ALIAS  gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x14c TRACEPC       gsp=0x0000065b[ok] sec2=0x00004d39[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x180 IMEMC         gsp=0x91009a00[ok] sec2=0x00000000[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x188 IMEMT         gsp=0x00000099[ok] sec2=0x00000000[ok]
+[  18130ms] INFO : loader::tx: AUTH-SCAN falcon +0x1c0 DMEMC         gsp=0x010003f0[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x300 UNK300        gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x3c0 ENG_RESET     gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x3c4 RESET_PLM?    gsp=0x000000ff[ok] sec2=0x000000ff[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x440 UNK440        gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x4e4 UNK4E4        gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x4f4 UNK4F4        gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x520 UNK520        gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon +0x524 UNK524        gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon2 +0x180 MOD_SEL       gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon2 +0x198 UCODE_ID      gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon2 +0x19c ENGIDMASK     gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon2 +0x210 PARAADDR      gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon2 +0x388 RISCV388      gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN falcon2 +0x668 BCR           gsp=0x00000000[ok] sec2=0x00000000[ok]
+[  18140ms] INFO : loader::tx: AUTH-SCAN end
+[  18149ms] INFO : loader::tx: TX-tu11x: scrubber step skipped (not part of the proven Turing chain; BSI handoff state logged above)
+[  18159ms] INFO : loader::tx_fwsec: layout inputs: fb_mib=0xbadf5040 vga=0x00020e09 mmu_plm=0xbadf5040 mmu_lo=0x00100000 mmu_hi=0x016ffff0 image=0xfebdd8 boot=0x6000
+[  18169ms] INFO : loader::tx_fwsec: layout: LOCAL_MEMORY_RANGE 0x00000307 decoded usable FB = 6144 MiB (ecc=false) - driver source
+[  18179ms] INFO : loader::tx_fwsec: layout: MMU_PLM PLM-locked on Turing (0xbadf5040) - skipping the lock-bit sanity check (lo/hi window remains the layout input)
+[  18188ms] INFO : loader::tx_fwsec: layout mmu: lock ignored (high address is not the FB top)
+[  18198ms] INFO : loader::tx_fwsec: layout heap: small-WPR 960 KiB (Turing default, Cyridd recipe) request=0xf000 heap_off=0x17ee00000 wpr_start=0x17ed00000 nonwpr=0x17ec00000 (ACR landing prior 0x1fdf97000)
+[  18208ms] INFO : loader::tx_fwsec: layout: fb=0x180000000 vga=0x17ffe0000 frts=0x17fee0000 wpr=[0x17ed00000,0x17ffe0000]
+[  18217ms] INFO : loader::tx: TX: layout ok (frts=0x17fee0000)
+[  18227ms] INFO : loader::tx: TX-tu11x: entry WPR2 lo=0x1ffffe00 hi=0x0 (cold) - FWSEC will be fired by the loader [fwsec=ran]
+[  18227ms] INFO : loader::tx_fwsec: FWSEC-TU10X: BSI_SCRATCH15=0x201001bf handoff=1 (DONE=3)
+[  18227ms] INFO : loader::tx_fwsec: FWSEC-TU10X: reading PROM at 0x300000
+[  18497ms] INFO : loader::tx_fwsec: FWSEC-TU10X: imem ns 0..0x400 + sec 0x400+0x9600 dmem 0x3f0 @img 0x9a00 iface@0xe0 stored=0x9df0
+[  18498ms] INFO : loader::pci: MEMMAP: 0xb020000-0xaebd1000 (2619 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18498ms] INFO : loader::pci: MEMMAP: 0xaebd1000-0xaf3bb000 (7 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18507ms] INFO : loader::pci: MEMMAP: 0xaf3bb000-0xb03a7000 (15 MiB) type=LOADER_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18507ms] INFO : loader::pci: MEMMAP: 0xb03a7000-0xb0444000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18517ms] INFO : loader::pci: MEMMAP: 0xb0444000-0xb0446000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18527ms] INFO : loader::pci: MEMMAP: 0xb0446000-0xb056a000 (1 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18536ms] INFO : loader::pci: MEMMAP: 0xb056a000-0xb057e000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18536ms] INFO : loader::pci: MEMMAP: 0xb057e000-0xb061b000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18546ms] INFO : loader::pci: MEMMAP: 0xb061b000-0xb0a51000 (4 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18546ms] INFO : loader::pci: MEMMAP: 0xb0a51000-0xb1a3d000 (15 MiB) type=LOADER_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18546ms] INFO : loader::pci: MEMMAP: 0xb1a3d000-0xb1a3f000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18556ms] INFO : loader::pci: MEMMAP: 0xb1a3f000-0xb1a41000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18556ms] INFO : loader::pci: MEMMAP: 0xb1a41000-0xb1a43000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18577ms] INFO : loader::pci: MEMMAP: 0xb1a43000-0xb1a44000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18577ms] INFO : loader::pci: MEMMAP: 0xb1a44000-0xb1a45000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18587ms] INFO : loader::pci: MEMMAP: 0xb1a45000-0xb1a46000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  18587ms] INFO : loader::pci: MEMMAP: 0xb1a46000-0xb1a47000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21495ms] INFO : loader::pci: MEMMAP: 0xb1a47000-0xb1a48000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21495ms] INFO : loader::pci: MEMMAP: 0xb1a48000-0xb1a49000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21505ms] INFO : loader::pci: MEMMAP: 0xb1a49000-0xb1a4a000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21505ms] INFO : loader::pci: MEMMAP: 0xb1a4a000-0xb1a4b000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21515ms] INFO : loader::pci: MEMMAP: 0xb1a4b000-0xb1a4c000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21515ms] INFO : loader::pci: MEMMAP: 0xb1a4c000-0xb1a4d000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21525ms] INFO : loader::pci: MEMMAP: 0xb1a4d000-0xb1a4e000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  21525ms] INFO : loader::pci: MEMMAP: 0xb1a4e000-0xb1a4f000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24424ms] INFO : loader::pci: MEMMAP: 0xb1a4f000-0xb1a50000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24424ms] INFO : loader::pci: MEMMAP: 0xb1a50000-0xb1a51000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24434ms] INFO : loader::pci: MEMMAP: 0xb1a51000-0xb1a52000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24434ms] INFO : loader::pci: MEMMAP: 0xb1a52000-0xb1a53000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24444ms] INFO : loader::pci: MEMMAP: 0xb1a53000-0xb1a54000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24444ms] INFO : loader::pci: MEMMAP: 0xb1a54000-0xb1a55000 (0 MiB) type=BOOT_SERVICES_DATA attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24454ms] INFO : loader::pci: MEMMAP: 0xb1a55000-0xb1a56000 (0 MiB) type=CONVENTIONAL attr=MemoryAttribute(UNCACHEABLE | WRITE_COMBINE | WRITE_THROUGH | WRITE_BACK)
+[  24454ms] INFO : loader::pci: MEMMAP: 2 conventional descriptors above 4GB
+[  24454ms] INFO : loader::pci: DMA alloc: family not gated for >4GB staging - legacy PciIo path
+[  24454ms] INFO : loader::pci: DMA alloc: 10 pages memtype=EfiBootServicesData dev=0xb4e83000 [LOW] (PciIo)
+[  24454ms] INFO : loader::tx_fwsec: FWSEC-TU10X: staging allocated in the LOW band by default (dev=0xb4e83000) - >=4GiB is unreachable on some platforms (issue #74)
+[  24454ms] INFO : loader::tx_fwsec: FWSEC mapper patched: frts=0x17fee0000 cmd@0x3b0
+[  24464ms] INFO : loader::tx: Falcon reset begin: base=0x110000 switch_to_falcon=false
+[  24465ms] INFO : loader::tx: poll timeout tolerated: reg=0x1100f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  24465ms] INFO : loader::tx: Falcon pre-reset timeout tolerated per HW bug 3419321
+[  24475ms] INFO : loader::tx: Falcon reset done: base=0x110000 hwcfg=0x7f7 chip=0x168000a1
+[  24475ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP reset done: rm=0x168000a1 cpuctl=0x00000010 chip=0x168000a1
+[  24475ms] INFO : loader::tx_fwsec: FWSEC-TU10X: FBIF trans4=0x00000015 dmactl cleared (vram_staging=false)
+[  24475ms] INFO : loader::tx_portal: PORTAL: DMEM loaded - 84 bytes at dest=0x0
+[  24475ms] INFO : loader::tx_fwsec: FWSEC-TU10X: BL at IMEM dst=0xfe00 (hwcfg 256 blocks), BOOTVEC=0xfd00  <== dst != 0xfd00 (BL link addr; a 256-block IMEM puts it at 0xfe00 - normal, seen on every TU106/TU102 success too)
+[  24485ms] INFO : loader::tx_portal: PORTAL: IMEM loaded - 2 blocks, 512 bytes, dest=0xfe00 va=0xfd00 secure=false
+[  24485ms] INFO : loader::tx_fwsec: FWSEC-TU10X: STARTCPU post-START CPUCTL=0x00000000 (pre=0x00000010; 0x0 = core launched, 0x10 = START did not stick)
+[  24485ms] INFO : loader::tx_fwsec: FWSEC-TU10X: STARTCPU, polling WPR2 up (5s budget)...
+[  24488ms] INFO : loader::tx_fwsec: FWSEC-TU10X: *** WPR2 UP lo=0x17fee00 hi=0x17ffc00 after 3ms ***
+[  24578ms] INFO : loader::tx_fwsec: FWSEC-TU10X: GSP-HALT gate: CPUCTL 0x00000000 -> halted=true after 85ms (exact WPR2 lo=0x17fee00 hi=0x17ffc00)
+[  24578ms] INFO : loader::tx_fwsec: FWSEC-TU10X: FWSEC result (kernel shape): MAILBOX0=0x00000000 MAILBOX1=0x00000000 scratch0e=0x00000000 frts_err=0x0000
+[  24578ms] INFO : loader::tx_fwsec: FWSEC-TU10X: WPR2 verified (FRTS at 0x17fee0000) [GSP-HALT gate]
+[  24578ms] INFO : loader::tx: TX: fwsec ok (WPR2 verified)
+[  24587ms] INFO : loader::tx: TX: tu10x BL topology pinned: size 0x6000 code@0x1800 data@0x800 manifest@0x0
+[  24597ms] INFO : loader::tx: TX: booter bundle ok (image 58880 sigs 16)
+[  24607ms] INFO : loader::pci: DMA alloc: 15 pages memtype=EfiBootServicesData HIGH dev=0x100000000 (descriptor 0x100000000+0x40000000)
+[  24607ms] INFO : loader::pci: DMA alloc: 16 pages memtype=EfiBootServicesData HIGH dev=0x10000f000 (descriptor 0x10000f000+0x3fff1000)
+[  24608ms] INFO : loader::pci: DMA alloc: 1 pages memtype=EfiBootServicesData HIGH dev=0x10001f000 (descriptor 0x10001f000+0x3ffe1000)
+[  24608ms] INFO : loader::pci: DMA alloc: 1 pages memtype=EfiBootServicesData HIGH dev=0x100020000 (descriptor 0x100020000+0x3ffe0000)
+[  24609ms] INFO : loader::pci: DMA alloc: 6 pages memtype=EfiBootServicesData HIGH dev=0x100021000 (descriptor 0x100021000+0x3ffdf000)
+[  24609ms] INFO : loader::tx: TX: booter sig fuse_ver=0 (payload_mode=true)
+[  24619ms] INFO : loader::pci: DMA alloc: 4086 pages memtype=EfiBootServicesData HIGH dev=0x100027000 (descriptor 0x100027000+0x3ffd9000)
+[  24620ms] INFO : loader::tx_booter: radix: leaves=4076 tables=10 level0=0x100027000
+[  24620ms] INFO : loader::tx_booter: WprMeta tu10x driver-exact heap: off=0x178500000 size=0x6900000 wpr_start=0x178400000 flags=0x1 (deploy marker: driver formula vs 40HX dmesg 0x1f7900000+0x6900000)
+[  24625ms] INFO : loader::tx_booter: WprMeta small-WPR (Turing default): heap_off=0x17ed00000 wpr_start=0x17ec00000 nonwpr_off=0x17eb00000 (Cyridd recipe; ACR landing prior 0x1fdf97000)
+[  24625ms] INFO : loader::tx: TX: WprMeta published (payload_mode=true)
+[  24635ms] INFO : loader::pci: DMA-PATH[before-bridge-bme]: gpu loc=Some((0, 1, 0, 0)) command=0x0007 status=0x0010 devctl=0x2910 (cap 0x78)
+[  24635ms] INFO : loader::pci: DMA-PATH[before-bridge-bme]: bridge 1022:1633 loc=Some((0, 0, 1, 1)) command=0x0007 status=0x0010 pri/sec/sub=0/1/1 bridgectl=0x0010
+[  24635ms] INFO : loader::pci: DMA-PATH[before-bridge-bme]: bridge 1022:1634 loc=Some((0, 0, 2, 1)) command=0x0007 status=0x0010 pri/sec/sub=0/2/4 bridgectl=0x0010
+[  24644ms] INFO : loader::pci: DMA-PATH[before-bridge-bme]: bridge 1022:43e9 loc=Some((0, 2, 0, 2)) command=0x0007 status=0x0010 pri/sec/sub=2/3/4 bridgectl=0x0010
+[  24644ms] INFO : loader::pci: DMA-PATH[before-bridge-bme]: bridge 1022:43ea loc=Some((0, 3, 3, 0)) command=0x0007 status=0x0010 pri/sec/sub=3/4/4 bridgectl=0x0010
+[  24648ms] INFO : loader::pci: DMA-PATH[before-bridge-bme]: bridge 1022:1635 loc=Some((0, 0, 8, 1)) command=0x0007 status=0x0010 pri/sec/sub=0/5/5 bridgectl=0x0010
+[  24648ms] INFO : loader::pci: BRIDGE-BME: Some((0, 0, 1, 1)) already has bus master (command=0x0007)
+[  24648ms] INFO : loader::pci: DMA-PATH[after-bridge-bme]: gpu loc=Some((0, 1, 0, 0)) command=0x0007 status=0x0010 devctl=0x2910 (cap 0x78)
+[  24648ms] INFO : loader::pci: DMA-PATH[after-bridge-bme]: bridge 1022:1633 loc=Some((0, 0, 1, 1)) command=0x0007 status=0x0010 pri/sec/sub=0/1/1 bridgectl=0x0010
+[  24648ms] INFO : loader::pci: DMA-PATH[after-bridge-bme]: bridge 1022:1634 loc=Some((0, 0, 2, 1)) command=0x0007 status=0x0010 pri/sec/sub=0/2/4 bridgectl=0x0010
+[  24648ms] INFO : loader::pci: DMA-PATH[after-bridge-bme]: bridge 1022:43e9 loc=Some((0, 2, 0, 2)) command=0x0007 status=0x0010 pri/sec/sub=2/3/4 bridgectl=0x0010
+[  24648ms] INFO : loader::pci: DMA-PATH[after-bridge-bme]: bridge 1022:43ea loc=Some((0, 3, 3, 0)) command=0x0007 status=0x0010 pri/sec/sub=3/4/4 bridgectl=0x0010
+[  24648ms] INFO : loader::pci: DMA-PATH[after-bridge-bme]: bridge 1022:1635 loc=Some((0, 0, 8, 1)) command=0x0007 status=0x0010 pri/sec/sub=0/5/5 bridgectl=0x0010
+[  24648ms] INFO : loader::tx: Falcon reset begin: base=0x840000 switch_to_falcon=false
+[  24649ms] INFO : loader::tx: poll timeout tolerated: reg=0x8400f4 mask=0x80000000 expected=0x80000000 budget_us=1000
+[  24649ms] INFO : loader::tx: Falcon pre-reset timeout tolerated per HW bug 3419321
+[  24659ms] INFO : loader::tx: Falcon reset done: base=0x840000 hwcfg=0x7f7 chip=0x168000a1
+[  24659ms] INFO : loader::tx: FALCON-UNBLOCK: FBIF_CTL=0x00000190 TRANSCFG0=0x00000115 DMACTL=0x00000000 (want ctl bit7=1, trans&7=5, dmactl=0)
+[  24659ms] INFO : loader::tx_portal: PORTAL: IMEM loaded - 1 blocks, 256 bytes, dest=0x0 va=0x0 secure=false
+[  24686ms] INFO : loader::tx_booter: BOOTER-PLACE: ns 0x0+0x100 -> dest 0 tag 0x0 | sec 0x100+0x8300 -> dest 0x100 tag 0x100 (default dest 0x100, tag==dest: true) | bootvec 0x0 (ns stub)
+[  24697ms] INFO : loader::tx_portal: PORTAL: IMEM loaded - 131 blocks, 33536 bytes, dest=0x100 va=0x100 secure=true
+[  24698ms] INFO : loader::tx_portal: PORTAL: DMEM loaded - 25088 bytes at dest=0x0
+[  24698ms] INFO : loader::tx_booter: BOOTER-AUDIT: ns readback MATCH (fnv 00108ba6e8)
+[  24708ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec first mismatch at va 0x100: got 0xdead5ec1
+[  24728ms] INFO : loader::tx_booter: BOOTER-AUDIT: sec readback MISMATCH (fnv 00e55e8805, 8300 bytes walked) - Turing secure pages return the scrub pattern on NS reads (field-proven on success machines); not a verdict, ns/dmem lines are
+[  24738ms] INFO : loader::tx_booter: BOOTER-AUDIT: dmem readback MATCH (fnv 00dfde6ac5)
+[  24747ms] INFO : loader::tx_booter: BOOTER-DIRECT: fire meta dev=0x10001f000 mbox0=0x0001f000 mbox1=0x00000001
+[  24762ms] INFO : loader::tx_booter: BOOTER-DIRECT start-probe: pre=0x00000010 imm=0x00000000 +5ms=0x00000000
+[  24771ms] INFO : loader::tx_booter: BOOTER-DIRECT: mbox live @sample 0: mbox0=0x00000031 mbox1=0x00000001
+[  24781ms] INFO : loader::tx_booter: BOOTER-DIRECT: sanitize reached DMEM[0x600] at sample 0 - continuing to watch for a late signature DMA
+[  24791ms] INFO : loader::tx_booter: BOOTER-DIRECT: core halted at sample 0, DMEM[0x600]=0xdead5ec2
+[  24801ms] INFO : loader::tx_booter: BOOTER-DIRECT: mid-run sampler verdict: dma_landed=false sanitized_only=true
+[  24811ms] INFO : loader::tx_booter: BOOTER-DIRECT: halted, mailbox0=0x0 mailbox1=0x1 exci=0x00900100
+[  24821ms] INFO : loader::tx_booter: BOOTER: EXCI decode: EXPC=0x100 EXCAUSE=0x9 (INV_INS) - also seen in successful runs, not a verdict by itself
+[  24831ms] INFO : loader::tx_booter: BOOTER: mailbox0 verdict: 0x0 - secure-stage success status (replay chains also end here)
+[  24840ms] INFO : loader::tx_booter: BOOTER-DIRECT: post-halt SEC2 FBIF TRANSCFG0=0x00000114 CTL=0x00000190 (fire-time 0x115/0x190)
+[  24850ms] INFO : loader::tx_booter: BOOTER-DIRECT: DMEM[0x0600] = 0xdead5ec2
+[  24860ms] INFO : loader::tx_booter: BOOTER-DIRECT: DMEM[0x6140] = 0xdead5ec2
+[  24870ms] INFO : loader::tx_booter: BOOTER-DIRECT: DMEM[0xff38] = 0xdead5ec2
+[  24879ms] INFO : loader::tx_booter: BOOTER-DIRECT: DMEM[0xff4c] = 0xdead5ec2
+[  24889ms] INFO : loader::tx_booter: BOOTER-DIRECT: DMEM[0xff50] = 0xdead5ec2
+[  24899ms] INFO : loader::tx_booter: BOOTER-DIRECT: DMEM[0x0200] = 0xdead5ec2
+[  24909ms] INFO : loader::tx_booter: BOOTER-DIRECT: DMEM verdict: signature DMA never landed - the 0x4a7 fill check is V67-SPECIFIC: in replay mode, or when sanitize wins the race to the sample point, this is NOT a rejection signal (#14/#90 field-proven false negatives; #90's PLM opened and selectors landed with this exact verdict)
+[  24918ms] INFO : loader::tx_booter: BOOTER-DIRECT: verdict deferred to POST-BOOT (mailbox0 may be input carrier or status code)
+[  24928ms] INFO : loader::tx: TX: booter fired
+[  24938ms] INFO : loader::tx_booter: POST-BOOT: FEAT_PLM=0xffffff8f SS0=0x60000 SS1=0x2 (Turing 0x4096xx block)
+[  24948ms] INFO : loader::tx_booter: POST-BOOT: FACTORY FEAT_READOUT_1=0x00000000 (0 = full speed; badf5040 = PLM still closed)
+[  24958ms] INFO : loader::tx_booter: POST-BOOT: SEC2 MAILBOX0=0x00000000 WPR2_HI=0x17ffc00
+[  24967ms] INFO : loader::tx_booter: POST-BOOT: WITNESS-TU10X 0x1480=0x00000000 0x1484=0x00000000 0x1488=0x00000000 0x148c=0x00000000 (pre-FLR; 0x1488/0x148c = the six-recipes-ctrl probe's A/V targets - planted 0xC0DE00xx values = the walk reached that slot with the right alignment)
+[  24977ms] INFO : loader::tx_booter: POST-BOOT: TU11X-GEN3 four gates DEBUGCTRL_PLM=0xffffffff FLOORSWEEP_PLM=0xffffffff XVE_B_PLM=0xffffffff XP3G_PLM0=0xffffffff
+[  24987ms] INFO : loader::tx_booter: POST-BOOT: TU11X-GEN3 four-gate payload verified (all four PLM gates open)
+[  24997ms] INFO : loader::tx: TX: execution verified
+[  25006ms] INFO : loader::tx: TX-TU11X: selector/Quadro/FEAT stages skipped (standard four-gate fuse-shadow flow; FEAT block is not the carrier)
+[  25006ms] INFO : loader::tx: TX-TU11X: default-on Quadro override skipped - FEAT gate is not opened by the standard TU11X flow (no fuse-shadow-row equivalent)
+[  25006ms] INFO : loader::tx: TX: stock signature restored (TU11X-GEN3)
+[  25016ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: BEGIN standard volatile fuse-shadow unlock (TU116/TU117); FUSE_WDATA=0; no OTP write; no TTU write; four PLM gates stay OPEN
+[  25016ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: upstream port 0000:00:01.1 id=0x16331022 (parent bridge of GPU bus 01)
+[  25319ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: SHADOWS restored=8 failed=2 changed=16 en=0x1 g3=0x0 g23=0x0 bg3=0x0 sm_speed_or=0x0 priv_sec=0x1 gsp_dbg=0x1 scp_sec2=0x00000002 scp_gsp=0x00000002 wdata=0x0
+[  25319ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: RESULT Ok(()) LCAP=0x00453d03 LCAP2=0x0000000e VSEC=0x00001801 XP0=0x00000000 gpu_tls=true port_tls=true en_sw_error_restore=None
+[  25328ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: gate DEBUGCTRL_PLM addr=0x000210e0 value=0xffffffff open=true (kept open; no gate-close write)
+[  25328ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: gate FLOORSWEEP_PLM addr=0x000210dc value=0xffffffff open=true (kept open; no gate-close write)
+[  25328ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: gate XVE_B_PLM addr=0x00088ab4 value=0xffffffff open=true (kept open; no gate-close write)
+[  25328ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: gate XP3G_PLM0 addr=0x0008e1b0 value=0xffffffff open=true (kept open; no gate-close write)
+[  25328ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: SUCCESS - volatile PCIe Gen3 x16 capability active, four PLM gates open (ready for clean FLR handoff)
+[  25338ms] INFO : loader::tx: TU11X-GEN3: host fuse-shadow stage verified; four PLM gates left OPEN (keep-open shape)
+[  25338ms] INFO : loader::tx: TU11X-GEN3: running TPC-EDIT stage (20-series standard TPC unlock/lock-back on the volatile fuse shadows)
+[  25338ms] INFO : loader::cmp_fuse_host: TPC-EDIT: BEGIN TPC unlock/lock-back (no PCI ID gate; die from PMC_BOOT_0; FUSE_WDATA=0, no OTP write; required PLM gates stay open; GPC and TPC layers are orthogonal: gpc_unlock targets GPCx or all-off (all STATUS_OPT_GPC-disabled rows with at least one healthy non-DEF TPC), clears only GPC-level + PES latches, and the TPC layer afterwards resolves tpc_unlock/tpc_lock across active plus resolved GPC targets; requires STATUS_OPT_GPC to clear; every Turing whole-GPC edit commits through the loader's two-pass FLR + post-FLR topology verification (TU10x re-ignites FWSEC/Booter); ring_enum is a bounded opt-in PRI RING_COMMAND probe)
+[  25363ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DIE TU116 (die_id=0x168 PMC_BOOT_0=0x168000a1) 3 GPC x 4 TPC = 12 TPC / 24 SM full-die
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: PLAN auto=all-off requested_unlock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] requested_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] resolved_unlock=[0x1,0x0,0x0,0x0,0x0,0x0,0x0] resolved_lock=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] changed=true
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-UNLOCK requested=[false,false,false,false,false,false,false] all_off=false resolved=[false,false,false,false,false,false,false] (GPC layer: clear selected GPC-level + PES latches; TPC layer is orthogonal and resolved afterwards)
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GPC-LEVEL DISABLE before=0x0 after=0x0 CP before=0x0 after=0x0 DEF before=0x0 after=0x0 CTRL before=0x0 after=0x0 touched=false
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: STATUS before=[0x31,0x30,0x30,0x0,0x0,0x0,0x0] after=[0x30,0x30,0x30,0x0,0x0,0x0,0x0] active_tpcs=11->12 active_sms=22->24 STAT_GPC before=0x38 after=0x38 PTOP_FS before=0x1 after=0x0
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GR-TOPO 0x409604 before=0x6030003 after=0x6030003 RING_ENUM_GPC before=0x3 after=0x3 GPC_UNIT_TPC before=[0,0,0,0,0,0,0] after=[0,0,0,0,0,0,0] readback_topo=0x6030003
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: READBACK pre-rollback status=[0x30,0x30,0x30,0x0,0x0,0x0,0x0] STAT_GPC=0x38 PTOP_FS=0x0 GR_TOPO=0x6030003 RING_ENUM_GPC=0x3 GPC_DISABLE=0x0 GPC_CP=0x0 GPC_DEF=0x0 GPC_CTRL=0x0
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: REGS OPT before=[0x1,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] CTRL before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: DEFECTIVE before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] DISABLE_CP before=[0x0,0x0,0x0,0x0,0x0,0x0,0x0] after=[0x0,0x0,0x0,0x0,0x0,0x0,0x0]
+[  25372ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SENSE DEBUGCTRL before=0x00000000 armed_rb=0x00000020 used=0x00000020 after_rb=0x00000000 FUSE_CTRL after_cmd=0xc0060000 at_idle=0xc0040000 nonidle=true polls=6 shadows_changed=15 resense_cleared=false resense_restore_ok=None
+[  25373ms] INFO : loader::cmp_fuse_host: TPC-EDIT: SHADOWS restored=8 failed=0 non_overridable_dropped=0 non_overridable_after=[0x0,0x0] EN_SW 0x1 -> 0x1 DSOV=0xbadf5040 (forced=true) SECURITY priv_sec=0x1 gsp_dbg=0x1 sec2_scp=0x00000002 gsp_scp=0x00000002 wdata=0x0 en_sw_error_safe=None target_error_restore=None
+[  25373ms] INFO : loader::cmp_fuse_host: TPC-EDIT: RESULT OK - active TPC 11 -> 12, SM 22 -> 24; EN_SW_OVERRIDE=1 and required PLM gates stay open for OS handoff
+[  25382ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FEAT_PLM addr=0x00409650 value=0xffffff8f open_bit=false
+[  25382ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN DEBUGCTRL_PLM addr=0x000210e0 value=0xffffffff open_bit=true
+[  25382ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XVE_B_PLM addr=0x00088ab4 value=0xffffffff open_bit=true
+[  25382ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN XP3G_PLM0 addr=0x0008e1b0 value=0xffffffff open_bit=true
+[  25392ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN FLOORSWEEP_PLM addr=0x000210dc value=0xffffffff open_bit=true
+[  25392ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E5C8_PLM addr=0x0000e5c4 value=0xffffffcf open_bit=false
+[  25392ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B0_PLM addr=0x0000e2b0 value=0xffffffcc open_bit=false
+[  25392ms] INFO : loader::cmp_fuse_host: TPC-EDIT: GATE_KEEP_OPEN PMGR_E2B4_PLM addr=0x0000e2b4 value=0xffffffcf open_bit=false
+[  25392ms] INFO : loader::tx: TU11X-GEN3: TPC-EDIT stage verified (target TPC shadows active; four PLM gates stay open)
+[  25397ms] INFO : loader::tx: TU11X-GEN3: running clean post-Gen3 FLR to wipe FWSEC/Booter/WPR2 residue before Windows handoff (the FLR + persistent volatile fuse shadows are the acceptance path, 30-series-isomorphic)
+[  25406ms] INFO : loader::tx_booter: pre-FLR selectors: ss0=0x60000 ss1=0x2 (0 = locked, expected in replay)
+[  25416ms] INFO : loader::pci: FLR: PCIe cap @0x78 DEVCAP=0x112c8de1 advertises FLR
+[  25426ms] INFO : loader::tx_booter: PCIe FLR triggered
+[  25536ms] INFO : loader::tx_booter: FLR: pci state restored and readback verified (cmd=0x0003)
+[  25636ms] INFO : loader::tx_booter: POST-FLR: GFW halted the cores
+[  25646ms] INFO : loader::tx_booter: POST-FLR: WPR2=0x1ffffe00/0x0
+[  25656ms] INFO : loader::tx_booter: POST-FLR selectors: ss0=0x60000 ss1=0x2 (0 = locked, expected in replay)
+[  25675ms] INFO : loader::tx: PM: post-FLR PMCSR=0x0008 state=D0 (entry 0x0008)
+[  25685ms] INFO : loader::tu11x_fuse_host: TU11X-GEN3: upstream port 0000:00:01.1 id=0x16331022 (parent bridge of GPU bus 01)
+[  25885ms] INFO : loader::tu11x_fuse_host: POST-FLR: TU11X-GEN3 SHADOWS en=0x1 g23=0x0 bg3=0x0 sm_speed_or=0x0 priv_sec=0x1 gsp_dbg=0x1 scp_sec2=0x00000000 scp_gsp=0x00000002 wdata=0x0 gates=[0xffffffff,0xffffff8f,0xffffffff,0xffffffff] open=false (gate state informational; clean FLR + shadow/Gen3 readback is the verdict)
+[  25894ms] INFO : loader::tu11x_fuse_host: POST-FLR: TU11X-GEN3 PCIE LCAP_BEFORE=0x00453d03 LCAP2_BEFORE=0x0000000e LCAP=0x00453d03 LCAP2=0x0000000e VSEC=0x00001801 XP0=0x00000000 gpu_tls=true port_tls=true result=Ok(())
+[  25904ms] INFO : loader::tx: POST-FLR: verified (clean FLR + TU11X-GEN3 fuse shadows active, Gen3 capability present; four PLM gates kept open)
+[  25914ms] INFO : loader::tx: CANARY-PRE: a=0x00000000 b=0x00000000 ctrl_pmc_boot_0=0x168000a1 (as found before any write)
+[  25919ms] INFO : loader::tx: CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok (armed after the last reset in the chain)
+[  25919ms] INFO : loader::pci: HANDOFF-PCI gpu cfg00-1f: 21c410de 00100003 030000a1 00800010 fb000000 d000000c 00000000 e000000c
+[  25929ms] INFO : loader::pci: HANDOFF-PCI gpu cfg20-3f: 00000000 0000f001 00000000 40131458 00000000 00000060 00000000 00000100
+[  25939ms] INFO : loader::pci: HANDOFF-PCI cap id=0x01@0x60
+[  25948ms] INFO : loader::pci: HANDOFF-PCI cap MSI@0x68: mc=0x0080
+[  25958ms] INFO : loader::pci: HANDOFF-PCI cap PCIe@0x78: devcap=0x8de1 devctl=0x2910 devsta=0x0010 lnkcap=0x453d03 lnkctl=0x0040 lnksta=0x1101
+[  25968ms] INFO : loader::pci: HANDOFF-PCI bridge Some((0, 0, 1, 1)) cmd=0x0007 bridgectl=0x0010
+[  25978ms] INFO : loader::pci: HANDOFF-PCI bridge Some((0, 0, 2, 1)) cmd=0x0007 bridgectl=0x0010
+[  25987ms] INFO : loader::pci: HANDOFF-PCI bridge Some((0, 2, 0, 2)) cmd=0x0007 bridgectl=0x0010
+[  25997ms] INFO : loader::pci: HANDOFF-PCI bridge Some((0, 3, 3, 0)) cmd=0x0007 bridgectl=0x0010
+[  26007ms] INFO : loader::pci: HANDOFF-PCI bridge Some((0, 0, 8, 1)) cmd=0x0007 bridgectl=0x0010
+[  26017ms] INFO : loader::gop_native: NATIVE-GOP: recovery begin (default console rebuild)
+[  26027ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-native-gop.txt absent
+[  26037ms] INFO : loader::gop_native: NATIVE-GOP: marker present but empty/unreadable (size-0 is the documented form) - using the card's own shadowed ROM
+[  26046ms] INFO : loader::gop_native: NATIVE-GOP: acquiring the card's own shadowed ROM (PciIo RomImage/RomSize)
+[  26056ms] INFO : loader::pci: NATIVE-GOP: PciIo RomImage slots raw: ptr=0xb4f93018 RomSize=131072 (0x20000)
+[  26066ms] INFO : loader::gop_native: NATIVE-GOP: shadowed ROM acquired (131072 bytes) - copying
+[  26076ms] INFO : loader::gop_native: NATIVE-GOP: shadowed ROM copied (131072 bytes)
+[  26097ms] INFO : loader::gop_native: NATIVE-GOP: source = PciIo RomImage (131072 bytes)
+[  26107ms] INFO : loader::gop_native: NATIVE-GOP: ROM chain walk begin (131072 bytes)
+[  26117ms] INFO : loader::gop_native: NATIVE-GOP: EFI image at 0xf200 len 0x10e00, compression=1 payload 68923 -> 132176 bytes
+[  26127ms] INFO : loader::gop_native: NATIVE-GOP: EFI_DECOMPRESS_PROTOCOL located - GetInfo next
+[  26136ms] INFO : loader::gop_native: NATIVE-GOP: GetInfo ok (dst=132176 scratch=13376) - decompressing
+[  26147ms] INFO : loader::gop_native: NATIVE-GOP: firmware decompress ok (132176 bytes)
+[  26156ms] INFO : loader::gop_native: NATIVE-GOP: PE ok: machine=0x8664 subsystem=11 SizeOfImage=0x1fc00 entry=0x2458
+[  26166ms] INFO : loader::gop_native: NATIVE-GOP: LoadImage (132176 bytes PE32+)
+[  26199ms] INFO : loader::gop_native: NATIVE-GOP: LoadImage ok (Handle(0xb2b93e98)) - StartImage next
+[  26208ms] INFO : loader::gop_native: NATIVE-GOP: GOP driver started
+[  26218ms] INFO : loader::gop_native: NATIVE-GOP: unique binding Handle(0xb2b93e98) version=0x50015 - Supported next
+[  26227ms] INFO : loader::gop_native: NATIVE-GOP: binding Supported=SUCCESS
+[  26360ms] INFO : loader::gop_native: NATIVE-GOP: binding Start=SUCCESS
+[  26369ms] INFO : loader::gop_native: NATIVE-GOP: probe 0: GOP handle Handle(0xb1fd2f18) idx 0/1 path 36 bytes belongs_to_target=true edid= yes(256B)
+[  26379ms] INFO : loader::gop_native: NATIVE-GOP: verified GOP child Handle(0xb1fd2f18) (1920x1080) after 0 probe(s)
+[  26672ms] INFO : loader::gop_native: NATIVE-GOP: console rebound to the native GOP child
+[  26681ms] INFO : loader::gop_native: NATIVE-GOP: VGA attributes 0x18 Enable=SUCCESS
+[  26691ms] INFO : loader::gop_native: NATIVE-GOP: IO|MEM decode Enable=SUCCESS
+[  26701ms] INFO : loader::gop_native: NATIVE-GOP: complete (display path verified)
+[  26711ms] INFO : loader::gop_order: GOP-ORDER: [0] Handle(0xb1fd2f18) edid=yes(256B) <console (00:01:00.0 10de:21c4)
+[  26716ms] INFO : loader::tx: TX-ASSET-DIAG: \tx-gop-hide.txt absent
+[  26725ms] INFO : loader::gop_order: GOP-REORDER: console child already first - nothing to do
+[  26725ms] INFO : loader::tx_detach: VGA-RESTORE: VGA attributes 0x18 Enable=SUCCESS
+[  26735ms] INFO : loader::tx: TX: BME already clear at handoff (cmd=0x0003)
+[  26745ms] INFO : loader::pci: HANDOFF-VGA-FINAL bridge Some((0, 0, 1, 1)) cmd=0x0007 bridgectl=0x0018
+[  26755ms] INFO : loader::pci: HANDOFF-VGA-FINAL bridge Some((0, 0, 2, 1)) cmd=0x0007 bridgectl=0x0010
+[  26764ms] INFO : loader::pci: HANDOFF-VGA-FINAL bridge Some((0, 2, 0, 2)) cmd=0x0007 bridgectl=0x0010
+[  26774ms] INFO : loader::pci: HANDOFF-VGA-FINAL bridge Some((0, 3, 3, 0)) cmd=0x0007 bridgectl=0x0010
+[  26784ms] INFO : loader::pci: HANDOFF-VGA-FINAL bridge Some((0, 0, 8, 1)) cmd=0x0007 bridgectl=0x0010
+[  26793ms] INFO : loader::tx: CONSOLE: mirror re-enabled after reconnect
+[  26805ms] INFO : loader::tx_booter: POST-GOP: TU11X-GEN3 gates=[0xffffffff,0xffffff8f,0xffffffff,0xffffffff] open=false (informational) en_sw=0x1 g3=0x0 g23=0x0 bg3=0x0 sm_speed_or=0x0 LCAP=0x00453d03 LCAP2=0x0000000e WPR2=0x1ffffe00/0x0 CANARY=intact(0x0164c0de/0x0165cafe) (read-only, after the console rebuild)
+[  26852ms] INFO : loader::tx_booter: POST-GOP: TU11X-GEN3 unlock intact after the console rebuild (shadows active, Gen3 capability present)
+[  26885ms] INFO : loader::tx: TX: bridge BME restored (clean success tail)
+[  26907ms] INFO : loader::tx: FINAL: transaction complete, all DMA released, bridge BME restored
+[  26929ms] INFO : loader: SELECTOR RESULT: transaction complete
+[  26950ms] INFO : loader::tx: HANDOFF-OUT: ss0=0xbadf5040 ss1=0xbadf5040 readout1=0xbadf5040 feat_plm=0xbadf5040 wpr2_lo=0x1ffffe00 wpr2_hi=0x0 canary=intact(0x0164c0de/0x0165cafe) pmcsr=0x0008 dstate=D0 | tu10x: plm=0xffffff8f ss0=0x00060000 ss1=0x00000002 readout=0x00000000 | tu10x:unlock=false ga/ada:ss0_unlock=false ss1_unlock=false plm_open=false
+[  26998ms] INFO : loader: TX: multi-GPU pass complete (1 target(s): 1 attempted, 0 skipped - per-card verdicts above)
+[  27020ms] INFO : loader::chainload: PHASE: CHAIN
+[  27041ms] INFO : loader::tx: TX-ASSET-CACHE: cleared 11 entries, 16847228 bytes handed back to the firmware allocator
+[  27059ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x1080000-0x9ccf000 (140 MiB) type=CONVENTIONAL
+[  27081ms] INFO : loader::chainload: CHAIN-MEMMAP: 0x9ccf000-0xa000000 (3 MiB) type=RESERVED
+[  27103ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xa000000-0xa200000 (2 MiB) type=CONVENTIONAL
+[  27125ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xa200000-0xa20d000 (0 MiB) type=ACPI_NON_VOLATILE
+[  27146ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xa20d000-0xb000000 (13 MiB) type=CONVENTIONAL
+[  27167ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb000000-0xb020000 (0 MiB) type=RESERVED
+[  27188ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb020000-0xae3e6000 (2611 MiB) type=CONVENTIONAL
+[  27209ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xae3e6000-0xaebd1000 (7 MiB) type=BOOT_SERVICES_DATA
+[  27230ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xaebd1000-0xb03a7000 (23 MiB) type=CONVENTIONAL
+[  27250ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb03a7000-0xb0444000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27270ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb0444000-0xb0446000 (0 MiB) type=CONVENTIONAL
+[  27290ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb0446000-0xb056a000 (1 MiB) type=BOOT_SERVICES_DATA
+[  27310ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb056a000-0xb057e000 (0 MiB) type=CONVENTIONAL
+[  27329ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb057e000-0xb061b000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27348ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb061b000-0xb1a3d000 (20 MiB) type=CONVENTIONAL
+[  27367ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a3d000-0xb1a3f000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27385ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a3f000-0xb1a41000 (0 MiB) type=CONVENTIONAL
+[  27404ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a41000-0xb1a43000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27423ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a43000-0xb1a44000 (0 MiB) type=CONVENTIONAL
+[  27441ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a44000-0xb1a45000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27459ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a45000-0xb1a46000 (0 MiB) type=CONVENTIONAL
+[  27477ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a46000-0xb1a47000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27494ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a47000-0xb1a48000 (0 MiB) type=CONVENTIONAL
+[  27511ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a48000-0xb1a49000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27527ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a49000-0xb1a4a000 (0 MiB) type=CONVENTIONAL
+[  27544ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a4a000-0xb1a4b000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27561ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a4b000-0xb1a4c000 (0 MiB) type=CONVENTIONAL
+[  27577ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a4c000-0xb1a4d000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27593ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a4d000-0xb1a4e000 (0 MiB) type=CONVENTIONAL
+[  27608ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a4e000-0xb1a4f000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27624ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a4f000-0xb1a50000 (0 MiB) type=CONVENTIONAL
+[  27639ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a50000-0xb1a51000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27653ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a51000-0xb1a52000 (0 MiB) type=CONVENTIONAL
+[  27668ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a52000-0xb1a53000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27682ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a53000-0xb1a54000 (0 MiB) type=CONVENTIONAL
+[  27696ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a54000-0xb1a55000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27711ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a55000-0xb1a56000 (0 MiB) type=CONVENTIONAL
+[  27725ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a56000-0xb1a57000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27751ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a57000-0xb1a58000 (0 MiB) type=CONVENTIONAL
+[  27766ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a58000-0xb1a59000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27780ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a59000-0xb1a5a000 (0 MiB) type=CONVENTIONAL
+[  27794ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a5a000-0xb1a5b000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27808ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a5b000-0xb1a5c000 (0 MiB) type=CONVENTIONAL
+[  27822ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a5c000-0xb1a5d000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27836ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a5d000-0xb1a5e000 (0 MiB) type=CONVENTIONAL
+[  27850ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a5e000-0xb1a5f000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27864ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a5f000-0xb1a77000 (0 MiB) type=CONVENTIONAL
+[  27878ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a77000-0xb1a8f000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27892ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1a8f000-0xb1aa7000 (0 MiB) type=CONVENTIONAL
+[  27905ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1aa7000-0xb1abf000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27919ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1abf000-0xb1ad7000 (0 MiB) type=CONVENTIONAL
+[  27933ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1ad7000-0xb1aef000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27947ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1aef000-0xb1b07000 (0 MiB) type=CONVENTIONAL
+[  27961ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b07000-0xb1b1f000 (0 MiB) type=BOOT_SERVICES_DATA
+[  27975ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b1f000-0xb1b37000 (0 MiB) type=CONVENTIONAL
+[  27988ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b37000-0xb1b4f000 (0 MiB) type=BOOT_SERVICES_DATA
+[  28002ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b4f000-0xb1b50000 (0 MiB) type=CONVENTIONAL
+[  28016ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b50000-0xb1b51000 (0 MiB) type=BOOT_SERVICES_DATA
+[  28030ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b51000-0xb1b68000 (0 MiB) type=CONVENTIONAL
+[  28044ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b68000-0xb1b7f000 (0 MiB) type=BOOT_SERVICES_DATA
+[  28058ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b7f000-0xb1b96000 (0 MiB) type=CONVENTIONAL
+[  28072ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1b96000-0xb1bad000 (0 MiB) type=BOOT_SERVICES_DATA
+[  28086ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1bad000-0xb1bc0000 (0 MiB) type=CONVENTIONAL
+[  28100ms] INFO : loader::chainload: CHAIN-MEMMAP: 0xb1bc0000-0xb1bd3000 (0 MiB) type=BOOT_SERVICES_DATA
+[  28114ms] INFO : loader::chainload: CHAIN-MEMMAP: 2839 MiB conventional / 83 MiB resident (LOADER+BS) below 4GiB, largest block 2611 MiB (991 descriptors, 64 shown)
+[  28133ms] INFO : loader::chainload: CHAIN-MEMMAP-TYPES: counted=991/991 reserved=6 loader_code=1 loader_data=1 bs_code=141 bs_data=478 rt_code=1 rt_data=1 conv=346 unusable=0 acpi_reclaim=1 acpi_nv=2 mmio=13 mmio_port=0 pal=0 pmem=0 oem=0 | tiny_conv(<=64KiB): 289 blocks, 0 MiB
+[  28159ms] INFO : loader::chainload: CHAIN-MEMMAP: WARNING: 991 descriptors in the handoff map - winload's static descriptor pool is 1024 and boots fail with 0xc000009a (STATUS_INSUFFICIENT_RESOURCES) above ~1000 (issue #146); the count varies boot-to-boot on affected firmware, so a retried power-off boot can pass
+[  28189ms] INFO : loader::chainload: CHAIN-BOOT: BootOrder 6 entries
+[  28205ms] INFO : loader::chainload: CHAIN-BOOT: [0] Boot0000: attrs=0x1 desc="[redacted]" path= hd(part1,sig[redacted]) file:"\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI" END  <WINDOWS>
+[  28229ms] INFO : loader::chainload: CHAIN-BOOT: [1] Boot0003: attrs=0x1 desc="[redacted]" path= node(0x02,0x01,12) node(0x01,0x01,6) node(0x01,0x01,6) node(0x03,0x05,6) hd(part1,sig[redacted]) END
+[  28256ms] INFO : loader::chainload: CHAIN-BOOT: [2] Boot0004: attrs=0x1 desc="[redacted]" path= node(0x02,0x01,12) node(0x01,0x01,6) node(0x01,0x01,6) node(0x03,0x05,6) hd(part2,sig[redacted]) END
+[  28284ms] INFO : loader::chainload: CHAIN-BOOT: [3] Boot0001: attrs=0x1 desc="[redacted]" path= node(0x05,0x01,9) END
+[  28311ms] INFO : loader::chainload: CHAIN-BOOT: [4] Boot0002: attrs=0x1 desc="[redacted]" path= node(0x05,0x01,9) END
+[  28340ms] INFO : loader::chainload: CHAIN-BOOT: [5] Boot0005: attrs=0x1 desc="[redacted]" path= node(0x05,0x01,9) END
+[  28369ms] INFO : loader::chainload: CHAIN-BOOT: firmware's first Windows target = [0] Boot0000
+[  28390ms] INFO : loader::chainload: CHAIN: reconnect pass over 33 PciIo handles (NVIDIA display skipped)
+[  28412ms] INFO : loader::chainload: CHAIN: reconnect skipped on NVIDIA display Handle(0xb70c5718)
+[  28478ms] INFO : loader::chainload: CHAIN: reconnect pass done
+[  28498ms] INFO : loader::chainload: CHAIN: 8 SimpleFileSystem handles
+[  28518ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: 6 entries, self=Boot0003
+[  28539ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [0] Boot0000 short-form HD option hd(part1,sig[redacted]) - matching partition identity (firmware BmExpandPartitionDevicePath)
+[  28572ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [0] Boot0000 short-form HD identity match on Handle(0xb3f7a818) (vol=hd(part1,sig[redacted])) - not by path alignment
+[  28607ms] INFO : loader::chainload: CHAIN-BOOT: firmware resolve: [0] Boot0000 -> '\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI' on the firmware's volume - chaining its choice
+[  28643ms] INFO : loader::chainload: CHAIN: LoadImage (FromDevicePath)
+[  28693ms] INFO : loader::chainload: CHAIN-BOUNDARY: LoadImage ok - OS loader image resident
+[  28715ms] INFO : loader::chainload: CHAIN-BOUNDARY: StartImage enter - control passes to the OS loader; the next durable record (if any) comes from \ebs-watch.log with \tx-ebs-watch.txt armed, or from a later boot

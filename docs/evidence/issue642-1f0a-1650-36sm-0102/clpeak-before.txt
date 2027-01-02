@@ -1,0 +1,115 @@
+=== clpeak BEFORE unlock (20270101-212835) ===
+Backend: Vulkan
+  Device 0: NVIDIA GeForce GTX 1650
+    Driver version   : 621.40
+    API version      : 1.4.357
+    VRAM             : 3852 MB
+    Compute units    : 14
+
+    Single-precision compute
+      float    : 2.54 TFLOPS
+      float2   : 2.51 TFLOPS
+      float4   : 2.24 TFLOPS
+
+    Half-precision compute fp16xfp16+fp16
+      half     : 4.21 TFLOPS
+      half2    : 4.46 TFLOPS
+      half4    : 4.43 TFLOPS
+
+    Double-precision compute
+      double   : 69.8 GFLOPS
+      double2  : 68.9 GFLOPS
+      double4  : 67.4 GFLOPS
+
+    Mixed-precision compute fp16xfp16+fp32
+      mp       : 2.25 TFLOPS
+      mp2      : 2.24 TFLOPS
+      mp4      : 2.22 TFLOPS
+
+    BF16 compute bf16xbf16+fp32
+      bf16     : 2.20 TFLOPS
+      bf16_2   : 2.24 TFLOPS
+      bf16_4   : 2.24 TFLOPS
+
+    Integer compute int32
+      int      : 2.23 TOPS
+      int2     : 2.23 TOPS
+      int4     : 2.22 TOPS
+
+    INT8 dot-product compute
+      int8_dp  : 3.18 TOPS
+      int8_dp2 : 3.17 TOPS
+      int8_dp4 : 3.18 TOPS
+
+    Cooperative matrix
+      fp16     : 892 GFLOPS
+      fp16 f16acc : 564 GFLOPS
+      bf16        : 564 GFLOPS
+      int8        : 1.13 TOPS
+
+    Global memory bandwidth
+      float    : 167 GB/s
+      float2   : 177 GB/s
+      float4   : 180 GB/s
+
+    Local memory bandwidth
+      float    : 706 GB/s
+      float2   : 927 GB/s
+      float4   : 1.02 TB/s
+
+    Image memory bandwidth
+      float4   : 179 GB/s
+
+    Transfer bandwidth
+      h2d      : 13.4 GB/s
+      d2h      : 13.5 GB/s
+
+    Kernel launch latency
+      dispatch : 27.4 us
+      roundtrip : 84.0 us
+
+Backend: OpenCL
+  Platform 0: NVIDIA CUDA
+    Device 0: NVIDIA GeForce GTX 1650
+      Driver version   : 621.40
+      Compute units    : 14
+      Clock frequency  : 1605 MHz
+
+      Single-precision compute
+        float    : 2.52 TFLOPS
+        float2   : 2.52 TFLOPS
+        float4   : 2.29 TFLOPS
+        float8   : 2.21 TFLOPS
+        float16  : 2.22 TFLOPS
+
+      Double-precision compute
+        double   : 70.5 GFLOPS
+        double2  : 69.9 GFLOPS
+        double4  : 70.2 GFLOPS
+        double8  : 69.7 GFLOPS
+        double16 : 69.3 GFLOPS
+
+      Integer compute
+        int      : 2.23 TOPS
+        int2     : 2.23 TOPS
+        int4     : 2.22 TOPS
+        int8     : 2.23 TOPS
+        int16    : 2.15 TOPS
+
+      Integer compute Fast 24bit
+        int      : 2.23 TOPS
+        int2     : 2.23 TOPS
+        int4     : 2.23 TOPS
+        int8     : 2.22 TOPS
+        int16    : 2.20 TOPS
+
+      Integer char (8bit) compute
+        char     : 2.12 TOPS
+        char2    : 2.15 TOPS
+        char4    : 2.05 TOPS
+        char8    : 2.03 TOPS
+        char16   : 1.89 TOPS
+
+      Integer short (16bit) compute
+        short    : 2.09 TOPS
+        short2   : 2.14 TOPS

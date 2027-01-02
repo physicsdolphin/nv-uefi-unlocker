@@ -1,0 +1,624 @@
+===== diag-unlock inventory (read-only; no root, no BAR0) =====
+OS:      Ubuntu 26.04.1 LTS (kernel 7.0.0-56-generic, x86_64)
+CPU:     AMD Ryzen 7 5800X 8-Core Processor (8 cores / 16 threads)
+BOARD:   ASUSTeK COMPUTER INC. ROG STRIX B550-A GAMING (system: ASUS System Product Name)
+BIOS:    3405 (12/13/2023)
+CHASSIS: desktop/tower (SMBIOS chassis type 3)
+RAM:     30975 MiB physical, 4 SMBIOS slots
+RAM SLOT: DIMM_A1 8192 MiB @ 2400 MT/s (Kingston KF3200C16D4/8GX)
+RAM SLOT: DIMM_A2 8192 MiB @ 2400 MT/s (Kingston KF3200C16D4/8GX)
+RAM SLOT: DIMM_B1 8192 MiB @ 2400 MT/s (Kingston KF3200C16D4/8GX)
+RAM SLOT: DIMM_B2 8192 MiB @ 2400 MT/s (Kingston KHX3200C16D4/8GX)
+PCI DEV: 1022:1440 class 0x060000 BDF 0000:00:18.0
+PCI DEV: 1022:1441 class 0x060000 BDF 0000:00:18.1
+PCI DEV: 1022:1442 class 0x060000 BDF 0000:00:18.2
+PCI DEV: 1022:1443 class 0x060000 BDF 0000:00:18.3
+PCI DEV: 1022:1444 class 0x060000 BDF 0000:00:18.4
+PCI DEV: 1022:1445 class 0x060000 BDF 0000:00:18.5
+PCI DEV: 1022:1446 class 0x060000 BDF 0000:00:18.6
+PCI DEV: 1022:1447 class 0x060000 BDF 0000:00:18.7
+PCI DEV: 1022:1480 class 0x060000 BDF 0000:00:00.0
+PCI DEV: 1022:1481 class 0x080600 BDF 0000:00:00.2
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:01.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:02.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:03.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:04.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:05.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:07.0
+PCI DEV: 1022:1482 class 0x060000 BDF 0000:00:08.0
+PCI DEV: 1022:1483 class 0x060400 BDF 0000:00:01.1
+PCI DEV: 1022:1483 class 0x060400 BDF 0000:00:01.2
+PCI DEV: 1022:1483 class 0x060400 BDF 0000:00:03.1
+PCI DEV: 1022:1484 class 0x060400 BDF 0000:00:07.1
+PCI DEV: 1022:1484 class 0x060400 BDF 0000:00:08.1
+PCI DEV: 1022:1485 class 0x130000 BDF 0000:0b:00.0
+PCI DEV: 1022:1486 class 0x108000 BDF 0000:0b:00.1
+PCI DEV: 1022:1487 class 0x040300 BDF 0000:0b:00.4
+PCI DEV: 1022:148a class 0x130000 BDF 0000:0a:00.0
+PCI DEV: 1022:149c class 0x0c0330 BDF 0000:0b:00.3
+PCI DEV: 1022:43e9 class 0x060400 BDF 0000:02:00.2
+PCI DEV: 1022:43ea class 0x060400 BDF 0000:03:00.0
+PCI DEV: 1022:43ea class 0x060400 BDF 0000:03:04.0
+PCI DEV: 1022:43ea class 0x060400 BDF 0000:03:08.0
+PCI DEV: 1022:43ea class 0x060400 BDF 0000:03:09.0
+PCI DEV: 1022:43eb class 0x010601 BDF 0000:02:00.1
+PCI DEV: 1022:43ee class 0x0c0330 BDF 0000:02:00.0
+PCI DEV: 1022:790b class 0x0c0500 BDF 0000:00:14.0
+PCI DEV: 1022:790e class 0x060100 BDF 0000:00:14.3
+PCI DEV: 10de:22bd class 0x040300 BDF 0000:09:00.1
+PCI DEV: 10de:2803 class 0x030000 BDF 0000:09:00.0
+PCI DEV: 144d:a80c class 0x010802 BDF 0000:01:00.0
+PCI DEV: 1d97:1202 class 0x010802 BDF 0000:06:00.0
+PCI DEV: 8086:1528 class 0x020000 BDF 0000:04:00.0
+PCI DEV: 8086:1528 class 0x020000 BDF 0000:04:00.1
+PCI DEV: 8086:15f3 class 0x020000 BDF 0000:08:00.0
+PLATFORM: Secure Boot = OFF
+NVIDIA driver: NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  595.112.13  Release Build  (dvs-builder@U22-I3-B07-03-5)  Sat Nov 14 02:06:24 UTC 2026
+PLATFORM: GSP firmware = active (nvidia-smi)
+GPU 1: NVIDIA GeForce RTX 4060 Ti
+GPU 1 PCI: 10de:2803 SUBSYS 15007377 BDF 09:00.0
+GPU 1 family: ad10x (Ada) - IN-SCOPE (unlock transaction family)
+GPU 1 VBIOS: 95.06.34.00.70 (nvidia-smi)
+GPU 1 driver: 595.112.13 (nvidia-smi); GSP firmware = active
+GPU 1 RTD3: Linux power/control = auto (runtime D3 allowed; D3cold clears the volatile unlock)
+GPU 1 power mapping: runtime_pm=auto/active, PMCSR=D0; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+===== end inventory =====
+ADVISORY: none of the known pre-flight cautions apply
+USB4: Linux Thunderbolt/USB4 subsystem absent (no /sys/bus/thunderbolt/devices)
+0000:09:00.0:
+  config-space ReBAR (bus 09 dev 00 fn 0): cap @0x0bb0 - 3 resizable BAR(s)
+  BAR0 supported [16M] current 16 MiB (size_idx 4)
+  BAR1 supported [16G/8G/4G/2G/1G/512M/256M/128M/64M] current 16384 MiB (size_idx 14)
+  BAR3 supported [32M] current 32 MiB (size_idx 5)
+  config-space link caps (09:00.0): LnkCap max Gen4 x8 | LnkSta Gen1 x8 | LnkCap2 [Gen1,Gen2,Gen3,Gen4] | LnkCtl2 TLS Gen4
+  XVE-RESET (config 0x700): = 0x00000ffe bit17=0 (hot/fundamental reset decoupled (bench sample; read-only witness))
+POWER: card PMCSR = D0 (0x0008)
+POWER: card power data: Linux runtime PM control=auto runtime_status=active (Linux sysfs; Windows CM_POWER_DATA Sx->Dx mapping has no direct kernel twin)
+POWER: root port 00:03.1 PMCSR = D0 (0x0000) -> rail intact (only D3cold of the port runs _OFF)
+POWER: RTD3 policy = runtime PM may park this card (D3cold clears the volatile unlock) (Linux power/control=auto, nvidia DynamicPowerManagement=0)
+  --- core/debug block ---
+  PMC_BOOT_0             = 0x196000a1
+  PSTRAPS_SET0           = 0x00400080
+  PSTRAPS_SET1           = 0x02013000
+  FB_SIZE_MIB            = 0x00003ffc
+  GFW_PLM                = 0x00008b8f
+  GFW_SCRATCH            = 0x000003ff
+  BSI_SCRATCH15          = 0x621021bb
+  VGA_WORKSPACE          = 0x00000001
+  WPR2_LO                = 0x03f33000
+  WPR2_HI                = 0x03ffae00
+  MMU_PLM                = 0x0045cb8f
+  MMU_LOCK_LO            = 0x1ffffff0
+  MMU_LOCK_HI            = 0x00000000
+  GSP_CPUCTL             = 0xbadf5720 [BADF]
+  GSP_EXCI               = 0x00000000
+  SEC2_CPUCTL            = 0x00000020
+  SEC2_MBOX0             = 0x00000000
+  SEC2_MBOX1             = 0x00000000
+  SEC2_EXCI              = 0x00005811
+  FUSE_VER_DECODE        = 0x00000001
+  CANARY_A/B (loader-written)  = 0x0164c0de/0x016a4619 -> partial
+  PSTRAPS: BAR1 index 0 = 64MiB   BAR0 = 16MiB   BAR3 = 2xBAR0   override_en = 0   LTC/FBP(PTOP 0x22450) = 2
+  PTOP topology (0x22430/34/38/3c) GPC=3 TPC/GPC=6 FBP=2 FBPA=2
+    topology: AD106: 3 GPC x 6 TPC x 2 SM = 18 TPC / 36 SM full die (die table)
+  PDI (0x820344/48)      = 0x6ee0c68a/0xfb88c627 -> 0xfb88c6276ee0c68a
+  FUSEPS18_CTRL          0x0011802c= 0x00000010
+  --- FEAT cluster (all mapped families, cross-visibility) ---
+  turing 0x4096xx      PLM       0x00409650= 0xbadf5040 (closed (non-standard))
+  turing 0x4096xx      SS0       0x00409664= 0xbadf5040 [. r4 . r5 ?* ?* 1/4* 1/8*]
+  turing 0x4096xx      READOUT   0x00409668= 0xbadf5040 [PRIV_VIOLATION]
+  turing 0x4096xx      SS1       0x0040966c= 0xbadf5040 [.]
+  0x823xxx amp/ada/gb  PLM       0x00823804= 0xffffffff (OPEN)
+  0x823xxx amp/ada/gb  SS0       0x0082381c= 0x88888888 [full* full* full* full* full* full* full* full*]
+  0x823xxx amp/ada/gb  SS1       0x00823820= 0x00000008 [full*]
+  0x823xxx amp/ada/gb  READOUT_1 0x00823818= 0x00000000 [full speed]
+  --- family-specific lines (safe reads; badf on the wrong die is expected) ---
+  WPR_PLM                = 0x0004cb8f (closed (non-standard))
+  WPR_CFG_PLM            = 0x0004cb8f (closed (non-standard))
+  FBPA_PLM               = 0xffffff0f (closed (non-standard))
+  AD1X_CYA               = 0x00000028
+  AD1X_CFG               = 0x80000008
+  AD1X_XVE_PLM           = 0xffffffff (OPEN) [NO_DECODE]
+  AD1X_BAR1_CAP_MIRROR   = 0x0007fc00
+  FUSE_CTRL              = 0xe0040000
+  FUSE_ADDR              = 0x0000033f
+  FUSE_REG_50            = 0x033f02ff
+  FUSE_REG_54            = 0x00000118
+  FUSE_DEBUGCTRL         = 0x00400000
+  DISABLE_FUSE_PROG      = 0xbadf5040 [PRIV_VIOLATION]
+  OPT_GPC_DISABLE        = 0x00000000
+  OPT_GPC_DEFECTIVE      = 0x00000000
+  CTRL_OPT_9C8           = 0x00000000
+  --- gr_plan (PGRAPH planning plane per active GPC, Ada dense 0x8000 stride; read-only) ---
+  note: word = base + 0x8000*unit; Ada GR per-GPC windows are dense over the active GPCs
+  (GR_GPC_WINDOW index; observed AD107/TU106: 0x512608=GPC2, 0x522608=unit4 floorswept). Columns
+  are dense units mapped to physical GPCs via STATUS_OPT_GPC(0x00820c1c)=0x00000ff8 active_mask=0x7 active=3/3.
+  note: the 0x50xxxx offsets come from the 621 gsp_ga10x GR register-capture HAL loop
+  (~0x6126xx; trace-only reads, not a fuse/planning consistency check); STATUS_TPC read per
+  physical GPC at 0x00820c38+4*g, PES at 0x00820dbc+4*g.
+  slot0(GPC0): UNITS 0x00502608=0x00440005 tpc=5  STATUS_TPC 0x00820c38=0x00000001  PES 0x00820dbc=0x00000000  gate 0x00500420=0x80000000
+  slot1(GPC1): UNITS 0x0050a608=0x00440006 tpc=6  STATUS_TPC 0x00820c3c=0x00000000  PES 0x00820dc0=0x00000000  gate 0x00508420=0x80000000
+  slot2(GPC2): UNITS 0x00512608=0x00440006 tpc=6  STATUS_TPC 0x00820c40=0x00000000  PES 0x00820dc4=0x00000000  gate 0x00510420=0x80000000
+  plan words, main path (row = offset, cols = dense unit0..2; 8 hex nibbles; badf/0xffffffff red in color mode):
+    off      s0       s1       s2      
+    00500324 00000000 00000000 00000000
+    00500420 80000000 80000000 80000000
+    00500880 08000001 08000001 08000001
+    00500884 00000000 00000000 00000000
+    00500888 00000000 00000000 00000000
+    00500890 00000000 00000000 00000000
+    00500894 00000000 00000000 00000000
+    00500898 00004042 00004042 00004042
+    0050089c 00000000 00000000 00000000
+    005008a0 49a40a0a 49a40a0a 49a40a0a
+    005008a4 03000000 03000000 03000000
+    005008a8 09249249 09249249 09249249
+    005008b0 00000000 00000000 00000000
+    005008bc ff053977 ff053977 ff053977
+    00500c00 00000000 00000000 00000000
+    00500c04 00000000 00000000 00000000
+    00500c08 00000000 00000000 00000000
+    00500c74 ffffff80 ffffff80 ffffff80
+    00501024 000001fe 000001fe 000001fe
+    00501028 c0000000 c0000000 c0000000
+    00502400 00000310 00000310 00000310
+    00502608 00440005 00440006 00440006
+    00502800 00000004 00000004 00000004
+    005028c0 00000001 00000001 00000001
+    00502c04 00000000 00000000 00000000
+    00502c80 0022db68 00a2db6d 00a2924d
+    00502c84 00240a00 00240a00 00340a00
+    00502c88 00000000 00603000 00000000
+    00502c8c 00000000 00000000 00000000
+    00502c90 00000000 00000000 00000000
+    00502c98 00000000 00000000 00000000
+    00502c9c 00000000 0001b000 00000000
+    00502ca0 badf5040 badf5040 badf5040
+    00502ca4 badf5040 badf5040 badf5040
+    00502cac badf5040 badf5040 badf5040
+  plan words, branch-taken path (gate 0x500420+0x8000*unit nonzero on some unit):
+    off      s0       s1       s2      
+    00500400 00e07e40 00e07e40 00e07e40
+    00500404 003cffff 003cffff 003cffff
+    00500408 00000000 00000000 00000000
+    0050040c 00001008 00001008 00001008
+    00500410 00000000 00000000 00000000
+    00500414 00000000 00000000 00000000
+    00500418 00000000 00000000 00000000
+    0050041c 00000000 00000000 00000000
+    00500434 00000000 00000000 00000000
+    00500438 00000000 00000000 00000000
+    00500454 00000000 00000000 00000000
+    00500460 00000000 00000000 00000000
+    00500464 00000000 00000000 00000000
+    0050046c 00000000 00000000 00000000
+    00500470 00000000 00000000 00000000
+    00500480 a1200000 5e800000 9aa00000
+    00500484 00000000 00000000 00000000
+    00500488 00000000 00000000 00000000
+    0050048c 00000000 00000000 00000000
+    00500490 00000000 00000000 00000000
+    00500494 00008081 00008081 00008081
+    00500498 00000000 00000000 00000000
+    005004a0 4000fefe 4000fefe 4000fefe
+    005004d0 00000000 00000000 00000000
+    005004d4 00000000 00000000 00000000
+    00500500 00004044 00004044 00004044
+    00500504 00000000 00000000 00000000
+    00500600 0000197f 0000197f 0000197f
+    00500604 00000000 00000000 00000000
+    0050060c 00000000 00000000 00000000
+    00500680 00000000 00000000 00000000
+    00500684 00000017 00000017 00000017
+    00500688 00004042 00004042 00004042
+    0050068c 00000000 00000000 00000000
+    00500814 00000000 00000000 00000000
+    00500818 00000000 00000000 00000000
+    0050081c 00000000 00000000 00000000
+    00500824 80000000 80000000 80000000
+    00500828 00004044 00004044 00004044
+    0050082c 00000000 00000000 00000000
+    00500900 80000000 80000000 80000000
+    0050090c 00000000 00000000 00000000
+    00500910 40040011 40040011 40040011
+    00500970 00004042 00004042 00004042
+    00500974 00000000 00000000 00000000
+    00500b00 0000001e 0000001e 0000001e
+    00500bb8 00001103 00001103 00001103
+    00500bbc 00004042 00004042 00004042
+    00500c80 50102000 50102000 50102000
+    00500c84 00000000 00000002 00000002
+    00500c88 00000000 00000000 00000000
+    00500c90 00000000 00000000 00000000
+    00500c94 00000000 00000000 00000000
+    00500c98 00000000 00000000 00000000
+    00500c9c 00000000 00000000 00000000
+    00500cf0 00004044 00004044 00004044
+    00500cf4 fffffff0 fffffff0 fffffff0
+    00500d00 00000000 00000000 00000000
+    00500d10 00000000 00000000 00000000
+    00500d14 00000000 00000000 00000000
+    00500d18 00000000 00000000 00000000
+    00500d1c 00000000 00000000 00000000
+    00500d20 ff000007 ff000007 ff000007
+  --- pcie/gen2 probe (field round 3 union: cmp50hx patch04 + cmpunlocker 0007 + bar1 + L2) ---
+  LNKCAP                 = 0x00456884
+  LNKCTL_LNKSTA          = 0x10810140
+  LNKCAP2                = 0x0180001e
+  LNKCTL2_LNKSTA2        = 0x001f0004
+  PRIV_MISC_1            = 0x20b60500
+  VSEC_DEVICE            = 0x00001801
+  VSEC_HIERARCHY         = 0x00001001
+  XVE_OVR_LTSSM          = 0x00000000
+  XVE_B_PLM              = 0xffffff8f (closed (stock))
+  XVE_D0_PLM             = 0xffffffcf (closed (non-standard))
+  XVE_D4_PLM             = 0xffffffcf (closed (non-standard))
+  XVE_D8_PLM             = 0xffffffcf (closed (non-standard))
+  XVE_C_PLM              = 0xffffff8f (closed (stock))
+  LINK_CONFIG_0          = 0x404c4c00
+  PL_LINK_RATE           = 0x00040000
+  CYA_0_DISG2            = 0x00000000
+  XP3G_STATUS0           = 0x10000001
+  XP3G_STATUS3           = 0x00a0000c
+  XP3G_OVR0              = 0x00000000
+  XP3G_OVR3              = 0x00000000
+  XP3G_VAL0              = 0x00000000
+  XP3G_VAL3              = 0x00000000
+  XP3G_PLM0              = 0xffffff8f
+  XP3G_PLM4              = 0xffffffcf
+  XP3G_PLM8              = 0xffffffcf
+  XP3G_PLMC              = 0xffffffcf
+  OPT_GPC_DISABLE        = 0x00000000
+  OPT_MAGIC              = 0x00a0000c
+  OPT_GEN23              = 0x00000000
+  OPT_GEN3               = 0x00000000
+  L2_CANDIDATE           = 0x00000000
+  L2_SW_MASK             = 0x00000000
+  L2_EFF_MASK            = 0x00000000
+  GA100_SM_OVR_RGN 0x00820a00..0x00820b1c (island 0x820a40+4g = RECONF-cancel OVR per cmpunlocker#55/#58)
+    [guard] 0x00820a00 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+    [guard] 0x00820a20 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+    [island] 0x00820a40 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    [island] 0x00820a60 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    [island] 0x00820a80 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    [island] 0x00820aa0 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    [tail] 0x00820ac0 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+    [tail] 0x00820ae0 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+    [tail] 0x00820b00 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+  GA100_SM_STAT 0x00000001  0x00000000  0x00000000  0x0000003f  0x0000003f  0x0000003f  0x0000003f  0x0000003f
+  --- ampere/ada FEAT sweep (M1 cluster) ---
+  0x0823800=0xffffff8f  0x0823808=0x03900888  0x082380c=0x00888888  0x0823810=0x00aaaaaa  0x0823814=0x00000300
+  0x0823824=0x00000000  0x0823828=0x00000001  0x082382c=0x0000000a  0x0823b00=0x00004b8f
+  --- PLM survey (cmp170hx 26-register union) ---
+  0x08200d0=0xffffff8f  0x08200d4=0xfffffffc  0x08200d8=0xffffffff  0x08200dc=0xffffff8f
+  0x08200e0=0xffffff8f  0x08200e4=0xffffff8f  0x08200e8=0xfffffffc  0x08200ec=0xfffffffc
+  0x08200f0=0xfffffffc  0x08200f4=0xffffff8f  0x08200fc=0xffffffff  0x0823800=0xffffff8f
+  0x0823804=0xffffffff  0x0823b00=0x00004b8f  0x09a0008=0xbadf5040  0x09a000c=0x00004b8f
+  0x09a0148=0xffffff0f  0x09a014c=0xffffff8f  0x09a0168=0xffffffcf  0x09a03f0=0xbadf5040
+  0x09a0554=0xffffffcf  0x09a0bfc=0x282c0a3c  0x0100b10=0xffffff8f  0x0100b38=0xffffff8f
+  0x0100b84=0xffffff88  0x0100b9c=0xffffffcf
+  FUSE_OPT_FEATURE_OVR   = 0x00000000
+  FUSE_VER               = 0x00000001
+  --- ga100 vfi dictionary (kate-land/ga100vfi; read-only, cross-die probe) ---
+  fusectl    FUSECTRL                   = 0xe0040000
+  fusectl    FUSEADDR                   = 0x0000033f
+  fusectl    EN_SW_OVERRIDE             = 0x00000001
+  fusectl    FUSEDEBUG                  = 0x00400000
+  fusectl    CRC_STATUS                 = 0x00004555
+  fusectl    ENABLE_FUSE_PROG_STAT      = 0x00000001
+  fusectl    DISABLE_FUSE_PROG_STAT     = 0xbadf5040 [PRIV_VIOLATION]
+  fusectl    DISABLE_SW_OVR_STAT        = 0x00000001
+  fusectl    FUSEWDATA_PLM              = 0xffffff8f (closed (stock))
+  fusectl    FUSECTRL_PLM               = 0xffffffff (OPEN)
+  fusectl    FUSEOPT_PLM                = 0xffffffff (OPEN)
+  fusectl    RING_GLOBAL_CTL            = 0x00000000
+  fusectl    RING_RESET_PLM             = 0xffffff8f (closed (stock))
+  sec-alias  DEBUG_FEAT_SW_OVR_EN       = 0x00000000
+  sec-alias  IST_DEBUG_FA               = 0xbadf5040 [PRIV_VIOLATION]
+  sec-alias  PRIV_SEC_EN                = 0x00000001
+  sec-alias  SECURE_PRI_SRC_ISO_EN      = 0x00000001
+  sec-alias  PRIVKEY_ACC_DIS            = 0x00000004
+  sec-alias  SFK_ACC_DIS                = 0x00000001
+  sec-alias  SECURE_PMU_DEBUG_DIS       = 0x00000001
+  sec-alias  SECURE_SECENG_DEBUG_DIS    = 0x00000001
+  sec-alias  SECURE_NVDEC_DEBUG_DIS     = 0x00000001
+  sec-alias  SECURE_MINION_DEBUG_DIS    = 0x00000001
+  sec-alias  SECURE_GSP_DEBUG_DIS       = 0x00000001
+  sec-alias  HDCP_RAM_ACCESS_DIS        = 0x00000001
+  sec-alias  DEBUG_SW_OVR_EN            = 0x00000000
+  sec-alias  XV2CLK_RETIME_DIS          = 0x00000000
+  sec-alias  SECURE_FUSE_RESENSE_DIS    = 0x00000001
+  sec-alias  SECURED_BURN_FEAT_EN       = 0x00000000
+  sec-alias  SECURE_XUSB_DEBUG_DIS      = 0x00000001
+  sec-alias  SECURE_FUSE_WDATA_WR_SEC   = 0x00000001
+  sec-alias  DEVID_SW_OVR_DIS           = 0x00000001
+  speed-sel  SM_SPEED_SELECT_DP         = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FFMA       = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA16     = 0x00000000
+  speed-sel  SM_SPEED_SELECT_FMLA32     = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA0      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA1      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA2      = 0x00000001
+  speed-sel  SM_SPEED_SELECT_IMLA3      = 0x00000000
+  speed-sel  SM_SPEED_SELECT_IMLA4      = 0x00000001
+  status-opt STAT_HALF_FBPA             = 0x00000000
+  status-opt STAT_DISPLAY               = 0x00000000
+  status-opt STAT_DISP_HEAD             = 0x00000000
+  status-opt STAT_NVJPG                 = 0x0000000f
+  status-opt STAT_HALF_LTC              = 0x00000000
+  status-opt STAT_FBIO                  = 0x0000003c
+  status-opt STAT_FBPA                  = 0xbadf5040 [PRIV_VIOLATION]
+  status-opt STAT_GPC                   = 0x00000ff8
+  status-opt STAT_PERLINK               = 0x00000005
+  status-opt STAT_NVDEC                 = 0x0000000e
+  status-opt STAT_SEC                   = 0x00000000
+  status-opt STAT_PCIE_LANE             = 0x00000000
+  status-opt STAT_SPARE_FS              = 0x00000008
+  status-opt STAT_FB_CONFIG             = 0x00000000
+  status-opt STAT_FBP                   = 0x0000003c
+  status-opt STAT_NVENC                 = 0x00000006
+  status-opt STAT_GC6_ISLAND            = 0x00000000
+  status-opt STAT_NVLINK                = 0x00000001
+  status-opt STAT_SYS_PIPE              = 0xbadf5040 [PRIV_VIOLATION]
+  status-opt STAT_OFA                   = 0x00000000
+  opt-dis    FBIO_DISABLE               = 0x00000000
+  opt-dis    FBIO_DEFECTIVE             = 0x00000000
+  opt-dis    FBPA_DISABLE               = 0xbadf5040 [PRIV_VIOLATION]
+  opt-dis    FBPA_DEFECTIVE             = 0xbadf5040 [PRIV_VIOLATION]
+  opt-dis    FBP_DISABLE                = 0x00000000
+  opt-dis    FBP_DEFECTIVE              = 0x00000000
+  opt-dis    PES_DISABLE                = 0xbadf5040 [PRIV_VIOLATION]
+  opt-dis    PES_DEFECTIVE              = 0xbadf5040 [PRIV_VIOLATION]
+  opt-dis    ROP_L2_DISABLE             = 0x00000000
+  opt-dis    ROP_L2_DEFECTIVE           = 0x00000000
+  opt-dis    NVDEC_DISABLE              = 0x00000002
+  opt-dis    NVDEC_DEFECTIVE            = 0x00000000
+  opt-dis    NVENC_DISABLE              = 0x00000000
+  opt-dis    NVENC_DEFECTIVE            = 0x00000000
+  opt-dis    NVJPG_DISABLE              = 0x00000000
+  opt-dis    NVJPG_DEFECTIVE            = 0x00000000
+  opt-dis    OFA_DISABLE                = 0x00000000
+  opt-dis    OFA_DEFECTIVE              = 0x00000000
+  opt-dis    NVLINK_DISABLE             = 0x00000000
+  opt-dis    NVLINK_DEFECTIVE           = 0x00000000
+  opt-dis    SYS_PIPE_DISABLE           = 0x00000000 [Ada bank A: die-constant, NOT GPC0 disable]
+  opt-dis    SYS_PIPE_DEFECTIVE         = 0x00000000 [Ada bank A: die-constant, NOT GPC0 disable]
+  opt-dis    DISPLAY_DISABLE            = 0x00000000
+  opt-dis    DISPLAY_DEFECTIVE          = 0x00000000
+  opt-dis    DISP_HEAD_DISABLE          = 0x00000000
+  opt-dis    PCIE_LANE_DISABLE          = 0x00000000
+  opt-dis    PCIE_LANE_DEFECTIVE        = 0x00000000
+  opt-dis    PERLINK_DISABLE            = 0x00000005
+  opt-dis    SEC_DISABLE                = 0x00000000
+  opt-dis    GC6_ISLAND_DISABLE         = 0x00000000
+  opt-dis    HALF_FBPA_ENABLE           = 0x00000000
+  opt-dis    HALF_LTC_ENABLE            = 0x00000000
+  opt-dis    FB_CONFIG                  = 0x00000000
+  opt-dis    GEN3_SPEED_DISABLE         = 0x00000000
+  opt-dis    OPT_PCIE_BOOT_GEN23_DISABLE = 0x00000000
+  opt-dis    OPT_PCIE_BOOT_GEN3_DISABLE = 0x00000000
+  devid      PCIE_DEVIDA                = 0x00002803
+  devid      PCIE_DEVIDB                = 0x00002843
+  devid      PCIE_MAGIC_A               = 0x10000001
+  devid      PCIE_MAGIC_B               = 0x00000000
+  devid      PCIE_MAGIC_C               = 0x0001fbe0
+  devid      PCIE_MAGIC_D               = 0x00a0000c
+  tpc-def    TPC_GPC0_DEFECTIVE         = 0x00000000
+  tpc-def    TPC_GPC1_DEFECTIVE         = 0x00000000
+  tpc-def    TPC_GPC2_DEFECTIVE         = 0x00000000
+  tpc-def    TPC_GPC3_DEFECTIVE         = 0x00000000
+  tpc-def    TPC_GPC4_DEFECTIVE         = 0x00000000
+  tpc-def    TPC_GPC5_DEFECTIVE         = 0x00000000
+  tpc-def    TPC_GPC6_DEFECTIVE         = 0x00000000
+  tpc-def    TPC_GPC7_DEFECTIVE         = 0xbadf5040 [PRIV_VIOLATION] [GA100-only]
+  cp-shadow  FBP_DISABLE_CP             = 0x00000000
+  cp-shadow  GPC_DISABLE_CP             = 0x00000000
+  cp-shadow  TPC_GPC0_DISABLE_CP        = 0x00000000
+  cp-shadow  TPC_GPC1_DISABLE_CP        = 0x00000000
+  cp-shadow  TPC_GPC2_DISABLE_CP        = 0x00000000
+  cp-shadow  TPC_GPC3_DISABLE_CP        = 0x00000000
+  cp-shadow  TPC_GPC4_DISABLE_CP        = 0x00000000
+  cp-shadow  TPC_GPC5_DISABLE_CP        = 0x00000000
+  cp-shadow  TPC_GPC6_DISABLE_CP        = 0x00000000
+  cp-shadow  TPC_GPC7_DISABLE_CP        = 0xbadf5040 [PRIV_VIOLATION] [GA100-only]
+  cp-shadow  FBIO_DISABLE_CP            = 0x00000000
+  cp-shadow  FBPA_DISABLE_CP            = 0xbadf5040 [PRIV_VIOLATION]
+  cp-shadow  NVDEC_DISABLE_CP           = 0x00000000
+  cp-shadow  NVENC_DISABLE_CP           = 0x00000000
+  cp-shadow  NVJPG_DISABLE_CP           = 0x00000000
+  cp-shadow  ROP_L2_DISABLE_CP          = 0x00000000
+  cp-shadow  OFA_DISABLE_CP             = 0x00000000
+  cp-shadow  PCIE_LANE_DISABLE_CP       = 0x00000000
+  cp-shadow  DISPLAY_DISABLE_CP         = 0x00000000
+  cp-shadow  DISP_HEAD_DISABLE_CP       = 0x00000000
+  cp-shadow  SYS_PIPE_DISABLE_CP        = 0x00000001 [Ada bank A: die-constant, NOT GPC0 disable]
+  cp-shadow  PES_DISABLE_CP             = 0xbadf5040 [PRIV_VIOLATION]
+  cp-shadow  NVLINK_DISABLE_CP          = 0x00000005
+  cp-shadow  FB_CONFIG_CP_ANCHOR        = 0x00000000
+  PES_GPC    [ 0] 0x00000000 0x00000000 0x00000000 0x00000007 0x00000007 0x00000007 0x00000007 0x00000007
+  PES_GPC    [ 8] 0x00000007 0x00000007 0x00000007 0x00000007
+  ROP_L2_FBP [ 0] 0x00000000 0x00000000 0x00000003 0x00000003 0x00000003 0x00000003 0x00000000 0x00000000
+  ROP_L2_FBP [ 8] 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  TPC_GPC    [ 0] 0x00000001 0x00000000 0x00000000 0x0000003f 0x0000003f 0x0000003f 0x0000003f 0x0000003f
+  TPC_GPC    [ 8] 0x0000003f 0x0000003f 0x0000003f 0x0000003f 0x00000000 0x00000000 0x00000000 0x00000000
+  TPC_GPC    [16] 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  TPC_GPC    [24] 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  TPC_DIS    [ 0] 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  TPC_DIS    [ 8] 0x00000000 0x00000000 0x00000001 0x00000000
+  TPC_RECFG_G100 [ 0] 0x00000001 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00010301 0xbadf5040
+  TPC_RECFG_G100 [ 8] 0xbadf5040 0xbadf5040 0xbadf5040 0xbadf5040
+  TPC_RECFG_ADA [ 0] 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  TPC_RECFG_ADA [ 8] 0x00000000 0x00000000 0x00000000 0x00000000
+  ROP_GPC_ADA [ 0] 0x00000000 0x00000000 0x00000000 0x00000003 0x00000003 0x00000003 0x00000003 0x00000003
+  ROP_GPC_ADA [ 8] 0x00000003 0x00000003 0x00000003 0x00000003
+  TPC_DIS_ADA [ 0] 0x00000000 0x00000000  (GPC10/11 raw disable, relocated)
+  TPC_RECFG_MAP [0..5] 0x00000001 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000  (GPC0..5 @0x820788+4g)
+  TPC_RECFG_MAP [6..11] 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000  (GPC6..11 @0x820B94,0x821218,0x82121C,0x821238,0x82123C,0x82125C)
+  --- i237 disassembly round (595.44.15-sourced; read-only) ---
+  CLK_TRIMS (10-bit words: bits[5:0] signed-6 temp, bits[9:6] signed-4 volt)
+    0x008213a0 = 0x00000000 temp=+0 volt=+0
+    0x008213a4 = 0x00000000 temp=+0 volt=+0
+    0x008213a8 = 0x00000000 temp=+0 volt=+0
+    0x008213ac = 0x00000000 temp=+0 volt=+0
+    0x008213b0 = 0x00000000 temp=+0 volt=+0
+    0x008213b4 = 0x00000000 temp=+0 volt=+0
+    0x008213b8 = 0x00000000 temp=+0 volt=+0
+  L2_FBP (fbp=0..5; cand 0x821200+4f / sw 0x822080+4f / eff 0x822900+4f; pred = active-LTC walk over LTC_FBP enable bits, disabled slot nibble 0xf)
+    FBP[0] 0x00821200 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=0x00 cand=pack eff=pack
+    FBP[1] 0x00821204 cand=0x00000000 sw=0x00000000 eff=0x00000000 pred=0x00 cand=pack eff=pack
+    FBP[2] 0x00821208 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[3] 0x0082120c cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[4] 0x00821210 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+    FBP[5] 0x00821214 cand=0x00000000 sw=0x00000000 eff=0x000000ff pred=0xff cand=!=pack(0xff) eff=pack
+  L2_CP_FBP 0x821220+4f (per-FBP slice chip-probe disable copy): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  L2_DEF_FBP 0x821240+4f (per-FBP slice-defect bank, candidate): 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  OBJFUSE_248 (0x557bd4 paths: 0x821224; fbp<2 0x8220c0/c4; fbp>=2 0x822100+4f)
+    OBJ248_821224  0x00821224 = 0x00000000
+    OBJ248_FBP0    0x008220c0 = 0xbadf5040 [PRIV_VIOLATION]
+    OBJ248_FBP1    0x008220c4 = 0xbadf5040 [PRIV_VIOLATION]
+    OBJ248_FBP2    0x00822100 = 0xbadf5040 [PRIV_VIOLATION]
+    OBJ248_FBP3    0x00822104 = 0xbadf5040 [PRIV_VIOLATION]
+    OBJ248_FBP4    0x00822108 = 0xbadf5040 [PRIV_VIOLATION]
+    OBJ248_FBP5    0x0082210c = 0xbadf5040 [PRIV_VIOLATION]
+  FBPA_TRIM (0x8211c0..0x821240; per-FBPA mem/PHY trim fuses, ex-L2_DEF_SCAN; DEF hunt stays at OBJFUSE +0x248)
+    0x008211c0 0x00000000 0x00000000 0x00000000 0x00000000 0x00000001 0x00000001 0x00000000 0x00000000
+    0x008211e0 0x00000800 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    0x00821200 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    0x00821220 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+    0x00821240 0x00000000
+  APP08_SRC_A (0x00821584 end, 66 words)
+    0x00821480 0x00000080 0x00000080 0x00000080 0x00000080 0x00000080 0x00000080 0x00000080 0x00000080
+    0x008214a0 0x00000044 0x00000044 0x00000044 0x00000044 0x00000044 0x00000044 0x00000044 0x00000044
+    0x008214c0 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840
+    0x008214e0 0x00000840 0x00000840 0xbadf5040 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840
+    0x00821500 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840
+    0x00821520 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840
+    0x00821540 0x00000840 0xbadf5040 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840 0x00000840
+    0x00821560 0x00000840 0x00000840 0x00000044 0x00000044 0x00000044 0x00000044 0x00000044 0x00000044
+    0x00821580 0x00000044 0x00000044
+  APP08_SRC_B (0x00822c44 end, 128 words)
+    0x00822a48 0x00000080 0xbadf5040 0x00000080 0xbadf5040 0x00000080 0xbadf5040 0x00000080 0xbadf5040
+    0x00822a68 0x00000080 0xbadf5040 0x00000080 0xbadf5040 0x00000080 0xbadf5040 0x00000080 0xbadf5040
+    0x00822a88 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822aa8 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822ac8 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040
+    0x00822ae8 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040
+    0x00822b08 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822b28 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822b48 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822b68 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822b88 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822ba8 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822bc8 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822be8 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040 0x00000840 0xbadf5040
+    0x00822c08 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040
+    0x00822c28 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040 0x00000044 0xbadf5040
+  PLM_PL0_WE 0x008200f8 = 0xffffffff bit4=1 (FUSECTRL_PLM bit4; 1=host-level writes enabled)
+  APP08_GATE_Q1 0x008203f4 = 0x00000000 bit0=0 (OBJFUSE query 0xff000001; retail 0)
+  APP08_GATE_Q5 0x008204e4 = 0x00000001 bit0=1 (OBJFUSE query 0xff000005; retail 1)
+  APP08_HELPER_944C = BLOCK ((q1&1)!=0 || (q5&1)==0)
+  PLM_PL2_WE 0x00823b24 = 0xffffff0f bit6=0 (VBIOS app08 gate)
+  PLM_PL2_WE 0x00823b28 = 0xffffff8f bit6=0 (VBIOS app08 gate)
+  APP08_WRITE_GATE = CLOSED (PL2 pair bit6=1/1 + helper 0x944c; DMEM8[0x646]/[0x64d] are ROM-internal)
+  --- ga100-ff-tools cross round (kprinssu map; read-only) ---
+  IFF_RECORD 0x00820050 = 0x033f02ff rows=767..831 (832 rows; GA100 domain 222..511 - consumer dies extend ; == FUSE_ADDR)
+  MAGIC_D_BITS 0x00820520 = 0x00a0000c bit21(app08 target)=1 bit25(gen4 restriction)=0
+  LTS_L2SLICE (per-LTC 4-bit slice mask = (~val>>10)&0xf; flat 0x14002c + 0x2000*K)
+    LTC[ 0] 0x0014002c = 0x00000044 slices=1111 (4/4)
+    LTC[ 1] 0x0014202c = 0x00000044 slices=1111 (4/4)
+    LTC[ 2] 0x0014402c = 0x00000044 slices=1111 (4/4)
+    LTC[ 3] 0x0014602c = 0x00000044 slices=1111 (4/4)
+    LTC[ 4] 0x0014802c = 0xbadf2034 [BADF_FLOORSWEPT]
+    LTC[ 5] 0x0014a02c = 0xbadf2035 [BADF_FLOORSWEPT]
+    LTC[ 6] 0x0014c02c = 0xbadf2036 [BADF_FLOORSWEPT]
+    LTC[ 7] 0x0014e02c = 0xbadf2037 [BADF_FLOORSWEPT]
+    LTC[ 8] 0x0015002c = 0xbadf2038 [BADF_FLOORSWEPT]
+    LTC[ 9] 0x0015202c = 0xbadf2039 [BADF_FLOORSWEPT]
+    LTC[10] 0x0015402c = 0xbadf203a [BADF_FLOORSWEPT]
+    LTC[11] 0x0015602c = 0xbadf203b [BADF_FLOORSWEPT]
+    BCAST     0x0017e02c = 0x00000044 slices=1111 (4/4)
+    LTCNT_LO  0x0017e000 = 0x00000004 ltcnt=4
+    LTCNT_HI  0x0017e27c = 0x0a800004 ltcnt=4
+    LTCNT_SRC 0x0012006c = 0x00000004 ltcnt=4
+  note: ga100 offsets, NV_FUSE_OPT_ prefix dropped; badf5040 = PL0-blocked (exists-behind-PLM OR
+  cross-block absence - the filter precedes decode); plain value = GA100 semantics; ffffffff/badf1100 = not decoded here
+  --- turing mirror probe (0x820xxx vs -0x800000 vs -0x7FF000; open-questions #13) ---
+  word                          0x820xxx     -0x800000     -0x7FF000
+  FUSECTRL                    0xe0040000    0xbadf5040    0xffffffcf
+  EN_SW_OVERRIDE              0x00000001    0x20000000    0xffffffff
+  FUSEDEBUG                   0x00400000    0x00000000    0xffffffcf
+  CRC_STATUS                  0x00004555    0xbadf5040    0xffffffcf
+  FUSEWDATA_PLM               0xffffff8f    0x00010000    0xbadf5040
+  FUSECTRL_PLM                0xffffffff    0x00000000    0xbadf5040
+  FUSEOPT_PLM                 0xffffffff    0x310581f8    0xbadf5040
+  DEBUG_FEAT_SW_OVR_EN        0x00000000    0xff000000    0xbadf5040
+  SM_SPEED_SELECT_DP          0x00000000    0x22582244    0x00004000
+  PRIVKEY_ACC_DIS             0x00000004    0xffffff8f    0xbadf5040
+  OPT_GPC_DISABLE             0x00000000    0xbadf5040    0xbadf5040
+  WDATA_WR_SECURE             0x00000001    0xbadf5040    0x020588a1
+  OPT_GPC_DEFECTIVE           0x00000000    0xbadf5108    0xbadf5040
+  STAT_GPC                    0x00000ff8    0x00010000    0xbadf5040
+  STAT_TPC_GPC0               0x00000001    0x00000000    0xbadf5040
+  SBFE                        0x00000000    0xbadf5040    0xbadf1100
+  note: mirror == primary means a bit-23 alias (both addresses valid); mirror badf while
+  primary is plain means 0x820xxx exclusive; different plain values in two columns = two live banks
+  --- topology (GR_TOPO / PTOP / PRI ringmaster; read-only) ---
+  GR_TOPO_409604 0x00409604 = 0x04020003 (gpc_count=3 bits[4:0], rop_partitions=2 bits[20:16], fbio_slots=4 byte3, byte1=0x00 raw; anchors 06030005/08040003/08040006)
+  PTOP topology 0x00022430 / 0x00022434 = GPC=3 (raw=0x00000003) TPC/GPC=6 (raw=0x00000006)
+  DIE topology: AD106 = 3 GPC x 6 TPC x 2 SM (3 GPC slots; source=die table)
+  STATUS_OPT_GPC 0x00820c1c = 0x00000ff8 disabled_mask=0x0 active_mask=0x7 active_gpc=3/3 (full-die slots; bits outside 3 die slots=0xff8 ignored)
+  GPC fuse masks: OPT_GPC_DISABLE 0x00820350 = 0x00000000   OPT_GPC_DEFECTIVE 0x008205c4 = 0x00000000
+  PRI ringmaster (0x0012xxxx; field decode from nvgpu PRI ringmaster hwref; badf bucketed):
+    RING_ENUM_GPC 0x00120078 = 0x00000003 count=3    RING_ENUM_FBP 0x00120074 = 0x00000002 count=2
+    RING_ENUM_LTC 0x0012006c = 0x00000004 count=4 (L2)    RING_ENUM_SYS 0x00120070 = 0x00100001 count=1 c_count=1
+    RING_GLOBAL_CTL 0x00120060 = 0x00000000 ring_reset=0 (DEASSERTED)
+    RING_COMMAND 0x0012004c = 0x00000000 cmd=0 (NO_CMD) bc_grp=0 (ALL)
+    RING_START_RESULTS 0x00120050 = 0x00000001 connectivity=1 (PASS)
+    RING_INTERRUPT_STATUS0 0x00120058 = 0x00000000 faults=none
+    RING_INTERRUPT_STATUS1 0x0012005c = 0x00000000 gbl_write_err_gpc=0x00000000 gpc_bits=none
+    RING_PRIV_LEVEL_MASK   0x001200a4 = 0xffffff8f read_prot=0xf write_prot=0x8 rd_viol=1 wr_viol=1 src_rd_ctrl=1 src_wr_ctrl=1 src_en=0xfffff (closed (stock))
+    RING_RESET_PLM         0x001200a0 = 0xffffff8f read_prot=0xf write_prot=0x8 rd_viol=1 wr_viol=1 src_rd_ctrl=1 src_wr_ctrl=1 src_en=0xfffff (closed (stock))
+    RING_DEBUG 0x00120068 = 0x00000000 gpc_rs_map_status=0x000 (INVALID) rs_map_state=0 (INVALID) rs_map_timeout=0
+    GPC_RS_MAP 0x001200c0..0x001200ec (12 entries): nonzero=0/12 (all zero)
+  GR_GPC_WINDOW 0x00502608+0x8000*g (dense active-GPC unit index per nvdriver; UNITS low5=TPC_COUNT bits[4:0], bits[20:16]=UNK_ZCULL_COUNT; +0x0c RED_SWITCH; +0x10 MYINDEX/GPCID; read-only):
+     GPC0  UNITS 0x00502608=0x00440005 tpc=5 w4=4  RED_SWITCH 0x00502614=0x00000a20 PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1 UNK11=1  MYINDEX/GPCID 0x00502618=0x00000000
+     GPC1  UNITS 0x0050a608=0x00440006 tpc=6 w4=4  RED_SWITCH 0x0050a614=0x00000a20 PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1 UNK11=1  MYINDEX/GPCID 0x0050a618=0x00000101
+     GPC2  UNITS 0x00512608=0x00440006 tpc=6 w4=4  RED_SWITCH 0x00512614=0x00000a20 PAUSE_GPC=0 POWER_GPC=1 ENABLE_GPC=1 UNK11=1  MYINDEX/GPCID 0x00512618=0x00000202
+  GR_UNIT_TPC sum=17 (readable 3/3 GPCs)  STATUS_OPT_TPC_GPC active=17/18 (MATCH)
+  TOPO CHECK: GR/PTOP/ring/status GPC counts and GR-unit/status TPC counts consistent
+  --- ampere/ada/hopper one-shot GPC/TPC check (read-only) ---
+  [PASS] SS: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x00000008 READOUT_1=0x00000000
+  FUSE state: EN_SW_OVERRIDE(0x820040)=0x00000001 OPT_FEATURE_FUSES_OVERRIDE_DISABLE(0x8203f0)=0x00000000 FUSECTRL=0xe0040000 FUSEADDR=0x0000033f
+  FUSE PLM: FUSEWDATA(0x8200f4)=0xffffff8f (closed (stock)) FUSECTRL(0x8200f8)=0xffffffff (OPEN) FUSEOPT/FUSE_SS(0x8200fc)=0xffffffff (OPEN)
+  FUSE PLM block 0x8200d0..0x8200f0 (9 OPTB words; per-word guards mostly undocumented, raw read-only):
+   0x008200d0=0xffffff8f (closed (stock)) 0x008200d4=0xfffffffc (closed (stock variant)) 0x008200d8=0xffffffff (OPEN) 0x008200dc=0xffffff8f (closed (stock))
+   0x008200e0=0xffffff8f (closed (stock)) 0x008200e4=0xffffff8f (closed (stock)) 0x008200e8=0xfffffffc (closed (stock variant)) 0x008200ec=0xfffffffc (closed (stock variant))
+   0x008200f0=0xfffffffc (closed (stock variant))
+  --- tpc (per-GPC floorsweep; die-aware; STATUS bit n = TPC n of that GPC fused OFF; read-only) ---
+  TPC die: AD106 (PMC_BOOT_0=0x196000a1 die=0x196; 3 GPC x 6 TPC x 2 SM = 18 TPC / 36 SM full die)
+      GPC    STATUS      OPT         CTRL        DEFECTIVE   DISABLE_CP
+      GPC0   0x00000001  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC1   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      GPC2   0x00000000  0x00000000  0x00000000  0x00000000  0x00000000
+      RECONF=[0x00000001, 0x00000000, 0x00000000] OVR=[0x00000000, 0x00000000, 0x00000000]
+      STAT_GPC=0x00000ff8
+      PTOP_FS_STATUS(0x022470)=0x00000001
+      OPT_GPC_DISABLE=0x00000000 (bit per GPC)  OPT_GPC_DEFECTIVE=0x00000000 (bit per GPC)
+      layers: STATUS = OPT | (RECONF & ~OVR); matrix splits OFF into yellow fuse/OPT/CTRL and orange RECONF; see TPC_RECFG_G100 (0x820788+4g; live GPC0/1 RECONF on Ada) + Ada GPC6..11 remapped to 0x820B94/0x821218/0x82121C/0x821238/0x82123C/0x82125C + RECONF-cancel OVR island 0x820a40+4g; TPC_RECFG_ADA (0x822800+4g) is the Ada RPR RECONFIG RAM
+        TPC0  TPC1  TPC2  TPC3  TPC4  TPC5   active
+  GPC0  [REC] [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  GPC2  [ ON] [ ON] [ ON] [ ON] [ ON] [ ON]   6 TPC / 12 SM
+  total: 17/18 TPC active = 34/36 SM (AD106: 3 GPC x 6 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 0 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF
+  cells: [ ON]=active TPC, [OFF]=fuse/OPT/CTRL disable (yellow), [REC]=RECONF cut (orange), [DEF]=OPT_TPC_DEFECTIVE|DISABLE_CP protected defect (red; orange brackets if RECONF also active), [?? ]=unreadable badf status
+  bank A 0x008203a0..: 0x00000001 0x00000000 0x00000001 0x00000000 0x00000000 0xbadf5040 0x00000000 0x00000000
+  bank B 0x008205c0.. (+4 = OPT_GPC_DEFECTIVE above): 0x00000001 0x00000000 0x00000000 0x00000000 0xbadf5040 0x00000000 0x00000000 0x00000000
+  verdict: 17/18 TPC active = 34/36 SM; 0 fuse/OFF, 1 RECONF, 0 DEF (protected)
+  candidate note: 1 TPC(s) are STATUS-off with no DEF/CP marker (0 fuse/OFF yellow, 1 RECONF orange) - surface candidates for an OPT/OVR experiment (read-only scan; DEFECT=0 is not a defect-free certificate, write path out of scope)
+  [PASS] TPC scan: active=17/18 TPC = 34/36 SM (AD106; 3 GPC x 6 TPC x 2 SM)
+  experimentability: 1 OFF candidate(s) [0 fuse/OFF yellow, 1 RECONF orange], 0 DEF protected, 0 TPC in GPC-disabled rows, 0 DEF/CP-unmapped
+      OFF = STATUS-off TPC with no DEF/CP marker -> candidate surface; read-only verdict, no write path in scope (DEFECT=0 is not a defect-free certificate)
+  [PASS] ReBAR: BAR1 base=0x7800000000 aperture=16384 MiB live_idx=14 (0xbc0=0x00000e01 cap_idx=14/14)
+  VERDICT: UNLOCKED (override values live)
+  CANARY: partial - narrow-domain reset, or a devinit rewrote one of the two words

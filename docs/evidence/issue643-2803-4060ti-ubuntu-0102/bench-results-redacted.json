@@ -1,0 +1,326 @@
+{
+  "pre_unlock": {
+    "device": "NVIDIA GeForce RTX 4060 Ti",
+    "gpu_uuid": "97beeb7f-166c-b683-fd2f-5448781b0b41",
+    "compute_capability": "8.9",
+    "sm_count": 34,
+    "gemm_n": 8192,
+    "warmup": 8,
+    "iters": 30,
+    "cublas_version": 120405,
+    "cuda_driver_api_version": 13020,
+    "results": [
+      {
+        "mode": "fp16_ab_fp32acc_fp16out",
+        "median_s": 0.024542208,
+        "min_s": 0.023965696,
+        "mean_s": 0.024575518,
+        "max_s": 0.025098463,
+        "tflops_median": 44.800844
+      },
+      {
+        "mode": "fp16_ab_fp32acc_fp32out",
+        "median_s": 0.024775711,
+        "min_s": 0.024172544,
+        "mean_s": 0.024776897,
+        "max_s": 0.025334881,
+        "tflops_median": 44.37861
+      },
+      {
+        "mode": "bf16_ab_fp32acc_bf16out",
+        "median_s": 0.024565536,
+        "min_s": 0.023976959,
+        "mean_s": 0.024589876,
+        "max_s": 0.025294847,
+        "tflops_median": 44.758299
+      },
+      {
+        "mode": "bf16_ab_fp32acc_fp32out",
+        "median_s": 0.025181185,
+        "min_s": 0.02443264,
+        "mean_s": 0.025209717,
+        "max_s": 0.026108929,
+        "tflops_median": 43.664015
+      },
+      {
+        "mode": "tf32_ab_fp32acc_fp32out",
+        "median_s": 0.049708031,
+        "min_s": 0.048899071,
+        "mean_s": 0.049574528,
+        "max_s": 0.050294785,
+        "tflops_median": 22.119396
+      },
+      {
+        "mode": "fp32_simt_control",
+        "median_s": 0.081685501,
+        "min_s": 0.080903168,
+        "mean_s": 0.081951957,
+        "max_s": 0.083103745,
+        "tflops_median": 13.460303
+      }
+    ],
+    "metadata": {
+      "label": "pre_unlock",
+      "timestamp": "2027-01-02T08:28:09+08:00",
+      "hostname": "<redacted>",
+      "kernel": "Linux 7.0.0-56-generic x86_64",
+      "os": "Ubuntu 26.04.1 LTS",
+      "cpu": "",
+      "gpu_lspci": "09:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD106 [GeForce RTX 4060 Ti] [10de:2803] (rev a1)",
+      "nvrm": "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  595.112.07  Release Build  (dvs-builder@U22-I3-AL23-31-2)  Tue Oct 20 09:16:38 UTC 2026",
+      "nvidia_utils_pkg": "595.112.13-0ubuntu0.26.04.1",
+      "secureboot_mokutil": "SecureBoot enabled ",
+      "lockdown": "none [integrity] confidentiality",
+      "DynamicPowerManagement": "DynamicPowerManagement: 3",
+      "modprobe_DPM": "options nvidia NVreg_DynamicPowerManagement=0x00;",
+      "power_state": "D0",
+      "power_control": "on",
+      "runtime_status": "active",
+      "loadavg_before": "1.71 1.45 1.01 1/2271 3993750",
+      "loadavg_after": "1.67 1.45 1.01 2/2273 3993954"
+    }
+  },
+  "pre_unlock_repeat": {
+    "device": "NVIDIA GeForce RTX 4060 Ti",
+    "gpu_uuid": "97beeb7f-166c-b683-fd2f-5448781b0b41",
+    "compute_capability": "8.9",
+    "sm_count": 34,
+    "gemm_n": 8192,
+    "warmup": 8,
+    "iters": 30,
+    "cublas_version": 120405,
+    "cuda_driver_api_version": 13020,
+    "results": [
+      {
+        "mode": "fp16_ab_fp32acc_fp16out",
+        "median_s": 0.024650528,
+        "min_s": 0.023966721,
+        "mean_s": 0.024706101,
+        "max_s": 0.026007551,
+        "tflops_median": 44.603979
+      },
+      {
+        "mode": "fp16_ab_fp32acc_fp32out",
+        "median_s": 0.024766464,
+        "min_s": 0.023892223,
+        "mean_s": 0.024732579,
+        "max_s": 0.025346048,
+        "tflops_median": 44.39518
+      },
+      {
+        "mode": "bf16_ab_fp32acc_bf16out",
+        "median_s": 0.024537088,
+        "min_s": 0.023880608,
+        "mean_s": 0.024408842,
+        "max_s": 0.025135103,
+        "tflops_median": 44.810191
+      },
+      {
+        "mode": "bf16_ab_fp32acc_fp32out",
+        "median_s": 0.024793953,
+        "min_s": 0.024141825,
+        "mean_s": 0.024839115,
+        "max_s": 0.025332928,
+        "tflops_median": 44.345959
+      },
+      {
+        "mode": "tf32_ab_fp32acc_fp32out",
+        "median_s": 0.050036736,
+        "min_s": 0.04892672,
+        "mean_s": 0.050239595,
+        "max_s": 0.052336639,
+        "tflops_median": 21.974088
+      },
+      {
+        "mode": "fp32_simt_control",
+        "median_s": 0.082164734,
+        "min_s": 0.081258499,
+        "mean_s": 0.082142778,
+        "max_s": 0.08299501,
+        "tflops_median": 13.381795
+      }
+    ],
+    "metadata": {
+      "label": "pre_unlock_repeat",
+      "timestamp": "2027-01-02T08:28:38+08:00",
+      "hostname": "<redacted>",
+      "kernel": "Linux 7.0.0-56-generic x86_64",
+      "os": "Ubuntu 26.04.1 LTS",
+      "cpu": "",
+      "gpu_lspci": "09:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD106 [GeForce RTX 4060 Ti] [10de:2803] (rev a1)",
+      "nvrm": "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  595.112.07  Release Build  (dvs-builder@U22-I3-AL23-31-2)  Tue Oct 20 09:16:38 UTC 2026",
+      "nvidia_utils_pkg": "595.112.13-0ubuntu0.26.04.1",
+      "secureboot_mokutil": "SecureBoot enabled ",
+      "lockdown": "none [integrity] confidentiality",
+      "DynamicPowerManagement": "DynamicPowerManagement: 3",
+      "modprobe_DPM": "options nvidia NVreg_DynamicPowerManagement=0x00;",
+      "power_state": "D0",
+      "power_control": "on",
+      "runtime_status": "active",
+      "loadavg_before": "1.45 1.41 1.00 1/2268 3994283",
+      "loadavg_after": "1.45 1.41 1.01 2/2279 3994336"
+    }
+  },
+  "post_unlock": {
+    "device": "NVIDIA GeForce RTX 4060 Ti",
+    "gpu_uuid": "97beeb7f-166c-b683-fd2f-5448781b0b41",
+    "compute_capability": "8.9",
+    "sm_count": 34,
+    "gemm_n": 8192,
+    "warmup": 8,
+    "iters": 30,
+    "cublas_version": 120405,
+    "cuda_driver_api_version": 13020,
+    "results": [
+      {
+        "mode": "fp16_ab_fp32acc_fp16out",
+        "median_s": 0.01496064,
+        "min_s": 0.014526752,
+        "mean_s": 0.015021045,
+        "max_s": 0.01555232,
+        "tflops_median": 73.493623
+      },
+      {
+        "mode": "fp16_ab_fp32acc_fp32out",
+        "median_s": 0.017065985,
+        "min_s": 0.016424959,
+        "mean_s": 0.016913221,
+        "max_s": 0.018040833,
+        "tflops_median": 64.427084
+      },
+      {
+        "mode": "bf16_ab_fp32acc_bf16out",
+        "median_s": 0.015050752,
+        "min_s": 0.014477312,
+        "mean_s": 0.015021176,
+        "max_s": 0.0157632,
+        "tflops_median": 73.053602
+      },
+      {
+        "mode": "bf16_ab_fp32acc_fp32out",
+        "median_s": 0.016954369,
+        "min_s": 0.016410624,
+        "mean_s": 0.016917855,
+        "max_s": 0.01753376,
+        "tflops_median": 64.851228
+      },
+      {
+        "mode": "tf32_ab_fp32acc_fp32out",
+        "median_s": 0.029914112,
+        "min_s": 0.029410303,
+        "mean_s": 0.02995335,
+        "max_s": 0.030659649,
+        "tflops_median": 36.755616
+      },
+      {
+        "mode": "fp32_simt_control",
+        "median_s": 0.080699394,
+        "min_s": 0.078887939,
+        "mean_s": 0.080696043,
+        "max_s": 0.082252769,
+        "tflops_median": 13.624782
+      }
+    ],
+    "metadata": {
+      "label": "post_unlock",
+      "timestamp": "2027-01-02T08:49:10+08:00",
+      "hostname": "<redacted>",
+      "kernel": "Linux 7.0.0-56-generic x86_64",
+      "os": "Ubuntu 26.04.1 LTS",
+      "cpu": "",
+      "gpu_lspci": "09:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD106 [GeForce RTX 4060 Ti] [10de:2803] (rev a1)",
+      "nvrm": "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  595.112.13  Release Build  (dvs-builder@U22-I3-B07-03-5)  Sat Nov 14 02:06:24 UTC 2026",
+      "nvidia_utils_pkg": "595.112.13-0ubuntu0.26.04.1",
+      "secureboot_mokutil": "SecureBoot disabled ",
+      "lockdown": "[none] integrity confidentiality",
+      "DynamicPowerManagement": "DynamicPowerManagement: 0",
+      "modprobe_DPM": "options nvidia NVreg_DynamicPowerManagement=0x00;",
+      "power_state": "D0",
+      "power_control": "auto",
+      "runtime_status": "active",
+      "loadavg_before": "0.63 0.54 0.30 1/1915 13089",
+      "loadavg_after": "0.68 0.56 0.30 2/1909 13135"
+    }
+  },
+  "post_unlock_repeat": {
+    "device": "NVIDIA GeForce RTX 4060 Ti",
+    "gpu_uuid": "97beeb7f-166c-b683-fd2f-5448781b0b41",
+    "compute_capability": "8.9",
+    "sm_count": 34,
+    "gemm_n": 8192,
+    "warmup": 8,
+    "iters": 30,
+    "cublas_version": 120405,
+    "cuda_driver_api_version": 13020,
+    "results": [
+      {
+        "mode": "fp16_ab_fp32acc_fp16out",
+        "median_s": 0.014794752,
+        "min_s": 0.014558208,
+        "mean_s": 0.014889302,
+        "max_s": 0.015284992,
+        "tflops_median": 74.317678
+      },
+      {
+        "mode": "fp16_ab_fp32acc_fp32out",
+        "median_s": 0.01674752,
+        "min_s": 0.016432096,
+        "mean_s": 0.016731973,
+        "max_s": 0.017078272,
+        "tflops_median": 65.652204
+      },
+      {
+        "mode": "bf16_ab_fp32acc_bf16out",
+        "median_s": 0.015017984,
+        "min_s": 0.014338048,
+        "mean_s": 0.015013312,
+        "max_s": 0.015494144,
+        "tflops_median": 73.212996
+      },
+      {
+        "mode": "bf16_ab_fp32acc_fp32out",
+        "median_s": 0.016700544,
+        "min_s": 0.016434175,
+        "mean_s": 0.016780136,
+        "max_s": 0.017541056,
+        "tflops_median": 65.836874
+      },
+      {
+        "mode": "tf32_ab_fp32acc_fp32out",
+        "median_s": 0.029897728,
+        "min_s": 0.029310976,
+        "mean_s": 0.029992756,
+        "max_s": 0.031319201,
+        "tflops_median": 36.775759
+      },
+      {
+        "mode": "fp32_simt_control",
+        "median_s": 0.081147903,
+        "min_s": 0.079738045,
+        "mean_s": 0.081089034,
+        "max_s": 0.082945023,
+        "tflops_median": 13.549477
+      }
+    ],
+    "metadata": {
+      "label": "post_unlock_repeat",
+      "timestamp": "2027-01-02T08:49:26+08:00",
+      "hostname": "<redacted>",
+      "kernel": "Linux 7.0.0-56-generic x86_64",
+      "os": "Ubuntu 26.04.1 LTS",
+      "cpu": "",
+      "gpu_lspci": "09:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD106 [GeForce RTX 4060 Ti] [10de:2803] (rev a1)",
+      "nvrm": "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  595.112.13  Release Build  (dvs-builder@U22-I3-B07-03-5)  Sat Nov 14 02:06:24 UTC 2026",
+      "nvidia_utils_pkg": "595.112.13-0ubuntu0.26.04.1",
+      "secureboot_mokutil": "SecureBoot disabled ",
+      "lockdown": "[none] integrity confidentiality",
+      "DynamicPowerManagement": "DynamicPowerManagement: 0",
+      "modprobe_DPM": "options nvidia NVreg_DynamicPowerManagement=0x00;",
+      "power_state": "D0",
+      "power_control": "auto",
+      "runtime_status": "active",
+      "loadavg_before": "0.58 0.54 0.30 1/1913 13399",
+      "loadavg_after": "0.69 0.56 0.31 5/1907 13437"
+    }
+  }
+}
