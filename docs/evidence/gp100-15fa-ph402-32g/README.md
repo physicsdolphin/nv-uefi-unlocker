@@ -1,6 +1,8 @@
-# First GP100 / 32 GiB HBM2 Read-Only Reference Dumps: 2× `NVIDIA PH402 SKU 200` (`10de:15fa`)
+# First GP100 / 32 GiB HBM2 Read-Only Reference Dumps: Dual-Die `NVIDIA PH402 SKU 200` (`10de:15fa`, 64 GiB Total)
 
 Captured 2027-01-02 on Linux Mint 22.3 (kernel `6.14.0-37-generic`, dual Intel Xeon E5-2680 v4, Inspur NF5568M4, Secure Boot OFF, kernel lockdown `none`, NVIDIA driver `580.126.09` / CUDA `13.0`, GSP inactive) using strictly read-only `O_RDONLY` / `PROT_READ` mmap of `/sys/bus/pci/devices/0000:0[56]:00.0/resource0` via `tools/diag-unlock.py` and a supplemental read-only BAR0 probe, alongside `lspci -vvv` and `nvidia-smi -q`.
+
+> **Single-board dual-GPU topology:** Both `0000:05:00.0` and `0000:06:00.0` sit behind an onboard PLX PEX8747 PCIe Gen3 switch (`10b5:8747`: upstream `03:00.0` → downstream `04:08.0` / `04:10.0` → `05:00.0` / `06:00.0`), forming a **single dual-GP100 `PH402 SKU 200` board** totaling **64 GiB HBM2** (`2 × 32 GiB`), `2 × 140 W` TDP, `2 × 48 SM` (`6144 CUDA`), and a consecutive VBIOS `.05`/`.06` primary/secondary pair (with distinct `PGC6_SCI_STRAP` values `0xc0000007` vs `0xc0020f07`).
 
 **Scope & safety:** 100% read-only baseline capture. Zero BAR0/PCI/driver writes, zero unlocks, zero resets, zero driver unloads, zero VBIOS/firmware binaries, and no `--fuserows` / raw PDI / SFK fuse reads. `0x2100c FUSEWDATA` is never read; all 6 `SFK`/`PDI` entries are emitted as `<redacted>`.
 
