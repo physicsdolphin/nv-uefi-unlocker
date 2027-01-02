@@ -1,0 +1,190 @@
+# Pascal 易失 TPC/NVENC 开核（PR #653/#665/#630/#674 zero-sense 整合）——工具与操作手册（2027-01-02）
+
+> 对象（证据背书的 allowlist）：
+> - GTX 1060 3GB：GP106 `10de:1c02`，die 0x136 —— [PR #653](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/653)（9→10 SM，Linux + Windows）
+> - GTX 1080 Ti：GP102 `10de:1b06`，die 0x132 —— [PR #665](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/665) / #578（28→30 SM；Windows 11，无重启，560.94 驱动未修改）
+> - GTX 1070：GP104 `10de:1b81`，die 0x134 —— [PR #630](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/630) 评论区（后来 GTX 1070 整 GPC 15→20 SM）
+>
+> 状态：实现为本仓首次入库（PR 的脚本未随 PR 提交）；**本仓作者未在真机上执行过**——真机验证按 evidence-as-commits 由持卡方执行。
+> 安全宪法不变：读回是唯一判据；同会话失败不重试；固件字节不入 git；FUSECTRL 白名单双层强制；零常驻配置。
+> 换卡/换 ROM 即拒绝：设备 ID 与 PMC_BOOT_0 die 必须同时命中 allowlist 且相互一致；新 SKU 需要重新抽取+审计，不是改常量。
+
+## 1. 解锁序列（PR #653 run 2 / PR #665 实证，volatile）
+
+DEVINIT 脚本内、原厂脚本之前执行：
+
+| 步 | 写 | 值 | 说明 |
+|---|---|---|---|
+| 1 | `FUSECTRL` `0x21000` | `0x04000000` | PD_CTRL（bit26）=熔丝宏掉电，CMD=IDLE |
+| 2 | `FUSECTRL` `0x21000` | `0x04000003` | PD_CTRL + CMD=SENSE_CTRL(3)，5 ms |
+| 3 | `FUSECTRL` `0x21000` | `0x00000000` | 上电，5 ms → Row 0/1 重感应，派生 OPT 影子读 0 |
+| 4 | `EN_SW_OVERRIDE` `0x21040` | `1` | 只置它无效（run 1 实测被忽略；PR #665 的 `OPT_FT_REV=0xa0` 老卡同样被忽略） |
+| 5 | `OPT_TPC_DISABLE` `0x21354` | `0` | 释放被熔丝关闭的 TPC |
+| 5b | `OPT_NVENC_DISABLE` `0x21414` | stock 非缺陷禁用位清零（PR #674 P4000 `0x2→0`） | 仅当 stock 有可释放 NVENC 位时写；`OPT_NVENC_DEFECTIVE` 标记的位保持关闭；payload 改用 `0x58` 合并 `0x2163c..0x21648` 四个连续影子（118 B，适配 GP104 100+31 B padding 槽） |
+| 6 | 八只 Row 0/1 影子 | stock 快照值 | `0x211f8 0x21218 0x21324 0x21434 0x2163c 0x21640 0x21644 0x21648` |
+| 7 | 原厂 devinit | — | stock 脚本按新状态重枚举 |
+
+**FUSECTRL CMD_WRITE(2) 永久烧熔丝，与 SENSE_CTRL(3) 只差一位。** 任何路径只允许写 `0x04000000` / `0x04000003` / `0x00000000` 三个值；`FUSEWDATA(0x2100c)` / `FUSEADDR(0x21004)` / `FUSETIME_*` 永不写。本实现多层强制：payload 汇编器只产生上述字节 → `fuse_gate` 复解码成品镜像（非三值即拒，RMW/间接写也拒）→ 重放前对最终镜像再次运行 `fuse_gate`（离线 VM 测试保留落笔前写钩子）。
+
+allowlist 只收有 zero-sense 实证的卡（1c02/1b06/1b81）。PR #674 在 Quadro P4000（1bb1，GP104）实证了同一 zero-sense 序列 + `OPT_NVENC_DISABLE` 清零 + 两遍 `XVE SW_RESET`（14→20 SM、1→2 NVENC）；本工具已把 NVENC 写与读回纳入通用 payload（见 §4），但 1bb1 尚未加入 allowlist（待证据合并/独立审计）。
+
+**逐卡实测（PR #665，GTX 1080 Ti）**：stock `OPT_TPC_DISABLE=0x21`（GPC0/1 各切 TPC0），`STATUS_OPT_TPC_GPC0..5 = 1 1 0 0 0 0`，八影子 `1 1 4 1 1 1 1 1`；解锁后 `STATUS_OPT_TPC_GPC0..5 = 0 0 0 0 0 0`、`EN_SW_OVERRIDE=1`、`FUSECTRL=0xc0040000`（读回只关心 CMD 位=0），30/30 SM、3840 shaders/240 TMU（ROP 仍 88）。Time Spy 显卡分 10294 → 10598（默认频率 +3.0%），FP32/FP64 计算 +7.1%，满载 858,240 块零错误；30 SM 超频上限约 1987–2000 MHz（28 SM 时 2088 MHz），说明多出的 TPC 可能略低体质。复位或重启即回厂；未写 OTP/flash。
+
+复位 / 断电即回厂：`EN_SW_OVERRIDE=0`、`OPT_TPC_DISABLE` 恢复 stock、SM 数回落。
+
+## 2. 两条交付车道
+
+| 车道 | 原理 | 是否需要 trailer oracle | 何时用 |
+|---|---|---|---|
+| **replay**（默认，主路径） | 按 nouveau `gm200_devinit_post` 把可执行 VBIOS 里的 PMU DEVINIT app（BIT 'p' type 0x04）+ BIT 'I' tables/boot scripts（BIP3 字节码）上传到 PMU `0x10a000` 寄存器块并触发 PMU 执行（PR run2 "own startup" + run3 双实证；PR #665 Windows 路径） | **是（自动）**：probe（补丁+stock trailer → 0x7000）→ 读 PMU DMEM `BRSS+0x24/+0x44` 捕获 H0/H1 → final trailer → 第二次 SBR → final upload（0x40007007）；两次复位，无需重启 | 默认 |
+| **image**（辅路径） | 补丁镜像经 OS 驱动面（Linux `/proc/driver/nvidia/registry` `vbios=`；Windows 显示驱动类键 `vbios` REG_BINARY）被驱动消费，固件自己跑脚本 | **是**（calib→probe→final H0/H1，每阶段需重启/模块重载） | 复刻 PR run1/2 主路径；或需要驱动自己加载镜像时 |
+
+**关键更正（PR #653 run2/run3 + PR #665 复核）**：所谓 "replay" 不是宿主 CPU 直接照着 BIP3 指令写 GPU 寄存器——宿主 L0 写 `EN_SW_OVERRIDE 0x21040` / `OPT_*` 被 PLM `0xcf` 拒绝（docs/pascal-gp104-boot-chain.md §4.2 实测）。真正路径是 **PMU upload and run**：宿主只写 `0x10a180/0x10a184/0x10a188`（IMEM）、`0x10a1c0/0x10a1c4`（DMEM）、`0x10a104/0x10a10c/0x10a100`（执行）、`0x10a040`（mailbox）以及 PMU Falcon reset 寄存器；PR #653 GP106 共 9397 个寄存器写步，PR #665 GP102 共 9290 步，全部在 PMU block，PMU 上的 DEVINIT 应用以 HS 权限解释执行 BIP3 脚本。**注意：PMU 在执行 boot scripts 之前校验 48 B trailer；修改脚本后 stock trailer 失效，必须先做 probe 触发 0x7000 拒绝并从 PMU DMEM 捕获 firmware 算出的 H0/H1，写回 trailer 后第二次冷复位再上传 final 镜像**（PR #653 run1/run2 & PR #665 实证）。宿主侧 BIP3 解码器/VM 现在只作为离线补丁校验、控制流分析与测试工具，**不再作为真机 replay 执行器**。
+
+### 2.1 Linux：`diag-unlock.py`
+
+```bash
+# dry-run：身份/die 门 + stock 快照 + 补丁计划 + 解码直方图（零写零复位）
+sudo python3 tools/diag-unlock.py --pascal-unlock --dry-run
+# replay 车道（默认）：quiesce → rmmod → 解绑 HDMI audio → 总线复位 → PMU probe/capture/final（第二次复位）→ 读回 → modprobe → CUDA SM 终验
+sudo python3 tools/diag-unlock.py --pascal-unlock
+# image 车道（需 proprietary nvidia.ko；开核模块 stub 掉该面）
+sudo python3 tools/diag-unlock.py --pascal-unlock --delivery vbios
+# 可选：--rom <dump>（不现读 PROM，且与 live PROM 逐字节 pin）、--devinit-entry、
+#       --trailer-offset、--ram-group-count/--ram-group（含 0x8f 时）、
+#       --force-multi-tpc（GP102 0x21 释放 2 只 TPC 时必须显式给出）
+# 只读：PMU DMEM 端口 dump（oracle 槽位校准）
+sudo python3 tools/diag-unlock.py --pmu-dmem-dump 0x400-0x600
+```
+
+replay 车道流程：身份门（设备 ID ∈ allowlist 且 die 匹配；单卡）→ stock 快照/计划门（`EN_SW` 必须 0、`OPT_TPC_DISABLE≠0`、释放位不得与 `OPT_TPC_DEFECTIVE` 重叠、≤1 TPC 除非 `--force-multi-tpc`、读回 poison 检查）→ PROM 现读或 `--rom`（≤256 KiB，与 live PROM 逐字节比对；live 读失败即拒绝，fail-closed）→ 离线解析 BIT 'M' RAM group 数（`--ram-group-count` 可覆盖）→ 补丁构建（FUSECTRL 门 + 全脚本 walk + 入口首个 CALL 重定向，payload 先于 stock devinit）→ PMU upload 计划校验（BIT 'I' tables/scripts 偏移、BIT 'p' app 0x04/PRE_OS、补丁/trailer 区间必须落在上传的 boot-scripts blob 内）→ trailer 定位/校验 → `_ovr_quiesce`/`_ovr_unload_modules` → 解绑同槽 NVIDIA HDMI audio（PR #653）→ `_ovr_bus_reset`+`_ovr_fix_pci_cmd` → `PTOP_SCRATCH1` 冷断言（bit1 必须已清——不复位 PMU 会跳脚本）→ probe upload（补丁+stock trailer，预期 0x7000 拒绝）→ 读 PMU DMEM `BRSS+0x24/+0x44` 捕获 H0/H1 并校验 → 写 final trailer + 复验 → 第二次总线复位 → final upload/run（预期 0x40007007，含 PMU Falcon reset 与 PRE_OS）→ 逐 GPC 读回判据 → 模块/服务恢复 → `_pascal_verify_sm`（寄存器 + CUDA/NVML SM/核心数 + Xid）。PMU 已执行后失败则保持模块卸载并保留状态文件，要求完整断电/重启后再加载驱动。
+
+### 2.2 Windows：`ssdiag`
+
+```powershell
+# dry-run（读计划/直方图，不写不复位）
+ssdiag.exe --pascal-unlock --dry-run
+# replay 车道（PR run2/run3 + PR #665 实证路径）：HDMI 音频伴随处理 → 禁用显卡 → 上游桥 SBR → 恢复 4 KiB PCI 配置 →
+# PMU DEVINIT probe（预期 0x7000）→ 读 PMU DMEM 捕获 H0/H1 → final trailer → 第二次 SBR → final upload（预期 0x40007007）→ 读回 → 重新启用
+ssdiag.exe --pascal-unlock
+# GP102 0x21 释放两只 TPC：显式接受多 TPC 风险
+ssdiag.exe --pascal-unlock --pascal-force-multi-tpc
+# registry 车道（nvoc 范式，EXPERIMENTAL；非 GSP Pascal 只在驱动 load 时消费 → 每阶段重启）
+ssdiag.exe --pascal-unlock --pascal-delivery registry --pascal-phase probe   # 写 probe 镜像 → 重启
+ssdiag.exe --pascal-unlock --pascal-delivery registry --pascal-phase capture # code 43 后读 PMU DMEM，写 final → 再重启
+ssdiag.exe --pascal-unlock-clear                                             # 清除 vbios/romOverride* 并验证
+```
+
+Windows replay 车道顺序（`pascal_unlock::run_replay`）：4 KiB endpoint config 快照 → FPB 快照 → **PR #665 运维护栏前置**：禁用同 bus/device 的 NVIDIA HDMI 音频伴随功能；若音频仍被占用，暂停 `Audiosrv` 数秒后重试（退出路径 RAII 恢复音频设备与 Windows Audio）→ `pnputil /disable-device`（必须轮询到 problem code 22 / `CM_PROB_DISABLED`，否则拒绝复位；每次 SBR 前复查）→ 若 BAR0 失活走 `ecam_rescue_card`（issue #472 救援）→ 在最近上游桥检查 PCIe Slot Capabilities：Hot-Plug Surprise/Capable 置位则拒绝 → **SBR #1** → `restore_endpoint_config` 先写 BARs/ROM/中断再开 CMD(MEM+BME) 并读回验证 → `PTOP_SCRATCH1` 冷断言 → `pmu_devinit_probe`（PMU Falcon reset；上传 app 0x04 + tables + scripts；预期 mailbox 0x7000 拒绝）→ 读 PMU DMEM `BRSS+0x24/+0x44` 捕获 H0/H1，校验非填充/非 stock → 写 final trailer（槽 0/1/2）+ 校验和 + 全脚本 walk/fuse gate/PMU plan 复验 → **SBR #2** + 冷断言 → `pmu_devinit_execute`（PMU Falcon reset；final app/tables/scripts；`0x10a040=0x5000`、`pmu_exec`、等 mailbox bit 0x2000，预期 0x40007007；随后再次 Falcon reset + 可选 PRE_OS app 0x01）→ 逐 GPC 读回判据 → 重新启用并查 PnP problem==0。**首次 PMU 上传之后任何失败都保持 GPU disabled（problem code 22）并打印 `pnputil /enable-device` 恢复命令；完整断电/重启后再恢复。**
+
+PR #665 现场教训（工具已内置硬门）：**驱动还挂着时绝不复位**——Windows Audio 占用 HDMI 音频功能时，Win 曾拒绝禁用显卡；旧脚本照常复位导致 `nvlddmkm` 153 错误和远程桌面断线。当前工具把"GPU 报告 problem code 22"作为 SBR 前置条件并处理音频伴随功能。另：超频挂死后禁用显卡可能耗时 ~2.5 分钟；复位+解锁可成功但控制台会话可能丢失、显示器黑屏直到重启（见 §6 恢复）。AMD X570 根端口无热插拔支持时 SBR 可用；热插拔槽直接拒绝。
+
+## 3. 读回判据（两工具同清单）
+
+- `EN_SW_OVERRIDE == 1`
+- `OPT_TPC_DISABLE == 0`
+- 每个 GPC g：`STATUS_OPT_TPC_GPCg == stock_status & ~released_g & width_mask`
+- 每个 GPC g：`GPCg_FS` 低字节 = stock 低字节 + 该 GPC 释放 TPC 数（不硬编码 0x40005；GP102 0x21 只有 GPC0/GPC1 各 +1，其余 GPC 不变）
+- 八只影子 == stock 快照
+- `FUSECTRL` CMD 位 == 0（回 idle；`0xBADFxxxx` poison 判失败）
+- `PTOP_SCRATCH1.DEVINIT_COMPLETED (bit1) == 1`
+
+之后工具侧终验：Linux CUDA/NVML SM 数（`_pascal_verify_sm`）；Windows PnP problem code + 提示 GPU-Z/CUDA 人工复核。**满载逐 SM 校验（每块比对）是持卡人责任**——`OPT_*_DEFECTIVE=0` 不是健康证明（GP104 G2 IMEM 反例；PR #665 的卡 `DEFECTIVE`/`_CP` 全 0，仍做了 858,240 块满载校验）。
+
+## 4. BIP3 引擎（falcgen 权威实现，ssdiag `#[path]` 复用；Python 独立镜像）
+
+- **BIP3 = Pascal VBIOS BIT 'I' boot-scripts 字节码**（devinit 指令流；不是 CPU 代码/不是 nvflash 格式）。BIT 'I' token 给出 script/condition 表以及 DevinitTables、BootScripts 两段 ROM 偏移/长度；PMU 上的 DEVINIT 应用（BIT 'p' ucode type 0x04）按这些表解释执行 boot scripts。常见操作码：0x7a 直接写、0x6e/0x47/0x48/0x97 RMW 掩码、0x58/0x8f/0x91 多写、0x5a ROM 间接值、0x5f copy/shift、0x65 reset、0x73 strap 条件、0x5b/0x5c call/jump、0x33/0x36 repeat、0x74/0x57 延时、0x71 done；IO/PLL/I2C/AUX/XLAT/macro 等由 PMU 原生执行。
+- 解码表：envytools nvbios `print.c`/`nvbios.c` 双表 + nouveau `nvkm/subdev/bios/init.c`（操作码大小/语义权威；0x32..0xaa 全量收录，含 Volta 期操作码）+ GV100 经验实证（0x7a/0x6e 同编码）+ GP104/GP106 入口 stub 算术。0x3a 按条件位长、0x87 按 RAM group 数、0xaa 4B reserved noop 等可变长度均按 nouveau 核对。
+- 执行语义（离线 VM/分析，nouveau `init.c` 同构）：3 位 exec 标志、条件门控写不跳块（0x5b/0x5c 在 init_exec=0 时落穿不执行）、`0x71` 结束当前帧、`0x72` 复位执行位、`0x33/0x36` 重复（顶层孤立 0x36 no-op；深度上限 64）、0x65 RESET 强制置执行位并在 0x184c/0x1850 RMW 恢复、0x91 同址多写、0x97 32 位回绕、0x5f dmask/shift mod 32。真机 replay **不**用宿主 VM（PLM 会挡宿主 L0 写 EN_SW/OPT）；VM 仅用于离线测试/分析。
+- 构建器 walk：覆盖重叠拒绝；0x58/0x8f/0x91 多写展开到每个目标地址；0x5a 从 ROM 解析值；0x65 记录 data1/data2 与 0x184c/0x1850 RMW；JUMP 同时走 fallthrough 分支；0x6b 间接 SUB 拒绝；**表操作码写入展开**：0x32 IO_RESTRICT_PROG 记录全部候选值写、0x6F MACRO 查 BIT 'I'+0x04 宏表记录实际 addr/data、0x96 XLAT 记录 daddr RMW 写；**unknown script**（BIT 'I'+0x0e）一并 walk；地址按 nouveau `init_nvreg` 清低 2 位并拒绝可落入 NV_FUSE 的 flag-mangled 地址；主脚本 + 全部 script-table 项合并校验；RAM group 数默认从 BIT 'M' 推导（nouveau `nvbios_ramcfg_count`），`--ram-group-count` 可覆盖。
+- 上传安全：`pmu_upload_plan` 解析 BIT 'I' tables/boot scripts 与 BIT 'p' app（实现 nouveau `nvbios_addr` 的 image0/0xE0 expansion 指针调整）；校验补丁 entry/payload spans 与 trailer 全部落在将被上传的 boot-scripts blob 内且互不重叠；上传序列按 nouveau `gm200_devinit_post`（PMU Falcon reset：`0x10a048` mask 清、`0x10a014=0xffffffff`、**GP102+ PMU PRI/Falcon reset `0x10a3c0` 1→10 reads→0→10 reads（保持 PMC_ENABLE.PMU 时钟开启，_nv052252rm / Host XVE SW_RESET）**、`PMC_ENABLE.PMU` 清低/置高均轮询到位、延迟 1 ms、`0x10a040` 写回、`0x10a10c & 6 == 0` 连续 3 次空闲 scrub 等待、`0x10a084=PMC_BOOT_0`；随后 0x10a180.. IMEM、0x10a1c0.. DMEM，**数据上传后先读回 app args 字与 ROM 期望值比对**，不符立即中止并打印 PMU SCTL/CPUCTL/PMC/PLM 状态，再上传 tables/scripts、`0x10a104/0x10a10c/0x10a100 exec`、`0x10a040 mailbox 0x5000`，等待 bit 0x2000；PRE_OS 前再 reset）。`0xdead5ec2`（DEAD5EC*）是 Falcon reset scrub 填充值：出现在已上传的 DMEM 地址即说明写入未落地（reset/scrub 晚到、HS/lockdown 或时钟未开）。FUSECTRL 白名单在构建期 + 上传前复验强制（静态解码 + 表操作码展开）；FUSEWDATA/FUSEADDR/FUSETIME 永不写；PROM 读回 poison 只认 `0xBADFxxxx`（合法 VBIOS 可含未用 `0xFFFFFFFF` 字，GP102 `86.02.39.00.01` 有 5685 个，首现 `0x4ab4`）。
+- 构建器：定位 BIT 'I'（`devinit_structs`，不硬编码 `0x85b9`）→ 控制流 walk → 沿入口 JUMP 链找**第一条 CALL**并重定向到 payload（保证 zero-sense 在 stock devinit 之前执行）；空闲 0x71 padding（未被解码覆盖且非 call/jump 目标）放入 payload → 每段 seam 用 `0x5B CALL` + `0x71 DONE`（末段 CALL 被顶替的入口 CALL 目标，其 DONE 回到 seam 的 DONE 再回到 entry+3 继续原 stub；实机证明 `0x5C JUMP` seam 会让 PMU DEVINIT VM 卡在 app PC 0x36e6）→ 镜像链逐镜像加性校验和修复（nvoc 规则）→ 复解码 + 熔丝门复验。普通 TPC payload 保持 123 B；带 NVENC 写时用一条 `0x58 ZM_REG_SEQUENCE` 写 `0x2163c..0x21648` 四只连续影子，压到 118 B。
+- 工具自带 `falcgen bip3-dis` / `bip3-walk`：可离线对任何 256 KiB VBIOS dump 做反汇编/控制流直方图/熔丝门裁决；真机 dry-run 会打印 PMU upload 计划与预计写步数（PR #665 报告 9290 步、GP106 9397 步；**本工具计数仅为写步数估算，不含 falcon reset/读/poll，不可与 PR 数字一一等同**）。
+- **NVENC 写（PR #674）**：stock/plan/readback 增加 `OPT_NVENC_DISABLE` (`0x21414`)、`OPT_NVENC_DEFECTIVE` (`0x215dc`)、`STATUS_OPT_NVENC` (`0x21d68`)。默认在 stock 有非缺陷禁用位时自动清 `OPT_NVENC_DISABLE` 并读回；快照 poison 时跳过 NVENC、不阻塞 TPC。**真机注意**：PR #674 证明单遍清位只让 `PTOP_DEVICE_INFO[24..26]` 出现，NVENC1 仍可能 `0xbadf1301`；还需第二遍 Host `XVE SW_RESET`（cfg `0x718` bit0，保留 EN_SW/OPT/shadows）+ stock DEVINIT 才唤醒。当前 ssdiag/diag-unlock 单遍 replay/registry 尚未自动化该两遍载具，不要仅凭 `STATUS_OPT_NVENC=0`/PTOP 读回宣称 NVENC1 可用，需实测 NVENC1 BAR0 或编码工作负载。
+
+## 5. 真机首次运行清单（未验证项一目了然）
+
+1. 先跑 `--pascal-unlock --dry-run`（无 GPU 写/复位；但 Windows 传输 helper 若未运行可能被部署/启动）：确认打印的 `entry`/`entry-call`/`scripts`/`oracle` 区间与 `pmu` 上传计划合理；`falcgen bip3-walk <rom>` 可额外离线查看操作码直方图与表操作码展开（`MACRO`/`XLAT`/`IO_RESTRICT_PROG` 若指向 fuse 块会在构建期拒绝）。
+2. 确认 BIT 'I' 主脚本入口是 CALL/JUMP 链，入口第一条 CALL 会被重定向（`entry-call` 字段；不再要求 no-op CALL）。PR #665（GTX 1080 Ti VBIOS `86.02.39.40.92`）实测：DEVINIT container `0x840b..0xcc55`（18506 B），entry stub `0x8433`，48 B trailer `0xcc25`，空闲 0x71 区 `0xc5e7..0xc64b` 与 `0x85ed..0x860b`。dry-run 的 `patch` 行应打印 entry `0x8433`、`entry-call=0x8433`（若入口是 JUMP 链则打印链尾 CALL 偏移），`pmu` 行应显示 scripts `18506 B @0x840b`，`oracle` 行应显示 trailer `0xcc25`。写步数仅供参考（口径见 §4）。
+3. trailer 位置（replay 自动 / image 车道）：`--trailer-offset` 默认启发式（全脚本最大覆盖后跳过 0x71 padding 的 48 B 稠密块），必须位于上传的 boot-scripts blob 内且不与补丁区间重叠；PR #653 GP106 实测 `0xd27d`，PR #665 GP102 实测 `0xcc25`。replay 会自动 probe→捕获→写 final trailer，无需手工提供 H0/H1。
+4. PMU DMEM oracle 槽位：**不硬编码**，按 `BRSS` 标记相对布局定位 `H0 = BRSS+0x24`、`H1 = BRSS+0x44`（各 16 B）。PR #665 GP102 卡标记 `0x48c` → 检查值 `0x4b0`/`0x4d0`；更早 GP104 ROM 标记 `0x4bc` → `0x4e0`/`0x500`；活的 `--pmu-dmem-dump 0x400-0x600` 可对拍端口编码。捕获值必须通过填充/poison/stock 三个槽位/`H0==H1` 校验。replay 的 probe 必须返回预期拒绝 `0x7000`，若返回其他值工具会拒绝继续并保持 GPU disabled（不进入 final）。
+5. `RAM_RESTRICT_ZM_REG_GROUP`（0x8f）：离线补丁解码的 group count 默认从 BIT 'M' 推导（nouveau `nvbios_ramcfg_count`）；dry-run 会打印使用的 count，可用 `--ram-group-count` 显式覆盖。PMU 原生执行脚本，`--ram-group`（index）仅为兼容保留、真机不再由宿主选择组。
+6. `--pascal-force-multi-tpc`（`ssdiag`） / `--force-multi-tpc`（Python）：GP102 0x21 固定释放 2 只 TPC（GPC0+GPC1），必须显式给出；只在显式接受"可能缺陷 bin"风险时才用。**不要**为了跑通而随意加。
+7. Windows 首次运行：确认没有热插拔槽（上游桥 Slot Capabilities；PR #665 X570 根端口 `slot features 0x42580/0x1400000` 低 7 位为 0）；关掉可能占用 HDMI 音频的应用（工具会尝试禁用伴随音频并在必要时暂停 Windows Audio，失败仍以 GPU problem code 22 为硬门）；不要在有驱动挂死/黑屏挂起时强行继续。PR #665 记录 PMU mailbox：脚本被接受 `0x10a040=0x40007007`，被拒绝（trailer/脚本校验失败）`0x7000`——但**读回仍是唯一判据**。
+8. Windows registry 车道为 **EXPERIMENTAL**：nvoc 考古仅在 nvlddmkm 528→621 字符串面确认 `vbios` 键存在，未在 Pascal 驱动上实证；用完必须 `--pascal-unlock-clear`。
+
+## 6. 恢复 / 回滚手册
+
+| 场景 | 恢复 |
+|---|---|
+| 解锁后想回厂 | 重启或总线复位即可（volatile，不写 OTP/flash） |
+| replay 中途 STOP/异常 | 完全断电后正常 Windows 引导；总线复位也可；**同会话不重试** |
+| Linux 崩溃状态文件 `/tmp/nvuu-pascal-unlock-state.json` | 按文件 units/containers 手动 `systemctl start` / `docker start`，删除状态文件 |
+| Windows registry 车道后卡 code 43 | `ssdiag --pascal-unlock-clear`（不需要 BAR0/驱动可用）；或设备管理器卸载设备/重启 |
+| Windows 首次 PMU 上传前失败 | `ReenableGuard`/`AudioGuard` 自动恢复设备与音频（音频设备与 Audiosrv） |
+| Windows 首次 PMU 上传后失败/读回不符 | 工具先保持 GPU disabled（problem code 22），**自动再发一次 SBR**（`sbr[recovery]`，验证 `PTOP_SCRATCH1=0`、`EN_SW_OVERRIDE=0`）让 GPU/PMU 回到冷态，随后自动 `pnputil /enable-device`；若仍非 problem=0（例如 code 43），自动 `pnputil /remove-device "<GPU instance>"` + `pnputil /scan-devices` 并轮询 20 s。SBR 失败或仍未恢复时保持 disabled 并提示完整断电/重启；HDMI 音频由 `AudioGuard` 恢复；**任何失败都不同会话重试** |
+| Windows 超频挂死后禁用很慢/控制台丢失/黑屏（PR #665 现场） | 等待禁用完成或强制重启；重启后正常引导原厂驱动，回到 stock SM；不要在挂死状态同会话重试 |
+| 任何"看起来成功" | 读回清单 + CUDA/GPU-Z SM 数 + 满载逐块校验 |
+
+## 7. 文件地图
+
+| 路径 | 内容 |
+|---|---|
+| `tools/falcgen/src/bip3.rs` | BIP3 解码/控制流 walk/熔丝门/payload 字节（权威 Rust 实现；Volta 期操作码全量收录） |
+| `tools/falcgen/src/main.rs` | `bip3-dis` / `bip3-walk` 子命令 |
+| `tools/ssdiag/pascal_unlock.rs` | `#[path]` 复用 bip3.rs + 离线 BIP3 VM/补丁器 + PMU upload/run（gm200_devinit_post）+ 逐 die 几何 + Windows 事务/registry 车道/clear + PR #665 音频/热插拔护栏 |
+| `tools/ssdiag/main.rs` | `--pascal-unlock*` 旗标/冲突门/分发/帮助 |
+| `tools/diag-unlock.py` | Python 独立镜像（BIP3 段 + `_run_pascal_unlock` 双车道 + `--pmu-dmem-dump`）；GP107 3-bit 槽位修复；GP102/GP104 allowlist |
+| `tools/tests/test_diag_unlock_pascal_unlock.py` | 离线测试（合成 ROM、共享金标向量 [1,1,4,1,1,1,1,1]→123 B、GP102/GP104 几何、故障注入） |
+| [`docs/evidence/pascal-gp106-gp107-0102/`](evidence/pascal-gp106-gp107-0102/README.md) | PR #653 原始证据（已合并） |
+| [`docs/evidence/gp102-1b06-ssdiag-0102/`](evidence/gp102-1b06-ssdiag-0102/README.md) | GP102 1080 Ti 只读扫描基线（`OPT_TPC_DISABLE=0x21`、30/30 拓扑） |
+| [`docs/evidence/gp104-1b81/`](evidence/gp104-1b81/README.md) | GP104 GTX 1070 证据归档（VDE 载荷、G2 IMEM 缺陷、复位层级） |
+| [`docs/evidence/gp104-1bb1-p4000/`](evidence/gp104-1bb1-p4000/README.md) | Quadro P4000 VDE 证据（plain override；不在 zero-sense allowlist） |
+| `docs/evidence/gp102-1b06-30sm-0102/` | PR #665 原始证据（合并后可见） |
+
+## 8. Maxwell（GM10x/GM20x）现状（2027-01-02 调研）
+
+- **结构同源**：GM200/GM204/GM206 走 `gm200_devinit_post` PMU DEVINIT 路径（与 Pascal 同构）；GM107/GM108 走宿主侧 `nvbios_post`→`nvbios_init`，结构性不同，不在当前解锁轨道。
+- **GM200 ROM 形状**（调研实测）：BIT 'I' v1（len 0x1c、20 B 入口 stub）、同一 `0x21000` PTOP_SCRATCH1 RMW 字节序列、48 B trailer，操作码词汇与 Pascal 一致。
+- **未知项**：Maxwell 熔丝寄存器映射（`EN_SW_OVERRIDE`/`FUSECTRL`/`OPT_TPC_DISABLE`）**未确认**（envytools 无 `dev_fuse.h` Maxwell 条目），因此**不做任何 Maxwell 解锁事务**；核心解锁必须按 die 重新抽取+审计（跨族移植 ≠ 改常量）。
+- **已落地**：两工具的 `--fuse-window` 已扩到 `maxwell`/`maxwell2`（die `0x110..0x12F`）：只读 **RAW** 扫描共享 0x21000 option-bank 一页 `0x21000..0x21ffc`（跳过只写 `0x2100c` FUSEWDATA）。无 Maxwell 名称目录——Pascal 目录名称**不适用**，只打印 scout 锚点（0x21000 FUSECTRL / 0x21040 EN_SW_OVERRIDE / 0x21354 OPT_TPC_DISABLE / 0x21c1c STATUS_OPT_GPC / 0x21c38+4i STATUS_OPT_TPC_GPC，仅是 Pascal 语义，须读回验证）。`--reapply`/`--fuserows` 拒绝；`--fuse-json` 写 `die=maxwell|maxwell2` 的 partial 对象。
+- **几何备忘**（将来立项）：GM200 6×4、GM204 4×4、GM206 2×4、GM107 1×5、GM108 1×3。
+
+## 9. Kepler（GK10x）现状（2027-01-02 调研，只读，不支持）
+
+结论：**结构与 GM107/GM108 同类且更差，不进入事务支持**；当前工具不识别（`family_of` 从 die 0x110 起，Kepler die 0x0e4/0x0e6/0x0e7/0x0f0/0x0f1/0x108/0x106/0x0ea 落到 unknown die 只诊断；OGK 565/580/615 的 `nv_arch.h` 已从 Maxwell 0x110 起步，无 Kepler HAL/`dev_fuse.h`）。
+
+- **devinit 在宿主侧**：nouveau `gf100_devinit_new` → `nv04_devinit_post` → `nvbios_post` → `nvbios_init`；BIT 'I' 实测为 **v1、length=0x12（18 B）**，没有 GM200+/Pascal 的 `+0x14..+0x1a` devinit tables/boot scripts 指针，进不了 `gm200_devinit_post`（该路径要求 len≥0x1c）。
+- **无 PMU DMEM oracle 依据**：48B H0/H1 trailer 是 Pascal PMU DEVINIT 容器的一部分；Kepler 脚本尾部虽常见 48B 密集块，但其语义/是否被宿主编译器校验**未知**，不能照搬 calib→probe→final。Kepler 最后驱动分支 470.x/472.x 是否消费 `vbios=` 亦未验证。
+- **BIP3 工具链缺口**：Kepler 期操作码 `0x55 INIT_POLL`（3 B，envytools printscript 缺）、`0xab/0xac`（open-gpu-doc core82）当前解码表未收录；主脚本含 `IO/CR/I2C/XLAT/MACRO` 等 decode-only 操作码（样本约 2.4–3.8%），`0x8f RAM_RESTRICT_ZM_REG_GROUP` 常见且需 `--ram-group-count 8`。默认 replay 会按设计零写中止。
+- **熔丝映射零证据**：Kepler `0x21000` 在 nouveau 是 FUSE 读使能语义（`PUNITS 0x22400 bit11` + `0x21000 bit0` + 读 `0x21100+addr`），与 Pascal `FUSECTRL` 不同；`EN_SW_OVERRIDE`/`OPT_TPC_DISABLE`/Row0/1 影子/zero-sense 无任何公开来源。3 份样本 ROM 均未写 `0x21000..0x21fff`；PUNITS 仅有 `HW/SW_TPC_DISABLE_MASK`（`0x22508/0x22588`），无易失清除证据。盲写熔丝控制有永久 OTP 风险，禁止。
+- **几何备忘**：GK104 4×2、GK106 3×2、GK107 1×2、GK110 5×3、GK208 1×2、GK20A 1×1（每 TPC 1 SMX = 192 CUDA core）。
+- **可选低成本后续**（未做）：仅加 `family_of` 识别（`0x0E0..0x10F` → `FEAT_NONE`）与只读 RAW `--fuse-window` 页扫描（不套 Pascal 名称、不提供 `--reapply`/`--fuserows`/`--pascal-unlock`）；真做前需桌面 GK104/GK110 ROM + 470 驱动只读采样。
+
+## 互链与来源
+
+- [pascal-gp104-methods.md](pascal-gp104-methods.md)（VBIOS/VDE 载荷、oracle、复位层级、禁止清单）· [pascal-gp104-status.md](pascal-gp104-status.md) · [gate-inventory.md](gate-inventory.md)
+- PR #653（GP106 9→10 SM run1/2/3 日志、GPU-Z 截图、P600/GTX1080 熔丝扫描）
+- PR #665（GP102 28→30 SM，Windows 11，BRSS 相对 oracle 槽位 `0x4b0/0x4d0`，HDMI 音频/Audiosrv/热插拔现场教训）· #578 · #630
+- 上游：[envytools](https://github.com/envytools/envytools) nvbios（init 表操作码）、Linux nouveau `nvkm/subdev/bios/init.c`（执行语义）、nvoc `vbios` crate 与 `vbios_override.rs`（Windows 注册表车道与校验和规则）
+
+## 修订记录
+
+- 2027-01-02 初版：PR #653 整合（falcgen bip3 + ssdiag + diag-unlock 双车道 + 测试）。
+- 2027-01-02：`--fuse-window` 扩到 Maxwell/maxwell2（只读 RAW 0x21000 页扫描，无名称目录；核心解锁未做）。
+- 2027-01-02：结合 PR #665 泛化到证据 allowlist（GP106 1c02 / GP102 1b06 / GP104 1b81）与逐 die 几何（GP102 6×5、GP104 4×5、GP106 2×5、GP107 3-bit 槽）；oracle 改为 BRSS 相对偏移；Windows 增加 problem code 22 硬门、HDMI 音频伴随禁用/Audiosrv 暂停、热插拔槽拒绝；BIP3 引擎按 nouveau 语义全面补齐并加回归测试；补 Kepler 调研小节。
+- 2027-01-02：按 PR #665 更新方法表更正 replay 载具——从"宿主 BIP3 VM 直接写 BAR0"改为 nouveau `gm200_devinit_post` 的 **PMU upload/run**（BIT 'p' app 0x04 + BIT 'I' tables/boot scripts → PMU 0x10a000 块；宿主 L0 写 EN_SW/OPT 被 PLM 挡）。新增 BIT 'M' ramcfg 自动组数、image0/0xE0 指针调整、PMU upload plan 预校验与 1080 Ti 实测参照值（container 0x840b..0xcc55 / entry 0x8433 / trailer 0xcc25 / mailbox 0x40007007 vs 0x7000）。
+- 2027-01-02（复审修复）：replay 接入自动 trailer oracle（probe 0x7000 → PMU DMEM H0/H1 → final trailer → 第二次 SBR → final upload 0x40007007）；补 PMU Falcon reset（DEVINIT/PRE_OS 前）；payload 改为重定向入口第一条 CALL 以保证先于 stock devinit（JUMP 接缝不增栈深）；熔丝门补表操作码展开（0x32/0x6F/0x96）、unknown script、`init_nvreg` 低 2 位与 flag-mangled 地址；`--pascal-rom` live 比对 fail-closed；Windows 音频处理移到 GPU disable 之前、首次 PMU 上传后失败保持 disabled；Linux 复位前解绑 HDMI audio、修复部分卸载/状态文件字段；修正写步数口径与文档。
+- 2027-01-02（1080 Ti 实机 BRSS 取证）：实机 DMEM dump 显示 GP102 `86.02.39.00.01` 的 oracle 标记位于 `0x48c`，但字节序为 `53 53 52 42`（"SSRB"，即 dword `0x42525353` 的小端字节序），而非之前假定的 ASCII `BRSS`；`H0=0x4b0`、`H1=0x4d0` 与 PR #665 一致，常量 DMEM digest 在 `0x490`。`pmu_dmem_find_marker` 现同时接受 `BRSS` 与 `SSRB` 两种字节序。该次实机同时验证 recovery SBR 让 GPU `problem=0` 干净恢复（无需卸载/重扫）。
+- 2027-01-02（失败恢复自动化）：PMU 上传后失败路径在保持 disabled 时自动追加 `sbr[recovery]`（桥控制 bit6 脉冲 2 ms + 500 ms + 恢复 4 KiB config + 冷断言），清除 PMU/GSP/GPU 易失运行态后再自动 `enable-device`；problem 不为 0 时自动 `pnputil /remove-device` + `/scan-devices` 轮询重绑（仅接受 `PCI\VEN_10DE&DEV_...` 实例）。实测：probe 已执行（`CPUCTL=0x10`）时，PMP 重扫不一定会复位硬件，需要该额外 SBR。
+- 2027-01-02（1080 Ti 实机 probe 通过后校正）：PMU DMEM 0x400..0x800 扫 `BRSS` 时窗口内**混有有效 `0xffffffff` 表项**（tables 上传到 DMEM 0x4e0，table+0x138→DMEM 0x618）和未用 `DEAD5EC*` scrub 槽；旧 `pmu_dmem_read` 遇任意 poison/scrub 字就整窗报错，导致 probe 已成功（mailbox 0x7000）却报 `BRSS marker not found`。现按原样收集窗口内每个 dword，由 marker 搜索与 digest 校验判断；digest 校验额外拒绝全 scrub 填充。Windows `pnputil` 输出解码（GBK）同时确认修复。
+- 2027-01-02（1080 Ti 实机校正）：BIP3 补 Pascal PMU 专有操作码 `0xAF`（表写，行×寄存器展开）、`0xAC`（13 B 只读内联条件）、`0x9E`（1 B no-write）；熔丝门改为 stock baseline 白名单（stock GP102 合法写 35+ 个 NV_FUSE OPT 影子，仅允许逐字节不变的 stock `(addr,val,rmw)`，新增/改动写仍严格门控）；PROM 读回只拒绝 `0xBADFxxxx`，允许未用 flash 的 `0xFFFFFFFF`（修 `PROM read poison at 0x00304ab4`）；PMU Falcon reset 补 GP102+ `0x10a3c0` PRI hold/release、PMC 低/高电平轮询、连续空闲 scrub 采样，并在 app data 上传后读回 args 字校验落地（`0xdead5ec2` = Falcon reset scrub 填充，提示 reset/scrub 晚到或 HS/lockdown；错误串附 SCTL/CPUCTL/PMC/PLM 快照）；Windows `pnputil` 输出按 OEM/ANSI 代码页解码（修中文系统 GBK mojibake，含重定向日志）。
+- 2027-01-02（1080 Ti final DEVINIT 超时诊断）：实机 final script 轮询 2 s 只见 `0x40005007`（缺 bit `0x2000`），按 PR #665「每次运行约 2–3 s」把等待扩到 10 s；失败路径新增 `CPUCTL/EXEC_CTL/SCTL/EXCI/RSTAT0/RSTAT3` 与解锁寄存器（`EN_SW_OVERRIDE`/`OPT_TPC_DISABLE`/`FUSECTRL`/`PTOP_SCRATCH1`/`STATUS_OPT_TPC`/`GPC_FS`）读回，用于区分脚本仍在跑、HALT/故障与写已发生但状态位未置。
+- 2027-01-02（1080 Ti 10 s 超时诊断）：加长到 10 s 后仍停在 mailbox `0x40005007`（bit `0x2000` 未置）、`CPUCTL=0`（PMU 仍在跑），但读回 `EN_SW_OVERRIDE=1`/`OPT_TPC_DISABLE=0`/`STATUS_OPT_TPC=0`/`PTOP_SCRATCH1=2`/`FUSECTRL=0xc0040000` 与 PR #665 成功态一致——解锁写已落地，卡在脚本收尾/报告路径。新增：(1) payload 分块只允许落在指令边界（旧算法按 padding 容量硬切可能切断 9 B ZM_REG，Python 同步）；(2) replay 前先跑**原厂 stock 脚本对照**（预期 mailbox `0x40007007`，失败则直接判定 PMU reset/upload 路径问题，不进入补丁/解锁）；(3) 失败时额外打印 `PMC_ENABLE`/`STATUS 0x4c`/`CAPS2`/八影子读回及 `gm200_flcn_tracepc` 分支历史 PC。
+- 2027-01-02（Gigabyte 1080 Ti 卡挂起点定位）：stock-control 通过（mailbox `0x40007007`、`CPUCTL=0x10`）→ PMU reset/upload 路径无问题；final 解锁写全部读回（`EN_SW=1`/`OPT_TPC=0`/`STATUS_OPT_TPC=0`/`FUSECTRL=0xc0040000`/`PTOP_SCRATCH1=2`），但 PMU 仍在跑（`CPUCTL=0`、`PMC_ENABLE=0x40003020` 处于 devinit 中途），分支历史在 app PC `0x36e6` 自旋。该卡 stock `OPT_TPC_DISABLE=0x2000001`（GPC0.TPC0 + GPC5.TPC0 被熔断，和 PR #665 卡 GPC0/GPC1 不同）；新增 `--pascal-release-mask HEX` 可只释放子集 TPC（如 `0x1` 只放 GPC0.TPC0、`0x2000000` 只放 GPC5.TPC0）以判别是否有禁用 TPC 实际不可用/导致 devinit 轮询卡死；stock-check 成功时也会打印完整对照态（含八影子）。
+- 2027-01-02（恢复尾部 PnP 循环 + 诊断 payload 模式）：`leave_disabled` 在 recovery SBR → enable/remove-rescan 成功后追加一轮 `disable-device`→`enable-device` 循环（避免下一次运行 stock snapshot 读到未就绪的 `GPC0_FS=0xbadf3xxx`）；新增 `--pascal-payload-mode full|noop|fuse|ensw|shadows`（同 123 B / 同 chunk 布局，noop 为 41×1us TIME），用于隔离注入流程与具体寄存器写；`--pascal-release-mask 0` 已实测仍卡在 `0x40005007`/app PC `0x36e6`，确认故障与 TPC 释放无关。
+- 2027-01-02（noop 隔离 + seam 改 CALL）：`--pascal-release-mask 0 --pascal-payload-mode noop` 读回全部 stock（EN_SW=0/OPT=0x2000001/影子全 1）仍未到 mailbox `0x2000`，同卡同 app PC `0x36e6` 自旋 → 确认故障在补丁注入链本身，与被写寄存器无关。把 payload chunk seam 从 `0x5C JUMP` 改为 `0x5B CALL`（CALL next + 尾随 `0x71 DONE` 逐帧返回；与 PR #653 的“各段 CALL next; STOP 串接”一致），入口仍重定向首个 CALL 到 chunk1。Rust `patch_image` 与 Python `pascal_patch_image` 同步；新增恢复尾部 disable-enable 循环已在实机日志确认执行并回到 problem=0。
+- 2027-01-02（CALL seam 实证通过 + GPC_FS 延迟校验）：实机 `--pascal-release-mask 0` 在 CALL seam 下首次 `DEVINIT final upload/run OK: mailbox=0x40007007 preos=ran`，EN_SW/OPT/STATUS/八影子/scratch/FUSECTRL 全部读回通过；唯一 mismatch 是 `GPC_FS=0xbadf1200`，原因是 DEVINIT 成功后 `PMC_ENABLE=0x40002121`（PGRAPH bit12 关）GPC 窗口被门控，旧检查在 PGRAPH 未上电时读 GPC_FS 产生假阴性。现 `readback_verify` 仅在 `PMC_ENABLE bit12=1` 时校验 GPC_FS，并在重新启用设备/驱动加载后轮询 PGRAPH 上电再补验 GPC_FS（不可读则 warning）。CALL seam 同时让后三个影子写入生效，证实此前 `0x5C JUMP` 在真实 PMU DEVINIT VM 上导致链路中断。
+- 2027-01-02（preflight 自愈）：`stock_snapshot` 在任何设备写之前若因 `GPC0_FS unreadable`（或其它 `GPC*_FS unreadable`）失败，自动执行一次 `pnputil /disable-device` → `/enable-device` 循环、等待 `problem=0` 与 BAR0 存活（必要时重新 `walk_candidates` 取 BAR0），确认 `PMC_BOOT_0` die 不变后重试一次 stock snapshot；仅此一次 preflight 重试，随后失败仍零写拒绝。
+- 2027-01-02（PR #674 NVENC 写接入 + 实机成功收尾）：payload/stock/plan/readback/verify 增加 `OPT_NVENC_DISABLE`（stock 非缺陷禁用位自动清零，defect 位保留，poison 时跳过不阻塞 TPC）；带 NVENC 写的 payload 用 `0x58` 合并最后四只连续影子为 118 B，GP104 两槽（100+31 B）仍放得下；同步 Python `diag-unlock.py`、falcgen `bip3` 白名单与双实现测试。文档注明 PR #674 的两遍 `XVE SW_RESET` 才是 NVENC1 唤醒条件（当前工具单遍）。
+- 2027-01-02（Gigabyte 1080 Ti 首次完整成功）：`ssdiag --pascal-unlock --select "6&f0ce26e&0&00800018" --pascal-force-multi-tpc` 实机通过——stock `OPT_TPC_DISABLE=0x2000001`（GPC0.TPC0 + GPC5.TPC0，VBIOS 86.02.39.40.59，SUBSYS 1458:376b，GPU-Z 30/30 SM / 3840 shaders / 240 TMUs / 88 ROP）；`stock-check` 0x40007007 → probe 0x7000 → H0/H1 capture → final `mailbox=0x40007007 CPUCTL=0 preos=ran` → PMU-stage readback OK → re-enable 后补验 `GPC_FS=[0x40005 x6]` → `pnp: enabled problem=0`。根因与修复链：chunk seam 必须用 `0x5B CALL`（CALL next + DONE 逐层返回；`0x5C JUMP` 在该 PMU DEVINIT VM 上会卡在 app PC 0x36e6）；`GPC_FS` 只能在 `PMC_ENABLE.PGRAPH=1` 时校验（DEVINIT 后 PGRAPH 关闭，提前读是 BADF 假阴性）；`stock_snapshot` 遇 `GPC*_FS unreadable` 先自动 disable→enable 一次重试；恢复尾部多一轮 disable→enable 防下一次 stock snapshot 未就绪。后续验证：GPU-Z/CUDA 满载与复位回厂。

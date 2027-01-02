@@ -48,6 +48,8 @@ falcgen synth --family tu102 --writes 0x409650=0xffffffff,0x1fa828=0
 | `run` | 窄 fuc5 解释器（明文喂入、MMIO 打桩、DMA 即完成；`--break`/`--trace`/`--no-stop-after-dma`/`--dmem-file`/`--dmem-at`/`--start-pc`/`--start-sp`） |
 | `sim` | 按架构自动选族的全执行流程回放（静态 IMEM/DMEM + 逐步 trace；`--full-flow`/`--param`/`--stall`/`--stall-reads-after`/`--start-pc`/`--start-sp`/`--r0/--r1/--r3/--r9`） |
 | `synth` | payload 合成：原始写链或门控预设 + 帧预算校验 + 金标对拍 + manifest |
+| `bip3-dis` | Pascal/Maxwell VBIOS devinit（BIT 'I' BIP3 字节码）反汇编（默认从 BIT 'I' 主脚本入口沿控制流；`--entry`/`--ram-groups`/`--count`；Volta 期操作码全量收录，逐操作码标注 provenance） |
+| `bip3-walk` | BIP3 控制流 walk + 操作码直方图 + NV_FUSE 块写集 + PR #653 熔丝门裁决（FUSECTRL 白名单/allowlist，含 PR #674 `OPT_NVENC_DISABLE`；只读） |
 
 ## 里程碑（全部落地）
 

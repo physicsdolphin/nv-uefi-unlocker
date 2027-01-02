@@ -56,6 +56,8 @@ on a stick is a user-gated decision; executing it on hardware is another.
 | `run` | Narrow fuc5 interpreter (plaintext-fed, MMIO-stubbed, DMA-as-copy; `--break`/`--trace`/`--no-stop-after-dma`/`--dmem-file`/`--dmem-at`/`--start-pc`/`--start-sp`) |
 | `sim` | Full-flow replay with architecture-based family selection (static IMEM/DMEM + per-step trace; `--full-flow`/`--param`/`--stall`/`--stall-reads-after`/`--start-pc`/`--start-sp`/`--r0/--r1/--r3/--r9`) |
 | `synth` | Payload synthesis: raw write chain or gate preset + frame-budget check + golden diff + manifest |
+| `bip3-dis` | Pascal/Maxwell VBIOS devinit (BIT 'I' BIP3 bytecode) disassembly (control-flow walk from the BIT 'I' main script entry by default; `--entry`/`--ram-groups`/`--count`; full opcode table incl. Volta-era entries, per-opcode provenance) |
+| `bip3-walk` | BIP3 control-flow walk + opcode histogram + NV_FUSE-block write set + PR #653 fuse-gate verdict (FUSECTRL whitelist/allowlist incl. PR #674 `OPT_NVENC_DISABLE`; read-only) |
 
 ## Milestones (all landed)
 

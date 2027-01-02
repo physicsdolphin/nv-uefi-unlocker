@@ -172,8 +172,10 @@ class PascalScanTests(unittest.TestCase):
         self.assertIn("total: 30/30 TPC active = 60/60 SM "
                       "(GP100: 6 GPC x 5 TPC x 2 SM; 1 TPC = 2 SM)", "\n".join(m["lines"]))
 
-        # OPT_TPC_DEFECTIVE uses a 5-bit slot per GPC even on 3-TPC GP107.
-        m = mod.build_pascal_tpc_matrix(gp107, [0, 1], 0, 1 << 5)
+        # OPT_TPC_DEFECTIVE packs 3 bits per GPC on GP107/GP108 (PR #653,
+        # gp107 dev_fuse.h OPT_TPC_DEFECTIVE_DATA[5:0]): GPC1's TPC0 defect
+        # bit is 1<<3, not the old 5-bit slot's 1<<5.
+        m = mod.build_pascal_tpc_matrix(gp107, [0, 1], 0, 1 << 3)
         self.assertEqual(m["defect_tpcs"], 1)
         self.assertTrue(any(line.startswith("  GPC1  [DEF] [ ON] [ ON]")
                             for line in m["lines"]))
@@ -211,6 +213,29 @@ class PascalScanTests(unittest.TestCase):
         self.assertLess(out.find("--- Pascal/10-series full scan"),
                         out.find("Pascal/10-series scan only"))
         self.assertFalse(hasattr(bar, "wr"))
+
+    def test_maxwell_fuse_window_is_raw_21000_page(self):
+        mod = self.mod
+        self.assertEqual(mod.fuse_window_base("maxwell"), 0x21000)
+        self.assertEqual(mod.fuse_window_base("maxwell2"), 0x21000)
+        bar = FakeBar({
+            0x0000_0000: 0x1100_00A1,   # GM200 die
+            0x0002_1000: 0xC004_0000,
+            0x0002_1040: 1,
+            0x0002_1FFC: 0x1234_5678,
+        })
+        hits, out = capture_print(mod.dump_fuse_window, bar, "maxwell")
+        self.assertIn("0x00021000..0x00021fff", out)
+        self.assertIn("RAW sweep", out)
+        self.assertIn("Pascal catalog names do NOT apply", out)
+        self.assertNotIn(0x0002_100C, bar.reads)
+        self.assertTrue(all(0x21000 <= off <= 0x21FFC for off in bar.reads))
+        self.assertTrue(any(off == 0x21040 and v == 1 for off, v in hits))
+        self.assertTrue(any(off == 0x21FFC and v == 0x1234_5678 for off, v in hits))
+        self.assertIn("summary: 3/1023 nonzero", out)
+        hits2, out2 = capture_print(mod.dump_fuse_window, bar, "maxwell2")
+        self.assertEqual(hits2, hits)
+        self.assertIn("RAW sweep", out2)
 
     def test_pascal_fuse_window_covers_block_and_skips_write_only(self):
         mod = self.mod

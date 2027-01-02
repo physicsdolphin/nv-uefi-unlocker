@@ -167,6 +167,12 @@ fn help_text(p: &Paint) -> String {
         p.command("dis, scan, composite, lst-compare, run")
     ));
     l("                Static analysis of decrypted booter images (see ANALYSIS).");
+    l(&format!(
+        "  {}",
+        p.command("bip3-dis, bip3-walk")
+    ));
+    l("                Pascal/Maxwell VBIOS devinit (BIT 'I' BIP3) decoder:");
+    l("                disassemble / control-flow walk + histogram + fuse gate.");
     l("");
     l(&p.section("SYNTH - generate a payload"));
     l(&format!(
@@ -390,7 +396,7 @@ fn main() -> ExitCode {
         .into_iter()
         .filter(|a| a != "--no-color")
         .collect();
-    const CMDS: [&str; 7] = ["synth", "dis", "scan", "composite", "lst-compare", "run", "sim"];
+    const CMDS: [&str; 9] = ["synth", "dis", "scan", "composite", "lst-compare", "run", "sim", "bip3-dis", "bip3-walk"];
     // The subcommand is normally the first arg; tolerate leading flags
     // (e.g. `falcgen --sec-dir <dir> sim ...`) by locating the command
     // token and passing every other arg through in order.
@@ -412,6 +418,8 @@ fn main() -> ExitCode {
         "lst-compare" => cmd_lst_compare(&rest),
         "run" => cmd_run(&rest),
         "sim" => cmd_sim(&rest),
+        "bip3-dis" => cmd_bip3_dis(&rest),
+        "bip3-walk" => cmd_bip3_walk(&rest),
         _ => usage(),
     }
     ExitCode::SUCCESS
@@ -1684,6 +1692,198 @@ fn cmd_sim(args: &[String]) {
     }
     if let Some(path) = &out {
         eprintln!("falcgen sim: trace written to {path}");
+    }
+}
+
+/// BIP3 devinit 脚本反汇编（Pascal/Maxwell VBIOS BIT 'I' 容器）：
+///   falcgen bip3-dis <rom> [--entry 0xNN] [--ram-groups N] [--count N]
+/// 默认从 BIT 'I' 主脚本入口（GP104/GP106 VBIOS 的 0x85e1 形状）沿控制流
+/// 解码；--entry 覆盖入口。输出 offset + 字节 + 操作数（envydis 风格）。
+fn parse_opt_num(args: &mut std::slice::Iter<'_, String>, what: &str) -> u64 {
+    let Some(v) = args.next() else {
+        eprintln!("falcgen: {what} requires a value");
+        std::process::exit(2);
+    };
+    let v = v.trim();
+    let parsed = if let Some(h) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        u64::from_str_radix(h, 16).ok()
+    } else {
+        v.parse::<u64>().ok()
+    };
+    match parsed {
+        Some(n) => n,
+        None => {
+            eprintln!("falcgen: bad {what} value {v:?}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn cmd_bip3_dis(args: &[String]) {
+    let mut file: Option<String> = None;
+    let mut entry: Option<usize> = None;
+    let mut ram_groups = 1usize;
+    let mut count = 4096usize;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--entry" => entry = Some(parse_opt_num(&mut it, "--entry") as usize),
+            "--ram-groups" => {
+                let n = parse_opt_num(&mut it, "--ram-groups");
+                if !(1..=64).contains(&n) {
+                    eprintln!("falcgen: --ram-groups must be 1..=64");
+                    std::process::exit(2);
+                }
+                ram_groups = n as usize;
+            }
+            "--count" => {
+                let n = parse_opt_num(&mut it, "--count");
+                if n == 0 || n > 10_000_000 {
+                    eprintln!("falcgen: --count must be 1..=10000000");
+                    std::process::exit(2);
+                }
+                count = n as usize;
+            }
+            _ => file = Some(a.clone()),
+        }
+    }
+    let Some(path) = file else {
+        eprintln!("falcgen: bip3-dis needs an input rom (256 KiB VBIOS dump)");
+        std::process::exit(2);
+    };
+    let buf = read_file(path);
+    let entry = match entry {
+        Some(e) => e,
+        None => match falcgen::bip3::devinit_structs(&buf) {
+            Some(s) => s.scripts[0],
+            None => {
+                eprintln!("bip3-dis: no BIT 'I' devinit token in this rom; pass --entry");
+                std::process::exit(2);
+            }
+        },
+    };
+    match falcgen::bip3::walk(&buf, entry, ram_groups) {
+        Ok(rep) => {
+            for (i, (off, st)) in rep.steps.iter().enumerate() {
+                if i >= count {
+                    eprintln!("bip3-dis: stopped at --count {count}");
+                    break;
+                }
+                let prov = match st.prov {
+                    falcgen::bip3::Prov::Verified => "",
+                    falcgen::bip3::Prov::Nouveau => " [nouveau-sem]",
+                    falcgen::bip3::Prov::Inferred => " [inferred]",
+                };
+                let table = if st.kind == falcgen::bip3::Kind::Table { " [decode-only]" } else { "" };
+                println!("{off:06x} n={:<2} {}{prov}{table}", st.size, st.render().replace('\n', "\n         "));
+            }
+            eprintln!("bip3-dis: {} step(s) from entry {entry:#x}", rep.steps.len());
+        }
+        Err(e) => {
+            eprintln!("bip3-dis: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// BIP3 控制流 walk + 直方图 + 写集 + PR #653 熔丝门裁决：
+///   falcgen bip3-walk <rom> [--entry 0xNN] [--ram-groups N]
+/// 只读；用于真机重放/镜像车道前的 decode 干跑（直方图里出现 decode-only
+/// 类或 inferred 项时，重放必须先补语义或显式放行）。
+fn cmd_bip3_walk(args: &[String]) {
+    let mut file: Option<String> = None;
+    let mut entry: Option<usize> = None;
+    let mut ram_groups = 1usize;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--entry" => entry = Some(parse_opt_num(&mut it, "--entry") as usize),
+            "--ram-groups" => {
+                let n = parse_opt_num(&mut it, "--ram-groups");
+                if !(1..=64).contains(&n) {
+                    eprintln!("falcgen: --ram-groups must be 1..=64");
+                    std::process::exit(2);
+                }
+                ram_groups = n as usize;
+            }
+            _ => file = Some(a.clone()),
+        }
+    }
+    let Some(path) = file else {
+        eprintln!("falcgen: bip3-walk needs an input rom (256 KiB VBIOS dump)");
+        std::process::exit(2);
+    };
+    let buf = read_file(path);
+    let structs = falcgen::bip3::devinit_structs(&buf);
+    let entry = match entry {
+        Some(e) => e,
+        None => match &structs {
+            Some(s) => s.scripts[0],
+            None => {
+                eprintln!("bip3-walk: no BIT 'I' devinit token in this rom; pass --entry");
+                std::process::exit(2);
+            }
+        },
+    };
+    if let Some(s) = &structs {
+        println!("BIT 'I' data @{:#x} script_table={:?} condition_table={:?}",
+            s.data, s.script_table.map(|x| format!("{x:#x}")), s.condition_table.map(|x| format!("{x:#x}")));
+        println!("scripts: {}", s.scripts.iter().map(|x| format!("{x:#x}")).collect::<Vec<_>>().join(" "));
+    }
+    match falcgen::bip3::walk(&buf, entry, ram_groups) {
+        Ok(rep) => {
+            println!("walk: {} steps from entry {:#x}, {} call/jump targets", rep.steps.len(), entry, rep.targets.len());
+            println!("histogram:");
+            let mut hist: Vec<_> = rep.histogram.iter().collect();
+            hist.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+            for (name, c) in hist {
+                println!("  {name:<28} {c}");
+            }
+            let mut table: Vec<&str> = rep
+                .steps
+                .values()
+                .filter(|s| s.kind == falcgen::bip3::Kind::Table)
+                .map(|s| s.name)
+                .collect();
+            table.sort_unstable();
+            table.dedup();
+            if !table.is_empty() {
+                println!(
+                    "WARNING: decode-only opcodes present: {} - host replay will refuse when reached",
+                    table.join(", ")
+                );
+            }
+            let fuse_writes: Vec<_> = rep
+                .writes
+                .iter()
+                .filter(|(_, a, _, _)| (falcgen::bip3::NV_FUSE_BASE..=falcgen::bip3::NV_FUSE_END).contains(a))
+                .collect();
+            if !fuse_writes.is_empty() {
+                println!("NV_FUSE-block writes:");
+                for (name, a, v, rmw) in fuse_writes {
+                    let vs = v.map(|x| format!("{x:#010x}")).unwrap_or_else(|| "unknown".to_string());
+                    println!("  {name} {a:#010x} <- {vs}{}", if *rmw { " (rmw)" } else { "" });
+                }
+            }
+            let baseline = falcgen::bip3::fuse_baseline(&rep.writes);
+            let v = falcgen::bip3::fuse_gate_with_baseline(&rep.writes, &baseline);
+            if v.is_empty() {
+                println!(
+                    "fuse gate: CLEAN (FUSECTRL whitelist + hard gates; {} stock NV_FUSE write(s) accepted as baseline)",
+                    baseline.len()
+                );
+            } else {
+                println!("fuse gate: REFUSED");
+                for line in v {
+                    println!("  {line}");
+                }
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("bip3-walk: {e}");
+            std::process::exit(1);
+        }
     }
 }
 

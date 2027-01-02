@@ -83,7 +83,7 @@
 VBIOS 的 DEVINIT 脚本体 `0x85b9..0xd27d` 被一个尾部 48 B 数据块覆盖/校验（48 B = H0 16B + H1 16B + H1 16B 类结构；具体是上电后由固件/PMU 计算的硬件签名值）：
 
 1. 先构造 **oracle 镜像**：保持原厂 trailer（`0xd27d` 处 48 B）不变，检查 ROM 校验和。经 registry override 启动后，devinit 会执行我们的载荷（证明载荷已运行），但随后因 trailer 不匹配而快速失败（例：`RmInitAdapter failed! (0x31:0xffff:2767)`，open ~0.13 s 失败；载荷中可放标记寄存器如 `THERM 0x20324=0x77`）。
-2. 读取 PMU DMEM 中固件算出的 H0/H1（示例地址 `0x4c0`/`0x4e0`，各 16 B，`pmu_dmem_read` 方法；`0x4d0` 等为填充）；或者对同一载荷的两段式观察拿到准确的 H0/H1。
+2. 读取 PMU DMEM 中固件算出的 H0/H1（各 16 B，`pmu_dmem_read` 方法）。槽位随 ROM 偏移，**不硬编码**：按 `BRSS` 标记定位 `H0=BRSS+0x24`、`H1=BRSS+0x44`（PR #665 GP102 标记 `0x48c`→`0x4b0/0x4d0`；早期 GP104 标记 `0x4bc`→`0x4e0/0x500`；旧示例写的 `0x4c0/0x4e0` 对应标记 `0x49c`）。工具侧已按相对布局动态寻找并校验捕获值；也可用 `--pmu-dmem-dump` 对拍。
 3. 用 `--h0 <32hex> --h1 <32hex>` 重建 **final 镜像**；再次经 registry override 启动，载荷正常执行且 devinit 通过（open 成功；后有 driver/ACR 初始化）。
 4. 每换一次载荷（即改脚本体），H0/H1 都可能变化；多波（multi-wave）载荷需逐波捕获 oracle/final。**这一步只是让修改后的 DEVINIT 通过校验，不是绕过 BROM 固件验签；不写 flash/OTP。**
 

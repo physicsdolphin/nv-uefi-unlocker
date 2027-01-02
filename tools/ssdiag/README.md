@@ -107,7 +107,13 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `OPT_PRIV_SFK_*`/`PDI_*` values are redacted, `0xbadf5108` KEY /
   `0xbadf510c` SPEEDO/IDDQ poison are bucketed). Pascal has no FEAT SS/OVR
   unlock path and no FLR; `--reapply`/`--fuserows` refuse and
-  `--fuse-window` sweeps the Pascal NV_FUSE block.
+  `--fuse-window` sweeps the Pascal NV_FUSE block. Maxwell/maxwell2
+  (GM10x/GM20x, die 0x110..0x12F) likewise have no FEAT SS/OVR track;
+  `--reapply`/`--fuserows` refuse and `--fuse-window` does a RAW-only sweep
+  of the shared 0x21000 option-bank page (`0x21000..0x21ffc`, write-only
+  FUSEWDATA skipped) - no Maxwell fuse catalog exists, so Pascal names are
+  NOT applied (printed as scout anchors only); `--fuse-json` records the
+  partial sweep with `die=maxwell`/`maxwell2`.
 - FEAT clusters of every mapped family on every chip: Turing gains READOUT
   (0x409668, per nlzy); Ampere/Ada/Blackwell share 0x823xxx. Hopper GH100
   (H100/H200, die 0x180, 0.9.6) maps to the same 0x823xxx bank for a read-only
@@ -331,9 +337,11 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   (TU10x/TU11x) the same sweep follows the live `-0x7FF000` bank
   (0x21000..0x26ffc) instead of skipping the family, and the shifted
   `FEATURE_FUSES_OVERRIDE_DISABLE` (0x213f0) is printed explicitly so a
-  zero cannot vanish from the nonzero-only run output; `--fuse-json`
-  writes one schema object per card (now with `window_base`) for offline
-  differential work. The GA10x
+  zero cannot vanish from the nonzero-only run output; on Maxwell/maxwell2
+  (unreleased) it reads the shared 0x21000 option-bank page
+  (0x21000..0x21ffc, FUSEWDATA skipped) RAW ONLY with no name catalog;
+  `--fuse-json` writes one schema object per card (now with `window_base`)
+  for offline differential work. The GA10x
   window/readiness offsets come from a public GA102 bench line's read-only
   scans (single hardware line) and are printed as bench-derived, unvalidated
   on the local die; the leaked NVIDIA header and its JSON derivatives were
@@ -533,6 +541,7 @@ ssdiag --fuserows --fuse-window --fuse-json fuse.json
 ssdiag --reapply                    # + SS0=0x88888888 SS1=0x8 per card where the gate is open
 ssdiag --target-offset 0x409664 --value 0x88888888   # arbitrary write + readback (works with the driver failed; see help)
 ssdiag --cmp40hx-gen3               # CMP 40HX (10de:1f0b) OS-side Gen3 activation (see below)
+ssdiag --pascal-unlock              # Pascal volatile TPC unlock (1c02/1b06/1b81; see below)
 ssdiag --select 1F07                # narrow to functions whose DeviceID matches
 ```
 
@@ -680,6 +689,127 @@ unlock is volatile per boot and this command performs no BAR0/fuse writes;
 rerun the pre-driver EFI stage every boot. BAR0/PLM gate read-back is skipped
 on this path deliberately (no pmxdrv load). Only `--select` may accompany
 `--cmp40hx-gen3`; other action flags are refused up front.
+
+## Pascal volatile TPC unlock (`--pascal-unlock`, PR #653/#665/#630)
+
+`--pascal-unlock` is a standalone WRITE MODE for the evidence-backed Pascal
+cards:
+
+| Card | Device ID | Die | Evidence |
+|---|---|---|---|
+| GTX 1060 3GB | `10de:1c02` | GP106 (0x136) | PR #653 (9->10 SM) |
+| GTX 1080 Ti | `10de:1b06` | GP102 (0x132) | PR #665 / #578 (28->30 SM, stock `OPT_TPC_DISABLE=0x21`) |
+| GTX 1070 | `10de:1b81` | GP104 (0x134) | PR #630 comments |
+
+The device ID and the PMC_BOOT_0 die must both match the allowlist entry
+(identity mismatch is refused). The sequence is the same on all three:
+Row 0/1 zero-sense (`FUSECTRL` `0x21000` = `0x04000000` -> `0x04000003` ->
+`0`, 5 ms sleeps), `EN_SW_OVERRIDE` `0x21040` = 1, `OPT_TPC_DISABLE`
+`0x21354` = 0, optionally `OPT_NVENC_DISABLE` `0x21414` (PR #674: when stock
+has non-defective NVENC disable bits, e.g. 0x2 -> 0; `OPT_NVENC_DEFECTIVE`
+bits stay disabled), the eight Row 0/1 shadows restored to their stock
+snapshot, then the stock devinit re-enumerating with the override active.
+The change is volatile: a bus reset or power cycle restores stock (no
+OTP/flash write). With the NVENC write present, the four consecutive
+0x2163c..0x21648 shadows are written with one `0x58` sequence (118 B) so
+the payload still fits the GP104/GP102 100+31 B padding slots; the normal
+TPC payload stays the validated 123-byte shape. Payload chunk seams use
+`0x5B CALL` + `0x71 DONE` (the real PMU DEVINIT VM was observed to hang on
+a `0x5C JUMP` seam). PR #674 also found that clearing `OPT_NVENC_DISABLE`
+alone leaves NVENC1 floorswept; a second host `XVE SW_RESET` + stock DEVINIT
+is required to wake it (not automated in the single-pass replay/registry
+lanes yet, so `STATUS_OPT_NVENC=0` alone is not a functional NVENC1 proof).
+Per-die geometry (GPC x TPC widths, 5-bit slots on GP102/104/106, 3-bit on
+GP107) derives the read-back expectations; GP102 `0x21` releases one TPC in
+GPC0 and one in GPC1 (two TPCs), so `--pascal-force-multi-tpc` is required.
+A new SKU needs a fresh extraction + audit, never a constant patch.
+
+Only the three FUSECTRL values above are ever written; `CMD_WRITE=2` burns
+OTP permanently and is refused at build time and again on the final image
+re-decode before upload. `FUSEWDATA`/`FUSEADDR`/`FUSETIME_*` are never
+written.
+
+Two delivery lanes:
+
+- `--pascal-delivery replay` (default, PR run3 path): 4 KiB endpoint config
+  snapshot -> PnP disable (`pnputil /disable-device`; the GPU must report
+  problem code 22 / CM_PROB_DISABLED before any reset) -> PR #665 companion
+  audio handling (disable same bus/device NVIDIA HDMI-audio functions; if one
+  is in use, pause `Audiosrv` for the reset window and retry; restored by an
+  RAII guard on every exit path) -> optional ECAM rescue if BAR0 dies under
+  the disable -> upstream PCIe slot check (Hot-Plug Capable / Surprise slots
+  are refused) -> secondary bus reset pulsed on the upstream bridge ->
+  endpoint config restored from snapshot -> `PTOP_SCRATCH1` cold assert ->
+  PMU DEVINIT probe following nouveau `gm200_devinit_post` (PMU Falcon reset;
+  upload the VBIOS PMU DEVINIT app 0x04, BIT 'I' devinit tables and boot
+  scripts to the PMU 0x10a000 block, kick `0x10a040=0x5000`, `pmu_exec`,
+  wait mailbox bit 0x2000). The PMU reset before every upload follows nouveau
+  `gm200_flcn_disable`/`enable` (clear 0x048 mask, 0x014=0xffffffff, wait
+  PMC_ENABLE.PMU low then high, scrub wait) and adds the GP102+ PRI reset
+  0x10a3c0 hold/release with ten readbacks each; after cutting the app data
+  image the tool reads back the app args word and aborts on scrub fill
+  `0xdead5ec2` (DEAD5EC*) before uploading tables/scripts or touching the
+  mailbox, printing PMU SCTL/CPUCTL/PMC/PLM state. The PMU checks the 48 B trailer before running
+  the script: probe = patched script + stock trailer -> expected refusal
+  mailbox 0x7000 -> capture computed H0/H1 from PMU DMEM (`BRSS+0x24` /
+  `+0x44`) -> rebuild final image with the new trailer -> second SBR ->
+  upload final image (expected mailbox 0x40007007; optional PRE_OS app 0x01)
+  -> read-back verdict -> `pnputil /enable-device`. Two SBR cycles, no
+  reboot. If any post-upload step fails while the GPU is still disabled, the
+  recovery path first pulses a third SBR (`sbr[recovery]`, cold assertions),
+  then tries `pnputil /enable-device`; if PnP does not report problem=0 it
+  runs `pnputil /remove-device "<instance>"` + `pnputil /scan-devices` and
+  polls for rebind (20 s). The PMU app normally halts with CPUCTL bit4 = 1
+  (0x10) after reporting mailbox completion bit 0x2000, so 0x10 is the
+  stopped-after-run state; the recovery SBR clears the volatile GPU/PMU
+  state before the next driver init. Host L0 direct writes to `EN_SW_OVERRIDE`/`OPT_*` are dropped by
+  PLM; the PMU application runs the patched BIP3 scripts in HS.
+  Before the probe the tool runs an untouched stock DEVINIT control
+  (`stock-check`, expected mailbox 0x40007007) to separate PMU reset/upload
+  failures from payload issues, and on stock-snapshot refusal `GPC*_FS
+  unreadable` it runs one automatic disable -> enable PnP cycle and retries
+  once before any write. `GPC_FS` is only checked while `PMC_ENABLE.PGRAPH`
+  (bit 12) is on; DEVINIT leaves PGRAPH off, so the immediate readback defers
+  GPC_FS and re-verifies it after the driver re-enable. The recovery tail
+  adds one extra disable -> enable cycle so the next stock snapshot starts
+  clean, and the final DEVINIT wait is 10 s with CPUCTL/UC_BLOCK/SCTL/EXCI/
+  shadow/PMC diagnostics on failure.
+  The read-back verdict is the only success criterion: `EN_SW_OVERRIDE=1`,
+  `OPT_TPC_DISABLE=0`, `OPT_NVENC_DISABLE`/`STATUS_OPT_NVENC` (when the
+  snapshot is readable), per-GPC `STATUS_OPT_TPC_GPCg` and `GPCg_FS`
+  (expected values derived from stock and the die geometry), the eight
+  shadows, `FUSECTRL` idle, `PTOP_SCRATCH1` DEVINIT_COMPLETED. The registry
+  capture step (both replay and registry lanes) locates the oracle slots
+  relative to the PMU DMEM `BRSS` marker (`H0 = BRSS+0x24`,
+  `H1 = BRSS+0x44`; PR #665 GP102: BRSS 0x48c -> 0x4b0/0x4d0).
+- `--pascal-delivery registry` (nvoc-style, EXPERIMENTAL): writes the patched
+  image to the display driver class key `vbios` REG_BINARY (read-back
+  verified). Non-GSP Pascal consumes the value only at driver load, so each
+  phase needs a full Windows restart: `--pascal-phase probe` writes the
+  patched+stock-trailer image; after the reboot (expected code 43)
+  `--pascal-phase capture` reads the PMU DMEM check slots and writes the
+  final image. Finish with `--pascal-unlock-clear`, which deletes `vbios`
+  and `romOverride*` and verifies they are gone (works with the GPU in code
+  43; needs no BAR0 access).
+
+Flags: `--pascal-delivery replay|registry`, `--pascal-phase probe|capture`,
+`--pascal-rom <dump>`, `--pascal-devinit-entry <hex>`,
+`--pascal-trailer-offset <hex>`, `--pascal-ram-group-count N` (offline
+decode group count; default comes from the BIT 'M' ramcfg token, else 1),
+`--pascal-ram-group N` (compatibility only; the PMU executes the script
+natively), `--pascal-force-multi-tpc`, `--pascal-release-mask HEX` (release
+only a subset of stock-disabled TPCs; diagnostic), `--pascal-payload-mode
+full|noop|fuse|ensw|shadows` (payload subset for isolating the PMU injection
+chain), `--dry-run` (validates the PMU upload plan, trailer location and
+oracle plan, and prints the expected PMU-block write count - writes only, not
+comparable one-to-one with PR step counts - before touching the GPU; the
+transport helper may still be deployed).
+Standalone: only `--select` plus the `--pascal-*` options above may
+accompany it. `OPT_*_DEFECTIVE=0` is not a health proof - full-load per-SM
+validation is the holder's responsibility.
+
+The BIP3 engine lives in `tools/falcgen/src/bip3.rs` and is reused here via
+`#[path]` (`falcgen bip3-dis` / `bip3-walk` expose the same decoder offline).
 
 ## Timed OVR race (`--ovr-race`, Ada AD10x / experimental GA10x, issue #237/#169)
 

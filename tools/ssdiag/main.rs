@@ -4,6 +4,11 @@
 //! already running the ThrottleStop transport; explicit opt-in --pause-ace
 //! stops running ACE services only around StartService and restores/verifies
 //! them immediately (cleanup retries on failure).
+//! Unreleased: --fuse-window extends to Maxwell/maxwell2 (GM10x/GM20x,
+//! die 0x110..0x12F): the sweep reads the shared 0x21000 option-bank page
+//! (0x21000..0x21ffc, skip write-only FUSEWDATA) RAW ONLY - no Maxwell fuse
+//! catalog exists, so Pascal catalog names do NOT apply; --fuserows/--reapply
+//! refuse and --fuse-json records the partial sweep with die=maxwell.
 //! Unreleased: omit the claim that every per-TPC cut has a DEF/CP marker
 //! when any individual cut has unknown protection.
 //! 0.9.16 (2027-01-02): Pascal core TPC matrix (STATUS_OPT_TPC_GPC cells,
@@ -493,6 +498,7 @@ mod fuse_decode;
 mod cmp_gen3;
 mod rm_pcie;
 mod ampere_ecc;
+mod pascal_unlock;
 
 // ---------------------------------------------------------------- embedded driver
 
@@ -640,6 +646,16 @@ mod win {
         pub fn GetCurrentThread() -> Handle;
         pub fn SetPriorityClass(hProcess: Handle, priority_class: u32) -> i32;
         pub fn SetThreadPriority(hThread: Handle, priority: i32) -> i32;
+        pub fn MultiByteToWideChar(
+            code_page: u32,
+            flags: u32,
+            multi_byte: *const u8,
+            multi_byte_len: i32,
+            wide_char: *mut u16,
+            wide_char_len: i32,
+        ) -> i32;
+        pub fn GetOEMCP() -> u32;
+        pub fn GetACP() -> u32;
     }
 
     /// Field layout matches winnt.h SYSTEM_INFO for x64 (ULONG_PTR fields
@@ -3535,6 +3551,7 @@ mod nvapi_wake {
 // engineered + live-verified there; the code table was mis-derived once by
 // hand - do NOT re-derive).
 
+#[cfg(not(feature = "throttlestop"))]
 const DEVICE_PATH: &str = r"\\.\PMXDRV";
 const IOCTL_MAP_PHYS: u32 = 0x222A_B8;
 const IOCTL_UNMAP_PHYS: u32 = 0x222A_BC;
@@ -3547,6 +3564,7 @@ struct PmxDrv {
 }
 
 impl PmxDrv {
+    #[cfg(not(feature = "throttlestop"))]
     fn try_open() -> Option<Self> {
         let wide = wide(DEVICE_PATH);
         let h = unsafe {
@@ -15104,6 +15122,18 @@ fn run() -> i32 {
     let mut fuse_base: Option<u32> = None;
     let mut fuse_window = false;
     let mut fuse_json: Option<String> = None;
+    let mut pascal_unlock = false;
+    let mut pascal_unlock_clear = false;
+    let mut pascal_release_mask: Option<u32> = None;
+    let mut pascal_payload_mode: Option<String> = None;
+    let mut pascal_delivery: Option<String> = None;
+    let mut pascal_phase: Option<String> = None;
+    let mut pascal_rom: Option<String> = None;
+    let mut pascal_entry: Option<usize> = None;
+    let mut pascal_trailer_off: Option<usize> = None;
+    let mut pascal_ram_group_count: Option<usize> = None;
+    let mut pascal_ram_group: Option<usize> = None;
+    let mut pascal_force_multi_tpc = false;
     // 0.8.21: the RIR macro read is default-on with --fuserows (owner
     // decision 2026-11-30 - "no gate").  --no-rir opts out; the old
     // --rir/--rir-force spellings remain accepted for existing scripts.
@@ -15117,6 +15147,134 @@ fn run() -> i32 {
         match a.as_str() {
             "--reapply" => reapply = true,
             "--cmp40hx-gen3" => cmp40hx_gen3 = true,
+            "--pascal-payload-mode" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-payload-mode needs a mode (full|noop|fuse|ensw|shadows)");
+                    std::process::exit(2);
+                });
+                if !matches!(v.as_str(), "full" | "noop" | "fuse" | "ensw" | "shadows") {
+                    eprintln!("--pascal-payload-mode {v:?}: expected full|noop|fuse|ensw|shadows");
+                    std::process::exit(2);
+                }
+                pascal_payload_mode = Some(v);
+            }
+            "--pascal-unlock" => pascal_unlock = true,
+            "--pascal-release-mask" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-release-mask needs a hex TPC bitmask");
+                    std::process::exit(2);
+                });
+                let hv = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")).unwrap_or(&v);
+                match u32::from_str_radix(hv, 16) {
+                    Ok(m) => pascal_release_mask = Some(m),
+                    Err(_) => {
+                        eprintln!("--pascal-release-mask {v:?}: not a hex u32");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--pascal-unlock-clear" => pascal_unlock_clear = true,
+            "--pascal-delivery" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-delivery requires replay|registry");
+                    std::process::exit(2);
+                });
+                if v != "replay" && v != "registry" {
+                    eprintln!("bad --pascal-delivery {v:?}; need replay|registry");
+                    std::process::exit(2);
+                }
+                pascal_delivery = Some(v);
+            }
+            other if other.starts_with("--pascal-delivery=") => {
+                let v = &other["--pascal-delivery=".len()..];
+                if v != "replay" && v != "registry" {
+                    eprintln!("bad --pascal-delivery {v:?}; need replay|registry");
+                    std::process::exit(2);
+                }
+                pascal_delivery = Some(v.to_string());
+            }
+            "--pascal-phase" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-phase requires probe|capture");
+                    std::process::exit(2);
+                });
+                if v != "probe" && v != "capture" {
+                    eprintln!("bad --pascal-phase {v:?}; need probe|capture");
+                    std::process::exit(2);
+                }
+                pascal_phase = Some(v);
+            }
+            other if other.starts_with("--pascal-phase=") => {
+                let v = &other["--pascal-phase=".len()..];
+                if v != "probe" && v != "capture" {
+                    eprintln!("bad --pascal-phase {v:?}; need probe|capture");
+                    std::process::exit(2);
+                }
+                pascal_phase = Some(v.to_string());
+            }
+            "--pascal-rom" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-rom requires a path to a 256 KiB VBIOS dump");
+                    std::process::exit(2);
+                });
+                pascal_rom = Some(v);
+            }
+            other if other.starts_with("--pascal-rom=") => {
+                pascal_rom = Some(other["--pascal-rom=".len()..].to_string());
+            }
+            "--pascal-devinit-entry" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-devinit-entry requires an offset (e.g. 0x85e1)");
+                    std::process::exit(2);
+                });
+                match parse_dec_or_hex_u64(&v) {
+                    Some(n) if n < 0x0010_0000 => pascal_entry = Some(n as usize),
+                    _ => {
+                        eprintln!("bad --pascal-devinit-entry {v:?}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--pascal-trailer-offset" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-trailer-offset requires an offset (e.g. 0xd27d)");
+                    std::process::exit(2);
+                });
+                match parse_dec_or_hex_u64(&v) {
+                    Some(n) if n < 0x0010_0000 => pascal_trailer_off = Some(n as usize),
+                    _ => {
+                        eprintln!("bad --pascal-trailer-offset {v:?}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--pascal-ram-group-count" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-ram-group-count requires a number");
+                    std::process::exit(2);
+                });
+                match parse_dec_or_hex_u64(&v) {
+                    Some(n) if (1..=64).contains(&n) => pascal_ram_group_count = Some(n as usize),
+                    _ => {
+                        eprintln!("bad --pascal-ram-group-count {v:?}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--pascal-ram-group" => {
+                let v = args.next().unwrap_or_else(|| {
+                    eprintln!("--pascal-ram-group requires a number");
+                    std::process::exit(2);
+                });
+                match parse_dec_or_hex_u64(&v) {
+                    Some(n) if n < 64 => pascal_ram_group = Some(n as usize),
+                    _ => {
+                        eprintln!("bad --pascal-ram-group {v:?}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--pascal-force-multi-tpc" => pascal_force_multi_tpc = true,
             "--raw-io" => raw_io = true,
             "--raw-watch" => {
                 let v = args.next().unwrap_or_else(|| {
@@ -15449,6 +15607,8 @@ USAGE:
   ssdiag --ovr-race --sync-wpr [--drop-ms 90] [--restore-ms 1] [--gpc N ... | --all-rec] [--all-cards] [--select <substr>]
   ssdiag --fuserows[=A-B] [--fuse-window] [--fuse-json <path>] [--select <substr>]
   ssdiag --cmp40hx-gen3 [--select <substr>]
+  ssdiag --pascal-unlock [--pascal-delivery replay|registry] [--pascal-phase probe|capture] [--select <substr>]
+  ssdiag --pascal-unlock-clear [--select <substr>]
 
 OPTIONS:
   --reapply        per card with an OPEN FEAT gate: write SS0=0x88888888, SS1=0x8 and verify by
@@ -15469,6 +15629,74 @@ OPTIONS:
                    The EFI fuse-shadow unlock remains volatile per boot - rerun the EFI stage
                    each boot; this command cannot substitute for it on a normal boot.
                    Standalone: only --select may be combined with it
+  --pascal-unlock  WRITE MODE (evidence-backed Pascal cards: GP106 10de:1c02 PR #653,
+                   GP102 10de:1b06 PR #665, GP104 10de:1b81 PR #630): volatile Row 0/1
+                   zero-sense + EN_SW_OVERRIDE=1 + OPT_TPC_DISABLE=0 TPC unlock (plus optional
+                   OPT_NVENC_DISABLE release when stock has non-defective NVENC cuts, PR #674;
+                   payload compacts four consecutive shadows via 0x58 to stay within the two
+                   padding slots), delivered
+                   through a patched BIP3 devinit script built at run time from the live
+                   PROM (or --pascal-rom). FUSECTRL whitelist (0x04000000 / 0x04000003 /
+                   0x00000000) is enforced at build time (with table-opcode expansion and
+                   unknown-script coverage) and on every replay write; FUSEWDATA/FUSEADDR/
+                   FUSETIME_* are never written. Card id AND die are pinned to the allowlist;
+                   other SKUs/dies are refused (per-die geometry is re-derived, never
+                   constant-patched). GP102 0x21 releases two TPCs so --pascal-force-multi-tpc
+                   is required. Reset/power-cycle restores stock.
+                   --pascal-delivery replay (default, PR #653/#665): disable device via PnP,
+                   pulse a secondary bus reset on the upstream bridge, restore the 4 KiB
+                   endpoint config from snapshot, then upload the VBIOS PMU DEVINIT app +
+                   BIT 'I' tables/boot scripts to the PMU 0x10a000 block and run it (nouveau
+                   gm200_devinit_post, including PMU Falcon reset) so the PMU executes the
+                   patched BIP3 scripts in HS. The PMU checks the 48 B trailer first: upload
+                   a probe image (patched script + stock trailer, expected refusal mailbox
+                   0x7000) -> capture H0/H1 from PMU DMEM (BRSS+0x24/+0x44) -> rebuild final
+                   image with the new trailer -> second bus reset -> upload final image
+                   (expected mailbox 0x40007007); verify by read-back, re-enable the device.
+                   --pascal-delivery registry (nvoc-style, EXPERIMENTAL): write the patched image
+                   to the display driver class key vbios REG_BINARY (read-back verified); non-GSP
+                   Pascal consumes it only at driver load, so each phase needs a full Windows
+                   restart. --pascal-phase probe writes patched+stock trailer; after the reboot
+                   (expected code 43) --pascal-phase capture reads the PMU DMEM check slots and
+                   writes the final image. Finish with --pascal-unlock-clear (removes vbios and
+                   romOverride* values; works with the GPU in code 43).
+                   Standalone: only --select, --pascal-delivery, --pascal-phase, --pascal-rom,
+                   --pascal-devinit-entry, --pascal-trailer-offset, --pascal-ram-group-count,
+                   --pascal-ram-group, --pascal-force-multi-tpc, --pascal-release-mask,
+                   --pascal-payload-mode and --dry-run may accompany it
+  --pascal-delivery replay|registry
+                   with --pascal-unlock: see above (default replay)
+  --pascal-phase probe|capture
+                   with --pascal-unlock --pascal-delivery registry: probe (default) writes the
+                   probe image; capture (run after the reboot) reads PMU DMEM H0/H1 slots and
+                   writes the final image
+  --pascal-rom PATH
+                   with --pascal-unlock: use this 256 KiB VBIOS dump instead of a live PROM
+                   read; live PROM must be readable and byte-identical (fail-closed)
+  --pascal-devinit-entry HEX
+                   with --pascal-unlock: override the BIT 'I' main script entry offset
+  --pascal-trailer-offset HEX
+                   with --pascal-unlock: override the 48-byte H0/H1 trailer offset
+                   (auto-detected inside the uploaded boot-scripts blob by default)
+  --pascal-ram-group-count N / --pascal-ram-group N
+                   with --pascal-unlock: override the RAM_RESTRICT_ZM_REG_GROUP group count
+                   used for offline decode/patching (default: BIT 'M' ramcfg count, else 1).
+                   --pascal-ram-group is accepted for compatibility; the PMU executes the
+                   script natively, so the host no longer selects a group index
+  --pascal-force-multi-tpc
+                   with --pascal-unlock: allow releasing more than one TPC (default refuses)
+  --pascal-release-mask HEX
+                   with --pascal-unlock: release only the TPC bits set in HEX (subset of the
+                   stock OPT_TPC_DISABLE bits); diagnostic/partial unlock. Default releases all
+  --pascal-payload-mode MODE
+                   with --pascal-unlock: diagnostic payload subset (full|noop|fuse|ensw|shadows),
+                   same fixed layout/chunks (123 B, or 118 B when the NVENC write uses the
+                   0x58 compact shadow form); default full. Use with --pascal-release-mask 0
+                   to isolate script-injection flow from zero-sense/override writes
+  --pascal-unlock-clear
+                   recovery entry: delete the vbios (and romOverride*) values this tool wrote
+                   from the NVIDIA display driver class key and verify they are gone; needs no
+                   BAR0 access and works with the GPU in code 43
   --prom-bit       READ-ONLY per card: read BAR0+0x300000 (1 MiB NV_PROM) and walk PCI ROM
                    headers -> BIT -> token 0x70 v2 ucode table; prints structural metadata only
                    (app/target IDs, descriptor version/size/enc bit2, stored_size, empty/OOB
@@ -15614,7 +15842,8 @@ OPTIONS:
   --rir-force      no-op since 0.8.21 (the die gate was removed by owner decision; latch/restore
                    checks still guard every row)
   --fuse-window    READ-ONLY: sweep 0x820000..0x825fff (Turing 0x21000..0x26ffc; Pascal
-                   0x21000..0x21f54, skipping write-only FUSEWDATA) and print contiguous
+                   0x21000..0x21f54, skipping write-only FUSEWDATA; Maxwell/maxwell2
+                   RAW 0x21000..0x21ffc, no name catalog) and print contiguous
                    nonzero runs (the full fuse/FEAT aperture net for words the named
                    tables do not know). Badf words are kept and bucket-counted; zero gaps
                    are represented by run headers
@@ -15730,6 +15959,116 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     if ACE_PAUSE_OPT_IN.load(std::sync::atomic::Ordering::Relaxed) && (inv_only || dry || cmp40hx_gen3) {
         eprintln!("--pause-ace applies only when ssdiag starts its temporary probe driver (not with --inventory, --dry-run, or --cmp40hx-gen3)");
         return 2;
+    }
+    // Pascal volatile unlock (PR #653/#665/#630): standalone write mode, same
+    // conflict discipline as --ovr-race/--ecc-*.
+    let pascal_any = pascal_unlock
+        || pascal_unlock_clear
+        || pascal_delivery.is_some()
+        || pascal_phase.is_some()
+        || pascal_rom.is_some()
+        || pascal_entry.is_some()
+        || pascal_trailer_off.is_some()
+        || pascal_ram_group_count.is_some()
+        || pascal_ram_group.is_some()
+        || pascal_force_multi_tpc
+        || pascal_release_mask.is_some()
+        || pascal_payload_mode.is_some();
+    if pascal_any && !pascal_unlock && !pascal_unlock_clear {
+        eprintln!("--pascal-delivery/--pascal-phase/--pascal-rom/--pascal-* options require --pascal-unlock or --pascal-unlock-clear");
+        return 2;
+    }
+    if pascal_unlock && pascal_unlock_clear {
+        eprintln!("--pascal-unlock and --pascal-unlock-clear are mutually exclusive");
+        return 2;
+    }
+    if pascal_unlock {
+        let conflict = !pokes.is_empty()
+            || !read_offsets.is_empty()
+            || reapply
+            || cmp40hx_gen3
+            || prom_bit
+            || fuserows.is_some()
+            || bar1_scan
+            || bar1_scan_write_flag
+            || fuse_window
+            || fuse_json.is_some()
+            || sb_arm
+            || sb_disarm
+            || inv_only
+            || raw_io
+            || raw_watch_ms.is_some()
+            || ovr_race
+            || ovr_tuning_given;
+        if conflict {
+            eprintln!("--pascal-unlock is a standalone write mode: only --select, --pascal-delivery, --pascal-phase, --pascal-rom, --pascal-devinit-entry, --pascal-trailer-offset, --pascal-ram-group-count/--pascal-ram-group, --pascal-force-multi-tpc, --pascal-release-mask, --pascal-payload-mode and --dry-run may accompany it");
+            return 2;
+        }
+        let delivery = pascal_delivery.as_deref().unwrap_or("replay");
+        if pascal_phase.is_some() && delivery != "registry" {
+            eprintln!("--pascal-phase applies to --pascal-delivery registry");
+            return 2;
+        }
+        if delivery == "registry"
+            && (pascal_ram_group_count.is_some() || pascal_ram_group.is_some())
+        {
+            eprintln!("--pascal-ram-group-count/--pascal-ram-group apply to --pascal-delivery replay (the firmware runs the script itself in the registry lane)");
+            return 2;
+        }
+        if pascal_ram_group.is_some() && pascal_ram_group_count.is_none() {
+            eprintln!("--pascal-ram-group requires --pascal-ram-group-count");
+            return 2;
+        }
+        if let (Some(c), Some(g)) = (pascal_ram_group_count, pascal_ram_group) {
+            if g >= c {
+                eprintln!("--pascal-ram-group {g} must be < --pascal-ram-group-count {c}");
+                return 2;
+            }
+        }
+        if let Some(e) = pascal_entry {
+            if e == 0 || e > 0xFFFF {
+                eprintln!("--pascal-devinit-entry must be in 1..0xffff");
+                return 2;
+            }
+        }
+        if let Some(t) = pascal_trailer_off {
+            if t > 0x3FFD0 {
+                eprintln!("--pascal-trailer-offset out of range (0..0x3ffd0)");
+                return 2;
+            }
+        }
+    }
+    if pascal_unlock_clear {
+        let conflict = !pokes.is_empty()
+            || !read_offsets.is_empty()
+            || reapply
+            || cmp40hx_gen3
+            || prom_bit
+            || fuserows.is_some()
+            || bar1_scan
+            || bar1_scan_write_flag
+            || fuse_window
+            || fuse_json.is_some()
+            || sb_arm
+            || sb_disarm
+            || inv_only
+            || raw_io
+            || raw_watch_ms.is_some()
+            || pascal_delivery.is_some()
+            || pascal_phase.is_some()
+            || pascal_rom.is_some()
+            || pascal_entry.is_some()
+            || pascal_trailer_off.is_some()
+            || pascal_ram_group_count.is_some()
+            || pascal_ram_group.is_some()
+            || pascal_force_multi_tpc
+            || ovr_race
+            || ovr_tuning_given
+            || dry;
+        if conflict {
+            eprintln!("--pascal-unlock-clear is standalone (only --select may accompany it)");
+            return 2;
+        }
     }
     // RIR is default-on and only ever runs inside the --fuserows path, so a
     // plain read-only invocation never touches the fuse controller.
@@ -15851,6 +16190,29 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
     // pmxdrv, and never touches the ESP/tasks/third-party drivers.
     if cmp40hx_gen3 {
         return cmp_gen3::run_standalone(select.as_deref());
+    }
+
+    // Pascal volatile unlock (PR #653/#665/#630): standalone transaction, its
+    // own discovery/transport/identity gates (evidence-backed card/die
+    // allowlist only).
+    if pascal_unlock_clear {
+        return pascal_unlock::run_clear(select.as_deref());
+    }
+    if pascal_unlock {
+        let cfg = pascal_unlock::PascalUnlockConfig {
+            delivery: pascal_delivery.unwrap_or_else(|| "replay".to_string()),
+            release_mask: pascal_release_mask,
+            payload_mode: pascal_payload_mode.unwrap_or_else(|| "full".to_string()),
+            dry,
+            rom_path: pascal_rom,
+            entry: pascal_entry,
+            trailer_off: pascal_trailer_off,
+            ram_group_count: pascal_ram_group_count,
+            ram_group: pascal_ram_group,
+            force_multi_tpc: pascal_force_multi_tpc,
+            phase: pascal_phase,
+        };
+        return pascal_unlock::run_standalone(select.as_deref(), &cfg);
     }
 
     // safe-mode staging commands run before every other path - they touch
@@ -16176,9 +16538,62 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
         }
 
         if regs.is_empty() {
-            if fam_name == "pascal" {
+            let pascal_verdict_last = fam_name == "pascal";
+            if fam_name == "maxwell" || fam_name == "maxwell2" {
                 println!(
-                    "VERDICT [pascal]: read-only scan only - no FEAT SS/OVR unlock track; VBIOS DEVINIT/VDE injection is research-only"
+                    "VERDICT [{fam_name}]: read-only scan only - no FEAT SS/OVR unlock track; Maxwell fuse window is a RAW sweep (--fuse-window; no Maxwell fuse catalog exists)"
+                );
+                if reapply {
+                    println!(
+                        "{}: Maxwell has no FEAT SS0/SS1 override track; --reapply performs no write",
+                        red("reapply REFUSED")
+                    );
+                    rc = 1;
+                }
+                if fuserows.is_some() {
+                    println!(
+                        "{}: Maxwell scan is read-only; --fuserows is not enabled for Maxwell",
+                        red("fuserows REFUSED")
+                    );
+                    rc = 1;
+                }
+            } else if !pascal_verdict_last {
+                println!(
+                    "VERDICT [{fam_name}]: family recognized - FEAT addresses not mapped for this family (diagnosis only)"
+                );
+            }
+            if prom_bit {
+                dump_prom_bit(&rd);
+            }
+            let mut pascal_window: Vec<(u32, u32)> = Vec::new();
+            if fuse_window {
+                pascal_window = dump_fuse_window(&rd, fam_name);
+            }
+            if let Some(path) = fuse_json.as_deref() {
+                if fam_name == "pascal" || fam_name == "maxwell" || fam_name == "maxwell2" {
+                    if let Err(e) = write_fuse_json(
+                        path,
+                        i,
+                        total,
+                        &FuseJson {
+                            die: fam_name,
+                            device_id: dev_id_from(&g.id),
+                            pdi: None,
+                            rows: &[],
+                            rows_sha256: None,
+                            scope: "partial",
+                            window_base: fuse_window_base(fam_name),
+                            window: &pascal_window,
+                        },
+                    ) {
+                        eprintln!("FUSE JSON: {path}: {e}");
+                        rc = 1;
+                    }
+                }
+            }
+            if pascal_verdict_last {
+                println!(
+                    "VERDICT [pascal]: read-only scan only - no FEAT SS/OVR unlock track; volatile TPC unlock: --pascal-unlock (PR #653/#665/#630 zero-sense)"
                 );
                 if reapply {
                     println!(
@@ -16193,39 +16608,6 @@ COLORS: auto on real consoles (VT), pipes/NO_COLOR degrade to plain, SSDIAG_COLO
                         red("fuserows REFUSED")
                     );
                     rc = 1;
-                }
-            } else {
-                println!(
-                    "VERDICT [{fam_name}]: family recognized - FEAT addresses not mapped for this family (diagnosis only)"
-                );
-            }
-            if prom_bit {
-                dump_prom_bit(&rd);
-            }
-            let mut pascal_window: Vec<(u32, u32)> = Vec::new();
-            if fuse_window {
-                pascal_window = dump_fuse_window(&rd, fam_name);
-            }
-            if let Some(path) = fuse_json.as_deref() {
-                if fam_name == "pascal" {
-                    if let Err(e) = write_fuse_json(
-                        path,
-                        i,
-                        total,
-                        &FuseJson {
-                            die: "pascal",
-                            device_id: dev_id_from(&g.id),
-                            pdi: None,
-                            rows: &[],
-                            rows_sha256: None,
-                            scope: "partial",
-                            window_base: fuse_window_base(fam_name),
-                            window: &pascal_window,
-                        },
-                    ) {
-                        eprintln!("FUSE JSON: {path}: {e}");
-                        rc = 1;
-                    }
                 }
             }
             continue;
@@ -17451,12 +17833,12 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
         } else {
             format!(" [{}]", notes.join("; "))
         };
-        println!("  {name:<26} {off:#010x} = {}{note_s}", hx32(v));
+        println!("  {name:<26} {}= {}{note_s}", off_h(off), hx32(v));
     }
 
     println!("  --- Pascal topology status/OPT (read-only; STATUS bit=1 disabled/absent) ---");
     for (name, off) in PASCAL_STATUS_ROWS {
-        println!("  {name:<26} {off:#010x} = {}", pascal_val(rd(off)));
+        println!("  {name:<26} {}= {}", off_h(off), pascal_val(rd(off)));
     }
     let mut status_tpc_gpc: Vec<u32> = Vec::new();
     for (name, base, count) in PASCAL_ARRAYS {
@@ -17480,62 +17862,9 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
     let matrix = die.map(|d| {
         build_pascal_tpc_matrix(d, &status_tpc_gpc, status_opt_gpc, opt_tpc_defective)
     });
-    if let Some(m) = &matrix {
-        if m.stat_gpc_bad {
-            println!("  --- Pascal core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---");
-        } else {
-            println!("  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---");
-            for line in &m.lines {
-                println!("{line}");
-            }
-            if m.bad_gpcs > 0 {
-                println!(
-                    "  note: {} GPC status word(s) unreadable; active_tpcs is a lower-bound/partial count",
-                    m.bad_gpcs
-                );
-            }
-        }
-    } else {
-        println!(
-            "  --- Pascal core TPC matrix skipped: unknown die 0x{die_id:03x} (no GP10x width table) ---"
-        );
-    }
-
     let ptop_gpc = rd(PTOP_SCAL_NUM_GPCS);
     let ptop_tpc = rd(PTOP_SCAL_TPC_GPC);
     let enum_gpc = rd(RING_ENUM_GPC);
-    if let Some(d) = die {
-        if reg_readable(ptop_gpc) && reg_readable(ptop_tpc) && reg_readable(enum_gpc) {
-            let gpc_n = enum_gpc & 0x1f;
-            let tpc_n = ptop_tpc & 0x1f;
-            if gpc_n != 0 {
-                let grid_tpc = gpc_n * tpc_n;
-                let grid_sm = grid_tpc * d.sm_per_tpc;
-                match matrix.as_ref().filter(|m| !m.stat_gpc_bad) {
-                    Some(m) if m.active_tpcs == grid_tpc && m.active_sms == grid_sm => {
-                        println!(
-                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> active {} TPC / {} SM ({} SM/TPC; ENUM=0 before PGRAPH open is expected)",
-                            m.active_tpcs, m.active_sms, d.sm_per_tpc
-                        );
-                    }
-                    Some(m) => {
-                        println!(
-                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> grid {grid_tpc} TPC / {grid_sm} SM, STATUS cuts -> active {} TPC / {} SM ({} SM/TPC; see TPC matrix; ENUM=0 before PGRAPH open is expected)",
-                            m.active_tpcs, m.active_sms, d.sm_per_tpc
-                        );
-                    }
-                    None => {
-                        println!(
-                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> grid {grid_tpc} TPC / {grid_sm} SM ({} SM/TPC; STATUS unavailable; ENUM=0 before PGRAPH open is expected)",
-                            d.sm_per_tpc
-                        );
-                    }
-                }
-            } else {
-                println!("  PASCAL ENUM: ENUM_GPC=0 (pre-open or PGRAPH not initialized)");
-            }
-        }
-    }
 
     let slots = die.map(|d| d.widths.len()).unwrap_or(6).min(6);
     println!("  --- Pascal GPCCS status (GPC base 0x500000+g*0x8000; read-only status, no pointer writes) ---");
@@ -17582,14 +17911,14 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
         let short = name.strip_prefix("NV_FUSE_").unwrap_or(name);
         if addr == PASCAL_FUSE_WRITE_ONLY {
             write_only_n += 1;
-            println!("  {addr:#010x} {short:<53} {acc:<6} = <write-only: not read>");
+            println!("  {} {short:<53} {acc:<6} = <write-only: not read>", off_h(addr));
             continue;
         }
         let v = rd(addr);
         if pascal_fuse_redacted(short) {
             redacted_n += 1;
             read_n += 1;
-            println!("  {addr:#010x} {short:<53} {acc:<6} = <redacted>");
+            println!("  {} {short:<53} {acc:<6} = <redacted>", off_h(addr));
             continue;
         }
         if let Some(b) = pascal_badf_tag(v) {
@@ -17599,7 +17928,7 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
                 "SPEEDO_IDDQ_READ_PROTECT" => speedo_poison_n += 1,
                 _ => badf_other_n += 1,
             }
-            println!("  {addr:#010x} {short:<53} {acc:<6} = {} [{}]", hx32(v), red(b));
+            println!("  {} {short:<53} {acc:<6} = {} [{}]", off_h(addr), hx32(v), red(b));
             continue;
         }
         read_n += 1;
@@ -17608,7 +17937,7 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
         } else {
             nonzero_n += 1;
         }
-        println!("  {addr:#010x} {short:<53} {acc:<6} = {}", hx32(v));
+        println!("  {} {short:<53} {acc:<6} = {}", off_h(addr), hx32(v));
     }
     println!(
         "  PASCAL FUSE SUMMARY: entries={entries_n} read={read_n} write_only={write_only_n} redacted={redacted_n} nonzero={nonzero_n} zero={zero_n} poison_key={key_poison_n} poison_speedo_iddq={speedo_poison_n} badf_other={badf_other_n}"
@@ -17616,11 +17945,72 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
     println!("  note: 0x2100c FUSEWDATA is write-only and is not read; SFK/PDI values are redacted");
     println!("  note: 0xbadf5108 (KEY group) / 0xbadf510c (SPEEDO/IDDQ) are L0 read-protect poison, not data");
     println!("  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof (GP104 G2 GPCCS IMEM defect counterexample)");
-    println!("  note: Pascal has no FEAT SS0/SS1/OVR unlock path and no FLR; VBIOS DEVINIT/VDE injection remains research-only");
+    println!("  note: Pascal has no FEAT SS0/SS1/OVR unlock path and no FLR; the volatile TPC unlock (GP106/GP102/GP104 evidence cards) lives in --pascal-unlock (PR #653/#665/#630 zero-sense track)");
+
+    // TPC matrix and ENUM summary are the Pascal verdict surface; print them
+    // after the long NV_FUSE catalog so they stay visible at the bottom.
+    if let Some(m) = &matrix {
+        if m.stat_gpc_bad {
+            println!("  --- Pascal core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---");
+        } else {
+            println!("  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---");
+            for line in &m.lines {
+                println!("{line}");
+            }
+            if m.bad_gpcs > 0 {
+                println!(
+                    "  note: {} GPC status word(s) unreadable; active_tpcs is a lower-bound/partial count",
+                    m.bad_gpcs
+                );
+            }
+        }
+    } else {
+        println!(
+            "  --- Pascal core TPC matrix skipped: unknown die 0x{die_id:03x} (no GP10x width table) ---"
+        );
+    }
+
+    if let Some(d) = die {
+        if reg_readable(ptop_gpc) && reg_readable(ptop_tpc) && reg_readable(enum_gpc) {
+            let gpc_n = enum_gpc & 0x1f;
+            let tpc_n = ptop_tpc & 0x1f;
+            if gpc_n != 0 {
+                let grid_tpc = gpc_n * tpc_n;
+                let grid_sm = grid_tpc * d.sm_per_tpc;
+                match matrix.as_ref().filter(|m| !m.stat_gpc_bad) {
+                    Some(m) if m.active_tpcs == grid_tpc && m.active_sms == grid_sm => {
+                        println!(
+                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> active {} TPC / {} SM ({} SM/TPC; ENUM=0 before PGRAPH open is expected)",
+                            m.active_tpcs, m.active_sms, d.sm_per_tpc
+                        );
+                    }
+                    Some(m) => {
+                        println!(
+                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> grid {grid_tpc} TPC / {grid_sm} SM, STATUS cuts -> active {} TPC / {} SM ({} SM/TPC; see TPC matrix; ENUM=0 before PGRAPH open is expected)",
+                            m.active_tpcs, m.active_sms, d.sm_per_tpc
+                        );
+                    }
+                    None => {
+                        println!(
+                            "  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> grid {grid_tpc} TPC / {grid_sm} SM ({} SM/TPC; STATUS unavailable; ENUM=0 before PGRAPH open is expected)",
+                            d.sm_per_tpc
+                        );
+                    }
+                }
+            } else {
+                println!("  PASCAL ENUM: ENUM_GPC=0 (pre-open or PGRAPH not initialized)");
+            }
+        }
+    }
 }
 
 fn fuse_window_base(fam: &str) -> u32 {
-    if fam == "turing" || fam == "pascal" {
+    // Maxwell (GM10x/GM20x, maxwell/maxwell2) shares the 0x21000 option-bank
+    // address space with Turing/Pascal: nouveau's gm107 fuse driver reads
+    // 0x021100+addr on GM107..GP10x and the GM200 devinit tables reference
+    // 0x21c1c / 0x21c38+4i (same addresses as Pascal STATUS_OPT_GPC/TPC_GPC).
+    // The Maxwell sweep is RAW ONLY: no Maxwell name catalog exists.
+    if fam == "turing" || fam == "pascal" || fam == "maxwell" || fam == "maxwell2" {
         0x0002_1000
     } else {
         0x0082_0000
@@ -17632,7 +18022,8 @@ fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
     const END: u32 = 0x0082_5FFC;
     let turing = fam == "turing";
     let pascal = fam == "pascal";
-    if !(turing || pascal || fam == "ampere" || fam == "ada" || fam == "hopper" || fam.starts_with("blackwell")) {
+    let maxwell = fam == "maxwell" || fam == "maxwell2";
+    if !(turing || pascal || maxwell || fam == "ampere" || fam == "ada" || fam == "hopper" || fam.starts_with("blackwell")) {
         println!(
             "\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{:#010x} ---",
             END + 3
@@ -17645,6 +18036,13 @@ fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
             PASCAL_FUSE_BASE,
             PASCAL_FUSE_END,
             ((PASCAL_FUSE_END - PASCAL_FUSE_BASE) / 4) as usize, // minus 0x2100c write-only
+        )
+    } else if maxwell {
+        // one 4 KiB option-bank page 0x21000..0x21ffc, FUSEWDATA skipped
+        (
+            PASCAL_FUSE_BASE,
+            PASCAL_FUSE_BASE + 0xFFC,
+            (0xFFC / 4) as usize,
         )
     } else {
         let b = fuse_window_base(fam);
@@ -17661,6 +18059,14 @@ fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
             "  note: Pascal NV_FUSE block (704 named entries in the default scan); 0x2100c FUSEWDATA is write-only and is not read"
         );
     }
+    if maxwell {
+        println!(
+            "  note: Maxwell NV_FUSE block RAW sweep (no Maxwell name catalog exists - values are raw; the Pascal catalog names do NOT apply). 0x2100c skipped (FUSEWDATA write-only on Pascal; skipped to stay side-effect free)."
+        );
+        println!(
+            "  note: Scout anchors (Pascal meanings, verify by read-back only): 0x21000 FUSECTRL, 0x21040 EN_SW_OVERRIDE, 0x21354 OPT_TPC_DISABLE, 0x21c1c STATUS_OPT_GPC, 0x21c38+4i STATUS_OPT_TPC_GPC"
+        );
+    }
     let probe = rd(base);
     if !reg_readable(probe) {
         println!(
@@ -17675,7 +18081,7 @@ fn dump_fuse_window(rd: &dyn Fn(u32) -> u32, fam: &str) -> Vec<(u32, u32)> {
     let mut swept = 0usize;
     let mut other = 0usize;
     for off in (base..=end).step_by(4) {
-        if pascal && off == PASCAL_FUSE_WRITE_ONLY {
+        if (pascal || maxwell) && off == PASCAL_FUSE_WRITE_ONLY {
             continue;
         }
         let v = rd(off);
@@ -18468,7 +18874,12 @@ impl OvrTriggerState {
     }
 
     fn load_output(&mut self) {
-        let text = std::fs::read_to_string(&self.log_path).unwrap_or_default();
+        // Trigger stdout/stderr was redirected to a raw byte log; pnputil
+        // writes the console code page (GBK on Chinese Windows), so decode
+        // those bytes instead of read_to_string (which would fail to empty).
+        let text = std::fs::read(&self.log_path)
+            .map(|b| decode_console_output(&b))
+            .unwrap_or_default();
         if self.pnputil {
             self.hint = pnputil_failure_hint(&text);
         }
@@ -18648,7 +19059,9 @@ impl OvrMonitor {
     fn trigger_output(&self) -> Option<(std::path::PathBuf, String)> {
         let t = self.trigger.as_ref()?;
         let text = t.output.clone().unwrap_or_else(|| {
-            std::fs::read_to_string(&t.log_path).unwrap_or_default()
+            std::fs::read(&t.log_path)
+                .map(|b| decode_console_output(&b))
+                .unwrap_or_default()
         });
         Some((t.log_path.clone(), text))
     }
@@ -18886,9 +19299,53 @@ fn write_ovr_log(kind: &str, header: &str, body: &str) -> std::path::PathBuf {
     path
 }
 
+/// Decode console-program output captured through a pipe. Windows localized
+/// pnputil text on e.g. Chinese Windows is emitted in the ANSI/OEM code page
+/// (GBK=936), not UTF-8; from_utf8_lossy produced mojibake. Keep strict UTF-8
+/// when valid, otherwise convert with MultiByteToWideChar (OEM then ACP).
+pub(crate) fn decode_console_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    fn decode_cp(bytes: &[u8], cp: u32) -> Option<String> {
+        if bytes.is_empty() {
+            return Some(String::new());
+        }
+        let len = bytes.len().min(i32::MAX as usize) as i32;
+        let needed = unsafe {
+            win::MultiByteToWideChar(cp, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0)
+        };
+        if needed <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; needed as usize];
+        let written = unsafe {
+            win::MultiByteToWideChar(cp, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), needed)
+        };
+        if written <= 0 {
+            return None;
+        }
+        wide.truncate(written as usize);
+        Some(String::from_utf16_lossy(&wide))
+    }
+    // CP_OEMCP (1) resolves to the current OEM code page; GetOEMCP/GetACP
+    // cover systems where the console code page differs.
+    let oem = unsafe { win::GetOEMCP() };
+    let acp = unsafe { win::GetACP() };
+    for cp in [1u32, oem, acp] {
+        if let Some(text) = decode_cp(bytes, cp) {
+            return text;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 fn combined_output(stdout: &[u8], stderr: &[u8]) -> String {
-    let mut text = String::from_utf8_lossy(stdout).into_owned();
-    let err = String::from_utf8_lossy(stderr);
+    let mut text = decode_console_output(stdout);
+    let err = decode_console_output(stderr);
     if !err.is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
@@ -18945,10 +19402,10 @@ fn disable_device_for_ovr_race(id: &str) -> Result<(u32, u32), String> {
         &text,
     );
     if !out.stdout.is_empty() {
-        print!("{}", String::from_utf8_lossy(&out.stdout));
+        print!("{}", decode_console_output(&out.stdout));
     }
     if !out.stderr.is_empty() {
-        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        eprint!("{}", decode_console_output(&out.stderr));
     }
     let code = out.status.code();
     if !out.status.success() {
@@ -19023,10 +19480,10 @@ fn reenable_device_if_disabled(id: &str) -> Option<String> {
             );
             if !out.status.success() {
                 if !out.stdout.is_empty() {
-                    print!("{}", String::from_utf8_lossy(&out.stdout));
+                    print!("{}", decode_console_output(&out.stdout));
                 }
                 if !out.stderr.is_empty() {
-                    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                    eprint!("{}", decode_console_output(&out.stderr));
                 }
                 eprintln!(
                     "  cleanup WARNING: pnputil /enable-device failed (exit {:?}); log: {}; output: {}; re-enable manually with pnputil /enable-device \"{id}\"",
@@ -23656,9 +24113,37 @@ mod tests {
     #[test]
     fn fuse_window_base_is_shifted_on_turing() {
         assert_eq!(fuse_window_base("turing"), 0x0002_1000);
+        assert_eq!(fuse_window_base("maxwell"), 0x0002_1000);
+        assert_eq!(fuse_window_base("maxwell2"), 0x0002_1000);
         assert_eq!(fuse_window_base("ampere"), 0x0082_0000);
         assert_eq!(fuse_window_base("ada"), 0x0082_0000);
         assert_eq!(fuse_window_base("blackwell-gb2"), 0x0082_0000);
+    }
+
+    #[test]
+    fn fuse_window_sweep_maxwell_is_raw_21000_page_only() {
+        // Maxwell (GM10x/GM20x) shares the 0x21000 option-bank aperture with
+        // Turing/Pascal. The sweep is raw-only: one 4 KiB page, FUSEWDATA
+        // skipped, and never past 0x21ffc into 0x820000 or elsewhere.
+        let rd = |off: u32| match off {
+            0x0002_1000 => 0xc004_0000,
+            0x0002_1040 => 1,
+            0x0002_1FFC => 0x1234_5678,
+            0x0002_100C => panic!("maxwell sweep read write-only FUSEWDATA"),
+            off if !(0x0002_1000..=0x0002_1FFC).contains(&off) => {
+                panic!("maxwell sweep touched out-of-page offset {off:#010x}")
+            }
+            _ => 0,
+        };
+        let hits = dump_fuse_window(&rd, "maxwell");
+        assert!(hits.iter().all(|&(off, _)| off != PASCAL_FUSE_WRITE_ONLY));
+        assert!(hits.iter().all(|&(off, _)| (0x0002_1000..=0x0002_1FFC).contains(&off)));
+        assert!(hits.iter().any(|&(off, v)| off == 0x0002_1000 && v == 0xc004_0000));
+        assert!(hits.iter().any(|&(off, v)| off == 0x0002_1040 && v == 1));
+        assert!(hits.iter().any(|&(off, v)| off == 0x0002_1FFC && v == 0x1234_5678));
+        // maxwell2 uses the same raw page
+        let hits2 = dump_fuse_window(&rd, "maxwell2");
+        assert_eq!(hits2, hits);
     }
 
     #[test]

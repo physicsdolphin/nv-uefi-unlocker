@@ -26,7 +26,16 @@ Families (PMC_BOOT_0 bits [31:20]):
   and all 704 NV_FUSE catalog entries (0x21000..0x21f54; FUSEWDATA
   write-only, SFK/PDI redacted, KEY and SPEEDO/IDDQ poison bucketed).
   --fuse-window sweeps 0x21000..0x21f54; --fuserows and --reapply refuse on
-  Pascal.
+  Pascal. --pascal-unlock is the volatile Row 0/1 zero-sense + EN_SW_OVERRIDE
+  + OPT_TPC_DISABLE unlock via a patched BIP3 devinit script, pinned to the
+  evidence-backed cards 10de:1c02 (GP106, PR #653), 10de:1b06 (GP102,
+  PR #665) and 10de:1b81 (GP104, PR #630): --delivery replay (host
+  interpreter, default) or vbios (volatile vbios= registry image +
+  calib/probe/final trailer oracle); --pmu-dmem-dump is the read-only PMU
+  DMEM port dump for oracle slots.
+  Maxwell/maxwell2 (0x110..0x12F) have no FEAT SS/OVR track: --fuse-window
+  does a RAW 0x21000..0x21ffc sweep (no Maxwell fuse catalog exists, so no
+  names are applied; FUSEWDATA skipped); --fuserows and --reapply refuse.
   Ampere/Ada also get a per-GPC TPC floorsweep block (STATUS bits = fused-off
   TPCs, CTRL = the writable override, plus the GPC-level disable/defect
   masks and the raw OPT/DEFECT banks) - read-only, issue #169.
@@ -8108,12 +8117,16 @@ TOOL_VERSION = "0.9.12"
 # table because layout_desc/topology assume 2 SM/TPC and use different
 # STATUS_OPT arrays.
 PASCAL_DIES = [
-    {"name": "GP100", "die_id": 0x130, "widths": (5,) * 6, "sm_per_tpc": 2},
-    {"name": "GP102", "die_id": 0x132, "widths": (5,) * 6, "sm_per_tpc": 1},
-    {"name": "GP104", "die_id": 0x134, "widths": (5,) * 4, "sm_per_tpc": 1},
-    {"name": "GP106", "die_id": 0x136, "widths": (5,) * 2, "sm_per_tpc": 1},
-    {"name": "GP107", "die_id": 0x137, "widths": (3,) * 2, "sm_per_tpc": 1},
-    {"name": "GP108", "die_id": 0x138, "widths": (3,), "sm_per_tpc": 1},
+    {"name": "GP100", "die_id": 0x130, "widths": (5,) * 6, "sm_per_tpc": 2, "tpc_slot_bits": 5},
+    {"name": "GP102", "die_id": 0x132, "widths": (5,) * 6, "sm_per_tpc": 1, "tpc_slot_bits": 5},
+    {"name": "GP104", "die_id": 0x134, "widths": (5,) * 4, "sm_per_tpc": 1, "tpc_slot_bits": 5},
+    {"name": "GP106", "die_id": 0x136, "widths": (5,) * 2, "sm_per_tpc": 1, "tpc_slot_bits": 5},
+    # GP107/GP108 pack OPT_TPC_DISABLE/OPT_TPC_DEFECTIVE 3 bits per GPC
+    # (gp107 dev_fuse.h: OPT_TPC_DISABLE_DATA[5:0], 2 GPCs x 3 TPCs; PR #653
+    # light-scans: OPT_TPC_DISABLE=0x38 with only GPC1 off). The old fixed
+    # 5-bit slot misdecoded those dies.
+    {"name": "GP107", "die_id": 0x137, "widths": (3,) * 2, "sm_per_tpc": 1, "tpc_slot_bits": 3},
+    {"name": "GP108", "die_id": 0x138, "widths": (3,), "sm_per_tpc": 1, "tpc_slot_bits": 3},
 ]
 
 PASCAL_FUSE_BASE = 0x0002_1000
@@ -8950,12 +8963,14 @@ def build_pascal_tpc_matrix(die, status, gpc_disable_mask, opt_tpc_defective):
     STATUS_OPT_TPC_GPC(g) bit t = TPC t disabled/absent; OPT_TPC_DISABLE_CP is
     only the CP-side mirror (never a defect flag); STATUS_OPT_GPC (masked to
     the die GPC count) dominates a row. OPT_TPC_DEFECTIVE is a flat 30-bit word
-    with a 5-bit slot per GPC. Each die entry carries its own SM/TPC ratio.
+    with a tpc_slot_bits-wide slot per GPC (5 on GP100-GP106, 3 on
+    GP107/GP108 - PR #653). Each die entry carries its own SM/TPC ratio.
     Returns None when STATUS_OPT_GPC is unreadable.
     """
     if pascal_badf_tag(gpc_disable_mask) is not None:
         return None
     widths = die["widths"]
+    slot_bits = die.get("tpc_slot_bits", 5)
     sm_per_tpc = die["sm_per_tpc"]
     max_width = max(widths) if widths else 0
     lines = []
@@ -8977,7 +8992,7 @@ def build_pascal_tpc_matrix(die, status, gpc_disable_mask, opt_tpc_defective):
         if bad:
             bad_gpcs += 1
         prot_known = not def_bad
-        protected = 0 if def_bad else ((opt_tpc_defective >> (5 * gpc)) & wmask)
+        protected = 0 if def_bad else ((opt_tpc_defective >> (slot_bits * gpc)) & wmask)
         row = f"  GPC{gpc:<2} "
         active = 0
         row_unknown_off = False
@@ -9124,47 +9139,9 @@ def pascal_scan(bar):
     opt_tpc_defective = bar.rd(0x0002_15C8)
     matrix = (build_pascal_tpc_matrix(die, status_tpc_gpc, status_opt_gpc,
                                       opt_tpc_defective) if die else None)
-    if die:
-        if matrix is None:
-            print("  --- Pascal core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---")
-        else:
-            print("  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---")
-            for line in matrix["lines"]:
-                print(line)
-            if matrix["bad_gpcs"] > 0:
-                print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
-                      "active_tpcs is a lower-bound/partial count")
-    else:
-        print(f"  --- Pascal core TPC matrix skipped: unknown die 0x{die_id:03x} "
-              "(no GP10x width table) ---")
-
     ptop_gpc = bar.rd(PTOP_SCAL_NUM_GPCS)
     ptop_tpc = bar.rd(PTOP_SCAL_TPC_GPC)
     enum_gpc = bar.rd(RING_ENUM_GPC)
-    if die and _reg_readable(ptop_gpc) and _reg_readable(ptop_tpc) and _reg_readable(enum_gpc):
-        gpc_n = enum_gpc & 0x1F
-        tpc_n = ptop_tpc & 0x1F
-        if gpc_n:
-            grid_tpc = gpc_n * tpc_n
-            grid_sm = grid_tpc * die["sm_per_tpc"]
-            if (matrix is not None and matrix["active_tpcs"] == grid_tpc
-                    and matrix["active_sms"] == grid_sm):
-                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
-                      f"active {matrix['active_tpcs']} TPC / {matrix['active_sms']} SM "
-                      f"({die['sm_per_tpc']} SM/TPC; ENUM=0 before PGRAPH open is expected)")
-            elif matrix is not None:
-                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
-                      f"grid {grid_tpc} TPC / {grid_sm} SM, STATUS cuts -> "
-                      f"active {matrix['active_tpcs']} TPC / {matrix['active_sms']} SM "
-                      f"({die['sm_per_tpc']} SM/TPC; see TPC matrix; "
-                      "ENUM=0 before PGRAPH open is expected)")
-            else:
-                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
-                      f"grid {grid_tpc} TPC / {grid_sm} SM "
-                      f"({die['sm_per_tpc']} SM/TPC; STATUS unavailable; "
-                      "ENUM=0 before PGRAPH open is expected)")
-        else:
-            print("  PASCAL ENUM: ENUM_GPC=0 (pre-open or PGRAPH not initialized)")
 
     slots = len(die["widths"]) if die else 6
     print("  --- Pascal GPCCS status (GPC base 0x500000+g*0x8000; read-only status, no pointer writes) ---")
@@ -9220,23 +9197,3168 @@ def pascal_scan(bar):
     print("  note: 0x2100c FUSEWDATA is write-only and is not read; SFK/PDI values are redacted")
     print("  note: 0xbadf5108 (KEY group) / 0xbadf510c (SPEEDO/IDDQ) are L0 read-protect poison, not data")
     print("  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof (GP104 G2 GPCCS IMEM defect counterexample)")
-    print("  note: Pascal has no FEAT SS0/SS1/OVR unlock path and no FLR; VBIOS DEVINIT/VDE injection remains research-only")
+    print("  note: Pascal has no FEAT SS0/SS1/OVR unlock path and no FLR; the GP106 "
+          "volatile TPC unlock lives in --pascal-unlock (PR #653 zero-sense track)")
+
+    # TPC matrix and ENUM summary are the Pascal verdict surface; print them
+    # after the long NV_FUSE catalog so they stay visible at the bottom.
+    if die:
+        if matrix is None:
+            print("  --- Pascal core TPC matrix unavailable: STATUS_OPT_GPC unreadable ---")
+        else:
+            print("  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---")
+            for line in matrix["lines"]:
+                print(line)
+            if matrix["bad_gpcs"] > 0:
+                print(f"  note: {matrix['bad_gpcs']} GPC status word(s) unreadable; "
+                      "active_tpcs is a lower-bound/partial count")
+    else:
+        print(f"  --- Pascal core TPC matrix skipped: unknown die 0x{die_id:03x} "
+              "(no GP10x width table) ---")
+
+    if die and _reg_readable(ptop_gpc) and _reg_readable(ptop_tpc) and _reg_readable(enum_gpc):
+        gpc_n = enum_gpc & 0x1F
+        tpc_n = ptop_tpc & 0x1F
+        if gpc_n:
+            grid_tpc = gpc_n * tpc_n
+            grid_sm = grid_tpc * die["sm_per_tpc"]
+            if (matrix is not None and matrix["active_tpcs"] == grid_tpc
+                    and matrix["active_sms"] == grid_sm):
+                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
+                      f"active {matrix['active_tpcs']} TPC / {matrix['active_sms']} SM "
+                      f"({die['sm_per_tpc']} SM/TPC; ENUM=0 before PGRAPH open is expected)")
+            elif matrix is not None:
+                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
+                      f"grid {grid_tpc} TPC / {grid_sm} SM, STATUS cuts -> "
+                      f"active {matrix['active_tpcs']} TPC / {matrix['active_sms']} SM "
+                      f"({die['sm_per_tpc']} SM/TPC; see TPC matrix; "
+                      "ENUM=0 before PGRAPH open is expected)")
+            else:
+                print(f"  PASCAL ENUM: ENUM_GPC={gpc_n} x PTOP TPC/GPC={tpc_n} -> "
+                      f"grid {grid_tpc} TPC / {grid_sm} SM "
+                      f"({die['sm_per_tpc']} SM/TPC; STATUS unavailable; "
+                      "ENUM=0 before PGRAPH open is expected)")
+        else:
+            print("  PASCAL ENUM: ENUM_GPC=0 (pre-open or PGRAPH not initialized)")
+
+
+# ----------------------------------------------------------------------------
+# Pascal GP106 volatile TPC unlock (PR #653): BIP3 devinit payload builder,
+# decoder/validator and host-replay interpreter.
+#
+# The unlock sequence, proven volatile on GTX 1060 3GB (GP106 10de:1c02,
+# PR #653 runs 1-3 and the GP104 GTX 1070 precedent):
+#   FUSECTRL 0x21000 = 0x04000000   PD_CTRL: fuse macro powered down, IDLE
+#   FUSECTRL          = 0x04000003   PD_CTRL + CMD=SENSE_CTRL(3), 5 ms
+#   FUSECTRL          = 0x00000000   power up, 5 ms -> Row 0/1 re-sensed,
+#                                   the Row0/1-derived OPT shadows read 0
+#   EN_SW_OVERRIDE 0x21040 = 1
+#   OPT_TPC_DISABLE 0x21354 = 0     sticks now (ignored without re-sense)
+#   the eight Row 0/1 shadows restored to their stock values
+#   -> the stock devinit script then enumerates with the override active
+#      (GPC0_FS 0x502608: 0x00040004 -> 0x00040005 on the PR card).
+#
+# FUSECTRL CMD_WRITE (2) burns fuses PERMANENTLY and is one bit away from
+# CMD_SENSE_CTRL (3). Only the three literal values above may ever be written
+# to FUSECTRL; FUSEWDATA/FUSEADDR/FUSETIME_* are never written. The finished
+# image is re-decoded and refused if any other FUSECTRL value or any other
+# NV_FUSE-block write appears (PR #653 discipline; the walk, the validator
+# and the executor wr-hook each enforce this independently).
+#
+# Opcode encodings: cross-checked against envytools nvbios print.c/nvbios.c
+# (pre-Volta tables, voluntarily carried whole - Volta/GV100 uses the same
+# 0x7a/0x6e encodings per reference/cmp100-210-bootfw tools/devinit_diff.py)
+# and executed with nouveau nvkm/subdev/bios/init.c semantics (GPL-2.0 like
+# this repo; independent implementation, behavior-referenced). 0x58/0x8f/0x91
+# operand layouts follow envytools/nouveau; first real-card decode run must
+# confirm the histogram before replay trust (decode mode writes nothing).
+# ----------------------------------------------------------------------------
+
+PASCAL_UNLOCK_FUSECTRL = 0x0002_1000
+PASCAL_UNLOCK_EN_SW = 0x0002_1040
+PASCAL_UNLOCK_OPT_TPC_DISABLE = 0x0002_1354
+PASCAL_UNLOCK_OPT_TPC_DEFECTIVE = 0x0002_15C8  # flat 30-bit defect map (GPC-major)
+PASCAL_UNLOCK_OPT_NVENC_DISABLE = 0x0002_1414  # DATA[1:0]: bit1 = NVENC1 cut
+PASCAL_UNLOCK_OPT_NVENC_DEFECTIVE = 0x0002_15DC
+PASCAL_UNLOCK_STATUS_OPT_NVENC = 0x0002_1D68
+PASCAL_UNLOCK_STATUS_OPT_TPC = 0x0002_1C38  # STATUS_OPT_TPC_GPC[0], 4 B apart
+PASCAL_UNLOCK_GPC_BASE = 0x0050_0000        # + g * 0x8000, FS_GPC at +0x2608
+PASCAL_UNLOCK_PTOP_SCRATCH1 = 0x0002_240C   # bit1 = DEVINIT_COMPLETED (0x2240C)
+# Evidence-backed card -> die allowlist (changing a constant is not a
+# validated port; new SKUs need a fresh extraction + audit).
+#   10de:1c02 -> GP106 0x136 (PR #653, GTX 1060 3GB)
+#   10de:1b06 -> GP102 0x132 (PR #665 / #578, GTX 1080 Ti)
+#   10de:1b81 -> GP104 0x134 (PR #630 comments, GTX 1070)
+PASCAL_UNLOCK_EVIDENCE_IDS = {
+    0x1C02: 0x136,
+    0x1B06: 0x132,
+    0x1B81: 0x134,
+}
+
+# The eight Row 0/1-derived OPT shadows (PR #653 / GP104 dev_fuse.h).
+PASCAL_UNLOCK_SHADOWS = (
+    0x0002_11F8,  # OPT_JTAGKEY_ACC_DIS
+    0x0002_1218,  # OPT_SECURE_SEC_DEBUG_DIS
+    0x0002_1324,  # OPT_PRIVKEY_ACC_DIS
+    0x0002_1434,  # OPT_PRIV_SEC_EN
+    0x0002_163C,  # OPT_SECURE_SECENGINE_DEBUG_DIS
+    0x0002_1640,  # OPT_SECURE_PMU_DEBUG_DIS
+    0x0002_1644,  # OPT_SECURE_NVDEC_DEBUG_DIS
+    0x0002_1648,  # OPT_SECURE_AUDIO_DEBUG_DIS
+)
+
+# The only FUSECTRL values any unlock path may ever write (PD_CTRL idle /
+# PD_CTRL+SENSE_CTRL / all-clear). CMD_WRITE (2) burns OTP permanently.
+PASCAL_UNLOCK_FUSECTRL_VALUES = (0x0400_0000, 0x0400_0003, 0x0000_0000)
+
+# Fuse-controller registers that must never be written by the replay.
+PASCAL_UNLOCK_FUSECTRL_FORBIDDEN = (
+    0x0002_1004,  # FUSEADDR
+    0x0002_100C,  # FUSEWDATA (write-only)
+    0x0002_1010,  # FUSETIME_RD1
+    0x0002_1014,  # FUSETIME_RD2
+    0x0002_1018,  # FUSETIME_PGM1
+    0x0002_101C,  # FUSETIME_PGM2
+)
+
+
+class PascalUnlockError(Exception):
+    """Fatal unlock-build/replay error; no write has happened when raised
+    from decode/validate paths."""
+
+
+# --- BIP3 opcode table -------------------------------------------------------
+# op: (name, kind, provenance). kind:
+#   "write"  - plain MMIO write, executable
+#   "rmw"    - read-modify-write MMIO, executable
+#   "flow"   - control flow (call/jump/done/resume/repeat/not), executable
+#   "cond"   - exec-flag condition, executable (may disable following writes)
+#   "delay"  - timing, executable
+#   "noop"   - executable no-op on this class of hardware
+#   "table"  - decode-only v1: needs BIT side tables or hardware engines
+#              (VGA IO / PLL / I2C / AUX / XLAT / macro). The walk decodes
+#              them (operand lengths below) but replay refuses them.
+_BIP3_FIXED = {
+    0x33: ("REPEAT", "flow", 2),
+    0x36: ("END_REPEAT", "flow", 1),
+    0x38: ("NOT", "flow", 1),
+    0x47: ("ANDN_REG", "rmw", 9),
+    0x48: ("OR_REG", "rmw", 9),
+    0x56: ("CONDITION_TIME", "cond", 3),
+    0x57: ("LTIME", "delay", 3),
+    0x5B: ("SUB_DIRECT", "flow", 3),
+    0x5C: ("JUMP", "flow", 3),
+    0x5F: ("COPY_NV_REG", "rmw", 22),
+    0x63: ("COMPUTE_MEM", "noop", 1),
+    0x65: ("RESET", "write", 13),
+    0x6D: ("RAM_CONDITION", "cond", 3),
+    0x6E: ("NV_REG", "rmw", 13),
+    0x71: ("DONE", "flow", 1),
+    0x72: ("RESUME", "flow", 1),
+    0x73: ("STRAP_CONDITION", "cond", 9),
+    0x74: ("TIME", "delay", 3),
+    0x75: ("CONDITION", "cond", 2),
+    0x77: ("ZM_REG16", "write", 7),
+    0x7A: ("ZM_REG", "write", 9),
+    0x8C: ("RESET_BEGUN", "noop", 1),
+    0x8D: ("RESET_END", "noop", 1),
+    0x8E: ("GPIO", "noop", 1),
+    0x90: ("COPY_ZM_REG", "rmw", 9),
+    0x92: ("RESERVED", "noop", 1),
+    0x97: ("ZM_MASK_ADD", "rmw", 13),
+    0x5A: ("ZM_REG_INDIRECT", "write", 7),
+    0x6B: ("SUB", "flow", 2),
+    0xAA: ("RESERVED_AA", "noop", 4),  # nouveau init_reserved length 4
+}
+# variable-length: op -> (name, kind, header_size, count_field_at, entry_size)
+_BIP3_VAR = {
+    0x58: ("ZM_REG_SEQUENCE", "write", 6, 5, 4),
+    0x91: ("ZM_REG_GROUP", "write", 6, 5, 4),
+    0x8F: ("RAM_RESTRICT_ZM_REG_GROUP", "write", 7, 6, 4),  # entries*num_groups
+}
+# decode-only table ops, exact nouveau init.c operand sizes
+_BIP3_TABLE_FIXED = {
+    0x37: ("COPY", 11), 0x39: ("IO_FLAG_CONDITION", 2),
+    0x3B: ("IO_MASK_OR", 2), 0x3C: ("IO_OR", 2), 0x4B: ("PLL2", 9),
+    0x4F: ("TMDS", 5), 0x52: ("CR", 4), 0x53: ("ZM_CR", 3),
+    0x59: ("PLL_INDIRECT", 7), 0x5E: ("I2C_IF", 6),
+    0x62: ("ZM_INDEX_IO", 5), 0x66: ("CONFIGURE_MEM", 1),
+    0x67: ("CONFIGURE_CLK", 1), 0x68: ("CONFIGURE_PREINIT", 1),
+    0x69: ("IO", 5), 0x6F: ("MACRO", 2), 0x76: ("IO_CONDITION", 2),
+    0x78: ("INDEX_IO", 6), 0x79: ("PLL", 7), 0x96: ("XLAT", 17),
+    0x9A: ("I2C_LONG_IF", 7),
+}
+# variable table ops: op -> (name, header_size, count_field_at, entry_size)
+_BIP3_TABLE_VAR = {
+    0x32: ("IO_RESTRICT_PROG", 11, 6, 4),
+    0x34: ("IO_RESTRICT_PLL", 12, 7, 2),
+    0x49: ("INDEX_ADDRESS_LATCHED", 18, 17, 2),
+    0x4A: ("IO_RESTRICT_PLL2", 11, 6, 4),
+    0x4C: ("I2C_BYTE", 4, 3, 3),
+    0x4D: ("ZM_I2C_BYTE", 4, 3, 2),
+    0x4E: ("ZM_I2C", 4, 3, 1),
+    0x50: ("ZM_TMDS_GROUP", 3, 2, 2),
+    0x51: ("CR_INDEX_ADDR_LATCH", 5, 4, 1),
+    0x54: ("ZM_CR_GROUP", 2, 1, 2),
+    0x98: ("AUXCH", 6, 5, 2),
+    0x99: ("ZM_AUXCH", 6, 5, 1),
+    0xA9: ("GPIO_NE", 2, 1, 1),
+}
+
+
+def _bip3_u16(rom, off):
+    return int.from_bytes(rom[off:off + 2], "little")
+
+
+def _bip3_u32(rom, off):
+    return int.from_bytes(rom[off:off + 4], "little")
+
+
+def bip3_decode_step(rom, off, ram_group_count=1, _depth=0):
+    """Decode one BIP3 instruction at rom[off].
+
+    Returns (step, next_off); step is a dict with op/name/kind/size plus the
+    operand fields the kinds need. Raises PascalUnlockError on an unknown
+    opcode or a truncated/absurd operand - never writes anything. Operand
+    sizes follow nouveau nvkm/subdev/bios/init.c exactly.
+    """
+    if off < 0 or off >= len(rom):
+        raise PascalUnlockError(f"BIP3 decode out of bounds at {off:#x}")
+    if ram_group_count < 1:
+        raise PascalUnlockError(f"ram_group_count must be >= 1 (got {ram_group_count})")
+    op = rom[off]
+    n = len(rom)
+    if op in _BIP3_FIXED:
+        name, kind, size = _BIP3_FIXED[op]
+        if off + size > n:
+            raise PascalUnlockError(
+                f"BIP3 {name} at {off:#x} truncated (rom ends {n:#x})")
+        step = {"op": op, "name": name, "kind": kind, "size": size, "off": off}
+        if op == 0x33:
+            step["count"] = rom[off + 1]
+        elif op in (0x5B, 0x5C):
+            step["target"] = _bip3_u16(rom, off + 1)
+        elif op == 0x6B:
+            step["index"] = rom[off + 1]
+        elif op == 0x56:
+            step["cond"] = rom[off + 1]
+            step["retry"] = rom[off + 2]
+        elif op in (0x57, 0x74):
+            step["usec" if op == 0x74 else "msec"] = _bip3_u16(rom, off + 1)
+        elif op in (0x47, 0x48):
+            step["reg"] = _bip3_u32(rom, off + 1)
+            step["mask"] = _bip3_u32(rom, off + 5)
+        elif op == 0x6D:
+            step["mask"] = rom[off + 1]
+            step["value"] = rom[off + 2]
+        elif op in (0x6E, 0x97):
+            step["reg"] = _bip3_u32(rom, off + 1)
+            step["mask"] = _bip3_u32(rom, off + 5)
+            step["data"] = _bip3_u32(rom, off + 9)
+        elif op == 0x73:
+            step["mask"] = _bip3_u32(rom, off + 1)
+            step["value"] = _bip3_u32(rom, off + 5)
+        elif op == 0x75:
+            step["cond"] = rom[off + 1]
+        elif op == 0x77:
+            step["reg"] = _bip3_u32(rom, off + 1)
+            step["data"] = _bip3_u16(rom, off + 5)
+        elif op == 0x7A:
+            step["reg"] = _bip3_u32(rom, off + 1)
+            step["data"] = _bip3_u32(rom, off + 5)
+        elif op == 0x65:
+            step["reg"] = _bip3_u32(rom, off + 1)
+            step["data1"] = _bip3_u32(rom, off + 5)
+            step["data2"] = _bip3_u32(rom, off + 9)
+        elif op == 0x5A:
+            step["reg"] = _bip3_u32(rom, off + 1)
+            step["rom_off"] = _bip3_u16(rom, off + 5)
+        elif op == 0x5F:
+            step["sreg"] = _bip3_u32(rom, off + 1)
+            step["shift"] = rom[off + 5]
+            step["smask"] = _bip3_u32(rom, off + 6)
+            step["sxor"] = _bip3_u32(rom, off + 10)
+            step["dreg"] = _bip3_u32(rom, off + 14)
+            step["dmask"] = _bip3_u32(rom, off + 18)
+        elif op == 0x90:
+            step["sreg"] = _bip3_u32(rom, off + 1)
+            step["dreg"] = _bip3_u32(rom, off + 5)
+        return step, off + size
+    if op in _BIP3_VAR:
+        name, kind, hdr, cnt_at, ent = _BIP3_VAR[op]
+        if off + hdr > n:
+            raise PascalUnlockError(f"BIP3 {name} at {off:#x} truncated")
+        step = {"op": op, "name": name, "kind": kind, "size": hdr, "off": off}
+        step["reg"] = _bip3_u32(rom, off + 1)
+        if op == 0x8F:
+            step["stride"] = rom[off + 5]
+            cnt = rom[off + 6]
+            total = cnt * ent * ram_group_count
+        else:
+            cnt = rom[off + cnt_at]
+            total = cnt * ent
+        if off + hdr + total > n:
+            raise PascalUnlockError(
+                f"BIP3 {name} at {off:#x} inline data ({total} B) past rom end")
+        step["count"] = cnt
+        step["groups"] = ram_group_count if op == 0x8F else 1
+        step["size"] = hdr + total
+        vals_n = cnt * ram_group_count if op == 0x8F else cnt
+        step["values"] = [_bip3_u32(rom, off + hdr + 4 * i) for i in range(vals_n)]
+        return step, off + step["size"]
+    if op in _BIP3_TABLE_FIXED:
+        name, size = _BIP3_TABLE_FIXED[op]
+        if off + size > n:
+            raise PascalUnlockError(f"BIP3 {name} at {off:#x} truncated")
+        return ({"op": op, "name": name, "kind": "table", "size": size,
+                 "off": off}, off + size)
+    if op in _BIP3_TABLE_VAR:
+        name, hdr, cnt_at, ent = _BIP3_TABLE_VAR[op]
+        if off + hdr > n:
+            raise PascalUnlockError(f"BIP3 {name} at {off:#x} truncated")
+        cnt = rom[off + cnt_at]
+        size = hdr + cnt * ent
+        if off + size > n:
+            raise PascalUnlockError(
+                f"BIP3 {name} at {off:#x} inline data ({size - hdr} B) past rom end")
+        return ({"op": op, "name": name, "kind": "table", "size": size,
+                 "off": off, "count": cnt}, off + size)
+    if op == 0x3A:  # GENERIC_CONDITION: unknown condition adds its size byte
+        if off + 3 > n:
+            raise PascalUnlockError(f"BIP3 GENERIC_CONDITION at {off:#x} truncated")
+        cond, extra = rom[off + 1], rom[off + 2]
+        size = 3 if cond in (0, 1, 2, 5, 7) else 3 + extra
+        if off + size > n:
+            raise PascalUnlockError(f"BIP3 GENERIC_CONDITION at {off:#x} truncated")
+        return ({"op": op, "name": "GENERIC_CONDITION", "kind": "table",
+                 "size": size, "off": off, "count": cond}, off + size)
+    if op == 0x87:  # RAM_RESTRICT_PLL: 2 + 4 * ram_restrict_group_count
+        size = 2 + 4 * max(ram_group_count, 1)
+        if off + size > n:
+            raise PascalUnlockError(f"BIP3 RAM_RESTRICT_PLL at {off:#x} truncated")
+        return ({"op": op, "name": "RAM_RESTRICT_PLL", "kind": "table",
+                 "size": size, "off": off}, off + size)
+    if op == 0xAC:
+        # Pascal PMU DEVINIT inline register condition (absent from the
+        # host nouveau init.c interpreter): u32 reg, u32 mask, u32 value.
+        # GP102/GP104 use it inside 0x75..0x72 blocks on OPT_INTERNAL_SKU
+        # (0x213f4 & 1 == 1) and STATUS_OPT_GPC (0x21c1c & mask == top-GPC
+        # bit). Read-only predicate: it gates execution, never writes.
+        if off + 13 > n:
+            raise PascalUnlockError(f"BIP3 COND_NV_REG at {off:#x} truncated")
+        return ({"op": op, "name": "COND_NV_REG", "kind": "cond",
+                 "size": 13, "off": off, "reg": _bip3_u32(rom, off + 1),
+                 "mask": _bip3_u32(rom, off + 5),
+                 "value": _bip3_u32(rom, off + 9)}, off + 13)
+    if op == 0x9E:
+        # Pascal PMU DEVINIT one-byte opcode (absent from host init.c);
+        # seen before DONE at a called subroutine entry (GP102/104: 0x9e).
+        # No operand, no MMIO write.
+        return ({"op": op, "name": "OP_9E", "kind": "noop",
+                 "size": 1, "off": off}, off + 1)
+    if op == 0xAF:
+        # Pascal PMU DEVINIT table-write opcode (absent from the host
+        # nouveau init.c interpreter because Pascal scripts run on the PMU).
+        # Layout read from GP102/GP104 VBIOS: u8 opcode, u8 row_count,
+        # u8 nregs, nregs * u32 addresses, then row_count * nregs * u32
+        # values (row-major). Record 0xaf in GP102 86.02.39.00.01:
+        # count=48, nregs=6, 48 rows, size 0x49b, followed by 0x7a at
+        # 0xbe96. Each row writes the nregs values to the nregs addresses.
+        if off + 3 > n:
+            raise PascalUnlockError(f"BIP3 ZM_REG_TABLE at {off:#x} truncated")
+        count = rom[off + 1]
+        nregs = rom[off + 2]
+        hdr = 3 + 4 * nregs
+        size = hdr + count * nregs * 4
+        if off + size > n:
+            raise PascalUnlockError(
+                f"BIP3 ZM_REG_TABLE at {off:#x} inline data past rom end")
+        addrs = [_bip3_u32(rom, off + 3 + 4 * i) for i in range(nregs)]
+        values = [_bip3_u32(rom, off + hdr + 4 * i)
+                  for i in range(count * nregs)]
+        return ({"op": op, "name": "ZM_REG_TABLE", "kind": "write",
+                 "size": size, "off": off, "count": count, "nregs": nregs,
+                 "addrs": addrs, "values": values}, off + size)
+    raise PascalUnlockError(
+        f"BIP3 unknown opcode {op:#04x} at {off:#x} "
+        f"(bytes {rom[off:off + 8].hex()})")
+
+
+def _pascal_bit_i_data(rom):
+    """Return (data_offset, token_length) for BIT 'I', or None."""
+    for tid, _rev, ln, off in pascal_bit_tokens(rom):
+        if tid == ord("I"):
+            return off, ln
+    return None
+
+
+def _pascal_macro_table_ptr(rom):
+    """nouveau init_macro_table: BIT 'I' data + 0x04 (u16, 0 = absent)."""
+    got = _pascal_bit_i_data(rom)
+    if got is None:
+        return None
+    data, ln = got
+    if ln < 6 or data + 6 > len(rom):
+        return None
+    p = _bip3_u16(rom, data + 4)
+    return p if p else None
+
+
+def bip3_walk(rom, entry, ram_group_count=1):
+    """Control-flow decode of the script from `entry` (read-only).
+
+    Follows SUB_DIRECT/JUMP targets (both branches of a JUMP), decodes REPEAT
+    bodies linearly (conditions gate writes instead of branching), expands
+    multi-write opcodes into every (addr, value) pair they touch and expands
+    0x5a indirect values from the rom. Overlapping instruction spans and
+    indirect SUB (0x6b, needs the script table) fail closed. Returns a report
+    dict:
+      steps:    {offset: step} for every reachable instruction
+      spans:    sorted list of (start, end) instruction byte spans
+      targets:  set of call/jump targets (must not be patched over)
+      writes:   [(name, addr, value_or_None, rmw)] for every MMIO write/rmw
+      histogram: Counter of opcode names
+    Raises PascalUnlockError on the first structural failure.
+    """
+    steps, targets, writes = {}, set(), []
+    histogram = {}
+    occupied = bytearray(len(rom))
+    pending = [entry]
+    seen_entries = set()
+    while pending:
+        frame = pending.pop()
+        if frame in seen_entries:
+            continue
+        seen_entries.add(frame)
+        off = frame
+        for _ in range(2_000_000):
+            if off >= len(rom):
+                raise PascalUnlockError(f"BIP3 walk left the rom at {off:#x}")
+            if off in steps:
+                break  # converged into an already-decoded stream
+            if occupied[off]:
+                raise PascalUnlockError(
+                    f"BIP3 walk target {off:#x} lands inside an already-decoded instruction")
+            step, nxt = bip3_decode_step(rom, off, ram_group_count)
+            size = step["size"]
+            if off + size > len(rom):
+                raise PascalUnlockError(f"BIP3 instruction at {off:#x} runs past the rom")
+            if any(occupied[off:off + size]):
+                raise PascalUnlockError(
+                    f"BIP3 instruction at {off:#x} overlaps an earlier span")
+            occupied[off:off + size] = b"\x01" * size
+            steps[off] = step
+            op, kind = step["op"], step["kind"]
+            histogram[step["name"]] = histogram.get(step["name"], 0) + 1
+            if op == 0x58:
+                base = step["reg"]
+                for i, v in enumerate(step["values"]):
+                    writes.append((step["name"], (base + 4 * i) & 0xFFFF_FFFF, v, False))
+            elif op == 0x91:
+                # nouveau init_zm_reg_group: every value writes the same addr
+                for v in step["values"]:
+                    writes.append((step["name"], step["reg"], v, False))
+            elif op == 0x8F:
+                groups = max(ram_group_count, 1)
+                for i in range(step["count"]):
+                    addr = (step["reg"] + step["stride"] * i) & 0xFFFF_FFFF
+                    for j in range(groups):
+                        writes.append((step["name"], addr,
+                                       step["values"][i * groups + j], False))
+            elif op == 0xAF:
+                nregs = step["nregs"]
+                addrs = step["addrs"]
+                vals = step["values"]
+                for i in range(step["count"]):
+                    for j in range(nregs):
+                        writes.append((step["name"], addrs[j],
+                                       vals[i * nregs + j], False))
+            elif op == 0x65:
+                writes.append((step["name"], step["reg"], step["data1"], False))
+                writes.append((step["name"], step["reg"], step["data2"], False))
+                writes.append((step["name"], 0x0018_4C, None, True))
+                writes.append((step["name"], 0x0018_50, None, True))
+            elif op == 0x5A:
+                ro = step["rom_off"]
+                if ro + 4 > len(rom):
+                    raise PascalUnlockError(
+                        f"BIP3 ZM_REG_INDIRECT at {off:#x} points outside the rom ({ro:#x})")
+                writes.append((step["name"], step["reg"], _bip3_u32(rom, ro), False))
+            elif op == 0x32:
+                # IO_RESTRICT_PROG: init_wr32(reg, data[i == conf])
+                reg = _bip3_u32(rom, off + 7)
+                cnt = rom[off + 6]
+                for i in range(cnt):
+                    e = off + 11 + i * 4
+                    if e + 4 > len(rom):
+                        raise PascalUnlockError(
+                            f"BIP3 IO_RESTRICT_PROG at {off:#x} table runs past rom")
+                    writes.append((step["name"], reg, _bip3_u32(rom, e), False))
+            elif op == 0x6F:
+                # MACRO: BIT 'I' data + 0x04 macro table, entries addr/data u32.
+                table = _pascal_macro_table_ptr(rom)
+                if table is not None:
+                    idx = rom[off + 1] if off + 1 < len(rom) else 0
+                    e = table + idx * 8
+                    if e + 8 > len(rom):
+                        raise PascalUnlockError(
+                            f"BIP3 MACRO at {off:#x} (idx {idx:#x}) table {table:#x} "
+                            "entry outside rom")
+                    writes.append((step["name"], _bip3_u32(rom, e),
+                                   _bip3_u32(rom, e + 4), False))
+            elif op == 0x96:
+                # XLAT: init_mask(daddr, ~dmask, data) - arbitrary RMW target.
+                writes.append((step["name"], _bip3_u32(rom, off + 8), None, True))
+            elif kind in ("write", "rmw"):
+                if "reg" in step:
+                    val = step.get("data", step.get("data1"))
+                    writes.append((step["name"], step["reg"], val, kind == "rmw"))
+                elif op == 0x5F:
+                    writes.append((step["name"], step["dreg"], None, True))
+                elif op == 0x90:
+                    writes.append((step["name"], step["dreg"], None, True))
+            if op == 0x5B:
+                targets.add(step["target"])
+                pending.append(step["target"])
+            elif op == 0x5C:
+                targets.add(step["target"])
+                pending.append(step["target"])
+                pending.append(nxt)  # condition-disabled fallthrough
+                break
+            elif op == 0x6B:
+                raise PascalUnlockError(
+                    f"BIP3 indirect SUB (0x6b) at {off:#x} needs the script table - "
+                    "refusing to walk")
+            elif op == 0x71:
+                break  # DONE ends this frame
+            off = nxt
+        else:
+            raise PascalUnlockError(
+                f"BIP3 frame at {frame:#x} exceeded the 2,000,000-step budget")
+    spans = sorted((s["off"], s["off"] + s["size"]) for s in steps.values())
+    return {"steps": steps, "spans": spans, "targets": targets,
+            "writes": writes, "histogram": histogram}
+
+
+def bip3_covered(spans, off):
+    """True when `off` lies inside any decoded instruction span."""
+    import bisect
+    starts = [s for s, _ in spans]
+    i = bisect.bisect_right(starts, off) - 1
+    return i >= 0 and off < spans[i][1]
+
+
+def _bip3_merge_spans(spans):
+    """Merge overlapping/adjacent instruction spans (multi-script union)."""
+    out = []
+    for s, e in sorted(spans):
+        if out and s <= out[-1][1]:
+            if e > out[-1][1]:
+                out[-1] = (out[-1][0], e)
+        else:
+            out.append((s, e))
+    return out
+
+
+def pascal_unlock_fuse_baseline(writes):
+    """Normalize the stock script's NV_FUSE writes into the baseline that a
+    patched image may keep. Stock devinit scripts legitimately program many
+    OPT shadow registers (GP102 writes 0x21800..0x21a3c, etc.), so the strict
+    unlock allowlist applies only to writes the patch adds."""
+    out = set()
+    for _name, raw_addr, val, rmw in writes:
+        base = raw_addr & ~0x3
+        core = base & 0x1FFF_FFFF
+        if (base & 0xE000_0000) != 0:
+            continue
+        if PASCAL_FUSE_BASE <= core <= PASCAL_FUSE_END:
+            out.add((core, val, rmw))
+    return out
+
+
+def pascal_unlock_fuse_gate(writes, baseline=None):
+    """Validate the fuse-block writes of a decoded script (PR #653 rules).
+
+    Allowed inside NV_FUSE 0x21000..0x21fff: FUSECTRL with one of the three
+    whitelist values written as a plain non-RMW literal, EN_SW_OVERRIDE,
+    OPT_TPC_DISABLE, OPT_NVENC_DISABLE and the eight shadows with the stock
+    snapshot values the builder emits. RMW/indirect FUSECTRL writes are always refused (the
+    firmware-only image lane has no host write hook). Anything else - and any
+    FUSEWDATA/FUSEADDR/FUSETIME write in particular - refuses. `baseline`
+    (from pascal_unlock_fuse_baseline on the stock script) additionally allows
+    the stock script's own unchanged (address, value, rmw) fuse writes.
+    Returns a list of human-readable violation strings (empty = clean).
+    """
+    v = []
+    allowed = {PASCAL_UNLOCK_EN_SW, PASCAL_UNLOCK_OPT_TPC_DISABLE,
+               PASCAL_UNLOCK_OPT_NVENC_DISABLE, *PASCAL_UNLOCK_SHADOWS}
+    for name, raw_addr, val, rmw in writes:
+        # nouveau init_nvreg: clear low 2 bits; bits 31/30/29 are display
+        # head/OR/link selectors adding runtime offsets. Normalize low bits and
+        # refuse flag-mangled addresses that could resolve into NV_FUSE.
+        base = raw_addr & ~0x3
+        core = base & 0x1FFF_FFFF
+        flagged = (base & 0xE000_0000) != 0
+        if flagged:
+            if core <= PASCAL_FUSE_END and core + 0x8000 > PASCAL_FUSE_BASE:
+                v.append(f"{name} writes flag-mangled address {raw_addr:#010x} "
+                         f"(core {core:#010x}) that can resolve into the NV_FUSE "
+                         "block - refusing")
+            continue
+        addr = core
+        if addr in PASCAL_UNLOCK_FUSECTRL_FORBIDDEN:
+            v.append(f"{name} writes forbidden {addr:#010x}"
+                     f" (FUSEADDR/FUSEWDATA/FUSETIME)")
+        elif addr == PASCAL_UNLOCK_FUSECTRL:
+            if rmw or val not in PASCAL_UNLOCK_FUSECTRL_VALUES:
+                vs = "unknown" if val is None else f"{val:#010x}"
+                v.append(f"{name} writes FUSECTRL={vs} (rmw={rmw}) - only a plain "
+                         f"literal in {[hex(x) for x in PASCAL_UNLOCK_FUSECTRL_VALUES]} "
+                         "allowed (CMD_WRITE=2 burns OTP)")
+        elif (PASCAL_FUSE_BASE <= addr <= PASCAL_FUSE_END
+              and addr not in allowed
+              and not (baseline is not None
+                       and (addr, val, rmw) in baseline)):
+            v.append(f"{name} writes NV_FUSE-block {addr:#010x} "
+                     "outside the unlock allowlist")
+    return v
+
+
+# --- BIT 'I' (devinit) structures -------------------------------------------
+
+def pascal_bit_tokens(rom):
+    """Yield (id, rev, length, offset) for every BIT token of a 256 KiB ROM.
+
+    The BIT header (FF B8 'BIT' 00 + checksum) is located as in
+    parse_prom_bit; token entries are (id u8, rev u8, len u16, off u16) at
+    header_end + i * stride.
+    """
+    bit_off = None
+    for a in range(0, min(len(rom), 0x2000), 2):
+        if a + 6 > len(rom):
+            break
+        if (_bip3_u16(rom, a) == 0xB8FF and rom[a + 2:a + 6] == b"BIT\x00"):
+            if a + 9 > len(rom):
+                break
+            hs = rom[a + 8]
+            if hs >= 12 and a + hs <= len(rom) and (sum(rom[a:a + hs]) & 0xFF) == 0:
+                bit_off = a
+                break
+    if bit_off is None or bit_off + 11 > len(rom):
+        return []
+    hdr = rom[bit_off + 8]
+    stride = rom[bit_off + 9]
+    count = rom[bit_off + 10]
+    if not (6 <= stride <= 8):
+        return []
+    out = []
+    for i in range(count):
+        e = bit_off + hdr + i * stride
+        if e + 6 > len(rom):
+            break
+        out.append((rom[e], rom[e + 1], _bip3_u16(rom, e + 2),
+                    _bip3_u16(rom, e + 4)))
+    return out
+
+
+def pascal_devinit_structures(rom):
+    """Locate the devinit ('I') token structures (nouveau init_table layout).
+
+    Returns dict with 'data' (token data offset), 'script_table',
+    'condition_table' (or None) and 'scripts' (list of script entry offsets
+    from the script table; entry 0 is the main script - 0x85e1 on both
+    GP104 86.04.50 and GP106 86.06.3C VBIOSes).
+    """
+    for tid, _rev, ln, off in pascal_bit_tokens(rom):
+        if tid == ord("I"):
+            data = off
+            if data + 8 > len(rom):
+                return None
+            st = _bip3_u16(rom, data + 0)
+            cond = _bip3_u16(rom, data + 6)
+            scripts = []
+            if st:
+                for i in range(64):
+                    e = st + 2 * i
+                    if e + 2 > len(rom):
+                        break
+                    v = _bip3_u16(rom, e)
+                    if v == 0:
+                        break
+                    scripts.append(v)
+            # nouveau nvbios_post also runs init_unknown_script:
+            # BIT 'I' data + 0x0e (u16) when token length >= 16.
+            if ln >= 16 and data + 16 <= len(rom):
+                unk = _bip3_u16(rom, data + 14)
+                if unk and unk not in scripts:
+                    scripts.append(unk)
+            return {"data": data, "script_table": st or None,
+                    "condition_table": cond or None, "scripts": scripts}
+    return None
+
+
+def pascal_condition_met(rom, cond_table, cond, rd32):
+    """CONDITION/CONDITION_TIME evaluation (nouveau init_condition_met):
+    12-byte entries (reg, mask, value); met == (rd(reg) & mask) == value."""
+    if not cond_table:
+        return False
+    e = cond_table + cond * 12
+    if e + 12 > len(rom):
+        return False
+    reg = _bip3_u32(rom, e)
+    msk = _bip3_u32(rom, e + 4)
+    val = _bip3_u32(rom, e + 8)
+    if reg == 0:
+        return False
+    return (rd32(reg) & msk) == val
+
+
+# --- host-replay interpreter -------------------------------------------------
+
+class _Bip3RepeatEnd(Exception):
+    def __init__(self, repend):
+        self.repend = repend
+
+
+class Bip3Vm:
+    """Host-side BIP3 devinit interpreter (nouveau semantics, GPL-2.0
+    behavior reference, independent implementation).
+
+    Execution model (nvkm/subdev/bios/init.c): a 3-bit execute flag
+    (bit0 outer, bit1 condition-disable, bit2 force); condition ops clear
+    bit1 when unmet, RESUME clears it, writes are issued only when
+    (execute==1) or (execute&5)==5. DONE (0x71) ends the current frame;
+    SUB_DIRECT (0x5b) is a call. Reads outside execution return 0.
+
+    The wr hook additionally enforces the PR #653 FUSECTRL whitelist and the
+    NV_FUSE-block allowlist, so even a hostile/misparsed script cannot reach
+    OTP programming through this class.
+    """
+
+    def __init__(self, rom, rd32, wr32, delay_us, *, condition_table=None,
+                 ram_group_count=None, ram_group_index=None,
+                 step_limit=1_000_000, liveness=None, shadow_expect=None):
+        self.rom = rom
+        self.rd32 = rd32
+        self.wr32 = wr32
+        self.delay_us = delay_us
+        self.cond_table = condition_table
+        self.ram_group_count = ram_group_count
+        self.ram_group_index = ram_group_index
+        self.step_limit = step_limit
+        self.liveness = liveness          # optional () -> bool canary
+        self.shadow_expect = shadow_expect or {}
+        self.execute = 1                  # bit0 outer / bit1 cond / bit2 force
+        self.steps = 0
+        self.writes = []                  # (name, addr, value)
+        self.errors = []
+
+    def _exec(self):
+        return (self.execute == 1) or ((self.execute & 5) == 5)
+
+    def _exec_set(self, on):
+        if on:
+            self.execute &= ~2
+        else:
+            self.execute |= 2
+
+    def _rd(self, reg):
+        reg &= ~3
+        if reg & ~0x00FF_FFFC:
+            self.errors.append(f"suspicious register bits {reg:#010x}")
+        if self._exec():
+            return self.rd32(reg) & 0xFFFF_FFFF
+        return 0
+
+    def _wr(self, name, reg, value):
+        reg &= ~3
+        if not self._exec():
+            return
+        # PR #653 hard gates, enforced one layer below the builder validator:
+        if reg in PASCAL_UNLOCK_FUSECTRL_FORBIDDEN:
+            raise PascalUnlockError(
+                f"replay refused: {name} writes {reg:#010x} "
+                "(FUSEADDR/FUSEWDATA/FUSETIME - OTP programming path)")
+        if reg == PASCAL_UNLOCK_FUSECTRL and \
+                value not in PASCAL_UNLOCK_FUSECTRL_VALUES:
+            raise PascalUnlockError(
+                f"replay refused: {name} writes FUSECTRL={value:#010x}; "
+                "only 0x04000000/0x04000003/0x00000000 allowed "
+                "(CMD_WRITE=2 burns OTP permanently)")
+        if (PASCAL_FUSE_BASE <= reg <= PASCAL_FUSE_END
+                and reg != PASCAL_UNLOCK_FUSECTRL
+                and reg not in (PASCAL_UNLOCK_EN_SW,
+                                PASCAL_UNLOCK_OPT_TPC_DISABLE,
+                                PASCAL_UNLOCK_OPT_NVENC_DISABLE,
+                                *PASCAL_UNLOCK_SHADOWS)):
+            raise PascalUnlockError(
+                f"replay refused: {name} writes NV_FUSE-block {reg:#010x} "
+                "outside the unlock allowlist")
+        self.wr32(reg, value)
+        self.writes.append((name, reg, value))
+
+    def _mask(self, name, reg, mask, data):
+        if self._exec():
+            cur = self.rd32(reg & ~3)
+            self._wr(name, reg, (cur & mask) | data)
+
+    def _tick(self):
+        self.steps += 1
+        if self.steps > self.step_limit:
+            raise PascalUnlockError(f"replay exceeded {self.step_limit} steps")
+        if self.liveness and (self.steps & 0x1FF) == 0 and not self.liveness():
+            raise PascalUnlockError("replay aborted: liveness canary died "
+                                    "(BAR0 view changed under us)")
+
+    def _cond(self, cond):
+        return pascal_condition_met(self.rom, self.cond_table, cond,
+                                    lambda r: self.rd32(r & ~3))
+
+    def _exec_force(self, on):
+        if on:
+            self.execute |= 4
+        else:
+            self.execute &= ~4
+
+    def run(self, entry):
+        if not entry:
+            raise PascalUnlockError(
+                "BIP3 entry offset 0 is the end-of-script sentinel "
+                "(nouveau semantics) - scripts never live at rom offset 0")
+        if self.ram_group_count is not None:
+            if self.ram_group_count < 1:
+                raise PascalUnlockError(
+                    f"ram_group_count must be >= 1 (got {self.ram_group_count})")
+            if self.ram_group_index is None:
+                raise PascalUnlockError(
+                    "ram_group_count given without ram_group index - refusing")
+            if not (0 <= self.ram_group_index < self.ram_group_count):
+                raise PascalUnlockError(
+                    f"ram_group index {self.ram_group_index} >= count "
+                    f"{self.ram_group_count} - wrong group writes wrong timings")
+        try:
+            self._frame(entry, False, 0)
+        except _Bip3RepeatEnd:
+            raise PascalUnlockError("dangling END_REPEAT at top level") from None
+        return {"steps": self.steps, "writes": self.writes,
+                "errors": self.errors}
+
+    def _reset_op(self, name, reg, data1, data2):
+        # nouveau init_reset: force-exec, mask 0x184c[0x0f00]=0, wr data1,
+        # 10us, wr data2, restore 0x184c, mask 0x1850[bit0]=0
+        save = self._rd(0x0018_4C)
+        self._mask(name, 0x0018_4C, (~0x0F00) & 0xFFFF_FFFF, 0)
+        self._wr(name, reg, data1)
+        self.delay_us(10)
+        self._wr(name, reg, data2)
+        self._wr(name, 0x0018_4C, save)
+        self._mask(name, 0x0018_50, (~1) & 0xFFFF_FFFF, 0)
+
+    def _frame(self, off, in_repeat=False, depth=0):
+        if depth > 64:
+            raise PascalUnlockError(
+                f"replay refused: call/repeat nesting exceeds 64 frames")
+        while off:
+            self._tick()
+            step, nxt = bip3_decode_step(
+                self.rom, off,
+                self.ram_group_count or 1)
+            op, kind = step["op"], step["kind"]
+            if kind == "table":
+                raise PascalUnlockError(
+                    f"replay refused: opcode {step['name']} ({op:#04x}) at "
+                    f"{off:#x} needs BIT side tables/hardware engines the "
+                    "host replay does not model (decode-only class)")
+            if op == 0x7A:  # ZM_REG
+                data = step["data"]
+                if step["reg"] == 0x200:  # nouveau: PMC_ENABLE keeps bit0
+                    data |= 1
+                self._wr(step["name"], step["reg"], data)
+            elif op == 0x77:
+                self._wr(step["name"], step["reg"], step["data"])
+            elif op == 0x6E:
+                self._mask(step["name"], step["reg"], step["mask"],
+                           step["data"])
+            elif op in (0x47, 0x48):
+                cur = self._rd(step["reg"])
+                if op == 0x47:
+                    self._wr(step["name"], step["reg"], cur & ~step["mask"])
+                else:
+                    self._wr(step["name"], step["reg"], cur | step["mask"])
+            elif op == 0x97:
+                cur = self._rd(step["reg"])
+                data = (cur & step["mask"]) | (((cur + step["data"]) & 0xFFFF_FFFF)
+                                               & (~step["mask"] & 0xFFFF_FFFF))
+                self._wr(step["name"], step["reg"], data)
+            elif op == 0x65:
+                self._exec_force(True)
+                try:
+                    self._reset_op(step["name"], step["reg"],
+                                   step["data1"], step["data2"])
+                finally:
+                    self._exec_force(False)
+            elif op == 0x5A:
+                ro = step["rom_off"]
+                if ro + 4 > len(self.rom):
+                    raise PascalUnlockError(
+                        f"BIP3 ZM_REG_INDIRECT at {off:#x} points outside the rom "
+                        f"({ro:#x})")
+                self._wr(step["name"], step["reg"], _bip3_u32(self.rom, ro))
+            elif op == 0x5F:
+                data = self._rd(step["sreg"])
+                sh = step["shift"]
+                if sh & 0x80:
+                    # x86 shift-count masking (nouveau init_shift) mod 32
+                    data = (data << ((0x100 - sh) & 31)) & 0xFFFF_FFFF
+                else:
+                    data = data >> (sh & 31)
+                # nouveau init_mask(dreg, ~dmask, val) = (cur & dmask) | val
+                self._mask(step["name"], step["dreg"], step["dmask"],
+                           (data & step["smask"]) ^ step["sxor"])
+            elif op == 0x90:
+                self._wr(step["name"], step["dreg"], self._rd(step["sreg"]))
+            elif op == 0x58:
+                for i, v in enumerate(step["values"]):
+                    self._wr(step["name"], (step["reg"] + 4 * i) & 0xFFFF_FFFF, v)
+            elif op == 0x91:
+                # nouveau init_zm_reg_group: every value writes the same addr
+                for v in step["values"]:
+                    self._wr(step["name"], step["reg"], v)
+            elif op == 0x8F:
+                if self.ram_group_count is None or self.ram_group_index is None:
+                    raise PascalUnlockError(
+                        "replay refused: RAM_RESTRICT_ZM_REG_GROUP at "
+                        f"{off:#x} needs --ram-group-count/--ram-group "
+                        "(wrong group writes wrong memory timing values)")
+                base = off + 7
+                addr = step["reg"]
+                for i in range(step["count"]):
+                    for j in range(self.ram_group_count):
+                        v = _bip3_u32(self.rom, base + 4 * (
+                            i * self.ram_group_count + j))
+                        if j == self.ram_group_index:
+                            self._wr(step["name"], addr, v)
+                    addr = (addr + step["stride"]) & 0xFFFF_FFFF
+                nxt = off + step["size"]
+            elif op == 0x74:
+                us = step["usec"]
+                if self._exec():
+                    self.delay_us(us)
+            elif op == 0x57:
+                if self._exec():
+                    self.delay_us(step["msec"] * 1000)
+            elif op == 0x5B:
+                if self._exec():  # nouveau init_sub_direct is exec-gated
+                    self._frame(step["target"], in_repeat, depth + 1)
+            elif op == 0x5C:
+                if self._exec():  # nouveau init_jump is exec-gated
+                    off = step["target"]
+                    continue
+            elif op == 0x6B:
+                raise PascalUnlockError(
+                    f"replay refused: indirect SUB at {off:#x} needs the "
+                    "script table (decode-only v1)")
+            elif op == 0x71:
+                return
+            elif op == 0x72:
+                self._exec_set(True)
+            elif op == 0x38:
+                self.execute ^= 2
+            elif op == 0x73:
+                strap = self.rd32(0x0010_1000) & 0xFFFF_FFFF
+                if (strap & step["mask"]) != step["value"]:
+                    self._exec_set(False)
+            elif op == 0x6D:
+                ram = self.rd32(0x0010_0000) & 0xFFFF_FFFF
+                if (ram & step["mask"]) != step["value"]:
+                    self._exec_set(False)
+            elif op == 0x75:
+                if not self._cond(step["cond"]):
+                    self._exec_set(False)
+            elif op == 0x56:
+                if self._exec():
+                    wait = min(step["retry"] * 50, 100)
+                    while wait:
+                        if self._cond(step["cond"]):
+                            break
+                        self.delay_us(20_000)
+                        wait -= 1
+                        self._tick()
+                    else:
+                        self._exec_set(False)
+            elif op == 0x33:
+                body = nxt
+                repend = body
+                for _ in range(step["count"]):
+                    try:
+                        self._frame(body, True, depth + 1)
+                    except _Bip3RepeatEnd as e:
+                        repend = e.repend
+                nxt = repend
+            elif op == 0x36:
+                if in_repeat:
+                    raise _Bip3RepeatEnd(nxt)
+                # nouveau init_end_repeat outside a REPEAT is a no-op
+            elif op in (0x63, 0x8C, 0x8D, 0x8E, 0x92):
+                pass
+            off = nxt
+        return
+
+
+# --- stock snapshot / payload builder / image patch ---------------------------
+
+def pascal_unlock_stock(bar, die):
+    """Read the stock unlock-surface registers (read-only).
+
+    Returns dict with en_sw, opt_tpc_disable, opt_tpc_defective,
+    status_opt_tpc[] (masked to die GPC count), gpc_fs[] and the eight
+    shadow values (None when a read is poison).
+    """
+    n_gpc = len(die["widths"])
+    shadows = {}
+    for a in PASCAL_UNLOCK_SHADOWS:
+        v = bar.rd(a)
+        shadows[a] = None if not _reg_readable(v) else v
+    status = []
+    for g in range(n_gpc):
+        v = bar.rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g)
+        status.append(None if not _reg_readable(v) else v)
+    fs = []
+    for g in range(n_gpc):
+        v = bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608)
+        fs.append(None if not _reg_readable(v) else v)
+    def rd(a):
+        v = bar.rd(a)
+        return None if not _reg_readable(v) else v
+    return {
+        "en_sw": rd(PASCAL_UNLOCK_EN_SW),
+        "opt_tpc_disable": rd(PASCAL_UNLOCK_OPT_TPC_DISABLE),
+        "opt_tpc_defective": rd(PASCAL_UNLOCK_OPT_TPC_DEFECTIVE),
+        "opt_nvenc_disable": rd(PASCAL_UNLOCK_OPT_NVENC_DISABLE),
+        "opt_nvenc_defective": rd(PASCAL_UNLOCK_OPT_NVENC_DEFECTIVE),
+        "status_opt_nvenc": rd(PASCAL_UNLOCK_STATUS_OPT_NVENC),
+        "status_opt_tpc": status,
+        "gpc_fs": fs,
+        "shadows": shadows,
+    }
+
+
+def pascal_unlock_plan(die, stock):
+    """Validate the stock state and derive the unlock plan + expected readback.
+
+    Gates (PR #653 + GP104 lessons):
+      - OPT_TPC_DISABLE must be nonzero (nothing to unlock otherwise)
+      - every disabled TPC must be reachable (die TPC width per GPC)
+      - OPT_TPC_DEFECTIVE bits must not overlap the released set, and
+        DEFECTIVE=0 is NOT a health proof - the caller prints that warning
+      - the eight shadows must be readable
+      - EN_SW_OVERRIDE must start 0 (a 1 means already unlocked or not cold)
+    """
+    slot = die["tpc_slot_bits"]
+    widths = die["widths"]
+    if stock["en_sw"] is None:
+        raise PascalUnlockError("EN_SW_OVERRIDE unreadable - BAR0 poison")
+    if stock["en_sw"] != 0:
+        raise PascalUnlockError(
+            f"EN_SW_OVERRIDE already {stock['en_sw']} - not a cold stock card "
+            "(-EALREADY; reset or power-cycle first)")
+    mask = stock["opt_tpc_disable"]
+    if mask is None:
+        raise PascalUnlockError("OPT_TPC_DISABLE unreadable")
+    if mask == 0:
+        raise PascalUnlockError(
+            "OPT_TPC_DISABLE=0 - no TPC is fuse-disabled on this card")
+    if stock["opt_tpc_defective"] is None:
+        raise PascalUnlockError(
+            "OPT_TPC_DEFECTIVE unreadable - cannot prove the defect gate")
+    defective = stock["opt_tpc_defective"]
+    per_gpc = {}
+    released = 0
+    for g, width in enumerate(widths):
+        rel = (mask >> (slot * g)) & ((1 << width) - 1)
+        def_g = (defective >> (slot * g)) & ((1 << width) - 1)
+        if rel & def_g:
+            raise PascalUnlockError(
+                f"GPC{g}: released TPCs {rel:#x} overlap OPT_TPC_DEFECTIVE "
+                f"{def_g:#x} - a defect-marked TPC must not be enabled")
+        per_gpc[g] = rel
+        released += bin(rel).count("1")
+    if released != bin(mask).count("1"):
+        raise PascalUnlockError(
+            f"OPT_TPC_DISABLE {mask:#x} has bits outside the die geometry "
+            f"({len(widths)} GPCs x {slot}-bit slots)")
+    for a, v in stock["shadows"].items():
+        if v is None:
+            raise PascalUnlockError(f"shadow {a:#x} unreadable - cannot "
+                                    "snapshot/restore the Row 0/1 set")
+    for g in range(len(widths)):
+        if stock["status_opt_tpc"][g] is None or stock["gpc_fs"][g] is None:
+            raise PascalUnlockError(
+                f"GPC{g} STATUS_OPT_TPC/GPC_FS unreadable - cannot verify readback")
+    exp_status = []
+    exp_fs = []
+    for g, width in enumerate(widths):
+        s = stock["status_opt_tpc"][g]
+        exp_status.append(s & ~per_gpc[g] & ((1 << width) - 1))
+        f = stock["gpc_fs"][g]
+        # observed model (PR #653): low byte counts live TPCs
+        exp_fs.append((f & ~0xFF) | (((f & 0xFF)
+                                      + bin(per_gpc[g]).count("1")) & 0xFF))
+    # PR #674 NVENC1 unlock: clear disabled, non-defective bits of
+    # OPT_NVENC_DISABLE (DATA[1:0], stock 2 -> 0). Defect-marked engines stay
+    # disabled; an unreadable snapshot leaves NVENC untouched without
+    # blocking the TPC unlock.
+    opt_nv = stock.get("opt_nvenc_disable")
+    def_nv = stock.get("opt_nvenc_defective")
+    stat_nv = stock.get("status_opt_nvenc")
+    if opt_nv is not None and def_nv is not None and stat_nv is not None:
+        rel_nv = opt_nv & 0x3 & ~(def_nv & 0x3)
+        nv_after = opt_nv & ~rel_nv
+        nv_status = stat_nv & ~rel_nv
+    else:
+        rel_nv = 0
+        nv_after = opt_nv
+        nv_status = stat_nv
+    return {"released_per_gpc": per_gpc, "released_tpcs": released,
+            "expected_opt_tpc_disable": 0, "expected_status": exp_status,
+            "expected_gpc_fs": exp_fs,
+            "nvenc_release": rel_nv,
+            "expected_opt_nvenc_disable": nv_after,
+            "expected_status_nvenc": nv_status}
+
+
+def pascal_unlock_payload_bytes(stock, opt_tpc_after=0):
+    """Assemble the zero-sense payload steps as raw BIP3 bytes.
+
+    Sequence exactly as PR #653 run 2 (all inside the devinit script, before
+    the stock enumeration): FUSECTRL PD_CTRL idle -> PD_CTRL+SENSE_CTRL ->
+    5 ms -> FUSECTRL clear -> 5 ms -> EN_SW_OVERRIDE=1 -> OPT_TPC_DISABLE=0
+    -> the eight shadows restored to stock. opt_tpc_after overrides the
+    OPT_TPC_DISABLE write value (partial-release diagnostic runs).
+    """
+    out = bytearray()
+
+    def zm(reg, val):
+        out.extend([0x7A])
+        out.extend(reg.to_bytes(4, "little"))
+        out.extend(val.to_bytes(4, "little"))
+
+    def sleep_us(us):
+        out.extend([0x74])
+        out.extend(us.to_bytes(2, "little"))
+
+    zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0000)
+    zm(PASCAL_UNLOCK_FUSECTRL, 0x0400_0003)
+    sleep_us(5000)
+    zm(PASCAL_UNLOCK_FUSECTRL, 0x0000_0000)
+    sleep_us(5000)
+    zm(PASCAL_UNLOCK_EN_SW, 1)
+    zm(PASCAL_UNLOCK_OPT_TPC_DISABLE, opt_tpc_after)
+    opt_nv = stock.get("opt_nvenc_disable")
+    def_nv = stock.get("opt_nvenc_defective")
+    stat_nv = stock.get("status_opt_nvenc")
+    rel_nv = 0
+    if opt_nv is not None and def_nv is not None and stat_nv is not None:
+        rel_nv = opt_nv & 0x3 & ~(def_nv & 0x3)
+    if rel_nv:
+        # PR #674: and when present, the four consecutive 0x2163c..0x21648
+        # shadows are restored with one 0x58 sequence so the whole payload is
+        # 118 B and still fits the two GP104/GP102 padding slots (123 B after
+        # CALL/DONE seams).
+        zm(PASCAL_UNLOCK_OPT_NVENC_DISABLE, opt_nv & ~rel_nv)
+        for a in PASCAL_UNLOCK_SHADOWS[:4]:
+            zm(a, stock["shadows"][a])
+        out.extend([0x58])
+        out.extend(PASCAL_UNLOCK_SHADOWS[4].to_bytes(4, "little"))
+        out.append(4)
+        for a in PASCAL_UNLOCK_SHADOWS[4:]:
+            out.extend(stock["shadows"][a].to_bytes(4, "little"))
+    else:
+        for a in PASCAL_UNLOCK_SHADOWS:
+            zm(a, stock["shadows"][a])
+    return bytes(out)
+
+
+def pascal_find_free_runs(rom, walk, lo, hi, min_len=8):
+    """Find patchable 0x71 padding runs in [lo, hi).
+
+    A run qualifies only when no decoded instruction covers it and no
+    call/jump target points into it (0x71 padding doubles as legitimate
+    no-op call targets - clobbering one changes stock behavior). Spans are
+    non-overlapping (walk refuses overlap); starts are precomputed for
+    O(log n) coverage checks.
+    """
+    import bisect
+    spans = walk["spans"]
+    starts = [s for s, _ in spans]
+    targets = walk["targets"]
+
+    def covered(off):
+        i = bisect.bisect_right(starts, off) - 1
+        return i >= 0 and off < spans[i][1]
+
+    runs = []
+    i = lo
+    n = len(rom)
+    while i < hi and i < n:
+        if rom[i] == 0x71 and not covered(i) and i not in targets:
+            j = i
+            while j < hi and j < n and rom[j] == 0x71 and not covered(j) \
+                    and j not in targets:
+                j += 1
+            if j - i >= min_len:
+                runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    return runs
+
+
+def pascal_patch_image(rom, stock, *, entry=None, ram_group_count=1,
+                       chunk_join=True):
+    """Build the patched VBIOS image (PR #653 run-2 shape).
+
+    - decode + validate the stock script from the BIT 'I' entry
+    - place the zero-sense payload into verified-free 0x71 padding runs,
+      chained with CALL+DONE seams, and redirect the first reachable
+      entry-stub CALL at it (the last seam CALLs the displaced CALL target,
+      so it runs before stock main and stock behavior is preserved)
+    - repair the image-chain checksums (nvoc rule: additive sum == 0 per
+      chained image)
+    - re-decode and re-validate the finished image (FUSECTRL whitelist,
+      fuse-block allowlist) before returning it
+
+    Returns (patched_rom, report_dict). Raises PascalUnlockError with zero
+    side effects on any gate.
+    """
+    rom = bytearray(rom)
+    structs = pascal_devinit_structures(rom)
+    if structs is None or not structs["scripts"]:
+        raise PascalUnlockError(
+            "no BIT 'I' (devinit) token or empty script table in this ROM")
+    if entry is None:
+        entry = structs["scripts"][0]
+
+    def _walk_all(img):
+        # nouveau nvbios_post runs every BIT 'I' script-table entry: walk
+        # all of them so coverage and the fuse gate see every script.
+        main = bip3_walk(img, entry, ram_group_count)
+        spans = list(main["spans"])
+        targets = set(main["targets"])
+        writes = list(main["writes"])
+        for s in structs["scripts"]:
+            if s == entry:
+                continue
+            sub = bip3_walk(img, s, ram_group_count)
+            spans.extend(sub["spans"])
+            targets |= sub["targets"]
+            writes.extend(sub["writes"])
+        return {"steps": main["steps"], "spans": _bip3_merge_spans(spans),
+                "targets": targets, "writes": writes,
+                "histogram": main["histogram"]}
+
+    walk = _walk_all(bytes(rom))
+    if not walk["steps"]:
+        raise PascalUnlockError("script decode produced zero steps")
+    fuse_baseline = pascal_unlock_fuse_baseline(walk["writes"])
+    violations = pascal_unlock_fuse_gate(walk["writes"], fuse_baseline)
+    if violations:
+        raise PascalUnlockError("stock script already violates the fuse "
+                                "gate: " + "; ".join(violations))
+
+    # Entry stub: follow JUMP chains to the first real CALL and redirect
+    # that CALL to the payload. Each chunk seam is CALL next + DONE; the last
+    # seam CALLs the original CALL target so its DONE returns to entry+3 and
+    # the rest of the stock stub runs unchanged. This guarantees zero-sense
+    # executes before stock devinit. Any other entry shape is refused.
+    entry_call = None
+    orig_entry_target = None
+    off = entry
+    for _ in range(64):
+        if off >= len(rom):
+            break
+        step, nxt = bip3_decode_step(bytes(rom), off, ram_group_count)
+        if step["op"] == 0x5B:
+            t = step["target"]
+            if t == 0 or t >= len(rom):
+                break
+            entry_call = off
+            orig_entry_target = t
+            break
+        elif step["op"] == 0x5C:
+            if step["target"] == 0 or step["target"] >= len(rom):
+                break
+            off = step["target"]
+            continue
+        else:
+            raise PascalUnlockError(
+                f"entry stub at {entry:#x} is not a CALL/JUMP chain "
+                f"(opcode {step['op']:#04x}); cannot guarantee the payload "
+                "runs before stock devinit")
+    if entry_call is None or entry_call + 3 > len(rom) or orig_entry_target is None:
+        raise PascalUnlockError(
+            "entry stub has no reachable CALL to redirect (unexpected geometry)")
+
+    payload = pascal_unlock_payload_bytes(stock)
+    max_off = max(e for _, e in walk["spans"])
+    hi = min(len(rom), max_off + 0x200)
+    runs = pascal_find_free_runs(bytes(rom), walk, entry, hi, min_len=8)
+    # prefer the largest runs; pack payload (+ joint/done overhead) into them.
+    # Split only on instruction boundaries: the seam inserts a 3-byte CALL +
+    # 1-byte DONE, so cutting mid-instruction would execute operand bytes as
+    # opcodes on hardware (payload uses ZM_REG / TIME / 0x58 sequence ops).
+    boundaries = []
+    boff = 0
+    while boff < len(payload):
+        step, nxt = bip3_decode_step(payload, boff, 1)
+        if step["kind"] not in ("write", "rmw", "delay"):
+            raise PascalUnlockError(
+                f"internal: unlock payload instruction {step['name']} at "
+                f"{boff:#x} is not a write/delay")
+        boff = nxt
+        if boff > len(payload):
+            raise PascalUnlockError(
+                "internal: unlock payload instruction overruns payload")
+        boundaries.append(boff)
+    runs.sort(key=lambda r: -(r[1] - r[0]))
+    placed = []
+    pos = 0
+    for start, end in runs:
+        if pos >= len(payload):
+            break
+        capacity = (end - start) - (4 if chunk_join else 0)
+        limit = min(pos + capacity, len(payload))
+        fit = [b for b in boundaries if pos < b <= limit]
+        if not fit:
+            continue
+        take_end = max(fit)
+        placed.append((start, payload[pos:take_end]))
+        pos = take_end
+    if pos < len(payload):
+        raise PascalUnlockError(
+            f"not enough free padding for the {len(payload)}-byte payload "
+            f"(placed {pos}; extend chunk search or free areas)")
+
+    # Write chunks. Connectors are CALL (0x5B) + DONE (0x71): the real PMU
+    # DEVINIT VM was observed to hang on a JUMP (0x5C) seam. The last chunk
+    # CALLs the displaced entry CALL target; its DONE returns to entry+3.
+    chunk_addrs = [start for start, _data in placed]
+    if any(a > 0xFFFF for a in chunk_addrs) or orig_entry_target > 0xFFFF:
+        raise PascalUnlockError(
+            "patch address exceeds the 16-bit BIP3 CALL/JUMP target range "
+            f"(chunks {[hex(a) for a in chunk_addrs]}, entry target {orig_entry_target:#x})")
+    patch_spans = []
+    for idx, (start, data) in enumerate(placed):
+        end = start + len(data)
+        patch_spans.append((start, end + 4))
+        rom[start:start + len(data)] = data
+        target = (chunk_addrs[idx + 1] if idx + 1 < len(placed)
+                  else orig_entry_target)
+        # CALL next chunk / target; the DONE after the CALL unwinds one frame.
+        # The real PMU DEVINIT VM was observed to hang on a JUMP (0x5C) seam.
+        rom[end] = 0x5B
+        rom[end + 1:end + 3] = target.to_bytes(2, "little")
+        rom[end + 3] = 0x71
+    rom[entry_call] = 0x5B
+    rom[entry_call + 1:entry_call + 3] = chunk_addrs[0].to_bytes(2, "little")
+
+    # checksum repair over the image chain (nvoc repair_image_checksums rule)
+    repaired = _pascal_repair_checksums(rom)
+
+    # re-decode + re-validate the finished image (all script-table entries)
+    walk2 = _walk_all(bytes(rom))
+    violations2 = pascal_unlock_fuse_gate(walk2["writes"], fuse_baseline)
+    if violations2:
+        raise PascalUnlockError("patched image failed re-validation: "
+                                + "; ".join(violations2))
+    hist2 = walk2["histogram"]
+    return bytes(rom), {
+        "entry": entry, "entry_call": entry_call,
+        "orig_entry_target": orig_entry_target,
+        "payload_len": len(payload), "chunks": placed,
+        "patch_spans": patch_spans,
+        "checksums_repaired": repaired,
+        "stock_steps": len(walk["steps"]), "patched_steps": len(walk2["steps"]),
+        "histogram": hist2,
+        "fuse_writes": [w for w in walk2["writes"]
+                        if PASCAL_FUSE_BASE <= w[1] <= PASCAL_FUSE_END],
+    }
+
+
+def _pascal_repair_checksums(rom):
+    """Per-image additive checksum repair (== 0 mod 256) over the legacy
+    image chain (nvoc vbios image_chain rule: legacy 55 AA -> EFI -> NPDS
+    successors; the patched devinit bytes live inside a chained image)."""
+    repaired = 0
+    curr = 0
+    for _ in range(16):
+        info = _prom_pcir_info_at(bytes(rom), curr, require_sig=(curr == 0))
+        if info is None:
+            break
+        ln = info["image_len"]
+        if ln and curr + ln <= len(rom):
+            s = (sum(rom[curr:curr + ln]) - rom[curr + ln - 1]) & 0xFF
+            want = (-s) & 0xFF
+            if rom[curr + ln - 1] != want:
+                rom[curr + ln - 1] = want
+                repaired += 1
+        if info["code_type"] == 0xE0 or ln == 0:
+            break
+        curr += ln
+    return repaired
+
+
+# --- trailer / oracle 车道（vbios= 镜像交付用） --------------------------------
+
+PASCAL_UNLOCK_TRAILER_LEN = 48  # 3 x 16 B 槽（H0 / H1 / H1'，GP104/GP106 实测）
+
+
+def pascal_find_trailer(rom, walk, entry):
+    """脚本主体后的 48 B 尾部（H0/H1 校验值）定位。
+
+    启发式：脚本最大覆盖偏移之后，跳过 0x71 padding，紧接的 48 B 密集块
+    即尾部候选（PR #653：0xd27d 处 48 B，容器终于 0xd2ad）。真机首跑可
+    --trailer-offset 覆盖。
+    """
+    max_off = max((e for _, e in walk["spans"]), default=0)
+    i = max_off
+    n = len(rom)
+    while i < n and rom[i] == 0x71:
+        i += 1
+    if i + PASCAL_UNLOCK_TRAILER_LEN > n:
+        return None
+    blk = rom[i:i + PASCAL_UNLOCK_TRAILER_LEN]
+    if all(b == 0 for b in blk) or all(b == 0x71 for b in blk):
+        return None  # 全零/全 padding 不是尾部
+    return i
+
+
+def pascal_walk_all_scripts(rom, entry, ram_group_count):
+    """Union walk over all BIT 'I' scripts (script table + unknown script)."""
+    structs = pascal_devinit_structures(rom)
+    if structs is None or not structs["scripts"]:
+        raise PascalUnlockError("no BIT 'I' (devinit) script table")
+    main = bip3_walk(rom, entry, ram_group_count)
+    spans = list(main["spans"])
+    targets = set(main["targets"])
+    writes = list(main["writes"])
+    for s in structs["scripts"]:
+        if s == entry:
+            continue
+        sub = bip3_walk(rom, s, ram_group_count)
+        spans.extend(sub["spans"])
+        targets |= sub["targets"]
+        writes.extend(sub["writes"])
+    return {"steps": main["steps"], "spans": _bip3_merge_spans(spans),
+            "targets": targets, "writes": writes,
+            "histogram": main["histogram"]}
+
+
+def _pascal_validate_trailer_location(candidate, trailer_off, pmu_plan,
+                                      patch_spans):
+    """The 48 B trailer must be inside the uploaded boot-scripts blob and
+    must not overlap any patch span."""
+    t = trailer_off
+    if t < 0 or t + PASCAL_UNLOCK_TRAILER_LEN > len(candidate):
+        raise PascalUnlockError(f"trailer offset {t:#x} out of range")
+    if not _pascal_pmu_contains(pmu_plan, t, PASCAL_UNLOCK_TRAILER_LEN):
+        raise PascalUnlockError(
+            f"trailer {t:#x}..{t + PASCAL_UNLOCK_TRAILER_LEN:#x} is outside the "
+            f"uploaded boot-scripts blob {pmu_plan['scripts_addr']:#x}.."
+            f"{pmu_plan['scripts_addr'] + pmu_plan['scripts_len']:#x}")
+    for s, e in patch_spans:
+        if t < e and s < t + PASCAL_UNLOCK_TRAILER_LEN:
+            raise PascalUnlockError(
+                f"trailer {t:#x}..{t + PASCAL_UNLOCK_TRAILER_LEN:#x} overlaps "
+                f"patch span {s:#x}..{e:#x}")
+    blk = candidate[t:t + PASCAL_UNLOCK_TRAILER_LEN]
+    if all(b == 0 for b in blk) or all(b == 0x71 for b in blk):
+        raise PascalUnlockError("trailer block is all-zero/all-0x71 padding")
+
+
+def _pascal_build_final_image(candidate, trailer_off, h0, h1, entry, rgc,
+                              entry_call, patch_spans):
+    """Write captured H0/H1 into trailer slots 0/1/2, repair checksums and
+    re-validate walk + fuse gate + PMU upload plan (parity with Rust)."""
+    final_img = pascal_make_image_variant(candidate, trailer_off, "final", h0, h1)
+    cand_walk = pascal_walk_all_scripts(candidate, entry, rgc)
+    baseline = pascal_unlock_fuse_baseline(cand_walk["writes"])
+    walk2 = pascal_walk_all_scripts(final_img, entry, rgc)
+    viol = pascal_unlock_fuse_gate(walk2["writes"], baseline)
+    if viol:
+        raise PascalUnlockError("final image failed fuse gate: " + "; ".join(viol))
+    final_plan = _pascal_pmu_plan(final_img, entry)
+    if not _pascal_pmu_contains(final_plan, entry_call, 3):
+        raise PascalUnlockError("final image entry CALL outside uploaded boot-scripts blob")
+    for s, e in patch_spans:
+        if not _pascal_pmu_contains(final_plan, s, e - s):
+            raise PascalUnlockError(
+                f"final image patch span {s:#x}..{e:#x} outside uploaded boot-scripts blob")
+    return final_img, final_plan
+
+
+def pascal_make_image_variant(rom_patched, trailer_off, mode, h0=None, h1=None):
+    """oracle 三态镜像构造（镜像车道专用）。
+
+    - calib：尾部三槽全部写坏（快速拒绝，脚本不跑；GP106 实测 0.31:0xffff:
+      2780，0.04-0.08 s）——用于定位 PMU DMEM 里的检查值槽位；
+    - probe：恢复 stock 尾部（补丁脚本算出的 H 与 stock 不符 → 拒，但新算
+      值落在同一 DMEM 槽位）；
+    - final：把 probe 捕获的 h0/h1 写入槽 0/1/2（PR #653：final 镜像把
+      0x4e0 捕获值同时用于其余两槽）。
+    """
+    rom = bytearray(rom_patched)
+    t = trailer_off
+    if t is None or t < 0 or t + PASCAL_UNLOCK_TRAILER_LEN > len(rom):
+        raise PascalUnlockError(
+            f"trailer offset {t!r} is outside the image (len {len(rom):#x})")
+    if mode == "calib":
+        for i in range(PASCAL_UNLOCK_TRAILER_LEN):
+            rom[t + i] ^= 0xA5
+    elif mode == "probe":
+        pass  # 已是 stock 尾部（pascal_patch_image 不动尾部）
+    elif mode == "final":
+        if h0 is None or h1 is None or len(h0) != 16 or len(h1) != 16:
+            raise PascalUnlockError("final 需要 16 字节 h0/h1")
+        rom[t:t + 16] = h0
+        rom[t + 16:t + 32] = h1
+        rom[t + 32:t + 48] = h1
+    else:
+        raise PascalUnlockError(f"unknown oracle mode {mode!r}")
+    _pascal_repair_checksums(rom)
+    return bytes(rom)
+
+
+# --- PMU Falcon DMEM 端口读（oracle 检查值捕获） -------------------------------
+
+PASCAL_UNLOCK_PMU_BASE = 0x0010_A000
+PASCAL_UNLOCK_PMU_DMEMC = PASCAL_UNLOCK_PMU_BASE + 0x1C0
+PASCAL_UNLOCK_PMU_DMEMD = PASCAL_UNLOCK_PMU_BASE + 0x1C4
+
+
+def pmu_dmem_read(bar, start, length, *, addr_shift=0, aincr=0):
+    """经 Falcon DMEMC/DMEMD 数据端口读 PMU DMEM（只写端口指针寄存器）。
+
+    addr_shift：DMEMC 地址字段单位（0=字节 / 2=字；真机首跑用
+    --pmu-dmem-dump 对拍两种编码）。aincr：自增位候选（0 或 0x02000000，
+    与 IMEMC AINCR 同位）。逐 dword 写指针再读，避免依赖自增语义。
+    """
+    out = bytearray()
+    for off in range(start, start + length, 4):
+        bar.wr(PASCAL_UNLOCK_PMU_DMEMC, (off >> addr_shift) | aincr)
+        v = bar.rd(PASCAL_UNLOCK_PMU_DMEMD)
+        # Do not abort the window on a single scrub/poison word: after a
+        # probe refusal the DMEM window contains live app data, the BRSS
+        # marker and digests mixed with untouched DEAD5EC* scrub slots.
+        out.extend(v.to_bytes(4, "little"))
+    return bytes(out)
+
+
+def pmu_dmem_find(bar, pattern, window=(0x400, 0x800)):
+    """在 PMU DMEM 窗口搜 16 字节模式（oracle 槽位定位）。
+
+    依次尝试 (addr_shift, aincr) 编码组合，返回 (offset, encoding) 或
+    None。读回含 poison 的编码视为不可用。
+    """
+    for shift in (0, 2):
+        for aincr in (0, 0x0200_0000):
+            try:
+                blob = pmu_dmem_read(bar, window[0], window[1] - window[0],
+                                     addr_shift=shift, aincr=aincr)
+            except PascalUnlockError:
+                continue
+            idx = blob.find(pattern)
+            if idx >= 0:
+                return window[0] + idx, (shift, aincr)
+    return None, None
+
+
+# --- PMU DEVINIT upload/run（PR #653/#665 实际载具：nouveau gm200_devinit_post） ---
+#
+# Pascal BIT 'I' boot scripts（BIP3）由 PMU DEVINIT application（BIT 'p'
+# ucode type 0x04）解释执行；宿主 L0 直接写 EN_SW_OVERRIDE/OPT_* 会被 PLM
+# 拒绝。replay 车道必须把 app + BIT 'I' tables + boot scripts 上传到 PMU
+# 0x10a000 寄存器块，再触发执行并等待 mailbox bit 0x2000。BIP3 解码/walk 仍
+# 用于离线补丁与 FUSECTRL 白名单校验；不再用宿主 VM 代写 GPU 寄存器。
+
+PASCAL_UNLOCK_PMU_MAILBOX0 = PASCAL_UNLOCK_PMU_BASE + 0x040
+PASCAL_UNLOCK_PMU_CPUCTL = PASCAL_UNLOCK_PMU_BASE + 0x100
+PASCAL_UNLOCK_PMU_BOOTVEC = PASCAL_UNLOCK_PMU_BASE + 0x104
+PASCAL_UNLOCK_PMU_EXEC_CTL = PASCAL_UNLOCK_PMU_BASE + 0x10C
+PASCAL_UNLOCK_PMU_IMEMC = PASCAL_UNLOCK_PMU_BASE + 0x180
+PASCAL_UNLOCK_PMU_IMEMD = PASCAL_UNLOCK_PMU_BASE + 0x184
+PASCAL_UNLOCK_PMU_IMEM_OFFSET = PASCAL_UNLOCK_PMU_BASE + 0x188
+PASCAL_UNLOCK_PMU_SCTL = PASCAL_UNLOCK_PMU_BASE + 0x240
+PASCAL_UNLOCK_PMU_IMEM_PLM = PASCAL_UNLOCK_PMU_BASE + 0x280
+PASCAL_UNLOCK_PMU_CPLM = PASCAL_UNLOCK_PMU_BASE + 0x288
+PASCAL_UNLOCK_PMU_SCTL_PLM = PASCAL_UNLOCK_PMU_BASE + 0x298
+# NV_PPWR_FALCON_ENGINE: GP102..GP108 PMU PRI/Falcon reset (bit 0 hold,
+# cleared to release; closed driver _nv052252rm / Host XVE SW_RESET docs).
+PASCAL_UNLOCK_PMU_ENGINE_RESET = PASCAL_UNLOCK_PMU_BASE + 0x3C0
+
+
+def _pascal_bios_ctx(rom):
+    """(image0_size, delta) implementing nouveau nvbios_addr adjustment."""
+    info0 = _prom_pcir_info_at(rom, 0, require_sig=True)
+    image0_size = info0["image_len"] if info0 else 0
+    delta = 0
+    if info0 is not None and image0_size:
+        curr = 0
+        for i in range(16):
+            info = _prom_pcir_info_at(rom, curr, require_sig=(curr == 0))
+            if info is None:
+                break
+            if info["code_type"] == 0xE0:
+                delta = curr - image0_size
+                break
+            nxt = curr + info["image_len"]
+            if info["image_len"] == 0 or nxt >= len(rom):
+                break
+            curr = nxt
+    return image0_size, delta
+
+
+def _pascal_bios_phys(rom, ctx, addr):
+    image0_size, delta = ctx
+    a = addr
+    if delta and image0_size and addr >= image0_size:
+        a = addr + delta
+    if a < 0 or a >= len(rom):
+        raise PascalUnlockError(
+            f"ROM address {addr:#x} out of range (mapped {a:#x}, ROM {len(rom)} B)")
+    return a
+
+
+def _pascal_bios_rd(rom, ctx, addr, size):
+    p = _pascal_bios_phys(rom, ctx, addr)
+    if p + size > len(rom):
+        raise PascalUnlockError(f"ROM {size}-byte read OOB at {addr:#x}")
+    return int.from_bytes(rom[p:p + size], "little")
+
+
+def _pascal_bios_check_dwords(rom, ctx, addr, length):
+    i = 0
+    while i < length:
+        _pascal_bios_rd(rom, ctx, addr + i, 4)
+        i += 4
+
+
+def pascal_ramcfg_group_count(rom):
+    """nouveau nvbios_ramcfg_count: BIT 'M' token RAM config group count."""
+    ctx = _pascal_bios_ctx(rom)
+    for tid, rev, ln, off in pascal_bit_tokens(rom):
+        if tid != ord("M"):
+            continue
+        try:
+            if rev == 1 and ln >= 5:
+                v = _pascal_bios_rd(rom, ctx, off + 2, 1)
+            elif rev == 2 and ln >= 3:
+                v = _pascal_bios_rd(rom, ctx, off, 1)
+            else:
+                return None
+        except PascalUnlockError:
+            return None
+        return v if v else None
+    return None
+
+
+def _pascal_pmu_app(rom, ctx, app_type):
+    tok = None
+    for tid, rev, ln, off in pascal_bit_tokens(rom):
+        if tid == ord("p"):
+            tok = (rev, ln, off)
+            break
+    if tok is None:
+        raise PascalUnlockError("no BIT 'p' (PMU ucode) token")
+    rev, ln, off = tok
+    if rev != 2 or ln < 4:
+        raise PascalUnlockError(
+            f"BIT 'p' token version/length {rev}/{ln} unsupported (need v2, len>=4)")
+    tbl = _pascal_bios_rd(rom, ctx, off, 4)
+    if tbl == 0:
+        raise PascalUnlockError("BIT 'p' ucode table pointer is zero")
+    hdr = _pascal_bios_rd(rom, ctx, tbl + 1, 1)
+    stride = _pascal_bios_rd(rom, ctx, tbl + 2, 1)
+    cnt = _pascal_bios_rd(rom, ctx, tbl + 3, 1)
+    if hdr < 4 or stride < 6:
+        raise PascalUnlockError(
+            f"BIT 'p' ucode table header invalid (hdr={hdr}, stride={stride}, cnt={cnt})")
+    for idx in range(cnt):
+        e = tbl + hdr + idx * stride
+        if _pascal_bios_rd(rom, ctx, e, 1) != app_type:
+            continue
+        desc = _pascal_bios_rd(rom, ctx, e + 2, 4)
+        if desc == 0:
+            continue
+
+        def rd(o, _desc=desc):
+            return _pascal_bios_rd(rom, ctx, _desc + o, 4)
+
+        init_addr_pmu = rd(0x08)
+        args_addr_pmu = rd(0x0C)
+        boot_pmu_base = rd(0x10)
+        boot_rel_start = rd(0x18)
+        boot_rel_end = rd(0x1C)
+        if boot_rel_end < boot_rel_start:
+            raise PascalUnlockError(
+                f"PMU app {app_type:#04x}: boot end {boot_rel_end:#x} < "
+                f"start {boot_rel_start:#x}")
+        boot_size = boot_rel_end - boot_rel_start
+        boot_addr_pmu = (boot_pmu_base + boot_rel_start) & 0xFFFF_FFFF
+        boot_addr = desc + 0x30
+        code_addr = boot_addr + boot_size
+        code_addr_pmu = (boot_addr_pmu + boot_size) & 0xFFFF_FFFF
+        code_size = rd(0x20)
+        data_addr = boot_addr + rd(0x24)
+        data_addr_pmu = rd(0x28)
+        data_size = rd(0x2C)
+        for a, n in ((boot_addr, boot_size), (code_addr, code_size),
+                     (data_addr, data_size)):
+            _pascal_bios_check_dwords(rom, ctx, a, n)
+        return {
+            "app_type": app_type,
+            "boot_addr": boot_addr, "boot_size": boot_size,
+            "boot_addr_pmu": boot_addr_pmu,
+            "code_addr": code_addr, "code_size": code_size,
+            "code_addr_pmu": code_addr_pmu,
+            "data_addr": data_addr, "data_size": data_size,
+            "data_addr_pmu": data_addr_pmu,
+            "init_addr_pmu": init_addr_pmu, "args_addr_pmu": args_addr_pmu,
+        }
+    raise PascalUnlockError(
+        f"PMU ucode app type {app_type:#04x} not found in BIT 'p' table ({cnt} entries)")
+
+
+def _pascal_pmu_code_writes(length):
+    dwords = (length + 3) // 4
+    if dwords == 0:
+        return 1
+    n = 1 + dwords
+    n += (dwords + 63) // 64
+    rem = dwords % 64
+    if rem:
+        n += 64 - rem
+    return n
+
+
+def _pascal_pmu_data_writes(length):
+    return 1 + (length + 3) // 4
+
+
+def _pascal_pmu_upload_writes(app):
+    return (_pascal_pmu_code_writes(app["boot_size"])
+            + _pascal_pmu_code_writes(app["code_size"])
+            + _pascal_pmu_data_writes(app["data_size"])
+            + 3)
+
+
+def _pascal_pmu_plan(rom, entry):
+    ctx = _pascal_bios_ctx(rom)
+    itok = None
+    for tid, rev, ln, off in pascal_bit_tokens(rom):
+        if tid == ord("I"):
+            itok = (rev, ln, off)
+            break
+    if itok is None:
+        raise PascalUnlockError("no BIT 'I' token")
+    irev, ilen, ioff = itok
+    if irev != 1 or ilen < 0x1C:
+        raise PascalUnlockError(
+            f"BIT 'I' version/length {irev}/{ilen} unsupported "
+            "(need v1, len>=0x1c for PMU devinit)")
+    tables_addr = _pascal_bios_rd(rom, ctx, ioff + 0x14, 2)
+    tables_len = _pascal_bios_rd(rom, ctx, ioff + 0x16, 2)
+    scripts_addr = _pascal_bios_rd(rom, ctx, ioff + 0x18, 2)
+    scripts_len = _pascal_bios_rd(rom, ctx, ioff + 0x1A, 2)
+    if scripts_len == 0:
+        raise PascalUnlockError("BIT 'I' boot-scripts length is zero")
+    _pascal_bios_check_dwords(rom, ctx, tables_addr, tables_len)
+    _pascal_bios_check_dwords(rom, ctx, scripts_addr, scripts_len)
+    if not (scripts_addr <= entry < scripts_addr + scripts_len):
+        raise PascalUnlockError(
+            f"devinit entry {entry:#x} is outside the uploaded boot-scripts "
+            f"blob {scripts_addr:#x}..{scripts_addr + scripts_len:#x}")
+    app = _pascal_pmu_app(rom, ctx, 0x04)
+    try:
+        preos = _pascal_pmu_app(rom, ctx, 0x01)
+    except PascalUnlockError:
+        preos = None
+    devinit_writes = (_pascal_pmu_upload_writes(app) + 2
+                      + _pascal_pmu_data_writes(tables_len) + 2
+                      + _pascal_pmu_data_writes(scripts_len) + 1)
+    preos_writes = _pascal_pmu_upload_writes(preos) if preos else 0
+    return {
+        "app": app, "preos": preos, "ctx": ctx,
+        "tables_addr": tables_addr, "tables_len": tables_len,
+        "scripts_addr": scripts_addr, "scripts_len": scripts_len,
+        "devinit_writes": devinit_writes, "preos_writes": preos_writes,
+    }
+
+
+def _pascal_pmu_contains(plan, addr, length):
+    return (addr >= plan["scripts_addr"]
+            and addr + length <= plan["scripts_addr"] + plan["scripts_len"])
+
+
+PASCAL_UNLOCK_PMC_ENABLE = 0x0000_0200
+PASCAL_UNLOCK_PMC_ENABLE_PMU = 0x0000_2000
+
+
+def _pascal_pmu_scrub(v):
+    """Falcon reset scrub-fill patterns are DEAD5EC0..DEAD5ECF (0xdead5ec2
+    observed in DMEM), not firmware data."""
+    return (v & 0xFFFF_FFF0) == 0xDEAD_5EC0
+
+
+def _pascal_pmu_state_summary(bar):
+    """Read-only PMU state snapshot for failure messages; never raises."""
+    vals = []
+    for name, off in (
+        ("SCTL", PASCAL_UNLOCK_PMU_SCTL),
+        ("CPUCTL", PASCAL_UNLOCK_PMU_CPUCTL),
+        ("PMC_ENABLE", PASCAL_UNLOCK_PMC_ENABLE),
+        ("FALCON_ENGINE", PASCAL_UNLOCK_PMU_ENGINE_RESET),
+        ("IMEM_PLM", PASCAL_UNLOCK_PMU_IMEM_PLM),
+        ("CPLM", PASCAL_UNLOCK_PMU_CPLM),
+        ("SCTL_PLM", PASCAL_UNLOCK_PMU_SCTL_PLM),
+    ):
+        try:
+            vals.append(f"{name}={bar.rd(off):#010x}")
+        except Exception:
+            vals.append(f"{name}=?")
+    return " ".join(vals)
+
+
+def _pascal_pmu_dmem_rd32(bar, addr):
+    """Read one PMU DMEM dword via the Falcon data window. Bare address:
+    envytools DATA_INDEX bits 24/25 are auto-increment flags, not direction."""
+    bar.wr(PASCAL_UNLOCK_PMU_DMEMC, addr & 0xFFFFFFFF)
+    return bar.rd(PASCAL_UNLOCK_PMU_DMEMD)
+
+
+def _pascal_pmu_falcon_reset(bar):
+    """nouveau gm200_flcn_disable + gm200_flcn_enable for the PMU Falcon,
+    plus the Pascal GP102+ PRI reset (0x10a3c0 hold/release, closed driver
+    _nv052252rm / Host XVE SW_RESET docs).
+
+    The PMC pulse alone can report EXEC_CTL idle before the scrub starts on
+    real Pascal hardware, so wait for the PMC low phase, give the engine reset
+    a real hold/release with ten reads each, settle, and poll scrub until
+    three consecutive idle samples.  Runs before every app upload.
+    """
+    m = bar.rd(PASCAL_UNLOCK_PMU_BASE + 0x048)
+    if not _reg_readable(m) or _pascal_pmu_scrub(m):
+        raise PascalUnlockError(
+            f"PMU falcon 0x048 unreadable ({m:#010x}) - cannot reset PMU safely "
+            f"({_pascal_pmu_state_summary(bar)})")
+    bar.wr(PASCAL_UNLOCK_PMU_BASE + 0x048, m & ~0x3 & 0xFFFFFFFF)
+    bar.wr(PASCAL_UNLOCK_PMU_BASE + 0x014, 0xFFFFFFFF)
+    pmc = bar.rd(PASCAL_UNLOCK_PMC_ENABLE)
+    if not _reg_readable(pmc) or _pascal_pmu_scrub(pmc):
+        raise PascalUnlockError(
+            f"PMC_ENABLE unreadable ({pmc:#010x}) - cannot reset PMU safely")
+    # The PRI reset register is in the PMU clock domain: keep PMC_ENABLE.PMU
+    # set while toggling 0x10a3c0 (Host XVE SW_RESET leaves it set during the
+    # Falcon reset step).
+    if not (pmc & PASCAL_UNLOCK_PMC_ENABLE_PMU):
+        bar.wr(PASCAL_UNLOCK_PMC_ENABLE, pmc | PASCAL_UNLOCK_PMC_ENABLE_PMU)
+        up = False
+        for _ in range(1000):
+            if bar.rd(PASCAL_UNLOCK_PMC_ENABLE) & PASCAL_UNLOCK_PMC_ENABLE_PMU:
+                up = True
+                break
+            time.sleep(0.0001)
+        if not up:
+            raise PascalUnlockError(
+                f"PMU reset: PMC_ENABLE.PMU did not set within 100 ms "
+                f"({_pascal_pmu_state_summary(bar)})")
+    eng = bar.rd(PASCAL_UNLOCK_PMU_ENGINE_RESET)
+    if not _reg_readable(eng) or _pascal_pmu_scrub(eng):
+        raise PascalUnlockError(
+            f"PMU engine reset register 0x10a3c0 unreadable ({eng:#010x}) "
+            f"({_pascal_pmu_state_summary(bar)})")
+    bar.wr(PASCAL_UNLOCK_PMU_ENGINE_RESET, 1)
+    for _ in range(10):
+        bar.rd(PASCAL_UNLOCK_PMU_ENGINE_RESET)
+    time.sleep(0.001)
+    bar.wr(PASCAL_UNLOCK_PMU_ENGINE_RESET, 0)
+    for _ in range(10):
+        bar.rd(PASCAL_UNLOCK_PMU_ENGINE_RESET)
+    # nouveau gm200_flcn_disable/enable PMC pulse: clear (wait low), re-enable
+    # (wait high). This also starts the Falcon memory scrub.
+    bar.wr(PASCAL_UNLOCK_PMC_ENABLE,
+           bar.rd(PASCAL_UNLOCK_PMC_ENABLE) & ~PASCAL_UNLOCK_PMC_ENABLE_PMU & 0xFFFFFFFF)
+    pmc_low = False
+    for _ in range(1000):
+        if not (bar.rd(PASCAL_UNLOCK_PMC_ENABLE) & PASCAL_UNLOCK_PMC_ENABLE_PMU):
+            pmc_low = True
+            break
+        time.sleep(0.0001)
+    if not pmc_low:
+        raise PascalUnlockError(
+            f"PMU reset: PMC_ENABLE.PMU did not clear within 100 ms "
+            f"({_pascal_pmu_state_summary(bar)})")
+    time.sleep(0.001)
+    bar.wr(PASCAL_UNLOCK_PMC_ENABLE,
+           bar.rd(PASCAL_UNLOCK_PMC_ENABLE) | PASCAL_UNLOCK_PMC_ENABLE_PMU)
+    pmc_high = False
+    for _ in range(1000):
+        if bar.rd(PASCAL_UNLOCK_PMC_ENABLE) & PASCAL_UNLOCK_PMC_ENABLE_PMU:
+            pmc_high = True
+            break
+        time.sleep(0.0001)
+    if not pmc_high:
+        raise PascalUnlockError(
+            f"PMU reset: PMC_ENABLE.PMU did not set within 100 ms "
+            f"({_pascal_pmu_state_summary(bar)})")
+    time.sleep(0.001)
+    # nouveau gm200_flcn_reset_wait_mem_scrubbing: 0x040 mask 0 (read then
+    # write back unchanged), then poll 0x10c & 6 == 0.
+    s = bar.rd(PASCAL_UNLOCK_PMU_BASE + 0x040)
+    bar.wr(PASCAL_UNLOCK_PMU_BASE + 0x040, s)
+    idle = 0
+    scrubbed = False
+    for _ in range(1000):
+        v = bar.rd(PASCAL_UNLOCK_PMU_EXEC_CTL)
+        if not _reg_readable(v) or _pascal_pmu_scrub(v):
+            raise PascalUnlockError(
+                f"PMU EXEC_CTL unreadable during reset ({v:#010x})")
+        if not (v & 0x6):
+            idle += 1
+            if idle >= 3:
+                scrubbed = True
+                break
+        else:
+            idle = 0
+        time.sleep(0.0002)
+    if not scrubbed:
+        raise PascalUnlockError(
+            "PMU falcon reset timeout: EXEC_CTL & 6 != 0 after 200 ms scrub "
+            f"({_pascal_pmu_state_summary(bar)})")
+    time.sleep(0.005)
+    boot0 = bar.rd(0)
+    bar.wr(PASCAL_UNLOCK_PMU_BASE + 0x084, boot0 & 0xFFFFFFFF)
+
+
+def _pascal_pmu_upload_run(bar, rom, plan, *, run_preos=True,
+                           expect_refused=False):
+    ctx = plan["ctx"]
+
+    def code(pmu_addr, img, length, secure):
+        bar.wr(PASCAL_UNLOCK_PMU_IMEMC,
+               0x0100_0000 | (0x1000_0000 if secure else 0) | pmu_addr)
+        i = 0
+        while i < length:
+            if (i & 0xFF) == 0:
+                bar.wr(PASCAL_UNLOCK_PMU_IMEM_OFFSET,
+                       ((pmu_addr + i) & 0xFFFF_FFFF) >> 8)
+            bar.wr(PASCAL_UNLOCK_PMU_IMEMD,
+                   _pascal_bios_rd(rom, ctx, img + i, 4))
+            i += 4
+        while i & 0xFF:
+            bar.wr(PASCAL_UNLOCK_PMU_IMEMD, 0)
+            i += 4
+
+    def data(pmu_addr, img, length):
+        bar.wr(PASCAL_UNLOCK_PMU_DMEMC, 0x0100_0000 | pmu_addr)
+        i = 0
+        while i < length:
+            bar.wr(PASCAL_UNLOCK_PMU_DMEMD,
+                   _pascal_bios_rd(rom, ctx, img + i, 4))
+            i += 4
+
+    def args(argp, argi):
+        cur = _pascal_pmu_dmem_rd32(bar, argp)
+        if not _reg_readable(cur) or _pascal_pmu_scrub(cur):
+            raise PascalUnlockError(
+                f"PMU DMEMD poison in pmu_args at {argp:#x} ({cur:#010x}) - "
+                f"PMU port/state invalid or DMEM upload wiped by reset scrub "
+                f"({_pascal_pmu_state_summary(bar)})")
+        out = _pascal_pmu_dmem_rd32(bar, (cur + argi) & 0xFFFF_FFFF)
+        if not _reg_readable(out) or _pascal_pmu_scrub(out):
+            raise PascalUnlockError(
+                f"PMU DMEMD poison in pmu_args result at "
+                f"{(cur + argi) & 0xFFFF_FFFF:#x} ({out:#010x}) "
+                f"({_pascal_pmu_state_summary(bar)})")
+        return out
+
+    def execute(init_addr):
+        bar.wr(PASCAL_UNLOCK_PMU_BOOTVEC, init_addr)
+        bar.wr(PASCAL_UNLOCK_PMU_EXEC_CTL, 0)
+        bar.wr(PASCAL_UNLOCK_PMU_CPUCTL, 2)
+
+    app = plan["app"]
+    _pascal_pmu_falcon_reset(bar)
+    code(app["boot_addr_pmu"], app["boot_addr"], app["boot_size"], False)
+    code(app["code_addr_pmu"], app["code_addr"], app["code_size"], True)
+    data(app["data_addr_pmu"], app["data_addr"], app["data_size"])
+    # Read back the app's arguments word after the data upload. A scrub fill
+    # here means the upload did not land (late reset scrub / HS lockdown):
+    # fail before touching tables, scripts or the mailbox.
+    argp = (app["args_addr_pmu"] + 0x08) & 0xFFFF_FFFF
+    data_end = (app["data_addr_pmu"] + app["data_size"]) & 0xFFFF_FFFF
+    if app["data_addr_pmu"] <= argp and argp + 4 <= data_end:
+        off = argp - app["data_addr_pmu"]
+        expect = _pascal_bios_rd(rom, ctx, app["data_addr"] + off, 4)
+        got = _pascal_pmu_dmem_rd32(bar, argp)
+        if got != expect:
+            extra = (" (reset scrub fill: PMU reset/upload race or HS/lockdown)"
+                     if _pascal_pmu_scrub(got) else "")
+            raise PascalUnlockError(
+                f"PMU DMEM upload did not land at {argp:#x}: read {got:#010x}, "
+                f"expected {expect:#010x}{extra} "
+                f"({_pascal_pmu_state_summary(bar)})")
+    tables_pmu = args(argp, 0x08)
+    data(tables_pmu, plan["tables_addr"], plan["tables_len"])
+    scripts_pmu = args(argp, 0x10)
+    data(scripts_pmu, plan["scripts_addr"], plan["scripts_len"])
+    bar.wr(PASCAL_UNLOCK_PMU_MAILBOX0, 0x0000_5000)
+    execute(app["init_addr_pmu"])
+    mailbox = 0
+    done = False
+    # The patched final script performs the full stock DEVINIT (delay and
+    # condition-wait instructions); PR #665 saw per-run times around 2-3 s,
+    # so allow 10 s instead of cutting off a still-running script at 2 s.
+    for _ in range(10000):
+        mailbox = bar.rd(PASCAL_UNLOCK_PMU_MAILBOX0)
+        if not _reg_readable(mailbox) or mailbox == 0xDEAD_5EC2:
+            raise PascalUnlockError(
+                f"PMU mailbox0 read poison ({mailbox:#010x})")
+        if mailbox & 0x0000_2000:
+            done = True
+            break
+        time.sleep(0.001)
+    if not done:
+        raise PascalUnlockError(
+            f"PMU DEVINIT timeout: mailbox {PASCAL_UNLOCK_PMU_MAILBOX0:#x}="
+            f"{mailbox:#010x} (bit 0x2000 not set after 10000 ms)")
+    # PR #665: accepted scripts leave 0x40007007, refused scripts 0x7000.
+    # Both have bit 0x2000 set; do not pretend success and do not run PRE_OS
+    # after a refusal.
+    if mailbox == 0x00007000:
+        if expect_refused:
+            return {"mailbox": mailbox,
+                    "cpuctl": bar.rd(PASCAL_UNLOCK_PMU_CPUCTL),
+                    "preos_ran": False, "refused": True}
+        raise PascalUnlockError(
+            f"PMU DEVINIT refused the boot script (mailbox "
+            f"{PASCAL_UNLOCK_PMU_MAILBOX0:#x}={mailbox:#010x}) - read-back "
+            "would confirm stock state; no same-session retry")
+    preos_ran = False
+    if run_preos and plan["preos"] is not None:
+        pre = plan["preos"]
+        _pascal_pmu_falcon_reset(bar)
+        code(pre["boot_addr_pmu"], pre["boot_addr"], pre["boot_size"], False)
+        code(pre["code_addr_pmu"], pre["code_addr"], pre["code_size"], True)
+        data(pre["data_addr_pmu"], pre["data_addr"], pre["data_size"])
+        execute(pre["init_addr_pmu"])
+        preos_ran = True
+    return {"mailbox": mailbox,
+            "cpuctl": bar.rd(PASCAL_UNLOCK_PMU_CPUCTL),
+            "preos_ran": preos_ran, "refused": False}
+
+
+# --- 事务主体 ------------------------------------------------------------------
+
+PASCAL_UNLOCK_STATE_FILE = os.path.join(tempfile.gettempdir(),
+                                        "nvuu-pascal-unlock-state.json")
+
+
+def _pascal_hdmi_audio_unbind(devpath):
+    """PR #653 Linux method: unbind same-slot NVIDIA HDMI-audio functions
+    before the bus reset (snd_hda_intel must not hold them). Returns
+    [(bdf, driver)] for rebinding after the transaction."""
+    try:
+        slot = os.path.basename(os.path.realpath(devpath)).rsplit(".", 1)[0]
+        target = os.path.realpath(devpath)
+        names = sorted(os.listdir("/sys/bus/pci/devices"))
+    except OSError as e:
+        raise PascalUnlockError(f"cannot enumerate PCI devices: {e}")
+    bound = []
+    for name in names:
+        if not name.startswith(slot + "."):
+            continue
+        real = os.path.realpath(os.path.join("/sys/bus/pci/devices", name))
+        if real == target:
+            continue
+        try:
+            ven = open(os.path.join(real, "vendor")).read().strip().lower()
+            cls = open(os.path.join(real, "class")).read().strip().lower()
+        except OSError:
+            continue
+        if ven != "0x10de" or not cls.startswith("0x0403"):
+            continue
+        drv_link = os.path.join(real, "driver")
+        if not os.path.islink(drv_link):
+            continue
+        drv = os.path.basename(os.readlink(drv_link))
+        try:
+            with open(f"/sys/bus/pci/drivers/{drv}/unbind", "w") as f:
+                f.write(name)
+        except OSError as e:
+            raise PascalUnlockError(
+                f"cannot unbind HDMI audio {name} from {drv} before bus reset: {e}")
+        bound.append((name, drv))
+        print(f"  audio: unbound HDMI audio function {name} from {drv}")
+    return bound
+
+
+def _pascal_hdmi_audio_rebind(bound):
+    for name, drv in bound:
+        path = f"/sys/bus/pci/drivers/{drv}/bind"
+        try:
+            with open(path, "w") as f:
+                f.write(name)
+            print(f"  audio: rebound HDMI audio function {name} to {drv}")
+        except OSError as e:
+            print(f"  WARNING: could not rebind HDMI audio {name} to {drv}: {e}; "
+                  f"run: echo {name} > {path}", file=sys.stderr)
+
+
+def _pascal_state_write(state):
+    """Atomic 0600 state file (crash-recovery units/containers/modules)."""
+    try:
+        d = os.path.dirname(PASCAL_UNLOCK_STATE_FILE) or "."
+        fd, tmp = tempfile.mkstemp(prefix=".nvuu-pascal-", dir=d)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(state, f, indent=1)
+            os.replace(tmp, PASCAL_UNLOCK_STATE_FILE)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def _pascal_state_clear():
+    try:
+        os.unlink(PASCAL_UNLOCK_STATE_FILE)
+    except OSError:
+        pass
+
+
+def _pascal_state_read():
+    try:
+        fd = os.open(PASCAL_UNLOCK_STATE_FILE,
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _pascal_prom_rom(bar):
+    """PROM 现读 256 KiB 镜像（55 AA + PCIR 校验；不落盘）。
+
+    只把 badf* 解码毒值视为不可读：真实 VBIOS 内部的擦除/未用字本来就是
+    0xffffffff（GP102 86.02.39.00.01 有 5685 个，首个在 0x4ab4）。窗口
+    全 FF（BAR0 死）由 55 AA/PCIR 头校验兜底。
+    """
+    rom = bytearray()
+    for off in range(PROM_BASE, PROM_BASE + 0x40000, 4):
+        v = bar.rd(off)
+        if (v & 0xFFFF0000) == 0xBADF0000:
+            raise PascalUnlockError(
+                f"PROM read poison at {off:#010x} ({v:#010x}) - VBIOS 镜像不可读")
+        rom.extend(v.to_bytes(4, "little"))
+    rom = bytes(rom)
+    if rom[0:2] != b"\x55\xaa" or prom_pcir_info(rom, 0) is None:
+        raise PascalUnlockError(
+            "PROM 镜像头校验失败（55 AA / PCIR）- 不是可用的 256 KiB VBIOS")
+    return rom
+
+
+def _pascal_fmt(v):
+    return "?" if v is None else f"{v:#010x}"
+
+
+def _pascal_readback_verify(bar, die, plan, stock):
+    """读回即判据：EN_SW / OPT_TPC / STATUS / GPC_FS / 八影子 / FUSECTRL /
+    PTOP_SCRATCH1；任何 poison 读数都算 MISMATCH。"""
+    ok = True
+    checks = []
+
+    def check(name, got, want):
+        nonlocal ok
+        good = got == want
+        ok = ok and good
+        checks.append((name, got, want, good))
+
+    def check_ok(name, got, good):
+        nonlocal ok
+        ok = ok and good
+        checks.append((name, got, True, good))
+
+    check("EN_SW_OVERRIDE", bar.rd(PASCAL_UNLOCK_EN_SW), 1)
+    check("OPT_TPC_DISABLE", bar.rd(PASCAL_UNLOCK_OPT_TPC_DISABLE),
+          plan["expected_opt_tpc_disable"])
+    want_nv = plan.get("expected_opt_nvenc_disable")
+    if want_nv is not None:
+        check("OPT_NVENC_DISABLE", bar.rd(PASCAL_UNLOCK_OPT_NVENC_DISABLE), want_nv)
+    want_nv_st = plan.get("expected_status_nvenc")
+    if want_nv_st is not None:
+        check("STATUS_OPT_NVENC", bar.rd(PASCAL_UNLOCK_STATUS_OPT_NVENC), want_nv_st)
+    # GPC_FS lives in the PGRAPH aperture and reads BADF poison while
+    # PMC_ENABLE.PGRAPH (bit 12) is gated off. DEVINIT leaves PGRAPH off
+    # (PMC_ENABLE=0x40002121 on success), so verify GPC_FS later after the
+    # driver re-enables PGRAPH (the same false negative fixed in ssdiag).
+    pgraph_up = bool(bar.rd(PASCAL_UNLOCK_PMC_ENABLE) & 0x1000)
+    if not pgraph_up:
+        print("  readback: GPC_FS deferred while PMC_ENABLE.PGRAPH=0; "
+              "will verify after driver reload")
+    for g in range(len(die["widths"])):
+        want = plan["expected_status"][g]
+        check(f"STATUS_OPT_TPC_GPC{g}",
+              bar.rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g), want)
+        if pgraph_up:
+            want_fs = plan["expected_gpc_fs"][g]
+            check(f"GPC{g}_FS",
+                  bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608), want_fs)
+    for a in PASCAL_UNLOCK_SHADOWS:
+        got = bar.rd(a)
+        check(f"shadow {a:#x}", got, stock["shadows"][a])
+    ctrl = bar.rd(PASCAL_UNLOCK_FUSECTRL)
+    check_ok("FUSECTRL cmd-idle", ctrl,
+             _reg_readable(ctrl) and (ctrl & 0x3) == 0)
+    scratch = bar.rd(PASCAL_UNLOCK_PTOP_SCRATCH1)
+    check_ok("PTOP_SCRATCH1.DEVINIT_COMPLETED", scratch,
+             _reg_readable(scratch) and bool(scratch & 2))
+    for name, got, want, good in checks:
+        mark = green("OK") if good else red("MISMATCH")
+        gs = _pascal_fmt(got) if isinstance(got, int) else repr(got)
+        print(f"  readback {name:<34} = {gs}  want {want!r}  {mark}")
+    return ok
+
+
+def _pascal_open_nvidia_devices(bdf=None):
+    """open the /dev/nvidiaN node of the target card to trigger RM init.
+
+    The node is mapped from /proc/driver/nvidia/gpus/<bdf>/information
+    ("Device Minor: N"); with no BDF mapping and exactly one node it uses
+    that node, and with multiple nodes it refuses rather than initialising a
+    different GPU.
+    """
+    import glob
+    nodes = sorted(n for n in glob.glob("/dev/nvidia[0-9]*")
+                   if n[len("/dev/nvidia"):].isdigit())
+    if not nodes:
+        return False
+    target = None
+    if bdf:
+        want = bdf.strip().lower()
+        for info in glob.glob("/proc/driver/nvidia/gpus/*/information"):
+            gdir = os.path.basename(os.path.dirname(info))
+            if gdir.lower() != want:
+                continue
+            try:
+                with open(info) as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for line in text.splitlines():
+                if line.lower().startswith("device minor:"):
+                    try:
+                        minor = int(line.split(":", 1)[1].strip())
+                    except ValueError:
+                        minor = None
+                    if minor is not None:
+                        target = f"/dev/nvidia{minor}"
+                    break
+            break
+    if target is None:
+        if len(nodes) == 1:
+            target = nodes[0]
+        else:
+            print(f"  open: cannot map {bdf or 'target'} to one /dev/nvidiaN "
+                  f"({len(nodes)} nodes) - refusing", file=sys.stderr)
+            return False
+    if target not in nodes:
+        print(f"  open: target node {target} absent (nodes={nodes})", file=sys.stderr)
+        return False
+    try:
+        fd = os.open(target, os.O_RDONLY)
+        os.close(fd)
+    except OSError as e:
+        print(f"  open {target}: {e}")
+        return False
+    return True
+
+
+def _pascal_verify_sm(devpath, bdf, die, plan, stock):
+    """Final post-driver verification for the Pascal unlock (read-only).
+
+    Checks the live register readback (EN_SW_OVERRIDE=1, OPT_TPC_DISABLE=0,
+    per-GPC STATUS_OPT_TPC active count == plan, PTOP_SCRATCH1 bit1 set) and
+    CUDA/NVML SM/cores against the expected active TPC count. Returns True
+    only when every check passes.
+    """
+    ok = True
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError, OSError) as e:
+        print(f"  verify-sm FAILED: BAR0 unavailable ({e})", file=sys.stderr)
+        return False
+    try:
+        boot0 = bar.rd(0)
+        die2 = pascal_die_by_boot0(boot0)
+        if die2 is None or die2["die_id"] != die["die_id"]:
+            print(f"  verify-sm FAILED: PMC_BOOT_0 {boot0:#010x} is not {die['name']}",
+                  file=sys.stderr)
+            ok = False
+        live_active = 0
+        expected_active = 0
+        gpc_fs_unreadable = 0
+        for g, w in enumerate(die["widths"]):
+            mask = (1 << w) - 1
+            st = bar.rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g)
+            if not _reg_readable(st):
+                print(f"  verify-sm FAILED: STATUS_OPT_TPC_GPC{g}={st:#010x} poison",
+                      file=sys.stderr)
+                ok = False
+                continue
+            live_active += bin((st & mask) ^ mask).count("1")
+            expected_active += bin((plan["expected_status"][g] & mask) ^ mask).count("1")
+            gf = bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608)
+            if _reg_readable(gf):
+                want_fs = plan["expected_gpc_fs"][g]
+                if gf != want_fs:
+                    print(f"  verify-sm FAILED: GPC{g}_FS={gf:#010x} "
+                          f"want {want_fs:#010x}", file=sys.stderr)
+                    ok = False
+            else:
+                gpc_fs_unreadable += 1
+        if gpc_fs_unreadable:
+            print(f"  verify-sm WARNING: {gpc_fs_unreadable} GPC_FS read(s) "
+                  "unreadable (PGRAPH power-gated?) - rely on CUDA/NVML SM count")
+        en_sw = bar.rd(PASCAL_UNLOCK_EN_SW)
+        otd = bar.rd(PASCAL_UNLOCK_OPT_TPC_DISABLE)
+        want_otd = plan.get("expected_opt_tpc_disable", 0)
+        if en_sw != 1 or otd != want_otd:
+            print(f"  verify-sm FAILED: EN_SW_OVERRIDE={en_sw:#010x} "
+                  f"OPT_TPC_DISABLE={otd:#010x} (want 1 / {want_otd:#x})",
+                  file=sys.stderr)
+            ok = False
+        want_nv = plan.get("expected_opt_nvenc_disable")
+        if want_nv is not None:
+            nv = bar.rd(PASCAL_UNLOCK_OPT_NVENC_DISABLE)
+            if nv != want_nv:
+                print(f"  verify-sm FAILED: OPT_NVENC_DISABLE={nv:#010x} "
+                      f"want {want_nv:#x}", file=sys.stderr)
+                ok = False
+        want_nv_st = plan.get("expected_status_nvenc")
+        if want_nv_st is not None:
+            nvst = bar.rd(PASCAL_UNLOCK_STATUS_OPT_NVENC)
+            if nvst != want_nv_st:
+                print(f"  verify-sm FAILED: STATUS_OPT_NVENC={nvst:#010x} "
+                      f"want {want_nv_st:#x}", file=sys.stderr)
+                ok = False
+        scratch = bar.rd(PASCAL_UNLOCK_PTOP_SCRATCH1)
+        if not _reg_readable(scratch) or not (scratch & 2):
+            print(f"  verify-sm FAILED: PTOP_SCRATCH1={scratch:#010x} "
+                  "(DEVINIT_COMPLETED not set)", file=sys.stderr)
+            ok = False
+    finally:
+        try:
+            bar.close()
+        except Exception:  # noqa: BLE001
+            pass
+    print(f"  verify-sm: live TPC scan = {live_active} SM, plan expects "
+          f"{expected_active} SM")
+    if live_active != expected_active:
+        ok = False
+    sm, cores = _ovr_probe_cuda_nvml(bdf)
+    cps = 128  # Pascal GP102/GP104/GP106: 128 CUDA cores/SM (the allowlisted dies)
+    print(f"  CUDA MULTIPROCESSOR_COUNT = {sm}   NVML cores = {cores}   "
+          f"expected {expected_active} SM / {expected_active * cps} cores")
+    if sm is None or sm != expected_active:
+        ok = False
+    if cores is None or cores != expected_active * cps:
+        ok = False
+    xids = _ovr_dmesg_xid_lines(bdf)
+    if xids is None:
+        print("  Xid: dmesg unavailable (dmesg_restrict?) - check journalctl -k manually")
+    elif xids:
+        print(f"  Xid: {len(xids)} line(s) in dmesg (latest: {xids[-1][:160]})")
+        ok = False
+    else:
+        print("  Xid: 0 in dmesg")
+    print(f"  VERDICT: {'UNLOCKED (volatile override live)' if ok else 'NOT VERIFIED'}")
+    return ok
+
+
+def _run_pascal_unlock(devs, args):
+    """PR #653 GP106 易失开核事务（standalone WRITE MODE）。
+
+    replay 车道（默认）：quiesce → rmmod → 总线复位 → PTOP_SCRATCH1 冷断言
+    → PMU DEVINIT probe（补丁脚本+stock trailer，预期 0x7000 拒绝）→ 读 PMU
+    DMEM BRSS+0x24/+0x44 捕获 H0/H1 → 写入 final trailer 并复验 → 第二次
+    总线复位 → upload/run final 镜像（预期 0x40007007）→ 读回判据 →
+    modprobe → CUDA/NVML SM 数终验。零残留（复位/断电即回厂）。
+
+    vbios 车道（--delivery vbios）：补丁镜像经 /proc/driver/nvidia/registry
+    的 vbios= 二进制键注入（仅 proprietary nvidia.ko 580.x 实测消费；开核
+    模块 gpuReadVbiosOverrideRegkeys 在 615 仍是 NOT_SUPPORTED stub），
+    calib → probe → final 三轮 oracle。FUSECTRL 白名单在构建期与上传前复验
+    强制，表操作码按 nouveau 语义展开/拒绝、地址按 init_nvreg 规范化。
+    """
+    if len(devs) != 1:
+        print(f"REFUSED: --pascal-unlock needs exactly one card but {len(devs)} "
+              "matched - pass --bdf or --select", file=sys.stderr)
+        return 2
+    if not sys.platform.startswith("linux"):
+        print("REFUSED: --pascal-unlock（Linux 孪生）仅在 Linux 运行 - "
+              "Windows 用 ssdiag --pascal-unlock", file=sys.stderr)
+        return 2
+    bdf, devpath = devs[0]
+    delivery = getattr(args, "delivery", None) or "replay"
+    dry = bool(getattr(args, "dry_run", False))
+    rgc = getattr(args, "ram_group_count", None)
+    rgi = getattr(args, "ram_group", None)
+    if delivery not in ("replay", "vbios"):
+        print(f"REFUSED: --delivery 只接受 replay|vbios（得到 {delivery!r}）",
+              file=sys.stderr)
+        return 2
+
+    prev = _pascal_state_read()
+    if prev:
+        if not dry:
+            print(f"REFUSED: 前次运行留下崩溃状态 {PASCAL_UNLOCK_STATE_FILE}: "
+                  f"{json.dumps(prev)[:160]} - 先按 README 恢复并删除该文件再继续",
+                  file=sys.stderr)
+            return 2
+        print(f"  WARNING: 前次运行留下崩溃状态 {PASCAL_UNLOCK_STATE_FILE}: "
+              f"{json.dumps(prev)[:160]} - dry-run 不触碰状态文件", file=sys.stderr)
+
+    lock_fd = _ovr_acquire_lock()
+    if lock_fd is None:
+        print("REFUSED: 另一个事务持有 /run/nvidia-ovr.lock（单实例锁）",
+              file=sys.stderr)
+        return 2
+
+    services = _ForceDiagServices()
+    modules = sorted(_ovr_loaded_module_set())
+    state = {"bdf": bdf, "delivery": delivery, "stage": "init"}
+    rc = 2
+    bar = None
+    did_unload = False
+    unload_attempted = False
+    pmu_touched = False
+    audio_unbound = []
+    state_written = False
+
+    # 1. 身份/die 门 + stock 快照（读；任何拒绝都在写之前）
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError, Bar0StrictDevmem) as e:
+        print(f"REFUSED: BAR0 不可读（{e}）- 先卸载驱动或用 --force-diag 流程",
+              file=sys.stderr)
+        return 2
+    try:
+        boot0 = bar.rd(0)
+        fam, _ = family_of(boot0)
+        if fam != "pascal":
+            print(f"REFUSED: {bdf} 不是 Pascal（PMC_BOOT_0 {boot0:#010x}）",
+                  file=sys.stderr)
+            return 2
+        die = pascal_die_by_boot0(boot0)
+        if die is None:
+            print(f"REFUSED: {bdf} PMC_BOOT_0 {boot0:#010x} is not a known Pascal die",
+                  file=sys.stderr)
+            return 2
+        devid_s = _read(os.path.join(devpath, "device")) if devpath else ""
+        try:
+            devid = int(devid_s, 16)
+        except ValueError:
+            devid = None
+        if devid not in PASCAL_UNLOCK_EVIDENCE_IDS:
+            ids = ", ".join(f"10de:{d:04x}" for d in sorted(PASCAL_UNLOCK_EVIDENCE_IDS))
+            print(f"REFUSED: --pascal-unlock is pinned to the evidence-backed cards "
+                  f"{ids} (PR #653 GP106 1c02, PR #665 GP102 1b06, PR #630 GP104 1b81); "
+                  f"this card is 10de:{devid_s or '?'} - other SKUs need a fresh "
+                  "extraction + audit (changing a constant is not a validated port)",
+                  file=sys.stderr)
+            return 2
+        if PASCAL_UNLOCK_EVIDENCE_IDS[devid] != die["die_id"]:
+            print(f"REFUSED: 10de:{devid:04x} maps to die "
+                  f"0x{PASCAL_UNLOCK_EVIDENCE_IDS[devid]:03x} but PMC_BOOT_0 "
+                  f"{boot0:#010x} reads die 0x{die['die_id']:03x} - identity mismatch",
+                  file=sys.stderr)
+            return 2
+        print(f"{bdf}: {die['name']} (10de:{devid_s}) "
+              f"volatile TPC unlock (zero-sense, PR #653/#665) - delivery={delivery}"
+              f"{' (dry-run)' if dry else ''}")
+        stock = pascal_unlock_stock(bar, die)
+        print(f"  stock: EN_SW_OVERRIDE={_pascal_fmt(stock['en_sw'])}"
+              f" OPT_TPC_DISABLE={_pascal_fmt(stock['opt_tpc_disable'])}"
+              f" OPT_NVENC_DISABLE={_pascal_fmt(stock.get('opt_nvenc_disable'))}"
+              f" OPT_NVENC_DEFECTIVE={_pascal_fmt(stock.get('opt_nvenc_defective'))}"
+              f" STATUS_OPT_NVENC={_pascal_fmt(stock.get('status_opt_nvenc'))}"
+              f" STATUS_OPT_TPC={[hex(s) for s in stock['status_opt_tpc'] if s is not None]}")
+        print("  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof - "
+              "满载逐 SM 校验是持卡人责任（GP104 G2 IMEM 反例）")
+        plan = pascal_unlock_plan(die, stock)
+        print(f"  plan: release {plan['released_tpcs']} TPC -> "
+              f"STATUS_GPC0={plan['expected_status'][0]:#x} "
+              f"GPC0_FS={plan['expected_gpc_fs'][0]:#010x}; "
+              f"NVENC release mask {plan.get('nvenc_release', 0):#x} -> "
+              f"OPT_NVENC_DISABLE={_pascal_fmt(plan.get('expected_opt_nvenc_disable'))} "
+              f"STATUS_OPT_NVENC={_pascal_fmt(plan.get('expected_status_nvenc'))}")
+        if (stock.get('opt_nvenc_disable') or 0) & 0x3 and not plan.get('nvenc_release'):
+            print("  note: OPT_NVENC_DISABLE is nonzero but no NVENC bit is "
+                  "released (defect-marked or unreadable snapshot) - leaving "
+                  "NVENC untouched")
+        if plan["released_tpcs"] > 1 and not getattr(args, "force_multi_tpc", False):
+            print("REFUSED: 多于一只 TPC 被释放（可能缺陷 bin 卡）；"
+                  "--force-multi-tpc 显式放行", file=sys.stderr)
+            return 2
+
+        # 2. ROM 源 + 补丁镜像（离线；FUSECTRL 白名单构建期强制）
+        if args.rom:
+            with open(args.rom, "rb") as f:
+                rom = f.read()
+            if (len(rom) > 0x40000 or rom[0:2] != b"\x55\xaa"
+                    or prom_pcir_info(rom, 0) is None):
+                print(f"REFUSED: --rom {args.rom} 不是 55 AA/PCIR 镜像（或 > 256 KiB）",
+                      file=sys.stderr)
+                return 2
+            rom_sha = hashlib.sha256(rom).hexdigest()
+            print(f"  rom: {args.rom} ({len(rom)} B) sha256={rom_sha}")
+            try:
+                live = _pascal_prom_rom(bar)
+            except PascalUnlockError as e:
+                print(f"REFUSED: cannot compare --rom with live PROM ({e}) - "
+                      "ROM identity pin requires a live read-back match (fail-closed)",
+                      file=sys.stderr)
+                return 2
+            else:
+                live_sha = hashlib.sha256(live).hexdigest()
+                if live != rom:
+                    print(f"REFUSED: --rom sha256={rom_sha} != live PROM "
+                          f"sha256={live_sha} - ROM identity pin mismatch",
+                          file=sys.stderr)
+                    return 2
+                print(f"  rom: live PROM sha256={live_sha} MATCHES --rom")
+        else:
+            rom = _pascal_prom_rom(bar)
+            if len(rom) > 0x40000:
+                print(f"REFUSED: PROM image {len(rom)} B > 256 KiB", file=sys.stderr)
+                return 2
+            print(f"  rom: PROM 现读 {len(rom)} B（55 AA/PCIR OK；不落盘）"
+                  f" sha256={hashlib.sha256(rom).hexdigest()}")
+        rgc_used = rgc
+        if rgc_used is None:
+            rgc_used = pascal_ramcfg_group_count(rom) or 1
+            if rgc_used != 1:
+                print(f"  ramcfg: BIT 'M' RAM group count = {rgc_used} "
+                      "(override with --ram-group-count)")
+        patched, prep = pascal_patch_image(
+            rom, stock, ram_group_count=rgc_used,
+            entry=getattr(args, "devinit_entry", None))
+        print(f"  patch: entry {prep['entry']:#x} entry-call {prep['entry_call']:#x} "
+              f"(displaced target {prep['orig_entry_target']:#x}) "
+              f"payload {prep['payload_len']} B / {len(prep['chunks'])} chunk(s)；"
+              f"stock {prep['stock_steps']} steps -> patched {prep['patched_steps']}")
+        spans = " ".join(f"{s:#x}..{e:#x}" for s, e in prep["patch_spans"])
+        print(f"  patch chunks: {spans}")
+        top = " ".join(f"{k}={v}" for k, v in
+                       sorted(prep['histogram'].items(), key=lambda x: -x[1])[:8])
+        print(f"  histogram: {top}")
+        # PMU DEVINIT upload/run plan（PR #653/#665 实际载具）。全部离线校验；
+        # dry-run 在这里停止，不触碰设备。
+        try:
+            pmu_plan = _pascal_pmu_plan(patched, prep["entry"])
+        except PascalUnlockError as e:
+            print(f"REFUSED: PMU upload plan: {e}", file=sys.stderr)
+            return 2
+        if not _pascal_pmu_contains(pmu_plan, prep["entry_call"], 3):
+            print(f"REFUSED: patched entry CALL {prep['entry_call']:#x} is outside "
+                  f"the uploaded boot-scripts blob {pmu_plan['scripts_addr']:#x}.."
+                  f"{pmu_plan['scripts_addr'] + pmu_plan['scripts_len']:#x}",
+                  file=sys.stderr)
+            return 2
+        for s, e in prep["patch_spans"]:
+            if not _pascal_pmu_contains(pmu_plan, s, e - s):
+                print(f"REFUSED: patch span {s:#x}..{e:#x} is outside the uploaded "
+                      f"boot-scripts blob {pmu_plan['scripts_addr']:#x}.."
+                      f"{pmu_plan['scripts_addr'] + pmu_plan['scripts_len']:#x} - "
+                      "PMU would never execute it", file=sys.stderr)
+                return 2
+        app = pmu_plan["app"]
+        preos = pmu_plan["preos"]
+        print(f"  pmu: app 0x04 boot={app['boot_size']} B code={app['code_size']} B "
+              f"data={app['data_size']} B init_pmu={app['init_addr_pmu']:#x} "
+              f"args_pmu={app['args_addr_pmu']:#x}; tables={pmu_plan['tables_len']} B "
+              f"@{pmu_plan['tables_addr']:#x}; scripts={pmu_plan['scripts_len']} B "
+              f"@{pmu_plan['scripts_addr']:#x}; "
+              f"preos={('0x01 (' + str(preos['boot_size'] + preos['code_size'] + preos['data_size']) + ' B)') if preos else 'absent'}; "
+              f"upload writes devinit={pmu_plan['devinit_writes']} "
+              f"preos={pmu_plan['preos_writes']} "
+              f"total={pmu_plan['devinit_writes'] + pmu_plan['preos_writes']} "
+              "(writes only; falcon reset/read/poll not counted)")
+        # Trailer/oracle plan: replay must upload a probe image first because
+        # the PMU checks the 48 B trailer before running patched scripts.
+        trailer_off = getattr(args, "trailer_offset", None)
+        if trailer_off is None:
+            try:
+                all_walk = pascal_walk_all_scripts(patched, prep["entry"], rgc_used)
+                trailer_off = pascal_find_trailer(patched, all_walk, prep["entry"])
+            except PascalUnlockError as e:
+                print(f"REFUSED: trailer walk: {e}", file=sys.stderr)
+                return 2
+        if trailer_off is None:
+            print("REFUSED: 48 B trailer not located (pass --trailer-offset)",
+                  file=sys.stderr)
+            return 2
+        try:
+            _pascal_validate_trailer_location(patched, trailer_off, pmu_plan,
+                                              prep["patch_spans"])
+        except PascalUnlockError as e:
+            print(f"REFUSED: trailer location: {e}", file=sys.stderr)
+            return 2
+        stock_trailer = rom[trailer_off:trailer_off + PASCAL_UNLOCK_TRAILER_LEN]
+        print(f"  oracle: trailer @{trailer_off:#x} (48 B, stock {stock_trailer[:8].hex()}..); "
+              "replay uses SBR#1 probe (mailbox 0x7000) -> PMU DMEM BRSS+0x24/+0x44 "
+              "H0/H1 capture -> SBR#2 final upload")
+        if dry:
+            print("  dry-run: 计划验证完毕 - 无 GPU 写/复位（仅只读 BAR0 与状态检查）")
+            return 0
+
+        # 3. 静默 + 卸载 + 总线复位（ovr-race 单卡流程）
+        registry_path = "/proc/driver/nvidia/registry"
+        if delivery == "vbios" and modules and not os.path.exists(registry_path):
+            print("REFUSED: --delivery vbios needs proprietary nvidia.ko "
+                  "(/proc/driver/nvidia/registry missing while modules are loaded)",
+                  file=sys.stderr)
+            return 2
+        if modules:
+            if not _systemd_usable():
+                print("REFUSED: systemd 不可用 - 手动停 GPU 客户端/卸载 nvidia "
+                      "后重跑", file=sys.stderr)
+                return 2
+            _ovr_quiesce(devpath, services)
+            state_written = True
+            state.update({"units": list(services.stopped),
+                          "containers": [c[0] for c in services.stopped_containers],
+                          "modules": modules})
+            _pascal_state_write({**state, "stage": "unloaded",
+                                 "t": time.time()})
+            unload_attempted = True
+            ok, detail = _ovr_unload_modules(modules)
+            if not ok:
+                print(f"REFUSED: nvidia 模块未卸净：{detail}", file=sys.stderr)
+                return 2
+            did_unload = True
+            print("  unload-nvidia: ok")
+        else:
+            print("  driver not loaded - 直接使用当前状态（复位仍会执行）")
+
+        def _reset_and_reopen():
+            ok2, detail2 = _ovr_bus_reset(devpath)
+            if not ok2:
+                print(f"  bus-reset REFUSED: {detail2}", file=sys.stderr)
+                return None
+            print(f"  bus-reset: {detail2}")
+            _ovr_fix_pci_cmd(devpath)
+            bar2 = Bar0(devpath, force_diag=False)
+            scratch = bar2.rd(PASCAL_UNLOCK_PTOP_SCRATCH1)
+            if not _reg_readable(scratch):
+                print(f"REFUSED: PTOP_SCRATCH1 读取 poison ({scratch:#010x}) - BAR0 不可信",
+                      file=sys.stderr)
+                bar2.close()
+                return None
+            if scratch & 2:
+                print(f"REFUSED: PTOP_SCRATCH1={scratch:#x} DEVINIT_COMPLETED 未清 -"
+                      " 复位不彻底（PR #653：PMU 会跳脚本）；完全断电再来",
+                      file=sys.stderr)
+                bar2.close()
+                return None
+            en_sw = bar2.rd(PASCAL_UNLOCK_EN_SW)
+            if not _reg_readable(en_sw) or en_sw != 0:
+                print(f"REFUSED: 复位后 EN_SW_OVERRIDE={en_sw:#x}（非冷态或 poison）",
+                      file=sys.stderr)
+                bar2.close()
+                return None
+            return bar2
+
+        # PR #653 Linux method: remove/unbind the HDMI audio function before
+        # resetting the bus; rebind is done in finally.
+        try:
+            audio_unbound = _pascal_hdmi_audio_unbind(devpath)
+        except PascalUnlockError as e:
+            print(f"REFUSED: {e}", file=sys.stderr)
+            return 2
+        bar.close()
+        bar = None
+        state_written = True
+        _pascal_state_write({**state, "stage": "reset", "t": time.time()})
+        bar = _reset_and_reopen()
+        if bar is None:
+            return 2
+
+        rc = 1  # failure default: Ctrl-C/exception during replay must keep the state file
+        if delivery == "replay":
+            # 4a-1. PMU probe: patched script + stock trailer -> expected
+            # refusal 0x7000; computed H0/H1 stay in PMU DMEM at BRSS+0x24/+0x44.
+            _pascal_state_write({**state, "stage": "replay-probe", "t": time.time()})
+            pmu_touched = True
+            probe_rep = None
+            try:
+                probe_rep = _pascal_pmu_upload_run(
+                    bar, patched, pmu_plan, expect_refused=True)
+            except PascalUnlockError as e:
+                print(f"  pmu probe FAILED: {e}", file=sys.stderr)
+            if probe_rep is not None:
+                if probe_rep["mailbox"] != 0x00007000:
+                    print(f"  REFUSED: probe mailbox={probe_rep['mailbox']:#010x} "
+                          "!= expected refusal 0x7000 - unexpected PMU trailer "
+                          "behavior; aborting without final upload or read-back",
+                          file=sys.stderr)
+                    rc = 1
+                else:
+                    print(f"  oracle: probe upload refused as expected (mailbox="
+                          f"{probe_rep['mailbox']:#010x} CPUCTL="
+                          f"{probe_rep['cpuctl']:#010x}) - script did not run")
+                    found = _pascal_dmem_find_marker(bar)
+                    if found is None:
+                        print("  REFUSED: BRSS marker not found in PMU DMEM "
+                              "0x400..0x800 after probe refusal - cannot capture "
+                              "H0/H1 oracle", file=sys.stderr)
+                        rc = 1
+                    else:
+                        blob, base, enc, rel = found
+                        h0 = blob[rel + 0x24:rel + 0x34]
+                        h1 = blob[rel + 0x44:rel + 0x54]
+                        print(f"  oracle: BRSS @PMU DMEM {base + rel:#x} "
+                              f"(shift={enc[0]} aincr={enc[1]:#x}); H0 @ +0x24, "
+                              f"H1 @ +0x44")
+                        print(f"  oracle: h0={h0.hex()} h1={h1.hex()}")
+                        try:
+                            _pascal_validate_oracle_digests(h0, h1, stock_trailer)
+                            final_img, final_plan = _pascal_build_final_image(
+                                patched, trailer_off, h0, h1, prep["entry"],
+                                rgc_used, prep["entry_call"], prep["patch_spans"])
+                        except PascalUnlockError as e:
+                            print(f"  REFUSED: oracle/final image: {e}", file=sys.stderr)
+                            rc = 1
+                        else:
+                            # 4a-2. Reset #2 -> final image upload (trailer now
+                            # carries captured H0/H1), then optional PRE_OS.
+                            try:
+                                bar.close()
+                            except Exception:  # noqa: BLE001
+                                pass
+                            bar = None
+                            _pascal_state_write({**state,
+                                                 "stage": "replay-final-reset",
+                                                 "t": time.time()})
+                            bar = _reset_and_reopen()
+                            if bar is None:
+                                return 2
+                            _pascal_state_write({**state, "stage": "replay-final",
+                                                 "t": time.time()})
+                            try:
+                                rep = _pascal_pmu_upload_run(bar, final_img, final_plan)
+                            except PascalUnlockError as e:
+                                print(f"  pmu final DEVINIT FAILED: {e}", file=sys.stderr)
+                                rep = None
+                            if rep is not None:
+                                rc = 0
+                                print(f"  pmu: DEVINIT final upload/run OK: "
+                                      f"mailbox={rep['mailbox']:#010x} "
+                                      f"CPUCTL={rep['cpuctl']:#010x} "
+                                      f"preos={'ran' if rep['preos_ran'] else 'skipped'} "
+                                      f"upload_writes_devinit={final_plan['devinit_writes']} "
+                                      f"preos={final_plan['preos_writes']}")
+        else:
+            # 4b. vbios 车道：calib → probe → final（每轮复位+模块循环；
+            # 车道内每轮自行复位并重开 BAR0，先关掉主流程的映射）
+            try:
+                bar.close()
+            except Exception:  # noqa: BLE001
+                pass
+            bar = None
+            rc = _run_pascal_unlock_vbios(bdf, devpath, modules,
+                                          patched, prep, rom, args)
+
+        # 5. 读回判据（replay 车道；vbios 车道以 open 成功+轮内读回为准）
+        if rc == 0 and delivery == "replay":
+            if not _pascal_readback_verify(bar, die, plan, stock):
+                print(red("  READBACK MISMATCH - 读回是唯一判据；同会话不再重试"),
+                      file=sys.stderr)
+                _pascal_state_write({**state, "stage": "readback-failed",
+                                     "t": time.time()})
+                rc = 1
+            else:
+                print(green("  readback OK"))
+    finally:
+        if bar is not None:
+            try:
+                bar.close()
+            except Exception:  # noqa: BLE001
+                pass
+        # 6. 恢复：模块重载 + 服务复原（仅当本事务实际卸载/停服过）
+        if did_unload or (unload_attempted and modules):
+            if pmu_touched and rc != 0:
+                print("  WARNING: PMU was executed and the transaction failed - "
+                      "nvidia modules are left unloaded; fully power-cycle/reboot "
+                      "before loading the driver again (state file kept)", file=sys.stderr)
+            else:
+                try:
+                    _ovr_load_modules(modules)
+                except Exception as e:  # noqa: BLE001
+                    print(f"  module reload failed: {e}", file=sys.stderr)
+        if audio_unbound:
+            _pascal_hdmi_audio_rebind(audio_unbound)
+        if services.stopped or services.stopped_containers:
+            if not services.restore():
+                print("  WARNING: 服务恢复不完整 - 见上方日志", file=sys.stderr)
+        if state_written:
+            if rc == 0:
+                _pascal_state_clear()
+            else:
+                _pascal_state_write({**state, "stage": f"exit-{rc}",
+                                     "t": time.time()})
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+
+    if rc != 0:
+        return rc
+
+    # 7. 终验：原厂驱动接管后的 SM 数与寄存器读回（Pascal 专用核验）
+    time.sleep(2.0)
+    ok = _pascal_verify_sm(devpath, bdf, die, plan, stock)
+    return 0 if ok else 1
+
+
+def _bip3_kind_of(name):
+    for _nm, kind, _size in _BIP3_FIXED.values():
+        if _nm == name:
+            return kind
+    for _nm, kind, _h, _c, _e in _BIP3_VAR.values():
+        if _nm == name:
+            return kind
+    for _nm, _s in _BIP3_TABLE_FIXED.values():
+        if _nm == name:
+            return "table"
+    for _nm, _h, _c, _e in _BIP3_TABLE_VAR.values():
+        if _nm == name:
+            return "table"
+    if name in ("GENERIC_CONDITION", "RAM_RESTRICT_PLL"):
+        return "table"
+    return "?"
+
+
+def _pascal_dmem_find_marker(bar, enc=None, window=(0x400, 0x800)):
+    """Locate the VDE oracle marker 'BRSS' in PMU DMEM.
+
+    Returns (blob, blob_base, (shift, aincr), rel) or None. `rel` is the
+    marker offset inside blob; the computed digests sit at rel+0x24 (H0) and
+    rel+0x44 (H1), each 16 bytes. The slots are ROM-dependent and always move
+    with the marker: PR #665 GP102 BRSS 0x48c -> H0 0x4b0 / H1 0x4d0;
+    gp104-1bb1-p4000 BRSS 0x4bc -> H0 0x4e0 / H1 0x500.
+    """
+    encs = []
+    if enc is not None:
+        encs.append(enc)
+    for e in ((0, 0), (0, 0x0200_0000), (2, 0), (2, 0x0200_0000)):
+        if e not in encs:
+            encs.append(e)
+    for e in encs:
+        try:
+            blob = pmu_dmem_read(bar, window[0], window[1] - window[0],
+                                 addr_shift=e[0], aincr=e[1])
+        except PascalUnlockError:
+            continue
+        # Marker dword 0x42525353 appears as byte string "SSRB" in GP102
+        # 86.02.39.00.01 DMEM (0x48c); accept both byte orders.
+        rel = blob.find(b"BRSS")
+        if rel < 0:
+            rel = blob.find(b"SSRB")
+        if rel >= 0 and rel + 0x54 <= len(blob):
+            return blob, window[0], e, rel
+    return None
+
+
+def _pascal_validate_oracle_digests(h0, h1, stock_trailer):
+    """Refuse fill/poison/stale digests before building the final image."""
+    if len(h0) != 16 or len(h1) != 16:
+        raise PascalUnlockError("oracle digest wrong length")
+    for nm, v in (("H0", h0), ("H1", h1)):
+        if all(b in (0x00, 0xFF) for b in v):
+            raise PascalUnlockError(
+                f"oracle {nm} is fill ({v.hex()}) - PMU DMEM port/layout wrong")
+        if len(v) == 16 and all((int.from_bytes(v[i:i+4], "little") & 0xFFFF_FFF0)
+                                == 0xDEAD_5EC0 for i in range(0, 16, 4)):
+            raise PascalUnlockError(
+                f"oracle {nm} is Falcon reset scrub ({v.hex()}) - PMU upload/read wrong")
+    if h0 == stock_trailer[0:16]:
+        raise PascalUnlockError(
+            "captured H0 equals the stock trailer slot - probe image digest did not change")
+    if h1 == stock_trailer[16:32] or h1 == stock_trailer[32:48]:
+        raise PascalUnlockError(
+            "captured H1 equals a stock trailer slot - probe image digest did not change")
+    if h0 == h1:
+        raise PascalUnlockError(
+            "captured H0 == H1 - unexpected VDE digest layout; refusing")
+
+
+def _run_pascal_unlock_vbios(bdf, devpath, modules, patched, prep, rom,
+                             args):
+    """vbios= 注册表键车道：calib → probe → final 三轮 oracle。
+
+    每轮：卸净当前模块 → 总线复位 → modprobe nvidia（暴露
+    /proc/driver/nvidia/registry，未 open 前不触发 RM init）→ O_WRONLY 写
+    vbios= 并读回确认 → 加载其余栈 → 冷态断言（PTOP_SCRATCH1 bit1=0,
+    EN_SW_OVERRIDE=0）→ open 目标卡节点触发 RM 消费镜像 → 观察结果 / 经
+    BRSS 标记读 PMU DMEM（H0=BRSS+0x24, H1=BRSS+0x44）。仅 proprietary
+    nvidia.ko（580.x）。
+    """
+    import glob
+    registry = "/proc/driver/nvidia/registry"
+    rgc = getattr(args, "ram_group_count", None) or pascal_ramcfg_group_count(rom) or 1
+    trailer_off = getattr(args, "trailer_offset", None)
+    if trailer_off is None:
+        trailer_off = pascal_find_trailer(
+            patched, pascal_walk_all_scripts(patched, prep["entry"], rgc), prep["entry"])
+    if trailer_off is None or trailer_off + PASCAL_UNLOCK_TRAILER_LEN > len(patched):
+        print("REFUSED: 48 B 尾部定位失败 - --trailer-offset 显式指定",
+              file=sys.stderr)
+        return 2
+    stock_trailer = rom[trailer_off:trailer_off + PASCAL_UNLOCK_TRAILER_LEN]
+    print(f"  trailer: {trailer_off:#x}（48 B / 3 槽；stock "
+          f"{stock_trailer[:8].hex()}…）")
+
+    def inject(img, label):
+        if not os.path.exists(registry):
+            raise PascalUnlockError(
+                f"/proc/driver/nvidia/registry missing before {label} injection "
+                "(proprietary nvidia.ko required)")
+        payload = b"vbios=" + img
+        fd = os.open(registry, os.O_WRONLY)
+        try:
+            n = os.write(fd, payload)
+        finally:
+            os.close(fd)
+        if n != len(payload):
+            raise PascalUnlockError(
+                f"short write to {registry}: {n}/{len(payload)} B")
+        try:
+            with open(registry, "rb") as f:
+                rb = f.read(65536)
+        except OSError as e:
+            raise PascalUnlockError(f"registry read-back failed: {e}")
+        if b"vbios" not in rb:
+            raise PascalUnlockError(
+                "registry read-back does not mention vbios - override not latched")
+        print(f"  {label}: vbios= injected {len(payload)} B (registry read-back OK)")
+
+    def round_cycle(img, label):
+        """一轮 oracle：卸模块 → 复位 → modprobe nvidia → 注入 → 加载栈 →
+        冷态断言 → open 目标卡 → 返回 (opened, bar_with_dmem_access)."""
+        cur = sorted(_ovr_loaded_module_set())
+        if cur:
+            ok_u, det_u = _ovr_unload_modules(cur)
+            if not ok_u:
+                print(f"  {label}: unload FAILED: {det_u}", file=sys.stderr)
+                return None, None
+        ok2, detail2 = _ovr_bus_reset(devpath)
+        if not ok2:
+            print(f"  {label}: bus-reset REFUSED: {detail2}", file=sys.stderr)
+            return None, None
+        _ovr_fix_pci_cmd(devpath)
+        ok_l, loaded = _ovr_load_modules(["nvidia"])
+        if not ok_l:
+            print(f"  {label}: modprobe nvidia FAILED - loaded={sorted(loaded)}",
+                  file=sys.stderr)
+            return None, None
+        try:
+            inject(img, label)
+        except PascalUnlockError as e:
+            print(f"  {label}: {e}", file=sys.stderr)
+            return None, None
+        if modules:
+            ok_l2, loaded2 = _ovr_load_modules(modules)
+            if not ok_l2:
+                print(f"  {label}: modprobe stack FAILED - loaded={sorted(loaded2)}",
+                      file=sys.stderr)
+                return None, None
+        # cold handoff assertion before any open (failed open leaves SCRATCH1=2)
+        try:
+            pre = Bar0(devpath, force_diag=False)
+        except (PermissionError, RuntimeError, Bar0StrictDevmem) as e:
+            print(f"  {label}: WARNING cannot pre-check BAR0 ({e}) - continuing",
+                  file=sys.stderr)
+        else:
+            try:
+                scratch = pre.rd(PASCAL_UNLOCK_PTOP_SCRATCH1)
+                en_sw = pre.rd(PASCAL_UNLOCK_EN_SW)
+                if not _reg_readable(scratch) or (scratch & 2) or en_sw != 0:
+                    print(f"  {label}: REFUSED pre-open state PTOP_SCRATCH1={scratch:#x} "
+                          f"EN_SW_OVERRIDE={en_sw:#x} - not cold "
+                          "(a failed open leaves SCRATCH1=2)", file=sys.stderr)
+                    return None, None
+            finally:
+                pre.close()
+        if not glob.glob("/dev/nvidia[0-9]*"):
+            print(f"  {label}: no /dev/nvidiaN node after modprobe nvidia - "
+                  "cannot trigger RM init", file=sys.stderr)
+            return None, None
+        opened = _pascal_open_nvidia_devices(bdf)
+        print(f"  {label}: open {'OK' if opened else 'REFUSED（预期路径：校验不过）'}")
+        try:
+            bar = Bar0(devpath, force_diag=False)
+        except (PermissionError, RuntimeError, Bar0StrictDevmem):
+            bar = None
+        return opened, bar
+
+    # calib：坏尾部 → 快速拒绝 → 校准 DMEM 端口编码 + BRSS 标记位置
+    calib = pascal_make_image_variant(patched, trailer_off, "calib")
+    opened, cbar = round_cycle(calib, "calib")
+    enc = None
+    if cbar is None:
+        print("  calib: no BAR0/DMEM access after calib round - aborting",
+              file=sys.stderr)
+        return 2
+    try:
+        if opened:
+            print("  calib: open 成功（意外 - 本卡尾部可能不被校验？中止，勿重试）",
+                  file=sys.stderr)
+            return 2
+        res = _pascal_dmem_find_marker(cbar)
+        if res is not None:
+            _blob, base, enc, rel = res
+            print(f"  calib: BRSS marker @PMU DMEM {base + rel:#x} "
+                  f"（shift={enc[0]} aincr={enc[1]:#x}）")
+        else:
+            print("  calib: BRSS marker not in 0x400..0x800 (will retry in probe)",
+                  file=sys.stderr)
+    finally:
+        cbar.close()
+
+    # probe：stock 尾部 + 补丁脚本 → 拒（H 不匹配）→ 从 BRSS 标记捕获新算值
+    probe = pascal_make_image_variant(patched, trailer_off, "probe")
+    opened, pbar = round_cycle(probe, "probe")
+    if pbar is None:
+        print("  probe: no BAR0/DMEM access after probe round - aborting",
+              file=sys.stderr)
+        return 2
+    try:
+        if opened:
+            print("  probe: open 成功（意外 - 补丁脚本未改变 H？中止）",
+                  file=sys.stderr)
+            return 2
+        res = _pascal_dmem_find_marker(pbar, enc)
+        if res is None:
+            print("  probe: BRSS marker not found in PMU DMEM 0x400..0x800 - "
+                  "use --pmu-dmem-dump to calibrate; zero writes", file=sys.stderr)
+            return 2
+        blob, base, enc, rel = res
+        h0 = blob[rel + 0x24:rel + 0x34]
+        h1 = blob[rel + 0x44:rel + 0x54]
+        print(f"  probe: BRSS @{base + rel:#x} h0={h0.hex()} h1={h1.hex()}")
+        try:
+            _pascal_validate_oracle_digests(h0, h1, stock_trailer)
+        except PascalUnlockError as e:
+            print(f"  probe: {e}", file=sys.stderr)
+            return 2
+    finally:
+        pbar.close()
+
+    # final：捕获值入槽 → open 应成功
+    final = pascal_make_image_variant(patched, trailer_off, "final",
+                                      h0=h0, h1=h1)
+    opened, fbar = round_cycle(final, "final")
+    if fbar is not None:
+        fbar.close()
+    if not opened:
+        print("  final: open 失败 - 捕获值未过检（读回为准；同会话不再重试）",
+              file=sys.stderr)
+        return 1
+    print(green("  final: open OK - RM 已按补丁镜像跑 devinit"))
+    return 0
+
+
+def _run_pmu_dmem_dump(devs, spec):
+    """READ-ONLY：PMU DMEM 端口读调试（oracle 槽位校准，Pascal only）。
+
+    两种地址编码（字节/字）各打一遍 hex dump；含 poison 的编码标记跳过。
+    仅写 Falcon 数据端口指针寄存器（DMEMC），不写任何其他寄存器。
+    """
+    if len(devs) != 1:
+        print(f"REFUSED: --pmu-dmem-dump needs exactly one card (--bdf/--select)",
+              file=sys.stderr)
+        return 2
+    try:
+        a, b = spec.split("-", 1)
+        start, end = int(a, 16), int(b, 16)
+    except ValueError:
+        print(f"bad --pmu-dmem-dump {spec!r}: hex A-B word range (e.g. 0x400-0x600)",
+              file=sys.stderr)
+        return 2
+    if not (0 <= start < end <= 0x10000) or (end - start) > 0x4000:
+        print(f"bad --pmu-dmem-dump {spec!r}: require 0 <= A < B <= 0x10000 "
+              "and B-A <= 0x4000", file=sys.stderr)
+        return 2
+    bdf, devpath = devs[0]
+    try:
+        bar = Bar0(devpath, force_diag=False)
+    except (PermissionError, RuntimeError, Bar0StrictDevmem) as e:
+        print(f"REFUSED: BAR0 unavailable ({e})", file=sys.stderr)
+        return 2
+    try:
+        boot0 = bar.rd(0)
+        if pascal_die_by_boot0(boot0) is None:
+            print(f"REFUSED: --pmu-dmem-dump is Pascal-only (PMC_BOOT_0 "
+                  f"{boot0:#010x})", file=sys.stderr)
+            return 2
+        print(f"{bdf}: PMU DMEM dump {start:#x}..{end:#x} (read-only, port pointer only)")
+        for shift in (0, 2):
+            for aincr in (0, 0x0200_0000):
+                print(f"  --- encoding shift={shift} aincr={aincr:#x} ---")
+                try:
+                    blob = pmu_dmem_read(bar, start, end - start,
+                                         addr_shift=shift, aincr=aincr)
+                except PascalUnlockError as e:
+                    print(f"  unreadable: {e}")
+                    continue
+                for i in range(0, len(blob), 16):
+                    chunk = blob[i:i + 16]
+                    print(f"  {start + i:04x}  " + chunk.hex(' '))
+    finally:
+        bar.close()
+    return 0
 
 
 def fuse_window_base(fam):
-    """Turing/Pascal keep the live option bank at 0x21000; GA100+ at 0x820000."""
-    if fam in ("turing", "pascal"):
+    """Turing/Pascal/Maxwell keep the live option bank at 0x21000; GA100+ at 0x820000.
+
+    Maxwell (GM10x/GM20x, families maxwell/maxwell2) shares the 0x21000
+    option-bank address space: nouveau's gm107 fuse driver reads
+    0x021100+addr on GM107..GP10x and the GM200 devinit tables reference
+    0x21c1c / 0x21c38+4i (same addresses as Pascal STATUS_OPT_GPC/TPC_GPC).
+    The Maxwell sweep is RAW ONLY: no Maxwell name catalog exists, so the
+    Pascal catalog names must not be applied to its values."""
+    if fam in ("turing", "pascal", "maxwell", "maxwell2"):
         return 0x0002_1000
     return 0x0082_0000
 
 
 def dump_fuse_window(bar, fam):
     """Read-only sweep of 0x820000..0x825fff (Turing: 0x21000..0x26ffc;
-    Pascal: NV_FUSE block 0x21000..0x21f54)."""
+    Pascal: NV_FUSE block 0x21000..0x21f54; Maxwell/maxwell2: raw
+    0x21000..0x21ffc sweep, no name catalog)."""
     BASE, END = 0x0082_0000, 0x0082_5FFC
     turing = fam == "turing"
     pascal = fam == "pascal"
-    if not (turing or pascal or fam in ("ampere", "ada", "hopper")
+    maxwell = fam in ("maxwell", "maxwell2")
+    if not (turing or pascal or maxwell or fam in ("ampere", "ada", "hopper")
             or fam.startswith("blackwell")):
         print(f"\n--- FUSE WINDOW SWEEP (read-only) {BASE:#010x}..{END + 3:#010x} ---")
         print("  skipped: the 0x820000 fuse/FEAT aperture is not mapped on this family")
@@ -9248,6 +12370,17 @@ def dump_fuse_window(bar, fam):
         print(f"\n--- FUSE WINDOW SWEEP (read-only) {base:#010x}..{end + 3:#010x} ---")
         print("  note: Pascal NV_FUSE block (704 named entries in the default scan); "
               "0x2100c FUSEWDATA is write-only and is not read")
+    elif maxwell:
+        # one 4 KiB option-bank page: 0x21000..0x21ffc, FUSEWDATA skipped
+        base, end = PASCAL_FUSE_BASE, PASCAL_FUSE_BASE + 0xFFC
+        scanned = (end - base) // 4 + 1 - 1
+        print(f"\n--- FUSE WINDOW SWEEP (read-only) {base:#010x}..{end + 3:#010x} ---")
+        print("  note: Maxwell NV_FUSE block RAW sweep (no Maxwell name catalog exists -")
+        print("        values are raw; the Pascal catalog names do NOT apply). 0x2100c is")
+        print("        skipped (FUSEWDATA write-only on Pascal; skipped to stay side-effect free).")
+        print("        Scout anchors (Pascal meanings, verify by read-back only):")
+        print("        0x21000 FUSECTRL, 0x21040 EN_SW_OVERRIDE, 0x21354 OPT_TPC_DISABLE,")
+        print("        0x21c1c STATUS_OPT_GPC, 0x21c38+4i STATUS_OPT_TPC_GPC")
     else:
         base = fuse_window_base(fam)
         end = base + (END - BASE)
@@ -9264,7 +12397,7 @@ def dump_fuse_window(bar, fam):
     hits = []
     priv_n = undec = swept = other = 0
     for off in range(base, end + 1, 4):
-        if pascal and off == PASCAL_FUSE_WRITE_ONLY:
+        if (pascal or maxwell) and off == PASCAL_FUSE_WRITE_ONLY:
             continue
         v = bar.rd(off)
         if v == 0:
@@ -12646,8 +15779,9 @@ def main():
     ap.add_argument("--rir-force", action="store_true", help="no-op continuation (default-on since 0.8.21)")
     ap.add_argument("--fuse-window", action="store_true",
                     help="READ-ONLY: sweep 0x820000..0x825fff (Turing 0x21000..0x26ffc; "
-                         "Pascal 0x21000..0x21f54) and print contiguous nonzero runs; "
-                         "badf words are kept/bucketed; Pascal skips write-only FUSEWDATA")
+                         "Pascal 0x21000..0x21f54; Maxwell/maxwell2 RAW 0x21000..0x21ffc, "
+                         "no name catalog) and print contiguous nonzero runs; "
+                         "badf words are kept/bucketed; Pascal/Maxwell skip write-only FUSEWDATA")
     ap.add_argument("--fuse-json", default=None, metavar="PATH",
                     help="write one JSON object per selected card (schema nvuu-ssdiag-fuse/1: "
                          "die, device id, PDI, row hash, rows, optional window sweep)")
@@ -12787,6 +15921,53 @@ def main():
                          "XVE_C_PLM (0x088ff8=0xffffffff), unloaded nvidia modules, and unbound "
                          "GPU; arms NV_XVE_RESET_CTRL (0x088700=0x00020002) and triggers parent "
                          "bridge reset_subordinate. Standalone")
+    ap.add_argument("--pascal-unlock", action="store_true",
+                    help="WRITE MODE (evidence-backed Pascal cards: GP106 10de:1c02 "
+                         "PR #653, GP102 10de:1b06 PR #665, GP104 10de:1b81 PR #630): volatile "
+                         "Row 0/1 zero-sense + EN_SW_OVERRIDE=1 + OPT_TPC_DISABLE=0 TPC unlock "
+                         "via a patched BIP3 devinit script (GP102 0x21 releases 2 TPCs and "
+                         "needs --force-multi-tpc). --delivery replay (default: PMU DEVINIT "
+                         "upload/run per nouveau gm200_devinit_post after quiesce+rmmod+SBR; "
+                         "automatic probe->capture->final trailer oracle via PMU DMEM, two "
+                         "bus resets, no reboot) or vbios (volatile vbios= registry key through "
+                         "proprietary nvidia.ko; calib/probe/final oracle). FUSECTRL whitelist "
+                         "(0x04000000/0x04000003/0) enforced at build AND re-validation before "
+                         "upload; FUSEWDATA/FUSEADDR/FUSETIME never written. Reset/power-cycle "
+                         "restores stock. Standalone")
+    ap.add_argument("--delivery", default=None, choices=["replay", "vbios"],
+                    help="with --pascal-unlock: replay = PMU DEVINIT upload/run after "
+                         "bus reset with automatic probe->capture->final trailer oracle "
+                         "(two resets, no restart; PR #653/#665); vbios = volatile "
+                         "vbios= registry image with the calib/probe/final trailer "
+                         "oracle (proprietary nvidia.ko only; open modules stub it)")
+    ap.add_argument("--rom", default=None, metavar="PATH",
+                    help="with --pascal-unlock: use this 256 KiB VBIOS dump instead "
+                         "of a live PROM read")
+    ap.add_argument("--devinit-entry", type=lambda x: int(x, 0), default=None,
+                    metavar="HEX",
+                    help="with --pascal-unlock: override the BIT 'I' main script "
+                         "entry offset (default: script table entry 0)")
+    ap.add_argument("--trailer-offset", type=lambda x: int(x, 0), default=None,
+                    metavar="HEX",
+                    help="with --pascal-unlock: override the 48-byte H0/H1 trailer "
+                         "offset (default: first dense block after the script extent, "
+                         "validated inside the uploaded boot-scripts blob)")
+    ap.add_argument("--ram-group-count", type=lambda x: int(x, 0), default=None,
+                    metavar="N",
+                    help="with --pascal-unlock: override the RAM_RESTRICT_ZM_REG_GROUP "
+                         "group count used for offline decode/patch (default: BIT 'M' "
+                         "ramcfg count, else 1)")
+    ap.add_argument("--ram-group", type=lambda x: int(x, 0), default=None, metavar="N",
+                    help="with --pascal-unlock: accepted for compatibility; the PMU "
+                         "executes the script natively, so the host no longer selects a "
+                         "RAM group index")
+    ap.add_argument("--force-multi-tpc", action="store_true",
+                    help="with --pascal-unlock: allow releasing more than one TPC "
+                         "(defective-bin risk; default refuses)")
+    ap.add_argument("--pmu-dmem-dump", default=None, metavar="A-B",
+                    help="READ-ONLY: dump PMU DMEM via the Falcon DMEMC/DMEMD port "
+                         "(both address encodings) for oracle-slot calibration; "
+                         "hex word range, e.g. 0x400-0x600")
     ap.add_argument("--inventory", action="store_true",
                     help="print the unelevated read-only hardware inventory "
                          "block (OS/CPU/board/BIOS/chassis/per-GPU family "
@@ -13022,12 +16203,62 @@ def main():
             )
             return 2
 
-    if args.dry_run and not args.ovr_race:
+    pascal_only_given = (
+        args.delivery is not None or args.rom is not None
+        or args.devinit_entry is not None or args.trailer_offset is not None
+        or args.ram_group_count is not None or args.ram_group is not None
+        or args.force_multi_tpc)
+    if not args.pascal_unlock and pascal_only_given:
+        print("--delivery/--rom/--devinit-entry/--trailer-offset/"
+              "--ram-group-count/--ram-group/--force-multi-tpc require "
+              "--pascal-unlock", file=sys.stderr)
+        return 2
+
+    if args.pascal_unlock:
+        if args.delivery is None:
+            args.delivery = "replay"
+        if args.ram_group_count is not None and not (1 <= args.ram_group_count <= 64):
+            print("--ram-group-count must be 1..64", file=sys.stderr)
+            return 2
+        if args.ram_group is not None:
+            if args.ram_group_count is None:
+                print("--ram-group requires --ram-group-count", file=sys.stderr)
+                return 2
+            if not (0 <= args.ram_group < args.ram_group_count):
+                print("--ram-group must be in [0, --ram-group-count)", file=sys.stderr)
+                return 2
+        if args.devinit_entry is not None and not (0 < args.devinit_entry <= 0xFFFF):
+            print("--devinit-entry must be in 1..0xffff", file=sys.stderr)
+            return 2
+        if args.trailer_offset is not None and not (0 <= args.trailer_offset <= 0x3FFD0):
+            print("--trailer-offset out of range (0..0x3ffd0)", file=sys.stderr)
+            return 2
+        conflict = bool(
+            pokes or reads or args.reapply or args.prom_bit or fuserows is not None
+            or args.fuse_window or args.fuse_json or args.bar1_scan
+            or args.bar1_scan_write or args.force_diag or args.inventory
+            or args.platform_window or args.ovr_race or ovr_tuning_given
+            or args.ecc_override is not None or args.xve_cold_reset
+            or args.pmu_dmem_dump)
+        if conflict:
+            print("--pascal-unlock is a standalone write mode: only --bdf/--select, "
+                  "--delivery, --rom, --devinit-entry, --trailer-offset, "
+                  "--ram-group-count/--ram-group, --force-multi-tpc and --dry-run "
+                  "may accompany it", file=sys.stderr)
+            return 2
+        if args.delivery == "vbios" and (args.ram_group_count is not None
+                                         or args.ram_group is not None):
+            print("--ram-group-count/--ram-group apply to --delivery replay "
+                  "(the firmware runs 0x8f itself in the vbios lane)",
+                  file=sys.stderr)
+            return 2
+
+    if args.dry_run and not (args.ovr_race or args.pascal_unlock):
         if (pokes or args.reapply or fuserows is not None or args.bar1_scan_write
                 or args.ecc_override is not None or args.xve_cold_reset
                 or args.force_diag or args.fuse_json):
-            print("--dry-run is supported with --ovr-race or the read-only report",
-                  file=sys.stderr)
+            print("--dry-run is supported with --ovr-race/--pascal-unlock or the "
+                  "read-only report", file=sys.stderr)
             return 2
 
     if args.inventory:
@@ -13068,6 +16299,12 @@ def main():
 
     if args.xve_cold_reset:
         return _run_xve_cold_reset(devs)
+
+    if args.pascal_unlock:
+        return _run_pascal_unlock(devs, args)
+
+    if args.pmu_dmem_dump:
+        return _run_pmu_dmem_dump(devs, args.pmu_dmem_dump)
 
     # ssdiag 0.7.0 parity: a full dump opens with its own platform block
     inventory_block()
@@ -13132,6 +16369,35 @@ def main():
                             "rows_sha256": None,
                             "scope": "partial",
                             "window_base": fuse_window_base("pascal"),
+                            "window": window_hits,
+                        })
+                    except OSError as e:
+                        print(f"FUSE JSON: {args.fuse_json}: {e}", file=sys.stderr)
+                        rc = 1
+            elif fam0 in ("maxwell", "maxwell2"):
+                if args.reapply:
+                    print(f"{red('reapply REFUSED')}: Maxwell has no FEAT SS0/SS1 override track; "
+                          "--reapply performs no write")
+                    rc = 1
+                if fuserows is not None:
+                    print(f"{red('fuserows REFUSED')}: Maxwell scan is read-only; "
+                          "--fuserows is not enabled for Maxwell")
+                    rc = 1
+                window_hits = []
+                if args.fuse_window:
+                    window_hits = dump_fuse_window(bar, fam0)
+                if args.fuse_json:
+                    devid_s = _read(os.path.join(devpath, "device")) if devpath else ""
+                    device_id = int(devid_s, 16) if devid_s.startswith("0x") else None
+                    try:
+                        write_fuse_json(args.fuse_json, gpu_idx, total, {
+                            "die": fam0,
+                            "device_id": device_id,
+                            "pdi": None,
+                            "rows": [],
+                            "rows_sha256": None,
+                            "scope": "partial",
+                            "window_base": fuse_window_base(fam0),
                             "window": window_hits,
                         })
                     except OSError as e:
