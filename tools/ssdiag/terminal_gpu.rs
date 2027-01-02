@@ -21,6 +21,27 @@ use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+// Follow the ssdiag output convention through the shared log colorizer;
+// module-local macro shadowing keeps plain/redirected output byte-identical.
+macro_rules! println {
+    () => { ::std::println!() };
+    ($($arg:tt)*) => {{
+        ::std::println!("{}", crate::colorize_log_line(&format!($($arg)*)));
+    }};
+}
+macro_rules! eprintln {
+    () => { ::std::eprintln!() };
+    ($($arg:tt)*) => {{
+        ::std::eprintln!("{}", crate::colorize_log_line(&format!($($arg)*)));
+    }};
+}
+macro_rules! print {
+    () => { ::std::print!() };
+    ($($arg:tt)*) => {{
+        ::std::print!("{}", crate::colorize_log_line(&format!($($arg)*)));
+    }};
+}
+
 const HKEY_CURRENT_USER: isize = 0x8000_0001;
 const KEY_READ: u32 = 0x0002_0019;
 const KEY_READ_WRITE: u32 = 0x0002_001F;
@@ -815,7 +836,7 @@ fn restore_state(state: &RestoreState) {
         Ok(()) => {
             remove_pending();
             println!(
-                "terminal-gpu: restored HKCU\\{USER_GPU_PREFERENCES}\\{} ({})",
+                "TERMINAL-GPU: restored HKCU\\{USER_GPU_PREFERENCES}\\{} ({})",
                 state.exe,
                 match &state.previous {
                     Some(v) => format!("original value {v:?}"),
@@ -824,13 +845,13 @@ fn restore_state(state: &RestoreState) {
             );
         }
         Err(e) => {
-            eprintln!("terminal-gpu: WARNING: automatic restore failed: {e}");
+            eprintln!("TERMINAL-GPU: WARNING: automatic restore failed: {e}");
             eprintln!(
-                "terminal-gpu: backup kept at {}",
+                "TERMINAL-GPU: backup kept at {}",
                 pending_state_path().display()
             );
             eprintln!(
-                "terminal-gpu: restore manually: {}",
+                "TERMINAL-GPU: restore manually: {}",
                 match &state.previous {
                     Some(v) => format!(
                         "HKCU\\{USER_GPU_PREFERENCES}\\{} = {v:?}",
@@ -996,19 +1017,19 @@ fn bind_terminal_to(exe: &str, adapter: &DisplayAdapter) -> Result<(), String> {
         *g = None;
     }
     println!(
-        "terminal-gpu: backed up HKCU\\{USER_GPU_PREFERENCES}\\{exe} = {}",
+        "TERMINAL-GPU: backed up HKCU\\{USER_GPU_PREFERENCES}\\{exe} = {}",
         match &state.previous {
             Some(v) => format!("{v:?}"),
             None => "(absent)".to_string(),
         }
     );
     println!(
-        "terminal-gpu: set HKCU\\{USER_GPU_PREFERENCES}\\{exe} = {merged:?} -> {} ({}) [read-back verified]",
+        "TERMINAL-GPU: set HKCU\\{USER_GPU_PREFERENCES}\\{exe} = {merged:?} -> {} ({}) [read-back verified]",
         adapter.desc,
         adapter.key.canonical()
     );
     println!(
-        "terminal-gpu: if you do not rerun ssdiag, restore manually: {}",
+        "TERMINAL-GPU: if you do not rerun ssdiag, restore manually: {}",
         match &state.previous {
             Some(v) => format!("HKCU\\{USER_GPU_PREFERENCES}\\{exe} = {v:?}"),
             None => format!("delete HKCU\\{USER_GPU_PREFERENCES}\\{exe}"),
@@ -1057,7 +1078,7 @@ pub fn maybe_warn_and_bind_terminal(target_pnp_ids: &[&str], flow: &str) -> bool
             };
             if g.is_none() {
                 println!(
-                    "terminal-gpu: loaded pending preference backup from {} (will restore on exit)",
+                    "TERMINAL-GPU: loaded pending preference backup from {} (will restore on exit)",
                     pending_state_path().display()
                 );
                 *g = Some(st);
@@ -1066,7 +1087,7 @@ pub fn maybe_warn_and_bind_terminal(target_pnp_ids: &[&str], flow: &str) -> bool
         Ok(None) => {}
         Err(e) => {
             println!(
-                "terminal-gpu: note: pending preference backup unreadable ({e}); leaving it in place"
+                "TERMINAL-GPU: note: pending preference backup unreadable ({e}); leaving it in place"
             );
         }
     }
@@ -1097,7 +1118,7 @@ pub fn maybe_warn_and_bind_terminal(target_pnp_ids: &[&str], flow: &str) -> bool
         Ok(v) => v,
         Err(e) => {
             println!(
-                "  terminal-gpu: note: cannot read Windows Graphics preference for {}: {e}",
+                "  TERMINAL-GPU: note: cannot read Windows Graphics preference for {}: {e}",
                 term.exe
             );
             None
@@ -1126,7 +1147,7 @@ pub fn maybe_warn_and_bind_terminal(target_pnp_ids: &[&str], flow: &str) -> bool
     }
     let target_keys_s: Vec<String> = target_keys.iter().map(|k| k.canonical()).collect();
     println!(
-        "  terminal-gpu: WARNING: this terminal {} ({}, pid {}) appears to be running on the target GPU {} ({}) during {flow}.",
+        "  TERMINAL-GPU: WARNING: this terminal {} ({}, pid {}) appears to be running on the target GPU {} ({}) during {flow}.",
         term.name,
         term.exe,
         term.pid,
@@ -1138,31 +1159,31 @@ pub fn maybe_warn_and_bind_terminal(target_pnp_ids: &[&str], flow: &str) -> bool
         }
     );
     println!(
-        "  terminal-gpu: the unlock may complete, but this terminal window may disappear or freeze while the GPU is disabled/reset."
+        "  TERMINAL-GPU: the unlock may complete, but this terminal window may disappear or freeze while the GPU is disabled/reset."
     );
     if other_adapters.is_empty() {
         println!(
-            "  terminal-gpu: no distinct other GPU is available to bind this terminal to; continue headless/remote or accept the window risk."
+            "  TERMINAL-GPU: no distinct other GPU is available to bind this terminal to; continue headless/remote or accept the window risk."
         );
         return false;
     }
     let other = &other_adapters[0];
     if !specific_adapter_supported() {
         println!(
-            "  terminal-gpu: Windows 11 22H2+ (build {SPECIFIC_ADAPTER_SUPPORTED_BUILD}+) is required for SpecificAdapter GPU binding; leaving the preference unchanged."
+            "  TERMINAL-GPU: Windows 11 22H2+ (build {SPECIFIC_ADAPTER_SUPPORTED_BUILD}+) is required for SpecificAdapter GPU binding; leaving the preference unchanged."
         );
         return false;
     }
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         println!(
-            "  terminal-gpu: stdin/stdout is not interactive; not modifying HKCU\\{USER_GPU_PREFERENCES}. Other GPU available: {} ({})",
+            "  TERMINAL-GPU: stdin/stdout is not interactive; not modifying HKCU\\{USER_GPU_PREFERENCES}. Other GPU available: {} ({})",
             other.desc,
             other.key.canonical()
         );
         return false;
     }
     print!(
-        "  terminal-gpu: temporarily bind {} to the non-target GPU {} ({}) in HKCU\\{USER_GPU_PREFERENCES}? [y/N] ",
+        "  TERMINAL-GPU: temporarily bind {} to the non-target GPU {} ({}) in HKCU\\{USER_GPU_PREFERENCES}? [y/N] ",
         term.exe, other.desc, other.key.canonical()
     );
     let _ = std::io::stdout().flush();
@@ -1173,25 +1194,25 @@ pub fn maybe_warn_and_bind_terminal(target_pnp_ids: &[&str], flow: &str) -> bool
     }
     let ans = ans.trim().to_ascii_lowercase();
     if ans != "y" && ans != "yes" {
-        println!("  terminal-gpu: preference not modified (continuing with the window risk).");
+        println!("  TERMINAL-GPU: preference not modified (continuing with the window risk).");
         return false;
     }
     match bind_terminal_to(&term.exe, other) {
         Ok(()) => {
             println!(
-                "  terminal-gpu: ACTION REQUIRED: Windows applies UserGpuPreferences when the terminal process starts. Close this terminal, open a new terminal (it should start on the other GPU), and rerun the same ssdiag command."
+                "  TERMINAL-GPU: ACTION REQUIRED: Windows applies UserGpuPreferences when the terminal process starts. Close this terminal, open a new terminal (it should start on the other GPU), and rerun the same ssdiag command."
             );
             println!(
-                "  terminal-gpu: no OVR/Pascal unlock writes were performed by this run; the original preference is backed up at {} and will be restored when the next run exits.",
+                "  TERMINAL-GPU: no OVR/Pascal unlock writes were performed by this run; the original preference is backed up at {} and will be restored when the next run exits.",
                 pending_state_path().display()
             );
             println!(
-                "  terminal-gpu: note: if the monitor showing the window is physically driven by the target GPU, disabling that GPU may still blank that monitor."
+                "  TERMINAL-GPU: note: if the monitor showing the window is physically driven by the target GPU, disabling that GPU may still blank that monitor."
             );
             true
         }
         Err(e) => {
-            eprintln!("  terminal-gpu: WARNING: could not set preference: {e}");
+            eprintln!("  TERMINAL-GPU: WARNING: could not set preference: {e}");
             false
         }
     }

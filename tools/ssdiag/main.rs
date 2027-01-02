@@ -3350,6 +3350,137 @@ fn orange(s: &str) -> String {
     paint("38;5;208", s)
 }
 
+/// Colorize a plain log line by the house conventions: leading `tag:` labels
+/// bold cyan (warning/note/hint labels yellow, refused/failed labels red),
+/// status words green/red/yellow, and `0x...` tokens yellow prefix + cyan
+/// digits. Existing ANSI spans emitted by `tag`/`green`/`red`/`yellow`/
+/// `off_h`/`hx32` are preserved untouched. Returns the input verbatim when
+/// color is off (pipe/redirect or NO_COLOR), so plain output stays exact.
+fn colorize_log_line(line: &str) -> String {
+    colorize_log_line_with(COLOR_ON.load(std::sync::atomic::Ordering::Relaxed), line)
+}
+
+fn colorize_log_line_with(on: bool, line: &str) -> String {
+    if !on {
+        return line.to_string();
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len() + 32);
+    let mut i = 0usize;
+    let mut in_ansi = false;
+    let mut at_line_start = true;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            let seq = &line[start..i];
+            if seq.ends_with('m') {
+                in_ansi = seq != "\x1b[0m";
+            }
+            out.push_str(seq);
+            at_line_start = false;
+            continue;
+        }
+        if in_ansi {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let ch = line[i..].chars().next().unwrap();
+        if at_line_start {
+            if ch == ' ' || ch == '\t' {
+                out.push(ch);
+                i += ch.len_utf8();
+                continue;
+            }
+            at_line_start = false;
+            if let Some(end) = leading_log_label_end(line, i) {
+                let label = &line[i..end];
+                let base = label.trim_end_matches(':').to_ascii_lowercase();
+                let style = match base.as_str() {
+                    "refused" | "failed" | "error" | "fatal" | "mismatch" => "91",
+                    "warning" | "warn" | "note" | "hint" | "action" => "93",
+                    _ => "1;36",
+                };
+                out.push_str(&paint_with(true, style, label));
+                i = end;
+                continue;
+            }
+        }
+        // 0x-prefixed hex token: yellow prefix, cyan digits (hx32 convention).
+        if bytes[i] == b'0'
+            && i + 2 < bytes.len()
+            && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                i += 1;
+            }
+            out.push_str(&paint_with(true, "33", &line[start..start + 2]));
+            out.push_str(&paint_with(true, "36", &line[start + 2..i]));
+            continue;
+        }
+        // ASCII word tokens: severity/status words only.
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let tok = &line[start..i];
+            let style = match tok {
+                "REFUSED" | "FAILED" | "MISMATCH" | "ERROR" | "FATAL" | "refused"
+                | "failed" | "refusing" => Some("91"),
+                "WARNING" | "WARN" | "NOTE" | "HINT" => Some("93"),
+                "OK" | "DONE" | "MATCHES" | "VERIFIED" | "PASS" | "ok" | "done"
+                | "verified" | "restored" => Some("92"),
+                _ => None,
+            };
+            match style {
+                Some(code) => out.push_str(&paint_with(true, code, tok)),
+                None => out.push_str(tok),
+            }
+            continue;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// End index (colon included) of a leading `label:` at `start`, requiring an
+/// ASCII alpha first char and whitespace/end after the colon so URLs and
+/// Windows drive paths are not misread as labels.
+fn leading_log_label_end(line: &str, start: usize) -> Option<usize> {
+    let b = line[start..].as_bytes();
+    let first = *b.first()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    let mut j = 1;
+    while j < b.len()
+        && (b[j].is_ascii_alphanumeric() || matches!(b[j], b'_' | b'-' | b'.'))
+    {
+        j += 1;
+    }
+    if b.get(j) != Some(&b':') {
+        return None;
+    }
+    let after = b.get(j + 1).copied();
+    if after.is_some() && after != Some(b' ') && after != Some(b'\t') {
+        return None;
+    }
+    Some(start + j + 1)
+}
+
 /// Protected-defect cell: red `DEF` text; when the same TPC also has an
 /// active RECONF bit (`RECONF & ~OVR`), the outer brackets turn orange.
 fn tpc_def_cell_colored(also_reconf: bool, on: bool) -> String {
@@ -22686,6 +22817,28 @@ mod tests {
             "cuts: 1 fuse/OFF (yellow), 1 RECONF (orange), 0 protected defect DEF"
         )));
         assert!(m.lines.iter().any(|l| l.contains("[REC]=RECONF cut (orange)")));
+    }
+
+    #[test]
+    fn colorize_log_line_follows_house_status_and_preserves_ansi() {
+        let plain = "PASCAL-UNLOCK: REFUSED: GPC0_FS=0xbadf1300";
+        assert_eq!(colorize_log_line_with(false, plain), plain);
+        let colored = colorize_log_line_with(true, plain);
+        assert!(colored.contains("\x1b[1;36mPASCAL-UNLOCK:\x1b[0m"), "{colored:?}");
+        assert!(colored.contains("\x1b[91mREFUSED\x1b[0m"), "{colored:?}");
+        assert!(
+            colored.contains("\x1b[33m0x\x1b[0m\x1b[36mbadf1300\x1b[0m"),
+            "{colored:?}"
+        );
+        // Spans already colored by tag/green/red/yellow/off_h/hx32 stay as-is.
+        let pre = "\x1b[92m  readback OK\x1b[0m";
+        assert_eq!(colorize_log_line_with(true, pre), pre);
+        // Newly added terminal-GPU lines follow the same leading-tag convention.
+        let tg = colorize_log_line_with(true, "  TERMINAL-GPU: WARNING: on target");
+        assert!(tg.contains("\x1b[1;36mTERMINAL-GPU:\x1b[0m"), "{tg:?}");
+        assert!(tg.contains("\x1b[93mWARNING\x1b[0m"), "{tg:?}");
+        let note = colorize_log_line_with(true, "  note: OPT_NVENC_DISABLE=0x3");
+        assert!(note.contains("\x1b[93mnote:\x1b[0m"), "{note:?}");
     }
 
     #[test]

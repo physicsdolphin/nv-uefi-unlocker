@@ -37,6 +37,24 @@ use bip3::{is_unlock_fuse_reg, unlock_payload_bytes, Kind, FUSECTRL_VALUES, NV_F
 use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
+// Route all Pascal unlock output through the shared house log colorizer
+// (module-local macro shadowing; COLOR_ON off => byte-identical plain text).
+// This keeps older and newly added messages on the same convention: bold
+// cyan tags, green success, yellow warnings/notes, red refusals/failures,
+// and yellow-prefix/cyan-digit 0x values.
+macro_rules! println {
+    () => { ::std::println!() };
+    ($($arg:tt)*) => {{
+        ::std::println!("{}", crate::colorize_log_line(&format!($($arg)*)));
+    }};
+}
+macro_rules! eprintln {
+    () => { ::std::eprintln!() };
+    ($($arg:tt)*) => {{
+        ::std::eprintln!("{}", crate::colorize_log_line(&format!($($arg)*)));
+    }};
+}
+
 pub const GPC_FS_BASE: u32 = 0x0050_0000;
 pub const GPC_FS_STRIDE: u32 = 0x8000;
 pub const GPC_FS_OFF: u32 = 0x2608;
