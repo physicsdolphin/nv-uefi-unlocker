@@ -143,6 +143,24 @@ status `0x4`（valid partial-result 形态），`register_writes=false`；采集
 FP16-acc 对照 0.82（152.20 TFLOPS），顺序平衡 off/on/off/on 为 1.62× raw / 1.66× clock-normalized，
 在桌面 GB203 上复现了既有 GB20x 半速钳制形态。仅只读，无解锁路径。
 
+### 1.7 桌面 GB205 5070（`10de:2f04`）NVAPI 掩码对照与 621.47 NVAPI stub 静态检查（#609，2027-01-01）
+
+[#609](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/609)
+（归档：[issue609-2f04-5070-nvapi-0102](evidence/issue609-2f04-5070-nvapi-0102/README.md)）报告 MSI RTX 5070 Ventus 2X
+（GB205 `10de:2f04` / SUBSYS `1462:5323`，VBIOS `98.05.4A.00.11`，Ryzen 7 5700X3D / Win11 26H2 / 621.47 / Secure Boot ON）在 Windows 用户态经未文档化
+NVAPI `GetGPCMask` / `GetTPCMaskOnGPC` 两次查询（不同输出初值、正/逆序遍历）：GPC mask `0x1F`，GPC0 TPC mask `0x1E`、
+GPC1–4 各 `0x1F`，即 24 个活跃 TPC = 48 SM，与 CUDA 48 SM / 6,144 CUDA cores 以及 `8,10,10,10,10` SM 调度分组一致。
+这与 §1.4 的 #237 `TPC_GPC`（GPC0=`0xE1`、GPC1–4=`0xE0`）并不矛盾：`TPC_GPC` 是 1=关闭/缺席，低 5 位取反
+`(~value) & 0x1F` 即 `0x1E` / `0x1F`。但两卡不同（MSI `1462:5323`/621.47 vs ASUS `1043:89E7`/617.42），且 #609 只跑了
+`ssdiag --dry-run`、无本卡 BAR0 dump，因此只证明可见活跃拓扑类一致，同卡同 boot 的 NVAPI + BAR0 逐位对照仍待补。
+
+评论 8304835487 对驱动 621.47（`32.0.16.2147`）`nvapi64_impl.dll`（SHA-256 `ef1299ce…a4acb2`）静态检查：
+`NvAPI_GPU_GetRawFuseData`（`0xE0B1DCE9`）虽有独立 handler，实际是带日志的 unsupported stub（16 条指令，可选诊断路径解析到
+`TraceMessage`，所有正常路径返回 `NVAPI_NOT_SUPPORTED -104`，未观察到 fuse 读取或输出写入）；
+`GetPSFloorSweepStatus`、`GetVSFloorSweepStatus` 与 `GetTPCMask` 也解析到同一两指令 unsupported stub。
+已知 NVAPI 拓扑 getter 只返回 enabled/effective mask，不暴露 `OPT_TPC_GPCn_DEFECTIVE` / `DISABLE_CP`；GB205 主机 BAR0
+读 DEF/CP 仍为 `0xbadf5040 [PRIV_VIOLATION]`。全程只读、无解锁，未调用私有函数。
+
 ## 2. 真正的断点：引导链少了 SEC2 这一段
 
 Blackwell 的 reset→GSP-RM 链（本代公开内核文档与 nova-core 同述）：
