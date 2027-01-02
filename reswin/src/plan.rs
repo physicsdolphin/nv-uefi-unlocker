@@ -26,7 +26,7 @@ pub enum Limit {
     WindowTooSmall,
     /// Total free space is enough but no aligned hole is.
     Fragmented,
-    /// The demand is above 4 GiB and no pool lives there.
+    /// The demand is at or above 4 GiB and no pool lives above 4 GiB.
     NoAbove4G,
     /// BAR1 base is 0 or the 64-bit decode was downgraded.
     BarDowngraded,
@@ -131,15 +131,15 @@ fn binding(input: &PlanInput<'_>, top_idx: u8, fits_top: u8) -> Limit {
         return Limit::Unknown;
     }
     let demand = aperture_from_idx(top_idx);
-    if demand > FOUR_GIB && input.pools.iter().all(|p| p.end < FOUR_GIB) {
+    if demand >= FOUR_GIB && input.pools.iter().all(|p| p.end < FOUR_GIB) {
         return Limit::NoAbove4G;
     }
     if input.bar1_base == 0 {
         return Limit::BarDowngraded;
     }
-    if !input.allow_relocate && input.bar1_base < FOUR_GIB && demand > FOUR_GIB {
-        // A sub-4G base cannot host an above-4G aperture; Windows will not
-        // move it when only the advertisement grows (D#324).
+    if !input.allow_relocate && input.bar1_base < FOUR_GIB && demand >= FOUR_GIB {
+        // A sub-4G base cannot host a >= 4 GiB aperture; Windows will not
+        // move it when only the advertisement grows (D#324, #580).
         return Limit::NoAbove4G;
     }
     let pool_len = largest_pool_len(input.pools);
@@ -1415,6 +1415,48 @@ mod tests {
         assert!(!preclaim_skip(Some(&fit_plan), false, false));
         // Unknown host model is not treated as provably impossible.
         assert!(!preclaim_skip(None, false, false));
+    }
+
+    #[test]
+    fn exact_4g_demand_without_above_4g_pool_triggers_no_above_4g_and_preclaim_skip() {
+        // #580 shape: 4 GiB VRAM (select=12, adv=6) on a board with only a
+        // sub-4G pool; a 4 GiB-aligned non-zero base cannot fit below 4 GiB.
+        let low = [w(0x4000_0000, 1 << 30)];
+        let mut input = base_input(&low, &[]);
+        input.bar1_base = 0x4000_0000;
+        input.requested_select = 12;
+        input.requested_adv = 6;
+        input.allow_relocate = true;
+        let p = plan_rung(&input);
+        assert_eq!(p.limit, Limit::NoAbove4G);
+        assert!(preclaim_skip(Some(&p), false, false));
+        assert!(!preclaim_skip(Some(&p), true, false));
+        assert!(!preclaim_skip(Some(&p), false, true));
+
+        // Fully occupied sub-4G pool: fits=false + NoAbove4G.
+        let used = [w(0x4000_0000, 1 << 30)];
+        let mut blocked = base_input(&low, &used);
+        blocked.bar1_base = 0x4000_0000;
+        blocked.requested_select = 12;
+        blocked.requested_adv = 6;
+        blocked.allow_relocate = true;
+        let blocked_plan = plan_rung(&blocked);
+        assert!(!blocked_plan.fits);
+        assert_eq!(blocked_plan.limit, Limit::NoAbove4G);
+        assert!(preclaim_skip(Some(&blocked_plan), false, false));
+    }
+
+    #[test]
+    fn exact_4g_demand_low_base_without_relocate_is_no_above_4g() {
+        let high = [w(0x20_0000_0000, 64 << 30)];
+        let mut input = base_input(&high, &[]);
+        input.bar1_base = 0x5000_0000;
+        input.requested_select = 12;
+        input.requested_adv = 6;
+        input.allow_relocate = false;
+        let p = plan_rung(&input);
+        assert!(!p.fits);
+        assert_eq!(p.limit, Limit::NoAbove4G);
     }
 
     #[test]
