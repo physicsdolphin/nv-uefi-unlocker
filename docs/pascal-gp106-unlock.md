@@ -141,6 +141,7 @@ PR #665 现场教训（工具已内置硬门）：**驱动还挂着时绝不复�
 | [`docs/evidence/gp104-1b81/`](evidence/gp104-1b81/README.md) | GP104 GTX 1070 证据归档（VDE 载荷、G2 IMEM 缺陷、复位层级） |
 | [`docs/evidence/gp104-1bb1-p4000/`](evidence/gp104-1bb1-p4000/README.md) | Quadro P4000 VDE 证据（plain override；不在 zero-sense allowlist） |
 | `docs/evidence/gp102-1b06-30sm-0102/` | PR #665 原始证据（合并后可见） |
+| [`docs/evidence/gp102-1b06-30sm-ssdiag-0102/`](evidence/gp102-1b06-30sm-ssdiag-0102/README.md) | ssdiag `--pascal-unlock` 实机 30/30 TPC + GPU-Z 截图（8 卡 10 系服务器验证，Gigabyte GTX 1080 Ti `1458:376b` / VBIOS `86.02.39.40.59`） |
 
 ## 8. Maxwell（GM10x/GM20x）现状（2027-01-02 调研）
 
