@@ -6,7 +6,7 @@
 ## UPDATE: 2026/11/12 UTC+8 Ну как так, вы и должность Дженсена откатили??!!
 ## UPDATE: 2026/11/24 UTC+8 Оказывается, если записать Дженсену 0x88888888, он увольняется, а если 0x00000000 — возвращается
 
-[中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | **Русский**
+[中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | **Русский** | [日本語](README.ja.md)
 
 > **Русская документация:** это сокращённый перевод для русскоязычных читателей, подготовленный по аналогии с турецкой версией. Код, технический дизайн и решения о версиях принадлежат сопровождающим проекта. При расхождениях ориентируйтесь на английскую/китайскую основную документацию, [матрицу совместимости](docs/compatibility.en.md) и [FAQ](docs/faq.en.md). Русская версия `tx.ini`: [docs/tx-ini.ru.md](docs/tx-ini.ru.md).
 > **Wiki:** шаги установки, подбор GPU по модели ([GPU-Lookup](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki/GPU-Lookup)), устранение неполадок и глоссарий — в [навигации Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki).

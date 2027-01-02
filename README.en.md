@@ -6,7 +6,7 @@
 ## UPDATE: 2026/11/12 UTC+8 Bro, how did you even revert Jensen's title too??!!
 ## UPDATE: 2026/11/24 UTC+8 Turns out writing 0x88888888 to Jensen makes him resign — writing 0x00000000 gets him back
 
-[中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md)
+[中文](README.md) | [English](README.en.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [日本語](README.ja.md)
 
 **Your core-castrated GeForce runs AI at half speed — this fixes it before the driver even loads.**
 
