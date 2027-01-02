@@ -62,11 +62,15 @@ fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
 }
 
 /// AML PkgLength: returns (package length, encoded bytes).
+/// Per ACPI §20.2.4, multi-byte PkgLength reserves bits [5:4] as 0.
 fn pkg_length(b: &[u8], at: usize) -> Option<(usize, usize)> {
     let b0 = *b.get(at)?;
     let n = (b0 >> 6) as usize;
     if n == 0 {
         return Some(((b0 & 0x3F) as usize, 1));
+    }
+    if (b0 & 0x30) != 0 {
+        return None;
     }
     let mut v = (b0 & 0x0F) as usize;
     for i in 0..n {
@@ -76,13 +80,15 @@ fn pkg_length(b: &[u8], at: usize) -> Option<(usize, usize)> {
     Some((v, 1 + n))
 }
 
-/// AML integer constant (BufferSize is a TermArg, usually a constant).
+/// AML integer constant per ACPI §20.2.3 (BufferSize is a TermArg, usually
+/// a constant). Bytes `0x02..=0x3F` are NOT small integers in AML — treating
+/// them as literals mis-parses `NameSeg` / path prefixes in dynamic buffers.
 fn aml_integer(b: &[u8], at: usize) -> Option<(usize, usize)> {
     let b0 = *b.get(at)?;
     match b0 {
-        // 0x0A/0x0B/0x0C would be "small integers" in 0x00..=0x3F, but AML
-        // defines them as the Byte/Word/DWord prefix ops - match first.
-        0x0A => Some((*b.get(at + 1)? as usize, 2)),
+        0x00 => Some((0, 1)), // ZeroOp
+        0x01 => Some((1, 1)), // OneOp
+        0x0A => Some((*b.get(at + 1)? as usize, 2)), // BytePrefix
         0x0B => {
             let v = u16::from_le_bytes(b.get(at + 1..at + 3)?.try_into().ok()?);
             Some((v as usize, 3))
@@ -91,7 +97,10 @@ fn aml_integer(b: &[u8], at: usize) -> Option<(usize, usize)> {
             let v = u32::from_le_bytes(b.get(at + 1..at + 5)?.try_into().ok()?);
             Some((v as usize, 5))
         }
-        0x00..=0x3F => Some((b0 as usize, 1)),
+        0x0E => {
+            let v = u64::from_le_bytes(b.get(at + 1..at + 9)?.try_into().ok()?);
+            Some((usize::try_from(v).ok()?, 9))
+        }
         _ => None,
     }
 }
@@ -305,10 +314,10 @@ mod tests {
     }
 
     fn name_crs(template: &[u8]) -> Vec<u8> {
-        // 08 "_CRS" 11 <pkg> <size> <template>; sizes above 0x3F need the
-        // AML BytePrefix (0x0A) instead of a one-byte small integer.
+        // 08 "_CRS" 11 <pkg> <size> <template> using spec-valid AML integer
+        // encoding (ZeroOp/OneOp/BytePrefix).
         let mut body = Vec::new();
-        if template.len() < 0x40 {
+        if template.len() <= 1 {
             body.push(template.len() as u8);
         } else {
             assert!(template.len() <= 0xFF);
@@ -366,8 +375,8 @@ mod tests {
     #[test]
     fn method_crs_is_low_confidence_and_not_evaluated() {
         let template = qword_mem(0x6000_0000_0, 0x8000_0000);
-        // BufferOp body = size byte + template bytes.
-        let mut buf_body = alloc::vec![template.len() as u8];
+        // BufferOp body = BytePrefix size + template bytes.
+        let mut buf_body = alloc::vec![0x0A, template.len() as u8];
         buf_body.extend_from_slice(&template);
         let mut buf_obj = alloc::vec![0x11];
         buf_obj.extend_from_slice(&pkg_bytes(buf_body.len()));
@@ -381,6 +390,29 @@ mod tests {
         let f = best_static_crs(&table, None).unwrap();
         assert!(f.method);
         assert_eq!(f.confidence, Confidence::Low);
+    }
+
+    #[test]
+    fn aml_integer_rejects_non_integer_opcodes_and_accepts_qword_prefix() {
+        assert_eq!(aml_integer(&[0x00], 0), Some((0, 1)));
+        assert_eq!(aml_integer(&[0x01], 0), Some((1, 1)));
+        assert_eq!(aml_integer(&[0x0A, 0x2E], 0), Some((0x2E, 2)));
+        assert_eq!(aml_integer(&[0x0B, 0x34, 0x12], 0), Some((0x1234, 3)));
+        assert_eq!(aml_integer(&[0x0C, 0x78, 0x56, 0x34, 0x12], 0), Some((0x1234_5678, 5)));
+        let mut qw = alloc::vec![0x0Eu8];
+        qw.extend_from_slice(&0x0000_0000_0001_0000u64.to_le_bytes());
+        assert_eq!(aml_integer(&qw, 0), Some((0x1_0000, 9)));
+
+        // Non-integer AML bytes (e.g. DualNamePrefix 0x2E, digits 0x30..0x39, 0x3F)
+        // must never be mis-parsed as literal buffer sizes.
+        for bad in [0x02u8, 0x2E, 0x2F, 0x30, 0x39, 0x3F] {
+            assert_eq!(aml_integer(&[bad, 0x00], 0), None, "byte={bad:#04x}");
+        }
+
+        // Multi-byte PkgLength with reserved bits [5:4] set must be rejected.
+        assert_eq!(pkg_length(&[0x40 | 0x10, 0x02], 0), None);
+        assert_eq!(pkg_length(&[0x40 | 0x20, 0x02], 0), None);
+        assert_eq!(pkg_length(&[0x40 | 0x02, 0x01], 0), Some((0x12, 2)));
     }
 
     #[test]
