@@ -1,0 +1,55 @@
+# Issue #702 — RTX 2070 SUPER（TU104 `10de:1e84`）/ ASUS PRIME Z690-P：v2.3.0-rc8 40→48 SM + SS + Quadro + 8 GiB ReBAR（Config 路线，LEGACY 621.47，2.31 s ultrafast）（2027-01-02）
+
+来源：[Issue #702](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/702)（报告者 `XiaoYuOvO` / `Xiao_Yu233`，2027-01-02T13:51:29Z 提交；labels `documentation`, `report`, `TU10X`, `desktop`；归档时 0 条评论；正文中英双语）。原始证据：报告者公开 Gist <https://gist.github.com/XiaoYuOvO/9975d6de0508f9d1a374136c3ecefbaf> 的 8 个文件，均原样归档（本目录未执行任何附件；`compat-profile.json` 也内嵌在 Issue 正文中）。
+
+## 结论先行
+
+- **卡与平台**：NVIDIA GeForce RTX 2070 SUPER 8 GB，TU104 A1，`10de:1e84`（SUBSYS `139F:1B4C`，VBIOS `90.04.76.40.df`，`PMC_BOOT_0=0x164000a1`，8192 MiB GDDR6 14 Gbps，215 W 默认 / 240 W 最大）；i7-13700K / ASUS PRIME Z690-P（BIOS `3801`，05/14/2025）/ 32 GB DDR5-5600 / Windows 10 22H2 build `19045.6456` / 驱动 **621.47 (LEGACY)**（`EnableGpuFirmware` 未设置）；纯 UEFI（CSM off）、Secure Boot off、HVCI off、ACPI SDEV absent、Above 4G on（stock BAR1 64-bit `0x60e0000000` 256 MiB）、Fast Startup off；4K 独显直连；同卡另有 `01:00.1` Audio、`01:00.2` USB-C xHCI `10de:1ad8`、`01:00.3` Type-C Policy `10de:1ad9`。
+- **构建**：官方/本地源码 **v2.3.0-rc8**，commit `0f4bb893ca8595fe2a7aa99e9d3eee1345fd8454`（2027-01-02，报告称无本地修改；本仓库可解析该 commit），`loader.efi` 按 `cargo build --release --target x86_64-unknown-uefi -p loader --features tx` 构建，`ssdiag v0.9.16`；`make-usbroot.ps1 -Family 20 -Tu10xPayload all-gates ... -NoMarkerPrompt -InstallTo B:\`。
+- **部署介质**：Disk 0（SATA SSD）末尾独立 512 MiB FAT32 分区（GUID `b8698d65-39eb-45bc-8c89-8b87d40a7acc`，卷标 `NVUNLOCK`）；系统盘 Disk 2 ESP（GUID `ecd51639-8c17-4c94-9df4-4a4ff851680b`）未改动。Round 1/2 按 Enter 确认；Round 3 把 BIOS 启动项调到该分区为 **Boot Option #1** 并配 `i_know_what_i_am_doing=0` + `output=ultrafast` + `console=off` 固化自动引导（见下方部署边界）。
+- **Round 1（无 ReBAR）**：`loader-round1-48sm-no-rebar.log`（666 行）。`tpc_unlock=all-off`、`preserve_log=true`、`chain_target_disk=ecd51639-...`；Enter `4951 ms` → StartImage `9272 ms`（4.32 s）。FWSEC-TU10X：`WPR2 UP lo=0x1ffe000 hi=0x1ffee00 after 3ms`、`GSP-HALT ... 87 ms`、`MAILBOX0=0x0 frts_err=0x0`；Booter V67 `tu10x all-gates 12-write`（`fnv1a32=0xa3e49685`）；`POST-BOOT: FEAT_PLM=0xffffffff SS0=0x88888888 SS1=0x8 FACTORY FEAT_READOUT_1=0x00000000`；8 个 `GATE_KEEP_OPEN` 均 `0xffffffff`；Quadro `0x409654=0x03900888`（`was 0x00001180`），`READOUT_0 0x409660=0x000002f3 -> 0x000003c0`；TPC-EDIT：`DIE TU104 ... 6 GPC x 4 TPC = 24 TPC / 48 SM full-die`，`resolved_unlock=[0x1,0x1,0x1,0x1,0,0,0]`，`STATUS before=[0x31,0x31,0x31,0x31,0x30,0x30,0x0] after=[0x30,0x30,0x30,0x30,0x30,0x30,0x0]`，`active_tpcs=20->24 active_sms=40->48`，`PTOP_FS 1->0`，`EN_SW 0->1`，`GR_UNIT_TPC 0->24 (MATCH)`，`SHADOWS restored=8 failed=0`；`TX: stock signature restored`；`FLR skipped`（TU10x FEAT PLM 不跨 FLR）；`CANARY-SET ... readback ok`；`HANDOFF-OUT ... tu10x:unlock=true`；`CHAIN-BOUNDARY: StartImage enter`。系统内 `ssdiag v0.9.16`：`[PASS] SS`、`[PASS] PLM gates (7/8 OPEN, 1 UNREADABLE, 0 CLOSED)`（`XP3G_PLM0=0xbadf1100 [UNREADABLE:UNDECODED]`，非 CLOSED）、`[PASS] TPC reverse shadow: active_tpcs=24 active_sms=48 (EN_SW_OVERRIDE=1)`、`total: 24/24 TPC active = 48/48 SM`、`VERDICT [turing]: UNLOCKED (override values live)`、`CANARY: intact + SS live`；`[FAIL] ReBAR: 256 MiB`（本轮预期）。Stock `ssdiag-stock-40sm.txt` 为 `active_tpcs=20 active_sms=40`、`VERDICT NOT_UNLOCKED`、canary cleared。
+- **Round 2（叠加 8 GiB ReBAR）**：`loader-round2-48sm-rebar8g.log`（876 行）。`rebar=auto`、`rebar_route=auto`、`rebar_realloc=auto`、`rebar_then_tx=true`；Enter `5622 ms` → StartImage `11211 ms`（5.59 s）。`REBAR-AUTO: usable FB 8192 MiB -> select size_idx 13, advertise field 7`；`REBAR-ROUTE-AUTO` 经只读探测选中 **`Config`** 路线（`transport = PciIo extended config (0x100=0x25010002, no ECAM needed)`；无 SBR，不惊动 `01:00.2`）；`REBAR-PLACE` best-effort 无需 reclaim：父根口 PF 窗 `[0x6200000000, 0x64020fffff]`，BAR1 `0x60e0000000 -> 0x6200000000`，搬迁 3 个 sibling BAR（至 `0x6400000000` / `0x6402000000` / `0x6402040000`，均读回 OK），BAR1 cfg `0x14=0x0000000c/0x18=0x00000062` 读回 OK；`REBAR-CONFIG`: `0x610 0x1001 -> 0x1b81`、`0xbbc mask 0x0003fc00 (8 sizes)`、`0xbc0 0x801 -> 0xd01 (size_idx 13)` 均读回 OK；`0x63fffffffc` 页表 identity+writable OK；两次 BAR1[0] witness `0xa5c35a3c` 写读回并恢复 Pass。随后完整 TX（同上 48 SM / SS / Quadro / signature / canary / 链回）。系统内 `ssdiag`：SS / PLM / 24 TPC(48 SM) 全 PASS，**`[PASS] ReBAR: BAR1 base=0x6200000000 aperture=8192 MiB live_idx=13 (0xbc0=0x00000d01 cap_idx=13/13)`**，`VERDICT UNLOCKED`、canary intact。报告正文称 `nvidia-smi -q` 显示 `BAR1 Memory Usage: Total 8192 MiB`（原始 `nvidia-smi` 输出未附）。
+- **Round 3（0s ultrafast 固化）**：`loader-round3-ultrafast-final.log`（200 行）。同一份 tx.ini 另加 `i_know_what_i_am_doing=0`、`output=ultrafast`、`console=off`；日志确认 `CONSOLE: console = off`、`CONFIRM: armed mode ... 0s countdown auto-runs`、`[143ms] ... [2309ms]`；事务/ReBAR/链回全部完成（`FINAL`、`HANDOFF-OUT` `tu10x:unlock=true`、`StartImage enter`）。Round 3 未重跑 `ssdiag`；报告称 `nvidia-smi` 仍为 8192 MiB、`cuda_sm_probe --verify` verified=true。
+- **CUDA SM 探针（`cuda-sm-probe-48sm.json`）**：`board.pci=0x1E8410DE`、`driver_sms=48`、`resource.count=48`；warmup + 5 launches 全部 `distinct=48 missing=0 migrated=0 lane_errors=0`，`verified=true`，`median_ms=0.09174399822950363`（约 0.0917 ms）。报告正文称 stock 为 40/40 SM、`0.1081 ms`，Round 1/2/3 为 48/48 SM、`0.0912/0.0910/0.0913 ms`（约 1.19×）；stock JSON 未附、附件 JSON 未标注属于哪一轮。
+- **性能（报告者自述，单机同 215 W 墙，原始 bench 日志未附）**：cuBLAS FP16+FP32acc N=4096 36.17→60.13 TF（+66.2%）、N=8192 35.98→58.77（+63.3%）；FP16+FP16acc +10.0/+10.3%；INT8 IMMA +12.3/+7.7%；FP32 SIMT +12.9%；ComfyUI SDXL Turbo 9.59→7.31 s（+31.2%）、FLUX.1-dev GGUF 76.98→58.15 s（+32.4%）、Nunchaku INT4 +10.3%；显存 D2D 与 Whisper.cpp 负控 0.990×/1.003× 基本持平；OpenGL 三项 15.45×–46.13×；Blender Cycles +8.6%/+4.5% 且报告称渲染图逐像素 100.00% 一致；Teardown +15.5%；GTA VI VIrage 4K Series S +10.9%、Series X +13.7%（Report 标注 Round 1 Series X 样本 `contaminated`，Round 2 `19.77 FPS complete`，报告称 8 GiB ReBAR 无回归且改善 1% low）。
+
+## 证据核对与限制（必须保留）
+
+- **哈希/来源差异**：Gist 的 `loader-round2-48sm-rebar8g.log` SHA-256 `cd25dfb7...` 与 `compat-profile.json` 记录一致；但 `ssdiag-round2-48sm-rebar8g.txt` 实际 SHA-256 为 `34acbb61...`，与 `compat-profile.json.sources` 记录的 `8031f3c7...` **不一致**（Gist 只有 1 个 revision、创建于 13:51:22Z，不是后续改动；`compat-profile.json` 在 13:47:12Z 生成时已按本机文件记录该哈希，因此差异发生在本地采样与 Gist 上传副本之间，疑与编码转换有关；未恢复出原哈希，本目录保留下载字节原样）。其余 7 个文件无嵌入哈希可比。`compat-profile.json` 的 `sources[].file` 含报告者本机路径 `C:\Users\19662\.gemini\...`（Gist 已公开，原样保留）。
+- **ssdiag 文件编码**：三份 `ssdiag-*.txt` 开头 6 字节均为 UTF-8 U+FFFD 的两次编码（`EF BF BD EF BF BD`），随后是 UTF-16LE 文本；直接按 UTF-8 读会看不到判读行，按 UTF-16LE 解码可恢复正文（本 README 的引文即由此提取）。原样保留、不重编码。
+- **Round 2/3 Quadro 预写值**：Round 1 与 stock 的 `QUADRO` 为 `0x00001180`，但 Round 2/3 日志 `selector read: QUADRO=0x1100080`（`compat-profile.json` 亦记 `was 0x01100080`），报告未解释该差异；三次最终写入目标均为 `0x03900888`、`READOUT_0=0x000003c0`，系统内读回一致。
+- **Round 3 `GOP-REORDER` 警告**：三份 loader 日志均出现 `GOP-REORDER: READBACK FAILED - console child at Some(1) of 2 GOP(s); state NOT rolled back`（R1 第 564 行、R2 第 774 行、R3 第 176 行）；日志随后仍完成 `NATIVE-GOP`、`FINAL` 与 `StartImage`，Windows 正常启动。正文“无异常回滚”并不准确——存在一次未回滚的 GOP 顺序调整失败；应视为该平台上的非致命警告记录，而非事务失败。
+- **PLM 读回口径**：EFI 侧 `GATE_KEEP_OPEN` 8 门均 `0xffffffff`；系统内 `ssdiag` 为 `7/8 OPEN, 1 UNREADABLE (XP3G_PLM0=0xbadf1100 [UNREADABLE:UNDECODED]), 0 CLOSED`（ssdiag 自注：UNREADABLE 是 OS 读回 poison，不是 closed，EFI handoff 读回为准）。正文“8 扇 PLM 门全部 0xffffffff”只对应 EFI 读回，系统内可读 7 门。
+- **身份门**：日志显示 `PROM not measured (\tx-prom-sha256.txt absent)` / `PROM identity gate not configured`，本报告未提供 VBIOS/PROM SHA-256 钉死；仅可确认 `10de:1e84`/SUBSYS/`PMC_BOOT_0=0x164000a1` 与 `NV_PROM first 0x10000 crc32=0x500dd227 magic=0xeb77aa55`。按项目安全宪法，不能把本记录当作已完成 ROM/PROM hash 身份门验证。
+- **部署边界（偏离推荐纪律）**：Round 3 将内置盘可写 FAT32 分区设为 BIOS 永久 **Boot Option #1**，配 `0` 秒无倒计时自动执行、`console=off` 完全静默，属于专业用户自担的持久化自启动形态，不是项目推荐的“U 盘/一次性启动菜单”纪律；该分区系统内可读写、不受完整性保护，每次开机都会对 GPU 执行写事务。建议仅在一次性启动菜单选择；不再使用时删除该分区上的 NVUU 布局并恢复原 Boot Option；任何能写该分区的程序都可篡改下次引导内容。
+- **其它缺口**：原始 `nvidia-smi -q`、性能原始日志/截图、stock `cuda_sm_probe` JSON、Round 3 `ssdiag` 均未附；`ACPI-WIDEN: REFUSED - platform already exposes a validated >4 GiB _CRS window ... zero writes` 在 Round 2/3 出现，为自动逻辑的零写拒绝，不是失败；报告者声明未验证 S3 唤醒（已禁用）、S4 休眠恢复、GSP 模式（`EnableGpuFirmware=1`）、24h+ 烤机、在线反作弊实玩；性能为单机非盲测、无完整时钟/温度/功耗采样，不能外推。
+- **未做对照**：仅单机单配置；Round 3 未重跑 `ssdiag`；OpenGL 仅解锁前后（无 ReBAR 单独对照）；未做 BIOS 关闭 Above 4G、不同 ReBAR 档位或同 ID 另一卡的对照。
+
+## 文件清单
+
+| 文件 | 字节 | 说明 |
+| --- | ---: | --- |
+| `issue-702-body.md` | 29,811 | Issue 正文全文（原样，含内嵌 `compat-profile.json`） |
+| `compat-profile.json` | 15,714 | 报告者 `tools/collect_compat.py` 输出（原样；来源哈希与本地路径见上） |
+| `cuda-sm-probe-48sm.json` | 7,280 | `cuda_sm_probe --verify` JSON（48/48 SM，`verified=true`，5 轮 + warmup） |
+| `ssdiag-stock-40sm.txt` | 129,332 | 解锁前只读 ssdiag v0.9.16（UTF-16LE 主体，原样） |
+| `loader-round1-48sm-no-rebar.log` | 74,579 | Round 1 完整 loader.log（666 行，原样） |
+| `ssdiag-round1-48sm-no-rebar.txt` | 130,030 | Round 1 系统内 ssdiag（UTF-16LE 主体，原样） |
+| `loader-round2-48sm-rebar8g.log` | 102,848 | Round 2 完整 loader.log（876 行，原样） |
+| `ssdiag-round2-48sm-rebar8g.txt` | 129,832 | Round 2 系统内 ssdiag（UTF-16LE 主体，原样） |
+| `loader-round3-ultrafast-final.log` | 30,017 | Round 3 0s ultrafast 完整 loader.log（200 行，原样） |
+| `SHA256SUMS.txt` | — | 本目录文件 SHA-256 清单 |
+
+## 关键日志摘录
+
+- `loader-round1-48sm-no-rebar.log`：`TPC-EDIT: DIE TU104 (die_id=0x164 PMC_BOOT_0=0x164000a1) 6 GPC x 4 TPC = 24 TPC / 48 SM full-die` → `TPC-EDIT: RESULT OK - active TPC 20 -> 24, SM 40 -> 48 ...`；`TX: stock signature restored`；`CANARY-SET: a=0x0164c0de b=0x0165cafe readback ok`；`HANDOFF-OUT: ... canary=intact(0x0164c0de/0x0165cafe) ... tu10x:unlock=true`。
+- `loader-round2-48sm-rebar8g.log`：`REBAR-AUTO: usable FB 8192 MiB ... size_idx 13, advertise field 7`；`REBAR-ROUTE-AUTO: selected Config`；`REBAR-CONFIG: cfg 0x610 wrote 0x00001b81 -> readback 0x00001b81 OK`；`cfg 0xbc0 wrote 0x00000d01 ... OK`；`post-pair far boundary 0x63fffffffc page-table identity+writable OK`；`REBAR: rebar_then_tx arm ... FALLING THROUGH to the full unlock transaction`。
+- `loader-round3-ultrafast-final.log`：`CONSOLE: console = off`；`ULTRAFAST: ... diagnostic probes skipped`；`CONFIRM: armed mode ... 0s countdown auto-runs`；`[143ms]` 起始至 `[2309ms]` `CHAIN-BOUNDARY: StartImage enter`。
+- `ssdiag-round1`：`[PASS] TPC reverse shadow: active_tpcs=24 active_sms=48`、`[FAIL] ReBAR: 256 MiB`、`VERDICT [turing]: UNLOCKED (override values live)`。
+- `ssdiag-round2`：`[PASS] ReBAR: BAR1 base=0x6200000000 aperture=8192 MiB live_idx=13 (0xbc0=0x00000d01 cap_idx=13/13)`、`VERDICT [turing]: UNLOCKED`、`CANARY: intact + SS live`。
+
+## 关联
+
+- 同 `10de:1e84`：`#550`（ASUS ROG STRIX Z370-F，rc8 `xve_pair` 40→46 SM + 8 GiB ReBAR）、`#587`（技嘉 B550 + Secure Boot ON/MOK，40→48 SM）、`#508`（Palit rc7 40→46 SM + 8 GiB ReBAR）、`D#358 评论 20905591`（MSI rc6 40→48 SM）；相关无 SBR Config 路线：`#445`（TU102/2080 Ti 22GB，rc8 `rebar_route=config`）、`#640`（ASUS B760 + 1f08，rc8 config 路线但 DX12 回退观察）；同族 `#699`（TU106 笔记本 + 外链 ReBAR，内置 ReBAR 待复测）。
+- 兼容性矩阵：[`docs/compatibility.md`](../../compatibility.md) / [`compatibility.en.md`](../../compatibility.en.md)；社区报告：[`docs/community-reports.md`](../../community-reports.md) / [`community-reports.en.md`](../../community-reports.en.md)；ReBAR 路线：[`docs/rebar-routes.md`](../../rebar-routes.md)。
+- 证据目录：`docs/evidence/issue702-1e84-2070s-rebar-0102/`。
