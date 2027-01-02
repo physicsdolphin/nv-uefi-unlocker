@@ -35,6 +35,10 @@
    复验（`config` 跳过 BAR0[0] 探针）；任何恢复读回不符即停机，不链载。ReBAR 与解锁均为
    **每 boot 重放的易失状态**，不改 VBIOS/SPI。
 
+### 1.3 家族边界（2027-01-02）
+
+ReBAR 引擎只对 **Turing / Ampere / Ada**（`tu10x`/`tu11x`/`ga102`/`ad102`）开放。Pascal（GP10x）没有 PCIe Resizable BAR capability（cap ID `0x15`），也不存在 Turing 的 XVE/CFG ReBAR 寄存器面；Volta / Maxwell 与未知设备 ID 同理。loader 在 `tx_one_card` 进入写臂前用 `RebarRoute::family_supported()` 做零写家族门控：`read` / `scan` / `pair` / `auto` 全臂（含 `rebar_force`）在 claim/SBR 与任何 config/MMIO 访问前拒绝，日志为 `REBAR: REFUSED before write - ... has no ReBAR-capable asset family ...`。`rebar_then_tx = true` 时只跳过 ReBAR arm，后续正常 TX 家族检查仍会执行。
+
 ### 1.2 另外两个特殊值（不在三路线对比主表内）
 
 - `ecam`（legacy）：旧 ECAM-direct pair，写的是 config `0x610/0xbbc/0xbc0` 同族寄存器，

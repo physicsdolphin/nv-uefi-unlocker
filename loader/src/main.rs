@@ -1126,18 +1126,39 @@ fn tx_one_card(g: &pci::FoundGpu) -> CardOutcome {
     // select = the ReBAR control write (advisory; Windows re-arbitrates),
     // advertise = the 0x610 field[10:7] value (the real ceiling; 9 = 32G,
     // 13 = 512G per the 2026-11-24 field map).
-    // Per-GPU map entries match this card's PCI BDF before any TX-family
-    // check; a card with no TX asset family can still be a ReBAR target.
+    // Per-GPU map entries match this card's PCI BDF before the ReBAR family
+    // gate below; only ReBAR-capable asset families (Turing/Ampere/Ada)
+    // proceed. Pascal/Volta/Maxwell and unmapped IDs are refused zero-write
+    // before any read/scan/pair/auto arm or claim/SBR.
     let rebar_configured = config::rebar_for(g);
     if g.handle.is_none() && rebar_configured.is_some() {
         info!("REBAR: raw-config target has no PciIo handle - ReBAR arm refused (zero ReBAR writes); the unlock transaction continues");
     }
-    let rebar_setting = if g.handle.is_none() { None } else { rebar_configured };
+    let mut rebar_setting = if g.handle.is_none() { None } else { rebar_configured };
     // `rebar_then_tx` is default-ON for active pair/auto arms (explicit
     // `rebar_then_tx = false` opts out; read/scan stay probe-only unless
     // explicitly enabled). Legacy marker still forces ON.
     let rebar_then_tx = if g.handle.is_none() { false } else { config::rebar_then_tx(rebar_setting) };
     let rebar_force = config::flag(config::FlagArm::RebarForce);
+    // Pascal (GP10x) has no PCIe Resizable BAR capability, and Pascal/
+    // Volta/Maxwell/unknown IDs lack the Turing+ ReBAR/XVE register map.
+    // Refuse the WHOLE ReBAR ladder (read/scan/pair/auto, even rebar_force)
+    // before claim/SBR or any config/MMIO access so a stray tx.ini cannot
+    // touch Turing-only XVE offsets on another architecture.
+    if rebar_setting.is_some() && !txini::RebarRoute::family_supported(asset_family(g.device_id)) {
+        info!(
+            "REBAR: REFUSED before write - 10de:{:04x} has no ReBAR-capable asset family \
+             (Turing/Ampere/Ada only; Pascal/Volta/Maxwell and unknown families lack the \
+             PCIe ReBAR capability / NVIDIA ReBAR register map); zero ReBAR writes",
+            g.device_id
+        );
+        if !rebar_then_tx {
+            tx::handoff_out(&pci);
+            return CardOutcome::Attempted;
+        }
+        info!("REBAR: zero ReBAR writes; continuing without the ReBAR arm (normal TX family checks still apply)");
+        rebar_setting = None;
+    }
     let mut rebar_gop_seen = false;
     let mut rebar_initial_attrs: Option<Option<u64>> = None;
 

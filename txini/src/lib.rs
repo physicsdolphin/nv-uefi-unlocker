@@ -341,6 +341,19 @@ impl RebarRoute {
         matches!(self, Self::Auto)
     }
 
+    /// Whether the loader's ReBAR engine supports this TX asset-family key.
+    /// ReBAR is implemented only for Turing / Ampere / Ada
+    /// (`tu10x`/`tu11x`/`ga102`/`ad102`): Pascal/Volta/Maxwell and any
+    /// unmapped device (`None`) lack the PCIe ReBAR capability or the NVIDIA
+    /// ReBAR/XVE register map, so all ReBAR arms are refused with zero
+    /// writes before claim/SBR.
+    pub fn family_supported(family: Option<&str>) -> bool {
+        matches!(
+            family,
+            Some("tu10x") | Some("tu11x") | Some("ga102") | Some("ad102")
+        )
+    }
+
     /// Candidate activation routes for `rebar_route = auto`, filtered by
     /// the TX asset-family string used by the loader (`tu10x`/`tu11x`/
     /// `ga102`/`ad102`; `None` for an unknown/non-TX card). `rebar_cap_armed`
@@ -348,6 +361,9 @@ impl RebarRoute {
     /// path only supports that route. The order is safety-significant:
     /// `config` is the no-SBR candidate and is considered first on Turing;
     /// `xve_pair` precedes `cya_cfg` within the reset-gated XVE family.
+    /// Unknown families retain this legacy fallback for callers/tests, but
+    /// the loader rejects them at the `family_supported` gate before route
+    /// resolution or any ReBAR I/O.
     pub fn auto_candidates(
         family: Option<&str>,
         rebar_cap_armed: bool,
@@ -2511,6 +2527,25 @@ mod tests {
         assert!(!resolve_err("rebar = 11/16").is_empty());
         assert!(!resolve_err("rebar = 20/9").is_empty());
         assert!(!resolve_err("rebar = a/b").is_empty());
+    }
+
+    #[test]
+    fn rebar_family_gate_accepts_turing_ampere_ada_only() {
+        // ReBAR engine family gate: only Turing/Ampere/Ada are supported;
+        // Pascal/Volta/Maxwell and unknown IDs (None) are refused zero-write.
+        for fam in [Some("tu10x"), Some("tu11x"), Some("ga102"), Some("ad102")] {
+            assert!(RebarRoute::family_supported(fam), "{fam:?}");
+        }
+        for fam in [
+            None,
+            Some("pascal"),
+            Some("volta"),
+            Some("maxwell"),
+            Some(""),
+            Some("unknown"),
+        ] {
+            assert!(!RebarRoute::family_supported(fam), "{fam:?}");
+        }
     }
 
     #[test]
