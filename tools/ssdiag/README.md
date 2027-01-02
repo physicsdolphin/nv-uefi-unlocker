@@ -347,6 +347,15 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   `GPIO0_OUTPUT_CNTL` (`0x21200`, `VID_PWM` `sel=0x5d`) board power-control
   surface. All blocks fail closed on `0xbadfxxxx` and all-ones (`0xffffffff`)
   unreadable reads. `tools/diag-unlock.py` mirrors the same output.
+- Ampere/Ada FEAT ECC / READOUT_3 / XVE capability diagnostics (read-only,
+  Ampere/Ada only; mirrors `tools/diag-unlock.py` `print_ampada_ecc_diag()`):
+  prints `FEAT_PLM_0`, `OPT_ECC_EN`/`OPT_OVR_DIS`, `FEAT_OVR_ECC/ECC_1/ECC_2`,
+  `ROW_REMAP`, `READOUT_0/2/3`, `OVR30/38`, decoded `dram_b16` / SRAM ECC units
+  (`SM_LRF`, `SM_L1_DATA`, `SM_L1_TAG`, `LTC`, `SM_CBU`), `FBPA_CSTATUS` /
+  `FBHUB_TOP` / `LMR`, `LTC0_LTS0` ECC status/counters/INTR3, and the XVE hidden
+  capability decode (MSI-X present/hidden/linked/vectors, SR-IOV hidden/linked/
+  totalVFs, ReBAR max/current MiB) plus `XVE_C/D0/D4/ED0` PLMs. All decode paths
+  fail closed on `0xbadfxxxx` and all-ones reads; no writes.
 
 Architecture identification covers Maxwell through Rubin; the FEAT unlock verdict is available for the mapped Turing/Ampere/Ada/Blackwell families (Blackwell read-only: `--reapply` correctly refuses because the PLM only opens from PL3 firmware). Output uses colored addresses and verdicts on a console; pipes or `NO_COLOR` select plain text. Parked GPUs can be woken through NVAPI GC6Control.
 

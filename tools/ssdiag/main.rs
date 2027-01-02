@@ -486,6 +486,7 @@ use std::ptr;
 mod fuse_decode;
 mod cmp_gen3;
 mod rm_pcie;
+mod ampere_ecc;
 
 // ---------------------------------------------------------------- embedded driver
 
@@ -12262,6 +12263,11 @@ fn dump_debug(rd: &dyn Fn(u32) -> u32, fam: &str) {
             }
         };
         println!("  {name:<20} {}= {}{note}", off_h(off), hx32(v));
+    }
+    if fam == "ampere" || fam == "ada" {
+        for line in ampere_ecc::ampada_ecc_diag_lines(rd, fam) {
+            println!("{line}");
+        }
     }
     if blackwell {
         println!("--- blackwell fuse/aux block (read-only; selectors are fuse mirrors) ---");
