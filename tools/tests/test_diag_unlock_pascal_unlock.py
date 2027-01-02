@@ -68,7 +68,7 @@ def sleep(us):
 
 
 def stock_state(en_sw=0, opt_tpc=1, defective=0, status=(1, 0),
-                fs=(0x00040004, 0x00040005), shadows=None,
+                fs=(0x00040004, 0x00040005), fs_raw=None, shadows=None,
                 opt_nvenc=0, nvenc_defective=0, status_nvenc=0,
                 opt_gpc_disable=0, gpc_disable_cp=None,
                 opt_tpc_disable_cp=None, opt_pes_disable=0,
@@ -86,9 +86,12 @@ def stock_state(en_sw=0, opt_tpc=1, defective=0, status=(1, 0),
         pes_disable_cp = opt_pes_disable
     if status_opt_pes is None:
         status_opt_pes = (0,) * len(status)
+    if fs_raw is None:
+        fs_raw = [f if f is not None else 0xBADF_2023 for f in fs]
     return {"en_sw": en_sw, "opt_tpc_disable": opt_tpc,
             "opt_tpc_defective": defective, "status_opt_tpc": list(status),
-            "gpc_fs": list(fs), "shadows": shadows,
+            "gpc_fs": list(fs), "gpc_fs_raw": list(fs_raw),
+            "shadows": shadows,
             "opt_nvenc_disable": opt_nvenc,
             "opt_nvenc_defective": nvenc_defective,
             "status_opt_nvenc": status_nvenc,
@@ -973,6 +976,15 @@ class TestPlanAndPayload(unittest.TestCase):
         self.assertEqual(plan_part["expected_opt_gpc_disable"], 0x4)
         self.assertEqual(plan_part["expected_status_gpc"], 0x34)
         self.assertEqual(plan_part["expected_gpc_fs"][2], 0x0004_0006)
+        # Issue #703: fuse-disabled GPC floorswept poison is skipped, while a
+        # transient active-GPC non-floorswept BADF is rejected.
+        plan_703 = du.pascal_unlock_plan(GP104, gp104_baseline_state())
+        self.assertEqual(plan_703["expected_gpc_fs"][3], None)
+        with self.assertRaises(du.PascalUnlockError) as cm:
+            du.pascal_unlock_plan(GP104, gp104_baseline_state(
+                fs=(0x0004_0005, 0x0004_0005, 0x0004_0005, None),
+                fs_raw=(0x0004_0005, 0x0004_0005, 0x0004_0005, 0xBADF_1300)))
+        self.assertIn("0xbadf1300", str(cm.exception))
         self.assertEqual(len(du.pascal_unlock_payload_bytes(
             st_part, plan=plan_part)), 123)
         # A GP104 stock with OPT_GPC_DISABLE set fails closed without a plan

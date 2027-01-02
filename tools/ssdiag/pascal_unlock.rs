@@ -318,6 +318,15 @@ fn poison(v: u32) -> bool {
     (v & 0xFFFF_0000) == 0xBADF_0000 || v == 0xFFFF_FFFF
 }
 
+/// Pascal BADF bucket: `0xBADF_20xx` is FLOORSWEPT (physically absent /
+/// disabled). A dead disabled GPC aperture reads this, while a transient
+/// post-PnP-restart active-GPC failure reads other BADF shapes such as
+/// `0xBADF_1300`; only the floorswept class is tolerated for a fuse-disabled
+/// GPC.
+fn badf_floorswept(v: u32) -> bool {
+    (v & 0xFFFF_FF00) == 0xBADF_2000
+}
+
 // ---------------------------------------------------------------------------
 // 离线 BIP3 解释器（nouveau 语义；仅用于测试/分析，真机 replay 由 PMU 原生执行）
 // ---------------------------------------------------------------------------
@@ -780,9 +789,10 @@ pub struct Stock {
     pub opt_tpc_disable: u32,
     pub opt_tpc_defective: u32,
     pub status_opt_tpc: Vec<u32>,
-    /// `None` = stock GPC_FS unreadable; tolerated only on the GP104
-    /// whole-GPC path when a fuse-disabled GPC aperture is dead/power-gated
-    /// (evidence: gp104-1b81 baseline GPC3 aperture reads 0xbadf2023).
+    /// `None` = stock GPC_FS unreadable; tolerated only on the GP104/GP100
+    /// surface path for a floorswept (0xbadf20xx) fuse-disabled GPC aperture
+    /// (evidence: gp104-1b81 baseline GPC3 aperture reads 0xbadf2023), or on
+    /// non-surface dies in the PGRAPH-gated preflight fallback.
     pub gpc_fs: Vec<Option<u32>>,
     pub shadows: [u32; 8],
     /// GP100: payload omits OPT_JTAGKEY_ACC_DIS (0x211f8) because it is a
@@ -903,7 +913,15 @@ fn stock_snapshot_ex(
         }
         let fv = rd(io, GPC_FS_BASE + g as u32 * GPC_FS_STRIDE + GPC_FS_OFF);
         if poison(fv) {
-            let allow_dead = gpc_surface.as_ref().map_or(false, |s| s.gpc_disable != 0);
+            // A fuse-disabled/absent GPC aperture reads FLOORSWEPT
+            // (0xbadf20xx; e.g. GP104 GPC3 0xbadf2023). Tolerate only that
+            // class when the surface mask shows a GPC cut; transient active-
+            // GPC poison after a PnP restart (0xbadf1300) must be retried by
+            // the preflight poll instead of being silently accepted.
+            let allow_dead = gpc_surface
+                .as_ref()
+                .map_or(false, |s| s.gpc_disable != 0)
+                && badf_floorswept(fv);
             let allow_gated = allow_pgraph_gated_gpc_fs
                 && pgraph_gated
                 && gpc_surface.is_none();
@@ -1267,6 +1285,9 @@ pub fn unlock_plan_release(
                     "GPC{g}_FS unreadable - cannot verify readback"
                 )));
             } else {
+                // Fuse-disabled/absent GPC aperture (FLOORSWEPT): do not
+                // claim a GPC_FS value. Readback skips this slot, matching
+                // the stock snapshot policy.
                 expected_fs.push(None);
             }
         } else {
@@ -2569,6 +2590,60 @@ mod tests {
     }
 
     #[test]
+    fn gp104_floorswept_disabled_gpc_ok_but_transient_active_badf_rejected() {
+        // Issue #703: GTX 1070 GP104 (1b81) stock GPC3 is floor-swept
+        // (0xbadf2023), while a PnP restart can transiently return
+        // 0xbadf1300 on an active GPC (GPC0). Only the FLOORSWEPT class on a
+        // fuse-disabled surface is tolerated; the transient active-GPC poison
+        // must fail strict snapshot so the preflight poll can retry it.
+        let geom = unlock_die(0x134).unwrap();
+        let mut io = FakeIo::new();
+        io.wr32(EN_SW_OVERRIDE, 0);
+        io.wr32(OPT_TPC_DISABLE, 0x7c00);
+        io.wr32(OPT_TPC_DEFECTIVE, 0);
+        io.wr32(OPT_GPC_DISABLE, 0x4);
+        io.wr32(OPT_GPC_DISABLE_CP, 0x4);
+        io.wr32(OPT_TPC_DISABLE_CP, 0x7c00);
+        io.wr32(OPT_PES_DISABLE, 0x1c0);
+        io.wr32(OPT_PES_DISABLE_CP, 0x1c0);
+        io.wr32(OPT_GPC_DEFECTIVE, 0);
+        io.wr32(OPT_PES_DEFECTIVE, 0);
+        io.wr32(STATUS_OPT_GPC, 0x34);
+        io.wr32(PMC_ENABLE, 0x1000);
+        for g in 0..4u32 {
+            io.wr32(STATUS_OPT_PES_GPC0 + 4 * g, if g == 2 { 7 } else { 0 });
+            io.wr32(STATUS_OPT_TPC_GPC0 + 4 * g, if g == 2 { 0x1f } else { 0 });
+        }
+        for (i, a) in UNLOCK_SHADOWS.iter().enumerate() {
+            io.wr32(*a, if i == 2 { 4 } else { 1 });
+        }
+        for g in 0..3u32 {
+            io.wr32(GPC_FS_BASE + g * GPC_FS_STRIDE + GPC_FS_OFF, 0x0004_0005);
+        }
+        io.wr32(GPC_FS_BASE + 3 * GPC_FS_STRIDE + GPC_FS_OFF, 0xBADF_2023);
+
+        let stock = stock_snapshot(&mut io, &geom).expect("floorswept disabled GPC accepted");
+        assert_eq!(stock.gpc_fs[0], Some(0x0004_0005));
+        assert_eq!(stock.gpc_fs[3], None);
+        // The same stock loads the whole-GPC plan without requiring GPC3_FS.
+        let plan = unlock_plan(&stock, &geom).unwrap();
+        assert_eq!(plan.expected_gpc_fs[3], None);
+        assert_eq!(plan.expected_gpc_fs[2], Some(0x0004_0005));
+
+        // Transient active-GPC BADF after PnP restart (issue #703 obs. 2).
+        io.wr32(GPC_FS_BASE + GPC_FS_OFF, 0xBADF_1300);
+        let err = stock_snapshot(&mut io, &geom).unwrap_err();
+        assert!(err.0.contains("GPC0_FS unreadable"), "{}", err.0);
+        assert!(err.0.contains("0xbadf1300"), "{}", err.0);
+        // Surface dies never use the PGRAPH-gated lenient fallback.
+        assert!(stock_snapshot_ex(&mut io, &geom, true).is_err());
+
+        // Next read-only scan recovers without a reset.
+        io.wr32(GPC_FS_BASE + GPC_FS_OFF, 0x0004_0005);
+        assert!(stock_snapshot(&mut io, &geom).is_ok());
+    }
+
+    #[test]
     fn gp104_whole_gpc_plan_payload_and_readback() {
         let geom = unlock_die(0x134).unwrap();
         assert_eq!(geom.pes_slot_bits, 3);
@@ -3307,8 +3382,73 @@ pub struct PascalUnlockConfig {
     pub phase: Option<String>, // registry/romoverride lane: "arm" (default) | "auto-apply"
 }
 
+/// Pascal BAR0 window with OVR-race ECAM BAR0 relocation tracking. Windows may
+/// relocate BAR0 when it re-enables a device after PnP disable / SBR (observed
+/// on USB4 eGPU, #429); this wrapper follows the endpoint's ECAM BAR0/CMD
+/// registers, verifies PMC_BOOT_0 on the new base before switching, and
+/// refuses to touch a stale physical mapping. Reads return 0xffff_ffff while a
+/// new base is not yet readable; writes are skipped and warned so readback
+/// fails closed.
+struct Bar0Window<'a> {
+    inner: std::cell::RefCell<crate::Bar0Tracker<'a>>,
+    reported_events: std::cell::Cell<usize>,
+    stale_warned: std::cell::Cell<bool>,
+}
+
+impl<'a> Bar0Window<'a> {
+    fn new(
+        drv: &'a dyn crate::Phys,
+        bdf: Option<(u32, u32, u32)>,
+        base: u64,
+        expected_boot0: u32,
+    ) -> Result<Self, String> {
+        let tracker = crate::Bar0Tracker::new(drv, bdf, base, expected_boot0)?;
+        Ok(Self {
+            inner: std::cell::RefCell::new(tracker),
+            reported_events: std::cell::Cell::new(0),
+            stale_warned: std::cell::Cell::new(false),
+        })
+    }
+
+    fn read32(&self, off: u32) -> u32 {
+        self.inner.borrow_mut().read32(off)
+    }
+
+    fn write32(&self, off: u32, val: u32) {
+        let mut tr = self.inner.borrow_mut();
+        tr.write32(off, val);
+        if tr.is_stale() {
+            if !self.stale_warned.replace(true) {
+                eprintln!(
+                    "  WARNING: BAR0 window stale (ECAM BAR0 relocation pending) - write {off:#x} skipped; readback will fail closed"
+                );
+            }
+        } else {
+            self.stale_warned.set(false);
+        }
+    }
+
+    fn base(&self) -> u64 {
+        self.inner.borrow().base()
+    }
+
+    /// Flush any new ECAM-BAR0 relocation events since the last call.
+    fn report_events(&self) {
+        let mut tr = self.inner.borrow_mut();
+        tr.refresh_now();
+        let start = self.reported_events.get();
+        let total = tr.events().len();
+        if total > start {
+            for (_, msg) in tr.events().iter().skip(start) {
+                println!("  {msg}");
+            }
+            self.reported_events.set(total);
+        }
+    }
+}
+
 struct WinIo<'w, 'd> {
-    win: &'w PhysWindow<'d>,
+    win: &'w Bar0Window<'d>,
 }
 
 impl UnlockIo for WinIo<'_, '_> {
@@ -3750,7 +3890,7 @@ const PMU_DMEMC: u32 = 0x0010_A1C0;
 const PMU_DMEMD: u32 = 0x0010_A1C4;
 
 fn pmu_dmem_read(
-    win: &PhysWindow,
+    win: &Bar0Window,
     start: u32,
     len: u32,
     shift: u32,
@@ -3774,7 +3914,7 @@ fn pmu_dmem_read(
 /// (no auto-increment dependency): IMEMC holds the byte address (OFFS[7:2]
 /// + BLK[15:8]) plus SECURE bit28 for the secure bank; IMEMD reads the word.
 fn pmu_imem_read(
-    win: &PhysWindow,
+    win: &Bar0Window,
     start: u32,
     len: u32,
     secure: bool,
@@ -3795,7 +3935,7 @@ fn pmu_imem_read(
 /// (bit25) once, then stream CODE reads. Kept alongside the pointer-per-word
 /// method because some Falcon revisions only advance/return data with AINCR.
 fn pmu_imem_read_aincr(
-    win: &PhysWindow,
+    win: &Bar0Window,
     start: u32,
     len: u32,
     secure: bool,
@@ -3813,7 +3953,7 @@ fn pmu_imem_read_aincr(
 }
 
 fn pmu_dmem_find_marker(
-    win: &PhysWindow,
+    win: &Bar0Window,
     enc: Option<(u32, u32)>,
     lo: u32,
     hi: u32,
@@ -3848,7 +3988,7 @@ fn pmu_dmem_find_marker(
 
 /// Diagnostic dump of a PMU DMEM window (hex + printable ASCII) used when the
 /// oracle marker is missing. Read-only through the Falcon DMEMC/DMEMD port.
-fn dump_pmu_dmem(win: &PhysWindow, lo: u32, hi: u32) {
+fn dump_pmu_dmem(win: &Bar0Window, lo: u32, hi: u32) {
     let Ok(blob) = pmu_dmem_read(win, lo, hi - lo, 0, 0) else {
         return;
     };
@@ -4959,7 +5099,7 @@ pub fn pmu_devinit_execute(
 /// VBIOS (GP102 86.02.39.00.01 has 5685 of them, first at 0x4ab4). A dead
 /// BAR0 is caught by the caller's 55 AA / PCIR header check (or an all-ones
 /// window).
-fn read_prom(win: &PhysWindow) -> Result<Vec<u8>, String> {
+fn read_prom(win: &Bar0Window) -> Result<Vec<u8>, String> {
     let mut rom = Vec::with_capacity(PROM_LEN as usize);
     for off in (PROM_BASE..PROM_BASE + PROM_LEN).step_by(4) {
         let v = win.read32(off);
@@ -5044,14 +5184,23 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         return 2;
     }
     let gpu = &gpus[0];
-    let Some((mut bar0_base, mut win, mut boot0)) = walk_candidates(drv.as_ref(), gpu) else {
+    let Some((mut bar0_base, base_win, mut boot0)) = walk_candidates(drv.as_ref(), gpu) else {
         eprintln!("{t} REFUSED: {}: no candidate range decoded as an NVIDIA PMC", gpu.id);
         return 2;
     };
+    boot0 = crate::maybe_auto_rescue_dead_bar0(drv.as_ref(), gpu, bar0_base, boot0, &base_win);
     if boot0 == 0xffff_ffff || boot0 == 0 {
         eprintln!("{t} REFUSED: PMC_BOOT_0={boot0:#010x} unreadable (BAR0 dead)");
         return 2;
     }
+    drop(base_win);
+    let mut win = match Bar0Window::new(drv.as_ref(), gpu.bdf, bar0_base, boot0) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: cannot create tracked BAR0 window: {e}");
+            return 2;
+        }
+    };
     let die = (boot0 >> 20) & 0xfff;
     let Some(geom) = unlock_die(die) else {
         eprintln!(
@@ -5116,6 +5265,7 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
     let is_gpc_fs_err = |e: &UnlockError| e.0.contains("_FS unreadable");
     let mut preflight_retry = false;
     let mut preflight_deadline: Option<std::time::Instant> = None;
+    let mut dry_deadline: Option<std::time::Instant> = None;
     let stock = loop {
         let res = {
             let mut io = WinIo { win: &win };
@@ -5123,13 +5273,66 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         };
         match res {
             Ok(s) => break s,
+            // Dry-run is strictly read-only: never run a PnP disable-enable
+            // cycle. A non-surface PGRAPH-gated card can still use the
+            // read-only lenient snapshot; other GPC_FS errors get a short
+            // read-only poll so a transient restart poison can clear.
+            Err(e) if is_gpc_fs_err(&e) && cfg.dry => {
+                if dry_deadline.is_none() {
+                    let lenient = {
+                        let mut io = WinIo { win: &win };
+                        stock_snapshot_ex(&mut io, &geom, true)
+                    };
+                    if let Ok(s) = lenient {
+                        let pmc = win.read32(PMC_ENABLE);
+                        println!(
+                            "  WARNING: dry-run: PGRAPH gated (PMC_ENABLE={pmc:#010x}); GPC_FS unreadable - using read-only derived expectations (no PnP cycle in dry-run)"
+                        );
+                        break s;
+                    }
+                    dry_deadline = Some(
+                        std::time::Instant::now() + std::time::Duration::from_secs(10),
+                    );
+                    eprintln!(
+                        "  {t} dry-run: {e} - polling read-only stock snapshot for up to 10 s (dry-run performs no PnP disable/enable)"
+                    );
+                }
+                if dry_deadline.map_or(false, |d| std::time::Instant::now() < d) {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+                let lenient = {
+                    let mut io = WinIo { win: &win };
+                    stock_snapshot_ex(&mut io, &geom, true)
+                };
+                match lenient {
+                    Ok(s) => {
+                        let pmc = win.read32(PMC_ENABLE);
+                        println!(
+                            "  WARNING: dry-run: PGRAPH gated (PMC_ENABLE={pmc:#010x}); GPC_FS unreadable - using read-only derived expectations (no PnP cycle in dry-run)"
+                        );
+                        break s;
+                    }
+                    Err(e2) => {
+                        hint_override_code43();
+                        eprintln!("{t} REFUSED: {e2}");
+                        return 2;
+                    }
+                }
+            }
             Err(e) if is_gpc_fs_err(&e) && !preflight_retry => {
                 preflight_retry = true;
-                preflight_deadline =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
                 eprintln!(
                     "  {t} REFUSED: {e} - running one automatic disable-enable cycle                      before starting ..."
                 );
+                let fpb = match capture_parent_fpb_snapshots(drv.as_ref(), gpu.devinst) {
+                    Ok(v) => v,
+                    Err(e2) => {
+                        eprintln!("  preflight: FPB snapshot failed: {e2}");
+                        eprintln!("{t} REFUSED: {e}");
+                        return 2;
+                    }
+                };
                 match crate::disable_device_for_ovr_race(&gpu.id) {
                     Ok((st, prob)) => println!(
                         "  preflight: disabled (status={st:#010x} problem={prob})"
@@ -5139,6 +5342,33 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
                         eprintln!("{t} REFUSED: {e}");
                         return 2;
                     }
+                }
+                // OVR-race ECAM rescue: if disable clears MEM/BME or BAR0,
+                // restore the identity-checked config page while still
+                // disabled before re-enabling the device.
+                if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+                    println!(
+                        "  preflight: ECAM-RESCUE: BAR0 dead after disable (PMC_BOOT_0={}) - restoring MEM decode ...",
+                        crate::hx32(win.read32(0))
+                    );
+                    let rep = ecam_rescue_card(drv.as_ref(), gpu, win.base(), &fpb);
+                    for line in &rep.lines {
+                        println!("  {line}");
+                    }
+                    if let Some(err) = &rep.error {
+                        eprintln!("  preflight: ECAM-RESCUE FAILED: {err}");
+                        crate::print_ecam_dump(drv.as_ref(), gpu, "preflight-after-disable");
+                        eprintln!("{t} REFUSED: {e}");
+                        return 2;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+                        eprintln!("  preflight: ECAM-RESCUE FAILED: BAR0 still dead after rescue");
+                        crate::print_ecam_dump(drv.as_ref(), gpu, "preflight-after-disable");
+                        eprintln!("{t} REFUSED: {e}");
+                        return 2;
+                    }
+                    win.report_events();
                 }
                 if let Some(note) = crate::reenable_device_if_disabled(&gpu.id) {
                     println!("  preflight: {note}");
@@ -5173,17 +5403,28 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
+                win.report_events();
+                bar0_base = win.base();
                 if !alive {
-                    if let Some((b2, w2, boot2)) = walk_candidates(drv.as_ref(), gpu) {
-                        bar0_base = b2;
-                        win = w2;
-                        boot0 = boot2;
+                    if let Some((b2, _w2, boot2)) = walk_candidates(drv.as_ref(), gpu) {
+                        match Bar0Window::new(drv.as_ref(), gpu.bdf, b2, boot2) {
+                            Ok(w3) => {
+                                boot0 = boot2;
+                                win = w3;
+                            }
+                            Err(e2) => {
+                                eprintln!("  preflight: BAR0 remap failed: {e2}");
+                            }
+                        }
                     }
                     if !crate::bar0_alive(&|off| win.read32(off), boot0) {
                         eprintln!("  preflight: BAR0 still unreadable after disable-enable cycle");
+                        crate::print_ecam_dump(drv.as_ref(), gpu, "preflight-after-enable");
                         eprintln!("{t} REFUSED: {e}");
                         return 2;
                     }
+                    win.report_events();
+                    bar0_base = win.base();
                 }
                 let new_die = (boot0 >> 20) & 0xfff;
                 if new_die != die {
@@ -5192,6 +5433,12 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
                     );
                     return 2;
                 }
+                // Start the read-only wait AFTER re-enable: a transient
+                // active-GPC poison (e.g. GP104 GPC0 0xbadf1300, issue #703)
+                // can clear a few scans after the driver starts; the disable
+                // and enable waits above must not consume this window.
+                preflight_deadline =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
                 println!(
                     "  preflight: disable-enable cycle done; retrying stock snapshot (bar0={bar0_base:#x} PMC_BOOT_0={boot0:#010x})"
                 );
@@ -5253,6 +5500,14 @@ pub fn run_standalone(select: Option<&str>, cfg: &PascalUnlockConfig) -> i32 {
         fmt_opt(stock.status_opt_nvenc)
     );
     if let Some(s) = &stock.gpc_surface {
+        for (g, fs) in stock.gpc_fs.iter().enumerate() {
+            if fs.is_none() {
+                println!(
+                    "  note: GPC{g}_FS unreadable (FLOORSWEPT/dead aperture of a fuse-disabled GPC) - readback skips this slot (OPT_GPC_DISABLE={:#x})",
+                    s.gpc_disable
+                );
+            }
+        }
         println!(
             "  stock(gpc): OPT_GPC_DISABLE={:#x} OPT_GPC_DISABLE_CP={:#x} OPT_TPC_DISABLE_CP={:#x} \
              OPT_PES_DISABLE={:#x} OPT_PES_DISABLE_CP={:#x} OPT_GPC_DEFECTIVE={:#x} \
@@ -5763,7 +6018,7 @@ fn sbr_cycle(
     cfg_win: &PhysWindow,
     snap: &[u32],
     did: Option<u16>,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
 ) -> Result<(), i32> {
     let still_disabled = pnp_devnode_status_by_id(gpu_id)
@@ -5838,7 +6093,7 @@ fn sbr_cycle(
 fn xve_sw_reset_preserve(
     t: &str,
     gpu_id: &str,
-    win: &PhysWindow,
+    win: &Bar0Window,
     cfg_win: &PhysWindow,
     boot0: u32,
     stock: &Stock,
@@ -6015,7 +6270,7 @@ fn probe_capture_final_image(
     cfg_win: &PhysWindow,
     snap: &[u32],
     did: Option<u16>,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     patched: &[u8],
     prep: &PatchReport,
@@ -6109,7 +6364,7 @@ fn probe_capture_final_image(
 /// Dump PMU/Falcon state and unlock read-back after a PMU upload/run failure.
 /// Read-only except the Falcon branch-history index (0x148), which nouveau's
 /// gm200_flcn_tracepc uses the same way as a post-mortem diagnostic.
-fn report_pmu_failure(win: &PhysWindow, geom: &DieGeom, stock: &Stock) {
+fn report_pmu_failure(win: &Bar0Window, geom: &DieGeom, stock: &Stock) {
     let rd = |o: u32| win.read32(o);
     let cpuctl = rd(PMU_CPUCTL);
     let dmactl = rd(PMU_EXEC_CTL);
@@ -6166,7 +6421,7 @@ fn run_replay(
     drv: &dyn crate::Phys,
     gpu: &Gpu,
     bar0_base: u64,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     patched: &[u8],
     stock: &Stock,
@@ -6592,6 +6847,7 @@ fn run_replay(
         }
         Some((st, prob)) => {
             println!("  pnp: enabled (status={st:#010x} problem={prob})");
+            win.report_events();
             let mut gpc_fs_late: Option<Vec<u32>> = None;
             for _ in 0..50 {
                 let pmc = win.read32(PMC_ENABLE);
@@ -6721,7 +6977,7 @@ fn pnp_sbr_cycle_gpu<'a>(
     t: &str,
     drv: &'a dyn crate::Phys,
     gpu: &Gpu,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     bar0_base: u64,
     audio: &mut AudioGuard,
@@ -6768,11 +7024,13 @@ fn pnp_sbr_cycle_gpu<'a>(
         }
         if let Some(err) = &rep.error {
             eprintln!("  ECAM-RESCUE FAILED: {err}");
+            crate::print_ecam_dump(drv, gpu, "pnp-sbr-after-disable");
             return Err(1);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
         if !crate::bar0_alive(&|off| win.read32(off), boot0) {
             eprintln!("  ECAM-RESCUE FAILED: BAR0 still dead after rescue");
+            crate::print_ecam_dump(drv, gpu, "pnp-sbr-after-disable");
             return Err(1);
         }
     }
@@ -6851,7 +7109,7 @@ fn pnp_sbr_reload_gpu(
     t: &str,
     drv: &dyn crate::Phys,
     gpu: &Gpu,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     bar0_base: u64,
     audio: &mut AudioGuard,
@@ -6862,7 +7120,10 @@ fn pnp_sbr_reload_gpu(
         t, drv, gpu, win, boot0, bar0_base, audio, "auto-apply",
     )?;
     match pnp_enable_and_wait_problem(t, &gpu.id, timeout_ms, want_zero) {
-        Ok(v) => Ok(v),
+        Ok(v) => {
+            win.report_events();
+            Ok(v)
+        }
         Err(e) => {
             eprintln!("{t} REFUSED: {e}");
             Err(2)
@@ -6881,7 +7142,7 @@ fn probe_override_marker(
     t: &str,
     gpu_id: &str,
     ctx: &SbrContext<'_>,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     patched: &[u8],
     pmu: &PmuPlan,
@@ -6948,7 +7209,7 @@ fn probe_override_marker(
 #[allow(clippy::too_many_arguments)]
 fn capture_override_final_image(
     t: &str,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     patched: &[u8],
     prep: &PatchReport,
@@ -7038,13 +7299,24 @@ fn capture_override_final_image(
 /// as replay (single-pass NVENC1 status is called out separately because
 /// PR #674 needs the replay two-pass shape).
 fn override_final_readback_bad(
-    win: &PhysWindow,
+    drv: &dyn crate::Phys,
+    gpu: &Gpu,
+    win: &Bar0Window,
     boot0: u32,
     stock: &Stock,
     plan: &Plan,
     geom: &DieGeom,
 ) -> Vec<String> {
-    if !crate::bar0_alive(&|off| win.read32(off), boot0) {
+    let mut alive = false;
+    for _ in 0..30 {
+        if crate::bar0_alive(&|off| win.read32(off), boot0) {
+            alive = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !alive {
+        crate::print_ecam_dump(drv, gpu, "override-final-after-enable");
         return vec!["BAR0 dead after final driver reload (PMC_BOOT_0 mismatch)".to_string()];
     }
     let mut ready = false;
@@ -7094,7 +7366,7 @@ fn override_final_readback_bad(
 fn run_registry(
     drv: &dyn crate::Phys,
     gpu: &Gpu,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     bar0_base: u64,
     patched: &[u8],
@@ -7141,7 +7413,7 @@ fn run_registry_inner(
     key: &str,
     drv: &dyn crate::Phys,
     gpu: &Gpu,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     bar0_base: u64,
     patched: &[u8],
@@ -7282,7 +7554,7 @@ fn run_registry_inner(
                 return code;
             }
             std::thread::sleep(std::time::Duration::from_millis(1200));
-            let bad = override_final_readback_bad(win, boot0, stock, plan, geom);
+            let bad = override_final_readback_bad(drv, gpu, win, boot0, stock, plan, geom);
             audio.restore();
             if !bad.is_empty() {
                 for b in &bad {
@@ -7315,7 +7587,7 @@ fn run_registry_inner(
 fn run_romoverride(
     drv: &dyn crate::Phys,
     gpu: &Gpu,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     bar0_base: u64,
     patched: &[u8],
@@ -7352,7 +7624,7 @@ fn run_romoverride_inner(
     key: &str,
     drv: &dyn crate::Phys,
     gpu: &Gpu,
-    win: &PhysWindow,
+    win: &Bar0Window,
     boot0: u32,
     bar0_base: u64,
     patched: &[u8],
@@ -7615,7 +7887,7 @@ fn run_romoverride_inner(
                 return code;
             }
             std::thread::sleep(std::time::Duration::from_millis(1200));
-            let bad = override_final_readback_bad(win, boot0, stock, plan, geom);
+            let bad = override_final_readback_bad(drv, gpu, win, boot0, stock, plan, geom);
             audio.restore();
             if !bad.is_empty() {
                 for b in &bad {
@@ -8270,17 +8542,26 @@ pub fn run_reset_default(select: Option<&str>) -> i32 {
         return 2;
     }
     let gpu = &gpus[0];
-    let Some((bar0_base, win, boot0)) = walk_candidates(drv.as_ref(), gpu) else {
+    let Some((bar0_base, base_win, mut boot0)) = walk_candidates(drv.as_ref(), gpu) else {
         eprintln!(
             "{t} REFUSED: {}: no candidate range decoded as an NVIDIA PMC - cannot verify SBR",
             gpu.id
         );
         return 2;
     };
+    boot0 = crate::maybe_auto_rescue_dead_bar0(drv.as_ref(), gpu, bar0_base, boot0, &base_win);
     if boot0 == 0xffff_ffff || boot0 == 0 {
         eprintln!("{t} REFUSED: PMC_BOOT_0={boot0:#010x} unreadable (BAR0 dead)");
         return 2;
     }
+    drop(base_win);
+    let win = match Bar0Window::new(drv.as_ref(), gpu.bdf, bar0_base, boot0) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: cannot create tracked BAR0 window: {e}");
+            return 2;
+        }
+    };
     let die = (boot0 >> 20) & 0xfff;
     let Some(geom) = unlock_die(die) else {
         eprintln!(
@@ -8458,8 +8739,25 @@ pub fn run_reset_default(select: Option<&str>) -> i32 {
         return 1;
     }
     guard.active = false;
+    win.report_events();
     // 4. Post-enable read-back: EN_SW_OVERRIDE must be 0 and GPC_FS must show
     //    the stock topology described by the fuse-loaded OPT_TPC_DISABLE.
+    //    Wait for the tracked BAR0 window (Windows may relocate BAR0 on
+    //    enable, #429) before reading the identity register.
+    let mut bar0_ready = false;
+    for _ in 0..50 {
+        if crate::bar0_alive(&|off| win.read32(off), boot0) {
+            bar0_ready = true;
+            break;
+        }
+        win.report_events();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !bar0_ready {
+        eprintln!("{t} FAILED: BAR0 not alive after reset+enable (PMC_BOOT_0={:#010x} expected {boot0:#010x})", win.read32(0));
+        crate::print_ecam_dump(drv.as_ref(), gpu, "reset-default-after-enable");
+        return 1;
+    }
     let en_sw = win.read32(EN_SW_OVERRIDE);
     let opt_tpc = win.read32(OPT_TPC_DISABLE);
     let mut bad: Vec<String> = Vec::new();
@@ -8608,17 +8906,26 @@ pub fn run_pmu_dmem_dump(select: Option<&str>, lo: u32, hi: u32) -> i32 {
         return 2;
     }
     let gpu = &gpus[0];
-    let Some((bar0_base, win, boot0)) = walk_candidates(drv.as_ref(), gpu) else {
+    let Some((bar0_base, base_win, mut boot0)) = walk_candidates(drv.as_ref(), gpu) else {
         eprintln!(
             "{t} REFUSED: {}: no candidate range decoded as an NVIDIA PMC",
             gpu.id
         );
         return 2;
     };
+    boot0 = crate::maybe_auto_rescue_dead_bar0(drv.as_ref(), gpu, bar0_base, boot0, &base_win);
     if boot0 == 0xffff_ffff || boot0 == 0 {
         eprintln!("{t} REFUSED: PMC_BOOT_0={boot0:#010x} unreadable (BAR0 dead)");
         return 2;
     }
+    drop(base_win);
+    let win = match Bar0Window::new(drv.as_ref(), gpu.bdf, bar0_base, boot0) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: cannot create tracked BAR0 window: {e}");
+            return 2;
+        }
+    };
     let die = (boot0 >> 20) & 0xfff;
     let geom = unlock_die(die);
     println!(
@@ -8768,17 +9075,26 @@ pub fn run_pmu_imem_dump(select: Option<&str>, lo: u32, hi: u32) -> i32 {
         return 2;
     }
     let gpu = &gpus[0];
-    let Some((bar0_base, win, boot0)) = walk_candidates(drv.as_ref(), gpu) else {
+    let Some((bar0_base, base_win, mut boot0)) = walk_candidates(drv.as_ref(), gpu) else {
         eprintln!(
             "{t} REFUSED: {}: no candidate range decoded as an NVIDIA PMC",
             gpu.id
         );
         return 2;
     };
+    boot0 = crate::maybe_auto_rescue_dead_bar0(drv.as_ref(), gpu, bar0_base, boot0, &base_win);
     if boot0 == 0xffff_ffff || boot0 == 0 {
         eprintln!("{t} REFUSED: PMC_BOOT_0={boot0:#010x} unreadable (BAR0 dead)");
         return 2;
     }
+    drop(base_win);
+    let win = match Bar0Window::new(drv.as_ref(), gpu.bdf, bar0_base, boot0) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{t} REFUSED: cannot create tracked BAR0 window: {e}");
+            return 2;
+        }
+    };
     let die = (boot0 >> 20) & 0xfff;
     let geom = unlock_die(die);
     println!(

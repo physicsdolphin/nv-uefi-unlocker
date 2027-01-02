@@ -10332,13 +10332,15 @@ def pascal_unlock_stock(bar, die):
         else:
             shadows[a] = raw if _reg_readable(raw) else None
     status = [rd(PASCAL_UNLOCK_STATUS_OPT_TPC + 4 * g) for g in range(n_gpc)]
-    fs = [rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608)
-          for g in range(n_gpc)]
+    fs_raw = [bar.rd(PASCAL_UNLOCK_GPC_BASE + g * 0x8000 + 0x2608)
+              for g in range(n_gpc)]
+    fs = [v if _reg_readable(v) else None for v in fs_raw]
     out = {
         "en_sw": rd(PASCAL_UNLOCK_EN_SW),
         "opt_tpc_disable": rd(PASCAL_UNLOCK_OPT_TPC_DISABLE),
         "opt_tpc_defective": rd(PASCAL_UNLOCK_OPT_TPC_DEFECTIVE),
         "opt_nvenc_disable": rd(PASCAL_UNLOCK_OPT_NVENC_DISABLE),
+        "gpc_fs_raw": fs_raw,
         "opt_nvenc_defective": rd(PASCAL_UNLOCK_OPT_NVENC_DEFECTIVE),
         "status_opt_nvenc": rd(PASCAL_UNLOCK_STATUS_OPT_NVENC),
         "status_opt_tpc": status,
@@ -10752,14 +10754,27 @@ def pascal_unlock_plan(die, stock, release_mask=None):
     fs_readable = [f for f in fs_vals[:len(widths)] if f is not None]
     if any(f is None for f in fs_vals[:len(widths)]):
         if surface is not None:
-            allow_dead = (surface["opt_gpc_disable"] != 0
-                          and len(fs_readable) > 0)
+            # Only a FLOORSWEPT poison (0xbadf20xx) on a fuse-disabled/absent
+            # GPC aperture may be skipped (GP104 GPC3 0xbadf2023, issue #703;
+            # GP100 GPU1 GPC5 0xbadf2025). A transient active-GPC BADF after
+            # a PnP restart (e.g. 0xbadf1300) must fail the strict snapshot.
+            raw = stock.get("gpc_fs_raw")
+            if not isinstance(raw, (list, tuple)) or len(raw) < len(widths):
+                raise PascalUnlockError(
+                    "GPC_FS raw poison snapshot missing - cannot distinguish "
+                    "FLOORSWEPT disabled apertures from transient BADF")
+            allow_dead = (
+                surface["opt_gpc_disable"] != 0
+                and len(fs_readable) > 0
+                and all((raw[g] & 0xFFFFFF00) == 0xBADF2000
+                        for g in range(len(widths))
+                        if fs_vals[g] is None))
             if not allow_dead:
                 for g, f in enumerate(fs_vals[:len(widths)]):
                     if f is None:
                         raise PascalUnlockError(
-                            f"GPC{g} STATUS_OPT_TPC/GPC_FS unreadable - cannot "
-                            "verify readback")
+                            f"GPC{g} STATUS_OPT_TPC/GPC_FS unreadable "
+                            f"(raw {raw[g]:#010x}) - cannot verify readback")
         # Non-surface dies (GP102/GP106/GP107/GP108): PGRAPH can be gated so
         # GPC_FS is poison at stock. The expected low byte is derivable from
         # OPT_TPC_DISABLE + die geometry; the real GPC_FS readback is still

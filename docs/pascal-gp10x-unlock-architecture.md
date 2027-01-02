@@ -198,12 +198,16 @@ die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只
      `PTOP_SCRATCH1` bit1=1。
    - `GPC_FS` 仅在 `PMC_ENABLE.PGRAPH (bit12)=1` 时有效；DEVINIT 结束时 PGRAPH 关闭，提前读
      GPC_FS 会得到 BADF 假阴性。重新启用设备/驱动拉起 PGRAPH 后补验 `GPC_FS`。
-   - stock 快照遇 `GPC*_FS unreadable`：preflight 在任何写前做一次 PnP disable-enable，并最多
-     轮询 10 秒；若 PGRAPH 仍门控（`PMC_ENABLE bit12=0`，例如未接显示器/驱动保持 PGRAPH
-     断电；此时全局寄存器仍可读，和 BAR0 映射丢失不同）且为非 surface die，则按
+   - stock 快照遇 `GPC*_FS unreadable`：先按 poison 类别分桶。GP104/GP100 上被
+     `OPT_GPC_DISABLE` 整 GPC 熔丝关闭/缺席的 aperture 读 `0xbadf20xx`（FLOORSWEPT，例如
+     GP104 GPC3 `0xbadf2023`，#703）且至少一个 GPC_FS 可读时，接受该槽位为不可校验
+     `None`（读回跳过该槽）；活动 GPC 的瞬态非 floorswept poison（例如 PnP 重启后 GP104
+     GPC0 `0xbadf1300`，#703）不被当作死 aperture，strict 快照失败后做一次 PnP
+     disable-enable 并在重新启用后最多只读轮询 10 秒等待恢复。`--dry-run` 绝不执行 PnP
+     disable-enable（只读轮询/派生期望）。若 PGRAPH 仍门控（`PMC_ENABLE bit12=0`，未接显示器/
+     驱动保持断电；全局寄存器仍可读，和 BAR0 映射丢失不同）且为非 surface die，则按
      `OPT_TPC_DISABLE` 与 die 几何推导期望低字节（`width - popcount(剩余禁用位)`）继续，
-     真实 `GPC_FS` 延后到驱动上电时校验（读不到则 warning + GPU-Z/CUDA 复核）；surface die
-     保持原有死 aperture fail-closed 策略。
+     真实 `GPC_FS` 延后到驱动上电时校验（读不到则 warning + GPU-Z/CUDA 复核）。
    - 读回不符即失败；**同一会话绝不重试**。
 6. **失败恢复**
    - 首次 PMU 上传之后任何失败保持设备 PnP 禁用（problem 22），先在禁用状态做 recovery SBR
@@ -212,9 +216,19 @@ die 必须命中且一致；新 SKU 需要重新提取 ROM/审计，不允许只
 
 ### 3.3 Windows `ssdiag` replay 细节
 
-- PnP 禁用前先捕获 FPB 快照，并处理 HDMI 音频 sibling（必要时暂停 Audiosrv）避免驱动占用阻止
-  disable；确认 problem code 22。
-- 禁用后若 BAR0 死亡（issue #472 形态），走 ECAM rescue 恢复 MEM decode 并验证 `PMC_BOOT_0`。
+- **BAR0 窗口全程 OVR-race 同款追踪**：Pascal 所有读写经 `Bar0Window`/`Bar0Tracker`，每 200 µs
+  观察 endpoint ECAM BAR0/CMD；Windows 在 PnP 重新启用或 SBR 后移动 BAR0（#429 USB4 eGPU 实证）
+  时，先映射新地址并用 `PMC_BOOT_0` 校验身份，再切换窗口并打印 `ECAM-BAR0: BAR0 relocated ...`；
+  新地址未验证前保持 stale，读返回 `0xffff_ffff`、写被跳过并告警，使读回判据 fail-closed。
+- PnP 禁用前先捕获 FPB 快照（preflight 自动 disable-enable 也先捕获），并处理 HDMI 音频 sibling
+  （必要时暂停 Audiosrv）避免驱动占用阻止 disable；确认 problem code 22。若卡一开始就处于
+  PnP-disabled 且 BAR0 读全 1/全 0，先走 `maybe_auto_rescue_dead_bar0`（#472 形态，恢复 PMCSR D0、
+  BAR0、endpoint MEM+BME 与上游桥 decode）再判定身份。
+- 禁用后若 BAR0 死亡（issue #472 形态），走 `ecam_rescue_card`（含 FPB 路由恢复）恢复 MEM decode
+  并验证 `PMC_BOOT_0`；rescue/身份失败时打印 endpoint+上游桥 `ECAM[...]` 诊断。
+- 重新启用后（replay late GPC_FS、reset-default、registry/romoverride final readback）轮询追踪
+  窗口的 `PMC_BOOT_0`，允许 BAR0 relocation 完成后再读回；reset-default/override final 轮询
+  最多 5 s / 3 s。
 - 通过上游桥 SBR 冷复位；拒绝热插拔槽位；恢复 4096 B PCI config 后验证 endpoint `CMD`
   MEM/BME 已清、`PTOP_SCRATCH1` 清零、`EN_SW_OVERRIDE=0`。
 - 每次阶段前重新 SBR（stock 对照、probe、final）；payload/final 镜像的入口 CALL 与补丁 span

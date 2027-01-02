@@ -713,7 +713,8 @@ cards:
 
 GP108 (die 0x138) has topology/read-only support only and is **not** in the
 unlock allowlist. P104-100 1b87 remains out of the allowlist (#661 is read-only
-topology only).
+topology only; #704 is a community self-report with external scripts/payload
+and no repository-side ROM extraction/audit yet).
 
 The device ID and the PMC_BOOT_0 die must both match the allowlist entry
 (identity mismatch is refused). The sequence is the same for all:
@@ -833,7 +834,20 @@ Two delivery lanes:
   (`stock-check`, expected mailbox 0x40007007) to separate PMU reset/upload
   failures from payload issues, and on stock-snapshot refusal `GPC*_FS
   unreadable` it runs one automatic disable -> enable PnP cycle and retries
-  once before any write. `GPC_FS` is only checked while `PMC_ENABLE.PGRAPH`
+  once before any write. A fuse-disabled/absent GP104/GP100 GPC whose
+  aperture reads FLOORSWEPT (`0xbadf20xx`, e.g. GP104 GPC3 `0xbadf2023`,
+  issue #703) is accepted as an unverifiable slot; a transient active-GPC
+  BADF after a PnP restart (`0xbadf1300` on GP104 GPC0) is not accepted and
+  is retried read-only for 10 s after re-enable. `--dry-run` never performs
+  the PnP disable/enable cycle (read-only poll/derived expectations only).
+  Pascal BAR0 access uses the same ECAM BAR0/CMD
+  tracker as the OVR race (200 us poll, relocated-base remap only after
+  `PMC_BOOT_0` identity verification, stale reads/writes fail closed); an
+  already PnP-disabled all-ones/all-zero BAR0 is auto-rescued through ECAM,
+  the preflight disable captures the parent FPB snapshot first, and the
+  post-enable read-back (replay late GPC_FS, reset-default, registry/
+  romoverride final verify) waits for the tracked BAR0 to become alive.
+  Dead-BAR0 failures print the endpoint/upstream `ECAM[...]` dump. `GPC_FS` is only checked while `PMC_ENABLE.PGRAPH`
   (bit 12) is on; DEVINIT leaves PGRAPH off, so the immediate readback defers
   GPC_FS and re-verifies it after the driver re-enable. The recovery tail
   adds one extra disable -> enable cycle so the next stock snapshot starts
@@ -897,8 +911,9 @@ Two delivery lanes:
   backed-up prior chains and verifying the restored state), then PnP-disables
   the GPU with the HDMI-audio guard, pulses the upstream bridge SBR, restores
   the 4 KiB endpoint config, asserts the cold state (`EN_SW_OVERRIDE=0`,
-  `PTOP_SCRATCH1.DEVINIT_COMPLETED=0`, BAR0 alive), re-enables the device and
-  verifies by read-back that `EN_SW_OVERRIDE` is 0 and `GPC_FS` matches the
+  `PTOP_SCRATCH1.DEVINIT_COMPLETED=0`, BAR0 alive), re-enables the device,
+  waits for the tracked BAR0 (relocation-safe) and verifies by read-back that
+  `EN_SW_OVERRIDE` is 0 and `GPC_FS` matches the
   fuse-loaded stock `OPT_TPC_DISABLE` topology. It is standalone (only
   `--select`), requires exactly one matched card and uses the same card/die
   allowlist identity gate as `--pascal-unlock`; unlike reboot/power-cycle it

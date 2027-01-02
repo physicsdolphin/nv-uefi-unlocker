@@ -5924,7 +5924,7 @@ fn read_pci_cfg_ecam(drv: &dyn Phys, bdf: (u32, u32, u32)) -> Result<PciCfgView,
 /// upstream bridge chain (stopping after the first bridge whose class is not a
 /// PCI-to-PCI bridge). Always printed by unlock flows so BAR0 teardown class
 /// (CMD decode vs D3hot vs link/power) is visible without a special flag.
-fn print_ecam_dump(drv: &dyn Phys, g: &Gpu, label: &str) {
+pub(crate) fn print_ecam_dump(drv: &dyn Phys, g: &Gpu, label: &str) {
     let Some(bdf) = g.bdf else {
         println!(
             "  ECAM[{label}] {}: GPU BDF unknown - ECAM config unavailable",
@@ -6277,7 +6277,7 @@ fn ecam_rescue_card(
 /// all-zero. Returns the re-read BAR0 word (the input unchanged when no
 /// rescue was applicable or it failed). The caller still owns the final
 /// identity/readback gate.
-fn maybe_auto_rescue_dead_bar0(
+pub(crate) fn maybe_auto_rescue_dead_bar0(
     drv: &dyn Phys,
     g: &Gpu,
     bar0: u64,
@@ -20183,14 +20183,15 @@ fn preflight_ovr_cards(
     Ok(out)
 }
 
-/// Live BAR0 window used by the OVR race. Normally it just wraps the
-/// pre-disable mapping, but Windows may relocate BAR0 when it re-enables a
-/// device (`pnputil /enable-device`; #429 USB4 eGPU observed 0xbb000000 ->
-/// 0xb9000000). The tracker watches the endpoint's ECAM BAR0/CMD registers and
-/// transparently switches to the new base once it verifies PMC_BOOT_0; while
-/// the BAR register points at an unverified base it refuses to touch the stale
-/// mapping (a stale physical address can hit a foreign device).
-struct Bar0Tracker<'a> {
+/// Live BAR0 window used by the OVR race and the Pascal unlock reload/readback
+/// paths. Normally it just wraps the pre-disable mapping, but Windows may
+/// relocate BAR0 when it re-enables a device (`pnputil /enable-device`; #429
+/// USB4 eGPU observed 0xbb000000 -> 0xb9000000). The tracker watches the
+/// endpoint's ECAM BAR0/CMD registers and transparently switches to the new
+/// base once it verifies PMC_BOOT_0; while the BAR register points at an
+/// unverified base it refuses to touch the stale mapping (a stale physical
+/// address can hit a foreign device).
+pub(crate) struct Bar0Tracker<'a> {
     drv: &'a dyn Phys,
     ecam: Option<PhysWindow<'a>>,
     base: u64,
@@ -20202,7 +20203,7 @@ struct Bar0Tracker<'a> {
 }
 
 impl<'a> Bar0Tracker<'a> {
-    fn new(
+    pub(crate) fn new(
         drv: &'a dyn Phys,
         bdf: Option<(u32, u32, u32)>,
         base: u64,
@@ -20222,11 +20223,25 @@ impl<'a> Bar0Tracker<'a> {
         })
     }
 
-    fn base(&self) -> u64 {
+    pub(crate) fn base(&self) -> u64 {
         self.base
     }
 
-    fn read32(&mut self, off: u32) -> u32 {
+    pub(crate) fn is_stale(&self) -> bool {
+        self.stale
+    }
+
+    pub(crate) fn events(&self) -> &[(std::time::Instant, String)] {
+        &self.events
+    }
+
+    /// Force an ECAM BAR0/CMD check even inside the 200 us throttle window.
+    pub(crate) fn refresh_now(&mut self) {
+        self.next_check = std::time::Instant::now();
+        self.follow();
+    }
+
+    pub(crate) fn read32(&mut self, off: u32) -> u32 {
         self.follow();
         if self.stale {
             0xFFFF_FFFF
@@ -20235,7 +20250,7 @@ impl<'a> Bar0Tracker<'a> {
         }
     }
 
-    fn write32(&mut self, off: u32, val: u32) {
+    pub(crate) fn write32(&mut self, off: u32, val: u32) {
         self.follow();
         if !self.stale {
             self.win.write32(off, val);
