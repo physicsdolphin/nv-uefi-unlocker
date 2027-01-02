@@ -96,6 +96,47 @@ GPU-Z 2.68.0 in Windows after the switch, showing 1280 shaders and 80 TMUs (1152
 
 ![GPU-Z showing a GTX 1060 3GB with 1280 shaders](gpuz-1c02-10sm-windows.png)
 
+### Benchmark in Windows
+
+Windows 11, stock 531.30 driver, switched between 9 and 10 SM and back to even out temperature. Going from 9 to 10 SM is
++11.1% at equal clocks. Clocks were not fixed, so single results can land slightly above or below. Memory speed is the control.
+Log: [`gp106-1c02-bench-windows.txt`](gp106-1c02-bench-windows.txt).
+
+| Test | 9 SM, two runs | 10 SM, two runs | Change |
+|---|---|---|---|
+| FP32 multiply-add, GFLOPS | 4251, 4223 | 4692, 4657 | **+10.3%** |
+| 32-bit integer, GIOPS | 2038, 2025 | 2235, 2235 | **+10.0%** |
+| FP64 multiply-add, GFLOPS | 132.3, 132.3 | 149.1, 146.0 | **+11.5%** |
+| Memory copy (control), GB/s | 138.8, 138.9 | 139.5, 139.5 | **+0.5%** |
+
+`nvidia-smi` reported a constant 1506 MHz in all runs. The FP32 rates are too high for that, so the real clock was higher and is not known.
+
+### Core map from `ssdiag`
+
+`ssdiag` 0.9.16 on the same card in both states. Log: [`gp106-1c02-ssdiag-9-vs-10sm.txt`](gp106-1c02-ssdiag-9-vs-10sm.txt).
+
+```text
+9 SM (stock)
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON]   4 TPC / 4 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 9/10 TPC active = 9/10 SM (GP106: 2 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
+
+10 SM
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 5 SM
+  total: 10/10 TPC active = 10/10 SM (GP106: 2 GPC x 5 TPC x 1 SM; 1 TPC = 1 SM)
+```
+
+Of 697 fuse block words compared, these differ:
+
+```text
+  0x00021040 EN_SW_OVERRIDE                      stock 0x00000000   10 SM 0x00000001
+  0x00021354 OPT_TPC_DISABLE                     stock 0x00000001   10 SM 0x00000000
+  0x00021c38 STATUS_OPT_TPC_GPC(0)               stock 0x00000001   10 SM 0x00000000
+```
+
 The change is volatile. A bus reset returned the card to stock (`OPT_TPC_DISABLE = 1`, 9 SM), and it has to be repeated after every PC
 restart.
 
@@ -164,6 +205,8 @@ No new warnings or errors appeared in the Windows System log during the scans, a
 | [`gp106-1c02-run1-ensw-only.txt`](gp106-1c02-run1-ensw-only.txt) | Log of run 1. Its "LOCKED" lines are the script's wording at the time |
 | [`gp106-1c02-run2-zero-sense.txt`](gp106-1c02-run2-zero-sense.txt) | Log of run 2, including the correctness tests and the stock comparison |
 | [`gp106-1c02-run3-windows.txt`](gp106-1c02-run3-windows.txt) | Log of the Windows run and its full-load check |
+| [`gp106-1c02-bench-windows.txt`](gp106-1c02-bench-windows.txt) | Windows benchmark, 9 and 10 SM |
+| [`gp106-1c02-ssdiag-9-vs-10sm.txt`](gp106-1c02-ssdiag-9-vs-10sm.txt) | `ssdiag` core map, 9 and 10 SM |
 | [`gpuz-1c02-10sm-windows.png`](gpuz-1c02-10sm-windows.png) | GPU-Z window capture |
 | [`light-scans.txt`](light-scans.txt) | Raw fuse reads of all five cards |
 | [`SHA256SUMS.txt`](SHA256SUMS.txt) | Checksums |

@@ -1,0 +1,15 @@
+# Windows 11, driver 531.30. Order: stock, 10 SM, stock, 10 SM. Rates are medians in GFLOPS, GIOPS (int32) and GB/s (mem).
+# *_clk is the core clock, memory clock and temperature nvidia-smi reported during the test.
+13:21:32 driver running: BOOT0=0x136000a1 SCRATCH1=0x2 EN_SW=0x0 OPT_TPC=0x1 STATUS_TPC0=0x1 STATUS_TPC1=0x0 FUSECTRL=0xc0040000 P
+13:21:32 DONE
+BENCH {"label": "stock", "sm": 9, "fp32": 4250.6, "fp32_clk": ["1506", "4006", "34"], "int32": 2038.2, "int32_clk": ["1506", "4006", "39"], "fp64": 132.3, "fp64_clk": ["1506", "4006", "43"], "mem": 138.8, "mem_clk": ["1506", "4006", "41"]}
+13:21:49 driver running: BOOT0=0x136000a1 SCRATCH1=0x2 EN_SW=0x1 OPT_TPC=0x0 STATUS_TPC0=0x0 STATUS_TPC1=0x0 FUSECTRL=0xc0040000 P
+13:21:49 DONE
+BENCH {"label": "10sm", "sm": 10, "fp32": 4691.7, "fp32_clk": ["1506", "4006", "38"], "int32": 2234.9, "int32_clk": ["1506", "4006", "44"], "fp64": 149.1, "fp64_clk": ["1506", "4006", "47"], "mem": 139.5, "mem_clk": ["1506", "4006", "45"]}
+13:22:06 driver running: BOOT0=0x136000a1 SCRATCH1=0x2 EN_SW=0x0 OPT_TPC=0x1 STATUS_TPC0=0x1 STATUS_TPC1=0x0 FUSECTRL=0xc0040000 P
+13:22:06 DONE
+BENCH {"label": "stock", "sm": 9, "fp32": 4223.4, "fp32_clk": ["1506", "4006", "41"], "int32": 2024.8, "int32_clk": ["1506", "4006", "46"], "fp64": 132.3, "fp64_clk": ["1506", "4006", "50"], "mem": 138.9, "mem_clk": ["1506", "4006", "48"]}
+13:22:23 driver running: BOOT0=0x136000a1 SCRATCH1=0x2 EN_SW=0x1 OPT_TPC=0x0 STATUS_TPC0=0x0 STATUS_TPC1=0x0 FUSECTRL=0xc0040000 P
+13:22:23 DONE
+BENCH {"label": "10sm", "sm": 10, "fp32": 4656.7, "fp32_clk": ["1506", "4006", "44"], "int32": 2234.7, "int32_clk": ["1506", "4006", "49"], "fp64": 146.0, "fp64_clk": ["1506", "4006", "53"], "mem": 139.5, "mem_clk": ["1506", "4006", "51"]}
+end state: NVIDIA GeForce GTX 1060 3GB, P0, 51
