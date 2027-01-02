@@ -1,0 +1,386 @@
+=== SYSTEM SUMMARY ===
+Linux 7.0.0-56-generic
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+
+SecureBoot disabled
+
+==================== 0000:04:00.0 ====================
+[PMC / BOOT]
+  PMC_BOOT_0                         0x000000 = 0x140000a1
+  PMC_ENABLE                         0x000200 = 0x1fecdff1
+  PMC_BOOT_42                        0x000a00 = 0x140a1000
+[PTOP]
+  PTOP_022430                        0x022430 = 0x00000006
+  PTOP_022434                        0x022434 = 0x00000007
+  PTOP_022438                        0x022438 = 0x00000008
+  PTOP_02243c                        0x02243c = 0x00000010
+  PTOP_022440                        0x022440 = 0x00000004
+  PTOP_022444                        0x022444 = 0x00000009
+  PTOP_022448                        0x022448 = 0x00000004
+  PTOP_02244c                        0x02244c = 0x00000003
+  PTOP_022450                        0x022450 = 0x00000002
+  PTOP_022454                        0x022454 = 0x00000010
+  PTOP_022458                        0x022458 = 0x00000002
+  PTOP_02245c                        0x02245c = 0x00000004
+  PTOP_022460                        0x022460 = 0x00000003
+  PTOP_SCRATCH0                      0x022400 = 0x00010000
+  PTOP_SCRATCH1                      0x022404 = 0x00000000
+  PTOP_DEVICE_INFO_CFG               0x0224fc = 0xbadf5040
+[NV_FUSE STATUS / OPT — GPC/TPC/FBP/ROP_L2]
+  OPT_GPC_DISABLE                    0x02141c = 0x00000001
+  OPT_GPC_DEFECTIVE                  0x02181c = 0x00000000
+  STATUS_OPT_GPC                     0x021c1c = 0x00000000
+  OPT_FBP_DISABLE                    0x02143c = 0x00000001
+  OPT_FBP_DEFECTIVE                  0x02183c = 0x00000000
+  STATUS_OPT_FBP                     0x021c3c = 0x00000000
+  OPT_FBIO_DISABLE                   0x021414 = 0x00000000
+  STATUS_OPT_FBIO                    0x021c14 = 0x00000000
+  OPT_ROP_L2_DISABLE                 0x021470 = 0x00000001
+  OPT_ROP_L2_DEFECTIVE               0x021870 = 0x00000000
+  STATUS_OPT_ROP_L2                  0x021c70 = 0x00000000
+  OPT_EMC_DISABLE                    0x02149c = 0x00000000
+  STATUS_OPT_EMC                     0x021c9c = 0x00000000
+  OPT_TPC_DISABLE_BASE               0x021438 = 0x00000001
+  OPT_NVLINK_DISABLE                 0x021480 = 0x00000000
+  STATUS_OPT_NVLINK                  0x021c80 = 0x00000000
+[PER-GPC TPC MASKS (0..7)]
+  GPC[0] OPT_TPC_DIS(0x021438)=0x00000001  DEF(0x021838)=0x00000000  STATUS(0x021c38)=0x00000000
+  GPC[1] OPT_TPC_DIS(0x02143c)=0x00000001  DEF(0x02183c)=0x00000000  STATUS(0x021c3c)=0x00000000
+  GPC[2] OPT_TPC_DIS(0x021440)=0x00000000  DEF(0x021840)=0x00000000  STATUS(0x021c40)=0x00000000
+  GPC[3] OPT_TPC_DIS(0x021444)=0x00000000  DEF(0x021844)=0x00000000  STATUS(0x021c44)=0x00000002
+  GPC[4] OPT_TPC_DIS(0x021448)=0x00000001  DEF(0x021848)=0x00000000  STATUS(0x021c48)=0x00000000
+  GPC[5] OPT_TPC_DIS(0x02144c)=0x00000000  DEF(0x02184c)=0x00000000  STATUS(0x021c4c)=0x00000040
+  GPC[6] OPT_TPC_DIS(0x021450)=0x00000000  DEF(0x021850)=0x00000000  STATUS(0x021c50)=0x00000000
+  GPC[7] OPT_TPC_DIS(0x021454)=0x00000000  DEF(0x021854)=0x00000000  STATUS(0x021c54)=0x00000000
+[PER-FBP ROP_L2 / FBPA STATUS (0..7)]
+  FBP[0] STATUS_OPT_ROP_L2(0x021d70)=0x00000000  STATUS_OPT_FBPA(0x021c18)=0x00000000  OPT_FBPA_DIS=0x00000000
+  FBP[1] STATUS_OPT_ROP_L2(0x021d74)=0x00000000  STATUS_OPT_FBPA(0x021c1c)=0x00000000  OPT_FBPA_DIS=0x00000001
+  FBP[2] STATUS_OPT_ROP_L2(0x021d78)=0x00000000  STATUS_OPT_FBPA(0x021c20)=0xbadf5040  OPT_FBPA_DIS=0x00000001
+  FBP[3] STATUS_OPT_ROP_L2(0x021d7c)=0x00000000  STATUS_OPT_FBPA(0x021c24)=0x00000000  OPT_FBPA_DIS=0x00000001
+  FBP[4] STATUS_OPT_ROP_L2(0x021d80)=0x00000000  STATUS_OPT_FBPA(0x021c28)=0x00000000  OPT_FBPA_DIS=0x00000001
+  FBP[5] STATUS_OPT_ROP_L2(0x021d84)=0x00000000  STATUS_OPT_FBPA(0x021c2c)=0x00000000  OPT_FBPA_DIS=0x00000000
+  FBP[6] STATUS_OPT_ROP_L2(0x021d88)=0x00000000  STATUS_OPT_FBPA(0x021c30)=0x00000033  OPT_FBPA_DIS=0x00000000
+  FBP[7] STATUS_OPT_ROP_L2(0x021d8c)=0x00000000  STATUS_OPT_FBPA(0x021c34)=0x00000000  OPT_FBPA_DIS=0x00000001
+[GV100 FUSE OPT/STATUS NONZERO (0x021400..0x0214ff, 0x021800..0x0218ff, 0x021c00..0x021dff)]
+  DIS: 0x21400=0x00000001 0x21404=0x00000001 0x21408=0x00000001 0x2140c=0x00000001 0x2141c=0x00000001 0x21420=0x00000001 0x21424=0x00000001 0x21428=0x00000001 0x21434=0x00000001 0x21438=0x00000001 0x2143c=0x00000001 0x21448=0x00000001 0x21464=0x00000001 0x21468=0x00000001 0x2146c=0x00000001 0x21470=0x00000001 0x21474=0x00000001 0x21478=0x00000001 0x2147c=0x00000001 0x21488=0xbadf5040 0x2148c=0x00000001 0x21490=0x00000001 0x21494=0x00000001 0x214a0=0x00000001 0x214a4=0x00000001 0x214a8=0xbadf510c 0x214ac=0xbadf510c 0x214b0=0xbadf510c 0x214b4=0x000001a0 0x214b8=0x00000141 0x214bc=0x00000001 0x214c0=0x00000003 0x214cc=0x00000040 0x214d8=0x00001db1 0x214e4=0x00000001 0x214ec=0xbadf5040 0x214f4=0x00000005
+  DEF: 0x21804=0x00000001 0x2180c=0xbadf5040 0x21810=0xbadf5040 0x21820=0xbadf5040
+  STS: 0x21c04=0x00000001 0x21c08=0x0000000f 0x21c0c=0xbadf5040 0x21c10=0xbadf5040 0x21c20=0xbadf5040 0x21c30=0x00000033 0x21c44=0x00000002 0x21c4c=0x00000040 0x21d40=0xbadf5040 0x21d44=0x00000032 0x21d48=0xbadf5040 0x21d50=0xbadf5040 0x21d58=0xbadf5040 0x21d60=0xbadf5040 0x21d64=0xbadf5040 0x21db4=0xbadf5040 0x21dfc=0x00000001
+[FUSE CONTROL / PLM / OVERRIDE (skipping PDI/SFK)]
+  FUSE_FUSECTRL                      0x021000 = 0xc0040000
+  FUSE_FUSEADDR                      0x021004 = 0x000000ff
+  FUSE_FUSERDATA                     0x021008 = 0x0000008f
+  FUSE_FUSEWDATA                     0x02100c = 0x00000000
+  FUSE_DEBUGCTRL                     0x021010 = 0x00030303
+  FUSE_PRIV_LEVEL_MASK_0             0x021080 = 0xbadf5040
+  FUSE_EN_SW_OVERRIDE_LEGACY         0x021040 = 0x00000000
+  FUSE_FUSECTRL_PLM_GA10X            0x8200f0 = 0xbadf1100
+  FUSE_FUSEWDATA_PLM_GA10X           0x8200f4 = 0xbadf1100
+  FUSE_EN_SW_OVERRIDE_GA10X          0x820040 = 0xbadf1100
+  FUSE_SECURE_RESENSE_DIS_GA10X      0x821058 = 0xbadf1100
+[TURING / AMPERE FEAT & GR_TOPO & FECS PROBE]
+  PGRAPH_GR_TOPO_409604              0x409604 = 0x10080006
+  PGRAPH_GR_NUM_TPC_409600           0x409600 = 0xbadf5040
+  TU10X_FECS_OVR_PLM_409650          0x409650 = 0x0000008f
+  TU10X_FEAT_SS0_409664              0x409664 = 0x00000111
+  TU10X_FEAT_READOUT_409668          0x409668 = 0xbadf5040
+  TU10X_FEAT_SS1_40966c              0x40966c = 0xbadf5040
+  TU10X_FEAT_OVR_409670              0x409670 = 0x0000008f
+  GA10X_FEAT_PLM_823804              0x823804 = 0xbadf1100
+  GA10X_FEAT_READOUT1_823818         0x823818 = 0xbadf1100
+  GA10X_FEAT_SS0_82381c              0x82381c = 0xbadf1100
+  GA10X_FEAT_SS1_823820              0x823820 = 0xbadf1100
+  PGRAPH_FECS_STATUS_409004          0x409004 = 0x00000000
+  PGRAPH_FECS_PLM_409104             0x409104 = 0x00007e00
+  GPCCS0_CPUCTL_41a100               0x41a100 = 0x00000060
+  GPCCS0_RSTAT0_41a200               0x41a200 = 0x00000000
+[FBHUB / LMR / LTC L2 SLICES]
+  PFB_FBHUB_100b18                   0x100b18 = 0x003effff
+  PFB_PRI_MMU_LMR_100ce0             0x100ce0 = 0x00000209
+  LTS_BROADCAST_14002c               0x14002c = 0x00000044
+  LTC0_CFG_1404f0                    0x1404f0 = 0xbadf5040
+  PFB_FBPA_CSTATUS_9a020c            0x9a020c = 0x00000400
+  LTC[ 0] 0x14002c = 0x00000044  slices=1111 (4/4)
+  LTC[ 1] 0x14202c = 0x00000044  slices=1111 (4/4)
+  LTC[ 2] 0x14402c = 0x00000044  slices=1111 (4/4)
+  LTC[ 3] 0x14602c = 0x00000044  slices=1111 (4/4)
+  LTC[ 4] 0x14802c = 0x00000044  slices=1111 (4/4)
+  LTC[ 5] 0x14a02c = 0x00000044  slices=1111 (4/4)
+  LTC[ 6] 0x14c02c = 0x00000044  slices=1111 (4/4)
+  LTC[ 7] 0x14e02c = 0x00000044  slices=1111 (4/4)
+  LTC[ 8] 0x15002c = 0x00000044  slices=1111 (4/4)
+  LTC[ 9] 0x15202c = 0x00000044  slices=1111 (4/4)
+  LTC[10] 0x15402c = 0x00000044  slices=1111 (4/4)
+  LTC[11] 0x15602c = 0x00000044  slices=1111 (4/4)
+  LTC[12] 0x15802c = 0x00000044  slices=1111 (4/4)
+  LTC[13] 0x15a02c = 0x00000044  slices=1111 (4/4)
+  LTC[14] 0x15c02c = 0x00000044  slices=1111 (4/4)
+  LTC[15] 0x15e02c = 0x00000044  slices=1111 (4/4)
+
+==================== 0000:05:00.0 ====================
+[PMC / BOOT]
+  PMC_BOOT_0                         0x000000 = 0x140000a1
+  PMC_ENABLE                         0x000200 = 0x1fecdff1
+  PMC_BOOT_42                        0x000a00 = 0x140a1000
+[PTOP]
+  PTOP_022430                        0x022430 = 0x00000006
+  PTOP_022434                        0x022434 = 0x00000007
+  PTOP_022438                        0x022438 = 0x00000008
+  PTOP_02243c                        0x02243c = 0x00000010
+  PTOP_022440                        0x022440 = 0x00000004
+  PTOP_022444                        0x022444 = 0x00000009
+  PTOP_022448                        0x022448 = 0x00000004
+  PTOP_02244c                        0x02244c = 0x00000003
+  PTOP_022450                        0x022450 = 0x00000002
+  PTOP_022454                        0x022454 = 0x00000010
+  PTOP_022458                        0x022458 = 0x00000002
+  PTOP_02245c                        0x02245c = 0x00000004
+  PTOP_022460                        0x022460 = 0x00000003
+  PTOP_SCRATCH0                      0x022400 = 0x00010000
+  PTOP_SCRATCH1                      0x022404 = 0x00000000
+  PTOP_DEVICE_INFO_CFG               0x0224fc = 0xbadf5040
+[NV_FUSE STATUS / OPT — GPC/TPC/FBP/ROP_L2]
+  OPT_GPC_DISABLE                    0x02141c = 0x00000001
+  OPT_GPC_DEFECTIVE                  0x02181c = 0x00000000
+  STATUS_OPT_GPC                     0x021c1c = 0x00000000
+  OPT_FBP_DISABLE                    0x02143c = 0x00000001
+  OPT_FBP_DEFECTIVE                  0x02183c = 0x00000000
+  STATUS_OPT_FBP                     0x021c3c = 0x00000000
+  OPT_FBIO_DISABLE                   0x021414 = 0x00000000
+  STATUS_OPT_FBIO                    0x021c14 = 0x00000000
+  OPT_ROP_L2_DISABLE                 0x021470 = 0x00000001
+  OPT_ROP_L2_DEFECTIVE               0x021870 = 0x00000000
+  STATUS_OPT_ROP_L2                  0x021c70 = 0x00000000
+  OPT_EMC_DISABLE                    0x02149c = 0x00000000
+  STATUS_OPT_EMC                     0x021c9c = 0x00000000
+  OPT_TPC_DISABLE_BASE               0x021438 = 0x00000001
+  OPT_NVLINK_DISABLE                 0x021480 = 0x00000000
+  STATUS_OPT_NVLINK                  0x021c80 = 0x00000000
+[PER-GPC TPC MASKS (0..7)]
+  GPC[0] OPT_TPC_DIS(0x021438)=0x00000001  DEF(0x021838)=0x00000000  STATUS(0x021c38)=0x00000000
+  GPC[1] OPT_TPC_DIS(0x02143c)=0x00000001  DEF(0x02183c)=0x00000000  STATUS(0x021c3c)=0x00000000
+  GPC[2] OPT_TPC_DIS(0x021440)=0x00000000  DEF(0x021840)=0x00000000  STATUS(0x021c40)=0x00000000
+  GPC[3] OPT_TPC_DIS(0x021444)=0x00000000  DEF(0x021844)=0x00000000  STATUS(0x021c44)=0x00000001
+  GPC[4] OPT_TPC_DIS(0x021448)=0x00000001  DEF(0x021848)=0x00000000  STATUS(0x021c48)=0x00000000
+  GPC[5] OPT_TPC_DIS(0x02144c)=0x00000000  DEF(0x02184c)=0x00000000  STATUS(0x021c4c)=0x00000001
+  GPC[6] OPT_TPC_DIS(0x021450)=0x00000000  DEF(0x021850)=0x00000000  STATUS(0x021c50)=0x00000000
+  GPC[7] OPT_TPC_DIS(0x021454)=0x00000000  DEF(0x021854)=0x00000000  STATUS(0x021c54)=0x00000000
+[PER-FBP ROP_L2 / FBPA STATUS (0..7)]
+  FBP[0] STATUS_OPT_ROP_L2(0x021d70)=0x00000000  STATUS_OPT_FBPA(0x021c18)=0x00000000  OPT_FBPA_DIS=0x00000000
+  FBP[1] STATUS_OPT_ROP_L2(0x021d74)=0x00000000  STATUS_OPT_FBPA(0x021c1c)=0x00000000  OPT_FBPA_DIS=0x00000001
+  FBP[2] STATUS_OPT_ROP_L2(0x021d78)=0x00000000  STATUS_OPT_FBPA(0x021c20)=0xbadf5040  OPT_FBPA_DIS=0x00000001
+  FBP[3] STATUS_OPT_ROP_L2(0x021d7c)=0x00000000  STATUS_OPT_FBPA(0x021c24)=0x00000000  OPT_FBPA_DIS=0x00000001
+  FBP[4] STATUS_OPT_ROP_L2(0x021d80)=0x00000000  STATUS_OPT_FBPA(0x021c28)=0x00000000  OPT_FBPA_DIS=0x00000001
+  FBP[5] STATUS_OPT_ROP_L2(0x021d84)=0x00000000  STATUS_OPT_FBPA(0x021c2c)=0x00000000  OPT_FBPA_DIS=0x00000000
+  FBP[6] STATUS_OPT_ROP_L2(0x021d88)=0x00000000  STATUS_OPT_FBPA(0x021c30)=0x00000032  OPT_FBPA_DIS=0x00000000
+  FBP[7] STATUS_OPT_ROP_L2(0x021d8c)=0x00000000  STATUS_OPT_FBPA(0x021c34)=0x00000000  OPT_FBPA_DIS=0x00000001
+[GV100 FUSE OPT/STATUS NONZERO (0x021400..0x0214ff, 0x021800..0x0218ff, 0x021c00..0x021dff)]
+  DIS: 0x21400=0x00000001 0x21404=0x00000001 0x21408=0x00000001 0x2140c=0x00000001 0x2141c=0x00000001 0x21420=0x00000001 0x21424=0x00000001 0x21428=0x00000001 0x21434=0x00000001 0x21438=0x00000001 0x2143c=0x00000001 0x21448=0x00000001 0x21464=0x00000001 0x21468=0x00000001 0x2146c=0x00000001 0x21470=0x00000001 0x21474=0x00000001 0x21478=0x00000001 0x2147c=0x00000001 0x21488=0xbadf5040 0x2148c=0x00000001 0x21490=0x00000001 0x21494=0x00000001 0x214a0=0x00000001 0x214a4=0x00000001 0x214a8=0xbadf510c 0x214ac=0xbadf510c 0x214b0=0xbadf510c 0x214b4=0x00000180 0x214b8=0x00000140 0x214bc=0x00000001 0x214c0=0x00000003 0x214d8=0x00001db1 0x214e4=0x00000001 0x214ec=0xbadf5040 0x214f4=0x00000005
+  DEF: 0x21804=0x00000001 0x2180c=0xbadf5040 0x21810=0xbadf5040 0x21820=0xbadf5040
+  STS: 0x21c04=0x00000001 0x21c08=0x0000000f 0x21c0c=0xbadf5040 0x21c10=0xbadf5040 0x21c20=0xbadf5040 0x21c30=0x00000032 0x21c44=0x00000001 0x21c4c=0x00000001 0x21d40=0xbadf5040 0x21d44=0x0000002e 0x21d48=0xbadf5040 0x21d50=0xbadf5040 0x21d58=0xbadf5040 0x21d60=0xbadf5040 0x21d64=0xbadf5040 0x21db4=0xbadf5040 0x21dfc=0x00000001
+[FUSE CONTROL / PLM / OVERRIDE (skipping PDI/SFK)]
+  FUSE_FUSECTRL                      0x021000 = 0xc0040000
+  FUSE_FUSEADDR                      0x021004 = 0x000000ff
+  FUSE_FUSERDATA                     0x021008 = 0x0000008f
+  FUSE_FUSEWDATA                     0x02100c = 0x00000000
+  FUSE_DEBUGCTRL                     0x021010 = 0x00030303
+  FUSE_PRIV_LEVEL_MASK_0             0x021080 = 0xbadf5040
+  FUSE_EN_SW_OVERRIDE_LEGACY         0x021040 = 0x00000000
+  FUSE_FUSECTRL_PLM_GA10X            0x8200f0 = 0xbadf1100
+  FUSE_FUSEWDATA_PLM_GA10X           0x8200f4 = 0xbadf1100
+  FUSE_EN_SW_OVERRIDE_GA10X          0x820040 = 0xbadf1100
+  FUSE_SECURE_RESENSE_DIS_GA10X      0x821058 = 0xbadf1100
+[TURING / AMPERE FEAT & GR_TOPO & FECS PROBE]
+  PGRAPH_GR_TOPO_409604              0x409604 = 0x10080006
+  PGRAPH_GR_NUM_TPC_409600           0x409600 = 0xbadf5040
+  TU10X_FECS_OVR_PLM_409650          0x409650 = 0x0000008f
+  TU10X_FEAT_SS0_409664              0x409664 = 0x00000110
+  TU10X_FEAT_READOUT_409668          0x409668 = 0xbadf5040
+  TU10X_FEAT_SS1_40966c              0x40966c = 0xbadf5040
+  TU10X_FEAT_OVR_409670              0x409670 = 0x0000008f
+  GA10X_FEAT_PLM_823804              0x823804 = 0xbadf1100
+  GA10X_FEAT_READOUT1_823818         0x823818 = 0xbadf1100
+  GA10X_FEAT_SS0_82381c              0x82381c = 0xbadf1100
+  GA10X_FEAT_SS1_823820              0x823820 = 0xbadf1100
+  PGRAPH_FECS_STATUS_409004          0x409004 = 0x00000000
+  PGRAPH_FECS_PLM_409104             0x409104 = 0x00007e00
+  GPCCS0_CPUCTL_41a100               0x41a100 = 0x00000060
+  GPCCS0_RSTAT0_41a200               0x41a200 = 0x00000000
+[FBHUB / LMR / LTC L2 SLICES]
+  PFB_FBHUB_100b18                   0x100b18 = 0x003effff
+  PFB_PRI_MMU_LMR_100ce0             0x100ce0 = 0x00000209
+  LTS_BROADCAST_14002c               0x14002c = 0x00000044
+  LTC0_CFG_1404f0                    0x1404f0 = 0xbadf5040
+  PFB_FBPA_CSTATUS_9a020c            0x9a020c = 0x00000400
+  LTC[ 0] 0x14002c = 0x00000044  slices=1111 (4/4)
+  LTC[ 1] 0x14202c = 0x00000044  slices=1111 (4/4)
+  LTC[ 2] 0x14402c = 0x00000044  slices=1111 (4/4)
+  LTC[ 3] 0x14602c = 0x00000044  slices=1111 (4/4)
+  LTC[ 4] 0x14802c = 0x00000044  slices=1111 (4/4)
+  LTC[ 5] 0x14a02c = 0x00000044  slices=1111 (4/4)
+  LTC[ 6] 0x14c02c = 0x00000044  slices=1111 (4/4)
+  LTC[ 7] 0x14e02c = 0x00000044  slices=1111 (4/4)
+  LTC[ 8] 0x15002c = 0x00000044  slices=1111 (4/4)
+  LTC[ 9] 0x15202c = 0x00000044  slices=1111 (4/4)
+  LTC[10] 0x15402c = 0x00000044  slices=1111 (4/4)
+  LTC[11] 0x15602c = 0x00000044  slices=1111 (4/4)
+  LTC[12] 0x15802c = 0x00000044  slices=1111 (4/4)
+  LTC[13] 0x15a02c = 0x00000044  slices=1111 (4/4)
+  LTC[14] 0x15c02c = 0x00000044  slices=1111 (4/4)
+  LTC[15] 0x15e02c = 0x00000044  slices=1111 (4/4)
+
+=== LSPCI -vvv (04:00.0 & 05:00.0) ===
+05:00.0 3D controller: NVIDIA Corporation GV100GL [Tesla V100 SXM2 16GB] (rev a1)
+	Subsystem: NVIDIA Corporation Device 1212
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 97
+	NUMA node: 0
+	IOMMU group: 27
+	Region 0: Memory at 91000000 (32-bit, non-prefetchable) [size=16M]
+	Region 1: Memory at 3b800000000 (64-bit, prefetchable) [size=16G]
+	Region 3: Memory at 3bc00000000 (64-bit, prefetchable) [size=32M]
+	Capabilities: [60] Power Management version 3
+		Flags: PMEClk- DSI- D1- D2- AuxCurrent=0mA PME(D0-,D1-,D2-,D3hot-,D3cold-)
+		Status: D0 NoSoftRst+ PME-Enable- DSel=0 DScale=0 PME-
+	Capabilities: [68] MSI: Enable+ Count=1/1 Maskable- 64bit+
+		Address: 00000000fee00ad8  Data: 0000
+	Capabilities: [78] Express (v2) Endpoint, IntMsgNum 0
+		DevCap:	MaxPayload 256 bytes, PhantFunc 0, Latency L0s unlimited, L1 <64us
+			ExtTag+ AttnBtn- AttnInd- PwrInd- RBE+ FLReset- SlotPowerLimit 0W TEE-IO-
+		DevCtl:	CorrErr+ NonFatalErr+ FatalErr+ UnsupReq+
+			RlxdOrd+ ExtTag+ PhantFunc- AuxPwr- NoSnoop-
+			MaxPayload 256 bytes, MaxReadReq 4096 bytes
+		DevSta:	CorrErr- NonFatalErr- FatalErr- UnsupReq- AuxPwr- TransPend-
+		LnkCap:	Port #2, Speed 8GT/s, Width x16, ASPM not supported
+			ClockPM+ Surprise- LLActRep- BwNot- ASPMOptComp+
+		LnkCtl:	ASPM Disabled; RCB 64 bytes, LnkDisable- CommClk+
+			ExtSynch- ClockPM+ AutWidDis- BWInt- AutBWInt- FltModeDis-
+		LnkSta:	Speed 8GT/s, Width x8 (downgraded)
+			TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+		DevCap2: Completion Timeout: Range AB, TimeoutDis+ NROPrPrP- LTR-
+			 10BitTagComp- 10BitTagReq- OBFF Via message, ExtFmt- EETLPPrefix-
+			 EmergencyPowerReduction Not Supported, EmergencyPowerReductionInit-
+			 FRS- TPHComp- ExtTPHComp-
+			 AtomicOpsCap: 32bit- 64bit- 128bitCAS-
+		DevCtl2: Completion Timeout: 65ms to 210ms, TimeoutDis-
+			 AtomicOpsCtl: ReqEn-
+			 IDOReq- IDOCompl- LTR- EmergencyPowerReductionReq-
+			 10BitTagReq- OBFF Disabled, EETLPPrefixBlk-
+		LnkCap2: Supported Link Speeds: 2.5-8GT/s, Crosslink- Retimer- 2Retimers- DRS-
+		LnkCtl2: Target Link Speed: 8GT/s, EnterCompliance- SpeedDis-
+			 Transmit Margin: Normal Operating Range, EnterModifiedCompliance- ComplianceSOS-
+			 Compliance Preset/De-emphasis: -6dB de-emphasis, 0dB preshoot
+		LnkSta2: Current De-emphasis Level: -6dB, EqualizationComplete+ EqualizationPhase1+
+			 EqualizationPhase2+ EqualizationPhase3+ LinkEqualizationRequest-
+			 Retimer- 2Retimers- CrosslinkRes: unsupported, FltMode-
+	Capabilities: [100 v1] Virtual Channel
+		Caps:	LPEVC=0 RefClk=100ns PATEntryBits=1
+		Arb:	Fixed- WRR32- WRR64- WRR128-
+		Ctrl:	ArbSelect=Fixed
+		Status:	InProgress-
+		VC0:	Caps:	PATOffset=00 MaxTimeSlots=1 RejSnoopTrans-
+			Arb:	Fixed- WRR32- WRR64- WRR128- TWRR128- WRR256-
+			Ctrl:	Enable+ ID=0 ArbSelect=Fixed TC/VC=ff
+			Status:	NegoPending- InProgress-
+	Capabilities: [258 v1] L1 PM Substates
+		L1SubCap: PCI-PM_L1.2+ PCI-PM_L1.1+ ASPM_L1.2+ ASPM_L1.1+ L1_PM_Substates+
+			  PortCommonModeRestoreTime=255us PortTPowerOnTime=10us
+		L1SubCtl1: PCI-PM_L1.2- PCI-PM_L1.1- ASPM_L1.2- ASPM_L1.1-
+			   T_CommonMode=0us LTR1.2_Threshold=0ns
+		L1SubCtl2: T_PwrOn=10us
+	Capabilities: [128 v1] Power Budgeting <?>
+	Capabilities: [420 v2] Advanced Error Reporting
+		UESta:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt- UnxCmplt- RxOF- MalfTLP-
+			ECRC- UnsupReq- ACSViol- UncorrIntErr- BlockedTLP- AtomicOpBlocked- TLPBlockedErr-
+			PoisonTLPBlocked- DMWrReqBlocked- IDECheck- MisIDETLP- PCRC_CHECK- TLPXlatBlocked-
+		UEMsk:	DLP- SDES- TLP- FCP- CmpltTO- CmpltAbrt+ UnxCmplt+ RxOF- MalfTLP-
+			ECRC- UnsupReq- ACSViol- UncorrIntErr- BlockedTLP- AtomicOpBlocked- TLPBlockedErr-
+			PoisonTLPBlocked- DMWrReqBlocked- IDECheck- MisIDETLP- PCRC_CHECK- TLPXlatBlocked-
+		UESvrt:	DLP+ SDES+ TLP+ FCP+ CmpltTO+ CmpltAbrt- UnxCmplt- RxOF+ MalfTLP+
+			ECRC- UnsupReq- ACSViol- UncorrIntErr+ BlockedTLP- AtomicOpBlocked- TLPBlockedErr-
+			PoisonTLPBlocked- DMWrReqBlocked- IDECheck- MisIDETLP- PCRC_CHECK- TLPXlatBlocked-
+		CESta:	RxErr- BadTLP- BadDLLP- Rollover- Timeout- AdvNonFatalErr- CorrIntErr- HeaderOF-
+		CEMsk:	RxErr+ BadTLP+ BadDLLP+ Rollover+ Timeout+ AdvNonFatalErr+ CorrIntErr- HeaderOF+
+		AERCap:	First Error Pointer: 00, ECRCGenCap- ECRCGenEn- ECRCChkCap- ECRCChkEn-
+			MultHdrRecCap- MultHdrRecEn- TLPPfxPres- HdrLogCap-
+		HeaderLog: 00000000 00000000 00000000 00000000
+	Capabilities: [600 v1] Vendor Specific Information: ID=0001 Rev=1 Len=024 <?>
+	Capabilities: [900 v1] Secondary PCI Express
+		LnkCtl3: LnkEquIntrruptEn- PerformEqu-
+		LaneErrStat: 0
+	Capabilities: [ac0 v1] Designated Vendor-Specific: Vendor=10de ID=0001 Rev=1 Len=12 <?>
+	Kernel driver in use: nvidia
+	Kernel modules: nvidiafb, nouveau, nvidia_drm, nvidia
+
+=== NVIDIA-SMI -q (UUID/SERIAL REDACTED) ===
+Driver Version                                         : 580.196.11
+CUDA Version                                           : 13.0
+    Product Name                                       : Tesla V100-SXM2-16GB
+    Serial Number                                      : [REDACTED]
+    GPU UUID                                           : [REDACTED]
+    VBIOS Version                                      : 88.00.4F.00.09
+    Board Part Number                                  : 900-2G503-0000-000
+    GPU Part Number                                    : 1DB1-895-A1
+        Bus Id                                         : 00000000:04:00.0
+            PCIe Generation
+            Link Width
+        Total                                          : 16384 MiB
+        Total                                          : 16384 MiB
+        Total                                          : 0 MiB
+    Compute Mode                                       : Default
+        Memory                                         : 0 %
+    ECC Mode
+                Total                                  : 0
+                Total                                  : 0
+                Total                                  : 0
+                Total                                  : 0
+        Memory Current Temp                            : 25 C
+        Memory Max Operating Temp                      : 85 C
+        Graphics                                       : 135 MHz
+        SM                                             : 135 MHz
+        Memory                                         : 877 MHz
+        Graphics                                       : 1312 MHz
+        Memory                                         : 877 MHz
+        Graphics                                       : 1312 MHz
+        Memory                                         : 877 MHz
+        Memory                                         : N/A
+    Max Clocks
+        Graphics                                       : 1530 MHz
+        SM                                             : 1530 MHz
+        Memory                                         : 877 MHz
+        Graphics                                       : 1530 MHz
+    Product Name                                       : Tesla V100-SXM2-16GB
+    Serial Number                                      : [REDACTED]
+    GPU UUID                                           : [REDACTED]
+    VBIOS Version                                      : 88.00.4F.00.09
+    Board Part Number                                  : 900-2G503-0000-000
+    GPU Part Number                                    : 1DB1-895-A1
+        Bus Id                                         : 00000000:05:00.0
+            PCIe Generation
+            Link Width
+        Total                                          : 16384 MiB
+        Total                                          : 16384 MiB
+        Total                                          : 0 MiB
+    Compute Mode                                       : Default
+        Memory                                         : 0 %
+    ECC Mode
+                Total                                  : 0
+                Total                                  : 0
+                Total                                  : 0
+                Total                                  : 0
+        Memory Current Temp                            : 27 C
+        Memory Max Operating Temp                      : 85 C
+        Graphics                                       : 135 MHz
+        SM                                             : 135 MHz
+        Memory                                         : 877 MHz
+        Graphics                                       : 1312 MHz
+        Memory                                         : 877 MHz
+        Graphics                                       : 1312 MHz
+        Memory                                         : 877 MHz
+        Memory                                         : N/A
+    Max Clocks
+        Graphics                                       : 1530 MHz
+        SM                                             : 1530 MHz
+        Memory                                         : 877 MHz
+        Graphics                                       : 1530 MHz
