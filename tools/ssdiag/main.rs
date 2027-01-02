@@ -22557,6 +22557,72 @@ mod tests {
     }
 
     #[test]
+    fn tpc_scan_ga104_2487_per_tpc_defect_not_obscured_by_coarse_gpc_state() {
+        // Synthetic #652-shaped GA104 (10de:2487) reporting regression: GPC0
+        // and GPC5 are whole-disabled (OPT_GPC_DISABLE=0x21, STAT_GPC=0x61),
+        // GPC1.TPC0 and GPC2.TPC0 are unmarked OPT cuts, and GPC5.TPC2 carries
+        // a positive per-TPC defect mark. Neither a zero/unreadable coarse
+        // OPT_GPC_DEFECTIVE word nor an unreadable companion per-TPC DEF/CP
+        // word may obscure the positive GPC5.TPC2 [DEF] classification.
+        let gpc_def_cases = [0u32, 0xbadf_5040, u32::MAX];
+        let per_tpc_cases = [
+            (0x04u32, 0x04u32),
+            (0x04, 0x00),
+            (0x00, 0x04),
+            (0x04, 0xbadf_5040),
+            (0x04, u32::MAX),
+            (0xbadf_5040, 0x04),
+            (u32::MAX, 0x04),
+        ];
+        for gpc_def in gpc_def_cases {
+            for (def5, cp5) in per_tpc_cases {
+                let scan = read_tpc_scan(&|off| match off {
+                    0x0082_0350 => 0x21,
+                    0x0082_05c4 => gpc_def,
+                    0x0082_0c1c => 0x61,
+                    0x0082_0c38 | 0x0082_0c4c => 0x3f,
+                    0x0082_0c3c | 0x0082_0c40 => 0x31,
+                    0x0082_0c44 | 0x0082_0c48 => 0x30,
+                    0x0082_0760 | 0x0082_0774 => 0x0f,
+                    0x0082_0764 | 0x0082_0768 => 0x01,
+                    0x0082_076c | 0x0082_0770 => 0x00,
+                    0x0082_05ac => def5,
+                    0x0082_04cc => cp5,
+                    _ => ga104_2487_tpc_rd(off),
+                });
+                assert_eq!(scan.opt_gpc_disable, 0x21);
+                assert_eq!(scan.opt_gpc_defective, gpc_def);
+                let m = &scan.matrix;
+                assert_eq!((m.active_tpcs, m.active_sms), (14, 28));
+                assert_eq!(
+                    (
+                        m.defect_tpcs,
+                        m.gpc_disabled_tpcs,
+                        m.disable_off_tpcs,
+                        m.fuse_off_tpcs,
+                        m.reconf_off_tpcs,
+                        m.unknown_prot_tpcs,
+                    ),
+                    (1, 7, 2, 2, 0, 0),
+                    "gpc_def={gpc_def:#010x} def5={def5:#010x} cp5={cp5:#010x}"
+                );
+                assert!(!m.all_per_tpc_cuts_marked());
+                let gpc0 = m.lines.iter().find(|l| l.starts_with("  GPC0 ")).unwrap();
+                assert!(gpc0.contains("[OFF] [OFF] [OFF] [OFF]"), "{gpc0}");
+                assert!(gpc0.contains("GPC disabled"), "{gpc0}");
+                let gpc5 = m.lines.iter().find(|l| l.starts_with("  GPC5 ")).unwrap();
+                assert!(gpc5.contains("[OFF] [OFF] [DEF] [OFF]"), "{gpc5}");
+                assert!(gpc5.contains("GPC disabled"), "{gpc5}");
+                assert!(
+                    m.lines.iter().any(|l| l.contains(
+                        "cuts: 2 fuse/OFF (yellow), 0 RECONF (orange), 1 protected defect DEF, 7 TPC in GPC-disabled rows"
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tpc_scan_ga104_2487_requires_readable_gpc_mask() {
         // #482 的 GA104 状态行，其余辅助寄存器模拟为零。只替换整 GPC 掩码。
         let scan = |mask| {
