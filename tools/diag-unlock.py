@@ -8823,8 +8823,17 @@ def pascal_scan(bar):
     print("  --- Pascal topology status/OPT (read-only; STATUS bit=1 disabled/absent) ---")
     for name, off in PASCAL_STATUS_ROWS:
         print(f"  {name:<26} {off:#010x} = {_pascal_val(bar.rd(off))}")
+    ptop_fbps = bar.rd(0x0002_2438)
+    if _reg_readable(ptop_fbps) and 6 < (ptop_fbps & 0x1F) <= 16:
+        fbp_slots = ptop_fbps & 0x1F
+    elif die and die["die_id"] == 0x130:
+        fbp_slots = 8
+    else:
+        fbp_slots = 6
     status_tpc_gpc = []
     for name, base, count in PASCAL_ARRAYS:
+        if name == "STATUS_OPT_ROP_L2_FBP":
+            count = fbp_slots
         values = [bar.rd(base + 4 * i) for i in range(count)]
         print(f"  {name}[0..{count - 1}]: " + " ".join(_pascal_val(v) for v in values))
         if name == "STATUS_OPT_TPC_GPC":
@@ -12328,6 +12337,19 @@ def _run_ovr_race_linux(devs, cfg, args):
     return 1 if failed else 0
 
 
+def bdf_matches(full_bdf, wanted):
+    """Match a full sysfs BDF against a full or bus:dev.fn selector.
+
+    Rejects bare dev.fn (e.g. "00.0") and partial bus suffixes (e.g. "5:00.0"
+    matching "15:00.0") so multi-GPU hosts never fan out to unintended cards.
+    """
+    full = full_bdf.strip().lower()
+    want = wanted.strip().lower()
+    if not want or ":" not in want:
+        return False
+    return full == want or full.endswith(":" + want)
+
+
 def main():
     global _FORCE_DIAG_KILL_HOLDERS
     ap = argparse.ArgumentParser()
@@ -12749,7 +12771,7 @@ def main():
 
     devs = find_gpus()
     if args.bdf:
-        devs = [(b, p) for (b, p) in devs if b.endswith(args.bdf) or b.split(":")[-1] == args.bdf.split(":")[-1]]
+        devs = [(b, p) for (b, p) in devs if bdf_matches(b, args.bdf)]
     if not devs:
         print("no NVIDIA display controller found", file=sys.stderr)
         return 1
