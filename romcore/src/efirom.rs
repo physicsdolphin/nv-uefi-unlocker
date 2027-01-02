@@ -36,10 +36,12 @@ impl fmt::Display for EfiRomError {
 }
 
 fn u16v(d: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?))
+    let end = o.checked_add(2)?;
+    Some(u16::from_le_bytes(d.get(o..end)?.try_into().ok()?))
 }
 fn u32v(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?))
+    let end = o.checked_add(4)?;
+    Some(u32::from_le_bytes(d.get(o..end)?.try_into().ok()?))
 }
 
 /// Parsed EFI PCI expansion-ROM image header.
@@ -83,18 +85,26 @@ pub struct EfiPayload {
 
 pub fn payload(image: &[u8], header: &EfiRomHeader) -> Result<EfiPayload, EfiRomError> {
     let at = header.image_header_offset;
-    if at + 8 > image.len() {
+    let stream_offset = at.checked_add(8).ok_or(EfiRomError::Truncated)?;
+    if stream_offset > image.len() {
         return Err(EfiRomError::Truncated);
     }
     let compressed = u32v(image, at).ok_or(EfiRomError::BadPayloadHeader)?;
-    let uncompressed = u32v(image, at + 4).ok_or(EfiRomError::BadPayloadHeader)?;
+    let uncompressed = u32v(image, at.checked_add(4).ok_or(EfiRomError::Truncated)?)
+        .ok_or(EfiRomError::BadPayloadHeader)?;
     if compressed == 0 || uncompressed == 0 {
         return Err(EfiRomError::BadPayloadHeader);
+    }
+    let stream_end = stream_offset
+        .checked_add(compressed as usize)
+        .ok_or(EfiRomError::Truncated)?;
+    if stream_end > image.len() {
+        return Err(EfiRomError::Truncated);
     }
     Ok(EfiPayload {
         compressed_size: compressed,
         uncompressed_size: uncompressed,
-        stream_offset: at + 8,
+        stream_offset,
     })
 }
 
@@ -127,5 +137,50 @@ mod tests {
         let mut rom = vec![0u8; 0x40];
         rom[0..2].copy_from_slice(&0xAA55u16.to_le_bytes());
         assert_eq!(EfiRomHeader::parse(&rom), Err(EfiRomError::NotEfiImage));
+    }
+
+    #[test]
+    fn synthetic_efi_header_and_payload_roundtrip() {
+        let mut rom = vec![0u8; 0x60];
+        rom[0..2].copy_from_slice(&0xAA55u16.to_le_bytes());
+        rom[2..4].copy_from_slice(&1u16.to_le_bytes());
+        rom[4..8].copy_from_slice(&EFI_SIGNATURE.to_le_bytes());
+        rom[8..10].copy_from_slice(&SUBSYSTEM_BOOT_SERVICE_DRIVER.to_le_bytes());
+        rom[0x0a..0x0c].copy_from_slice(&MACHINE_X64.to_le_bytes());
+        rom[0x0c..0x0e].copy_from_slice(&COMPRESSION_EFI_STANDARD.to_le_bytes());
+        rom[0x16..0x18].copy_from_slice(&0x40u16.to_le_bytes());
+        rom[0x40..0x44].copy_from_slice(&0x10u32.to_le_bytes()); // compressed_size
+        rom[0x44..0x48].copy_from_slice(&0x40u32.to_le_bytes()); // uncompressed_size
+        let h = EfiRomHeader::parse(&rom).expect("header");
+        let pl = payload(&rom, &h).expect("payload");
+        assert_eq!(pl.compressed_size, 0x10);
+        assert_eq!(pl.uncompressed_size, 0x40);
+        assert_eq!(pl.stream_offset, 0x48);
+    }
+
+    #[test]
+    fn rejects_truncated_and_oversized_payload() {
+        let mut rom = vec![0u8; 0x60];
+        rom[0..2].copy_from_slice(&0xAA55u16.to_le_bytes());
+        rom[4..8].copy_from_slice(&EFI_SIGNATURE.to_le_bytes());
+        rom[0x16..0x18].copy_from_slice(&0x40u16.to_le_bytes());
+
+        // Zero compressed/uncompressed sizes rejected.
+        let h = EfiRomHeader::parse(&rom).expect("header");
+        assert_eq!(payload(&rom, &h), Err(EfiRomError::BadPayloadHeader));
+
+        // Payload header offset past end rejected.
+        let mut bad_off = rom.clone();
+        bad_off[0x16..0x18].copy_from_slice(&0x5cu16.to_le_bytes());
+        let h_off = EfiRomHeader::parse(&bad_off).expect("header");
+        assert_eq!(payload(&bad_off, &h_off), Err(EfiRomError::Truncated));
+
+        // Declared compressed size extending past buffer (and u32::MAX) rejected.
+        rom[0x40..0x44].copy_from_slice(&0x20u32.to_le_bytes());
+        rom[0x44..0x48].copy_from_slice(&0x40u32.to_le_bytes());
+        assert_eq!(payload(&rom, &h), Err(EfiRomError::Truncated));
+
+        rom[0x40..0x44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(payload(&rom, &h), Err(EfiRomError::Truncated));
     }
 }
