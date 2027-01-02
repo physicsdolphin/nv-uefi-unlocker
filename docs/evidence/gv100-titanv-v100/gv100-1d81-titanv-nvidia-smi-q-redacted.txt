@@ -25,7 +25,7 @@ GPU 00000000:02:00.0
         Pending                                        : WDDM
     Serial Number                                      : [REDACTED]
     GPU UUID                                           : [REDACTED]
-    GPU PDI                                            : 0x4c4e0f9331c6
+    GPU PDI                                            : [REDACTED]
     Minor Number                                       : N/A
     VBIOS Version                                      : 88.00.36.00.01
     MultiGPU Board                                     : No
@@ -34,7 +34,7 @@ GPU 00000000:02:00.0
     GPU Part Number                                    : 1D81-400-A1
     FRU Part Number                                    : N/A
     Platform Info
-        Chassis Serial Number                          : N/A
+        Chassis Serial Number                          :[REDACTED]
         Slot Number                                    : N/A
         Tray Index                                     : N/A
         Host ID                                        : N/A
@@ -258,7 +258,7 @@ GPU 00000000:02:00.0
         Compute instance ID               : N/A
         Process ID                        : 1648
             Type                          : C
-            Name                          : C:\Users\Administrator\Downloads\srbminer-rig2\srbminer-rig2\SRBMiner-MULTI.exe
+            Name                          : [REDACTED-PATH]
             Used GPU Memory               : Not available in WDDM driver model
     Capabilities
         EGM                                            : disabled
@@ -282,7 +282,7 @@ GPU 00000000:06:00.0
         Pending                                        : WDDM
     Serial Number                                      : [REDACTED]
     GPU UUID                                           : [REDACTED]
-    GPU PDI                                            : 0x529fed769273
+    GPU PDI                                            : [REDACTED]
     Minor Number                                       : N/A
     VBIOS Version                                      : 88.00.5a.00.01
     MultiGPU Board                                     : No
@@ -291,7 +291,7 @@ GPU 00000000:06:00.0
     GPU Part Number                                    : 1D81-400-A1
     FRU Part Number                                    : N/A
     Platform Info
-        Chassis Serial Number                          : N/A
+        Chassis Serial Number                          :[REDACTED]
         Slot Number                                    : N/A
         Tray Index                                     : N/A
         Host ID                                        : N/A
@@ -515,7 +515,7 @@ GPU 00000000:06:00.0
         Compute instance ID               : N/A
         Process ID                        : 1648
             Type                          : C
-            Name                          : C:\Users\Administrator\Downloads\srbminer-rig2\srbminer-rig2\SRBMiner-MULTI.exe
+            Name                          : [REDACTED-PATH]
             Used GPU Memory               : Not available in WDDM driver model
         GPU instance ID                   : N/A
         Compute instance ID               : N/A

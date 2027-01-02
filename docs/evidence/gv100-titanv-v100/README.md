@@ -67,14 +67,15 @@ All files are normalized UTF-8 (no BOM, LF line endings):
 | File | Lines | Bytes | SHA-256 |
 |---|---:|---:|---|
 | [`gv100-1d81-titanv-ro-probe-ssdiag-0.9.16-redacted.txt`](gv100-1d81-titanv-ro-probe-ssdiag-0.9.16-redacted.txt) | 169 | 5234 | `dad3f75b7b9128f9c68644e65be1aba5fe97f585a3c987b51c0ee80d0fd1a7e2` |
-| [`gv100-1d81-titanv-nvidia-smi-q-redacted.txt`](gv100-1d81-titanv-nvidia-smi-q-redacted.txt) | 558 | 30863 | `17fe0462dad483ddd1eee82ad2d786432331e0232977a688cd25db803de1a04b` |
-| [`gv100-1db1-v100-gpu0-diag-redacted.txt`](gv100-1db1-v100-gpu0-diag-redacted.txt) | 152 | 12483 | `74d66e74f55169be8df60f7030c4ce4c27232b20615c1791a5069d79e27268f2` |
-| [`gv100-1db1-v100-gpu1-diag-redacted.txt`](gv100-1db1-v100-gpu1-diag-redacted.txt) | 152 | 12483 | `74d66e74f55169be8df60f7030c4ce4c27232b20615c1791a5069d79e27268f2` |
+| [`gv100-1d81-titanv-nvidia-smi-q-redacted.txt`](gv100-1d81-titanv-nvidia-smi-q-redacted.txt) | 558 | 30739 | `a97f7276c313da81a03d2186be108d5db1ced5f65849cf27258ed6830497104b` |
+| [`gv100-1db1-v100-diag-redacted.txt`](gv100-1db1-v100-diag-redacted.txt) | 152 | 12483 | `74d66e74f55169be8df60f7030c4ce4c27232b20615c1791a5069d79e27268f2` |
 | [`gv100-1db1-v100-ro-probe-redacted.txt`](gv100-1db1-v100-ro-probe-redacted.txt) | 386 | 25056 | `7ffabb18361ef0d96cf0346bf681e5ed472b433d5c1c24aab250bcec2809b966` |
-| [`SHA256SUMS.txt`](SHA256SUMS.txt) | 5 | — | — |
+| [`SHA256SUMS.txt`](SHA256SUMS.txt) | 4 | — | — |
 
-Redactions applied:
+Notes on provenance & redactions:
+- `gv100-1db1-v100-diag-redacted.txt` is a single combined dump covering **both** V100-SXM2 GPUs (`0000:04:00.0` and `0000:05:00.0`), deduped from the two byte-identical files produced by the pre-#655 `diag-unlock.py --bdf` fan-out bug.
+- TITAN V host metadata (`Windows Server 2025 Datacenter Evaluation`, build `26100`, `Xeon E5-2697 v2`) was observed directly on the contributor's host and is not embedded inside the raw `ssdiag --raw-io` register file.
 - Removed `DISK:` / `PART:` inventory lines and GUIDs from `diag-unlock.py` outputs.
 - Redacted RAM slot vendor/part codes (`[REDACTED]`).
-- Redacted `GPU UUID` and `Serial Number` fields (`[REDACTED]`) in `nvidia-smi -q` outputs.
+- Redacted `GPU UUID`, `GPU PDI`, `Serial Number` (`[REDACTED]`), and local Windows process paths (`[REDACTED-PATH]`) in `nvidia-smi -q` outputs.
 - Zero PDI/SFK fuse offsets read; zero `--fuserows` dump included; zero IPs, hostnames, or credentials included.
