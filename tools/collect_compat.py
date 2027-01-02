@@ -110,6 +110,8 @@ INV_LIST_KEYS = {
     "PCI DEV": "pci_devices",
 }
 # per-GPU lines; the GPU index n ties them together within one block
+INV_BOUNDARY_RE = re.compile(r"^===== (?:(?:ssdiag|diag-unlock) inventory .*|end inventory) =====$")
+INV_IDENTITY_PREFIX_RE = re.compile(r"^GPU (\d+)(?: PCI)?:")
 INV_GPU_RE = re.compile(r"^GPU (\d+): (.+)$")
 INV_PCI_RE = re.compile(
     r"^GPU (\d+) PCI:\s+10de:([0-9a-fA-F]{4})\b"
@@ -260,7 +262,8 @@ def collect_inventory(path: str, platform: dict, gpus: dict,
     missing (setdefault everywhere)."""
     with open_log(path) as f:
         idx = {}  # GPU index n -> device id (from the PCI line)
-        descs = {}  # Inventory indices are local to each log.
+        # 每个清单内，名称只绑定到该序号的首条 PCI 行。None 表示已用或有歧义。
+        descs = {}
         for raw_line in f:
             line = clean_line(raw_line, redact_local=redact_local)
             # GPU PCI 行只取结构化的 PCI 字段，保留序号到设备的映射。
@@ -277,16 +280,20 @@ def collect_inventory(path: str, platform: dict, gpus: dict,
                     value = PCI_INSTANCE_RE.sub(r"\1[redacted]", value)
                 platform.setdefault(INV_LIST_KEYS[kind], []).append(value)
                 continue
+            if INV_BOUNDARY_RE.match(line):
+                descs.clear()
+                continue
             m = INV_GPU_RE.match(line)
             if m:
-                idx_key = int(m.group(1))
-                if idx_key not in idx:
-                    idx[idx_key] = None  # placeholder until its PCI line
-                    descs[idx_key] = m.group(2).strip()
+                n, desc = int(m.group(1)), m.group(2).strip()
+                if descs.setdefault(n, desc) != desc:
+                    descs[n] = None
                 continue
             m = INV_PCI_RE.match(line)
             if m:
                 n, devid = int(m.group(1)), m.group(2).lower()
+                desc = descs.get(n)
+                descs[n] = None
                 bdf_short = (m.group(4) or "").lower()
                 if conflicts_with_non_display(int(devid, 16), bdf_short,
                                               non_display_bdfs):
@@ -296,11 +303,15 @@ def collect_inventory(path: str, platform: dict, gpus: dict,
                 if bdf_short and short_bdf_dids is not None:
                     short_bdf_dids.setdefault(bdf_short, set()).add(int(devid, 16))
                 g = gpus.setdefault(devid, {})
-                if descs.get(n):
-                    g.setdefault("desc", descs[n])
+                if desc:
+                    g.setdefault("desc", desc)
                 for k, v in (("subsys", m.group(3)), ("bdf", m.group(4))):
                     if v and not g.get(k):
                         g[k] = v.lower() if k == "bdf" else v.upper()
+                continue
+            # 名称或 PCI 行残缺时也丢弃对应序号的待用名称。
+            if m := INV_IDENTITY_PREFIX_RE.match(line):
+                descs[int(m.group(1))] = None
                 continue
             m = INV_FAMILY_RE.match(line)
             if m:

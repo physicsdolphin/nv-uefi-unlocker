@@ -163,6 +163,48 @@ class CollectCompatTests(unittest.TestCase):
         profile = self.profile([r"===== GPU 1/1: PCI\VEN_10DE&DEV_28A0&SUBSYS_000110DE ====="])
         self.assertEqual([g["device_id"] for g in profile["gpus"]], ["10de:28a0"])
 
+    def test_inventory_name_is_scoped_to_one_ordinal_per_block(self):
+        first = ["GPU 1: Synthetic A", "GPU 1 PCI: 10de:2487"]
+        second = ["GPU 1: Synthetic B", "GPU 1 PCI: 10de:2486"]
+        start = "===== ssdiag inventory v1 (read-only) ====="
+        for case, lines, extra, expected in (
+            ("no boundary", first + second, (), ""),
+            ("start marker", first + [start] + second, (), "Synthetic B"),
+            ("end marker", first + ["===== end inventory ====="] + second, (), "Synthetic B"),
+            ("separate files", first, (second,), "Synthetic B"),
+            ("missing name", first + ["GPU 1 PCI: 10de:2486"], (), ""),
+        ):
+            with self.subTest(case=case):
+                profile = self.profile(lines, additional_logs=extra)
+                names = {g["device_id"]: g["desc"] for g in profile["gpus"]}
+                self.assertEqual(names, {"10de:2487": "Synthetic A", "10de:2486": expected})
+
+    def test_incomplete_inventory_row_discards_pending_name(self):
+        for broken in ("GPU 1:", "GPU 1 PCI: 10de:2487x", "GPU 1: Synthetic B",
+                       "===== end inventory ====="):
+            with self.subTest(broken=broken):
+                profile = self.profile(["GPU 1: Synthetic A", broken, "GPU 1 PCI: 10de:2486"])
+                gpu, = profile["gpus"]
+                self.assertEqual((gpu["device_id"], gpu["desc"]), ("10de:2486", ""))
+
+    def test_inventory_names_keep_distinct_ordinals_independent(self):
+        profile = self.profile([
+            "GPU 1: Synthetic A",
+            "GPU 2: Synthetic B",
+            "GPU 2 PCI: 10de:2486",
+            "GPU 1 PCI: 10de:2487",
+        ])
+        names = {g["device_id"]: g["desc"] for g in profile["gpus"]}
+        self.assertEqual(names, {"10de:2487": "Synthetic A", "10de:2486": "Synthetic B"})
+
+    def test_inventory_name_after_pci_cannot_label_another_id(self):
+        late = ["GPU 1 PCI: 10de:2487", "GPU 1: Synthetic A"]
+        profile = self.profile(late + ["GPU 1 PCI: 10de:2486"])
+        by_id = {g["device_id"]: g for g in profile["gpus"]}
+        self.assertEqual(by_id["10de:2486"]["desc"], "")
+        gpu, = self.profile(late + ["GPU 1 family: reported family - IN-SCOPE"])["gpus"]
+        self.assertEqual(gpu["family"], "reported family")
+
     def test_utf8_bom_log_keeps_first_inventory_line(self):
         profile = self.profile([
             "OS: Windows 11 24H2",
