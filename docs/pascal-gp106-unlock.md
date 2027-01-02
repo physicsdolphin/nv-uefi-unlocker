@@ -1,16 +1,19 @@
 # Pascal 易失 TPC/NVENC 开核（PR #653/#665/#630/#674 zero-sense 整合）——工具与操作手册（2027-01-02）
 
-> 对象（证据背书的 allowlist）：
+> 对象（**全量 Pascal die 放行，2027-01-02 起取消 PCI device-ID allowlist**）：
+> 所有 `10de` device ID、只要 `PMC_BOOT_0` die 命中已知 Pascal die（GP100/GP102/GP104/GP106/GP107/GP108）即放行：全部 GeForce 10 系（含桌面/移动/MX150、P104-100 `1b87`、P106 矿卡）、Quadro P/Tesla P/P100；不再按 device ID 白名单拒绝，GP108 也不再仅限拓扑/只读。
+>
+> 证据参考卡（非门控）：
 > - GTX 1060 3GB：GP106 `10de:1c02`，die 0x136 —— [PR #653](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/653)（9→10 SM，Linux + Windows）
 > - GTX 1080 Ti：GP102 `10de:1b06`，die 0x132 —— [PR #665](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/665) / #578（28→30 SM；Windows 11，无重启，560.94 驱动未修改）
 > - GTX 1070：GP104 `10de:1b81`，die 0x134 —— [PR #630](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/630) 评论区（后来 GTX 1070 整 GPC 15→20 SM）
 > - Quadro P4000：GP104 `10de:1bb1`，die 0x134 —— [PR #674](https://github.com/physicsdolphin/nv-uefi-unlocker/pull/674)（14→20 SM + 1→2 NVENC；两遍 Host `XVE SW_RESET`，释放 6 TPC 需 `--pascal-force-multi-tpc`）
-> - P100：GP100 `10de:15f0/15f7/15f8/15f9/15fa`，die 0x130 —— **实验性 allowlist**（本地只读证据 [gp100-15fa-ph402-32g](evidence/gp100-15fa-ph402-32g/README.md)；6 GPC × 5 TPC × 2 SM/TPC = 30 TPC/60 SM，64 CUDA cores/SM；P100 上 zero-sense 物理验证仍待做，需 `--pascal-force-multi-tpc`）
-> - **GP108**（die 0x138，1 GPC × 3 TPC，3-bit 槽位）：仅拓扑/只读支持；无物理 zero-sense 证据，**不在 unlock allowlist**（topology supported, unlock pending physical evidence）。
+> - P100：GP100 `10de:15f0/15f7/15f8/15f9/15fa`，die 0x130 —— 本地只读证据 [gp100-15fa-ph402-32g](evidence/gp100-15fa-ph402-32g/README.md)；6 GPC × 5 TPC × 2 SM/TPC = 30 TPC/60 SM，64 CUDA cores/SM；P100 上 zero-sense 物理验证仍待做，需 `--pascal-force-multi-tpc`
+> - **GP108**（die 0x138，1 GPC × 3 TPC，3-bit 槽位）：MX150 等移动卡走同一全量放行策略；物理 zero-sense 验证待持卡方记录。
 >
-> 状态：实现为本仓首次入库（PR 的脚本未随 PR 提交）；**本仓作者未在真机上执行过**——真机验证按 evidence-as-commits 由持卡方执行。
+> 状态：实现为本仓首次入库（PR 的脚本未随 PR 提交）；**本仓作者未在真机上执行过全量 SKU**——真机验证按 evidence-as-commits 由持卡方执行。
 > 安全宪法不变：读回是唯一判据；同会话失败不重试；固件字节不入 git；FUSECTRL 白名单双层强制；零常驻配置。
-> 换卡/换 ROM 即拒绝：设备 ID 与 PMC_BOOT_0 die 必须同时命中 allowlist 且相互一致；新 SKU 需要重新抽取+审计，不是改常量。
+> 身份门：要求可解析的 `10de` device ID 与已知 Pascal die（GP100/GP102/GP104/GP106/GP107/GP108）几何；所有 Pascal die ID 全放行，非 Pascal die 或无法解析的 device ID 拒绝；不再有 device-ID allowlist。
 
 ## 1. 解锁序列（PR #653 run 2 / PR #665 实证，volatile）
 
@@ -29,7 +32,7 @@ DEVINIT 脚本内、原厂脚本之前执行：
 
 **FUSECTRL CMD_WRITE(2) 永久烧熔丝，与 SENSE_CTRL(3) 只差一位。** 任何路径只允许写 `0x04000000` / `0x04000003` / `0x00000000` 三个值；`FUSEWDATA(0x2100c)` / `FUSEADDR(0x21004)` / `FUSETIME_*` 永不写。本实现多层强制：payload 汇编器只产生上述字节 → `fuse_gate` 复解码成品镜像（非三值即拒，RMW/间接写也拒）→ 重放前对最终镜像再次运行 `fuse_gate`（离线 VM 测试保留落笔前写钩子）。
 
-allowlist 现为 1c02（GP106）/1b06（GP102）/1b81 与 1bb1（GP104）以及 **GP100/P100 15f0/15f7/15f8/15f9/15fa（实验性，pending physical zero-sense validation）**。PR #674 在 Quadro P4000（1bb1，GP104）实证了同一 zero-sense 序列 + `OPT_NVENC_DISABLE` 清零 + 两遍 `XVE SW_RESET`（14→20 SM、1→2 NVENC）；1bb1 已加入 allowlist，P4000 释放 6 TPC 时必须显式 `--pascal-force-multi-tpc`。1b87（P104-100）仍不在 allowlist：除 #661 只读拓扑外，#704 是社区自报的外部脚本/载荷（自报 15→20 SM、触发 `OPT_TPC_DISABLE`/`OPT_PES_DISABLE` 清零），尚未在本仓做 ROM 提取/载荷审计，不因外部结果直接改 ID 常量。**GP108 只支持拓扑/只读，不在 allowlist。** GP100 的 allowlist 只表示工具可对其做身份门+实验性规划；P100 上从未做过 zero-sense 物理验证，真机测试前按实验性/可回滚处理。
+**全量 Pascal die 放行（2027-01-02 起）**：`--pascal-unlock` 与 `--pascal-reset-default` 不再按 PCI device-ID 白名单拒绝；所有 `10de` ID 只要 `PMC_BOOT_0` die 命中 GP100 (0x130) / GP102 (0x132) / GP104 (0x134) / GP106 (0x136) / GP107 (0x137) / GP108 (0x138) 即放行，包括全部 10 系、MX150/GP108 移动卡、P104-100 (1b87)、P106 矿卡与 P100；仅拒绝不可解析的 `10de` ID 或非 Pascal die。PR #674 在 Quadro P4000（1bb1，GP104）实证了同一 zero-sense 序列 + `OPT_NVENC_DISABLE` 清零 + 两遍 `XVE SW_RESET`（14→20 SM、1→2 NVENC）；P4000 释放 6 TPC 时必须显式 `--pascal-force-multi-tpc`。1b87（P104-100）#704 外部报告（自报 15→20 SM、触发 `OPT_TPC_DISABLE`/`OPT_PES_DISABLE` 清零）现在也在政策上放行，但本仓未做该 SKU 的 ROM/载荷实测；GP108/MX150 与 P100 同理，需持卡方按读回判据做物理验证并归档。
 
 **GP104 整 GPC/PES/CP 释放（PR #630/#674）**：当某 GPC 的 `OPT_GPC_DISABLE` 位为 1、该 GPC 的 `OPT_TPC_DISABLE` 槽位全满（5 个 TPC 全切）、且 `OPT_PES_DISABLE` 2/3-bit 槽位全满时，规划器在 stock 状态/`_CP` 镜像/STATUS 完全自洽且 `OPT_GPC_DEFECTIVE`/`OPT_PES_DEFECTIVE`/`OPT_TPC_DEFECTIVE` 不重叠的前提下同时清 `OPT_GPC_DISABLE` + `OPT_GPC_DISABLE_CP`、TPC 位 + `OPT_TPC_DISABLE_CP`、PES 位 + `OPT_PES_DISABLE_CP`。GP104 与 GP100 都允许 `_CP` 镜像为主掩码的**子集**、但拒绝超集：GP100 的本地证据（15fa）显示 `OPT_TPC_DISABLE_CP=0x04000018` ⊂ `OPT_TPC_DISABLE=0x04008438`；PR #674 P4000（1bb1）则实测 GP104 的 `OPT_GPC_DISABLE_CP`/`OPT_TPC_DISABLE_CP`/`OPT_PES_DISABLE_CP` 全为 0。两者都逐 GPC 核对 `STATUS_OPT_GPC/TPC/PES` 与禁用掩码一致；超集/状态不一致一律拒绝。GP100 GPU0 是 TPC-only 释放（`OPT_GPC_DISABLE=0`，`OPT_PES_DISABLE=0x2` 保留），工具仍走 surface payload 以在 zero-sense 后恢复 GPC/PES 影子并清 `_CP` 对应位；GP100 GPU1 为 GPC2 整 GPC 释放 + GPC0.TPC0。部分 `--pascal-release-mask` 诊断保持 TPC-only 语义（GP104 仍用旧 123 B payload；GP100 因 surface 影子需恢复仍用 surface payload）。
 
@@ -72,7 +75,7 @@ sudo python3 tools/diag-unlock.py --pascal-unlock --payload-file payload.bin --f
 sudo python3 tools/diag-unlock.py --pmu-dmem-dump 0x400-0x600
 ```
 
-replay 车道流程：身份门（设备 ID ∈ allowlist 且 die 匹配；单卡）→ stock 快照/计划门（`EN_SW` 必须 0、`OPT_TPC_DISABLE≠0`、释放位不得与 `OPT_TPC_DEFECTIVE` 重叠、≤1 TPC 除非 `--force-multi-tpc`、读回 poison 检查）→ PROM 现读或 `--rom`（≤256 KiB，与 live PROM 逐字节比对；live 读失败即拒绝，fail-closed）→ 离线解析 BIT 'M' RAM group 数（`--ram-group-count` 可覆盖）→ 补丁构建（FUSECTRL 门 + 全脚本 walk + 入口首个 CALL 重定向，payload 先于 stock devinit；NVENC 释放时构建 pass1/pass2 两个镜像）→ PMU upload 计划校验（BIT 'I' tables/scripts 偏移、BIT 'p' app 0x04/PRE_OS、补丁/trailer 区间必须落在上传的 boot-scripts blob 内）→ trailer 定位/校验 → `_ovr_quiesce`/`_ovr_unload_modules` → 解绑同槽 NVIDIA HDMI audio（PR #653）→ `_ovr_bus_reset`+`_ovr_fix_pci_cmd` → `PTOP_SCRATCH1` 冷断言（bit1 必须已清——不复位 PMU 会跳脚本）→ 每个镜像冷 probe upload（补丁+stock trailer，预期 0x7000 拒绝）→ 读 PMU DMEM `BRSS+0x24/+0x44` 捕获 H0/H1 并校验 → 写 final trailer + 复验 → 总线复位 → final pass1 upload/run（预期 0x40007007，含 PMU Falcon reset 与 PRE_OS）→ 两遍时：stage1 读回（EN_SW/NVENC/shadows；TPC/GPC/PES 仍 stock）→ Host `XVE SW_RESET` 保留态并验证冷 scratch → pass2 upload/run（不再 SBR）→ 逐 GPC 完整读回判据 → 模块/服务恢复 → `_pascal_verify_sm`（寄存器 + CUDA/NVML SM/核心数 + Xid）。PMU 已执行后失败则保持模块卸载并保留状态文件，要求完整断电/重启后再加载驱动。
+replay 车道流程：身份门（可解析的 10de device ID 且 PMC_BOOT_0 die 命中已知 Pascal die；单卡）→ stock 快照/计划门（`EN_SW` 必须 0、`OPT_TPC_DISABLE≠0`、释放位不得与 `OPT_TPC_DEFECTIVE` 重叠、≤1 TPC 除非 `--force-multi-tpc`、读回 poison 检查）→ PROM 现读或 `--rom`（≤256 KiB，与 live PROM 逐字节比对；live 读失败即拒绝，fail-closed）→ 离线解析 BIT 'M' RAM group 数（`--ram-group-count` 可覆盖）→ 补丁构建（FUSECTRL 门 + 全脚本 walk + 入口首个 CALL 重定向，payload 先于 stock devinit；NVENC 释放时构建 pass1/pass2 两个镜像）→ PMU upload 计划校验（BIT 'I' tables/scripts 偏移、BIT 'p' app 0x04/PRE_OS、补丁/trailer 区间必须落在上传的 boot-scripts blob 内）→ trailer 定位/校验 → `_ovr_quiesce`/`_ovr_unload_modules` → 解绑同槽 NVIDIA HDMI audio（PR #653）→ `_ovr_bus_reset`+`_ovr_fix_pci_cmd` → `PTOP_SCRATCH1` 冷断言（bit1 必须已清——不复位 PMU 会跳脚本）→ 每个镜像冷 probe upload（补丁+stock trailer，预期 0x7000 拒绝）→ 读 PMU DMEM `BRSS+0x24/+0x44` 捕获 H0/H1 并校验 → 写 final trailer + 复验 → 总线复位 → final pass1 upload/run（预期 0x40007007，含 PMU Falcon reset 与 PRE_OS）→ 两遍时：stage1 读回（EN_SW/NVENC/shadows；TPC/GPC/PES 仍 stock）→ Host `XVE SW_RESET` 保留态并验证冷 scratch → pass2 upload/run（不再 SBR）→ 逐 GPC 完整读回判据 → 模块/服务恢复 → `_pascal_verify_sm`（寄存器 + CUDA/NVML SM/核心数 + Xid）。PMU 已执行后失败则保持模块卸载并保留状态文件，要求完整断电/重启后再加载驱动。
 
 ### 2.2 Windows：`ssdiag`
 
@@ -154,7 +157,7 @@ PR #665 现场教训（工具已内置硬门）：**驱动还挂着时绝不复�
 4. PMU DMEM oracle 槽位：**不硬编码**，按 `BRSS` 标记相对布局定位 `H0 = BRSS+0x24`、`H1 = BRSS+0x44`（各 16 B）。PR #665 GP102 卡标记 `0x48c` → 检查值 `0x4b0`/`0x4d0`；更早 GP104 ROM 标记 `0x4bc` → `0x4e0`/`0x500`；活的 `--pmu-dmem-dump 0x400-0x600` 可对拍端口编码。捕获值必须通过填充/poison/stock 三个槽位/`H0==H1` 校验。replay 的 probe 必须返回预期拒绝 `0x7000`，若返回其他值工具会拒绝继续并保持 GPU disabled（不进入 final）。
 5. `RAM_RESTRICT_ZM_REG_GROUP`（0x8f）：离线补丁解码的 group count 默认从 BIT 'M' 推导（nouveau `nvbios_ramcfg_count`）；dry-run 会打印使用的 count，可用 `--ram-group-count` 显式覆盖。PMU 原生执行脚本，`--ram-group`（index）仅为兼容保留、真机不再由宿主选择组。
 6. `--pascal-force-multi-tpc`（`ssdiag`） / `--force-multi-tpc`（Python）：GP102 0x21 释放 2 只 TPC，GP104 P4000 释放 6 只，GP100/P100 全量释放 6 TPC（12 SM），都必须显式给出；只在显式接受"可能缺陷 bin"风险时才用。**不要**为了跑通而随意加。只想释放单只 TPC 时用 `--pascal-release-tpc GPC0,TPC1`（Python 为 `--release-tpc`）选定一只，不需要 force 旗标。
-6b. **GP100/P100 实验性**：本地只有只读证据（15fa 两卡：48/60 SM 与 60/60 SM 的 OPT/STATUS/FS 形态）；P100 上 zero-sense 物理执行、two-pass/复位行为、`0x211f8` 只读影子约束和 GPC/PES 完整释放均**待真机验证**。GP108 只有拓扑/只读，不在 allowlist。不要在没有专项实验记录的情况下把 GP100 的“规划成功”当作解锁成功。
+6b. **GP100/P100 与 GP108/MX150 待物理验证**：本地只有 P100 只读证据（15fa 两卡：48/60 SM 与 60/60 SM 的 OPT/STATUS/FS 形态）；P100 上 zero-sense 物理执行、two-pass/复位行为、`0x211f8` 只读影子约束和 GPC/PES 完整释放均**待真机验证**。GP108 已按全量 Pascal die 策略放行（包括 MX150 等），但没有专项物理 zero-sense 记录；不要在没有专项实验记录的情况下把规划成功当作解锁成功。
 7. Windows 首次运行：确认没有热插拔槽（上游桥 Slot Capabilities；PR #665 X570 根端口 `slot features 0x42580/0x1400000` 低 7 位为 0）；关掉可能占用 HDMI 音频的应用（工具会尝试禁用伴随音频并在必要时暂停 Windows Audio，失败仍以 GPU problem code 22 为硬门）；不要在有驱动挂死/黑屏挂起时强行继续。PR #665 记录 PMU mailbox：脚本被接受 `0x10a040=0x40007007`，被拒绝（trailer/脚本校验失败）`0x7000`——但**读回仍是唯一判据**。
 8. Windows registry / `romoverride` 车道为 **EXPERIMENTAL**：nvoc 考古仅在 nvlddmkm 528→621 字符串面确认 `vbios` 键存在，未在 Pascal 驱动上实证；`romOverride` 片段链按 nvoc 格式实现并 fail-closed 校验，但同样未在 Pascal 驱动上实证。两条车道都只支持单遍镜像（P4000 的 NVENC 两遍请用 replay）；用完必须 `--pascal-unlock-clear`（会恢复 probe 前备份的 `vbios`/片段链）。
 
@@ -179,13 +182,13 @@ PR #665 现场教训（工具已内置硬门）：**驱动还挂着时绝不复�
 | `tools/falcgen/src/main.rs` | `bip3-dis` / `bip3-walk` 子命令 |
 | `tools/ssdiag/pascal_unlock.rs` | `#[path]` 复用 bip3.rs + 离线 BIP3 VM/补丁器 + PMU upload/run（gm200_devinit_post）+ 逐 die 几何（GP100/GP102/GP104/GP106/GP107/GP108）+ GP104/GP100 surface/两遍 NVENC XVE SW_RESET 规划/读回 + Windows 事务/replay/registry/romoverride 车道/clear（大写两位 hex + 旧三位 + 备份恢复）+ PR #665 音频/热插拔护栏 + 只读 PMU DMEM/IMEM dump 诊断（`--pascal-pmu-dmem-dump` / `--pascal-pmu-imem-dump`，code 43 可用；IMEM 读非安全/安全两 bank） |
 | `tools/ssdiag/main.rs` | `--pascal-unlock*` 旗标/冲突门/分发/帮助；Pascal 只读扫描（PR #655 GP100 FBP0..7 动态长度） |
-| `tools/diag-unlock.py` | Python 独立镜像（BIP3 段 + `_run_pascal_unlock` 双车道 + `--pmu-dmem-dump`）；GP107/GP108 3-bit 槽位；GP100/GP102/GP104/GP106 surface 规划与 SM 换算（2 SM/TPC、64 cores/SM）；GP100 allowlist（实验性）；PR #655 FBP 槽数与 `--bdf` 严格匹配 |
+| `tools/diag-unlock.py` | Python 独立镜像（BIP3 段 + `_run_pascal_unlock` 双车道 + `--pmu-dmem-dump`）；GP107/GP108 3-bit 槽位；GP100/GP102/GP104/GP106 surface 规划与 SM 换算（2 SM/TPC、64 cores/SM）；全量 Pascal die 放行（无 device-ID allowlist）；PR #655 FBP 槽数与 `--bdf` 严格匹配 |
 | `tools/tests/test_diag_unlock_pascal_unlock.py` | 离线测试（合成 ROM、共享金标向量 [1,1,4,1,1,1,1,1]→123 B、GP100/GP102/GP104/GP106/GP108 几何与 surface/容量/故障注入、GP100 poison 影子策略、RD 读回） |
 | `tools/tests/test_diag_unlock_pascal.py` | 只读扫描测试（GP100 8-FBP 槽位、GP107/GP108 槽位、`--bdf` 过滤） |
 | [`docs/evidence/pascal-gp106-gp107-0102/`](evidence/pascal-gp106-gp107-0102/README.md) | PR #653 原始证据（已合并） |
 | [`docs/evidence/gp102-1b06-ssdiag-0102/`](evidence/gp102-1b06-ssdiag-0102/README.md) | GP102 1080 Ti 只读扫描基线（`OPT_TPC_DISABLE=0x21`、30/30 拓扑） |
 | [`docs/evidence/gp104-1b81/`](evidence/gp104-1b81/README.md) | GP104 GTX 1070 证据归档（VDE 载荷、G2 IMEM 缺陷、复位层级） |
-| [`docs/evidence/gp104-1bb1-p4000/`](evidence/gp104-1bb1-p4000/README.md) | Quadro P4000 证据（PR #674：14→20 SM + 1→2 NVENC，两遍 Host `XVE SW_RESET`；已进 allowlist） |
+| [`docs/evidence/gp104-1bb1-p4000/`](evidence/gp104-1bb1-p4000/README.md) | Quadro P4000 证据（PR #674：14→20 SM + 1→2 NVENC，两遍 Host `XVE SW_RESET`；参考卡，全量策略下无需白名单） |
 | [`docs/evidence/gp100-15fa-ph402-32g/`](evidence/gp100-15fa-ph402-32g/README.md) | P100 GP100 15fa 只读证据（6 GPC × 5 TPC × 2 SM/TPC、CP 子集镜像、0x211f8 L0 PRIV_VIOLATION；zero-sense 物理验证待做） |
 | `docs/evidence/gp102-1b06-30sm-0102/` | PR #665 原始证据（合并后可见） |
 | [`docs/evidence/gp102-1b06-30sm-ssdiag-0102/`](evidence/gp102-1b06-30sm-ssdiag-0102/README.md) | ssdiag `--pascal-unlock` 实机 30/30 TPC + GPU-Z 截图（8 卡 10 系服务器验证，Gigabyte GTX 1080 Ti `1458:376b` / VBIOS `86.02.39.40.59`） |
@@ -218,6 +221,7 @@ PR #665 现场教训（工具已内置硬门）：**驱动还挂着时绝不复�
 
 ## 修订记录
 
+- 2027-01-02（全量 Pascal die 放行）：取消 PCI device-ID allowlist；所有 `10de` ID 只要 `PMC_BOOT_0` die 命中 GP100/GP102/GP104/GP106/GP107/GP108 均放行（全部 10 系、MX150/GP108、P104-100 1b87、P106 矿卡、P100 等）；`ssdiag`（unlock + reset-default）与 `diag-unlock.py` 同步，非 Pascal die/不可解析 ID 仍拒绝。
 - 2027-01-02 初版：PR #653 整合（falcgen bip3 + ssdiag + diag-unlock 双车道 + 测试）。
 - 2027-01-02：`--fuse-window` 扩到 Maxwell/maxwell2（只读 RAW 0x21000 页扫描，无名称目录；核心解锁未做）。
 - 2027-01-02：结合 PR #665 泛化到证据 allowlist（GP106 1c02 / GP102 1b06 / GP104 1b81）与逐 die 几何（GP102 6×5、GP104 4×5、GP106 2×5、GP107 3-bit 槽）；oracle 改为 BRSS 相对偏移；Windows 增加 problem code 22 硬门、HDMI 音频伴随禁用/Audiosrv 暂停、热插拔槽拒绝；BIP3 引擎按 nouveau 语义全面补齐并加回归测试；补 Kepler 调研小节。

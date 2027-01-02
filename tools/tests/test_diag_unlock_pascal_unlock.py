@@ -787,13 +787,16 @@ class TestPlanAndPayload(unittest.TestCase):
         self.assertIn(du.PASCAL_UNLOCK_OPT_NVENC_DISABLE,
                       [w[1] for w in prep["fuse_writes"]])
 
-    def test_gp102_geometry_and_evidence_allowlist(self):
+    def test_gp102_geometry_and_full_pascal_die_policy(self):
         # PR #665 GTX 1080 Ti 1b06: 6 GPC x 5 TPC, OPT_TPC_DISABLE=0x21
         # releases TPC0 in GPC0 and GPC1 (28 -> 30 SM).
-        self.assertEqual(du.PASCAL_UNLOCK_EVIDENCE_IDS, {
-            0x1C02: 0x136, 0x1B06: 0x132, 0x1B81: 0x134, 0x1BB1: 0x134,
-            0x15F0: 0x130, 0x15F7: 0x130, 0x15F8: 0x130,
-            0x15F9: 0x130, 0x15FA: 0x130})
+        # Full Pascal policy: every known Pascal die is open and there is no
+        # PCI device-ID allowlist.
+        self.assertEqual(
+            {d["name"] for d in du.PASCAL_DIES},
+            {"GP100", "GP102", "GP104", "GP106", "GP107", "GP108"},
+        )
+        self.assertFalse(hasattr(du, "PASCAL_UNLOCK_EVIDENCE_IDS"))
         st = stock_state(opt_tpc=0x21, status=(1, 1, 0, 0, 0, 0),
                          fs=(0x00040004,) * 6)
         plan = du.pascal_unlock_plan(GP102, st)
@@ -1109,10 +1112,9 @@ class TestPlanAndPayload(unittest.TestCase):
             self.assertEqual(len(img), len(rom))
             du.pascal_walk_all_scripts(img, prep["entry"], 1)
 
-    def test_gp108_geometry_plan_and_evidence_gate(self):
+    def test_gp108_geometry_plan_and_full_pascal_policy(self):
         # GP108 die 0x138: 1 GPC x 3 TPC, 3-bit TPC slot packing (GP107
-        # family), 3 SM; topology supported for read-only/omni planning but
-        # no physical zero-sense evidence yet -> not in the unlock allowlist.
+        # family), 3 SM; full Pascal policy opens GP108/MX150-class IDs too.
         self.assertEqual(GP108["name"], "GP108")
         self.assertEqual(GP108["widths"], (3,))
         self.assertEqual(GP108["tpc_slot_bits"], 3)
@@ -1128,8 +1130,7 @@ class TestPlanAndPayload(unittest.TestCase):
             du.pascal_unlock_plan(GP108, stock_state(
                 opt_tpc=0x8, status=(0,), fs=(0x00040004,),
                 opt_tpc_disable_cp=0x8))
-        for devid in (0x1D01, 0x1D02, 0x1D10, 0x1D11, 0x1D12, 0x1D13, 0x1D16):
-            self.assertNotIn(devid, du.PASCAL_UNLOCK_EVIDENCE_IDS)
+        self.assertEqual(du.pascal_die_by_boot0(0x1380_00A1)["name"], "GP108")
 
     def test_gp100_topology_gpu0_tpc_only_plan_payload_and_readback(self):
         # P100 15fa GPU0 (48/60 SM): die 0x130, 6 GPC x 5 TPC x 2 SM/TPC,
@@ -1142,8 +1143,7 @@ class TestPlanAndPayload(unittest.TestCase):
         self.assertEqual(GP100["cores_per_sm"], 64)
         self.assertTrue(GP100["cp_mirror_subset"])
         self.assertTrue(GP100["skip_readonly_jtagkey_shadow"])
-        for devid in (0x15F0, 0x15F7, 0x15F8, 0x15F9, 0x15FA):
-            self.assertEqual(du.PASCAL_UNLOCK_EVIDENCE_IDS[devid], 0x130)
+        self.assertEqual(du.pascal_die_by_boot0(0x1300_00A1)["name"], "GP100")
         st = gp100_baseline_state(0)
         plan = du.pascal_unlock_plan(GP100, st)
         self.assertEqual(plan["released_tpcs"], 6)

@@ -15983,11 +15983,11 @@ OPTIONS:
                    --pascal-rom). FUSECTRL whitelist (0x04000000 / 0x04000003 / 0x00000000)
                    is enforced at build time (with table-opcode expansion and unknown-script
                    coverage) and on every replay write; FUSEWDATA/FUSEADDR/FUSETIME_* are
-                   never written. Card id AND die are pinned to the allowlist; other
-                   SKUs/dies are refused (per-die geometry GP100/GP102/GP104/GP106/GP107/
-                   GP108 is re-derived, never constant-patched; GP108 topology/read-only
-                   only, unlock pending physical zero-sense evidence). GP102 0x21, GP104
-                   P4000 6-TPC and GP100 full releases touch >1 TPC so
+                   never written. Full Pascal policy: every 10de device ID on a known Pascal
+                   die is accepted (GP100/GP102/GP104/GP106/GP107/GP108, including all
+                   GeForce 10-series SKUs and mobile parts such as MX150); per-die geometry
+                   is re-derived, never constant-patched, and non-Pascal dies are refused.
+                   GP102 0x21, GP104 P4000 6-TPC and GP100 full releases touch >1 TPC so
                    --pascal-force-multi-tpc is required. Reset/power-cycle restores stock.
                    --pascal-delivery replay (default, PR #653/#665): disable device via PnP,
                    pulse a secondary bus reset on the upstream bridge, restore the 4 KiB

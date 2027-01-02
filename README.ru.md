@@ -1,6 +1,6 @@
 # nv-uefi-unlocker: UEFI-инструмент разблокировки NVIDIA GPU
 
-## UPDATE: 2027-01-02 Разблокировка ядер TPC на Pascal успешна — поддерживается всё семейство（Принцип: https://aajax.top/2027/01/02/AGhostInTheFuseBox/）
+## UPDATE: 2027-01-02 Разблокировка ядер TPC на Pascal успешна — GeForce 10-й серии протестированы; GP104 поддерживает разблокировку целых GPC; GP102 превращается в TITAN XP (GTX 1080 Ti 28→30 SM, проверено); полный доступ для всех 10-й серии/Pascal die (включая MX150/GP108, P104-100, P100), непроверенные SKU ждут физической валидации (Принцип: https://aajax.top/2027/01/02/AGhostInTheFuseBox/)
 ## UPDATE: 2026/12/31 UTC+8 GTX 1650 (TU106 `1f0a`) разблокирована до полноценного TU106: 14→36 SM (ядра CUDA **+157%**), 7→18 TPC, 3/3 GPC; массивы Tensor/RT полностью вернулись вместе с SM, путь Tensor ожил с нуля (HMMA 0.79→45.41/61.43 TFLOPS; Cyberpunk DLSS/RT ×1.39–3.54) — GTX превращается в RTX! ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
 ## UPDATE: 2026/12/29 UTC+8 Чемпионат по разблокировке ядер официально стартует сегодня! (Полная поддержка 16/20/40 серий — испытайте удачу в кремниевой лотерее!)
 ## UPDATE: 2026/11/12 UTC+8 Ну как так, вы и должность Дженсена откатили??!!
@@ -50,7 +50,7 @@
 | RTX 20 | Turing TU102/TU104/TU106; некоторые CMP-карты | Поддерживаются операции скорости Tensor `SS0/SS1`. На подходящих картах доступны `tpc_unlock` и в отдельных случаях двухпроходный `gpc_unlock`. Зависит от карты. |
 | RTX 30 | Ampere GA10x; некоторые CMP-карты | Поддерживаются операции скорости Tensor FP16/BF16/TF32 и настройка ReBAR. В текущей документации восстановление TPC не поддерживается. |
 | RTX 40 | Ada AD10x | Поддерживаются операции скорости Tensor FP16/BF16/TF32/FP8. Для некоторых `[REC]`-вырезов есть дополнительная операция OVR уже из ОС. `tpc_unlock` и разблокировка целого GPC для этого семейства не применяются. |
-| Pascal (GP10x) | GP102/GP104/GP106; GTX 10 / Quadro / Tesla P | ✅ **Проверено**: `ssdiag --pascal-unlock` / `diag-unlock.py --pascal-unlock` в системе — эфемерная Row 0/1 zero-sense + PMU DEVINIT replay разблокирует TPC (GTX 1080 Ti 28→30 SM, GTX 1060 3GB 9→10 SM, GTX 1070 15→20 SM; 30/30 на 8-карточном сервере 10-й серии); allowlist доказательств в [документации Pascal](docs/pascal-gp106-unlock.md). |
+| Pascal (GP10x) | GP102/GP104/GP106; GTX 10 / Quadro / Tesla P | ✅ **Проверено**: `ssdiag --pascal-unlock` / `diag-unlock.py --pascal-unlock` в системе — эфемерная Row 0/1 zero-sense + PMU DEVINIT replay разблокирует TPC (GTX 1080 Ti 28→30 SM, GTX 1060 3GB 9→10 SM, GTX 1070 15→20 SM; 30/30 на 8-карточном сервере 10-й серии); с 2027-01-02 device-ID allowlist отменён: разрешены все `10de` ID на Pascal die (GP100/102/104/106/107/108), включая MX150/GP108, P104-100 1b87, P106 и P100; физическая проверка непроверенных SKU ожидается; см. [документацию Pascal](docs/pascal-gp106-unlock.md). |
 | Volta / Maxwell 2 | GV100 / GM20x | 🟡 **Теоретическая поддержка**: общая структура BIP3/DEVINIT; пока только чтение / RAW `--fuse-window`, разблокировка TPC ждёт проверки на железе. |
 | Maxwell 1 / Kepler и старше, GA100, Hopper, RTX 50 | Разные | Стандартный поток разблокировки не поддерживается. |
 
