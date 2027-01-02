@@ -599,6 +599,20 @@ non-CP bits. Accordingly, when the effective `STATUS_OPT_TPC_GPC` bit is set
   candidate count.
 The raw per-GPC `STATUS`/`OPT`/`CTRL`/`DEFECTIVE`/`DISABLE_CP` words are printed as an aligned table above the matrix (one row per GPC); Ampere/Ada also prints `RECONF=[...] OVR=[...]`, followed by `STAT_GPC` and `PTOP_FS_STATUS`.
 
+Scope of DEF/CP markers: `OPT_GPC_DEFECTIVE=0`, `GPC_DISABLE_CP=0`, and
+per-TPC `DEFECTIVE=0`/`DISABLE_CP=0` record only the absence of a readable
+defect/CP marker at that granularity — they do not prove functional silicon
+health, and an in-OS register or topology readout alone does not establish
+functional operation, which requires independent validated execution evidence
+(see the [#652 assessment](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/652#issuecomment-8298814244),
+where `OPT_GPC_DEFECTIVE=0` and `GPC_DISABLE_CP=0` coexisted with per-TPC
+`GPC5.TPC2 [DEF]`, and [`docs/pascal-gp104-gpc2-defect.md`](../../docs/pascal-gp104-gpc2-defect.md)).
+Conversely, an unknown or unreadable protection word (including inside a
+whole-GPC-disabled row where the matrix prints `[OFF] ... (GPC disabled)`
+without a `[DEF/CP map n/a]` row tag) or a coarse GPC/TPC `[DEF]` marker
+does not by itself prove permanent failure of every sub-unit; sub-TPC defect
+classification on Ampere remains open ([#651](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/651)).
+
 The mutating loader marker supports `sm=34` (default, GPC0.TPC0 disabled) or
 `sm=18` (3 TPCs disabled in each of GPC0..2); the default ssdiag pipeline
 check reports any consistent reverse-shadow target (the old
