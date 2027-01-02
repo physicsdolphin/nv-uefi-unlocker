@@ -3465,6 +3465,8 @@ def read_rebar(devpath):
                 break
             p = (h >> 8) & 0xFF
     if pcie_off is not None:
+        devcap = _u32(cfg, pcie_off + 0x04) or 0
+        flr_s = green("FLReset+") if (devcap & (1 << 28)) else yellow("FLReset-")
         lnkcap = _u32(cfg, pcie_off + 0x0C) or 0
         ctl_sta = _u32(cfg, pcie_off + 0x10) or 0
         cap2 = _u32(cfg, pcie_off + 0x2C) or 0
@@ -3484,7 +3486,8 @@ def read_rebar(devpath):
         sta_c = red(sta_s) if downgrade else green(sta_s)
         print(f"  {tag('config-space link caps (' + bstr + '):')} "
               f"LnkCap max {cyan(cap_s)} | LnkSta {sta_c} | "
-              f"LnkCap2 [{cyan(speeds)}] | LnkCtl2 TLS {cyan(_gen_name(tls))}")
+              f"LnkCap2 [{cyan(speeds)}] | LnkCtl2 TLS {cyan(_gen_name(tls))} | "
+              f"DevCap {hx32(devcap)} ({flr_s})")
     else:
         print(f"  {tag('config-space link caps:')} {yellow('no PCIe capability (0x10) found in the chain - skipped')}")
 
@@ -3511,8 +3514,11 @@ def print_xve_reset(devpath):
         print(f"  {tag('XVE-RESET (config 0x700):')} = {hx32(v)} ({yellow('no XVE reset-control window')})")
         return
     decoupled = ((v >> 17) & 1) == 0
+    sw_rst = _u32(cfg, 0x718)
+    sw_rst_s = (f" | SW_RESET (0x718) = {hx32(sw_rst)}"
+                if sw_rst is not None and sw_rst not in (0, 0xFFFF_FFFF) else "")
     print(f"  {tag('XVE-RESET (config 0x700):')} = {hx32(v)} bit17={yellow(str((v >> 17) & 1))} "
-          f"({green('hot/fundamental reset decoupled (bench sample; read-only witness)') if decoupled else yellow('coupling bit set')})")
+          f"({green('hot/fundamental reset decoupled (bench sample; read-only witness)') if decoupled else yellow('coupling bit set')}){sw_rst_s}")
 
 
 def _resource1_size(devpath):
