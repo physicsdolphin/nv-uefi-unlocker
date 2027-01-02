@@ -17538,6 +17538,17 @@ fn pascal_die_by_boot0(boot0: u32) -> Option<PascalDie> {
     PASCAL_DIES.iter().copied().find(|d| d.die_id == die_id)
 }
 
+fn pascal_fbp_slot_count(die: Option<PascalDie>, ptop_fbps: u32) -> usize {
+    let n = (ptop_fbps & 0x1f) as usize;
+    if reg_readable(ptop_fbps) && n > 6 && n <= 16 {
+        n
+    } else if matches!(die, Some(d) if d.die_id == 0x130) {
+        8
+    } else {
+        6
+    }
+}
+
 fn pascal_badf_tag(v: u32) -> Option<&'static str> {
     match v {
         0xFFFF_FFFF => Some("NO_DECODE"),
@@ -17840,8 +17851,14 @@ fn dump_pascal(rd: &dyn Fn(u32) -> u32) {
     for (name, off) in PASCAL_STATUS_ROWS {
         println!("  {name:<26} {}= {}", off_h(off), pascal_val(rd(off)));
     }
+    let fbp_slots = pascal_fbp_slot_count(die, rd(0x0002_2438));
     let mut status_tpc_gpc: Vec<u32> = Vec::new();
-    for (name, base, count) in PASCAL_ARRAYS {
+    for (name, base, default_count) in PASCAL_ARRAYS {
+        let count = if name == "STATUS_OPT_ROP_L2_FBP" {
+            fbp_slots
+        } else {
+            default_count
+        };
         let mut values = Vec::with_capacity(count);
         for i in 0..count {
             values.push(rd(base + 4 * i as u32));
@@ -23209,6 +23226,30 @@ mod tests {
         let m = build_pascal_tpc_matrix(gp102, &[0; 6], 0xbadf_5040, 0);
         assert!(m.stat_gpc_bad);
         assert!(m.lines.is_empty());
+    }
+
+    #[test]
+    fn pascal_fbp_slot_count_handles_gp100_and_fallback() {
+        let gp100 = pascal_die_by_boot0(0x1300_00a1);
+        let gp102 = pascal_die_by_boot0(0x1320_00a1);
+        let gp104 = pascal_die_by_boot0(0x1340_00a1);
+
+        assert_eq!(pascal_fbp_slot_count(gp100, 8), 8);
+        assert_eq!(pascal_fbp_slot_count(gp100, 0xbadf_5040), 8);
+        assert_eq!(pascal_fbp_slot_count(gp100, 0), 8);
+        assert_eq!(pascal_fbp_slot_count(gp102, 8), 8);
+        assert_eq!(pascal_fbp_slot_count(gp102, 16), 16);
+        assert_eq!(pascal_fbp_slot_count(gp102, 17), 6);
+        assert_eq!(pascal_fbp_slot_count(gp104, 4), 6);
+        assert_eq!(pascal_fbp_slot_count(gp102, 6), 6);
+        assert_eq!(pascal_fbp_slot_count(None, 0xbadf_1100), 6);
+
+        let (_, base, _) = PASCAL_ARRAYS
+            .iter()
+            .copied()
+            .find(|(name, _, _)| *name == "STATUS_OPT_ROP_L2_FBP")
+            .unwrap();
+        assert_eq!(base + 4 * 7, 0x0002_1D8C);
     }
 
     #[test]
