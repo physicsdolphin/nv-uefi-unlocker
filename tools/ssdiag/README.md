@@ -550,7 +550,8 @@ GPCs):
 Absent GPC slots beyond the die domain are never scanned (`STAT_GPC`
 whole-GPC disables dominate the row). Only an unreadable/unmapped DEF/CP word
 (unknown die or badf) is shown as `[DEF/CP map n/a]` and excluded from the
-proven candidate count.
+proven candidate count. If any individual cut has unknown protection, the
+report keeps the caveat and omits the claim that every cut has a DEF/CP marker.
 
 Example (TU106, 18-SM reverse target: `[7,7,7]` disables TPC0..2 in every
 GPC; `[ ON]` = active TPC = 2 SM, yellow `[OFF]` = fuse/OPT/CTRL disable,
