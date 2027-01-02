@@ -22,7 +22,7 @@
 python tools/collect_compat.py --log ssdiag.txt --redact-local --out compat-profile.json
 ```
 
-同一次启动的多份日志可重复指定 `--log`。报告按输入顺序以 `log-1`、`log-2` 等代称各文件，并保留各原始文件的 SHA-256。分享前请检查其余硬件信息、备注和判定文本。原始日志仍包含标识信息。
+同一次启动的多份日志可重复指定 `--log`。报告按输入顺序以 `log-1`、`log-2` 等代称各文件，并保留各原始文件的 SHA-256。若 Windows 的 `PCI DEV:` 行包含设备实例路径，导出时会将实例后缀替换为 `[redacted]`，保留硬件 ID。分享前请检查其余硬件信息、备注和判定文本。原始日志仍包含标识信息。
 
 ## 提交代码前
 
