@@ -1,5 +1,6 @@
 # nv-uefi-unlocker: Gimpvidia の制限を元に戻す · [FAQ](docs/faq.en.md) · [ドキュメント](docs/README.en.md) · [Wiki](https://github.com/physicsdolphin/nv-uefi-unlocker/wiki)
 
+## UPDATE: 2027-01-02 Pascal TPC コアのアンロックに成功 — 全ラインナップ対応
 ## UPDATE: 2026/12/31 UTC+8 GTX 1650（TU106 ベースの `1f0a`）が完全な TU106 へアンロック: 14→36 SM（**CUDA コア +157%**）、7→18 TPC、3/3 GPC。Tensor/RT アレイは SM とともに復活し、Tensor パスは死んだ状態から生きた状態へ（HMMA 0.79→45.41/61.43 TFLOPS、Cyberpunk DLSS/RT ×1.39–3.54）——GTX が RTX になります！ ([#449](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/449))
 ## UPDATE: 2026/12/29 UTC+8 TPC アンロック選手権が本日正式に開幕！（16/20/40 シリーズを全面サポート——シリコンくじで運試しを！）
 ## UPDATE: 2026/11/12 UTC+8 兄貴、どうやって Jensen の肩書きまで元に戻したんだ??!!
@@ -58,7 +59,9 @@ NVIDIA GPU の Tensor 演算性能をアンロックします。USB メモリか
 | **RTX 20** · Turing TU102/TU104/TU106（CMP 40HX/50HX 含む） | ✅ FEAT `SS0/SS1`: FP16·FP32acc Tensor の半速が引き上げ（最大約 2×） | ✅ `tpc_unlock`（2080 Ti 34→36 TPC / 68→72 SM。2060 Mobile 30→34 SM）。✅ GPC 全体の 2 パス FLR `gpc_unlock`（RTX 2060 30→44 SM が初の実証。その他の TU102/TU106 はカード別候補、非 FLR カードは対象外） | ✅ デフォルトで ON（RTX 2070 OpenGL パス 26–36×） | ✅ ローダー XVE ペア、BAR1 最大 64 GiB |
 | **RTX 30** · Ampere GA10x（CMP 90HX 含む） | ✅ FEAT `SS0/SS1`: FP16/BF16/TF32 の半速が引き上げ（最大約 2×） | ❌ 現状は回復不可（DSOV が Row-0/1 の再センスをブロック。GA102 実験アームはシリコン上での成功がなく、実機リードバックは `ResenseBlocked`） | ✅ デフォルトで ON（3080 Ti FE 27.95× など） | ✅ ネイティブ ReBAR。ローダーがウィンドウを配置 / 拡張可能 |
 | **RTX 40** · Ada AD10x | ✅ FEAT `SS0/SS1`: FP16/BF16/TF32/FP8 の半速が引き上げ（最大約 2×） | ⚠️ 単純な `[REC]` カットのみ: OS 内の `ssdiag --ovr-race` による 3 フェーズ OVR 復活（4050 20→24 SM、4080 76→80 SM、4090 128→130 SM など）。`tpc_unlock`/GPC 全体は非適用 | ✅ デフォルトで ON（30 シリーズと同じレジスタパス。Ada シリコンでの検証は保留中） | ✅ ネイティブ ReBAR。アンロックトランザクション後に逆順の XVE ペア（4090 48G はプラットフォームのウィンドウが許せば 64 GiB 層を試せる） |
-| Pascal 以前 / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — |
+| **Pascal** · GP102/GP104/GP106（GTX 10 シリーズ / Quadro / Tesla P、`--pascal-unlock`） | ❌（Pascal には FEAT レートクランプなし） | ✅ **検証済み**：揮発的な Row 0/1 zero-sense + PMU DEVINIT リプレイで TPC をアンロック（GTX 1080 Ti 28→30 SM、GTX 1060 3GB 9→10 SM、GTX 1070 15→20 SM。8 枚の 10 シリーズサーバーで 30/30 を検証済み。全ラインナップ対応 — 証拠 allowlist は [Pascal ドキュメント](docs/pascal-gp106-unlock.md)） | ◐ 保留中（FECS Quadro オーバーライドには Linux での証拠あり） | ❌ ReBAR なし |
+| **Volta / Maxwell 2** · GV100 / GM20x | ❌ | 🟡 **理論上**：BIP3/DEVINIT 構造は同系（Volta の読み取り専用スキャンは #649/#666 にアーカイブ済み。Maxwell 2 GM20x は `gm200_devinit_post` の PMU DEVINIT 経路を使用し、ヒューズマップは監査待ち）。TPC アンロックは実機待ち | ❌ | ❌ |
+| Maxwell 1 / Kepler 以前 / GA100 / Hopper / RTX 50 | ❌ | ❌ | ❌ | — |
 
 **表の注記**
 
@@ -71,7 +74,8 @@ NVIDIA GPU の Tensor 演算性能をアンロックします。USB メモリか
 - コアアンロックは健全な `[OFF]` TPC のみを回復し、工場設定の `[DEF]`/DISABLE_CP を保持します。`[DEF]` を強制するとドライバーがクラッシュしたり不正アドレスエラーが発生します（[Turing TPC アンロックマトリクス](docs/turing-tpc-unlock-matrix.md)を参照）。Ada OVR はドライバー有効化ウィンドウ内で OS 内の `ssdiag --ovr-race`（Linux では `diag-unlock.py --ovr-race`。手順は [FAQ](docs/faq.en.md#ovr-linux)）によって実行され、単純な `[REC]` カットのみをキャンセルします。`[OPT]`/`[DEF]`/GPC 全体の無効化は回復できません。
 - 16 シリーズの標準フロー = 4 ゲート 64 KB ゴールデン + 揮発的ヒューズシャドウ Row-0/1 再センス + クリーンな Gen3 後 FLR（4 ゲートは OPEN のまま。Windows での受容は下流の cmp30hx-unlocker により実証済み）。加えて 3 つの Gen3 無効化シャドウをクリアし、XVE/XP Gen3 ポリシー/TLS を適用します。CMP 40HX の独立した Gen3 ステージはデフォルト OFF かつオフライン専用（+2 SM/TPC 拡張は保留）で、CMP 50HX の Gen2 は研究段階です。
 - Quadro オーバーライドはデフォルトで ON（20/30/40 シリーズ。16 シリーズはスキップ）で、`GL_LINE_SMOOTH`、`GL_LIGHT_MODEL_TWO_SIDE`、CAD ワイヤーフレーム（約 26–39×）などの特定のハードウェアパスのみに影響し、一般的な演算には影響しません。`quadro = false` または `\tx-no-quadro.txt` で無効化できます。
-- 非対応ファミリー: Pascal 以前 / GA100 / Hopper / RTX 50。Blackwell（RTX 50）は起動チェーンに SEC2 セグメントがないため、キャリアが存在しません。
+- Pascal のアンロックはホスト OS 内の `ssdiag --pascal-unlock` / `diag-unlock.py --pascal-unlock` で実行されます（揮発的な Row 0/1 zero-sense + PMU DEVINIT リプレイ。EFI ローダー経路は使用しません。リセット/電源オフで工場出荷状態に戻ります）。証拠 allowlist は [Pascal ドキュメント](docs/pascal-gp106-unlock.md) にあります。`OPT_*_DEFECTIVE=0` は健康状態の証明ではありません。
+- Volta（GV100）と Maxwell 2（GM20x）は理論上の対応です。BIP3/DEVINIT 構造は同じですが、まだ実機監査は行われていません。現在は読み取り専用スキャン / RAW `--fuse-window` のみ利用可能です。非対応ファミリー：Maxwell 1 / Kepler 以前 / GA100 / Hopper / RTX 50（Blackwell は起動チェーンに SEC2 セグメントがないため、キャリアが存在しません）。
 
 ## コミュニティの成功報告と再現
 
@@ -131,7 +135,7 @@ NVIDIA GPU の Tensor 演算性能をアンロックします。USB メモリか
 | RTX 4090 | スクリーンショット: TF32 79.4 → 148.5（単位未指定）。報告者は MOSS BF16 が約 15–20% 高速とも記述 | [S40](https://www.bilibili.com/video/BV1d6xN66ECM/?comment_on=1&comment_root_id=322535665616&comment_secondary_id=322535665616) · [S45](https://www.bilibili.com/video/BV1d6xN66ECM/?comment_on=1&comment_root_id=322634742704&comment_secondary_id=322634742704) · [スクリーンショット](docs/community-success.md#s45) |
 | RTX 4090 Laptop（`2757`、BIOS dGPU ダイレクト） | v2.1.5: 2 つの独立した成功（再起動とコールド電源オフ）、HANDOFF ブーリアンすべて正しいうえ ssdiag `UNLOCKED`、同一 OS からのロックベースラインをアーカイブ。同一スクリプト A/B で BF16 1.53x、TF32 1.47x、FP32 1.000x コントロール。v2.1.10/11 はこのマシンでロゴでハング（preload は現在デフォルトオフ）。issue はオープンのまま | [#198](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/198) |
 | RTX 5060 Ti 16GB（ディスプレイ主カードとして） | Blackwell `2d04` はアセットファミリーマッピングがなく、デュアル GPU マシンで安全にスキップされ、システムは正常（副カードの 4060 Ti は全チェーン通過）。**5060 Ti 自体のアンロックではない**。[#168](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/168) 以降、ssdiag / diag-unlock / EFI SAMPLE がその FEAT ブロックとヒューズを記録（読み取り専用。ゲートは PL3 のみで、3 つの書き込みはすべて破棄される）——メカニズムと探索状況は [docs/blackwell-gb20x-status.md](docs/blackwell-gb20x-status.md) | [#56](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/56) · [#168](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/168) |
-| GTX 1080 Ti（ネガティブコントロール） | 同一マシン内の 3 台すべてが正しくスキップ。Pascal はアンロック対象外 | [#69](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/69) |
+| GTX 1080 Ti（旧 EFI パスのネガティブコントロール） | 当時、3 台すべて EFI ローダーによって正しくスキップされました（Pascal は EFI トランザクションの対象外）。Pascal は現在 OS 内の `--pascal-unlock` で対応：GTX 1080 Ti 28→30 SM、8 枚の 10 シリーズサーバーで 30/30 検証済み — [証拠](docs/evidence/gp102-1b06-30sm-ssdiag-0102/README.md) を参照 | [#69](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/69) · [証拠](docs/evidence/gp102-1b06-30sm-ssdiag-0102/README.md) |
 | Tesla V100-SXM2-16GB（ネガティブコントロール） | デュアル GPU マシンで `tx-select-bdf.txt` により除外。対象カードは正常にアンロック | [Discussion #140](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/140) |
 | Quadro P600（ディスプレイ副） | iGPU なしの X99 マシンでディスプレイ副として使用され、ゼロ書き込みで正しくスキップ（ネガティブコントロール）。対象の 3060 12GB は正常にアンロック | [Discussion #131](https://github.com/physicsdolphin/nv-uefi-unlocker/discussions/131) |
 | Quadro RTX 5000 | 報告者がフォローアップ予定として列挙、測定はまだなし | [S01](https://www.bilibili.com/video/BV1d6xN66ECM/?comment_on=1&comment_root_id=318379087793&comment_secondary_id=318379087793) |
