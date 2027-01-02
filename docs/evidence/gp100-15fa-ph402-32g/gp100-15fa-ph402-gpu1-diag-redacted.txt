@@ -1,0 +1,898 @@
+# Read-only diag-unlock.py capture for NVIDIA PH402 SKU 200 (0000:06:00.0, GP100GL 32 GiB)
+# Co-installed non-PH402 GPU sections omitted; DISK/PART and RAM part strings redacted.
+
+===== diag-unlock inventory (read-only; no root, no BAR0) =====
+OS:      Linux Mint 22.3 (kernel 6.14.0-37-generic, x86_64)
+CPU:     Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz (28 cores / 56 threads)
+BOARD:   Inspur NF5568M4 (system: Inspur NF5568M4)
+BIOS:    3.2 (11/22/2019)
+CHASSIS: other/unknown (SMBIOS chassis type 1)
+RAM:     61953 MiB physical, 4 SMBIOS slots
+RAM SLOT: P1-DIMMC1 16384 MiB @ 2133 MT/s ([REDACTED])
+RAM SLOT: P1-DIMMD1 16384 MiB @ 2133 MT/s ([REDACTED])
+RAM SLOT: P2-DIMME1 16384 MiB @ 2133 MT/s ([REDACTED])
+RAM SLOT: P2-DIMMF1 16384 MiB @ 2133 MT/s ([REDACTED])
+PCI DEV: 1000:0087 class 0x010700 BDF 0000:02:00.0
+PCI DEV: 10b5:8747 class 0x060400 BDF 0000:03:00.0
+PCI DEV: 10b5:8747 class 0x060400 BDF 0000:04:08.0
+PCI DEV: 10b5:8747 class 0x060400 BDF 0000:04:10.0
+PCI DEV: 10de:15fa class 0x030200 BDF 0000:05:00.0
+PCI DEV: 10de:15fa class 0x030200 BDF 0000:06:00.0
+PCI DEV: 10de:22ba class 0x040300 BDF 0000:83:00.1
+PCI DEV: 10de:22ba class 0x040300 BDF 0000:84:00.1
+PCI DEV: 10de:2684 class 0x030000 BDF 0000:83:00.0
+PCI DEV: 10de:2684 class 0x030000 BDF 0000:84:00.0
+PCI DEV: 1a03:1150 class 0x060400 BDF 0000:08:00.0
+PCI DEV: 1a03:2000 class 0x030000 BDF 0000:09:00.0
+PCI DEV: 8086:10fb class 0x020000 BDF 0000:82:00.0
+PCI DEV: 8086:10fb class 0x020000 BDF 0000:82:00.1
+PCI DEV: 8086:1521 class 0x020000 BDF 0000:81:00.0
+PCI DEV: 8086:1521 class 0x020000 BDF 0000:81:00.1
+PCI DEV: 8086:6f00 class 0x060000 BDF 0000:00:00.0
+PCI DEV: 8086:6f01 class 0x060400 BDF 0000:80:00.0
+PCI DEV: 8086:6f02 class 0x060400 BDF 0000:00:01.0
+PCI DEV: 8086:6f02 class 0x060400 BDF 0000:80:01.0
+PCI DEV: 8086:6f04 class 0x060400 BDF 0000:00:02.0
+PCI DEV: 8086:6f04 class 0x060400 BDF 0000:80:02.0
+PCI DEV: 8086:6f08 class 0x060400 BDF 0000:00:03.0
+PCI DEV: 8086:6f08 class 0x060400 BDF 0000:80:03.0
+PCI DEV: 8086:6f1d class 0x088000 BDF 0000:7f:10.0
+PCI DEV: 8086:6f1d class 0x088000 BDF 0000:ff:10.0
+PCI DEV: 8086:6f1e class 0x088000 BDF 0000:7f:10.5
+PCI DEV: 8086:6f1e class 0x088000 BDF 0000:ff:10.5
+PCI DEV: 8086:6f1f class 0x088000 BDF 0000:7f:10.7
+PCI DEV: 8086:6f1f class 0x088000 BDF 0000:ff:10.7
+PCI DEV: 8086:6f20 class 0x088000 BDF 0000:00:04.0
+PCI DEV: 8086:6f20 class 0x088000 BDF 0000:80:04.0
+PCI DEV: 8086:6f21 class 0x088000 BDF 0000:00:04.1
+PCI DEV: 8086:6f21 class 0x088000 BDF 0000:80:04.1
+PCI DEV: 8086:6f22 class 0x088000 BDF 0000:00:04.2
+PCI DEV: 8086:6f22 class 0x088000 BDF 0000:80:04.2
+PCI DEV: 8086:6f23 class 0x088000 BDF 0000:00:04.3
+PCI DEV: 8086:6f23 class 0x088000 BDF 0000:80:04.3
+PCI DEV: 8086:6f24 class 0x088000 BDF 0000:00:04.4
+PCI DEV: 8086:6f24 class 0x088000 BDF 0000:80:04.4
+PCI DEV: 8086:6f25 class 0x088000 BDF 0000:00:04.5
+PCI DEV: 8086:6f25 class 0x088000 BDF 0000:80:04.5
+PCI DEV: 8086:6f26 class 0x088000 BDF 0000:00:04.6
+PCI DEV: 8086:6f26 class 0x088000 BDF 0000:80:04.6
+PCI DEV: 8086:6f27 class 0x088000 BDF 0000:00:04.7
+PCI DEV: 8086:6f27 class 0x088000 BDF 0000:80:04.7
+PCI DEV: 8086:6f28 class 0x088000 BDF 0000:00:05.0
+PCI DEV: 8086:6f28 class 0x088000 BDF 0000:80:05.0
+PCI DEV: ... +164 more
+PLATFORM: Secure Boot = OFF
+NVIDIA driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.126.09  Wed Jan  7 22:59:56 UTC 2026
+PLATFORM: GSP firmware = inactive (nvidia-smi)
+GPU 1: NVIDIA PH402 SKU 200
+GPU 1 PCI: 10de:15fa SUBSYS 118610DE BDF 05:00.0
+GPU 1 family: outside the tu10x/ga10x/ad10x families - OUT-OF-SCOPE
+GPU 1 VBIOS: 86.00.3B.00.05 (nvidia-smi)
+GPU 1 driver: 580.126.09 (nvidia-smi); GSP firmware = inactive
+GPU 1 RTD3: Linux power/control = auto (runtime D3 allowed; D3cold clears the volatile unlock)
+GPU 1 power mapping: runtime_pm=auto/active, PMCSR=D0; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+GPU 2: NVIDIA PH402 SKU 200
+GPU 2 PCI: 10de:15fa SUBSYS 118610DE BDF 06:00.0
+GPU 2 family: outside the tu10x/ga10x/ad10x families - OUT-OF-SCOPE
+GPU 2 VBIOS: 86.00.3B.00.06 (nvidia-smi)
+GPU 2 driver: 580.126.09 (nvidia-smi); GSP firmware = inactive
+GPU 2 RTD3: Linux power/control = auto (runtime D3 allowed; D3cold clears the volatile unlock)
+GPU 2 power mapping: runtime_pm=auto/active, PMCSR=D0; Linux has no CM_POWER_DATA Sx map (platform ACPI _PR3 supplies D3cold)
+===== end inventory =====
+
+0000:06:00.0:
+  config-space ReBAR (bus 06 dev 00 fn 0): no 0x15 capability - card does not advertise resizable BAR (A4G/ReBAR board settings cannot resize this card's BAR1)
+  config-space link caps (06:00.0): LnkCap max Gen3 x16 | LnkSta Gen3 x16 | LnkCap2 [Gen1,Gen2,Gen3] | LnkCtl2 TLS Gen3
+  XVE-RESET (config 0x700): = 0x00020ffe bit17=1 (coupling bit set)
+POWER: card PMCSR = D0 (0x0008)
+POWER: card power data: Linux runtime PM control=auto runtime_status=active (Linux sysfs; Windows CM_POWER_DATA Sx->Dx mapping has no direct kernel twin)
+POWER: root port 04:10.0 PMCSR = D0 (0x0008) -> rail intact (only D3cold of the port runs _OFF)
+POWER: RTD3 policy = runtime PM may park this card (D3cold clears the volatile unlock) (Linux power/control=auto, nvidia DynamicPowerManagement=3)
+  --- core/debug block ---
+  PMC_BOOT_0             0x00000000= 0x130000a1
+  PSTRAPS_SET0           0x00101000= 0x00400080
+  PSTRAPS_SET1           0x0010100c= 0x82003000
+  FB_SIZE_MIB            0x001183a4= 0xbadf1100 [BADF_UNDECODED]
+  GFW_PLM                0x00118128= 0xbadf1100 [BADF_UNDECODED]
+  GFW_SCRATCH            0x00118234= 0xbadf1100 [BADF_UNDECODED]
+  BSI_SCRATCH15          0x001180fc= 0xbadf1100 [BADF_UNDECODED]
+  VGA_WORKSPACE          0x00625f04= 0xbadf1301 [BADF]
+  WPR2_LO                0x001fa824= 0xbadf1100 [BADF_UNDECODED]
+  WPR2_HI                0x001fa828= 0xbadf1100 [BADF_UNDECODED]
+  MMU_PLM                0x001fa7c8= 0xbadf1100 [BADF_UNDECODED]
+  MMU_LOCK_LO            0x001fa82c= 0xbadf1100 [BADF_UNDECODED]
+  MMU_LOCK_HI            0x001fa830= 0xbadf1100 [BADF_UNDECODED]
+  GSP_CPUCTL             0x00110100= 0xbadf1100 [BADF_UNDECODED]
+  GSP_EXCI               0x001100d0= 0xbadf1100 [BADF_UNDECODED]
+  SEC2_CPUCTL            0x00840100= 0xbadf1100 [BADF_UNDECODED]
+  SEC2_MBOX0             0x00840040= 0xbadf1100 [BADF_UNDECODED]
+  SEC2_MBOX1             0x00840044= 0xbadf1100 [BADF_UNDECODED]
+  SEC2_EXCI              0x008400d0= 0xbadf1100 [BADF_UNDECODED]
+  FUSE_VER_DECODE        0x008241c0= 0xbadf1100 [BADF_UNDECODED]
+  CANARY_A/B (loader-written)  = 0xbad00200/0xbad00200 -> other
+--- Pascal/10-series full scan (read-only; PMC_BOOT_0=0x130000a1 die=0x130 GP100) ---
+  PASCAL DIE GP100: 6 GPC x 5 TPC x 2 SM = 30 TPC / 60 SM full die (Pascal table; per-card cuts come from fuse/status readback)
+  --- Pascal key registers (BAR0; read-only) ---
+  PTOP_DEBUG_1               0x00022400 = 0x00010000 [OPENGL=1]
+  PTOP_SCRATCH0              0x00022408 = 0x00000000
+  PTOP_SCRATCH1              0x0002240c = 0x00000002 [DEVINIT_COMPLETED=1]
+  PTOP_SCAL_GPCS             0x00022430 = 0x00000006
+  PTOP_SCAL_TPC_PER_GPC      0x00022434 = 0x00000005
+  PTOP_SCAL_FBPS             0x00022438 = 0x00000008
+  PTOP_LTC_PER_FBP           0x00022450 = 0x00000002
+  PTOP_LTCS                  0x00022454 = 0x00000010
+  ENUM_SYS                   0x00120070 = 0x00000001
+  ENUM_FBP                   0x00120074 = 0x00000008
+  ENUM_GPC                   0x00120078 = 0x00000005
+  ENUM_ROP                   0x0012006c = 0x00000010
+  PMC_ENABLE                 0x00000200 = 0x1fecf1f1 [PGRAPH=1]
+  TSTG_INFO_1                0x0014058c = 0x00020080 [slice=128KiB x 2 slices]
+  PGC6_SCI_STRAP             0x0010ebb0 = 0xc0020f07
+  PGC6_SCI_STRAP_RESENSE     0x0010ebb4 = 0x00000000
+  PGC6_SCI_STRAP_OVERRIDE    0x0010ebb8 = 0x00000000
+  FECS_OVR_PLM               0x00409650 = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  FECS_OVR_QUADRO            0x00409654 = 0x00000000 [FEATURE_OVERRIDE_QUADRO]
+  FECS_OVR_ECC               0x00409658 = 0x00000000
+  FECS_OVR_DP_SPEED          0x0040965c = 0x00000000 [SM=0 SM_OVERRIDE=0 (DP=FP64)]
+  FECS_CPUCTL                0x00409100 = 0x00000060
+  FECS_SCTL                  0x00409240 = 0x00007021
+  FECS_IMEM_PLM              0x00409280 = 0x000000ef [read L0/L1/L2, write L1/L2 (PLM bits: 1=allow)]
+  FECS_CPUCTL_PLM            0x00409288 = 0x000000ef [read L0/L1/L2, write L1/L2 (PLM bits: 1=allow)]
+  FECS_SCTL_PLM              0x00409298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PMU_SCTL                   0x0010a240 = 0x00007021
+  PMU_CPUCTL                 0x0010a100 = 0x00000060
+  PMU_IMEM_PLM               0x0010a280 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PMU_CPLM                   0x0010a288 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PMU_SCTL_PLM               0x0010a298 = 0x000000cf [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  PRI_RING_PROT              0x0012009c = 0x0000008f [read L0/L1/L2, write none (PLM bits: 1=allow)]
+  PSEC_SCTL_PLM              0x00087298 = 0x00000047 [read L0/L1/L2, write L2 (PLM bits: 1=allow)]
+  --- Pascal topology status/OPT (read-only; STATUS bit=1 disabled/absent) ---
+  OPT_GPC_DISABLE            0x00021350 = 0x00000004
+  OPT_GPC_DISABLE_CP         0x0002122c = 0x00000004
+  OPT_GPC_DEFECTIVE          0x000215c4 = 0x00000000
+  OPT_TPC_DISABLE            0x00021354 = 0x00007c01
+  OPT_TPC_DISABLE_CP         0x00021230 = 0x00007c00
+  OPT_TPC_DEFECTIVE          0x000215c8 = 0x00000000
+  OPT_PES_DISABLE            0x00021690 = 0x00000030
+  OPT_PES_DISABLE_CP         0x00021694 = 0x00000030
+  OPT_PES_DEFECTIVE          0x00021698 = 0x00000000
+  CTRL_OPT_GPC               0x0002181c = 0x00000000
+  STATUS_OPT_GPC             0x00021c1c = 0x00000004
+  STATUS_OPT_FBP             0x00021d38 = 0x00000000
+  STATUS_OPT_SEC             0x00021c28 = 0x00000000
+  STATUS_OPT_TPC_GPC[0..5]: 0x00000001 0x00000000 0x0000001f 0x00000000 0x00000000 0x00000000
+  STATUS_OPT_PES_GPC[0..5]: 0x00000000 0x00000000 0x00000003 0x00000000 0x00000000 0x00000000
+  STATUS_OPT_ROP_L2_FBP[0..5]: 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  STATUS_OPT_ZCULL_GPC[0..5]: 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
+  --- Pascal core TPC matrix (STATUS_OPT_TPC_GPC readback; read-only) ---
+        TPC0  TPC1  TPC2  TPC3  TPC4   active
+  GPC0  [OFF] [ ON] [ ON] [ ON] [ ON]   4 TPC / 8 SM
+  GPC1  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC2  [OFF] [OFF] [OFF] [OFF] [OFF]   0 TPC / 0 SM (GPC disabled)
+  GPC3  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC4  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  GPC5  [ ON] [ ON] [ ON] [ ON] [ ON]   5 TPC / 10 SM
+  total: 24/30 TPC active = 48/60 SM (GP100: 6 GPC x 5 TPC x 2 SM; 1 TPC = 2 SM)
+  cuts: 1 fuse/OFF (yellow), 0 protected defect DEF, 5 TPC in GPC-disabled rows
+  cells: [ ON]=active TPC, [OFF]=STATUS_OPT_TPC_GPC or GPC disabled (yellow), [DEF]=OPT_TPC_DEFECTIVE (red), [?? ]=unreadable badf status (red)
+  note: OPT_TPC_DISABLE_CP is the CP-side mirror (downbin ORs it); it is not a defect flag
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof (GP104 G2 GPCCS IMEM defect counterexample)
+  PASCAL ENUM: ENUM_GPC=5 x PTOP TPC/GPC=5 -> grid 25 TPC / 50 SM, STATUS cuts -> active 24 TPC / 48 SM (2 SM/TPC; see TPC matrix; ENUM=0 before PGRAPH open is expected)
+  --- Pascal GPCCS status (GPC base 0x500000+g*0x8000; read-only status, no pointer writes) ---
+  GPC0: ID=0x00000000 FS_GPC=0x00040004 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+  GPC1: ID=0x00000001 FS_GPC=0x00040005 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+  GPC2: ID=0x00000002 FS_GPC=0x00040005 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+  GPC3: ID=0x00000003 FS_GPC=0x00040005 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+  GPC4: ID=0x00000004 FS_GPC=0x00040005 CPUCTL=0x00000060 IRQSTAT=0x00000000 RSTAT0=0x20002000 EXCI=0x00000000
+  GPC5: ID=0xbadf2025[BADF_FLOORSWEPT] FS_GPC=0xbadf2025[BADF_FLOORSWEPT] CPUCTL=0xbadf2025[BADF_FLOORSWEPT] IRQSTAT=0xbadf2025[BADF_FLOORSWEPT] RSTAT0=0xbadf2025[BADF_FLOORSWEPT] EXCI=0xbadf2025[BADF_FLOORSWEPT]
+  --- Pascal NV_FUSE catalog (read-only; 704 named entries, 0x21000..0x21f54; names omit NV_FUSE_) ---
+  0x00021000 FUSECTRL                                              RW-4R  = 0xc0040000
+  0x00021004 FUSEADDR                                              RW-4R  = 0x000000bf
+  0x00021008 FUSERDATA                                             R--4R  = 0x000003cf
+  0x0002100c FUSEWDATA                                             -W-4R  = <write-only: not read>
+  0x00021010 FUSETIME_RD1                                          RW-4R  = 0x00030303
+  0x00021014 FUSETIME_RD2                                          RW-4R  = 0x00000031
+  0x00021018 FUSETIME_PGM1                                         RW-4R  = 0x03030301
+  0x0002101c FUSETIME_PGM2                                         RW-4R  = 0x0004007d
+  0x00021028 PRIV2INTFC                                            RW-4R  = 0x00000000
+  0x00021040 EN_SW_OVERRIDE                                        RW-4R  = 0x00000000
+  0x00021050 IFF_RECORD                                            R--4R  = 0x00bf009e
+  0x00021054 FUSETIME_RD3                                          RW-4R  = 0x00000014
+  0x00021100 OPT_SECURE_PMGR_I2C0_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021104 OPT_SECURE_PMGR_I2C0_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021108 OPT_SECURE_PMGR_I2C1_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002110c OPT_SECURE_PMGR_I2C1_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021110 OPT_SECURE_PMGR_I2C2_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021114 OPT_SECURE_PMGR_I2C2_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021118 OPT_SECURE_PMGR_I2C3_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002111c OPT_SECURE_PMGR_I2C3_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021120 OPT_SECURE_PMGR_I2C4_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021124 OPT_SECURE_PMGR_I2C4_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021128 OPT_SECURE_PMGR_I2C5_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002112c OPT_SECURE_PMGR_I2C5_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021130 OPT_SECURE_PMGR_I2C6_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021134 OPT_SECURE_PMGR_I2C6_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021138 OPT_SECURE_PMGR_I2C7_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002113c OPT_SECURE_PMGR_I2C7_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021140 OPT_SECURE_PMGR_I2C8_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021144 OPT_SECURE_PMGR_I2C8_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021148 OPT_SECURE_PMGR_I2C9_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002114c OPT_SECURE_PMGR_I2C9_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021150 OPT_SECURE_PMGR_GPIO_RD_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021154 OPT_SECURE_PMGR_GPIO_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021158 OPT_SECURE_PMGR_PWR_RD_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002115c OPT_SECURE_PMGR_PWR_WR_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021160 OPT_SECURE_PMGR_ROM_RD_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021164 OPT_SECURE_PMGR_ROM_WR_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021168 OPT_SECURE_PMGR_SECURE_SCRATCH_RD_SECURE              RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002116c OPT_SECURE_PMGR_SECURE_SCRATCH_WR_SECURE              RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021170 OPT_SECURE_PMU_RST_RD_SECURE                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021174 OPT_SECURE_PMU_RST_WR_SECURE                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021178 OPT_SECURE_PMU_HDCP_RD_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002117c OPT_SECURE_PMU_HDCP_WR_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021180 OPT_SECURE_PMU_SECURE_SCRATCH_RD_SECURE               RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021184 OPT_SECURE_PMU_SECURE_SCRATCH_WR_SECURE               RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021188 OPT_SECURE_THERM_RD_SECURE                            RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002118c OPT_SECURE_THERM_FANTACH_WR_SECURE                    RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021190 OPT_SECURE_FBPA_ECC_RD_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021194 OPT_SECURE_FBPA_ECC_WR_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021198 OPT_SECURE_MMU_PLM_WR_SECURE                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002119c OPT_SECURE_THERM_I2CSLAVE_WR_SECURE                   RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211a0 OPT_SECURE_THERM_INTRUPT_WR_SECURE                    RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211a4 OPT_SECURE_THERM_ISM_WR_SECURE                        RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211a8 OPT_SECURE_THERM_PP_WR_SECURE                         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211ac OPT_SECURE_THERM_PWRGATE_0_WR_SECURE                  RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211b0 OPT_SECURE_THERM_PWRGATE_1_WR_SECURE                  RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211b4 OPT_SECURE_THERM_SLEEPCTL_WR_SECURE                   RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211b8 OPT_SECURE_GC6_BSI_RAM                                RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211bc OPT_SECURE_THERM_SLOWDOWN_0_WR_SECURE                 RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211c0 OPT_SECURE_GC6_BSI_DEBUG                              RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211c4 OPT_SECURE_GC6_SCI_FAN                                RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211c8 OPT_SECURE_GC6_SCI_DEBUG                              RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211cc OPT_SECURE_GC6_SCI_SYSTEM                             RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211d0 OPT_SECURE_THERM_SLOWDOWN_1_WR_SECURE                 RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211d4 OPT_SECURE_THERM_SMARTFAN_0_WR_SECURE                 RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211d8 OPT_SECURE_THERM_SMARTFAN_1_WR_SECURE                 RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211dc OPT_SECURE_THERM_THERMAL_LOW_WR_SECURE                RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211e0 OPT_SECURE_THERM_THERMAL_MED_HIGH_0_WR_SECURE         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211e4 OPT_SECURE_THERM_THERMAL_MED_HIGH_1_WR_SECURE         RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211e8 OPT_SECURE_THERM_VIDCTRL_WR_SECURE                    RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211ec OPT_SECURE_PMU_SPLIT_RAIL_WR_SECURE                   RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211f0 OPT_SECURE_GC6_SCI_PWR_SEQ                            RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211f4 OPT_SECURE_GC6_SCI_MAST_FSM                           RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000211f8 OPT_JTAGKEY_ACC_DIS                                   R--4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021200 OPT_OPENGL_EN                                         RW-4R  = 0x00000001
+  0x00021204 OPT_MCHIP_EN                                          RW-4R  = 0x00000001
+  0x00021208 OPT_3D_CLASS_DIS                                      RW-4R  = 0x00000000
+  0x0002120c OPT_MOBILE                                            RW-4R  = 0x00000000
+  0x00021210 OPT_PRIV_SFK_0                                        RW-4R  = <redacted>
+  0x00021214 OPT_PRIV_SFK_1                                        RW-4R  = <redacted>
+  0x00021218 OPT_SECURE_SEC_DEBUG_DIS                              RW-4R  = 0x00000001
+  0x0002121c OPT_PRIV_SFK_2                                        RW-4R  = <redacted>
+  0x00021220 OPT_I2CS_WIDE_EN                                      RW-4R  = 0x00000000
+  0x00021224 OPT_DP_SPEED_SELECT                                   RW-4R  = 0x00000000
+  0x00021228 OPT_ECC_EN                                            RW-4R  = 0x00000001
+  0x0002122c OPT_GPC_DISABLE_CP                                    RW-4R  = 0x00000004
+  0x00021230 OPT_TPC_DISABLE_CP                                    RW-4R  = 0x00007c00
+  0x00021234 OPT_FBP_DISABLE_CP                                    RW-4R  = 0x00000000
+  0x00021238 OPT_PRIV_SFK_3                                        RW-4R  = <redacted>
+  0x0002123c OPT_SECURE_SCC_DIS                                    RW-4R  = 0x00000000
+  0x00021240 OPT_SECURE_HDCP_VPR_POLICY_WR_SECURE                  RW-4R  = 0x00000001
+  0x00021244 OPT_SPLIT_RAIL_SD_CLAMP_BYPASS_FUSE                   RW-4R  = 0x00000001
+  0x00021248 OPT_PCIE_LANE_DISABLE_CP                              RW-4R  = 0x00000000
+  0x0002124c OPT_DISPLAY_DISABLE_CP                                RW-4R  = 0x00000000
+  0x00021250 OPT_DISABLE_GEN3_SPEED                                RW-4R  = 0x00000000
+  0x00021254 OPT_FUSE_UCODE_ACR_HS_REV                             RW-4R  = 0x00000001
+  0x00021258 OPT_FUSE_UCODE_UDE_REV                                RW-4R  = 0x00000002
+  0x0002125c OPT_VENDOR_CODE                                       RW-4R  = 0x00000001
+  0x00021260 OPT_FAB_CODE                                          RW-4R  = 0x00000019
+  0x00021264 OPT_LOT_CODE_0                                        RW-4R  = 0x0421b182
+  0x00021268 OPT_LOT_CODE_1                                        RW-4R  = 0x00000000
+  0x0002126c OPT_WAFER_ID                                          RW-4R  = 0x00000004
+  0x00021270 OPT_X_COORDINATE                                      RW-4R  = 0x00000005
+  0x00021274 OPT_Y_COORDINATE                                      RW-4R  = 0x00000002
+  0x00021278 OPT_OPS_RESERVED                                      RW-4R  = 0x00000000
+  0x0002127c OPT_INT_TS_OTOB_EN                                    RW-4R  = 0x00000001
+  0x00021280 OPT_INT_TS_A                                          RW-4R  = 0x00000002
+  0x00021284 OPT_INT_TS_B                                          RW-4R  = 0x00000001
+  0x00021288 OPT_TS_CALIBRATE                                      RW-4R  = 0x0000008c
+  0x0002128c OPT_FUSE_DEVINIT_REV                                  RW-4R  = 0x00000001
+  0x00021290 OPT_INT_TS_VALID                                      RW-4R  = 0x00000001
+  0x00021294 OPT_I2CS_ADDR_SEL                                     RW-4R  = 0x00000000
+  0x00021298 OPT_PCIE_MAGIC_BITS_E                                 RW-4R  = 0x00000000
+  0x0002129c OPT_PCIE_MAGIC_BITS_F                                 RW-4R  = 0x00000000
+  0x000212a0 OPT_FUSE_UCODE_ROM_FLASH_REV                          RW-4R  = 0x00000002
+  0x000212a4 OPT_FUSE_UCODE_IFR_BOOT_REV                           RW-4R  = 0x00000002
+  0x000212a8 OPT_DAC_CAL_VALID                                     RW-4R  = 0x00000000
+  0x000212ac OPT_TMDS_VOLT_CTRL_CYA0                               RW-4R  = 0x000000a6
+  0x000212b0 OPT_TMDS_CAL_VALID                                    RW-4R  = 0x00000000
+  0x000212b4 OPT_FIB_REVISION_ID                                   RW-4R  = 0x00000000
+  0x000212b8 OPT_MASK_REVISION_ID                                  RW-4R  = 0x00000000
+  0x000212bc OPT_MINOR_EXT_REVISION_ID                             RW-4R  = 0x00000000
+  0x000212c0 OPT_FAB_ID                                            RW-4R  = 0x00000000
+  0x000212c4 OPT_ROP_L2_DISABLE                                    RW-4R  = 0x00000000
+  0x000212c8 OPT_CP_BIN                                            RW-4R  = 0x00000000
+  0x000212cc OPT_FUSE_UCODE_NVDEC_REV                              RW-4R  = 0x00000001
+  0x000212d0 OPT_DONE_MAP                                          RW-4R  = 0x00000000
+  0x000212d4 OPT_IDDQ                                              RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000212d8 OPT_SECURE_DISP_SECURE_SCRATCH_RD_SECURE              RW-4R  = 0x00000001
+  0x000212dc OPT_PFG                                               RW-4R  = 0x00000000
+  0x000212e0 OPT_SECURE_SCANDEBUG_ACCESS_DISABLE                   RW-4R  = 0x00000001
+  0x000212e4 OPT_ROP_L2_DISABLE_CP                                 RW-4R  = 0x00000000
+  0x000212e8 OPT_XTAL16X_AUTO_ENABLE                               RW-4R  = 0x00000000
+  0x000212ec OPT_PRIV_PDK_KEY_0                                    RW-4R  = 0x00000000
+  0x000212f0 OPT_PRIV_PDK_KEY_1                                    RW-4R  = 0x00000000
+  0x000212f4 OPT_PRIV_PDK_KEY_2                                    RW-4R  = 0x00000000
+  0x000212f8 OPT_PRIV_PDK_KEY_3                                    RW-4R  = 0x00000000
+  0x000212fc OPT_HDCP_EN                                           RW-4R  = 0x00000001
+  0x00021300 OPT_HDCP_TMDSAB_INTERNAL_LCD                          RW-4R  = 0x00000000
+  0x00021304 OPT_HDCP_TMDSC_INTERNAL_LCD                           RW-4R  = 0x00000000
+  0x00021308 OPT_HDCP_TMDSD_INTERNAL_LCD                           RW-4R  = 0x00000000
+  0x0002130c OPT_HDCP_TMDSE_INTERNAL_LCD                           RW-4R  = 0x00000000
+  0x00021310 OPT_HDCP_TMDSF_INTERNAL_LCD                           RW-4R  = 0x00000000
+  0x00021318 OPT_HDMI_DISABLE                                      RW-4R  = 0x00000000
+  0x0002131c OPT_SECURE_DISP_SECURE_SCRATCH_WR_SECURE              RW-4R  = 0x00000001
+  0x00021320 OPT_SECURE_HDCP22_CTRL_RD_SECURE                      RW-4R  = 0x00000001
+  0x00021324 OPT_PRIVKEY_ACC_DIS                                   RW-4R  = 0x00000004
+  0x00021328 OPT_FB_CONFIG                                         RW-4R  = 0x00000000
+  0x0002132c OPT_SAMPLE_BIN                                        RW-4R  = 0x00000000
+  0x00021330 OPT_SAMPLE_TYPE                                       RW-4R  = 0x00000000
+  0x00021334 OPT_SECURE_PRI_SEQUENCER_RD_SECURE                    RW-4R  = 0x00000000
+  0x00021338 OPT_SECURE_PRI_SEQUENCER_WR_SECURE                    RW-4R  = 0x00000001
+  0x0002133c OPT_SUBREVISION                                       RW-4R  = 0x00000000
+  0x00021340 OPT_MEMORY_LOCKED_ENABLED                             RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021344 OPT_PRIV_PDI_0                                        RW-4R  = <redacted>
+  0x00021348 OPT_PRIV_PDI_1                                        RW-4R  = <redacted>
+  0x0002134c OPT_HDA_DP_MULTI_STREAM_DISABLE                       RW-4R  = 0x00000001
+  0x00021350 OPT_GPC_DISABLE                                       RW-4R  = 0x00000004
+  0x00021354 OPT_TPC_DISABLE                                       RW-4R  = 0x00007c01
+  0x00021358 OPT_THERM_SHUTDOWN_LATCH                              RW-4R  = 0x00007551
+  0x0002135c OPT_ZCULL_DISABLE                                     RW-4R  = 0x00000000
+  0x00021360 OPT_PRIV_KEK_0                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x00021364 OPT_FBP_DISABLE                                       RW-4R  = 0x00000000
+  0x00021368 OPT_FBPA_DISABLE                                      RW-4R  = 0x00000000
+  0x0002136c OPT_FBIO_DISABLE                                      RW-4R  = 0x00000000
+  0x00021370 OPT_FBIO_SHIFT                                        RW-4R  = 0x00000000
+  0x00021374 OPT_PRIV_KEK_1                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x00021378 OPT_NVDEC_DISABLE                                     RW-4R  = 0x00000000
+  0x0002137c OPT_DISPLAY_DISABLE                                   RW-4R  = 0x00000001
+  0x00021384 OPT_RAM_SVOP_DP                                       RW-4R  = 0x00000000
+  0x00021388 OPT_RAM_SVOP_PDP                                      RW-4R  = 0x00000000
+  0x0002138c OPT_RAM_SVOP_REG                                      RW-4R  = 0x00000000
+  0x00021390 OPT_RAM_SVOP_SP                                       RW-4R  = 0x00000000
+  0x00021394 OPT_PCIE_LANE_DISABLE                                 RW-4R  = 0x00000000
+  0x00021398 OPT_SPARE_FS                                          RW-4R  = 0x00000000
+  0x0002139c OPT_PRIV_KEK_2                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213a0 OPT_PRIV_KEK_3                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213a4 OPT_PRIV_SBK_0                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213a8 OPT_PRIV_SBK_1                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213ac OPT_PRIV_SBK_2                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213b0 OPT_PRIV_SBK_3                                        RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213b4 OPT_PRIV_ENDORSEMENT_KEY_0                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213b8 OPT_PRIV_ENDORSEMENT_KEY_1                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213bc OPT_PRIV_ENDORSEMENT_KEY_2                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213c0 OPT_PRIV_ENDORSEMENT_KEY_3                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213c4 OPT_PRIV_ENDORSEMENT_KEY_4                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213c8 OPT_PRIV_ENDORSEMENT_KEY_5                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213cc OPT_PRIV_ENDORSEMENT_KEY_6                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213d0 OPT_PRIV_ENDORSEMENT_KEY_7                            RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000213d4 OPT_SECURE_FUSE_KEY_RD_SECURE                         RW-4R  = 0x00000001
+  0x000213dc OPT_SECURE_SE_CONTROL_SECURE                          RW-4R  = 0x00000001
+  0x000213e0 OPT_TSOSC_CAL0                                        RW-4R  = 0x00000000
+  0x000213e4 OPT_TSOSC_CAL1                                        RW-4R  = 0x00000000
+  0x000213e8 OPT_TSOSC_CAL2                                        RW-4R  = 0x00000000
+  0x000213ec OPT_TSOSC_CAL_FT_TEMP                                 RW-4R  = 0x00000000
+  0x000213f0 OPT_FEATURE_FUSES_OVERRIDE_DISABLE                    RW-4R  = 0x00000000
+  0x000213f4 OPT_INTERNAL_SKU                                      RW-4R  = 0x00000000
+  0x000213f8 OPT_ROM_DRV_STR                                       RW-4R  = 0x00000003
+  0x000213fc OPT_SECURE_PFB_AMAP_WR_SECURE                         RW-4R  = 0x00000000
+  0x00021400 OPT_SECURE_PFB_CYA_WR_SECURE                          RW-4R  = 0x00000001
+  0x00021404 OPT_SECURE_PFB_NISO_SCRUB_RD_SECURE                   RW-4R  = 0x00000000
+  0x00021408 OPT_SECURE_PFB_NISO_SCRUB_WR_SECURE                   RW-4R  = 0x00000001
+  0x0002140c OPT_SECURE_PFB_HSHUB_CYA_WR_SECURE                    RW-4R  = 0x00000001
+  0x00021410 OPT_BSI2PMU_SECURE_TAG                                RW-4R  = 0x00000001
+  0x00021414 OPT_NVENC_DISABLE                                     RW-4R  = 0x00000000
+  0x00021418 OPT_DISP_HEAD_DISABLE                                 RW-4R  = 0x00000000
+  0x0002141c OPT_SECURE_UPSTREAM_CRC_ACCESS_WR_SECURE              RW-4R  = 0x00000000
+  0x00021420 OPT_SECURE_UPSTREAM_WBOR_HDCP_WR_SECURE               RW-4R  = 0x00000000
+  0x00021424 OPT_SECURE_WBOR0_HDCP_WR_SECURE                       RW-4R  = 0x00000000
+  0x00021428 OPT_SECURE_PFB_HSHUB_DBG_WR_SECURE                    RW-4R  = 0x00000001
+  0x0002142c OPT_GPC2CLK_CAP                                       RW-4R  = 0x00000000
+  0x00021430 OPT_RAM_SVOP_SMPDP                                    RW-4R  = 0x00000000
+  0x00021434 OPT_PRIV_SEC_EN                                       RW-4R  = 0x00000001
+  0x00021438 OPT_SECURE_PFB_HSHUB_MSCG_WR_SECURE                   RW-4R  = 0x00000001
+  0x0002143c OPT_SECURE_PFB_HSHUB_PERF_WR_SECURE                   RW-4R  = 0x00000001
+  0x00021440 OPT_SECURE_PFB_HSHUB_LTC_CFG_WR_SECURE                RW-4R  = 0x00000000
+  0x00021444 OPT_SECURE_PFB_HSHUB_NVL_CFG_WR_SECURE                RW-4R  = 0x00000000
+  0x00021448 OPT_SECURE_XBAR_CYA_WR_SECURE                         RW-4R  = 0x00000001
+  0x0002144c OPT_SECURE_XBAR_PM_WR_SECURE                          RW-4R  = 0x00000000
+  0x00021450 OPT_DISP_HEAD_DISABLE_CP                              RW-4R  = 0x00000000
+  0x00021454 OPT_FBPA_DISABLE_CP                                   RW-4R  = 0x00000000
+  0x00021458 OPT_NVDEC_DISABLE_CP                                  RW-4R  = 0x00000000
+  0x0002145c OPT_NVENC_DISABLE_CP                                  RW-4R  = 0x00000000
+  0x00021460 OPT_FBIO_DISABLE_CP                                   RW-4R  = 0x00000000
+  0x00021464 OPT_SECURE_PLTS_CBC_WR_SECURE                         RW-4R  = 0x00000000
+  0x00021468 OPT_SECURE_WBOR1_HDCP_WR_SECURE                       RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002146c OPT_SECURE_HDCP22_SECRET_WR_SECURE                    RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021470 OPT_SECURE_PLTS_VPR_LEAKAGE_WR_SECURE                 RW-4R  = 0x00000001
+  0x00021474 OPT_SECURE_PLTS_DSTG_WR_SECURE                        RW-4R  = 0x00000001
+  0x00021478 OPT_SECURE_PLTS_CYA_ECC_WR_SECURE                     RW-4R  = 0x00000001
+  0x0002147c OPT_SECURE_PLTS_CYA_WR_SECURE                         RW-4R  = 0x00000001
+  0x00021480 OPT_SECURE_PLTS_TSTG_WR_SECURE                        RW-4R  = 0x00000000
+  0x00021484 OPT_SECURE_PLTS_CGATE_WR_SECURE                       RW-4R  = 0x00000000
+  0x00021488 OPT_SECURE_FUSE_WDATA_RD_SECURE                       RW-4R  = 0x00000000
+  0x0002148c OPT_SECURE_FUSE_WDATA_WR_SECURE                       RW-4R  = 0x00000001
+  0x00021490 OPT_SECURE_HDCP22_SECRET_RD_SECURE                    RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021494 OPT_SECURE_RAMCHAIN_CMD_WR_SECURE                     RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021498 OPT_PCIE_MAGIC_BITS_G                                 RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x0002149c OPT_HALF_FBPA_ENABLE                                  RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x000214a0 OPT_SPEEDO_REV                                        RW-4R  = 0x00000001
+  0x000214a4 OPT_IDDQ_REV                                          RW-4R  = 0x00000002
+  0x000214a8 OPT_SPEEDO0                                           RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000214ac OPT_SPEEDO1                                           RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000214b0 OPT_SPEEDO2                                           RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x000214b4 OPT_FT_REV                                            RW-4R  = 0x00000060
+  0x000214b8 OPT_CP_REV                                            RW-4R  = 0x00000020
+  0x000214bc OPT_SLT_REV                                           RW-4R  = 0x00000000
+  0x000214c0 OPT_TS_TC                                             RW-4R  = 0x00000004
+  0x000214c8 OPT_DP_DISABLE_PG                                     RW-4R  = 0x00000000
+  0x000214d0 OPT_MAJOR_REVISION_ID                                 RW-4R  = 0x00000000
+  0x000214d4 OPT_MINOR_REVISION_ID                                 RW-4R  = 0x00000000
+  0x000214d8 OPT_PCIE_DEVIDA                                       RW-4R  = 0x000015fa
+  0x000214dc OPT_CUST_ATE_REV                                      RW-4R  = 0x00000000
+  0x000214e4 OPT_DISP_MST_CLONE_ENABLE                             RW-4R  = 0x00000001
+  0x000214e8 OPT_SPLIT_RAIL_OVERT_BYPASS_FUSE                      RW-4R  = 0x00000000
+  0x000214f0 OPT_NNE_ID                                            RW-4R  = 0x00000000
+  0x000214f4 OPT_FT_DONE                                           RW-4R  = 0x00000001
+  0x000214f8 OPT_NVS_EN                                            RW-4R  = 0x00000000
+  0x000214fc OPT_SEC_DISABLE                                       RW-4R  = 0x00000000
+  0x00021500 OPT_VP8_VP9_DISABLE                                   RW-4R  = 0x00000000
+  0x00021510 OPT_VGX_EN                                            RW-4R  = 0x00000001
+  0x00021518 OPT_PCIE_MAGIC_BITS_B                                 RW-4R  = 0x00000000
+  0x0002151c OPT_PCIE_MAGIC_BITS_C                                 RW-4R  = 0x00000000
+  0x00021520 OPT_PCIE_MAGIC_BITS_D                                 RW-4R  = 0x00000000
+  0x00021524 OPT_PEX_PLL_EN_TERM100                                RW-4R  = 0x00000000
+  0x00021528 OPT_3GIO_PADCFG_LUT_ADR_R1_1                          RW-4R  = 0x00000000
+  0x0002152c OPT_3GIO_PADCFG_LUT_ADR_R1_0                          RW-4R  = 0x00000000
+  0x00021530 OPT_3GIO_PADCFG_LUT_ADR_R2_1                          RW-4R  = 0x00000000
+  0x00021534 OPT_3GIO_PADCFG_LUT_ADR_R2_0                          RW-4R  = 0x00000000
+  0x00021538 OPT_XP_DFE_ENABLE_CTRL                                RW-4R  = 0x00000000
+  0x0002153c OPT_3GIO_PADCFG_LUT_ADR_R3_0                          RW-4R  = 0x00000000
+  0x00021540 OPT_XP_DC_GAIN_ADAPTIVE_CTRL                          RW-4R  = 0x00000000
+  0x00021544 OPT_3GIO_PADCFG_LUT_ADR_R3_1                          RW-4R  = 0x00000000
+  0x00021548 OPT_XP_DYNAMIC_EQ_TRAINING_CTRL                       RW-4R  = 0x00000001
+  0x0002154c OPT_GC6_NVVDD_OK_THRESHOLD                            RW-4R  = 0x00000000
+  0x00021550 OPT_BAR1_SIZE                                         RW-4R  = 0x00000000
+  0x00021554 OPT_FB_32B_EN                                         RW-4R  = 0x00000000
+  0x00021558 OPT_PCIE_MAGIC_BITS_A                                 RW-4R  = 0x00000000
+  0x0002155c OPT_CP1_DVS_COMPLETE                                  RW-4R  = 0x00000001
+  0x00021560 OPT_CP2_DVS_COMPLETE                                  RW-4R  = 0x00000001
+  0x00021568 OPT_GC6_ISLAND_DISABLE                                RW-4R  = 0x00000000
+  0x0002156c OPT_PCIE_DEVIDB                                       RW-4R  = 0x0000173a
+  0x00021570 OPT_CP1_COMPLETE                                      RW-4R  = 0x00000001
+  0x00021574 OPT_CP2_COMPLETE                                      RW-4R  = 0x00000001
+  0x00021578 OPT_IDDQ_CP                                           RW-4R  = 0xbadf510c [SPEEDO_IDDQ_READ_PROTECT]
+  0x0002157c OPT_PCIE_BOOT_GEN23_DISABLE                           RW-4R  = 0x00000000
+  0x00021580 OPT_PCIE_BOOT_GEN3_DISABLE                            RW-4R  = 0x00000000
+  0x00021584 OPT_DEVID_SW_OVERRIDE_DIS                             RW-4R  = 0x00000001
+  0x00021588 OPT_ATE_VMIN                                          RW-4R  = 0x00000000
+  0x0002158c OPT_LTSSM_FAILSAFE_TIMEOUT_DIS                        RW-4R  = 0x00000000
+  0x00021590 OPT_FUSE_UCODE_REV                                    RW-4R  = 0x00000001
+  0x00021594 OPT_ASSR_STICKY_DISABLE                               RW-4R  = 0x00000000
+  0x00021598 OPT_PMU_SECURED                                       RW-4R  = 0x00000001
+  0x0002159c OPT_SHF_SPEED_SELECT                                  RW-4R  = 0x00000000
+  0x000215a0 OPT_SECURE_BA_RD_SECURE                               RW-4R  = 0x00000000
+  0x000215a4 OPT_SECURE_BA_WR_SECURE                               RW-4R  = 0x00000001
+  0x000215a8 OPT_SECURE_FUSE_OPT_RD_SECURE                         RW-4R  = 0x00000000
+  0x000215b0 OPT_SECURE_FUSE_CTRL_RD_SECURE                        RW-4R  = 0x00000000
+  0x000215b4 OPT_SECURE_FUSE_CTRL_WR_SECURE                        RW-4R  = 0x00000001
+  0x000215b8 OPT_SECURE_FUSE_IDDQINFO_RD_SECURE                    RW-4R  = 0x00000000
+  0x000215c0 OPT_RESET_DELAY_DISABLE                               RW-4R  = 0x00000000
+  0x000215c4 OPT_GPC_DEFECTIVE                                     RW-4R  = 0x00000000
+  0x000215c8 OPT_TPC_DEFECTIVE                                     RW-4R  = 0x00000000
+  0x000215cc OPT_FBP_DEFECTIVE                                     RW-4R  = 0x00000000
+  0x000215d0 OPT_FBPA_DEFECTIVE                                    RW-4R  = 0x00000000
+  0x000215d4 OPT_FBIO_DEFECTIVE                                    RW-4R  = 0x00000000
+  0x000215d8 OPT_DISPLAY_DEFECTIVE                                 RW-4R  = 0x00000000
+  0x000215dc OPT_NVENC_DEFECTIVE                                   RW-4R  = 0x00000000
+  0x000215e0 OPT_NVDEC_DEFECTIVE                                   RW-4R  = 0x00000000
+  0x000215e4 OPT_PCIE_LANE_DEFECTIVE                               RW-4R  = 0x00000000
+  0x000215e8 OPT_ROP_L2_DEFECTIVE                                  RW-4R  = 0x00000000
+  0x000215ec OPT_WPR_ENABLED                                       RW-4R  = 0x00000001
+  0x000215f8 OPT_SECURE_DECODE_TRAP_RD_SECURE                      RW-4R  = 0x00000000
+  0x000215fc OPT_SECURE_DECODE_TRAP_WR_SECURE                      RW-4R  = 0x00000001
+  0x00021600 OPT_SECURE_RING_PRIV_LEVEL_RD_SECURE                  RW-4R  = 0x00000000
+  0x00021604 OPT_SECURE_RING_PRIV_LEVEL_WR_SECURE                  RW-4R  = 0x00000001
+  0x00021608 OPT_SECURE_RING_PROTECTION_RD_SECURE                  RW-4R  = 0x00000000
+  0x0002160c OPT_SECURE_RING_PROTECTION_WR_SECURE                  RW-4R  = 0x00000001
+  0x00021610 OPT_NVENC_THROTTLE                                    RW-4R  = 0x00000000
+  0x00021614 OPT_SECURE_FBPA_MEM_RD_SECURE                         RW-4R  = 0x00000000
+  0x00021618 OPT_SECURE_FBPA_MEM_WR_SECURE                         RW-4R  = 0x00000000
+  0x0002161c OPT_SECURE_FBIO_RD_SECURE                             RW-4R  = 0x00000000
+  0x00021620 OPT_SECURE_FBIO_WR_SECURE                             RW-4R  = 0x00000000
+  0x0002162c OPT_SECURE_DECODE_TRAP_PL_CHECKING_TRAP_SECURE_OFFSET RW-4R  = 0x0000003f
+  0x00021630 OPT_SECURE_FUSE_SPEEDOINFO_RD_SECURE                  RW-4R  = 0x00000000
+  0x00021634 OPT_REFURBISHED                                       RW-4R  = 0x00000000
+  0x00021638 OPT_SECURE_JTAG_SECUREID_VALID                        RW-4R  = 0x00000001
+  0x0002163c OPT_SECURE_SECENGINE_DEBUG_DIS                        RW-4R  = 0x00000001
+  0x00021640 OPT_SECURE_PMU_DEBUG_DIS                              RW-4R  = 0x00000001
+  0x00021644 OPT_SECURE_NVDEC_DEBUG_DIS                            RW-4R  = 0x00000001
+  0x00021648 OPT_SECURE_AUDIO_DEBUG_DIS                            RW-4R  = 0x00000001
+  0x0002164c OPT_ADC_CAL_FUSE_REV                                  RW-4R  = 0x00000002
+  0x00021650 OPT_ADC_CAL_GPC0                                      RW-4R  = 0x01b9a8de
+  0x00021654 OPT_ADC_CAL_GPC1_DELTA                                RW-4R  = 0x0002b017
+  0x00021658 OPT_ADC_CAL_GPC2_DELTA                                RW-4R  = 0x007fffff
+  0x0002165c OPT_ADC_CAL_GPC3_DELTA                                RW-4R  = 0x0002d8cb
+  0x00021660 OPT_ADC_CAL_GPC4_DELTA                                RW-4R  = 0x0002880c
+  0x00021664 OPT_ADC_CAL_GPC5_DELTA                                RW-4R  = 0x00031879
+  0x00021668 OPT_ADC_CAL_SHARED_DELTA                              RW-4R  = 0x00405853
+  0x0002166c OPT_ADC_CAL_SRAM_DELTA                                RW-4R  = 0x00465c82
+  0x00021674 OPT_SECURE_UTILSCLK_PRIV_SECURE_WR_SECURE             RW-4R  = 0x00000001
+  0x00021678 OPT_SECURE_CLOCKS_POISON_PILL_WR_SECURE               RW-4R  = 0x00000000
+  0x0002167c OPT_VPR_ENABLED                                       RW-4R  = 0x00000001
+  0x00021680 OPT_SECURE_HDCP22_CTRL_WR_SECURE                      RW-4R  = 0x00000001
+  0x00021684 OPT_NVLINK_DISABLE                                    RW-4R  = 0x00000000
+  0x00021688 OPT_NVLINK_DISABLE_CP                                 RW-4R  = 0x00000000
+  0x0002168c OPT_NVLINK_DEFECTIVE                                  RW-4R  = 0x00000000
+  0x00021690 OPT_PES_DISABLE                                       RW-4R  = 0x00000030
+  0x00021694 OPT_PES_DISABLE_CP                                    RW-4R  = 0x00000030
+  0x00021698 OPT_PES_DEFECTIVE                                     RW-4R  = 0x00000000
+  0x0002169c OPT_RAM_RTSEL_TSMCSP                                  RW-4R  = 0x00000001
+  0x000216a0 OPT_RAM_WTSEL_TSMCSP                                  RW-4R  = 0x00000001
+  0x000216a4 OPT_RAM_RTSEL_TSMCPDP                                 RW-4R  = 0x00000001
+  0x000216a8 OPT_RAM_MTSEL_TSMCPDP                                 RW-4R  = 0x00000001
+  0x000216ac OPT_RAM_WTSEL_TSMCPDP                                 RW-4R  = 0x00000001
+  0x000216b0 OPT_RAM_RCT_TSMCDP                                    RW-4R  = 0x00000001
+  0x000216b4 OPT_RAM_WCT_TSMCDP                                    RW-4R  = 0x00000001
+  0x000216b8 OPT_RAM_KP_TSMCDP                                     RW-4R  = 0x00000004
+  0x000217e8 KEY_PRIV_LEVEL_MASK                                   RWE4R  = 0x000000cc
+  0x000217ec SPEEDOINFO_PRIV_LEVEL_MASK                            RWE4R  = 0x000000fc
+  0x000217f0 IDDQINFO_PRIV_LEVEL_MASK                              RWE4R  = 0x000000fc
+  0x000217f4 WDATA_PRIV_LEVEL_MASK                                 RWE4R  = 0x0000008f
+  0x000217f8 CTRL_PRIV_LEVEL_MASK                                  RWE4R  = 0x000000cf
+  0x000217fc OPT_PRIV_LEVEL_MASK                                   RWE4R  = 0x000000ff
+  0x00021800 CTRL_OPT_HALF_FBPA                                    RWI4R  = 0x00000000
+  0x00021804 CTRL_OPT_DISPLAY                                      RWI4R  = 0x00000001
+  0x00021808 CTRL_OPT_DISP_HEAD                                    RWI4R  = 0x00000000
+  0x0002180c CTRL_OPT_FBIO_SHIFT                                   RWI4R  = 0x00000000
+  0x00021810 CTRL_OPT_FBIO_SHIFT_OVERRIDE                          RWI4R  = 0x00000000
+  0x00021814 CTRL_OPT_FBIO                                         RWI4R  = 0x00000000
+  0x00021818 CTRL_OPT_FBPA                                         RWI4R  = 0x00000000
+  0x0002181c CTRL_OPT_GPC                                          RWI4R  = 0x00000000
+  0x00021824 CTRL_OPT_NVDEC                                        RWI4R  = 0x00000000
+  0x00021828 CTRL_OPT_SEC                                          RWI4R  = 0x00000000
+  0x0002182c CTRL_OPT_PCIE_LANE                                    RWI4R  = 0x00000000
+  0x00021830 CTRL_OPT_SPARE_FS                                     RWI4R  = 0x00000000
+  0x00021834 CTRL_OPT_FB_CONFIG                                    RWI4R  = 0x00000000
+  0x00021838 CTRL_OPT_TPC_GPC(0)                                   RWI4A  = 0x00000000
+  0x0002183c CTRL_OPT_TPC_GPC(1)                                   RWI4A  = 0x00000000
+  0x00021840 CTRL_OPT_TPC_GPC(2)                                   RWI4A  = 0x00000000
+  0x00021844 CTRL_OPT_TPC_GPC(3)                                   RWI4A  = 0x00000000
+  0x00021848 CTRL_OPT_TPC_GPC(4)                                   RWI4A  = 0x00000000
+  0x0002184c CTRL_OPT_TPC_GPC(5)                                   RWI4A  = 0x00000000
+  0x00021850 CTRL_OPT_TPC_GPC(6)                                   RWI4A  = 0x00000000
+  0x00021854 CTRL_OPT_TPC_GPC(7)                                   RWI4A  = 0x00000000
+  0x00021858 CTRL_OPT_TPC_GPC(8)                                   RWI4A  = 0x00000000
+  0x0002185c CTRL_OPT_TPC_GPC(9)                                   RWI4A  = 0x00000000
+  0x00021860 CTRL_OPT_TPC_GPC(10)                                  RWI4A  = 0x00000000
+  0x00021864 CTRL_OPT_TPC_GPC(11)                                  RWI4A  = 0x00000000
+  0x00021868 CTRL_OPT_TPC_GPC(12)                                  RWI4A  = 0x00000000
+  0x0002186c CTRL_OPT_TPC_GPC(13)                                  RWI4A  = 0x00000000
+  0x00021870 CTRL_OPT_TPC_GPC(14)                                  RWI4A  = 0x00000000
+  0x00021874 CTRL_OPT_TPC_GPC(15)                                  RWI4A  = 0x00000000
+  0x00021878 CTRL_OPT_TPC_GPC(16)                                  RWI4A  = 0x00000000
+  0x0002187c CTRL_OPT_TPC_GPC(17)                                  RWI4A  = 0x00000000
+  0x00021880 CTRL_OPT_TPC_GPC(18)                                  RWI4A  = 0x00000000
+  0x00021884 CTRL_OPT_TPC_GPC(19)                                  RWI4A  = 0x00000000
+  0x00021888 CTRL_OPT_TPC_GPC(20)                                  RWI4A  = 0x00000000
+  0x0002188c CTRL_OPT_TPC_GPC(21)                                  RWI4A  = 0x00000000
+  0x00021890 CTRL_OPT_TPC_GPC(22)                                  RWI4A  = 0x00000000
+  0x00021894 CTRL_OPT_TPC_GPC(23)                                  RWI4A  = 0x00000000
+  0x00021898 CTRL_OPT_TPC_GPC(24)                                  RWI4A  = 0x00000000
+  0x0002189c CTRL_OPT_TPC_GPC(25)                                  RWI4A  = 0x00000000
+  0x000218a0 CTRL_OPT_TPC_GPC(26)                                  RWI4A  = 0x00000000
+  0x000218a4 CTRL_OPT_TPC_GPC(27)                                  RWI4A  = 0x00000000
+  0x000218a8 CTRL_OPT_TPC_GPC(28)                                  RWI4A  = 0x00000000
+  0x000218ac CTRL_OPT_TPC_GPC(29)                                  RWI4A  = 0x00000000
+  0x000218b0 CTRL_OPT_TPC_GPC(30)                                  RWI4A  = 0x00000000
+  0x000218b4 CTRL_OPT_TPC_GPC(31)                                  RWI4A  = 0x00000000
+  0x000218b8 CTRL_OPT_ZCULL_GPC(0)                                 RWI4A  = 0x00000000
+  0x000218bc CTRL_OPT_ZCULL_GPC(1)                                 RWI4A  = 0x00000000
+  0x000218c0 CTRL_OPT_ZCULL_GPC(2)                                 RWI4A  = 0x00000000
+  0x000218c4 CTRL_OPT_ZCULL_GPC(3)                                 RWI4A  = 0x00000000
+  0x000218c8 CTRL_OPT_ZCULL_GPC(4)                                 RWI4A  = 0x00000000
+  0x000218cc CTRL_OPT_ZCULL_GPC(5)                                 RWI4A  = 0x00000000
+  0x000218d0 CTRL_OPT_ZCULL_GPC(6)                                 RWI4A  = 0x00000000
+  0x000218d4 CTRL_OPT_ZCULL_GPC(7)                                 RWI4A  = 0x00000000
+  0x000218d8 CTRL_OPT_ZCULL_GPC(8)                                 RWI4A  = 0x00000000
+  0x000218dc CTRL_OPT_ZCULL_GPC(9)                                 RWI4A  = 0x00000000
+  0x000218e0 CTRL_OPT_ZCULL_GPC(10)                                RWI4A  = 0x00000000
+  0x000218e4 CTRL_OPT_ZCULL_GPC(11)                                RWI4A  = 0x00000000
+  0x000218e8 CTRL_OPT_ZCULL_GPC(12)                                RWI4A  = 0x00000000
+  0x000218ec CTRL_OPT_ZCULL_GPC(13)                                RWI4A  = 0x00000000
+  0x000218f0 CTRL_OPT_ZCULL_GPC(14)                                RWI4A  = 0x00000000
+  0x000218f4 CTRL_OPT_ZCULL_GPC(15)                                RWI4A  = 0x00000000
+  0x000218f8 CTRL_OPT_ZCULL_GPC(16)                                RWI4A  = 0x00000000
+  0x000218fc CTRL_OPT_ZCULL_GPC(17)                                RWI4A  = 0x00000000
+  0x00021900 CTRL_OPT_ZCULL_GPC(18)                                RWI4A  = 0x00000000
+  0x00021904 CTRL_OPT_ZCULL_GPC(19)                                RWI4A  = 0x00000000
+  0x00021908 CTRL_OPT_ZCULL_GPC(20)                                RWI4A  = 0x00000000
+  0x0002190c CTRL_OPT_ZCULL_GPC(21)                                RWI4A  = 0x00000000
+  0x00021910 CTRL_OPT_ZCULL_GPC(22)                                RWI4A  = 0x00000000
+  0x00021914 CTRL_OPT_ZCULL_GPC(23)                                RWI4A  = 0x00000000
+  0x00021918 CTRL_OPT_ZCULL_GPC(24)                                RWI4A  = 0x00000000
+  0x0002191c CTRL_OPT_ZCULL_GPC(25)                                RWI4A  = 0x00000000
+  0x00021920 CTRL_OPT_ZCULL_GPC(26)                                RWI4A  = 0x00000000
+  0x00021924 CTRL_OPT_ZCULL_GPC(27)                                RWI4A  = 0x00000000
+  0x00021928 CTRL_OPT_ZCULL_GPC(28)                                RWI4A  = 0x00000000
+  0x0002192c CTRL_OPT_ZCULL_GPC(29)                                RWI4A  = 0x00000000
+  0x00021930 CTRL_OPT_ZCULL_GPC(30)                                RWI4A  = 0x00000000
+  0x00021934 CTRL_OPT_ZCULL_GPC(31)                                RWI4A  = 0x00000000
+  0x00021938 CTRL_OPT_FBP                                          RWI4R  = 0x00000000
+  0x0002193c CTRL_OPT_RAM_SVOP_DP                                  RWI4R  = 0x00000000
+  0x00021940 CTRL_OPT_RAM_SVOP_DP_OVERRIDE                         RWI4R  = 0x00000000
+  0x00021944 CTRL_OPT_RAM_SVOP_PDP                                 RWI4R  = 0x00000000
+  0x00021948 CTRL_OPT_RAM_SVOP_PDP_OVERRIDE                        RWI4R  = 0x00000000
+  0x0002194c CTRL_OPT_RAM_SVOP_REG                                 RWI4R  = 0x00000000
+  0x00021950 CTRL_OPT_RAM_SVOP_REG_OVERRIDE                        RWI4R  = 0x00000000
+  0x00021954 CTRL_OPT_RAM_SVOP_SP                                  RWI4R  = 0x00000000
+  0x00021958 CTRL_OPT_RAM_SVOP_SP_OVERRIDE                         RWI4R  = 0x00000000
+  0x0002195c CTRL_OPT_RAM_SVOP_SMPDP                               RWI4R  = 0x00000000
+  0x00021960 CTRL_OPT_RAM_SVOP_SMPDP_OVERRIDE                      RWI4R  = 0x00000000
+  0x00021968 CTRL_OPT_NVENC                                        RWI4R  = 0x00000000
+  0x0002196c CTRL_OPT_GC6_ISLAND                                   RWI4R  = 0x00000000
+  0x00021970 CTRL_OPT_ROP_L2_FBP(0)                                RWI4A  = 0x00000000
+  0x00021974 CTRL_OPT_ROP_L2_FBP(1)                                RWI4A  = 0x00000000
+  0x00021978 CTRL_OPT_ROP_L2_FBP(2)                                RWI4A  = 0x00000000
+  0x0002197c CTRL_OPT_ROP_L2_FBP(3)                                RWI4A  = 0x00000000
+  0x00021980 CTRL_OPT_ROP_L2_FBP(4)                                RWI4A  = 0x00000000
+  0x00021984 CTRL_OPT_ROP_L2_FBP(5)                                RWI4A  = 0x00000000
+  0x00021988 CTRL_OPT_ROP_L2_FBP(6)                                RWI4A  = 0x00000000
+  0x0002198c CTRL_OPT_ROP_L2_FBP(7)                                RWI4A  = 0x00000000
+  0x00021990 CTRL_OPT_ROP_L2_FBP(8)                                RWI4A  = 0x00000000
+  0x00021994 CTRL_OPT_ROP_L2_FBP(9)                                RWI4A  = 0x00000000
+  0x00021998 CTRL_OPT_ROP_L2_FBP(10)                               RWI4A  = 0x00000000
+  0x0002199c CTRL_OPT_ROP_L2_FBP(11)                               RWI4A  = 0x00000000
+  0x000219a0 CTRL_OPT_ROP_L2_FBP(12)                               RWI4A  = 0x00000000
+  0x000219a4 CTRL_OPT_ROP_L2_FBP(13)                               RWI4A  = 0x00000000
+  0x000219a8 CTRL_OPT_ROP_L2_FBP(14)                               RWI4A  = 0x00000000
+  0x000219ac CTRL_OPT_ROP_L2_FBP(15)                               RWI4A  = 0x00000000
+  0x000219b0 CTRL_OPT_TMDS_VOLT_CTRL_CYA0                          RWI4R  = 0x00000000
+  0x000219b4 CTRL_OPT_TMDS_VOLT_CTRL_CYA0_OVERRIDE                 RWI4R  = 0x00000000
+  0x000219b8 CTRL_OPT_NVLINK                                       RWI4R  = 0x00000000
+  0x000219bc CTRL_OPT_PES_GPC(0)                                   RWI4A  = 0x00000000
+  0x000219c0 CTRL_OPT_PES_GPC(1)                                   RWI4A  = 0x00000000
+  0x000219c4 CTRL_OPT_PES_GPC(2)                                   RWI4A  = 0x00000000
+  0x000219c8 CTRL_OPT_PES_GPC(3)                                   RWI4A  = 0x00000000
+  0x000219cc CTRL_OPT_PES_GPC(4)                                   RWI4A  = 0x00000000
+  0x000219d0 CTRL_OPT_PES_GPC(5)                                   RWI4A  = 0x00000000
+  0x000219d4 CTRL_OPT_PES_GPC(6)                                   RWI4A  = 0x00000000
+  0x000219d8 CTRL_OPT_PES_GPC(7)                                   RWI4A  = 0x00000000
+  0x000219dc CTRL_OPT_PES_GPC(8)                                   RWI4A  = 0x00000000
+  0x000219e0 CTRL_OPT_PES_GPC(9)                                   RWI4A  = 0x00000000
+  0x000219e4 CTRL_OPT_PES_GPC(10)                                  RWI4A  = 0x00000000
+  0x000219e8 CTRL_OPT_PES_GPC(11)                                  RWI4A  = 0x00000000
+  0x000219ec CTRL_OPT_PES_GPC(12)                                  RWI4A  = 0x00000000
+  0x000219f0 CTRL_OPT_PES_GPC(13)                                  RWI4A  = 0x00000000
+  0x000219f4 CTRL_OPT_PES_GPC(14)                                  RWI4A  = 0x00000000
+  0x000219f8 CTRL_OPT_PES_GPC(15)                                  RWI4A  = 0x00000000
+  0x000219fc CTRL_OPT_RAM_RTSEL_TSMCSP                             RWI4R  = 0x00000000
+  0x00021a00 CTRL_OPT_RAM_RTSEL_TSMCSP_OVERRIDE                    RWI4R  = 0x00000000
+  0x00021a04 CTRL_OPT_RAM_WTSEL_TSMCSP                             RWI4R  = 0x00000000
+  0x00021a08 CTRL_OPT_RAM_WTSEL_TSMCSP_OVERRIDE                    RWI4R  = 0x00000000
+  0x00021a0c CTRL_OPT_RAM_RTSEL_TSMCPDP                            RWI4R  = 0x00000000
+  0x00021a10 CTRL_OPT_RAM_RTSEL_TSMCPDP_OVERRIDE                   RWI4R  = 0x00000000
+  0x00021a14 CTRL_OPT_RAM_MTSEL_TSMCPDP                            RWI4R  = 0x00000000
+  0x00021a18 CTRL_OPT_RAM_MTSEL_TSMCPDP_OVERRIDE                   RWI4R  = 0x00000000
+  0x00021a1c CTRL_OPT_RAM_WTSEL_TSMCPDP                            RWI4R  = 0x00000000
+  0x00021a20 CTRL_OPT_RAM_WTSEL_TSMCPDP_OVERRIDE                   RWI4R  = 0x00000000
+  0x00021a24 CTRL_OPT_RAM_RCT_TSMCDP                               RWI4R  = 0x00000000
+  0x00021a28 CTRL_OPT_RAM_RCT_TSMCDP_OVERRIDE                      RWI4R  = 0x00000000
+  0x00021a2c CTRL_OPT_RAM_WCT_TSMCDP                               RWI4R  = 0x00000000
+  0x00021a30 CTRL_OPT_RAM_WCT_TSMCDP_OVERRIDE                      RWI4R  = 0x00000000
+  0x00021a34 CTRL_OPT_RAM_KP_TSMCDP                                RWI4R  = 0x00000000
+  0x00021a38 CTRL_OPT_RAM_KP_TSMCDP_OVERRIDE                       RWI4R  = 0x00000000
+  0x00021c00 STATUS_OPT_HALF_FBPA                                  R-I4R  = 0x00000000
+  0x00021c04 STATUS_OPT_DISPLAY                                    R-I4R  = 0x00000001
+  0x00021c08 STATUS_OPT_DISP_HEAD                                  R-I4R  = 0x0000000f
+  0x00021c0c STATUS_OPT_FBIO_SHIFT                                 R-I4R  = 0x00000000
+  0x00021c14 STATUS_OPT_FBIO                                       R-I4R  = 0x00000000
+  0x00021c18 STATUS_OPT_FBPA                                       R-I4R  = 0x00000000
+  0x00021c1c STATUS_OPT_GPC                                        R-I4R  = 0x00000004
+  0x00021c24 STATUS_OPT_NVDEC                                      R-I4R  = 0x00000000
+  0x00021c28 STATUS_OPT_SEC                                        R-I4R  = 0x00000000
+  0x00021c2c STATUS_OPT_PCIE_LANE                                  R-I4R  = 0x00000000
+  0x00021c30 STATUS_OPT_SPARE_FS                                   R-I4R  = 0x00000000
+  0x00021c34 STATUS_OPT_FB_CONFIG                                  R-I4R  = 0x00000000
+  0x00021c38 STATUS_OPT_TPC_GPC(0)                                 R-I4A  = 0x00000001
+  0x00021c3c STATUS_OPT_TPC_GPC(1)                                 R-I4A  = 0x00000000
+  0x00021c40 STATUS_OPT_TPC_GPC(2)                                 R-I4A  = 0x0000001f
+  0x00021c44 STATUS_OPT_TPC_GPC(3)                                 R-I4A  = 0x00000000
+  0x00021c48 STATUS_OPT_TPC_GPC(4)                                 R-I4A  = 0x00000000
+  0x00021c4c STATUS_OPT_TPC_GPC(5)                                 R-I4A  = 0x00000000
+  0x00021c50 STATUS_OPT_TPC_GPC(6)                                 R-I4A  = 0x00000000
+  0x00021c54 STATUS_OPT_TPC_GPC(7)                                 R-I4A  = 0x00000000
+  0x00021c58 STATUS_OPT_TPC_GPC(8)                                 R-I4A  = 0x00000000
+  0x00021c5c STATUS_OPT_TPC_GPC(9)                                 R-I4A  = 0x00000000
+  0x00021c60 STATUS_OPT_TPC_GPC(10)                                R-I4A  = 0x00000000
+  0x00021c64 STATUS_OPT_TPC_GPC(11)                                R-I4A  = 0x00000000
+  0x00021c68 STATUS_OPT_TPC_GPC(12)                                R-I4A  = 0x00000000
+  0x00021c6c STATUS_OPT_TPC_GPC(13)                                R-I4A  = 0x00000000
+  0x00021c70 STATUS_OPT_TPC_GPC(14)                                R-I4A  = 0x00000000
+  0x00021c74 STATUS_OPT_TPC_GPC(15)                                R-I4A  = 0x00000000
+  0x00021c78 STATUS_OPT_TPC_GPC(16)                                R-I4A  = 0x00000000
+  0x00021c7c STATUS_OPT_TPC_GPC(17)                                R-I4A  = 0x00000000
+  0x00021c80 STATUS_OPT_TPC_GPC(18)                                R-I4A  = 0x00000000
+  0x00021c84 STATUS_OPT_TPC_GPC(19)                                R-I4A  = 0x00000000
+  0x00021c88 STATUS_OPT_TPC_GPC(20)                                R-I4A  = 0x00000000
+  0x00021c8c STATUS_OPT_TPC_GPC(21)                                R-I4A  = 0x00000000
+  0x00021c90 STATUS_OPT_TPC_GPC(22)                                R-I4A  = 0x00000000
+  0x00021c94 STATUS_OPT_TPC_GPC(23)                                R-I4A  = 0x00000000
+  0x00021c98 STATUS_OPT_TPC_GPC(24)                                R-I4A  = 0x00000000
+  0x00021c9c STATUS_OPT_TPC_GPC(25)                                R-I4A  = 0x00000000
+  0x00021ca0 STATUS_OPT_TPC_GPC(26)                                R-I4A  = 0x00000000
+  0x00021ca4 STATUS_OPT_TPC_GPC(27)                                R-I4A  = 0x00000000
+  0x00021ca8 STATUS_OPT_TPC_GPC(28)                                R-I4A  = 0x00000000
+  0x00021cac STATUS_OPT_TPC_GPC(29)                                R-I4A  = 0x00000000
+  0x00021cb0 STATUS_OPT_TPC_GPC(30)                                R-I4A  = 0x00000000
+  0x00021cb4 STATUS_OPT_TPC_GPC(31)                                R-I4A  = 0x00000000
+  0x00021cb8 STATUS_OPT_ZCULL_GPC(0)                               R-I4A  = 0x00000000
+  0x00021cbc STATUS_OPT_ZCULL_GPC(1)                               R-I4A  = 0x00000000
+  0x00021cc0 STATUS_OPT_ZCULL_GPC(2)                               R-I4A  = 0x00000000
+  0x00021cc4 STATUS_OPT_ZCULL_GPC(3)                               R-I4A  = 0x00000000
+  0x00021cc8 STATUS_OPT_ZCULL_GPC(4)                               R-I4A  = 0x00000000
+  0x00021ccc STATUS_OPT_ZCULL_GPC(5)                               R-I4A  = 0x00000000
+  0x00021cd0 STATUS_OPT_ZCULL_GPC(6)                               R-I4A  = 0x00000000
+  0x00021cd4 STATUS_OPT_ZCULL_GPC(7)                               R-I4A  = 0x00000000
+  0x00021cd8 STATUS_OPT_ZCULL_GPC(8)                               R-I4A  = 0x00000000
+  0x00021cdc STATUS_OPT_ZCULL_GPC(9)                               R-I4A  = 0x00000000
+  0x00021ce0 STATUS_OPT_ZCULL_GPC(10)                              R-I4A  = 0x00000000
+  0x00021ce4 STATUS_OPT_ZCULL_GPC(11)                              R-I4A  = 0x00000000
+  0x00021ce8 STATUS_OPT_ZCULL_GPC(12)                              R-I4A  = 0x00000000
+  0x00021cec STATUS_OPT_ZCULL_GPC(13)                              R-I4A  = 0x00000000
+  0x00021cf0 STATUS_OPT_ZCULL_GPC(14)                              R-I4A  = 0x00000000
+  0x00021cf4 STATUS_OPT_ZCULL_GPC(15)                              R-I4A  = 0x00000000
+  0x00021cf8 STATUS_OPT_ZCULL_GPC(16)                              R-I4A  = 0x00000000
+  0x00021cfc STATUS_OPT_ZCULL_GPC(17)                              R-I4A  = 0x00000000
+  0x00021d00 STATUS_OPT_ZCULL_GPC(18)                              R-I4A  = 0x00000000
+  0x00021d04 STATUS_OPT_ZCULL_GPC(19)                              R-I4A  = 0x00000000
+  0x00021d08 STATUS_OPT_ZCULL_GPC(20)                              R-I4A  = 0x00000000
+  0x00021d0c STATUS_OPT_ZCULL_GPC(21)                              R-I4A  = 0x00000000
+  0x00021d10 STATUS_OPT_ZCULL_GPC(22)                              R-I4A  = 0x00000000
+  0x00021d14 STATUS_OPT_ZCULL_GPC(23)                              R-I4A  = 0x00000000
+  0x00021d18 STATUS_OPT_ZCULL_GPC(24)                              R-I4A  = 0x00000000
+  0x00021d1c STATUS_OPT_ZCULL_GPC(25)                              R-I4A  = 0x00000000
+  0x00021d20 STATUS_OPT_ZCULL_GPC(26)                              R-I4A  = 0x00000000
+  0x00021d24 STATUS_OPT_ZCULL_GPC(27)                              R-I4A  = 0x00000000
+  0x00021d28 STATUS_OPT_ZCULL_GPC(28)                              R-I4A  = 0x00000000
+  0x00021d2c STATUS_OPT_ZCULL_GPC(29)                              R-I4A  = 0x00000000
+  0x00021d30 STATUS_OPT_ZCULL_GPC(30)                              R-I4A  = 0x00000000
+  0x00021d34 STATUS_OPT_ZCULL_GPC(31)                              R-I4A  = 0x00000000
+  0x00021d38 STATUS_OPT_FBP                                        R-I4R  = 0x00000000
+  0x00021d3c STATUS_OPT_RAM_SVOP_DP                                R-I4R  = 0x00000000
+  0x00021d44 STATUS_OPT_RAM_SVOP_PDP                               R-I4R  = 0x00000000
+  0x00021d4c STATUS_OPT_RAM_SVOP_REG                               R-I4R  = 0x00000000
+  0x00021d54 STATUS_OPT_RAM_SVOP_SP                                R-I4R  = 0x00000000
+  0x00021d5c STATUS_OPT_RAM_SVOP_SMPDP                             R-I4R  = 0x00000000
+  0x00021d68 STATUS_OPT_NVENC                                      R-I4R  = 0x00000000
+  0x00021d6c STATUS_OPT_GC6_ISLAND                                 R-I4R  = 0x00000000
+  0x00021d70 STATUS_OPT_ROP_L2_FBP(0)                              R-I4A  = 0x00000000
+  0x00021d74 STATUS_OPT_ROP_L2_FBP(1)                              R-I4A  = 0x00000000
+  0x00021d78 STATUS_OPT_ROP_L2_FBP(2)                              R-I4A  = 0x00000000
+  0x00021d7c STATUS_OPT_ROP_L2_FBP(3)                              R-I4A  = 0x00000000
+  0x00021d80 STATUS_OPT_ROP_L2_FBP(4)                              R-I4A  = 0x00000000
+  0x00021d84 STATUS_OPT_ROP_L2_FBP(5)                              R-I4A  = 0x00000000
+  0x00021d88 STATUS_OPT_ROP_L2_FBP(6)                              R-I4A  = 0x00000000
+  0x00021d8c STATUS_OPT_ROP_L2_FBP(7)                              R-I4A  = 0x00000000
+  0x00021d90 STATUS_OPT_ROP_L2_FBP(8)                              R-I4A  = 0x00000000
+  0x00021d94 STATUS_OPT_ROP_L2_FBP(9)                              R-I4A  = 0x00000000
+  0x00021d98 STATUS_OPT_ROP_L2_FBP(10)                             R-I4A  = 0x00000000
+  0x00021d9c STATUS_OPT_ROP_L2_FBP(11)                             R-I4A  = 0x00000000
+  0x00021da0 STATUS_OPT_ROP_L2_FBP(12)                             R-I4A  = 0x00000000
+  0x00021da4 STATUS_OPT_ROP_L2_FBP(13)                             R-I4A  = 0x00000000
+  0x00021da8 STATUS_OPT_ROP_L2_FBP(14)                             R-I4A  = 0x00000000
+  0x00021dac STATUS_OPT_ROP_L2_FBP(15)                             R-I4A  = 0x00000000
+  0x00021db0 STATUS_OPT_TMDS_VOLT_CTRL_CYA0                        R-I4R  = 0x000000a6
+  0x00021db8 STATUS_OPT_NVLINK                                     R-I4R  = 0x00000000
+  0x00021dbc STATUS_OPT_PES_GPC(0)                                 R-I4A  = 0x00000000
+  0x00021dc0 STATUS_OPT_PES_GPC(1)                                 R-I4A  = 0x00000000
+  0x00021dc4 STATUS_OPT_PES_GPC(2)                                 R-I4A  = 0x00000003
+  0x00021dc8 STATUS_OPT_PES_GPC(3)                                 R-I4A  = 0x00000000
+  0x00021dcc STATUS_OPT_PES_GPC(4)                                 R-I4A  = 0x00000000
+  0x00021dd0 STATUS_OPT_PES_GPC(5)                                 R-I4A  = 0x00000000
+  0x00021dd4 STATUS_OPT_PES_GPC(6)                                 R-I4A  = 0x00000000
+  0x00021dd8 STATUS_OPT_PES_GPC(7)                                 R-I4A  = 0x00000000
+  0x00021ddc STATUS_OPT_PES_GPC(8)                                 R-I4A  = 0x00000000
+  0x00021de0 STATUS_OPT_PES_GPC(9)                                 R-I4A  = 0x00000000
+  0x00021de4 STATUS_OPT_PES_GPC(10)                                R-I4A  = 0x00000000
+  0x00021de8 STATUS_OPT_PES_GPC(11)                                R-I4A  = 0x00000000
+  0x00021dec STATUS_OPT_PES_GPC(12)                                R-I4A  = 0x00000000
+  0x00021df0 STATUS_OPT_PES_GPC(13)                                R-I4A  = 0x00000000
+  0x00021df4 STATUS_OPT_PES_GPC(14)                                R-I4A  = 0x00000000
+  0x00021df8 STATUS_OPT_PES_GPC(15)                                R-I4A  = 0x00000000
+  0x00021dfc STATUS_OPT_RAM_RTSEL_TSMCSP                           R-I4R  = 0x00000001
+  0x00021e04 STATUS_OPT_RAM_WTSEL_TSMCSP                           R-I4R  = 0x00000001
+  0x00021e0c STATUS_OPT_RAM_RTSEL_TSMCPDP                          R-I4R  = 0x00000001
+  0x00021e14 STATUS_OPT_RAM_MTSEL_TSMCPDP                          R-I4R  = 0x00000001
+  0x00021e1c STATUS_OPT_RAM_WTSEL_TSMCPDP                          R-I4R  = 0x00000001
+  0x00021e24 STATUS_OPT_RAM_RCT_TSMCDP                             R-I4R  = 0x00000001
+  0x00021e2c STATUS_OPT_RAM_WCT_TSMCDP                             R-I4R  = 0x00000001
+  0x00021e34 STATUS_OPT_RAM_KP_TSMCDP                              R-I4R  = 0x00000004
+  0x00021e38 OPT_SPARE_ADDR_DUMMY                                  RW-4R  = 0x00000000
+  0x00021e3c SPARE_BIT_0                                           RW-4R  = 0x00000000
+  0x00021e40 SPARE_BIT_1                                           RW-4R  = 0x00000000
+  0x00021e44 SPARE_BIT_2                                           RW-4R  = 0x00000000
+  0x00021e48 SPARE_BIT_3                                           RW-4R  = 0x00000000
+  0x00021e4c SPARE_BIT_4                                           RW-4R  = 0x00000000
+  0x00021e50 SPARE_BIT_5                                           RW-4R  = 0x00000001
+  0x00021e54 SPARE_BIT_6                                           RW-4R  = 0x00000000
+  0x00021e58 SPARE_BIT_7                                           RW-4R  = 0x00000000
+  0x00021e5c SPARE_BIT_8                                           RW-4R  = 0x00000000
+  0x00021e60 SPARE_BIT_9                                           RW-4R  = 0x00000000
+  0x00021e64 SPARE_BIT_10                                          RW-4R  = 0x00000000
+  0x00021e68 SPARE_BIT_11                                          RW-4R  = 0x00000000
+  0x00021e6c SPARE_BIT_12                                          RW-4R  = 0x00000000
+  0x00021e70 SPARE_BIT_13                                          RW-4R  = 0x00000000
+  0x00021e74 SPARE_BIT_ENDIS_0                                     RW-4R  = 0x00000001
+  0x00021e78 SPARE_BIT_ENDIS_1                                     RW-4R  = 0x00000000
+  0x00021e7c SPARE_BIT_ENDIS_2                                     RW-4R  = 0x00000000
+  0x00021e80 SPARE_BIT_ENDIS_3                                     RW-4R  = 0x00000000
+  0x00021e84 SPARE_BIT_ENDIS_4                                     RW-4R  = 0x00000000
+  0x00021e88 SPARE_BIT_14                                          RW-4R  = 0x00000000
+  0x00021e8c SPARE_BIT_15                                          RW-4R  = 0x00000001
+  0x00021e90 SPARE_BIT_16                                          RW-4R  = 0x00000000
+  0x00021e94 SPARE_BIT_17                                          RW-4R  = 0x00000000
+  0x00021e98 SPARE_BIT_18                                          RW-4R  = 0x00000000
+  0x00021e9c SPARE_BIT_19                                          RW-4R  = 0x00000000
+  0x00021ea0 SPARE_BIT_20                                          RW-4R  = 0x00000000
+  0x00021ea4 SPARE_BIT_21                                          RW-4R  = 0x00000000
+  0x00021ea8 SPARE_BIT_22                                          RW-4R  = 0x00000000
+  0x00021eac SPARE_BIT_23                                          RW-4R  = 0x00000000
+  0x00021eb0 SPARE_BIT_24                                          RW-4R  = 0x00000000
+  0x00021eb4 SPARE_BIT_25                                          RW-4R  = 0x00000000
+  0x00021eb8 SPARE_BIT_26                                          RW-4R  = 0x00000000
+  0x00021ebc SPARE_BIT_27                                          RW-4R  = 0x00000000
+  0x00021ec0 SPARE_BIT_28                                          RW-4R  = 0x00000000
+  0x00021ec4 SPARE_BIT_29                                          RW-4R  = 0x00000000
+  0x00021ec8 SPARE_BIT_30                                          RW-4R  = 0x00000000
+  0x00021ecc SPARE_BIT_31                                          RW-4R  = 0x00000000
+  0x00021ed0 SPARE_BIT_32                                          RW-4R  = 0x00000000
+  0x00021ed4 SPARE_BIT_33                                          RW-4R  = 0x00000000
+  0x00021ed8 SPARE_BIT_34                                          RW-4R  = 0x00000000
+  0x00021edc SPARE_BIT_35                                          RW-4R  = 0x00000000
+  0x00021ee0 SPARE_BIT_36                                          RW-4R  = 0x00000000
+  0x00021ee4 SPARE_BIT_37                                          RW-4R  = 0x00000000
+  0x00021ee8 SPARE_BIT_38                                          RW-4R  = 0x00000000
+  0x00021eec SPARE_BIT_39                                          RW-4R  = 0x00000000
+  0x00021ef0 SPARE_BIT_40                                          RW-4R  = 0x00000000
+  0x00021ef4 SPARE_BIT_41                                          RW-4R  = 0x00000001
+  0x00021ef8 SPARE_BIT_42                                          RW-4R  = 0x00000000
+  0x00021efc SPARE_BIT_43                                          RW-4R  = 0x00000000
+  0x00021f00 SPARE_BIT_44                                          RW-4R  = 0x00000001
+  0x00021f04 SPARE_BIT_45                                          RW-4R  = 0x00000000
+  0x00021f08 SPARE_BIT_46                                          RW-4R  = 0x00000000
+  0x00021f0c SPARE_BIT_47                                          RW-4R  = 0x00000001
+  0x00021f10 SPARE_BIT_48                                          RW-4R  = 0x00000001
+  0x00021f14 SPARE_BIT_49                                          RW-4R  = 0x00000000
+  0x00021f18 SPARE_BIT_50                                          RW-4R  = 0x00000000
+  0x00021f1c SPARE_BIT_51                                          RW-4R  = 0x00000000
+  0x00021f20 SPARE_BIT_52                                          RW-4R  = 0x00000000
+  0x00021f24 SPARE_BIT_53                                          RW-4R  = 0x00000000
+  0x00021f28 SPARE_BIT_54                                          RW-4R  = 0x00000001
+  0x00021f2c SPARE_BIT_55                                          RW-4R  = 0x00000000
+  0x00021f30 SPARE_BIT_56                                          RW-4R  = 0x00000001
+  0x00021f34 SPARE_BIT_57                                          RW-4R  = 0x00000000
+  0x00021f38 SPARE_BIT_58                                          RW-4R  = 0x00000000
+  0x00021f3c SPARE_BIT_59                                          RW-4R  = 0x00000000
+  0x00021f40 SPARE_BIT_60                                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021f44 SPARE_BIT_61                                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021f48 SPARE_BIT_62                                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021f4c SPARE_BIT_63                                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021f50 SPARE_BIT_64                                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  0x00021f54 SPARE_BIT_65                                          RW-4R  = 0xbadf5040 [PRIV_VIOLATION]
+  PASCAL FUSE SUMMARY: entries=704 read=703 write_only=1 redacted=6 nonzero=147 zero=453 poison_key=0 poison_speedo_iddq=21 badf_other=76
+  note: 0x2100c FUSEWDATA is write-only and is not read; SFK/PDI values are redacted
+  note: 0xbadf5108 (KEY group) / 0xbadf510c (SPEEDO/IDDQ) are L0 read-protect poison, not data
+  note: OPT_*_DEFECTIVE=0 is NOT a hardware-health proof (GP104 G2 GPCCS IMEM defect counterexample)
+  note: Pascal has no FEAT SS0/SS1/OVR unlock path and no FLR; VBIOS DEVINIT/VDE injection remains research-only
+  VERDICT: family recognized - Pascal/10-series scan only (no FEAT SS0/SS1/OVR unlock path; VBIOS DEVINIT/VDE research track)
