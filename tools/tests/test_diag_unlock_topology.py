@@ -902,14 +902,21 @@ class TopologyTests(unittest.TestCase):
         self.assertIn("POD_MON 0x008258a0 = 0x0402ab21", out)
         self.assertIn("SEC_MON_PLM 0x00823b1c = 0xffffff8f (closed (stock))", out)
         self.assertIn("[open: 0x823b14]", out)
-        self.assertIn("PGC6_AON_HANDOFF 0x0011839c = 0x000000ff (lo8=0xff GFW_DONE)", out)
+        self.assertIn("GC6_AON 0x0011839c = 0x000000ff (lo8=0xff GFW_DONE)", out)
         self.assertIn(
+            "OPT_SECURE_PMGR_ROM_WR_SECURE(0x820164)=0x00000001 "
+            "OPT_SECURE_CTRL_WR_SECURE(0x8205b4)=0x00000000 "
+            "OPT_SECURE_DEBUGCTRL_WR_SECURE(0x820b7c)=0x00000001",
+            out,
+        )
+        self.assertIn(
+            "PRI_RING_TPC 0x00124054+0x800*g (active_tpc-1): "
             "GPC0=0xbadf2020[FLOORSWEPT] GPC1=0xbadf2021[FLOORSWEPT] "
             "GPC2=2(tpc=3) GPC3=2(tpc=3) GPC4=3(tpc=4) GPC5=3(tpc=4)",
             out,
         )
         self.assertIn(
-            "PPRIV_GPC_TPC_CHECK: MATCH (4/4 active GPCs match STATUS_OPT_TPC_GPC, "
+            "PRI_RING_TPC_CHECK: MATCH (4/4 active GPCs match STATUS_OPT_TPC_GPC, "
             "2/2 disabled GPCs floorswept)",
             out,
         )
@@ -933,9 +940,80 @@ class TopologyTests(unittest.TestCase):
                 regs[0x0012_4054 + 0x800 * g] = 3
         out = "\n".join(mod.ampere_barrier_telemetry_lines(FakeBar(regs)))
         self.assertIn("SEC_MON 0x00825800 = 0x00000006 (FAULT bits=0x6: bit1(_FUSE_SCPM/0x2ef),bit2(0x2f0))", out)
-        self.assertIn("PGC6_AON_HANDOFF 0x0011839c = 0x00000000 (lo8=0x00 PRE_STAGE0(0xba))", out)
+        self.assertIn("GC6_AON 0x0011839c = 0x00000000 (lo8=0x00 PRE_STAGE0(0xba))", out)
         self.assertIn("0x000000ba(sb_err=0x00ba)", out)
-        self.assertIn("PPRIV_GPC_TPC_CHECK: MISMATCH (GPC0(exp_tpc=4,got=0x00000002))", out)
+        self.assertIn("PRI_RING_TPC_CHECK: MISMATCH (GPC0(exp_tpc=4,got=0x00000002))", out)
+
+    def test_ampere_barrier_telemetry_fails_closed_on_all_ones_bar0(self):
+        mod = self.mod
+
+        class AllOnesBar:
+            def rd(self, _off):
+                return 0xFFFF_FFFF
+
+        out = "\n".join(mod.ampere_barrier_telemetry_lines(AllOnesBar()))
+        self.assertIn("SEC_MON 0x00825800 = 0xffffffff [UNREADABLE]", out)
+        self.assertNotIn("FAULT", out)
+        self.assertNotIn("CLEAN", out)
+        self.assertIn("SEC_MON_PLM 0x00823b1c = 0xffffffff [UNREADABLE]", out)
+        self.assertIn("EXT_PLM 0x00823b00..1c:", out)
+        self.assertNotIn("[open:", out)
+        self.assertIn("GC6_AON 0x0011839c = 0xffffffff [UNREADABLE]", out)
+        self.assertNotIn("GFW_DONE", out)
+        self.assertIn("0xffffffff[UNREADABLE] / 0xffffffff[UNREADABLE] / 0xffffffff[UNREADABLE]", out)
+        self.assertNotIn("sb_err=", out)
+        self.assertIn("PRI_RING_TPC_CHECK: SKIPPED (PMC_BOOT_0 unreadable)", out)
+        self.assertIn("PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): [UNREADABLE]", out)
+        self.assertNotIn("open=10/10", out)
+        self.assertIn("PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active=[UNREADABLE]", out)
+        self.assertNotIn("p0(", out)
+        self.assertIn("GPIO0_OUTPUT_CNTL 0x00021200 = 0xffffffff [UNREADABLE]", out)
+        self.assertNotIn("sel=0xff", out)
+
+    def test_ampere_barrier_telemetry_fails_closed_on_unreadable_and_all_ones_with_valid_boot0(self):
+        mod = self.mod
+
+        class DefaultBar:
+            def __init__(self, overrides, default):
+                self.overrides = overrides
+                self.default = default
+
+            def rd(self, off):
+                return self.overrides.get(off, self.default)
+
+        out_ones = "\n".join(
+            mod.ampere_barrier_telemetry_lines(DefaultBar({0x0000_0000: 0xB740_00A1}, 0xFFFF_FFFF))
+        )
+        self.assertIn("SEC_MON 0x00825800 = 0xffffffff [UNREADABLE]", out_ones)
+        self.assertIn("GC6_AON 0x0011839c = 0xffffffff [UNREADABLE]", out_ones)
+        self.assertNotIn("GFW_DONE", out_ones)
+        self.assertNotIn("FAULT", out_ones)
+        self.assertNotIn("[open:", out_ones)
+        self.assertIn("PRI_RING_TPC_CHECK: SKIPPED (STATUS_OPT_GPC unreadable)", out_ones)
+        self.assertIn("PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): [UNREADABLE]", out_ones)
+        self.assertIn("PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active=[UNREADABLE]", out_ones)
+        self.assertIn("GPIO0_OUTPUT_CNTL 0x00021200 = 0xffffffff [UNREADABLE]", out_ones)
+
+        priv_overrides = {
+            0x0000_0000: 0xB740_00A1,
+            mod.AMPADA_STATUS_OPT_GPC: 0x0000_0043,
+            0x0082_0C40: 0x30,
+            0x0082_0C44: 0x30,
+            0x0082_0C48: 0x30,
+            0x0082_0C4C: 0x30,
+        }
+        out_priv = "\n".join(
+            mod.ampere_barrier_telemetry_lines(DefaultBar(priv_overrides, 0xBADF_5040))
+        )
+        self.assertIn("SEC_MON 0x00825800 = 0xbadf5040 [PRIV_VIOLATION]", out_priv)
+        self.assertIn("SEC_MON_PLM 0x00823b1c = 0xbadf5040 [PRIV_VIOLATION]", out_priv)
+        self.assertIn("GC6_AON 0x0011839c = 0xbadf5040 [PRIV_VIOLATION]", out_priv)
+        self.assertIn("PRI_RING_TPC_CHECK: SKIPPED (PRI_RING_TPC unreadable)", out_priv)
+        self.assertNotIn("MISMATCH", out_priv)
+        self.assertNotIn("MATCH", out_priv)
+        self.assertIn("PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): [UNREADABLE]", out_priv)
+        self.assertIn("PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active=[UNREADABLE]", out_priv)
+        self.assertIn("GPIO0_OUTPUT_CNTL 0x00021200 = 0xbadf5040 [PRIV_VIOLATION]", out_priv)
 
 
 if __name__ == "__main__":

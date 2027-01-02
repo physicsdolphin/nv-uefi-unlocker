@@ -336,14 +336,14 @@ For read-back verdicts, Turing behavior, Linux checks and handoff diagnosis, use
   prints the Samsung 8N security monitors (`SEC_MON` `0x825800`, `SCPM`/`POD`
   `0x825894..a0`, extended PLMs `0x823b00..1c` including `SECURITY_MONITOR_PLM`
   and stock-open `0x823b14`; `0x825c00..0x825fff` `KFUSE` is deliberately
-  skipped), `FWSEC`/`GFW` handoff and revocation telemetry (`PGC6_AON_HANDOFF`
-  `0x11839c`, `BSI_PGOOD` `0x118020..2c`, `BSI_OVR` `0x1182ac/b0`,
-  `PBUS_SW_SCRATCH[05/21/25]`, `FPF_GSP_UCODE9` `0x8241e0`, fuse write-security
-  aliases `0x820164/5b4/b7c`), physical-GPC PRI-ring TPC counts
-  (`0x124054+0x800*g`, cross-checked against `STATUS_OPT_TPC_GPC`), and the
-  read-only `PMGR_I2C` PLM/timing/override + `GPIO0_OUTPUT_CNTL` (`0x21200`,
-  `VID_PWM` `sel=0x5d`) board power-control surface. `tools/diag-unlock.py`
-  mirrors the same output.
+  skipped), `GC6_AON` (`0x11839c`), `BSI_PGOOD` (`0x118020..2c`), `BSI_OVR`
+  (`0x1182ac/b0`), `PBUS_SW_SCRATCH[05/21/25]`, `FPF_GSP_UCODE9` (`0x8241e0`),
+  `OPT_SECURE_{PMGR_ROM,CTRL,DEBUGCTRL}_WR_SECURE` (`0x820164/5b4/b7c`),
+  `PRI_RING_TPC` (`0x124054+0x800*g`, cross-checked against
+  `STATUS_OPT_TPC_GPC`), and the read-only `PMGR_I2C` PLM/timing/override +
+  `GPIO0_OUTPUT_CNTL` (`0x21200`, `VID_PWM` `sel=0x5d`) board power-control
+  surface. All blocks fail closed on `0xbadfxxxx` and all-ones (`0xffffffff`)
+  unreadable reads. `tools/diag-unlock.py` mirrors the same output.
 
 Architecture identification covers Maxwell through Rubin; the FEAT unlock verdict is available for the mapped Turing/Ampere/Ada/Blackwell families (Blackwell read-only: `--reapply` correctly refuses because the PLM only opens from PL3 firmware). Output uses colored addresses and verdicts on a console; pipes or `NO_COLOR` select plain text. Parked GPUs can be woken through NVAPI GC6Control.
 

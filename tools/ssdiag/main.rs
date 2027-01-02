@@ -11746,8 +11746,17 @@ fn print_rebar_check(drv: &dyn Phys, g: &Gpu) {
 /// Read-only Ampere (GA10x/GA100) barrier, PRI-ring, and PMGR I2C/GPIO
 /// telemetry for issue #169. Strictly skips 0x825c00..0x825fff (KFUSE_KEYS).
 fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
+    let unreadable_tag = |v: u32| -> Option<&'static str> {
+        if let Some(b) = badf_bucket(v) {
+            Some(b)
+        } else if !reg_readable(v) {
+            Some("UNREADABLE")
+        } else {
+            None
+        }
+    };
     let fmt_word = |v: u32| -> String {
-        match badf_bucket(v) {
+        match unreadable_tag(v) {
             Some(b) => format!("0x{v:08x}[{b}]"),
             None => format!("0x{v:08x}"),
         }
@@ -11755,8 +11764,11 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     let mut lines = Vec::new();
     lines.push("--- ampere barrier telemetry (issue #169; read-only) ---".to_string());
 
+    let boot0 = rd(0x0000_0000);
+    let bar_readable = reg_readable(boot0);
+
     let sec_mon = rd(0x0082_5800);
-    let sec_mon_note = match badf_bucket(sec_mon) {
+    let sec_mon_note = match unreadable_tag(sec_mon) {
         Some(b) => format!("[{b}]"),
         None => {
             let bits = sec_mon & 0x7;
@@ -11788,7 +11800,7 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     let pod_ctrl = rd(0x0082_589c);
     let pod_mon = rd(0x0082_58a0);
     let sec_mon_plm = rd(0x0082_3b1c);
-    let sec_mon_plm_note = match badf_bucket(sec_mon_plm) {
+    let sec_mon_plm_note = match unreadable_tag(sec_mon_plm) {
         Some(b) => format!("[{b}]"),
         None => format!("({})", decode_plm(sec_mon_plm)),
     };
@@ -11798,28 +11810,45 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
         fmt_word(pod_mon)
     ));
 
-    let mut ext_vals = Vec::with_capacity(8);
-    let mut open_plms = Vec::new();
-    for i in 0..8u32 {
-        let off = 0x0082_3b00 + i * 4;
-        let v = rd(off);
-        ext_vals.push(format!("0x{v:08x}"));
-        if v == 0xFFFF_FFFF {
-            open_plms.push(format!("0x{off:06x}"));
+    let ext_raw: Vec<(u32, u32)> = (0..8u32)
+        .map(|i| {
+            let off = 0x0082_3b00 + i * 4;
+            (off, rd(off))
+        })
+        .collect();
+    let any_ext_readable = bar_readable && ext_raw.iter().any(|&(_, v)| reg_readable(v));
+    if any_ext_readable {
+        let mut ext_vals = Vec::with_capacity(8);
+        let mut open_plms = Vec::new();
+        for &(off, v) in &ext_raw {
+            if let Some(b) = badf_bucket(v) {
+                ext_vals.push(format!("0x{v:08x}[{b}]"));
+            } else {
+                ext_vals.push(format!("0x{v:08x}"));
+                if v == 0xFFFF_FFFF {
+                    open_plms.push(format!("0x{off:06x}"));
+                }
+            }
         }
-    }
-    let open_desc = if open_plms.is_empty() {
-        "none".to_string()
+        let open_desc = if open_plms.is_empty() {
+            "none".to_string()
+        } else {
+            open_plms.join(",")
+        };
+        lines.push(format!(
+            "  EXT_PLM 0x00823b00..1c: {} [open: {open_desc}]",
+            ext_vals.join(" ")
+        ));
     } else {
-        open_plms.join(",")
-    };
-    lines.push(format!(
-        "  EXT_PLM 0x00823b00..1c: {} [open: {open_desc}]",
-        ext_vals.join(" ")
-    ));
+        let ext_vals: Vec<String> = ext_raw.iter().map(|&(_, v)| fmt_word(v)).collect();
+        lines.push(format!(
+            "  EXT_PLM 0x00823b00..1c: {} [UNREADABLE]",
+            ext_vals.join(" ")
+        ));
+    }
 
     let handoff = rd(0x0011_839c);
-    let handoff_note = match badf_bucket(handoff) {
+    let handoff_note = match unreadable_tag(handoff) {
         Some(b) => format!("[{b}]"),
         None => {
             let lo8 = handoff & 0xff;
@@ -11834,7 +11863,7 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     };
     let fpf_u9 = rd(0x0082_41e0);
     lines.push(format!(
-        "  PGC6_AON_HANDOFF 0x0011839c = 0x{handoff:08x} {handoff_note}   FPF_GSP_UCODE9 0x008241e0 = {}",
+        "  GC6_AON 0x0011839c = 0x{handoff:08x} {handoff_note}   FPF_GSP_UCODE9 0x008241e0 = {}",
         fmt_word(fpf_u9)
     ));
 
@@ -11853,7 +11882,7 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     let scr05 = rd(0x0000_1414);
     let scr21 = rd(0x0000_1454);
     let scr25 = rd(0x0000_1464);
-    let scr21_str = match badf_bucket(scr21) {
+    let scr21_str = match unreadable_tag(scr21) {
         Some(b) => format!("0x{scr21:08x}[{b}]"),
         None => format!("0x{scr21:08x}(sb_err=0x{:04x})", scr21 & 0xffff),
     };
@@ -11867,18 +11896,21 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     let wr_ctrl = rd(0x0082_05b4);
     let wr_dbg = rd(0x0082_0b7c);
     lines.push(format!(
-        "  FUSE_WR_SEC: PMGR_ROM(0x820164)={} FUSE_CTRL(0x8205b4)={} DEBUGCTRL(0x820b7c)={}",
+        "  FUSE_WR_SEC: OPT_SECURE_PMGR_ROM_WR_SECURE(0x820164)={} OPT_SECURE_CTRL_WR_SECURE(0x8205b4)={} OPT_SECURE_DEBUGCTRL_WR_SECURE(0x820b7c)={}",
         fmt_word(wr_rom),
         fmt_word(wr_ctrl),
         fmt_word(wr_dbg)
     ));
 
-    let boot0 = rd(0x0000_0000);
-    let die = die_by_boot0(boot0);
+    let die = if bar_readable {
+        die_by_boot0(boot0)
+    } else {
+        None
+    };
     let ptop_gpc = rd(PTOP_SCAL_NUM_GPCS);
     let gpc_slots = if let Some(d) = die {
         d.widths.len()
-    } else if badf_bucket(ptop_gpc).is_none() && (1..=8).contains(&ptop_gpc) {
+    } else if reg_readable(ptop_gpc) && (1..=8).contains(&ptop_gpc) {
         ptop_gpc as usize
     } else {
         6
@@ -11888,27 +11920,30 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     for g in 0..gpc_slots {
         let v = rd(0x0012_4054 + (g as u32) * 0x800);
         ppriv_raw.push(v);
-        match badf_bucket(v) {
+        match unreadable_tag(v) {
             Some(b) => ppriv_parts.push(format!("GPC{g}=0x{v:08x}[{b}]")),
             None if v < 16 => ppriv_parts.push(format!("GPC{g}={v}(tpc={})", v + 1)),
             None => ppriv_parts.push(format!("GPC{g}=0x{v:08x}")),
         }
     }
     lines.push(format!(
-        "  PPRIV_GPC_TPC 0x00124054+0x800*g (physical-GPC indexed, active_tpc-1): {}",
+        "  PRI_RING_TPC 0x00124054+0x800*g (active_tpc-1): {}",
         ppriv_parts.join(" ")
     ));
 
     let stat_gpc = rd(AMPADA_STATUS_OPT_GPC);
-    let check_line = if let Some(d) = die {
-        if badf_bucket(stat_gpc).is_some() || stat_gpc == 0xFFFF_FFFF {
-            "  PPRIV_GPC_TPC_CHECK: SKIPPED (STATUS_OPT_GPC unreadable)".to_string()
+    let check_line = if !bar_readable {
+        "  PRI_RING_TPC_CHECK: SKIPPED (PMC_BOOT_0 unreadable)".to_string()
+    } else if let Some(d) = die {
+        if !reg_readable(stat_gpc) {
+            "  PRI_RING_TPC_CHECK: SKIPPED (STATUS_OPT_GPC unreadable)".to_string()
         } else {
             let mut active_ok = 0usize;
             let mut active_total = 0usize;
             let mut dis_ok = 0usize;
             let mut dis_total = 0usize;
             let mut unreadable_status = false;
+            let mut unreadable_ring = false;
             let mut mismatches = Vec::new();
             for (g, &w) in d.widths.iter().enumerate() {
                 let pv = ppriv_raw[g];
@@ -11917,19 +11952,25 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
                     dis_total += 1;
                     if badf_bucket(pv) == Some("FLOORSWEPT") {
                         dis_ok += 1;
+                    } else if !reg_readable(pv) {
+                        unreadable_ring = true;
                     } else {
                         mismatches.push(format!("GPC{g}(disabled,got={})", fmt_word(pv)));
                     }
                 } else {
                     active_total += 1;
                     let st = rd(0x0082_0c38 + (g as u32) * 4);
-                    if badf_bucket(st).is_some() || st == 0xFFFF_FFFF {
+                    if !reg_readable(st) {
                         unreadable_status = true;
+                        continue;
+                    }
+                    if !reg_readable(pv) {
+                        unreadable_ring = true;
                         continue;
                     }
                     let mask = (1u32 << w) - 1;
                     let exp_tpc = (w as u32).saturating_sub((st & mask).count_ones());
-                    if badf_bucket(pv).is_none() && pv < 16 && pv + 1 == exp_tpc {
+                    if pv < 16 && pv + 1 == exp_tpc {
                         active_ok += 1;
                     } else {
                         mismatches.push(format!("GPC{g}(exp_tpc={exp_tpc},got={})", fmt_word(pv)));
@@ -11937,52 +11978,70 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
                 }
             }
             if !mismatches.is_empty() {
-                format!("  PPRIV_GPC_TPC_CHECK: MISMATCH ({})", mismatches.join(", "))
+                format!("  PRI_RING_TPC_CHECK: MISMATCH ({})", mismatches.join(", "))
             } else if unreadable_status {
-                "  PPRIV_GPC_TPC_CHECK: SKIPPED (STATUS_OPT_TPC_GPC unreadable)".to_string()
+                "  PRI_RING_TPC_CHECK: SKIPPED (STATUS_OPT_TPC_GPC unreadable)".to_string()
+            } else if unreadable_ring {
+                "  PRI_RING_TPC_CHECK: SKIPPED (PRI_RING_TPC unreadable)".to_string()
             } else {
                 format!(
-                    "  PPRIV_GPC_TPC_CHECK: MATCH ({active_ok}/{active_total} active GPCs match STATUS_OPT_TPC_GPC, {dis_ok}/{dis_total} disabled GPCs floorswept)"
+                    "  PRI_RING_TPC_CHECK: MATCH ({active_ok}/{active_total} active GPCs match STATUS_OPT_TPC_GPC, {dis_ok}/{dis_total} disabled GPCs floorswept)"
                 )
             }
         }
     } else {
-        "  PPRIV_GPC_TPC_CHECK: SKIPPED (unknown die layout)".to_string()
+        "  PRI_RING_TPC_CHECK: SKIPPED (unknown die layout)".to_string()
     };
     lines.push(check_line);
 
-    let mut open_i2c = 0usize;
-    let mut non_open_i2c = Vec::new();
-    for p in 0..10u32 {
-        let off = 0x0000_d7a0 + p * 4;
-        let v = rd(off);
-        if v == 0xFFFF_FFFF {
-            open_i2c += 1;
-        } else {
-            non_open_i2c.push(format!("I2C{p}(0x{off:08x})={}", fmt_word(v)));
+    let i2c_plm_raw: Vec<(u32, u32, u32)> = (0..10u32)
+        .map(|p| {
+            let off = 0x0000_d7a0 + p * 4;
+            (p, off, rd(off))
+        })
+        .collect();
+    let any_i2c_plm_readable = bar_readable && i2c_plm_raw.iter().any(|&(_, _, v)| reg_readable(v));
+    if any_i2c_plm_readable {
+        let mut open_i2c = 0usize;
+        let mut non_open_i2c = Vec::new();
+        for &(p, off, v) in &i2c_plm_raw {
+            if v == 0xFFFF_FFFF {
+                open_i2c += 1;
+            } else {
+                non_open_i2c.push(format!("I2C{p}(0x{off:08x})={}", fmt_word(v)));
+            }
         }
-    }
-    let non_open_desc = if non_open_i2c.is_empty() {
-        "none".to_string()
+        let non_open_desc = if non_open_i2c.is_empty() {
+            "none".to_string()
+        } else {
+            format!("[{}]", non_open_i2c.join(" "))
+        };
+        lines.push(format!(
+            "  PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): open={open_i2c}/10 non-open={non_open_desc}"
+        ));
     } else {
-        format!("[{}]", non_open_i2c.join(" "))
-    };
-    lines.push(format!(
-        "  PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): open={open_i2c}/10 non-open={non_open_desc}"
-    ));
+        lines.push("  PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): [UNREADABLE]".to_string());
+    }
 
     let mut active_buses = Vec::new();
+    let mut unreadable_ports = 0usize;
     for p in 0..10u32 {
         let timing = rd(0x0000_d008 + p * 0x20);
         let ovr = rd(0x0000_d014 + p * 0x20);
-        let timing_active = badf_bucket(timing).is_none() && timing != 0 && timing != 0x0001_010e;
-        let ovr_pullup = badf_bucket(ovr).is_none() && (ovr & 0x30) != 0;
+        let t_ok = reg_readable(timing);
+        let o_ok = reg_readable(ovr);
+        if !t_ok && !o_ok {
+            unreadable_ports += 1;
+            continue;
+        }
+        let timing_active = t_ok && timing != 0 && timing != 0x0001_010e;
+        let ovr_pullup = o_ok && (ovr & 0x30) != 0;
         if timing_active || ovr_pullup {
             let mut fields = Vec::new();
             if timing_active {
                 fields.push(format!("t=0x{timing:08x}"));
             }
-            if badf_bucket(ovr).is_none() {
+            if o_ok {
                 fields.push(format!("ovr=0x{:02x}", ovr & 0xff));
                 if (ovr & 0x04) == 0 {
                     fields.push("HW".to_string());
@@ -11993,7 +12052,9 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
             active_buses.push(format!("p{p}({})", fields.join(",")));
         }
     }
-    let active_bus_desc = if active_buses.is_empty() {
+    let active_bus_desc = if unreadable_ports == 10 {
+        "[UNREADABLE]".to_string()
+    } else if active_buses.is_empty() {
         "none".to_string()
     } else {
         format!("[{}]", active_buses.join(" "))
@@ -12003,7 +12064,7 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
     ));
 
     let gpio0 = rd(0x0002_1200);
-    let gpio0_note = match badf_bucket(gpio0) {
+    let gpio0_note = match unreadable_tag(gpio0) {
         Some(b) => format!("[{b}]"),
         None => {
             let sel = gpio0 & 0xff;
@@ -12017,7 +12078,7 @@ fn ampere_barrier_telemetry_lines(rd: &dyn Fn(u32) -> u32) -> Vec<String> {
         "  GPIO0_OUTPUT_CNTL 0x00021200 = 0x{gpio0:08x} {gpio0_note}"
     ));
     lines.push(
-        "  note: read-only Ampere barrier surface (0x825c00..0x825fff KFUSE deliberately skipped); PRI ring 0x124054+0x800*g is physical-GPC indexed"
+        "  note: read-only Ampere barrier surface (0x825c00..0x825fff KFUSE deliberately skipped); PRI ring 0x124054+0x800*g per-GPC TPC count (issue #169)"
             .to_string(),
     );
     lines
@@ -21589,9 +21650,10 @@ mod tests {
         assert!(out.contains("POD_MON 0x008258a0 = 0x0402ab21"));
         assert!(out.contains("SEC_MON_PLM 0x00823b1c = 0xffffff8f (closed (stock))"));
         assert!(out.contains("[open: 0x823b14]"));
-        assert!(out.contains("PGC6_AON_HANDOFF 0x0011839c = 0x000000ff (lo8=0xff GFW_DONE)"));
-        assert!(out.contains("GPC0=0xbadf2020[FLOORSWEPT] GPC1=0xbadf2021[FLOORSWEPT] GPC2=2(tpc=3) GPC3=2(tpc=3) GPC4=3(tpc=4) GPC5=3(tpc=4)"));
-        assert!(out.contains("PPRIV_GPC_TPC_CHECK: MATCH (4/4 active GPCs match STATUS_OPT_TPC_GPC, 2/2 disabled GPCs floorswept)"));
+        assert!(out.contains("GC6_AON 0x0011839c = 0x000000ff (lo8=0xff GFW_DONE)"));
+        assert!(out.contains("OPT_SECURE_PMGR_ROM_WR_SECURE(0x820164)=0x00000001 OPT_SECURE_CTRL_WR_SECURE(0x8205b4)=0x00000000 OPT_SECURE_DEBUGCTRL_WR_SECURE(0x820b7c)=0x00000001"));
+        assert!(out.contains("PRI_RING_TPC 0x00124054+0x800*g (active_tpc-1): GPC0=0xbadf2020[FLOORSWEPT] GPC1=0xbadf2021[FLOORSWEPT] GPC2=2(tpc=3) GPC3=2(tpc=3) GPC4=3(tpc=4) GPC5=3(tpc=4)"));
+        assert!(out.contains("PRI_RING_TPC_CHECK: MATCH (4/4 active GPCs match STATUS_OPT_TPC_GPC, 2/2 disabled GPCs floorswept)"));
         assert!(out.contains("open=9/10 non-open=[I2C2(0x0000d7a8)=0x8014ffcf]"));
         assert!(out.contains("p2(t=0x010a011d,ovr=0x33,HW)"));
         assert!(out.contains("GPIO0_OUTPUT_CNTL 0x00021200 = 0x0000205d (sel=0x5d VID_PWM out_en=1 out=0)"));
@@ -21612,9 +21674,67 @@ mod tests {
         };
         let out = ampere_barrier_telemetry_lines(&rd).join("\n");
         assert!(out.contains("SEC_MON 0x00825800 = 0x00000006 (FAULT bits=0x6: bit1(_FUSE_SCPM/0x2ef),bit2(0x2f0))"));
-        assert!(out.contains("PGC6_AON_HANDOFF 0x0011839c = 0x00000000 (lo8=0x00 PRE_STAGE0(0xba))"));
+        assert!(out.contains("GC6_AON 0x0011839c = 0x00000000 (lo8=0x00 PRE_STAGE0(0xba))"));
         assert!(out.contains("0x000000ba(sb_err=0x00ba)"));
-        assert!(out.contains("PPRIV_GPC_TPC_CHECK: MISMATCH (GPC0(exp_tpc=4,got=0x00000002))"));
+        assert!(out.contains("PRI_RING_TPC_CHECK: MISMATCH (GPC0(exp_tpc=4,got=0x00000002))"));
+    }
+
+    #[test]
+    fn ampere_barrier_telemetry_fails_closed_on_all_ones_bar0() {
+        let rd = |_off: u32| 0xffff_ffffu32;
+        let out = ampere_barrier_telemetry_lines(&rd).join("\n");
+        assert!(out.contains("SEC_MON 0x00825800 = 0xffffffff [UNREADABLE]"));
+        assert!(!out.contains("FAULT"));
+        assert!(!out.contains("CLEAN"));
+        assert!(out.contains("SEC_MON_PLM 0x00823b1c = 0xffffffff [UNREADABLE]"));
+        assert!(out.contains("EXT_PLM 0x00823b00..1c:") && out.contains("[UNREADABLE]"));
+        assert!(!out.contains("[open:"));
+        assert!(out.contains("GC6_AON 0x0011839c = 0xffffffff [UNREADABLE]"));
+        assert!(!out.contains("GFW_DONE"));
+        assert!(out.contains("0xffffffff[UNREADABLE] / 0xffffffff[UNREADABLE] / 0xffffffff[UNREADABLE]"));
+        assert!(!out.contains("sb_err="));
+        assert!(out.contains("PRI_RING_TPC_CHECK: SKIPPED (PMC_BOOT_0 unreadable)"));
+        assert!(out.contains("PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): [UNREADABLE]"));
+        assert!(!out.contains("open=10/10"));
+        assert!(out.contains("PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active=[UNREADABLE]"));
+        assert!(!out.contains("p0("));
+        assert!(out.contains("GPIO0_OUTPUT_CNTL 0x00021200 = 0xffffffff [UNREADABLE]"));
+        assert!(!out.contains("sel=0xff"));
+    }
+
+    #[test]
+    fn ampere_barrier_telemetry_fails_closed_on_unreadable_and_all_ones_with_valid_boot0() {
+        let rd_ones = |off: u32| match off {
+            0x0000_0000 => 0xb740_00a1,
+            _ => 0xffff_ffffu32,
+        };
+        let out_ones = ampere_barrier_telemetry_lines(&rd_ones).join("\n");
+        assert!(out_ones.contains("SEC_MON 0x00825800 = 0xffffffff [UNREADABLE]"));
+        assert!(out_ones.contains("GC6_AON 0x0011839c = 0xffffffff [UNREADABLE]"));
+        assert!(!out_ones.contains("GFW_DONE"));
+        assert!(!out_ones.contains("FAULT"));
+        assert!(!out_ones.contains("[open:"));
+        assert!(out_ones.contains("PRI_RING_TPC_CHECK: SKIPPED (STATUS_OPT_GPC unreadable)"));
+        assert!(out_ones.contains("PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): [UNREADABLE]"));
+        assert!(out_ones.contains("PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active=[UNREADABLE]"));
+        assert!(out_ones.contains("GPIO0_OUTPUT_CNTL 0x00021200 = 0xffffffff [UNREADABLE]"));
+
+        let rd_priv = |off: u32| match off {
+            0x0000_0000 => 0xb740_00a1,
+            0x0082_0c1c => 0x0000_0043,
+            0x0082_0c40..=0x0082_0c4c => 0x0000_0030,
+            _ => 0xbadf_5040u32,
+        };
+        let out_priv = ampere_barrier_telemetry_lines(&rd_priv).join("\n");
+        assert!(out_priv.contains("SEC_MON 0x00825800 = 0xbadf5040 [PRIV_VIOLATION]"));
+        assert!(out_priv.contains("SEC_MON_PLM 0x00823b1c = 0xbadf5040 [PRIV_VIOLATION]"));
+        assert!(out_priv.contains("GC6_AON 0x0011839c = 0xbadf5040 [PRIV_VIOLATION]"));
+        assert!(out_priv.contains("PRI_RING_TPC_CHECK: SKIPPED (PRI_RING_TPC unreadable)"));
+        assert!(!out_priv.contains("MISMATCH"));
+        assert!(!out_priv.contains("MATCH"));
+        assert!(out_priv.contains("PMGR_I2C_PLM 0x0000d7a0..c4 (10 ports): [UNREADABLE]"));
+        assert!(out_priv.contains("PMGR_I2C_BUS (TIMING 0xd008+0x20p / OVR 0xd014+0x20p): active=[UNREADABLE]"));
+        assert!(out_priv.contains("GPIO0_OUTPUT_CNTL 0x00021200 = 0xbadf5040 [PRIV_VIOLATION]"));
     }
 
     #[test]
