@@ -139,15 +139,14 @@ row does not show how much of its gain comes from the unlock.
 core +125 with memory +400. Both stock-clock runs and core +75 with memory +400 passed. The failures do not separate the core from the
 memory.
 
-The owner reports these limits for the card. They come from the owner's own overclocking and are not in the logs:
+The owner reports these stable core clocks. They come from the owner's own overclocking and are not in the logs:
 
-| Cores | Highest stable core clock | Power limit |
+| Test | 28 SM | 30 SM |
 |---|---|---|
-| 28 SM | 2088 MHz | not stated |
-| 30 SM | 1987 to 2000 MHz | 300 W |
+| Fire Strike | about 2088 MHz, from memory | 2050 MHz |
+| Time Spy | not tested | 1987 to 2000 MHz, with a 300 W power limit |
 
-Since 300 W did not raise the limit at 30 SM, the two extra TPCs may clock slightly lower than the rest. In pure compute, 30 SM at
-2000 MHz is still about 2.6% ahead of 28 SM at 2088 MHz.
+So the extra TPCs cost little clock speed in Fire Strike, and the lower Time Spy limit has no 28 SM result to compare with.
 
 ## Problems seen, useful for anyone building this into a tool
 
