@@ -121,6 +121,13 @@ jobs:
           python tools/maker-tests/make_fixture.py .relcheck/usbroot-fixture
           pwsh -NoProfile -File tools/maker-tests/test-copy.ps1 -Root .relcheck/usbroot-fixture
 
+      - name: Internal ESP autostart tests (PowerShell)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          pwsh -NoProfile -File tools/maker-tests/test-internal-autostart.ps1
+          pwsh -NoProfile -File tools/maker-tests/test-internal-autostart-e2e.ps1
+
   supply-chain:
     name: supply-chain (cargo-deny)
     runs-on: ubuntu-latest
