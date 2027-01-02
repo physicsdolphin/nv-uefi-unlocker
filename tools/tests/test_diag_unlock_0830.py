@@ -226,6 +226,19 @@ class PlatformPlannerTests(unittest.TestCase):
         self.assertIsNone(np)
         self.assertEqual(pf, (0x20_0000_0000, 0x2F_FFFF_FFFF))
 
+    def test_bridge_prefetch_64bit_base_lo_fff0(self):
+        fn = self.mod._prefetch_window
+        self.assertEqual(
+            fn(0xFFF1, 0x7FF1, 0x3F, 0x40),
+            (0x3F_FFF0_0000, 0x40_7FFF_FFFF),
+        )
+        self.assertEqual(
+            fn(0xFFF0, 0x7FF0, 0x3F, 0x40),
+            (0x3F_FFF0_0000, 0x40_7FFF_FFFF),
+        )
+        self.assertIsNone(fn(0xFFFF, 0x7FF1, 0x3F, 0x40))
+        self.assertIsNone(fn(0xFFF0, 0x0000, 0, 0))
+
     def test_static_crs_template_is_medium_confidence(self):
         mod = self.mod
         tpl = bytearray(46)
@@ -297,6 +310,45 @@ class ConfigSpaceTests(unittest.TestCase):
             self.assertIn("hot/fundamental reset decoupled", text)
             rb = mod._rebar_bar1(cfg)
             self.assertEqual(rb, (8, 15, 1 << 19))
+
+    def test_devcap_flr_and_xve_sw_reset(self):
+        mod = self.mod
+        cases = [
+            # TU104 RTX 2060 (#415/#517): FLReset+ and readable SW_RESET
+            (0x1E89, 0x112C8DE1, 0x00000FFE, 0x001480A2, "FLReset+", "bit17=0", "0x001480a2"),
+            # Tesla T10 (#582): FLReset-, coupling bit set, unreadable SW_RESET omitted
+            (0x1E37, 0x00648DE1, 0x00020FFE, 0xFFFFFFFF, "FLReset-", "bit17=1", None),
+        ]
+        for did, devcap, xve700, sw_rst, flr_tag, b17_tag, sw_expect in cases:
+            with tempfile.TemporaryDirectory() as td:
+                cfg = bytearray(4096)
+                cfg[0:2] = (0x10DE).to_bytes(2, "little")
+                cfg[2:4] = did.to_bytes(2, "little")
+                cfg[0x34] = 0x70
+                cfg[0x70:0x72] = (0x0010).to_bytes(2, "little")
+                cfg[0x72:0x74] = (0x0002).to_bytes(2, "little")
+                cfg[0x74:0x78] = devcap.to_bytes(4, "little")
+                cfg[0x7C:0x80] = ((16 << 4) | 3).to_bytes(4, "little")
+                cfg[0x80:0x84] = (((3 | (16 << 4)) << 16) | 0x0040).to_bytes(4, "little")
+                cfg[0x9C:0xA0] = (0x0E).to_bytes(4, "little")
+                cfg[0xA0:0xA4] = (3).to_bytes(4, "little")
+                cfg[0x700:0x704] = xve700.to_bytes(4, "little")
+                cfg[0x718:0x71C] = sw_rst.to_bytes(4, "little")
+                Path(td, "config").write_bytes(cfg)
+                Path(td, "device").write_text(f"0x{did:04x}\n")
+                Path(td, "vendor").write_text("0x10de\n")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    with mock.patch.object(mod, "_bdf_of", return_value=(1, 0, 0)):
+                        mod.read_rebar(td)
+                        mod.print_xve_reset(td)
+                text = out.getvalue()
+                self.assertIn(f"DevCap 0x{devcap:08x} ({flr_tag})", text)
+                self.assertIn(b17_tag, text)
+                if sw_expect is not None:
+                    self.assertIn(f"SW_RESET (0x718) = {sw_expect}", text)
+                else:
+                    self.assertNotIn("SW_RESET (0x718)", text)
 
 
 class ColorTests(unittest.TestCase):

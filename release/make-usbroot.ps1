@@ -16,8 +16,8 @@
 #                     SS-only golden, conservative FEAT_PLM+WPR2 unlock)
 #   .\make-usbroot.ps1 -Family ga102 -Ga102Payload default
 #                     (30-series payload golden choice: aon-all = default
-#                     38-write PLM-only all-AON golden opening FEAT/XVE/XP3G/
-#                     PTRIM/P2P/PMGR PLM gates; host writes SS/Quadro behind
+#                     44-write PLM-only all-AON golden opening FEAT (incl. tail
+#                     0x823b00..1c)/XVE/XP3G/PTRIM/P2P/PMGR PLM gates; host writes SS/Quadro behind
 #                     the opened FEAT gate and runs the ECC/ReBAR-cap/SR-IOV
 #                     host arms; #686 fix. default = historical 1-write
 #                     2a0aa1f8 fallback)
@@ -128,7 +128,7 @@ param(
     [ValidateSet("all-gates", "ss")]
     [string]$Tu10xPayload = "all-gates",
     # 30-series GA102 V67 payload golden (requires the ga102 family in the
-    # build): aon-all = default 38-write PLM-only all-AON golden (#686 fix);
+    # build): aon-all = default 44-write PLM-only all-AON golden (#686 fix);
     # default = historical 1-write 2a0aa1f8 fallback.
     [ValidateSet("default", "aon-all")]
     [string]$Ga102Payload = "aon-all",
@@ -1210,7 +1210,7 @@ $script:V67Tu10xPayloadPins = @{
 }
 $script:V67Ga102PayloadPins = @{
     "default" = "2a0aa1f86d0b6afff5214d641d87d46dc98ef06ed908ff05d0ddbad5ffb7e197"
-    "aon-all" = "82b365aa9bc846bc67f9f6ec2d28ec1769b5795d552f31ded3ea05e1330ed09f"
+    "aon-all" = "632b6828420b20b39e421766ec731981746563c112d62058f3670d354d8f8844"
 }
 $script:V67PayloadPins = @{
     "v67-ga102-four-plm.bin" = $script:V67Ga102PayloadPins[$Ga102Payload]

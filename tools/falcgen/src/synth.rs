@@ -2,7 +2,7 @@
 //!
 //! Input: the write chain (the only policy input) + the per-die geometry.
 //! Output: the payload bytes, byte-identical to the pinned golden tables
-//! (TU102 `b0ec9029…`, GA102 historical `2a0aa1f8…` / default PLM-only AON `82b365aa…`, AD102 `703f922c…`).
+//! (TU102 `b0ec9029…`, GA102 historical `2a0aa1f8…` / default PLM-only AON `632b6828…`, AD102 `703f922c…`).
 //!
 //! Frame grammar (recovered from generate_v67.py + the 10.4M-step trace,
 //! see docs/development/first-principles-payload-generator.md):
@@ -1811,7 +1811,7 @@ pub fn pivot_cycle_expected(count: usize, period: u32, phase: u32, base: u32) ->
 /// a unit-count miscalculation and is retracted.
 pub const GA102_PIVOT_MAX_WRITES: usize = 59;
 
-/// GA102 38-write all-AON PLM-only golden (default GA102 payload since
+/// GA102 44-write all-AON PLM-only golden (default GA102 payload since
 /// 2027-01-02; fixed 2027-01-02 after #686: the former 42-write image also
 /// hardcoded Quadro/SS0/SS1 and a PBUS witness, defeating `quadro = false`).
 ///
@@ -1821,17 +1821,20 @@ pub const GA102_PIVOT_MAX_WRITES: usize = 59;
 /// `\tx-no-quadro.txt` and `\tu10x-no-ss.txt` stay authoritative; the old
 /// PBUS witness write was dropped as a non-PLM write.
 ///
-/// Layout (38 writes, all PLM registers <- 0xffffffff):
+/// Layout (44 writes, all PLM registers <- 0xffffffff):
 /// - 10 core PLM gates: FEAT_PLM/FEAT_PLM_0, the four core XVE gates
 ///   (C/D4/ED0/D0), and XVE_B/fe4/D8/ff4;
-/// - 28 AON completeness/research gates: FEAT 0x823b00 (row-remap gate only -
-///   no 0x823824 value write), XP3G_PHY 0x8e1b0..ec (16), PTRIM_SYS 8,
-///   NV_P2P 0x13affc, PTRIM_GPC 0x136ff0, PMGR 0x00e5c4.
+/// - 34 AON completeness/research gates: FEAT 0x823b00..1c tail gates
+///   (0x823b00 row-remap; 0x823b04 GFX_SPEED_SELECT; 0x823b08 KFUSE;
+///   0x823b0c/10 GPC reshift; 0x823b18 MEMQUAL; 0x823b1c SECURITY_MONITOR;
+///   0x823b14 is stock-open and omitted) with no value writes, XP3G_PHY
+///   0x8e1b0..ec (16), PTRIM_SYS 8, NV_P2P 0x13affc, PTRIM_GPC 0x136ff0,
+///   PMGR 0x00e5c4.
 /// No SRIOV/ReBAR/ECC/row-remap value writes live here; those remain opt-in
 /// host arms. The 42-write image 136f4a1d... (silicon-verified 2027-01-02
 /// #660) is historical; this PLM-only chain is the new default and waits for
 /// its own per-boot readback.
-pub const GA102_AON_WRITES: [(u32, u32); 38] = [
+pub const GA102_AON_WRITES: [(u32, u32); 44] = [
     // --- core PLM gates (10) ---
     (0x0082_3804, 0xffff_ffff), // FEAT_OVR_PLM
     (0x0082_3800, 0xffff_ffff), // FEAT_PLM_0 (ECC overrides)
@@ -1843,8 +1846,14 @@ pub const GA102_AON_WRITES: [(u32, u32); 38] = [
     (0x0008_8fe4, 0xffff_ffff), // XVE AON PLM (unmapped consumer)
     (0x0008_8ff0, 0xffff_ffff), // XVE_D8_PLM
     (0x0008_8ff4, 0xffff_ffff), // XVE / AD1X_XVE_PLM
-    // --- AON completeness / research gates (28) ---
+    // --- AON completeness / research gates (34) ---
     (0x0082_3b00, 0xffff_ffff), // FEAT SEC2-only ROW_REMAP gate (no 0x823824 value)
+    (0x0082_3b04, 0xffff_ffff), // FEAT GFX_SPEED_SELECT_PLM (0x823830 override gate)
+    (0x0082_3b08, 0xffff_ffff), // FEAT KFUSE_PLM
+    (0x0082_3b0c, 0xffff_ffff), // FEAT RESHIFT_GPC_RAIL_PLM
+    (0x0082_3b10, 0xffff_ffff), // FEAT RESHIFT_GPC_CTRL_CYA_PLM
+    (0x0082_3b18, 0xffff_ffff), // FEAT MEMQUAL_PLM
+    (0x0082_3b1c, 0xffff_ffff), // FEAT SECURITY_MONITOR_PLM
     (0x0008_e1b0, 0xffff_ffff), // XP3G_PHY PLM0
     (0x0008_e1b4, 0xffff_ffff), // XP3G_PHY PLM4
     (0x0008_e1b8, 0xffff_ffff), // XP3G_PHY PLM8
@@ -1874,12 +1883,12 @@ pub const GA102_AON_WRITES: [(u32, u32); 38] = [
     (0x0000_e5c4, 0xffff_ffff), // PMGR
 ];
 
-/// Logical write chain of the default GA102 38-write PLM-only AON golden.
+/// Logical write chain of the default GA102 44-write PLM-only AON golden.
 pub fn preset_ga102_aon() -> Vec<(u32, u32)> {
     GA102_AON_WRITES.to_vec()
 }
 
-/// Synthesize the default GA102 38-write PLM-only AON golden on the
+/// Synthesize the default GA102 44-write PLM-only AON golden on the
 /// field-proven GA102 base-pivot lane (capacity 59). Pinned in
 /// assets/manifest.rs, loader/src/main.rs and tests/goldens.rs.
 pub fn synth_ga102_aon() -> Vec<u8> {
@@ -1980,7 +1989,7 @@ pub fn budget_table() -> String {
     t.push_str("\n    --gate pivot  2..=59 writes (writes[0] = the PLM flip fixed; 2 = the in-window splice, 3+ = the base-pivot grid; 59/59 delivered, WITNESS 0xc0de2019)");
     t.push_str("\n    --gate six    1..=6 writes (free-form A/V, repeat-last padded; 6/6 delivered, canary a=0xc0de00a5 b=0xc0de00a4)");
     t.push_str("\n    --gate pivot-cycle 3..=59 (the depth validator: single-target mod-32 witness)");
-    t.push_str("\n    --gate aon-all 38 writes (default PLM-only AON golden: FEAT/XVE/XP3G/PTRIM/P2P/PMGR gates; #686 fix)");
+    t.push_str("\n    --gate aon-all 44 writes (default PLM-only AON golden: FEAT/XVE tail/XVE/XP3G/PTRIM/P2P/PMGR gates; #686 fix)");
     t.push_str("\n    >59 writes on ga102 = a second-base-pivot design step (not built)");
     t.push_str("\n  tu11x gate lanes:");
     t.push_str("\n    --gate six    1..=6 writes (replay-green on TU116 plaintext, FIELD-UNPROVEN - no TU11x silicon round yet)");
@@ -1993,7 +2002,7 @@ pub fn budget_table() -> String {
 /// tu102 → b0ec9029…, tu11x → 56e5addb… (via synth_four_tu11x_d27; the old
 /// 0x7E62 stock-completion golden e33c2c23 is FIELD-DEAD on silicon),
 /// ga102 → historical 1-write 2a0aa1f8… (the GA102 default payload is the
-/// 38-write PLM-only AON golden 82b365aa…, `--gate aon-all`), ad102 → 6-write six-frame golden (default FEAT_PLM +
+/// 44-write PLM-only AON golden 632b6828…, `--gate aon-all`), ad102 → 4-write six-frame golden (default FEAT_PLM +
 /// XVE_PLM + RECONFIG_PLM + FEAT_PLM_0 + XVE_D4_PLM + XVE_D0_PLM on the six-write AD10x grammar; the
 /// legacy WPR_CFG → FBPA → WPR → FEAT four-write chain 44c36b2d… remains
 /// reproducible with literal four-write input to synth_ad102).

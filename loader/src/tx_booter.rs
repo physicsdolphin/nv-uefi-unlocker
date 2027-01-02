@@ -1101,7 +1101,7 @@ pub fn verify_execution(gpu: &TxGpu, family: &str, payload_mode: bool, meta: &[u
     let wpr = gpu.pci.bar_read_u32(gpu.bar, crate::tx::regs::WPR_PLM as u64);
     info!("POST-BOOT: WPRCFG={wprcfg:#x} FBPA={fbpa:#x} WPR={wpr:#x} (informational on Ada default)");
     if family == "ga102" {
-        // GA102 default payload: 38-write PLM-only all-AON golden (or the
+        // GA102 default payload: 44-write PLM-only all-AON golden (or the
         // historical 1-write FEAT_OVR_PLM image). The ga102 patched-word table
         // (assets payload.rs) carries no marker, no WPRCFG/FBPA/WPR writes and
         // no non-PLM value writes; those logs are informational here. SS0/SS1
