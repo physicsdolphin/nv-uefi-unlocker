@@ -19966,6 +19966,319 @@ fn trigger_abort_reason(
     None
 }
 
+// ------------------------------------------------------- Win32 CCD display snapshot/restore (#628)
+//
+// On Windows 11 with a live external monitor attached to the target dGPU,
+// `pnputil /disable-device` can cause dxgkrnl to spin up a fallback
+// `ROOT\BasicDisplay\0000` (1414:008D) path that remains cloned alongside the
+// real GPU after `pnputil /enable-device`. Snapshotting the active CCD paths
+// before disabling and re-applying them (best-effort) if BasicDisplay appears
+// post-RACE-OK drops the phantom clone without altering the unlock state.
+
+const QDC_ONLY_ACTIVE_PATHS: u32 = 0x0000_0002;
+const DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME: u32 = 4;
+const SDC_APPLY: u32 = 0x0000_0080;
+const SDC_USE_SUPPLIED_DISPLAY_CONFIG: u32 = 0x0000_0020;
+const SDC_SAVE_TO_DATABASE: u32 = 0x0000_0200;
+const SDC_ALLOW_CHANGES: u32 = 0x0000_0400;
+const CCD_ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CcdLuid {
+    low_part: u32,
+    high_part: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CcdRational {
+    numerator: u32,
+    denominator: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CcdPathSourceInfo {
+    adapter_id: CcdLuid,
+    id: u32,
+    mode_info_idx: u32,
+    status_flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CcdPathTargetInfo {
+    adapter_id: CcdLuid,
+    id: u32,
+    mode_info_idx: u32,
+    output_technology: u32,
+    rotation: u32,
+    scaling: u32,
+    refresh_rate: CcdRational,
+    scan_line_ordering: u32,
+    target_available: i32,
+    status_flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CcdPathInfo {
+    source_info: CcdPathSourceInfo,
+    target_info: CcdPathTargetInfo,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CcdModeInfo {
+    info_type: u32,
+    id: u32,
+    adapter_id: CcdLuid,
+    payload: [u64; 6],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct CcdDeviceInfoHeader {
+    info_type: u32,
+    size: u32,
+    adapter_id: CcdLuid,
+    id: u32,
+}
+
+#[repr(C)]
+struct CcdAdapterName {
+    header: CcdDeviceInfoHeader,
+    adapter_device_path: [u16; 128],
+}
+
+const _: () = assert!(std::mem::size_of::<CcdLuid>() == 8);
+const _: () = assert!(std::mem::size_of::<CcdPathSourceInfo>() == 20);
+const _: () = assert!(std::mem::size_of::<CcdPathTargetInfo>() == 48);
+const _: () = assert!(std::mem::size_of::<CcdPathInfo>() == 72);
+const _: () = assert!(std::mem::size_of::<CcdModeInfo>() == 64);
+const _: () = assert!(std::mem::size_of::<CcdDeviceInfoHeader>() == 20);
+const _: () = assert!(std::mem::size_of::<CcdAdapterName>() == 276);
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetDisplayConfigBufferSizes(
+        flags: u32,
+        num_path_array_elements: *mut u32,
+        num_mode_info_array_elements: *mut u32,
+    ) -> i32;
+    fn QueryDisplayConfig(
+        flags: u32,
+        num_path_array_elements: *mut u32,
+        path_array: *mut CcdPathInfo,
+        num_mode_info_array_elements: *mut u32,
+        mode_info_array: *mut CcdModeInfo,
+        current_topology_id: *mut u32,
+    ) -> i32;
+    fn DisplayConfigGetDeviceInfo(request_packet: *mut CcdDeviceInfoHeader) -> i32;
+    fn SetDisplayConfig(
+        num_path_array_elements: u32,
+        path_array: *const CcdPathInfo,
+        num_mode_info_array_elements: u32,
+        mode_info_array: *const CcdModeInfo,
+        flags: u32,
+    ) -> i32;
+}
+
+struct CcdSnapshot {
+    paths: Vec<CcdPathInfo>,
+    modes: Vec<CcdModeInfo>,
+    adapters: Vec<String>,
+}
+
+fn is_basic_display_adapter_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("root\\basicdisplay")
+        || lower.contains("root#basicdisplay")
+        || lower.contains("ven_1414&dev_008d")
+}
+
+fn ccd_needs_basic_display_restore(pre_adapters: &[String], post_adapters: &[String]) -> bool {
+    let pre_has_real = pre_adapters
+        .iter()
+        .any(|a| !a.is_empty() && !is_basic_display_adapter_path(a));
+    let pre_has_basic = pre_adapters.iter().any(|a| is_basic_display_adapter_path(a));
+    let post_has_basic = post_adapters
+        .iter()
+        .any(|a| is_basic_display_adapter_path(a));
+    pre_has_real && !pre_has_basic && post_has_basic
+}
+
+fn filter_non_basic_display_paths(
+    paths: &[CcdPathInfo],
+    adapters: &[String],
+) -> Vec<CcdPathInfo> {
+    paths
+        .iter()
+        .zip(adapters.iter())
+        .filter(|(_, a)| !is_basic_display_adapter_path(a))
+        .map(|(&p, _)| p)
+        .collect()
+}
+
+fn ccd_adapter_path(adapter_id: CcdLuid) -> String {
+    let mut pkt = CcdAdapterName {
+        header: CcdDeviceInfoHeader {
+            info_type: DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+            size: std::mem::size_of::<CcdAdapterName>() as u32,
+            adapter_id,
+            id: 0,
+        },
+        adapter_device_path: [0u16; 128],
+    };
+    let rc = unsafe { DisplayConfigGetDeviceInfo(&mut pkt.header) };
+    if rc != 0 {
+        return String::new();
+    }
+    let end = pkt
+        .adapter_device_path
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(pkt.adapter_device_path.len());
+    String::from_utf16_lossy(&pkt.adapter_device_path[..end])
+}
+
+fn capture_ccd_snapshot() -> Result<CcdSnapshot, String> {
+    for _ in 0..4 {
+        let mut n_paths = 0u32;
+        let mut n_modes = 0u32;
+        let rc = unsafe {
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes)
+        };
+        if rc != 0 {
+            return Err(format!("GetDisplayConfigBufferSizes failed (rc={rc})"));
+        }
+        let mut paths = vec![CcdPathInfo::default(); n_paths as usize];
+        let mut modes = vec![CcdModeInfo::default(); n_modes as usize];
+        let rc = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut n_paths,
+                paths.as_mut_ptr(),
+                &mut n_modes,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc == CCD_ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        if rc != 0 {
+            return Err(format!("QueryDisplayConfig failed (rc={rc})"));
+        }
+        paths.truncate(n_paths as usize);
+        modes.truncate(n_modes as usize);
+        let adapters = paths
+            .iter()
+            .map(|p| ccd_adapter_path(p.target_info.adapter_id))
+            .collect();
+        return Ok(CcdSnapshot {
+            paths,
+            modes,
+            adapters,
+        });
+    }
+    Err("QueryDisplayConfig kept returning ERROR_INSUFFICIENT_BUFFER".to_string())
+}
+
+fn restore_ccd_snapshot(snap: &CcdSnapshot) -> Result<(), String> {
+    let clean_paths = filter_non_basic_display_paths(&snap.paths, &snap.adapters);
+    if clean_paths.is_empty() {
+        return Err("snapshot has no non-BasicDisplay active paths".to_string());
+    }
+    let flags = SDC_APPLY
+        | SDC_USE_SUPPLIED_DISPLAY_CONFIG
+        | SDC_ALLOW_CHANGES
+        | SDC_SAVE_TO_DATABASE;
+    let rc = unsafe {
+        SetDisplayConfig(
+            clean_paths.len() as u32,
+            clean_paths.as_ptr(),
+            snap.modes.len() as u32,
+            snap.modes.as_ptr(),
+            flags,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!("SetDisplayConfig failed (rc={rc})"))
+    }
+}
+
+fn ccd_restore_verify_cleared(pre_adapters: &[String], post_adapters: &[String]) -> bool {
+    !post_adapters.is_empty() && !ccd_needs_basic_display_restore(pre_adapters, post_adapters)
+}
+
+fn maybe_restore_ccd_after_ovr_race(pre_ccd: Option<&CcdSnapshot>) {
+    let Some(pre) = pre_ccd else {
+        return;
+    };
+    // Windows can apply the phantom BasicDisplay clone late (~2 s in #628).
+    // Poll up to 5 x 600 ms (3.0 s) before concluding the topology is clean.
+    let mut detected: Option<CcdSnapshot> = None;
+    let mut last_err: Option<String> = None;
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        match capture_ccd_snapshot() {
+            Ok(post) => {
+                last_err = None;
+                if ccd_needs_basic_display_restore(&pre.adapters, &post.adapters) {
+                    detected = Some(post);
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let Some(post) = detected else {
+        if let Some(e) = last_err {
+            eprintln!("  ccd WARNING: post-race query failed (non-fatal): {e}");
+        }
+        return;
+    };
+    println!(
+        "  ccd: detected phantom BasicDisplay path after --ovr-race (pre={} -> post={}); restoring pre-race topology (#628) ...",
+        pre.paths.len(),
+        post.paths.len()
+    );
+    if let Err(e) = restore_ccd_snapshot(pre) {
+        eprintln!("  ccd WARNING: restore failed (non-fatal): {e}");
+        return;
+    }
+    // Readback is the only proof: re-query CCD after SetDisplayConfig returns 0.
+    let mut verify_err: Option<String> = None;
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        match capture_ccd_snapshot() {
+            Ok(verify) => {
+                verify_err = None;
+                if ccd_restore_verify_cleared(&pre.adapters, &verify.adapters) {
+                    println!(
+                        "  ccd: pre-race display topology restored and verified by readback (BasicDisplay clone cleared)"
+                    );
+                    return;
+                }
+            }
+            Err(e) => verify_err = Some(e),
+        }
+    }
+    match verify_err {
+        Some(e) => eprintln!(
+            "  ccd WARNING: SetDisplayConfig returned 0 but post-restore readback query failed (unverified): {e}"
+        ),
+        None => eprintln!(
+            "  ccd WARNING: SetDisplayConfig returned 0 but post-restore readback still sees BasicDisplay (unverified)"
+        ),
+    }
+}
+
 /// Auto-disable a live card at stock OVR=0 before arming, then wait until
 /// Windows reports CM_PROB_DISABLED. Returns the final (status, problem).
 /// Captures pnputil output to a log file and does not trust exit code 0 alone
@@ -20042,7 +20355,7 @@ fn disable_device_for_ovr_race(id: &str) -> Result<(u32, u32), String> {
 /// left with a disabled display adapter. Returns a log line on success.
 /// pnputil output is captured and the PnP state is re-checked because exit
 /// code 0 alone does not prove the device left CM_PROB_DISABLED.
-fn reenable_device_if_disabled(id: &str) -> Option<String> {
+fn reenable_device_if_disabled(id: &str, pre_ccd: Option<&CcdSnapshot>) -> Option<String> {
     let (st, prob) = pnp_devnode_status_by_id(id)?;
     if !pnp_problem_is_disabled(prob) {
         return None;
@@ -20083,6 +20396,7 @@ fn reenable_device_if_disabled(id: &str) -> Option<String> {
             loop {
                 if let Some((st2, prob2)) = pnp_devnode_status_by_id(id) {
                     if prob2 == 0 {
+                        maybe_restore_ccd_after_ovr_race(pre_ccd);
                         return Some(format!(
                             "cleanup: pnputil /enable-device succeeded (status={st2:#010x} problem=0)"
                         ));
@@ -20624,6 +20938,7 @@ fn run_ovr_card_race(
     // is not skipped by --trigger-cmd because Phase 1 still writes before the
     // trigger.
     let mut auto_disabled = false;
+    let mut pre_ccd: Option<CcdSnapshot> = None;
     let mut pre_trigger_pnp = pnp_devnode_status_by_id(&g.id);
     match pre_trigger_pnp {
         Some((status, problem)) if pnp_problem_is_disabled(problem) => {
@@ -20645,6 +20960,18 @@ fn run_ovr_card_race(
                     return 2;
                 }
             };
+            match capture_ccd_snapshot() {
+                Ok(snap) => {
+                    println!(
+                        "  ccd: snapshotted {} active display path(s) before disable",
+                        snap.paths.len()
+                    );
+                    pre_ccd = Some(snap);
+                }
+                Err(e) => {
+                    eprintln!("  ccd WARNING: pre-disable snapshot skipped: {e}");
+                }
+            }
             match disable_device_for_ovr_race(&g.id) {
                 Ok((st, prob)) => {
                     auto_disabled = true;
@@ -20654,7 +20981,7 @@ fn run_ovr_card_race(
                     );
                 }
                 Err(e) => {
-                    if let Some(note) = reenable_device_if_disabled(&g.id) {
+                    if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
                         println!("  {note}");
                     }
                     eprintln!("ovr-race REFUSED: {e}; no OVR write was performed");
@@ -20698,7 +21025,7 @@ fn run_ovr_card_race(
                     hx32(rd(0)),
                     hx32(boot0)
                 );
-                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
                 return 1;
@@ -20789,7 +21116,7 @@ fn run_ovr_card_race(
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
             println!("  {msg}");
             if auto_disabled && ovr_restore_message_ok(&msg) {
-                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
             }
@@ -20800,7 +21127,7 @@ fn run_ovr_card_race(
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
             println!("  {msg}");
             if auto_disabled && ovr_restore_message_ok(&msg) {
-                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
             }
@@ -20841,7 +21168,7 @@ fn run_ovr_card_race(
         let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
         println!("  {msg}");
         if auto_disabled && ovr_restore_message_ok(&msg) {
-            if let Some(note) = reenable_device_if_disabled(&g.id) {
+            if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
                 println!("  {note}");
             }
         }
@@ -20891,7 +21218,7 @@ fn run_ovr_card_race(
         Err(e) => {
             let msg = restore_original_ovrs(&rd, &wr, boot0, &plans);
             if auto_disabled && ovr_restore_message_ok(&msg) {
-                if let Some(note) = reenable_device_if_disabled(&g.id) {
+                if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
                     println!("  {note}");
                 }
             }
@@ -21153,7 +21480,7 @@ fn run_ovr_card_race(
         tl.note(std::time::Instant::now(), msg);
     }
     if auto_disabled && !timing_ok && restore_ok {
-        if let Some(note) = reenable_device_if_disabled(&g.id) {
+        if let Some(note) = reenable_device_if_disabled(&g.id, pre_ccd.as_ref()) {
             tl.note(std::time::Instant::now(), note);
         }
     }
@@ -21268,6 +21595,9 @@ fn run_ovr_card_race(
         println!(
             "ovr-race: RESULT=RACE-OK (timing/write read-backs verified; check Device Manager / nvidia-smi for driver acceptance)"
         );
+        if auto_disabled {
+            maybe_restore_ccd_after_ovr_race(pre_ccd.as_ref());
+        }
         println!("ovr-race: IMPORTANT - this OVR TPC unlock is runtime-only and timing-sensitive:");
         println!("ovr-race:   - Do NOT use S3 sleep/suspend while it is active (wake does not replay the loader; TPC topology mismatch can bugcheck/hang).");
         println!("ovr-race:   - Do NOT plain disable/re-enable the device, run pnputil /restart-device, or update/reinstall/reload the driver; ANY driver re-initialization must rerun --ovr-race, or the driver sees OVR=1 during SEC2 AHESASC and fails (Windows Code 43).");
@@ -23933,6 +24263,47 @@ mod tests {
         let m = build_pascal_tpc_matrix(gp102, &[0; 6], 0xbadf_5040, 0);
         assert!(m.stat_gpc_bad);
         assert!(m.lines.is_empty());
+    }
+
+    #[test]
+    fn ccd_basic_display_detection_and_restore_filter_628() {
+        assert_eq!(std::mem::size_of::<CcdPathInfo>(), 72);
+        assert_eq!(std::mem::size_of::<CcdModeInfo>(), 64);
+        assert_eq!(std::mem::size_of::<CcdAdapterName>(), 276);
+
+        assert!(is_basic_display_adapter_path(r"\\?\ROOT#BasicDisplay#0000#{1ca05180}"));
+        assert!(is_basic_display_adapter_path(r"ROOT\BasicDisplay\0000"));
+        assert!(is_basic_display_adapter_path(r"PCI\VEN_1414&DEV_008D&SUBSYS_00000000"));
+        assert!(!is_basic_display_adapter_path(r"\\?\PCI#VEN_10DE&DEV_2757&SUBSYS_35081043#4&1&0&0008"));
+        assert!(!is_basic_display_adapter_path(r"\\?\PCI#VEN_8086&DEV_A788#3&11583659&0&10"));
+
+        // Exact #628 reproduction: clean iGPU + dGPU before disable, BasicDisplay clone after
+        let pre = vec![
+            r"\\?\PCI#VEN_8086&DEV_A788#3&11583659&0&10".to_string(),
+            r"\\?\PCI#VEN_10DE&DEV_2757&SUBSYS_35081043#4&1&0&0008".to_string(),
+        ];
+        let post_phantom = vec![
+            r"\\?\PCI#VEN_8086&DEV_A788#3&11583659&0&10".to_string(),
+            r"\\?\ROOT#BasicDisplay#0000#{1ca05180}".to_string(),
+            r"\\?\ROOT#BasicDisplay#0000#{1ca05180}".to_string(),
+        ];
+        assert!(ccd_needs_basic_display_restore(&pre, &post_phantom));
+        assert!(!ccd_needs_basic_display_restore(&pre, &pre));
+        assert!(!ccd_needs_basic_display_restore(&post_phantom, &post_phantom));
+        assert!(!ccd_needs_basic_display_restore(&[], &post_phantom));
+        assert!(ccd_restore_verify_cleared(&pre, &pre));
+        assert!(!ccd_restore_verify_cleared(&pre, &post_phantom));
+        assert!(!ccd_restore_verify_cleared(&pre, &[]));
+
+        let mut p0 = CcdPathInfo::default();
+        p0.target_info.id = 8388688;
+        let mut p1 = CcdPathInfo::default();
+        p1.target_info.id = 0;
+        let mut p2 = CcdPathInfo::default();
+        p2.target_info.id = 67113219;
+        let kept = filter_non_basic_display_paths(&[p0, p1, p2], &post_phantom);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].target_info.id, 8388688);
     }
 
     #[test]

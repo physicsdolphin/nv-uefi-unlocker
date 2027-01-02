@@ -1281,7 +1281,16 @@ one command line.
   sandwich mode (see the section above): it requires loader-opened
   `RECONFIG_PLM`, writes/read-back-verifies `GPC_OVR` in three phases around a
   driver probe, and leaves `GPC_OVR=RECONF` on `RESULT=RACE-OK` (failure
-  restores the original OVR). `--cmp40hx-gen3` is a separate user-mode
+  restores the original OVR). When `--ovr-race` auto-disables a live GPU, it
+  snapshots active Windows CCD display paths (`QueryDisplayConfig`) beforehand,
+  polls for up to ~3 s after every re-enable path for a phantom
+  `ROOT\BasicDisplay` clone (#628), restores the pre-race non-BasicDisplay
+  topology via `SetDisplayConfig` (`SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+  SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES`), and re-queries CCD readback to
+  verify clearance (reporting a warning if BasicDisplay persists or readback
+  fails). Side effect: `SDC_SAVE_TO_DATABASE` persists the restored topology in
+  Windows' display configuration database so the phantom clone is not re-applied
+  on later display checks. `--cmp40hx-gen3` is a separate user-mode
   path (Administrator, 10de:1f0b only): it writes one adapter registry DWORD
   (`RMPcieLinkSpeed=0x5`) with read-back and asks nvlddmkm RM for PCIe Gen3;
   it performs no BAR0/fuse writes and has no effect without the pre-driver EFI
